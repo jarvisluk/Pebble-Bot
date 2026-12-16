@@ -97,7 +97,7 @@ impl std::error::Error for H264Error {}
 /// Matches `findStartCode` in `internal/desktop/h264.go`.
 pub fn find_start_code(data: &[u8], from: usize) -> Option<(usize, usize)> {
     let len = data.len();
-    if from + 3 > len {
+    if len.saturating_sub(from) < 3 {
         return None;
     }
     let mut i = from;
@@ -356,7 +356,7 @@ pub fn decode_v2_wire_packet(raw: &[u8]) -> Result<(V2WireHeader, &[u8]), H264Er
         )));
     }
     let payload_len = u32::from_be_bytes([raw[20], raw[21], raw[22], raw[23]]);
-    if raw.len() != V2_FRAME_HEADER_LEN + payload_len as usize {
+    if raw.len() - V2_FRAME_HEADER_LEN != payload_len as usize {
         return Err(H264Error::InvalidWirePacket(format!(
             "payload length mismatch: header={payload_len}, actual={}",
             raw.len() - V2_FRAME_HEADER_LEN
@@ -457,43 +457,44 @@ pub fn fragment_annex_b_to_v2(
     let mut codec_string = None;
 
     if let (Some(sps_nal), Some(pps_nal)) = (sps, pps) {
-        if let Ok((avcc, cs)) = build_avcc_config(&sps_nal.data, &pps_nal.data) {
+        if emit_config {
+            let (avcc, cs) = build_avcc_config(&sps_nal.data, &pps_nal.data)?;
             codec_string = Some(cs.clone());
-            if emit_config {
-                let cfg_payload = encode_codec_config_v2_payload(
-                    &cs,
-                    &avcc,
-                    &[sps_nal.data.as_slice(), pps_nal.data.as_slice()],
-                );
-                let wire = encode_v2_wire_packet(
-                    V2_MSG_CODEC_CONFIG,
-                    CODEC_WIRE_H264,
-                    FLAG_CONFIG_INCLUDED,
-                    meta.epoch,
-                    next_seq,
-                    meta.pts_us,
-                    meta.width,
-                    meta.height,
-                    meta.logical_w,
-                    meta.logical_h,
-                    meta.logical_x,
-                    meta.logical_y,
-                    &cfg_payload,
-                )?;
-                packets.push(FragmentedV2Packet {
-                    seq: next_seq,
-                    msg_type: V2_MSG_CODEC_CONFIG,
-                    codec: CODEC_WIRE_H264,
-                    flags: FLAG_CONFIG_INCLUDED,
-                    nal_type: NaluType::Sps.raw_id(),
-                    is_keyframe: false,
-                    fragment_index: 0,
-                    fragment_count: 1,
-                    payload_len: cfg_payload.len(),
-                    wire_bytes: wire,
-                });
-                next_seq = next_seq.wrapping_add(1);
-            }
+            let cfg_payload = encode_codec_config_v2_payload(
+                &cs,
+                &avcc,
+                &[sps_nal.data.as_slice(), pps_nal.data.as_slice()],
+            );
+            let wire = encode_v2_wire_packet(
+                V2_MSG_CODEC_CONFIG,
+                CODEC_WIRE_H264,
+                FLAG_CONFIG_INCLUDED,
+                meta.epoch,
+                next_seq,
+                meta.pts_us,
+                meta.width,
+                meta.height,
+                meta.logical_w,
+                meta.logical_h,
+                meta.logical_x,
+                meta.logical_y,
+                &cfg_payload,
+            )?;
+            packets.push(FragmentedV2Packet {
+                seq: next_seq,
+                msg_type: V2_MSG_CODEC_CONFIG,
+                codec: CODEC_WIRE_H264,
+                flags: FLAG_CONFIG_INCLUDED,
+                nal_type: NaluType::Sps.raw_id(),
+                is_keyframe: false,
+                fragment_index: 0,
+                fragment_count: 1,
+                payload_len: cfg_payload.len(),
+                wire_bytes: wire,
+            });
+            next_seq = next_seq.wrapping_add(1);
+        } else if let Ok((_, cs)) = build_avcc_config(&sps_nal.data, &pps_nal.data) {
+            codec_string = Some(cs);
         }
     }
 
@@ -654,5 +655,31 @@ mod tests {
         let (_, non_idr_payload) = decode_v2_wire_packet(&non_idr.wire_bytes).unwrap();
         assert_eq!(non_idr_payload.len(), 20);
         assert_eq!(non_idr_payload[0], 0x41);
+    }
+
+    #[test]
+    fn find_start_code_and_decode_are_overflow_safe() {
+        let data = [0x00u8, 0x00, 0x00, 0x01, 0x65];
+        assert_eq!(find_start_code(&data, usize::MAX), None);
+        assert_eq!(find_start_code(&data, usize::MAX - 1), None);
+
+        let mut bad_pkt = vec![0u8; V2_FRAME_HEADER_LEN];
+        bad_pkt[0] = V2_WIRE_VERSION;
+        bad_pkt[20..24].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(matches!(
+            decode_v2_wire_packet(&bad_pkt),
+            Err(H264Error::InvalidWirePacket(_))
+        ));
+    }
+
+    #[test]
+    fn emit_config_propagates_invalid_sps_error() {
+        // Truncated SPS (only 2 bytes) + valid PPS + IDR
+        let mut s = Vec::new();
+        s.extend_from_slice(&[0x00, 0x00, 0x00, 0x01, 0x67, 0x64]);
+        s.extend_from_slice(&[0x00, 0x00, 0x00, 0x01, 0x68, 0xCE, 0x38, 0x80]);
+        s.extend_from_slice(&[0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84]);
+        let err = fragment_annex_b_to_v2(&s, FrameMeta::default(), 1200, true).unwrap_err();
+        assert!(matches!(err, H264Error::InvalidConfig(_)));
     }
 }

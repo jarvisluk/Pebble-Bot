@@ -14,6 +14,8 @@ import (
 	"time"
 )
 
+const maxRustRPCResponseBytes = 32 * 1024 * 1024
+
 type RustPingResult struct {
 	Pong     bool   `json:"pong"`
 	Version  string `json:"version"`
@@ -33,7 +35,7 @@ type RustDisplayInfo struct {
 }
 
 type RustNaluSummary struct {
-	NalType      any `json:"nal_type"`
+	NalType      any   `json:"nal_type"`
 	RawType      uint8 `json:"raw_type"`
 	StartCodeLen int   `json:"start_code_len"`
 	Size         int   `json:"size"`
@@ -139,11 +141,12 @@ type rustRPCResponse struct {
 // RustDesktopClient communicates with the pebble-desktopd sidecar over a Unix domain socket
 // using newline-delimited JSON-RPC.
 type RustDesktopClient struct {
-	mu     sync.Mutex
+	callMu sync.Mutex
+	connMu sync.Mutex
 	conn   net.Conn
 	reader *bufio.Reader
 	nextID atomic.Uint64
-	closed bool
+	closed atomic.Bool
 }
 
 func DialRustDesktop(ctx context.Context, socketPath string) (*RustDesktopClient, error) {
@@ -164,23 +167,72 @@ func DialRustDesktop(ctx context.Context, socketPath string) (*RustDesktopClient
 	}, nil
 }
 
-func (c *RustDesktopClient) call(ctx context.Context, method string, params any, out any) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+func readBoundedLine(r *bufio.Reader, maxBytes int) ([]byte, error) {
+	var out []byte
+	for {
+		frag, err := r.ReadSlice('\n')
+		if len(out)+len(frag) > maxBytes {
+			return nil, fmt.Errorf("rpc response exceeds maximum size (%d bytes)", maxBytes)
+		}
+		out = append(out, frag...)
+		if err == nil {
+			return out, nil
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		return nil, err
+	}
+}
 
-	if c.closed || c.conn == nil {
+func (c *RustDesktopClient) interruptIO() {
+	c.connMu.Lock()
+	conn := c.conn
+	c.connMu.Unlock()
+	if conn != nil {
+		_ = conn.SetDeadline(time.Now())
+	}
+}
+
+func (c *RustDesktopClient) call(ctx context.Context, method string, params any, out any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c.closed.Load() {
+		return errors.New("rust desktop client is closed")
+	}
+
+	c.callMu.Lock()
+	defer c.callMu.Unlock()
+
+	if c.closed.Load() {
 		return errors.New("rust desktop client is closed")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = c.conn.SetDeadline(deadline)
-	} else {
-		_ = c.conn.SetDeadline(time.Now().Add(10 * time.Second))
+	c.connMu.Lock()
+	conn := c.conn
+	c.connMu.Unlock()
+	if conn == nil {
+		return errors.New("rust desktop client is closed")
 	}
-	defer func() { _ = c.conn.SetDeadline(time.Time{}) }()
+
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	} else {
+		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	}
+	stopCancel := context.AfterFunc(ctx, func() {
+		c.interruptIO()
+	})
+	defer func() {
+		stopCancel()
+		if !c.closed.Load() {
+			_ = conn.SetDeadline(time.Time{})
+		}
+	}()
 
 	reqID := c.nextID.Add(1)
 	wireReq, err := json.Marshal(rustRPCRequest{
@@ -192,17 +244,31 @@ func (c *RustDesktopClient) call(ctx context.Context, method string, params any,
 		return fmt.Errorf("marshal rpc request %s: %w", method, err)
 	}
 	wireReq = append(wireReq, '\n')
-	if _, err := c.conn.Write(wireReq); err != nil {
+	if _, err := conn.Write(wireReq); err != nil {
+		_ = c.Close()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		return fmt.Errorf("write rpc request %s: %w", method, err)
 	}
 
-	line, err := c.reader.ReadBytes('\n')
+	line, err := readBoundedLine(c.reader, maxRustRPCResponseBytes)
 	if err != nil {
+		_ = c.Close()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		return fmt.Errorf("read rpc response %s: %w", method, err)
 	}
+
 	var resp rustRPCResponse
 	if err := json.Unmarshal(line, &resp); err != nil {
+		_ = c.Close()
 		return fmt.Errorf("decode rpc response %s: %w", method, err)
+	}
+	if resp.ID != reqID {
+		_ = c.Close()
+		return fmt.Errorf("rpc response id mismatch for %s: got %d, want %d", method, resp.ID, reqID)
 	}
 	if !resp.OK {
 		if resp.Error == "" {
@@ -212,6 +278,7 @@ func (c *RustDesktopClient) call(ctx context.Context, method string, params any,
 	}
 	if out != nil && len(resp.Result) > 0 {
 		if err := json.Unmarshal(resp.Result, out); err != nil {
+			_ = c.Close()
 			return fmt.Errorf("decode rpc result %s: %w", method, err)
 		}
 	}
@@ -295,15 +362,17 @@ func (c *RustDesktopClient) Shutdown(ctx context.Context) error {
 	return c.call(ctx, "shutdown", nil, nil)
 }
 
+// Close closes the underlying Unix socket immediately without blocking on in-flight calls.
 func (c *RustDesktopClient) Close() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.closed {
+	if !c.closed.CompareAndSwap(false, true) {
 		return nil
 	}
-	c.closed = true
-	if c.conn != nil {
-		return c.conn.Close()
+	c.connMu.Lock()
+	conn := c.conn
+	c.conn = nil
+	c.connMu.Unlock()
+	if conn != nil {
+		return conn.Close()
 	}
 	return nil
 }
@@ -317,7 +386,7 @@ func DecodeVideoPacketV2Wire(raw []byte) (VideoPacketV2, error) {
 		return VideoPacketV2{}, fmt.Errorf("unexpected v2 wire version: 0x%02x", raw[0])
 	}
 	payloadLen := binary.BigEndian.Uint32(raw[20:24])
-	if len(raw) != V2FrameHeaderLen+int(payloadLen) {
+	if uint64(len(raw)-V2FrameHeaderLen) != uint64(payloadLen) {
 		return VideoPacketV2{}, fmt.Errorf("v2 wire payload length mismatch: header=%d actual=%d", payloadLen, len(raw)-V2FrameHeaderLen)
 	}
 	msgType := raw[1]

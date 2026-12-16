@@ -147,7 +147,19 @@ pub fn list_displays() -> Result<Vec<DisplayInfo>, PlatformError> {
             unsafe { CGDisplayModeRelease(mode) };
         }
         let is_asleep = unsafe { CGDisplayIsAsleep(id) != 0 };
-        if pw == 0 || ph == 0 || bounds.size.width <= 0.0 || bounds.size.height <= 0.0 {
+        let logical_x = bounds.origin.x as f64;
+        let logical_y = bounds.origin.y as f64;
+        let logical_width = bounds.size.width as f64;
+        let logical_height = bounds.size.height as f64;
+        if pw == 0
+            || ph == 0
+            || !logical_x.is_finite()
+            || !logical_y.is_finite()
+            || !logical_width.is_finite()
+            || !logical_height.is_finite()
+            || logical_width <= 0.0
+            || logical_height <= 0.0
+        {
             continue;
         }
         out.push(DisplayInfo {
@@ -156,10 +168,10 @@ pub fn list_displays() -> Result<Vec<DisplayInfo>, PlatformError> {
             is_asleep,
             pixel_width: pw.min(u32::MAX as usize) as u32,
             pixel_height: ph.min(u32::MAX as usize) as u32,
-            logical_x: bounds.origin.x as f64,
-            logical_y: bounds.origin.y as f64,
-            logical_width: bounds.size.width as f64,
-            logical_height: bounds.size.height as f64,
+            logical_x,
+            logical_y,
+            logical_width,
+            logical_height,
         });
     }
 

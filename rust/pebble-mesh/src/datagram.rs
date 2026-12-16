@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::time::{Duration, Instant};
 
@@ -252,10 +252,9 @@ struct SlotKey {
 struct PendingFrame {
     flags: u8,
     frag_total: u16,
-    received: usize,
     total_bytes: usize,
     first_seen: Instant,
-    frags: Vec<Option<Vec<u8>>>,
+    frags: BTreeMap<u16, Vec<u8>>,
 }
 
 /// Stateful reassembler for fragmented RFC 9221 QUIC datagrams.
@@ -318,6 +317,13 @@ impl DatagramReassembler {
                 MAX_DATAGRAM_PAYLOAD
             )));
         }
+        let max_frags = self.max_frame_bytes.div_ceil(MAX_DATAGRAM_PAYLOAD).max(1);
+        if hdr.frag_total as usize > max_frags {
+            return Err(MeshError::DatagramTooLarge(format!(
+                "frag_total {} exceeds max {} for max_frame_bytes {}",
+                hdr.frag_total, max_frags, self.max_frame_bytes
+            )));
+        }
         let mut plis = self.expire_at(now);
         let skey = SlotKey {
             display_slot: hdr.display_slot,
@@ -365,10 +371,9 @@ impl DatagramReassembler {
                 PendingFrame {
                     flags: hdr.flags,
                     frag_total: hdr.frag_total,
-                    received: 0,
                     total_bytes: 0,
                     first_seen: now,
-                    frags: vec![None; hdr.frag_total as usize],
+                    frags: BTreeMap::new(),
                 },
             );
         }
@@ -380,8 +385,7 @@ impl DatagramReassembler {
                 hdr.frame_id, hdr.frag_total, pf.frag_total
             )));
         }
-        let idx = hdr.frag_idx as usize;
-        if pf.frags[idx].is_none() {
+        if !pf.frags.contains_key(&hdr.frag_idx) {
             if pf.total_bytes + payload.len() > self.max_frame_bytes {
                 self.pending.remove(&fkey);
                 self.dropped += 1;
@@ -393,15 +397,14 @@ impl DatagramReassembler {
                     self.max_frame_bytes
                 )));
             }
-            pf.frags[idx] = Some(payload.to_vec());
+            pf.frags.insert(hdr.frag_idx, payload.to_vec());
             pf.total_bytes += payload.len();
-            pf.received += 1;
             pf.flags |= hdr.flags;
         }
-        if pf.received == pf.frag_total as usize {
+        if pf.frags.len() == pf.frag_total as usize {
             let pf = self.pending.remove(&fkey).unwrap();
             let mut assembled = Vec::with_capacity(pf.total_bytes);
-            for frag in pf.frags.into_iter().flatten() {
+            for frag in pf.frags.into_values() {
                 assembled.extend_from_slice(&frag);
             }
             let frame = ReassembledFrame {
@@ -463,15 +466,10 @@ impl DatagramReassembler {
             .pending
             .iter()
             .min_by(|(ka, pa), (kb, pb)| {
-                pa.first_seen.cmp(&pb.first_seen).then_with(|| {
-                    if frame_id_less(ka.frame_id, kb.frame_id) {
-                        std::cmp::Ordering::Less
-                    } else if ka.frame_id == kb.frame_id {
-                        std::cmp::Ordering::Equal
-                    } else {
-                        std::cmp::Ordering::Greater
-                    }
-                })
+                pa.first_seen
+                    .cmp(&pb.first_seen)
+                    .then_with(|| ka.frame_id.cmp(&kb.frame_id))
+                    .then_with(|| ka.display_slot.cmp(&kb.display_slot))
             })
             .map(|(&k, _)| k)?;
 
@@ -609,5 +607,26 @@ mod tests {
         assert_eq!(frame.display_slot, 1);
         assert!(frame.keyframe);
         assert_eq!(frame.payload, data);
+    }
+
+    #[test]
+    fn rejects_excessive_frag_total_dos() {
+        let mut reasm = DatagramReassembler::new(ReassemblerConfig {
+            max_frame_bytes: 16 * 1024,
+            ..Default::default()
+        });
+        let hdr = DatagramHeader {
+            kind: DatagramKind::VideoNalu,
+            frame_id: 1,
+            frag_idx: 0,
+            frag_total: u16::MAX,
+            flags: 0,
+            display_slot: 0,
+        };
+        let err = reasm
+            .push_decoded_at(hdr, b"tiny", Instant::now())
+            .unwrap_err();
+        assert!(matches!(err, MeshError::DatagramTooLarge(_)));
+        assert_eq!(reasm.stats().pending, 0);
     }
 }

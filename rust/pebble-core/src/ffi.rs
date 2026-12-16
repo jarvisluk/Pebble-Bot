@@ -15,6 +15,9 @@ use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::panic;
 
+/// Maximum binary packet size accepted across FFI (16 MiB).
+pub const MAX_PACKET_BYTES: usize = 16 * 1024 * 1024;
+
 fn into_c_string(s: String) -> *mut c_char {
     match CString::new(s) {
         Ok(cs) => cs.into_raw(),
@@ -24,11 +27,12 @@ fn into_c_string(s: String) -> *mut c_char {
     }
 }
 
-unsafe fn from_c_str<'a>(ptr: *const c_char) -> &'a str {
+/// Converts a nullable C string to `Result<Option<&str>, Utf8Error>`, failing closed on invalid UTF-8.
+unsafe fn from_c_str<'a>(ptr: *const c_char) -> Result<Option<&'a str>, std::str::Utf8Error> {
     if ptr.is_null() {
-        return "";
+        return Ok(None);
     }
-    CStr::from_ptr(ptr).to_str().unwrap_or("")
+    CStr::from_ptr(ptr).to_str().map(Some)
 }
 
 #[derive(Serialize)]
@@ -157,8 +161,16 @@ pub unsafe extern "C" fn BothubStartTunnel(
     token: *const c_char,
 ) -> *mut c_char {
     let res = panic::catch_unwind(|| {
-        let link_str = from_c_str(link);
-        let token_str = from_c_str(token);
+        let link_str = match from_c_str(link) {
+            Ok(Some(s)) => s,
+            Ok(None) => "",
+            Err(_) => return r#"{"error":"invalid UTF-8 in link"}"#.to_owned(),
+        };
+        let token_str = match from_c_str(token) {
+            Ok(Some(s)) => s,
+            Ok(None) => "",
+            Err(_) => return r#"{"error":"invalid UTF-8 in token"}"#.to_owned(),
+        };
         tunnel::start_global_tunnel_json(link_str, token_str)
     });
     match res {
@@ -198,6 +210,9 @@ pub unsafe extern "C" fn PebbleCoreDecodeDesktopV2(
         if data.is_null() || len == 0 {
             return r#"{"ok":false,"error":"empty input buffer"}"#.to_owned();
         }
+        if len > MAX_PACKET_BYTES || len > isize::MAX as usize {
+            return r#"{"ok":false,"error":"input buffer exceeds maximum packet size"}"#.to_owned();
+        }
         let slice = std::slice::from_raw_parts(data, len);
         decode_desktop_v2_json(slice)
     });
@@ -218,8 +233,16 @@ pub unsafe extern "C" fn PebbleCoreReduceEventJson(
     event_json: *const c_char,
 ) -> *mut c_char {
     let res = panic::catch_unwind(|| {
-        let state = from_c_str(state_json);
-        let event = from_c_str(event_json);
+        let state = match from_c_str(state_json) {
+            Ok(Some(s)) => s,
+            Ok(None) => "",
+            Err(_) => return r#"{"ok":false,"error":"invalid UTF-8 in state_json"}"#.to_owned(),
+        };
+        let event = match from_c_str(event_json) {
+            Ok(Some(s)) => s,
+            Ok(None) => "",
+            Err(_) => return r#"{"ok":false,"error":"invalid UTF-8 in event_json"}"#.to_owned(),
+        };
         reduce_event_json(state, event)
     });
     match res {
@@ -231,7 +254,7 @@ pub unsafe extern "C" fn PebbleCoreReduceEventJson(
 }
 
 // ---------------------------------------------------------------------------
-// Android JNI Entrypoints (zero extra crate dependencies)
+// Android JNI Entrypoints (UTF-16 safe, panic-fenced, RAII guards)
 // ---------------------------------------------------------------------------
 
 #[cfg(any(target_os = "android", feature = "android-jni"))]
@@ -246,61 +269,118 @@ pub mod android_jni {
     pub type JBoolean = u8;
 
     /// Minimal JNI `JNINativeInterface_` function table offsets (JNI spec 1.6+).
-    /// Offsets used:
-    /// - 167: NewStringUTF
-    /// - 169: GetStringUTFChars
-    /// - 170: ReleaseStringUTFChars
+    /// Verified pointer-slot indices:
+    /// - 163: NewString
+    /// - 164: GetStringLength
+    /// - 165: GetStringChars
+    /// - 166: ReleaseStringChars
     /// - 171: GetArrayLength
     /// - 184: GetByteArrayElements
     /// - 192: ReleaseByteArrayElements
     #[repr(C)]
     pub struct JniNativeInterface {
-        _pad0: [*const c_void; 167],
-        new_string_utf:
-            unsafe extern "C" fn(*mut *const JniNativeInterface, *const c_char) -> JString,
-        _get_string_utf_length: *const c_void,
-        get_string_utf_chars: unsafe extern "C" fn(
+        pub _pad0: [*const c_void; 163],
+        pub new_string:
+            unsafe extern "C" fn(*mut *const JniNativeInterface, *const u16, JSize) -> JString,
+        pub get_string_length:
+            unsafe extern "C" fn(*mut *const JniNativeInterface, JString) -> JSize,
+        pub get_string_chars: unsafe extern "C" fn(
             *mut *const JniNativeInterface,
             JString,
             *mut JBoolean,
-        ) -> *const c_char,
-        release_string_utf_chars:
-            unsafe extern "C" fn(*mut *const JniNativeInterface, JString, *const c_char),
-        get_array_length: unsafe extern "C" fn(*mut *const JniNativeInterface, JByteArray) -> JSize,
-        _pad1: [*const c_void; 12],
-        get_byte_array_elements: unsafe extern "C" fn(
+        ) -> *const u16,
+        pub release_string_chars:
+            unsafe extern "C" fn(*mut *const JniNativeInterface, JString, *const u16),
+        pub _pad_utf: [*const c_void; 4],
+        pub get_array_length:
+            unsafe extern "C" fn(*mut *const JniNativeInterface, JByteArray) -> JSize,
+        pub _pad1: [*const c_void; 12],
+        pub get_byte_array_elements: unsafe extern "C" fn(
             *mut *const JniNativeInterface,
             JByteArray,
             *mut JBoolean,
         ) -> *mut i8,
-        _pad2: [*const c_void; 7],
-        release_byte_array_elements:
+        pub _pad2: [*const c_void; 7],
+        pub release_byte_array_elements:
             unsafe extern "C" fn(*mut *const JniNativeInterface, JByteArray, *mut i8, i32),
     }
 
     pub type JniEnv = *mut *const JniNativeInterface;
 
-    unsafe fn jstring_to_rust(env: JniEnv, jstr: JString) -> String {
-        if env.is_null() || jstr.is_null() {
-            return String::new();
-        }
-        let table = &**env;
-        let ptr = (table.get_string_utf_chars)(env, jstr, std::ptr::null_mut());
-        if ptr.is_null() {
-            return String::new();
-        }
-        let out = CStr::from_ptr(ptr).to_string_lossy().into_owned();
-        (table.release_string_utf_chars)(env, jstr, ptr);
-        out
+    struct JStringCharsGuard {
+        env: JniEnv,
+        jstr: JString,
+        chars: *const u16,
     }
 
+    impl Drop for JStringCharsGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let table = &**self.env;
+                (table.release_string_chars)(self.env, self.jstr, self.chars);
+            }
+        }
+    }
+
+    struct JByteArrayGuard {
+        env: JniEnv,
+        arr: JByteArray,
+        elems: *mut i8,
+    }
+
+    impl Drop for JByteArrayGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let table = &**self.env;
+                // JNI_ABORT = 2 (no copy-back needed)
+                (table.release_byte_array_elements)(self.env, self.arr, self.elems, 2);
+            }
+        }
+    }
+
+    #[inline]
+    unsafe fn env_is_valid(env: JniEnv) -> bool {
+        !env.is_null() && !(*env).is_null()
+    }
+
+    /// Reads a Java `String` via UTF-16 (`GetStringChars`), returning `Err(())`
+    /// if a JNI getter fails (e.g. pending OOM exception).
+    unsafe fn jstring_to_rust(env: JniEnv, jstr: JString) -> Result<String, ()> {
+        if !env_is_valid(env) {
+            return Err(());
+        }
+        if jstr.is_null() {
+            return Ok(String::new());
+        }
+        let table = &**env;
+        let len = (table.get_string_length)(env, jstr);
+        if len < 0 {
+            return Err(());
+        }
+        if len == 0 {
+            return Ok(String::new());
+        }
+        let chars = (table.get_string_chars)(env, jstr, std::ptr::null_mut());
+        if chars.is_null() {
+            return Err(());
+        }
+        let _guard = JStringCharsGuard { env, jstr, chars };
+        let slice = std::slice::from_raw_parts(chars, len as usize);
+        Ok(String::from_utf16_lossy(slice))
+    }
+
+    /// Creates a Java `String` via UTF-16 (`NewString`) so 4-byte Unicode characters
+    /// (emojis, supplementary planes) never trigger ART CheckJNI Modified UTF-8 aborts.
     unsafe fn rust_to_jstring(env: JniEnv, s: &str) -> JString {
-        if env.is_null() {
+        if !env_is_valid(env) {
             return std::ptr::null_mut();
         }
-        let cstr = CString::new(s).unwrap_or_else(|_| CString::new("").unwrap());
+        let utf16: Vec<u16> = s.encode_utf16().collect();
+        let Ok(len) = JSize::try_from(utf16.len()) else {
+            return std::ptr::null_mut();
+        };
         let table = &**env;
-        (table.new_string_utf)(env, cstr.as_ptr())
+        (table.new_string)(env, utf16.as_ptr(), len)
     }
 
     #[no_mangle]
@@ -310,10 +390,20 @@ pub mod android_jni {
         j_link: JString,
         j_token: JString,
     ) -> JString {
-        let link = jstring_to_rust(env, j_link);
-        let token = jstring_to_rust(env, j_token);
-        let json = tunnel::start_global_tunnel_json(&link, &token);
-        rust_to_jstring(env, &json)
+        panic::catch_unwind(|| {
+            if !env_is_valid(env) {
+                return std::ptr::null_mut();
+            }
+            let Ok(link) = jstring_to_rust(env, j_link) else {
+                return std::ptr::null_mut();
+            };
+            let Ok(token) = jstring_to_rust(env, j_token) else {
+                return std::ptr::null_mut();
+            };
+            let json = tunnel::start_global_tunnel_json(&link, &token);
+            rust_to_jstring(env, &json)
+        })
+        .unwrap_or(std::ptr::null_mut())
     }
 
     #[no_mangle]
@@ -321,7 +411,7 @@ pub mod android_jni {
         _env: JniEnv,
         _obj: JObject,
     ) {
-        tunnel::stop_global_tunnel();
+        let _ = panic::catch_unwind(tunnel::stop_global_tunnel);
     }
 
     #[no_mangle]
@@ -329,7 +419,13 @@ pub mod android_jni {
         env: JniEnv,
         _obj: JObject,
     ) -> JString {
-        rust_to_jstring(env, crate::VERSION)
+        panic::catch_unwind(|| {
+            if !env_is_valid(env) {
+                return std::ptr::null_mut();
+            }
+            rust_to_jstring(env, crate::VERSION)
+        })
+        .unwrap_or(std::ptr::null_mut())
     }
 
     #[no_mangle]
@@ -339,10 +435,20 @@ pub mod android_jni {
         j_state: JString,
         j_event: JString,
     ) -> JString {
-        let state = jstring_to_rust(env, j_state);
-        let event = jstring_to_rust(env, j_event);
-        let json = reduce_event_json(&state, &event);
-        rust_to_jstring(env, &json)
+        panic::catch_unwind(|| {
+            if !env_is_valid(env) {
+                return std::ptr::null_mut();
+            }
+            let Ok(state) = jstring_to_rust(env, j_state) else {
+                return std::ptr::null_mut();
+            };
+            let Ok(event) = jstring_to_rust(env, j_event) else {
+                return std::ptr::null_mut();
+            };
+            let json = reduce_event_json(&state, &event);
+            rust_to_jstring(env, &json)
+        })
+        .unwrap_or(std::ptr::null_mut())
     }
 
     #[no_mangle]
@@ -351,23 +457,39 @@ pub mod android_jni {
         _obj: JObject,
         j_bytes: JByteArray,
     ) -> JString {
-        if env.is_null() || j_bytes.is_null() {
-            return rust_to_jstring(env, r#"{"ok":false,"error":"null byte array"}"#);
-        }
-        let table = &**env;
-        let len = (table.get_array_length)(env, j_bytes);
-        if len <= 0 {
-            return rust_to_jstring(env, r#"{"ok":false,"error":"empty byte array"}"#);
-        }
-        let elems = (table.get_byte_array_elements)(env, j_bytes, std::ptr::null_mut());
-        if elems.is_null() {
-            return rust_to_jstring(env, r#"{"ok":false,"error":"failed to read byte array"}"#);
-        }
-        let slice = std::slice::from_raw_parts(elems as *const u8, len as usize);
-        let json = decode_desktop_v2_json(slice);
-        // JNI_ABORT = 2 (no copy-back needed)
-        (table.release_byte_array_elements)(env, j_bytes, elems, 2);
-        rust_to_jstring(env, &json)
+        panic::catch_unwind(|| {
+            if !env_is_valid(env) {
+                return std::ptr::null_mut();
+            }
+            if j_bytes.is_null() {
+                return rust_to_jstring(env, r#"{"ok":false,"error":"null byte array"}"#);
+            }
+            let table = &**env;
+            let len = (table.get_array_length)(env, j_bytes);
+            if len <= 0 {
+                return rust_to_jstring(env, r#"{"ok":false,"error":"empty byte array"}"#);
+            }
+            let len_usize = len as usize;
+            if len_usize > MAX_PACKET_BYTES {
+                return rust_to_jstring(
+                    env,
+                    r#"{"ok":false,"error":"input buffer exceeds maximum packet size"}"#,
+                );
+            }
+            let elems = (table.get_byte_array_elements)(env, j_bytes, std::ptr::null_mut());
+            if elems.is_null() {
+                return std::ptr::null_mut();
+            }
+            let _guard = JByteArrayGuard {
+                env,
+                arr: j_bytes,
+                elems,
+            };
+            let slice = std::slice::from_raw_parts(elems as *const u8, len_usize);
+            let json = decode_desktop_v2_json(slice);
+            rust_to_jstring(env, &json)
+        })
+        .unwrap_or(std::ptr::null_mut())
     }
 }
 
@@ -388,7 +510,7 @@ mod tests {
     }
 
     #[test]
-    fn ffi_decode_desktop_v2_roundtrip() {
+    fn ffi_decode_desktop_v2_roundtrip_and_oversized_guard() {
         let pkt = DesktopV2Packet {
             header: DesktopV2FrameHeader {
                 ver: V2_WIRE_VERSION,
@@ -419,13 +541,39 @@ mod tests {
             assert_eq!(v["codecName"], "h264");
             assert_eq!(v["payloadLen"], 4);
             assert_eq!(v["header"]["seq"], 11);
+
+            // Oversized len must fail closed before slice::from_raw_parts
+            let ptr_big = PebbleCoreDecodeDesktopV2(wire.as_ptr(), MAX_PACKET_BYTES + 1);
+            let json_big = CStr::from_ptr(ptr_big).to_str().unwrap().to_owned();
+            BothubFreeString(ptr_big);
+            let v_big: serde_json::Value = serde_json::from_str(&json_big).unwrap();
+            assert_eq!(v_big["ok"], false);
+        }
+    }
+
+    #[test]
+    fn ffi_fails_closed_on_invalid_utf8_c_strings() {
+        let bad_utf8: [u8; 3] = [0xFF, 0xFE, 0x00];
+        unsafe {
+            let ptr = BothubStartTunnel(bad_utf8.as_ptr() as *const c_char, std::ptr::null());
+            let json = CStr::from_ptr(ptr).to_str().unwrap().to_owned();
+            BothubFreeString(ptr);
+            assert!(json.contains("invalid UTF-8"), "got: {json}");
+
+            let ptr2 = PebbleCoreReduceEventJson(
+                std::ptr::null(),
+                bad_utf8.as_ptr() as *const c_char,
+            );
+            let json2 = CStr::from_ptr(ptr2).to_str().unwrap().to_owned();
+            BothubFreeString(ptr2);
+            assert!(json2.contains("invalid UTF-8"), "got: {json2}");
         }
     }
 
     #[test]
     fn ffi_reduce_event_json_updates_state() {
         let ev = CString::new(
-            r#"{"seq":1,"event":"bot_created","payload":{"id":"b1","name":"PebbleBot","busy":false}}"#,
+            r#"{"seq":1,"event":"bot_created","payload":{"id":"b1","name":"PebbleBot 🚀","busy":false}}"#,
         )
         .unwrap();
         unsafe {
@@ -435,7 +583,7 @@ mod tests {
             let v: serde_json::Value = serde_json::from_str(&json).unwrap();
             assert_eq!(v["ok"], true);
             assert_eq!(v["outcome"]["status"], "applied");
-            assert_eq!(v["state"]["bots"]["b1"]["name"], "PebbleBot");
+            assert_eq!(v["state"]["bots"]["b1"]["name"], "PebbleBot 🚀");
         }
     }
 
@@ -453,5 +601,113 @@ mod tests {
             assert_eq!(v["token"], "test-token");
         }
         BothubStopTunnel();
+    }
+
+    #[cfg(any(target_os = "android", feature = "android-jni"))]
+    #[test]
+    fn jni_vtable_offsets_and_utf16_emoji_roundtrip() {
+        use android_jni::*;
+        use std::ffi::c_void;
+        use std::mem::{offset_of, size_of};
+
+        let ptr_sz = size_of::<*const c_void>();
+        assert_eq!(offset_of!(JniNativeInterface, new_string), 163 * ptr_sz);
+        assert_eq!(offset_of!(JniNativeInterface, get_string_length), 164 * ptr_sz);
+        assert_eq!(offset_of!(JniNativeInterface, get_string_chars), 165 * ptr_sz);
+        assert_eq!(offset_of!(JniNativeInterface, release_string_chars), 166 * ptr_sz);
+        assert_eq!(offset_of!(JniNativeInterface, get_array_length), 171 * ptr_sz);
+        assert_eq!(offset_of!(JniNativeInterface, get_byte_array_elements), 184 * ptr_sz);
+        assert_eq!(offset_of!(JniNativeInterface, release_byte_array_elements), 192 * ptr_sz);
+
+        unsafe extern "C" fn mock_new_string(
+            _env: *mut *const JniNativeInterface,
+            chars: *const u16,
+            len: JSize,
+        ) -> JString {
+            let v = std::slice::from_raw_parts(chars, len as usize).to_vec();
+            Box::into_raw(Box::new(v)) as JString
+        }
+        unsafe extern "C" fn mock_get_len(
+            _env: *mut *const JniNativeInterface,
+            s: JString,
+        ) -> JSize {
+            (*(s as *const Vec<u16>)).len() as JSize
+        }
+        unsafe extern "C" fn mock_get_chars(
+            _env: *mut *const JniNativeInterface,
+            s: JString,
+            _is_copy: *mut JBoolean,
+        ) -> *const u16 {
+            (*(s as *const Vec<u16>)).as_ptr()
+        }
+        unsafe extern "C" fn mock_rel_chars(
+            _env: *mut *const JniNativeInterface,
+            _s: JString,
+            _chars: *const u16,
+        ) {
+        }
+        unsafe extern "C" fn mock_arr_len(
+            _env: *mut *const JniNativeInterface,
+            _a: JByteArray,
+        ) -> JSize {
+            0
+        }
+        unsafe extern "C" fn mock_get_bytes(
+            _env: *mut *const JniNativeInterface,
+            _a: JByteArray,
+            _is_copy: *mut JBoolean,
+        ) -> *mut i8 {
+            std::ptr::null_mut()
+        }
+        unsafe extern "C" fn mock_rel_bytes(
+            _env: *mut *const JniNativeInterface,
+            _a: JByteArray,
+            _e: *mut i8,
+            _m: i32,
+        ) {
+        }
+
+        let table = JniNativeInterface {
+            _pad0: [std::ptr::null(); 163],
+            new_string: mock_new_string,
+            get_string_length: mock_get_len,
+            get_string_chars: mock_get_chars,
+            release_string_chars: mock_rel_chars,
+            _pad_utf: [std::ptr::null(); 4],
+            get_array_length: mock_arr_len,
+            _pad1: [std::ptr::null(); 12],
+            get_byte_array_elements: mock_get_bytes,
+            _pad2: [std::ptr::null(); 7],
+            release_byte_array_elements: mock_rel_bytes,
+        };
+        let mut table_ptr: *const JniNativeInterface = &table;
+        let env: JniEnv = &mut table_ptr;
+
+        let ev_utf16: Vec<u16> =
+            r#"{"seq":1,"event":"bot_created","payload":{"id":"b1","name":"Emoji 🚀🎉"}}"#
+                .encode_utf16()
+                .collect();
+        let j_ev = Box::into_raw(Box::new(ev_utf16)) as JString;
+
+        unsafe {
+            // Null env must safely return null without panicking
+            assert!(Java_ai_pebble_android_core_PebbleCoreBridge_nativeVersion(
+                std::ptr::null_mut(),
+                std::ptr::null_mut()
+            )
+            .is_null());
+
+            let out_jstr = Java_ai_pebble_android_core_PebbleCoreBridge_nativeReduceEventJson(
+                env,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                j_ev,
+            );
+            assert!(!out_jstr.is_null());
+            let out_vec = Box::from_raw(out_jstr as *mut Vec<u16>);
+            let out_str = String::from_utf16(&out_vec).expect("valid UTF-16 output");
+            assert!(out_str.contains("Emoji 🚀🎉"), "got: {out_str}");
+            let _ = Box::from_raw(j_ev as *mut Vec<u16>);
+        }
     }
 }

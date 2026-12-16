@@ -308,9 +308,18 @@ pub fn open_archive(
             Zeroizing::new(pt)
         }
         EXPORT_MODE_PLAIN => {
-            return af
+            if af.payload_sha512.trim().is_empty() {
+                return Err(VaultError::InvalidArchive(
+                    "missing payload_sha512 on plain archive".into(),
+                ));
+            }
+            let plain = af
                 .plain
-                .ok_or_else(|| VaultError::InvalidArchive("missing plain payload".into()));
+                .ok_or_else(|| VaultError::InvalidArchive("missing plain payload".into()))?;
+            Zeroizing::new(
+                serde_json::to_vec(&plain)
+                    .map_err(|e| VaultError::InvalidArchive(format!("marshal plain payload: {e}")))?,
+            )
         }
         other => {
             return Err(VaultError::InvalidArchive(format!(
@@ -425,5 +434,31 @@ mod tests {
 
         // Wrong passphrase fails
         assert!(open_archive(&pass_raw, "wrong-passphrase", None).is_err());
+    }
+
+    #[test]
+    fn plain_archive_verifies_payload_sha512_and_rejects_tampering() {
+        let entries = sample_entries();
+        let plain_raw = build_archive(entries.clone(), EXPORT_MODE_PLAIN, "", None, None).unwrap();
+        let opened = open_archive(&plain_raw, "", None).unwrap();
+        assert_eq!(opened.items, entries);
+
+        // Tamper with plain payload without updating payload_sha512
+        let mut af: ArchiveFile = serde_json::from_slice(&plain_raw).unwrap();
+        af.plain.as_mut().unwrap().items[0].secret.password = "tampered-password".into();
+        let tampered_raw = serde_json::to_vec(&af).unwrap();
+        assert!(matches!(
+            open_archive(&tampered_raw, "", None),
+            Err(VaultError::InvalidArchive(_))
+        ));
+
+        // Stripping payload_sha512 on plain archive also fails
+        let mut stripped_af: ArchiveFile = serde_json::from_slice(&plain_raw).unwrap();
+        stripped_af.payload_sha512.clear();
+        let stripped_raw = serde_json::to_vec(&stripped_af).unwrap();
+        assert!(matches!(
+            open_archive(&stripped_raw, "", None),
+            Err(VaultError::InvalidArchive(_))
+        ));
     }
 }

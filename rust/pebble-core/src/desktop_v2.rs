@@ -12,6 +12,11 @@ pub const V2_WIRE_VERSION: u8 = 0x02;
 pub const V2_FRAME_HEADER_LEN: usize = 36;
 pub const V2_FRAGMENT_HEADER_LEN: usize = 12;
 
+/// Hard safety caps for `NaluReassembler` to prevent OOM DoS from untrusted datagrams.
+pub const MAX_FRAGMENTS_PER_FRAME: u16 = 2048;
+pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_TOTAL_BUFFERED_BYTES: usize = 16 * 1024 * 1024;
+
 /// Desktop v2 message types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -111,6 +116,8 @@ pub enum DesktopV2Error {
     InvalidCodecString,
     TrailingCodecConfigBytes { remaining: usize },
     InvalidFragmentHeader,
+    FragmentLimitExceeded { count: u16, max: u16 },
+    BufferLimitExceeded { bytes: usize, max: usize },
     InvalidMtu(usize),
     InvalidHidDatagram,
     InvalidPliDatagram,
@@ -138,6 +145,12 @@ impl fmt::Display for DesktopV2Error {
                 write!(f, "trailing codec config bytes: {remaining}")
             }
             Self::InvalidFragmentHeader => write!(f, "invalid fragment datagram header"),
+            Self::FragmentLimitExceeded { count, max } => {
+                write!(f, "fragment count {count} exceeds maximum {max}")
+            }
+            Self::BufferLimitExceeded { bytes, max } => {
+                write!(f, "buffered frame size {bytes} exceeds maximum {max}")
+            }
             Self::InvalidMtu(mtu) => write!(f, "invalid datagram MTU: {mtu}"),
             Self::InvalidHidDatagram => write!(f, "invalid HID input datagram"),
             Self::InvalidPliDatagram => write!(f, "invalid PLI datagram"),
@@ -294,6 +307,18 @@ pub struct DesktopV2ParamSet {
     pub data: Vec<u8>,
 }
 
+/// Truncates a UTF-8 string to at most `max_bytes` on a valid UTF-8 char boundary.
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
 /// Codec configuration payload (matches `CodecConfigV2` / `DesktopV2CodecConfig`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -366,14 +391,14 @@ impl DesktopV2CodecConfig {
     }
 
     pub fn encode(&self) -> Vec<u8> {
-        let str_bytes = self.codec_str.as_bytes();
-        let str_len = str_bytes.len().min(255);
+        let str_bytes = truncate_utf8_bytes(&self.codec_str, 255).as_bytes();
+        let str_len = str_bytes.len();
         let desc_len = self.description.len().min(u16::MAX as usize);
         let ps_count = self.param_sets.len().min(255);
 
         let mut out = Vec::with_capacity(1 + str_len + 2 + desc_len + 1 + ps_count * 16);
         out.push(str_len as u8);
-        out.extend_from_slice(&str_bytes[..str_len]);
+        out.extend_from_slice(str_bytes);
         out.extend_from_slice(&(desc_len as u16).to_be_bytes());
         out.extend_from_slice(&self.description[..desc_len]);
         out.push(ps_count as u8);
@@ -391,7 +416,10 @@ impl DesktopV2CodecConfig {
         let mut cursor = 0usize;
         let mut count = 0usize;
         while cursor < payload.len() {
-            if cursor + 4 > payload.len() {
+            let Some(after_len) = cursor.checked_add(4) else {
+                return false;
+            };
+            if after_len > payload.len() {
                 return false;
             }
             let nal_len = u32::from_be_bytes([
@@ -400,11 +428,16 @@ impl DesktopV2CodecConfig {
                 payload[cursor + 2],
                 payload[cursor + 3],
             ]) as usize;
-            cursor += 4;
-            if nal_len == 0 || cursor + nal_len > payload.len() {
+            if nal_len == 0 {
                 return false;
             }
-            cursor += nal_len;
+            let Some(next) = after_len.checked_add(nal_len) else {
+                return false;
+            };
+            if next > payload.len() {
+                return false;
+            }
+            cursor = next;
             count += 1;
         }
         count > 0
@@ -412,7 +445,7 @@ impl DesktopV2CodecConfig {
 }
 
 // ---------------------------------------------------------------------------
-// NALU Datagram Fragmentation & Reassembly (sequence-wrap safe)
+// NALU Datagram Fragmentation & Reassembly (OOM-safe, sequence & epoch wrap-safe)
 // ---------------------------------------------------------------------------
 
 /// 12-byte big-endian fragment datagram header for UDP/QUIC datagram transport.
@@ -441,6 +474,12 @@ impl NaluFragmentHeader {
         let frag_count = u16::from_be_bytes([data[10], data[11]]);
         if frag_count == 0 || frag_index >= frag_count {
             return Err(DesktopV2Error::InvalidFragmentHeader);
+        }
+        if frag_count > MAX_FRAGMENTS_PER_FRAME {
+            return Err(DesktopV2Error::FragmentLimitExceeded {
+                count: frag_count,
+                max: MAX_FRAGMENTS_PER_FRAME,
+            });
         }
         Ok((
             Self {
@@ -481,8 +520,11 @@ pub fn fragment_packet(
     } else {
         packet_bytes.len().div_ceil(chunk_size)
     };
-    if total_chunks > u16::MAX as usize {
-        return Err(DesktopV2Error::InvalidMtu(max_datagram_size));
+    if total_chunks > MAX_FRAGMENTS_PER_FRAME as usize {
+        return Err(DesktopV2Error::FragmentLimitExceeded {
+            count: total_chunks.min(u16::MAX as usize) as u16,
+            max: MAX_FRAGMENTS_PER_FRAME,
+        });
     }
     let frag_count = total_chunks as u16;
     let mut out = Vec::with_capacity(total_chunks);
@@ -509,6 +551,12 @@ pub const fn seq_is_newer(a: u32, b: u32) -> bool {
     (a.wrapping_sub(b) as i32) > 0
 }
 
+/// Returns true if `new_epoch` is strictly newer than `cur_epoch` in modulo-2^16 epoch space.
+#[inline]
+pub const fn epoch_is_newer(new_epoch: u16, cur_epoch: u16) -> bool {
+    (new_epoch.wrapping_sub(cur_epoch) as i16) > 0
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReassemblerStats {
@@ -521,8 +569,8 @@ pub struct ReassemblerStats {
 #[derive(Debug)]
 struct PendingFrame {
     frag_count: u16,
-    received: usize,
-    parts: Vec<Option<Vec<u8>>>,
+    parts: BTreeMap<u16, Vec<u8>>,
+    buffered_bytes: usize,
     last_frag_index: Option<u16>,
 }
 
@@ -540,23 +588,37 @@ pub enum ReassembleOutcome {
     Ignored,
 }
 
-/// Out-of-order, sequence-wrap-safe NALU fragment reassembler.
+/// Out-of-order, OOM-safe, sequence-wrap and epoch-wrap-safe NALU fragment reassembler.
 #[derive(Debug)]
 pub struct NaluReassembler {
     max_inflight: usize,
+    max_frame_bytes: usize,
+    max_total_buffered_bytes: usize,
     current_epoch: Option<u16>,
     last_completed_seq: Option<u32>,
     pending: BTreeMap<u32, PendingFrame>,
+    total_buffered_bytes: usize,
     stats: ReassemblerStats,
 }
 
 impl NaluReassembler {
     pub fn new(max_inflight: usize) -> Self {
+        Self::with_limits(max_inflight, MAX_FRAME_BYTES, MAX_TOTAL_BUFFERED_BYTES)
+    }
+
+    pub fn with_limits(
+        max_inflight: usize,
+        max_frame_bytes: usize,
+        max_total_buffered_bytes: usize,
+    ) -> Self {
         Self {
             max_inflight: max_inflight.max(2),
+            max_frame_bytes: max_frame_bytes.max(V2_FRAME_HEADER_LEN),
+            max_total_buffered_bytes: max_total_buffered_bytes.max(max_frame_bytes.max(V2_FRAME_HEADER_LEN)),
             current_epoch: None,
             last_completed_seq: None,
             pending: BTreeMap::new(),
+            total_buffered_bytes: 0,
             stats: ReassemblerStats::default(),
         }
     }
@@ -565,20 +627,36 @@ impl NaluReassembler {
         self.stats
     }
 
+    pub fn buffered_bytes(&self) -> usize {
+        self.total_buffered_bytes
+    }
+
     pub fn reset(&mut self) {
         self.current_epoch = None;
         self.last_completed_seq = None;
         self.pending.clear();
+        self.total_buffered_bytes = 0;
     }
 
     pub fn push_datagram(&mut self, datagram: &[u8]) -> Result<ReassembleOutcome, DesktopV2Error> {
         let (hdr, payload) = NaluFragmentHeader::parse(datagram)?;
 
-        // Reset reassembler state on stream epoch change.
-        if self.current_epoch != Some(hdr.stream_epoch) {
-            self.pending.clear();
-            self.last_completed_seq = None;
-            self.current_epoch = Some(hdr.stream_epoch);
+        // Wrap-safe epoch handling: ignore stale epochs, reset only on strictly newer epochs.
+        match self.current_epoch {
+            None => {
+                self.current_epoch = Some(hdr.stream_epoch);
+            }
+            Some(cur) if hdr.stream_epoch == cur => {}
+            Some(cur) if epoch_is_newer(hdr.stream_epoch, cur) => {
+                self.pending.clear();
+                self.total_buffered_bytes = 0;
+                self.last_completed_seq = None;
+                self.current_epoch = Some(hdr.stream_epoch);
+            }
+            Some(_) => {
+                self.stats.duplicate_fragments += 1;
+                return Ok(ReassembleOutcome::Ignored);
+            }
         }
 
         // Drop fragments belonging to already-completed or older sequence numbers.
@@ -589,13 +667,75 @@ impl NaluReassembler {
             }
         }
 
+        if payload.len() > self.max_frame_bytes {
+            return Err(DesktopV2Error::BufferLimitExceeded {
+                bytes: payload.len(),
+                max: self.max_frame_bytes,
+            });
+        }
+
+        // Check existing entry for duplicate or mismatched frag_count / per-frame cap BEFORE evicting.
+        if let Some(existing) = self.pending.get(&hdr.frame_seq) {
+            if existing.frag_count != hdr.frag_count {
+                return Err(DesktopV2Error::InvalidFragmentHeader);
+            }
+            if existing.parts.contains_key(&hdr.frag_index) {
+                self.stats.duplicate_fragments += 1;
+                return Ok(ReassembleOutcome::Ignored);
+            }
+            let new_frame_bytes = existing
+                .buffered_bytes
+                .checked_add(payload.len())
+                .ok_or(DesktopV2Error::BufferLimitExceeded {
+                    bytes: usize::MAX,
+                    max: self.max_frame_bytes,
+                })?;
+            if new_frame_bytes > self.max_frame_bytes {
+                return Err(DesktopV2Error::BufferLimitExceeded {
+                    bytes: new_frame_bytes,
+                    max: self.max_frame_bytes,
+                });
+            }
+        }
+
         let mut dropped_any = false;
+
+        // Evict oldest pending frames if we exceed max_inflight or total buffered bytes.
         if !self.pending.contains_key(&hdr.frame_seq) && self.pending.len() >= self.max_inflight {
             if let Some(oldest_seq) = self.oldest_pending_seq() {
-                self.pending.remove(&oldest_seq);
+                if let Some(removed) = self.pending.remove(&oldest_seq) {
+                    self.total_buffered_bytes =
+                        self.total_buffered_bytes.saturating_sub(removed.buffered_bytes);
+                }
                 self.stats.frames_dropped_incomplete += 1;
                 dropped_any = true;
             }
+        }
+
+        while self
+            .total_buffered_bytes
+            .checked_add(payload.len())
+            .map(|n| n > self.max_total_buffered_bytes)
+            .unwrap_or(true)
+        {
+            let Some(oldest_seq) = self.oldest_pending_seq() else {
+                return Err(DesktopV2Error::BufferLimitExceeded {
+                    bytes: payload.len(),
+                    max: self.max_total_buffered_bytes,
+                });
+            };
+            if oldest_seq == hdr.frame_seq {
+                return Err(DesktopV2Error::BufferLimitExceeded {
+                    bytes: self.total_buffered_bytes.saturating_add(payload.len()),
+                    max: self.max_total_buffered_bytes,
+                });
+            }
+            if let Some(removed) = self.pending.remove(&oldest_seq) {
+                self.total_buffered_bytes =
+                    self.total_buffered_bytes.saturating_sub(removed.buffered_bytes);
+            }
+            self.stats.frames_dropped_incomplete += 1;
+            dropped_any = true;
         }
 
         let entry = self
@@ -603,20 +743,10 @@ impl NaluReassembler {
             .entry(hdr.frame_seq)
             .or_insert_with(|| PendingFrame {
                 frag_count: hdr.frag_count,
-                received: 0,
-                parts: vec![None; hdr.frag_count as usize],
+                parts: BTreeMap::new(),
+                buffered_bytes: 0,
                 last_frag_index: None,
             });
-
-        if entry.frag_count != hdr.frag_count {
-            return Err(DesktopV2Error::InvalidFragmentHeader);
-        }
-
-        let idx = hdr.frag_index as usize;
-        if entry.parts[idx].is_some() {
-            self.stats.duplicate_fragments += 1;
-            return Ok(ReassembleOutcome::Ignored);
-        }
 
         if let Some(prev_idx) = entry.last_frag_index {
             if hdr.frag_index < prev_idx {
@@ -624,28 +754,47 @@ impl NaluReassembler {
             }
         }
         entry.last_frag_index = Some(hdr.frag_index);
-        entry.parts[idx] = Some(payload.to_vec());
-        entry.received += 1;
+        entry.parts.insert(hdr.frag_index, payload.to_vec());
+        entry.buffered_bytes = entry.buffered_bytes.saturating_add(payload.len());
+        self.total_buffered_bytes = self.total_buffered_bytes.saturating_add(payload.len());
 
-        if entry.received < entry.frag_count as usize {
+        if entry.parts.len() < entry.frag_count as usize {
             return Ok(ReassembleOutcome::Pending {
                 needs_pli: dropped_any,
             });
         }
 
-        // Frame complete: concatenate fragments in index order.
+        // Frame complete: remove from pending, update buffered bytes, assemble with checked_add.
         let completed = self.pending.remove(&hdr.frame_seq).unwrap();
-        let total_len: usize = completed
-            .parts
-            .iter()
-            .map(|p| p.as_ref().map(|v| v.len()).unwrap_or(0))
-            .sum();
+        self.total_buffered_bytes = self
+            .total_buffered_bytes
+            .saturating_sub(completed.buffered_bytes);
+
+        let mut total_len = 0usize;
+        for part in completed.parts.values() {
+            total_len = total_len
+                .checked_add(part.len())
+                .ok_or(DesktopV2Error::BufferLimitExceeded {
+                    bytes: usize::MAX,
+                    max: self.max_frame_bytes,
+                })?;
+            if total_len > self.max_frame_bytes {
+                return Err(DesktopV2Error::BufferLimitExceeded {
+                    bytes: total_len,
+                    max: self.max_frame_bytes,
+                });
+            }
+        }
+
         let mut assembled = Vec::with_capacity(total_len);
-        for part in completed.parts.into_iter().flatten() {
+        for part in completed.parts.into_values() {
             assembled.extend_from_slice(&part);
         }
 
-        // Evict any older incomplete frames now superseded by this completed frame.
+        // Validate DesktopV2Packet BEFORE advancing last_completed_seq or frames_completed.
+        let packet = DesktopV2Packet::parse(&assembled)?;
+
+        // Evict any older incomplete frames now superseded by this validated completed frame.
         let older_seqs: Vec<u32> = self
             .pending
             .keys()
@@ -653,7 +802,10 @@ impl NaluReassembler {
             .filter(|&s| !seq_is_newer(s, hdr.frame_seq))
             .collect();
         for old in older_seqs {
-            self.pending.remove(&old);
+            if let Some(removed) = self.pending.remove(&old) {
+                self.total_buffered_bytes =
+                    self.total_buffered_bytes.saturating_sub(removed.buffered_bytes);
+            }
             self.stats.frames_dropped_incomplete += 1;
             dropped_any = true;
         }
@@ -661,7 +813,6 @@ impl NaluReassembler {
         self.last_completed_seq = Some(hdr.frame_seq);
         self.stats.frames_completed += 1;
 
-        let packet = DesktopV2Packet::parse(&assembled)?;
         Ok(ReassembleOutcome::Complete {
             packet,
             needs_pli: dropped_any,
@@ -753,11 +904,11 @@ pub fn encode_hid_datagram(seq: u32, event: &HidEvent) -> Vec<u8> {
             out.push(*modifiers);
         }
         HidEvent::TextUtf8 { text } => {
-            let bytes = text.as_bytes();
-            let len = bytes.len().min(u16::MAX as usize);
+            let safe = truncate_utf8_bytes(text, u16::MAX as usize);
+            let bytes = safe.as_bytes();
             out.push(0x05);
-            out.extend_from_slice(&(len as u16).to_be_bytes());
-            out.extend_from_slice(&bytes[..len]);
+            out.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+            out.extend_from_slice(bytes);
         }
     }
     out
@@ -882,9 +1033,31 @@ mod tests {
             .collect()
     }
 
+    fn make_video_pkt(epoch: u16, seq: u32, payload_len: usize) -> DesktopV2Packet {
+        DesktopV2Packet {
+            header: DesktopV2FrameHeader {
+                ver: V2_WIRE_VERSION,
+                msg_type: DesktopV2MsgType::VideoFrame,
+                codec: DesktopV2Codec::H264,
+                flags: DesktopV2Flags::KEY,
+                stream_epoch: epoch,
+                reserved: 0,
+                pts_us: u64::from(seq) * 16_666,
+                seq,
+                payload_len: payload_len as u32,
+                width: 1920,
+                height: 1080,
+                logical_w: 1920,
+                logical_h: 1080,
+                logical_x: 0,
+                logical_y: 0,
+            },
+            payload: vec![0xAB; payload_len],
+        }
+    }
+
     #[test]
     fn codec_config_matches_go_wire_vector() {
-        // Exact wire vector from internal/desktop/h264_test.go line 115
         let go_hex = concat!(
             "0b617663312e363430303238",
             "001401640028ffe1000567640028ac01000468ce3880",
@@ -900,6 +1073,26 @@ mod tests {
         assert_eq!(cfg.param_sets[0].nal_type, 7);
         assert_eq!(cfg.param_sets[1].nal_type, 8);
         assert_eq!(cfg.encode(), wire);
+    }
+
+    #[test]
+    fn codec_config_truncates_multibyte_utf8_safely() {
+        let long_emoji = "🚀".repeat(70); // 280 bytes
+        let cfg = DesktopV2CodecConfig {
+            codec_str: long_emoji,
+            description: vec![],
+            param_sets: vec![],
+        };
+        let wire = cfg.encode();
+        let parsed = DesktopV2CodecConfig::parse(&wire).expect("valid UTF-8 after truncation");
+        assert!(parsed.codec_str.len() <= 255);
+        assert_eq!(parsed.codec_str.len(), 252); // 63 * 4 bytes
+    }
+
+    #[test]
+    fn avcc_validator_handles_overflow_length_without_panicking() {
+        let malicious = vec![0xFF, 0xFF, 0xFF, 0xFF, 0x01];
+        assert!(!DesktopV2CodecConfig::validate_avcc_access_unit(&malicious));
     }
 
     #[test]
@@ -935,31 +1128,7 @@ mod tests {
     fn reassembler_handles_out_of_order_incomplete_and_seq_wrap() {
         let mut reassembler = NaluReassembler::new(4);
 
-        let make_pkt = |seq: u32, payload_len: usize| -> DesktopV2Packet {
-            DesktopV2Packet {
-                header: DesktopV2FrameHeader {
-                    ver: V2_WIRE_VERSION,
-                    msg_type: DesktopV2MsgType::VideoFrame,
-                    codec: DesktopV2Codec::H264,
-                    flags: DesktopV2Flags::KEY,
-                    stream_epoch: 7,
-                    reserved: 0,
-                    pts_us: u64::from(seq) * 16_666,
-                    seq,
-                    payload_len: payload_len as u32,
-                    width: 1920,
-                    height: 1080,
-                    logical_w: 1920,
-                    logical_h: 1080,
-                    logical_x: 0,
-                    logical_y: 0,
-                },
-                payload: vec![0xAB; payload_len],
-            }
-        };
-
-        // Frame near u32::MAX (0xFFFF_FFFE) arrives partially (incomplete)
-        let pkt_incomplete = make_pkt(u32::MAX - 1, 200);
+        let pkt_incomplete = make_video_pkt(7, u32::MAX - 1, 200);
         let frags_incomplete =
             fragment_packet(&pkt_incomplete.encode(), 7, u32::MAX - 1, 80).unwrap();
         assert!(frags_incomplete.len() >= 3);
@@ -968,9 +1137,7 @@ mod tests {
             ReassembleOutcome::Pending { needs_pli: false }
         );
 
-        // Next frame at u32::MAX arrives out-of-order and completes, evicting u32::MAX - 1
-        // 36-byte header + 180-byte payload = 216 bytes; chunk_size = 68 => 4 fragments
-        let pkt_max = make_pkt(u32::MAX, 180);
+        let pkt_max = make_video_pkt(7, u32::MAX, 180);
         let frags_max = fragment_packet(&pkt_max.encode(), 7, u32::MAX, 80).unwrap();
         assert_eq!(frags_max.len(), 4);
         assert_eq!(
@@ -981,7 +1148,6 @@ mod tests {
             reassembler.push_datagram(&frags_max[0]).unwrap(),
             ReassembleOutcome::Pending { needs_pli: false }
         );
-        // Duplicate fragment is ignored
         assert_eq!(
             reassembler.push_datagram(&frags_max[0]).unwrap(),
             ReassembleOutcome::Ignored
@@ -999,9 +1165,8 @@ mod tests {
             }
         );
 
-        // Wrapped sequence 0 is strictly newer than u32::MAX
         assert!(seq_is_newer(0, u32::MAX));
-        let pkt_wrap = make_pkt(0, 120);
+        let pkt_wrap = make_video_pkt(7, 0, 120);
         let frags_wrap = fragment_packet(&pkt_wrap.encode(), 7, 0, 80).unwrap();
         for (i, f) in frags_wrap.iter().enumerate() {
             let res = reassembler.push_datagram(f).unwrap();
@@ -1023,6 +1188,90 @@ mod tests {
         assert_eq!(stats.frames_dropped_incomplete, 1);
         assert_eq!(stats.duplicate_fragments, 1);
         assert!(stats.out_of_order_fragments >= 1);
+        assert_eq!(reassembler.buffered_bytes(), 0);
+    }
+
+    #[test]
+    fn reassembler_rejects_oom_frag_count_and_enforces_byte_caps() {
+        let mut reassembler = NaluReassembler::with_limits(4, 256, 400);
+
+        // Forged frag_count = 65535 must be rejected immediately without allocating
+        let forged = NaluFragmentHeader {
+            stream_epoch: 1,
+            frame_seq: 1,
+            frag_index: 0,
+            frag_count: u16::MAX,
+        };
+        let mut dgram = forged.encode().to_vec();
+        dgram.extend_from_slice(&[0xAA; 16]);
+        assert!(matches!(
+            reassembler.push_datagram(&dgram),
+            Err(DesktopV2Error::FragmentLimitExceeded { .. })
+        ));
+        assert_eq!(reassembler.buffered_bytes(), 0);
+
+        // Oversized single frame (> 256 bytes) rejected
+        let big_hdr_0 = NaluFragmentHeader {
+            stream_epoch: 1,
+            frame_seq: 2,
+            frag_index: 0,
+            frag_count: 2,
+        };
+        let mut d0 = big_hdr_0.encode().to_vec();
+        d0.extend_from_slice(&[0xBB; 200]);
+        assert_eq!(
+            reassembler.push_datagram(&d0).unwrap(),
+            ReassembleOutcome::Pending { needs_pli: false }
+        );
+
+        let big_hdr_1 = NaluFragmentHeader {
+            stream_epoch: 1,
+            frame_seq: 2,
+            frag_index: 1,
+            frag_count: 2,
+        };
+        let mut d1 = big_hdr_1.encode().to_vec();
+        d1.extend_from_slice(&[0xBB; 100]);
+        assert!(matches!(
+            reassembler.push_datagram(&d1),
+            Err(DesktopV2Error::BufferLimitExceeded { .. })
+        ));
+    }
+
+    #[test]
+    fn reassembler_ignores_stale_epoch_and_invalid_packet_does_not_bump_stats() {
+        let mut reassembler = NaluReassembler::new(4);
+
+        let pkt_epoch_5 = make_video_pkt(5, 10, 40);
+        let frags_5 = fragment_packet(&pkt_epoch_5.encode(), 5, 10, 200).unwrap();
+        assert_eq!(frags_5.len(), 1);
+        assert!(matches!(
+            reassembler.push_datagram(&frags_5[0]).unwrap(),
+            ReassembleOutcome::Complete { .. }
+        ));
+
+        // Stale epoch 4 is ignored and does NOT reset epoch 5 state
+        let pkt_epoch_4 = make_video_pkt(4, 1, 40);
+        let frags_4 = fragment_packet(&pkt_epoch_4.encode(), 4, 1, 200).unwrap();
+        assert_eq!(
+            reassembler.push_datagram(&frags_4[0]).unwrap(),
+            ReassembleOutcome::Ignored
+        );
+
+        // Invalid assembled payload fails parse without incrementing frames_completed
+        let bad_hdr = NaluFragmentHeader {
+            stream_epoch: 5,
+            frame_seq: 11,
+            frag_index: 0,
+            frag_count: 1,
+        };
+        let mut bad_dgram = bad_hdr.encode().to_vec();
+        bad_dgram.extend_from_slice(&[0xFF; 10]); // invalid DesktopV2Packet
+        assert!(reassembler.push_datagram(&bad_dgram).is_err());
+        assert_eq!(reassembler.stats().frames_completed, 1);
+
+        // Epoch wrap: u16::MAX -> 0 is strictly newer
+        assert!(epoch_is_newer(0, u16::MAX));
     }
 
     #[test]

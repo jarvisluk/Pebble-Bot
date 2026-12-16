@@ -343,10 +343,18 @@ impl QoSController {
         (floor, init, ceil)
     }
 
+    fn sanitize_non_negative_f64(v: Option<f64>) -> Option<f64> {
+        v.filter(|x| x.is_finite() && *x >= 0.0)
+    }
+
     pub fn step(&mut self, input: &QoSStepInput) -> QoSStepOutput {
         let now = input.now_ms;
         let prev_bitrate = self.cur_bitrate_kbps;
         let prev_preset = self.cur_preset;
+
+        let write_ms_opt = Self::sanitize_non_negative_f64(input.write_ms);
+        let rtt_ms_opt = Self::sanitize_non_negative_f64(input.rtt_ms);
+        let decoded_fps_opt = Self::sanitize_non_negative_f64(input.decoded_fps);
 
         let mut request_keyframe = false;
         if input.pli_requested {
@@ -360,9 +368,11 @@ impl QoSController {
             }
         }
 
-        let mut acted = false;
-
-        if let Some(write_ms) = input.write_ms {
+        // Phase 1: Update write telemetry and detect write-side congestion.
+        let mut write_congested = false;
+        let mut write_severe = false;
+        let mut write_healthy = false;
+        if let Some(write_ms) = write_ms_opt {
             self.frames_tracked += 1;
             if !self.ewma_init {
                 self.ewma_write_ms = write_ms;
@@ -393,42 +403,28 @@ impl QoSController {
             let catastrophic = write_ms >= CATASTROPHIC_WRITE_MS;
 
             if ewma_sustained || burst_slow || catastrophic {
-                self.apply_backoff(now, catastrophic);
-                acted = true;
+                write_congested = true;
+                write_severe = catastrophic;
             } else if write_ms <= HEALTHY_WRITE_MAX_MS && self.ewma_write_ms < EWMA_HEALTHY_MS {
-                let bad_ok = self
-                    .last_client_bad_ms
-                    .is_none_or(|t| now.saturating_sub(t) >= RAMP_INTERVAL_MS);
-                if bad_ok {
-                    self.at_floor_since_ms = None;
-                    if self.healthy_since_ms.is_none() {
-                        self.healthy_since_ms = Some(now);
-                    }
-                    self.maybe_ramp_up(now);
-                    acted = true;
-                }
+                write_healthy = true;
             } else if write_ms > 80.0 {
                 self.healthy_since_ms = Some(now);
             }
         }
 
-        if !acted && input.congestion_signal {
-            self.last_client_bad_ms = Some(now);
-            self.healthy_since_ms = Some(now);
-            self.apply_backoff(now, false);
-            acted = true;
-        }
-
-        if !acted
-            && (input.rtt_ms.is_some()
-                || input.dropped_frames.is_some()
-                || input.queue_depth.is_some()
-                || input.decoded_fps.is_some())
-        {
-            let rtt = input.rtt_ms.unwrap_or(0.0);
+        // Phase 2: Evaluate client feedback and explicit congestion signal BEFORE any ramp-up.
+        let mut client_congested = false;
+        let mut client_severe = false;
+        let mut client_healthy = false;
+        let has_client_feedback = rtt_ms_opt.is_some()
+            || input.dropped_frames.is_some()
+            || input.queue_depth.is_some()
+            || decoded_fps_opt.is_some();
+        if has_client_feedback {
+            let rtt = rtt_ms_opt.unwrap_or(0.0);
             let drops = input.dropped_frames.unwrap_or(0);
             let qdepth = input.queue_depth.unwrap_or(0);
-            let decoded_fps = input.decoded_fps.unwrap_or(0.0);
+            let decoded_fps = decoded_fps_opt.unwrap_or(0.0);
 
             let total = decoded_fps + drops as f64;
             let drop_ratio = if drops > 0 {
@@ -463,11 +459,30 @@ impl QoSController {
                     && rtt >= min_cong_rtt);
 
             if drop_ratio > 0.05 || qdepth >= 4 || rtt_congested {
-                let severe = rtt >= SEVERE_RTT_MS || drop_ratio >= 0.35 || qdepth >= 6;
+                client_congested = true;
+                client_severe = rtt >= SEVERE_RTT_MS || drop_ratio >= 0.35 || qdepth >= 6;
+            } else if decoded_fps >= 5.0
+                && drops == 0
+                && qdepth <= 1
+                && (rtt <= 0.0 || rtt < healthy_rtt)
+            {
+                client_healthy = true;
+            }
+        }
+
+        // Phase 3: Congestion ALWAYS takes precedence over ramp-up.
+        if write_congested || input.congestion_signal || client_congested {
+            if input.congestion_signal || client_congested {
                 self.last_client_bad_ms = Some(now);
                 self.healthy_since_ms = Some(now);
-                self.apply_backoff(now, severe);
-            } else if decoded_fps >= 5.0 && drops == 0 && qdepth <= 1 && (rtt <= 0.0 || rtt < healthy_rtt) {
+            }
+            self.apply_backoff(now, write_severe || client_severe);
+        } else if write_healthy || client_healthy {
+            let bad_ok = !write_healthy
+                || self
+                    .last_client_bad_ms
+                    .is_none_or(|t| now.saturating_sub(t) >= RAMP_INTERVAL_MS);
+            if bad_ok || client_healthy {
                 self.at_floor_since_ms = None;
                 if self.healthy_since_ms.is_none() {
                     self.healthy_since_ms = Some(now);
@@ -478,7 +493,7 @@ impl QoSController {
 
         let target_fps = self.cur_preset.target_fps();
         let frame_budget_ms = 1000.0 / target_fps as f64;
-        let budget_utilization = if frame_budget_ms > 0.0 {
+        let budget_utilization = if frame_budget_ms > 0.0 && self.ewma_write_ms.is_finite() {
             self.ewma_write_ms / frame_budget_ms
         } else {
             0.0
@@ -704,5 +719,76 @@ mod tests {
             pli_requested: true,
         });
         assert!(allowed_again.request_keyframe);
+    }
+
+    #[test]
+    fn healthy_write_does_not_suppress_congestion_signal_or_client_feedback() {
+        let mut qos = QoSController::new(TransportClass::Wan, Some("auto"), 1920, 1_000);
+        // Combined healthy write_ms + explicit congestion_signal must back off, not ramp up
+        let out = qos.step(&QoSStepInput {
+            now_ms: 4_000,
+            write_ms: Some(5.0),
+            frame_bytes: Some(10_000),
+            is_keyframe: false,
+            rtt_ms: None,
+            decoded_fps: None,
+            dropped_frames: None,
+            queue_depth: None,
+            congestion_signal: true,
+            pli_requested: false,
+        });
+        assert!(out.bitrate_changed);
+        assert_eq!(out.bitrate_kbps, 6_000);
+
+        // Combined healthy write_ms + severe client feedback (high RTT + drops) must back off
+        let out2 = qos.step(&QoSStepInput {
+            now_ms: 6_000,
+            write_ms: Some(5.0),
+            frame_bytes: Some(10_000),
+            is_keyframe: false,
+            rtt_ms: Some(600.0),
+            decoded_fps: Some(20.0),
+            dropped_frames: Some(15),
+            queue_depth: Some(7),
+            congestion_signal: false,
+            pli_requested: false,
+        });
+        assert!(out2.bitrate_changed);
+        assert_eq!(out2.bitrate_kbps, 3_500);
+    }
+
+    #[test]
+    fn non_finite_and_negative_f64_inputs_do_not_poison_state() {
+        let mut qos = QoSController::new(TransportClass::Wan, Some("high"), 1920, 1_000);
+        let out = qos.step(&QoSStepInput {
+            now_ms: 2_000,
+            write_ms: Some(f64::NAN),
+            frame_bytes: Some(1_000),
+            is_keyframe: false,
+            rtt_ms: Some(f64::INFINITY),
+            decoded_fps: Some(-10.0),
+            dropped_frames: None,
+            queue_depth: None,
+            congestion_signal: false,
+            pli_requested: false,
+        });
+        assert!(out.ewma_write_ms.is_finite());
+        assert!(out.budget_utilization.is_finite());
+        assert_eq!(out.frames_tracked, 0);
+
+        let out2 = qos.step(&QoSStepInput {
+            now_ms: 3_000,
+            write_ms: Some(-5.0),
+            frame_bytes: Some(1_000),
+            is_keyframe: false,
+            rtt_ms: Some(-20.0),
+            decoded_fps: Some(f64::NEG_INFINITY),
+            dropped_frames: None,
+            queue_depth: None,
+            congestion_signal: false,
+            pli_requested: false,
+        });
+        assert!(out2.ewma_write_ms.is_finite());
+        assert_eq!(out2.frames_tracked, 0);
     }
 }

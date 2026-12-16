@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -283,62 +284,94 @@ impl Identity {
         pq_public_key_fingerprint(&self.pq_public)
     }
 
+    /// Signs a raw message digest with the local ML-DSA-65 private key (empty context).
+    pub fn sign_pq_raw(&self, msg: &[u8]) -> Result<Vec<u8>, MeshError> {
+        let pq_sig = self
+            .pq_private
+            .try_sign(msg, b"")
+            .map_err(|e| MeshError::PqcAuthFailed(format!("sign ML-DSA-65: {e}")))?;
+        Ok(pq_sig.to_vec())
+    }
+
     /// Signs `(domain, msg)` with both Ed25519 and ML-DSA-65 over the shared SHA-256 transcript.
     pub fn sign_hybrid(&self, domain: &str, msg: &[u8]) -> Result<HybridSignature, MeshError> {
         let transcript = hybrid_sig_transcript(domain, msg);
         let ed_sig = self.ed_signing.sign(&transcript);
-        let pq_sig = self
-            .pq_private
-            .try_sign(&transcript, b"")
-            .map_err(|e| MeshError::PqcAuthFailed(format!("sign ML-DSA-65: {e}")))?;
+        let pq_sig = self.sign_pq_raw(&transcript)?;
         Ok(HybridSignature {
             ed25519: ed_sig.to_bytes().to_vec(),
-            mldsa65: pq_sig.to_vec(),
+            mldsa65: pq_sig,
         })
     }
 
-    /// Persists the identity in Go-compatible `mesh-identity.json` v2 format.
+    /// Persists the identity atomically in Go-compatible `mesh-identity.json` v2 format
+    /// with `0o700` directory and `0o600` temp file + `sync_all()` + `rename`.
     pub fn save(&self, path: &Path) -> Result<(), MeshError> {
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+                }
+            }
         }
+        let ed_seed = Zeroizing::new(self.ed_signing.to_bytes());
         let doc = PersistedIdentity {
             version: 2,
             peer_id: self.peer_id.to_string(),
-            seed_b64: BASE64.encode(self.ed_signing.to_bytes()),
+            seed_b64: BASE64.encode(*ed_seed),
             pq_alg: Some(PQ_SIGNATURE_ALGORITHM.to_string()),
             pq_seed_b64: Some(BASE64.encode(*self.pq_seed)),
             pq_pub_hash: Some(self.pq_public_key_fingerprint()),
         };
-        let mut raw = serde_json::to_vec_pretty(&doc)
-            .map_err(|e| MeshError::Serde(format!("encode mesh identity: {e}")))?;
+        let mut raw = Zeroizing::new(
+            serde_json::to_vec_pretty(&doc)
+                .map_err(|e| MeshError::Serde(format!("encode mesh identity: {e}")))?,
+        );
         raw.push(b'\n');
-        fs::write(path, raw)?;
+
+        let tmp = path.with_extension("json.tmp");
+        let mut opts = OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp)?;
+        if let Err(e) = f.write_all(&raw).and_then(|_| f.sync_all()) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        drop(f);
+        if let Err(e) = fs::rename(&tmp, path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
         }
         Ok(())
     }
 
     /// Loads an identity from a `mesh-identity.json` file.
     pub fn load(path: &Path) -> Result<Self, MeshError> {
-        let raw = fs::read(path)?;
+        let raw = Zeroizing::new(fs::read(path)?);
         let doc: PersistedIdentity = serde_json::from_slice(&raw)
             .map_err(|e| MeshError::Serde(format!("decode mesh identity: {e}")))?;
-        let seed_vec = BASE64
-            .decode(doc.seed_b64.trim())
-            .map_err(|e| MeshError::Serde(format!("decode seed: {e}")))?;
+        let seed_vec = Zeroizing::new(
+            BASE64
+                .decode(doc.seed_b64.trim())
+                .map_err(|e| MeshError::Serde(format!("decode seed: {e}")))?,
+        );
         if seed_vec.len() != 32 {
             return Err(MeshError::InvalidPeerId(format!(
                 "invalid Ed25519 seed length {}",
                 seed_vec.len()
             )));
         }
-        let mut seed = [0u8; 32];
+        let mut seed = Zeroizing::new([0u8; 32]);
         seed.copy_from_slice(&seed_vec);
-        let mut id = Self::from_ed25519_seed(seed)?;
+        let mut id = Self::from_ed25519_seed(*seed)?;
         if !doc.peer_id.is_empty() {
             let declared = PeerId::parse(&doc.peer_id)?;
             if declared != id.peer_id {
@@ -354,9 +387,11 @@ impl Identity {
                     return Err(MeshError::PqcAuthFailed(format!("unsupported pqAlg {alg:?}")));
                 }
             }
-            let pq_vec = BASE64
-                .decode(pq_seed_b64)
-                .map_err(|e| MeshError::Serde(format!("decode pqSeed: {e}")))?;
+            let pq_vec = Zeroizing::new(
+                BASE64
+                    .decode(pq_seed_b64)
+                    .map_err(|e| MeshError::Serde(format!("decode pqSeed: {e}")))?,
+            );
             if pq_vec.len() != 32 {
                 return Err(MeshError::PqcAuthFailed(format!(
                     "invalid pqSeed length {}",
@@ -455,10 +490,17 @@ pub struct ClusterManifest {
 impl fmt::Debug for ClusterManifest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ClusterManifest")
-            .field("revoked_count", &self.revoked.read().unwrap().len())
+            .field(
+                "revoked_count",
+                &self.revoked.read().unwrap_or_else(|e| e.into_inner()).len(),
+            )
             .field(
                 "allowlist_enabled",
-                &self.allowed.read().unwrap().is_some(),
+                &self
+                    .allowed
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_some(),
             )
             .finish()
     }
@@ -482,14 +524,14 @@ impl ClusterManifest {
     /// Enables an explicit allow-list mode; only peers in `allowed` (and not revoked) are authorized.
     pub fn set_allowed_peers(&self, peers: impl IntoIterator<Item = PeerId>) {
         let set: HashSet<PeerId> = peers.into_iter().filter(|p| !p.is_zero()).collect();
-        *self.allowed.write().unwrap() = Some(set);
+        *self.allowed.write().unwrap_or_else(|e| e.into_inner()) = Some(set);
     }
 
     pub fn allow(&self, peer: PeerId) {
         if peer.is_zero() {
             return;
         }
-        let mut guard = self.allowed.write().unwrap();
+        let mut guard = self.allowed.write().unwrap_or_else(|e| e.into_inner());
         guard.get_or_insert_with(HashSet::new).insert(peer);
     }
 
@@ -497,15 +539,24 @@ impl ClusterManifest {
         if peer.is_zero() {
             return;
         }
-        self.revoked.write().unwrap().insert(peer, SystemTime::now());
+        self.revoked
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(peer, SystemTime::now());
     }
 
     pub fn unrevoke(&self, peer: PeerId) {
-        self.revoked.write().unwrap().remove(&peer);
+        self.revoked
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&peer);
     }
 
     pub fn is_revoked(&self, peer: PeerId) -> bool {
-        self.revoked.read().unwrap().contains_key(&peer)
+        self.revoked
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&peer)
     }
 
     /// Returns `Ok(())` if `peer` is not revoked and (if an allowlist is configured) is allowed.
@@ -516,7 +567,7 @@ impl ClusterManifest {
         if self.is_revoked(peer) {
             return Err(MeshError::PeerRevoked(peer.short_string()));
         }
-        if let Some(ref set) = *self.allowed.read().unwrap() {
+        if let Some(ref set) = *self.allowed.read().unwrap_or_else(|e| e.into_inner()) {
             if !set.contains(&peer) {
                 return Err(MeshError::PeerUnauthorized(peer.short_string()));
             }
@@ -526,12 +577,19 @@ impl ClusterManifest {
 
     pub fn pin_pq_key(&self, peer: PeerId, pq_pub: ml_dsa_65::PublicKey) {
         if !peer.is_zero() {
-            self.pinned_pq_keys.write().unwrap().insert(peer, pq_pub);
+            self.pinned_pq_keys
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(peer, pq_pub);
         }
     }
 
     pub fn pinned_pq_key(&self, peer: PeerId) -> Option<ml_dsa_65::PublicKey> {
-        self.pinned_pq_keys.read().unwrap().get(&peer).cloned()
+        self.pinned_pq_keys
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&peer)
+            .cloned()
     }
 }
 

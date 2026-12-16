@@ -3,20 +3,31 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
+use ed25519_dalek::{Signature as EdSignature, Verifier as _};
+use fips204::ml_dsa_65;
+use fips204::traits::{SerDes, Verifier as _};
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use quinn::{Connection, Endpoint, IdleTimeout, RecvStream, SendStream, TransportConfig};
-use rcgen::{CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, KeyPair, KeyUsagePurpose, SanType};
+use rcgen::{
+    CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, KeyPair,
+    KeyUsagePurpose, SanType,
+};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
-use rustls::{DigitallySignedStruct, DistinguishedName as RustlsDn, Error as TlsError, SignatureScheme};
-use ed25519_dalek::{Signature as EdSignature, Verifier as _};
+use rustls::{
+    DigitallySignedStruct, DistinguishedName as RustlsDn, Error as TlsError, SignatureScheme,
+};
+use sha2::{Digest, Sha256};
 use x509_parser::prelude::*;
 use zeroize::Zeroizing;
 
 use crate::datagram::{decode_datagram, encode_datagram, DatagramHeader};
-use crate::identity::{ClusterManifest, Identity, PeerId, ALPN_PROTOCOL};
+use crate::identity::{
+    ClusterManifest, Identity, PeerId, ALPN_PROTOCOL, PQC_ATTEST_DOMAIN, PQC_EKM_LABEL,
+    PQ_SIGNATURE_ALGORITHM,
+};
 use crate::stream::{
     read_stream_kind, write_stream_kind, StreamKind, PING_REQUEST_LINE, PING_RESPONSE_LINE,
 };
@@ -24,6 +35,9 @@ use crate::MeshError;
 
 /// OID for Ed25519 (`1.3.101.112`).
 const OID_ED25519: &str = "1.3.101.112";
+const PQC_AUTH_MAX_MESSAGE_BYTES: usize = 16 * 1024;
+const PQC_AUTH_TIMEOUT: Duration = Duration::from_secs(12);
+const ERR_CODE_PQC_AUTH_FAILED: u32 = 0x401;
 
 /// Configuration for a `MeshNode`.
 pub struct MeshNodeConfig {
@@ -49,16 +63,21 @@ impl MeshNodeConfig {
     }
 }
 
-/// Active QUIC connection to a verified mesh peer.
+/// Active QUIC connection to a mutually attested (Ed25519 + ML-DSA-65 + PQ TLS KEX) mesh peer.
 #[derive(Clone)]
 pub struct MeshConnection {
     conn: Connection,
     peer_id: PeerId,
+    peer_pq_public: ml_dsa_65::PublicKey,
 }
 
 impl MeshConnection {
     pub fn peer_id(&self) -> PeerId {
         self.peer_id
+    }
+
+    pub fn peer_pq_public_key(&self) -> &ml_dsa_65::PublicKey {
+        &self.peer_pq_public
     }
 
     pub fn remote_addr(&self) -> SocketAddr {
@@ -145,7 +164,8 @@ impl MeshConnection {
     }
 }
 
-/// Pure-Rust QUIC Peer Capability Mesh Node (`quinn` + `rustls`, ALPN `pebble-mesh/1`).
+/// Pure-Rust QUIC Peer Capability Mesh Node (`quinn` + `rustls` with `aws-lc-rs` PQ `X25519MLKEM768` KEX,
+/// ALPN `pebble-mesh/1`, and mutual `StreamPQCAuth` ML-DSA-65 attestation).
 pub struct MeshNode {
     identity: Identity,
     manifest: Arc<ClusterManifest>,
@@ -159,7 +179,7 @@ impl MeshNode {
     /// Binds a QUIC UDP socket and starts listening for mutual-TLS mesh connections.
     pub fn bind(cfg: MeshNodeConfig) -> Result<Self, MeshError> {
         let (cert_der, key_pkcs8_der) = generate_ephemeral_ed25519_cert(&cfg.identity)?;
-        let provider = tls_crypto_provider();
+        let provider = pq_crypto_provider();
 
         let client_verifier = Arc::new(MeshPeerVerifier {
             expected_peer: None,
@@ -214,14 +234,14 @@ impl MeshNode {
             .map_err(|e| MeshError::Transport(format!("local_addr: {e}")))
     }
 
-    /// Connects to a remote mesh peer over QUIC with mutual Ed25519 TLS 1.3 authentication
-    /// and ALPN `pebble-mesh/1`.
+    /// Connects to a remote mesh peer over QUIC with mutual Ed25519 TLS 1.3 authentication,
+    /// `X25519MLKEM768` PQ KEX, ALPN `pebble-mesh/1`, and mutual `StreamPQCAuth (0x09)` ML-DSA-65 attestation.
     pub async fn connect_peer(
         &self,
         addr: SocketAddr,
         expected_peer: Option<PeerId>,
     ) -> Result<MeshConnection, MeshError> {
-        let provider = tls_crypto_provider();
+        let provider = pq_crypto_provider();
         let server_verifier = Arc::new(MeshPeerVerifier {
             expected_peer,
             manifest: Arc::clone(&self.manifest),
@@ -258,10 +278,32 @@ impl MeshNode {
             .await
             .map_err(|e| MeshError::Transport(format!("quic handshake failed: {e}")))?;
         let peer_id = extract_peer_id_from_connection(&conn)?;
-        Ok(MeshConnection { conn, peer_id })
+
+        let peer_pq_public = match tokio::time::timeout(
+            PQC_AUTH_TIMEOUT,
+            perform_client_pqc_attestation(&self.identity, &self.manifest, &conn, peer_id),
+        )
+        .await
+        {
+            Ok(Ok(pk)) => pk,
+            Ok(Err(err)) => {
+                conn.close(ERR_CODE_PQC_AUTH_FAILED.into(), b"pqc attestation failed");
+                return Err(err);
+            }
+            Err(_) => {
+                conn.close(ERR_CODE_PQC_AUTH_FAILED.into(), b"pqc attestation timeout");
+                return Err(MeshError::PqcAuthFailed("attestation timeout".into()));
+            }
+        };
+
+        Ok(MeshConnection {
+            conn,
+            peer_id,
+            peer_pq_public,
+        })
     }
 
-    /// Accepts the next inbound QUIC peer connection.
+    /// Accepts the next inbound QUIC peer connection and completes mutual `StreamPQCAuth (0x09)` attestation.
     pub async fn accept(&self) -> Result<MeshConnection, MeshError> {
         let incoming = self
             .endpoint
@@ -272,7 +314,29 @@ impl MeshNode {
             .await
             .map_err(|e| MeshError::Transport(format!("accept handshake failed: {e}")))?;
         let peer_id = extract_peer_id_from_connection(&conn)?;
-        Ok(MeshConnection { conn, peer_id })
+
+        let peer_pq_public = match tokio::time::timeout(
+            PQC_AUTH_TIMEOUT,
+            perform_server_pqc_attestation(&self.identity, &self.manifest, &conn, peer_id),
+        )
+        .await
+        {
+            Ok(Ok(pk)) => pk,
+            Ok(Err(err)) => {
+                conn.close(ERR_CODE_PQC_AUTH_FAILED.into(), b"pqc attestation failed");
+                return Err(err);
+            }
+            Err(_) => {
+                conn.close(ERR_CODE_PQC_AUTH_FAILED.into(), b"pqc attestation timeout");
+                return Err(MeshError::PqcAuthFailed("attestation timeout".into()));
+            }
+        };
+
+        Ok(MeshConnection {
+            conn,
+            peer_id,
+            peer_pq_public,
+        })
     }
 
     pub fn close(&self) {
@@ -280,10 +344,13 @@ impl MeshNode {
     }
 }
 
-/// Returns the ring-backed rustls CryptoProvider.
-#[allow(deprecated)]
-fn tls_crypto_provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
+/// Returns the `aws-lc-rs` rustls `CryptoProvider` with `X25519MLKEM768` PQ KEX prioritized first.
+fn pq_crypto_provider() -> Arc<CryptoProvider> {
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    let pq_kx = rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768;
+    provider.kx_groups.retain(|g| g.name() != pq_kx.name());
+    provider.kx_groups.insert(0, pq_kx);
+    Arc::new(provider)
 }
 
 fn default_transport_config() -> TransportConfig {
@@ -295,6 +362,254 @@ fn default_transport_config() -> TransportConfig {
         cfg.max_idle_timeout(Some(timeout));
     }
     cfg
+}
+
+// --- Mutual StreamPQCAuth (0x09) CBOR + ML-DSA-65 Attestation ---
+
+struct PqcAttestMessage {
+    alg: String,
+    pq_pub_key: Vec<u8>,
+    signature: Vec<u8>,
+}
+
+fn pqc_attest_transcript(
+    role: &str,
+    ekm: &[u8; 32],
+    signer_peer: PeerId,
+    remote_peer: PeerId,
+    pq_pub_bytes: &[u8],
+) -> [u8; 32] {
+    let pub_hash = Sha256::digest(pq_pub_bytes);
+    let mut h = Sha256::new();
+    h.update(PQC_ATTEST_DOMAIN.as_bytes());
+    h.update(role.as_bytes());
+    h.update(b":");
+    h.update(ekm);
+    h.update(signer_peer.as_bytes());
+    h.update(remote_peer.as_bytes());
+    h.update(pub_hash);
+    let digest = h.finalize();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    out
+}
+
+fn build_pqc_attest_message(
+    id: &Identity,
+    role: &str,
+    ekm: &[u8; 32],
+    remote_peer: PeerId,
+) -> Result<PqcAttestMessage, MeshError> {
+    let pub_bytes = id.pq_public_key_bytes().to_vec();
+    let digest = pqc_attest_transcript(role, ekm, id.peer_id(), remote_peer, &pub_bytes);
+    let sig = id.sign_pq_raw(&digest)?;
+    Ok(PqcAttestMessage {
+        alg: PQ_SIGNATURE_ALGORITHM.to_string(),
+        pq_pub_key: pub_bytes,
+        signature: sig,
+    })
+}
+
+fn verify_pqc_attest_message(
+    msg: &PqcAttestMessage,
+    role: &str,
+    ekm: &[u8; 32],
+    signer_peer: PeerId,
+    local_peer: PeerId,
+) -> Result<ml_dsa_65::PublicKey, MeshError> {
+    if msg.alg != PQ_SIGNATURE_ALGORITHM {
+        return Err(MeshError::PqcAuthFailed(format!(
+            "unsupported algorithm {:?}",
+            msg.alg
+        )));
+    }
+    let pk_arr: [u8; ml_dsa_65::PK_LEN] = msg.pq_pub_key.clone().try_into().map_err(|v: Vec<u8>| {
+        MeshError::PqcAuthFailed(format!("invalid ML-DSA-65 public key length {}", v.len()))
+    })?;
+    let pq_pub = ml_dsa_65::PublicKey::try_from_bytes(pk_arr)
+        .map_err(|e| MeshError::PqcAuthFailed(format!("invalid ML-DSA-65 public key: {e}")))?;
+
+    let sig_arr: [u8; ml_dsa_65::SIG_LEN] = msg.signature.clone().try_into().map_err(|v: Vec<u8>| {
+        MeshError::PqcAuthFailed(format!("invalid ML-DSA-65 signature length {}", v.len()))
+    })?;
+    let digest = pqc_attest_transcript(role, ekm, signer_peer, local_peer, &msg.pq_pub_key);
+    if !pq_pub.verify(&digest, &sig_arr, b"") {
+        return Err(MeshError::PqcAuthFailed(
+            "ML-DSA-65 attestation signature invalid".into(),
+        ));
+    }
+    Ok(pq_pub)
+}
+
+/// Encodes `PqcAttestMessage` as a CBOR integer-keyed map `{1: alg, 2: pqPubKey, 3: signature}`
+/// matching Go `cbor:"1,keyasint"` / `cbor:"2,keyasint"` / `cbor:"3,keyasint"`.
+fn encode_pqc_attest_cbor(msg: &PqcAttestMessage) -> Result<Vec<u8>, MeshError> {
+    use ciborium::Value;
+    let map = Value::Map(vec![
+        (Value::Integer(1.into()), Value::Text(msg.alg.clone())),
+        (Value::Integer(2.into()), Value::Bytes(msg.pq_pub_key.clone())),
+        (Value::Integer(3.into()), Value::Bytes(msg.signature.clone())),
+    ]);
+    let mut raw = Vec::new();
+    ciborium::into_writer(&map, &mut raw)
+        .map_err(|e| MeshError::PqcAuthFailed(format!("encode attestation cbor: {e}")))?;
+    if raw.is_empty() || raw.len() > PQC_AUTH_MAX_MESSAGE_BYTES {
+        return Err(MeshError::PqcAuthFailed(format!(
+            "attestation size {} out of bounds",
+            raw.len()
+        )));
+    }
+    Ok(raw)
+}
+
+fn decode_pqc_attest_cbor(raw: &[u8]) -> Result<PqcAttestMessage, MeshError> {
+    use ciborium::Value;
+    let val: Value = ciborium::from_reader(raw)
+        .map_err(|e| MeshError::PqcAuthFailed(format!("decode attestation cbor: {e}")))?;
+    let entries = match val {
+        Value::Map(m) => m,
+        _ => return Err(MeshError::PqcAuthFailed("attestation CBOR not a map".into())),
+    };
+    let mut alg = None;
+    let mut pq_pub_key = None;
+    let mut signature = None;
+    for (k, v) in entries {
+        if let Value::Integer(int) = k {
+            let key_i128: i128 = int.into();
+            match key_i128 {
+                1 => {
+                    if let Value::Text(s) = v {
+                        alg = Some(s);
+                    }
+                }
+                2 => {
+                    if let Value::Bytes(b) = v {
+                        pq_pub_key = Some(b);
+                    }
+                }
+                3 => {
+                    if let Value::Bytes(b) = v {
+                        signature = Some(b);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(PqcAttestMessage {
+        alg: alg.ok_or_else(|| MeshError::PqcAuthFailed("missing attestation alg".into()))?,
+        pq_pub_key: pq_pub_key
+            .ok_or_else(|| MeshError::PqcAuthFailed("missing attestation pqPubKey".into()))?,
+        signature: signature
+            .ok_or_else(|| MeshError::PqcAuthFailed("missing attestation signature".into()))?,
+    })
+}
+
+async fn write_pqc_attest_message(
+    send: &mut SendStream,
+    msg: &PqcAttestMessage,
+) -> Result<(), MeshError> {
+    let body = encode_pqc_attest_cbor(msg)?;
+    let mut pkt = Vec::with_capacity(4 + body.len());
+    pkt.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    pkt.extend_from_slice(&body);
+    send.write_all(&pkt)
+        .await
+        .map_err(|e| MeshError::PqcAuthFailed(format!("write attestation: {e}")))?;
+    Ok(())
+}
+
+async fn read_pqc_attest_message(recv: &mut RecvStream) -> Result<PqcAttestMessage, MeshError> {
+    let mut hdr = [0u8; 4];
+    recv.read_exact(&mut hdr)
+        .await
+        .map_err(|e| MeshError::PqcAuthFailed(format!("read attestation header: {e}")))?;
+    let len = u32::from_be_bytes(hdr) as usize;
+    if len == 0 || len > PQC_AUTH_MAX_MESSAGE_BYTES {
+        return Err(MeshError::PqcAuthFailed(format!(
+            "attestation length {len} out of bounds"
+        )));
+    }
+    let mut body = vec![0u8; len];
+    recv.read_exact(&mut body)
+        .await
+        .map_err(|e| MeshError::PqcAuthFailed(format!("read attestation body: {e}")))?;
+    decode_pqc_attest_cbor(&body)
+}
+
+fn export_pqc_ekm(conn: &Connection) -> Result<[u8; 32], MeshError> {
+    let mut ekm = [0u8; 32];
+    conn.export_keying_material(&mut ekm, PQC_EKM_LABEL.as_bytes(), &[])
+        .map_err(|_| MeshError::PqcAuthFailed("export TLS keying material failed".into()))?;
+    Ok(ekm)
+}
+
+fn check_pinned_pq_key(
+    manifest: &ClusterManifest,
+    peer_id: PeerId,
+    presented: &ml_dsa_65::PublicKey,
+) -> Result<(), MeshError> {
+    if let Some(pinned) = manifest.pinned_pq_key(peer_id) {
+        if pinned.into_bytes() != presented.clone().into_bytes() {
+            return Err(MeshError::PqcAuthFailed(format!(
+                "peer {} presented ML-DSA-65 key does not match pinned key",
+                peer_id.short_string()
+            )));
+        }
+    }
+    Ok(())
+}
+
+async fn perform_client_pqc_attestation(
+    id: &Identity,
+    manifest: &ClusterManifest,
+    conn: &Connection,
+    peer_id: PeerId,
+) -> Result<ml_dsa_65::PublicKey, MeshError> {
+    let ekm = export_pqc_ekm(conn)?;
+    let cli_msg = build_pqc_attest_message(id, "client", &ekm, peer_id)?;
+
+    let (mut send, mut recv) = conn
+        .open_bi()
+        .await
+        .map_err(|e| MeshError::PqcAuthFailed(format!("open attestation stream: {e}")))?;
+    write_stream_kind(&mut send, StreamKind::PqcAuth).await?;
+    write_pqc_attest_message(&mut send, &cli_msg).await?;
+    send.finish()
+        .map_err(|e| MeshError::PqcAuthFailed(format!("finish attestation stream: {e}")))?;
+
+    let srv_msg = read_pqc_attest_message(&mut recv).await?;
+    let srv_pq_pub = verify_pqc_attest_message(&srv_msg, "server", &ekm, peer_id, id.peer_id())?;
+    check_pinned_pq_key(manifest, peer_id, &srv_pq_pub)?;
+    Ok(srv_pq_pub)
+}
+
+async fn perform_server_pqc_attestation(
+    id: &Identity,
+    manifest: &ClusterManifest,
+    conn: &Connection,
+    peer_id: PeerId,
+) -> Result<ml_dsa_65::PublicKey, MeshError> {
+    let ekm = export_pqc_ekm(conn)?;
+    let (mut send, mut recv) = conn
+        .accept_bi()
+        .await
+        .map_err(|e| MeshError::PqcAuthFailed(format!("accept attestation stream: {e}")))?;
+    let kind = read_stream_kind(&mut recv).await?;
+    if kind != StreamKind::PqcAuth {
+        return Err(MeshError::PqcAuthFailed(format!(
+            "expected StreamPQCAuth (0x09), got {kind}"
+        )));
+    }
+    let cli_msg = read_pqc_attest_message(&mut recv).await?;
+    let cli_pq_pub = verify_pqc_attest_message(&cli_msg, "client", &ekm, peer_id, id.peer_id())?;
+    check_pinned_pq_key(manifest, peer_id, &cli_pq_pub)?;
+
+    let srv_msg = build_pqc_attest_message(id, "server", &ekm, peer_id)?;
+    write_pqc_attest_message(&mut send, &srv_msg).await?;
+    send.finish()
+        .map_err(|e| MeshError::PqcAuthFailed(format!("finish server attestation: {e}")))?;
+    Ok(cli_pq_pub)
 }
 
 /// Splits a 64-hex-char `PeerId` into two 32-char DNS labels (`<= 63` bytes per RFC 1035)
@@ -331,7 +646,7 @@ fn generate_ephemeral_ed25519_cert(
     let peer_hex = identity.peer_id().to_string();
     let mut params = CertificateParams::default();
     let mut dn = DistinguishedName::new();
-    dn.push(DnType::CommonName, peer_hex.clone());
+    dn.push(DnType::CommonName, peer_hex);
     params.distinguished_name = dn;
     let san_peer = peer_sni_name(identity.peer_id())
         .try_into()
@@ -541,22 +856,33 @@ mod tests {
         let client_id = Identity::generate().unwrap();
         let server_peer = server_id.peer_id();
         let client_peer = client_id.peer_id();
+        let server_pq = server_id.pq_public_key().clone();
+        let client_pq = client_id.pq_public_key().clone();
 
-        let server = MeshNode::bind(MeshNodeConfig::new(
-            server_id,
-            "127.0.0.1:0".parse().unwrap(),
-        ))
+        let server_manifest = Arc::new(ClusterManifest::default());
+        server_manifest.pin_pq_key(client_peer, client_pq.clone());
+        let client_manifest = Arc::new(ClusterManifest::default());
+        client_manifest.pin_pq_key(server_peer, server_pq.clone());
+
+        let server = MeshNode::bind(
+            MeshNodeConfig::new(server_id, "127.0.0.1:0".parse().unwrap())
+                .with_manifest(server_manifest),
+        )
         .unwrap();
-        let client = MeshNode::bind(MeshNodeConfig::new(
-            client_id,
-            "127.0.0.1:0".parse().unwrap(),
-        ))
+        let client = MeshNode::bind(
+            MeshNodeConfig::new(client_id, "127.0.0.1:0".parse().unwrap())
+                .with_manifest(client_manifest),
+        )
         .unwrap();
         let server_addr = server.local_addr().unwrap();
 
         let server_task = tokio::spawn(async move {
-            let conn = server.accept().await.expect("server accept");
+            let conn = server.accept().await.expect("server accept + PQ attest");
             assert_eq!(conn.peer_id(), client_peer);
+            assert_eq!(
+                conn.peer_pq_public_key().clone().into_bytes(),
+                client_pq.into_bytes()
+            );
             assert_eq!(conn.alpn().as_deref(), Some(ALPN_PROTOCOL));
 
             // 1. Handle ControlRpc ping stream
@@ -615,8 +941,12 @@ mod tests {
         let conn = client
             .connect_peer(server_addr, Some(server_peer))
             .await
-            .expect("client connect");
+            .expect("client connect + PQ attest");
         assert_eq!(conn.peer_id(), server_peer);
+        assert_eq!(
+            conn.peer_pq_public_key().clone().into_bytes(),
+            server_pq.into_bytes()
+        );
         assert_eq!(conn.alpn().as_deref(), Some(ALPN_PROTOCOL));
         assert!(
             conn.max_datagram_size().unwrap_or(0) >= 1000,
@@ -692,8 +1022,6 @@ mod tests {
             server.close();
         });
 
-        // In QUIC TLS 1.3, client handshake may complete before server's client-cert
-        // rejection CONNECTION_CLOSE arrives; either connect or the first stream fails.
         match client.connect_peer(server_addr, Some(server_peer)).await {
             Err(_) => {}
             Ok(conn) => {
@@ -703,6 +1031,54 @@ mod tests {
                 );
             }
         }
+
+        client.close();
+        server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn loopback_quic_rejects_mismatched_pinned_pq_key() {
+        let server_id = Identity::generate().unwrap();
+        let client_id = Identity::generate().unwrap();
+        let unrelated_id = Identity::generate().unwrap();
+        let server_peer = server_id.peer_id();
+        let client_peer = client_id.peer_id();
+
+        // Server pins an UNRELATED ML-DSA-65 public key for client_peer
+        let server_manifest = Arc::new(ClusterManifest::default());
+        server_manifest.pin_pq_key(client_peer, unrelated_id.pq_public_key().clone());
+
+        let server = MeshNode::bind(
+            MeshNodeConfig::new(server_id, "127.0.0.1:0".parse().unwrap())
+                .with_manifest(server_manifest),
+        )
+        .unwrap();
+        let server_addr = server.local_addr().unwrap();
+
+        let client = MeshNode::bind(MeshNodeConfig::new(
+            client_id,
+            "127.0.0.1:0".parse().unwrap(),
+        ))
+        .unwrap();
+
+        let server_task = tokio::spawn(async move {
+            let err = server
+                .accept()
+                .await
+                .err()
+                .expect("mismatched pinned PQ key must be rejected");
+            assert!(
+                matches!(err, MeshError::PqcAuthFailed(_)),
+                "expected PqcAuthFailed, got {err:?}"
+            );
+            server.close();
+        });
+
+        let client_res = client.connect_peer(server_addr, Some(server_peer)).await;
+        assert!(
+            client_res.is_err(),
+            "client must fail attestation when server rejects mismatched pinned PQ key"
+        );
 
         client.close();
         server_task.await.unwrap();

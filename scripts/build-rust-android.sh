@@ -19,7 +19,16 @@ if ! command -v cargo >/dev/null 2>&1; then
   exit 1
 fi
 
-IFS=',' read -r -a ABIS <<< "$RAW_ABIS"
+ABIS_NORM="$(printf '%s' "$RAW_ABIS" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -v '^$' | sort -u | paste -sd, - || true)"
+if [ -z "$ABIS_NORM" ]; then
+  ABIS_NORM="arm64-v8a,x86_64"
+fi
+
+IFS=',' read -r -a ABIS <<< "$ABIS_NORM"
+if [ "${#ABIS[@]}" -eq 0 ]; then
+  ABIS=("arm64-v8a" "x86_64")
+fi
+
 for abi in "${ABIS[@]}"; do
   case "$abi" in
     arm64-v8a|x86_64) ;;
@@ -41,7 +50,7 @@ fi
 
 NDK="${ANDROID_NDK_HOME:-}"
 if [ -z "$NDK" ] && [ -n "$ANDROID_SDK" ] && [ -d "$ANDROID_SDK/ndk" ]; then
-  NDK="$(find "$ANDROID_SDK/ndk" -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)"
+  NDK="$(find "$ANDROID_SDK/ndk" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)"
 fi
 if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
   echo "ERROR: ANDROID_NDK_HOME (or ANDROID_HOME/ndk) is not set" >&2

@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
@@ -170,7 +171,13 @@ pub fn encapsulate_hybrid(
 
     let eph_priv = X25519StaticSecret::random_from_rng(OsRng);
     let eph_pub = X25519PublicKey::from(&eph_priv);
-    let ss_ecdh = Zeroizing::new(eph_priv.diffie_hellman(&x_pub).to_bytes());
+    let ss_ecdh_raw = eph_priv.diffie_hellman(&x_pub);
+    if !ss_ecdh_raw.was_contributory() {
+        return Err(VaultError::Crypto(
+            "non-contributory X25519 shared secret".into(),
+        ));
+    }
+    let ss_ecdh = Zeroizing::new(ss_ecdh_raw.to_bytes());
 
     let (ss_pq_obj, ct_pq_obj) = pq_pub
         .try_encaps()
@@ -273,7 +280,13 @@ pub fn decapsulate_hybrid(
         .map_err(|e| VaultError::InvalidInput(format!("decode hybrid ciphertext: {e}")))?;
 
     let x_secret = priv_key.x25519_secret();
-    let ss_ecdh = Zeroizing::new(x_secret.diffie_hellman(&eph_pub).to_bytes());
+    let ss_ecdh_raw = x_secret.diffie_hellman(&eph_pub);
+    if !ss_ecdh_raw.was_contributory() {
+        return Err(VaultError::Crypto(
+            "non-contributory X25519 shared secret".into(),
+        ));
+    }
+    let ss_ecdh = Zeroizing::new(ss_ecdh_raw.to_bytes());
     let dk = priv_key.mlkem_decaps_key();
     let ss_pq = Zeroizing::new(
         dk.try_decaps(&ct_pq_obj)
@@ -352,14 +365,19 @@ impl Keyring {
 
     pub fn load_or_create(state_dir: &Path) -> Result<Self, VaultError> {
         fs::create_dir_all(state_dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(state_dir, fs::Permissions::from_mode(0o700));
+        }
         let path = state_dir.join(KEYRING_FILENAME);
         if path.exists() {
-            let raw = fs::read(&path)?;
+            let raw = Zeroizing::new(fs::read(&path)?);
             return Self::parse_disk(Some(path), &raw);
         }
         let kr = Self::new_memory()?;
         {
-            let mut guard = kr.inner.write().unwrap();
+            let mut guard = kr.inner.write().unwrap_or_else(|e| e.into_inner());
             guard.path = Some(path);
             persist_locked(&guard)?;
         }
@@ -367,31 +385,51 @@ impl Keyring {
     }
 
     fn parse_disk(path: Option<PathBuf>, raw: &[u8]) -> Result<Self, VaultError> {
-        let df: DiskKeyringFile = serde_json::from_slice(raw)
+        let mut df: DiskKeyringFile = serde_json::from_slice(raw)
             .map_err(|e| VaultError::Serde(format!("parse vault keyring: {e}")))?;
-        let x_vec = BASE64
-            .decode(df.x25519_seed_b64.trim())
-            .map_err(|e| VaultError::InvalidInput(format!("decode X25519 seed: {e}")))?;
-        let x_arr: [u8; 32] = x_vec
-            .try_into()
-            .map_err(|_| VaultError::InvalidInput("invalid X25519 seed length".into()))?;
-        let pq_vec = BASE64
-            .decode(df.mlkem_seed_b64.trim())
-            .map_err(|e| VaultError::InvalidInput(format!("decode ML-KEM-1024 seed: {e}")))?;
-        let pq_arr: [u8; 64] = pq_vec
-            .try_into()
-            .map_err(|_| VaultError::InvalidInput("invalid ML-KEM-1024 seed length".into()))?;
-        let kem_priv = HybridKemPrivate::from_seeds(x_arr, pq_arr)?;
+        let x_vec = Zeroizing::new(
+            BASE64
+                .decode(df.x25519_seed_b64.trim())
+                .map_err(|e| VaultError::InvalidInput(format!("decode X25519 seed: {e}")))?,
+        );
+        df.x25519_seed_b64.zeroize();
+        if x_vec.len() != 32 {
+            return Err(VaultError::InvalidInput("invalid X25519 seed length".into()));
+        }
+        let mut x_arr = Zeroizing::new([0u8; 32]);
+        x_arr.copy_from_slice(&x_vec);
+
+        let pq_vec = Zeroizing::new(
+            BASE64
+                .decode(df.mlkem_seed_b64.trim())
+                .map_err(|e| VaultError::InvalidInput(format!("decode ML-KEM-1024 seed: {e}")))?,
+        );
+        df.mlkem_seed_b64.zeroize();
+        if pq_vec.len() != 64 {
+            return Err(VaultError::InvalidInput(
+                "invalid ML-KEM-1024 seed length".into(),
+            ));
+        }
+        let mut pq_arr = Zeroizing::new([0u8; 64]);
+        pq_arr.copy_from_slice(&pq_vec);
+        let kem_priv = HybridKemPrivate::from_seeds(*x_arr, *pq_arr)?;
 
         let mut keys = BTreeMap::new();
-        for (id, b64) in df.keys {
-            let kb = BASE64
-                .decode(b64.trim())
-                .map_err(|e| VaultError::InvalidInput(format!("decode key {id:?}: {e}")))?;
-            let arr: [u8; 32] = kb
-                .try_into()
-                .map_err(|_| VaultError::InvalidInput(format!("invalid key length for {id:?}")))?;
-            keys.insert(id, Zeroizing::new(arr));
+        for (id, mut b64) in df.keys {
+            let kb = Zeroizing::new(
+                BASE64
+                    .decode(b64.trim())
+                    .map_err(|e| VaultError::InvalidInput(format!("decode key {id:?}: {e}")))?,
+            );
+            b64.zeroize();
+            if kb.len() != 32 {
+                return Err(VaultError::InvalidInput(format!(
+                    "invalid key length for {id:?}"
+                )));
+            }
+            let mut arr = Zeroizing::new([0u8; 32]);
+            arr.copy_from_slice(&kb);
+            keys.insert(id, arr);
         }
         if keys.is_empty() {
             return Err(VaultError::InvalidInput(
@@ -414,19 +452,37 @@ impl Keyring {
     }
 
     pub fn active_key_id(&self) -> String {
-        self.inner.read().unwrap().active_key_id.clone()
+        self.inner
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .active_key_id
+            .clone()
     }
 
     pub fn key_ids(&self) -> Vec<String> {
-        self.inner.read().unwrap().keys.keys().cloned().collect()
+        self.inner
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys
+            .keys()
+            .cloned()
+            .collect()
     }
 
     pub fn has_key(&self, key_id: &str) -> bool {
-        self.inner.read().unwrap().keys.contains_key(key_id.trim())
+        self.inner
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys
+            .contains_key(key_id.trim())
     }
 
     pub fn kem_public(&self) -> HybridKemPublic {
-        self.inner.read().unwrap().kem_priv.public_key()
+        self.inner
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .kem_priv
+            .public_key()
     }
 
     pub fn import_key(
@@ -444,7 +500,7 @@ impl Keyring {
         let mut arr = Zeroizing::new([0u8; 32]);
         arr.copy_from_slice(raw_key);
 
-        let mut guard = self.inner.write().unwrap();
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
         let existed = guard.keys.contains_key(key_id);
         guard.keys.insert(key_id.to_string(), arr);
         let mut changed = !existed;
@@ -471,7 +527,7 @@ impl Keyring {
         payload: &SecretPayload,
     ) -> Result<(String, String, String, String), VaultError> {
         let (active_id, root_key) = {
-            let guard = self.inner.read().unwrap();
+            let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
             let active = guard.active_key_id.clone();
             let key = guard
                 .keys
@@ -521,7 +577,7 @@ impl Keyring {
     /// Decrypts a `StoredRecord`'s ciphertext back into `SecretPayload`.
     pub fn decrypt_payload(&self, rec: &StoredRecord) -> Result<SecretPayload, VaultError> {
         let root_key = {
-            let guard = self.inner.read().unwrap();
+            let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
             guard
                 .keys
                 .get(&rec.key_id)
@@ -593,7 +649,7 @@ impl Keyring {
         exclude_key_ids: &HashSet<String>,
     ) -> Result<Vec<VaultKeyGrant>, VaultError> {
         let copied: Vec<(String, Zeroizing<[u8; 32]>)> = {
-            let guard = self.inner.read().unwrap();
+            let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
             guard
                 .keys
                 .iter()
@@ -628,31 +684,37 @@ impl Keyring {
         Ok(grants)
     }
 
-    /// Verifies (when signed) and decapsulates a `VaultKeyGrant`, importing the root key into the keyring.
+    /// Verifies (when `sender_pq_pub` is supplied) and decapsulates a `VaultKeyGrant`, importing the root key into the keyring.
     pub fn accept_key_grant(
         &self,
         grant: &VaultKeyGrant,
         sender_pq_pub: Option<&ml_dsa_65::PublicKey>,
     ) -> Result<bool, VaultError> {
-        if !grant.from_peer_id.is_empty() {
-            if let (Some(sig), Some(pq_pub)) = (&grant.signature, sender_pq_pub) {
-                let sender_peer = PeerId::parse(&grant.from_peer_id)?;
-                verify_hybrid(
-                    sender_peer,
-                    pq_pub,
-                    GRANT_SIGN_DOMAIN,
-                    &grant_transcript(grant),
-                    sig,
-                )
-                .map_err(|e| VaultError::InvalidSignature(e.to_string()))?;
+        if let Some(pq_pub) = sender_pq_pub {
+            if grant.from_peer_id.trim().is_empty() {
+                return Err(VaultError::InvalidSignature(
+                    "missing from_peer_id on authenticated key grant".into(),
+                ));
             }
+            let sig = grant.signature.as_ref().ok_or_else(|| {
+                VaultError::InvalidSignature("missing signature on authenticated key grant".into())
+            })?;
+            let sender_peer = PeerId::parse(&grant.from_peer_id)?;
+            verify_hybrid(
+                sender_peer,
+                pq_pub,
+                GRANT_SIGN_DOMAIN,
+                &grant_transcript(grant),
+                sig,
+            )
+            .map_err(|e| VaultError::InvalidSignature(e.to_string()))?;
         }
         let ctx_info = format!(
             "grant:{}:{}->{}",
             grant.key_id, grant.from_peer_id, grant.to_peer_id
         );
         let raw_key = {
-            let guard = self.inner.read().unwrap();
+            let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
             decapsulate_hybrid(&guard.kem_priv, &grant.envelope, &ctx_info)?
         };
         self.import_key(&grant.key_id, &raw_key, true)
@@ -664,7 +726,7 @@ impl Keyring {
         env: &HybridEnvelope,
         context_info: &str,
     ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
-        let guard = self.inner.read().unwrap();
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
         decapsulate_hybrid(&guard.kem_priv, env, context_info)
     }
 }
@@ -673,11 +735,19 @@ fn persist_locked(guard: &KeyringInner) -> Result<(), VaultError> {
     let Some(ref path) = guard.path else {
         return Ok(());
     };
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+        }
+    }
     let mut encoded_keys = BTreeMap::new();
     for (id, k) in &guard.keys {
         encoded_keys.insert(id.clone(), BASE64.encode(**k));
     }
-    let df = DiskKeyringFile {
+    let mut df = DiskKeyringFile {
         version: 1,
         suite: PQC_SUITE_V1.to_string(),
         active_key_id: guard.active_key_id.clone(),
@@ -685,16 +755,29 @@ fn persist_locked(guard: &KeyringInner) -> Result<(), VaultError> {
         x25519_seed_b64: BASE64.encode(guard.kem_priv.x25519_bytes),
         mlkem_seed_b64: BASE64.encode(guard.kem_priv.mlkem_seed),
     };
-    let mut raw = serde_json::to_vec_pretty(&df)
-        .map_err(|e| VaultError::Serde(format!("marshal vault keyring: {e}")))?;
+    let mut raw = Zeroizing::new(
+        serde_json::to_vec_pretty(&df)
+            .map_err(|e| VaultError::Serde(format!("marshal vault keyring: {e}")))?,
+    );
+    df.x25519_seed_b64.zeroize();
+    df.mlkem_seed_b64.zeroize();
+    for v in df.keys.values_mut() {
+        v.zeroize();
+    }
     raw.push(b'\n');
+
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, &raw)?;
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
     }
+    let mut file = opts.open(&tmp)?;
+    file.write_all(&raw)?;
+    file.sync_all()?;
+    drop(file);
     fs::rename(&tmp, path)?;
     Ok(())
 }
@@ -718,12 +801,17 @@ pub fn verify_signed_kem_public(
     bundle: &SignedKemPublic,
     pq_pub: Option<&ml_dsa_65::PublicKey>,
 ) -> Result<(), VaultError> {
-    let (Some(sig), Some(pq_pub)) = (&bundle.signature, pq_pub) else {
+    let Some(pq_pub) = pq_pub else {
         return Ok(());
     };
-    if bundle.peer_id.is_empty() {
-        return Ok(());
+    if bundle.peer_id.trim().is_empty() {
+        return Err(VaultError::InvalidSignature(
+            "missing peer_id on signed KEM public".into(),
+        ));
     }
+    let sig = bundle.signature.as_ref().ok_or_else(|| {
+        VaultError::InvalidSignature("missing signature on signed KEM public".into())
+    })?;
     let peer_id = PeerId::parse(&bundle.peer_id)?;
     let msg = kem_public_transcript(&bundle.peer_id, &bundle.kem_public);
     verify_hybrid(peer_id, pq_pub, KEM_PUB_BIND_SIGN_DOMAIN, &msg, sig)
@@ -923,6 +1011,77 @@ mod tests {
         assert!(matches!(
             kr_b.decrypt_payload(&wrong_kind),
             Err(VaultError::DecryptFailed)
+        ));
+    }
+
+    #[test]
+    fn rejects_stripped_signature_or_empty_peer_id() {
+        let sender_id = Identity::generate().unwrap();
+        let receiver_id = Identity::generate().unwrap();
+        let kr_a = Keyring::new_memory().unwrap();
+        let kr_b = Keyring::new_memory().unwrap();
+
+        let signed_pub_b = kr_b.export_signed_kem_public(Some(&receiver_id)).unwrap();
+
+        // Stripped signature on SignedKemPublic must fail when pq_pub is Some
+        let mut stripped_pub = signed_pub_b.clone();
+        stripped_pub.signature = None;
+        assert!(matches!(
+            verify_signed_kem_public(&stripped_pub, Some(receiver_id.pq_public_key())),
+            Err(VaultError::InvalidSignature(_))
+        ));
+
+        // Empty peer_id on SignedKemPublic must fail when pq_pub is Some
+        let mut empty_peer_pub = signed_pub_b.clone();
+        empty_peer_pub.peer_id.clear();
+        assert!(matches!(
+            verify_signed_kem_public(&empty_peer_pub, Some(receiver_id.pq_public_key())),
+            Err(VaultError::InvalidSignature(_))
+        ));
+
+        // Stripped signature on VaultKeyGrant must fail when sender_pq_pub is Some
+        let grants = kr_a
+            .create_key_grants_for_peer(
+                &signed_pub_b.kem_public,
+                &receiver_id.peer_id().to_string(),
+                Some(&sender_id),
+                &HashSet::new(),
+            )
+            .unwrap();
+        let mut stripped_grant = grants[0].clone();
+        stripped_grant.signature = None;
+        assert!(matches!(
+            kr_b.accept_key_grant(&stripped_grant, Some(sender_id.pq_public_key())),
+            Err(VaultError::InvalidSignature(_))
+        ));
+
+        // Empty from_peer_id on VaultKeyGrant must fail when sender_pq_pub is Some
+        let mut empty_from_grant = grants[0].clone();
+        empty_from_grant.from_peer_id.clear();
+        assert!(matches!(
+            kr_b.accept_key_grant(&empty_from_grant, Some(sender_id.pq_public_key())),
+            Err(VaultError::InvalidSignature(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_low_order_x25519_public_key() {
+        let priv_key = HybridKemPrivate::generate().unwrap();
+        let mut bad_pub = priv_key.public_key();
+        // All-zero 32-byte point is a low-order X25519 point (non-contributory DH)
+        bad_pub.x25519_b64 = BASE64.encode([0u8; 32]);
+        assert!(matches!(
+            encapsulate_hybrid(&bad_pub, "ctx:test", b"secret"),
+            Err(VaultError::Crypto(_))
+        ));
+
+        // Also reject low-order ephemeral key during decapsulation
+        let good_pub = priv_key.public_key();
+        let mut env = encapsulate_hybrid(&good_pub, "ctx:test", b"secret").unwrap();
+        env.ephemeral_x25519_b64 = BASE64.encode([0u8; 32]);
+        assert!(matches!(
+            decapsulate_hybrid(&priv_key, &env, "ctx:test"),
+            Err(VaultError::Crypto(_))
         ));
     }
 }

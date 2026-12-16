@@ -21,6 +21,7 @@ const DNS_TYPE_TXT: u16 = 16;
 const DNS_TYPE_AAAA: u16 = 28;
 const DNS_TYPE_SRV: u16 = 33;
 const DNS_CLASS_IN: u16 = 1;
+const DNS_MAX_NAME_LEN: usize = 255;
 
 #[derive(Clone, Debug, Default)]
 pub struct LanServiceInfo {
@@ -59,6 +60,25 @@ pub struct LanDiscoveredPeer {
 
 fn is_zero_u16(v: &u16) -> bool {
     *v == 0
+}
+
+/// Truncates a string to at most `max_bytes` bytes on a valid UTF-8 char boundary.
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn is_link_local_ipv6(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V6(v6) => (v6.segments()[0] & 0xffc0) == 0xfe80,
+        IpAddr::V4(_) => false,
+    }
 }
 
 /// Computes the 6-digit Short Authentication String (`"123 456"`) matching Go `ComputeSASCode`.
@@ -116,12 +136,21 @@ fn encode_dns_name(buf: &mut Vec<u8>, name: &str) -> Result<(), MeshError> {
         buf.push(0);
         return Ok(());
     }
+    let mut total_wire_len = 1usize; // trailing 0 byte
     for label in trimmed.split('.') {
         if label.is_empty() || label.len() > 63 {
             return Err(MeshError::InvalidDiscoveryPacket(format!(
                 "invalid dns label {label:?}"
             )));
         }
+        total_wire_len += 1 + label.len();
+        if total_wire_len > DNS_MAX_NAME_LEN {
+            return Err(MeshError::InvalidDiscoveryPacket(
+                "dns name exceeds 255-byte wire limit".into(),
+            ));
+        }
+    }
+    for label in trimmed.split('.') {
         buf.push(label.len() as u8);
         buf.extend_from_slice(label.as_bytes());
     }
@@ -136,6 +165,7 @@ fn decode_dns_name(msg: &[u8], offset: usize) -> Result<(String, usize), MeshErr
         ));
     }
     let mut labels = Vec::new();
+    let mut total_wire_len = 1usize;
     let mut cur = offset;
     let mut next_offset: Option<usize> = None;
     let mut jumps = 0u8;
@@ -144,8 +174,8 @@ fn decode_dns_name(msg: &[u8], offset: usize) -> Result<(String, usize), MeshErr
         if cur >= msg.len() {
             return Err(MeshError::InvalidDiscoveryPacket("truncated dns name".into()));
         }
-        let len = msg[cur] as usize;
-        if len == 0 {
+        let tag = msg[cur];
+        if tag == 0 {
             let end = next_offset.unwrap_or(cur + 1);
             let full = if labels.is_empty() {
                 ".".to_string()
@@ -154,30 +184,52 @@ fn decode_dns_name(msg: &[u8], offset: usize) -> Result<(String, usize), MeshErr
             };
             return Ok((full, end));
         }
-        if (len & 0xC0) == 0xC0 {
-            if cur + 1 >= msg.len() {
-                return Err(MeshError::InvalidDiscoveryPacket("truncated dns pointer".into()));
+        match tag & 0xC0 {
+            0xC0 => {
+                if cur + 1 >= msg.len() {
+                    return Err(MeshError::InvalidDiscoveryPacket(
+                        "truncated dns pointer".into(),
+                    ));
+                }
+                let ptr = (u16::from_be_bytes([msg[cur], msg[cur + 1]]) & 0x3FFF) as usize;
+                if ptr >= msg.len() {
+                    return Err(MeshError::InvalidDiscoveryPacket(
+                        "invalid dns pointer".into(),
+                    ));
+                }
+                if next_offset.is_none() {
+                    next_offset = Some(cur + 2);
+                }
+                cur = ptr;
+                jumps += 1;
+                if jumps > 16 {
+                    return Err(MeshError::InvalidDiscoveryPacket("dns pointer loop".into()));
+                }
+                continue;
             }
-            let ptr = (u16::from_be_bytes([msg[cur], msg[cur + 1]]) & 0x3FFF) as usize;
-            if ptr >= msg.len() {
-                return Err(MeshError::InvalidDiscoveryPacket("invalid dns pointer".into()));
+            0x00 => {
+                let len = tag as usize;
+                total_wire_len += 1 + len;
+                if total_wire_len > DNS_MAX_NAME_LEN {
+                    return Err(MeshError::InvalidDiscoveryPacket(
+                        "decoded dns name exceeds 255 bytes".into(),
+                    ));
+                }
+                cur += 1;
+                if cur + len > msg.len() {
+                    return Err(MeshError::InvalidDiscoveryPacket(
+                        "truncated dns label".into(),
+                    ));
+                }
+                labels.push(String::from_utf8_lossy(&msg[cur..cur + len]).to_string());
+                cur += len;
             }
-            if next_offset.is_none() {
-                next_offset = Some(cur + 2);
+            _ => {
+                return Err(MeshError::InvalidDiscoveryPacket(format!(
+                    "invalid reserved dns label prefix 0x{tag:02x}"
+                )));
             }
-            cur = ptr;
-            jumps += 1;
-            if jumps > 16 {
-                return Err(MeshError::InvalidDiscoveryPacket("dns pointer loop".into()));
-            }
-            continue;
         }
-        cur += 1;
-        if cur + len > msg.len() {
-            return Err(MeshError::InvalidDiscoveryPacket("truncated dns label".into()));
-        }
-        labels.push(String::from_utf8_lossy(&msg[cur..cur + len]).to_string());
-        cur += len;
     }
 }
 
@@ -189,6 +241,12 @@ fn write_dns_rr(
     ttl: u32,
     rdata: &[u8],
 ) -> Result<(), MeshError> {
+    if rdata.len() > u16::MAX as usize {
+        return Err(MeshError::InvalidDiscoveryPacket(format!(
+            "dns rdata length {} exceeds u16::MAX",
+            rdata.len()
+        )));
+    }
     encode_dns_name(buf, name)?;
     buf.extend_from_slice(&rr_type.to_be_bytes());
     buf.extend_from_slice(&rr_class.to_be_bytes());
@@ -204,10 +262,8 @@ fn encode_mdns_txt(kv: &BTreeMap<String, String>) -> Vec<u8> {
         if k.trim().is_empty() || v.trim().is_empty() {
             continue;
         }
-        let mut entry = format!("{k}={v}");
-        if entry.len() > 255 {
-            entry.truncate(255);
-        }
+        let full = format!("{k}={v}");
+        let entry = truncate_utf8_bytes(&full, 255);
         buf.push(entry.len() as u8);
         buf.extend_from_slice(entry.as_bytes());
     }
@@ -278,16 +334,10 @@ pub fn build_mdns_response_packet(info: &LanServiceInfo, ttl: u32) -> Result<Vec
             "valid mesh port is required for mdns announcement".into(),
         ));
     }
-    let short_id = if peer_id.len() > 10 {
-        &peer_id[..10]
-    } else {
-        peer_id
-    };
+    let short_id = truncate_utf8_bytes(peer_id, 10);
     let label_base = sanitize_dns_label(&info.name);
-    let mut instance_label = format!("{label_base}-{short_id}");
-    if instance_label.len() > 63 {
-        instance_label.truncate(63);
-    }
+    let raw_instance_label = format!("{label_base}-{short_id}");
+    let instance_label = truncate_utf8_bytes(&raw_instance_label, 63);
     let instance_name = format!("{instance_label}.{MDNS_SERVICE_TYPE}");
     let host_target = format!("pebble-{}.local.", sanitize_dns_label(short_id));
 
@@ -452,9 +502,9 @@ pub fn parse_mdns_response_packet(
             DNS_TYPE_AAAA if rd_len == 16 => {
                 let mut octets = [0u8; 16];
                 octets.copy_from_slice(rdata);
-                let v6 = std::net::Ipv6Addr::from(octets);
-                if (v6.segments()[0] & 0xffc0) != 0xfe80 {
-                    hosts.entry(lower_name).or_default().push(IpAddr::V6(v6));
+                let ip = IpAddr::V6(std::net::Ipv6Addr::from(octets));
+                if !is_link_local_ipv6(ip) {
+                    hosts.entry(lower_name).or_default().push(ip);
                 }
             }
             _ => {}
@@ -510,7 +560,9 @@ pub fn parse_mdns_response_packet(
         }
         if ips.is_empty() {
             if let Some(ip) = src_ip {
-                ips.push(ip);
+                if !is_link_local_ipv6(ip) {
+                    ips.push(ip);
+                }
             }
         }
         let mut addrs = Vec::new();
@@ -588,6 +640,32 @@ mod tests {
         let sas1 = compute_sas_code(&info.peer_id, &info.peer_id, "nonce-1");
         let sas2 = compute_sas_code(&info.peer_id.to_uppercase(), &info.peer_id, "nonce-1");
         assert_eq!(sas1, sas2);
-        assert_eq!(sas1.len(), 7); // "NNN NNN"
+        assert_eq!(sas1.len(), 7);
+    }
+
+    #[test]
+    fn utf8_truncation_reserved_dns_bits_and_link_local_ipv6_filtering() {
+        // Multi-byte UTF-8 truncation must not panic
+        let mut txt = BTreeMap::new();
+        txt.insert("name".into(), "🚀".repeat(80)); // 320 bytes
+        let encoded = encode_mdns_txt(&txt);
+        assert!(encoded[0] as usize <= 255);
+
+        // Reserved DNS label bits (0x40, 0x80) rejected
+        let bad_label = [0x41u8, b'a', 0x00];
+        assert!(decode_dns_name(&bad_label, 0).is_err());
+
+        // Link-local IPv6 src_ip is filtered out when no A records exist
+        let id = Identity::generate().unwrap();
+        let info = LanServiceInfo {
+            peer_id: id.peer_id().to_string(),
+            name: "NoIP".into(),
+            mesh_port: 9443,
+            ..Default::default()
+        };
+        let pkt = build_mdns_response_packet(&info, MDNS_DEFAULT_TTL).unwrap();
+        let ll_v6: IpAddr = "fe80::1".parse().unwrap();
+        let peers = parse_mdns_response_packet(&pkt, Some(ll_v6)).unwrap();
+        assert!(peers[0].addrs.is_empty());
     }
 }

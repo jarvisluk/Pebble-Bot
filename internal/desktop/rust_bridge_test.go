@@ -1,16 +1,36 @@
 package desktop
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"math"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 )
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
 
 func locateOrBuildDesktopDaemon(t *testing.T) string {
 	t.Helper()
@@ -19,18 +39,6 @@ func locateOrBuildDesktopDaemon(t *testing.T) string {
 			return envBin
 		}
 		t.Fatalf("PEBBLE_DESKTOPD_BIN=%q does not exist", envBin)
-	}
-
-	candidates := []string{
-		"/tmp/pebble-target-desktop/release/pebble-desktopd",
-		"/tmp/pebble-target-desktop/debug/pebble-desktopd",
-		filepath.Join("..", "..", "rust", "target", "release", "pebble-desktopd"),
-		filepath.Join("..", "..", "rust", "target", "debug", "pebble-desktopd"),
-	}
-	for _, c := range candidates {
-		if _, err := os.Stat(c); err == nil {
-			return c
-		}
 	}
 
 	rustDir, err := filepath.Abs(filepath.Join("..", "..", "rust"))
@@ -59,40 +67,77 @@ func locateOrBuildDesktopDaemon(t *testing.T) string {
 	return bin
 }
 
-func waitForUnixSocket(t *testing.T, sockPath string, timeout time.Duration) {
+func startDesktopDaemon(t *testing.T, ctx context.Context, bin, sockPath string) (*exec.Cmd, <-chan error, *lockedBuffer) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
+	cmd := exec.CommandContext(ctx, bin, "--socket", sockPath)
+	stderr := &lockedBuffer{}
+	cmd.Stderr = stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start pebble-desktopd: %v", err)
+	}
+	waitCh := make(chan error, 1)
+	go func() {
+		waitCh <- cmd.Wait()
+	}()
+
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, err := os.Stat(sockPath); err == nil {
-			return
+		select {
+		case err := <-waitCh:
+			t.Fatalf("pebble-desktopd exited prematurely before socket ready: err=%v stderr=%s", err, stderr.String())
+		default:
+		}
+		conn, err := net.DialTimeout("unix", sockPath, 100*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			return cmd, waitCh, stderr
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	t.Fatalf("timed out waiting for unix socket %s", sockPath)
+	_ = cmd.Process.Kill()
+	<-waitCh
+	t.Fatalf("timed out waiting for unix socket %s (stderr=%s)", sockPath, stderr.String())
+	return nil, nil, nil
+}
+
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "pebble-rb-*")
+	if err != nil {
+		t.Fatalf("create short temp dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
 }
 
 func TestRustBridge(t *testing.T) {
 	bin := locateOrBuildDesktopDaemon(t)
-	tmpDir := t.TempDir()
-	sockPath := filepath.Join(tmpDir, "pebble-desktopd.sock")
+	tmpDir := shortTempDir(t)
+	sockPath := filepath.Join(tmpDir, "run", "d.sock")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, bin, "--socket", sockPath)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start pebble-desktopd: %v", err)
-	}
+	cmd, waitCh, stderr := startDesktopDaemon(t, ctx, bin, sockPath)
+	cleanedUp := false
 	defer func() {
-		if cmd.Process != nil {
+		if !cleanedUp && cmd.Process != nil {
 			_ = cmd.Process.Kill()
+			<-waitCh
 		}
-		_ = cmd.Wait()
 	}()
 
-	waitForUnixSocket(t, sockPath, 5*time.Second)
+	// Verify 0700 parent dir and 0600 socket permissions
+	if st, err := os.Stat(filepath.Dir(sockPath)); err != nil {
+		t.Fatalf("stat socket parent dir: %v", err)
+	} else if perm := st.Mode().Perm(); perm != 0o700 {
+		t.Fatalf("expected socket parent dir perm 0700, got %04o", perm)
+	}
+	if st, err := os.Stat(sockPath); err != nil {
+		t.Fatalf("stat socket: %v", err)
+	} else if perm := st.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("expected socket perm 0600, got %04o", perm)
+	}
 
 	client, err := DialRustDesktop(ctx, sockPath)
 	if err != nil {
@@ -154,7 +199,7 @@ func TestRustBridge(t *testing.T) {
 	q2, err := client.QoSStep(ctx, RustQoSStepRequest{
 		NowMs:        2_600,
 		WriteMs:      &writeSlow,
-		PLIRequested: true, // within 2000ms cooldown => suppressed
+		PLIRequested: true,
 	})
 	if err != nil {
 		t.Fatalf("QoSStep congestion: %v", err)
@@ -181,16 +226,16 @@ func TestRustBridge(t *testing.T) {
 		t.Fatalf("unexpected dry_run HID result: %+v", hidRes)
 	}
 
-	// 6. FragmentNALU + Byte-for-Byte Wire Parity against Go's v2_wire.go!
+	// 6. FragmentNALU + Byte-for-Byte Wire Parity against Go's v2_wire.go
 	sps := []byte{0x67, 0x64, 0x00, 0x28, 0xAC}
 	pps := []byte{0x68, 0xCE, 0x38, 0x80}
 	idr := make([]byte, 120)
-	idr[0] = 0x65 // IDR NAL unit (type 5)
+	idr[0] = 0x65
 	for i := 1; i < len(idr); i++ {
 		idr[i] = byte((i*7 + 3) & 0xFF)
 	}
 	nonIDR := make([]byte, 24)
-	nonIDR[0] = 0x41 // non-IDR slice (type 1)
+	nonIDR[0] = 0x41
 	for i := 1; i < len(nonIDR); i++ {
 		nonIDR[i] = byte(0xA0 + i)
 	}
@@ -202,11 +247,11 @@ func TestRustBridge(t *testing.T) {
 	annexB.Write(pps)
 	annexB.Write([]byte{0x00, 0x00, 0x00, 0x01})
 	annexB.Write(idr)
-	annexB.Write([]byte{0x00, 0x00, 0x01}) // 3-byte start code
+	annexB.Write([]byte{0x00, 0x00, 0x01})
 	annexB.Write(nonIDR)
 
 	const (
-		mtu      = 86 // 36-byte header + 50-byte max payload => 120-byte IDR splits into 3 fragments (50, 50, 20)
+		mtu      = 86
 		epoch    = uint16(9)
 		baseSeq  = uint32(42)
 		ptsUs    = uint64(1734321000123456)
@@ -239,12 +284,10 @@ func TestRustBridge(t *testing.T) {
 	if len(fragRes.Nalus) != 4 {
 		t.Fatalf("expected 4 parsed NALUs, got %d", len(fragRes.Nalus))
 	}
-	// 1 config packet + 3 IDR fragments + 1 non-IDR packet = 5 packets
 	if len(fragRes.Packets) != 5 {
 		t.Fatalf("expected 5 wire packets, got %d", len(fragRes.Packets))
 	}
 
-	// Verify CodecConfigV2 packet matches Go's BuildAVCCConfig + EncodeVideoPacketV2Wire byte-for-byte!
 	goAVCC, goCodecStr, err := BuildAVCCConfig(sps, pps)
 	if err != nil {
 		t.Fatalf("Go BuildAVCCConfig: %v", err)
@@ -280,7 +323,6 @@ func TestRustBridge(t *testing.T) {
 		t.Fatalf("CodecConfig wire mismatch:\nrust=%x\ngo  =%x", fragRes.Packets[0].WireBytes, goCfgPkt)
 	}
 
-	// Verify every single packet decodes cleanly and re-encodes byte-for-byte identically via Go's v2_wire.go!
 	var reassembledIDR []byte
 	for i, pkt := range fragRes.Packets {
 		decoded, err := DecodeVideoPacketV2Wire(pkt.WireBytes)
@@ -321,8 +363,130 @@ func TestRustBridge(t *testing.T) {
 		t.Fatalf("non-IDR payload mismatch")
 	}
 
-	// 7. Shutdown cleanly
+	// 7. Clean Shutdown: verify RPC succeeds, daemon exits 0, and socket file is unlinked
 	if err := client.Shutdown(ctx); err != nil {
 		t.Fatalf("Shutdown: %v", err)
+	}
+	select {
+	case err := <-waitCh:
+		cleanedUp = true
+		if err != nil {
+			t.Fatalf("pebble-desktopd exited with error after shutdown: %v (stderr=%s)", err, stderr.String())
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for pebble-desktopd to exit after Shutdown")
+	}
+	if _, err := os.Stat(sockPath); !os.IsNotExist(err) {
+		t.Fatalf("expected socket %s to be unlinked on shutdown, stat err=%v", sockPath, err)
+	}
+}
+
+func TestRustBridgeConcurrentAndProtocolSafety(t *testing.T) {
+	bin := locateOrBuildDesktopDaemon(t)
+	tmpDir := shortTempDir(t)
+	sockPath := filepath.Join(tmpDir, "c.sock")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	cmd, waitCh, stderr := startDesktopDaemon(t, ctx, bin, sockPath)
+	cleanedUp := false
+	defer func() {
+		if !cleanedUp && cmd.Process != nil {
+			_ = cmd.Process.Kill()
+			<-waitCh
+		}
+	}()
+
+	client, err := DialRustDesktop(ctx, sockPath)
+	if err != nil {
+		t.Fatalf("DialRustDesktop: %v (stderr=%s)", err, stderr.String())
+	}
+	defer client.Close()
+
+	// Concurrent RPCs across goroutines under -race
+	var wg sync.WaitGroup
+	errCh := make(chan error, 24)
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 3; i++ {
+				if _, err := client.Ping(ctx); err != nil {
+					errCh <- err
+					return
+				}
+				if _, err := client.IdleSeconds(ctx); err != nil {
+					errCh <- err
+					return
+				}
+			}
+		}(g)
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent RPC error: %v", err)
+	}
+
+	// Verify ID-mismatch closes the client so a desynchronized stream is never reused
+	c1, c2 := net.Pipe()
+	badClient := &RustDesktopClient{
+		conn:   c1,
+		reader: bufio.NewReader(c1),
+	}
+	go func() {
+		defer c2.Close()
+		r := bufio.NewReader(c2)
+		_, _ = r.ReadBytes('\n')
+		// Reply with wrong ID (999 instead of 1)
+		_, _ = c2.Write([]byte(`{"id":999,"ok":true,"result":{"pong":true}}` + "\n"))
+	}()
+	if _, err := badClient.Ping(ctx); err == nil {
+		t.Fatalf("expected error on response ID mismatch")
+	}
+	if _, err := badClient.Ping(ctx); err == nil {
+		t.Fatalf("expected closed client to reject subsequent calls after desync")
+	}
+
+	// Verify Close() unblocks an in-flight blocked RPC immediately
+	b1, b2 := net.Pipe()
+	defer b2.Close()
+	blockedClient := &RustDesktopClient{
+		conn:   b1,
+		reader: bufio.NewReader(b1),
+	}
+	go func() {
+		buf := make([]byte, 256)
+		_, _ = b2.Read(buf) // read request, intentionally never reply
+	}()
+	doneCh := make(chan error, 1)
+	go func() {
+		_, err := blockedClient.Ping(ctx)
+		doneCh <- err
+	}()
+	time.Sleep(30 * time.Millisecond)
+	_ = blockedClient.Close()
+	select {
+	case err := <-doneCh:
+		if err == nil {
+			t.Fatalf("expected error when Close interrupts in-flight RPC")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("Close() failed to unblock in-flight RPC")
+	}
+
+	// Clean shutdown of daemon
+	if err := client.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	select {
+	case err := <-waitCh:
+		cleanedUp = true
+		if err != nil {
+			t.Fatalf("daemon exited with error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for daemon exit")
 	}
 }

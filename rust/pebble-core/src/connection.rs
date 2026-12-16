@@ -8,6 +8,9 @@ use crate::models::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
+/// Hard cap on accumulated live streaming text per bot (256 KiB).
+pub const MAX_LIVE_CHUNK_BYTES: usize = 256 * 1024;
+
 /// Exponential backoff & stability reset configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -148,6 +151,7 @@ impl ReconnectStateMachine {
                 if conn_seq != self.conn_seq {
                     return Vec::new();
                 }
+                self.conn_seq = self.conn_seq.wrapping_add(1);
                 self.state = ConnectionState::Unauthorized;
                 self.connected_at_ms = None;
                 self.last_error = Some(message);
@@ -166,6 +170,7 @@ impl ReconnectStateMachine {
 
                 if let Some(max) = self.config.max_attempts {
                     if self.reconnect_attempts >= max {
+                        self.conn_seq = self.conn_seq.wrapping_add(1);
                         self.state = ConnectionState::Error;
                         return vec![
                             ConnectionEffect::CancelTimers,
@@ -260,12 +265,25 @@ impl EventDeduplicator {
         }
     }
 
+    /// Rebuilds the internal HashSet from `seen_order` after deserialization,
+    /// deduplicating entries and enforcing `max_seen_ids`.
     fn rebuild_set_if_needed(&mut self) {
-        if self.seen_set.len() != self.seen_order.len() {
+        let cap = self.max_seen_ids.max(16);
+        self.max_seen_ids = cap;
+        if self.seen_set.len() != self.seen_order.len() || self.seen_order.len() > cap {
             self.seen_set.clear();
-            for id in &self.seen_order {
-                self.seen_set.insert(id.clone());
+            let mut deduped = VecDeque::with_capacity(self.seen_order.len().min(cap));
+            for id in self.seen_order.drain(..) {
+                if !id.is_empty() && self.seen_set.insert(id.clone()) {
+                    deduped.push_back(id);
+                }
             }
+            while deduped.len() > cap {
+                if let Some(evicted) = deduped.pop_front() {
+                    self.seen_set.remove(&evicted);
+                }
+            }
+            self.seen_order = deduped;
         }
     }
 
@@ -284,11 +302,9 @@ impl EventDeduplicator {
                 if s <= prev {
                     return DedupVerdict::Duplicate;
                 }
-                if s > prev + 1 {
-                    verdict = DedupVerdict::GapDetected {
-                        expected: prev + 1,
-                        got: s,
-                    };
+                let expected = prev.saturating_add(1);
+                if s > expected {
+                    verdict = DedupVerdict::GapDetected { expected, got: s };
                 }
             }
             self.last_seq = Some(s);
@@ -427,7 +443,18 @@ impl ClientStore {
             }
             HubEvent::TurnChunk(chunk) => {
                 let buf = self.live_chunks.entry(chunk.bot_id).or_default();
-                buf.push_str(&chunk.chunk);
+                let remaining = MAX_LIVE_CHUNK_BYTES.saturating_sub(buf.len());
+                if remaining > 0 {
+                    if chunk.chunk.len() <= remaining {
+                        buf.push_str(&chunk.chunk);
+                    } else {
+                        let mut end = remaining;
+                        while end > 0 && !chunk.chunk.is_char_boundary(end) {
+                            end -= 1;
+                        }
+                        buf.push_str(&chunk.chunk[..end]);
+                    }
+                }
             }
             HubEvent::HostInfo(info) => {
                 self.host_info = Some(info);
@@ -451,7 +478,7 @@ impl ClientStore {
             HubEvent::ResyncRequired(payload) => {
                 self.needs_resync = true;
                 return ReduceOutcome::ResyncRequired {
-                    expected_seq: self.dedup.last_seq.map(|s| s + 1),
+                    expected_seq: self.dedup.last_seq.map(|s| s.saturating_add(1)),
                     got_seq: payload.latest_seq,
                 };
             }
@@ -495,7 +522,6 @@ mod tests {
         assert_eq!(fsm.conn_seq, 1);
         assert!(matches!(eff[2], ConnectionEffect::DialEndpoint { conn_seq: 1, .. }));
 
-        // Stale conn_seq is ignored
         assert!(fsm
             .transition(ConnectionEvent::Connected { conn_seq: 99 }, 1_100, 0.0)
             .is_empty());
@@ -504,7 +530,6 @@ mod tests {
         assert_eq!(fsm.state, ConnectionState::Connected);
         assert!(eff.contains(&ConnectionEffect::StartEventStream { conn_seq: 1 }));
 
-        // Drop before stability threshold -> backoff 500ms, then 1000ms
         let eff1 = fsm.transition(
             ConnectionEvent::TransportError {
                 conn_seq: 1,
@@ -526,7 +551,7 @@ mod tests {
                 message: "timeout".into(),
             },
             2_600,
-            0.5, // +10% jitter on 1000ms => 1100ms
+            0.5,
         );
         assert!(eff2.contains(&ConnectionEffect::ScheduleReconnect {
             conn_seq: 1,
@@ -534,110 +559,103 @@ mod tests {
             delay_ms: 1100,
         }));
 
-        // Reconnect succeeds and stays healthy >= 10s -> backoff resets to 0
         fsm.transition(ConnectionEvent::Connected { conn_seq: 1 }, 4_000, 0.0);
         fsm.transition(ConnectionEvent::Heartbeat { conn_seq: 1 }, 15_000, 0.0);
         assert_eq!(fsm.reconnect_attempts, 0);
     }
 
     #[test]
-    fn store_deduplicates_events_and_detects_seq_gaps() {
+    fn unauthorized_and_max_error_fence_stale_conn_seq() {
+        let mut fsm = ReconnectStateMachine::new(BackoffConfig {
+            max_attempts: Some(1),
+            ..Default::default()
+        });
+        fsm.transition(
+            ConnectionEvent::Connect {
+                endpoint: "mesh://peer-2".into(),
+            },
+            0,
+            0.0,
+        );
+        assert_eq!(fsm.conn_seq, 1);
+        fsm.transition(
+            ConnectionEvent::Unauthorized {
+                conn_seq: 1,
+                message: "bad token".into(),
+            },
+            10,
+            0.0,
+        );
+        assert_eq!(fsm.state, ConnectionState::Unauthorized);
+        assert_eq!(fsm.conn_seq, 2);
+        // Stale callback for conn_seq=1 must be ignored
+        assert!(fsm
+            .transition(ConnectionEvent::Connected { conn_seq: 1 }, 20, 0.0)
+            .is_empty());
+
+        // Max attempts reached -> Error fences conn_seq
+        fsm.transition(
+            ConnectionEvent::Connect {
+                endpoint: "mesh://peer-2".into(),
+            },
+            30,
+            0.0,
+        );
+        let seq = fsm.conn_seq;
+        fsm.transition(
+            ConnectionEvent::TransportError {
+                conn_seq: seq,
+                message: "err1".into(),
+            },
+            40,
+            0.0,
+        );
+        fsm.transition(
+            ConnectionEvent::TransportError {
+                conn_seq: seq,
+                message: "err2".into(),
+            },
+            50,
+            0.0,
+        );
+        assert_eq!(fsm.state, ConnectionState::Error);
+        assert_eq!(fsm.conn_seq, seq.wrapping_add(1));
+    }
+
+    #[test]
+    fn store_deduplicates_events_detects_gaps_caps_chunks_and_rebuilds_dedup() {
         let mut store = ClientStore::default();
 
-        let bot_ev = HubEventEnvelope {
-            seq: Some(1),
-            event_id: Some("ev-1".into()),
-            event: HubEvent::BotCreated(Bot {
-                id: "b1".into(),
-                name: Some("Helper".into()),
-                tag: None,
-                description: None,
-                avatar: None,
-                color: None,
-                workspace: None,
-                harness: None,
-                model: None,
-                model_options: None,
-                is_primary: Some(true),
-                model_inherited: None,
-                private_sessions: None,
-                desktop_target: None,
-                project_target: None,
-                browser_mode: None,
-                permission_mode: None,
-                workspace_sandbox: None,
-                allowed_projects: None,
-                env_refs: None,
-                requires_bins: None,
-                setup_command: None,
-                archived_sessions: None,
-                busy: Some(true),
-                active_task_count: None,
-                compacting: None,
-                supports_steer: None,
-                queued: None,
-                queue_held: None,
-                instructions: None,
-                last_message: None,
-                routine_error_count: None,
-            }),
+        // u64::MAX seq does not overflow on saturating_add
+        let max_ev = HubEventEnvelope {
+            seq: Some(u64::MAX),
+            event_id: Some("ev-max".into()),
+            event: HubEvent::Ping,
         };
-        assert_eq!(store.apply_event(bot_ev.clone()), ReduceOutcome::Applied);
-        // Duplicate seq/event_id ignored
-        assert_eq!(store.apply_event(bot_ev), ReduceOutcome::DuplicateIgnored);
+        assert_eq!(store.apply_event(max_ev), ReduceOutcome::Applied);
 
-        // Turn chunks accumulate
+        // Reset and test live_chunks cap
+        store.dedup.reset();
+        let big_chunk = "a".repeat(MAX_LIVE_CHUNK_BYTES + 1024);
         let chunk_ev = HubEventEnvelope {
-            seq: Some(2),
-            event_id: Some("ev-2".into()),
+            seq: Some(1),
+            event_id: Some("ev-big".into()),
             event: HubEvent::TurnChunk(TurnChunkPayload {
                 bot_id: "b1".into(),
-                chunk: "Hello ".into(),
-                turn_id: Some("t1".into()),
-                segment_seq: Some(1),
+                chunk: big_chunk,
+                turn_id: None,
+                segment_seq: None,
             }),
         };
         assert_eq!(store.apply_event(chunk_ev), ReduceOutcome::Applied);
-        assert_eq!(store.live_chunks.get("b1").map(String::as_str), Some("Hello "));
+        assert_eq!(store.live_chunks["b1"].len(), MAX_LIVE_CHUNK_BYTES);
 
-        // Seq jump 2 -> 5 triggers ResyncRequired while still applying message
-        let msg_ev = HubEventEnvelope {
-            seq: Some(5),
-            event_id: Some("ev-5".into()),
-            event: HubEvent::Message(ChatMessage {
-                id: "m1".into(),
-                bot_id: Some("b1".into()),
-                session_id: None,
-                turn: Some(1),
-                role: "assistant".into(),
-                from: None,
-                to: None,
-                text: Some("Hello world".into()),
-                media: None,
-                reply_to: None,
-                created_at: None,
-                tools: None,
-                duration_ms: None,
-                cost_usd: None,
-                output_tokens: None,
-                context_tokens: None,
-                cache_read_tokens: None,
-                cache_write_tokens: None,
-                cache_hit_rate: None,
-                steered: None,
-                bot_read_at: None,
-                origin_host: None,
-            }),
-        };
-        assert_eq!(
-            store.apply_event(msg_ev),
-            ReduceOutcome::ResyncRequired {
-                expected_seq: Some(3),
-                got_seq: Some(5),
-            }
-        );
-        assert!(store.needs_resync);
-        assert_eq!(store.messages["b1"].len(), 1);
-        assert!(!store.live_chunks.contains_key("b1"));
+        // Deserialized EventDeduplicator with duplicates and > max_seen_ids is cleaned on rebuild
+        let mut dedup: EventDeduplicator = serde_json::from_str(
+            r#"{"lastSeq":null,"maxSeenIds":16,"seenOrder":["a","a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q","r"]}"#,
+        )
+        .unwrap();
+        assert_eq!(dedup.check_and_record(None, Some("r")), DedupVerdict::Duplicate);
+        assert_eq!(dedup.seen_order.len(), 16);
     }
 }

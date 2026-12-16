@@ -2,6 +2,7 @@ use data_encoding::BASE32_NOPAD;
 use hmac::{Hmac, Mac};
 use sha1::Sha1;
 use sha2::{Sha256, Sha512};
+use subtle::ConstantTimeEq;
 use url::Url;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -99,6 +100,18 @@ pub fn generate_totp(raw_secret: &str, unix_sec: i64) -> Result<(String, u64), V
 }
 
 pub fn generate_totp_from_config(cfg: &TotpConfig, unix_sec: i64) -> Result<(String, u64), VaultError> {
+    if cfg.period == 0 {
+        return Err(VaultError::InvalidInput("TOTP period must be > 0".into()));
+    }
+    if !(6..=8).contains(&cfg.digits) {
+        return Err(VaultError::InvalidInput(format!(
+            "TOTP digits must be between 6 and 8 (got {})",
+            cfg.digits
+        )));
+    }
+    if cfg.secret.is_empty() {
+        return Err(VaultError::InvalidInput("empty TOTP secret".into()));
+    }
     let ts = unix_sec.max(0) as u64;
     let counter = ts / cfg.period;
     let remaining = cfg.period - (ts % cfg.period);
@@ -148,30 +161,26 @@ pub fn verify_totp(
     if candidate.len() != cfg.digits as usize {
         return Ok(false);
     }
-    let period = cfg.period as i64;
-    let skew = skew_steps.abs();
-    for delta in -skew..=skew {
-        let ts = unix_sec.saturating_add(delta.saturating_mul(period));
-        if ts < 0 {
+    let skew = skew_steps.unsigned_abs();
+    if skew > 60 {
+        return Err(VaultError::InvalidInput(
+            "TOTP skew_steps exceeds maximum supported range".into(),
+        ));
+    }
+    let period = cfg.period as i128;
+    let skew_i128 = skew as i128;
+    let base_ts = unix_sec as i128;
+    for delta in -skew_i128..=skew_i128 {
+        let ts = base_ts.saturating_add(delta.saturating_mul(period));
+        if ts < 0 || ts > i64::MAX as i128 {
             continue;
         }
-        let (expected, _) = generate_totp_from_config(&cfg, ts)?;
-        if constant_time_str_eq(candidate, &expected) {
+        let (expected, _) = generate_totp_from_config(&cfg, ts as i64)?;
+        if bool::from(candidate.as_bytes().ct_eq(expected.as_bytes())) {
             return Ok(true);
         }
     }
     Ok(false)
-}
-
-fn constant_time_str_eq(a: &str, b: &str) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.bytes().zip(b.bytes()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 #[cfg(test)]
@@ -215,5 +224,35 @@ mod tests {
             assert!(verify_totp(&uri256, exp_sha256, ts + 30, 1).unwrap());
             assert!(!verify_totp(&uri256, "00000000", ts, 1).unwrap());
         }
+    }
+
+    #[test]
+    fn validates_config_bounds_and_skew_overflow() {
+        let bad_period = TotpConfig {
+            secret: b"12345678901234567890".to_vec(),
+            digits: 6,
+            period: 0,
+            algorithm: TotpAlgorithm::Sha1,
+        };
+        assert!(generate_totp_from_config(&bad_period, 59).is_err());
+
+        let bad_digits_low = TotpConfig {
+            secret: b"12345678901234567890".to_vec(),
+            digits: 5,
+            period: 30,
+            algorithm: TotpAlgorithm::Sha1,
+        };
+        assert!(generate_totp_from_config(&bad_digits_low, 59).is_err());
+
+        let bad_digits_high = TotpConfig {
+            secret: b"12345678901234567890".to_vec(),
+            digits: 9,
+            period: 30,
+            algorithm: TotpAlgorithm::Sha1,
+        };
+        assert!(generate_totp_from_config(&bad_digits_high, 59).is_err());
+
+        // skew_steps = i64::MIN must not panic with overflow
+        assert!(verify_totp("JBSWY3DPEHPK3PXP", "123456", 59, i64::MIN).is_err());
     }
 }
