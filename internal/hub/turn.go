@@ -38,6 +38,7 @@ type turnRecoveryMeta struct {
 	overridePrompt, attachRunID, inFlightRunID string
 	recoveryCount                              int
 	restoredScopedTokenHash                    string
+	autoCompactDeadline                        time.Time
 }
 type turnJob struct {
 	ctx                        context.Context
@@ -49,6 +50,7 @@ type turnJob struct {
 	countsAsUserQueued         bool
 	queuedHarness              string
 	autoCompactBeforeTokens    int
+	autoCompactDeadline        time.Time
 	attachRunID, inFlightRunID string
 	recoveryCount              int
 	restoredScopedTokenHash    string
@@ -107,6 +109,9 @@ type botLane struct {
 	pendingCompactDividerID, pendingCompactSessionID, pendingCompactHarness                                                          string
 	pendingCompactBeforeTok                                                                                                          int
 	pendingCompactRecord                                                                                                             state.ContextRotationRecord
+	preExpiryMu                                                                                                                      sync.Mutex
+	preExpiryTimer                                                                                                                   hubTimer
+	preExpirySeq                                                                                                                     uint64
 	cancelMu                                                                                                                         sync.Mutex
 	cancel                                                                                                                           context.CancelCauseFunc
 	activePauseGroup                                                                                                                 *harness.TurnTimeoutPauseGroup
@@ -240,7 +245,21 @@ func (h *Hub) markLaneAllPendingRead(lane *botLane) {
 	ids := append(lane.takePendingInitialReads(), lane.takePendingSteerReads()...)
 	h.markLaneMessagesBotRead(ids)
 }
+func (l *botLane) cancelPreExpiryWarmTimer() {
+	if l == nil {
+		return
+	}
+	l.preExpiryMu.Lock()
+	l.preExpirySeq++
+	t := l.preExpiryTimer
+	l.preExpiryTimer = nil
+	l.preExpiryMu.Unlock()
+	if t != nil {
+		t.Stop()
+	}
+}
 func (l *botLane) beginStop(cause error) {
+	l.cancelPreExpiryWarmTimer()
 	l.enqueueMu.Lock()
 	l.stopping = true
 	l.stopOnce.Do(func() { close(l.stopCh) })
@@ -345,6 +364,8 @@ func (h *Hub) runLane(lane *botLane) {
 		isAutoCompact := isAutoCompactSource(job.opts)
 		if isAutoCompact {
 			lane.autoCompactQueued.Store(false)
+		} else {
+			lane.cancelPreExpiryWarmTimer()
 		}
 		baseCtx := job.ctx
 		if baseCtx == nil {
@@ -388,7 +409,7 @@ func (h *Hub) runLane(lane *botLane) {
 		lane.busy.Store(true)
 		h.emitStatus(lane)
 		h.notifyDrainState()
-		res, err := h.executeTurn(ctx, lane, bot, job.prompt, job.attachments, job.opts, job.userMsgID, job.queuedSessionID, job.queuedTurn, job.queuedHarness, job.autoCompactBeforeTokens, turnRecoveryMeta{overridePrompt: job.overridePrompt, attachRunID: job.attachRunID, inFlightRunID: job.inFlightRunID, recoveryCount: job.recoveryCount, restoredScopedTokenHash: job.restoredScopedTokenHash})
+		res, err := h.executeTurn(ctx, lane, bot, job.prompt, job.attachments, job.opts, job.userMsgID, job.queuedSessionID, job.queuedTurn, job.queuedHarness, job.autoCompactBeforeTokens, turnRecoveryMeta{overridePrompt: job.overridePrompt, attachRunID: job.attachRunID, inFlightRunID: job.inFlightRunID, recoveryCount: job.recoveryCount, restoredScopedTokenHash: job.restoredScopedTokenHash, autoCompactDeadline: job.autoCompactDeadline})
 		if job.onTurnDone != nil {
 			job.onTurnDone()
 		}
@@ -1348,6 +1369,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		return nil, err
 	}
 	if isAutoCompactSource(opts) {
+		if !rec.autoCompactDeadline.IsZero() && !h.now().Before(rec.autoCompactDeadline) {
+			return &harness.TurnResult{BotID: bot.ID}, nil
+		}
 		if queuedHarness != "" && bot.Harness != queuedHarness {
 			return nil, fmt.Errorf("auto-compact skipped: harness switched from %s to %s", queuedHarness, bot.Harness)
 		}
@@ -1424,7 +1448,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 			h.onActiveSessionEnsured(bot.ID, sess, bot.Harness, bot.Model)
 			if isAutoCompact {
-				if sess.ID == "" || (queuedSessionID != "" && sess.ID != queuedSessionID) || sess.RuntimeSessionID == "" {
+				if sess.ID == "" || (queuedSessionID != "" && sess.ID != queuedSessionID) || sess.RuntimeSessionID == "" || (!rec.autoCompactDeadline.IsZero() && !h.now().Before(rec.autoCompactDeadline)) {
 					return &harness.TurnResult{BotID: bot.ID, SessionID: sess.RuntimeSessionID}, nil
 				}
 			}
@@ -2717,6 +2741,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			h.indexSessionTurnsAsync(bot.ID, sess.ID)
 		}
 		if willArchive {
+			lane.cancelPreExpiryWarmTimer()
 			if commitRes.ArchivedSession != nil {
 				h.clearSessionAllow(bot.ID)
 				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "system", From: "system", Text: fmt.Sprintf("Session archived (%s). The next turn will start a new session.", sess.ID)})
@@ -2729,7 +2754,13 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			if reportedWindow <= 0 {
 				reportedWindow = sess.LastContextWindowTokens
 			}
-			h.maybeEnqueueAutoCompact(lane, bot, sc, sess.ID, boundRuntimeID, turnNum, actualContextTokens, reportedWindow, doRotate, isSlashCmd)
+			if !h.maybeEnqueueAutoCompact(lane, bot, sc, sess.ID, boundRuntimeID, turnNum, actualContextTokens, reportedWindow, doRotate, isSlashCmd) {
+				sessionTTLForWarm := bindingCacheTTLSec
+				if sessionTTLForWarm <= 0 {
+					sessionTTLForWarm = sess.LastCacheTTLSec
+				}
+				h.maybeArmPreExpiryWarmCompact(lane, bot, sc, sess.ID, boundRuntimeID, target, turnNum, actualContextTokens, bindingCacheTouchAt, sessionTTLForWarm, gen, doRotate, isSlashCmd, isCompactTurn)
+			}
 		}
 		emitTurnPerf("ok", target.Model)
 		return res, nil

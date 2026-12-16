@@ -175,6 +175,7 @@ func (h *Hub) SetDefaultHarness(harness string) error {
 		if lane := h.lanes[b.ID]; lane != nil {
 			lane.bot.Harness = b.Harness
 			if lane.bot.Model = b.Model; b.Harness != prevHarness || b.Model != prevModel {
+				lane.cancelPreExpiryWarmTimer()
 				lane.sessionGen.Add(1)
 				changedSnaps = append(changedSnaps, h.snapshotLaneLocked(lane))
 			}
@@ -304,6 +305,7 @@ func (h *Hub) SetDefaultModels(defaultModel string, perHarness map[string]string
 			b.Model = h.cfg.DefaultModelFor(b.Harness)
 			if lane := h.lanes[b.ID]; lane != nil {
 				if lane.bot.Model = b.Model; b.Model != prevModel {
+					lane.cancelPreExpiryWarmTimer()
 					lane.sessionGen.Add(1)
 					changedSnaps = append(changedSnaps, h.snapshotLaneLocked(lane))
 				}

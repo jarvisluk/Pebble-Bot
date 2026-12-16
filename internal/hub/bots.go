@@ -1068,6 +1068,7 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 	h.InvalidateBotCommandsCache(botID)
 	var st BotStatus
 	if harnessChanged {
+		lane.cancelPreExpiryWarmTimer()
 		if bot.Harness == "claude" {
 			_ = config.EnsureWorkspaceSkill(&bot)
 		}
@@ -1084,6 +1085,7 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 		}
 		st, _ = h.statusOne(botID)
 	} else if modelChanged {
+		lane.cancelPreExpiryWarmTimer()
 		lane.sessionGen.Add(1)
 		if h.store != nil {
 			_ = h.store.InvalidateActiveSessionModelContext(botID)

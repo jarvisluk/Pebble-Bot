@@ -23,6 +23,7 @@ func (h *Hub) ResetSession(botID string) (state.SessionRecord, bool, error) {
 	if !ok {
 		return state.SessionRecord{}, false, fmt.Errorf("bot %q not found", botID)
 	}
+	lane.cancelPreExpiryWarmTimer()
 	lane.sessionGen.Add(1)
 	lane.rotateMu.Lock()
 	lane.pendingRotate, lane.pendingHandoff = false, ""
@@ -67,6 +68,7 @@ func (h *Hub) RotateSession(botID, handoffNote string, deferUntilTurnEnd bool) (
 		rec, _ := h.store.Get(botID)
 		return &RotateResult{Deferred: true, SessionID: rec.ID}, nil
 	}
+	lane.cancelPreExpiryWarmTimer()
 	lane.sessionGen.Add(1)
 	lane.rotateMu.Lock()
 	lane.pendingRotate, lane.pendingHandoff = false, ""
