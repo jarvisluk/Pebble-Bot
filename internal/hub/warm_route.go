@@ -171,6 +171,7 @@ func (h *Hub) SetBotManualExecutionHost(botID, rawHostID string) (state.BotHostA
 		return state.BotHostAffinity{}, err
 	}
 	h.recordBotHostAffinityToEventLog(rec)
+	h.notifyLocalSyncChange("eventlog", "")
 	return rec, nil
 }
 

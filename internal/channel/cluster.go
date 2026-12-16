@@ -203,6 +203,7 @@ func (s *HTTPServer) onMeshPeerConnected(pid mesh.PeerID, remote net.Addr) {
 	if !obs.Online || endpointChanged {
 		s.peerPool().evictMeshPeer(pid)
 		s.wakeFleetHeartbeat()
+		s.triggerPeerReconnectSync(peerCfg)
 	}
 }
 func addrSetsEqualIgnoreOrder(a, b []string) bool {
@@ -619,6 +620,7 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 	}
 	nextObs := make(map[string]cluster.PeerObservation, len(filtered))
 	obsSlice := make([]cluster.PeerObservation, 0, len(filtered))
+	var recoveredPeers []config.SyncPeerConfig
 	for i, p := range filtered {
 		pr := probeResults[i]
 		obs := cluster.PeerObservation{HostID: p.ID, Priority: p.Priority, Online: pr.online, RoleState: pr.roleState, ActiveHostID: pr.activeHostID, ActiveHostOnline: pr.activeHostOnline, Version: pr.version, Commit: pr.commit, OS: pr.os, Arch: pr.arch, InstallKind: pr.installKind, MinPeerVersion: pr.minPeerVersion, UpdateState: pr.updateState, SelfBundleSupported: pr.selfBundleSupported, AllowPeerView: pr.allowPeerView, AllowPeerControl: pr.allowPeerControl, AllowPeerIntranet: pr.allowPeerIntranet, PriorityTier: pr.priorityTier, PriorityWeight: pr.priorityWeight, OnBattery: pr.onBattery, ActiveTaskCount: pr.activeTaskCount, Harnesses: append([]string(nil), pr.harnesses...), InstalledBins: append([]string(nil), pr.installedBins...), Workspaces: append([]cluster.PeerWorkspace(nil), pr.workspaces...)}
@@ -651,6 +653,9 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 			obs.Workspaces = append([]cluster.PeerWorkspace(nil), prev.Workspaces...)
 		}
 		nextObs[p.ID] = obs
+		if prev, hadPrev := prevObs[p.ID]; hadPrev && !prev.Online && obs.Online && !obs.Incompatible {
+			recoveredPeers = append(recoveredPeers, p)
+		}
 		if obsSlice = append(obsSlice, obs); s.hub != nil {
 			peerName := strings.TrimSpace(p.Label)
 			if peerName == "" {
@@ -706,6 +711,9 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 	s.fleetPeerObs = nextObs
 	s.fleetObsMu.Unlock()
 	rt.Evaluate(selfHostID, selfPriority, obsSlice, now, fleetFailoverGrace)
+	for _, rp := range recoveredPeers {
+		s.triggerPeerReconnectSync(rp)
+	}
 	s.maybeAutoFollowPeerUpdate(ctx, filtered, nextObs)
 }
 func (s *HTTPServer) maybeAutoFollowPeerUpdate(

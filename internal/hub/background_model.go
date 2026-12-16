@@ -188,6 +188,7 @@ func mergeBackgroundModelOnDisk(curDisk, prevExpanded, nextExpanded *config.Back
 	zzIf(out == nil, func() { out = &config.BackgroundModelConfig{} })
 	out.Provider = nextExpanded.EffectiveProvider()
 	out.Harness = nextExpanded.Harness
+	zzIf(nextExpanded.UpdatedAt != "", func() { out.UpdatedAt = nextExpanded.UpdatedAt })
 	prevBase, prevModel, prevKey := "", "", ""
 	if prevExpanded != nil {
 		prevBase, prevModel, prevKey = strings.TrimSpace(prevExpanded.BaseURL), strings.TrimSpace(prevExpanded.Model), strings.TrimSpace(prevExpanded.APIKey)
@@ -265,6 +266,11 @@ func (h *Hub) SetBackgroundModelConfig(patch BackgroundModelConfigPatch) error {
 			return errors.New("backgroundModel openai provider requires both baseUrl and model (or leave both empty to disable)")
 		}
 	}
+	prevAt := ""
+	if prevExpanded != nil {
+		prevAt = strings.TrimSpace(prevExpanded.UpdatedAt)
+	}
+	nextExpanded.UpdatedAt = nextMonotonicEmbedTimestamp(prevAt)
 	if h.cfg.ConfigPath != "" {
 		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
 			raw.BackgroundModel = mergeBackgroundModelOnDisk(raw.BackgroundModel, prevExpanded, nextExpanded, patch)
@@ -284,6 +290,8 @@ func (h *Hub) SetBackgroundModelConfig(patch BackgroundModelConfigPatch) error {
 	h.lanesMu.Unlock()
 	zzIf(memStore != nil, func() { memStore.UpdateConfig(engineCfg) })
 	h.notifySchedulesChanged()
+	h.broadcast(Event{Type: "settings_changed"})
+	h.notifyLocalSyncChange("portable", "")
 	return nil
 }
 func (h *Hub) RunBackgroundTask(ctx context.Context, opts BackgroundRunOptions) (*BackgroundRunResult, error) {

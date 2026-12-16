@@ -766,11 +766,12 @@ type MemoryEmbedConfig struct {
 	UpdatedAt      string `json:"updatedAt,omitempty"`
 }
 type BackgroundModelConfig struct {
-	Provider string `json:"provider,omitempty"`
-	Harness  string `json:"harness,omitempty"`
-	Model    string `json:"model,omitempty"`
-	BaseURL  string `json:"baseUrl,omitempty"`
-	APIKey   string `json:"apiKey,omitempty"`
+	Provider  string `json:"provider,omitempty"`
+	Harness   string `json:"harness,omitempty"`
+	Model     string `json:"model,omitempty"`
+	BaseURL   string `json:"baseUrl,omitempty"`
+	APIKey    string `json:"apiKey,omitempty"`
+	UpdatedAt string `json:"updatedAt,omitempty"`
 }
 
 func (b *BackgroundModelConfig) EffectiveProvider() string {
@@ -806,6 +807,7 @@ type MemoryConfig struct {
 	DisableClaudeAutoMemory *bool              `json:"disableClaudeAutoMemory,omitempty"`
 	Dream                   *MemoryDreamConfig `json:"dream,omitempty"`
 	Embedding               *MemoryEmbedConfig `json:"embedding,omitempty"`
+	UpdatedAt               string             `json:"updatedAt,omitempty"`
 }
 
 func (m *MemoryConfig) IsEnabled() bool { return m == nil || m.Enabled == nil || *m.Enabled }
@@ -879,6 +881,7 @@ type SessionContextConfig struct {
 	ContextWindowTokens     int             `json:"contextWindowTokens,omitempty"`
 	ClearContextWindow      bool            `json:"-"`
 	AutoCompactThresholdPct int             `json:"autoCompactThresholdPct,omitempty"`
+	UpdatedAt               string          `json:"updatedAt,omitempty"`
 }
 
 func (s *SessionContextConfig) IsAutoRotate() bool {
@@ -1098,7 +1101,11 @@ func (s *SessionContextConfig) Merge(override *SessionContextConfig) *SessionCon
 		if override.AutoCompactThresholdPct > 0 {
 			out.AutoCompactThresholdPct = override.AutoCompactThresholdPct
 		}
+		if ts := strings.TrimSpace(override.UpdatedAt); ts != "" {
+			out.UpdatedAt = ts
+		}
 	}
+	out.UpdatedAt = strings.TrimSpace(out.UpdatedAt)
 	return out
 }
 
@@ -1156,10 +1163,13 @@ type HubConfig struct {
 	PrimaryBotID            string                  `json:"primaryBotId,omitempty"`
 	PinnedBots              []string                `json:"pinnedBots,omitempty"`
 	PinnedBotsUpdatedAt     string                  `json:"pinnedBotsUpdatedAt,omitempty"`
-	DefaultHarness          string                  `json:"defaultHarness,omitempty"`
-	DefaultPermissionMode   string                  `json:"defaultPermissionMode,omitempty"`
-	DefaultRunningSendMode  string                  `json:"defaultRunningSendMode,omitempty"`
-	CoordinatorCanApprove   *bool                   `json:"coordinatorCanApprove,omitempty"`
+	DefaultHarness                  string                  `json:"defaultHarness,omitempty"`
+	DefaultPermissionMode           string                  `json:"defaultPermissionMode,omitempty"`
+	DefaultPermissionModeUpdatedAt  string                  `json:"defaultPermissionModeUpdatedAt,omitempty"`
+	DefaultRunningSendMode          string                  `json:"defaultRunningSendMode,omitempty"`
+	DefaultRunningSendModeUpdatedAt string                  `json:"defaultRunningSendModeUpdatedAt,omitempty"`
+	CoordinatorCanApprove           *bool                   `json:"coordinatorCanApprove,omitempty"`
+	CoordinatorCanApproveUpdatedAt  string                  `json:"coordinatorCanApproveUpdatedAt,omitempty"`
 	DefaultModel            string                  `json:"defaultModel,omitempty"`
 	DefaultModels           map[string]string       `json:"defaultModels,omitempty"`
 	OnboardingCompleted     bool                    `json:"onboardingCompleted,omitempty"`

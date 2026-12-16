@@ -210,16 +210,22 @@ func (h *Hub) SetDefaultRunningSendMode(mode string) error {
 		return err
 	}
 	h.lanesMu.Lock()
-	defer h.lanesMu.Unlock()
+	updatedAt := nextMonotonicEmbedTimestamp(h.cfg.DefaultRunningSendModeUpdatedAt)
 	if h.cfg.ConfigPath != "" {
 		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
 			raw.DefaultRunningSendMode = norm
+			raw.DefaultRunningSendModeUpdatedAt = updatedAt
 			return nil
 		}); err != nil {
+			h.lanesMu.Unlock()
 			return fmt.Errorf("save config: %w", err)
 		}
 	}
 	h.cfg.DefaultRunningSendMode = norm
+	h.cfg.DefaultRunningSendModeUpdatedAt = updatedAt
+	h.lanesMu.Unlock()
+	h.broadcast(Event{Type: "settings_changed"})
+	h.notifyLocalSyncChange("portable", "")
 	return nil
 }
 func (h *Hub) DefaultPermissionMode() string {
@@ -233,16 +239,22 @@ func (h *Hub) SetDefaultPermissionMode(mode string) error {
 		return err
 	}
 	h.lanesMu.Lock()
-	defer h.lanesMu.Unlock()
+	updatedAt := nextMonotonicEmbedTimestamp(h.cfg.DefaultPermissionModeUpdatedAt)
 	if h.cfg.ConfigPath != "" {
 		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
 			raw.DefaultPermissionMode = norm
+			raw.DefaultPermissionModeUpdatedAt = updatedAt
 			return nil
 		}); err != nil {
+			h.lanesMu.Unlock()
 			return fmt.Errorf("save config: %w", err)
 		}
 	}
 	h.cfg.DefaultPermissionMode = norm
+	h.cfg.DefaultPermissionModeUpdatedAt = updatedAt
+	h.lanesMu.Unlock()
+	h.broadcast(Event{Type: "settings_changed"})
+	h.notifyLocalSyncChange("portable", "")
 	return nil
 }
 func (h *Hub) DefaultModelsSnapshot() (string, map[string]string) {
@@ -442,7 +454,12 @@ func (h *Hub) SetSharedUserMD(content string) error {
 	if trimmed != "" {
 		trimmed += "\n"
 	}
-	return writeFileAtomic(filepath.Join(sharedDir, "USER.md"), []byte(trimmed), 0o644)
+	if err := writeFileAtomic(filepath.Join(sharedDir, "USER.md"), []byte(trimmed), 0o644); err != nil {
+		return err
+	}
+	h.broadcast(Event{Type: "settings_changed"})
+	h.notifyLocalSyncChange("files", "")
+	return nil
 }
 func (h *Hub) DesktopWorkerSnapshot() (string, string) {
 	h.lanesMu.RLock()
@@ -513,10 +530,16 @@ func (h *Hub) SetSessionContextConfig(patch *config.SessionContextConfig) error 
 		return err
 	}
 	h.lanesMu.Lock()
-	merged := h.cfg.SessionContext.Merge(patch)
+	prevAt := ""
+	if h.cfg.SessionContext != nil {
+		prevAt = strings.TrimSpace(h.cfg.SessionContext.UpdatedAt)
+	}
+	patchWithTS := *patch
+	patchWithTS.UpdatedAt = nextMonotonicEmbedTimestamp(prevAt)
+	merged := h.cfg.SessionContext.Merge(&patchWithTS)
 	if h.cfg.ConfigPath != "" {
 		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
-			raw.SessionContext = raw.SessionContext.Merge(patch)
+			raw.SessionContext = raw.SessionContext.Merge(&patchWithTS)
 			return nil
 		}); err != nil {
 			h.lanesMu.Unlock()
@@ -553,6 +576,8 @@ func (h *Hub) SetSessionContextConfig(patch *config.SessionContextConfig) error 
 		st := h.buildBotStatus(snap)
 		h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})
 	}
+	h.broadcast(Event{Type: "settings_changed"})
+	h.notifyLocalSyncChange("portable", "")
 	return nil
 }
 

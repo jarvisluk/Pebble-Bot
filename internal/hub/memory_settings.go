@@ -120,6 +120,14 @@ func (h *Hub) SetMemoryConfig(patch MemoryConfigPatch) error {
 		h.lanesMu.Unlock()
 		return err
 	}
+	topLevelPatched := patch.Enabled != nil || patch.Coexistence != nil || patch.SnapshotMaxChars != nil || patch.DisableClaudeAutoMemory != nil || patch.Dream != nil
+	if topLevelPatched || strings.TrimSpace(nextExpanded.UpdatedAt) == "" {
+		prevAt := ""
+		if prevExpanded != nil {
+			prevAt = strings.TrimSpace(prevExpanded.UpdatedAt)
+		}
+		nextExpanded.UpdatedAt = nextMonotonicEmbedTimestamp(prevAt)
+	}
 	var publishEmb *config.MemoryEmbedConfig
 	if patch.Embedding != nil {
 		prevPol, nextPol, clusterPatched := meshEmbeddingPolicyFromConfig(prevExpanded), meshEmbeddingPolicyFromConfig(nextExpanded), patch.Embedding.Enabled != nil || patch.Embedding.Provider != nil || patch.Embedding.LocalModel != nil || patch.Embedding.BaseURL != nil || patch.Embedding.Model != nil
@@ -148,6 +156,8 @@ func (h *Hub) SetMemoryConfig(patch MemoryConfigPatch) error {
 		h.maybeKickMeshBackgroundEmbed()
 	}
 	h.notifySchedulesChanged()
+	h.broadcast(Event{Type: "settings_changed"})
+	h.notifyLocalSyncChange("portable", "")
 	return nil
 }
 func cloneMemoryConfig(m *config.MemoryConfig) *config.MemoryConfig {
@@ -231,6 +241,7 @@ func mergeMemoryConfigOnDisk(curDisk, prevExpanded, nextExpanded *config.MemoryC
 		v := *nextExpanded.DisableClaudeAutoMemory
 		out.DisableClaudeAutoMemory = &v
 	}
+	zzIf(nextExpanded.UpdatedAt != "", func() { out.UpdatedAt = nextExpanded.UpdatedAt })
 	if nextExpanded.Dream != nil {
 		zzIf(out.Dream == nil, func() { out.Dream = &config.MemoryDreamConfig{} })
 		if nextExpanded.Dream.Enabled != nil {

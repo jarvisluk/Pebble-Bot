@@ -317,3 +317,158 @@ func TestExportAndApplyPortableSyncsPinnedBots(t *testing.T) {
 		t.Fatalf("persisted pinnedBots mismatch: %+v updatedAt=%q", reloaded.PinnedBots, reloaded.PinnedBotsUpdatedAt)
 	}
 }
+
+func TestExportAndApplyPortableSessionContextAndGlobalDefaultsLWW(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "bots.json")
+	tbMust(t, os.WriteFile(cfgPath, []byte(`{"bots":[{"id":"a","name":"A","workspace":"./a"}]}`), 0o600))
+	boolPtr := func(v bool) *bool { return &v }
+
+	// Verify SessionContextConfig.Merge preserves UpdatedAt when patch lacks UpdatedAt.
+	baseSC := &SessionContextConfig{AutoRotate: boolPtr(true), UpdatedAt: "2026-12-16T01:00:00Z"}
+	mergedSC := baseSC.Merge(&SessionContextConfig{MinRotateTokens: 32000})
+	if mergedSC.UpdatedAt != "2026-12-16T01:00:00Z" || mergedSC.MinRotateTokens != 32000 {
+		t.Fatalf("Merge did not preserve UpdatedAt: %+v", mergedSC)
+	}
+
+	localCfg := &HubConfig{
+		ConfigPath:                      cfgPath,
+		Bots:                            []BotConfig{{ID: "a", Name: "A", Workspace: filepath.Join(dir, "a")}},
+		SessionContext:                  &SessionContextConfig{AutoRotate: boolPtr(true), MinRotateTokens: 30000, PreExpiryWarmHarnesses: []string{"claude"}, UpdatedAt: "2026-12-16T02:00:00Z"},
+		DefaultPermissionMode:           PermissionModeAsk,
+		DefaultPermissionModeUpdatedAt:  "2026-12-16T02:00:00Z",
+		DefaultRunningSendMode:          RunningSendModeQueue,
+		DefaultRunningSendModeUpdatedAt: "2026-12-16T02:00:00Z",
+		CoordinatorCanApprove:           boolPtr(true),
+		CoordinatorCanApproveUpdatedAt:  "2026-12-16T02:00:00Z",
+		Memory:                          &MemoryConfig{Enabled: boolPtr(true), SnapshotMaxChars: 15000, UpdatedAt: "2026-12-16T02:00:00Z"},
+		BackgroundModel:                 &BackgroundModelConfig{Provider: BackgroundModelProviderHarness, Harness: "claude", Model: "haiku", UpdatedAt: "2026-12-16T02:00:00Z"},
+	}
+
+	// Export must strip runtime-derived PreExpiryWarmHarnesses.
+	exported := ExportPortable(localCfg, "host-a")
+	if exported.SessionContext == nil || len(exported.SessionContext.PreExpiryWarmHarnesses) != 0 {
+		t.Fatalf("expected PreExpiryWarmHarnesses stripped on export, got %+v", exported.SessionContext)
+	}
+	if exported.DefaultPermissionMode != PermissionModeAsk || exported.DefaultRunningSendMode != RunningSendModeQueue || exported.CoordinatorCanApprove == nil || !*exported.CoordinatorCanApprove {
+		t.Fatalf("missing exported global defaults: %+v", exported)
+	}
+
+	// Legacy / older remote bundle must NOT overwrite newer timestamped local values.
+	legacyRemote := PortableBundle{
+		Version:                         1,
+		SessionContext:                  &SessionContextConfig{AutoRotate: boolPtr(false), MinRotateTokens: 10000},
+		DefaultPermissionMode:           PermissionModeAuto,
+		DefaultRunningSendMode:          RunningSendModeSteer,
+		CoordinatorCanApprove:           boolPtr(false),
+		Memory:                          &PortableMemoryConfig{Enabled: boolPtr(false), SnapshotMaxChars: 8000},
+		BackgroundModel:                 &BackgroundModelConfig{Provider: BackgroundModelProviderHarness, Harness: "opencode", Model: "old"},
+	}
+	resStale, err := ApplyPortableWithOptions(localCfg, legacyRemote, PortableApplyOptions{})
+	tbMust(t, err)
+	if resStale.Changed {
+		t.Fatalf("expected legacy untimestamped bundle not to overwrite timestamped local values")
+	}
+	if !localCfg.SessionContext.IsAutoRotate() || localCfg.DefaultPermissionMode != PermissionModeAsk || localCfg.DefaultRunningSendMode != RunningSendModeQueue || !*localCfg.CoordinatorCanApprove || !localCfg.Memory.IsEnabled() || localCfg.BackgroundModel.Model != "haiku" {
+		t.Fatalf("timestamped local settings were overwritten by legacy remote")
+	}
+
+	// Strictly newer remote bundle MUST apply and persist to disk.
+	newerRemote := PortableBundle{
+		Version:                         1,
+		SessionContext:                  &SessionContextConfig{AutoRotate: boolPtr(false), MinRotateTokens: 48000, PreExpiryWarmHarnesses: []string{"codex"}, UpdatedAt: "2026-12-16T03:00:00Z"},
+		DefaultPermissionMode:           PermissionModePlan,
+		DefaultPermissionModeUpdatedAt:  "2026-12-16T03:00:00Z",
+		DefaultRunningSendMode:          RunningSendModeSteer,
+		DefaultRunningSendModeUpdatedAt: "2026-12-16T03:00:00Z",
+		CoordinatorCanApprove:           boolPtr(false),
+		CoordinatorCanApproveUpdatedAt:  "2026-12-16T03:00:00Z",
+		Memory:                          &PortableMemoryConfig{Enabled: boolPtr(false), SnapshotMaxChars: 20000, UpdatedAt: "2026-12-16T03:00:00Z"},
+		BackgroundModel:                 &BackgroundModelConfig{Provider: BackgroundModelProviderHarness, Harness: "opencode", Model: "fast", UpdatedAt: "2026-12-16T03:00:00Z"},
+	}
+	resNewer, err := ApplyPortableWithOptions(localCfg, newerRemote, PortableApplyOptions{})
+	tbMust(t, err)
+	if !resNewer.Changed {
+		t.Fatalf("expected strictly newer bundle to apply")
+	}
+	if localCfg.SessionContext.IsAutoRotate() || localCfg.SessionContext.MinRotateTokens != 48000 || len(localCfg.SessionContext.PreExpiryWarmHarnesses) != 0 {
+		t.Fatalf("unexpected SessionContext after apply: %+v", localCfg.SessionContext)
+	}
+	if localCfg.DefaultPermissionMode != PermissionModePlan || localCfg.DefaultRunningSendMode != RunningSendModeSteer || localCfg.CoordinatorCanApprove == nil || *localCfg.CoordinatorCanApprove {
+		t.Fatalf("unexpected global defaults after apply: perm=%q send=%q coord=%v", localCfg.DefaultPermissionMode, localCfg.DefaultRunningSendMode, localCfg.CoordinatorCanApprove)
+	}
+	if localCfg.Memory.IsEnabled() || localCfg.Memory.SnapshotMaxChars != 20000 || localCfg.BackgroundModel.Model != "fast" {
+		t.Fatalf("unexpected memory/backgroundModel after apply: mem=%+v bg=%+v", localCfg.Memory, localCfg.BackgroundModel)
+	}
+	reloaded, _, err := Load(dir, cfgPath)
+	tbMust(t, err)
+	if reloaded.SessionContext == nil || reloaded.SessionContext.MinRotateTokens != 48000 || reloaded.SessionContext.UpdatedAt != "2026-12-16T03:00:00Z" {
+		t.Fatalf("persisted SessionContext mismatch: %+v", reloaded.SessionContext)
+	}
+	if reloaded.DefaultPermissionMode != PermissionModePlan || reloaded.DefaultRunningSendMode != RunningSendModeSteer || reloaded.CoordinatorCanApprove == nil || *reloaded.CoordinatorCanApprove {
+		t.Fatalf("persisted global defaults mismatch")
+	}
+}
+
+func TestPortableBotDigestIncludesProjectTargetAndBotSyncFields(t *testing.T) {
+	t.Parallel()
+	boolPtr := func(v bool) *bool { return &v }
+	base := BotConfig{ID: "ops", Name: "Ops"}
+	dBase := PortableBotDigest(base)
+
+	cases := []struct {
+		name string
+		mod  func(*BotConfig)
+	}{
+		{"ProjectTarget", func(b *BotConfig) { b.ProjectTarget = "proj-1" }},
+		{"PermissionMode", func(b *BotConfig) { b.PermissionMode = PermissionModeAsk }},
+		{"AutoApprove", func(b *BotConfig) { b.AutoApprove = boolPtr(false) }},
+		{"TimeoutSec", func(b *BotConfig) { b.TimeoutSec = 900 }},
+		{"BrowserMode", func(b *BotConfig) { b.BrowserMode = "isolated" }},
+		{"CoordinatorCanApprove", func(b *BotConfig) { b.CoordinatorCanApprove = boolPtr(true) }},
+		{"SessionContext", func(b *BotConfig) { b.SessionContext = &SessionContextConfig{AutoRotate: boolPtr(true)} }},
+	}
+	for _, tc := range cases {
+		cp := base
+		tc.mod(&cp)
+		if d := PortableBotDigest(cp); d == dBase {
+			t.Fatalf("expected PortableBotDigest to change when %s changes (both=%q)", tc.name, d)
+		}
+	}
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "bots.json")
+	tbMust(t, os.WriteFile(cfgPath, []byte(`{"bots":[{"id":"ops","name":"Ops","workspace":"./workspaces/ops"}]}`), 0o600))
+	localCfg, _, err := Load(dir, cfgPath)
+	tbMust(t, err)
+
+	remoteCfg := &HubConfig{
+		Bots: []BotConfig{{
+			ID:                    "ops",
+			Name:                  "Ops",
+			ProjectTarget:         "proj-alpha",
+			PermissionMode:        PermissionModeAsk,
+			AutoApprove:           boolPtr(false),
+			TimeoutSec:            600,
+			BrowserMode:           "attach",
+			CoordinatorCanApprove: boolPtr(true),
+			SessionContext:        &SessionContextConfig{AutoRotate: boolPtr(true), MinRotateTokens: 42000, PreExpiryWarmHarnesses: []string{"claude"}},
+		}},
+	}
+	bundle := ExportPortable(remoteCfg, "host-b")
+	if len(bundle.Bots) != 1 || bundle.Bots[0].SessionContext == nil || len(bundle.Bots[0].SessionContext.PreExpiryWarmHarnesses) != 0 {
+		t.Fatalf("unexpected exported bot: %+v", bundle.Bots)
+	}
+	res, err := ApplyPortableWithOptions(localCfg, bundle, PortableApplyOptions{})
+	tbMust(t, err)
+	if !res.Changed || !slices.Equal(res.Updated, []string{"ops"}) {
+		t.Fatalf("expected ops updated, got %+v", res)
+	}
+	reloaded, _, err := Load(dir, cfgPath)
+	tbMust(t, err)
+	b := reloaded.Bots[0]
+	if b.ProjectTarget != "proj-alpha" || b.PermissionMode != PermissionModeAsk || b.AutoApprove == nil || *b.AutoApprove || b.TimeoutSec != 600 || b.TimeoutInherited || b.BrowserMode != "attach" || b.CoordinatorCanApprove == nil || !*b.CoordinatorCanApprove || b.SessionContext == nil || b.SessionContext.MinRotateTokens != 42000 {
+		t.Fatalf("reloaded bot fields mismatch: %+v", b)
+	}
+}

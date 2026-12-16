@@ -634,6 +634,7 @@ func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 		return nil, fmt.Errorf("bot %q already exists", req.ID)
 	}
 	if err := config.ValidateModelOptions(req.ModelOptions); err != nil {
+		h.lanesMu.Unlock()
 		return nil, err
 	}
 	bot := config.BotConfig{ID: req.ID, Name: req.Name, Tag: req.Tag, Description: req.Description, Avatar: req.Avatar, Color: req.Color, Model: req.Model, ModelOptions: config.CloneModelOptions(req.ModelOptions), Harness: req.Harness, PrivateSessions: req.PrivateSessions, DesktopTarget: req.DesktopTarget, ProjectTarget: req.ProjectTarget, BrowserMode: req.BrowserMode, PermissionMode: req.PermissionMode, WorkspaceSandbox: req.WorkspaceSandbox, CoordinatorCanApprove: req.CoordinatorCanApprove, AllowedProjects: config.CloneAllowedProjects(req.AllowedProjects), EnvRefs: config.CloneEnvRefs(req.EnvRefs), RequiresBins: config.CloneStringSlice(req.RequiresBins), SetupCommand: req.SetupCommand}
@@ -668,6 +669,7 @@ func (h *Hub) CreateBot(req CreateBotRequest) (*BotStatus, error) {
 	st := h.buildBotStatus(snap)
 	h.broadcast(Event{Type: "bot_created", BotID: bot.ID, Payload: st})
 	h.notifySchedulesChanged()
+	h.SyncPortableMetaSnapshot()
 	h.notifyLocalSyncChange("portable", "")
 	return &st, nil
 }
@@ -1139,6 +1141,7 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 		h.clearSessionAllow(botID)
 	}
 	h.broadcast(Event{Type: "bot_status", BotID: botID, Payload: st})
+	h.SyncPortableMetaSnapshot()
 	h.notifyLocalSyncChange("portable", "")
 	return &st, nil
 }
@@ -1156,10 +1159,11 @@ func cloneSessionContextConfig(sc *config.SessionContextConfig) *config.SessionC
 	if sc == nil {
 		return nil
 	}
-	if sc.AutoRotate == nil && len(sc.HarnessAutoRotate) == 0 && sc.PreExpiryWarmCompact == nil && sc.RecentMessages == nil && sc.ShowContextStats == nil && sc.MinRotateTokens == 0 && sc.SeedMaxChars == 0 && sc.FallbackTTLSec == 0 && len(sc.HarnessDefaultTTLSec) == 0 && sc.ContextWindowTokens == 0 && sc.AutoCompactThresholdPct == 0 {
+	if sc.AutoRotate == nil && len(sc.HarnessAutoRotate) == 0 && sc.PreExpiryWarmCompact == nil && sc.RecentMessages == nil && sc.ShowContextStats == nil && sc.MinRotateTokens == 0 && sc.SeedMaxChars == 0 && sc.FallbackTTLSec == 0 && len(sc.HarnessDefaultTTLSec) == 0 && sc.ContextWindowTokens == 0 && sc.AutoCompactThresholdPct == 0 && strings.TrimSpace(sc.UpdatedAt) == "" {
 		return nil
 	}
 	cp := *sc
+	cp.UpdatedAt = strings.TrimSpace(sc.UpdatedAt)
 	cp.ClearContextWindow, cp.ClearHarnessDefaultTTL, cp.ClearHarnessAutoRotate = false, false, false
 	cp.PreExpiryWarmHarnesses = nil
 	if sc.AutoRotate != nil {

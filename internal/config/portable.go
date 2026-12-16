@@ -15,24 +15,30 @@ import (
 )
 
 type PortableBotConfig struct {
-	ID               string           `json:"id"`
-	Name             string           `json:"name"`
-	Tag              string           `json:"tag,omitempty"`
-	Description      string           `json:"description,omitempty"`
-	Avatar           string           `json:"avatar,omitempty"`
-	Color            string           `json:"color,omitempty"`
-	PrivateSessions  bool             `json:"privateSessions,omitempty"`
-	WorkspaceSandbox bool             `json:"workspaceSandbox,omitempty"`
-	ProjectTarget    string           `json:"projectTarget,omitempty"`
-	AllowedProjects  []string         `json:"allowedProjects,omitempty"`
-	EnvRefs          []string         `json:"envRefs,omitempty"`
-	RequiresBins     []string         `json:"requiresBins,omitempty"`
-	SetupCommand     string           `json:"setupCommand,omitempty"`
-	Schedules        []ScheduleConfig `json:"schedules,omitempty"`
-	Deleted          bool             `json:"deleted,omitempty"`
-	DeletedSchedules []string         `json:"deletedSchedules,omitempty"`
-	UpdatedAt        string           `json:"updatedAt,omitempty"`
-	UpdatedBy        string           `json:"updatedBy,omitempty"`
+	ID                    string                `json:"id"`
+	Name                  string                `json:"name"`
+	Tag                   string                `json:"tag,omitempty"`
+	Description           string                `json:"description,omitempty"`
+	Avatar                string                `json:"avatar,omitempty"`
+	Color                 string                `json:"color,omitempty"`
+	PrivateSessions       bool                  `json:"privateSessions,omitempty"`
+	WorkspaceSandbox      bool                  `json:"workspaceSandbox,omitempty"`
+	ProjectTarget         string                `json:"projectTarget,omitempty"`
+	AllowedProjects       []string              `json:"allowedProjects,omitempty"`
+	EnvRefs               []string              `json:"envRefs,omitempty"`
+	RequiresBins          []string              `json:"requiresBins,omitempty"`
+	SetupCommand          string                `json:"setupCommand,omitempty"`
+	AutoApprove           *bool                 `json:"autoApprove,omitempty"`
+	PermissionMode        string                `json:"permissionMode,omitempty"`
+	TimeoutSec            int                   `json:"timeoutSec,omitempty"`
+	BrowserMode           string                `json:"browserMode,omitempty"`
+	CoordinatorCanApprove *bool                 `json:"coordinatorCanApprove,omitempty"`
+	SessionContext        *SessionContextConfig `json:"sessionContext,omitempty"`
+	Schedules             []ScheduleConfig      `json:"schedules,omitempty"`
+	Deleted               bool                  `json:"deleted,omitempty"`
+	DeletedSchedules      []string              `json:"deletedSchedules,omitempty"`
+	UpdatedAt             string                `json:"updatedAt,omitempty"`
+	UpdatedBy             string                `json:"updatedBy,omitempty"`
 }
 type PortableBotMeta struct {
 	UpdatedAt         string            `json:"updatedAt,omitempty"`
@@ -84,6 +90,7 @@ type PortableMemoryConfig struct {
 	DisableClaudeAutoMemory *bool              `json:"disableClaudeAutoMemory,omitempty"`
 	Dream                   *MemoryDreamConfig `json:"dream,omitempty"`
 	Embedding               *MemoryEmbedConfig `json:"embedding,omitempty"`
+	UpdatedAt               string             `json:"updatedAt,omitempty"`
 }
 type PortableMeshSchedule struct {
 	DeviceOrder     []string `json:"deviceOrder,omitempty"`
@@ -91,19 +98,26 @@ type PortableMeshSchedule struct {
 	UpdatedAt       string   `json:"updatedAt,omitempty"`
 }
 type PortableBundle struct {
-	Version             int                      `json:"version"`
-	UpdatedAt           string                   `json:"updatedAt"`
-	SourceHost          string                   `json:"sourceHost,omitempty"`
-	PrimaryBotID        string                   `json:"primaryBotId,omitempty"`
-	PrimaryBotUpdatedAt string                   `json:"primaryBotUpdatedAt,omitempty"`
-	PinnedBots          []string                 `json:"pinnedBots,omitempty"`
-	PinnedBotsUpdatedAt string                   `json:"pinnedBotsUpdatedAt,omitempty"`
-	Memory              *PortableMemoryConfig    `json:"memory,omitempty"`
-	BackgroundModel     *BackgroundModelConfig   `json:"backgroundModel,omitempty"`
-	MeshSchedule        *PortableMeshSchedule    `json:"meshSchedule,omitempty"`
-	Projects            []project.ProjectConfig  `json:"projects,omitempty"`
-	DeletedProjects     []PortableDeletedProject `json:"deletedProjects,omitempty"`
-	Bots                []PortableBotConfig      `json:"bots"`
+	Version                         int                      `json:"version"`
+	UpdatedAt                       string                   `json:"updatedAt"`
+	SourceHost                      string                   `json:"sourceHost,omitempty"`
+	PrimaryBotID                    string                   `json:"primaryBotId,omitempty"`
+	PrimaryBotUpdatedAt             string                   `json:"primaryBotUpdatedAt,omitempty"`
+	PinnedBots                      []string                 `json:"pinnedBots,omitempty"`
+	PinnedBotsUpdatedAt             string                   `json:"pinnedBotsUpdatedAt,omitempty"`
+	DefaultPermissionMode           string                   `json:"defaultPermissionMode,omitempty"`
+	DefaultPermissionModeUpdatedAt  string                   `json:"defaultPermissionModeUpdatedAt,omitempty"`
+	DefaultRunningSendMode          string                   `json:"defaultRunningSendMode,omitempty"`
+	DefaultRunningSendModeUpdatedAt string                   `json:"defaultRunningSendModeUpdatedAt,omitempty"`
+	CoordinatorCanApprove           *bool                    `json:"coordinatorCanApprove,omitempty"`
+	CoordinatorCanApproveUpdatedAt  string                   `json:"coordinatorCanApproveUpdatedAt,omitempty"`
+	SessionContext                  *SessionContextConfig    `json:"sessionContext,omitempty"`
+	Memory                          *PortableMemoryConfig    `json:"memory,omitempty"`
+	BackgroundModel                 *BackgroundModelConfig   `json:"backgroundModel,omitempty"`
+	MeshSchedule                    *PortableMeshSchedule    `json:"meshSchedule,omitempty"`
+	Projects                        []project.ProjectConfig  `json:"projects,omitempty"`
+	DeletedProjects                 []PortableDeletedProject `json:"deletedProjects,omitempty"`
+	Bots                            []PortableBotConfig      `json:"bots"`
 }
 
 func SanitizePortableSchedules(in []ScheduleConfig) []ScheduleConfig {
@@ -211,6 +225,112 @@ func mergePortableBins(local, remote []string) []string {
 	combined = append(combined, remote...)
 	return SanitizePortableBins(combined)
 }
+func cloneBoolPtr(v *bool) *bool {
+	if v == nil {
+		return nil
+	}
+	cp := *v
+	return &cp
+}
+func boolPtrEqual(a, b *bool) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+func portableBotTimeoutSec(b BotConfig) int {
+	if b.TimeoutInherited || b.TimeoutSec <= 0 {
+		return 0
+	}
+	return b.TimeoutSec
+}
+func sanitizePortablePermissionMode(raw string) string {
+	pm, err := NormalizePermissionMode(raw)
+	if err != nil {
+		return ""
+	}
+	return pm
+}
+func sanitizePortableBrowserMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "auto", "isolated", "attach":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return ""
+	}
+}
+func ExportPortableSessionContext(s *SessionContextConfig) *SessionContextConfig {
+	if s == nil {
+		return nil
+	}
+	out := &SessionContextConfig{
+		AutoRotate:              cloneBoolPtr(s.AutoRotate),
+		PreExpiryWarmCompact:    cloneBoolPtr(s.PreExpiryWarmCompact),
+		MinRotateTokens:         s.MinRotateTokens,
+		SeedMaxChars:            s.SeedMaxChars,
+		FallbackTTLSec:          s.FallbackTTLSec,
+		ShowContextStats:        cloneBoolPtr(s.ShowContextStats),
+		ContextWindowTokens:     s.ContextWindowTokens,
+		AutoCompactThresholdPct: s.AutoCompactThresholdPct,
+		UpdatedAt:               strings.TrimSpace(s.UpdatedAt),
+	}
+	if s.RecentMessages != nil {
+		v := *s.RecentMessages
+		out.RecentMessages = &v
+	}
+	if len(s.HarnessAutoRotate) > 0 {
+		cloned := make(map[string]bool, len(s.HarnessAutoRotate))
+		for k, v := range s.HarnessAutoRotate {
+			if nk := strings.ToLower(strings.TrimSpace(k)); nk != "" {
+				cloned[nk] = v
+			}
+		}
+		if len(cloned) > 0 {
+			out.HarnessAutoRotate = cloned
+		}
+	}
+	if len(s.HarnessDefaultTTLSec) > 0 {
+		cloned := make(map[string]int, len(s.HarnessDefaultTTLSec))
+		for k, v := range s.HarnessDefaultTTLSec {
+			if nk := strings.ToLower(strings.TrimSpace(k)); nk != "" && v > 0 {
+				cloned[nk] = v
+			}
+		}
+		if len(cloned) > 0 {
+			out.HarnessDefaultTTLSec = cloned
+		}
+	}
+	if out.AutoRotate == nil && len(out.HarnessAutoRotate) == 0 && out.PreExpiryWarmCompact == nil && out.RecentMessages == nil && out.ShowContextStats == nil && out.MinRotateTokens == 0 && out.SeedMaxChars == 0 && out.FallbackTTLSec == 0 && len(out.HarnessDefaultTTLSec) == 0 && out.ContextWindowTokens == 0 && out.AutoCompactThresholdPct == 0 && out.UpdatedAt == "" {
+		return nil
+	}
+	return out
+}
+func ExportPortableBotSnapshot(b BotConfig) PortableBotConfig {
+	projTarget, ptErr := NormalizeProjectTarget(b.ProjectTarget)
+	zzSet(ptErr != nil, &projTarget, "")
+	return PortableBotConfig{
+		ID:                    strings.TrimSpace(b.ID),
+		Name:                  strings.TrimSpace(b.Name),
+		Tag:                   strings.TrimSpace(b.Tag),
+		Description:           b.Description,
+		Avatar:                b.Avatar,
+		Color:                 b.Color,
+		PrivateSessions:       b.PrivateSessions,
+		WorkspaceSandbox:      b.WorkspaceSandbox,
+		ProjectTarget:         projTarget,
+		AllowedProjects:       SanitizePortableAllowedProjects(b.AllowedProjects),
+		EnvRefs:               SanitizePortableEnvRefs(b.EnvRefs),
+		RequiresBins:          SanitizePortableBins(b.RequiresBins),
+		SetupCommand:          strings.TrimSpace(b.SetupCommand),
+		AutoApprove:           cloneBoolPtr(b.AutoApprove),
+		PermissionMode:        sanitizePortablePermissionMode(b.PermissionMode),
+		TimeoutSec:            portableBotTimeoutSec(b),
+		BrowserMode:           sanitizePortableBrowserMode(b.BrowserMode),
+		CoordinatorCanApprove: cloneBoolPtr(b.CoordinatorCanApprove),
+		SessionContext:        ExportPortableSessionContext(b.SessionContext),
+		Schedules:             SanitizePortableSchedules(b.Schedules),
+	}
+}
 func PortableScheduleDigest(sc ScheduleConfig) string {
 	sc.WebhookSecret, sc.WebhookURL = "", ""
 	raw, _ := json.Marshal(sc)
@@ -218,7 +338,7 @@ func PortableScheduleDigest(sc ScheduleConfig) string {
 	return hex.EncodeToString(sum[:12])
 }
 func PortableBotDigest(b BotConfig) string {
-	snap := PortableBotConfig{ID: strings.TrimSpace(b.ID), Name: strings.TrimSpace(b.Name), Tag: strings.TrimSpace(b.Tag), Description: b.Description, Avatar: b.Avatar, Color: b.Color, PrivateSessions: b.PrivateSessions, WorkspaceSandbox: b.WorkspaceSandbox, AllowedProjects: SanitizePortableAllowedProjects(b.AllowedProjects), EnvRefs: SanitizePortableEnvRefs(b.EnvRefs), RequiresBins: SanitizePortableBins(b.RequiresBins), SetupCommand: strings.TrimSpace(b.SetupCommand), Schedules: SanitizePortableSchedules(b.Schedules)}
+	snap := ExportPortableBotSnapshot(b)
 	raw, _ := json.Marshal(snap)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:12])
@@ -266,7 +386,31 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 	if cfg == nil {
 		return PortableBundle{Version: 1, UpdatedAt: nowStr, SourceHost: host, Bots: []PortableBotConfig{}}
 	}
-	out, activeBots := PortableBundle{Version: 1, UpdatedAt: nowStr, SourceHost: host, PrimaryBotID: strings.TrimSpace(cfg.PrimaryBotID), PrimaryBotUpdatedAt: strings.TrimSpace(opts.PrimaryBotUpdatedAt), PinnedBots: SanitizePinnedBots(cfg.PinnedBots), PinnedBotsUpdatedAt: strings.TrimSpace(cfg.PinnedBotsUpdatedAt), Memory: exportPortableMemory(cfg.Memory), BackgroundModel: exportPortableBackgroundModel(cfg.BackgroundModel), MeshSchedule: exportPortableMeshSchedule(cfg.Mesh), Projects: exportPortableProjects(cfg.Projects), Bots: make([]PortableBotConfig, 0, len(cfg.Bots))}, make(map[string]bool, len(cfg.Bots))
+	defRunSend := ""
+	if m, err := NormalizeRunningSendMode(cfg.DefaultRunningSendMode); err == nil && strings.TrimSpace(cfg.DefaultRunningSendMode) != "" {
+		defRunSend = m
+	}
+	out, activeBots := PortableBundle{
+		Version:                         1,
+		UpdatedAt:                       nowStr,
+		SourceHost:                      host,
+		PrimaryBotID:                    strings.TrimSpace(cfg.PrimaryBotID),
+		PrimaryBotUpdatedAt:             strings.TrimSpace(opts.PrimaryBotUpdatedAt),
+		PinnedBots:                      SanitizePinnedBots(cfg.PinnedBots),
+		PinnedBotsUpdatedAt:             strings.TrimSpace(cfg.PinnedBotsUpdatedAt),
+		DefaultPermissionMode:           sanitizePortablePermissionMode(cfg.DefaultPermissionMode),
+		DefaultPermissionModeUpdatedAt:  strings.TrimSpace(cfg.DefaultPermissionModeUpdatedAt),
+		DefaultRunningSendMode:          defRunSend,
+		DefaultRunningSendModeUpdatedAt: strings.TrimSpace(cfg.DefaultRunningSendModeUpdatedAt),
+		CoordinatorCanApprove:           cloneBoolPtr(cfg.CoordinatorCanApprove),
+		CoordinatorCanApproveUpdatedAt:  strings.TrimSpace(cfg.CoordinatorCanApproveUpdatedAt),
+		SessionContext:                  ExportPortableSessionContext(cfg.SessionContext),
+		Memory:                          exportPortableMemory(cfg.Memory),
+		BackgroundModel:                 exportPortableBackgroundModel(cfg.BackgroundModel),
+		MeshSchedule:                    exportPortableMeshSchedule(cfg.Mesh),
+		Projects:                        exportPortableProjects(cfg.Projects),
+		Bots:                            make([]PortableBotConfig, 0, len(cfg.Bots)),
+	}, make(map[string]bool, len(cfg.Bots))
 	for _, b := range cfg.Bots {
 		activeBots[b.ID] = true
 		scheds := SanitizePortableSchedules(b.Schedules)
@@ -294,7 +438,10 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 			}
 			sort.Strings(delScheds)
 		}
-		out.Bots = append(out.Bots, PortableBotConfig{ID: b.ID, Name: b.Name, Tag: b.Tag, Description: b.Description, Avatar: b.Avatar, Color: b.Color, PrivateSessions: b.PrivateSessions, WorkspaceSandbox: b.WorkspaceSandbox, ProjectTarget: b.ProjectTarget, AllowedProjects: SanitizePortableAllowedProjects(b.AllowedProjects), EnvRefs: SanitizePortableEnvRefs(b.EnvRefs), RequiresBins: SanitizePortableBins(b.RequiresBins), SetupCommand: strings.TrimSpace(b.SetupCommand), Schedules: scheds, DeletedSchedules: delScheds, UpdatedAt: updatedAt, UpdatedBy: updatedBy})
+		snap := ExportPortableBotSnapshot(b)
+		snap.ID, snap.Name, snap.Tag, snap.ProjectTarget = b.ID, b.Name, b.Tag, b.ProjectTarget
+		snap.Schedules, snap.DeletedSchedules, snap.UpdatedAt, snap.UpdatedBy = scheds, delScheds, updatedAt, updatedBy
+		out.Bots = append(out.Bots, snap)
 	}
 	if len(opts.BotMeta) > 0 {
 		tombstoneIDs := make([]string, 0, len(opts.BotMeta))
@@ -503,7 +650,7 @@ func exportPortableMemory(m *MemoryConfig) *PortableMemoryConfig {
 	if m == nil {
 		return nil
 	}
-	pm := &PortableMemoryConfig{Coexistence: m.EffectiveCoexistence(), SnapshotMaxChars: m.SnapshotMaxChars}
+	pm := &PortableMemoryConfig{Coexistence: m.EffectiveCoexistence(), SnapshotMaxChars: m.SnapshotMaxChars, UpdatedAt: strings.TrimSpace(m.UpdatedAt)}
 	if m.Enabled != nil {
 		v := *m.Enabled
 		pm.Enabled = &v
@@ -529,17 +676,21 @@ func exportPortableBackgroundModel(b *BackgroundModelConfig) *BackgroundModelCon
 	if b == nil {
 		return nil
 	}
-	return &BackgroundModelConfig{Provider: b.EffectiveProvider(), Harness: strings.TrimSpace(b.Harness), Model: strings.TrimSpace(b.Model), BaseURL: strings.TrimSpace(b.BaseURL)}
+	return &BackgroundModelConfig{Provider: b.EffectiveProvider(), Harness: strings.TrimSpace(b.Harness), Model: strings.TrimSpace(b.Model), BaseURL: strings.TrimSpace(b.BaseURL), UpdatedAt: strings.TrimSpace(b.UpdatedAt)}
 }
 func applyPortableBackgroundModel(dst, src *BackgroundModelConfig) (*BackgroundModelConfig, bool) {
 	if src == nil {
 		return dst, false
 	}
-	var existingKey, existingBase, existingModel string
+	var existingKey, existingBase, existingModel, curAt string
 	if dst != nil {
-		existingKey, existingBase, existingModel = dst.APIKey, dst.BaseURL, dst.Model
+		existingKey, existingBase, existingModel, curAt = dst.APIKey, dst.BaseURL, dst.Model, strings.TrimSpace(dst.UpdatedAt)
 	}
-	next := &BackgroundModelConfig{Provider: src.EffectiveProvider(), Harness: strings.TrimSpace(src.Harness), Model: strings.TrimSpace(src.Model), BaseURL: strings.TrimSpace(src.BaseURL), APIKey: existingKey}
+	remAt := strings.TrimSpace(src.UpdatedAt)
+	if curAt != "" && !isRemoteStrictlyNewer(curAt, remAt) {
+		return dst, false
+	}
+	next := &BackgroundModelConfig{Provider: src.EffectiveProvider(), Harness: strings.TrimSpace(src.Harness), Model: strings.TrimSpace(src.Model), BaseURL: strings.TrimSpace(src.BaseURL), APIKey: existingKey, UpdatedAt: cmp.Or(remAt, curAt)}
 	if ContainsEnvRef(existingBase) {
 		next.BaseURL = existingBase
 	}
@@ -578,30 +729,35 @@ func applyPortableMemory(dst *MemoryConfig, src *PortableMemoryConfig) (*MemoryC
 			next.Embedding = &e
 		}
 	}
-	if src.Enabled != nil {
-		v := *src.Enabled
-		next.Enabled = &v
-	}
-	if c, err := NormalizeMemoryCoexistence(src.Coexistence); err == nil && src.Coexistence != "" {
-		next.Coexistence = c
-	}
-	if src.SnapshotMaxChars > 0 {
-		next.SnapshotMaxChars = src.SnapshotMaxChars
-	}
-	if src.DisableClaudeAutoMemory != nil {
-		v := *src.DisableClaudeAutoMemory
-		next.DisableClaudeAutoMemory = &v
-	}
-	if src.Dream != nil {
-		d := *src.Dream
-		if src.Dream.Enabled != nil {
-			v := *src.Dream.Enabled
-			d.Enabled = &v
+	curAt := strings.TrimSpace(next.UpdatedAt)
+	remAt := strings.TrimSpace(src.UpdatedAt)
+	if curAt == "" || isRemoteStrictlyNewer(curAt, remAt) {
+		if src.Enabled != nil {
+			v := *src.Enabled
+			next.Enabled = &v
 		}
-		if next.Dream != nil && ContainsEnvRef(next.Dream.Model) {
-			d.Model = next.Dream.Model
+		if c, err := NormalizeMemoryCoexistence(src.Coexistence); err == nil && src.Coexistence != "" {
+			next.Coexistence = c
 		}
-		next.Dream = &d
+		if src.SnapshotMaxChars > 0 {
+			next.SnapshotMaxChars = src.SnapshotMaxChars
+		}
+		if src.DisableClaudeAutoMemory != nil {
+			v := *src.DisableClaudeAutoMemory
+			next.DisableClaudeAutoMemory = &v
+		}
+		if src.Dream != nil {
+			d := *src.Dream
+			if src.Dream.Enabled != nil {
+				v := *src.Dream.Enabled
+				d.Enabled = &v
+			}
+			if next.Dream != nil && ContainsEnvRef(next.Dream.Model) {
+				d.Model = next.Dream.Model
+			}
+			next.Dream = &d
+		}
+		next.UpdatedAt = cmp.Or(remAt, curAt)
 	}
 	if src.Embedding != nil {
 		var existingKey, existingMirror, existingBase, existingModel, existingUpdatedAt string
@@ -623,6 +779,101 @@ func applyPortableMemory(dst *MemoryConfig, src *PortableMemoryConfig) (*MemoryC
 		return dst, false
 	}
 	return next, true
+}
+func applyPortableSessionContext(dst, src *SessionContextConfig) (*SessionContextConfig, bool) {
+	cleanSrc := ExportPortableSessionContext(src)
+	if cleanSrc == nil {
+		return dst, false
+	}
+	if err := ValidateSessionContextConfig(cleanSrc); err != nil {
+		return dst, false
+	}
+	cur := ExportPortableSessionContext(dst)
+	curAt := ""
+	if cur != nil {
+		curAt = strings.TrimSpace(cur.UpdatedAt)
+	}
+	remAt := strings.TrimSpace(cleanSrc.UpdatedAt)
+	if curAt != "" {
+		if !isRemoteStrictlyNewer(curAt, remAt) {
+			return dst, false
+		}
+	} else if cur != nil && remAt == "" {
+		return dst, false
+	}
+	if reflect.DeepEqual(cur, cleanSrc) {
+		return dst, false
+	}
+	return cleanSrc, true
+}
+func applyPortableDefaultPermissionMode(localVal, localAt, remoteVal, remoteAt string) (string, string, bool) {
+	curVal, curAt := sanitizePortablePermissionMode(localVal), strings.TrimSpace(localAt)
+	remAt := strings.TrimSpace(remoteAt)
+	remVal := ""
+	if strings.TrimSpace(remoteVal) != "" {
+		norm, err := NormalizePermissionMode(remoteVal)
+		if err != nil {
+			return localVal, curAt, false
+		}
+		remVal = norm
+	}
+	if remVal == "" && remAt == "" {
+		return localVal, curAt, false
+	}
+	if curAt != "" {
+		if !isRemoteStrictlyNewer(curAt, remAt) {
+			return localVal, curAt, false
+		}
+	} else if curVal != "" && remAt == "" {
+		return localVal, curAt, false
+	}
+	changed := curVal != remVal || curAt != remAt
+	return remVal, remAt, changed
+}
+func applyPortableDefaultRunningSendMode(localVal, localAt, remoteVal, remoteAt string) (string, string, bool) {
+	curVal := ""
+	if strings.TrimSpace(localVal) != "" {
+		if norm, err := NormalizeRunningSendMode(localVal); err == nil {
+			curVal = norm
+		}
+	}
+	curAt, remAt := strings.TrimSpace(localAt), strings.TrimSpace(remoteAt)
+	remVal := ""
+	if strings.TrimSpace(remoteVal) != "" {
+		norm, err := NormalizeRunningSendMode(remoteVal)
+		if err != nil {
+			return localVal, curAt, false
+		}
+		remVal = norm
+	}
+	if remVal == "" && remAt == "" {
+		return localVal, curAt, false
+	}
+	if curAt != "" {
+		if !isRemoteStrictlyNewer(curAt, remAt) {
+			return localVal, curAt, false
+		}
+	} else if curVal != "" && remAt == "" {
+		return localVal, curAt, false
+	}
+	changed := curVal != remVal || curAt != remAt
+	return remVal, remAt, changed
+}
+func applyPortableCoordinatorCanApprove(localVal *bool, localAt string, remoteVal *bool, remoteAt string) (*bool, string, bool) {
+	curAt, remAt := strings.TrimSpace(localAt), strings.TrimSpace(remoteAt)
+	if remoteVal == nil && remAt == "" {
+		return localVal, curAt, false
+	}
+	if curAt != "" {
+		if !isRemoteStrictlyNewer(curAt, remAt) {
+			return localVal, curAt, false
+		}
+	} else if localVal != nil && remAt == "" {
+		return localVal, curAt, false
+	}
+	nextVal := cloneBoolPtr(remoteVal)
+	changed := !boolPtrEqual(localVal, nextVal) || curAt != remAt
+	return nextVal, remAt, changed
 }
 func ApplyPortable(cfg *HubConfig, bundle PortableBundle) (changed bool, added []string, updated []string, err error) {
 	res, err := ApplyPortableWithOptions(cfg, bundle, PortableApplyOptions{})
@@ -673,6 +924,18 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 		remoteEnvRefs := SanitizePortableEnvRefs(pb.EnvRefs)
 		remoteBins := SanitizePortableBins(pb.RequiresBins)
 		remoteSetupCmd := strings.TrimSpace(pb.SetupCommand)
+		remoteAutoApprove := cloneBoolPtr(pb.AutoApprove)
+		remotePermMode := sanitizePortablePermissionMode(pb.PermissionMode)
+		remoteTimeoutSec := pb.TimeoutSec
+		if remoteTimeoutSec < 0 {
+			remoteTimeoutSec = 0
+		}
+		remoteBrowserMode := sanitizePortableBrowserMode(pb.BrowserMode)
+		remoteCoordApprove := cloneBoolPtr(pb.CoordinatorCanApprove)
+		remoteSessionCtx := ExportPortableSessionContext(pb.SessionContext)
+		if remoteSessionCtx != nil && ValidateSessionContextConfig(remoteSessionCtx) != nil {
+			remoteSessionCtx = nil
+		}
 		if idx, exists := byID[id]; exists {
 			if !forceRemote && !mergeMode && isLocalNewerThanRemote(localMeta.UpdatedAt, pb.UpdatedAt) {
 				skippedBots[id], res.SkippedBots = true, append(res.SkippedBots, id)
@@ -680,8 +943,10 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 			}
 			cur := cfg.Bots[idx]
 			mergedScheds, curAllowed, curEnvRefs, curBins, curSetupCmd, nextName := mergeSchedulesWithTombstones(cur.Schedules, pb.Schedules, pb.DeletedSchedules, localMeta, pb.UpdatedAt, forceRemote), SanitizePortableAllowedProjects(cur.AllowedProjects), SanitizePortableEnvRefs(cur.EnvRefs), SanitizePortableBins(cur.RequiresBins), strings.TrimSpace(cur.SetupCommand), name
+			curPermMode, curTimeoutSec, curBrowserMode, curSessionCtx := sanitizePortablePermissionMode(cur.PermissionMode), portableBotTimeoutSec(cur), sanitizePortableBrowserMode(cur.BrowserMode), ExportPortableSessionContext(cur.SessionContext)
 			nextTag, _ := NormalizeBotTag(pb.Tag)
 			nextDesc, nextAvatar, nextColor, nextPrivate, nextWorkspaceSandbox, nextProjTarget, nextAllowed, nextEnvRefs, nextBins, nextSetupCmd := pb.Description, pb.Avatar, pb.Color, pb.PrivateSessions, pb.WorkspaceSandbox, projTarget, remoteAllowed, remoteEnvRefs, remoteBins, remoteSetupCmd
+			nextAutoApprove, nextPermMode, nextTimeoutSec, nextBrowserMode, nextCoordApprove, nextSessionCtx := remoteAutoApprove, remotePermMode, remoteTimeoutSec, remoteBrowserMode, remoteCoordApprove, remoteSessionCtx
 			if mergeMode {
 				zzSet(strings.TrimSpace(cur.Name) != "", &nextName, cur.Name)
 				zzSet(strings.TrimSpace(cur.Tag) != "", &nextTag, cur.Tag)
@@ -694,13 +959,35 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 				nextEnvRefs = mergePortableEnvRefs(curEnvRefs, remoteEnvRefs)
 				nextBins = mergePortableBins(curBins, remoteBins)
 				zzSet(curSetupCmd != "", &nextSetupCmd, curSetupCmd)
+				if cur.AutoApprove != nil {
+					nextAutoApprove = cloneBoolPtr(cur.AutoApprove)
+				}
+				zzSet(curPermMode != "", &nextPermMode, curPermMode)
+				zzSet(curTimeoutSec > 0, &nextTimeoutSec, curTimeoutSec)
+				zzSet(curBrowserMode != "", &nextBrowserMode, curBrowserMode)
+				if cur.CoordinatorCanApprove != nil {
+					nextCoordApprove = cloneBoolPtr(cur.CoordinatorCanApprove)
+				}
+				if curSessionCtx != nil {
+					nextSessionCtx = curSessionCtx
+				}
 			}
-			if cur.Name != nextName || cur.Tag != nextTag || cur.Description != nextDesc || cur.Avatar != nextAvatar || cur.Color != nextColor || cur.PrivateSessions != nextPrivate || cur.WorkspaceSandbox != nextWorkspaceSandbox || cur.ProjectTarget != nextProjTarget || !slices.Equal(curAllowed, nextAllowed) || !slices.Equal(curEnvRefs, nextEnvRefs) || !slices.Equal(curBins, nextBins) || curSetupCmd != nextSetupCmd || !reflect.DeepEqual(cur.Schedules, mergedScheds) {
+			if cur.Name != nextName || cur.Tag != nextTag || cur.Description != nextDesc || cur.Avatar != nextAvatar || cur.Color != nextColor || cur.PrivateSessions != nextPrivate || cur.WorkspaceSandbox != nextWorkspaceSandbox || cur.ProjectTarget != nextProjTarget || !slices.Equal(curAllowed, nextAllowed) || !slices.Equal(curEnvRefs, nextEnvRefs) || !slices.Equal(curBins, nextBins) || curSetupCmd != nextSetupCmd || !boolPtrEqual(cur.AutoApprove, nextAutoApprove) || curPermMode != nextPermMode || curTimeoutSec != nextTimeoutSec || curBrowserMode != nextBrowserMode || !boolPtrEqual(cur.CoordinatorCanApprove, nextCoordApprove) || !reflect.DeepEqual(curSessionCtx, nextSessionCtx) || !reflect.DeepEqual(cur.Schedules, mergedScheds) {
 				cur.Name, cur.Tag, cur.Description, cur.Avatar, cur.Color, cur.PrivateSessions, cur.WorkspaceSandbox, cur.ProjectTarget = nextName, nextTag, nextDesc, nextAvatar, nextColor, nextPrivate, nextWorkspaceSandbox, nextProjTarget
 				cur.AllowedProjects = CloneAllowedProjects(nextAllowed)
 				cur.EnvRefs = CloneEnvRefs(nextEnvRefs)
 				cur.RequiresBins = CloneStringSlice(nextBins)
 				cur.SetupCommand = nextSetupCmd
+				cur.AutoApprove = cloneBoolPtr(nextAutoApprove)
+				cur.PermissionMode = nextPermMode
+				if nextTimeoutSec > 0 {
+					cur.TimeoutSec, cur.TimeoutInherited = nextTimeoutSec, false
+				} else {
+					cur.TimeoutSec, cur.TimeoutInherited = DefaultBotTimeoutSec, true
+				}
+				cur.BrowserMode = nextBrowserMode
+				cur.CoordinatorCanApprove = cloneBoolPtr(nextCoordApprove)
+				cur.SessionContext = ExportPortableSessionContext(nextSessionCtx)
 				cur.Schedules = mergedScheds
 				cfg.Bots[idx] = cur
 				resolvedBots[id] = cur
@@ -718,13 +1005,34 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 		zzSet(cfg.ProjectRoot != "", &ws, filepath.Join(cfg.ProjectRoot, "workspaces", id))
 		defModel := cfg.DefaultModelFor(defHarness)
 		nbTag, _ := NormalizeBotTag(pb.Tag)
-		nb := BotConfig{ID: id, Name: name, Tag: nbTag, Description: pb.Description, Avatar: pb.Avatar, Color: pb.Color, Workspace: ws, Harness: defHarness, HarnessInherited: true, Model: defModel, ModelInherited: true, PrivateSessions: pb.PrivateSessions, WorkspaceSandbox: pb.WorkspaceSandbox, ProjectTarget: projTarget, AllowedProjects: CloneAllowedProjects(remoteAllowed), EnvRefs: CloneEnvRefs(remoteEnvRefs), RequiresBins: CloneStringSlice(remoteBins), SetupCommand: remoteSetupCmd, Schedules: scheds}
+		nbTimeout, nbTimeoutInherited := remoteTimeoutSec, remoteTimeoutSec <= 0
+		if nbTimeoutInherited {
+			nbTimeout = DefaultBotTimeoutSec
+		}
+		nb := BotConfig{ID: id, Name: name, Tag: nbTag, Description: pb.Description, Avatar: pb.Avatar, Color: pb.Color, Workspace: ws, Harness: defHarness, HarnessInherited: true, Model: defModel, ModelInherited: true, PrivateSessions: pb.PrivateSessions, WorkspaceSandbox: pb.WorkspaceSandbox, ProjectTarget: projTarget, AllowedProjects: CloneAllowedProjects(remoteAllowed), EnvRefs: CloneEnvRefs(remoteEnvRefs), RequiresBins: CloneStringSlice(remoteBins), SetupCommand: remoteSetupCmd, AutoApprove: cloneBoolPtr(remoteAutoApprove), PermissionMode: remotePermMode, TimeoutSec: nbTimeout, TimeoutInherited: nbTimeoutInherited, BrowserMode: remoteBrowserMode, CoordinatorCanApprove: cloneBoolPtr(remoteCoordApprove), SessionContext: ExportPortableSessionContext(remoteSessionCtx), Schedules: scheds}
 		byID[id] = len(cfg.Bots)
 		cfg.Bots = append(cfg.Bots, nb)
 		resolvedBots[id] = nb
 		appliedRemoteBots[id] = pb
 		res.Changed = true
 		res.Added = append(res.Added, id)
+	}
+	if bundle.SessionContext != nil {
+		if nextSC, scChanged := applyPortableSessionContext(cfg.SessionContext, bundle.SessionContext); scChanged {
+			cfg.SessionContext, res.Changed = nextSC, true
+		}
+	}
+	nextDefPerm, nextDefPermAt, defPermChanged := applyPortableDefaultPermissionMode(cfg.DefaultPermissionMode, cfg.DefaultPermissionModeUpdatedAt, bundle.DefaultPermissionMode, bundle.DefaultPermissionModeUpdatedAt)
+	if defPermChanged {
+		cfg.DefaultPermissionMode, cfg.DefaultPermissionModeUpdatedAt, res.Changed = nextDefPerm, nextDefPermAt, true
+	}
+	nextDefRunSend, nextDefRunSendAt, defRunSendChanged := applyPortableDefaultRunningSendMode(cfg.DefaultRunningSendMode, cfg.DefaultRunningSendModeUpdatedAt, bundle.DefaultRunningSendMode, bundle.DefaultRunningSendModeUpdatedAt)
+	if defRunSendChanged {
+		cfg.DefaultRunningSendMode, cfg.DefaultRunningSendModeUpdatedAt, res.Changed = nextDefRunSend, nextDefRunSendAt, true
+	}
+	nextCoordApprove, nextCoordApproveAt, coordApproveChanged := applyPortableCoordinatorCanApprove(cfg.CoordinatorCanApprove, cfg.CoordinatorCanApproveUpdatedAt, bundle.CoordinatorCanApprove, bundle.CoordinatorCanApproveUpdatedAt)
+	if coordApproveChanged {
+		cfg.CoordinatorCanApprove, cfg.CoordinatorCanApproveUpdatedAt, res.Changed = nextCoordApprove, nextCoordApproveAt, true
 	}
 	if bundle.Memory != nil {
 		if nextMem, memChanged := applyPortableMemory(cfg.Memory, bundle.Memory); memChanged {
@@ -769,6 +1077,20 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 				raw.PinnedBots = nil
 			}
 			raw.PinnedBotsUpdatedAt = nextPinnedAt
+		}
+		if bundle.SessionContext != nil {
+			if nextSC, scChanged := applyPortableSessionContext(raw.SessionContext, bundle.SessionContext); scChanged {
+				raw.SessionContext = nextSC
+			}
+		}
+		if defPermChanged {
+			raw.DefaultPermissionMode, raw.DefaultPermissionModeUpdatedAt = nextDefPerm, nextDefPermAt
+		}
+		if defRunSendChanged {
+			raw.DefaultRunningSendMode, raw.DefaultRunningSendModeUpdatedAt = nextDefRunSend, nextDefRunSendAt
+		}
+		if coordApproveChanged {
+			raw.CoordinatorCanApprove, raw.CoordinatorCanApproveUpdatedAt = cloneBoolPtr(nextCoordApprove), nextCoordApproveAt
 		}
 		if bundle.Memory != nil {
 			if nextMem, _ := applyPortableMemory(raw.Memory, bundle.Memory); nextMem != nil {
@@ -821,11 +1143,17 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 				cur.EnvRefs = CloneEnvRefs(resolved.EnvRefs)
 				cur.RequiresBins = CloneStringSlice(resolved.RequiresBins)
 				cur.SetupCommand = strings.TrimSpace(resolved.SetupCommand)
+				cur.AutoApprove = cloneBoolPtr(resolved.AutoApprove)
+				cur.PermissionMode = resolved.PermissionMode
+				cur.TimeoutSec = portableBotTimeoutSec(resolved)
+				cur.BrowserMode = resolved.BrowserMode
+				cur.CoordinatorCanApprove = cloneBoolPtr(resolved.CoordinatorCanApprove)
+				cur.SessionContext = ExportPortableSessionContext(resolved.SessionContext)
 				cur.Schedules = mergeSchedulesWithTombstones(cur.Schedules, appliedPB.Schedules, appliedPB.DeletedSchedules, localMeta, appliedPB.UpdatedAt, forceRemote)
 				raw.Bots[idx] = cur
 			} else {
 				rawIdx[id] = len(raw.Bots)
-				raw.Bots = append(raw.Bots, BotConfig{ID: id, Name: resolved.Name, Tag: resolved.Tag, Description: resolved.Description, Avatar: resolved.Avatar, Color: resolved.Color, Workspace: "./workspaces/" + id, PrivateSessions: resolved.PrivateSessions, WorkspaceSandbox: resolved.WorkspaceSandbox, ProjectTarget: resolved.ProjectTarget, AllowedProjects: CloneAllowedProjects(resolved.AllowedProjects), EnvRefs: CloneEnvRefs(resolved.EnvRefs), RequiresBins: CloneStringSlice(resolved.RequiresBins), SetupCommand: strings.TrimSpace(resolved.SetupCommand), Schedules: mergeSchedulesWithTombstones(nil, appliedPB.Schedules, appliedPB.DeletedSchedules, localMeta, appliedPB.UpdatedAt, forceRemote)})
+				raw.Bots = append(raw.Bots, BotConfig{ID: id, Name: resolved.Name, Tag: resolved.Tag, Description: resolved.Description, Avatar: resolved.Avatar, Color: resolved.Color, Workspace: "./workspaces/" + id, PrivateSessions: resolved.PrivateSessions, WorkspaceSandbox: resolved.WorkspaceSandbox, ProjectTarget: resolved.ProjectTarget, AllowedProjects: CloneAllowedProjects(resolved.AllowedProjects), EnvRefs: CloneEnvRefs(resolved.EnvRefs), RequiresBins: CloneStringSlice(resolved.RequiresBins), SetupCommand: strings.TrimSpace(resolved.SetupCommand), AutoApprove: cloneBoolPtr(resolved.AutoApprove), PermissionMode: resolved.PermissionMode, TimeoutSec: portableBotTimeoutSec(resolved), BrowserMode: resolved.BrowserMode, CoordinatorCanApprove: cloneBoolPtr(resolved.CoordinatorCanApprove), SessionContext: ExportPortableSessionContext(resolved.SessionContext), Schedules: mergeSchedulesWithTombstones(nil, appliedPB.Schedules, appliedPB.DeletedSchedules, localMeta, appliedPB.UpdatedAt, forceRemote)})
 			}
 		}
 		return nil
