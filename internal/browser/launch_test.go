@@ -65,6 +65,9 @@ func newIsolatedDarwinEnv(t *testing.T, home string, envMap map[string]string, e
 		userHomeDir: func() (string, error) {
 			return home, nil
 		},
+		userCacheDir: func() (string, error) {
+			return filepath.Join(home, "Library", "Caches"), nil
+		},
 		executablePath: func() (string, error) {
 			return filepath.Join(home, "Pebble.app", "Contents", "MacOS", "pebble"), nil
 		},
@@ -170,7 +173,7 @@ func TestDarwinHeadlessPreferenceOrder(t *testing.T) {
 	}, nil)
 	got, err = findBrowserExecutableWith(env, false)
 	tbFailIf(t, err == nil || got != "", "expected refusal on Chrome.app-only macOS headless, got (%q, %v)", got, err)
-	tbFailIf(t, !strings.Contains(err.Error(), "com.google.Chrome") || !strings.Contains(err.Error(), "chrome-headless-shell"), "unexpected refusal error: %v", err)
+	tbFailIf(t, !strings.Contains(err.Error(), "com.google.Chrome") || !strings.Contains(err.Error(), "pebble browser install") || !strings.Contains(err.Error(), "chrome-headless-shell"), "unexpected refusal error: %v", err)
 
 	// 6. Headed mode on the same Chrome.app-only machine still launches Google Chrome.app.
 	got, err = findBrowserExecutableWith(env, true)
@@ -240,4 +243,180 @@ func TestBuildBrowserLaunchArgs(t *testing.T) {
 	// Linux root adds --no-sandbox.
 	linuxRoot := buildBrowserLaunchArgs("/usr/bin/chromium", 9222, "/tmp/prof", false, "linux", true)
 	tbFailIf(t, !slices.Contains(linuxRoot, "--no-sandbox"), "linux root should include --no-sandbox: %v", linuxRoot)
+}
+
+func TestIsDarwinDailyBrowserBundle(t *testing.T) {
+	daily := []string{
+		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+		"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+		"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+		"/Applications/Arc.app/Contents/MacOS/Arc",
+		"/Applications/Dia.app/Contents/MacOS/Dia",
+		"/Applications/Vivaldi.app/Contents/MacOS/Vivaldi",
+		"/Users/alice/Applications/google chrome.app/Contents/MacOS/Google Chrome",
+		"/Applications/Arc.app",
+	}
+	for _, p := range daily {
+		tbFailIf(t, !IsDarwinDailyBrowserBundle(p), "IsDarwinDailyBrowserBundle(%q) = false, want true", p)
+	}
+
+	safe := []string{
+		"",
+		"/opt/homebrew/bin/chrome-headless-shell",
+		"/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+		"/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
+		"/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta",
+		"/Applications/Google Chrome Dev.app/Contents/MacOS/Google Chrome Dev",
+		"/Applications/Chromium.app/Contents/MacOS/Chromium",
+	}
+	for _, p := range safe {
+		tbFailIf(t, IsDarwinDailyBrowserBundle(p), "IsDarwinDailyBrowserBundle(%q) = true, want false", p)
+	}
+}
+
+func TestDarwinDailyBrowserEnvGuards(t *testing.T) {
+	home := t.TempDir()
+	headlessShell := "/opt/homebrew/bin/chrome-headless-shell"
+	dailyBrowsers := []string{
+		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+		"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+		"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+		"/Applications/Arc.app/Contents/MacOS/Arc",
+		"/Applications/Dia.app/Contents/MacOS/Dia",
+		"/Applications/Vivaldi.app/Contents/MacOS/Vivaldi",
+	}
+
+	for _, envKey := range []string{"AGENT_BROWSER_EXECUTABLE_PATH", "CHROME_PATH"} {
+		for _, daily := range dailyBrowsers {
+			env := newIsolatedDarwinEnv(t, home, map[string]string{
+				envKey: daily,
+			}, map[string]bool{
+				daily:         true,
+				headlessShell: true,
+			}, nil)
+			got, err := findBrowserExecutableWith(env, false)
+			tbFailIf(t, err != nil || got != headlessShell, "%s=%q headless got (%q, %v), want %q", envKey, daily, got, err, headlessShell)
+		}
+	}
+
+	// PEBBLE_BROWSER_EXECUTABLE_PATH remains an explicit break-glass override.
+	chromeApp := "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+	env := newIsolatedDarwinEnv(t, home, map[string]string{
+		"PEBBLE_BROWSER_EXECUTABLE_PATH": chromeApp,
+	}, map[string]bool{
+		chromeApp:     true,
+		headlessShell: true,
+	}, nil)
+	got, err := findBrowserExecutableWith(env, false)
+	tbFailIf(t, err != nil || got != chromeApp, "PEBBLE_BROWSER_EXECUTABLE_PATH break-glass got (%q, %v), want %q", got, err, chromeApp)
+}
+
+func TestHeadedModeSkipsHeadlessShellEnv(t *testing.T) {
+	home := t.TempDir()
+	chromeApp := "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+	headlessShell := mustTouchFile(t, filepath.Join(home, "bin", "chrome-headless-shell"))
+
+	for _, envKey := range []string{"AGENT_BROWSER_EXECUTABLE_PATH", "CHROME_PATH"} {
+		env := newIsolatedDarwinEnv(t, home, map[string]string{
+			envKey: headlessShell,
+		}, map[string]bool{
+			chromeApp: true,
+		}, nil)
+		got, err := findBrowserExecutableWith(env, true)
+		tbFailIf(t, err != nil || got != chromeApp, "%s=%q headed got (%q, %v), want %q", envKey, headlessShell, got, err, chromeApp)
+	}
+}
+
+func TestIsExecutableFileRequiresExecBitOnUnix(t *testing.T) {
+	home := t.TempDir()
+	nonExec := filepath.Join(home, "bin", "not-executable")
+	if err := os.MkdirAll(filepath.Dir(nonExec), 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(nonExec, []byte("plain file"), 0o644); err != nil {
+		t.Fatalf("write nonExec: %v", err)
+	}
+	execBin := mustTouchFile(t, filepath.Join(home, "bin", "real-executable"))
+
+	for _, goos := range []string{"darwin", "linux"} {
+		env := browserSearchEnv{
+			goos: goos,
+			stat: os.Stat,
+		}
+		tbFailIf(t, isExecutableFile(env, nonExec), "%s: expected 0o644 file to be rejected", goos)
+		tbFailIf(t, !isExecutableFile(env, execBin), "%s: expected 0o755 file to be accepted", goos)
+	}
+
+	// Windows does not use Unix execute permission bits.
+	winEnv := browserSearchEnv{
+		goos: "windows",
+		stat: os.Stat,
+	}
+	tbFailIf(t, !isExecutableFile(winEnv, nonExec), "windows: expected regular file to be accepted")
+
+	// End-to-end: non-executable CHROME_PATH is skipped in favor of executable AGENT_BROWSER_EXECUTABLE_PATH.
+	darwinEnv := newIsolatedDarwinEnv(t, home, map[string]string{
+		"CHROME_PATH":                   nonExec,
+		"AGENT_BROWSER_EXECUTABLE_PATH": execBin,
+	}, nil, nil)
+	got, err := findBrowserExecutableWith(darwinEnv, false)
+	tbFailIf(t, err != nil || got != execBin, "got (%q, %v), want %q", got, err, execBin)
+}
+
+func TestCrossPlatformPebbleCacheHeadlessDiscovery(t *testing.T) {
+	t.Run("linux checks pebble cache before system chrome", func(t *testing.T) {
+		cacheRoot := t.TempDir()
+		cachedShell := mustTouchFile(t, filepath.Join(cacheRoot, "pebble", "chrome-headless-shell", "134.0.6998.165", "chrome-headless-shell-linux64", "chrome-headless-shell"))
+		sysChrome := mustTouchFile(t, filepath.Join(cacheRoot, "usr-bin", "google-chrome"))
+
+		env := browserSearchEnv{
+			goos:   "linux",
+			goarch: "amd64",
+			getenv: func(string) string { return "" },
+			lookPath: func(bin string) (string, error) {
+				if bin == "google-chrome" {
+					return sysChrome, nil
+				}
+				return "", errors.New("not found")
+			},
+			stat:         os.Stat,
+			readDir:      os.ReadDir,
+			userHomeDir:  func() (string, error) { return cacheRoot, nil },
+			userCacheDir: func() (string, error) { return cacheRoot, nil },
+		}
+		got, err := findBrowserExecutableWith(env, false)
+		tbFailIf(t, err != nil || got != cachedShell, "linux headless got (%q, %v), want %q", got, err, cachedShell)
+
+		// Headed mode ignores pebble headless-shell cache and picks system chrome.
+		got, err = findBrowserExecutableWith(env, true)
+		tbFailIf(t, err != nil || got != sysChrome, "linux headed got (%q, %v), want %q", got, err, sysChrome)
+	})
+
+	t.Run("windows checks pebble cache before system chrome", func(t *testing.T) {
+		cacheRoot := t.TempDir()
+		cachedShell := mustTouchFile(t, filepath.Join(cacheRoot, "pebble", "chrome-headless-shell", "134.0.6998.165", "chrome-headless-shell-win64", "chrome-headless-shell.exe"))
+		progFiles := filepath.Join(cacheRoot, "ProgramFiles")
+		sysChrome := mustTouchFile(t, filepath.Join(progFiles, "Google", "Chrome", "Application", "chrome.exe"))
+
+		env := browserSearchEnv{
+			goos:   "windows",
+			goarch: "amd64",
+			getenv: func(k string) string {
+				if k == "PROGRAMFILES" {
+					return progFiles
+				}
+				return ""
+			},
+			lookPath:     func(string) (string, error) { return "", errors.New("not found") },
+			stat:         os.Stat,
+			readDir:      os.ReadDir,
+			userHomeDir:  func() (string, error) { return cacheRoot, nil },
+			userCacheDir: func() (string, error) { return cacheRoot, nil },
+		}
+		got, err := findBrowserExecutableWith(env, false)
+		tbFailIf(t, err != nil || got != cachedShell, "windows headless got (%q, %v), want %q", got, err, cachedShell)
+
+		got, err = findBrowserExecutableWith(env, true)
+		tbFailIf(t, err != nil || got != sysChrome, "windows headed got (%q, %v), want %q", got, err, sysChrome)
+	})
 }

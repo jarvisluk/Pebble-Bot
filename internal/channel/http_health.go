@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"bot-hub/internal/browser"
 	"bot-hub/internal/config"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/state"
@@ -43,13 +44,21 @@ type HealthDrain struct {
 	DetachedRunnerRuns int64 `json:"detachedRunnerRuns"`
 	SafeToRestart      bool  `json:"safeToRestart"`
 }
+type HealthBrowser struct {
+	HeadlessSafe       bool   `json:"headlessSafe"`
+	HeadlessExecutable string `json:"headlessExecutable,omitempty"`
+	ActiveSessions     int    `json:"activeSessions"`
+	StaleSessions      int    `json:"staleSessions"`
+	OrphanTempProfiles int    `json:"orphanTempProfiles"`
+}
 type HealthReport struct {
-	Healthy   bool          `json:"healthy"`
-	CheckedAt string        `json:"checkedAt"`
-	StuckSec  int           `json:"stuckSec"`
-	Summary   HealthSummary `json:"summary"`
-	Drain     *HealthDrain  `json:"drain,omitempty"`
-	Issues    []HealthIssue `json:"issues"`
+	Healthy   bool           `json:"healthy"`
+	CheckedAt string         `json:"checkedAt"`
+	StuckSec  int            `json:"stuckSec"`
+	Summary   HealthSummary  `json:"summary"`
+	Drain     *HealthDrain   `json:"drain,omitempty"`
+	Browser   *HealthBrowser `json:"browser,omitempty"`
+	Issues    []HealthIssue  `json:"issues"`
 }
 
 func (s *HTTPServer) healthNow() time.Time {
@@ -343,6 +352,15 @@ func (s *HTTPServer) handleAPIHealth(w http.ResponseWriter, r *http.Request) {
 		PendingInputs:      act.PendingInputs,
 		DetachedRunnerRuns: s.hub.DetachedRunnerRuns(),
 		SafeToRestart:      act.Total() == 0 || s.hub.HasOnlyDetachedRunnerActivity(act),
+	}
+	browserDiag := browser.InspectSessions("", browser.ResolveIdleTimeout())
+	headlessExe, headlessErr := browser.FindBrowserExecutableForMode(false)
+	report.Browser = &HealthBrowser{
+		HeadlessSafe:       headlessErr == nil && strings.TrimSpace(headlessExe) != "",
+		HeadlessExecutable: strings.TrimSpace(headlessExe),
+		ActiveSessions:     browserDiag.ActiveSessions,
+		StaleSessions:      browserDiag.StaleSessions,
+		OrphanTempProfiles: browserDiag.OrphanTempProfiles,
 	}
 	writeJSON(w, http.StatusOK, report)
 }

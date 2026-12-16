@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -32,6 +33,8 @@ func TestBrowserCLIHelpAndPositionalHelp(t *testing.T) {
 		{"tab", "--help"},
 		{"tab", "new", "--help"},
 		{"close", "-h"},
+		{"install", "--help"},
+		{"doctor", "--help"},
 	}
 	for _, args := range helpCases {
 		_, showHelp, err := parseBrowserCLI(args)
@@ -63,6 +66,8 @@ func TestRunBrowserMainHelpAndSessions(t *testing.T) {
 		{"snapshot", "--help"},
 		{"tab", "new", "--help"},
 		{"close", "-h"},
+		{"install", "--help"},
+		{"doctor", "--help"},
 	}
 	for _, args := range helpCases {
 		var out, errBuf bytes.Buffer
@@ -119,5 +124,102 @@ func TestBrowserCLIRejectsFlagLikeURLsWithoutLaunchingBrowser(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("expected no browser session state to be created for rejected flag args, found %d entries", len(entries))
+	}
+}
+
+func TestBrowserCLIInstallAndDoctorHelpAndUnknownFlags(t *testing.T) {
+	stateDir := t.TempDir()
+	t.Setenv("PEBBLE_BROWSER_STATE_DIR", stateDir)
+	t.Setenv("PEBBLE_BROWSER_EXECUTABLE_PATH", "/nonexistent/pebble-test-browser")
+
+	for _, args := range [][]string{{"install", "--help"}, {"doctor", "--help"}} {
+		var out, errBuf bytes.Buffer
+		code := runBrowserMain(context.Background(), args, &out, &errBuf)
+		if code != 0 || errBuf.Len() != 0 {
+			t.Fatalf("%v failed: code=%d out=%q err=%q", args, code, out.String(), errBuf.String())
+		}
+		if !strings.Contains(out.String(), "install [--force]") || !strings.Contains(out.String(), "doctor") {
+			t.Fatalf("usage missing install/doctor documentation for %v: %q", args, out.String())
+		}
+	}
+
+	for _, args := range [][]string{{"install", "--unknown-flag"}, {"install", "extra-arg"}, {"doctor", "--unknown-flag"}} {
+		var out, errBuf bytes.Buffer
+		code := runBrowserMain(context.Background(), args, &out, &errBuf)
+		if code == 0 {
+			t.Fatalf("expected non-zero exit for %v, got 0 out=%q", args, out.String())
+		}
+		if errBuf.Len() == 0 {
+			t.Fatalf("expected error output for %v", args)
+		}
+	}
+
+	entries, err := os.ReadDir(stateDir)
+	if err != nil {
+		t.Fatalf("ReadDir(%s): %v", stateDir, err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected no browser state created, found %d entries", len(entries))
+	}
+}
+
+func TestBrowserCLIDoctorJSONAndTextReadOnly(t *testing.T) {
+	stateDir := t.TempDir()
+	t.Setenv("PEBBLE_BROWSER_STATE_DIR", stateDir)
+	t.Setenv("PEBBLE_BROWSER_EXECUTABLE_PATH", "")
+	t.Setenv("CHROME_PATH", "")
+	t.Setenv("AGENT_BROWSER_EXECUTABLE_PATH", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+	t.Setenv("PEBBLE_BROWSER_IDLE_TIMEOUT", "10m")
+
+	var out, errBuf bytes.Buffer
+	code := runBrowserMain(context.Background(), []string{"doctor", "--json"}, &out, &errBuf)
+	if code != 0 || errBuf.Len() != 0 {
+		t.Fatalf("doctor --json failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	var report browserDoctorReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatalf("decode doctor --json: %v\nraw=%s", err, out.String())
+	}
+	if report.Sessions.StateDir != stateDir {
+		t.Fatalf("sessions.stateDir = %q, want %q", report.Sessions.StateDir, stateDir)
+	}
+	if report.Sessions.ActiveSessions != 0 || report.Sessions.StaleSessions != 0 {
+		t.Fatalf("expected 0 active/stale sessions in empty stateDir, got %+v", report.Sessions)
+	}
+	if report.IdleTimeout != "10m0s" {
+		t.Fatalf("idleTimeout = %q, want 10m0s", report.IdleTimeout)
+	}
+	if report.Env["AGENT_BROWSER_EXECUTABLE_PATH"] != "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" {
+		t.Fatalf("missing AGENT_BROWSER_EXECUTABLE_PATH in env map: %+v", report.Env)
+	}
+	hasDailyWarning := false
+	for _, w := range report.Warnings {
+		if strings.Contains(w, "AGENT_BROWSER_EXECUTABLE_PATH") && strings.Contains(w, "daily browser bundle") {
+			hasDailyWarning = true
+			break
+		}
+	}
+	if !hasDailyWarning {
+		t.Fatalf("expected warning for AGENT_BROWSER_EXECUTABLE_PATH daily browser bundle, got warnings=%v", report.Warnings)
+	}
+
+	// Verify human-readable text output also succeeds and exits 0.
+	var textOut, textErr bytes.Buffer
+	code = runBrowserMain(context.Background(), []string{"doctor"}, &textOut, &textErr)
+	if code != 0 || textErr.Len() != 0 {
+		t.Fatalf("doctor text failed: code=%d out=%q err=%q", code, textOut.String(), textErr.String())
+	}
+	if !strings.Contains(textOut.String(), "Pebble Browser Doctor") || !strings.Contains(textOut.String(), "Warnings:") {
+		t.Fatalf("unexpected doctor text output: %q", textOut.String())
+	}
+
+	// Verify doctor is strictly read-only (no files created in stateDir).
+	entries, err := os.ReadDir(stateDir)
+	if err != nil {
+		t.Fatalf("ReadDir(%s): %v", stateDir, err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected doctor to remain read-only, found %d entries in stateDir", len(entries))
 	}
 }

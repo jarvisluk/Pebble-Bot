@@ -295,6 +295,12 @@ if [ -n "$BH_REAL" ]; then
 elif [ ! -x "$RES_BIN/bot-host" ]; then
   echo "note: bot-host not found; $APP will use OS fallback for remote desktop"
 fi
+if [ -z "$AB_SRC" ]; then
+  rm -f "$RES_BIN/agent-browser"
+fi
+if [ -z "$AD_SRC" ]; then
+  rm -f "$RES_BIN/agent-desktop"
+fi
 if [ "$FORCE_RESIGN_ALL" = "1" ]; then
   RESIGN_NAMES=()
   for f in "$RES_BIN"/*; do

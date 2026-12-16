@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/browser"
 	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
+	"bot-hub/internal/execplane"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
@@ -16,6 +17,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -368,12 +370,101 @@ func closeBotBrowserSession(botID string) {
 	}
 	closeBrowserSession("bot-" + botID)
 }
+var validRemoteBrowserSessionRe = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+
+func (h *Hub) trackBrowserSession(name string) {
+	if h == nil {
+		return
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return
+	}
+	h.trackedBrowserMu.Lock()
+	if h.trackedBrowserSessions == nil {
+		h.trackedBrowserSessions = make(map[string]struct{})
+	}
+	h.trackedBrowserSessions[name] = struct{}{}
+	h.trackedBrowserMu.Unlock()
+}
+func (h *Hub) untrackBrowserSession(name string) {
+	if h == nil {
+		return
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return
+	}
+	h.trackedBrowserMu.Lock()
+	delete(h.trackedBrowserSessions, name)
+	h.trackedBrowserMu.Unlock()
+}
+func (h *Hub) isBrowserSessionTracked(name string) bool {
+	if h == nil {
+		return false
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return false
+	}
+	h.trackedBrowserMu.Lock()
+	_, ok := h.trackedBrowserSessions[name]
+	h.trackedBrowserMu.Unlock()
+	return ok
+}
+func (h *Hub) closeTrackedBrowserSessions() {
+	if h == nil {
+		return
+	}
+	h.trackedBrowserMu.Lock()
+	sessions := make([]string, 0, len(h.trackedBrowserSessions))
+	for name := range h.trackedBrowserSessions {
+		sessions = append(sessions, name)
+	}
+	clear(h.trackedBrowserSessions)
+	h.trackedBrowserMu.Unlock()
+	if len(sessions) > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		var wg sync.WaitGroup
+		for _, sess := range sessions {
+			wg.Add(1)
+			go func(s string) {
+				defer wg.Done()
+				h.closeBrowserSessionWithContext(ctx, s)
+			}(sess)
+		}
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+	}
+	browser.ReapStaleSessions("", browser.ResolveIdleTimeout())
+}
 func (h *Hub) closeBrowserSession(session string) {
+	h.closeBrowserSessionWithContext(nil, session)
+}
+func (h *Hub) closeBrowserSessionWithContext(ctx context.Context, session string) {
+	session = strings.TrimSpace(session)
+	if session == "" {
+		return
+	}
+	defer h.untrackBrowserSession(session)
 	if h != nil && h.closeBrowserSessionFn != nil {
 		h.closeBrowserSessionFn(session)
 		return
 	}
-	closeBrowserSession(session)
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+	}
+	_ = browser.CloseSession(ctx, session)
 }
 func closeBrowserSession(session string) {
 	if session = strings.TrimSpace(session); session == "" {
@@ -382,6 +473,28 @@ func closeBrowserSession(session string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	_ = browser.CloseSession(ctx, session)
+}
+func (h *Hub) closeRemoteBrowserSessionAsync(deviceID, session string) {
+	if h == nil {
+		return
+	}
+	deviceID = strings.TrimSpace(deviceID)
+	session = strings.TrimSpace(session)
+	if deviceID == "" || session == "" || !validRemoteBrowserSessionRe.MatchString(session) {
+		return
+	}
+	if h.closeRemoteBrowserSessionFn != nil {
+		go h.closeRemoteBrowserSessionFn(deviceID, session)
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(h.TurnContext(), 4*time.Second)
+		defer cancel()
+		_, _ = h.RunRemoteShell(ctx, deviceID, execplane.ShellRequest{
+			Command:    "pebble browser close --session " + session,
+			TimeoutSec: 4,
+		})
+	}()
 }
 func newTaskBrowserSession(botID string) string {
 	var b [4]byte
@@ -483,8 +596,12 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 			leaseMu.Lock()
 			leaseReleased, tid = true, cmp.Or(tid, activeTaskID)
 			leaseMu.Unlock()
-			if isBrowserMode && isLocalTarget && browserSession != "" {
-				go h.closeBrowserSession(browserSession)
+			if isBrowserMode && browserSession != "" {
+				if isLocalTarget {
+					go h.closeBrowserSession(browserSession)
+				} else {
+					h.closeRemoteBrowserSessionAsync(spec.NodeID, browserSession)
+				}
 			}
 			if virtualSlotEng != nil {
 				_ = virtualSlotEng.ReturnAllWindows(context.Background())
@@ -514,6 +631,9 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 	if isBrowserMode {
 		browserSession = newTaskBrowserSession(botID)
 		taskEnv = map[string]string{"AGENT_BROWSER_SESSION": browserSession}
+		if isLocalTarget {
+			h.trackBrowserSession(browserSession)
+		}
 	} else {
 		if lockKey = desktop.CanonicalTarget(target, selfHostID); !isLocalTarget {
 			h.touchActiveDesktopTarget(spec.HostKey())
@@ -733,6 +853,9 @@ func (h *Hub) attachRecoveredDesktopLease(task state.BotTask, req *TaskSpawnRequ
 	}
 	browserSession := strings.TrimSpace(req.ExtraEnv["AGENT_BROWSER_SESSION"])
 	isBrowserMode := browserSession != ""
+	if isBrowserMode && isLocalTarget {
+		h.trackBrowserSession(browserSession)
+	}
 	var lockKey string
 	var lockAcquired bool
 	var releaseEngineLease func()
@@ -761,8 +884,12 @@ func (h *Hub) attachRecoveredDesktopLease(task state.BotTask, req *TaskSpawnRequ
 	workdir, prevOnFinished := strings.TrimSpace(task.Workdir), req.OnFinished
 	req.OnFinished = func(finished state.BotTask) {
 		cleanupOnce.Do(func() {
-			if isBrowserMode && isLocalTarget && browserSession != "" {
-				go h.closeBrowserSession(browserSession)
+			if isBrowserMode && browserSession != "" {
+				if isLocalTarget {
+					go h.closeBrowserSession(browserSession)
+				} else {
+					h.closeRemoteBrowserSessionAsync(spec.NodeID, browserSession)
+				}
 			}
 			if virtualSlotEng != nil {
 				_ = virtualSlotEng.ReturnAllWindows(context.Background())

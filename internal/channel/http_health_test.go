@@ -1,16 +1,21 @@
 package channel
 
 import (
+	"bot-hub/internal/browser"
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/node"
+	"bot-hub/internal/protocol"
 	"bot-hub/internal/runnerd"
 	"bot-hub/internal/scheduler"
 	"bot-hub/internal/state"
 	"context"
 	"encoding/json"
+	"github.com/coder/websocket"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -491,4 +496,167 @@ func (h *healthRoutineTestHarness) Models(context.Context) ([]string, error) { r
 func (h *healthRoutineTestHarness) Close()                                   {}
 func (h *healthRoutineTestHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 	return h.fn(ctx, opts)
+}
+
+func TestHealthEndpointBrowserReadOnlyDoesNotFlipHealthy(t *testing.T) {
+	stateDir := t.TempDir()
+	t.Setenv("PEBBLE_BROWSER_STATE_DIR", stateDir)
+
+	// Seed one live session (current PID) and one stale session (dead PID) to verify read-only inspection.
+	tbMust(t, browser.SaveSessionState(stateDir, &browser.SessionState{
+		Session: "live-sess",
+		PID:     os.Getpid(),
+		Owned:   true,
+	}))
+	tbMust(t, browser.SaveSessionState(stateDir, &browser.SessionState{
+		Session: "stale-sess",
+		PID:     999999,
+		Owned:   true,
+	}))
+	stalePath := filepath.Join(stateDir, "stale-sess.json")
+
+	tmp := t.TempDir()
+	store := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t)
+	defer store.Close()
+	reg := harness.NewRegistry()
+	reg.Register(noopHarness{kind: "opencode"})
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots:        []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode"}},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+	srv := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1"})
+	defer srv.Shutdown(context.Background())
+
+	rec, report := doHealthGET(t, srv, "/api/health?checkHarnesses=0", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/health status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	tbFailIf(t, !report.Healthy || len(report.Issues) != 0, "browser diagnostics must not flip healthy=false or add issues: %+v", report)
+	if report.Browser == nil {
+		t.Fatalf("expected Browser field in health report, got nil (body=%s)", rec.Body.String())
+	}
+	if report.Browser.ActiveSessions != 1 || report.Browser.StaleSessions != 1 {
+		t.Fatalf("expected active=1 stale=1 in Browser field, got %+v", report.Browser)
+	}
+	// Strictly read-only: stale session file must NOT be removed by GET /api/health.
+	if _, err := os.Stat(stalePath); err != nil {
+		t.Fatalf("expected GET /api/health to be strictly read-only and preserve %s, stat err=%v", stalePath, err)
+	}
+}
+
+func TestNodeCallPreservesScopedEphemeralBrowserSession(t *testing.T) {
+	t.Parallel()
+	srv, h := newTestServer(t, `{
+		"http":{"host":"127.0.0.1","port":3789,"apiToken":"master-tok"},
+		"bots":[{"id":"alpha","name":"Alpha","browserMode":"isolated","desktopTarget":"node-a:virtual:slot-alpha"}]
+	}`)
+	wsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		h.Nodes().ServeWSWithAuth(r.Context(), conn, node.NodeAuth{})
+	}))
+	defer wsSrv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	wsURL := "ws" + strings.TrimPrefix(wsSrv.URL, "http")
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	tbMustf(t, err, "dial ws: %v")
+	defer conn.CloseNow()
+	helloFrame, _ := json.Marshal(node.WSFrame{
+		Type: node.FrameHello,
+		Payload: mustMarshalChannelJSON(node.WSHelloPayload{
+			ID:           "node-a",
+			OS:           "darwin",
+			Permissions:  []string{node.PermExec, node.PermDesktop},
+			Capabilities: []string{protocol.CapNodeWS, protocol.CapNodeExecEnv, protocol.CapNodeBrowserProfile, protocol.CapNodeVirtualSlots},
+		}),
+	})
+	tbMustf(t, conn.Write(ctx, websocket.MessageText, helloFrame), "write hello: %v")
+	_, _, err = conn.Read(ctx)
+	tbMustf(t, err, "read hello_ack: %v")
+
+	gotArgsCh := make(chan map[string]any, 4)
+	go func() {
+		for {
+			_, data, rerr := conn.Read(ctx)
+			if rerr != nil {
+				return
+			}
+			var f node.WSFrame
+			if json.Unmarshal(data, &f) != nil || f.Type != node.FrameRPCCall {
+				continue
+			}
+			var cmd node.Command
+			_ = json.Unmarshal(f.Payload, &cmd)
+			var m map[string]any
+			_ = json.Unmarshal(cmd.Args, &m)
+			gotArgsCh <- m
+			resFrame, _ := json.Marshal(node.WSFrame{Type: node.FrameRPCResult, Payload: mustMarshalChannelJSON(node.Result{CallID: cmd.CallID, NodeID: "node-a", OK: true, Output: "ok"})})
+			_ = conn.Write(ctx, websocket.MessageText, resFrame)
+		}
+	}()
+
+	// 1. Computer-use scoped token with bot-alpha-<hex> ephemeral session preserves session and skips browserProfileBotId.
+	cuTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha", TaskID: "tsk_1", DeviceID: "node:node-a", Role: "computer_use"})
+	defer h.RevokeScopedToken(cuTok)
+	req1 := httptest.NewRequest(http.MethodPost, "/api/nodes/node-a/call", strings.NewReader(`{
+		"action":"exec",
+		"args":{"command":"pebble browser open https://example.com","env":{"AGENT_BROWSER_SESSION":"bot-alpha-deadbeef"}}
+	}`))
+	req1.Host = "127.0.0.1:3789"
+	req1.Header.Set("Authorization", "Bearer "+cuTok)
+	rec1 := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("ephemeral browser call status=%d body=%s", rec1.Code, rec1.Body.String())
+	}
+	got1 := <-gotArgsCh
+	env1, _ := got1["env"].(map[string]any)
+	tbFailIf(t, env1["AGENT_BROWSER_SESSION"] != "bot-alpha-deadbeef", "expected preserved ephemeral session, got %#v", env1)
+	if _, hasProf := got1["browserProfileBotId"]; hasProf {
+		t.Fatalf("expected browserProfileBotId omitted for ephemeral browser task, got %#v", got1)
+	}
+
+	// 2. Worker scoped token with matching task-<id> session preserves session and skips browserProfileBotId.
+	workerTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "alpha", TaskID: "tsk_42"})
+	defer h.RevokeScopedToken(workerTok)
+	req2 := httptest.NewRequest(http.MethodPost, "/api/nodes/node-a/call", strings.NewReader(`{
+		"action":"exec",
+		"args":{"command":"pebble browser open https://example.com","env":{"AGENT_BROWSER_SESSION":"task-tsk_42"}}
+	}`))
+	req2.Host = "127.0.0.1:3789"
+	req2.Header.Set("Authorization", "Bearer "+workerTok)
+	rec2 := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("worker task session call status=%d body=%s", rec2.Code, rec2.Body.String())
+	}
+	got2 := <-gotArgsCh
+	env2, _ := got2["env"].(map[string]any)
+	tbFailIf(t, env2["AGENT_BROWSER_SESSION"] != "task-tsk_42", "expected preserved task session, got %#v", env2)
+	if _, hasProf := got2["browserProfileBotId"]; hasProf {
+		t.Fatalf("expected browserProfileBotId omitted for task ephemeral session, got %#v", got2)
+	}
+
+	// 3. Spoofed cross-bot ephemeral session (bot-victim-deadbeef) must be overwritten with bot-alpha + browserProfileBotId=alpha.
+	req3 := httptest.NewRequest(http.MethodPost, "/api/nodes/node-a/call", strings.NewReader(`{
+		"action":"exec",
+		"args":{"command":"echo hi","env":{"AGENT_BROWSER_SESSION":"bot-victim-deadbeef"}}
+	}`))
+	req3.Host = "127.0.0.1:3789"
+	req3.Header.Set("Authorization", "Bearer "+workerTok)
+	rec3 := httptest.NewRecorder()
+	srv.srv.Handler.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("spoofed session call status=%d body=%s", rec3.Code, rec3.Body.String())
+	}
+	got3 := <-gotArgsCh
+	env3, _ := got3["env"].(map[string]any)
+	tbFailIf(t, env3["AGENT_BROWSER_SESSION"] != "bot-alpha" || got3["browserProfileBotId"] != "alpha", "expected spoofed session overwritten with bot-alpha & browserProfileBotId=alpha, got %#v", got3)
 }

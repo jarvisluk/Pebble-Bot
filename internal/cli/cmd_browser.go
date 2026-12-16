@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -47,7 +48,9 @@ Subcommands:
   wait [ms] [--ms N] [--selector CSS] [--text S] [--timeout SEC] Wait for time, selector, or text
   tab [list|new [url]|switch <id|idx>|close [id]] Manage browser tabs
   close [--all]                                 Close active browser session (or all sessions)
-  sessions                                      List persisted browser sessions`
+  sessions                                      List persisted browser sessions
+  install [--force]                             Download and cache chrome-headless-shell
+  doctor                                        Inspect browser executables, env overrides, and sessions`
 }
 func parseBrowserCLI(args []string) (*browserCLIConfig, bool, error) {
 	cfg := &browserCLIConfig{}
@@ -440,7 +443,162 @@ func runBrowserMain(ctx context.Context, args []string, stdout, stderr io.Writer
 			return fail(err)
 		}
 		return writeJSON(map[string]any{"sessions": list})
+	case "install":
+		force := false
+		for _, a := range cfg.subArgs {
+			trimmed := strings.TrimSpace(a)
+			switch trimmed {
+			case "--force", "-f":
+				force = true
+			default:
+				if strings.HasPrefix(trimmed, "-") {
+					return fail(fmt.Errorf("unknown flag %q (usage: pebble browser install [--force])", a))
+				}
+				return fail(fmt.Errorf("unexpected argument %q (usage: pebble browser install [--force])", a))
+			}
+		}
+		var progress io.Writer
+		if !cfg.jsonOut {
+			progress = stderr
+		}
+		res, err := browser.InstallHeadlessShell(ctx, browser.InstallOptions{
+			Force:    force,
+			Progress: progress,
+		})
+		if err != nil {
+			return fail(err)
+		}
+		if cfg.jsonOut {
+			return writeJSON(map[string]any{
+				"ok":               true,
+				"version":          res.Version,
+				"platform":         res.Platform,
+				"executablePath":   res.ExecutablePath,
+				"alreadyInstalled": res.AlreadyInstalled,
+			})
+		}
+		if res.AlreadyInstalled {
+			fmt.Fprintf(stdout, "chrome-headless-shell is already installed: %s\n", res.ExecutablePath)
+		} else {
+			fmt.Fprintf(stdout, "Installed chrome-headless-shell %s (%s): %s\n", res.Version, res.Platform, res.ExecutablePath)
+		}
+		return 0
+	case "doctor":
+		for _, a := range cfg.subArgs {
+			if strings.HasPrefix(strings.TrimSpace(a), "-") {
+				return fail(fmt.Errorf("unknown flag %q (usage: pebble browser doctor)", a))
+			}
+			return fail(fmt.Errorf("unexpected argument %q (usage: pebble browser doctor)", a))
+		}
+		report := buildBrowserDoctorReport(opts.StateDir)
+		if cfg.jsonOut {
+			return writeJSON(report)
+		}
+		writeBrowserDoctorText(stdout, report)
+		return 0
 	default:
 		return fail(fmt.Errorf("unknown browser subcommand %q (run 'pebble browser --help')", cfg.sub))
+	}
+}
+
+type browserDoctorExecutable struct {
+	Found bool   `json:"found"`
+	Path  string `json:"path,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
+type browserDoctorReport struct {
+	Headless    browserDoctorExecutable    `json:"headless"`
+	Headed      browserDoctorExecutable    `json:"headed"`
+	Env         map[string]string          `json:"env"`
+	Warnings    []string                   `json:"warnings,omitempty"`
+	IdleTimeout string                     `json:"idleTimeout"`
+	Sessions    browser.SessionDiagnostics `json:"sessions"`
+}
+
+var browserDoctorEnvKeys = []string{
+	"PEBBLE_BROWSER_EXECUTABLE_PATH",
+	"CHROME_PATH",
+	"AGENT_BROWSER_EXECUTABLE_PATH",
+	"PEBBLE_BROWSER_IDLE_TIMEOUT",
+	"AGENT_BROWSER_IDLE_TIMEOUT_MS",
+}
+
+func buildBrowserDoctorReport(stateDir string) browserDoctorReport {
+	headlessPath, headlessErr := browser.FindBrowserExecutableForMode(false)
+	headless := browserDoctorExecutable{Found: headlessErr == nil, Path: headlessPath}
+	if headlessErr != nil {
+		headless.Error = headlessErr.Error()
+	}
+
+	headedPath, headedErr := browser.FindBrowserExecutableForMode(true)
+	headed := browserDoctorExecutable{Found: headedErr == nil, Path: headedPath}
+	if headedErr != nil {
+		headed.Error = headedErr.Error()
+	}
+
+	envMap := make(map[string]string)
+	for _, k := range browserDoctorEnvKeys {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			envMap[k] = v
+		}
+	}
+
+	var warnings []string
+	if v := envMap["AGENT_BROWSER_EXECUTABLE_PATH"]; v != "" && browser.IsDarwinDailyBrowserBundle(v) {
+		warnings = append(warnings, fmt.Sprintf("AGENT_BROWSER_EXECUTABLE_PATH points to a macOS daily browser bundle (%s); headless mode ignores daily browser bundles to avoid hijacking your browser", v))
+	}
+	if v := envMap["CHROME_PATH"]; v != "" && browser.IsDarwinDailyBrowserBundle(v) {
+		warnings = append(warnings, fmt.Sprintf("CHROME_PATH points to a macOS daily browser bundle (%s); consider setting PEBBLE_BROWSER_EXECUTABLE_PATH to chrome-headless-shell or Chromium for isolated automation", v))
+	}
+
+	idleTimeout := browser.ResolveIdleTimeout()
+	idleStr := "disabled"
+	if idleTimeout > 0 {
+		idleStr = idleTimeout.String()
+	}
+
+	return browserDoctorReport{
+		Headless:    headless,
+		Headed:      headed,
+		Env:         envMap,
+		Warnings:    warnings,
+		IdleTimeout: idleStr,
+		Sessions:    browser.InspectSessions(stateDir, idleTimeout),
+	}
+}
+
+func writeBrowserDoctorText(w io.Writer, r browserDoctorReport) {
+	fmt.Fprintln(w, "Pebble Browser Doctor")
+	if r.Headless.Found {
+		fmt.Fprintf(w, "  Headless executable: %s\n", r.Headless.Path)
+	} else {
+		fmt.Fprintf(w, "  Headless executable: not found (%s)\n", r.Headless.Error)
+	}
+	if r.Headed.Found {
+		fmt.Fprintf(w, "  Headed executable:   %s\n", r.Headed.Path)
+	} else {
+		fmt.Fprintf(w, "  Headed executable:   not found (%s)\n", r.Headed.Error)
+	}
+	fmt.Fprintf(w, "  Idle timeout:        %s\n", r.IdleTimeout)
+	fmt.Fprintf(w, "  State directory:     %s\n", r.Sessions.StateDir)
+	fmt.Fprintf(w, "  Sessions:            active=%d stale=%d orphanTempProfiles=%d\n",
+		r.Sessions.ActiveSessions, r.Sessions.StaleSessions, r.Sessions.OrphanTempProfiles)
+	if len(r.Sessions.SessionNames) > 0 {
+		fmt.Fprintf(w, "  Session names:       %s\n", strings.Join(r.Sessions.SessionNames, ", "))
+	}
+	if len(r.Env) > 0 {
+		fmt.Fprintln(w, "  Environment overrides:")
+		for _, k := range browserDoctorEnvKeys {
+			if v, ok := r.Env[k]; ok {
+				fmt.Fprintf(w, "    %s=%s\n", k, v)
+			}
+		}
+	}
+	if len(r.Warnings) > 0 {
+		fmt.Fprintln(w, "  Warnings:")
+		for _, warn := range r.Warnings {
+			fmt.Fprintf(w, "    - %s\n", warn)
+		}
 	}
 }

@@ -256,7 +256,10 @@ type Hub struct {
 	isolatedSeq                                                  atomic.Uint64
 	desktopTaskMu                                                sync.Mutex
 	activeDesktopTasks                                           map[string]string
+	trackedBrowserMu                                             sync.Mutex
+	trackedBrowserSessions                                       map[string]struct{}
 	closeBrowserSessionFn                                        func(session string)
+	closeRemoteBrowserSessionFn                                  func(deviceID, session string)
 	desktopTargetMu                                              sync.Mutex
 	activeDesktopTarget                                          string
 	activeDesktopExpires                                         time.Time
@@ -429,7 +432,7 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 		sseSubs: make(map[uint64]*sseSubscription), hubEpoch: generateHubEpoch(), eventRingCap: 2048, taskBaseCtx: taskBaseCtx, taskBaseCancel: taskBaseCancel, runnerClient: opts.RunnerClient, detachCh: make(chan struct{}), disableAutoRecovery: opts.DisableAutoRecovery, projectMounts: make(map[string]*projectMountRuntime), projectUpstreamState: make(map[string]*projectUpstreamSyncState), projectSyncWake: make(chan struct{}, 1), taskRuns: make(map[string]*activeTaskRun), taskQueueHeld: make(map[string]bool), taskWaiters: make(map[string][]chan struct{}), remoteTasks: make(map[string]*remoteTaskBridge), rollingBackTasks: make(map[string]chan struct{}),
 		taskOps: make(map[string]string), taskOpDone: make(map[string]chan struct{}), inFlightWorktreeDirs: make(map[string]int), startupGCDone: make(chan struct{}), repoLocks: make(map[string]*sync.Mutex), rippleStallNotified: make(map[string]int64), hops: make(map[string]int), taskHops: make(map[string]int), botTaskHops: make(map[string]map[string]int), activeSyncCalls: make(map[string]map[string]int), scopedTokens: make(map[[32]byte]ScopedTokenClaims), botScopedTokens: make(map[string]string), questions: make(map[string]*pendingQuestionEntry), approvals: make(map[string]*pendingApprovalEntry),
 		secrets: make(map[string]*pendingSecretEntry), secretNodes: make(map[string]string), resolvingCards: make(map[string]bool), sessionAllow: make(map[string]map[string]bool), inboundAtts: make(map[string]inboundAttEntry), chunkUploads: make(map[string]*ChunkedUploadSession), latestStages: make(map[string]*state.StageRef), stageGen: make(map[string]uint64), botStats: make(map[string]botStatusStats), botStatsGen: make(map[string]uint64), botStatsLoading: make(map[string]chan struct{}), probeJobs: make(map[string]CacheProbeJob), probeRuns: make(map[string]*activeHubProbe), push: push.NewManager(cfg, store),
-		drainNotify: make(chan struct{}, 1), execPlane: newHubExecPlaneState(), durableLeases: make(map[string]durable.Lease),
+		drainNotify: make(chan struct{}, 1), execPlane: newHubExecPlaneState(), durableLeases: make(map[string]durable.Lease), trackedBrowserSessions: make(map[string]struct{}),
 	}
 	h.mirrors = project.NewMirrorManagerFromStateDir(h.stateDir())
 	diagPath := ""
@@ -658,6 +661,7 @@ func (h *Hub) Close() {
 	}
 	h.laneWG.Wait()
 	h.taskWg.Wait()
+	h.closeTrackedBrowserSessions()
 	if h.terminals != nil {
 		h.terminals.Close()
 	}

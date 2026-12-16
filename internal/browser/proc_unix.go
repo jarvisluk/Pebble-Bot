@@ -23,18 +23,22 @@ pdir="$5"
 last_active=$(date +%s)
 
 while kill -0 "$pid" 2>/dev/null; do
+  if [ ! -f "$sfile" ] || ! grep -Eq "\"pid\":[[:space:]]*$pid([^0-9]|$)" "$sfile" 2>/dev/null; then
+    exit 0
+  fi
   now=$(date +%s)
-  if [ -f "$sfile" ] && grep -Eq "\"pid\":[[:space:]]*$pid([^0-9]|$)" "$sfile" 2>/dev/null; then
-    mtime=$(stat -c %Y "$sfile" 2>/dev/null || stat -f %m "$sfile" 2>/dev/null || echo "$last_active")
-    case "$mtime" in
-      ''|*[!0-9]*) mtime="$last_active" ;;
-    esac
-    if [ "$mtime" -gt "$last_active" ]; then
-      last_active="$mtime"
-    fi
+  mtime=$(stat -c %Y "$sfile" 2>/dev/null || stat -f %m "$sfile" 2>/dev/null || echo "$last_active")
+  case "$mtime" in
+    ''|*[!0-9]*) mtime="$last_active" ;;
+  esac
+  if [ "$mtime" -gt "$last_active" ]; then
+    last_active="$mtime"
   fi
   elapsed=$((now - last_active))
   if [ "$elapsed" -ge "$idle" ]; then
+    if [ ! -f "$sfile" ] || ! grep -Eq "\"pid\":[[:space:]]*$pid([^0-9]|$)" "$sfile" 2>/dev/null; then
+      exit 0
+    fi
     kill -TERM "-$pid" 2>/dev/null || true
     kill -TERM "$pid" 2>/dev/null || true
     i=0

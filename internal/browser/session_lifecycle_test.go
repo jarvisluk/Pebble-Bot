@@ -411,3 +411,230 @@ func TestStartIdleWatchdogDetached(t *testing.T) {
 		return os.IsNotExist(pErr) && os.IsNotExist(sErr)
 	}, "detached watchdog to clean up temp profile and session file")
 }
+
+func TestRunIdleWatchdogExitsOnRemovedOrChangedSession(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX watchdog test requires non-Windows OS")
+	}
+
+	t.Run("session_removed", func(t *testing.T) {
+		stateDir := t.TempDir()
+		profileDir := filepath.Join(t.TempDir(), "pebble-browser-profile-wd-removed")
+		if err := os.MkdirAll(profileDir, 0o700); err != nil {
+			t.Fatalf("mkdir profileDir: %v", err)
+		}
+		pid, _ := spawnDetachedSleep(t)
+		sfile := writeRawSessionFile(t, stateDir, &SessionState{
+			Session:     "watchdog-removed",
+			PID:         pid,
+			Owned:       true,
+			Headed:      false,
+			TempProfile: true,
+			UserDataDir: profileDir,
+			UpdatedAt:   time.Now().UnixMilli(),
+		})
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		wdDone := make(chan struct{})
+		go func() {
+			runIdleWatchdog(ctx, sfile, pid, profileDir, true, 5*time.Second, 25*time.Millisecond)
+			close(wdDone)
+		}()
+
+		if err := os.Remove(sfile); err != nil {
+			t.Fatalf("remove session file: %v", err)
+		}
+
+		select {
+		case <-wdDone:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("runIdleWatchdog did not exit after session file was removed")
+		}
+		if !processAlive(pid) {
+			t.Fatalf("expected process %d to remain alive when session file was removed", pid)
+		}
+		if _, err := os.Stat(profileDir); err != nil {
+			t.Fatalf("expected profile dir to remain untouched when session file was removed: %v", err)
+		}
+	})
+
+	t.Run("pid_changed", func(t *testing.T) {
+		stateDir := t.TempDir()
+		profileDir := filepath.Join(t.TempDir(), "pebble-browser-profile-wd-pid-changed")
+		if err := os.MkdirAll(profileDir, 0o700); err != nil {
+			t.Fatalf("mkdir profileDir: %v", err)
+		}
+		pid, _ := spawnDetachedSleep(t)
+		sfile := writeRawSessionFile(t, stateDir, &SessionState{
+			Session:     "watchdog-pid-changed",
+			PID:         pid,
+			Owned:       true,
+			Headed:      false,
+			TempProfile: true,
+			UserDataDir: profileDir,
+			UpdatedAt:   time.Now().UnixMilli(),
+		})
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		wdDone := make(chan struct{})
+		go func() {
+			runIdleWatchdog(ctx, sfile, pid, profileDir, true, 5*time.Second, 25*time.Millisecond)
+			close(wdDone)
+		}()
+
+		writeRawSessionFile(t, stateDir, &SessionState{
+			Session:     "watchdog-pid-changed",
+			PID:         pid + 100000,
+			Owned:       true,
+			Headed:      false,
+			TempProfile: true,
+			UserDataDir: profileDir,
+			UpdatedAt:   time.Now().UnixMilli(),
+		})
+
+		select {
+		case <-wdDone:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("runIdleWatchdog did not exit after session PID changed")
+		}
+		if !processAlive(pid) {
+			t.Fatalf("expected process %d to remain alive after session PID changed", pid)
+		}
+		if _, err := os.Stat(profileDir); err != nil {
+			t.Fatalf("expected profile dir to remain untouched after session PID changed: %v", err)
+		}
+	})
+}
+
+func TestInspectSessionsReadOnly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX process lifecycle test requires non-Windows OS")
+	}
+	stateDir := t.TempDir()
+	profileRoot := t.TempDir()
+	now := time.Now()
+	maxIdle := 10 * time.Minute
+
+	mkProfile := func(name string) string {
+		p := filepath.Join(profileRoot, name)
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", name, err)
+		}
+		return p
+	}
+
+	// 1. Active owned headless session.
+	freshPID, _ := spawnDetachedSleep(t)
+	freshProfile := mkProfile("pebble-browser-profile-active")
+	freshFile := writeRawSessionFile(t, stateDir, &SessionState{
+		Session:     "alpha",
+		PID:         freshPID,
+		Owned:       true,
+		Headed:      false,
+		TempProfile: true,
+		UserDataDir: freshProfile,
+		UpdatedAt:   now.Add(-1 * time.Minute).UnixMilli(),
+	})
+
+	// 2. Active owned headed session (old, but headed does not expire).
+	headedPID, _ := spawnDetachedSleep(t)
+	headedFile := writeRawSessionFile(t, stateDir, &SessionState{
+		Session:   "beta-headed",
+		PID:       headedPID,
+		Owned:     true,
+		Headed:    true,
+		UpdatedAt: now.Add(-2 * time.Hour).UnixMilli(),
+	})
+
+	// 3. Active unowned external session.
+	externalFile := writeRawSessionFile(t, stateDir, &SessionState{
+		Session:   "gamma-external",
+		Owned:     false,
+		UpdatedAt: now.Add(-2 * time.Hour).UnixMilli(),
+	})
+
+	// 4. Stale owned headless session (live PID, expired).
+	expiredPID, _ := spawnDetachedSleep(t)
+	expiredProfile := mkProfile("pebble-browser-profile-expired")
+	expiredFile := writeRawSessionFile(t, stateDir, &SessionState{
+		Session:     "stale-expired",
+		PID:         expiredPID,
+		Owned:       true,
+		Headed:      false,
+		TempProfile: true,
+		UserDataDir: expiredProfile,
+		UpdatedAt:   now.Add(-30 * time.Minute).UnixMilli(),
+	})
+
+	// 5. Stale owned session (dead PID).
+	deadCmd := exec.Command("/bin/sh", "-c", "exit 0")
+	if err := deadCmd.Run(); err != nil {
+		t.Fatalf("run deadCmd: %v", err)
+	}
+	deadProfile := mkProfile("pebble-browser-profile-dead")
+	deadFile := writeRawSessionFile(t, stateDir, &SessionState{
+		Session:     "stale-dead",
+		PID:         deadCmd.Process.Pid,
+		Owned:       true,
+		Headed:      false,
+		TempProfile: true,
+		UserDataDir: deadProfile,
+		UpdatedAt:   now.UnixMilli(),
+	})
+
+	// 6. Unreferenced orphan temp profile + unrelated directory.
+	orphanProfile := mkProfile("pebble-browser-profile-orphan")
+	unrelatedDir := mkProfile("other-temp-dir")
+
+	diag := inspectSessionsAt(stateDir, maxIdle, now, profileRoot)
+	if diag.StateDir != stateDir {
+		t.Fatalf("StateDir = %q, want %q", diag.StateDir, stateDir)
+	}
+	if diag.ActiveSessions != 3 {
+		t.Fatalf("ActiveSessions = %d, want 3", diag.ActiveSessions)
+	}
+	if diag.StaleSessions != 2 {
+		t.Fatalf("StaleSessions = %d, want 2", diag.StaleSessions)
+	}
+	if diag.OrphanTempProfiles != 1 {
+		t.Fatalf("OrphanTempProfiles = %d, want 1", diag.OrphanTempProfiles)
+	}
+	wantNames := []string{"alpha", "beta-headed", "gamma-external"}
+	if len(diag.SessionNames) != len(wantNames) {
+		t.Fatalf("SessionNames = %v, want %v", diag.SessionNames, wantNames)
+	}
+	for i := range wantNames {
+		if diag.SessionNames[i] != wantNames[i] {
+			t.Fatalf("SessionNames[%d] = %q, want %q", i, diag.SessionNames[i], wantNames[i])
+		}
+	}
+
+	// Verify strictly read-only: InspectSessions also does not mutate anything.
+	pubDiag := InspectSessions(stateDir, maxIdle)
+	if pubDiag.ActiveSessions != 3 || pubDiag.StaleSessions != 2 || pubDiag.OrphanTempProfiles != 0 {
+		t.Fatalf("InspectSessions(custom stateDir) = %+v, want active=3 stale=2 orphan=0", pubDiag)
+	}
+
+	// Verify processes, session files, and profile dirs were NOT killed or deleted.
+	for _, tc := range []struct {
+		name string
+		pid  int
+	}{
+		{"fresh", freshPID},
+		{"headed", headedPID},
+		{"expired", expiredPID},
+	} {
+		if !processAlive(tc.pid) {
+			t.Fatalf("InspectSessions unexpectedly killed %s process %d", tc.name, tc.pid)
+		}
+	}
+	for _, p := range []string{freshFile, headedFile, externalFile, expiredFile, deadFile, freshProfile, expiredProfile, deadProfile, orphanProfile, unrelatedDir} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("InspectSessions unexpectedly removed %s: %v", p, err)
+		}
+	}
+}
