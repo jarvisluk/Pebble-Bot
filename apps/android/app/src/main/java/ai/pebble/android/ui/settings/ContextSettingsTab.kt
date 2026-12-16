@@ -5,7 +5,7 @@ import ai.pebble.android.data.errText; import ai.pebble.android.data.formatCompa
 @OptIn(ExperimentalMaterial3Api::class) @Composable
 fun ContextSettingsTab(store: PebbleStore, router: PebbleRouter, saving: Boolean, onSavingChange: (Boolean) -> Unit, onError: (String) -> Unit, onSaved: (String) -> Unit, onConfirm: (ConfirmItem) -> Unit) {
     val p = LocalPalette.current; val scope = rememberCoroutineScope(); val harnesses = settingsHarnessList(store); val installedHarnesses = installedHarnessList(store); val primaryHarness = installedHarnesses.firstOrNull()?.id.orEmpty(); val defaultHarness = store.settings?.defaultHarness?.takeIf { it.isNotEmpty() } ?: primaryHarness
-    fun currentBaseAutoRotate(): Boolean = store.settings?.sessionContext?.autoRotate ?: true
+    fun currentBaseAutoRotate(): Boolean = store.settings?.sessionContext?.autoRotate ?: false
     fun currentBasePreExpiryWarmCompact(): Boolean = store.settings?.sessionContext?.preExpiryWarmCompact ?: true
     fun currentBaseShowContextStats(): Boolean = store.settings?.sessionContext?.showContextStats == true
     fun currentBaseRecentMessages(): Int = (store.settings?.sessionContext?.recentMessages ?: 16).coerceIn(0, 100)

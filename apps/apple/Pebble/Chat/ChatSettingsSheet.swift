@@ -29,7 +29,7 @@ struct ChatSettingsSheet: View {
     @State private var draftModelOptions: [String: String] = [:]
     @State private var draftPermMode = "auto"
     @State private var draftWorkspaceSandbox = false
-    @State private var draftAutoRotate = true
+    @State private var draftAutoRotate = false
     @State private var saving = false
     @State private var err = ""
     @State private var successFeedback = 0
@@ -86,7 +86,7 @@ struct ChatSettingsSheet: View {
     private func resolvedAutoRotate(for harnessId: String) -> Bool {
         let h = harnessId.trimmingCharacters(in: .whitespacesAndNewlines)
         if !h.isEmpty, let v = hub.settings?.sessionContext?.harnessAutoRotate?[h] { return v }
-        return hub.settings?.sessionContext?.autoRotate != false
+        return hub.settings?.sessionContext?.autoRotate == true
     }
 
     private func optionLabel(_ opt: ModelOptionDescriptor) -> String {

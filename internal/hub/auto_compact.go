@@ -268,7 +268,7 @@ func (h *Hub) maybeArmPreExpiryWarmCompact(lane *botLane, bot config.BotConfig, 
 	if lane == nil || doRotate || isSlashCmd || isCompactTurn || sessionID == "" || runtimeSessionID == "" || h.isHubClosed() || h.IsDraining() {
 		return false
 	}
-	if !sc.IsPreExpiryWarmCompact() || !sc.IsAutoRotateForHarness(bot.Harness) || !h.HarnessSupportsCompact(bot.Harness) {
+	if !sc.IsPreExpiryWarmCompact() || !h.HarnessSupportsCompact(bot.Harness) {
 		return false
 	}
 	if minTokens := sc.EffectiveMinRotateTokens(); actualContextTokens <= 0 || actualContextTokens < minTokens {
@@ -438,7 +438,7 @@ func (h *Hub) firePreExpiryWarmCompact(lane *botLane, spec preExpiryWarmSpec, se
 		logSkip("info", "session_changed")
 		return
 	}
-	if !sc.IsPreExpiryWarmCompact() || !sc.IsAutoRotateForHarness(bot.Harness) || !h.HarnessSupportsCompact(bot.Harness) {
+	if !sc.IsPreExpiryWarmCompact() || !h.HarnessSupportsCompact(bot.Harness) {
 		logSkip("info", "disabled")
 		return
 	}

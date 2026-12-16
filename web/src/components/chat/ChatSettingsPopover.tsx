@@ -70,7 +70,7 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
   const [draftModelOptions, setDraftModelOptions] = useState<Record<string, string>>({});
   const [draftPermMode, setDraftPermMode] = useState<PermissionMode>('auto');
   const [draftWorkspaceSandbox, setDraftWorkspaceSandbox] = useState(false);
-  const [draftAutoRotate, setDraftAutoRotate] = useState(true);
+  const [draftAutoRotate, setDraftAutoRotate] = useState(false);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {

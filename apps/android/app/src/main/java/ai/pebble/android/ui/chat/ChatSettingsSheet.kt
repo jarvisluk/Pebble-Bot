@@ -104,7 +104,7 @@ internal fun ChatSettingsSheet(
         if (k.isNotEmpty()) {
             store.settings?.sessionContext?.harnessAutoRotate?.get(k)?.let { return it }
         }
-        return store.settings?.sessionContext?.autoRotate != false
+        return store.settings?.sessionContext?.autoRotate == true
     }
 
     val initialHarness = remember(botId) {
