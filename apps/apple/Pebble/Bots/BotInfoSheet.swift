@@ -36,6 +36,7 @@ struct BotInfoSheet: View {
     @State private var showUnsavedAlert = false
     @State private var alertPendingAction: BotInfoPendingAction? = nil
     @State private var saveFeedback = 0
+    @Namespace private var compactTabNamespace
 
     private var index: Int { hub.bots.firstIndex { $0.id == botId } ?? -1 }
     private var bot: BotStatus? { index >= 0 ? hub.bots[index] : nil }
@@ -179,7 +180,16 @@ struct BotInfoSheet: View {
 
         Group {
             if compact {
-                compactOverviewForm(accent: pal.accent)
+                sectionContent
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        VStack(spacing: 0) {
+                            compactSectionStrip
+                            Rectangle()
+                                .fill(platformSeparatorColor)
+                                .frame(height: 0.5)
+                        }
+                        .background(p.page)
+                    }
             } else {
                 sectionContent
                     .safeAreaInset(edge: .leading, spacing: 0) {
@@ -262,150 +272,56 @@ struct BotInfoSheet: View {
         .task(id: botId) { await open() }
     }
 
-    private var compactModelSummary: String {
-        let raw = editModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hId = editHarness.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !raw.isEmpty {
-            let s = formatCompactModelSummary(raw, catalogModels: hub.models[hId] ?? [], displayNames: hub.modelNames[hId])
-            if !s.isEmpty { return s }
-            return raw
-        }
-        if let a = active, let m = a.model?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty {
-            let s = formatCompactModelSummary(m, catalogModels: hub.models[hId] ?? [], displayNames: hub.modelNames[hId])
-            if !s.isEmpty { return s }
-        }
-        return ""
-    }
-
     @ViewBuilder
-    private func compactOverviewForm(accent: Color) -> some View {
-        Form {
-            if !err.isEmpty {
-                Section { StatusText(text: err) }
-            }
-
-            Section {
-                VStack(spacing: 8) {
-                    BotAvatar(id: botId, size: 76, index: index, avatar: editAvatar, color: editColor, interactive: true)
-                    Text(editName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? (active?.displayName ?? botId) : editName)
-                        .font(AppFont.font(.hero, weight: .bold))
-                        .foregroundStyle(p.text)
-                        .multilineTextAlignment(.center)
-                    HStack(spacing: 6) {
-                        Text("@\(botId)")
-                            .font(AppFont.font(.caption, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                        let trimmedTag = editTag.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !trimmedTag.isEmpty {
-                            BotTagBadge(tag: trimmedTag)
+    private var compactSectionStrip: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(BotInfoSection.allCases) { sec in
+                        let selected = router.botInfoSection == sec
+                        Button {
+                            withAnimation(.snappy(duration: 0.24)) {
+                                router.botInfoSection = sec
+                            }
+                        } label: {
+                            Label(hub.t(sec.titleKey), systemImage: sec.icon)
+                                .font(AppFont.font(.secondary, weight: selected ? .semibold : .regular))
+                                .foregroundStyle(selected ? p.text : p.text2)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: platformMinHitTarget)
+                                .contentShape(Capsule())
                         }
+                        .buttonStyle(.borderless)
+                        .hubCompactTabPill(selected: selected, namespace: compactTabNamespace, id: sec, fallbackFill: p.sel)
+                        .id(sec)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .accessibilityIdentifier("botInfo.nav.\(sec.rawValue)")
                     }
                 }
-                .frame(maxWidth: .infinity)
+                .glassRowContainer(spacing: 6)
+                .padding(.horizontal, 16)
                 .padding(.vertical, 6)
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
             }
-
-            Section {
-                NavigationLink {
-                    instructionsEditorView
-                        .navigationTitle(hub.t(BotInfoSection.instructions.titleKey))
-                        .inlineNavTitle()
-                        .toolbar { compactSubpageSaveToolbar }
-                } label: {
-                    Label(hub.t(BotInfoSection.instructions.titleKey), systemImage: BotInfoSection.instructions.icon)
+            .onChange(of: router.botInfoSection) { _, next in
+                withAnimation(.snappy(duration: 0.24)) {
+                    proxy.scrollTo(next, anchor: .center)
                 }
-                .accessibilityIdentifier("botInfo.nav.instructions")
-
-                NavigationLink {
-                    Form {
-                        if !err.isEmpty { Section { StatusText(text: err) } }
-                        modelPolicySections(accent: accent)
-                    }
-                    .hubSettingsForm(topScrollFade: false)
-                    .navigationTitle(hub.t(BotInfoSection.model.titleKey))
-                    .inlineNavTitle()
-                    .toolbar { compactSubpageSaveToolbar }
-                } label: {
-                    LabeledContent {
-                        if !compactModelSummary.isEmpty {
-                            Text(compactModelSummary)
-                                .font(AppFont.font(.secondary))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    } label: {
-                        Label(hub.t(BotInfoSection.model.titleKey), systemImage: BotInfoSection.model.icon)
-                    }
-                }
-                .accessibilityIdentifier("botInfo.nav.model")
-
-                NavigationLink {
-                    Form {
-                        if !err.isEmpty { Section { StatusText(text: err) } }
-                        workspaceEnvSections(accent: accent)
-                    }
-                    .hubSettingsForm(topScrollFade: false)
-                    .navigationTitle(hub.t(BotInfoSection.workspace.titleKey))
-                    .inlineNavTitle()
-                    .toolbar { compactSubpageSaveToolbar }
-                } label: {
-                    Label(hub.t(BotInfoSection.workspace.titleKey), systemImage: BotInfoSection.workspace.icon)
-                }
-                .accessibilityIdentifier("botInfo.nav.workspace")
-
-                NavigationLink {
-                    Form {
-                        if !err.isEmpty { Section { StatusText(text: err) } }
-                        advancedDangerSections
-                    }
-                    .hubSettingsForm(topScrollFade: false)
-                    .navigationTitle(hub.t(BotInfoSection.advanced.titleKey))
-                    .inlineNavTitle()
-                    .toolbar { compactSubpageSaveToolbar }
-                } label: {
-                    Label(hub.t(BotInfoSection.advanced.titleKey), systemImage: BotInfoSection.advanced.icon)
-                }
-                .accessibilityIdentifier("botInfo.nav.advanced")
             }
-
-            overviewSections(accent: accent, includeIdentityHeader: false)
-        }
-        .hubSettingsForm(topScrollFade: false)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    @ToolbarContentBuilder
-    private var compactSubpageSaveToolbar: some ToolbarContent {
-        ToolbarItem(placement: .confirmationAction) {
-            Button {
-                save(afterSuccess: nil)
-            } label: {
-                HubLoadingLabel(loading: saving) { Text(hub.t("save")) }
-            }
-            .disabled(!dirty || saving || editName.trimmingCharacters(in: .whitespaces).isEmpty)
         }
     }
 
     @ViewBuilder
-    private func overviewSections(accent: Color, includeIdentityHeader: Bool = true) -> some View {
+    private func overviewSections(accent: Color) -> some View {
         Section(hub.t("botSecIdentity")) {
-            if includeIdentityHeader {
-                HStack(spacing: 14) {
-                    BotAvatar(id: botId, size: 64, index: index, avatar: editAvatar, color: editColor, interactive: true)
-                    VStack(alignment: .leading, spacing: 4) {
-                        TextField(hub.t("botName"), text: $editName, prompt: Text(hub.t("botNamePh")))
-                            .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
-                            .font(AppFont.font(.body, weight: .semibold))
-                        Text("@\(botId)")
-                            .font(AppFont.font(.caption, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            } else {
-                HubFormField(label: hub.t("botName")) {
+            HStack(spacing: 14) {
+                BotAvatar(id: botId, size: 64, index: index, avatar: editAvatar, color: editColor, interactive: true)
+                VStack(alignment: .leading, spacing: 4) {
                     TextField(hub.t("botName"), text: $editName, prompt: Text(hub.t("botNamePh")))
+                        .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
+                        .font(AppFont.font(.body, weight: .semibold))
+                    Text("@\(botId)")
+                        .font(AppFont.font(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
                 }
             }
             HubFormField(label: hub.t("botTag")) {
