@@ -257,10 +257,34 @@ export function initFeaturesCarousel() {
     { passive: true },
   );
 
+  let isInView = true;
+  let autoRafId = 0;
+
+  function shouldRunAuto() {
+    return !reduced && isInView && !document.hidden;
+  }
+
+  function stopAutoLoop() {
+    if (autoRafId) {
+      cancelAnimationFrame(autoRafId);
+      autoRafId = 0;
+    }
+  }
+
+  function startAutoLoop() {
+    if (!shouldRunAuto() || autoRafId) return;
+    lastFrameAt = performance.now();
+    autoRafId = requestAnimationFrame(autoTick);
+  }
+
   function autoTick(now) {
+    if (!shouldRunAuto()) {
+      autoRafId = 0;
+      return;
+    }
     const dt = Math.min(0.05, Math.max(0, (now - lastFrameAt) / 1000));
     lastFrameAt = now;
-    if (!reduced && !pointerDown && now >= resumeAt) {
+    if (!pointerDown && now >= resumeAt) {
       const ramp = Math.min(1, (now - resumeAt) / RESUME_RAMP_MS);
       const speedFactor = ramp * ramp * (3 - 2 * ramp);
       rows.forEach((row) => {
@@ -270,7 +294,27 @@ export function initFeaturesCarousel() {
         }
       });
     }
-    requestAnimationFrame(autoTick);
+    autoRafId = requestAnimationFrame(autoTick);
+  }
+
+  if (!reduced && typeof IntersectionObserver !== 'undefined') {
+    const observeTarget = trackEls[0].closest('.carousel-viewport') || trackEls[0];
+    const io = new IntersectionObserver(
+      (entries) => {
+        isInView = entries.some((entry) => entry.isIntersecting);
+        if (isInView) startAutoLoop();
+        else stopAutoLoop();
+      },
+      { threshold: 0.01 },
+    );
+    io.observe(observeTarget);
+  }
+
+  if (!reduced) {
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) stopAutoLoop();
+      else startAutoLoop();
+    });
   }
 
   requestAnimationFrame(() => {
@@ -284,7 +328,8 @@ export function initFeaturesCarousel() {
       }
     });
     syncDots();
-    lastFrameAt = performance.now();
-    requestAnimationFrame(autoTick);
+    if (shouldRunAuto()) {
+      startAutoLoop();
+    }
   });
 }

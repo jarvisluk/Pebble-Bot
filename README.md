@@ -9,8 +9,9 @@
 <h1 align="center">Pebble Bot</h1>
 
 <p align="center">
-  <b>Distributed multi-agent bots across every device — orchestrating 10 open- and closed-source coding harnesses together.</b><br>
-  <code>10 Harnesses</code> · <code>Pure-Go QUIC Mesh</code> · <code>macOS · iOS · Android · Web</code> · <a href="LICENSE"><code>MIT</code></a><br>
+  <b>Local-first, distributed multi-agent workspace orchestrating 10 AI coding harnesses — including OpenCode, Claude Code, and Codex — across macOS, iOS, Android, Windows, and Web.</b><br>
+  Built on a pure-Go QUIC mesh with isolated Git worktrees, scoped MCP tools, a post-quantum Vault, and 4K60 remote desktop.<br>
+  <code>10 Harnesses</code> · <code>Pure-Go QUIC Mesh</code> · <code>macOS · iOS · Android · Windows · Web</code> · <a href="LICENSE"><code>MIT</code></a><br>
   <b>English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="https://jarvisluk.github.io/Pebble-Bot/">Official Site</a> · <a href="https://github.com/jarvisluk/Pebble-Bot/releases">Releases</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
@@ -174,14 +175,25 @@ pebble/
 </details>
 
 <details>
-<summary><b>Security boundaries &amp; documentation index</b></summary>
+<summary><b>Security boundaries</b></summary>
 
 - **Zero-trust peer auth:** Ed25519 `PeerID` mutual TLS 1.3 with post-quantum key exchange and live `ClusterManifest` revocation—no static cluster passwords and no exposed port 22.
 - **No credential proxying:** CLI OAuth sessions and API keys remain strictly on the device where you logged in.
 - **HTTP, webhook &amp; secret hygiene:** Strict `Origin` / loopback `Host` validation, `http.apiToken` for non-loopback binds, constant-time `http.webhookSecret` verification, `${VAR}` preservation on config rewrite, `0600` `.pebble/context.json`, and strict allowlists for `computer_use` workers and `StreamSSH`.
-- **Docs:** [`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/peer-capability-mesh.md`](docs/peer-capability-mesh.md) · [`docs/remote-desktop-v2.md`](docs/remote-desktop-v2.md) · [`docs/memory-system.md`](docs/memory-system.md) · [`docs/project-git-sync.md`](docs/project-git-sync.md) · [`apps/apple/README.md`](apps/apple/README.md) · [`config/bots.example.json`](config/bots.example.json)
 
 </details>
+
+## Documentation
+
+- **Official Website:** [jarvisluk.github.io/Pebble-Bot](https://jarvisluk.github.io/Pebble-Bot/) · [中文官网](https://jarvisluk.github.io/Pebble-Bot/zh/) · [`llms.txt`](https://jarvisluk.github.io/Pebble-Bot/llms.txt)
+- **Architecture Specifications:**
+  - [Peer Capability Mesh](docs/peer-capability-mesh.md) — Pure-Go QUIC private mesh, Ed25519 + post-quantum mTLS, `StreamSSH`, and zero-proxy execution
+  - [Remote Desktop v2](docs/remote-desktop-v2.md) — 4K60 hardware-accelerated H.264/HEVC streaming, WebCodecs, and HID idle-yield
+  - [Computer Use Architecture](docs/computer-use-architecture.md) — Non-invasive desktop automation, virtual display slots, and window borrowing
+  - [Post-Quantum Vault](docs/vault.md) — Zero-persistence secrets, SSH keys, TOTP, and encrypted cluster-synced credentials
+  - [Memory System](docs/memory-system.md) — File-first Markdown memory, SQLite FTS5 + semantic hybrid search, and Dream consolidation
+  - [Project Git Sync](docs/project-git-sync.md) — Cross-device Git history sync and non-destructive Shadow WIP snapshots
+- **Project References:** [`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`apps/apple/README.md`](apps/apple/README.md) · [`config/bots.example.json`](config/bots.example.json)
 
 ## Ecosystem
 

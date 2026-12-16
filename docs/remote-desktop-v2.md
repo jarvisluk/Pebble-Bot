@@ -679,3 +679,5 @@ stateDiagram-v2
 2. **D2 — WebRTC（`internal/desktop/webrtc.go`）长期去留（推荐：Phase 0 移出 Web 默认链路，Phase 2 彻底移除或仅保留 `?transport=webrtc` 实验开关）**：Split-Channel Binary WS v2 已统一覆盖 LAN + Tailcat DERP + 全端，避免维护两套媒体栈。是否确认？
 3. **D3 — 外部 `bot-host`（`internal/desktop/bothost.go`、`Makefile`）退场时机（推荐：Phase 0/1 保留 `BOT_HOST_BIN` 显式开关不破坏自定义环境，Phase 2 全平台进程内原生输入就绪后移除）**：是否同意？
 4. **D4 — macOS TCC 缓存与 Ad-Hoc 签名体验风险**：Ad-Hoc 签名（`-`）每次重编都会重置 macOS Screen Recording 与 Accessibility 授权（`Makefile:187`），且 `CGPreflightScreenCaptureAccess()` 进程级缓存需重启 `pebble host-daemon` 才刷新（`internal/desktop/permissions_darwin.go:14`）。建议在 `BlockedPermission` 与 `accessibility_denied` 横幅上明确提供「重启 Pebble 使权限生效」操作，并建议本地开发统一使用固定证书签名。是否确认？
+
+> Related: [Pebble Bot Official Site](https://jarvisluk.github.io/Pebble-Bot/) · [中文官网](https://jarvisluk.github.io/Pebble-Bot/zh/) · [README](../README.md)

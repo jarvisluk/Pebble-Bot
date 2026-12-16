@@ -29,14 +29,79 @@ const nk = a.g.k + ((hit ? 1 : 0) - a.g.k) * kAlpha; a.g.k = !hit && nk < 1e-3 ?
 }
 rafId = needsLoop() ? requestAnimationFrame(tick) : 0; }
 function ensureTick() { if (rafId !== 0 || !needsLoop()) return; lastNow = performance.now(); rafId = requestAnimationFrame(tick); }
-function bindListeners() { if (listenersBound) return; listenersBound = true; window.addEventListener(
-'pointermove', (e) => { mouse.x = e.clientX; mouse.y = e.clientY; mouse.on = true; if (isReduced() || document.hidden) return; let wake = false; for (const a of entries) { if (!a.el.isConnected) continue; const r = a.el.getBoundingClientRect(); if (r.width <= 0 || r.height <= 0) continue; const zone = a.gazeRadius || Math.max(120, r.width * 3.2); const cx = r.left + r.width / 2; const cy = r.top + r.height / 2; const dxRaw = mouse.x - cx; const dyRaw = mouse.y - cy;
-const dist = Math.hypot(dxRaw, dyRaw); const hit = dist <= zone; a.hovered = hit; if (hit) { const s = 100 / r.width; const dx = dxRaw * s; const dy = dyRaw * s; const d = Math.hypot(dx, dy) || 1; const m = Math.min(1, d / 65); a.targetGx = (dx / d) * 9 * m; a.targetGy = (dy / d) * 6 * m; wake = true; } else if (a.g.k > 0.001) { wake = true; }
+function bindListeners() {
+  if (listenersBound) return;
+  listenersBound = true;
+  let pointerRafId = 0;
+  function flushPointerMove() {
+    pointerRafId = 0;
+    if (isReduced() || document.hidden || !mouse.on) return;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    let wake = false;
+    for (const a of entries) {
+      if (!a.el.isConnected) continue;
+      const r = a.el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      if (r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw) {
+        if (a.hovered) a.hovered = false;
+        if (a.g.k > 0.001) wake = true;
+        continue;
+      }
+      const zone = a.gazeRadius || Math.max(120, r.width * 3.2);
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      const dxRaw = mouse.x - cx;
+      const dyRaw = mouse.y - cy;
+      const dist = Math.hypot(dxRaw, dyRaw);
+      const hit = dist <= zone;
+      a.hovered = hit;
+      if (hit) {
+        const s = 100 / r.width;
+        const dx = dxRaw * s;
+        const dy = dyRaw * s;
+        const d = Math.hypot(dx, dy) || 1;
+        const m = Math.min(1, d / 65);
+        a.targetGx = (dx / d) * 9 * m;
+        a.targetGy = (dy / d) * 6 * m;
+        wake = true;
+      } else if (a.g.k > 0.001) {
+        wake = true;
+      }
+    }
+    if (wake) ensureTick();
+  }
+  window.addEventListener(
+    'pointermove',
+    (e) => {
+      mouse.x = e.clientX;
+      mouse.y = e.clientY;
+      mouse.on = true;
+      if (isReduced() || document.hidden || pointerRafId) return;
+      pointerRafId = requestAnimationFrame(flushPointerMove);
+    },
+    { passive: true },
+  );
+  document.documentElement.addEventListener('pointerleave', () => {
+    mouse.on = false;
+    for (const a of entries) a.hovered = false;
+  });
+  window.addEventListener('pointerup', () => {
+    const now = performance.now() / 1000;
+    let changed = false;
+    for (const st of pressMap.values()) {
+      if (st.down) {
+        st.down = false;
+        st.t1 = now;
+        changed = true;
+      }
+    }
+    if (changed) ensureTick();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) ensureTick();
+  });
 }
-if (wake) ensureTick(); }, { passive: true }
-); document.documentElement.addEventListener('pointerleave', () => { mouse.on = false; for (const a of entries) a.hovered = false; }); window.addEventListener('pointerup', () => { const now = performance.now() / 1000; let changed = false; for (const st of pressMap.values()) { if (st.down) { st.down = false; st.t1 = now; changed = true; }
-}
-if (changed) ensureTick(); }); document.addEventListener('visibilitychange', () => { if (!document.hidden) ensureTick(); }); }
 export function mountPebbleAvatar(container, opts = {}) { bindListeners(); const seed = opts.seed || container.dataset.pebbleSeed || 'pebble-1'; const color = opts.color || container.dataset.pebbleColor || PEBBLE_PALETTE[0]; const size = Number(opts.size || container.dataset.pebbleSize || 44); const busy = opts.busy ?? container.dataset.pebbleBusy === 'true'; const subBot = opts.subBot ?? container.dataset.pebbleSub === 'true';
 const gazeRadius = Number(opts.gazeRadius || container.dataset.pebbleGaze || 0); container.innerHTML = ''; container.style.width = `${size}px`; container.style.height = `${size}px`; container.style.display = 'inline-flex'; container.style.alignItems = 'center'; container.style.justifyContent = 'center'; container.style.flexShrink = '0'; const svg = document.createElementNS(SVG_NS, 'svg'); svg.setAttribute('viewBox', '0 0 100 100'); svg.setAttribute('width', String(size));
 svg.setAttribute('height', String(size)); svg.setAttribute('aria-hidden', 'true'); svg.style.overflow = 'visible'; const fxGroup = document.createElementNS(SVG_NS, 'g'); const bodyGroup = document.createElementNS(SVG_NS, 'g'); const pathEl = document.createElementNS(SVG_NS, 'path'); const eyeL = document.createElementNS(SVG_NS, 'rect'); const eyeR = document.createElementNS(SVG_NS, 'rect'); bodyGroup.append(pathEl, eyeL, eyeR); fxGroup.append(bodyGroup); svg.append(fxGroup);

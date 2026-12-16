@@ -9,9 +9,10 @@
 <h1 align="center">Pebble Bot</h1>
 
 <p align="center">
-  <b>跨设备分布式多 Agent Bot —— 跨 10 款开源与闭源编程 Harness 协同编排。</b><br>
-  <code>支持 10 款 Harness</code> · <code>纯 Go QUIC 内网</code> · <code>macOS · iOS · Android · Web</code> · <a href="LICENSE"><code>MIT</code></a><br>
-  <a href="README.md">English</a> · <b>简体中文</b> · <a href="https://jarvisluk.github.io/Pebble-Bot/">官方网站</a> · <a href="https://github.com/jarvisluk/Pebble-Bot/releases">版本发布</a> · <a href="CHANGELOG.md">更新日志</a>
+  <b>本地优先（Local-first）的跨设备分布式多 Agent 工作空间，统一编排 OpenCode、Claude Code、Codex 等 10 款 AI 编程 Harness，覆盖 macOS、iOS、Android、Windows 与 Web。</b><br>
+  内置纯 Go QUIC 私有内网、独立 Git Worktree 隔离工作区、作用域化 MCP 工具、后量子 Vault 凭据库与 4K60 远程桌面。<br>
+  <code>支持 10 款 Harness</code> · <code>纯 Go QUIC 内网</code> · <code>macOS · iOS · Android · Windows · Web</code> · <a href="LICENSE"><code>MIT</code></a><br>
+  <a href="README.md">English</a> · <b>简体中文</b> · <a href="https://jarvisluk.github.io/Pebble-Bot/zh/">官方网站</a> · <a href="https://github.com/jarvisluk/Pebble-Bot/releases">版本发布</a> · <a href="CHANGELOG.md">更新日志</a>
 </p>
 
 <p align="center">
@@ -22,22 +23,30 @@
   </picture>
 </p>
 
-## 一眼看懂 Pebble
+## <img src="docs/assets/bots/jade.svg" height="24" align="absmiddle" alt=""> 认识你的 Bot 阵容
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bot-squad-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bot-squad-light.png">
+  <img src="docs/assets/bot-squad-dark.png" alt="Pebble 多 Bot 阵容：Assistant、Code Reviewer、Ops & Mesh 与 Researcher，配备独立工作区与 Ripple 子 Bot" width="100%">
+</picture>
+
+## <img src="docs/assets/bots/cobalt.svg" height="24" align="absmiddle" alt=""> 一眼看懂 Pebble
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <b>1. 一套 Bot，全端同步</b> — <code>1 Bot = 1 Workspace = 1 Session</code><br>
+      <img src="docs/assets/bots/jade.svg" height="20" align="absmiddle" alt=""> <b>1. 一套 Bot，全端同步</b> — <code>1 Bot = 1 Workspace = 1 Session</code><br>
       每个 Bot 拥有独立目录、<code>AGENTS.md</code>、长期会话与 Markdown 记忆，在 Mac、Linux 服务器与手机间自动保持同步。
     </td>
     <td width="50%" valign="top">
-      <b>2. 跨 10 款 Harness 协同协作</b> — <code>多引擎同屏分工</code><br>
+      <img src="docs/assets/bots/ochre.svg" height="20" align="absmiddle" alt=""> <b>2. 跨 10 款 Harness 协同协作</b> — <code>多引擎同屏分工</code><br>
       同屏编排 <b>OpenCode、Claude Code、Codex、Pi、DeepSeek、Antigravity、CodeBuddy、Qoder、Trae、Grok</b>，按任务为不同 Bot 分配或切换最合适的编程引擎，跨 Harness 无缝协同且不代理本地凭据。
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <b>3. 分屏 Stage 与并行 Ripple</b> — <code>Git Worktree 子 Bot</code><br>
+      <img src="docs/assets/bots/pair-ripple.svg" height="20" align="absmiddle" alt=""> <b>3. 分屏 Stage 与并行 Ripple</b> — <code>Git Worktree 子 Bot</code><br>
       对话旁一键展开文件、终端、4K60 远程桌面（键鼠闲置让位 + <code>request_takeover</code> 人工接管），并可在独立 Worktree 中并行派发子 Bot、一键 Diff 与合入。
     </td>
     <td width="50%" valign="top">
@@ -55,7 +64,7 @@
         <source media="(prefers-color-scheme: light)" srcset="docs/assets/card-clients-light.png">
         <img alt="Pebble 原生 macOS 与 Web 客户端" src="docs/assets/card-clients-light.png" width="100%">
       </picture>
-      <br><b>全平台原生体验</b> — macOS / iOS / iPadOS 原生 SwiftUI（菜单栏启动器、灵动岛实时活动）、Android Compose M3 与零 CDN 内嵌 Web UI。
+      <br><img src="docs/assets/bots/cobalt.svg" height="20" align="absmiddle" alt=""> <b>全平台原生体验</b> — macOS / iOS / iPadOS 原生 SwiftUI（菜单栏启动器、灵动岛实时活动）、Android Compose M3 与零 CDN 内嵌 Web UI。
     </td>
     <td width="50%" valign="top">
       <picture>
@@ -63,12 +72,12 @@
         <source media="(prefers-color-scheme: light)" srcset="docs/assets/card-mesh-light.png">
         <img alt="Pebble 连接与设备及对等能力网络" src="docs/assets/card-mesh-light.png" width="100%">
       </picture>
-      <br><b>零代理对等能力网络</b> — OAuth 登录态留在主力 Agent Host，通过匿名 Git 快照、固定工作区 <code>StreamSSH</code> 或远程桌面 v2 在目标 Mac / Linux GPU 机器上直接执行。
+      <br><img src="docs/assets/bots/lavender.svg" height="20" align="absmiddle" alt=""> <b>零代理对等能力网络</b> — OAuth 登录态留在主力 Agent Host，通过匿名 Git 快照、固定工作区 <code>StreamSSH</code> 或远程桌面 v2 在目标 Mac / Linux GPU 机器上直接执行。
     </td>
   </tr>
 </table>
 
-## 架构一览
+## <img src="docs/assets/bots/terracotta.svg" height="24" align="absmiddle" alt=""> 架构一览
 
 ```mermaid
 flowchart LR
@@ -108,7 +117,7 @@ make web && make build                     # 构建内嵌 Web UI 与 bin/pebble
 ./bin/pebble ssh <peer-name-or-id>         # 免开 22 端口的加密远程 Shell
 ```
 
-## 工程参考与安全边界
+## <img src="docs/assets/bots/lavender.svg" height="24" align="absmiddle" alt=""> 工程参考与安全边界
 
 <details>
 <summary><b>已支持的 10 款 Harness 引擎：</b>协议与运行时隔离方式</summary>
@@ -166,14 +175,25 @@ pebble/
 </details>
 
 <details>
-<summary><b>安全边界与项目文档索引</b></summary>
+<summary><b>安全边界</b></summary>
 
 - **零信任设备认证**：Ed25519 `PeerID` 双向 TLS 1.3 + 后量子密钥交换与 `ClusterManifest` 吊销校验，无静态集群密码，无需开放 22 端口。
 - **不代理个人凭据**：各引擎的 OAuth 登录态与 API Key 严格留在你实际登录的设备上。
 - **HTTP、Webhook 与密钥防护**：全接口校验 `Origin` / 回环 `Host`、非回环强制 `http.apiToken`、常量时间校验 `http.webhookSecret`、保留 `${VAR}` 引用、`0600` `.pebble/context.json`，以及 `computer_use` / `StreamSSH` 严格白名单与路径锁定。
-- **文档索引**：[`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/peer-capability-mesh.md`](docs/peer-capability-mesh.md) · [`docs/remote-desktop-v2.md`](docs/remote-desktop-v2.md) · [`docs/memory-system.md`](docs/memory-system.md) · [`docs/project-git-sync.md`](docs/project-git-sync.md) · [`apps/apple/README.md`](apps/apple/README.md) · [`config/bots.example.json`](config/bots.example.json)
 
 </details>
+
+## 文档索引
+
+- **官方网站**：[中文官网](https://jarvisluk.github.io/Pebble-Bot/zh/) · [English Site](https://jarvisluk.github.io/Pebble-Bot/) · [`llms.txt`](https://jarvisluk.github.io/Pebble-Bot/llms.txt)
+- **核心架构文档**：
+  - [对等能力网络（Peer Capability Mesh）](docs/peer-capability-mesh.md) — 纯 Go QUIC 私有内网、Ed25519 + 后量子 mTLS、`StreamSSH` 与零代理跨机执行
+  - [远程桌面 v2（Remote Desktop v2）](docs/remote-desktop-v2.md) — 4K60 硬件加速 H.264/HEVC 串流、WebCodecs 与键鼠闲置让位
+  - [桌面自动化架构（Computer Use Architecture）](docs/computer-use-architecture.md) — 非侵入式桌面控制、虚拟显示槽位与窗口借用机制
+  - [后量子凭据库（Post-Quantum Vault）](docs/vault.md) — 零落库密钥、SSH 密钥、TOTP 与端到端加密集群同步
+  - [记忆系统（Memory System）](docs/memory-system.md) — 文件优先 Markdown 记忆、SQLite FTS5 + 语义混合检索与 Dream 整合
+  - [项目 Git 历史同步（Project Git Sync）](docs/project-git-sync.md) — 跨设备 Git 分支同步与非破坏性 Shadow WIP 快照
+- **项目参考**：[`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`apps/apple/README.md`](apps/apple/README.md) · [`config/bots.example.json`](config/bots.example.json)
 
 ## 生态项目
 

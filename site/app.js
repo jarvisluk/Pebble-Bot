@@ -1,12 +1,12 @@
 import { mountAllPebbles } from './pebble-avatar.js';
 import { initPebbleDemo } from './pebble-demo.js';
-import { detectLang, detectTheme, translate } from './modules/i18n.js';
+import { detectTheme, translate } from './modules/i18n.js';
 import { createReleaseManager } from './modules/releases.js';
 import { initHeroPebbleParade } from './modules/hero-parade.js';
 import { initStagedScroll } from './modules/staged-scroll.js';
 import { initFeaturesCarousel } from './modules/carousel.js';
 
-let currentLang = detectLang();
+let currentLang = /^zh/i.test(document.documentElement.lang || '') ? 'zh' : 'en';
 let currentTheme = detectTheme();
 let demoController = null;
 
@@ -178,19 +178,26 @@ function initCopyButtons() {
   });
 }
 
-async function init() {
+function init() {
   mountAllPebbles(document);
   initHeroPebbleParade();
-  await releases.detectDevicePlatform();
   demoController = initPebbleDemo(document.getElementById('app-frame'), {
     getLang: () => currentLang,
     setLang: (l) => applyLang(l),
     getTheme: () => currentTheme,
     setTheme: (th) => applyTheme(th),
   });
-  document.getElementById('lang-toggle')?.addEventListener('click', () => {
-    applyLang(currentLang === 'zh' ? 'en' : 'zh');
-  });
+  const langToggle = document.getElementById('lang-toggle');
+  if (langToggle) {
+    langToggle.addEventListener('click', () => {
+      const nextLang = currentLang === 'zh' ? 'en' : 'zh';
+      if (langToggle.tagName === 'A') {
+        try { localStorage.setItem('pebble-site-lang', nextLang); } catch {}
+        return;
+      }
+      applyLang(nextLang);
+    });
+  }
   document.getElementById('theme-toggle')?.addEventListener('click', () => {
     applyTheme(currentTheme === 'dark' ? 'light' : 'dark');
   });
@@ -201,6 +208,9 @@ async function init() {
   initScrollReveal();
   initNavScroll();
   applyLang(currentLang);
+  releases.detectDevicePlatform().then(() => {
+    releases.renderDownloadTargets();
+  });
   releases.fetchLatestRelease();
 }
 

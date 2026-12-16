@@ -465,3 +465,5 @@ flowchart LR
 | **Non-invasive desktop & HID yield** | `split_remote_tools` strictly prioritizes isolated browser -> virtual display slot -> background A11y -> physical desktop with `Coordinator` (`ClaimControl` / `WaitHumanYield`) enforced on input path | [distributed-and-desktop.md](rules/distributed-and-desktop.md) §2 |
 | **Bot persona & context isolation** | Subagents across peers inherit only task-scoped prompt/role (`PEBBLE_TASK_ID`, `ScopedTokenClaims`), never parent Coordinator persona; task reads default to `excludeChunks=1` and bounded handoffs | [orchestration-and-context.md](rules/orchestration-and-context.md) §§2–4 |
 | **Bilingual & i18n discipline** | All Go error strings in `internal/{mesh,eventlog,execplane,durable}` are strictly English with structured error `code`s (`no_eligible_brain_peer`, `device_revoked`, `stale_lease`, etc.) localized by clients (`make check-i18n`) | [AGENTS.md](../AGENTS.md) |
+
+> Related: [Pebble Bot Official Site](https://jarvisluk.github.io/Pebble-Bot/) · [中文官网](https://jarvisluk.github.io/Pebble-Bot/zh/) · [README](../README.md)

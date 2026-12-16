@@ -147,3 +147,5 @@ Per [DESIGN.md](../DESIGN.md) and [docs/rules/native-clients.md](rules/native-cl
 - **`SecretRequestCard` Upgrade** across all three clients:
   - Displays matched Vault items as primary one-tap options when disambiguating or confirming;
   - Includes a default-checked **"Save to Vault"** toggle when entering new credentials manually.
+
+> Related: [Pebble Bot Official Site](https://jarvisluk.github.io/Pebble-Bot/) · [中文官网](https://jarvisluk.github.io/Pebble-Bot/zh/) · [README](../README.md)

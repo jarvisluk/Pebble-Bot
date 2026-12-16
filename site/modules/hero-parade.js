@@ -97,7 +97,7 @@ export function initHeroPebbleParade() {
     return;
   }
 
-  root.dataset.intro = 'blackout';
+  clearIntro();
   constellation.classList.add('is-parading');
   const PARADE_SCALE = 1.14;
   const cx = stageRect.width / 2;
@@ -114,9 +114,6 @@ export function initHeroPebbleParade() {
   const burstTimer = setTimeout(() => {
     fireHeroConfettiBurst({ reduced: false });
   }, 820);
-  const revealTimer = setTimeout(() => {
-    root.dataset.intro = 'reveal';
-  }, 1480);
 
   const animations = [];
   items.forEach((el, i) => {
@@ -187,7 +184,6 @@ export function initHeroPebbleParade() {
   });
 
   Promise.all(animations).then(() => {
-    clearTimeout(revealTimer);
     clearTimeout(burstTimer);
     items.forEach((el) => {
       el.style.zIndex = '';
@@ -364,6 +360,7 @@ function fireHeroConfettiBurst({ reduced = false } = {}) {
 }
 
 function spawnMiniConfettiPop(host, x, y) {
+  if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   if (typeof Element.prototype.animate !== 'function') return;
   const isNarrow = window.innerWidth <= 768;
   const pad = 20;

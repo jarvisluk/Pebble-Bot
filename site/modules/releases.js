@@ -1,5 +1,5 @@
 export function createReleaseManager({ getLang, t }) {
-  const REPO_SLUG = 'jarvisluk/Pebble-Bot'; const FALLBACK_VERSION = '0.2.97'; const RELEASES_PAGE_URL = `https://github.com/${REPO_SLUG}/releases/latest`; const IOS_TESTFLIGHT_URL = 'https://testflight.apple.com/join/kdArxvms'; let detectedPlatform = { os: 'unknown', arch: 'arm64', cardKey: null };
+  const REPO_SLUG = 'jarvisluk/Pebble-Bot'; const FALLBACK_VERSION = '0.2.234'; const RELEASES_PAGE_URL = `https://github.com/${REPO_SLUG}/releases/latest`; const IOS_TESTFLIGHT_URL = 'https://testflight.apple.com/join/kdArxvms'; const RELEASE_CACHE_KEY = 'pebble-site-latest-release'; const RELEASE_CACHE_TTL_MS = 15 * 60 * 1000; let detectedPlatform = { os: 'unknown', arch: 'arm64', cardKey: null };
   let latestRelease = {
     version: FALLBACK_VERSION,
     tag: `v${FALLBACK_VERSION}`,
@@ -167,16 +167,48 @@ export function createReleaseManager({ getLang, t }) {
   }
   async function fetchLatestRelease() {
     try {
-      const resp = await fetch(`https://api.github.com/repos/${REPO_SLUG}/releases/latest`, {
+      const raw = sessionStorage.getItem(RELEASE_CACHE_KEY);
+      if (raw) {
+        const cached = JSON.parse(raw);
+        if (
+          cached &&
+          typeof cached.ts === 'number' &&
+          Date.now() - cached.ts < RELEASE_CACHE_TTL_MS &&
+          cached.release &&
+          cached.release.tag
+        ) {
+          latestRelease = cached.release;
+          renderDownloadTargets();
+          return;
+        }
+      }
+    } catch {
+      // Ignore sessionStorage read errors
+    }
+    try {
+      const fetchOpts = {
         headers: { Accept: 'application/vnd.github+json' },
-      });
-      if (!resp.ok) return; const data = await resp.json();
+      };
+      if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+        fetchOpts.signal = AbortSignal.timeout(4000);
+      }
+      const resp = await fetch(`https://api.github.com/repos/${REPO_SLUG}/releases/latest`, fetchOpts);
+      if (!resp.ok) return;
+      const data = await resp.json();
       if (data && data.tag_name) {
         latestRelease = {
           tag: data.tag_name,
           version: data.tag_name.replace(/^v/, ''),
           assets: Array.isArray(data.assets) ? data.assets : [],
         };
+        try {
+          sessionStorage.setItem(
+            RELEASE_CACHE_KEY,
+            JSON.stringify({ ts: Date.now(), release: latestRelease }),
+          );
+        } catch {
+          // Ignore sessionStorage write errors
+        }
         renderDownloadTargets();
       }
     } catch {

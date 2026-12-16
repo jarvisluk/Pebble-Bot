@@ -27,7 +27,7 @@ export function renderSettingsMain(ctx) {
           </div>
         </div>
       </div>
-      <div class="pb-set-foot">${isZh ? 'Pebble v0.2.97 · 所有偏好仅存于本地设备。' : 'Pebble v0.2.97 · Preferences stay local on device.'}</div>
+      <div class="pb-set-foot">${isZh ? 'Pebble v0.2.234 · 所有偏好仅存于本地设备。' : 'Pebble v0.2.234 · Preferences stay local on device.'}</div>
     `;
   } else if (state.settingsTab === 'models') {
     body = `
@@ -65,7 +65,7 @@ export function renderSettingsMain(ctx) {
             (p, i) => `
           <div class="pb-set-row">
             <div><div class="pb-set-k">${p.name}</div><div class="pb-set-d"><code>${p.branch}</code> · ${p.synced ? (isZh ? '多设备已同步' : 'Synced across peers') : (isZh ? '仅本机' : 'Local only')}</div></div>
-            <button type="button" class="pb-switch${p.synced ? ' on' : ''}" data-toggle-project="${i}" aria-pressed="${p.synced}"></button>
+            <button type="button" class="pb-switch${p.synced ? ' on' : ''}" data-toggle-project="${i}" aria-pressed="${p.synced}" aria-label="${isZh ? `切换 ${p.name} 跨端同步` : `Toggle cross-device sync for ${p.name}`}"></button>
           </div>`
           )
           .join('')}
@@ -77,11 +77,11 @@ export function renderSettingsMain(ctx) {
       <div class="pb-set-card">
         <div class="pb-set-row">
           <div><div class="pb-set-k">${isZh ? '键鼠自动让位 (HID idle-yield)' : 'HID idle-yield lease'}</div><div class="pb-set-d">${isZh ? '检测到你移动鼠标或打字时立即暂停 Bot 操控' : 'Pause bot input whenever you touch mouse or keyboard'}</div></div>
-          <button type="button" class="pb-switch${state.hidIdleYield ? ' on' : ''}" data-toggle-flag="hidIdleYield" aria-pressed="${state.hidIdleYield}"></button>
+          <button type="button" class="pb-switch${state.hidIdleYield ? ' on' : ''}" data-toggle-flag="hidIdleYield" aria-pressed="${state.hidIdleYield}" aria-label="${isZh ? '键鼠自动让位 (HID idle-yield)' : 'HID idle-yield lease'}"></button>
         </div>
         <div class="pb-set-row">
           <div><div class="pb-set-k">${isZh ? '优先隔离浏览器' : 'Prefer isolated browser'}</div><div class="pb-set-d">${isZh ? '后台无头执行，尽量不抢占主桌面焦点' : 'Run background browser tasks without stealing focus'}</div></div>
-          <button type="button" class="pb-switch${state.isolatedBrowser ? ' on' : ''}" data-toggle-flag="isolatedBrowser" aria-pressed="${state.isolatedBrowser}"></button>
+          <button type="button" class="pb-switch${state.isolatedBrowser ? ' on' : ''}" data-toggle-flag="isolatedBrowser" aria-pressed="${state.isolatedBrowser}" aria-label="${isZh ? '优先隔离浏览器' : 'Prefer isolated browser'}"></button>
         </div>
       </div>
     `;
@@ -109,7 +109,7 @@ export function renderSettingsMain(ctx) {
     <div class="pb-set-main">
       <div class="pb-set-hd">
         <button type="button" class="pb-ghost pb-mobile-menu-btn" data-action="toggle-mobile-side" title="${isZh ? '打开设置菜单' : 'Open settings menu'}" aria-label="${isZh ? '打开设置菜单' : 'Open settings menu'}" aria-expanded="${Boolean(state.mobileSideOpen)}">${ICONS.menu}</button>
-        <h1>${titles[state.settingsTab]}</h1>
+        <h2>${titles[state.settingsTab]}</h2>
       </div>
       <div class="pb-set-body"><div class="pb-set-inner">${body}</div></div>
     </div>
@@ -238,7 +238,7 @@ export function renderStageOverlay(ctx) {
               </div>`
               )
               .join('')}
-            <button type="button" class="pb-tab-add" data-open-tab="new" title="${isZh ? '新建标签页' : 'New Tab'}">${ICONS.plus}</button>
+            <button type="button" class="pb-tab-add" data-open-tab="new" title="${isZh ? '新建标签页' : 'New Tab'}" aria-label="${isZh ? '新建标签页' : 'New Tab'}">${ICONS.plus}</button>
           </nav>
         </header>
         <div class="pb-stage-body">${stageContent}</div>

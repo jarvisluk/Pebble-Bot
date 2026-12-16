@@ -366,3 +366,5 @@ Clients and Hub handlers map `project.ErrorCode(err)` to localized UI copy:
 - `mirror_not_found`, `root_commit_mismatch`, `ref_forbidden`, `write_forbidden`
 - `repo_busy`, `not_git_repo`, `payload_too_large`, `invalid_git_request`
 - `upstream_sync_failed`, `checkout_failed`, `git_command_failed`
+
+> Related: [Pebble Bot Official Site](https://jarvisluk.github.io/Pebble-Bot/) · [中文官网](https://jarvisluk.github.io/Pebble-Bot/zh/) · [README](../README.md)

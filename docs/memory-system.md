@@ -124,3 +124,5 @@ Typical Wave-2 wiring surfaces:
 - **HTTP API**: `GET /api/memory`, `POST /api/memory`, `GET /api/memory/{id}`, `PATCH /api/memory/{id}`, `DELETE /api/memory/{id}`, `GET/PUT /api/memory/index`, `GET /api/memory/status`, `POST /api/memory/reindex`, `POST /api/memory/import/magpie`, `POST /api/memory/dream`.
 - **MCP Tools**: `recall_memory` (L1 compact `Search`), `read_memory` (L2 `Get`), `save_memory` (`Save`), `forget_memory` (`Forget`).
 - **CLI**: `pebble memory search|get|save|patch|forget|index|status|reindex|import-magpie|dream`.
+
+> Related: [Pebble Bot Official Site](https://jarvisluk.github.io/Pebble-Bot/) · [中文官网](https://jarvisluk.github.io/Pebble-Bot/zh/) · [README](../README.md)

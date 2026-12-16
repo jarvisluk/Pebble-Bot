@@ -43,14 +43,14 @@ export function initPebbleDemo(container, hooks) {
             state.deskMenuOpen
               ? `
             <div class="pb-ft-menu" role="menu">
-              <button type="button" class="pb-ft-menu-item" data-standalone-target="mac-studio">${ICONS.desktop}<span>Mac Studio (${isZh ? '本机' : 'This Mac'})</span></button>
-              <button type="button" class="pb-ft-menu-item" data-standalone-target="mac-mini">
+              <button type="button" class="pb-ft-menu-item" role="menuitem" data-standalone-target="mac-studio">${ICONS.desktop}<span>Mac Studio (${isZh ? '本机' : 'This Mac'})</span></button>
+              <button type="button" class="pb-ft-menu-item" role="menuitem" data-standalone-target="mac-mini">
                 <span class="pb-ft-ico">${ICONS.desktop}${state.takeoverActive ? '<span class="pb-amber-dot"></span>' : ''}</span>
                 <span>Mac mini${state.takeoverActive ? (isZh ? ' · 待接管' : ' · Takeover') : ''}</span>
               </button>
-              <button type="button" class="pb-ft-menu-item" data-standalone-target="predator">${ICONS.desktop}<span>predator (Linux GPU)</span></button>
+              <button type="button" class="pb-ft-menu-item" role="menuitem" data-standalone-target="predator">${ICONS.desktop}<span>predator (Linux GPU)</span></button>
               <div class="pb-ft-menu-sep"></div>
-              <button type="button" class="pb-ft-menu-item" data-standalone-grid="1">${ICONS.grid}<span>${isZh ? '全部屏幕' : 'All Screens'}</span></button>
+              <button type="button" class="pb-ft-menu-item" role="menuitem" data-standalone-grid="1">${ICONS.grid}<span>${isZh ? '全部屏幕' : 'All Screens'}</span></button>
             </div>
           `
               : ''
@@ -79,7 +79,7 @@ export function initPebbleDemo(container, hooks) {
               <div class="pb-snav-group">${g.label}</div>
               ${g.items .map(
                   (it) => `
-                <button type="button" class="pb-snav-item${state.settingsTab === it.id ? ' on' : ''}" data-settings-tab="${it.id}">
+                <button type="button" class="pb-snav-item${state.settingsTab === it.id ? ' on' : ''}" role="tab" aria-selected="${state.settingsTab === it.id}" data-settings-tab="${it.id}">
                   ${it.icon}<span>${it.label}</span>
                 </button>`
                 )
@@ -107,9 +107,9 @@ export function initPebbleDemo(container, hooks) {
         <div class="pb-side-search">
           <div class="pb-search-box">
             ${ICONS.search}
-            <input type="text" data-input="bot-filter" value="${escapeHtml(state.botFilter)}" placeholder="${isZh ? '搜索 Bot' : 'Search bots'}" />
+            <input type="text" data-input="bot-filter" value="${escapeHtml(state.botFilter)}" placeholder="${isZh ? '搜索 Bot' : 'Search bots'}" aria-label="${isZh ? '搜索 Bot' : 'Search bots'}" />
           </div>
-          <button type="button" class="pb-ghost pb-sort-btn${state.sortMode === 'manual' ? ' active' : ''}" data-action="toggle-sort" title="${isZh ? '切换排序方式' : 'Toggle sort order'}">${ICONS.sort}</button>
+          <button type="button" class="pb-ghost pb-sort-btn${state.sortMode === 'manual' ? ' active' : ''}" data-action="toggle-sort" title="${isZh ? '切换排序方式' : 'Toggle sort order'}" aria-label="${isZh ? '切换排序方式' : 'Toggle sort order'}">${ICONS.sort}</button>
         </div>
         <div class="pb-bot-list">
           ${list .map((b) => {
@@ -267,8 +267,8 @@ export function initPebbleDemo(container, hooks) {
             inStageSidebar
               ? `
             <div class="pb-stage-side-nav">
-              <button type="button" class="pb-ghost" data-action="close-stage" title="${isZh ? '返回对话' : 'Back to Chat'}">${ICONS.back}</button>
-              <button type="button" class="pb-ghost active" data-action="toggle-stage-chat" title="${isZh ? '收起对话栏' : 'Collapse chat'}">${ICONS.sidebar}</button>
+              <button type="button" class="pb-ghost" data-action="close-stage" title="${isZh ? '返回对话' : 'Back to Chat'}" aria-label="${isZh ? '返回对话' : 'Back to Chat'}">${ICONS.back}</button>
+              <button type="button" class="pb-ghost active" data-action="toggle-stage-chat" title="${isZh ? '收起对话栏' : 'Collapse chat'}" aria-label="${isZh ? '收起对话栏' : 'Collapse chat'}">${ICONS.sidebar}</button>
             </div>
             ${renderBotSwitcher(bot)}
           `
@@ -281,18 +281,18 @@ export function initPebbleDemo(container, hooks) {
               ${bot.tag ? `<span class="pb-tag">${escapeHtml(pick(bot.tag))}</span>` : ''}
             </div>
             <div class="pb-hd-acts">
-              <button type="button" class="pb-ghost${state.chatSearchOpen ? ' active' : ''}" data-action="toggle-chat-search" title="${isZh ? '搜索对话' : 'Search chat'}">${ICONS.search}</button>
-              <button type="button" class="pb-ghost pb-stage-btn${blockedCount ? ' is-warn' : runningSubCount ? ' is-run' : ''}" data-action="open-stage" title="${isZh ? '工作台 Stage' : 'Workspace Stage'}">
+              <button type="button" class="pb-ghost${state.chatSearchOpen ? ' active' : ''}" data-action="toggle-chat-search" title="${isZh ? '搜索对话' : 'Search chat'}" aria-label="${isZh ? '搜索对话' : 'Search chat'}">${ICONS.search}</button>
+              <button type="button" class="pb-ghost pb-stage-btn${blockedCount ? ' is-warn' : runningSubCount ? ' is-run' : ''}" data-action="open-stage" title="${isZh ? '工作台 Stage' : 'Workspace Stage'}" aria-label="${isZh ? '工作台 Stage' : 'Workspace Stage'}">
                 ${ICONS.stage}
                 ${
                   blockedCount ? `<span class="pb-hd-pill warn"><span class="pb-pulse-dot warn"></span>${isZh ? `${blockedCount} 待处理` : `${blockedCount} blocked`}</span>` : runningSubCount ? `<span class="pb-hd-pill"><span class="pb-pulse-dot"></span>${runningSubCount}</span>` : ''
                 }
               </button>
-              <button type="button" class="pb-ghost" data-action="open-stage-desktop" title="${isZh ? '远程桌面' : 'Remote Desktop'}">
+              <button type="button" class="pb-ghost" data-action="open-stage-desktop" title="${isZh ? '远程桌面' : 'Remote Desktop'}" aria-label="${isZh ? '远程桌面' : 'Remote Desktop'}">
                 ${ICONS.desktop}
                 ${state.takeoverActive ? '<span class="pb-amber-dot"></span>' : ''}
               </button>
-              <button type="button" class="pb-ghost${state.detailOpen ? ' active' : ''}" data-action="toggle-detail" title="${isZh ? 'Bot 详情' : 'Bot details'}">${ICONS.detail}</button>
+              <button type="button" class="pb-ghost${state.detailOpen ? ' active' : ''}" data-action="toggle-detail" title="${isZh ? 'Bot 详情' : 'Bot details'}" aria-label="${isZh ? 'Bot 详情' : 'Bot details'}">${ICONS.detail}</button>
             </div>
           `
           }
@@ -303,9 +303,9 @@ export function initPebbleDemo(container, hooks) {
             ? `
           <div class="pb-chat-search">
             ${ICONS.search}
-            <input type="text" data-input="chat-search" value="${escapeHtml(state.chatSearchQuery)}" placeholder="${isZh ? '搜索当前 Bot 历史消息…' : 'Search messages in this chat…'}" />
+            <input type="text" data-input="chat-search" value="${escapeHtml(state.chatSearchQuery)}" placeholder="${isZh ? '搜索当前 Bot 历史消息…' : 'Search messages in this chat…'}" aria-label="${isZh ? '搜索当前 Bot 历史消息' : 'Search messages in this chat'}" />
             <span class="pb-search-cnt">${searchQ ? `${matchCount} ${isZh ? '条命中' : 'matches'}` : '0/0'}</span>
-            <button type="button" class="pb-ghost" data-action="close-chat-search">${ICONS.close}</button>
+            <button type="button" class="pb-ghost" data-action="close-chat-search" aria-label="${isZh ? '关闭搜索' : 'Close search'}">${ICONS.close}</button>
           </div>
         `
             : ''
@@ -355,9 +355,11 @@ export function initPebbleDemo(container, hooks) {
             bot.queued
               ? `
             <div class="pb-msg user">
-              <div class="pb-queued" data-action="send-queued" title="${isZh ? '点击立即发送' : 'Click to send now'}">
-                <span>${isZh ? '排队中：' : 'Queued: '}${escapeHtml(pick(bot.queued))}</span>
-                <button type="button" class="pb-queued-x" data-action="cancel-queued" aria-label="Cancel">×</button>
+              <div class="pb-queued">
+                <button type="button" class="pb-queued-send" data-action="send-queued" title="${isZh ? '点击立即发送' : 'Click to send now'}">
+                  <span>${isZh ? '排队中：' : 'Queued: '}${escapeHtml(pick(bot.queued))}</span>
+                </button>
+                <button type="button" class="pb-queued-x" data-action="cancel-queued" aria-label="${isZh ? '取消排队' : 'Cancel queued message'}">×</button>
               </div>
             </div>
           `
@@ -367,7 +369,7 @@ export function initPebbleDemo(container, hooks) {
 
         <div class="pb-composer-wrap">
           ${
-            state.attachments.length ? `<div class="pb-att-row">${state.attachments .map( (f, idx) => `<span class="pb-att-chip"><span>${escapeHtml(f)}</span><button type="button" data-rm-att="${idx}">×</button></span>` ) .join('')}</div>` : ''
+            state.attachments.length ? `<div class="pb-att-row">${state.attachments .map( (f, idx) => `<span class="pb-att-chip"><span>${escapeHtml(f)}</span><button type="button" data-rm-att="${idx}" aria-label="${isZh ? `移除 ${escapeHtml(f)}` : `Remove ${escapeHtml(f)}`}">×</button></span>` ) .join('')}</div>` : ''
           }
           <div class="pb-composer">
             ${
@@ -376,7 +378,7 @@ export function initPebbleDemo(container, hooks) {
               <div class="pb-ac-pop" role="listbox">
                 ${slashMatches .map(
                     (c) => `
-                  <button type="button" class="pb-ac-item" data-apply-slash="${c.name}">
+                  <button type="button" class="pb-ac-item" role="option" data-apply-slash="${c.name}">
                     <span class="pb-ac-main">
                       <strong>/${c.name}</strong>
                       <span>${pick(c.desc)}</span>
@@ -453,15 +455,16 @@ export function initPebbleDemo(container, hooks) {
               data-input="composer"
               value="${escapeHtml(state.draft)}"
               placeholder="${isZh ? `给 ${pick(bot.name)} 发消息，或输入 / 命令…` : `Message ${pick(bot.name)}, or type / for commands…`}"
+              aria-label="${isZh ? `给 ${pick(bot.name)} 发消息` : `Message ${pick(bot.name)}`}"
               autocomplete="off"
             />
             <div class="pb-composer-bar">
-              <button type="button" class="pb-plus-btn" data-action="attach-file" title="${isZh ? '添加附件' : 'Attach file'}">${ICONS.plus}</button>
+              <button type="button" class="pb-plus-btn" data-action="attach-file" title="${isZh ? '添加附件' : 'Attach file'}" aria-label="${isZh ? '添加附件' : 'Attach file'}">${ICONS.plus}</button>
               <div class="pb-composer-end">
                 ${
                   !inStageSidebar
                     ? `
-                  <button type="button" class="pb-ctx-btn${state.ctxPopoverOpen ? ' open' : ''}" data-action="toggle-ctx" title="${isZh ? '上下文与缓存状态' : 'Context usage'}">
+                  <button type="button" class="pb-ctx-btn${state.ctxPopoverOpen ? ' open' : ''}" data-action="toggle-ctx" title="${isZh ? '上下文与缓存状态' : 'Context usage'}" aria-label="${isZh ? '上下文与缓存状态' : 'Context usage'}">
                     <svg viewBox="0 0 18 18" fill="none" stroke-width="2" stroke-linecap="round">
                       <circle cx="9" cy="9" r="${ringR}" class="pb-ring-track"/>
                       <circle cx="9" cy="9" r="${ringR}" class="pb-ring-arc" stroke-dasharray="${ringC}" stroke-dashoffset="${ringOff}"/>

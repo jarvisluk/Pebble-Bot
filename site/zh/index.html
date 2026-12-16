@@ -1,0 +1,660 @@
+<!doctype html>
+<html lang="zh-Hans" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pebble Bot — 本地优先多 Agent 编程编排与私有 QUIC 内网</title>
+<meta name="description" content="基于内置纯 Go 私有 QUIC 内网统一编排 Claude Code、Codex、OpenCode 等 10 款编程 Agent，支持独立 Git Worktree 协作、MCP、后量子密钥库与原生 4K60 远程桌面。">
+<meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<link rel="canonical" href="https://jarvisluk.github.io/Pebble-Bot/zh/">
+<link rel="alternate" hreflang="en" href="https://jarvisluk.github.io/Pebble-Bot/">
+<link rel="alternate" hreflang="zh-Hans" href="https://jarvisluk.github.io/Pebble-Bot/zh/">
+<link rel="alternate" hreflang="x-default" href="https://jarvisluk.github.io/Pebble-Bot/">
+<link rel="alternate" type="text/plain" href="../llms.txt" title="LLMs summary">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Pebble Bot">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:locale:alternate" content="en_US">
+<meta property="og:title" content="Pebble Bot — 本地优先多 Agent 编程编排与私有 QUIC 内网">
+<meta property="og:description" content="基于内置纯 Go 私有 QUIC 内网统一编排 Claude Code、Codex、OpenCode 等 10 款编程 Agent，支持独立 Git Worktree 协作、MCP、后量子密钥库与原生 4K60 远程桌面。">
+<meta property="og:url" content="https://jarvisluk.github.io/Pebble-Bot/zh/">
+<meta property="og:image" content="https://jarvisluk.github.io/Pebble-Bot/assets/social-preview.png?v=3">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Pebble Bot — 本地优先多 Agent 编程编排与私有 QUIC 内网">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Pebble Bot — 本地优先多 Agent 编程编排与私有 QUIC 内网">
+<meta name="twitter:description" content="基于内置纯 Go 私有 QUIC 内网统一编排 Claude Code、Codex、OpenCode 等 10 款编程 Agent，支持独立 Git Worktree 协作、MCP、后量子密钥库与原生 4K60 远程桌面。">
+<meta name="twitter:image" content="https://jarvisluk.github.io/Pebble-Bot/assets/social-preview.png?v=3">
+<meta name="twitter:image:alt" content="Pebble Bot — 本地优先多 Agent 编程编排与私有 QUIC 内网">
+<link rel="manifest" href="../site.webmanifest">
+<link rel="icon" href="../favicon.ico" sizes="48x48">
+<link rel="icon" type="image/svg+xml" href="../favicon.svg">
+<link rel="icon" type="image/png" sizes="48x48" href="../favicon-48.png">
+<link rel="apple-touch-icon" href="../apple-touch-icon.png">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": ["SoftwareApplication", "SoftwareSourceCode"],
+      "@id": "https://jarvisluk.github.io/Pebble-Bot/#software",
+      "name": "Pebble Bot",
+      "alternateName": "Pebble",
+      "applicationCategory": "DeveloperApplication",
+      "softwareVersion": "0.2.234",
+      "operatingSystem": "macOS, Linux, Windows, iOS, Android, Web",
+      "programmingLanguage": ["Go", "Swift", "Kotlin", "TypeScript"],
+      "inLanguage": ["zh-Hans", "en"],
+      "description": "基于内置纯 Go 私有 QUIC 内网统一编排 Claude Code、Codex、OpenCode 等 10 款编程 Agent，支持独立 Git Worktree 协作、MCP、后量子密钥库与原生 4K60 远程桌面。",
+      "url": "https://jarvisluk.github.io/Pebble-Bot/zh/",
+      "downloadUrl": "https://github.com/jarvisluk/Pebble-Bot/releases/latest",
+      "codeRepository": "https://github.com/jarvisluk/Pebble-Bot",
+      "image": "https://jarvisluk.github.io/Pebble-Bot/assets/social-preview.png?v=3",
+      "screenshot": "https://jarvisluk.github.io/Pebble-Bot/assets/screenshots/hero-showcase-light.webp",
+      "keywords": "多 Agent 编排, Claude Code, Codex, OpenCode, QUIC 私有内网, Git worktree, MCP, 后量子密钥库, 远程桌面, 本地优先 AI 编程",
+      "featureList": [
+        "统一编排 10 款编程 Harness（OpenCode、Claude Code、Codex、Pi、DeepSeek、Antigravity、CodeBuddy、Qoder、Trae、Grok）",
+        "内置纯 Go 用户态 QUIC 私有内网，支持 Ed25519 与后量子 mTLS 1.3",
+        "基于独立 Git Worktree 的多 Agent 并行 Ripple 协作与一键合入/回滚",
+        "后量子加密 Pebble Vault（ML-KEM-1024 + XChaCha20-Poly1305）与 pebble mcp 最小权限接入",
+        "基于 QUIC Datagram 的低干扰原生 4K60 远程桌面，支持键鼠让位与 2FA 暂停接管",
+        "覆盖 macOS、iOS、iPadOS、Android、Linux、Windows 与内嵌 Web 的全端原生客户端"
+      ],
+      "author": {
+        "@id": "https://jarvisluk.github.io/Pebble-Bot/#author"
+      },
+      "license": "https://opensource.org/licenses/MIT",
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      }
+    },
+    {
+      "@type": "WebSite",
+      "@id": "https://jarvisluk.github.io/Pebble-Bot/#website",
+      "name": "Pebble Bot",
+      "url": "https://jarvisluk.github.io/Pebble-Bot/",
+      "inLanguage": ["zh-Hans", "en"]
+    },
+    {
+      "@type": "Person",
+      "@id": "https://jarvisluk.github.io/Pebble-Bot/#author",
+      "name": "Jarvis Luk",
+      "url": "https://github.com/jarvisluk"
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://jarvisluk.github.io/Pebble-Bot/zh/#faq",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Pebble Bot 支持哪些 AI 编程 Agent 与 Harness？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Pebble Bot 同屏编排 10 款开源与闭源编程 Harness：OpenCode、Claude Code、Codex、Pi、DeepSeek、Antigravity、CodeBuddy、Qoder、Trae 与 Grok。每个 Bot 拥有独立工作区，可按任务自由分配或切换最合适的编程引擎。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Pebble 内置的纯 Go QUIC 内网与 Tailscale、VPN 或 SSH 有何不同？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Pebble 内置纯 Go 用户态 QUIC 私有内网，采用 Ed25519 与后量子 mTLS 1.3、局域网 mDNS 自动发现和短期 QR/SAS 核验配对。无需系统级 TUN 网卡、无需第三方 VPN 守护进程，也无需暴露 22 端口，远程 Shell 通过双向认证的 StreamSSH（pebble ssh）直连。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "我的 Claude Code、Codex 或 OpenCode 登录态与 API Key 会离开本机吗？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "不会。Pebble 严格执行零代理路由：各 CLI 的 OAuth 会话与 API Key 仅保留在登录所在的 Agent Host 上，界面更新配置时磁盘上保留 ${VAR} 变量引用，绝不落盘明文凭据。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Pebble Vault 如何防止密码、SSH 密钥和 API Token 泄露进 LLM 上下文？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Pebble Vault 为每条凭据派生独立 HKDF-SHA512 密钥并使用 XChaCha20-Poly1305 加密，跨节点密钥环分发采用 X25519 + ML-KEM-1024 混合后量子 KEM，并通过系统钥匙串或 Android Keystore 无主密码自动解锁。Bot 与外部宿主机 Agent 通过 pebble mcp 或 0600 临时文件安全消费凭据，明文永不进入对话记录或 LLM 上下文。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "低干扰 4K60 远程桌面如何避免打断我的日常操作？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Remote Desktop v2 通过 ScreenCaptureKit 或 NVENC 硬件编码并经由 QUIC RFC 9221 Datagram 传输。Bot 优先使用隔离浏览器与虚拟显示器，遵循 HID 键鼠空闲让位租约随时把控制权还给你，遇到 2FA 或人工校验时自动暂停并弹出接管卡片。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Git Worktree Ripple 协作与 MCP 如何配合使用？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Ripple 会在隔离的 Git Worktree 中并行派生多个子 Bot 分工执行，避免分支冲突，支持实时检视各任务 Diff 与测试结果，一键全部合入或无损回滚。同时 Pebble 提供精简的 stdio MCP 服务（pebble mcp），让独立运行的编程 Agent 也能安全调用密钥库与工作区能力。"
+          }
+        }
+      ]
+    }
+  ]
+}
+</script>
+<script>
+(function () {
+var r = document.documentElement;
+try {
+var saved = localStorage.getItem('pebble-site-theme') || localStorage.getItem('pebble.site.theme');
+if (saved === 'dark' || saved === 'light') {
+r.setAttribute('data-theme', saved);
+} else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+r.setAttribute('data-theme', 'dark');
+}
+} catch (e) {}
+})();
+</script>
+<link rel="stylesheet" href="../styles.css">
+<link rel="stylesheet" href="../pebble-demo.css">
+<link rel="stylesheet" href="../pebble-demo-motion.css">
+<link rel="modulepreload" href="../app.js">
+<link rel="modulepreload" href="../pebble-demo.js">
+</head>
+<body>
+<a class="skip-link" href="#top" data-i18n="a11y.skip">跳至主要内容</a>
+<header class="nav-wrap">
+<div class="wrap nav">
+<a class="brand" href="#top">
+<img class="brand-icon" src="../favicon.svg" width="26" height="26" alt="" />
+<span>Pebble</span>
+</a>
+<nav class="nav-links" aria-label="主导航">
+<a href="#demo-stage" data-i18n="nav.demo">界面演示</a>
+<a href="#features" data-i18n="nav.features">核心能力</a>
+<a href="#mesh" data-i18n="nav.mesh">自建内网</a>
+<a href="#clients" data-i18n="nav.clients">全平台客户端</a>
+<a href="#security" data-i18n="nav.security">安全边界</a>
+<a href="#faq" data-i18n="nav.faq">常见问题</a>
+</nav>
+<div class="nav-actions">
+<a id="lang-toggle" class="icon-btn" href="../" hreflang="en" aria-label="Switch to English">EN</a>
+<button id="theme-toggle" class="icon-btn" type="button" aria-label="切换主题">深色</button>
+<a class="btn btn-primary btn-sm" href="#clients" data-i18n="nav.download">下载版本</a>
+<button id="mobile-menu-toggle" class="icon-btn mobile-menu-btn" type="button" aria-expanded="false" aria-controls="mobile-nav-drawer" aria-label="打开菜单">
+<svg class="mobile-menu-icon-open" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true">
+<path d="M2.75 4.75h12.5M2.75 9h12.5M2.75 13.25h12.5"/>
+</svg>
+<svg class="mobile-menu-icon-close" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true" style="display:none">
+<path d="M4 4l10 10M14 4L4 14"/>
+</svg>
+</button>
+</div>
+</div>
+<div id="mobile-nav-drawer" class="mobile-nav-drawer" hidden>
+<nav class="mobile-nav-links" aria-label="移动端导航">
+<a href="#demo-stage" data-i18n="nav.demo">界面演示</a>
+<a href="#features" data-i18n="nav.features">核心能力</a>
+<a href="#mesh" data-i18n="nav.mesh">自建内网</a>
+<a href="#clients" data-i18n="nav.clients">全平台客户端</a>
+<a href="#security" data-i18n="nav.security">安全边界</a>
+<a href="#faq" data-i18n="nav.faq">常见问题</a>
+<a class="btn btn-primary btn-sm mobile-nav-cta" href="#clients" data-i18n="nav.download">下载版本</a>
+</nav>
+</div>
+</header>
+<main id="top">
+<section id="hero-stage-1" class="hero hero-screen wrap">
+<div class="hero-stage">
+<div id="hero-confetti" class="hero-confetti" aria-hidden="true"></div>
+<div class="pebble-constellation" aria-hidden="true">
+<div class="flock-item flock-1"><div class="flock-float" data-pebble-seed="pebble-1" data-pebble-color="#d9774b" data-pebble-size="118" data-pebble-gaze="460"></div></div>
+<div class="flock-item flock-2"><div class="flock-float" data-pebble-seed="pebble-10" data-pebble-color="#5b8bb5" data-pebble-size="146" data-pebble-gaze="500"></div></div>
+<div class="flock-item flock-3"><div class="flock-float" data-pebble-seed="pebble-4" data-pebble-color="#7aaa98" data-pebble-size="158" data-pebble-gaze="520"></div></div>
+<div class="flock-item flock-4"><div class="flock-float" data-pebble-seed="pebble-5" data-pebble-color="#7aaa98" data-pebble-size="68" data-pebble-sub="true" data-pebble-busy="true" data-pebble-gaze="420"></div></div>
+<div class="flock-item flock-5"><div class="flock-float" data-pebble-seed="pebble-6" data-pebble-color="#9a7bc0" data-pebble-size="122" data-pebble-gaze="460"></div></div>
+<div class="flock-item flock-6"><div class="flock-float" data-pebble-seed="pebble-7" data-pebble-color="#7fa14a" data-pebble-size="88" data-pebble-gaze="440"></div></div>
+</div>
+<div class="hero-copy">
+<div class="hero-eyebrow">
+<span class="status-dot" aria-hidden="true"></span>
+<span data-i18n="hero.eyebrow">本地优先 · 10 款编程 Harness · 纯 Go QUIC 内网</span>
+</div>
+<h1 data-i18n="hero.title">本地优先的多 Agent 编排，覆盖每一台设备。</h1>
+<p class="hero-sub" data-i18n="hero.sub">
+统一编排 Claude Code、Codex、OpenCode 等 10 款编程 Harness，配合独立 Git Worktree 协作、低干扰原生 4K60 远程桌面与内置私有 QUIC 内网。
+</p>
+<div class="hero-cta">
+<a id="hero-download-btn" class="btn btn-primary" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" data-i18n="hero.cta.download">下载最新 Release</a>
+<a class="btn btn-secondary" href="#demo-stage" data-i18n="hero.cta.github">体验交互界面</a>
+</div>
+<div id="hero-download-meta" class="hero-dl-meta"></div>
+<div>
+<div class="install-bar">
+<code id="hero-cmd">make web &amp;&amp; make build &amp;&amp; ./bin/pebble serve</code>
+<button class="copy-btn" type="button" data-copy-target="hero-cmd" data-i18n="hero.copy">复制</button>
+</div>
+</div>
+</div>
+</div>
+<button id="scroll-to-demo" class="scroll-cue" type="button" aria-label="向下滚动体验交互界面">
+<span data-i18n="hero.scroll">向下滚动体验交互界面</span>
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M6 9l6 6 6-6"/>
+</svg>
+</button>
+</section>
+<nav id="stage-rail" class="stage-rail" aria-label="首屏进度">
+<button type="button" class="stage-dot active" data-stage-target="0" aria-label="首屏"></button>
+<button type="button" class="stage-dot" data-stage-target="1" aria-label="界面演示"></button>
+<button type="button" class="stage-dot" data-stage-target="2" aria-label="核心能力"></button>
+</nav>
+<section id="demo-stage" class="demo-screen wrap">
+<h2 class="sr-only" data-i18n="demo.sr">Pebble 交互式工作台预览</h2>
+<div class="showcase-wrap">
+<div id="app-frame" class="app-frame" role="region" aria-label="Pebble 交互式工作台预览">
+<noscript><img src="../assets/screenshots/hero-showcase-light.webp" width="1440" height="740" alt="Pebble Bot 工作台界面预览" class="noscript-preview"></noscript>
+</div>
+</div>
+<button id="scroll-to-features" class="scroll-cue scroll-cue-subtle" type="button" aria-label="继续浏览核心能力">
+<span data-i18n="demo.scroll">继续浏览核心能力</span>
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M6 9l6 6 6-6"/>
+</svg>
+</button>
+</section>
+<section id="features" class="section wrap">
+<div class="section-head-row">
+<div class="section-head">
+<div class="section-kicker" data-i18n="feat.kicker">核心能力</div>
+<h2 data-i18n="feat.title">为多 Agent 编程编排而生的全栈设计。</h2>
+<p data-i18n="feat.sub">
+多端配置与项目同步、跨 10 款 Harness 的多 Agent 协同编排、低干扰原生远程桌面，以及无需外部组网工具的内置轻量加密内网。
+</p>
+</div>
+<div class="carousel-controls" aria-label="切换特性卡片">
+<button id="feat-prev" class="carousel-btn" type="button" aria-label="上一张卡片">←</button>
+<button id="feat-next" class="carousel-btn" type="button" aria-label="下一张卡片">→</button>
+</div>
+</div>
+<div class="carousel-viewport">
+<div id="features-carousel" class="bento-carousel" tabindex="0" aria-label="核心能力">
+<article class="card carousel-card">
+<h3 data-i18n="card.model.title">01 · 多端同步的分布式 Bot</h3>
+<p data-i18n="card.model.desc">
+Bot 配置在多台设备间保持一致，可分布式驻留在最合适的机器上持续运行；对话操作、长期记忆与已注册项目自动跨端同步。
+</p>
+<div class="card-meta-row">
+<span class="chip"><code>1 Bot = 1 Workspace</code></span>
+<span class="chip"><code>AllowedProjects Sync</code></span>
+</div>
+</article>
+<article class="card carousel-card carousel-card-wide">
+<h3 data-i18n="card.harnesses.title">02 · 跨 10 款 Harness 协同协作</h3>
+<p data-i18n="card.harnesses.desc">
+同屏编排 OpenCode、Claude Code、Codex 等 10 款开源与闭源 Harness，按任务为不同 Bot 分配或切换最合适的编程引擎，无缝跨引擎协作。
+</p>
+<div class="harness-grid">
+<span class="chip">OpenCode <code>opencode</code></span>
+<span class="chip">Claude Code <code>claude</code></span>
+<span class="chip">Codex <code>codex</code></span>
+<span class="chip">Pi <code>pi</code></span>
+<span class="chip">DeepSeek <code>dsh</code></span>
+<span class="chip">Antigravity <code>agy</code></span>
+<span class="chip">CodeBuddy <code>codebuddy</code></span>
+<span class="chip">Qoder <code>qoder</code></span>
+<span class="chip">Trae <code>trae</code></span>
+<span class="chip">Grok <code>grok</code></span>
+</div>
+</article>
+<article class="card carousel-card">
+<h3 data-i18n="card.stage.title">03 · 低干扰原生远程桌面</h3>
+<p data-i18n="card.stage.desc">
+通过穿透与 QUIC Datagram 4K60 隧道赋予 Bot 原生桌面操作能力。优先隔离浏览器与虚拟显示、遵守键鼠让位租约，遇 2FA 自动暂停交由人工接管。
+</p>
+<div class="card-meta-row">
+<span class="chip">HID Idle-Yield</span>
+<span class="chip">ScreenCaptureKit / NVENC</span>
+<span class="chip">RFC 9221 Datagrams</span>
+</div>
+</article>
+<article class="card carousel-card">
+<h3 data-i18n="card.mesh.title">04 · 自建轻量内网，告别臃肿 VPN</h3>
+<p data-i18n="card.mesh.desc">
+不再依赖臃肿的 Tailscale / Tailnet 或系统级 TUN 网卡。内置纯 Go 用户态 QUIC 私有内网，配以 Ed25519 + 后量子 mTLS、局域网 mDNS 发现与 SAS 核验。
+</p>
+<div class="card-meta-row">
+<span class="chip">Pure-Go QUIC</span>
+<span class="chip">No OS TUN</span>
+<span class="chip">Ed25519 + PQ mTLS</span>
+</div>
+</article>
+<article class="card carousel-card">
+<h3 data-i18n="card.ripple.title">05 · 独立 Worktree 多 Agent Ripple 协作</h3>
+<p data-i18n="card.ripple.desc">
+在隔离的 Git Worktree 中并行派生子 Bot 分工执行，实时检视每个任务的 Diff 与测试结果，一键全部合入目标分支或无损回滚。
+</p>
+<div class="card-meta-row">
+<span class="chip">Git Worktree</span>
+<span class="chip">Live Diff</span>
+<span class="chip">Land All / Rollback</span>
+</div>
+</article>
+<article class="card carousel-card">
+<h3 data-i18n="card.memory.title">06 · 文件优先 Markdown 记忆与 Dream</h3>
+<p data-i18n="card.memory.desc">
+工作区内的普通 Markdown 文件作为唯一事实源，配合本地 SQLite FTS5 与本机 GGUF / 跨节点 Embedding 混合检索，每日 Dream 自动提炼沉淀。
+</p>
+<div class="card-meta-row">
+<span class="chip">MEMORY.md</span>
+<span class="chip">SQLite FTS5</span>
+<span class="chip">Local GGUF / Mesh</span>
+</div>
+</article>
+</div>
+<div id="features-carousel-2" class="bento-carousel bento-carousel-row2" tabindex="0" aria-label="核心能力第二排">
+<article class="card carousel-card">
+<h3 data-i18n="card.secrets.title">07 · 后量子 Pebble Vault 密钥库与 MCP</h3>
+<p data-i18n="card.secrets.desc">
+使用 ML-KEM-1024 + XChaCha20-Poly1305 无主密码加密存储登录凭据、TOTP、SSH 密钥与 API Token 并跨节点同步；通过 pebble mcp 向内部 Bot 与外部 Agent 提供最小权限调用，明文绝不进入 LLM 上下文。
+</p>
+<div class="card-meta-row">
+<span class="chip"><code>ML-KEM-1024</code></span>
+<span class="chip"><code>pebble mcp</code></span>
+<span class="chip"><span class="sem-ok">明文不入上下文</span></span>
+</div>
+</article>
+<article class="card carousel-card">
+<h3 data-i18n="card.routing.title">08 · 零代理路由与免端口 SSH</h3>
+<p data-i18n="card.routing.desc">
+CLI 登录态与订阅严格留在 AI 运行设备，通过固定工作区的 StreamSSH 远程操控 GPU 或 Linux 节点，免开 22 端口且绝不代理个人凭据。
+</p>
+<div class="card-meta-row">
+<span class="chip"><code>split_remote_shell</code></span>
+<span class="chip"><code>pebble ssh</code></span>
+</div>
+</article>
+<article class="card carousel-card">
+<h3 data-i18n="card.steer.title">09 · 运行中软插话与虚线队列</h3>
+<p data-i18n="card.steer.desc">
+Bot 执行过程中可随时软插话微调方向，或把后续指令叠入虚线气泡排队；内置斜杠命令与实时上下文缓存环。
+</p>
+<div class="card-meta-row">
+<span class="chip">Soft Steer</span>
+<span class="chip">Dashed Queue</span>
+<span class="chip">Context Ring</span>
+</div>
+</article>
+<article class="card carousel-card">
+<h3 data-i18n="card.workspace.title">10 · 全屏双列工作台与全部屏幕墙</h3>
+<p data-i18n="card.workspace.desc">
+一键展开双列 Stage，左侧延续对话、右侧多标签切换 Ripple、远程桌面 v2 与工作区文件，或切至 16:9 多设备实况屏幕墙。
+</p>
+<div class="card-meta-row">
+<span class="chip">Split Stage</span>
+<span class="chip">Multi-Tab</span>
+<span class="chip">All Screens Wall</span>
+</div>
+</article>
+<article class="card carousel-card">
+<h3 data-i18n="card.clients.title">11 · 全平台原生客户端与灵动岛</h3>
+<p data-i18n="card.clients.desc">
+覆盖 macOS、iOS、iPadOS、Android 与内嵌 Web，配备菜单栏快速切换、多 Bot 统一灵动岛实时活动与移动端硬件解码远程桌面。
+</p>
+<div class="card-meta-row">
+<span class="chip">SwiftUI</span>
+<span class="chip">Live Activity</span>
+<span class="chip">Jetpack Compose</span>
+</div>
+</article>
+<article class="card carousel-card">
+<h3 data-i18n="card.sync.title">12 · 离线 HLC 同步与主从容灾</h3>
+<p data-i18n="card.sync.desc">
+基于混合逻辑时钟与 Negentropy 集合对账自动合并离线变更，配合 LeaseEpoch 租约自动接管，主力设备休眠时 Bot 照常运行。
+</p>
+<div class="card-meta-row">
+<span class="chip">HLC + Negentropy</span>
+<span class="chip">LeaseEpoch</span>
+<span class="chip">LAN mDNS</span>
+</div>
+</article>
+</div>
+</div>
+<div class="carousel-foot">
+<span class="peek-bot peek-feat-bl" style="--rot:9deg;--float-delay:-0.5s" aria-hidden="true" data-pebble-seed="pebble-4" data-pebble-color="#7aaa98" data-pebble-size="52" data-pebble-gaze="380"></span>
+<div id="feat-dots" class="carousel-dots" role="group" aria-label="特性卡片分页"></div>
+</div>
+</section>
+<section id="mesh" class="section wrap">
+<div class="section-head-row">
+<div class="section-head">
+<div class="section-kicker" data-i18n="mesh.kicker">自建内网与路由</div>
+<h2 data-i18n="mesh.title">内置私有 QUIC 穿透内网，订阅凭据永不离机。</h2>
+<p data-i18n="mesh.sub">
+无需维护重型外部组网工具，本地 Harness 登录态也严格留在原设备。Pebble 通过自研 QUIC 隧道直连各节点，按需在 AI 运行设备与目标设备间零代理分工。
+</p>
+</div>
+<div class="section-glaze-bars" aria-hidden="true">
+<span style="--w:44px;--bg:#5b8bb5"></span>
+<span style="--w:24px;--bg:#7aaa98"></span>
+<span style="--w:14px;--bg:#c49a3c"></span>
+</div>
+</div>
+<div class="bento">
+<div class="card span-12 card-has-peek">
+<div class="peek-cluster peek-mesh-tr" aria-hidden="true">
+<span class="peek-bot" style="--rot:-7deg;--float-delay:-1.1s" data-pebble-seed="pebble-10" data-pebble-color="#5b8bb5" data-pebble-size="64" data-pebble-gaze="400"></span>
+<span class="peek-bot peek-buddy" style="--rot:12deg;--float-delay:-2.4s" data-pebble-seed="pebble-1" data-pebble-color="#d9774b" data-pebble-size="36" data-pebble-gaze="340"></span>
+</div>
+<div class="topo-box">
+<svg class="topo-svg" viewBox="0 0 920 210" role="img" aria-label="对称节点能力网格拓扑图">
+<path class="topo-line-active" d="M 240 62 C 330 62, 350 105, 440 105" />
+<path class="topo-line" d="M 240 148 C 330 148, 350 105, 440 105" />
+<path class="topo-line-active" d="M 480 105 C 570 105, 590 62, 680 62" />
+<path class="topo-line" d="M 480 105 C 570 105, 590 148, 680 148" />
+<rect class="topo-node-bg" x="408" y="83" width="104" height="44" rx="22" />
+<text class="topo-title" x="460" y="103" text-anchor="middle">QUIC Mesh</text>
+<text class="topo-sub" x="460" y="118" text-anchor="middle">Ed25519 mTLS</text>
+<rect class="topo-node-bg" x="20" y="28" width="220" height="68" rx="18" />
+<text class="topo-title" x="40" y="56">Mac Studio · Primary</text>
+<text class="topo-sub" x="40" y="76">Agent Host · claude · codex</text>
+<rect class="topo-node-bg" x="20" y="114" width="220" height="68" rx="18" />
+<text class="topo-title" x="40" y="142">MacBook · Standard</text>
+<text class="topo-sub" x="40" y="162">Auto failover · LAN mDNS</text>
+<rect class="topo-node-bg" x="680" y="28" width="220" height="68" rx="18" />
+<text class="topo-title" x="700" y="56">Linux GPU · On-Demand</text>
+<text class="topo-sub" x="700" y="76">Target · StreamSSH · NVENC</text>
+<rect class="topo-node-bg" x="680" y="114" width="220" height="68" rx="18" />
+<text class="topo-title" x="700" y="142">iOS / Android · Client Only</text>
+<text class="topo-sub" x="700" y="162">Live Activity · Datagrams</text>
+</svg>
+</div>
+<div class="card-meta-row">
+<span class="chip"><code>internal/mesh</code> QUIC P2P</span>
+<span class="chip"><code>internal/eventlog</code> HLC + Negentropy</span>
+<span class="chip"><code>internal/execplane</code> Zero-Proxy Router</span>
+<span class="chip"><code>internal/durable</code> LeaseEpoch Failover</span>
+</div>
+</div>
+</div>
+</section>
+<section id="clients" class="section wrap">
+<div class="section-head-row">
+<div class="section-head">
+<div class="section-kicker" data-i18n="clients.kicker">全平台原生客户端</div>
+<h2 data-i18n="clients.title">覆盖 macOS、iOS、Android、Linux、Windows 与 Web 的原生客户端。</h2>
+<p data-i18n="clients.sub">
+遵循各平台原生控件与系统字号标尺，配备 7 色釉面鹅卵石头像，原生内置简体中文与英文。
+</p>
+</div>
+<div class="section-glaze-bars" aria-hidden="true">
+<span style="--w:40px;--bg:#9a7bc0"></span>
+<span style="--w:26px;--bg:#5b8bb5"></span>
+<span style="--w:14px;--bg:#7fa14a"></span>
+</div>
+</div>
+<div class="clients-visual-strip">
+  <picture class="shot-light">
+    <source type="image/webp" srcset="../assets/screenshots/clients-gallery-light.webp">
+    <img src="../assets/screenshots/clients-gallery-light.png" width="1440" height="520" decoding="async" loading="lazy" alt="Pebble 原生 macOS、Web 桌面端与移动端客户端界面（浅色）">
+  </picture>
+  <picture class="shot-dark">
+    <source type="image/webp" srcset="../assets/screenshots/clients-gallery-dark.webp">
+    <img src="../assets/screenshots/clients-gallery-dark.png" width="1440" height="520" decoding="async" loading="lazy" alt="Pebble 原生 macOS、Web 桌面端与移动端客户端界面（深色）">
+  </picture>
+</div>
+<div class="platform-grid">
+<article class="platform-card" data-platform-card="macos">
+<div class="platform-head">
+<h3>macOS</h3>
+<span class="platform-badge" hidden data-i18n="client.current">当前设备</span>
+</div>
+<p data-i18n="client.macos.desc">
+原生 SwiftUI 应用，配备 NSStatusItem 菜单栏（展示 Bot 头像与待办）、Liquid Glass 顶栏、双列 Stage 与 ScreenCaptureKit 4K60 采集。
+</p>
+<div class="platform-foot">
+<code>.dmg · arm64</code>
+<a class="platform-dl-link" data-download-platform="macos" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" data-i18n="client.cta.release">前往下载</a>
+</div>
+</article>
+<article class="platform-card" data-platform-card="ios">
+<div class="platform-head">
+<h3>iOS &amp; iPadOS</h3>
+<span class="platform-badge" hidden data-i18n="client.current">当前设备</span>
+</div>
+<p data-i18n="client.ios.desc">
+原生 SwiftUI 客户端，支持多 Bot 统一灵动岛与锁屏 Live Activity、APNs 未读角标与触控板远程桌面 v2。
+</p>
+<div class="platform-foot">
+<code>TestFlight · Beta</code>
+<a class="platform-dl-link" data-download-platform="ios" href="https://testflight.apple.com/join/kdArxvms" target="_blank" rel="noopener noreferrer" data-i18n="client.cta.testflight">加入 TestFlight</a>
+</div>
+</article>
+<article class="platform-card" data-platform-card="android">
+<div class="platform-head">
+<h3>Android</h3>
+<span class="platform-badge" hidden data-i18n="client.current">当前设备</span>
+</div>
+<p data-i18n="client.android.desc">
+原生 Kotlin + Jetpack Compose Material 3 客户端，支持工具轨迹进行中通知与 MediaCodec 硬件解码远程桌面 v2。
+</p>
+<div class="platform-foot">
+<code>.apk · Material 3</code>
+<a class="platform-dl-link" data-download-platform="android" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" data-i18n="client.cta.release">前往下载</a>
+</div>
+</article>
+<article class="platform-card" data-platform-card="desktop-cli">
+<div class="platform-head">
+<h3>Linux · Windows · Web</h3>
+<span class="platform-badge" hidden data-i18n="client.current">当前设备</span>
+</div>
+<p data-i18n="client.cli.desc">
+单文件 Go 二进制，内嵌零 CDN 的 Vite/React Web UI、无头守护进程、终端对话与免开 22 端口的 pebble ssh。
+</p>
+<div class="platform-foot">
+<code id="cli-platform-ext">tar.gz / zip</code>
+<a class="platform-dl-link" data-download-platform="cli" href="https://github.com/jarvisluk/Pebble-Bot/releases/latest" data-i18n="client.cta.release">前往下载</a>
+</div>
+</article>
+</div>
+<div class="code-card card-has-peek">
+<div class="peek-cluster peek-code-tr" aria-hidden="true">
+<span class="peek-bot" style="--rot:8deg;--float-delay:-1.4s" data-pebble-seed="pebble-6" data-pebble-color="#9a7bc0" data-pebble-size="54" data-pebble-gaze="380"></span>
+<span class="peek-bot peek-sub" style="--rot:-12deg;--float-delay:-2.9s" data-pebble-seed="pebble-5" data-pebble-color="#7aaa98" data-pebble-size="30" data-pebble-sub="true" data-pebble-busy="true" data-pebble-gaze="320"></span>
+</div>
+<pre id="mesh-cmd">./bin/pebble serve              # 启动本地 Hub、Web UI 与 QUIC 内网
+./bin/pebble mesh init          # 生成短期局域网/邀请配对链接
+./bin/pebble ssh predator       # 基于 StreamSSH 的双向认证远程 Shell</pre>
+<button class="copy-btn" type="button" data-copy-target="mesh-cmd" data-i18n="hero.copy">复制</button>
+</div>
+</section>
+<section id="security" class="section wrap">
+<div class="section-head-row">
+<div class="section-head">
+<div class="section-kicker" data-i18n="sec.kicker">安全边界</div>
+<h2 data-i18n="sec.title">后量子密钥库、私有内网与清晰权限边界。</h2>
+</div>
+<div class="section-glaze-bars" aria-hidden="true">
+<span style="--w:42px;--bg:#d9774b"></span>
+<span style="--w:24px;--bg:#7aaa98"></span>
+<span style="--w:14px;--bg:#9a7bc0"></span>
+</div>
+</div>
+<div class="sec-grid">
+<article class="card card-has-peek">
+<span class="peek-bot peek-sec-tl" style="--rot:-11deg;--float-delay:-0.8s" aria-hidden="true" data-pebble-seed="pebble-7" data-pebble-color="#7fa14a" data-pebble-size="40" data-pebble-gaze="340"></span>
+<h3 data-i18n="sec.1.title">零信任设备双向认证</h3>
+<p data-i18n="sec.1.desc">
+基于 Ed25519 PeerID 双向 TLS 1.3 与后量子密钥交换，配合 ClusterManifest 实时吊销，无静态集群密码，无需暴露 22 端口。
+</p>
+</article>
+<article class="card">
+<h3 data-i18n="sec.2.title">绝不代理个人凭据</h3>
+<p data-i18n="sec.2.desc">
+各 CLI 的 OAuth 与 API Key 仅留在原设备；界面更新配置时保留磁盘上的 ${VAR} 引用不落明文。
+</p>
+</article>
+<article class="card card-has-peek">
+<span class="peek-bot peek-sec-br" style="--rot:9deg;--float-delay:-2.1s" aria-hidden="true" data-pebble-seed="pebble-1" data-pebble-color="#d9774b" data-pebble-size="56" data-pebble-gaze="380"></span>
+<h3 data-i18n="sec.3.title">最小权限执行器与 Pebble Vault</h3>
+<p data-i18n="sec.3.desc">
+桌面执行器锁定 4 工具白名单，StreamSSH 固定工作区根目录，Pebble Vault 以 ML-KEM-1024 加密注入凭据，绝不将明文泄露进 LLM 上下文。
+</p>
+</article>
+</div>
+</section>
+<section id="faq" class="section wrap">
+<div class="section-head">
+<span class="section-kicker" data-i18n="faq.kicker">常见问题</span>
+<h2 data-i18n="faq.title">常见问题解答</h2>
+</div>
+<div class="faq-list">
+<details class="faq-item">
+<summary class="faq-q" data-i18n="faq.q1">Pebble Bot 支持哪些 AI 编程 Agent 与 Harness？</summary>
+<div class="faq-a"><p data-i18n="faq.a1">Pebble Bot 同屏编排 10 款开源与闭源编程 Harness：OpenCode、Claude Code、Codex、Pi、DeepSeek、Antigravity、CodeBuddy、Qoder、Trae 与 Grok。每个 Bot 拥有独立工作区，可按任务自由分配或切换最合适的编程引擎。</p></div>
+</details>
+<details class="faq-item">
+<summary class="faq-q" data-i18n="faq.q2">Pebble 内置的纯 Go QUIC 内网与 Tailscale、VPN 或 SSH 有何不同？</summary>
+<div class="faq-a"><p data-i18n="faq.a2">Pebble 内置纯 Go 用户态 QUIC 私有内网，采用 Ed25519 与后量子 mTLS 1.3、局域网 mDNS 自动发现和短期 QR/SAS 核验配对。无需系统级 TUN 网卡、无需第三方 VPN 守护进程，也无需暴露 22 端口，远程 Shell 通过双向认证的 StreamSSH（pebble ssh）直连。</p></div>
+</details>
+<details class="faq-item">
+<summary class="faq-q" data-i18n="faq.q3">我的 Claude Code、Codex 或 OpenCode 登录态与 API Key 会离开本机吗？</summary>
+<div class="faq-a"><p data-i18n="faq.a3">不会。Pebble 严格执行零代理路由：各 CLI 的 OAuth 会话与 API Key 仅保留在登录所在的 Agent Host 上，界面更新配置时磁盘上保留 ${VAR} 变量引用，绝不落盘明文凭据。</p></div>
+</details>
+<details class="faq-item">
+<summary class="faq-q" data-i18n="faq.q4">Pebble Vault 如何防止密码、SSH 密钥和 API Token 泄露进 LLM 上下文？</summary>
+<div class="faq-a"><p data-i18n="faq.a4">Pebble Vault 为每条凭据派生独立 HKDF-SHA512 密钥并使用 XChaCha20-Poly1305 加密，跨节点密钥环分发采用 X25519 + ML-KEM-1024 混合后量子 KEM，并通过系统钥匙串或 Android Keystore 无主密码自动解锁。Bot 与外部宿主机 Agent 通过 pebble mcp 或 0600 临时文件安全消费凭据，明文永不进入对话记录或 LLM 上下文。</p></div>
+</details>
+<details class="faq-item">
+<summary class="faq-q" data-i18n="faq.q5">低干扰 4K60 远程桌面如何避免打断我的日常操作？</summary>
+<div class="faq-a"><p data-i18n="faq.a5">Remote Desktop v2 通过 ScreenCaptureKit 或 NVENC 硬件编码并经由 QUIC RFC 9221 Datagram 传输。Bot 优先使用隔离浏览器与虚拟显示器，遵循 HID 键鼠空闲让位租约随时把控制权还给你，遇到 2FA 或人工校验时自动暂停并弹出接管卡片。</p></div>
+</details>
+<details class="faq-item">
+<summary class="faq-q" data-i18n="faq.q6">Git Worktree Ripple 协作与 MCP 如何配合使用？</summary>
+<div class="faq-a"><p data-i18n="faq.a6">Ripple 会在隔离的 Git Worktree 中并行派生多个子 Bot 分工执行，避免分支冲突，支持实时检视各任务 Diff 与测试结果，一键全部合入或无损回滚。同时 Pebble 提供精简的 stdio MCP 服务（pebble mcp），让独立运行的编程 Agent 也能安全调用密钥库与工作区能力。</p></div>
+</details>
+</div>
+</section>
+</main>
+<footer class="wrap footer">
+<div style="display:flex;align-items:center;gap:10px;">
+<span data-pebble-seed="pebble-4" data-pebble-color="#7aaa98" data-pebble-size="20"></span>
+<span data-i18n="footer.copy">MIT 开源许可 · 基于 Go、SwiftUI、Jetpack Compose 与 React 构建。</span>
+</div>
+<div class="footer-links">
+<a href="https://github.com/jarvisluk/Pebble-Bot" target="_blank" rel="noopener noreferrer" data-i18n="footer.github">GitHub</a>
+<a href="https://github.com/jarvisluk/Pebble-Bot/releases" target="_blank" rel="noopener noreferrer" data-i18n="footer.releases">发布版本</a>
+<a href="../" hreflang="en" data-i18n="footer.lang">English</a>
+<a href="../llms.txt" data-i18n="footer.llms">llms.txt</a>
+<a href="https://github.com/jarvisluk/Pebble-Bot/blob/main/docs/peer-capability-mesh.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.doc.mesh">网格架构文档</a>
+<a href="https://github.com/jarvisluk/Pebble-Bot/blob/main/docs/vault.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.doc.vault">密钥库文档</a>
+<a href="https://github.com/jarvisluk/Pebble-Bot/blob/main/docs/remote-desktop-v2.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.doc.rd">远程桌面 v2</a>
+<a href="https://github.com/jarvisluk/Pebble-Bot/blob/main/docs/computer-use-architecture.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.doc.cu">桌面操作架构</a>
+<a href="https://github.com/jarvisluk/Pebble-Bot/blob/main/docs/memory-system.md" target="_blank" rel="noopener noreferrer" data-i18n="footer.doc.memory">记忆系统</a>
+</div>
+</footer>
+<script type="module" src="../app.js"></script>
+</body>
+</html>

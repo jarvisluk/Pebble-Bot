@@ -45,3 +45,5 @@ Pebble combines `agent-browser`, `agent-desktop`, and Virtual Display Slots into
   - `pebble desktop window list --target virtual:<slot>`
 - **Automatic Task Lifecycle**:
   - `desktop_task` targeting `virtual:<slot>` with `app` specified automatically borrows the app window before launching the worker and returns all borrowed windows on task completion or cancellation.
+
+> Related: [Pebble Bot Official Site](https://jarvisluk.github.io/Pebble-Bot/) · [中文官网](https://jarvisluk.github.io/Pebble-Bot/zh/) · [README](../README.md)

@@ -1,0 +1,29 @@
+# Pebble Bot
+
+> Local-first multi-agent coding orchestrator for Claude Code, Codex, OpenCode, and 10 coding harnesses across a built-in pure-Go private QUIC mesh, with Git worktree Ripples, post-quantum Pebble Vault, MCP integration, and non-intrusive 4K60 native remote desktop.
+
+- **Official Site (EN)**: https://jarvisluk.github.io/Pebble-Bot/
+- **Official Site (简体中文)**: https://jarvisluk.github.io/Pebble-Bot/zh/
+- **Full LLM Reference**: https://jarvisluk.github.io/Pebble-Bot/llms-full.txt
+- **Source Code (MIT)**: https://github.com/jarvisluk/Pebble-Bot
+- **Releases**: https://github.com/jarvisluk/Pebble-Bot/releases
+- **iOS TestFlight**: https://testflight.apple.com/join/kdArxvms
+
+## Core Capabilities
+
+- **10 Coding Harnesses Together**: Orchestrates OpenCode (`opencode`), Claude Code (`claude`), Codex (`codex`), Pi (`pi`), DeepSeek (`dsh`), Antigravity (`agy`), CodeBuddy (`codebuddy`), Qoder (`qoder`), Trae (`trae`), and Grok (`grok`) with `1 Bot = 1 Workspace = 1 Session`.
+- **Built-in Pure-Go QUIC Mesh**: Userland P2P QUIC mesh with Ed25519 + post-quantum mTLS 1.3, LAN mDNS discovery, QR/SAS pairing, HLC + Negentropy offline sync, LeaseEpoch failover, and portless `pebble ssh` (StreamSSH). No OS TUN driver or external VPN required.
+- **Zero-Proxy Credential Isolation**: CLI OAuth sessions and API keys stay strictly on the peer where you authenticated; config writes preserve `${VAR}` references on disk.
+- **Post-Quantum Pebble Vault & MCP**: Passwordless OS Keychain/Keystore auto-unlock, per-item HKDF-SHA512 + XChaCha20-Poly1305 encryption, X25519 + ML-KEM-1024 hybrid KEM keyring sync, and least-privilege `pebble mcp --vault` / `0600` TTL secret injection so secrets never enter LLM context.
+- **Git Worktree Ripples**: Parallel sub-bots in isolated Git worktrees with live per-task diffs, test verification, and one-click Land All or Rollback.
+- **Non-Intrusive 4K60 Remote Desktop v2**: ScreenCaptureKit / NVENC hardware encoding over QUIC RFC 9221 Datagrams, preferring isolated browsers and virtual displays, yielding to user mouse/keyboard via HID idle-yield leases, and pausing for 2FA takeover.
+- **Native Clients**: macOS (SwiftUI, menu bar launcher, Liquid Glass), iOS & iPadOS (SwiftUI, Dynamic Island Live Activities), Android (Kotlin + Jetpack Compose Material 3), Linux/Windows CLI, and zero-CDN embedded React Web UI.
+
+## Architecture Documentation
+
+- [Peer Capability Mesh](https://github.com/jarvisluk/Pebble-Bot/blob/main/docs/peer-capability-mesh.md): Pure-Go QUIC mesh, Ed25519 + post-quantum mTLS, zero-proxy routing, StreamSSH, and LeaseEpoch failover.
+- [Pebble Vault](https://github.com/jarvisluk/Pebble-Bot/blob/main/docs/vault.md): Post-quantum credential vault (ML-KEM-1024, XChaCha20-Poly1305), external host agent access, and `pebble mcp --vault`.
+- [Remote Desktop v2](https://github.com/jarvisluk/Pebble-Bot/blob/main/docs/remote-desktop-v2.md): Hardware-encoded 4K60 video over QUIC RFC 9221 Datagrams and mobile trackpad control.
+- [Computer Use Architecture](https://github.com/jarvisluk/Pebble-Bot/blob/main/docs/computer-use-architecture.md): Scoped 4-tool allowlist, HID idle-yield leases, isolated browsers, and 2FA takeover flow.
+- [Memory System](https://github.com/jarvisluk/Pebble-Bot/blob/main/docs/memory-system.md): File-first Markdown memory (`MEMORY.md`), SQLite FTS5 + local GGUF/Mesh embeddings, and daily Dream consolidation.
+- [Project Git Sync](https://github.com/jarvisluk/Pebble-Bot/blob/main/docs/project-git-sync.md): Cross-device repository registration (`AllowedProjects`) and Git worktree synchronization.
