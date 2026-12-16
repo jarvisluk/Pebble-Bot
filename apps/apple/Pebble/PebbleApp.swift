@@ -910,31 +910,18 @@ struct RootView: View {
                                 }
                             }
                         }.frame(minWidth: 0, minHeight: 0)
-                        ZStack {
-                            NavigationStack {
-                                detailBody
-                                    .environment(\.hubWindowVisible, workspaceVisible)
-                            }
-                            .opacity(showingDetailOverlay ? 0 : 1)
-                            .allowsHitTesting(!showingDetailOverlay)
-                            .accessibilityHidden(showingDetailOverlay)
-
+                        NavigationStack {
                             Group {
                                 if let infoId = activeBotInfoId {
-                                    NavigationStack {
-                                        BotInfoSheet(botId: infoId)
-                                            .id(infoId)
-                                    }
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                    .background(palette.page.ignoresSafeArea())
-                                    .transition(settingsDetailTransition)
+                                    BotInfoSheet(botId: infoId)
+                                        .id(infoId)
+                                        .transition(settingsDetailTransition)
                                 } else if router.inSettings {
-                                    NavigationStack {
-                                        SettingsView(tab: router.settingsTab ?? .general)
-                                    }
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                    .background(palette.page.ignoresSafeArea())
-                                    .transition(settingsDetailTransition)
+                                    SettingsView(tab: router.settingsTab ?? .general)
+                                        .transition(settingsDetailTransition)
+                                } else {
+                                    detailBody
+                                        .environment(\.hubWindowVisible, workspaceVisible)
                                 }
                             }
                             .animation(detailMotion, value: showingDetailOverlay)
