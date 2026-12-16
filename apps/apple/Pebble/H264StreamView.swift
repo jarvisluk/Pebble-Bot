@@ -501,7 +501,7 @@ final class H264StreamController {
                 let ts = Int64(Date().timeIntervalSince1970 * 1000); ws.send(.string("{\"type\":\"ping\",\"ts\":\(ts)}")) { _ in }
             }
         }
-        if !hadFirstFrameInCurrentGen { hadFirstFrameInCurrentGen = true; if attemptStartedAt > 0 { let ms = max(0, Int((CFAbsoluteTimeGetCurrent() - attemptStartedAt) * 1000)); ClientDiagnosticsLogger.shared.log(ms >= 1500 ? "warn" : "info", category: "perf", "video_first_frame (\(ms)ms)", fields: ["firstFrameMs": "\(ms)", "codec": meta?.codec ?? "", "backend": meta?.backend ?? "", "v2": isV2Mode ? "true" : "false"]) } }; epochNeedsFirstFrame = false; if !connected { connected = true }; if !error.isEmpty { error = "" }; callbacks.onFirstFrame?(attemptId)
+        if !hadFirstFrameInCurrentGen { hadFirstFrameInCurrentGen = true; if attemptStartedAt > 0 { let ms = max(0, Int((CFAbsoluteTimeGetCurrent() - attemptStartedAt) * 1000)); ClientDiagnosticsLogger.shared.log(ms >= 1500 ? "warn" : "info", category: "perf", "video_first_frame (\(ms)ms)", fields: ["firstFrameMs": "\(ms)", "codec": meta?.codec ?? "", "preset": meta?.preset ?? "", "v2": isV2Mode ? "true" : "false"]) } }; epochNeedsFirstFrame = false; if !connected { connected = true }; if !error.isEmpty { error = "" }; callbacks.onFirstFrame?(attemptId)
     }
     private func handleDecodeFailure(detail: String, gen: Int, attemptId: Int) {
         guard generation == gen else { return }; lastErrorCode = "decoder_failed"
