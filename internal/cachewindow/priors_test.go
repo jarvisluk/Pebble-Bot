@@ -32,8 +32,17 @@ func TestLookupPrior(t *testing.T) {
 }
 func TestResolveTTLPriorityChain(t *testing.T) {
 	codexTarget, claudeTarget, unknownTarget := NormalizeTarget("codex", "openai", "gpt-5.4", ""), NormalizeTarget("claude", "anthropic", "claude-sonnet-4-6", ""), NormalizeTarget("custom", "unknown", "m1", "")
+	// Manual TTL takes precedence over 1h response header, and preserves prior CacheMode.
 	res := ResolveTTL(ResolveTTLInput{Target: claudeTarget, SessionCacheTTLSec: 3600, ManualTTLSec: 600, Profile: Profile{Status: StatusProbed, EstimatedTTLSec: 300}, FallbackTTLSec: 300})
-	tbFailIf(t, res.TTLSec != 3600 || res.Source != TTLSourceResponse1h, "expected response_1h 3600s, got %+v", res)
+	tbFailIf(t, res.TTLSec != 600 || res.Source != TTLSourceManual || res.CacheMode != CacheModeExplicit, "expected manual 600s, got %+v", res)
+	resManualImplicit := ResolveTTL(ResolveTTLInput{Target: codexTarget, SessionCacheTTLSec: 3600, ManualTTLSec: 600, FallbackTTLSec: 300})
+	tbFailIf(t, resManualImplicit.TTLSec != 600 || resManualImplicit.Source != TTLSourceManual || resManualImplicit.CacheMode != CacheModeImplicit, "manual TTL must not promote implicit target to explicit: %+v", resManualImplicit)
+	// Without manual TTL, >=1h response TTL takes precedence over probed profile.
+	res = ResolveTTL(ResolveTTLInput{Target: claudeTarget, SessionCacheTTLSec: 3600, Profile: Profile{Status: StatusProbed, LowerBoundSec: 310, EstimatedTTLSec: 310}, FallbackTTLSec: 300})
+	tbFailIf(t, res.TTLSec != 3600 || res.Source != TTLSourceResponse1h || res.CacheMode != CacheModeExplicit, "expected response_1h 3600s, got %+v", res)
+	// Non-1h response TTL (<3600s) uses TTLSourceResponse instead of TTLSourceResponse1h.
+	resShortResp := ResolveTTL(ResolveTTLInput{Target: claudeTarget, SessionCacheTTLSec: 300, FallbackTTLSec: 300})
+	tbFailIf(t, resShortResp.TTLSec != 300 || resShortResp.Source != TTLSourceResponse, "expected response 300s (not response_1h), got %+v", resShortResp)
 	res = ResolveTTL(ResolveTTLInput{Target: claudeTarget, ManualTTLSec: 900, Profile: Profile{Status: StatusProbed, EstimatedTTLSec: 300}, FallbackTTLSec: 300})
 	tbFailIf(t, res.TTLSec != 900 || res.Source != TTLSourceManual, "expected manual 900s, got %+v", res)
 	res = ResolveTTL(ResolveTTLInput{Target: claudeTarget, Profile: Profile{Status: StatusProbed, LowerBoundSec: 310, UpperBoundSec: 330, EstimatedTTLSec: 310}, FallbackTTLSec: 300})
@@ -132,4 +141,106 @@ func TestCacheModeAndShortIdleImplicitMissGuard(t *testing.T) {
 	claudeTarget := NormalizeTarget("claude", "anthropic", "claude-sonnet-4-6", "")
 	profClaude := RecomputeProfileForTarget(claudeTarget, shortImplicitMisses, now)
 	tbFailIf(t, profClaude.UpperBoundSec != 25, "expected explicit target to retain passive upper bound 25s, got %+v", profClaude)
+}
+
+func TestLookupPriorBedrockVertexMultiProviderAndAgyFixes(t *testing.T) {
+	// OpenCode real Bedrock & Vertex provider IDs.
+	for _, tgt := range []Target{
+		NormalizeTarget("opencode", "amazon-bedrock", "anthropic.claude-sonnet-4-6", ""),
+		NormalizeTarget("opencode", "amazon-bedrock", "us.anthropic.claude-3-7-sonnet-20250219-v1:0", ""),
+		NormalizeTarget("opencode", "google-vertex", "claude-sonnet-4-6", ""),
+		NormalizeTarget("opencode", "google-vertex-anthropic", "claude-opus-4-6", ""),
+		NormalizeTarget("claude", "anthropic", "sonnet:high", ""),
+		NormalizeTarget("claude", "anthropic", "opus:max", ""),
+		NormalizeTarget("claude", "anthropic", "haiku:low", ""),
+	} {
+		p := LookupPrior(tgt)
+		tbFailIf(t, !p.Known || p.CacheMode != CacheModeExplicit, "expected known explicit prior for %+v, got %+v", tgt, p)
+	}
+
+	// Vertex / google-vertex non-Claude models route to google implicit prior (Known: true).
+	for _, tgt := range []Target{
+		NormalizeTarget("opencode", "vertex", "gemini-2.5-pro", ""),
+		NormalizeTarget("opencode", "google-vertex", "gemini-2.5-pro", ""),
+		NormalizeTarget("opencode", "google-vertex", "publishers/google/models/gemini-2.5-pro", ""),
+		NormalizeTarget("pi", "vertex", "publishers/google/models/gemini-2.5-flash", ""),
+	} {
+		p := LookupPrior(tgt)
+		tbFailIf(t, !p.Known || p.CacheMode != CacheModeImplicit || p.ReadCostFactor != 0.25 || p.TTLSec != DefaultShortPriorTTLSec, "expected google implicit prior for %+v, got %+v", tgt, p)
+	}
+
+	// Multi-provider harnesses with empty/default provider + bare Claude model must stay implicit.
+	for _, tgt := range []Target{
+		NormalizeTarget("opencode", "", "claude-sonnet-4-6", ""),
+		NormalizeTarget("pi", "", "claude-opus-4-6", ""),
+		{Harness: "opencode", Provider: "", Model: "claude-sonnet-4-6"},
+		{Harness: "opencode", Provider: defaultProvider, Model: "claude-sonnet-4-6"},
+		{Harness: "pi", Provider: defaultProvider, Model: "claude-haiku-4-5"},
+	} {
+		p := LookupPrior(tgt)
+		tbFailIf(t, !p.Known || p.CacheMode != CacheModeImplicit || p.ReadCostFactor != 0.10 || p.WriteCostFactor != 1.25, "expected implicit anthropic-base prior for %+v, got %+v", tgt, p)
+	}
+
+	// Single-provider claude harness remains explicit with anthropic or empty provider.
+	for _, tgt := range []Target{
+		NormalizeTarget("claude", "anthropic", "claude-sonnet-4-6", ""),
+		NormalizeTarget("claude", "", "claude-sonnet-4-6", ""),
+		{Harness: "claude", Provider: "", Model: "claude-sonnet-4-6"},
+	} {
+		p := LookupPrior(tgt)
+		tbFailIf(t, !p.Known || p.CacheMode != CacheModeExplicit, "expected explicit prior for claude %+v, got %+v", tgt, p)
+	}
+
+	// agy must always be implicit even for Claude models or anthropic/bedrock/vertex providers.
+	for _, tgt := range []Target{
+		NormalizeTarget("agy", "anthropic", "claude-opus-4-6", ""),
+		NormalizeTarget("agy", "", "claude-sonnet-4-6", ""),
+		NormalizeTarget("agy", "vertex", "claude-opus-4-6", ""),
+		NormalizeTarget("agy", "bedrock", "claude-opus-4-6", ""),
+	} {
+		p := LookupPrior(tgt)
+		tbFailIf(t, p.CacheMode != CacheModeImplicit || HasDeterministicTTL(tgt) || !p.TelemetrySupported, "expected implicit telemetry-supported prior for agy %+v, got %+v", tgt, p)
+	}
+
+	// Foundry / custom providers fall back to implicit.
+	for _, tgt := range []Target{
+		NormalizeTarget("claude", "foundry", "claude-sonnet-4-6", ""),
+		NormalizeTarget("claude", "custom", "claude-sonnet-4-6", ""),
+	} {
+		p := LookupPrior(tgt)
+		tbFailIf(t, p.CacheMode != CacheModeImplicit || HasDeterministicTTL(tgt), "expected implicit prior for %+v, got %+v", tgt, p)
+	}
+}
+
+func TestIsClaudeModelTokenBoundaries(t *testing.T) {
+	wantTrue := []string{
+		"claude-sonnet-4-6",
+		"anthropic.claude-sonnet-4-6",
+		"us.anthropic.claude-3-7-sonnet-20250219-v1:0",
+		"anthropic/claude-opus-4-6",
+		"vertex:claude-sonnet-4-6",
+		"sonnet",
+		"sonnet-4-6",
+		"opus[1m]",
+		"sonnet:high",
+		"opus:max",
+		"haiku:low",
+	}
+	for _, m := range wantTrue {
+		tbFailIf(t, !isClaudeModelToken(m), "expected isClaudeModelToken(%q) = true", m)
+	}
+	wantFalse := []string{
+		"",
+		"default",
+		"my-notclaude-model",
+		"nonclaude-v1",
+		"foo-claude-clone",
+		"gemini-2.5-pro",
+		"sonneteer",
+		"opuscule",
+		"haikus",
+	}
+	for _, m := range wantFalse {
+		tbFailIf(t, isClaudeModelToken(m), "expected isClaudeModelToken(%q) = false", m)
+	}
 }

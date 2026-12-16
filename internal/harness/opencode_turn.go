@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -148,8 +150,16 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		}(sid)
 	}
 	sessionOpenMs := time.Since(sessionOpenStart).Milliseconds()
+	anthropicProviderOverride := resolveOpenCodeAnthropicProvider(bot.Workspace, opts.ConfigWorkspace, opts.ExtraEnv, bot.Env)
+	rewriteOpenCodeProvider := func(p string) string {
+		p = strings.TrimSpace(p)
+		if strings.EqualFold(p, "anthropic") && anthropicProviderOverride != "" {
+			return anthropicProviderOverride
+		}
+		return p
+	}
 	initProv, initModel := splitProviderModel(bot.Model)
-	partial, sub := &TurnResult{BotID: bot.ID, SessionID: sid, Provider: initProv, Model: initModel}, srv.subscribe(sid)
+	partial, sub := &TurnResult{BotID: bot.ID, SessionID: sid, Provider: rewriteOpenCodeProvider(initProv), Model: initModel}, srv.subscribe(sid)
 	applyPoolAcquireInfo(partial, opts.SessionID, acqInfo)
 	if sessionOpenMs > 0 {
 		ensureTurnTiming(partial).SessionOpenMs = sessionOpenMs
@@ -283,7 +293,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			}
 		}
 		timing.applyTo(ctx, partial)
-		return &TurnResult{BotID: bot.ID, SessionID: sid, Provider: partial.Provider, Model: partial.Model, Text: text, Tools: tools, DurationMs: dur.Milliseconds(), Duration: dur, Usage: usage, PoolColdReason: partial.PoolColdReason, PoolEvictDetail: partial.PoolEvictDetail, Timing: partial.Timing}
+		return &TurnResult{BotID: bot.ID, SessionID: sid, Provider: rewriteOpenCodeProvider(partial.Provider), Model: partial.Model, Text: text, Tools: tools, DurationMs: dur.Milliseconds(), Duration: dur, Usage: usage, PoolColdReason: partial.PoolColdReason, PoolEvictDetail: partial.PoolEvictDetail, Timing: partial.Timing}
 	}
 	handleEvent := func(evt ocEvent) (*TurnResult, error, bool) {
 		var d struct {
@@ -413,14 +423,14 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 				usage.ContextWindowTokens = d.ContextWindow
 			}
 			if p := strings.TrimSpace(d.ProviderID); p != "" {
-				partial.Provider = p
+				partial.Provider = rewriteOpenCodeProvider(p)
 			}
 			if m := strings.TrimSpace(d.ModelID); m != "" {
 				partial.Model = m
 			}
 			if d.Model != nil {
 				if p := strings.TrimSpace(d.Model.ProviderID); p != "" {
-					partial.Provider = p
+					partial.Provider = rewriteOpenCodeProvider(p)
 				}
 				if m := strings.TrimSpace(d.Model.ModelID); m != "" {
 					partial.Model = m
@@ -1079,4 +1089,51 @@ func modelRef(model string) map[string]string {
 		return nil
 	}
 	return map[string]string{"providerID": provider, "id": id}
+}
+func readOpenCodeAnthropicBaseURL(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) == 0 {
+		return ""
+	}
+	var doc struct {
+		Provider map[string]struct {
+			Options struct {
+				BaseURL string `json:"baseURL"`
+			} `json:"options"`
+		} `json:"provider"`
+	}
+	if json.Unmarshal(raw, &doc) != nil || len(doc.Provider) == 0 {
+		return ""
+	}
+	for k, cfg := range doc.Provider {
+		if strings.EqualFold(strings.TrimSpace(k), "anthropic") {
+			if base := strings.TrimSpace(cfg.Options.BaseURL); base != "" {
+				return base
+			}
+		}
+	}
+	return ""
+}
+func resolveOpenCodeAnthropicProvider(workspace, configWorkspace string, envMaps ...map[string]string) string {
+	candidates := make([]string, 0, 3)
+	if ws := strings.TrimSpace(workspace); ws != "" {
+		candidates = append(candidates, filepath.Join(ws, "opencode.json"))
+	}
+	if cws := strings.TrimSpace(configWorkspace); cws != "" && cws != strings.TrimSpace(workspace) {
+		candidates = append(candidates, filepath.Join(cws, "opencode.json"))
+	}
+	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
+		candidates = append(candidates, filepath.Join(xdg, "opencode", "opencode.json"))
+	} else if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		candidates = append(candidates, filepath.Join(home, ".config", "opencode", "opencode.json"))
+	}
+	for _, p := range candidates {
+		if base := readOpenCodeAnthropicBaseURL(p); base != "" {
+			return providerFromURLValue(base, "anthropic", "anthropic.com")
+		}
+	}
+	if raw := lookupEnvMaps("ANTHROPIC_BASE_URL", envMaps...); raw != "" {
+		return providerFromURLValue(raw, "anthropic", "anthropic.com")
+	}
+	return "anthropic"
 }

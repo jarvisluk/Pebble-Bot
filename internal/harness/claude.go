@@ -602,7 +602,7 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 		dropProc()
 		return nil, wrapClaudeResumeError(opts, acqInfo.Reused, false, fmt.Errorf("claude process: %w", err), detail)
 	}
-	partial := &TurnResult{BotID: bot.ID, SessionID: opts.SessionID, Provider: claudeProviderFromEnv(opts.ExtraEnv, bot.Env), Model: strings.TrimSpace(bot.Model)}
+	partial := &TurnResult{BotID: bot.ID, SessionID: opts.SessionID, Provider: claudeProviderFromEnvWithWorkspace(bot.Workspace, opts.ExtraEnv, bot.Env), Model: strings.TrimSpace(bot.Model)}
 	applyPoolAcquireInfo(partial, opts.SessionID, acqInfo)
 	timing := newTurnTimingTracker(started)
 	var runtimeModel string
