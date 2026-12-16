@@ -2,7 +2,7 @@ package cachewindow
 
 import "strings"
 
-const TTLSourceResponse1h, TTLSourceManual, TTLSourceProbed, TTLSourceLearned, TTLSourcePrior, TTLSourceFallback, Explicit1hCacheTTLSec, MinCacheWrite1hTokens, DefaultShortPriorTTLSec, DefaultLongPriorTTLSec = "response_1h", "manual", "probed", "learned", "prior", "fallback", 3600, 1024, 300, 3600
+const TTLSourceResponse1h, TTLSourceResponse, TTLSourceManual, TTLSourceProbed, TTLSourceLearned, TTLSourcePrior, TTLSourceFallback, Explicit1hCacheTTLSec, MinCacheWrite1hTokens, DefaultShortPriorTTLSec, DefaultLongPriorTTLSec = "response_1h", "response", "manual", "probed", "learned", "prior", "fallback", 3600, 1024, 300, 3600
 const ExplorationMaxContextToken, ExplorationCadence = 80000, 5
 
 type CacheMode string
@@ -60,9 +60,11 @@ func LookupPrior(target Target) PriorSpec {
 		return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: 0.25, WriteCostFactor: 1.00, Write1hCostFactor: 1.00, CacheMode: CacheModeImplicit, TelemetrySupported: false, Known: true}
 	}
 	resolvedProvider := p
+	inferredFromModel := false
 	if resolvedProvider == "" || resolvedProvider == defaultProvider {
 		if inferred := inferProviderFromModelPrefix(m); inferred != "" {
 			resolvedProvider = inferred
+			inferredFromModel = true
 		} else {
 			resolvedProvider = inferDefaultProvider(h, m)
 		}
@@ -73,18 +75,29 @@ func LookupPrior(target Target) PriorSpec {
 	switch resolvedProvider {
 	case "anthropic":
 		if m == "" || m == defaultModel || isClaudeModelToken(m) {
-			return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: 0.10, WriteCostFactor: 1.25, Write1hCostFactor: 2.00, CacheMode: CacheModeExplicit, TelemetrySupported: true, Known: true}
+			mode := CacheModeExplicit
+			if h == "agy" || (inferredFromModel && h != "claude") {
+				mode = CacheModeImplicit
+			}
+			return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: 0.10, WriteCostFactor: 1.25, Write1hCostFactor: 2.00, CacheMode: mode, TelemetrySupported: true, Known: true}
 		}
 		if inferred := inferProviderFromModelPrefix(m); inferred != "" && inferred != "anthropic" {
 			return lookupImplicitProviderPrior(h, inferred, m)
 		}
 		return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: keepCachedCostFactor, WriteCostFactor: missWriteCostFactor, Write1hCostFactor: 2.00, CacheMode: CacheModeImplicit, TelemetrySupported: h == "claude" || h == "pi" || h == "opencode" || h == "codex" || h == "agy" || h == "dsh", Known: false}
-	case "bedrock", "vertex":
+	case "bedrock", "amazon-bedrock", "vertex", "google-vertex", "google-vertex-anthropic":
 		if isClaudeModelToken(m) || ((m == "" || m == defaultModel) && h == "claude") {
-			return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: 0.10, WriteCostFactor: 1.25, Write1hCostFactor: 2.00, CacheMode: CacheModeExplicit, TelemetrySupported: true, Known: true}
+			mode := CacheModeExplicit
+			if h == "agy" {
+				mode = CacheModeImplicit
+			}
+			return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: 0.10, WriteCostFactor: 1.25, Write1hCostFactor: 2.00, CacheMode: mode, TelemetrySupported: true, Known: true}
 		}
 		if inferred := inferProviderFromModelPrefix(m); inferred != "" && inferred != "anthropic" {
 			return lookupImplicitProviderPrior(h, inferred, m)
+		}
+		if resolvedProvider == "vertex" || resolvedProvider == "google-vertex" {
+			return lookupImplicitProviderPrior(h, "google", m)
 		}
 		return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: keepCachedCostFactor, WriteCostFactor: missWriteCostFactor, Write1hCostFactor: 2.00, CacheMode: CacheModeImplicit, TelemetrySupported: h == "claude" || h == "pi" || h == "opencode" || h == "codex" || h == "agy" || h == "dsh", Known: false}
 	case "deepseek", "openai", "google", "gemini":
@@ -100,11 +113,11 @@ func isClaudeModelToken(model string) bool {
 	if m == "" || m == defaultModel {
 		return false
 	}
-	if strings.Contains(m, "claude") {
+	if strings.HasPrefix(m, "claude") || strings.Contains(m, ".claude") || strings.Contains(m, "/claude") || strings.Contains(m, ":claude") {
 		return true
 	}
 	for _, alias := range []string{"sonnet", "opus", "haiku"} {
-		if m == alias || strings.HasPrefix(m, alias+"-") || strings.HasPrefix(m, alias+"[") {
+		if m == alias || strings.HasPrefix(m, alias+"-") || strings.HasPrefix(m, alias+"[") || strings.HasPrefix(m, alias+":") {
 			return true
 		}
 	}
@@ -137,16 +150,16 @@ func ResolveTTL(in ResolveTTLInput) ResolvedTTL {
 	prior, fallback := LookupPrior(in.Target), in.FallbackTTLSec
 	zzSet(fallback <= 0, &fallback, DefaultFallbackTTLSec)
 	base := ResolvedTTL{ReadCostFactor: prior.ReadCostFactor, WriteCostFactor: prior.WriteCostFactor, CacheMode: prior.CacheMode, TelemetrySupported: prior.TelemetrySupported}
+	if in.ManualTTLSec > 0 {
+		base.TTLSec = clampMinTTL(in.ManualTTLSec, fallback)
+		base.Source = TTLSourceManual
+		return base
+	}
 	if in.SessionCacheTTLSec >= Explicit1hCacheTTLSec {
 		base.TTLSec, base.Source, base.CacheMode = in.SessionCacheTTLSec, TTLSourceResponse1h, CacheModeExplicit
 		if prior.Write1hCostFactor > 0 {
 			base.WriteCostFactor = prior.Write1hCostFactor
 		}
-		return base
-	}
-	if in.ManualTTLSec > 0 {
-		base.TTLSec = clampMinTTL(in.ManualTTLSec, fallback)
-		base.Source = TTLSourceManual
 		return base
 	}
 	baselineFallback, baselineSource := fallback, TTLSourceFallback
@@ -164,7 +177,7 @@ func ResolveTTL(in ResolveTTLInput) ResolvedTTL {
 	}
 	if in.SessionCacheTTLSec > 0 {
 		base.TTLSec = clampMinTTL(in.SessionCacheTTLSec, fallback)
-		base.Source = TTLSourceResponse1h
+		base.Source = TTLSourceResponse
 		return base
 	}
 	base.TTLSec, base.Source = baselineFallback, baselineSource
