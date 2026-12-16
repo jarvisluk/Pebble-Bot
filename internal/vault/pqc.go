@@ -475,8 +475,11 @@ func (kr *Keyring) ExportSignedKEMPublic(id *mesh.Identity) (SignedKEMPublic, er
 	return out, nil
 }
 func VerifySignedKEMPublic(bundle SignedKEMPublic, pqPub *mldsa.PublicKey) error {
-	if bundle.Signature == nil || bundle.PeerID == "" || pqPub == nil {
+	if pqPub == nil {
 		return nil
+	}
+	if bundle.PeerID == "" || bundle.Signature == nil {
+		return fmt.Errorf("%w: missing peerId or signature", ErrInvalidSignature)
 	}
 	peerID, err := mesh.ParsePeerID(bundle.PeerID)
 	if err != nil {
@@ -535,7 +538,10 @@ func (kr *Keyring) CreateKeyGrantsForPeer(recipientPub HybridKEMPublic, toPeerID
 	return grants, nil
 }
 func (kr *Keyring) AcceptKeyGrant(g VaultKeyGrant, senderPQPub *mldsa.PublicKey) (bool, error) {
-	if g.FromPeerID != "" && g.Signature != nil && senderPQPub != nil {
+	if senderPQPub != nil {
+		if g.FromPeerID == "" || g.Signature == nil {
+			return false, fmt.Errorf("%w: missing fromPeerId or signature", ErrInvalidSignature)
+		}
 		senderPeer, err := mesh.ParsePeerID(g.FromPeerID)
 		if err != nil {
 			return false, err

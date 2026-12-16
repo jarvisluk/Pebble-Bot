@@ -245,7 +245,12 @@ func OpenArchive(raw []byte, passphrase string, kr *Keyring) (ArchivePayload, er
 		if af.Plain == nil {
 			return ArchivePayload{}, ErrInvalidArchive
 		}
-		return *af.Plain, nil
+		if af.Signature != nil && strings.TrimSpace(af.PayloadSHA512) == "" {
+			return ArchivePayload{}, fmt.Errorf("%w: signed plain archive missing payloadSha512", ErrInvalidArchive)
+		}
+		if plainBytes, err = json.Marshal(*af.Plain); err != nil {
+			return ArchivePayload{}, fmt.Errorf("%w: %v", ErrInvalidArchive, err)
+		}
 	default:
 		return ArchivePayload{}, fmt.Errorf("%w: unsupported mode %q", ErrInvalidArchive, af.Mode)
 	}
