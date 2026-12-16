@@ -15,15 +15,55 @@ import (
 	"time"
 )
 
+const maxMirrorInspectCacheSize = 256
+
+type mirrorInspectCacheKey struct {
+	projectID    string
+	refNamespace string
+}
+
+type mirrorInspectCacheEntry struct {
+	fingerprint string
+	status      *MirrorStatus
+}
+
+type mirrorInspectWaiter struct {
+	done        chan struct{}
+	fingerprint string
+	status      *MirrorStatus
+	err         error
+}
+
 type MirrorManager struct {
-	mirrorsDir string
-	mu         sync.Mutex
-	locks      map[string]*sync.Mutex
-	configured map[string]bool
+	mirrorsDir      string
+	mu              sync.Mutex
+	locks           map[string]*sync.Mutex
+	configured      map[string]bool
+	inspectCacheMu  sync.Mutex
+	inspectCache    map[mirrorInspectCacheKey]mirrorInspectCacheEntry
+	inspectInFlight map[mirrorInspectCacheKey]*mirrorInspectWaiter
 }
 
 func NewMirrorManager(mirrorsDir string) *MirrorManager {
-	return &MirrorManager{mirrorsDir: filepath.Clean(strings.TrimSpace(mirrorsDir)), locks: make(map[string]*sync.Mutex), configured: make(map[string]bool)}
+	return &MirrorManager{
+		mirrorsDir:      filepath.Clean(strings.TrimSpace(mirrorsDir)),
+		locks:           make(map[string]*sync.Mutex),
+		configured:      make(map[string]bool),
+		inspectCache:    make(map[mirrorInspectCacheKey]mirrorInspectCacheEntry),
+		inspectInFlight: make(map[mirrorInspectCacheKey]*mirrorInspectWaiter),
+	}
+}
+func (m *MirrorManager) InvalidateInspectCache(projectID string) {
+	if m == nil {
+		return
+	}
+	m.inspectCacheMu.Lock()
+	for k := range m.inspectCache {
+		if k.projectID == projectID {
+			delete(m.inspectCache, k)
+		}
+	}
+	m.inspectCacheMu.Unlock()
 }
 func NewMirrorManagerFromStateDir(stateDir string) *MirrorManager {
 	return NewMirrorManager(filepath.Join(strings.TrimSpace(stateDir), "mirrors"))
@@ -115,6 +155,7 @@ func (m *MirrorManager) DeleteMirror(projectID string) error {
 	m.mu.Lock()
 	delete(m.configured, mirrorPath)
 	m.mu.Unlock()
+	m.InvalidateInspectCache(projectID)
 	if err := os.RemoveAll(mirrorPath); err != nil && !os.IsNotExist(err) {
 		return err
 	}
@@ -228,6 +269,7 @@ func (m *MirrorManager) fetchUpstreamInternal(ctx context.Context, projectID, up
 		}
 	}
 	afterDigest, branches, tags := mirrorPrefixDigest(ctx, mirrorPath, UpstreamRefsPrefix), listPrefixRefNames(ctx, mirrorPath, "refs/upstream/heads"), listPrefixRefNames(ctx, mirrorPath, "refs/upstream/tags")
+	m.InvalidateInspectCache(projectID)
 	zzIf(defaultBranch == "", func() { defaultBranch = guessDefaultBranch(branches) })
 	rootCommit := detectMirrorRootCommit(ctx, mirrorPath, defaultBranch)
 	return &UpstreamFetchResult{ProjectID: projectID, UpstreamURL: SanitizeURL(effectiveURL), DefaultBranch: defaultBranch, RootCommit: rootCommit, BranchCount: len(branches), TagCount: len(tags), Changed: beforeDigest != afterDigest, UpdatedAt: time.Now().UTC().Format(time.RFC3339)}, nil
@@ -417,6 +459,69 @@ type MirrorStatus struct {
 	Comparisons   []BranchComparison   `json:"comparisons,omitempty"`
 }
 
+func cloneMirrorStatus(src *MirrorStatus) *MirrorStatus {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	if src.Upstream != nil {
+		up := *src.Upstream
+		if src.Upstream.Branches != nil {
+			up.Branches = append([]RefInfo(nil), src.Upstream.Branches...)
+		}
+		if src.Upstream.Tags != nil {
+			up.Tags = append([]RefInfo(nil), src.Upstream.Tags...)
+		}
+		cp.Upstream = &up
+	}
+	if src.Nodes != nil {
+		cp.Nodes = make([]NodeMirrorState, len(src.Nodes))
+		for i, n := range src.Nodes {
+			ncp := n
+			if n.Branches != nil {
+				ncp.Branches = append([]RefInfo(nil), n.Branches...)
+			}
+			if n.Tags != nil {
+				ncp.Tags = append([]RefInfo(nil), n.Tags...)
+			}
+			if n.WIPRefs != nil {
+				ncp.WIPRefs = append([]RefInfo(nil), n.WIPRefs...)
+			}
+			cp.Nodes[i] = ncp
+		}
+	}
+	if src.Comparisons != nil {
+		cp.Comparisons = make([]BranchComparison, len(src.Comparisons))
+		for i, c := range src.Comparisons {
+			ccp := c
+			if c.Nodes != nil {
+				ccp.Nodes = append([]BranchNodeComparison(nil), c.Nodes...)
+			}
+			cp.Comparisons[i] = ccp
+		}
+	}
+	return &cp
+}
+func computeMirrorInspectFingerprint(mirrorPath, ns string) (string, bool) {
+	refsDigest, ok := computeRefsDigestFast(mirrorPath, []string{ns, UpstreamRefsPrefix, "refs/heads"})
+	if !ok {
+		return "", false
+	}
+	var upHeadRaw string
+	if raw, err := os.ReadFile(filepath.Join(mirrorPath, "refs", "upstream", "HEAD")); err == nil {
+		upHeadRaw = strings.TrimSpace(string(raw))
+	}
+	var cfgMTime, cfgSize int64
+	if fi, err := os.Stat(filepath.Join(mirrorPath, "config")); err == nil {
+		cfgMTime = fi.ModTime().UnixNano()
+		cfgSize = fi.Size()
+	}
+	var headRaw string
+	if raw, err := os.ReadFile(filepath.Join(mirrorPath, "HEAD")); err == nil {
+		headRaw = strings.TrimSpace(string(raw))
+	}
+	return fmt.Sprintf("%s\x00%s\x00%s\x00%d:%d\x00%s", ns, refsDigest, upHeadRaw, cfgMTime, cfgSize, headRaw), true
+}
 func (m *MirrorManager) InspectMirror(ctx context.Context, projectID string) (*MirrorStatus, error) {
 	return m.InspectMirrorWithNamespace(ctx, projectID, DefaultRefNamespace)
 }
@@ -429,11 +534,64 @@ func (m *MirrorManager) InspectMirrorWithNamespace(ctx context.Context, projectI
 	if err != nil {
 		return nil, err
 	}
-	status := &MirrorStatus{ProjectID: projectID, Nodes: []NodeMirrorState{}}
 	if _, err := os.Stat(filepath.Join(mirrorPath, "HEAD")); os.IsNotExist(err) {
-		return status, nil
+		m.InvalidateInspectCache(projectID)
+		return &MirrorStatus{ProjectID: projectID, Nodes: []NodeMirrorState{}}, nil
 	}
-	status.Exists = true
+	cacheKey := mirrorInspectCacheKey{projectID: projectID, refNamespace: ns}
+	fp, fpOK := computeMirrorInspectFingerprint(mirrorPath, ns)
+	var wait *mirrorInspectWaiter
+	if fpOK {
+		m.inspectCacheMu.Lock()
+		if ent, hit := m.inspectCache[cacheKey]; hit && ent.fingerprint == fp {
+			cached := cloneMirrorStatus(ent.status)
+			m.inspectCacheMu.Unlock()
+			return cached, nil
+		}
+		if pending, ok := m.inspectInFlight[cacheKey]; ok && pending.fingerprint == fp {
+			m.inspectCacheMu.Unlock()
+			select {
+			case <-pending.done:
+				if pending.err != nil {
+					return nil, pending.err
+				}
+				return cloneMirrorStatus(pending.status), nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		if m.inspectInFlight == nil {
+			m.inspectInFlight = make(map[mirrorInspectCacheKey]*mirrorInspectWaiter)
+		}
+		wait = &mirrorInspectWaiter{done: make(chan struct{}), fingerprint: fp}
+		m.inspectInFlight[cacheKey] = wait
+		m.inspectCacheMu.Unlock()
+	}
+	status, inspectErr := inspectMirrorUncached(ctx, mirrorPath, projectID, ns)
+	if wait != nil {
+		var cachedCopy *MirrorStatus
+		if inspectErr == nil {
+			cachedCopy = cloneMirrorStatus(status)
+		}
+		wait.status, wait.err = cachedCopy, inspectErr
+		m.inspectCacheMu.Lock()
+		if inspectErr == nil {
+			if m.inspectCache == nil {
+				m.inspectCache = make(map[mirrorInspectCacheKey]mirrorInspectCacheEntry)
+			}
+			zzIf(len(m.inspectCache) >= maxMirrorInspectCacheSize, func() { clear(m.inspectCache) })
+			m.inspectCache[cacheKey] = mirrorInspectCacheEntry{fingerprint: fp, status: cachedCopy}
+		}
+		if m.inspectInFlight[cacheKey] == wait {
+			delete(m.inspectInFlight, cacheKey)
+		}
+		close(wait.done)
+		m.inspectCacheMu.Unlock()
+	}
+	return status, inspectErr
+}
+func inspectMirrorUncached(ctx context.Context, mirrorPath, projectID, ns string) (*MirrorStatus, error) {
+	status := &MirrorStatus{ProjectID: projectID, Exists: true, Nodes: []NodeMirrorState{}}
 	out, err := runGitReadOnly(ctx, mirrorPath, "for-each-ref", "--format=%(refname)%1f%(if)%(*objectname)%(then)%(*objectname)%(else)%(objectname)%(end)%1f%(creatordate:iso-strict)%1f%(authorname)%1f%(subject)")
 	if err != nil {
 		return nil, err

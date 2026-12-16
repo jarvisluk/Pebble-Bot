@@ -52,6 +52,39 @@ type SyncStatus struct {
 }
 type ApplyPortableFunc func(bundle config.PortableBundle) (changed bool, added []string, updated []string, cfgSnap *config.HubConfig, err error)
 type ExportPortableFunc func(sourceHost string) config.PortableBundle
+type manifestFlightCall struct {
+	done chan struct{}
+	m    *Manifest
+	err  error
+}
+
+type manifestCacheEntry struct {
+	m         *Manifest
+	expiresAt time.Time
+}
+
+const defaultManifestCacheTTL = 2500 * time.Millisecond
+
+type peerOversizedSkipKey struct {
+	peerBase string
+	relPath  string
+}
+
+type peerOversizedSkipEntry struct {
+	sha256    string
+	deleted   bool
+	expiresAt time.Time
+}
+
+const (
+	peerOversizedSkipTTL        = 30 * time.Minute
+	peerOversizedSkipMaxEntries = 512
+)
+
+// ErrPeerFileSkippedOversized indicates the remote peer rejected a file push
+// because the peer's local copy or the payload exceeds MaxSyncFileSize.
+var ErrPeerFileSkippedOversized = errors.New("peer skipped oversized file")
+
 type Syncer struct {
 	cfg    *config.HubConfig
 	store  *state.Store
@@ -59,16 +92,21 @@ type Syncer struct {
 	opMu,
 	mu sync.Mutex
 	peerPushMu,
-	peerPullMu map[string]*sync.Mutex
-	peerGzipOK map[string]bool
-	fileSyncMu sync.Mutex
-	glueSyncedOnce   bool
-	applyPortableFn  ApplyPortableFunc
-	exportPortableFn ExportPortableFunc
-	lastSync         *SyncSummary
-	lastCheckpoint   string
-	lastCheckpointOK bool
-	lastError        string
+	peerPullMu        map[string]*sync.Mutex
+	peerGzipOK        map[string]bool
+	peerOversizedSkip map[peerOversizedSkipKey]peerOversizedSkipEntry
+	manifestFlight    map[string]*manifestFlightCall
+	manifestCache     map[string]manifestCacheEntry
+	manifestCacheGen  uint64
+	manifestCacheTTL  time.Duration
+	fileSyncMu        sync.Mutex
+	glueSyncedOnce    bool
+	applyPortableFn   ApplyPortableFunc
+	exportPortableFn  ExportPortableFunc
+	lastSync          *SyncSummary
+	lastCheckpoint    string
+	lastCheckpointOK  bool
+	lastError         string
 }
 
 func New(cfg *config.HubConfig) *Syncer {
@@ -146,6 +184,71 @@ func (s *Syncer) HostID() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.hostID
+}
+
+// InvalidateManifestCache drops any short-lived cached manifest snapshots so
+// subsequent /api/sync/manifest calls immediately reflect local sync writes.
+func (s *Syncer) InvalidateManifestCache() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.manifestCache = nil
+	s.manifestCacheGen++
+	s.mu.Unlock()
+}
+
+// BuildManifestCoalesced deduplicates concurrent in-flight manifest builds and
+// serves a short-lived micro-cache (default 2.5s, invalidated immediately on
+// local sync writes) so multiple peers polling seconds apart do not re-walk
+// thousands of workspace files back-to-back.
+func (s *Syncer) BuildManifestCoalesced(projectRoot string, store *state.Store, includeMedia bool) (*Manifest, error) {
+	key := projectRoot
+	if includeMedia {
+		key += "|media=1"
+	} else {
+		key += "|media=0"
+	}
+	now := time.Now()
+	s.mu.Lock()
+	hostID := s.hostID
+	ttl := s.manifestCacheTTL
+	if ttl <= 0 {
+		ttl = defaultManifestCacheTTL
+	}
+	if cached, ok := s.manifestCache[key]; ok && cached.m != nil && now.Before(cached.expiresAt) {
+		s.mu.Unlock()
+		return cached.m, nil
+	}
+	if s.manifestFlight == nil {
+		s.manifestFlight = make(map[string]*manifestFlightCall)
+	}
+	if inFlight, ok := s.manifestFlight[key]; ok {
+		s.mu.Unlock()
+		<-inFlight.done
+		return inFlight.m, inFlight.err
+	}
+	startGen := s.manifestCacheGen
+	call := &manifestFlightCall{done: make(chan struct{})}
+	s.manifestFlight[key] = call
+	s.mu.Unlock()
+
+	call.m, call.err = BuildManifestWithStore(projectRoot, hostID, store, includeMedia)
+
+	s.mu.Lock()
+	delete(s.manifestFlight, key)
+	if call.err == nil && call.m != nil && s.manifestCacheGen == startGen {
+		if s.manifestCache == nil {
+			s.manifestCache = make(map[string]manifestCacheEntry)
+		}
+		s.manifestCache[key] = manifestCacheEntry{
+			m:         call.m,
+			expiresAt: time.Now().Add(ttl),
+		}
+	}
+	s.mu.Unlock()
+	close(call.done)
+	return call.m, call.err
 }
 func (s *Syncer) Status() SyncStatus {
 	s.mu.Lock()
@@ -277,6 +380,9 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 			} else if rf.Deleted && store == nil {
 				continue
 			}
+			if err := CheckLocalFileOversized(s.cfg.ProjectRoot, rf.Path); errors.Is(err, ErrLocalFileExceedsMaxSyncSize) {
+				continue
+			}
 			toApply = append(toApply, rf)
 		}
 		if len(toApply) == 0 {
@@ -336,11 +442,15 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 				func() ([]byte, error) { return data, nil },
 			)
 			if err != nil {
+				if errors.Is(err, ErrLocalFileExceedsMaxSyncSize) {
+					continue
+				}
 				fileErr = fmt.Errorf("apply %s: %w", item.entry.Path, err)
 				return
 			}
 			if applied || conflict != "" {
 				synced++
+				s.InvalidateManifestCache()
 			}
 			if conflict != "" {
 				conflicts = append(conflicts, conflict)
@@ -497,6 +607,7 @@ func (s *Syncer) PushToPeer(ctx context.Context, client *http.Client, peerBaseUR
 	for _, f := range remoteManifest.Files {
 		remoteMap[f.Path] = f
 	}
+	now := time.Now()
 	toPush := make([]FileEntry, 0)
 	for _, lf := range localManifest.Files {
 		if rf, ok := remoteMap[lf.Path]; ok {
@@ -508,6 +619,9 @@ func (s *Syncer) PushToPeer(ctx context.Context, client *http.Client, peerBaseUR
 				continue
 			}
 		} else if lf.Deleted && store == nil {
+			continue
+		}
+		if s.isPeerFileOversizedSkipped(base, lf.Path, lf.SHA256, lf.Deleted, now) {
 			continue
 		}
 		toPush = append(toPush, lf)
@@ -557,12 +671,16 @@ func (s *Syncer) PushToPeer(ctx context.Context, client *http.Client, peerBaseUR
 					var data []byte
 					if !lf.Deleted {
 						var rErr error
-						if data, _, rErr = ReadSyncedFile(s.cfg.ProjectRoot, lf.Path); rErr != nil {
+						if data, lf, rErr = readSyncedFileForPush(s.cfg.ProjectRoot, lf); rErr != nil {
 							continue
 						}
 					}
 					conflict, err := pushPeerFileWithGzip(ctx, cli, base, tok, hostID, lf, data, s.peerSupportsGzip(base))
 					if err != nil {
+						if errors.Is(err, ErrPeerFileSkippedOversized) {
+							s.recordPeerFileOversizedSkip(base, lf.Path, lf.SHA256, lf.Deleted, time.Now())
+							continue
+						}
 						results[i].err = fmt.Errorf("push %s: %w", lf.Path, err)
 						continue
 					}
@@ -943,6 +1061,66 @@ func (s *Syncer) recordPeerGzip(base string, resp *http.Response) {
 	s.peerGzipOK[base] = true
 	s.mu.Unlock()
 }
+
+func (s *Syncer) isPeerFileOversizedSkipped(base, relPath, sha256 string, deleted bool, now time.Time) bool {
+	if s == nil || base == "" || relPath == "" {
+		return false
+	}
+	key := peerOversizedSkipKey{peerBase: base, relPath: relPath}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.peerOversizedSkip == nil {
+		return false
+	}
+	entry, ok := s.peerOversizedSkip[key]
+	if !ok {
+		return false
+	}
+	if !now.Before(entry.expiresAt) || entry.deleted != deleted || entry.sha256 != sha256 {
+		delete(s.peerOversizedSkip, key)
+		return false
+	}
+	return true
+}
+
+func (s *Syncer) recordPeerFileOversizedSkip(base, relPath, sha256 string, deleted bool, now time.Time) {
+	if s == nil || base == "" || relPath == "" {
+		return
+	}
+	key := peerOversizedSkipKey{peerBase: base, relPath: relPath}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.peerOversizedSkip == nil {
+		s.peerOversizedSkip = make(map[peerOversizedSkipKey]peerOversizedSkipEntry)
+	}
+	if _, exists := s.peerOversizedSkip[key]; !exists && len(s.peerOversizedSkip) >= peerOversizedSkipMaxEntries {
+		for k, v := range s.peerOversizedSkip {
+			if !now.Before(v.expiresAt) {
+				delete(s.peerOversizedSkip, k)
+			}
+		}
+		if len(s.peerOversizedSkip) >= peerOversizedSkipMaxEntries {
+			var oldestKey peerOversizedSkipKey
+			var oldestTime time.Time
+			first := true
+			for k, v := range s.peerOversizedSkip {
+				if first || v.expiresAt.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = v.expiresAt
+					first = false
+				}
+			}
+			if !first {
+				delete(s.peerOversizedSkip, oldestKey)
+			}
+		}
+	}
+	s.peerOversizedSkip[key] = peerOversizedSkipEntry{
+		sha256:    sha256,
+		deleted:   deleted,
+		expiresAt: now.Add(peerOversizedSkipTTL),
+	}
+}
 func maybeGzipBytes(raw []byte) ([]byte, bool) {
 	if len(raw) < syncerGzipMinBodyBytes {
 		return raw, false
@@ -966,9 +1144,12 @@ func maybeGzipBytes(raw []byte) ([]byte, bool) {
 func isSyncerPrecompressedPath(relPath string) bool {
 	switch strings.ToLower(path.Ext(strings.TrimSpace(relPath))) {
 	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".heic", ".heif",
-		".zip", ".gz", ".tgz", ".zst", ".bz2", ".xz", ".7z", ".rar",
-		".mp4", ".mov", ".webm", ".mkv", ".avi", ".mp3", ".m4a", ".ogg", ".flac", ".aac",
-		".pdf", ".woff", ".woff2":
+		".zip", ".gz", ".tgz", ".zst", ".zstd", ".bz2", ".xz", ".7z", ".rar", ".br", ".lz4",
+		".mp4", ".mov", ".webm", ".mkv", ".avi", ".flv", ".f4v", ".ts", ".m4v", ".m4s", ".mpeg", ".mpg", ".3gp", ".wmv",
+		".mp3", ".m4a", ".ogg", ".opus", ".flac", ".aac", ".wma", ".amr",
+		".pdf", ".woff", ".woff2",
+		".pptx", ".docx", ".xlsx", ".odt", ".ods", ".odp", ".epub",
+		".apk", ".dmg", ".iso", ".deb", ".rpm", ".jar", ".whl":
 		return true
 	}
 	return false
@@ -1098,7 +1279,13 @@ func pushPeerFileWithGzip(ctx context.Context, cli *http.Client, base, token, ho
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
 	if resp.StatusCode >= 400 {
-		return "", fmt.Errorf("http %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		bodyStr := strings.TrimSpace(string(raw))
+		if resp.StatusCode == http.StatusRequestEntityTooLarge ||
+			strings.EqualFold(strings.TrimSpace(resp.Header.Get("X-Pebble-Sync-Skip")), "local_oversized") ||
+			strings.Contains(strings.ToLower(bodyStr), "exceeds max sync size") {
+			return "", fmt.Errorf("%w (http %d): %s", ErrPeerFileSkippedOversized, resp.StatusCode, bodyStr)
+		}
+		return "", fmt.Errorf("http %d: %s", resp.StatusCode, bodyStr)
 	}
 	var out struct {
 		ConflictPath string `json:"conflictPath"`

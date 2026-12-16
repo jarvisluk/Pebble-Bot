@@ -248,14 +248,18 @@ func (h *DshHarness) hasOpenSession(sid string) bool {
 	return ok
 }
 func (h *DshHarness) ensure(ctx context.Context) (*dshConn, error) {
+	c, _, _, err := h.ensureObserved(ctx)
+	return c, err
+}
+func (h *DshHarness) ensureObserved(ctx context.Context) (*dshConn, poolAcquireInfo, int64, error) {
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
-		return nil, fmt.Errorf("dsh harness closed")
+		return nil, poolAcquireInfo{}, 0, fmt.Errorf("dsh harness closed")
 	}
 	if c := h.conn; c != nil && c.proc.alive() {
 		h.mu.Unlock()
-		return c, nil
+		return c, poolAcquireInfo{Reused: true}, 0, nil
 	}
 	h.mu.Unlock()
 	h.startMu.Lock()
@@ -263,22 +267,23 @@ func (h *DshHarness) ensure(ctx context.Context) (*dshConn, error) {
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
-		return nil, fmt.Errorf("dsh harness closed")
+		return nil, poolAcquireInfo{}, 0, fmt.Errorf("dsh harness closed")
 	}
 	if c := h.conn; c != nil && c.proc.alive() {
 		h.mu.Unlock()
-		return c, nil
+		return c, poolAcquireInfo{Reused: true}, 0, nil
 	}
 	closeCh, reloadCh, startGen := h.ensureChannelsLocked()
 	h.mu.Unlock()
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, poolAcquireInfo{}, 0, err
 	}
+	spawnStart := time.Now()
 	cmd := exec.Command(h.effectiveBinary(), "--profile", "acp")
 	cmd.Env = augmentedEnv(nil)
 	p, err := startLineProc(cmd)
 	if err != nil {
-		return nil, err
+		return nil, poolAcquireInfo{}, 0, err
 	}
 	c := newDshConn(p)
 	go h.readLoop(c)
@@ -292,42 +297,44 @@ func (h *DshHarness) ensure(ctx context.Context) (*dshConn, error) {
 		case <-initCtx.Done():
 		}
 	}()
+	initStart := time.Now()
 	initRaw, err := c.request(initCtx, "initialize", acpInitializeParams())
 	if err != nil && isACPProtocolVersionMismatchError(err) && initCtx.Err() == nil {
 		initRaw, err = c.request(initCtx, "initialize", acpInitializeParamsV1())
 	}
+	handshakeMs := time.Since(initStart).Milliseconds()
 	cancelInit()
 	if err != nil {
 		p.kill()
 		select {
 		case <-closeCh:
-			return nil, fmt.Errorf("dsh harness closed")
+			return nil, poolAcquireInfo{}, 0, fmt.Errorf("dsh harness closed")
 		case <-reloadCh:
-			return nil, fmt.Errorf("dsh harness reloaded during initialize")
+			return nil, poolAcquireInfo{}, 0, fmt.Errorf("dsh harness reloaded during initialize")
 		default:
 		}
-		return nil, fmt.Errorf("dsh acp initialize: %w", err)
+		return nil, poolAcquireInfo{}, 0, fmt.Errorf("dsh acp initialize: %w", err)
 	}
 	c.agentCaps = parseACPInitializeResult(initRaw)
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
 		p.kill()
-		return nil, fmt.Errorf("dsh harness closed")
+		return nil, poolAcquireInfo{}, 0, fmt.Errorf("dsh harness closed")
 	}
 	if h.reloadGen != startGen {
 		h.mu.Unlock()
 		p.kill()
-		return nil, fmt.Errorf("dsh harness reloaded during initialize")
+		return nil, poolAcquireInfo{}, 0, fmt.Errorf("dsh harness reloaded during initialize")
 	}
 	if !p.alive() {
 		h.mu.Unlock()
 		p.kill()
-		return nil, fmt.Errorf("dsh acp exited during initialize: %s", p.exitDetail())
+		return nil, poolAcquireInfo{}, 0, fmt.Errorf("dsh acp exited during initialize: %s", p.exitDetail())
 	}
 	h.conn = c
 	h.mu.Unlock()
-	return c, nil
+	return c, poolAcquireInfo{Reused: false, AcquireSpawnMs: time.Since(spawnStart).Milliseconds()}, handshakeMs, nil
 }
 func (h *DshHarness) readLoop(c *dshConn) {
 	for line := range c.proc.lines {
@@ -738,10 +745,11 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 	ctx, opts, cancel := prepareTurnTimeout(ctx, opts)
 	defer cancel()
 	bot := opts.Bot
-	c, err := h.ensure(ctx)
+	c, acqInfo, handshakeMs, err := h.ensureObserved(ctx)
 	if err != nil {
 		return nil, err
 	}
+	sessionOpenStart := time.Now()
 	sid, s, err := h.openSession(ctx, c, opts)
 	if err != nil {
 		return nil, err
@@ -764,6 +772,10 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 		initProv = "deepseek"
 	}
 	partial := &TurnResult{BotID: bot.ID, SessionID: sid, Provider: initProv, Model: initModel}
+	applyPoolAcquireInfo(partial, opts.SessionID, acqInfo)
+	if handshakeMs > 0 {
+		ensureTurnTiming(partial).HandshakeMs = handshakeMs
+	}
 	if err := s.acquireTurn(ctx); err != nil {
 		return nil, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 	}
@@ -849,6 +861,9 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 			s.mu.Unlock()
 		}
 	}
+	if sessionOpenMs := time.Since(sessionOpenStart).Milliseconds(); sessionOpenMs > 0 {
+		ensureTurnTiming(partial).SessionOpenMs = sessionOpenMs
+	}
 	s.setTurn(ctx, opts)
 	defer s.clearTurn()
 	updates := newDshUpdateQueue()
@@ -902,7 +917,8 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 		steerCh = nil
 	}
 	acc := &acpTurnAccumulator{
-		opts: opts,
+		opts:   opts,
+		timing: newTurnTimingTracker(started),
 		onModeChange: func(modeID string) {
 			s.mu.Lock()
 			s.appliedMode = modeID
@@ -1023,6 +1039,7 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 			}
 			partial.Text = acc.text()
 			partial.Tools = acc.tools
+			acc.timing.applyTo(ctx, partial)
 			return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 		case req, ok := <-steerCh:
 			if !ok {
@@ -1074,6 +1091,7 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 		case sendErr := <-sendErrCh:
 			partial.Text = acc.text()
 			partial.Tools = acc.tools
+			acc.timing.applyTo(ctx, partial)
 			return partial, fmt.Errorf("dsh failed for bot %q: %w", bot.ID, sendErr)
 		case r := <-respCh:
 			for _, u := range updates.drain() {
@@ -1085,6 +1103,7 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 				if r.ID == latestID || len(pendingIDs) == 0 {
 					partial.Text = acc.text()
 					partial.Tools = acc.tools
+					acc.timing.applyTo(ctx, partial)
 					return partial, fmt.Errorf("dsh failed for bot %q: %w", bot.ID, r.Err)
 				}
 				acc.steerTracker.markPriorPromptCompleted()
@@ -1104,6 +1123,7 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 			}
 		}
 	}
+	acc.timing.applyTo(ctx, partial)
 	if partial.Tools = acc.tools; cancelled || combined.StopReason == "cancelled" {
 		partial.Text = acc.text()
 		return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)

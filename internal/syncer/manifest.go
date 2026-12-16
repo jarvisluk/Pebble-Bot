@@ -3,6 +3,7 @@ package syncer
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/state"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -19,7 +20,23 @@ import (
 	"time"
 )
 
-const MaxSyncFileSize = 50 * 1024 * 1024
+const (
+	MaxSyncFileSize         = 50 * 1024 * 1024
+	smallSyncFileReadCutoff = 1 << 20 // 1 MiB: single-read small files; stream larger files
+	syncCopyBufSize         = 128 * 1024
+)
+
+// ErrLocalFileExceedsMaxSyncSize indicates that the target path already exists
+// locally as a regular file larger than MaxSyncFileSize and must be skipped
+// instead of overwritten or hashed during sync.
+var ErrLocalFileExceedsMaxSyncSize = errors.New("local file exceeds max sync size")
+
+var syncCopyBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, syncCopyBufSize)
+		return &b
+	},
+}
 
 type FileEntry struct {
 	Path        string      `json:"path"`
@@ -101,9 +118,9 @@ func ShouldSyncPath(relPath string) bool {
 	return true
 }
 func BuildManifest(projectRoot, hostID string, includeMedia bool) (*Manifest, error) {
-	return buildManifestWithCache(projectRoot, hostID, includeMedia, nil)
+	return buildManifestWithCache(projectRoot, hostID, includeMedia, nil, true)
 }
-func buildManifestWithCache(projectRoot, hostID string, includeMedia bool, cached map[string]state.SyncFileRecord) (*Manifest, error) {
+func buildManifestWithCache(projectRoot, hostID string, includeMedia bool, cached map[string]state.SyncFileRecord, sortFiles bool) (*Manifest, error) {
 	if strings.TrimSpace(projectRoot) == "" {
 		return nil, errors.New("projectRoot is required")
 	}
@@ -138,7 +155,7 @@ func buildManifestWithCache(projectRoot, hostID string, includeMedia bool, cache
 			}
 			rel := filepath.ToSlash(relOS)
 			if d.IsDir() {
-				if lowerName := strings.ToLower(d.Name()); rel != r && (lowerName == ".git" || lowerName == "node_modules" || lowerName == ".ds_store" || lowerName == ".pebble") {
+				if lowerName := strings.ToLower(d.Name()); rel != r && (lowerName == ".git" || lowerName == "node_modules" || lowerName == ".ds_store" || lowerName == ".pebble" || lowerName == ".venv" || lowerName == "venv" || lowerName == "__pycache__" || lowerName == ".mypy_cache" || lowerName == ".pytest_cache") {
 					return filepath.SkipDir
 				}
 				return nil
@@ -223,7 +240,9 @@ func buildManifestWithCache(projectRoot, hostID string, includeMedia bool, cache
 		}
 		files = files[:n]
 	}
-	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	if sortFiles {
+		sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	}
 	return &Manifest{HostID: strings.TrimSpace(hostID), GeneratedAt: time.Now().UTC().Format(time.RFC3339), Files: files}, nil
 }
 func BuildManifestWithStore(projectRoot, hostID string, store *state.Store, includeMedia bool) (*Manifest, error) {
@@ -238,7 +257,7 @@ func BuildManifestWithStore(projectRoot, hostID string, store *state.Store, incl
 	for _, rec := range tracked {
 		trackedMap[rec.Path] = rec
 	}
-	m, err := buildManifestWithCache(projectRoot, hostID, includeMedia, trackedMap)
+	m, err := buildManifestWithCache(projectRoot, hostID, includeMedia, trackedMap, false)
 	if err != nil {
 		return nil, err
 	}
@@ -304,6 +323,52 @@ func ApplyRemoteFileEntry(
 	remote FileEntry,
 	fetchData func() ([]byte, error),
 ) (applied bool, conflictPath string, err error) {
+	return applyRemoteFileEntry(projectRoot, localHostID, store, remote, fetchData, "")
+}
+
+// ApplyRemoteFileEntryVerified applies a remote file entry whose payload SHA256
+// has already been computed and verified by the caller (e.g. HTTP PUT handler),
+// avoiding a second full-buffer SHA256 pass on large files.
+func ApplyRemoteFileEntryVerified(
+	projectRoot, localHostID string,
+	store *state.Store,
+	remote FileEntry,
+	data []byte,
+	verifiedSHA256 string,
+) (applied bool, conflictPath string, err error) {
+	return applyRemoteFileEntry(projectRoot, localHostID, store, remote, func() ([]byte, error) { return data, nil }, verifiedSHA256)
+}
+
+// CheckLocalFileOversized returns ErrLocalFileExceedsMaxSyncSize if relPath
+// already exists under projectRoot as a regular file larger than MaxSyncFileSize.
+func CheckLocalFileOversized(projectRoot, relPath string) error {
+	if !ShouldSyncPath(relPath) {
+		return fmt.Errorf("path %q is not syncable", relPath)
+	}
+	abs, err := safeJoin(projectRoot, relPath)
+	if err != nil {
+		return err
+	}
+	fi, statErr := os.Lstat(abs)
+	if statErr != nil {
+		if errors.Is(statErr, os.ErrNotExist) {
+			return nil
+		}
+		return statErr
+	}
+	if fi.Mode()&os.ModeSymlink == 0 && fi.Mode().IsRegular() && fi.Size() > MaxSyncFileSize {
+		return fmt.Errorf("%w: %q (%d bytes)", ErrLocalFileExceedsMaxSyncSize, relPath, MaxSyncFileSize)
+	}
+	return nil
+}
+
+func applyRemoteFileEntry(
+	projectRoot, localHostID string,
+	store *state.Store,
+	remote FileEntry,
+	fetchData func() ([]byte, error),
+	verifiedSHA256 string,
+) (applied bool, conflictPath string, err error) {
 	if !ShouldSyncPath(remote.Path) {
 		return false, "", fmt.Errorf("path %q is not syncable", remote.Path)
 	}
@@ -312,13 +377,16 @@ func ApplyRemoteFileEntry(
 		return false, "", err
 	}
 	if store == nil {
+		if fi, statErr := os.Lstat(abs); statErr == nil && fi.Mode()&os.ModeSymlink == 0 && fi.Mode().IsRegular() && fi.Size() > MaxSyncFileSize {
+			return false, "", fmt.Errorf("%w: %q (%d bytes)", ErrLocalFileExceedsMaxSyncSize, remote.Path, MaxSyncFileSize)
+		}
 		if remote.Deleted {
 			if rmErr := os.Remove(abs); rmErr == nil || os.IsNotExist(rmErr) {
 				return rmErr == nil, "", nil
 			}
 			return false, "", nil
 		}
-		data, _, fErr := fetchAndVerifyRemoteData(remote, fetchData)
+		data, _, fErr := fetchAndVerifyRemoteData(remote, fetchData, verifiedSHA256)
 		if fErr != nil {
 			return false, "", fErr
 		}
@@ -339,7 +407,7 @@ func ApplyRemoteFileEntry(
 			return false, "", fmt.Errorf("local path %q is not a regular file", remote.Path)
 		}
 		if fi.Size() > MaxSyncFileSize {
-			return false, "", fmt.Errorf("local file %q exceeds max sync size (%d bytes)", remote.Path, MaxSyncFileSize)
+			return false, "", fmt.Errorf("%w: %q (%d bytes)", ErrLocalFileExceedsMaxSyncSize, remote.Path, MaxSyncFileSize)
 		}
 		var diskSHA string
 		if exists && !rec.Deleted && rec.SHA256 != "" && fi.Size() == rec.Size && fi.ModTime().Unix() == rec.MTimeUnix {
@@ -391,7 +459,7 @@ func ApplyRemoteFileEntry(
 			_ = store.UpsertSyncFile(state.SyncFileRecord{Path: remote.Path, SHA256: "", Size: 0, MTimeUnix: remote.ModTimeUnix, Deleted: true, VCJSON: remoteVC.MarshalJSONString(), UpdatedBy: remote.UpdatedBy, UpdatedAt: remote.UpdatedAt})
 			return true, "", nil
 		}
-		data, actualSHA, fErr := fetchAndVerifyRemoteData(remote, fetchData)
+		data, actualSHA, fErr := fetchAndVerifyRemoteData(remote, fetchData, verifiedSHA256)
 		if fErr != nil {
 			return false, "", fErr
 		}
@@ -411,7 +479,7 @@ func ApplyRemoteFileEntry(
 			return false, "", nil
 		}
 		if rec.Deleted && !remote.Deleted {
-			data, actualSHA, fErr := fetchAndVerifyRemoteData(remote, fetchData)
+			data, actualSHA, fErr := fetchAndVerifyRemoteData(remote, fetchData, verifiedSHA256)
 			if fErr != nil {
 				return false, "", fErr
 			}
@@ -431,7 +499,7 @@ func ApplyRemoteFileEntry(
 			_ = store.UpsertSyncFile(rec)
 			return false, "", nil
 		}
-		data, actualSHA, fErr := fetchAndVerifyRemoteData(remote, fetchData)
+		data, actualSHA, fErr := fetchAndVerifyRemoteData(remote, fetchData, verifiedSHA256)
 		if fErr != nil {
 			return false, "", fErr
 		}
@@ -473,7 +541,7 @@ func ApplyRemoteFileEntry(
 		return false, conflictPath, nil
 	}
 }
-func fetchAndVerifyRemoteData(remote FileEntry, fetchData func() ([]byte, error)) ([]byte, string, error) {
+func fetchAndVerifyRemoteData(remote FileEntry, fetchData func() ([]byte, error), verifiedSHA256 string) ([]byte, string, error) {
 	if fetchData == nil {
 		return nil, "", errors.New("fetchData callback is required")
 	}
@@ -484,8 +552,11 @@ func fetchAndVerifyRemoteData(remote FileEntry, fetchData func() ([]byte, error)
 	if len(data) > MaxSyncFileSize {
 		return nil, "", fmt.Errorf("file %q exceeds max sync size (%d bytes)", remote.Path, MaxSyncFileSize)
 	}
-	sum := sha256.Sum256(data)
-	actualSHA := hex.EncodeToString(sum[:])
+	actualSHA := strings.TrimSpace(verifiedSHA256)
+	if actualSHA == "" {
+		sum := sha256.Sum256(data)
+		actualSHA = hex.EncodeToString(sum[:])
+	}
 	if want := strings.TrimSpace(remote.SHA256); want != "" && !strings.EqualFold(actualSHA, want) {
 		return nil, "", fmt.Errorf("sha256 mismatch for %q: got %s want %s", remote.Path, actualSHA, want)
 	}
@@ -525,6 +596,106 @@ func ReadSyncedFile(projectRoot, relPath string) ([]byte, FileEntry, error) {
 	}
 	sum := sha256.Sum256(data)
 	return data, FileEntry{Path: path.Clean(strings.ReplaceAll(relPath, "\\", "/")), Size: fi.Size(), ModTimeUnix: fi.ModTime().Unix(), SHA256: hex.EncodeToString(sum[:])}, nil
+}
+
+// OpenSyncedFileWithStore opens a syncable file for streaming without loading
+// large files into memory. When store has a matching (size, mtime) record, its
+// cached SHA256 is reused to avoid re-hashing multi-megabyte files on every GET.
+func OpenSyncedFileWithStore(projectRoot, relPath string, store *state.Store) (io.ReadCloser, FileEntry, error) {
+	if !ShouldSyncPath(relPath) {
+		return nil, FileEntry{}, fmt.Errorf("path %q is not syncable", relPath)
+	}
+	abs, err := safeJoin(projectRoot, relPath)
+	if err != nil {
+		return nil, FileEntry{}, err
+	}
+	fi, err := os.Lstat(abs)
+	if err != nil {
+		return nil, FileEntry{}, err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		return nil, FileEntry{}, errors.New("only regular files can be synced")
+	}
+	if fi.Size() > MaxSyncFileSize {
+		return nil, FileEntry{}, fmt.Errorf("file exceeds max sync size (%d bytes)", MaxSyncFileSize)
+	}
+	cleanRel := path.Clean(strings.ReplaceAll(relPath, "\\", "/"))
+	mtimeUnix := fi.ModTime().Unix()
+	var cachedSHA string
+	if store != nil {
+		if rec, ok, gErr := store.GetSyncFile(cleanRel); gErr == nil && ok && !rec.Deleted && rec.SHA256 != "" && rec.Size == fi.Size() && rec.MTimeUnix == mtimeUnix {
+			cachedSHA = rec.SHA256
+		}
+	}
+	if cachedSHA != "" {
+		f, err := os.Open(abs)
+		if err != nil {
+			return nil, FileEntry{}, err
+		}
+		return f, FileEntry{Path: cleanRel, Size: fi.Size(), ModTimeUnix: mtimeUnix, SHA256: cachedSHA}, nil
+	}
+	if fi.Size() <= smallSyncFileReadCutoff {
+		data, err := os.ReadFile(abs)
+		if err != nil {
+			return nil, FileEntry{}, err
+		}
+		if int64(len(data)) > MaxSyncFileSize {
+			return nil, FileEntry{}, fmt.Errorf("file exceeds max sync size (%d bytes)", MaxSyncFileSize)
+		}
+		sum := sha256.Sum256(data)
+		return io.NopCloser(bytes.NewReader(data)), FileEntry{Path: cleanRel, Size: int64(len(data)), ModTimeUnix: mtimeUnix, SHA256: hex.EncodeToString(sum[:])}, nil
+	}
+	f, err := os.Open(abs)
+	if err != nil {
+		return nil, FileEntry{}, err
+	}
+	sum, err := hashReader(io.LimitReader(f, fi.Size()))
+	if err != nil {
+		_ = f.Close()
+		return nil, FileEntry{}, err
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		_ = f.Close()
+		return nil, FileEntry{}, err
+	}
+	return f, FileEntry{Path: cleanRel, Size: fi.Size(), ModTimeUnix: mtimeUnix, SHA256: sum}, nil
+}
+
+// readSyncedFileForPush reads a file for PushToPeer without recomputing SHA256
+// when its size and mtime still match the manifest entry.
+func readSyncedFileForPush(projectRoot string, entry FileEntry) ([]byte, FileEntry, error) {
+	if !ShouldSyncPath(entry.Path) {
+		return nil, entry, fmt.Errorf("path %q is not syncable", entry.Path)
+	}
+	abs, err := safeJoin(projectRoot, entry.Path)
+	if err != nil {
+		return nil, entry, err
+	}
+	fi, err := os.Lstat(abs)
+	if err != nil {
+		return nil, entry, err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		return nil, entry, errors.New("only regular files can be synced")
+	}
+	if fi.Size() > MaxSyncFileSize {
+		return nil, entry, fmt.Errorf("file exceeds max sync size (%d bytes)", MaxSyncFileSize)
+	}
+	data, err := os.ReadFile(abs)
+	if err != nil {
+		return nil, entry, err
+	}
+	if int64(len(data)) > MaxSyncFileSize {
+		return nil, entry, fmt.Errorf("file exceeds max sync size (%d bytes)", MaxSyncFileSize)
+	}
+	mtimeUnix := fi.ModTime().Unix()
+	if entry.SHA256 == "" || int64(len(data)) != entry.Size || mtimeUnix != entry.ModTimeUnix {
+		sum := sha256.Sum256(data)
+		entry.SHA256 = hex.EncodeToString(sum[:])
+		entry.Size = int64(len(data))
+		entry.ModTimeUnix = mtimeUnix
+	}
+	return data, entry, nil
 }
 func WriteSyncedFile(projectRoot, relPath, sourceHost string, data []byte, remoteModTime time.Time) (conflictPath string, err error) {
 	if !ShouldSyncPath(relPath) {
@@ -610,17 +781,24 @@ func RebuildWorkspaceGlue(cfg *config.HubConfig) error {
 	}
 	return nil
 }
+func hashReader(r io.Reader) (string, error) {
+	h := sha256.New()
+	bufPtr := syncCopyBufPool.Get().(*[]byte)
+	_, err := io.CopyBuffer(h, r, *bufPtr)
+	syncCopyBufPool.Put(bufPtr)
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
 func fileSHA256(absPath string) (string, error) {
 	f, err := os.Open(absPath)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return hashReader(f)
 }
 
 var errForbiddenPath = errors.New("forbidden path")

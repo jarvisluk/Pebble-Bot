@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -135,15 +136,41 @@ type detectCacheEntry struct {
 	fetched                           time.Time
 }
 
+type DetectCacheStatsSnapshot struct {
+	Hits          int64 `json:"hits"`
+	Misses        int64 `json:"misses"`
+	Invalidations int64 `json:"invalidations"`
+}
+
 const detectCacheTTL = 30 * time.Second
 
 var detectCacheMu sync.RWMutex
 var detectCache = make(map[string]detectCacheEntry)
+var (
+	detectCacheHits          atomic.Int64
+	detectCacheMisses        atomic.Int64
+	detectCacheInvalidations atomic.Int64
+)
+
+func DetectCacheStats() DetectCacheStatsSnapshot {
+	return DetectCacheStatsSnapshot{
+		Hits:          detectCacheHits.Load(),
+		Misses:        detectCacheMisses.Load(),
+		Invalidations: detectCacheInvalidations.Load(),
+	}
+}
+
+func ResetDetectCacheStatsForTest() {
+	detectCacheHits.Store(0)
+	detectCacheMisses.Store(0)
+	detectCacheInvalidations.Store(0)
+}
 
 func InvalidateDetectCache() {
 	detectCacheMu.Lock()
 	clear(detectCache)
 	detectCacheMu.Unlock()
+	detectCacheInvalidations.Add(1)
 }
 func DetectHarnessCached(kind string) (installed bool, binPath string) {
 	envVal := ""
@@ -155,8 +182,10 @@ func DetectHarnessCached(kind string) (installed bool, binPath string) {
 	ent, ok := detectCache[kind]
 	detectCacheMu.RUnlock()
 	if ok && ent.envVal == envVal && ent.pathEnv == pathEnv && ent.homeEnv == homeEnv && time.Since(ent.fetched) < detectCacheTTL {
+		detectCacheHits.Add(1)
 		return ent.installed, ent.binPath
 	}
+	detectCacheMisses.Add(1)
 	installed, binPath = DetectHarness(kind)
 	detectCacheMu.Lock()
 	detectCache[kind] = detectCacheEntry{installed: installed, binPath: binPath, envVal: envVal, pathEnv: pathEnv, homeEnv: homeEnv, fetched: time.Now()}
@@ -199,16 +228,22 @@ type authCacheEntry struct {
 type authInflightCall struct {
 	done           chan struct{}
 	status, detail string
+	sync           bool
 }
 
 var authCacheMu sync.Mutex
 var authCache, authInflight = make(map[string]authCacheEntry), make(map[string]*authInflightCall)
+var authSyncAll bool
+var authSyncDone = make(map[string]bool)
+var authColdWaitTimeout = 50 * time.Millisecond
 
 const authCacheTTL, authUnknownCacheTTL = 5 * time.Minute, 15 * time.Second
 
 func InvalidateAuthCache() {
 	authCacheMu.Lock()
 	clear(authCache)
+	authSyncAll = true
+	clear(authSyncDone)
 	authCacheMu.Unlock()
 	InvalidateDetectCache()
 }
@@ -217,6 +252,25 @@ func isTransientAuthCheckErr(ctx context.Context, err error) bool {
 		return true
 	}
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+}
+func startAuthProbeLocked(kind string, syncProbe bool, timeout time.Duration) *authInflightCall {
+	call := &authInflightCall{done: make(chan struct{}), sync: syncProbe}
+	authInflight[kind] = call
+	go func() {
+		bgCtx, bgCancel := context.WithTimeout(context.Background(), timeout)
+		defer bgCancel()
+		st, det := DetectHarnessAuth(bgCtx, kind)
+		call.status, call.detail = st, det
+		authCacheMu.Lock()
+		if authInflight[kind] == call {
+			delete(authInflight, kind)
+		}
+		ttl := zzPick(st == "unknown", authUnknownCacheTTL, authCacheTTL)
+		authCache[kind] = authCacheEntry{status: st, detail: det, fetched: time.Now(), ttl: ttl}
+		close(call.done)
+		authCacheMu.Unlock()
+	}()
+	return call
 }
 func DetectHarnessAuthCached(ctx context.Context, kind string) (string, string) {
 	authCacheMu.Lock()
@@ -229,27 +283,27 @@ func DetectHarnessAuthCached(ctx context.Context, kind string) (string, string) 
 		// and refresh asynchronously so periodic TTL expiry never stalls HTTP APIs.
 		if ent.status != "unknown" {
 			if _, inflight := authInflight[kind]; !inflight {
-				call := &authInflightCall{done: make(chan struct{})}
-				authInflight[kind] = call
-				go func() {
-					bgCtx, bgCancel := context.WithTimeout(context.Background(), 5*time.Second)
-					defer bgCancel()
-					st, det := DetectHarnessAuth(bgCtx, kind)
-					call.status, call.detail = st, det
-					authCacheMu.Lock()
-					delete(authInflight, kind)
-					ttl := zzPick(st == "unknown", authUnknownCacheTTL, authCacheTTL)
-					authCache[kind] = authCacheEntry{status: st, detail: det, fetched: time.Now(), ttl: ttl}
-					close(call.done)
-					authCacheMu.Unlock()
-				}()
+				startAuthProbeLocked(kind, false, 5*time.Second)
 			}
 			authCacheMu.Unlock()
 			return ent.status, ent.detail
 		}
 	}
-	if call, ok := authInflight[kind]; ok {
-		authCacheMu.Unlock()
+	syncProbe := authSyncAll && !authSyncDone[kind]
+	call, inflight := authInflight[kind]
+	if !inflight {
+		if syncProbe {
+			authSyncDone[kind] = true
+		}
+		call = startAuthProbeLocked(kind, syncProbe, 5*time.Second)
+	} else if syncProbe {
+		call.sync = true
+		authSyncDone[kind] = true
+	}
+	waitSync := syncProbe || call.sync
+	authCacheMu.Unlock()
+
+	if waitSync {
 		if ctx != nil {
 			select {
 			case <-call.done:
@@ -261,28 +315,38 @@ func DetectHarnessAuthCached(ctx context.Context, kind string) (string, string) 
 		<-call.done
 		return call.status, call.detail
 	}
-	call := &authInflightCall{done: make(chan struct{})}
-	authInflight[kind] = call
-	authCacheMu.Unlock()
-	probeCtx := context.Background()
-	if ctx != nil {
-		if deadline, ok := ctx.Deadline(); ok {
-			var cancel context.CancelFunc
-			probeCtx, cancel = context.WithDeadline(context.Background(), deadline)
-			defer cancel()
+
+	// Cold-boot / non-invalidated cache miss: wait briefly so fast env/file checks
+	// resolve immediately, but avoid stalling foreground HTTP callers behind slow
+	// subprocess auth probes (e.g. `claude auth status`). The detached probe
+	// finishes in the background and populates authCache for subsequent requests.
+	waitCap := authColdWaitTimeout
+	if waitCap <= 0 {
+		select {
+		case <-call.done:
+			return call.status, call.detail
+		default:
+			return "unknown", "Checking authentication..."
 		}
 	}
-	status, detail := DetectHarnessAuth(probeCtx, kind)
-	call.status, call.detail = status, detail
-	authCacheMu.Lock()
-	delete(authInflight, kind)
-	if ctx == nil || ctx.Err() == nil {
-		ttl := zzPick(status == "unknown", authUnknownCacheTTL, authCacheTTL)
-		authCache[kind] = authCacheEntry{status: status, detail: detail, fetched: time.Now(), ttl: ttl}
+	timer := time.NewTimer(waitCap)
+	defer timer.Stop()
+	if ctx != nil {
+		select {
+		case <-call.done:
+			return call.status, call.detail
+		case <-ctx.Done():
+			return "unknown", "Auth check timed out"
+		case <-timer.C:
+			return "unknown", "Checking authentication..."
+		}
 	}
-	close(call.done)
-	authCacheMu.Unlock()
-	return status, detail
+	select {
+	case <-call.done:
+		return call.status, call.detail
+	case <-timer.C:
+		return "unknown", "Checking authentication..."
+	}
 }
 func DetectHarnessAuth(ctx context.Context, kind string) (status string, detail string) {
 	if meta := HarnessInstallMeta(kind); !meta.RequiresLogin {

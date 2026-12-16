@@ -386,12 +386,11 @@ func RunDaemon(ctx context.Context, opts DaemonOptions) error {
 	if _, err := fmt.Fprintf(out, "%s\n", rawHS); err != nil {
 		cancel()
 	}
+	go host.WarmupCaches()
 	if p := host.Prefs(); p.Mode == "local" {
 		go host.Start(p)
 	} else if strings.TrimSpace(p.LegacyRemoteLink) != "" {
 		go host.StartJoinMesh(JoinMeshRequest{Link: p.LegacyRemoteLink, Token: p.LegacyRemoteToken, DeviceName: p.DeviceName, PriorityTier: p.PriorityTier, LegacyMigrate: true})
-	} else {
-		go host.WarmupCaches()
 	}
 	select {
 	case <-dctx.Done():

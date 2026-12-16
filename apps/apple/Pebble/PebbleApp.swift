@@ -30,7 +30,9 @@ struct PebbleApp: App {
     @NSApplicationDelegateAdaptor(MacAppDelegate.self) private var appDelegate
     @State private var hub: HubStore; @State private var host = DesktopHostManager.shared; @State private var router: Router
     init() {
-        let reg = RegressionLaunchConfig.fromProcessEnvironment(); self.regressionConfig = reg; let initialTheme = reg?.initialRoute?.theme ?? reg?.theme; let initialLang = reg?.initialRoute?.lang ?? reg?.lang; _hub = State(initialValue: HubStore(autoConnect: false, managedMode: true, ephemeralPrefs: reg != nil, initialThemePref: initialTheme, initialLangPref: initialLang)); let r = Router()
+        let reg = RegressionLaunchConfig.fromProcessEnvironment(); self.regressionConfig = reg
+        if reg == nil { DesktopHostManager.shared.startDaemonIfNeeded() }
+        let initialTheme = reg?.initialRoute?.theme ?? reg?.theme; let initialLang = reg?.initialRoute?.lang ?? reg?.lang; _hub = State(initialValue: HubStore(autoConnect: false, managedMode: true, ephemeralPrefs: reg != nil, initialThemePref: initialTheme, initialLangPref: initialLang)); let r = Router()
         if let initialRoute = reg?.initialRoute { r.pendingDeepLink = initialRoute }
         _router = State(initialValue: r)
     }

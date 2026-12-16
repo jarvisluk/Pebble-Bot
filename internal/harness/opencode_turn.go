@@ -19,16 +19,17 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 	defer cancel()
 	bot := opts.Bot
 	var srv *ocServer
+	var acqInfo poolAcquireInfo
 	var err error
 	if h.needsIsolatedServer(opts) {
 		var releaseServer func()
-		if srv, releaseServer, err = h.acquireIsolatedServer(ctx, opts); err != nil {
+		if srv, releaseServer, acqInfo, err = h.acquireIsolatedServer(ctx, opts); err != nil {
 			return nil, err
 		}
 		defer releaseServer()
 	} else {
 		opts = prependFirstTurnSystemPrompt(opts)
-		if srv, err = h.ensure(ctx); err != nil {
+		if srv, acqInfo, err = h.ensureObserved(ctx); err != nil {
 			return nil, err
 		}
 	}
@@ -66,6 +67,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		h.appliedAgent.Store(out.Data.ID, targetAgent)
 		return out.Data.ID, nil
 	}
+	sessionOpenStart := time.Now()
 	isCompactPrompt, sid := IsCompactCommand(opts.Prompt), opts.SessionID
 	if opts.Ephemeral {
 		sid = ""
@@ -145,8 +147,14 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			_, _ = api.do(dctx, http.MethodDelete, "/api/session/"+ephemeralSID, nil, nil)
 		}(sid)
 	}
+	sessionOpenMs := time.Since(sessionOpenStart).Milliseconds()
 	initProv, initModel := splitProviderModel(bot.Model)
 	partial, sub := &TurnResult{BotID: bot.ID, SessionID: sid, Provider: initProv, Model: initModel}, srv.subscribe(sid)
+	applyPoolAcquireInfo(partial, opts.SessionID, acqInfo)
+	if sessionOpenMs > 0 {
+		ensureTurnTiming(partial).SessionOpenMs = sessionOpenMs
+	}
+	timing := newTurnTimingTracker(started)
 	defer func() { srv.unsubscribe(partial.SessionID, sub) }()
 	sseResync, caps := srv.resyncChan(), h.MediaCapabilities()
 	var ocFiles []map[string]any
@@ -274,7 +282,8 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 				usage.ContextWindowTokens = cw
 			}
 		}
-		return &TurnResult{BotID: bot.ID, SessionID: sid, Provider: partial.Provider, Model: partial.Model, Text: text, Tools: tools, DurationMs: dur.Milliseconds(), Duration: dur, Usage: usage}
+		timing.applyTo(ctx, partial)
+		return &TurnResult{BotID: bot.ID, SessionID: sid, Provider: partial.Provider, Model: partial.Model, Text: text, Tools: tools, DurationMs: dur.Milliseconds(), Duration: dur, Usage: usage, PoolColdReason: partial.PoolColdReason, PoolEvictDetail: partial.PoolEvictDetail, Timing: partial.Timing}
 	}
 	handleEvent := func(evt ocEvent) (*TurnResult, error, bool) {
 		var d struct {
@@ -341,6 +350,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			sawTurnActivity = true
 			h.clearPendingInterrupt(sid)
 			if d.Delta != "" {
+				timing.markFirstEvent()
 				steerTracker.onAgentActivity("", opts.OnSteerConsumed)
 				if streamedText = true; needTextBreak {
 					if needTextBreak = false; opts.OnTextBreak != nil {
@@ -355,6 +365,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			sawTurnActivity = true
 			h.clearPendingInterrupt(sid)
 			if d.Delta != "" {
+				timing.markFirstEvent()
 				steerTracker.onAgentActivity("", opts.OnSteerConsumed)
 				if opts.OnThought != nil {
 					opts.OnThought(d.Delta)
@@ -365,6 +376,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			h.clearPendingInterrupt(sid)
 			steerTracker.markStepBoundary()
 			if t := strings.TrimSpace(d.Text); t != "" {
+				timing.markFirstEvent()
 				if stepSealed {
 					texts, stepSealed = nil, false
 				}
@@ -373,6 +385,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		case "session.tool.input.started":
 			sawTurnActivity, sawToolUse = true, true
 			h.clearPendingInterrupt(sid)
+			timing.onToolStart(cmp.Or(strings.TrimSpace(d.ID), strings.TrimSpace(d.RequestID)))
 			steerTracker.onAgentActivity("", opts.OnSteerConsumed)
 			markStepBoundary()
 			if name := strings.TrimSpace(d.Name); name != "" {
@@ -385,6 +398,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		case "session.tool.output", "session.tool.completed", "session.tool.failed":
 			sawTurnActivity = true
 			h.clearPendingInterrupt(sid)
+			timing.onToolEnd(cmp.Or(strings.TrimSpace(d.ID), strings.TrimSpace(d.RequestID)))
 			steerTracker.markToolClosed("")
 		case "todo.updated", "session.todo.updated":
 			sawTurnActivity = true
@@ -574,6 +588,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		case "session.execution.failed":
 			h.clearPendingInterrupt(sid)
 			partial.Text = finalText()
+			timing.applyTo(ctx, partial)
 			msg := "unknown error"
 			if d.Error != nil && d.Error.Message != "" {
 				msg = d.Error.Message
@@ -584,6 +599,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 				return nil, nil, false
 			}
 			partial.Text = finalText()
+			timing.applyTo(ctx, partial)
 			return partial, fmt.Errorf("bot %q interrupted", bot.ID), true
 		case "session.execution.succeeded":
 			h.clearPendingInterrupt(sid)
@@ -725,11 +741,13 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			cancelAllForms()
 			cancelAllPerms()
 			partial.Text = finalText()
+			timing.applyTo(ctx, partial)
 			return partial, fmt.Errorf("opencode server stopped for bot %q", bot.ID)
 		case <-ctx.Done():
 			cancelAllForms()
 			cancelAllPerms()
 			partial.Text = finalText()
+			timing.applyTo(ctx, partial)
 			ictx, icancel := context.WithTimeout(context.Background(), 5*time.Second)
 			_, _ = api.do(ictx, http.MethodPost, "/api/session/"+sid+"/interrupt", nil, nil)
 			icancel()

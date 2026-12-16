@@ -456,3 +456,40 @@ func TestHubLocalPushFansOutToPeerMirrorAndAutoFetchesWithoutLoop(t *testing.T) 
 		t.Fatalf("expected receiving peer h2 not to re-fan-out foreign sourceNodeID pushes, got %d", got)
 	}
 }
+
+func TestSnapshotLocalProjectWorkspacesParallel(t *testing.T) {
+	tmp := t.TempDir()
+	repo1 := filepath.Join(tmp, "repo-1")
+	initHubTestRepo(t, repo1, "a.txt", "v1\n")
+
+	repo2 := filepath.Join(tmp, "repo-2")
+	initHubTestRepo(t, repo2, "b.txt", "v1\n")
+	runHubTestGit(t, repo2, "checkout", "-b", "feat/parallel")
+	tbMust(t, os.WriteFile(filepath.Join(repo2, "dirty.txt"), []byte("untracked\n"), 0o644))
+
+	repo3 := filepath.Join(tmp, "repo-3")
+	initHubTestRepo(t, repo3, "c.txt", "v1\n")
+
+	h, _ := newTaskTestHub(t, &taskTestHarness{kind: "snap"}, func(cfg *config.HubConfig) {
+		cfg.Node = &config.NodeConfig{
+			ID:   "hub-snap",
+			Name: "Hub Snap",
+			Workspaces: []config.NodeWorkspaceConfig{
+				{ID: "ws-1", Name: "One", Path: repo1, ProjectID: "proj-1", DefaultBranch: "main"},
+				{ID: "ws-ignored", Name: "Ignored", Path: tmp},
+				{ID: "ws-2", Name: "Two", Path: repo2, ProjectID: "proj-2", DefaultBranch: "main"},
+				{ID: "ws-3", Name: "Three", Path: repo3, ProjectID: "proj-3", DefaultBranch: "main"},
+			},
+		}
+	})
+
+	snaps := h.SnapshotLocalProjectWorkspaces(context.Background())
+	tbFailIf(t, len(snaps) != 3, "expected 3 project workspaces, got %d: %+v", len(snaps), snaps)
+	tbFailIf(t, snaps[0].ID != "ws-1" || snaps[0].CurrentBranch != "main" || snaps[0].Dirty, "unexpected snap[0]: %+v", snaps[0])
+	tbFailIf(t, snaps[1].ID != "ws-2" || snaps[1].CurrentBranch != "feat/parallel" || !snaps[1].Dirty, "unexpected snap[1]: %+v", snaps[1])
+	tbFailIf(t, snaps[2].ID != "ws-3" || snaps[2].CurrentBranch != "main" || snaps[2].Dirty, "unexpected snap[2]: %+v", snaps[2])
+
+	// Repeated snapshot hits FastProbeBranchAndDirty cache and remains consistent.
+	snaps2 := h.SnapshotLocalProjectWorkspaces(context.Background())
+	tbFailIf(t, len(snaps2) != 3 || snaps2[1].CurrentBranch != "feat/parallel" || !snaps2[1].Dirty, "unexpected cached snaps2: %+v", snaps2)
+}

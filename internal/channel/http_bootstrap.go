@@ -4,12 +4,15 @@ import (
 	"bot-hub/internal/state"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -316,23 +319,7 @@ func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (map[string]any, err
 
 	tasksByBot := make(map[string][]state.BotTask, len(sts))
 	ripplesByBot := make(map[string][]state.Ripple, len(sts))
-	for _, b := range sts {
-		if s.isBotPrivateForPrincipal(b.ID, p) {
-			continue
-		}
-		if tl, tErr := s.hub.ListTasks(b.ID, state.TaskListFilter{Limit: tasksLimit}); tErr == nil {
-			if tl == nil {
-				tl = []state.BotTask{}
-			}
-			tasksByBot[b.ID] = tl
-		}
-		if rl, rErr := s.hub.ListRipples(b.ID, state.RippleListFilter{Limit: ripplesLimit}); rErr == nil {
-			if rl == nil {
-				rl = []state.Ripple{}
-			}
-			ripplesByBot[b.ID] = rl
-		}
-	}
+	var botDataMu sync.Mutex
 
 	desktopTargetsKey := "desktopTargets:remote"
 	if s.isSameHostInteractiveClient(r) {
@@ -354,6 +341,36 @@ func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (map[string]any, err
 	)
 
 	var wg sync.WaitGroup
+	for _, b := range sts {
+		if s.isBotPrivateForPrincipal(b.ID, p) {
+			continue
+		}
+		botID := b.ID
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			tl, tErr := s.hub.ListTasks(botID, state.TaskListFilter{Limit: tasksLimit})
+			rl, rErr := s.hub.ListRipples(botID, state.RippleListFilter{Limit: ripplesLimit})
+			if tErr == nil {
+				if tl == nil {
+					tl = []state.BotTask{}
+				} else {
+					tl = compactBootstrapTasks(tl)
+				}
+			}
+			if rErr == nil && rl == nil {
+				rl = []state.Ripple{}
+			}
+			botDataMu.Lock()
+			if tErr == nil {
+				tasksByBot[botID] = tl
+			}
+			if rErr == nil {
+				ripplesByBot[botID] = rl
+			}
+			botDataMu.Unlock()
+		}()
+	}
 	wg.Add(11)
 	go func() {
 		defer wg.Done()
@@ -475,6 +492,71 @@ func (s *HTTPServer) buildBootstrapPayload(r *http.Request) (map[string]any, err
 	return resp, nil
 }
 
+const bootstrapTerminalTaskTextLimit = 512
+
+func isTerminalTaskStatus(status string) bool {
+	switch status {
+	case state.TaskStatusCompleted, state.TaskStatusFailed, state.TaskStatusCancelled:
+		return true
+	default:
+		return false
+	}
+}
+
+func truncateRunesWithEllipsis(s string, maxRunes int) string {
+	if maxRunes <= 0 || len(s) <= maxRunes || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i] + "…"
+		}
+		count++
+	}
+	return s
+}
+
+// compactBootstrapTasks trims bulky historical fields (tools, long prompt/output,
+// liveText) from terminal tasks in /api/bootstrap so mobile/cellular cold starts
+// do not transfer hundreds of KB of archived task payloads. Active tasks remain
+// untouched and full details are fetched on demand via /api/bots/{id}/tasks/{taskId}.
+func compactBootstrapTasks(tasks []state.BotTask) []state.BotTask {
+	if len(tasks) == 0 {
+		return tasks
+	}
+	out := make([]state.BotTask, len(tasks))
+	for i, t := range tasks {
+		if isTerminalTaskStatus(t.Status) {
+			t.Tools = nil
+			t.LiveText = ""
+			t.Prompt = truncateRunesWithEllipsis(t.Prompt, bootstrapTerminalTaskTextLimit)
+			t.Output = truncateRunesWithEllipsis(t.Output, bootstrapTerminalTaskTextLimit)
+		}
+		out[i] = t
+	}
+	return out
+}
+
+func writeJSONWithETag(w http.ResponseWriter, r *http.Request, v any) {
+	body, err := json.Marshal(v)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	sum := sha256.Sum256(body)
+	etag := fmt.Sprintf("W/\"%x\"", sum[:16])
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "no-cache")
+	if r != nil && etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
+}
+
 func (s *HTTPServer) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -485,5 +567,5 @@ func (s *HTTPServer) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, resp)
+	writeJSONWithETag(w, r, resp)
 }

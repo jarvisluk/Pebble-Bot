@@ -133,7 +133,7 @@ struct SettingsDesktopTab: View {
                     let guideId = id == "all"
                         ? (deskPerms.first(where: { $0.status != "granted" && $0.status != "unsupported" && PermissionDragGuidePanel.supports($0.id) })?.id ?? "")
                         : id
-                    if !guideId.isEmpty && PermissionDragGuidePanel.supports(guideId) && (openSettings || reset || res.openedSettings == true) {
+                    if !guideId.isEmpty && PermissionDragGuidePanel.supports(guideId) {
                         PermissionsManager.shared.fallbackHub = hub
                         await PermissionsManager.shared.refresh(silent: true)
                         PermissionsManager.shared.startLiveMonitor()

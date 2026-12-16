@@ -151,7 +151,11 @@ class ApiClient(val base: String, val token: String) {
         data class NotModified(val etag: String) : MessagesFetchResult()
         data class Modified(val messages: List<ChatMessage>, val etag: String, val delta: Boolean = false) : MessagesFetchResult()
     }
-    suspend fun fetchBootstrap(activeBot: String? = null, messagesLimit: Int = 200, activeBotEtag: String = "", activeBotAfterId: String = "", fastTimeout: Boolean = false, lanProbeTimeout: Boolean = false): BootstrapResp {
+    sealed class BootstrapFetchResult {
+        data class NotModified(val etag: String) : BootstrapFetchResult()
+        data class Modified(val bootstrap: BootstrapResp, val etag: String) : BootstrapFetchResult()
+    }
+    suspend fun fetchBootstrapConditional(activeBot: String? = null, messagesLimit: Int = 200, activeBotEtag: String = "", activeBotAfterId: String = "", ifNoneMatch: String = "", fastTimeout: Boolean = false, lanProbeTimeout: Boolean = false): BootstrapFetchResult = withContext(Dispatchers.IO) {
         val params = mutableListOf<String>()
         if (!activeBot.isNullOrBlank()) {
             params.add("activeBot=${encodeURIComponent(activeBot)}")
@@ -160,8 +164,41 @@ class ApiClient(val base: String, val token: String) {
             if (activeBotAfterId.isNotEmpty()) params.add("activeBotAfterId=${encodeURIComponent(activeBotAfterId)}")
         }
         val qs = if (params.isEmpty()) "" else "?" + params.joinToString("&")
-        return call("/api/bootstrap$qs", fastTimeout = fastTimeout, lanProbeTimeout = lanProbeTimeout)
+        val path = "/api/bootstrap$qs"
+        val target = resolveRequestTarget(path)
+        val builder = attachClientHeaders(Request.Builder().url(target.url))
+        if (token.isNotEmpty() && target.attachAuth) { builder.header("Authorization", "Bearer $token") }
+        if (ifNoneMatch.isNotEmpty()) { builder.header("If-None-Match", ifNoneMatch) }
+        val request = builder.get().build()
+        val httpClient = when {
+            lanProbeTimeout -> SharedHttp.lanProbeClient
+            fastTimeout -> SharedHttp.fastClient
+            else -> SharedHttp.apiClient
+        }
+        try {
+            httpClient.newCall(request).awaitResponse().use { resp ->
+                val code = resp.code
+                if (code == 401) { throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401) }
+                val responseEtag = resp.header("ETag").orEmpty()
+                if (code == 304) { return@withContext BootstrapFetchResult.NotModified(etag = responseEtag.ifEmpty { ifNoneMatch }) }
+                val bytes = resp.body?.bytes() ?: ByteArray(0)
+                if (code !in 200..299) {
+                    val details = parseHubErrorDetails(bytes)
+                    logApiFailure("GET", path, status = code, detail = details.message ?: details.code)
+                    throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code, conflicts = details.conflicts, files = details.files, branch = details.branch)
+                }
+                val text = String(bytes, Charsets.UTF_8).ifBlank { "{}" }
+                BootstrapFetchResult.Modified(bootstrap = HubJson.decodeFromString(text), etag = responseEtag)
+            }
+        } catch (e: Throwable) {
+            if (e !is HubException && e !is CancellationException) {
+                logApiFailure("GET", path, error = e)
+            }
+            throw e
+        }
     }
+    suspend fun fetchBootstrap(activeBot: String? = null, messagesLimit: Int = 200, activeBotEtag: String = "", activeBotAfterId: String = "", fastTimeout: Boolean = false, lanProbeTimeout: Boolean = false): BootstrapResp =
+        (fetchBootstrapConditional(activeBot = activeBot, messagesLimit = messagesLimit, activeBotEtag = activeBotEtag, activeBotAfterId = activeBotAfterId, ifNoneMatch = "", fastTimeout = fastTimeout, lanProbeTimeout = lanProbeTimeout) as BootstrapFetchResult.Modified).bootstrap
     suspend fun fetchMessages(botId: String, limit: Int = 200, etag: String = "", afterId: String = ""): MessagesFetchResult = withContext(Dispatchers.IO) {
         val afterParam = if (afterId.isNotEmpty() && etag.isNotEmpty()) "&afterId=${encodeURIComponent(afterId)}" else ""
         val path = "/api/bots/${encodeURIComponent(botId)}/messages?limit=$limit$afterParam"; val target = resolveRequestTarget(path); val builder = attachClientHeaders(Request.Builder().url(target.url)); if (token.isNotEmpty() && target.attachAuth) { builder.header("Authorization", "Bearer $token") }; if (etag.isNotEmpty()) { builder.header("If-None-Match", etag) }; val request = builder.get().build()

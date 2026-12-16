@@ -7,6 +7,7 @@ import (
 	"bot-hub/internal/tunnel"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +17,17 @@ import (
 	"testing"
 	"time"
 )
+
+func freeLocalPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("allocate free port: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port
+}
 
 func startDummyLocalHTTP(t *testing.T, dir string) func(ctx context.Context, d string) error {
 	t.Helper()
@@ -89,7 +101,7 @@ func TestStartJoinMeshAndLANJoinLifecycle(t *testing.T) {
 	tbMust(t, EnsureConfig(dir))
 	cfg, _ := tbVal2(config.Load(dir, ""))(t)
 	_ = config.UpdateRaw(cfg, func(raw *config.HubConfig) error {
-		raw.HTTP.Host, raw.HTTP.Port = "127.0.0.1", 18789
+		raw.HTTP.Host, raw.HTTP.Port = "127.0.0.1", freeLocalPort(t)
 		return nil
 	})
 	h := New(dir, Hooks{ServeLocal: startDummyLocalHTTP(t, dir)})
@@ -129,7 +141,7 @@ func TestLegacyMigrationSkipsLocalUnboxWizard(t *testing.T) {
 	tbMust(t, EnsureConfig(dir))
 	initCfg, _ := tbVal2(config.Load(dir, ""))(t)
 	_ = config.UpdateRaw(initCfg, func(raw *config.HubConfig) error {
-		raw.HTTP.Host, raw.HTTP.Port = "127.0.0.1", 18791
+		raw.HTTP.Host, raw.HTTP.Port = "127.0.0.1", freeLocalPort(t)
 		return nil
 	})
 	h := New(dir, Hooks{ServeLocal: startDummyLocalHTTP(t, dir)})
@@ -144,4 +156,59 @@ func TestLegacyMigrationSkipsLocalUnboxWizard(t *testing.T) {
 	st := tbVal(state.NewStore(cfg.StateFile))(t)
 	defer st.Close()
 	tbGotEq(t, st.GetMeta("local_setup_completed"), "1", "expected local_setup_completed=1 after legacy migration, got v=%q")
+}
+func TestStartLocalDoesNotBlockOnSlowSettings(t *testing.T) {
+	dir := t.TempDir()
+	tbMust(t, EnsureConfig(dir))
+	initCfg, _ := tbVal2(config.Load(dir, ""))(t)
+	_ = config.UpdateRaw(initCfg, func(raw *config.HubConfig) error {
+		raw.HTTP.Host, raw.HTTP.Port = "127.0.0.1", freeLocalPort(t)
+		return nil
+	})
+	settingsGate := make(chan struct{})
+	defer close(settingsGate)
+	var settingsHit atomic.Int32
+	serveLocal := func(ctx context.Context, d string) error {
+		cfg, _, err := config.Load(d, "")
+		if err != nil {
+			return err
+		}
+		mux := http.NewServeMux()
+		mux.HandleFunc("/api/meta", func(w http.ResponseWriter, _ *http.Request) {
+			WriteJSON(w, map[string]any{"ok": true, "hostId": "test-local"})
+		})
+		mux.HandleFunc("/api/settings", func(w http.ResponseWriter, r *http.Request) {
+			settingsHit.Add(1)
+			select {
+			case <-settingsGate:
+			case <-r.Context().Done():
+				return
+			}
+			WriteJSON(w, map[string]any{"ok": true})
+		})
+		srv := &http.Server{Addr: strings.TrimPrefix(cfg.HTTP.BaseURL(), "http://"), Handler: mux}
+		go func() {
+			<-ctx.Done()
+			sctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			_ = srv.Shutdown(sctx)
+		}()
+		if err = srv.ListenAndServe(); err == http.ErrServerClosed {
+			return nil
+		}
+		return err
+	}
+	h := New(dir, Hooks{ServeLocal: serveLocal})
+	defer h.Halt()
+	t0 := time.Now()
+	h.Start(Prefs{Mode: "local", DeviceName: "MacMini"})
+	elapsed := time.Since(t0)
+	snap := h.Snapshot()
+	tbFailIf(t, snap.ActiveURL == "" || snap.StatusState != "", "expected local peer ready, got %+v", snap)
+	tbFailIf(t, elapsed > 500*time.Millisecond, "Start blocked on slow /api/settings for %v", elapsed)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) && settingsHit.Load() == 0 {
+		time.Sleep(10 * time.Millisecond)
+	}
+	tbFailIf(t, settingsHit.Load() == 0, "expected async /api/settings warmup to be triggered")
 }

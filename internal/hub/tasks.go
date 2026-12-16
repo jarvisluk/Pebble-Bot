@@ -15,11 +15,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -3415,6 +3417,10 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 	var res *harness.TurnResult
 	var fatalSessionRetried, workerGuardrailChecked bool
 	var transientRetries int
+	var lastAttemptStart time.Time
+	var lastTtftMs int64 = -1
+	var lastUsedRunnerd bool
+	var lastToolCalls int
 	maxTotalAttempts := maxTransientTurnRetries + 2
 	for attempt := 0; attempt < maxTotalAttempts; attempt++ {
 		promptForTurn := prompt
@@ -3502,6 +3508,21 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			progressTracker = newInFlightProgressTracker(h.store, runID)
 		}
 		var usedRunnerd bool
+		attemptStart := h.now()
+		lastAttemptStart = attemptStart
+		var firstTokenOnce sync.Once
+		var ttftMs atomic.Int64
+		ttftMs.Store(-1)
+		markFirstToken := func() {
+			firstTokenOnce.Do(func() {
+				ms := h.now().Sub(attemptStart).Milliseconds()
+				if ms < 0 {
+					ms = 0
+				}
+				ttftMs.Store(ms)
+			})
+		}
+		var attemptToolCalls atomic.Int64
 		if (h.RunnerClient() != nil && trackInFlight) || attachMode {
 			taskTimeoutSec := 0
 			zzSet(req.TimeoutSec > 0 && (permMode == config.PermissionModeAuto || task.Kind == state.TaskKindRoutine), &taskTimeoutSec, req.TimeoutSec)
@@ -3518,6 +3539,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 					Bot: bot, Prompt: effectivePrompt, Attachments: turnAttachments, SessionID: sessionID, Ephemeral: ephemeral, NoPool: true, SkipWorkspaceWrites: skipWorkspaceWrites, WorkspaceSandbox: bot.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: permMode, ConfigWorkspace: origWorkspace, SystemPromptAppend: sysPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, SteerCh: taskSteerCh,
 					OnText: func(chunk string) {
 						if chunk != "" {
+							markFirstToken()
 							h.markTaskInitialRead(task, activeRun)
 							streamer.AppendText(chunk)
 						}
@@ -3531,6 +3553,8 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 					OnQuestion: onQuestion, OnPermission: onPermission,
 					OnToolUse: func(toolName string) {
 						if toolName != "" {
+							markFirstToken()
+							attemptToolCalls.Add(1)
 							h.markTaskInitialRead(task, activeRun)
 							streamer.RecordTool(toolName)
 						}
@@ -3550,6 +3574,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 						progressTracker.onText(chunk)
 					}
 					if chunk != "" {
+						markFirstToken()
 						h.markTaskInitialRead(task, activeRun)
 						streamer.AppendText(chunk)
 					}
@@ -3566,6 +3591,8 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 						progressTracker.onTool(toolName)
 					}
 					if toolName != "" {
+						markFirstToken()
+						attemptToolCalls.Add(1)
 						h.markTaskInitialRead(task, activeRun)
 						streamer.RecordTool(toolName)
 					}
@@ -3575,6 +3602,9 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 				},
 			})
 		}
+		lastTtftMs = ttftMs.Load()
+		lastUsedRunnerd = usedRunnerd
+		lastToolCalls = int(attemptToolCalls.Load())
 		if activeRun != nil {
 			activeRun.steer.end()
 			if err == nil {
@@ -3644,12 +3674,94 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		}
 		break
 	}
+	h.emitTaskTurnPerf(task, bot, res, err, turnCtx, lastAttemptStart, lastTtftMs, lastUsedRunnerd, lastToolCalls)
 	ckptTimeout := 10 * time.Second
 	zzSet(h.isClosed(), &ckptTimeout, 2*time.Second)
 	ckptCtx, ckptCancel := detachedGitContext(ctx, ckptTimeout)
 	_ = h.captureTaskCheckpoint(ckptCtx, task)
 	ckptCancel()
 	return res, err
+}
+
+func (h *Hub) emitTaskTurnPerf(task *state.BotTask, bot config.BotConfig, res *harness.TurnResult, err error, turnCtx context.Context, attemptStart time.Time, ttftMs int64, usedRunnerd bool, toolCalls int) {
+	if h == nil || task == nil {
+		return
+	}
+	var durMs int64
+	if !attemptStart.IsZero() {
+		durMs = h.now().Sub(attemptStart).Milliseconds()
+		if durMs < 0 {
+			durMs = 0
+		}
+	}
+	status := "ok"
+	if err != nil {
+		if errors.Is(err, context.Canceled) || (turnCtx != nil && errors.Is(turnCtx.Err(), context.Canceled)) {
+			status = "cancelled"
+		} else {
+			status = "error"
+		}
+	}
+	var pauseWaitMs int64
+	if res != nil && res.Timing != nil && res.Timing.PauseWaitMs > 0 {
+		pauseWaitMs = res.Timing.PauseWaitMs
+	}
+	activeDurMs := durMs - pauseWaitMs
+	if activeDurMs < 0 {
+		activeDurMs = 0
+	}
+	lvl := "info"
+	if status != "ok" || ttftMs >= 5000 || activeDurMs >= 60000 {
+		lvl = "warn"
+	}
+	modelName := strings.TrimSpace(bot.Model)
+	if res != nil && strings.TrimSpace(res.Model) != "" {
+		modelName = strings.TrimSpace(res.Model)
+	}
+	steps := 0
+	if res != nil {
+		steps = res.Usage.Steps
+		if res.Timing != nil && res.Timing.ToolCalls > toolCalls {
+			toolCalls = res.Timing.ToolCalls
+		}
+	}
+	fields := map[string]string{
+		"taskId":      task.ID,
+		"botId":       bot.ID,
+		"harness":     bot.Harness,
+		"status":      status,
+		"durationMs":  strconv.FormatInt(durMs, 10),
+		"usedRunnerd": strconv.FormatBool(usedRunnerd),
+		"steps":       strconv.Itoa(steps),
+		"toolCalls":   strconv.Itoa(toolCalls),
+	}
+	if modelName != "" {
+		fields["model"] = modelName
+	}
+	if ttftMs >= 0 {
+		fields["ttftMs"] = strconv.FormatInt(ttftMs, 10)
+	}
+	if res != nil {
+		firstTotal, firstCacheRead, firstCacheWrite, firstExact := res.Usage.FirstStepTelemetry()
+		if firstExact && firstTotal > 0 && (firstCacheRead > 0 || firstCacheWrite > 0 || harnessSupportsCacheTelemetry(bot.Harness)) {
+			rate := float64(firstCacheRead) / float64(firstTotal)
+			if rate < 0 {
+				rate = 0
+			} else if rate > 1 {
+				rate = 1
+			}
+			rounded := math.Round(rate*10000) / 10000
+			fields["cacheHitRate"] = strconv.FormatFloat(rounded, 'f', 4, 64)
+		}
+		if cold := state.NormalizeColdReason(res.PoolColdReason); cold != state.ColdReasonNone {
+			fields["coldReason"] = string(cold)
+		}
+		if res.Timing != nil {
+			fields["poolReused"] = strconv.FormatBool(res.Timing.PoolReused)
+			fields["acquireSpawnMs"] = strconv.FormatInt(res.Timing.AcquireSpawnMs, 10)
+		}
+	}
+	h.LogDiag(lvl, "perf", fmt.Sprintf("task_turn_perf %s (%dms)", status, durMs), fields)
 }
 
 const maxWakeOutputRunes = 2000

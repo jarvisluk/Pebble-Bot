@@ -3,6 +3,7 @@ package syncer
 import (
 	"cmp"
 	"encoding/json"
+	"strconv"
 	"strings"
 )
 
@@ -22,8 +23,77 @@ func ParseVectorClock(raw string) VectorClock {
 	if raw = strings.TrimSpace(raw); raw == "" || raw == "{}" {
 		return vc
 	}
+	if parseSimpleVectorClock(raw, vc) {
+		return vc
+	}
+	clear(vc)
 	_ = json.Unmarshal([]byte(raw), &vc)
 	return vc
+}
+
+// parseSimpleVectorClock parses flat unescaped JSON objects like {"host-a":3,"host-b":1}
+// without reflection overhead. Returns false to fall back to encoding/json on any escape
+// or non-standard syntax.
+func parseSimpleVectorClock(s string, dst VectorClock) bool {
+	if len(s) < 2 || s[0] != '{' || s[len(s)-1] != '}' {
+		return false
+	}
+	i := 1
+	end := len(s) - 1
+	skipWS := func() {
+		for i < end && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+			i++
+		}
+	}
+	skipWS()
+	if i == end {
+		return true
+	}
+	for {
+		skipWS()
+		if i >= end || s[i] != '"' {
+			return false
+		}
+		i++
+		keyStart := i
+		for i < end && s[i] != '"' {
+			if s[i] == '\\' || s[i] < 0x20 {
+				return false
+			}
+			i++
+		}
+		if i >= end {
+			return false
+		}
+		key := s[keyStart:i]
+		i++ // skip closing '"'
+		skipWS()
+		if i >= end || s[i] != ':' {
+			return false
+		}
+		i++ // skip ':'
+		skipWS()
+		valStart := i
+		for i < end && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+		if i == valStart {
+			return false
+		}
+		val, err := strconv.ParseUint(s[valStart:i], 10, 64)
+		if err != nil {
+			return false
+		}
+		dst[key] = val
+		skipWS()
+		if i == end {
+			return true
+		}
+		if s[i] != ',' {
+			return false
+		}
+		i++
+	}
 }
 func (vc VectorClock) MarshalJSONString() string {
 	if len(vc) == 0 {

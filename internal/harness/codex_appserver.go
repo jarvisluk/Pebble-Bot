@@ -42,6 +42,7 @@ type codexAppProc struct {
 	nextID                                                                                                       atomic.Int64
 	tempDir                                                                                                      string
 	cleanOnce                                                                                                    sync.Once
+	lastHandshakeMs, lastSessionOpenMs                                                                           int64
 }
 
 func normalizeCodexModel(m string) string {
@@ -153,6 +154,7 @@ func (h *CodexHarness) startAppServerProc(ctx context.Context, bin string, opts 
 		return nil, err
 	}
 	ap := &codexAppProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: baseModel, effort: effort, fastMode: fastMode, agent: strings.TrimSpace(bot.Agent), permissionMode: EffectivePermissionMode(opts), workspaceSandbox: opts.WorkspaceSandbox, envFP: computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeWindow|poolDigestIncludeMCP), readOnlyPaths: readOnlySet, tempDir: iso.tempDir}
+	initStart := time.Now()
 	if err := ap.initialize(ctx, h.effectiveInitTimeout()); err != nil {
 		ap.kill()
 		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -164,11 +166,14 @@ func (h *CodexHarness) startAppServerProc(ctx context.Context, bin string, opts 
 		}
 		return nil, err
 	}
+	ap.lastHandshakeMs = time.Since(initStart).Milliseconds()
 	h.setAppServerSupported(bin, true)
+	openStart := time.Now()
 	if err := ap.openThread(ctx, opts, ephemeral); err != nil {
 		ap.kill()
 		return nil, err
 	}
+	ap.lastSessionOpenMs = time.Since(openStart).Milliseconds()
 	return ap, nil
 }
 func (p *codexAppProc) initialize(ctx context.Context, timeout time.Duration) error {

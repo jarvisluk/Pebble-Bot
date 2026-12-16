@@ -279,3 +279,132 @@ func TestDetectHarnessAuthCachedStaleWhileRevalidate(t *testing.T) {
 	}
 	t.Fatalf("background SWR refresh did not update cache to ready (calls=%d)", calls.Load())
 }
+func TestDetectHarnessAuthCachedColdBootNonBlockingAndFreshSync(t *testing.T) {
+	origLookPath, origAuthCheck, origWait := lookPathFunc, runAuthCheckFunc, authColdWaitTimeout
+	t.Cleanup(func() {
+		lookPathFunc, runAuthCheckFunc, authColdWaitTimeout = origLookPath, origAuthCheck, origWait
+		InvalidateAuthCache()
+	})
+	authColdWaitTimeout = 35 * time.Millisecond
+	// Simulate a cold process boot (empty cache, never explicitly invalidated).
+	authCacheMu.Lock()
+	clear(authCache)
+	clear(authInflight)
+	authSyncAll = false
+	clear(authSyncDone)
+	authCacheMu.Unlock()
+	InvalidateDetectCache()
+
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	lookPathFunc = func(bin string) (string, error) { return "/usr/local/bin/" + bin, nil }
+
+	var calls atomic.Int32
+	gate := make(chan struct{})
+	runAuthCheckFunc = func(context.Context, string, ...string) (int, string, error) {
+		n := calls.Add(1)
+		if n == 1 {
+			<-gate
+			return 1, `{"loggedIn":false}`, errors.New("exit 1")
+		}
+		time.Sleep(60 * time.Millisecond)
+		return 0, `{"loggedIn":true}`, nil
+	}
+
+	t0 := time.Now()
+	st, _ := DetectHarnessAuthCached(context.Background(), "claude")
+	elapsed := time.Since(t0)
+	tbFailIf(t, st != "unknown", "cold-boot slow probe status = %q, want unknown", st)
+	tbFailIf(t, elapsed > 180*time.Millisecond, "cold-boot slow probe blocked for %v, want <= 180ms", elapsed)
+
+	// Unblock background probe and verify cache populates with real status without a second probe.
+	close(gate)
+	deadline := time.Now().Add(2 * time.Second)
+	populated := false
+	for time.Now().Before(deadline) {
+		if cur, _ := DetectHarnessAuthCached(context.Background(), "claude"); cur == "needs_login" {
+			populated = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	tbFailIf(t, !populated, "cold-boot background probe did not populate cache to needs_login (calls=%d)", calls.Load())
+	tbGotEq(t, calls.Load(), 1, "expected 1 probe during cold boot, got %d")
+
+	// Explicit invalidation (?fresh=1) must remain synchronous even when slower than authColdWaitTimeout.
+	InvalidateAuthCache()
+	st, _ = DetectHarnessAuthCached(context.Background(), "claude")
+	tbFailIf(t, st != "ready", "fresh probe after InvalidateAuthCache = %q, want ready", st)
+	tbGotEq(t, calls.Load(), 2, "expected 2 probes total after fresh refresh, got %d")
+}
+
+func TestDetectCacheStatsHitsMissesInvalidationsAndConcurrency(t *testing.T) {
+	origLookPath, origExtraDirs := lookPathFunc, extraBinDirsFunc
+	t.Cleanup(func() {
+		lookPathFunc, extraBinDirsFunc = origLookPath, origExtraDirs
+		InvalidateDetectCache()
+		ResetDetectCacheStatsForTest()
+	})
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("CLAUDE_BIN", "")
+	extraBinDirsFunc = func() []string { return nil }
+	lookPathFunc = func(bin string) (string, error) {
+		if bin == "claude" {
+			return "/usr/local/bin/claude", nil
+		}
+		return "", errors.New("not found")
+	}
+
+	InvalidateDetectCache()
+	ResetDetectCacheStatsForTest()
+
+	if st := DetectCacheStats(); st.Hits != 0 || st.Misses != 0 || st.Invalidations != 0 {
+		t.Fatalf("initial DetectCacheStats = %+v, want all zero", st)
+	}
+
+	if ok, p := DetectHarnessCached("claude"); !ok || p != "/usr/local/bin/claude" {
+		t.Fatalf("first DetectHarnessCached(claude) = (%v, %q), want (true, /usr/local/bin/claude)", ok, p)
+	}
+	if st := DetectCacheStats(); st.Misses != 1 || st.Hits != 0 || st.Invalidations != 0 {
+		t.Fatalf("after first miss DetectCacheStats = %+v, want Misses=1 Hits=0 Invalidations=0", st)
+	}
+
+	if ok, p := DetectHarnessCached("claude"); !ok || p != "/usr/local/bin/claude" {
+		t.Fatalf("second DetectHarnessCached(claude) = (%v, %q), want (true, /usr/local/bin/claude)", ok, p)
+	}
+	if st := DetectCacheStats(); st.Misses != 1 || st.Hits != 1 || st.Invalidations != 0 {
+		t.Fatalf("after first hit DetectCacheStats = %+v, want Misses=1 Hits=1 Invalidations=0", st)
+	}
+
+	const workers = 8
+	const iters = 15
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range iters {
+				DetectHarnessCached("claude")
+			}
+		}()
+	}
+	wg.Wait()
+
+	wantHits := int64(1 + workers*iters)
+	if st := DetectCacheStats(); st.Hits != wantHits || st.Misses != 1 || st.Invalidations != 0 {
+		t.Fatalf("after concurrent calls DetectCacheStats = %+v, want Hits=%d Misses=1 Invalidations=0", st, wantHits)
+	}
+
+	InvalidateDetectCache()
+	if st := DetectCacheStats(); st.Invalidations != 1 {
+		t.Fatalf("after InvalidateDetectCache stats = %+v, want Invalidations=1", st)
+	}
+
+	DetectHarnessCached("claude")
+	if st := DetectCacheStats(); st.Misses != 2 || st.Hits != wantHits || st.Invalidations != 1 {
+		t.Fatalf("after post-invalidation call DetectCacheStats = %+v, want Misses=2 Hits=%d Invalidations=1", st, wantHits)
+	}
+}

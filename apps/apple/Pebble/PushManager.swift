@@ -163,9 +163,15 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
     @MainActor var onReopenWindow: (() -> Void)?
     func applicationDidFinishLaunching(_ notification: Notification) {
         UNUserNotificationCenter.current().delegate = self
-        MainActor.assumeIsolated { ClientDiagnosticsLogger.shared.startSession() }
-        Task { @MainActor in
-            if let reg = RegressionLaunchConfig.fromProcessEnvironment() { let effectiveTheme = reg.initialRoute?.theme ?? reg.theme ?? normalizeThemePref(UserDefaults.standard.string(forKey: "bothub.theme")); PlatformAppearance.shared.apply(themePref: effectiveTheme); return }; PlatformAppearance.shared.apply(themePref: normalizeThemePref(UserDefaults.standard.string(forKey: "bothub.theme"))); DesktopHostManager.shared.startDaemonIfNeeded()
+        MainActor.assumeIsolated {
+            ClientDiagnosticsLogger.shared.startSession()
+            if let reg = RegressionLaunchConfig.fromProcessEnvironment() {
+                let effectiveTheme = reg.initialRoute?.theme ?? reg.theme ?? normalizeThemePref(UserDefaults.standard.string(forKey: "bothub.theme"))
+                PlatformAppearance.shared.apply(themePref: effectiveTheme)
+                return
+            }
+            PlatformAppearance.shared.apply(themePref: normalizeThemePref(UserDefaults.standard.string(forKey: "bothub.theme")))
+            DesktopHostManager.shared.startDaemonIfNeeded()
         }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

@@ -272,7 +272,7 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 	var unpooled = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
 	var acqInfo poolAcquireInfo
 	if unpooled {
-		if p, release, err = h.acpPool.acquireUnpooled(func() (*agyACPProc, error) { return h.startACPProc(ctx, bin, opts, skipPerms) }); err != nil {
+		if p, release, acqInfo, err = h.acpPool.acquireUnpooledObserved(func() (*agyACPProc, error) { return h.startACPProc(ctx, bin, opts, skipPerms) }); err != nil {
 			if ctx.Err() != nil {
 				return nil, false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 			}
@@ -303,6 +303,7 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 	}
 	p.setTurn(ctx, opts)
 	defer p.clearTurn()
+	cfgStart := time.Now()
 	if !skipPerms {
 		targetMode := agyTargetACPMode(p.availableModes, mode)
 		if err := p.setMode(ctx, targetMode); err != nil {
@@ -327,10 +328,25 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 		dropProc()
 		return nil, false, fmt.Errorf("agy set model options: %w", err)
 	}
+	cfgMs := time.Since(cfgStart).Milliseconds()
+	applyAgyACPTiming := func(r *TurnResult, acc *acpTurnAccumulator) {
+		applyPoolAcquireInfo(r, opts.SessionID, acqInfo)
+		tm := ensureTurnTiming(r)
+		if !acqInfo.Reused {
+			tm.HandshakeMs = p.lastHandshakeMs
+			tm.SessionOpenMs = p.lastSessionOpenMs + cfgMs
+		} else if cfgMs > 0 {
+			tm.SessionOpenMs = cfgMs
+		}
+		if acc != nil {
+			acc.timing.applyTo(ctx, r)
+		}
+	}
 	acc := &acpTurnAccumulator{
 		opts:         opts,
 		onCommands:   func(cmds []SlashCommand) { h.commands.set(bot.ID, cmds) },
 		onModeChange: p.applyModeUpdate, onConfigOptions: p.applyConfigOptions, onSessionInfo: p.applySessionInfo,
+		timing: newTurnTimingTracker(started),
 	}
 	steerCh := opts.SteerCh
 	zzSet(opts.isTextOnly() || IsCompactCommand(opts.Prompt), &steerCh, nil)
@@ -338,6 +354,7 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 	promptOut, err := p.runPromptWithSteer(ctx, acpPromptBlocksWithAgentCaps(opts, caps, p.agentCaps), acc, steerCh, caps)
 	if err != nil {
 		partial := acc.partialResult(bot.ID, p.sessionID)
+		applyAgyACPTiming(partial, acc)
 		if ctx.Err() != nil {
 			reason := "interrupted"
 			zzSet(errors.Is(ctx.Err(), context.DeadlineExceeded), &reason, "timeout")
@@ -354,17 +371,21 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 		dropProc()
 	}
 	if promptOut.StopReason == "cancelled" {
-		return acc.partialResult(bot.ID, p.sessionID), false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
+		partial := acc.partialResult(bot.ID, p.sessionID)
+		applyAgyACPTiming(partial, acc)
+		return partial, false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 	}
 	text := acc.text()
 	if promptOut.StopReason == "refusal" && text == "" {
-		return acc.partialResult(bot.ID, p.sessionID), false, fmt.Errorf("agy refused the prompt for bot %q", bot.ID)
+		partial := acc.partialResult(bot.ID, p.sessionID)
+		applyAgyACPTiming(partial, acc)
+		return partial, false, fmt.Errorf("agy refused the prompt for bot %q", bot.ID)
 	}
 	usage, resolvedModel := acc.usage.toUsage(promptOut, len(acc.tools) > 0), strings.TrimSpace(p.appliedModel)
 	zzSet(resolvedModel == "", &resolvedModel, strings.TrimSpace(bot.Model))
 	outRes := finish(&TurnResult{BotID: bot.ID, SessionID: p.sessionID, Provider: inferAgyProvider(resolvedModel), Model: resolvedModel}, text, usage, started)
 	outRes.Tools = acc.tools
-	applyPoolAcquireInfo(outRes, opts.SessionID, acqInfo)
+	applyAgyACPTiming(outRes, acc)
 	return outRes, false, nil
 }
 func (h *AgyHarness) CleanupSession(ctx context.Context, sessionID string) error {

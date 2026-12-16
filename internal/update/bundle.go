@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -41,6 +42,17 @@ type SelfBundle struct {
 type cachedSelfBundle struct {
 	fingerprint string
 	bundle      SelfBundle
+}
+type persistedSelfBundleMeta struct {
+	Fingerprint string     `json:"fingerprint"`
+	Meta        BundleMeta `json:"meta"`
+}
+
+var hashCopyBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 128*1024)
+		return &buf
+	},
 }
 
 func CanServeSelfBundleFor(target InstallTarget, hostOS, hostArch, wantOS, wantArch, wantKind string) (string, bool) {
@@ -92,11 +104,24 @@ func (m *Manager) PrepareSelfBundle(ctx context.Context, wantOS, wantArch, wantK
 		if cached, ok := m.bundleCache[serveKind]; ok && cached.fingerprint == fp {
 			return cached.bundle, nil
 		}
+		var binMetaPath string
+		if strings.TrimSpace(m.statePath) != "" {
+			binMetaPath = filepath.Join(filepath.Dir(m.statePath), "self-bin.meta.json")
+			if persisted, ok := readSelfBundleMeta(binMetaPath, fp); ok && persisted.Size == info.Size() {
+				b := SelfBundle{Meta: persisted, FilePath: srcPath, ModTime: info.ModTime()}
+				m.bundleCache[serveKind] = cachedSelfBundle{fingerprint: fp, bundle: b}
+				return b, nil
+			}
+		}
 		sum, err := hashFileSHA256(srcPath)
 		if err != nil {
 			return SelfBundle{}, &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("hash running binary: %v", err), Err: err}
 		}
 		b := SelfBundle{Meta: BundleMeta{Version: ver, Commit: commit, Kind: InstallKindBinary, Format: BundleFormatBinary, SHA256: sum, OS: runtime.GOOS, Arch: runtime.GOARCH, Size: info.Size()}, FilePath: srcPath, ModTime: info.ModTime()}
+		if binMetaPath != "" {
+			_ = os.MkdirAll(filepath.Dir(binMetaPath), 0o755)
+			_ = writeSelfBundleMeta(binMetaPath, fp, b.Meta)
+		}
 		m.bundleCache[serveKind] = cachedSelfBundle{fingerprint: fp, bundle: b}
 		return b, nil
 	}
@@ -115,9 +140,17 @@ func (m *Manager) PrepareSelfBundle(ctx context.Context, wantOS, wantArch, wantK
 		_ = os.MkdirAll(cacheDir, 0o755)
 	}
 	zipPath := filepath.Join(cacheDir, "self-app.zip")
+	metaPath := zipPath + ".meta.json"
 	if cached, ok := m.bundleCache[serveKind]; ok && cached.fingerprint == fp {
 		if st, serr := os.Stat(cached.bundle.FilePath); serr == nil && st.Size() == cached.bundle.Meta.Size {
 			return cached.bundle, nil
+		}
+	}
+	if persisted, ok := readSelfBundleMeta(metaPath, fp); ok {
+		if st, serr := os.Stat(zipPath); serr == nil && st.Mode().IsRegular() && st.Size() == persisted.Size {
+			b := SelfBundle{Meta: persisted, FilePath: zipPath, ModTime: st.ModTime()}
+			m.bundleCache[serveKind] = cachedSelfBundle{fingerprint: fp, bundle: b}
+			return b, nil
 		}
 	}
 	tmpZip := filepath.Join(cacheDir, ".self-app-"+randomHexToken(6)+".zip")
@@ -142,8 +175,39 @@ func (m *Manager) PrepareSelfBundle(ctx context.Context, wantOS, wantArch, wantK
 		return SelfBundle{}, &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
 	}
 	b := SelfBundle{Meta: BundleMeta{Version: ver, Commit: commit, Kind: InstallKindMacOSApp, Format: BundleFormatZip, SHA256: sum, OS: runtime.GOOS, Arch: runtime.GOARCH, Size: zipInfo.Size()}, FilePath: zipPath, ModTime: zipInfo.ModTime()}
+	_ = writeSelfBundleMeta(metaPath, fp, b.Meta)
 	m.bundleCache[serveKind] = cachedSelfBundle{fingerprint: fp, bundle: b}
 	return b, nil
+}
+func readSelfBundleMeta(metaPath, wantFP string) (BundleMeta, bool) {
+	raw, err := os.ReadFile(metaPath)
+	if err != nil {
+		return BundleMeta{}, false
+	}
+	var doc persistedSelfBundleMeta
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return BundleMeta{}, false
+	}
+	if doc.Fingerprint != wantFP || len(doc.Meta.SHA256) != 64 || !isHexString(doc.Meta.SHA256) || doc.Meta.Size <= 0 {
+		return BundleMeta{}, false
+	}
+	return doc.Meta, true
+}
+func writeSelfBundleMeta(metaPath, fp string, meta BundleMeta) error {
+	raw, err := json.Marshal(persistedSelfBundleMeta{Fingerprint: fp, Meta: meta})
+	if err != nil {
+		return err
+	}
+	tmpPath := filepath.Join(filepath.Dir(metaPath), ".self-bundle-meta-"+randomHexToken(6)+".json")
+	if err := os.WriteFile(tmpPath, raw, 0o600); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, metaPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 func hashFileSHA256(path string) (string, error) {
 	f, err := os.Open(path)
@@ -152,7 +216,9 @@ func hashFileSHA256(path string) (string, error) {
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	bufPtr := hashCopyBufPool.Get().(*[]byte)
+	defer hashCopyBufPool.Put(bufPtr)
+	if _, err := io.CopyBuffer(h, f, *bufPtr); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil

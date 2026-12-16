@@ -19,8 +19,10 @@ type AgyHarness struct {
 	pool             procPool[*agyProc]
 	acpPool          procPool[*agyACPProc]
 	modelsMu          sync.Mutex
+	modelsFetchMu     sync.Mutex
 	models            []string
 	modelNames        map[string]string
+	optionsMu         sync.Mutex
 	optionDescriptors []ModelOptionDescriptor
 	acpProbeMu       sync.Mutex
 	acpSupported     map[string]bool
@@ -111,8 +113,8 @@ func (h *AgyHarness) PermissionCapabilities() PermissionCapabilities {
 	return acpPermissionCapabilities()
 }
 func (h *AgyHarness) ModelOptionDescriptors() []ModelOptionDescriptor {
-	h.modelsMu.Lock()
-	defer h.modelsMu.Unlock()
+	h.optionsMu.Lock()
+	defer h.optionsMu.Unlock()
 	if len(h.optionDescriptors) == 0 {
 		return nil
 	}
@@ -122,9 +124,9 @@ func (h *AgyHarness) setOptionDescriptors(descs []ModelOptionDescriptor) {
 	if len(descs) == 0 {
 		return
 	}
-	h.modelsMu.Lock()
+	h.optionsMu.Lock()
 	h.optionDescriptors = append([]ModelOptionDescriptor(nil), descs...)
-	h.modelsMu.Unlock()
+	h.optionsMu.Unlock()
 }
 func (h *AgyHarness) SupportsCompact() bool { return true }
 func (h *AgyHarness) SupportsSteer() bool   { return true }
@@ -192,10 +194,21 @@ func (h *AgyHarness) ListAgents(_ context.Context, bot config.BotConfig) ([]Agen
 }
 func (h *AgyHarness) Models(ctx context.Context) ([]string, error) {
 	h.modelsMu.Lock()
-	defer h.modelsMu.Unlock()
 	if len(h.models) > 0 {
-		return append([]string(nil), h.models...), nil
+		cached := append([]string(nil), h.models...)
+		h.modelsMu.Unlock()
+		return cached, nil
 	}
+	h.modelsMu.Unlock()
+	h.modelsFetchMu.Lock()
+	defer h.modelsFetchMu.Unlock()
+	h.modelsMu.Lock()
+	if len(h.models) > 0 {
+		cached := append([]string(nil), h.models...)
+		h.modelsMu.Unlock()
+		return cached, nil
+	}
+	h.modelsMu.Unlock()
 	bin, ok := h.resolveBinary()
 	if !ok {
 		return nil, nil
@@ -209,14 +222,18 @@ func (h *AgyHarness) Models(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, nil
 	}
-	if list, names := parseAgyModelList(string(out)); len(list) > 0 {
+	list, names := parseAgyModelList(string(out))
+	h.modelsMu.Lock()
+	if len(list) > 0 {
 		if h.models = list; len(names) > 0 {
 			h.modelNames = names
 		} else {
 			h.modelNames = nil
 		}
 	}
-	return append([]string(nil), h.models...), nil
+	res := append([]string(nil), h.models...)
+	h.modelsMu.Unlock()
+	return res, nil
 }
 func isAgyModelSlug(s string) bool {
 	if s == "" || strings.Contains(s, ":") {

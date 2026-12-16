@@ -1,9 +1,17 @@
 package syncer
 
 import (
+	"bot-hub/internal/config"
 	"bot-hub/internal/state"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
+	"reflect"
+	"sync"
 	"testing"
 	"time"
 )
@@ -27,5 +35,199 @@ func TestBuildManifestWithStoreReusesCachedSHA256(t *testing.T) {
 	tbMust(t, os.WriteFile(abs, []byte("hello world updated!"), 0o644))
 	if m3 := tbVal(BuildManifestWithStore(root, "host-a", st, false))(t); len(m3.Files) != 1 || m3.Files[0].SHA256 == sentinelSHA || m3.Files[0].SHA256 == origSHA {
 		t.Fatalf("expected recomputed SHA256 after content change, got %+v", m3.Files)
+	}
+}
+
+func TestBuildManifestSkipsPythonCacheAndVenvDirs(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	keep := filepath.Join(root, "workspaces", "bot", "app.py")
+	tbMust(t, os.MkdirAll(filepath.Dir(keep), 0o755))
+	tbMust(t, os.WriteFile(keep, []byte("print('ok')"), 0o644))
+	for _, skipDir := range []string{".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache"} {
+		p := filepath.Join(root, "workspaces", "bot", skipDir, "nested", "ignored.txt")
+		tbMust(t, os.MkdirAll(filepath.Dir(p), 0o755))
+		tbMust(t, os.WriteFile(p, []byte("ignore me"), 0o644))
+	}
+	m := tbVal(BuildManifest(root, "host-a", false))(t)
+	if len(m.Files) != 1 || m.Files[0].Path != "workspaces/bot/app.py" {
+		t.Fatalf("expected only app.py, got %+v", m.Files)
+	}
+}
+
+func TestOpenSyncedFileWithStoreReusesCachedSHA256AndStreams(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	st := tbVal(state.NewStore(filepath.Join(root, "state", "hub.db")))(t)
+	defer st.Close()
+
+	// Large (>1 MiB) file tests streaming path and store SHA256 cache reuse.
+	rel := "workspaces/echo/clip.flv"
+	abs := filepath.Join(root, filepath.FromSlash(rel))
+	tbMust(t, os.MkdirAll(filepath.Dir(abs), 0o755))
+	largePayload := bytes.Repeat([]byte("FLV-DATA-0123456789"), 70000) // ~1.33 MB
+	tbMust(t, os.WriteFile(abs, largePayload, 0o644))
+	wantSum := sha256.Sum256(largePayload)
+	wantSHA := hex.EncodeToString(wantSum[:])
+
+	// Uncached: streams hash and rewinds cleanly.
+	rc1, entry1, err := OpenSyncedFileWithStore(root, rel, st)
+	tbMust(t, err)
+	got1, err := io.ReadAll(rc1)
+	tbMust(t, rc1.Close())
+	tbMust(t, err)
+	if entry1.SHA256 != wantSHA || entry1.Size != int64(len(largePayload)) || !bytes.Equal(got1, largePayload) {
+		t.Fatalf("uncached OpenSyncedFileWithStore mismatch: sha=%s size=%d bodyLen=%d", entry1.SHA256, entry1.Size, len(got1))
+	}
+
+	// Cached in store with sentinel SHA256: must reuse sentinel without re-hashing.
+	fi := tbVal(os.Stat(abs))(t)
+	sentinel := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	tbMust(t, st.UpsertSyncFile(state.SyncFileRecord{
+		Path:      rel,
+		SHA256:    sentinel,
+		Size:      fi.Size(),
+		MTimeUnix: fi.ModTime().Unix(),
+		VCJSON:    `{"host-a":1}`,
+		UpdatedBy: "host-a",
+		UpdatedAt: time.Now().UTC().Format(time.RFC3339),
+	}))
+	rc2, entry2, err := OpenSyncedFileWithStore(root, rel, st)
+	tbMust(t, err)
+	got2, err := io.ReadAll(rc2)
+	tbMust(t, rc2.Close())
+	tbMust(t, err)
+	if entry2.SHA256 != sentinel || !bytes.Equal(got2, largePayload) {
+		t.Fatalf("expected cached sentinel SHA256 reuse, got sha=%s bodyMatch=%v", entry2.SHA256, bytes.Equal(got2, largePayload))
+	}
+}
+
+func TestApplyRemoteFileEntryVerified(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	st := tbVal(state.NewStore(filepath.Join(root, "state", "hub.db")))(t)
+	defer st.Close()
+	payload := []byte("verified sync payload")
+	sum := sha256.Sum256(payload)
+	shaHex := hex.EncodeToString(sum[:])
+
+	entry := FileEntry{
+		Path:        "workspaces/ops/verified.md",
+		Size:        int64(len(payload)),
+		ModTimeUnix: time.Now().Unix(),
+		SHA256:      shaHex,
+		VC:          VectorClock{"peer-1": 1},
+		UpdatedBy:   "peer-1",
+		UpdatedAt:   time.Now().UTC().Format(time.RFC3339),
+	}
+	applied, conflict, err := ApplyRemoteFileEntryVerified(root, "local-1", st, entry, payload, shaHex)
+	tbMust(t, err)
+	if !applied || conflict != "" {
+		t.Fatalf("expected applied=true conflict='', got (%v, %q)", applied, conflict)
+	}
+	entry.SHA256 = "deadbeef"
+	entry.VC = VectorClock{"peer-1": 2}
+	if _, _, err := ApplyRemoteFileEntryVerified(root, "local-1", st, entry, payload, shaHex); err == nil {
+		t.Fatalf("expected sha256 mismatch error")
+	}
+}
+
+func TestBuildManifestCoalescedConcurrent(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	st := tbVal(state.NewStore(filepath.Join(root, "state", "hub.db")))(t)
+	defer st.Close()
+	abs := filepath.Join(root, "workspaces", "alpha", "doc.md")
+	tbMust(t, os.MkdirAll(filepath.Dir(abs), 0o755))
+	tbMust(t, os.WriteFile(abs, []byte("concurrent manifest"), 0o644))
+	svc := NewWithStore(&config.HubConfig{ProjectRoot: root}, st)
+
+	var wg sync.WaitGroup
+	results := make([]*Manifest, 8)
+	errs := make([]error, 8)
+	for i := range results {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			results[idx], errs[idx] = svc.BuildManifestCoalesced(root, st, true)
+		}(i)
+	}
+	wg.Wait()
+	for i := range results {
+		if errs[i] != nil || results[i] == nil || len(results[i].Files) != 1 {
+			t.Fatalf("worker %d failed: err=%v m=%+v", i, errs[i], results[i])
+		}
+	}
+}
+
+func TestParseVectorClockFastPath(t *testing.T) {
+	t.Parallel()
+	cases := []string{
+		"",
+		"{}",
+		`{"host-a":1}`,
+		`{"junrongs-mac-mini-local-5c08":42,"macbook":7}`,
+		` { "a" : 0 , "b-1_2" : 999999 } `,
+		`{"escaped\"key":5}`,
+		`not-json`,
+	}
+	for _, raw := range cases {
+		got := ParseVectorClock(raw)
+		want := make(VectorClock)
+		if raw != "" {
+			_ = json.Unmarshal([]byte(raw), &want)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("ParseVectorClock(%q) = %#v, want %#v", raw, got, want)
+		}
+	}
+}
+
+func TestIsSyncerPrecompressedPath(t *testing.T) {
+	t.Parallel()
+	for _, p := range []string{"a.flv", "b.pptx", "c.docx", "d.xlsx", "e.ts", "f.opus", "g.mp4", "h.png", "i.pdf"} {
+		if !isSyncerPrecompressedPath(p) {
+			t.Fatalf("expected %s to be precompressed", p)
+		}
+	}
+	for _, p := range []string{"a.md", "b.json", "c.txt", "d.wav", "e.py"} {
+		if isSyncerPrecompressedPath(p) {
+			t.Fatalf("expected %s to be compressible", p)
+		}
+	}
+}
+
+func TestBuildManifestCoalescedMicroCacheAndInvalidation(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	st := tbVal(state.NewStore(filepath.Join(root, "state", "hub.db")))(t)
+	defer st.Close()
+	abs1 := filepath.Join(root, "workspaces", "alpha", "one.md")
+	tbMust(t, os.MkdirAll(filepath.Dir(abs1), 0o755))
+	tbMust(t, os.WriteFile(abs1, []byte("first"), 0o644))
+	svc := NewWithStore(&config.HubConfig{ProjectRoot: root}, st)
+
+	m1, err := svc.BuildManifestCoalesced(root, st, false)
+	tbMust(t, err)
+	if len(m1.Files) != 1 {
+		t.Fatalf("expected 1 file, got %d", len(m1.Files))
+	}
+
+	// Sequential call within micro-cache window returns cached snapshot pointer.
+	m2, err := svc.BuildManifestCoalesced(root, st, false)
+	tbMust(t, err)
+	if m2 != m1 {
+		t.Fatalf("expected second sequential call within TTL to reuse cached manifest")
+	}
+
+	// Add a file and invalidate cache -> next call must rebuild and see 2 files.
+	abs2 := filepath.Join(root, "workspaces", "alpha", "two.md")
+	tbMust(t, os.WriteFile(abs2, []byte("second"), 0o644))
+	svc.InvalidateManifestCache()
+
+	m3, err := svc.BuildManifestCoalesced(root, st, false)
+	tbMust(t, err)
+	if m3 == m1 || len(m3.Files) != 2 {
+		t.Fatalf("expected invalidated manifest rebuild with 2 files, got samePtr=%v count=%d", m3 == m1, len(m3.Files))
 	}
 }

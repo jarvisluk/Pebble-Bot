@@ -183,9 +183,12 @@ private final class DiagMetricKitSubscriber: NSObject, MXMetricManagerSubscriber
         let prevURL = prevLogURL
         let crashURL = crashFileURL
 
-        var crashRecord: DiagCrashRecord?
-        var prevTail: [DiagLogEntry] = []
-        diskQueue.sync {
+        installExceptionHandler()
+        registerMetricKit()
+
+        diskQueue.async { [weak self] in
+            var crashRecord: DiagCrashRecord?
+            var prevTail: [DiagLogEntry] = []
             let fm = FileManager.default
             if let curURL, let prevURL, fm.fileExists(atPath: curURL.path) {
                 let size = (try? fm.attributesOfItem(atPath: curURL.path)[.size] as? Int) ?? 0
@@ -206,28 +209,28 @@ private final class DiagMetricKitSubscriber: NSObject, MXMetricManagerSubscriber
             if (wasActive || crashRecord != nil), let prevURL {
                 prevTail = Self.readJSONLTail(from: prevURL, limit: 40)
             }
-        }
-
-        if wasActive || crashRecord != nil {
-            for var entry in prevTail {
-                var f = entry.fields ?? [:]
-                f["prevSession"] = "true"
-                entry.fields = f
-                appendToMemory(entry, enqueuePending: true)
+            guard wasActive || crashRecord != nil else { return }
+            let capturedCrash = crashRecord
+            let capturedTail = prevTail
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                for var entry in capturedTail {
+                    var f = entry.fields ?? [:]
+                    f["prevSession"] = "true"
+                    entry.fields = f
+                    self.appendToMemory(entry, enqueuePending: true)
+                }
+                if let crash = capturedCrash {
+                    var fields: [String: String] = ["kind": "ns_exception", "name": crash.name]
+                    if !crash.reason.isEmpty { fields["reason"] = String(crash.reason.prefix(240)) }
+                    if !crash.stack.isEmpty { fields["topFrames"] = String(crash.stack.prefix(8).joined(separator: " | ").prefix(480)) }
+                    let msg = crash.reason.isEmpty ? "Uncaught exception: \(crash.name)" : "Uncaught exception: \(crash.name) — \(crash.reason)"
+                    self.log("error", category: "crash", msg, fields: fields)
+                } else {
+                    self.log("error", category: "crash", "Previous session did not exit cleanly (crash or jetsam)", fields: ["kind": "unclean_exit", "prevEntries": "\(capturedTail.count)"])
+                }
             }
-            if let crash = crashRecord {
-                var fields: [String: String] = ["kind": "ns_exception", "name": crash.name]
-                if !crash.reason.isEmpty { fields["reason"] = String(crash.reason.prefix(240)) }
-                if !crash.stack.isEmpty { fields["topFrames"] = String(crash.stack.prefix(8).joined(separator: " | ").prefix(480)) }
-                let msg = crash.reason.isEmpty ? "Uncaught exception: \(crash.name)" : "Uncaught exception: \(crash.name) — \(crash.reason)"
-                log("error", category: "crash", msg, fields: fields)
-            } else {
-                log("error", category: "crash", "Previous session did not exit cleanly (crash or jetsam)", fields: ["kind": "unclean_exit", "prevEntries": "\(prevTail.count)"])
-            }
         }
-
-        installExceptionHandler()
-        registerMetricKit()
     }
 
     func markActive() {

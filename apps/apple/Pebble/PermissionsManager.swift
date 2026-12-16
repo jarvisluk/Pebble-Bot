@@ -180,7 +180,7 @@ final class PermissionsManager {
             else if res.openedSettings == true { feedback = L.t("deskPermOpened") }
             else if res.prompted == true { feedback = L.t("deskPermPrompted") }
         }
-        if PermissionDragGuidePanel.supports(itemId) && (openSettings || reset || res?.openedSettings == true) {
+        if PermissionDragGuidePanel.supports(itemId) {
             PermissionDragGuidePanel.shared.show(for: itemId)
         }
         await refresh(silent: true)

@@ -6,11 +6,57 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
 
 const maxSearchCacheDocs = 10000
+
+type SearchCacheStatsSnapshot struct {
+	Hits          int64 `json:"hits"`
+	Misses        int64 `json:"misses"`
+	Rebuilds      int64 `json:"rebuilds"`
+	Invalidations int64 `json:"invalidations"`
+	LastRebuildMs int64 `json:"lastRebuildMs"`
+}
+
+type searchCacheCounters struct {
+	hits          atomic.Int64
+	misses        atomic.Int64
+	rebuilds      atomic.Int64
+	invalidations atomic.Int64
+	lastRebuildMs atomic.Int64
+}
+
+var searchCacheStatsRegistry sync.Map // map[*Store]*searchCacheCounters
+
+func (s *Store) searchCacheStats() *searchCacheCounters {
+	if s == nil {
+		return nil
+	}
+	if v, ok := searchCacheStatsRegistry.Load(s); ok {
+		return v.(*searchCacheCounters)
+	}
+	c := &searchCacheCounters{}
+	actual, _ := searchCacheStatsRegistry.LoadOrStore(s, c)
+	return actual.(*searchCacheCounters)
+}
+
+func (s *Store) SearchCacheStats() SearchCacheStatsSnapshot {
+	c := s.searchCacheStats()
+	if c == nil {
+		return SearchCacheStatsSnapshot{}
+	}
+	return SearchCacheStatsSnapshot{
+		Hits:          c.hits.Load(),
+		Misses:        c.misses.Load(),
+		Rebuilds:      c.rebuilds.Load(),
+		Invalidations: c.invalidations.Load(),
+		LastRebuildMs: c.lastRebuildMs.Load(),
+	}
+}
 
 type cachedSearchChunk struct {
 	chunkID, text, lowerText string
@@ -132,22 +178,29 @@ func (s *Store) getOrLoadSearchCache(ctx context.Context) (*searchCacheSnapshot,
 	if s == nil || s.readerDB() == nil {
 		return nil, nil
 	}
+	stats := s.searchCacheStats()
 	s.vecCacheMu.RLock()
 	if s.searchCache != nil {
 		snap := s.searchCache
 		s.vecCacheMu.RUnlock()
+		stats.hits.Add(1)
 		return snap, nil
 	}
 	if s.searchCacheOverflow {
 		s.vecCacheMu.RUnlock()
+		stats.misses.Add(1)
 		return nil, nil
 	}
 	gen := s.vecCacheGen
 	s.vecCacheMu.RUnlock()
+	stats.misses.Add(1)
+	t0 := time.Now()
 	snap, overflow, err := s.loadSearchCacheFromDB(ctx)
 	if err != nil {
 		return nil, err
 	}
+	stats.rebuilds.Add(1)
+	stats.lastRebuildMs.Store(time.Since(t0).Milliseconds())
 	s.vecCacheMu.Lock()
 	if s.vecCacheGen == gen {
 		if overflow {

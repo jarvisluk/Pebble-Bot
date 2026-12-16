@@ -195,12 +195,118 @@ func poolEnvDigest(opts RunOptions) string {
 	return computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeWindow|poolDigestIncludeMCP).Digest
 }
 
-func applyPoolAcquireInfo(res *TurnResult, sessionID string, info poolAcquireInfo) {
-	if res == nil || sessionID == "" {
+func ensureTurnTiming(res *TurnResult) *TurnTiming {
+	if res == nil {
+		return nil
+	}
+	if res.Timing == nil {
+		res.Timing = &TurnTiming{}
+	}
+	return res.Timing
+}
+
+type turnTimingTracker struct {
+	started       time.Time
+	firstEventMs  int64
+	hasFirstEvent bool
+	toolCalls     int
+	toolMs        int64
+	openTools     map[string]time.Time
+	anonToolStart []time.Time
+}
+
+func newTurnTimingTracker(started time.Time) *turnTimingTracker {
+	return &turnTimingTracker{started: started}
+}
+
+func (t *turnTimingTracker) markFirstEvent() {
+	if t == nil || t.hasFirstEvent {
 		return
 	}
-	res.PoolReused = info.Reused
-	if info.Reused {
+	t.hasFirstEvent = true
+	if !t.started.IsZero() {
+		ms := time.Since(t.started).Milliseconds()
+		if ms < 0 {
+			ms = 0
+		}
+		t.firstEventMs = ms
+	}
+}
+
+func (t *turnTimingTracker) onToolStart(id string) {
+	if t == nil {
+		return
+	}
+	t.markFirstEvent()
+	t.toolCalls++
+	now := time.Now()
+	if id = strings.TrimSpace(id); id != "" {
+		if t.openTools == nil {
+			t.openTools = make(map[string]time.Time)
+		}
+		if _, exists := t.openTools[id]; !exists {
+			t.openTools[id] = now
+		}
+		return
+	}
+	t.anonToolStart = append(t.anonToolStart, now)
+}
+
+func (t *turnTimingTracker) onToolEnd(id string) {
+	if t == nil {
+		return
+	}
+	now := time.Now()
+	if id = strings.TrimSpace(id); id != "" {
+		if start, ok := t.openTools[id]; ok {
+			delete(t.openTools, id)
+			if ms := now.Sub(start).Milliseconds(); ms > 0 {
+				t.toolMs += ms
+			}
+		}
+		return
+	}
+	if n := len(t.anonToolStart); n > 0 {
+		start := t.anonToolStart[0]
+		t.anonToolStart = t.anonToolStart[1:]
+		if ms := now.Sub(start).Milliseconds(); ms > 0 {
+			t.toolMs += ms
+		}
+	}
+}
+
+func (t *turnTimingTracker) applyTo(ctx context.Context, res *TurnResult) {
+	if res == nil {
+		return
+	}
+	tm := ensureTurnTiming(res)
+	if t != nil {
+		if t.hasFirstEvent {
+			tm.FirstEventMs = t.firstEventMs
+		}
+		if t.toolCalls > 0 {
+			tm.ToolCalls = t.toolCalls
+		}
+		if t.toolMs > 0 {
+			tm.ToolMs = t.toolMs
+		}
+	}
+	if paused := TurnTimeoutPausedMs(ctx); paused > 0 {
+		tm.PauseWaitMs = paused
+	}
+}
+
+func applyPoolAcquireInfo(res *TurnResult, sessionID string, info poolAcquireInfo) {
+	if res == nil {
+		return
+	}
+	tm := ensureTurnTiming(res)
+	tm.PoolReused = info.Reused
+	tm.AcquireSpawnMs = info.AcquireSpawnMs
+	if sessionID != "" {
+		res.PoolReused = info.Reused
+	}
+	if sessionID == "" || info.Reused {
 		return
 	}
 	if info.ColdReason != "" {
