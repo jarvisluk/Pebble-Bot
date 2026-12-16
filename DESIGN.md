@@ -105,11 +105,12 @@ Web 样式按 `tokens.css` → `primitives.css` → `layout.css` → `features.c
 
 ## 8. 动效
 
-统一使用 `:root` Token：`--ease-out: cubic-bezier(.22, 1, .36, 1)`、`--dur-fast: 150ms`、`--dur-view: 220ms`、`--dur-panel: 250ms`，并遵循 `prefers-reduced-motion: reduce`。窗口不可见、最小化、被完全遮挡或应用进入后台时自动暂停一切持续动效、脉冲指示与视频流预览，确保闲置零占用。
+统一使用 `:root` Token：`--ease-out: cubic-bezier(.22, 1, .36, 1)`、`--ease-sheet-in: cubic-bezier(.16, 1, .3, 1)`、`--ease-sheet-out: cubic-bezier(.32, .72, 0, 1)`、`--dur-fast: 150ms`、`--dur-view: 220ms`、`--dur-panel: 250ms`、`--dur-sheet: 340ms`，并遵循 `prefers-reduced-motion: reduce` / `accessibilityReduceMotion`。窗口不可见、最小化、被完全遮挡或应用进入后台时自动暂停一切持续动效、脉冲指示与视频流预览，确保闲置零占用。
 
 | 场景 | 动效 |
 |---|---|
-| 层级推进 / 同级与步骤切换 | `.view-deck` / `.unbox-step-pane` 左右滑动淡入淡出（`220ms`）；`.tab-pane` 上浮淡入（`180ms`） |
+| 宽屏设置页进出（整窗纵深浮层） | 进入时主聊天工作区整体微缩退后（`scale 1 → 0.96`，轻暗化），设置作为独立双栏工作区自下微升并淡入覆盖（`translateY 28px + scale 0.975 → 1`，Web `340ms`，Apple `.spring(response: 0.36, dampingFraction: 0.92)`，Android `340ms`）；退出时反向轻落收起、底层工作区弹回原位；减弱动效模式下退化为无位移纯淡入淡出 |
+| 层级推进 / 同级与步骤切换 | 窄屏 `.view-deck` / `.unbox-step-pane` 左右滑动淡入淡出（`220ms`）；`.tab-pane` 上浮淡入（`180ms`） |
 | 面板 / 抽屉 / 对话框 | 面板与抽屉 `translateX` + 阴影 `250ms`；对话框 `0.15s` 淡入并 `0.98 → 1` |
 | 消息 / Toast / 状态 | `rise` `0.22s`；工作中圆点 `pulse` `1.2s`；文字流光 `shine` `1.8s`；思考纯字形化灰消散 `600ms`（`90%` 切出 + `90ms` 停顿 + 逐行 `85ms` 错峰 `440ms` 定影重现）；正文正式气泡实时流式生长并原位定格 |
 
