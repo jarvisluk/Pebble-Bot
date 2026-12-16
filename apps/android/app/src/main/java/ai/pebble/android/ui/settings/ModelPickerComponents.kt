@@ -85,7 +85,7 @@ fun ModelPickerSheet(
     }
     var draftHarness by remember { mutableStateOf(startHarness) }
     var draftModel by remember { mutableStateOf(initialTrimmed) }
-    var expandedHarnesses by remember { mutableStateOf(if (startHarness.isNotEmpty()) setOf(startHarness) else emptySet()) }
+    var expandedHarnesses by remember { mutableStateOf(emptySet<String>()) }
     var searchQuery by remember { mutableStateOf("") }
     var loadingHarnesses by remember { mutableStateOf(setOf<String>()) }
     var err by remember { mutableStateOf("") }

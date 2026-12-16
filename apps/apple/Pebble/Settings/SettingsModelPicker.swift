@@ -341,7 +341,9 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
         if allowFollowParent && !followParentLabel.isEmpty && matchesFollowParentRow {
             items.append(.followParent(isSelected: draftHarness.isEmpty && draftModel.isEmpty))
         }
-        if let primary = list.first {
+        if list.isEmpty {
+            appendEmptyHarnessItems(into: &items)
+        } else if list.count == 1, let primary = list.first {
             let index = hub.cachedModelCatalogIndex(for: primary.id)
             items.append(.primaryHeader(harness: primary, count: index.rows.count, isLoading: loadingHarnesses.contains(primary.id)))
             appendHarnessModelItems(
@@ -352,19 +354,14 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
                 isPrimary: true,
                 insideDisclosure: false,
                 hasNextOuterRow: false,
-                singleHarness: list.count == 1,
+                singleHarness: true,
                 inAnyCatalog: inAnyCatalog,
                 matchesAnyExactCatalog: matchesAnyExactCatalog
             )
         } else {
-            appendEmptyHarnessItems(into: &items)
-        }
-        if list.count > 1 {
-            items.append(.secondarySpacer)
-            let secondaryList = Array(list.dropFirst())
-            for (secIdx, harness) in secondaryList.enumerated() {
-                let isFirstSecondary = secIdx == 0
-                let isLastSecondary = secIdx == secondaryList.count - 1
+            for (idx, harness) in list.enumerated() {
+                let isFirst = idx == 0
+                let isLast = idx == list.count - 1
                 let index = hub.cachedModelCatalogIndex(for: harness.id)
                 let filtered = filteredCatalogRows(from: index.rows)
                 let isLoading = loadingHarnesses.contains(harness.id)
@@ -372,9 +369,9 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
                 let isExpanded = expandedHarnesses.contains(harness.id) || autoExpandForSearch
                 let isSelectedHarness = unifiedHarnessMode ? (draftHarness == harness.id) : (!draftModel.isEmpty && draftHarness == harness.id)
                 let headerCorners: ModelCardRowCorners = {
-                    if isFirstSecondary && isLastSecondary && !isExpanded { return .single }
-                    if isFirstSecondary { return .top }
-                    if isLastSecondary && !isExpanded { return .bottom }
+                    if isFirst && isLast && !isExpanded { return .single }
+                    if isFirst { return .top }
+                    if isLast && !isExpanded { return .bottom }
                     return .middle
                 }()
                 items.append(.secondaryHeader(
@@ -383,7 +380,7 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
                     isLoading: isLoading,
                     isExpanded: isExpanded,
                     isSelectedHarness: isSelectedHarness,
-                    isFirst: isFirstSecondary,
+                    isFirst: isFirst,
                     corners: headerCorners
                 ))
                 if isExpanded {
@@ -392,12 +389,12 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
                         for: harness,
                         index: index,
                         preFilteredRows: filtered,
-                        isPrimary: false,
+                        isPrimary: isFirst,
                         insideDisclosure: true,
-                        hasNextOuterRow: !isLastSecondary,
+                        hasNextOuterRow: !isLast,
                         singleHarness: false,
-                        inAnyCatalog: true,
-                        matchesAnyExactCatalog: true
+                        inAnyCatalog: inAnyCatalog,
+                        matchesAnyExactCatalog: matchesAnyExactCatalog
                     )
                 }
             }
@@ -628,44 +625,64 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
             Color.clear.frame(height: 22)
         case .secondaryHeader(let harness, let count, let isLoading, let isExpanded, let isSelectedHarness, let isFirst, let corners):
             ModelCardRowChrome(corners: corners, showTopSeparator: !isFirst, separatorLeading: 16, cardFill: p.formCard, separatorColor: separatorColor) {
-                Button {
-                    let next = !isExpanded
-                    if next {
-                        expandedHarnesses.insert(harness.id)
-                        if (hub.models[harness.id] ?? []).isEmpty {
-                            Task { await loadModels(for: harness.id, force: false) }
+                HStack(spacing: 4) {
+                    Button {
+                        let next = !isExpanded
+                        if next {
+                            expandedHarnesses.insert(harness.id)
+                            if (hub.models[harness.id] ?? []).isEmpty {
+                                Task { await loadModels(for: harness.id, force: false) }
+                            }
+                        } else {
+                            expandedHarnesses.remove(harness.id)
                         }
-                    } else {
-                        expandedHarnesses.remove(harness.id)
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "chevron.right")
-                            .font(AppFont.font(.caption, weight: .semibold))
-                            .foregroundStyle(p.mute)
-                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                            .frame(width: 12)
-                            .accessibilityHidden(true)
-                        HarnessIconView(id: harness.id, size: 18)
-                        Text(harness.title)
-                            .font(AppFont.font(.body, weight: isSelectedHarness ? .semibold : .regular))
-                            .foregroundStyle(p.text)
-                            .lineLimit(1)
-                        if isSelectedHarness {
-                            let dot = min(harnessDotSize, 10)
-                            Circle().fill(accent).frame(width: dot, height: dot).accessibilityHidden(true)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "chevron.right")
+                                .font(AppFont.font(.caption, weight: .semibold))
+                                .foregroundStyle(p.mute)
+                                .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                                .frame(width: 12)
+                                .accessibilityHidden(true)
+                            HarnessIconView(id: harness.id, size: 18)
+                            Text(harness.title)
+                                .font(AppFont.font(.body, weight: isSelectedHarness ? .semibold : .regular))
+                                .foregroundStyle(p.text)
+                                .lineLimit(1)
+                            if isSelectedHarness {
+                                let dot = min(harnessDotSize, 10)
+                                Circle().fill(accent).frame(width: dot, height: dot).accessibilityHidden(true)
+                            }
+                            if count > 0 { Text("\(count)").font(AppFont.font(.caption)).foregroundStyle(p.mute) }
+                            Spacer(minLength: 6)
                         }
-                        if count > 0 { Text("\(count)").font(AppFont.font(.caption)).foregroundStyle(p.mute) }
-                        Spacer(minLength: 6)
-                        if isLoading { ProgressView().controlSize(platformInlineProgressControlSize) }
+                        .frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
+                        .padding(.leading, 16)
+                        .padding(.trailing, (isLoading || isExpanded) ? 4 : 16)
+                        .padding(.vertical, platformIsTouch ? 4 : 10)
+                        .contentShape(Rectangle())
                     }
-                    .frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, platformIsTouch ? 4 : 10)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(.isButton)
+                    if isLoading {
+                        ProgressView()
+                            .controlSize(platformInlineProgressControlSize)
+                            .padding(.trailing, 16)
+                    } else if isExpanded {
+                        Button {
+                            Task { await loadModels(for: harness.id, force: true) }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(AppFont.font(.caption, weight: .medium))
+                                .foregroundStyle(p.mute)
+                                .hubTouchTarget()
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(hub.t("refresh"))
+                        .help(hub.t("refresh"))
+                        .padding(.trailing, 8)
+                    }
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(.isButton)
             }
         case .defaultOption(let harnessId, let displaySubtitle, let insideDisclosure, let showTopSeparator, let corners):
             defaultOptionRow(harnessId: harnessId, displaySubtitle: displaySubtitle, insideDisclosure: insideDisclosure, showTopSeparator: showTopSeparator, corners: corners)
@@ -815,7 +832,7 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
         }
         draftModel = cleanModel
         draftHarness = targetHarness
-        expandedHarnesses = targetHarness.isEmpty ? [] : [targetHarness]
+        expandedHarnesses = []
         searchQuery = ""
         err = ""
         onDraftChange?(draftHarness, draftModel)
@@ -825,7 +842,6 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
         seedDraftIfNeeded()
         let targetHarness = draftHarness.isEmpty ? (orderedHarnesses.first?.id ?? "") : draftHarness
         if !targetHarness.isEmpty {
-            expandedHarnesses.insert(targetHarness)
             if (hub.models[targetHarness] ?? []).isEmpty {
                 await loadModels(for: targetHarness, force: false)
             }

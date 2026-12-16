@@ -119,10 +119,7 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
   const [draftHarness, setDraftHarness] = useState(selectedHarness.trim());
   const [draftModel, setDraftModel] = useState(selectedModel.trim());
   const [query, setQuery] = useState('');
-  const [expandedHarnesses, setExpandedHarnesses] = useState<Set<string>>(() => {
-    const initial = selectedHarness.trim() || harnesses[0]?.id || '';
-    return new Set(initial ? [initial] : []);
-  });
+  const [expandedHarnesses, setExpandedHarnesses] = useState<Set<string>>(() => new Set());
   const [loadingMap, setLoadingMap] = useState<Record<string, boolean>>({});
   const [visibleLimit, setVisibleLimit] = useState(INITIAL_VISIBLE_ROWS);
 
@@ -158,7 +155,6 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
   }, []);
 
   const primaryEntry = harnesses[0] || null;
-  const otherEntries = harnesses.slice(1);
   const trimmedQuery = query.trim();
   const lowerQuery = trimmedQuery.toLowerCase();
 
@@ -429,7 +425,7 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
           </div>
         )}
 
-        {primaryEntry ? (
+        {harnesses.length === 1 && primaryEntry ? (
           <div className="cset-group">
             <div className="cset-group-hd is-primary">
               <div className="cset-group-id">
@@ -457,52 +453,9 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
             </div>
             {renderModelList(primaryEntry, true)}
           </div>
-        ) : (
-          <div className="cset-list">
-            {allowDefault && (
-              <button
-                type="button"
-                role="option"
-                aria-selected={draftModel === ''}
-                className={`cset-row${draftModel === '' ? ' sel' : ''}`}
-                onClick={() => updateDraft(draftHarness, '')}
-              >
-                <span className="cset-row-name">{t('defaultModelLabel')}</span>
-                {renderCheckmark(draftModel === '')}
-              </button>
-            )}
-            {draftModel && (
-              <button
-                type="button"
-                role="option"
-                aria-selected
-                className="cset-row sel"
-                onClick={() => updateDraft(draftHarness, draftModel)}
-              >
-                <span className="cset-row-name">{formatModelDisplayName(draftModel)}</span>
-                {renderCheckmark(true)}
-              </button>
-            )}
-            {trimmedQuery && trimmedQuery !== draftModel ? (
-              <button
-                type="button"
-                role="option"
-                aria-selected={false}
-                className="cset-row cset-row-custom"
-                onClick={() => updateDraft(draftHarness, trimmedQuery)}
-              >
-                <span className="cset-row-name">{t('useCustomModel', { model: trimmedQuery })}</span>
-                {renderCheckmark(false)}
-              </button>
-            ) : !draftModel ? (
-              <div className="cset-hint">{t('ubNoModelsFound')}</div>
-            ) : null}
-          </div>
-        )}
-
-        {otherEntries.length > 0 && (
+        ) : harnesses.length > 1 ? (
           <div className="cset-others">
-            {otherEntries.map((h) => {
+            {harnesses.map((h, idx) => {
               const hIndex = getModelCatalogIndex(models[h.id], modelNames[h.id]);
               const hasSearchHit = Boolean(lowerQuery) && hIndex.rows.some((r) => r.searchHaystack.includes(lowerQuery));
               const isExpanded = expandedHarnesses.has(h.id) || hasSearchHit;
@@ -552,10 +505,51 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
                       </button>
                     )}
                   </div>
-                  {isExpanded && renderModelList(h, false)}
+                  {isExpanded && renderModelList(h, idx === 0)}
                 </div>
               );
             })}
+          </div>
+        ) : (
+          <div className="cset-list">
+            {allowDefault && (
+              <button
+                type="button"
+                role="option"
+                aria-selected={draftModel === ''}
+                className={`cset-row${draftModel === '' ? ' sel' : ''}`}
+                onClick={() => updateDraft(draftHarness, '')}
+              >
+                <span className="cset-row-name">{t('defaultModelLabel')}</span>
+                {renderCheckmark(draftModel === '')}
+              </button>
+            )}
+            {draftModel && (
+              <button
+                type="button"
+                role="option"
+                aria-selected
+                className="cset-row sel"
+                onClick={() => updateDraft(draftHarness, draftModel)}
+              >
+                <span className="cset-row-name">{formatModelDisplayName(draftModel)}</span>
+                {renderCheckmark(true)}
+              </button>
+            )}
+            {trimmedQuery && trimmedQuery !== draftModel ? (
+              <button
+                type="button"
+                role="option"
+                aria-selected={false}
+                className="cset-row cset-row-custom"
+                onClick={() => updateDraft(draftHarness, trimmedQuery)}
+              >
+                <span className="cset-row-name">{t('useCustomModel', { model: trimmedQuery })}</span>
+                {renderCheckmark(false)}
+              </button>
+            ) : !draftModel ? (
+              <div className="cset-hint">{t('ubNoModelsFound')}</div>
+            ) : null}
           </div>
         )}
       </div>
