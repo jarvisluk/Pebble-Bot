@@ -35,7 +35,7 @@ struct PebbleApp: App {
         _router = State(initialValue: r)
     }
     var body: some Scene {
-        WindowGroup("Pebble", id: "main") { MacWindowRootView(appDelegate: appDelegate, regressionConfig: regressionConfig).frame(minWidth: 760, minHeight: 540).environment(hub).environment(host).environment(router).handlesExternalEvents(preferring: ["*"], allowing: ["*"]) }.defaultSize(width: 1220, height: 780)
+        Window("Pebble", id: "main") { MacWindowRootView(appDelegate: appDelegate, regressionConfig: regressionConfig).frame(minWidth: 760, minHeight: 540).environment(hub).environment(host).environment(router).handlesExternalEvents(preferring: ["*"], allowing: ["*"]) }.defaultSize(width: 1220, height: 780)
         .commands { HubAppCommands(hub: hub) }
     }
     #endif

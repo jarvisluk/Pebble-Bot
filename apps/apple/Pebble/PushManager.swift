@@ -170,12 +170,17 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag {
-            Task { @MainActor in
-                onReopenWindow?()
+        guard !flag else { return true }
+        return MainActor.assumeIsolated {
+            if let miniaturized = sender.windows.first(where: { $0.isMiniaturized }) {
+                miniaturized.deminiaturize(nil)
+                miniaturized.makeKeyAndOrderFront(nil)
+                return false
             }
+            guard let onReopenWindow else { return true }
+            onReopenWindow()
+            return false
         }
-        return true
     }
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated { ClientDiagnosticsLogger.shared.markCleanExit() }
