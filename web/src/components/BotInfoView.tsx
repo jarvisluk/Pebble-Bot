@@ -10,6 +10,7 @@ import type {
   PermissionMode,
   ProjectSummary,
   ResolvedLang,
+  RoutineItem,
   SettingsData,
   SettingsTab,
   VaultItemSummary,
@@ -55,7 +56,7 @@ import { BotMemorySection } from './bot-detail/BotMemorySection';
 import { BotRoutinesSection } from './bot-detail/BotRoutinesSection';
 import { BotTasksSection } from './bot-detail/BotTasksSection';
 
-export type BotInfoSection = 'overview' | 'instructions' | 'model' | 'workspace' | 'advanced';
+export type BotInfoSection = 'overview' | 'instructions' | 'routines' | 'memory' | 'model' | 'workspace' | 'advanced';
 
 interface BotInfoViewProps {
   open: boolean;
@@ -142,6 +143,7 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
   const [editWorkspaceSandbox, setEditWorkspaceSandbox] = useState(false);
   const [editRecentMessages, setEditRecentMessages] = useState('');
   const [desktopTargets, setDesktopTargets] = useState<DesktopTarget[]>([]);
+  const [botRoutines, setBotRoutines] = useState<RoutineItem[]>([]);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [editProjectsMode, setEditProjectsMode] = useState<AllowedProjectsMode>('all');
   const [editAllowedProjects, setEditAllowedProjects] = useState<string[]>([]);
@@ -208,6 +210,38 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
       .catch(() => {});
     if (detail.harness) void onLoadModels(detail.harness);
   }, [open, detail?.id, detail?.harness, onLoadModels]);
+
+  useEffect(() => {
+    if (!open || !detail) return;
+    let alive = true;
+    void api<{ routines?: RoutineItem[] }>(`/api/bots/${encodeURIComponent(detail.id)}/routines`)
+      .then((d) => {
+        if (alive) setBotRoutines(d.routines || []);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [open, detail?.id, routineRefreshSeq]);
+
+  const featuredRoutine: RoutineItem | null = React.useMemo(() => {
+    if (botRoutines.length === 0) return null;
+    const running = botRoutines.find((r) => r.running);
+    if (running) return running;
+    const errItem = botRoutines.find((r) => r.enabled !== false && r.hasActiveError);
+    if (errItem) return errItem;
+    let latest: RoutineItem | null = null;
+    let latestStamp = '';
+    for (const r of botRoutines) {
+      const stamp = r.lastRun?.finishedAt || r.lastRun?.startedAt || '';
+      if (stamp && stamp > latestStamp) {
+        latestStamp = stamp;
+        latest = r;
+      }
+    }
+    if (latest) return latest;
+    return botRoutines.find((r) => r.enabled !== false) || botRoutines[0];
+  }, [botRoutines]);
 
   const origAllowedProjectsKey = normalizeAllowedProjects(detail?.allowedProjects).join('\u0000');
   const origEnvRefsKey = normalizeEnvRefs(detail?.envRefs).join('\u0000');
@@ -550,6 +584,26 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
       ),
     },
     {
+      id: 'routines',
+      label: t('tabRoutines'),
+      icon: (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="12" r="9" />
+          <path d="M12 7v5l3 2" />
+        </svg>
+      ),
+    },
+    {
+      id: 'memory',
+      label: t('tabMemory'),
+      icon: (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M9.5 2A2.5 2.5 0 0 1 12 4.5v15a2.5 2.5 0 0 1-4.96.44 2.5 2.5 0 0 1-2.96-3.08 3 3 0 0 1-.34-5.58 2.5 2.5 0 0 1 1.32-4.24 2.5 2.5 0 0 1 4.44-2.54Z" />
+          <path d="M14.5 2A2.5 2.5 0 0 0 12 4.5v15a2.5 2.5 0 0 0 4.96.44 2.5 2.5 0 0 0 2.96-3.08 3 3 0 0 0 .34-5.58 2.5 2.5 0 0 0-1.32-4.24 2.5 2.5 0 0 0-4.44-2.54Z" />
+        </svg>
+      ),
+    },
+    {
       id: 'model',
       label: t('botNavModel'),
       icon: (
@@ -705,6 +759,27 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
                         onChange={(e) => setEditDesc(e.target.value)}
                         aria-label={t('descOptional')}
                       />
+                      <button
+                        type="button"
+                        className={`mp mt-6${featuredRoutine?.hasActiveError ? ' bad' : ''}`}
+                        onClick={() => handleSelectSection('routines')}
+                      >
+                        {featuredRoutine
+                          ? `${featuredRoutine.name || featuredRoutine.id} · ${
+                              featuredRoutine.running
+                                ? t('rtStatusRunning')
+                                : featuredRoutine.hasActiveError
+                                  ? t('rtStatusError')
+                                  : featuredRoutine.enabled === false
+                                    ? t('rtDisabled')
+                                    : featuredRoutine.lastRun?.status === 'ok'
+                                      ? t('rtStatusOk')
+                                      : featuredRoutine.lastRun?.status === 'silent'
+                                        ? t('rtStatusSilent')
+                                        : t('rtFilterEnabled')
+                            }`
+                          : `${t('tabRoutines')} · ${t('rtEmpty')}`}
+                      </button>
                     </div>
 
                     <div className="stats">
@@ -782,26 +857,6 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
 
                 <section className="set-group">
                   <div className="set-card bot-info-section-card">
-                    <BotRoutinesSection
-                      open={open}
-                      botId={detail.id}
-                      botHarness={liveBot?.harness || detail.harness || ''}
-                      botModel={liveBot?.model || detail.model || ''}
-                      settings={settings}
-                      models={models}
-                      modelNames={modelNames}
-                      routineRefreshSeq={routineRefreshSeq}
-                      lang={lang}
-                      onToast={onToast}
-                      onConfirm={onConfirm}
-                      onLoadModels={onLoadModels}
-                      onInspectTask={onInspectTask}
-                    />
-                  </div>
-                </section>
-
-                <section className="set-group">
-                  <div className="set-card bot-info-section-card">
                     <BotTasksSection
                       open={open}
                       detail={detail}
@@ -811,12 +866,6 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
                       onTasksLoaded={onTasksLoaded}
                       onInspectTask={onInspectTask}
                     />
-                  </div>
-                </section>
-
-                <section className="set-group">
-                  <div className="set-card bot-info-section-card">
-                    <BotMemorySection open={open} botId={detail.id} lang={lang} onToast={onToast} />
                   </div>
                 </section>
               </div>
@@ -846,7 +895,39 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
                 </section>
               </div>
 
-              {/* 3. Model & Policy */}
+              {/* 3. Routines */}
+              <div className="bot-info-pane" role="tabpanel" hidden={currentSection !== 'routines'}>
+                <section className="set-group">
+                  <div className="set-card bot-info-section-card">
+                    <BotRoutinesSection
+                      open={open}
+                      botId={detail.id}
+                      botHarness={liveBot?.harness || detail.harness || ''}
+                      botModel={liveBot?.model || detail.model || ''}
+                      settings={settings}
+                      models={models}
+                      modelNames={modelNames}
+                      routineRefreshSeq={routineRefreshSeq}
+                      lang={lang}
+                      onToast={onToast}
+                      onConfirm={onConfirm}
+                      onLoadModels={onLoadModels}
+                      onInspectTask={onInspectTask}
+                    />
+                  </div>
+                </section>
+              </div>
+
+              {/* 4. Memory */}
+              <div className="bot-info-pane" role="tabpanel" hidden={currentSection !== 'memory'}>
+                <section className="set-group">
+                  <div className="set-card bot-info-section-card">
+                    <BotMemorySection open={open} botId={detail.id} lang={lang} onToast={onToast} />
+                  </div>
+                </section>
+              </div>
+
+              {/* 5. Model & Policy */}
               <div className="bot-info-pane" role="tabpanel" hidden={currentSection !== 'model'}>
                 <section className="set-group">
                   <div className="set-group-hd">

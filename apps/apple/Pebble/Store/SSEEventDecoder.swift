@@ -108,123 +108,238 @@ struct DecodedSSEFrame {
 enum SSEEventDecoder {
     private static let segmentsNeedle = Data("\"segments\"".utf8); private static let sharedDecoderLock = NSLock(); private static let sharedDecoder = JSONDecoder()
     static func decodeTurnChunkSegments(from rawData: Data) -> [LiveTurnSegment]? { sharedDecoderLock.lock(); defer { sharedDecoderLock.unlock() }; return (try? sharedDecoder.decode(SSEEnvelope<SSETurnChunkSegmentsOnly>.self, from: rawData))?.payload.segments }
-    static func decode(event: String, rawData: Data, decoder: JSONDecoder) -> DecodedSSEFrame? {
+
+    /// Each event branch decodes in its own `@inline(never)` leaf frame so Debug (`-Onone`)
+    /// builds do not merge all 38 `SSEEnvelope<T>` stack slots into one >512 KB frame on
+    /// Swift Concurrency cooperative worker threads (which causes SIGBUS in `___chkstk_darwin`).
+    @inline(never)
+    private static func decodeFrame<T: Decodable>(
+        _ type: T.Type,
+        from rawData: Data,
+        using decoder: JSONDecoder,
+        build: (SSEEnvelope<T>) -> DecodedSSEFrame
+    ) -> DecodedSSEFrame? {
+        guard let env = try? decoder.decode(SSEEnvelope<T>.self, from: rawData) else { return nil }
+        return build(env)
+    }
+
+    @inline(never)
+    private static func decodeOptionalEmpty(
+        from rawData: Data,
+        using decoder: JSONDecoder,
+        event: DecodedSSEEvent
+    ) -> DecodedSSEFrame {
+        let env = try? decoder.decode(SSEEnvelope<EmptySSEPayload>.self, from: rawData)
+        return DecodedSSEFrame(seq: env?.seq, epoch: nil, latestSeq: nil, event: event)
+    }
+
+    @inline(never)
+    private static func decodeMessageOrBot(event: String, rawData: Data, decoder: JSONDecoder) -> DecodedSSEFrame? {
         switch event {
         case "message":
-            guard let env = try? decoder.decode(SSEEnvelope<ChatMessage>.self, from: rawData) else { return nil }; guard let bid = env.payload.botId, !bid.isEmpty else { return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored) }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .message(botId: bid, message: env.payload))
+            return decodeFrame(ChatMessage.self, from: rawData, using: decoder) { env in
+                guard let bid = env.payload.botId, !bid.isEmpty else { return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored) }
+                return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .message(botId: bid, message: env.payload))
+            }
         case "message_updated":
-            guard let env = try? decoder.decode(SSEEnvelope<ChatMessage>.self, from: rawData) else { return nil }; guard let bid = env.payload.botId, !bid.isEmpty else { return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored) }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .messageUpdated(botId: bid, message: env.payload))
+            return decodeFrame(ChatMessage.self, from: rawData, using: decoder) { env in
+                guard let bid = env.payload.botId, !bid.isEmpty else { return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored) }
+                return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .messageUpdated(botId: bid, message: env.payload))
+            }
         case "bot_status":
-            guard let env = try? decoder.decode(SSEEnvelope<BotStatus>.self, from: rawData) else { return nil }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .botStatus(env.payload))
+            return decodeFrame(BotStatus.self, from: rawData, using: decoder) { env in
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .botStatus(env.payload))
+            }
         case "tool_use":
-            guard let env = try? decoder.decode(SSEEnvelope<SSEToolUsePayload>.self, from: rawData) else { return nil }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .toolUse(env.payload))
+            return decodeFrame(SSEToolUsePayload.self, from: rawData, using: decoder) { env in
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .toolUse(env.payload))
+            }
         case "turn_chunk":
-            guard let env = try? decoder.decode(SSEEnvelope<SSETurnChunkPayload>.self, from: rawData) else { return nil }; let rawSegs: Data? = rawData.range(of: segmentsNeedle) != nil ? rawData : nil
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .turnChunk(env.payload, rawSegmentsData: rawSegs))
+            return decodeFrame(SSETurnChunkPayload.self, from: rawData, using: decoder) { env in
+                let rawSegs: Data? = rawData.range(of: segmentsNeedle) != nil ? rawData : nil
+                return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .turnChunk(env.payload, rawSegmentsData: rawSegs))
+            }
         case "turn_plan":
-            guard let env = try? decoder.decode(SSEEnvelope<SSETurnPlanPayload>.self, from: rawData) else { return nil }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .turnPlan(env.payload))
+            return decodeFrame(SSETurnPlanPayload.self, from: rawData, using: decoder) { env in
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .turnPlan(env.payload))
+            }
         case "bot_created":
-            guard let env = try? decoder.decode(SSEEnvelope<BotStatus>.self, from: rawData) else { return nil }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .botCreated(env.payload))
+            return decodeFrame(BotStatus.self, from: rawData, using: decoder) { env in
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .botCreated(env.payload))
+            }
         case "bot_deleted":
-            guard let env = try? decoder.decode(SSEEnvelope<SSEBotIdPayload>.self, from: rawData) else { return nil }; if let bid = env.payload.id ?? env.payload.botId, !bid.isEmpty { return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .botDeleted(bid)) }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+            return decodeFrame(SSEBotIdPayload.self, from: rawData, using: decoder) { env in
+                if let bid = env.payload.id ?? env.payload.botId, !bid.isEmpty {
+                    return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .botDeleted(bid))
+                }
+                return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+            }
         case "bot_trash_updated":
-            let env = try? decoder.decode(SSEEnvelope<EmptySSEPayload>.self, from: rawData)
-            return DecodedSSEFrame(seq: env?.seq, epoch: nil, latestSeq: nil, event: .botTrashUpdated)
+            return decodeOptionalEmpty(from: rawData, using: decoder, event: .botTrashUpdated)
+        default:
+            return nil
+        }
+    }
+
+    @inline(never)
+    private static func decodeMeshAndWorkspace(event: String, rawData: Data, decoder: JSONDecoder) -> DecodedSSEFrame? {
+        switch event {
         case "nodes_changed":
-            guard let env = try? decoder.decode(SSEEnvelope<SSENodesPayload>.self, from: rawData) else { return nil }; if let list = env.payload.nodes { return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .nodesChanged(list)) }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+            return decodeFrame(SSENodesPayload.self, from: rawData, using: decoder) { env in
+                if let list = env.payload.nodes { return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .nodesChanged(list)) }
+                return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+            }
         case "mesh_join_request":
-            guard let env = try? decoder.decode(SSEEnvelope<LANJoinRequestView>.self, from: rawData) else { return nil }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .meshJoinRequest(env.payload))
+            return decodeFrame(LANJoinRequestView.self, from: rawData, using: decoder) { env in
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .meshJoinRequest(env.payload))
+            }
         case "mesh_join_request_resolved":
-            guard let env = try? decoder.decode(SSEEnvelope<SSEBotIdPayload>.self, from: rawData) else { return nil }; if let id = env.payload.id, !id.isEmpty { return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .meshJoinRequestResolved(id)) }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+            return decodeFrame(SSEBotIdPayload.self, from: rawData, using: decoder) { env in
+                if let id = env.payload.id, !id.isEmpty { return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .meshJoinRequestResolved(id)) }
+                return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+            }
         case "mesh_invite_used":
-            guard let env = try? decoder.decode(SSEEnvelope<MeshInviteUsedEvent>.self, from: rawData) else { return nil }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .meshInviteUsed(env.payload))
+            return decodeFrame(MeshInviteUsedEvent.self, from: rawData, using: decoder) { env in
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .meshInviteUsed(env.payload))
+            }
         case "projects_changed", "project_updated", "project_synced":
-            guard let env = try? decoder.decode(SSEEnvelope<SSEProjectEventPayload>.self, from: rawData) else { return nil }; let pid = env.payload.projectId ?? env.payload.id ?? ""; let act = env.payload.action ?? ""
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .projectChanged(projectId: pid, action: act))
+            return decodeFrame(SSEProjectEventPayload.self, from: rawData, using: decoder) { env in
+                let pid = env.payload.projectId ?? env.payload.id ?? ""
+                let act = env.payload.action ?? ""
+                return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .projectChanged(projectId: pid, action: act))
+            }
         case "vault_updated":
-            let env = try? decoder.decode(SSEEnvelope<EmptySSEPayload>.self, from: rawData)
-            return DecodedSSEFrame(seq: env?.seq, epoch: nil, latestSeq: nil, event: .vaultUpdated)
+            return decodeOptionalEmpty(from: rawData, using: decoder, event: .vaultUpdated)
         case "desktop_target":
-            guard let env = try? decoder.decode(SSEEnvelope<ActiveDesktopTarget>.self, from: rawData) else { return nil }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .desktopTarget(env.payload))
+            return decodeFrame(ActiveDesktopTarget.self, from: rawData, using: decoder) { env in
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .desktopTarget(env.payload))
+            }
         case "stage_open":
-            guard let env = try? decoder.decode(SSEEnvelope<StageOpenEvent>.self, from: rawData) else { return nil }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .stageOpen(env.payload))
+            return decodeFrame(StageOpenEvent.self, from: rawData, using: decoder) { env in
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .stageOpen(env.payload))
+            }
         case "takeover":
-            guard let env = try? decoder.decode(SSEEnvelope<SSEItemsPayload<TakeoverRequest>>.self, from: rawData) else { return nil }; if let items = env.payload.items { return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .takeover(items)) }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+            return decodeFrame(SSEItemsPayload<TakeoverRequest>.self, from: rawData, using: decoder) { env in
+                if let items = env.payload.items { return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .takeover(items)) }
+                return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+            }
         case "questions":
-            guard let env = try? decoder.decode(SSEEnvelope<SSEItemsPayload<PendingQuestion>>.self, from: rawData) else { return nil }; if let items = env.payload.items { return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .questions(items)) }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+            return decodeFrame(SSEItemsPayload<PendingQuestion>.self, from: rawData, using: decoder) { env in
+                if let items = env.payload.items { return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .questions(items)) }
+                return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+            }
         case "secret_requests":
-            guard let env = try? decoder.decode(SSEEnvelope<SSEItemsPayload<PendingSecretRequest>>.self, from: rawData) else { return nil }; if let items = env.payload.items { return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .secretRequests(items)) }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+            return decodeFrame(SSEItemsPayload<PendingSecretRequest>.self, from: rawData, using: decoder) { env in
+                if let items = env.payload.items { return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .secretRequests(items)) }
+                return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+            }
         case "approvals":
-            guard let env = try? decoder.decode(SSEEnvelope<SSEItemsPayload<PendingApproval>>.self, from: rawData) else { return nil }; if let items = env.payload.items { return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .approvals(items)) }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+            return decodeFrame(SSEItemsPayload<PendingApproval>.self, from: rawData, using: decoder) { env in
+                if let items = env.payload.items { return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .approvals(items)) }
+                return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+            }
+        default:
+            return nil
+        }
+    }
+
+    @inline(never)
+    private static func decodeWorkflowAndTasks(event: String, rawData: Data, decoder: JSONDecoder) -> DecodedSSEFrame? {
+        switch event {
         case "routine_updated":
-            guard let env = try? decoder.decode(SSEEnvelope<SSEBotIdPayload>.self, from: rawData) else { return nil }; if let bid = env.payload.botId, !bid.isEmpty { return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .routineUpdated(botId: bid)) }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+            return decodeFrame(SSEBotIdPayload.self, from: rawData, using: decoder) { env in
+                if let bid = env.payload.botId, !bid.isEmpty { return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .routineUpdated(botId: bid)) }
+                return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+            }
         case "routine_run":
-            guard let env = try? decoder.decode(SSEEnvelope<SSERoutineRunPayload>.self, from: rawData) else { return nil }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .routineRun(botId: env.payload.botId ?? "", run: env.payload.run))
+            return decodeFrame(SSERoutineRunPayload.self, from: rawData, using: decoder) { env in
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .routineRun(botId: env.payload.botId ?? "", run: env.payload.run))
+            }
         case "settings_changed":
-            let env = try? decoder.decode(SSEEnvelope<EmptySSEPayload>.self, from: rawData)
-            return DecodedSSEFrame(seq: env?.seq, epoch: nil, latestSeq: nil, event: .settingsChanged)
+            return decodeOptionalEmpty(from: rawData, using: decoder, event: .settingsChanged)
         case "cluster_status", "cluster_handback", "sync_conflict_resolved":
-            let env = try? decoder.decode(SSEEnvelope<EmptySSEPayload>.self, from: rawData)
-            return DecodedSSEFrame(seq: env?.seq, epoch: nil, latestSeq: nil, event: .clusterStatusChanged)
+            return decodeOptionalEmpty(from: rawData, using: decoder, event: .clusterStatusChanged)
         case "task_created":
-            guard let env = try? decoder.decode(SSEEnvelope<BotTask>.self, from: rawData) else { return nil }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .taskCreated(env.payload))
+            return decodeFrame(BotTask.self, from: rawData, using: decoder) { env in
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .taskCreated(env.payload))
+            }
         case "task_updated":
-            guard let env = try? decoder.decode(SSEEnvelope<BotTask>.self, from: rawData) else { return nil }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .taskUpdated(env.payload))
+            return decodeFrame(BotTask.self, from: rawData, using: decoder) { env in
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .taskUpdated(env.payload))
+            }
         case "task_event":
-            guard let env = try? decoder.decode(SSEEnvelope<BotTaskEvent>.self, from: rawData) else { return nil }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .taskEvent(env.payload))
+            return decodeFrame(BotTaskEvent.self, from: rawData, using: decoder) { env in
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .taskEvent(env.payload))
+            }
         case "task_completed":
-            guard let env = try? decoder.decode(SSEEnvelope<BotTask>.self, from: rawData) else { return nil }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .taskCompleted(env.payload))
+            return decodeFrame(BotTask.self, from: rawData, using: decoder) { env in
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .taskCompleted(env.payload))
+            }
         case "task_chunk":
-            guard let env = try? decoder.decode(SSEEnvelope<SSETaskChunkPayload>.self, from: rawData) else { return nil }; if let tid = env.payload.taskId, let ch = env.payload.chunk, !ch.isEmpty { return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .taskChunk(taskId: tid, chunk: ch)) }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+            return decodeFrame(SSETaskChunkPayload.self, from: rawData, using: decoder) { env in
+                if let tid = env.payload.taskId, let ch = env.payload.chunk, !ch.isEmpty {
+                    return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .taskChunk(taskId: tid, chunk: ch))
+                }
+                return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+            }
         case "task_tool_use":
-            guard let env = try? decoder.decode(SSEEnvelope<SSETaskToolUsePayload>.self, from: rawData) else { return nil }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .taskToolUse(env.payload))
+            return decodeFrame(SSETaskToolUsePayload.self, from: rawData, using: decoder) { env in
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .taskToolUse(env.payload))
+            }
         case "ripple_created", "ripple_updated":
-            guard let env = try? decoder.decode(SSEEnvelope<Ripple>.self, from: rawData) else { return nil }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .rippleUpdated(env.payload))
+            return decodeFrame(Ripple.self, from: rawData, using: decoder) { env in
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .rippleUpdated(env.payload))
+            }
         case "ripple_post":
-            guard let env = try? decoder.decode(SSEEnvelope<RipplePost>.self, from: rawData) else { return nil }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ripplePost(env.payload))
+            return decodeFrame(RipplePost.self, from: rawData, using: decoder) { env in
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ripplePost(env.payload))
+            }
+        default:
+            return nil
+        }
+    }
+
+    @inline(never)
+    private static func decodeSystemEvents(event: String, rawData: Data, decoder: JSONDecoder) -> DecodedSSEFrame? {
+        switch event {
         case "update_status":
-            guard let env = try? decoder.decode(SSEEnvelope<UpdateStatus>.self, from: rawData) else { return nil }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .updateStatus(env.payload))
+            return decodeFrame(UpdateStatus.self, from: rawData, using: decoder) { env in
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .updateStatus(env.payload))
+            }
         case "local_embed_status":
-            guard let env = try? decoder.decode(SSEEnvelope<LocalEmbedStatus>.self, from: rawData) else { return nil }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .localEmbedStatus(env.payload))
+            return decodeFrame(LocalEmbedStatus.self, from: rawData, using: decoder) { env in
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .localEmbedStatus(env.payload))
+            }
         case "cache_probe_updated":
-            guard let env = try? decoder.decode(SSEEnvelope<SSECacheProbePayload>.self, from: rawData) else { return nil }; if let job = env.payload.job { return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .cacheProbeUpdated(job)) }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+            return decodeFrame(SSECacheProbePayload.self, from: rawData, using: decoder) { env in
+                if let job = env.payload.job { return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .cacheProbeUpdated(job)) }
+                return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+            }
         case "sync_merged":
-            guard let env = try? decoder.decode(SSEEnvelope<SSESyncMergedPayload>.self, from: rawData) else { return nil }
-            return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .syncMerged(messagesSynced: env.payload.messagesSynced ?? 0, botIds: env.payload.botIds ?? []))
+            return decodeFrame(SSESyncMergedPayload.self, from: rawData, using: decoder) { env in
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .syncMerged(messagesSynced: env.payload.messagesSynced ?? 0, botIds: env.payload.botIds ?? []))
+            }
         case "resync_required":
-            guard let env = try? decoder.decode(SSEEnvelope<SSEResyncRequiredPayload>.self, from: rawData) else { return nil }
-            return DecodedSSEFrame(seq: env.seq, epoch: env.payload.epoch, latestSeq: env.payload.latestSeq, event: .resyncRequired(epoch: env.payload.epoch, latestSeq: env.payload.latestSeq))
-        default: guard let env = try? decoder.decode(SSEEnvelope<EmptySSEPayload>.self, from: rawData) else { return nil }; return DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+            return decodeFrame(SSEResyncRequiredPayload.self, from: rawData, using: decoder) { env in
+                DecodedSSEFrame(seq: env.seq, epoch: env.payload.epoch, latestSeq: env.payload.latestSeq, event: .resyncRequired(epoch: env.payload.epoch, latestSeq: env.payload.latestSeq))
+            }
+        default:
+            return decodeFrame(EmptySSEPayload.self, from: rawData, using: decoder) { env in
+                DecodedSSEFrame(seq: env.seq, epoch: nil, latestSeq: nil, event: .ignored)
+            }
+        }
+    }
+
+    static func decode(event: String, rawData: Data, decoder: JSONDecoder) -> DecodedSSEFrame? {
+        switch event {
+        case "message", "message_updated", "bot_status", "tool_use", "turn_chunk", "turn_plan", "bot_created", "bot_deleted", "bot_trash_updated":
+            return decodeMessageOrBot(event: event, rawData: rawData, decoder: decoder)
+        case "nodes_changed", "mesh_join_request", "mesh_join_request_resolved", "mesh_invite_used", "projects_changed", "project_updated", "project_synced", "vault_updated", "desktop_target", "stage_open", "takeover", "questions", "secret_requests", "approvals":
+            return decodeMeshAndWorkspace(event: event, rawData: rawData, decoder: decoder)
+        case "routine_updated", "routine_run", "settings_changed", "cluster_status", "cluster_handback", "sync_conflict_resolved", "task_created", "task_updated", "task_event", "task_completed", "task_chunk", "task_tool_use", "ripple_created", "ripple_updated", "ripple_post":
+            return decodeWorkflowAndTasks(event: event, rawData: rawData, decoder: decoder)
+        default:
+            return decodeSystemEvents(event: event, rawData: rawData, decoder: decoder)
         }
     }
 }

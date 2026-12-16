@@ -11,6 +11,10 @@
 - **禁止空壳配置与假状态机**：新增的配置项、协议清单或安全/互斥原语（如 `AutoSync`/`IntervalSec`、`ClusterManifest`、`WaitHumanYield`/`ClaimControl`）必须在同一次改动中接入真实生产执行链路并补齐集成或行为测试，禁止留下未被调用的悬空字段或仅被单测覆盖的空壳状态机。
 - **规范与样例先行**：调整视觉方向前先更新 `DESIGN.md` 再改代码；当需求是「样例 / 方案 / 看看效果」时，仅在临时目录制作独立预览，确认后再修改仓库文件。
 - **按改动面多端一致**：仅当改动影响对外能力、接口协议或客户端 UI/布局/视觉结构时，同步检查并更新仓库内受影响的客户端（`web/`、`apps/apple`、`apps/android`），避免单端遗漏。纯后端、构建脚本或零布局/样式变动的单端底层改动（网络、隧道、存储、性能或编译优化等）不触发跨端同步。
+- **多端同构与原生边界**：
+  - **必须多端一致（同构层）**：信息架构（宽屏左侧栏 + 右侧内容，手机窄屏分区列表 → 原生推入二级详情页）、分区语义、页面状态机（返回来源记忆如 `botInfoReturnTarget`、仅 `dirty || saving` 时拦截系统返回、选中态与滚动位置保持）在 Web、Apple、Android 间保持一致；各端形态映射见 `DESIGN.md` 第 5 节。
+  - **按平台原生实现（表现层）**：导航容器、手势/动效、控件与材质各自遵循平台原生（SwiftUI / Liquid Glass、Material 3、Web 语义控件）。
+  - **改动前先对照、禁止静默分叉**：修改任一端的导航、布局或状态流转前，先阅读另外两端的对应实现（手机窄屏互查 iOS compact 与 Android `< 600dp`，宽屏互查 macOS / iPad / Android 平板 / Web）。优化“原生感”不得擅自改变信息架构；确需调整结构时，必须明确同步计划或经确认后再改。
 - **同类问题顺带审计**：发现并修复缺陷、体验或规范问题时，顺带排查同一模式或同根因在其他位置（涉及 UI、协议或对外能力时涵盖所有端；**涉及任意 harness 行为、模型标识、会话续接、缓存统计、权限或流式解析的问题时，必须逐一排查 `harness.NewDefaultRegistry()` 注册的全部 harness**）是否同样存在；同属当前改动面且改动直接可控时一并处理，若波及面较大或超出当前任务边界，则在回复中列出已排查到的类似点或主动提出定向全量审查的建议，避免只修单点而遗留成片同类问题。
 - **优先原生写法**：客户端 UI、顶栏按钮、表单与弹层优先使用各平台系统原生控件及原生交互范式（Apple 端遵循 SwiftUI 原生 `.popover` / `.sheet` / `.toolbar`（`ToolbarItem` 承载原生 Liquid Glass / 系统按钮）/ `.bordered` / `.borderedProminent` / `Form`（配合 `.hubForm()`）/ `LabeledContent` / `Toggle` / `Picker` / `alert`，弹窗外壳统一走 `HubSheetScaffold`；Android 端使用 Material 3 原生 `AlertDialog` / `ModalBottomSheet` / `TopAppBar` / `TextButton` / `Button`；Web 端使用原生语义控件与既有 `.dlg` 原语），禁止手绘假表单、假顶栏、假按钮（如 `.buttonStyle(.plain)` + 手绘胶囊背景或 `Surface` + `clickable`）或强行覆盖原生弹层形态；仅 `DESIGN.md` 第 10 节明确列出的少量视图保留自定义绘制。
 - **文案克制与双语同步**：界面与提示文案简短直接，不加问候语和装饰性 emoji；保持简体中文与英文双语一致，新增或修改用户可见文案时同步维护双语资源。Go 后端（`cmd/`、`internal/`）禁止硬编码面向用户的中文文案，统一使用英文规范文案并通过结构化错误 `code`（如 `screen_recording_denied`）交给各端映射本地化文案；客户端（`web/`、`apps/apple/`、`apps/android/`）所有中文文案必须集中维护在各自双语词典中，业务代码与英文资源文件禁止硬编码中文（极少数语言自称如 `"简体中文"` 或历史迁移解析器需显式标注 `i18n:allow-cjk`）。`make test` 内置 `internal/i18ncheck` 门禁（可单独运行 `make check-i18n`），自动拦截后端/客户端代码中文泄露、英文资源混入中文以及三端双语 key 漂移。

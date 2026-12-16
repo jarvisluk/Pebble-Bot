@@ -260,6 +260,7 @@ struct BotInfoReturnContext: Equatable {
 }
 enum BotInfoPendingAction: Equatable {
     case close
+    case closeSection
     case openGlobalSettings(SettingsTab)
 }
 @MainActor @Observable
@@ -269,6 +270,7 @@ final class Router {
     var sheet: SheetRoute?
     var botInfoBotId: String? = nil
     var botInfoSection: BotInfoSection = .overview
+    var botInfoCompactSection: BotInfoSection? = nil
     var botInfoReturnTarget: BotInfoReturnTarget = .chat
     var botInfoDirty = false
     var botInfoSaving = false
@@ -372,6 +374,7 @@ final class Router {
         inSettings = false
         botInfoReturnTarget = .chat
         botInfoSection = section
+        botInfoCompactSection = nil
         botInfoBotId = id
         if preferredColumn != .detail { preferredColumn = .detail }
     }
@@ -391,6 +394,7 @@ final class Router {
         detailOpen = false
         botInfoReturnTarget = .settings(returnTab)
         botInfoSection = section
+        botInfoCompactSection = nil
         botInfoBotId = id
         inSettings = true
         if preferredColumn != .detail { preferredColumn = .detail }
@@ -398,6 +402,10 @@ final class Router {
     func requestCloseBotInfo() {
         if botInfoSaving { return }
         if botInfoDirty { pendingBotInfoAction = .close } else { closeBotInfo() }
+    }
+    func requestLeaveBotInfoCompactSection() {
+        if botInfoSaving { return }
+        if botInfoDirty { pendingBotInfoAction = .closeSection } else { botInfoCompactSection = nil }
     }
     func requestOpenGlobalSettingsFromBot(tab: SettingsTab, compact: Bool) {
         if botInfoSaving { return }
@@ -411,11 +419,15 @@ final class Router {
         switch action {
         case .close:
             closeBotInfo()
+        case .closeSection:
+            clearBotInfoDirty()
+            botInfoCompactSection = nil
         case .openGlobalSettings(let tab):
             if let curBotId = botInfoBotId {
-                settingsReturnToBotInfo = BotInfoReturnContext(botId: curBotId, section: botInfoSection)
+                settingsReturnToBotInfo = BotInfoReturnContext(botId: curBotId, section: botInfoCompactSection ?? botInfoSection)
             }
             botInfoBotId = nil
+            botInfoCompactSection = nil
             clearBotInfoDirty()
             inSettings = true
             settingsTab = tab
@@ -429,6 +441,7 @@ final class Router {
     func closeBotInfo() {
         let target = botInfoReturnTarget
         botInfoBotId = nil
+        botInfoCompactSection = nil
         clearBotInfoDirty()
         switch target {
         case .settings(let tab):
@@ -777,18 +790,24 @@ struct RootView: View {
                     let compactPath = Binding<[CompactNavRoute]>(
                         get: {
                             if let infoId = router.botInfoBotId, hub.bots.contains(where: { $0.id == infoId }) {
-                                if case .settings = router.botInfoReturnTarget {
-                                    return [.settings, .botInfo(infoId)]
+                                var stack: [CompactNavRoute] = {
+                                    if case .settings = router.botInfoReturnTarget {
+                                        return [.settings, .botInfo(infoId)]
+                                    }
+                                    return [.bot(infoId), .botInfo(infoId)]
+                                }()
+                                if let sec = router.botInfoCompactSection {
+                                    stack.append(.botInfoSection(infoId, sec))
                                 }
-                                return [.bot(infoId), .botInfo(infoId)]
+                                return stack
                             }
                             if router.inSettings {
                                 if let tab = router.settingsTab {
                                     if let ret = router.settingsReturnToBotInfo {
                                         if case .settings = router.botInfoReturnTarget {
-                                            return [.settings, .botInfo(ret.botId), .settingsTab(tab)]
+                                            return [.settings, .botInfo(ret.botId), .botInfoSection(ret.botId, ret.section), .settingsTab(tab)]
                                         }
-                                        return [.bot(ret.botId), .botInfo(ret.botId), .settingsTab(tab)]
+                                        return [.bot(ret.botId), .botInfo(ret.botId), .botInfoSection(ret.botId, ret.section), .settingsTab(tab)]
                                     }
                                     return [.settings, .settingsTab(tab)]
                                 }
@@ -805,6 +824,7 @@ struct RootView: View {
                                     router.leaveSettings(ignoreReturnToBot: true)
                                 } else {
                                     router.botInfoBotId = nil
+                                    router.botInfoCompactSection = nil
                                     router.detailOpen = false
                                     router.preferredColumn = .sidebar
                                     router.scheduleCompactPopCleanup()
@@ -814,26 +834,42 @@ struct RootView: View {
                             switch top {
                             case .settings:
                                 router.botInfoBotId = nil
+                                router.botInfoCompactSection = nil
                                 router.settingsReturnToBotInfo = nil
                                 if !router.inSettings { router.inSettings = true }
                                 router.settingsTab = nil
                             case .settingsTab(let tab):
                                 router.botInfoBotId = nil
+                                router.botInfoCompactSection = nil
                                 if !router.inSettings { router.inSettings = true }
                                 router.settingsTab = tab
                             case .bot(let id):
                                 if router.inSettings { router.leaveSettings(ignoreReturnToBot: true) }
                                 router.botInfoBotId = nil
+                                router.botInfoCompactSection = nil
                                 if router.selected != id { router.selected = id }
                                 if router.preferredColumn != .detail { router.preferredColumn = .detail }
                             case .botInfo(let id):
+                                router.settingsReturnToBotInfo = nil
+                                router.settingsTab = nil
+                                router.botInfoCompactSection = nil
+                                if router.selected != id { router.selected = id }
+                                router.botInfoBotId = id
+                                if case .settings = router.botInfoReturnTarget {
+                                    router.inSettings = true
+                                } else {
+                                    router.inSettings = false
+                                }
+                                if router.preferredColumn != .detail { router.preferredColumn = .detail }
+                            case .botInfoSection(let id, let sec):
                                 if let ret = router.settingsReturnToBotInfo, ret.botId == id {
-                                    router.botInfoSection = ret.section
                                     router.settingsReturnToBotInfo = nil
                                 }
                                 router.settingsTab = nil
                                 if router.selected != id { router.selected = id }
                                 router.botInfoBotId = id
+                                router.botInfoSection = sec
+                                router.botInfoCompactSection = sec
                                 if case .settings = router.botInfoReturnTarget {
                                     router.inSettings = true
                                 } else {
@@ -848,7 +884,8 @@ struct RootView: View {
                             .navigationDestination(for: CompactNavRoute.self) { route in
                                 switch route {
                                 case .bot(let id): ChatView(botId: id)
-                                case .botInfo(let id): BotInfoSheet(botId: id)
+                                case .botInfo(let id): BotInfoSidebarView(botId: id, compact: true)
+                                case .botInfoSection(let id, let sec): BotInfoSheet(botId: id, compactSection: sec)
                                 case .settings: SettingsSidebarView(compact: true)
                                 case .settingsTab(let tab): SettingsView(tab: tab)
                                 }
@@ -1091,6 +1128,7 @@ struct RootView: View {
 private enum CompactNavRoute: Hashable {
     case bot(String)
     case botInfo(String)
+    case botInfoSection(String, BotInfoSection)
     case settings
     case settingsTab(SettingsTab)
 }

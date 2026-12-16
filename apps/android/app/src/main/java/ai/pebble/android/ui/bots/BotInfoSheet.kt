@@ -100,9 +100,111 @@ import java.util.Locale
 enum class BotInfoSection(val titleKey: String, @DrawableRes val icon: Int) {
     OVERVIEW("botNavOverview", PebbleIcons.Forum),
     INSTRUCTIONS("botNavInstructions", PebbleIcons.Description),
+    ROUTINES("tabRoutines", PebbleIcons.Schedule),
+    MEMORY("tabMemory", PebbleIcons.Psychology),
     MODEL("botNavModel", PebbleIcons.Memory),
     WORKSPACE("botNavWorkspace", PebbleIcons.FolderShared),
     ADVANCED("botNavAdvanced", PebbleIcons.Tune),
+}
+
+@Composable
+private fun BotRoutineStatusSummaryRow(
+    store: PebbleStore,
+    botId: String,
+    onClick: () -> Unit,
+) {
+    val p = LocalPalette.current
+    val list = store.routines[botId].orEmpty()
+    val featured = list.firstOrNull { it.running == true }
+        ?: list.firstOrNull { it.enabled != false && it.isErrorActive }
+        ?: list.mapNotNull { rt ->
+            val stamp = rt.lastRun?.finishedAt ?: rt.lastRun?.startedAt
+            if (stamp.isNullOrBlank()) null else rt to stamp
+        }.maxByOrNull { it.second }?.first
+        ?: list.firstOrNull { it.enabled != false }
+        ?: list.firstOrNull()
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(PebbleDimens.rowShape)
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (featured != null) {
+            val (statusText, statusColor, showDot) = when {
+                featured.running == true -> Triple(store.t("rtStatusRunning"), p.sageInk, true)
+                featured.isErrorActive -> Triple(store.t("rtStatusError"), p.danger, true)
+                featured.isErrorAcked -> Triple(store.t("rtErrorAcked"), p.mute, false)
+                featured.enabled != true -> Triple(store.t("rtDisabled"), p.mute, false)
+                featured.lastRun?.status == "ok" -> Triple(store.t("rtStatusOk"), p.sageInk, true)
+                featured.lastRun?.status == "silent" -> Triple(store.t("rtStatusSilent"), p.mute, false)
+                else -> Triple(store.t("rtFilterEnabled"), p.sageInk, true)
+            }
+            val lastStamp = ai.pebble.android.data.formatShortTime(featured.lastRun?.finishedAt ?: featured.lastRun?.startedAt)
+            val nextStamp = if (featured.enabled == true) ai.pebble.android.data.formatShortTime(featured.nextRunAt) else ""
+            val timing = when {
+                lastStamp.isNotEmpty() -> store.t("rtLastRun", mapOf("time" to lastStamp))
+                nextStamp.isNotEmpty() -> store.t("rtNextAt", mapOf("time" to nextStamp))
+                else -> ""
+            }
+            Icon(
+                painter = painterResource(PebbleIcons.Schedule),
+                contentDescription = null,
+                tint = statusColor,
+                modifier = Modifier.size(16.dp),
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = featured.name ?: featured.id,
+                        color = p.text,
+                        fontSize = PebbleFont.secondary,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    ai.pebble.android.ui.theme.StatusIndicator(text = statusText, color = statusColor, showDot = showDot)
+                }
+                if (timing.isNotEmpty()) {
+                    Text(
+                        text = timing,
+                        color = p.mute,
+                        fontSize = PebbleFont.caption,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (list.size > 1) {
+                Text("${list.size}", color = p.mute, fontSize = PebbleFont.caption, fontFamily = MonoFont)
+            }
+        } else {
+            Icon(
+                painter = painterResource(PebbleIcons.Schedule),
+                contentDescription = null,
+                tint = p.mute,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = "${store.t("tabRoutines")} · ${store.t("rtEmpty")}",
+                color = p.mute,
+                fontSize = PebbleFont.secondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Icon(
+            painter = painterResource(PebbleIcons.ChevronRight),
+            contentDescription = null,
+            tint = p.mute,
+            modifier = Modifier.size(16.dp),
+        )
+    }
 }
 
 @Composable
@@ -158,6 +260,7 @@ fun BotInfoSheet(
     onOpenGlobalSettings: (SettingsTab) -> Unit = {},
 ) {
     val p = LocalPalette.current
+    val compact = LocalConfiguration.current.screenWidthDp < 600
     val scope = rememberCoroutineScope()
     var detail by remember(botId) { mutableStateOf<BotStatus?>(null) }
     var loading by remember(botId) { mutableStateOf(false) }
@@ -185,7 +288,9 @@ fun BotInfoSheet(
     var confirm by remember(botId) { mutableStateOf<ConfirmItem?>(null) }
     var unsavedAlertOpen by remember(botId) { mutableStateOf(false) }
     var pendingGlobalTab by remember(botId) { mutableStateOf<SettingsTab?>(null) }
+    var pendingBackToCompactList by remember(botId) { mutableStateOf(false) }
     var selectedSection by remember(botId) { mutableStateOf(BotInfoSection.OVERVIEW) }
+    var compactSection by remember(botId) { mutableStateOf<BotInfoSection?>(null) }
     var editingRoutine by remember(botId) { mutableStateOf<RoutineItem?>(null) }
     var creatingRoutine by remember(botId) { mutableStateOf(false) }
     var permMenuOpen by remember(botId) { mutableStateOf(false) }
@@ -386,8 +491,19 @@ fun BotInfoSheet(
     }
 
     fun requestClose() {
+        if (compact && compactSection != null) {
+            if (dirty && !saving) {
+                pendingGlobalTab = null
+                pendingBackToCompactList = true
+                unsavedAlertOpen = true
+            } else {
+                compactSection = null
+            }
+            return
+        }
         if (dirty && !saving) {
             pendingGlobalTab = null
+            pendingBackToCompactList = false
             unsavedAlertOpen = true
         } else {
             onClose()
@@ -397,21 +513,22 @@ fun BotInfoSheet(
     fun requestOpenGlobal(tab: SettingsTab) {
         if (dirty && !saving) {
             pendingGlobalTab = tab
+            pendingBackToCompactList = false
             unsavedAlertOpen = true
         } else {
             onOpenGlobalSettings(tab)
         }
     }
 
-    BackHandler(enabled = !inSheet && dirty && !saving) {
-        pendingGlobalTab = null
-        unsavedAlertOpen = true
+    BackHandler(enabled = !inSheet && ((compact && compactSection != null) || (dirty && !saving))) {
+        requestClose()
     }
 
     if (unsavedAlertOpen) {
         val targetGlobal = pendingGlobalTab
+        val backToList = pendingBackToCompactList
         AlertDialog(
-            onDismissRequest = { unsavedAlertOpen = false; pendingGlobalTab = null },
+            onDismissRequest = { unsavedAlertOpen = false; pendingGlobalTab = null; pendingBackToCompactList = false },
             containerColor = p.card,
             title = { Text(store.t("unsavedTitle"), color = p.text, fontSize = PebbleFont.title, fontWeight = FontWeight.Bold) },
             text = { Text(store.t("unsavedDesc"), color = p.text2, fontSize = PebbleFont.body) },
@@ -421,9 +538,14 @@ fun BotInfoSheet(
                     onClick = {
                         unsavedAlertOpen = false
                         pendingGlobalTab = null
+                        pendingBackToCompactList = false
                         scope.launch {
                             if (saveNow()) {
-                                if (targetGlobal != null) onOpenGlobalSettings(targetGlobal) else onClose()
+                                when {
+                                    targetGlobal != null -> onOpenGlobalSettings(targetGlobal)
+                                    backToList -> compactSection = null
+                                    else -> onClose()
+                                }
                             }
                         }
                     },
@@ -436,11 +558,16 @@ fun BotInfoSheet(
                     TextButton(onClick = {
                         unsavedAlertOpen = false
                         pendingGlobalTab = null
-                        if (targetGlobal != null) onOpenGlobalSettings(targetGlobal) else onClose()
+                        pendingBackToCompactList = false
+                        when {
+                            targetGlobal != null -> onOpenGlobalSettings(targetGlobal)
+                            backToList -> compactSection = null
+                            else -> onClose()
+                        }
                     }) {
                         Text(store.t("discardChanges"), color = p.danger, fontSize = PebbleFont.body)
                     }
-                    TextButton(onClick = { unsavedAlertOpen = false; pendingGlobalTab = null }) {
+                    TextButton(onClick = { unsavedAlertOpen = false; pendingGlobalTab = null; pendingBackToCompactList = false }) {
                         Text(store.t("cancel"), color = p.text2, fontSize = PebbleFont.body)
                     }
                 }
@@ -485,7 +612,7 @@ fun BotInfoSheet(
                 },
                 title = {
                     Text(
-                        text = active?.displayName ?: store.t("botFullInfo"),
+                        text = if (compact && compactSection != null) store.t(compactSection!!.titleKey) else (active?.displayName ?: store.t("botFullInfo")),
                         fontSize = PebbleFont.title,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -493,26 +620,27 @@ fun BotInfoSheet(
                     )
                 },
                 actions = {
-                    TextButton(
-                        onClick = { scope.launch { saveNow() } },
-                        enabled = dirty && editName.trim().isNotEmpty() && !saving,
-                    ) {
-                        LoadingContent(loading = saving, color = pal.accent) {
-                            Text(
-                                text = store.t("save"),
-                                color = if (dirty && editName.trim().isNotEmpty()) pal.accent else p.mute,
-                                fontSize = PebbleFont.body,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                    if (!compact || compactSection != null) {
+                        TextButton(
+                            onClick = { scope.launch { saveNow() } },
+                            enabled = dirty && editName.trim().isNotEmpty() && !saving,
+                        ) {
+                            LoadingContent(loading = saving, color = pal.accent) {
+                                Text(
+                                    text = store.t("save"),
+                                    color = if (dirty && editName.trim().isNotEmpty()) pal.accent else p.mute,
+                                    fontSize = PebbleFont.body,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
                         }
                     }
                 },
             )
         },
     ) { innerPadding ->
-        val compact = LocalConfiguration.current.screenWidthDp < 600
         val scrollState = rememberScrollState()
-        LaunchedEffect(selectedSection) { scrollState.scrollTo(0) }
+        LaunchedEffect(selectedSection, compactSection) { scrollState.scrollTo(0) }
 
         val sectionBody: @Composable () -> Unit = {
             Column(
@@ -614,6 +742,11 @@ fun BotInfoSheet(
                     }
                 }
 
+                // Tasks History
+                BotTasksBlock(store = store, botId = botId, onSelectTask = onOpenTask, onError = { err = it })
+                }
+
+                BotInfoSection.ROUTINES -> {
                 // Routines Management
                 RoutinesBlock(
                     store = store,
@@ -626,10 +759,9 @@ fun BotInfoSheet(
                     },
                     onError = { err = it },
                 )
+                }
 
-                // Tasks History
-                BotTasksBlock(store = store, botId = botId, onSelectTask = onOpenTask, onError = { err = it })
-
+                BotInfoSection.MEMORY -> {
                 // Memory Management
                 BotMemorySection(store = store, botId = botId, pal = pal, onError = { err = it }, onConfirm = { confirm = it })
                 }
@@ -1035,49 +1167,97 @@ fun BotInfoSheet(
         }
 
         if (compact) {
-            Column(
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
                     .consumeWindowInsets(innerPadding)
                     .imePadding(),
+                contentAlignment = Alignment.TopCenter,
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    BotInfoSection.entries.forEach { sec ->
-                        val activeSec = selectedSection == sec
-                        FilterChip(
-                            selected = activeSec,
-                            onClick = { selectedSection = sec },
-                            label = {
-                                Text(
-                                    text = store.t(sec.titleKey),
-                                    fontSize = PebbleFont.secondary,
-                                    fontWeight = if (activeSec) FontWeight.SemiBold else FontWeight.Normal,
-                                    maxLines = 1,
+                if (compactSection == null) {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = 680.dp)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        SectionCard {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    BotAvatar(id = botId, size = 48.dp, index = index, avatar = editAvatar, color = editColor)
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = active?.displayName ?: botId,
+                                            color = p.text,
+                                            fontSize = PebbleFont.cardTitle,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text("@$botId", color = p.mute, fontSize = PebbleFont.caption, fontFamily = MonoFont)
+                                    }
+                                }
+                                CardDivider()
+                                BotRoutineStatusSummaryRow(
+                                    store = store,
+                                    botId = botId,
+                                    onClick = {
+                                        selectedSection = BotInfoSection.ROUTINES
+                                        compactSection = BotInfoSection.ROUTINES
+                                    },
                                 )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = p.sel,
-                                selectedLabelColor = p.text,
-                                labelColor = p.text2,
-                            ),
-                        )
+                                val listFill = computeContextFillState(
+                                    session = active?.session,
+                                    fallbackWindowTokens = store.effectiveContextWindowTokensFor(botId, active?.sessionContext),
+                                )
+                                if (listFill != null) {
+                                    CardDivider()
+                                    ContextUsageDetailBlock(store = store, fill = listFill, thermal = null)
+                                }
+                            }
+                        }
+                        SectionCard {
+                            Column {
+                                BotInfoSection.entries.forEachIndexed { idx, sec ->
+                                    if (idx > 0) CardDivider()
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                selectedSection = sec
+                                                compactSection = sec
+                                            }
+                                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(sec.icon),
+                                            contentDescription = null,
+                                            tint = p.text2,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        Text(
+                                            text = store.t(sec.titleKey),
+                                            color = p.text,
+                                            fontSize = PebbleFont.body,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Icon(
+                                            painter = painterResource(PebbleIcons.ChevronRight),
+                                            contentDescription = null,
+                                            tint = p.mute,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
-                }
-                HorizontalDivider(thickness = 0.5.dp, color = p.s2)
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.TopCenter,
-                ) {
+                } else {
                     sectionBody()
                 }
             }
