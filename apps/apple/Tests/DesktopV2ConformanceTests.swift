@@ -1,7 +1,7 @@
 import Foundation; @main
 enum DesktopV2ConformanceTests {
     private static var passed = 0; private static var failed = 0; private static func expectEqual<T: Equatable>(_ actual: T, _ expected: T, _ label: String, file: StaticString = #file, line: UInt = #line) { if actual == expected { passed += 1 } else { failed += 1; fputs("FAIL [\(label)] (\(file):\(line))\n  expected: \(expected)\n  actual:   \(actual)\n", stderr) } }; private static func expectTrue(_ condition: Bool, _ label: String, file: StaticString = #file, line: UInt = #line) { expectEqual(condition, true, label, file: file, line: line) }; private static func expectThrows(_ expectedError: DesktopV2ParseError? = nil, _ label: String, file: StaticString = #file, line: UInt = #line, _ block: () throws -> Void) { do { try block(); failed += 1; fputs("FAIL [\(label)] (\(file):\(line))\n  expected throw, but succeeded\n", stderr) } catch let err as DesktopV2ParseError { if let expectedError { expectEqual(err, expectedError, label, file: file, line: line) } else { passed += 1 } } catch { if expectedError == nil { passed += 1 } else { failed += 1; fputs("FAIL [\(label)] (\(file):\(line))\n  expected: \(String(describing: expectedError))\n  actual:   \(error)\n", stderr) } } }
-    private static func hexToData(_ hex: String) -> Data { let clean = hex.filter { !$0.isWhitespace }; precondition(clean.count % 2 == 0, "hex string must have even length"); var out = Data(capacity: clean.count / 2); var idx = clean.startIndex; while idx < clean.endIndex { let next = clean.index(idx, offsetBy: 2); let byte = UInt8(clean[idx..<next], radix: 16)!; out.append(byte); idx = next }; return out }; private static func dataToHex(_ data: Data) -> String { data.map { String(format: "%02x", $0) }.joined() }; private static func locateRepoRoot() -> URL? { var dir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true); for _ in 0..<8 { if FileManager.default.fileExists(atPath: dir.appendingPathComponent("go.mod").path) { return dir }; let parent = dir.deletingLastPathComponent(); if parent.path == dir.path { break }; dir = parent }; return nil }; static func main() { runGoldenCodecConfigTests(); runHeaderAndFramingTests(); runNegativeRejectionTests(); runErrorMapperAndTargetResolverTests(); runStateMachineTests(); runMacScrollAccumulatorTests(); runTrackpadCursorMathTests(); runExternalFixtureTestsIfPresent(); print("DesktopV2ConformanceTests: \(passed) passed, \(failed) failed"); if failed > 0 { exit(1) } }
+    private static func hexToData(_ hex: String) -> Data { let clean = hex.filter { !$0.isWhitespace }; precondition(clean.count % 2 == 0, "hex string must have even length"); var out = Data(capacity: clean.count / 2); var idx = clean.startIndex; while idx < clean.endIndex { let next = clean.index(idx, offsetBy: 2); let byte = UInt8(clean[idx..<next], radix: 16)!; out.append(byte); idx = next }; return out }; private static func dataToHex(_ data: Data) -> String { data.map { String(format: "%02x", $0) }.joined() }; private static func locateRepoRoot() -> URL? { var dir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true); for _ in 0..<8 { if FileManager.default.fileExists(atPath: dir.appendingPathComponent("go.mod").path) { return dir }; let parent = dir.deletingLastPathComponent(); if parent.path == dir.path { break }; dir = parent }; return nil }; static func main() { runGoldenCodecConfigTests(); runHeaderAndFramingTests(); runNegativeRejectionTests(); runErrorMapperAndTargetResolverTests(); runStateMachineTests(); runMacScrollAccumulatorTests(); runTrackpadCursorMathTests(); runMacButtonAndMoveCoalescerTests(); runExternalFixtureTestsIfPresent(); print("DesktopV2ConformanceTests: \(passed) passed, \(failed) failed"); if failed > 0 { exit(1) } }
     private static func runGoldenCodecConfigTests() {
         let goldenHex =
             "02010102" +
@@ -171,5 +171,22 @@ enum DesktopV2ConformanceTests {
             dt: 1.0 / 60.0
         )
         expectTrue(abs((zoomed.nx - 0.5) * 2.0 - (unzoomed.nx - 0.5)) < 0.0001, "2x zoom halves normalized step to preserve 1:1 screen movement")
+    }
+    private static func runMacButtonAndMoveCoalescerTests() {
+        expectEqual(DesktopMacButtonMapper.buttonName(forButtonNumber: 0), "left", "button 0 -> left")
+        expectEqual(DesktopMacButtonMapper.buttonName(forButtonNumber: 1), "right", "button 1 -> right")
+        expectEqual(DesktopMacButtonMapper.buttonName(forButtonNumber: 2), "middle", "button 2 -> middle")
+        expectEqual(DesktopMacButtonMapper.buttonName(forButtonNumber: 3), "back", "button 3 -> back (X1)")
+        expectEqual(DesktopMacButtonMapper.buttonName(forButtonNumber: 4), "forward", "button 4 -> forward (X2)")
+        expectEqual(DesktopMacButtonMapper.buttonName(forButtonNumber: 99), "middle", "unknown button falls back to middle")
+
+        var coalescer = DesktopPointerMoveCoalescer<String>(minInterval: 0.016)
+        expectEqual(coalescer.enqueue("m1", now: 1.000), "m1", "first move emits immediately")
+        expectEqual(coalescer.enqueue("m2", now: 1.004), nil, "move within 16ms is coalesced")
+        expectEqual(coalescer.enqueue("m3", now: 1.008), nil, "latest move replaces pending")
+        expectEqual(coalescer.flush(now: 1.010), "m3", "flush before mouseUp emits latest drag coordinate")
+        expectEqual(coalescer.flush(now: 1.011), nil, "second flush is empty")
+        coalescer.reset()
+        expectEqual(coalescer.enqueue("drag1", now: 1.012), "drag1", "reset on mouseDown allows immediate first drag move")
     }
 }

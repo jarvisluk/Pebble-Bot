@@ -71,7 +71,48 @@ class DesktopControlClient {
     private val mainHandler = Handler(Looper.getMainLooper()); private val stateLock = Any(); private val nextInputId = AtomicLong(0L); private var ws: WebSocket? = null; @Volatile private var connGen: Long = 0L; private var activeUrl: String = ""; private var activeToken: String = ""; private var wantActive: Boolean = false; private var backoffIndex: Int = 0; private var connectedSinceMs: Long = 0L; private var lastActivityMs: Long = 0L; private var pendingMove: DesktopControlInputEvent? = null; private var moveFlushScheduled: Boolean = false; private var lastMoveSentMs: Long = 0L; private var connectTimeoutRunnable: Runnable? = null; private var pingRunnable: Runnable? = null; private var reconnectRunnable: Runnable? = null
     private val moveFlushRunnable = Runnable { val toSend: DesktopControlInputEvent?; val socket: WebSocket?; synchronized(stateLock) { moveFlushScheduled = false; toSend = pendingMove; pendingMove = null; socket = ws; if (toSend != null && socket != null) { lastMoveSentMs = SystemClock.elapsedRealtime() } }; if (toSend != null && socket != null) { socket.send(buildControlInputJson(0L, toSend)) } }; fun sync(url: String?, token: String, active: Boolean) { if (!active || url.isNullOrBlank()) { disconnect(); return }; wantActive = true; val existingWs = synchronized(stateLock) { ws }; if (existingWs != null && activeUrl == url && activeToken == token) { return }; if (activeUrl != url) { clearTransientState() }; connect(url, token) }; fun reconnectNow() { val url = activeUrl; val tok = activeToken; if (!wantActive || url.isBlank()) return; backoffIndex = 0; connect(url, tok) }
     fun dismissInputWarning() { accessibilityDenied = false; inputWarningCode = ""; inputWarningMessage = ""; controlHolderName = ""; remotePlatform = ""; lastAckEditable = false }; fun sendMove(event: DesktopControlInputEvent): Boolean { var immediateSocket: WebSocket? = null; var scheduleDelay = -1L; synchronized(stateLock) { val cur = ws ?: return false; val now = SystemClock.elapsedRealtime(); val elapsed = now - lastMoveSentMs; if (!moveFlushScheduled && elapsed >= 16L) { pendingMove = null; lastMoveSentMs = now; immediateSocket = cur } else { pendingMove = event; if (!moveFlushScheduled) { moveFlushScheduled = true; scheduleDelay = (16L - elapsed).coerceIn(1L, 16L) } } }; if (immediateSocket != null) { return immediateSocket.send(buildControlInputJson(0L, event)) }; if (scheduleDelay >= 0L) { mainHandler.postDelayed(moveFlushRunnable, scheduleDelay) }; return true }
-    fun sendDiscreteInput(event: DesktopControlInputEvent): Long { val socket = synchronized(stateLock) { if (event.x != null || event.nx != null) { pendingMove = null }; ws } ?: return -1L; val id = nextInputId.incrementAndGet(); val ok = socket.send(buildControlInputJson(id, event)); return if (ok) id else -1L }; fun sendBlur() { val socket = synchronized(stateLock) { pendingMove = null; ws } ?: return; socket.send(buildControlBlurJson()) }; fun sendClipboardGet(): Boolean { val socket = synchronized(stateLock) { ws } ?: return false; val id = nextInputId.incrementAndGet(); return socket.send(buildControlClipboardGetJson(id)) }; fun sendClipboardSet(text: String): Boolean { val socket = synchronized(stateLock) { ws } ?: return false; val id = nextInputId.incrementAndGet(); return socket.send(buildControlClipboardSetJson(id, text)) }
+    internal enum class PendingMoveAction { FLUSH_BEFORE, DROP, KEEP }
+    internal companion object {
+        fun pendingMoveActionForDiscrete(event: DesktopControlInputEvent): PendingMoveAction {
+            val k = event.kind.trim().lowercase()
+            if (k == "up" || k == "mouse_up" || k == "mouseup") return PendingMoveAction.FLUSH_BEFORE
+            val hasCoord = event.x != null || event.nx != null
+            return if (!hasCoord) PendingMoveAction.FLUSH_BEFORE else PendingMoveAction.DROP
+        }
+    }
+    fun sendDiscreteInput(event: DesktopControlInputEvent): Long {
+        val action = pendingMoveActionForDiscrete(event)
+        val kindLower = event.kind.trim().lowercase()
+        val isDown = kindLower == "down" || kindLower == "mouse_down" || kindLower == "mousedown"
+        var moveToFlush: DesktopControlInputEvent? = null
+        var cancelScheduled = false
+        val socket = synchronized(stateLock) {
+            val cur = ws ?: return -1L
+            when (action) {
+                PendingMoveAction.FLUSH_BEFORE -> {
+                    moveToFlush = pendingMove
+                    pendingMove = null
+                    if (moveFlushScheduled) { moveFlushScheduled = false; cancelScheduled = true }
+                    if (moveToFlush != null) { lastMoveSentMs = SystemClock.elapsedRealtime() }
+                }
+                PendingMoveAction.DROP -> {
+                    pendingMove = null
+                    if (moveFlushScheduled) { moveFlushScheduled = false; cancelScheduled = true }
+                    if (isDown) { lastMoveSentMs = 0L }
+                }
+                PendingMoveAction.KEEP -> Unit
+            }
+            cur
+        }
+        if (cancelScheduled) { mainHandler.removeCallbacks(moveFlushRunnable) }
+        if (moveToFlush != null) { socket.send(buildControlInputJson(0L, moveToFlush!!)) }
+        val id = nextInputId.incrementAndGet()
+        val ok = socket.send(buildControlInputJson(id, event))
+        return if (ok) id else -1L
+    }
+    fun sendBlur() { mainHandler.removeCallbacks(moveFlushRunnable); val socket = synchronized(stateLock) { pendingMove = null; moveFlushScheduled = false; ws } ?: return; socket.send(buildControlBlurJson()) }
+    fun releaseAndBlur(releaseEvents: List<DesktopControlInputEvent>) { mainHandler.removeCallbacks(moveFlushRunnable); val socket = synchronized(stateLock) { pendingMove = null; moveFlushScheduled = false; ws } ?: return; for (ev in releaseEvents) { val id = nextInputId.incrementAndGet(); socket.send(buildControlInputJson(id, ev)) }; socket.send(buildControlBlurJson()) }
+    fun sendClipboardGet(): Boolean { val socket = synchronized(stateLock) { ws } ?: return false; val id = nextInputId.incrementAndGet(); return socket.send(buildControlClipboardGetJson(id)) }; fun sendClipboardSet(text: String): Boolean { val socket = synchronized(stateLock) { ws } ?: return false; val id = nextInputId.incrementAndGet(); return socket.send(buildControlClipboardSetJson(id, text)) }
     fun disconnect() { wantActive = false; cancelTimers(); mainHandler.removeCallbacks(moveFlushRunnable); val prevWs: WebSocket?; synchronized(stateLock) { connGen += 1L; prevWs = ws; ws = null; pendingMove = null; moveFlushScheduled = false }; prevWs?.cancel(); activeUrl = ""; activeToken = ""; backoffIndex = 0; connected = false }; fun dispose() { disconnect(); clearTransientState() }; private fun clearTransientState() { displayMetrics = null; permissions = DesktopControlPermissions(); inputEnabled = true; selfControl = false; targetState = ""; screenOwner = ""; screenOwnerClientName = ""; accessibilityDenied = false; screenRecordingDenied = false; inputWarningCode = ""; inputWarningMessage = ""; controlHolderName = ""; remotePlatform = ""; lastAckEditable = false }; private fun cancelTimers() { connectTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }; connectTimeoutRunnable = null; pingRunnable?.let { mainHandler.removeCallbacks(it) }; pingRunnable = null; reconnectRunnable?.let { mainHandler.removeCallbacks(it) }; reconnectRunnable = null }
     private fun connect(url: String, token: String) {
         cancelTimers(); mainHandler.removeCallbacks(moveFlushRunnable); val myGen: Long

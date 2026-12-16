@@ -70,7 +70,13 @@ final class DesktopControlClient {
         if kind == "move" {
             let now = Date(); if now.timeIntervalSince(lastMoveSentAt) >= moveCoalesceInterval && pendingMoveEvent == nil { lastMoveSentAt = now; sendControlJSON(["type": "input", "id": 0, "event": event]) } else { pendingMoveEvent = event; scheduleMoveFlush() }; return true
         }
-        if event["nx"] != nil || event["ny"] != nil || event["x"] != nil || event["y"] != nil { pendingMoveEvent = nil; moveFlushTask?.cancel(); moveFlushTask = nil }; let id = nextInputId; nextInputId += 1; sendControlJSON(["type": "input", "id": id, "event": event]); return true
+        if kind == "up", let pendingMove = pendingMoveEvent {
+            pendingMoveEvent = nil; moveFlushTask?.cancel(); moveFlushTask = nil; lastMoveSentAt = Date(); sendControlJSON(["type": "input", "id": 0, "event": pendingMove])
+        } else if event["nx"] != nil || event["ny"] != nil || event["x"] != nil || event["y"] != nil {
+            pendingMoveEvent = nil; moveFlushTask?.cancel(); moveFlushTask = nil
+        }
+        if kind == "down" { lastMoveSentAt = .distantPast }
+        let id = nextInputId; nextInputId += 1; sendControlJSON(["type": "input", "id": id, "event": event]); return true
     }
     func sendBlur() {
         pendingMoveEvent = nil; moveFlushTask?.cancel(); moveFlushTask = nil; guard connected, task != nil else { return }; sendControlJSON(["type": "blur"])

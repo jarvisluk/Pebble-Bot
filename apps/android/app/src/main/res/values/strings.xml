@@ -1,4 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Pebble</string>
+    <string name="desk_drag_lock">Drag Lock</string>
+    <string name="desk_quick_shortcuts">Shortcuts</string>
+    <string name="desk_zoom_fit">Fit to Screen</string>
+    <string name="desk_zoom_actual">Actual Size (1:1)</string>
+    <string name="desk_shortcut_cut">Cut</string>
+    <string name="desk_shortcut_select_all">Select All</string>
+    <string name="desk_shortcut_undo">Undo</string>
+    <string name="desk_shortcut_redo">Redo</string>
 </resources>

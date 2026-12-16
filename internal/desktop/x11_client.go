@@ -8,7 +8,6 @@ import (
 	"io"
 	"math"
 	"net"
-	"strings"
 	"sync"
 	"time"
 )
@@ -25,6 +24,7 @@ type x11Session struct {
 	explicitHeldMods map[uint8]bool
 	tempModsForKey   map[uint8][]uint8
 	heldButtons      map[uint8]bool
+	heldKeys         map[uint8]bool
 	closed           bool
 }
 
@@ -32,7 +32,7 @@ func newX11Session(ctx context.Context, conn net.Conn, authProto string, authDat
 	if conn == nil {
 		return nil, errors.New("nil X11 connection")
 	}
-	s := &x11Session{conn: conn, explicitHeldMods: make(map[uint8]bool), tempModsForKey: make(map[uint8][]uint8), heldButtons: make(map[uint8]bool)}
+	s := &x11Session{conn: conn, explicitHeldMods: make(map[uint8]bool), tempModsForKey: make(map[uint8][]uint8), heldButtons: make(map[uint8]bool), heldKeys: make(map[uint8]bool)}
 	if err := s.handshakeLocked(ctx, authProto, authData, screenNum); err != nil {
 		_ = conn.Close()
 		return nil, err
@@ -220,13 +220,17 @@ func clampInt16Coord(v float64) int16 {
 	return int16(r)
 }
 func x11ButtonDetail(btn string) (uint8, error) {
-	switch strings.ToLower(strings.TrimSpace(btn)) {
-	case "", "left":
+	switch normalizeMouseButton(btn) {
+	case "left":
 		return 1, nil
-	case "middle", "center":
+	case "middle":
 		return 2, nil
 	case "right":
 		return 3, nil
+	case "back":
+		return 8, nil
+	case "forward":
+		return 9, nil
 	default:
 		return 0, fmt.Errorf("unsupported mouse button %q", btn)
 	}
@@ -294,8 +298,28 @@ func (s *x11Session) InjectInput(ctx context.Context, ev UnifiedInput) error {
 		return errors.New("X11 session closed")
 	}
 	s.setDeadlineLocked(ctx, 2*time.Second)
-	kind := strings.ToLower(strings.TrimSpace(ev.Kind))
+	kind := normalizeInputKind(ev.Kind)
 	switch kind {
+	case "blur":
+		for btn := range s.heldButtons {
+			_ = s.fakeInputLocked(x11EventButtonRelease, btn, 0, 0, 0)
+			delete(s.heldButtons, btn)
+		}
+		for kc := range s.heldKeys {
+			_ = s.fakeInputLocked(x11EventKeyRelease, kc, 0, 0, 0)
+			delete(s.heldKeys, kc)
+		}
+		for kc, tmods := range s.tempModsForKey {
+			for i := len(tmods) - 1; i >= 0; i-- {
+				_ = s.fakeInputLocked(x11EventKeyRelease, tmods[i], 0, 0, 0)
+			}
+			delete(s.tempModsForKey, kc)
+		}
+		for mk := range s.explicitHeldMods {
+			_ = s.fakeInputLocked(x11EventKeyRelease, mk, 0, 0, 0)
+			delete(s.explicitHeldMods, mk)
+		}
+		return s.syncLocked()
 	case "move":
 		if ev.X == nil || ev.Y == nil {
 			return nil
@@ -367,6 +391,19 @@ func (s *x11Session) InjectInput(ctx context.Context, ev UnifiedInput) error {
 			}
 		}
 		return s.syncLocked()
+	case "triple_click":
+		if err := s.moveIfPresentLocked(ev); err != nil {
+			return err
+		}
+		for i := 0; i < 3; i++ {
+			if err := s.fakeInputLocked(x11EventButtonPress, 1, 0, 0, 0); err != nil {
+				return err
+			}
+			if err := s.fakeInputLocked(x11EventButtonRelease, 1, 0, 0, 0); err != nil {
+				return err
+			}
+		}
+		return s.syncLocked()
 	case "right_click":
 		if err := s.moveIfPresentLocked(ev); err != nil {
 			return err
@@ -375,6 +412,50 @@ func (s *x11Session) InjectInput(ctx context.Context, ev UnifiedInput) error {
 			return err
 		}
 		if err := s.fakeInputLocked(x11EventButtonRelease, 3, 0, 0, 0); err != nil {
+			return err
+		}
+		return s.syncLocked()
+	case "middle_click":
+		if err := s.moveIfPresentLocked(ev); err != nil {
+			return err
+		}
+		if err := s.fakeInputLocked(x11EventButtonPress, 2, 0, 0, 0); err != nil {
+			return err
+		}
+		if err := s.fakeInputLocked(x11EventButtonRelease, 2, 0, 0, 0); err != nil {
+			return err
+		}
+		return s.syncLocked()
+	case "drag":
+		btn, err := x11ButtonDetail(ev.Button)
+		if err != nil {
+			return err
+		}
+		sx, sy := ev.FromX, ev.FromY
+		ex, ey := ev.ToX, ev.ToY
+		if ex == nil || ey == nil {
+			ex, ey = ev.X, ev.Y
+		}
+		if sx != nil && sy != nil {
+			if err := s.fakeInputLocked(x11EventMotionNotify, 0, s.rootWindow, clampInt16Coord(*sx), clampInt16Coord(*sy)); err != nil {
+				return err
+			}
+		}
+		if err := s.fakeInputLocked(x11EventButtonPress, btn, 0, 0, 0); err != nil {
+			return err
+		}
+		if ex != nil && ey != nil {
+			if sx != nil && sy != nil {
+				mx, my := (*sx+*ex)/2, (*sy+*ey)/2
+				if err := s.fakeInputLocked(x11EventMotionNotify, 0, s.rootWindow, clampInt16Coord(mx), clampInt16Coord(my)); err != nil {
+					return err
+				}
+			}
+			if err := s.fakeInputLocked(x11EventMotionNotify, 0, s.rootWindow, clampInt16Coord(*ex), clampInt16Coord(*ey)); err != nil {
+				return err
+			}
+		}
+		if err := s.fakeInputLocked(x11EventButtonRelease, btn, 0, 0, 0); err != nil {
 			return err
 		}
 		return s.syncLocked()
@@ -442,6 +523,7 @@ func (s *x11Session) InjectInput(ctx context.Context, ev UnifiedInput) error {
 			}
 		}
 		zzIf(len(tempMods) > 0, func() { s.tempModsForKey[binding.Keycode] = tempMods })
+		s.heldKeys[binding.Keycode] = true
 		if err := s.fakeInputLocked(x11EventKeyPress, binding.Keycode, 0, 0, 0); err != nil {
 			return err
 		}
@@ -462,6 +544,7 @@ func (s *x11Session) InjectInput(ctx context.Context, ev UnifiedInput) error {
 			}
 			return s.syncLocked()
 		}
+		delete(s.heldKeys, binding.Keycode)
 		if err := s.fakeInputLocked(x11EventKeyRelease, binding.Keycode, 0, 0, 0); err != nil {
 			return err
 		}
@@ -476,7 +559,7 @@ func (s *x11Session) InjectInput(ctx context.Context, ev UnifiedInput) error {
 			}
 		}
 		return s.syncLocked()
-	case "key":
+	case "key", "shortcut":
 		sym, mods, ok := resolveX11KeyEvent(ev)
 		if !ok {
 			return nil

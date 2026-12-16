@@ -12,19 +12,31 @@ import (
 )
 
 type recordedMouseOp struct {
-	action             int
-	x, y               float64
-	button, clickCount int
-	flags              uint64
+	action                 int
+	x, y                   float64
+	button, clickCount     int
+	eventNumber            int64
+	deltaX, deltaY         int64
+	flags                  uint64
 }
 type recordedScrollOp struct {
 	dx, dy int32
+	unit   int
 	flags  uint64
 }
 type recordedKeyOp struct {
 	keyCode uint16
 	keyDown bool
 	flags   uint64
+}
+type recordedFlagsOp struct {
+	keyCode uint16
+	flags   uint64
+}
+type recordedMediaOp struct {
+	mediaKeyType int
+	keyDown      bool
+	flags        uint64
 }
 
 func withMockMacNativeOps(t *testing.T, trusted *bool) (*[]recordedMouseOp, *[]recordedScrollOp, *[]recordedKeyOp, *[][]uint16) {
@@ -38,15 +50,15 @@ func withMockMacNativeOps(t *testing.T, trusted *bool) (*[]recordedMouseOp, *[]r
 	orig := macNativeOps
 	macNativeOps = macNativeInputOps{
 		axTrusted: func() bool { return *trusted },
-		postMouse: func(action int, x, y float64, button, clickCount int, flags uint64) error {
+		postMouse: func(action int, x, y float64, button, clickCount int, eventNumber, deltaX, deltaY int64, flags uint64) error {
 			mu.Lock()
-			mice = append(mice, recordedMouseOp{action, x, y, button, clickCount, flags})
+			mice = append(mice, recordedMouseOp{action, x, y, button, clickCount, eventNumber, deltaX, deltaY, flags})
 			mu.Unlock()
 			return nil
 		},
-		postScroll: func(dx, dy int32, flags uint64) error {
+		postScroll: func(dx, dy int32, unit int, flags uint64) error {
 			mu.Lock()
-			scrolls = append(scrolls, recordedScrollOp{dx, dy, flags})
+			scrolls = append(scrolls, recordedScrollOp{dx, dy, unit, flags})
 			mu.Unlock()
 			return nil
 		},
@@ -155,4 +167,140 @@ func TestResolveClipboardEnvEnsuresUTF8OnDarwin(t *testing.T) {
 		}
 	}
 	tbFailIf(t, !hasUTF8, "expected UTF-8 LC_CTYPE in darwin clipboard env, got %v", env)
+}
+
+func TestMacOSNativeInputDragDetailsAndSyntheticDragBeforeUp(t *testing.T) {
+	trusted := true
+	mice, scrolls, _, _ := withMockMacNativeOps(t, &trusted)
+
+	x1, y1 := 100.0, 120.0
+	x2, y2 := 160.0, 190.0
+	x3, y3 := 210.0, 230.0
+	tbMustf(t, injectMacOSNativeInput(context.Background(), UnifiedInput{Kind: "mouse_down", X: &x1, Y: &y1, Button: "left", ClickCount: 1}), "mouse_down: %v")
+	tbMustf(t, injectMacOSNativeInput(context.Background(), UnifiedInput{Kind: "move", X: &x2, Y: &y2}), "drag move 1: %v")
+	// Scrolling while dragging must NOT break drag state.
+	tbMustf(t, injectMacOSNativeInput(context.Background(), UnifiedInput{Kind: "scroll", DX: 0, DY: -12}), "scroll while dragging: %v")
+	tbMustf(t, injectMacOSNativeInput(context.Background(), UnifiedInput{Kind: "move", X: &x3, Y: &y3}), "drag move 2: %v")
+	tbMustf(t, injectMacOSNativeInput(context.Background(), UnifiedInput{Kind: "mouse_up", X: &x3, Y: &y3, Button: "left"}), "mouse_up: %v")
+
+	if len(*scrolls) != 1 {
+		t.Fatalf("expected 1 scroll event, got %+v", *scrolls)
+	}
+	if len(*mice) != 4 {
+		t.Fatalf("expected 4 mouse events (down, drag, drag, up), got %+v", *mice)
+	}
+	evNum := (*mice)[0].eventNumber
+	if evNum == 0 {
+		t.Fatalf("expected non-zero eventNumber on mouse down, got %+v", (*mice)[0])
+	}
+	for i, op := range *mice {
+		if op.eventNumber != evNum {
+			t.Fatalf("event[%d] eventNumber=%d, want %d (all=%+v)", i, op.eventNumber, evNum, *mice)
+		}
+	}
+	if (*mice)[1].action != macMouseDrag || (*mice)[1].deltaX != 60 || (*mice)[1].deltaY != 70 {
+		t.Fatalf("unexpected drag 1 op: %+v", (*mice)[1])
+	}
+	if (*mice)[2].action != macMouseDrag || (*mice)[2].deltaX != 50 || (*mice)[2].deltaY != 40 {
+		t.Fatalf("unexpected drag 2 op after scroll: %+v", (*mice)[2])
+	}
+	if (*mice)[3].action != macMouseUp || (*mice)[3].clickCount != 1 {
+		t.Fatalf("unexpected up op: %+v", (*mice)[3])
+	}
+
+	// If up lands at a different coordinate than down with no intermediate move, a synthetic drag is injected before up.
+	*mice = nil
+	tbMustf(t, injectMacOSNativeInput(context.Background(), UnifiedInput{Kind: "down", X: &x1, Y: &y1, Button: "left"}), "down 2: %v")
+	tbMustf(t, injectMacOSNativeInput(context.Background(), UnifiedInput{Kind: "up", X: &x3, Y: &y3, Button: "left"}), "up 2: %v")
+	if len(*mice) != 3 || (*mice)[0].action != macMouseDown || (*mice)[1].action != macMouseDrag || (*mice)[2].action != macMouseUp {
+		t.Fatalf("expected down + synthetic drag + up, got %+v", *mice)
+	}
+	if (*mice)[1].x != x3 || (*mice)[1].y != y3 {
+		t.Fatalf("expected synthetic drag at (%v,%v), got %+v", x3, y3, (*mice)[1])
+	}
+
+	// Atomic drag emits down -> intermediate drags -> up.
+	*mice = nil
+	tbMustf(t, injectMacOSNativeInput(context.Background(), UnifiedInput{Kind: "drag", FromX: &x1, FromY: &y1, ToX: &x3, ToY: &y3, Button: "left"}), "atomic drag: %v")
+	if len(*mice) < 3 || (*mice)[0].action != macMouseDown || (*mice)[len(*mice)-1].action != macMouseUp {
+		t.Fatalf("expected down + drag(s) + up for atomic drag, got %+v", *mice)
+	}
+	for i := 1; i < len(*mice)-1; i++ {
+		if (*mice)[i].action != macMouseDrag {
+			t.Fatalf("expected intermediate drag at index %d, got %+v", i, (*mice)[i])
+		}
+	}
+}
+
+func TestMacOSNativeInputButtonsTripleClickAndLineScroll(t *testing.T) {
+	trusted := true
+	mice, scrolls, _, _ := withMockMacNativeOps(t, &trusted)
+	x, y := 200.0, 200.0
+
+	tbMustf(t, injectMacOSNativeInput(context.Background(), UnifiedInput{Kind: "triple_click", X: &x, Y: &y}), "triple_click: %v")
+	if len(*mice) != 6 || (*mice)[4].clickCount != 3 || (*mice)[5].clickCount != 3 {
+		t.Fatalf("expected 6 events with final clickCount=3 for triple_click, got %+v", *mice)
+	}
+
+	*mice = nil
+	tbMustf(t, injectMacOSNativeInput(context.Background(), UnifiedInput{Kind: "middle_click", X: &x, Y: &y}), "middle_click: %v")
+	tbMustf(t, injectMacOSNativeInput(context.Background(), UnifiedInput{Kind: "click", X: &x, Y: &y, Button: "back"}), "back click: %v")
+	tbMustf(t, injectMacOSNativeInput(context.Background(), UnifiedInput{Kind: "click", X: &x, Y: &y, Button: "forward"}), "forward click: %v")
+	if len(*mice) != 6 {
+		t.Fatalf("expected 6 mouse ops, got %+v", *mice)
+	}
+	if (*mice)[0].button != macBtnMiddle || (*mice)[2].button != macBtnBack || (*mice)[4].button != macBtnForward {
+		t.Fatalf("unexpected button mapping: %+v", *mice)
+	}
+
+	tbMustf(t, injectMacOSNativeInput(context.Background(), UnifiedInput{Kind: "scroll", DeltaX: 1, DeltaY: -3, ScrollUnit: "line"}), "line scroll: %v")
+	if len(*scrolls) != 1 || (*scrolls)[0].unit != macScrollUnitLine || (*scrolls)[0].dx != 1 || (*scrolls)[0].dy != -3 {
+		t.Fatalf("unexpected line scroll op: %+v", *scrolls)
+	}
+}
+
+func TestMacOSNativeInputBlurReleasesHeldAndMediaFlags(t *testing.T) {
+	trusted := true
+	mice, _, keys, _ := withMockMacNativeOps(t, &trusted)
+	var mu sync.Mutex
+	var flagsOps []recordedFlagsOp
+	var mediaOps []recordedMediaOp
+	macNativeOpsMu.Lock()
+	macNativeOps.postFlagsChanged = func(keyCode uint16, flags uint64) error {
+		mu.Lock()
+		flagsOps = append(flagsOps, recordedFlagsOp{keyCode, flags})
+		mu.Unlock()
+		return nil
+	}
+	macNativeOps.postMediaKey = func(mediaKeyType int, keyDown bool, flags uint64) error {
+		mu.Lock()
+		mediaOps = append(mediaOps, recordedMediaOp{mediaKeyType, keyDown, flags})
+		mu.Unlock()
+		return nil
+	}
+	macNativeOpsMu.Unlock()
+
+	x, y := 150.0, 150.0
+	tbMustf(t, injectMacOSNativeInput(context.Background(), UnifiedInput{Kind: "down", X: &x, Y: &y, Button: "left"}), "down: %v")
+	tbMustf(t, injectMacOSNativeInput(context.Background(), UnifiedInput{Kind: "key_down", Key: "Meta", Code: "MetaLeft"}), "meta down: %v")
+	tbMustf(t, injectMacOSNativeInput(context.Background(), UnifiedInput{Kind: "key_down", Key: "a", Code: "KeyA"}), "key a down: %v")
+	tbMustf(t, injectMacOSNativeInput(context.Background(), UnifiedInput{Kind: "key", Key: "F15", Code: "F15"}), "F15 key: %v")
+	tbMustf(t, injectMacOSNativeInput(context.Background(), UnifiedInput{Kind: "key", Key: "AudioVolumeUp", Code: "AudioVolumeUp"}), "media key: %v")
+	tbMustf(t, injectMacOSNativeInput(context.Background(), UnifiedInput{Kind: "blur"}), "blur: %v")
+
+	if len(mediaOps) != 2 || !mediaOps[0].keyDown || mediaOps[1].keyDown {
+		t.Fatalf("expected media key down+up, got %+v", mediaOps)
+	}
+	// Blur must release held left mouse button, held KeyA, and held MetaLeft via flagsChanged.
+	if len(*mice) != 2 || (*mice)[1].action != macMouseUp || (*mice)[1].button != macBtnLeft {
+		t.Fatalf("expected blur to release held mouse button, got %+v", *mice)
+	}
+	// keys: KeyA down, F15 down, F15 up, KeyA up (from blur)
+	if len(*keys) != 4 || (*keys)[3].keyCode != 0x00 || (*keys)[3].keyDown {
+		t.Fatalf("expected blur to release held KeyA, got %+v", *keys)
+	}
+	// flagsOps: MetaLeft down (with macFlagCommand), MetaLeft up (flags=0 from blur)
+	if len(flagsOps) != 2 || flagsOps[0].flags&macFlagCommand == 0 || flagsOps[1].flags != 0 {
+		t.Fatalf("expected flagsChanged down + blur release, got %+v", flagsOps)
+	}
 }

@@ -4,7 +4,7 @@ package desktop
 
 /*
 #cgo CFLAGS: -x objective-c
-#cgo LDFLAGS: -framework ApplicationServices -framework CoreGraphics -framework CoreFoundation
+#cgo LDFLAGS: -framework AppKit -framework ApplicationServices -framework CoreGraphics -framework CoreFoundation
 #include "input_darwin.h"
 */
 import "C"
@@ -26,6 +26,10 @@ const (
 	macBtnLeft                = int(C.BH_BTN_LEFT)
 	macBtnRight               = int(C.BH_BTN_RIGHT)
 	macBtnMiddle              = int(C.BH_BTN_MIDDLE)
+	macBtnBack                = int(C.BH_BTN_BACK)
+	macBtnForward             = int(C.BH_BTN_FORWARD)
+	macScrollUnitPixel        = int(C.BH_SCROLL_UNIT_PIXEL)
+	macScrollUnitLine         = int(C.BH_SCROLL_UNIT_LINE)
 	macFlagShift       uint64 = 1 << 17
 	macFlagControl     uint64 = 1 << 18
 	macFlagOption      uint64 = 1 << 19
@@ -37,10 +41,11 @@ const (
 type macNativeInputOps struct {
 	axTrusted        func() bool
 	focusedEditable  func() (bool, bool)
-	postMouse        func(action int, x, y float64, button, clickCount int, flags uint64) error
-	postScroll       func(dx, dy int32, flags uint64) error
+	postMouse        func(action int, x, y float64, button, clickCount int, eventNumber, deltaX, deltaY int64, flags uint64) error
+	postScroll       func(dx, dy int32, unit int, flags uint64) error
 	postKey          func(keyCode uint16, keyDown bool, flags uint64) error
 	postFlagsChanged func(keyCode uint16, flags uint64) error
+	postMediaKey     func(mediaKeyType int, keyDown bool, flags uint64) error
 	postUnicode      func(units []uint16) error
 }
 
@@ -55,14 +60,14 @@ var defaultMacNativeOps = macNativeInputOps{
 		}
 		return res == 1, true
 	},
-	postMouse: func(action int, x, y float64, button, clickCount int, flags uint64) error {
-		if C.bh_input_mouse(C.int(action), C.double(x), C.double(y), C.int(button), C.int(clickCount), C.uint64_t(flags)) != 0 {
+	postMouse: func(action int, x, y float64, button, clickCount int, eventNumber, deltaX, deltaY int64, flags uint64) error {
+		if C.bh_input_mouse(C.int(action), C.double(x), C.double(y), C.int(button), C.int(clickCount), C.int64_t(eventNumber), C.int64_t(deltaX), C.int64_t(deltaY), C.uint64_t(flags)) != 0 {
 			return fmt.Errorf("CGEvent mouse injection failed (action=%d)", action)
 		}
 		return nil
 	},
-	postScroll: func(dx, dy int32, flags uint64) error {
-		if C.bh_input_scroll(C.int32_t(dx), C.int32_t(dy), C.uint64_t(flags)) != 0 {
+	postScroll: func(dx, dy int32, unit int, flags uint64) error {
+		if C.bh_input_scroll(C.int32_t(dx), C.int32_t(dy), C.int(unit), C.uint64_t(flags)) != 0 {
 			return fmt.Errorf("CGEvent scroll injection failed")
 		}
 		return nil
@@ -80,6 +85,16 @@ var defaultMacNativeOps = macNativeInputOps{
 	postFlagsChanged: func(keyCode uint16, flags uint64) error {
 		if C.bh_input_flags_changed(C.uint16_t(keyCode), C.uint64_t(flags)) != 0 {
 			return fmt.Errorf("CGEvent flags-changed injection failed (keyCode=0x%x)", keyCode)
+		}
+		return nil
+	},
+	postMediaKey: func(mediaKeyType int, keyDown bool, flags uint64) error {
+		kd := 0
+		if keyDown {
+			kd = 1
+		}
+		if C.bh_input_media_key(C.int(mediaKeyType), C.int(kd), C.uint64_t(flags)) != 0 {
+			return fmt.Errorf("CGEvent media key injection failed (type=%d)", mediaKeyType)
 		}
 		return nil
 	},
@@ -151,9 +166,12 @@ func isAccessibilityTrusted() bool {
 }
 
 type macInputState struct {
-	mu          sync.Mutex
-	heldButtons uint8
-	heldMods    keyModifiers
+	mu             sync.Mutex
+	heldButtons    uint8
+	heldMods       keyModifiers
+	heldKeys       map[uint16]bool
+	dragEventNum   int64
+	dragClickCount int
 	lastX,
 	lastY float64
 	hasLastPos bool
@@ -165,17 +183,24 @@ func resetMacInputState() {
 	globalMacInputState.mu.Lock()
 	globalMacInputState.heldButtons = 0
 	globalMacInputState.heldMods = keyModifiers{}
+	globalMacInputState.heldKeys = nil
+	globalMacInputState.dragEventNum = 0
+	globalMacInputState.dragClickCount = 0
 	globalMacInputState.lastX = 0
 	globalMacInputState.lastY = 0
 	globalMacInputState.hasLastPos = false
 	globalMacInputState.mu.Unlock()
 }
 func macButtonCode(btn string) (int, uint8) {
-	switch strings.ToLower(strings.TrimSpace(btn)) {
+	switch normalizeMouseButton(btn) {
 	case "right":
 		return macBtnRight, 1 << 1
-	case "middle", "center":
+	case "middle":
 		return macBtnMiddle, 1 << 2
+	case "back":
+		return macBtnBack, 1 << 3
+	case "forward":
+		return macBtnForward, 1 << 4
 	default:
 		return macBtnLeft, 1 << 0
 	}
@@ -190,7 +215,28 @@ func macActiveDragButton(held uint8) (int, bool) {
 	if held&(1<<2) != 0 {
 		return macBtnMiddle, true
 	}
+	if held&(1<<3) != 0 {
+		return macBtnBack, true
+	}
+	if held&(1<<4) != 0 {
+		return macBtnForward, true
+	}
 	return macBtnLeft, false
+}
+func macScrollDeltasAndUnit(ev UnifiedInput) (dx, dy int32, unit int) {
+	if strings.EqualFold(strings.TrimSpace(ev.ScrollUnit), "line") {
+		dx = int32(math.Round(-ev.DX))
+		dy = int32(math.Round(-ev.DY))
+		if dx == 0 && ev.DeltaX != 0 {
+			dx = int32(math.Round(ev.DeltaX))
+		}
+		if dy == 0 && ev.DeltaY != 0 {
+			dy = int32(math.Round(ev.DeltaY))
+		}
+		return dx, dy, macScrollUnitLine
+	}
+	dx, dy = macScrollPixelDeltas(ev)
+	return dx, dy, macScrollUnitPixel
 }
 func macModifierFlags(m keyModifiers) uint64 {
 	var flags uint64
@@ -252,15 +298,18 @@ func injectMacOSNativeInput(ctx context.Context, ev UnifiedInput) error {
 		return ErrAccessibilityDenied
 	}
 	ops := getMacNativeOps()
-	kind := strings.ToLower(strings.TrimSpace(ev.Kind))
-	if ev.App != "" && kind != "move" {
+	kind := normalizeInputKind(ev.Kind)
+	if ev.App != "" && kind != "move" && kind != "blur" {
 		_ = focusFallbackWindow(ctx, nil, ev.App, ev.WindowID)
 	}
-	evMods := keyModifiers{Shift: ev.Shift, Ctrl: ev.Ctrl, Alt: ev.Alt, Meta: ev.Meta}
+	evMods := effectiveInputModifiers(ev)
 	switch kind {
-	case "move", "down", "up", "click", "double_click", "dblclick", "right_click", "rightclick":
+	case "blur":
+		return releaseMacOSHeldInputs(ops)
+	case "move", "down", "up", "click", "double_click", "triple_click", "right_click", "middle_click":
 		globalMacInputState.mu.Lock()
-		x, y := globalMacInputState.lastX, globalMacInputState.lastY
+		prevX, prevY, hadPrev := globalMacInputState.lastX, globalMacInputState.lastY, globalMacInputState.hasLastPos
+		x, y := prevX, prevY
 		if ev.X != nil {
 			x = *ev.X
 			globalMacInputState.lastX = x
@@ -271,66 +320,162 @@ func injectMacOSNativeInput(ctx context.Context, ev UnifiedInput) error {
 			globalMacInputState.lastY = y
 			globalMacInputState.hasLastPos = true
 		}
+		var deltaX, deltaY int64
+		if hadPrev {
+			deltaX = int64(math.Round(x - prevX))
+			deltaY = int64(math.Round(y - prevY))
+		}
 		mods := mergeModifiers(evMods, globalMacInputState.heldMods)
 		flags := macModifierFlags(mods)
 		switch kind {
 		case "move":
 			dragBtn, dragging := macActiveDragButton(globalMacInputState.heldButtons)
+			evNum := globalMacInputState.dragEventNum
+			dragClicks := globalMacInputState.dragClickCount
 			globalMacInputState.mu.Unlock()
 			if dragging {
-				return ops.postMouse(macMouseDrag, x, y, dragBtn, 0, flags)
+				return ops.postMouse(macMouseDrag, x, y, dragBtn, dragClicks, evNum, deltaX, deltaY, flags)
 			}
-			return ops.postMouse(macMouseMove, x, y, macBtnLeft, 0, flags)
+			return ops.postMouse(macMouseMove, x, y, macBtnLeft, 0, 0, deltaX, deltaY, flags)
 		case "down":
 			btnCode, bit := macButtonCode(ev.Button)
-			globalMacInputState.heldButtons |= bit
-			globalMacInputState.mu.Unlock()
 			clicks := ev.ClickCount
 			if clicks < 1 {
 				clicks = 1
 			}
-			return ops.postMouse(macMouseDown, x, y, btnCode, clicks, flags)
+			globalMacInputState.heldButtons |= bit
+			globalMacInputState.dragEventNum++
+			evNum := globalMacInputState.dragEventNum
+			globalMacInputState.dragClickCount = clicks
+			globalMacInputState.mu.Unlock()
+			return ops.postMouse(macMouseDown, x, y, btnCode, clicks, evNum, 0, 0, flags)
 		case "up":
 			btnCode, bit := macButtonCode(ev.Button)
+			wasHeld := globalMacInputState.heldButtons&bit != 0
+			evNum := globalMacInputState.dragEventNum
+			dragClicks := globalMacInputState.dragClickCount
 			globalMacInputState.heldButtons &^= bit
+			if globalMacInputState.heldButtons == 0 {
+				globalMacInputState.dragClickCount = 0
+			}
 			globalMacInputState.mu.Unlock()
 			clicks := ev.ClickCount
 			if clicks < 1 {
-				clicks = 1
+				if dragClicks > 0 {
+					clicks = dragClicks
+				} else {
+					clicks = 1
+				}
 			}
-			return ops.postMouse(macMouseUp, x, y, btnCode, clicks, flags)
-		case "click", "double_click", "dblclick", "right_click", "rightclick":
+			if wasHeld && hadPrev && (math.Abs(x-prevX) > 0.5 || math.Abs(y-prevY) > 0.5) {
+				if err := ops.postMouse(macMouseDrag, x, y, btnCode, dragClicks, evNum, deltaX, deltaY, flags); err != nil {
+					return err
+				}
+			}
+			return ops.postMouse(macMouseUp, x, y, btnCode, clicks, evNum, 0, 0, flags)
+		case "click", "double_click", "triple_click", "right_click", "middle_click":
+			globalMacInputState.dragEventNum++
+			evNum := globalMacInputState.dragEventNum
 			globalMacInputState.mu.Unlock()
 			btnStr := ev.Button
 			clicks := ev.ClickCount
-			if kind == "right_click" || kind == "rightclick" {
-				if btnStr = "right"; clicks < 1 {
+			switch kind {
+			case "right_click":
+				btnStr = "right"
+				if clicks < 1 {
 					clicks = 1
 				}
-			} else if kind == "double_click" || kind == "dblclick" {
+			case "middle_click":
+				btnStr = "middle"
+				if clicks < 1 {
+					clicks = 1
+				}
+			case "double_click":
 				if clicks < 2 {
 					clicks = 2
 				}
-			} else if clicks < 1 {
-				clicks = 1
+			case "triple_click":
+				if clicks < 3 {
+					clicks = 3
+				}
+			default:
+				if clicks < 1 {
+					clicks = 1
+				}
 			}
 			btnCode, _ := macButtonCode(btnStr)
 			for i := 1; i <= clicks; i++ {
-				if err := ops.postMouse(macMouseDown, x, y, btnCode, i, flags); err != nil {
+				if err := ops.postMouse(macMouseDown, x, y, btnCode, i, evNum, 0, 0, flags); err != nil {
 					return err
 				}
-				if err := ops.postMouse(macMouseUp, x, y, btnCode, i, flags); err != nil {
+				if err := ops.postMouse(macMouseUp, x, y, btnCode, i, evNum, 0, 0, flags); err != nil {
 					return err
 				}
 			}
 			return nil
 		}
+	case "drag":
+		globalMacInputState.mu.Lock()
+		sx, sy := globalMacInputState.lastX, globalMacInputState.lastY
+		if ev.FromX != nil {
+			sx = *ev.FromX
+		}
+		if ev.FromY != nil {
+			sy = *ev.FromY
+		}
+		ex, ey := sx, sy
+		if ev.ToX != nil {
+			ex = *ev.ToX
+		} else if ev.X != nil {
+			ex = *ev.X
+		}
+		if ev.ToY != nil {
+			ey = *ev.ToY
+		} else if ev.Y != nil {
+			ey = *ev.Y
+		}
+		globalMacInputState.lastX = ex
+		globalMacInputState.lastY = ey
+		globalMacInputState.hasLastPos = true
+		globalMacInputState.dragEventNum++
+		evNum := globalMacInputState.dragEventNum
+		mods := mergeModifiers(evMods, globalMacInputState.heldMods)
+		globalMacInputState.mu.Unlock()
+		flags := macModifierFlags(mods)
+		btnCode, _ := macButtonCode(ev.Button)
+		if err := ops.postMouse(macMouseDown, sx, sy, btnCode, 1, evNum, 0, 0, flags); err != nil {
+			return err
+		}
+		dist := math.Hypot(ex-sx, ey-sy)
+		steps := 1
+		if dist > 4 {
+			steps = 4
+		}
+		prevSX, prevSY := sx, sy
+		for i := 1; i <= steps; i++ {
+			t := float64(i) / float64(steps)
+			cx, cy := sx+(ex-sx)*t, sy+(ey-sy)*t
+			dx, dy := int64(math.Round(cx-prevSX)), int64(math.Round(cy-prevSY))
+			prevSX, prevSY = cx, cy
+			if err := ops.postMouse(macMouseDrag, cx, cy, btnCode, 1, evNum, dx, dy, flags); err != nil {
+				return err
+			}
+		}
+		return ops.postMouse(macMouseUp, ex, ey, btnCode, 1, evNum, 0, 0, flags)
 	case "wheel", "scroll":
 		globalMacInputState.mu.Lock()
 		mods := mergeModifiers(evMods, globalMacInputState.heldMods)
+		dragBtn, dragging := macActiveDragButton(globalMacInputState.heldButtons)
+		evNum := globalMacInputState.dragEventNum
+		dragClicks := globalMacInputState.dragClickCount
 		needMove := false
 		var moveX, moveY float64
+		var deltaX, deltaY int64
 		if ev.X != nil && ev.Y != nil && (!globalMacInputState.hasLastPos || *ev.X != globalMacInputState.lastX || *ev.Y != globalMacInputState.lastY) {
+			if globalMacInputState.hasLastPos {
+				deltaX = int64(math.Round(*ev.X - globalMacInputState.lastX))
+				deltaY = int64(math.Round(*ev.Y - globalMacInputState.lastY))
+			}
 			moveX, moveY = *ev.X, *ev.Y
 			globalMacInputState.lastX = moveX
 			globalMacInputState.lastY = moveY
@@ -340,24 +485,89 @@ func injectMacOSNativeInput(ctx context.Context, ev UnifiedInput) error {
 		globalMacInputState.mu.Unlock()
 		flags := macModifierFlags(mods)
 		if needMove {
-			_ = ops.postMouse(macMouseMove, moveX, moveY, macBtnLeft, 0, flags)
+			if dragging {
+				_ = ops.postMouse(macMouseDrag, moveX, moveY, dragBtn, dragClicks, evNum, deltaX, deltaY, flags)
+			} else {
+				_ = ops.postMouse(macMouseMove, moveX, moveY, macBtnLeft, 0, 0, deltaX, deltaY, flags)
+			}
 		}
-		dx, dy := macScrollPixelDeltas(ev)
+		dx, dy, unit := macScrollDeltasAndUnit(ev)
 		if dx == 0 && dy == 0 {
 			return nil
 		}
-		return ops.postScroll(dx, dy, flags)
+		return ops.postScroll(dx, dy, unit, flags)
 	case "type", "text":
 		if ev.Text == "" {
 			return nil
 		}
 		return injectMacOSNativeText(ops, ev.Text)
-	case "key", "keydown", "keyup":
+	case "key", "keydown", "keyup", "shortcut":
 		return injectMacOSNativeKey(ops, kind, ev)
 	default:
 		return fmt.Errorf("unsupported input kind %q", ev.Kind)
 	}
 	return nil
+}
+func releaseMacOSHeldInputs(ops macNativeInputOps) error {
+	globalMacInputState.mu.Lock()
+	heldBtns := globalMacInputState.heldButtons
+	heldMods := globalMacInputState.heldMods
+	heldKeys := globalMacInputState.heldKeys
+	x, y := globalMacInputState.lastX, globalMacInputState.lastY
+	evNum := globalMacInputState.dragEventNum
+	globalMacInputState.heldButtons = 0
+	globalMacInputState.heldMods = keyModifiers{}
+	globalMacInputState.heldKeys = nil
+	globalMacInputState.dragClickCount = 0
+	globalMacInputState.mu.Unlock()
+
+	var firstErr error
+	btnList := []struct {
+		bit  uint8
+		code int
+	}{
+		{1 << 0, macBtnLeft},
+		{1 << 1, macBtnRight},
+		{1 << 2, macBtnMiddle},
+		{1 << 3, macBtnBack},
+		{1 << 4, macBtnForward},
+	}
+	for _, b := range btnList {
+		if heldBtns&b.bit != 0 {
+			if err := ops.postMouse(macMouseUp, x, y, b.code, 1, evNum, 0, 0, 0); err != nil && firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	for kc := range heldKeys {
+		if err := ops.postKey(kc, false, 0); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	postModUp := func(kc uint16) {
+		var err error
+		if ops.postFlagsChanged != nil {
+			err = ops.postFlagsChanged(kc, 0)
+		} else {
+			err = ops.postKey(kc, false, 0)
+		}
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if heldMods.Shift {
+		postModUp(0x38)
+	}
+	if heldMods.Ctrl {
+		postModUp(0x3B)
+	}
+	if heldMods.Alt {
+		postModUp(0x3A)
+	}
+	if heldMods.Meta {
+		postModUp(0x37)
+	}
+	return firstErr
 }
 func injectMacOSNativeText(ops macNativeInputOps, text string) error {
 	postSpecial := func(keyCode uint16) error {
@@ -415,7 +625,24 @@ func injectMacOSNativeText(ops macNativeInputOps, text string) error {
 	return flushSeg()
 }
 func injectMacOSNativeKey(ops macNativeInputOps, kind string, ev UnifiedInput) error {
-	if modName := canonicalModifierKey(ev.Key, ev.Code); modName != "" && !strings.Contains(ev.Key, "+") {
+	baseEvMods := effectiveInputModifiers(ev)
+	if mediaType, isMedia := macOSMediaKeyType(ev.Key, ev.Code); isMedia && ops.postMediaKey != nil {
+		globalMacInputState.mu.Lock()
+		flags := macModifierFlags(mergeModifiers(baseEvMods, globalMacInputState.heldMods))
+		globalMacInputState.mu.Unlock()
+		switch kind {
+		case "keydown":
+			return ops.postMediaKey(mediaType, true, flags)
+		case "keyup":
+			return ops.postMediaKey(mediaType, false, flags)
+		default:
+			if err := ops.postMediaKey(mediaType, true, flags); err != nil {
+				return err
+			}
+			return ops.postMediaKey(mediaType, false, flags)
+		}
+	}
+	if modName := canonicalModifierKey(ev.Key, ev.Code); modName != "" && !strings.Contains(ev.Key, "+") && len(ev.Modifiers) == 0 {
 		kc, ok := macOSKeyCode(ev.Key, ev.Code)
 		if !ok {
 			kc, ok = macOSKeyCode(modName, "")
@@ -433,7 +660,7 @@ func injectMacOSNativeKey(ops macNativeInputOps, kind string, ev UnifiedInput) e
 		switch kind {
 		case "keydown":
 			setModField(&globalMacInputState.heldMods, modName, true)
-			flags := macModifierFlags(mergeModifiers(globalMacInputState.heldMods, keyModifiers{Shift: ev.Shift, Ctrl: ev.Ctrl, Alt: ev.Alt, Meta: ev.Meta}))
+			flags := macModifierFlags(mergeModifiers(globalMacInputState.heldMods, baseEvMods))
 			globalMacInputState.mu.Unlock()
 			return postMod(true, flags)
 		case "keyup":
@@ -462,7 +689,7 @@ func injectMacOSNativeKey(ops macNativeInputOps, kind string, ev UnifiedInput) e
 	if keyName == "" && strings.TrimSpace(combo) == "+" {
 		keyName = "+"
 	}
-	evMods := keyModifiers{Shift: ev.Shift || comboMods.Shift, Ctrl: ev.Ctrl || comboMods.Ctrl, Alt: ev.Alt || comboMods.Alt, Meta: ev.Meta || comboMods.Meta}
+	evMods := mergeModifiers(baseEvMods, comboMods)
 	code, shiftedChar, ok := macOSKeyCodeDetailed(keyName, ev.Code)
 	if !ok {
 		if len([]rune(keyName)) == 1 && !evMods.any() {
@@ -483,6 +710,14 @@ func injectMacOSNativeKey(ops macNativeInputOps, kind string, ev UnifiedInput) e
 	}
 	globalMacInputState.mu.Lock()
 	combinedMods := mergeModifiers(evMods, globalMacInputState.heldMods)
+	if kind == "keydown" {
+		if globalMacInputState.heldKeys == nil {
+			globalMacInputState.heldKeys = make(map[uint16]bool)
+		}
+		globalMacInputState.heldKeys[uint16(code)] = true
+	} else if kind == "keyup" {
+		delete(globalMacInputState.heldKeys, uint16(code))
+	}
 	globalMacInputState.mu.Unlock()
 	flags := macModifierFlags(combinedMods)
 	switch kind {

@@ -1,6 +1,6 @@
 package ai.pebble.android
 import ai.pebble.android.data.CleartextHostPolicyInterceptor; import ai.pebble.android.data.DesktopTarget; import ai.pebble.android.data.HubJson; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.ServerInfo; import ai.pebble.android.data.SharedHttp; import ai.pebble.android.data.asDisplayString; import ai.pebble.android.i18n.enStrings; import ai.pebble.android.i18n.zhStrings; import ai.pebble.android.ui.desktop.DesktopControlInputEvent; import ai.pebble.android.ui.desktop.DesktopControlMessage; import ai.pebble.android.ui.desktop.DesktopSessionFsm; import ai.pebble.android.ui.desktop.DesktopSessionState; import ai.pebble.android.ui.desktop.DesktopStreamMeta; import ai.pebble.android.ui.desktop.DesktopTransportTier; import ai.pebble.android.ui.desktop.DesktopV2Protocol; import ai.pebble.android.ui.desktop.GridServerEvent; import ai.pebble.android.ui.desktop.buildControlBlurJson; import ai.pebble.android.ui.desktop.buildControlInputJson; import ai.pebble.android.ui.desktop.buildControlPingJson; import ai.pebble.android.ui.desktop.mapDesktopCanvasPointFull
-import ai.pebble.android.ui.desktop.parseControlTextMessage; import ai.pebble.android.ui.desktop.parseGridTextMessage; import kotlinx.serialization.json.JsonArray; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.booleanOrNull; import kotlinx.serialization.json.intOrNull; import kotlinx.serialization.json.jsonArray; import kotlinx.serialization.json.jsonObject; import kotlinx.serialization.json.jsonPrimitive; import kotlinx.serialization.json.longOrNull; import org.junit.Assert.assertArrayEquals; import org.junit.Assert.assertEquals; import org.junit.Assert.assertFalse; import org.junit.Assert.assertNotNull; import org.junit.Assert.assertNull; import org.junit.Assert.assertTrue; import org.junit.Test; import java.io.File; import java.nio.ByteBuffer
+import ai.pebble.android.ui.desktop.parseControlTextMessage; import ai.pebble.android.ui.desktop.parseGridTextMessage; import kotlinx.serialization.json.JsonArray; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.booleanOrNull; import kotlinx.serialization.json.doubleOrNull; import kotlinx.serialization.json.intOrNull; import kotlinx.serialization.json.jsonArray; import kotlinx.serialization.json.jsonObject; import kotlinx.serialization.json.jsonPrimitive; import kotlinx.serialization.json.longOrNull; import org.junit.Assert.assertArrayEquals; import org.junit.Assert.assertEquals; import org.junit.Assert.assertFalse; import org.junit.Assert.assertNotNull; import org.junit.Assert.assertNull; import org.junit.Assert.assertTrue; import org.junit.Test; import java.io.File; import java.nio.ByteBuffer
 class DesktopV2ConformanceTest {
     private fun hexToBytes(hex: String): ByteArray { val clean = hex.replace(Regex("\\s+"), ""); assertEquals("hex length must be even", 0, clean.length % 2); val out = ByteArray(clean.length / 2); for (i in out.indices) { out[i] = clean.substring(i * 2, i * 2 + 2).toInt(16).toByte() }; return out }; private fun findTestdataDir(): File? { var dir: File? = File(System.getProperty("user.dir") ?: ".").absoluteFile; repeat(8) { val candidate = File(dir, "testdata/desktop_v2"); if (candidate.isDirectory) return candidate; dir = dir?.parentFile }; return null }
     @Test fun golden86ByteCodecConfigMatchesSpecByteForByte() {
@@ -90,6 +90,40 @@ class DesktopV2ConformanceTest {
         assertNotNull(metrics); assertEquals(-1440.0, metrics!!.metrics.logicalX, 0.001); val inputJson = buildControlInputJson(42L, DesktopControlInputEvent(kind = "click", nx = 0.5, ny = 0.25, x = 756.0, y = 245.5, button = "left", clickCount = 1, meta = true)); val obj = HubJson.parseToJsonElement(inputJson).jsonObject; assertEquals("input", obj["type"]?.asDisplayString()); assertEquals(42L, obj["id"]?.jsonPrimitive?.longOrNull); val ev = obj["event"]!!.jsonObject; assertEquals("click", ev["kind"]?.asDisplayString()); assertEquals("left", ev["button"]?.asDisplayString()); assertEquals(1, ev["clickCount"]?.jsonPrimitive?.intOrNull); assertEquals(true, ev["meta"]?.jsonPrimitive?.booleanOrNull)
         assertEquals("""{"type":"blur"}""", buildControlBlurJson())
         val pingObj = HubJson.parseToJsonElement(buildControlPingJson(1733180000000L)).jsonObject; assertEquals("ping", pingObj["type"]?.asDisplayString()); assertEquals(1733180000000L, pingObj["ts"]?.jsonPrimitive?.longOrNull)
+
+        // Triple-click, X1/X2 buttons, 2D wheel scroll, and hardware keydown/keyup wire conformance
+        val tripleEv = HubJson.parseToJsonElement(
+            buildControlInputJson(43L, DesktopControlInputEvent(kind = "click", nx = 0.25, ny = 0.75, x = 378.0, y = 736.5, button = "left", clickCount = 3)),
+        ).jsonObject["event"]!!.jsonObject
+        assertEquals("click", tripleEv["kind"]?.asDisplayString())
+        assertEquals(3, tripleEv["clickCount"]?.jsonPrimitive?.intOrNull)
+
+        val x1Down = HubJson.parseToJsonElement(
+            buildControlInputJson(44L, DesktopControlInputEvent(kind = "down", nx = 0.5, ny = 0.5, button = "x1", clickCount = 1)),
+        ).jsonObject["event"]!!.jsonObject
+        assertEquals("down", x1Down["kind"]?.asDisplayString())
+        assertEquals("x1", x1Down["button"]?.asDisplayString())
+
+        val x2Up = HubJson.parseToJsonElement(
+            buildControlInputJson(45L, DesktopControlInputEvent(kind = "up", nx = 0.5, ny = 0.5, button = "x2", clickCount = 1)),
+        ).jsonObject["event"]!!.jsonObject
+        assertEquals("up", x2Up["kind"]?.asDisplayString())
+        assertEquals("x2", x2Up["button"]?.asDisplayString())
+
+        val wheel2d = HubJson.parseToJsonElement(
+            buildControlInputJson(46L, DesktopControlInputEvent(kind = "wheel", nx = 0.4, ny = 0.6, dx = -48.0, dy = 96.0)),
+        ).jsonObject["event"]!!.jsonObject
+        assertEquals("wheel", wheel2d["kind"]?.asDisplayString())
+        assertEquals(-48.0, wheel2d["dx"]?.jsonPrimitive?.doubleOrNull ?: 0.0, 0.001)
+        assertEquals(96.0, wheel2d["dy"]?.jsonPrimitive?.doubleOrNull ?: 0.0, 0.001)
+
+        val keyDown = HubJson.parseToJsonElement(
+            buildControlInputJson(47L, DesktopControlInputEvent(kind = "keydown", key = "Delete", code = "Delete", ctrl = true, alt = true)),
+        ).jsonObject["event"]!!.jsonObject
+        assertEquals("keydown", keyDown["kind"]?.asDisplayString())
+        assertEquals("Delete", keyDown["code"]?.asDisplayString())
+        assertEquals(true, keyDown["ctrl"]?.jsonPrimitive?.booleanOrNull)
+        assertEquals(true, keyDown["alt"]?.jsonPrimitive?.booleanOrNull)
     }
     @Test fun unified9StateFsmEnforcesLadderLatchBackoffAndNoInfiniteSpinner() {
         assertEquals(5_000L, DesktopV2Protocol.WS_CONNECT_TIMEOUT_MS); assertEquals(4_000L, DesktopV2Protocol.FIRST_FRAME_WATCHDOG_MS); assertEquals(5_000L, DesktopV2Protocol.PING_INTERVAL_MS); assertEquals(15_000L, DesktopV2Protocol.PONG_TIMEOUT_MS); assertArrayEquals(longArrayOf(500L, 1_000L, 2_000L, 4_000L, 8_000L), DesktopV2Protocol.RECONNECT_BACKOFF_MS); assertEquals(10_000L, DesktopV2Protocol.STREAMING_RESET_BACKOFF_MS); assertEquals(10_000L, DesktopV2Protocol.FRAME_POLL_TIMEOUT_MS); assertEquals(2, DesktopV2Protocol.FRAME_POLL_MAX_CONSEC_ERRORS); assertEquals(400L, DesktopV2Protocol.computeReconnectDelayMs(0, jitterUnit = -1.0)); assertEquals(500L, DesktopV2Protocol.computeReconnectDelayMs(0, jitterUnit = 0.0)); assertEquals(600L, DesktopV2Protocol.computeReconnectDelayMs(0, jitterUnit = 1.0)); assertEquals(8_000L, DesktopV2Protocol.computeReconnectDelayMs(4, jitterUnit = 0.0)); assertEquals(9_600L, DesktopV2Protocol.computeReconnectDelayMs(99, jitterUnit = 1.0)); val ladder = DesktopV2Protocol.buildFallbackLadder(supportsV2 = true, supportsV2Hevc = true, supportsV1H264 = true, supportsV1Hevc = true, isLocalTarget = true, clientHwHevc = true); assertEquals(listOf(DesktopTransportTier.V2_HEVC, DesktopTransportTier.V2_H264, DesktopTransportTier.V2_JPEG, DesktopTransportTier.DEGRADED_POLLING), ladder); val fsm = DesktopSessionFsm(ladder, jitterProvider = { 0.0 })

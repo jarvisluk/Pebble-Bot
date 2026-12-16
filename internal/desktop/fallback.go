@@ -738,6 +738,28 @@ func macOSKeyCodeByWebCode(code string) (int, bool) {
 		return 0x67, true
 	case "F12":
 		return 0x6F, true
+	case "F13":
+		return 0x69, true
+	case "F14":
+		return 0x6B, true
+	case "F15":
+		return 0x71, true
+	case "F16":
+		return 0x6A, true
+	case "F17":
+		return 0x40, true
+	case "F18":
+		return 0x4F, true
+	case "F19":
+		return 0x50, true
+	case "F20":
+		return 0x5A, true
+	case "Insert", "Help":
+		return 0x72, true
+	case "IntlBackslash":
+		return 0x0A, true
+	case "ContextMenu":
+		return 0x6E, true
 	case "Numpad0":
 		return 0x52, true
 	case "Numpad1":
@@ -773,6 +795,29 @@ func macOSKeyCodeByWebCode(code string) (int, bool) {
 	default:
 		return 0, false
 	}
+}
+func macOSMediaKeyType(keyName, webCode string) (int, bool) {
+	for _, raw := range []string{keyName, webCode} {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "audiovolumeup", "volumeup":
+			return 0, true // NX_KEYTYPE_SOUND_UP
+		case "audiovolumedown", "volumedown":
+			return 1, true // NX_KEYTYPE_SOUND_DOWN
+		case "brightnessup":
+			return 2, true // NX_KEYTYPE_BRIGHTNESS_UP
+		case "brightnessdown":
+			return 3, true // NX_KEYTYPE_BRIGHTNESS_DOWN
+		case "audiovolumemute", "volumemute", "mute":
+			return 7, true // NX_KEYTYPE_MUTE
+		case "mediaplaypause", "playpause":
+			return 16, true // NX_KEYTYPE_PLAY
+		case "mediatracknext", "medianexttrack", "nexttrack":
+			return 17, true // NX_KEYTYPE_NEXT
+		case "mediatrackprevious", "mediaprevioustrack", "previoustrack":
+			return 18, true // NX_KEYTYPE_PREVIOUS
+		}
+	}
+	return 0, false
 }
 func classifyScreencaptureError(msg string) error {
 	if low := strings.ToLower(msg); strings.Contains(low, "could not create image") || strings.Contains(low, "permission") || strings.Contains(low, "not permitted") {

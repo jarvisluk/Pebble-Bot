@@ -502,16 +502,28 @@ type V2InputEvent struct {
 	NY         *float64 `json:"ny,omitempty"`
 	X          *float64 `json:"x,omitempty"`
 	Y          *float64 `json:"y,omitempty"`
+	FromNX     *float64 `json:"fromNX,omitempty"`
+	FromNY     *float64 `json:"fromNY,omitempty"`
+	FromX      *float64 `json:"fromX,omitempty"`
+	FromY      *float64 `json:"fromY,omitempty"`
+	ToNX       *float64 `json:"toNX,omitempty"`
+	ToNY       *float64 `json:"toNY,omitempty"`
+	ToX        *float64 `json:"toX,omitempty"`
+	ToY        *float64 `json:"toY,omitempty"`
 	Button     string   `json:"button,omitempty"`
 	ClickCount int      `json:"clickCount,omitempty"`
 	DX         float64  `json:"dx,omitempty"`
 	DY         float64  `json:"dy,omitempty"`
+	DeltaX     float64  `json:"deltaX,omitempty"`
+	DeltaY     float64  `json:"deltaY,omitempty"`
+	ScrollUnit string   `json:"scrollUnit,omitempty"`
 	Key        string   `json:"key,omitempty"`
 	Code       string   `json:"code,omitempty"`
 	Shift      bool     `json:"shift,omitempty"`
 	Ctrl       bool     `json:"ctrl,omitempty"`
 	Alt        bool     `json:"alt,omitempty"`
 	Meta       bool     `json:"meta,omitempty"`
+	Modifiers  []string `json:"modifiers,omitempty"`
 	Text       string   `json:"text,omitempty"`
 }
 type V2ControlClientMsg struct {
@@ -529,13 +541,13 @@ func clampFloat64(v, minV, maxV float64) float64 {
 	return zzPick(v > maxV, maxV, v)
 }
 func isFinite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
-func ResolveV2InputCoordinates(ev V2InputEvent, m V2DisplayMetrics) (x, y float64, ok bool) {
-	if ev.NX != nil && ev.NY != nil && isFinite(*ev.NX) && isFinite(*ev.NY) && m.LogicalWidth > 0 && m.LogicalHeight > 0 {
-		nx, ny := clampFloat64(*ev.NX, 0, 1), clampFloat64(*ev.NY, 0, 1)
+func resolveV2Point(nxPtr, nyPtr, xPtr, yPtr *float64, m V2DisplayMetrics) (x, y float64, ok bool) {
+	if nxPtr != nil && nyPtr != nil && isFinite(*nxPtr) && isFinite(*nyPtr) && m.LogicalWidth > 0 && m.LogicalHeight > 0 {
+		nx, ny := clampFloat64(*nxPtr, 0, 1), clampFloat64(*nyPtr, 0, 1)
 		return m.LogicalX + nx*m.LogicalWidth, m.LogicalY + ny*m.LogicalHeight, true
 	}
-	if ev.X != nil && ev.Y != nil && isFinite(*ev.X) && isFinite(*ev.Y) {
-		rx, ry := *ev.X, *ev.Y
+	if xPtr != nil && yPtr != nil && isFinite(*xPtr) && isFinite(*yPtr) {
+		rx, ry := *xPtr, *yPtr
 		if m.LogicalWidth > 0 && m.LogicalHeight > 0 {
 			rx = clampFloat64(rx, m.LogicalX, m.LogicalX+m.LogicalWidth)
 			ry = clampFloat64(ry, m.LogicalY, m.LogicalY+m.LogicalHeight)
@@ -544,10 +556,36 @@ func ResolveV2InputCoordinates(ev V2InputEvent, m V2DisplayMetrics) (x, y float6
 	}
 	return 0, 0, false
 }
+func ResolveV2InputCoordinates(ev V2InputEvent, m V2DisplayMetrics) (x, y float64, ok bool) {
+	return resolveV2Point(ev.NX, ev.NY, ev.X, ev.Y, m)
+}
 func (ev V2InputEvent) ToUnifiedInput(m V2DisplayMetrics) desktop.UnifiedInput {
-	out := desktop.UnifiedInput{Kind: ev.Kind, Button: ev.Button, ClickCount: ev.ClickCount, DX: ev.DX, DY: ev.DY, Key: ev.Key, Code: ev.Code, Shift: ev.Shift, Ctrl: ev.Ctrl, Alt: ev.Alt, Meta: ev.Meta, Text: ev.Text}
-	if x, y, ok := ResolveV2InputCoordinates(ev, m); ok {
+	out := desktop.UnifiedInput{
+		Kind:       ev.Kind,
+		Button:     ev.Button,
+		ClickCount: ev.ClickCount,
+		DX:         ev.DX,
+		DY:         ev.DY,
+		DeltaX:     ev.DeltaX,
+		DeltaY:     ev.DeltaY,
+		ScrollUnit: ev.ScrollUnit,
+		Key:        ev.Key,
+		Code:       ev.Code,
+		Shift:      ev.Shift,
+		Ctrl:       ev.Ctrl,
+		Alt:        ev.Alt,
+		Meta:       ev.Meta,
+		Modifiers:  ev.Modifiers,
+		Text:       ev.Text,
+	}
+	if x, y, ok := resolveV2Point(ev.NX, ev.NY, ev.X, ev.Y, m); ok {
 		out.X, out.Y = &x, &y
+	}
+	if fx, fy, ok := resolveV2Point(ev.FromNX, ev.FromNY, ev.FromX, ev.FromY, m); ok {
+		out.FromX, out.FromY = &fx, &fy
+	}
+	if tx, ty, ok := resolveV2Point(ev.ToNX, ev.ToNY, ev.ToX, ev.ToY, m); ok {
+		out.ToX, out.ToY = &tx, &ty
 	}
 	return out
 }

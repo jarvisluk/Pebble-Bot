@@ -379,3 +379,47 @@ enum DesktopTrackpadCursorMath {
         return (nextNx, nextNy)
     }
 }
+enum DesktopMacButtonMapper {
+    static func buttonName(forButtonNumber buttonNumber: Int) -> String {
+        switch buttonNumber {
+        case 0: return "left"
+        case 1: return "right"
+        case 2: return "middle"
+        case 3: return "back"
+        case 4: return "forward"
+        default: return "middle"
+        }
+    }
+}
+struct DesktopPointerMoveCoalescer<Payload> {
+    let minInterval: TimeInterval
+    private(set) var lastSentAt: TimeInterval = -1000
+    private(set) var pending: Payload? = nil
+    init(minInterval: TimeInterval = 0.016) {
+        self.minInterval = minInterval
+    }
+    mutating func reset() {
+        pending = nil
+        lastSentAt = -1000
+    }
+    mutating func clearPending() {
+        pending = nil
+    }
+    mutating func enqueue(_ payload: Payload, now: TimeInterval) -> Payload? {
+        if now - lastSentAt >= minInterval && pending == nil {
+            lastSentAt = now
+            return payload
+        }
+        pending = payload
+        return nil
+    }
+    mutating func flush(now: TimeInterval) -> Payload? {
+        guard let item = pending else { return nil }
+        pending = nil
+        lastSentAt = now
+        return item
+    }
+    func nextFlushDelay(now: TimeInterval) -> TimeInterval {
+        max(0.002, minInterval - (now - lastSentAt))
+    }
+}

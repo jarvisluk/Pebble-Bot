@@ -218,7 +218,7 @@ struct StageDesktopCanvas: View {
                 } else if (!localHintText.isEmpty || !transientInputToastText.isEmpty) && (state == .streaming || state == .degradedPolling) { let toastMsg = !localHintText.isEmpty ? localHintText : transientInputToastText; VStack { Spacer(); Text(toastMsg).font(AppFont.font(.secondary)).foregroundStyle(p.stageText).padding(.horizontal, 12).padding(.vertical, 6).background(p.stagePill.opacity(0.92), in: Capsule()).padding(.horizontal, 10 + max(fullscreenSafeInsets.leading, fullscreenSafeInsets.trailing)).padding(.bottom, 10 + (showText ? 0 : fullscreenSafeInsets.bottom)) }.allowsHitTesting(false) }
             }.onChange(of: geo.size) { oldSize, newSize in guard newSize.width > 0, newSize.height > 0 else { return }; if oldSize.width > 0, oldSize.height > 0 { let wasLandscape = oldSize.width > oldSize.height; let isLandscape = newSize.width > newSize.height; if wasLandscape != isLandscape { viewport.reset() } else if viewport.isZoomed { viewport = viewport.clamped(boxSize: newSize, imageSize: currentImageSize()) } } }.overlay(alignment: .topLeading) { let effectiveFps = isPolling ? coordinator.frameFps : streamCtrl.fps; let effectiveBitrateKbps = isPolling ? coordinator.frameBitrateKbps : streamCtrl.liveBitrateKbps; DesktopInfoPanel(sessionState: state, streamMode: activeStreamMode, hasFallbackImage: coordinator.fallbackImage != nil, isSelfControl: effectiveSelfControl, fps: effectiveFps, bitrateKbps: effectiveBitrateKbps).padding(.top, 10 + fullscreenSafeInsets.top).padding(.leading, 10 + fullscreenSafeInsets.leading) }
             .overlay(alignment: .bottomTrailing) {
-                desktopFloatingBar
+                desktopFloatingBar(boxSize: geo.size)
                     .padding(.trailing, 14 + fullscreenSafeInsets.trailing).padding(.bottom, (state == .reconnecting ? 72 : 14) + (showText ? 0 : fullscreenSafeInsets.bottom))
             }
         }
@@ -312,8 +312,28 @@ struct StageDesktopCanvas: View {
         }
     }
     private func localizedErrorText() -> String { let code = coordinator.fsm.lastErrorCode; if code == "control_held" { return localizedControlHeldText() }; if !code.isEmpty, let key = DesktopV2ErrorMapper.i18nKey(for: code) { return hub.t(key) }; if !coordinator.fsm.lastErrorMessage.isEmpty { return coordinator.fsm.lastErrorMessage }; return hub.t("connFailed") }; private func syncBoundState() { let nextState = coordinator.fsm.state; if sessionState != nextState { sessionState = nextState }; let nextMode = activeStreamMode; if streamMode != nextMode { streamMode = nextMode }; if nextState == .error || nextState == .blockedPermission { let msg = localizedErrorText(); if error != msg { error = msg } } else if !error.isEmpty { error = "" } }
-    @ViewBuilder private var desktopFloatingBar: some View {
+    @ViewBuilder private func desktopFloatingBar(boxSize: CGSize) -> some View {
         HStack(spacing: 6) {
+            if viewport.isZoomed {
+                Button {
+                    feedbackCount += 1
+                    platformTriggerDesktopHaptic(.selection)
+                    viewport.reset()
+                } label: {
+                    Text(viewport.zoomPercentText)
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(p.stage)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(p.stageText))
+                        .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(hub.t("deskResetZoom"))
+                .help(hub.t("deskResetZoom"))
+            }
             stagePillButton(systemImage: streaming ? "pause.fill" : "play.fill", label: streaming ? hub.t("pause") : hub.t("resume"), active: false) {
                 feedbackCount += 1
                 streaming.toggle()
@@ -345,8 +365,11 @@ struct StageDesktopCanvas: View {
                         Divider()
                         Button { send(isRemoteMac ? ["kind": "key", "key": "Tab", "code": "Tab", "meta": true] : ["kind": "key", "key": "Tab", "code": "Tab", "alt": true]) } label: { Label(hub.t("deskSwitchWindow"), systemImage: "macwindow.on.rectangle") }
                         Button { send(isRemoteMac ? ["kind": "key", "key": " ", "code": "Space", "meta": true] : ["kind": "key", "key": "Meta", "code": "MetaLeft"]) } label: { Label(hub.t("deskRemoteLauncher"), systemImage: "magnifyingglass") }
-                        Button("Ctrl+C") { send(["kind": "key", "key": "c", "code": "KeyC", "ctrl": true]) }
+                        Button { send(["kind": "key", "key": "Delete", "code": "Delete", "ctrl": true, "alt": true]) } label: { Label("Ctrl+Alt+Del", systemImage: "exclamationmark.triangle") }
+                        Button { send(isRemoteMac ? ["kind": "key", "key": "q", "code": "KeyQ", "ctrl": true, "meta": true] : ["kind": "key", "key": "l", "code": "KeyL", "meta": true]) } label: { Label(hub.t("deskLockScreen"), systemImage: "lock") }
                         Divider()
+                        Button { send(isRemoteMac ? ["kind": "key", "key": "c", "code": "KeyC", "meta": true] : ["kind": "key", "key": "c", "code": "KeyC", "ctrl": true]) } label: { Label(hub.t("copy"), systemImage: "doc.on.doc") }
+                        Button { send(isRemoteMac ? ["kind": "key", "key": "v", "code": "KeyV", "meta": true] : ["kind": "key", "key": "v", "code": "KeyV", "ctrl": true]) } label: { Label(hub.t("pasteClipboard"), systemImage: "doc.on.clipboard") }
                         Button {
                             _ = controlClient.sendClipboardGet()
                             showLocalHint(hub.t("deskClipboardSynced"))
@@ -355,6 +378,19 @@ struct StageDesktopCanvas: View {
                             syncLocalClipboardToRemoteIfChanged(force: true)
                             showLocalHint(hub.t("deskClipboardSynced"))
                         } label: { Label(hub.t("deskClipboardPush"), systemImage: "arrow.up.doc") }
+                        Divider()
+                        Button { viewport.reset() } label: { Label(hub.t("deskZoomFit"), systemImage: "arrow.up.left.and.arrow.down.right") }
+                        Button {
+                            let imgSize = currentImageSize()
+                            let targetScale = DesktopViewportState.actualSizeScale(boxSize: boxSize, imageSize: imgSize)
+                            viewport = viewport.settingScale(targetScale, boxSize: boxSize, imageSize: imgSize)
+                        } label: { Label(hub.t("deskZoomActual"), systemImage: "1.magnifyingglass") }
+                        Button {
+                            viewport = viewport.settingScale(viewport.scale * 1.25, boxSize: boxSize, imageSize: currentImageSize())
+                        } label: { Label(hub.t("deskZoomIn"), systemImage: "plus.magnifyingglass") }
+                        Button {
+                            viewport = viewport.settingScale(viewport.scale / 1.25, boxSize: boxSize, imageSize: currentImageSize())
+                        } label: { Label(hub.t("deskZoomOut"), systemImage: "minus.magnifyingglass") }
                         Divider()
                         Button(hub.t("keyEnter")) { send(["kind": "key", "key": "Return", "code": "Enter"]) }
                         Button(hub.t("keyBackspace")) { send(["kind": "key", "key": "Backspace", "code": "Backspace"]) }
@@ -418,7 +454,22 @@ struct StageDesktopCanvas: View {
     private func stagePillButton(systemImage: String, label: String, active: Bool, action: @escaping () -> Void) -> some View { Button(action: action) { Image(systemName: systemImage).font(AppFont.font(.secondary, weight: .semibold)).dynamicTypeSize(...DynamicTypeSize.xLarge).foregroundStyle(active ? p.stage : p.stageMute).padding(.horizontal, 8).padding(.vertical, 6).background(RoundedRectangle(cornerRadius: 10, style: .continuous) .fill(active ? p.stageText : Color.clear)).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Rectangle()) }.buttonStyle(.borderless).help(label).accessibilityLabel(label).help(label) }
     @ViewBuilder private var desktopTextBar: some View {
         VStack(spacing: 8) {
-            DesktopTouchShortcutBar(remotePlatform: controlClient.platform, modifiers: $stickyMods, onSendKey: { key, code in sendKeyWithSticky(key: key, code: code) }, onSendCombo: { key, code, ctrl, meta in sendKeyCombo(key: key, code: code, ctrl: ctrl, meta: meta) }, onPasteClipboard: { pasteLocalClipboard() })
+            DesktopTouchShortcutBar(
+                remotePlatform: controlClient.platform,
+                modifiers: $stickyMods,
+                onSendKey: { key, code in sendKeyWithSticky(key: key, code: code) },
+                onSendCombo: { key, code, ctrl, meta in sendKeyCombo(key: key, code: code, ctrl: ctrl, meta: meta) },
+                onSendPayload: { payload in send(payload) },
+                onPasteClipboard: { pasteLocalClipboard() },
+                onPullClipboard: {
+                    _ = controlClient.sendClipboardGet()
+                    showLocalHint(hub.t("deskClipboardSynced"))
+                },
+                onPushClipboard: {
+                    syncLocalClipboardToRemoteIfChanged(force: true)
+                    showLocalHint(hub.t("deskClipboardSynced"))
+                }
+            )
             let row = HStack(alignment: .bottom, spacing: 10) {
                 Button {
                     feedbackCount += 1; lastKeyboardClosedAt = Date(); showText = false
