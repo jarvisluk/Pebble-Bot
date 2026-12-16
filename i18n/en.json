@@ -248,7 +248,18 @@
     "ubPermSubMobile": "Enable by scenario: notifications keep you updated, and camera is only for QR pairing",
     "pairingInProgressTitle": "Pairing…",
     "pairingInProgressDesc": "QR code recognized. Connecting to your device and completing pairing…",
-    "pairingConnectingDesc": "Connecting to your device…"
+    "pairingConnectingDesc": "Connecting to your device…",
+    "permSignChangedTitle": "App signature changed — previous macOS permissions may be stale",
+    "permSignChangedDesc": "If System Settings won't toggle or remove the old entry, reset stale records below and grant again.",
+    "permSignResetAllBtn": "Reset Stale Permissions",
+    "permDragGuideTitle": "Drag to Grant · {name}",
+    "permDragGuideBadge": "Drag icon into System Settings",
+    "permDragGuideHint": "Drag the Pebble icon on the left directly into the System Settings list to register this build.",
+    "permDragGuideResetBtn": "Stuck? Reset Entry",
+    "permDragGuideRevealBtn": "Reveal in Finder",
+    "permDragGuideGranted": "Permission granted! Closing guide…",
+    "permDragGuideNeedsRestart": "Permission granted. Reload or relaunch Pebble to apply.",
+    "permDragGuideRelaunchBtn": "Apply & Relaunch"
   },
   "native": {
     "aaInput": "Text Input",
