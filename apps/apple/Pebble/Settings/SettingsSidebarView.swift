@@ -1,6 +1,18 @@
 import SwiftUI
 struct SettingsSidebarView: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; var compact = true
+    @Environment(HubStore.self) private var hub
+    @Environment(Router.self) private var router
+    @Environment(\.palette) private var p
+    var compact = true
+
+    private var backLabel: String {
+        if let ret = router.settingsReturnToBotInfo,
+           let bot = hub.bots.first(where: { $0.id == ret.botId }) {
+            return bot.displayName
+        }
+        return hub.t("backToChat")
+    }
+
     var body: some View {
         if compact {
             List {
@@ -17,6 +29,20 @@ struct SettingsSidebarView: View {
                         }
                     } header: { Text(hub.t(group.titleKey)).font(AppFont.sectionHeader).foregroundStyle(p.mute) }
                 }
+                if !hub.bots.isEmpty {
+                    Section {
+                        ForEach(Array(hub.bots.enumerated()), id: \.element.id) { idx, bot in
+                            Button { router.selectSettingsBot(bot.id, compact: true) } label: {
+                                HStack(spacing: 10) {
+                                    BotAvatar(id: bot.id, size: 22, index: idx, avatar: bot.avatar, color: bot.color)
+                                    Text(bot.displayName).foregroundStyle(p.text).lineLimit(1)
+                                    Spacer(minLength: 4)
+                                    Image(systemName: "chevron.right").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.mute).accessibilityHidden(true)
+                                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                            }.listRowBackground(p.formCard)
+                        }
+                    } header: { Text(hub.t("settingsGroupBots")).font(AppFont.sectionHeader).foregroundStyle(p.mute) }
+                }
             }.hubColumnList(compact: true, page: p.page).hubListSectionSpacing(12).contentMargins(.top, 8, for: .scrollContent).navigationTitle(hub.t("settings")).inlineNavTitle()
         } else {
             ScrollView {
@@ -30,11 +56,31 @@ struct SettingsSidebarView: View {
                             }
                         }
                     }
+                    if !hub.bots.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(hub.t("settingsGroupBots")).font(AppFont.sectionHeader).foregroundStyle(p.mute).padding(.horizontal, 12).padding(.top, 2)
+                            ForEach(Array(hub.bots.enumerated()), id: \.element.id) { idx, bot in
+                                Button { router.selectSettingsBot(bot.id, compact: false) } label: {
+                                    HStack(spacing: 8) {
+                                        BotAvatar(id: bot.id, size: 20, index: idx, avatar: bot.avatar, color: bot.color)
+                                        Text(bot.displayName).font(AppFont.font(.body)).foregroundStyle(p.text2).lineLimit(1)
+                                        Spacer(minLength: 4)
+                                        Image(systemName: "chevron.right").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.mute).accessibilityHidden(true)
+                                    }
+                                    .padding(.vertical, 9).padding(.horizontal, 12)
+                                    .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
+                                    .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                }
+                                .buttonStyle(HubListRowButtonStyle(selected: false, cornerRadius: 12))
+                                .accessibilityIdentifier("settings.bot.\(bot.id)")
+                            }
+                        }
+                    }
                 }.padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 12)
             }.navigationTitle(hub.t("settings")).inlineNavTitle()
             .toolbar {
                 ToolbarItem(placement: .hubSidebarLeading) {
-                    Button { router.requestExitSettings() } label: { Label(hub.t("backToChat"), systemImage: "chevron.left").labelStyle(.iconOnly) }.disabled(router.settingsSaving).help(hub.t("backToChat")).accessibilityLabel(hub.t("backToChat"))
+                    Button { router.requestExitSettings() } label: { Label(backLabel, systemImage: "chevron.left").labelStyle(.iconOnly) }.disabled(router.settingsSaving).help(backLabel).accessibilityLabel(backLabel)
                 }
             }.sensoryFeedback(.selection, trigger: router.settingsTab)
         }

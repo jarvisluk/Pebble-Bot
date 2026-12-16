@@ -1,13 +1,14 @@
 import SwiftUI
+
 struct BotInfoSheet: View {
     @Environment(HubStore.self) private var hub
     @Environment(Router.self) private var router
     @Environment(\.palette) private var p
+    @Environment(\.hubCompact) private var compact
     var botId: String
 
     @State private var detail: BotStatus?
     @State private var loading = false
-    @State private var techOpen = false
     @State private var editName = ""
     @State private var editTag = ""
     @State private var editDesc = ""
@@ -33,6 +34,7 @@ struct BotInfoSheet: View {
     @State private var err = ""
     @State private var confirm: ConfirmItem?
     @State private var showUnsavedAlert = false
+    @State private var alertPendingAction: BotInfoPendingAction? = nil
     @State private var saveFeedback = 0
 
     private var index: Int { hub.bots.firstIndex { $0.id == botId } ?? -1 }
@@ -53,6 +55,16 @@ struct BotInfoSheet: View {
         return info.supportsNativeSandbox
     }
     private var effectiveWorkspaceSandbox: Bool { editHarnessSupportsSandbox && editWorkspaceSandbox }
+    private var isModelInherited: Bool { editModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var inheritedModelHintText: String {
+        let base = hub.t("botInheritedFromGlobal")
+        if let a = active, a.modelInherited == true, let raw = a.model?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            let hId = editHarness.trimmingCharacters(in: .whitespacesAndNewlines)
+            let summary = formatCompactModelSummary(raw, catalogModels: hub.models[hId] ?? [], displayNames: hub.modelNames[hId])
+            if !summary.isEmpty { return "\(base) · \(summary)" }
+        }
+        return base
+    }
     private var dirty: Bool {
         guard let a = active else { return false }
         let activePerm = hub.clampPermissionMode(a.permissionMode, harnessId: a.harness)
@@ -137,235 +149,55 @@ struct BotInfoSheet: View {
 
     var body: some View {
         let pal = p.bot(botId, index, custom: editColor.isEmpty ? active?.color : editColor)
-        Form {
-            if !err.isEmpty {
-                Section { StatusText(text: err) }
-            }
-            Section(hub.t("botSecIdentity")) {
-                HStack(spacing: 14) {
-                    BotAvatar(id: botId, size: 64, index: index, avatar: editAvatar, color: editColor, interactive: true)
-                    VStack(alignment: .leading, spacing: 4) {
-                        TextField(hub.t("botName"), text: $editName, prompt: Text(hub.t("botNamePh")))
-                            .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
-                            .font(AppFont.font(.body, weight: .semibold))
-                        Text("@\(botId)")
-                            .font(AppFont.font(.caption, design: .monospaced))
-                            .foregroundStyle(.secondary)
+        let currentSection = router.botInfoSection
+        Group {
+            if currentSection == .instructions {
+                instructionsEditorView
+            } else {
+                Form {
+                    if !err.isEmpty {
+                        Section { StatusText(text: err) }
+                    }
+                    switch currentSection {
+                    case .overview:
+                        overviewSections(accent: pal.accent)
+                    case .instructions:
+                        EmptyView()
+                    case .model:
+                        modelPolicySections(accent: pal.accent)
+                    case .workspace:
+                        workspaceEnvSections(accent: pal.accent)
+                    case .advanced:
+                        advancedDangerSections
                     }
                 }
-                HubFormField(label: hub.t("botTag")) {
-                    TextField(hub.t("botTag"), text: Binding(get: { editTag }, set: { editTag = clampBotTagInput($0) }), prompt: Text(hub.t("botTagPh")))
-                }
-                TextField(hub.t("descOptional"), text: $editDesc, prompt: Text(hub.t("descPh")), axis: .vertical)
-                    .lineLimit(1...6)
-                    .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
-                DisclosureGroup(hub.t("appearance"), isExpanded: $appearOpen) {
-                    BotAppearancePicker(botId: botId, index: index, avatar: $editAvatar, color: $editColor, accent: pal.accent)
-                }
-                LabeledContent(hub.t("statTurns"), value: "\(active?.session?.turnCount ?? 0)")
-                LabeledContent(hub.t("statCost"), value: String(format: "$%.4f", active?.session?.totalCostUsd ?? 0))
-                if let session = active?.session, let fillState = computeContextFillState(session: session, fallbackWindowTokens: hub.effectiveContextWindowTokens(for: botId, override: active?.sessionContext)) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        LabeledContent(hub.t("ctxCurrentContext")) {
-                            ContextFillBadgeView(session: session, botId: botId, sessionContextOverride: active?.sessionContext, compactMode: false)
-                        }
-                        ContextFillBarView(state: fillState)
-                        if hub.showContextStatsInChat(for: botId) {
-                            ContextThermalStatusRow(session: session, botId: botId)
-                        }
-                    }
-                }
-            }
-
-            Section(hub.t("botSecInstructions")) {
-                if loading && detail == nil {
-                    ProgressView().controlSize(platformProgressControlSize)
-                } else {
-                    TextField(hub.t("agentsPh"), text: $editInst, axis: .vertical)
-                        .lineLimit(6...24)
-                        .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
-                        .font(AppFont.font(.secondary, design: .monospaced))
-                }
-            }
-
-            Section(hub.t("botSecModelPolicy")) {
-                HubFormField(label: hub.t("statModel")) {
-                    HarnessModelFieldRow(
-                        title: hub.t("statModel"),
-                        harness: $editHarness,
-                        model: $editModel,
-                        placeholder: hub.t("inheritDefaultPh"),
-                        accentColor: pal.accent,
-                        onChanged: { nextH, _ in
-                            editPermMode = hub.clampPermissionMode(editPermMode, harnessId: nextH)
-                            if hub.harnessInfo(nextH) != nil && !hub.supportsNativeSandbox(for: nextH) {
-                                editWorkspaceSandbox = false
-                            }
-                            if !nextH.isEmpty { Task { _ = try? await hub.loadModels(nextH) } }
-                        },
-                        onError: { err = $0 }
-                    )
-                }
-                let permModes = hub.supportedPermissionModes(for: editHarness)
-                if permModes.count <= 1 {
-                    let onlyMode = permModes.first ?? "auto"
-                    VStack(alignment: .leading, spacing: 3) {
-                        LabeledContent(hub.t("permMode")) { Text(hub.t("permMode_\(onlyMode)")).foregroundStyle(p.text2) }
-                        Text(hub.t("permModeUnsupported", ["mode": hub.t("permMode_\(onlyMode)")]))
-                            .font(AppFont.font(.caption))
-                            .foregroundStyle(p.mute)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                } else {
-                    let activeEditPerm = hub.clampPermissionMode(editPermMode, harnessId: editHarness)
-                    VStack(alignment: .leading, spacing: 3) {
-                        HubMenuPicker(title: hub.t("permMode"), selection: Binding(get: { activeEditPerm }, set: { editPermMode = $0 }), options: permModes.map { ($0, hub.t("permMode_\($0)")) })
-                        Text(hub.t("permDesc_\(activeEditPerm)"))
-                            .font(AppFont.font(.caption))
-                            .foregroundStyle(p.mute)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                let supportsSandbox = editHarnessSupportsSandbox
-                VStack(alignment: .leading, spacing: 3) {
-                    Toggle(hub.t("botWorkspaceSandbox"), isOn: Binding(get: { supportsSandbox && editWorkspaceSandbox }, set: { editWorkspaceSandbox = $0 }))
-                        .tint(p.sageInk)
-                        .disabled(!supportsSandbox)
-                    Text(hub.t(supportsSandbox ? "botWorkspaceSandboxHint" : "botWorkspaceSandboxUnsupported"))
-                        .font(AppFont.font(.caption))
-                        .foregroundStyle(p.mute)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
-            Section {
-                RoutinesSection(botId: botId, onSelectTask: { taskId, title, fromSheet in
-                    router.openTask(botId: botId, taskId: taskId, title: title, fromPresentedSheet: fromSheet)
-                })
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets())
-            }
-
-            Section {
-                BotTasksSection(botId: botId, isActive: true, onSelectTask: { task in
-                    router.openTask(botId: botId, task: task)
-                })
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets())
-            }
-
-            BotMemorySectionView(botId: botId, accent: pal.accent, error: $err, confirm: $confirm)
-
-            Section(hub.t("botSecWorkspaceEnv")) {
-                LabeledContent(hub.t("workspaceDir")) {
-                    Button {
-                        router.closeBotInfo()
-                        router.openFiles(botId: botId)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(active?.workspace ?? "-")
-                                .font(AppFont.font(.secondary, design: .monospaced))
-                                .foregroundStyle(p.text2)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Image(systemName: "folder")
-                                .font(AppFont.font(.caption))
-                                .foregroundStyle(p.text2)
-                        }
-                        .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .trailing)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityHint(hub.t("workspaceFiles"))
-                }
-                VStack(alignment: .leading, spacing: 3) {
-                    HubMenuPicker(title: hub.t("botProjectTarget"), selection: $editProjectTarget, options: projectTargetOptions)
-                    Text(hub.t("botProjectTargetHint"))
-                        .font(AppFont.font(.caption))
-                        .foregroundStyle(p.mute)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if canBindDesktop {
-                    HubMenuPicker(title: hub.t("botDesktopTarget"), selection: $editDesktopTarget, options: desktopTargetOptions)
-                }
-                if canIsolateBrowser {
-                    HubMenuPicker(title: hub.t("botBrowserMode"), selection: $editBrowserMode, options: browserModeOptions)
-                }
-            }
-
-            if hub.projectsSupported || !(active?.allowedProjects ?? []).isEmpty {
-                BotAllowedProjectsSection(restrictProjects: $editRestrictProjects, selectedProjectIds: $editAllowedProjects, accent: pal.accent)
-            }
-            if hub.vaultSupported || !editEnvRefs.isEmpty {
-                VaultEnvRefsSection(selectedRefs: $editEnvRefs)
-            }
-            BotRuntimeEnvSection(botId: botId, requiresBinsText: $editRequiresBins, setupCommand: $editSetupCommand)
-
-            Section {
-                DisclosureGroup(hub.t("botSecAdvanced"), isExpanded: $techOpen) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        LabeledContent(hub.t("statArchived"), value: hub.t("archivedCount", ["n": active?.archivedSessions ?? 0]) + ((active?.privateSessions ?? false) ? hub.t("privateTag") : ""))
-                        Rectangle().fill(p.s2).frame(height: 0.5)
-                        Toggle(hub.t("privateSessions"), isOn: $editPrivate).tint(p.sageInk)
-                        Rectangle().fill(p.s2).frame(height: 0.5)
-                        VStack(alignment: .leading, spacing: 3) {
-                            HubFormField(label: hub.t("botRecentMessages")) {
-                                TextField(hub.t("botRecentMessages"), text: $editRecentMessages, prompt: Text(hub.t("botRecentMessagesPh", ["n": hub.settings?.sessionContext?.recentMessages ?? 16])))
-                                    .monoInput()
-                                    .numberPadKeyboard()
-                            }
-                            Text(hub.t("botRecentMessagesHint"))
-                                .font(AppFont.font(.caption))
-                                .foregroundStyle(p.mute)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }.padding(.top, 6)
-                }
-            }
-
-            Section(hub.t("botSecDanger")) {
-                Button(hub.t("resetSessionBtn")) {
-                    confirm = ConfirmItem(title: hub.t("resetSessionTitle"), message: hub.t("resetSessionDesc", ["name": bot?.displayName ?? botId])) {
-                        do {
-                            try await hub.resetBot(botId)
-                            router.closeBotInfo()
-                            try? await hub.loadMessages(botId)
-                        } catch { err = errText(error, hub.t("resetFailed")) }
-                    }
-                }
-                if hub.bots.count > 1 && !(bot?.isPrimaryBot ?? false) {
-                    Button(hub.t("deleteBotBtn"), role: .destructive) {
-                        confirm = ConfirmItem(title: hub.t("deleteBotTitle", ["name": bot?.displayName ?? botId]), message: hub.t("deleteBotDesc")) {
-                            do {
-                                try await hub.deleteBot(botId)
-                                router.closeBot()
-                            } catch { err = errText(error, hub.t("delFailed")) }
-                        }
-                    }
-                } else if bot?.isPrimaryBot == true {
-                    Text(hub.t("primaryBotCannotDelete"))
-                        .font(AppFont.font(.caption))
-                        .foregroundStyle(p.mute)
-                }
+                .hubSettingsForm(topScrollFade: !compact)
             }
         }
-        .hubSettingsForm(topScrollFade: true)
-        .navigationTitle(active?.displayName ?? botId)
+        .animation(nil, value: currentSection)
+        .hubSafeAreaBar(edge: .top, fadeColor: p.page) {
+            if compact {
+                compactSectionStrip
+            }
+        }
+        .navigationTitle(compact ? (active?.displayName ?? botId) : hub.t(currentSection.titleKey))
         .inlineNavTitle()
-        .navigationBarBackButtonHidden(true)
+        .navigationBarBackButtonHidden(compact)
         .toolbar {
-            ToolbarItem(placement: .hubLeading) {
-                Button {
-                    if dirty && !saving { showUnsavedAlert = true } else { router.closeBotInfo() }
-                } label: {
-                    Label(hub.t("back"), systemImage: "chevron.left")
+            if compact {
+                ToolbarItem(placement: .hubLeading) {
+                    Button {
+                        router.requestCloseBotInfo()
+                    } label: {
+                        Label(hub.t("back"), systemImage: "chevron.left")
+                    }
+                    .disabled(saving)
+                    .accessibilityIdentifier("botInfo.back")
                 }
-                .disabled(saving)
-                .accessibilityIdentifier("botInfo.back")
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button {
-                    save(closeAfter: false)
+                    save(afterSuccess: nil)
                 } label: {
                     HubLoadingLabel(loading: saving) { Text(hub.t("save")) }
                 }
@@ -377,11 +209,369 @@ struct BotInfoSheet: View {
         .sensoryFeedback(.success, trigger: saveFeedback)
         .confirmAlert($confirm)
         .alert(hub.t("unsavedTitle"), isPresented: $showUnsavedAlert) {
-            Button(hub.t("saveAndLeave")) { save(closeAfter: true) }
-            Button(hub.t("discardChanges"), role: .destructive) { router.closeBotInfo() }
-            Button(hub.t("cancel"), role: .cancel) {}
+            let isSwitch: Bool = {
+                if case .openGlobalSettings = alertPendingAction { return true }
+                return false
+            }()
+            Button(hub.t(isSwitch ? "saveAndSwitch" : "saveAndLeave")) {
+                let action = alertPendingAction ?? .close
+                alertPendingAction = nil
+                save(afterSuccess: action)
+            }
+            Button(hub.t("discardChanges"), role: .destructive) {
+                let action = alertPendingAction ?? .close
+                alertPendingAction = nil
+                router.clearBotInfoDirty()
+                router.executeBotInfoAction(action, compact: compact)
+            }
+            Button(hub.t("cancel"), role: .cancel) {
+                alertPendingAction = nil
+            }
         } message: { Text(hub.t("unsavedDesc")) }
+        .onChange(of: dirty) { _, isDirty in
+            if router.botInfoDirty != isDirty { router.botInfoDirty = isDirty }
+        }
+        .onChange(of: saving) { _, isSaving in
+            if router.botInfoSaving != isSaving { router.botInfoSaving = isSaving }
+        }
+        .onChange(of: router.pendingBotInfoAction) { _, pending in
+            guard let pending else { return }
+            router.pendingBotInfoAction = nil
+            guard !saving else { return }
+            if dirty {
+                alertPendingAction = pending
+                showUnsavedAlert = true
+            } else {
+                router.executeBotInfoAction(pending, compact: compact)
+            }
+        }
+        .onDisappear { router.clearBotInfoDirty() }
         .task(id: botId) { await open() }
+    }
+
+    @ViewBuilder
+    private var compactSectionStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(BotInfoSection.allCases) { sec in
+                    let selected = router.botInfoSection == sec
+                    Button {
+                        router.botInfoSection = sec
+                    } label: {
+                        Label(hub.t(sec.titleKey), systemImage: sec.icon)
+                            .font(AppFont.font(.secondary, weight: selected ? .semibold : .regular))
+                            .foregroundStyle(selected ? p.text : p.text2)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: platformMinHitTarget)
+                            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(HubListRowButtonStyle(selected: selected, cornerRadius: 10, fullWidth: false))
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+        }
+    }
+
+    @ViewBuilder
+    private func overviewSections(accent: Color) -> some View {
+        Section(hub.t("botSecIdentity")) {
+            HStack(spacing: 14) {
+                BotAvatar(id: botId, size: 64, index: index, avatar: editAvatar, color: editColor, interactive: true)
+                VStack(alignment: .leading, spacing: 4) {
+                    TextField(hub.t("botName"), text: $editName, prompt: Text(hub.t("botNamePh")))
+                        .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
+                        .font(AppFont.font(.body, weight: .semibold))
+                    Text("@\(botId)")
+                        .font(AppFont.font(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            HubFormField(label: hub.t("botTag")) {
+                TextField(hub.t("botTag"), text: Binding(get: { editTag }, set: { editTag = clampBotTagInput($0) }), prompt: Text(hub.t("botTagPh")))
+            }
+            TextField(hub.t("descOptional"), text: $editDesc, prompt: Text(hub.t("descPh")), axis: .vertical)
+                .lineLimit(1...6)
+                .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0)
+            DisclosureGroup(hub.t("appearance"), isExpanded: $appearOpen) {
+                BotAppearancePicker(botId: botId, index: index, avatar: $editAvatar, color: $editColor, accent: accent)
+            }
+            LabeledContent(hub.t("statTurns"), value: "\(active?.session?.turnCount ?? 0)")
+            LabeledContent(hub.t("statCost"), value: String(format: "$%.4f", active?.session?.totalCostUsd ?? 0))
+            if let session = active?.session, let fillState = computeContextFillState(session: session, fallbackWindowTokens: hub.effectiveContextWindowTokens(for: botId, override: active?.sessionContext)) {
+                VStack(alignment: .leading, spacing: 6) {
+                    LabeledContent(hub.t("ctxCurrentContext")) {
+                        ContextFillBadgeView(session: session, botId: botId, sessionContextOverride: active?.sessionContext, compactMode: false)
+                    }
+                    ContextFillBarView(state: fillState)
+                    if hub.showContextStatsInChat(for: botId) {
+                        ContextThermalStatusRow(session: session, botId: botId)
+                    }
+                }
+            }
+        }
+
+        Section {
+            RoutinesSection(botId: botId, onSelectTask: { taskId, title, fromSheet in
+                router.openTask(botId: botId, taskId: taskId, title: title, fromPresentedSheet: fromSheet)
+            })
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets())
+        }
+
+        Section {
+            BotTasksSection(botId: botId, isActive: true, onSelectTask: { task in
+                router.openTask(botId: botId, task: task)
+            })
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets())
+        }
+
+        BotMemorySectionView(botId: botId, accent: accent, error: $err, confirm: $confirm)
+    }
+
+    @ViewBuilder
+    private var instructionsEditorView: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if !err.isEmpty {
+                StatusText(text: err)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(p.formCard, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }
+            HStack(spacing: 8) {
+                Text(hub.t("botSecInstructions"))
+                    .font(AppFont.sectionHeader)
+                    .foregroundStyle(p.mute)
+                Spacer(minLength: 8)
+                if !(loading && detail == nil) {
+                    let lines = editInst.isEmpty ? 0 : editInst.utf8.reduce(1) { $0 + ($1 == 0x0A ? 1 : 0) }
+                    Text("\(lines) L · \(editInst.count)")
+                        .font(AppFont.font(.caption, design: .monospaced))
+                        .foregroundStyle(p.mute)
+                }
+            }
+            .padding(.horizontal, 4)
+
+            if loading && detail == nil {
+                VStack {
+                    Spacer()
+                    ProgressView().controlSize(platformProgressControlSize)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ZStack(alignment: .topLeading) {
+                    TextEditor(text: $editInst)
+                        .font(AppFont.font(.secondary, design: .monospaced))
+                        .foregroundStyle(p.text)
+                        .scrollContentBackground(.hidden)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if editInst.isEmpty {
+                        Text(hub.t("agentsPh"))
+                            .font(AppFont.font(.secondary, design: .monospaced))
+                            .foregroundStyle(p.mute)
+                            .padding(.horizontal, 17)
+                            .padding(.vertical, 20)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(p.formCard, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 16)
+        .frame(maxWidth: 840, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(p.page.ignoresSafeArea())
+        .hubKeyboardDoneToolbar()
+    }
+
+    @ViewBuilder
+    private func modelPolicySections(accent: Color) -> some View {
+        Section(hub.t("botSecModelPolicy")) {
+            VStack(alignment: .leading, spacing: 6) {
+                HubFormField(label: hub.t("statModel")) {
+                    HarnessModelFieldRow(
+                        title: hub.t("statModel"),
+                        harness: $editHarness,
+                        model: $editModel,
+                        placeholder: hub.t("inheritDefaultPh"),
+                        accentColor: accent,
+                        onChanged: { nextH, _ in
+                            editPermMode = hub.clampPermissionMode(editPermMode, harnessId: nextH)
+                            if hub.harnessInfo(nextH) != nil && !hub.supportsNativeSandbox(for: nextH) {
+                                editWorkspaceSandbox = false
+                            }
+                            if !nextH.isEmpty { Task { _ = try? await hub.loadModels(nextH) } }
+                        },
+                        onError: { err = $0 }
+                    )
+                }
+                if isModelInherited {
+                    Label(inheritedModelHintText, systemImage: "arrow.turn.down.right")
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            globalJumpRow(title: hub.t("botOpenGlobalModels"), systemImage: "cpu", tab: .models)
+
+            let permModes = hub.supportedPermissionModes(for: editHarness)
+            if permModes.count <= 1 {
+                let onlyMode = permModes.first ?? "auto"
+                VStack(alignment: .leading, spacing: 3) {
+                    LabeledContent(hub.t("permMode")) { Text(hub.t("permMode_\(onlyMode)")).foregroundStyle(p.text2) }
+                    Text(hub.t("permModeUnsupported", ["mode": hub.t("permMode_\(onlyMode)")]))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                let activeEditPerm = hub.clampPermissionMode(editPermMode, harnessId: editHarness)
+                VStack(alignment: .leading, spacing: 3) {
+                    HubMenuPicker(title: hub.t("permMode"), selection: Binding(get: { activeEditPerm }, set: { editPermMode = $0 }), options: permModes.map { ($0, hub.t("permMode_\($0)")) })
+                    Text(hub.t("permDesc_\(activeEditPerm)"))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            let supportsSandbox = editHarnessSupportsSandbox
+            VStack(alignment: .leading, spacing: 3) {
+                Toggle(hub.t("botWorkspaceSandbox"), isOn: Binding(get: { supportsSandbox && editWorkspaceSandbox }, set: { editWorkspaceSandbox = $0 }))
+                    .tint(p.sageInk)
+                    .disabled(!supportsSandbox)
+                Text(hub.t(supportsSandbox ? "botWorkspaceSandboxHint" : "botWorkspaceSandboxUnsupported"))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.mute)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func workspaceEnvSections(accent: Color) -> some View {
+        Section(hub.t("botSecWorkspaceEnv")) {
+            LabeledContent(hub.t("workspaceDir")) {
+                Button {
+                    router.openFiles(botId: botId)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(active?.workspace ?? "-")
+                            .font(AppFont.font(.secondary, design: .monospaced))
+                            .foregroundStyle(p.text2)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Image(systemName: "folder")
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.text2)
+                    }
+                    .frame(minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .trailing)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(hub.t("workspaceFiles"))
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                HubMenuPicker(title: hub.t("botProjectTarget"), selection: $editProjectTarget, options: projectTargetOptions)
+                Text(hub.t("botProjectTargetHint"))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.mute)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            globalJumpRow(title: hub.t("botOpenGlobalProjects"), systemImage: "arrow.triangle.branch", tab: .projects)
+            if canBindDesktop {
+                HubMenuPicker(title: hub.t("botDesktopTarget"), selection: $editDesktopTarget, options: desktopTargetOptions)
+                globalJumpRow(title: hub.t("botOpenGlobalDesktop"), systemImage: "display", tab: .desktop)
+            }
+            if canIsolateBrowser {
+                HubMenuPicker(title: hub.t("botBrowserMode"), selection: $editBrowserMode, options: browserModeOptions)
+            }
+        }
+
+        if hub.projectsSupported || !(active?.allowedProjects ?? []).isEmpty {
+            BotAllowedProjectsSection(restrictProjects: $editRestrictProjects, selectedProjectIds: $editAllowedProjects, accent: accent)
+        }
+        if hub.vaultSupported || !editEnvRefs.isEmpty {
+            VaultEnvRefsSection(selectedRefs: $editEnvRefs)
+            Section {
+                globalJumpRow(title: hub.t("botOpenGlobalVault"), systemImage: "key.horizontal", tab: .vault)
+            }
+        }
+        BotRuntimeEnvSection(botId: botId, requiresBinsText: $editRequiresBins, setupCommand: $editSetupCommand)
+    }
+
+    @ViewBuilder
+    private var advancedDangerSections: some View {
+        Section(hub.t("botSecAdvanced")) {
+            LabeledContent(hub.t("statArchived"), value: hub.t("archivedCount", ["n": active?.archivedSessions ?? 0]) + ((active?.privateSessions ?? false) ? hub.t("privateTag") : ""))
+            Toggle(hub.t("privateSessions"), isOn: $editPrivate).tint(p.sageInk)
+            VStack(alignment: .leading, spacing: 3) {
+                HubFormField(label: hub.t("botRecentMessages")) {
+                    TextField(hub.t("botRecentMessages"), text: $editRecentMessages, prompt: Text(hub.t("botRecentMessagesPh", ["n": hub.settings?.sessionContext?.recentMessages ?? 16])))
+                        .monoInput()
+                        .numberPadKeyboard()
+                }
+                Text(hub.t("botRecentMessagesHint"))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.mute)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+
+        Section(hub.t("botSecDanger")) {
+            Button(hub.t("resetSessionBtn")) {
+                confirm = ConfirmItem(title: hub.t("resetSessionTitle"), message: hub.t("resetSessionDesc", ["name": bot?.displayName ?? botId])) {
+                    do {
+                        try await hub.resetBot(botId)
+                        router.botInfoReturnTarget = .chat
+                        router.closeBotInfo()
+                        try? await hub.loadMessages(botId)
+                    } catch { err = errText(error, hub.t("resetFailed")) }
+                }
+            }
+            if hub.bots.count > 1 && !(bot?.isPrimaryBot ?? false) {
+                Button(hub.t("deleteBotBtn"), role: .destructive) {
+                    confirm = ConfirmItem(title: hub.t("deleteBotTitle", ["name": bot?.displayName ?? botId]), message: hub.t("deleteBotDesc")) {
+                        do {
+                            try await hub.deleteBot(botId)
+                            router.closeBot()
+                        } catch { err = errText(error, hub.t("delFailed")) }
+                    }
+                }
+            } else if bot?.isPrimaryBot == true {
+                Text(hub.t("primaryBotCannotDelete"))
+                    .font(AppFont.font(.caption))
+                    .foregroundStyle(p.mute)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func globalJumpRow(title: String, systemImage: String, tab: SettingsTab) -> some View {
+        Button {
+            router.requestOpenGlobalSettingsFromBot(tab: tab, compact: compact)
+        } label: {
+            HStack(spacing: 8) {
+                Label(title, systemImage: systemImage)
+                    .font(AppFont.font(.secondary, weight: .medium))
+                    .foregroundStyle(p.accent)
+                Spacer(minLength: 8)
+                Image(systemName: "arrow.up.right")
+                    .font(AppFont.font(.caption, weight: .semibold))
+                    .foregroundStyle(p.mute)
+                    .accessibilityHidden(true)
+            }
+        }
+        .accessibilityLabel(title)
+        .help(title)
+        .accessibilityIdentifier("botInfo.jump.\(tab.rawValue)")
     }
 
     private func open() async {
@@ -445,7 +635,7 @@ struct BotInfoSheet: View {
         if !editHarness.isEmpty { Task { _ = try? await hub.loadModels(editHarness) } }
     }
 
-    private func save(closeAfter: Bool = false) {
+    private func save(afterSuccess: BotInfoPendingAction? = nil) {
         let n = editName.trimmingCharacters(in: .whitespaces)
         guard !n.isEmpty else { err = hub.t("nameRequired"); return }
         let trimmedRM = editRecentMessages.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -493,7 +683,10 @@ struct BotInfoSheet: View {
                 try await hub.updateBot(botId, body, sessionContext: scOverride, clearSessionContext: clearSC, allowedProjects: allowedPatch)
                 apply(try await hub.botDetail(botId))
                 saveFeedback += 1
-                if closeAfter { router.closeBotInfo() }
+                if let afterSuccess {
+                    router.clearBotInfoDirty()
+                    router.executeBotInfoAction(afterSuccess, compact: compact)
+                }
             } catch {
                 err = errText(error, hub.t("saveFailed"))
             }

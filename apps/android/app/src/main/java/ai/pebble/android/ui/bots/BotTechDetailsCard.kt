@@ -47,9 +47,10 @@ internal fun BotTechDetailsCard(
     editRecentMessages: String,
     onEditRecentMessagesChange: (String) -> Unit,
     recentMessagesPlaceholder: String,
+    initiallyExpanded: Boolean = false,
 ) {
     val p = LocalPalette.current
-    var advancedOpen by remember(botId) { mutableStateOf(false) }
+    var advancedOpen by remember(botId, initiallyExpanded) { mutableStateOf(initiallyExpanded) }
 
     SectionCard {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

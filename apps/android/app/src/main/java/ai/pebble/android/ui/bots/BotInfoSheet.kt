@@ -1,8 +1,11 @@
 package ai.pebble.android.ui.bots
 
 import androidx.activity.compose.BackHandler
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,23 +13,33 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -45,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +75,7 @@ import ai.pebble.android.ui.chat.BotTasksBlock
 import ai.pebble.android.ui.chat.ContextUsageDetailBlock
 import ai.pebble.android.ui.chat.rememberContextThermal
 import ai.pebble.android.ui.settings.HarnessModelInputWithMenu
+import ai.pebble.android.ui.settings.SettingsTab
 import ai.pebble.android.ui.theme.BotAppearancePicker
 import ai.pebble.android.ui.theme.BotAvatar
 import ai.pebble.android.ui.theme.CardDivider
@@ -82,6 +97,54 @@ import ai.pebble.android.ui.theme.pebbleTopAppBarColors
 import kotlinx.coroutines.launch
 import java.util.Locale
 
+enum class BotInfoSection(val titleKey: String, @DrawableRes val icon: Int) {
+    OVERVIEW("botNavOverview", PebbleIcons.Forum),
+    INSTRUCTIONS("botNavInstructions", PebbleIcons.Description),
+    MODEL("botNavModel", PebbleIcons.Memory),
+    WORKSPACE("botNavWorkspace", PebbleIcons.FolderShared),
+    ADVANCED("botNavAdvanced", PebbleIcons.Tune),
+}
+
+@Composable
+private fun GlobalSettingsJumpButton(
+    label: String,
+    @DrawableRes icon: Int,
+    onClick: () -> Unit,
+) {
+    val p = LocalPalette.current
+    FilledTonalButton(
+        onClick = onClick,
+        shape = PebbleDimens.rowShape,
+        colors = ButtonDefaults.filledTonalButtonColors(
+            containerColor = p.s1,
+            contentColor = p.text,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Icon(
+            painter = painterResource(icon),
+            contentDescription = null,
+            tint = p.text2,
+            modifier = Modifier.size(18.dp),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = label,
+            fontSize = PebbleFont.body,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Icon(
+            painter = painterResource(PebbleIcons.ArrowOutward),
+            contentDescription = null,
+            tint = p.mute,
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BotInfoSheet(
@@ -92,6 +155,7 @@ fun BotInfoSheet(
     onDeletedBot: () -> Unit,
     onOpenFiles: (String) -> Unit = {},
     onOpenTask: (BotTask) -> Unit = {},
+    onOpenGlobalSettings: (SettingsTab) -> Unit = {},
 ) {
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
@@ -120,6 +184,8 @@ fun BotInfoSheet(
     var err by remember(botId) { mutableStateOf("") }
     var confirm by remember(botId) { mutableStateOf<ConfirmItem?>(null) }
     var unsavedAlertOpen by remember(botId) { mutableStateOf(false) }
+    var pendingGlobalTab by remember(botId) { mutableStateOf<SettingsTab?>(null) }
+    var selectedSection by remember(botId) { mutableStateOf(BotInfoSection.OVERVIEW) }
     var editingRoutine by remember(botId) { mutableStateOf<RoutineItem?>(null) }
     var creatingRoutine by remember(botId) { mutableStateOf(false) }
     var permMenuOpen by remember(botId) { mutableStateOf(false) }
@@ -321,19 +387,31 @@ fun BotInfoSheet(
 
     fun requestClose() {
         if (dirty && !saving) {
+            pendingGlobalTab = null
             unsavedAlertOpen = true
         } else {
             onClose()
         }
     }
 
+    fun requestOpenGlobal(tab: SettingsTab) {
+        if (dirty && !saving) {
+            pendingGlobalTab = tab
+            unsavedAlertOpen = true
+        } else {
+            onOpenGlobalSettings(tab)
+        }
+    }
+
     BackHandler(enabled = !inSheet && dirty && !saving) {
+        pendingGlobalTab = null
         unsavedAlertOpen = true
     }
 
     if (unsavedAlertOpen) {
+        val targetGlobal = pendingGlobalTab
         AlertDialog(
-            onDismissRequest = { unsavedAlertOpen = false },
+            onDismissRequest = { unsavedAlertOpen = false; pendingGlobalTab = null },
             containerColor = p.card,
             title = { Text(store.t("unsavedTitle"), color = p.text, fontSize = PebbleFont.title, fontWeight = FontWeight.Bold) },
             text = { Text(store.t("unsavedDesc"), color = p.text2, fontSize = PebbleFont.body) },
@@ -342,18 +420,27 @@ fun BotInfoSheet(
                     enabled = !saving,
                     onClick = {
                         unsavedAlertOpen = false
-                        scope.launch { if (saveNow()) onClose() }
+                        pendingGlobalTab = null
+                        scope.launch {
+                            if (saveNow()) {
+                                if (targetGlobal != null) onOpenGlobalSettings(targetGlobal) else onClose()
+                            }
+                        }
                     },
                 ) {
-                    Text(store.t("saveAndLeave"), color = pal.accent, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold)
+                    Text(store.t(if (targetGlobal != null) "saveAndSwitch" else "saveAndLeave"), color = pal.accent, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
                 Row {
-                    TextButton(onClick = { unsavedAlertOpen = false; onClose() }) {
+                    TextButton(onClick = {
+                        unsavedAlertOpen = false
+                        pendingGlobalTab = null
+                        if (targetGlobal != null) onOpenGlobalSettings(targetGlobal) else onClose()
+                    }) {
                         Text(store.t("discardChanges"), color = p.danger, fontSize = PebbleFont.body)
                     }
-                    TextButton(onClick = { unsavedAlertOpen = false }) {
+                    TextButton(onClick = { unsavedAlertOpen = false; pendingGlobalTab = null }) {
                         Text(store.t("cancel"), color = p.text2, fontSize = PebbleFont.body)
                     }
                 }
@@ -423,19 +510,16 @@ fun BotInfoSheet(
             )
         },
     ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .consumeWindowInsets(innerPadding)
-                .imePadding(),
-            contentAlignment = Alignment.TopCenter,
-        ) {
+        val compact = LocalConfiguration.current.screenWidthDp < 600
+        val scrollState = rememberScrollState()
+        LaunchedEffect(selectedSection) { scrollState.scrollTo(0) }
+
+        val sectionBody: @Composable () -> Unit = {
             Column(
                 modifier = Modifier
                     .widthIn(max = 680.dp)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scrollState)
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -443,6 +527,8 @@ fun BotInfoSheet(
                     SectionCard { Box(modifier = Modifier.padding(14.dp)) { StatusTextBanner(text = err, error = true) } }
                 }
 
+                when (selectedSection) {
+                BotInfoSection.OVERVIEW -> {
                 // 1. Identity & Appearance + Session Stats
                 SectionHeader(store.t("botSecIdentity"))
                 SectionCard {
@@ -528,6 +614,27 @@ fun BotInfoSheet(
                     }
                 }
 
+                // Routines Management
+                RoutinesBlock(
+                    store = store,
+                    botId = botId,
+                    onCreate = { creatingRoutine = true },
+                    onEdit = { editingRoutine = it },
+                    onSelectTask = { taskId, title ->
+                        val existing = store.tasks[botId]?.firstOrNull { it.id == taskId }
+                        onOpenTask(existing ?: BotTask(id = taskId, botId = botId, kind = "routine", title = title.orEmpty(), status = "completed"))
+                    },
+                    onError = { err = it },
+                )
+
+                // Tasks History
+                BotTasksBlock(store = store, botId = botId, onSelectTask = onOpenTask, onError = { err = it })
+
+                // Memory Management
+                BotMemorySection(store = store, botId = botId, pal = pal, onError = { err = it }, onConfirm = { confirm = it })
+                }
+
+                BotInfoSection.INSTRUCTIONS -> {
                 // 2. Promoted AGENTS.md Instructions
                 SectionHeader(store.t("botSecInstructions"))
                 SectionCard {
@@ -540,8 +647,8 @@ fun BotInfoSheet(
                                 onValueChange = { editInst = it },
                                 placeholder = { Text(store.t("agentsPh"), fontFamily = MonoFont) },
                                 textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary),
-                                minLines = 5,
-                                maxLines = 16,
+                                minLines = 10,
+                                maxLines = 24,
                                 shape = PebbleDimens.rowShape,
                                 colors = pebbleFieldColors(),
                                 modifier = Modifier.fillMaxWidth(),
@@ -549,7 +656,9 @@ fun BotInfoSheet(
                         }
                     }
                 }
+                }
 
+                BotInfoSection.MODEL -> {
                 // 3. Model & Execution Policy (unified Harness + Model picker)
                 SectionHeader(store.t("botSecModelPolicy"))
                 SectionCard {
@@ -573,6 +682,13 @@ fun BotInfoSheet(
                             title = store.t("statModel"),
                             accentColor = pal.accent,
                         )
+                        if (editModel.isBlank()) {
+                            Text(
+                                text = store.t("botInheritedFromGlobal"),
+                                color = p.mute,
+                                fontSize = PebbleFont.caption,
+                            )
+                        }
                         CardDivider()
                         val permModes = store.supportedPermissionModes(editHarness)
                         val activePermMode = store.clampPermissionMode(editPermMode, editHarness)
@@ -638,27 +754,15 @@ fun BotInfoSheet(
                         }
                     }
                 }
-
-                // 4. Full Routines Management
-                RoutinesBlock(
-                    store = store,
-                    botId = botId,
-                    onCreate = { creatingRoutine = true },
-                    onEdit = { editingRoutine = it },
-                    onSelectTask = { taskId, title ->
-                        val existing = store.tasks[botId]?.firstOrNull { it.id == taskId }
-                        onOpenTask(existing ?: BotTask(id = taskId, botId = botId, kind = "routine", title = title.orEmpty(), status = "completed"))
-                    },
-                    onError = { err = it },
+                GlobalSettingsJumpButton(
+                    label = store.t("botOpenGlobalModels"),
+                    icon = PebbleIcons.Memory,
+                    onClick = { requestOpenGlobal(SettingsTab.MODELS) },
                 )
+                }
 
-                // 5. Tasks History
-                BotTasksBlock(store = store, botId = botId, onSelectTask = onOpenTask, onError = { err = it })
-
-                // 6. Memory Management
-                BotMemorySection(store = store, botId = botId, pal = pal, onError = { err = it }, onConfirm = { confirm = it })
-
-                // 7. Workspace & Environment Bindings
+                BotInfoSection.WORKSPACE -> {
+                // 4. Workspace & Environment Bindings
                 SectionHeader(store.t("botSecWorkspaceEnv"))
                 SectionCard {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -786,6 +890,11 @@ fun BotInfoSheet(
                 }
 
                 if (store.supports("projects")) {
+                    GlobalSettingsJumpButton(
+                        label = store.t("botOpenGlobalProjects"),
+                        icon = PebbleIcons.FolderShared,
+                        onClick = { requestOpenGlobal(SettingsTab.PROJECTS) },
+                    )
                     BotAllowedProjectsSection(
                         store = store,
                         restricted = editRestrictProjects,
@@ -801,6 +910,14 @@ fun BotInfoSheet(
                     )
                 }
 
+                if (canBindDesktop) {
+                    GlobalSettingsJumpButton(
+                        label = store.t("botOpenGlobalDesktop"),
+                        icon = PebbleIcons.DesktopWindows,
+                        onClick = { requestOpenGlobal(SettingsTab.DESKTOP) },
+                    )
+                }
+
                 if (store.supports("vault") || editEnvRefs.isNotEmpty()) {
                     VaultEnvRefsSection(
                         store = store,
@@ -809,6 +926,11 @@ fun BotInfoSheet(
                         onToggleRef = { refId, checked ->
                             editEnvRefs = if (checked) normalizeVaultEnvRefs(editEnvRefs + refId) else editEnvRefs.filterNot { it == refId }
                         },
+                    )
+                    GlobalSettingsJumpButton(
+                        label = store.t("botOpenGlobalVault"),
+                        icon = PebbleIcons.VpnKey,
+                        onClick = { requestOpenGlobal(SettingsTab.VAULT) },
                     )
                 }
 
@@ -821,8 +943,10 @@ fun BotInfoSheet(
                         onError = { err = it },
                     )
                 }
+                }
 
-                // 8. Advanced Session Options (collapsed)
+                BotInfoSection.ADVANCED -> {
+                // 5. Advanced Session Options
                 BotTechDetailsCard(
                     store = store,
                     botId = botId,
@@ -832,6 +956,7 @@ fun BotInfoSheet(
                     editRecentMessages = editRecentMessages,
                     onEditRecentMessagesChange = { editRecentMessages = it },
                     recentMessagesPlaceholder = recentMessagesPlaceholder,
+                    initiallyExpanded = true,
                 )
 
                 // 9. Danger Zone
@@ -903,7 +1028,115 @@ fun BotInfoSheet(
                         }
                     }
                 }
+                }
+                }
                 Spacer(Modifier.height(16.dp))
+            }
+        }
+
+        if (compact) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
+                    .imePadding(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BotInfoSection.entries.forEach { sec ->
+                        val activeSec = selectedSection == sec
+                        FilterChip(
+                            selected = activeSec,
+                            onClick = { selectedSection = sec },
+                            label = {
+                                Text(
+                                    text = store.t(sec.titleKey),
+                                    fontSize = PebbleFont.secondary,
+                                    fontWeight = if (activeSec) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = p.sel,
+                                selectedLabelColor = p.text,
+                                labelColor = p.text2,
+                            ),
+                        )
+                    }
+                }
+                HorizontalDivider(thickness = 0.5.dp, color = p.s2)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    sectionBody()
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
+                    .imePadding(),
+            ) {
+                NavigationRail(
+                    containerColor = p.page,
+                    windowInsets = WindowInsets(0),
+                ) {
+                    Spacer(Modifier.height(8.dp))
+                    BotInfoSection.entries.forEach { sec ->
+                        val activeSec = selectedSection == sec
+                        NavigationRailItem(
+                            selected = activeSec,
+                            onClick = { selectedSection = sec },
+                            icon = {
+                                Icon(
+                                    painter = painterResource(sec.icon),
+                                    contentDescription = null,
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = store.t(sec.titleKey),
+                                    fontSize = PebbleFont.caption,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            colors = NavigationRailItemDefaults.colors(
+                                selectedIconColor = pal.accent,
+                                selectedTextColor = p.text,
+                                indicatorColor = p.sel,
+                                unselectedIconColor = p.text2,
+                                unselectedTextColor = p.text2,
+                            ),
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .width(0.5.dp)
+                        .fillMaxHeight()
+                        .background(p.s2),
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    sectionBody()
+                }
             }
         }
     }
