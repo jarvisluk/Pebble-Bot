@@ -471,6 +471,16 @@ func TestBootstrapETagNotModifiedAndTerminalTaskCompaction(t *testing.T) {
 	})
 	tbMust(t, err)
 
+	longMsg := strings.Repeat("字", 600)
+	_, err = store.AppendMessage(state.ChatMessage{
+		BotID: "alpha",
+		Role:  "assistant",
+		From:  "alpha",
+		Text:  longMsg,
+		Tools: []string{"read_file", "edit_file"},
+	})
+	tbMust(t, err)
+
 	doReq := func(target, inm string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, target, nil)
 		req.Host = "127.0.0.1:3789"
@@ -532,5 +542,38 @@ func TestBootstrapETagNotModifiedAndTerminalTaskCompaction(t *testing.T) {
 	recProj304 := doReq("/api/projects", recProj.Header().Get("ETag"))
 	if recProj304.Code != http.StatusNotModified || recProj304.Body.Len() != 0 {
 		t.Fatalf("expected 304 empty body on /api/projects, got status=%d len=%d", recProj304.Code, recProj304.Body.Len())
+	}
+
+	// /api/sync/manifest supports ETag + 304 Not Modified independent of GeneratedAt.
+	tbMust(t, os.WriteFile(filepath.Join(ws, "note.md"), []byte("hello"), 0o644))
+	recMan1 := doReq("/api/sync/manifest?media=1", "")
+	if recMan1.Code != http.StatusOK || recMan1.Header().Get("ETag") == "" {
+		t.Fatalf("expected 200 with ETag on /api/sync/manifest, got status=%d etag=%q", recMan1.Code, recMan1.Header().Get("ETag"))
+	}
+	manEtag := recMan1.Header().Get("ETag")
+	srv.syncService().InvalidateManifestCache() // force fresh rebuild with new GeneratedAt
+	recMan304 := doReq("/api/sync/manifest?media=1", manEtag)
+	if recMan304.Code != http.StatusNotModified || recMan304.Body.Len() != 0 {
+		t.Fatalf("expected 304 empty body on /api/sync/manifest after rebuild, got status=%d len=%d", recMan304.Code, recMan304.Body.Len())
+	}
+
+	// Compact lastMessage preview on /api/bots without mutating full chat history.
+	recBots := doReq("/api/bots", "")
+	if recBots.Code != http.StatusOK {
+		t.Fatalf("GET /api/bots status=%d", recBots.Code)
+	}
+	var botsResp struct {
+		Bots []struct {
+			ID          string             `json:"id"`
+			LastMessage *state.ChatMessage `json:"lastMessage"`
+		} `json:"bots"`
+	}
+	tbMust(t, json.Unmarshal(recBots.Body.Bytes(), &botsResp))
+	if len(botsResp.Bots) != 1 || botsResp.Bots[0].LastMessage == nil {
+		t.Fatalf("expected alpha lastMessage preview")
+	}
+	lm := botsResp.Bots[0].LastMessage
+	if utf8.RuneCountInString(lm.Text) != botPreviewMessageTextLimit+1 || !strings.HasSuffix(lm.Text, "…") || len(lm.Tools) != 0 {
+		t.Fatalf("expected compacted lastMessage preview (300+1 runes, no tools), got runes=%d tools=%v", utf8.RuneCountInString(lm.Text), lm.Tools)
 	}
 }
