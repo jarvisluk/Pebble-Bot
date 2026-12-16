@@ -52,6 +52,12 @@ type SyncStatus struct {
 }
 type ApplyPortableFunc func(bundle config.PortableBundle) (changed bool, added []string, updated []string, cfgSnap *config.HubConfig, err error)
 type ExportPortableFunc func(sourceHost string) config.PortableBundle
+type manifestFlightCall struct {
+	done chan struct{}
+	m    *Manifest
+	err  error
+}
+
 type Syncer struct {
 	cfg    *config.HubConfig
 	store  *state.Store
@@ -59,9 +65,10 @@ type Syncer struct {
 	opMu,
 	mu sync.Mutex
 	peerPushMu,
-	peerPullMu map[string]*sync.Mutex
-	peerGzipOK map[string]bool
-	fileSyncMu sync.Mutex
+	peerPullMu     map[string]*sync.Mutex
+	peerGzipOK     map[string]bool
+	manifestFlight map[string]*manifestFlightCall
+	fileSyncMu     sync.Mutex
 	glueSyncedOnce   bool
 	applyPortableFn  ApplyPortableFunc
 	exportPortableFn ExportPortableFunc
@@ -146,6 +153,38 @@ func (s *Syncer) HostID() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.hostID
+}
+
+// BuildManifestCoalesced deduplicates concurrent in-flight manifest builds for
+// the same (projectRoot, includeMedia) key without serving stale cached results.
+func (s *Syncer) BuildManifestCoalesced(projectRoot string, store *state.Store, includeMedia bool) (*Manifest, error) {
+	key := projectRoot
+	if includeMedia {
+		key += "|media=1"
+	} else {
+		key += "|media=0"
+	}
+	s.mu.Lock()
+	hostID := s.hostID
+	if s.manifestFlight == nil {
+		s.manifestFlight = make(map[string]*manifestFlightCall)
+	}
+	if inFlight, ok := s.manifestFlight[key]; ok {
+		s.mu.Unlock()
+		<-inFlight.done
+		return inFlight.m, inFlight.err
+	}
+	call := &manifestFlightCall{done: make(chan struct{})}
+	s.manifestFlight[key] = call
+	s.mu.Unlock()
+
+	call.m, call.err = BuildManifestWithStore(projectRoot, hostID, store, includeMedia)
+
+	s.mu.Lock()
+	delete(s.manifestFlight, key)
+	s.mu.Unlock()
+	close(call.done)
+	return call.m, call.err
 }
 func (s *Syncer) Status() SyncStatus {
 	s.mu.Lock()
@@ -557,7 +596,7 @@ func (s *Syncer) PushToPeer(ctx context.Context, client *http.Client, peerBaseUR
 					var data []byte
 					if !lf.Deleted {
 						var rErr error
-						if data, _, rErr = ReadSyncedFile(s.cfg.ProjectRoot, lf.Path); rErr != nil {
+						if data, lf, rErr = readSyncedFileForPush(s.cfg.ProjectRoot, lf); rErr != nil {
 							continue
 						}
 					}
@@ -966,9 +1005,12 @@ func maybeGzipBytes(raw []byte) ([]byte, bool) {
 func isSyncerPrecompressedPath(relPath string) bool {
 	switch strings.ToLower(path.Ext(strings.TrimSpace(relPath))) {
 	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".heic", ".heif",
-		".zip", ".gz", ".tgz", ".zst", ".bz2", ".xz", ".7z", ".rar",
-		".mp4", ".mov", ".webm", ".mkv", ".avi", ".mp3", ".m4a", ".ogg", ".flac", ".aac",
-		".pdf", ".woff", ".woff2":
+		".zip", ".gz", ".tgz", ".zst", ".zstd", ".bz2", ".xz", ".7z", ".rar", ".br", ".lz4",
+		".mp4", ".mov", ".webm", ".mkv", ".avi", ".flv", ".f4v", ".ts", ".m4v", ".m4s", ".mpeg", ".mpg", ".3gp", ".wmv",
+		".mp3", ".m4a", ".ogg", ".opus", ".flac", ".aac", ".wma", ".amr",
+		".pdf", ".woff", ".woff2",
+		".pptx", ".docx", ".xlsx", ".odt", ".ods", ".odp", ".epub",
+		".apk", ".dmg", ".iso", ".deb", ".rpm", ".jar", ".whl":
 		return true
 	}
 	return false

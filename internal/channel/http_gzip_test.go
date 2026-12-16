@@ -72,4 +72,26 @@ func TestWithGzipRequestDecompressionAndSyncFileCompression(t *testing.T) {
 	if recPNG.Header().Get("Content-Encoding") != "" {
 		t.Fatalf("expected no gzip for .png /api/sync/file, got %q", recPNG.Header().Get("Content-Encoding"))
 	}
+
+	for _, rel := range []string{
+		"workspaces/echo/live-records/part01.flv",
+		"workspaces/_shared/kb/lecture.pptx",
+		"workspaces/_shared/kb/report.docx",
+		"workspaces/_shared/kb/sheet.xlsx",
+		"workspaces/echo/stream.ts",
+		"workspaces/echo/voice.opus",
+		"workspaces/echo/archive.br",
+		"workspaces/echo/app.dmg",
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/api/sync/file?path="+rel, nil)
+		req.Header.Set("Accept-Encoding", "gzip")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Header().Get("Content-Encoding") != "" {
+			t.Fatalf("expected no gzip for precompressed %s, got %q", rel, rec.Header().Get("Content-Encoding"))
+		}
+		if rec.Body.String() != payload {
+			t.Fatalf("raw body mismatch for %s", rel)
+		}
+	}
 }

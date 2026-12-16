@@ -6,6 +6,7 @@ import (
 	"bot-hub/internal/state"
 	"bot-hub/internal/syncer"
 	"bot-hub/internal/tunnel"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -17,8 +18,16 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+var syncFileCopyBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 128*1024)
+		return &b
+	},
+}
 
 func (s *HTTPServer) enforcePeerSyncVersion(w http.ResponseWriter, r *http.Request) bool {
 	if r == nil {
@@ -119,7 +128,7 @@ func (s *HTTPServer) handleSyncManifest(w http.ResponseWriter, r *http.Request) 
 	}
 	includeMedia := r.URL.Query().Get("media") == "1" || strings.EqualFold(r.URL.Query().Get("media"), "true")
 	svc := s.syncService()
-	m, err := syncer.BuildManifestWithStore(s.hub.Config().ProjectRoot, svc.HostID(), s.hub.Store(), includeMedia)
+	m, err := svc.BuildManifestCoalesced(s.hub.Config().ProjectRoot, s.hub.Store(), includeMedia)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -135,7 +144,7 @@ func (s *HTTPServer) handleSyncFileGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rel := strings.TrimSpace(r.URL.Query().Get("path"))
-	data, entry, err := syncer.ReadSyncedFile(s.hub.Config().ProjectRoot, rel)
+	rc, entry, err := syncer.OpenSyncedFileWithStore(s.hub.Config().ProjectRoot, rel, s.hub.Store())
 	if err != nil {
 		status := http.StatusNotFound
 		if strings.Contains(err.Error(), "exceeds max sync size") {
@@ -146,15 +155,19 @@ func (s *HTTPServer) handleSyncFileGet(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
-	if int64(len(data)) > syncer.MaxSyncFileSize {
+	defer rc.Close()
+	if entry.Size > syncer.MaxSyncFileSize {
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "file exceeds max sync size"})
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", strconv.FormatInt(entry.Size, 10))
 	w.Header().Set("X-Sync-SHA256", entry.SHA256)
 	w.Header().Set("X-Sync-Mtime", strconv.FormatInt(entry.ModTimeUnix, 10))
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	bufPtr := syncFileCopyBufPool.Get().(*[]byte)
+	_, _ = io.CopyBuffer(w, io.LimitReader(rc, entry.Size), *bufPtr)
+	syncFileCopyBufPool.Put(bufPtr)
 }
 func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 	if !s.enforcePeerSyncVersion(w, r) {
@@ -177,11 +190,21 @@ func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 			mtimeSec = sec
 		}
 	}
-	var data []byte
+	var (
+		data      []byte
+		actualSHA string
+	)
 	if !deleted {
 		limited := http.MaxBytesReader(w, r.Body, syncer.MaxSyncFileSize+1)
-		var rErr error
-		if data, rErr = io.ReadAll(io.LimitReader(limited, syncer.MaxSyncFileSize+1)); rErr != nil {
+		hasher := sha256.New()
+		var buf bytes.Buffer
+		if r.ContentLength > 0 && r.ContentLength <= syncer.MaxSyncFileSize {
+			buf.Grow(int(r.ContentLength))
+		}
+		bufPtr := syncFileCopyBufPool.Get().(*[]byte)
+		_, rErr := io.CopyBuffer(&buf, io.TeeReader(io.LimitReader(limited, syncer.MaxSyncFileSize+1), hasher), *bufPtr)
+		syncFileCopyBufPool.Put(bufPtr)
+		if rErr != nil {
 			var maxErr *http.MaxBytesError
 			if errors.As(rErr, &maxErr) {
 				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "file exceeds max sync size"})
@@ -190,15 +213,15 @@ func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": rErr.Error()})
 			return
 		}
+		data = buf.Bytes()
 		if len(data) > syncer.MaxSyncFileSize {
 			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "file exceeds max sync size"})
 			return
 		}
+		actualSHA = hex.EncodeToString(hasher.Sum(nil))
 	}
 	sha := strings.TrimSpace(r.URL.Query().Get("sha256"))
 	if !deleted {
-		sum := sha256.Sum256(data)
-		actualSHA := hex.EncodeToString(sum[:])
 		if sha != "" && !strings.EqualFold(sha, actualSHA) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "sha256 mismatch"})
 			return
@@ -207,12 +230,13 @@ func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 	}
 	entry := syncer.FileEntry{Path: rel, Size: int64(len(data)), ModTimeUnix: mtimeSec, SHA256: sha, Deleted: deleted, VC: syncer.ParseVectorClock(r.URL.Query().Get("vc")), UpdatedBy: host, UpdatedAt: time.Now().UTC().Format(time.RFC3339)}
 	svc := s.syncService()
-	_, conflict, err := syncer.ApplyRemoteFileEntry(
+	_, conflict, err := syncer.ApplyRemoteFileEntryVerified(
 		s.hub.Config().ProjectRoot,
 		svc.HostID(),
 		s.hub.Store(),
 		entry,
-		func() ([]byte, error) { return data, nil },
+		data,
+		actualSHA,
 	)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})

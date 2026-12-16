@@ -15,7 +15,7 @@ import (
 
 const (
 	gzipMinBytes             = 1024
-	maxCompressedRequestSize = 32 << 20
+	maxCompressedRequestSize = 64 << 20
 )
 
 type gzipRequestBody struct {
@@ -36,9 +36,12 @@ func (b *gzipRequestBody) Close() error {
 func isAlreadyCompressedPath(relPath string) bool {
 	switch strings.ToLower(path.Ext(strings.TrimSpace(relPath))) {
 	case ".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".heic", ".heif",
-		".zip", ".gz", ".tgz", ".zst", ".bz2", ".xz", ".7z", ".rar",
-		".mp4", ".mov", ".webm", ".mkv", ".avi", ".mp3", ".m4a", ".ogg", ".flac", ".aac",
-		".pdf", ".woff", ".woff2":
+		".zip", ".gz", ".tgz", ".zst", ".zstd", ".bz2", ".xz", ".7z", ".rar", ".br", ".lz4",
+		".mp4", ".mov", ".webm", ".mkv", ".avi", ".flv", ".f4v", ".ts", ".m4v", ".m4s", ".mpeg", ".mpg", ".3gp", ".wmv",
+		".mp3", ".m4a", ".ogg", ".opus", ".flac", ".aac", ".wma", ".amr",
+		".pdf", ".woff", ".woff2",
+		".pptx", ".docx", ".xlsx", ".odt", ".ods", ".odp", ".epub",
+		".apk", ".dmg", ".iso", ".deb", ".rpm", ".jar", ".whl":
 		return true
 	}
 	return false
