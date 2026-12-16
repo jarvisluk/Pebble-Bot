@@ -3,22 +3,31 @@ package channel
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestDesktopRemoteFallbackFrameAndInput(t *testing.T) {
+	InvalidateRemoteDesktopFallbackCache()
+	t.Cleanup(InvalidateRemoteDesktopFallbackCache)
+
 	fakeJPEG := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46}
 	var gotInputHop string
 	var gotFrameHop string
+	var infoHits atomic.Int64
 
 	prd := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/info":
+			infoHits.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"permissions": map[string]bool{
@@ -69,4 +78,369 @@ func TestDesktopRemoteFallbackFrameAndInput(t *testing.T) {
 	if gotInputHop != "1" {
 		t.Fatalf("expected %s=1 on input fallback, got %q", desktopHopHeader, gotInputHop)
 	}
+	// Peer /api/info probe should be cached across frame + input fallback calls.
+	if got := infoHits.Load(); got != 1 {
+		t.Fatalf("expected cached /api/info probe (1 hit), got %d", got)
+	}
+}
+
+func TestDesktopRemoteFallbackPermissionsCache(t *testing.T) {
+	orig := listDesktopPermissionsFunc
+	t.Cleanup(func() {
+		listDesktopPermissionsFunc = orig
+		InvalidateLocalDesktopPermissionsCache()
+	})
+	InvalidateLocalDesktopPermissionsCache()
+
+	var calls atomic.Int64
+	listDesktopPermissionsFunc = func(ctx context.Context) (*desktop.PermissionsResponse, error) {
+		calls.Add(1)
+		time.Sleep(15 * time.Millisecond)
+		return &desktop.PermissionsResponse{
+			Items: []desktop.PermissionItem{
+				{ID: "screen_recording", Status: "denied"},
+				{ID: "accessibility", Status: "granted"},
+			},
+		}, nil
+	}
+
+	srv := NewHTTPServer(nil, config.HTTPConfig{Host: "127.0.0.1", Port: 3789})
+
+	// 16 concurrent callers should coalesce into a single underlying call.
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if !srv.shouldFallbackToRemoteDesktop(context.Background(), true, false) {
+				t.Errorf("expected fallback when screen_recording is denied")
+			}
+			if srv.shouldFallbackToRemoteDesktop(context.Background(), false, true) {
+				t.Errorf("expected no fallback when accessibility is granted")
+			}
+		}()
+	}
+	wg.Wait()
+
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("expected 1 permission check via singleflight+TTL cache, got %d", got)
+	}
+
+	// Explicit invalidation forces refresh.
+	InvalidateLocalDesktopPermissionsCache()
+	_ = srv.shouldFallbackToRemoteDesktop(context.Background(), true, false)
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("expected 2 permission checks after invalidation, got %d", got)
+	}
+
+	// Swapping listDesktopPermissionsFunc to a new function automatically bypasses stale cache.
+	listDesktopPermissionsFunc = func(ctx context.Context) (*desktop.PermissionsResponse, error) {
+		return &desktop.PermissionsResponse{
+			Items: []desktop.PermissionItem{
+				{ID: "screen_recording", Status: "granted"},
+				{ID: "accessibility", Status: "granted"},
+			},
+		}, nil
+	}
+	if srv.shouldFallbackToRemoteDesktop(context.Background(), true, true) {
+		t.Fatalf("expected swapped listDesktopPermissionsFunc to bypass stale cache")
+	}
+}
+
+func TestDesktopRemoteFallbackReverseProxyReuseAndHop(t *testing.T) {
+	var gotHop, gotPath, gotQuery string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHop = r.Header.Get(desktopHopHeader)
+		gotPath = r.URL.Path
+		gotQuery = r.URL.RawQuery
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write([]byte("proxied-ok"))
+	}))
+	defer upstream.Close()
+
+	p1, err := getRemoteDesktopReverseProxy(upstream.URL)
+	if err != nil {
+		t.Fatalf("getRemoteDesktopReverseProxy failed: %v", err)
+	}
+	p2, err := getRemoteDesktopReverseProxy(upstream.URL)
+	if err != nil {
+		t.Fatalf("second getRemoteDesktopReverseProxy failed: %v", err)
+	}
+	if p1 != p2 {
+		t.Fatalf("expected cached ReverseProxy instance to be reused")
+	}
+	if p1.FlushInterval != -1 {
+		t.Fatalf("expected FlushInterval=-1, got %v", p1.FlushInterval)
+	}
+	if p1.Transport != remoteDesktopTransport {
+		t.Fatalf("expected tuned remoteDesktopTransport on proxy")
+	}
+	if p1.BufferPool == nil {
+		t.Fatalf("expected non-nil BufferPool on proxy")
+	}
+
+	srv := NewHTTPServer(nil, config.HTTPConfig{Host: "127.0.0.1", Port: 3789})
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/local/ws?target=local&fps=30", nil)
+	if !srv.proxyToRemoteDesktop(rec, req, upstream.URL, "/ws/desktop/v2") {
+		t.Fatalf("expected proxyToRemoteDesktop to forward request")
+	}
+	if rec.Code != http.StatusOK || rec.Body.String() != "proxied-ok" {
+		t.Fatalf("unexpected proxied response: status=%d body=%q", rec.Code, rec.Body.String())
+	}
+	if gotHop != "1" {
+		t.Fatalf("expected %s=1 forwarded upstream, got %q", desktopHopHeader, gotHop)
+	}
+	if gotPath != "/ws/desktop/v2" || gotQuery != "target=local&fps=30" {
+		t.Fatalf("unexpected upstream path/query: path=%q query=%q", gotPath, gotQuery)
+	}
+
+	// Loop-prevention: incoming hop header must block proxy.
+	recLoop := httptest.NewRecorder()
+	reqLoop := httptest.NewRequest(http.MethodGet, "/api/local/ws?target=local", nil)
+	reqLoop.Header.Set(desktopHopHeader, "1")
+	if srv.proxyToRemoteDesktop(recLoop, reqLoop, upstream.URL, "/ws/desktop/v2") {
+		t.Fatalf("expected hop header to block proxy loop")
+	}
+}
+
+func TestDesktopFrameRawFastPathAndCache(t *testing.T) {
+	fakeJPEG := bytes.Repeat([]byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46}, 128)
+	fc := &desktopFrameCache{entries: make(map[desktopFrameCacheKey]*cachedDesktopFrame)}
+	key := desktopFrameCacheKey{target: "local", maxDim: 1280, quality: 75}
+
+	var captures atomic.Int64
+	fetch := func(ctx context.Context) (*cachedDesktopFrame, error) {
+		captures.Add(1)
+		time.Sleep(10 * time.Millisecond)
+		return newCachedDesktopFrameFromRawJPEG(fakeJPEG, time.Now().UnixNano()), nil
+	}
+
+	// 16 concurrent callers coalesce via singleflight.
+	var wg sync.WaitGroup
+	var frames [16]*cachedDesktopFrame
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			f, err := fc.getOrFetch(context.Background(), key, fetch)
+			if err != nil {
+				t.Errorf("getOrFetch error: %v", err)
+				return
+			}
+			frames[idx] = f
+		}(i)
+	}
+	wg.Wait()
+	if got := captures.Load(); got != 1 {
+		t.Fatalf("expected 1 coalesced capture, got %d", got)
+	}
+
+	// Fresh cache hit serves directly from RAM (<0.2ms).
+	start := time.Now()
+	hit, err := fc.getOrFetch(context.Background(), key, fetch)
+	elapsed := time.Since(start)
+	if err != nil || hit == nil {
+		t.Fatalf("expected cache hit, got err=%v", err)
+	}
+	if got := captures.Load(); got != 1 {
+		t.Fatalf("expected cache hit without new capture, got %d", got)
+	}
+	if elapsed > 2*time.Millisecond {
+		t.Fatalf("expected sub-millisecond RAM cache hit, took %v", elapsed)
+	}
+
+	// 1) raw=1 query param writes raw image/jpeg.
+	recRaw := httptest.NewRecorder()
+	reqRaw := httptest.NewRequest(http.MethodGet, "/api/desktop/frame?target=local&raw=1", nil)
+	writeDesktopFrameResponse(recRaw, reqRaw, hit)
+	if ct := recRaw.Header().Get("Content-Type"); ct != "image/jpeg" {
+		t.Fatalf("expected Content-Type image/jpeg for raw=1, got %q", ct)
+	}
+	if !bytes.Equal(recRaw.Body.Bytes(), fakeJPEG) {
+		t.Fatalf("raw=1 JPEG body mismatch: got %d bytes, want %d", recRaw.Body.Len(), len(fakeJPEG))
+	}
+
+	// 2) Accept: image/jpeg writes raw image/jpeg.
+	recAccept := httptest.NewRecorder()
+	reqAccept := httptest.NewRequest(http.MethodGet, "/api/desktop/frame?target=local", nil)
+	reqAccept.Header.Set("Accept", "image/jpeg")
+	writeDesktopFrameResponse(recAccept, reqAccept, hit)
+	if ct := recAccept.Header().Get("Content-Type"); ct != "image/jpeg" {
+		t.Fatalf("expected Content-Type image/jpeg for Accept header, got %q", ct)
+	}
+	if !bytes.Equal(recAccept.Body.Bytes(), fakeJPEG) {
+		t.Fatalf("Accept image/jpeg body mismatch")
+	}
+
+	// 3) Default JSON format remains 100% backward-compatible.
+	recJSON := httptest.NewRecorder()
+	reqJSON := httptest.NewRequest(http.MethodGet, "/api/desktop/frame?target=local", nil)
+	writeDesktopFrameResponse(recJSON, reqJSON, hit)
+	if ct := recJSON.Header().Get("Content-Type"); ct != "application/json" {
+		t.Fatalf("expected Content-Type application/json by default, got %q", ct)
+	}
+	var decoded desktop.FrameResult
+	if err := json.Unmarshal(recJSON.Body.Bytes(), &decoded); err != nil {
+		t.Fatalf("failed to decode default JSON frame: %v", err)
+	}
+	rawFromJSON, err := base64.StdEncoding.DecodeString(decoded.JPEGBase64)
+	if err != nil || !bytes.Equal(rawFromJSON, fakeJPEG) {
+		t.Fatalf("default JSON jpegBase64 mismatch: err=%v", err)
+	}
+
+	// 4) Stale-while-revalidate: age entry past fresh TTL (80ms) but within stale TTL (400ms).
+	hit.capturedAt = time.Now().Add(-150 * time.Millisecond).UnixNano()
+	swrFrame, err := fc.getOrFetch(context.Background(), key, fetch)
+	if err != nil || swrFrame != hit {
+		t.Fatalf("expected immediate stale entry during SWR window")
+	}
+	// Wait briefly for background refresh to complete.
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) && captures.Load() < 2 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := captures.Load(); got != 2 {
+		t.Fatalf("expected SWR background refresh to trigger 2nd capture, got %d", got)
+	}
+}
+
+func BenchmarkShouldFallbackToRemoteDesktop(b *testing.B) {
+	orig := listDesktopPermissionsFunc
+	b.Cleanup(func() {
+		listDesktopPermissionsFunc = orig
+		InvalidateLocalDesktopPermissionsCache()
+	})
+	InvalidateLocalDesktopPermissionsCache()
+
+	listDesktopPermissionsFunc = func(ctx context.Context) (*desktop.PermissionsResponse, error) {
+		return &desktop.PermissionsResponse{
+			Items: []desktop.PermissionItem{
+				{ID: "screen_recording", Status: "denied"},
+				{ID: "accessibility", Status: "granted"},
+			},
+		}, nil
+	}
+
+	srv := NewHTTPServer(nil, config.HTTPConfig{Host: "127.0.0.1", Port: 3789})
+	ctx := context.Background()
+	// Warm the 3s TTL cache.
+	_ = srv.shouldFallbackToRemoteDesktop(ctx, true, false)
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if !srv.shouldFallbackToRemoteDesktop(ctx, true, false) {
+			b.Fatal("expected fallback=true")
+		}
+	}
+}
+
+func BenchmarkFallbackProxyHTTP(b *testing.B) {
+	payload := bytes.Repeat([]byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46}, 8192) // 64KB JPEG
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write(payload)
+	}))
+	defer upstream.Close()
+
+	srv := NewHTTPServer(nil, config.HTTPConfig{Host: "127.0.0.1", Port: 3789})
+
+	// Warm proxy cache and keep-alive pool.
+	warmRec := httptest.NewRecorder()
+	warmReq := httptest.NewRequest(http.MethodGet, "/api/desktop/frame?target=local&raw=1", nil)
+	if !srv.proxyToRemoteDesktop(warmRec, warmReq, upstream.URL, "/api/desktop/frame") {
+		b.Fatal("warm proxy failed")
+	}
+
+	b.SetBytes(int64(len(payload)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/desktop/frame?target=local&raw=1", nil)
+		if !srv.proxyToRemoteDesktop(rec, req, upstream.URL, "/api/desktop/frame") {
+			b.Fatal("proxy failed")
+		}
+		if rec.Code != http.StatusOK {
+			b.Fatalf("unexpected status: %d", rec.Code)
+		}
+	}
+}
+
+func BenchmarkDesktopFrameRawVsJSON(b *testing.B) {
+	// Realistic 100KB JPEG frame.
+	rawJPEG := bytes.Repeat([]byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46}, 12800)
+	b64 := base64.StdEncoding.EncodeToString(rawJPEG)
+
+	b.Run("RawJPEG_CachedHit", func(b *testing.B) {
+		fc := &desktopFrameCache{entries: make(map[desktopFrameCacheKey]*cachedDesktopFrame)}
+		key := desktopFrameCacheKey{target: "local", maxDim: 1280, quality: 75}
+		entry := newCachedDesktopFrameFromRawJPEG(rawJPEG, time.Now().Add(time.Hour).UnixNano())
+		fc.put(key, entry)
+		req := httptest.NewRequest(http.MethodGet, "/api/desktop/frame?target=local&raw=1", nil)
+
+		b.SetBytes(int64(len(rawJPEG)))
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			f, err := fc.getOrFetch(context.Background(), key, nil)
+			if err != nil {
+				b.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			writeDesktopFrameResponse(rec, req, f)
+		}
+	})
+
+	b.Run("JSON_CachedHit", func(b *testing.B) {
+		fc := &desktopFrameCache{entries: make(map[desktopFrameCacheKey]*cachedDesktopFrame)}
+		key := desktopFrameCacheKey{target: "local", maxDim: 1280, quality: 75}
+		entry := newCachedDesktopFrameFromResult(desktop.FrameResult{
+			JPEGBase64:  b64,
+			ImageWidth:  1280,
+			ImageHeight: 720,
+			Backend:     "cg",
+		}, time.Now().Add(time.Hour).UnixNano())
+		_, _ = entry.jsonPayload()
+		fc.put(key, entry)
+		req := httptest.NewRequest(http.MethodGet, "/api/desktop/frame?target=local", nil)
+
+		b.SetBytes(int64(len(entry.jsonBytes)))
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			f, err := fc.getOrFetch(context.Background(), key, nil)
+			if err != nil {
+				b.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			writeDesktopFrameResponse(rec, req, f)
+		}
+	})
+
+	b.Run("RawJPEG_FreshEncode", func(b *testing.B) {
+		req := httptest.NewRequest(http.MethodGet, "/api/desktop/frame?target=local&raw=1", nil)
+		b.SetBytes(int64(len(rawJPEG)))
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			f := newCachedDesktopFrameFromRawJPEG(rawJPEG, time.Now().UnixNano())
+			rec := httptest.NewRecorder()
+			writeDesktopFrameResponse(rec, req, f)
+		}
+	})
+
+	b.Run("JSON_FreshEncode", func(b *testing.B) {
+		req := httptest.NewRequest(http.MethodGet, "/api/desktop/frame?target=local", nil)
+		b.SetBytes(int64(len(rawJPEG)))
+		b.ReportAllocs()
+		b.ResetTimer()
+		for i := 0; i < b.N; i++ {
+			f := newCachedDesktopFrameFromRawJPEG(rawJPEG, time.Now().UnixNano())
+			rec := httptest.NewRecorder()
+			writeDesktopFrameResponse(rec, req, f)
+		}
+	})
 }

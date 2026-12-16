@@ -5,14 +5,217 @@ import (
 	"bot-hub/internal/hub"
 	"bot-hub/internal/protocol"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
+
+const (
+	desktopFrameCacheFreshTTL = 80 * time.Millisecond
+	desktopFrameCacheStaleTTL = 400 * time.Millisecond
+	desktopFrameCacheMaxSize  = 64
+)
+
+type desktopFrameCacheKey struct {
+	target   string
+	windowID string
+	maxDim   int
+	quality  int
+}
+
+type cachedDesktopFrame struct {
+	capturedAt int64
+	result     desktop.FrameResult
+
+	rawOnce sync.Once
+	rawJPEG []byte
+	rawErr  error
+
+	jsonOnce  sync.Once
+	jsonBytes []byte
+	jsonErr   error
+
+	refreshing atomic.Bool
+}
+
+func newCachedDesktopFrameFromResult(fr desktop.FrameResult, capturedAt int64) *cachedDesktopFrame {
+	return &cachedDesktopFrame{
+		capturedAt: capturedAt,
+		result:     fr,
+	}
+}
+
+func newCachedDesktopFrameFromRawJPEG(raw []byte, capturedAt int64) *cachedDesktopFrame {
+	f := &cachedDesktopFrame{
+		capturedAt: capturedAt,
+		rawJPEG:    raw,
+	}
+	f.rawOnce.Do(func() {})
+	return f
+}
+
+func (f *cachedDesktopFrame) rawBytes() ([]byte, error) {
+	f.rawOnce.Do(func() {
+		if len(f.rawJPEG) > 0 || f.result.JPEGBase64 == "" {
+			return
+		}
+		f.rawJPEG, f.rawErr = base64.StdEncoding.DecodeString(f.result.JPEGBase64)
+	})
+	return f.rawJPEG, f.rawErr
+}
+
+func (f *cachedDesktopFrame) jsonPayload() ([]byte, error) {
+	f.jsonOnce.Do(func() {
+		res := f.result
+		if res.JPEGBase64 == "" && len(f.rawJPEG) > 0 {
+			res.JPEGBase64 = base64.StdEncoding.EncodeToString(f.rawJPEG)
+		}
+		f.jsonBytes, f.jsonErr = json.Marshal(res)
+	})
+	return f.jsonBytes, f.jsonErr
+}
+
+type desktopFrameCache struct {
+	mu      sync.RWMutex
+	entries map[desktopFrameCacheKey]*cachedDesktopFrame
+	sf      singleflightGroup[desktopFrameCacheKey, *cachedDesktopFrame]
+}
+
+var serverFrameCaches sync.Map // map[*HTTPServer]*desktopFrameCache
+
+func (s *HTTPServer) frameCache() *desktopFrameCache {
+	if v, ok := serverFrameCaches.Load(s); ok {
+		return v.(*desktopFrameCache)
+	}
+	fc := &desktopFrameCache{
+		entries: make(map[desktopFrameCacheKey]*cachedDesktopFrame, 8),
+	}
+	actual, _ := serverFrameCaches.LoadOrStore(s, fc)
+	return actual.(*desktopFrameCache)
+}
+
+func (c *desktopFrameCache) put(key desktopFrameCacheKey, entry *cachedDesktopFrame) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.entries) >= desktopFrameCacheMaxSize {
+		var oldestKey desktopFrameCacheKey
+		var oldestTime int64 = math.MaxInt64
+		for k, v := range c.entries {
+			if v.capturedAt < oldestTime {
+				oldestTime = v.capturedAt
+				oldestKey = k
+			}
+		}
+		delete(c.entries, oldestKey)
+	}
+	c.entries[key] = entry
+}
+
+func (c *desktopFrameCache) getOrFetch(
+	ctx context.Context,
+	key desktopFrameCacheKey,
+	fetch func(context.Context) (*cachedDesktopFrame, error),
+) (*cachedDesktopFrame, error) {
+	now := time.Now().UnixNano()
+	c.mu.RLock()
+	entry := c.entries[key]
+	c.mu.RUnlock()
+
+	if entry != nil {
+		age := time.Duration(now - entry.capturedAt)
+		if age <= desktopFrameCacheFreshTTL {
+			return entry, nil
+		}
+		if age <= desktopFrameCacheStaleTTL {
+			if entry.refreshing.CompareAndSwap(false, true) {
+				go func() {
+					defer entry.refreshing.Store(false)
+					bgCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+					defer cancel()
+					_, _, _ = c.sf.Do(bgCtx, key, func() (*cachedDesktopFrame, error) {
+						fresh, err := fetch(bgCtx)
+						if err != nil || fresh == nil {
+							return nil, err
+						}
+						c.put(key, fresh)
+						return fresh, nil
+					})
+				}()
+			}
+			return entry, nil
+		}
+	}
+
+	fresh, err, _ := c.sf.Do(ctx, key, func() (*cachedDesktopFrame, error) {
+		c.mu.RLock()
+		cur := c.entries[key]
+		c.mu.RUnlock()
+		if cur != nil && time.Duration(time.Now().UnixNano()-cur.capturedAt) <= desktopFrameCacheFreshTTL {
+			return cur, nil
+		}
+		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 12*time.Second)
+		defer cancel()
+		res, err := fetch(fctx)
+		if err != nil || res == nil {
+			return nil, err
+		}
+		c.put(key, res)
+		return res, nil
+	})
+	return fresh, err
+}
+
+func wantsRawJPEG(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if raw := strings.TrimSpace(r.URL.Query().Get("raw")); raw == "1" || strings.EqualFold(raw, "true") {
+		return true
+	}
+	return strings.Contains(strings.ToLower(r.Header.Get("Accept")), "image/jpeg")
+}
+
+func writeDesktopFrameResponse(w http.ResponseWriter, r *http.Request, frame *cachedDesktopFrame) {
+	if wantsRawJPEG(r) {
+		raw, err := frame.rawBytes()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to decode frame jpeg"})
+			return
+		}
+		h := w.Header()
+		h.Set("Content-Type", "image/jpeg")
+		h.Set("Cache-Control", "no-store")
+		h.Set("Content-Length", strconv.Itoa(len(raw)))
+		if frame.result.ImageWidth > 0 {
+			h.Set("X-Frame-Width", strconv.Itoa(frame.result.ImageWidth))
+		}
+		if frame.result.ImageHeight > 0 {
+			h.Set("X-Frame-Height", strconv.Itoa(frame.result.ImageHeight))
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(raw)
+		return
+	}
+	payload, err := frame.jsonPayload()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to encode frame json"})
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", "application/json")
+	h.Set("Cache-Control", "no-store")
+	h.Set("Content-Length", strconv.Itoa(len(payload)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(payload)
+}
 
 func (s *HTTPServer) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	target := s.resolveDesktopTarget(r, "")
@@ -22,20 +225,35 @@ func (s *HTTPServer) handleDesktopFrame(w http.ResponseWriter, r *http.Request) 
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
 	selfHostID := s.selfHostID()
+	cacheKey := desktopFrameCacheKey{
+		target:   target,
+		windowID: winID,
+		maxDim:   maxDim,
+		quality:  quality,
+	}
 	if spec.IsLocalFor(selfHostID) {
 		eng, err := s.localDeskPool().ForSlot(spec.VirtualSlot)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		fr, err := eng.Frame(ctx, winID, maxDim, quality)
-		if err != nil {
-			if spec.VirtualSlot == "" {
-				if fallbackFr, ok := s.tryFallbackRemoteDesktopFrame(ctx, r, maxDim, quality); ok {
-					writeJSON(w, http.StatusOK, fallbackFr)
-					return
+		hasHop := hasDesktopHopHeader(r)
+		frame, err := s.frameCache().getOrFetch(ctx, cacheKey, func(fctx context.Context) (*cachedDesktopFrame, error) {
+			fr, err := eng.Frame(fctx, winID, maxDim, quality)
+			if err != nil {
+				if spec.VirtualSlot == "" {
+					if raw, ok := s.tryFallbackRemoteDesktopFrameRawWithHop(fctx, hasHop, maxDim, quality); ok {
+						return newCachedDesktopFrameFromRawJPEG(raw, time.Now().UnixNano()), nil
+					}
 				}
+				return nil, err
 			}
+			if fr == nil {
+				return newCachedDesktopFrameFromResult(desktop.FrameResult{}, time.Now().UnixNano()), nil
+			}
+			return newCachedDesktopFrameFromResult(*fr, time.Now().UnixNano()), nil
+		})
+		if err != nil {
 			status, payload := http.StatusBadRequest, map[string]any{"error": err.Error()}
 			if desktop.IsScreenRecordingDeniedError(err) {
 				status, payload["code"] = http.StatusForbidden, "screen_recording_denied"
@@ -43,17 +261,23 @@ func (s *HTTPServer) handleDesktopFrame(w http.ResponseWriter, r *http.Request) 
 			writeJSON(w, status, payload)
 			return
 		}
-		writeJSON(w, http.StatusOK, fr)
+		writeDesktopFrameResponse(w, r, frame)
 		return
 	}
 	if spec.IsPeerHost(selfHostID) {
-		q := url.Values{}
-		zzIf(spec.VirtualSlot != "", func() { q.Set("slot", spec.VirtualSlot) })
-		zzIf(winID != "", func() { q.Set("windowId", winID) })
-		zzIf(maxDim > 0, func() { q.Set("maxDim", strconv.Itoa(maxDim)) })
-		zzIf(quality > 0, func() { q.Set("quality", strconv.Itoa(quality)) })
-		var fr desktop.FrameResult
-		if err := s.callPeerDesktopJSON(ctx, spec.HostID, http.MethodGet, "/api/peer/desktop/frame?"+q.Encode(), nil, &fr); err != nil {
+		frame, err := s.frameCache().getOrFetch(ctx, cacheKey, func(fctx context.Context) (*cachedDesktopFrame, error) {
+			q := url.Values{}
+			zzIf(spec.VirtualSlot != "", func() { q.Set("slot", spec.VirtualSlot) })
+			zzIf(winID != "", func() { q.Set("windowId", winID) })
+			zzIf(maxDim > 0, func() { q.Set("maxDim", strconv.Itoa(maxDim)) })
+			zzIf(quality > 0, func() { q.Set("quality", strconv.Itoa(quality)) })
+			var fr desktop.FrameResult
+			if err := s.callPeerDesktopJSON(fctx, spec.HostID, http.MethodGet, "/api/peer/desktop/frame?"+q.Encode(), nil, &fr); err != nil {
+				return nil, err
+			}
+			return newCachedDesktopFrameFromResult(fr, time.Now().UnixNano()), nil
+		})
+		if err != nil {
 			status, payload := http.StatusBadRequest, map[string]any{"error": err.Error()}
 			var pe *peerHTTPError
 			if errors.As(err, &pe) && pe.Status >= 400 {
@@ -63,15 +287,21 @@ func (s *HTTPServer) handleDesktopFrame(w http.ResponseWriter, r *http.Request) 
 			writeJSON(w, status, payload)
 			return
 		}
-		writeJSON(w, http.StatusOK, fr)
+		writeDesktopFrameResponse(w, r, frame)
 		return
 	}
 	if status, msg, reqCap, ok := s.checkRemoteDesktopCapability(spec.NodeID, spec.VirtualSlot, ""); !ok {
 		writeNodeUpgradeErr(w, status, msg, reqCap)
 		return
 	}
-	var fr desktop.FrameResult
-	if err := s.callRemoteDesktop(ctx, spec.NodeID, "desktop_frame", withSlotArg(map[string]any{"windowId": winID, "maxDim": maxDim, "quality": quality}, spec.VirtualSlot), 10*time.Second, &fr); err != nil {
+	frame, err := s.frameCache().getOrFetch(ctx, cacheKey, func(fctx context.Context) (*cachedDesktopFrame, error) {
+		var fr desktop.FrameResult
+		if err := s.callRemoteDesktop(fctx, spec.NodeID, "desktop_frame", withSlotArg(map[string]any{"windowId": winID, "maxDim": maxDim, "quality": quality}, spec.VirtualSlot), 10*time.Second, &fr); err != nil {
+			return nil, err
+		}
+		return newCachedDesktopFrameFromResult(fr, time.Now().UnixNano()), nil
+	})
+	if err != nil {
 		status, payload := http.StatusBadRequest, map[string]any{"error": err.Error()}
 		if desktop.IsScreenRecordingDeniedError(err) {
 			status, payload["code"] = http.StatusForbidden, "screen_recording_denied"
@@ -79,7 +309,7 @@ func (s *HTTPServer) handleDesktopFrame(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, status, payload)
 		return
 	}
-	writeJSON(w, http.StatusOK, fr)
+	writeDesktopFrameResponse(w, r, frame)
 }
 func (s *HTTPServer) handleDesktopInput(w http.ResponseWriter, r *http.Request) {
 	var body struct {
