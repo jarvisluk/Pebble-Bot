@@ -9,8 +9,7 @@ export function initFeaturesCarousel() {
   if (!trackEls.length) return;
 
   const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const coarseQuery = window.matchMedia ? window.matchMedia('(pointer: coarse)') : null;
-  const isNativeTouchMode = () => window.innerWidth <= 768 || Boolean(coarseQuery && coarseQuery.matches);
+  const isCompactViewport = () => window.innerWidth <= 768;
 
   const rows = trackEls.map((el, rowIdx) => {
     const origCards = Array.from(el.querySelectorAll('.carousel-card'));
@@ -25,7 +24,8 @@ export function initFeaturesCarousel() {
       el,
       origCards,
       clones,
-      speed: rowIdx === 0 ? 38 : -34,
+      desktopSpeed: rowIdx === 0 ? 38 : -34,
+      mobileSpeed: rowIdx === 0 ? 26 : -22,
       loopWidth: 0,
       floatScroll: 0,
       manualAnimRaf: 0,
@@ -35,21 +35,11 @@ export function initFeaturesCarousel() {
   const primaryRow = rows[0];
   if (!primaryRow.origCards.length) return;
 
-  function syncCloneVisibility() {
-    const nativeTouch = isNativeTouchMode();
-    rows.forEach((row) => {
-      row.clones.forEach((clone) => {
-        clone.hidden = nativeTouch;
-        clone.style.display = nativeTouch ? 'none' : '';
-      });
-    });
+  function getRowSpeed(row) {
+    return isCompactViewport() ? row.mobileSpeed : row.desktopSpeed;
   }
 
   function measureRow(row) {
-    if (isNativeTouchMode()) {
-      row.loopWidth = 0;
-      return;
-    }
     if (row.clones[0] && row.origCards[0]) {
       row.loopWidth = row.clones[0].offsetLeft - row.origCards[0].offsetLeft;
     }
@@ -97,16 +87,9 @@ export function initFeaturesCarousel() {
     if (!dots.length || !primaryRow.origCards.length) return;
     const el = primaryRow.el;
     const baseOffset = primaryRow.origCards[0].offsetLeft;
-    const nativeTouch = isNativeTouchMode();
-
-    if (nativeTouch && el.scrollWidth > el.clientWidth + 4 && el.scrollLeft + el.clientWidth >= el.scrollWidth - 4) {
-      const lastIdx = primaryRow.origCards.length - 1;
-      dots.forEach((dot, idx) => dot.classList.toggle('active', idx === lastIdx));
-      return;
-    }
 
     const normLeft =
-      !nativeTouch && primaryRow.loopWidth > 0
+      primaryRow.loopWidth > 0
         ? normalizeRow(primaryRow, el.scrollLeft) + baseOffset
         : el.scrollLeft + baseOffset;
 
@@ -126,15 +109,6 @@ export function initFeaturesCarousel() {
     if (row.manualAnimRaf) cancelAnimationFrame(row.manualAnimRaf);
     row.manualAnimRaf = 0;
     measureRow(row);
-
-    if (isNativeTouchMode()) {
-      const maxScroll = Math.max(0, row.el.scrollWidth - row.el.clientWidth);
-      const clamped = Math.max(0, Math.min(maxScroll, targetX));
-      row.el.scrollTo({ left: clamped, behavior: reduced ? 'auto' : 'smooth' });
-      row.floatScroll = clamped;
-      if (row === primaryRow) syncDots();
-      return;
-    }
 
     const startX = row.el.scrollLeft;
     const dist = targetX - startX;
@@ -167,10 +141,6 @@ export function initFeaturesCarousel() {
     rows.forEach((row) => {
       measureRow(row);
       const step = Math.round((row.origCards[0]?.getBoundingClientRect().width || 340) + 14);
-      if (isNativeTouchMode()) {
-        glideRowTo(row, row.el.scrollLeft + dir * step);
-        return;
-      }
       let target = row.el.scrollLeft + dir * step;
       if (row.loopWidth > 0 && target < 0) {
         row.el.scrollLeft += row.loopWidth;
@@ -194,21 +164,19 @@ export function initFeaturesCarousel() {
         if (!t) return;
         touchStartX = t.clientX;
         touchStartY = t.clientY;
-        if (!isNativeTouchMode()) {
-          pauseForCooldown();
-        }
+        row.floatScroll = normalizeRow(row, row.el.scrollLeft);
+        pauseForCooldown();
       },
       { passive: true },
     );
     row.el.addEventListener(
       'touchmove',
       (e) => {
-        if (isNativeTouchMode()) return;
         const t = e.touches[0];
         if (!t) return;
         const dx = Math.abs(t.clientX - touchStartX);
         const dy = Math.abs(t.clientY - touchStartY);
-        if (dx > 8 && dx > dy * 1.3) {
+        if (dx > 6 && dx > dy * 1.15) {
           pointerDown = true;
           pauseForCooldown();
         }
@@ -218,14 +186,13 @@ export function initFeaturesCarousel() {
     row.el.addEventListener(
       'wheel',
       (e) => {
-        if (isNativeTouchMode()) return;
         const ax = Math.abs(e.deltaX);
         const ay = Math.abs(e.deltaY);
         const isHorizontal = (ax > 6 && ax > ay * 1.4) || (e.shiftKey && ay > 4);
         if (isHorizontal) {
           pauseForCooldown();
           rows.forEach((r) => {
-            r.floatScroll = r.el.scrollLeft;
+            r.floatScroll = normalizeRow(r, r.el.scrollLeft);
           });
         }
       },
@@ -248,11 +215,6 @@ export function initFeaturesCarousel() {
         if (syncRaf) return;
         syncRaf = requestAnimationFrame(() => {
           syncRaf = 0;
-          if (isNativeTouchMode()) {
-            row.floatScroll = row.el.scrollLeft;
-            if (row === primaryRow) syncDots();
-            return;
-          }
           if (!row.manualAnimRaf && (pointerDown || performance.now() < resumeAt)) {
             row.floatScroll = normalizeRow(row, row.el.scrollLeft);
             if (row.loopWidth > 0 && (row.el.scrollLeft >= row.loopWidth || row.el.scrollLeft < 0)) {
@@ -273,7 +235,7 @@ export function initFeaturesCarousel() {
     if (!pointerDown) return;
     pointerDown = false;
     rows.forEach((row) => {
-      row.floatScroll = row.el.scrollLeft;
+      row.floatScroll = normalizeRow(row, row.el.scrollLeft);
     });
     pauseForCooldown();
   };
@@ -283,10 +245,12 @@ export function initFeaturesCarousel() {
   window.addEventListener(
     'resize',
     () => {
-      syncCloneVisibility();
       rows.forEach((row) => {
         measureRow(row);
-        row.floatScroll = isNativeTouchMode() ? row.el.scrollLeft : normalizeRow(row, row.el.scrollLeft);
+        row.floatScroll = normalizeRow(row, row.el.scrollLeft);
+        if (row.loopWidth > 0) {
+          row.el.scrollLeft = row.floatScroll;
+        }
       });
       syncDots();
     },
@@ -296,12 +260,12 @@ export function initFeaturesCarousel() {
   function autoTick(now) {
     const dt = Math.min(0.05, Math.max(0, (now - lastFrameAt) / 1000));
     lastFrameAt = now;
-    if (!reduced && !isNativeTouchMode() && !pointerDown && now >= resumeAt) {
+    if (!reduced && !pointerDown && now >= resumeAt) {
       const ramp = Math.min(1, (now - resumeAt) / RESUME_RAMP_MS);
       const speedFactor = ramp * ramp * (3 - 2 * ramp);
       rows.forEach((row) => {
         if (row.loopWidth > 0 && !row.manualAnimRaf) {
-          row.floatScroll = normalizeRow(row, row.floatScroll + row.speed * speedFactor * dt);
+          row.floatScroll = normalizeRow(row, row.floatScroll + getRowSpeed(row) * speedFactor * dt);
           row.el.scrollLeft = row.floatScroll;
         }
       });
@@ -310,15 +274,13 @@ export function initFeaturesCarousel() {
   }
 
   requestAnimationFrame(() => {
-    syncCloneVisibility();
-    const nativeTouch = isNativeTouchMode();
     rows.forEach((row, idx) => {
       measureRow(row);
-      if (!nativeTouch && idx === 1 && row.loopWidth > 0) {
+      if (idx === 1 && row.loopWidth > 0) {
         row.floatScroll = Math.round(row.loopWidth * 0.45);
         row.el.scrollLeft = row.floatScroll;
       } else {
-        row.floatScroll = row.el.scrollLeft;
+        row.floatScroll = normalizeRow(row, row.el.scrollLeft);
       }
     });
     syncDots();
