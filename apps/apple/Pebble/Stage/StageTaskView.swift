@@ -441,7 +441,6 @@ struct StageTaskView: View {
                     expandResetTask?.cancel()
                     expandResetTask = nil; isExpandingHistory = false
                 }
-                .hubStabilizeLiveResize(alignment: .center)
                 .hubFloatingComposerBar(isPresented: !err.isEmpty || t?.canAcceptMessages == true, fadeColor: p.page) {
                     let canCompose = t?.canAcceptMessages == true; let showErrBanner = !err.isEmpty
                     if showErrBanner || canCompose {
