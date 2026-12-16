@@ -763,15 +763,15 @@ func TestCacheDiagLogsColdTurnsAndPreExpiryWarmLifecycle(t *testing.T) {
 	tm2.fire()
 
 	entries := h.DiagLogs().Query(diaglog.QueryFilter{Category: "cache", Limit: 100}).Entries
-	var sawNewSession, sawProviderTTL, sawArmed, sawFired, sawCompleted, sawSkippedTTL bool
+	var sawNewSession, sawAutoCompacted, sawArmed, sawFired, sawCompleted, sawSkippedTTL bool
 	for _, e := range entries {
 		switch e.Message {
 		case "cold_turn":
 			if e.Fields["reason"] == "new_session" && e.Level == "info" {
 				sawNewSession = true
 			}
-			if e.Fields["reason"] == "provider_ttl_expired" && e.Level == "warn" {
-				sawProviderTTL = true
+			if e.Fields["reason"] == "auto_compacted" && e.Level == "info" {
+				sawAutoCompacted = true
 			}
 		case "pre_expiry_warm_armed":
 			if e.Level == "info" && e.Fields["ttl_sec"] == "300" && e.Fields["context_tokens"] != "" {
@@ -792,7 +792,7 @@ func TestCacheDiagLogsColdTurnsAndPreExpiryWarmLifecycle(t *testing.T) {
 		}
 	}
 	tbFailIf(t, !sawNewSession, "missing cold_turn(new_session) in cache diaglog: %+v", entries)
-	tbFailIf(t, !sawProviderTTL, "missing cold_turn(provider_ttl_expired) in cache diaglog: %+v", entries)
+	tbFailIf(t, !sawAutoCompacted, "missing cold_turn(auto_compacted) in cache diaglog: %+v", entries)
 	tbFailIf(t, !sawArmed, "missing pre_expiry_warm_armed in cache diaglog: %+v", entries)
 	tbFailIf(t, !sawFired, "missing pre_expiry_warm_fired in cache diaglog: %+v", entries)
 	tbFailIf(t, !sawCompleted, "missing pre_expiry_warm_completed in cache diaglog: %+v", entries)

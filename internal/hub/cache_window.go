@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"sort"
 	"strings"
@@ -579,6 +580,56 @@ func (h *Hub) recomputeAndUpsertProfile(target cachewindow.Target, markProbed bo
 	}
 	_ = h.store.UpsertCacheWindowProfile(cacheWindowProfileToState(prof, now))
 	h.InvalidateBotStatusCache("")
+}
+func (h *Hub) recomputeAllCacheWindowProfiles() {
+	if h == nil || h.store == nil {
+		return
+	}
+	profiles, err := h.store.ListCacheWindowProfiles()
+	if err != nil || len(profiles) == 0 {
+		return
+	}
+	now := h.now().UTC()
+	updatedAny := false
+	for _, sp := range profiles {
+		target := cachewindow.NormalizeTarget(sp.Harness, sp.Provider, sp.Model, "")
+		if target.Key() == "" {
+			continue
+		}
+		rows, err := h.store.ListCacheWindowObservations(sp.ProfileKey, 0)
+		if err != nil || len(rows) == 0 {
+			continue
+		}
+		obs := make([]cachewindow.Observation, 0, len(rows))
+		for _, row := range rows {
+			obs = append(obs, stateObsToCacheWindow(row))
+		}
+		prof := cachewindow.RecomputeProfileForTarget(target, obs, now)
+		prof.Key = sp.ProfileKey
+		if sp.Status == cachewindow.StatusProbed && prof.Status != cachewindow.StatusUnsupported && prof.LowerBoundSec > 0 {
+			prof.Status = cachewindow.StatusProbed
+			if prof.LastProbedAt.IsZero() && strings.TrimSpace(sp.LastProbedAt) != "" {
+				if ts, ok := parseTimestamp(sp.LastProbedAt); ok {
+					prof.LastProbedAt = ts
+				}
+			}
+		}
+		next := cacheWindowProfileToState(prof, now)
+		if next.Status == sp.Status &&
+			next.LowerBoundSec == sp.LowerBoundSec &&
+			next.UpperBoundSec == sp.UpperBoundSec &&
+			next.EstimatedTTLSec == sp.EstimatedTTLSec &&
+			next.SampleCount == sp.SampleCount &&
+			math.Abs(next.Confidence-sp.Confidence) < 1e-6 {
+			continue
+		}
+		if err := h.store.UpsertCacheWindowProfile(next); err == nil {
+			updatedAny = true
+		}
+	}
+	if updatedAny {
+		h.InvalidateBotStatusCache("")
+	}
 }
 func resolveProbeModelArg(harnessKind, provider, rawModel string) string {
 	rawModel, provider = strings.TrimSpace(rawModel), strings.TrimSpace(provider)

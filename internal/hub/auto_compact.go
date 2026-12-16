@@ -14,6 +14,11 @@ import (
 
 const autoCompactCooldownNormalTurns, autoCompactCooldownDegradedTurns, autoCompactFailureBackoff, autoCompactMinGrowthTokens, autoCompactMinReductionPct = 3, 5, 10 * time.Minute, 15000, 15
 const preExpiryWarmMaxLead = 120 * time.Second
+const (
+	preExpiryWarmBusyRetryDelay   = 15 * time.Second
+	preExpiryWarmBusyRetryMinLeft = 15 * time.Second
+	preExpiryWarmBusyRetryMargin  = 10 * time.Second
+)
 
 type hubTimer interface {
 	Stop() bool
@@ -288,6 +293,7 @@ type preExpiryWarmSpec struct {
 	turnCount     int
 	contextTokens int
 	sessionGen    uint64
+	expiresAt     time.Time
 }
 
 func (h *Hub) maybeArmPreExpiryWarmCompact(lane *botLane, bot config.BotConfig, sc *config.SessionContextConfig, sessionID, runtimeSessionID string, target cachewindow.Target, turnNum, actualContextTokens int, cacheTouchAt string, sessionTTL int, sessionGen uint64, doRotate, isSlashCmd, isCompactTurn bool) bool {
@@ -377,6 +383,7 @@ func (h *Hub) maybeArmPreExpiryWarmCompact(lane *botLane, bot config.BotConfig, 
 		turnCount:     turnNum,
 		contextTokens: actualContextTokens,
 		sessionGen:    sessionGen,
+		expiresAt:     expiresAt,
 	}
 	lane.preExpiryMu.Lock()
 	lane.preExpirySeq++
@@ -440,6 +447,7 @@ func (h *Hub) firePreExpiryWarmCompact(lane *botLane, spec preExpiryWarmSpec, se
 		return
 	}
 	if lane.busy.Load() || lane.compacting.Load() || lane.queued.Load() > 0 || lane.queuedUser.Load() > 0 || lane.autoCompactQueued.Load() {
+		h.schedulePreExpiryWarmBusyRetry(lane, spec)
 		logSkip("info", "lane_busy")
 		return
 	}
@@ -448,6 +456,7 @@ func (h *Hub) firePreExpiryWarmCompact(lane *botLane, spec preExpiryWarmSpec, se
 		return
 	}
 	if h.hasActiveBotSubtasks(spec.botID) {
+		h.schedulePreExpiryWarmBusyRetry(lane, spec)
 		logSkip("info", "lane_busy")
 		return
 	}
@@ -573,7 +582,154 @@ func (h *Hub) firePreExpiryWarmCompact(lane *botLane, spec preExpiryWarmSpec, se
 		if !h.now().Before(expiresAt) {
 			logSkip("warn", "ttl_missed")
 		} else {
+			spec.expiresAt = expiresAt
+			h.schedulePreExpiryWarmBusyRetry(lane, spec)
 			logSkip("info", "lane_busy")
 		}
+	}
+}
+
+func (h *Hub) schedulePreExpiryWarmBusyRetry(lane *botLane, spec preExpiryWarmSpec) bool {
+	if h == nil || lane == nil || spec.expiresAt.IsZero() || h.isHubClosed() || h.IsDraining() {
+		return false
+	}
+	if lane.sessionGen.Load() != spec.sessionGen {
+		return false
+	}
+	remaining := spec.expiresAt.Sub(h.now())
+	if remaining <= preExpiryWarmBusyRetryMinLeft {
+		return false
+	}
+	retryDelay := preExpiryWarmBusyRetryDelay
+	if maxDelay := remaining - preExpiryWarmBusyRetryMargin; retryDelay > maxDelay {
+		retryDelay = maxDelay
+	}
+	if retryDelay < 0 {
+		retryDelay = 0
+	}
+	lane.enqueueMu.Lock()
+	stopping := lane.stopping
+	lane.enqueueMu.Unlock()
+	if stopping || lane.sessionGen.Load() != spec.sessionGen {
+		return false
+	}
+	lane.preExpiryMu.Lock()
+	if lane.preExpiryTimer != nil {
+		lane.preExpiryMu.Unlock()
+		return false
+	}
+	lane.preExpirySeq++
+	retrySeq := lane.preExpirySeq
+	lane.preExpiryMu.Unlock()
+	timer := h.startTimer(retryDelay, func() {
+		h.firePreExpiryWarmCompact(lane, spec, retrySeq)
+	})
+	lane.preExpiryMu.Lock()
+	if lane.preExpirySeq == retrySeq && !h.isHubClosed() && lane.sessionGen.Load() == spec.sessionGen {
+		lane.preExpiryTimer = timer
+		lane.preExpirySessionID = spec.sessionID
+		lane.preExpiryMu.Unlock()
+		h.logCacheDiag("info", "pre_expiry_warm_retry_scheduled", map[string]string{
+			"bot":          spec.botID,
+			"session":      spec.sessionID,
+			"harness":      spec.harness,
+			"retry_in_sec": strconv.Itoa(int(retryDelay.Seconds())),
+		})
+		return true
+	}
+	lane.preExpiryMu.Unlock()
+	if timer != nil {
+		timer.Stop()
+	}
+	return false
+}
+
+func (h *Hub) rearmPreExpiryWarmForSession(lane *botLane, bot config.BotConfig, expectedSessionID string, expectedGen uint64) bool {
+	if h == nil || h.store == nil || lane == nil || h.isHubClosed() || h.IsDraining() {
+		return false
+	}
+	if lane.sessionGen.Load() != expectedGen {
+		return false
+	}
+	h.lanesMu.RLock()
+	sc := bot.EffectiveSessionContext(h.cfg)
+	h.lanesMu.RUnlock()
+	if !sc.IsPreExpiryWarmCompact() || !h.HarnessSupportsCompact(bot.Harness) {
+		return false
+	}
+	sess, ok := h.store.Get(bot.ID)
+	if !ok || sess.ID == "" || sess.Status != "active" {
+		return false
+	}
+	if expectedSessionID != "" && sess.ID != expectedSessionID {
+		return false
+	}
+	binding, hasBinding, _ := h.store.GetHarnessBinding(state.HarnessBindingOwnerSession, sess.ID, bot.Harness)
+	runtimeID := ""
+	if hasBinding && strings.TrimSpace(binding.RuntimeSessionID) != "" {
+		runtimeID = strings.TrimSpace(binding.RuntimeSessionID)
+	} else if strings.TrimSpace(sess.RuntimeSessionID) != "" && (strings.TrimSpace(sess.Harness) == "" || strings.EqualFold(strings.TrimSpace(sess.Harness), strings.TrimSpace(bot.Harness))) {
+		runtimeID = strings.TrimSpace(sess.RuntimeSessionID)
+	}
+	if runtimeID == "" {
+		return false
+	}
+	touchRaw := ""
+	if hasBinding && strings.TrimSpace(binding.LastCacheTouchAt) != "" {
+		touchRaw = strings.TrimSpace(binding.LastCacheTouchAt)
+	}
+	if touchRaw == "" {
+		touchRaw = strings.TrimSpace(sess.LastCacheTouchAt)
+	}
+	if touchRaw == "" {
+		return false
+	}
+	ctxTokens := sess.LastContextTokens
+	if ctxTokens <= 0 && hasBinding {
+		ctxTokens = binding.LastContextTokens
+	}
+	if ctxTokens <= 0 || ctxTokens < sc.EffectiveMinRotateTokens() {
+		return false
+	}
+	provider := sess.Provider
+	if hasBinding && strings.TrimSpace(binding.LastProvider) != "" {
+		provider = binding.LastProvider
+	}
+	liveModel := sess.Model
+	if hasBinding && strings.TrimSpace(binding.LastModel) != "" {
+		liveModel = binding.LastModel
+	}
+	target := cachewindow.NormalizeTarget(bot.Harness, provider, liveModel, bot.Model)
+	sessionTTL := 0
+	if hasBinding && binding.LastCacheTTLSec > 0 {
+		sessionTTL = binding.LastCacheTTLSec
+	}
+	if sessionMatchesTargetForTTL(sess, bot.Harness, target) && sess.LastCacheTTLSec > sessionTTL {
+		sessionTTL = sess.LastCacheTTLSec
+	}
+	return h.maybeArmPreExpiryWarmCompact(lane, bot, sc, sess.ID, runtimeID, target, sess.TurnCount, ctxTokens, touchRaw, sessionTTL, expectedGen, false, false, false)
+}
+
+func (h *Hub) restorePreExpiryWarmTimers() {
+	if h == nil || h.store == nil || h.isHubClosed() || h.IsDraining() {
+		return
+	}
+	type laneSnapshot struct {
+		lane *botLane
+		bot  config.BotConfig
+	}
+	h.lanesMu.RLock()
+	snaps := make([]laneSnapshot, 0, len(h.lanes))
+	for _, lane := range h.lanes {
+		if lane != nil {
+			snaps = append(snaps, laneSnapshot{lane: lane, bot: lane.bot})
+		}
+	}
+	h.lanesMu.RUnlock()
+	for _, snap := range snaps {
+		if snap.lane.busy.Load() || snap.lane.queued.Load() > 0 || snap.lane.compacting.Load() || snap.lane.autoCompactQueued.Load() {
+			continue
+		}
+		h.rearmPreExpiryWarmForSession(snap.lane, snap.bot, "", snap.lane.sessionGen.Load())
 	}
 }
