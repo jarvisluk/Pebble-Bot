@@ -1,6 +1,18 @@
 import SwiftUI
 struct SettingsGeneralTab: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @State private var notesExpanded = false; @State private var trashLoading = false; @State private var trashBusyId: String? = nil; @State private var pendingPurgeBot: TrashedBotSummary? = nil; @State private var showDebugLogs = false; @State private var diagUploading = false; @State private var diagUploadNotice = ""
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @State private var notesExpanded = false; @State private var trashLoading = false; @State private var trashLoaded = false; @State private var trashBusyId: String? = nil; @State private var pendingPurgeBot: TrashedBotSummary? = nil; @State private var showDebugLogs = false; @State private var diagUploading = false; @State private var diagUploadNotice = ""
+    private static let isoFractionalFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let isoBasicFormatter = ISO8601DateFormatter()
+    private static let checkedAtDateFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateStyle = .short
+        df.timeStyle = .short
+        return df
+    }()
     var body: some View {
         appearanceSection
         if hub.isConnected { messagingSection; primaryBotSection; botTrashSection }
@@ -59,7 +71,17 @@ struct SettingsGeneralTab: View {
                     }
                 }
             }
-        } header: { Text(hub.t("botTrashSection")) } footer: { if !hub.trashedBots.isEmpty { Text(hub.t("botTrashSubtitle")).font(AppFont.font(.caption)).foregroundStyle(p.mute) } }.task { trashLoading = true; _ = try? await hub.loadTrashedBots(); trashLoading = false }
+        } header: { Text(hub.t("botTrashSection")) } footer: { if !hub.trashedBots.isEmpty { Text(hub.t("botTrashSubtitle")).font(AppFont.font(.caption)).foregroundStyle(p.mute) } }.task {
+            guard !trashLoaded else { return }
+            let spinnerTask = Task {
+                try? await Task.sleep(for: .milliseconds(150))
+                if !Task.isCancelled && !trashLoaded { trashLoading = true }
+            }
+            _ = try? await hub.loadTrashedBots()
+            spinnerTask.cancel()
+            trashLoaded = true
+            trashLoading = false
+        }
     }
     private var messagingSection: some View { let mode = hub.settings?.defaultRunningSendMode == "queue" ? "queue" : "steer"; return Section { HubMenuPicker(title: hub.t("runningSendModeLabel"), selection: Binding(get: { mode }, set: { next in Task { try? await hub.setDefaultRunningSendMode(next) } }), options: [("steer", hub.t("runningSendModeSteer")), ("queue", hub.t("runningSendModeQueue"))]) } footer: { Text(mode == "queue" ? hub.t("runningSendModeQueueDesc") : hub.t("runningSendModeSteerDesc")).font(AppFont.font(.caption)).foregroundStyle(p.mute) } }
     private var appearanceSection: some View {
@@ -82,45 +104,15 @@ struct SettingsGeneralTab: View {
     @ViewBuilder private var updateSection: some View {
         let st = hub.updateStatus; let isApplying = st?.isApplying ?? false; let checking = hub.updateChecking || st?.state == "checking"; let hasUpdate = hub.effectiveHasUpdate; let canSelfUpdate = hub.supports("update.apply") && (st?.selfUpdateSupported ?? false); let latest = st?.latest; let checkedStr = formattedCheckedAt(st?.checkedAt); let autoCheck = st?.config.autoCheck ?? true; let autoFollowPeers = st?.config.autoFollowPeers ?? true; let interval = st?.config.interval ?? "6h"; let channel = st?.config.channel ?? "stable"
         Section {
-            let statusLabel: AnyView = {
-                if isApplying, let st {
-                    return AnyView(
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(updateApplyingText(st)).font(AppFont.font(.secondary)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
-                            if (st.state == "draining" || st.state == "waiting_idle"), let drain = st.drain, drain.pendingInputs > 0 { Text(hub.t("updateDrainingPendingInputs", ["count": drain.pendingInputs])).font(AppFont.font(.caption)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true) }
-                        }
-                    )
-                } else if hasUpdate, let latest { let verLabel = latest.tag.isEmpty ? "v\(latest.version)" : latest.tag; return AnyView(Tag(text: hub.t("updateAvailableTag", ["version": verLabel]), bg: p.sage, fg: p.sageInk)) } else if st?.state == "error" { return AnyView(Text(updateErrorText(st)).font(AppFont.font(.secondary)).foregroundStyle(p.danger).fixedSize(horizontal: false, vertical: true)) } else { return AnyView(Text(checkedStr.isEmpty ? hub.t("updateNeverChecked") : hub.t("updateUpToDate")).font(AppFont.font(.body)).foregroundStyle(p.text2)) }
-            }()
-            let statusAction: AnyView = {
-                if isApplying {
-                    if st?.state == "restarting" { return AnyView(ProgressView().controlSize(platformInlineProgressControlSize)) }
-                    return AnyView(
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(platformInlineProgressControlSize)
-                            Button(hub.t("updateCancelBtn")) {
-                                Task { await hub.cancelUpdate() }
-                            }
-                            .buttonStyle(.bordered).controlSize(platformControlSize)
-                        }
-                    )
-                } else if checking { return AnyView(ProgressView().controlSize(platformInlineProgressControlSize)) } else {
-                    return AnyView(
-                        Button {
-                            Task { await hub.checkForUpdates() }
-                        } label: { Text(hub.t("updateCheckBtn")).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text).frame(minHeight: platformMinHitTarget).contentShape(Rectangle()) }.buttonStyle(.borderless)
-                    )
-                }
-            }()
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
-                    statusLabel
+                    updateStatusLabel(st: st, isApplying: isApplying, hasUpdate: hasUpdate, checkedStr: checkedStr)
                     Spacer()
-                    statusAction
+                    updateStatusAction(st: st, isApplying: isApplying, checking: checking)
                 }
                 VStack(alignment: .leading, spacing: 8) {
-                    statusLabel
-                    statusAction
+                    updateStatusLabel(st: st, isApplying: isApplying, hasUpdate: hasUpdate, checkedStr: checkedStr)
+                    updateStatusAction(st: st, isApplying: isApplying, checking: checking)
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             if !isApplying && hasUpdate && canSelfUpdate {
@@ -155,7 +147,43 @@ struct SettingsGeneralTab: View {
         }
     }
     private func updateApplyingText(_ st: UpdateStatus) -> String { let ver: String; if let tv = st.targetVersion, !tv.isEmpty { ver = "v\(tv)" } else if let latest = st.latest { ver = latest.tag.isEmpty ? "v\(latest.version)" : latest.tag } else { ver = "" }; switch st.state { case "downloading": if let peer = st.sourcePeer, !peer.isEmpty { return hub.t("updateDownloadingFromPeer", ["version": ver, "peer": peer, "progress": st.progress ?? 0]) }; return hub.t("updateDownloading", ["version": ver, "progress": st.progress ?? 0]); case "verifying": return hub.t("updateVerifying", ["version": ver]); case "waiting_idle": let sec = max(st.drain?.idleSeconds ?? 0, 1); let active = max(st.drain?.total ?? 0, 0); if active > 0 { return hub.t("updateWaitingIdleBusy", ["count": active, "seconds": sec]) }; return hub.t("updateWaitingIdle", ["seconds": sec]); case "draining": return hub.t("updateDraining", ["count": max(st.drain?.total ?? 0, 0)]); case "restarting": return hub.t("updateRestarting"); default: return "" } }
-    private func updateErrorText(_ st: UpdateStatus?) -> String { switch st?.errorCode { case "rate_limited": return hub.t("updateErrRateLimited"); case "network_error": return hub.t("updateErrNetwork"); case "self_update_unsupported": return hub.t("updateErrUnsupported"); case "not_writable": return hub.t("updateErrNotWritable"); case "asset_not_found": return hub.t("updateErrAssetNotFound"); case "bundle_incompatible": return hub.t("updateErrBundleIncompatible"); case "peer_unavailable": return hub.t("updateErrPeerUnavailable"); case "checksum_mismatch": return hub.t("updateErrChecksum"); case "verify_failed": return hub.t("updateErrVerify"); case "drain_timeout": return hub.t("updateErrDrainTimeout"); case "apply_failed": return hub.t("updateErrApply"); case "local_update_forbidden": return hub.t("updateErrLocalForbidden"); case "invalid_local_artifact": return hub.t("updateErrInvalidLocal"); default: let msg = st?.error ?? ""; return msg.isEmpty ? hub.t("updateErrGeneric") : msg } }; private func formattedCheckedAt(_ iso: String?) -> String { guard let iso, !iso.isEmpty else { return "" }; let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; let date = f.date(from: iso) ?? ISO8601DateFormatter().date(from: iso); guard let date else { return iso }; let df = DateFormatter(); df.dateStyle = .short; df.timeStyle = .short; return df.string(from: date) }
+    @ViewBuilder private func updateStatusLabel(st: UpdateStatus?, isApplying: Bool, hasUpdate: Bool, checkedStr: String) -> some View {
+        if isApplying, let st {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(updateApplyingText(st)).font(AppFont.font(.secondary)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
+                if (st.state == "draining" || st.state == "waiting_idle"), let drain = st.drain, drain.pendingInputs > 0 { Text(hub.t("updateDrainingPendingInputs", ["count": drain.pendingInputs])).font(AppFont.font(.caption)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true) }
+            }
+        } else if hasUpdate, let latest = st?.latest {
+            let verLabel = latest.tag.isEmpty ? "v\(latest.version)" : latest.tag
+            Tag(text: hub.t("updateAvailableTag", ["version": verLabel]), bg: p.sage, fg: p.sageInk)
+        } else if st?.state == "error" {
+            Text(updateErrorText(st)).font(AppFont.font(.secondary)).foregroundStyle(p.danger).fixedSize(horizontal: false, vertical: true)
+        } else {
+            Text(checkedStr.isEmpty ? hub.t("updateNeverChecked") : hub.t("updateUpToDate")).font(AppFont.font(.body)).foregroundStyle(p.text2)
+        }
+    }
+    @ViewBuilder private func updateStatusAction(st: UpdateStatus?, isApplying: Bool, checking: Bool) -> some View {
+        if isApplying {
+            if st?.state == "restarting" {
+                ProgressView().controlSize(platformInlineProgressControlSize)
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(platformInlineProgressControlSize)
+                    Button(hub.t("updateCancelBtn")) {
+                        Task { await hub.cancelUpdate() }
+                    }
+                    .buttonStyle(.bordered).controlSize(platformControlSize)
+                }
+            }
+        } else if checking {
+            ProgressView().controlSize(platformInlineProgressControlSize)
+        } else {
+            Button {
+                Task { await hub.checkForUpdates() }
+            } label: { Text(hub.t("updateCheckBtn")).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text).frame(minHeight: platformMinHitTarget).contentShape(Rectangle()) }.buttonStyle(.borderless)
+        }
+    }
+    private func updateErrorText(_ st: UpdateStatus?) -> String { switch st?.errorCode { case "rate_limited": return hub.t("updateErrRateLimited"); case "network_error": return hub.t("updateErrNetwork"); case "self_update_unsupported": return hub.t("updateErrUnsupported"); case "not_writable": return hub.t("updateErrNotWritable"); case "asset_not_found": return hub.t("updateErrAssetNotFound"); case "bundle_incompatible": return hub.t("updateErrBundleIncompatible"); case "peer_unavailable": return hub.t("updateErrPeerUnavailable"); case "checksum_mismatch": return hub.t("updateErrChecksum"); case "verify_failed": return hub.t("updateErrVerify"); case "drain_timeout": return hub.t("updateErrDrainTimeout"); case "apply_failed": return hub.t("updateErrApply"); case "local_update_forbidden": return hub.t("updateErrLocalForbidden"); case "invalid_local_artifact": return hub.t("updateErrInvalidLocal"); default: let msg = st?.error ?? ""; return msg.isEmpty ? hub.t("updateErrGeneric") : msg } }; private func formattedCheckedAt(_ iso: String?) -> String { guard let iso, !iso.isEmpty else { return "" }; let date = Self.isoFractionalFormatter.date(from: iso) ?? Self.isoBasicFormatter.date(from: iso); guard let date else { return iso }; return Self.checkedAtDateFormatter.string(from: date) }
     private var diagnosticsSection: some View {
         Section {
             FlowLayout(spacing: 8) {

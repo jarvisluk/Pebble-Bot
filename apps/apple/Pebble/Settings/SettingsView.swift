@@ -7,19 +7,20 @@ struct SettingsView: View {
         switch tab { case .context: HubSegmentedPicker(selection: Binding(get: { router.contextSubTab }, set: { router.contextSubTab = $0 }), options: [(.policy, hub.t("ctxSubPolicy")), (.diagnostics, hub.t("ctxSubDiagnostics"))]); case .memory: HubSegmentedPicker(selection: Binding(get: { router.memorySubTab }, set: { router.memorySubTab = $0 }), options: [(.content, memoryCandidateCount > 0 ? "\(hub.t("memSubContent")) (\(memoryCandidateCount))" : hub.t("memSubContent")), (.engine, hub.t("memSubEngine"))]); case .vault: HubSegmentedPicker(selection: Binding(get: { router.vaultSubTab }, set: { router.vaultSubTab = $0 }), options: [(.credentials, hub.t("vaultSubCredentials")), (.bridge, hub.t("vaultSubBridge"))]); default: EmptyView() }
     }
     var body: some View {
-        let baseForm = Form {
+        Form {
             if !error.isEmpty { Section { StatusText(text: error) } }
             if !saved.isEmpty { Section { StatusText(text: saved, error: false) } }
             switch tab { case .general: SettingsGeneralTab(); case .models: SettingsModelsTab(error: $error, saved: $saved, confirm: $confirm); case .context: SettingsContextTab(error: $error, saved: $saved, confirm: $confirm); case .memory: SettingsMemoryTab(error: $error, saved: $saved, confirm: $confirm, candidateCountOut: $memoryCandidateCount); case .routines: SettingsRoutinesTab(error: $error, saved: $saved, confirm: $confirm); case .desktop: SettingsDesktopTab(error: $error, saved: $saved); case .remote: SettingsNetworkTab(error: $error, saved: $saved, confirm: $confirm); case .projects: SettingsProjectsTab(error: $error, saved: $saved, confirm: $confirm, selectedProjectId: $selectedProjectId, activeSheet: $activeProjectSheet); case .vault: SettingsVaultTab(error: $error, saved: $saved, confirm: $confirm) }
-        }.hubSettingsForm(topScrollFade: !hasSubTabs)
-        Group {
+        }
+        .hubSettingsForm(topScrollFade: false)
+        .animation(nil, value: tab)
+        .hubSafeAreaBar(edge: .top, fadeColor: p.page) {
             if hasSubTabs {
-                baseForm.hubSafeAreaBar(edge: .top, fadeColor: p.page) {
-                    subTabBar
-                        .padding(.horizontal, 16).padding(.vertical, 8).frame(maxWidth: 720).frame(maxWidth: .infinity)
-                }
-            } else { baseForm }
-        }.navigationTitle(hub.t(tab.titleKey)).inlineNavTitle().navigationDestination(item: $selectedProjectId) { id in ProjectDetailDestinationView(projectId: id, selectedProjectId: $selectedProjectId, activeSheet: $activeProjectSheet, error: $error, saved: $saved) }
+                subTabBar
+                    .padding(.horizontal, 16).padding(.vertical, 8).frame(minWidth: 240, maxWidth: 720).frame(maxWidth: .infinity)
+            }
+        }
+        .navigationTitle(hub.t(tab.titleKey)).inlineNavTitle().navigationDestination(item: $selectedProjectId) { id in ProjectDetailDestinationView(projectId: id, selectedProjectId: $selectedProjectId, activeSheet: $activeProjectSheet, error: $error, saved: $saved) }
         .sheet(item: $activeProjectSheet) { route in
             ProjectSheetContentView(route: route, selectedProjectId: $selectedProjectId, activeSheet: $activeProjectSheet, error: $error, saved: $saved)
             .hubSheetFrame(width: route.sheetSize.width, height: route.sheetSize.height)

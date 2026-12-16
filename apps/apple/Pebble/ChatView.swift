@@ -84,9 +84,9 @@ struct ChatView: View {
                         },
                         onStep: stepSearch,
                         onClose: closeSearch
-                    ).transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                    ).transition(.opacity)
                 }
-            }.animation(reduceMotion ? .easeOut(duration: 0.12) : .snappy(duration: 0.18, extraBounce: 0), value: searchPresented)
+            }.animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: searchPresented)
             thread(pal)
                 .overlay {
                     Group {
@@ -99,10 +99,10 @@ struct ChatView: View {
             }.sensoryFeedback(.selection, trigger: searchFeedbackSeq).sensoryFeedback(.impact(weight: .light), trigger: jumpLatestFeedbackSeq).onChange(of: botId) { oldBotId, nextBotId in
                 hub.clearActiveChat(ifMatching: oldBotId, owner: ObjectIdentifier(activeChatOwner))
                 hub.setActiveChat(nextBotId, owner: ObjectIdentifier(activeChatOwner))
-                sendErr = ""; previewMedia = nil; replyingTo = nil; selectTextMessage = nil; commands = hub.cachedCommands(for: nextBotId); pendingDrop = nil; chatDropTargeted = false; takeoverExpanded = false; expandedTakeoverId = nil; searchJump = nil; flashVisible = false
+                if !sendErr.isEmpty { sendErr = "" }; if previewMedia != nil { previewMedia = nil }; if replyingTo != nil { replyingTo = nil }; if selectTextMessage != nil { selectTextMessage = nil }; let nextCmds = hub.cachedCommands(for: nextBotId); if commands != nextCmds { commands = nextCmds }; if pendingDrop != nil { pendingDrop = nil }; if chatDropTargeted { chatDropTargeted = false }; if takeoverExpanded { takeoverExpanded = false }; if expandedTakeoverId != nil { expandedTakeoverId = nil }; if searchJump != nil { searchJump = nil }; if flashVisible { flashVisible = false }
                 resetSearch()
                 cancelJumpToLatest()
-                awayFromBottom = false; newSinceBaseline = nil; scrollCtl.didInitialScroll = false; scrollCtl.hasUserScrolledAway = false; scrollCtl.suppressAwayUntil = .distantPast; scrollCtl.syncBaselineIds = []; showSyncIndicator = false
+                if awayFromBottom { awayFromBottom = false }; if newSinceBaseline != nil { newSinceBaseline = nil }; scrollCtl.didInitialScroll = false; scrollCtl.hasUserScrolledAway = false; scrollCtl.suppressAwayUntil = .distantPast; if showSyncIndicator { showSyncIndicator = false }
                 resetHistoryWindow()
             }
             .task(id: "\(botId)-\(isSyncingMessages)-\(hub.isConnected)-\(list.isEmpty)") {
@@ -162,55 +162,19 @@ struct ChatView: View {
         } else if inDesktopSidebar { base } else {
             base
                 .navigationTitle("").inlineNavTitle()
-                .toolbar {
-                    ToolbarItem(placement: .principal) {
-                        Button {
-                            router.openBotInfo(botId)
-                        } label: { titleView }
-                        .buttonStyle(.plain)
-                        .contentShape(Capsule()).help(hub.t("botFullInfo")).accessibilityLabel(name).accessibilityHint(hub.t("botFullInfo"))
-                    }.hubSharedBackgroundHidden()
-                    ToolbarItemGroup(placement: .hubTrailing) {
-                        let hasUnread = router.hasUnreadLatestStage(botId); let subSummary = subBotHeaderSummary(hub.tasks[botId] ?? []); let latestTitle = (bot?.latestStage?.title ?? bot?.latestStage?.path ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let baseStageLabel = latestTitle.isEmpty ? hub.t("stageOpenWorkspace") : hub.t("stageLatestTab", ["title": latestTitle])
-                        let stageLabel = subSummary.blockedCount > 0
-                            ? "\(baseStageLabel) · \(hub.t("subBotBlockedCount", ["n": "\(subSummary.blockedCount)"]))"
-                            : (subSummary.runningCount > 0 ? "\(baseStageLabel) · \(hub.t("subBotRunningCount", ["n": "\(subSummary.runningCount)"]))" : baseStageLabel)
-                        if compact {
-                            if !hub.takeovers.isEmpty {
-                                Button { openBotDesktop() } label: {
-                                    ZStack(alignment: .topTrailing) {
-                                        Label(hub.t("remoteDesktop"), systemImage: "display").labelStyle(.iconOnly)
-                                        Circle().fill(p.busy).frame(width: 7, height: 7).offset(x: 2, y: -2)
-                                    }
-                                }.help(hub.t("remoteDesktop")).accessibilityLabel(hub.t("remoteDesktop")).accessibilityValue(hub.t("takeoverWaitingBadge"))
-                            } else {
-                                Button { router.openLatestStage(botId: botId, latestStage: bot?.latestStage) } label: { stageToolbarLabel(stageLabel: stageLabel, hasUnread: hasUnread, summary: subSummary) }.help(stageLabel).accessibilityLabel(stageLabel).accessibilityValue(hasUnread ? hub.t("markUnread") : "")
-                            }
-                            Menu {
-                                Button { openSearch() } label: { Label(hub.t("chatSearch"), systemImage: "magnifyingglass") }
-                                if !hub.takeovers.isEmpty {
-                                    Button { router.openLatestStage(botId: botId, latestStage: bot?.latestStage) } label: { Label(stageLabel, systemImage: "macwindow") }
-                                } else {
-                                    Button { openBotDesktop() } label: { Label(hub.t("remoteDesktop"), systemImage: "display") }
-                                }
-                                Button { toggleDetailPanel() } label: { Label(hub.t("rightPanelTitle"), systemImage: "list.bullet") }
-                                Button {
-                                    router.openBotInfo(botId)
-                                } label: { Label(hub.t("botFullInfo"), systemImage: "info.circle") }
-                            } label: { Label(hub.t("moreActions"), systemImage: "ellipsis") }
-                        } else {
-                            Button { toggleSearch() } label: { Label(hub.t("chatSearch"), systemImage: "magnifyingglass") }.help(hub.t("chatSearch")).accessibilityLabel(hub.t("chatSearch")).accessibilityIdentifier("chat.toolbar.search")
-                            Button { router.openLatestStage(botId: botId, latestStage: bot?.latestStage) } label: { stageToolbarLabel(stageLabel: stageLabel, hasUnread: hasUnread, summary: subSummary) }.help(stageLabel).accessibilityLabel(stageLabel).accessibilityValue(hasUnread ? hub.t("markUnread") : "")
-                            Button { openBotDesktop() } label: {
-                                ZStack(alignment: .topTrailing) {
-                                    Label(hub.t("remoteDesktop"), systemImage: "display").labelStyle(.iconOnly)
-                                    if !hub.takeovers.isEmpty { Circle().fill(p.busy).frame(width: 7, height: 7).offset(x: 2, y: -2) }
-                                }
-                            }.help(hub.t("remoteDesktopTitle")).accessibilityLabel(hub.t("remoteDesktop")).accessibilityValue(hub.takeovers.isEmpty ? "" : hub.t("takeoverWaitingBadge"))
-                            Button { toggleDetailPanel() } label: { Label(hub.t("rightPanelTitle"), systemImage: "list.bullet") }.help(hub.t("rightPanelTitle")).accessibilityIdentifier("chat.toolbar.detail")
-                        }
-                    }
-                }
+                .modifier(ChatWorkspaceToolbarModifier(
+                    botId: botId,
+                    name: name,
+                    compact: compact,
+                    titleView: titleView,
+                    stageToolbarLabel: { stageLabel, hasUnread, subSummary in
+                        stageToolbarLabel(stageLabel: stageLabel, hasUnread: hasUnread, summary: subSummary)
+                    },
+                    openSearch: openSearch,
+                    toggleSearch: toggleSearch,
+                    openBotDesktop: openBotDesktop,
+                    toggleDetailPanel: toggleDetailPanel
+                ))
         }
     }
     @ViewBuilder private func topBanners(_ pal: (accent: Color, text: Color, soft: Color)) -> some View {
@@ -418,7 +382,6 @@ struct ChatView: View {
                 }
                 botPendingCardsView(pal: pal)
                 QueuedTrayView(items: bot?.queuedItems ?? [], queuedCount: bot?.queued ?? 0, queueHeld: bot?.queueHeld == true, running: bot?.isBusy == true || bot?.isCompacting == true, supportsSteer: bot?.supportsSteer == true, accent: pal.accent, accentText: pal.text, soft: pal.soft, inSidebar: inDesktopSidebar, onResume: { try await hub.resumeBotQueue(botId) }, onSteerItem: { itemId in _ = try await hub.steerBotQueueItem(botId, itemId: itemId) }, onEditItem: { itemId, text in try await hub.updateBotQueueItem(botId, itemId: itemId, text: text) }, onDeleteItem: { itemId in try await hub.deleteBotQueueItem(botId, itemId: itemId) }, errText: $sendErr)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: (bot?.queued ?? 0) > 0 || !(bot?.queuedItems?.isEmpty ?? true) || bot?.queueHeld == true)
                 if !sendErr.isEmpty { StatusText(text: sendErr) }
                 if showSyncIndicator {
                     HStack(spacing: 6) {
@@ -539,8 +502,7 @@ struct ChatView: View {
                 ChatLiveTurnObserver(botId: botId) { oldLive, nextLive in handleLiveTurnChange(oldLive: oldLive, nextLive: nextLive) }
             }.onChange(of: botId) { _, _ in
                 scrollCtl.cancelAllTasks()
-                scrollCtl.isPinnedToBottom = true; scrollCtl.hasUserScrolledAway = false; scrollCtl.isUserScrolling = false; scrollCtl.didInitialScroll = false; scrollCtl.suppressAwayUntil = .distantPast; scrollCtl.syncBaselineIds = Set(list.compactMap { $0.id.isEmpty ? nil : $0.id }); showSyncIndicator = false
-                resetHistoryWindow()
+                scrollCtl.isPinnedToBottom = true; scrollCtl.hasUserScrolledAway = false; scrollCtl.isUserScrolling = false; scrollCtl.didInitialScroll = false; scrollCtl.suppressAwayUntil = .distantPast; scrollCtl.syncBaselineIds = Set(list.compactMap { $0.id.isEmpty ? nil : $0.id })
                 if let req = router.pendingChatScroll, req.botId == botId {
                     scrollCtl.didInitialScroll = true
                     applyPendingChatScroll()
@@ -697,7 +659,7 @@ struct ChatView: View {
     }
     private func resetHistoryWindow() {
         expandResetTask?.cancel()
-        expandResetTask = nil; isExpandingHistory = false; prependAnchor = nil; visibleRowLimit = ChatTimelineWindow.initialLimit
+        expandResetTask = nil; if isExpandingHistory { isExpandingHistory = false }; if prependAnchor != nil { prependAnchor = nil }; if visibleRowLimit != ChatTimelineWindow.initialLimit { visibleRowLimit = ChatTimelineWindow.initialLimit }
     }
     private func expandEarlierRows(totalCount: Int, contentHeight: Double, normalizedY: Double) {
         let nextLimit = ChatTimelineWindow.expandedLimit(currentLimit: visibleRowLimit, totalCount: totalCount); guard nextLimit > visibleRowLimit else { return }; isExpandingHistory = true; prependAnchor = HubScrollPrependAnchor(seq: (prependAnchor?.seq ?? 0) + 1, prevContentHeight: contentHeight, prevNormalizedY: normalizedY); visibleRowLimit = nextLimit
@@ -730,9 +692,7 @@ struct ChatView: View {
         }.frame(maxWidth: .infinity)
     }
     private func toggleDetailPanel() {
-        if compact || reduceMotion { router.detailOpen.toggle() } else {
-            withAnimation(.default) { router.detailOpen.toggle() }
-        }
+        router.detailOpen.toggle()
     }
     private func openSearch() {
         if !searchPresented { searchPresented = true }
@@ -764,7 +724,7 @@ struct ChatView: View {
             guard !Task.isCancelled, ChatSearchLogic.normalizedQuery(searchQuery) == q else { return }; searchHits = []; searchCurrent = -1; searchPhase = .failed
         }
     }
-    private func resetSearch() { searchQuery = ""; searchPresented = false; searchHits = []; searchPhase = .idle; searchCurrent = -1; searchResultsVisible = true; flashEntryId = nil }
+    private func resetSearch() { if !searchQuery.isEmpty { searchQuery = "" }; if searchPresented { searchPresented = false }; if !searchHits.isEmpty { searchHits = [] }; if searchPhase != .idle { searchPhase = .idle }; if searchCurrent != -1 { searchCurrent = -1 }; if !searchResultsVisible { searchResultsVisible = true }; if flashEntryId != nil { flashEntryId = nil } }
     private func stepSearch(_ direction: ChatSearchLogic.Direction) {
         let next = ChatSearchLogic.step(searchHits, loaded: searchLoadedIds, current: searchCurrent, direction: direction)
         if next >= 0 { jumpToSearchHit(next) }
@@ -862,3 +822,72 @@ private struct ChatLiveTurnObserver: View {
     }
 }
 extension ChatMessage: ChatSearchMessage {}
+
+private struct ChatWorkspaceToolbarModifier<TitleView: View, StageLabel: View>: ViewModifier {
+    @Environment(HubStore.self) private var hub
+    @Environment(Router.self) private var router
+    @Environment(\.palette) private var p
+    let botId: String
+    let name: String
+    let compact: Bool
+    let titleView: TitleView
+    let stageToolbarLabel: (String, Bool, SubBotHeaderSummary) -> StageLabel
+    let openSearch: () -> Void
+    let toggleSearch: () -> Void
+    let openBotDesktop: () -> Void
+    let toggleDetailPanel: () -> Void
+    private var bot: BotStatus? { hub.bots.first { $0.id == botId } }
+    func body(content: Content) -> some View {
+        content.toolbar {
+            if !router.inSettings {
+                ToolbarItem(placement: .principal) {
+                    Button {
+                        router.openBotInfo(botId)
+                    } label: { titleView }
+                    .buttonStyle(.plain)
+                    .contentShape(Capsule()).help(hub.t("botFullInfo")).accessibilityLabel(name).accessibilityHint(hub.t("botFullInfo"))
+                }.hubSharedBackgroundHidden()
+                ToolbarItemGroup(placement: .hubTrailing) {
+                    let hasUnread = router.hasUnreadLatestStage(botId); let subSummary = subBotHeaderSummary(hub.tasks[botId] ?? []); let latestTitle = (bot?.latestStage?.title ?? bot?.latestStage?.path ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let baseStageLabel = latestTitle.isEmpty ? hub.t("stageOpenWorkspace") : hub.t("stageLatestTab", ["title": latestTitle])
+                    let stageLabel = subSummary.blockedCount > 0
+                        ? "\(baseStageLabel) · \(hub.t("subBotBlockedCount", ["n": "\(subSummary.blockedCount)"]))"
+                        : (subSummary.runningCount > 0 ? "\(baseStageLabel) · \(hub.t("subBotRunningCount", ["n": "\(subSummary.runningCount)"]))" : baseStageLabel)
+                    if compact {
+                        if !hub.takeovers.isEmpty {
+                            Button { openBotDesktop() } label: {
+                                ZStack(alignment: .topTrailing) {
+                                    Label(hub.t("remoteDesktop"), systemImage: "display").labelStyle(.iconOnly)
+                                    Circle().fill(p.busy).frame(width: 7, height: 7).offset(x: 2, y: -2)
+                                }
+                            }.help(hub.t("remoteDesktop")).accessibilityLabel(hub.t("remoteDesktop")).accessibilityValue(hub.t("takeoverWaitingBadge"))
+                        } else {
+                            Button { router.openLatestStage(botId: botId, latestStage: bot?.latestStage) } label: { stageToolbarLabel(stageLabel, hasUnread, subSummary) }.help(stageLabel).accessibilityLabel(stageLabel).accessibilityValue(hasUnread ? hub.t("markUnread") : "")
+                        }
+                        Menu {
+                            Button { openSearch() } label: { Label(hub.t("chatSearch"), systemImage: "magnifyingglass") }
+                            if !hub.takeovers.isEmpty {
+                                Button { router.openLatestStage(botId: botId, latestStage: bot?.latestStage) } label: { Label(stageLabel, systemImage: "macwindow") }
+                            } else {
+                                Button { openBotDesktop() } label: { Label(hub.t("remoteDesktop"), systemImage: "display") }
+                            }
+                            Button { toggleDetailPanel() } label: { Label(hub.t("rightPanelTitle"), systemImage: "list.bullet") }
+                            Button {
+                                router.openBotInfo(botId)
+                            } label: { Label(hub.t("botFullInfo"), systemImage: "info.circle") }
+                        } label: { Label(hub.t("moreActions"), systemImage: "ellipsis") }
+                    } else {
+                        Button { toggleSearch() } label: { Label(hub.t("chatSearch"), systemImage: "magnifyingglass") }.help(hub.t("chatSearch")).accessibilityLabel(hub.t("chatSearch")).accessibilityIdentifier("chat.toolbar.search")
+                        Button { router.openLatestStage(botId: botId, latestStage: bot?.latestStage) } label: { stageToolbarLabel(stageLabel, hasUnread, subSummary) }.help(stageLabel).accessibilityLabel(stageLabel).accessibilityValue(hasUnread ? hub.t("markUnread") : "")
+                        Button { openBotDesktop() } label: {
+                            ZStack(alignment: .topTrailing) {
+                                Label(hub.t("remoteDesktop"), systemImage: "display").labelStyle(.iconOnly)
+                                if !hub.takeovers.isEmpty { Circle().fill(p.busy).frame(width: 7, height: 7).offset(x: 2, y: -2) }
+                            }
+                        }.help(hub.t("remoteDesktopTitle")).accessibilityLabel(hub.t("remoteDesktop")).accessibilityValue(hub.takeovers.isEmpty ? "" : hub.t("takeoverWaitingBadge"))
+                        Button { toggleDetailPanel() } label: { Label(hub.t("rightPanelTitle"), systemImage: "list.bullet") }.help(hub.t("rightPanelTitle")).accessibilityIdentifier("chat.toolbar.detail")
+                    }
+                }
+            }
+        }
+    }
+}

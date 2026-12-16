@@ -16,21 +16,69 @@ private struct BotRoutineGroup: Identifiable {
 struct SettingsRoutinesTab: View {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Binding var error: String; @Binding var saved: String
     @Binding var confirm: ConfirmItem?
-    @State private var loading = false; @State private var statusFilter: RoutineStatusFilter = .all; @State private var botFilter = ""; @State private var query = ""; @State private var editTarget: RoutineEditTarget? = nil; @State private var historyTarget: RoutineHistoryTarget? = nil; @State private var copyFeedbackSeq = 0; @State private var selectionFeedbackSeq = 0; private var allEntries: [BotRoutineEntry] { var out: [BotRoutineEntry] = []; var seenBots = Set<String>(); for bot in hub.bots { seenBots.insert(bot.id); for rt in hub.routines[bot.id] ?? [] { out.append(BotRoutineEntry(botId: bot.id, botName: bot.displayName, routine: rt)) } }; for (bid, list) in hub.routines.sorted(by: { $0.key < $1.key }) where !seenBots.contains(bid) { for rt in list { let name = (rt.botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines); out.append(BotRoutineEntry(botId: bid, botName: name.isEmpty ? bid : name, routine: rt)) } }; return out }; private func isFailing(_ rt: RoutineItem) -> Bool { rt.enabled != false && rt.isErrorActive }; private var totalCount: Int { allEntries.count }; private var enabledCount: Int { allEntries.filter { $0.routine.enabled == true }.count }; private var errorCount: Int { allEntries.filter { isFailing($0.routine) }.count }
-    private var filteredEntries: [BotRoutineEntry] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return allEntries.filter { entry in let rt = entry.routine; if !botFilter.isEmpty && entry.botId != botFilter { return false }; switch statusFilter { case .all: break; case .enabled: if rt.enabled != true { return false }; case .disabled: if rt.enabled == true { return false }; case .error: if !isFailing(rt) { return false } }; if !q.isEmpty { let hay = [rt.name ?? "", rt.id, entry.botId, entry.botName, rt.prompt ?? "", rt.cron ?? "", rt.dailyAt ?? "", rt.watchCommand ?? "", rt.harness ?? "", harnessDisplayLabel(rt.harness, from: hub), rt.model ?? "", rt.lastRun?.error ?? ""].joined(separator: " ").lowercased(); if !hay.contains(q) { return false } }; return true }
+    @State private var loading = false; @State private var statusFilter: RoutineStatusFilter = .all; @State private var botFilter = ""; @State private var query = ""; @State private var editTarget: RoutineEditTarget? = nil; @State private var historyTarget: RoutineHistoryTarget? = nil; @State private var copyFeedbackSeq = 0; @State private var selectionFeedbackSeq = 0
+    private struct RoutineSnapshot {
+        let totalCount: Int
+        let errorCount: Int
+        let groups: [BotRoutineGroup]
     }
-    private var grouped: [BotRoutineGroup] { var map: [String: [RoutineItem]] = [:]; var fallbackName: [String: String] = [:]; for entry in filteredEntries { map[entry.botId, default: []].append(entry.routine); fallbackName[entry.botId] = entry.botName }; var groups: [BotRoutineGroup] = []; for (idx, bot) in hub.bots.enumerated() { guard let items = map.removeValue(forKey: bot.id), !items.isEmpty else { continue }; groups.append(BotRoutineGroup(botId: bot.id, botName: bot.displayName, botIndex: idx, avatar: bot.avatar, color: bot.color, items: items)) }; for (bid, items) in map.sorted(by: { $0.key < $1.key }) where !items.isEmpty { groups.append(BotRoutineGroup(botId: bid, botName: fallbackName[bid] ?? bid, botIndex: groups.count, avatar: nil, color: nil, items: items)) }; return groups }
+    private func isFailing(_ rt: RoutineItem) -> Bool { rt.enabled != false && rt.isErrorActive }
+    private func buildSnapshot() -> RoutineSnapshot {
+        var allEntries: [BotRoutineEntry] = []
+        var seenBots = Set<String>()
+        for bot in hub.bots {
+            seenBots.insert(bot.id)
+            for rt in hub.routines[bot.id] ?? [] {
+                allEntries.append(BotRoutineEntry(botId: bot.id, botName: bot.displayName, routine: rt))
+            }
+        }
+        for (bid, list) in hub.routines.sorted(by: { $0.key < $1.key }) where !seenBots.contains(bid) {
+            for rt in list {
+                let name = (rt.botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                allEntries.append(BotRoutineEntry(botId: bid, botName: name.isEmpty ? bid : name, routine: rt))
+            }
+        }
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var errorCount = 0
+        var map: [String: [RoutineItem]] = [:]
+        var fallbackName: [String: String] = [:]
+        for entry in allEntries {
+            let rt = entry.routine
+            if isFailing(rt) { errorCount += 1 }
+            if !botFilter.isEmpty && entry.botId != botFilter { continue }
+            switch statusFilter {
+            case .all: break
+            case .enabled: if rt.enabled != true { continue }
+            case .disabled: if rt.enabled == true { continue }
+            case .error: if !isFailing(rt) { continue }
+            }
+            if !q.isEmpty {
+                let hay = [rt.name ?? "", rt.id, entry.botId, entry.botName, rt.prompt ?? "", rt.cron ?? "", rt.dailyAt ?? "", rt.watchCommand ?? "", rt.harness ?? "", harnessDisplayLabel(rt.harness, from: hub), rt.model ?? "", rt.lastRun?.error ?? ""].joined(separator: " ").lowercased()
+                if !hay.contains(q) { continue }
+            }
+            map[entry.botId, default: []].append(rt)
+            fallbackName[entry.botId] = entry.botName
+        }
+        var groups: [BotRoutineGroup] = []
+        for (idx, bot) in hub.bots.enumerated() {
+            guard let items = map.removeValue(forKey: bot.id), !items.isEmpty else { continue }
+            groups.append(BotRoutineGroup(botId: bot.id, botName: bot.displayName, botIndex: idx, avatar: bot.avatar, color: bot.color, items: items))
+        }
+        for (bid, items) in map.sorted(by: { $0.key < $1.key }) where !items.isEmpty {
+            groups.append(BotRoutineGroup(botId: bid, botName: fallbackName[bid] ?? bid, botIndex: groups.count, avatar: nil, color: nil, items: items))
+        }
+        return RoutineSnapshot(totalCount: allEntries.count, errorCount: errorCount, groups: groups)
+    }
     var body: some View {
+        let snap = buildSnapshot()
         Group {
-            if !hub.isConnected { Section { Text(hub.t("notConnectedHost")).foregroundStyle(p.mute) } } else { overviewSection; contentSections }
+            if !hub.isConnected { Section { Text(hub.t("notConnectedHost")).foregroundStyle(p.mute) } } else { overviewSection(totalCount: snap.totalCount, errorCount: snap.errorCount); contentSections(totalCount: snap.totalCount, groups: snap.groups) }
         }
         .task(id: "\(hub.isConnected)|\(hub.activeServerId ?? "")|\(hub.authToken)|\(hub.bots.count)") {
             guard hub.isConnected else { return }
             if hub.settings == nil { _ = try? await hub.loadSettings() }
             if hub.clusterStatus == nil { _ = try? await hub.fetchClusterStatus() }
-            await reloadAll(silent: totalCount > 0)
+            await reloadAll(silent: !hub.routines.values.allSatisfy(\.isEmpty))
         }
         .sheet(item: $editTarget) { target in
             RoutineEditor(botId: target.botId, routine: target.routine, allowBotSelection: target.allowBotSelection)
@@ -49,7 +97,7 @@ struct SettingsRoutinesTab: View {
             .hubSheetFrame(width: 560, height: 620)
         }.sensoryFeedback(.success, trigger: copyFeedbackSeq).sensoryFeedback(.selection, trigger: selectionFeedbackSeq)
     }
-    private var overviewSection: some View {
+    private func overviewSection(totalCount: Int, errorCount: Int) -> some View {
         let botFilterOptions: [(String, String)] = [("", hub.t("rtFilterBotAll"))] + hub.bots.map { ($0.id, $0.displayName) }; let errorTabLabel = errorCount > 0 ? "\(hub.t("rtFilterError")) (\(errorCount))" : hub.t("rtFilterError")
         return Section {
             VStack(alignment: .leading, spacing: 10) {
@@ -67,7 +115,7 @@ struct SettingsRoutinesTab: View {
             }.padding(.vertical, 2)
         }
     }
-    @ViewBuilder private var contentSections: some View {
+    @ViewBuilder private func contentSections(totalCount: Int, groups: [BotRoutineGroup]) -> some View {
         if loading && totalCount == 0 {
             Section {
                 HStack(spacing: 8) {
@@ -75,8 +123,8 @@ struct SettingsRoutinesTab: View {
                     Text(hub.t("loading")).font(AppFont.font(.secondary)).foregroundStyle(p.mute)
                 }
             }
-        } else if hub.bots.isEmpty { Section { Text(hub.t("rtNoBots")).font(AppFont.font(.secondary)).foregroundStyle(.secondary) } } else if grouped.isEmpty { Section { Text(hub.t(totalCount == 0 ? "rtEmpty" : "rtEmptyFiltered")).font(AppFont.font(.secondary)).foregroundStyle(.secondary) } } else {
-            ForEach(grouped) { group in
+        } else if hub.bots.isEmpty { Section { Text(hub.t("rtNoBots")).font(AppFont.font(.secondary)).foregroundStyle(.secondary) } } else if groups.isEmpty { Section { Text(hub.t(totalCount == 0 ? "rtEmpty" : "rtEmptyFiltered")).font(AppFont.font(.secondary)).foregroundStyle(.secondary) } } else {
+            ForEach(groups) { group in
                 Section {
                     ForEach(group.items) { rt in routineRow(botId: group.botId, rt: rt) }
                 } header: {

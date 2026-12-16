@@ -4,8 +4,8 @@ struct SettingsNetworkTab: View {
     @Binding var confirm: ConfirmItem?
     @State private var tcTokenIn = ""; @State private var tcTokenVal = ""; @State private var tcTokenShow = false; @State private var tsAdvOpen = false; @State private var tsHostnameIn = ""; @State private var tsAuthKeyIn = ""; @State private var tsControlUrlIn = ""; @State private var busy = ""; @State private var copyFeedbackSeq = 0; @State private var selectionFeedbackSeq = 0; @State private var meshPeers: [MeshPeerItem] = []; @State private var harnessScope = "all"
     @State private var meshInvite: MeshInviteRecord?
-    @State private var meshInviteQRData: Data?
-    @State private var meshInviteBusy = false; @State private var meshInviteNow = Date(); @State private var meshInvitePairedName = ""; @ScaledMetric(relativeTo: .caption) private var dotSize: CGFloat = 8; private var hostColor: Color { switch hub.connState { case .connected: return hub.online ? p.sageInk : p.busyInk; case .connecting: return p.busyInk; case .unauthorized, .error: return p.danger; case .idle: return p.mute } }; private var hostText: String { if let managed = platformManagedHostLabel(hub: hub) { return managed }; guard let s = hub.activeServer else { return hub.t("disconnected") }; switch hub.connState { case .connecting: return "\(s.label) · \(hub.t("connectingShort"))"; case .unauthorized: return "\(s.label) · \(hub.t("needsToken"))"; case .error: return "\(s.label) · \(hub.t("connLost"))"; case .connected: return hub.online ? s.label : "\(s.label) · \(hub.t("reconnecting"))"; case .idle: return hub.t("disconnected") } }
+    @State private var meshInviteQRImage: PlatformImage?
+    @State private var meshInviteBusy = false; @State private var meshInvitePairedName = ""; @ScaledMetric(relativeTo: .caption) private var dotSize: CGFloat = 8; private var hostColor: Color { switch hub.connState { case .connected: return hub.online ? p.sageInk : p.busyInk; case .connecting: return p.busyInk; case .unauthorized, .error: return p.danger; case .idle: return p.mute } }; private var hostText: String { if let managed = platformManagedHostLabel(hub: hub) { return managed }; guard let s = hub.activeServer else { return hub.t("disconnected") }; switch hub.connState { case .connecting: return "\(s.label) · \(hub.t("connectingShort"))"; case .unauthorized: return "\(s.label) · \(hub.t("needsToken"))"; case .error: return "\(s.label) · \(hub.t("connLost"))"; case .connected: return hub.online ? s.label : "\(s.label) · \(hub.t("reconnecting"))"; case .idle: return hub.t("disconnected") } }
     private var mobileTailscaleText: String { guard let t = hub.mobileTailscale else { return hub.t("tsNotBound") }; switch t.state { case "running": return t.tailnet ?? hub.t("tailcatReady"); case "starting": return hub.t("tsBinding"); case "needs_login": return hub.t("tsNeedsLogin"); case "disabled": return hub.t("tsNotBound"); default: return (t.error ?? "").isEmpty ? hub.t("tailcatErr") : t.error! } }; private var tailcatStatusView: (text: String, color: Color) { guard let t = hub.tailcat else { return (hub.t("tailcatUnknown"), .secondary) }; switch t.state { case "ready": return (hub.t("tailcatReady"), p.sageInk); case "connecting": return (hub.t("tailcatConnecting"), p.busyInk); case "disabled": return (hub.t("tailcatDisabled"), .secondary); default: return ((t.error ?? "").isEmpty ? hub.t("tailcatErr") : t.error!, p.danger) } }
     private var hostTailscaleStatusView: (text: String, color: Color) { guard let t = hub.hostTailscale else { return (hub.t("tailcatUnknown"), .secondary) }; switch t.state { case "running": return (t.tailnet ?? hub.t("tailcatReady"), p.sageInk); case "starting": return (hub.t("tsBinding"), p.busyInk); case "needs_login": return (hub.t("tsNeedsLogin"), p.busyInk); case "disabled": return (hub.t("tailcatDisabled"), .secondary); default: return ((t.error ?? "").isEmpty ? hub.t("tailcatErr") : t.error!, p.danger) } }; private var tcFooterText: String { let st = hub.tailcat?.state ?? "disabled"; let envRef = hub.tailcat?.tokenEnvRef ?? ""; switch st { case "ready": return hub.t(envRef.isEmpty ? "remoteHelpReady" : "remoteHelpEnvReady"); case "connecting": return hub.t("remoteHelpConnecting"); case "error": return (hub.tailcat?.error ?? "").isEmpty ? hub.t("tailcatErr") : hub.tailcat!.error!; default: return hub.t("remoteHelpOff") } }; private var tsFooterText: String { let st = hub.hostTailscale?.state ?? "disabled"; switch st { case "running": return hub.t("tsHelpReady", ["tailnet": hub.hostTailscale?.tailnet ?? "Tailscale"]); case "needs_login": return hub.t("tsHelpLogin"); case "starting": return hub.t("tsHelpStarting"); case "error": return (hub.hostTailscale?.error ?? "").isEmpty ? hub.t("tailcatErr") : hub.hostTailscale!.error!; default: return hub.t("tsHelpOff") } }
     var body: some View {
@@ -20,10 +20,7 @@ struct SettingsNetworkTab: View {
             .task(id: "\(hub.tailcat?.state ?? "")|\(hub.tailcat?.link ?? "")") {
                 if hub.tailcat?.state == "ready", let inv = meshInvite, !inv.effectiveChannels.contains("tailcat"), !meshInviteBusy { await ensureMeshInvite(forceNew: true) }
             }
-            .task(id: meshInvite?.id ?? "") {
-                guard meshInvite != nil else { return }
-                while !Task.isCancelled { meshInviteNow = Date(); try? await Task.sleep(for: .seconds(1)) }
-            }.onChange(of: hub.lastMeshInviteUsed?.joinedAt ?? "") { _, _ in
+            .onChange(of: hub.lastMeshInviteUsed?.joinedAt ?? "") { _, _ in
                 guard let ev = hub.lastMeshInviteUsed else { return }; let displayName = ev.deviceName.trimmingCharacters(in: .whitespacesAndNewlines); meshInvitePairedName = displayName.isEmpty ? "Device" : displayName
                 if var inv = meshInvite, inv.id == ev.inviteId { if ev.exhausted || ev.remainingUses <= 0 { Task { await ensureMeshInvite(forceNew: true) } } else { inv.usedCount = ev.usedCount; if ev.maxUses > 0 { inv.maxUses = ev.maxUses }; meshInvite = inv } }
             }
@@ -66,14 +63,9 @@ struct SettingsNetworkTab: View {
     @ViewBuilder private var meshInviteSection: some View {
         if hub.isConnected {
             let tcState = hub.tailcat?.state ?? "disabled"; let inv = meshInvite
-            let remainingSec: Int = {
-                guard let exp = inv?.expiresAtDate else { return 0 }
-                return max(0, Int(exp.timeIntervalSince(meshInviteNow).rounded(.down)))
-            }()
-            let isExpired = inv != nil && inv?.expiresAtDate != nil && remainingSec <= 0
             Section {
                 if let inv {
-                    qrCardView(meshInviteQRData)
+                    qrCardView(meshInviteQRImage)
                     FlowLayout(spacing: 6) {
                         ForEach(inv.effectiveChannels, id: \.self) { ch in
                             let (label, bg, fg): (String, Color, Color) = {
@@ -81,7 +73,9 @@ struct SettingsNetworkTab: View {
                             }()
                             Tag(text: label, bg: bg, fg: fg)
                         }
-                        if isExpired { Tag(text: hub.t("meshInviteExpired"), bg: p.s2, fg: p.danger) } else if inv.expiresAtDate != nil { let mins = remainingSec / 60; let secs = remainingSec % 60; let timeStr = String(format: "%d:%02d", mins, secs); Tag(text: hub.t("meshInviteCountdown", ["time": timeStr, "left": "\(inv.remainingUses)"]), bg: p.s2, fg: p.text2) }
+                        if let exp = inv.expiresAtDate {
+                            MeshInviteCountdownTag(expiresAt: exp, remainingUses: inv.remainingUses)
+                        }
                     }
                     if !meshInvitePairedName.isEmpty {
                         HStack(spacing: 6) {
@@ -137,12 +131,12 @@ struct SettingsNetworkTab: View {
             } header: { Text(hub.t("meshInviteTitle")) } footer: { Text(hub.t("meshInviteSub")) }
         }
     }
-    private func ensureMeshInvite(forceNew: Bool) async { meshInviteBusy = true; error = ""; defer { meshInviteBusy = false }; do { let requireTailcat = hub.tailcat?.state == "ready"; let inv: MeshInviteRecord; if forceNew { inv = try await hub.createMeshInvite() } else { inv = try await hub.ensureActiveMeshInvite(requireTailcat: requireTailcat) }; meshInvite = inv; meshInviteNow = Date(); meshInviteQRData = await hub.fetchMeshInviteQRData(inv) } catch { self.error = errText(error, hub.t("opFailed")) } }
-    @ViewBuilder private func qrCardView(_ data: Data?) -> some View {
+    private func ensureMeshInvite(forceNew: Bool) async { meshInviteBusy = true; error = ""; defer { meshInviteBusy = false }; do { let requireTailcat = hub.tailcat?.state == "ready"; let inv: MeshInviteRecord; if forceNew { inv = try await hub.createMeshInvite() } else { inv = try await hub.ensureActiveMeshInvite(requireTailcat: requireTailcat) }; meshInvite = inv; let qrData = await hub.fetchMeshInviteQRData(inv); meshInviteQRImage = qrData.flatMap { PlatformImage(data: $0) } } catch { self.error = errText(error, hub.t("opFailed")) } }
+    @ViewBuilder private func qrCardView(_ img: PlatformImage?) -> some View {
         HStack {
             Spacer()
             ZStack {
-                if let data, let img = PlatformImage(data: data) { Image(platform: img).interpolation(.none).resizable().scaledToFit() } else { ProgressView() }
+                if let img { Image(platform: img).interpolation(.none).resizable().scaledToFit() } else { ProgressView() }
             }.frame(width: 164, height: 164).padding(10).background(Color.white, in: RoundedRectangle(cornerRadius: 14, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 14, style: .continuous) .stroke(p.s2, lineWidth: 1)).accessibilityElement(children: .ignore).accessibilityLabel(hub.t("scanPairTitle"))
             Spacer()
         }.padding(.vertical, 4)
@@ -255,4 +249,23 @@ struct SettingsNetworkTab: View {
         } header: { Text(hub.t("tsHostStatus")) } footer: { Text(tsFooterText) }
     }
     private func loadAll() async { await hub.refreshMobileTailscale(includePeers: false); guard hub.isConnected else { return }; async let s: SettingsData? = try? hub.loadSettings(); async let m: MeshStatus? = try? hub.refreshMeshStatus(); async let tc: Void? = try? hub.refreshTailcat(); async let ht: Void? = try? hub.refreshHostTailscale(); _ = await (s, m, tc, ht); if tsHostnameIn.isEmpty, let hn = hub.hostTailscale?.hostname, !hn.isEmpty { tsHostnameIn = hn }; if tsControlUrlIn.isEmpty, let cu = hub.hostTailscale?.controlUrl, !cu.isEmpty { tsControlUrlIn = cu }; if meshInvite == nil && !meshInviteBusy { await ensureMeshInvite(forceNew: false) } }; private func run(_ key: String, _ fail: String, _ op: @escaping () async throws -> String?) { error = ""; saved = ""; busy = key; Task { do { if let msg = try await op() { saved = msg } } catch { self.error = errText(error, hub.t(fail)) }; busy = "" } }
+}
+private struct MeshInviteCountdownTag: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+    let expiresAt: Date
+    let remainingUses: Int
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            let remainingSec = max(0, Int(expiresAt.timeIntervalSince(context.date).rounded(.down)))
+            if remainingSec <= 0 {
+                Tag(text: hub.t("meshInviteExpired"), bg: p.s2, fg: p.danger)
+            } else {
+                let mins = remainingSec / 60
+                let secs = remainingSec % 60
+                let timeStr = String(format: "%d:%02d", mins, secs)
+                Tag(text: hub.t("meshInviteCountdown", ["time": timeStr, "left": "\(remainingUses)"]), bg: p.s2, fg: p.text2)
+            }
+        }
+    }
 }

@@ -681,6 +681,60 @@ private struct MacWindowVisibilityModifier: ViewModifier {
             .environment(\.hubWindowVisible, visible).background(MacWindowVisibilityBridge(visible: $visible))
     }
 }
+private final class MacEscapeKeyMonitorView: NSView {
+    var active: Bool = false { didSet { updateMonitor() } }
+    var onEscape: (() -> Void)?
+    private var monitor: Any?
+    deinit { removeMonitor() }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateMonitor()
+    }
+    private func removeMonitor() {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+    }
+    private func updateMonitor() {
+        guard active, window != nil else {
+            removeMonitor()
+            return
+        }
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self, self.active, event.keyCode == 53 else { return event }
+                let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                guard mods.isEmpty else { return event }
+                guard let win = self.window,
+                      win.isKeyWindow,
+                      NSApp.modalWindow == nil,
+                      win.attachedSheet == nil,
+                      !win.isSheet,
+                      !(win is NSPanel) else { return event }
+                if let children = win.childWindows, children.contains(where: { $0.isVisible }) { return event }
+                if let fr = win.firstResponder, fr is NSText || fr is NSTextView { return event }
+                DispatchQueue.main.async { [weak self] in self?.onEscape?() }
+                return nil
+            }
+        }
+    }
+}
+private struct MacEscapeKeyBridge: NSViewRepresentable {
+    var active: Bool
+    var onEscape: () -> Void
+    func makeNSView(context: Context) -> MacEscapeKeyMonitorView {
+        let v = MacEscapeKeyMonitorView()
+        v.onEscape = onEscape
+        v.active = active
+        return v
+    }
+    func updateNSView(_ nsView: MacEscapeKeyMonitorView, context: Context) {
+        nsView.onEscape = onEscape
+        nsView.active = active
+    }
+}
 #else
 private struct IOSWindowVisibilityModifier: ViewModifier {
     @Environment(\.scenePhase) private var scenePhase; func body(content: Content) -> some View { content.environment(\.hubWindowVisible, scenePhase == .active) }
@@ -1003,6 +1057,13 @@ extension View {
         modifier(MacWindowVisibilityModifier())
         #else
         modifier(IOSWindowVisibilityModifier())
+        #endif
+    }
+    @ViewBuilder func hubOnMacEscape(active: Bool, action: @escaping () -> Void) -> some View {
+        #if os(macOS)
+        self.background(MacEscapeKeyBridge(active: active, onEscape: action))
+        #else
+        self
         #endif
     }
     @ViewBuilder func hubCompactHorizontalSizeClassOverride(_ compact: Bool, fallback: UserInterfaceSizeClass?) -> some View {
