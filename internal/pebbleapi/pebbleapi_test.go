@@ -68,8 +68,8 @@ func TestUnifiedPolicyAllowlistAndCoordinatorApprove(t *testing.T) {
 		allowed[cap] = true
 		tbMustf(t, cu.Check(cap, string(cap)), "expected computer_use to allow %s, got %v", cap)
 	}
-	tbLazyF(t, len(allowed) != 4 || !allowed[CapNodeExec] || !allowed[CapNodeFile] || !allowed[CapDesktopTakeover] || !allowed[CapSecretRequest], "unexpected ComputerUseCapabilities: %+v", func() []any { return []any{ComputerUseCapabilities()} })
-	blocked := []Capability{CapBotRead, CapBotMutate, CapBotMessage, CapBotSend, CapSettingsRead, CapSettingsMutate, CapSessionRead, CapSessionMutate, CapCacheRead, CapCacheMutate, CapRoutineRead, CapRoutineMutate, CapTaskRead, CapTaskMutate, CapTaskApprove, CapMemoryRead, CapMemoryMutate, CapNodeList, CapProjectRead, CapProjectSync, CapProjectRegister, CapProjectAdmin, CapDesktopRead, CapDesktopTask, CapDesktopAdmin, CapStageOpen, CapCardSend, CapUpdate}
+	tbLazyF(t, len(allowed) != 5 || !allowed[CapNodeExec] || !allowed[CapNodeFile] || !allowed[CapDesktopTakeover] || !allowed[CapSecretRequest] || !allowed[CapCardSend], "unexpected ComputerUseCapabilities: %+v", func() []any { return []any{ComputerUseCapabilities()} })
+	blocked := []Capability{CapBotRead, CapBotMutate, CapBotMessage, CapBotSend, CapSettingsRead, CapSettingsMutate, CapSessionRead, CapSessionMutate, CapCacheRead, CapCacheMutate, CapRoutineRead, CapRoutineMutate, CapTaskRead, CapTaskMutate, CapTaskApprove, CapMemoryRead, CapMemoryMutate, CapNodeList, CapProjectRead, CapProjectSync, CapProjectRegister, CapProjectAdmin, CapDesktopRead, CapDesktopTask, CapDesktopAdmin, CapStageOpen, CapUpdate}
 	for _, cap := range blocked {
 		tbFailIf(t, (cu.Check(cap, string(cap))) == nil, "expected computer_use to block %s", cap)
 	}
@@ -148,7 +148,7 @@ func TestTypedClientRequestsAndDefenseInDepth(t *testing.T) {
 	tbFailIf(t, tbDrop1(client.ApproveTask(context.Background(), TaskApproveRequest{ApprovalID: "apr_1", Decision: "allow_once"})) == nil, "expected ApproveTask to be rejected without CoordinatorCanApprove")
 	cuClient := NewClient(Options{HubURL: api.URL, BotID: "assistant", Token: "tok-fresh", Role: RoleComputerUse})
 	tbFailIf(t, tbDrop1(cuClient.OpenStage(context.Background(), StageOpenRequest{Kind: "files"})) == nil, "expected computer_use to reject OpenStage")
-	tbFailIf(t, tbDrop1(cuClient.SendCard(context.Background(), SendCardRequest{Title: "No"})) == nil, "expected computer_use to reject SendCard")
+	tbMustf(t, tbDrop1(cuClient.SendCard(context.Background(), SendCardRequest{Title: "Pick model"})), "expected computer_use to allow SendCard, got %v")
 	tbFailIf(t, tbDrop1(cuClient.MessageBot(context.Background(), BotMessageRequest{BotID: "worker", Message: "hi"})) == nil, "expected computer_use to reject MessageBot")
 	tbFailIf(t, tbDrop1(cuClient.DesktopFocus(context.Background())) == nil, "expected computer_use to reject DesktopFocus")
 	tbMustf(t, tbDrop1(cuClient.DesktopTakeover(context.Background(), DesktopTakeoverRequest{Reason: "2fa"})), "expected computer_use to allow DesktopTakeover, got %v")

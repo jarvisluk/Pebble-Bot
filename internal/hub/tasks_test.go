@@ -576,7 +576,7 @@ func TestBotTaskStageAnchorOnSpawnAndActiveTurn(t *testing.T) {
 		if m.SessionID != "sess_active" || m.Turn != 7 {
 			t.Fatalf("stage anchor for %s expected session=sess_active turn=7, got session=%q turn=%d", want.id, m.SessionID, m.Turn)
 		}
-		tbFailIf(t, m.Stage.Title != want.title || m.Stage.Subtitle != state.TaskStatusQueued, "unexpected stage ref for %s: %+v", want.id, m.Stage)
+		tbFailIf(t, m.Stage.Title != want.title || (m.Stage.Subtitle != state.TaskStatusQueued && m.Stage.Subtitle != state.TaskStatusRunning && m.Stage.Subtitle != state.TaskStatusCompleted), "unexpected stage ref for %s: %+v", want.id, m.Stage)
 	}
 	for _, excluded := range []string{routineTk.ID, managedDeskTk.ID, silentTk.ID, replyTk.ID, rippleMemberTk.ID} {
 		if _, found := stageByTask[excluded]; found {

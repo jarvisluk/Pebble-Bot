@@ -475,6 +475,50 @@ func (s *Store) UpdateMessageCard(msgUID string, card ChatCard) (ChatMessage, bo
 	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil
 }
+func (s *Store) UpdateTaskStageCard(botID, taskID, subtitle string) (ChatMessage, bool, error) {
+	botID, taskID, subtitle = strings.TrimSpace(botID), strings.TrimSpace(taskID), strings.TrimSpace(subtitle)
+	if s == nil || s.db == nil || botID == "" || taskID == "" || subtitle == "" {
+		return ChatMessage{}, false, nil
+	}
+	likePattern := `%"taskId":"` + taskID + `"%`
+	var msgUID, stageJSON string
+	err := s.db.QueryRow(`SELECT msg_uid, stage_json FROM messages WHERE bot_id = ? AND role = 'stage' AND stage_json LIKE ? ORDER BY created_at DESC, id DESC LIMIT 1`, botID, likePattern).Scan(&msgUID, &stageJSON)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ChatMessage{}, false, nil
+		}
+		return ChatMessage{}, false, err
+	}
+	var ref StageRef
+	if err := json.Unmarshal([]byte(stageJSON), &ref); err != nil {
+		return ChatMessage{}, false, nil
+	}
+	if strings.TrimSpace(ref.TaskID) != taskID || strings.TrimSpace(ref.Subtitle) == subtitle {
+		return ChatMessage{}, false, nil
+	}
+	ref.Subtitle = subtitle
+	b, err := json.Marshal(ref)
+	if err != nil {
+		return ChatMessage{}, false, err
+	}
+	res, err := s.db.Exec(`UPDATE messages SET stage_json = ? WHERE msg_uid = ?`, string(b), msgUID)
+	if err != nil {
+		return ChatMessage{}, false, err
+	}
+	if affected, aerr := res.RowsAffected(); aerr != nil || affected == 0 {
+		return ChatMessage{}, false, aerr
+	}
+	row := s.db.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, msgUID)
+	msg, err := scanMessageRow(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ChatMessage{}, false, nil
+		}
+		return ChatMessage{}, false, err
+	}
+	s.bumpBotMessageVersion(msg.BotID)
+	return msg, true, nil
+}
 func (s *Store) MarkMessagesBotRead(msgUIDs []string, readAt string) ([]ChatMessage, error) {
 	if s == nil || s.db == nil || len(msgUIDs) == 0 {
 		return nil, nil

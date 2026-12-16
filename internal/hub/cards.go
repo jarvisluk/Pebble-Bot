@@ -24,6 +24,7 @@ type ChatCardCreateRequest struct {
 	Actions        []state.ChatCardAction  `json:"actions,omitempty"`
 	WakeOnResolve  *bool                   `json:"wakeOnResolve,omitempty"`
 	ContinuePrompt string                  `json:"continuePrompt,omitempty"`
+	TaskID         string                  `json:"taskId,omitempty"`
 }
 type ChatCardRespondRequest struct {
 	ActionID       string         `json:"actionId"`
@@ -34,6 +35,7 @@ type ChatCardRespondResult struct {
 	Message       state.ChatMessage `json:"message"`
 	ResultSummary string            `json:"resultSummary,omitempty"`
 	WokeBot       bool              `json:"wokeBot,omitempty"`
+	WokeTask      bool              `json:"wokeTask,omitempty"`
 }
 
 func newCardID() string {
@@ -388,8 +390,13 @@ func (h *Hub) CreateChatCard(botID string, req ChatCardCreateRequest) (state.Cha
 	if req.WakeOnResolve != nil {
 		wakeOnResolve = *req.WakeOnResolve
 	}
+	taskID := strings.TrimSpace(req.TaskID)
+	var taskAlias, taskTitle, rippleID string
+	if taskID != "" {
+		taskAlias, taskTitle, rippleID = h.lookupTaskAttribution(taskID)
+	}
 	cardID := newCardID()
-	card := state.ChatCard{ID: cardID, Kind: kind, Badge: strings.TrimSpace(req.Badge), Title: title, Description: strings.TrimSpace(req.Description), Fields: fields, Settings: settingsItems, Options: options, SelectedOption: selectedOption, Actions: actions, Status: state.ChatCardStatusPending, WakeOnResolve: wakeOnResolve, ContinuePrompt: strings.TrimSpace(req.ContinuePrompt)}
+	card := state.ChatCard{ID: cardID, Kind: kind, Badge: strings.TrimSpace(req.Badge), Title: title, Description: strings.TrimSpace(req.Description), Fields: fields, Settings: settingsItems, Options: options, SelectedOption: selectedOption, Actions: actions, Status: state.ChatCardStatusPending, WakeOnResolve: wakeOnResolve, ContinuePrompt: strings.TrimSpace(req.ContinuePrompt), TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID}
 	lane.turnMu.Lock()
 	sessID, turn := lane.activeSessionID, lane.activeTurn
 	lane.turnMu.Unlock()
@@ -400,6 +407,12 @@ func (h *Hub) CreateChatCard(botID string, req ChatCardCreateRequest) (state.Cha
 		}
 	}
 	saved := h.appendMessage(state.ChatMessage{ID: cardID, BotID: botID, SessionID: sessID, Turn: turn, Role: "card", From: "bot:" + botID, Text: formatCardFallbackText(card), Card: &card})
+	if taskID != "" && wakeOnResolve {
+		if run := h.lookupTaskRun(taskID); run != nil {
+			run.setPendingCard(newTaskCardHandle(cardID))
+			h.setTaskWaitingState(taskID, botID, state.TaskStatusWaitingQuestion, state.TaskEventQuestion, map[string]any{"cardId": cardID, "title": card.Title})
+		}
+	}
 	return saved, nil
 }
 func (h *Hub) executeCardAction(ctx context.Context, botID string, action state.ChatCardAction, selectedOpt *state.ChatCardOption, payload map[string]any) (string, string, error) {
@@ -664,12 +677,40 @@ func (h *Hub) RespondChatCard(ctx context.Context, cardID string, req ChatCardRe
 		return nil, ErrCardNotFound
 	}
 	h.broadcast(Event{Type: "message_updated", BotID: msg.BotID, Payload: updated})
-	woke := false
+	wokeBot, wokeTask := false, false
+	cardTaskID := strings.TrimSpace(card.TaskID)
 	if card.Status == state.ChatCardStatusConfirmed && card.WakeOnResolve {
 		wakePrompt := buildCardWakePrompt(card, selectedOpt)
-		woke = h.GoBackground(func() {
-			_, _ = h.Send(h.TurnContext(), msg.BotID, wakePrompt, SendOptions{Source: "card:" + card.ID})
-		})
+		if cardTaskID != "" {
+			if h.resolveTaskCard(cardTaskID, card.ID, wakePrompt) {
+				wokeTask = true
+			} else {
+				wokeTask = h.GoBackground(func() {
+					if _, err := h.SendToTaskWithOptions(h.TurnContext(), cardTaskID, wakePrompt, TaskSendOptions{Source: "card:" + card.ID}); err != nil {
+						_, _ = h.Send(h.TurnContext(), msg.BotID, wakePrompt, SendOptions{Source: "card:" + card.ID})
+					}
+				})
+			}
+		} else {
+			wokeBot = h.GoBackground(func() {
+				_, _ = h.Send(h.TurnContext(), msg.BotID, wakePrompt, SendOptions{Source: "card:" + card.ID})
+			})
+		}
+	} else if card.Status == state.ChatCardStatusDismissed && cardTaskID != "" {
+		if h.resolveTaskCard(cardTaskID, card.ID, buildCardDismissPrompt(card)) {
+			wokeTask = true
+		}
 	}
-	return &ChatCardRespondResult{Message: updated, ResultSummary: summary, WokeBot: woke}, nil
+	return &ChatCardRespondResult{Message: updated, ResultSummary: summary, WokeBot: wokeBot, WokeTask: wokeTask}, nil
+}
+
+func buildCardDismissPrompt(card state.ChatCard) string {
+	var b strings.Builder
+	b.WriteString("[Interactive Card Dismissed]\n")
+	b.WriteString("Card: " + card.Title + "\n")
+	if card.ResolvedLabel != "" {
+		b.WriteString("Action: " + card.ResolvedLabel + "\n")
+	}
+	b.WriteString("The user dismissed this card. Stop waiting on this action and either proceed without it or report concisely.")
+	return b.String()
 }

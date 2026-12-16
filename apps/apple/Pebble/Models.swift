@@ -165,6 +165,7 @@ struct ChatCardAction: Codable, Identifiable, Hashable { var id: String; var lab
 struct ChatCard: Codable, Identifiable, Hashable {
     var id: String; var kind: String?; var badge: String?; var title: String; var description: String?; var fields: [ChatCardField]?; var settings: [ChatCardSetting]?; var options: [ChatCardOption]?; var selectedOption: String?; var actions: [ChatCardAction]?; var status: String; var resolvedActionId: String?; var resolvedLabel: String?; var resultSummary: String?; var errorText: String?; var resolvedAt: String?; var wakeOnResolve: Bool?
     var continuePrompt: String?
+    var taskId: String? = nil; var taskAlias: String? = nil; var taskTitle: String? = nil; var rippleId: String? = nil
 }
 struct MessageReplyTo: Codable, Hashable {
     var messageId: String; var role: String?; var senderName: String?; var excerpt: String?; var quote: String?

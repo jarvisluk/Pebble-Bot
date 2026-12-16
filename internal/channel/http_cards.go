@@ -10,24 +10,37 @@ import (
 
 func (s *HTTPServer) handleBotCardCreate(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
-	if p := authPrincipalFromRequest(r); p.Kind == principalScoped {
+	p := authPrincipalFromRequest(r)
+	isComputerUse := strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Pebble-MCP-Role")), "computer_use")
+	if p.Kind == principalScoped {
 		if strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") {
-			writeJSON(w, http.StatusForbidden, map[string]any{"error": "computer_use workers cannot create interactive cards"})
-			return
+			isComputerUse = true
 		}
 		if p.BotID != "" && p.BotID != botID {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot token cannot create cards for another bot"})
 			return
 		}
 	}
-	if role := strings.TrimSpace(r.Header.Get("X-Pebble-MCP-Role")); strings.EqualFold(role, "computer_use") {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "computer_use workers cannot create interactive cards"})
-		return
-	}
 	var req hub.ChatCardCreateRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
+	}
+	if p.Kind == principalScoped && strings.TrimSpace(p.TaskID) != "" {
+		req.TaskID = strings.TrimSpace(p.TaskID)
+	}
+	if isComputerUse {
+		if len(req.Settings) > 0 || strings.EqualFold(strings.TrimSpace(req.Kind), "settings") {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "computer_use workers cannot create settings cards"})
+			return
+		}
+		for _, act := range req.Actions {
+			ak := strings.ToLower(strings.TrimSpace(act.Kind))
+			if ak != "" && ak != "confirm" && ak != "dismiss" {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "computer_use workers can only send confirm/choice cards"})
+				return
+			}
+		}
 	}
 	msg, err := s.hub.CreateChatCard(botID, req)
 	if err != nil {

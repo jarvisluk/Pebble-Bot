@@ -134,6 +134,10 @@ struct SubBotTimelineCard: View {
                 }.font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).fixedSize(horizontal: true, vertical: false)
             }.padding(.horizontal, 10).padding(.vertical, 8).frame(maxWidth: inSidebar ? .infinity : 460, minHeight: platformMinHitTarget, alignment: .leading).background(cardBg, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 12, style: .continuous) .stroke(strokeColor, lineWidth: 0.75)).contentShape(Rectangle())
         }.buttonStyle(PressStyle()).accessibilityIdentifier("chat.subBotCard.task")
+            .task(id: "\(taskId):\(liveTask == nil):\(status)") {
+                guard liveTask == nil, !taskId.isEmpty, isSubBotLive(status) else { return }
+                _ = try? await hub.fetchTask(taskId)
+            }
     }
 }
 struct BotTasksSection: View {

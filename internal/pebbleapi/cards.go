@@ -47,6 +47,7 @@ type SendCardRequest struct {
 	Actions        []CardAction  `json:"actions,omitempty"`
 	WakeOnResolve  *bool         `json:"wakeOnResolve,omitempty"`
 	ContinuePrompt string        `json:"continuePrompt,omitempty"`
+	TaskID         string        `json:"taskId,omitempty"`
 }
 
 func (c *Client) SendCard(ctx context.Context, req SendCardRequest) ([]byte, error) {

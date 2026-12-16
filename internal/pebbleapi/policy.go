@@ -16,7 +16,7 @@ const CapProjectRead, CapProjectFocus, CapProjectSync, CapProjectRegister, CapPr
 const CapSecretRequest, CapUpdate Capability = "secret.request", "update"
 
 func ComputerUseCapabilities() []Capability {
-	return []Capability{CapNodeExec, CapNodeFile, CapDesktopTakeover, CapSecretRequest}
+	return []Capability{CapNodeExec, CapNodeFile, CapDesktopTakeover, CapSecretRequest, CapCardSend}
 }
 
 const ScopedTokenPrefix = "pbl_s_"
@@ -53,7 +53,7 @@ func (p Policy) Check(cap Capability, actionLabel string) error {
 	zzSet(label == "", &label, string(cap))
 	if p.IsComputerUse() {
 		switch cap {
-		case CapNodeExec, CapNodeFile, CapDesktopTakeover, CapSecretRequest:
+		case CapNodeExec, CapNodeFile, CapDesktopTakeover, CapSecretRequest, CapCardSend:
 			return nil
 		default:
 			return fmt.Errorf("%s cannot be called from inside a computer-use worker", label)

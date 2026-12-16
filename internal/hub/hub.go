@@ -1013,6 +1013,32 @@ func (h *Hub) broadcastInternal(evt Event, skipPush bool) {
 			h.push.EnqueueEvent(evt.Type, evt.BotID, evt.Payload)
 		}
 	}
+	if evt.Type == "task_updated" || evt.Type == "task_completed" {
+		h.syncTaskStageCardFromEvent(evt)
+	}
+}
+func (h *Hub) syncTaskStageCardFromEvent(evt Event) {
+	if h == nil || h.store == nil {
+		return
+	}
+	var botID, taskID, status string
+	switch p := evt.Payload.(type) {
+	case state.BotTask:
+		botID, taskID, status = p.BotID, p.ID, string(p.Status)
+	case *state.BotTask:
+		if p != nil {
+			botID, taskID, status = p.BotID, p.ID, string(p.Status)
+		}
+	}
+	if botID == "" {
+		botID = evt.BotID
+	}
+	if botID == "" || taskID == "" || status == "" {
+		return
+	}
+	if updated, ok, err := h.store.UpdateTaskStageCard(botID, taskID, status); err == nil && ok {
+		h.broadcastInternal(Event{Type: "message_updated", BotID: updated.BotID, Payload: updated}, true)
+	}
 }
 func (h *Hub) BroadcastLocalSSE(eventType, botID string, payload any) {
 	if h == nil || eventType == "" {
