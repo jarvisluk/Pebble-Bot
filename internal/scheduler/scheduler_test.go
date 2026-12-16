@@ -213,7 +213,7 @@ func TestRoutinePermissionModeForwarding(t *testing.T) {
 	tbFailNowIf(t, len(fh.calls) == 0, "expected harness call")
 	last := fh.calls[len(fh.calls)-1]
 	tbLazyF(t, last.PermissionMode != config.PermissionModePlan || last.Bot.EffectivePermissionMode() != config.PermissionModePlan, "expected routine permissionMode=plan, got opts=%q bot=%q", func() []any { return []any{last.PermissionMode, last.Bot.EffectivePermissionMode()} })
-	tbFailNowIf(t, last.OnPermission != nil, "expected unattended routine to have OnPermission == nil")
+	tbFailNowIf(t, last.OnPermission == nil, "expected routine to wire OnPermission callback")
 	tasks, err := h.ListTasks("ops", state.TaskListFilter{Kind: state.TaskKindRoutine})
 	tbFailIf(t, err != nil || len(tasks) != 1, "expected 1 routine BotTask, got %+v err=%v", tasks, err)
 	tbFailIf(t, tasks[0].ID != res.ID || tasks[0].RoutineID != "ro-check" || tasks[0].Status != state.TaskStatusCompleted, "unexpected routine BotTask: %+v (run=%+v)", tasks[0], res)
