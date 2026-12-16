@@ -106,6 +106,9 @@ func runMain(args []string, cwd string, stdin io.Reader, stdout, stderr io.Write
 		defer stop()
 		return runGUIMain(ctx, args[1:], stdout, stderr)
 	}
+	if sub == "open" {
+		return runOpenMain(args[1:], cwd, stdout, stderr)
+	}
 	switch sub {
 	case "bot", "stage", "terminal", "card", "secret", "vault", "settings", "session", "cache", "routine", "workload", "task", "ripple", "memory", "node", "project", "desktop", "health", "update":
 		return runCommand(context.Background(), args, cwd, stdout, stderr)
@@ -174,6 +177,7 @@ func runMain(args []string, cwd string, stdin io.Reader, stdout, stderr io.Write
 func usageText() string {
 	return `Usage:
   pebble serve  [-config path] [-auto-desktop]                   Start Web UI, HTTP API, and scheduler
+  pebble open   [--url url] [--config path] [--browser path] [--no-app] [--json] Open Pebble Web UI in a standalone Chromium --app window (or system browser fallback)
   pebble chat   [-config path] [bot]                             Interactive terminal chat with a bot
   pebble status [-config path]                                   Show configured bots and persisted sessions
   pebble mcp     [--hub-url url] [--bot-id id] [--config path] [--toolset core|full|vault] [--vault] Run stdio MCP server exposing runtime or vault primitives

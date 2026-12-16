@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const InstallKindBinary, InstallKindMacOSApp, ReasonDevBuild, ReasonNotWritable, ReasonUnsupportedPlatform = "binary", "macos_app", "dev_build", "not_writable", "unsupported_platform"
+const InstallKindBinary, InstallKindMacOSApp, InstallKindWindowsApp, ReasonDevBuild, ReasonNotWritable, ReasonUnsupportedPlatform = "binary", "macos_app", "windows_app", "dev_build", "not_writable", "unsupported_platform"
 
 type InstallTarget struct {
 	Supported          bool

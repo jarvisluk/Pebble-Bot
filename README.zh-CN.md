@@ -136,9 +136,10 @@ make web && make build                     # 构建内嵌 Web UI 与 bin/pebble
 | 平台 / 模块 | 核心亮点 |
 | --- | --- |
 | **macOS**（`make app`） | 原生 SwiftUI（`apps/apple`）+ Go 宿主机守护进程、`NSStatusItem` 菜单栏启动器、Liquid Glass 顶栏、全屏分屏 Stage、ScreenCaptureKit 4K60 采集。 |
+| **Windows**（`make release-windows`） | Wails v3（`cmd/bot-hub-desktop`）单文件 `Pebble.exe`（`-H=windowsgui` 无黑框启动），内置系统托盘、内嵌 Web UI 与本地 Peer Mesh 服务。 |
 | **iOS &amp; iPadOS** | 原生 SwiftUI（`apps/apple`）+ `libbothub`、多 Bot 统一灵动岛与锁屏 Live Activity、APNs 角标、触控板与手势远程桌面 v2。 |
 | **Android**（`make android-native`） | Kotlin + Jetpack Compose Material 3（`apps/android`）、进行中工具轨迹通知、MediaCodec 硬件解码远程桌面 v2。 |
-| **Web 与 CLI** | 零 CDN 内嵌 Vite + React 界面（`127.0.0.1:3789`）、WebCodecs 远程桌面 v2、单文件无头守护进程（`pebble serve`）与全量 JSON CLI。 |
+| **Web 与 CLI** | 零 CDN 内嵌 Vite + React 界面（`127.0.0.1:3789`）、WebCodecs 远程桌面 v2、单文件无头守护进程（`pebble serve`）、跨平台独立窗口启动器（`pebble open`，优先 Chromium `--app=`）与全量 JSON CLI。 |
 | **文件优先记忆与 Dream** | 以 `workspaces/` 下的 Markdown 为唯一事实源（`global` / `bot` / `project`），SQLite FTS5 + 本机 GGUF 或跨节点 Embedding 混合检索，每日 Dream 整合。 |
 | **定时 Routine 与零 Token 探测** | 支持间隔、每日定时、Cron、单次 `runAt` 与 `/hooks/{id}` Webhook；可选零 Token Watch Probe，条件命中才唤醒模型。 |
 | **原生交互卡与零落库密钥** | `send_card` 在对话内直接呈现原生确认与设置控件；`request_secret` 通过系统密码库自动填充与 1Password CLI 采集凭据，绝不进入聊天记录与 LLM 上下文。 |

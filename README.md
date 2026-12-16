@@ -144,9 +144,10 @@ Managed runtime state is isolated under `state/harnesses/<kind>/` while reusing 
 | Platform / Module | Highlights |
 | --- | --- |
 | **macOS** (`make app`) | Native SwiftUI (`apps/apple`) + Go daemon, `NSStatusItem` menu bar launcher, Liquid Glass toolbars, fullscreen split Stage, ScreenCaptureKit 4K60 capture. |
+| **Windows** (`make release-windows`) | Wails v3 (`cmd/bot-hub-desktop`) single-file `Pebble.exe` (`-H=windowsgui`, no console window) with system tray, embedded Web UI, and built-in local Peer Mesh daemon. |
 | **iOS &amp; iPadOS** | Native SwiftUI (`apps/apple`) + `libbothub`, unified multi-bot Dynamic Island &amp; Lock Screen Live Activities, APNs badges, touch/trackpad Remote Desktop v2. |
 | **Android** (`make android-native`) | Kotlin + Jetpack Compose Material 3 (`apps/android`), ongoing tool-trail progress notifications, MediaCodec hardware Remote Desktop v2. |
-| **Web &amp; CLI** | Zero-CDN embedded Vite + React UI (`127.0.0.1:3789`), WebCodecs Remote Desktop v2, single-binary headless daemon (`pebble serve`), full JSON CLI. |
+| **Web &amp; CLI** | Zero-CDN embedded Vite + React UI (`127.0.0.1:3789`), WebCodecs Remote Desktop v2, single-binary headless daemon (`pebble serve`), standalone Chromium `--app=` window launcher (`pebble open`), full JSON CLI. |
 | **File-First Memory &amp; Dream** | Plain Markdown in `workspaces/` (`global`, `bot`, `project` scopes) indexed by SQLite FTS5 + local GGUF or Mesh embeddings, with daily Dream consolidation. |
 | **Routines &amp; Zero-Token Probes** | Interval, daily, cron, one-off `runAt`, or `/hooks/{id}` webhooks; optional watch probes run locally at zero token cost until triggered. |
 | **Inline Native Cards &amp; Secrets** | `send_card` renders native confirmation/settings controls in chat; `request_secret` captures logins/OTPs/API keys via OS autofill &amp; 1Password CLI without entering chat history or LLM context. |

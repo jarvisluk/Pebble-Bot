@@ -40,14 +40,20 @@ func TestParseSHA256SumsAndSelectAsset(t *testing.T) {
 # release checksums
 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  pebble_0.3.0_linux_amd64.tar.gz
 fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *./Pebble_0.3.0_macos_universal.zip
+1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff  Pebble_0.3.0_windows_amd64.zip
+aaaabbbbccccddddeeeeffff0000111122223333444455556666777788889999  pebble_0.3.0_windows_amd64.zip
 badline
 `
 	sums := ParseSHA256Sums(raw)
-	tbFailIf(t, len(sums) != 2, "expected 2 entries, got %+v", sums)
+	tbFailIf(t, len(sums) != 4, "expected 4 entries, got %+v", sums)
 	name, sha, ok := SelectAssetForTarget(sums, "v0.3.0", InstallKindBinary, "linux", "amd64")
 	tbFailIf(t, !ok || name != "pebble_0.3.0_linux_amd64.tar.gz" || sha != "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "unexpected binary match: name=%q sha=%q ok=%v", name, sha, ok)
 	appName, appSHA, ok := SelectAssetForTarget(sums, "0.3.0", InstallKindMacOSApp, "darwin", "arm64")
 	tbFailIf(t, !ok || appName != "Pebble_0.3.0_macos_universal.zip" || appSHA != "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210", "unexpected macOS fallback match: name=%q sha=%q ok=%v", appName, appSHA, ok)
+	winAppName, winAppSHA, ok := SelectAssetForTarget(sums, "v0.3.0", InstallKindWindowsApp, "windows", "amd64")
+	tbFailIf(t, !ok || winAppName != "Pebble_0.3.0_windows_amd64.zip" || winAppSHA != "1111222233334444555566667777888899990000aaaabbbbccccddddeeeeffff", "unexpected Windows desktop match: name=%q sha=%q ok=%v", winAppName, winAppSHA, ok)
+	winBinName, winBinSHA, ok := SelectAssetForTarget(sums, "0.3.0", InstallKindBinary, "windows", "amd64")
+	tbFailIf(t, !ok || winBinName != "pebble_0.3.0_windows_amd64.zip" || winBinSHA != "aaaabbbbccccddddeeeeffff0000111122223333444455556666777788889999", "unexpected Windows CLI match: name=%q sha=%q ok=%v", winBinName, winBinSHA, ok)
 }
 func TestDetectInstallTarget(t *testing.T) {
 	t.Setenv("PEBBLE_SELF_UPDATE_TARGET", "")

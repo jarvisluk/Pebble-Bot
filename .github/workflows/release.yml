@@ -348,6 +348,40 @@ jobs:
           name: release-macos
           path: dist/release/${{ needs.prepare.outputs.version }}/*
 
+  build-windows:
+    needs: prepare
+    if: needs.prepare.outputs.already_published != 'true'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Build Web UI
+        shell: bash
+        run: cd web && npm ci && npm run build
+
+      - name: Package Pebble Windows desktop archives (.zip)
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: ./scripts/release/package-windows.sh --skip-web --version "$RELEASE_VERSION"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-windows
+          path: dist/release/${{ needs.prepare.outputs.version }}/*
+
   build-android:
     needs: prepare
     if: needs.prepare.outputs.already_published != 'true'
@@ -456,7 +490,7 @@ jobs:
           path: dist/release/${{ needs.prepare.outputs.version }}/*
 
   publish:
-    needs: [prepare, build-cli-linux, build-macos, build-android]
+    needs: [prepare, build-cli-linux, build-macos, build-windows, build-android]
     if: needs.prepare.outputs.already_published != 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -479,6 +513,11 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: release-macos
+          path: dist/release/${{ needs.prepare.outputs.version }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-windows
           path: dist/release/${{ needs.prepare.outputs.version }}
 
       - uses: actions/download-artifact@v8
