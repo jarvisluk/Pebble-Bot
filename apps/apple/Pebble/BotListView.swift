@@ -16,7 +16,7 @@ struct BotListView: View {
     }
     private var showConnectionBanner: Bool { hub.connState == .error || (hub.connState == .connecting && showDelayedConnecting) }; private var connectingBannerText: String { if hub.managedMode && !hub.managedStatusText.isEmpty { return hub.managedStatusText }; return hub.t("connectingHost") }; private var emptyListHint: String { if !query.isEmpty { return hub.t("noMatchedBots") }; if hub.connState == .connecting { return connectingBannerText }; if hub.connState == .error { return hub.connError.isEmpty ? hub.t("connFailed") : hub.connError }; return hub.t("noBotsYet") }; private func mutateLayout(_ work: (inout BotListLayoutState) -> Bool) { let prevPinned = layout.pinnedIds; var next = layout; guard work(&next) else { return }; withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { layout = next }; layout.save(); hapticSelectionSeq += 1; if next.pinnedIds != prevPinned { hub.syncPinnedBotsToServer(next.pinnedIds) } }; private func syncPinnedFromHub(_ nextPinned: [String], animated: Bool) { guard layout.pinnedIds != nextPinned else { return }; var next = layout; next.pinnedIds = nextPinned; if animated { withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { layout = next } } else { layout = next }; if !hub.ephemeralPrefs { next.save() } }; private func togglePin(_ id: String) { mutateLayout { state in state.togglePin(id); return true } }
     private func toggleUnread(_ id: String) { hub.toggleUnread(id); hapticSelectionSeq += 1 }; private func promptCreateGroup(forBotId: String? = nil) { createGroupForBotId = forBotId; groupNameDraft = ""; showCreateGroupAlert = true }; private func commitCreateGroup() { let name = groupNameDraft; let initialBot = createGroupForBotId; createGroupForBotId = nil; groupNameDraft = ""; mutateLayout { state in state.createGroup(name: name, initialBotId: initialBot, allBotIds: allBotIds) != nil }; if sortMode != .manual { withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { sortModeRaw = BotSortMode.manual.rawValue } } }; private func promptRenameGroup(_ group: BotGroup) { renameGroupId = group.id; groupNameDraft = group.name }; private func commitRenameGroup() { guard let gid = renameGroupId else { return }; let name = groupNameDraft; renameGroupId = nil; groupNameDraft = ""; mutateLayout { $0.renameGroup(id: gid, name: name) } }
-    private func moveBotToGroup(_ botId: String, groupId: String?) { mutateLayout { $0.moveBotToGroup(botId: botId, groupId: groupId, allBotIds: allBotIds) }; if groupId != nil && sortMode != .manual { withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { sortModeRaw = BotSortMode.manual.rawValue } } }; private func groupHasAttention(_ members: [ResolvedBotItem]) -> Bool { let attn = hub.cachedAttentionSnapshot(); for member in members { if attn.allAttentionBotIds.contains(member.id) || member.bot.isBusy || member.bot.isCompacting { return true } }; return false }; private func groupHasUnread(_ members: [ResolvedBotItem]) -> Bool { members.contains { (hub.unread[$0.id] ?? 0) > 0 } }; private func promptDelete(_ bot: BotStatus) { confirm = ConfirmItem(title: hub.t("deleteBotTitle", ["name": bot.displayName]), message: hub.t("deleteBotDesc")) { try? await hub.deleteBot(bot.id); if router.selected == bot.id { router.closeBot() } } }
+    private func moveBotToGroup(_ botId: String, groupId: String?) { mutateLayout { $0.moveBotToGroup(botId: botId, groupId: groupId, allBotIds: allBotIds) }; if groupId != nil && sortMode != .manual { withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { sortModeRaw = BotSortMode.manual.rawValue } } }; private func groupHasAttention(_ members: [ResolvedBotItem]) -> Bool { let attn = hub.cachedAttentionSnapshot(); for member in members { if attn.allAttentionBotIds.contains(member.id) || member.bot.isBusy || member.bot.isCompacting { return true }; let sub = subBotHeaderSummary(hub.tasks[member.id] ?? []); if sub.runningCount > 0 || sub.blockedCount > 0 { return true } }; return false }; private func groupHasUnread(_ members: [ResolvedBotItem]) -> Bool { members.contains { (hub.unread[$0.id] ?? 0) > 0 } }; private func promptDelete(_ bot: BotStatus) { confirm = ConfirmItem(title: hub.t("deleteBotTitle", ["name": bot.displayName]), message: hub.t("deleteBotDesc")) { try? await hub.deleteBot(bot.id); if router.selected == bot.id { router.closeBot() } } }
     var body: some View {
         Group {
             if compact {
@@ -330,19 +330,49 @@ struct BotRow: View {
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.dynamicTypeSize) private var dynamicTypeSize; var bot: BotStatus; var index: Int; var selected = false; @State private var selectBounce = 0
     var body: some View {
         let lastMsg = hub.last[bot.id]; let unread = hub.unread[bot.id] ?? 0; let attn = hub.cachedAttentionSnapshot()
+        let botTasks = hub.tasks[bot.id] ?? []
+        let subSummary = subBotHeaderSummary(botTasks)
+        let subBotBusyCount = subSummary.runningCount + subSummary.blockedCount
+        let subBotWaiting = subSummary.blockedCount > 0
+        let parentWaiting = attn.takeoverBotIds.contains(bot.id) || attn.secretBotIds.contains(bot.id) || attn.approvalBotIds.contains(bot.id) || attn.questionBotIds.contains(bot.id)
+        let parentWorking = bot.isBusy || bot.isCompacting
+        let liveCh = hub.botLiveChannel(bot.id)
+        let activeTool = liveCh.activeTool.isEmpty ? (bot.liveTurn?.lastTool ?? "") : liveCh.activeTool
+        let avatarMood: PebbleMood? = {
+            if parentWaiting || subBotWaiting { return .wait }
+            if bot.isCompacting { return .think }
+            if bot.isBusy { return pebbleMoodFor(tool: activeTool, interimKind: liveCh.liveTurn?.interimKind, waiting: false) }
+            return nil
+        }()
         let (sub, subColor): (String, Color) = {
             if attn.takeoverBotIds.contains(bot.id) { return (hub.t("takeoverWaitingBadge"), p.busyInk) }
             if attn.secretBotIds.contains(bot.id) { return (hub.t("secretWaitingBadge"), p.busyInk) }
             if attn.approvalBotIds.contains(bot.id) { return (hub.t("approvalWaitingBadge"), p.busyInk) }
             if attn.questionBotIds.contains(bot.id) { return (hub.t("questionWaitingBadge"), p.busyInk) }
-            if bot.isCompacting { return (hub.t("ctxCompactingStatus"), p.busyInk) }
-            if bot.isBusy { let activeTool = hub.botLiveChannel(bot.id).activeTool; if !activeTool.isEmpty { return (hub.t("callingTool", ["tool": activeTool]), p.busyInk) }; return (hub.t("processing"), p.busyInk) }
+            if subBotWaiting {
+                if subSummary.blockedCount == 1, let first = botTasks.first(where: { isSubBotBlocked($0.status) }) {
+                    return ("\(subBotLabel(first)) · \(hub.t("subBotBlockedCount", ["n": "1"]))", p.busyInk)
+                }
+                return (hub.t("subBotBlockedCount", ["n": "\(subSummary.blockedCount)"]), p.busyInk)
+            }
+            if parentWorking {
+                let base = bot.isCompacting ? hub.t("ctxCompactingStatus") : (!activeTool.isEmpty ? hub.t("callingTool", ["tool": activeTool]) : hub.t("processing"))
+                let full = subSummary.runningCount > 0 ? "\(base) · \(hub.t("subBotRunningCount", ["n": "\(subSummary.runningCount)"]))" : base
+                return (full, p.busyInk)
+            }
+            if subSummary.runningCount > 0 {
+                if subSummary.runningCount == 1, let first = botTasks.first(where: { isSubBotRunning($0.status) }) {
+                    let subTool = hub.taskLiveChannel(first.id).activeTool
+                    return (subTool.isEmpty ? "\(subBotLabel(first)) · \(hub.t("processing"))" : "\(subBotLabel(first)) · \(subTool)", p.busyInk)
+                }
+                return (hub.t("subBotRunningCount", ["n": "\(subSummary.runningCount)"]), p.busyInk)
+            }
             if bot.failingRoutineCount > 0 { return (hub.t("rtBannerErrors", ["n": bot.failingRoutineCount]), p.danger) }
             if let m = lastMsg { return (hub.cachedBotRowPreview(for: m), p.text2) }
             return (bot.description ?? bot.harness ?? "", p.mute)
         }()
         HStack(spacing: 12) {
-            BotAvatar(id: bot.id, size: 40, index: index, avatar: bot.avatar, color: bot.color, busy: bot.isBusy, bounceTrigger: selectBounce)
+            BotAvatar(id: bot.id, size: 40, index: index, avatar: bot.avatar, color: bot.color, busy: parentWorking, mood: avatarMood, subBotBusyCount: subBotBusyCount, subBotWaiting: subBotWaiting, bounceTrigger: selectBounce)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Text(bot.displayName).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).lineLimit(1)
