@@ -27,10 +27,10 @@ XCODE_VER="$(/usr/libexec/PlistBuddy -c 'Print :ProductBuildVersion' "$DEV_DIR/.
 SIGN_LINES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
 IDENTITY="$CODESIGN_IDENTITY"
 if [ -z "$IDENTITY" ]; then
-  IDENTITY="$(printf '%s\n' "$SIGN_LINES" | awk '/Apple Development:/ {print $2; exit}')"
+  IDENTITY="$(printf '%s\n' "$SIGN_LINES" | awk '/Developer ID Application:/ {print $2; exit}')"
 fi
 if [ -z "$IDENTITY" ]; then
-  IDENTITY="$(printf '%s\n' "$SIGN_LINES" | awk '/Developer ID Application:/ {print $2; exit}')"
+  IDENTITY="$(printf '%s\n' "$SIGN_LINES" | awk '/Apple Development:/ {print $2; exit}')"
 fi
 if [ -z "$IDENTITY" ]; then
   IDENTITY="$(printf '%s\n' "$SIGN_LINES" | awk '/Pebble Local Signing/ {print $2; exit}')"

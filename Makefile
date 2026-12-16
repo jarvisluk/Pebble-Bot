@@ -184,10 +184,10 @@ app-wails: desktop
 	@set -e; \
 	IDENTITY="$(CODESIGN_IDENTITY)"; \
 	if [ -z "$$IDENTITY" ]; then \
-		IDENTITY=$$(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development:/ {print $$2; exit}'); \
+		IDENTITY=$$(security find-identity -v -p codesigning 2>/dev/null | awk '/Developer ID Application:/ {print $$2; exit}'); \
 	fi; \
 	if [ -z "$$IDENTITY" ]; then \
-		IDENTITY=$$(security find-identity -v -p codesigning 2>/dev/null | awk '/Developer ID Application:/ {print $$2; exit}'); \
+		IDENTITY=$$(security find-identity -v -p codesigning 2>/dev/null | awk '/Apple Development:/ {print $$2; exit}'); \
 	fi; \
 	if [ -z "$$IDENTITY" ]; then \
 		IDENTITY=$$(security find-identity -v -p codesigning 2>/dev/null | awk '/Pebble Local Signing/ {print $$2; exit}'); \
