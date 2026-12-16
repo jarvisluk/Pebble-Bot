@@ -50,6 +50,15 @@ make ios-tunnel
 GIT_COMMIT="$(git rev-parse --short=8 HEAD 2>/dev/null || true)"
 XCODE_SHARED_CACHE="${XCODE_SHARED_CACHE_DIR:-$HOME/Library/Caches/Pebble}"; CAS_PATH="${XCODE_CAS_PATH:-$XCODE_SHARED_CACHE/CompilationCache.noindex}"; XCODE_JOBS="${PEBBLE_XCODE_JOBS:-6}"; CAS_LIMIT_MB="${PEBBLE_CAS_LIMIT_MB:-2048}"
 mkdir -p "$XCODE_SHARED_CACHE" "$XCODE_SHARED_CACHE/ModuleCache.noindex"
+AUTH_ARGS=()
+if [ -n "${APPLE_ASC_KEY_PATH:-}" ] && [ -n "${APPLE_ASC_KEY_ID:-}" ] && [ -n "${APPLE_ASC_ISSUER_ID:-}" ]; then
+  AUTH_ARGS=(
+    -allowProvisioningUpdates
+    -authenticationKeyPath "$APPLE_ASC_KEY_PATH"
+    -authenticationKeyID "$APPLE_ASC_KEY_ID"
+    -authenticationKeyIssuerID "$APPLE_ASC_ISSUER_ID"
+  )
+fi
 rm -rf "$ARCHIVE_PATH"
 nice -n 10 xcodebuild -jobs "$XCODE_JOBS" archive \
   -project "$ROOT/apps/apple/Pebble.xcodeproj" \
@@ -64,7 +73,8 @@ nice -n 10 xcodebuild -jobs "$XCODE_JOBS" archive \
   COMPILATION_CACHE_LIMIT_SIZE="$CAS_LIMIT_MB" \
   CLANG_OTHER_PREFIX_MAPPINGS="$ROOT=/^repo" \
   SDK_STAT_CACHE_DIR="$XCODE_SHARED_CACHE" \
-  MODULE_CACHE_DIR="$XCODE_SHARED_CACHE/ModuleCache.noindex"
+  MODULE_CACHE_DIR="$XCODE_SHARED_CACHE/ModuleCache.noindex" \
+  ${AUTH_ARGS[@]+"${AUTH_ARGS[@]}"}
 echo "Created $ARCHIVE_PATH"
 if [ "$MODE" = "archive" ]; then
   echo "Open $ARCHIVE_PATH in Xcode Organizer to distribute to TestFlight / App Store."
@@ -106,5 +116,6 @@ rm -rf "$EXPORT_DIR"
 xcodebuild -exportArchive \
   -archivePath "$ARCHIVE_PATH" \
   -exportPath "$EXPORT_DIR" \
-  -exportOptionsPlist "$EXPORT_OPTIONS"
+  -exportOptionsPlist "$EXPORT_OPTIONS" \
+  ${AUTH_ARGS[@]+"${AUTH_ARGS[@]}"}
 echo "Completed iOS $MODE in $EXPORT_DIR"
