@@ -53,7 +53,7 @@ fun parseChatError(input: String): ParsedChatError {
     LaunchedEffect(showDetail) { if (!showDetail) copied = false }; val meta = remember(parsed.source, parsed.code) { listOfNotNull(parsed.source, parsed.code).joinToString(" · ") }; val pillText = parsed.summary.ifEmpty { store.t("chatErrorTitle") }
     Box(modifier = modifier .fillMaxWidth() .padding(vertical = if (inSidebar) 4.dp else 6.dp), contentAlignment = Alignment.Center) { Unit;
         Surface(
-            color = if (inSidebar) p.s1 else p.card,
+            color = p.card,
             shape = CircleShape,
             modifier = Modifier.widthIn(max = 440.dp).clip(CircleShape)
                 .clickable { showDetail = true },

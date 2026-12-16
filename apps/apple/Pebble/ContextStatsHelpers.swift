@@ -74,7 +74,7 @@ struct ContextRotationDivider: View {
                         Text(pillSummary).font(AppFont.font(.caption, weight: .medium)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.85)
                         if let saved = savedBadgeTokens { Text(hub.t("ctxStatsSavedBadge", ["tokens": formatCompactTokens(saved)])).font(AppFont.font(.caption, weight: .semibold)).monospacedDigit().lineLimit(1).foregroundStyle(p.sageInk).padding(.horizontal, 5).padding(.vertical, 1).background(p.sage, in: Capsule()).fixedSize(horizontal: true, vertical: false) }
                         if msg.rotation != nil { Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .semibold)).rotationEffect(.degrees(expanded ? 180 : 0)).fixedSize() }
-                    }.foregroundStyle(p.text2).padding(.horizontal, 10).padding(.vertical, 4).background(inSidebar ? p.s2 : p.s1, in: Capsule()).hubCompactPillHitTarget()
+                    }.foregroundStyle(p.text2).padding(.horizontal, 10).padding(.vertical, 4).background(p.s1, in: Capsule()).hubCompactPillHitTarget()
                 }.buttonStyle(PressStyle()).disabled(msg.rotation == nil).layoutPriority(1)
                 Rectangle().fill(p.s2).frame(minWidth: 10, maxWidth: .infinity).frame(height: 0.5).layoutPriority(0)
             }
@@ -104,7 +104,7 @@ struct ContextRotationDivider: View {
             let modelText = [rot.harness, rot.provider, rot.model]
                 .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: " / ")
             if !modelText.isEmpty { detailRow(label: hub.t("ctxRotationDetailModel")) { Text(modelText).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.text2).lineLimit(1).truncationMode(.middle) } }
-        }.padding(12).frame(maxWidth: 440, alignment: .leading).background(inSidebar ? p.s1 : p.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }.padding(12).frame(maxWidth: 440, alignment: .leading).background(p.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
     @ViewBuilder private func detailRow<Content: View>(label: String, @ViewBuilder value: () -> Content) -> some View {
         HStack(alignment: .center, spacing: 10) {

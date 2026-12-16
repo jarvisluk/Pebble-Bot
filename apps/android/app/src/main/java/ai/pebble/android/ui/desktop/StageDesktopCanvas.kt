@@ -175,5 +175,5 @@ internal fun StageDesktopCanvas(
         else -> tab.rawKind
     }
     val sub = tab.subtitle ?: tab.url ?: tab.resourceUri ?: tab.path; val body: @Composable () -> Unit = { Box(modifier = Modifier .fillMaxSize() .padding(24.dp), contentAlignment = Alignment.Center) { Column(modifier = Modifier.widthIn(max = 420.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) { Icon(painter = painterResource(StageStateOps.iconFor(tab.kind)), contentDescription = null, tint = p.mute, modifier = Modifier.size(36.dp)); Text(text = tab.title, color = p.text, fontSize = PebbleFont.title, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center); if (!sub.isNullOrBlank()) { Text(text = sub, color = p.text2, fontSize = PebbleFont.caption, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.MiddleEllipsis) }; Text(text = store.t("stagePlaceholderDesc", mapOf("kind" to kindName)), color = p.text2, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center) } } }
-    Box(modifier = modifier .fillMaxSize() .background(if (inWideStage) p.card else p.page)) { body() }
+    Box(modifier = modifier .fillMaxSize() .background(p.page)) { body() }
 }

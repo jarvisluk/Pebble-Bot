@@ -51,7 +51,7 @@ internal fun subBotHeaderSummary(tasks: List<BotTask>): SubBotHeaderSummary { va
         val avatarMembers = (if (runningMembers.isNotEmpty()) runningMembers else members).take(3)
         val cardBg = when {
             isWarn -> p.busy.copy(alpha = if (p.dark) 0.14f else 0.10f)
-            isSettled -> if (inSidebar) p.s2 else p.s1
+            isSettled -> p.s1
             else -> p.card
         }
         val borderColor = when {
@@ -86,7 +86,7 @@ internal fun subBotHeaderSummary(tasks: List<BotTask>): SubBotHeaderSummary { va
     }
     val cardBg = when {
         blocked -> p.busy.copy(alpha = if (p.dark) 0.14f else 0.10f)
-        terminal && status != "failed" -> if (inSidebar) p.s2 else p.s1
+        terminal && status != "failed" -> p.s1
         else -> p.card
     }
     val borderColor = when {

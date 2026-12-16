@@ -51,7 +51,7 @@ struct MessageBubble: View {
     private var resolvedAccentColor: Color { accentColor ?? p.accent }
     private func makeActionCallbacks(copyable: Bool = true) -> MessageActionCallbacks? { let canReply = onReply != nil; let canCopy = copyable && !msg.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let canSelect = onSelectText != nil && !msg.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; guard canReply || canCopy || canSelect else { return nil }; return MessageActionCallbacks(messageId: msg.id, onReply: canReply ? { onReply?(msg, nil) } : nil, onQuoteSelection: canReply ? { sel in onReply?(msg, sel) } : nil, onCopy: canCopy ? { copyToClipboard(msg.body) } : nil, onSelectText: canSelect ? { onSelectText?(msg) } : nil) }
     var body: some View {
-        let hPad: CGFloat = inSidebar ? 12 : (compact ? 14 : 16); let vPad: CGFloat = inSidebar ? 9 : 10; let radius: CGFloat = inSidebar ? 16 : 20
+        let hPad: CGFloat = inSidebar ? 12 : (compact ? 14 : 16); let vPad: CGFloat = inSidebar ? 9 : 10; let radius: CGFloat = 20
         switch msg.role {
         case "user":
             let allMedia = msg.media ?? []; let userImages = allMedia.filter(\.isImage); let userFiles = allMedia.filter { !$0.isImage }; let trimmedBody = msg.body.trimmingCharacters(in: .whitespacesAndNewlines); let showBubble = !trimmedBody.isEmpty || !userFiles.isEmpty || msg.replyTo != nil; let linkIdx = max(0, hub.bots.firstIndex { $0.id == botId } ?? 0); let linkBot = hub.bots.first { $0.id == botId }; let linkColor = p.botCollab(botId, linkIdx, custom: linkBot?.color).ink; let actions = makeActionCallbacks()
@@ -78,7 +78,7 @@ struct MessageBubble: View {
                 ? formatAssistantContextFooter(msg: msg, hub: hub)
                 : nil
             let meta = [clock.isEmpty ? nil : clock, toolCalls > 0 ? hub.t("msgToolCalls", ["count": "\(toolCalls)"]) : nil, dur.isEmpty ? nil : hub.t("msgDuration", ["dur": dur]), tps.isEmpty ? nil : hub.t("msgTps", ["tps": tps]), contextMeta, (msg.costUsd ?? 0) > 0 ? String(format: "$%.4f", msg.costUsd!) : nil].compactMap { $0 }; let actions = makeActionCallbacks()
-            ChatBubbleSurface(alignment: .leading, inSidebar: inSidebar, fill: inSidebar ? p.s1 : p.card, cornerRadius: radius, hPad: hPad, vPad: vPad) {
+            ChatBubbleSurface(alignment: .leading, inSidebar: inSidebar, fill: p.card, cornerRadius: radius, hPad: hPad, vPad: vPad) {
                 VStack(alignment: .leading, spacing: 6) {
                     if let from = msg.from, from.hasPrefix("routine:") { Text(hub.t("routineReceiptFrom", ["name": String(from.dropFirst(8))])).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.accent) }
                     if let reply = msg.replyTo { MessageReplyReferenceCard(reply: reply, botName: resolvedBotName, accentColor: resolvedAccentColor, onUserBubble: false, onJump: onJumpToMessage) }
@@ -135,7 +135,7 @@ struct MessageBubble: View {
             }
         case "context_rotation": if hub.showContextStatsInChat(for: botId) || msg.rotation?.reason == "auto_compact" { ContextRotationDivider(msg: msg, inSidebar: inSidebar) } else { EmptyView() }
         default:
-            if msg.from == "command" { ChatBubbleSurface(alignment: .leading, inSidebar: inSidebar, fill: inSidebar ? p.s1 : p.card, cornerRadius: radius, hPad: hPad, vPad: vPad) { Text(msg.body).font(AppFont.font(.secondary, design: .monospaced)).foregroundStyle(p.text).textSelection(.enabled) } } else if msg.from == "error" {
+            if msg.from == "command" { ChatBubbleSurface(alignment: .leading, inSidebar: inSidebar, fill: p.card, cornerRadius: radius, hPad: hPad, vPad: vPad) { Text(msg.body).font(AppFont.font(.secondary, design: .monospaced)).foregroundStyle(p.text).textSelection(.enabled) } } else if msg.from == "error" {
                 let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; let errTaskId = msg.stage?.taskId
                 ChatErrorCard(
                     text: msg.body,

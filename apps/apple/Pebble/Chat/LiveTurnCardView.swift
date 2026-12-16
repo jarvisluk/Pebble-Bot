@@ -84,7 +84,7 @@ private struct InterimBubbleContentView: View {
     var body: some View {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines); let isProse = kind == "prose" && !trimmed.isEmpty
         if isProse {
-            let radius: CGFloat = inSidebar ? 16 : 20; let fill = inSidebar ? p.s1 : p.card
+            let radius: CGFloat = 20; let fill = p.card
             VStack(alignment: .leading, spacing: 6) {
                 if let plan, plan.total > 0 { planHeader(plan) }
                 MarkdownText(text: trimmed, isStreaming: true).frame(maxWidth: .infinity, alignment: .leading)
