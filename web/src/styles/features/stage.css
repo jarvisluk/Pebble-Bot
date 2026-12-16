@@ -62,4 +62,6 @@
 .d-stats-v { color: var(--stage-text); font-weight: 600; }
 .d-fn-strip { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; padding-top: 2px; border-top: 1px solid rgba(255, 255, 255, .08); }
 .d-fn-strip::-webkit-scrollbar { display: none; }
-@media (max-width: 820px), (pointer: coarse) { .d-file-dl { min-height: 36px; padding: 0 10px; } .d-tools { flex-wrap: wrap; justify-content: flex-end; } .d-type-pop { width: min(440px, calc(100vw - 24px)); } }
+.d-more-mobile-only { display: none; }
+@media (max-width: 820px), (pointer: coarse) { .d-file-dl { min-height: 44px; padding: 0 12px; } .d-tools { flex-wrap: wrap; justify-content: flex-end; } .d-type-pop { width: min(440px, calc(100vw - 24px)); } }
+@media (max-width: 640px) { .d-pill.br { left: 50%; right: auto; transform: translateX(-50%); align-items: center; max-width: calc(100vw - 20px); border-radius: 999px; padding: 4px 6px; } .d-pill.br:has(.d-type-pop:not([hidden])), .d-pill.br:has(.d-files-pop:not([hidden])), .d-pill.br:has(.d-more-pop:not([hidden])) { border-radius: 18px; } .d-pill.br .d-tools { flex-wrap: nowrap; justify-content: center; gap: 4px; } .d-pill.br .d-btn { min-width: 44px; height: 44px; border-radius: 999px; } .d-pill.br .d-btn-secondary { display: none; } .d-more-mobile-only { display: flex; flex-direction: column; gap: 8px; } .d-more-pop { max-height: 60vh; overflow-y: auto; } .d-bottom-stack { bottom: 68px; } .d-tl-row { gap: 6px; } .d-sel { max-width: 118px; } #deskWindow { display: none; } }

@@ -1995,13 +1995,99 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
                 </div>
               </>
             )}
+
+            <div className="d-more-mobile-only">
+              <div className="d-more-sep" />
+              <div className="d-more-group">
+                <button
+                  type="button"
+                  className={`d-key-chip${viewOnly || isSelfControlTarget ? ' on' : ''}`}
+                  disabled={isSelfControlTarget}
+                  onClick={() => setViewOnly((v) => !v)}
+                >
+                  {t('deskViewOnly')}
+                </button>
+                {!inputReadOnly && (
+                  <button
+                    type="button"
+                    className={`d-key-chip${swapCmdCtrlActive ? ' on' : ''}`}
+                    onClick={toggleSwapCmdCtrl}
+                  >
+                    ⌘↔⌃
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={`d-key-chip${statsHudOpen ? ' on' : ''}`}
+                  onClick={() => setStatsHudOpen((v) => !v)}
+                >
+                  {t('deskStatsHud')}
+                </button>
+                {supportsV2 && (
+                  <button
+                    type="button"
+                    className="d-key-chip"
+                    onClick={() => {
+                      setMorePopOpen(false);
+                      setFilesPopOpen(true);
+                    }}
+                  >
+                    {t('deskFiles')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="d-key-chip"
+                  onClick={() => {
+                    setMorePopOpen(false);
+                    handleScreenshot();
+                  }}
+                >
+                  {t('deskScreenshot')}
+                </button>
+                <button
+                  type="button"
+                  className="d-key-chip"
+                  onClick={() => {
+                    setMorePopOpen(false);
+                    handleRefreshStream();
+                  }}
+                >
+                  {t('refreshStream')}
+                </button>
+                {!standalone && (
+                  <button
+                    type="button"
+                    className={`d-key-chip${fullscreenMode === 'page' ? ' on' : ''}`}
+                    onClick={() => {
+                      setMorePopOpen(false);
+                      applyFullscreenAction('toggle_page');
+                    }}
+                  >
+                    {fullscreenMode === 'page' ? t('deskExitPageFullscreen') : t('deskPageFullscreen')}
+                  </button>
+                )}
+                {supportsDisplayFs && (
+                  <button
+                    type="button"
+                    className={`d-key-chip${fullscreenMode === 'display' ? ' on' : ''}`}
+                    onClick={() => {
+                      setMorePopOpen(false);
+                      applyFullscreenAction('toggle_display');
+                    }}
+                  >
+                    {fullscreenMode === 'display' ? t('deskExitDisplayFullscreen') : t('deskDisplayFullscreen')}
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
 
           <div className="d-tools">
             <button
               type="button"
               id="deskViewOnlyBtn"
-              className={`d-btn${viewOnly || isSelfControlTarget ? ' on' : ''}`}
+              className={`d-btn d-btn-secondary${viewOnly || isSelfControlTarget ? ' on' : ''}`}
               title={t('deskViewOnly')}
               aria-label={t('deskViewOnly')}
               aria-pressed={viewOnly || isSelfControlTarget}
@@ -2017,7 +2103,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
               <button
                 type="button"
                 id="deskSwapCmdCtrlBtn"
-                className={`d-btn${swapCmdCtrlActive ? ' on' : ''}`}
+                className={`d-btn d-btn-secondary${swapCmdCtrlActive ? ' on' : ''}`}
                 title={t('deskSwapCmdCtrl')}
                 aria-label={t('deskSwapCmdCtrl')}
                 aria-pressed={swapCmdCtrlActive}
@@ -2053,7 +2139,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
             <button
               type="button"
               id="deskStatsHudBtn"
-              className={`d-btn${statsHudOpen ? ' on' : ''}`}
+              className={`d-btn d-btn-secondary${statsHudOpen ? ' on' : ''}`}
               title={t('deskStatsHud')}
               aria-label={t('deskStatsHud')}
               aria-pressed={statsHudOpen}
@@ -2092,7 +2178,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
               <button
                 type="button"
                 id="deskFilesBtn"
-                className={`d-btn${filesPopOpen ? ' on' : ''}`}
+                className={`d-btn d-btn-secondary${filesPopOpen ? ' on' : ''}`}
                 title={t('deskFiles')}
                 aria-label={t('deskFiles')}
                 aria-pressed={filesPopOpen}
@@ -2111,7 +2197,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
               <button
                 type="button"
                 id="deskPointerLockBtn"
-                className={`d-btn${pointerLocked ? ' on' : ''}`}
+                className={`d-btn d-btn-secondary${pointerLocked ? ' on' : ''}`}
                 title={pointerLocked ? t('deskExitPointerLock') : t('deskPointerLock')}
                 aria-label={pointerLocked ? t('deskExitPointerLock') : t('deskPointerLock')}
                 aria-pressed={pointerLocked}
@@ -2129,7 +2215,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
             <button
               type="button"
               id="deskScreenshotBtn"
-              className="d-btn"
+              className="d-btn d-btn-secondary"
               title={t('deskScreenshot')}
               aria-label={t('deskScreenshot')}
               onClick={handleScreenshot}
@@ -2161,7 +2247,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
             <button
               type="button"
               id="deskZoomOutBtn"
-              className="d-btn"
+              className="d-btn d-btn-secondary"
               title={t('deskZoomOut')}
               aria-label={t('deskZoomOut')}
               disabled={!isTouchZoomed}
@@ -2187,7 +2273,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
             <button
               type="button"
               id="deskZoomInBtn"
-              className="d-btn"
+              className="d-btn d-btn-secondary"
               title={t('deskZoomIn')}
               aria-label={t('deskZoomIn')}
               onClick={() => zoomByFactor(VIEWPORT_ZOOM_STEP)}
@@ -2244,7 +2330,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
             <button
               type="button"
               id="deskRefreshBtn"
-              className="d-btn"
+              className="d-btn d-btn-secondary"
               title={t('refreshStream')}
               onClick={handleRefreshStream}
             >
@@ -2257,7 +2343,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
               <button
                 type="button"
                 id="deskPageFsBtn"
-                className={`d-btn${fullscreenMode === 'page' ? ' on' : ''}`}
+                className={`d-btn d-btn-secondary${fullscreenMode === 'page' ? ' on' : ''}`}
                 title={fullscreenMode === 'page' ? t('deskExitPageFullscreen') : t('deskPageFullscreen')}
                 aria-label={fullscreenMode === 'page' ? t('deskExitPageFullscreen') : t('deskPageFullscreen')}
                 aria-pressed={fullscreenMode === 'page'}
@@ -2280,7 +2366,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
               <button
                 type="button"
                 id="deskFsBtn"
-                className={`d-btn${fullscreenMode === 'display' ? ' on' : ''}`}
+                className={`d-btn d-btn-secondary${fullscreenMode === 'display' ? ' on' : ''}`}
                 title={fullscreenMode === 'display' ? t('deskExitDisplayFullscreen') : t('deskDisplayFullscreen')}
                 aria-label={fullscreenMode === 'display' ? t('deskExitDisplayFullscreen') : t('deskDisplayFullscreen')}
                 aria-pressed={fullscreenMode === 'display'}
