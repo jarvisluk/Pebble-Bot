@@ -49,7 +49,7 @@ private final class LatestStillJPEGCoalescer: @unchecked Sendable {
 }
 struct DesktopMappedPoint: Sendable { var x: Double; var y: Double; var nx: Double; var ny: Double }; enum DesktopStreamOwner: Hashable, Sendable { case sidebar; case stage }
 struct DesktopStreamCallbacks {
-    var onWSOpened: (@MainActor (Int) -> Void)?; var onFirstFrame: (@MainActor (Int) -> Void)?; var onDecodeFailure: (@MainActor (Int, String) -> Void)?; var onServerError: (@MainActor (Int, String, String, Bool) -> Void)?; var onTargetState: (@MainActor (Int, String, String, String) -> Void)?; var onStreamDropped: (@MainActor (Int, String, String) -> Void)?; var onPongTimeout: (@MainActor (Int) -> Void)?
+    var onWSOpened: (@MainActor (Int) -> Void)?; var onFirstFrame: (@MainActor (Int) -> Void)?; var onDecodeFailure: (@MainActor (Int, String) -> Void)?; var onServerError: (@MainActor (Int, String, String, Bool) -> Void)?; var onTargetState: (@MainActor (Int, String, String, String) -> Void)?; var onStreamDropped: (@MainActor (Int, String, String) -> Void)?; var onPongTimeout: (@MainActor (Int) -> Void)?; var onProbeFailed: (@MainActor (Int) -> Void)?
     var onEpochChanged: (@MainActor (Int, UInt16) -> Void)?
 }
 #if os(iOS)
@@ -301,7 +301,9 @@ final class H264StreamController {
     @ObservationIgnored private var taskDelegate: HubWebSocketTaskDelegate?
     @ObservationIgnored private var receiveLoop: Task<Void, Never>?
     @ObservationIgnored private var heartbeatLoop: Task<Void, Never>?
+    @ObservationIgnored private var fastProbeTask: Task<Void, Never>?
     @ObservationIgnored private var fpsTimer: Task<Void, Never>?
+    @ObservationIgnored private var isSoftPaused: Bool = false
     @ObservationIgnored private var generation: Int = 0; @ObservationIgnored private var activeAttemptId: Int = 0; @ObservationIgnored private var callbacks = DesktopStreamCallbacks(); @ObservationIgnored private var hadFirstFrameInCurrentGen = false; @ObservationIgnored private var epochNeedsFirstFrame = false; @ObservationIgnored private var hadMetaInCurrentGen = false; @ObservationIgnored private var reportedFailureInCurrentGen = false; @ObservationIgnored private let aliveTracker = AtomicTimestamp(); @ObservationIgnored private let byteCounter = AtomicByteCounter(); @ObservationIgnored private let stillCoalescer = LatestStillJPEGCoalescer(); @ObservationIgnored private var stillFrameCount: Int = 0; @ObservationIgnored private var lastRTTMs: Double = 0; @ObservationIgnored private var activeIsCellular: Bool = false; @ObservationIgnored private var activeRequestedPreset: String = "auto"; @ObservationIgnored private var legacyCellularLowApplied: Bool = false; var isRunning: Bool { task != nil }
     var isAlive: Bool {
         guard task != nil, error.isEmpty, !screenRecordingDenied else { return false }; let lastAliveAt = aliveTracker.get(); let pongLimitSec = Double(DesktopSessionTiming.pongTimeoutMs) / 1000.0; if wsOpen { return Date().timeIntervalSince(lastAliveAt) < pongLimitSec }; let connectMs = activeIsCellular ? max(DesktopSessionTiming.wsConnectTimeoutMs, 10_000) : DesktopSessionTiming.wsConnectTimeoutMs; let connectLimitSec = Double(connectMs) / 1000.0 + 1.0; return Date().timeIntervalSince(lastAliveAt) < connectLimitSec
@@ -407,7 +409,7 @@ final class H264StreamController {
         ws.delegate = del; taskDelegate = del; task = ws; ws.resume(); setTrackFPS(trackFPS); startHeartbeatLoop(ws: ws, gen: gen, attemptId: attemptId, isV2: isV2); let worker = decoder; let alive = aliveTracker; let bytes = byteCounter; let coalescer = stillCoalescer; receiveLoop = Task.detached(priority: .userInitiated) { [weak self, ws, worker, alive, bytes, coalescer] in await self?.runReceive(ws: ws, gen: gen, attemptId: attemptId, isV2: isV2, decoder: worker, alive: alive, bytes: bytes, stillCoalescer: coalescer) }
     }
     func stop(clearDisplayedImage: Bool = true) {
-        generation += 1; stillCoalescer.reset(generation: generation); receiveLoop?.cancel(); receiveLoop = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fpsTimer?.cancel(); fpsTimer = nil; task?.cancel(with: .goingAway, reason: nil); task = nil; taskDelegate = nil; callbacks = DesktopStreamCallbacks(); if connected { connected = false }; if wsOpen { wsOpen = false }; if fps != 0 { fps = 0 }; if liveBitrateKbps != 0 { liveBitrateKbps = 0 }; byteCounter.reset(); hadFirstFrameInCurrentGen = false; epochNeedsFirstFrame = false; hadMetaInCurrentGen = false; reportedFailureInCurrentGen = false; stillFrameCount = 0; activeIsCellular = false; activeRequestedPreset = "auto"; legacyCellularLowApplied = false; if clearDisplayedImage { stillImage = nil }; decoder.stopAndFlush(generation: generation, removeDisplayedImage: clearDisplayedImage)
+        generation += 1; isSoftPaused = false; fastProbeTask?.cancel(); fastProbeTask = nil; stillCoalescer.reset(generation: generation); receiveLoop?.cancel(); receiveLoop = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fpsTimer?.cancel(); fpsTimer = nil; task?.cancel(with: .goingAway, reason: nil); task = nil; taskDelegate = nil; callbacks = DesktopStreamCallbacks(); if connected { connected = false }; if wsOpen { wsOpen = false }; if fps != 0 { fps = 0 }; if liveBitrateKbps != 0 { liveBitrateKbps = 0 }; byteCounter.reset(); hadFirstFrameInCurrentGen = false; epochNeedsFirstFrame = false; hadMetaInCurrentGen = false; reportedFailureInCurrentGen = false; stillFrameCount = 0; activeIsCellular = false; activeRequestedPreset = "auto"; legacyCellularLowApplied = false; if clearDisplayedImage { stillImage = nil }; decoder.stopAndFlush(generation: generation, removeDisplayedImage: clearDisplayedImage)
     }
     func setPreset(_ preset: String) {
         activeRequestedPreset = preset.lowercased(); legacyCellularLowApplied = false; guard let ws = task else { return }
@@ -420,6 +422,49 @@ final class H264StreamController {
     }
     func sendResume() {
         guard isV2Mode, let ws = task else { return }; ws.send(.string("{\"type\":\"resume\"}")) { _ in }
+    }
+    func setSoftPaused(_ paused: Bool) {
+        if paused {
+            guard !isSoftPaused else { return }
+            isSoftPaused = true
+            fastProbeTask?.cancel()
+            fastProbeTask = nil
+            sendPause()
+            return
+        }
+        guard isSoftPaused else { return }
+        isSoftPaused = false
+        fastProbeTask?.cancel()
+        fastProbeTask = nil
+        guard let ws = task else { return }
+        let gen = generation
+        let aid = activeAttemptId
+        let probeStart = Date()
+        if isV2Mode {
+            sendResume()
+            requestKeyframe()
+            let ts = Int64(probeStart.timeIntervalSince1970 * 1000)
+            ws.send(.string("{\"type\":\"ping\",\"ts\":\(ts)}")) { _ in }
+        } else {
+            requestKeyframe()
+            let alive = aliveTracker
+            ws.sendPing { err in
+                guard err == nil else { return }
+                alive.touch()
+            }
+        }
+        let probeNs = UInt64(DesktopSessionTiming.fastProbeTimeoutMs) * 1_000_000
+        fastProbeTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: probeNs)
+            guard let self, !Task.isCancelled, self.generation == gen, self.task === ws, !self.isSoftPaused else { return }
+            if self.aliveTracker.get() < probeStart {
+                if let onProbeFailed = self.callbacks.onProbeFailed {
+                    onProbeFailed(aid)
+                } else {
+                    self.callbacks.onPongTimeout?(aid)
+                }
+            }
+        }
     }
     func requestKeyframe() {
         decoder.requestKeyframe(); guard let ws = task else { return }; ws.send(.string("{\"type\":\"keyframe\"}")) { _ in }
@@ -463,7 +508,7 @@ final class H264StreamController {
         heartbeatLoop?.cancel(); let pingMs = isV2 ? min(DesktopSessionTiming.pingIntervalMs, 2_000) : DesktopSessionTiming.pingIntervalMs; let pingIntervalNs = UInt64(pingMs) * 1_000_000; let pongTimeoutSec = Double(DesktopSessionTiming.pongTimeoutMs) / 1000.0
         heartbeatLoop = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: pingIntervalNs); guard let self, !Task.isCancelled, self.generation == gen, self.task === ws else { break }; if self.wsOpen && Date().timeIntervalSince(self.aliveTracker.get()) >= pongTimeoutSec { self.callbacks.onPongTimeout?(attemptId); break }
+                try? await Task.sleep(nanoseconds: pingIntervalNs); guard let self, !Task.isCancelled, self.generation == gen, self.task === ws else { break }; if self.isSoftPaused { self.aliveTracker.touch(); continue }; if self.wsOpen && Date().timeIntervalSince(self.aliveTracker.get()) >= pongTimeoutSec { self.callbacks.onPongTimeout?(attemptId); break }
                 if isV2 {
                     let ts = Int64(Date().timeIntervalSince1970 * 1000); let txt = "{\"type\":\"ping\",\"ts\":\(ts)}"; ws.send(.string(txt)) { _ in }
                 } else {

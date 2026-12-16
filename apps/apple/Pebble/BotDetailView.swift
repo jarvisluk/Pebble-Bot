@@ -1,6 +1,6 @@
 import SwiftUI
 struct BotDetailView: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubWindowVisible) private var windowVisible; @ScaledMetric(relativeTo: .caption) private var expandIconSize: CGFloat = 28; var botId: String; @Binding var isPresented: Bool; @State private var previewGrid = DesktopGridClient(); @State private var selectedPreviewTarget: String? = nil; @State private var viewerClientId = "apple-side-\(UUID().uuidString.prefix(8))"; private var effectiveTarget: String { if let manual = selectedPreviewTarget, !manual.isEmpty { return manual }; if let to = hub.takeovers.first(where: { $0.botId == botId }), let t = to.target, !t.isEmpty { return t }; if let bound = hub.bots.first(where: { $0.id == botId })?.desktopTarget, !bound.isEmpty { return bound }; let active = hub.activeDesktopTarget.target; return active.isEmpty ? "local" : active }; private var previewImage: PlatformImage? { previewGrid.images[effectiveTarget] ?? previewGrid.images.values.first }; private var previewState: String { previewGrid.states[effectiveTarget] ?? previewGrid.states.values.first ?? "connecting" }
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubDesktopKeepalive) private var desktopKeepalive; @Environment(\.hubDesktopBackgroundPaused) private var desktopBackgroundPaused; @ScaledMetric(relativeTo: .caption) private var expandIconSize: CGFloat = 28; var botId: String; @Binding var isPresented: Bool; @State private var previewGrid = DesktopGridClient(); @State private var selectedPreviewTarget: String? = nil; @State private var viewerClientId = "apple-side-\(UUID().uuidString.prefix(8))"; private var effectiveTarget: String { if let manual = selectedPreviewTarget, !manual.isEmpty { return manual }; if let to = hub.takeovers.first(where: { $0.botId == botId }), let t = to.target, !t.isEmpty { return t }; if let bound = hub.bots.first(where: { $0.id == botId })?.desktopTarget, !bound.isEmpty { return bound }; let active = hub.activeDesktopTarget.target; return active.isEmpty ? "local" : active }; private var previewImage: PlatformImage? { previewGrid.images[effectiveTarget] ?? previewGrid.images.values.first }; private var previewState: String { previewGrid.states[effectiveTarget] ?? previewGrid.states.values.first ?? "connecting" }
     private var targetBadgeLabel: String { if let matched = hub.desktopTargets.first(where: { $0.id == effectiveTarget }), let name = matched.name, !name.isEmpty { return name }; return effectiveTarget }; private var previewAspectRatio: CGFloat { 16.0 / 10.0 }; private var currentBot: BotStatus? { hub.bots.first { $0.id == botId } }
     @ViewBuilder private var botContextSummaryCard: some View {
         if let session = currentBot?.session, let fillState = computeContextFillState(session: session, fallbackWindowTokens: hub.effectiveContextWindowTokens(for: botId)) {
@@ -73,16 +73,19 @@ struct BotDetailView: View {
             try? await Task.sleep(for: .milliseconds(280))
             guard !Task.isCancelled, isPresented, hub.isConnected else { return }; _ = try? await hub.refreshDesktopTargets(); _ = try? await hub.fetchRoutines(botId)
         }
-        .task(id: "\(botId)-\(isPresented)-\(hub.isConnected)-\(windowVisible)-\(effectiveTarget)-viewer") {
-            guard isPresented, windowVisible, hub.isConnected else { let cid = viewerClientId; await hub.reportViewerFocus(clientId: cid, clear: true); return }
+        .task(id: "\(botId)-\(isPresented)-\(hub.isConnected)-\(desktopKeepalive)-\(effectiveTarget)-viewer") {
+            guard isPresented, desktopKeepalive, hub.isConnected else { let cid = viewerClientId; await hub.reportViewerFocus(clientId: cid, clear: true); return }
             try? await Task.sleep(for: .milliseconds(320))
             while !Task.isCancelled && isPresented { await hub.reportViewerFocus(clientId: viewerClientId, botId: botId, mode: "single", target: effectiveTarget, name: targetBadgeLabel); try? await Task.sleep(nanoseconds: 45_000_000_000) }
         }
-        .task(id: "\(botId)-\(isPresented)-\(hub.isConnected)-\(windowVisible)-\(effectiveTarget)-\(hub.baseURL)-\(hub.authToken)") {
-            guard isPresented, windowVisible, hub.isConnected, let req = hub.makeDesktopGridWSRequest() else { previewGrid.disconnect(); return }
-            try? await Task.sleep(for: .milliseconds(300))
+        .task(id: "\(botId)-\(isPresented)-\(hub.isConnected)-\(desktopKeepalive)-\(effectiveTarget)-\(hub.baseURL)-\(hub.authToken)") {
+            guard isPresented, desktopKeepalive, hub.isConnected, let req = hub.makeDesktopGridWSRequest() else { previewGrid.disconnect(clearImages: !isPresented); return }
+            try? await Task.sleep(for: .milliseconds(100))
             guard !Task.isCancelled, isPresented else { return }
-            previewGrid.connect(request: req, targets: [effectiveTarget], maxDim: 640, maxFps: 2.0)
+            previewGrid.connect(request: req, targets: [effectiveTarget], maxDim: 640, maxFps: 2.0, preserveImages: true)
+        }.onChange(of: desktopBackgroundPaused) { _, paused in
+            guard isPresented else { return }
+            previewGrid.setPaused(paused)
         }.onDisappear { previewGrid.disconnect(); let cid = viewerClientId; Task { await hub.reportViewerFocus(clientId: cid, clear: true) } }
     }
     private var desktopPreviewCard: some View {

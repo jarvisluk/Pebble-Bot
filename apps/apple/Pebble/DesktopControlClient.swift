@@ -11,8 +11,10 @@ final class DesktopControlClient {
     @ObservationIgnored private var receiveLoop: Task<Void, Never>?
     @ObservationIgnored private var connectTimer: Task<Void, Never>?
     @ObservationIgnored private var heartbeatLoop: Task<Void, Never>?
+    @ObservationIgnored private var fastProbeTask: Task<Void, Never>?
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
     @ObservationIgnored private var moveFlushTask: Task<Void, Never>?
+    @ObservationIgnored private var isSoftPaused: Bool = false
     @ObservationIgnored private var generation: Int = 0
     @ObservationIgnored private var activeRequest: URLRequest?
     @ObservationIgnored private var activeTarget: String = ""; @ObservationIgnored private var reconnectAttempt: Int = 0
@@ -24,7 +26,38 @@ final class DesktopControlClient {
         if activeTarget == target, activeRequest?.url == request.url, activeRequest?.value(forHTTPHeaderField: "Authorization") == request.value(forHTTPHeaderField: "Authorization"), (task != nil || reconnectTask != nil) { return }; disconnect(); activeRequest = request; activeTarget = target; reconnectAttempt = 0; openSocket(request: request)
     }
     func disconnect() {
-        generation += 1; activeRequest = nil; activeTarget = ""; reconnectAttempt = 0; connectedSince = nil; cancelActiveSocketAndTimers(); if connected { connected = false }; canonicalTarget = ""; platform = ""; targetState = ""; targetStateCode = ""; targetStateError = ""; displayMetrics = nil; inputEnabled = true; selfControl = false; permissions = DesktopPermissionsState(); screenState = nil; accessibilityDenied = false; screenRecordingDenied = false; lastInputErrorCode = ""; lastInputErrorMessage = ""; lastInputErrorOwnerName = ""; lastAckEditable = false
+        generation += 1; isSoftPaused = false; activeRequest = nil; activeTarget = ""; reconnectAttempt = 0; connectedSince = nil; cancelActiveSocketAndTimers(); if connected { connected = false }; canonicalTarget = ""; platform = ""; targetState = ""; targetStateCode = ""; targetStateError = ""; displayMetrics = nil; inputEnabled = true; selfControl = false; permissions = DesktopPermissionsState(); screenState = nil; accessibilityDenied = false; screenRecordingDenied = false; lastInputErrorCode = ""; lastInputErrorMessage = ""; lastInputErrorOwnerName = ""; lastAckEditable = false
+    }
+    func setSoftPaused(_ paused: Bool) {
+        if paused {
+            guard !isSoftPaused else { return }
+            isSoftPaused = true
+            fastProbeTask?.cancel()
+            fastProbeTask = nil
+            sendBlur()
+            return
+        }
+        guard isSoftPaused else { return }
+        isSoftPaused = false
+        fastProbeTask?.cancel()
+        fastProbeTask = nil
+        if let ws = task, connected {
+            let gen = generation
+            let probeStart = Date()
+            let ts = Int64(probeStart.timeIntervalSince1970 * 1000)
+            sendControlJSON(["type": "ping", "ts": ts], over: ws)
+            let probeNs = UInt64(DesktopSessionTiming.fastProbeTimeoutMs) * 1_000_000
+            fastProbeTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: probeNs)
+                guard let self, !Task.isCancelled, self.generation == gen, self.task === ws, !self.isSoftPaused else { return }
+                if self.lastAliveAt < probeStart {
+                    self.handleSocketDrop(gen: gen, immediate: true)
+                }
+            }
+        } else if task == nil, let req = activeRequest {
+            reconnectAttempt = 0
+            openSocket(request: req)
+        }
     }
     func clearTransientInputError() {
         if !lastInputErrorCode.isEmpty { lastInputErrorCode = "" }; if !lastInputErrorMessage.isEmpty { lastInputErrorMessage = "" }; if !lastInputErrorOwnerName.isEmpty { lastInputErrorOwnerName = "" }
@@ -48,7 +81,7 @@ final class DesktopControlClient {
     @discardableResult func sendClipboardSet(_ text: String) -> Bool {
         guard connected, task != nil, inputEnabled, !selfControl else { return false }; let id = nextInputId; nextInputId += 1; sendControlJSON(["type": "clipboard_set", "id": id, "text": text]); return true
     }
-    private func cancelActiveSocketAndTimers() { connectTimer?.cancel(); connectTimer = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; reconnectTask?.cancel(); reconnectTask = nil; receiveLoop?.cancel(); receiveLoop = nil; moveFlushTask?.cancel(); moveFlushTask = nil; pendingMoveEvent = nil; task?.cancel(with: .goingAway, reason: nil); task = nil; taskDelegate = nil }
+    private func cancelActiveSocketAndTimers() { connectTimer?.cancel(); connectTimer = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fastProbeTask?.cancel(); fastProbeTask = nil; reconnectTask?.cancel(); reconnectTask = nil; receiveLoop?.cancel(); receiveLoop = nil; moveFlushTask?.cancel(); moveFlushTask = nil; pendingMoveEvent = nil; task?.cancel(with: .goingAway, reason: nil); task = nil; taskDelegate = nil }
     private func openSocket(request: URLRequest) {
         cancelActiveSocketAndTimers(); generation += 1; let gen = generation; lastAliveAt = Date(); connectedSince = nil; let ws = hubWebSocketSession.webSocketTask(with: request); ws.maximumMessageSize = 16 * 1024 * 1024
         let del = HubWebSocketTaskDelegate(
@@ -67,6 +100,7 @@ final class DesktopControlClient {
         heartbeatLoop = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: pingIntervalNs); guard let self, !Task.isCancelled, self.generation == gen, self.task === ws else { break }
+                if self.isSoftPaused { self.lastAliveAt = Date(); continue }
                 if self.connected {
                     if let since = self.connectedSince, Date().timeIntervalSince(since) >= stabilityResetSec { self.reconnectAttempt = 0 }; if Date().timeIntervalSince(self.lastAliveAt) >= pongTimeoutSec { self.handleSocketDrop(gen: gen); break }; let ts = Int64(Date().timeIntervalSince1970 * 1000); self.sendControlJSON(["type": "ping", "ts": ts], over: ws)
                 }
@@ -97,8 +131,8 @@ final class DesktopControlClient {
             guard let self, self.generation == gen, self.task === ws else { return }; self.handleSocketDrop(gen: gen)
         }
     }
-    private func handleSocketDrop(gen: Int) {
-        guard generation == gen else { return }; if let since = connectedSince, Date().timeIntervalSince(since) >= Double(DesktopSessionTiming.streamingResetMs) / 1000.0 { reconnectAttempt = 0 }; connectTimer?.cancel(); connectTimer = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; moveFlushTask?.cancel(); moveFlushTask = nil; pendingMoveEvent = nil; task?.cancel(with: .goingAway, reason: nil); task = nil; connectedSince = nil; if connected { connected = false }; guard let req = activeRequest else { return }; ClientDiagnosticsLogger.shared.log("warn", category: "desktop", "control ws dropped", fields: ["target": activeTarget, "attempt": "\(reconnectAttempt)"]); let delayMs = DesktopSessionTiming.backoffDelayMs(attempt: reconnectAttempt); reconnectAttempt += 1; let expectedGen = generation; reconnectTask?.cancel()
+    private func handleSocketDrop(gen: Int, immediate: Bool = false) {
+        guard generation == gen else { return }; if let since = connectedSince, Date().timeIntervalSince(since) >= Double(DesktopSessionTiming.streamingResetMs) / 1000.0 { reconnectAttempt = 0 }; connectTimer?.cancel(); connectTimer = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fastProbeTask?.cancel(); fastProbeTask = nil; moveFlushTask?.cancel(); moveFlushTask = nil; pendingMoveEvent = nil; task?.cancel(with: .goingAway, reason: nil); task = nil; connectedSince = nil; if connected { connected = false }; guard let req = activeRequest else { return }; ClientDiagnosticsLogger.shared.log("warn", category: "desktop", "control ws dropped", fields: ["target": activeTarget, "attempt": "\(reconnectAttempt)"]); if immediate { reconnectAttempt = 0; openSocket(request: req); return }; let delayMs = DesktopSessionTiming.backoffDelayMs(attempt: reconnectAttempt); reconnectAttempt += 1; let expectedGen = generation; reconnectTask?.cancel()
         reconnectTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000); guard let self, !Task.isCancelled, self.generation == expectedGen, self.activeRequest != nil else { return }; self.openSocket(request: req)
         }

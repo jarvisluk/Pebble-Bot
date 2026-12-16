@@ -1,6 +1,6 @@
 import SwiftUI
 struct StageDesktopGridView: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubWindowVisible) private var windowVisible; var isActive: Bool; var inWideStage: Bool; var onOpenScreen: (String, String, String?) -> Void; @State private var screens: [GridScreenItem] = []; @State private var splitMode = false; @AppStorage("pebble.grid.hideSelf") private var hideSelfScreens = true; @State private var waking: Set<String> = []; @State private var client = DesktopGridClient(); @ScaledMetric(relativeTo: .caption) private var dotSize: CGFloat = 6; @State private var selectionFeedback = 0
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubDesktopKeepalive) private var desktopKeepalive; @Environment(\.hubDesktopBackgroundPaused) private var desktopBackgroundPaused; var isActive: Bool; var inWideStage: Bool; var onOpenScreen: (String, String, String?) -> Void; @State private var screens: [GridScreenItem] = []; @State private var splitMode = false; @AppStorage("pebble.grid.hideSelf") private var hideSelfScreens = true; @State private var waking: Set<String> = []; @State private var client = DesktopGridClient(); @ScaledMetric(relativeTo: .caption) private var dotSize: CGFloat = 6; @State private var selectionFeedback = 0
     private struct GridScreenItem: Identifiable, Hashable {
     var id: String; var canonicalId: String; var name: String; var online: Bool; var selfControl: Bool; var powerState: String?; var owner: String?
     }
@@ -33,15 +33,21 @@ struct StageDesktopGridView: View {
                 }
             } else { baseGrid }
         }.background(pageBg).sensoryFeedback(.selection, trigger: selectionFeedback)
-        .task(id: "\(isActive)-\(windowVisible)") {
-            guard isActive, windowVisible else { client.disconnect(); return }; await refreshDirectory()
-            reconnectStream()
+        .task(id: "\(isActive)-\(desktopKeepalive)") {
+            guard isActive, desktopKeepalive else { client.disconnect(clearImages: !isActive); return }
+            if !visibleScreens.isEmpty { reconnectStream(preserveImages: true) }
+            await refreshDirectory()
+            guard !Task.isCancelled, isActive, desktopKeepalive else { return }
+            reconnectStream(preserveImages: true)
+        }.onChange(of: desktopBackgroundPaused) { _, paused in
+            guard isActive else { return }
+            client.setPaused(paused)
         }.onChange(of: splitMode) { _, _ in
-            guard isActive, windowVisible else { return }
-            reconnectStream()
+            guard isActive, desktopKeepalive else { return }
+            reconnectStream(preserveImages: true)
         }.onChange(of: hideSelfScreens) { _, _ in
-            guard isActive, windowVisible else { return }
-            reconnectStream()
+            guard isActive, desktopKeepalive else { return }
+            reconnectStream(preserveImages: true)
         }.onDisappear { client.disconnect() }
     }
     @ViewBuilder private func gridTopBarControls(showSelfToggle: Bool, showLayoutPicker: Bool) -> some View {
@@ -106,5 +112,5 @@ struct StageDesktopGridView: View {
         }
     }
     private func refreshDirectory() async { guard let dir = try? await hub.fetchDesktopDirectory() else { return }; var next: [GridScreenItem] = []; var seen = Set<String>(); if let machines = dir.machines, !machines.isEmpty { for m in machines { let tid = m.id; if !seen.insert(tid).inserted { continue }; next.append(GridScreenItem(id: tid, canonicalId: m.canonicalId ?? m.machineId, name: m.displayName, online: m.online ?? true, selfControl: m.selfControl ?? hub.isSelfControlDesktopTarget(tid), powerState: m.powerState, owner: m.screen?.owner)); for vs in m.virtualScreens ?? [] { if !seen.insert(vs.id).inserted { continue }; next.append(GridScreenItem(id: vs.id, canonicalId: vs.canonicalId ?? vs.id, name: (vs.name ?? "").isEmpty ? vs.id : vs.name!, online: m.online ?? true, selfControl: false, powerState: vs.powerState, owner: vs.screen?.owner)) } } } else { for t in dir.targets ?? [] { if !seen.insert(t.id).inserted { continue }; next.append(GridScreenItem(id: t.id, canonicalId: t.id, name: t.name ?? t.id, online: true, selfControl: t.selfControl ?? hub.isSelfControlDesktopTarget(t.id), powerState: t.powerState, owner: t.screen?.owner)) } }; screens = next }
-    private func reconnectStream() { let ids = visibleScreens.map(\.id); guard !ids.isEmpty, let req = hub.makeDesktopGridWSRequest() else { client.disconnect(); return }; let maxDim = compact ? 480 : 640; client.connect(request: req, targets: ids, maxDim: maxDim, maxFps: 2.0) }; private func wakeScreen(_ target: String) async { waking.insert(target); defer { waking.remove(target) }; try? await hub.wakeDesktopTarget(target); await refreshDirectory() }
+    private func reconnectStream(preserveImages: Bool = false) { let ids = visibleScreens.map(\.id); guard !ids.isEmpty, let req = hub.makeDesktopGridWSRequest() else { client.disconnect(clearImages: !preserveImages); return }; let maxDim = compact ? 480 : 640; client.connect(request: req, targets: ids, maxDim: maxDim, maxFps: 2.0, preserveImages: preserveImages) }; private func wakeScreen(_ target: String) async { waking.insert(target); defer { waking.remove(target) }; try? await hub.wakeDesktopTarget(target); await refreshDirectory() }
 }

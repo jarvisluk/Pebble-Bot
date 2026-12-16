@@ -1266,7 +1266,7 @@ func (e *Engine) SubscribeVideoStreamV2(ctx context.Context, preset, codec strin
 	return e.ensureStreamHub().SubscribeV2(ctx, preset, codec, onMeta, onReady, onPacket)
 }
 const (
-	defaultStreamHubGrace      = 15 * time.Second
+	defaultStreamHubGrace      = 45 * time.Second
 	presetSwitchStreamHubGrace = 1 * time.Second
 	defaultColdSnapshotTTL     = 10 * time.Minute
 )
