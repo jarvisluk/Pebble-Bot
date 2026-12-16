@@ -34,6 +34,9 @@ func (s *HTTPServer) handleDesktopV2AudioWS(w http.ResponseWriter, r *http.Reque
 		return
 	default:
 	}
+	if s.tryProxyLocalDesktopWSToRemoteDesktop(w, r, "/ws/desktop/audio", true, false) {
+		return
+	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
@@ -79,6 +82,9 @@ func (s *HTTPServer) handlePeerDesktopV2AudioWS(w http.ResponseWriter, r *http.R
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "token rotated"})
 		return
 	default:
+	}
+	if s.tryProxyLocalDesktopWSToRemoteDesktop(w, r, "/ws/desktop/audio", true, false) {
+		return
 	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {

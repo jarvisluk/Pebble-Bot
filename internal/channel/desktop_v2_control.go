@@ -898,6 +898,9 @@ func (s *HTTPServer) handleDesktopV2ControlWS(w http.ResponseWriter, r *http.Req
 		return
 	default:
 	}
+	if s.tryProxyLocalDesktopWSToRemoteDesktop(w, r, "/ws/desktop/control", false, true) {
+		return
+	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
@@ -944,6 +947,9 @@ func (s *HTTPServer) handlePeerDesktopV2ControlWS(w http.ResponseWriter, r *http
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "token rotated"})
 		return
 	default:
+	}
+	if s.tryProxyLocalDesktopWSToRemoteDesktop(w, r, "/ws/desktop/control", false, true) {
+		return
 	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {

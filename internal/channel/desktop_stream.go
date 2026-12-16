@@ -30,6 +30,12 @@ func (s *HTTPServer) handleDesktopFrame(w http.ResponseWriter, r *http.Request) 
 		}
 		fr, err := eng.Frame(ctx, winID, maxDim, quality)
 		if err != nil {
+			if spec.VirtualSlot == "" {
+				if fallbackFr, ok := s.tryFallbackRemoteDesktopFrame(ctx, r, maxDim, quality); ok {
+					writeJSON(w, http.StatusOK, fallbackFr)
+					return
+				}
+			}
 			status, payload := http.StatusBadRequest, map[string]any{"error": err.Error()}
 			if desktop.IsScreenRecordingDeniedError(err) {
 				status, payload["code"] = http.StatusForbidden, "screen_recording_denied"
@@ -103,6 +109,9 @@ func (s *HTTPServer) handleDesktopInput(w http.ResponseWriter, r *http.Request) 
 		var eng *desktop.Engine
 		eng, err = s.localDeskPool().ForSlot(spec.VirtualSlot)
 		zzIf(err == nil, func() { err = eng.SendInput(ctx, body.UnifiedInput) })
+		if err != nil && spec.VirtualSlot == "" && s.tryFallbackRemoteDesktopInput(ctx, r, body.UnifiedInput) {
+			err = nil
+		}
 	} else if spec.IsPeerHost(selfHostID) {
 		err = s.callPeerDesktopJSON(ctx, spec.HostID, http.MethodPost, "/api/peer/desktop/input", withSlotInput(body.UnifiedInput, spec.VirtualSlot), nil)
 	} else {
