@@ -49,7 +49,7 @@ class PebbleStore(context: Context) {
         internal set
     var bots by mutableStateOf<List<BotStatus>>(emptyList()); var trashedBots by mutableStateOf<List<TrashedBotSummary>>(emptyList())
         internal set
-    val msgs = KeyedStateMap<List<ChatMessage>>(); val messageSyncSeq = KeyedStateMap<Int>(); var loadingMessageBots by mutableStateOf<Set<String>>(emptySet())
+    val msgs = KeyedStateMap<List<ChatMessage>>(); internal val liveMessageIds = HashMap<String, MutableSet<String>>(); val messageSyncSeq = KeyedStateMap<Int>(); var loadingMessageBots by mutableStateOf<Set<String>>(emptySet())
         internal set
     val last = KeyedStateMap<ChatMessage>(); val unread = KeyedStateMap<Int>(); val tools = KeyedStateMap<String>(); val liveTurns = KeyedStateMap<LiveTurn>(); val expandedReplyKeys = KeyedStateMap<Boolean>(); val chatDrafts = ConcurrentHashMap<String, String>(); internal val chatDraftResetNonce = KeyedStateMap<Int>(); internal var chatDraftScopeNonce by mutableIntStateOf(0); internal val chatDraftAttachments = mutableMapOf<String, MutableList<PendingAttachment>>(); internal var chatDraftLoadedScope: String = ""; internal var chatDraftPersistJob: Job? = null; var settings by mutableStateOf<SettingsData?>(null)
         internal set
@@ -205,7 +205,7 @@ class PebbleStore(context: Context) {
     fun clearActiveChatIf(botId: String, owner: Any? = null) { if (owner != null) { if (activeChatOwners[owner] == botId) { activeChatOwners.remove(owner) } } else { val it = activeChatOwners.entries.iterator(); while (it.hasNext()) { if (it.next().value == botId) { it.remove() } } }; activeChat = activeChatOwners.values.lastOrNull() }
     fun cachedCommands(botId: String): List<SlashCommandItem> = commandsCache[botId]?.second.orEmpty(); fun toggleUnread(id: String) { if ((unread[id] ?: 0) > 0) unread.remove(id) else unread[id] = 1 }
     internal fun removeBotState(id: String) {
-        bots = bots.filterNot { it.id == id }; msgs.remove(id); messageSyncSeq.remove(id); if (id in loadingMessageBots) loadingMessageBots = loadingMessageBots - id; last.remove(id); unread.remove(id); tools.remove(id); cancelPersistJob(id); hydratedMessageBots.remove(id); syncedMessageBots.remove(id); messageEtags.remove(id); commandsCache.remove(id); commandLoadJobs.remove(id)?.cancel(); taskLoadJobs.remove(id)?.cancel(); tasksFetchedAtMs.remove(id); rippleLoadJobs.remove(id)?.cancel(); ripplesFetchedAtMs.remove(id); val scopeKey = activeCacheScope
+        bots = bots.filterNot { it.id == id }; msgs.remove(id); liveMessageIds.remove(id); messageSyncSeq.remove(id); if (id in loadingMessageBots) loadingMessageBots = loadingMessageBots - id; last.remove(id); unread.remove(id); tools.remove(id); cancelPersistJob(id); hydratedMessageBots.remove(id); syncedMessageBots.remove(id); messageEtags.remove(id); commandsCache.remove(id); commandLoadJobs.remove(id)?.cancel(); taskLoadJobs.remove(id)?.cancel(); tasksFetchedAtMs.remove(id); rippleLoadJobs.remove(id)?.cancel(); ripplesFetchedAtMs.remove(id); val scopeKey = activeCacheScope
         if (!isEphemeralSession && !scopeKey.isNullOrEmpty()) { scope.launch { chatCache.deleteBot(scopeKey, id) }; scheduleBotSnapshotPersist() }
         botSteps.remove(id); activeBusyBots.remove(id); cloneActivity.removeBot(id)
         liveTurns.remove(id)?.turnId?.takeIf { it.isNotEmpty() }?.let { expandedReplyKeys.remove(it) }
@@ -216,6 +216,7 @@ class PebbleStore(context: Context) {
     internal fun pushIncoming(botId: String, msg: ChatMessage) {
         val list = msgs[botId].orEmpty(); if (list.any { it.id == msg.id }) return; val sid = msg.sessionId; val inTs = msg.createdAt.orEmpty(); val tailTs = list.lastOrNull()?.createdAt.orEmpty()
         val next: List<ChatMessage> = if (msg.role == "context_rotation" && !sid.isNullOrEmpty() && (msg.turn ?: 0) == 0) { val insertAt = list.indexOfFirst { it.sessionId == sid && it.role != "context_rotation" }; if (insertAt >= 0) { list.toMutableList().apply { add(insertAt, msg) } } else { list + msg } } else if (inTs.isNotEmpty() && tailTs.isNotEmpty() && inTs < tailTs) { val mutable = list.toMutableList(); var idx = mutable.size; while (idx > 0) { val prevTs = mutable[idx - 1].createdAt.orEmpty(); if (prevTs.isNotEmpty() && prevTs <= inTs) break; idx -= 1 }; mutable.add(idx, msg); mutable } else { list + msg }
+        if (msg.id.isNotEmpty() && !isSyntheticLocalMessage(msg)) { liveMessageIds.getOrPut(botId) { HashSet() }.add(msg.id) }
         msgs[botId] = next
         if (!isSyntheticLocalMessage(msg)) { messageEtags.remove(botId); scheduleBotCachePersist(botId) }
         if (msg.role != "system" && msg.role != "context_rotation") {

@@ -14,7 +14,7 @@ internal fun searchHitPeerId(hit: HistoryHit): String? {
     } ?: return null
     return raw.removePrefix("bot:").takeIf { it.isNotEmpty() }
 }
-internal fun countNewSince(baseline: Set<String>?, messages: List<ChatMessage>): Int { if (baseline == null) return 0; var n = 0; for (m in messages) { if (m.id.isEmpty() || m.id in baseline) continue; if (m.role == "context_rotation" || m.role == "internal") continue; n += 1 }; return n }; internal fun lazyIndexForEntry(entryIndex: Int, liveInsertIdx: Int?, entryCount: Int): Int = if (liveInsertIdx != null && liveInsertIdx < entryCount && entryIndex >= liveInsertIdx) entryIndex + 1 else entryIndex
+internal fun countNewSince(baseline: Set<String>?, messages: List<ChatMessage>, liveIds: Set<String>? = null): Int { if (baseline == null) return 0; var n = 0; for (m in messages) { if (m.id.isEmpty() || m.id in baseline) continue; if (liveIds != null && m.id !in liveIds) continue; if (m.role == "context_rotation" || m.role == "internal") continue; n += 1 }; return n }; internal fun lazyIndexForEntry(entryIndex: Int, liveInsertIdx: Int?, entryCount: Int): Int = if (liveInsertIdx != null && liveInsertIdx < entryCount && entryIndex >= liveInsertIdx) entryIndex + 1 else entryIndex
 internal fun isChatTailKey(key: Any?): Boolean {
     val k = key as? String ?: return false; return k == "bottom_pad" || k == "sync_indicator" || k == "send_err" || k == "busy_indicator" || k == "compacting_indicator" ||
         k.startsWith("departing_") || k.startsWith("apr_") || k.startsWith("q_")

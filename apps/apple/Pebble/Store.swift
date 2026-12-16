@@ -30,7 +30,7 @@ final class HubStore {
             #endif
         }
     }
-    var trashedBots: [TrashedBotSummary] = []; var msgs: [String: [ChatMessage]] = [:]; var messageSyncSeq: [String: Int] = [:]; var loadingMessageBots: Set<String> = []
+    var trashedBots: [TrashedBotSummary] = []; var msgs: [String: [ChatMessage]] = [:]; @ObservationIgnored var liveMessageIds: [String: Set<String>] = [:]; var messageSyncSeq: [String: Int] = [:]; var loadingMessageBots: Set<String> = []
     var last: [String: ChatMessage] = [:] { didSet { lastRevision &+= 1 } }
     var unread: [String: Int] = [:] { didSet { if unread != oldValue { syncAppBadge() } } }
     var isAppActive = true
