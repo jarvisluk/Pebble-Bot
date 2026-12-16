@@ -4,16 +4,35 @@ import SwiftUI
 import AppKit
 import CoreGraphics
 
+private final class FloatingGuidePanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+@MainActor @Observable
+final class PermissionDragGuideState {
+    enum DockSide {
+        case rightOfSettings
+        case leftOfSettings
+        case floating
+    }
+    var permissionId: String = ""
+    var dockSide: DockSide = .floating
+}
+
 @MainActor
 final class PermissionDragGuidePanel {
     static let shared = PermissionDragGuidePanel()
     static let supportedPermissionIds: Set<String> = ["screen_recording", "accessibility", "full_disk_access"]
 
-    private var panel: NSPanel?
+    private let state = PermissionDragGuideState()
+    private var panel: FloatingGuidePanel?
     private var followTimer: Timer?
     private var autoCloseTask: Task<Void, Never>?
     private var shownAt: Date = .distantPast
+    private var sawSystemSettings = false
     private var userMovedPanel = false
+    private var isProgrammaticMove = false
     private var lastAnchorFrame: NSRect = .zero
     private(set) var activePermissionId: String = ""
 
@@ -26,13 +45,15 @@ final class PermissionDragGuidePanel {
     func show(for permissionId: String, onReset: (() -> Void)? = nil, onApplyRestart: (() -> Void)? = nil) {
         guard Self.supports(permissionId) else { return }
         activePermissionId = permissionId
+        state.permissionId = permissionId
         shownAt = Date()
+        sawSystemSettings = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").isEmpty
         userMovedPanel = false
         autoCloseTask?.cancel()
         autoCloseTask = nil
 
         let content = PermissionDragGuideContentView(
-            permissionId: permissionId,
+            state: state,
             onClose: { [weak self] in self?.dismiss() },
             onReset: onReset ?? {
                 Task { @MainActor in
@@ -53,28 +74,32 @@ final class PermissionDragGuidePanel {
         )
 
         let hosting = NSHostingController(rootView: content)
-        let targetSize = NSSize(width: 284, height: 244)
+        hosting.sizingOptions = .preferredContentSize
+        let fitting = hosting.sizeThatFits(in: CGSize(width: 336, height: 420))
+        let targetSize = NSSize(width: 336, height: max(220, ceil(fitting.height)))
         hosting.view.frame = NSRect(origin: .zero, size: targetSize)
 
-        let p: NSPanel
+        let p: FloatingGuidePanel
         if let existing = panel {
             p = existing
             p.contentViewController = hosting
             p.setContentSize(targetSize)
         } else {
-            p = NSPanel(
+            p = FloatingGuidePanel(
                 contentRect: NSRect(origin: .zero, size: targetSize),
                 styleMask: [.nonactivatingPanel, .borderless],
                 backing: .buffered,
                 defer: false
             )
+            p.isFloatingPanel = true
             p.isOpaque = false
             p.backgroundColor = .clear
             p.hasShadow = true
-            p.level = .floating
+            p.level = .statusBar
             p.hidesOnDeactivate = false
+            p.worksWhenModal = true
             p.isMovableByWindowBackground = true
-            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
             p.contentViewController = hosting
             NotificationCenter.default.addObserver(
                 forName: NSWindow.didMoveNotification,
@@ -82,8 +107,9 @@ final class PermissionDragGuidePanel {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor in
-                    guard let self, let win = self.panel else { return }
-                    if self.lastAnchorFrame != .zero,
+                    guard let self, let win = self.panel, !self.isProgrammaticMove else { return }
+                    if NSEvent.pressedMouseButtons != 0,
+                       self.lastAnchorFrame != .zero,
                        hypot(win.frame.origin.x - self.lastAnchorFrame.origin.x, win.frame.origin.y - self.lastAnchorFrame.origin.y) > 8 {
                         self.userMovedPanel = true
                     }
@@ -103,6 +129,7 @@ final class PermissionDragGuidePanel {
         autoCloseTask?.cancel()
         autoCloseTask = nil
         activePermissionId = ""
+        state.permissionId = ""
         panel?.orderOut(nil)
     }
 
@@ -121,7 +148,12 @@ final class PermissionDragGuidePanel {
             return
         }
         let settingsRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").isEmpty
-        if !settingsRunning && Date().timeIntervalSince(shownAt) > 2.5 {
+        if settingsRunning {
+            sawSystemSettings = true
+        } else if sawSystemSettings {
+            dismiss()
+            return
+        } else if Date().timeIntervalSince(shownAt) > 90 {
             dismiss()
             return
         }
@@ -142,29 +174,47 @@ final class PermissionDragGuidePanel {
 
     private func positionNearSystemSettings(panel: NSPanel) {
         let size = panel.frame.size
-        let screen = NSScreen.main ?? NSScreen.screens.first
-        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let fallbackScreen = NSScreen.main ?? NSScreen.screens.first
+        let fallbackVisible = fallbackScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         var origin = NSPoint(
-            x: visible.maxX - size.width - 28,
-            y: visible.maxY - size.height - 64
+            x: fallbackVisible.maxX - size.width - 28,
+            y: fallbackVisible.maxY - size.height - 64
         )
+        var nextSide: PermissionDragGuideState.DockSide = .floating
 
         if let settingsRect = findSystemSettingsWindowFrame() {
+            let center = NSPoint(x: settingsRect.midX, y: settingsRect.midY)
+            let screen = NSScreen.screens.first(where: { $0.frame.contains(center) }) ?? fallbackScreen
+            let visible = screen?.visibleFrame ?? fallbackVisible
             let gap: CGFloat = 14
             let rightX = settingsRect.maxX + gap
             let leftX = settingsRect.minX - size.width - gap
-            let targetY = min(max(settingsRect.maxY - size.height - 48, visible.minY + 16), visible.maxY - size.height - 16)
+            let targetY = min(max(settingsRect.maxY - size.height - 64, visible.minY + 16), visible.maxY - size.height - 16)
             if rightX + size.width <= visible.maxX - 8 {
                 origin = NSPoint(x: rightX, y: targetY)
+                nextSide = .rightOfSettings
             } else if leftX >= visible.minX + 8 {
                 origin = NSPoint(x: leftX, y: targetY)
+                nextSide = .leftOfSettings
+            } else {
+                origin = NSPoint(
+                    x: visible.maxX - size.width - 16,
+                    y: targetY
+                )
+                nextSide = .floating
             }
+        }
+
+        if state.dockSide != nextSide {
+            state.dockSide = nextSide
         }
 
         let targetFrame = NSRect(origin: origin, size: size)
         if hypot(panel.frame.origin.x - targetFrame.origin.x, panel.frame.origin.y - targetFrame.origin.y) > 2 {
             lastAnchorFrame = targetFrame
+            isProgrammaticMove = true
             panel.setFrameOrigin(origin)
+            isProgrammaticMove = false
         }
     }
 
@@ -174,6 +224,8 @@ final class PermissionDragGuidePanel {
         }
         let settingsPIDs = Set(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").map { $0.processIdentifier })
         guard !settingsPIDs.isEmpty, let primaryHeight = NSScreen.screens.first?.frame.height else { return nil }
+        var bestRect: NSRect? = nil
+        var bestArea: CGFloat = 0
         for info in list {
             guard let pid = info[kCGWindowOwnerPID as String] as? pid_t,
                   settingsPIDs.contains(pid),
@@ -183,11 +235,15 @@ final class PermissionDragGuidePanel {
                   w >= 400, h >= 300 else {
                 continue
             }
-            // Convert CG top-left origin to AppKit bottom-left origin.
-            let cocoaY = primaryHeight - y - h
-            return NSRect(x: x, y: cocoaY, width: w, height: h)
+            let area = w * h
+            if area > bestArea {
+                bestArea = area
+                // Convert CG top-left origin to AppKit bottom-left origin.
+                let cocoaY = primaryHeight - y - h
+                bestRect = NSRect(x: x, y: cocoaY, width: w, height: h)
+            }
         }
-        return nil
+        return bestRect
     }
 }
 
@@ -208,11 +264,15 @@ private final class DraggableAppIconNSView: NSView, NSDraggingSource {
     private let imageView = NSImageView()
     private var mouseDownPoint: NSPoint?
 
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     init(bundleURL: URL) {
         self.bundleURL = bundleURL
-        super.init(frame: NSRect(x: 0, y: 0, width: 58, height: 58))
+        super.init(frame: NSRect(x: 0, y: 0, width: 64, height: 64))
         let icon = NSWorkspace.shared.icon(forFile: bundleURL.path)
-        icon.size = NSSize(width: 56, height: 56)
+        icon.size = NSSize(width: 60, height: 60)
         imageView.image = icon
         imageView.imageScaling = .scaleProportionallyUpOrDown
         imageView.translatesAutoresizingMaskIntoConstraints = false
@@ -233,6 +293,12 @@ private final class DraggableAppIconNSView: NSView, NSDraggingSource {
 
     override func mouseDown(with event: NSEvent) {
         mouseDownPoint = convert(event.locationInWindow, from: nil)
+        NSCursor.closedHand.push()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        mouseDownPoint = nil
+        NSCursor.pop()
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -240,10 +306,11 @@ private final class DraggableAppIconNSView: NSView, NSDraggingSource {
         let cur = convert(event.locationInWindow, from: nil)
         if hypot(cur.x - start.x, cur.y - start.y) < 3 { return }
         mouseDownPoint = nil
+        NSCursor.pop()
 
         let item = NSDraggingItem(pasteboardWriter: bundleURL as NSURL)
         let icon = NSWorkspace.shared.icon(forFile: bundleURL.path)
-        icon.size = NSSize(width: 56, height: 56)
+        icon.size = NSSize(width: 60, height: 60)
         item.setDraggingFrame(bounds, contents: icon)
         beginDraggingSession(with: [item], event: event, source: self)
     }
@@ -254,13 +321,15 @@ private final class DraggableAppIconNSView: NSView, NSDraggingSource {
 }
 
 private struct PermissionDragGuideContentView: View {
-    let permissionId: String
+    let state: PermissionDragGuideState
     let onClose: () -> Void
     let onReset: () -> Void
     let onApplyRestart: () -> Void
 
     private let perms = PermissionsManager.shared
     @State private var pulse = false
+
+    private var permissionId: String { state.permissionId }
 
     private var currentItem: UnboxPermissionItem? {
         perms.items.first { $0.id == permissionId }
@@ -275,6 +344,14 @@ private struct PermissionDragGuideContentView: View {
 
     private var isGranted: Bool { currentItem?.status == .granted }
     private var needsRestart: Bool { currentItem?.needsRestart == true }
+
+    private var directionIconName: String {
+        switch state.dockSide {
+        case .rightOfSettings: return "arrow.left"
+        case .leftOfSettings: return "arrow.right"
+        case .floating: return "arrow.up.left.and.arrow.down.right"
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -329,22 +406,34 @@ private struct PermissionDragGuideContentView: View {
                 .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             } else {
                 HStack(spacing: 14) {
-                    DraggableAppBundleIcon(bundleURL: Bundle.main.bundleURL)
-                        .frame(width: 58, height: 58)
-                        .padding(6)
-                        .background(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(Color.accentColor.opacity(pulse ? 0.14 : 0.06))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
-                                        .foregroundStyle(Color.accentColor.opacity(pulse ? 0.75 : 0.35))
-                                )
-                        )
-                        .animation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true), value: pulse)
-                    VStack(alignment: .leading, spacing: 4) {
+                    ZStack(alignment: .bottomTrailing) {
+                        DraggableAppBundleIcon(bundleURL: Bundle.main.bundleURL)
+                            .frame(width: 64, height: 64)
+                            .padding(8)
+                            .background(
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .fill(Color.accentColor.opacity(pulse ? 0.16 : 0.07))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                            .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+                                            .foregroundStyle(Color.accentColor.opacity(pulse ? 0.85 : 0.40))
+                                    )
+                            )
+                        Image(systemName: directionIconName)
+                            .font(AppFont.font(.caption, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 22, height: 22)
+                            .background(Color.accentColor, in: Circle())
+                            .shadow(color: .black.opacity(0.22), radius: 3, y: 1)
+                            .offset(x: 4, y: 4)
+                            .allowsHitTesting(false)
+                    }
+                    .animation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true), value: pulse)
+
+                    VStack(alignment: .leading, spacing: 5) {
                         Text(L.t("permDragGuideBadge"))
                             .font(AppFont.font(.secondary, weight: .semibold))
+                            .fixedSize(horizontal: false, vertical: true)
                         Text(L.t("permDragGuideHint"))
                             .font(AppFont.font(.caption))
                             .foregroundStyle(.secondary)
@@ -369,12 +458,12 @@ private struct PermissionDragGuideContentView: View {
                 .foregroundStyle(.secondary)
             }
         }
-        .padding(14)
-        .frame(width: 284)
-        .background(.ultraThickMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .padding(16)
+        .frame(width: 336)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(.primary.opacity(0.12), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(.primary.opacity(0.14), lineWidth: 1)
         )
     }
 }
