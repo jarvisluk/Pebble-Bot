@@ -25,14 +25,24 @@ final class PermissionDragGuidePanel {
     static let shared = PermissionDragGuidePanel()
     static let supportedPermissionIds: Set<String> = ["screen_recording", "accessibility", "full_disk_access"]
 
+    private static let panelWidth: CGFloat = 336
+    private static let minPanelHeight: CGFloat = 180
+    private static let maxPanelHeight: CGFloat = 420
+
     private let state = PermissionDragGuideState()
     private var panel: FloatingGuidePanel?
+    private var hostingController: NSHostingController<PermissionDragGuideContentView>?
+    private var moveObserver: NSObjectProtocol?
     private var followTimer: Timer?
     private var autoCloseTask: Task<Void, Never>?
+    private var pendingResizeTask: Task<Void, Never>?
+    private var onResetHandler: (() -> Void)?
+    private var onApplyRestartHandler: (() -> Void)?
     private var shownAt: Date = .distantPast
     private var sawSystemSettings = false
     private var userMovedPanel = false
     private var isProgrammaticMove = false
+    private var isUpdatingFrame = false
     private var lastAnchorFrame: NSRect = .zero
     private(set) var activePermissionId: String = ""
 
@@ -51,76 +61,120 @@ final class PermissionDragGuidePanel {
         userMovedPanel = false
         autoCloseTask?.cancel()
         autoCloseTask = nil
+        onResetHandler = onReset ?? {
+            Task { @MainActor in
+                let perms = PermissionsManager.shared
+                if let item = perms.items.first(where: { $0.id == permissionId }) {
+                    await perms.requestItem(item, openSettings: false, reset: true)
+                } else if let hub = perms.fallbackHub, hub.isConnected {
+                    _ = try? await hub.requestDesktopPermission(target: "local", permission: permissionId, openSettings: false, reset: true)
+                    await perms.refresh(silent: true)
+                }
+            }
+        }
+        onApplyRestartHandler = onApplyRestart ?? {
+            Task { @MainActor in
+                await PermissionsManager.shared.applyPermissionsOrRelaunch()
+            }
+        }
 
+        let p = ensurePanel()
+        updatePanelFrameNow(panel: p, reposition: true)
+        p.orderFrontRegardless()
+        schedulePanelSizeUpdate()
+        startFollowTimer()
+    }
+
+    private func ensurePanel() -> FloatingGuidePanel {
+        if let existing = panel {
+            return existing
+        }
         let content = PermissionDragGuideContentView(
             state: state,
             onClose: { [weak self] in self?.dismiss() },
-            onReset: onReset ?? {
-                Task { @MainActor in
-                    let perms = PermissionsManager.shared
-                    if let item = perms.items.first(where: { $0.id == permissionId }) {
-                        await perms.requestItem(item, openSettings: false, reset: true)
-                    } else if let hub = perms.fallbackHub, hub.isConnected {
-                        _ = try? await hub.requestDesktopPermission(target: "local", permission: permissionId, openSettings: false, reset: true)
-                        await perms.refresh(silent: true)
-                    }
-                }
-            },
-            onApplyRestart: onApplyRestart ?? {
-                Task { @MainActor in
-                    await PermissionsManager.shared.applyPermissionsOrRelaunch()
-                }
-            }
+            onReset: { [weak self] in self?.onResetHandler?() },
+            onApplyRestart: { [weak self] in self?.onApplyRestartHandler?() },
+            onLayoutNeedsUpdate: { [weak self] in self?.schedulePanelSizeUpdate() }
         )
-
         let hosting = NSHostingController(rootView: content)
-        hosting.sizingOptions = .preferredContentSize
-        let fitting = hosting.sizeThatFits(in: CGSize(width: 336, height: 420))
-        let targetSize = NSSize(width: 336, height: max(220, ceil(fitting.height)))
+        // Disable automatic window sizing to avoid NSHostingView.windowDidLayout()
+        // -> updateAnimatedWindowSize -> NSISEngine recursion crashes on macOS.
+        hosting.sizingOptions = []
+        hosting.view.translatesAutoresizingMaskIntoConstraints = true
+        hosting.view.autoresizingMask = [.width, .height]
+        let targetSize = computeTargetSize(hosting: hosting)
         hosting.view.frame = NSRect(origin: .zero, size: targetSize)
 
-        let p: FloatingGuidePanel
-        if let existing = panel {
-            p = existing
-            p.contentViewController = hosting
-            p.setContentSize(targetSize)
-        } else {
-            p = FloatingGuidePanel(
-                contentRect: NSRect(origin: .zero, size: targetSize),
-                styleMask: [.nonactivatingPanel, .borderless],
-                backing: .buffered,
-                defer: false
-            )
-            p.isFloatingPanel = true
-            p.isOpaque = false
-            p.backgroundColor = .clear
-            p.hasShadow = true
-            p.level = .statusBar
-            p.hidesOnDeactivate = false
-            p.worksWhenModal = true
-            p.isMovableByWindowBackground = true
-            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-            p.contentViewController = hosting
-            NotificationCenter.default.addObserver(
-                forName: NSWindow.didMoveNotification,
-                object: p,
-                queue: .main
-            ) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self, let win = self.panel, !self.isProgrammaticMove else { return }
-                    if NSEvent.pressedMouseButtons != 0,
-                       self.lastAnchorFrame != .zero,
-                       hypot(win.frame.origin.x - self.lastAnchorFrame.origin.x, win.frame.origin.y - self.lastAnchorFrame.origin.y) > 8 {
-                        self.userMovedPanel = true
-                    }
+        let p = FloatingGuidePanel(
+            contentRect: NSRect(origin: .zero, size: targetSize),
+            styleMask: [.nonactivatingPanel, .borderless],
+            backing: .buffered,
+            defer: false
+        )
+        p.isFloatingPanel = true
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = true
+        p.level = .statusBar
+        p.hidesOnDeactivate = false
+        p.worksWhenModal = true
+        p.isMovableByWindowBackground = true
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        p.contentViewController = hosting
+        moveObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didMoveNotification,
+            object: p,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, let win = self.panel, !self.isProgrammaticMove, !self.isUpdatingFrame else { return }
+                if NSEvent.pressedMouseButtons != 0,
+                   self.lastAnchorFrame != .zero,
+                   hypot(win.frame.origin.x - self.lastAnchorFrame.origin.x, win.frame.origin.y - self.lastAnchorFrame.origin.y) > 8 {
+                    self.userMovedPanel = true
                 }
             }
-            panel = p
         }
+        hostingController = hosting
+        panel = p
+        return p
+    }
 
-        positionNearSystemSettings(panel: p)
-        p.orderFrontRegardless()
-        startFollowTimer()
+    private func computeTargetSize(hosting: NSHostingController<PermissionDragGuideContentView>) -> NSSize {
+        let fitting = hosting.sizeThatFits(in: CGSize(width: Self.panelWidth, height: Self.maxPanelHeight))
+        let rawH = fitting.height.isFinite ? ceil(fitting.height) : Self.minPanelHeight
+        let clampedH = min(max(rawH, Self.minPanelHeight), Self.maxPanelHeight)
+        return NSSize(width: Self.panelWidth, height: clampedH)
+    }
+
+    private func schedulePanelSizeUpdate() {
+        pendingResizeTask?.cancel()
+        pendingResizeTask = Task { @MainActor [weak self] in
+            await Task.yield()
+            guard !Task.isCancelled, let self, let p = self.panel, p.isVisible, !self.activePermissionId.isEmpty else { return }
+            self.updatePanelFrameNow(panel: p, reposition: !self.userMovedPanel)
+        }
+    }
+
+    private func updatePanelFrameNow(panel p: FloatingGuidePanel, reposition: Bool) {
+        guard !isUpdatingFrame, let hosting = hostingController else { return }
+        isUpdatingFrame = true
+        defer { isUpdatingFrame = false }
+
+        let targetSize = computeTargetSize(hosting: hosting)
+        let curFrame = p.frame
+        let sizeChanged = abs(curFrame.size.width - targetSize.width) > 1 || abs(curFrame.size.height - targetSize.height) > 1
+        if sizeChanged {
+            let newOriginY = curFrame.maxY - targetSize.height
+            let resizedFrame = NSRect(origin: NSPoint(x: curFrame.origin.x, y: newOriginY), size: targetSize)
+            isProgrammaticMove = true
+            p.setFrame(resizedFrame, display: true, animate: false)
+            hosting.view.frame = NSRect(origin: .zero, size: targetSize)
+            isProgrammaticMove = false
+        }
+        if reposition {
+            positionNearSystemSettings(panel: p)
+        }
     }
 
     func dismiss() {
@@ -128,6 +182,8 @@ final class PermissionDragGuidePanel {
         followTimer = nil
         autoCloseTask?.cancel()
         autoCloseTask = nil
+        pendingResizeTask?.cancel()
+        pendingResizeTask = nil
         activePermissionId = ""
         state.permissionId = ""
         panel?.orderOut(nil)
@@ -174,6 +230,7 @@ final class PermissionDragGuidePanel {
 
     private func positionNearSystemSettings(panel: NSPanel) {
         let size = panel.frame.size
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else { return }
         let fallbackScreen = NSScreen.main ?? NSScreen.screens.first
         let fallbackVisible = fallbackScreen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         var origin = NSPoint(
@@ -255,14 +312,15 @@ private struct DraggableAppBundleIcon: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: DraggableAppIconNSView, context: Context) {
-        nsView.bundleURL = bundleURL
+        nsView.updateBundleURL(bundleURL)
     }
 }
 
 private final class DraggableAppIconNSView: NSView, NSDraggingSource {
-    var bundleURL: URL
+    private(set) var bundleURL: URL
     private let imageView = NSImageView()
     private var mouseDownPoint: NSPoint?
+    private var cursorPushed = false
 
     override var mouseDownCanMoveWindow: Bool { false }
 
@@ -271,21 +329,45 @@ private final class DraggableAppIconNSView: NSView, NSDraggingSource {
     init(bundleURL: URL) {
         self.bundleURL = bundleURL
         super.init(frame: NSRect(x: 0, y: 0, width: 64, height: 64))
-        let icon = NSWorkspace.shared.icon(forFile: bundleURL.path)
-        icon.size = NSSize(width: 60, height: 60)
-        imageView.image = icon
         imageView.imageScaling = .scaleProportionallyUpOrDown
-        imageView.translatesAutoresizingMaskIntoConstraints = false
+        imageView.frame = bounds
+        imageView.autoresizingMask = [.width, .height]
         addSubview(imageView)
-        NSLayoutConstraint.activate([
-            imageView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            imageView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            imageView.topAnchor.constraint(equalTo: topAnchor),
-            imageView.bottomAnchor.constraint(equalTo: bottomAnchor)
-        ])
+        refreshIcon()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func updateBundleURL(_ url: URL) {
+        guard bundleURL != url else { return }
+        bundleURL = url
+        refreshIcon()
+    }
+
+    private func refreshIcon() {
+        let icon = NSWorkspace.shared.icon(forFile: bundleURL.path)
+        icon.size = NSSize(width: 60, height: 60)
+        imageView.image = icon
+    }
+
+    override func layout() {
+        super.layout()
+        imageView.frame = bounds
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            popCursorIfNeeded()
+            mouseDownPoint = nil
+        }
+    }
+
+    private func popCursorIfNeeded() {
+        guard cursorPushed else { return }
+        cursorPushed = false
+        NSCursor.pop()
+    }
 
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: .openHand)
@@ -293,12 +375,15 @@ private final class DraggableAppIconNSView: NSView, NSDraggingSource {
 
     override func mouseDown(with event: NSEvent) {
         mouseDownPoint = convert(event.locationInWindow, from: nil)
-        NSCursor.closedHand.push()
+        if !cursorPushed {
+            cursorPushed = true
+            NSCursor.closedHand.push()
+        }
     }
 
     override func mouseUp(with event: NSEvent) {
         mouseDownPoint = nil
-        NSCursor.pop()
+        popCursorIfNeeded()
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -306,7 +391,7 @@ private final class DraggableAppIconNSView: NSView, NSDraggingSource {
         let cur = convert(event.locationInWindow, from: nil)
         if hypot(cur.x - start.x, cur.y - start.y) < 3 { return }
         mouseDownPoint = nil
-        NSCursor.pop()
+        popCursorIfNeeded()
 
         let item = NSDraggingItem(pasteboardWriter: bundleURL as NSURL)
         let icon = NSWorkspace.shared.icon(forFile: bundleURL.path)
@@ -325,11 +410,13 @@ private struct PermissionDragGuideContentView: View {
     let onClose: () -> Void
     let onReset: () -> Void
     let onApplyRestart: () -> Void
+    let onLayoutNeedsUpdate: () -> Void
 
     private let perms = PermissionsManager.shared
     @State private var pulse = false
 
     private var permissionId: String { state.permissionId }
+    private var contentLayoutKey: String { "\(permissionId)|\(isGranted)|\(needsRestart)" }
 
     private var currentItem: UnboxPermissionItem? {
         perms.items.first { $0.id == permissionId }
@@ -441,6 +528,7 @@ private struct PermissionDragGuideContentView: View {
                     }
                 }
                 .onAppear { pulse = true }
+                .onDisappear { pulse = false }
             }
 
             Divider()
@@ -465,6 +553,9 @@ private struct PermissionDragGuideContentView: View {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .strokeBorder(.primary.opacity(0.14), lineWidth: 1)
         )
+        .onChange(of: contentLayoutKey) { _, _ in
+            onLayoutNeedsUpdate()
+        }
     }
 }
 #else
