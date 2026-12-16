@@ -85,6 +85,7 @@ interface StageShellProps {
     selectedOption?: string,
     values?: Record<string, unknown>
   ) => Promise<void>;
+  handleSelectNextStep: (messageId: string, optionId: string) => Promise<boolean>;
   handleReplyQuestion: (id: string, answers: Record<string, unknown>, cancelled: boolean) => Promise<void>;
   handleRespondSecret: (id: string, payload: SecretRespondPayload) => Promise<void>;
   handleChangePermissionMode: (botId: string, mode: PermissionMode) => Promise<void>;
@@ -175,6 +176,7 @@ const StageShellInner: React.FC<StageShellProps> = ({
   applyActiveDesktopTarget,
   handleReplyApproval,
   handleRespondCard,
+  handleSelectNextStep,
   handleReplyQuestion,
   handleRespondSecret,
   handleChangePermissionMode,
@@ -204,7 +206,7 @@ const StageShellInner: React.FC<StageShellProps> = ({
       <aside id="deskChatSide" className="desk-chat-side" hidden={!deskChatOpen}>
         {deskOpen && deskChatOpen && (
           <ChatView
-            hidden={false} viewState="active" viewDir="forward" viewAnim={false} bots={bots} activeBot={activeBot} messages={activeBotMessages} messageSyncSeq={activeBotId ? messageSyncSeqMap?.[activeBotId] || 0 : 0} messagesLoading={Boolean(activeBotId && loadingMessagesMap?.[activeBotId])} tasks={activeBotTasks} ripples={activeBotRipples} taskToolMap={taskToolMap} nodes={nodes} seenIds={seenIds} liveMessageIds={liveMessageIds} toolName={activeBotId ? toolMap[activeBotId] : undefined} liveTurnMap={liveTurnMap} takeovers={takeovers} approvals={activeBotApprovals} questions={activeBotQuestions} secrets={activeBotSecrets} settings={settings} harnesses={harnesses} models={models} modelNames={modelNames} showContextStats={showContextStats} fallbackCacheTtlSec={fallbackCacheTtlSec} contextWindowTokens={contextWindowTokens} deskOpen={deskOpen} canUseTerminal={canUseTerminal} inDesktopSidebar lang={lang} inputRef={deskInputRef} scrollRequest={scrollRequest} pendingInsert={stageInsert} onConsumePendingInsert={handleConsumePendingInsert} onReplyApproval={handleReplyApproval} onRespondCard={handleRespondCard}
+            hidden={false} viewState="active" viewDir="forward" viewAnim={false} bots={bots} activeBot={activeBot} messages={activeBotMessages} messageSyncSeq={activeBotId ? messageSyncSeqMap?.[activeBotId] || 0 : 0} messagesLoading={Boolean(activeBotId && loadingMessagesMap?.[activeBotId])} tasks={activeBotTasks} ripples={activeBotRipples} taskToolMap={taskToolMap} nodes={nodes} seenIds={seenIds} liveMessageIds={liveMessageIds} toolName={activeBotId ? toolMap[activeBotId] : undefined} liveTurnMap={liveTurnMap} takeovers={takeovers} approvals={activeBotApprovals} questions={activeBotQuestions} secrets={activeBotSecrets} settings={settings} harnesses={harnesses} models={models} modelNames={modelNames} showContextStats={showContextStats} fallbackCacheTtlSec={fallbackCacheTtlSec} contextWindowTokens={contextWindowTokens} deskOpen={deskOpen} canUseTerminal={canUseTerminal} inDesktopSidebar lang={lang} inputRef={deskInputRef} scrollRequest={scrollRequest} pendingInsert={stageInsert} onConsumePendingInsert={handleConsumePendingInsert} onReplyApproval={handleReplyApproval} onRespondCard={handleRespondCard} onSelectNextStep={handleSelectNextStep}
             onReplyQuestion={handleReplyQuestion} onRespondSecret={handleRespondSecret} onChangePermissionMode={handleChangePermissionMode} onLoadModels={onLoadModels} onUpdateBotRuntime={handleUpdateBotRuntime} onOpenMenu={NOOP} onToggleDesktop={NOOP} onOpenDesktopTarget={handleSideOpenDesktopTarget} onOpenStageRef={onOpenStageRef} onResolveTakeover={handleSideResolveTakeover} onOpenDetail={NOOP} onInspectTask={onInspectTask} onInspectRipple={onInspectRipple} onCloseRipple={onCloseRipple} onOpenCollab={handleSideOpenCollab} onOpenCreate={handleSideOpenCreate} onSelectBot={handleSideSelectBot} onCloseDesktopChat={handleCloseDesktopChat} onBackFromDesktop={handleBackFromDesktop} onSendMessage={handleSendMessage} onInterrupt={handleInterrupt}
           />
         )}

@@ -91,6 +91,7 @@ interface ChatMessageListProps {
     selectedOption?: string,
     values?: Record<string, unknown>
   ) => Promise<void>;
+  onSelectNextStep?: (messageId: string, optionId: string) => Promise<boolean>;
   onReplyQuestion: (id: string, answers: Record<string, unknown>, cancelled: boolean) => Promise<void>;
   onRespondSecret: (id: string, payload: SecretRespondPayload) => Promise<void>;
   settings?: SettingsData | null;
@@ -149,6 +150,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   onJumpToMessage,
   onReplyApproval,
   onRespondCard,
+  onSelectNextStep,
   onReplyQuestion,
   onRespondSecret,
   settings,
@@ -624,6 +626,17 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   const effectiveQueuedCount = queuedCount || activeBot?.queued || 0;
   const hasInlineLive = Boolean(liveTurn && !activeBot?.compacting);
   const hasInlineFallbackBusy = Boolean(!hasInlineLive && !activeBot?.compacting && activeBot?.busy);
+  const botBusy = Boolean(activeBot?.busy || activeBot?.compacting || liveTurn);
+  const latestActiveAssistantId = useMemo(() => {
+    if (botBusy) return null;
+    for (let i = timelineItems.length - 1; i >= 0; i -= 1) {
+      const entry = timelineItems[i];
+      if (entry.kind !== 'msg') continue;
+      if (entry.msg.role === 'user') return null;
+      if (entry.msg.role === 'assistant') return entry.msg.id;
+    }
+    return null;
+  }, [botBusy, timelineItems]);
 
   const liveInsertIdx = useMemo(() => {
     if (hasInlineLive && liveTurn) {
@@ -822,6 +835,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
               const hasStageTask = Boolean(
                 m.role === 'assistant' && m.stage?.kind === 'task' && m.stage.taskId && stageTaskIds.has(m.stage.taskId)
               );
+              const hasNextSteps = m.role === 'assistant' && Boolean(m.nextSteps);
+              const isLatestActiveAssistant = hasNextSteps && m.id === latestActiveAssistantId;
 
               return (
                 <React.Fragment key={item.key}>
@@ -857,6 +872,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                       onInspectRipple={isSubStageRow ? onInspectRipple : undefined}
                       onCloseRipple={isSubStageRow ? onCloseRipple : undefined}
                       onRespondCard={isCardRow ? onRespondCard : undefined}
+                      isLatestActiveAssistant={isLatestActiveAssistant}
+                      onSelectNextStep={hasNextSteps ? onSelectNextStep : undefined}
                       settings={isCardRow ? settings : undefined}
                       harnesses={isCardRow ? harnesses : undefined}
                       models={isCardRow ? models : undefined}

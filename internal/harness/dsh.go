@@ -89,10 +89,11 @@ type dshSession struct {
 	model string
 	availableModes map[string]bool
 	appliedMode    string
-	appliedOptions map[string]string
-	bypassSession  bool
-	turnLock       chan struct{}
-	activeReqs     atomic.Int32
+	appliedOptions    map[string]string
+	bypassSession     bool
+	needsInstructions bool
+	turnLock          chan struct{}
+	activeReqs        atomic.Int32
 }
 
 func newDshSession(workspace string) *dshSession {
@@ -575,6 +576,7 @@ func (h *DshHarness) openSession(ctx context.Context, c *dshConn, opts RunOption
 	params := map[string]any{"cwd": opts.Bot.Workspace, "mcpServers": acpMCPServers(opts)}
 	var raw json.RawMessage
 	var err error
+	resumed := false
 	if sid != "" {
 		params["sessionId"] = sid
 		skipResume := c.agentCaps.SessionResume != nil && !*c.agentCaps.SessionResume
@@ -603,7 +605,9 @@ func (h *DshHarness) openSession(ctx context.Context, c *dshConn, opts RunOption
 		} else if !loaded && err != nil {
 			log.Printf("[dsh] session/resume unsupported for %s (bot %s), starting a new session: %v", sid, opts.Bot.ID, err)
 		}
-		if !loaded {
+		if loaded {
+			resumed = true
+		} else {
 			delete(params, "sessionId")
 			sid = ""
 		}
@@ -626,7 +630,9 @@ func (h *DshHarness) openSession(ctx context.Context, c *dshConn, opts RunOption
 	if _ = json.Unmarshal(raw, &res); res.SessionID != "" {
 		sid = res.SessionID
 	}
-	if s = newDshSession(opts.Bot.Workspace); res.Modes != nil {
+	s = newDshSession(opts.Bot.Workspace)
+	s.needsInstructions = !resumed
+	if res.Modes != nil {
 		s.appliedMode = strings.TrimSpace(res.Modes.CurrentModeID)
 		s.bypassSession = isACPBypassMode(s.appliedMode)
 		for _, m := range res.Modes.AvailableModes {
@@ -868,9 +874,19 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 			c.cancelRequest(id)
 		}
 	}()
+	promptOpts := opts
+	s.mu.Lock()
+	needsInst := s.needsInstructions
+	s.needsInstructions = false
+	s.mu.Unlock()
+	if needsInst && !strings.Contains(promptOpts.Prompt, "[Pebble Platform Instructions]\n") {
+		if inst := resolveACPInstructions(opts); inst != "" {
+			promptOpts.Prompt = prependPlatformInstructions(promptOpts.Prompt, inst)
+		}
+	}
 	caps := h.MediaCapabilities()
 	isV2 := c.agentCaps.ProtocolVersion >= 2
-	promptParams := map[string]any{"sessionId": sid, "prompt": acpPromptBlocksWithAgentCaps(opts, caps, c.agentCaps)}
+	promptParams := map[string]any{"sessionId": sid, "prompt": acpPromptBlocksWithAgentCaps(promptOpts, caps, c.agentCaps)}
 	if isV2 {
 		promptParams["idempotencyKey"] = newUUID()
 	}

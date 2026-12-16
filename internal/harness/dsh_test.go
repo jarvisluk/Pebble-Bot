@@ -807,3 +807,84 @@ done
 	}
 }
 
+func TestDshPlatformInstructionsPath(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	tmp := t.TempDir()
+	platPath := filepath.Join(tmp, "PEBBLE.md")
+	if err := os.WriteFile(platPath, []byte("# Main Platform Guide\nUse pebble-next when helpful."), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(tmp, "prompts.log")
+	fakeDsh := filepath.Join(tmp, "dsh")
+	script := `#!/bin/sh
+seq=0
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      seq=$((seq + 1))
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"ses-inst-%s"}}\n' "$id" "$seq"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '%s\n' "$line" >> "` + logPath + `"
+      sid=$(printf '%s' "$line" | sed -n 's/.*"sessionId":"\([^"]*\)".*/\1/p')
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}\n' "$sid"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakeDsh, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h := &DshHarness{binary: fakeDsh}
+	defer h.Close()
+	bot := config.BotConfig{ID: "dsh-inst", Workspace: tmp}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 1. New session with PlatformInstructionsPath -> injected.
+	res1, err := h.RunTurn(ctx, RunOptions{Bot: bot, Prompt: "main turn 1", PlatformInstructionsPath: platPath})
+	if err != nil {
+		t.Fatalf("turn 1 failed: %v", err)
+	}
+	// 2. Follow-up on same session -> NOT re-injected.
+	if _, err := h.RunTurn(ctx, RunOptions{Bot: bot, SessionID: res1.SessionID, Prompt: "main turn 2", PlatformInstructionsPath: platPath}); err != nil {
+		t.Fatalf("turn 2 failed: %v", err)
+	}
+	// 3. TextOnly -> NOT injected.
+	if _, err := h.RunTurn(ctx, RunOptions{Bot: bot, Prompt: "text only", TextOnly: true, Ephemeral: true, PlatformInstructionsPath: platPath}); err != nil {
+		t.Fatalf("text only failed: %v", err)
+	}
+	// 4. computer_use role -> NOT injected.
+	if _, err := h.RunTurn(ctx, RunOptions{Bot: bot, Prompt: "cu turn", Ephemeral: true, PlatformInstructionsPath: platPath, MCPEnv: map[string]string{"PEBBLE_MCP_ROLE": "computer_use"}}); err != nil {
+		t.Fatalf("computer_use turn failed: %v", err)
+	}
+
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("expected 4 prompt lines, got %d:\n%s", len(lines), string(raw))
+	}
+	if !strings.Contains(lines[0], "[Pebble Platform Instructions]") || !strings.Contains(lines[0], "# Main Platform Guide") {
+		t.Fatalf("turn 1 missing PlatformInstructionsPath injection:\n%s", lines[0])
+	}
+	if strings.Contains(lines[1], "[Pebble Platform Instructions]") {
+		t.Fatalf("turn 2 should not re-inject instructions:\n%s", lines[1])
+	}
+	if strings.Contains(lines[2], "# Main Platform Guide") {
+		t.Fatalf("TextOnly turn leaked PlatformInstructionsPath:\n%s", lines[2])
+	}
+	if strings.Contains(lines[3], "# Main Platform Guide") {
+		t.Fatalf("computer_use turn leaked PlatformInstructionsPath:\n%s", lines[3])
+	}
+}
+
+

@@ -81,7 +81,12 @@ private fun timelineEntryContentType(entry: TimelineEntry): String = when (entry
             }
         }
     }
-    val hasInlineLive = liveAnchor != null && !isCompacting; val hasInlineFallbackBusy = !hasInlineLive && !isCompacting && bot?.isBusy == true; val waitingHuman = botApprovals.isNotEmpty() || botQuestions.isNotEmpty() || botSecrets.isNotEmpty()
+    val hasInlineLive = liveAnchor != null && !isCompacting; val hasInlineFallbackBusy = !hasInlineLive && !isCompacting && bot?.isBusy == true; val waitingHuman = botApprovals.isNotEmpty() || botQuestions.isNotEmpty() || botSecrets.isNotEmpty(); val isBotBusy = bot?.isBusy == true || isCompacting || liveAnchor != null
+    val lastTurnIndex = remember(timelineEntries) {
+        timelineEntries.indexOfLast { e ->
+            e is TimelineEntry.Message && (e.msg.role == "user" || e.msg.role == "assistant")
+        }
+    }
     val liveInsertIdx = remember(timelineEntries, hasInlineLive, liveAnchor) {
         if (hasInlineLive) {
             findLiveTurnInsertIndex(entries = timelineEntries, sessionId = liveAnchor!!.sessionId, turn = liveAnchor!!.turn, queuedCount = 0, liveStartedAtMs = liveAnchor!!.startedAt)
@@ -98,7 +103,7 @@ private fun timelineEntryContentType(entry: TimelineEntry): String = when (entry
                 }
             }
         }
-        itemsIndexed(items = entriesBeforeLive, key = { _, e -> e.id }, contentType = { _, e -> timelineEntryContentType(e) }) { _, entry ->
+        itemsIndexed(items = entriesBeforeLive, key = { _, e -> e.id }, contentType = { _, e -> timelineEntryContentType(e) }) { idx, entry ->
             Column(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(top = if (entry.switchedSide) 6.dp else 0.dp) .searchFlash(entry.id), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (entry.showStamp) { Text(text = entry.stampText.ifEmpty { formatStamp(entry.createdAt) }, color = p.mute, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center, modifier = Modifier .fillMaxWidth() .padding(top = 6.dp, bottom = 2.dp)) }
                 when (entry) {
@@ -129,13 +134,13 @@ Icon(
 }
 }
                     }
-                    is TimelineEntry.Message -> { MessageBubble(store = store, msg = entry.msg, soft = pal.soft, onPreviewMedia = onPreviewMedia, botId = botId, botName = botName, accentColor = pal.accent, inSidebar = inDesktopSidebar, compact = compact, suppressedTaskFooterIds = stageTaskIds, onOpenStageRef = onOpenStageRef, onReply = onReplyMessage, onSelectText = onSelectTextMessage, onJumpToMessage = onJumpToMessage) }
+                    is TimelineEntry.Message -> { MessageBubble(store = store, msg = entry.msg, soft = pal.soft, onPreviewMedia = onPreviewMedia, botId = botId, botName = botName, accentColor = pal.accent, inSidebar = inDesktopSidebar, compact = compact, suppressedTaskFooterIds = stageTaskIds, hasLaterTurn = lastTurnIndex > idx, isBotBusy = isBotBusy, onOpenStageRef = onOpenStageRef, onReply = onReplyMessage, onSelectText = onSelectTextMessage, onJumpToMessage = onJumpToMessage) }
                 }
             }
         }
         if (hasInlineLive && liveInsertIdx < timelineEntries.size) { item(key = "busy_indicator", contentType = "live_turn") { Box(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(vertical = 4.dp), contentAlignment = Alignment.CenterStart) { LiveTurnSlot(store = store, botId = botId, bot = bot, index = index, waiting = waitingHuman, inSidebar = inDesktopSidebar, compact = compact) } } } else if (hasInlineFallbackBusy && liveInsertIdx < timelineEntries.size) { item(key = "busy_indicator", contentType = "busy_fallback") { Row(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { val tool = store.tools[botId].orEmpty(); BotAvatar(id = botId, size = 24.dp, index = index, avatar = bot?.avatar, color = bot?.color, showBusyDot = false, mood = pebbleMoodFor(tool, "", waitingHuman)); Text(text = if (tool.isNotEmpty()) { store.t("callingTool", mapOf("tool" to tool)) } else { store.t("processing") }, color = p.busyInk, fontSize = PebbleFont.body) } } }
         if (entriesAfterLive.isNotEmpty()) {
-            itemsIndexed(items = entriesAfterLive, key = { _, e -> e.id }, contentType = { _, e -> timelineEntryContentType(e) }) { _, entry ->
+            itemsIndexed(items = entriesAfterLive, key = { _, e -> e.id }, contentType = { _, e -> timelineEntryContentType(e) }) { idx, entry ->
                 Column(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(top = if (entry.switchedSide) 6.dp else 0.dp) .searchFlash(entry.id), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (entry.showStamp) { Text(text = entry.stampText.ifEmpty { formatStamp(entry.createdAt) }, color = p.mute, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center, modifier = Modifier .fillMaxWidth() .padding(top = 6.dp, bottom = 2.dp)) }
                     when (entry) {
@@ -166,7 +171,7 @@ Icon(
 }
 }
                         }
-                        is TimelineEntry.Message -> { MessageBubble(store = store, msg = entry.msg, soft = pal.soft, onPreviewMedia = onPreviewMedia, botId = botId, botName = botName, accentColor = pal.accent, inSidebar = inDesktopSidebar, compact = compact, suppressedTaskFooterIds = stageTaskIds, onOpenStageRef = onOpenStageRef, onReply = onReplyMessage, onSelectText = onSelectTextMessage, onJumpToMessage = onJumpToMessage) }
+                        is TimelineEntry.Message -> { MessageBubble(store = store, msg = entry.msg, soft = pal.soft, onPreviewMedia = onPreviewMedia, botId = botId, botName = botName, accentColor = pal.accent, inSidebar = inDesktopSidebar, compact = compact, suppressedTaskFooterIds = stageTaskIds, hasLaterTurn = lastTurnIndex > (liveInsertIdx + idx), isBotBusy = isBotBusy, onOpenStageRef = onOpenStageRef, onReply = onReplyMessage, onSelectText = onSelectTextMessage, onJumpToMessage = onJumpToMessage) }
                     }
                 }
             }

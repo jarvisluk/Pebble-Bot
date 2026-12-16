@@ -172,9 +172,15 @@ struct MessageReplyTo: Codable, Hashable {
     var displayExcerpt: String { let q = (quote ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !q.isEmpty { return q }; return (excerpt ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
     var jsonDictionary: [String: Any] { var d: [String: Any] = ["messageId": messageId]; if let role, !role.isEmpty { d["role"] = role }; if let senderName, !senderName.isEmpty { d["senderName"] = senderName }; if let excerpt, !excerpt.isEmpty { d["excerpt"] = excerpt }; if let quote, !quote.isEmpty { d["quote"] = quote }; return d }
 }
+struct NextStepOption: Codable, Hashable, Identifiable {
+    var id: String; var label: String; var description: String?; var prompt: String; var style: String?
+}
+struct NextStepCard: Codable, Hashable {
+    var title: String?; var options: [NextStepOption]; var selectedOptionId: String?; var selectedLabel: String?; var selectedAt: String?
+}
 struct ChatMessage: Codable, Identifiable, Hashable {
     var id: String; var botId: String?; var sessionId: String?; var turn: Int?; var role: String; var from: String?; var to: String?; var text: String?; var media: [MessageMedia]?; var stage: StageRef?
-    var card: ChatCard? = nil; var replyTo: MessageReplyTo? = nil
+    var card: ChatCard? = nil; var replyTo: MessageReplyTo? = nil; var nextSteps: NextStepCard? = nil
     var createdAt: String?; var tools: [String]?; var durationMs: Double?; var costUsd: Double?
     var outputTokens: Int? = nil
     var contextTokens: Int?; var cacheReadTokens: Int?; var cacheWriteTokens: Int?; var cacheHitRate: Double?; var rotation: ContextRotationRecord?

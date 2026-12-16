@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS messages (
   media_json         TEXT NOT NULL DEFAULT '[]',
   stage_json         TEXT NOT NULL DEFAULT '',
   card_json          TEXT NOT NULL DEFAULT '',
+  next_steps_json    TEXT NOT NULL DEFAULT '',
   tools_json         TEXT NOT NULL DEFAULT '[]',
   duration_ms        INTEGER NOT NULL DEFAULT 0,
   cost_usd           REAL NOT NULL DEFAULT 0,
@@ -1094,7 +1095,7 @@ var schemaMigrations = []struct {
 	cols    []schemaColSpec
 	indexes []string
 }{
-	{table: "messages", cols: []schemaColSpec{{"media_json", "TEXT NOT NULL DEFAULT '[]'"}, {"stage_json", "TEXT NOT NULL DEFAULT ''"}, {"card_json", "TEXT NOT NULL DEFAULT ''"}, {"client_msg_id", "TEXT NOT NULL DEFAULT ''"}, {"origin_host", "TEXT NOT NULL DEFAULT ''"}, {"steered", "INTEGER NOT NULL DEFAULT 0"}, {"bot_read_at", "TEXT NOT NULL DEFAULT ''"}, {"cold_reason", "TEXT NOT NULL DEFAULT ''"}, {"cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"first_step_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"cache_hit_rate", "REAL NOT NULL DEFAULT -1"}, {"rotation_json", "TEXT NOT NULL DEFAULT ''"}, {"reply_to_json", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_messages_client_msg ON messages(bot_id, client_msg_id) WHERE client_msg_id != ''`}},
+	{table: "messages", cols: []schemaColSpec{{"media_json", "TEXT NOT NULL DEFAULT '[]'"}, {"stage_json", "TEXT NOT NULL DEFAULT ''"}, {"card_json", "TEXT NOT NULL DEFAULT ''"}, {"next_steps_json", "TEXT NOT NULL DEFAULT ''"}, {"client_msg_id", "TEXT NOT NULL DEFAULT ''"}, {"origin_host", "TEXT NOT NULL DEFAULT ''"}, {"steered", "INTEGER NOT NULL DEFAULT 0"}, {"bot_read_at", "TEXT NOT NULL DEFAULT ''"}, {"cold_reason", "TEXT NOT NULL DEFAULT ''"}, {"cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"first_step_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"cache_hit_rate", "REAL NOT NULL DEFAULT -1"}, {"rotation_json", "TEXT NOT NULL DEFAULT ''"}, {"reply_to_json", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_messages_client_msg ON messages(bot_id, client_msg_id) WHERE client_msg_id != ''`}},
 	{table: "routine_runs", cols: []schemaColSpec{{"slot_key", "TEXT NOT NULL DEFAULT ''"}, {"harness", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_routine_runs_slot_key ON routine_runs(slot_key)`}},
 	{table: "bot_tasks", cols: []schemaColSpec{{"workspace_id", "TEXT NOT NULL DEFAULT ''"}, {"isolation", "TEXT NOT NULL DEFAULT ''"}, {"worktree_branch", "TEXT NOT NULL DEFAULT ''"}, {"worktree_path", "TEXT NOT NULL DEFAULT ''"}, {"checkpoint_ref", "TEXT NOT NULL DEFAULT ''"}, {"base_ref", "TEXT NOT NULL DEFAULT ''"}, {"ripple_id", "TEXT NOT NULL DEFAULT ''"}, {"alias", "TEXT NOT NULL DEFAULT ''"}, {"role", "TEXT NOT NULL DEFAULT ''"}, {"group_name", "TEXT NOT NULL DEFAULT ''"}, {"last_read_seq", "INTEGER NOT NULL DEFAULT 0"}, {"forked_from", "TEXT NOT NULL DEFAULT ''"}, {"dispatch_seq", "INTEGER NOT NULL DEFAULT 0"}, {"reply_to_bot_id", "TEXT NOT NULL DEFAULT ''"}, {"reply_delivery", "TEXT NOT NULL DEFAULT ''"}, {"project_id", "TEXT NOT NULL DEFAULT ''"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_bot_tasks_ripple ON bot_tasks(ripple_id, created_at ASC)`, `CREATE INDEX IF NOT EXISTS idx_bot_tasks_worktree ON bot_tasks(bot_id, status) WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != ''`}},
 	{table: "ripples", cols: []schemaColSpec{{"workdir", "TEXT NOT NULL DEFAULT ''"}, {"device_id", "TEXT NOT NULL DEFAULT ''"}, {"project_id", "TEXT NOT NULL DEFAULT ''"}, {"workspace_id", "TEXT NOT NULL DEFAULT ''"}, {"repo_root", "TEXT NOT NULL DEFAULT ''"}, {"target_branch", "TEXT NOT NULL DEFAULT ''"}, {"target_worktree_path", "TEXT NOT NULL DEFAULT ''"}, {"setup_cmd", "TEXT NOT NULL DEFAULT ''"}}},
@@ -1454,12 +1455,12 @@ func toSummary(rec SessionRecord) SessionSummary {
 }
 func scanMessageRow(scanner interface{ Scan(...any) error }) (ChatMessage, error) {
 	var m ChatMessage
-	var mediaJSON, stageJSON, cardJSON, toolsJSON string
+	var mediaJSON, stageJSON, cardJSON, nextStepsJSON, toolsJSON string
 	var cacheHitRate float64
 	var rotationJSON, replyToJSON string
 	var steeredInt int
 	var coldReason string
-	if err := scanner.Scan(&m.ID, &m.SessionID, &m.BotID, &m.Turn, &m.Role, &m.From, &m.To, &m.Text, &mediaJSON, &stageJSON, &cardJSON, &toolsJSON, &m.DurationMs, &m.CostUSD, &m.InputTokens, &m.OutputTokens, &m.CacheReadTokens, &m.CacheWriteTokens, &m.ContextTokens, &m.FirstStepContextTokens, &cacheHitRate, &rotationJSON, &replyToJSON, &m.ClientMsgID, &m.OriginHost, &steeredInt, &m.BotReadAt, &coldReason, &m.CreatedAt); err != nil {
+	if err := scanner.Scan(&m.ID, &m.SessionID, &m.BotID, &m.Turn, &m.Role, &m.From, &m.To, &m.Text, &mediaJSON, &stageJSON, &cardJSON, &nextStepsJSON, &toolsJSON, &m.DurationMs, &m.CostUSD, &m.InputTokens, &m.OutputTokens, &m.CacheReadTokens, &m.CacheWriteTokens, &m.ContextTokens, &m.FirstStepContextTokens, &cacheHitRate, &rotationJSON, &replyToJSON, &m.ClientMsgID, &m.OriginHost, &steeredInt, &m.BotReadAt, &coldReason, &m.CreatedAt); err != nil {
 		return ChatMessage{}, err
 	}
 	m.Steered = steeredInt != 0
@@ -1467,6 +1468,7 @@ func scanMessageRow(scanner interface{ Scan(...any) error }) (ChatMessage, error
 	m.Media = decodeMediaJSON(mediaJSON)
 	m.Stage = decodeStageJSON(stageJSON)
 	m.Card = decodeCardJSON(cardJSON)
+	m.NextSteps = decodeNextStepsJSON(nextStepsJSON)
 	if m.Tools = decodeToolsJSON(toolsJSON); cacheHitRate >= 0 {
 		v := cacheHitRate
 		m.CacheHitRate = &v
@@ -1474,6 +1476,16 @@ func scanMessageRow(scanner interface{ Scan(...any) error }) (ChatMessage, error
 	m.Rotation = decodeRotationJSON(rotationJSON)
 	m.ReplyTo = decodeReplyToJSON(replyToJSON)
 	return m, nil
+}
+func decodeNextStepsJSON(raw string) *NextStepCard {
+	if raw = strings.TrimSpace(raw); raw == "" || raw == "null" || raw == "{}" {
+		return nil
+	}
+	var out NextStepCard
+	if err := json.Unmarshal([]byte(raw), &out); err != nil || len(out.Options) == 0 {
+		return nil
+	}
+	return &out
 }
 func decodeReplyToJSON(raw string) *MessageReplyTo {
 	if raw = strings.TrimSpace(raw); raw == "" || raw == "null" || raw == "{}" {

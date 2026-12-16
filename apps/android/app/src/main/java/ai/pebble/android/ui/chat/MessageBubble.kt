@@ -14,7 +14,7 @@ internal fun chatBubbleMaxWidthFraction(inSidebar: Boolean, compact: Boolean = f
 internal fun chatBubbleMaxWidthCap(inSidebar: Boolean): Dp = if (inSidebar) Dp.Unspecified else ChatBubbleMaxWidth
 @Composable internal fun ChatBubbleRow(alignEnd: Boolean, maxWidthFraction: Float, modifier: Modifier = Modifier, maxBubbleWidth: Dp = Dp.Unspecified, lockWrappedWidth: Boolean = true, content: @Composable () -> Unit) { Layout(content = content, modifier = modifier.fillMaxWidth()) { measurables, constraints -> val measurable = measurables.firstOrNull() ?: return@Layout layout(constraints.maxWidth, 0) {}; val maxRowW = constraints.maxWidth; val fracCap = (maxRowW * maxWidthFraction).toInt().coerceAtLeast(1); val absCap = if (maxBubbleWidth != Dp.Unspecified) { maxBubbleWidth.roundToPx().coerceAtLeast(1) } else { fracCap }; val cappedW = minOf(fracCap, absCap); val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = cappedW)); layout(maxRowW, placeable.height) { val x = if (alignEnd) (maxRowW - placeable.width).coerceAtLeast(0) else 0; placeable.placeRelative(x, 0) } } }
 @OptIn(ExperimentalFoundationApi::class) @Composable
-fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMedia: (MessageMedia) -> Unit, modifier: Modifier = Modifier, showCollabHeader: Boolean = true, bubbleColor: Color? = null, botId: String = "", botName: String = "", accentColor: Color? = null, inSidebar: Boolean = false, compact: Boolean = false, suppressedTaskFooterIds: Set<String> = emptySet(), onOpenStageRef: ((StageRef) -> Unit)? = null, onReply: ((ChatMessage, String?) -> Unit)? = null, onSelectText: ((ChatMessage) -> Unit)? = null, onJumpToMessage: ((String) -> Unit)? = null) {
+fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMedia: (MessageMedia) -> Unit, modifier: Modifier = Modifier, showCollabHeader: Boolean = true, bubbleColor: Color? = null, botId: String = "", botName: String = "", accentColor: Color? = null, inSidebar: Boolean = false, compact: Boolean = false, suppressedTaskFooterIds: Set<String> = emptySet(), hasLaterTurn: Boolean = false, isBotBusy: Boolean = false, onOpenStageRef: ((StageRef) -> Unit)? = null, onReply: ((ChatMessage, String?) -> Unit)? = null, onSelectText: ((ChatMessage) -> Unit)? = null, onJumpToMessage: ((String) -> Unit)? = null) {
     val p = LocalPalette.current; val context = LocalContext.current; val haptic = LocalHapticFeedback.current; val bubbleShape = PebbleDimens.bubbleShape; val hPad = if (inSidebar) 12.dp else if (compact) 14.dp else 16.dp; val vPad = if (inSidebar) 9.dp else 10.dp; val maxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = false); val userMaxWidthFraction = chatBubbleMaxWidthFraction(inSidebar, compact = compact, isUser = true); val maxBubbleWidth = chatBubbleMaxWidthCap(inSidebar); val resolvedBotName = botName.ifEmpty { store.bots.firstOrNull { it.id == botId }?.displayName ?: botId }; val resolvedAccent = accentColor ?: p.accent; val hasActionMenu = onReply != null || onSelectText != null; val hasCopyableText = msg.body.isNotBlank(); var menuOpen by remember(msg.id) { mutableStateOf(false) }
     when (msg.role) {
         "user" -> {
@@ -60,7 +60,8 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
         "assistant" -> {
             val clock = formatClockTime(msg.createdAt); val toolCalls = countToolCalls(msg.tools); val dur = formatDurationMs(msg.durationMs); val tps = formatTokenSpeed(msg.outputTokens, msg.durationMs)
             val meta = buildList { if (clock.isNotEmpty()) add(clock); if (toolCalls > 0) add(store.t("msgToolCalls", mapOf("count" to toolCalls))); if (dur.isNotEmpty()) add(store.t("msgDuration", mapOf("dur" to dur))); if (tps.isNotEmpty()) add(store.t("msgTps", mapOf("tps" to tps))); if (store.showContextStatsInChatFor(botId)) { addAll(formatReplyContextMeta(store, msg)) }; val cost = msg.costUsd ?: 0.0; if (cost > 0.0) add(String.format(Locale.US, "$%.4f", cost)) }
-            ChatBubbleRow(alignEnd = false, maxWidthFraction = maxWidthFraction, maxBubbleWidth = maxBubbleWidth, modifier = modifier) {
+            Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChatBubbleRow(alignEnd = false, maxWidthFraction = maxWidthFraction, maxBubbleWidth = maxBubbleWidth) {
                 Box {
                     Surface(
                         modifier = Modifier.testTag("chat.message.assistant").then(
@@ -108,6 +109,27 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
                         )
                     }
                 }
+            }
+            val nextSteps = msg.nextSteps
+            if (nextSteps != null) {
+                val targetBotId = msg.botId.orEmpty().ifEmpty { botId }
+                val botIdx = store.bots.indexOfFirst { it.id == targetBotId }.coerceAtLeast(0)
+                val botObj = store.bots.getOrNull(botIdx)
+                val botPal = p.bot(targetBotId, botIdx, botObj?.color)
+                ChatBubbleRow(alignEnd = false, maxWidthFraction = maxWidthFraction, maxBubbleWidth = maxBubbleWidth, lockWrappedWidth = false) {
+                    NextStepCardView(
+                        store = store,
+                        botId = targetBotId,
+                        messageId = msg.id,
+                        card = nextSteps,
+                        pal = botPal,
+                        hasLaterTurn = hasLaterTurn,
+                        isBotBusy = isBotBusy,
+                        inSidebar = inSidebar,
+                        modifier = Modifier.testTag("chat.message.nextSteps"),
+                    )
+                }
+            }
             }
         }
         "agent_reply" -> { AgentReplyBubble(store = store, msg = msg, botId = botId, inSidebar = inSidebar, compact = compact, onPreviewMedia = onPreviewMedia, modifier = modifier.testTag("chat.message.agent_reply")) }

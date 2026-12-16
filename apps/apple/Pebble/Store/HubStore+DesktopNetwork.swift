@@ -167,4 +167,22 @@ extension HubStore {
     func respondCard(cardID: String, actionID: String, selectedOption: String? = nil, values: [String: JSONValue]? = nil) async throws {
         var body: [String: Any] = ["actionId": actionID]; if let selectedOption, !selectedOption.isEmpty { body["selectedOption"] = selectedOption }; if let values, !values.isEmpty { body["values"] = values.mapValues(\.anyValue) }; let r: CardRespondResp = try await callAPI("/api/cards/\(enc(cardID))/respond", method: "POST", body: body); if let updated = r.message, let bid = updated.botId, !bid.isEmpty { updateIncoming(bid, updated) }; try? await refreshBots(); _ = try? await loadSettings()
     }
+    private struct NextStepSelectResp: Decodable {
+        var message: ChatMessage?; var wokeBot: Bool?
+    }
+    func selectNextStep(botId: String, messageId: String, optionId: String) async -> Bool {
+        do {
+            let body: [String: Any] = ["optionId": optionId, "source": "mobile"]
+            let r: NextStepSelectResp = try await callAPI("/api/messages/\(enc(messageId))/next-step", method: "POST", body: body)
+            if let updated = r.message {
+                let bid = (updated.botId ?? "").isEmpty ? botId : updated.botId!
+                if !bid.isEmpty { updateIncoming(bid, updated) }
+            }
+            try? await refreshBots()
+            return true
+        } catch {
+            showToast(errText(error, t("opFailed")))
+            return false
+        }
+    }
 }
