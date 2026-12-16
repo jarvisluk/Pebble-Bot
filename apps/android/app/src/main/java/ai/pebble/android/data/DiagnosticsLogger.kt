@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Build
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -16,6 +17,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.lang.ref.WeakReference
 import java.util.UUID
+import kotlin.coroutines.coroutineContext
 
 @Serializable
 data class DiagLogEntry(
@@ -59,6 +61,8 @@ object ClientDiagnosticsLogger {
     private const val MAX_RING = 500
     private const val MAX_PENDING = 200
     private const val MAX_UPLOAD_BATCH = 80
+    private const val RETRY_BASE_DELAY_MS = 5_000L
+    private const val RETRY_MAX_DELAY_MS = 60_000L
     private const val MAX_SESSION_FILE_BYTES = 512L * 1024L
     private const val TRIM_TARGET_BYTES = 256L * 1024L
     private const val PREFS_NAME = "pebble_diag_prefs"
@@ -78,6 +82,7 @@ object ClientDiagnosticsLogger {
     private var storeRef: WeakReference<PebbleStore>? = null
     private var flushJob: Job? = null
     private var flushing = false
+    private var consecutiveFailures = 0
     private var initialized = false
     private var diagDir: File? = null
     private var crashHandlerInstalled = false
@@ -132,7 +137,10 @@ object ClientDiagnosticsLogger {
     }
 
     fun attach(store: PebbleStore) {
-        synchronized(lock) { storeRef = WeakReference(store) }
+        synchronized(lock) {
+            storeRef = WeakReference(store)
+            consecutiveFailures = 0
+        }
         scheduleFlush(800L)
     }
 
@@ -166,13 +174,29 @@ object ClientDiagnosticsLogger {
         scheduleFlush(if (urgent) 1000L else 4000L)
     }
 
-    suspend fun flushNow(includeRecentIfEmpty: Boolean = false): Int {
+    suspend fun flushNow(includeRecentIfEmpty: Boolean = false): Int =
+        flushNowInternal(includeRecentIfEmpty = includeRecentIfEmpty, fromScheduledTimer = false)
+
+    private suspend fun flushNowInternal(
+        includeRecentIfEmpty: Boolean,
+        fromScheduledTimer: Boolean,
+    ): Int {
         val store = synchronized(lock) { storeRef?.get() } ?: return 0
         if (!store.isConnected || !store.supports("debug.logs")) return 0
+        val currentJob = coroutineContext[Job]
         val (batch, fromPending) = synchronized(lock) {
             if (flushing) return 0
-            flushJob?.cancel()
-            flushJob = null
+            if (!fromScheduledTimer) {
+                val pendingJob = flushJob
+                if (pendingJob != null && pendingJob !== currentJob) {
+                    pendingJob.cancel()
+                }
+                if (pendingJob !== currentJob) {
+                    flushJob = null
+                }
+            } else if (flushJob === currentJob) {
+                flushJob = null
+            }
             val out = if (pending.isNotEmpty()) {
                 val count = minOf(pending.size, MAX_UPLOAD_BATCH)
                 val slice = ArrayList<DiagLogEntry>(count)
@@ -188,6 +212,7 @@ object ClientDiagnosticsLogger {
             out
         }
         var succeeded = false
+        var failed = false
         return try {
             val accepted = store.uploadDebugLogs(
                 source = source,
@@ -196,11 +221,22 @@ object ClientDiagnosticsLogger {
                 entries = batch,
             )
             succeeded = true
+            synchronized(lock) { consecutiveFailures = 0 }
             if (fromPending) {
                 clearCrashPendingFileAsync()
             }
             accepted
+        } catch (e: CancellationException) {
+            if (fromPending) {
+                synchronized(lock) {
+                    val merged = (batch + pending.toList()).takeLast(MAX_PENDING)
+                    pending.clear()
+                    merged.forEach { pending.addLast(it) }
+                }
+            }
+            throw e
         } catch (_: Throwable) {
+            failed = true
             if (fromPending) {
                 synchronized(lock) {
                     val merged = (batch + pending.toList()).takeLast(MAX_PENDING)
@@ -210,14 +246,30 @@ object ClientDiagnosticsLogger {
             }
             0
         } finally {
-            val hasMore = synchronized(lock) {
+            val nextDelayMs: Long? = synchronized(lock) {
                 flushing = false
-                succeeded && pending.isNotEmpty()
+                when {
+                    succeeded && pending.isNotEmpty() -> 400L
+                    failed -> {
+                        consecutiveFailures += 1
+                        if (pending.isNotEmpty()) {
+                            computeRetryDelayMs(consecutiveFailures)
+                        } else {
+                            null
+                        }
+                    }
+                    else -> null
+                }
             }
-            if (hasMore) {
-                scheduleFlush(400L)
+            if (nextDelayMs != null && store.isConnected && store.supports("debug.logs")) {
+                scheduleFlush(nextDelayMs)
             }
         }
+    }
+
+    internal fun computeRetryDelayMs(failures: Int): Long {
+        val shift = (failures - 1).coerceIn(0, 4)
+        return (RETRY_BASE_DELAY_MS shl shift).coerceAtMost(RETRY_MAX_DELAY_MS)
     }
 
     private fun scheduleFlush(delayMs: Long) {
@@ -228,7 +280,12 @@ object ClientDiagnosticsLogger {
             flushJob?.cancel()
             flushJob = scope.launch {
                 delay(delayMs)
-                flushNow(includeRecentIfEmpty = false)
+                synchronized(lock) {
+                    if (flushJob === coroutineContext[Job]) {
+                        flushJob = null
+                    }
+                }
+                flushNowInternal(includeRecentIfEmpty = false, fromScheduledTimer = true)
             }
         }
     }
@@ -514,5 +571,5 @@ suspend fun PebbleStore.uploadDebugLogs(
 }
 
 suspend fun PebbleStore.clearDebugLogs() {
-    api.rawText("/api/debug/logs", method = "DELETE")
+    api.rawText("/api/debug/logs?scope=mesh", method = "DELETE")
 }

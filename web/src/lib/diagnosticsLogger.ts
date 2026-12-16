@@ -302,5 +302,5 @@ export async function fetchDebugLogs(opts: {
 }
 
 export async function clearDebugLogs(): Promise<void> {
-  await api('/api/debug/logs', { method: 'DELETE' });
+  await api('/api/debug/logs?scope=mesh', { method: 'DELETE' });
 }

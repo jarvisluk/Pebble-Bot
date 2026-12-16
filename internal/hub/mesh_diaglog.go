@@ -22,8 +22,9 @@ const (
 )
 
 // MeshDiagLogRequest asks a remote mesh peer for a filtered slice of its
-// diagnostic logs.
+// diagnostic logs, or to clear its diagnostic logs when Action == "clear".
 type MeshDiagLogRequest struct {
+	Action   string `json:"action,omitempty"`
 	Source   string `json:"source,omitempty"`
 	SourceID string `json:"sourceId,omitempty"`
 	Category string `json:"category,omitempty"`
@@ -50,6 +51,13 @@ type MeshDiagLogResponse struct {
 type MeshDiagLogFanoutResult struct {
 	Responses    []*MeshDiagLogResponse
 	PeersQueried int
+	PeerErrors   map[string]string
+}
+
+// MeshDiagLogClearResult holds the aggregated outcome of a concurrent clear
+// fan-out across connected non-revoked mesh peers.
+type MeshDiagLogClearResult struct {
+	PeersCleared int
 	PeerErrors   map[string]string
 }
 
@@ -169,6 +177,17 @@ func (s *meshDiagLogServer) handleStream(_ context.Context, peer mesh.PeerID, st
 		hostName = strings.TrimSpace(hn)
 	}
 	st := s.hub.DiagLogs()
+	if strings.EqualFold(strings.TrimSpace(req.Action), "clear") {
+		if st != nil {
+			st.Clear()
+		}
+		_ = writeMeshDiagLogFrame(stream, MeshDiagLogResponse{
+			OK:           true,
+			PeerHostID:   hostID,
+			PeerHostName: hostName,
+		})
+		return
+	}
 	if st == nil {
 		_ = writeMeshDiagLogFrame(stream, MeshDiagLogResponse{
 			OK:           true,
@@ -219,7 +238,7 @@ func CallMeshDiagLog(ctx context.Context, n *mesh.Node, peer mesh.PeerID, req Me
 		callCtx, cancel = context.WithTimeout(callCtx, meshDiagLogRPCTimeout)
 		defer cancel()
 	}
-	if req.Limit <= 0 || req.Limit > maxMeshDiagLogLimit {
+	if !strings.EqualFold(strings.TrimSpace(req.Action), "clear") && (req.Limit <= 0 || req.Limit > maxMeshDiagLogLimit) {
 		req.Limit = maxMeshDiagLogLimit
 	}
 	stream, err := n.OpenStream(callCtx, peer, mesh.StreamDiagLog)
@@ -304,6 +323,55 @@ func (h *Hub) QueryMeshPeerDiagLogs(ctx context.Context, req MeshDiagLogRequest)
 			if resp != nil {
 				out.Responses = append(out.Responses, resp)
 			}
+		}(pid)
+	}
+	wg.Wait()
+	return out
+}
+
+// ClearMeshPeerDiagLogs fans out a diagnostic log clear request concurrently to
+// all connected non-revoked mesh peers within a bounded 2.5s deadline.
+func (h *Hub) ClearMeshPeerDiagLogs(ctx context.Context) MeshDiagLogClearResult {
+	out := MeshDiagLogClearResult{PeerErrors: map[string]string{}}
+	if h == nil {
+		return out
+	}
+	mn := h.MeshNode()
+	if mn == nil {
+		return out
+	}
+	selfID, allPeers := mn.PeerID(), mn.ConnectedPeers()
+	eligible := make([]mesh.PeerID, 0, len(allPeers))
+	for _, pid := range allPeers {
+		if pid.IsZero() || pid == selfID || h.isMeshPeerRevoked(pid) {
+			continue
+		}
+		eligible = append(eligible, pid)
+	}
+	if len(eligible) == 0 {
+		return out
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	callCtx, cancel := context.WithTimeout(ctx, meshDiagLogRPCTimeout)
+	defer cancel()
+	var (
+		mu sync.Mutex
+		wg sync.WaitGroup
+	)
+	for _, pid := range eligible {
+		wg.Add(1)
+		go func(peer mesh.PeerID) {
+			defer wg.Done()
+			_, err := CallMeshDiagLog(callCtx, mn, peer, MeshDiagLogRequest{Action: "clear"})
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				out.PeerErrors[peer.String()] = err.Error()
+				return
+			}
+			out.PeersCleared++
 		}(pid)
 	}
 	wg.Wait()

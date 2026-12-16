@@ -17,10 +17,11 @@ fun DiagnosticsLogsSheet(store: PebbleStore, onDismiss: () -> Unit) {
                     e.fields?.values?.any { it.lowercase().contains(q) } == true)
         }.takeLast(250)
     }
+    val canSyncDebugLogs = store.isConnected && store.supports("debug.logs")
     suspend fun loadLogs() {
         loading = true
         errorMsg = ""
-        if (!store.isConnected) {
+        if (!canSyncDebugLogs) {
             entries = filterLocalEntries()
             loading = false
             return
@@ -44,7 +45,7 @@ fun DiagnosticsLogsSheet(store: PebbleStore, onDismiss: () -> Unit) {
             Row(modifier = Modifier .fillMaxWidth() .horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) { levels.forEach { (key, label) -> FilterChip(selected = levelFilter == key, onClick = { levelFilter = key }, label = { Text(label, fontSize = PebbleFont.caption) }) } }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedButton(onClick = { scope.launch { loadLogs() } }, enabled = !loading) { Text(store.t("debugLogsRefresh"), fontSize = PebbleFont.secondary) }
-                Button(onClick = { scope.launch { uploading = true; notice = ""; val n = ClientDiagnosticsLogger.flushNow(includeRecentIfEmpty = true); notice = store.t("debugLogsUploaded", mapOf("n" to n)); uploading = false; loadLogs() } }, enabled = !uploading, colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent)) { Text(store.t("debugLogsUploadBtn"), fontSize = PebbleFont.secondary) }
+                Button(onClick = { scope.launch { uploading = true; notice = ""; val n = ClientDiagnosticsLogger.flushNow(includeRecentIfEmpty = true); notice = store.t("debugLogsUploaded", mapOf("n" to n)); uploading = false; loadLogs() } }, enabled = canSyncDebugLogs && !uploading, colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent)) { Text(store.t("debugLogsUploadBtn"), fontSize = PebbleFont.secondary) }
                 OutlinedButton(
                     onClick = {
                         val fmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
@@ -60,7 +61,7 @@ fun DiagnosticsLogsSheet(store: PebbleStore, onDismiss: () -> Unit) {
                     },
                     enabled = entries.isNotEmpty(),
                 ) { Text(store.t("debugLogsCopy"), fontSize = PebbleFont.secondary) }
-                TextButton(onClick = { scope.launch { loading = true; notice = ""; runCatching { store.clearDebugLogs() }; entries = emptyList(); loading = false } }, enabled = !loading) { Text(store.t("debugLogsClear"), color = p.danger, fontSize = PebbleFont.secondary) }
+                TextButton(onClick = { scope.launch { loading = true; notice = ""; runCatching { store.clearDebugLogs() }; entries = emptyList(); loading = false } }, enabled = canSyncDebugLogs && !loading) { Text(store.t("debugLogsClear"), color = if (canSyncDebugLogs && !loading) p.danger else p.danger.copy(alpha = 0.38f), fontSize = PebbleFont.secondary) }
             }
             if (notice.isNotEmpty()) { Text(notice, color = p.text2, fontSize = PebbleFont.caption) }; if (errorMsg.isNotEmpty()) { Text(errorMsg, color = p.danger, fontSize = PebbleFont.caption) }; CardDivider()
             if (loading && entries.isEmpty()) { Row(modifier = Modifier.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { CircularProgressIndicator(strokeWidth = 2.dp); Text(store.t("loading"), color = p.mute, fontSize = PebbleFont.secondary) } } else if (entries.isEmpty()) { Text(store.t("debugLogsEmpty"), color = p.mute, fontSize = PebbleFont.secondary) } else { Unit;

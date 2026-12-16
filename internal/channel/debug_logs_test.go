@@ -275,3 +275,91 @@ func TestHTTPPanicRecoveryLogsCrashDiag(t *testing.T) {
 		t.Fatalf("ErrAbortHandler should not log crash, got %d entries", len(after.Entries))
 	}
 }
+
+func TestDebugLogsMeshScopeDedupeAndClear(t *testing.T) {
+	dirA, dirB := t.TempDir(), t.TempDir()
+	enabled := true
+	cfgA := &config.HubConfig{StateFile: filepath.Join(dirA, "hub.db"), Mesh: &config.MeshConfig{Enabled: &enabled, ListenAddr: "127.0.0.1:0"}}
+	cfgB := &config.HubConfig{StateFile: filepath.Join(dirB, "hub.db"), Mesh: &config.MeshConfig{Enabled: &enabled, ListenAddr: "127.0.0.1:0"}}
+
+	stA, err := state.NewStore(cfgA.StateFile)
+	tbFailIf(t, err != nil, "NewStore A: %v", err)
+	defer func() { _ = stA.Close() }()
+	hubA := hub.New(cfgA, stA, nil, harness.NewRegistry())
+	defer hubA.Close()
+	tbFailIf(t, hubA.StartMesh() != nil, "StartMesh A failed")
+
+	stB, err := state.NewStore(cfgB.StateFile)
+	tbFailIf(t, err != nil, "NewStore B: %v", err)
+	defer func() { _ = stB.Close() }()
+	hubB := hub.New(cfgB, stB, nil, harness.NewRegistry())
+	defer hubB.Close()
+	tbFailIf(t, hubB.StartMesh() != nil, "StartMesh B failed")
+
+	idC, err := mesh.GenerateIdentity()
+	tbFailIf(t, err != nil, "GenerateIdentity C: %v", err)
+	nodeC, err := mesh.NewNode(mesh.NodeConfig{Identity: idC, ListenAddr: "127.0.0.1:0"})
+	tbFailIf(t, err != nil, "NewNode C: %v", err)
+	defer func() { _ = nodeC.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	peerB := hubB.MeshNode().PeerID()
+	_, err = hubA.MeshNode().DialAddr(ctx, hubB.MeshNode().LocalAddr().String(), &peerB)
+	tbFailIf(t, err != nil, "DialAddr A->B: %v", err)
+	_, err = hubA.MeshNode().DialAddr(ctx, nodeC.LocalAddr().String(), &idC.PeerID)
+	tbFailIf(t, err != nil, "DialAddr A->C: %v", err)
+
+	// Identical failover-uploaded entry present on both hubs must be deduplicated.
+	dupEntry := diaglog.Entry{TS: 1500, Level: "warn", Source: "ios", SourceID: "iphone-1", SourceName: "iPhone", Category: "desktop", Message: "failover re-uploaded event"}
+	hubA.DiagLogs().Append(diaglog.Entry{TS: 1000, Level: "info", Source: "hub", SourceID: "hub-a", SourceName: "HubA", Category: "mesh", Message: "a-only"})
+	hubA.DiagLogs().Append(dupEntry)
+	hubB.DiagLogs().Append(dupEntry)
+	hubB.DiagLogs().Append(diaglog.Entry{TS: 2000, Level: "error", Source: "hub", SourceID: "hub-b", SourceName: "HubB", Category: "turn", Message: "b-only"})
+
+	srv := NewHTTPServer(hubA, config.HTTPConfig{Host: "127.0.0.1", Port: 0, APIToken: "mesh-tok"})
+	ts := httptest.NewServer(srv.srv.Handler)
+	defer ts.Close()
+
+	getReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/debug/logs?scope=mesh&limit=50", nil)
+	getReq.Header.Set("Authorization", "Bearer mesh-tok")
+	getResp, err := ts.Client().Do(getReq)
+	tbFailIf(t, err != nil, "GET scope=mesh failed: %v", err)
+	defer getResp.Body.Close()
+	tbFailIf(t, getResp.StatusCode != http.StatusOK, "GET status = %d, want 200", getResp.StatusCode)
+
+	var getBody struct {
+		Entries []diaglog.Entry `json:"entries"`
+	}
+	tbFailIf(t, json.NewDecoder(getResp.Body).Decode(&getBody) != nil, "decode GET failed")
+	tbFailIf(t, len(getBody.Entries) != 3, "expected 3 deduplicated entries, got %d: %+v", len(getBody.Entries), getBody.Entries)
+	if getBody.Entries[0].Message != "a-only" || getBody.Entries[1].Message != "failover re-uploaded event" || getBody.Entries[2].Message != "b-only" {
+		t.Fatalf("unexpected deduplicated order/content: %+v", getBody.Entries)
+	}
+
+	// DELETE /api/debug/logs?scope=mesh clears both local and remote mesh peers.
+	delReq, _ := http.NewRequest(http.MethodDelete, ts.URL+"/api/debug/logs?scope=mesh", nil)
+	delReq.Header.Set("Authorization", "Bearer mesh-tok")
+	delResp, err := ts.Client().Do(delReq)
+	tbFailIf(t, err != nil, "DELETE scope=mesh failed: %v", err)
+	defer delResp.Body.Close()
+	tbFailIf(t, delResp.StatusCode != http.StatusOK, "DELETE status = %d, want 200", delResp.StatusCode)
+
+	var delBody struct {
+		OK           bool              `json:"ok"`
+		Scope        string            `json:"scope"`
+		PeersCleared int               `json:"peersCleared"`
+		PeerErrors   map[string]string `json:"peerErrors"`
+	}
+	tbFailIf(t, json.NewDecoder(delResp.Body).Decode(&delBody) != nil, "decode DELETE failed")
+	tbFailIf(t, !delBody.OK || delBody.Scope != "mesh", "unexpected delete body: %+v", delBody)
+	tbFailIf(t, delBody.PeersCleared != 1, "peersCleared = %d, want 1 (peerErrors=%+v)", delBody.PeersCleared, delBody.PeerErrors)
+	tbFailIf(t, len(delBody.PeerErrors) != 1 || delBody.PeerErrors[idC.PeerID.String()] == "", "expected 1 peerError for nodeC, got %+v", delBody.PeerErrors)
+
+	if aAfter := hubA.DiagLogs().Query(diaglog.QueryFilter{Limit: 10}); len(aAfter.Entries) != 0 {
+		t.Fatalf("expected 0 entries on hubA after mesh clear, got %d", len(aAfter.Entries))
+	}
+	if bAfter := hubB.DiagLogs().Query(diaglog.QueryFilter{Limit: 10}); len(bAfter.Entries) != 0 {
+		t.Fatalf("expected 0 entries on hubB after mesh clear, got %d", len(bAfter.Entries))
+	}
+}

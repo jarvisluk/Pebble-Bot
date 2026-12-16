@@ -7,6 +7,7 @@ struct SettingsDiagnosticsSheet: View {
                 Section {
                     HubMenuPicker(title: hub.t("debugLogsSourceAll"), selection: $sourceFilter, options: sourceOptions)
                     HubMenuPicker(title: hub.t("debugLogsLevelAll"), selection: $levelFilter, options: levelOptions)
+                    let canSyncLogs = hub.isConnected && hub.supports("debug.logs")
                     FlowLayout(spacing: 8) {
                         Button(hub.t("debugLogsRefresh")) {
                             Task { await loadLogs() }
@@ -15,13 +16,13 @@ struct SettingsDiagnosticsSheet: View {
                         Button(hub.t("debugLogsUploadBtn")) {
                             Task { await uploadAndRefresh() }
                         }
-                        .buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground().controlSize(platformControlSize).disabled(uploading)
+                        .buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground().controlSize(platformControlSize).disabled(uploading || !canSyncLogs)
                         Button(hub.t("debugLogsCopy")) { copyLogs() }
                         .buttonStyle(.bordered).controlSize(platformControlSize).disabled(entries.isEmpty)
                         Button(hub.t("debugLogsClear"), role: .destructive) {
                             Task { await clearAll() }
                         }
-                        .buttonStyle(.bordered).controlSize(platformControlSize).disabled(loading)
+                        .buttonStyle(.bordered).controlSize(platformControlSize).disabled(loading || !canSyncLogs)
                     }
                     if !notice.isEmpty { Text(notice).font(AppFont.font(.caption)).foregroundStyle(p.text2) }
                     if !errorMsg.isEmpty { Text(errorMsg).font(AppFont.font(.caption)).foregroundStyle(p.danger) }
@@ -62,7 +63,7 @@ struct SettingsDiagnosticsSheet: View {
     private func loadLogs() async {
         loading = true; errorMsg = ""; defer { loading = false }
         let trimmedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !hub.isConnected {
+        if !hub.isConnected || !hub.supports("debug.logs") {
             entries = ClientDiagnosticsLogger.shared.localEntries(source: sourceFilter, level: levelFilter, query: trimmedQuery, limit: 250)
             return
         }

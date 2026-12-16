@@ -629,6 +629,19 @@ func (h *Hub) RecordRoutineRun(run state.RoutineRun) (state.RoutineRun, error) {
 			h.InvalidateBotStatusCache(saved.BotID)
 		}
 		h.recordMeshRoutineSlot(saved)
+		if status := strings.ToLower(strings.TrimSpace(saved.Status)); status == "error" || status == "failed" {
+			errDetail := strings.TrimSpace(saved.Error)
+			if errDetail == "" {
+				errDetail = "execution failed"
+			}
+			label := cmp.Or(strings.TrimSpace(saved.RoutineName), saved.RoutineID)
+			h.LogDiag("error", "routine", fmt.Sprintf("Routine %q failed: %s", label, errDetail), map[string]string{
+				"botId":     saved.BotID,
+				"routineId": saved.RoutineID,
+				"runId":     saved.ID,
+				"err":       errDetail,
+			})
+		}
 	}
 	return saved, err
 }

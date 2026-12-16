@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/diaglog"
 	"bot-hub/internal/hub"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -59,6 +60,22 @@ func cloneEntryWithHub(e diaglog.Entry, hubName string) diaglog.Entry {
 		cp.Fields = nil
 	}
 	return cp
+}
+func dedupeDiagEntries(entries []diaglog.Entry) []diaglog.Entry {
+	if len(entries) <= 1 {
+		return entries
+	}
+	seen := make(map[string]struct{}, len(entries))
+	out := make([]diaglog.Entry, 0, len(entries))
+	for _, e := range entries {
+		key := fmt.Sprintf("%d|%s|%s|%s|%s|%s", e.TS, e.Source, e.SourceID, e.Category, e.Level, e.Message)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, e)
+	}
+	return out
 }
 func mergeDiagSources(groups ...[]diaglog.SourceSummary) []diaglog.SourceSummary {
 	srcMap := make(map[string]*diaglog.SourceSummary)
@@ -165,6 +182,7 @@ func (s *HTTPServer) handleDebugLogsGet(w http.ResponseWriter, r *http.Request) 
 			total += pr.Total
 		}
 	}
+	merged = dedupeDiagEntries(merged)
 	sort.SliceStable(merged, func(i, j int) bool {
 		if merged[i].TS != merged[j].TS {
 			return merged[i].TS < merged[j].TS
@@ -218,7 +236,25 @@ func (s *HTTPServer) handleDebugLogsPost(w http.ResponseWriter, r *http.Request)
 	zzIf(len(stored) > 0, func() { latestSeq = stored[len(stored)-1].Seq })
 	writeJSON(w, http.StatusOK, map[string]any{"accepted": len(stored), "latestSeq": latestSeq})
 }
-func (s *HTTPServer) handleDebugLogsClear(w http.ResponseWriter, _ *http.Request) {
+func (s *HTTPServer) handleDebugLogsClear(w http.ResponseWriter, r *http.Request) {
 	s.diagLogs().Clear()
+	if r != nil && strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("scope")), "mesh") {
+		peersCleared := 0
+		peerErrors := map[string]string{}
+		if s.hub != nil {
+			res := s.hub.ClearMeshPeerDiagLogs(r.Context())
+			peersCleared = res.PeersCleared
+			if res.PeerErrors != nil {
+				peerErrors = res.PeerErrors
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":           true,
+			"scope":        "mesh",
+			"peersCleared": peersCleared,
+			"peerErrors":   peerErrors,
+		})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
