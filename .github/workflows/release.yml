@@ -489,9 +489,9 @@ jobs:
           name: release-android
           path: dist/release/${{ needs.prepare.outputs.version }}/*
 
-  publish-ios-testflight:
+  build-ios:
     needs: prepare
-    if: needs.prepare.outputs.already_published != 'true' && inputs.draft != true
+    if: needs.prepare.outputs.already_published != 'true'
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -503,7 +503,16 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Configure iOS signing and App Store Connect API key
+      - name: Build iOS Go tunnel XCFramework
+        run: IOS_UNIVERSAL_SIM=0 make ios-tunnel
+
+      - name: Package unsigned iOS IPA (GitHub Releases)
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: ./scripts/release/package-ios.sh --skip-tunnel --version "$RELEASE_VERSION"
+
+      - name: Upload signed iOS build to TestFlight (if ASC Secrets configured)
+        if: ${{ inputs.draft != true }}
         env:
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID || '9SK9K2BH23' }}
           APPLE_IOS_BUNDLE_ID: ${{ vars.APPLE_IOS_BUNDLE_ID || 'com.jarvislu.pebble' }}
@@ -512,33 +521,32 @@ jobs:
           APPLE_ASC_ISSUER_ID: ${{ secrets.APPLE_ASC_ISSUER_ID || secrets.APPLE_NOTARY_ISSUER_ID }}
         run: |
           set -euo pipefail
+          umask 077
           if [ -z "$APPLE_ASC_KEY_BASE64" ] || [ -z "$APPLE_ASC_KEY_ID" ] || [ -z "$APPLE_ASC_ISSUER_ID" ]; then
-            echo "ERROR: App Store Connect API key secrets (APPLE_ASC_KEY_* or APPLE_NOTARY_KEY_*) are required for TestFlight upload" >&2
-            exit 1
+            echo "note: iOS TestFlight upload skipped (configure APPLE_ASC_KEY_* or APPLE_NOTARY_KEY_* secrets to enable)."
+            exit 0
           fi
-          cat > apps/apple/Config/Signing.local.xcconfig <<EOF
-          DEVELOPMENT_TEAM = ${APPLE_TEAM_ID}
-          APP_BUNDLE_ID = ${APPLE_IOS_BUNDLE_ID}
-          APP_GROUP_ID = group.\$(APP_BUNDLE_ID)
-          EOF
-          KEY_PATH="$RUNNER_TEMP/AuthKey_${APPLE_ASC_KEY_ID}.p8"
-          printf '%s' "$APPLE_ASC_KEY_BASE64" | base64 --decode > "$KEY_PATH"
-          chmod 600 "$KEY_PATH"
-          {
-            echo "APPLE_ASC_KEY_PATH=$KEY_PATH"
-            echo "APPLE_ASC_KEY_ID=$APPLE_ASC_KEY_ID"
-            echo "APPLE_ASC_ISSUER_ID=$APPLE_ASC_ISSUER_ID"
-          } >> "$GITHUB_ENV"
+          ASC_KEY_PATH="$RUNNER_TEMP/AuthKey_${APPLE_ASC_KEY_ID}.p8"
+          printf '%s' "$APPLE_ASC_KEY_BASE64" | base64 --decode > "$ASC_KEY_PATH"
+          chmod 600 "$ASC_KEY_PATH"
+          PEBBLE_DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+          PEBBLE_APP_BUNDLE_ID="$APPLE_IOS_BUNDLE_ID" \
+          APPLE_ASC_KEY_PATH="$ASC_KEY_PATH" \
+          APPLE_ASC_KEY_ID="$APPLE_ASC_KEY_ID" \
+          APPLE_ASC_ISSUER_ID="$APPLE_ASC_ISSUER_ID" \
+            ./scripts/release/archive-ios.sh --skip-tunnel --upload
 
-      - name: Archive and upload iOS build to TestFlight
-        run: ./scripts/release/archive-ios.sh --upload
-
-      - name: Clean up App Store Connect API key
+      - name: Cleanup temporary ASC credentials
         if: always()
-        run: rm -f "${APPLE_ASC_KEY_PATH:-}" apps/apple/Config/Signing.local.xcconfig
+        run: rm -f "$RUNNER_TEMP"/AuthKey_*.p8
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-ios
+          path: dist/release/${{ needs.prepare.outputs.version }}/*
 
   publish:
-    needs: [prepare, build-cli-linux, build-macos, build-windows, build-android]
+    needs: [prepare, build-cli-linux, build-macos, build-windows, build-android, build-ios]
     if: needs.prepare.outputs.already_published != 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -571,6 +579,11 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: release-android
+          path: dist/release/${{ needs.prepare.outputs.version }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-ios
           path: dist/release/${{ needs.prepare.outputs.version }}
 
       - name: Generate SHA256SUMS.txt
