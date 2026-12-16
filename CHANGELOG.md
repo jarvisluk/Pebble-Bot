@@ -7,6 +7,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.233] - 2026-12-16
+
+### Features
+- **cache**: default auto-rotate off while keeping pre-expiry warm compact on for deterministic-TTL Claude targets (`3af42953`)
+- **desktop**: fix click-and-drag and complete full remote desktop interactions across Go, Web, Apple, and Android (`f834d689`)
+- **ui**: add distinct working-state avatar animations and sub-bot indicators across chat list (`3160c1c1`)
+- **ui**: surface pre-expiry warm compaction settings and cold-cache reasons across Web, Apple, and Android (`c64afc54`)
+- **hub**: add pre-expiry warm toggle, cache diaglog events, and rust model parity (`d6865996`)
+- **hub**: add proactive pre-expiry warm compaction for deterministic-TTL harnesses (`7f001c08`)
+- **chat**: add 2-option next-step split decision cards across backend, web, apple, and android (`e18090e2`)
+
+### Bug Fixes
+- **macos**: prevent recursive layout stack overflow in permission drag guide panel (`c199beaa`)
+- **mesh**: keep offline devices visible and order-stable across online state changes (`176f92da`)
+- **build**: re-sign Debug dylibs inside Pebble.app before bundle codesign (`4aad8ef6`)
+- **test**: force native desktop mode in busy-hint test and align routine OnPermission expectation (`5a09f538`)
+- **apple**: render NextStepCardView as rounded cards matching web and android (`3d9c7a22`)
+- **macos**: fix floating permission drag guide visibility, Stage Manager docking, and all entry triggers (`3d90acfe`)
+- **sync**: break infinite oversized-file sync retry loop (`f7be2675`)
+- **android,ci**: pass connectStartedAtMs to finishConnectedProfile and keep iOS TestFlight upload non-blocking (`d7f26264`)
+- **cache**: classify cross-host/implicit misses, filter task receipts, sync cold_reason (`5fd132df`)
+
+### Performance
+- **macos**: harden permission guide panel focus lifecycle, off-main-thread docking, and daemon reload batching (`8598c14f`)
+- **apple**: wire ETag/304 Not Modified on /api/bootstrap resume and /api/projects refresh (`2ff96bda`)
+- **update**: accelerate full-chain self-update pipeline up to 212x and fix macOS codesign verification (`28413433`)
+- **cellular**: add sync manifest ETag/304 + peer cache, compact bot lastMessage previews, and Android projects ETag (`3287b673`)
+- **cellular**: compact bootstrap terminal tasks, add ETag/304, manifest micro-cache, and Android connect perf telemetry (`bf0a311f`)
+- **diaglog,harness,hub**: add full-stack turn/cache/harness observability and internal cache stats (`c1e229e9`)
+- **project,hub**: add SWR dirty probe cache, parallel workspace snapshot, and fingerprinted mirror inspect cache (`64167133`)
+- **update**: persist self-bundle metadata sidecar and pool SHA-256 copy buffer (`a6e2601f`)
+- **coldstart**: non-blocking cold auth probes and faster macOS daemon boot (`9b70757a`)
+- **sync**: skip precompressed media gzip, stream GET /api/sync/file, eliminate double SHA256 and WalkDir cache scans (`aae93151`)
+- **agy**: decouple ModelOptionDescriptors from Models subprocess lock and log slow /api/settings breakdown (`f36e9329`)
+- eliminate /api/settings cold latency bottlenecks and fix Apple cold-start timing (`5ae9062d`)
+
+### Maintenance
+- bump version to (`720429fb`)
+- bump version to 0.2.232 (`0ac1b5bb`)
+- untrack prebuilt local mobile jniLibs binaries (`05647c95`)
+- bump version (`ff997c8c`)
+- bump version (`d863cad9`)
+- bump version to 0.2.229 (`c766b447`)
+- bump version (`5fe41bae`)
+- bump version to 0.2.227 (`11951a11`)
+- bump version (`0b5befb5`)
+- bump version (`dc23313c`)
+- bump version (`b6f91095`)
+- bump version to 0.2.222 after perf-diag-observability swarm (`4746544c`)
+- bump version after floating permission guide fix (`9b379b76`)
+- bump version to 0.2.220 after Round 2 perf swarm (sync loop, cluster/projects, self-bundle) (`f24b8179`)
+- bump version to 0.2.219 after sync & cold-start perf swarm (`19a33a0c`)
+- bump version to 0.2.218 after AgyHarness lock fix (`38159834`)
+- bump version after /api/settings perf and Apple cold-start fixes (`0fdb6e41`)
+- bump version to 0.2.216 for next-step split decision cards (`022f41fd`)
+
 ## [v0.2.215] - 2026-12-16
 
 ### Features
