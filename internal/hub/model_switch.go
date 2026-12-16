@@ -105,13 +105,17 @@ func explicitProviderFromBotEnv(harnessKind string, botEnv ...map[string]string)
 		}
 	}
 	providerFromURL := func(raw, defProv, defHost string) string {
-		u, err := url.Parse(strings.TrimSpace(raw))
+		trimmed := strings.TrimSpace(raw)
+		if !strings.Contains(trimmed, "://") {
+			trimmed = "https://" + trimmed
+		}
+		u, err := url.Parse(trimmed)
 		if err != nil {
-			return defProv
+			return "custom"
 		}
 		host := strings.ToLower(strings.TrimSpace(u.Hostname()))
 		if host == "" {
-			return defProv
+			return "custom"
 		}
 		if defHost != "" && (host == defHost || strings.HasSuffix(host, "."+defHost)) {
 			return defProv
@@ -156,7 +160,7 @@ func resolveDesiredModelTarget(harnessKind, configuredModel string, botEnv ...ma
 	}
 	return t
 }
-func resolveLastExecutedTarget(harnessKind, sessHarness, sessProvider, sessModel string, binding state.HarnessBinding, hasBinding bool) (cachewindow.Target, bool) {
+func resolveLastExecutedRawTarget(harnessKind, sessHarness, sessProvider, sessModel string, binding state.HarnessBinding, hasBinding bool) (cachewindow.Target, bool) {
 	var lastProvider, lastModel string
 	if hasBinding && (strings.TrimSpace(binding.LastModel) != "" || strings.TrimSpace(binding.LastProvider) != "") {
 		lastProvider = strings.TrimSpace(binding.LastProvider)
@@ -171,7 +175,13 @@ func resolveLastExecutedTarget(harnessKind, sessHarness, sessProvider, sessModel
 	if lastModel == "" && lastProvider == "" {
 		return cachewindow.Target{}, false
 	}
-	t := cachewindow.NormalizeTarget(harnessKind, lastProvider, lastModel, "")
+	return cachewindow.NormalizeTarget(harnessKind, lastProvider, lastModel, ""), true
+}
+func resolveLastExecutedTarget(harnessKind, sessHarness, sessProvider, sessModel string, binding state.HarnessBinding, hasBinding bool) (cachewindow.Target, bool) {
+	t, ok := resolveLastExecutedRawTarget(harnessKind, sessHarness, sessProvider, sessModel, binding, hasBinding)
+	if !ok {
+		return cachewindow.Target{}, false
+	}
 	if (t.Provider == "" || t.Provider == "default") && t.Model != "" && t.Model != "default" {
 		if p := inferProviderForModelSwitch(harnessKind, t.Model); p != "" {
 			t.Provider = p

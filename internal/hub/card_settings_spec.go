@@ -42,6 +42,8 @@ func sessionContextFieldSpec(field string, botScoped bool) (cardSettingSpec, boo
 	switch field {
 	case "autoRotate":
 		return cardSettingSpec{control: "bool", labelKey: "cardSettingAutoRotate", isBotScoped: botScoped}, true
+	case "preExpiryWarmCompact":
+		return cardSettingSpec{control: "bool", labelKey: "cardSettingPreExpiryWarmCompact", isBotScoped: botScoped}, true
 	case "showContextStats":
 		return cardSettingSpec{control: "bool", labelKey: "cardSettingShowContextStats", isBotScoped: botScoped}, true
 	case "recentMessages":
