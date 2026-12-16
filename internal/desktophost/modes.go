@@ -75,14 +75,16 @@ func (h *Host) startLocked(p Prefs) (string, bool) {
 		return "", false
 	}
 	h.mu.Lock()
+	prevPrefs := h.prefs
 	h.prefs.Mode = "local"
 	zzIf(strings.TrimSpace(p.DeviceName) != "", func() { h.prefs.DeviceName = strings.TrimSpace(p.DeviceName) })
 	zzIf(strings.TrimSpace(p.PriorityTier) != "", func() { h.prefs.PriorityTier = protocol.EffectivePriorityTier(p.PriorityTier) })
 	h.prefs.LegacyRemoteLink, h.prefs.LegacyRemoteToken, h.activeURL, h.activeToken = "", "", strings.TrimRight(modeURL, "/"), tok
+	prefsChanged := h.prefs != prevPrefs
 	h.stop = func() { cancel(); <-done }
 	h.mu.Unlock()
-	h.Save()
 	h.setStatusState("", "")
+	zzIf(prefsChanged, func() { h.Save() })
 	return modeURL, true
 }
 func (h *Host) startLocal(ctx context.Context, p Prefs, done chan struct{}) (string, string, error) {
@@ -99,7 +101,9 @@ func (h *Host) startLocal(ctx context.Context, p Prefs, done chan struct{}) (str
 		close(done)
 		return "", "", err
 	}
-	if strings.TrimSpace(p.DeviceName) != "" || strings.TrimSpace(p.PriorityTier) != "" {
+	needName := strings.TrimSpace(p.DeviceName) != "" && (cfg.Node == nil || strings.TrimSpace(cfg.Node.Name) == "")
+	needTier := strings.TrimSpace(p.PriorityTier) != "" && (cfg.Node == nil || strings.TrimSpace(cfg.Node.PriorityTier) == "")
+	if needName || needTier {
 		_ = config.UpdateRaw(cfg, func(raw *config.HubConfig) error {
 			zzIf(raw.Node == nil, func() { raw.Node = &config.NodeConfig{} })
 			zzIf(strings.TrimSpace(p.DeviceName) != "" && strings.TrimSpace(raw.Node.Name) == "", func() { raw.Node.Name = strings.TrimSpace(p.DeviceName) })
@@ -109,8 +113,9 @@ func (h *Host) startLocal(ctx context.Context, p Prefs, done chan struct{}) (str
 	}
 	base, errc := cfg.HTTP.BaseURL(), make(chan error, 1)
 	go func() { errc <- h.hooks.ServeLocal(ctx, h.dir); close(done) }()
-	warmClient := &http.Client{Timeout: 3 * time.Second}
-	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	warmClient := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	startedAt := time.Now()
+	for deadline := startedAt.Add(15 * time.Second); time.Now().Before(deadline); {
 		if err := ctx.Err(); err != nil {
 			return "", "", err
 		}
@@ -125,15 +130,31 @@ func (h *Host) startLocal(ctx context.Context, p Prefs, done chan struct{}) (str
 				pidHdr := strings.TrimSpace(r.Header.Get("X-Pebble-PID"))
 				r.Body.Close()
 				if r.StatusCode == http.StatusOK && (pidHdr == "" || pidHdr == strconv.Itoa(os.Getpid())) {
-					if sreq, serr := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/settings", nil); serr == nil {
-						zzIf(cfg.HTTP.APIToken != "", func() { sreq.Header.Set("Authorization", "Bearer "+cfg.HTTP.APIToken) })
-						if sr, serr := warmClient.Do(sreq); serr == nil {
-							sr.Body.Close()
+					// Warm /api/settings asynchronously so cold start never stalls activeURL broadcast.
+					go func(apiBase, apiTok string) {
+						wctx, wcancel := context.WithTimeout(ctx, 5*time.Second)
+						defer wcancel()
+						if sreq, serr := http.NewRequestWithContext(wctx, http.MethodGet, apiBase+"/api/settings", nil); serr == nil {
+							zzIf(apiTok != "", func() { sreq.Header.Set("Authorization", "Bearer "+apiTok) })
+							if sr, serr := warmClient.Do(sreq); serr == nil {
+								sr.Body.Close()
+							}
 						}
-					}
+					}(base, cfg.HTTP.APIToken)
 					return base + "/", cfg.HTTP.APIToken, nil
 				}
 			}
+		}
+		pollInterval := 15 * time.Millisecond
+		if time.Since(startedAt) >= 2*time.Second {
+			pollInterval = 50 * time.Millisecond
+		}
+		select {
+		case <-ctx.Done():
+			return "", "", ctx.Err()
+		case err := <-errc:
+			return "", "", fmt.Errorf("local service exited: %v", err)
+		case <-time.After(pollInterval):
 		}
 	}
 	return "", "", errors.New("local service did not respond")
