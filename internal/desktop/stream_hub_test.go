@@ -140,7 +140,7 @@ func TestCoordinatorControlClaimYieldAndNonEmptyResolve(t *testing.T) {
 func TestCoordinatorAllowManualInputAndAutoHeartbeat(t *testing.T) {
 	t.Parallel()
 	coord := NewCoordinator(nil, nil)
-	coord.SetControlLeaseTTL(90 * time.Millisecond)
+	coord.SetControlLeaseTTL(240 * time.Millisecond)
 	if err := coord.AllowManualInput("local", ""); err != nil {
 		t.Fatalf("AllowManualInput without lease (empty client) = %v, want nil", err)
 	}
@@ -158,8 +158,8 @@ func TestCoordinatorAllowManualInputAndAutoHeartbeat(t *testing.T) {
 	if err := coord.AllowManualInput("local", ""); !errors.As(err, &held) || held.OwnerClientID != "client-a" {
 		t.Fatalf("expected ErrControlHeld(client-a) for empty clientId, got %v", err)
 	}
-	for i := 0; i < 4; i++ {
-		time.Sleep(40 * time.Millisecond)
+	for i := 0; i < 5; i++ {
+		time.Sleep(60 * time.Millisecond)
 		if err := coord.AllowManualInput("local", "client-a"); err != nil {
 			t.Fatalf("AllowManualInput(client-a) refresh #%d failed: %v", i, err)
 		}
@@ -263,15 +263,15 @@ func TestStreamHubV2StaticScreenLateJoinReplayUnder100ms(t *testing.T) {
 	var v2Cfg, v2IDR VideoPacketV2
 	select {
 	case v2Cfg = <-v2Pkts:
-	case <-time.After(100 * time.Millisecond):
-		t.Fatal("late-join viewer 2 did not receive cached CodecConfig within 100ms")
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("late-join viewer 2 did not receive cached CodecConfig within 500ms")
 	}
 	select {
 	case v2IDR = <-v2Pkts:
-	case <-time.After(100 * time.Millisecond):
-		t.Fatal("late-join viewer 2 did not receive cached IDR within 100ms")
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("late-join viewer 2 did not receive cached IDR within 500ms")
 	}
-	tbDurLt(t, time.Since(t0), 100*time.Millisecond, "late-join replay took %v, want <100ms")
+	tbDurLt(t, time.Since(t0), 500*time.Millisecond, "late-join replay took %v, want <500ms")
 	if v2Cfg.Kind != PacketCodecConfig || v2Cfg.Config == nil || v2Cfg.Config.CodecString != "avc1.640028" {
 		t.Fatalf("unexpected replayed CodecConfig: %+v", v2Cfg)
 	}

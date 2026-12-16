@@ -370,6 +370,7 @@ func (c *subscriberStreamControl) ForceKeyframe() {
 
 type sharedVideoStream struct {
 	key                 streamHubKey
+	gen                 uint64
 	mu                  sync.Mutex
 	subs                map[uint64]*streamSubscriber
 	subsV2              map[uint64]*streamSubscriberV2
@@ -403,7 +404,10 @@ type coldStreamSnapshot struct {
 type StreamHub struct {
 	mu                       sync.Mutex
 	nextID                   uint64
+	nextStreamGen            uint64
+	minValidGen              uint64
 	streams                  map[streamHubKey]*sharedVideoStream
+	latestGen                map[streamHubKey]uint64
 	coldSnapshots            map[streamHubKey]coldStreamSnapshot
 	startFn                  func(ctx context.Context, preset, codec string, onMeta func(H264Meta) error, onReady func(StreamControl), onChunk func(H264Chunk) error) error
 	grace, firstFrameTimeout time.Duration
@@ -413,6 +417,7 @@ type StreamHub struct {
 func NewStreamHub(startFn func(ctx context.Context, preset, codec string, onMeta func(H264Meta) error, onReady func(StreamControl), onChunk func(H264Chunk) error) error) *StreamHub {
 	return &StreamHub{
 		streams:           make(map[streamHubKey]*sharedVideoStream),
+		latestGen:         make(map[streamHubKey]uint64),
 		coldSnapshots:     make(map[streamHubKey]coldStreamSnapshot),
 		startFn:           startFn,
 		grace:             0,
@@ -426,12 +431,26 @@ func (h *StreamHub) SetColdSnapshotTTL(d time.Duration) {
 	h.mu.Lock()
 	h.coldSnapshotTTL = d
 	if d <= 0 {
+		h.nextStreamGen++
+		h.minValidGen = h.nextStreamGen
 		clear(h.coldSnapshots)
 	}
 	h.mu.Unlock()
 }
+func (h *StreamHub) isLatestStreamGenLocked(key streamHubKey, gen uint64) bool {
+	if gen == 0 || gen < h.minValidGen {
+		return false
+	}
+	return gen >= h.latestGen[key]
+}
 func (h *StreamHub) saveColdSnapshotLocked(key streamHubKey, st *sharedVideoStream) {
-	if h.coldSnapshotTTL <= 0 || st == nil || st.meta == nil || st.lastConfig == nil || st.lastIDR == nil {
+	if h.coldSnapshotTTL <= 0 || st == nil || st.restarted.Load() || (st.err != nil && !errors.Is(st.err, context.Canceled)) {
+		return
+	}
+	if !h.isLatestStreamGenLocked(key, st.gen) {
+		return
+	}
+	if st.meta == nil || st.lastConfig == nil || st.lastIDR == nil {
 		return
 	}
 	cfgCopy := *st.lastConfig
@@ -513,6 +532,8 @@ func (h *StreamHub) RestartAll() {
 		list = append(list, st)
 		delete(h.streams, k)
 	}
+	h.nextStreamGen++
+	h.minValidGen = h.nextStreamGen
 	clear(h.coldSnapshots)
 	h.mu.Unlock()
 	for _, st := range list {
@@ -539,6 +560,8 @@ func (h *StreamHub) Close() {
 		list = append(list, st)
 		delete(h.streams, k)
 	}
+	h.nextStreamGen++
+	h.minValidGen = h.nextStreamGen
 	clear(h.coldSnapshots)
 	h.mu.Unlock()
 	for _, st := range list {
@@ -574,7 +597,12 @@ func (h *StreamHub) getOrCreateStreamLocked(key streamHubKey) (*sharedVideoStrea
 		}
 	}
 	sctx, scancel := context.WithCancel(context.Background())
-	st = &sharedVideoStream{key: key, subs: make(map[uint64]*streamSubscriber), subsV2: make(map[uint64]*streamSubscriberV2), subBitrates: make(map[uint64]int), cancel: scancel, done: make(chan struct{})}
+	h.nextStreamGen++
+	if h.latestGen == nil {
+		h.latestGen = make(map[streamHubKey]uint64)
+	}
+	h.latestGen[key] = h.nextStreamGen
+	st = &sharedVideoStream{key: key, gen: h.nextStreamGen, subs: make(map[uint64]*streamSubscriber), subsV2: make(map[uint64]*streamSubscriberV2), subBitrates: make(map[uint64]int), cancel: scancel, done: make(chan struct{})}
 	h.streams[key] = st
 	return st, sctx, true
 }
@@ -1223,10 +1251,12 @@ func (h *StreamHub) runShared(ctx context.Context, st *sharedVideoStream) {
 	st.mu.Unlock()
 	h.mu.Lock()
 	st.mu.Lock()
-	if !st.restarted.Load() && (err == nil || errors.Is(err, context.Canceled)) {
-		h.saveColdSnapshotLocked(st.key, st)
-	} else {
-		delete(h.coldSnapshots, st.key)
+	if h.isLatestStreamGenLocked(st.key, st.gen) {
+		if !st.restarted.Load() && (err == nil || errors.Is(err, context.Canceled)) {
+			h.saveColdSnapshotLocked(st.key, st)
+		} else {
+			delete(h.coldSnapshots, st.key)
+		}
 	}
 	st.mu.Unlock()
 	h.mu.Unlock()
