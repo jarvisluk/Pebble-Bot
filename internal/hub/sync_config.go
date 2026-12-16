@@ -1125,17 +1125,18 @@ func (h *Hub) RemoveClusterHost(targetID string) error {
 		}
 	}
 	h.lanesMu.Lock()
-	if h.cfg.Sync == nil {
-		h.lanesMu.Unlock()
-		return nil
-	}
-	prevSync := cloneSyncConfig(h.cfg.Sync)
-	apply(h.cfg.Sync)
-	if err := persistSyncConfigLocked(h.cfg, apply); err != nil {
-		h.cfg.Sync = prevSync
-		h.lanesMu.Unlock()
-		return fmt.Errorf("save config: %w", err)
+	if h.cfg.Sync != nil {
+		prevSync := cloneSyncConfig(h.cfg.Sync)
+		apply(h.cfg.Sync)
+		if err := persistSyncConfigLocked(h.cfg, apply); err != nil {
+			h.cfg.Sync = prevSync
+			h.lanesMu.Unlock()
+			return fmt.Errorf("save config: %w", err)
+		}
 	}
 	h.lanesMu.Unlock()
+	if err := h.RemoveDeviceFromMeshSchedule(targetID); err != nil {
+		return err
+	}
 	return nil
 }
