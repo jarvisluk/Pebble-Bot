@@ -58,6 +58,13 @@ type manifestFlightCall struct {
 	err  error
 }
 
+type manifestCacheEntry struct {
+	m         *Manifest
+	expiresAt time.Time
+}
+
+const defaultManifestCacheTTL = 2500 * time.Millisecond
+
 type peerOversizedSkipKey struct {
 	peerBase string
 	relPath  string
@@ -89,6 +96,9 @@ type Syncer struct {
 	peerGzipOK        map[string]bool
 	peerOversizedSkip map[peerOversizedSkipKey]peerOversizedSkipEntry
 	manifestFlight    map[string]*manifestFlightCall
+	manifestCache     map[string]manifestCacheEntry
+	manifestCacheGen  uint64
+	manifestCacheTTL  time.Duration
 	fileSyncMu        sync.Mutex
 	glueSyncedOnce    bool
 	applyPortableFn   ApplyPortableFunc
@@ -176,8 +186,22 @@ func (s *Syncer) HostID() string {
 	return s.hostID
 }
 
-// BuildManifestCoalesced deduplicates concurrent in-flight manifest builds for
-// the same (projectRoot, includeMedia) key without serving stale cached results.
+// InvalidateManifestCache drops any short-lived cached manifest snapshots so
+// subsequent /api/sync/manifest calls immediately reflect local sync writes.
+func (s *Syncer) InvalidateManifestCache() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.manifestCache = nil
+	s.manifestCacheGen++
+	s.mu.Unlock()
+}
+
+// BuildManifestCoalesced deduplicates concurrent in-flight manifest builds and
+// serves a short-lived micro-cache (default 2.5s, invalidated immediately on
+// local sync writes) so multiple peers polling seconds apart do not re-walk
+// thousands of workspace files back-to-back.
 func (s *Syncer) BuildManifestCoalesced(projectRoot string, store *state.Store, includeMedia bool) (*Manifest, error) {
 	key := projectRoot
 	if includeMedia {
@@ -185,8 +209,17 @@ func (s *Syncer) BuildManifestCoalesced(projectRoot string, store *state.Store, 
 	} else {
 		key += "|media=0"
 	}
+	now := time.Now()
 	s.mu.Lock()
 	hostID := s.hostID
+	ttl := s.manifestCacheTTL
+	if ttl <= 0 {
+		ttl = defaultManifestCacheTTL
+	}
+	if cached, ok := s.manifestCache[key]; ok && cached.m != nil && now.Before(cached.expiresAt) {
+		s.mu.Unlock()
+		return cached.m, nil
+	}
 	if s.manifestFlight == nil {
 		s.manifestFlight = make(map[string]*manifestFlightCall)
 	}
@@ -195,6 +228,7 @@ func (s *Syncer) BuildManifestCoalesced(projectRoot string, store *state.Store, 
 		<-inFlight.done
 		return inFlight.m, inFlight.err
 	}
+	startGen := s.manifestCacheGen
 	call := &manifestFlightCall{done: make(chan struct{})}
 	s.manifestFlight[key] = call
 	s.mu.Unlock()
@@ -203,6 +237,15 @@ func (s *Syncer) BuildManifestCoalesced(projectRoot string, store *state.Store, 
 
 	s.mu.Lock()
 	delete(s.manifestFlight, key)
+	if call.err == nil && call.m != nil && s.manifestCacheGen == startGen {
+		if s.manifestCache == nil {
+			s.manifestCache = make(map[string]manifestCacheEntry)
+		}
+		s.manifestCache[key] = manifestCacheEntry{
+			m:         call.m,
+			expiresAt: time.Now().Add(ttl),
+		}
+	}
 	s.mu.Unlock()
 	close(call.done)
 	return call.m, call.err
@@ -407,6 +450,7 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 			}
 			if applied || conflict != "" {
 				synced++
+				s.InvalidateManifestCache()
 			}
 			if conflict != "" {
 				conflicts = append(conflicts, conflict)

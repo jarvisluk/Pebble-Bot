@@ -12,8 +12,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestBootstrapAndIncrementalMessagesDelta(t *testing.T) {
@@ -37,6 +39,15 @@ func TestBootstrapAndIncrementalMessagesDelta(t *testing.T) {
 	h := hub.New(cfg, store, nil, reg)
 	t.Cleanup(func() { h.Close() })
 	srv := NewHTTPServer(h, cfg.HTTP)
+	srv.bootstrapCache.mu.Lock()
+	srv.bootstrapCache.testOverrides = map[string]func(http.ResponseWriter, *http.Request){
+		"tailcat":                 func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
+		"tailscale":               func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
+		"update":                  func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
+		"desktopTargets:sameHost": func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"targets": []any{}}) },
+		"desktopTargets:remote":   func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"targets": []any{}}) },
+	}
+	srv.bootstrapCache.mu.Unlock()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -189,6 +200,15 @@ func TestBootstrapIncludesDirectMeshLink(t *testing.T) {
 	h := hub.New(cfg, store, nil, reg)
 	t.Cleanup(func() { h.Close() })
 	srv := NewHTTPServer(h, cfg.HTTP)
+	srv.bootstrapCache.mu.Lock()
+	srv.bootstrapCache.testOverrides = map[string]func(http.ResponseWriter, *http.Request){
+		"tailcat":                 func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
+		"tailscale":               func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
+		"update":                  func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
+		"desktopTargets:sameHost": func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"targets": []any{}}) },
+		"desktopTargets:remote":   func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"targets": []any{}}) },
+	}
+	srv.bootstrapCache.mu.Unlock()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -241,6 +261,15 @@ func TestBootstrapIncludesClusterMeshEntryLinksWithoutTokens(t *testing.T) {
 	h := hub.New(cfg, store, nil, reg)
 	t.Cleanup(func() { h.Close() })
 	srv := NewHTTPServer(h, cfg.HTTP)
+	srv.bootstrapCache.mu.Lock()
+	srv.bootstrapCache.testOverrides = map[string]func(http.ResponseWriter, *http.Request){
+		"tailcat":                 func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
+		"tailscale":               func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
+		"update":                  func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
+		"desktopTargets:sameHost": func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"targets": []any{}}) },
+		"desktopTargets:remote":   func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"targets": []any{}}) },
+	}
+	srv.bootstrapCache.mu.Unlock()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -299,6 +328,15 @@ func TestBootstrapFastReturnWhenSlowSubHandlersCold(t *testing.T) {
 	h := hub.New(cfg, store, nil, reg)
 	t.Cleanup(func() { h.Close() })
 	srv := NewHTTPServer(h, cfg.HTTP)
+	srv.bootstrapCache.mu.Lock()
+	srv.bootstrapCache.testOverrides = map[string]func(http.ResponseWriter, *http.Request){
+		"tailcat":                 func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
+		"tailscale":               func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
+		"update":                  func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
+		"desktopTargets:sameHost": func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"targets": []any{}}) },
+		"desktopTargets:remote":   func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"targets": []any{}}) },
+	}
+	srv.bootstrapCache.mu.Unlock()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -365,5 +403,134 @@ func TestBootstrapFastReturnWhenSlowSubHandlersCold(t *testing.T) {
 			t.Fatalf("timed out waiting for background bootstrap sub-handler cache to warm")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestBootstrapETagNotModifiedAndTerminalTaskCompaction(t *testing.T) {
+	t.Parallel()
+	const tok = "bootstrap-etag-tok"
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "workspaces", "alpha")
+	tbMust(t, os.MkdirAll(ws, 0o755))
+	store, err := state.NewStore(filepath.Join(tmp, "state", "hub.db"))
+	tbMust(t, err)
+	t.Cleanup(func() { _ = store.Close() })
+	reg := harness.NewRegistry()
+	reg.Register(&r4MockHarness{kind: "mock"})
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "state", "hub.db"),
+		HTTP:        config.HTTPConfig{Host: "127.0.0.1", APIToken: tok},
+		Bots:        []config.BotConfig{{ID: "alpha", Name: "Alpha", Workspace: ws, Harness: "mock", Model: "m1"}},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	t.Cleanup(func() { h.Close() })
+	srv := NewHTTPServer(h, cfg.HTTP)
+	srv.bootstrapCache.mu.Lock()
+	srv.bootstrapCache.testOverrides = map[string]func(http.ResponseWriter, *http.Request){
+		"tailcat":                 func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
+		"tailscale":               func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
+		"update":                  func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
+		"desktopTargets:sameHost": func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"targets": []any{}}) },
+		"desktopTargets:remote":   func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"targets": []any{}}) },
+	}
+	srv.bootstrapCache.mu.Unlock()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	})
+
+	longPrompt := strings.Repeat("你", 900)
+	longOutput := strings.Repeat("a", 900)
+	doneTask, err := store.CreateBotTask(state.BotTask{
+		BotID:    "alpha",
+		Kind:     state.TaskKindWorker,
+		Title:    "finished task",
+		Prompt:   longPrompt,
+		Status:   state.TaskStatusCompleted,
+		DeviceID: "local",
+		Delivery: state.TaskDeliveryWake,
+		Output:   longOutput,
+		LiveText: "should be stripped",
+		Tools:    []string{"read_file", "run_command", "edit_file"},
+	})
+	tbMust(t, err)
+	activeTask, err := store.CreateBotTask(state.BotTask{
+		BotID:    "alpha",
+		Kind:     state.TaskKindWorker,
+		Title:    "running task",
+		Prompt:   longPrompt,
+		Status:   state.TaskStatusRunning,
+		DeviceID: "local",
+		Delivery: state.TaskDeliveryWake,
+		Output:   longOutput,
+		LiveText: "keep live text",
+		Tools:    []string{"read_file", "run_command"},
+	})
+	tbMust(t, err)
+
+	doReq := func(target, inm string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.Host = "127.0.0.1:3789"
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if inm != "" {
+			req.Header.Set("If-None-Match", inm)
+		}
+		rec := httptest.NewRecorder()
+		srv.srv.Handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec1 := doReq("/api/bootstrap", "")
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("bootstrap status=%d body=%s", rec1.Code, rec1.Body.String())
+	}
+	etag := rec1.Header().Get("ETag")
+	if etag == "" {
+		t.Fatalf("expected ETag header on /api/bootstrap")
+	}
+
+	var boot struct {
+		TasksByBot map[string][]state.BotTask `json:"tasksByBot"`
+	}
+	if err := json.Unmarshal(rec1.Body.Bytes(), &boot); err != nil {
+		t.Fatalf("decode bootstrap: %v", err)
+	}
+	byID := make(map[string]state.BotTask)
+	for _, tk := range boot.TasksByBot["alpha"] {
+		byID[tk.ID] = tk
+	}
+	gotDone := byID[doneTask.ID]
+	if len(gotDone.Tools) != 0 || gotDone.LiveText != "" {
+		t.Fatalf("expected terminal task tools/liveText stripped, got tools=%v liveText=%q", gotDone.Tools, gotDone.LiveText)
+	}
+	if utf8.RuneCountInString(gotDone.Prompt) != bootstrapTerminalTaskTextLimit+1 || !strings.HasSuffix(gotDone.Prompt, "…") {
+		t.Fatalf("expected terminal prompt truncated to %d+1 runes, got %d", bootstrapTerminalTaskTextLimit, utf8.RuneCountInString(gotDone.Prompt))
+	}
+	if utf8.RuneCountInString(gotDone.Output) != bootstrapTerminalTaskTextLimit+1 || !strings.HasSuffix(gotDone.Output, "…") {
+		t.Fatalf("expected terminal output truncated to %d+1 runes, got %d", bootstrapTerminalTaskTextLimit, utf8.RuneCountInString(gotDone.Output))
+	}
+
+	gotActive := byID[activeTask.ID]
+	if len(gotActive.Tools) != 2 || utf8.RuneCountInString(gotActive.Prompt) != 900 || utf8.RuneCountInString(gotActive.Output) != 900 {
+		t.Fatalf("expected running task untouched, got tools=%v promptRunes=%d outputRunes=%d", gotActive.Tools, utf8.RuneCountInString(gotActive.Prompt), utf8.RuneCountInString(gotActive.Output))
+	}
+
+	// Second request with matching ETag returns 304 Not Modified with empty body.
+	rec304 := doReq("/api/bootstrap", etag)
+	if rec304.Code != http.StatusNotModified || rec304.Body.Len() != 0 {
+		t.Fatalf("expected 304 empty body on matching If-None-Match, got status=%d len=%d", rec304.Code, rec304.Body.Len())
+	}
+
+	// /api/projects also supports ETag + 304 Not Modified.
+	recProj := doReq("/api/projects", "")
+	if recProj.Code != http.StatusOK || recProj.Header().Get("ETag") == "" {
+		t.Fatalf("expected 200 with ETag on /api/projects, got status=%d etag=%q", recProj.Code, recProj.Header().Get("ETag"))
+	}
+	recProj304 := doReq("/api/projects", recProj.Header().Get("ETag"))
+	if recProj304.Code != http.StatusNotModified || recProj304.Body.Len() != 0 {
+		t.Fatalf("expected 304 empty body on /api/projects, got status=%d len=%d", recProj304.Code, recProj304.Body.Len())
 	}
 }
