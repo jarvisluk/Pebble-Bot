@@ -567,7 +567,7 @@ func TestDesktopBrowserModePromptAndHints(t *testing.T) {
 	tmp := t.TempDir()
 	store, fakeH, reg := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t), &desktopWorkerFakeHarness{kind: "opencode"}, harness.NewRegistry()
 	reg.Register(fakeH)
-	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), DesktopHarness: "opencode", DesktopModel: "anthropic/claude-haiku-4-5", Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode"}}}
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), DesktopHarness: "opencode", DesktopModel: "anthropic/claude-haiku-4-5", Desktop: config.DesktopConfig{Mode: "native"}, Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode"}}}
 	h := New(cfg, store, nil, reg)
 	defer h.Close()
 	h.Desktop().SetPhysicalIdleFunc(func() (time.Duration, bool) { return time.Minute, true })
@@ -598,7 +598,7 @@ func TestDesktopBrowserModePromptAndHints(t *testing.T) {
 
 	// Verify local physical desktop busy timeout wraps context.DeadlineExceeded with actionable recovery hints.
 	h.Desktop().SetPhysicalIdleFunc(func() (time.Duration, bool) { return 0, true })
-	shortCtx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	shortCtx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
 	_, idleErr := h.RunDesktopTaskResult(shortCtx, DesktopTaskRequest{BotID: "ops", Target: "local", Mode: DesktopTaskModeDesktop, Goal: "Click button"})
 	if !errors.Is(idleErr, context.DeadlineExceeded) {
