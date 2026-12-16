@@ -1,5 +1,5 @@
 package ai.pebble.android.data
-import ai.pebble.android.BuildConfig; import ai.pebble.android.i18n.L; import androidx.compose.runtime.snapshots.Snapshot; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.CoroutineScope; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.ExperimentalCoroutinesApi; import kotlinx.coroutines.Job; import kotlinx.coroutines.channels.Channel; import kotlinx.coroutines.channels.ChannelResult; import kotlinx.coroutines.delay; import kotlinx.coroutines.ensureActive; import kotlinx.coroutines.isActive; import kotlinx.coroutines.launch; import kotlinx.coroutines.selects.onTimeout; import kotlinx.coroutines.selects.select; import kotlinx.coroutines.withContext; import kotlinx.serialization.json.JsonArray; import kotlinx.serialization.json.JsonElement; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.JsonPrimitive; import kotlinx.serialization.json.decodeFromJsonElement; import kotlinx.serialization.json.jsonObject; import okhttp3.Call; import okhttp3.ConnectionPool; import okhttp3.Dispatcher; import okhttp3.HttpUrl; import okhttp3.HttpUrl.Companion.toHttpUrlOrNull; import okhttp3.Interceptor; import okhttp3.MediaType.Companion.toMediaType; import okhttp3.MultipartBody; import okhttp3.OkHttpClient; import okhttp3.Request; import okhttp3.RequestBody.Companion.toRequestBody; import okhttp3.Response; import okio.BufferedSource; import java.io.IOException; import java.net.ConnectException; import java.net.SocketTimeoutException; import java.net.URLDecoder
+import ai.pebble.android.BuildConfig; import ai.pebble.android.i18n.L; import androidx.compose.runtime.snapshots.Snapshot; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.CoroutineScope; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.ExperimentalCoroutinesApi; import kotlinx.coroutines.Job; import kotlinx.coroutines.channels.Channel; import kotlinx.coroutines.channels.ChannelResult; import kotlinx.coroutines.delay; import kotlinx.coroutines.ensureActive; import kotlinx.coroutines.isActive; import kotlinx.coroutines.launch; import kotlinx.coroutines.selects.onTimeout; import kotlinx.coroutines.selects.select; import kotlinx.coroutines.suspendCancellableCoroutine; import kotlinx.coroutines.withContext; import kotlin.coroutines.resume; import kotlin.coroutines.resumeWithException; import kotlinx.serialization.json.JsonArray; import kotlinx.serialization.json.JsonElement; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.JsonPrimitive; import kotlinx.serialization.json.decodeFromJsonElement; import kotlinx.serialization.json.jsonObject; import okhttp3.Call; import okhttp3.ConnectionPool; import okhttp3.Dispatcher; import okhttp3.HttpUrl; import okhttp3.HttpUrl.Companion.toHttpUrlOrNull; import okhttp3.Interceptor; import okhttp3.MediaType.Companion.toMediaType; import okhttp3.MultipartBody; import okhttp3.OkHttpClient; import okhttp3.Request; import okhttp3.RequestBody.Companion.toRequestBody; import okhttp3.Response; import okio.BufferedSource; import java.io.IOException; import java.net.ConnectException; import java.net.SocketTimeoutException; import java.net.URLDecoder
 import java.net.URLEncoder; import java.net.UnknownHostException; import java.net.UnknownServiceException; import java.util.concurrent.TimeUnit; import kotlin.math.min
 class HubException(override val message: String, val unauthorized: Boolean = false, val status: Int = 0, val isKey: Boolean = false, val code: String = "", val conflicts: List<String> = emptyList(), val files: List<String> = emptyList(), val branch: String? = null, val ownerClientId: String = "", val ownerClientName: String = "") : Exception(message) {
     val isUnsupportedCapability: Boolean
@@ -55,7 +55,7 @@ internal object CleartextHostPolicyInterceptor : Interceptor {
 object SharedHttp {
     private val sharedDispatcher = Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 32 }
     private val sharedPool = ConnectionPool(16, 60, TimeUnit.SECONDS)
-    private fun baseBuilder(): OkHttpClient.Builder = OkHttpClient.Builder().dispatcher(sharedDispatcher).connectionPool(sharedPool).addInterceptor(CleartextHostPolicyInterceptor).addNetworkInterceptor(CleartextHostPolicyInterceptor); val apiClient: OkHttpClient = baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).writeTimeout(45, TimeUnit.SECONDS).build(); val fastClient: OkHttpClient = apiClient.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS).writeTimeout(4, TimeUnit.SECONDS).build(); val longApiClient: OkHttpClient = apiClient.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).build(); val framePollClient: OkHttpClient = apiClient.newBuilder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).writeTimeout(10, TimeUnit.SECONDS).build(); val sseClient: OkHttpClient = baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).writeTimeout(15, TimeUnit.SECONDS).build(); val wsClient: OkHttpClient = baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).pingInterval(15, TimeUnit.SECONDS).build()
+    private fun baseBuilder(): OkHttpClient.Builder = OkHttpClient.Builder().dispatcher(sharedDispatcher).connectionPool(sharedPool).addInterceptor(CleartextHostPolicyInterceptor).addNetworkInterceptor(CleartextHostPolicyInterceptor); val apiClient: OkHttpClient = baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).writeTimeout(45, TimeUnit.SECONDS).build(); val fastClient: OkHttpClient = apiClient.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS).writeTimeout(4, TimeUnit.SECONDS).build(); val lanProbeClient: OkHttpClient = apiClient.newBuilder().connectTimeout(1200, TimeUnit.MILLISECONDS).readTimeout(2500, TimeUnit.MILLISECONDS).writeTimeout(2500, TimeUnit.MILLISECONDS).retryOnConnectionFailure(false).build(); val longApiClient: OkHttpClient = apiClient.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).build(); val framePollClient: OkHttpClient = apiClient.newBuilder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).writeTimeout(10, TimeUnit.SECONDS).build(); val sseClient: OkHttpClient = baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).writeTimeout(15, TimeUnit.SECONDS).build(); val wsClient: OkHttpClient = baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).pingInterval(15, TimeUnit.SECONDS).build()
 }
 internal fun sanitizeTempFileName(raw: String?, fallback: String = "file"): String {
     val base = raw.orEmpty().substringAfterLast('/').substringAfterLast('\\').replace('\u0000', '_').trim()
@@ -103,17 +103,29 @@ class ApiClient(val base: String, val token: String) {
             ClientDiagnosticsLogger.log("error", "api", "$method $cleanPath network error: $summary", mapOf("method" to method, "path" to cleanPath))
         }
     }
-    suspend fun rawBytes(path: String, method: String = "GET", body: Map<String, Any?>? = null, longTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false, requireSameOrigin: Boolean = false): ByteArray =
+    private suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { runCatching { cancel() } }
+        enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) cont.resumeWithException(e)
+            }
+            override fun onResponse(call: Call, response: Response) {
+                if (cont.isActive) cont.resume(response) else runCatching { response.close() }
+            }
+        })
+    }
+    suspend fun rawBytes(path: String, method: String = "GET", body: Map<String, Any?>? = null, longTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false, lanProbeTimeout: Boolean = false, requireSameOrigin: Boolean = false): ByteArray =
         withContext(Dispatchers.IO) {
             val request = buildRequest(path, method = method, body = body, requireSameOrigin = requireSameOrigin)
             val httpClient = when {
+                lanProbeTimeout -> SharedHttp.lanProbeClient
                 fastTimeout -> SharedHttp.fastClient
                 framePollTimeout -> SharedHttp.framePollClient
                 longTimeout -> SharedHttp.longApiClient
                 else -> SharedHttp.apiClient
             }
             try {
-                httpClient.newCall(request).execute().use { resp ->
+                httpClient.newCall(request).awaitResponse().use { resp ->
                     val code = resp.code
                     val bytes = resp.body?.bytes() ?: ByteArray(0)
                     if (code == 401) {
@@ -133,13 +145,13 @@ class ApiClient(val base: String, val token: String) {
                 throw e
             }
         }
-    suspend fun rawText(path: String, method: String = "GET", body: Map<String, Any?>? = null, longTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false): String = withContext(Dispatchers.IO) { String(rawBytes(path, method, body, longTimeout = longTimeout, framePollTimeout = framePollTimeout, fastTimeout = fastTimeout), Charsets.UTF_8) }
-    suspend inline fun <reified T> call(path: String, method: String = "GET", body: Map<String, Any?>? = null, longTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false): T = withContext(Dispatchers.IO) { val text = rawText(path, method, body, longTimeout = longTimeout, framePollTimeout = framePollTimeout, fastTimeout = fastTimeout).ifBlank { "{}" }; HubJson.decodeFromString(text) }
+    suspend fun rawText(path: String, method: String = "GET", body: Map<String, Any?>? = null, longTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false, lanProbeTimeout: Boolean = false): String = withContext(Dispatchers.IO) { String(rawBytes(path, method, body, longTimeout = longTimeout, framePollTimeout = framePollTimeout, fastTimeout = fastTimeout, lanProbeTimeout = lanProbeTimeout), Charsets.UTF_8) }
+    suspend inline fun <reified T> call(path: String, method: String = "GET", body: Map<String, Any?>? = null, longTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false, lanProbeTimeout: Boolean = false): T = withContext(Dispatchers.IO) { val text = rawText(path, method, body, longTimeout = longTimeout, framePollTimeout = framePollTimeout, fastTimeout = fastTimeout, lanProbeTimeout = lanProbeTimeout).ifBlank { "{}" }; HubJson.decodeFromString(text) }
     sealed class MessagesFetchResult {
         data class NotModified(val etag: String) : MessagesFetchResult()
         data class Modified(val messages: List<ChatMessage>, val etag: String, val delta: Boolean = false) : MessagesFetchResult()
     }
-    suspend fun fetchBootstrap(activeBot: String? = null, messagesLimit: Int = 200, activeBotEtag: String = "", activeBotAfterId: String = "", fastTimeout: Boolean = false): BootstrapResp {
+    suspend fun fetchBootstrap(activeBot: String? = null, messagesLimit: Int = 200, activeBotEtag: String = "", activeBotAfterId: String = "", fastTimeout: Boolean = false, lanProbeTimeout: Boolean = false): BootstrapResp {
         val params = mutableListOf<String>()
         if (!activeBot.isNullOrBlank()) {
             params.add("activeBot=${encodeURIComponent(activeBot)}")
@@ -148,7 +160,7 @@ class ApiClient(val base: String, val token: String) {
             if (activeBotAfterId.isNotEmpty()) params.add("activeBotAfterId=${encodeURIComponent(activeBotAfterId)}")
         }
         val qs = if (params.isEmpty()) "" else "?" + params.joinToString("&")
-        return call("/api/bootstrap$qs", fastTimeout = fastTimeout)
+        return call("/api/bootstrap$qs", fastTimeout = fastTimeout, lanProbeTimeout = lanProbeTimeout)
     }
     suspend fun fetchMessages(botId: String, limit: Int = 200, etag: String = "", afterId: String = ""): MessagesFetchResult = withContext(Dispatchers.IO) {
         val afterParam = if (afterId.isNotEmpty() && etag.isNotEmpty()) "&afterId=${encodeURIComponent(afterId)}" else ""

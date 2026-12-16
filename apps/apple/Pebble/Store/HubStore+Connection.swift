@@ -113,10 +113,27 @@ extension HubStore {
     private func appendDirectTimeout(_ meshLink: String, ms: Int) -> String {
         meshLink.contains("?") ? "\(meshLink)&directTimeoutMs=\(ms)" : "\(meshLink)?directTimeoutMs=\(ms)"
     }
-    func connectProfile(_ profile: ServerProfile) async {
+    func connectProfile(_ profile: ServerProfile, reusedTunnel: (url: String, matchedLink: String)? = nil) async {
         connSeq += 1; let seq = connSeq; cancelAllMessageRetries(); stream.stop(); desktopStream.stopNow(); desktopStream.clearFallbackCache(); online = false; usingStandby = false; let targetScope: String? = (ephemeralPrefs || ephemeralServer != nil) ? nil : "profile:\(profile.id)"
         if targetScope != activeCacheScope { cancelAllPersistTasks(); derivedCache.resetAll(); bots = []; msgs = [:]; liveMessageIds = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; hydratedMessageBots = []; syncedMessageBots = []; messageGapBots = []; messageEtags = [:]; unread = [:]; routines = [:]; tasks = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; activeCacheScope = targetScope; if let targetScope { prehydrateCachedScope(targetScope) } }
         connState = .connecting; connError = ""; serverInfo = nil; clusterActiveHostId = ""; desktopClientSameHost = nil; unsupportedCaps = []; dismissedCompatProto = 0; updateStatus = nil; updateChecking = false; localEmbedStatus = nil; meshStatus = nil; clusterStatus = nil
+        if let reused = reusedTunnel, !reused.url.isEmpty, !profile.token.isEmpty {
+            do {
+                let client = APIClient(base: reused.url, token: profile.token)
+                let (data, boot) = try await fetchBootstrapOrBots(client: client, targetScope: targetScope, timeout: 12)
+                guard seq == connSeq else { return }
+                let matchedNorm = normalizeAddress(reused.matchedLink.isEmpty ? profile.address : reused.matchedLink)
+                if let learnedDirect = boot?.directMeshLink, !learnedDirect.isEmpty {
+                    saveDirectMeshHint(learnedDirect, for: profile, endpointAddress: matchedNorm.cleanAddress, isPrimaryOrStandby: true)
+                }
+                saveMeshEntryHints(boot?.meshEntryLinks, fallbackDirect: boot?.directMeshLink, for: profile)
+                await finishConnectedProfile(profile: profile, norm: matchedNorm, url: reused.url, tok: profile.token, isStandby: false, data: data, boot: boot, nextScope: targetScope, seq: seq)
+                return
+            } catch {
+                guard seq == connSeq else { return }
+                if (error as? HubError)?.unauthorized == true { handleConnectError(error); return }
+            }
+        }
         var candidates: [(String, String)] = []; let sbAddr = (profile.standbyAddress ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !sbAddr.isEmpty { candidates.append((sbAddr, profile.standbyToken ?? "")) }
         for fb in (profile.fallbackHosts ?? []) { let addr = fb.address.trimmingCharacters(in: .whitespacesAndNewlines); if !addr.isEmpty && addr != sbAddr { candidates.append((addr, fb.token ?? "")) } }
         #if os(iOS)
@@ -160,11 +177,11 @@ extension HubStore {
         guard !candidates.isEmpty else { return false }
         let nextScope: String? = (ephemeralPrefs || ephemeralServer != nil) ? nil : "profile:\(profile.id)"
         do {
-            let r = try await Tunnel.startRace(candidates: candidates, defaultToken: profile.token, directTimeoutMs: 1500, staggerMs: 500, directOnly: directOnly)
+            let r = try await Tunnel.startRace(candidates: candidates, defaultToken: profile.token, directTimeoutMs: 1200, staggerMs: 250, directOnly: directOnly)
             guard seq == connSeq else { return true }
             let tok = r.token.isEmpty ? profile.token : r.token
             let client = APIClient(base: r.url, token: tok)
-            let (data, boot) = try await fetchBootstrapOrBots(client: client, targetScope: nextScope, timeout: directOnly ? 4 : 8)
+            let (data, boot) = try await fetchBootstrapOrBots(client: client, targetScope: nextScope, timeout: directOnly ? 4 : 12)
             guard seq == connSeq else { return true }
             let matchedNorm = normalizeAddress(r.matchedLink.isEmpty ? profile.address : r.matchedLink)
             if let learnedDirect = boot?.directMeshLink, !learnedDirect.isEmpty {
@@ -432,7 +449,7 @@ extension HubStore {
             : norm.cleanAddress.replacingOccurrences(of: "^https?://", with: "", options: .regularExpression)
         let profile = ServerProfile(id: "__ephemeral__", label: def, address: norm.cleanAddress, token: tok, standbyAddress: nil, standbyToken: nil, fallbackHosts: nil); ephemeralServer = profile; await connectProfile(profile)
     }
-    func addAndConnectServer(label: String, address: String, token: String, standbyAddress: String? = nil, standbyToken: String? = nil) async throws {
+    func addAndConnectServer(label: String, address: String, token: String, standbyAddress: String? = nil, standbyToken: String? = nil, reusedTunnel: (url: String, matchedLink: String)? = nil) async throws {
         ephemeralServer = nil; let norm = normalizeAddress(address); if norm.cleanAddress.isEmpty { throw HubError(message: L.t("enterValidAddr")) }; let tok = (token.isEmpty ? norm.token : token).trimmingCharacters(in: .whitespaces); let lbl = label.trimmingCharacters(in: .whitespaces); let sbTokTrim = (standbyToken ?? "").trimmingCharacters(in: .whitespaces)
         let sbParts = (standbyAddress ?? "").split { $0 == "," || $0 == "\n" }.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         var fallbacks: [FallbackHost] = []
@@ -443,7 +460,7 @@ extension HubStore {
                 : norm.cleanAddress.replacingOccurrences(of: "^https?://", with: "", options: .regularExpression)
             target = ServerProfile(id: "\(Int(Date().timeIntervalSince1970 * 1000))", label: lbl.isEmpty ? def : lbl, address: norm.cleanAddress, token: tok, standbyAddress: (sbAddr?.isEmpty == false ? sbAddr : nil), standbyToken: sbTok, fallbackHosts: fallbacks.isEmpty ? nil : fallbacks); servers.insert(target, at: 0)
         }
-        let switchingServer = activeServerId != target.id || ephemeralServer != nil; ephemeralServer = nil; activeServerId = target.id; persistServers(); if switchingServer { LiveActivityManager.shared.endAll() }; await connectProfile(target)
+        let switchingServer = activeServerId != target.id || ephemeralServer != nil; ephemeralServer = nil; activeServerId = target.id; persistServers(); if switchingServer { LiveActivityManager.shared.endAll() }; await connectProfile(target, reusedTunnel: reusedTunnel)
     }
     func selectServer(_ id: String) async { guard let target = servers.first(where: { $0.id == id }) else { return }; let switchingServer = activeServerId != id || ephemeralServer != nil; ephemeralServer = nil; if switchingServer { LiveActivityManager.shared.endAll() }; activeServerId = id; persistServers(); await connectProfile(target) }
     func removeServer(_ id: String) async {

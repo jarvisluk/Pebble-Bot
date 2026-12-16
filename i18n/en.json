@@ -89,7 +89,12 @@
     "sessionCtxRecentMessagesHint": "Number of recent messages seeded into a newly rotated session.",
     "sessionCtxShowStats": "Show context stats in chat",
     "sessionCtxShowStatsDesc": "Show clean-start dividers, per-reply context/cache metrics, and cache warmth in chat.",
-    "sessionCtxTitle": "Session Context Rotation"
+    "sessionCtxTitle": "Session Context Rotation",
+    "pairingInProgress": "Pairing…",
+    "pairingPhasePreparing": "QR code recognized, starting pairing…",
+    "pairingPhaseConnecting": "Connecting to device…",
+    "pairingPhaseVerifying": "Verifying pairing…",
+    "pairingPhaseLoading": "Loading workspace…"
   },
   "apple": {
     "agentReplyCollapseHint": "Hide agent reply",
@@ -240,7 +245,10 @@
     "ubPermRequested": "Requested",
     "ubPermSkipLater": "Not Now",
     "ubPermSubMac": "Chatting works without extra permissions — enable only what you plan to use",
-    "ubPermSubMobile": "Enable by scenario: notifications keep you updated, and camera is only for QR pairing"
+    "ubPermSubMobile": "Enable by scenario: notifications keep you updated, and camera is only for QR pairing",
+    "pairingInProgressTitle": "Pairing…",
+    "pairingInProgressDesc": "QR code recognized. Connecting to your device and completing pairing…",
+    "pairingConnectingDesc": "Connecting to your device…"
   },
   "native": {
     "aaInput": "Text Input",

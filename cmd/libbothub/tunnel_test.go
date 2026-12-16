@@ -59,7 +59,7 @@ func TestTunnelProxyAuthHostAndOriginGuards(t *testing.T) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", upstream.Listener.Addr().String())
 	}
 	const initialTok = "secret-tunnel-token"
-	handler, tr := newTunnelProxyHandler(dial, initialTok)
+	handler, tr, _ := newTunnelProxyHandler(dial, initialTok)
 	defer tr.CloseIdleConnections()
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:41234/api/bots", nil))
@@ -130,7 +130,7 @@ func TestTunnelProxyAuthHostAndOriginGuards(t *testing.T) {
 		tbFailIf(t, lastAuthHeader != "" || lastPath != "/api/bots/b1/files/raw", "%s raw file ticket saw auth=%q path=%q", method, lastAuthHeader, lastPath)
 		mu.Unlock()
 	}
-	openHandler, openTr := newTunnelProxyHandler(dial, "")
+	openHandler, openTr, _ := newTunnelProxyHandler(dial, "")
 	defer openTr.CloseIdleConnections()
 	rec = httptest.NewRecorder()
 	openHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:41234/api/bots", nil))
