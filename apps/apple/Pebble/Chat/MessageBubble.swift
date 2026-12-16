@@ -22,7 +22,30 @@ struct ChatBubbleRowLayout: Layout {
             : min(cappedW, max(ceil(fitted.width), 1))
         cache.lastCappedWidth = cappedW; cache.lastResolvedSize = CGSize(width: targetW, height: fitted.height); return (targetW, fitted.height)
     }
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout CacheData) -> CGSize { guard let first = subviews.first else { return .zero }; let containerW = proposal.width ?? .infinity; if !containerW.isFinite { let content = subviews.count >= 2 ? subviews[1] : first; return content.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)) }; let cappedW = cappedWidth(for: containerW); if subviews.count >= 2 { let resolved = measureBubbleSize(content: subviews[1], cappedW: cappedW, cache: &cache); return CGSize(width: containerW, height: resolved.height) }; let childSize = first.sizeThatFits(ProposedViewSize(width: cappedW, height: nil)); cache.lastSingleCappedWidth = cappedW; cache.lastSingleSize = childSize; return CGSize(width: containerW, height: childSize.height) }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout CacheData) -> CGSize {
+        guard let first = subviews.first else { return .zero }
+        let containerW = proposal.width ?? .infinity
+        if !containerW.isFinite { let content = subviews.count >= 2 ? subviews[1] : first; return content.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil)) }
+        let cappedW = cappedWidth(for: containerW)
+        if subviews.count >= 2 {
+            let resolved: (width: CGFloat, height: CGFloat)
+            if abs(cache.lastCappedWidth - cappedW) < 0.5, cache.lastResolvedSize.width > 0 {
+                resolved = (cache.lastResolvedSize.width, cache.lastResolvedSize.height)
+            } else {
+                resolved = measureBubbleSize(content: subviews[1], cappedW: cappedW, cache: &cache)
+            }
+            return CGSize(width: containerW, height: resolved.height)
+        }
+        let childSize: CGSize
+        if abs(cache.lastSingleCappedWidth - cappedW) < 0.5, cache.lastSingleSize.width > 0 {
+            childSize = cache.lastSingleSize
+        } else {
+            childSize = first.sizeThatFits(ProposedViewSize(width: cappedW, height: nil))
+            cache.lastSingleCappedWidth = cappedW
+            cache.lastSingleSize = childSize
+        }
+        return CGSize(width: containerW, height: childSize.height)
+    }
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout CacheData) {
         guard let first = subviews.first else { return }; let cappedW = cappedWidth(for: bounds.width)
         if subviews.count >= 2 { let bg = first; let content = subviews[1]; let resolved: (width: CGFloat, height: CGFloat); if abs(cache.lastCappedWidth - cappedW) < 0.5, cache.lastResolvedSize.width > 0 { resolved = (cache.lastResolvedSize.width, cache.lastResolvedSize.height) } else { resolved = measureBubbleSize(content: content, cappedW: cappedW, cache: &cache) }; let x: CGFloat = alignment == .trailing ? bounds.maxX - resolved.width : bounds.minX; let childProposal = ProposedViewSize(width: resolved.width, height: resolved.height); bg.place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading, proposal: childProposal); content.place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading, proposal: childProposal); return }
