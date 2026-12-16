@@ -75,7 +75,14 @@ final class PushManager {
     }
 }
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
-    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool { UNUserNotificationCenter.current().delegate = self; return true }
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        MainActor.assumeIsolated { ClientDiagnosticsLogger.shared.startSession() }
+        return true
+    }
+    func applicationWillTerminate(_ application: UIApplication) {
+        MainActor.assumeIsolated { ClientDiagnosticsLogger.shared.markCleanExit() }
+    }
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         Task { @MainActor in
             PushManager.shared.setPushToken(deviceToken)
@@ -156,6 +163,7 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
     @MainActor var onReopenWindow: (() -> Void)?
     func applicationDidFinishLaunching(_ notification: Notification) {
         UNUserNotificationCenter.current().delegate = self
+        MainActor.assumeIsolated { ClientDiagnosticsLogger.shared.startSession() }
         Task { @MainActor in
             if let reg = RegressionLaunchConfig.fromProcessEnvironment() { let effectiveTheme = reg.initialRoute?.theme ?? reg.theme ?? normalizeThemePref(UserDefaults.standard.string(forKey: "bothub.theme")); PlatformAppearance.shared.apply(themePref: effectiveTheme); return }; PlatformAppearance.shared.apply(themePref: normalizeThemePref(UserDefaults.standard.string(forKey: "bothub.theme"))); DesktopHostManager.shared.startDaemonIfNeeded()
         }
@@ -170,6 +178,7 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
         return true
     }
     func applicationWillTerminate(_ notification: Notification) {
+        MainActor.assumeIsolated { ClientDiagnosticsLogger.shared.markCleanExit() }
         Task { @MainActor in
             MacStatusBarController.shared.teardown(); DesktopHostManager.shared.shutdown()
         }

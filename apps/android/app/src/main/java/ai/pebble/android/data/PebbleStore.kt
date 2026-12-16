@@ -4,7 +4,17 @@ class PebbleStore(context: Context) {
     internal val appContext = context.applicationContext
     fun showToast(message: String) { if (message.isBlank()) return; scope.launch { runCatching { android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_SHORT).show() } } }
     internal val prefs = appContext.getSharedPreferences("pebble_prefs", Context.MODE_PRIVATE); private val secureStore = SecureStore(appContext)
-    private val scopeExceptionHandler = CoroutineExceptionHandler { _, err -> runCatching { Log.e("PebbleStore", "Unhandled coroutine exception", err) } }
+    private val scopeExceptionHandler = CoroutineExceptionHandler { _, err ->
+        runCatching { Log.e("PebbleStore", "Unhandled coroutine exception", err) }
+        runCatching {
+            ClientDiagnosticsLogger.log(
+                level = "error",
+                category = "ui",
+                message = "Unhandled coroutine exception: ${err.javaClass.simpleName}: ${err.message.orEmpty().take(240)}",
+                fields = mapOf("exception" to err.javaClass.name),
+            )
+        }
+    }
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + scopeExceptionHandler); internal val stream = EventStream(); internal val chatCache = ChatHistoryCache(File(appContext.cacheDir, "chat_history")); internal val mediaCache = LinkedHashMap<String, ByteArray>(64, 0.75f, true); internal var mediaCacheBytes = 0L; var themePref by mutableStateOf(prefs.getString("pebble.theme", "system") ?: "system")
         internal set
     var langPref by mutableStateOf(prefs.getString("pebble.lang", "system") ?: "system")

@@ -31,6 +31,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -584,7 +585,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	s.mountWebDAVIfEnabled(mux)
 	mux.HandleFunc("POST /hooks/{id}", s.handleWebhook)
 	mux.HandleFunc("POST /hooks/{id}/routines/{routineId}", s.handleRoutineWebhook)
-	s.srv = &http.Server{Addr: fmt.Sprintf("%s:%d", cfg.Host, cfg.Port), Handler: s.guard(withGzip(mux)), ReadHeaderTimeout: 10 * time.Second, Protocols: newH2CServerProtocols(), BaseContext: func(net.Listener) context.Context { return s.serverBaseContext() }}
+	s.srv = &http.Server{Addr: fmt.Sprintf("%s:%d", cfg.Host, cfg.Port), Handler: s.recoverPanic(s.guard(withGzip(mux))), ReadHeaderTimeout: 10 * time.Second, Protocols: newH2CServerProtocols(), BaseContext: func(net.Listener) context.Context { return s.serverBaseContext() }}
 	if h != nil {
 		h.SetStandbyMirrorSyncFunc(s.syncStandbyProjectMirrors)
 		h.SetPeerMirrorPushFunc(s.pushProjectMirrorToPeers)
@@ -816,6 +817,61 @@ func (s *HTTPServer) enforceNodeProtocol(w http.ResponseWriter, r *http.Request,
 		return false
 	}
 	return true
+}
+func formatConcisePanicStack(raw []byte) string {
+	lines := strings.Split(string(raw), "\n")
+	frames := make([]string, 0, 4)
+	for i := 1; i+1 < len(lines); i += 2 {
+		fn := strings.TrimSpace(lines[i])
+		loc := strings.TrimSpace(lines[i+1])
+		if fn == "" || strings.HasPrefix(fn, "runtime.gopanic") || strings.Contains(fn, "recoverPanic") {
+			continue
+		}
+		if idx := strings.LastIndex(loc, " +0x"); idx > 0 {
+			loc = strings.TrimSpace(loc[:idx])
+		}
+		if idx := strings.LastIndex(loc, "/"); idx >= 0 {
+			loc = loc[idx+1:]
+		}
+		if idx := strings.LastIndex(fn, "/"); idx >= 0 {
+			fn = fn[idx+1:]
+		}
+		if p := strings.Index(fn, "("); p > 0 {
+			fn = fn[:p]
+		}
+		frames = append(frames, fn+"@"+loc)
+		if len(frames) >= 4 {
+			break
+		}
+	}
+	if len(frames) == 0 {
+		return strings.TrimSpace(string(raw))
+	}
+	return strings.Join(frames, " | ")
+}
+func (s *HTTPServer) recoverPanic(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			rec := recover()
+			if rec == nil {
+				return
+			}
+			if rec == http.ErrAbortHandler {
+				panic(rec)
+			}
+			buf := make([]byte, 4096)
+			n := runtime.Stack(buf, false)
+			stack := formatConcisePanicStack(buf[:n])
+			s.logDiag("error", "crash", fmt.Sprintf("http panic on %s %s: %v", r.Method, r.URL.Path, rec), map[string]string{
+				"method": r.Method,
+				"path":   r.URL.Path,
+				"panic":  fmt.Sprintf("%v", rec),
+				"stack":  stack,
+			})
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "internal server error"})
+		}()
+		next.ServeHTTP(w, r)
+	})
 }
 func (s *HTTPServer) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

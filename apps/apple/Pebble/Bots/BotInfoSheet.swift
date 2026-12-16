@@ -239,8 +239,8 @@ struct BotInfoSheet: View {
             }
 
             Section {
-                RoutinesSection(botId: botId, onSelectTask: { taskId, title in
-                    router.openTask(botId: botId, taskId: taskId, title: title)
+                RoutinesSection(botId: botId, onSelectTask: { taskId, title, fromSheet in
+                    router.openTask(botId: botId, taskId: taskId, title: title, fromPresentedSheet: fromSheet)
                 })
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets())

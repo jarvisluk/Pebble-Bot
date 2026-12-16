@@ -394,6 +394,7 @@ type Hub struct {
 	meshTurnSrv                                                  *execplane.MeshTurnServer
 	meshEmbedSrv                                                 *execplane.MeshEmbedServer
 	meshTaskTraceSrv                                             *meshTaskTraceServer
+	meshDiagLogSrv                                               *meshDiagLogServer
 	meshRelay                                                    mesh.RelayTransport
 	meshDevicePeers                                              map[string]mesh.PeerID
 	meshReadyHooks                                               []func(*mesh.Node)

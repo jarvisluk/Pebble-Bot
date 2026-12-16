@@ -429,11 +429,34 @@ final class Router {
         let bid = botId.trimmingCharacters(in: .whitespacesAndNewlines); guard !bid.isEmpty else { return }
         if botStages[bid]?.tabs.isEmpty ?? true { botStages[bid] = StageStateOps.ensureNonEmpty(botStages[bid] ?? BotStageState(), newTabTitle: newTabTitle) }
     }
-    func openStage(botId: String?, tab: StageTab, replaceNew: Bool = false) {
-        let bid = (botId ?? selected ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    private func presentDesktop(_ next: DesktopPresentation, deferAfterModal: Bool) {
         #if os(iOS)
-        let hadSheet = sheet != nil
+        if deferAfterModal {
+            let seq = deepLinkRouteSeq
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(350))
+                guard let self, self.deepLinkRouteSeq == seq, self.desktop == nil else { return }
+                self.setDesktopPresentation(next)
+            }
+            return
+        }
         #endif
+        setDesktopPresentation(next)
+    }
+    func openStage(botId: String?, tab: StageTab, replaceNew: Bool = false, fromPresentedSheet: Bool = false) {
+        let bid = (botId ?? selected ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let hadModal = (sheet != nil) || detailOpen || fromPresentedSheet
+        ClientDiagnosticsLogger.shared.log(
+            "info",
+            category: "nav",
+            "openStage",
+            fields: [
+                "botId": bid,
+                "taskId": tab.taskId ?? "",
+                "kind": tab.rawKind.isEmpty ? tab.kind.rawValue : tab.rawKind,
+                "hadModal": hadModal ? "true" : "false",
+            ]
+        )
         sheet = nil
         if inSettings { leaveSettings() }
         detailOpen = false; var cur = botStages[bid] ?? BotStageState(); cur = replaceNew ? StageStateOps.replaceNewOrOpen(cur, tab: tab) : StageStateOps.upsert(cur, tab: tab, activate: true); cur.unreadLatestStageId = nil
@@ -441,18 +464,7 @@ final class Router {
         if !bid.isEmpty, selected != bid { openBot(bid) }
         let target = (tab.kind == .desktop ? (tab.target ?? "local") : "local"); let presBotId = bid.isEmpty ? nil : bid
         if desktop == nil {
-            #if os(iOS)
-            if hadSheet {
-                let seq = deepLinkRouteSeq
-                Task { @MainActor in
-                    try? await Task.sleep(for: .milliseconds(350))
-                    guard self.deepLinkRouteSeq == seq, self.desktop == nil else { return }
-                    self.setDesktopPresentation(DesktopPresentation(target: target, botId: presBotId))
-                }
-                return
-            }
-            #endif
-            setDesktopPresentation(DesktopPresentation(target: target, botId: presBotId))
+            presentDesktop(DesktopPresentation(target: target, botId: presBotId), deferAfterModal: hadModal)
         } else {
             if desktop?.botId != presBotId { desktop?.botId = presBotId }
             if tab.kind == .desktop, desktop?.target != target { desktop?.target = target }
@@ -462,9 +474,9 @@ final class Router {
         let bid = (botId ?? selected ?? "").trimmingCharacters(in: .whitespacesAndNewlines); var cur = botStages[bid] ?? BotStageState(); cur = StageStateOps.replaceTab(cur, oldTabId: oldTabId, with: tab)
         botStages[bid] = cur
     }
-    func openStage(botId: String?, ref: StageRef) {
+    func openStage(botId: String?, ref: StageRef, fromPresentedSheet: Bool = false) {
         let tab = StageStateOps.tab(from: ref, botId: botId, filesTitle: L.t("stageFilesTab"), desktopTitle: L.t("stageDesktopTab"), newTabTitle: L.t("stageNewTab"))
-        openStage(botId: botId, tab: tab, replaceNew: false)
+        openStage(botId: botId, tab: tab, replaceNew: false, fromPresentedSheet: fromPresentedSheet)
     }
     func openLatestStage(botId: String, latestStage: StageRef?) {
         if let latestStage {
@@ -472,11 +484,23 @@ final class Router {
             return
         }
         if let existing = botStages[botId], !existing.tabs.isEmpty {
+            let hadModal = (sheet != nil) || detailOpen
+            ClientDiagnosticsLogger.shared.log(
+                "info",
+                category: "nav",
+                "openLatestStage",
+                fields: [
+                    "botId": botId,
+                    "taskId": existing.activeTab?.taskId ?? "",
+                    "kind": existing.activeTab?.kind.rawValue ?? "stage",
+                    "hadModal": hadModal ? "true" : "false",
+                ]
+            )
             clearUnreadLatestStage(botId: botId)
             sheet = nil
             if inSettings { leaveSettings() }
             detailOpen = false; let target = existing.activeTab?.target ?? "local"
-            if desktop == nil { setDesktopPresentation(DesktopPresentation(target: target, botId: botId)) } else {
+            if desktop == nil { presentDesktop(DesktopPresentation(target: target, botId: botId), deferAfterModal: hadModal) } else {
                 if desktop?.botId != botId { desktop?.botId = botId }
                 if !target.isEmpty, desktop?.target != target { desktop?.target = target }
             }
@@ -489,16 +513,21 @@ final class Router {
         openStage(botId: botId ?? selected, tab: tab, replaceNew: false)
     }
     func openStandaloneDesktop(target: String = "local") {
-        let resolved = target.trimmingCharacters(in: .whitespacesAndNewlines); let dest = resolved.isEmpty ? "local" : resolved; sheet = nil
-        if inSettings { leaveSettings() }
-        detailOpen = false
-        setDesktopPresentation(DesktopPresentation(target: dest, botId: nil, standalone: true, gridMode: false))
-    }
-    func openStandaloneDesktopGrid() {
+        let resolved = target.trimmingCharacters(in: .whitespacesAndNewlines); let dest = resolved.isEmpty ? "local" : resolved
+        let hadModal = (sheet != nil) || detailOpen
         sheet = nil
         if inSettings { leaveSettings() }
         detailOpen = false
-        setDesktopPresentation(DesktopPresentation(target: "local", botId: nil, standalone: true, gridMode: true))
+        let next = DesktopPresentation(target: dest, botId: nil, standalone: true, gridMode: false)
+        if desktop == nil { presentDesktop(next, deferAfterModal: hadModal) } else { setDesktopPresentation(next) }
+    }
+    func openStandaloneDesktopGrid() {
+        let hadModal = (sheet != nil) || detailOpen
+        sheet = nil
+        if inSettings { leaveSettings() }
+        detailOpen = false
+        let next = DesktopPresentation(target: "local", botId: nil, standalone: true, gridMode: true)
+        if desktop == nil { presentDesktop(next, deferAfterModal: hadModal) } else { setDesktopPresentation(next) }
     }
     func openQuickDesktop(hub: HubStore) {
         if let firstTakeover = hub.takeovers.first {
@@ -521,13 +550,13 @@ final class Router {
             : StageStateOps.fileTab(path: clean)
         openStage(botId: botId, tab: tab, replaceNew: false)
     }
-    func openTask(botId: String, task: BotTask, replaceNew: Bool = false) {
+    func openTask(botId: String, task: BotTask, replaceNew: Bool = false, fromPresentedSheet: Bool = false) {
         let tab = StageStateOps.taskTab(task: task)
-        openStage(botId: botId, tab: tab, replaceNew: replaceNew)
+        openStage(botId: botId, tab: tab, replaceNew: replaceNew, fromPresentedSheet: fromPresentedSheet)
     }
-    func openTask(botId: String, taskId: String, title: String? = nil, replaceNew: Bool = false) {
+    func openTask(botId: String, taskId: String, title: String? = nil, replaceNew: Bool = false, fromPresentedSheet: Bool = false) {
         let tab = StageStateOps.taskTab(taskId: taskId, title: title, botId: botId, defaultTitle: L.t("stageTaskTab"))
-        openStage(botId: botId, tab: tab, replaceNew: replaceNew)
+        openStage(botId: botId, tab: tab, replaceNew: replaceNew, fromPresentedSheet: fromPresentedSheet)
     }
     func openRipple(botId: String, ripple: Ripple, replaceNew: Bool = false) {
         let tab = StageStateOps.rippleTab(ripple: ripple)
@@ -542,7 +571,20 @@ final class Router {
         botStages[targetBot] = cur
         if ev.autoOpen == true && !alreadyInStageForBot { openStage(botId: targetBot, tab: tab, replaceNew: false) }
     }
-    func closeStage() { setDesktopPresentation(nil) }
+    func closeStage() {
+        ClientDiagnosticsLogger.shared.log(
+            "info",
+            category: "nav",
+            "closeStage",
+            fields: [
+                "botId": desktop?.botId ?? selected ?? "",
+                "taskId": "",
+                "kind": desktop?.standalone == true ? "desktop" : "stage",
+                "hadModal": "false",
+            ]
+        )
+        setDesktopPresentation(nil)
+    }
 }
 #if os(iOS)
 private final class PendingInterruptDarwinObserver {
@@ -746,7 +788,10 @@ struct RootView: View {
             }
             let shouldResume = resumeTracker.record(phase: mapped)
             hub.setAppActive(new == .active)
-            if new == .active {
+            if new == .background {
+                ClientDiagnosticsLogger.shared.markCleanBackground()
+            } else if new == .active {
+                ClientDiagnosticsLogger.shared.markActive()
                 let streamNeedsRecovery = hub.connState == .connected && (!hub.online || hub.stream.isStale(threshold: 30))
                 if (shouldResume || streamNeedsRecovery) && !resumingFromBackground {
                     resumingFromBackground = true
@@ -765,6 +810,7 @@ struct RootView: View {
             }
         }
         .onAppear {
+            ClientDiagnosticsLogger.shared.startSession()
             hub.setAppActive(phase == .active)
             #if os(iOS)
             PendingInterruptDarwinObserver.shared.start()

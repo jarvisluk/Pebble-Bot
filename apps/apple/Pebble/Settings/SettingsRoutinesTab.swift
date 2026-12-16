@@ -41,9 +41,9 @@ struct SettingsRoutinesTab: View {
                 botId: target.botId,
                 routine: target.routine,
                 onSelectTask: { taskId, title in
+                    historyTarget = nil
                     router.leaveSettings()
-                    router.selected = target.botId
-                    router.openTask(botId: target.botId, taskId: taskId, title: title)
+                    router.openTask(botId: target.botId, taskId: taskId, title: title, fromPresentedSheet: true)
                 }
             )
             .hubSheetFrame(width: 560, height: 620)
@@ -123,7 +123,7 @@ struct SettingsRoutinesTab: View {
         let meta = [trig, workloadLabel, targetDeviceDisplay(rt.targetDevice), envLabel, timingText].filter { !$0.isEmpty }.joined(separator: " · "); let watchExit = rt.watchState?.lastExitCode ?? 0; let watchFailText = (hasWatch && watchExit != 0)
             ? "\(hub.t("rtWatchTag")) · \(hub.t("rtWatchFailed", ["code": watchExit]))"
             : ""
-        let rawErr = (rt.lastRun?.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let lastErr = rawErr.isEmpty ? watchFailText : rawErr; let isActiveErr = !running && rt.isErrorActive; let isAckedErr = !running && rt.isErrorAcked; let statusDisplay: (text: String, color: Color, showDot: Bool)? = { if running { return (hub.t("rtStatusRunning"), p.sageInk, true) }; if isActiveErr { return (hub.t("rtStatusError"), p.danger, true) }; if isAckedErr { return (hub.t("rtErrorAcked"), p.mute, false) }; if rt.enabled != true { return (hub.t("rtDisabled"), p.mute, false) }; if rt.lastRun?.status == "ok" { return (hub.t("rtStatusOk"), p.sageInk, true) }; if rt.lastRun?.status == "silent" { return (hub.t("rtStatusSilent"), p.mute, false) }; return nil }(); let openLatestTask: (() -> Void)? = rt.latestTaskId.map { tid in { router.leaveSettings(); router.selected = botId; router.openTask(botId: botId, taskId: tid, title: rt.name ?? rt.id) } }
+        let rawErr = (rt.lastRun?.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let lastErr = rawErr.isEmpty ? watchFailText : rawErr; let isActiveErr = !running && rt.isErrorActive; let isAckedErr = !running && rt.isErrorAcked; let statusDisplay: (text: String, color: Color, showDot: Bool)? = { if running { return (hub.t("rtStatusRunning"), p.sageInk, true) }; if isActiveErr { return (hub.t("rtStatusError"), p.danger, true) }; if isAckedErr { return (hub.t("rtErrorAcked"), p.mute, false) }; if rt.enabled != true { return (hub.t("rtDisabled"), p.mute, false) }; if rt.lastRun?.status == "ok" { return (hub.t("rtStatusOk"), p.sageInk, true) }; if rt.lastRun?.status == "silent" { return (hub.t("rtStatusSilent"), p.mute, false) }; return nil }(); let openLatestTask: (() -> Void)? = rt.latestTaskId.map { tid in { router.leaveSettings(); router.openTask(botId: botId, taskId: tid, title: rt.name ?? rt.id) } }
         let toggle = Toggle("", isOn: Binding(get: { rt.enabled ?? false }, set: { v in selectionFeedbackSeq += 1; Task { do { try await hub.updateRoutine(botId, rt.id, ["enabled": v]); error = "" } catch { self.error = errText(error, hub.t("rtStatusUpdateFailed")) } } })).labelsHidden().toggleStyle(.switch).tint(p.sageInk)
         .controlSize(platformSwitchControlSize)
         .accessibilityLabel(rt.name ?? rt.id)

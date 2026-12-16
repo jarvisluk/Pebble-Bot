@@ -53,9 +53,26 @@ struct SettingsDiagnosticsSheet: View {
     private func levelFg(_ lvl: String) -> Color {
         switch lvl.lowercased() { case "error": return p.danger; case "warn": return p.busyInk; default: return p.text2 }
     }
-    private func formatTimestamp(_ ms: Int64) -> String { let d = Date(timeIntervalSince1970: Double(ms) / 1000.0); let f = DateFormatter(); f.dateFormat = "HH:mm:ss.SSS"; return f.string(from: d) }
+    private static let timestampFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss.SSS"
+        return f
+    }()
+    private func formatTimestamp(_ ms: Int64) -> String { let d = Date(timeIntervalSince1970: Double(ms) / 1000.0); return Self.timestampFormatter.string(from: d) }
     private func loadLogs() async {
-        loading = true; errorMsg = ""; defer { loading = false }; do { let res = try await hub.fetchDebugLogs(source: sourceFilter, level: levelFilter, query: searchText.trimmingCharacters(in: .whitespacesAndNewlines), limit: 250); entries = res.entries } catch { errorMsg = errText(error, hub.t("connFailed")) }
+        loading = true; errorMsg = ""; defer { loading = false }
+        let trimmedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !hub.isConnected {
+            entries = ClientDiagnosticsLogger.shared.localEntries(source: sourceFilter, level: levelFilter, query: trimmedQuery, limit: 250)
+            return
+        }
+        do {
+            let res = try await hub.fetchDebugLogs(source: sourceFilter, level: levelFilter, query: trimmedQuery, limit: 250)
+            entries = res.entries
+        } catch {
+            errorMsg = errText(error, hub.t("connFailed"))
+            entries = ClientDiagnosticsLogger.shared.localEntries(source: sourceFilter, level: levelFilter, query: trimmedQuery, limit: 250)
+        }
     }
     private func uploadAndRefresh() async { uploading = true; notice = ""; errorMsg = ""; defer { uploading = false }; let n = await ClientDiagnosticsLogger.shared.flushNow(includeRecentIfEmpty: true); notice = hub.t("debugLogsUploaded", ["n": n]); await loadLogs() }
     private func clearAll() async {

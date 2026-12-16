@@ -17,7 +17,7 @@ struct StageRippleView: View {
                 timelineSection
             }.padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 16).frame(maxWidth: 760, alignment: .leading).frame(maxWidth: .infinity)
         }.scrollDismissesKeyboard(.interactively).hubDismissKeyboardOnTap()
-        .hubFloatingComposerBar(fadeColor: pageBg) {
+        .hubFloatingComposerBar(isPresented: live, fadeColor: pageBg) {
             if live {
                 HStack(alignment: .bottom, spacing: 8) {
                     TextField(hub.t("rippleSteerPlaceholder"), text: hub.chatDraftBinding(for: rippleDraftKey), axis: .vertical).lineLimit(1...4).textFieldStyle(.plain).font(AppFont.font(.body)).focused($postFocused).frame(maxWidth: .infinity, minHeight: platformIsTouch ? platformMinHitTarget : 28, alignment: .center).padding(.horizontal, 14).padding(.vertical, 8).background(sectionFill, in: RoundedRectangle(cornerRadius: 20, style: .continuous)).contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous)).onTapGesture { postFocused = true }.onSubmit { sendBoardPost() }

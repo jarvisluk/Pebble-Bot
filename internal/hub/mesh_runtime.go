@@ -418,11 +418,14 @@ func (h *Hub) StartMesh() error {
 	embedSrv.AttachToNode(mn)
 	taskTraceSrv := newMeshTaskTraceServer(h)
 	taskTraceSrv.AttachToNode(mn)
+	diagLogSrv := newMeshDiagLogServer(h)
+	diagLogSrv.AttachToNode(mn)
 	var hooks []func(*mesh.Node)
 	h.meshMu.Lock()
 	if h.meshClosed || h.isClosed() || h.meshNode != nil {
 		wasClosed := h.meshClosed || h.isClosed()
 		h.meshMu.Unlock()
+		diagLogSrv.Close()
 		taskTraceSrv.Close()
 		embedSrv.Close()
 		turnSrv.Close()
@@ -439,7 +442,7 @@ func (h *Hub) StartMesh() error {
 		}
 		return nil
 	}
-	h.meshIdentity, h.meshNode, h.meshSync, h.meshSSH, h.meshTurnSrv, h.meshEmbedSrv, h.meshTaskTraceSrv, h.meshRelay, h.meshErr = id, mn, ms, sshSrv, turnSrv, embedSrv, taskTraceSrv, relay, ""
+	h.meshIdentity, h.meshNode, h.meshSync, h.meshSSH, h.meshTurnSrv, h.meshEmbedSrv, h.meshTaskTraceSrv, h.meshDiagLogSrv, h.meshRelay, h.meshErr = id, mn, ms, sshSrv, turnSrv, embedSrv, taskTraceSrv, diagLogSrv, relay, ""
 	if len(h.meshReadyHooks) > 0 {
 		hooks = make([]func(*mesh.Node), len(h.meshReadyHooks))
 		copy(hooks, h.meshReadyHooks)
@@ -538,9 +541,12 @@ func (h *Hub) closeMesh() {
 		return
 	}
 	h.meshClosed = true
-	ms, sshSrv, turnSrv, embedSrv, taskTraceSrv, mn, relay := h.meshSync, h.meshSSH, h.meshTurnSrv, h.meshEmbedSrv, h.meshTaskTraceSrv, h.meshNode, h.meshRelay
-	h.meshSync, h.meshSSH, h.meshTurnSrv, h.meshEmbedSrv, h.meshTaskTraceSrv, h.meshNode, h.meshRelay, h.meshDevicePeers, h.meshReadyHooks = nil, nil, nil, nil, nil, nil, nil, nil, nil
+	ms, sshSrv, turnSrv, embedSrv, taskTraceSrv, diagLogSrv, mn, relay := h.meshSync, h.meshSSH, h.meshTurnSrv, h.meshEmbedSrv, h.meshTaskTraceSrv, h.meshDiagLogSrv, h.meshNode, h.meshRelay
+	h.meshSync, h.meshSSH, h.meshTurnSrv, h.meshEmbedSrv, h.meshTaskTraceSrv, h.meshDiagLogSrv, h.meshNode, h.meshRelay, h.meshDevicePeers, h.meshReadyHooks = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	h.meshMu.Unlock()
+	if diagLogSrv != nil {
+		diagLogSrv.Close()
+	}
 	if taskTraceSrv != nil {
 		taskTraceSrv.Close()
 	}

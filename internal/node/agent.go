@@ -27,7 +27,7 @@ import (
 	"time"
 )
 
-const maxExecOutputBytes, maxFileReadBytes, defaultFileReadCap, maxScreenshotBytes = 512 * 1024, 1024 * 1024, 256 * 1024, 4 * 1024 * 1024
+const maxExecOutputBytes, maxFileReadBytes, defaultFileReadCap, maxScreenshotBytes, maxOfflineDiagEntries = 512 * 1024, 1024 * 1024, 256 * 1024, 4 * 1024 * 1024, 64
 
 type AgentOptions struct {
 	NodeID, Name, PriorityTier                                                 string
@@ -150,6 +150,7 @@ type Agent struct {
 	wsMu                                                  sync.Mutex
 	wsActive                                              *wsConn
 	outboundQueue                                         []WSFrame
+	offlineDiagBuf                                        []diaglog.Entry
 	tasksMu                                               sync.Mutex
 	tasks                                                 map[string]*remoteAgentTask
 	promptsMu                                             sync.Mutex
@@ -573,6 +574,7 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 	if werr := a.flushOutboundAndActivate(ctx, wsc, wsc.writeRawFrame); werr != nil {
 		return false, 0, werr
 	}
+	a.flushOfflineDiag(ctx, wsc)
 	a.mu.Lock()
 	dirty := a.helloDirty
 	a.mu.Unlock()
@@ -586,7 +588,6 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 	}()
 	a.setTransport("ws")
 	a.setState("connected", true, "")
-	a.emitDiag("info", "node", "agent ws connected", map[string]string{"nodeId": a.nodeID})
 	a.onProjectSyncReconnect()
 	if ack.UpdateOffer != nil {
 		go a.handleHubUpdateOffer(ctx, *ack.UpdateOffer)
@@ -669,6 +670,56 @@ func (a *Agent) runWSOnce(ctx context.Context) (wsUnsupported bool, statusCode i
 		}
 	}
 }
+func cloneDiagFields(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+func (a *Agent) bufferOfflineDiag(entry diaglog.Entry) {
+	a.wsMu.Lock()
+	a.offlineDiagBuf = append(a.offlineDiagBuf, entry)
+	if len(a.offlineDiagBuf) > maxOfflineDiagEntries {
+		a.offlineDiagBuf = append([]diaglog.Entry(nil), a.offlineDiagBuf[len(a.offlineDiagBuf)-maxOfflineDiagEntries:]...)
+	}
+	a.wsMu.Unlock()
+}
+func (a *Agent) requeueOfflineDiagFront(entries []diaglog.Entry) {
+	if len(entries) == 0 {
+		return
+	}
+	a.wsMu.Lock()
+	combined := make([]diaglog.Entry, 0, len(entries)+len(a.offlineDiagBuf))
+	combined = append(combined, entries...)
+	combined = append(combined, a.offlineDiagBuf...)
+	if len(combined) > maxOfflineDiagEntries {
+		combined = combined[len(combined)-maxOfflineDiagEntries:]
+	}
+	a.offlineDiagBuf = combined
+	a.wsMu.Unlock()
+}
+func (a *Agent) flushOfflineDiag(ctx context.Context, wsc *wsConn) {
+	if a == nil || wsc == nil {
+		return
+	}
+	a.wsMu.Lock()
+	if len(a.offlineDiagBuf) == 0 {
+		a.wsMu.Unlock()
+		return
+	}
+	pending := a.offlineDiagBuf
+	a.offlineDiagBuf = nil
+	a.wsMu.Unlock()
+	wctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := wsc.writeFrame(wctx, FrameDiagLog, DiagLogPayload{Entries: pending}); err != nil {
+		a.requeueOfflineDiagFront(pending)
+	}
+}
 func (a *Agent) emitDiag(level, category, msg string, fields map[string]string) {
 	if a == nil || strings.TrimSpace(msg) == "" {
 		return
@@ -677,18 +728,25 @@ func (a *Agent) emitDiag(level, category, msg string, fields map[string]string) 
 	if lvl == "warn" || lvl == "error" {
 		log.Printf("[node/%s][%s] %s %v", category, lvl, msg, fields)
 	}
+	name, _, _ := a.snapshot()
+	entry := diaglog.Entry{TS: time.Now().UTC().UnixMilli(), Level: lvl, Source: "node", SourceID: a.nodeID, SourceName: name, Category: category, Message: msg, Fields: cloneDiagFields(fields)}
 	a.wsMu.Lock()
 	wsc := a.wsActive
-	a.wsMu.Unlock()
 	if wsc == nil {
+		a.offlineDiagBuf = append(a.offlineDiagBuf, entry)
+		if len(a.offlineDiagBuf) > maxOfflineDiagEntries {
+			a.offlineDiagBuf = append([]diaglog.Entry(nil), a.offlineDiagBuf[len(a.offlineDiagBuf)-maxOfflineDiagEntries:]...)
+		}
+		a.wsMu.Unlock()
 		return
 	}
-	name, _, _ := a.snapshot()
-	entry := diaglog.Entry{TS: time.Now().UTC().UnixMilli(), Level: lvl, Source: "node", SourceID: a.nodeID, SourceName: name, Category: category, Message: msg, Fields: fields}
+	a.wsMu.Unlock()
 	go func() {
 		wctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		_ = wsc.writeFrame(wctx, FrameDiagLog, DiagLogPayload{Entries: []diaglog.Entry{entry}})
+		if err := wsc.writeFrame(wctx, FrameDiagLog, DiagLogPayload{Entries: []diaglog.Entry{entry}}); err != nil {
+			a.bufferOfflineDiag(entry)
+		}
 	}()
 }
 func (a *Agent) runWSCommand(parentCtx context.Context, wsc *wsConn, cmd Command) {

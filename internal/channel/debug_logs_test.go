@@ -4,8 +4,12 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/diaglog"
+	"bot-hub/internal/harness"
+	"bot-hub/internal/hub"
+	"bot-hub/internal/mesh"
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
+	"bot-hub/internal/state"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -13,6 +17,7 @@ import (
 	"github.com/coder/websocket"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -142,4 +147,131 @@ func mustDiagJSON(t *testing.T, v any) json.RawMessage {
 func makeValidTestJPEG(t *testing.T) []byte {
 	t.Helper()
 	return []byte{0xff, 0xd8, 0xff, 0xd9}
+}
+
+func TestDebugLogsMeshScopeFanOutAndMerge(t *testing.T) {
+	dirA, dirB := t.TempDir(), t.TempDir()
+	enabled := true
+	cfgA := &config.HubConfig{StateFile: filepath.Join(dirA, "hub.db"), Mesh: &config.MeshConfig{Enabled: &enabled, ListenAddr: "127.0.0.1:0"}}
+	cfgB := &config.HubConfig{StateFile: filepath.Join(dirB, "hub.db"), Mesh: &config.MeshConfig{Enabled: &enabled, ListenAddr: "127.0.0.1:0"}}
+
+	stA, err := state.NewStore(cfgA.StateFile)
+	tbFailIf(t, err != nil, "NewStore A: %v", err)
+	defer func() { _ = stA.Close() }()
+	hubA := hub.New(cfgA, stA, nil, harness.NewRegistry())
+	defer hubA.Close()
+	tbFailIf(t, hubA.StartMesh() != nil, "StartMesh A failed")
+
+	stB, err := state.NewStore(cfgB.StateFile)
+	tbFailIf(t, err != nil, "NewStore B: %v", err)
+	defer func() { _ = stB.Close() }()
+	hubB := hub.New(cfgB, stB, nil, harness.NewRegistry())
+	defer hubB.Close()
+	tbFailIf(t, hubB.StartMesh() != nil, "StartMesh B failed")
+
+	// Also spin up a 3rd bare mesh node C with no StreamDiagLog handler to verify graceful degradation.
+	idC, err := mesh.GenerateIdentity()
+	tbFailIf(t, err != nil, "GenerateIdentity C: %v", err)
+	nodeC, err := mesh.NewNode(mesh.NodeConfig{Identity: idC, ListenAddr: "127.0.0.1:0"})
+	tbFailIf(t, err != nil, "NewNode C: %v", err)
+	defer func() { _ = nodeC.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	peerB := hubB.MeshNode().PeerID()
+	_, err = hubA.MeshNode().DialAddr(ctx, hubB.MeshNode().LocalAddr().String(), &peerB)
+	tbFailIf(t, err != nil, "DialAddr A->B: %v", err)
+	_, err = hubA.MeshNode().DialAddr(ctx, nodeC.LocalAddr().String(), &idC.PeerID)
+	tbFailIf(t, err != nil, "DialAddr A->C: %v", err)
+
+	hubA.DiagLogs().Append(diaglog.Entry{TS: 1000, Level: "info", Source: "hub", SourceID: "hub-a", SourceName: "HubA", Category: "mesh", Message: "a-first"})
+	hubB.DiagLogs().Append(diaglog.Entry{TS: 1500, Level: "warn", Source: "hub", SourceID: "hub-b", SourceName: "HubB", Category: "mesh", Message: "b-middle"})
+	hubA.DiagLogs().Append(diaglog.Entry{TS: 2000, Level: "error", Source: "hub", SourceID: "hub-a", SourceName: "HubA", Category: "crash", Message: "a-last"})
+
+	srv := NewHTTPServer(hubA, config.HTTPConfig{Host: "127.0.0.1", Port: 0, APIToken: "mesh-tok"})
+	ts := httptest.NewServer(srv.srv.Handler)
+	defer ts.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/debug/logs?scope=mesh&limit=50", nil)
+	req.Header.Set("Authorization", "Bearer mesh-tok")
+	resp, err := ts.Client().Do(req)
+	tbFailIf(t, err != nil, "GET scope=mesh failed: %v", err)
+	defer resp.Body.Close()
+	tbFailIf(t, resp.StatusCode != http.StatusOK, "status = %d, want 200", resp.StatusCode)
+
+	var body struct {
+		Entries      []diaglog.Entry         `json:"entries"`
+		Sources      []diaglog.SourceSummary `json:"sources"`
+		Scope        string                  `json:"scope"`
+		PeersQueried int                     `json:"peersQueried"`
+		PeerErrors   map[string]string       `json:"peerErrors"`
+	}
+	tbFailIf(t, json.NewDecoder(resp.Body).Decode(&body) != nil, "decode response failed")
+	tbFailIf(t, body.Scope != "mesh", "scope = %q, want mesh", body.Scope)
+	tbFailIf(t, body.PeersQueried != 2, "peersQueried = %d, want 2", body.PeersQueried)
+	tbFailIf(t, len(body.PeerErrors) != 1 || body.PeerErrors[idC.PeerID.String()] == "", "expected 1 peerError for nodeC, got %+v", body.PeerErrors)
+	tbFailIf(t, len(body.Entries) != 3, "got %d entries, want 3: %+v", len(body.Entries), body.Entries)
+	if body.Entries[0].Message != "a-first" || body.Entries[1].Message != "b-middle" || body.Entries[2].Message != "a-last" {
+		t.Fatalf("entries not sorted by TS: %+v", body.Entries)
+	}
+	if body.Entries[1].Fields["hub"] == "" {
+		t.Fatalf("expected peer entry tagged with fields[hub], got %+v", body.Entries[1].Fields)
+	}
+	tbFailIf(t, len(body.Sources) < 2, "expected merged sources >= 2, got %+v", body.Sources)
+
+	// Verify limit truncation keeps newest entries in ascending order + sinceTs filter works.
+	reqLim, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/debug/logs?scope=mesh&sinceTs=1500&limit=1", nil)
+	reqLim.Header.Set("Authorization", "Bearer mesh-tok")
+	respLim, err := ts.Client().Do(reqLim)
+	tbFailIf(t, err != nil, "GET scope=mesh limit=1 failed: %v", err)
+	defer respLim.Body.Close()
+	var bodyLim struct {
+		Entries []diaglog.Entry `json:"entries"`
+	}
+	tbFailIf(t, json.NewDecoder(respLim.Body).Decode(&bodyLim) != nil, "decode limit response failed")
+	if len(bodyLim.Entries) != 1 || bodyLim.Entries[0].Message != "a-last" {
+		t.Fatalf("expected newest entry a-last, got %+v", bodyLim.Entries)
+	}
+}
+
+func TestHTTPPanicRecoveryLogsCrashDiag(t *testing.T) {
+	t.Parallel()
+	srv := NewHTTPServer(nil, config.HTTPConfig{Host: "127.0.0.1", Port: 0})
+	handler := srv.recoverPanic(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/abort" {
+			panic(http.ErrAbortHandler)
+		}
+		panic("boom-nil-deref")
+	}))
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/crash-test", nil)
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rec.Code)
+	}
+	res := srv.diagLogs().Query(diaglog.QueryFilter{Category: "crash", Level: "error", Limit: 10})
+	if len(res.Entries) != 1 {
+		t.Fatalf("expected 1 crash diag entry, got %d: %+v", len(res.Entries), res.Entries)
+	}
+	e := res.Entries[0]
+	if e.Level != "error" || e.Category != "crash" {
+		t.Fatalf("unexpected level/category: %+v", e)
+	}
+	if !strings.Contains(e.Message, "boom-nil-deref") || e.Fields["panic"] != "boom-nil-deref" || e.Fields["stack"] == "" {
+		t.Fatalf("unexpected crash entry details: %+v", e)
+	}
+
+	// Verify http.ErrAbortHandler is re-panicked and not logged as crash.
+	var rePanicked any
+	func() {
+		defer func() { rePanicked = recover() }()
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/abort", nil))
+	}()
+	if rePanicked != http.ErrAbortHandler {
+		t.Fatalf("expected http.ErrAbortHandler re-panic, got %v", rePanicked)
+	}
+	if after := srv.diagLogs().Query(diaglog.QueryFilter{Category: "crash", Limit: 10}); len(after.Entries) != 1 {
+		t.Fatalf("ErrAbortHandler should not log crash, got %d entries", len(after.Entries))
+	}
 }
