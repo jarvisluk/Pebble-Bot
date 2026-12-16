@@ -213,9 +213,17 @@ extension HubStore {
                 : ""
         } ?? ""
         do {
-            let boot = try await client.fetchBootstrap(activeBot: activeBot, messagesLimit: 200, activeBotEtag: etag, activeBotAfterId: afterId, timeout: timeout)
-            return (BotsResp(bots: boot.bots, server: boot.server, botPreviewsIncluded: boot.botPreviewsIncluded), boot)
+            let res = try await client.fetchBootstrapConditional(activeBot: activeBot, messagesLimit: 200, activeBotEtag: etag, activeBotAfterId: afterId, ifNoneMatch: "", timeout: timeout)
+            switch res {
+            case .modified(let boot, let respEtag):
+                if !respEtag.isEmpty { bootstrapEtag = respEtag }
+                return (BotsResp(bots: boot.bots, server: boot.server, botPreviewsIncluded: boot.botPreviewsIncluded), boot)
+            case .notModified:
+                let d: BotsResp = try await client.call("/api/bots", timeout: timeout)
+                return (d, nil)
+            }
         } catch let e as HubError where e.isUnsupportedCapability {
+            bootstrapEtag = ""
             let d: BotsResp = try await client.call("/api/bots", timeout: timeout)
             return (d, nil)
         }
@@ -400,7 +408,36 @@ extension HubStore {
         let seq = connSeq
         do {
             let client = APIClient(base: baseURL, token: authToken)
-            let (d, boot) = try await fetchBootstrapOrBots(client: client, targetScope: activeCacheScope, timeout: managedMode ? 10 : 4)
+            let timeout: TimeInterval = managedMode ? 10 : 4
+            let d: BotsResp
+            let boot: BootstrapResp?
+            if !bots.isEmpty, !bootstrapEtag.isEmpty {
+                let activeBot = activeChat.flatMap { $0.isEmpty ? nil : $0 }
+                let hasSyncGap = activeBot.map { messageGapBots.contains($0) } ?? false
+                let msgEtag = (activeBot != nil && !hasSyncGap) ? (messageEtags[activeBot!] ?? "") : ""
+                let afterId = activeBot.map { bid in
+                    resolveMessageDeltaAfterId(etag: msgEtag, isHydrated: hydratedMessageBots.contains(bid), hasSyncGap: hasSyncGap, messages: msgs[bid] ?? [])
+                } ?? ""
+                do {
+                    switch try await client.fetchBootstrapConditional(activeBot: activeBot, messagesLimit: 200, activeBotEtag: msgEtag, activeBotAfterId: afterId, ifNoneMatch: bootstrapEtag, timeout: timeout) {
+                    case .notModified(let respEtag):
+                        guard seq == connSeq else { return }
+                        if !respEtag.isEmpty { bootstrapEtag = respEtag }
+                        sseGen += 1; startStream(baseURL, authToken)
+                        return
+                    case .modified(let b, let respEtag):
+                        if !respEtag.isEmpty { bootstrapEtag = respEtag }
+                        d = BotsResp(bots: b.bots, server: b.server, botPreviewsIncluded: b.botPreviewsIncluded)
+                        boot = b
+                    }
+                } catch let e as HubError where e.isUnsupportedCapability {
+                    bootstrapEtag = ""
+                    d = try await client.call("/api/bots", timeout: timeout)
+                    boot = nil
+                }
+            } else {
+                (d, boot) = try await fetchBootstrapOrBots(client: client, targetScope: activeCacheScope, timeout: timeout)
+            }
             guard seq == connSeq else { return }
             if let profile = activeServer {
                 if let learnedDirect = boot?.directMeshLink, !learnedDirect.isEmpty {
@@ -473,7 +510,7 @@ extension HubStore {
     func removeServer(_ id: String) async {
         servers.removeAll { $0.id == id }; let cache = chatCache; Task { await cache.removeScope("profile:\(id)") }; let removingActive = activeServerId == id; if removingActive { activeServerId = servers.first?.id }; persistServers(); guard removingActive else { return }; LiveActivityManager.shared.endAll()
         if let next = servers.first { await connectProfile(next) } else {
-            connSeq += 1; sseGen += 1; cancelAllMessageRetries(); cancelAllPersistTasks(); derivedCache.resetAll(); activeCacheScope = nil; hydratedMessageBots = []; syncedMessageBots = []; messageGapBots = []; messageEtags = [:]; stream.stop(); desktopStream.stopNow(); desktopStream.clearFallbackCache(); await Tunnel.stop(); baseURL = ""; authToken = ""; PushManager.shared.configureConnection(base: "", token: ""); bots = []; msgs = [:]; liveMessageIds = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: false); expandedLiveTurnIds = []; expandedAgentReplyIds = []; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil; projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false; vaultStatus = nil; vaultItems = []; vaultLoading = false
+            connSeq += 1; sseGen += 1; cancelAllMessageRetries(); cancelAllPersistTasks(); derivedCache.resetAll(); activeCacheScope = nil; hydratedMessageBots = []; syncedMessageBots = []; messageGapBots = []; messageEtags = [:]; bootstrapEtag = ""; projectsEtag = ""; stream.stop(); desktopStream.stopNow(); desktopStream.clearFallbackCache(); await Tunnel.stop(); baseURL = ""; authToken = ""; PushManager.shared.configureConnection(base: "", token: ""); bots = []; msgs = [:]; liveMessageIds = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: false); expandedLiveTurnIds = []; expandedAgentReplyIds = []; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil; projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false; vaultStatus = nil; vaultItems = []; vaultLoading = false
             pendingPinnedSync = nil; pinnedSyncTask?.cancel(); pinnedSyncTask = nil; settings = nil; pinnedBotIds = []; serverInfo = nil; desktopClientSameHost = nil; unsupportedCaps = []; dismissedCompatProto = 0; connState = .idle; connError = ""
         }
     }
@@ -504,7 +541,7 @@ extension HubStore {
         } catch { guard seq == connSeq else { return }; handleConnectError(error) }
     }
     func disconnectManagedEndpoint() {
-        connSeq += 1; sseGen += 1; cancelAllMessageRetries(); cancelAllPersistTasks(); derivedCache.resetAll(); activeCacheScope = nil; hydratedMessageBots = []; syncedMessageBots = []; messageGapBots = []; messageEtags = [:]; stream.stop(); desktopStream.stopNow(); desktopStream.clearFallbackCache(); online = false; managedIsRemote = false; baseURL = ""; authToken = ""; PushManager.shared.configureConnection(base: "", token: ""); LiveActivityManager.shared.endAll(); bots = []; msgs = [:]; liveMessageIds = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; unread = [:]; resetModelsCache(); routines = [:]; tasks = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; rippleFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; takeovers = []; questions = []; secrets = []; approvals = []
+        connSeq += 1; sseGen += 1; cancelAllMessageRetries(); cancelAllPersistTasks(); derivedCache.resetAll(); activeCacheScope = nil; hydratedMessageBots = []; syncedMessageBots = []; messageGapBots = []; messageEtags = [:]; bootstrapEtag = ""; projectsEtag = ""; stream.stop(); desktopStream.stopNow(); desktopStream.clearFallbackCache(); online = false; managedIsRemote = false; baseURL = ""; authToken = ""; PushManager.shared.configureConnection(base: "", token: ""); LiveActivityManager.shared.endAll(); bots = []; msgs = [:]; liveMessageIds = [:]; messageSyncSeq = [:]; loadingMessageBots = []; last = [:]; unread = [:]; resetModelsCache(); routines = [:]; tasks = [:]; taskUnsequencedToolTick = [:]; taskFetchedMaxSeq = [:]; rippleFetchedMaxSeq = [:]; clearPendingStreamChunks(); clearAllBotLiveChannels(); clearAllTaskLiveChannels(includeEvents: true); expandedLiveTurnIds = []; expandedAgentReplyIds = []; ripples = [:]; ripplePosts = [:]; rippleEventSeq = [:]; takeovers = []; questions = []; secrets = []; approvals = []
         syncAppBadge(force: true); cacheWindowProfiles = []; activeCacheProbes = []; contextStats = nil; projects = []; projectStatuses = [:]; projectsLoading = false; projectsSyncingIds = []; projectsSyncingAll = false; vaultStatus = nil; vaultItems = []; vaultLoading = false; pendingPinnedSync = nil; pinnedSyncTask?.cancel(); pinnedSyncTask = nil; settings = nil; meshStatus = nil; clusterStatus = nil; serverInfo = nil; clusterActiveHostId = ""; desktopClientSameHost = nil; unsupportedCaps = []; dismissedCompatProto = 0; updateStatus = nil; updateChecking = false; localEmbedStatus = nil; managedStatusText = ""; connState = .idle; connError = ""
     }
     func reconnect() async { if managedMode { if !baseURL.isEmpty { await connectManagedEndpoint(url: baseURL, token: authToken, isRemote: managedIsRemote) } else { connState = .connecting; connError = ""; await onManagedRetry?() }; return }; if let s = activeServer { await connectProfile(s) } }

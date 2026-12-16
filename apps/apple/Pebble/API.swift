@@ -65,7 +65,15 @@ struct APIClient {
         case notModified(etag: String)
         case modified(messages: [ChatMessage], etag: String, delta: Bool = false)
     }
-    func fetchBootstrap(activeBot: String? = nil, messagesLimit: Int = 200, activeBotEtag: String = "", activeBotAfterId: String = "", timeout: TimeInterval = 45) async throws -> BootstrapResp {
+    enum BootstrapFetchResult {
+        case notModified(etag: String)
+        case modified(bootstrap: BootstrapResp, etag: String)
+    }
+    enum ProjectsFetchResult {
+        case notModified(etag: String)
+        case modified(projects: [ProjectItem], etag: String)
+    }
+    func fetchBootstrapConditional(activeBot: String? = nil, messagesLimit: Int = 200, activeBotEtag: String = "", activeBotAfterId: String = "", ifNoneMatch: String = "", timeout: TimeInterval = 45) async throws -> BootstrapFetchResult {
         var params: [String] = []
         if let activeBot, !activeBot.isEmpty {
             params.append("activeBot=\(enc(activeBot))")
@@ -74,7 +82,25 @@ struct APIClient {
             if !activeBotAfterId.isEmpty { params.append("activeBotAfterId=\(enc(activeBotAfterId))") }
         }
         let qs = params.isEmpty ? "" : "?" + params.joined(separator: "&")
-        return try await call("/api/bootstrap\(qs)", timeout: timeout)
+        var req = try buildRequest("/api/bootstrap\(qs)", timeout: timeout)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        if !ifNoneMatch.isEmpty { req.setValue(ifNoneMatch, forHTTPHeaderField: "If-None-Match") }
+        let (data, resp) = try await hubAPISession.data(for: req)
+        let httpResp = resp as? HTTPURLResponse
+        let code = httpResp?.statusCode ?? 0
+        if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }
+        let responseEtag = httpResp?.value(forHTTPHeaderField: "ETag") ?? ""
+        if code == 304 { return .notModified(etag: responseEtag.isEmpty ? ifNoneMatch : responseEtag) }
+        if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data) }
+        let decoded = try JSONDecoder().decode(BootstrapResp.self, from: data.isEmpty ? Data("{}".utf8) : data)
+        return .modified(bootstrap: decoded, etag: responseEtag)
+    }
+    func fetchBootstrap(activeBot: String? = nil, messagesLimit: Int = 200, activeBotEtag: String = "", activeBotAfterId: String = "", timeout: TimeInterval = 45) async throws -> BootstrapResp {
+        let res = try await fetchBootstrapConditional(activeBot: activeBot, messagesLimit: messagesLimit, activeBotEtag: activeBotEtag, activeBotAfterId: activeBotAfterId, ifNoneMatch: "", timeout: timeout)
+        switch res {
+        case .modified(let boot, _): return boot
+        case .notModified: return try await call("/api/bootstrap", timeout: timeout)
+        }
     }
     func fetchMessages(botId: String, limit: Int = 200, etag: String = "", afterId: String = "") async throws -> MessagesFetchResult {
         let afterParam = (!afterId.isEmpty && !etag.isEmpty) ? "&afterId=\(enc(afterId))" : ""
@@ -115,6 +141,20 @@ struct APIClient {
     func loadContextStats(botId: String? = nil, days: Int = 30, limit: Int = 20) async throws -> ContextStatsSummary { var items: [URLQueryItem] = [URLQueryItem(name: "days", value: "\(days)"), URLQueryItem(name: "limit", value: "\(limit)")]; if let botId = botId?.trimmingCharacters(in: .whitespacesAndNewlines), !botId.isEmpty { items.insert(URLQueryItem(name: "botId", value: botId), at: 0) }; var comps = URLComponents(); comps.queryItems = items; let qs = comps.percentEncodedQuery.map { "?\($0)" } ?? ""; return try await call("/api/context-stats\(qs)") }
     func rawEncodable<B: Encodable>(_ path: String, method: String = "POST", body: B, timeout: TimeInterval = 45, requireSameOrigin: Bool = false) async throws -> Data { let target = try resolveRequestTarget(path, requireSameOrigin: requireSameOrigin); var req = URLRequest(url: target.url); req.httpMethod = method; req.timeoutInterval = timeout; Self.attachClientHeaders(&req); req.setValue("application/json", forHTTPHeaderField: "Content-Type"); req.httpBody = try JSONEncoder().encode(body); if !token.isEmpty && target.attachAuth { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }; let (data, resp) = try await hubAPISession.data(for: req); let code = (resp as? HTTPURLResponse)?.statusCode ?? 0; if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data) }; return data }
     func callEncodable<B: Encodable, T: Decodable>(_ path: String, method: String = "POST", body: B, timeout: TimeInterval = 45, as: T.Type = T.self) async throws -> T { let data = try await rawEncodable(path, method: method, body: body, timeout: timeout); return try JSONDecoder().decode(T.self, from: data.isEmpty ? Data("{}".utf8) : data) }
+    func listProjectsConditional(ifNoneMatch: String = "") async throws -> ProjectsFetchResult {
+        var req = try buildRequest("/api/projects")
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        if !ifNoneMatch.isEmpty { req.setValue(ifNoneMatch, forHTTPHeaderField: "If-None-Match") }
+        let (data, resp) = try await hubAPISession.data(for: req)
+        let httpResp = resp as? HTTPURLResponse
+        let code = httpResp?.statusCode ?? 0
+        if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }
+        let responseEtag = httpResp?.value(forHTTPHeaderField: "ETag") ?? ""
+        if code == 304 { return .notModified(etag: responseEtag.isEmpty ? ifNoneMatch : responseEtag) }
+        if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data) }
+        let decoded = try JSONDecoder().decode(ProjectsListResponse.self, from: data.isEmpty ? Data("{}".utf8) : data)
+        return .modified(projects: decoded.projects ?? [], etag: responseEtag)
+    }
     func listProjects() async throws -> ProjectsListResponse { try await call("/api/projects") }
     func getProject(id: String) async throws -> ProjectItem { try await call("/api/projects/\(enc(id))") }
     func createProject(_ request: ProjectCreateRequest) async throws -> ProjectItem { try await callEncodable("/api/projects", method: "POST", body: request, timeout: 120) }

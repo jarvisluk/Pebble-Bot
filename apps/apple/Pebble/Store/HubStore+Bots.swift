@@ -51,6 +51,7 @@ extension HubStore {
         syncedMessageBots.removeAll()
         if clearEtags {
             messageEtags.removeAll()
+            bootstrapEtag = ""
             messageGapBots.formUnion(msgs.keys)
             if let bid = activeChat, !bid.isEmpty { messageGapBots.insert(bid) }
         }
