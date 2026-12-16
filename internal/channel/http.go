@@ -497,6 +497,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/peer/desktop/v2/control/ws", s.handlePeerDesktopV2ControlWS)
 	mux.HandleFunc("POST /api/peer/desktop/mesh/start", s.handlePeerDesktopMeshStart)
 	mux.HandleFunc("POST /api/peer/desktop/mesh/stop", s.handlePeerDesktopMeshStop)
+	mux.HandleFunc("POST /api/peer/desktop/mesh/qos", s.handlePeerDesktopMeshQoS)
 	mux.HandleFunc("POST /api/peer/desktop/mesh/clipboard", s.handlePeerDesktopMeshClipboard)
 	mux.HandleFunc("POST /api/desktop/setup", s.handleDesktopSetup)
 	mux.HandleFunc("POST /api/desktop/power", s.handleDesktopPower)

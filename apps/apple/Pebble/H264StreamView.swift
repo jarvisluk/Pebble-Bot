@@ -412,8 +412,17 @@ final class H264StreamController {
         generation += 1; isSoftPaused = false; fastProbeTask?.cancel(); fastProbeTask = nil; stillCoalescer.reset(generation: generation); receiveLoop?.cancel(); receiveLoop = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fpsTimer?.cancel(); fpsTimer = nil; task?.cancel(with: .goingAway, reason: nil); task = nil; taskDelegate = nil; callbacks = DesktopStreamCallbacks(); if connected { connected = false }; if wsOpen { wsOpen = false }; if fps != 0 { fps = 0 }; if liveBitrateKbps != 0 { liveBitrateKbps = 0 }; byteCounter.reset(); hadFirstFrameInCurrentGen = false; epochNeedsFirstFrame = false; hadMetaInCurrentGen = false; reportedFailureInCurrentGen = false; stillFrameCount = 0; activeIsCellular = false; activeRequestedPreset = "auto"; legacyCellularLowApplied = false; if clearDisplayedImage { stillImage = nil }; decoder.stopAndFlush(generation: generation, removeDisplayedImage: clearDisplayedImage)
     }
     func setPreset(_ preset: String) {
-        activeRequestedPreset = preset.lowercased(); legacyCellularLowApplied = false; guard let ws = task else { return }
-        if let data = try? JSONSerialization.data(withJSONObject: ["type": "profile", "preset": preset]), let txt = String(data: data, encoding: .utf8) {
+        let clean = preset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        activeRequestedPreset = clean.isEmpty ? "auto" : clean; legacyCellularLowApplied = false; guard let ws = task else { return }
+        var payload: [String: Any] = ["type": "profile", "preset": activeRequestedPreset]
+        if activeRequestedPreset == "ultra" {
+            payload["maxWidth"] = 3840
+            payload["maxHeight"] = 2160
+        } else if activeIsCellular {
+            payload["maxWidth"] = 1920
+            payload["maxHeight"] = 1080
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: payload), let txt = String(data: data, encoding: .utf8) {
             ws.send(.string(txt)) { _ in }
         }
     }

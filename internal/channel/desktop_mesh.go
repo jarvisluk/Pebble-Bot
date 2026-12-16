@@ -36,6 +36,7 @@ type meshPeerSlotKey struct {
 const meshVideoSendTimeout, meshVideoPeerWatchInterval, meshVideoPeerDisconnectTicks, meshVideoInitialConnectGrace, maxConsecutiveMeshVideoSendErrors = 750 * time.Millisecond, 200 * time.Millisecond, 15, 5 * time.Second, 3
 
 const meshVideoSubscriberBuffer = 8
+const meshReceiverPLIMinInterval = 250 * time.Millisecond
 
 type meshVideoSubscriber struct {
 	ch      chan mesh.ReassembledFrame
@@ -50,6 +51,8 @@ type meshVideoStreamSession struct {
 	release          func()
 	ctrlMu           sync.Mutex
 	ctrl             desktop.StreamControl
+	subCancel        context.CancelFunc
+	reconfigure      atomic.Bool
 	qos              *desktop.QoSController
 	lastActive       atomic.Int64
 }
@@ -58,6 +61,20 @@ func (s *meshVideoStreamSession) setControl(ctrl desktop.StreamControl) {
 	s.ctrlMu.Lock()
 	s.ctrl = ctrl
 	s.ctrlMu.Unlock()
+}
+func (s *meshVideoStreamSession) setSubCancel(fn context.CancelFunc) {
+	s.ctrlMu.Lock()
+	s.subCancel = fn
+	s.ctrlMu.Unlock()
+}
+func (s *meshVideoStreamSession) triggerReconfigure() {
+	s.reconfigure.Store(true)
+	s.ctrlMu.Lock()
+	fn := s.subCancel
+	s.ctrlMu.Unlock()
+	if fn != nil {
+		fn()
+	}
 }
 func (s *meshVideoStreamSession) forceKeyframe() bool {
 	s.ctrlMu.Lock()
@@ -104,6 +121,9 @@ type DesktopMeshBridge struct {
 	videoReasm, inputReasm                                     map[mesh.PeerID]*mesh.DatagramReassembler
 	inputSess                                                  map[meshPeerSlotKey]*meshInputSession
 	videoSubs                                                  map[meshPeerSlotKey]map[uint64]*meshVideoSubscriber
+	lastPLISent                                                map[meshPeerSlotKey]time.Time
+	nowFn                                                      func() time.Time
+	pliMinInterval                                             time.Duration
 	nextSubID                                                  uint64
 	nextSessionGen                                             atomic.Uint64
 	onVideoFrame                                               func(peer mesh.PeerID, frame mesh.ReassembledFrame)
@@ -116,9 +136,10 @@ func NewDesktopMeshBridge(srv *HTTPServer, node *mesh.Node) *DesktopMeshBridge {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(srv.serverBaseContext())
-	b := &DesktopMeshBridge{srv: srv, node: node, ctx: ctx, cancel: cancel, slotNames: make(map[uint16]string), videoStreams: make(map[meshPeerSlotKey]*meshVideoStreamSession), videoReasm: make(map[mesh.PeerID]*mesh.DatagramReassembler), inputReasm: make(map[mesh.PeerID]*mesh.DatagramReassembler), inputSess: make(map[meshPeerSlotKey]*meshInputSession), videoSubs: make(map[meshPeerSlotKey]map[uint64]*meshVideoSubscriber)}
+	b := &DesktopMeshBridge{srv: srv, node: node, ctx: ctx, cancel: cancel, slotNames: make(map[uint16]string), videoStreams: make(map[meshPeerSlotKey]*meshVideoStreamSession), videoReasm: make(map[mesh.PeerID]*mesh.DatagramReassembler), inputReasm: make(map[mesh.PeerID]*mesh.DatagramReassembler), inputSess: make(map[meshPeerSlotKey]*meshInputSession), videoSubs: make(map[meshPeerSlotKey]map[uint64]*meshVideoSubscriber), lastPLISent: make(map[meshPeerSlotKey]time.Time)}
 	node.HandleStream(mesh.StreamDesktopVideo, b.handleInboundVideoStream)
 	node.HandleDatagram(mesh.DatagramVideoNALU, b.handleInboundVideoNALU)
+	node.HandleDatagram(mesh.DatagramVideoFEC, b.handleInboundVideoNALU)
 	node.HandleDatagram(mesh.DatagramInputEvent, b.handleInboundInputEvent)
 	node.HandleDatagram(mesh.DatagramVideoPLI, b.handleInboundVideoPLI)
 	return b
@@ -402,6 +423,8 @@ func (b *DesktopMeshBridge) startVideoStreamWithSession(peer mesh.PeerID, displa
 		for sctx.Err() == nil {
 			curPreset := qos.CurrentPreset()
 			subCtx, subCancel := context.WithCancel(sctx)
+			sess.reconfigure.Store(false)
+			sess.setSubCancel(subCancel)
 			var reconfigure bool
 			_ = subscribeV2(subCtx, curPreset, func(meta desktop.H264Meta) error {
 				qos.SetSourceMaxDim(max(meta.Width, meta.Height))
@@ -471,8 +494,9 @@ func (b *DesktopMeshBridge) startVideoStreamWithSession(peer mesh.PeerID, displa
 					return nil
 				},
 			)
+			sess.setSubCancel(nil)
 			subCancel()
-			if !reconfigure {
+			if !reconfigure && !sess.reconfigure.Load() {
 				break
 			}
 		}
@@ -498,6 +522,97 @@ func (b *DesktopMeshBridge) StopVideoStreamSession(peer mesh.PeerID, displaySlot
 	}
 	b.mu.Unlock()
 	zzIf(sess != nil, func() { sess.cancel() })
+}
+func (b *DesktopMeshBridge) ApplyVideoQoSFeedback(peer mesh.PeerID, displaySlot uint16, sessionID string, fb desktop.QoSFeedback) (preset string, bitrateKbps int, changed bool, ok bool) {
+	if b == nil || peer.IsZero() {
+		return "", 0, false, false
+	}
+	key := meshPeerSlotKey{peer: peer, displaySlot: displaySlot}
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return "", 0, false, false
+	}
+	sess := b.videoStreams[key]
+	if sess == nil || sess.qos == nil || (sessionID != "" && sess.sessionID != "" && sess.sessionID != sessionID) {
+		b.mu.Unlock()
+		return "", 0, false, false
+	}
+	b.mu.Unlock()
+	sess.lastActive.Store(time.Now().UnixNano())
+	action := sess.qos.OnClientFeedback(fb)
+	if action.PresetChanged {
+		curPreset := sess.qos.CurrentPreset()
+		b.mu.Lock()
+		if cur, exists := b.videoStreams[key]; exists && cur == sess {
+			sess.preset = curPreset
+		}
+		b.mu.Unlock()
+		sess.triggerReconfigure()
+		return curPreset, sess.qos.CurrentBitrateKbps(), true, true
+	}
+	if action.BitrateChanged {
+		sess.ctrlMu.Lock()
+		ctrl := sess.ctrl
+		sess.ctrlMu.Unlock()
+		zzIf(ctrl != nil, func() { ctrl.SetBitrate(action.NewBitrateKbps) })
+		return sess.qos.CurrentPreset(), action.NewBitrateKbps, true, true
+	}
+	return sess.qos.CurrentPreset(), sess.qos.CurrentBitrateKbps(), false, true
+}
+func (b *DesktopMeshBridge) VideoReassemblerStats(peer mesh.PeerID) (mesh.ReassemblerStats, bool) {
+	if b == nil || peer.IsZero() {
+		return mesh.ReassemblerStats{}, false
+	}
+	b.mu.Lock()
+	reasm := b.videoReasm[peer]
+	b.mu.Unlock()
+	if reasm == nil {
+		return mesh.ReassemblerStats{}, false
+	}
+	return reasm.Stats(), true
+}
+func (b *DesktopMeshBridge) shouldSendPLI(peer mesh.PeerID, displaySlot uint16) bool {
+	if b == nil || peer.IsZero() {
+		return false
+	}
+	nowFn := b.nowFn
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	minInterval := b.pliMinInterval
+	if minInterval <= 0 {
+		minInterval = meshReceiverPLIMinInterval
+	}
+	now := nowFn()
+	key := meshPeerSlotKey{peer: peer, displaySlot: displaySlot}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return false
+	}
+	if b.lastPLISent == nil {
+		b.lastPLISent = make(map[meshPeerSlotKey]time.Time)
+	}
+	if last, ok := b.lastPLISent[key]; ok && now.Sub(last) < minInterval {
+		return false
+	}
+	b.lastPLISent[key] = now
+	return true
+}
+func (b *DesktopMeshBridge) sendThrottledVideoPLI(peer mesh.PeerID, displaySlot uint16, lostFrameID uint32) bool {
+	if b == nil || b.node == nil || b.ctx.Err() != nil {
+		return false
+	}
+	if !b.shouldSendPLI(peer, displaySlot) {
+		return false
+	}
+	go func() {
+		pctx, pcancel := context.WithTimeout(b.ctx, time.Second)
+		_ = b.node.SendVideoPLI(pctx, peer, displaySlot, lostFrameID)
+		pcancel()
+	}()
+	return true
 }
 func (b *DesktopMeshBridge) handleInboundVideoPLI(peer mesh.PeerID, hdr mesh.DatagramHeader, _ []byte) {
 	if b == nil || peer.IsZero() {
@@ -539,14 +654,7 @@ func (b *DesktopMeshBridge) handleInboundVideoNALU(peer mesh.PeerID, hdr mesh.Da
 		p := peer
 		reasm = mesh.NewDatagramReassembler(mesh.ReassemblerConfig{
 			OnPLI: func(displaySlot uint16, lostFrameID uint32, _ string) {
-				if b.ctx.Err() != nil {
-					return
-				}
-				go func() {
-					pctx, pcancel := context.WithTimeout(b.ctx, time.Second)
-					_ = b.node.SendVideoPLI(pctx, p, displaySlot, lostFrameID)
-					pcancel()
-				}()
+				b.sendThrottledVideoPLI(p, displaySlot, lostFrameID)
 			},
 		})
 		b.videoReasm[peer] = reasm
@@ -621,13 +729,8 @@ func (b *DesktopMeshBridge) handleInboundVideoNALU(peer mesh.PeerID, hdr mesh.Da
 				}
 			}
 		}
-		if dropped && b.ctx.Err() == nil && b.node != nil {
-			slot, fid, p := frame.DisplaySlot, frame.FrameID, peer
-			go func() {
-				pctx, pcancel := context.WithTimeout(b.ctx, time.Second)
-				_ = b.node.SendVideoPLI(pctx, p, slot, fid)
-				pcancel()
-			}()
+		if dropped {
+			b.sendThrottledVideoPLI(peer, frame.DisplaySlot, frame.FrameID)
 		}
 	}
 }
@@ -769,11 +872,12 @@ func (b *DesktopMeshBridge) Close() {
 	for _, in := range b.inputSess {
 		inputs = append(inputs, in)
 	}
-	b.inputSess, b.videoSubs, b.videoReasm, b.inputReasm = make(map[meshPeerSlotKey]*meshInputSession), make(map[meshPeerSlotKey]map[uint64]*meshVideoSubscriber), make(map[mesh.PeerID]*mesh.DatagramReassembler), make(map[mesh.PeerID]*mesh.DatagramReassembler)
+	b.inputSess, b.videoSubs, b.videoReasm, b.inputReasm, b.lastPLISent = make(map[meshPeerSlotKey]*meshInputSession), make(map[meshPeerSlotKey]map[uint64]*meshVideoSubscriber), make(map[mesh.PeerID]*mesh.DatagramReassembler), make(map[mesh.PeerID]*mesh.DatagramReassembler), make(map[meshPeerSlotKey]time.Time)
 	b.mu.Unlock()
 	if b.node != nil {
 		b.node.HandleStream(mesh.StreamDesktopVideo, nil)
 		b.node.HandleDatagram(mesh.DatagramVideoNALU, nil)
+		b.node.HandleDatagram(mesh.DatagramVideoFEC, nil)
 		b.node.HandleDatagram(mesh.DatagramInputEvent, nil)
 		b.node.HandleDatagram(mesh.DatagramVideoPLI, nil)
 	}

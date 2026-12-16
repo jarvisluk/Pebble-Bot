@@ -48,6 +48,23 @@ type peerDesktopMeshStopReq struct {
 	DisplaySlot uint16 `json:"displaySlot,omitempty"`
 	SessionID   string `json:"sessionId,omitempty"`
 }
+type peerDesktopMeshQoSReq struct {
+	PeerID        string  `json:"peerId,omitempty"`
+	Slot          string  `json:"slot,omitempty"`
+	DisplaySlot   uint16  `json:"displaySlot,omitempty"`
+	SessionID     string  `json:"sessionId,omitempty"`
+	RTTMs         float64 `json:"rttMs,omitempty"`
+	DecodeMs      float64 `json:"decodeMs,omitempty"`
+	DecodedFPS    float64 `json:"decodedFps,omitempty"`
+	DroppedFrames int     `json:"droppedFrames,omitempty"`
+	QueueDepth    int     `json:"queueDepth,omitempty"`
+}
+type peerDesktopMeshQoSResp struct {
+	OK          bool   `json:"ok"`
+	Preset      string `json:"preset,omitempty"`
+	BitrateKbps int    `json:"bitrateKbps,omitempty"`
+	Changed     bool   `json:"changed,omitempty"`
+}
 type peerDesktopMeshClipboardReq struct {
 	Action   string `json:"action"`
 	Slot     string `json:"slot,omitempty"`
@@ -168,6 +185,35 @@ func (s *HTTPServer) handlePeerDesktopMeshStop(w http.ResponseWriter, r *http.Re
 	}
 	bridge.StopVideoStreamSession(viewerPeer, displaySlot, strings.TrimSpace(req.SessionID))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+func (s *HTTPServer) handlePeerDesktopMeshQoS(w http.ResponseWriter, r *http.Request) {
+	bridge := s.DesktopMeshBridge()
+	if bridge == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]any{"error": "mesh desktop streaming is unavailable", "code": "mesh_desktop_unavailable"})
+		return
+	}
+	var req peerDesktopMeshQoSReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	viewerPeer, errStatus, errCode, errMsg := s.resolveRequestViewerMeshPeer(r, req.PeerID)
+	if errStatus != 0 {
+		writeJSON(w, errStatus, map[string]any{"error": errMsg, "code": errCode})
+		return
+	}
+	displaySlot := req.DisplaySlot
+	if displaySlot == 0 && strings.TrimSpace(req.Slot) != "" {
+		displaySlot = bridge.ResolveOrAssignDisplaySlot(req.Slot)
+	}
+	preset, kbps, changed, ok := bridge.ApplyVideoQoSFeedback(viewerPeer, displaySlot, strings.TrimSpace(req.SessionID), desktop.QoSFeedback{
+		RTTMs:         req.RTTMs,
+		DecodeMs:      req.DecodeMs,
+		DecodedFPS:    req.DecodedFPS,
+		DroppedFrames: req.DroppedFrames,
+		QueueDepth:    req.QueueDepth,
+	})
+	writeJSON(w, http.StatusOK, peerDesktopMeshQoSResp{OK: ok, Preset: preset, BitrateKbps: kbps, Changed: changed})
 }
 func (s *HTTPServer) handlePeerDesktopMeshClipboard(w http.ResponseWriter, r *http.Request) {
 	var req peerDesktopMeshClipboardReq
@@ -373,6 +419,45 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 	_ = mn.SendVideoPLI(pliCtx, remotePeer, displaySlot, 0)
 	pliCancel()
 	var paused atomic.Bool
+	qosCh := make(chan V2VideoClientMsg, 1)
+	var lastReasmDropped uint64
+	if st, ok := bridge.VideoReassemblerStats(remotePeer); ok {
+		lastReasmDropped = st.Dropped
+	}
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case msg := <-qosCh:
+				dropped := msg.DroppedFrames
+				if st, ok := bridge.VideoReassemblerStats(remotePeer); ok && st.Dropped > lastReasmDropped {
+					dropped += int(st.Dropped - lastReasmDropped)
+					lastReasmDropped = st.Dropped
+				}
+				var qosResp peerDesktopMeshQoSResp
+				qctx, qcancel := context.WithTimeout(ctx, 2*time.Second)
+				qerr := s.callPeerDesktopJSON(qctx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/qos", peerDesktopMeshQoSReq{
+					PeerID:        mn.PeerID().String(),
+					Slot:          spec.VirtualSlot,
+					DisplaySlot:   displaySlot,
+					SessionID:     sessionID,
+					RTTMs:         msg.RTTMs,
+					DecodeMs:      msg.DecodeMs,
+					DecodedFPS:    msg.DecodedFPS,
+					DroppedFrames: dropped,
+					QueueDepth:    msg.QueueDepth,
+				}, &qosResp)
+				qcancel()
+				if qerr == nil && qosResp.OK && qosResp.Changed && qosResp.Preset != "" {
+					_, qcfg := desktop.ResolveVideoPreset(qosResp.Preset)
+					kbps := qosResp.BitrateKbps
+					zzSet(kbps <= 0, &kbps, qcfg.BitrateKbps)
+					_ = pw.writeJSON(ctx, V2VideoQoSMsg{Type: "video_qos", StreamEpoch: 1, Preset: qosResp.Preset, FPS: qcfg.FPS, BitrateKbps: kbps})
+				}
+			}
+		}
+	}()
 	go func() {
 		defer cancel()
 		for {
@@ -408,6 +493,19 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 					kbps := updResp.BitrateKbps
 					zzSet(kbps <= 0, &kbps, ucfg.BitrateKbps)
 					_ = pw.writeJSON(ctx, V2VideoQoSMsg{Type: "video_qos", StreamEpoch: 1, Preset: updResp.Preset, FPS: ucfg.FPS, BitrateKbps: kbps})
+				}
+			case "qos_feedback":
+				select {
+				case qosCh <- msg:
+				default:
+					select {
+					case <-qosCh:
+					default:
+					}
+					select {
+					case qosCh <- msg:
+					default:
+					}
 				}
 			}
 		}

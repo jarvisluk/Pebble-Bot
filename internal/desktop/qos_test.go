@@ -275,3 +275,60 @@ func TestQoSControllerHEVCCellularPresetRecoveryAndGentleProxyBackoff(t *testing
 		}
 	}
 }
+func TestQoSControllerCellularUltraBoundsVsLANUltra(t *testing.T) {
+	t.Parallel()
+	if f, initK, c := PresetBitrateBoundsForTransport("ultra", TransportCellular); f != 8000 || initK != 18000 || c != 25000 {
+		t.Fatalf("cellular ultra bounds = (%d, %d, %d), want (8000, 18000, 25000)", f, initK, c)
+	}
+	if f, initK, c := PresetBitrateBoundsForTransport("ultra", TransportLAN); f != 10000 || initK != 30000 || c != 50000 {
+		t.Fatalf("LAN ultra bounds = (%d, %d, %d), want (10000, 30000, 50000)", f, initK, c)
+	}
+
+	cellNow := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	cellUltra := NewQoSController(QoSOptions{RequestedPreset: "ultra", Transport: TransportCellular, MaxViewportDim: 3840, Now: func() time.Time { return cellNow }})
+	if cellUltra.CurrentPreset() != "ultra" || cellUltra.CurrentBitrateKbps() != 18000 {
+		t.Fatalf("cellular ultra initial = (%s, %d), want (ultra, 18000)", cellUltra.CurrentPreset(), cellUltra.CurrentBitrateKbps())
+	}
+	_ = cellUltra.OnFrameWrite(10*time.Millisecond, true, 180_000)
+	for i := 0; i < 6; i++ {
+		cellNow = cellNow.Add(2100 * time.Millisecond)
+		_ = cellUltra.OnFrameWrite(8*time.Millisecond, false, 60_000)
+	}
+	if cellUltra.CurrentPreset() != "ultra" || cellUltra.CurrentBitrateKbps() != 25000 {
+		t.Fatalf("cellular ultra should cap ramp at 25000 kbps, got (%s, %d)", cellUltra.CurrentPreset(), cellUltra.CurrentBitrateKbps())
+	}
+	for i := 0; i < 10; i++ {
+		cellNow = cellNow.Add(1 * time.Second)
+		_ = cellUltra.OnClientFeedback(QoSFeedback{RTTMs: 650, DecodedFPS: 15, DroppedFrames: 10})
+	}
+	if cellUltra.CurrentPreset() != "ultra" || cellUltra.CurrentBitrateKbps() != 8000 {
+		t.Fatalf("cellular ultra should back off to floor 8000 kbps without preset drop, got (%s, %d)", cellUltra.CurrentPreset(), cellUltra.CurrentBitrateKbps())
+	}
+
+	lanNow := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	lanUltra := NewQoSController(QoSOptions{RequestedPreset: "ultra", Transport: TransportLAN, MaxViewportDim: 3840, Now: func() time.Time { return lanNow }})
+	if lanUltra.CurrentPreset() != "ultra" || lanUltra.CurrentBitrateKbps() != 30000 {
+		t.Fatalf("LAN ultra initial = (%s, %d), want (ultra, 30000)", lanUltra.CurrentPreset(), lanUltra.CurrentBitrateKbps())
+	}
+	_ = lanUltra.OnFrameWrite(5*time.Millisecond, true, 220_000)
+	for i := 0; i < 6; i++ {
+		lanNow = lanNow.Add(2100 * time.Millisecond)
+		_ = lanUltra.OnFrameWrite(4*time.Millisecond, false, 90_000)
+	}
+	if lanUltra.CurrentPreset() != "ultra" || lanUltra.CurrentBitrateKbps() != 50000 {
+		t.Fatalf("LAN ultra should ramp to 50000 kbps, got (%s, %d)", lanUltra.CurrentPreset(), lanUltra.CurrentBitrateKbps())
+	}
+	for i := 0; i < 10; i++ {
+		lanNow = lanNow.Add(1 * time.Second)
+		_ = lanUltra.OnClientFeedback(QoSFeedback{RTTMs: 650, DecodedFPS: 15, DroppedFrames: 10})
+	}
+	if lanUltra.CurrentPreset() != "ultra" || lanUltra.CurrentBitrateKbps() != 10000 {
+		t.Fatalf("LAN ultra should back off to floor 10000 kbps, got (%s, %d)", lanUltra.CurrentPreset(), lanUltra.CurrentBitrateKbps())
+	}
+
+	autoToUltra := NewQoSController(QoSOptions{RequestedPreset: "auto", Transport: TransportCellular, MaxViewportDim: 1920, Now: func() time.Time { return cellNow }})
+	act := autoToUltra.SetProfile("ultra", 3840)
+	if !act.PresetChanged || act.NewPreset != "ultra" || act.NewBitrateKbps != 18000 {
+		t.Fatalf("cellular SetProfile(ultra, 3840) = %+v, want preset=ultra bitrate=18000", act)
+	}
+}

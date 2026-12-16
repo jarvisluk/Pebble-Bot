@@ -154,7 +154,7 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
             else -> false
         }
     val displayMetrics = LocalView.current.resources.displayMetrics; val isCellularNet = store.isCellularNetwork()
-    val viewportCap = remember(displayMetrics.widthPixels, displayMetrics.heightPixels, isCellularNet) { val rawMax = maxOf(displayMetrics.widthPixels, displayMetrics.heightPixels).coerceIn(640, 2560); val rawMin = minOf(displayMetrics.widthPixels, displayMetrics.heightPixels).coerceIn(480, 1600); if (isCellularNet) { val cap = minOf(rawMax, 1920); cap to minOf(rawMin, 1080) } else { minOf(rawMax, 2560) to minOf(rawMin, 1600) } }
+    val viewportCap = remember(displayMetrics.widthPixels, displayMetrics.heightPixels, preset, isCellularNet) { resolveDesktopViewportCap(displayMetrics.widthPixels, displayMetrics.heightPixels, preset, isCellularNet) }
     val wsUrl = when {
         fsmSnap.tier == DesktopTransportTier.DEGRADED_POLLING -> ""
         fsmSnap.tier.isV2 -> store.makeDesktopV2VideoWsUrl(target = target, codec = fsmSnap.tier.codecParam, preset = preset, maxWidth = viewportCap.first, maxHeight = viewportCap.second, cellular = isCellularNet).orEmpty()

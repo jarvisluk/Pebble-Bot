@@ -65,6 +65,18 @@ func PresetBitrateBounds(preset string) (floorKbps, initialKbps, ceilingKbps int
 		return 1200, 4500, 9000
 	}
 }
+func PresetBitrateBoundsForTransport(preset string, transport TransportClass) (floorKbps, initialKbps, ceilingKbps int) {
+	floorKbps, initialKbps, ceilingKbps = PresetBitrateBounds(preset)
+	if transport == TransportCellular {
+		switch strings.ToLower(strings.TrimSpace(preset)) {
+		case "ultra":
+			return 8000, 18000, 25000
+		case "low":
+			floorKbps = 300
+		}
+	}
+	return floorKbps, initialKbps, ceilingKbps
+}
 func InitialAutoProfile(transport TransportClass, maxViewportDim int) (preset string, initialKbps int, maxPreset string, maxCeilingKbps int) {
 	switch transport {
 	case TransportCellular:
@@ -188,14 +200,13 @@ func (c *QoSController) applyProfileLocked(requestedPreset string, maxViewportDi
 	} else {
 		c.autoMode = false
 		resolved, _ := ResolveVideoPreset(want)
-		_, initKbps, ceilKbps := PresetBitrateBounds(resolved)
+		_, initKbps, ceilKbps := PresetBitrateBoundsForTransport(resolved, c.transport)
 		c.curPreset, c.maxPreset, c.curBitrateKbps, c.maxCeilingKbps = resolved, resolved, initKbps, ceilKbps
 	}
 	c.ewmaInit, c.ewmaWriteMs, c.consecutiveSlow, c.ewmaHighSince, c.atFloorSince, c.healthySince, c.lastRampAt, c.lastPresetChangeAt, c.idleResumeUntil = false, 0, 0, time.Time{}, time.Time{}, now, now, now, time.Time{}
 }
 func (c *QoSController) tierBoundsLocked() (floorKbps, initKbps, ceilKbps int) {
-	floorKbps, initKbps, ceilKbps = PresetBitrateBounds(c.curPreset)
-	zzSet(c.transport == TransportCellular && c.curPreset == "low", &floorKbps, 300)
+	floorKbps, initKbps, ceilKbps = PresetBitrateBoundsForTransport(c.curPreset, c.transport)
 	zzSet(c.maxCeilingKbps > 0 && ceilKbps > c.maxCeilingKbps, &ceilKbps, c.maxCeilingKbps)
 	initKbps, floorKbps = min(initKbps, ceilKbps), min(floorKbps, ceilKbps)
 	return floorKbps, initKbps, ceilKbps
