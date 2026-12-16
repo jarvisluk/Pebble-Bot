@@ -252,6 +252,7 @@ func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	svc.InvalidateManifestCache()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": rel, "conflictPath": conflict})
 }
 func (s *HTTPServer) handleSyncGitCheckpoint(w http.ResponseWriter, r *http.Request) {

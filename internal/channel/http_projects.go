@@ -94,7 +94,7 @@ func (s *HTTPServer) handleListProjects(w http.ResponseWriter, r *http.Request) 
 	if list == nil {
 		list = []hub.ProjectView{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"projects": list})
+	writeJSONWithETag(w, r, map[string]any{"projects": list})
 }
 func (s *HTTPServer) handleProjectMirrorDigests(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {

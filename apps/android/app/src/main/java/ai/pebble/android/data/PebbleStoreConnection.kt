@@ -158,11 +158,13 @@ internal suspend fun PebbleStore.connectUsingExistingTunnelImpl(
     inlineBootstrap: BootstrapResp? = null,
     onPhase: ((PairingPhase) -> Unit)? = null,
 ): Boolean {
+    val connectStartedAtMs = SystemClock.elapsedRealtime()
     connSeq += 1
     val seq = connSeq
     stream.stop()
     online = false
     usingStandby = false
+    bootstrapEtag = ""
     val targetScope = if (isEphemeralSession || profile.id == EPHEMERAL_SERVER_ID) null else "profile:${profile.id}"
     if (targetScope != activeCacheScope) { cancelAllPersistJobs(); bots = emptyList(); msgs.clear(); liveMessageIds.clear(); messageSyncSeq.clear(); loadingMessageBots = emptySet(); last.clear(); hydratedMessageBots.clear(); syncedMessageBots.clear(); messageEtags.clear(); commandsCache.clear(); tasksFetchedAtMs.clear(); ripplesFetchedAtMs.clear(); unread.clear(); tools.clear(); liveTurns.clear(); expandedReplyKeys.clear(); routines.clear(); tasks.clear(); taskEvents.clear(); taskFetchedSeq.clear(); taskTools.clear(); taskToolSeq.clear(); taskStreamText.clear(); ripples.clear(); ripplePosts.clear(); rippleEventSeq.clear(); cloneActivity.clear(); activeCacheScope = targetScope; if (targetScope != null) { prehydrateCachedScope(targetScope) } }
     connState = ConnState.CONNECTING; connError = ""; serverInfo = null; unsupportedCaps = emptySet(); dismissedCompatProto = 0; updateStatus = null; updateChecking = false; meshStatus = null; cacheWindowProfiles = emptyList(); activeCacheProbes = emptyList(); lastCacheProbeEvent = null; contextStats = null; localEmbedStatus = null; projects = emptyList(); projectStatuses.clear(); projectsLoading = false; projectsBusy = emptySet(); vaultStatus = null; vaultItems = emptyList(); vaultLoading = false
@@ -185,7 +187,7 @@ internal suspend fun PebbleStore.connectUsingExistingTunnelImpl(
             saveDirectMeshHintForProfile(learnedDirect, profile, matchedNorm.cleanAddress, true)
         }
         saveMeshEntryHints(boot?.meshEntryLinks, boot?.directMeshLink, profile)
-        finishConnectedProfile(norm = matchedNorm, url = tunnelUrl, tok = token, isStandby = false, data = data, boot = boot, nextScope = targetScope, seq = seq)
+        finishConnectedProfile(norm = matchedNorm, url = tunnelUrl, tok = token, isStandby = false, data = data, boot = boot, nextScope = targetScope, seq = seq, connectStartedAtMs = connectStartedAtMs)
         true
     } catch (ce: CancellationException) {
         throw ce
@@ -198,7 +200,8 @@ internal suspend fun PebbleStore.connectUsingExistingTunnelImpl(
     }
 }
 internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile, onPhase: ((PairingPhase) -> Unit)? = null) {
-    connSeq += 1; val seq = connSeq; stream.stop(); online = false; usingStandby = false; val targetScope = if (isEphemeralSession || profile.id == EPHEMERAL_SERVER_ID) null else "profile:${profile.id}"
+    val connectStartedAtMs = SystemClock.elapsedRealtime()
+    connSeq += 1; val seq = connSeq; stream.stop(); online = false; usingStandby = false; bootstrapEtag = ""; val targetScope = if (isEphemeralSession || profile.id == EPHEMERAL_SERVER_ID) null else "profile:${profile.id}"
     if (targetScope != activeCacheScope) { cancelAllPersistJobs(); bots = emptyList(); msgs.clear(); liveMessageIds.clear(); messageSyncSeq.clear(); loadingMessageBots = emptySet(); last.clear(); hydratedMessageBots.clear(); syncedMessageBots.clear(); messageEtags.clear(); commandsCache.clear(); tasksFetchedAtMs.clear(); ripplesFetchedAtMs.clear(); unread.clear(); tools.clear(); liveTurns.clear(); expandedReplyKeys.clear(); routines.clear(); tasks.clear(); taskEvents.clear(); taskFetchedSeq.clear(); taskTools.clear(); taskToolSeq.clear(); taskStreamText.clear(); ripples.clear(); ripplePosts.clear(); rippleEventSeq.clear(); cloneActivity.clear(); activeCacheScope = targetScope; if (targetScope != null) { prehydrateCachedScope(targetScope) } }
     connState = ConnState.CONNECTING; connError = ""; serverInfo = null; unsupportedCaps = emptySet(); dismissedCompatProto = 0; updateStatus = null; updateChecking = false; meshStatus = null; cacheWindowProfiles = emptyList(); activeCacheProbes = emptyList(); lastCacheProbeEvent = null; contextStats = null; localEmbedStatus = null; projects = emptyList(); projectStatuses.clear(); projectsLoading = false; projectsBusy = emptySet(); vaultStatus = null; vaultItems = emptyList(); vaultLoading = false
     onPhase?.invoke(PairingPhase.CONNECTING)
@@ -279,7 +282,7 @@ internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile, onPh
                     saveDirectMeshHintForProfile(learnedDirect, profile, winner.norm.cleanAddress, true)
                 }
                 saveMeshEntryHints(winner.boot?.meshEntryLinks, winner.boot?.directMeshLink, profile)
-                finishConnectedProfile(norm = winner.norm, url = winner.url, tok = winner.token, isStandby = winner.isStandby, data = winner.data, boot = winner.boot, nextScope = targetScope, seq = seq)
+                finishConnectedProfile(norm = winner.norm, url = winner.url, tok = winner.token, isStandby = winner.isStandby, data = winner.data, boot = winner.boot, nextScope = targetScope, seq = seq, connectStartedAtMs = connectStartedAtMs)
                 return
             } catch (ce: CancellationException) {
                 throw ce
@@ -312,6 +315,7 @@ internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile, onPh
 }
 private suspend fun PebbleStore.tryConnectRace(profile: ServerProfile, candidates: List<TunnelRaceCandidate>, directOnly: Boolean, seq: Int, onPhase: ((PairingPhase) -> Unit)? = null): Boolean {
     if (candidates.isEmpty()) return false
+    val connectStartedAtMs = SystemClock.elapsedRealtime()
     val nextScope = if (isEphemeralSession || profile.id == EPHEMERAL_SERVER_ID) null else "profile:${profile.id}"
     return try {
         val r = PebbleTunnel.startRace(
@@ -333,7 +337,7 @@ private suspend fun PebbleStore.tryConnectRace(profile: ServerProfile, candidate
             saveDirectMeshHintForProfile(learnedDirect, profile, matchedNorm.cleanAddress, true)
         }
         saveMeshEntryHints(boot?.meshEntryLinks, boot?.directMeshLink, profile)
-        finishConnectedProfile(norm = matchedNorm, url = r.url, tok = tok, isStandby = false, data = data, boot = boot, nextScope = nextScope, seq = seq)
+        finishConnectedProfile(norm = matchedNorm, url = r.url, tok = tok, isStandby = false, data = data, boot = boot, nextScope = nextScope, seq = seq, connectStartedAtMs = connectStartedAtMs)
         true
     } catch (ce: CancellationException) {
         throw ce
@@ -350,10 +354,13 @@ private suspend fun PebbleStore.fetchBootstrapOrBots(client: ApiClient, targetSc
         msgs[activeBot].orEmpty().lastOrNull { it.id.isNotEmpty() && !isSyntheticLocalMessage(it) }?.id.orEmpty()
     } else ""
     return try {
-        val boot = client.fetchBootstrap(activeBot = activeBot, messagesLimit = 200, activeBotEtag = etag, activeBotAfterId = afterId, fastTimeout = fastTimeout, lanProbeTimeout = lanProbeTimeout)
+        val res = client.fetchBootstrapConditional(activeBot = activeBot, messagesLimit = 200, activeBotEtag = etag, activeBotAfterId = afterId, ifNoneMatch = "", fastTimeout = fastTimeout, lanProbeTimeout = lanProbeTimeout) as ApiClient.BootstrapFetchResult.Modified
+        if (res.etag.isNotEmpty()) bootstrapEtag = res.etag
+        val boot = res.bootstrap
         BotsResp(bots = boot.bots, server = boot.server, botPreviewsIncluded = boot.botPreviewsIncluded) to boot
     } catch (e: HubException) {
         if (!e.isUnsupportedCapability) throw e
+        bootstrapEtag = ""
         client.call<BotsResp>("/api/bots", fastTimeout = fastTimeout, lanProbeTimeout = lanProbeTimeout) to null
     }
 }
@@ -524,7 +531,37 @@ private suspend fun PebbleStore.finishConnectedProfile(norm: NormalizedAddress, 
 internal suspend fun PebbleStore.resumeImpl() {
     val cur = activeServer ?: return; if (baseURL.isEmpty()) return; val url = baseURL; val tok = authToken; val seq = connSeq
     try {
-        val client = ApiClient(url, tok); val (d, boot) = fetchBootstrapOrBots(client, activeCacheScope, fastTimeout = true); if (seq != connSeq) return
+        val client = ApiClient(url, tok)
+        val cachedBootEtag = if (bots.isNotEmpty()) bootstrapEtag else ""
+        val (d, boot) = if (cachedBootEtag.isNotEmpty()) {
+            val activeBot = activeChat?.takeIf { it.isNotBlank() }
+            val msgEtag = if (activeBot != null) messageEtags[activeBot].orEmpty() else ""
+            val afterId = if (activeBot != null && msgEtag.isNotEmpty() && activeBot in hydratedMessageBots) {
+                msgs[activeBot].orEmpty().lastOrNull { it.id.isNotEmpty() && !isSyntheticLocalMessage(it) }?.id.orEmpty()
+            } else ""
+            try {
+                when (val res = client.fetchBootstrapConditional(activeBot = activeBot, messagesLimit = 200, activeBotEtag = msgEtag, activeBotAfterId = afterId, ifNoneMatch = cachedBootEtag, fastTimeout = true)) {
+                    is ApiClient.BootstrapFetchResult.NotModified -> {
+                        if (seq != connSeq) return
+                        if (res.etag.isNotEmpty()) bootstrapEtag = res.etag
+                        sseGen += 1; startStream(url, tok)
+                        return
+                    }
+                    is ApiClient.BootstrapFetchResult.Modified -> {
+                        if (res.etag.isNotEmpty()) bootstrapEtag = res.etag
+                        val b = res.bootstrap
+                        BotsResp(bots = b.bots, server = b.server, botPreviewsIncluded = b.botPreviewsIncluded) to b
+                    }
+                }
+            } catch (e: HubException) {
+                if (!e.isUnsupportedCapability) throw e
+                bootstrapEtag = ""
+                client.call<BotsResp>("/api/bots", fastTimeout = true) to null
+            }
+        } else {
+            fetchBootstrapOrBots(client, activeCacheScope, fastTimeout = true)
+        }
+        if (seq != connSeq) return
         val learnedDirect = boot?.directMeshLink.orEmpty().trim()
         if (learnedDirect.isNotEmpty()) {
             val addr = normalizeAddress(if (usingStandby) cur.standbyAddress.orEmpty().ifBlank { cur.address } else cur.address).cleanAddress
@@ -634,7 +671,7 @@ internal suspend fun PebbleStore.removeServerImpl(id: String) {
     scope.launch { chatCache.removeScope("profile:$id") }
     val removingActive = activeServerId == id; servers = list; if (removingActive) activeServerId = list.firstOrNull()?.id; persistServers(); if (!removingActive) return; clearActiveNotificationsAndService(); val next = list.firstOrNull()
     if (next != null) { connectProfile(next) } else {
-        connSeq += 1; sseGen += 1; cancelAllPersistJobs(); activeCacheScope = null; hydratedMessageBots.clear(); syncedMessageBots.clear(); messageEtags.clear(); commandsCache.clear(); tasksFetchedAtMs.clear(); ripplesFetchedAtMs.clear(); stream.stop(); PebbleTunnel.stop(); baseURL = ""; authToken = ""; bots = emptyList(); msgs.clear(); liveMessageIds.clear(); messageSyncSeq.clear(); loadingMessageBots = emptySet(); last.clear(); tools.clear(); liveTurns.clear(); expandedReplyKeys.clear(); tasks.clear(); taskEvents.clear(); taskFetchedSeq.clear(); taskTools.clear(); taskToolSeq.clear(); taskStreamText.clear(); cloneActivity.clear(); takeovers = emptyList(); questions = emptyList(); secrets = emptyList(); approvals = emptyList(); activeTakeoverIds.clear(); activeApprovalIds.clear(); serverInfo = null; unsupportedCaps = emptySet(); dismissedCompatProto = 0; updateStatus = null; updateChecking = false; cacheWindowProfiles = emptyList(); activeCacheProbes = emptyList(); lastCacheProbeEvent = null; contextStats = null; localEmbedStatus = null; projects = emptyList(); projectStatuses.clear(); projectsLoading = false; projectsBusy = emptySet(); vaultStatus = null; vaultItems = emptyList(); vaultLoading = false; pendingPinnedSync = null; pinnedSyncJob?.cancel(); pinnedSyncJob = null; settings = null; applyLocalBotListLayout(botListLayout.copy(pinnedIds = emptyList()), persist = false); connState = ConnState.IDLE; connError = ""; syncBackgroundService()
+        connSeq += 1; sseGen += 1; cancelAllPersistJobs(); activeCacheScope = null; hydratedMessageBots.clear(); syncedMessageBots.clear(); messageEtags.clear(); bootstrapEtag = ""; commandsCache.clear(); tasksFetchedAtMs.clear(); ripplesFetchedAtMs.clear(); stream.stop(); PebbleTunnel.stop(); baseURL = ""; authToken = ""; bots = emptyList(); msgs.clear(); liveMessageIds.clear(); messageSyncSeq.clear(); loadingMessageBots = emptySet(); last.clear(); tools.clear(); liveTurns.clear(); expandedReplyKeys.clear(); tasks.clear(); taskEvents.clear(); taskFetchedSeq.clear(); taskTools.clear(); taskToolSeq.clear(); taskStreamText.clear(); cloneActivity.clear(); takeovers = emptyList(); questions = emptyList(); secrets = emptyList(); approvals = emptyList(); activeTakeoverIds.clear(); activeApprovalIds.clear(); serverInfo = null; unsupportedCaps = emptySet(); dismissedCompatProto = 0; updateStatus = null; updateChecking = false; cacheWindowProfiles = emptyList(); activeCacheProbes = emptyList(); lastCacheProbeEvent = null; contextStats = null; localEmbedStatus = null; projects = emptyList(); projectStatuses.clear(); projectsLoading = false; projectsBusy = emptySet(); vaultStatus = null; vaultItems = emptyList(); vaultLoading = false; pendingPinnedSync = null; pinnedSyncJob?.cancel(); pinnedSyncJob = null; settings = null; applyLocalBotListLayout(botListLayout.copy(pinnedIds = emptyList()), persist = false); connState = ConnState.IDLE; connError = ""; syncBackgroundService()
     }
 }
 internal suspend fun PebbleStore.reconnectImpl() { activeServer?.let { connectProfile(it) } }

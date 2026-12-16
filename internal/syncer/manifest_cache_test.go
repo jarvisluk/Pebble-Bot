@@ -196,3 +196,38 @@ func TestIsSyncerPrecompressedPath(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildManifestCoalescedMicroCacheAndInvalidation(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	st := tbVal(state.NewStore(filepath.Join(root, "state", "hub.db")))(t)
+	defer st.Close()
+	abs1 := filepath.Join(root, "workspaces", "alpha", "one.md")
+	tbMust(t, os.MkdirAll(filepath.Dir(abs1), 0o755))
+	tbMust(t, os.WriteFile(abs1, []byte("first"), 0o644))
+	svc := NewWithStore(&config.HubConfig{ProjectRoot: root}, st)
+
+	m1, err := svc.BuildManifestCoalesced(root, st, false)
+	tbMust(t, err)
+	if len(m1.Files) != 1 {
+		t.Fatalf("expected 1 file, got %d", len(m1.Files))
+	}
+
+	// Sequential call within micro-cache window returns cached snapshot pointer.
+	m2, err := svc.BuildManifestCoalesced(root, st, false)
+	tbMust(t, err)
+	if m2 != m1 {
+		t.Fatalf("expected second sequential call within TTL to reuse cached manifest")
+	}
+
+	// Add a file and invalidate cache -> next call must rebuild and see 2 files.
+	abs2 := filepath.Join(root, "workspaces", "alpha", "two.md")
+	tbMust(t, os.WriteFile(abs2, []byte("second"), 0o644))
+	svc.InvalidateManifestCache()
+
+	m3, err := svc.BuildManifestCoalesced(root, st, false)
+	tbMust(t, err)
+	if m3 == m1 || len(m3.Files) != 2 {
+		t.Fatalf("expected invalidated manifest rebuild with 2 files, got samePtr=%v count=%d", m3 == m1, len(m3.Files))
+	}
+}
