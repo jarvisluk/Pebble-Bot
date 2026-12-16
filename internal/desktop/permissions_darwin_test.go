@@ -49,3 +49,19 @@ func TestFirstPendingRemotePermissionIDAndTCCServices(t *testing.T) {
 	tbGotEq(t, tccServiceForPermissionID("screen_recording"), "ScreenCapture", "tccServiceForPermissionID(screen_recording) = %q")
 	tbGotEq(t, tccServiceForPermissionID("automation"), "AppleEvents", "tccServiceForPermissionID(automation) = %q")
 }
+
+func BenchmarkPlatformPermissionsResponse(b *testing.B) {
+	ctx := b.Context()
+	// Warm up once
+	_ = platformPermissionsResponse(ctx)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = platformPermissionsResponse(ctx)
+	}
+}
+
+func BenchmarkDetectCurrentMacAppBundleInfo(b *testing.B) {
+	for i := 0; i < b.N; i++ {
+		_ = detectCurrentMacAppBundleInfo()
+	}
+}

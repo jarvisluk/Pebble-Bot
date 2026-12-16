@@ -83,8 +83,10 @@ const (
 	macPrivacyListenEvent   = "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
 	macPrivacyAutomation    = "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
 	macPrivacyAllFiles      = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
-	defaultMacAppBundleID   = "local.pebble.desktop"
-	macPermProbeCacheTTL    = 450 * time.Millisecond
+	defaultMacAppBundleID    = "local.pebble.desktop"
+	macPermProbeCacheTTL     = 1500 * time.Millisecond
+	macPermRespCacheTTL      = 300 * time.Millisecond
+	macSystemEventsWarmupTTL = 30 * time.Second
 )
 
 type macPermProbePayload struct {
@@ -99,13 +101,25 @@ type macAppBundleInfo struct {
 }
 
 var (
-	reCFBundleIDPlist = regexp.MustCompile(`(?s)<key>\s*CFBundleIdentifier\s*</key>\s*<string>\s*([A-Za-z0-9._-]+)\s*</string>`)
-	reSafeBundleID    = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
-	macPermProbeCache struct {
+	reCFBundleIDPlist    = regexp.MustCompile(`(?s)<key>\s*CFBundleIdentifier\s*</key>\s*<string>\s*([A-Za-z0-9._-]+)\s*</string>`)
+	reSafeBundleID       = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	currentMacBundleOnce sync.Once
+	currentMacBundleInfo macAppBundleInfo
+	macPermProbeCache    struct {
+		mu       sync.Mutex
+		checked  time.Time
+		payload  macPermProbePayload
+		valid    bool
+		inFlight bool
+	}
+	macPermRespCache struct {
 		mu      sync.Mutex
 		checked time.Time
-		payload macPermProbePayload
-		valid   bool
+		resp    *PermissionsResponse
+	}
+	macSystemEventsWarmup struct {
+		mu      sync.Mutex
+		lastRun time.Time
 	}
 	macPermPromptState struct {
 		mu     sync.Mutex
@@ -118,6 +132,10 @@ func invalidatePermissionProbeCache() {
 	macPermProbeCache.checked = time.Time{}
 	macPermProbeCache.valid = false
 	macPermProbeCache.mu.Unlock()
+	macPermRespCache.mu.Lock()
+	macPermRespCache.checked = time.Time{}
+	macPermRespCache.resp = nil
+	macPermRespCache.mu.Unlock()
 }
 func recordSessionPrompt(id string) int {
 	macPermPromptState.mu.Lock()
@@ -197,33 +215,41 @@ func detectMacAppBundleInfoFromPath(exePath string) macAppBundleInfo {
 	return macAppBundleInfo{Translocated: isTranslocatedOrReadOnlyVolumePath(exePath)}
 }
 func detectCurrentMacAppBundleInfo() macAppBundleInfo {
-	exe, err := os.Executable()
-	if err != nil {
-		return macAppBundleInfo{}
-	}
-	return detectMacAppBundleInfoFromPath(exe)
+	currentMacBundleOnce.Do(func() {
+		if exe, err := os.Executable(); err == nil {
+			currentMacBundleInfo = detectMacAppBundleInfoFromPath(exe)
+		}
+	})
+	return currentMacBundleInfo
 }
 func checkAutomationSystemEventsCode(ctx context.Context) int {
 	code := int(C.bhAutomationSystemEventsStatus(0))
 	if code != -600 {
 		return code
 	}
-	if ctx == nil {
-		ctx = context.Background()
+	macSystemEventsWarmup.mu.Lock()
+	shouldLaunch := time.Since(macSystemEventsWarmup.lastRun) >= macSystemEventsWarmupTTL
+	if shouldLaunch {
+		macSystemEventsWarmup.lastRun = time.Now()
 	}
-	wctx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
-	_ = exec.CommandContext(wctx, "/usr/bin/open", "-g", "-j", "-b", "com.apple.systemevents").Run()
-	cancel()
-	for i := 0; i < 4; i++ {
-		time.Sleep(35 * time.Millisecond)
-		if code = int(C.bhAutomationSystemEventsStatus(0)); code != -600 {
-			break
-		}
+	macSystemEventsWarmup.mu.Unlock()
+	if shouldLaunch {
+		go func() {
+			wctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+			defer cancel()
+			_ = exec.CommandContext(wctx, "/usr/bin/open", "-g", "-j", "-b", "com.apple.systemevents").Run()
+			invalidatePermissionProbeCache()
+		}()
 	}
 	return code
 }
 func runPlatformPermissionProbe(out io.Writer) int {
-	payload := macPermProbePayload{ScreenRecording: C.bhScreenRecordingGranted() == 1, Accessibility: C.bhAccessibilityGranted() == 1, Automation: checkAutomationSystemEventsCode(context.Background())}
+	// Only Screen Recording suffers from per-process SkyLight denial caching;
+	// AXIsProcessTrusted() is live in-process and Automation is queried directly.
+	payload := macPermProbePayload{
+		ScreenRecording: C.bhScreenRecordingGranted() == 1,
+		Accessibility:   C.bhAccessibilityGranted() == 1,
+	}
 	if err := json.NewEncoder(out).Encode(payload); err != nil {
 		return 1
 	}
@@ -256,10 +282,11 @@ func cachedFreshScreenRecordingGranted() bool {
 	return macPermProbeCache.valid && macPermProbeCache.payload.ScreenRecording
 }
 
-// probeFreshMacPermissions spawns a short-lived child process (`pebble __perm-probe`)
-// to read live TCC status without the long-lived daemon's per-process SkyLight/CoreGraphics
-// denial cache (notably CGPreflightScreenCaptureAccess).
-func probeFreshMacPermissions(ctx context.Context) (macPermProbePayload, bool) {
+// probeFreshMacPermissionsAsync returns the cached fresh TCC probe payload
+// immediately and triggers at most one background `pebble __perm-probe` child
+// process (singleflight) when the cache is cold or expired, so /control/permissions
+// never blocks 30-70ms on a subprocess cold-start.
+func probeFreshMacPermissionsAsync() (macPermProbePayload, bool) {
 	if os.Getenv("PEBBLE_PERM_PROBE_CHILD") == "1" {
 		return macPermProbePayload{}, false
 	}
@@ -268,33 +295,48 @@ func probeFreshMacPermissions(ctx context.Context) (macPermProbePayload, bool) {
 		return macPermProbePayload{}, false
 	}
 	macPermProbeCache.mu.Lock()
-	if macPermProbeCache.valid && time.Since(macPermProbeCache.checked) < macPermProbeCacheTTL {
-		p := macPermProbeCache.payload
-		macPermProbeCache.mu.Unlock()
-		return p, true
+	payload := macPermProbeCache.payload
+	valid := macPermProbeCache.valid
+	fresh := valid && time.Since(macPermProbeCache.checked) < macPermProbeCacheTTL
+	shouldSpawn := !fresh && !macPermProbeCache.inFlight
+	if shouldSpawn {
+		macPermProbeCache.inFlight = true
 	}
 	macPermProbeCache.mu.Unlock()
-	if ctx == nil {
-		ctx = context.Background()
+	if shouldSpawn {
+		go func(bin string) {
+			defer func() {
+				macPermProbeCache.mu.Lock()
+				macPermProbeCache.inFlight = false
+				macPermProbeCache.mu.Unlock()
+			}()
+			pctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+			defer cancel()
+			cmd := exec.CommandContext(pctx, bin, "__perm-probe")
+			cmd.Env = append(os.Environ(), "PEBBLE_PERM_PROBE_CHILD=1")
+			out, runErr := cmd.Output()
+			if runErr != nil {
+				return
+			}
+			parsed, ok := parsePermissionProbeOutput(out)
+			if !ok {
+				return
+			}
+			macPermProbeCache.mu.Lock()
+			changed := !macPermProbeCache.valid || macPermProbeCache.payload != parsed
+			macPermProbeCache.payload = parsed
+			macPermProbeCache.checked = time.Now()
+			macPermProbeCache.valid = true
+			macPermProbeCache.mu.Unlock()
+			if changed {
+				macPermRespCache.mu.Lock()
+				macPermRespCache.checked = time.Time{}
+				macPermRespCache.resp = nil
+				macPermRespCache.mu.Unlock()
+			}
+		}(exe)
 	}
-	pctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-	defer cancel()
-	cmd := exec.CommandContext(pctx, exe, "__perm-probe")
-	cmd.Env = append(os.Environ(), "PEBBLE_PERM_PROBE_CHILD=1")
-	out, err := cmd.Output()
-	if err != nil {
-		return macPermProbePayload{}, false
-	}
-	payload, ok := parsePermissionProbeOutput(out)
-	if !ok {
-		return macPermProbePayload{}, false
-	}
-	macPermProbeCache.mu.Lock()
-	macPermProbeCache.payload = payload
-	macPermProbeCache.checked = time.Now()
-	macPermProbeCache.valid = true
-	macPermProbeCache.mu.Unlock()
-	return payload, true
+	return payload, valid
 }
 func checkFullDiskAccessStatus() string {
 	home, err := os.UserHomeDir()
@@ -349,7 +391,26 @@ func platformPermissions(ctx context.Context) []PermissionItem {
 	}
 	return resp.Items
 }
+func clonePermissionsResponse(src *PermissionsResponse) *PermissionsResponse {
+	if src == nil {
+		return nil
+	}
+	cp := *src
+	if len(src.Items) > 0 {
+		cp.Items = make([]PermissionItem, len(src.Items))
+		copy(cp.Items, src.Items)
+	}
+	return &cp
+}
 func platformPermissionsResponse(ctx context.Context) *PermissionsResponse {
+	macPermRespCache.mu.Lock()
+	if macPermRespCache.resp != nil && time.Since(macPermRespCache.checked) < macPermRespCacheTTL {
+		cached := clonePermissionsResponse(macPermRespCache.resp)
+		macPermRespCache.mu.Unlock()
+		return cached
+	}
+	macPermRespCache.mu.Unlock()
+
 	inProcSR := C.bhScreenRecordingGranted() == 1
 	inProcAX := C.bhAccessibilityGranted() == 1
 	autoCode := checkAutomationSystemEventsCode(ctx)
@@ -357,18 +418,15 @@ func platformPermissionsResponse(ctx context.Context) *PermissionsResponse {
 	liveAX := inProcAX
 	srNeedsRestart := false
 	axNeedsRestart := false
-	if !inProcSR || !inProcAX {
-		if probe, ok := probeFreshMacPermissions(ctx); ok {
-			if !inProcSR && probe.ScreenRecording {
+	if !inProcSR {
+		if probe, ok := probeFreshMacPermissionsAsync(); ok {
+			if probe.ScreenRecording {
 				liveSR = true
 				srNeedsRestart = true
 			}
 			if !inProcAX && probe.Accessibility {
 				liveAX = true
 				axNeedsRestart = true
-			}
-			if autoCode != 0 && probe.Automation == 0 {
-				autoCode = 0
 			}
 		}
 	}
@@ -388,7 +446,12 @@ func platformPermissionsResponse(ctx context.Context) *PermissionsResponse {
 	fda := checkFullDiskAccessStatus()
 	bundle := detectCurrentMacAppBundleInfo()
 	items := []PermissionItem{{ID: "screen_recording", Name: "Screen Recording", Description: "Capture this device's desktop screen for live remote desktop preview.", Status: sr, CanPrompt: !liveSR, CanOpenSettings: true, NeedsRestart: srNeedsRestart}, {ID: "accessibility", Name: "Accessibility", Description: "Control mouse, scroll, keyboard shortcuts, and desktop windows remotely.", Status: ax, CanPrompt: !liveAX, CanOpenSettings: true, NeedsRestart: axNeedsRestart}, {ID: "automation", Name: "Automation (System Events)", Description: "Focus applications, list desktop windows, and run AppleScript automation.", Status: auto, CanPrompt: auto != "granted", CanOpenSettings: true}, {ID: "full_disk_access", Name: "Full Disk Access", Description: "Optional; access protected system directories or sandboxed app data.", Status: fda, CanPrompt: false, CanOpenSettings: true}}
-	return &PermissionsResponse{Platform: runtime.GOOS, Items: items, NeedsRestart: srNeedsRestart || axNeedsRestart, Translocated: bundle.Translocated, BundlePath: bundle.BundlePath}
+	resp := &PermissionsResponse{Platform: runtime.GOOS, Items: items, NeedsRestart: srNeedsRestart || axNeedsRestart, Translocated: bundle.Translocated, BundlePath: bundle.BundlePath}
+	macPermRespCache.mu.Lock()
+	macPermRespCache.resp = resp
+	macPermRespCache.checked = time.Now()
+	macPermRespCache.mu.Unlock()
+	return clonePermissionsResponse(resp)
 }
 func openMacSystemSettings(uri string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

@@ -55,6 +55,9 @@ final class PermissionDragGuidePanel {
     private var isProgrammaticMove = false
     private var isUpdatingFrame = false
     private var lastAnchorFrame: NSRect = .zero
+    private var cachedHeights: [String: CGFloat] = [:]
+    private var stationaryTicks = 0
+    private var currentPollInterval: TimeInterval = 0.5
     private(set) var activePermissionId: String = ""
 
     private init() {}
@@ -92,12 +95,16 @@ final class PermissionDragGuidePanel {
 
         let p = ensurePanel()
         installWorkspaceObserversIfNeeded()
+        stationaryTicks = 0
+        let hadCachedHeight = cachedHeights[currentLayoutKey()] != nil
         updatePanelFrameNow(panel: p, reposition: true)
         if shouldBeVisibleForFrontmostApp() {
             p.orderFrontRegardless()
         }
-        schedulePanelSizeUpdate()
-        startFollowTimer()
+        if !hadCachedHeight {
+            schedulePanelSizeUpdate()
+        }
+        startFollowTimer(interval: 0.5)
     }
 
     private func shouldBeVisibleForFrontmostApp() -> Bool {
@@ -149,6 +156,10 @@ final class PermissionDragGuidePanel {
             allowVisible = true
         }
         if allowVisible {
+            stationaryTicks = 0
+            if currentPollInterval != 0.5 {
+                startFollowTimer(interval: 0.5)
+            }
             if !p.isVisible {
                 p.orderFrontRegardless()
             }
@@ -215,10 +226,24 @@ final class PermissionDragGuidePanel {
         return p
     }
 
+    private func currentLayoutKey() -> String {
+        let item = PermissionsManager.shared.items.first { $0.id == activePermissionId }
+        let granted = item?.status == .granted
+        let needsRestart = item?.needsRestart == true
+        return "\(activePermissionId)|\(granted)|\(needsRestart)"
+    }
+
     private func computeTargetSize(hosting: NSHostingController<PermissionDragGuideContentView>) -> NSSize {
+        let key = currentLayoutKey()
+        if let cached = cachedHeights[key] {
+            return NSSize(width: Self.panelWidth, height: cached)
+        }
         let fitting = hosting.sizeThatFits(in: CGSize(width: Self.panelWidth, height: Self.maxPanelHeight))
         let rawH = fitting.height.isFinite ? ceil(fitting.height) : Self.minPanelHeight
         let clampedH = min(max(rawH, Self.minPanelHeight), Self.maxPanelHeight)
+        if !activePermissionId.isEmpty {
+            cachedHeights[key] = clampedH
+        }
         return NSSize(width: Self.panelWidth, height: clampedH)
     }
 
@@ -267,9 +292,10 @@ final class PermissionDragGuidePanel {
         panel?.orderOut(nil)
     }
 
-    private func startFollowTimer() {
+    private func startFollowTimer(interval: TimeInterval = 0.5) {
         followTimer?.invalidate()
-        followTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+        currentPollInterval = interval
+        followTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.tick()
             }
@@ -281,8 +307,8 @@ final class PermissionDragGuidePanel {
             dismiss()
             return
         }
-        let settingsRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: Self.systemSettingsBundleId).isEmpty
-        if settingsRunning {
+        let settingsApps = NSRunningApplication.runningApplications(withBundleIdentifier: Self.systemSettingsBundleId)
+        if !settingsApps.isEmpty {
             sawSystemSettings = true
         } else if sawSystemSettings {
             dismiss()
@@ -292,7 +318,8 @@ final class PermissionDragGuidePanel {
             return
         }
         if p.isVisible && !userMovedPanel {
-            repositionNearSystemSettingsAsync(panel: p)
+            let pids = Set(settingsApps.map { $0.processIdentifier })
+            repositionNearSystemSettingsAsync(panel: p, settingsPIDs: pids)
         }
         if let item = PermissionsManager.shared.items.first(where: { $0.id == activePermissionId }),
            item.status == .granted, !item.needsRestart {
@@ -306,8 +333,8 @@ final class PermissionDragGuidePanel {
         }
     }
 
-    private func repositionNearSystemSettingsAsync(panel: NSPanel) {
-        let settingsPIDs = Set(
+    private func repositionNearSystemSettingsAsync(panel: NSPanel, settingsPIDs: Set<pid_t>? = nil) {
+        let pids = settingsPIDs ?? Set(
             NSRunningApplication.runningApplications(withBundleIdentifier: Self.systemSettingsBundleId)
                 .map { $0.processIdentifier }
         )
@@ -315,9 +342,9 @@ final class PermissionDragGuidePanel {
         positionTask?.cancel()
         positionTask = Task { @MainActor [weak self] in
             let settingsRect: NSRect?
-            if !settingsPIDs.isEmpty, let primaryHeight {
+            if !pids.isEmpty, let primaryHeight {
                 settingsRect = await Task.detached(priority: .utility) {
-                    Self.findSystemSettingsWindowFrame(settingsPIDs: settingsPIDs, primaryHeight: primaryHeight)
+                    Self.findSystemSettingsWindowFrame(settingsPIDs: pids, primaryHeight: primaryHeight)
                 }.value
             } else {
                 settingsRect = nil
@@ -368,10 +395,19 @@ final class PermissionDragGuidePanel {
 
         let targetFrame = NSRect(origin: origin, size: size)
         if hypot(panel.frame.origin.x - targetFrame.origin.x, panel.frame.origin.y - targetFrame.origin.y) > 2 {
+            stationaryTicks = 0
+            if currentPollInterval != 0.5 {
+                startFollowTimer(interval: 0.5)
+            }
             lastAnchorFrame = targetFrame
             isProgrammaticMove = true
             panel.setFrameOrigin(origin)
             isProgrammaticMove = false
+        } else {
+            stationaryTicks += 1
+            if stationaryTicks >= 3 && currentPollInterval < 1.5 {
+                startFollowTimer(interval: 1.5)
+            }
         }
     }
 
@@ -417,6 +453,7 @@ private struct DraggableAppBundleIcon: NSViewRepresentable {
 private final class DraggableAppIconNSView: NSView, NSDraggingSource {
     private(set) var bundleURL: URL
     private let imageView = NSImageView()
+    private var cachedIcon: NSImage?
     private var mouseDownPoint: NSPoint?
     private var cursorPushed = false
 
@@ -445,6 +482,7 @@ private final class DraggableAppIconNSView: NSView, NSDraggingSource {
     private func refreshIcon() {
         let icon = NSWorkspace.shared.icon(forFile: bundleURL.path)
         icon.size = NSSize(width: 60, height: 60)
+        cachedIcon = icon
         imageView.image = icon
     }
 
@@ -492,7 +530,7 @@ private final class DraggableAppIconNSView: NSView, NSDraggingSource {
         popCursorIfNeeded()
 
         let item = NSDraggingItem(pasteboardWriter: bundleURL as NSURL)
-        let icon = NSWorkspace.shared.icon(forFile: bundleURL.path)
+        let icon = cachedIcon ?? NSWorkspace.shared.icon(forFile: bundleURL.path)
         icon.size = NSSize(width: 60, height: 60)
         item.setDraggingFrame(bounds, contents: icon)
         beginDraggingSession(with: [item], event: event, source: self)
