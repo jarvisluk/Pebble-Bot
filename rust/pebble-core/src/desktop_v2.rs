@@ -569,10 +569,14 @@ pub struct ReassemblerStats {
 #[derive(Debug)]
 struct PendingFrame {
     frag_count: u16,
-    parts: BTreeMap<u16, Vec<u8>>,
+    parts: Vec<Option<Vec<u8>>>,
+    received_count: usize,
     buffered_bytes: usize,
     last_frag_index: Option<u16>,
 }
+
+/// Alias matching callers referring to the Desktop v2 fragment reassembler.
+pub type DesktopV2Reassembler = NaluReassembler;
 
 /// Result of pushing a datagram fragment into `NaluReassembler`.
 #[derive(Debug, PartialEq, Eq)]
@@ -679,7 +683,7 @@ impl NaluReassembler {
             if existing.frag_count != hdr.frag_count {
                 return Err(DesktopV2Error::InvalidFragmentHeader);
             }
-            if existing.parts.contains_key(&hdr.frag_index) {
+            if existing.parts[hdr.frag_index as usize].is_some() {
                 self.stats.duplicate_fragments += 1;
                 return Ok(ReassembleOutcome::Ignored);
             }
@@ -743,7 +747,8 @@ impl NaluReassembler {
             .entry(hdr.frame_seq)
             .or_insert_with(|| PendingFrame {
                 frag_count: hdr.frag_count,
-                parts: BTreeMap::new(),
+                parts: vec![None; hdr.frag_count as usize],
+                received_count: 0,
                 buffered_bytes: 0,
                 last_frag_index: None,
             });
@@ -754,11 +759,12 @@ impl NaluReassembler {
             }
         }
         entry.last_frag_index = Some(hdr.frag_index);
-        entry.parts.insert(hdr.frag_index, payload.to_vec());
+        entry.parts[hdr.frag_index as usize] = Some(payload.to_vec());
+        entry.received_count += 1;
         entry.buffered_bytes = entry.buffered_bytes.saturating_add(payload.len());
         self.total_buffered_bytes = self.total_buffered_bytes.saturating_add(payload.len());
 
-        if entry.parts.len() < entry.frag_count as usize {
+        if entry.received_count < entry.frag_count as usize {
             return Ok(ReassembleOutcome::Pending {
                 needs_pli: dropped_any,
             });
@@ -771,7 +777,7 @@ impl NaluReassembler {
             .saturating_sub(completed.buffered_bytes);
 
         let mut total_len = 0usize;
-        for part in completed.parts.values() {
+        for part in completed.parts.iter().flatten() {
             total_len = total_len
                 .checked_add(part.len())
                 .ok_or(DesktopV2Error::BufferLimitExceeded {
@@ -787,7 +793,7 @@ impl NaluReassembler {
         }
 
         let mut assembled = Vec::with_capacity(total_len);
-        for part in completed.parts.into_values() {
+        for part in completed.parts.into_iter().flatten() {
             assembled.extend_from_slice(&part);
         }
 
@@ -1020,6 +1026,922 @@ pub fn decode_pli_datagram(data: &[u8]) -> Result<PliRequest, DesktopV2Error> {
         last_good_seq: u32::from_be_bytes([data[4], data[5], data[6], data[7]]),
         reason: PliReason::from_wire(data[8])?,
     })
+}
+
+// ---------------------------------------------------------------------------
+// Desktop Session FSM, Scroll Accumulator & Trackpad Cursor Math
+// (Ported from apps/apple/Pebble/DesktopV2Protocol.swift)
+// ---------------------------------------------------------------------------
+
+/// Timing & retry constants for `DesktopSessionFSM`.
+pub struct DesktopSessionTiming;
+
+impl DesktopSessionTiming {
+    pub const WS_CONNECT_TIMEOUT_MS: u64 = 5_000;
+    pub const FIRST_FRAME_WATCHDOG_MS: u64 = 4_000;
+    pub const PING_INTERVAL_MS: u64 = 5_000;
+    pub const PONG_TIMEOUT_MS: u64 = 15_000;
+    pub const RECONNECT_BACKOFF_MS: [u64; 5] = [500, 1_000, 2_000, 4_000, 8_000];
+    pub const RECONNECT_JITTER_FRACTION: f64 = 0.20;
+    pub const STREAMING_RESET_MS: i64 = 10_000;
+    pub const FRAME_POLL_TIMEOUT_MS: u64 = 10_000;
+    pub const FRAME_POLL_ERROR_THRESHOLD: u32 = 2;
+    pub const MAX_RECONNECT_BEFORE_STEP_DOWN: u32 = 3;
+    pub const MAX_TOTAL_RECONNECTS: u32 = 5;
+    pub const MAX_CONSECUTIVE_DECODE_FAILURES: u32 = 3;
+
+    pub fn backoff_delay_ms(attempt: u32, jitter_unit: f64) -> u64 {
+        let idx = (attempt as usize).min(Self::RECONNECT_BACKOFF_MS.len() - 1);
+        let base = Self::RECONNECT_BACKOFF_MS[idx] as f64;
+        let u = jitter_unit.clamp(-1.0, 1.0);
+        let jittered = (base * (1.0 + Self::RECONNECT_JITTER_FRACTION * u)).round();
+        (jittered.max(100.0)) as u64
+    }
+}
+
+/// Returns true for terminal desktop target errors that must not auto-retry.
+pub fn is_terminal_desktop_target_error(code: &str) -> bool {
+    matches!(
+        code.trim().to_ascii_lowercase().as_str(),
+        "target_offline"
+            | "peer_view_disabled"
+            | "unsupported_slot"
+            | "too_many_viewers"
+            | "self_control_blocked"
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopSessionState {
+    #[default]
+    Disconnected,
+    Connecting,
+    WaitingFirstFrame,
+    Streaming,
+    Reconnecting,
+    DegradedPolling,
+    Paused,
+    BlockedPermission,
+    Error,
+}
+
+impl DesktopSessionState {
+    pub fn has_active_overlay_cta(self) -> bool {
+        matches!(self, Self::Paused | Self::BlockedPermission | Self::Error)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DesktopTransportTier {
+    #[serde(rename = "v2-hevc")]
+    V2Hevc,
+    #[serde(rename = "v2-h264")]
+    V2H264,
+    #[serde(rename = "v2-jpeg")]
+    V2Jpeg,
+    #[serde(rename = "v1-hevc")]
+    V1Hevc,
+    #[serde(rename = "v1-h264")]
+    V1H264,
+    #[serde(rename = "degraded-polling")]
+    DegradedPolling,
+}
+
+impl DesktopTransportTier {
+    pub fn is_v2(self) -> bool {
+        matches!(self, Self::V2Hevc | Self::V2H264 | Self::V2Jpeg)
+    }
+
+    pub fn is_polling(self) -> bool {
+        self == Self::DegradedPolling
+    }
+
+    pub fn codec_query(self) -> &'static str {
+        match self {
+            Self::V2Hevc | Self::V1Hevc => "hevc",
+            Self::V2H264 | Self::V1H264 => "h264",
+            Self::V2Jpeg | Self::DegradedPolling => "jpeg",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopSessionCapabilities {
+    pub supports_v2: bool,
+    pub supports_v2_hevc: bool,
+    pub supports_v1_h264: bool,
+    pub supports_v1_hevc: bool,
+    pub is_local_target: bool,
+    pub client_hw_hevc: bool,
+    #[serde(default)]
+    pub supports_v2_remote_video: bool,
+}
+
+impl DesktopSessionCapabilities {
+    pub fn build_tier_ladder(&self) -> Vec<DesktopTransportTier> {
+        if self.supports_v2 {
+            if self.is_local_target || self.supports_v2_remote_video {
+                if self.supports_v2_hevc && self.client_hw_hevc {
+                    return vec![
+                        DesktopTransportTier::V2Hevc,
+                        DesktopTransportTier::V2H264,
+                        DesktopTransportTier::V2Jpeg,
+                        DesktopTransportTier::DegradedPolling,
+                    ];
+                }
+                return vec![
+                    DesktopTransportTier::V2H264,
+                    DesktopTransportTier::V2Jpeg,
+                    DesktopTransportTier::DegradedPolling,
+                ];
+            }
+            return vec![
+                DesktopTransportTier::V2Jpeg,
+                DesktopTransportTier::DegradedPolling,
+            ];
+        }
+        if self.is_local_target && self.supports_v1_h264 {
+            if self.supports_v1_hevc && self.client_hw_hevc {
+                return vec![
+                    DesktopTransportTier::V1Hevc,
+                    DesktopTransportTier::V1H264,
+                    DesktopTransportTier::DegradedPolling,
+                ];
+            }
+            return vec![
+                DesktopTransportTier::V1H264,
+                DesktopTransportTier::DegradedPolling,
+            ];
+        }
+        vec![DesktopTransportTier::DegradedPolling]
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DesktopSessionEvent {
+    Open {
+        capabilities: DesktopSessionCapabilities,
+    },
+    WsOpened {
+        attempt_id: u64,
+    },
+    WsConnectTimeout {
+        attempt_id: u64,
+    },
+    WsFailed {
+        attempt_id: u64,
+        code: String,
+        message: String,
+    },
+    FirstFrameRendered {
+        attempt_id: u64,
+        now_ms: i64,
+    },
+    FirstFrameTimeout {
+        attempt_id: u64,
+    },
+    DecoderFailed {
+        attempt_id: u64,
+        message: String,
+    },
+    StreamDropped {
+        attempt_id: u64,
+        code: String,
+        message: String,
+        now_ms: i64,
+    },
+    PongTimeout {
+        attempt_id: u64,
+        now_ms: i64,
+    },
+    ReconnectTimerFired {
+        attempt_id: u64,
+    },
+    PollFrameRendered {
+        attempt_id: u64,
+    },
+    PollError {
+        attempt_id: u64,
+        code: String,
+        message: String,
+    },
+    ServerError {
+        attempt_id: u64,
+        code: String,
+        message: String,
+        retryable: bool,
+    },
+    TargetStateChanged {
+        attempt_id: u64,
+        state: String,
+        code: String,
+        message: String,
+    },
+    StreamingHeartbeat {
+        attempt_id: u64,
+        now_ms: i64,
+    },
+    Pause,
+    Resume,
+    ManualRetry {
+        capabilities: DesktopSessionCapabilities,
+    },
+    SwitchCompat,
+    PermissionGranted {
+        capabilities: DesktopSessionCapabilities,
+    },
+    Disconnect,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DesktopSessionEffect {
+    StartVideoWs {
+        attempt_id: u64,
+        tier: DesktopTransportTier,
+        connect_timeout_ms: u64,
+    },
+    StartFirstFrameWatchdog {
+        attempt_id: u64,
+        timeout_ms: u64,
+    },
+    StartPolling {
+        attempt_id: u64,
+    },
+    ScheduleReconnect {
+        attempt_id: u64,
+        delay_ms: u64,
+    },
+    RequestKeyframe,
+    StopTransport,
+    CancelTimers,
+}
+
+/// Deterministic Desktop v2 streaming session state machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopSessionFSM {
+    pub state: DesktopSessionState,
+    pub attempt_id: u64,
+    pub ladder: Vec<DesktopTransportTier>,
+    pub tier_index: usize,
+    pub reconnect_attempts: u32,
+    pub total_reconnect_attempts: u32,
+    pub consecutive_decode_failures: u32,
+    pub consecutive_poll_errors: u32,
+    pub last_error_code: String,
+    pub last_error_message: String,
+    pub streaming_started_at_ms: Option<i64>,
+    pub has_rendered_frame_in_session: bool,
+}
+
+impl Default for DesktopSessionFSM {
+    fn default() -> Self {
+        Self {
+            state: DesktopSessionState::Disconnected,
+            attempt_id: 0,
+            ladder: vec![DesktopTransportTier::DegradedPolling],
+            tier_index: 0,
+            reconnect_attempts: 0,
+            total_reconnect_attempts: 0,
+            consecutive_decode_failures: 0,
+            consecutive_poll_errors: 0,
+            last_error_code: String::new(),
+            last_error_message: String::new(),
+            streaming_started_at_ms: None,
+            has_rendered_frame_in_session: false,
+        }
+    }
+}
+
+impl DesktopSessionFSM {
+    pub fn current_tier(&self) -> DesktopTransportTier {
+        self.ladder
+            .get(self.tier_index)
+            .copied()
+            .unwrap_or(DesktopTransportTier::DegradedPolling)
+    }
+
+    pub fn handle(
+        &mut self,
+        event: DesktopSessionEvent,
+        jitter_unit: f64,
+    ) -> Vec<DesktopSessionEffect> {
+        match event {
+            DesktopSessionEvent::Open { capabilities }
+            | DesktopSessionEvent::ManualRetry { capabilities } => self.start_fresh(capabilities),
+            DesktopSessionEvent::PermissionGranted { capabilities } => {
+                if !matches!(
+                    self.state,
+                    DesktopSessionState::BlockedPermission
+                        | DesktopSessionState::Error
+                        | DesktopSessionState::Disconnected
+                ) {
+                    return Vec::new();
+                }
+                self.start_fresh(capabilities)
+            }
+            DesktopSessionEvent::Disconnect => {
+                self.attempt_id = self.attempt_id.wrapping_add(1);
+                self.state = DesktopSessionState::Disconnected;
+                self.reconnect_attempts = 0;
+                self.total_reconnect_attempts = 0;
+                self.consecutive_decode_failures = 0;
+                self.consecutive_poll_errors = 0;
+                self.streaming_started_at_ms = None;
+                self.has_rendered_frame_in_session = false;
+                vec![
+                    DesktopSessionEffect::CancelTimers,
+                    DesktopSessionEffect::StopTransport,
+                ]
+            }
+            DesktopSessionEvent::Pause => {
+                if !matches!(
+                    self.state,
+                    DesktopSessionState::Streaming
+                        | DesktopSessionState::DegradedPolling
+                        | DesktopSessionState::Connecting
+                        | DesktopSessionState::WaitingFirstFrame
+                        | DesktopSessionState::Reconnecting
+                ) {
+                    return Vec::new();
+                }
+                self.attempt_id = self.attempt_id.wrapping_add(1);
+                self.state = DesktopSessionState::Paused;
+                self.streaming_started_at_ms = None;
+                vec![
+                    DesktopSessionEffect::CancelTimers,
+                    DesktopSessionEffect::StopTransport,
+                ]
+            }
+            DesktopSessionEvent::Resume => {
+                if self.state != DesktopSessionState::Paused {
+                    return Vec::new();
+                }
+                self.start_current_tier(self.has_rendered_frame_in_session)
+            }
+            DesktopSessionEvent::SwitchCompat => {
+                if !matches!(
+                    self.state,
+                    DesktopSessionState::Error
+                        | DesktopSessionState::Connecting
+                        | DesktopSessionState::WaitingFirstFrame
+                        | DesktopSessionState::Reconnecting
+                ) {
+                    return Vec::new();
+                }
+                self.attempt_id = self.attempt_id.wrapping_add(1);
+                if let Some(poll_idx) = self
+                    .ladder
+                    .iter()
+                    .position(|t| *t == DesktopTransportTier::DegradedPolling)
+                {
+                    self.tier_index = poll_idx;
+                } else {
+                    self.ladder.push(DesktopTransportTier::DegradedPolling);
+                    self.tier_index = self.ladder.len() - 1;
+                }
+                self.state = DesktopSessionState::DegradedPolling;
+                self.consecutive_poll_errors = 0;
+                self.last_error_code.clear();
+                self.last_error_message.clear();
+                self.streaming_started_at_ms = None;
+                vec![
+                    DesktopSessionEffect::CancelTimers,
+                    DesktopSessionEffect::StopTransport,
+                    DesktopSessionEffect::StartPolling {
+                        attempt_id: self.attempt_id,
+                    },
+                ]
+            }
+            DesktopSessionEvent::WsOpened { attempt_id } => {
+                if attempt_id != self.attempt_id {
+                    return Vec::new();
+                }
+                match self.state {
+                    DesktopSessionState::Connecting => {
+                        self.state = DesktopSessionState::WaitingFirstFrame;
+                        vec![DesktopSessionEffect::StartFirstFrameWatchdog {
+                            attempt_id,
+                            timeout_ms: DesktopSessionTiming::FIRST_FRAME_WATCHDOG_MS,
+                        }]
+                    }
+                    DesktopSessionState::Reconnecting => {
+                        vec![DesktopSessionEffect::StartFirstFrameWatchdog {
+                            attempt_id,
+                            timeout_ms: DesktopSessionTiming::FIRST_FRAME_WATCHDOG_MS,
+                        }]
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            DesktopSessionEvent::WsConnectTimeout { attempt_id } => {
+                if attempt_id != self.attempt_id {
+                    return Vec::new();
+                }
+                self.handle_transport_failure("stream_timeout", "", jitter_unit)
+            }
+            DesktopSessionEvent::WsFailed {
+                attempt_id,
+                code,
+                message,
+            } => {
+                if attempt_id != self.attempt_id {
+                    return Vec::new();
+                }
+                if code == "screen_recording_denied" {
+                    return self.enter_blocked_permission(&message);
+                }
+                if is_terminal_desktop_target_error(&code) {
+                    return self.enter_error(&code, &message);
+                }
+                let eff_code = if code.is_empty() {
+                    "stream_timeout"
+                } else {
+                    code.as_str()
+                };
+                self.handle_transport_failure(eff_code, &message, jitter_unit)
+            }
+            DesktopSessionEvent::FirstFrameRendered { attempt_id, now_ms } => {
+                if attempt_id != self.attempt_id
+                    || !matches!(
+                        self.state,
+                        DesktopSessionState::WaitingFirstFrame
+                            | DesktopSessionState::Connecting
+                            | DesktopSessionState::Reconnecting
+                            | DesktopSessionState::Streaming
+                    )
+                {
+                    return Vec::new();
+                }
+                let was_streaming = self.state == DesktopSessionState::Streaming;
+                self.state = DesktopSessionState::Streaming;
+                self.has_rendered_frame_in_session = true;
+                self.consecutive_decode_failures = 0;
+                self.consecutive_poll_errors = 0;
+                self.last_error_code.clear();
+                self.last_error_message.clear();
+                if !was_streaming {
+                    self.streaming_started_at_ms = Some(now_ms);
+                } else {
+                    self.maybe_reset_backoff_after_stability(now_ms);
+                }
+                vec![DesktopSessionEffect::CancelTimers]
+            }
+            DesktopSessionEvent::StreamingHeartbeat { attempt_id, now_ms } => {
+                if attempt_id != self.attempt_id || self.state != DesktopSessionState::Streaming {
+                    return Vec::new();
+                }
+                self.maybe_reset_backoff_after_stability(now_ms);
+                Vec::new()
+            }
+            DesktopSessionEvent::FirstFrameTimeout { attempt_id } => {
+                if attempt_id != self.attempt_id
+                    || !matches!(
+                        self.state,
+                        DesktopSessionState::WaitingFirstFrame
+                            | DesktopSessionState::Connecting
+                            | DesktopSessionState::Reconnecting
+                    )
+                {
+                    return Vec::new();
+                }
+                self.handle_transport_failure("stream_timeout", "", jitter_unit)
+            }
+            DesktopSessionEvent::DecoderFailed {
+                attempt_id,
+                message,
+            } => {
+                if attempt_id != self.attempt_id {
+                    return Vec::new();
+                }
+                if self.state == DesktopSessionState::Streaming {
+                    self.consecutive_decode_failures += 1;
+                    if self.consecutive_decode_failures
+                        < DesktopSessionTiming::MAX_CONSECUTIVE_DECODE_FAILURES
+                    {
+                        return vec![DesktopSessionEffect::RequestKeyframe];
+                    }
+                    self.consecutive_decode_failures = 0;
+                    return self.enter_reconnecting("decoder_failed", &message, None, jitter_unit);
+                }
+                if !matches!(
+                    self.state,
+                    DesktopSessionState::WaitingFirstFrame
+                        | DesktopSessionState::Connecting
+                        | DesktopSessionState::Reconnecting
+                ) {
+                    return Vec::new();
+                }
+                self.handle_transport_failure("decoder_failed", &message, jitter_unit)
+            }
+            DesktopSessionEvent::StreamDropped {
+                attempt_id,
+                code,
+                message,
+                now_ms,
+            } => {
+                if attempt_id != self.attempt_id {
+                    return Vec::new();
+                }
+                if code == "screen_recording_denied" {
+                    return self.enter_blocked_permission(&message);
+                }
+                if is_terminal_desktop_target_error(&code) {
+                    return self.enter_error(&code, &message);
+                }
+                if self.state == DesktopSessionState::Streaming {
+                    return self.enter_reconnecting(&code, &message, Some(now_ms), jitter_unit);
+                }
+                if matches!(
+                    self.state,
+                    DesktopSessionState::Connecting
+                        | DesktopSessionState::WaitingFirstFrame
+                        | DesktopSessionState::Reconnecting
+                ) {
+                    return self.handle_transport_failure(&code, &message, jitter_unit);
+                }
+                Vec::new()
+            }
+            DesktopSessionEvent::PongTimeout { attempt_id, now_ms } => {
+                if attempt_id != self.attempt_id {
+                    return Vec::new();
+                }
+                if self.state == DesktopSessionState::Streaming {
+                    return self.enter_reconnecting(
+                        "stream_timeout",
+                        "",
+                        Some(now_ms),
+                        jitter_unit,
+                    );
+                }
+                if matches!(
+                    self.state,
+                    DesktopSessionState::Connecting
+                        | DesktopSessionState::WaitingFirstFrame
+                        | DesktopSessionState::Reconnecting
+                ) {
+                    return self.handle_transport_failure("stream_timeout", "", jitter_unit);
+                }
+                Vec::new()
+            }
+            DesktopSessionEvent::ReconnectTimerFired { attempt_id } => {
+                if attempt_id != self.attempt_id || self.state != DesktopSessionState::Reconnecting
+                {
+                    return Vec::new();
+                }
+                vec![DesktopSessionEffect::StartVideoWs {
+                    attempt_id,
+                    tier: self.current_tier(),
+                    connect_timeout_ms: DesktopSessionTiming::WS_CONNECT_TIMEOUT_MS,
+                }]
+            }
+            DesktopSessionEvent::PollFrameRendered { attempt_id } => {
+                if attempt_id != self.attempt_id
+                    || self.state != DesktopSessionState::DegradedPolling
+                {
+                    return Vec::new();
+                }
+                self.consecutive_poll_errors = 0;
+                self.has_rendered_frame_in_session = true;
+                self.last_error_code.clear();
+                self.last_error_message.clear();
+                Vec::new()
+            }
+            DesktopSessionEvent::PollError {
+                attempt_id,
+                code,
+                message,
+            } => {
+                if attempt_id != self.attempt_id
+                    || self.state != DesktopSessionState::DegradedPolling
+                {
+                    return Vec::new();
+                }
+                if code == "screen_recording_denied" {
+                    return self.enter_blocked_permission(&message);
+                }
+                if is_terminal_desktop_target_error(&code) {
+                    return self.enter_error(&code, &message);
+                }
+                self.consecutive_poll_errors += 1;
+                if self.consecutive_poll_errors >= DesktopSessionTiming::FRAME_POLL_ERROR_THRESHOLD
+                {
+                    let eff_code = if code.is_empty() {
+                        "stream_timeout"
+                    } else {
+                        code.as_str()
+                    };
+                    return self.enter_error(eff_code, &message);
+                }
+                Vec::new()
+            }
+            DesktopSessionEvent::ServerError {
+                attempt_id,
+                code,
+                message,
+                retryable,
+            } => {
+                if attempt_id != self.attempt_id {
+                    return Vec::new();
+                }
+                if code == "screen_recording_denied" {
+                    return self.enter_blocked_permission(&message);
+                }
+                if !retryable || is_terminal_desktop_target_error(&code) {
+                    return self.enter_error(&code, &message);
+                }
+                if code == "capture_interrupted" && self.state == DesktopSessionState::Streaming {
+                    return self.enter_reconnecting(&code, &message, None, jitter_unit);
+                }
+                self.handle_transport_failure(&code, &message, jitter_unit)
+            }
+            DesktopSessionEvent::TargetStateChanged {
+                attempt_id,
+                state,
+                code,
+                message,
+            } => {
+                if attempt_id != self.attempt_id {
+                    return Vec::new();
+                }
+                let st = state.trim().to_ascii_lowercase();
+                if st == "permission_denied" || code == "screen_recording_denied" {
+                    return self.enter_blocked_permission(&message);
+                }
+                if matches!(st.as_str(), "offline" | "stopped" | "frozen") {
+                    let eff_code = if code.is_empty() {
+                        "target_offline"
+                    } else {
+                        code.as_str()
+                    };
+                    return self.enter_error(eff_code, &message);
+                }
+                Vec::new()
+            }
+        }
+    }
+
+    fn start_fresh(&mut self, capabilities: DesktopSessionCapabilities) -> Vec<DesktopSessionEffect> {
+        self.ladder = capabilities.build_tier_ladder();
+        self.tier_index = 0;
+        self.reconnect_attempts = 0;
+        self.total_reconnect_attempts = 0;
+        self.consecutive_decode_failures = 0;
+        self.consecutive_poll_errors = 0;
+        self.last_error_code.clear();
+        self.last_error_message.clear();
+        self.streaming_started_at_ms = None;
+        self.has_rendered_frame_in_session = false;
+        self.start_current_tier(false)
+    }
+
+    fn start_current_tier(&mut self, preserve_rendered_frame: bool) -> Vec<DesktopSessionEffect> {
+        self.attempt_id = self.attempt_id.wrapping_add(1);
+        let aid = self.attempt_id;
+        self.consecutive_decode_failures = 0;
+        self.consecutive_poll_errors = 0;
+        self.streaming_started_at_ms = None;
+        if !preserve_rendered_frame {
+            self.has_rendered_frame_in_session = false;
+        }
+        let tier = self.current_tier();
+        if tier.is_polling() {
+            self.state = DesktopSessionState::DegradedPolling;
+            return vec![
+                DesktopSessionEffect::CancelTimers,
+                DesktopSessionEffect::StopTransport,
+                DesktopSessionEffect::StartPolling { attempt_id: aid },
+            ];
+        }
+        self.state = DesktopSessionState::Connecting;
+        vec![
+            DesktopSessionEffect::CancelTimers,
+            DesktopSessionEffect::StopTransport,
+            DesktopSessionEffect::StartVideoWs {
+                attempt_id: aid,
+                tier,
+                connect_timeout_ms: DesktopSessionTiming::WS_CONNECT_TIMEOUT_MS,
+            },
+        ]
+    }
+
+    fn handle_transport_failure(
+        &mut self,
+        code: &str,
+        message: &str,
+        jitter_unit: f64,
+    ) -> Vec<DesktopSessionEffect> {
+        if self.state == DesktopSessionState::Reconnecting {
+            self.reconnect_attempts += 1;
+            self.total_reconnect_attempts += 1;
+            self.last_error_code = code.to_owned();
+            self.last_error_message = message.to_owned();
+            if self.total_reconnect_attempts >= DesktopSessionTiming::MAX_TOTAL_RECONNECTS {
+                let eff_code = if code.is_empty() {
+                    "stream_timeout"
+                } else {
+                    code
+                };
+                return self.enter_error(eff_code, message);
+            }
+            if self.reconnect_attempts >= DesktopSessionTiming::MAX_RECONNECT_BEFORE_STEP_DOWN {
+                self.reconnect_attempts = 0;
+                return self.step_down_tier(code, message);
+            }
+            self.attempt_id = self.attempt_id.wrapping_add(1);
+            let delay =
+                DesktopSessionTiming::backoff_delay_ms(self.total_reconnect_attempts, jitter_unit);
+            return vec![
+                DesktopSessionEffect::CancelTimers,
+                DesktopSessionEffect::StopTransport,
+                DesktopSessionEffect::ScheduleReconnect {
+                    attempt_id: self.attempt_id,
+                    delay_ms: delay,
+                },
+            ];
+        }
+        self.step_down_tier(code, message)
+    }
+
+    fn step_down_tier(&mut self, code: &str, message: &str) -> Vec<DesktopSessionEffect> {
+        self.last_error_code = code.to_owned();
+        self.last_error_message = message.to_owned();
+        if self.tier_index + 1 < self.ladder.len() {
+            self.tier_index += 1;
+            return self.start_current_tier(self.has_rendered_frame_in_session);
+        }
+        let eff_code = if code.is_empty() {
+            "stream_timeout"
+        } else {
+            code
+        };
+        self.enter_error(eff_code, message)
+    }
+
+    fn enter_reconnecting(
+        &mut self,
+        code: &str,
+        message: &str,
+        now_ms: Option<i64>,
+        jitter_unit: f64,
+    ) -> Vec<DesktopSessionEffect> {
+        if let Some(ts) = now_ms {
+            self.maybe_reset_backoff_after_stability(ts);
+        }
+        self.streaming_started_at_ms = None;
+        self.last_error_code = code.to_owned();
+        self.last_error_message = message.to_owned();
+        if self.total_reconnect_attempts >= DesktopSessionTiming::MAX_TOTAL_RECONNECTS {
+            let eff_code = if code.is_empty() {
+                "stream_timeout"
+            } else {
+                code
+            };
+            return self.enter_error(eff_code, message);
+        }
+        self.attempt_id = self.attempt_id.wrapping_add(1);
+        self.state = DesktopSessionState::Reconnecting;
+        let delay =
+            DesktopSessionTiming::backoff_delay_ms(self.total_reconnect_attempts, jitter_unit);
+        vec![
+            DesktopSessionEffect::CancelTimers,
+            DesktopSessionEffect::StopTransport,
+            DesktopSessionEffect::ScheduleReconnect {
+                attempt_id: self.attempt_id,
+                delay_ms: delay,
+            },
+        ]
+    }
+
+    fn enter_blocked_permission(&mut self, message: &str) -> Vec<DesktopSessionEffect> {
+        self.attempt_id = self.attempt_id.wrapping_add(1);
+        self.state = DesktopSessionState::BlockedPermission;
+        self.last_error_code = "screen_recording_denied".to_owned();
+        self.last_error_message = message.to_owned();
+        self.streaming_started_at_ms = None;
+        vec![
+            DesktopSessionEffect::CancelTimers,
+            DesktopSessionEffect::StopTransport,
+        ]
+    }
+
+    fn enter_error(&mut self, code: &str, message: &str) -> Vec<DesktopSessionEffect> {
+        self.attempt_id = self.attempt_id.wrapping_add(1);
+        self.state = DesktopSessionState::Error;
+        self.last_error_code = code.to_owned();
+        self.last_error_message = message.to_owned();
+        self.streaming_started_at_ms = None;
+        vec![
+            DesktopSessionEffect::CancelTimers,
+            DesktopSessionEffect::StopTransport,
+        ]
+    }
+
+    fn maybe_reset_backoff_after_stability(&mut self, now_ms: i64) {
+        if let Some(start) = self.streaming_started_at_ms {
+            if now_ms.saturating_sub(start) >= DesktopSessionTiming::STREAMING_RESET_MS {
+                self.reconnect_attempts = 0;
+                self.total_reconnect_attempts = 0;
+            }
+        }
+    }
+}
+
+/// Sub-pixel scroll accumulator matching `DesktopMacScrollAccumulator` in `DesktopV2Protocol.swift`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct DesktopMacScrollAccumulator {
+    remainder_x: f64,
+    remainder_y: f64,
+}
+
+impl DesktopMacScrollAccumulator {
+    pub const DISCRETE_LINE_PIXELS: f64 = 16.0;
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        self.remainder_x = 0.0;
+        self.remainder_y = 0.0;
+    }
+
+    pub fn consume(
+        &mut self,
+        scrolling_delta_x: f64,
+        scrolling_delta_y: f64,
+        has_precise_deltas: bool,
+    ) -> Option<(i32, i32)> {
+        let scale = if has_precise_deltas {
+            1.0
+        } else {
+            Self::DISCRETE_LINE_PIXELS
+        };
+        let delta_x = if scrolling_delta_x.is_finite() {
+            -scrolling_delta_x * scale
+        } else {
+            0.0
+        };
+        let delta_y = if scrolling_delta_y.is_finite() {
+            -scrolling_delta_y * scale
+        } else {
+            0.0
+        };
+        self.remainder_x += delta_x;
+        self.remainder_y += delta_y;
+        let step_x = self.remainder_x.trunc() as i32;
+        let step_y = self.remainder_y.trunc() as i32;
+        self.remainder_x -= f64::from(step_x);
+        self.remainder_y -= f64::from(step_y);
+        if step_x == 0 && step_y == 0 {
+            return None;
+        }
+        Some((step_x, step_y))
+    }
+}
+
+/// Velocity-accelerated normalized trackpad cursor step math matching `DesktopTrackpadCursorMath`.
+pub struct DesktopTrackpadCursorMath;
+
+impl DesktopTrackpadCursorMath {
+    #[allow(clippy::too_many_arguments)]
+    pub fn step(
+        nx: f64,
+        ny: f64,
+        dx: f64,
+        dy: f64,
+        content_width: f64,
+        content_height: f64,
+        viewport_scale: f64,
+        dt: Option<f64>,
+    ) -> (f64, f64) {
+        let w = content_width.max(40.0);
+        let h = content_height.max(40.0);
+        let clamped_dt = match dt {
+            Some(d) if d.is_finite() && d > 0.0 => d.clamp(0.004, 0.05),
+            _ => 1.0 / 60.0,
+        };
+        let velocity = dx.hypot(dy) / clamped_dt;
+        let gain = if velocity <= 80.0 {
+            1.0
+        } else if velocity < 400.0 {
+            1.0 + 0.6 * ((velocity - 80.0) / 320.0)
+        } else {
+            (1.6 + 0.6 * ((velocity - 400.0) / 400.0)).min(2.2)
+        };
+        let zoom_damping = if viewport_scale.is_finite() {
+            viewport_scale.max(1.0)
+        } else {
+            1.0
+        };
+        let next_nx = (nx + (dx * gain) / (w * zoom_damping)).clamp(0.0, 1.0);
+        let next_ny = (ny + (dy * gain) / (h * zoom_damping)).clamp(0.0, 1.0);
+        (next_nx, next_ny)
+    }
 }
 
 #[cfg(test)]
@@ -1308,5 +2230,148 @@ mod tests {
         };
         let pli_wire = encode_pli_datagram(&pli);
         assert_eq!(decode_pli_datagram(&pli_wire).expect("decode PLI"), pli);
+    }
+
+    #[test]
+    fn desktop_session_fsm_ladder_watchdog_decode_failures_and_terminal_states() {
+        let caps = DesktopSessionCapabilities {
+            supports_v2: true,
+            supports_v2_hevc: true,
+            supports_v1_h264: true,
+            supports_v1_hevc: true,
+            is_local_target: true,
+            client_hw_hevc: true,
+            supports_v2_remote_video: false,
+        };
+        assert_eq!(
+            caps.build_tier_ladder(),
+            vec![
+                DesktopTransportTier::V2Hevc,
+                DesktopTransportTier::V2H264,
+                DesktopTransportTier::V2Jpeg,
+                DesktopTransportTier::DegradedPolling,
+            ]
+        );
+
+        let mut fsm = DesktopSessionFSM::default();
+        let eff = fsm.handle(DesktopSessionEvent::Open { capabilities: caps }, 0.0);
+        assert_eq!(fsm.state, DesktopSessionState::Connecting);
+        assert_eq!(fsm.current_tier(), DesktopTransportTier::V2Hevc);
+        let aid = fsm.attempt_id;
+        assert!(eff.contains(&DesktopSessionEffect::StartVideoWs {
+            attempt_id: aid,
+            tier: DesktopTransportTier::V2Hevc,
+            connect_timeout_ms: DesktopSessionTiming::WS_CONNECT_TIMEOUT_MS,
+        }));
+
+        // WS opened -> WaitingFirstFrame + 4s first-frame watchdog
+        let eff = fsm.handle(DesktopSessionEvent::WsOpened { attempt_id: aid }, 0.0);
+        assert_eq!(fsm.state, DesktopSessionState::WaitingFirstFrame);
+        assert_eq!(
+            eff,
+            vec![DesktopSessionEffect::StartFirstFrameWatchdog {
+                attempt_id: aid,
+                timeout_ms: DesktopSessionTiming::FIRST_FRAME_WATCHDOG_MS,
+            }]
+        );
+
+        // First-frame timeout steps down HEVC -> H264 -> JPEG -> DegradedPolling
+        let _ = fsm.handle(DesktopSessionEvent::FirstFrameTimeout { attempt_id: aid }, 0.0);
+        assert_eq!(fsm.current_tier(), DesktopTransportTier::V2H264);
+        let aid2 = fsm.attempt_id;
+        let _ = fsm.handle(DesktopSessionEvent::WsOpened { attempt_id: aid2 }, 0.0);
+        let eff = fsm.handle(
+            DesktopSessionEvent::FirstFrameRendered {
+                attempt_id: aid2,
+                now_ms: 1_000,
+            },
+            0.0,
+        );
+        assert_eq!(fsm.state, DesktopSessionState::Streaming);
+        assert_eq!(eff, vec![DesktopSessionEffect::CancelTimers]);
+
+        // 3 consecutive decode failures: first 2 emit RequestKeyframe (PLI), 3rd enters Reconnecting
+        assert_eq!(
+            fsm.handle(
+                DesktopSessionEvent::DecoderFailed {
+                    attempt_id: aid2,
+                    message: "err1".into(),
+                },
+                0.0
+            ),
+            vec![DesktopSessionEffect::RequestKeyframe]
+        );
+        assert_eq!(
+            fsm.handle(
+                DesktopSessionEvent::DecoderFailed {
+                    attempt_id: aid2,
+                    message: "err2".into(),
+                },
+                0.0
+            ),
+            vec![DesktopSessionEffect::RequestKeyframe]
+        );
+        let eff3 = fsm.handle(
+            DesktopSessionEvent::DecoderFailed {
+                attempt_id: aid2,
+                message: "err3".into(),
+            },
+            0.0,
+        );
+        assert_eq!(fsm.state, DesktopSessionState::Reconnecting);
+        assert!(eff3.iter().any(|e| matches!(e, DesktopSessionEffect::ScheduleReconnect { .. })));
+
+        // Permission denied -> BlockedPermission
+        let aid3 = fsm.attempt_id;
+        let _ = fsm.handle(
+            DesktopSessionEvent::ServerError {
+                attempt_id: aid3,
+                code: "screen_recording_denied".into(),
+                message: "no permission".into(),
+                retryable: true,
+            },
+            0.0,
+        );
+        assert_eq!(fsm.state, DesktopSessionState::BlockedPermission);
+        assert!(fsm.state.has_active_overlay_cta());
+
+        // PermissionGranted restarts fresh
+        let _ = fsm.handle(DesktopSessionEvent::PermissionGranted { capabilities: caps }, 0.0);
+        assert_eq!(fsm.state, DesktopSessionState::Connecting);
+
+        // Terminal target error -> Error immediately without step-down
+        let aid4 = fsm.attempt_id;
+        let _ = fsm.handle(
+            DesktopSessionEvent::WsFailed {
+                attempt_id: aid4,
+                code: "target_offline".into(),
+                message: "offline".into(),
+            },
+            0.0,
+        );
+        assert_eq!(fsm.state, DesktopSessionState::Error);
+        assert_eq!(fsm.last_error_code, "target_offline");
+    }
+
+    #[test]
+    fn scroll_accumulator_and_trackpad_cursor_math_match_swift() {
+        let mut acc = DesktopMacScrollAccumulator::new();
+        // Sub-pixel precise deltas accumulate until >= 1.0
+        assert_eq!(acc.consume(0.4, -0.6, true), None);
+        assert_eq!(acc.consume(0.4, -0.6, true), Some((0, 1)));
+        // Discrete line deltas scale by 16.0 and invert sign
+        acc.reset();
+        assert_eq!(acc.consume(0.0, 2.0, false), Some((0, -32)));
+        assert_eq!(acc.consume(f64::NAN, f64::INFINITY, true), None);
+
+        // Low velocity (<= 80 px/s): gain = 1.0
+        let (nx, ny) = DesktopTrackpadCursorMath::step(0.5, 0.5, 1.0, 0.0, 100.0, 100.0, 1.0, Some(1.0 / 60.0));
+        assert!((nx - 0.51).abs() < 1e-9);
+        assert!((ny - 0.5).abs() < 1e-9);
+
+        // High velocity clamps gain at 2.2 and output to [0.0, 1.0]
+        let (nx_hi, ny_hi) = DesktopTrackpadCursorMath::step(0.95, 0.05, 100.0, -100.0, 100.0, 100.0, 1.0, Some(0.01));
+        assert_eq!(nx_hi, 1.0);
+        assert_eq!(ny_hi, 0.0);
     }
 }

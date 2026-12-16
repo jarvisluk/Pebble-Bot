@@ -3,18 +3,40 @@ package desktop
 import (
 	"bufio"
 	"context"
-	"encoding/base64"
+	"crypto/rand"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
 )
 
-const maxRustRPCResponseBytes = 32 * 1024 * 1024
+const (
+	maxRustRPCResponseBytes = 32 * 1024 * 1024
+	pbv1Magic               = "PBV1"
+	pbv1StatusOK            = 0x00
+	pbv1StatusErr           = 0x01
+	pbv1MetaLen             = 29
+	pbv1FlagEmitConfig      = 0x01
+	pbv1FlagIsHEVC          = 0x02
+	pbv1FlagAVCCMode        = 0x04
+	desktopAuthTokenEnv     = "PEBBLE_DESKTOPD_AUTH_TOKEN"
+)
+
+// GenerateDesktopAuthToken generates a cryptographically random 32-byte hex IPC auth token.
+func GenerateDesktopAuthToken() (string, error) {
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("generate pebble-desktopd auth token: %w", err)
+	}
+	return hex.EncodeToString(raw[:]), nil
+}
 
 type RustPingResult struct {
 	Pong     bool   `json:"pong"`
@@ -32,6 +54,13 @@ type RustDisplayInfo struct {
 	LogicalY      float64 `json:"logical_y"`
 	LogicalWidth  float64 `json:"logical_width"`
 	LogicalHeight float64 `json:"logical_height"`
+}
+
+type RustDisplayBounds struct {
+	X      float64 `json:"x"`
+	Y      float64 `json:"y"`
+	Width  float64 `json:"width"`
+	Height float64 `json:"height"`
 }
 
 type RustNaluSummary struct {
@@ -54,6 +83,8 @@ type RustFragmentNALURequest struct {
 	LogicalX   int16
 	LogicalY   int16
 	EmitConfig bool
+	IsHEVC     bool
+	AVCCMode   bool
 }
 
 type RustFragmentPacket struct {
@@ -66,25 +97,28 @@ type RustFragmentPacket struct {
 	FragmentIndex int    `json:"fragment_index"`
 	FragmentCount int    `json:"fragment_count"`
 	PayloadLen    int    `json:"payload_len"`
-	WireB64       string `json:"wire_b64"`
+	WireB64       string `json:"wire_b64,omitempty"`
 	WireBytes     []byte `json:"-"`
 }
 
 type RustFragmentNALUResult struct {
-	Nalus       []RustNaluSummary    `json:"nalus"`
+	Nalus       []RustNaluSummary    `json:"nalus,omitempty"`
 	CodecString string               `json:"codec_string,omitempty"`
 	Packets     []RustFragmentPacket `json:"packets"`
 }
 
 type RustQoSStepRequest struct {
+	SessionID        string   `json:"session_id,omitempty"`
 	Reset            bool     `json:"reset,omitempty"`
 	Transport        string   `json:"transport,omitempty"`
 	RequestedPreset  string   `json:"requested_preset,omitempty"`
 	MaxViewportDim   uint32   `json:"max_viewport_dim,omitempty"`
+	SourceMaxDim     uint32   `json:"source_max_dim,omitempty"`
 	NowMs            uint64   `json:"now_ms"`
 	WriteMs          *float64 `json:"write_ms,omitempty"`
 	FrameBytes       *uint32  `json:"frame_bytes,omitempty"`
 	IsKeyframe       bool     `json:"is_keyframe,omitempty"`
+	IdleHeartbeat    bool     `json:"idle_heartbeat,omitempty"`
 	RTTMs            *float64 `json:"rtt_ms,omitempty"`
 	DecodedFPS       *float64 `json:"decoded_fps,omitempty"`
 	DroppedFrames    *uint32  `json:"dropped_frames,omitempty"`
@@ -107,14 +141,20 @@ type RustQoSStepResult struct {
 }
 
 type RustInjectHIDRequest struct {
-	Kind       string   `json:"kind"`
-	X          *float64 `json:"x,omitempty"`
-	Y          *float64 `json:"y,omitempty"`
-	Button     string   `json:"button,omitempty"`
-	ClickCount uint32   `json:"click_count,omitempty"`
-	KeyCode    *uint16  `json:"key_code,omitempty"`
-	Flags      uint64   `json:"flags,omitempty"`
-	DryRun     bool     `json:"dry_run"`
+	Kind       string             `json:"kind"`
+	X          *float64           `json:"x,omitempty"`
+	Y          *float64           `json:"y,omitempty"`
+	NX         *float64           `json:"nx,omitempty"`
+	NY         *float64           `json:"ny,omitempty"`
+	Bounds     *RustDisplayBounds `json:"bounds,omitempty"`
+	DX         *int32             `json:"dx,omitempty"`
+	DY         *int32             `json:"dy,omitempty"`
+	Text       string             `json:"text,omitempty"`
+	Button     string             `json:"button,omitempty"`
+	ClickCount uint32             `json:"click_count,omitempty"`
+	KeyCode    *uint16            `json:"key_code,omitempty"`
+	Flags      uint64             `json:"flags,omitempty"`
+	DryRun     bool               `json:"dry_run"`
 }
 
 type RustInjectHIDResult struct {
@@ -126,9 +166,10 @@ type RustInjectHIDResult struct {
 }
 
 type rustRPCRequest struct {
-	ID     uint64 `json:"id"`
-	Method string `json:"method"`
-	Params any    `json:"params,omitempty"`
+	ID        uint64 `json:"id"`
+	AuthToken string `json:"auth_token,omitempty"`
+	Method    string `json:"method"`
+	Params    any    `json:"params,omitempty"`
 }
 
 type rustRPCResponse struct {
@@ -138,18 +179,33 @@ type rustRPCResponse struct {
 	Error  string          `json:"error,omitempty"`
 }
 
-// RustDesktopClient communicates with the pebble-desktopd sidecar over a Unix domain socket
-// using newline-delimited JSON-RPC.
+// RustDesktopClient communicates with the pebble-desktopd sidecar over dedicated
+// Unix domain socket channels: a control channel for low-latency JSON-RPC
+// (InjectHID/QoSStep/ListDisplays/Ping/Shutdown) and a separate binary PBV1
+// video channel for zero-Base64 FragmentNALU calls.
 type RustDesktopClient struct {
-	callMu sync.Mutex
-	connMu sync.Mutex
-	conn   net.Conn
-	reader *bufio.Reader
+	authToken string
+
+	controlMu sync.Mutex
+	videoMu   sync.Mutex
+
+	connMu        sync.Mutex
+	controlConn   net.Conn
+	controlReader *bufio.Reader
+	videoConn     net.Conn
+	videoReader   *bufio.Reader
+
 	nextID atomic.Uint64
 	closed atomic.Bool
 }
 
+// DialRustDesktop connects to pebble-desktopd using PEBBLE_DESKTOPD_AUTH_TOKEN from the environment.
 func DialRustDesktop(ctx context.Context, socketPath string) (*RustDesktopClient, error) {
+	return DialRustDesktopWithToken(ctx, socketPath, os.Getenv(desktopAuthTokenEnv))
+}
+
+// DialRustDesktopWithToken connects both control and binary video Unix channels to pebble-desktopd.
+func DialRustDesktopWithToken(ctx context.Context, socketPath, authToken string) (*RustDesktopClient, error) {
 	if socketPath == "" {
 		return nil, errors.New("pebble-desktopd socket path is empty")
 	}
@@ -157,13 +213,21 @@ func DialRustDesktop(ctx context.Context, socketPath string) (*RustDesktopClient
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
 		d.Timeout = 5 * time.Second
 	}
-	conn, err := d.DialContext(ctx, "unix", socketPath)
+	ctrlConn, err := d.DialContext(ctx, "unix", socketPath)
 	if err != nil {
-		return nil, fmt.Errorf("dial pebble-desktopd unix socket %q: %w", socketPath, err)
+		return nil, fmt.Errorf("dial pebble-desktopd control unix socket %q: %w", socketPath, err)
+	}
+	vidConn, err := d.DialContext(ctx, "unix", socketPath)
+	if err != nil {
+		_ = ctrlConn.Close()
+		return nil, fmt.Errorf("dial pebble-desktopd video unix socket %q: %w", socketPath, err)
 	}
 	return &RustDesktopClient{
-		conn:   conn,
-		reader: bufio.NewReaderSize(conn, 64*1024),
+		authToken:     authToken,
+		controlConn:   ctrlConn,
+		controlReader: bufio.NewReaderSize(ctrlConn, 64*1024),
+		videoConn:     vidConn,
+		videoReader:   bufio.NewReaderSize(vidConn, 128*1024),
 	}, nil
 }
 
@@ -185,9 +249,18 @@ func readBoundedLine(r *bufio.Reader, maxBytes int) ([]byte, error) {
 	}
 }
 
-func (c *RustDesktopClient) interruptIO() {
+func (c *RustDesktopClient) interruptControlIO() {
 	c.connMu.Lock()
-	conn := c.conn
+	conn := c.controlConn
+	c.connMu.Unlock()
+	if conn != nil {
+		_ = conn.SetDeadline(time.Now())
+	}
+}
+
+func (c *RustDesktopClient) interruptVideoIO() {
+	c.connMu.Lock()
+	conn := c.videoConn
 	c.connMu.Unlock()
 	if conn != nil {
 		_ = conn.SetDeadline(time.Now())
@@ -202,8 +275,8 @@ func (c *RustDesktopClient) call(ctx context.Context, method string, params any,
 		return errors.New("rust desktop client is closed")
 	}
 
-	c.callMu.Lock()
-	defer c.callMu.Unlock()
+	c.controlMu.Lock()
+	defer c.controlMu.Unlock()
 
 	if c.closed.Load() {
 		return errors.New("rust desktop client is closed")
@@ -213,9 +286,10 @@ func (c *RustDesktopClient) call(ctx context.Context, method string, params any,
 	}
 
 	c.connMu.Lock()
-	conn := c.conn
+	conn := c.controlConn
+	reader := c.controlReader
 	c.connMu.Unlock()
-	if conn == nil {
+	if conn == nil || reader == nil {
 		return errors.New("rust desktop client is closed")
 	}
 
@@ -225,7 +299,7 @@ func (c *RustDesktopClient) call(ctx context.Context, method string, params any,
 		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
 	}
 	stopCancel := context.AfterFunc(ctx, func() {
-		c.interruptIO()
+		c.interruptControlIO()
 	})
 	defer func() {
 		stopCancel()
@@ -236,9 +310,10 @@ func (c *RustDesktopClient) call(ctx context.Context, method string, params any,
 
 	reqID := c.nextID.Add(1)
 	wireReq, err := json.Marshal(rustRPCRequest{
-		ID:     reqID,
-		Method: method,
-		Params: params,
+		ID:        reqID,
+		AuthToken: c.authToken,
+		Method:    method,
+		Params:    params,
 	})
 	if err != nil {
 		return fmt.Errorf("marshal rpc request %s: %w", method, err)
@@ -252,7 +327,7 @@ func (c *RustDesktopClient) call(ctx context.Context, method string, params any,
 		return fmt.Errorf("write rpc request %s: %w", method, err)
 	}
 
-	line, err := readBoundedLine(c.reader, maxRustRPCResponseBytes)
+	line, err := readBoundedLine(reader, maxRustRPCResponseBytes)
 	if err != nil {
 		_ = c.Close()
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -313,33 +388,194 @@ func (c *RustDesktopClient) IdleSeconds(ctx context.Context) (float64, error) {
 	return res.IdleSeconds, nil
 }
 
+// FragmentNALU sends raw Annex-B bytes over the dedicated binary PBV1 video connection
+// (zero Base64, zero JSON serialization) without blocking control-plane HID or QoS calls.
 func (c *RustDesktopClient) FragmentNALU(ctx context.Context, req RustFragmentNALURequest) (*RustFragmentNALUResult, error) {
-	params := map[string]any{
-		"annex_b_b64": base64.StdEncoding.EncodeToString(req.AnnexB),
-		"mtu":         req.MTU,
-		"epoch":       req.Epoch,
-		"seq":         req.Seq,
-		"pts_us":      req.PTSUs,
-		"width":       req.Width,
-		"height":      req.Height,
-		"logical_w":   req.LogicalW,
-		"logical_h":   req.LogicalH,
-		"logical_x":   req.LogicalX,
-		"logical_y":   req.LogicalY,
-		"emit_config": req.EmitConfig,
-	}
-	var res RustFragmentNALUResult
-	if err := c.call(ctx, "fragment_nalu", params, &res); err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	for i := range res.Packets {
-		raw, err := base64.StdEncoding.DecodeString(res.Packets[i].WireB64)
-		if err != nil {
-			return nil, fmt.Errorf("decode wire_b64 for packet %d: %w", i, err)
-		}
-		res.Packets[i].WireBytes = raw
+	if c.closed.Load() {
+		return nil, errors.New("rust desktop client is closed")
 	}
-	return &res, nil
+
+	c.videoMu.Lock()
+	defer c.videoMu.Unlock()
+
+	if c.closed.Load() {
+		return nil, errors.New("rust desktop client is closed")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	c.connMu.Lock()
+	conn := c.videoConn
+	reader := c.videoReader
+	c.connMu.Unlock()
+	if conn == nil || reader == nil {
+		return nil, errors.New("rust desktop video channel is closed")
+	}
+
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	} else {
+		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	}
+	stopCancel := context.AfterFunc(ctx, func() {
+		c.interruptVideoIO()
+	})
+	defer func() {
+		stopCancel()
+		if !c.closed.Load() {
+			_ = conn.SetDeadline(time.Time{})
+		}
+	}()
+
+	tokBytes := []byte(c.authToken)
+	if len(tokBytes) > 0xFFFF {
+		return nil, errors.New("auth token exceeds maximum length")
+	}
+	mtu := req.MTU
+	if mtu < 0 {
+		mtu = 0
+	}
+	if mtu > 0xFFFF {
+		mtu = 0xFFFF
+	}
+
+	var flags byte
+	if req.EmitConfig {
+		flags |= pbv1FlagEmitConfig
+	}
+	if req.IsHEVC {
+		flags |= pbv1FlagIsHEVC
+	}
+	if req.AVCCMode {
+		flags |= pbv1FlagAVCCMode
+	}
+
+	bodyLen := 2 + len(tokBytes) + pbv1MetaLen + len(req.AnnexB)
+	frame := make([]byte, 8+bodyLen)
+	copy(frame[0:4], pbv1Magic)
+	binary.BigEndian.PutUint32(frame[4:8], uint32(bodyLen))
+	binary.BigEndian.PutUint16(frame[8:10], uint16(len(tokBytes)))
+	copy(frame[10:10+len(tokBytes)], tokBytes)
+
+	m := frame[10+len(tokBytes) : 10+len(tokBytes)+pbv1MetaLen]
+	binary.BigEndian.PutUint32(m[0:4], req.Seq)
+	binary.BigEndian.PutUint64(m[4:12], req.PTSUs)
+	binary.BigEndian.PutUint16(m[12:14], req.Width)
+	binary.BigEndian.PutUint16(m[14:16], req.Height)
+	binary.BigEndian.PutUint16(m[16:18], uint16(req.LogicalX))
+	binary.BigEndian.PutUint16(m[18:20], uint16(req.LogicalY))
+	binary.BigEndian.PutUint16(m[20:22], req.LogicalW)
+	binary.BigEndian.PutUint16(m[22:24], req.LogicalH)
+	binary.BigEndian.PutUint16(m[24:26], uint16(mtu))
+	binary.BigEndian.PutUint16(m[26:28], req.Epoch)
+	m[28] = flags
+	copy(frame[10+len(tokBytes)+pbv1MetaLen:], req.AnnexB)
+
+	if _, err := conn.Write(frame); err != nil {
+		_ = c.Close()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		return nil, fmt.Errorf("write PBV1 request: %w", err)
+	}
+
+	var hdr [5]byte
+	if _, err := io.ReadFull(reader, hdr[:]); err != nil {
+		_ = c.Close()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		return nil, fmt.Errorf("read PBV1 response header: %w", err)
+	}
+	if string(hdr[0:4]) != pbv1Magic {
+		_ = c.Close()
+		return nil, fmt.Errorf("invalid PBV1 response magic: %q", string(hdr[0:4]))
+	}
+	if hdr[4] != pbv1StatusOK {
+		var errLenBuf [4]byte
+		if _, err := io.ReadFull(reader, errLenBuf[:]); err != nil {
+			_ = c.Close()
+			return nil, fmt.Errorf("read PBV1 error length: %w", err)
+		}
+		errLen := binary.BigEndian.Uint32(errLenBuf[:])
+		if errLen > 64*1024 {
+			_ = c.Close()
+			return nil, fmt.Errorf("PBV1 error message too large: %d", errLen)
+		}
+		errMsg := make([]byte, errLen)
+		if _, err := io.ReadFull(reader, errMsg); err != nil {
+			_ = c.Close()
+			return nil, fmt.Errorf("read PBV1 error message: %w", err)
+		}
+		return nil, fmt.Errorf("pebble-desktopd fragment_nalu: %s", string(errMsg))
+	}
+
+	var csLenBuf [2]byte
+	if _, err := io.ReadFull(reader, csLenBuf[:]); err != nil {
+		_ = c.Close()
+		return nil, fmt.Errorf("read PBV1 codec string length: %w", err)
+	}
+	csLen := int(binary.BigEndian.Uint16(csLenBuf[:]))
+	var codecStr string
+	if csLen > 0 {
+		csBuf := make([]byte, csLen)
+		if _, err := io.ReadFull(reader, csBuf); err != nil {
+			_ = c.Close()
+			return nil, fmt.Errorf("read PBV1 codec string: %w", err)
+		}
+		codecStr = string(csBuf)
+	}
+
+	var countBuf [4]byte
+	if _, err := io.ReadFull(reader, countBuf[:]); err != nil {
+		_ = c.Close()
+		return nil, fmt.Errorf("read PBV1 packet count: %w", err)
+	}
+	pktCount := binary.BigEndian.Uint32(countBuf[:])
+	if pktCount > 65535 {
+		_ = c.Close()
+		return nil, fmt.Errorf("PBV1 packet count exceeds limit: %d", pktCount)
+	}
+
+	packets := make([]RustFragmentPacket, 0, pktCount)
+	totalRead := 0
+	for i := uint32(0); i < pktCount; i++ {
+		var lenBuf [4]byte
+		if _, err := io.ReadFull(reader, lenBuf[:]); err != nil {
+			_ = c.Close()
+			return nil, fmt.Errorf("read PBV1 packet[%d] length: %w", i, err)
+		}
+		pktLen := int(binary.BigEndian.Uint32(lenBuf[:]))
+		totalRead += pktLen
+		if pktLen < V2FrameHeaderLen || totalRead > maxRustRPCResponseBytes {
+			_ = c.Close()
+			return nil, fmt.Errorf("invalid PBV1 packet[%d] length: %d", i, pktLen)
+		}
+		raw := make([]byte, pktLen)
+		if _, err := io.ReadFull(reader, raw); err != nil {
+			_ = c.Close()
+			return nil, fmt.Errorf("read PBV1 packet[%d] payload: %w", i, err)
+		}
+		pkt := RustFragmentPacket{
+			Seq:        binary.BigEndian.Uint32(raw[16:20]),
+			MsgType:    raw[1],
+			Codec:      raw[2],
+			Flags:      raw[3],
+			IsKeyframe: (raw[3] & FlagIDR) != 0,
+			PayloadLen: int(binary.BigEndian.Uint32(raw[20:24])),
+			WireBytes:  raw,
+		}
+		packets = append(packets, pkt)
+	}
+
+	return &RustFragmentNALUResult{
+		CodecString: codecStr,
+		Packets:     packets,
+	}, nil
 }
 
 func (c *RustDesktopClient) QoSStep(ctx context.Context, req RustQoSStepRequest) (*RustQoSStepResult, error) {
@@ -362,19 +598,30 @@ func (c *RustDesktopClient) Shutdown(ctx context.Context) error {
 	return c.call(ctx, "shutdown", nil, nil)
 }
 
-// Close closes the underlying Unix socket immediately without blocking on in-flight calls.
+// Close closes both underlying Unix sockets immediately without blocking on in-flight calls.
 func (c *RustDesktopClient) Close() error {
 	if !c.closed.CompareAndSwap(false, true) {
 		return nil
 	}
 	c.connMu.Lock()
-	conn := c.conn
-	c.conn = nil
+	ctrl := c.controlConn
+	vid := c.videoConn
+	c.controlConn = nil
+	c.videoConn = nil
 	c.connMu.Unlock()
-	if conn != nil {
-		return conn.Close()
+
+	var firstErr error
+	if ctrl != nil {
+		if err := ctrl.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
 	}
-	return nil
+	if vid != nil {
+		if err := vid.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 // DecodeVideoPacketV2Wire parses a raw Desktop v2 wire packet encoded according to v2_wire.go.

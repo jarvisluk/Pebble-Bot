@@ -12,13 +12,14 @@
 pub mod archive;
 pub mod pqc;
 pub mod ssh;
+pub mod sync;
 pub mod totp;
 pub mod types;
 
 pub use archive::{
-    build_archive, open_archive, verify_archive_signature, ArchiveEntry, ArchiveFile,
-    ArchivePayload, ArgonParams, ARCHIVE_SIGN_DOMAIN, ARGON_KEY_LEN, ARGON_MEMORY_KIB,
-    ARGON_THREADS, ARGON_TIME,
+    build_archive, html_escape_json_bytes, open_archive, verify_archive_signature, ArchiveEntry,
+    ArchiveFile, ArchivePayload, ArgonParams, ARCHIVE_SIGN_DOMAIN, ARGON_KEY_LEN,
+    ARGON_MEMORY_KIB, ARGON_THREADS, ARGON_TIME,
 };
 pub use pqc::{
     decapsulate_hybrid, encapsulate_hybrid, sign_record_hybrid, verify_record_hybrid,
@@ -27,6 +28,10 @@ pub use pqc::{
     KEM_WRAP_INFO_PREFIX, RECORD_SIGN_DOMAIN,
 };
 pub use ssh::{generate_ed25519_ssh_key, parse_ssh_private_key, ParsedSshKey, SshKeyPair};
+pub use sync::{
+    apply_sync_bundle, build_sync_bundle, resolve_env_map, resolve_env_refs, ApplySyncResult,
+    ResolvedEnvRefs, SyncBundle, PEBBLE_VAULT_URI_PREFIX, VAULT_URI_PREFIX,
+};
 pub use totp::{generate_totp, parse_totp_secret, verify_totp, TotpAlgorithm, TotpConfig};
 pub use types::{
     extract_host, hosts_match, natural_dedup_key, new_item_id, new_key_id, normalize_hosts,

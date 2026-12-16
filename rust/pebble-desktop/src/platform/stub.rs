@@ -4,6 +4,10 @@ pub fn platform_name() -> &'static str {
     "stub"
 }
 
+pub fn is_accessibility_trusted() -> bool {
+    false
+}
+
 pub fn list_displays() -> Result<Vec<DisplayInfo>, PlatformError> {
     Ok(Vec::new())
 }

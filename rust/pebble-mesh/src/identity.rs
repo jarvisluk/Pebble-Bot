@@ -147,6 +147,64 @@ pub struct HybridSignature {
     pub mldsa65: Vec<u8>,
 }
 
+impl HybridSignature {
+    /// Encodes `HybridSignature` as a CBOR map with integer keys `{1: ed25519, 2: mldsa65}`
+    /// matching Go `cbor:"1,keyasint"` / `cbor:"2,keyasint"`.
+    pub fn encode_cbor_int_keys(&self) -> Result<Vec<u8>, MeshError> {
+        use ciborium::Value;
+        let map = Value::Map(vec![
+            (Value::Integer(1.into()), Value::Bytes(self.ed25519.clone())),
+            (Value::Integer(2.into()), Value::Bytes(self.mldsa65.clone())),
+        ]);
+        let mut out = Vec::new();
+        ciborium::into_writer(&map, &mut out)
+            .map_err(|e| MeshError::Serde(format!("encode HybridSignature CBOR: {e}")))?;
+        Ok(out)
+    }
+
+    /// Decodes `HybridSignature` from a CBOR map with integer keys `{1: ed25519, 2: mldsa65}`
+    /// matching Go `cbor:"1,keyasint"` / `cbor:"2,keyasint"`.
+    pub fn decode_cbor_int_keys(raw: &[u8]) -> Result<Self, MeshError> {
+        use ciborium::Value;
+        let val: Value = ciborium::from_reader(raw)
+            .map_err(|e| MeshError::Serde(format!("decode HybridSignature CBOR: {e}")))?;
+        let entries = match val {
+            Value::Map(m) => m,
+            _ => {
+                return Err(MeshError::Serde(
+                    "HybridSignature CBOR payload is not a map".into(),
+                ))
+            }
+        };
+        let mut ed25519 = None;
+        let mut mldsa65 = None;
+        for (k, v) in entries {
+            if let Value::Integer(int) = k {
+                let key_i128: i128 = int.into();
+                match key_i128 {
+                    1 => {
+                        if let Value::Bytes(b) = v {
+                            ed25519 = Some(b);
+                        }
+                    }
+                    2 => {
+                        if let Value::Bytes(b) = v {
+                            mldsa65 = Some(b);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(Self {
+            ed25519: ed25519
+                .ok_or_else(|| MeshError::Serde("HybridSignature CBOR missing key 1 (ed25519)".into()))?,
+            mldsa65: mldsa65
+                .ok_or_else(|| MeshError::Serde("HybridSignature CBOR missing key 2 (mldsa65)".into()))?,
+        })
+    }
+}
+
 /// Computes the exact SHA-256 transcript matching Go `hybridSigTranscript`.
 pub fn hybrid_sig_transcript(domain: &str, msg: &[u8]) -> [u8; 32] {
     let mut h = Sha256::new();
@@ -256,6 +314,23 @@ impl Identity {
         })
     }
 
+    /// Constructs an identity from explicit Ed25519 and ML-DSA-65 seeds.
+    pub fn from_seeds(ed_seed: [u8; 32], pq_seed: [u8; 32]) -> Result<Self, MeshError> {
+        let ed_signing = SigningKey::from_bytes(&ed_seed);
+        let ed_verifying = ed_signing.verifying_key();
+        let peer_id = PeerId::from_public_key_bytes(ed_verifying.as_bytes())?;
+        let pq_seed = Zeroizing::new(pq_seed);
+        let (pq_public, pq_private) = ml_dsa_65::KG::keygen_from_seed(&pq_seed);
+        Ok(Self {
+            ed_signing,
+            ed_verifying,
+            peer_id,
+            pq_seed,
+            pq_private,
+            pq_public,
+        })
+    }
+
     pub fn peer_id(&self) -> PeerId {
         self.peer_id
     }
@@ -305,8 +380,9 @@ impl Identity {
     }
 
     /// Persists the identity atomically in Go-compatible `mesh-identity.json` v2 format
-    /// with `0o700` directory and `0o600` temp file + `sync_all()` + `rename`.
-    pub fn save(&self, path: &Path) -> Result<(), MeshError> {
+    /// with `0o700` directory, unique temp file, explicit `0o600` permissions on the open handle,
+    /// `sync_all()`, and atomic `rename`.
+    pub fn save_to_path(&self, path: &Path) -> Result<(), MeshError> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)?;
@@ -332,16 +408,31 @@ impl Identity {
         );
         raw.push(b'\n');
 
-        let tmp = path.with_extension("json.tmp");
+        let nonce: u64 = rand::Rng::gen(&mut OsRng);
+        let tmp = PathBuf::from(format!(
+            "{}.{}.{nonce:016x}.tmp",
+            path.display(),
+            std::process::id()
+        ));
         let mut opts = OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
+        opts.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
         let mut f = opts.open(&tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Err(e) = f.set_permissions(fs::Permissions::from_mode(0o600)) {
+                drop(f);
+                let _ = fs::remove_file(&tmp);
+                return Err(e.into());
+            }
+        }
         if let Err(e) = f.write_all(&raw).and_then(|_| f.sync_all()) {
+            drop(f);
             let _ = fs::remove_file(&tmp);
             return Err(e.into());
         }
@@ -351,6 +442,11 @@ impl Identity {
             return Err(e.into());
         }
         Ok(())
+    }
+
+    /// Alias for [`Identity::save_to_path`].
+    pub fn save(&self, path: &Path) -> Result<(), MeshError> {
+        self.save_to_path(path)
     }
 
     /// Loads an identity from a `mesh-identity.json` file.
@@ -873,5 +969,62 @@ mod tests {
             manifest.check_peer(id2.peer_id()),
             Err(MeshError::PeerUnauthorized(_))
         ));
+    }
+
+    #[test]
+    fn hybrid_signature_cbor_int_keys_and_json_parity() {
+        let id = Identity::generate().unwrap();
+        let sig = id.sign_hybrid("cbor-domain", b"payload-123").unwrap();
+
+        let cbor_bytes = sig.encode_cbor_int_keys().unwrap();
+        let decoded = HybridSignature::decode_cbor_int_keys(&cbor_bytes).unwrap();
+        assert_eq!(decoded, sig);
+
+        // Verify integer keys 1 and 2 on the wire
+        let val: ciborium::Value = ciborium::from_reader(cbor_bytes.as_slice()).unwrap();
+        match val {
+            ciborium::Value::Map(entries) => {
+                assert_eq!(entries.len(), 2);
+                assert_eq!(entries[0].0, ciborium::Value::Integer(1.into()));
+                assert_eq!(entries[1].0, ciborium::Value::Integer(2.into()));
+            }
+            other => panic!("expected CBOR map, got {other:?}"),
+        }
+
+        // JSON tags remain "ed25519" and "mldsa65"
+        let json_str = serde_json::to_string(&sig).unwrap();
+        assert!(json_str.contains("\"ed25519\""));
+        assert!(json_str.contains("\"mldsa65\""));
+        let json_dec: HybridSignature = serde_json::from_str(&json_str).unwrap();
+        assert_eq!(json_dec, sig);
+    }
+
+    #[test]
+    fn atomic_identity_save_to_path_sets_0600_and_roundtrips() {
+        let id = Identity::generate().unwrap();
+        let nonce: u64 = rand::Rng::gen(&mut OsRng);
+        let dir = std::env::temp_dir().join(format!("pebble-mesh-id-test-{nonce:016x}"));
+        let path = dir.join(DEFAULT_IDENTITY_FILE);
+        id.save_to_path(&path).unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "identity file must be 0o600");
+        }
+
+        let loaded = Identity::load(&path).unwrap();
+        assert_eq!(loaded.peer_id(), id.peer_id());
+        assert_eq!(loaded.pq_public_key_bytes(), id.pq_public_key_bytes());
+
+        // No leftover .tmp files
+        let leftover_tmp = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| e.file_name().to_string_lossy().ends_with(".tmp"));
+        assert!(!leftover_tmp, "temp file must be renamed away");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -10,6 +10,7 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
+use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 use crate::pqc::{encapsulate_hybrid, HybridEnvelope, Keyring};
@@ -108,6 +109,54 @@ pub struct ArchiveFile {
     pub origin_peer_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<HybridSignature>,
+}
+
+/// Escapes `<`, `>`, `&`, and UTF-8 `U+2028`/`U+2029` into `\u003c`, `\u003e`,
+/// `\u0026`, `\u2028`, `\u2029` to match Go's default `encoding/json.Marshal`
+/// HTML-escaping behavior for cross-language plain-mode `.pebble-vault` SHA-512 verification.
+pub fn html_escape_json_bytes(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        match raw[i] {
+            b'<' => {
+                out.extend_from_slice(br"\u003c");
+                i += 1;
+            }
+            b'>' => {
+                out.extend_from_slice(br"\u003e");
+                i += 1;
+            }
+            b'&' => {
+                out.extend_from_slice(br"\u0026");
+                i += 1;
+            }
+            0xE2 if i + 2 < raw.len() && raw[i + 1] == 0x80 && raw[i + 2] == 0xA8 => {
+                out.extend_from_slice(br"\u2028");
+                i += 3;
+            }
+            0xE2 if i + 2 < raw.len() && raw[i + 1] == 0x80 && raw[i + 2] == 0xA9 => {
+                out.extend_from_slice(br"\u2029");
+                i += 3;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+fn sha512_matches_hex(data: &[u8], expected_hex: &str) -> bool {
+    let Ok(expected) = hex::decode(expected_hex.trim()) else {
+        return false;
+    };
+    if expected.len() != 64 {
+        return false;
+    }
+    let actual = Sha512::digest(data);
+    bool::from(actual.as_slice().ct_eq(&expected))
 }
 
 fn archive_transcript(af: &ArchiveFile) -> Vec<u8> {
@@ -329,8 +378,17 @@ pub fn open_archive(
     };
 
     if !af.payload_sha512.is_empty() {
-        let actual = hex::encode(Sha512::digest(&plain_bytes));
-        if !actual.eq_ignore_ascii_case(&af.payload_sha512) {
+        let matched = if af.mode == EXPORT_MODE_PLAIN {
+            if sha512_matches_hex(&plain_bytes, &af.payload_sha512) {
+                true
+            } else {
+                let escaped = Zeroizing::new(html_escape_json_bytes(&plain_bytes));
+                sha512_matches_hex(&escaped, &af.payload_sha512)
+            }
+        } else {
+            sha512_matches_hex(&plain_bytes, &af.payload_sha512)
+        };
+        if !matched {
             return Err(VaultError::InvalidArchive(
                 "SHA-512 integrity check failed".into(),
             ));
@@ -458,6 +516,85 @@ mod tests {
         let stripped_raw = serde_json::to_vec(&stripped_af).unwrap();
         assert!(matches!(
             open_archive(&stripped_raw, "", None),
+            Err(VaultError::InvalidArchive(_))
+        ));
+    }
+
+    #[test]
+    fn plain_archive_cross_language_html_escaping_golden_vectors() {
+        let mut secret = SecretPayload::default();
+        secret.password = "p@ss<1>&2>3".into();
+        secret.note = "a&b<c>d\u{2028}line\u{2029}para".into();
+        let entry = ArchiveEntry {
+            id: "vlt_interop01".into(),
+            kind: KIND_WEBSITE_LOGIN.into(),
+            title: "Interop <Test> & Demo".into(),
+            url: "https://example.com?a=1&b=2<tag>".into(),
+            hosts: vec!["example.com".into()],
+            username: "alice&bob".into(),
+            auto_approve: true,
+            secret,
+            ..Default::default()
+        };
+        let payload = ArchivePayload {
+            exported_at: "2026-12-16T00:00:00Z".into(),
+            items: vec![entry.clone()],
+        };
+
+        // Rust-style unescaped JSON bytes and hash
+        let unescaped_bytes = serde_json::to_vec(&payload).unwrap();
+        assert!(unescaped_bytes.windows(1).any(|w| w == b"<"));
+        assert!(unescaped_bytes.windows(1).any(|w| w == b">"));
+        assert!(unescaped_bytes.windows(1).any(|w| w == b"&"));
+        let rust_sha512 = hex::encode(Sha512::digest(&unescaped_bytes));
+
+        // Go-style HTML-escaped JSON bytes and hash
+        let escaped_bytes = html_escape_json_bytes(&unescaped_bytes);
+        assert!(!escaped_bytes.contains(&b'<'));
+        assert!(!escaped_bytes.contains(&b'>'));
+        assert!(!escaped_bytes.contains(&b'&'));
+        let escaped_str = std::str::from_utf8(&escaped_bytes).unwrap();
+        assert!(escaped_str.contains(r"https://example.com?a=1\u0026b=2\u003ctag\u003e"));
+        assert!(escaped_str.contains(r"a\u0026b\u003cc\u003ed\u2028line\u2029para"));
+        let go_sha512 = hex::encode(Sha512::digest(&escaped_bytes));
+        assert_ne!(rust_sha512, go_sha512);
+
+        // 1. Archive with Go-style HTML-escaped payloadSha512 opens cleanly in Rust
+        let go_af = ArchiveFile {
+            magic: ARCHIVE_MAGIC_V1.into(),
+            version: 1,
+            suite: PQC_SUITE_V1.into(),
+            mode: EXPORT_MODE_PLAIN.into(),
+            exported_at: payload.exported_at.clone(),
+            argon: None,
+            nonce_hex: String::new(),
+            cipher_b64: String::new(),
+            kem_envelope: None,
+            plain: Some(payload.clone()),
+            payload_sha512: go_sha512,
+            origin_peer_id: String::new(),
+            signature: None,
+        };
+        let go_raw = serde_json::to_vec(&go_af).unwrap();
+        let opened_from_go = open_archive(&go_raw, "", None).unwrap();
+        assert_eq!(opened_from_go.items, vec![entry.clone()]);
+
+        // 2. Archive with Rust-style unescaped payloadSha512 also opens cleanly in Rust
+        let rust_af = ArchiveFile {
+            payload_sha512: rust_sha512,
+            ..go_af.clone()
+        };
+        let rust_raw = serde_json::to_vec(&rust_af).unwrap();
+        let opened_from_rust = open_archive(&rust_raw, "", None).unwrap();
+        assert_eq!(opened_from_rust.items, vec![entry]);
+
+        // 3. Tampering still fails even with HTML-escaped characters
+        let mut tampered_af = go_af;
+        tampered_af.plain.as_mut().unwrap().items[0].url =
+            "https://evil.com?a=1&b=2<tag>".into();
+        let tampered_raw = serde_json::to_vec(&tampered_af).unwrap();
+        assert!(matches!(
+            open_archive(&tampered_raw, "", None),
             Err(VaultError::InvalidArchive(_))
         ));
     }

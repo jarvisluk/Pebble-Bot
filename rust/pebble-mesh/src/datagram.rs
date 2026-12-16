@@ -1,6 +1,8 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fmt;
 use std::time::{Duration, Instant};
+
+use bytes::{BufMut, Bytes, BytesMut};
 
 use crate::MeshError;
 
@@ -139,15 +141,34 @@ pub fn decode_datagram(raw: &[u8]) -> Result<(DatagramHeader, &[u8]), MeshError>
     Ok((hdr, payload))
 }
 
-/// Fragments a frame payload into `<= max_payload` RFC 9221 datagrams.
-pub fn fragment_datagram(
+/// Zero-copy decode of an RFC 9221 QUIC datagram from `Bytes`, returning the parsed
+/// header and a sliced `Bytes` payload without copying.
+pub fn decode_datagram_bytes(raw: Bytes) -> Result<(DatagramHeader, Bytes), MeshError> {
+    let (hdr, _) = decode_datagram(&raw)?;
+    let payload = raw.slice(DATAGRAM_HEADER_SIZE..);
+    Ok((hdr, payload))
+}
+
+fn write_datagram_into(buf: &mut BytesMut, hdr: DatagramHeader, payload: &[u8]) {
+    buf.put_u8(hdr.kind.as_byte());
+    buf.put_u32(hdr.frame_id);
+    buf.put_u16(hdr.frag_idx);
+    buf.put_u16(hdr.frag_total);
+    buf.put_u8(hdr.flags);
+    buf.put_u16(hdr.display_slot);
+    buf.put_slice(payload);
+}
+
+/// Fragments a frame payload into `<= max_payload` RFC 9221 datagrams backed by a single
+/// contiguous `BytesMut` slab (one allocation for all fragments).
+pub fn fragment_datagram_bytes(
     kind: DatagramKind,
     frame_id: u32,
     flags: u8,
     display_slot: u16,
     payload: &[u8],
     max_payload: usize,
-) -> Result<Vec<Vec<u8>>, MeshError> {
+) -> Result<Vec<Bytes>, MeshError> {
     let chunk_size = if max_payload == 0 {
         MAX_DATAGRAM_PAYLOAD
     } else {
@@ -159,18 +180,18 @@ pub fn fragment_datagram(
         )));
     }
     if payload.is_empty() {
-        let pkt = encode_datagram(
-            DatagramHeader {
-                kind,
-                frame_id,
-                frag_idx: 0,
-                frag_total: 1,
-                flags,
-                display_slot,
-            },
-            &[],
-        )?;
-        return Ok(vec![pkt]);
+        let mut slab = BytesMut::with_capacity(DATAGRAM_HEADER_SIZE);
+        let hdr = DatagramHeader {
+            kind,
+            frame_id,
+            frag_idx: 0,
+            frag_total: 1,
+            flags,
+            display_slot,
+        };
+        hdr.validate()?;
+        write_datagram_into(&mut slab, hdr, &[]);
+        return Ok(vec![slab.freeze()]);
     }
     let total = payload.len().div_ceil(chunk_size);
     if total > u16::MAX as usize {
@@ -179,6 +200,7 @@ pub fn fragment_datagram(
             u16::MAX
         )));
     }
+    let mut slab = BytesMut::with_capacity(total * DATAGRAM_HEADER_SIZE + payload.len());
     let mut packets = Vec::with_capacity(total);
     for (i, chunk) in payload.chunks(chunk_size).enumerate() {
         let hdr = DatagramHeader {
@@ -189,9 +211,26 @@ pub fn fragment_datagram(
             flags,
             display_slot,
         };
-        packets.push(encode_datagram(hdr, chunk)?);
+        hdr.validate()?;
+        write_datagram_into(&mut slab, hdr, chunk);
+        packets.push(slab.split().freeze());
     }
     Ok(packets)
+}
+
+/// Fragments a frame payload into `<= max_payload` RFC 9221 datagrams using a single
+/// `BytesMut` staging slab.
+pub fn fragment_datagram(
+    kind: DatagramKind,
+    frame_id: u32,
+    flags: u8,
+    display_slot: u16,
+    payload: &[u8],
+    max_payload: usize,
+) -> Result<Vec<Vec<u8>>, MeshError> {
+    let packets =
+        fragment_datagram_bytes(kind, frame_id, flags, display_slot, payload, max_payload)?;
+    Ok(packets.into_iter().map(|b| b.to_vec()).collect())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -252,9 +291,10 @@ struct SlotKey {
 struct PendingFrame {
     flags: u8,
     frag_total: u16,
+    received_frags: usize,
     total_bytes: usize,
     first_seen: Instant,
-    frags: BTreeMap<u16, Vec<u8>>,
+    frags: Vec<Option<Bytes>>,
 }
 
 /// Stateful reassembler for fragmented RFC 9221 QUIC datagrams.
@@ -303,10 +343,37 @@ impl DatagramReassembler {
         self.push_decoded_at(hdr, payload, Instant::now())
     }
 
+    /// Zero-copy ingress path for `Bytes` datagrams received directly from `quinn::Connection::read_datagram`.
+    pub fn push_bytes(
+        &mut self,
+        raw: Bytes,
+    ) -> Result<(Option<ReassembledFrame>, Vec<PliNotification>), MeshError> {
+        self.push_bytes_at(raw, Instant::now())
+    }
+
+    /// Zero-copy ingress path for `Bytes` datagrams with an explicit timestamp.
+    pub fn push_bytes_at(
+        &mut self,
+        raw: Bytes,
+        now: Instant,
+    ) -> Result<(Option<ReassembledFrame>, Vec<PliNotification>), MeshError> {
+        let (hdr, payload) = decode_datagram_bytes(raw)?;
+        self.push_decoded_bytes_at(hdr, payload, now)
+    }
+
     pub fn push_decoded_at(
         &mut self,
         hdr: DatagramHeader,
         payload: &[u8],
+        now: Instant,
+    ) -> Result<(Option<ReassembledFrame>, Vec<PliNotification>), MeshError> {
+        self.push_decoded_bytes_at(hdr, Bytes::copy_from_slice(payload), now)
+    }
+
+    pub fn push_decoded_bytes_at(
+        &mut self,
+        hdr: DatagramHeader,
+        payload: Bytes,
         now: Instant,
     ) -> Result<(Option<ReassembledFrame>, Vec<PliNotification>), MeshError> {
         hdr.validate()?;
@@ -371,9 +438,10 @@ impl DatagramReassembler {
                 PendingFrame {
                     flags: hdr.flags,
                     frag_total: hdr.frag_total,
+                    received_frags: 0,
                     total_bytes: 0,
                     first_seen: now,
-                    frags: BTreeMap::new(),
+                    frags: vec![None; hdr.frag_total as usize],
                 },
             );
         }
@@ -385,7 +453,8 @@ impl DatagramReassembler {
                 hdr.frame_id, hdr.frag_total, pf.frag_total
             )));
         }
-        if !pf.frags.contains_key(&hdr.frag_idx) {
+        let idx = hdr.frag_idx as usize;
+        if pf.frags[idx].is_none() {
             if pf.total_bytes + payload.len() > self.max_frame_bytes {
                 self.pending.remove(&fkey);
                 self.dropped += 1;
@@ -397,14 +466,15 @@ impl DatagramReassembler {
                     self.max_frame_bytes
                 )));
             }
-            pf.frags.insert(hdr.frag_idx, payload.to_vec());
             pf.total_bytes += payload.len();
+            pf.frags[idx] = Some(payload);
+            pf.received_frags += 1;
             pf.flags |= hdr.flags;
         }
-        if pf.frags.len() == pf.frag_total as usize {
+        if pf.received_frags == pf.frag_total as usize {
             let pf = self.pending.remove(&fkey).unwrap();
             let mut assembled = Vec::with_capacity(pf.total_bytes);
-            for frag in pf.frags.into_values() {
+            for frag in pf.frags.into_iter().flatten() {
                 assembled.extend_from_slice(&frag);
             }
             let frame = ReassembledFrame {
@@ -628,5 +698,35 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, MeshError::DatagramTooLarge(_)));
         assert_eq!(reasm.stats().pending, 0);
+    }
+
+    #[test]
+    fn zero_copy_bytes_slab_fragment_and_reassemble() {
+        let data: Vec<u8> = (0..3500).map(|i| (i % 199) as u8).collect();
+        let frags = fragment_datagram_bytes(
+            DatagramKind::VideoNalu,
+            77,
+            DATAGRAM_FLAG_KEYFRAME,
+            2,
+            &data,
+            1000,
+        )
+        .unwrap();
+        assert_eq!(frags.len(), 4);
+
+        let now = Instant::now();
+        let mut reasm = DatagramReassembler::new(ReassemblerConfig::default());
+        assert!(reasm.push_bytes_at(frags[3].clone(), now).unwrap().0.is_none());
+        // Duplicate fragment is safely ignored
+        assert!(reasm.push_bytes_at(frags[3].clone(), now).unwrap().0.is_none());
+        assert!(reasm.push_bytes_at(frags[1].clone(), now).unwrap().0.is_none());
+        assert!(reasm.push_bytes_at(frags[0].clone(), now).unwrap().0.is_none());
+        let (done, plis) = reasm.push_bytes_at(frags[2].clone(), now).unwrap();
+        assert!(plis.is_empty());
+        let frame = done.expect("frame should complete on final fragment");
+        assert_eq!(frame.frame_id, 77);
+        assert_eq!(frame.display_slot, 2);
+        assert!(frame.keyframe);
+        assert_eq!(frame.payload, data);
     }
 }

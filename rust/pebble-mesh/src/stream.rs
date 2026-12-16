@@ -13,7 +13,7 @@ pub const MAX_STREAM_FRAME_BYTES: usize = 16 * 1024 * 1024;
 /// Typed QUIC stream discriminator byte matching Go `internal/mesh/node.go`.
 ///
 /// Core 7 stream types: `0x01..0x07` (`ControlRpc`, `EventSync`, `AgentTurn`,
-/// `BlobCas`, `GitPack`, `Ssh`, `Pty`). Extended types `0x08..0x0D` are also
+/// `BlobCas`, `GitPack`, `Ssh`, `Pty`). Extended types `0x08..0x0E` are also
 /// supported for full wire-format parity with Go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -31,6 +31,7 @@ pub enum StreamKind {
     PortProxy = 0x0B,
     TaskTrace = 0x0C,
     DesktopVideo = 0x0D,
+    DiagLog = 0x0E,
 }
 
 impl StreamKind {
@@ -49,6 +50,7 @@ impl StreamKind {
             0x0B => Ok(Self::PortProxy),
             0x0C => Ok(Self::TaskTrace),
             0x0D => Ok(Self::DesktopVideo),
+            0x0E => Ok(Self::DiagLog),
             other => Err(MeshError::InvalidStreamKind(other)),
         }
     }
@@ -76,6 +78,7 @@ impl StreamKind {
             Self::PortProxy => "port_proxy",
             Self::TaskTrace => "task_trace",
             Self::DesktopVideo => "desktop_video",
+            Self::DiagLog => "diag_log",
         }
     }
 }
@@ -161,6 +164,15 @@ mod tests {
             assert_eq!(dec_p, b"payload");
         }
         assert!(StreamKind::from_byte(0x00).is_err());
-        assert!(StreamKind::from_byte(0x0E).is_err());
+        let diag = StreamKind::from_byte(0x0E).unwrap();
+        assert_eq!(diag, StreamKind::DiagLog);
+        assert_eq!(diag.as_byte(), 0x0E);
+        assert_eq!(diag.name(), "diag_log");
+        assert!(!diag.is_core());
+        let encoded = encode_stream_frame(diag, b"diag-entry").unwrap();
+        let (dec_k, dec_p) = decode_stream_frame(&encoded).unwrap();
+        assert_eq!(dec_k, StreamKind::DiagLog);
+        assert_eq!(dec_p, b"diag-entry");
+        assert!(StreamKind::from_byte(0x0F).is_err());
     }
 }
