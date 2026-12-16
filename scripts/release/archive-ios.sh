@@ -61,7 +61,7 @@ if [ -z "$TEAM_ID" ] || [ -z "$BUNDLE_ID" ] || [ "$BUNDLE_ID" = "local.pebble.mo
   exit 1
 fi
 
-AUTH_ARGS=()
+AUTH_ARGS=(-allowProvisioningUpdates)
 if [ -n "${APPLE_ASC_KEY_PATH:-}" ] || [ -n "${APPLE_ASC_KEY_ID:-}" ] || [ -n "${APPLE_ASC_ISSUER_ID:-}" ]; then
   if [ -z "${APPLE_ASC_KEY_PATH:-}" ] || [ -z "${APPLE_ASC_KEY_ID:-}" ] || [ -z "${APPLE_ASC_ISSUER_ID:-}" ]; then
     echo "ERROR: APPLE_ASC_KEY_PATH, APPLE_ASC_KEY_ID, and APPLE_ASC_ISSUER_ID must all be set together" >&2
@@ -71,8 +71,7 @@ if [ -n "${APPLE_ASC_KEY_PATH:-}" ] || [ -n "${APPLE_ASC_KEY_ID:-}" ] || [ -n "$
     echo "ERROR: App Store Connect API key not found at $APPLE_ASC_KEY_PATH" >&2
     exit 1
   fi
-  AUTH_ARGS=(
-    -allowProvisioningUpdates
+  AUTH_ARGS+=(
     -authenticationKeyPath "$APPLE_ASC_KEY_PATH"
     -authenticationKeyID "$APPLE_ASC_KEY_ID"
     -authenticationKeyIssuerID "$APPLE_ASC_ISSUER_ID"
