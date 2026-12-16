@@ -361,21 +361,21 @@ final class Router {
     func openBotInfo(_ id: String, section: BotInfoSection = .overview) {
         cancelCompactPopCleanup()
         if pendingBotId == id { pendingBotId = nil }
-        if !inSettings { columnBeforeSettings = preferredColumn }
         setDesktopPresentation(nil)
         settingsReturnToBotInfo = nil
         clearSettingsDirty()
         clearBotInfoDirty()
         if selected != id { selected = id }
         detailOpen = false
+        inSettings = false
         botInfoReturnTarget = .chat
         botInfoSection = section
         botInfoBotId = id
-        inSettings = true
         if preferredColumn != .detail { preferredColumn = .detail }
     }
     func selectSettingsBot(_ id: String, compact: Bool) {
-        if settingsSaving { return }
+        if settingsSaving || botInfoSaving { return }
+        if botInfoBotId == id { return }
         if settingsDirty { pendingSettingsBotId = id } else { openBotInfoFromSettings(id, compact: compact) }
     }
     func openBotInfoFromSettings(_ id: String, compact: Bool, section: BotInfoSection = .overview) {
@@ -464,7 +464,19 @@ final class Router {
         settingsTab = tab
     }
     func selectSettingsTab(_ tab: SettingsTab) {
-        if settingsTab == tab || settingsSaving { return }
+        if settingsSaving || botInfoSaving { return }
+        if botInfoBotId != nil {
+            if botInfoDirty {
+                pendingBotInfoAction = .openGlobalSettings(tab)
+            } else {
+                botInfoBotId = nil
+                clearBotInfoDirty()
+                settingsReturnToBotInfo = nil
+                settingsTab = tab
+            }
+            return
+        }
+        if settingsTab == tab { return }
         if settingsDirty { pendingSettingsTab = tab } else { settingsTab = tab }
     }
     func registerSettingsHandlers(for tab: SettingsTab, dirty: Bool, save: @escaping () async -> Bool, discard: @escaping () -> Void) { settingsHandlerOwner = tab; settingsDirty = dirty; settingsSaveAction = save; settingsDiscardAction = discard }
@@ -487,7 +499,11 @@ final class Router {
             clearSettingsDirty()
             botInfoSection = ret.section
             botInfoBotId = ret.botId
-            inSettings = true
+            if case .settings = botInfoReturnTarget {
+                inSettings = true
+            } else {
+                inSettings = false
+            }
             return
         }
         settingsReturnToBotInfo = nil
@@ -844,11 +860,12 @@ struct RootView: View {
                     let activeBotInfoId: String? = router.botInfoBotId.flatMap { id in
                         hub.bots.contains(where: { $0.id == id }) ? id : nil
                     }
-                    let workspaceVisible = windowVisible && !router.inSettings
+                    let showingDetailOverlay = router.inSettings || activeBotInfoId != nil
+                    let workspaceVisible = windowVisible && !showingDetailOverlay
                     let sidebarMotion: Animation = reduceMotion ? .easeOut(duration: 0.12) : .easeInOut(duration: 0.16)
                     let detailMotion: Animation = reduceMotion ? .easeOut(duration: 0.14) : .snappy(duration: 0.22, extraBounce: 0)
                     let settingsDetailTransition: AnyTransition = reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 12))
-                    let canEscapeCloseSettings = router.inSettings
+                    let canEscapeCloseSettings = showingDetailOverlay
                         && router.sheet == nil
                         && router.desktop == nil
                         && router.pendingConnectConfirm == nil
@@ -862,21 +879,15 @@ struct RootView: View {
                             .opacity(router.inSettings ? 0 : 1)
                             .allowsHitTesting(!router.inSettings)
                             .accessibilityHidden(router.inSettings)
-                            .environment(\.hubWindowVisible, workspaceVisible)
+                            .environment(\.hubWindowVisible, windowVisible && !router.inSettings)
                             .overlay {
                                 Group {
                                     if router.inSettings {
-                                        if let infoId = activeBotInfoId {
-                                            BotInfoSidebarView(botId: infoId)
-                                                .transition(.opacity)
-                                        } else {
-                                            SettingsSidebarView(compact: false)
-                                                .transition(.opacity)
-                                        }
+                                        SettingsSidebarView(compact: false)
+                                            .transition(.opacity)
                                     }
                                 }
                                 .animation(sidebarMotion, value: router.inSettings)
-                                .animation(sidebarMotion, value: activeBotInfoId)
                             }
                             .frame(minHeight: 0)
                             .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 400)
@@ -901,27 +912,25 @@ struct RootView: View {
                         }.frame(minWidth: 0, minHeight: 0)
                         NavigationStack {
                             detailBody
-                                .allowsHitTesting(!router.inSettings)
-                                .accessibilityHidden(router.inSettings)
+                                .allowsHitTesting(!showingDetailOverlay)
+                                .accessibilityHidden(showingDetailOverlay)
                                 .environment(\.hubWindowVisible, workspaceVisible)
                                 .overlay {
                                     Group {
-                                        if router.inSettings {
-                                            if let infoId = activeBotInfoId {
-                                                BotInfoSheet(botId: infoId)
-                                                    .id(infoId)
-                                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                                    .background(palette.page.ignoresSafeArea())
-                                                    .transition(settingsDetailTransition)
-                                            } else {
-                                                SettingsView(tab: router.settingsTab ?? .general)
-                                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                                    .background(palette.page.ignoresSafeArea())
-                                                    .transition(settingsDetailTransition)
-                                            }
+                                        if let infoId = activeBotInfoId {
+                                            BotInfoSheet(botId: infoId)
+                                                .id(infoId)
+                                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                                .background(palette.page.ignoresSafeArea())
+                                                .transition(settingsDetailTransition)
+                                        } else if router.inSettings {
+                                            SettingsView(tab: router.settingsTab ?? .general)
+                                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                                .background(palette.page.ignoresSafeArea())
+                                                .transition(settingsDetailTransition)
                                         }
                                     }
-                                    .animation(detailMotion, value: router.inSettings)
+                                    .animation(detailMotion, value: showingDetailOverlay)
                                     .animation(detailMotion, value: activeBotInfoId)
                                 }
                         }

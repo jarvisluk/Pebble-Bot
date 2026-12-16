@@ -38,12 +38,6 @@ struct BotInfoSidebarView: View {
 
     private var botIndex: Int { hub.bots.firstIndex { $0.id == botId } ?? 0 }
     private var bot: BotStatus? { hub.bots.first { $0.id == botId } }
-    private var backLabel: String {
-        if case .settings = router.botInfoReturnTarget {
-            return hub.t("settings")
-        }
-        return hub.t("backToChat")
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -93,21 +87,9 @@ struct BotInfoSidebarView: View {
 
             bottomStatusSummary
         }
-        .navigationTitle(bot?.displayName ?? botId)
-        .inlineNavTitle()
-        .toolbar {
-            ToolbarItem(placement: .hubSidebarLeading) {
-                Button {
-                    router.requestCloseBotInfo()
-                } label: {
-                    Label(backLabel, systemImage: "chevron.left").labelStyle(.iconOnly)
-                }
-                .disabled(router.botInfoSaving)
-                .help(backLabel)
-                .accessibilityLabel(backLabel)
-                .accessibilityIdentifier("botInfo.back")
-            }
-        }
+        .frame(width: 204)
+        .frame(maxHeight: .infinity)
+        .background(p.page)
         .sensoryFeedback(.selection, trigger: router.botInfoSection)
     }
 

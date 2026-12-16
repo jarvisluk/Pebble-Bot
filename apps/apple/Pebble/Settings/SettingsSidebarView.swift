@@ -51,7 +51,7 @@ struct SettingsSidebarView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(hub.t(group.titleKey)).font(AppFont.sectionHeader).foregroundStyle(p.mute).padding(.horizontal, 12).padding(.top, 2)
                             ForEach(group.tabs) { tab in
-                                let active = (router.settingsTab ?? .general) == tab
+                                let active = router.botInfoBotId == nil && (router.settingsTab ?? .general) == tab
                                 Button { router.selectSettingsTab(tab) } label: { tabLabel(tab).font(AppFont.font(.body, weight: active ? .semibold : .regular)).foregroundStyle(active ? p.text : p.text2).padding(.vertical, 9).padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading).contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous)) }.buttonStyle(HubListRowButtonStyle(selected: active, cornerRadius: 12)).accessibilityAddTraits(active ? .isSelected : [])
                             }
                         }
@@ -60,10 +60,11 @@ struct SettingsSidebarView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(hub.t("settingsGroupBots")).font(AppFont.sectionHeader).foregroundStyle(p.mute).padding(.horizontal, 12).padding(.top, 2)
                             ForEach(Array(hub.bots.enumerated()), id: \.element.id) { idx, bot in
+                                let botActive = router.botInfoBotId == bot.id
                                 Button { router.selectSettingsBot(bot.id, compact: false) } label: {
                                     HStack(spacing: 8) {
                                         BotAvatar(id: bot.id, size: 20, index: idx, avatar: bot.avatar, color: bot.color)
-                                        Text(bot.displayName).font(AppFont.font(.body)).foregroundStyle(p.text2).lineLimit(1)
+                                        Text(bot.displayName).font(AppFont.font(.body, weight: botActive ? .semibold : .regular)).foregroundStyle(botActive ? p.text : p.text2).lineLimit(1)
                                         Spacer(minLength: 4)
                                         Image(systemName: "chevron.right").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.mute).accessibilityHidden(true)
                                     }
@@ -71,7 +72,8 @@ struct SettingsSidebarView: View {
                                     .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
                                     .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                                 }
-                                .buttonStyle(HubListRowButtonStyle(selected: false, cornerRadius: 12))
+                                .buttonStyle(HubListRowButtonStyle(selected: botActive, cornerRadius: 12))
+                                .accessibilityAddTraits(botActive ? .isSelected : [])
                                 .accessibilityIdentifier("settings.bot.\(bot.id)")
                             }
                         }

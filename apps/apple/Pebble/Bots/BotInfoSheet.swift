@@ -150,7 +150,7 @@ struct BotInfoSheet: View {
     var body: some View {
         let pal = p.bot(botId, index, custom: editColor.isEmpty ? active?.color : editColor)
         let currentSection = router.botInfoSection
-        Group {
+        let sectionContent = Group {
             if currentSection == .instructions {
                 instructionsEditorView
             } else {
@@ -175,25 +175,39 @@ struct BotInfoSheet: View {
             }
         }
         .animation(nil, value: currentSection)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+        Group {
+            if compact {
+                sectionContent
+            } else {
+                HStack(spacing: 0) {
+                    BotInfoSidebarView(botId: botId)
+                    Rectangle()
+                        .fill(platformSeparatorColor)
+                        .frame(width: 0.5)
+                        .ignoresSafeArea(edges: .bottom)
+                    sectionContent
+                }
+            }
+        }
         .hubSafeAreaBar(edge: .top, fadeColor: p.page) {
             if compact {
                 compactSectionStrip
             }
         }
-        .navigationTitle(compact ? (active?.displayName ?? botId) : hub.t(currentSection.titleKey))
+        .navigationTitle(active?.displayName ?? botId)
         .inlineNavTitle()
         .navigationBarBackButtonHidden(compact)
         .toolbar {
-            if compact {
-                ToolbarItem(placement: .hubLeading) {
-                    Button {
-                        router.requestCloseBotInfo()
-                    } label: {
-                        Label(hub.t("back"), systemImage: "chevron.left")
-                    }
-                    .disabled(saving)
-                    .accessibilityIdentifier("botInfo.back")
+            ToolbarItem(placement: .hubLeading) {
+                Button {
+                    router.requestCloseBotInfo()
+                } label: {
+                    Label(hub.t("back"), systemImage: "chevron.left")
                 }
+                .disabled(saving)
+                .accessibilityIdentifier("botInfo.back")
             }
             ToolbarItem(placement: .confirmationAction) {
                 Button {
