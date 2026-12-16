@@ -131,6 +131,7 @@ type activeTaskRun struct {
 	steer                         activeSteerHandle
 	pendingInitialEventSeqs       []int64
 	pendingSteerEventSeqs         []int64
+	ephemeralBrowserSession       string
 }
 
 type taskCardResolution struct {
@@ -422,6 +423,28 @@ func (r *activeTaskRun) markFinishing() []taskFollowUp {
 	r.followUps = nil
 	r.mu.Unlock()
 	return dropped
+}
+func (r *activeTaskRun) setEphemeralBrowserSession(sess string) {
+	if r == nil {
+		return
+	}
+	sess = strings.TrimSpace(sess)
+	if sess == "" {
+		return
+	}
+	r.mu.Lock()
+	r.ephemeralBrowserSession = sess
+	r.mu.Unlock()
+}
+func (r *activeTaskRun) takeEphemeralBrowserSession() string {
+	if r == nil {
+		return ""
+	}
+	r.mu.Lock()
+	sess := r.ephemeralBrowserSession
+	r.ephemeralBrowserSession = ""
+	r.mu.Unlock()
+	return sess
 }
 func (r *activeTaskRun) invokeOnFinished(task state.BotTask) {
 	if r == nil || r.req.OnFinished == nil {
@@ -1685,6 +1708,11 @@ func (h *Hub) cancelTask(taskID string, suppressDelivery bool) (*state.BotTask, 
 	if task.RippleID != "" {
 		h.broadcastRippleUpdated(task.RippleID)
 	}
+	if run == nil && (task.Kind == state.TaskKindWorker || task.Kind == state.TaskKindRoutine) && task.ID != "" {
+		if sess := "task-" + sanitizeTaskPathSegment(task.ID); h.isBrowserSessionTracked(sess) {
+			go h.closeBrowserSession(sess)
+		}
+	}
 	h.notifyTaskWaiters(task.ID)
 	if !suppressDelivery && !h.isClosed() {
 		h.deliverTaskOutcomeOnce(run, task, hop, managedDelivery)
@@ -2291,6 +2319,19 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 			delete(h.taskRuns, task.ID)
 		}
 		h.tasksMu.Unlock()
+		if sess := run.takeEphemeralBrowserSession(); sess != "" {
+			terminal := false
+			if h.store != nil {
+				if cur, ok, _ := h.store.GetBotTask(task.ID); ok {
+					terminal = state.IsTaskTerminalStatus(cur.Status)
+				}
+			} else {
+				terminal = true
+			}
+			if terminal {
+				go h.closeBrowserSession(sess)
+			}
+		}
 		close(run.done)
 		h.notifyTaskWaiters(task.ID)
 	}()
@@ -3230,7 +3271,12 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 	}
 	if (task.Kind == state.TaskKindWorker || task.Kind == state.TaskKindRoutine) && task.ID != "" {
 		if strings.TrimSpace(bot.Env["AGENT_BROWSER_SESSION"]) == "" && strings.TrimSpace(req.ExtraEnv["AGENT_BROWSER_SESSION"]) == "" {
-			extraEnv["AGENT_BROWSER_SESSION"] = "task-" + sanitizeTaskPathSegment(task.ID)
+			taskBrowserSess := "task-" + sanitizeTaskPathSegment(task.ID)
+			extraEnv["AGENT_BROWSER_SESSION"] = taskBrowserSess
+			h.trackBrowserSession(taskBrowserSess)
+			if activeRun := h.lookupTaskRun(task.ID); activeRun != nil {
+				activeRun.setEphemeralBrowserSession(taskBrowserSess)
+			}
 		}
 	}
 	effectiveProjectID := firstNonEmptyTrimmed(task.ProjectID, req.ProjectID)

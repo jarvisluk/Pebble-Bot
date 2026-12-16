@@ -164,14 +164,91 @@ func SaveSessionState(stateDir string, st *SessionState) error {
 	}
 	return os.Rename(tmp, target)
 }
-func TouchSessionState(stateDir, session string) error {
-	st, err := LoadSessionState(stateDir, session)
-	if err != nil || st == nil {
-		return err
-	}
-	return SaveSessionState(stateDir, st)
-}
 func removeSessionState(stateDir, session string) { _ = os.Remove(sessionFilePath(stateDir, session)) }
+
+type SessionDiagnostics struct {
+	StateDir           string   `json:"stateDir"`
+	ActiveSessions     int      `json:"activeSessions"`
+	StaleSessions      int      `json:"staleSessions"`
+	OrphanTempProfiles int      `json:"orphanTempProfiles"`
+	SessionNames       []string `json:"sessionNames,omitempty"`
+}
+
+// InspectSessions inspects saved sessions and orphan temp profiles in a strictly read-only manner
+// (never kills processes or deletes files).
+func InspectSessions(stateDir string, maxIdle time.Duration) SessionDiagnostics {
+	tempRoot := ""
+	if strings.TrimSpace(stateDir) == "" {
+		tempRoot = os.TempDir()
+	}
+	return inspectSessionsAt(stateDir, maxIdle, time.Now(), tempRoot)
+}
+
+func inspectSessionsAt(stateDir string, maxIdle time.Duration, now time.Time, tempRoot string) SessionDiagnostics {
+	dir := sessionStoreDir(stateDir)
+	diag := SessionDiagnostics{StateDir: dir}
+	referencedProfileDirs := make(map[string]struct{})
+
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
+				continue
+			}
+			raw, rerr := os.ReadFile(filepath.Join(dir, e.Name()))
+			if rerr != nil {
+				continue
+			}
+			var st SessionState
+			if json.Unmarshal(raw, &st) != nil {
+				continue
+			}
+			if strings.TrimSpace(st.UserDataDir) != "" {
+				referencedProfileDirs[filepath.Clean(st.UserDataDir)] = struct{}{}
+			}
+			if !st.Owned {
+				diag.ActiveSessions++
+				if st.Session != "" {
+					diag.SessionNames = append(diag.SessionNames, st.Session)
+				}
+				continue
+			}
+			pidAlive := st.PID > 0 && processAlive(st.PID)
+			updatedAt := time.UnixMilli(st.UpdatedAt)
+			if st.UpdatedAt <= 0 {
+				if info, ierr := e.Info(); ierr == nil {
+					updatedAt = info.ModTime()
+				}
+			}
+			expired := !st.Headed && maxIdle > 0 && now.Sub(updatedAt) > maxIdle
+			if !pidAlive || expired {
+				diag.StaleSessions++
+				continue
+			}
+			diag.ActiveSessions++
+			if st.Session != "" {
+				diag.SessionNames = append(diag.SessionNames, st.Session)
+			}
+		}
+	}
+
+	sort.Strings(diag.SessionNames)
+
+	if strings.TrimSpace(tempRoot) != "" {
+		if entries, err := os.ReadDir(tempRoot); err == nil {
+			for _, e := range entries {
+				if !e.IsDir() || !strings.HasPrefix(e.Name(), tempProfileDirPrefix) {
+					continue
+				}
+				full := filepath.Clean(filepath.Join(tempRoot, e.Name()))
+				if _, ref := referencedProfileDirs[full]; !ref {
+					diag.OrphanTempProfiles++
+				}
+			}
+		}
+	}
+
+	return diag
+}
 
 // ReapStaleSessions cleans up dead or idle-expired owned sessions and orphaned temp profiles.
 // Owned == false sessions are never terminated or removed.
@@ -292,15 +369,22 @@ func runIdleWatchdog(ctx context.Context, sessionFile string, pid int, userDataD
 		if !processAlive(pid) {
 			return
 		}
-		if ts, ok := sessionFileActivityForPID(sessionFile, pid); ok && ts.After(lastActive) {
+		ts, ok := sessionFileActivityForPID(sessionFile, pid)
+		if !ok {
+			return
+		}
+		if ts.After(lastActive) {
 			lastActive = ts
 		}
 		if time.Since(lastActive) >= idleTimeout {
+			if _, stillOwned := sessionFileActivityForPID(sessionFile, pid); !stillOwned {
+				return
+			}
 			terminateProcess(pid)
 			if tempProfile && isSafeTempProfileDir(userDataDir) {
 				_ = os.RemoveAll(userDataDir)
 			}
-			if _, ok := sessionFileActivityForPID(sessionFile, pid); ok {
+			if _, stillOwned := sessionFileActivityForPID(sessionFile, pid); stillOwned {
 				_ = os.Remove(sessionFile)
 			}
 			return
@@ -479,13 +563,13 @@ func EnsureSession(ctx context.Context, opts Options, launchIfMissing bool) (*Se
 		cleanupLaunched()
 		return nil, nil, err
 	}
-	if launchedNow && st.Owned && !st.Headed && st.PID > 0 {
-		startIdleWatchdog(sessionFilePath(opts.StateDir, st.Session), st.PID, st.UserDataDir, st.TempProfile, ResolveIdleTimeout())
-	}
 	cli, err := DialCDP(ctx, target.WebSocketDebuggerURL)
 	if err != nil {
 		cleanupLaunched()
 		return nil, nil, err
+	}
+	if launchedNow && st.Owned && !st.Headed && st.PID > 0 {
+		startIdleWatchdog(sessionFilePath(opts.StateDir, st.Session), st.PID, st.UserDataDir, st.TempProfile, ResolveIdleTimeout())
 	}
 	return st, cli, nil
 }

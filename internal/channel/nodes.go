@@ -18,10 +18,57 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
 )
+
+var (
+	ephemeralBotSessionHexRe = regexp.MustCompile(`^[0-9a-f]{6,32}$`)
+	ephemeralTaskSessionIDRe = regexp.MustCompile(`^task-[a-zA-Z0-9._-]+$`)
+)
+
+func sanitizeBrowserTaskSegment(id string) string {
+	var b strings.Builder
+	for _, r := range id {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	s := b.String()
+	for strings.Contains(s, "..") {
+		s = strings.ReplaceAll(s, "..", "_")
+	}
+	for strings.HasSuffix(strings.ToLower(s), ".lock") {
+		s = s[:len(s)-5]
+	}
+	s = strings.Trim(s, ".")
+	s = strings.TrimLeft(s, "-")
+	return s
+}
+
+func isAllowedScopedEphemeralBrowserSession(botID, taskID, raw string) bool {
+	sess := strings.TrimSpace(raw)
+	if sess == "" {
+		return false
+	}
+	if botID = strings.TrimSpace(botID); botID != "" {
+		prefix := "bot-" + botID + "-"
+		if strings.HasPrefix(sess, prefix) {
+			return ephemeralBotSessionHexRe.MatchString(sess[len(prefix):])
+		}
+	}
+	if ephemeralTaskSessionIDRe.MatchString(sess) {
+		if tid := strings.TrimSpace(taskID); tid != "" {
+			return sess == "task-"+tid || sess == "task-"+sanitizeBrowserTaskSegment(tid)
+		}
+		return true
+	}
+	return false
+}
 
 func (s *HTTPServer) nodes() *node.Registry {
 	var reg *node.Registry
@@ -358,14 +405,20 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 					delete(m, "browserProfileBotId")
 					delete(m, "desktopSlot")
 				}
+				isEphemeralBrowserSession := false
 				if !hasTargetNode || targetNode.HasCapability(protocol.CapNodeExecEnv) {
 					envMap, _ := m["env"].(map[string]any)
 					zzIf(envMap == nil, func() { envMap = make(map[string]any) })
+					callerSess, _ := envMap["AGENT_BROWSER_SESSION"].(string)
+					callerSess = strings.TrimSpace(callerSess)
 					if isScoped {
 						envMap["PEBBLE_BOT_ID"] = req.BotID
 						delete(envMap, "BOT_HUB_BOT_ID")
 						delete(envMap, "AGENT_BROWSER_PROFILE")
-						if session != "" {
+						if isAllowedScopedEphemeralBrowserSession(req.BotID, p.TaskID, callerSess) {
+							envMap["AGENT_BROWSER_SESSION"] = callerSess
+							isEphemeralBrowserSession = true
+						} else if session != "" {
 							envMap["AGENT_BROWSER_SESSION"] = session
 						} else {
 							delete(envMap, "AGENT_BROWSER_SESSION")
@@ -376,13 +429,16 @@ func (s *HTTPServer) handleNodeCall(w http.ResponseWriter, r *http.Request) {
 								envMap["PEBBLE_BOT_ID"] = req.BotID
 							}
 						}
+						if isAllowedScopedEphemeralBrowserSession(req.BotID, p.TaskID, callerSess) {
+							isEphemeralBrowserSession = true
+						}
 						if _, ok := envMap["AGENT_BROWSER_SESSION"]; !ok && session != "" {
 							envMap["AGENT_BROWSER_SESSION"] = session
 						}
 					}
 					m["env"] = envMap
 				}
-				if isolated && (!hasTargetNode || targetNode.HasCapability(protocol.CapNodeBrowserProfile)) {
+				if isolated && !isEphemeralBrowserSession && (!hasTargetNode || targetNode.HasCapability(protocol.CapNodeBrowserProfile)) {
 					if isScoped {
 						m["browserProfileBotId"] = req.BotID
 					} else if _, ok := m["browserProfileBotId"]; !ok {
