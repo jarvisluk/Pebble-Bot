@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -273,6 +274,13 @@ func PercentProgress(minStep int, onPct func(pct int)) func(written, total int64
 		}
 	}
 }
+var fetchCopyBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 512*1024)
+		return &buf
+	},
+}
+
 func DownloadToFile(ctx context.Context, opts DownloadOptions) (DownloadResult, error) {
 	if strings.TrimSpace(opts.DestPath) == "" {
 		return DownloadResult{}, &FileOpError{Op: "create", Err: errors.New("destination path is required")}
@@ -322,7 +330,9 @@ func DownloadToFile(ctx context.Context, opts DownloadOptions) (DownloadResult, 
 	zzIf(total <= 0, func() { total = opts.ExpectedSize })
 	hasher := sha256.New()
 	var written int64
-	buf := make([]byte, 64*1024)
+	bufPtr := fetchCopyBufPool.Get().(*[]byte)
+	defer fetchCopyBufPool.Put(bufPtr)
+	buf := *bufPtr
 	for {
 		if err := ctx.Err(); err != nil {
 			return DownloadResult{StatusCode: resp.StatusCode}, err
@@ -382,10 +392,12 @@ func WriteFileLimited(destPath string, r io.Reader, maxBytes int64, mode os.File
 		}
 		var n int64
 		var copyErr error
+		bufPtr := fetchCopyBufPool.Get().(*[]byte)
+		defer fetchCopyBufPool.Put(bufPtr)
 		if maxBytes > 0 {
-			n, copyErr = io.Copy(out, io.LimitReader(r, maxBytes+1))
+			n, copyErr = io.CopyBuffer(out, io.LimitReader(r, maxBytes+1), *bufPtr)
 		} else {
-			n, copyErr = io.Copy(out, r)
+			n, copyErr = io.CopyBuffer(out, r, *bufPtr)
 		}
 		var syncErr error
 		zzIf(syncFile && copyErr == nil && (maxBytes <= 0 || n <= maxBytes), func() { syncErr = out.Sync() })

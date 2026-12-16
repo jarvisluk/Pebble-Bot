@@ -24,8 +24,9 @@ var (
 	MinClientVersion = "0.2.0"
 )
 var (
-	BuildCommit = ""
-	BuildDate   = ""
+	BuildCommit          = ""
+	BuildDate            = ""
+	EmbeddedVersionStamp = ""
 )
 
 const (

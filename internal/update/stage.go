@@ -16,6 +16,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -112,17 +113,22 @@ func precheckMacOSAppZip(archivePath string) error {
 	return nil
 }
 func extractMacOSAppFromZip(ctx context.Context, archivePath, parentDir string) (stageDir, stagedApp string, err error) {
-	if err := precheckMacOSAppZip(archivePath); err != nil {
-		return "", "", err
-	}
 	stageDir = filepath.Join(parentDir, ".pebble-app-update-"+randomHexToken(6))
 	if err := os.MkdirAll(stageDir, 0o755); err != nil {
 		return "", "", &CheckError{Code: ErrCodeNotWritable, Message: fmt.Sprintf("cannot create staging dir in %s: %v", parentDir, err), Err: err}
 	}
-	cleanup, cmd := func() { _ = os.RemoveAll(stageDir) }, exec.CommandContext(ctx, "/usr/bin/ditto", "-x", "-k", archivePath, stageDir)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	cleanup := func() { _ = os.RemoveAll(stageDir) }
+	handled, err := extractMacOSAppZipParallel(ctx, archivePath, stageDir)
+	if err != nil {
 		cleanup()
-		return "", "", &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("ditto extract failed: %s", strings.TrimSpace(string(out))), Err: err}
+		return "", "", err
+	}
+	if !handled {
+		cmd := exec.CommandContext(ctx, "/usr/bin/ditto", "-x", "-k", archivePath, stageDir)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			cleanup()
+			return "", "", &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("ditto extract failed: %s", strings.TrimSpace(string(out))), Err: err}
+		}
 	}
 	stagedApp = filepath.Join(stageDir, "Pebble.app")
 	if info, statErr := os.Lstat(stagedApp); statErr != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
@@ -143,6 +149,9 @@ func extractMacOSAppFromZip(ctx context.Context, archivePath, parentDir string) 
 	return stageDir, stagedApp, nil
 }
 func verifyPebbleBinary(ctx context.Context, binPath, expectedVersion string) (string, error) {
+	if ver, handled, err := verifyPebbleBinaryFast(binPath, expectedVersion); handled {
+		return ver, err
+	}
 	vctx, cancel := context.WithTimeout(ctx, binaryVerifyTimeout)
 	defer cancel()
 	var out []byte
@@ -240,7 +249,7 @@ func buildCodesignRequirement(info codesignInfo) string {
 	}
 	if info.IsDeveloperID {
 		parts = append(parts, "certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */")
-		parts = append(parts, "certificate leaf[field.1.2.840.113635.100.6.13] /* exists */")
+		parts = append(parts, "certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */")
 	}
 	parts = append(parts, fmt.Sprintf(`certificate leaf[subject.OU] = "%s"`, teamID))
 	return strings.Join(parts, " and ")
@@ -256,6 +265,39 @@ func inspectMacOSAppCodesign(ctx context.Context, appPath string) (codesignInfo,
 	}
 	return parseCodesignInfo(string(out)), nil
 }
+var (
+	codesignInspectMu    sync.Mutex
+	codesignInspectCache = map[string]struct {
+		modTime int64
+		info    codesignInfo
+	}{}
+)
+
+func inspectMacOSAppCodesignCached(ctx context.Context, appPath string) (codesignInfo, error) {
+	var modTime int64
+	if st, err := os.Stat(appPath); err == nil {
+		modTime = st.ModTime().UnixNano()
+	}
+	if modTime != 0 {
+		codesignInspectMu.Lock()
+		if entry, ok := codesignInspectCache[appPath]; ok && entry.modTime == modTime {
+			codesignInspectMu.Unlock()
+			return entry.info, nil
+		}
+		codesignInspectMu.Unlock()
+	}
+	info, err := inspectMacOSAppCodesign(ctx, appPath)
+	if err == nil && modTime != 0 {
+		codesignInspectMu.Lock()
+		codesignInspectCache[appPath] = struct {
+			modTime int64
+			info    codesignInfo
+		}{modTime: modTime, info: info}
+		codesignInspectMu.Unlock()
+	}
+	return info, err
+}
+
 func resolveCodesignRequirement(ctx context.Context, policy codesignPolicy) (req string, wantBundleID string, err error) {
 	if r := strings.TrimSpace(policy.Requirement); r != "" {
 		return r, strings.TrimSpace(policy.BundleID), nil
@@ -265,7 +307,7 @@ func resolveCodesignRequirement(ctx context.Context, policy codesignPolicy) (req
 		return buildCodesignRequirement(info), info.Identifier, nil
 	}
 	if target := strings.TrimSpace(policy.TargetApp); target != "" {
-		if targetInfo, inspectErr := inspectMacOSAppCodesign(ctx, target); inspectErr == nil {
+		if targetInfo, inspectErr := inspectMacOSAppCodesignCached(ctx, target); inspectErr == nil {
 			if info.Identifier = cmp.Or(info.Identifier, targetInfo.Identifier); !targetInfo.IsAdHoc && targetInfo.TeamID != "" {
 				targetInfo.Identifier = info.Identifier
 				return buildCodesignRequirement(targetInfo), info.Identifier, nil
@@ -284,6 +326,9 @@ func verifyMacOSAppCodesign(ctx context.Context, appPath string, policy codesign
 	}
 	args := []string{"--verify", "--deep", "--strict"}
 	if req != "" {
+		if !strings.HasPrefix(req, "=") {
+			req = "=" + req
+		}
 		args = append(args, "-R", req)
 	}
 	args = append(args, appPath)
@@ -315,14 +360,21 @@ func stageLocalBinary(srcPath, targetPath string) (string, error) {
 	if samePathOrFile(srcPath, targetPath) {
 		return "", &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: "local artifact path must differ from the running installation; build to a separate staging path first"}
 	}
+	destDir := filepath.Dir(targetPath)
+	stagedPath := filepath.Join(destDir, ".pebble-update-"+randomHexToken(6))
+	if cloneErr := cloneFileOrDir(srcPath, stagedPath); cloneErr == nil {
+		if err := os.Chmod(stagedPath, 0o755); err != nil {
+			_ = os.Remove(stagedPath)
+			return "", &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
+		}
+		return stagedPath, nil
+	}
 	in, err := os.Open(srcPath)
 	if err != nil {
 		return "", &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: fmt.Sprintf("cannot open local binary: %v", err), Err: err}
 	}
 	defer in.Close()
-	destDir := filepath.Dir(targetPath)
-	stagedPath := filepath.Join(destDir, ".pebble-update-"+randomHexToken(6))
-	if _, err := fetchutil.WriteFileLimited(stagedPath, in, maxBinaryExtractBytes, 0o755, true, true); err != nil {
+	if _, err := fetchutil.WriteFileLimited(stagedPath, in, maxBinaryExtractBytes, 0o755, true, false); err != nil {
 		if errors.Is(err, fetchutil.ErrSizeExceeded) {
 			return "", &CheckError{Code: ErrCodeInvalidLocalArtifact, Message: "local binary exceeds maximum size"}
 		}
@@ -396,28 +448,47 @@ func stageLocalMacOSApp(ctx context.Context, srcPath, targetApp string) (stageDi
 	}
 	cleanup := func() { _ = os.RemoveAll(stageDir) }
 	stagedApp = filepath.Join(stageDir, "Pebble.app")
-	if _, lookErr := os.Stat("/usr/bin/ditto"); lookErr == nil {
-		cmd := exec.CommandContext(ctx, "/usr/bin/ditto", srcPath, stagedApp)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			cleanup()
-			return "", "", &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("ditto stage copy failed: %s", strings.TrimSpace(string(out))), Err: err}
-		}
-	} else {
-		if err := copyDirRecursive(srcPath, stagedApp); err != nil {
-			cleanup()
-			return "", "", &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("stage copy failed: %v", err), Err: err}
+	if cloneErr := cloneFileOrDir(srcPath, stagedApp); cloneErr != nil {
+		if _, lookErr := os.Stat("/usr/bin/ditto"); lookErr == nil {
+			cmd := exec.CommandContext(ctx, "/usr/bin/ditto", srcPath, stagedApp)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				cleanup()
+				return "", "", &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("ditto stage copy failed: %s", strings.TrimSpace(string(out))), Err: err}
+			}
+		} else {
+			if err := copyDirRecursive(srcPath, stagedApp); err != nil {
+				cleanup()
+				return "", "", &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("stage copy failed: %v", err), Err: err}
+			}
 		}
 	}
 	return stageDir, stagedApp, nil
 }
 func verifyStagedMacOSApp(ctx context.Context, stagedApp, expectedVersion string, skipCodesign bool, policy codesignPolicy) (string, error) {
-	if !skipCodesign {
-		if err := verifyMacOSAppCodesign(ctx, stagedApp, policy); err != nil {
-			return "", err
-		}
-	}
 	bundledBin := filepath.Join(stagedApp, "Contents", "Resources", "bin", "pebble")
-	return verifyPebbleBinary(ctx, bundledBin, expectedVersion)
+	if skipCodesign {
+		return verifyPebbleBinary(ctx, bundledBin, expectedVersion)
+	}
+	var (
+		wg          sync.WaitGroup
+		codesignErr error
+		ver         string
+		binErr      error
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		codesignErr = verifyMacOSAppCodesign(ctx, stagedApp, policy)
+	}()
+	go func() {
+		defer wg.Done()
+		ver, binErr = verifyPebbleBinary(ctx, bundledBin, expectedVersion)
+	}()
+	wg.Wait()
+	if codesignErr != nil {
+		return "", codesignErr
+	}
+	return ver, binErr
 }
 func stageAndVerifyReleaseArchive(ctx context.Context, archivePath string, target InstallTarget, targetVer string, skipCodesign bool, policy codesignPolicy) (stageDir, stagedPath string, err error) {
 	switch target.Kind {

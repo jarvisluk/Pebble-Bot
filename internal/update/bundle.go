@@ -13,7 +13,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -50,7 +49,7 @@ type persistedSelfBundleMeta struct {
 
 var hashCopyBufPool = sync.Pool{
 	New: func() any {
-		buf := make([]byte, 128*1024)
+		buf := make([]byte, 512*1024)
 		return &buf
 	},
 }
@@ -155,15 +154,10 @@ func (m *Manager) PrepareSelfBundle(ctx context.Context, wantOS, wantArch, wantK
 	}
 	tmpZip := filepath.Join(cacheDir, ".self-app-"+randomHexToken(6)+".zip")
 	_ = os.Remove(tmpZip)
-	cmd := exec.CommandContext(ctx, "/usr/bin/ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", target.Path, tmpZip)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		_ = os.Remove(tmpZip)
-		return SelfBundle{}, &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("package running app bundle: %s", strings.TrimSpace(string(out))), Err: err}
-	}
-	sum, err := hashFileSHA256(tmpZip)
+	sum, zipSize, err := packageMacOSAppZipFast(ctx, target.Path, tmpZip)
 	if err != nil {
 		_ = os.Remove(tmpZip)
-		return SelfBundle{}, &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("hash packaged app bundle: %v", err), Err: err}
+		return SelfBundle{}, &CheckError{Code: ErrCodeApplyFailed, Message: fmt.Sprintf("package running app bundle: %v", err), Err: err}
 	}
 	zipInfo, err := os.Stat(tmpZip)
 	if err != nil {
@@ -174,7 +168,7 @@ func (m *Manager) PrepareSelfBundle(ctx context.Context, wantOS, wantArch, wantK
 		_ = os.Remove(tmpZip)
 		return SelfBundle{}, &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
 	}
-	b := SelfBundle{Meta: BundleMeta{Version: ver, Commit: commit, Kind: InstallKindMacOSApp, Format: BundleFormatZip, SHA256: sum, OS: runtime.GOOS, Arch: runtime.GOARCH, Size: zipInfo.Size()}, FilePath: zipPath, ModTime: zipInfo.ModTime()}
+	b := SelfBundle{Meta: BundleMeta{Version: ver, Commit: commit, Kind: InstallKindMacOSApp, Format: BundleFormatZip, SHA256: sum, OS: runtime.GOOS, Arch: runtime.GOARCH, Size: zipSize}, FilePath: zipPath, ModTime: zipInfo.ModTime()}
 	_ = writeSelfBundleMeta(metaPath, fp, b.Meta)
 	m.bundleCache[serveKind] = cachedSelfBundle{fingerprint: fp, bundle: b}
 	return b, nil
@@ -283,7 +277,10 @@ func DownloadPeerBundleToFile(ctx context.Context, client *http.Client, endpoint
 		return BundleMeta{}, "", &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
 	}
 	defer func() { zzIf(out != nil, func() { _ = out.Close() }) }()
-	hasher, limited, buf := sha256.New(), io.LimitReader(resp.Body, maxBytes+1), make([]byte, 32*1024)
+	hasher, limited := sha256.New(), io.LimitReader(resp.Body, maxBytes+1)
+	bufPtr := hashCopyBufPool.Get().(*[]byte)
+	defer hashCopyBufPool.Put(bufPtr)
+	buf := *bufPtr
 	var written int64
 	progressCb := fetchutil.PercentProgress(5, onProgress)
 	for {
@@ -316,9 +313,6 @@ func DownloadPeerBundleToFile(ctx context.Context, client *http.Client, endpoint
 			}
 			return BundleMeta{}, "", &CheckError{Code: ErrCodeNetwork, Message: fmt.Sprintf("peer bundle stream failed: %v", rerr), Err: rerr}
 		}
-	}
-	if err := out.Sync(); err != nil {
-		return BundleMeta{}, "", &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
 	}
 	if err := out.Close(); err != nil {
 		out = nil

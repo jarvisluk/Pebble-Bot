@@ -27,7 +27,7 @@ type AppSwapHelperOptions struct {
 var relaunchMacOSAppFn = defaultRelaunchMacOSApp
 
 func defaultRelaunchMacOSApp(targetApp string, hadWaitPIDs bool) error {
-	zzIf(hadWaitPIDs, func() { time.Sleep(350 * time.Millisecond) })
+	zzIf(hadWaitPIDs, func() { time.Sleep(50 * time.Millisecond) })
 	var lastOut []byte
 	var lastErr error
 	for attempt := 0; attempt < 3; attempt++ {
@@ -35,7 +35,7 @@ func defaultRelaunchMacOSApp(targetApp string, hadWaitPIDs bool) error {
 		if lastOut, lastErr = cmd.CombinedOutput(); lastErr == nil {
 			return nil
 		}
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(150 * time.Millisecond)
 	}
 	return fmt.Errorf("relaunch app failed: %w (%s)", lastErr, strings.TrimSpace(string(lastOut)))
 }
@@ -152,7 +152,7 @@ func ApplyAppSwapHelper(opts AppSwapHelperOptions) error {
 			if !time.Now().Before(deadline) {
 				return fmt.Errorf("timed out waiting for process %d to exit before swapping app bundle", pid)
 			}
-			time.Sleep(100 * time.Millisecond)
+			time.Sleep(10 * time.Millisecond)
 		}
 	}
 	for _, pid := range opts.WaitPIDs {

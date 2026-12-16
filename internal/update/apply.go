@@ -13,7 +13,7 @@ import (
 )
 
 const StateDownloading, StateVerifying, StateWaitingIdle, StateDraining, StateRestarting, ErrCodeSelfUpdateUnsupported, ErrCodeNotWritable, ErrCodeAssetNotFound, ErrCodeChecksumMismatch, ErrCodeVerifyFailed, ErrCodeDrainTimeout, ErrCodeApplyFailed = "downloading", "verifying", "waiting_idle", "draining", "restarting", "self_update_unsupported", "not_writable", "asset_not_found", "checksum_mismatch", "verify_failed", "drain_timeout", "apply_failed"
-const ErrCodeBusy, ErrCodeLocalUpdateForbidden, ErrCodeInvalidLocalArtifact, restartNotifyGrace = "update_in_progress", "local_update_forbidden", "invalid_local_artifact", 150 * time.Millisecond
+const ErrCodeBusy, ErrCodeLocalUpdateForbidden, ErrCodeInvalidLocalArtifact, restartNotifyGrace = "update_in_progress", "local_update_forbidden", "invalid_local_artifact", 25 * time.Millisecond
 
 type DrainStatus struct {
 	ActiveTurns   int    `json:"activeTurns"`
@@ -367,6 +367,51 @@ func (m *Manager) runApplyBody(ctx context.Context, id uint64, target InstallTar
 		m.failApply(id, aerr, false)
 		return aerr
 	}
+	onPct := func(pct int) {
+		m.mu.Lock()
+		changed := m.applyID == id && m.state == StateDownloading && m.progress != pct
+		zzIf(changed, func() { m.progress = pct })
+		snap := m.snapshotLocked()
+		m.mu.Unlock()
+		zzIf(changed, func() { m.emit(snap) })
+	}
+	if target.Kind == InstallKindBinary && strings.HasSuffix(strings.ToLower(assetName), ".tar.gz") {
+		stagedPath, actualSHA, err := m.checker.downloadAndExtractBinaryTarGz(ctx, client, repo, targetTag, assetName, filepath.Dir(target.Path), maxDownloadBytes, onPct)
+		if err != nil {
+			if ctx.Err() != nil {
+				m.cancelApplyCleanup(id, false)
+				return ctx.Err()
+			}
+			m.failApply(id, err, false)
+			return err
+		}
+		m.mu.Lock()
+		if m.applyID != id {
+			m.mu.Unlock()
+			_ = os.Remove(stagedPath)
+			return context.Canceled
+		}
+		m.state, m.progress = StateVerifying, 100
+		verifySnap := m.snapshotLocked()
+		m.mu.Unlock()
+		m.emit(verifySnap)
+		if err := fetchutil.VerifySHA256(actualSHA, expectedSHA); err != nil {
+			_ = os.Remove(stagedPath)
+			cerr := &CheckError{Code: ErrCodeChecksumMismatch, Message: fmt.Sprintf("SHA-256 mismatch for %s (expected %s, got %s)", assetName, expectedSHA, actualSHA)}
+			m.failApply(id, cerr, false)
+			return cerr
+		}
+		if _, err := verifyPebbleBinary(ctx, stagedPath, targetVer); err != nil {
+			_ = os.Remove(stagedPath)
+			if ctx.Err() != nil {
+				m.cancelApplyCleanup(id, false)
+				return ctx.Err()
+			}
+			m.failApply(id, err, false)
+			return err
+		}
+		return m.finishStagedApplyWithHook(ctx, id, target, targetVer, stagedPath, "", opts, false, "", beforeRestart)
+	}
 	tmpFile, err := os.CreateTemp("", "pebble-release-*")
 	if err != nil {
 		ferr := &CheckError{Code: ErrCodeApplyFailed, Message: err.Error(), Err: err}
@@ -376,14 +421,7 @@ func (m *Manager) runApplyBody(ctx context.Context, id uint64, target InstallTar
 	tmpArchive := tmpFile.Name()
 	_ = tmpFile.Close()
 	defer os.Remove(tmpArchive)
-	actualSHA, err := m.checker.downloadReleaseAssetToFile(ctx, client, repo, targetTag, assetName, tmpArchive, maxDownloadBytes, func(pct int) {
-		m.mu.Lock()
-		changed := m.applyID == id && m.state == StateDownloading && m.progress != pct
-		zzIf(changed, func() { m.progress = pct })
-		snap := m.snapshotLocked()
-		m.mu.Unlock()
-		zzIf(changed, func() { m.emit(snap) })
-	})
+	actualSHA, err := m.checker.downloadReleaseAssetToFile(ctx, client, repo, targetTag, assetName, tmpArchive, maxDownloadBytes, onPct)
 	if err != nil {
 		if ctx.Err() != nil {
 			m.cancelApplyCleanup(id, false)
