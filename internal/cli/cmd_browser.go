@@ -58,12 +58,11 @@ func parseBrowserCLI(args []string) (*browserCLIConfig, bool, error) {
 			rest = append(rest, args[i+1:]...)
 			break
 		}
-		if a == "-h" || a == "--help" || a == "help" {
-			if cfg.sub == "" && len(rest) == 0 {
-				return cfg, true, nil
-			}
-			rest = append(rest, a)
-			continue
+		if a == "-h" || a == "--help" {
+			return cfg, true, nil
+		}
+		if a == "help" && len(rest) == 0 {
+			return cfg, true, nil
 		}
 		switch {
 		case a == "--session" || a == "-s":
@@ -141,7 +140,16 @@ func runBrowserMain(ctx context.Context, args []string, stdout, stderr io.Writer
 		if len(cfg.subArgs) < 1 {
 			return fail(fmt.Errorf("usage: pebble browser open <url>"))
 		}
-		res, err := browser.Open(ctx, opts, cfg.subArgs[0])
+		targetURL := strings.TrimSpace(cfg.subArgs[0])
+		if targetURL == "" || strings.HasPrefix(targetURL, "-") {
+			return fail(fmt.Errorf("invalid URL or unknown flag %q (usage: pebble browser open <url>)", cfg.subArgs[0]))
+		}
+		for _, extra := range cfg.subArgs[1:] {
+			if strings.HasPrefix(strings.TrimSpace(extra), "-") {
+				return fail(fmt.Errorf("unknown flag %q (usage: pebble browser open <url>)", extra))
+			}
+		}
+		res, err := browser.Open(ctx, opts, targetURL)
 		if err != nil {
 			return fail(err)
 		}
@@ -369,7 +377,15 @@ func runBrowserMain(ctx context.Context, args []string, stdout, stderr io.Writer
 		case "new", "open":
 			u := "about:blank"
 			if len(tabArgs) > 0 {
-				u = tabArgs[0]
+				u = strings.TrimSpace(tabArgs[0])
+				if u == "" || strings.HasPrefix(u, "-") {
+					return fail(fmt.Errorf("invalid URL or unknown flag %q (usage: pebble browser tab new [url])", tabArgs[0]))
+				}
+				for _, extra := range tabArgs[1:] {
+					if strings.HasPrefix(strings.TrimSpace(extra), "-") {
+						return fail(fmt.Errorf("unknown flag %q (usage: pebble browser tab new [url])", extra))
+					}
+				}
 			}
 			t, err := browser.NewTab(ctx, opts, u)
 			if err != nil {
@@ -380,6 +396,9 @@ func runBrowserMain(ctx context.Context, args []string, stdout, stderr io.Writer
 			if len(tabArgs) < 1 {
 				return fail(fmt.Errorf("usage: pebble browser tab switch <id-or-index>"))
 			}
+			if strings.HasPrefix(strings.TrimSpace(tabArgs[0]), "-") {
+				return fail(fmt.Errorf("unknown flag %q (usage: pebble browser tab switch <id-or-index>)", tabArgs[0]))
+			}
 			t, err := browser.SwitchTab(ctx, opts, tabArgs[0])
 			if err != nil {
 				return fail(err)
@@ -388,6 +407,9 @@ func runBrowserMain(ctx context.Context, args []string, stdout, stderr io.Writer
 		case "close":
 			id := ""
 			if len(tabArgs) > 0 {
+				if strings.HasPrefix(strings.TrimSpace(tabArgs[0]), "-") {
+					return fail(fmt.Errorf("unknown flag %q (usage: pebble browser tab close [id])", tabArgs[0]))
+				}
 				id = tabArgs[0]
 			}
 			if err := browser.CloseTab(ctx, opts, id); err != nil {
