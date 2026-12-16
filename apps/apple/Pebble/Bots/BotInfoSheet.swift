@@ -184,17 +184,18 @@ struct BotInfoSheet: View {
                         compactSectionStrip
                     }
             } else {
-                HStack(spacing: 0) {
-                    BotInfoSidebarView(botId: botId)
-                    Rectangle()
-                        .fill(platformSeparatorColor)
-                        .frame(width: 0.5)
-                        .ignoresSafeArea()
-                    sectionContent
-                }
+                sectionContent
+                    .safeAreaInset(edge: .leading, spacing: 0) {
+                        HStack(spacing: 0) {
+                            BotInfoSidebarView(botId: botId)
+                            Rectangle()
+                                .fill(platformSeparatorColor)
+                                .frame(width: 0.5)
+                                .ignoresSafeArea()
+                        }
+                    }
             }
         }
-        .background(p.page.ignoresSafeArea())
         .navigationTitle(active?.displayName ?? botId)
         .inlineNavTitle()
         .navigationBarBackButtonHidden(compact)
