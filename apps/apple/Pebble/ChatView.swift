@@ -854,7 +854,7 @@ private struct ChatWorkspaceToolbarModifier<TitleView: View, StageLabel: View>: 
     private var bot: BotStatus? { hub.bots.first { $0.id == botId } }
     func body(content: Content) -> some View {
         content.toolbar {
-            if !router.inSettings && router.botInfoBotId == nil {
+            if compact || (!router.inSettings && router.botInfoBotId == nil) {
                 ToolbarItem(placement: .principal) {
                     Button {
                         router.openBotInfo(botId)

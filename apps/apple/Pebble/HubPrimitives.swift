@@ -166,7 +166,7 @@ private struct HubChatScrollObserverModifier: ViewModifier {
 }
 struct HubScrollEdgeCommand: Equatable { var seq: Int; var edge: Edge; var animated: Bool }
 struct HubScrollPrependAnchor: Equatable { var seq: Int; var prevContentHeight: Double; var prevNormalizedY: Double }
-@available(iOS 18.0, macOS 15.0, *) private final class HubScrollGeoBox { var targetY: Double = 0; var distanceToBottom: Double = 0; var contentHeight: Double = 0; var hasContainer = false; var appliedPrependSeq: Int = 0; var isApplyingScroll = false }
+@available(iOS 18.0, macOS 15.0, *) private final class HubScrollGeoBox { var distanceToBottom: Double = 0; var contentHeight: Double = 0; var containerHeight: Double = 0; var hasContainer = false; var appliedPrependSeq: Int = 0; var isApplyingScroll = false }
 @available(iOS 18.0, macOS 15.0, *) private struct HubSmoothScrollToBottomModifier: ViewModifier {
     var trigger: Int; var edgeCommand: HubScrollEdgeCommand?; var controller: HubChatScrollController?; var prependAnchor: HubScrollPrependAnchor?
     var reduceMotion: Bool; @State private var scrollPosition = ScrollPosition(idType: Never.self); @State private var geoBox = HubScrollGeoBox()
@@ -174,19 +174,20 @@ struct HubScrollPrependAnchor: Equatable { var seq: Int; var prevContentHeight: 
         guard !geoBox.isApplyingScroll else { return }
         if !force, controller?.isUserScrolling == true { return }
         if edge == .bottom, geoBox.hasContainer, !ChatSearchLogic.shouldEmitBottomScroll(distanceToBottom: geoBox.distanceToBottom, force: force) { return }
-        let safeY = geoBox.targetY.isFinite ? max(0, geoBox.targetY) : 0
         geoBox.isApplyingScroll = true
         defer { geoBox.isApplyingScroll = false }
         let perform = {
-            if edge == .top { scrollPosition.scrollTo(point: .zero) } else if geoBox.hasContainer { scrollPosition.scrollTo(point: CGPoint(x: 0, y: safeY)) } else { scrollPosition.scrollTo(edge: .bottom) }
+            if edge == .top { scrollPosition.scrollTo(edge: .top) } else { scrollPosition.scrollTo(edge: .bottom) }
         }
         if !animated || reduceMotion { perform() } else { withAnimation(.smooth(duration: 0.34)) { perform() } }
     }
     private func applyPrependIfReady(contentHeight: Double) {
         guard !geoBox.isApplyingScroll, contentHeight.isFinite, let anchor = prependAnchor, anchor.seq != geoBox.appliedPrependSeq, contentHeight > anchor.prevContentHeight + 1.0 else { return }
         geoBox.appliedPrependSeq = anchor.seq
-        let restoredY = ChatTimelineWindow.preservedPrependTargetY(prevContentHeight: anchor.prevContentHeight, newContentHeight: contentHeight, prevNormalizedY: anchor.prevNormalizedY)
-        guard restoredY.isFinite, restoredY >= 0 else { return }
+        let rawY = ChatTimelineWindow.preservedPrependTargetY(prevContentHeight: anchor.prevContentHeight, newContentHeight: contentHeight, prevNormalizedY: anchor.prevNormalizedY)
+        guard rawY.isFinite, rawY >= 0 else { return }
+        let maxY = geoBox.hasContainer ? max(0, contentHeight - geoBox.containerHeight) : rawY
+        let restoredY = min(rawY, maxY)
         geoBox.isApplyingScroll = true
         defer { geoBox.isApplyingScroll = false }
         var t = Transaction(); t.disablesAnimations = true
@@ -200,9 +201,8 @@ struct HubScrollPrependAnchor: Equatable { var seq: Int; var prevContentHeight: 
                 let containerH = rawContainerH.isFinite ? max(0, rawContainerH) : 0
                 let visibleMaxY = Double(geo.visibleRect.maxY).isFinite ? Double(geo.visibleRect.maxY) : 0
                 let bottomInset = Double(geo.contentInsets.bottom).isFinite ? Double(geo.contentInsets.bottom) : 0
-                let targetY = ChatSearchLogic.bottomScrollTargetY(contentSizeHeight: contentH, containerHeight: containerH)
-                geoBox.targetY = targetY.isFinite ? max(0, targetY) : 0
                 geoBox.contentHeight = contentH
+                geoBox.containerHeight = containerH
                 geoBox.distanceToBottom = ChatSearchLogic.distanceToBottom(contentSizeHeight: contentH, visibleRectMaxY: visibleMaxY, bottomInset: bottomInset)
                 geoBox.hasContainer = containerH > 0
                 return prependAnchor != nil ? (contentH / 2.0).rounded() : 0
