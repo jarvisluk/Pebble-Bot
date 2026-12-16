@@ -157,11 +157,22 @@ func (s *HTTPServer) collectLocalAdvertisableMeshAddrs() []string {
 		}
 		seen[a], out = struct{}{}, append(out, a)
 	}
+	const maxLANv4, maxPubV6 = 2, 2
+	lanCount := 0
 	for _, ip := range mesh.CollectLANIPv4s() {
+		if lanCount >= maxLANv4 {
+			break
+		}
 		addIP(ip)
+		lanCount++
 	}
+	v6Count := 0
 	for _, ip := range mesh.CollectPublicIPv6s() {
+		if v6Count >= maxPubV6 {
+			break
+		}
 		addIP(ip)
+		v6Count++
 	}
 	if len(out) == 0 && s.hub != nil {
 		if mn := s.hub.MeshNode(); mn != nil && mn.LocalAddr() != nil {

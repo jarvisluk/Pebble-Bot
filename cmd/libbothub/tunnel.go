@@ -41,10 +41,42 @@ var (
 )
 
 type tunnelInstance struct {
-	cancel      context.CancelFunc
-	done        chan struct{}
-	url, token  string
-	isTailscale bool
+	ctx             context.Context
+	cancel          context.CancelFunc
+	done            chan struct{}
+	url, token      string
+	peerID          string
+	matchedLink     string
+	preJoinReusable bool
+	updateToken     func(string)
+	isTailscale     bool
+}
+
+func tryReusePreJoinMeshTunnel(targetPeerID, newToken string) (string, string, string, bool) {
+	targetPeerID = strings.TrimSpace(targetPeerID)
+	newToken = strings.TrimSpace(newToken)
+	if targetPeerID == "" || newToken == "" {
+		return "", "", "", false
+	}
+	tunnelMu.Lock()
+	defer tunnelMu.Unlock()
+	if active == nil || active.isTailscale || !active.preJoinReusable || active.peerID == "" || !strings.EqualFold(active.peerID, targetPeerID) {
+		return "", "", "", false
+	}
+	if active.ctx != nil && active.ctx.Err() != nil {
+		return "", "", "", false
+	}
+	select {
+	case <-active.done:
+		return "", "", "", false
+	default:
+	}
+	if active.updateToken != nil {
+		active.updateToken(newToken)
+	}
+	active.token = newToken
+	active.preJoinReusable = false
+	return active.url, newToken, active.matchedLink, true
 }
 
 func isLoopbackHost(rawHost string) bool {
@@ -109,9 +141,16 @@ func (l lowLatencyLoopbackListener) Accept() (net.Conn, error) {
 	}
 	return c, nil
 }
-func newTunnelProxyHandler(dial func(context.Context) (net.Conn, error), expectedToken string) (http.Handler, *tunnel.AdaptiveTransport) {
+func newTunnelProxyHandler(dial func(context.Context) (net.Conn, error), expectedToken string) (http.Handler, *tunnel.AdaptiveTransport, func(string)) {
 	var tokenMu sync.RWMutex
 	activeToken := strings.TrimSpace(expectedToken)
+	setToken := func(tok string) {
+		if trimmed := strings.TrimSpace(tok); trimmed != "" {
+			tokenMu.Lock()
+			activeToken = trimmed
+			tokenMu.Unlock()
+		}
+	}
 	tr := tunnel.NewAdaptiveTransport(dial, tunnel.AdaptiveTransportOptions{
 		MaxIdleConnsPerHost:    16,
 		IdleConnTimeout:        40 * time.Second,
@@ -132,7 +171,7 @@ func newTunnelProxyHandler(dial func(context.Context) (net.Conn, error), expecte
 			if resp == nil || resp.Request == nil || resp.StatusCode != http.StatusOK || resp.Request.Method != http.MethodPost {
 				return nil
 			}
-			if p := resp.Request.URL.Path; p != "/api/tailcat" && p != "/api/tailscale" {
+			if p := resp.Request.URL.Path; p != "/api/tailcat" && p != "/api/tailscale" && p != "/api/mesh/join" {
 				return nil
 			}
 			if strings.TrimSpace(resp.Header.Get("Content-Encoding")) != "" || resp.Body == nil {
@@ -147,10 +186,17 @@ func newTunnelProxyHandler(dial func(context.Context) (net.Conn, error), expecte
 				_ = resp.Body.Close()
 				resp.Body = io.NopCloser(bytes.NewReader(body))
 				var payload struct {
-					APIToken string `json:"apiToken"`
+					APIToken  string `json:"apiToken"`
+					Bootstrap *struct {
+						Token string `json:"token"`
+					} `json:"bootstrap"`
 				}
 				if json.Unmarshal(body, &payload) == nil {
-					if rotated := strings.TrimSpace(payload.APIToken); rotated != "" {
+					rotated := strings.TrimSpace(payload.APIToken)
+					if rotated == "" && payload.Bootstrap != nil {
+						rotated = strings.TrimSpace(payload.Bootstrap.Token)
+					}
+					if rotated != "" {
 						tokenMu.Lock()
 						activeToken = rotated
 						tokenMu.Unlock()
@@ -184,7 +230,7 @@ func newTunnelProxyHandler(dial func(context.Context) (net.Conn, error), expecte
 		}
 		rp.ServeHTTP(w, r)
 	})
-	return handler, tr
+	return handler, tr, setToken
 }
 func startTunnelJSON(rawLink, explicitToken string) string {
 	if spec, isRace, perr := parseTunnelRaceSpec(rawLink); isRace {
@@ -238,11 +284,16 @@ func startTunnelInternal(rawLink, explicitToken string) (string, string, error) 
 	isMesh, isTailscale := strings.HasPrefix(lowerLink, "mesh://"), strings.HasPrefix(lowerLink, "tailscale://")
 	var tsTarget string
 	var meshDialTimeout time.Duration
+	var targetPeerID string
 	if isMesh {
 		cleanLink = strings.TrimRight(strings.TrimSpace(cleanLink), "/")
 		cleanLink, meshDialTimeout = extractMeshDirectTimeout(cleanLink)
-		if _, _, err := tunnel.ParseMeshLink(cleanLink); err != nil {
+		pid, _, err := tunnel.ParseMeshLink(cleanLink)
+		if err != nil {
 			return "", "", err
+		}
+		if pid != nil && !pid.IsZero() {
+			targetPeerID = pid.String()
 		}
 	} else if isTailscale {
 		var err error
@@ -253,6 +304,11 @@ func startTunnelInternal(rawLink, explicitToken string) (string, string, error) 
 		return "", "", err
 	}
 	tok := cmp.Or(strings.TrimSpace(explicitToken), fragTok)
+	if isMesh && targetPeerID != "" && tok != "" {
+		if url, reusedTok, _, ok := tryReusePreJoinMeshTunnel(targetPeerID, tok); ok {
+			return url, reusedTok, nil
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	tunnelMu.Lock()
 	tunnelGen++
@@ -310,16 +366,16 @@ func startTunnelInternal(rawLink, explicitToken string) (string, string, error) 
 	}
 	tunnelOpMu.Lock()
 	defer tunnelOpMu.Unlock()
-	return startTunnelServerForGenLocked(myGen, ctx, cancel, dial, closeClient, tok, isTailscale)
+	return startTunnelServerForGenLocked(myGen, ctx, cancel, dial, closeClient, tok, isTailscale, targetPeerID, cleanLink)
 }
 func startTunnelServerLocked(ctx context.Context, cancel context.CancelFunc, dial func(context.Context) (net.Conn, error), closeClient func() error, tok string, isTailscale bool) (string, string, error) {
 	tunnelMu.Lock()
 	tunnelGen++
 	gen := tunnelGen
 	tunnelMu.Unlock()
-	return startTunnelServerForGenLocked(gen, ctx, cancel, dial, closeClient, tok, isTailscale)
+	return startTunnelServerForGenLocked(gen, ctx, cancel, dial, closeClient, tok, isTailscale, "", "")
 }
-func startTunnelServerForGenLocked(expectedGen uint64, ctx context.Context, cancel context.CancelFunc, dial func(context.Context) (net.Conn, error), closeClient func() error, tok string, isTailscale bool) (string, string, error) {
+func startTunnelServerForGenLocked(expectedGen uint64, ctx context.Context, cancel context.CancelFunc, dial func(context.Context) (net.Conn, error), closeClient func() error, tok string, isTailscale bool, peerID string, matchedLink string) (string, string, error) {
 	if closeClient == nil {
 		closeClient = func() error { return nil }
 	}
@@ -339,9 +395,9 @@ func startTunnelServerForGenLocked(expectedGen uint64, ctx context.Context, canc
 		return "", "", err
 	}
 	localURL := "http://" + ln.Addr().String()
-	handler, tr := newTunnelProxyHandler(dial, tok)
+	handler, tr, setToken := newTunnelProxyHandler(dial, tok)
 	srv, done := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, BaseContext: func(net.Listener) context.Context { return ctx }}, make(chan struct{})
-	inst := &tunnelInstance{cancel: cancel, done: done, url: localURL, token: tok, isTailscale: isTailscale}
+	inst := &tunnelInstance{ctx: ctx, cancel: cancel, done: done, url: localURL, token: tok, peerID: strings.TrimSpace(peerID), matchedLink: strings.TrimSpace(matchedLink), preJoinReusable: strings.TrimSpace(tok) == "" && strings.TrimSpace(peerID) != "", updateToken: setToken, isTailscale: isTailscale}
 	tunnelMu.Lock()
 	if tunnelGen != expectedGen {
 		tunnelMu.Unlock()

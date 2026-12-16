@@ -4,27 +4,82 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.BoxWithConstraints; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.WindowInsets; import androidx.compose.foundation.layout.consumeWindowInsets; import androidx.compose.foundation.layout.fillMaxSize; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.imePadding; import androidx.compose.foundation.layout.navigationBarsPadding; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.statusBars; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.layout.windowInsetsPadding; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.verticalScroll; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.TopAppBar; import androidx.compose.material3.TopAppBarDefaults; import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.graphics.RectangleShape; import androidx.compose.ui.input.nestedscroll.nestedScroll; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.input.PasswordVisualTransformation; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import androidx.compose.ui.unit.sp; import androidx.core.content.ContextCompat; import ai.pebble.android.data.ConnState; import ai.pebble.android.data.LANDiscoveredPeer; import ai.pebble.android.data.LANJoinPending; import ai.pebble.android.data.LANMeshGroup; import ai.pebble.android.data.LanDiscoveryBrowser
-import ai.pebble.android.data.MobileLANJoinSession; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.ServerProfile; import ai.pebble.android.data.errText; import ai.pebble.android.data.joinMeshViaInvite; import ai.pebble.android.data.normalizeAddress; import ai.pebble.android.data.openExternalHttpUrl; import ai.pebble.android.data.pollMobileLANJoin; import ai.pebble.android.data.requestMobileLANJoin; import ai.pebble.android.notify.NotificationHelper; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.ConfirmAlertDialog; import ai.pebble.android.ui.theme.ConfirmItem; import ai.pebble.android.ui.theme.LoadingContent; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PEBBLE_COLOR_HEX; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionFooter; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.pebbleFieldColors; import ai.pebble.android.ui.theme.pebbleTopAppBarColors; import ai.pebble.android.ui.theme.readClipboardText; import kotlinx.coroutines.Job; import kotlinx.coroutines.delay; import kotlinx.coroutines.isActive; import kotlinx.coroutines.launch
+import ai.pebble.android.data.MobileLANJoinSession; import ai.pebble.android.data.PairingPhase; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.ServerProfile; import ai.pebble.android.data.errText; import ai.pebble.android.data.joinMeshViaInvite; import ai.pebble.android.data.normalizeAddress; import ai.pebble.android.data.openExternalHttpUrl; import ai.pebble.android.data.pairingPhaseSubtitleKey; import ai.pebble.android.data.pollMobileLANJoin; import ai.pebble.android.data.requestMobileLANJoin; import ai.pebble.android.notify.NotificationHelper; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.ConfirmAlertDialog; import ai.pebble.android.ui.theme.ConfirmItem; import ai.pebble.android.ui.theme.LoadingContent; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PEBBLE_COLOR_HEX; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionFooter; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.pebbleFieldColors; import ai.pebble.android.ui.theme.pebbleTopAppBarColors; import ai.pebble.android.ui.theme.readClipboardText; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.Job; import kotlinx.coroutines.delay; import kotlinx.coroutines.isActive; import kotlinx.coroutines.launch
 private const val DESKTOP_DOWNLOAD_URL = "https://github.com/jarvisluk/Pebble-Bot/releases/latest"
+internal data class PairingScreenState(
+    val scanning: Boolean = false,
+    val submitting: Boolean = false,
+    val phase: PairingPhase = PairingPhase.IDLE,
+    val address: String = "",
+    val token: String = "",
+    val error: String = "",
+)
+internal fun transitionOnScannedQr(current: PairingScreenState, raw: String, invalidQrMessage: String): PairingScreenState {
+    val s = raw.trim()
+    if (!isValidPairingQr(s)) {
+        return current.copy(error = invalidQrMessage)
+    }
+    val norm = normalizeAddress(s)
+    return current.copy(
+        scanning = false,
+        submitting = true,
+        phase = PairingPhase.SCAN_CAPTURED,
+        address = norm.cleanAddress,
+        token = norm.token.ifEmpty { current.token },
+        error = "",
+    )
+}
+internal fun transitionOnCancelPairing(current: PairingScreenState): PairingScreenState =
+    current.copy(submitting = false, phase = PairingPhase.IDLE, error = "")
 @OptIn(ExperimentalMaterial3Api::class) @Composable
 fun ConnectScreen(store: PebbleStore, isGate: Boolean, startScan: Boolean = false, inSheet: Boolean = false, onClose: (() -> Unit)? = null) {
-    val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); var scanning by remember { mutableStateOf(startScan) }; var label by remember { mutableStateOf("") }; var address by remember { mutableStateOf("") }; var token by remember { mutableStateOf("") }; var err by remember { mutableStateOf("") }; var infoHint by remember { mutableStateOf("") }; var submitting by remember { mutableStateOf(false) }; var showFormWhileConnecting by remember { mutableStateOf(false) }; var confirm by remember { mutableStateOf<ConfirmItem?>(null) }; var manualOpen by remember { mutableStateOf(false) }; var manualAdvOpen by remember { mutableStateOf(false) }; val lanBrowser = remember(context) { LanDiscoveryBrowser(context) }; var lanSession by remember { mutableStateOf<MobileLANJoinSession?>(null) }; var lanPollJob by remember { mutableStateOf<Job?>(null) }; val cameraPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) { scanning = true } }
+    val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); var scanning by remember { mutableStateOf(startScan) }; var label by remember { mutableStateOf("") }; var address by remember { mutableStateOf("") }; var token by remember { mutableStateOf("") }; var err by remember { mutableStateOf("") }; var infoHint by remember { mutableStateOf("") }; var submitting by remember { mutableStateOf(false) }; var pairingPhase by remember { mutableStateOf(PairingPhase.IDLE) }; var connectJob by remember { mutableStateOf<Job?>(null) }; var showFormWhileConnecting by remember { mutableStateOf(false) }; var confirm by remember { mutableStateOf<ConfirmItem?>(null) }; var manualOpen by remember { mutableStateOf(false) }; var manualAdvOpen by remember { mutableStateOf(false) }; val lanBrowser = remember(context) { LanDiscoveryBrowser(context) }; var lanSession by remember { mutableStateOf<MobileLANJoinSession?>(null) }; var lanPollJob by remember { mutableStateOf<Job?>(null) }; val cameraPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) { scanning = true } }
     val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { store.markUnboxPermsDone() }; val isFreshOnboarding = isGate && store.servers.isEmpty() && store.activeServer == null; val showFreshHero = isFreshOnboarding && !manualOpen; val isConnectingGate = isGate && store.activeServer != null &&
         store.connState == ConnState.CONNECTING && store.bots.isEmpty() &&
         !showFormWhileConnecting && !submitting
-    fun cancelLANJoin() { lanPollJob?.cancel(); lanPollJob = null; lanSession = null }; fun toggleScan() { err = ""; if (scanning) { scanning = false; return }; val hasCamera = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED; if (hasCamera) { scanning = true } else { cameraPermLauncher.launch(Manifest.permission.CAMERA) } }
-    fun startLANJoin(peer: LANDiscoveredPeer) {
-        err = ""; infoHint = ""; submitting = true; lanPollJob?.cancel()
-        scope.launch { try { val session = store.requestMobileLANJoin(peer); submitting = false; lanSession = session; lanPollJob = scope.launch { while (isActive) { delay(1200); val status = runCatching { store.pollMobileLANJoin(session, label = label) }.getOrNull() ?: continue; if (status == "approved") { lanSession = null; return@launch }; if (status == "rejected" || status == "expired") { lanSession = null; err = store.t("lanRejectDone", mapOf("name" to peer.name.ifEmpty { "Pebble" })); return@launch } } } } catch (e: Throwable) { submitting = false; err = errText(e, store.t("connFailed")) } }
+    fun cancelLANJoin() { lanPollJob?.cancel(); lanPollJob = null; lanSession = null }
+    fun cancelPairing() {
+        connectJob?.cancel(); connectJob = null
+        val next = transitionOnCancelPairing(PairingScreenState(scanning = scanning, submitting = submitting, phase = pairingPhase, address = address, token = token, error = err))
+        submitting = next.submitting; pairingPhase = next.phase; err = next.error
+        scope.launch { store.cancelPendingConnect() }
     }
-    DisposableEffect(lanBrowser) { lanBrowser.start(); onDispose { lanBrowser.stop(); lanPollJob?.cancel(); lanPollJob = null } }
+    fun toggleScan() { err = ""; if (scanning) { scanning = false; return }; val hasCamera = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED; if (hasCamera) { scanning = true } else { cameraPermLauncher.launch(Manifest.permission.CAMERA) } }
+    fun startLANJoin(peer: LANDiscoveredPeer) {
+        err = ""; infoHint = ""; submitting = true; pairingPhase = PairingPhase.CONNECTING; lanPollJob?.cancel()
+        scope.launch { try { val session = store.requestMobileLANJoin(peer); submitting = false; pairingPhase = PairingPhase.IDLE; lanSession = session; lanPollJob = scope.launch { while (isActive) { delay(1200); val status = runCatching { store.pollMobileLANJoin(session, label = label) }.getOrNull() ?: continue; if (status == "approved") { lanSession = null; return@launch }; if (status == "rejected" || status == "expired") { lanSession = null; err = store.t("lanRejectDone", mapOf("name" to peer.name.ifEmpty { "Pebble" })); return@launch } } } } catch (e: Throwable) { submitting = false; pairingPhase = PairingPhase.IDLE; err = errText(e, store.t("connFailed")) } }
+    }
+    DisposableEffect(lanBrowser) { lanBrowser.start(); onDispose { lanBrowser.stop(); lanPollJob?.cancel(); lanPollJob = null; connectJob?.cancel(); connectJob = null } }
     LaunchedEffect(Unit) { val active = store.activeServer; if (active != null && (store.connState == ConnState.UNAUTHORIZED || store.connState == ConnState.ERROR)) { if (label.isEmpty()) label = active.label; if (address.isEmpty()) address = active.address } }
-    LaunchedEffect(store.connState) { when (store.connState) { ConnState.CONNECTED -> { submitting = false; showFormWhileConnecting = false; cancelLANJoin(); if (!store.unboxPermsDone) { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !NotificationHelper.hasNotificationPermission(context)) { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) } else { store.markUnboxPermsDone() } }; if (!isGate) onClose?.invoke() }; ConnState.ERROR, ConnState.UNAUTHORIZED -> { if (submitting) { submitting = false; err = store.connError.ifEmpty { store.t("connFailed") } } } else -> Unit } }
-    fun connect(addr: String, tok: String) { submitting = true; err = ""; val norm = normalizeAddress(addr); scope.launch { try { if (norm.isInvite) { store.joinMeshViaInvite(rawInvite = addr, label = label) } else { store.addAndConnectServer(label = label, address = addr, token = tok, standbyAddress = null, standbyToken = null) } } catch (e: Throwable) { submitting = false; err = errText(e, store.t("connFailed")) } } }
+    LaunchedEffect(store.connState) { when (store.connState) { ConnState.CONNECTED -> { submitting = false; pairingPhase = PairingPhase.IDLE; connectJob = null; showFormWhileConnecting = false; cancelLANJoin(); if (!store.unboxPermsDone) { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !NotificationHelper.hasNotificationPermission(context)) { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) } else { store.markUnboxPermsDone() } }; if (!isGate) onClose?.invoke() }; ConnState.ERROR, ConnState.UNAUTHORIZED -> { if (submitting) { submitting = false; pairingPhase = PairingPhase.IDLE; connectJob = null; err = store.connError.ifEmpty { store.t("connFailed") } } } else -> Unit } }
+    fun connect(addr: String, tok: String, initialPhase: PairingPhase = PairingPhase.CONNECTING) {
+        connectJob?.cancel()
+        submitting = true; pairingPhase = initialPhase; err = ""; infoHint = ""
+        val norm = normalizeAddress(addr)
+        connectJob = scope.launch {
+            try {
+                if (norm.isInvite) {
+                    store.joinMeshViaInvite(rawInvite = addr, label = label, onPhase = { pairingPhase = it })
+                } else {
+                    store.addAndConnectServer(label = label, address = addr, token = tok, standbyAddress = null, standbyToken = null, onPhase = { pairingPhase = it })
+                }
+            } catch (_: CancellationException) {
+                // User cancelled or screen disposed
+            } catch (e: Throwable) {
+                submitting = false; pairingPhase = PairingPhase.IDLE; err = errText(e, store.t("connFailed"))
+            }
+        }
+    }
     fun onScanned(raw: String) {
-        val s = raw.trim(); val lower = s.lowercase(); val valid = lower.startsWith("pebble://join") ||
-            lower.startsWith("bothub://join") || lower.startsWith("mesh://") || lower.startsWith("tailcat://") || lower.startsWith("tailscale://") || lower.startsWith("http://") || lower.startsWith("https://")
-        if (!valid) { err = store.t("invalidQr"); return }; scanning = false; val norm = normalizeAddress(s); address = norm.cleanAddress; if (norm.token.isNotEmpty()) token = norm.token; connect(s, norm.token.ifEmpty { token })
+        val next = transitionOnScannedQr(
+            current = PairingScreenState(scanning = scanning, submitting = submitting, phase = pairingPhase, address = address, token = token, error = err),
+            raw = raw,
+            invalidQrMessage = store.t("invalidQr"),
+        )
+        scanning = next.scanning; submitting = next.submitting; pairingPhase = next.phase; address = next.address; token = next.token; err = next.error
+        if (!next.submitting) return
+        val s = raw.trim()
+        connect(s, next.token, initialPhase = PairingPhase.SCAN_CAPTURED)
     }
     fun submit() { err = ""; if (address.trim().isEmpty()) { err = store.t("enterAddrOrScan"); return }; connect(address, token) }; fun pastePairingLink() { err = ""; val raw = readClipboardText(context).trim().replace(Regex("[\\r\\n]+"), ""); if (raw.isEmpty()) { infoHint = store.t("clipboardEmpty"); return }; infoHint = ""; address = raw }; ConfirmAlertDialog(item = confirm, onDismiss = { confirm = null })
     if (isConnectingGate) {
@@ -49,7 +104,7 @@ fun ConnectScreen(store: PebbleStore, isGate: Boolean, startScan: Boolean = fals
                     if (!scanning) { Spacer(Modifier.weight(1f)) } else { Spacer(Modifier.height(4.dp)) }
                     AnimatedVisibility(visible = !scanning) { Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) { BotAvatar(id = "assistant", size = 104.dp, color = PEBBLE_COLOR_HEX, busy = submitting || lanSession != null, interactive = true); Text(text = "Pebble", color = p.text, fontSize = PebbleFont.hero, fontWeight = FontWeight.Bold); Text(text = store.t("onboardHeroSub"), color = p.text2, fontSize = PebbleFont.body, textAlign = TextAlign.Center) } }
                     if (!scanning) { Spacer(Modifier.weight(1f)) }; val activeLan = lanSession
-                    if (activeLan != null) { LanPendingCard(store = store, pending = activeLan.pending, onCancel = { cancelLANJoin() }); Spacer(Modifier.height(14.dp)) } else { Unit;
+                    if (activeLan != null) { LanPendingCard(store = store, pending = activeLan.pending, onCancel = { cancelLANJoin() }); Spacer(Modifier.height(14.dp)) } else if (submitting) { PairingProgressCard(store = store, phase = pairingPhase, onCancel = { cancelPairing() }); Spacer(Modifier.height(14.dp)) } else { Unit;
                         if (!scanning && lanBrowser.groups.isNotEmpty()) { LanNearbyHeroCard(store = store, groups = lanBrowser.groups, disabled = submitting, onJoin = { startLANJoin(it) }); Spacer(Modifier.height(14.dp)) }
                         AnimatedVisibility(visible = scanning) { QrScannerBox(onCode = { onScanned(it) }, onMessage = { err = it }, modifier = Modifier .fillMaxWidth() .height(heroScannerHeight) .padding(bottom = 14.dp)) }
                         Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) { Unit;
@@ -114,6 +169,9 @@ fun ConnectScreen(store: PebbleStore, isGate: Boolean, startScan: Boolean = fals
                         }
                     }
                 }
+                if (submitting && lanSession == null) {
+                    PairingProgressCard(store = store, phase = pairingPhase, onCancel = { cancelPairing() })
+                }
                 val activeLan = lanSession
                 if (activeLan != null) { SectionHeader(store.t("lanJoinWaitTitle")); LanPendingCard(store = store, pending = activeLan.pending, onCancel = { cancelLANJoin() }) } else if (lanBrowser.groups.isNotEmpty()) {
                     SectionHeader(store.t("lanDiscoverTitle"))
@@ -169,6 +227,26 @@ fun ConnectScreen(store: PebbleStore, isGate: Boolean, startScan: Boolean = fals
                     }
                 }
                 Spacer(Modifier.height(16.dp))
+            }
+        }
+    }
+}
+@Composable private fun PairingProgressCard(store: PebbleStore, phase: PairingPhase, onCancel: () -> Unit) {
+    val p = LocalPalette.current
+    val subtitleKey = pairingPhaseSubtitleKey(phase).ifEmpty { "pairingPhaseConnecting" }
+    SectionCard {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 2.75.dp, color = p.accent)
+            Text(text = store.t("pairingInProgress"), color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+            Text(text = store.t(subtitleKey), color = p.text2, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center)
+            OutlinedButton(onClick = onCancel) {
+                Text(text = store.t("cancel"), color = p.text, fontSize = PebbleFont.body)
             }
         }
     }
