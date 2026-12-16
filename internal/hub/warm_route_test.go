@@ -123,8 +123,14 @@ func TestResolveWarmCacheRouteMatrix(t *testing.T) {
 	}
 
 	h.setNowFunc(func() time.Time { return baseNow.Add(2 * time.Hour) })
-	if expired := h.ResolveWarmCacheRoute("pebble"); expired.TargetHostID != "" {
-		t.Fatalf("expected no route after cache TTL expired, got %+v", expired)
+	sticky := h.ResolveWarmCacheRoute("pebble")
+	if sticky.TargetHostID != "luks-macbook-pro-local-4693" || sticky.Reason != "sticky_host" {
+		t.Fatalf("expected sticky_host route within 3h window, got %+v", sticky)
+	}
+
+	h.setNowFunc(func() time.Time { return baseNow.Add(3*time.Hour + time.Minute) })
+	if expired := h.ResolveWarmCacheRoute("pebble"); expired.TargetHostID != "" || expired.Reason != "sticky_expired_priority" {
+		t.Fatalf("expected local priority fallback after 3h sticky TTL expired, got %+v", expired)
 	}
 
 	h.setNowFunc(func() time.Time { return baseNow })
@@ -151,5 +157,82 @@ func TestResolveWarmCacheRouteMatrix(t *testing.T) {
 	liveRoute := h.ResolveWarmCacheRoute("pebble")
 	if liveRoute.TargetHostID != "luks-macbook-pro-local-4693" || liveRoute.Reason != "remote_live" {
 		t.Fatalf("expected remote_live route when bot is active on peer, got %+v", liveRoute)
+	}
+}
+
+func TestStickyBotHostRoutingAndPriorityFallback(t *testing.T) {
+	t.Parallel()
+
+	baseNow := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	h, store := setupWarmRouteHub(t, "junrongs-mac-mini-local-5c08", "agy", "gemini-4-hydrogen-medium")
+	h.setNowFunc(func() time.Time { return baseNow })
+	selfID := h.HostID()
+
+	if _, err := h.SetMeshDeviceSchedule([]string{
+		"predator-a0c1",
+		"luks-macbook-pro-local-4693",
+		selfID,
+	}, nil); err != nil {
+		t.Fatalf("SetMeshDeviceSchedule: %v", err)
+	}
+
+	// No prior host -> allocates by mesh.deviceOrder priority (predator-a0c1 first, fallback macbook).
+	initial := h.ResolveExecutionRoute("pebble", ExecutionRouteOptions{})
+	if initial.TargetHostID != "predator-a0c1" || initial.Reason != "device_order_priority" {
+		t.Fatalf("expected device_order_priority -> predator-a0c1, got %+v", initial)
+	}
+	if len(initial.FallbackHostIDs) != 1 || initial.FallbackHostIDs[0] != "luks-macbook-pro-local-4693" {
+		t.Fatalf("expected fallback [luks-macbook-pro-local-4693], got %+v", initial.FallbackHostIDs)
+	}
+
+	// Record a turn on self (lowest-priority mac-mini). Within 3h, bot MUST stick locally.
+	h.RecordBotExecutionHost("pebble", selfID, state.BotHostAffinitySourceTurn)
+	h.setNowFunc(func() time.Time { return baseNow.Add(90 * time.Minute) })
+	stayLocal := h.ResolveExecutionRoute("pebble", ExecutionRouteOptions{})
+	if stayLocal.TargetHostID != "" || stayLocal.Reason != "sticky_local" {
+		t.Fatalf("expected bot to stick locally within 3h despite lower deviceOrder rank, got %+v", stayLocal)
+	}
+
+	// Even after session rotates (no active session messages), persisted bot_host_affinity keeps stickiness.
+	if _, ok := store.Get("pebble"); ok {
+		t.Fatalf("expected no session required for bot_host_affinity persistence")
+	}
+
+	// Record a turn on macbook; within 3h, sticks to macbook even though predator is higher priority.
+	h.setNowFunc(func() time.Time { return baseNow.Add(100 * time.Minute) })
+	h.RecordBotExecutionHost("pebble", "luks-macbook-pro-local-4693", state.BotHostAffinitySourceTurn)
+	h.setNowFunc(func() time.Time { return baseNow.Add(150 * time.Minute) })
+	stickRemote := h.ResolveExecutionRoute("pebble", ExecutionRouteOptions{})
+	if stickRemote.TargetHostID != "luks-macbook-pro-local-4693" || stickRemote.Reason != "sticky_host" {
+		t.Fatalf("expected sticky_host -> luks-macbook-pro-local-4693, got %+v", stickRemote)
+	}
+
+	// Condition 1: previous host goes offline -> re-allocate by mesh.deviceOrder (predator-a0c1).
+	offlineRoute := h.ResolveExecutionRoute("pebble", ExecutionRouteOptions{
+		IsHostOffline: func(hostID string) bool {
+			return hostID == "luks-macbook-pro-local-4693"
+		},
+	})
+	if offlineRoute.TargetHostID != "predator-a0c1" || offlineRoute.Reason != "sticky_offline_priority" {
+		t.Fatalf("expected sticky_offline_priority -> predator-a0c1, got %+v", offlineRoute)
+	}
+
+	// Condition 2: manual switch to self or specific host, and manual "auto" rebalance.
+	manualLocal := h.ResolveExecutionRoute("pebble", ExecutionRouteOptions{TargetHostOverride: "local"})
+	if manualLocal.TargetHostID != "" || manualLocal.Reason != "manual_local" {
+		t.Fatalf("expected manual_local, got %+v", manualLocal)
+	}
+	rebalance := h.ResolveExecutionRoute("pebble", ExecutionRouteOptions{TargetHostOverride: "auto"})
+	if rebalance.TargetHostID != "predator-a0c1" || rebalance.Reason != "manual_rebalance" {
+		t.Fatalf("expected manual_rebalance -> predator-a0c1, got %+v", rebalance)
+	}
+
+	// Condition 3: idle >= 3 hours -> re-allocate by mesh.deviceOrder (predator-a0c1).
+	h.setNowFunc(func() time.Time { return baseNow.Add(160 * time.Minute) })
+	h.RecordBotExecutionHost("pebble", selfID, state.BotHostAffinitySourceTurn)
+	h.setNowFunc(func() time.Time { return baseNow.Add(160*time.Minute + 3*time.Hour) })
+	expired := h.ResolveExecutionRoute("pebble", ExecutionRouteOptions{})
+	if expired.TargetHostID != "predator-a0c1" || expired.Reason != "sticky_expired_priority" {
+		t.Fatalf("expected sticky_expired_priority -> predator-a0c1 after 3h idle, got %+v", expired)
 	}
 }

@@ -2582,6 +2582,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				h.updateCachedBotSession(bot.ID, *commitRes.Session, bot.Harness, bot.Model)
 			}
 			h.publishCommittedMessages(commitRes)
+			if localHost != "" && !isAutoCompact && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(opts.Source)), "routine") {
+				h.RecordBotExecutionHost(bot.ID, localHost, state.BotHostAffinitySourceTurn)
+			}
 			if commitRes.CompletedRotation != nil && commitRes.CompletedRotation.DividerMsgUID != "" {
 				if updatedMsg, ok, uErr := h.store.UpdateMessageRotation(commitRes.CompletedRotation.DividerMsgUID, *commitRes.CompletedRotation); uErr == nil && ok {
 					h.broadcast(Event{Type: "message_updated", BotID: bot.ID, Payload: updatedMsg})

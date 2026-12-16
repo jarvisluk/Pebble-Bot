@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -37,6 +38,23 @@ func shouldRouteBotMessageToWarmHost(req messageReq) bool {
 		return lower == "/compact" || strings.HasPrefix(lower, "/compact ")
 	}
 	return true
+}
+
+func (s *HTTPServer) isPeerKnownOffline(hostID string) bool {
+	if s == nil {
+		return false
+	}
+	peer, ok := s.findPeerHost(hostID)
+	if !ok {
+		return true
+	}
+	s.fleetObsMu.Lock()
+	obs, hasObs := s.fleetPeerObs[peer.ID]
+	s.fleetObsMu.Unlock()
+	if hasObs && !obs.Online {
+		return true
+	}
+	return false
 }
 
 func (s *HTTPServer) forwardAttachmentsToPeer(ctx context.Context, peer config.SyncPeerConfig, botID string, mediaIDs []string) ([]string, error) {
@@ -120,24 +138,13 @@ func (s *HTTPServer) forwardAttachmentsToPeer(ctx context.Context, peer config.S
 	return out, nil
 }
 
-func (s *HTTPServer) tryForwardWarmBotMessage(w http.ResponseWriter, r *http.Request, botID string, req messageReq) bool {
-	if s == nil || s.hub == nil || isPeerForwardedRequest(r) || !shouldRouteBotMessageToWarmHost(req) {
-		return false
-	}
-	route := s.hub.ResolveWarmCacheRoute(botID)
-	if route.TargetHostID == "" {
-		return false
-	}
-	peer, ok := s.findPeerHost(route.TargetHostID)
-	if !ok {
-		return false
-	}
-
+func (s *HTTPServer) forwardBotMessageToPeer(w http.ResponseWriter, r *http.Request, botID string, req messageReq, peer config.SyncPeerConfig, route hub.WarmCacheRoute, reason string) bool {
 	fwdReq := req
+	fwdReq.TargetHostID = ""
 	if len(req.MediaIDs) > 0 {
 		remoteIDs, err := s.forwardAttachmentsToPeer(r.Context(), peer, botID, req.MediaIDs)
 		if err != nil {
-			log.Printf("[warm-route] attachment forward failed for bot=%s target=%s (falling back to local): %v", botID, peer.ID, err)
+			log.Printf("[warm-route] attachment forward failed for bot=%s target=%s: %v", botID, peer.ID, err)
 			return false
 		}
 		fwdReq.MediaIDs = remoteIDs
@@ -159,7 +166,7 @@ func (s *HTTPServer) tryForwardWarmBotMessage(w http.ResponseWriter, r *http.Req
 
 	cli, base, tok, cleanup, err := s.dialPeerHTTP(callCtx, peer, timeout)
 	if err != nil {
-		log.Printf("[warm-route] dial failed for bot=%s target=%s reason=%s (falling back to local): %v", botID, peer.ID, route.Reason, err)
+		log.Printf("[warm-route] dial failed for bot=%s target=%s reason=%s: %v", botID, peer.ID, reason, err)
 		return false
 	}
 	defer cleanup()
@@ -181,27 +188,129 @@ func (s *HTTPServer) tryForwardWarmBotMessage(w http.ResponseWriter, r *http.Req
 
 	resp, err := cli.Do(httpReq)
 	if err != nil {
-		log.Printf("[warm-route] forward failed for bot=%s target=%s reason=%s (falling back to local): %v", botID, peer.ID, route.Reason, err)
+		log.Printf("[warm-route] forward failed for bot=%s target=%s reason=%s: %v", botID, peer.ID, reason, err)
 		return false
 	}
 	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, warmRouteMaxRespBodyBytes))
 	_ = resp.Body.Close()
 	if rerr != nil {
-		log.Printf("[warm-route] read response failed for bot=%s target=%s (falling back to local): %v", botID, peer.ID, rerr)
+		log.Printf("[warm-route] read response failed for bot=%s target=%s: %v", botID, peer.ID, rerr)
 		return false
 	}
 
 	if resp.StatusCode >= 500 || resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusUnauthorized {
-		log.Printf("[warm-route] target rejected bot=%s target=%s status=%d (falling back to local)", botID, peer.ID, resp.StatusCode)
+		log.Printf("[warm-route] target rejected bot=%s target=%s status=%d", botID, peer.ID, resp.StatusCode)
 		return false
 	}
 
-	log.Printf("[warm-route] routed bot=%s -> %s (reason=%s idle=%ds ttl=%ds status=%d)", botID, peer.ID, route.Reason, route.IdleSec, route.WarmTTLSec, resp.StatusCode)
+	log.Printf("[warm-route] routed bot=%s -> %s (reason=%s idle=%ds warmTtl=%ds stickyTtl=%ds status=%d)", botID, peer.ID, reason, route.IdleSec, route.WarmTTLSec, route.StickyTTLSec, resp.StatusCode)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set(headerWarmRoutedHost, peer.ID)
 	w.WriteHeader(resp.StatusCode)
 	_, _ = w.Write(raw)
 	return true
+}
+
+func (s *HTTPServer) tryForwardWarmBotMessage(w http.ResponseWriter, r *http.Request, botID string, req messageReq) bool {
+	if s == nil || s.hub == nil || isPeerForwardedRequest(r) || !shouldRouteBotMessageToWarmHost(req) {
+		return false
+	}
+	route := s.hub.ResolveExecutionRoute(botID, hub.ExecutionRouteOptions{
+		TargetHostOverride: req.TargetHostID,
+		IsHostOffline:      s.isPeerKnownOffline,
+	})
+	candidates := make([]string, 0, 1+len(route.FallbackHostIDs))
+	if route.TargetHostID != "" {
+		candidates = append(candidates, route.TargetHostID)
+	}
+	candidates = append(candidates, route.FallbackHostIDs...)
+	if len(candidates) == 0 {
+		return false
+	}
+	seen := make(map[string]bool, len(candidates))
+	for i, hostID := range candidates {
+		key := strings.ToLower(strings.TrimSpace(hostID))
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		peer, ok := s.findPeerHost(hostID)
+		if !ok {
+			continue
+		}
+		reason := route.Reason
+		if i > 0 {
+			reason = "device_order_fallback"
+		}
+		if s.forwardBotMessageToPeer(w, r, botID, req, peer, route, reason) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *HTTPServer) handleGetBotHost(w http.ResponseWriter, r *http.Request) {
+	botID := r.PathValue("id")
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && s.hub.IsPrivateFor(botID, p.BotID) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot host is private"})
+		return
+	}
+	if _, ok := s.hub.GetBot(botID); !ok {
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": hub.ErrBotNotFound.Error()})
+		return
+	}
+	affinity, hasSticky := s.hub.BotExecutionHostSnapshot(botID)
+	route := s.hub.ResolveExecutionRoute(botID, hub.ExecutionRouteOptions{IsHostOffline: s.isPeerKnownOffline})
+	sched := s.hub.MeshDeviceScheduleSnapshot()
+	effectiveHost := route.TargetHostID
+	if effectiveHost == "" {
+		effectiveHost = s.selfHostID()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"botId":           botID,
+		"selfHostId":      s.selfHostID(),
+		"effectiveHostId": effectiveHost,
+		"sticky":          hasSticky,
+		"affinity":        affinity,
+		"route":           route,
+		"deviceOrder":     sched.DeviceOrder,
+	})
+}
+
+func (s *HTTPServer) handleSetBotHost(w http.ResponseWriter, r *http.Request) {
+	botID := r.PathValue("id")
+	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && s.hub.IsPrivateFor(botID, p.BotID) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot host is private"})
+		return
+	}
+	var body struct {
+		HostID string `json:"hostId"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	rec, err := s.hub.SetBotManualExecutionHost(botID, body.HostID)
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, hub.ErrBotNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
+		return
+	}
+	route := s.hub.ResolveExecutionRoute(botID, hub.ExecutionRouteOptions{IsHostOffline: s.isPeerKnownOffline})
+	effectiveHost := route.TargetHostID
+	if effectiveHost == "" {
+		effectiveHost = s.selfHostID()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":              true,
+		"botId":           botID,
+		"effectiveHostId": effectiveHost,
+		"affinity":        rec,
+		"route":           route,
+	})
 }
 
 func (s *HTTPServer) tryForwardRemoteLiveBotControl(w http.ResponseWriter, r *http.Request, botID, method, endpointPath string, body any) bool {

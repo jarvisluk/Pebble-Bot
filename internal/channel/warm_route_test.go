@@ -324,3 +324,83 @@ func TestRemoteLiveInterruptForwardsToActiveHost(t *testing.T) {
 		t.Fatal("timed out waiting for host-a turn to terminate after forwarded interrupt")
 	}
 }
+
+func TestBotHostManualSwitchAndOfflinePriorityFallback(t *testing.T) {
+	t.Parallel()
+
+	hAImpl := &recordingWarmHarness{kind: "agy", host: "host-a"}
+	hBImpl := &recordingWarmHarness{kind: "agy", host: "host-b"}
+	hCImpl := &recordingWarmHarness{kind: "agy", host: "host-c"}
+
+	baseBotCfg := `{"id": "pebble", "name": "Pebble", "workspace": "./workspaces/pebble", "harness": "agy", "model": "gemini-4-neon-medium"}`
+	hubA, _, tsA := setupLiveSyncNode(t, "host-a", fmt.Sprintf(`{"primaryBotId":"pebble","bots":[%s],"sync":{"autoSync":true}}`, baseBotCfg), hAImpl)
+	hubB, _, tsB := setupLiveSyncNode(t, "host-b", fmt.Sprintf(`{"primaryBotId":"pebble","bots":[%s],"sync":{"autoSync":true}}`, baseBotCfg), hBImpl)
+	hubC, _, tsC := setupLiveSyncNode(t, "host-c", fmt.Sprintf(`{
+		"primaryBotId": "pebble",
+		"bots": [%s],
+		"sync": {
+			"autoSync": true,
+			"peers": [
+				{"id": %q, "label": "Host A", "url": %q, "token": "sync-tok", "priority": 10},
+				{"id": %q, "label": "Host B", "url": %q, "token": "sync-tok", "priority": 20}
+			]
+		}
+	}`, baseBotCfg, hubA.HostID(), tsA.URL, hubB.HostID(), tsB.URL), hCImpl)
+
+	if _, err := hubC.SetMeshDeviceSchedule([]string{hubA.HostID(), hubB.HostID(), hubC.HostID()}, nil); err != nil {
+		t.Fatalf("SetMeshDeviceSchedule: %v", err)
+	}
+
+	doJSON := func(method, url string, body any) (*http.Response, map[string]any) {
+		t.Helper()
+		var rdr *bytes.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		} else {
+			rdr = bytes.NewReader(nil)
+		}
+		req, err := http.NewRequest(method, url, rdr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer sync-tok")
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp, out
+	}
+
+	// Manually switch pebble on host C -> host B (even though host A has higher deviceOrder priority).
+	respSet, outSet := doJSON(http.MethodPost, tsC.URL+"/api/bots/pebble/host", map[string]any{"hostId": hubB.HostID()})
+	if respSet.StatusCode != http.StatusOK || outSet["effectiveHostId"] != hubB.HostID() {
+		t.Fatalf("manual switch to host B failed: status=%d body=%v", respSet.StatusCode, outSet)
+	}
+
+	// Message sent to host C follows manual sticky host B.
+	resp1, _ := doJSON(http.MethodPost, tsC.URL+"/api/bots/pebble/message", map[string]any{"message": "run on sticky B", "source": "mobile", "async": false})
+	if resp1.StatusCode != http.StatusOK || resp1.Header.Get(headerWarmRoutedHost) != hubB.HostID() {
+		t.Fatalf("expected routed to sticky host B (%s), got status=%d header=%q", hubB.HostID(), resp1.StatusCode, resp1.Header.Get(headerWarmRoutedHost))
+	}
+
+	// Host B goes offline -> next message on host C falls back by mesh.deviceOrder to host A (rank 1), NOT local host C (rank 3).
+	tsB.Close()
+	resp2, _ := doJSON(http.MethodPost, tsC.URL+"/api/bots/pebble/message", map[string]any{"message": "host B offline fallback", "source": "mobile", "async": false})
+	if resp2.StatusCode != http.StatusOK || resp2.Header.Get(headerWarmRoutedHost) != hubA.HostID() {
+		t.Fatalf("expected offline fallback by deviceOrder to host A (%s), got status=%d header=%q", hubA.HostID(), resp2.StatusCode, resp2.Header.Get(headerWarmRoutedHost))
+	}
+
+	callsA, _ := hAImpl.snapshotCalls()
+	callsB, _ := hBImpl.snapshotCalls()
+	callsC, _ := hCImpl.snapshotCalls()
+	if len(callsB) != 1 || len(callsA) != 1 || len(callsC) != 0 {
+		t.Fatalf("unexpected execution distribution: A=%d B=%d C=%d", len(callsA), len(callsB), len(callsC))
+	}
+}

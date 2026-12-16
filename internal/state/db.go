@@ -602,6 +602,13 @@ CREATE TABLE IF NOT EXISTS turn_outbox (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_turn_outbox_session ON turn_outbox(session_id, seq);
+CREATE TABLE IF NOT EXISTS bot_host_affinity (
+  bot_id      TEXT PRIMARY KEY,
+  host_id     TEXT NOT NULL DEFAULT '',
+  last_run_at TEXT NOT NULL DEFAULT '',
+  source      TEXT NOT NULL DEFAULT '',
+  updated_at  TEXT NOT NULL DEFAULT ''
+);
 `
 
 func (s *Store) DB() *sql.DB {
