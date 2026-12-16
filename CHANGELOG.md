@@ -7,6 +7,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.198] - 2026-12-16
+
+### Features
+- **site**: optimize mobile layout, nav drawer, and Live UI demo (`12c39169`)
+- **site**: add social preview OG image and refine blue Cobalt bot shape (`319a6020`)
+- **ui**: use full-window depth sheet motion for widescreen settings (`91428ec8`)
+- **diag,apple,android,web,mesh**: add cross-platform crash capture, disk persistence, Mesh diaglog aggregation, and fix iOS sub-bot task transition crash (`3de8835d`)
+- **live-turn**: implement Plan B linear timeline streaming across Hub, Web, Apple, and Android (`8848ba9e`)
+- **rust**: add pebble-core, pebble-desktop, pebble-mesh, and pebble-vault workspace (`c2913cce`)
+- **hub,state,harness,runnerd**: harden orchestration session cache with atomic turn commit, persistent bot tokens, host-authoritative sync, and structured cold-reason telemetry (`cdb9455b`)
+- **release,cli**: add Windows desktop release pipeline and pebble open app launcher (`85b1b91a`)
+- **ui**: collapse all harnesses by default in multi-harness model picker across Apple, Android, and Web (`10553f9b`)
+- **mobile**: restore wide-phone landscape split view while keeping desktop auto-fullscreen (`0875514a`)
+
+### Bug Fixes
+- **ios**: disable Swift prefix mapping on AppIntents targets for Xcode 26.6 (`74d97283`)
+- **macos**: prevent duplicate main windows on Dock reopen (`f4e040b2`)
+- **tasks**: route subagent cards/results directly to user and sync stage status (`53c2244a`)
+- **chat**: scroll to top of newly synced unread messages on bot entry (`3a02206d`)
+- **live-turn**: collapse historical process steps by default across Apple, Android, and Web (`80e33541`)
+- **desktop,mesh**: eliminate false target_offline and optimize LAN remote desktop throughput (`9ca7bcc0`)
+- **rust**: harden PQ KEX, IPC auth, HTTP pooling, FFI handles, and vault interop (`6e5ed032`)
+- **vault**: reject stripped PQC signatures and verify plain archive SHA-512 (`3aed4793`)
+- **rust**: remediate security, FFI, PQ handshake, and bridge audit findings (`22e6e15e`)
+- **chat**: exclude history-synced messages from jump-to-latest badge count (`5d3935a9`)
+- **hub**: guard split_git_sync snapshot dir with acquireInFlightManagedDir against worktree GC (`347491d1`)
+- **hub,harness**: skip zero cacheHitRate on cold fresh runtime and preserve ACP composite model when available is empty (`0e62958b`)
+- **apple**: flatten ModelPickerSheet LazyVStack into single ForEach to prevent cross-harness row corruption (`16aee73f`)
+- **durable,hub**: always rollback uncommitted sqlite tx on ctx cancel and serialize default-port mesh persistence test (`19e1787e`)
+- **apple**: use unified native NavigationStack on compact iOS for native push and swipe-back (`5e00b64b`)
+- **ui**: restore Settings, Stage, and drawer animations across Apple and Android while keeping perf optimizations (`5c996ad3`)
+
+### Performance
+- **web**: offload desktop decode to worker, add bidirectional chat virtualization, enable React Compiler (`f4f3eab7`)
+- **desktop**: 100x faster first-screen open via cold snapshot replay, zero-copy SCK seed, and client prewarm (`d338e6ee`)
+- virtualize unified Android model picker, stabilize Apple/Web row diffing, and defer Android Stage teardown (`889bf516`)
+
+### Refactoring
+- **ui**: unify repeated chat, composer, banner, and stage surfaces across Apple and Android (`88a93c63`)
+- **apple**: modularize native glass split-column surfaces and unify repeated UI Chrome (`8f1fc6de`)
+
+### Documentation
+- add SECURITY.md and structured GitHub issue templates (`4bba2ee1`)
+- link live GitHub Pages site and add gemini-desktop-swarm cross-link (`18a40e11`)
+- redesign bilingual README and site showcase with Pebble bots and Apple device mockups (`51280479`)
+
+### Maintenance
+- **macos**: prefer Developer ID Application certificate over Apple Development (`33db8bfc`)
+- implement 5 P0 red-blue hardening fixes across vault, desktopd, and FFI (`8c95b79d`)
+- untrack stray apps/mobile jniLibs binaries (`b5681e0f`)
+- **apple,android,web**: soften startup connecting and loading states to avoid layout jumps (`b8cbe613`)
+- update self-hosted runner repository condition to jarvisluk/Pebble-Bot (`f3c22e4b`)
+- rebrand repository to Pebble-Bot and add full site SEO (`94561ef0`)
+- **release**: sync remaining version files for 0.2.191 (`5a6f8408`)
+- bump version to 0.2.185 (build 187) (`fd48cfbc`)
+- untrack legacy apps/mobile tunnel binaries (`cadd1a2a`)
+
 ## [v0.2.178] - 2026-12-15
 
 ### Features
