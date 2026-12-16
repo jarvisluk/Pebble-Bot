@@ -120,7 +120,7 @@ jobs:
   verify-go-channel:
     needs: changes
     if: needs.changes.outputs.go == 'true'
-    runs-on: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'jarvisluk/pebble') && fromJSON('["self-hosted","linux","x64","acer"]') || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'jarvisluk/Pebble-Bot') && fromJSON('["self-hosted","linux","x64","acer"]') || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -139,7 +139,7 @@ jobs:
   verify-go-hub:
     needs: changes
     if: needs.changes.outputs.go == 'true'
-    runs-on: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'jarvisluk/pebble') && fromJSON('["self-hosted","linux","x64","acer"]') || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'jarvisluk/Pebble-Bot') && fromJSON('["self-hosted","linux","x64","acer"]') || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
@@ -158,7 +158,7 @@ jobs:
   verify-go-core:
     needs: changes
     if: needs.changes.outputs.go == 'true'
-    runs-on: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'jarvisluk/pebble') && fromJSON('["self-hosted","linux","x64","acer"]') || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'jarvisluk/Pebble-Bot') && fromJSON('["self-hosted","linux","x64","acer"]') || 'ubuntu-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
