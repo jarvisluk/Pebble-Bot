@@ -9,45 +9,541 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 )
 
+type browserSearchEnv struct {
+	goos           string
+	goarch         string
+	getenv         func(string) string
+	lookPath       func(string) (string, error)
+	stat           func(string) (os.FileInfo, error)
+	readDir        func(string) ([]os.DirEntry, error)
+	userHomeDir    func() (string, error)
+	executablePath func() (string, error)
+}
+
+func defaultBrowserSearchEnv() browserSearchEnv {
+	return browserSearchEnv{
+		goos:           runtime.GOOS,
+		goarch:         runtime.GOARCH,
+		getenv:         os.Getenv,
+		lookPath:       exec.LookPath,
+		stat:           os.Stat,
+		readDir:        os.ReadDir,
+		userHomeDir:    os.UserHomeDir,
+		executablePath: os.Executable,
+	}
+}
+
+// FindBrowserExecutable locates a Chromium-based browser executable.
+// Kept backwards-compatible for callers that do not distinguish headed vs headless mode;
+// prefer FindBrowserExecutableForMode for managed browser launches.
 func FindBrowserExecutable() (string, error) {
+	return FindBrowserExecutableForMode(true)
+}
+
+// FindBrowserExecutableForMode locates a Chromium-based browser executable appropriate
+// for the requested mode. On macOS in headless mode, it strongly prefers non-.app or
+// distinct-bundle-ID binaries (chrome-headless-shell, Google Chrome for Testing,
+// Chromium, Chrome Canary/Beta/Dev) and refuses to fall back to system Google Chrome.app
+// so headless automation never hijacks the com.google.Chrome LaunchServices singleton.
+func FindBrowserExecutableForMode(headed bool) (string, error) {
+	return findBrowserExecutableWith(defaultBrowserSearchEnv(), headed)
+}
+
+func isDarwinSystemChromeBundle(p string) bool {
+	cleaned := filepath.Clean(p)
+	return strings.Contains(cleaned, "/Google Chrome.app/")
+}
+
+func findBrowserExecutableWith(env browserSearchEnv, headed bool) (string, error) {
 	for _, envKey := range []string{"PEBBLE_BROWSER_EXECUTABLE_PATH", "CHROME_PATH", "AGENT_BROWSER_EXECUTABLE_PATH"} {
-		if p := strings.TrimSpace(os.Getenv(envKey)); p != "" {
-			if _, err := os.Stat(p); err == nil {
+		if p := strings.TrimSpace(env.getenv(envKey)); p != "" {
+			if env.goos == "darwin" && !headed && envKey == "AGENT_BROWSER_EXECUTABLE_PATH" && isDarwinSystemChromeBundle(p) {
+				continue
+			}
+			if isExecutableFile(env, p) {
 				return p, nil
 			}
 		}
 	}
-	var candidates []string
-	switch runtime.GOOS {
+
+	switch env.goos {
 	case "darwin":
-		candidates = []string{"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium", "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary"}
+		if !headed {
+			return findDarwinHeadlessExecutable(env)
+		}
+		return findDarwinHeadedExecutable(env)
 	case "windows":
-		pf, pf86, local := os.Getenv("PROGRAMFILES"), os.Getenv("PROGRAMFILES(X86)"), os.Getenv("LOCALAPPDATA")
+		if !headed {
+			if p, err := env.lookPath("chrome-headless-shell.exe"); err == nil && isExecutableFile(env, p) {
+				return p, nil
+			}
+		}
+		var candidates []string
+		pf, pf86, local := env.getenv("PROGRAMFILES"), env.getenv("PROGRAMFILES(X86)"), env.getenv("LOCALAPPDATA")
 		for _, base := range []string{pf, pf86, local} {
 			if base == "" {
 				continue
 			}
-			candidates = append(candidates, filepath.Join(base, "Google", "Chrome", "Application", "chrome.exe"), filepath.Join(base, "Microsoft", "Edge", "Application", "msedge.exe"), filepath.Join(base, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"), filepath.Join(base, "Chromium", "Application", "chrome.exe"))
+			candidates = append(candidates,
+				filepath.Join(base, "Google", "Chrome", "Application", "chrome.exe"),
+				filepath.Join(base, "Microsoft", "Edge", "Application", "msedge.exe"),
+				filepath.Join(base, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+				filepath.Join(base, "Chromium", "Application", "chrome.exe"),
+			)
+		}
+		for _, p := range candidates {
+			if isExecutableFile(env, p) {
+				return p, nil
+			}
 		}
 	default:
+		if !headed {
+			if p, err := env.lookPath("chrome-headless-shell"); err == nil && isExecutableFile(env, p) {
+				return p, nil
+			}
+		}
 		for _, bin := range []string{"google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "brave-browser", "microsoft-edge"} {
-			if p, err := exec.LookPath(bin); err == nil {
+			if p, err := env.lookPath(bin); err == nil && isExecutableFile(env, p) {
 				return p, nil
 			}
 		}
 	}
+
+	return "", errors.New("no Chromium-based browser found (install Chrome/Chromium/Edge or set PEBBLE_BROWSER_EXECUTABLE_PATH)")
+}
+
+func findDarwinHeadedExecutable(env browserSearchEnv) (string, error) {
+	home, _ := env.userHomeDir()
+	candidates := []string{
+		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+		"/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+		"/Applications/Chromium.app/Contents/MacOS/Chromium",
+		"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+		"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+		"/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
+	}
+	if home != "" {
+		candidates = append(candidates,
+			filepath.Join(home, "Applications", "Google Chrome.app", "Contents", "MacOS", "Google Chrome"),
+			filepath.Join(home, "Applications", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"),
+			filepath.Join(home, "Applications", "Chromium.app", "Contents", "MacOS", "Chromium"),
+			filepath.Join(home, "Applications", "Google Chrome Canary.app", "Contents", "MacOS", "Google Chrome Canary"),
+		)
+	}
 	for _, p := range candidates {
-		if _, err := os.Stat(p); err == nil {
+		if isExecutableFile(env, p) {
 			return p, nil
 		}
 	}
 	return "", errors.New("no Chromium-based browser found (install Chrome/Chromium/Edge or set PEBBLE_BROWSER_EXECUTABLE_PATH)")
 }
+
+func findDarwinHeadlessExecutable(env browserSearchEnv) (string, error) {
+	// 1. Prefer chrome-headless-shell (non-.app binary; never registers com.google.Chrome).
+	if p := findDarwinHeadlessShell(env); p != "" {
+		return p, nil
+	}
+
+	// 2. Prefer Google Chrome for Testing.app (distinct bundle ID com.google.chrome.for.testing).
+	if p := findDarwinChromeForTesting(env); p != "" {
+		return p, nil
+	}
+
+	// 3. Fall back to distinct-bundle-ID Chromium browsers (never com.google.Chrome).
+	home, _ := env.userHomeDir()
+	distinctApps := []string{
+		"/Applications/Chromium.app/Contents/MacOS/Chromium",
+		"/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary",
+		"/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta",
+		"/Applications/Google Chrome Dev.app/Contents/MacOS/Google Chrome Dev",
+	}
+	if home != "" {
+		distinctApps = append(distinctApps,
+			filepath.Join(home, "Applications", "Chromium.app", "Contents", "MacOS", "Chromium"),
+			filepath.Join(home, "Applications", "Google Chrome Canary.app", "Contents", "MacOS", "Google Chrome Canary"),
+			filepath.Join(home, "Applications", "Google Chrome Beta.app", "Contents", "MacOS", "Google Chrome Beta"),
+			filepath.Join(home, "Applications", "Google Chrome Dev.app", "Contents", "MacOS", "Google Chrome Dev"),
+		)
+	}
+	for _, p := range distinctApps {
+		if isExecutableFile(env, p) {
+			return p, nil
+		}
+	}
+
+	// 4. Never silently launch system Google Chrome.app in headless mode on macOS:
+	// doing so registers com.google.Chrome with LaunchServices and hijacks Dock/Spotlight
+	// launches when normal Chrome is not running.
+	if isExecutableFile(env, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome") {
+		return "", errors.New("refusing to launch system Google Chrome.app in headless mode on macOS because it can hijack the com.google.Chrome LaunchServices singleton; install chrome-headless-shell (e.g. npx @puppeteer/browsers install chrome-headless-shell@stable) or Chromium (brew install --cask chromium), or set PEBBLE_BROWSER_EXECUTABLE_PATH")
+	}
+	return "", errors.New("no headless-safe Chromium browser found on macOS; install chrome-headless-shell (e.g. npx @puppeteer/browsers install chrome-headless-shell@stable) or Chromium (brew install --cask chromium), or set PEBBLE_BROWSER_EXECUTABLE_PATH")
+}
+
+func findDarwinHeadlessShell(env browserSearchEnv) string {
+	if p, err := env.lookPath("chrome-headless-shell"); err == nil && isExecutableFile(env, p) {
+		return p
+	}
+
+	var direct []string
+	direct = append(direct,
+		"/opt/homebrew/bin/chrome-headless-shell",
+		"/usr/local/bin/chrome-headless-shell",
+	)
+	if selfExe, err := env.executablePath(); err == nil && selfExe != "" {
+		exeDir := filepath.Dir(selfExe)
+		direct = append(direct,
+			filepath.Join(exeDir, "chrome-headless-shell"),
+			filepath.Join(exeDir, "..", "Resources", "bin", "chrome-headless-shell"),
+		)
+	}
+	for _, p := range direct {
+		if isExecutableFile(env, p) {
+			return p
+		}
+	}
+
+	home, _ := env.userHomeDir()
+	archSubdirs := darwinArchOrder(env.goarch, "chrome-headless-shell-mac-arm64", "chrome-headless-shell-mac-x64", "chrome-headless-shell-mac")
+
+	// Check Pebble caches.
+	if home != "" {
+		for _, base := range []string{
+			filepath.Join(home, "Library", "Caches", "pebble", "chrome-headless-shell"),
+			filepath.Join(home, ".cache", "pebble", "chrome-headless-shell"),
+		} {
+			if p := findNewestHeadlessShellInDir(env, base, archSubdirs); p != "" {
+				return p
+			}
+		}
+	}
+
+	// Check Playwright caches (chromium_headless_shell-*).
+	for _, root := range playwrightCacheRoots(env, home) {
+		if p := findNewestPlaywrightHeadlessShell(env, root, archSubdirs); p != "" {
+			return p
+		}
+	}
+
+	// Check Puppeteer caches (chrome-headless-shell/mac_arm-* or mac-*).
+	if home != "" {
+		for _, root := range []string{
+			filepath.Join(home, ".cache", "puppeteer", "chrome-headless-shell"),
+			filepath.Join(home, "Library", "Caches", "puppeteer", "chrome-headless-shell"),
+		} {
+			if p := findNewestHeadlessShellInDir(env, root, archSubdirs); p != "" {
+				return p
+			}
+		}
+	}
+
+	// Check T3 / agent-browser tool caches (e.g. ~/.t3/tools/chrome-headless-shell/mac-arm64/<ver>/chrome-headless-shell).
+	if home != "" {
+		t3Root := filepath.Join(home, ".t3", "tools", "chrome-headless-shell")
+		for _, archDir := range darwinArchOrder(env.goarch, "mac-arm64", "mac-x64", "mac") {
+			if p := findNewestHeadlessShellInDir(env, filepath.Join(t3Root, archDir), archSubdirs); p != "" {
+				return p
+			}
+		}
+		if p := findNewestHeadlessShellInDir(env, filepath.Join(home, ".agent-browser", "browsers"), archSubdirs); p != "" {
+			return p
+		}
+	}
+
+	return ""
+}
+
+func findDarwinChromeForTesting(env browserSearchEnv) string {
+	home, _ := env.userHomeDir()
+	direct := []string{
+		"/Applications/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+	}
+	if home != "" {
+		direct = append(direct, filepath.Join(home, "Applications", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"))
+	}
+	for _, p := range direct {
+		if isExecutableFile(env, p) {
+			return p
+		}
+	}
+
+	archSubdirs := darwinArchOrder(env.goarch, "chrome-mac-arm64", "chrome-mac-x64", "chrome-mac")
+
+	// Check Playwright caches (chromium-*).
+	for _, root := range playwrightCacheRoots(env, home) {
+		entries, err := env.readDir(root)
+		if err != nil {
+			continue
+		}
+		var dirs []string
+		for _, e := range entries {
+			if e.IsDir() && strings.HasPrefix(e.Name(), "chromium-") {
+				dirs = append(dirs, e.Name())
+			}
+		}
+		sortVersionsDesc(dirs)
+		for _, d := range dirs {
+			base := filepath.Join(root, d)
+			for _, sub := range archSubdirs {
+				for _, rel := range []string{
+					filepath.Join(sub, "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"),
+					filepath.Join(sub, "Chromium.app", "Contents", "MacOS", "Chromium"),
+				} {
+					p := filepath.Join(base, rel)
+					if isExecutableFile(env, p) {
+						return p
+					}
+				}
+			}
+		}
+	}
+
+	// Check Puppeteer caches (~/.cache/puppeteer/chrome/mac_arm-* or mac-*).
+	if home != "" {
+		for _, root := range []string{
+			filepath.Join(home, ".cache", "puppeteer", "chrome"),
+			filepath.Join(home, "Library", "Caches", "puppeteer", "chrome"),
+		} {
+			entries, err := env.readDir(root)
+			if err != nil {
+				continue
+			}
+			var dirs []string
+			for _, e := range entries {
+				if e.IsDir() {
+					dirs = append(dirs, e.Name())
+				}
+			}
+			sortDarwinArchVersionsDesc(env.goarch, dirs)
+			for _, d := range dirs {
+				base := filepath.Join(root, d)
+				for _, sub := range archSubdirs {
+					p := filepath.Join(base, sub, "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing")
+					if isExecutableFile(env, p) {
+						return p
+					}
+				}
+			}
+		}
+	}
+
+	return ""
+}
+
+func playwrightCacheRoots(env browserSearchEnv, home string) []string {
+	var roots []string
+	if custom := strings.TrimSpace(env.getenv("PLAYWRIGHT_BROWSERS_PATH")); custom != "" && custom != "0" {
+		roots = append(roots, custom)
+	}
+	if home != "" {
+		roots = append(roots,
+			filepath.Join(home, "Library", "Caches", "ms-playwright"),
+			filepath.Join(home, ".cache", "ms-playwright"),
+		)
+	}
+	return roots
+}
+
+func findNewestPlaywrightHeadlessShell(env browserSearchEnv, root string, archSubdirs []string) string {
+	entries, err := env.readDir(root)
+	if err != nil {
+		return ""
+	}
+	var dirs []string
+	for _, e := range entries {
+		if e.IsDir() && strings.HasPrefix(e.Name(), "chromium_headless_shell-") {
+			dirs = append(dirs, e.Name())
+		}
+	}
+	sortVersionsDesc(dirs)
+	for _, d := range dirs {
+		base := filepath.Join(root, d)
+		for _, sub := range archSubdirs {
+			if p := filepath.Join(base, sub, "chrome-headless-shell"); isExecutableFile(env, p) {
+				return p
+			}
+		}
+		for _, legacy := range []string{
+			filepath.Join(base, "chrome-mac", "headless_shell"),
+			filepath.Join(base, "chrome-headless-shell"),
+		} {
+			if isExecutableFile(env, legacy) {
+				return legacy
+			}
+		}
+	}
+	return ""
+}
+
+func findNewestHeadlessShellInDir(env browserSearchEnv, root string, archSubdirs []string) string {
+	if direct := filepath.Join(root, "chrome-headless-shell"); isExecutableFile(env, direct) {
+		return direct
+	}
+	entries, err := env.readDir(root)
+	if err != nil {
+		return ""
+	}
+	var dirs []string
+	for _, e := range entries {
+		if e.IsDir() {
+			dirs = append(dirs, e.Name())
+		}
+	}
+	sortDarwinArchVersionsDesc(env.goarch, dirs)
+	for _, d := range dirs {
+		base := filepath.Join(root, d)
+		if direct := filepath.Join(base, "chrome-headless-shell"); isExecutableFile(env, direct) {
+			return direct
+		}
+		for _, sub := range archSubdirs {
+			if p := filepath.Join(base, sub, "chrome-headless-shell"); isExecutableFile(env, p) {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
+func darwinArchOrder(goarch, arm64Name, x64Name, genericName string) []string {
+	if goarch == "amd64" {
+		return []string{x64Name, genericName, arm64Name}
+	}
+	return []string{arm64Name, genericName, x64Name}
+}
+
+func isExecutableFile(env browserSearchEnv, path string) bool {
+	info, err := env.stat(path)
+	if err != nil || info == nil || info.IsDir() {
+		return false
+	}
+	return true
+}
+
+func isHeadlessShellExecutable(exe string) bool {
+	base := strings.ToLower(filepath.Base(exe))
+	return base == "chrome-headless-shell" || base == "chrome-headless-shell.exe" || base == "headless_shell" || base == "headless_shell.exe"
+}
+
+func sortVersionsDesc(names []string) {
+	sort.Slice(names, func(i, j int) bool {
+		return compareVersionStrings(names[i], names[j]) > 0
+	})
+}
+
+func sortDarwinArchVersionsDesc(goarch string, names []string) {
+	sort.Slice(names, func(i, j int) bool {
+		pi, pj := darwinArchPriority(goarch, names[i]), darwinArchPriority(goarch, names[j])
+		if pi != pj {
+			return pi > pj
+		}
+		return compareVersionStrings(names[i], names[j]) > 0
+	})
+}
+
+func darwinArchPriority(goarch, name string) int {
+	lower := strings.ToLower(name)
+	isArm := strings.Contains(lower, "arm64") || strings.Contains(lower, "mac_arm")
+	isX64 := strings.Contains(lower, "x64") || strings.Contains(lower, "x86_64")
+	if goarch == "amd64" {
+		if isX64 {
+			return 2
+		}
+		if !isArm {
+			return 1
+		}
+		return 0
+	}
+	if isArm {
+		return 2
+	}
+	if !isX64 {
+		return 1
+	}
+	return 0
+}
+
+// compareVersionStrings compares strings containing version numbers naturally
+// (e.g. "chromium_headless_shell-1208" > "chromium_headless_shell-999",
+// "158.0.8127.88" > "158.0.8127.9").
+func compareVersionStrings(a, b string) int {
+	ia, ib := 0, 0
+	for ia < len(a) && ib < len(b) {
+		da, db := isASCIIDigit(a[ia]), isASCIIDigit(b[ib])
+		if da && db {
+			ja := ia
+			for ja < len(a) && isASCIIDigit(a[ja]) {
+				ja++
+			}
+			jb := ib
+			for jb < len(b) && isASCIIDigit(b[jb]) {
+				jb++
+			}
+			na, _ := strconv.ParseUint(a[ia:ja], 10, 64)
+			nb, _ := strconv.ParseUint(b[ib:jb], 10, 64)
+			if na != nb {
+				if na > nb {
+					return 1
+				}
+				return -1
+			}
+			ia, ib = ja, jb
+			continue
+		}
+		if a[ia] != b[ib] {
+			if a[ia] > b[ib] {
+				return 1
+			}
+			return -1
+		}
+		ia++
+		ib++
+	}
+	if len(a) != len(b) {
+		if len(a) > len(b) {
+			return 1
+		}
+		return -1
+	}
+	return 0
+}
+
+func isASCIIDigit(c byte) bool {
+	return c >= '0' && c <= '9'
+}
+
+func buildBrowserLaunchArgs(exe string, port int, profileDir string, headed bool, goos string, isRoot bool) []string {
+	args := []string{
+		fmt.Sprintf("--remote-debugging-port=%d", port),
+		"--remote-debugging-address=" + loopbackIP,
+		"--user-data-dir=" + profileDir,
+		"--no-first-run",
+		"--no-default-browser-check",
+		"--disable-background-networking",
+		"--disable-sync",
+		"--disable-translate",
+		"--metrics-recording-only",
+		"--mute-audio",
+		"--window-size=1440,900",
+	}
+	if !headed {
+		if !isHeadlessShellExecutable(exe) {
+			args = append(args, "--headless=new")
+		}
+		args = append(args, "--disable-gpu")
+	}
+	if goos == "linux" && isRoot {
+		args = append(args, "--no-sandbox")
+	}
+	args = append(args, "about:blank")
+	return args
+}
+
 func allocateLoopbackPort() (int, error) {
 	ln, err := net.Listen("tcp", net.JoinHostPort(loopbackIP, "0"))
 	if err != nil {
@@ -58,6 +554,7 @@ func allocateLoopbackPort() (int, error) {
 	_ = ln.Close()
 	return port, nil
 }
+
 func DiscoverRunningCDP(ctx context.Context) (string, error) {
 	home, _ := os.UserHomeDir()
 	var portFiles []string
@@ -97,8 +594,9 @@ func DiscoverRunningCDP(ctx context.Context) (string, error) {
 	}
 	return "", errors.New("no running Chromium CDP endpoint found (start Chrome with --remote-debugging-port=9222 or omit --auto-connect)")
 }
+
 func launchManagedBrowser(ctx context.Context, opts Options) (*SessionState, error) {
-	exe, err := FindBrowserExecutable()
+	exe, err := FindBrowserExecutableForMode(opts.Headed)
 	if err != nil {
 		return nil, err
 	}
@@ -118,14 +616,7 @@ func launchManagedBrowser(ctx context.Context, opts Options) (*SessionState, err
 			return nil, fmt.Errorf("create browser profile dir: %w", err)
 		}
 	}
-	args := []string{fmt.Sprintf("--remote-debugging-port=%d", port), "--remote-debugging-address=" + loopbackIP, "--user-data-dir=" + profileDir, "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--disable-sync", "--disable-translate", "--metrics-recording-only", "--mute-audio", "--window-size=1440,900"}
-	if !opts.Headed {
-		args = append(args, "--headless=new", "--disable-gpu")
-	}
-	if runtime.GOOS == "linux" && os.Geteuid() == 0 {
-		args = append(args, "--no-sandbox")
-	}
-	args = append(args, "about:blank")
+	args := buildBrowserLaunchArgs(exe, port, profileDir, opts.Headed, runtime.GOOS, os.Geteuid() == 0)
 	cmd := exec.Command(exe, args...)
 	setDetachedProcAttr(cmd)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = nil, nil, nil

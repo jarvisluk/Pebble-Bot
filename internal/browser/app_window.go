@@ -61,6 +61,9 @@ func findAppBrowserFor(
 	if getenv != nil && stat != nil {
 		for _, envKey := range []string{"PEBBLE_BROWSER_EXECUTABLE_PATH", "CHROME_PATH", "AGENT_BROWSER_EXECUTABLE_PATH"} {
 			if p := strings.TrimSpace(getenv(envKey)); p != "" {
+				if isHeadlessShellExecutable(p) {
+					continue
+				}
 				if _, err := stat(p); err == nil {
 					return p, true
 				}

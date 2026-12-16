@@ -1,6 +1,7 @@
 package desktophost
 
 import (
+	"bot-hub/internal/browser"
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"cmp"
@@ -96,7 +97,10 @@ func ShellEnv() {
 	}
 	os.Setenv("PATH", pathVal)
 	if runtime.GOOS == "darwin" && strings.TrimSpace(os.Getenv("AGENT_BROWSER_EXECUTABLE_PATH")) == "" {
-		if p := DetectDefaultChromiumExecutable(); p != "" {
+		// Only export a headless-safe Chromium binary (e.g., chrome-headless-shell or
+		// Chrome for Testing). Never auto-bind AGENT_BROWSER_EXECUTABLE_PATH to system
+		// Google Chrome.app, which hijacks com.google.Chrome in macOS LaunchServices.
+		if p, err := browser.FindBrowserExecutableForMode(false); err == nil && p != "" {
 			os.Setenv("AGENT_BROWSER_EXECUTABLE_PATH", p)
 		}
 	}
