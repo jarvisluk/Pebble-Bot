@@ -9,7 +9,7 @@
 <h1 align="center">Pebble Bot</h1>
 
 <p align="center">
-  <b>跨设备分布式多 Agent Bot —— 直接编排你已付费的开源与闭源编程 Harness。</b><br>
+  <b>跨设备分布式多 Agent Bot —— 跨 10 款开源与闭源编程 Harness 协同编排。</b><br>
   <code>支持 10 款 Harness</code> · <code>纯 Go QUIC 内网</code> · <code>macOS · iOS · Android · Web</code> · <a href="LICENSE"><code>MIT</code></a><br>
   <a href="README.md">English</a> · <b>简体中文</b> · <a href="https://jarvisluk.github.io/Pebble-Bot/">官方网站</a> · <a href="https://github.com/jarvisluk/Pebble-Bot/releases">版本发布</a> · <a href="CHANGELOG.md">更新日志</a>
 </p>
@@ -31,8 +31,8 @@
       每个 Bot 拥有独立目录、<code>AGENTS.md</code>、长期会话与 Markdown 记忆，在 Mac、Linux 服务器与手机间自动保持同步。
     </td>
     <td width="50%" valign="top">
-      <b>2. 复用 10 款现有 Harness</b> — <code>告别重复购买 API</code><br>
-      同屏编排 <b>OpenCode、Claude Code、Codex、Pi、DeepSeek、Antigravity、CodeBuddy、Qoder、Trae、Grok</b>，直接复用本机 OAuth 会员与额度，不代理凭据。
+      <b>2. 跨 10 款 Harness 协同协作</b> — <code>多引擎同屏分工</code><br>
+      同屏编排 <b>OpenCode、Claude Code、Codex、Pi、DeepSeek、Antigravity、CodeBuddy、Qoder、Trae、Grok</b>，按任务为不同 Bot 分配或切换最合适的编程引擎，跨 Harness 无缝协同且不代理本地凭据。
     </td>
   </tr>
   <tr>

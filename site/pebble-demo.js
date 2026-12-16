@@ -432,7 +432,7 @@ export function initPebbleDemo(container, hooks) {
                     )
                     .join('')}
                 </div>
-                <div class="pb-pop-sec-lbl">${isZh ? '切换本地 Harness 订阅' : 'Local Harness Subscription'}</div>
+                <div class="pb-pop-sec-lbl">${isZh ? '切换协作 Harness' : 'Switch Harness'}</div>
                 <div class="pb-harness-list">
                   ${HARNESS_CATALOG.map(
                     (h) => `

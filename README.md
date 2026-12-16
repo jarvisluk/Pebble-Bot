@@ -9,7 +9,7 @@
 <h1 align="center">Pebble Bot</h1>
 
 <p align="center">
-  <b>Distributed multi-agent bots across every device — powered by the coding harnesses you already pay for.</b><br>
+  <b>Distributed multi-agent bots across every device — orchestrating 10 open- and closed-source coding harnesses together.</b><br>
   <code>10 Harnesses</code> · <code>Pure-Go QUIC Mesh</code> · <code>macOS · iOS · Android · Web</code> · <a href="LICENSE"><code>MIT</code></a><br>
   <b>English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="https://jarvisluk.github.io/Pebble-Bot/">Official Site</a> · <a href="https://github.com/jarvisluk/Pebble-Bot/releases">Releases</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
@@ -39,8 +39,8 @@
       Each bot owns an isolated folder, <code>AGENTS.md</code>, persistent session, and Markdown memory, staying synced across Macs, Linux boxes, and phones.
     </td>
     <td width="50%" valign="top">
-      <img src="docs/assets/bots/ochre.svg" height="20" align="absmiddle" alt=""> <b>2. Reuse 10 Existing Harnesses</b> — <code>Zero Duplicate Billing</code><br>
-      Orchestrate <b>OpenCode, Claude Code, Codex, Pi, DeepSeek, Antigravity, CodeBuddy, Qoder, Trae, and Grok</b> using your existing OAuth logins without proxying credentials.
+      <img src="docs/assets/bots/ochre.svg" height="20" align="absmiddle" alt=""> <b>2. Cross-Harness Collaboration</b> — <code>10 Harnesses Together</code><br>
+      Orchestrate <b>OpenCode, Claude Code, Codex, Pi, DeepSeek, Antigravity, CodeBuddy, Qoder, Trae, and Grok</b> side by side in one workflow—switching or combining harnesses per bot without proxying local credentials.
     </td>
   </tr>
   <tr>
