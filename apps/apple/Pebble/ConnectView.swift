@@ -1,4 +1,4 @@
-import SwiftUI; private let desktopDownloadURL = URL(string: "https://github.com/jarvisluk/pebble/releases/latest")!
+import SwiftUI; private let desktopDownloadURL = URL(string: "https://github.com/jarvisluk/Pebble-Bot/releases/latest")!
 struct ConnectView: View {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.accessibilityReduceMotion) private var reduceMotion; var startScan: Bool; var isGate = false; @State private var scanning = false; @State private var label = ""; @State private var address = ""; @State private var token = ""; @State private var err = ""; @State private var infoHint = ""; @State private var submitting = false; @State private var showFormWhileConnecting = false
     @State private var confirm: ConfirmItem?

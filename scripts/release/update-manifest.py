@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-import argparse; import datetime as dt; import functools; import json; import os; import subprocess; import sys; from dataclasses import dataclass; from pathlib import Path; from typing import Any; DEFAULT_REPO = "jarvisluk/pebble"; MAX_NOTES_CHARS = 8000
+import argparse; import datetime as dt; import functools; import json; import os; import subprocess; import sys; from dataclasses import dataclass; from pathlib import Path; from typing import Any; DEFAULT_REPO = "jarvisluk/Pebble-Bot"; MAX_NOTES_CHARS = 8000
 @dataclass(frozen=True)
 class SemVer:
     major: int; minor: int; patch: int; prerelease: tuple[str, ...]; normalized: str

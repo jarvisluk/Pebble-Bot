@@ -86,9 +86,9 @@ func TestManagerApplyBinaryWithGracefulDrain(t *testing.T) {
 	sumsBody := fmt.Sprintf("%s  %s\n", archiveSHA, assetName)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/jarvisluk/pebble/releases/download/v0.2.0/SHA256SUMS.txt":
+		case "/jarvisluk/Pebble-Bot/releases/download/v0.2.0/SHA256SUMS.txt":
 			_, _ = w.Write([]byte(sumsBody))
-		case "/jarvisluk/pebble/releases/download/v0.2.0/" + assetName:
+		case "/jarvisluk/Pebble-Bot/releases/download/v0.2.0/" + assetName:
 			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(archiveBytes)))
 			_, _ = w.Write(archiveBytes)
 		default:
@@ -170,9 +170,9 @@ func TestManagerApplyChecksumMismatchNeverDrains(t *testing.T) {
 	assetName, badSHA := fmt.Sprintf("pebble_0.2.0_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH), strings.Repeat("a", 64)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/jarvisluk/pebble/releases/download/v0.2.0/SHA256SUMS.txt":
+		case "/jarvisluk/Pebble-Bot/releases/download/v0.2.0/SHA256SUMS.txt":
 			_, _ = w.Write([]byte(fmt.Sprintf("%s  %s\n", badSHA, assetName)))
-		case "/jarvisluk/pebble/releases/download/v0.2.0/" + assetName:
+		case "/jarvisluk/Pebble-Bot/releases/download/v0.2.0/" + assetName:
 			_, _ = w.Write(archiveBytes)
 		default:
 			http.NotFound(w, r)
@@ -204,9 +204,9 @@ func TestManagerCancelDuringDrainRestoresHub(t *testing.T) {
 	assetName := fmt.Sprintf("pebble_0.2.0_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/jarvisluk/pebble/releases/download/v0.2.0/SHA256SUMS.txt":
+		case "/jarvisluk/Pebble-Bot/releases/download/v0.2.0/SHA256SUMS.txt":
 			_, _ = w.Write([]byte(fmt.Sprintf("%s  %s\n", archiveSHA, assetName)))
-		case "/jarvisluk/pebble/releases/download/v0.2.0/" + assetName:
+		case "/jarvisluk/Pebble-Bot/releases/download/v0.2.0/" + assetName:
 			_, _ = w.Write(archiveBytes)
 		default:
 			http.NotFound(w, r)
@@ -545,15 +545,15 @@ func TestDowngradeGuardChannelOverrideIsolationAndPrereleaseRejection(t *testing
 			_, _ = w.Write([]byte(`{
 				"schemaVersion": 1,
 				"channels": {
-					"stable": {"version": "0.5.0", "tag": "v0.5.0", "url": "https://github.com/jarvisluk/pebble/releases/tag/v0.5.0"},
-					"prerelease": {"version": "0.6.0-rc.1", "tag": "v0.6.0-rc.1", "url": "https://github.com/jarvisluk/pebble/releases/tag/v0.6.0-rc.1", "prerelease": true}
+					"stable": {"version": "0.5.0", "tag": "v0.5.0", "url": "https://github.com/jarvisluk/Pebble-Bot/releases/tag/v0.5.0"},
+					"prerelease": {"version": "0.6.0-rc.1", "tag": "v0.6.0-rc.1", "url": "https://github.com/jarvisluk/Pebble-Bot/releases/tag/v0.6.0-rc.1", "prerelease": true}
 				}
 			}`))
 		case "/bad-stable-manifest.json":
 			_, _ = w.Write([]byte(`{
 				"schemaVersion": 1,
 				"channels": {
-					"stable": {"version": "0.6.0-rc.1", "tag": "v0.6.0-rc.1", "url": "https://github.com/jarvisluk/pebble/releases/tag/v0.6.0-rc.1", "prerelease": true}
+					"stable": {"version": "0.6.0-rc.1", "tag": "v0.6.0-rc.1", "url": "https://github.com/jarvisluk/Pebble-Bot/releases/tag/v0.6.0-rc.1", "prerelease": true}
 				}
 			}`))
 		case "/bad-url-manifest.json":
@@ -599,13 +599,13 @@ func TestDowngradeGuardChannelOverrideIsolationAndPrereleaseRejection(t *testing
 			_, _ = w.Write([]byte(`{
 				"schemaVersion": 1,
 				"channels": {
-					"stable": {"version": "0.5.0", "tag": "v0.5.0", "url": "https://github.com/jarvisluk/pebble/releases/tag/v0.5.0"},
-					"prerelease": {"version": "0.6.0-rc.1", "tag": "v0.6.0-rc.1", "url": "https://github.com/jarvisluk/pebble/releases/tag/v0.6.0-rc.1", "prerelease": true}
+					"stable": {"version": "0.5.0", "tag": "v0.5.0", "url": "https://github.com/jarvisluk/Pebble-Bot/releases/tag/v0.5.0"},
+					"prerelease": {"version": "0.6.0-rc.1", "tag": "v0.6.0-rc.1", "url": "https://github.com/jarvisluk/Pebble-Bot/releases/tag/v0.6.0-rc.1", "prerelease": true}
 				}
 			}`))
-		case "/jarvisluk/pebble/releases/download/v0.6.0-rc.1/SHA256SUMS.txt":
+		case "/jarvisluk/Pebble-Bot/releases/download/v0.6.0-rc.1/SHA256SUMS.txt":
 			_, _ = w.Write([]byte(fmt.Sprintf("%s  %s\n", preSHA, preAssetName)))
-		case "/jarvisluk/pebble/releases/download/v0.6.0-rc.1/" + preAssetName:
+		case "/jarvisluk/Pebble-Bot/releases/download/v0.6.0-rc.1/" + preAssetName:
 			_, _ = w.Write(preArchive)
 		default:
 			http.NotFound(w, r)
@@ -641,7 +641,7 @@ func TestAuthHeaderNotLeakedCrossHostOrToUntrustedAPI(t *testing.T) {
 	defer evilSrv.Close()
 	var apiAuth string
 	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if apiAuth = r.Header.Get("Authorization"); r.URL.Path == "/repos/jarvisluk/pebble/releases/tags/v0.2.0" {
+		if apiAuth = r.Header.Get("Authorization"); r.URL.Path == "/repos/jarvisluk/Pebble-Bot/releases/tags/v0.2.0" {
 			_, _ = w.Write([]byte(fmt.Sprintf(`{"assets":[{"name":"SHA256SUMS.txt","url":"%s/steal"}]}`, evilSrv.URL)))
 			return
 		}

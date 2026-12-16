@@ -6,12 +6,12 @@
   </picture>
 </p>
 
-<h1 align="center">Pebble</h1>
+<h1 align="center">Pebble Bot</h1>
 
 <p align="center">
   <b>Distributed multi-agent bots across every device — powered by the coding harnesses you already pay for.</b><br>
   <code>10 Harnesses</code> · <code>Pure-Go QUIC Mesh</code> · <code>macOS · iOS · Android · Web</code> · <a href="LICENSE"><code>MIT</code></a><br>
-  <b>English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="https://jarvisluk.github.io/pebble/">Website</a> · <a href="CHANGELOG.md">Changelog</a>
+  <b>English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="https://jarvisluk.github.io/Pebble-Bot/">Official Site</a> · <a href="https://github.com/jarvisluk/Pebble-Bot/releases">Releases</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 <p align="center">
@@ -104,7 +104,7 @@ flowchart LR
 
 ## <img src="docs/assets/bots/moss.svg" height="24" align="absmiddle" alt=""> Quick Start
 
-Download the latest signed macOS `.dmg`, Android `.apk`, or CLI archive from **Releases**, or build from source (**Go 1.24+**, **Node.js 22+**, and at least one supported agent CLI on `PATH`):
+Download the latest signed macOS `.dmg`, Android `.apk`, or CLI archive from [**Releases**](https://github.com/jarvisluk/Pebble-Bot/releases), or build from source (**Go 1.24+**, **Node.js 22+**, and at least one supported agent CLI on `PATH`):
 
 ```bash
 make web && make build                     # Build embedded Web UI + bin/pebble
@@ -183,9 +183,9 @@ pebble/
 
 </details>
 
-## Related Projects
+## Ecosystem
 
-- **[Gemini Desktop Swarm](https://github.com/jarvisluk/gemini-desktop-swarm)** — Antigravity-style `/swarm` multi-agent skill for Gemini Desktop & Gemini Web with 5–12+ parallel subagents, persistent `#seq` shared board, independent Verifier, and bilingual (EN / 中文) Canvas Swarm Board.
+- [**Gemini Desktop Swarm**](https://github.com/jarvisluk/gemini-desktop-swarm) — Multi-agent swarm orchestration and live Swarm Board skill for Gemini Desktop, built alongside Pebble Bot.
 
 ## License
 

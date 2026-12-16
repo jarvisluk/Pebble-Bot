@@ -119,7 +119,7 @@ import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.Pe
             Row(
                 modifier = Modifier.fillMaxWidth().clip(PebbleDimens.rowShape)
                     .clickable {
-                        ai.pebble.android.data.openExternalHttpUrl(context, "https://github.com/jarvisluk/pebble")
+                        ai.pebble.android.data.openExternalHttpUrl(context, "https://github.com/jarvisluk/Pebble-Bot")
                     }
                     .padding(vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,

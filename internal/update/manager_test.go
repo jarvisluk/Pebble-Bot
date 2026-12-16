@@ -14,8 +14,8 @@ import (
 func TestManagerCheckConfigAndPersistence(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/repos/jarvisluk/pebble/releases/latest" {
-			_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v0.5.0", "name": "v0.5.0", "body": "New release body", "html_url": "https://github.com/jarvisluk/pebble/releases/tag/v0.5.0", "published_at": "2026-11-26T01:00:00Z"})
+		if r.URL.Path == "/repos/jarvisluk/Pebble-Bot/releases/latest" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v0.5.0", "name": "v0.5.0", "body": "New release body", "html_url": "https://github.com/jarvisluk/Pebble-Bot/releases/tag/v0.5.0", "published_at": "2026-11-26T01:00:00Z"})
 			return
 		}
 		http.NotFound(w, r)
@@ -51,7 +51,7 @@ func TestManagerCheckConfigAndPersistence(t *testing.T) {
 func TestManagerBackgroundStartAndStop(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v0.2.0", "html_url": "https://github.com/jarvisluk/pebble/releases/tag/v0.2.0"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v0.2.0", "html_url": "https://github.com/jarvisluk/Pebble-Bot/releases/tag/v0.2.0"})
 	}))
 	defer srv.Close()
 	done := make(chan Status, 4)
@@ -86,7 +86,7 @@ func TestManagerCheckNowCoalescesConcurrentRequests(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		<-gate
-		_ = json.NewEncoder(w).Encode(Manifest{SchemaVersion: 1, Channels: map[string]*ReleaseInfo{ChannelStable: {Version: "0.9.0", Tag: "v0.9.0", URL: "https://github.com/jarvisluk/pebble/releases/tag/v0.9.0"}}})
+		_ = json.NewEncoder(w).Encode(Manifest{SchemaVersion: 1, Channels: map[string]*ReleaseInfo{ChannelStable: {Version: "0.9.0", Tag: "v0.9.0", URL: "https://github.com/jarvisluk/Pebble-Bot/releases/tag/v0.9.0"}}})
 	}))
 	defer srv.Close()
 	mgr := NewManager(Options{StateDir: t.TempDir(), CurrentVersion: "0.1.0", ManifestURL: srv.URL + "/update.json"})

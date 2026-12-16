@@ -170,7 +170,7 @@ struct SettingsGeneralTab: View {
     private var aboutSection: some View {
         Section {
             LabeledContent(hub.t("appVersionLbl")) { Text(platformAppVersionString).foregroundStyle(p.text2).textSelection(.enabled) }; LabeledContent(hub.t("serverVersionLbl")) { Text(formatVersionWithCommit(hub.serverInfo?.version, commit: hub.serverInfo?.commit)).foregroundStyle(p.text2).textSelection(.enabled) }
-            Link(destination: URL(string: "https://github.com/jarvisluk/pebble")!) { HStack { Text(hub.t("openSourceLinkBtn")).foregroundStyle(p.text); Spacer(); Image(systemName: "arrow.up.right").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.mute).accessibilityHidden(true) }.frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading).contentShape(Rectangle()) }
+            Link(destination: URL(string: "https://github.com/jarvisluk/Pebble-Bot")!) { HStack { Text(hub.t("openSourceLinkBtn")).foregroundStyle(p.text); Spacer(); Image(systemName: "arrow.up.right").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.mute).accessibilityHidden(true) }.frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading).contentShape(Rectangle()) }
         } header: { Text(hub.t("aboutSection")) } footer: { Text(hub.t("openSourceDesc")) }
     }
 }

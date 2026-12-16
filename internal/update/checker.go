@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-const DefaultRepo, DefaultAPIBase, ChannelStable, ChannelPrerelease, ErrCodeRateLimited, ErrCodeNetwork, ErrCodeInvalidResponse, ErrCodeInvalidProxy, maxNotesRunes = "jarvisluk/pebble", "https://api.github.com", "stable", "prerelease", "rate_limited", "network_error", "invalid_response", "invalid_proxy", 8000
+const DefaultRepo, DefaultAPIBase, ChannelStable, ChannelPrerelease, ErrCodeRateLimited, ErrCodeNetwork, ErrCodeInvalidResponse, ErrCodeInvalidProxy, maxNotesRunes = "jarvisluk/Pebble-Bot", "https://api.github.com", "stable", "prerelease", "rate_limited", "network_error", "invalid_response", "invalid_proxy", 8000
 
 type ReleaseInfo struct {
 	Version     string `json:"version"`

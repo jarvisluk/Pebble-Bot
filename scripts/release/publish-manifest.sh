@@ -33,7 +33,7 @@ if [ -z "$REPO" ]; then
   if [[ "$CLEAN_URL" =~ github\.com[:/]([^/]+/[^/]+)$ ]]; then
     REPO="${BASH_REMATCH[1]}"
   else
-    REPO="jarvisluk/pebble"
+    REPO="jarvisluk/Pebble-Bot"
   fi
 fi
 if ! command -v gh >/dev/null 2>&1; then

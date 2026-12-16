@@ -6,12 +6,12 @@
   </picture>
 </p>
 
-<h1 align="center">Pebble</h1>
+<h1 align="center">Pebble Bot</h1>
 
 <p align="center">
   <b>跨设备分布式多 Agent Bot —— 直接编排你已付费的开源与闭源编程 Harness。</b><br>
   <code>支持 10 款 Harness</code> · <code>纯 Go QUIC 内网</code> · <code>macOS · iOS · Android · Web</code> · <a href="LICENSE"><code>MIT</code></a><br>
-  <a href="README.md">English</a> · <b>简体中文</b> · <a href="https://jarvisluk.github.io/pebble/">宣传网站</a> · <a href="CHANGELOG.md">更新日志</a>
+  <a href="README.md">English</a> · <b>简体中文</b> · <a href="https://jarvisluk.github.io/Pebble-Bot/">官方网站</a> · <a href="https://github.com/jarvisluk/Pebble-Bot/releases">版本发布</a> · <a href="CHANGELOG.md">更新日志</a>
 </p>
 
 <p align="center">
@@ -96,7 +96,7 @@ flowchart LR
 
 ## <img src="docs/assets/bots/moss.svg" height="24" align="absmiddle" alt=""> 快速开始
 
-前往 **Releases** 下载已签名的 macOS `.dmg`、Android `.apk` 或各平台 CLI 压缩包；或从源码编译（需 **Go 1.24+**、**Node.js 22+** 及至少一款受支持的 Agent CLI）：
+前往 [**Releases**](https://github.com/jarvisluk/Pebble-Bot/releases) 下载已签名的 macOS `.dmg`、Android `.apk` 或各平台 CLI 压缩包；或从源码编译（需 **Go 1.24+**、**Node.js 22+** 及至少一款受支持的 Agent CLI）：
 
 ```bash
 make web && make build                     # 构建内嵌 Web UI 与 bin/pebble
@@ -175,9 +175,9 @@ pebble/
 
 </details>
 
-## 相关项目
+## 生态项目
 
-- **[Gemini Desktop Swarm](https://github.com/jarvisluk/gemini-desktop-swarm)** — 将 Google Antigravity 原生 `/swarm` 移植到 Gemini Desktop 与 Gemini 网页端的开源 Skill，支持 5–12+ 高并发子代理、持久化 `#seq` 共享消息板、独立 Verifier 验收与中英文双语 Canvas 看板。
+- [**Gemini Desktop Swarm**](https://github.com/jarvisluk/gemini-desktop-swarm) — 面向 Gemini Desktop 的多 Agent 蜂群编排与实时 Swarm Board 技能，与 Pebble Bot 协同构建。
 
 ## 开源许可
 

@@ -23,10 +23,10 @@ func TestCLIUpdateCommands(t *testing.T) {
 	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/repos/jarvisluk/pebble/releases/latest":
-			_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v9.9.0", "name": "Pebble v9.9.0", "body": "- Release notes line", "html_url": "https://github.com/jarvisluk/pebble/releases/tag/v9.9.0"})
-		case "/repos/jarvisluk/pebble/releases":
-			_ = json.NewEncoder(w).Encode([]map[string]any{{"tag_name": "v9.9.1-rc.1", "prerelease": true, "html_url": "https://github.com/jarvisluk/pebble/releases/tag/v9.9.1-rc.1"}})
+		case "/repos/jarvisluk/Pebble-Bot/releases/latest":
+			_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v9.9.0", "name": "Pebble v9.9.0", "body": "- Release notes line", "html_url": "https://github.com/jarvisluk/Pebble-Bot/releases/tag/v9.9.0"})
+		case "/repos/jarvisluk/Pebble-Bot/releases":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"tag_name": "v9.9.1-rc.1", "prerelease": true, "html_url": "https://github.com/jarvisluk/Pebble-Bot/releases/tag/v9.9.1-rc.1"}})
 		default:
 			http.NotFound(w, r)
 		}
@@ -89,9 +89,9 @@ func TestCLIUpdateApplyAndStatusOffline(t *testing.T) {
 	sum, assetName := sha256.Sum256(archiveRaw), "pebble_0.9.0_"+runtime.GOOS+"_"+runtime.GOARCH+".tar.gz"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/jarvisluk/pebble/releases/download/v0.9.0/SHA256SUMS.txt":
+		case "/jarvisluk/Pebble-Bot/releases/download/v0.9.0/SHA256SUMS.txt":
 			_, _ = w.Write([]byte(hex.EncodeToString(sum[:]) + "  " + assetName + "\n"))
-		case "/jarvisluk/pebble/releases/download/v0.9.0/" + assetName:
+		case "/jarvisluk/Pebble-Bot/releases/download/v0.9.0/" + assetName:
 			_, _ = w.Write(archiveRaw)
 		default:
 			http.NotFound(w, r)

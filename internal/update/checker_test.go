@@ -14,7 +14,7 @@ func TestCheckerStableAndETag(t *testing.T) {
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := hits.Add(1)
-		if r.URL.Path != "/repos/jarvisluk/pebble/releases/latest" {
+		if r.URL.Path != "/repos/jarvisluk/Pebble-Bot/releases/latest" {
 			http.NotFound(w, r)
 			return
 		}
@@ -25,7 +25,7 @@ func TestCheckerStableAndETag(t *testing.T) {
 		}
 		w.Header().Set("ETag", `"etag-v1"`)
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v0.3.0", "name": "Pebble v0.3.0", "body": "## Highlights\n- Release notes", "html_url": "https://github.com/jarvisluk/pebble/releases/tag/v0.3.0", "published_at": "2026-11-26T00:00:00Z"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v0.3.0", "name": "Pebble v0.3.0", "body": "## Highlights\n- Release notes", "html_url": "https://github.com/jarvisluk/Pebble-Bot/releases/tag/v0.3.0", "published_at": "2026-11-26T00:00:00Z"})
 	}))
 	defer srv.Close()
 	c := &Checker{APIBase: srv.URL, CurrentVersion: "0.1.0"}
@@ -47,7 +47,7 @@ func TestCheckerPrereleaseAnd404AndRateLimit(t *testing.T) {
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"message":"API rate limit exceeded"}`))
 		case "prerelease":
-			if r.URL.Path != "/repos/jarvisluk/pebble/releases" {
+			if r.URL.Path != "/repos/jarvisluk/Pebble-Bot/releases" {
 				http.NotFound(w, r)
 				return
 			}
@@ -72,7 +72,7 @@ func TestCheckerPrereleaseAnd404AndRateLimit(t *testing.T) {
 func TestCheckerManifestStablePrereleaseAndETag(t *testing.T) {
 	t.Parallel()
 	var hits atomic.Int32
-	manifestDoc := Manifest{SchemaVersion: 1, Repo: DefaultRepo, GeneratedAt: "2026-11-30T00:00:00Z", Channels: map[string]*ReleaseInfo{ChannelStable: {Version: "0.4.0", Tag: "v0.4.0", Name: "Pebble v0.4.0", URL: "https://github.com/jarvisluk/pebble/releases/tag/v0.4.0", Notes: "## Highlights\n- Zero rate limits", PublishedAt: "2026-11-30T00:00:00Z"}, ChannelPrerelease: {Version: "0.5.0-rc.1", Tag: "v0.5.0-rc.1", Name: "Pebble v0.5.0-rc.1", URL: "https://github.com/jarvisluk/pebble/releases/tag/v0.5.0-rc.1", Notes: "RC notes", PublishedAt: "2026-11-30T01:00:00Z", Prerelease: true}}}
+	manifestDoc := Manifest{SchemaVersion: 1, Repo: DefaultRepo, GeneratedAt: "2026-11-30T00:00:00Z", Channels: map[string]*ReleaseInfo{ChannelStable: {Version: "0.4.0", Tag: "v0.4.0", Name: "Pebble v0.4.0", URL: "https://github.com/jarvisluk/Pebble-Bot/releases/tag/v0.4.0", Notes: "## Highlights\n- Zero rate limits", PublishedAt: "2026-11-30T00:00:00Z"}, ChannelPrerelease: {Version: "0.5.0-rc.1", Tag: "v0.5.0-rc.1", Name: "Pebble v0.5.0-rc.1", URL: "https://github.com/jarvisluk/Pebble-Bot/releases/tag/v0.5.0-rc.1", Notes: "RC notes", PublishedAt: "2026-11-30T01:00:00Z", Prerelease: true}}}
 	var mode atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := hits.Add(1)
@@ -119,14 +119,14 @@ func TestCheckerGitHubWebStableAndAtom(t *testing.T) {
   <entry>
     <id>tag:github.com,2008:Repository/1/v0.5.0-beta.2</id>
     <updated>2026-11-30T02:00:00Z</updated>
-    <link rel="alternate" type="text/html" href="https://github.com/jarvisluk/pebble/releases/tag/v0.5.0-beta.2"/>
+    <link rel="alternate" type="text/html" href="https://github.com/jarvisluk/Pebble-Bot/releases/tag/v0.5.0-beta.2"/>
     <title>Pebble v0.5.0-beta.2</title>
     <content type="html">&lt;p&gt;Beta &lt;code&gt;2&lt;/code&gt; notes&lt;/p&gt;</content>
   </entry>
   <entry>
     <id>tag:github.com,2008:Repository/1/v0.4.0</id>
     <updated>2026-11-29T10:00:00Z</updated>
-    <link rel="alternate" type="text/html" href="https://github.com/jarvisluk/pebble/releases/tag/v0.4.0"/>
+    <link rel="alternate" type="text/html" href="https://github.com/jarvisluk/Pebble-Bot/releases/tag/v0.4.0"/>
     <title>Pebble v0.4.0</title>
     <content type="html">&lt;h2&gt;Features&lt;/h2&gt;&lt;ul&gt;&lt;li&gt;Added &lt;code&gt;manifest&lt;/code&gt;&lt;/li&gt;&lt;li&gt;Fixed &amp;lt;xml&amp;gt; parsing&lt;/li&gt;&lt;/ul&gt;</content>
   </entry>
@@ -134,13 +134,13 @@ func TestCheckerGitHubWebStableAndAtom(t *testing.T) {
 	var mode atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/jarvisluk/pebble/releases/latest":
+		case "/jarvisluk/Pebble-Bot/releases/latest":
 			if mode.Load() == 1 {
-				http.Redirect(w, r, "/jarvisluk/pebble/releases", http.StatusFound)
+				http.Redirect(w, r, "/jarvisluk/Pebble-Bot/releases", http.StatusFound)
 				return
 			}
-			http.Redirect(w, r, "/jarvisluk/pebble/releases/tag/v0.4.0", http.StatusFound)
-		case "/jarvisluk/pebble/releases.atom":
+			http.Redirect(w, r, "/jarvisluk/Pebble-Bot/releases/tag/v0.4.0", http.StatusFound)
+		case "/jarvisluk/Pebble-Bot/releases.atom":
 			if mode.Load() == 2 {
 				w.WriteHeader(http.StatusInternalServerError)
 				return
@@ -192,7 +192,7 @@ func TestCheckerMultiSourceFallbackChain(t *testing.T) {
 			return
 		}
 		w.Header().Set("ETag", `"man-1"`)
-		_ = json.NewEncoder(w).Encode(Manifest{SchemaVersion: 1, Channels: map[string]*ReleaseInfo{ChannelStable: {Version: "0.7.0", Tag: "v0.7.0", Name: "Manifest v0.7.0", URL: "https://github.com/jarvisluk/pebble/releases/tag/v0.7.0", Notes: "From CDN manifest"}}})
+		_ = json.NewEncoder(w).Encode(Manifest{SchemaVersion: 1, Channels: map[string]*ReleaseInfo{ChannelStable: {Version: "0.7.0", Tag: "v0.7.0", Name: "Manifest v0.7.0", URL: "https://github.com/jarvisluk/Pebble-Bot/releases/tag/v0.7.0", Notes: "From CDN manifest"}}})
 	}))
 	defer manifestSrv.Close()
 	webSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -202,11 +202,11 @@ func TestCheckerMultiSourceFallbackChain(t *testing.T) {
 			return
 		}
 		switch r.URL.Path {
-		case "/jarvisluk/pebble/releases/latest":
-			http.Redirect(w, r, "/jarvisluk/pebble/releases/tag/v0.6.0", http.StatusFound)
-		case "/jarvisluk/pebble/releases.atom":
+		case "/jarvisluk/Pebble-Bot/releases/latest":
+			http.Redirect(w, r, "/jarvisluk/Pebble-Bot/releases/tag/v0.6.0", http.StatusFound)
+		case "/jarvisluk/Pebble-Bot/releases.atom":
 			w.Header().Set("ETag", `W/"atom-6"`)
-			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><entry><id>tag:github.com,2008:Repository/1/v0.6.0</id><title>Web v0.6.0</title><link rel="alternate" href="https://github.com/jarvisluk/pebble/releases/tag/v0.6.0"/><content type="html">&lt;p&gt;From web&lt;/p&gt;</content></entry></feed>`))
+			_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><entry><id>tag:github.com,2008:Repository/1/v0.6.0</id><title>Web v0.6.0</title><link rel="alternate" href="https://github.com/jarvisluk/Pebble-Bot/releases/tag/v0.6.0"/><content type="html">&lt;p&gt;From web&lt;/p&gt;</content></entry></feed>`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -216,7 +216,7 @@ func TestCheckerMultiSourceFallbackChain(t *testing.T) {
 		apiHits.Add(1)
 		lastAPIAuth = r.Header.Get("Authorization")
 		w.Header().Set("ETag", `"api-8"`)
-		_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v0.8.0", "name": "Private v0.8.0", "html_url": "https://github.com/jarvisluk/pebble/releases/tag/v0.8.0"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v0.8.0", "name": "Private v0.8.0", "html_url": "https://github.com/jarvisluk/Pebble-Bot/releases/tag/v0.8.0"})
 	}))
 	defer apiSrv.Close()
 	c := &Checker{ManifestURL: manifestSrv.URL + "/update.json", WebBase: webSrv.URL, APIBase: apiSrv.URL, CurrentVersion: "0.1.0", ghTokenFn: func(context.Context) string { return "gh-test-token" }}

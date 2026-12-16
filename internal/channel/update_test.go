@@ -21,8 +21,8 @@ func TestUpdateRoutesAndCapability(t *testing.T) {
 	ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/repos/jarvisluk/pebble/releases/latest":
-			_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v9.1.0", "name": "Pebble v9.1.0", "body": "- Added update notifications", "html_url": "https://github.com/jarvisluk/pebble/releases/tag/v9.1.0", "published_at": "2026-11-26T00:00:00Z"})
+		case "/repos/jarvisluk/Pebble-Bot/releases/latest":
+			_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v9.1.0", "name": "Pebble v9.1.0", "body": "- Added update notifications", "html_url": "https://github.com/jarvisluk/Pebble-Bot/releases/tag/v9.1.0", "published_at": "2026-11-26T00:00:00Z"})
 		default:
 			http.NotFound(w, r)
 		}
