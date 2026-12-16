@@ -467,14 +467,14 @@ func isMCPRoute(method, reqPath string) bool {
 	if p == "/api/vault/items" && method == http.MethodGet {
 		return true
 	}
-	return p == "/api/vault/checkout" && method == http.MethodPost
+	return (p == "/api/vault/checkout" || p == "/api/vault/passkey/assert" || p == "/api/vault/otp") && method == http.MethodPost
 }
 func externalAgentTokenAllowsRequest(method, reqPath string) bool {
 	cp := cleanAPIPath(reqPath)
 	switch cp {
 	case "/api/vault/items", "/api/health", "/api/status":
 		return method == http.MethodGet
-	case "/api/vault/checkout":
+	case "/api/vault/checkout", "/api/vault/passkey/assert", "/api/vault/otp":
 		return method == http.MethodPost
 	}
 	if strings.HasPrefix(cp, "/api/secrets/") && method == http.MethodDelete {
@@ -632,7 +632,7 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 		if cp == "/api/vault/items" && method == http.MethodGet {
 			return true
 		}
-		if cp == "/api/vault/checkout" && method == http.MethodPost {
+		if (cp == "/api/vault/checkout" || cp == "/api/vault/passkey/assert" || cp == "/api/vault/otp") && method == http.MethodPost {
 			return true
 		}
 		if (cp == "/api/desktop/window/borrow" || cp == "/api/desktop/window/return") && method == http.MethodPost {

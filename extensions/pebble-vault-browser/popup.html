@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Pebble Vault</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <span class="status-dot" id="statusDot" title="Disconnected"></span>
+          <span class="brand-name">Pebble Vault</span>
+          <span class="domain-pill" id="domainLabel">—</span>
+        </div>
+        <div class="topbar-actions">
+          <button class="icon-btn" id="btnAdd" type="button" title="Save login">+</button>
+          <button class="icon-btn" id="btnSettings" type="button" title="Settings">⚙</button>
+        </div>
+      </header>
+
+      <div class="banner hidden" id="statusBanner" role="status"></div>
+
+      <!-- Main Matches View -->
+      <main id="viewMain">
+        <section class="pending-card hidden" id="pendingCard">
+          <div class="pending-copy">
+            <div class="pending-title">Save submitted login?</div>
+            <div class="pending-sub" id="pendingSub"></div>
+          </div>
+          <div class="pending-actions">
+            <button class="btn primary" id="btnSavePending" type="button">Save</button>
+            <button class="btn ghost" id="btnDismissPending" type="button">Dismiss</button>
+          </div>
+        </section>
+
+        <section class="list" id="accountsList"></section>
+
+        <div class="empty hidden" id="emptyState">
+          <p class="empty-title">No matching credentials</p>
+          <p class="empty-sub">Save a login for this site or check your Pebble Hub connection.</p>
+          <button class="btn" id="btnEmptyAdd" type="button">Save login for this site</button>
+        </div>
+      </main>
+
+      <!-- Quick Save View -->
+      <section class="panel hidden" id="viewSave">
+        <div class="panel-head">
+          <h2>Save Login</h2>
+          <button class="btn ghost small" id="btnCancelSave" type="button">Back</button>
+        </div>
+        <form id="saveForm" class="form">
+          <label class="field">
+            <span>Title</span>
+            <input id="saveTitle" type="text" required placeholder="GitHub" />
+          </label>
+          <label class="field">
+            <span>URL</span>
+            <input id="saveUrl" type="url" required placeholder="https://github.com/login" />
+          </label>
+          <label class="field">
+            <span>Username / Email</span>
+            <input id="saveUsername" type="text" autocomplete="off" placeholder="user@example.com" />
+          </label>
+          <label class="field">
+            <span>Password</span>
+            <input id="savePassword" type="password" required autocomplete="new-password" />
+          </label>
+          <label class="field">
+            <span>TOTP Secret (optional)</span>
+            <input id="saveTotp" type="text" autocomplete="off" placeholder="otpauth://... or Base32" />
+          </label>
+          <div class="form-actions">
+            <button class="btn primary full" type="submit">Save to Pebble Vault</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Settings View -->
+      <section class="panel hidden" id="viewSettings">
+        <div class="panel-head">
+          <h2>Connection</h2>
+          <button class="btn ghost small" id="btnCancelSettings" type="button">Back</button>
+        </div>
+        <form id="settingsForm" class="form">
+          <label class="field">
+            <span>Transport</span>
+            <select id="cfgTransport">
+              <option value="auto">Auto (Native Messaging, fallback HTTP)</option>
+              <option value="native">Native Messaging only (com.pebble.vault)</option>
+              <option value="http">Local Hub HTTP only</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Local Hub URL</span>
+            <input id="cfgHubUrl" type="url" placeholder="http://127.0.0.1:3789" />
+          </label>
+          <label class="field">
+            <span>Bearer Token (HTTP fallback)</span>
+            <input id="cfgToken" type="password" autocomplete="off" placeholder="Device or user token" />
+          </label>
+          <div class="meta-line">
+            <span>Browser source</span>
+            <code id="cfgBrowserSource">chrome</code>
+          </div>
+          <div class="form-actions row">
+            <button class="btn" id="btnTestConn" type="button">Test</button>
+            <button class="btn primary grow" type="submit">Save Settings</button>
+          </div>
+        </form>
+      </section>
+
+      <footer class="footer">
+        <span id="transportLabel">Transport: —</span>
+      </footer>
+    </div>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

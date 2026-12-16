@@ -24,16 +24,19 @@ func runVaultCmd(ctx context.Context, args []string, cwd string, stdout, stderr 
 			stdout,
 			`Usage:
   pebble vault status
-  pebble vault list [--kind all|system_key|ssh_key|website_login] [--query <text>]
-  pebble vault add --kind <system_key|ssh_key|website_login> [--subkind os_password|api_env] [--title <title>] [--url <url>] [--username <user>] [--password <pw>] [--env KEY=VAL ...] [--generate-ssh] [--private-key-file <path>] [--ssh-host <host>] [--ssh-port N] [--totp <secret>] [--node <id>] [--note <text>] [--auto-approve=true|false]
+  pebble vault list [--kind all|system_key|ssh_key|website_login|passkey] [--query <text>]
+  pebble vault add --kind <system_key|ssh_key|website_login|passkey> [--subkind os_password|api_env] [--title <title>] [--url <url>] [--username <user>] [--password <pw>] [--env KEY=VAL ...] [--generate-ssh] [--private-key-file <path>] [--ssh-host <host>] [--ssh-port N] [--totp <secret>] [--node <id>] [--note <text>] [--auto-approve=true|false]
   pebble vault delete <itemId>
   pebble vault reveal <itemId>
   pebble vault checkout [--item <id-or-name>] [--url <url>] [--kind <kind>] [--node <id>] [--ssh-agent]
+  pebble vault otp <id-or-domain> [--username <user>] [--advance-counter]
+  pebble vault passkey generate --rp <rpId> --user <username> [--title <title>] [--rp-name <name>] [--display-name <name>] [--alg -7|-8] [--auto-approve=true|false]
+  pebble vault passkey assert --rp <rpId> --origin <origin> --challenge <b64url> [--id <itemId>] [--credential-id <id>] [--uv required|preferred|discouraged]
   pebble vault exec --item <id-or-name> [--item <id2> ...] [--raw] -- <cmd> [args...]
   pebble vault ssh --item <id-or-name> [--] [ssh-flags-and-target...]
   pebble vault sudo [--item <id-or-name>] -- <cmd> [args...]
-  pebble vault import --file <path> [--format auto|pebble_vault|csv|dotenv|ssh_key] [--passphrase <pw>] [--dotenv-mode group|split] [--on-conflict skip|overwrite|duplicate] [--title <title>] [--dry-run]
-  pebble vault export [--out <path>] [--format pebble_vault|csv|dotenv|ssh_pub|ssh_key] [--mode cluster_kem|passphrase|plain] [--passphrase <pw>] [--item <id>]
+  pebble vault import --file <path> [--format auto|pebble_vault|cxf|csv|dotenv|ssh_key] [--source icloud|chrome|edge|...] [--passphrase <pw>] [--dotenv-mode group|split] [--on-conflict merge|skip|overwrite|duplicate] [--confirm-by-default] [--title <title>] [--dry-run]
+  pebble vault export [--out <path>] [--format pebble_vault|cxf|csv|dotenv|ssh_pub|ssh_key] [--mode cluster_kem|passphrase|plain] [--passphrase <pw>] [--item <id>]
   pebble vault install-agent [--home <dir>]`,
 		)
 		return nil
@@ -95,6 +98,10 @@ func runVaultCmd(ctx context.Context, args []string, cwd string, stdout, stderr 
 		return writeJSONOut(stdout, raw)
 	case "checkout":
 		return runVaultCheckoutCmd(ctx, rest, cwd, stdout, stderr)
+	case "otp":
+		return runVaultOTPCmd(ctx, rest, cwd, stdout, stderr)
+	case "passkey":
+		return runVaultPasskeyCmd(ctx, rest, cwd, stdout, stderr)
 	case "exec":
 		return runVaultExecCmd(ctx, rest, cwd, stdout, stderr)
 	case "ssh":
@@ -411,7 +418,16 @@ func runVaultSudoCmd(ctx context.Context, args []string, cwd string, stdout, std
 func runVaultImportCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	var co connOpts
 	fs := newSubFlagSet("vault import", stderr, &co)
-	filePath, format, passphrase, dotEnvMode, onConflict, title, nodeID, dryRun := fs.String("file", "", "path to file to import"), fs.String("format", "auto", "auto|pebble_vault|csv|dotenv|ssh_key"), fs.String("passphrase", "", "archive or SSH key passphrase"), fs.String("dotenv-mode", "split", "group|split"), fs.String("on-conflict", "skip", "skip|overwrite|duplicate"), fs.String("title", "", "optional title for imported SSH key or .env bundle"), fs.String("node", "", "optional target node ID"), fs.Bool("dry-run", false, "preview import without writing")
+	filePath := fs.String("file", "", "path to file to import")
+	format := fs.String("format", "auto", "auto|pebble_vault|cxf|csv|dotenv|ssh_key")
+	source := fs.String("source", "", "source hint: icloud|chrome|edge|bitwarden|1password|cxf")
+	passphrase := fs.String("passphrase", "", "archive or SSH key passphrase")
+	dotEnvMode := fs.String("dotenv-mode", "split", "group|split")
+	onConflict := fs.String("on-conflict", "merge", "merge|skip|overwrite|duplicate")
+	confirmByDefault := fs.Bool("confirm-by-default", false, "require owner confirmation (autoApprove=false) for imported items")
+	title := fs.String("title", "", "optional title for imported SSH key or .env bundle")
+	nodeID := fs.String("node", "", "optional target node ID")
+	dryRun := fs.Bool("dry-run", false, "preview import without writing")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -424,16 +440,154 @@ func runVaultImportCmd(ctx context.Context, args []string, cwd string, stdout, s
 	if err != nil {
 		return fmt.Errorf("read import file: %w", err)
 	}
-	raw, err := resolveClient(co, cwd).ImportVault(ctx, vault.ImportRequest{Format: *format, Content: string(b), Filename: filepath.Base(p), Passphrase: *passphrase, KeyPassphrase: *passphrase, Title: *title, TargetNodeID: *nodeID, DotEnvMode: *dotEnvMode, OnConflict: *onConflict, DryRun: *dryRun})
+	req := vault.ImportRequest{
+		Format:        *format,
+		Source:        strings.TrimSpace(*source),
+		Content:       string(b),
+		Filename:      filepath.Base(p),
+		Passphrase:    *passphrase,
+		KeyPassphrase: *passphrase,
+		Title:         *title,
+		TargetNodeID:  *nodeID,
+		DotEnvMode:    *dotEnvMode,
+		OnConflict:    *onConflict,
+		DryRun:        *dryRun,
+	}
+	if *confirmByDefault {
+		f := false
+		req.AutoApprove = &f
+	}
+	raw, err := resolveClient(co, cwd).ImportVault(ctx, req)
 	if err != nil {
 		return err
 	}
 	return writeJSONOut(stdout, raw)
 }
+func runVaultOTPCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
+	var co connOpts
+	fs := newSubFlagSet("vault otp", stderr, &co)
+	username := fs.String("username", "", "optional username filter")
+	advanceCounter := fs.Bool("advance-counter", false, "advance HOTP counter after generating code")
+	// Allow positional <id-or-domain> before flags as well as after flags.
+	var positional string
+	var flagArgs []string
+	for i := 0; i < len(args); i++ {
+		if !strings.HasPrefix(args[i], "-") && positional == "" {
+			positional = strings.TrimSpace(args[i])
+			continue
+		}
+		flagArgs = append(flagArgs, args[i])
+	}
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if positional == "" && fs.NArg() > 0 {
+		positional = strings.TrimSpace(fs.Arg(0))
+	}
+	if positional == "" {
+		return errors.New("vault item ID or domain is required")
+	}
+	req := pebbleapi.VaultOTPRequest{
+		Username:       strings.TrimSpace(*username),
+		AdvanceCounter: *advanceCounter,
+		CallerProcess:  detectCallerProcessName(),
+		CallerCwd:      cwd,
+	}
+	switch {
+	case strings.HasPrefix(positional, "vlt_"):
+		req.ItemID = positional
+	case strings.Contains(positional, "://"):
+		req.URL = positional
+	default:
+		req.Domain = positional
+	}
+	raw, err := resolveClient(co, cwd).GetVaultOTP(ctx, req)
+	if err != nil {
+		return err
+	}
+	return writeJSONOut(stdout, raw)
+}
+func runVaultPasskeyCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
+		fmt.Fprintln(stdout, `Usage:
+  pebble vault passkey generate --rp <rpId> --user <username> [--title <title>] [--rp-name <name>] [--display-name <name>] [--alg -7|-8] [--auto-approve=true|false]
+  pebble vault passkey assert --rp <rpId> --origin <origin> --challenge <b64url> [--id <itemId>] [--credential-id <id>] [--uv required|preferred|discouraged]`)
+		return nil
+	}
+	sub, rest := args[0], args[1:]
+	switch sub {
+	case "generate":
+		var co connOpts
+		fs := newSubFlagSet("vault passkey generate", stderr, &co)
+		rpID := fs.String("rp", "", "Relying Party ID (e.g. github.com)")
+		rpName := fs.String("rp-name", "", "optional Relying Party display name")
+		user := fs.String("user", "", "username or email")
+		displayName := fs.String("display-name", "", "optional user display name")
+		title := fs.String("title", "", "optional vault item title")
+		alg := fs.Int("alg", vault.COSEAlgES256, "COSE algorithm (-7 ES256, -8 EdDSA)")
+		autoApprove := fs.Bool("auto-approve", true, "allow automatic agent passkey assertion")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		if strings.TrimSpace(*rpID) == "" {
+			return errors.New("--rp is required")
+		}
+		in := vault.UpsertInput{
+			Kind:                   vault.KindPasskey,
+			Title:                  strings.TrimSpace(*title),
+			Username:               strings.TrimSpace(*user),
+			GeneratePasskey:        true,
+			PasskeyRPID:            strings.TrimSpace(*rpID),
+			PasskeyRPName:          strings.TrimSpace(*rpName),
+			PasskeyUserDisplayName: strings.TrimSpace(*displayName),
+			PasskeyAlgorithm:       *alg,
+			AutoApprove:            autoApprove,
+		}
+		raw, err := resolveClient(co, cwd).CreateVaultItem(ctx, in)
+		if err != nil {
+			return err
+		}
+		return writeJSONOut(stdout, raw)
+	case "assert":
+		var co connOpts
+		fs := newSubFlagSet("vault passkey assert", stderr, &co)
+		rpID := fs.String("rp", "", "Relying Party ID (e.g. github.com)")
+		origin := fs.String("origin", "", "WebAuthn origin (e.g. https://github.com)")
+		challenge := fs.String("challenge", "", "WebAuthn base64url challenge")
+		itemID := fs.String("id", "", "optional vault item ID")
+		credID := fs.String("credential-id", "", "optional credential ID")
+		uv := fs.String("uv", "preferred", "user verification (required|preferred|discouraged)")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		if strings.TrimSpace(*origin) == "" {
+			return errors.New("--origin is required")
+		}
+		if strings.TrimSpace(*challenge) == "" {
+			return errors.New("--challenge is required")
+		}
+		raw, err := resolveClient(co, cwd).AssertVaultPasskey(ctx, pebbleapi.VaultPasskeyAssertRequest{
+			ItemID:           strings.TrimSpace(*itemID),
+			RPID:             strings.TrimSpace(*rpID),
+			CredentialID:     strings.TrimSpace(*credID),
+			Origin:           strings.TrimSpace(*origin),
+			Challenge:        strings.TrimSpace(*challenge),
+			UserVerification: strings.TrimSpace(*uv),
+			CallerProcess:    detectCallerProcessName(),
+			CallerCwd:        cwd,
+		})
+		if err != nil {
+			return err
+		}
+		return writeJSONOut(stdout, raw)
+	default:
+		return fmt.Errorf("unknown vault passkey subcommand %q", sub)
+	}
+}
 func runVaultExportCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	var co connOpts
 	fs := newSubFlagSet("vault export", stderr, &co)
-	outPath, format, mode, passphrase := fs.String("out", "", "optional output file path"), fs.String("format", "pebble_vault", "pebble_vault|csv|dotenv|ssh_pub|ssh_key"), fs.String("mode", "", "cluster_kem|passphrase|plain"), fs.String("passphrase", "", "optional archive passphrase")
+	outPath, format, mode, passphrase := fs.String("out", "", "optional output file path"), fs.String("format", "pebble_vault", "pebble_vault|cxf|csv|dotenv|ssh_pub|ssh_key"), fs.String("mode", "", "cluster_kem|passphrase|plain"), fs.String("passphrase", "", "optional archive passphrase")
 	var itemIDs stringSliceFlag
 	fs.Var(&itemIDs, "item", "optional item ID filter (repeatable)")
 	if err := fs.Parse(args); err != nil {

@@ -271,6 +271,98 @@ func (s *HTTPServer) handleVaultCheckout(w http.ResponseWriter, r *http.Request)
 	}
 	writeJSON(w, http.StatusOK, res)
 }
+func (s *HTTPServer) handleVaultPasskeyAssert(w http.ResponseWriter, r *http.Request) {
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	var body struct {
+		vault.PasskeyAssertRequest
+		CallerProcess string `json:"callerProcess,omitempty"`
+		CallerCwd     string `json:"callerCwd,omitempty"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<18)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	p := authPrincipalFromRequest(r)
+	actorKind := "owner"
+	botID := ""
+	isOwner := true
+	switch p.Kind {
+	case principalScoped:
+		actorKind = "bot"
+		botID = p.BotID
+		isOwner = false
+	case principalExternalAgent:
+		actorKind = "external_agent"
+		isOwner = false
+	}
+	res, err := s.hub.AssertVaultPasskey(r.Context(), actorKind, botID, body.CallerProcess, body.CallerCwd, isOwner, body.PasskeyAssertRequest)
+	if err != nil {
+		switch {
+		case errors.Is(err, vault.ErrExternalDisabled):
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error(), "code": "external_agent_disabled"})
+		case errors.Is(err, vault.ErrPermissionDenied), errors.Is(err, vault.ErrAutoApproveDenied):
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error(), "code": "vault_forbidden"})
+		case errors.Is(err, vault.ErrPasskeyNotFound), errors.Is(err, vault.ErrItemNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error(), "code": "vault_passkey_not_found"})
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		}
+		return
+	}
+	s.triggerAsyncVaultSync()
+	writeJSON(w, http.StatusOK, res)
+}
+func (s *HTTPServer) handleVaultOTP(w http.ResponseWriter, r *http.Request) {
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	var body struct {
+		vault.OTPRequest
+		CallerProcess string `json:"callerProcess,omitempty"`
+		CallerCwd     string `json:"callerCwd,omitempty"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<18)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
+		return
+	}
+	p := authPrincipalFromRequest(r)
+	actorKind := "owner"
+	botID := ""
+	isOwner := true
+	switch p.Kind {
+	case principalScoped:
+		actorKind = "bot"
+		botID = p.BotID
+		isOwner = false
+	case principalExternalAgent:
+		actorKind = "external_agent"
+		isOwner = false
+	}
+	res, err := s.hub.GetVaultOTP(r.Context(), actorKind, botID, body.CallerProcess, body.CallerCwd, isOwner, body.OTPRequest)
+	if err != nil {
+		switch {
+		case errors.Is(err, vault.ErrExternalDisabled):
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error(), "code": "external_agent_disabled"})
+		case errors.Is(err, vault.ErrPermissionDenied), errors.Is(err, vault.ErrAutoApproveDenied):
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": err.Error(), "code": "vault_forbidden"})
+		case errors.Is(err, vault.ErrItemNotFound):
+			writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error(), "code": "vault_item_not_found"})
+		case errors.Is(err, vault.ErrOTPNotConfigured):
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": "vault_otp_not_configured"})
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		}
+		return
+	}
+	if res.OTPType == vault.OTPTypeHOTP && body.AdvanceCounter {
+		s.triggerAsyncVaultSync()
+	}
+	writeJSON(w, http.StatusOK, res)
+}
 func (s *HTTPServer) handleVaultImport(w http.ResponseWriter, r *http.Request) {
 	if !requireVaultOwnerPrincipal(w, r) {
 		return
@@ -296,7 +388,7 @@ func (s *HTTPServer) handleVaultImport(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "code": code})
 		return
 	}
-	if !req.DryRun && (res.Added > 0 || res.Updated > 0) {
+	if !req.DryRun && (res.Added > 0 || res.Updated > 0 || res.Enriched > 0) {
 		s.hub.BroadcastVaultUpdated()
 		s.triggerAsyncVaultSync()
 	}

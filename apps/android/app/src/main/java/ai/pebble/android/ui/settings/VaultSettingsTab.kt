@@ -8,13 +8,16 @@ private enum class VaultFilter(val raw: String, val labelKey: String) {
     SYSTEM("system_key", "vaultFilterSystem"),
     SSH("ssh_key", "vaultFilterSsh"),
     LOGIN("website_login", "vaultFilterLogin"),
+    PASSKEY("passkey", "vaultFilterPasskey"),
 }
 private enum class VaultEditorCategory(val raw: String, val labelKey: String) {
     WEBSITE_LOGIN("website_login", "vaultKindWebsiteLogin"),
+    PASSKEY("passkey", "vaultKindPasskey"),
     SSH_KEY("ssh_key", "vaultKindSshKey"),
     API_ENV("api_env", "vaultKindApiEnv"),
     OS_PASSWORD("os_password", "vaultKindOsPassword"),
 }
+internal fun parseVaultRecoveryCodes(text: String): List<String> = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
 internal fun parseVaultEnvText(text: String): Map<String, String> { val out = LinkedHashMap<String, String>(); for (rawLine in text.lineSequence()) { var line = rawLine.trim(); if (line.isEmpty() || line.startsWith("#")) continue; if (line.startsWith("export ")) { line = line.removePrefix("export ").trim() }; val eq = line.indexOf('='); if (eq <= 0) continue; val key = line.substring(0, eq).trim(); var value = line.substring(eq + 1).trim(); if (value.length >= 2 && ((value.startsWith("\"") && value.endsWith("\"")) || (value.startsWith("'") && value.endsWith("'")))) { value = value.substring(1, value.length - 1) }; if (key.isNotEmpty()) { out[key] = value } }; return out }; internal fun formatVaultEnvText(env: Map<String, String>?): String { if (env.isNullOrEmpty()) return ""; return env.keys.sorted().joinToString("\n") { k -> "$k=${env[k].orEmpty()}" } }
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class) @Composable
 fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String) -> Unit, onSaved: (String) -> Unit, onConfirm: (ConfirmItem) -> Unit) {
@@ -22,10 +25,11 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
     LaunchedEffect(store.isConnected, store.activeServer?.id, store.vaultRefreshSeq) { if (!store.isConnected || !store.supports("vault")) return@LaunchedEffect; runCatching { store.refreshVault(quiet = store.vaultItems.isNotEmpty()) }.onFailure { err -> onError(err.message ?: "") }; runCatching { store.refreshNodes() } }
     val hasRevealedTotp = revealedMap.values.any { it.item.hasTotp }
     LaunchedEffect(hasRevealedTotp) { if (!hasRevealedTotp) return@LaunchedEffect; while (true) { delay(5000); val ids = revealedMap.values.filter { it.item.hasTotp }.map { it.item.id }; if (ids.isEmpty()) break; for (id in ids) { runCatching { store.revealVaultItem(id) }.getOrNull()?.let { fresh -> if (revealedMap.containsKey(id)) { revealedMap[id] = fresh } } } } }
-    if (!store.isConnected) { SectionCard { Text(text = store.t("notConnectedHost"), color = p.mute, fontSize = PebbleFont.body, modifier = Modifier.padding(16.dp)) }; return }; if (!store.supports("vault")) { SectionCard { Text(text = store.t("vaultNotSupported"), color = p.mute, fontSize = PebbleFont.body, modifier = Modifier.padding(16.dp)) }; return }; val filteredItems = remember(store.vaultItems, filter, query) { val q = query.trim().lowercase(); store.vaultItems.filter { item -> if (filter != VaultFilter.ALL && item.kind != filter.raw) return@filter false; if (q.isEmpty()) return@filter true; val hay = buildString { append(item.title).append(' '); append(item.subtitle.orEmpty()).append(' '); append(item.username.orEmpty()).append(' '); append(item.url.orEmpty()).append(' '); append(item.sshHost.orEmpty()).append(' '); append(item.targetNodeId.orEmpty()).append(' '); append(item.sshFingerprint.orEmpty()).append(' '); append(item.hosts.joinToString(" ")).append(' '); append(item.envKeys.joinToString(" ")) }.lowercase(); hay.contains(q) } }
+    if (!store.isConnected) { SectionCard { Text(text = store.t("notConnectedHost"), color = p.mute, fontSize = PebbleFont.body, modifier = Modifier.padding(16.dp)) }; return }; if (!store.supports("vault")) { SectionCard { Text(text = store.t("vaultNotSupported"), color = p.mute, fontSize = PebbleFont.body, modifier = Modifier.padding(16.dp)) }; return }; val filteredItems = remember(store.vaultItems, filter, query) { val q = query.trim().lowercase(); store.vaultItems.filter { item -> if (filter != VaultFilter.ALL && item.kind != filter.raw) return@filter false; if (q.isEmpty()) return@filter true; val hay = buildString { append(item.title).append(' '); append(item.subtitle.orEmpty()).append(' '); append(item.username.orEmpty()).append(' '); append(item.url.orEmpty()).append(' '); append(item.sshHost.orEmpty()).append(' '); append(item.targetNodeId.orEmpty()).append(' '); append(item.sshFingerprint.orEmpty()).append(' '); append(item.passkeyRpId.orEmpty()).append(' '); append(item.passkeyRpName.orEmpty()).append(' '); append(item.externalSource.orEmpty()).append(' '); append(item.hosts.joinToString(" ")).append(' '); append(item.envKeys.joinToString(" ")) }.lowercase(); hay.contains(q) } }
     fun categoryLabel(item: VaultItemSummary): String = when (item.kind) {
         "ssh_key" -> store.t("vaultKindSshKey")
         "website_login" -> store.t("vaultKindWebsiteLogin")
+        "passkey" -> store.t("vaultKindPasskey")
         else -> if (item.subkind == "os_password") store.t("vaultKindOsPassword") else store.t("vaultKindApiEnv")
     }
     fun copyValue(text: String) { if (text.isEmpty()) return; copyToClipboard(context, text); onError(""); onSaved(store.t("copied")) }; val subTabs = listOf(VaultSubTab.CREDENTIALS to store.t("vaultSubCredentials"), VaultSubTab.BRIDGE to store.t("vaultSubBridge"))
@@ -89,6 +93,7 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
                             initialEditorCategory = when (filter) {
                                 VaultFilter.SSH -> VaultEditorCategory.SSH_KEY
                                 VaultFilter.SYSTEM -> VaultEditorCategory.API_ENV
+                                VaultFilter.PASSKEY -> VaultEditorCategory.PASSKEY
                                 else -> VaultEditorCategory.WEBSITE_LOGIN
                             }
                             showEditor = true
@@ -108,7 +113,16 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
                     ) { Unit; LoadingContent(loading = store.vaultLoading, color = p.text) { Text(store.t("refresh"), fontSize = PebbleFont.secondary, color = p.text) } }
                 }
                 val filterEntries = VaultFilter.entries
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) { Unit; filterEntries.forEachIndexed { idx, tab -> SegmentedButton(selected = filter == tab, onClick = { filter = tab }, shape = SegmentedButtonDefaults.itemShape(idx, filterEntries.size), label = { Text(text = store.t(tab.labelKey), fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) }) } }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    filterEntries.forEach { tab ->
+                        FilterChip(
+                            selected = filter == tab,
+                            onClick = { filter = tab },
+                            label = { Text(text = store.t(tab.labelKey), fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = p.sel, selectedLabelColor = p.text, labelColor = p.text2),
+                        )
+                    }
+                }
                 OutlinedTextField(value = query, onValueChange = { query = it }, singleLine = true, placeholder = { Text(store.t("vaultSearchPh"), color = p.mute, fontSize = PebbleFont.secondary) }, leadingIcon = { Icon(painter = painterResource(PebbleIcons.Search), contentDescription = null, tint = p.mute, modifier = Modifier.size(18.dp)) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body), shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth())
             }
         }
@@ -120,7 +134,30 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
                 else -> {
                     Column {
                         filteredItems.forEachIndexed { idx, item -> if (idx > 0) CardDivider()
-                            val revealed = revealedMap[item.id]; val metaParts = buildList { add(categoryLabel(item)); if (item.hasTotp) add(store.t("vaultBadgeTotp")); item.subtitle?.takeIf { it.isNotBlank() }?.let(::add); item.targetNodeId?.takeIf { it.isNotBlank() }?.let(::add); item.lastUsedBy?.takeIf { it.isNotBlank() }?.let { add(store.t("vaultLastUsed", mapOf("actor" to it))) } }
+                            val revealed = revealedMap[item.id]
+                            val metaParts = buildList {
+                                add(categoryLabel(item))
+                                if (item.kind == "passkey") {
+                                    item.passkeyRpId?.takeIf { it.isNotBlank() }?.let(::add)
+                                    item.username?.takeIf { it.isNotBlank() }?.let(::add)
+                                    item.passkeySignCount?.let { add(store.t("vaultPasskeySignCount", mapOf("count" to it))) }
+                                }
+                                if (item.hasTotp) {
+                                    val otpBadge = when (item.otpType?.lowercase()) {
+                                        "hotp" -> "HOTP"
+                                        "steam" -> "Steam"
+                                        else -> store.t("vaultBadgeTotp")
+                                    }
+                                    add(otpBadge)
+                                }
+                                if (item.hasRecoveryCodes) add(store.t("vaultBadgeRecovery"))
+                                item.externalSource?.takeIf { it.isNotBlank() }?.let(::add)
+                                if (item.kind != "passkey") {
+                                    item.subtitle?.takeIf { it.isNotBlank() }?.let(::add)
+                                }
+                                item.targetNodeId?.takeIf { it.isNotBlank() }?.let(::add)
+                                item.lastUsedBy?.takeIf { it.isNotBlank() }?.let { add(store.t("vaultLastUsed", mapOf("actor" to it))) }
+                            }
                             Column(modifier = Modifier .fillMaxWidth() .padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Unit;
                                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Unit; Text(text = item.title, color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)); StatusIndicator(text = store.t(if (item.autoApprove) "vaultBadgeAuto" else "vaultBadgeConfirm"), color = if (item.autoApprove) p.sageInk else p.mute, showDot = item.autoApprove) }
                                 Text(text = metaParts.joinToString(" · "), color = p.mute, fontSize = PebbleFont.caption, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -197,8 +234,19 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
 @Composable private fun VaultRevealedCard(store: PebbleStore, revealed: VaultRevealedItem, onCopy: (String) -> Unit) {
     val p = LocalPalette.current
     Column(modifier = Modifier .fillMaxWidth() .clip(PebbleDimens.rowShape) .background(p.s1) .padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Unit;
-        revealed.totpCode?.takeIf { it.isNotBlank() }?.let { code -> VaultSecretRow(label = store.t("vaultTotpLive", mapOf("seconds" to (revealed.totpRemainingSec ?: 0))), value = code, copyTitle = store.t("vaultCopyTotp"), emphasize = true, onCopy = { onCopy(code) }) }
+        revealed.totpCode?.takeIf { it.isNotBlank() }?.let { code ->
+            val otpLabel = if ((revealed.otpType ?: revealed.item.otpType)?.lowercase() == "hotp") {
+                store.t("vaultOtpHotpLabel")
+            } else {
+                store.t("vaultTotpLive", mapOf("seconds" to (revealed.totpRemainingSec ?: 0)))
+            }
+            VaultSecretRow(label = otpLabel, value = code, copyTitle = store.t("vaultCopyTotp"), emphasize = true, onCopy = { onCopy(code) })
+        }
         revealed.secret.password?.takeIf { it.isNotEmpty() }?.let { pw -> VaultSecretRow(label = store.t("vaultFieldPassword"), value = pw, copyTitle = store.t("copy"), onCopy = { onCopy(pw) }) }
+        revealed.secret.recoveryCodes?.takeIf { it.isNotEmpty() }?.let { codes -> VaultSecretRow(label = store.t("vaultRecoveryCodesLabel", mapOf("count" to codes.size)), value = codes.joinToString(", "), copyTitle = store.t("copy"), onCopy = { onCopy(codes.joinToString("\n")) }) }
+        revealed.item.passkeyRpId?.takeIf { it.isNotBlank() }?.let { rpId -> VaultSecretRow(label = store.t("vaultFieldPasskeyRpId"), value = rpId, copyTitle = store.t("copy"), onCopy = { onCopy(rpId) }) }
+        revealed.item.passkeyCredentialId?.takeIf { it.isNotBlank() }?.let { credId -> VaultSecretRow(label = store.t("vaultPasskeyCredentialId"), value = credId, copyTitle = store.t("copy"), onCopy = { onCopy(credId) }) }
+        revealed.secret.passkeyPrivateKey?.takeIf { it.isNotBlank() }?.let { pk -> val preview = pk.lineSequence().take(2).joinToString(" ") + "…"; VaultSecretRow(label = store.t("vaultFieldPasskeyPrivateKey"), value = preview, copyTitle = store.t("copy"), onCopy = { onCopy(pk) }) }
         revealed.secret.env?.takeIf { it.isNotEmpty() }?.let { env -> env.keys.sorted().forEach { key -> val v = env[key].orEmpty(); VaultSecretRow(label = key, value = v, copyTitle = store.t("copy"), onCopy = { onCopy(v) }) } }
         revealed.item.sshPublicKey?.takeIf { it.isNotBlank() }?.let { pub -> VaultSecretRow(label = store.t("vaultPublicKey"), value = pub, copyTitle = store.t("copy"), onCopy = { onCopy(pub) }) }
         revealed.secret.privateKey?.takeIf { it.isNotBlank() }?.let { priv -> val preview = priv.lineSequence().take(2).joinToString(" ") + "…"; VaultSecretRow(label = store.t("vaultPrivateKey"), value = preview, copyTitle = store.t("copy"), onCopy = { onCopy(priv) }) }
@@ -214,14 +262,15 @@ private fun VaultEditorBottomSheet(store: PebbleStore, initialCategory: VaultEdi
             when (editingItem?.kind) {
                 "ssh_key" -> VaultEditorCategory.SSH_KEY
                 "website_login" -> VaultEditorCategory.WEBSITE_LOGIN
+                "passkey" -> VaultEditorCategory.PASSKEY
                 "system_key" -> if (editingItem.subkind == "os_password") VaultEditorCategory.OS_PASSWORD else VaultEditorCategory.API_ENV
                 else -> initialCategory
             },
         )
     }
-    var title by remember { mutableStateOf(editingItem?.title.orEmpty()) }; var url by remember { mutableStateOf(editingItem?.url.orEmpty()) }; var username by remember { mutableStateOf(editingItem?.username.orEmpty()) }; var password by remember { mutableStateOf("") }; var totpSecret by remember { mutableStateOf("") }; var envText by remember { mutableStateOf("") }; var sshGenerate by remember { mutableStateOf(editingItem == null) }; var privateKey by remember { mutableStateOf("") }; var passphrase by remember { mutableStateOf("") }; var sshHost by remember { mutableStateOf(editingItem?.sshHost.orEmpty()) }; var sshPort by remember { mutableStateOf((editingItem?.sshPort ?: 22).toString()) }; var targetNodeId by remember { mutableStateOf(editingItem?.targetNodeId.orEmpty()) }; var note by remember { mutableStateOf("") }; var autoApprove by remember { mutableStateOf(editingItem?.autoApprove ?: true) }; var saving by remember { mutableStateOf(false) }; var formError by remember { mutableStateOf("") }; var categoryMenuOpen by remember { mutableStateOf(false) }; var nodeMenuOpen by remember { mutableStateOf(false) }
+    var title by remember { mutableStateOf(editingItem?.title.orEmpty()) }; var url by remember { mutableStateOf(editingItem?.url.orEmpty()) }; var username by remember { mutableStateOf(editingItem?.username.orEmpty()) }; var password by remember { mutableStateOf("") }; var totpSecret by remember { mutableStateOf("") }; var otpType by remember { mutableStateOf(editingItem?.otpType?.takeIf { it.isNotBlank() } ?: "totp") }; var recoveryCodesText by remember { mutableStateOf("") }; var passkeyRpId by remember { mutableStateOf(editingItem?.passkeyRpId.orEmpty()) }; var passkeyRpName by remember { mutableStateOf(editingItem?.passkeyRpName.orEmpty()) }; var passkeyAlgorithm by remember { mutableStateOf(editingItem?.passkeyAlgorithm ?: -7) }; var generatePasskey by remember { mutableStateOf(editingItem == null) }; var passkeyPrivateKey by remember { mutableStateOf("") }; var envText by remember { mutableStateOf("") }; var sshGenerate by remember { mutableStateOf(editingItem == null) }; var privateKey by remember { mutableStateOf("") }; var passphrase by remember { mutableStateOf("") }; var sshHost by remember { mutableStateOf(editingItem?.sshHost.orEmpty()) }; var sshPort by remember { mutableStateOf((editingItem?.sshPort ?: 22).toString()) }; var targetNodeId by remember { mutableStateOf(editingItem?.targetNodeId.orEmpty()) }; var note by remember { mutableStateOf("") }; var autoApprove by remember { mutableStateOf(editingItem?.autoApprove ?: true) }; var saving by remember { mutableStateOf(false) }; var formError by remember { mutableStateOf("") }; var categoryMenuOpen by remember { mutableStateOf(false) }; var nodeMenuOpen by remember { mutableStateOf(false) }
     val nodeOptions = remember(store.serverInfo?.hostId, store.nodes) { val list = ArrayList<Pair<String, String>>(); val seen = HashSet<String>(); store.serverInfo?.hostId?.takeIf { it.isNotBlank() }?.let { selfId -> seen.add(selfId); list.add(selfId to selfId) }; store.nodes.forEach { n -> if (seen.add(n.id)) { list.add(n.id to (n.name?.takeIf { it.isNotBlank() } ?: n.id)) } }; list }
-    LaunchedEffect(editingItem?.id) { val item = editingItem ?: return@LaunchedEffect; runCatching { store.revealVaultItem(item.id) }.getOrNull()?.let { rev -> password = rev.secret.password.orEmpty(); totpSecret = rev.secret.totpSecret.orEmpty(); envText = formatVaultEnvText(rev.secret.env); privateKey = rev.secret.privateKey.orEmpty(); passphrase = rev.secret.passphrase.orEmpty(); note = rev.secret.note.orEmpty() } }
+    LaunchedEffect(editingItem?.id) { val item = editingItem ?: return@LaunchedEffect; runCatching { store.revealVaultItem(item.id) }.getOrNull()?.let { rev -> password = rev.secret.password.orEmpty(); totpSecret = rev.secret.totpSecret.orEmpty(); otpType = rev.secret.otpType?.takeIf { it.isNotBlank() } ?: rev.item.otpType?.takeIf { it.isNotBlank() } ?: "totp"; recoveryCodesText = rev.secret.recoveryCodes?.joinToString("\n").orEmpty(); passkeyPrivateKey = rev.secret.passkeyPrivateKey.orEmpty(); envText = formatVaultEnvText(rev.secret.env); privateKey = rev.secret.privateKey.orEmpty(); passphrase = rev.secret.passphrase.orEmpty(); note = rev.secret.note.orEmpty() } }
     ModalBottomSheet(onDismissRequest = { if (!saving) onDismiss() }, sheetState = sheetState, containerColor = p.card) {
         Column(modifier = Modifier .fillMaxWidth() .verticalScroll(rememberScrollState()) .navigationBarsPadding() .imePadding() .padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { Unit;
             Text(text = store.t(if (editingItem != null) "vaultEdit" else "vaultAdd"), color = p.text, fontSize = PebbleFont.title, fontWeight = FontWeight.Bold); if (formError.isNotEmpty()) { StatusTextBanner(text = formError, error = true) }
@@ -239,6 +288,48 @@ private fun VaultEditorBottomSheet(store: PebbleStore, initialCategory: VaultEdi
             if (category == VaultEditorCategory.WEBSITE_LOGIN) {
                 OutlinedTextField(value = url, onValueChange = { url = it }, singleLine = true, label = { Text(store.t("vaultFieldUrl"), fontSize = PebbleFont.caption) }, placeholder = { Text("https://github.com", fontSize = PebbleFont.secondary, color = p.mute) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()); OutlinedTextField(value = username, onValueChange = { username = it }, singleLine = true, label = { Text(store.t("vaultFieldUsername"), fontSize = PebbleFont.caption) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()); OutlinedTextField(value = password, onValueChange = { password = it }, singleLine = true, visualTransformation = PasswordVisualTransformation(), label = { Text(store.t("vaultFieldPassword"), fontSize = PebbleFont.caption) }, placeholder = if (editingItem != null) { { Text(store.t("vaultFieldPasswordKeepPh"), fontSize = PebbleFont.secondary, color = p.mute) } } else { null }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body, fontFamily = MonoFont), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = totpSecret, onValueChange = { totpSecret = it }, singleLine = true, label = { Text(store.t("vaultFieldTotp"), fontSize = PebbleFont.caption) }, placeholder = { Text(store.t("vaultFieldTotpPh"), fontSize = PebbleFont.secondary, color = p.mute) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.secondary, fontFamily = MonoFont), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth())
+                Text(store.t("vaultFieldOtpType"), color = p.mute, fontSize = PebbleFont.caption)
+                val otpModes = listOf("totp" to "TOTP", "hotp" to "HOTP", "steam" to "Steam")
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    otpModes.forEachIndexed { idx, (code, label) ->
+                        SegmentedButton(
+                            selected = otpType == code,
+                            onClick = { otpType = code },
+                            shape = SegmentedButtonDefaults.itemShape(idx, otpModes.size),
+                            label = { Text(text = label, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        )
+                    }
+                }
+                OutlinedTextField(value = recoveryCodesText, onValueChange = { recoveryCodesText = it }, minLines = 3, maxLines = 6, label = { Text(store.t("vaultFieldRecoveryCodes"), fontSize = PebbleFont.caption) }, placeholder = { Text(store.t("vaultFieldRecoveryCodesPh"), fontSize = PebbleFont.secondary, color = p.mute) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.caption, fontFamily = MonoFont), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth())
+            }
+            if (category == VaultEditorCategory.PASSKEY) {
+                OutlinedTextField(value = passkeyRpId, onValueChange = { passkeyRpId = it }, singleLine = true, label = { Text(store.t("vaultFieldPasskeyRpId"), fontSize = PebbleFont.caption) }, placeholder = { Text("github.com", fontSize = PebbleFont.secondary, color = p.mute) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = passkeyRpName, onValueChange = { passkeyRpName = it }, singleLine = true, label = { Text(store.t("vaultFieldPasskeyRpName"), fontSize = PebbleFont.caption) }, placeholder = { Text("GitHub", fontSize = PebbleFont.secondary, color = p.mute) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = username, onValueChange = { username = it }, singleLine = true, label = { Text(store.t("vaultFieldUsername"), fontSize = PebbleFont.caption) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth())
+                Text(store.t("vaultFieldPasskeyAlg"), color = p.mute, fontSize = PebbleFont.caption)
+                val algOptions = listOf(-7 to "ES256", -8 to "EdDSA")
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    algOptions.forEachIndexed { idx, (algId, label) ->
+                        SegmentedButton(
+                            selected = passkeyAlgorithm == algId,
+                            onClick = { passkeyAlgorithm = algId },
+                            shape = SegmentedButtonDefaults.itemShape(idx, algOptions.size),
+                            label = { Text(text = label, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        )
+                    }
+                }
+                if (editingItem == null) {
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(store.t("vaultFieldPasskeyGenerate"), color = p.text, fontSize = PebbleFont.body)
+                            Text(store.t("vaultFieldPasskeyGenerateDesc"), color = p.mute, fontSize = PebbleFont.caption)
+                        }
+                        PebbleSwitch(checked = generatePasskey, onCheckedChange = { generatePasskey = it })
+                    }
+                }
+                if (editingItem != null || !generatePasskey) {
+                    OutlinedTextField(value = passkeyPrivateKey, onValueChange = { passkeyPrivateKey = it }, minLines = 4, maxLines = 8, label = { Text(store.t("vaultFieldPasskeyPrivateKey"), fontSize = PebbleFont.caption) }, placeholder = { Text(store.t("vaultFieldPasskeyPrivateKeyPh"), fontSize = PebbleFont.secondary, color = p.mute) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.caption, fontFamily = MonoFont), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth())
+                }
             }
             if (category == VaultEditorCategory.OS_PASSWORD || category == VaultEditorCategory.API_ENV) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -268,6 +359,7 @@ private fun VaultEditorBottomSheet(store: PebbleStore, initialCategory: VaultEdi
                         saving = true; formError = ""
                         val kind = when (category) {
                             VaultEditorCategory.WEBSITE_LOGIN -> "website_login"
+                            VaultEditorCategory.PASSKEY -> "passkey"
                             VaultEditorCategory.SSH_KEY -> "ssh_key"
                             else -> "system_key"
                         }
@@ -275,7 +367,36 @@ private fun VaultEditorBottomSheet(store: PebbleStore, initialCategory: VaultEdi
                             VaultEditorCategory.API_ENV, VaultEditorCategory.OS_PASSWORD -> category.raw
                             else -> null
                         }
-                        val input = VaultUpsertInput(kind = kind, subkind = subkind, title = title.trim(), url = if (category == VaultEditorCategory.WEBSITE_LOGIN) url.trim() else null, username = if (category != VaultEditorCategory.API_ENV) username.trim() else null, password = if ((category == VaultEditorCategory.WEBSITE_LOGIN || category == VaultEditorCategory.OS_PASSWORD) && (editingItem == null || password.isNotEmpty())) password else null, totpSecret = if (category == VaultEditorCategory.WEBSITE_LOGIN) totpSecret.trim() else null, env = if (category == VaultEditorCategory.API_ENV) parseVaultEnvText(envText) else null, generateSsh = if (category == VaultEditorCategory.SSH_KEY && editingItem == null && sshGenerate) true else null, privateKey = if (category == VaultEditorCategory.SSH_KEY && (editingItem != null || !sshGenerate) && privateKey.isNotBlank()) privateKey else null, passphrase = if (category == VaultEditorCategory.SSH_KEY && (editingItem != null || !sshGenerate)) passphrase else null, sshHost = if (category == VaultEditorCategory.SSH_KEY) sshHost.trim() else null, sshPort = if (category == VaultEditorCategory.SSH_KEY) (sshPort.toIntOrNull() ?: 22) else null, targetNodeId = targetNodeId.trim(), note = note, autoApprove = autoApprove)
+                        val parsedRecovery = if (category == VaultEditorCategory.WEBSITE_LOGIN) {
+                            parseVaultRecoveryCodes(recoveryCodesText).takeIf { it.isNotEmpty() || editingItem != null }
+                        } else {
+                            null
+                        }
+                        val input = VaultUpsertInput(
+                            kind = kind,
+                            subkind = subkind,
+                            title = title.trim(),
+                            url = if (category == VaultEditorCategory.WEBSITE_LOGIN) url.trim() else null,
+                            username = if (category != VaultEditorCategory.API_ENV) username.trim() else null,
+                            password = if ((category == VaultEditorCategory.WEBSITE_LOGIN || category == VaultEditorCategory.OS_PASSWORD) && (editingItem == null || password.isNotEmpty())) password else null,
+                            totpSecret = if (category == VaultEditorCategory.WEBSITE_LOGIN) totpSecret.trim() else null,
+                            otpType = if (category == VaultEditorCategory.WEBSITE_LOGIN) otpType else null,
+                            recoveryCodes = parsedRecovery,
+                            generatePasskey = if (category == VaultEditorCategory.PASSKEY && editingItem == null && generatePasskey) true else null,
+                            passkeyRpId = if (category == VaultEditorCategory.PASSKEY) passkeyRpId.trim() else null,
+                            passkeyRpName = if (category == VaultEditorCategory.PASSKEY) passkeyRpName.trim().takeIf { it.isNotEmpty() } else null,
+                            passkeyAlgorithm = if (category == VaultEditorCategory.PASSKEY) passkeyAlgorithm else null,
+                            passkeyPrivateKey = if (category == VaultEditorCategory.PASSKEY && (editingItem != null || !generatePasskey) && passkeyPrivateKey.isNotBlank()) passkeyPrivateKey else null,
+                            env = if (category == VaultEditorCategory.API_ENV) parseVaultEnvText(envText) else null,
+                            generateSsh = if (category == VaultEditorCategory.SSH_KEY && editingItem == null && sshGenerate) true else null,
+                            privateKey = if (category == VaultEditorCategory.SSH_KEY && (editingItem != null || !sshGenerate) && privateKey.isNotBlank()) privateKey else null,
+                            passphrase = if (category == VaultEditorCategory.SSH_KEY && (editingItem != null || !sshGenerate)) passphrase else null,
+                            sshHost = if (category == VaultEditorCategory.SSH_KEY) sshHost.trim() else null,
+                            sshPort = if (category == VaultEditorCategory.SSH_KEY) (sshPort.toIntOrNull() ?: 22) else null,
+                            targetNodeId = targetNodeId.trim(),
+                            note = note,
+                            autoApprove = autoApprove,
+                        )
                         scope.launch { runCatching { if (editingItem != null) { store.updateVaultItem(editingItem.id, input) } else { store.createVaultItem(input) } }.onSuccess { saved -> onSavedItem(saved) }.onFailure { err -> formError = err.message ?: "" }; saving = false }
                     },
                     enabled = !saving,
@@ -286,11 +407,28 @@ private fun VaultEditorBottomSheet(store: PebbleStore, initialCategory: VaultEdi
         }
     }
 }
-@OptIn(ExperimentalMaterial3Api::class) @Composable
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class) @Composable
 private fun VaultImportBottomSheet(store: PebbleStore, onDismiss: () -> Unit, onImported: (VaultImportResult) -> Unit) {
-    val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true); var content by remember { mutableStateOf("") }; var filename by remember { mutableStateOf("") }; var passphrase by remember { mutableStateOf("") }; var dotEnvMode by remember { mutableStateOf("split") }; var groupTitle by remember { mutableStateOf("") }; var onConflict by remember { mutableStateOf("skip") }; var preview by remember { mutableStateOf<VaultImportResult?>(null) }; var busy by remember { mutableStateOf(false) }; var formError by remember { mutableStateOf("") }; val openDocLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri == null) return@rememberLauncherForActivityResult; runCatching { context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } }.getOrNull()?.let { text -> content = text; filename = uri.lastPathSegment?.substringAfterLast('/') ?: "import"; preview = null; formError = "" } }
+    val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var format by remember { mutableStateOf("auto") }; var formatMenuOpen by remember { mutableStateOf(false) }
+    var source by remember { mutableStateOf("auto") }; var sourceMenuOpen by remember { mutableStateOf(false) }
+    var content by remember { mutableStateOf("") }; var filename by remember { mutableStateOf("") }; var passphrase by remember { mutableStateOf("") }; var dotEnvMode by remember { mutableStateOf("split") }; var groupTitle by remember { mutableStateOf("") }; var onConflict by remember { mutableStateOf("merge") }; var requireConfirm by remember { mutableStateOf(true) }; var preview by remember { mutableStateOf<VaultImportResult?>(null) }; var busy by remember { mutableStateOf(false) }; var formError by remember { mutableStateOf("") }
+    val openDocLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri == null) return@rememberLauncherForActivityResult; runCatching { context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } }.getOrNull()?.let { text -> content = text; filename = uri.lastPathSegment?.substringAfterLast('/') ?: "import"; preview = null; formError = "" } }
     fun runImport(dryRun: Boolean) {
-        if (busy || content.isBlank()) return; busy = true; formError = ""; val req = VaultImportRequest(content = content, filename = filename.ifBlank { null }, passphrase = passphrase.ifEmpty { null }, keyPassphrase = passphrase.ifEmpty { null }, title = groupTitle.ifBlank { null }, dotEnvMode = dotEnvMode, onConflict = onConflict, dryRun = dryRun)
+        if (busy || content.isBlank()) return; busy = true; formError = ""
+        val req = VaultImportRequest(
+            format = if (format == "auto") null else format,
+            source = if (source == "auto") null else source,
+            content = content,
+            filename = filename.ifBlank { null },
+            passphrase = passphrase.ifEmpty { null },
+            keyPassphrase = passphrase.ifEmpty { null },
+            title = groupTitle.ifBlank { null },
+            dotEnvMode = dotEnvMode,
+            onConflict = onConflict,
+            autoApprove = !requireConfirm,
+            dryRun = dryRun,
+        )
         scope.launch {
             runCatching { store.importVaultItems(req) }
                 .onSuccess { res -> if (dryRun) { preview = res } else { onImported(res) } }
@@ -298,18 +436,137 @@ private fun VaultImportBottomSheet(store: PebbleStore, onDismiss: () -> Unit, on
             busy = false
         }
     }
+    val importFormatOptions = listOf(
+        "auto" to "vaultImportFormatAuto",
+        "cxf" to "vaultImportFormatCxf",
+        "csv" to "vaultImportFormatCsv",
+        "pebble_vault" to "vaultImportFormatVault",
+        "dotenv" to "vaultImportFormatDotEnv",
+        "ssh_key" to "vaultImportFormatSsh",
+    )
+    val importSourceOptions = listOf(
+        "auto" to "vaultImportSourceAuto",
+        "icloud" to "vaultImportSourceIcloud",
+        "chrome" to "vaultImportSourceChrome",
+        "edge" to "vaultImportSourceEdge",
+        "1password" to "vaultImportSource1Password",
+        "bitwarden" to "vaultImportSourceBitwarden",
+    )
     ModalBottomSheet(onDismissRequest = { if (!busy) onDismiss() }, sheetState = sheetState, containerColor = p.card) {
         Column(modifier = Modifier .fillMaxWidth() .verticalScroll(rememberScrollState()) .navigationBarsPadding() .imePadding() .padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { Unit;
             Text(text = store.t("vaultImportTitle"), color = p.text, fontSize = PebbleFont.title, fontWeight = FontWeight.Bold); if (formError.isNotEmpty()) { StatusTextBanner(text = formError, error = true) }
             OutlinedButton(onClick = { openDocLauncher.launch(arrayOf("*/*")) }) { Text(text = filename.ifBlank { store.t("vaultImportFileBtn") }, fontSize = PebbleFont.secondary, color = p.text) }
-            OutlinedTextField(value = content, onValueChange = { content = it; preview = null }, minLines = 4, maxLines = 8, placeholder = { Text(store.t("vaultImportContentPh"), fontSize = PebbleFont.secondary, color = p.mute) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.caption, fontFamily = MonoFont), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()); OutlinedTextField(value = passphrase, onValueChange = { passphrase = it; preview = null }, singleLine = true, visualTransformation = PasswordVisualTransformation(), label = { Text(store.t("vaultImportPassphrase"), fontSize = PebbleFont.caption) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body, fontFamily = MonoFont), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()); Text(store.t("vaultDotEnvModeLabel"), color = p.mute, fontSize = PebbleFont.caption); val envModes = listOf("split" to store.t("vaultDotEnvSplit"), "group" to store.t("vaultDotEnvGroup"))
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) { Unit;
-                envModes.forEachIndexed { idx, (m, label) -> SegmentedButton(selected = dotEnvMode == m, onClick = { dotEnvMode = m; preview = null }, shape = SegmentedButtonDefaults.itemShape(idx, envModes.size), label = { Text(text = label, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) })
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(store.t("vaultImportFormatLabel"), color = p.mute, fontSize = PebbleFont.caption)
+                OutlinedButton(onClick = { formatMenuOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                    val curKey = importFormatOptions.firstOrNull { it.first == format }?.second ?: "vaultImportFormatAuto"
+                    Text(store.t(curKey), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
+                    Icon(painterResource(PebbleIcons.ArrowDropDown), contentDescription = null, tint = p.mute)
+                }
+                DropdownMenu(expanded = formatMenuOpen, onDismissRequest = { formatMenuOpen = false }) {
+                    importFormatOptions.forEach { (fmt, key) ->
+                        DropdownMenuItem(text = { Text(store.t(key), fontSize = PebbleFont.body) }, onClick = { format = fmt; formatMenuOpen = false; preview = null })
+                    }
                 }
             }
-            if (dotEnvMode == "group") { OutlinedTextField(value = groupTitle, onValueChange = { groupTitle = it }, singleLine = true, label = { Text(store.t("vaultFieldTitle"), fontSize = PebbleFont.caption) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()) }; Text(store.t("vaultConflictLabel"), color = p.mute, fontSize = PebbleFont.caption); val conflictModes = listOf("skip" to store.t("vaultConflictSkip"), "overwrite" to store.t("vaultConflictOverwrite"))
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) { Unit; conflictModes.forEachIndexed { idx, (m, label) -> SegmentedButton(selected = onConflict == m, onClick = { onConflict = m }, shape = SegmentedButtonDefaults.itemShape(idx, conflictModes.size), label = { Text(text = label, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) }) } }
-            preview?.let { pv -> Text(text = store.t("vaultImportSummary", mapOf("format" to pv.detectedFormat, "total" to pv.total, "conflicts" to pv.conflicts)), color = p.text, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium) }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(store.t("vaultImportSourceLabel"), color = p.mute, fontSize = PebbleFont.caption)
+                OutlinedButton(onClick = { sourceMenuOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                    val curKey = importSourceOptions.firstOrNull { it.first == source }?.second ?: "vaultImportSourceAuto"
+                    Text(store.t(curKey), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f))
+                    Icon(painterResource(PebbleIcons.ArrowDropDown), contentDescription = null, tint = p.mute)
+                }
+                DropdownMenu(expanded = sourceMenuOpen, onDismissRequest = { sourceMenuOpen = false }) {
+                    importSourceOptions.forEach { (src, key) ->
+                        DropdownMenuItem(text = { Text(store.t(key), fontSize = PebbleFont.body) }, onClick = { source = src; sourceMenuOpen = false; preview = null })
+                    }
+                }
+            }
+            OutlinedTextField(value = content, onValueChange = { content = it; preview = null }, minLines = 4, maxLines = 8, placeholder = { Text(store.t("vaultImportContentPh"), fontSize = PebbleFont.secondary, color = p.mute) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.caption, fontFamily = MonoFont), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()); OutlinedTextField(value = passphrase, onValueChange = { passphrase = it; preview = null }, singleLine = true, visualTransformation = PasswordVisualTransformation(), label = { Text(store.t("vaultImportPassphrase"), fontSize = PebbleFont.caption) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body, fontFamily = MonoFont), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth())
+            if (format == "auto" || format == "dotenv") {
+                Text(store.t("vaultDotEnvModeLabel"), color = p.mute, fontSize = PebbleFont.caption)
+                val envModes = listOf("split" to store.t("vaultDotEnvSplit"), "group" to store.t("vaultDotEnvGroup"))
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) { Unit;
+                    envModes.forEachIndexed { idx, (m, label) -> SegmentedButton(selected = dotEnvMode == m, onClick = { dotEnvMode = m; preview = null }, shape = SegmentedButtonDefaults.itemShape(idx, envModes.size), label = { Text(text = label, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) }) }
+                }
+                if (dotEnvMode == "group") { OutlinedTextField(value = groupTitle, onValueChange = { groupTitle = it }, singleLine = true, label = { Text(store.t("vaultFieldTitle"), fontSize = PebbleFont.caption) }, textStyle = TextStyle(color = p.text, fontSize = PebbleFont.body), colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()) }
+            }
+            Text(store.t("vaultConflictLabel"), color = p.mute, fontSize = PebbleFont.caption)
+            val conflictModes = listOf(
+                "merge" to store.t("vaultConflictMerge"),
+                "skip" to store.t("vaultConflictSkip"),
+                "overwrite" to store.t("vaultConflictOverwrite"),
+                "duplicate" to store.t("vaultConflictDuplicate"),
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                conflictModes.forEach { (m, label) ->
+                    FilterChip(
+                        selected = onConflict == m,
+                        onClick = { onConflict = m; preview = null },
+                        label = { Text(text = label, fontSize = PebbleFont.caption) },
+                        colors = FilterChipDefaults.filterChipColors(selectedContainerColor = p.sel, selectedLabelColor = p.text, labelColor = p.text2),
+                    )
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(store.t("vaultImportRequireConfirm"), color = p.text, fontSize = PebbleFont.body)
+                    Text(store.t("vaultImportRequireConfirmDesc"), color = p.mute, fontSize = PebbleFont.caption)
+                }
+                PebbleSwitch(checked = requireConfirm, onCheckedChange = { requireConfirm = it })
+            }
+            preview?.let { pv ->
+                Column(modifier = Modifier.fillMaxWidth().clip(PebbleDimens.rowShape).background(p.s1).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = store.t(
+                            "vaultImportSummaryDetailed",
+                            mapOf(
+                                "format" to pv.detectedFormat,
+                                "total" to pv.total,
+                                "identical" to pv.identical,
+                                "enriched" to pv.enriched,
+                                "conflicts" to pv.conflicts,
+                            ),
+                        ),
+                        color = p.text,
+                        fontSize = PebbleFont.secondary,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    pv.preview.take(20).forEach { item ->
+                        val statusKey = when (item.matchStatus) {
+                            "identical" -> "vaultImportMatchIdentical"
+                            "enrichable", "enriched" -> "vaultImportMatchEnriched"
+                            "conflict" -> "vaultImportMatchConflict"
+                            else -> "vaultImportMatchNew"
+                        }
+                        val statusColor = when (item.matchStatus) {
+                            "identical" -> p.mute
+                            "enrichable", "enriched" -> p.sageInk
+                            "conflict" -> p.busyInk
+                            else -> p.text
+                        }
+                        val detail = buildString {
+                            if (item.mergedFields.isNotEmpty()) append(item.mergedFields.joinToString(", "))
+                            item.conflictReason?.takeIf { it.isNotBlank() }?.let { reason ->
+                                if (isNotEmpty()) append(" · ")
+                                append(reason)
+                            }
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(text = item.title.ifBlank { item.kind }, color = p.text, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                Text(text = store.t(statusKey), color = statusColor, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
+                            }
+                            if (detail.isNotEmpty()) {
+                                Text(text = detail, color = p.mute, fontSize = PebbleFont.caption, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                    if (pv.preview.size > 20) {
+                        Text(text = store.t("vaultImportMoreItems", mapOf("count" to (pv.preview.size - 20))), color = p.mute, fontSize = PebbleFont.caption)
+                    }
+                }
+            }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) { Unit; TextButton(onClick = onDismiss, enabled = !busy) { Text(store.t("cancel"), color = p.text2, fontSize = PebbleFont.secondary) }; Spacer(Modifier.size(8.dp)); Button(onClick = { runImport(dryRun = preview == null) }, enabled = !busy && content.isNotBlank(), colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent)) { Text(text = preview?.let { store.t("vaultApplyImportBtn", mapOf("count" to it.total)) } ?: store.t("vaultPreviewBtn"), fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold) } }
             Spacer(Modifier.height(8.dp))
         }
@@ -320,7 +577,7 @@ private fun VaultExportBottomSheet(store: PebbleStore, onDismiss: () -> Unit, on
     val p = LocalPalette.current; val scope = rememberCoroutineScope(); val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true); var format by remember { mutableStateOf("pebble_vault") }; var mode by remember { mutableStateOf("cluster_kem") }; var passphrase by remember { mutableStateOf("") }; var busy by remember { mutableStateOf(false) }; var formError by remember { mutableStateOf("") }; var formatMenuOpen by remember { mutableStateOf(false) }; val canExport = !busy && !(format == "pebble_vault" && mode == "passphrase" && passphrase.isBlank())
     ModalBottomSheet(onDismissRequest = { if (!busy) onDismiss() }, sheetState = sheetState, containerColor = p.card) {
         Column(modifier = Modifier .fillMaxWidth() .verticalScroll(rememberScrollState()) .navigationBarsPadding() .imePadding() .padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { Unit;
-            Text(text = store.t("vaultExportTitle"), color = p.text, fontSize = PebbleFont.title, fontWeight = FontWeight.Bold); if (formError.isNotEmpty()) { StatusTextBanner(text = formError, error = true) }; val formatOptions = listOf("pebble_vault" to "vaultExportFormatVault", "csv" to "vaultExportFormatCsv", "dotenv" to "vaultExportFormatDotEnv")
+            Text(text = store.t("vaultExportTitle"), color = p.text, fontSize = PebbleFont.title, fontWeight = FontWeight.Bold); if (formError.isNotEmpty()) { StatusTextBanner(text = formError, error = true) }; val formatOptions = listOf("pebble_vault" to "vaultExportFormatVault", "cxf" to "vaultExportFormatCxf", "csv" to "vaultExportFormatCsv", "dotenv" to "vaultExportFormatDotEnv")
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(store.t("vaultExportFormatLabel"), color = p.mute, fontSize = PebbleFont.caption)
                 OutlinedButton(onClick = { formatMenuOpen = true }, modifier = Modifier.fillMaxWidth()) { Unit; val curKey = formatOptions.firstOrNull { it.first == format }?.second ?: "vaultExportFormatVault"; Text(store.t(curKey), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f)); Icon(painterResource(PebbleIcons.ArrowDropDown), contentDescription = null, tint = p.mute) }
