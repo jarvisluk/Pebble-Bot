@@ -102,7 +102,7 @@ struct ChatView: View {
                 sendErr = ""; previewMedia = nil; replyingTo = nil; selectTextMessage = nil; commands = hub.cachedCommands(for: nextBotId); pendingDrop = nil; chatDropTargeted = false; takeoverExpanded = false; expandedTakeoverId = nil; searchJump = nil; flashVisible = false
                 resetSearch()
                 cancelJumpToLatest()
-                awayFromBottom = false; newSinceBaseline = nil; scrollCtl.didInitialScroll = false; scrollCtl.hasUserScrolledAway = false; scrollCtl.suppressAwayUntil = .distantPast; showSyncIndicator = false
+                awayFromBottom = false; newSinceBaseline = nil; scrollCtl.didInitialScroll = false; scrollCtl.hasUserScrolledAway = false; scrollCtl.suppressAwayUntil = .distantPast; scrollCtl.syncBaselineIds = []; showSyncIndicator = false
                 resetHistoryWindow()
             }
             .task(id: "\(botId)-\(isSyncingMessages)-\(hub.isConnected)-\(list.isEmpty)") {
@@ -121,11 +121,6 @@ struct ChatView: View {
                 hub.setActiveChat(botId, owner: ObjectIdentifier(activeChatOwner))
                 let cachedCmds = hub.cachedCommands(for: botId)
                 if !cachedCmds.isEmpty && commands != cachedCmds { commands = cachedCmds }
-                let hasWarmMessages = hub.isConnected && !(hub.msgs[botId]?.isEmpty ?? true)
-                if hasWarmMessages {
-                    try? await Task.sleep(for: .milliseconds(280))
-                    guard !Task.isCancelled else { return }
-                }
                 await hub.loadMessagesWithRetry(botId)
                 guard hub.isConnected, !Task.isCancelled else { return }
                 async let tasksFetch: [BotTask]? = try? await hub.fetchBotTasks(botId)
@@ -449,8 +444,12 @@ struct ChatView: View {
                 if !scrollCtl.isJumpingToLatest && !isExpandingHistory {
                     if !pinned && Date() < scrollCtl.suppressAwayUntil { return }
                     scrollCtl.isPinnedToBottom = pinned
-                    scrollCtl.hasUserScrolledAway = !pinned
-                    if pinned { setAwayFromBottom(false) }
+                    if pinned {
+                        scrollCtl.hasUserScrolledAway = false
+                        setAwayFromBottom(false)
+                    } else if scrollCtl.isUserScrolling {
+                        scrollCtl.hasUserScrolledAway = true
+                    }
                 }
             },
             onContentHeightChanged: {
@@ -492,6 +491,7 @@ struct ChatView: View {
                 scrollToSearchTarget(jump.entryId, proxy: proxy)
             }
             .onAppear {
+                scrollCtl.syncBaselineIds = Set(list.compactMap { $0.id.isEmpty ? nil : $0.id })
                 if let req = router.pendingChatScroll, req.botId == botId {
                     scrollCtl.didInitialScroll = true
                     applyPendingChatScroll()
@@ -517,13 +517,19 @@ struct ChatView: View {
                 }
             }.onChange(of: messageSyncSeq) { _, nextSeq in
                 guard nextSeq > 0, !list.isEmpty else { return }
+                let firstNewId = ChatSearchLogic.firstSyncedNewMessageId(baseline: scrollCtl.syncBaselineIds, messages: list)
+                scrollCtl.syncBaselineIds = Set(list.compactMap { $0.id.isEmpty ? nil : $0.id })
                 if let req = router.pendingChatScroll, req.botId == botId {
                     scrollCtl.didInitialScroll = true
                     applyPendingChatScroll()
                     return
                 }
                 guard ChatSearchLogic.shouldFollowHistorySync(hasUserScrolledAway: scrollCtl.hasUserScrolledAway, hasTopScrollRequest: hasTopPendingScroll, isSearchingJump: searchJump != nil) else { return }
-                snapToLatestAfterSync()
+                if let firstNewId {
+                    snapToFirstNewAfterSync(firstNewId, proxy: proxy)
+                } else {
+                    snapToLatestAfterSync()
+                }
             }.onChange(of: list.last?.body) { _, _ in requestScrollToBottom(animated: false, force: false) }
     }
     private func applyLiveScrollObservers<V: View>(to view: V) -> some View {
@@ -533,7 +539,7 @@ struct ChatView: View {
                 ChatLiveTurnObserver(botId: botId) { oldLive, nextLive in handleLiveTurnChange(oldLive: oldLive, nextLive: nextLive) }
             }.onChange(of: botId) { _, _ in
                 scrollCtl.cancelAllTasks()
-                scrollCtl.isPinnedToBottom = true; scrollCtl.hasUserScrolledAway = false; scrollCtl.isUserScrolling = false; scrollCtl.didInitialScroll = false; scrollCtl.suppressAwayUntil = .distantPast; showSyncIndicator = false
+                scrollCtl.isPinnedToBottom = true; scrollCtl.hasUserScrolledAway = false; scrollCtl.isUserScrolling = false; scrollCtl.didInitialScroll = false; scrollCtl.suppressAwayUntil = .distantPast; scrollCtl.syncBaselineIds = Set(list.compactMap { $0.id.isEmpty ? nil : $0.id }); showSyncIndicator = false
                 resetHistoryWindow()
                 if let req = router.pendingChatScroll, req.botId == botId {
                     scrollCtl.didInitialScroll = true
@@ -627,6 +633,7 @@ struct ChatView: View {
     }
     private func performInitialBottomScroll() {
         guard !scrollCtl.didInitialScroll else { return }; scrollCtl.didInitialScroll = true; scrollCtl.isPinnedToBottom = true; scrollCtl.hasUserScrolledAway = false
+        if scrollCtl.syncBaselineIds.isEmpty && !list.isEmpty { scrollCtl.syncBaselineIds = Set(list.compactMap { $0.id.isEmpty ? nil : $0.id }) }
         setAwayFromBottom(false)
         scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.35)
         scrollCtl.cancelAutoScroll()
@@ -646,6 +653,34 @@ struct ChatView: View {
         scrollCtl.scrollBottomTask = Task { @MainActor in
             await Task.yield(); guard !Task.isCancelled, botId == targetBot, scrollCtl.isPinnedToBottom, !scrollCtl.isUserScrolling else { return }
             emitScrollEdge(.bottom, animated: false)
+        }
+    }
+    private func snapToFirstNewAfterSync(_ targetId: String, proxy: ScrollViewProxy) {
+        let entries = timelineEntries
+        guard let idx = entries.firstIndex(where: { entry in
+            switch entry {
+            case let .message(m): return m.id == targetId
+            case let .collab(_, _, items, _): return items.contains(where: { $0.id == targetId })
+            }
+        }) else {
+            snapToLatestAfterSync()
+            return
+        }
+        let targetEntryId = entries[idx].id
+        let neededLimit = ChatTimelineWindow.limitCovering(index: idx, totalCount: entries.count, currentLimit: visibleRowLimit, buffer: 4)
+        if visibleRowLimit < neededLimit { visibleRowLimit = neededLimit }
+        scrollCtl.didInitialScroll = true; scrollCtl.isPinnedToBottom = false; scrollCtl.hasUserScrolledAway = false; scrollCtl.isUserScrolling = false
+        setAwayFromBottom(false)
+        scrollCtl.suppressAwayUntil = Date().addingTimeInterval(0.5)
+        scrollCtl.cancelAutoScroll()
+        let targetBot = botId
+        scrollCtl.scrollBottomTask = Task { @MainActor in
+            await Task.yield()
+            guard !Task.isCancelled, botId == targetBot, !scrollCtl.isUserScrolling else { return }
+            proxy.scrollTo(targetEntryId, anchor: .top)
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, botId == targetBot, !scrollCtl.isUserScrolling else { return }
+            proxy.scrollTo(targetEntryId, anchor: .top)
         }
     }
     private func applyPendingChatScroll() {

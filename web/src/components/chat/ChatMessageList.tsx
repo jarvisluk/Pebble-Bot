@@ -98,7 +98,7 @@ interface ChatMessageListProps {
   models?: Record<string, string[]>;
   modelNames?: Record<string, Record<string, string>>;
   onLoadModels?: (harness: string, force?: boolean) => Promise<string[]>;
-  jumpRequest?: { id: string; seq: number } | null;
+  jumpRequest?: { id: string; seq: number; align?: 'center' | 'start'; flash?: boolean } | null;
   searchQuery?: string;
   queuedItems?: QueuedItem[];
   queuedCount?: number;
@@ -444,9 +444,9 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
 
   useEffect(() => {
     if (!jumpRequest) return;
-    const { id } = jumpRequest;
+    const { id, align = 'center', flash = true } = jumpRequest;
     const target = messages.find((m) => m.id === id);
-    if (target?.role === 'agent_reply') {
+    if (flash && target?.role === 'agent_reply') {
       setExpandedReplies((prev) => (prev[id] ? prev : { ...prev, [id]: true }));
     }
     const targetRenderIdx = renderEntries.findIndex(({ entry }) =>
@@ -458,7 +458,9 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       if (targetRenderIdx < win.startIndex || targetRenderIdx >= win.endIndex) {
         setPinnedIndex(targetRenderIdx);
         if (sc) {
-          const jumpTop = computeJumpScrollTop(win.offsets, itemHeightsRef.current, targetRenderIdx, sc.clientHeight);
+          const jumpTop = align === 'start'
+            ? (win.offsets[targetRenderIdx] ?? 0)
+            : computeJumpScrollTop(win.offsets, itemHeightsRef.current, targetRenderIdx, sc.clientHeight);
           sc.scrollTop = jumpTop;
           setScrollState({ scrollTop: jumpTop, viewportHeight: sc.clientHeight || 720, atBottom: false });
         }
@@ -473,20 +475,22 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
         const sel = CSS.escape(id);
         const el = sc.querySelector<HTMLElement>(`[data-mid="${sel}"], [data-mids~="${sel}"]`);
         if (!el) return;
-        if (lastFlashedElRef.current && lastFlashedElRef.current !== el) {
-          lastFlashedElRef.current.classList.remove('hit-flash');
-        }
         const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-        el.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' });
-        el.classList.remove('hit-flash');
-        void el.offsetWidth;
-        el.classList.add('hit-flash');
-        lastFlashedElRef.current = el;
-        setPinnedIndex(null);
-        timer = window.setTimeout(() => {
+        el.scrollIntoView({ block: align === 'start' ? 'start' : 'center', behavior: !flash || reduce ? 'auto' : 'smooth' });
+        if (flash) {
+          if (lastFlashedElRef.current && lastFlashedElRef.current !== el) {
+            lastFlashedElRef.current.classList.remove('hit-flash');
+          }
           el.classList.remove('hit-flash');
-          if (lastFlashedElRef.current === el) lastFlashedElRef.current = null;
-        }, 1700);
+          void el.offsetWidth;
+          el.classList.add('hit-flash');
+          lastFlashedElRef.current = el;
+          timer = window.setTimeout(() => {
+            el.classList.remove('hit-flash');
+            if (lastFlashedElRef.current === el) lastFlashedElRef.current = null;
+          }, 1700);
+        }
+        setPinnedIndex(null);
       });
     });
     return () => {
