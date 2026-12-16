@@ -825,6 +825,9 @@ func (st *sharedVideoStream) setSubscriberBitrate(subID uint64, kbps int) {
 	if st.key.preset == "low" && floorKbps > 300 {
 		floorKbps = 300
 	}
+	if st.key.preset == "ultra" && floorKbps > 8000 {
+		floorKbps = 8000
+	}
 	kbps = max(kbps, floorKbps)
 	kbps = min(kbps, ceilKbps)
 	st.mu.Lock()

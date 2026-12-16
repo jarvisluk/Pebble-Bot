@@ -1820,12 +1820,77 @@ func (n *Node) SendDatagram(ctx context.Context, peer PeerID, raw []byte) error 
 	}
 	return nil
 }
+const (
+	videoPaceThresholdPackets = 16
+	videoPaceBatchSize        = 10
+	videoPaceBatchDelay       = 300 * time.Microsecond
+	videoPaceMaxFrameDelay    = 6 * time.Millisecond
+)
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	if ctx == nil {
+		time.Sleep(d)
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
 func (n *Node) SendVideoNALU(ctx context.Context, peer PeerID, displaySlot uint16, frameID uint32, keyframe bool, nalu []byte) error {
 	var flags uint8
 	if keyframe {
 		flags |= DatagramFlagKeyframe
 	}
-	return n.sendFragmentedDatagram(ctx, peer, DatagramVideoNALU, frameID, flags, displaySlot, nalu)
+	return n.sendFragmentedVideoNALU(ctx, peer, frameID, flags, displaySlot, nalu)
+}
+func (n *Node) sendFragmentedVideoNALU(ctx context.Context, peer PeerID, frameID uint32, flags uint8, displaySlot uint16, payload []byte) error {
+	maxPayload := MaxDatagramPayload
+	for attempt := 0; attempt < 2; attempt++ {
+		pkts, err := EncodeVideoNALUWithFEC(frameID, flags, displaySlot, payload, maxPayload)
+		if err != nil {
+			return err
+		}
+		var tooLarge *quic.DatagramTooLargeError
+		retry := false
+		pace := len(pkts) > videoPaceThresholdPackets
+		var pacedDelay time.Duration
+		for i, pkt := range pkts {
+			if pace && i > 0 && i%videoPaceBatchSize == 0 && pacedDelay < videoPaceMaxFrameDelay {
+				delay := videoPaceBatchDelay
+				if rem := videoPaceMaxFrameDelay - pacedDelay; delay > rem {
+					delay = rem
+				}
+				pacedDelay += delay
+				if serr := sleepWithContext(ctx, delay); serr != nil {
+					return serr
+				}
+			}
+			err := n.SendDatagram(ctx, peer, pkt)
+			if err == nil {
+				continue
+			}
+			if attempt == 0 && errors.As(err, &tooLarge) && tooLarge.MaxDatagramPayloadSize > DatagramHeaderSize {
+				if adapted := int(tooLarge.MaxDatagramPayloadSize) - DatagramHeaderSize; adapted < maxPayload {
+					maxPayload, retry = adapted, true
+					break
+				}
+			}
+			return err
+		}
+		if !retry {
+			return nil
+		}
+	}
+	return ErrDatagramTooLarge
 }
 func (n *Node) SendInputEvent(ctx context.Context, peer PeerID, displaySlot uint16, seq uint32, payload []byte) error {
 	return n.sendFragmentedDatagram(ctx, peer, DatagramInputEvent, seq, 0, displaySlot, payload)

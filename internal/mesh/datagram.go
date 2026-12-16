@@ -11,9 +11,14 @@ import (
 
 type DatagramKind uint8
 
-const DatagramVideoNALU, DatagramInputEvent, DatagramVideoPLI DatagramKind = 0x10, 0x11, 0x12
+const DatagramVideoNALU, DatagramInputEvent, DatagramVideoPLI, DatagramVideoFEC DatagramKind = 0x10, 0x11, 0x12, 0x13
 const DatagramFlagKeyframe uint8 = 1 << 0
 const DatagramHeaderSize, MaxDatagramPayload, MaxDatagramSize, defaultMaxPendingFrames, defaultFrameTimeout, defaultMaxFrameBytes = 12, 1180, DatagramHeaderSize + MaxDatagramPayload, 32, 150 * time.Millisecond, 4 * 1024 * 1024
+const (
+	fecMinFragments   = 4
+	fecGroupSizeIDR   = 6
+	fecGroupSizeDelta = 8
+)
 
 var ErrInvalidDatagram, ErrDatagramTooLarge = errors.New("invalid mesh datagram"), errors.New("mesh datagram payload exceeds maximum size")
 
@@ -25,12 +30,14 @@ func (k DatagramKind) String() string {
 		return "input_event"
 	case DatagramVideoPLI:
 		return "video_pli"
+	case DatagramVideoFEC:
+		return "video_fec"
 	default:
 		return fmt.Sprintf("unknown(0x%02x)", uint8(k))
 	}
 }
 func (k DatagramKind) IsValid() bool {
-	return k == DatagramVideoNALU || k == DatagramInputEvent || k == DatagramVideoPLI
+	return k == DatagramVideoNALU || k == DatagramInputEvent || k == DatagramVideoPLI || k == DatagramVideoFEC
 }
 
 type DatagramHeader struct {
@@ -39,12 +46,22 @@ type DatagramHeader struct {
 	FragIdx, FragTotal uint16
 	Flags              uint8
 	DisplaySlot        uint16
+	XORLen             uint16
 }
 
 func (h DatagramHeader) IsKeyframe() bool { return h.Flags&DatagramFlagKeyframe != 0 }
 func (h DatagramHeader) Validate() error {
 	if !h.Kind.IsValid() {
 		return fmt.Errorf("%w: unsupported kind 0x%02x", ErrInvalidDatagram, uint8(h.Kind))
+	}
+	if h.Kind == DatagramVideoFEC {
+		if h.FragTotal == 0 {
+			return fmt.Errorf("%w: fec group_count must be >= 1", ErrInvalidDatagram)
+		}
+		if uint32(h.FragIdx)+uint32(h.FragTotal) > math.MaxUint16+1 {
+			return fmt.Errorf("%w: fec group [%d,%d) out of range", ErrInvalidDatagram, h.FragIdx, uint32(h.FragIdx)+uint32(h.FragTotal))
+		}
+		return nil
 	}
 	if h.FragTotal == 0 {
 		return fmt.Errorf("%w: frag_total must be >= 1", ErrInvalidDatagram)
@@ -62,6 +79,16 @@ func EncodeDatagram(hdr DatagramHeader, payload []byte) ([]byte, error) {
 		return nil, fmt.Errorf("%w: got %d bytes, max %d", ErrDatagramTooLarge, len(payload), MaxDatagramPayload)
 	}
 	buf := make([]byte, DatagramHeaderSize+len(payload))
+	if hdr.Kind == DatagramVideoFEC {
+		buf[0] = byte(hdr.Kind)
+		buf[1] = hdr.Flags
+		binary.BigEndian.PutUint32(buf[2:6], hdr.FrameID)
+		binary.BigEndian.PutUint16(buf[6:8], hdr.FragIdx)
+		binary.BigEndian.PutUint16(buf[8:10], hdr.FragTotal)
+		binary.BigEndian.PutUint16(buf[10:12], hdr.XORLen)
+		copy(buf[DatagramHeaderSize:], payload)
+		return buf, nil
+	}
 	buf[0] = byte(hdr.Kind)
 	binary.BigEndian.PutUint32(buf[1:5], hdr.FrameID)
 	binary.BigEndian.PutUint16(buf[5:7], hdr.FragIdx)
@@ -79,7 +106,19 @@ func DecodeDatagram(raw []byte) (DatagramHeader, []byte, error) {
 	if len(payload) > MaxDatagramPayload {
 		return DatagramHeader{}, nil, fmt.Errorf("%w: payload %d > %d", ErrDatagramTooLarge, len(payload), MaxDatagramPayload)
 	}
-	hdr := DatagramHeader{Kind: DatagramKind(raw[0]), FrameID: binary.BigEndian.Uint32(raw[1:5]), FragIdx: binary.BigEndian.Uint16(raw[5:7]), FragTotal: binary.BigEndian.Uint16(raw[7:9]), Flags: raw[9], DisplaySlot: binary.BigEndian.Uint16(raw[10:12])}
+	var hdr DatagramHeader
+	if DatagramKind(raw[0]) == DatagramVideoFEC {
+		hdr = DatagramHeader{
+			Kind:      DatagramVideoFEC,
+			Flags:     raw[1],
+			FrameID:   binary.BigEndian.Uint32(raw[2:6]),
+			FragIdx:   binary.BigEndian.Uint16(raw[6:8]),
+			FragTotal: binary.BigEndian.Uint16(raw[8:10]),
+			XORLen:    binary.BigEndian.Uint16(raw[10:12]),
+		}
+	} else {
+		hdr = DatagramHeader{Kind: DatagramKind(raw[0]), FrameID: binary.BigEndian.Uint32(raw[1:5]), FragIdx: binary.BigEndian.Uint16(raw[5:7]), FragTotal: binary.BigEndian.Uint16(raw[7:9]), Flags: raw[9], DisplaySlot: binary.BigEndian.Uint16(raw[10:12])}
+	}
 	if err := hdr.Validate(); err != nil {
 		return DatagramHeader{}, nil, err
 	}
@@ -124,6 +163,55 @@ func FragmentDatagram(kind DatagramKind, frameID uint32, flags uint8, displaySlo
 	return packets, nil
 }
 
+// EncodeVideoNALUWithFEC fragments a video NALU into DatagramVideoNALU (0x10)
+// packets and, when total fragments >= 4, interleaves one backward-compatible
+// XOR parity DatagramVideoFEC (0x13) packet per group of K fragments
+// (K=6 for keyframes, K=8 for P-frames).
+func EncodeVideoNALUWithFEC(frameID uint32, flags uint8, displaySlot uint16, payload []byte, maxPayload int) ([][]byte, error) {
+	dataPkts, err := FragmentDatagram(DatagramVideoNALU, frameID, flags, displaySlot, payload, maxPayload)
+	if err != nil || len(dataPkts) < fecMinFragments {
+		return dataPkts, err
+	}
+	groupSize := fecGroupSizeDelta
+	if flags&DatagramFlagKeyframe != 0 {
+		groupSize = fecGroupSizeIDR
+	}
+	numGroups := (len(dataPkts) + groupSize - 1) / groupSize
+	out := make([][]byte, 0, len(dataPkts)+numGroups)
+	for start := 0; start < len(dataPkts); start += groupSize {
+		end := start + groupSize
+		if end > len(dataPkts) {
+			end = len(dataPkts)
+		}
+		maxLen := 0
+		var xorLen uint16
+		for i := start; i < end; i++ {
+			p := dataPkts[i][DatagramHeaderSize:]
+			out = append(out, dataPkts[i])
+			if len(p) > maxLen {
+				maxLen = len(p)
+			}
+			xorLen ^= uint16(len(p))
+		}
+		parity := make([]byte, DatagramHeaderSize+maxLen)
+		parity[0] = byte(DatagramVideoFEC)
+		parity[1] = flags
+		binary.BigEndian.PutUint32(parity[2:6], frameID)
+		binary.BigEndian.PutUint16(parity[6:8], uint16(start))
+		binary.BigEndian.PutUint16(parity[8:10], uint16(end-start))
+		binary.BigEndian.PutUint16(parity[10:12], xorLen)
+		xorDst := parity[DatagramHeaderSize:]
+		for i := start; i < end; i++ {
+			p := dataPkts[i][DatagramHeaderSize:]
+			for j, b := range p {
+				xorDst[j] ^= b
+			}
+		}
+		out = append(out, parity)
+	}
+	return out, nil
+}
+
 type PLICallback func(displaySlot uint16, lostFrameID uint32, reason string)
 type ReassemblerConfig struct {
 	MaxPendingFrames int
@@ -141,8 +229,18 @@ type ReassembledFrame struct {
 	Payload     []byte
 }
 type ReassemblerStats struct {
-	Completed, Dropped, PLITriggered uint64
-	Pending                          int
+	Completed, Dropped, PLITriggered, FECRecovered uint64
+	Pending                                        int
+}
+type fecGroupKey struct {
+	start uint16
+	count uint16
+}
+type fecParityEntry struct {
+	flags     uint8
+	xorLen    uint16
+	payload   []byte
+	firstSeen time.Time
 }
 type frameKey struct {
 	displaySlot uint16
@@ -160,6 +258,7 @@ type pendingFrame struct {
 	received, totalBytes int
 	firstSeen            time.Time
 	frags                [][]byte
+	fec                  map[fecGroupKey]fecParityEntry
 }
 type pliNotification struct {
 	displaySlot uint16
@@ -174,9 +273,11 @@ type DatagramReassembler struct {
 	nowFn                            func() time.Time
 	onPLI                            PLICallback
 	pending                          map[frameKey]*pendingFrame
+	pendingFEC                       map[uint32]map[fecGroupKey]fecParityEntry
 	hasLastDone                      map[slotKey]bool
 	lastDoneFrame                    map[slotKey]uint32
 	completed, dropped, pliTriggered uint64
+	fecRecovered                     uint64
 }
 
 func NewDatagramReassembler(cfg ReassemblerConfig) *DatagramReassembler {
@@ -188,7 +289,7 @@ func NewDatagramReassembler(cfg ReassemblerConfig) *DatagramReassembler {
 	zzIf(maxBytes <= 0, func() { maxBytes = defaultMaxFrameBytes })
 	nowFn := cfg.Now
 	zzIf(nowFn == nil, func() { nowFn = time.Now })
-	return &DatagramReassembler{maxPendingFrames: maxPending, frameTimeout: timeout, maxFrameBytes: maxBytes, nowFn: nowFn, onPLI: cfg.OnPLI, pending: make(map[frameKey]*pendingFrame), hasLastDone: make(map[slotKey]bool), lastDoneFrame: make(map[slotKey]uint32)}
+	return &DatagramReassembler{maxPendingFrames: maxPending, frameTimeout: timeout, maxFrameBytes: maxBytes, nowFn: nowFn, onPLI: cfg.OnPLI, pending: make(map[frameKey]*pendingFrame), pendingFEC: make(map[uint32]map[fecGroupKey]fecParityEntry), hasLastDone: make(map[slotKey]bool), lastDoneFrame: make(map[slotKey]uint32)}
 }
 func (r *DatagramReassembler) Push(raw []byte) (*ReassembledFrame, error) {
 	hdr, payload, err := DecodeDatagram(raw)
@@ -209,8 +310,16 @@ func (r *DatagramReassembler) PushDecoded(hdr DatagramHeader, payload []byte) (*
 	var done *ReassembledFrame
 	r.mu.Lock()
 	plis = append(plis, r.expireLocked(now)...)
+	if hdr.Kind == DatagramVideoFEC {
+		done, extraPLIs := r.pushFECLocked(hdr, payload, now)
+		plis = append(plis, extraPLIs...)
+		r.mu.Unlock()
+		r.emitPLIs(plis)
+		return done, nil
+	}
 	skey := slotKey{displaySlot: hdr.DisplaySlot, kind: hdr.Kind}
 	if hdr.Kind == DatagramVideoNALU && r.hasLastDone[skey] && frameIDLessOrEqual(hdr.FrameID, r.lastDoneFrame[skey]) {
+		delete(r.pendingFEC, hdr.FrameID)
 		r.mu.Unlock()
 		r.emitPLIs(plis)
 		return nil, nil
@@ -241,6 +350,19 @@ func (r *DatagramReassembler) PushDecoded(hdr DatagramHeader, payload []byte) (*
 			}
 		}
 		pf = &pendingFrame{key: fkey, flags: hdr.Flags, fragTotal: hdr.FragTotal, firstSeen: now, frags: make([][]byte, hdr.FragTotal)}
+		if hdr.Kind == DatagramVideoNALU {
+			if preFEC, ok := r.pendingFEC[hdr.FrameID]; ok {
+				for gkey, entry := range preFEC {
+					if int(gkey.start)+int(gkey.count) <= int(pf.fragTotal) {
+						if pf.fec == nil {
+							pf.fec = make(map[fecGroupKey]fecParityEntry, len(preFEC))
+						}
+						pf.fec[gkey] = entry
+					}
+				}
+				delete(r.pendingFEC, hdr.FrameID)
+			}
+		}
 		r.pending[fkey] = pf
 	} else if pf.fragTotal != hdr.FragTotal {
 		r.mu.Unlock()
@@ -265,16 +387,14 @@ func (r *DatagramReassembler) PushDecoded(hdr DatagramHeader, payload []byte) (*
 		pf.totalBytes += len(cp)
 		pf.received++
 		pf.flags |= hdr.Flags
+		if hdr.Kind == DatagramVideoNALU && pf.received < int(pf.fragTotal) && len(pf.fec) > 0 {
+			r.tryFECRecoveryLocked(pf)
+		}
 	}
 	if pf.received == int(pf.fragTotal) {
-		assembled := make([]byte, 0, pf.totalBytes)
-		for _, frag := range pf.frags {
-			assembled = append(assembled, frag...)
-		}
-		delete(r.pending, fkey)
-		done = &ReassembledFrame{Kind: hdr.Kind, FrameID: hdr.FrameID, Flags: pf.flags, DisplaySlot: hdr.DisplaySlot, Keyframe: pf.flags&DatagramFlagKeyframe != 0, Payload: assembled}
-		plis = append(plis, r.onFrameCompletedLocked(skey, DatagramHeader{Kind: hdr.Kind, FrameID: hdr.FrameID, Flags: pf.flags, DisplaySlot: hdr.DisplaySlot})...)
-		r.completed++
+		var extraPLIs []pliNotification
+		done, extraPLIs = r.finishPendingFrameLocked(pf)
+		plis = append(plis, extraPLIs...)
 	}
 	r.mu.Unlock()
 	r.emitPLIs(plis)
@@ -290,18 +410,188 @@ func (r *DatagramReassembler) Expire(now time.Time) {
 func (r *DatagramReassembler) Stats() ReassemblerStats {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return ReassemblerStats{Completed: r.completed, Dropped: r.dropped, PLITriggered: r.pliTriggered, Pending: len(r.pending)}
+	return ReassemblerStats{Completed: r.completed, Dropped: r.dropped, PLITriggered: r.pliTriggered, FECRecovered: r.fecRecovered, Pending: len(r.pending)}
+}
+func (r *DatagramReassembler) findPendingVideoFrameLocked(frameID uint32, flags uint8) *pendingFrame {
+	var fallback *pendingFrame
+	for k, pf := range r.pending {
+		if k.kind != DatagramVideoNALU || k.frameID != frameID {
+			continue
+		}
+		if (pf.flags&DatagramFlagKeyframe) == (flags&DatagramFlagKeyframe) {
+			return pf
+		}
+		if fallback == nil {
+			fallback = pf
+		}
+	}
+	return fallback
+}
+func (r *DatagramReassembler) isVideoFrameStaleForAllSlotsLocked(frameID uint32) bool {
+	seenVideoSlot := false
+	for sk, has := range r.hasLastDone {
+		if !has || sk.kind != DatagramVideoNALU {
+			continue
+		}
+		seenVideoSlot = true
+		if !frameIDLessOrEqual(frameID, r.lastDoneFrame[sk]) {
+			return false
+		}
+	}
+	return seenVideoSlot
+}
+func (r *DatagramReassembler) pushFECLocked(hdr DatagramHeader, payload []byte, now time.Time) (*ReassembledFrame, []pliNotification) {
+	gkey := fecGroupKey{start: hdr.FragIdx, count: hdr.FragTotal}
+	pf := r.findPendingVideoFrameLocked(hdr.FrameID, hdr.Flags)
+	if pf == nil {
+		if r.isVideoFrameStaleForAllSlotsLocked(hdr.FrameID) {
+			return nil, nil
+		}
+		if _, exists := r.pendingFEC[hdr.FrameID]; !exists {
+			maxFECFrames := r.maxPendingFrames * 2
+			if len(r.pendingFEC) >= maxFECFrames {
+				var oldestFID uint32
+				var oldestTime time.Time
+				haveOldest := false
+				for fid, groups := range r.pendingFEC {
+					for _, e := range groups {
+						if !haveOldest || e.firstSeen.Before(oldestTime) {
+							haveOldest, oldestFID, oldestTime = true, fid, e.firstSeen
+						}
+						break
+					}
+				}
+				if haveOldest {
+					delete(r.pendingFEC, oldestFID)
+				}
+			}
+			r.pendingFEC[hdr.FrameID] = make(map[fecGroupKey]fecParityEntry)
+		}
+		if _, dup := r.pendingFEC[hdr.FrameID][gkey]; dup {
+			return nil, nil
+		}
+		cp := make([]byte, len(payload))
+		copy(cp, payload)
+		r.pendingFEC[hdr.FrameID][gkey] = fecParityEntry{flags: hdr.Flags, xorLen: hdr.XORLen, payload: cp, firstSeen: now}
+		return nil, nil
+	}
+	if int(gkey.start)+int(gkey.count) > int(pf.fragTotal) {
+		return nil, nil
+	}
+	if pf.fec == nil {
+		pf.fec = make(map[fecGroupKey]fecParityEntry)
+	}
+	if _, dup := pf.fec[gkey]; dup {
+		return nil, nil
+	}
+	cp := make([]byte, len(payload))
+	copy(cp, payload)
+	pf.fec[gkey] = fecParityEntry{flags: hdr.Flags, xorLen: hdr.XORLen, payload: cp, firstSeen: now}
+	r.tryFECRecoveryLocked(pf)
+	if pf.received == int(pf.fragTotal) {
+		return r.finishPendingFrameLocked(pf)
+	}
+	return nil, nil
+}
+func (r *DatagramReassembler) tryFECRecoveryLocked(pf *pendingFrame) {
+	if len(pf.fec) == 0 {
+		return
+	}
+	for gkey, entry := range pf.fec {
+		end := int(gkey.start) + int(gkey.count)
+		if end > int(pf.fragTotal) {
+			delete(pf.fec, gkey)
+			continue
+		}
+		missingCount := 0
+		missingIdx := -1
+		for i := int(gkey.start); i < end; i++ {
+			if pf.frags[i] == nil {
+				missingCount++
+				missingIdx = i
+				if missingCount > 1 {
+					break
+				}
+			}
+		}
+		if missingCount == 0 {
+			delete(pf.fec, gkey)
+			continue
+		}
+		if missingCount != 1 {
+			continue
+		}
+		recLen := entry.xorLen
+		for i := int(gkey.start); i < end; i++ {
+			if i == missingIdx {
+				continue
+			}
+			recLen ^= uint16(len(pf.frags[i]))
+		}
+		if int(recLen) > MaxDatagramPayload || int(recLen) > len(entry.payload) {
+			delete(pf.fec, gkey)
+			continue
+		}
+		if pf.totalBytes+int(recLen) > r.maxFrameBytes {
+			delete(pf.fec, gkey)
+			continue
+		}
+		rec := make([]byte, recLen)
+		copy(rec, entry.payload[:recLen])
+		for i := int(gkey.start); i < end; i++ {
+			if i == missingIdx {
+				continue
+			}
+			f := pf.frags[i]
+			n := len(f)
+			if n > int(recLen) {
+				n = int(recLen)
+			}
+			for j := 0; j < n; j++ {
+				rec[j] ^= f[j]
+			}
+		}
+		pf.frags[missingIdx] = rec
+		pf.totalBytes += len(rec)
+		pf.received++
+		r.fecRecovered++
+		delete(pf.fec, gkey)
+	}
+}
+func (r *DatagramReassembler) finishPendingFrameLocked(pf *pendingFrame) (*ReassembledFrame, []pliNotification) {
+	assembled := make([]byte, 0, pf.totalBytes)
+	for _, frag := range pf.frags {
+		assembled = append(assembled, frag...)
+	}
+	delete(r.pending, pf.key)
+	delete(r.pendingFEC, pf.key.frameID)
+	skey := slotKey{displaySlot: pf.key.displaySlot, kind: pf.key.kind}
+	done := &ReassembledFrame{Kind: pf.key.kind, FrameID: pf.key.frameID, Flags: pf.flags, DisplaySlot: pf.key.displaySlot, Keyframe: pf.flags&DatagramFlagKeyframe != 0, Payload: assembled}
+	plis := r.onFrameCompletedLocked(skey, DatagramHeader{Kind: pf.key.kind, FrameID: pf.key.frameID, Flags: pf.flags, DisplaySlot: pf.key.displaySlot})
+	r.completed++
+	return done, plis
 }
 func (r *DatagramReassembler) expireLocked(now time.Time) []pliNotification {
 	var plis []pliNotification
 	for k, pf := range r.pending {
 		if now.Sub(pf.firstSeen) >= r.frameTimeout {
 			delete(r.pending, k)
+			delete(r.pendingFEC, k.frameID)
 			r.dropped++
 			if k.kind == DatagramVideoNALU {
 				r.pliTriggered++
 				plis = append(plis, pliNotification{displaySlot: k.displaySlot, lostFrameID: k.frameID, reason: "timeout"})
 			}
+		}
+	}
+	for fid, groups := range r.pendingFEC {
+		for gkey, e := range groups {
+			if now.Sub(e.firstSeen) >= r.frameTimeout {
+				delete(groups, gkey)
+			}
+		}
+		if len(groups) == 0 {
+			delete(r.pendingFEC, fid)
 		}
 	}
 	return plis
@@ -316,6 +606,7 @@ func (r *DatagramReassembler) evictOldestLocked() *pliNotification {
 		return nil
 	}
 	delete(r.pending, oldestKey)
+	delete(r.pendingFEC, oldestKey.frameID)
 	r.dropped++
 	if oldestKey.kind == DatagramVideoNALU {
 		r.pliTriggered++
@@ -334,6 +625,7 @@ func (r *DatagramReassembler) onFrameCompletedLocked(skey slotKey, hdr DatagramH
 			for k := range r.pending {
 				if k.displaySlot == hdr.DisplaySlot && k.kind == DatagramVideoNALU && frameIDLess(k.frameID, hdr.FrameID) {
 					delete(r.pending, k)
+					delete(r.pendingFEC, k.frameID)
 					r.dropped++
 				}
 			}
@@ -343,6 +635,7 @@ func (r *DatagramReassembler) onFrameCompletedLocked(skey slotKey, hdr DatagramH
 			for k := range r.pending {
 				if k.displaySlot == hdr.DisplaySlot && k.kind == DatagramVideoNALU && frameIDLess(k.frameID, hdr.FrameID) {
 					delete(r.pending, k)
+					delete(r.pendingFEC, k.frameID)
 					r.dropped++
 				}
 			}
