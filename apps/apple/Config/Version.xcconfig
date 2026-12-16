@@ -1,3 +1,3 @@
 // Managed by scripts/version.py from root version.json. Do not edit manually.
-MARKETING_VERSION = 0.2.191
-CURRENT_PROJECT_VERSION = 193
+MARKETING_VERSION = 0.2.193
+CURRENT_PROJECT_VERSION = 195
