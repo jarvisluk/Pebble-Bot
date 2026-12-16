@@ -140,6 +140,7 @@ git push origin main v0.2.0
 |---|---|---|
 | `pebble_<ver>_linux_amd64.tar.gz`<br>`pebble_<ver>_linux_arm64.tar.gz`<br>`pebble_<ver>_darwin_arm64.tar.gz`<br>`pebble_<ver>_darwin_amd64.tar.gz`<br>`pebble_<ver>_windows_amd64.zip`<br>`pebble_<ver>_windows_arm64.zip` | `make release-cli` | 独立 `pebble` CLI / Server（内嵌 Web UI，支持 `pebble version [--json]`） |
 | `Pebble_<ver>_macos_<arch>.dmg`<br>`Pebble_<ver>_macos_<arch>.zip` | `make release-macos` | macOS 原生 `Pebble.app`（内置 `pebble` sidecar、`agent-desktop`、`agent-browser`） |
+| `Pebble_<ver>_windows_amd64.zip`<br>`Pebble_<ver>_windows_arm64.zip` | `make release-windows` | Windows 桌面端 `Pebble.exe`（Wails v3，`-H=windowsgui` 无黑框，含系统托盘与内嵌 Web UI；保留独立 `pebble_<ver>_windows_*.zip` CLI 压缩包） |
 | `Pebble_<ver>_android.apk` | `make release-android` | Android Release APK（含 `libbothub.so` 隧道库与单测门禁） |
 | `SHA256SUMS.txt` | `make release-checksums` | 全量发布产物 SHA-256 校验清单 |
 | `Pebble-iOS-<ver>.xcarchive` | `make release-ios` | 仅本地 Xcode Archive / TestFlight 分发（不向 GitHub Release 传未签名 IPA） |
@@ -150,6 +151,7 @@ git push origin main v0.2.0
   ```bash
   make release-cli
   make release-macos
+  make release-windows
   make release-android
   ./scripts/release/publish-local.sh            # 正式发布（可加 --draft 仅发草稿，或 --target <ref> 指定目标引用）
   ```

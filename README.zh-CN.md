@@ -120,10 +120,11 @@ Pebble 原生记忆引擎（`internal/memory`）以工作区内的普通 Markdow
 | 平台 | 技术栈 | 核心亮点 |
 | --- | --- | --- |
 | **macOS** | 原生 SwiftUI（`apps/apple`）+ Go 宿主机守护进程 | 原生 `NSStatusItem` 菜单栏（展示 Bot 头像与待处理角标）、Liquid Glass 顶栏、全屏双列 Stage、ScreenCaptureKit 4K60 采集。 |
+| **Windows** | Wails v3（`cmd/bot-hub-desktop`） | 单文件 `Pebble.exe`（`-H=windowsgui` 无黑框启动），内置系统托盘、内嵌 Web UI 与本地 Peer Mesh 服务。 |
 | **iOS & iPadOS** | 原生 SwiftUI（`apps/apple`）+ `libbothub` | 灵动岛与锁屏 Live Activity（多 Bot 统一实时活动）、APNs 未读角标、触控板与手势远程桌面 v2。 |
 | **Android** | 原生 Kotlin + Jetpack Compose Material 3（`apps/android`） | 系统进行中通知（含近期工具轨迹）、Material 3 自适应布局、MediaCodec 硬件解码远程桌面 v2。 |
 | **Web** | Vite + React + TypeScript（`web/`，内嵌至二进制） | 零 CDN 离线秒开、WebCodecs 远程桌面 v2、文件夹/图片拖拽、全局快捷键（`⌘/Ctrl+F`、`⌘⇧D`）。 |
-| **CLI 与后台服务** | 单文件 Go 二进制（`cmd/pebble`） | Linux / Windows / macOS 无头守护进程（`pebble serve`）、终端对话（`pebble chat`）、加密远程终端（`pebble ssh`）与全量 JSON 自动化 CLI。 |
+| **CLI 与后台服务** | 单文件 Go 二进制（`cmd/pebble`） | Linux / Windows / macOS 无头守护进程（`pebble serve`）、跨平台独立窗口启动器（`pebble open`，优先 Chromium `--app=`）、终端对话（`pebble chat`）、加密远程终端（`pebble ssh`）与全量 JSON 自动化 CLI。 |
 
 ---
 
@@ -131,7 +132,7 @@ Pebble 原生记忆引擎（`internal/memory`）以工作区内的普通 Markdow
 
 ### 方式一：下载安装包（推荐）
 
-前往本仓库的 **Releases** 页面下载已签名的 macOS `.dmg`、Android `.apk` 或 Linux / Windows / macOS CLI 压缩包。
+前往本仓库的 **Releases** 页面下载已签名的 macOS `.dmg`、Windows 桌面版 `.zip`（`Pebble_<ver>_windows_*.zip`）、Android `.apk` 或 Linux / Windows / macOS CLI 压缩包（`pebble_<ver>_*.tar.gz` / `.zip`）。
 
 首次打开会引导你完成两步：
 1. 自动探测本机已安装的 Agent CLI（`opencode`、`claude`、`codex`、`pi`、`dsh`、`agy`、`codebuddy`、`qoder`、`trae`、`grok`）并选择默认引擎与模型。
@@ -152,9 +153,10 @@ cp config/bots.example.json config/bots.json
 ./bin/pebble serve
 ```
 
-浏览器打开 `http://127.0.0.1:3789`，或直接在终端交互：
+浏览器打开 `http://127.0.0.1:3789`（或在 Linux/跨平台终端运行 `./bin/pebble open` 以独立无地址栏窗口打开），或直接在终端交互：
 
 ```bash
+./bin/pebble open
 ./bin/pebble chat assistant
 ./bin/pebble status
 ```

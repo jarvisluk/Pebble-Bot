@@ -120,10 +120,11 @@ Pebble ships a cohesive, quiet interface across every platform (pure white / pur
 | Platform | Implementation | Highlights |
 | --- | --- | --- |
 | **macOS** | Native SwiftUI (`apps/apple`) + Go host daemon | Native `NSStatusItem` menu bar launcher with bot avatars, Liquid Glass toolbars, fullscreen split Stage, ScreenCaptureKit 4K60 capture. |
+| **Windows** | Wails v3 (`cmd/bot-hub-desktop`) | Single-file `Pebble.exe` (`-H=windowsgui`, no console window) with system tray, embedded Web UI, and built-in local Peer Mesh daemon. |
 | **iOS & iPadOS** | Native SwiftUI (`apps/apple`) + `libbothub` | Dynamic Island & Lock Screen Live Activities (single unified multi-bot activity), APNs unread badges, touch/trackpad Remote Desktop v2. |
 | **Android** | Native Kotlin + Jetpack Compose Material 3 (`apps/android`) | Ongoing progress notifications with tool trails, Material 3 Expressive adaptive layout, MediaCodec hardware Remote Desktop v2. |
 | **Web** | Vite + React + TypeScript (`web/`, embedded in binary) | Instant zero-CDN embedded UI, WebCodecs AVCC Remote Desktop v2, drag-and-drop folders/images, keyboard shortcuts (`⌘/Ctrl+F`, `⌘⇧D`). |
-| **CLI & Daemon** | Single Go binary (`cmd/pebble`) | Linux/Windows/macOS headless daemon (`pebble serve`), terminal chat (`pebble chat`), remote shell (`pebble ssh`), full JSON automation CLI. |
+| **CLI & Daemon** | Single Go binary (`cmd/pebble`) | Linux/Windows/macOS headless daemon (`pebble serve`), standalone Chromium `--app=` window launcher (`pebble open`), terminal chat (`pebble chat`), remote shell (`pebble ssh`), full JSON automation CLI. |
 
 ---
 
@@ -131,7 +132,7 @@ Pebble ships a cohesive, quiet interface across every platform (pure white / pur
 
 ### Option 1: Download a release (recommended)
 
-Grab the latest signed macOS `.dmg`, Android `.apk`, or Linux/Windows/macOS CLI archive from the repository's **Releases** page.
+Grab the latest signed macOS `.dmg`, Windows desktop `.zip` (`Pebble_<ver>_windows_*.zip`), Android `.apk`, or Linux/Windows/macOS CLI archive (`pebble_<ver>_*.tar.gz` / `.zip`) from the repository's **Releases** page.
 
 On first launch, Pebble walks you through:
 1. Detecting installed agent CLIs (`opencode`, `claude`, `codex`, `pi`, `dsh`, `agy`, `codebuddy`, `qoder`, `trae`, `grok`) and picking your default harness/model.
@@ -152,9 +153,10 @@ cp config/bots.example.json config/bots.json
 ./bin/pebble serve
 ```
 
-Open `http://127.0.0.1:3789`, or interact from the terminal:
+Open `http://127.0.0.1:3789` (or launch a standalone window via `./bin/pebble open`), or interact from the terminal:
 
 ```bash
+./bin/pebble open
 ./bin/pebble chat assistant
 ./bin/pebble status
 ```
