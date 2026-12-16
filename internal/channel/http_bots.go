@@ -324,15 +324,16 @@ func (s *HTTPServer) handleOutboundMessage(w http.ResponseWriter, r *http.Reques
 }
 
 type messageReq struct {
-	Message    string                `json:"message"`
-	FromBotID  string                `json:"fromBotId,omitempty"`
-	FromTaskID string                `json:"fromTaskId,omitempty"`
-	Hop        int                   `json:"hop,omitempty"`
-	Source     string                `json:"source,omitempty"`
-	MediaIDs   []string              `json:"mediaIds,omitempty"`
-	Async      bool                  `json:"async,omitempty"`
-	Mode       string                `json:"mode,omitempty"`
-	ReplyTo    *state.MessageReplyTo `json:"replyTo,omitempty"`
+	Message      string                `json:"message"`
+	FromBotID    string                `json:"fromBotId,omitempty"`
+	FromTaskID   string                `json:"fromTaskId,omitempty"`
+	Hop          int                   `json:"hop,omitempty"`
+	Source       string                `json:"source,omitempty"`
+	MediaIDs     []string              `json:"mediaIds,omitempty"`
+	Async        bool                  `json:"async,omitempty"`
+	Mode         string                `json:"mode,omitempty"`
+	TargetHostID string                `json:"targetHostId,omitempty"`
+	ReplyTo      *state.MessageReplyTo `json:"replyTo,omitempty"`
 }
 
 func runDetached[T any](h *hub.Hub, reqCtx, workCtx context.Context, fn func(context.Context) (T, error)) (res T, err error, disconnected bool) {
