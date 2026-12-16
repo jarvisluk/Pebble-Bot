@@ -168,9 +168,14 @@ func ResolveTTL(in ResolveTTLInput) ResolvedTTL {
 	}
 	if in.Profile.Status != StatusUnsupported && in.Profile.LowerBoundSec > 0 {
 		eff := effectiveTTLForProfile(in.Profile, baselineFallback)
-		if base.TTLSec = eff; in.Profile.Status == StatusProbed {
+		if in.Profile.Status == StatusProbed {
+			base.TTLSec = eff
 			base.Source = TTLSourceProbed
 		} else {
+			if floor := implicitShortMissFloorSec(prior); floor > 0 && eff < floor {
+				eff = floor
+			}
+			base.TTLSec = eff
 			base.Source = TTLSourceLearned
 		}
 		return base
@@ -182,6 +187,23 @@ func ResolveTTL(in ResolveTTLInput) ResolvedTTL {
 	}
 	base.TTLSec, base.Source = baselineFallback, baselineSource
 	return base
+}
+
+func implicitShortMissFloorSec(prior PriorSpec) int {
+	if prior.CacheMode != CacheModeImplicit {
+		return 0
+	}
+	floor := MinEffectiveTTLSec
+	if prior.TTLSec >= DefaultShortPriorTTLSec {
+		candidate := prior.TTLSec / 2
+		if candidate > DefaultShortPriorTTLSec {
+			candidate = DefaultShortPriorTTLSec
+		}
+		if candidate > floor {
+			floor = candidate
+		}
+	}
+	return floor
 }
 func clampMinTTL(ttl, fallback int) int {
 	minFloor := MinEffectiveTTLSec

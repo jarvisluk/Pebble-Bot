@@ -29,7 +29,8 @@ type ClaudeHarness struct {
 type claudeProc struct {
 	*lineProc
 	binary, workspace, model, effort, agent, sessionID, permissionMode string
-	hasPromptTool, workspaceSandbox, fastMode                          bool
+	hasPromptTool, workspaceSandbox, fastMode, windowConverged         bool
+	contextWindowTokens                                                int
 	envFP                                                              poolEnvFingerprint
 	readOnlyPaths                                                      map[string]struct{}
 }
@@ -351,7 +352,7 @@ func (p *claudeProc) coversReadOnlyPaths(paths []string) bool {
 func (h *ClaudeHarness) proc(opts RunOptions) (*claudeProc, func(), poolAcquireInfo, error) {
 	bot, bin, mode := opts.Bot, h.effectiveBinary(), EffectivePermissionMode(opts)
 	baseModel, effort, fastMode := resolveClaudeModelOptions(bot)
-	agent, needPromptTool := strings.TrimSpace(bot.Agent), !opts.isTextOnly() && (mode != config.PermissionModeAuto || opts.OnQuestion != nil)
+	agent, needPromptTool := strings.TrimSpace(bot.Agent), !opts.isTextOnly()
 	envFP := computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeWindow|poolDigestIncludeMCP)
 	return h.pool.acquireObserved(bot.ID, func(p *claudeProc) (bool, string, string) {
 		if p.binary != bin {
@@ -384,11 +385,17 @@ func (h *ClaudeHarness) proc(opts RunOptions) (*claudeProc, func(), poolAcquireI
 		if p.workspaceSandbox != opts.WorkspaceSandbox {
 			return false, "workspace_sandbox_changed", ""
 		}
-		if p.envFP.Digest != envFP.Digest {
-			return false, "pool_env_digest_changed", strings.Join(diffPoolEnvFingerprint(p.envFP, envFP), ",")
-		}
 		if !p.coversReadOnlyPaths(opts.ReadOnlyPaths) {
 			return false, "read_only_paths_changed", ""
+		}
+		if p.envFP.Digest != envFP.Digest {
+			ok, diff := isDefaultContextWindowConvergence(p.envFP, envFP, p.contextWindowTokens, opts.ContextWindowTokens, p.windowConverged)
+			if !ok {
+				return false, "pool_env_digest_changed", strings.Join(diff, ",")
+			}
+			p.envFP = envFP
+			p.contextWindowTokens = opts.ContextWindowTokens
+			p.windowConverged = true
 		}
 		return true, "", ""
 	},
@@ -467,7 +474,7 @@ func (h *ClaudeHarness) CleanupSession(_ context.Context, sessionID string) erro
 }
 func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (*claudeProc, error) {
 	bot, mode, textOnly, isComputerUse, skipWorkspaceWrites := opts.Bot, EffectivePermissionMode(opts), opts.isTextOnly(), opts.isComputerUseRole(), shouldAvoidWorkspaceMutation(opts)
-	needPromptTool := !textOnly && (mode != config.PermissionModeAuto || opts.OnQuestion != nil)
+	needPromptTool := !textOnly
 	if !skipWorkspaceWrites {
 		claudeMD := filepath.Join(bot.Workspace, "CLAUDE.md")
 		const wantClaudeMD, legacyClaudeMD = "@_shared/" + config.PlatformInstructionsFilename + "\n@AGENTS.md\n", "@_shared/" + config.LegacyPlatformInstructionsFilename + "\n@AGENTS.md\n"
@@ -550,9 +557,43 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 	if err != nil {
 		return nil, err
 	}
-	return &claudeProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: baseModel, effort: effort, fastMode: fastMode, agent: agent, sessionID: opts.SessionID, permissionMode: mode, hasPromptTool: needPromptTool, workspaceSandbox: opts.WorkspaceSandbox, envFP: computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeWindow|poolDigestIncludeMCP), readOnlyPaths: readOnlySet}, nil
+	return &claudeProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: baseModel, effort: effort, fastMode: fastMode, agent: agent, sessionID: opts.SessionID, permissionMode: mode, hasPromptTool: needPromptTool, workspaceSandbox: opts.WorkspaceSandbox, contextWindowTokens: opts.ContextWindowTokens, envFP: computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeWindow|poolDigestIncludeMCP), readOnlyPaths: readOnlySet}, nil
 }
 func (h *ClaudeHarness) drop(botID string, p *claudeProc) { h.pool.drop(botID, p) }
+func isClaudeSessionResumeError(baseErr error, detail string) bool {
+	combined := strings.ToLower(strings.TrimSpace(detail))
+	if baseErr != nil {
+		if errText := strings.ToLower(strings.TrimSpace(baseErr.Error())); errText != "" {
+			if combined == "" {
+				combined = errText
+			} else if !strings.Contains(combined, errText) {
+				combined += "\n" + errText
+			}
+		}
+	}
+	if combined == "" {
+		return false
+	}
+	return containsAny(combined,
+		"no conversation found",
+		"session not found",
+		"conversation not found",
+		"could not find session",
+		"could not find conversation",
+		"unknown session",
+		"invalid session",
+		"invalid conversation",
+		"session does not exist",
+		"conversation does not exist",
+		"session expired",
+		"corrupt session",
+		"corrupted session",
+		"cannot resume",
+		"failed to resume",
+		"failed to load session",
+		"failed to load conversation",
+	)
+}
 func wrapClaudeResumeError(opts RunOptions, reused bool, sawOutput bool, baseErr error, detail string) error {
 	if opts.Ephemeral || strings.TrimSpace(opts.SessionID) == "" || baseErr == nil {
 		return baseErr
@@ -560,9 +601,7 @@ func wrapClaudeResumeError(opts RunOptions, reused bool, sawOutput bool, baseErr
 	if ClassifyError(baseErr, detail).Kind != ErrorKindRuntime {
 		return baseErr
 	}
-	lower := strings.ToLower(detail)
-	explicitResume := containsAny(lower, "no conversation found", "session not found", "could not find session", "invalid session", "cannot resume", "failed to resume", "failed to load session")
-	if (!reused && !sawOutput) || explicitResume {
+	if isClaudeSessionResumeError(baseErr, detail) {
 		return WrapSessionResumeUnavailable("claude", opts.SessionID, "cli_resume_failed", baseErr)
 	}
 	return baseErr
@@ -735,7 +774,11 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				reqID, toolName := evt.RequestID, strings.TrimSpace(evt.Request.ToolName)
 				toolName = cmp.Or(toolName, "tool")
 				origInput, suggestions := evt.Request.Input, evt.Request.PermissionSuggestions
-				if strings.EqualFold(toolName, "AskUserQuestion") && opts.OnQuestion != nil {
+				if strings.EqualFold(toolName, "AskUserQuestion") {
+					if opts.OnQuestion == nil {
+						_ = p.send(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": reqID, "response": map[string]any{"behavior": "deny", "message": "Interactive user questions are unavailable in this non-interactive turn; proceed with your best judgment or state any assumptions in your response."}}})
+						continue
+					}
 					qReq, ok := claudeAskUserQuestionRequest(reqID, origInput)
 					if !ok {
 						qReq = claudeAskUserQuestionFallbackRequest(reqID, origInput)
