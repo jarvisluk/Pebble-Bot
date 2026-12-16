@@ -313,27 +313,45 @@ struct ChatComposerView: View {
                 Spacer(minLength: 6)
                 if let fill = ringFillState { ContextRingButton(fill: fill, session: currentBot?.session, botId: botId, inSidebar: inDesktopSidebar) }
                 let modelDisplay = compactModelDisplay
-                Button { showChatSettings = true } label: {
-                    HStack(spacing: 6) {
-                        if !effectiveHarness.isEmpty { HarnessIconView(id: effectiveHarness, size: 16) }
-                        Text(modelDisplay.label).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).lineLimit(1).truncationMode(.tail).layoutPriority(1)
-                        let activeThinkingLabel: String? = {
-                            if let lvl = modelDisplay.thinkingLevel, !lvl.isEmpty { return hub.t("thinkingLevel_\(lvl)") }
-                            if let opts = currentBot?.modelOptions {
-                                for k in ["effort", "thought_level", "reasoning_effort", "thinking_level", "thinking"] {
-                                    if let v = opts[k]?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
-                                        let low = v.lowercased()
-                                        return ["off", "minimal", "low", "medium", "high", "xhigh", "max"].contains(low) ? hub.t("thinkingLevel_\(low)") : v
-                                    }
-                                }
+                let activeThinkingLabel: String? = {
+                    if let lvl = modelDisplay.thinkingLevel, !lvl.isEmpty { return hub.t("thinkingLevel_\(lvl)") }
+                    if let opts = currentBot?.modelOptions {
+                        for k in ["effort", "thought_level", "reasoning_effort", "thinking_level", "thinking"] {
+                            if let v = opts[k]?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty {
+                                let low = v.lowercased()
+                                return ["off", "minimal", "low", "medium", "high", "xhigh", "max"].contains(low) ? hub.t("thinkingLevel_\(low)") : v
                             }
-                            return nil
-                        }()
-                        if let lvlLabel = activeThinkingLabel { Text(lvlLabel).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).fixedSize() }
-                        if botPerm == "plan" { Text(hub.t("permMode_plan")).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.lilacInk).padding(.horizontal, 6).padding(.vertical, 2).background(p.lilac, in: Capsule()).fixedSize() }
-                        Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute)
+                        }
                     }
-                }.composerModelTriggerButton(onCard: inDesktopSidebar).help(hub.t("chatSettings")).accessibilityLabel(hub.t("chatSettings")).accessibilityValue(modelDisplay.label).accessibilityIdentifier("chat.composer.modelTrigger")
+                    return nil
+                }()
+                let modelHelpText = [modelDisplay.label, activeThinkingLabel].compactMap { $0 }.joined(separator: " · ")
+                Button { showChatSettings = true } label: {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 6) {
+                            if !effectiveHarness.isEmpty { HarnessIconView(id: effectiveHarness, size: 16) }
+                            Text(modelDisplay.label).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).fixedSize()
+                            if let lvlLabel = activeThinkingLabel { Text(lvlLabel).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).fixedSize() }
+                            if botPerm == "plan" { Text(hub.t("permMode_plan")).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.lilacInk).padding(.horizontal, 6).padding(.vertical, 2).background(p.lilac, in: Capsule()).fixedSize() }
+                            Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute)
+                        }
+                        if activeThinkingLabel != nil {
+                            HStack(spacing: 6) {
+                                if !effectiveHarness.isEmpty { HarnessIconView(id: effectiveHarness, size: 16) }
+                                Text(modelDisplay.label).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).fixedSize()
+                                if botPerm == "plan" { Text(hub.t("permMode_plan")).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.lilacInk).padding(.horizontal, 6).padding(.vertical, 2).background(p.lilac, in: Capsule()).fixedSize() }
+                                Image(systemName: "chevron.down").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute)
+                            }
+                        }
+                        Group {
+                            if !effectiveHarness.isEmpty {
+                                HarnessIconView(id: effectiveHarness, size: 16)
+                            } else {
+                                Image(systemName: "cpu").font(AppFont.font(.secondary, weight: .medium))
+                            }
+                        }
+                    }
+                }.composerModelTriggerButton(onCard: inDesktopSidebar).help(modelHelpText.isEmpty ? hub.t("chatSettings") : modelHelpText).accessibilityLabel(hub.t("chatSettings")).accessibilityValue(modelDisplay.label).accessibilityIdentifier("chat.composer.modelTrigger")
                 .task(id: "\(effectiveHarness)|\(effectiveRawModel)") {
                     guard hub.isConnected,
                           !effectiveHarness.isEmpty,
