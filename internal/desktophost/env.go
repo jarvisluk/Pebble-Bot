@@ -51,6 +51,9 @@ func resolveDefaultDataDir(base string) string {
 	return pebbleDir
 }
 func EnsureConfig(dir string) error {
+	if _, err := os.Stat(filepath.Join(dir, "config", "bots.json")); err == nil {
+		return nil
+	}
 	_, _, err := config.EnsureStarterConfig(dir, harness.PreferredInstalledHarness())
 	return err
 }
@@ -68,8 +71,11 @@ func ShellEnv() {
 		}
 	}
 	if shell != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		out, err := exec.CommandContext(ctx, shell, "-ilc", "printf '\\n__ENV__\\n'; env").Output()
+		// Use a non-interactive login shell (-lc) instead of interactive (-ilc) so
+		// cold start avoids 400ms+ of interactive prompt/plugin init (.zshrc) while
+		// still loading login PATH and proxy exports (.zprofile / /etc/paths).
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		out, err := exec.CommandContext(ctx, shell, "-lc", "printf '\\n__ENV__\\n'; env").Output()
 		cancel()
 		if i := strings.LastIndex(string(out), "__ENV__\n"); err == nil && i >= 0 {
 			for _, kv := range strings.Split(string(out[i+len("__ENV__\n"):]), "\n") {
@@ -80,7 +86,7 @@ func ShellEnv() {
 	}
 	extraBins := []string{"/opt/homebrew/bin", "/usr/local/bin"}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		extraBins = append(extraBins, filepath.Join(home, ".opencode", "bin"), filepath.Join(home, ".local", "bin"), filepath.Join(home, ".npm-global", "bin"))
+		extraBins = append(extraBins, filepath.Join(home, ".opencode", "bin"), filepath.Join(home, ".local", "bin"), filepath.Join(home, ".npm-global", "bin"), filepath.Join(home, ".qoder", "bin"), filepath.Join(home, ".grok", "bin"))
 	}
 	if exe, err := os.Executable(); err == nil {
 		exeDir := filepath.Dir(exe)

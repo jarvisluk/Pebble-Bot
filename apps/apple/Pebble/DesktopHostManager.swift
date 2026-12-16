@@ -34,9 +34,10 @@ final class DesktopHostManager {
     private func startEventStream() {
         sseTask?.cancel(); let base = controlURL; let token = controlToken
         sseTask = Task.detached { [weak self] in
+            var retryMs = 150
             while !Task.isCancelled {
                 do {
-                    guard let url = URL(string: base + "/control/events") else { return }; var req = URLRequest(url: url); req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization"); req.setValue("text/event-stream", forHTTPHeaderField: "Accept"); req.timeoutInterval = 70; let (bytes, resp) = try await hubAPISession.bytes(for: req); guard (resp as? HTTPURLResponse)?.statusCode == 200 else { try? await Task.sleep(for: .milliseconds(600)); continue }; var buf: [UInt8] = []; var eventName = ""; var dataLines: [String] = []
+                    guard let url = URL(string: base + "/control/events") else { return }; var req = URLRequest(url: url); req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization"); req.setValue("text/event-stream", forHTTPHeaderField: "Accept"); req.timeoutInterval = 70; let (bytes, resp) = try await hubAPISession.bytes(for: req); guard (resp as? HTTPURLResponse)?.statusCode == 200 else { try? await Task.sleep(for: .milliseconds(retryMs)); retryMs = min(600, retryMs * 2); continue }; retryMs = 150; var buf: [UInt8] = []; var eventName = ""; var dataLines: [String] = []
                     for try await byte in bytes {
                         if Task.isCancelled { break }; if byte != 10 { buf.append(byte); continue }; var line = String(decoding: buf, as: UTF8.self); buf.removeAll(keepingCapacity: true); if line.hasSuffix("\r") { line.removeLast() }
                         if line.isEmpty {
@@ -44,7 +45,7 @@ final class DesktopHostManager {
                         } else if line.hasPrefix(":") { continue } else if line.hasPrefix("event:") { eventName = String(line.dropFirst(6)).trimmingCharacters(in: .whitespaces) } else if line.hasPrefix("data:") { dataLines.append(String(line.dropFirst(5).drop(while: { $0 == " " }))) }
                     }
                 } catch { if Task.isCancelled { return } }
-                try? await Task.sleep(for: .milliseconds(600))
+                try? await Task.sleep(for: .milliseconds(retryMs)); retryMs = min(600, retryMs * 2)
             }
         }
     }

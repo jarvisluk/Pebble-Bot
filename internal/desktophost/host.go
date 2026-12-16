@@ -161,14 +161,14 @@ func (h *Host) WarmupCaches() {
 	defer cancel()
 	var wg sync.WaitGroup
 	for _, id := range []string{"opencode", "codebuddy", "qoder", "codex", "claude", "grok", "trae", "pi", "dsh", "agy"} {
-		if ok, _ := harness.DetectHarness(id); ok {
-			k := id
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+		k := id
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if ok, _ := harness.DetectHarnessCached(k); ok {
 				_, _ = harness.DetectHarnessAuthCached(wctx, k)
-			}()
-		}
+			}
+		}()
 	}
 	wg.Wait()
 }
