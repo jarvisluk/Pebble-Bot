@@ -33,15 +33,19 @@ int bh_clipboard_get_text(size_t max_bytes, char **out_buf, size_t *out_len) {
         if (!utf8 || [utf8 length] == 0) {
             return 0;
         }
+        const unsigned char *raw = (const unsigned char *)[utf8 bytes];
         size_t len = (size_t)[utf8 length];
         if (max_bytes > 0 && len > max_bytes) {
             len = max_bytes;
+            while (len > 0 && (raw[len] & 0xC0) == 0x80) {
+                len--;
+            }
         }
         char *buf = (char *)malloc(len + 1);
         if (!buf) {
             return -1;
         }
-        memcpy(buf, [utf8 bytes], len);
+        memcpy(buf, raw, len);
         buf[len] = '\0';
         *out_buf = buf;
         *out_len = len;

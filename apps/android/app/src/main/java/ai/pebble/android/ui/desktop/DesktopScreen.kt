@@ -42,9 +42,16 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
     LaunchedEffect(Unit) { runCatching { store.refreshDesktopTargets() } }
     var lastObservedActiveDesktopTarget by remember { mutableStateOf(store.activeDesktopTarget.target) }
     LaunchedEffect(standalone, store.activeDesktopTarget.target, hasBoundTarget) { val observed = store.activeDesktopTarget.target; if (observed == lastObservedActiveDesktopTarget) return@LaunchedEffect; lastObservedActiveDesktopTarget = observed; if (standalone || hasBoundTarget || activeTakeover != null) return@LaunchedEffect; val next = observed.ifEmpty { "local" }; if (target != next) target = next }
-    val lifecycleOwner = LocalLifecycleOwner.current; var isStarted by remember(lifecycleOwner) { mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
+    val lifecycleOwner = LocalLifecycleOwner.current; var isStarted by remember(lifecycleOwner) { mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }; var lifecyclePauseSeq by remember { mutableIntStateOf(0) }
     DisposableEffect(lifecycleOwner) {
-        val obs = LifecycleEventObserver { _, _ -> isStarted = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) }; lifecycleOwner.lifecycle.addObserver(obs)
+        val obs = LifecycleEventObserver { _, event ->
+            isStarted = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                lifecyclePauseSeq += 1
+                controlClient.sendBlur()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
     LaunchedEffect(target, store.baseURL) { val next = target.ifEmpty { "local" }; val ladder = buildDesktopLadder(store, next); currentLadder = ladder; val cached = router.desktopStream.cachedFallback(next); fallbackBitmap = cached?.first; frameFps = 0; frameBitrateKbps = 0; streamConnected = false; streamFps = 0; streamBitrateKbps = 0; activeCodecLabel = ""; legacyInputError = ""; legacyInputErrorCode = ""; legacyControlHolderName = ""; desktopOwnerClientName = ""; streamMeta = cached?.second; readyReconnectAttemptId = 0L; if (activeKind == StageKind.DESKTOP && isStarted) { val opened = fsm.resetLadder(ladder, SystemClock.elapsedRealtime()); syncFsm(if (streaming) opened else fsm.pause()) } else { fsm.resetLadder(ladder, SystemClock.elapsedRealtime()); syncFsm(fsm.disconnect()) } }
@@ -138,9 +145,10 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
         if (controlClient.connected) { controlClient.sendDiscreteInput(DesktopControlInputEvent(kind = "key", key = keyName, code = codeName, shift = modifiers.shift, ctrl = modifiers.ctrl, alt = modifiers.alt, meta = modifiers.meta)); if (isCopyOrCut) { scope.launch { delay(180L); if (controlClient.connected) { controlClient.sendClipboardGet() } } } } else { val payload = LinkedHashMap<String, Any?>(); payload["kind"] = "key"; payload["key"] = keyName; if (codeName.isNotEmpty()) payload["code"] = codeName; if (modifiers.shift) payload["shift"] = true; if (modifiers.ctrl) payload["ctrl"] = true; if (modifiers.alt) payload["alt"] = true; if (modifiers.meta) payload["meta"] = true; sendLegacyInput(payload) }
     }
     fun sendText() { if (draft.isEmpty()) return; val txt = draft; draft = ""; if (controlClient.connected) { controlClient.sendDiscreteInput(DesktopControlInputEvent(kind = "text", text = txt)) } else { sendLegacyInput(mapOf("kind" to "type", "text" to txt)) } }
-    fun pasteLocalClipboard(context: Context) { val cm = context.getSystemService(ClipboardManager::class.java); val clipText = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty(); if (clipText.isEmpty()) { localHintText = store.t("clipboardEmpty"); return }; if (controlClient.connected) { controlClient.sendClipboardSet(clipText); controlClient.sendDiscreteInput(DesktopControlInputEvent(kind = "text", text = clipText)) } else { sendLegacyInput(mapOf("kind" to "type", "text" to clipText)) } }
+    fun pasteLocalClipboard(context: Context) { val cm = context.getSystemService(ClipboardManager::class.java); val clipText = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty(); if (clipText.isEmpty()) { localHintText = store.t("clipboardEmpty"); return }; if (controlClient.connected) { controlClient.sendClipboardSet(clipText); controlClient.sendDiscreteInput(DesktopControlInputEvent(kind = "text", text = clipText)); localHintText = store.t("deskClipboardSynced") } else { sendLegacyInput(mapOf("kind" to "type", "text" to clipText)) } }
+    fun pullRemoteClipboard() { if (controlClient.connected) { controlClient.sendClipboardGet() } }
     fun retryDesktopConnect() { legacyInputError = ""; legacyInputErrorCode = ""; legacyControlHolderName = ""; fallbackBitmap = null; activeCodecLabel = ""; readyReconnectAttemptId = 0L; streaming = true; val ladder = buildDesktopLadder(store, target); currentLadder = ladder; syncFsm(fsm.resetLadder(ladder, SystemClock.elapsedRealtime())); retrySeq += 1; if (useV2Control && !controlClient.connected) { controlClient.reconnectNow() } }
-    LaunchedEffect(controlClient.lastClipboardSeq) { if (controlClient.lastClipboardSeq > 0L && controlClient.lastClipboardText.isNotEmpty()) { copyToClipboard(clipboardView.context, controlClient.lastClipboardText) } }
+    LaunchedEffect(controlClient.lastClipboardSeq) { if (controlClient.lastClipboardSeq > 0L && controlClient.lastClipboardText.isNotEmpty()) { copyToClipboard(clipboardView.context, controlClient.lastClipboardText); localHintText = store.t("deskClipboardSynced") } }
     val effectiveMeta = streamMeta ?: controlClient.displayMetrics?.toStreamMeta(); val videoActive = activeKind == StageKind.DESKTOP &&
         isStarted &&
         streaming &&
@@ -373,6 +381,7 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                                     isFullscreen = deskFullscreen,
                                     isCompact = !isWide,
                                     streaming = streaming,
+                                    lifecyclePauseSeq = lifecyclePauseSeq,
                                     onToggleStreaming = { streaming = !streaming },
                                     onToggleText = { if (showText) { lastKeyboardClosedMs = SystemClock.elapsedRealtime(); showText = false } else { showText = true } },
                                     onToggleInputMode = ::toggleInputMode,
@@ -391,6 +400,8 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                                     onSendText = ::sendText,
                                     onSendKeyEvent = ::sendKeyEvent,
                                     onPasteClipboard = { pasteLocalClipboard(hostView.context) },
+                                    onPullClipboard = ::pullRemoteClipboard,
+                                    onReleaseAndBlur = { releaseEvents -> controlClient.releaseAndBlur(releaseEvents) },
                                     onSendControlMove = { ev -> controlClient.sendMove(ev) },
                                     onSendControlEvent = { ev -> controlClient.sendDiscreteInput(ev) },
                                     onSendLegacyInput = ::sendLegacyInput,

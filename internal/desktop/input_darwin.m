@@ -1,5 +1,6 @@
 //go:build darwin && cgo
 
+#import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreFoundation/CoreFoundation.h>
@@ -77,12 +78,14 @@ int bh_input_focused_editable(void) {
     CFRelease(focusedRef);
     return editable;
 }
-int bh_input_mouse(int action, double x, double y, int button, int clickCount, uint64_t flags) {
+int bh_input_mouse(int action, double x, double y, int button, int clickCount, int64_t eventNumber, int64_t deltaX, int64_t deltaY, uint64_t flags) {
     CGMouseButton cgBtn = kCGMouseButtonLeft;
     if (button == BH_BTN_RIGHT) {
         cgBtn = kCGMouseButtonRight;
     } else if (button == BH_BTN_MIDDLE) {
         cgBtn = kCGMouseButtonCenter;
+    } else if (button >= BH_BTN_BACK) {
+        cgBtn = (CGMouseButton)button;
     }
     CGEventType evType = kCGEventMouseMoved;
     switch (action) {
@@ -92,7 +95,7 @@ int bh_input_mouse(int action, double x, double y, int button, int clickCount, u
     case BH_MOUSE_DOWN:
         if (button == BH_BTN_RIGHT) {
             evType = kCGEventRightMouseDown;
-        } else if (button == BH_BTN_MIDDLE) {
+        } else if (button >= BH_BTN_MIDDLE) {
             evType = kCGEventOtherMouseDown;
         } else {
             evType = kCGEventLeftMouseDown;
@@ -101,7 +104,7 @@ int bh_input_mouse(int action, double x, double y, int button, int clickCount, u
     case BH_MOUSE_UP:
         if (button == BH_BTN_RIGHT) {
             evType = kCGEventRightMouseUp;
-        } else if (button == BH_BTN_MIDDLE) {
+        } else if (button >= BH_BTN_MIDDLE) {
             evType = kCGEventOtherMouseUp;
         } else {
             evType = kCGEventLeftMouseUp;
@@ -110,7 +113,7 @@ int bh_input_mouse(int action, double x, double y, int button, int clickCount, u
     case BH_MOUSE_DRAG:
         if (button == BH_BTN_RIGHT) {
             evType = kCGEventRightMouseDragged;
-        } else if (button == BH_BTN_MIDDLE) {
+        } else if (button >= BH_BTN_MIDDLE) {
             evType = kCGEventOtherMouseDragged;
         } else {
             evType = kCGEventLeftMouseDragged;
@@ -125,8 +128,18 @@ int bh_input_mouse(int action, double x, double y, int button, int clickCount, u
         if (src) CFRelease(src);
         return -1;
     }
-    if (clickCount > 0 && (action == BH_MOUSE_DOWN || action == BH_MOUSE_UP)) {
+    if (button >= BH_BTN_MIDDLE && action != BH_MOUSE_MOVE) {
+        CGEventSetIntegerValueField(ev, kCGMouseEventButtonNumber, (int64_t)button);
+    }
+    if (clickCount > 0 && (action == BH_MOUSE_DOWN || action == BH_MOUSE_UP || action == BH_MOUSE_DRAG)) {
         CGEventSetIntegerValueField(ev, kCGMouseEventClickState, (int64_t)clickCount);
+    }
+    if (eventNumber > 0 && (action == BH_MOUSE_DOWN || action == BH_MOUSE_DRAG || action == BH_MOUSE_UP)) {
+        CGEventSetIntegerValueField(ev, kCGMouseEventNumber, eventNumber);
+    }
+    if ((action == BH_MOUSE_MOVE || action == BH_MOUSE_DRAG) && (deltaX != 0 || deltaY != 0)) {
+        CGEventSetIntegerValueField(ev, kCGMouseEventDeltaX, deltaX);
+        CGEventSetIntegerValueField(ev, kCGMouseEventDeltaY, deltaY);
     }
     if (flags != 0) {
         CGEventSetFlags(ev, (CGEventFlags)flags);
@@ -136,9 +149,10 @@ int bh_input_mouse(int action, double x, double y, int button, int clickCount, u
     if (src) CFRelease(src);
     return 0;
 }
-int bh_input_scroll(int32_t dx, int32_t dy, uint64_t flags) {
+int bh_input_scroll(int32_t dx, int32_t dy, int unit, uint64_t flags) {
+    CGScrollEventUnit cgUnit = (unit == BH_SCROLL_UNIT_LINE) ? kCGScrollEventUnitLine : kCGScrollEventUnitPixel;
     CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
-    CGEventRef ev = CGEventCreateScrollWheelEvent2(src, kCGScrollEventUnitPixel, 2, dy, dx, 0);
+    CGEventRef ev = CGEventCreateScrollWheelEvent2(src, cgUnit, 2, dy, dx, 0);
     if (!ev) {
         if (src) CFRelease(src);
         return -1;
@@ -177,6 +191,29 @@ int bh_input_flags_changed(uint16_t keyCode, uint64_t flags) {
     CFRelease(ev);
     if (src) CFRelease(src);
     return 0;
+}
+int bh_input_media_key(int mediaKeyType, int keyDown, uint64_t flags) {
+    @autoreleasepool {
+        NSInteger data1 = ((NSInteger)mediaKeyType << 16) | ((keyDown ? 0x0A : 0x0B) << 8);
+        NSEvent *nsEv = [NSEvent otherEventWithType:NSEventTypeSystemDefined
+                                           location:NSZeroPoint
+                                      modifierFlags:(NSEventModifierFlags)flags
+                                          timestamp:0
+                                       windowNumber:0
+                                            context:nil
+                                            subtype:8
+                                              data1:data1
+                                              data2:-1];
+        if (!nsEv) {
+            return -1;
+        }
+        CGEventRef cgEv = [nsEv CGEvent];
+        if (!cgEv) {
+            return -1;
+        }
+        CGEventPost(kCGHIDEventTap, cgEv);
+        return 0;
+    }
 }
 int bh_input_unicode(const uint16_t *units, int count) {
     if (!units || count <= 0) {

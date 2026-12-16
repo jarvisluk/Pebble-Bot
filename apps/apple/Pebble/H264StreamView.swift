@@ -78,7 +78,7 @@ final class SampleBufferCanvasNSView: NSView {
             if (oldValue == nil) != (onInput == nil) { syncTrackingArea() }
         }
     }
-    var onBlur: (() -> Void)?; var onFocus: (() -> Void)?; var onReadOnlyTap: (() -> Void)?; var readOnlyLabel: String?; var captureShortcuts: Bool = true; var suppressStandaloneCommand: Bool = false
+    var onBlur: (() -> Void)?; var onFocus: (() -> Void)?; var onReadOnlyTap: (() -> Void)?; var onMagnify: ((CGFloat, CGPoint, Bool) -> Void)?; var readOnlyLabel: String?; var captureShortcuts: Bool = true; var suppressStandaloneCommand: Bool = false
     var isInputActive: Bool = true {
         didSet {
             guard oldValue != isInputActive else { return }
@@ -98,16 +98,44 @@ final class SampleBufferCanvasNSView: NSView {
         }
     }
     private var trackingAreaRef: NSTrackingArea?
-    private var lastMoveSent = Date.distantPast; private var heldButtons: Set<String> = []; private var heldKeyCodes: [UInt16: (key: String, code: String)] = [:]
+    private var moveCoalescer = DesktopPointerMoveCoalescer<[String: Any]>(minInterval: 0.016)
+    private var pendingMoveWorkItem: DispatchWorkItem?
+    private var lastSentMovePoint: DesktopMappedPoint?
+    private var heldButtons: Set<String> = []; private var heldKeyCodes: [UInt16: (key: String, code: String)] = [:]
     private var heldModifiers: NSEvent.ModifierFlags = []; private var lastMappedPoint: DesktopMappedPoint?
     private var scrollAccumulator = DesktopMacScrollAccumulator()
     private var markedTextStorage = NSMutableAttributedString(); private var markedSelectedRange = NSRange(location: NSNotFound, length: 0)
+    private var windowResignObserver: NSObjectProtocol?
+    private var appResignObserver: NSObjectProtocol?
+    deinit {
+        if let windowResignObserver { NotificationCenter.default.removeObserver(windowResignObserver) }
+        if let appResignObserver { NotificationCenter.default.removeObserver(appResignObserver) }
+        pendingMoveWorkItem?.cancel()
+    }
     var cornerRadius: CGFloat = 0 {
         didSet {
             guard oldValue != cornerRadius else { return }; applyCornerRadius()
         }
     }
-    override init(frame frameRect: NSRect) { super.init(frame: frameRect); wantsLayer = true; layer?.backgroundColor = NSColor.black.cgColor; displayLayer.videoGravity = .resizeAspect; layer?.addSublayer(displayLayer); setContentCompressionResistancePriority(.defaultLow, for: .horizontal); setContentCompressionResistancePriority(.defaultLow, for: .vertical) }; required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }; private func applyCornerRadius() { CATransaction.begin(); CATransaction.setDisableActions(true); layer?.cornerRadius = cornerRadius; layer?.masksToBounds = cornerRadius > 0; displayLayer.cornerRadius = cornerRadius; displayLayer.masksToBounds = cornerRadius > 0; CATransaction.commit() }; override var isFlipped: Bool { true }; override var acceptsFirstResponder: Bool { isInputActive && !isHidden && onInput != nil }; override func isAccessibilityElement() -> Bool { !isHidden && !isInputActive && onReadOnlyTap != nil }; override func accessibilityRole() -> NSAccessibility.Role? { (!isHidden && !isInputActive && onReadOnlyTap != nil) ? .button : super.accessibilityRole() }; override func accessibilityLabel() -> String? { (!isHidden && !isInputActive && onReadOnlyTap != nil) ? (readOnlyLabel ?? "View only") : super.accessibilityLabel() }; override func accessibilityIdentifier() -> String { (!isHidden && !isInputActive && onReadOnlyTap != nil) ? "desktop-readonly-canvas" : super.accessibilityIdentifier() }
+    override init(frame frameRect: NSRect) { super.init(frame: frameRect); wantsLayer = true; layer?.backgroundColor = NSColor.black.cgColor; displayLayer.videoGravity = .resizeAspect; layer?.addSublayer(displayLayer); setContentCompressionResistancePriority(.defaultLow, for: .horizontal); setContentCompressionResistancePriority(.defaultLow, for: .vertical) }; required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }; private func applyCornerRadius() { CATransaction.begin(); CATransaction.setDisableActions(true); layer?.cornerRadius = cornerRadius; layer?.masksToBounds = cornerRadius > 0; displayLayer.cornerRadius = cornerRadius; displayLayer.masksToBounds = cornerRadius > 0; CATransaction.commit() }; override var isFlipped: Bool { true }; override var acceptsFirstResponder: Bool { isInputActive && !isHidden && onInput != nil }; override func acceptsFirstMouse(for event: NSEvent?) -> Bool { isInputActive && !isHidden && onInput != nil }; override func isAccessibilityElement() -> Bool { !isHidden && !isInputActive && onReadOnlyTap != nil }; override func accessibilityRole() -> NSAccessibility.Role? { (!isHidden && !isInputActive && onReadOnlyTap != nil) ? .button : super.accessibilityRole() }; override func accessibilityLabel() -> String? { (!isHidden && !isInputActive && onReadOnlyTap != nil) ? (readOnlyLabel ?? "View only") : super.accessibilityLabel() }; override func accessibilityIdentifier() -> String { (!isHidden && !isInputActive && onReadOnlyTap != nil) ? "desktop-readonly-canvas" : super.accessibilityIdentifier() }
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if let windowResignObserver { NotificationCenter.default.removeObserver(windowResignObserver); self.windowResignObserver = nil }
+        if newWindow == nil { releaseHeldInputs() }
+        super.viewWillMove(toWindow: newWindow)
+    }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if appResignObserver == nil {
+            appResignObserver = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.releaseHeldInputs() }
+            }
+        }
+        if let win = window {
+            windowResignObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: win, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.releaseHeldInputs() }
+            }
+        }
+    }
     override func accessibilityPerformPress() -> Bool {
         guard !isHidden, !isInputActive, let tap = onReadOnlyTap else { return super.accessibilityPerformPress() }; tap(); return true
     }
@@ -116,10 +144,54 @@ final class SampleBufferCanvasNSView: NSView {
         if let trackingAreaRef { removeTrackingArea(trackingAreaRef); self.trackingAreaRef = nil }; guard isInputActive, !isHidden, onInput != nil else { return }; let area = NSTrackingArea(rect: bounds, options: [.activeInKeyWindow, .mouseMoved, .inVisibleRect], owner: self, userInfo: nil); addTrackingArea(area); trackingAreaRef = area
     }
     override func updateTrackingAreas() { super.updateTrackingAreas(); syncTrackingArea() }; private func mapped(_ event: NSEvent, clamp: Bool = false) -> DesktopMappedPoint? { let pt = convert(event.locationInWindow, from: nil); return mapPoint?(pt, bounds.size, clamp) }
-    private func pointerPayload(kind: String, pt: DesktopMappedPoint, button: String? = nil, clickCount: Int? = nil) -> [String: Any] {
-        var ev: [String: Any] = ["kind": kind, "nx": pt.nx, "ny": pt.ny, "x": pt.x, "y": pt.y]; if let button { ev["button"] = button }; if let clickCount, clickCount > 0 { ev["clickCount"] = clickCount }; return ev
+    private func pointerPayload(kind: String, pt: DesktopMappedPoint, button: String? = nil, clickCount: Int? = nil, modifiers: NSEvent.ModifierFlags? = nil) -> [String: Any] {
+        var ev: [String: Any] = ["kind": kind, "nx": pt.nx, "ny": pt.ny, "x": pt.x, "y": pt.y]
+        if let button { ev["button"] = button }
+        if let clickCount, clickCount > 0 { ev["clickCount"] = clickCount }
+        if let modifiers {
+            for (k, v) in modifierDictionary(modifiers) { ev[k] = v }
+        }
+        return ev
+    }
+    private func cancelPendingMove() {
+        pendingMoveWorkItem?.cancel()
+        pendingMoveWorkItem = nil
+        moveCoalescer.clearPending()
+    }
+    private func flushPendingMove(now: TimeInterval = CACurrentMediaTime()) {
+        pendingMoveWorkItem?.cancel()
+        pendingMoveWorkItem = nil
+        guard isInputActive, !isHidden, let payload = moveCoalescer.flush(now: now) else {
+            moveCoalescer.clearPending()
+            return
+        }
+        if let x = payload["x"] as? Double, let y = payload["y"] as? Double, let nx = payload["nx"] as? Double, let ny = payload["ny"] as? Double {
+            lastSentMovePoint = DesktopMappedPoint(x: x, y: y, nx: nx, ny: ny)
+        }
+        onInput?(payload)
+    }
+    private func emitMoveThrottled(pt: DesktopMappedPoint, modifiers: NSEvent.ModifierFlags) {
+        let now = CACurrentMediaTime()
+        let payload = pointerPayload(kind: "move", pt: pt, modifiers: modifiers)
+        lastMappedPoint = pt
+        if let immediate = moveCoalescer.enqueue(payload, now: now) {
+            pendingMoveWorkItem?.cancel()
+            pendingMoveWorkItem = nil
+            lastSentMovePoint = pt
+            onInput?(immediate)
+            return
+        }
+        if pendingMoveWorkItem == nil {
+            let delay = moveCoalescer.nextFlushDelay(now: now)
+            let item = DispatchWorkItem { [weak self] in self?.flushPendingMove() }
+            pendingMoveWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+        }
     }
     private func releaseHeldInputs() {
+        cancelPendingMove()
+        moveCoalescer.reset()
+        lastSentMovePoint = nil
         scrollAccumulator.reset()
         if hasMarkedText() { unmarkText(); inputContext?.discardMarkedText() }; let hadButtons = !heldButtons.isEmpty; let hadKeys = !heldKeyCodes.isEmpty; let hadMods = !heldModifiers.isEmpty
         if hadButtons {
@@ -143,35 +215,58 @@ final class SampleBufferCanvasNSView: NSView {
         let ok = super.becomeFirstResponder(); if ok, isInputActive, !isHidden { onFocus?() }; return ok
     }
     override func resignFirstResponder() -> Bool { releaseHeldInputs(); onBlur?(); return super.resignFirstResponder() }
+    private func handleMouseDown(event: NSEvent, button: String, notifyReadOnly: Bool) {
+        guard !isHidden else { return }
+        if !isInputActive {
+            if notifyReadOnly { onReadOnlyTap?() }
+            return
+        }
+        window?.makeFirstResponder(self)
+        cancelPendingMove()
+        moveCoalescer.reset()
+        guard let pt = mapped(event, clamp: false) else { return }
+        heldButtons.insert(button)
+        lastMappedPoint = pt
+        lastSentMovePoint = pt
+        onInput?(pointerPayload(kind: "down", pt: pt, button: button, clickCount: max(1, event.clickCount), modifiers: event.modifierFlags))
+    }
+    private func handleMouseDragged(event: NSEvent, button: String) {
+        guard isInputActive, !isHidden else { return }
+        guard let pt = mapped(event, clamp: heldButtons.contains(button)) else { return }
+        emitMoveThrottled(pt: pt, modifiers: event.modifierFlags)
+    }
+    private func handleMouseUp(event: NSEvent, button: String) {
+        guard isInputActive, !isHidden else { return }
+        let wasHeld = heldButtons.remove(button) != nil
+        flushPendingMove()
+        guard let pt = mapped(event, clamp: wasHeld) ?? (wasHeld ? lastMappedPoint : nil) else { return }
+        if wasHeld, let prev = lastSentMovePoint, (abs(prev.nx - pt.nx) > 0.0005 || abs(prev.ny - pt.ny) > 0.0005) {
+            onInput?(pointerPayload(kind: "move", pt: pt, modifiers: event.modifierFlags))
+        }
+        lastMappedPoint = pt
+        lastSentMovePoint = pt
+        onInput?(pointerPayload(kind: "up", pt: pt, button: button, clickCount: max(1, event.clickCount), modifiers: event.modifierFlags))
+    }
     override func mouseMoved(with event: NSEvent) {
-        guard isInputActive, !isHidden else { return }; guard Date().timeIntervalSince(lastMoveSent) >= 0.016, let pt = mapped(event, clamp: false) else { return }; lastMoveSent = Date(); lastMappedPoint = pt; onInput?(pointerPayload(kind: "move", pt: pt))
+        guard isInputActive, !isHidden else { return }
+        guard let pt = mapped(event, clamp: false) else { return }
+        emitMoveThrottled(pt: pt, modifiers: event.modifierFlags)
     }
-    override func mouseDown(with event: NSEvent) {
-        guard !isHidden else { return }; if !isInputActive { onReadOnlyTap?(); return }; window?.makeFirstResponder(self); guard let pt = mapped(event, clamp: false) else { return }; heldButtons.insert("left"); lastMappedPoint = pt; onInput?(pointerPayload(kind: "down", pt: pt, button: "left", clickCount: max(1, event.clickCount)))
-    }
-    override func mouseDragged(with event: NSEvent) {
-        guard isInputActive, !isHidden else { return }; guard Date().timeIntervalSince(lastMoveSent) >= 0.016, let pt = mapped(event, clamp: heldButtons.contains("left")) else { return }; lastMoveSent = Date(); lastMappedPoint = pt; onInput?(pointerPayload(kind: "move", pt: pt))
-    }
-    override func mouseUp(with event: NSEvent) {
-        guard isInputActive, !isHidden else { return }; let wasHeld = heldButtons.remove("left") != nil; guard let pt = mapped(event, clamp: wasHeld) ?? (wasHeld ? lastMappedPoint : nil) else { return }; lastMappedPoint = pt; onInput?(pointerPayload(kind: "up", pt: pt, button: "left"))
-    }
-    override func rightMouseDown(with event: NSEvent) {
-        guard !isHidden else { return }; if !isInputActive { onReadOnlyTap?(); return }; window?.makeFirstResponder(self); guard let pt = mapped(event, clamp: false) else { return }; heldButtons.insert("right"); lastMappedPoint = pt; onInput?(pointerPayload(kind: "down", pt: pt, button: "right", clickCount: max(1, event.clickCount)))
-    }
-    override func rightMouseDragged(with event: NSEvent) {
-        guard isInputActive, !isHidden else { return }; guard Date().timeIntervalSince(lastMoveSent) >= 0.016, let pt = mapped(event, clamp: heldButtons.contains("right")) else { return }; lastMoveSent = Date(); lastMappedPoint = pt; onInput?(pointerPayload(kind: "move", pt: pt))
-    }
-    override func rightMouseUp(with event: NSEvent) {
-        guard isInputActive, !isHidden else { return }; let wasHeld = heldButtons.remove("right") != nil; guard let pt = mapped(event, clamp: wasHeld) ?? (wasHeld ? lastMappedPoint : nil) else { return }; lastMappedPoint = pt; onInput?(pointerPayload(kind: "up", pt: pt, button: "right"))
-    }
-    override func otherMouseDown(with event: NSEvent) {
-        guard isInputActive, !isHidden else { return }; window?.makeFirstResponder(self); guard let pt = mapped(event, clamp: false) else { return }; heldButtons.insert("middle"); lastMappedPoint = pt; onInput?(pointerPayload(kind: "down", pt: pt, button: "middle", clickCount: max(1, event.clickCount)))
-    }
-    override func otherMouseDragged(with event: NSEvent) {
-        guard isInputActive, !isHidden else { return }; guard Date().timeIntervalSince(lastMoveSent) >= 0.016, let pt = mapped(event, clamp: heldButtons.contains("middle")) else { return }; lastMoveSent = Date(); lastMappedPoint = pt; onInput?(pointerPayload(kind: "move", pt: pt))
-    }
-    override func otherMouseUp(with event: NSEvent) {
-        guard isInputActive, !isHidden else { return }; let wasHeld = heldButtons.remove("middle") != nil; guard let pt = mapped(event, clamp: wasHeld) ?? (wasHeld ? lastMappedPoint : nil) else { return }; lastMappedPoint = pt; onInput?(pointerPayload(kind: "up", pt: pt, button: "middle"))
+    override func mouseDown(with event: NSEvent) { handleMouseDown(event: event, button: "left", notifyReadOnly: true) }
+    override func mouseDragged(with event: NSEvent) { handleMouseDragged(event: event, button: "left") }
+    override func mouseUp(with event: NSEvent) { handleMouseUp(event: event, button: "left") }
+    override func rightMouseDown(with event: NSEvent) { handleMouseDown(event: event, button: "right", notifyReadOnly: true) }
+    override func rightMouseDragged(with event: NSEvent) { handleMouseDragged(event: event, button: "right") }
+    override func rightMouseUp(with event: NSEvent) { handleMouseUp(event: event, button: "right") }
+    override func otherMouseDown(with event: NSEvent) { handleMouseDown(event: event, button: DesktopMacButtonMapper.buttonName(forButtonNumber: event.buttonNumber), notifyReadOnly: false) }
+    override func otherMouseDragged(with event: NSEvent) { handleMouseDragged(event: event, button: DesktopMacButtonMapper.buttonName(forButtonNumber: event.buttonNumber)) }
+    override func otherMouseUp(with event: NSEvent) { handleMouseUp(event: event, button: DesktopMacButtonMapper.buttonName(forButtonNumber: event.buttonNumber)) }
+    override func magnify(with event: NSEvent) {
+        guard !isHidden else { return }
+        let pt = convert(event.locationInWindow, from: nil)
+        let factor = max(0.1, 1.0 + event.magnification)
+        let ended = event.phase == .ended || event.phase == .cancelled
+        onMagnify?(factor, pt, ended)
     }
     override func scrollWheel(with event: NSEvent) {
         guard isInputActive, !isHidden else {
@@ -188,6 +283,7 @@ final class SampleBufferCanvasNSView: NSView {
         }
         guard let delta else { return }
         var payload: [String: Any] = ["kind": "wheel", "dx": delta.dx, "dy": delta.dy]
+        for (k, v) in modifierDictionary(event.modifierFlags) { payload[k] = v }
         let pt = mapped(event, clamp: true)
         if let pt {
             lastMappedPoint = pt
@@ -281,15 +377,15 @@ extension SampleBufferCanvasNSView: NSTextInputClient {
     func characterIndex(for point: NSPoint) -> Int { NSNotFound }
 }
 struct H264DisplayView: NSViewRepresentable {
-    let controller: H264StreamController; var owner: DesktopStreamOwner = .stage; var cornerRadius: CGFloat = 0; var isActive: Bool = true; var captureShortcuts: Bool = true; var suppressStandaloneCommand: Bool = false; var mapPoint: ((CGPoint, CGSize, Bool) -> DesktopMappedPoint?)? = nil; var onInput: (([String: Any]) -> Void)? = nil; var onBlur: (() -> Void)? = nil; var onFocus: (() -> Void)? = nil; var onReadOnlyTap: (() -> Void)? = nil; var readOnlyLabel: String? = nil
+    let controller: H264StreamController; var owner: DesktopStreamOwner = .stage; var cornerRadius: CGFloat = 0; var isActive: Bool = true; var captureShortcuts: Bool = true; var suppressStandaloneCommand: Bool = false; var mapPoint: ((CGPoint, CGSize, Bool) -> DesktopMappedPoint?)? = nil; var onInput: (([String: Any]) -> Void)? = nil; var onBlur: (() -> Void)? = nil; var onFocus: (() -> Void)? = nil; var onReadOnlyTap: (() -> Void)? = nil; var onMagnify: ((CGFloat, CGPoint, Bool) -> Void)? = nil; var readOnlyLabel: String? = nil
     final class Coordinator {
         weak var controller: H264StreamController?
         weak var attachedLayer: AVSampleBufferDisplayLayer?
         var owner: DesktopStreamOwner = .stage
     }
-    func makeCoordinator() -> Coordinator { Coordinator() }; func makeNSView(context: Context) -> SampleBufferCanvasNSView { let v = SampleBufferCanvasNSView(); v.cornerRadius = cornerRadius; v.mapPoint = mapPoint; v.onInput = onInput; v.onBlur = onBlur; v.onFocus = onFocus; v.onReadOnlyTap = onReadOnlyTap; v.readOnlyLabel = readOnlyLabel; v.captureShortcuts = captureShortcuts; v.suppressStandaloneCommand = suppressStandaloneCommand; v.isHidden = !isActive; v.isInputActive = isActive && (onInput != nil); context.coordinator.controller = controller; context.coordinator.owner = owner; context.coordinator.attachedLayer = v.displayLayer; controller.attach(layer: v.displayLayer, owner: owner); return v }
+    func makeCoordinator() -> Coordinator { Coordinator() }; func makeNSView(context: Context) -> SampleBufferCanvasNSView { let v = SampleBufferCanvasNSView(); v.cornerRadius = cornerRadius; v.mapPoint = mapPoint; v.onInput = onInput; v.onBlur = onBlur; v.onFocus = onFocus; v.onReadOnlyTap = onReadOnlyTap; v.onMagnify = onMagnify; v.readOnlyLabel = readOnlyLabel; v.captureShortcuts = captureShortcuts; v.suppressStandaloneCommand = suppressStandaloneCommand; v.isHidden = !isActive; v.isInputActive = isActive && (onInput != nil); context.coordinator.controller = controller; context.coordinator.owner = owner; context.coordinator.attachedLayer = v.displayLayer; controller.attach(layer: v.displayLayer, owner: owner); return v }
     func updateNSView(_ nsView: SampleBufferCanvasNSView, context: Context) {
-        nsView.cornerRadius = cornerRadius; nsView.mapPoint = mapPoint; nsView.onInput = onInput; nsView.onBlur = onBlur; nsView.onFocus = onFocus; nsView.onReadOnlyTap = onReadOnlyTap; nsView.readOnlyLabel = readOnlyLabel; nsView.captureShortcuts = captureShortcuts; nsView.suppressStandaloneCommand = suppressStandaloneCommand; nsView.isHidden = !isActive; nsView.isInputActive = isActive && (onInput != nil); let needsAttach = context.coordinator.controller !== controller || context.coordinator.owner != owner || context.coordinator.attachedLayer !== nsView.displayLayer; if needsAttach { context.coordinator.controller = controller; context.coordinator.owner = owner; context.coordinator.attachedLayer = nsView.displayLayer; controller.attach(layer: nsView.displayLayer, owner: owner) }
+        nsView.cornerRadius = cornerRadius; nsView.mapPoint = mapPoint; nsView.onInput = onInput; nsView.onBlur = onBlur; nsView.onFocus = onFocus; nsView.onReadOnlyTap = onReadOnlyTap; nsView.onMagnify = onMagnify; nsView.readOnlyLabel = readOnlyLabel; nsView.captureShortcuts = captureShortcuts; nsView.suppressStandaloneCommand = suppressStandaloneCommand; nsView.isHidden = !isActive; nsView.isInputActive = isActive && (onInput != nil); let needsAttach = context.coordinator.controller !== controller || context.coordinator.owner != owner || context.coordinator.attachedLayer !== nsView.displayLayer; if needsAttach { context.coordinator.controller = controller; context.coordinator.owner = owner; context.coordinator.attachedLayer = nsView.displayLayer; controller.attach(layer: nsView.displayLayer, owner: owner) }
     }
     static func dismantleNSView(_ nsView: SampleBufferCanvasNSView, coordinator: Coordinator) { nsView.isInputActive = false; coordinator.controller?.detach(layer: nsView.displayLayer, owner: coordinator.owner) }; func sizeThatFits(_ proposal: ProposedViewSize, nsView: SampleBufferCanvasNSView, context: Context) -> CGSize? { CGSize(width: proposal.width ?? 240, height: proposal.height ?? 150) }
 }
@@ -1030,13 +1126,17 @@ struct HubDesktopStageSurface: View {
                     captureShortcuts: captureShortcuts && !readOnly,
                     suppressStandaloneCommand: suppressStandaloneCommand && !readOnly,
                     mapPoint: readOnly ? nil : { pt, size, clamp in
-                        let contentPt = viewport.viewportToContent(pt, boxSize: size)
-                        return mapPoint(contentPt, size, clamp)
+                        return mapPoint(pt, size, clamp)
                     },
                     onInput: readOnly ? nil : onInput,
                     onBlur: readOnly ? nil : onBlur,
                     onFocus: readOnly ? nil : onFocus,
                     onReadOnlyTap: readOnly ? onReadOnlyTap : nil,
+                    onMagnify: { factor, contentPt, ended in
+                        let anchor = viewport.contentToViewport(contentPt, boxSize: boxSize)
+                        let next = viewport.applyingZoom(factor: factor, anchor: anchor, panDelta: .zero, boxSize: boxSize, imageSize: imageSize)
+                        viewport = ended ? next.snappedAfterGesture(boxSize: boxSize, imageSize: imageSize) : next
+                    },
                     readOnlyLabel: readOnly ? readOnlyLabel : nil
                 )
                 #else
@@ -1063,17 +1163,70 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
     }
 }
 @MainActor private final class DesktopTouchControlUIView: UIView {
-    private enum ModeState { case idle; case singleDown(startPt: CGPoint, lastPt: CGPoint, startTime: TimeInterval, armDrag: Bool); case viewportPan(lastPt: CGPoint); case directDrag(lastMapped: DesktopMappedPoint?); case trackpadMove(lastPt: CGPoint); case trackpadDrag(lastPt: CGPoint); case twoFingerPending(startMid: CGPoint, startDist: CGFloat, lastMid: CGPoint, lastDist: CGFloat, startTime: TimeInterval); case pinchPan(lastMid: CGPoint, lastDist: CGFloat); case twoFingerScroll(lastMid: CGPoint); case waitingAllUp }; var isActive: Bool = true; var readOnly: Bool = false; var boxSize: CGSize = .zero; var imageSize: CGSize? = nil; var pointerMode: DesktopPointerMode = .directTouch; var viewportState: DesktopViewportState = DesktopViewportState()
+    private enum ModeState { case idle; case singleDown(startPt: CGPoint, lastPt: CGPoint, startTime: TimeInterval, armDrag: Bool); case viewportPan(lastPt: CGPoint); case directDrag(lastMapped: DesktopMappedPoint?); case indirectDrag(button: String, lastMapped: DesktopMappedPoint?); case trackpadMove(lastPt: CGPoint); case trackpadDrag(lastPt: CGPoint); case twoFingerPending(startMid: CGPoint, startDist: CGFloat, lastMid: CGPoint, lastDist: CGFloat, startTime: TimeInterval); case pinchPan(lastMid: CGPoint, lastDist: CGFloat); case twoFingerScroll(lastMid: CGPoint); case waitingAllUp }
+    var isActive: Bool = true; var readOnly: Bool = false; var boxSize: CGSize = .zero; var imageSize: CGSize? = nil; var pointerMode: DesktopPointerMode = .directTouch; var viewportState: DesktopViewportState = DesktopViewportState()
     var cursorState: DesktopVirtualCursorState = DesktopVirtualCursorState(); var onViewportChange: ((DesktopViewportState) -> Void)?
     var onCursorChange: ((DesktopVirtualCursorState) -> Void)?; var mapPoint: ((CGPoint, CGSize, Bool) -> DesktopMappedPoint?)?; var mapNormalizedPoint: ((Double, Double) -> DesktopMappedPoint?)?; var onInput: (([String: Any]) -> Void)?; var onBlur: (() -> Void)?
     var onReadOnlyTap: (() -> Void)?; var onTapFeedback: ((CGPoint, Bool) -> Void)?; private var activeTouches: [UITouch] = []; private var state: ModeState = .idle
     private var longPressWorkItem: DispatchWorkItem?
-    private var doubleTapTracker = DesktopDoubleTapTracker(); private var lastTrackpadTapAt: TimeInterval = -10; private var lastMoveSentAt: TimeInterval = 0; private var lastTrackpadMoveAt: TimeInterval = 0; private var pendingMovePoint: DesktopMappedPoint? = nil; private var pendingMoveWorkItem: DispatchWorkItem? = nil; private var pendingWheelDx: CGFloat = 0; private var pendingWheelDy: CGFloat = 0; private var lastWheelSentAt: TimeInterval = 0; private var lastWheelAnchor: CGPoint? = nil
+    private var doubleTapTracker = DesktopDoubleTapTracker()
+    private var lastTrackpadTapAt: TimeInterval = -10
+    private var lastDirectTapAt: TimeInterval = -10
+    private var lastDirectTapPoint: CGPoint = .zero
+    private var lastMoveSentAt: TimeInterval = 0; private var lastTrackpadMoveAt: TimeInterval = 0; private var pendingMovePoint: DesktopMappedPoint? = nil; private var pendingMoveWorkItem: DispatchWorkItem? = nil; private var pendingWheelDx: CGFloat = 0; private var pendingWheelDy: CGFloat = 0; private var lastWheelSentAt: TimeInterval = 0; private var lastWheelAnchor: CGPoint? = nil
+    private var lastIndirectScrollTranslation: CGPoint = .zero
+    private var heldHardwareKeys: [UIKeyboardHIDUsage: (key: String, code: String)] = [:]
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+        addGestureRecognizer(hover)
+        let scrollPan = UIPanGestureRecognizer(target: self, action: #selector(handleIndirectScroll(_:)))
+        scrollPan.allowedScrollTypesMask = .all
+        scrollPan.allowedTouchTypes = []
+        addGestureRecognizer(scrollPan)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override var canBecomeFirstResponder: Bool { isActive && !readOnly }
+    @objc private func handleHover(_ gr: UIHoverGestureRecognizer) {
+        guard isActive, !readOnly else { return }
+        guard gr.state == .began || gr.state == .changed else { return }
+        let loc = gr.location(in: self)
+        if let pt = mappedPoint(screenPoint: loc, clamp: false) {
+            emitMoveThrottled(pt, now: CACurrentMediaTime())
+            if pointerMode == .trackpad {
+                var c = cursorState; c.sync(nx: pt.nx, ny: pt.ny); updateCursor(c)
+            }
+        }
+    }
+    @objc private func handleIndirectScroll(_ gr: UIPanGestureRecognizer) {
+        guard isActive, !readOnly else { return }
+        let now = CACurrentMediaTime()
+        switch gr.state {
+        case .began:
+            lastIndirectScrollTranslation = .zero
+        case .changed:
+            let trans = gr.translation(in: self)
+            let dx = trans.x - lastIndirectScrollTranslation.x
+            let dy = trans.y - lastIndirectScrollTranslation.y
+            lastIndirectScrollTranslation = trans
+            queueWheel(dx: dx, dy: dy, anchorScreenPt: gr.location(in: self), now: now)
+        case .ended, .cancelled, .failed:
+            flushPendingWheel(now: now)
+            lastIndirectScrollTranslation = .zero
+        default:
+            break
+        }
+    }
     override func willMove(toWindow newWindow: UIWindow?) {
         super.willMove(toWindow: newWindow); if newWindow == nil { cancelActiveInteraction(notifyBlur: true) }
     }
     func cancelActiveInteraction(notifyBlur: Bool) {
-        cancelLongPressTimer(); cancelPendingMoveFlush(); releaseActiveDragIfNeeded(); pendingWheelDx = 0; pendingWheelDy = 0; lastWheelAnchor = nil; lastTrackpadMoveAt = 0; activeTouches.removeAll(); state = .idle; if notifyBlur { onBlur?() }
+        cancelLongPressTimer(); cancelPendingMoveFlush(); releaseActiveDragIfNeeded(); releaseHeldHardwareKeys(); pendingWheelDx = 0; pendingWheelDy = 0; lastWheelAnchor = nil; lastTrackpadMoveAt = 0; lastIndirectScrollTranslation = .zero; activeTouches.removeAll(); state = .idle; if notifyBlur { onBlur?() }
+    }
+    private func releaseHeldHardwareKeys() {
+        guard !heldHardwareKeys.isEmpty else { return }
+        let keys = heldHardwareKeys; heldHardwareKeys.removeAll()
+        for (_, entry) in keys { onInput?(["kind": "keyup", "key": entry.key, "code": entry.code]) }
     }
     private func currentSize() -> CGSize {
         if bounds.width > 0 && bounds.height > 0 { return bounds.size }; return boxSize
@@ -1081,11 +1234,28 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
     private func mappedPoint(screenPoint: CGPoint, clamp: Bool) -> DesktopMappedPoint? { let size = currentSize(); let contentPt = viewportState.viewportToContent(screenPoint, boxSize: size); return mapPoint?(contentPt, size, clamp) }; private func mappedCursorPoint() -> DesktopMappedPoint? { mapNormalizedPoint?(cursorState.nx, cursorState.ny) }; private func updateViewport(_ next: DesktopViewportState) { viewportState = next; onViewportChange?(next) }; private func updateCursor(_ next: DesktopVirtualCursorState) { cursorState = next; onCursorChange?(next) }; private func cancelLongPressTimer() { longPressWorkItem?.cancel(); longPressWorkItem = nil }
     private func releaseActiveDragIfNeeded() {
         switch state {
-        case .directDrag(let lastMapped): if let pt = lastMapped { emitPointer("up", pt, button: "left") }; case .trackpadDrag: if let pt = mappedCursorPoint() { emitPointer("up", pt, button: "left") }; if cursorState.dragging { var c = cursorState; c.dragging = false; updateCursor(c) }; default: break
+        case .directDrag(let lastMapped): if let pt = lastMapped { emitPointer("up", pt, button: "left") }
+        case .indirectDrag(let button, let lastMapped): if let pt = lastMapped { emitPointer("up", pt, button: button) }
+        case .trackpadDrag: if let pt = mappedCursorPoint() { emitPointer("up", pt, button: "left") }; if cursorState.dragging { var c = cursorState; c.dragging = false; updateCursor(c) }
+        default: break
         }
     }
-    private func emitPointer(_ kind: String, _ pt: DesktopMappedPoint, button: String? = nil, clickCount: Int? = nil) {
-        guard !readOnly else { return }; var body: [String: Any] = ["kind": kind, "nx": pt.nx, "ny": pt.ny, "x": pt.x, "y": pt.y]; if let button { body["button"] = button }; if let clickCount, clickCount > 0 { body["clickCount"] = clickCount }; onInput?(body)
+    private func uiModifierDict(_ flags: UIKeyModifierFlags?) -> [String: Bool] {
+        guard let flags else { return [:] }
+        var out: [String: Bool] = [:]
+        if flags.contains(.shift) { out["shift"] = true }
+        if flags.contains(.control) { out["ctrl"] = true }
+        if flags.contains(.alternate) { out["alt"] = true }
+        if flags.contains(.command) { out["meta"] = true }
+        return out
+    }
+    private func emitPointer(_ kind: String, _ pt: DesktopMappedPoint, button: String? = nil, clickCount: Int? = nil, modifiers: UIKeyModifierFlags? = nil) {
+        guard !readOnly else { return }
+        var body: [String: Any] = ["kind": kind, "nx": pt.nx, "ny": pt.ny, "x": pt.x, "y": pt.y]
+        if let button { body["button"] = button }
+        if let clickCount, clickCount > 0 { body["clickCount"] = clickCount }
+        for (k, v) in uiModifierDict(modifiers) { body[k] = v }
+        onInput?(body)
     }
     private func cancelPendingMoveFlush() {
         pendingMoveWorkItem?.cancel(); pendingMoveWorkItem = nil; pendingMovePoint = nil
@@ -1141,7 +1311,30 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
     }
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard isActive else { return }; for t in touches where !activeTouches.contains(t) { activeTouches.append(t) }; let now = CACurrentMediaTime()
-        if activeTouches.count == 1, let first = activeTouches.first { let pt = first.location(in: self); let armDrag = pointerMode == .trackpad && (now - lastTrackpadTapAt <= DesktopDoubleTapTracker.maxInterval); state = .singleDown(startPt: pt, lastPt: pt, startTime: now, armDrag: armDrag); scheduleLongPress(screenPoint: pt) } else if activeTouches.count >= 2 {
+        if activeTouches.count == 1, let first = activeTouches.first {
+            let pt = first.location(in: self)
+            if first.type == .indirectPointer {
+                if readOnly { onReadOnlyTap?(); state = .waitingAllUp; return }
+                if !isFirstResponder { _ = becomeFirstResponder() }
+                cancelLongPressTimer(); cancelPendingMoveFlush()
+                let button = (event?.buttonMask == .secondary) ? "right" : "left"
+                if let mapped = mappedPoint(screenPoint: pt, clamp: false) {
+                    lastMoveSentAt = 0
+                    emitPointer("down", mapped, button: button, clickCount: max(1, first.tapCount), modifiers: event?.modifierFlags)
+                    var c = cursorState; c.sync(nx: mapped.nx, ny: mapped.ny); updateCursor(c)
+                    state = .indirectDrag(button: button, lastMapped: mapped)
+                } else { state = .waitingAllUp }
+                return
+            }
+            let armDrag: Bool
+            if pointerMode == .trackpad {
+                armDrag = (now - lastTrackpadTapAt <= DesktopDoubleTapTracker.maxInterval)
+            } else {
+                let dist = hypot(pt.x - lastDirectTapPoint.x, pt.y - lastDirectTapPoint.y)
+                armDrag = (now - lastDirectTapAt <= DesktopDoubleTapTracker.maxInterval) && dist <= DesktopDoubleTapTracker.maxDistance
+            }
+            state = .singleDown(startPt: pt, lastPt: pt, startTime: now, armDrag: armDrag); scheduleLongPress(screenPoint: pt)
+        } else if activeTouches.count >= 2 {
             cancelLongPressTimer(); flushPendingMove(now: now); releaseActiveDragIfNeeded()
             if let geom = twoFingerGeometry() {
                 switch state { case .pinchPan: state = .pinchPan(lastMid: geom.mid, lastDist: geom.dist); case .twoFingerScroll: state = .twoFingerScroll(lastMid: geom.mid); default: state = .twoFingerPending(startMid: geom.mid, startDist: geom.dist, lastMid: geom.mid, lastDist: geom.dist, startTime: now) }
@@ -1163,15 +1356,24 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
         }
         guard activeTouches.count == 1, let first = activeTouches.first else { return }; let loc = first.location(in: self)
         switch state {
+        case .indirectDrag(let button, let prevMapped):
+            if let curMapped = mappedPoint(screenPoint: loc, clamp: true) {
+                emitMoveThrottled(curMapped, now: now)
+                state = .indirectDrag(button: button, lastMapped: curMapped)
+            } else {
+                state = .indirectDrag(button: button, lastMapped: prevMapped)
+            }
         case .singleDown(let startPt, let lastPt, let startTime, let armDrag):
             let dist = hypot(loc.x - startPt.x, loc.y - startPt.y); let threshold: CGFloat = pointerMode == .trackpad ? 6 : 10
             if dist >= threshold {
                 cancelLongPressTimer()
                 if pointerMode == .directTouch {
-                    switch DesktopSingleFingerGesture.classifyDirectMove(isZoomed: viewportState.isZoomed, readOnly: readOnly, longPressDragActive: false) {
+                    switch DesktopSingleFingerGesture.classifyDirectMove(isZoomed: viewportState.isZoomed, readOnly: readOnly, longPressDragActive: false, armDrag: armDrag) {
                     case .viewportPan: let panDelta = CGSize(width: loc.x - lastPt.x, height: loc.y - lastPt.y); updateViewport(viewportState.applyingPan(delta: panDelta, boxSize: size, imageSize: imageSize)); state = .viewportPan(lastPt: loc)
                     case .mouseDrag:
                         if let startMapped = mappedPoint(screenPoint: startPt, clamp: false) {
+                            if armDrag { platformTriggerDesktopHaptic(.dragStart) }
+                            lastMoveSentAt = 0
                             emitPointer("down", startMapped, button: "left", clickCount: 1); state = .directDrag(lastMapped: startMapped); if let curMapped = mappedPoint(screenPoint: loc, clamp: true) { emitMoveThrottled(curMapped, now: now); state = .directDrag(lastMapped: curMapped) }
                         } else { state = .waitingAllUp }
                     case .ignore: state = .waitingAllUp
@@ -1180,7 +1382,9 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
                     if readOnly {
                         if viewportState.isZoomed { let panDelta = CGSize(width: loc.x - lastPt.x, height: loc.y - lastPt.y); updateViewport(viewportState.applyingPan(delta: panDelta, boxSize: size, imageSize: imageSize)); state = .viewportPan(lastPt: loc) } else { state = .waitingAllUp }; return
                     }
-                    if armDrag, let curPt = mappedCursorPoint() { platformTriggerDesktopHaptic(.dragStart); var c = cursorState; c.dragging = true; updateCursor(c); emitPointer("down", curPt, button: "left", clickCount: 1); lastTrackpadMoveAt = now; state = .trackpadDrag(lastPt: loc) } else { lastTrackpadMoveAt = startTime; state = .trackpadMove(lastPt: loc); applyTrackpadMove(from: startPt, to: loc, size: size, now: now, isDrag: false) }
+                    if armDrag, let curPt = mappedCursorPoint() {
+                        platformTriggerDesktopHaptic(.dragStart); var c = cursorState; c.dragging = true; updateCursor(c); lastMoveSentAt = 0; emitPointer("down", curPt, button: "left", clickCount: 1); lastTrackpadMoveAt = startTime; state = .trackpadDrag(lastPt: loc); applyTrackpadMove(from: startPt, to: loc, size: size, now: now, isDrag: true)
+                    } else { lastTrackpadMoveAt = startTime; state = .trackpadMove(lastPt: loc); applyTrackpadMove(from: startPt, to: loc, size: size, now: now, isDrag: false) }
                 }
             } else { state = .singleDown(startPt: startPt, lastPt: loc, startTime: startTime, armDrag: armDrag) }
         case .viewportPan(let lastPt): let panDelta = CGSize(width: loc.x - lastPt.x, height: loc.y - lastPt.y); updateViewport(viewportState.applyingPan(delta: panDelta, boxSize: size, imageSize: imageSize)); state = .viewportPan(lastPt: loc); case .directDrag(let prevMapped): if let curMapped = mappedPoint(screenPoint: loc, clamp: true) { emitMoveThrottled(curMapped, now: now); state = .directDrag(lastMapped: curMapped) } else { state = .directDrag(lastMapped: prevMapped) }; case .trackpadMove(let lastPt): applyTrackpadMove(from: lastPt, to: loc, size: size, now: now, isDrag: false); state = .trackpadMove(lastPt: loc); case .trackpadDrag(let lastPt): applyTrackpadMove(from: lastPt, to: loc, size: size, now: now, isDrag: true); state = .trackpadDrag(lastPt: loc); default: break
@@ -1194,8 +1398,8 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
         }
         if let pt = mapNormalizedPoint?(nx, ny) { emitMoveThrottled(pt, now: now) }
     }
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { finishTouches(touches, cancelled: false) }; override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { finishTouches(touches, cancelled: true) }
-    private func finishTouches(_ ended: Set<UITouch>, cancelled: Bool) {
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { finishTouches(touches, event: event, cancelled: false) }; override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { finishTouches(touches, event: event, cancelled: true) }
+    private func finishTouches(_ ended: Set<UITouch>, event: UIEvent?, cancelled: Bool) {
         let now = CACurrentMediaTime(); let size = currentSize(); let prevCount = activeTouches.count; activeTouches.removeAll { ended.contains($0) }; let remCount = activeTouches.count
         if cancelled {
             cancelLongPressTimer(); releaseActiveDragIfNeeded()
@@ -1222,13 +1426,94 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
             switch state {
             case .singleDown(let startPt, _, _, _):
                 if readOnly { onReadOnlyTap?() } else if pointerMode == .directTouch {
-                    let contentPt = viewportState.viewportToContent(startPt, boxSize: size); let clicks = doubleTapTracker.recordTap(at: contentPt, now: now); if let pt = mappedPoint(screenPoint: startPt, clamp: false) { platformTriggerDesktopHaptic(.tap); emitPointer(clicks >= 2 ? "double_click" : "click", pt, button: "left", clickCount: clicks); onTapFeedback?(startPt, false); var c = cursorState; c.sync(nx: pt.nx, ny: pt.ny); updateCursor(c) }
+                    let contentPt = viewportState.viewportToContent(startPt, boxSize: size); let clicks = doubleTapTracker.recordTap(at: contentPt, now: now); lastDirectTapAt = now; lastDirectTapPoint = startPt; if let pt = mappedPoint(screenPoint: startPt, clamp: false) { platformTriggerDesktopHaptic(.tap); emitPointer(DesktopDoubleTapTracker.clickKind(for: clicks), pt, button: "left", clickCount: clicks); onTapFeedback?(startPt, false); var c = cursorState; c.sync(nx: pt.nx, ny: pt.ny); updateCursor(c) }
                 } else {
-                    if let pt = mappedCursorPoint() { let cursorKeyPt = CGPoint(x: cursorState.nx * 1000, y: cursorState.ny * 1000); let clicks = doubleTapTracker.recordTap(at: cursorKeyPt, now: now); lastTrackpadTapAt = now; platformTriggerDesktopHaptic(.tap); emitPointer(clicks >= 2 ? "double_click" : "click", pt, button: "left", clickCount: clicks); onTapFeedback?(startPt, false) }
+                    if let pt = mappedCursorPoint() { let cursorKeyPt = CGPoint(x: cursorState.nx * 1000, y: cursorState.ny * 1000); let clicks = doubleTapTracker.recordTap(at: cursorKeyPt, now: now); lastTrackpadTapAt = now; platformTriggerDesktopHaptic(.tap); emitPointer(DesktopDoubleTapTracker.clickKind(for: clicks), pt, button: "left", clickCount: clicks); onTapFeedback?(startPt, false) }
                 }
-            case .directDrag(let lastMapped): flushPendingMove(now: now); let endLoc = ended.first?.location(in: self); let releasePt = endLoc.flatMap { mappedPoint(screenPoint: $0, clamp: true) } ?? lastMapped; if let pt = releasePt { emitPointer("up", pt, button: "left") }; case .trackpadDrag: flushPendingMove(now: now); if let pt = mappedCursorPoint() { emitPointer("up", pt, button: "left") }; var c = cursorState; c.dragging = false; updateCursor(c); lastTrackpadMoveAt = 0; case .trackpadMove: flushPendingMove(now: now); lastTrackpadMoveAt = 0; case .viewportPan, .waitingAllUp, .idle, .twoFingerPending, .pinchPan, .twoFingerScroll: break
+            case .indirectDrag(let button, let lastMapped):
+                flushPendingMove(now: now)
+                let endTouch = ended.first
+                let releasePt = endTouch.flatMap { mappedPoint(screenPoint: $0.location(in: self), clamp: true) } ?? lastMapped
+                if let pt = releasePt {
+                    emitPointer("up", pt, button: button, clickCount: max(1, endTouch?.tapCount ?? 1), modifiers: event?.modifierFlags)
+                }
+            case .directDrag(let lastMapped): flushPendingMove(now: now); let endLoc = ended.first?.location(in: self); let releasePt = endLoc.flatMap { mappedPoint(screenPoint: $0, clamp: true) } ?? lastMapped; if let pt = releasePt { emitPointer("up", pt, button: "left", clickCount: 1) }; case .trackpadDrag: flushPendingMove(now: now); if let pt = mappedCursorPoint() { emitPointer("up", pt, button: "left", clickCount: 1) }; var c = cursorState; c.dragging = false; updateCursor(c); lastTrackpadMoveAt = 0; case .trackpadMove: flushPendingMove(now: now); lastTrackpadMoveAt = 0; case .viewportPan, .waitingAllUp, .idle, .twoFingerPending, .pinchPan, .twoFingerScroll: break
             }
             state = .idle
+        }
+    }
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        guard isActive, !readOnly else { super.pressesBegan(presses, with: event); return }
+        var handled = false
+        for press in presses {
+            guard let key = press.key, let mapped = Self.mapUIKey(key) else { continue }
+            var payload: [String: Any] = ["kind": "keydown", "key": mapped.key, "code": mapped.code]
+            for (k, v) in uiModifierDict(key.modifierFlags) { payload[k] = v }
+            heldHardwareKeys[key.keyCode] = mapped
+            onInput?(payload)
+            handled = true
+        }
+        if !handled { super.pressesBegan(presses, with: event) }
+    }
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        guard isActive, !readOnly else { super.pressesEnded(presses, with: event); return }
+        var handled = false
+        for press in presses {
+            guard let key = press.key, let held = heldHardwareKeys.removeValue(forKey: key.keyCode) else { continue }
+            var payload: [String: Any] = ["kind": "keyup", "key": held.key, "code": held.code]
+            for (k, v) in uiModifierDict(key.modifierFlags) { payload[k] = v }
+            onInput?(payload)
+            handled = true
+        }
+        if !handled { super.pressesEnded(presses, with: event) }
+    }
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        pressesEnded(presses, with: event)
+    }
+    private static func mapUIKey(_ key: UIKey) -> (key: String, code: String)? {
+        switch key.keyCode {
+        case .keyboardReturnOrEnter, .keypadEnter: return ("Return", "Enter")
+        case .keyboardEscape: return ("Escape", "Escape")
+        case .keyboardDeleteOrBackspace: return ("Backspace", "Backspace")
+        case .keyboardDeleteForward: return ("Delete", "Delete")
+        case .keyboardTab: return ("Tab", "Tab")
+        case .keyboardSpacebar: return (" ", "Space")
+        case .keyboardLeftArrow: return ("ArrowLeft", "ArrowLeft")
+        case .keyboardRightArrow: return ("ArrowRight", "ArrowRight")
+        case .keyboardUpArrow: return ("ArrowUp", "ArrowUp")
+        case .keyboardDownArrow: return ("ArrowDown", "ArrowDown")
+        case .keyboardHome: return ("Home", "Home")
+        case .keyboardEnd: return ("End", "End")
+        case .keyboardPageUp: return ("PageUp", "PageUp")
+        case .keyboardPageDown: return ("PageDown", "PageDown")
+        case .keyboardF1: return ("F1", "F1")
+        case .keyboardF2: return ("F2", "F2")
+        case .keyboardF3: return ("F3", "F3")
+        case .keyboardF4: return ("F4", "F4")
+        case .keyboardF5: return ("F5", "F5")
+        case .keyboardF6: return ("F6", "F6")
+        case .keyboardF7: return ("F7", "F7")
+        case .keyboardF8: return ("F8", "F8")
+        case .keyboardF9: return ("F9", "F9")
+        case .keyboardF10: return ("F10", "F10")
+        case .keyboardF11: return ("F11", "F11")
+        case .keyboardF12: return ("F12", "F12")
+        case .keyboardLeftShift: return ("Shift", "ShiftLeft")
+        case .keyboardRightShift: return ("Shift", "ShiftRight")
+        case .keyboardLeftControl: return ("Control", "ControlLeft")
+        case .keyboardRightControl: return ("Control", "ControlRight")
+        case .keyboardLeftAlt: return ("Alt", "AltLeft")
+        case .keyboardRightAlt: return ("Alt", "AltRight")
+        case .keyboardLeftGUI: return ("Meta", "MetaLeft")
+        case .keyboardRightGUI: return ("Meta", "MetaRight")
+        default:
+            let ch = key.charactersIgnoringModifiers
+            guard !ch.isEmpty else { return nil }
+            if ch.count == 1, let scalar = ch.uppercased().unicodeScalars.first {
+                if scalar.value >= 65 && scalar.value <= 90 { return (ch.lowercased(), "Key\(Character(scalar))") }
+                if scalar.value >= 48 && scalar.value <= 57 { return (ch, "Digit\(Character(scalar))") }
+            }
+            return (ch, ch)
         }
     }
 }

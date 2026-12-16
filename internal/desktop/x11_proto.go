@@ -276,7 +276,10 @@ func buildX11KeysymTable(minKeycode, keysymsPerKeycode uint8, body []byte) map[u
 
 const xkBackSpace, xkTab, xkReturn, xkEscape, xkHome, xkLeft, xkUp, xkRight, xkDown, xkPageUp, xkPageDown, xkEnd = 0xFF08, 0xFF09, 0xFF0D, 0xFF1B, 0xFF50, 0xFF51, 0xFF52, 0xFF53, 0xFF54, 0xFF55, 0xFF56, 0xFF57
 const xkInsert, xkDelete, xkF1, xkF2, xkF3, xkF4, xkF5, xkF6, xkF7, xkF8, xkF9, xkF10 = 0xFF63, 0xFFFF, 0xFFBE, 0xFFBF, 0xFFC0, 0xFFC1, 0xFFC2, 0xFFC3, 0xFFC4, 0xFFC5, 0xFFC6, 0xFFC7
-const xkF11, xkF12, xkShiftL, xkShiftR, xkControlL, xkControlR, xkCapsLock, xkAltL, xkAltR, xkSuperL, xkSuperR = 0xFFC8, 0xFFC9, 0xFFE1, 0xFFE2, 0xFFE3, 0xFFE4, 0xFFE5, 0xFFE9, 0xFFEA, 0xFFEB, 0xFFEC
+const xkF11, xkF12, xkF13, xkF14, xkF15, xkF16, xkF17, xkF18, xkF19, xkF20 = 0xFFC8, 0xFFC9, 0xFFCA, 0xFFCB, 0xFFCC, 0xFFCD, 0xFFCE, 0xFFCF, 0xFFD0, 0xFFD1
+const xkShiftL, xkShiftR, xkControlL, xkControlR, xkCapsLock, xkAltL, xkAltR, xkSuperL, xkSuperR = 0xFFE1, 0xFFE2, 0xFFE3, 0xFFE4, 0xFFE5, 0xFFE9, 0xFFEA, 0xFFEB, 0xFFEC
+const xkPrint, xkScrollLock, xkPause, xkMenu, xkNumLock = 0xFF61, 0xFF14, 0xFF13, 0xFF67, 0xFF7F
+const xkXF86AudioLowerVolume, xkXF86AudioMute, xkXF86AudioRaiseVolume, xkXF86AudioPlay, xkXF86AudioPrev, xkXF86AudioNext, xkXF86MonBrightnessUp, xkXF86MonBrightnessDown = 0x1008FF11, 0x1008FF12, 0x1008FF13, 0x1008FF14, 0x1008FF16, 0x1008FF17, 0x1008FF02, 0x1008FF03
 
 func isX11ModifierKeysym(sym uint32) bool {
 	switch sym {
@@ -287,7 +290,7 @@ func isX11ModifierKeysym(sym uint32) bool {
 	}
 }
 func resolveX11KeyEvent(ev UnifiedInput) (sym uint32, mods keyModifiers, ok bool) {
-	mods = keyModifiers{Shift: ev.Shift, Ctrl: ev.Ctrl, Alt: ev.Alt, Meta: ev.Meta}
+	mods = effectiveInputModifiers(ev)
 	rawKey, rawCode := strings.TrimSpace(ev.Key), strings.TrimSpace(ev.Code)
 	if ev.Key == " " {
 		return 0x0020, mods, true
@@ -357,7 +360,7 @@ func lookupX11Keysym(name string) (uint32, bool) {
 		return xkTab, true
 	case "backspace":
 		return xkBackSpace, true
-	case "delete", "del":
+	case "delete", "del", "forwarddelete":
 		return xkDelete, true
 	case "escape", "esc":
 		return xkEscape, true
@@ -423,6 +426,48 @@ func lookupX11Keysym(name string) (uint32, bool) {
 		return xkF11, true
 	case "f12":
 		return xkF12, true
+	case "f13":
+		return xkF13, true
+	case "f14":
+		return xkF14, true
+	case "f15":
+		return xkF15, true
+	case "f16":
+		return xkF16, true
+	case "f17":
+		return xkF17, true
+	case "f18":
+		return xkF18, true
+	case "f19":
+		return xkF19, true
+	case "f20":
+		return xkF20, true
+	case "printscreen":
+		return xkPrint, true
+	case "scrolllock":
+		return xkScrollLock, true
+	case "pause":
+		return xkPause, true
+	case "contextmenu", "menu":
+		return xkMenu, true
+	case "numlock":
+		return xkNumLock, true
+	case "audiovolumeup", "volumeup":
+		return xkXF86AudioRaiseVolume, true
+	case "audiovolumedown", "volumedown":
+		return xkXF86AudioLowerVolume, true
+	case "audiovolumemute", "volumemute", "mute":
+		return xkXF86AudioMute, true
+	case "mediaplaypause", "playpause":
+		return xkXF86AudioPlay, true
+	case "mediatracknext", "medianexttrack", "nexttrack":
+		return xkXF86AudioNext, true
+	case "mediatrackprevious", "mediaprevioustrack", "previoustrack":
+		return xkXF86AudioPrev, true
+	case "brightnessup":
+		return xkXF86MonBrightnessUp, true
+	case "brightnessdown":
+		return xkXF86MonBrightnessDown, true
 	}
 	return 0, false
 }

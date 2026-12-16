@@ -1288,34 +1288,50 @@ func (e *Engine) ensureStreamHub() *StreamHub {
 type InputSession struct {
 	mu                    sync.Mutex
 	heldMods, heldButtons map[string]bool
+	heldKeys              map[string]UnifiedInput
 }
 
 func NewInputSession() *InputSession {
-	return &InputSession{heldMods: make(map[string]bool), heldButtons: make(map[string]bool)}
+	return &InputSession{
+		heldMods:    make(map[string]bool),
+		heldButtons: make(map[string]bool),
+		heldKeys:    make(map[string]UnifiedInput),
+	}
+}
+func inputKeyTrackID(ev UnifiedInput) string {
+	if c := strings.TrimSpace(ev.Code); c != "" {
+		return "code:" + c
+	}
+	if k := strings.TrimSpace(ev.Key); k != "" {
+		return "key:" + strings.ToLower(k)
+	}
+	return ""
 }
 func (s *InputSession) Track(ev UnifiedInput) {
 	if s == nil {
 		return
 	}
-	kind := strings.ToLower(strings.TrimSpace(ev.Kind))
+	kind := normalizeInputKind(ev.Kind)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch kind {
 	case "down":
-		btn := strings.ToLower(strings.TrimSpace(ev.Button))
-		btn = cmp.Or(btn, "left")
+		btn := normalizeMouseButton(ev.Button)
 		s.heldButtons[btn] = true
 	case "up":
-		btn := strings.ToLower(strings.TrimSpace(ev.Button))
-		btn = cmp.Or(btn, "left")
+		btn := normalizeMouseButton(ev.Button)
 		delete(s.heldButtons, btn)
 	case "keydown":
 		if mod := canonicalModifierKey(ev.Key, ev.Code); mod != "" {
 			s.heldMods[mod] = true
+		} else if id := inputKeyTrackID(ev); id != "" {
+			s.heldKeys[id] = UnifiedInput{Kind: "keyup", Key: ev.Key, Code: ev.Code}
 		}
 	case "keyup":
 		if mod := canonicalModifierKey(ev.Key, ev.Code); mod != "" {
 			delete(s.heldMods, mod)
+		} else if id := inputKeyTrackID(ev); id != "" {
+			delete(s.heldKeys, id)
 		}
 	}
 }
@@ -1325,13 +1341,17 @@ func (s *InputSession) ReleaseEvents() []UnifiedInput {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.heldMods) == 0 && len(s.heldButtons) == 0 {
+	if len(s.heldMods) == 0 && len(s.heldButtons) == 0 && len(s.heldKeys) == 0 {
 		return nil
 	}
-	out := make([]UnifiedInput, 0, len(s.heldMods)+len(s.heldButtons))
+	out := make([]UnifiedInput, 0, len(s.heldButtons)+len(s.heldKeys)+len(s.heldMods))
 	for btn := range s.heldButtons {
 		out = append(out, UnifiedInput{Kind: "up", Button: btn})
 		delete(s.heldButtons, btn)
+	}
+	for id, rel := range s.heldKeys {
+		out = append(out, rel)
+		delete(s.heldKeys, id)
 	}
 	for mod := range s.heldMods {
 		out = append(out, UnifiedInput{Kind: "keyup", Key: mod, Code: mod})

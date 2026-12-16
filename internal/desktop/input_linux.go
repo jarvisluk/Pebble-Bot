@@ -287,23 +287,29 @@ func injectLinuxXdotoolInput(ctx context.Context, extraEnv []string, ev UnifiedI
 		}
 		return nil
 	}
-	kind, x, y, hasXY := strings.ToLower(strings.TrimSpace(ev.Kind)), 0, 0, ev.X != nil && ev.Y != nil
+	kind, x, y, hasXY := normalizeInputKind(ev.Kind), 0, 0, ev.X != nil && ev.Y != nil
 	if hasXY {
 		x, y = int(math.Round(*ev.X)), int(math.Round(*ev.Y))
 	}
 	btnStr := func(b string) (string, error) {
-		switch strings.ToLower(strings.TrimSpace(b)) {
-		case "", "left":
+		switch normalizeMouseButton(b) {
+		case "left":
 			return "1", nil
-		case "middle", "center":
+		case "middle":
 			return "2", nil
 		case "right":
 			return "3", nil
+		case "back":
+			return "8", nil
+		case "forward":
+			return "9", nil
 		default:
 			return "", fmt.Errorf("unsupported mouse button %q", b)
 		}
 	}
 	switch kind {
+	case "blur":
+		return nil
 	case "move":
 		if !hasXY {
 			return nil
@@ -343,11 +349,40 @@ func injectLinuxXdotoolInput(ctx context.Context, extraEnv []string, ev UnifiedI
 			return run("mousemove", "--sync", strconv.Itoa(x), strconv.Itoa(y), "click", "--repeat", "2", "1")
 		}
 		return run("click", "--repeat", "2", "1")
+	case "triple_click":
+		if hasXY {
+			return run("mousemove", "--sync", strconv.Itoa(x), strconv.Itoa(y), "click", "--repeat", "3", "1")
+		}
+		return run("click", "--repeat", "3", "1")
 	case "right_click":
 		if hasXY {
 			return run("mousemove", "--sync", strconv.Itoa(x), strconv.Itoa(y), "click", "3")
 		}
 		return run("click", "3")
+	case "middle_click":
+		if hasXY {
+			return run("mousemove", "--sync", strconv.Itoa(x), strconv.Itoa(y), "click", "2")
+		}
+		return run("click", "2")
+	case "drag":
+		btn, err := btnStr(ev.Button)
+		if err != nil {
+			return err
+		}
+		var args []string
+		if ev.FromX != nil && ev.FromY != nil {
+			args = append(args, "mousemove", "--sync", strconv.Itoa(int(math.Round(*ev.FromX))), strconv.Itoa(int(math.Round(*ev.FromY))))
+		}
+		args = append(args, "mousedown", btn)
+		ex, ey := ev.ToX, ev.ToY
+		if ex == nil || ey == nil {
+			ex, ey = ev.X, ev.Y
+		}
+		if ex != nil && ey != nil {
+			args = append(args, "mousemove", "--sync", strconv.Itoa(int(math.Round(*ex))), strconv.Itoa(int(math.Round(*ey))))
+		}
+		args = append(args, "mouseup", btn)
+		return run(args...)
 	case "wheel", "scroll":
 		dy := ev.DY
 		zzSet(dy == 0 && ev.DeltaY != 0, &dy, -ev.DeltaY*40)
@@ -380,7 +415,7 @@ func injectLinuxXdotoolInput(ctx context.Context, extraEnv []string, ev UnifiedI
 			return nil
 		}
 		return run("type", "--clearmodifiers", "--delay", "0", "--", ev.Text)
-	case "key", "keydown":
+	case "key", "keydown", "shortcut":
 		combo := buildXdotoolKeyCombo(ev)
 		if combo == "" {
 			return nil
@@ -402,7 +437,8 @@ func injectLinuxXdotoolInput(ctx context.Context, extraEnv []string, ev UnifiedI
 func buildLinuxKeyCombo(ev UnifiedInput) string {
 	_, mainKey, mods := parseKeyCombo(ev.Key)
 	zzSet(mainKey == "", &mainKey, strings.TrimSpace(ev.Code))
-	ctrl, alt, shift, meta := mods.Ctrl || ev.Ctrl, mods.Alt || ev.Alt, mods.Shift || ev.Shift, mods.Meta || ev.Meta
+	evMods := effectiveInputModifiers(ev)
+	ctrl, alt, shift, meta := mods.Ctrl || evMods.Ctrl, mods.Alt || evMods.Alt, mods.Shift || evMods.Shift, mods.Meta || evMods.Meta
 	var parts []string
 	if ctrl {
 		parts = append(parts, "ctrl")
@@ -443,8 +479,26 @@ func buildXdotoolKeyCombo(ev UnifiedInput) string {
 			parts[i] = "Escape"
 		case "backspace":
 			parts[i] = "BackSpace"
-		case "delete", "del":
+		case "delete", "del", "forwarddelete":
 			parts[i] = "Delete"
+		case "insert", "ins":
+			parts[i] = "Insert"
+		case "capslock":
+			parts[i] = "Caps_Lock"
+		case "printscreen":
+			parts[i] = "Print"
+		case "audiovolumeup", "volumeup":
+			parts[i] = "XF86AudioRaiseVolume"
+		case "audiovolumedown", "volumedown":
+			parts[i] = "XF86AudioLowerVolume"
+		case "audiovolumemute", "volumemute", "mute":
+			parts[i] = "XF86AudioMute"
+		case "mediaplaypause", "playpause":
+			parts[i] = "XF86AudioPlay"
+		case "mediatracknext", "medianexttrack", "nexttrack":
+			parts[i] = "XF86AudioNext"
+		case "mediatrackprevious", "mediaprevioustrack", "previoustrack":
+			parts[i] = "XF86AudioPrev"
 		case "tab":
 			parts[i] = "Tab"
 		case "space":

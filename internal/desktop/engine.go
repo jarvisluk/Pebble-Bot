@@ -1,7 +1,6 @@
 package desktop
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -67,14 +66,24 @@ type UnifiedInput struct {
 	Y          *float64 `json:"y,omitempty"`
 	NX         *float64 `json:"nx,omitempty"`
 	NY         *float64 `json:"ny,omitempty"`
+	FromX      *float64 `json:"fromX,omitempty"`
+	FromY      *float64 `json:"fromY,omitempty"`
+	FromNX     *float64 `json:"fromNX,omitempty"`
+	FromNY     *float64 `json:"fromNY,omitempty"`
+	ToX        *float64 `json:"toX,omitempty"`
+	ToY        *float64 `json:"toY,omitempty"`
+	ToNX       *float64 `json:"toNX,omitempty"`
+	ToNY       *float64 `json:"toNY,omitempty"`
 	Button     string   `json:"button,omitempty"`
 	ClickCount int      `json:"clickCount,omitempty"`
 	DX         float64  `json:"dx,omitempty"`
 	DY         float64  `json:"dy,omitempty"`
 	DeltaX     float64  `json:"deltaX,omitempty"`
 	DeltaY     float64  `json:"deltaY,omitempty"`
+	ScrollUnit string   `json:"scrollUnit,omitempty"`
 	Key        string   `json:"key,omitempty"`
 	Code       string   `json:"code,omitempty"`
+	Modifiers  []string `json:"modifiers,omitempty"`
 	Shift      bool     `json:"shift,omitempty"`
 	Ctrl       bool     `json:"ctrl,omitempty"`
 	Alt        bool     `json:"alt,omitempty"`
@@ -625,9 +634,28 @@ func (e *Engine) FocusedElementEditable(ctx context.Context) (bool, bool) {
 	}
 	return focusedElementEditableNative(ctx)
 }
+func resolvePointCoords(nx, ny, x, y *float64, m DisplayMetrics) (*float64, *float64) {
+	isFin := func(p *float64) bool { return p != nil && !math.IsNaN(*p) && !math.IsInf(*p, 0) }
+	if isFin(nx) && isFin(ny) {
+		cnx := math.Max(0, math.Min(1, *nx))
+		cny := math.Max(0, math.Min(1, *ny))
+		rx := m.LogicalX + cnx*m.LogicalWidth
+		ry := m.LogicalY + cny*m.LogicalHeight
+		return &rx, &ry
+	}
+	if isFin(x) && isFin(y) {
+		rx := math.Max(m.LogicalX, math.Min(m.LogicalX+m.LogicalWidth, *x))
+		ry := math.Max(m.LogicalY, math.Min(m.LogicalY+m.LogicalHeight, *y))
+		return &rx, &ry
+	}
+	return x, y
+}
 func resolveInputCoordinates(ctx context.Context, ev UnifiedInput, metricsFn func(context.Context) DisplayMetrics) UnifiedInput {
-	hasNorm := ev.NX != nil && ev.NY != nil && !math.IsNaN(*ev.NX) && !math.IsInf(*ev.NX, 0) && !math.IsNaN(*ev.NY) && !math.IsInf(*ev.NY, 0)
-	if hasAbs := ev.X != nil && ev.Y != nil && !math.IsNaN(*ev.X) && !math.IsInf(*ev.X, 0) && !math.IsNaN(*ev.Y) && !math.IsInf(*ev.Y, 0); !hasNorm && !hasAbs {
+	isFin := func(p *float64) bool { return p != nil && !math.IsNaN(*p) && !math.IsInf(*p, 0) }
+	hasMain := (isFin(ev.NX) && isFin(ev.NY)) || (isFin(ev.X) && isFin(ev.Y))
+	hasFrom := (isFin(ev.FromNX) && isFin(ev.FromNY)) || (isFin(ev.FromX) && isFin(ev.FromY))
+	hasTo := (isFin(ev.ToNX) && isFin(ev.ToNY)) || (isFin(ev.ToX) && isFin(ev.ToY))
+	if !hasMain && !hasFrom && !hasTo {
 		return ev
 	}
 	if metricsFn == nil {
@@ -637,14 +665,15 @@ func resolveInputCoordinates(ctx context.Context, ev UnifiedInput, metricsFn fun
 	if m.LogicalWidth <= 0 || m.LogicalHeight <= 0 {
 		return ev
 	}
-	if hasNorm {
-		nx, ny := math.Max(0, math.Min(1, *ev.NX)), math.Max(0, math.Min(1, *ev.NY))
-		x, y := m.LogicalX+nx*m.LogicalWidth, m.LogicalY+ny*m.LogicalHeight
-		ev.X, ev.Y = &x, &y
-		return ev
+	if hasMain {
+		ev.X, ev.Y = resolvePointCoords(ev.NX, ev.NY, ev.X, ev.Y, m)
 	}
-	x, y := math.Max(m.LogicalX, math.Min(m.LogicalX+m.LogicalWidth, *ev.X)), math.Max(m.LogicalY, math.Min(m.LogicalY+m.LogicalHeight, *ev.Y))
-	ev.X, ev.Y = &x, &y
+	if hasFrom {
+		ev.FromX, ev.FromY = resolvePointCoords(ev.FromNX, ev.FromNY, ev.FromX, ev.FromY, m)
+	}
+	if hasTo {
+		ev.ToX, ev.ToY = resolvePointCoords(ev.ToNX, ev.ToNY, ev.ToX, ev.ToY, m)
+	}
 	return ev
 }
 func (e *Engine) SendInput(ctx context.Context, ev UnifiedInput) error {
@@ -688,6 +717,66 @@ type keyModifiers struct {
 }
 
 func (m keyModifiers) any() bool { return m.Shift || m.Ctrl || m.Alt || m.Meta }
+func normalizeInputKind(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "mouse_down":
+		return "down"
+	case "mouse_up":
+		return "up"
+	case "key_down":
+		return "keydown"
+	case "key_up":
+		return "keyup"
+	case "dblclick":
+		return "double_click"
+	case "tripleclick":
+		return "triple_click"
+	case "rightclick":
+		return "right_click"
+	case "middleclick":
+		return "middle_click"
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+func normalizeMouseButton(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "left", "0":
+		return "left"
+	case "right", "2":
+		return "right"
+	case "middle", "center", "1":
+		return "middle"
+	case "back", "x1", "button3", "3":
+		return "back"
+	case "forward", "x2", "button4", "4":
+		return "forward"
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+func applyModifierList(mods *keyModifiers, list []string) {
+	if mods == nil {
+		return
+	}
+	for _, raw := range list {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "cmd", "command", "meta", "super", "win", "os":
+			mods.Meta = true
+		case "ctrl", "control":
+			mods.Ctrl = true
+		case "alt", "option", "opt":
+			mods.Alt = true
+		case "shift":
+			mods.Shift = true
+		}
+	}
+}
+func effectiveInputModifiers(ev UnifiedInput) keyModifiers {
+	m := keyModifiers{Shift: ev.Shift, Ctrl: ev.Ctrl, Alt: ev.Alt, Meta: ev.Meta}
+	applyModifierList(&m, ev.Modifiers)
+	return m
+}
 func parseKeyCombo(combo string) (parts []string, mainKey string, mods keyModifiers) {
 	for _, raw := range strings.Split(combo, "+") {
 		p := strings.TrimSpace(raw)
@@ -753,33 +842,85 @@ func normalizeWebKey(k string) (key, code string) {
 	return k, k
 }
 func toBotHostEvents(ev UnifiedInput) ([]map[string]any, bool) {
-	kind := strings.ToLower(strings.TrimSpace(ev.Kind))
-	makeMouse := func(t, btn string) map[string]any {
+	kind := normalizeInputKind(ev.Kind)
+	evMods := effectiveInputModifiers(ev)
+	makeMouseAt := func(t, btn string, x, y *float64, clicks int) map[string]any {
 		m := map[string]any{"type": t}
-		if ev.X != nil {
-			m["x"] = *ev.X
+		if x != nil {
+			m["x"] = *x
 		}
-		if ev.Y != nil {
-			m["y"] = *ev.Y
+		if y != nil {
+			m["y"] = *y
 		}
 		if btn != "" {
 			m["button"] = btn
 		}
+		if clicks > 0 {
+			m["clickCount"] = clicks
+		}
 		return m
+	}
+	makeMouse := func(t, btn string) map[string]any {
+		return makeMouseAt(t, btn, ev.X, ev.Y, ev.ClickCount)
 	}
 	switch kind {
 	case "move", "down", "up":
 		btn := ev.Button
-		zzSet(btn == "" && kind != "move", &btn, "left")
+		if kind != "move" {
+			btn = normalizeMouseButton(btn)
+		}
 		return []map[string]any{makeMouse(kind, btn)}, true
 	case "click":
-		btn := ev.Button
-		btn = cmp.Or(btn, "left")
-		return []map[string]any{makeMouse("down", btn), makeMouse("up", btn)}, true
-	case "double_click", "dblclick":
-		return []map[string]any{makeMouse("down", "left"), makeMouse("up", "left"), makeMouse("down", "left"), makeMouse("up", "left")}, true
-	case "right_click", "rightclick":
-		return []map[string]any{makeMouse("down", "right"), makeMouse("up", "right")}, true
+		btn := normalizeMouseButton(ev.Button)
+		clicks := ev.ClickCount
+		if clicks < 1 {
+			clicks = 1
+		}
+		out := make([]map[string]any, 0, clicks*2)
+		for i := 1; i <= clicks; i++ {
+			out = append(out, makeMouseAt("down", btn, ev.X, ev.Y, i), makeMouseAt("up", btn, ev.X, ev.Y, i))
+		}
+		return out, true
+	case "double_click":
+		return []map[string]any{
+			makeMouseAt("down", "left", ev.X, ev.Y, 1),
+			makeMouseAt("up", "left", ev.X, ev.Y, 1),
+			makeMouseAt("down", "left", ev.X, ev.Y, 2),
+			makeMouseAt("up", "left", ev.X, ev.Y, 2),
+		}, true
+	case "triple_click":
+		return []map[string]any{
+			makeMouseAt("down", "left", ev.X, ev.Y, 1),
+			makeMouseAt("up", "left", ev.X, ev.Y, 1),
+			makeMouseAt("down", "left", ev.X, ev.Y, 2),
+			makeMouseAt("up", "left", ev.X, ev.Y, 2),
+			makeMouseAt("down", "left", ev.X, ev.Y, 3),
+			makeMouseAt("up", "left", ev.X, ev.Y, 3),
+		}, true
+	case "right_click":
+		return []map[string]any{makeMouseAt("down", "right", ev.X, ev.Y, 1), makeMouseAt("up", "right", ev.X, ev.Y, 1)}, true
+	case "middle_click":
+		return []map[string]any{makeMouseAt("down", "middle", ev.X, ev.Y, 1), makeMouseAt("up", "middle", ev.X, ev.Y, 1)}, true
+	case "drag":
+		btn := normalizeMouseButton(ev.Button)
+		sx, sy := ev.FromX, ev.FromY
+		ex, ey := ev.ToX, ev.ToY
+		if ex == nil || ey == nil {
+			ex, ey = ev.X, ev.Y
+		}
+		if sx == nil || sy == nil {
+			sx, sy = ex, ey
+		}
+		if sx == nil || sy == nil || ex == nil || ey == nil {
+			return nil, false
+		}
+		mx, my := (*sx+*ex)/2, (*sy+*ey)/2
+		return []map[string]any{
+			makeMouseAt("down", btn, sx, sy, 1),
+			makeMouseAt("move", "", &mx, &my, 0),
+			makeMouseAt("move", "", ex, ey, 0),
+			makeMouseAt("up", btn, ex, ey, 1),
+		}, true
 	case "wheel", "scroll":
 		dy, dx := ev.DY, ev.DX
 		zzSet(dx == 0 && ev.DeltaX != 0, &dx, -ev.DeltaX*24)
@@ -790,13 +931,13 @@ func toBotHostEvents(ev UnifiedInput) ([]map[string]any, bool) {
 	case "keydown", "keyup":
 		k, code := normalizeWebKey(ev.Key)
 		zzSet(ev.Code != "", &code, ev.Code)
-		return []map[string]any{{"type": kind, "key": k, "code": code, "shift": ev.Shift, "ctrl": ev.Ctrl, "alt": ev.Alt, "meta": ev.Meta}}, true
-	case "key":
+		return []map[string]any{{"type": kind, "key": k, "code": code, "shift": evMods.Shift, "ctrl": evMods.Ctrl, "alt": evMods.Alt, "meta": evMods.Meta}}, true
+	case "key", "shortcut":
 		_, mainKey, mods := parseKeyCombo(ev.Key)
 		if mainKey == "" && ev.Code == "" {
 			return nil, false
 		}
-		shift, ctrl, alt, meta := mods.Shift || ev.Shift, mods.Ctrl || ev.Ctrl, mods.Alt || ev.Alt, mods.Meta || ev.Meta
+		shift, ctrl, alt, meta := mods.Shift || evMods.Shift, mods.Ctrl || evMods.Ctrl, mods.Alt || evMods.Alt, mods.Meta || evMods.Meta
 		k, code := normalizeWebKey(mainKey)
 		zzSet(ev.Code != "", &code, ev.Code)
 		base := map[string]any{"key": k, "code": code, "shift": shift, "ctrl": ctrl, "alt": alt, "meta": meta}

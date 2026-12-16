@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Pebble</string>
+    <string name="desk_drag_lock">拖拽锁定</string>
+    <string name="desk_quick_shortcuts">快捷键</string>
+    <string name="desk_zoom_fit">适应屏幕</string>
+    <string name="desk_zoom_actual">原始比例 (1:1)</string>
+    <string name="desk_shortcut_cut">剪切</string>
+    <string name="desk_shortcut_select_all">全选</string>
+    <string name="desk_shortcut_undo">撤销</string>
+    <string name="desk_shortcut_redo">重做</string>
+</resources>

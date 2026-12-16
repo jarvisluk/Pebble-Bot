@@ -183,6 +183,7 @@ func readPeerErrorResponse(resp *http.Response) (code, msg string) {
 type queuedInput struct {
 	id               uint64
 	event            desktop.UnifiedInput
+	flushMove        *queuedInput
 	isBlur, hasCoord bool
 }
 type inputDispatcher struct {
@@ -214,8 +215,22 @@ func (d *inputDispatcher) Enqueue(id uint64, ev desktop.UnifiedInput) bool {
 	if d == nil {
 		return false
 	}
+	kind := strings.ToLower(strings.TrimSpace(ev.Kind))
+	if kind == "blur" {
+		d.clearPendingMove()
+		select {
+		case d.discreteCh <- queuedInput{id: id, event: ev, isBlur: true}:
+		default:
+			d.blurPending.Store(true)
+			select {
+			case d.moveWake <- struct{}{}:
+			default:
+			}
+		}
+		return true
+	}
 	hasCoord := ev.X != nil || ev.Y != nil || ev.NX != nil || ev.NY != nil
-	if strings.EqualFold(strings.TrimSpace(ev.Kind), "move") {
+	if kind == "move" || kind == "mouse_move" || kind == "mousemove" {
 		d.mu.Lock()
 		d.pendingMove = &queuedInput{id: id, event: ev, hasCoord: hasCoord}
 		d.mu.Unlock()
@@ -225,10 +240,31 @@ func (d *inputDispatcher) Enqueue(id uint64, ev desktop.UnifiedInput) bool {
 		}
 		return true
 	}
+	item := queuedInput{id: id, event: ev, hasCoord: hasCoord}
+	var savedMove *queuedInput
+	d.mu.Lock()
+	if d.pendingMove != nil {
+		if kind == "up" || kind == "mouse_up" || kind == "mouseup" || !hasCoord {
+			item.flushMove = d.pendingMove
+			savedMove = d.pendingMove
+			d.pendingMove = nil
+		} else {
+			savedMove = d.pendingMove
+			d.pendingMove = nil
+		}
+	}
+	d.mu.Unlock()
 	select {
-	case d.discreteCh <- queuedInput{id: id, event: ev, hasCoord: hasCoord}:
+	case d.discreteCh <- item:
 		return true
 	default:
+		if savedMove != nil {
+			d.mu.Lock()
+			if d.pendingMove == nil {
+				d.pendingMove = savedMove
+			}
+			d.mu.Unlock()
+		}
 		return false
 	}
 }
@@ -282,10 +318,17 @@ func (d *inputDispatcher) processDiscrete(item queuedInput) {
 	if item.isBlur {
 		d.clearPendingMove()
 		d.releaseHeld(d.ctx)
+		if item.id != 0 {
+			if d.onEventResult != nil {
+				d.onEventResult(item.id, item.event, false, len(d.discreteCh) == 0, nil)
+			} else if d.onResult != nil {
+				d.onResult(item.id, false, nil)
+			}
+		}
 		return
 	}
-	if item.hasCoord {
-		d.clearPendingMove()
+	if item.flushMove != nil {
+		d.processMove(*item.flushMove)
 	}
 	d.sess.Track(item.event)
 	err := d.sendWithTimeout(d.ctx, item.event)
@@ -426,10 +469,7 @@ func (s *HTTPServer) localFocusedEditableV2(ctx context.Context, eng *desktop.En
 func shouldProbeEditableForEvent(ev desktop.UnifiedInput) bool {
 	kind := strings.ToLower(strings.TrimSpace(ev.Kind))
 	switch kind {
-	case "click", "double_click", "dblclick":
-		btn := strings.ToLower(strings.TrimSpace(ev.Button))
-		return btn == "" || btn == "left"
-	case "up":
+	case "click", "double_click", "dblclick", "triple_click", "tripleclick", "up", "mouse_up", "mouseup":
 		btn := strings.ToLower(strings.TrimSpace(ev.Button))
 		return btn == "" || btn == "left"
 	default:
@@ -1047,9 +1087,17 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 }
 func v2EventToUnified(ev V2InputEvent, metrics V2DisplayMetrics) desktop.UnifiedInput {
 	u := ev.ToUnifiedInput(metrics)
-	if u.ClickCount = ev.ClickCount; u.X == nil && ev.NX != nil && ev.NY != nil && !math.IsNaN(*ev.NX) && !math.IsInf(*ev.NX, 0) && !math.IsNaN(*ev.NY) && !math.IsInf(*ev.NY, 0) {
+	if u.X == nil && ev.NX != nil && ev.NY != nil && isFinite(*ev.NX) && isFinite(*ev.NY) {
 		nx, ny := clampFloat64(*ev.NX, 0, 1), clampFloat64(*ev.NY, 0, 1)
 		u.NX, u.NY = &nx, &ny
+	}
+	if u.FromX == nil && ev.FromNX != nil && ev.FromNY != nil && isFinite(*ev.FromNX) && isFinite(*ev.FromNY) {
+		nx, ny := clampFloat64(*ev.FromNX, 0, 1), clampFloat64(*ev.FromNY, 0, 1)
+		u.FromNX, u.FromNY = &nx, &ny
+	}
+	if u.ToX == nil && ev.ToNX != nil && ev.ToNY != nil && isFinite(*ev.ToNX) && isFinite(*ev.ToNY) {
+		nx, ny := clampFloat64(*ev.ToNX, 0, 1), clampFloat64(*ev.ToNY, 0, 1)
+		u.ToNX, u.ToNY = &nx, &ny
 	}
 	return u
 }
