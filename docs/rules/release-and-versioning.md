@@ -143,7 +143,8 @@ git push origin main v0.2.0
 | `Pebble_<ver>_windows_amd64.zip`<br>`Pebble_<ver>_windows_arm64.zip` | `make release-windows` | Windows 桌面端 `Pebble.exe`（Wails v3，`-H=windowsgui` 无黑框，含系统托盘与内嵌 Web UI；保留独立 `pebble_<ver>_windows_*.zip` CLI 压缩包） |
 | `Pebble_<ver>_android.apk` | `make release-android` | Android Release APK（含 `libbothub.so` 隧道库与单测门禁） |
 | `SHA256SUMS.txt` | `make release-checksums` | 全量发布产物 SHA-256 校验清单 |
-| `Pebble-iOS-<ver>.xcarchive` | `make release-ios` | 仅本地 Xcode Archive / TestFlight 分发（不向 GitHub Release 传未签名 IPA） |
+| `Pebble_<ver>_ios_unsigned.ipa` | `make release-ios-ipa` | iOS / iPadOS 无签名 Release IPA（随 GitHub Releases 附带，供 AltStore / SideStore / TrollStore 等侧载使用） |
+| `Pebble-iOS-<ver>.xcarchive` | `make release-ios` | 签名版 Xcode Archive / TestFlight 分发（CI 在配置 ASC Secrets 且非草稿发版时自动同步上传 TestFlight） |
 
 ### 4.4 本地兜底发布（Draft-First）& iOS TestFlight
 
@@ -175,3 +176,5 @@ git push origin main v0.2.0
 | `APPLE_NOTARY_APPLE_ID` / `APPLE_NOTARY_TEAM_ID` / `APPLE_NOTARY_PASSWORD` | Secret | Apple ID App 专用密码方式公证（备选） |
 | `ANDROID_KEYSTORE_BASE64` | Secret | Base64 编码的 Android Release `.jks` / `.keystore` |
 | `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD` | Secret | Android Keystore 密码与密钥别名 |
+| `APPLE_IOS_TEAM_ID` / `APPLE_IOS_BUNDLE_ID` | Secret（可选） | iOS TestFlight 自动上传所需的 Apple Developer Team ID 与正式 Bundle ID（未配置时跳过 TestFlight，仍发布无签名 IPA） |
+| `APPLE_ASC_KEY_BASE64` / `APPLE_ASC_KEY_ID` / `APPLE_ASC_ISSUER_ID` | Secret（可选） | iOS TestFlight 上传专用 App Store Connect API Key（未单独配置时自动复用 `APPLE_NOTARY_KEY_*`） |

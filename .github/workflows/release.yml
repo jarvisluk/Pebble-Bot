@@ -489,8 +489,68 @@ jobs:
           name: release-android
           path: dist/release/${{ needs.prepare.outputs.version }}/*
 
+  build-ios:
+    needs: prepare
+    if: needs.prepare.outputs.already_published != 'true'
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Build iOS Go tunnel XCFramework
+        run: IOS_UNIVERSAL_SIM=0 make ios-tunnel
+
+      - name: Package unsigned iOS IPA (GitHub Releases)
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: ./scripts/release/package-ios.sh --skip-tunnel --version "$RELEASE_VERSION"
+
+      - name: Upload signed iOS build to TestFlight (if ASC Secrets configured)
+        if: ${{ inputs.draft != true }}
+        env:
+          APPLE_IOS_TEAM_ID: ${{ secrets.APPLE_IOS_TEAM_ID }}
+          APPLE_IOS_BUNDLE_ID: ${{ secrets.APPLE_IOS_BUNDLE_ID }}
+          APPLE_ASC_KEY_BASE64: ${{ secrets.APPLE_ASC_KEY_BASE64 }}
+          APPLE_ASC_KEY_ID: ${{ secrets.APPLE_ASC_KEY_ID }}
+          APPLE_ASC_ISSUER_ID: ${{ secrets.APPLE_ASC_ISSUER_ID }}
+          APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          KEY_B64="${APPLE_ASC_KEY_BASE64:-$APPLE_NOTARY_KEY_BASE64}"
+          KEY_ID="${APPLE_ASC_KEY_ID:-$APPLE_NOTARY_KEY_ID}"
+          ISSUER_ID="${APPLE_ASC_ISSUER_ID:-$APPLE_NOTARY_ISSUER_ID}"
+          if [ -z "$APPLE_IOS_TEAM_ID" ] || [ -z "$APPLE_IOS_BUNDLE_ID" ] || [ -z "$KEY_B64" ] || [ -z "$KEY_ID" ] || [ -z "$ISSUER_ID" ]; then
+            echo "note: iOS TestFlight upload skipped (configure APPLE_IOS_TEAM_ID, APPLE_IOS_BUNDLE_ID, and APPLE_ASC_KEY_* or APPLE_NOTARY_KEY_* secrets to enable)."
+            exit 0
+          fi
+          ASC_KEY_PATH="$RUNNER_TEMP/AuthKey_${KEY_ID}.p8"
+          printf '%s' "$KEY_B64" | base64 --decode > "$ASC_KEY_PATH"
+          PEBBLE_DEVELOPMENT_TEAM="$APPLE_IOS_TEAM_ID" \
+          PEBBLE_APP_BUNDLE_ID="$APPLE_IOS_BUNDLE_ID" \
+          APPLE_ASC_KEY_PATH="$ASC_KEY_PATH" \
+          APPLE_ASC_KEY_ID="$KEY_ID" \
+          APPLE_ASC_ISSUER_ID="$ISSUER_ID" \
+            ./scripts/release/archive-ios.sh --skip-tunnel --upload
+
+      - name: Cleanup temporary ASC credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP"/AuthKey_*.p8
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-ios
+          path: dist/release/${{ needs.prepare.outputs.version }}/*
+
   publish:
-    needs: [prepare, build-cli-linux, build-macos, build-windows, build-android]
+    needs: [prepare, build-cli-linux, build-macos, build-windows, build-android, build-ios]
     if: needs.prepare.outputs.already_published != 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -523,6 +583,11 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: release-android
+          path: dist/release/${{ needs.prepare.outputs.version }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-ios
           path: dist/release/${{ needs.prepare.outputs.version }}
 
       - name: Generate SHA256SUMS.txt
