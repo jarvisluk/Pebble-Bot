@@ -4,12 +4,12 @@ export function initStagedScroll() {
   const featEl = document.getElementById('features');
   if (!heroEl || !demoEl || !featEl) return;
 
-  const NAV_H = 60;
   const root = document.documentElement;
   const stageDots = Array.from(document.querySelectorAll('#stage-rail .stage-dot'));
   const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const coarseQuery = window.matchMedia ? window.matchMedia('(pointer: coarse)') : null;
   const isMobileOrTouch = () => window.innerWidth <= 900 || Boolean(coarseQuery && coarseQuery.matches);
+  const getNavHeight = () => (window.innerWidth <= 768 ? 56 : 60);
 
   let currentStage = 0;
   let isTransitioning = false;
@@ -26,10 +26,22 @@ export function initStagedScroll() {
   let gestureAccum = 0;
   let pullResetTimer = 0;
 
+  let touchActive = false;
+  let touchStartX = 0;
+  let touchStartY = 0;
+  let touchLastX = 0;
+  let touchLastY = 0;
+  let touchStartTime = 0;
+  let touchStartStage = 0;
+  let touchStartScrollY = 0;
+  let touchInInnerScroll = false;
+  let touchWasHorizontal = false;
+
   function stageTop(stage) {
+    const navH = getNavHeight();
     if (stage === 0) return 0;
-    if (stage === 1) return Math.max(0, demoEl.offsetTop - NAV_H);
-    return Math.max(0, featEl.offsetTop - NAV_H);
+    if (stage === 1) return Math.max(0, demoEl.offsetTop - navH);
+    return Math.max(0, featEl.offsetTop - navH);
   }
 
   function setStageVisual(stage) {
@@ -68,20 +80,12 @@ export function initStagedScroll() {
     lastTransitionDir = dist === 0 ? lastTransitionDir : dist > 0 ? 1 : -1;
     setStageVisual(nextStage);
 
-    if (isMobileOrTouch()) {
-      isTransitioning = false;
-      isSettling = false;
-      root.classList.remove('is-stage-scrolling');
-      window.scrollTo({ top: targetY, behavior: reduced ? 'auto' : 'smooth' });
-      lastScrollY = window.scrollY;
-      return;
-    }
-
     if (reduced || Math.abs(dist) < 2) {
       window.scrollTo(0, targetY);
       isTransitioning = false;
       isSettling = false;
       lastScrollY = window.scrollY;
+      root.classList.remove('is-stage-scrolling');
       return;
     }
 
@@ -134,6 +138,21 @@ export function initStagedScroll() {
     return d1 <= d2 ? 1 : 2;
   }
 
+  function scheduleSettle() {
+    clearTimeout(settleTimer);
+    if (reduced || touchActive || isTransitioning) return;
+    const y = window.scrollY;
+    if (!isOffStageSnap(y)) return;
+    const delay = isMobileOrTouch() ? 140 : 85;
+    settleTimer = setTimeout(() => {
+      if (isTransitioning || touchActive) return;
+      const curY = window.scrollY;
+      if (isOffStageSnap(curY)) {
+        goToStage(pickSettleStage(curY, lastScrollDir), 340, { settle: true });
+      }
+    }, delay);
+  }
+
   function syncStageFromScroll() {
     const y = window.scrollY;
     if (Math.abs(y - lastScrollY) > 1) {
@@ -148,16 +167,7 @@ export function initStagedScroll() {
     else if (y < fTop - 120) setStageVisual(1);
     else setStageVisual(2);
 
-    clearTimeout(settleTimer);
-    if (!reduced && !isMobileOrTouch() && isOffStageSnap(y)) {
-      settleTimer = setTimeout(() => {
-        if (isTransitioning || isMobileOrTouch()) return;
-        const curY = window.scrollY;
-        if (isOffStageSnap(curY)) {
-          goToStage(pickSettleStage(curY, lastScrollDir), 320, { settle: true });
-        }
-      }, 85);
-    }
+    scheduleSettle();
   }
 
   syncStageFromScroll();
@@ -173,12 +183,6 @@ export function initStagedScroll() {
 
   document.querySelectorAll('a[href^="#"]').forEach((link) => {
     link.addEventListener('click', (e) => {
-      if (isMobileOrTouch()) {
-        clearTimeout(settleTimer);
-        cancelActiveScroll();
-        clearPull();
-        return;
-      }
       const href = link.getAttribute('href');
       if (href === '#top') {
         e.preventDefault();
@@ -201,20 +205,16 @@ export function initStagedScroll() {
   window.addEventListener(
     'resize',
     () => {
-      if (isMobileOrTouch()) {
-        clearTimeout(settleTimer);
-        cancelActiveScroll();
-        clearPull();
-        return;
-      }
-      if (currentStage === 1 && !isTransitioning) {
+      clearTimeout(settleTimer);
+      clearPull();
+      if (currentStage === 1 && !isTransitioning && !touchActive) {
         window.scrollTo(0, stageTop(1));
       }
     },
     { passive: true },
   );
 
-  if (reduced || (coarseQuery && coarseQuery.matches)) return;
+  if (reduced) return;
 
   function canInnerScroll(target, deltaY) {
     let el = target instanceof Element ? target : null;
@@ -229,6 +229,91 @@ export function initStagedScroll() {
     }
     return false;
   }
+
+  function isInteractiveTouchTarget(target) {
+    if (!(target instanceof Element)) return false;
+    return Boolean(target.closest('.bento-carousel, input, textarea, select, [contenteditable="true"]'));
+  }
+
+  window.addEventListener(
+    'touchstart',
+    (e) => {
+      if (e.touches.length !== 1) return;
+      const t = e.touches[0];
+      touchActive = true;
+      clearTimeout(settleTimer);
+      if (isTransitioning) {
+        cancelActiveScroll();
+      }
+      touchStartX = t.clientX;
+      touchStartY = t.clientY;
+      touchLastX = t.clientX;
+      touchLastY = t.clientY;
+      touchStartTime = performance.now();
+      touchStartStage = currentStage;
+      touchStartScrollY = window.scrollY;
+      touchInInnerScroll = isInteractiveTouchTarget(e.target);
+      touchWasHorizontal = false;
+    },
+    { passive: true },
+  );
+
+  window.addEventListener(
+    'touchmove',
+    (e) => {
+      if (!touchActive || e.touches.length !== 1) return;
+      const t = e.touches[0];
+      touchLastX = t.clientX;
+      touchLastY = t.clientY;
+      const dx = Math.abs(touchLastX - touchStartX);
+      const dy = touchStartY - touchLastY;
+      if (dx > 12 && dx > Math.abs(dy) * 1.2) {
+        touchWasHorizontal = true;
+      }
+      if (!touchInInnerScroll && Math.abs(dy) > 8 && canInnerScroll(e.target, dy)) {
+        touchInInnerScroll = true;
+      }
+    },
+    { passive: true },
+  );
+
+  const handleTouchEnd = () => {
+    if (!touchActive) return;
+    touchActive = false;
+
+    const dt = performance.now() - touchStartTime;
+    const dx = Math.abs(touchLastX - touchStartX);
+    const dy = touchStartY - touchLastY; // positive = swipe up (scroll down)
+    const absDy = Math.abs(dy);
+    const y = window.scrollY;
+    const fTop = stageTop(2);
+
+    if (!touchInInnerScroll && !touchWasHorizontal && absDy >= 44 && absDy > dx * 1.35 && dt <= 650) {
+      if (touchStartStage === 0 && dy > 0 && y < fTop - 24) {
+        goToStage(1, 440);
+        return;
+      }
+      if (touchStartStage === 1) {
+        if (dy > 0) {
+          goToStage(2, 440);
+          return;
+        }
+        if (dy < 0) {
+          goToStage(0, 440);
+          return;
+        }
+      }
+      if (touchStartStage === 2 && dy < 0 && touchStartScrollY <= fTop + 48 && y <= fTop + 48) {
+        goToStage(1, 440);
+        return;
+      }
+    }
+
+    scheduleSettle();
+  };
+
+  window.addEventListener('touchend', handleTouchEnd, { passive: true });
+  window.addEventListener('touchcancel', handleTouchEnd, { passive: true });
 
   window.addEventListener(
     'wheel',
