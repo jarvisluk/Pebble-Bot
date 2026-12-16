@@ -25,8 +25,10 @@ use pebble_desktop::qos::{QoSController, QoSStepInput, TransportClass};
 const MAX_REQUEST_LINE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ANNEX_B_B64_LEN: usize = 12 * 1024 * 1024;
 const MAX_BINARY_FRAME_BYTES: usize = 16 * 1024 * 1024;
+const MAX_PREAUTH_TOKEN_BYTES: usize = 4096;
 const MAX_CONCURRENT_CONNECTIONS: usize = 64;
 const MAX_QOS_SESSIONS: usize = 64;
+const CONNECTION_IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 const PBV1_MAGIC: [u8; 4] = *b"PBV1";
 const PBV1_STATUS_OK: u8 = 0x00;
@@ -605,6 +607,22 @@ fn load_or_generate_auth_token(cfg: &CliConfig) -> Result<Option<Vec<u8>>, Strin
                     path.display()
                 ));
             }
+            let my_uid = current_euid();
+            if meta.uid() != my_uid {
+                return Err(format!(
+                    "auth token file {} is owned by UID {}, expected {my_uid}",
+                    path.display(),
+                    meta.uid()
+                ));
+            }
+            let mode = meta.mode() & 0o777;
+            if (mode & 0o077) != 0 {
+                return Err(format!(
+                    "auth token file {} has insecure permissions {:04o}; expected 0600",
+                    path.display(),
+                    mode
+                ));
+            }
             let content = std::fs::read_to_string(path)
                 .map_err(|e| format!("failed to read auth token file {}: {e}", path.display()))?;
             let trimmed = content.trim();
@@ -910,22 +928,32 @@ async fn handle_binary_pbv1<R: AsyncBufRead + Unpin, W: AsyncWriteExt + Unpin>(
         return false;
     }
 
-    let mut body = vec![0u8; total_len];
-    if reader.read_exact(&mut body).await.is_err() {
+    // Read and authenticate ONLY the bounded token prefix BEFORE allocating up to 16 MiB.
+    let mut tok_len_buf = [0u8; 2];
+    if reader.read_exact(&mut tok_len_buf).await.is_err() {
+        return false;
+    }
+    let token_len = u16::from_be_bytes(tok_len_buf) as usize;
+    if token_len > MAX_PREAUTH_TOKEN_BYTES || 2 + token_len + PBV1_META_LEN > total_len {
+        let _ = write_binary_error(writer, "truncated or oversized PBV1 auth token").await;
+        return false;
+    }
+    let mut token_buf = vec![0u8; token_len];
+    if token_len > 0 && reader.read_exact(&mut token_buf).await.is_err() {
+        return false;
+    }
+    if !state.verify_token(Some(&token_buf)) {
+        let _ = write_binary_error(writer, "unauthorized: invalid auth_token").await;
         return false;
     }
 
-    let token_len = u16::from_be_bytes([body[0], body[1]]) as usize;
-    if 2 + token_len + PBV1_META_LEN > body.len() {
-        return write_binary_error(writer, "truncated PBV1 frame header").await;
-    }
-    let token_slice = &body[2..2 + token_len];
-    if !state.verify_token(Some(token_slice)) {
-        return write_binary_error(writer, "unauthorized: invalid auth_token").await;
+    let remaining_len = total_len - 2 - token_len;
+    let mut rest = vec![0u8; remaining_len];
+    if reader.read_exact(&mut rest).await.is_err() {
+        return false;
     }
 
-    let meta_off = 2 + token_len;
-    let m = &body[meta_off..meta_off + PBV1_META_LEN];
+    let m = &rest[..PBV1_META_LEN];
     let frame_seq = u32::from_be_bytes([m[0], m[1], m[2], m[3]]);
     let pts_us = u64::from_be_bytes([m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11]]);
     let width = u16::from_be_bytes([m[12], m[13]]);
@@ -941,7 +969,7 @@ async fn handle_binary_pbv1<R: AsyncBufRead + Unpin, W: AsyncWriteExt + Unpin>(
     let emit_config = (flags & PBV1_FLAG_EMIT_CONFIG) != 0;
     let is_hevc = (flags & PBV1_FLAG_IS_HEVC) != 0;
     let avcc_mode = (flags & PBV1_FLAG_AVCC_MODE) != 0;
-    let raw_annex_b = &body[meta_off + PBV1_META_LEN..];
+    let raw_annex_b = &rest[PBV1_META_LEN..];
 
     let meta = FrameMeta {
         epoch,
@@ -1005,20 +1033,34 @@ async fn serve_connection(stream: UnixStream, state: Arc<DaemonState>) {
     let mut buf_reader = BufReader::with_capacity(64 * 1024, reader);
 
     loop {
-        let first_byte = match buf_reader.fill_buf().await {
-            Ok(buf) if buf.is_empty() => break,
-            Ok(buf) => buf[0],
-            Err(_) => break,
+        let first_byte = match tokio::time::timeout(CONNECTION_IO_TIMEOUT, buf_reader.fill_buf()).await {
+            Ok(Ok(buf)) if buf.is_empty() => break,
+            Ok(Ok(buf)) => buf[0],
+            _ => break,
         };
 
         if first_byte == PBV1_MAGIC[0] {
-            if !handle_binary_pbv1(&mut buf_reader, &mut writer, &state).await {
-                break;
+            match tokio::time::timeout(
+                CONNECTION_IO_TIMEOUT,
+                handle_binary_pbv1(&mut buf_reader, &mut writer, &state),
+            )
+            .await
+            {
+                Ok(true) => continue,
+                _ => break,
             }
-            continue;
         }
 
-        match read_bounded_line(&mut buf_reader, MAX_REQUEST_LINE_BYTES).await {
+        let line_res = match tokio::time::timeout(
+            CONNECTION_IO_TIMEOUT,
+            read_bounded_line(&mut buf_reader, MAX_REQUEST_LINE_BYTES),
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(_) => break,
+        };
+        match line_res {
             Ok(BoundedRead::Eof) => break,
             Ok(BoundedRead::TooLong) => {
                 let resp = RpcReply::err(
@@ -1140,9 +1182,13 @@ fn main() {
                 accepted = listener.accept() => {
                     match accepted {
                         Ok((stream, _)) => {
-                            let permit = match Arc::clone(&conn_limit).acquire_owned().await {
+                            let permit = match Arc::clone(&conn_limit).try_acquire_owned() {
                                 Ok(p) => p,
-                                Err(_) => break,
+                                Err(_) => {
+                                    eprintln!("rejecting unix socket connection: max concurrent connections ({MAX_CONCURRENT_CONNECTIONS}) reached");
+                                    drop(stream);
+                                    continue;
+                                }
                             };
                             let st = Arc::clone(&state);
                             tokio::spawn(async move {
@@ -1276,9 +1322,22 @@ mod tests {
 
         let mut reader = BufReader::new(Cursor::new(req_bytes));
         let mut out = Vec::new();
-        assert!(handle_binary_pbv1(&mut reader, &mut out, &st).await);
+        // Wrong token must fail closed and close connection (returns false) before reading body
+        assert!(!handle_binary_pbv1(&mut reader, &mut out, &st).await);
         assert_eq!(&out[0..4], &PBV1_MAGIC);
         assert_eq!(out[4], PBV1_STATUS_ERR);
+
+        // Pre-auth oversized PBV1 frame with wrong token must reject without allocating 16 MiB
+        let mut huge_req = Vec::new();
+        huge_req.extend_from_slice(&PBV1_MAGIC);
+        huge_req.extend_from_slice(&(MAX_BINARY_FRAME_BYTES as u32).to_be_bytes());
+        huge_req.extend_from_slice(&(bad_tok.len() as u16).to_be_bytes());
+        huge_req.extend_from_slice(bad_tok);
+        let mut huge_reader = BufReader::new(Cursor::new(huge_req));
+        let mut huge_out = Vec::new();
+        assert!(!handle_binary_pbv1(&mut huge_reader, &mut huge_out, &st).await);
+        assert_eq!(&huge_out[0..4], &PBV1_MAGIC);
+        assert_eq!(huge_out[4], PBV1_STATUS_ERR);
 
         // Binary PBV1 with valid token succeeds with raw v2 packets
         let good_tok = b"super-secret-token";
@@ -1412,6 +1471,11 @@ mod tests {
         // Reloading returns the exact same persisted token
         let reloaded = load_or_generate_auth_token(&cfg).unwrap().unwrap();
         assert_eq!(reloaded, created);
+
+        // Pre-existing token file with insecure 0644 permissions is rejected
+        std::fs::set_permissions(&tok_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(load_or_generate_auth_token(&cfg).is_err());
+        std::fs::set_permissions(&tok_path, std::fs::Permissions::from_mode(0o600)).unwrap();
 
         // Insecure world-readable parent dir (0755) is rejected
         let insecure_dir = base.join("insecure");

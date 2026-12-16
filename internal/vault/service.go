@@ -422,8 +422,8 @@ func (s *Service) UpsertItem(in UpsertInput) (ItemSummary, error) {
 					if k = strings.TrimSpace(k); k == "" {
 						continue
 					}
-					if !isValidEnvKey(k) {
-						return ItemSummary{}, fmt.Errorf("%w: invalid environment variable name %q", ErrInvalidInput, k)
+					if !isValidEnvKey(k) || isDangerousEnvKey(k) {
+						return ItemSummary{}, fmt.Errorf("%w: invalid or dangerous environment variable name %q", ErrInvalidInput, k)
 					}
 					cleanedEnv[k] = v
 				}
@@ -654,7 +654,7 @@ func (s *Service) LoadItemForExecution(idOrQuery, kind, targetNodeID, callerBotI
 		if kind != "" && r.Kind != kind && r.Subkind != kind {
 			continue
 		}
-		if r.TargetNodeID != "" && wantNode != "" && !strings.EqualFold(r.TargetNodeID, wantNode) && !strings.EqualFold(r.TargetNodeID, targetNodeID) {
+		if r.TargetNodeID != "" && (wantNode == "" || (!strings.EqualFold(r.TargetNodeID, wantNode) && !strings.EqualFold(r.TargetNodeID, targetNodeID))) {
 			continue
 		}
 		if target == "" {
@@ -732,7 +732,7 @@ func (s *Service) ResolveEnvRefs(refs []string, targetNodeID, callerBotID string
 		if callerBotID != "" && !botAllowed(r.AllowedBots, callerBotID) {
 			continue
 		}
-		if r.TargetNodeID != "" && wantNode != "" && !strings.EqualFold(r.TargetNodeID, wantNode) && !strings.EqualFold(r.TargetNodeID, targetNodeID) {
+		if r.TargetNodeID != "" && (wantNode == "" || (!strings.EqualFold(r.TargetNodeID, wantNode) && !strings.EqualFold(r.TargetNodeID, targetNodeID))) {
 			continue
 		}
 		eligible = append(eligible, r)
@@ -792,7 +792,7 @@ func (s *Service) ResolveEnvRefs(refs []string, targetNodeID, callerBotID string
 			}
 			added := false
 			for k, v := range sec.Env {
-				if k = strings.TrimSpace(k); k != "" {
+				if k = strings.TrimSpace(k); k != "" && !isDangerousEnvKey(k) {
 					resolved[k] = v
 					added = true
 				}
@@ -840,7 +840,7 @@ func (s *Service) ResolveEnvRefs(refs []string, targetNodeID, callerBotID string
 				}
 			}
 		}
-		if !found {
+		if !found || isDangerousEnvKey(envKey) {
 			missing = append(missing, ref)
 			continue
 		}
@@ -1256,9 +1256,10 @@ func (s *Service) ApplySyncBundle(bundle SyncBundle) (importedKeys int, mergedIt
 			}
 		}
 	}
+	nowUTC := time.Now().UTC()
 	candidates := make([]StoredRecord, 0, len(bundle.Records))
 	for _, remote := range bundle.Records {
-		if strings.TrimSpace(remote.ID) == "" || strings.TrimSpace(remote.UpdatedAt) == "" {
+		if strings.TrimSpace(remote.ID) == "" || !validateRecordTimestamp(remote.UpdatedAt, nowUTC) {
 			continue
 		}
 		var (
@@ -1365,12 +1366,48 @@ func (s *Service) lookupPeerPQKey(peerIDStr string) *mldsa.PublicKey {
 	}
 	return nil
 }
+const maxRecordFutureSkew = 5 * time.Minute
+
+func validateRecordTimestamp(updatedAt string, nowUTC time.Time) bool {
+	ts, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(updatedAt))
+	if err != nil {
+		return false
+	}
+	return !ts.After(nowUTC.Add(maxRecordFutureSkew))
+}
+
+func isDangerousEnvKey(key string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	if strings.HasPrefix(upper, "LD_") || strings.HasPrefix(upper, "DYLD_") {
+		return true
+	}
+	switch upper {
+	case "PATH", "IFS", "NODE_OPTIONS", "PYTHONPATH", "PYTHONHOME", "RUBYOPT", "PERL5OPT",
+		"BASH_ENV", "ENV", "PROMPT_COMMAND", "SHELLOPTS", "PS4", "GCONV_PATH", "LOCPATH",
+		"HOSTALIASES", "RES_OPTIONS", "TMPDIR":
+		return true
+	default:
+		return false
+	}
+}
+
 func remoteWinsLWW(local, remote StoredRecord) bool {
-	if remote.UpdatedAt != local.UpdatedAt {
-		return remote.UpdatedAt > local.UpdatedAt
+	rt, rErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(remote.UpdatedAt))
+	if rErr != nil {
+		return false
+	}
+	lt, lErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(local.UpdatedAt))
+	if lErr != nil {
+		return true
+	}
+	if !rt.Equal(lt) {
+		return rt.After(lt)
 	}
 	if remote.DeletedAt != "" && local.DeletedAt == "" {
 		return true
+	}
+	if remote.DeletedAt == "" && local.DeletedAt != "" {
+		return false
 	}
 	return remote.OriginHost > local.OriginHost
 }

@@ -344,14 +344,44 @@ pub fn natural_dedup_key(
     }
 }
 
+/// Maximum allowed future clock skew for remote synced vault records (5 minutes).
+pub const MAX_RECORD_FUTURE_SKEW_SECS: i64 = 300;
+
+/// Parses a strict RFC 3339 timestamp into UTC.
+pub fn parse_rfc3339_timestamp(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::parse_from_rfc3339(s.trim())
+        .ok()
+        .map(|dt| dt.with_timezone(&chrono::Utc))
+}
+
+/// Validates that `updated_at` is valid RFC 3339 and does not exceed `now_utc + max_future_skew_secs`.
+pub fn validate_record_timestamp(
+    updated_at: &str,
+    now_utc: chrono::DateTime<chrono::Utc>,
+    max_future_skew_secs: i64,
+) -> bool {
+    let Some(parsed) = parse_rfc3339_timestamp(updated_at) else {
+        return false;
+    };
+    let max_allowed = now_utc + chrono::Duration::seconds(max_future_skew_secs.max(0));
+    parsed <= max_allowed
+}
+
 /// Last-Write-Wins (LWW) + tombstone tie-breaker matching Go `remoteWinsLWW`.
 ///
-/// 1. Newer `updated_at` timestamp wins.
-/// 2. On equal `updated_at`, a tombstone (`deleted_at != ""`) beats a live record.
-/// 3. Final deterministic tie-breaker: lexicographically greater `origin_host`.
+/// 1. Both timestamps are parsed strictly as RFC 3339; unparseable remote timestamps are rejected.
+/// 2. Newer `updated_at` instant wins.
+/// 3. On equal instant, a tombstone (`deleted_at != ""`) beats a live record.
+/// 4. Final deterministic tie-breaker: lexicographically greater `origin_host`.
 pub fn remote_wins_lww(local: &StoredRecord, remote: &StoredRecord) -> bool {
-    if remote.updated_at != local.updated_at {
-        return remote.updated_at > local.updated_at;
+    let Some(remote_ts) = parse_rfc3339_timestamp(&remote.updated_at) else {
+        return false;
+    };
+    let Some(local_ts) = parse_rfc3339_timestamp(&local.updated_at) else {
+        return true;
+    };
+    if remote_ts != local_ts {
+        return remote_ts > local_ts;
     }
     if !remote.deleted_at.is_empty() && local.deleted_at.is_empty() {
         return true;

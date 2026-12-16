@@ -16,10 +16,13 @@ use serde::Serialize;
 use std::ffi::{c_void, CStr, CString};
 use std::os::raw::c_char;
 use std::panic;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 /// Maximum binary packet size accepted across FFI (16 MiB).
 pub const MAX_PACKET_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum simultaneous live FFI store handles (bounded by 16-bit 1-based slot index).
+const MAX_STORE_HANDLES: usize = (u16::MAX as usize) - 1;
 
 /// Opaque thread-safe handle to a stateful `ClientStore` across C-ABI / JNI.
 pub struct ClientStoreHandle {
@@ -38,6 +41,106 @@ impl Default for ClientStoreHandle {
     fn default() -> Self {
         Self::new()
     }
+}
+
+struct StoreSlot {
+    generation: u16,
+    handle: Option<Arc<ClientStoreHandle>>,
+}
+
+#[derive(Default)]
+struct StoreHandleTable {
+    slots: Vec<StoreSlot>,
+    free_list: Vec<u16>,
+}
+
+impl StoreHandleTable {
+    fn pack_id(generation: u16, index: u16) -> u32 {
+        ((generation as u32) << 16) | ((index as u32) + 1)
+    }
+
+    fn unpack_id(id: u32) -> Option<(u16, usize)> {
+        let slot_one_based = (id & 0xFFFF) as u16;
+        let generation = (id >> 16) as u16;
+        if slot_one_based == 0 || generation == 0 {
+            return None;
+        }
+        Some((generation, (slot_one_based - 1) as usize))
+    }
+
+    fn insert(&mut self, handle: Arc<ClientStoreHandle>) -> Option<u32> {
+        if let Some(index) = self.free_list.pop() {
+            let slot = &mut self.slots[index as usize];
+            slot.handle = Some(handle);
+            return Some(Self::pack_id(slot.generation, index));
+        }
+        if self.slots.len() >= MAX_STORE_HANDLES {
+            return None;
+        }
+        let index = self.slots.len() as u16;
+        let generation = 1u16;
+        self.slots.push(StoreSlot {
+            generation,
+            handle: Some(handle),
+        });
+        Some(Self::pack_id(generation, index))
+    }
+
+    fn get(&self, id: u32) -> Option<Arc<ClientStoreHandle>> {
+        let (generation, index) = Self::unpack_id(id)?;
+        let slot = self.slots.get(index)?;
+        if slot.generation != generation {
+            return None;
+        }
+        slot.handle.clone()
+    }
+
+    fn remove(&mut self, id: u32) -> Option<Arc<ClientStoreHandle>> {
+        let (generation, index) = Self::unpack_id(id)?;
+        let slot = self.slots.get_mut(index)?;
+        if slot.generation != generation {
+            return None;
+        }
+        let removed = slot.handle.take()?;
+        slot.generation = match slot.generation.wrapping_add(1) {
+            0 => 1,
+            g => g,
+        };
+        self.free_list.push(index as u16);
+        Some(removed)
+    }
+}
+
+static STORE_HANDLE_TABLE: OnceLock<RwLock<StoreHandleTable>> = OnceLock::new();
+
+fn store_table() -> &'static RwLock<StoreHandleTable> {
+    STORE_HANDLE_TABLE.get_or_init(|| RwLock::new(StoreHandleTable::default()))
+}
+
+fn store_alloc() -> Option<u32> {
+    let mut table = store_table().write().unwrap_or_else(|e| e.into_inner());
+    table.insert(Arc::new(ClientStoreHandle::new()))
+}
+
+fn store_lookup(id: u32) -> Option<Arc<ClientStoreHandle>> {
+    let table = store_table().read().unwrap_or_else(|e| e.into_inner());
+    table.get(id)
+}
+
+fn store_release(id: u32) {
+    let removed = {
+        let mut table = store_table().write().unwrap_or_else(|e| e.into_inner());
+        table.remove(id)
+    };
+    drop(removed);
+}
+
+#[inline]
+fn c_handle_to_id(handle: *mut c_void) -> Option<u32> {
+    if handle.is_null() {
+        return None;
+    }
+    u32::try_from(handle as usize).ok()
 }
 
 /// Zero-copy C-ABI representation of the 36-byte Desktop v2 frame header.
@@ -445,7 +548,7 @@ pub extern "C" fn PebbleCoreVersion() -> *mut c_char {
 
 /// Zero-copy parser for the 36-byte Desktop v2 binary header.
 /// Writes directly into `out_hdr` with zero heap allocation.
-/// Returns `0` on success, `-1` on null/invalid args, `-2` on truncated header, `-3` on parse error.
+/// Returns `0` on success, `-1` on null/invalid args, `-2` on truncated header/payload, `-3` on parse error.
 #[no_mangle]
 pub unsafe extern "C" fn PebbleCoreParseDesktopV2Header(
     data: *const u8,
@@ -463,6 +566,13 @@ pub unsafe extern "C" fn PebbleCoreParseDesktopV2Header(
         let header_slice = std::slice::from_raw_parts(data, V2_FRAME_HEADER_LEN);
         match DesktopV2FrameHeader::parse(header_slice) {
             Ok(hdr) => {
+                let total = match V2_FRAME_HEADER_LEN.checked_add(hdr.payload_len as usize) {
+                    Some(n) => n,
+                    None => return -2,
+                };
+                if total > len {
+                    return -2;
+                }
                 std::ptr::write_unaligned(out_hdr, PebbleDesktopV2HeaderC::from(hdr));
                 0
             }
@@ -497,11 +607,15 @@ pub unsafe extern "C" fn PebbleCoreDecodeDesktopV2(
     }
 }
 
-/// Allocates a new stateful `ClientStoreHandle`. Caller must free with `PebbleCoreStoreFree`.
+/// Allocates a new stateful `ClientStoreHandle` in the generational handle table.
+/// Caller must free with `PebbleCoreStoreFree`.
 #[no_mangle]
 pub extern "C" fn PebbleCoreStoreNew() -> *mut c_void {
-    panic::catch_unwind(|| Box::into_raw(Box::new(ClientStoreHandle::new())) as *mut c_void)
-        .unwrap_or(std::ptr::null_mut())
+    panic::catch_unwind(|| match store_alloc() {
+        Some(id) => (id as usize) as *mut c_void,
+        None => std::ptr::null_mut(),
+    })
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// Applies a `HubEventEnvelope` JSON payload to a stateful `ClientStoreHandle`,
@@ -513,16 +627,18 @@ pub unsafe extern "C" fn PebbleCoreStoreApplyEvent(
     event_json: *const c_char,
 ) -> *mut c_char {
     let res = panic::catch_unwind(|| {
-        if handle.is_null() {
-            return r#"{"ok":false,"error":"null store handle"}"#.to_owned();
-        }
+        let Some(id) = c_handle_to_id(handle) else {
+            return r#"{"ok":false,"error":"null or invalid store handle"}"#.to_owned();
+        };
+        let Some(store_handle) = store_lookup(id) else {
+            return r#"{"ok":false,"error":"stale or unknown store handle"}"#.to_owned();
+        };
         let event = match from_c_str(event_json) {
             Ok(Some(s)) => s,
             Ok(None) => "",
             Err(_) => return r#"{"ok":false,"error":"invalid UTF-8 in event_json"}"#.to_owned(),
         };
-        let store_handle = &*(handle as *const ClientStoreHandle);
-        store_apply_event_json(store_handle, event)
+        store_apply_event_json(&store_handle, event)
     });
     match res {
         Ok(json) => into_c_string(json),
@@ -537,11 +653,13 @@ pub unsafe extern "C" fn PebbleCoreStoreApplyEvent(
 #[no_mangle]
 pub unsafe extern "C" fn PebbleCoreStoreSnapshot(handle: *mut c_void) -> *mut c_char {
     let res = panic::catch_unwind(|| {
-        if handle.is_null() {
-            return r#"{"error":"null store handle"}"#.to_owned();
-        }
-        let store_handle = &*(handle as *const ClientStoreHandle);
-        store_snapshot_json(store_handle)
+        let Some(id) = c_handle_to_id(handle) else {
+            return r#"{"error":"null or invalid store handle"}"#.to_owned();
+        };
+        let Some(store_handle) = store_lookup(id) else {
+            return r#"{"error":"stale or unknown store handle"}"#.to_owned();
+        };
+        store_snapshot_json(&store_handle)
     });
     match res {
         Ok(json) => into_c_string(json),
@@ -551,12 +669,13 @@ pub unsafe extern "C" fn PebbleCoreStoreSnapshot(handle: *mut c_void) -> *mut c_
     }
 }
 
-/// Frees a `ClientStoreHandle` previously created by `PebbleCoreStoreNew`. Safe to call with NULL.
+/// Frees a `ClientStoreHandle` previously created by `PebbleCoreStoreNew`.
+/// Safe to call with NULL, stale handles, or concurrently with active operations.
 #[no_mangle]
 pub unsafe extern "C" fn PebbleCoreStoreFree(handle: *mut c_void) {
-    if !handle.is_null() {
+    if let Some(id) = c_handle_to_id(handle) {
         let _ = panic::catch_unwind(|| {
-            let _ = Box::from_raw(handle as *mut ClientStoreHandle);
+            store_release(id);
         });
     }
 }
@@ -616,6 +735,7 @@ pub mod android_jni {
     /// - 184: GetByteArrayElements
     /// - 192: ReleaseByteArrayElements
     /// - 200: GetByteArrayRegion
+    /// - 228: ExceptionCheck
     #[repr(C)]
     pub struct JniNativeInterface {
         pub _pad0: [*const c_void; 163],
@@ -645,6 +765,8 @@ pub mod android_jni {
         pub _pad3: [*const c_void; 7],
         pub get_byte_array_region:
             unsafe extern "C" fn(*mut *const JniNativeInterface, JByteArray, JSize, JSize, *mut i8),
+        pub _pad4: [*const c_void; 27],
+        pub exception_check: unsafe extern "C" fn(*mut *const JniNativeInterface) -> JBoolean,
     }
 
     pub type JniEnv = *mut *const JniNativeInterface;
@@ -821,11 +943,7 @@ pub mod android_jni {
         _env: JniEnv,
         _obj: JObject,
     ) -> JLong {
-        panic::catch_unwind(|| {
-            let ptr = Box::into_raw(Box::new(ClientStoreHandle::new()));
-            ptr as usize as JLong
-        })
-        .unwrap_or(0)
+        panic::catch_unwind(|| store_alloc().map(|id| id as JLong).unwrap_or(0)).unwrap_or(0)
     }
 
     #[no_mangle]
@@ -839,14 +957,16 @@ pub mod android_jni {
             if !env_is_valid(env) {
                 return std::ptr::null_mut();
             }
-            if handle == 0 {
-                return rust_to_jstring(env, r#"{"ok":false,"error":"null store handle"}"#);
-            }
+            let Ok(id) = u32::try_from(handle) else {
+                return rust_to_jstring(env, r#"{"ok":false,"error":"null or invalid store handle"}"#);
+            };
+            let Some(store_handle) = store_lookup(id) else {
+                return rust_to_jstring(env, r#"{"ok":false,"error":"stale or unknown store handle"}"#);
+            };
             let Ok(event) = jstring_to_rust(env, j_event) else {
                 return std::ptr::null_mut();
             };
-            let store_handle = &*(handle as usize as *const ClientStoreHandle);
-            let json = store_apply_event_json(store_handle, &event);
+            let json = store_apply_event_json(&store_handle, &event);
             rust_to_jstring(env, &json)
         })
         .unwrap_or(std::ptr::null_mut())
@@ -862,11 +982,13 @@ pub mod android_jni {
             if !env_is_valid(env) {
                 return std::ptr::null_mut();
             }
-            if handle == 0 {
-                return rust_to_jstring(env, r#"{"error":"null store handle"}"#);
-            }
-            let store_handle = &*(handle as usize as *const ClientStoreHandle);
-            let json = store_snapshot_json(store_handle);
+            let Ok(id) = u32::try_from(handle) else {
+                return rust_to_jstring(env, r#"{"error":"null or invalid store handle"}"#);
+            };
+            let Some(store_handle) = store_lookup(id) else {
+                return rust_to_jstring(env, r#"{"error":"stale or unknown store handle"}"#);
+            };
+            let json = store_snapshot_json(&store_handle);
             rust_to_jstring(env, &json)
         })
         .unwrap_or(std::ptr::null_mut())
@@ -878,9 +1000,9 @@ pub mod android_jni {
         _obj: JObject,
         handle: JLong,
     ) {
-        if handle != 0 {
+        if let Ok(id) = u32::try_from(handle) {
             let _ = panic::catch_unwind(|| {
-                let _ = Box::from_raw(handle as usize as *mut ClientStoreHandle);
+                store_release(id);
             });
         }
     }
@@ -952,6 +1074,9 @@ pub mod android_jni {
                 V2_FRAME_HEADER_LEN as JSize,
                 hdr_buf.as_mut_ptr() as *mut i8,
             );
+            if (table.exception_check)(env) != 0 {
+                return std::ptr::null_mut();
+            }
             let header = match DesktopV2FrameHeader::parse(&hdr_buf) {
                 Ok(h) => h,
                 Err(e) => return rust_to_jstring(env, &serialize_decode_error(e.to_string())),
@@ -988,6 +1113,9 @@ pub mod android_jni {
                         payload_len as JSize,
                         cfg_buf.as_mut_ptr() as *mut i8,
                     );
+                    if (table.exception_check)(env) != 0 {
+                        return std::ptr::null_mut();
+                    }
                 }
                 match DesktopV2CodecConfig::parse(&cfg_buf) {
                     Ok(cfg) => Some(cfg),
@@ -1069,8 +1197,13 @@ mod tests {
             let hdr_unaligned = std::ptr::read_unaligned(unaligned_ptr);
             assert_eq!(hdr_unaligned, hdr_c);
 
-            // Truncated buffer returns -2
+            // Truncated header returns -2
             assert_eq!(PebbleCoreParseDesktopV2Header(wire.as_ptr(), 10, &mut hdr_c), -2);
+            // Header claims 4-byte payload but caller only passes 36 bytes -> -2
+            assert_eq!(
+                PebbleCoreParseDesktopV2Header(wire.as_ptr(), V2_FRAME_HEADER_LEN, &mut hdr_c),
+                -2
+            );
             // Null output returns -1
             assert_eq!(
                 PebbleCoreParseDesktopV2Header(wire.as_ptr(), wire.len(), std::ptr::null_mut()),
@@ -1122,7 +1255,50 @@ mod tests {
             assert_eq!(snap["bots"]["b1"]["name"], "PebbleBot 🚀");
 
             PebbleCoreStoreFree(handle);
+            // Double-free and use-after-free must fail closed without UB
+            PebbleCoreStoreFree(handle);
             PebbleCoreStoreFree(std::ptr::null_mut());
+            let uaf_ptr = PebbleCoreStoreApplyEvent(handle, ev.as_ptr());
+            let uaf_json = CStr::from_ptr(uaf_ptr).to_str().unwrap().to_owned();
+            BothubFreeString(uaf_ptr);
+            let uaf_v: serde_json::Value = serde_json::from_str(&uaf_json).unwrap();
+            assert_eq!(uaf_v["ok"], false);
+            let uaf_snap = PebbleCoreStoreSnapshot(handle);
+            let uaf_snap_json = CStr::from_ptr(uaf_snap).to_str().unwrap().to_owned();
+            BothubFreeString(uaf_snap);
+            assert!(uaf_snap_json.contains("stale or unknown"));
+        }
+    }
+
+    #[test]
+    fn ffi_store_concurrent_apply_and_free_has_no_uaf() {
+        let handle_raw = PebbleCoreStoreNew() as usize;
+        assert_ne!(handle_raw, 0);
+        let handles: Vec<_> = (0..4)
+            .map(|t| {
+                std::thread::spawn(move || {
+                    let ev = CString::new(format!(
+                        r#"{{"seq":{},"event":"bot_created","payload":{{"id":"b{}","name":"Bot","busy":false}}}}"#,
+                        t + 1,
+                        t
+                    ))
+                    .unwrap();
+                    for _ in 0..50 {
+                        unsafe {
+                            let ptr = PebbleCoreStoreApplyEvent(handle_raw as *mut c_void, ev.as_ptr());
+                            assert!(!ptr.is_null());
+                            BothubFreeString(ptr);
+                        }
+                    }
+                })
+            })
+            .collect();
+        unsafe {
+            PebbleCoreStoreFree(handle_raw as *mut c_void);
+            PebbleCoreStoreFree(handle_raw as *mut c_void);
+        }
+        for th in handles {
+            th.join().unwrap();
         }
     }
 
@@ -1232,6 +1408,11 @@ mod tests {
         assert_eq!(offset_of!(JniNativeInterface, get_byte_array_elements), 184 * ptr_sz);
         assert_eq!(offset_of!(JniNativeInterface, release_byte_array_elements), 192 * ptr_sz);
         assert_eq!(offset_of!(JniNativeInterface, get_byte_array_region), 200 * ptr_sz);
+        assert_eq!(offset_of!(JniNativeInterface, exception_check), 228 * ptr_sz);
+
+        static PENDING_EXCEPTION: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        PENDING_EXCEPTION.store(false, Ordering::SeqCst);
 
         unsafe extern "C" fn mock_new_string(
             _env: *mut *const JniNativeInterface,
@@ -1293,6 +1474,9 @@ mod tests {
             REGION_BYTES_COPIED.fetch_add(l, Ordering::SeqCst);
             std::ptr::copy_nonoverlapping(src[s..s + l].as_ptr(), buf as *mut u8, l);
         }
+        unsafe extern "C" fn mock_exception_check(_env: *mut *const JniNativeInterface) -> JBoolean {
+            u8::from(PENDING_EXCEPTION.load(Ordering::SeqCst))
+        }
 
         let table = JniNativeInterface {
             _pad0: [std::ptr::null(); 163],
@@ -1308,6 +1492,8 @@ mod tests {
             release_byte_array_elements: mock_rel_bytes,
             _pad3: [std::ptr::null(); 7],
             get_byte_array_region: mock_get_region,
+            _pad4: [std::ptr::null(); 27],
+            exception_check: mock_exception_check,
         };
         let mut table_ptr: *const JniNativeInterface = &table;
         let env: JniEnv = &mut table_ptr;
@@ -1406,6 +1592,16 @@ mod tests {
                 V2_FRAME_HEADER_LEN,
                 "VideoFrame JNI decode must only copy the 36-byte header"
             );
+            // Pending JNI exception after GetByteArrayRegion must abort cleanly (return null)
+            PENDING_EXCEPTION.store(true, Ordering::SeqCst);
+            let exc_jstr = Java_ai_pebble_android_core_PebbleCoreBridge_nativeDecodeDesktopV2(
+                env,
+                std::ptr::null_mut(),
+                j_pkt,
+            );
+            assert!(exc_jstr.is_null());
+            PENDING_EXCEPTION.store(false, Ordering::SeqCst);
+
             let _ = Box::from_raw(j_pkt as *mut Vec<u8>);
 
             // JNI Tailscale status parity
