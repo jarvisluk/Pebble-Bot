@@ -10,8 +10,8 @@ struct ServerInfo: Codable, Equatable {
 struct ModelOptionChoice: Codable, Hashable { var value: String; var label: String? }
 struct ModelOptionDescriptor: Codable, Identifiable, Hashable { var id: String; var label: String?; var kind: String; var choices: [ModelOptionChoice]?; var defaultValue: String? }
 struct SessionContextConfig: Codable, Equatable, Hashable {
-    var autoRotate: Bool?; var harnessAutoRotate: [String: Bool]? = nil; var recentMessages: Int?; var minRotateTokens: Int?; var seedMaxChars: Int?; var fallbackTtlSec: Int?; var harnessDefaultTtlSec: [String: Int]?; var showContextStats: Bool?; var contextWindowTokens: Int?; var autoCompactThresholdPct: Int?
-    var hasAnyField: Bool { autoRotate != nil || harnessAutoRotate != nil || recentMessages != nil || minRotateTokens != nil || seedMaxChars != nil || fallbackTtlSec != nil || harnessDefaultTtlSec != nil || showContextStats != nil || contextWindowTokens != nil || autoCompactThresholdPct != nil }
+    var autoRotate: Bool?; var harnessAutoRotate: [String: Bool]? = nil; var preExpiryWarmCompact: Bool? = nil; var preExpiryWarmHarnesses: [String]? = nil; var recentMessages: Int?; var minRotateTokens: Int?; var seedMaxChars: Int?; var fallbackTtlSec: Int?; var harnessDefaultTtlSec: [String: Int]?; var showContextStats: Bool?; var contextWindowTokens: Int?; var autoCompactThresholdPct: Int?
+    var hasAnyField: Bool { autoRotate != nil || harnessAutoRotate != nil || preExpiryWarmCompact != nil || recentMessages != nil || minRotateTokens != nil || seedMaxChars != nil || fallbackTtlSec != nil || harnessDefaultTtlSec != nil || showContextStats != nil || contextWindowTokens != nil || autoCompactThresholdPct != nil }
 }
 struct SessionRecord: Codable, Hashable { var sessionId: String?; var turnCount: Int?; var totalCostUsd: Double?; var lastCacheReadTokens: Int?; var lastCacheWriteTokens: Int?; var lastContextTokens: Int?; var lastContextWindowTokens: Int?; var contextWindowTokens: Int?; var lastCacheTouchAt: String?; var effectiveTtlSec: Int?; var effectiveTtlSource: String?; var provider: String? }
 struct ContextRotationRecord: Codable, Equatable, Hashable, Identifiable {
@@ -183,7 +183,7 @@ struct ChatMessage: Codable, Identifiable, Hashable {
     var card: ChatCard? = nil; var replyTo: MessageReplyTo? = nil; var nextSteps: NextStepCard? = nil
     var createdAt: String?; var tools: [String]?; var durationMs: Double?; var costUsd: Double?
     var outputTokens: Int? = nil
-    var contextTokens: Int?; var cacheReadTokens: Int?; var cacheWriteTokens: Int?; var cacheHitRate: Double?; var rotation: ContextRotationRecord?
+    var contextTokens: Int?; var cacheReadTokens: Int?; var cacheWriteTokens: Int?; var cacheHitRate: Double?; var coldReason: String? = nil; var rotation: ContextRotationRecord?
     var steered: Bool? = nil; var botReadAt: String? = nil; var originHost: String? = nil; var body: String { text ?? "" }
 }
 struct MemoryItem: Codable, Identifiable, Hashable {
