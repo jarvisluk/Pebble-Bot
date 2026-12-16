@@ -910,30 +910,35 @@ struct RootView: View {
                                 }
                             }
                         }.frame(minWidth: 0, minHeight: 0)
-                        NavigationStack {
-                            detailBody
-                                .opacity(showingDetailOverlay ? 0 : 1)
-                                .allowsHitTesting(!showingDetailOverlay)
-                                .accessibilityHidden(showingDetailOverlay)
-                                .environment(\.hubWindowVisible, workspaceVisible)
-                                .overlay {
-                                    Group {
-                                        if let infoId = activeBotInfoId {
-                                            BotInfoSheet(botId: infoId)
-                                                .id(infoId)
-                                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                                .background(palette.page.ignoresSafeArea())
-                                                .transition(settingsDetailTransition)
-                                        } else if router.inSettings {
-                                            SettingsView(tab: router.settingsTab ?? .general)
-                                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                                .background(palette.page.ignoresSafeArea())
-                                                .transition(settingsDetailTransition)
-                                        }
+                        ZStack {
+                            NavigationStack {
+                                detailBody
+                                    .environment(\.hubWindowVisible, workspaceVisible)
+                            }
+                            .opacity(showingDetailOverlay ? 0 : 1)
+                            .allowsHitTesting(!showingDetailOverlay)
+                            .accessibilityHidden(showingDetailOverlay)
+
+                            Group {
+                                if let infoId = activeBotInfoId {
+                                    NavigationStack {
+                                        BotInfoSheet(botId: infoId)
+                                            .id(infoId)
                                     }
-                                    .animation(detailMotion, value: showingDetailOverlay)
-                                    .animation(detailMotion, value: activeBotInfoId)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .background(palette.page.ignoresSafeArea())
+                                    .transition(settingsDetailTransition)
+                                } else if router.inSettings {
+                                    NavigationStack {
+                                        SettingsView(tab: router.settingsTab ?? .general)
+                                    }
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .background(palette.page.ignoresSafeArea())
+                                    .transition(settingsDetailTransition)
                                 }
+                            }
+                            .animation(detailMotion, value: showingDetailOverlay)
+                            .animation(detailMotion, value: activeBotInfoId)
                         }
                         .frame(minWidth: 0, minHeight: 0)
                     }

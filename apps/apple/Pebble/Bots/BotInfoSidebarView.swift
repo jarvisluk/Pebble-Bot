@@ -84,12 +84,12 @@ struct BotInfoSidebarView: View {
                 .padding(.top, 4)
                 .padding(.bottom, 12)
             }
+            .hubChatTopScrollEdge(fadeColor: nil)
 
             bottomStatusSummary
         }
         .frame(width: 204)
         .frame(maxHeight: .infinity)
-        .background(p.page)
         .sensoryFeedback(.selection, trigger: router.botInfoSection)
     }
 

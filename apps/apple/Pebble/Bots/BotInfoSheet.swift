@@ -180,22 +180,21 @@ struct BotInfoSheet: View {
         Group {
             if compact {
                 sectionContent
+                    .hubSafeAreaBar(edge: .top, fadeColor: p.page) {
+                        compactSectionStrip
+                    }
             } else {
                 HStack(spacing: 0) {
                     BotInfoSidebarView(botId: botId)
                     Rectangle()
                         .fill(platformSeparatorColor)
                         .frame(width: 0.5)
-                        .ignoresSafeArea(edges: .bottom)
+                        .ignoresSafeArea()
                     sectionContent
                 }
             }
         }
-        .hubSafeAreaBar(edge: .top, fadeColor: p.page) {
-            if compact {
-                compactSectionStrip
-            }
-        }
+        .background(p.page.ignoresSafeArea())
         .navigationTitle(active?.displayName ?? botId)
         .inlineNavTitle()
         .navigationBarBackButtonHidden(compact)
