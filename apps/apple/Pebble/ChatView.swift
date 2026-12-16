@@ -94,7 +94,7 @@ struct ChatView: View {
                     }.animation(.easeOut(duration: 0.14), value: searchActive && searchResultsVisible)
                 }
         }.task(id: SearchKey(botId: botId, query: inDesktopSidebar ? "" : ChatSearchLogic.normalizedQuery(searchQuery))) { await runSearch() }.onReceive(NotificationCenter.default.publisher(for: .hubFocusChatSearch)) { _ in
-                guard !inDesktopSidebar, !router.inSettings, router.desktop == nil else { return }
+                guard !inDesktopSidebar, !router.inSettings, router.botInfoBotId == nil, router.desktop == nil else { return }
                 openSearch()
             }.sensoryFeedback(.selection, trigger: searchFeedbackSeq).sensoryFeedback(.impact(weight: .light), trigger: jumpLatestFeedbackSeq).onChange(of: botId) { oldBotId, nextBotId in
                 hub.clearActiveChat(ifMatching: oldBotId, owner: ObjectIdentifier(activeChatOwner))
@@ -841,7 +841,7 @@ private struct ChatWorkspaceToolbarModifier<TitleView: View, StageLabel: View>: 
     private var bot: BotStatus? { hub.bots.first { $0.id == botId } }
     func body(content: Content) -> some View {
         content.toolbar {
-            if !router.inSettings {
+            if !router.inSettings && router.botInfoBotId == nil {
                 ToolbarItem(placement: .principal) {
                     Button {
                         router.openBotInfo(botId)

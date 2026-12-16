@@ -912,6 +912,7 @@ struct RootView: View {
                         }.frame(minWidth: 0, minHeight: 0)
                         NavigationStack {
                             detailBody
+                                .opacity(showingDetailOverlay ? 0 : 1)
                                 .allowsHitTesting(!showingDetailOverlay)
                                 .accessibilityHidden(showingDetailOverlay)
                                 .environment(\.hubWindowVisible, workspaceVisible)
