@@ -1671,6 +1671,12 @@ final class PlatformDesktopIdentityStore: @unchecked Sendable {
         default: pane = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
         }
         if let url = URL(string: pane) { openSystemSettingsURL(url) }
+        if PermissionDragGuidePanel.supports(permission) {
+            PermissionsManager.shared.fallbackHub = hub
+            PermissionsManager.shared.startLiveMonitor()
+            Task { await PermissionsManager.shared.refresh(silent: true) }
+            PermissionDragGuidePanel.shared.show(for: permission)
+        }
     }
     #endif
 }
