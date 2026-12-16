@@ -1640,6 +1640,9 @@ func resolveACPConfigModel(currentModel, modelVal, thoughtVal string, available 
 			if m, ok := matchAvailableACPModel(available, currentModel); ok {
 				return m
 			}
+			if len(available) == 0 {
+				return currentModel
+			}
 		}
 		return modelVal
 	}

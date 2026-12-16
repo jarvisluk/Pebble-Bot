@@ -644,3 +644,104 @@ func TestMultiStepTurnPreservesFirstStepContextAndRotationBackfill(t *testing.T)
 	tbFailIf(t, ev.Harness != "agy" || ev.FirstTurnCount != 2 || ev.AvgFirstTurnTokens != 19500 || ev.P90FirstTurnTokens != 20500 || ev.StartupHealth != "good", "expected agy cold start avg=19500 p90=20500 good (not 108000/96000), got %+v", ev)
 	tbFailNowIf(t, !harnessSupportsCacheTelemetry("dsh"), "expected harnessSupportsCacheTelemetry(dsh)=true to match cachewindow priors")
 }
+
+func TestCacheHitRateSkipsColdFreshRuntimeAndKeepsWarmMiss(t *testing.T) {
+	t.Parallel()
+	findAssistantTurn := func(t *testing.T, h *Hub, botID string, turn int) state.ChatMessage {
+		t.Helper()
+		msgs := tbVal(h.store.ListMessages(botID, 50))(t, "ListMessages: %v")
+		for _, m := range msgs {
+			if m.Role == "assistant" && m.Turn == turn {
+				return m
+			}
+		}
+		t.Fatalf("assistant message for bot=%s turn=%d not found in %+v", botID, turn, msgs)
+		return state.ChatMessage{}
+	}
+	t.Run("handoff_seed_cold_fresh_runtime_skips_zero_cache_hit_rate", func(t *testing.T) {
+		t.Parallel()
+		autoOff := false
+		mock := &cacheTestHarness{
+			kind: "agy",
+			nextSpecs: []cacheTestTurnSpec{
+				{provider: "google", model: "gemini-4-neon-medium", text: "turn 1 reply", usage: harness.Usage{InputTokens: 20000, OutputTokens: 100}},
+				{provider: "google", model: "gemini-4-neon-medium", text: "turn 2 cold handoff", usage: harness.Usage{InputTokens: 22000, OutputTokens: 100, CacheReadTokens: 0}},
+			},
+		}
+		h, _, _ := newCacheTestHub(t, mock, []config.BotConfig{{ID: "agy-handoff", Name: "Agy Handoff", Harness: "agy", Model: "gemini-4-neon-medium"}}, &config.SessionContextConfig{AutoRotate: &autoOff})
+		tbMustf(t, tbDrop1(h.Send(context.Background(), "agy-handoff", "turn 1", SendOptions{Source: "web"})), "turn 1: %v")
+		sess, ok := h.store.Get("agy-handoff")
+		tbFailNowIf(t, !ok, "expected active session after turn 1")
+		tbMustf(t, h.store.ClearSessionHarnessRuntime(sess.ID, "agy"), "ClearSessionHarnessRuntime: %v")
+		tbMustf(t, tbDrop1(h.Send(context.Background(), "agy-handoff", "turn 2 after cross-machine switch", SendOptions{Source: "web"})), "turn 2: %v")
+		calls := mock.getCalls()
+		if len(calls) != 2 {
+			t.Fatalf("expected 2 harness calls, got %d", len(calls))
+		}
+		tbFailIf(t, calls[1].SessionID != "", "expected turn 2 handoffSeed to start fresh runtime session, got %q", calls[1].SessionID)
+		m2 := findAssistantTurn(t, h, "agy-handoff", 2)
+		tbFailIf(t, m2.CacheHitRate != nil, "expected turn 2 cold handoff CacheHitRate=nil, got %v", m2.CacheHitRate)
+		stats := tbVal(h.store.GetContextStats("agy-handoff", 30, 10))(t, "GetContextStats: %v")
+		if len(stats.HarnessEvaluations) != 1 {
+			t.Fatalf("expected 1 harness evaluation, got %+v", stats.HarnessEvaluations)
+		}
+		tbFailIf(t, stats.HarnessEvaluations[0].WarmTurnCount != 0, "expected cold handoff turn excluded from WarmTurnCount, got %+v", stats.HarnessEvaluations[0])
+	})
+	t.Run("model_switch_force_fresh_runtime_skips_zero_cache_hit_rate", func(t *testing.T) {
+		t.Parallel()
+		autoOff := false
+		mock := &cacheTestHarness{
+			kind: "agy",
+			nextSpecs: []cacheTestTurnSpec{
+				{provider: "google", model: "gemini-4-neon-medium", text: "turn 1 reply", usage: harness.Usage{InputTokens: 30000, OutputTokens: 100}},
+				{provider: "anthropic", model: "claude-sonnet-5-5-medium", text: "turn 2 model switch", usage: harness.Usage{InputTokens: 22000, OutputTokens: 100, CacheReadTokens: 0}},
+			},
+		}
+		h, _, _ := newCacheTestHub(t, mock, []config.BotConfig{{ID: "agy-switch", Name: "Agy Switch", Harness: "agy", Model: "gemini-4-neon-medium"}}, &config.SessionContextConfig{AutoRotate: &autoOff})
+		tbMustf(t, tbDrop1(h.Send(context.Background(), "agy-switch", "turn 1", SendOptions{Source: "web"})), "turn 1: %v")
+		nextModel := "claude-sonnet-5-5-medium"
+		tbMustf(t, tbDrop1(h.UpdateBot("agy-switch", BotUpdate{Model: &nextModel})), "UpdateBot: %v")
+		tbMustf(t, tbDrop1(h.Send(context.Background(), "agy-switch", "turn 2 after model switch", SendOptions{Source: "web"})), "turn 2: %v")
+		calls := mock.getCalls()
+		if len(calls) != 2 {
+			t.Fatalf("expected 2 harness calls, got %d", len(calls))
+		}
+		tbFailIf(t, calls[1].SessionID != "", "expected turn 2 ForceFreshRuntime to start fresh runtime session, got %q", calls[1].SessionID)
+		m2 := findAssistantTurn(t, h, "agy-switch", 2)
+		tbFailIf(t, m2.CacheHitRate != nil, "expected turn 2 model-switch CacheHitRate=nil, got %v", m2.CacheHitRate)
+		stats := tbVal(h.store.GetContextStats("agy-switch", 30, 10))(t, "GetContextStats: %v")
+		if len(stats.HarnessEvaluations) != 1 {
+			t.Fatalf("expected 1 harness evaluation, got %+v", stats.HarnessEvaluations)
+		}
+		tbFailIf(t, stats.HarnessEvaluations[0].WarmTurnCount != 0, "expected model-switch cold turn excluded from WarmTurnCount, got %+v", stats.HarnessEvaluations[0])
+	})
+	t.Run("warm_session_real_cache_miss_records_zero_cache_hit_rate", func(t *testing.T) {
+		t.Parallel()
+		autoOff := false
+		mock := &cacheTestHarness{
+			kind: "agy",
+			nextSpecs: []cacheTestTurnSpec{
+				{provider: "google", model: "gemini-4-neon-medium", text: "turn 1 reply", usage: harness.Usage{InputTokens: 20000, OutputTokens: 100}},
+				{provider: "google", model: "gemini-4-neon-medium", text: "turn 2 warm miss", usage: harness.Usage{InputTokens: 22000, OutputTokens: 100, CacheReadTokens: 0}},
+			},
+		}
+		h, _, _ := newCacheTestHub(t, mock, []config.BotConfig{{ID: "agy-warm-miss", Name: "Agy Warm Miss", Harness: "agy", Model: "gemini-4-neon-medium"}}, &config.SessionContextConfig{AutoRotate: &autoOff})
+		tbMustf(t, tbDrop1(h.Send(context.Background(), "agy-warm-miss", "turn 1", SendOptions{Source: "web"})), "turn 1: %v")
+		tbMustf(t, tbDrop1(h.Send(context.Background(), "agy-warm-miss", "turn 2 same session miss", SendOptions{Source: "web"})), "turn 2: %v")
+		calls := mock.getCalls()
+		if len(calls) != 2 {
+			t.Fatalf("expected 2 harness calls, got %d", len(calls))
+		}
+		tbFailIf(t, calls[1].SessionID == "", "expected turn 2 to reuse warm runtime session")
+		m2 := findAssistantTurn(t, h, "agy-warm-miss", 2)
+		if m2.CacheHitRate == nil {
+			t.Fatalf("expected turn 2 warm miss CacheHitRate=0.0, got nil")
+		}
+		tbFailIf(t, *m2.CacheHitRate != 0, "expected turn 2 warm miss CacheHitRate=0.0, got %v", *m2.CacheHitRate)
+		stats := tbVal(h.store.GetContextStats("agy-warm-miss", 30, 10))(t, "GetContextStats: %v")
+		if len(stats.HarnessEvaluations) != 1 {
+			t.Fatalf("expected 1 harness evaluation, got %+v", stats.HarnessEvaluations)
+		}
+		tbFailIf(t, stats.HarnessEvaluations[0].WarmTurnCount != 1 || stats.HarnessEvaluations[0].AvgCacheHitRate != 0, "expected WarmTurnCount=1 AvgCacheHitRate=0 for real warm miss, got %+v", stats.HarnessEvaluations[0])
+	})
+}

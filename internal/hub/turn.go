@@ -2066,7 +2066,8 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		}
 		telemetryPresent := firstCacheRead > 0 || firstCacheWrite > 0 || (firstTotal > 0 && harnessSupportsCacheTelemetry(bot.Harness))
 		var cacheHitRate *float64
-		if !isCompactTurn && firstExact && telemetryPresent && firstTotal > 0 && (firstTotal >= cachewindow.MinClassifyContextTokens || turnNum > 1 || firstCacheRead > 0) {
+		coldFreshRuntime := effectiveRuntimeSessionID == "" || handoffKind == handoffSeed || modelSwitch.ForceFreshRuntime || fatalSessionRetried
+		if !isCompactTurn && firstExact && telemetryPresent && firstTotal > 0 && (firstTotal >= cachewindow.MinClassifyContextTokens || turnNum > 1 || firstCacheRead > 0) && !(turnNum > 1 && coldFreshRuntime && firstCacheRead == 0) {
 			rate := float64(firstCacheRead) / float64(firstTotal)
 			if rate < 0 {
 				rate = 0

@@ -609,6 +609,18 @@ func TestResolveACPConfigModel(t *testing.T) {
 	c := &acpClient{appliedModel: "gemini-4-neon-medium", appliedThoughtLevel: "high", availableModels: avail}
 	c.applyConfigOptions([]acpConfigOptionEntry{{ID: "model", Category: "model", CurrentValue: "gemini-4-neon"}})
 	tbFailIf(t, c.appliedModel != "gemini-4-neon-medium", "stale appliedThoughtLevel must not override appliedModel = %q, want gemini-4-neon-medium", c.appliedModel)
+	if got := resolveACPConfigModel("gemini-4-neon-medium", "gemini-4-neon", "", nil); got != "gemini-4-neon-medium" {
+		t.Fatalf("base-only update with nil available must preserve composite = %q, want gemini-4-neon-medium", got)
+	}
+	if got := resolveACPConfigModel("gemini-4-neon-medium", "gemini-4-neon", "", map[string]bool{}); got != "gemini-4-neon-medium" {
+		t.Fatalf("base-only update with empty available must preserve composite = %q, want gemini-4-neon-medium", got)
+	}
+	if got := resolveACPConfigModel("gemini-4-neon-medium", "deepseek-r1", "", nil); got != "deepseek-r1" {
+		t.Fatalf("plain model switch with nil available = %q, want deepseek-r1", got)
+	}
+	cEmpty := &acpClient{appliedModel: "gemini-4-neon-medium"}
+	cEmpty.applyConfigOptions([]acpConfigOptionEntry{{ID: "model", Category: "model", CurrentValue: "gemini-4-neon"}})
+	tbFailIf(t, cEmpty.appliedModel != "gemini-4-neon-medium", "empty availableModels must preserve appliedModel = %q, want gemini-4-neon-medium", cEmpty.appliedModel)
 }
 func TestAgyACPConfigOptionUpdatePreservesCompositeModel(t *testing.T) {
 	t.Parallel()
