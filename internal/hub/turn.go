@@ -39,6 +39,7 @@ type turnRecoveryMeta struct {
 	recoveryCount                              int
 	restoredScopedTokenHash                    string
 	autoCompactDeadline                        time.Time
+	autoCompactExpectedTurn                    int
 }
 type turnJob struct {
 	ctx                        context.Context
@@ -51,6 +52,7 @@ type turnJob struct {
 	queuedHarness              string
 	autoCompactBeforeTokens    int
 	autoCompactDeadline        time.Time
+	autoCompactExpectedTurn    int
 	attachRunID, inFlightRunID string
 	recoveryCount              int
 	restoredScopedTokenHash    string
@@ -428,7 +430,7 @@ func (h *Hub) runLane(lane *botLane) {
 		lane.busy.Store(true)
 		h.emitStatus(lane)
 		h.notifyDrainState()
-		res, err := h.executeTurn(ctx, lane, bot, job.prompt, job.attachments, job.opts, job.userMsgID, job.queuedSessionID, job.queuedTurn, job.queuedHarness, job.autoCompactBeforeTokens, turnRecoveryMeta{overridePrompt: job.overridePrompt, attachRunID: job.attachRunID, inFlightRunID: job.inFlightRunID, recoveryCount: job.recoveryCount, restoredScopedTokenHash: job.restoredScopedTokenHash, autoCompactDeadline: job.autoCompactDeadline})
+		res, err := h.executeTurn(ctx, lane, bot, job.prompt, job.attachments, job.opts, job.userMsgID, job.queuedSessionID, job.queuedTurn, job.queuedHarness, job.autoCompactBeforeTokens, turnRecoveryMeta{overridePrompt: job.overridePrompt, attachRunID: job.attachRunID, inFlightRunID: job.inFlightRunID, recoveryCount: job.recoveryCount, restoredScopedTokenHash: job.restoredScopedTokenHash, autoCompactDeadline: job.autoCompactDeadline, autoCompactExpectedTurn: job.autoCompactExpectedTurn})
 		if job.onTurnDone != nil {
 			job.onTurnDone()
 		}
@@ -1467,14 +1469,28 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		return nil, err
 	}
 	if isAutoCompactSource(opts) {
-		if !rec.autoCompactDeadline.IsZero() && !h.now().Before(rec.autoCompactDeadline) {
-			h.logCacheDiag("warn", "pre_expiry_warm_skipped", map[string]string{
-				"bot":     bot.ID,
-				"session": queuedSessionID,
-				"harness": bot.Harness,
-				"reason":  "ttl_missed",
-			})
-			return &harness.TurnResult{BotID: bot.ID}, nil
+		if !rec.autoCompactDeadline.IsZero() {
+			if !h.now().Before(rec.autoCompactDeadline) {
+				h.logCacheDiag("warn", "pre_expiry_warm_skipped", map[string]string{
+					"bot":     bot.ID,
+					"session": queuedSessionID,
+					"harness": bot.Harness,
+					"reason":  "ttl_missed",
+				})
+				return &harness.TurnResult{BotID: bot.ID}, nil
+			}
+			h.lanesMu.RLock()
+			curSC := lane.bot.EffectiveSessionContext(h.cfg)
+			h.lanesMu.RUnlock()
+			if !curSC.IsPreExpiryWarmCompact() {
+				h.logCacheDiag("info", "pre_expiry_warm_skipped", map[string]string{
+					"bot":     bot.ID,
+					"session": queuedSessionID,
+					"harness": bot.Harness,
+					"reason":  "disabled",
+				})
+				return &harness.TurnResult{BotID: bot.ID}, nil
+			}
 		}
 		if queuedHarness != "" && bot.Harness != queuedHarness {
 			return nil, fmt.Errorf("auto-compact skipped: harness switched from %s to %s", queuedHarness, bot.Harness)
@@ -1552,21 +1568,35 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 			h.onActiveSessionEnsured(bot.ID, sess, bot.Harness, bot.Model)
 			if isAutoCompact {
-				if sess.ID == "" || (queuedSessionID != "" && sess.ID != queuedSessionID) || sess.RuntimeSessionID == "" || (!rec.autoCompactDeadline.IsZero() && !h.now().Before(rec.autoCompactDeadline)) {
-					if !rec.autoCompactDeadline.IsZero() {
-						skipReason := "session_changed"
-						skipLevel := "info"
-						if !h.now().Before(rec.autoCompactDeadline) {
-							skipReason = "ttl_missed"
-							skipLevel = "warn"
+				if !rec.autoCompactDeadline.IsZero() {
+					var skipReason, skipLevel string
+					switch {
+					case sess.ID == "" || (queuedSessionID != "" && sess.ID != queuedSessionID) || sess.RuntimeSessionID == "":
+						skipReason, skipLevel = "session_changed", "info"
+					case rec.autoCompactExpectedTurn > 0 && sess.TurnCount > rec.autoCompactExpectedTurn:
+						skipReason, skipLevel = "superseded_by_turn", "info"
+					case !h.now().Before(rec.autoCompactDeadline):
+						skipReason, skipLevel = "ttl_missed", "warn"
+					default:
+						h.lanesMu.RLock()
+						curSC := lane.bot.EffectiveSessionContext(h.cfg)
+						h.lanesMu.RUnlock()
+						if !curSC.IsPreExpiryWarmCompact() {
+							skipReason, skipLevel = "disabled", "info"
+						} else if h.autoCompactCooldownBlocked(lane, sess.ID, bot.Harness, sess.TurnCount, autoCompactBeforeTokens, h.now()) {
+							skipReason, skipLevel = "cooldown", "info"
 						}
+					}
+					if skipReason != "" {
 						h.logCacheDiag(skipLevel, "pre_expiry_warm_skipped", map[string]string{
 							"bot":     bot.ID,
 							"session": queuedSessionID,
 							"harness": bot.Harness,
 							"reason":  skipReason,
 						})
+						return &harness.TurnResult{BotID: bot.ID, SessionID: sess.RuntimeSessionID}, nil
 					}
+				} else if sess.ID == "" || (queuedSessionID != "" && sess.ID != queuedSessionID) || sess.RuntimeSessionID == "" {
 					return &harness.TurnResult{BotID: bot.ID, SessionID: sess.RuntimeSessionID}, nil
 				}
 			}
@@ -2528,11 +2558,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			return res, nil
 		}
 		isCompactTurn, target := isAutoCompact || harness.IsCompactCommand(prompt), cachewindow.NormalizeTarget(bot.Harness, res.Provider, res.Model, bot.Model)
-		if (target.Provider == "" || target.Provider == "default") && target.Model != "" && target.Model != "default" {
-			if p := inferProviderForModelSwitch(bot.Harness, target.Model); p != "" {
-				target.Provider = p
-			}
-		}
 		actualContextTokens := res.Usage.ContextTokens()
 		if isCompactTurn {
 			if res.Usage.ContextUsedTokens > 0 {
@@ -2568,7 +2593,13 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				}
 			}
 		}
+		prevRawTarget, hasPrevRawTarget := resolveLastExecutedRawTarget(bot.Harness, sess.Harness, sess.Provider, sess.Model, binding, hasBinding)
+		sameTarget := !modelSwitch.ModelChanged && !modelSwitch.ProviderChanged && handoffKind == handoffNone && hasPrevRawTarget && prevRawTarget.Key() == target.Key()
+		targetChanged := !sameTarget || modelSwitch.ModelChanged || modelSwitch.ProviderChanged
 		bindingCacheTouchAt, bindingCacheTTLSec, detectedCacheTTLSec := binding.LastCacheTouchAt, binding.LastCacheTTLSec, 0
+		if targetChanged {
+			bindingCacheTTLSec = 0
+		}
 		if res.Usage.EffectiveCacheWrite1hTokens() >= cachewindow.MinCacheWrite1hTokens {
 			detectedCacheTTLSec = 3600
 		}
@@ -2585,6 +2616,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			turnUpd = state.TurnRecordUpdate{PromptTitle: prompt, CostUSD: res.Usage.CostUSD, TouchAt: touchAtRFC3339, IncrementTurn: !isAutoCompact}
 			if !harnessSwitchedMidFlight {
 				turnUpd.RuntimeSessionID, turnUpd.Harness, turnUpd.Provider, turnUpd.Model, turnUpd.InputTokens, turnUpd.CacheReadTokens, turnUpd.CacheWriteTokens, turnUpd.ContextTokens, turnUpd.ContextWindowTokens, turnUpd.ContextUnknown, turnUpd.CacheTTLSec = res.SessionID, bot.Harness, target.Provider, modelToSave, res.Usage.InputTokens, res.Usage.CacheReadTokens, res.Usage.CacheWriteTokens, actualContextTokens, res.Usage.ContextWindowTokens, contextUnknown, detectedCacheTTLSec
+				if targetChanged && detectedCacheTTLSec <= 0 {
+					turnUpd.ClearCacheTTLSec = true
+				}
 				if modelSwitch.ModelChanged && res.Usage.ContextWindowTokens <= 0 {
 					turnUpd.ClearContextWindow = true
 				}
@@ -3043,7 +3077,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		}
 		passiveRecorded := false
 		passiveSkipReason := ""
-		sameTarget := !modelSwitch.ModelChanged && handoffKind == handoffNone && hasPrevExecuted && prevExecutedTarget.Key() == target.Key()
 		switch {
 		case h.store == nil:
 			passiveSkipReason = "no_store"
@@ -3096,7 +3129,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 			if !h.maybeEnqueueAutoCompact(lane, bot, sc, sess.ID, boundRuntimeID, turnNum, actualContextTokens, reportedWindow, doRotate, isSlashCmd) {
 				sessionTTLForWarm := bindingCacheTTLSec
-				if sessionTTLForWarm <= 0 {
+				if sessionTTLForWarm <= 0 && !targetChanged && sessionMatchesTargetForTTL(sess, bot.Harness, target) {
 					sessionTTLForWarm = sess.LastCacheTTLSec
 				}
 				h.maybeArmPreExpiryWarmCompact(lane, bot, sc, sess.ID, boundRuntimeID, target, turnNum, actualContextTokens, bindingCacheTouchAt, sessionTTLForWarm, gen, doRotate, isSlashCmd, isCompactTurn)
@@ -3115,10 +3148,10 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			switch {
 			case detectedCacheTTLSec > 0:
 				effectiveTTLSec = detectedCacheTTLSec
-			case sess.LastCacheTTLSec > 0:
+			case bindingCacheTTLSec > 0:
+				effectiveTTLSec = bindingCacheTTLSec
+			case !targetChanged && sessionMatchesTargetForTTL(sess, bot.Harness, target) && sess.LastCacheTTLSec > 0:
 				effectiveTTLSec = sess.LastCacheTTLSec
-			case hasBinding && binding.LastCacheTTLSec > 0:
-				effectiveTTLSec = binding.LastCacheTTLSec
 			case rotProfTTL > 0:
 				effectiveTTLSec = rotProfTTL
 			}

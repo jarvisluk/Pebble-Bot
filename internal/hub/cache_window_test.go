@@ -564,7 +564,7 @@ func TestAuditFixesZeroHiddenFlushNoDoubleSeedModelSwitchAndProbeGuards(t *testi
 			kind: "claude",
 			defaultSpec: func(callIdx int, opts harness.RunOptions) cacheTestTurnSpec {
 				tbErrIf(t, !opts.ProbeMode, "expected ProbeMode=true on probe turn")
-				return cacheTestTurnSpec{provider: "relay.internal:8443", model: "claude-sonnet-4-5", text: "OK", usage: harness.Usage{InputTokens: 4500, CacheReadTokens: 4400}, onRun: func(o harness.RunOptions) { <-blockCh }}
+				return cacheTestTurnSpec{provider: "relay.internal", model: "claude-sonnet-4-5", text: "OK", usage: harness.Usage{InputTokens: 4500, CacheReadTokens: 4400}, onRun: func(o harness.RunOptions) { <-blockCh }}
 			},
 		}
 		h, _, _ := newCacheTestHub(t, mock, []config.BotConfig{{ID: "proxy-bot", Name: "ProxyBot", Harness: "claude", Model: "claude-sonnet-4-5", Env: map[string]string{"ANTHROPIC_BASE_URL": "https://relay.internal:8443/v1"}}}, nil)
@@ -573,7 +573,7 @@ func TestAuditFixesZeroHiddenFlushNoDoubleSeedModelSwitchAndProbeGuards(t *testi
 		}
 		job1, err := h.StartCacheWindowProbe(StartCacheProbeRequest{BotID: "proxy-bot"})
 		tbFailIf(t, err != nil, "StartCacheWindowProbe(botId): %v", err)
-		tbFailIf(t, job1.Provider != "relay.internal:8443", "expected botId probe provider=relay.internal:8443, got %q", job1.Provider)
+		tbFailIf(t, job1.Provider != "relay.internal", "expected botId probe provider=relay.internal, got %q", job1.Provider)
 		tbFailIf(t, !h.isHarnessBusy("claude"), "expected isHarnessBusy(claude)=true while cache probe is active")
 		job2, err := h.StartCacheWindowProbe(StartCacheProbeRequest{Harness: "claude", Provider: "p2", Model: "sonnet"})
 		tbFailIf(t, err != nil, "second concurrent probe failed: %v", err)

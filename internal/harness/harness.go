@@ -472,11 +472,18 @@ func providerFromURLValue(raw, defaultProvider, defaultDomain string) string {
 	if raw = strings.TrimSpace(raw); raw == "" {
 		return defaultProvider
 	}
-	u, err := url.Parse(raw)
-	if err != nil || strings.TrimSpace(u.Host) == "" {
-		return defaultProvider
+	parseTarget := raw
+	if !strings.Contains(parseTarget, "://") {
+		parseTarget = "https://" + parseTarget
 	}
-	host := strings.ToLower(strings.TrimSpace(u.Host))
+	u, err := url.Parse(parseTarget)
+	if err != nil {
+		return "custom"
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return "custom"
+	}
 	return zzPick(defaultDomain != "" && (host == defaultDomain || strings.HasSuffix(host, "."+defaultDomain)), defaultProvider, host)
 }
 func lookupEnvMaps(key string, envMaps ...map[string]string) string {
@@ -520,42 +527,53 @@ func claudeConfigDir(envMaps ...map[string]string) string {
 	}
 	return ""
 }
+func readClaudeSettingsEnv(path string) map[string]string {
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	var doc struct {
+		Env map[string]string `json:"env"`
+	}
+	if json.Unmarshal(raw, &doc) != nil || len(doc.Env) == 0 {
+		return nil
+	}
+	return doc.Env
+}
 func claudeProviderFromEnv(envMaps ...map[string]string) string {
-	if isTruthyEnv(lookupEnvMaps("CLAUDE_CODE_USE_BEDROCK", envMaps...)) {
-		return "bedrock"
-	}
-	if isTruthyEnv(lookupEnvMaps("CLAUDE_CODE_USE_VERTEX", envMaps...)) {
-		return "vertex"
-	}
-	if raw := lookupEnvMaps("ANTHROPIC_BASE_URL", envMaps...); raw != "" {
-		return providerFromURLValue(raw, "anthropic", "anthropic.com")
-	}
-	if isTruthyEnv(os.Getenv("CLAUDE_CODE_USE_BEDROCK")) {
-		return "bedrock"
-	}
-	if isTruthyEnv(os.Getenv("CLAUDE_CODE_USE_VERTEX")) {
-		return "vertex"
-	}
-	if raw := strings.TrimSpace(os.Getenv("ANTHROPIC_BASE_URL")); raw != "" {
-		return providerFromURLValue(raw, "anthropic", "anthropic.com")
-	}
-	if cfgDir := claudeConfigDir(envMaps...); cfgDir != "" {
-		if raw, err := os.ReadFile(filepath.Join(cfgDir, "settings.json")); err == nil {
-			var doc struct {
-				Env map[string]string `json:"env"`
-			}
-			if json.Unmarshal(raw, &doc) == nil && len(doc.Env) > 0 {
-				if isTruthyEnv(doc.Env["CLAUDE_CODE_USE_BEDROCK"]) {
-					return "bedrock"
-				}
-				if isTruthyEnv(doc.Env["CLAUDE_CODE_USE_VERTEX"]) {
-					return "vertex"
-				}
-				if base := strings.TrimSpace(doc.Env["ANTHROPIC_BASE_URL"]); base != "" {
-					return providerFromURLValue(base, "anthropic", "anthropic.com")
-				}
-			}
+	return claudeProviderFromEnvWithWorkspace("", envMaps...)
+}
+func claudeProviderFromEnvWithWorkspace(workspace string, envMaps ...map[string]string) string {
+	merged := make(map[string]string)
+	mergeLayer := func(layer map[string]string) {
+		for k, v := range layer {
+			merged[k] = v
 		}
+	}
+	// Merge from lowest to highest precedence so explicit overrides (including "0" or "")
+	// in higher-precedence layers shadow lower-precedence settings files.
+	if cfgDir := claudeConfigDir(envMaps...); cfgDir != "" {
+		mergeLayer(readClaudeSettingsEnv(filepath.Join(cfgDir, "settings.json")))
+		mergeLayer(readClaudeSettingsEnv(filepath.Join(cfgDir, "settings.local.json")))
+	}
+	if ws := strings.TrimSpace(workspace); ws != "" {
+		mergeLayer(readClaudeSettingsEnv(filepath.Join(ws, ".claude", "settings.json")))
+		mergeLayer(readClaudeSettingsEnv(filepath.Join(ws, ".claude", "settings.local.json")))
+	}
+	for i := len(envMaps) - 1; i >= 0; i-- {
+		mergeLayer(envMaps[i])
+	}
+	if isTruthyEnv(merged["CLAUDE_CODE_USE_BEDROCK"]) {
+		return "bedrock"
+	}
+	if isTruthyEnv(merged["CLAUDE_CODE_USE_VERTEX"]) {
+		return "vertex"
+	}
+	if isTruthyEnv(merged["CLAUDE_CODE_USE_FOUNDRY"]) {
+		return "foundry"
+	}
+	if raw := strings.TrimSpace(merged["ANTHROPIC_BASE_URL"]); raw != "" {
+		return providerFromURLValue(raw, "anthropic", "anthropic.com")
 	}
 	return "anthropic"
 }

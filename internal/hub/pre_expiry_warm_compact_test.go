@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/diaglog"
 	"bot-hub/internal/harness"
+	"bot-hub/internal/state"
 	"context"
 	"sync"
 	"testing"
@@ -878,4 +879,404 @@ func TestPreExpiryWarmCompactRunsWhenAutoRotateDefaultsOff(t *testing.T) {
 	calls := th.getCalls()
 	tbGotEq(t, len(calls), 2, "expected 2 harness calls, got %d")
 	tbFailIf(t, calls[1].Prompt != "/compact", "expected 2nd call prompt='/compact', got %q", calls[1].Prompt)
+}
+
+func TestPreExpiryWarmCompactQueuePreemptionSkipsStaleCompact(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{
+		kind:              "claude",
+		nativeAutoCompact: true,
+		nextSpecs: []cacheTestTurnSpec{
+			{
+				provider: "anthropic",
+				model:    "claude-sonnet-4-5",
+				text:     "turn 1 reply",
+				usage: harness.Usage{
+					ContextUsedTokens:   60000,
+					ContextWindowTokens: 200000,
+					InputTokens:         60000,
+					OutputTokens:        200,
+				},
+			},
+			{
+				provider: "anthropic",
+				model:    "claude-sonnet-4-5",
+				text:     "turn 2 user preemption",
+				usage: harness.Usage{
+					ContextUsedTokens:   62000,
+					ContextWindowTokens: 200000,
+					InputTokens:         2000,
+					CacheReadTokens:     60000,
+					FirstStep:           &harness.StepUsage{InputTokens: 2000, CacheReadTokens: 60000},
+					OutputTokens:        200,
+				},
+			},
+		},
+	}
+	sc := &config.SessionContextConfig{
+		MinRotateTokens: 24000,
+		FallbackTTLSec:  300,
+	}
+	h, clock, clockMu := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-5"}}, sc)
+	timers := newFakeHubTimerFactory()
+	h.setAfterFunc(timers.afterFunc)
+	subID, evCh := h.Subscribe()
+	defer h.Unsubscribe(subID)
+
+	_, err := h.HandleInput(context.Background(), "coder", "turn 1", SendOptions{Source: "web"})
+	tbFailIf(t, err != nil, "turn 1 failed: %v", err)
+	_ = timers.waitArmed(t)
+
+	// User turn 2 preempts and advances TurnCount from 1 to 2, refreshing the cache.
+	clockMu.Lock()
+	*clock = clock.Add(60 * time.Second)
+	clockMu.Unlock()
+	_, err = h.HandleInput(context.Background(), "coder", "turn 2", SendOptions{Source: "web"})
+	tbFailIf(t, err != nil, "turn 2 failed: %v", err)
+	_ = timers.waitArmed(t)
+
+	sess, ok := h.store.Get("coder")
+	tbFailIf(t, !ok || sess.TurnCount != 2, "expected TurnCount=2, got ok=%v sess=%+v", ok, sess)
+	h.lanesMu.RLock()
+	lane := h.lanes["coder"]
+	h.lanesMu.RUnlock()
+
+	// Enqueue a stale pre-expiry warm compact job whose expectedTurnCount was 1 (pre-preemption) with a future deadline.
+	clockMu.Lock()
+	deadline := clock.Add(240 * time.Second)
+	clockMu.Unlock()
+	tbFailIf(t, !h.enqueueAutoCompactJob(lane, sess.ID, "claude", 60000, deadline, false, 1), "expected stale job enqueue to succeed")
+	waitForBotIdleViaEvents(t, h, "coder", evCh, 2, th)
+	// Give the lane worker a moment to finish draining the maintenance job and emit diaglog.
+	waitForHubCondition(t, 3*time.Second, func() bool {
+		for _, e := range h.DiagLogs().Query(diaglog.QueryFilter{Category: "cache", Limit: 50}).Entries {
+			if e.Message == "pre_expiry_warm_skipped" && e.Fields["reason"] == "superseded_by_turn" {
+				return true
+			}
+		}
+		return false
+	}, "expected pre_expiry_warm_skipped(superseded_by_turn)")
+	tbGotEq(t, len(th.getCalls()), 2, "stale pre-expiry warm /compact must not invoke harness, got %d calls")
+}
+
+func TestPreExpiryWarmCompactEarlyFireGuardRearmsWhenTTLIncreases(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{
+		kind:              "claude",
+		nativeAutoCompact: true,
+		nextSpecs: []cacheTestTurnSpec{
+			{
+				provider: "anthropic",
+				model:    "claude-sonnet-4-5",
+				text:     "turn 1 reply",
+				usage: harness.Usage{
+					ContextUsedTokens:   64000,
+					ContextWindowTokens: 200000,
+					InputTokens:         64000,
+					OutputTokens:        200,
+				},
+			},
+		},
+	}
+	sc := &config.SessionContextConfig{
+		MinRotateTokens: 24000,
+		FallbackTTLSec:  300,
+	}
+	h, clock, clockMu := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-5"}}, sc)
+	timers := newFakeHubTimerFactory()
+	h.setAfterFunc(timers.afterFunc)
+
+	_, err := h.HandleInput(context.Background(), "coder", "turn 1", SendOptions{Source: "web"})
+	tbFailIf(t, err != nil, "turn 1 failed: %v", err)
+	tm1 := timers.waitArmed(t)
+	tbGotEq(t, tm1.delay, 225*time.Second, "initial 5m delay = %v, want 225s")
+
+	// Increase effective TTL to 3600s directly in config without cancelling tm1 to test the early-fire guard.
+	h.lanesMu.Lock()
+	h.cfg.SessionContext.HarnessDefaultTTLSec = map[string]int{"claude": 3600}
+	h.lanesMu.Unlock()
+
+	// Fire tm1 at T+225s: for 3600s TTL, fireAt is T+3480s, so T+225s is early and must re-arm instead of compacting.
+	clockMu.Lock()
+	*clock = clock.Add(225 * time.Second)
+	clockMu.Unlock()
+	tm1.fire()
+
+	tm2 := timers.waitArmed(t)
+	tbGotEq(t, tm2.delay, 3255*time.Second, "re-armed delay after TTL 300->3600 = %v, want 3255s")
+	tbGotEq(t, len(th.getCalls()), 1, "early-fire guard must not execute /compact, got %d calls")
+
+	entries := h.DiagLogs().Query(diaglog.QueryFilter{Category: "cache", Limit: 50}).Entries
+	var sawEarlyFire bool
+	for _, e := range entries {
+		if e.Message == "pre_expiry_warm_skipped" && e.Fields["reason"] == "early_fire_rearmed" && e.Fields["rearmed"] == "true" {
+			sawEarlyFire = true
+			break
+		}
+	}
+	tbFailIf(t, !sawEarlyFire, "expected pre_expiry_warm_skipped(early_fire_rearmed), got %+v", entries)
+}
+
+func TestPreExpiryWarmCompactUpdateBotAndSettingsCancelTimers(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{
+		kind:              "claude",
+		nativeAutoCompact: true,
+		nextSpecs: []cacheTestTurnSpec{
+			{
+				provider: "anthropic",
+				model:    "claude-sonnet-4-5",
+				text:     "turn 1",
+				usage:    harness.Usage{ContextUsedTokens: 60000, ContextWindowTokens: 200000, InputTokens: 60000, OutputTokens: 200},
+			},
+			{
+				provider: "anthropic",
+				model:    "claude-sonnet-4-5",
+				text:     "turn 2",
+				usage:    harness.Usage{ContextUsedTokens: 62000, ContextWindowTokens: 200000, InputTokens: 2000, CacheReadTokens: 60000, OutputTokens: 200},
+			},
+			{
+				provider: "anthropic",
+				model:    "claude-sonnet-4-5",
+				text:     "turn 3",
+				usage:    harness.Usage{ContextUsedTokens: 64000, ContextWindowTokens: 200000, InputTokens: 2000, CacheReadTokens: 62000, OutputTokens: 200},
+			},
+		},
+	}
+	sc := &config.SessionContextConfig{
+		MinRotateTokens: 24000,
+		FallbackTTLSec:  300,
+	}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-5"}}, sc)
+	timers := newFakeHubTimerFactory()
+	h.setAfterFunc(timers.afterFunc)
+
+	// Turn 1 arms tm1; UpdateBot disabling PreExpiryWarmCompact cancels tm1.
+	_, err := h.HandleInput(context.Background(), "coder", "turn 1", SendOptions{Source: "web"})
+	tbFailIf(t, err != nil, "turn 1 failed: %v", err)
+	tm1 := timers.waitArmed(t)
+	_, err = h.UpdateBot("coder", BotUpdate{SessionContext: &config.SessionContextConfig{PreExpiryWarmCompact: boolPtrAC(false)}})
+	tbFailIf(t, err != nil, "UpdateBot disable warm compact failed: %v", err)
+	tbFailIf(t, !tm1.isStopped(), "UpdateBot disabling PreExpiryWarmCompact must cancel timer")
+
+	// Re-enable via ClearSessionContext; Turn 2 arms tm2; UpdateBot changing HarnessDefaultTTLSec cancels tm2.
+	_, err = h.UpdateBot("coder", BotUpdate{ClearSessionContext: true})
+	tbFailIf(t, err != nil, "UpdateBot ClearSessionContext failed: %v", err)
+	_, err = h.HandleInput(context.Background(), "coder", "turn 2", SendOptions{Source: "web"})
+	tbFailIf(t, err != nil, "turn 2 failed: %v", err)
+	tm2 := timers.waitArmed(t)
+	_, err = h.UpdateBot("coder", BotUpdate{SessionContext: &config.SessionContextConfig{HarnessDefaultTTLSec: map[string]int{"claude": 3600}}})
+	tbFailIf(t, err != nil, "UpdateBot TTL change failed: %v", err)
+	tbFailIf(t, !tm2.isStopped(), "UpdateBot changing HarnessDefaultTTLSec must cancel timer")
+
+	// Clear bot override; Turn 3 arms tm3; SetSessionContextConfig changing MinRotateTokens cancels tm3.
+	_, err = h.UpdateBot("coder", BotUpdate{ClearSessionContext: true})
+	tbFailIf(t, err != nil, "UpdateBot ClearSessionContext 2 failed: %v", err)
+	_, err = h.HandleInput(context.Background(), "coder", "turn 3", SendOptions{Source: "web"})
+	tbFailIf(t, err != nil, "turn 3 failed: %v", err)
+	tm3 := timers.waitArmed(t)
+	err = h.SetSessionContextConfig(&config.SessionContextConfig{MinRotateTokens: 32000})
+	tbFailIf(t, err != nil, "SetSessionContextConfig MinRotateTokens failed: %v", err)
+	tbFailIf(t, !tm3.isStopped(), "SetSessionContextConfig changing MinRotateTokens must cancel timer")
+}
+
+func TestPreExpiryWarmCompactBindingLastCacheTouchAtFallback(t *testing.T) {
+	t.Parallel()
+	compactDone := make(chan struct{})
+	th := &cacheTestHarness{
+		kind:              "claude",
+		nativeAutoCompact: true,
+		nextSpecs: []cacheTestTurnSpec{
+			{
+				provider: "anthropic",
+				model:    "claude-sonnet-4-5",
+				text:     "turn 1 reply",
+				usage: harness.Usage{
+					ContextUsedTokens:   64000,
+					ContextWindowTokens: 200000,
+					InputTokens:         64000,
+					OutputTokens:        200,
+				},
+			},
+			{
+				provider: "anthropic",
+				model:    "claude-sonnet-4-5",
+				text:     "compacted via binding touchAt",
+				usage: harness.Usage{
+					ContextUsedTokens:   18000,
+					ContextWindowTokens: 200000,
+					InputTokens:         1000,
+					CacheReadTokens:     63000,
+					FirstStep:           &harness.StepUsage{InputTokens: 1000, CacheReadTokens: 63000},
+					OutputTokens:        200,
+				},
+				onRun: func(harness.RunOptions) {
+					close(compactDone)
+				},
+			},
+		},
+	}
+	sc := &config.SessionContextConfig{
+		MinRotateTokens: 24000,
+		FallbackTTLSec:  300,
+	}
+	h, clock, clockMu := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-5"}}, sc)
+	timers := newFakeHubTimerFactory()
+	h.setAfterFunc(timers.afterFunc)
+	subID, evCh := h.Subscribe()
+	defer h.Unsubscribe(subID)
+
+	_, err := h.HandleInput(context.Background(), "coder", "turn 1", SendOptions{Source: "web"})
+	tbFailIf(t, err != nil, "turn 1 failed: %v", err)
+	tm := timers.waitArmed(t)
+
+	// Clear sess.LastCacheTouchAt while keeping binding.LastCacheTouchAt intact.
+	sess, ok := h.store.Get("coder")
+	tbFailIf(t, !ok, "expected active session")
+	_, err = h.store.RecordTurnDetail(sess.ID, state.TurnRecordUpdate{ClearCacheTouchAt: true})
+	tbFailIf(t, err != nil, "RecordTurn ClearCacheTouchAt failed: %v", err)
+	binding, hasBinding, err := h.store.GetHarnessBinding(state.HarnessBindingOwnerSession, sess.ID, "claude")
+	tbFailIf(t, err != nil || !hasBinding || binding.LastCacheTouchAt == "", "expected binding.LastCacheTouchAt preserved, got has=%v b=%+v err=%v", hasBinding, binding, err)
+
+	clockMu.Lock()
+	*clock = clock.Add(225 * time.Second)
+	clockMu.Unlock()
+	tm.fire()
+
+	select {
+	case <-compactDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for warm compact via binding.LastCacheTouchAt fallback")
+	}
+	waitForBotIdleViaEvents(t, h, "coder", evCh, 2, th)
+	tbGotEq(t, len(th.getCalls()), 2, "expected 2 harness calls, got %d")
+	tbFailIf(t, th.getCalls()[1].Prompt != "/compact", "expected /compact call, got %q", th.getCalls()[1].Prompt)
+}
+
+func TestCrossModelSwitchClearsStickyLastCacheTTLSec(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{
+		kind:              "claude",
+		nativeAutoCompact: true,
+		nextSpecs: []cacheTestTurnSpec{
+			{
+				provider: "anthropic",
+				model:    "claude-sonnet-4-5",
+				text:     "turn 1 with 1h cache write",
+				usage: harness.Usage{
+					ContextUsedTokens:   64000,
+					ContextWindowTokens: 200000,
+					InputTokens:         2000,
+					CacheWriteTokens:    62000,
+					CacheWrite1hTokens:  62000,
+					OutputTokens:        200,
+				},
+			},
+			{
+				provider: "anthropic",
+				model:    "claude-haiku-4-5",
+				text:     "turn 2 on haiku with 5m cache",
+				usage: harness.Usage{
+					ContextUsedTokens:   58000,
+					ContextWindowTokens: 200000,
+					InputTokens:         2000,
+					CacheWriteTokens:    56000,
+					OutputTokens:        200,
+				},
+			},
+		},
+	}
+	sc := &config.SessionContextConfig{
+		MinRotateTokens: 24000,
+		FallbackTTLSec:  300,
+	}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-5"}}, sc)
+	timers := newFakeHubTimerFactory()
+	h.setAfterFunc(timers.afterFunc)
+
+	_, err := h.HandleInput(context.Background(), "coder", "turn 1", SendOptions{Source: "web"})
+	tbFailIf(t, err != nil, "turn 1 failed: %v", err)
+	tm1 := timers.waitArmed(t)
+	tbGotEq(t, tm1.delay, 3480*time.Second, "turn 1 1h delay = %v, want 3480s")
+	sess1, ok := h.store.Get("coder")
+	tbFailIf(t, !ok || sess1.LastCacheTTLSec != 3600, "expected sess.LastCacheTTLSec=3600 after turn 1, got %+v", sess1)
+
+	nextModel := "claude-haiku-4-5"
+	_, err = h.UpdateBot("coder", BotUpdate{Model: &nextModel})
+	tbFailIf(t, err != nil, "UpdateBot model switch failed: %v", err)
+
+	_, err = h.HandleInput(context.Background(), "coder", "turn 2", SendOptions{Source: "web"})
+	tbFailIf(t, err != nil, "turn 2 failed: %v", err)
+	tm2 := timers.waitArmed(t)
+	tbGotEq(t, tm2.delay, 225*time.Second, "turn 2 after model switch must use 5m TTL (225s), not sticky 1h, got %v")
+
+	sess2, ok := h.store.Get("coder")
+	tbFailIf(t, !ok || sess2.LastCacheTTLSec != 0, "expected sess.LastCacheTTLSec cleared to 0 after cross-model switch, got %d", sess2.LastCacheTTLSec)
+	binding2, hasBinding, _ := h.store.GetHarnessBinding(state.HarnessBindingOwnerSession, sess2.ID, "claude")
+	tbFailIf(t, !hasBinding || binding2.LastCacheTTLSec != 0, "expected binding.LastCacheTTLSec cleared to 0 after cross-model switch, got %d", binding2.LastCacheTTLSec)
+}
+
+func TestTurnDoesNotOverwriteTargetProviderWithHeuristicInference(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{
+		kind: "opencode",
+		nextSpecs: []cacheTestTurnSpec{
+			{
+				provider: "",
+				model:    "claude-sonnet-4",
+				text:     "opencode reply without explicit provider",
+				usage: harness.Usage{
+					ContextUsedTokens:   60000,
+					ContextWindowTokens: 200000,
+					InputTokens:         60000,
+					OutputTokens:        200,
+				},
+			},
+		},
+	}
+	sc := &config.SessionContextConfig{
+		MinRotateTokens: 24000,
+		FallbackTTLSec:  300,
+	}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "opencode", Model: "claude-sonnet-4"}}, sc)
+	timers := newFakeHubTimerFactory()
+	h.setAfterFunc(timers.afterFunc)
+
+	_, err := h.HandleInput(context.Background(), "coder", "turn 1", SendOptions{Source: "web"})
+	tbFailIf(t, err != nil, "turn 1 failed: %v", err)
+
+	sess, ok := h.store.Get("coder")
+	tbFailIf(t, !ok, "expected session")
+	tbFailIf(t, sess.Provider != "default", "expected persisted sess.Provider='default' (not heuristic 'anthropic'), got %q", sess.Provider)
+	binding, hasBinding, _ := h.store.GetHarnessBinding(state.HarnessBindingOwnerSession, sess.ID, "opencode")
+	tbFailIf(t, !hasBinding || binding.LastProvider != "default", "expected binding.LastProvider='default', got %q", binding.LastProvider)
+}
+
+func TestSetSessionContextConfigSingleFieldPreservesOtherFields(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{kind: "claude", nativeAutoCompact: true}
+	initSC := &config.SessionContextConfig{
+		AutoRotate:           boolPtrAC(true),
+		PreExpiryWarmCompact: boolPtrAC(true),
+		MinRotateTokens:      28000,
+		FallbackTTLSec:       600,
+	}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-5"}}, initSC)
+
+	// Single-field patch toggling PreExpiryWarmCompact must preserve AutoRotate, MinRotateTokens, FallbackTTLSec.
+	err := h.SetSessionContextConfig(&config.SessionContextConfig{PreExpiryWarmCompact: boolPtrAC(false)})
+	tbFailIf(t, err != nil, "single-field PreExpiryWarmCompact patch failed: %v", err)
+	got := h.SessionContextConfig()
+	tbFailIf(t, got.IsPreExpiryWarmCompact(), "expected PreExpiryWarmCompact=false")
+	tbFailIf(t, !got.IsAutoRotate(), "expected AutoRotate=true preserved")
+	tbGotEq(t, got.EffectiveMinRotateTokens(), 28000, "expected MinRotateTokens=28000 preserved, got %d")
+	tbGotEq(t, got.EffectiveFallbackTTLSec(), 600, "expected FallbackTTLSec=600 preserved, got %d")
+
+	// Single-field patch updating MinRotateTokens must preserve PreExpiryWarmCompact=false and AutoRotate=true.
+	err = h.SetSessionContextConfig(&config.SessionContextConfig{MinRotateTokens: 32000})
+	tbFailIf(t, err != nil, "single-field MinRotateTokens patch failed: %v", err)
+	got2 := h.SessionContextConfig()
+	tbFailIf(t, got2.IsPreExpiryWarmCompact(), "expected PreExpiryWarmCompact=false preserved")
+	tbFailIf(t, !got2.IsAutoRotate(), "expected AutoRotate=true preserved")
+	tbGotEq(t, got2.EffectiveMinRotateTokens(), 32000, "expected MinRotateTokens=32000, got %d")
 }

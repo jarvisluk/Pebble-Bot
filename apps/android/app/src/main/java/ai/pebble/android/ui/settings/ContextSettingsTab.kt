@@ -1,5 +1,5 @@
 package ai.pebble.android.ui.settings
-import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.text.KeyboardOptions; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Text; import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.text.KeyboardOptions; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.input.KeyboardType; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.DEFAULT_AUTO_COMPACT_THRESHOLD_PCT; import ai.pebble.android.data.DEFAULT_CONTEXT_WINDOW_TOKENS; import ai.pebble.android.data.MAX_AUTO_COMPACT_THRESHOLD_PCT; import ai.pebble.android.data.MAX_CONTEXT_WINDOW_TOKENS; import ai.pebble.android.data.MIN_AUTO_COMPACT_THRESHOLD_PCT; import ai.pebble.android.data.MIN_CONTEXT_WINDOW_TOKENS; import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.errText; import ai.pebble.android.data.formatCompactTokens; import ai.pebble.android.ui.nav.PebbleRouter; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.ConfirmItem; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.pebbleFieldColors; import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class) @Composable
@@ -17,7 +17,39 @@ fun ContextSettingsTab(store: PebbleStore, router: PebbleRouter, saving: Boolean
     fun currentBaseAutoCompactThresholdPct(): Int = store.settings?.sessionContext?.autoCompactThresholdPct
             ?.takeIf { it > 0 }
             ?.coerceIn(MIN_AUTO_COMPACT_THRESHOLD_PCT, MAX_AUTO_COMPACT_THRESHOLD_PCT) ?: DEFAULT_AUTO_COMPACT_THRESHOLD_PCT
-    var autoRotate by remember { mutableStateOf(currentBaseAutoRotate()) }; var preExpiryWarmCompact by remember { mutableStateOf(currentBasePreExpiryWarmCompact()) }; var showContextStats by remember { mutableStateOf(currentBaseShowContextStats()) }; var recentMessagesText by remember { mutableStateOf(currentBaseRecentMessages().toString()) }; var minRotateTokensText by remember { mutableStateOf(currentBaseMinRotateTokens().toString()) }; var seedMaxCharsText by remember { mutableStateOf(currentBaseSeedMaxChars().toString()) }; var fallbackTtlSecText by remember { mutableStateOf(currentBaseFallbackTtlSec().toString()) }; var contextWindowTokensText by remember { mutableStateOf(currentBaseContextWindowTokensText()) }; var autoCompactThresholdPctText by remember { mutableStateOf(currentBaseAutoCompactThresholdPct().toString()) }; var sessionCtxTouched by remember { mutableStateOf(false) }; var loadingModelsFor by remember { mutableStateOf(setOf<String>()) }
+    var autoRotate by remember { mutableStateOf(currentBaseAutoRotate()) }; var preExpiryWarmCompact by remember { mutableStateOf(currentBasePreExpiryWarmCompact()) }; var showContextStats by remember { mutableStateOf(currentBaseShowContextStats()) }; var recentMessagesText by remember { mutableStateOf(currentBaseRecentMessages().toString()) }; var minRotateTokensText by remember { mutableStateOf(currentBaseMinRotateTokens().toString()) }; var seedMaxCharsText by remember { mutableStateOf(currentBaseSeedMaxChars().toString()) }; var fallbackTtlSecText by remember { mutableStateOf(currentBaseFallbackTtlSec().toString()) }; var contextWindowTokensText by remember { mutableStateOf(currentBaseContextWindowTokensText()) }; var autoCompactThresholdPctText by remember { mutableStateOf(currentBaseAutoCompactThresholdPct().toString()) }; var sessionCtxTouched by remember { mutableStateOf(false) }; var clearingOverrides by remember { mutableStateOf(false) }; var loadingModelsFor by remember { mutableStateOf(setOf<String>()) }
+    val harnessAutoRotateOverrides = remember(store.settings?.sessionContext?.harnessAutoRotate, harnesses) {
+        val map = store.settings?.sessionContext?.harnessAutoRotate.orEmpty()
+        if (map.isEmpty()) emptyList() else {
+            val labels = harnesses.associate { it.id to it.title }
+            map.entries
+                .filter { it.key.trim().isNotEmpty() }
+                .sortedBy { it.key }
+                .map { (id, enabled) -> Triple(id.trim(), labels[id.trim()] ?: id.trim(), enabled) }
+        }
+    }
+    fun clearHarnessAutoRotateOverride(harnessId: String?) {
+        if (clearingOverrides || saving) return
+        clearingOverrides = true
+        onError("")
+        onSaved("")
+        val remaining = if (harnessId == null) emptyMap() else {
+            harnessAutoRotateOverrides.filter { it.first != harnessId }.associate { it.first to it.third }
+        }
+        scope.launch {
+            try {
+                store.saveSessionContextPatch(mapOf("harnessAutoRotate" to emptyMap<String, Boolean>()))
+                if (remaining.isNotEmpty()) {
+                    store.saveSessionContextPatch(mapOf("harnessAutoRotate" to remaining))
+                }
+                onSaved(store.t("settingsSaved"))
+            } catch (e: Throwable) {
+                onError(errText(e, store.t("saveFailed")))
+            } finally {
+                clearingOverrides = false
+            }
+        }
+    }
     fun sync() { if (store.settings == null) return; if (!sessionCtxTouched) { autoRotate = currentBaseAutoRotate(); preExpiryWarmCompact = currentBasePreExpiryWarmCompact(); showContextStats = currentBaseShowContextStats(); recentMessagesText = currentBaseRecentMessages().toString(); minRotateTokensText = currentBaseMinRotateTokens().toString(); seedMaxCharsText = currentBaseSeedMaxChars().toString(); fallbackTtlSecText = currentBaseFallbackTtlSec().toString(); contextWindowTokensText = currentBaseContextWindowTokensText(); autoCompactThresholdPctText = currentBaseAutoCompactThresholdPct().toString() } }
     val dirty = run {
         if (store.settings == null || !sessionCtxTouched) return@run false
@@ -49,16 +81,49 @@ fun ContextSettingsTab(store: PebbleStore, router: PebbleRouter, saving: Boolean
                 ?.takeIf { it in MIN_AUTO_COMPACT_THRESHOLD_PCT..MAX_AUTO_COMPACT_THRESHOLD_PCT } ?: currentBaseAutoCompactThresholdPct()
             val previewTokens = (previewWindow.toLong() * previewPct.toLong() / 100L).toInt()
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { Text(text = store.t("ctxAutoCompactThresholdLabel"), color = p.text2, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium); OutlinedTextField(value = autoCompactThresholdPctText, onValueChange = { next -> val filtered = next.filter { it.isDigit() }.take(2); if (filtered != autoCompactThresholdPctText) { autoCompactThresholdPctText = filtered; sessionCtxTouched = true; onSaved("") } }, enabled = !saving, placeholder = { Text(DEFAULT_AUTO_COMPACT_THRESHOLD_PCT.toString(), fontFamily = MonoFont, fontSize = PebbleFont.secondary) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), textStyle = TextStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary), shape = PebbleDimens.rowShape, colors = pebbleFieldColors(), modifier = Modifier.fillMaxWidth()); Text(text = store.t("ctxAutoCompactThresholdHint", mapOf("tokens" to formatCompactTokens(previewTokens))), color = p.mute, fontSize = PebbleFont.caption); Text(text = store.t("ctxAutoCompactHint"), color = p.mute, fontSize = PebbleFont.caption) }
+            CardDivider()
+            val warmHarnesses = store.settings?.sessionContext?.preExpiryWarmHarnesses.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }
+            val warmHarnessesNote = if (warmHarnesses.isNotEmpty()) { store.t("sessionCtxPreExpiryWarmHarnesses", mapOf("harnesses" to warmHarnesses.joinToString(", "))) } else { store.t("sessionCtxPreExpiryWarmHarnessesFallback") }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) { Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Text(text = store.t("sessionCtxPreExpiryWarmCompact"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f)); PebbleSwitch(checked = preExpiryWarmCompact, enabled = !saving, onCheckedChange = { next -> preExpiryWarmCompact = next; sessionCtxTouched = true; onSaved("") }) }; Text(text = store.t("sessionCtxPreExpiryWarmCompactDesc"), color = p.mute, fontSize = PebbleFont.caption); Text(text = warmHarnessesNote, color = p.mute, fontSize = PebbleFont.caption) }
         }
     }
     SectionHeader(store.t("sessionCtxTitle"))
     SectionCard {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Unit;
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) { Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Text(text = store.t("sessionCtxAutoRotate"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f)); PebbleSwitch(checked = autoRotate, enabled = !saving, onCheckedChange = { next -> autoRotate = next; sessionCtxTouched = true; onSaved("") }) }; Text(text = store.t("sessionCtxAutoRotateDesc"), color = p.mute, fontSize = PebbleFont.caption) }
-            CardDivider()
-            val warmHarnesses = store.settings?.sessionContext?.preExpiryWarmHarnesses.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }
-            val warmHarnessesNote = if (warmHarnesses.isNotEmpty()) { store.t("sessionCtxPreExpiryWarmHarnesses", mapOf("harnesses" to warmHarnesses.joinToString(", "))) } else { store.t("sessionCtxPreExpiryWarmHarnessesFallback") }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) { Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Text(text = store.t("sessionCtxPreExpiryWarmCompact"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f)); PebbleSwitch(checked = preExpiryWarmCompact, enabled = !saving, onCheckedChange = { next -> preExpiryWarmCompact = next; sessionCtxTouched = true; onSaved("") }) }; Text(text = store.t("sessionCtxPreExpiryWarmCompactDesc"), color = p.mute, fontSize = PebbleFont.caption); Text(text = warmHarnessesNote, color = p.mute, fontSize = PebbleFont.caption) }
+            if (harnessAutoRotateOverrides.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(text = store.t("harnessAutoRotateOverridesLabel"), color = p.mute, fontSize = PebbleFont.caption, modifier = Modifier.weight(1f))
+                        if (harnessAutoRotateOverrides.size > 1) {
+                            TextButton(
+                                onClick = { clearHarnessAutoRotateOverride(null) },
+                                enabled = !saving && !clearingOverrides,
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(text = store.t("harnessAutoRotateClearAll"), fontSize = PebbleFont.caption)
+                            }
+                        }
+                    }
+                    harnessAutoRotateOverrides.forEach { (id, label, enabled) ->
+                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "$label: ${store.t(if (enabled) "harnessAutoRotateOverrideOn" else "harnessAutoRotateOverrideOff")}",
+                                color = p.text2,
+                                fontSize = PebbleFont.caption,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = { clearHarnessAutoRotateOverride(id) },
+                                enabled = !saving && !clearingOverrides,
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(text = store.t("harnessAutoRotateClearOverride"), fontSize = PebbleFont.caption)
+                            }
+                        }
+                    }
+                }
+            }
             CardDivider()
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) { Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Text(text = store.t("sessionCtxShowStats"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f)); PebbleSwitch(checked = showContextStats, enabled = !saving, onCheckedChange = { next -> showContextStats = next; sessionCtxTouched = true; onSaved("") }) }; Text(text = store.t("sessionCtxShowStatsDesc"), color = p.mute, fontSize = PebbleFont.caption) }
             CardDivider()

@@ -83,6 +83,7 @@ def _build_config(port: int, token: str, fixture_data: dict[str, Any] | None = N
             norm = _normalize_fixture_bot(raw_bot)
             if norm["id"] in idx_by_id: bots[idx_by_id[norm["id"]]] = norm
             else: idx_by_id[norm["id"]] = len(bots); bots.append(norm)
+    # Regression sandbox fixtures explicitly enable autoRotate=True (asserted by scripts/test_regression_tools.py for rotation UI coverage), even though the runtime default is false.
     return {"defaultHarness": "opencode", "defaultPermissionMode": "auto", "defaultModel": "anthropic/claude-sonnet-4", "onboardingCompleted": True, "sharedDir": "./workspaces/_shared", "stateFile": "./state/sessions.json", "messagesDir": "./state/messages", "http": http_cfg, "desktop": {"mode": "auto", "autoInstall": False}, "push": {"enabled": False}, "memory": {"enabled": True, "coexistence": "isolated", "snapshotMaxChars": 12000, "disableClaudeAutoMemory": True, "dream": {"enabled": False, "dailyAt": "03:30", "minNewMessages": 4}, "embedding": {"enabled": False, "provider": "custom"}}, "sessionContext": {"autoRotate": True, "recentMessages": 16, "minRotateTokens": 24000, "seedMaxChars": 28000, "fallbackTtlSec": 300, "showContextStats": True, "autoCompactThresholdPct": 75}, "bots": bots}
 def _safe_under(base_dir: Path, rel_path: str) -> Path:
     base_resolved = base_dir.resolve(); cleaned = rel_path.strip().lstrip("/")

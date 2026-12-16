@@ -123,6 +123,7 @@ internal fun ChatSettingsSheet(
     var draftPermMode by remember(botId) { mutableStateOf(initialPermMode) }
     var draftWorkspaceSandbox by remember(botId) { mutableStateOf(initialWorkspaceSandbox) }
     var draftAutoRotate by remember(botId) { mutableStateOf(resolvedAutoRotateFor(initialHarness)) }
+    var userTouchedAutoRotate by remember(botId) { mutableStateOf(false) }
     var saving by remember(botId) { mutableStateOf(false) }
     var err by remember(botId) { mutableStateOf("") }
     var permMenuOpen by remember(botId) { mutableStateOf(false) }
@@ -139,8 +140,15 @@ internal fun ChatSettingsSheet(
             if (resolved.isNotEmpty()) {
                 draftHarness = resolved
                 draftPermMode = store.clampPermissionMode(draftPermMode, resolved)
-                draftAutoRotate = resolvedAutoRotateFor(resolved)
+                if (!userTouchedAutoRotate) {
+                    draftAutoRotate = resolvedAutoRotateFor(resolved)
+                }
             }
+        }
+    }
+    LaunchedEffect(store.settings, draftHarness) {
+        if (!userTouchedAutoRotate && store.settings != null) {
+            draftAutoRotate = resolvedAutoRotateFor(draftHarness)
         }
     }
 
@@ -212,7 +220,7 @@ internal fun ChatSettingsSheet(
         nextModelOptions = draftModelOptions,
     )
     val origAutoRotate = resolvedAutoRotateFor(draftHarness)
-    val autoRotateChanged = showAutoRotateOption && draftAutoRotate != origAutoRotate
+    val autoRotateChanged = showAutoRotateOption && userTouchedAutoRotate && draftAutoRotate != origAutoRotate
     val hasChanges = pendingPatch.isNotEmpty() || autoRotateChanged
 
     fun save() {
@@ -394,7 +402,10 @@ internal fun ChatSettingsSheet(
                     PebbleSwitch(
                         checked = draftAutoRotate,
                         enabled = !saving,
-                        onCheckedChange = { draftAutoRotate = it },
+                        onCheckedChange = {
+                            userTouchedAutoRotate = true
+                            draftAutoRotate = it
+                        },
                     )
                 }
             }
@@ -420,6 +431,7 @@ internal fun ChatSettingsSheet(
         onDraftChange = { nextH, nextM ->
             if (nextH != draftHarness) {
                 draftModelOptions = emptyMap()
+                userTouchedAutoRotate = false
                 draftAutoRotate = resolvedAutoRotateFor(nextH)
             }
             draftHarness = nextH
@@ -432,6 +444,7 @@ internal fun ChatSettingsSheet(
         onSelectHarnessModel = { finalH, finalM ->
             if (finalH != draftHarness) {
                 draftModelOptions = emptyMap()
+                userTouchedAutoRotate = false
                 draftAutoRotate = resolvedAutoRotateFor(finalH)
             }
             draftHarness = finalH

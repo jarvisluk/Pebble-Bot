@@ -49,7 +49,7 @@ done
 	h := &ClaudeHarness{binary: fakeClaude, cmdCache: make(map[string][]SlashCommand)}
 	defer h.Close()
 	res1 := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "probe-claude", Workspace: ws, Model: "sonnet", Env: map[string]string{"ANTHROPIC_BASE_URL": "https://relay.example.com:8443/v1"}}, Prompt: "warm", NoPool: true}))(t, "turn 1 failed: %v")
-	tbFailIf(t, res1.Provider != "relay.example.com:8443", "Provider = %q, want relay.example.com:8443", res1.Provider)
+	tbFailIf(t, res1.Provider != "relay.example.com", "Provider = %q, want relay.example.com", res1.Provider)
 	tbFailIf(t, res1.Model != "claude-sonnet-4-5-20250929", "Model = %q, want claude-sonnet-4-5-20250929", res1.Model)
 	tbFailIf(t, res1.Usage.CacheReadTokens != 3800 || res1.Usage.CacheWriteTokens != 600 || res1.Usage.InputIncludesCache, "unexpected usage: %+v", res1.Usage)
 	tbLazyF(t, res1.Usage.TotalInputTokens() != 4800, "TotalInputTokens = %d, want 4800", func() []any { return []any{res1.Usage.TotalInputTokens()} })
@@ -490,7 +490,7 @@ func TestHarnessAuditFixes(t *testing.T) {
 		cfgDir := t.TempDir()
 		tbMust(t, os.WriteFile(filepath.Join(cfgDir, "settings.json"), []byte(`{"env":{"ANTHROPIC_BASE_URL":"https://proxy.local:8443/v1"}}`), 0o644))
 		t.Setenv("CLAUDE_CONFIG_DIR", cfgDir)
-		tbGotEq(t, ProviderFromEnv("claude", nil), "proxy.local:8443", "claude settings.json provider = %q, want proxy.local:8443")
+		tbGotEq(t, ProviderFromEnv("claude", nil), "proxy.local", "claude settings.json provider = %q, want proxy.local")
 		tbGotEq(t, ProviderFromEnv("claude", map[string]string{"CLAUDE_CODE_USE_BEDROCK": "1"}), "bedrock", "bedrock provider = %q, want bedrock")
 		tbGotEq(t, ProviderFromEnv("claude", map[string]string{"CLAUDE_CODE_USE_VERTEX": "true"}), "vertex", "vertex provider = %q, want vertex")
 		codexDir, tomlBody := t.TempDir(), "model_provider = \"relay\"\n\n[model_providers.relay]\nbase_url = \"https://codex-relay.example.com/v1\"\n"

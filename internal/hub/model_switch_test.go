@@ -405,3 +405,24 @@ func TestBotChangedFilesNoteAndWorkerProjectMemoryGuardrailAndSwitch(t *testing.
 		t.Fatalf("cross-provider UpdateTask must clear worker runtime session and window, got %+v", updatedTk)
 	}
 }
+
+func TestExplicitProviderFromBotEnvSchemelessAndMalformedURLs(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		harness string
+		env     map[string]string
+		want    string
+	}{
+		{"claude", map[string]string{"ANTHROPIC_BASE_URL": "proxy.internal:8080/v1"}, "proxy.internal"},
+		{"claude", map[string]string{"ANTHROPIC_BASE_URL": "api.anthropic.com/v1"}, "anthropic"},
+		{"claude", map[string]string{"ANTHROPIC_BASE_URL": "://bad-url"}, "custom"},
+		{"claude", map[string]string{"ANTHROPIC_BASE_URL": "/relative/only"}, "custom"},
+		{"codex", map[string]string{"OPENAI_BASE_URL": "codex.local:9000/v1"}, "codex.local"},
+		{"codex", map[string]string{"OPENAI_BASE_URL": "://invalid"}, "custom"},
+	}
+	for _, tc := range cases {
+		if got := explicitProviderFromBotEnv(tc.harness, tc.env); got != tc.want {
+			t.Fatalf("explicitProviderFromBotEnv(%q, %v) = %q, want %q", tc.harness, tc.env, got, tc.want)
+		}
+	}
+}

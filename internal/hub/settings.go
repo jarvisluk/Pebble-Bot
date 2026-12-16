@@ -523,20 +523,31 @@ func (h *Hub) SetSessionContextConfig(patch *config.SessionContextConfig) error 
 			return fmt.Errorf("save config: %w", err)
 		}
 	}
-	h.cfg.SessionContext = merged
-	snaps := make([]botLaneSnapshot, 0, len(h.order))
-	var cancelLanes []*botLane
+	prevSCByID := make(map[string]*config.SessionContextConfig, len(h.order))
 	for _, id := range h.order {
 		if lane := h.lanes[id]; lane != nil {
-			if !lane.bot.EffectiveSessionContext(h.cfg).IsPreExpiryWarmCompact() {
-				cancelLanes = append(cancelLanes, lane)
+			prevSCByID[id] = lane.bot.EffectiveSessionContext(h.cfg)
+		}
+	}
+	h.cfg.SessionContext = merged
+	snaps := make([]botLaneSnapshot, 0, len(h.order))
+	type laneCancel struct {
+		lane   *botLane
+		reason string
+	}
+	var cancelLanes []laneCancel
+	for _, id := range h.order {
+		if lane := h.lanes[id]; lane != nil {
+			nextSC := lane.bot.EffectiveSessionContext(h.cfg)
+			if reason := preExpiryWarmSettingsCancelReason(prevSCByID[id], nextSC, lane.bot.Harness); reason != "" {
+				cancelLanes = append(cancelLanes, laneCancel{lane: lane, reason: reason})
 			}
 			snaps = append(snaps, h.snapshotLaneLocked(lane))
 		}
 	}
 	h.lanesMu.Unlock()
-	for _, lane := range cancelLanes {
-		h.cancelPreExpiryWarmTimer(lane, "settings_disabled")
+	for _, item := range cancelLanes {
+		h.cancelPreExpiryWarmTimer(item.lane, item.reason)
 	}
 	for _, snap := range snaps {
 		st := h.buildBotStatus(snap)

@@ -920,7 +920,7 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 		return nil, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
 	}
 	bot := lane.bot
-	prevHarness, harnessChanged, prevPermMode, prevModel := bot.Harness, upd.Harness != nil && *upd.Harness != bot.Harness, bot.EffectivePermissionMode(), strings.TrimSpace(bot.Model)
+	prevHarness, harnessChanged, prevPermMode, prevModel, prevEffectiveSC := bot.Harness, upd.Harness != nil && *upd.Harness != bot.Harness, bot.EffectivePermissionMode(), strings.TrimSpace(bot.Model), bot.EffectiveSessionContext(h.cfg)
 	if upd.Name != nil {
 		bot.Name = strings.TrimSpace(*upd.Name)
 	}
@@ -1127,8 +1127,10 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 		h.InvalidateBotStatusCache(botID)
 		st, _ = h.statusOne(botID)
 	} else {
-		if (upd.SessionContext != nil || upd.ClearSessionContext) && !snap.effectiveSC.IsPreExpiryWarmCompact() {
-			h.cancelPreExpiryWarmTimer(lane, "settings_disabled")
+		if upd.SessionContext != nil || upd.ClearSessionContext {
+			if reason := preExpiryWarmSettingsCancelReason(prevEffectiveSC, snap.effectiveSC, bot.Harness); reason != "" {
+				h.cancelPreExpiryWarmTimer(lane, reason)
+			}
 		}
 		st = h.buildBotStatus(snap)
 	}
