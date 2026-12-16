@@ -708,7 +708,7 @@ private final class PendingInterruptDarwinObserver {
 struct RootView: View {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router
     @Environment(\.horizontalSizeClass) private var hsc
-    @Environment(\.scenePhase) private var phase; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @State private var resumingFromBackground = false; @State private var resumeTracker = ForegroundResumeTracker(); @State private var columnVisibility: NavigationSplitViewVisibility = .all; @State private var columnVisibilityBeforeSettings: NavigationSplitViewVisibility? = nil; @State private var showDelayedConnecting = false; private var showGate: Bool { shouldShowConnectionGate(managedMode: hub.managedMode, hasActiveServer: hub.activeServer != nil, connState: hub.connState) }
+    @Environment(\.scenePhase) private var phase; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubDesktopKeepalive) private var desktopKeepalive; @Environment(\.hubDesktopBackgroundPaused) private var desktopBackgroundPaused; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @State private var resumingFromBackground = false; @State private var resumeTracker = ForegroundResumeTracker(); @State private var columnVisibility: NavigationSplitViewVisibility = .all; @State private var columnVisibilityBeforeSettings: NavigationSplitViewVisibility? = nil; @State private var showDelayedConnecting = false; private var showGate: Bool { shouldShowConnectionGate(managedMode: hub.managedMode, hasActiveServer: hub.activeServer != nil, connState: hub.connState) }
     var body: some View {
         let dark = PlatformAppearance.shared.resolvedDark(themePref: hub.themePref); let palette = Palette.resolved(dark: dark)
         let resolvedScheme: ColorScheme = dark ? .dark : .light
@@ -836,7 +836,7 @@ struct RootView: View {
                         Group {
                             if let id = selectedBotId { BotDetailView(botId: id, isPresented: inspectorPresented).id(id) } else { Color.clear }
                         }.frame(minHeight: 0).inspectorColumnWidth(min: 320, ideal: 360, max: 440)
-                        .environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubWindowVisible, windowVisible).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme)
+                        .environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubWindowVisible, windowVisible).environment(\.hubDesktopKeepalive, desktopKeepalive).environment(\.hubDesktopBackgroundPaused, desktopBackgroundPaused).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme)
                     }.onChange(of: selectedBotId) { _, id in
                         if id == nil && router.detailOpen { router.detailOpen = false }
                     }
@@ -933,7 +933,7 @@ struct RootView: View {
                         }.frame(minHeight: 0).inspectorColumnWidth(min: 320, ideal: 360, max: 440)
                         .overlay(alignment: .leading) {
                             Rectangle().fill(platformSeparatorColor).frame(width: 0.5).ignoresSafeArea()
-                        }.environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubWindowVisible, workspaceVisible).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme)
+                        }.environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubWindowVisible, workspaceVisible).environment(\.hubDesktopKeepalive, desktopKeepalive && !router.inSettings).environment(\.hubDesktopBackgroundPaused, desktopBackgroundPaused).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme)
                     }.onChange(of: selectedBotId) { _, id in
                         if id == nil && router.detailOpen { router.detailOpen = false }
                     }.onChange(of: router.inSettings) { _, inSettings in
@@ -964,7 +964,7 @@ struct RootView: View {
             guard !Task.isCancelled, hub.connState == .connecting else { return }
             showDelayedConnecting = true
         }.tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.colorScheme, resolvedScheme)
-        .sheet(item: $r.sheet) { route in SheetHost(route: route).deepLinkConfirmationAlerts(active: DeepLinkRoute.shouldPresentConfirmationOnSheet(macStage: macStage, hasDesktop: router.desktop != nil)).environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubWindowVisible, windowVisible).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme) }.onChange(of: router.selected) { _, id in
+        .sheet(item: $r.sheet) { route in SheetHost(route: route).deepLinkConfirmationAlerts(active: DeepLinkRoute.shouldPresentConfirmationOnSheet(macStage: macStage, hasDesktop: router.desktop != nil)).environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubWindowVisible, windowVisible).environment(\.hubDesktopKeepalive, desktopKeepalive).environment(\.hubDesktopBackgroundPaused, desktopBackgroundPaused).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme) }.onChange(of: router.selected) { _, id in
             if id == nil { router.detailOpen = false }
         }.onChange(of: router.preferredColumn) { _, col in
             if compact && col == .sidebar { router.scheduleCompactPopCleanup() } else if col == .detail { router.cancelCompactPopCleanup() }
@@ -972,7 +972,7 @@ struct RootView: View {
         #if os(iOS)
         .deepLinkConfirmationAlerts(active: router.sheet == nil && router.desktop == nil)
         .fullScreenCover(item: $r.desktop) { pres in
-            DesktopView(initialTarget: pres.target, initialBotId: pres.standalone ? nil : (pres.botId ?? router.selected), standalone: pres.standalone, initialGridMode: pres.gridMode, onClose: { router.closeStage() }).deepLinkConfirmationAlerts(active: true).environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubWindowVisible, windowVisible).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme)
+            DesktopView(initialTarget: pres.target, initialBotId: pres.standalone ? nil : (pres.botId ?? router.selected), standalone: pres.standalone, initialGridMode: pres.gridMode, onClose: { router.closeStage() }).deepLinkConfirmationAlerts(active: true).environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubWindowVisible, windowVisible).environment(\.hubDesktopKeepalive, desktopKeepalive).environment(\.hubDesktopBackgroundPaused, desktopBackgroundPaused).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme)
         }
         #endif
         .onChange(of: hub.pendingStageOpen) { _, ev in

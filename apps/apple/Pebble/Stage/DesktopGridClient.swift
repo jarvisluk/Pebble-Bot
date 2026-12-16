@@ -37,19 +37,55 @@ final class DesktopGridClient {
     @ObservationIgnored private var receiveLoop: Task<Void, Never>?
     @ObservationIgnored private var connectTimer: Task<Void, Never>?
     @ObservationIgnored private var heartbeatLoop: Task<Void, Never>?
+    @ObservationIgnored private var fastProbeTask: Task<Void, Never>?
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
     @ObservationIgnored private var connGen: Int = 0; @ObservationIgnored private var reconnectAttempt: Int = 0
     @ObservationIgnored private var activeRequest: URLRequest?
     @ObservationIgnored private var wantedTargets: [String] = []; @ObservationIgnored private var wantedMaxDim: Int = 640; @ObservationIgnored private var wantedMaxFps: Double = 2.0; @ObservationIgnored private var subscribedTargets: [String] = []; @ObservationIgnored private let targetsBox = GridSubscribedTargetsBox(); @ObservationIgnored private let jpegCoalescer = GridPerTargetJPEGCoalescer(); @ObservationIgnored private var isPaused = false; @ObservationIgnored private var wsOpen = false; @ObservationIgnored private var lastAliveAt: Date = Date()
-    func connect(request: URLRequest, targets: [String], maxDim: Int = 640, maxFps: Double = 2.0) {
-        disconnect(); guard !targets.isEmpty else { return }; activeRequest = request; wantedTargets = targets; wantedMaxDim = maxDim; wantedMaxFps = maxFps; subscribedTargets = targets; targetsBox.set(targets); isPaused = false; reconnectAttempt = 0; for t in targets { states[t] = "connecting" }; connectionState = "connecting"; openSocket(request: request, targets: targets, maxDim: maxDim, maxFps: maxFps)
+    func connect(request: URLRequest, targets: [String], maxDim: Int = 640, maxFps: Double = 2.0, preserveImages: Bool = false) {
+        guard !targets.isEmpty else { disconnect(clearImages: !preserveImages); return }
+        let sameEndpoint = activeRequest?.url == request.url && activeRequest?.value(forHTTPHeaderField: "Authorization") == request.value(forHTTPHeaderField: "Authorization")
+        if sameEndpoint && wantedMaxDim == maxDim && wantedMaxFps == maxFps && (task != nil || reconnectTask != nil) {
+            if wantedTargets == targets {
+                if isPaused { setPaused(false) }
+                return
+            }
+            let keepSet = Set(targets)
+            wantedTargets = targets; subscribedTargets = targets; targetsBox.set(targets)
+            images = images.filter { keepSet.contains($0.key) }
+            states = states.filter { keepSet.contains($0.key) }
+            for t in targets where states[t] == nil { states[t] = "connecting" }
+            isPaused = false
+            if task != nil { sendSubscribe(targets: targets, maxDim: maxDim, maxFps: maxFps) }
+            return
+        }
+        disconnect(clearImages: !preserveImages); activeRequest = request; wantedTargets = targets; wantedMaxDim = maxDim; wantedMaxFps = maxFps; subscribedTargets = targets; targetsBox.set(targets); isPaused = false; reconnectAttempt = 0; for t in targets where states[t] == nil || !preserveImages { states[t] = "connecting" }; connectionState = "connecting"; openSocket(request: request, targets: targets, maxDim: maxDim, maxFps: maxFps)
     }
     func setPaused(_ paused: Bool) {
-        guard isPaused != paused else { return }; isPaused = paused; if paused { reconnectTask?.cancel(); reconnectTask = nil; sendJSON(["type": "pause"]) } else if task != nil { lastAliveAt = Date(); sendJSON(["type": "resume"]) } else if let req = activeRequest, !wantedTargets.isEmpty { reconnectAttempt = 0; openSocket(request: req, targets: wantedTargets, maxDim: wantedMaxDim, maxFps: wantedMaxFps) }
+        guard isPaused != paused else { return }; isPaused = paused; fastProbeTask?.cancel(); fastProbeTask = nil
+        if paused {
+            reconnectTask?.cancel(); reconnectTask = nil; sendJSON(["type": "pause"])
+        } else if let ws = task {
+            let gen = connGen; let probeStart = Date(); lastAliveAt = probeStart; sendJSON(["type": "resume"], over: ws)
+            ws.sendPing { [weak self] err in
+                guard err == nil else { return }
+                Task { @MainActor [weak self] in
+                    guard let self, self.connGen == gen, self.task === ws else { return }; self.lastAliveAt = Date(); if !self.wsOpen { self.wsOpen = true; self.connectionState = "connected" }
+                }
+            }
+            let probeNs = UInt64(DesktopSessionTiming.fastProbeTimeoutMs) * 1_000_000
+            fastProbeTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: probeNs)
+                guard let self, !Task.isCancelled, self.connGen == gen, self.task === ws, !self.isPaused else { return }
+                if self.lastAliveAt <= probeStart { self.handleSocketLost(ws: ws, gen: gen, immediate: true) }
+            }
+        } else if let req = activeRequest, !wantedTargets.isEmpty {
+            reconnectAttempt = 0; openSocket(request: req, targets: wantedTargets, maxDim: wantedMaxDim, maxFps: wantedMaxFps)
+        }
     }
-    func disconnect() { connGen += 1; jpegCoalescer.reset(generation: connGen); reconnectAttempt = 0; wsOpen = false; connectTimer?.cancel(); connectTimer = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; reconnectTask?.cancel(); reconnectTask = nil; receiveLoop?.cancel(); receiveLoop = nil; task?.cancel(with: .goingAway, reason: nil); task = nil; taskDelegate = nil; activeRequest = nil; wantedTargets = []; subscribedTargets = []; targetsBox.set([]); images.removeAll(); states.removeAll(); connectionState = "disconnected" }
+    func disconnect(clearImages: Bool = true) { connGen += 1; jpegCoalescer.reset(generation: connGen); reconnectAttempt = 0; wsOpen = false; connectTimer?.cancel(); connectTimer = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fastProbeTask?.cancel(); fastProbeTask = nil; reconnectTask?.cancel(); reconnectTask = nil; receiveLoop?.cancel(); receiveLoop = nil; task?.cancel(with: .goingAway, reason: nil); task = nil; taskDelegate = nil; activeRequest = nil; wantedTargets = []; subscribedTargets = []; targetsBox.set([]); if clearImages { images.removeAll(); states.removeAll() }; connectionState = "disconnected" }
     private func openSocket(request: URLRequest, targets: [String], maxDim: Int, maxFps: Double) {
-        connectTimer?.cancel(); connectTimer = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; reconnectTask?.cancel(); reconnectTask = nil; receiveLoop?.cancel(); receiveLoop = nil; task?.cancel(with: .goingAway, reason: nil); task = nil; taskDelegate = nil; connGen += 1; let gen = connGen; jpegCoalescer.reset(generation: gen); wsOpen = false; lastAliveAt = Date(); subscribedTargets = targets; targetsBox.set(targets); if connectionState != "reconnecting" { connectionState = "connecting" }; let ws = hubWebSocketSession.webSocketTask(with: request); ws.maximumMessageSize = 16 * 1024 * 1024
+        connectTimer?.cancel(); connectTimer = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fastProbeTask?.cancel(); fastProbeTask = nil; reconnectTask?.cancel(); reconnectTask = nil; receiveLoop?.cancel(); receiveLoop = nil; task?.cancel(with: .goingAway, reason: nil); task = nil; taskDelegate = nil; connGen += 1; let gen = connGen; jpegCoalescer.reset(generation: gen); wsOpen = false; lastAliveAt = Date(); subscribedTargets = targets; targetsBox.set(targets); if connectionState != "reconnecting" { connectionState = "connecting" }; let ws = hubWebSocketSession.webSocketTask(with: request); ws.maximumMessageSize = 16 * 1024 * 1024
         let del = HubWebSocketTaskDelegate(
             onOpen: { [weak self] in
                 Task { @MainActor [weak self] in
@@ -109,17 +145,23 @@ final class DesktopGridClient {
             guard let self, self.connGen == gen, self.task === ws else { return }; self.handleSocketLost(ws: ws, gen: gen)
         }
     }
-    private func handleSocketLost(ws: URLSessionWebSocketTask, gen: Int) {
-        guard connGen == gen, task === ws else { return }; connectTimer?.cancel(); connectTimer = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; ws.cancel(with: .goingAway, reason: nil); task = nil; taskDelegate = nil; wsOpen = false; connectionState = "reconnecting"; let fallbackState = reconnectAttempt >= 6 ? "offline" : "reconnecting"
+    private func handleSocketLost(ws: URLSessionWebSocketTask, gen: Int, immediate: Bool = false) {
+        guard connGen == gen, task === ws else { return }; connectTimer?.cancel(); connectTimer = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fastProbeTask?.cancel(); fastProbeTask = nil; ws.cancel(with: .goingAway, reason: nil); task = nil; taskDelegate = nil; wsOpen = false; connectionState = "reconnecting"; let fallbackState = reconnectAttempt >= 6 ? "offline" : "reconnecting"
         for t in wantedTargets {
             let cur = states[t] ?? ""; if cur != "frozen" && cur != "stopped" && cur != "permission_denied" { states[t] = fallbackState }
         }
-        scheduleReconnect(expectedGen: gen)
+        scheduleReconnect(expectedGen: gen, immediate: immediate)
     }
-    private func scheduleReconnect(expectedGen: Int) {
+    private func scheduleReconnect(expectedGen: Int, immediate: Bool = false) {
         guard connGen == expectedGen, !isPaused, activeRequest != nil, !wantedTargets.isEmpty
         else { return }
-        reconnectTask?.cancel(); let delayMs = DesktopSessionTiming.backoffDelayMs(attempt: reconnectAttempt); reconnectAttempt += 1; let delayNs = UInt64(delayMs) * 1_000_000
+        reconnectTask?.cancel()
+        if immediate, let req = activeRequest {
+            reconnectAttempt = 0
+            openSocket(request: req, targets: wantedTargets, maxDim: wantedMaxDim, maxFps: wantedMaxFps)
+            return
+        }
+        let delayMs = DesktopSessionTiming.backoffDelayMs(attempt: reconnectAttempt); reconnectAttempt += 1; let delayNs = UInt64(delayMs) * 1_000_000
         reconnectTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: delayNs)
             guard let self, !Task.isCancelled, self.connGen == expectedGen, !self.isPaused, let req = self.activeRequest, !self.wantedTargets.isEmpty

@@ -776,7 +776,7 @@ func (s *HTTPServer) servePeerDesktopV2VideoWS(parentCtx context.Context, conn *
 	}
 	peerConn, resp, cleanup, err := s.dialPeerWebSocket(parentCtx, spec.HostID, endpoint, extraHdr)
 	if err != nil && resp == nil && parentCtx.Err() == nil {
-		timer := time.NewTimer(400 * time.Millisecond)
+		timer := time.NewTimer(150 * time.Millisecond)
 		select {
 		case <-parentCtx.Done():
 			timer.Stop()
