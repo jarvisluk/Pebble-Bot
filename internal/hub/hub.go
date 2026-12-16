@@ -501,7 +501,9 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 		h.syncBotWorkspaceTokenLocked(&cfg.Bots[i])
 	}
 	h.initDurableRuntime()
+	h.recomputeAllCacheWindowProfiles()
 	h.dispatchInFlightRecoveryActions(startupRecoveryPlan)
+	h.restorePreExpiryWarmTimers()
 	if cfg != nil && cfg.Mesh != nil && cfg.Mesh.IsEnabled() {
 		if err := h.StartMesh(); err != nil {
 			log.Printf("[mesh] startup failed: %v", err)

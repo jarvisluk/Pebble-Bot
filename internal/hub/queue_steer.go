@@ -408,6 +408,9 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 			select {
 			case lane.slots <- struct{}{}:
 			case <-ctx.Done():
+				if !opts.autoCompact {
+					h.rearmPreExpiryWarmForSession(lane, laneBot, "", lane.sessionGen.Load())
+				}
 				return nil, nil, SendReceipt{}, ctx.Err()
 			case <-lane.stopCh:
 				return nil, nil, SendReceipt{}, ErrHubClosed
@@ -440,6 +443,9 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 	if blocking && ctx.Err() != nil {
 		lane.enqueueMu.Unlock()
 		releaseSlot()
+		if !opts.autoCompact {
+			h.rearmPreExpiryWarmForSession(lane, laneBot, "", lane.sessionGen.Load())
+		}
 		return nil, nil, SendReceipt{}, ctx.Err()
 	}
 	if h.IsDraining() && opts.Hop == 0 && !fromActive {

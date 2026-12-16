@@ -38,6 +38,7 @@ type turnRecoveryMeta struct {
 	overridePrompt, attachRunID, inFlightRunID string
 	recoveryCount                              int
 	restoredScopedTokenHash                    string
+	restoredMeta                               botInFlightMeta
 	autoCompactDeadline                        time.Time
 	autoCompactExpectedTurn                    int
 }
@@ -56,6 +57,7 @@ type turnJob struct {
 	attachRunID, inFlightRunID string
 	recoveryCount              int
 	restoredScopedTokenHash    string
+	restoredMeta               botInFlightMeta
 	onTurnDone                 func()
 	respCh                     chan turnResponse
 }
@@ -430,7 +432,7 @@ func (h *Hub) runLane(lane *botLane) {
 		lane.busy.Store(true)
 		h.emitStatus(lane)
 		h.notifyDrainState()
-		res, err := h.executeTurn(ctx, lane, bot, job.prompt, job.attachments, job.opts, job.userMsgID, job.queuedSessionID, job.queuedTurn, job.queuedHarness, job.autoCompactBeforeTokens, turnRecoveryMeta{overridePrompt: job.overridePrompt, attachRunID: job.attachRunID, inFlightRunID: job.inFlightRunID, recoveryCount: job.recoveryCount, restoredScopedTokenHash: job.restoredScopedTokenHash, autoCompactDeadline: job.autoCompactDeadline, autoCompactExpectedTurn: job.autoCompactExpectedTurn})
+		res, err := h.executeTurn(ctx, lane, bot, job.prompt, job.attachments, job.opts, job.userMsgID, job.queuedSessionID, job.queuedTurn, job.queuedHarness, job.autoCompactBeforeTokens, turnRecoveryMeta{overridePrompt: job.overridePrompt, attachRunID: job.attachRunID, inFlightRunID: job.inFlightRunID, recoveryCount: job.recoveryCount, restoredScopedTokenHash: job.restoredScopedTokenHash, restoredMeta: job.restoredMeta, autoCompactDeadline: job.autoCompactDeadline, autoCompactExpectedTurn: job.autoCompactExpectedTurn})
 		if job.onTurnDone != nil {
 			job.onTurnDone()
 		}
@@ -737,6 +739,24 @@ func (k harnessHandoffKind) String() string {
 	default:
 		return "none"
 	}
+}
+
+func parseHandoffKind(raw string) harnessHandoffKind {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "delta":
+		return handoffDelta
+	case "seed":
+		return handoffSeed
+	default:
+		return handoffNone
+	}
+}
+
+func handoffKindMetaValue(k harnessHandoffKind) string {
+	if k == handoffNone {
+		return ""
+	}
+	return k.String()
 }
 
 type turnBuildMetrics struct {
@@ -1568,10 +1588,16 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 			h.onActiveSessionEnsured(bot.ID, sess, bot.Harness, bot.Model)
 			if isAutoCompact {
+				autoCompactRuntimeID := strings.TrimSpace(sess.RuntimeSessionID)
+				if autoCompactRuntimeID == "" && sess.ID != "" && bot.Harness != "" {
+					if b, hasB, _ := h.store.GetHarnessBinding(state.HarnessBindingOwnerSession, sess.ID, bot.Harness); hasB && strings.TrimSpace(b.RuntimeSessionID) != "" {
+						autoCompactRuntimeID = strings.TrimSpace(b.RuntimeSessionID)
+					}
+				}
 				if !rec.autoCompactDeadline.IsZero() {
 					var skipReason, skipLevel string
 					switch {
-					case sess.ID == "" || (queuedSessionID != "" && sess.ID != queuedSessionID) || sess.RuntimeSessionID == "":
+					case sess.ID == "" || (queuedSessionID != "" && sess.ID != queuedSessionID) || autoCompactRuntimeID == "":
 						skipReason, skipLevel = "session_changed", "info"
 					case rec.autoCompactExpectedTurn > 0 && sess.TurnCount > rec.autoCompactExpectedTurn:
 						skipReason, skipLevel = "superseded_by_turn", "info"
@@ -1594,10 +1620,10 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 							"harness": bot.Harness,
 							"reason":  skipReason,
 						})
-						return &harness.TurnResult{BotID: bot.ID, SessionID: sess.RuntimeSessionID}, nil
+						return &harness.TurnResult{BotID: bot.ID, SessionID: autoCompactRuntimeID}, nil
 					}
-				} else if sess.ID == "" || (queuedSessionID != "" && sess.ID != queuedSessionID) || sess.RuntimeSessionID == "" {
-					return &harness.TurnResult{BotID: bot.ID, SessionID: sess.RuntimeSessionID}, nil
+				} else if sess.ID == "" || (queuedSessionID != "" && sess.ID != queuedSessionID) || autoCompactRuntimeID == "" {
+					return &harness.TurnResult{BotID: bot.ID, SessionID: autoCompactRuntimeID}, nil
 				}
 			}
 			if userMsgID != "" && (sess.ID != queuedSessionID || queuedTurn != sess.TurnCount+1) {
@@ -1623,6 +1649,10 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		var hasPrebuiltMemSnapshot bool
 		var rotatedPrevSessionID string
 		var rotatedPrevTurns int
+		if rec.attachRunID != "" && attempt == 0 {
+			rotatedPrevSessionID = strings.TrimSpace(rec.restoredMeta.RotatedPrevSessionID)
+			rotatedPrevTurns = rec.restoredMeta.RotatedPrevTurns
+		}
 		var pendingReceipts []state.RoutineRun
 		var pendingTasks []state.BotTask
 		if h.store != nil && !isAutoCompact {
@@ -1642,6 +1672,10 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			crossHostSuperseded       bool
 			pendingColdReason         state.ColdReason
 		)
+		if rec.attachRunID != "" && attempt == 0 {
+			crossHostSuperseded = rec.restoredMeta.CrossHostSuperseded
+			pendingColdReason = state.NormalizeColdReason(string(rec.restoredMeta.PendingColdReason))
+		}
 		localHost := strings.TrimSpace(h.HostID())
 		if h.store != nil && sess.ID != "" && bot.Harness != "" {
 			dbT0 := h.now()
@@ -1754,8 +1788,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		effCtxWindow := effectiveContextWindowTokens(sc, prevContextWindowForSwitch)
 		compactThresholdPct := sc.EffectiveAutoCompactThresholdPct()
 		compactRunOpts := harness.RunOptions{Bot: bot, ContextWindowTokens: effCtxWindow, AutoCompactThresholdPct: compactThresholdPct}
-		if !modelSwitch.ModelChanged && attempt == 0 && !isSlashCmd && h.store != nil && sess.TurnCount >= 1 && sess.RuntimeSessionID != "" {
+		if !modelSwitch.ModelChanged && attempt == 0 && !isSlashCmd && h.store != nil && sess.TurnCount >= 1 && effectiveRuntimeSessionID != "" {
 			curCtx := sess.LastContextTokens
+			if curCtx == 0 && hasBinding {
+				curCtx = binding.LastContextTokens
+			}
 			target := cachewindow.NormalizeTarget(bot.Harness, sess.Provider, sess.Model, bot.Model)
 			compactThresholdTokens := effCtxWindow * compactThresholdPct / 100
 			sameHarnessSession := sess.Harness == "" || sess.Harness == bot.Harness
@@ -1770,6 +1807,10 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			needsContextLimitFallback := sameHarnessSession && !hasCrossHarnessUnseen && !harness.HandlesNativeAutoCompact(runner, compactRunOpts) && !harness.SupportsCompact(runner) && compactThresholdTokens > 0 && curCtx >= compactThresholdTokens
 			var dec cachewindow.RotationDecision
 			var seedMsgs, seedChars, memChars, estSeedTokens int
+			rotateCacheTouchAt := strings.TrimSpace(sess.LastCacheTouchAt)
+			if rotateCacheTouchAt == "" && hasBinding {
+				rotateCacheTouchAt = strings.TrimSpace(binding.LastCacheTouchAt)
+			}
 			if needsContextLimitFallback {
 				msT0 := h.now()
 				prebuiltMemSnapshot = h.buildMemorySnapshot(ctx, bot, 0)
@@ -1778,8 +1819,8 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				estSeedTokens, seedMsgs, seedChars, memChars = h.estimateSeedTokens(bot, sc, prebuiltMemSnapshot, userMsgID, prompt, platPath, pendingReceipts, pendingTasks)
 				dec = cachewindow.RotationDecision{ShouldRotate: true, Reason: "context_limit_fallback"}
 				rotDec, rotDecRan = dec, true
-			} else if sc.IsAutoRotateForHarness(bot.Harness) && sess.LastCacheTouchAt != "" {
-				if lastTouch, ok := parseTimestamp(sess.LastCacheTouchAt); ok {
+			} else if sc.IsAutoRotateForHarness(bot.Harness) && rotateCacheTouchAt != "" {
+				if lastTouch, ok := parseTimestamp(rotateCacheTouchAt); ok {
 					idleSec := int(turnStart.Sub(lastTouch).Seconds())
 					var prof cachewindow.Profile
 					dbT0 := h.now()
@@ -1915,6 +1956,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					workspaceNote = h.botChangedFilesNote(ctx, bot, time.Time{}, false)
 					buildMetrics.changedFilesDur += h.now().Sub(cfT0)
 				}
+			}
+		}
+		if rec.attachRunID != "" && attempt == 0 && handoffKind == handoffNone {
+			if restoredHK := parseHandoffKind(rec.restoredMeta.HandoffKind); restoredHK != handoffNone {
+				handoffKind = restoredHK
 			}
 		}
 		isFreshSession := sess.TurnCount == 0 && effectiveRuntimeSessionID == ""
@@ -2084,8 +2130,16 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			if attachMode && strings.TrimSpace(rec.restoredScopedTokenHash) != "" {
 				inFlightTokHash = strings.TrimSpace(rec.restoredScopedTokenHash)
 			}
+			inFlightMeta := botInFlightMeta{
+				ScopedTokenHash:      inFlightTokHash,
+				RotatedPrevSessionID: rotatedPrevSessionID,
+				RotatedPrevTurns:     rotatedPrevTurns,
+				CrossHostSuperseded:  crossHostSuperseded,
+				PendingColdReason:    pendingColdReason,
+				HandoffKind:          handoffKindMetaValue(handoffKind),
+			}
 			dbT0 := h.now()
-			_ = h.store.UpsertInFlightRun(serializeBotInFlightRun(runID, bot, sess.ID, effectiveRuntimeSessionID, turnNum, userMsgID, prompt, attachments, opts, h.RunnerClient() != nil, rec.recoveryCount, inFlightTokHash))
+			_ = h.store.UpsertInFlightRun(serializeBotInFlightRun(runID, bot, sess.ID, effectiveRuntimeSessionID, turnNum, userMsgID, prompt, attachments, opts, h.RunnerClient() != nil, rec.recoveryCount, inFlightMeta))
 			sessionDbDur += h.now().Sub(dbT0)
 			progressTracker = newInFlightProgressTracker(h.store, runID)
 		}
@@ -2427,6 +2481,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					})
 				}
 				emitTurnPerf("cancelled", "", res, state.ColdReasonNone, nil, usedRunnerd, observedToolCalls)
+				if !isAutoCompact && gen == lane.sessionGen.Load() {
+					h.rearmPreExpiryWarmForSession(lane, bot, sess.ID, gen)
+				}
 				return nil, err
 			}
 			if !fatalSessionRetried && h.store != nil && (handoffKind == handoffDelta || isMissingRuntimeSessionError(err)) && !modelSwitch.ModelChanged && effectiveRuntimeSessionID != "" && isFatalSessionError(err) {
@@ -2550,6 +2607,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				"err":       err.Error(),
 			})
 			emitTurnPerf("error", "", res, state.ColdReasonNone, nil, usedRunnerd, observedToolCalls)
+			if !isAutoCompact && gen == lane.sessionGen.Load() {
+				h.rearmPreExpiryWarmForSession(lane, bot, sess.ID, gen)
+			}
 			return nil, err
 		}
 		genChanged := gen != lane.sessionGen.Load()
@@ -2634,11 +2694,12 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			res.Tools = tools
 			if h.store != nil && sess.ID != "" {
 				commitIn := state.TurnOutcomeCommit{
-					BotID:             bot.ID,
-					SessionID:         sess.ID,
-					TurnUpdate:        &turnUpd,
-					EmitOutboxKind:    "turn_committed",
-					EmitOutboxPayload: marshalTurnOutboxPayload(bot.ID, sess.ID, bot.Harness, sess.TurnCount, state.ColdReasonAutoCompacted),
+					BotID:                bot.ID,
+					SessionID:            sess.ID,
+					TurnUpdate:           &turnUpd,
+					SetPendingColdReason: state.ColdReasonAutoCompacted,
+					EmitOutboxKind:       "turn_committed",
+					EmitOutboxPayload:    marshalTurnOutboxPayload(bot.ID, sess.ID, bot.Harness, sess.TurnCount, state.ColdReasonAutoCompacted),
 				}
 				if trackInFlight {
 					commitIn.DeleteInFlightRunID = runID
@@ -2735,6 +2796,30 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				}
 			}
 		}
+		var resolvedTTL cachewindow.ResolvedTTL
+		resolveCurrentTTL := func() cachewindow.ResolvedTTL {
+			if resolvedTTL.TTLSec > 0 {
+				return resolvedTTL
+			}
+			var prof cachewindow.Profile
+			if h.store != nil {
+				if sp, found, err := h.store.GetCacheWindowProfile(target.Key()); err == nil && found {
+					prof = stateProfileToCacheWindow(sp)
+				}
+			}
+			sessionTTL := sess.LastCacheTTLSec
+			if sessionTTL <= 0 && hasBinding {
+				sessionTTL = binding.LastCacheTTLSec
+			}
+			resolvedTTL = cachewindow.ResolveTTL(cachewindow.ResolveTTLInput{
+				Target:             target,
+				Profile:            prof,
+				SessionCacheTTLSec: sessionTTL,
+				ManualTTLSec:       sc.EffectiveManualTTLForHarness(bot.Harness),
+				FallbackTTLSec:     sc.EffectiveFallbackTTLSec(),
+			})
+			return resolvedTTL
+		}
 		var coldReason state.ColdReason
 		switch {
 		case retryColdReason == state.ColdReasonResumeFailedFallback:
@@ -2757,29 +2842,13 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			} else {
 				coldReason = state.ColdReasonMissingRuntimeSession
 			}
-		case state.NormalizeColdReason(res.PoolColdReason) != state.ColdReasonNone:
+		case state.NormalizeColdReason(res.PoolColdReason) != state.ColdReasonNone && (cacheHitRate == nil || *cacheHitRate == 0.0):
 			coldReason = state.NormalizeColdReason(res.PoolColdReason)
 		case turnNum > 1 && coldFreshRuntime && cacheHitRate != nil && *cacheHitRate == 0.0:
 			coldReason = state.ColdReasonMissingRuntimeSession
 		case turnNum > 1 && !coldFreshRuntime && cacheHitRate != nil && *cacheHitRate == 0.0:
-			var prof cachewindow.Profile
-			if h.store != nil {
-				if sp, found, err := h.store.GetCacheWindowProfile(target.Key()); err == nil && found {
-					prof = stateProfileToCacheWindow(sp)
-				}
-			}
-			sessionTTL := sess.LastCacheTTLSec
-			if sessionTTL <= 0 && hasBinding {
-				sessionTTL = binding.LastCacheTTLSec
-			}
-			resolvedTTL := cachewindow.ResolveTTL(cachewindow.ResolveTTLInput{
-				Target:             target,
-				Profile:            prof,
-				SessionCacheTTLSec: sessionTTL,
-				ManualTTLSec:       sc.EffectiveManualTTLForHarness(bot.Harness),
-				FallbackTTLSec:     sc.EffectiveFallbackTTLSec(),
-			})
-			if turnIdleSec >= 0 && resolvedTTL.TTLSec > 0 && turnIdleSec < resolvedTTL.TTLSec && resolvedTTL.CacheMode != cachewindow.CacheModeExplicit {
+			ttl := resolveCurrentTTL()
+			if turnIdleSec >= 0 && ttl.TTLSec > 0 && turnIdleSec < ttl.TTLSec && ttl.CacheMode != cachewindow.CacheModeExplicit {
 				coldReason = state.ColdReasonImplicitCacheMiss
 			} else {
 				coldReason = state.ColdReasonProviderTTLExpired
@@ -2787,9 +2856,12 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		case isFreshSession:
 			coldReason = state.ColdReasonNewSession
 		}
-		if turnNum > 1 && !coldFreshRuntime && !isCompactTurn && turnIdleSec >= 0 && turnIdleSec < 60 && firstCacheRead == 0 && firstExact && telemetryPresent && firstTotal > 0 {
-			log.Printf("[hub] acp_resume_diag bot=%s session=%s harness=%s model=%s reusedProc=%t poolColdReason=%s idleSec=%d firstStepContextTokens=%d turnCacheReadTokens=%d coldReason=%s",
-				bot.ID, sess.ID, bot.Harness, modelToSave, res.PoolReused, strings.TrimSpace(res.PoolColdReason), turnIdleSec, firstStepContextTokens, res.Usage.CacheReadTokens, coldReason)
+		if turnNum > 1 && !coldFreshRuntime && !isCompactTurn && turnIdleSec >= 0 && firstCacheRead == 0 && firstExact && telemetryPresent && firstTotal > 0 {
+			if ttl := resolveCurrentTTL(); ttl.TTLSec > 0 && turnIdleSec < ttl.TTLSec {
+				prevTurnCold := hasBinding && state.NormalizeColdReason(string(binding.LastColdReason)) != state.ColdReasonNone
+				log.Printf("[hub] acp_resume_diag bot=%s session=%s harness=%s model=%s reusedProc=%t prevTurnCold=%t poolColdReason=%s idleSec=%d ttlSec=%d firstStepContextTokens=%d turnCacheReadTokens=%d coldReason=%s",
+					bot.ID, sess.ID, bot.Harness, modelToSave, res.PoolReused, prevTurnCold, strings.TrimSpace(res.PoolColdReason), turnIdleSec, ttl.TTLSec, firstStepContextTokens, res.Usage.CacheReadTokens, coldReason)
+			}
 		}
 		if coldReason != state.ColdReasonNone {
 			fields := map[string]string{
@@ -2870,11 +2942,26 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				updateTurnMetaID = lastMsgID
 				updateTurnMeta = &state.MessageTurnMeta{Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, Stage: opts.Stage, ColdReason: coldReason}
 			}
+			newInternalAuditMsg := func() state.ChatMessage {
+				msg := state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "internal", From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs}
+				if updateTurnMeta == nil {
+					msg.CostUSD = res.Usage.CostUSD
+					msg.InputTokens = res.Usage.InputTokens
+					msg.OutputTokens = res.Usage.OutputTokens
+					msg.CacheReadTokens = res.Usage.CacheReadTokens
+					msg.CacheWriteTokens = res.Usage.CacheWriteTokens
+					msg.ContextTokens = actualContextTokens
+					msg.FirstStepContextTokens = firstStepContextTokens
+					msg.CacheHitRate = cacheHitRate
+					msg.ColdReason = coldReason
+				}
+				return msg
+			}
 			if trimmedText != "" {
 				if quietMarker := isNoReplyMarker(trimmedText); userVisibleTurn {
 					if sentForReply > 0 {
 						if quietMarker {
-							appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "internal", From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason})
+							appendMsgs = append(appendMsgs, newInternalAuditMsg())
 						} else {
 							dupOfOutbound := false
 							for _, st := range sentTexts {
@@ -2889,7 +2976,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 						}
 					} else {
 						if finalText, processTrace := liveSnap.finalizeTurnTexts(res.Text); isNoReplyMarker(finalText) {
-							appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "internal", From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason})
+							appendMsgs = append(appendMsgs, newInternalAuditMsg())
 							if (len(agentReplyTools) > 0 || processTrace != "") && !isSlashCmd {
 								appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "agent_reply", From: "bot:" + bot.ID, Text: processTrace, Tools: agentReplyTools, DurationMs: agentReplyDurMs, OriginHost: localHost})
 								appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "system", From: "system", Text: "No response returned.", Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: localHost})
@@ -2912,7 +2999,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 						}
 					}
 				} else {
-					appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "internal", From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason})
+					if quietMarker {
+						appendMsgs = append(appendMsgs, newInternalAuditMsg())
+					} else {
+						appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "internal", From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason})
+					}
 				}
 			} else if sentForReply == 0 && userVisibleTurn && !isSlashCmd {
 				appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "system", From: "system", Text: "No response returned.", Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: localHost})
@@ -2964,6 +3055,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 			if sess.ID != "" {
 				commitIn.TurnUpdate = &turnUpd
+			}
+			if isCompactTurn && !willArchive && sess.ID != "" {
+				commitIn.SetPendingColdReason = state.ColdReasonAutoCompacted
 			}
 			if !isCompactTurn && prevTurnCount == 0 && sess.ID != "" && firstStepContextTokens > 0 {
 				commitIn.CompleteRotationNewSessionID = sess.ID
@@ -3086,6 +3180,8 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			passiveSkipReason = "not_first_exact"
 		case prevTurnCount < 1:
 			passiveSkipReason = "first_turn"
+		case coldFreshRuntime:
+			passiveSkipReason = "cold_fresh_runtime"
 		case !sameTarget:
 			passiveSkipReason = "target_changed"
 		case prevContextTokens < cachewindow.MinClassifyContextTokens:
@@ -3127,7 +3223,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			if reportedWindow <= 0 {
 				reportedWindow = sess.LastContextWindowTokens
 			}
-			if !h.maybeEnqueueAutoCompact(lane, bot, sc, sess.ID, boundRuntimeID, turnNum, actualContextTokens, reportedWindow, doRotate, isSlashCmd) {
+			if isSlashCmd && !isCompactTurn && !doRotate {
+				h.rearmPreExpiryWarmForSession(lane, bot, sess.ID, gen)
+			} else if !h.maybeEnqueueAutoCompact(lane, bot, sc, sess.ID, boundRuntimeID, turnNum, actualContextTokens, reportedWindow, doRotate, isSlashCmd) {
 				sessionTTLForWarm := bindingCacheTTLSec
 				if sessionTTLForWarm <= 0 && !targetChanged && sessionMatchesTargetForTTL(sess, bot.Harness, target) {
 					sessionTTLForWarm = sess.LastCacheTTLSec
