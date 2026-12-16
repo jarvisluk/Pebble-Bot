@@ -152,6 +152,7 @@ type Store struct {
 	histIdx                                       *historySearchIndex
 	histIdxOverflow                               bool
 	histIdxGen                                    uint64
+	portableMetaMu                                sync.Mutex
 }
 
 func NewStore(filePath string) (*Store, error) {

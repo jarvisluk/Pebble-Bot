@@ -91,12 +91,27 @@ func (s *HTTPServer) handleDesktopReset(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	DesktopResetFunc()
 }
+const settingsTopoCacheTTL = 5 * time.Second
+
+func (s *HTTPServer) invalidateSettingsTopoCache() {
+	if s == nil {
+		return
+	}
+	s.settingsTopoCacheMu.Lock()
+	s.settingsTopoCachedAt = time.Time{}
+	s.settingsTopoCacheMu.Unlock()
+}
 func (s *HTTPServer) handleSettings(w http.ResponseWriter, r *http.Request) {
+	s.handleSettingsWithOptions(w, r, false)
+}
+func (s *HTTPServer) handleSettingsWithOptions(w http.ResponseWriter, r *http.Request, allowCachedTopo bool) {
 	tStart := time.Now()
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	if r.URL.Query().Get("fresh") == "1" {
 		harness.InvalidateAuthCache()
+		s.invalidateSettingsTopoCache()
+		allowCachedTopo = false
 	}
 	defaultModel, defaultModels := s.hub.DefaultModelsSnapshot()
 	deskHarness, deskModel := s.hub.DesktopWorkerSnapshot()
@@ -108,23 +123,46 @@ func (s *HTTPServer) handleSettings(w http.ResponseWriter, r *http.Request) {
 		extraCaps    []execplane.PeerCapability
 		harnessesMs  int64
 		peerCapsMs   int64
-		wg           sync.WaitGroup
+		usedCache    bool
 	)
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		t := time.Now()
-		harnesses = s.hub.Harnesses(ctx)
-		harnessesMs = time.Since(t).Milliseconds()
-	}()
-	go func() {
-		defer wg.Done()
-		t := time.Now()
-		meshPeers, localCap, capsByPeerID, extraCaps = s.currentMeshPeersSnapshotWithAllCaps(ctx)
-		peerCapsMs = time.Since(t).Milliseconds()
-	}()
-	wg.Wait()
-	harnesses = s.enrichHarnessesWithMeshSnapshot(harnesses, meshPeers, capsByPeerID)
+	if allowCachedTopo {
+		s.settingsTopoCacheMu.RLock()
+		if !s.settingsTopoCachedAt.IsZero() && time.Since(s.settingsTopoCachedAt) < settingsTopoCacheTTL {
+			harnesses = s.settingsTopoHarnesses
+			meshPeers = s.settingsTopoMeshPeers
+			localCap = s.settingsTopoLocalCap
+			capsByPeerID = s.settingsTopoCapsByID
+			extraCaps = s.settingsTopoExtraCaps
+			usedCache = true
+		}
+		s.settingsTopoCacheMu.RUnlock()
+	}
+	if !usedCache {
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			t := time.Now()
+			harnesses = s.hub.Harnesses(ctx)
+			harnessesMs = time.Since(t).Milliseconds()
+		}()
+		go func() {
+			defer wg.Done()
+			t := time.Now()
+			meshPeers, localCap, capsByPeerID, extraCaps = s.currentMeshPeersSnapshotWithAllCaps(ctx)
+			peerCapsMs = time.Since(t).Milliseconds()
+		}()
+		wg.Wait()
+		harnesses = s.enrichHarnessesWithMeshSnapshot(harnesses, meshPeers, capsByPeerID)
+		s.settingsTopoCacheMu.Lock()
+		s.settingsTopoHarnesses = harnesses
+		s.settingsTopoMeshPeers = meshPeers
+		s.settingsTopoLocalCap = localCap
+		s.settingsTopoCapsByID = capsByPeerID
+		s.settingsTopoExtraCaps = extraCaps
+		s.settingsTopoCachedAt = time.Now()
+		s.settingsTopoCacheMu.Unlock()
+	}
 	installedIDs := []string{}
 	type meshReadyHarnessEntry struct {
 		ID    string               `json:"id"`
@@ -408,6 +446,8 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"dryRun": true, "valid": true, "primaryBotId": nextPrimaryBotID, "defaultHarness": nextDefaultHarness, "defaultModel": nextDefaultModel, "defaultModels": nextPerHarness, "desktopHarness": nextDeskHarness, "desktopModel": nextDeskModel, "affectedBots": s.hub.PreviewDefaultModelsImpact(nextDefaultModel, nextPerHarness)})
 		return
 	}
+	s.hub.BeginSettingsBatch()
+	defer s.hub.EndSettingsBatch()
 	if body.PrimaryBotID != nil {
 		if err := s.hub.SetPrimaryBotID(nextPrimaryBotID); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -514,7 +554,11 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 			s.intranetMesh.DisconnectAllPeers()
 		}
 	}
-	s.handleSettings(w, r)
+	if body.DefaultHarness != nil || body.Node != nil || body.Intranet != nil {
+		s.invalidateSettingsTopoCache()
+	}
+	_ = s.hub.FlushConfigPersistNoSync()
+	s.handleSettingsWithOptions(w, r, true)
 }
 func (s *HTTPServer) handleTestBackgroundModel(w http.ResponseWriter, r *http.Request) {
 	var patch *hub.BackgroundModelConfigPatch

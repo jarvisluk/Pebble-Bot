@@ -404,6 +404,16 @@ type Hub struct {
 	meshDevicePeers                                              map[string]mesh.PeerID
 	meshReadyHooks                                               []func(*mesh.Node)
 	meshErr                                                      string
+	cfgPersist                                                   *configPersistFlusher
+	portableMetaMu                                               sync.RWMutex
+	portableMetaCached                                           state.PortableMetaState
+	portableMetaValid                                            bool
+	portableEntitiesDirty                                        atomic.Bool
+	settingsBatchMu                                              sync.Mutex
+	settingsBatchDepth                                           int
+	settingsBatchDirty                                           bool
+	appliedPortableHashMu                                        sync.RWMutex
+	appliedPortableHashes                                        map[uint64]struct{}
 }
 
 func New(cfg *config.HubConfig, store *state.Store, messages *state.MessageStore, reg *harness.Registry) *Hub {
@@ -435,7 +445,9 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 		taskOps: make(map[string]string), taskOpDone: make(map[string]chan struct{}), inFlightWorktreeDirs: make(map[string]int), startupGCDone: make(chan struct{}), repoLocks: make(map[string]*sync.Mutex), rippleStallNotified: make(map[string]int64), hops: make(map[string]int), taskHops: make(map[string]int), botTaskHops: make(map[string]map[string]int), activeSyncCalls: make(map[string]map[string]int), scopedTokens: make(map[[32]byte]ScopedTokenClaims), botScopedTokens: make(map[string]string), questions: make(map[string]*pendingQuestionEntry), approvals: make(map[string]*pendingApprovalEntry),
 		secrets: make(map[string]*pendingSecretEntry), secretNodes: make(map[string]string), resolvingCards: make(map[string]bool), sessionAllow: make(map[string]map[string]bool), inboundAtts: make(map[string]inboundAttEntry), chunkUploads: make(map[string]*ChunkedUploadSession), latestStages: make(map[string]*state.StageRef), stageGen: make(map[string]uint64), botStats: make(map[string]botStatusStats), botStatsGen: make(map[string]uint64), botStatsLoading: make(map[string]chan struct{}), probeJobs: make(map[string]CacheProbeJob), probeRuns: make(map[string]*activeHubProbe), push: push.NewManager(cfg, store),
 		drainNotify: make(chan struct{}, 1), execPlane: newHubExecPlaneState(), durableLeases: make(map[string]durable.Lease), trackedBrowserSessions: make(map[string]struct{}),
+		cfgPersist: newConfigPersistFlusher(), appliedPortableHashes: make(map[uint64]struct{}, 16),
 	}
+	h.portableEntitiesDirty.Store(true)
 	h.mirrors = project.NewMirrorManagerFromStateDir(h.stateDir())
 	diagPath := ""
 	if sd := h.stateDir(); sd != "" {
@@ -671,6 +683,9 @@ func (h *Hub) Close() {
 		h.terminals.Close()
 	}
 	h.bgWG.Wait()
+	if h.cfgPersist != nil {
+		_ = h.cfgPersist.closeAndFlush()
+	}
 	h.desktopTargetMu.Lock()
 	if h.activeDesktopTimer != nil {
 		h.activeDesktopTimer.Stop()
@@ -937,6 +952,9 @@ func (h *Hub) SetOnLocalSyncChange(fn func(kind, msgID string)) {
 func (h *Hub) notifyLocalSyncChange(kind, msgID string) {
 	if h == nil || kind == "" {
 		return
+	}
+	if kind == "portable" && msgID != "settings" {
+		h.markPortableEntitiesDirty()
 	}
 	h.syncHookMu.RLock()
 	fn := h.onLocalSyncChange

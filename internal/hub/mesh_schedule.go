@@ -318,7 +318,7 @@ func (h *Hub) persistMeshNodeAndSyncScheduleLocked(sched MeshDeviceSchedule, sav
 	if h.cfg == nil || strings.TrimSpace(h.cfg.ConfigPath) == "" {
 		return nil
 	}
-	err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
+	err := h.cfgPersist.updateRawSync(h.cfg, func(raw *config.HubConfig) error {
 		if saveMesh {
 			if raw.Mesh == nil {
 				raw.Mesh = &config.MeshConfig{}
@@ -434,7 +434,7 @@ func (h *Hub) persistMeshAndNodeScheduleLocked(sched MeshDeviceSchedule, syncNod
 	if h.cfg == nil || strings.TrimSpace(h.cfg.ConfigPath) == "" {
 		return nil
 	}
-	err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
+	err := h.cfgPersist.updateRawSync(h.cfg, func(raw *config.HubConfig) error {
 		if raw.Mesh == nil {
 			raw.Mesh = &config.MeshConfig{}
 		}

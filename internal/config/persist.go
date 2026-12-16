@@ -483,6 +483,36 @@ func SaveLocal(cfg *HubConfig) (string, error) {
 	return writeConfigLocked(cfg, target, toSave)
 }
 func UpdateRaw(cfg *HubConfig, fn func(raw *HubConfig) error) error {
+	return updateRawWithSync(cfg, fn, true)
+}
+
+// UpdateRawNoSync performs an atomic tmpfile + rename config update without
+// calling fsync on the hot path (~30-50us on APFS). Callers must pair it with
+// an asynchronous or shutdown SyncFile call for crash durability.
+func UpdateRawNoSync(cfg *HubConfig, fn func(raw *HubConfig) error) error {
+	return updateRawWithSync(cfg, fn, false)
+}
+
+// SyncFile fsyncs an existing config file to durable storage.
+func SyncFile(path string) error {
+	if strings.TrimSpace(path) == "" {
+		return nil
+	}
+	persistFileMu.Lock()
+	defer persistFileMu.Unlock()
+	f, err := os.OpenFile(path, os.O_RDONLY, 0)
+	if err != nil {
+		return err
+	}
+	syncErr := f.Sync()
+	closeErr := f.Close()
+	if syncErr != nil {
+		return syncErr
+	}
+	return closeErr
+}
+
+func updateRawWithSync(cfg *HubConfig, fn func(raw *HubConfig) error, doSync bool) error {
 	persistFileMu.Lock()
 	defer persistFileMu.Unlock()
 	raw, err := os.ReadFile(cfg.ConfigPath)
@@ -500,10 +530,15 @@ func UpdateRaw(cfg *HubConfig, fn func(raw *HubConfig) error) error {
 	if strings.HasSuffix(target, "bots.example.json") {
 		target = filepath.Join(cfg.ProjectRoot, "config", "bots.json")
 	}
-	_, err = writeConfigLocked(cfg, target, onDisk)
+	_, err = writeConfigLockedWithSync(cfg, target, onDisk, doSync)
 	return err
 }
+
 func writeConfigLocked(cfg *HubConfig, target string, toSave HubConfig) (string, error) {
+	return writeConfigLockedWithSync(cfg, target, toSave, true)
+}
+
+func writeConfigLockedWithSync(cfg *HubConfig, target string, toSave HubConfig, doSync bool) (string, error) {
 	raw, err := json.MarshalIndent(toSave, "", "  ")
 	if err != nil {
 		return "", err
@@ -530,9 +565,11 @@ func writeConfigLocked(cfg *HubConfig, target string, toSave HubConfig) (string,
 		cleanup()
 		return "", err
 	}
-	if err := tmpFile.Sync(); err != nil {
-		cleanup()
-		return "", err
+	if doSync {
+		if err := tmpFile.Sync(); err != nil {
+			cleanup()
+			return "", err
+		}
 	}
 	if err := tmpFile.Close(); err != nil {
 		_ = os.Remove(tmp)

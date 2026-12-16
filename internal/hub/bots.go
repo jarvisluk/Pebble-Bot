@@ -1027,7 +1027,7 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 	}
 	permChanged, modelChanged := bot.EffectivePermissionMode() != prevPermMode, !harnessChanged && strings.TrimSpace(bot.Model) != prevModel
 	if h.cfg.ConfigPath != "" {
-		if err := config.UpdateRaw(
+		if err := h.cfgPersist.updateRawSync(
 			h.cfg,
 			func(raw *config.HubConfig) error {
 				for i := range raw.Bots {

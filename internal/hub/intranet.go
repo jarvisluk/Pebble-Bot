@@ -40,7 +40,7 @@ func (h *Hub) SetIntranetAllowPeerAccess(allow *bool) (IntranetSettings, error) 
 	next := *allow
 	h.lanesMu.Lock()
 	if h.cfg.ConfigPath != "" {
-		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
+		if err := h.cfgPersist.updateRawSync(h.cfg, func(raw *config.HubConfig) error {
 			zzSet(raw.Intranet == nil, &raw.Intranet, &config.IntranetConfig{})
 			v := next
 			raw.Intranet.AllowPeerAccess = &v
@@ -78,7 +78,7 @@ func (h *Hub) SetIntranetPortHidden(port int, hidden bool) (IntranetSettings, er
 		cur = slices.Delete(cur, idx, idx+1)
 	}
 	if h.cfg.ConfigPath != "" {
-		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
+		if err := h.cfgPersist.updateRawSync(h.cfg, func(raw *config.HubConfig) error {
 			zzSet(raw.Intranet == nil, &raw.Intranet, &config.IntranetConfig{})
 			raw.Intranet.HiddenPorts = append([]int(nil), cur...)
 			return nil
@@ -153,7 +153,7 @@ func (h *Hub) UpsertIntranetForward(in UpsertPortForwardInput) (config.PortForwa
 		list = append(list, rule)
 	}
 	if h.cfg.ConfigPath != "" {
-		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
+		if err := h.cfgPersist.updateRawSync(h.cfg, func(raw *config.HubConfig) error {
 			zzSet(raw.Intranet == nil, &raw.Intranet, &config.IntranetConfig{})
 			raw.Intranet.Forwards = cloneForwardSlice(list)
 			return nil
@@ -197,7 +197,7 @@ func (h *Hub) DeleteIntranetForward(id string) ([]config.PortForwardConfig, bool
 		return outList, false, nil
 	}
 	if h.cfg.ConfigPath != "" {
-		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
+		if err := h.cfgPersist.updateRawSync(h.cfg, func(raw *config.HubConfig) error {
 			if raw.Intranet == nil {
 				return nil
 			}

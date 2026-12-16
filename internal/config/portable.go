@@ -73,6 +73,8 @@ type PortableApplyOptions struct {
 	LocalBotMeta                                       map[string]PortableBotMeta
 	LocalProjectMeta                                   map[string]PortableProjectMeta
 	LocalPrimaryBotUpdatedAt                           string
+	LocalHost                                          string
+	SkipDiskPersist                                    bool
 	SkipBots, ForceRemoteBots, MergeBots, SkipProjects map[string]bool
 }
 type PortableApplyResult struct {
@@ -99,6 +101,8 @@ type PortableMeshSchedule struct {
 }
 type PortableBundle struct {
 	Version                         int                      `json:"version"`
+	SettingsOnly                    bool                     `json:"settingsOnly,omitempty"`
+	ContentHash                     string                   `json:"contentHash,omitempty"`
 	UpdatedAt                       string                   `json:"updatedAt"`
 	SourceHost                      string                   `json:"sourceHost,omitempty"`
 	PrimaryBotID                    string                   `json:"primaryBotId,omitempty"`
@@ -117,7 +121,7 @@ type PortableBundle struct {
 	MeshSchedule                    *PortableMeshSchedule    `json:"meshSchedule,omitempty"`
 	Projects                        []project.ProjectConfig  `json:"projects,omitempty"`
 	DeletedProjects                 []PortableDeletedProject `json:"deletedProjects,omitempty"`
-	Bots                            []PortableBotConfig      `json:"bots"`
+	Bots                            []PortableBotConfig      `json:"bots,omitempty"`
 }
 
 func SanitizePortableSchedules(in []ScheduleConfig) []ScheduleConfig {
@@ -374,6 +378,96 @@ func isRemoteStrictlyNewer(localUpdatedAt, remoteUpdatedAt string) bool {
 	rt, rok := parsePortableTime(remoteUpdatedAt)
 	return lok && rok && rt.After(lt)
 }
+
+// isRemoteNewer compares remoteTS vs localTS with a deterministic same-nanosecond
+// tie-breaker: hostID lexicographical order when both hostIDs are known and distinct,
+// falling back to canonical value tie-break when hostID is unavailable.
+func isRemoteNewer(remoteTS, localTS, remoteHost, localHost string) bool {
+	return isRemoteNewerWithTie(remoteTS, localTS, remoteHost, localHost, "", "")
+}
+
+func isRemoteNewerWithTie(remoteTS, localTS, remoteHost, localHost, remoteTie, localTie string) bool {
+	lt, lok := parsePortableTime(localTS)
+	rt, rok := parsePortableTime(remoteTS)
+	if !lok || !rok {
+		return false
+	}
+	if rt.After(lt) {
+		return true
+	}
+	if rt.Equal(lt) {
+		rh := strings.TrimSpace(remoteHost)
+		lh := strings.TrimSpace(localHost)
+		if rh != "" && lh != "" && rh != lh {
+			return rh > lh
+		}
+		if remoteTie != localTie {
+			return remoteTie > localTie
+		}
+	}
+	return false
+}
+
+func canonicalTieValue(v any) string {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+// ComputePortableContentHash computes a stable content digest for a PortableBundle,
+// ignoring volatile transport metadata (UpdatedAt and ContentHash itself).
+func ComputePortableContentHash(b *PortableBundle) string {
+	if b == nil {
+		return ""
+	}
+	cp := *b
+	cp.UpdatedAt = ""
+	cp.ContentHash = ""
+	raw, err := json.Marshal(cp)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:8])
+}
+
+// ExportPortableSettings exports a lightweight settings-only PortableBundle (< 500 B)
+// containing only top-level global settings and omitting Bots/Projects.
+func ExportPortableSettings(cfg *HubConfig, sourceHost string) PortableBundle {
+	nowStr, host := time.Now().UTC().Format(time.RFC3339), strings.TrimSpace(sourceHost)
+	if cfg == nil {
+		b := PortableBundle{Version: 1, SettingsOnly: true, UpdatedAt: nowStr, SourceHost: host}
+		b.ContentHash = ComputePortableContentHash(&b)
+		return b
+	}
+	defRunSend := ""
+	if m, err := NormalizeRunningSendMode(cfg.DefaultRunningSendMode); err == nil && strings.TrimSpace(cfg.DefaultRunningSendMode) != "" {
+		defRunSend = m
+	}
+	b := PortableBundle{
+		Version:                         1,
+		SettingsOnly:                    true,
+		UpdatedAt:                       nowStr,
+		SourceHost:                      host,
+		PinnedBots:                      SanitizePinnedBots(cfg.PinnedBots),
+		PinnedBotsUpdatedAt:             strings.TrimSpace(cfg.PinnedBotsUpdatedAt),
+		DefaultPermissionMode:           sanitizePortablePermissionMode(cfg.DefaultPermissionMode),
+		DefaultPermissionModeUpdatedAt:  strings.TrimSpace(cfg.DefaultPermissionModeUpdatedAt),
+		DefaultRunningSendMode:          defRunSend,
+		DefaultRunningSendModeUpdatedAt: strings.TrimSpace(cfg.DefaultRunningSendModeUpdatedAt),
+		CoordinatorCanApprove:           cloneBoolPtr(cfg.CoordinatorCanApprove),
+		CoordinatorCanApproveUpdatedAt:  strings.TrimSpace(cfg.CoordinatorCanApproveUpdatedAt),
+		SessionContext:                  ExportPortableSessionContext(cfg.SessionContext),
+		Memory:                          exportPortableMemory(cfg.Memory),
+		BackgroundModel:                 exportPortableBackgroundModel(cfg.BackgroundModel),
+		MeshSchedule:                    exportPortableMeshSchedule(cfg.Mesh),
+	}
+	b.ContentHash = ComputePortableContentHash(&b)
+	return b
+}
+
 func ExportPortable(cfg *HubConfig, sourceHost string) PortableBundle {
 	return ExportPortableWithOptions(cfg, sourceHost, PortableExportOptions{})
 }
@@ -384,7 +478,9 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 	}
 	nowStr, host := now.UTC().Format(time.RFC3339), strings.TrimSpace(sourceHost)
 	if cfg == nil {
-		return PortableBundle{Version: 1, UpdatedAt: nowStr, SourceHost: host, Bots: []PortableBotConfig{}}
+		b := PortableBundle{Version: 1, UpdatedAt: nowStr, SourceHost: host, Bots: []PortableBotConfig{}}
+		b.ContentHash = ComputePortableContentHash(&b)
+		return b
 	}
 	defRunSend := ""
 	if m, err := NormalizeRunningSendMode(cfg.DefaultRunningSendMode); err == nil && strings.TrimSpace(cfg.DefaultRunningSendMode) != "" {
@@ -482,6 +578,7 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 			out.DeletedProjects = append(out.DeletedProjects, PortableDeletedProject{ID: id, DeletedAt: deletedAt, UpdatedBy: updatedBy})
 		}
 	}
+	out.ContentHash = ComputePortableContentHash(&out)
 	return out
 }
 func sanitizeScheduleDeviceIDs(in []string) []string {
@@ -544,7 +641,7 @@ func FilterPinnedBots(in []string, activeBots []BotConfig) []string {
 	}
 	return out
 }
-func applyPortablePinnedBots(localIDs []string, localUpdatedAt string, remoteIDs []string, remoteUpdatedAt string, activeBots []BotConfig) ([]string, string, bool) {
+func applyPortablePinnedBots(localIDs []string, localUpdatedAt string, remoteIDs []string, remoteUpdatedAt string, activeBots []BotConfig, remoteHost, localHost string) ([]string, string, bool) {
 	curIDs, inIDs, curAt, remAt := FilterPinnedBots(localIDs, activeBots), FilterPinnedBots(remoteIDs, activeBots), strings.TrimSpace(localUpdatedAt), strings.TrimSpace(remoteUpdatedAt)
 	prunedLocal := !stringSlicesEqual(localIDs, curIDs)
 	if remAt == "" && len(inIDs) == 0 {
@@ -554,7 +651,7 @@ func applyPortablePinnedBots(localIDs []string, localUpdatedAt string, remoteIDs
 		return localIDs, curAt, false
 	}
 	if curAt != "" {
-		if !isRemoteStrictlyNewer(curAt, remAt) {
+		if !isRemoteNewerWithTie(remAt, curAt, remoteHost, localHost, strings.Join(inIDs, ","), strings.Join(curIDs, ",")) {
 			if prunedLocal {
 				return curIDs, curAt, true
 			}
@@ -580,7 +677,7 @@ func stringSlicesEqual(a, b []string) bool {
 	}
 	return true
 }
-func applyPortablePrimaryBot(localID, localUpdatedAt, remoteID, remoteUpdatedAt string, activeBots []BotConfig) (string, bool) {
+func applyPortablePrimaryBot(localID, localUpdatedAt, remoteID, remoteUpdatedAt string, activeBots []BotConfig, remoteHost, localHost string) (string, bool) {
 	rem := strings.TrimSpace(remoteID)
 	if rem == "" {
 		return strings.TrimSpace(localID), false
@@ -597,7 +694,7 @@ func applyPortablePrimaryBot(localID, localUpdatedAt, remoteID, remoteUpdatedAt 
 	}
 	loc, locAt, remAt := strings.TrimSpace(localID), strings.TrimSpace(localUpdatedAt), strings.TrimSpace(remoteUpdatedAt)
 	if locAt != "" {
-		if !isRemoteStrictlyNewer(locAt, remAt) {
+		if !isRemoteNewerWithTie(remAt, locAt, remoteHost, localHost, rem, loc) {
 			return loc, false
 		}
 	} else if loc != "" && remAt == "" {
@@ -618,7 +715,7 @@ func exportPortableMeshSchedule(m *MeshConfig) *PortableMeshSchedule {
 	}
 	return &PortableMeshSchedule{DeviceOrder: order, OnDemandDevices: onDemand, UpdatedAt: updatedAt}
 }
-func applyPortableMeshSchedule(dst *MeshConfig, src *PortableMeshSchedule) (*MeshConfig, bool) {
+func applyPortableMeshSchedule(dst *MeshConfig, src *PortableMeshSchedule, remoteHost, localHost string) (*MeshConfig, bool) {
 	if src == nil {
 		return dst, false
 	}
@@ -634,7 +731,7 @@ func applyPortableMeshSchedule(dst *MeshConfig, src *PortableMeshSchedule) (*Mes
 		curUpdated = strings.TrimSpace(dst.DeviceOrderUpdatedAt)
 	}
 	if curUpdated != "" {
-		if !isRemoteStrictlyNewer(curUpdated, inUpdated) {
+		if !isRemoteNewerWithTie(inUpdated, curUpdated, remoteHost, localHost, strings.Join(inOrder, ",")+"|"+strings.Join(inOnDemand, ","), strings.Join(curOrder, ",")+"|"+strings.Join(curOnDemand, ",")) {
 			return dst, false
 		}
 	} else if (len(curOrder) > 0 || len(curOnDemand) > 0) && inUpdated == "" {
@@ -678,7 +775,7 @@ func exportPortableBackgroundModel(b *BackgroundModelConfig) *BackgroundModelCon
 	}
 	return &BackgroundModelConfig{Provider: b.EffectiveProvider(), Harness: strings.TrimSpace(b.Harness), Model: strings.TrimSpace(b.Model), BaseURL: strings.TrimSpace(b.BaseURL), UpdatedAt: strings.TrimSpace(b.UpdatedAt)}
 }
-func applyPortableBackgroundModel(dst, src *BackgroundModelConfig) (*BackgroundModelConfig, bool) {
+func applyPortableBackgroundModel(dst, src *BackgroundModelConfig, remoteHost, localHost string) (*BackgroundModelConfig, bool) {
 	if src == nil {
 		return dst, false
 	}
@@ -687,7 +784,7 @@ func applyPortableBackgroundModel(dst, src *BackgroundModelConfig) (*BackgroundM
 		existingKey, existingBase, existingModel, curAt = dst.APIKey, dst.BaseURL, dst.Model, strings.TrimSpace(dst.UpdatedAt)
 	}
 	remAt := strings.TrimSpace(src.UpdatedAt)
-	if curAt != "" && !isRemoteStrictlyNewer(curAt, remAt) {
+	if curAt != "" && !isRemoteNewerWithTie(remAt, curAt, remoteHost, localHost, canonicalTieValue(src), canonicalTieValue(dst)) {
 		return dst, false
 	}
 	next := &BackgroundModelConfig{Provider: src.EffectiveProvider(), Harness: strings.TrimSpace(src.Harness), Model: strings.TrimSpace(src.Model), BaseURL: strings.TrimSpace(src.BaseURL), APIKey: existingKey, UpdatedAt: cmp.Or(remAt, curAt)}
@@ -702,7 +799,7 @@ func applyPortableBackgroundModel(dst, src *BackgroundModelConfig) (*BackgroundM
 	}
 	return next, true
 }
-func applyPortableMemory(dst *MemoryConfig, src *PortableMemoryConfig) (*MemoryConfig, bool) {
+func applyPortableMemory(dst *MemoryConfig, src *PortableMemoryConfig, remoteHost, localHost string) (*MemoryConfig, bool) {
 	if src == nil {
 		return dst, false
 	}
@@ -731,7 +828,7 @@ func applyPortableMemory(dst *MemoryConfig, src *PortableMemoryConfig) (*MemoryC
 	}
 	curAt := strings.TrimSpace(next.UpdatedAt)
 	remAt := strings.TrimSpace(src.UpdatedAt)
-	if curAt == "" || isRemoteStrictlyNewer(curAt, remAt) {
+	if curAt == "" || isRemoteNewerWithTie(remAt, curAt, remoteHost, localHost, canonicalTieValue(src), canonicalTieValue(exportPortableMemory(dst))) {
 		if src.Enabled != nil {
 			v := *src.Enabled
 			next.Enabled = &v
@@ -780,7 +877,7 @@ func applyPortableMemory(dst *MemoryConfig, src *PortableMemoryConfig) (*MemoryC
 	}
 	return next, true
 }
-func applyPortableSessionContext(dst, src *SessionContextConfig) (*SessionContextConfig, bool) {
+func applyPortableSessionContext(dst, src *SessionContextConfig, remoteHost, localHost string) (*SessionContextConfig, bool) {
 	cleanSrc := ExportPortableSessionContext(src)
 	if cleanSrc == nil {
 		return dst, false
@@ -795,7 +892,7 @@ func applyPortableSessionContext(dst, src *SessionContextConfig) (*SessionContex
 	}
 	remAt := strings.TrimSpace(cleanSrc.UpdatedAt)
 	if curAt != "" {
-		if !isRemoteStrictlyNewer(curAt, remAt) {
+		if !isRemoteNewerWithTie(remAt, curAt, remoteHost, localHost, canonicalTieValue(cleanSrc), canonicalTieValue(cur)) {
 			return dst, false
 		}
 	} else if cur != nil && remAt == "" {
@@ -806,7 +903,7 @@ func applyPortableSessionContext(dst, src *SessionContextConfig) (*SessionContex
 	}
 	return cleanSrc, true
 }
-func applyPortableDefaultPermissionMode(localVal, localAt, remoteVal, remoteAt string) (string, string, bool) {
+func applyPortableDefaultPermissionMode(localVal, localAt, remoteVal, remoteAt, remoteHost, localHost string) (string, string, bool) {
 	curVal, curAt := sanitizePortablePermissionMode(localVal), strings.TrimSpace(localAt)
 	remAt := strings.TrimSpace(remoteAt)
 	remVal := ""
@@ -821,7 +918,7 @@ func applyPortableDefaultPermissionMode(localVal, localAt, remoteVal, remoteAt s
 		return localVal, curAt, false
 	}
 	if curAt != "" {
-		if !isRemoteStrictlyNewer(curAt, remAt) {
+		if !isRemoteNewerWithTie(remAt, curAt, remoteHost, localHost, remVal, curVal) {
 			return localVal, curAt, false
 		}
 	} else if curVal != "" && remAt == "" {
@@ -830,7 +927,7 @@ func applyPortableDefaultPermissionMode(localVal, localAt, remoteVal, remoteAt s
 	changed := curVal != remVal || curAt != remAt
 	return remVal, remAt, changed
 }
-func applyPortableDefaultRunningSendMode(localVal, localAt, remoteVal, remoteAt string) (string, string, bool) {
+func applyPortableDefaultRunningSendMode(localVal, localAt, remoteVal, remoteAt, remoteHost, localHost string) (string, string, bool) {
 	curVal := ""
 	if strings.TrimSpace(localVal) != "" {
 		if norm, err := NormalizeRunningSendMode(localVal); err == nil {
@@ -850,7 +947,7 @@ func applyPortableDefaultRunningSendMode(localVal, localAt, remoteVal, remoteAt 
 		return localVal, curAt, false
 	}
 	if curAt != "" {
-		if !isRemoteStrictlyNewer(curAt, remAt) {
+		if !isRemoteNewerWithTie(remAt, curAt, remoteHost, localHost, remVal, curVal) {
 			return localVal, curAt, false
 		}
 	} else if curVal != "" && remAt == "" {
@@ -859,13 +956,20 @@ func applyPortableDefaultRunningSendMode(localVal, localAt, remoteVal, remoteAt 
 	changed := curVal != remVal || curAt != remAt
 	return remVal, remAt, changed
 }
-func applyPortableCoordinatorCanApprove(localVal *bool, localAt string, remoteVal *bool, remoteAt string) (*bool, string, bool) {
+func applyPortableCoordinatorCanApprove(localVal *bool, localAt string, remoteVal *bool, remoteAt, remoteHost, localHost string) (*bool, string, bool) {
 	curAt, remAt := strings.TrimSpace(localAt), strings.TrimSpace(remoteAt)
 	if remoteVal == nil && remAt == "" {
 		return localVal, curAt, false
 	}
 	if curAt != "" {
-		if !isRemoteStrictlyNewer(curAt, remAt) {
+		remTie, locTie := "0", "0"
+		if remoteVal != nil && *remoteVal {
+			remTie = "1"
+		}
+		if localVal != nil && *localVal {
+			locTie = "1"
+		}
+		if !isRemoteNewerWithTie(remAt, curAt, remoteHost, localHost, remTie, locTie) {
 			return localVal, curAt, false
 		}
 	} else if localVal != nil && remAt == "" {
@@ -884,12 +988,25 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 	if cfg == nil {
 		return res, nil
 	}
-	byID := make(map[string]int, len(cfg.Bots))
-	for i, b := range cfg.Bots {
-		byID[b.ID] = i
+	remoteHost := strings.TrimSpace(bundle.SourceHost)
+	localHost := strings.TrimSpace(opts.LocalHost)
+	if localHost == "" && cfg.Node != nil {
+		localHost = strings.TrimSpace(cfg.Node.ID)
 	}
-	defHarness, skippedBots, deletedBots, resolvedBots, appliedRemoteBots := cmp.Or(strings.TrimSpace(cfg.DefaultHarness), "opencode"), make(map[string]bool), make(map[string]bool), make(map[string]BotConfig), make(map[string]PortableBotConfig)
-	for _, pb := range bundle.Bots {
+	var (
+		skippedBots       map[string]bool
+		deletedBots       map[string]bool
+		resolvedBots      map[string]BotConfig
+		appliedRemoteBots map[string]PortableBotConfig
+	)
+	if !bundle.SettingsOnly && len(bundle.Bots) > 0 {
+		byID := make(map[string]int, len(cfg.Bots))
+		for i, b := range cfg.Bots {
+			byID[b.ID] = i
+		}
+		defHarness := cmp.Or(strings.TrimSpace(cfg.DefaultHarness), "opencode")
+		skippedBots, deletedBots, resolvedBots, appliedRemoteBots = make(map[string]bool), make(map[string]bool), make(map[string]BotConfig), make(map[string]PortableBotConfig)
+		for _, pb := range bundle.Bots {
 		id := strings.TrimSpace(pb.ID)
 		if id == "" || !botIDRe.MatchString(id) {
 			continue
@@ -1017,53 +1134,54 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 		res.Changed = true
 		res.Added = append(res.Added, id)
 	}
+	}
 	if bundle.SessionContext != nil {
-		if nextSC, scChanged := applyPortableSessionContext(cfg.SessionContext, bundle.SessionContext); scChanged {
+		if nextSC, scChanged := applyPortableSessionContext(cfg.SessionContext, bundle.SessionContext, remoteHost, localHost); scChanged {
 			cfg.SessionContext, res.Changed = nextSC, true
 		}
 	}
-	nextDefPerm, nextDefPermAt, defPermChanged := applyPortableDefaultPermissionMode(cfg.DefaultPermissionMode, cfg.DefaultPermissionModeUpdatedAt, bundle.DefaultPermissionMode, bundle.DefaultPermissionModeUpdatedAt)
+	nextDefPerm, nextDefPermAt, defPermChanged := applyPortableDefaultPermissionMode(cfg.DefaultPermissionMode, cfg.DefaultPermissionModeUpdatedAt, bundle.DefaultPermissionMode, bundle.DefaultPermissionModeUpdatedAt, remoteHost, localHost)
 	if defPermChanged {
 		cfg.DefaultPermissionMode, cfg.DefaultPermissionModeUpdatedAt, res.Changed = nextDefPerm, nextDefPermAt, true
 	}
-	nextDefRunSend, nextDefRunSendAt, defRunSendChanged := applyPortableDefaultRunningSendMode(cfg.DefaultRunningSendMode, cfg.DefaultRunningSendModeUpdatedAt, bundle.DefaultRunningSendMode, bundle.DefaultRunningSendModeUpdatedAt)
+	nextDefRunSend, nextDefRunSendAt, defRunSendChanged := applyPortableDefaultRunningSendMode(cfg.DefaultRunningSendMode, cfg.DefaultRunningSendModeUpdatedAt, bundle.DefaultRunningSendMode, bundle.DefaultRunningSendModeUpdatedAt, remoteHost, localHost)
 	if defRunSendChanged {
 		cfg.DefaultRunningSendMode, cfg.DefaultRunningSendModeUpdatedAt, res.Changed = nextDefRunSend, nextDefRunSendAt, true
 	}
-	nextCoordApprove, nextCoordApproveAt, coordApproveChanged := applyPortableCoordinatorCanApprove(cfg.CoordinatorCanApprove, cfg.CoordinatorCanApproveUpdatedAt, bundle.CoordinatorCanApprove, bundle.CoordinatorCanApproveUpdatedAt)
+	nextCoordApprove, nextCoordApproveAt, coordApproveChanged := applyPortableCoordinatorCanApprove(cfg.CoordinatorCanApprove, cfg.CoordinatorCanApproveUpdatedAt, bundle.CoordinatorCanApprove, bundle.CoordinatorCanApproveUpdatedAt, remoteHost, localHost)
 	if coordApproveChanged {
 		cfg.CoordinatorCanApprove, cfg.CoordinatorCanApproveUpdatedAt, res.Changed = nextCoordApprove, nextCoordApproveAt, true
 	}
 	if bundle.Memory != nil {
-		if nextMem, memChanged := applyPortableMemory(cfg.Memory, bundle.Memory); memChanged {
+		if nextMem, memChanged := applyPortableMemory(cfg.Memory, bundle.Memory, remoteHost, localHost); memChanged {
 			cfg.Memory, res.Changed = nextMem, true
 		}
 	}
 	if bundle.BackgroundModel != nil {
-		if nextBG, bgChanged := applyPortableBackgroundModel(cfg.BackgroundModel, bundle.BackgroundModel); bgChanged {
+		if nextBG, bgChanged := applyPortableBackgroundModel(cfg.BackgroundModel, bundle.BackgroundModel, remoteHost, localHost); bgChanged {
 			cfg.BackgroundModel, res.Changed = nextBG, true
 		}
 	}
 	if bundle.MeshSchedule != nil {
-		if nextMesh, meshChanged := applyPortableMeshSchedule(cfg.Mesh, bundle.MeshSchedule); meshChanged {
+		if nextMesh, meshChanged := applyPortableMeshSchedule(cfg.Mesh, bundle.MeshSchedule, remoteHost, localHost); meshChanged {
 			cfg.Mesh, res.Changed = nextMesh, true
 		}
 	}
-	if len(bundle.Projects) > 0 || len(bundle.DeletedProjects) > 0 {
+	if !bundle.SettingsOnly && (len(bundle.Projects) > 0 || len(bundle.DeletedProjects) > 0) {
 		nextProjs, projChanged, collisions := mergePortableProjectsWithOptions(cfg.Projects, bundle.Projects, bundle.DeletedProjects, opts.LocalProjectMeta, opts.SkipProjects)
 		if res.ProjectCollisions = collisions; projChanged {
 			cfg.Projects, res.Changed = nextProjs, true
 		}
 	}
-	nextPrimary, primaryChanged := applyPortablePrimaryBot(cfg.PrimaryBotID, opts.LocalPrimaryBotUpdatedAt, bundle.PrimaryBotID, bundle.PrimaryBotUpdatedAt, cfg.Bots)
+	nextPrimary, primaryChanged := applyPortablePrimaryBot(cfg.PrimaryBotID, opts.LocalPrimaryBotUpdatedAt, bundle.PrimaryBotID, bundle.PrimaryBotUpdatedAt, cfg.Bots, remoteHost, localHost)
 	if primaryChanged {
 		cfg.PrimaryBotID, res.Changed = nextPrimary, true
 	}
-	nextPinned, nextPinnedAt, pinnedChanged := applyPortablePinnedBots(cfg.PinnedBots, cfg.PinnedBotsUpdatedAt, bundle.PinnedBots, bundle.PinnedBotsUpdatedAt, cfg.Bots)
+	nextPinned, nextPinnedAt, pinnedChanged := applyPortablePinnedBots(cfg.PinnedBots, cfg.PinnedBotsUpdatedAt, bundle.PinnedBots, bundle.PinnedBotsUpdatedAt, cfg.Bots, remoteHost, localHost)
 	if pinnedChanged {
 		cfg.PinnedBots, cfg.PinnedBotsUpdatedAt, res.Changed = nextPinned, nextPinnedAt, true
 	}
-	if !res.Changed || strings.TrimSpace(cfg.ConfigPath) == "" {
+	if !res.Changed || opts.SkipDiskPersist || strings.TrimSpace(cfg.ConfigPath) == "" {
 		return res, nil
 	}
 	err := UpdateRaw(cfg, func(raw *HubConfig) error {
@@ -1079,7 +1197,7 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 			raw.PinnedBotsUpdatedAt = nextPinnedAt
 		}
 		if bundle.SessionContext != nil {
-			if nextSC, scChanged := applyPortableSessionContext(raw.SessionContext, bundle.SessionContext); scChanged {
+			if nextSC, scChanged := applyPortableSessionContext(raw.SessionContext, bundle.SessionContext, remoteHost, localHost); scChanged {
 				raw.SessionContext = nextSC
 			}
 		}
@@ -1093,72 +1211,86 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 			raw.CoordinatorCanApprove, raw.CoordinatorCanApproveUpdatedAt = cloneBoolPtr(nextCoordApprove), nextCoordApproveAt
 		}
 		if bundle.Memory != nil {
-			if nextMem, _ := applyPortableMemory(raw.Memory, bundle.Memory); nextMem != nil {
+			if nextMem, _ := applyPortableMemory(raw.Memory, bundle.Memory, remoteHost, localHost); nextMem != nil {
 				raw.Memory = nextMem
 			}
 		}
 		if bundle.BackgroundModel != nil {
-			if nextBG, _ := applyPortableBackgroundModel(raw.BackgroundModel, bundle.BackgroundModel); nextBG != nil {
+			if nextBG, _ := applyPortableBackgroundModel(raw.BackgroundModel, bundle.BackgroundModel, remoteHost, localHost); nextBG != nil {
 				raw.BackgroundModel = nextBG
 			}
 		}
 		if bundle.MeshSchedule != nil {
-			if nextMesh, meshChanged := applyPortableMeshSchedule(raw.Mesh, bundle.MeshSchedule); meshChanged {
+			if nextMesh, meshChanged := applyPortableMeshSchedule(raw.Mesh, bundle.MeshSchedule, remoteHost, localHost); meshChanged {
 				raw.Mesh = nextMesh
 			}
 		}
-		if len(bundle.Projects) > 0 || len(bundle.DeletedProjects) > 0 {
+		if !bundle.SettingsOnly && (len(bundle.Projects) > 0 || len(bundle.DeletedProjects) > 0) {
 			if nextProjs, projChanged, _ := mergePortableProjectsWithOptions(raw.Projects, bundle.Projects, bundle.DeletedProjects, opts.LocalProjectMeta, opts.SkipProjects); projChanged {
 				raw.Projects = nextProjs
 			}
 		}
-		rawIdx := make(map[string]int, len(raw.Bots))
-		for i, b := range raw.Bots {
-			rawIdx[b.ID] = i
-		}
-		for _, pb := range bundle.Bots {
-			id := strings.TrimSpace(pb.ID)
-			if id == "" || !botIDRe.MatchString(id) || skippedBots[id] {
-				continue
+		if !bundle.SettingsOnly && len(bundle.Bots) > 0 {
+			rawIdx := make(map[string]int, len(raw.Bots))
+			for i, b := range raw.Bots {
+				rawIdx[b.ID] = i
 			}
-			if deletedBots[id] {
-				if idx, ok := rawIdx[id]; ok {
-					raw.Bots = append(raw.Bots[:idx], raw.Bots[idx+1:]...)
-					delete(rawIdx, id)
-					for i, b := range raw.Bots {
-						rawIdx[b.ID] = i
-					}
+			for _, pb := range bundle.Bots {
+				id := strings.TrimSpace(pb.ID)
+				if id == "" || !botIDRe.MatchString(id) || skippedBots[id] {
+					continue
 				}
-				continue
-			}
-			resolved, wasApplied := resolvedBots[id]
-			if !wasApplied {
-				continue
-			}
-			appliedPB, localMeta, forceRemote := appliedRemoteBots[id], opts.LocalBotMeta[id], opts.ForceRemoteBots[id]
-			if idx, ok := rawIdx[id]; ok {
-				cur := raw.Bots[idx]
-				cur.Name, cur.Tag, cur.Description, cur.Avatar, cur.Color, cur.PrivateSessions, cur.WorkspaceSandbox, cur.ProjectTarget = resolved.Name, resolved.Tag, resolved.Description, resolved.Avatar, resolved.Color, resolved.PrivateSessions, resolved.WorkspaceSandbox, resolved.ProjectTarget
-				cur.AllowedProjects = CloneAllowedProjects(resolved.AllowedProjects)
-				cur.EnvRefs = CloneEnvRefs(resolved.EnvRefs)
-				cur.RequiresBins = CloneStringSlice(resolved.RequiresBins)
-				cur.SetupCommand = strings.TrimSpace(resolved.SetupCommand)
-				cur.AutoApprove = cloneBoolPtr(resolved.AutoApprove)
-				cur.PermissionMode = resolved.PermissionMode
-				cur.TimeoutSec = portableBotTimeoutSec(resolved)
-				cur.BrowserMode = resolved.BrowserMode
-				cur.CoordinatorCanApprove = cloneBoolPtr(resolved.CoordinatorCanApprove)
-				cur.SessionContext = ExportPortableSessionContext(resolved.SessionContext)
-				cur.Schedules = mergeSchedulesWithTombstones(cur.Schedules, appliedPB.Schedules, appliedPB.DeletedSchedules, localMeta, appliedPB.UpdatedAt, forceRemote)
-				raw.Bots[idx] = cur
-			} else {
-				rawIdx[id] = len(raw.Bots)
-				raw.Bots = append(raw.Bots, BotConfig{ID: id, Name: resolved.Name, Tag: resolved.Tag, Description: resolved.Description, Avatar: resolved.Avatar, Color: resolved.Color, Workspace: "./workspaces/" + id, PrivateSessions: resolved.PrivateSessions, WorkspaceSandbox: resolved.WorkspaceSandbox, ProjectTarget: resolved.ProjectTarget, AllowedProjects: CloneAllowedProjects(resolved.AllowedProjects), EnvRefs: CloneEnvRefs(resolved.EnvRefs), RequiresBins: CloneStringSlice(resolved.RequiresBins), SetupCommand: strings.TrimSpace(resolved.SetupCommand), AutoApprove: cloneBoolPtr(resolved.AutoApprove), PermissionMode: resolved.PermissionMode, TimeoutSec: portableBotTimeoutSec(resolved), BrowserMode: resolved.BrowserMode, CoordinatorCanApprove: cloneBoolPtr(resolved.CoordinatorCanApprove), SessionContext: ExportPortableSessionContext(resolved.SessionContext), Schedules: mergeSchedulesWithTombstones(nil, appliedPB.Schedules, appliedPB.DeletedSchedules, localMeta, appliedPB.UpdatedAt, forceRemote)})
+				if deletedBots[id] {
+					if idx, ok := rawIdx[id]; ok {
+						raw.Bots = append(raw.Bots[:idx], raw.Bots[idx+1:]...)
+						delete(rawIdx, id)
+						for i, b := range raw.Bots {
+							rawIdx[b.ID] = i
+						}
+					}
+					continue
+				}
+				resolved, wasApplied := resolvedBots[id]
+				if !wasApplied {
+					continue
+				}
+				appliedPB, localMeta, forceRemote := appliedRemoteBots[id], opts.LocalBotMeta[id], opts.ForceRemoteBots[id]
+				if idx, ok := rawIdx[id]; ok {
+					cur := raw.Bots[idx]
+					cur.Name, cur.Tag, cur.Description, cur.Avatar, cur.Color, cur.PrivateSessions, cur.WorkspaceSandbox, cur.ProjectTarget = resolved.Name, resolved.Tag, resolved.Description, resolved.Avatar, resolved.Color, resolved.PrivateSessions, resolved.WorkspaceSandbox, resolved.ProjectTarget
+					cur.AllowedProjects = CloneAllowedProjects(resolved.AllowedProjects)
+					cur.EnvRefs = CloneEnvRefs(resolved.EnvRefs)
+					cur.RequiresBins = CloneStringSlice(resolved.RequiresBins)
+					cur.SetupCommand = strings.TrimSpace(resolved.SetupCommand)
+					cur.AutoApprove = cloneBoolPtr(resolved.AutoApprove)
+					cur.PermissionMode = resolved.PermissionMode
+					cur.TimeoutSec = portableBotTimeoutSec(resolved)
+					cur.BrowserMode = resolved.BrowserMode
+					cur.CoordinatorCanApprove = cloneBoolPtr(resolved.CoordinatorCanApprove)
+					cur.SessionContext = ExportPortableSessionContext(resolved.SessionContext)
+					cur.Schedules = mergeSchedulesWithTombstones(cur.Schedules, appliedPB.Schedules, appliedPB.DeletedSchedules, localMeta, appliedPB.UpdatedAt, forceRemote)
+					raw.Bots[idx] = cur
+				} else {
+					rawIdx[id] = len(raw.Bots)
+					raw.Bots = append(raw.Bots, BotConfig{ID: id, Name: resolved.Name, Tag: resolved.Tag, Description: resolved.Description, Avatar: resolved.Avatar, Color: resolved.Color, Workspace: "./workspaces/" + id, PrivateSessions: resolved.PrivateSessions, WorkspaceSandbox: resolved.WorkspaceSandbox, ProjectTarget: resolved.ProjectTarget, AllowedProjects: CloneAllowedProjects(resolved.AllowedProjects), EnvRefs: CloneEnvRefs(resolved.EnvRefs), RequiresBins: CloneStringSlice(resolved.RequiresBins), SetupCommand: strings.TrimSpace(resolved.SetupCommand), AutoApprove: cloneBoolPtr(resolved.AutoApprove), PermissionMode: resolved.PermissionMode, TimeoutSec: portableBotTimeoutSec(resolved), BrowserMode: resolved.BrowserMode, CoordinatorCanApprove: cloneBoolPtr(resolved.CoordinatorCanApprove), SessionContext: ExportPortableSessionContext(resolved.SessionContext), Schedules: mergeSchedulesWithTombstones(nil, appliedPB.Schedules, appliedPB.DeletedSchedules, localMeta, appliedPB.UpdatedAt, forceRemote)})
+				}
 			}
 		}
 		return nil
 	})
 	return res, err
+}
+
+// ApplyPortableToRawConfig applies a PortableBundle directly to an on-disk HubConfig
+// inside a config.UpdateRaw callback (preserving local env-refs and non-portable fields).
+// Used by Hub's asynchronous coalesced config persist flusher when SkipDiskPersist is true.
+func ApplyPortableToRawConfig(raw *HubConfig, bundle PortableBundle, opts PortableApplyOptions) error {
+	if raw == nil {
+		return nil
+	}
+	opts.SkipDiskPersist = true
+	_, err := ApplyPortableWithOptions(raw, bundle, opts)
+	return err
 }
 func mergeSchedules(local, remote []ScheduleConfig, deletedIDs []string) []ScheduleConfig {
 	return mergeSchedulesWithTombstones(local, remote, deletedIDs, PortableBotMeta{}, "", false)

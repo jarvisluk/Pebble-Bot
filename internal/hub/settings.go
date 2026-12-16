@@ -79,7 +79,7 @@ func (h *Hub) SetNodePriority(tier *string, weight *int) error {
 		nextWeight = 0
 	}
 	if h.cfg.ConfigPath != "" {
-		if err := config.UpdateRaw(
+		if err := h.cfgPersist.updateRawSync(
 			h.cfg,
 			func(raw *config.HubConfig) error {
 				if raw.Node == nil {
@@ -108,7 +108,7 @@ func (h *Hub) SetNodeName(name string) error {
 	h.lanesMu.Lock()
 	defer h.lanesMu.Unlock()
 	if h.cfg.ConfigPath != "" {
-		if err := config.UpdateRaw(
+		if err := h.cfgPersist.updateRawSync(
 			h.cfg,
 			func(raw *config.HubConfig) error {
 				if raw.Node == nil {
@@ -152,7 +152,7 @@ func (h *Hub) SetDefaultHarness(harness string) error {
 	}
 	h.lanesMu.Lock()
 	if h.cfg.ConfigPath != "" {
-		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
+		if err := h.cfgPersist.updateRawSync(h.cfg, func(raw *config.HubConfig) error {
 			raw.DefaultHarness = harness
 			return nil
 		}); err != nil {
@@ -211,21 +211,20 @@ func (h *Hub) SetDefaultRunningSendMode(mode string) error {
 	}
 	h.lanesMu.Lock()
 	updatedAt := nextMonotonicEmbedTimestamp(h.cfg.DefaultRunningSendModeUpdatedAt)
-	if h.cfg.ConfigPath != "" {
-		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
-			raw.DefaultRunningSendMode = norm
-			raw.DefaultRunningSendModeUpdatedAt = updatedAt
-			return nil
-		}); err != nil {
-			h.lanesMu.Unlock()
-			return fmt.Errorf("save config: %w", err)
-		}
-	}
+	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
 	h.cfg.DefaultRunningSendMode = norm
 	h.cfg.DefaultRunningSendModeUpdatedAt = updatedAt
 	h.lanesMu.Unlock()
+	if cfgPath != "" {
+		h.cfgPersist.enqueue(cfgPath, projectRoot, "defaultRunningSendMode", func(raw *config.HubConfig) error {
+			raw.DefaultRunningSendMode = norm
+			raw.DefaultRunningSendModeUpdatedAt = updatedAt
+			return nil
+		})
+	}
+	h.InvalidateAppliedPortableHashes()
 	h.broadcast(Event{Type: "settings_changed"})
-	h.notifyLocalSyncChange("portable", "")
+	h.notifyLocalSettingsSync()
 	return nil
 }
 func (h *Hub) DefaultPermissionMode() string {
@@ -240,21 +239,20 @@ func (h *Hub) SetDefaultPermissionMode(mode string) error {
 	}
 	h.lanesMu.Lock()
 	updatedAt := nextMonotonicEmbedTimestamp(h.cfg.DefaultPermissionModeUpdatedAt)
-	if h.cfg.ConfigPath != "" {
-		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
-			raw.DefaultPermissionMode = norm
-			raw.DefaultPermissionModeUpdatedAt = updatedAt
-			return nil
-		}); err != nil {
-			h.lanesMu.Unlock()
-			return fmt.Errorf("save config: %w", err)
-		}
-	}
+	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
 	h.cfg.DefaultPermissionMode = norm
 	h.cfg.DefaultPermissionModeUpdatedAt = updatedAt
 	h.lanesMu.Unlock()
+	if cfgPath != "" {
+		h.cfgPersist.enqueue(cfgPath, projectRoot, "defaultPermissionMode", func(raw *config.HubConfig) error {
+			raw.DefaultPermissionMode = norm
+			raw.DefaultPermissionModeUpdatedAt = updatedAt
+			return nil
+		})
+	}
+	h.InvalidateAppliedPortableHashes()
 	h.broadcast(Event{Type: "settings_changed"})
-	h.notifyLocalSyncChange("portable", "")
+	h.notifyLocalSettingsSync()
 	return nil
 }
 func (h *Hub) DefaultModelsSnapshot() (string, map[string]string) {
@@ -286,7 +284,7 @@ func (h *Hub) SetDefaultModels(defaultModel string, perHarness map[string]string
 	h.lanesMu.Lock()
 	prevDefault, prevModels := h.cfg.DefaultModel, h.cfg.DefaultModels
 	if h.cfg.ConfigPath != "" {
-		if err := config.UpdateRaw(
+		if err := h.cfgPersist.updateRawSync(
 			h.cfg,
 			func(raw *config.HubConfig) error {
 				if !(defaultModel == prevDefault && config.ContainsEnvRef(raw.DefaultModel)) {
@@ -351,7 +349,7 @@ func (h *Hub) SetOnboardingCompleted(done bool) error {
 	h.lanesMu.Lock()
 	defer h.lanesMu.Unlock()
 	if h.cfg.ConfigPath != "" {
-		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
+		if err := h.cfgPersist.updateRawSync(h.cfg, func(raw *config.HubConfig) error {
 			raw.OnboardingCompleted = done
 			return nil
 		}); err != nil {
@@ -479,7 +477,7 @@ func (h *Hub) SetDesktopWorker(harnessKind, model string) error {
 	h.lanesMu.Lock()
 	defer h.lanesMu.Unlock()
 	if prevExpandedModel := h.cfg.DesktopModel; h.cfg.ConfigPath != "" {
-		if err := config.UpdateRaw(
+		if err := h.cfgPersist.updateRawSync(
 			h.cfg,
 			func(raw *config.HubConfig) error {
 				if raw.DesktopHarness = harnessKind; model == prevExpandedModel && config.ContainsEnvRef(raw.DesktopModel) {
@@ -537,15 +535,8 @@ func (h *Hub) SetSessionContextConfig(patch *config.SessionContextConfig) error 
 	patchWithTS := *patch
 	patchWithTS.UpdatedAt = nextMonotonicEmbedTimestamp(prevAt)
 	merged := h.cfg.SessionContext.Merge(&patchWithTS)
-	if h.cfg.ConfigPath != "" {
-		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
-			raw.SessionContext = raw.SessionContext.Merge(&patchWithTS)
-			return nil
-		}); err != nil {
-			h.lanesMu.Unlock()
-			return fmt.Errorf("save config: %w", err)
-		}
-	}
+	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
+	mergedSnap := cloneSessionContextConfig(merged)
 	prevSCByID := make(map[string]*config.SessionContextConfig, len(h.order))
 	for _, id := range h.order {
 		if lane := h.lanes[id]; lane != nil {
@@ -553,7 +544,11 @@ func (h *Hub) SetSessionContextConfig(patch *config.SessionContextConfig) error 
 		}
 	}
 	h.cfg.SessionContext = merged
-	snaps := make([]botLaneSnapshot, 0, len(h.order))
+	hasSubs := h.hasActiveSubscribers()
+	var snaps []botLaneSnapshot
+	if hasSubs {
+		snaps = make([]botLaneSnapshot, 0, len(h.order))
+	}
 	type laneCancel struct {
 		lane   *botLane
 		reason string
@@ -565,19 +560,28 @@ func (h *Hub) SetSessionContextConfig(patch *config.SessionContextConfig) error 
 			if reason := preExpiryWarmSettingsCancelReason(prevSCByID[id], nextSC, lane.bot.Harness); reason != "" {
 				cancelLanes = append(cancelLanes, laneCancel{lane: lane, reason: reason})
 			}
-			snaps = append(snaps, h.snapshotLaneLocked(lane))
+			if hasSubs {
+				snaps = append(snaps, h.snapshotLaneLocked(lane))
+			}
 		}
 	}
 	h.lanesMu.Unlock()
+	if cfgPath != "" {
+		h.cfgPersist.enqueue(cfgPath, projectRoot, "sessionContext", func(raw *config.HubConfig) error {
+			raw.SessionContext = cloneSessionContextConfig(mergedSnap)
+			return nil
+		})
+	}
+	h.InvalidateAppliedPortableHashes()
 	for _, item := range cancelLanes {
 		h.cancelPreExpiryWarmTimer(item.lane, item.reason)
 	}
+	h.broadcast(Event{Type: "settings_changed"})
+	h.notifyLocalSettingsSync()
 	for _, snap := range snaps {
 		st := h.buildBotStatus(snap)
 		h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})
 	}
-	h.broadcast(Event{Type: "settings_changed"})
-	h.notifyLocalSyncChange("portable", "")
 	return nil
 }
 
@@ -620,7 +624,7 @@ func (h *Hub) SetDesktopSharing(allowPeerView, allowPeerControl *bool) (DesktopS
 		}
 	}
 	if h.cfg.ConfigPath != "" {
-		if err := config.UpdateRaw(
+		if err := h.cfgPersist.updateRawSync(
 			h.cfg,
 			func(raw *config.HubConfig) error {
 				v, c := nextView, nextControl
@@ -681,27 +685,24 @@ func (h *Hub) SetPinnedBots(botIDs []string) ([]string, string, error) {
 	if len(next) > 0 {
 		persisted = append([]string(nil), next...)
 	}
-	if h.cfg.ConfigPath != "" {
-		if err := config.UpdateRaw(
-			h.cfg,
-			func(raw *config.HubConfig) error {
-				if len(persisted) > 0 {
-					raw.PinnedBots = append([]string(nil), persisted...)
-				} else {
-					raw.PinnedBots = nil
-				}
-				raw.PinnedBotsUpdatedAt = updatedAt
-				return nil
-			},
-		); err != nil {
-			h.lanesMu.Unlock()
-			return nil, "", fmt.Errorf("save config: %w", err)
-		}
-	}
+	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
 	h.cfg.PinnedBots = persisted
 	h.cfg.PinnedBotsUpdatedAt = updatedAt
 	h.lanesMu.Unlock()
+	if cfgPath != "" {
+		persistedCopy := append([]string(nil), persisted...)
+		h.cfgPersist.enqueue(cfgPath, projectRoot, "pinnedBots", func(raw *config.HubConfig) error {
+			if len(persistedCopy) > 0 {
+				raw.PinnedBots = append([]string(nil), persistedCopy...)
+			} else {
+				raw.PinnedBots = nil
+			}
+			raw.PinnedBotsUpdatedAt = updatedAt
+			return nil
+		})
+	}
+	h.InvalidateAppliedPortableHashes()
 	h.broadcast(Event{Type: "settings_changed"})
-	h.notifyLocalSyncChange("portable", "")
+	h.notifyLocalSettingsSync()
 	return next, updatedAt, nil
 }
