@@ -119,7 +119,7 @@ fun ChatScreen(store: PebbleStore, botId: String, compact: Boolean, inDesktopSid
     }
     val topBarScrollBehavior = TopAppBarDefaults.pinnedScrollBehavior(); val canScrollBackward by remember(listState) { derivedStateOf { listState.canScrollBackward } }
     LaunchedEffect(botId, canScrollBackward) { if (!canScrollBackward) { topBarScrollBehavior.state.contentOffset = 0f } }
-    Column(modifier = Modifier .fillMaxSize() .background(if (inDesktopSidebar) p.card else p.page) .then(if (!inDesktopSidebar) Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection) else Modifier)) {
+    Column(modifier = Modifier .fillMaxSize() .background(p.page) .then(if (!inDesktopSidebar) Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection) else Modifier)) {
         if (!inDesktopSidebar || showSidebarHeader) {
             AnimatedContent(targetState = searchActive && !inDesktopSidebar, transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) }, label = "chatTopBar") { searching ->
                 if (searching) {

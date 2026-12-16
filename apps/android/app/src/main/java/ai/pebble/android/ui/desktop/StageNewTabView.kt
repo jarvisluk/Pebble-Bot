@@ -19,7 +19,7 @@ internal fun StageNewTabView(store: PebbleStore, botId: String, canUseFiles: Boo
         else -> store.t("stageSubBotsSummary", mapOf("total" to totalSubBotItems))
     }
     val onlineScreens = store.desktopTargets.filter { it.isOnline }
-    Box(modifier = modifier .fillMaxSize() .background(if (inWideStage) p.card else p.page) .verticalScroll(rememberScrollState()) .padding(24.dp), contentAlignment = Alignment.TopCenter) {
+    Box(modifier = modifier .fillMaxSize() .background(p.page) .verticalScroll(rememberScrollState()) .padding(24.dp), contentAlignment = Alignment.TopCenter) {
         Column(modifier = Modifier .widthIn(max = 460.dp) .fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) { Unit;
             if (!showingSubBots) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) { Text(text = store.t("stageNewTab"), color = p.text, fontSize = PebbleFont.hero, fontWeight = FontWeight.Bold); Text(text = store.t("stageNewTabSubtitle"), color = p.text2, fontSize = PebbleFont.body) }
@@ -33,13 +33,13 @@ internal fun StageNewTabView(store: PebbleStore, botId: String, canUseFiles: Boo
                         discoveredServices.forEach { svc -> val shape = RoundedCornerShape(16.dp)
                             val titleText = svc.title?.takeIf { it.isNotBlank() } ?: svc.process?.takeIf { it.isNotBlank() } ?: "localhost:${svc.port}"
                             Row(
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(shape).background(if (inWideStage) p.s1 else p.card).border(0.5.dp, p.s2, shape)
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(shape).background(p.card).border(0.5.dp, p.s2, shape)
                                     .clickable { onOpenBrowser(svc.target, svc.port, svc.deviceName, svc.title, "/") }
                                     .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) { Unit;
-                                Box(modifier = Modifier .size(scaledIconDp(34.dp, maxScale = 1.35f)) .clip(RoundedCornerShape(10.dp)) .background(if (inWideStage) p.card else p.s1), contentAlignment = Alignment.Center) { Icon(painter = painterResource(PebbleIcons.Public), contentDescription = null, tint = p.text, modifier = Modifier.size(scaledIconDp(18.dp, maxScale = 1.35f))) }
+                                Box(modifier = Modifier .size(scaledIconDp(34.dp, maxScale = 1.35f)) .clip(RoundedCornerShape(10.dp)) .background(p.s1), contentAlignment = Alignment.Center) { Icon(painter = painterResource(PebbleIcons.Public), contentDescription = null, tint = p.text, modifier = Modifier.size(scaledIconDp(18.dp, maxScale = 1.35f))) }
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Unit; Text(text = titleText, color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(text = "${svc.deviceName} · :${svc.port}", color = p.text2, fontSize = PebbleFont.caption, fontFamily = MonoFont, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                                 if (svc.isSelf == true) {
                                     IconButton(onClick = { scope.launch { runCatching { store.setIntranetPortHidden(svc.port, true) }; reloadIntranet(force = true) } }) { Icon(painter = painterResource(PebbleIcons.VisibilityOff), contentDescription = store.t("intranetHidePort"), tint = p.mute, modifier = Modifier.size(16.dp)) }
@@ -54,7 +54,7 @@ internal fun StageNewTabView(store: PebbleStore, botId: String, canUseFiles: Boo
                         }
                     }
                     val manualShape = RoundedCornerShape(16.dp)
-                    Column(modifier = Modifier .fillMaxWidth() .clip(manualShape) .background(if (inWideStage) p.s1 else p.card) .border(0.5.dp, p.s2, manualShape) .padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Unit;
+                    Column(modifier = Modifier .fillMaxWidth() .clip(manualShape) .background(p.card) .border(0.5.dp, p.s2, manualShape) .padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Unit;
                         Text(text = store.t("stageOpenPortLabel"), color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold)
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { Unit;
                             val selectedLabel = deviceChoices.firstOrNull { it.target == manualTarget }?.label ?: store.deviceDisplayNameForIntranet(manualTarget)
@@ -77,12 +77,12 @@ internal fun StageNewTabView(store: PebbleStore, botId: String, canUseFiles: Boo
                     Row(modifier = Modifier .fillMaxWidth() .padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) { Unit; Text(text = store.t("stageOnlineScreens"), color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f)); TagPill("${onlineScreens.size}", p.s1, p.text2) }
                     onlineScreens.forEach { scr -> val shape = RoundedCornerShape(16.dp)
                         Row(
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(shape).background(if (inWideStage) p.s1 else p.card).border(0.5.dp, p.s2, shape)
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(shape).background(p.card).border(0.5.dp, p.s2, shape)
                                 .clickable { onOpenDesktop(scr.id, scr.displayName) }
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) { Unit; Box(modifier = Modifier .size(scaledIconDp(34.dp, maxScale = 1.35f)) .clip(RoundedCornerShape(10.dp)) .background(if (inWideStage) p.card else p.s1), contentAlignment = Alignment.Center) { Icon(painter = painterResource(PebbleIcons.DesktopWindows), contentDescription = null, tint = p.text, modifier = Modifier.size(scaledIconDp(18.dp, maxScale = 1.35f))) }; Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Unit; Text(text = scr.displayName, color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(text = if (scr.isSleeping) store.t("stageScreenFrozen") else store.t("online"), color = p.text2, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) }; Icon(painter = painterResource(PebbleIcons.ChevronRight), contentDescription = null, tint = p.mute, modifier = Modifier.size(18.dp)) }
+                        ) { Unit; Box(modifier = Modifier .size(scaledIconDp(34.dp, maxScale = 1.35f)) .clip(RoundedCornerShape(10.dp)) .background(p.s1), contentAlignment = Alignment.Center) { Icon(painter = painterResource(PebbleIcons.DesktopWindows), contentDescription = null, tint = p.text, modifier = Modifier.size(scaledIconDp(18.dp, maxScale = 1.35f))) }; Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Unit; Text(text = scr.displayName, color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(text = if (scr.isSleeping) store.t("stageScreenFrozen") else store.t("online"), color = p.text2, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) }; Icon(painter = painterResource(PebbleIcons.ChevronRight), contentDescription = null, tint = p.mute, modifier = Modifier.size(18.dp)) }
                     }
                 }
             } else {
@@ -94,12 +94,12 @@ internal fun StageNewTabView(store: PebbleStore, botId: String, canUseFiles: Boo
                     orderedRipples.forEach { ripple -> val (fg, bg) = rippleStatusColors(ripple.status, p)
                         val memberCount = ripple.members?.size ?: 0; val postCount = ripple.postCount ?: 0; val meta = listOfNotNull(if (memberCount > 0) store.t("rippleMembersCount", mapOf("n" to memberCount)) else null, if (postCount > 0) store.t("ripplePostsCount", mapOf("n" to postCount)) else null).joinToString(" · "); val shape = RoundedCornerShape(16.dp)
                         Row(
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(shape).background(if (inWideStage) p.s1 else p.card).border(0.5.dp, p.s2, shape)
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(shape).background(p.card).border(0.5.dp, p.s2, shape)
                                 .clickable { onOpenRipple(ripple) }
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) { Unit; Box(modifier = Modifier .size(scaledIconDp(34.dp, maxScale = 1.35f)) .clip(RoundedCornerShape(10.dp)) .background(if (inWideStage) p.card else p.s1), contentAlignment = Alignment.Center) { Icon(painter = painterResource(PebbleIcons.Hub), contentDescription = null, tint = p.text, modifier = Modifier.size(scaledIconDp(18.dp, maxScale = 1.35f))) }; Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Unit; Text(text = ripple.displayTitle, color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); if (meta.isNotEmpty()) { Text(text = meta, color = p.text2, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) } }; TagPill(rippleStatusText(ripple.status, store), bg, fg) }
+                        ) { Unit; Box(modifier = Modifier .size(scaledIconDp(34.dp, maxScale = 1.35f)) .clip(RoundedCornerShape(10.dp)) .background(p.s1), contentAlignment = Alignment.Center) { Icon(painter = painterResource(PebbleIcons.Hub), contentDescription = null, tint = p.text, modifier = Modifier.size(scaledIconDp(18.dp, maxScale = 1.35f))) }; Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Unit; Text(text = ripple.displayTitle, color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); if (meta.isNotEmpty()) { Text(text = meta, color = p.text2, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis) } }; TagPill(rippleStatusText(ripple.status, store), bg, fg) }
                     }
                 }
                 if (orderedTasks.isNotEmpty()) {
@@ -107,12 +107,12 @@ internal fun StageNewTabView(store: PebbleStore, botId: String, canUseFiles: Boo
                     orderedTasks.forEach { task -> val (fg, bg) = taskStatusColors(task.status, p)
                         val routing = formatTaskRouting(task.placement, task.deviceId, store.nodes, store::t); val dev = taskDeviceLabel(task.deviceId, store.nodes) ?: store.t("taskDeviceLocal"); val meta = listOfNotNull(routing?.summary?.takeIf { it != routing.badgeText } ?: if (routing == null) dev else null, task.harness?.takeIf { it.isNotEmpty() }).joinToString(" · "); val shape = RoundedCornerShape(16.dp)
                         Row(
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(shape).background(if (inWideStage) p.s1 else p.card).border(0.5.dp, p.s2, shape)
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(shape).background(p.card).border(0.5.dp, p.s2, shape)
                                 .clickable { onOpenTask(task) }
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) { Unit; Box(modifier = Modifier .size(scaledIconDp(34.dp, maxScale = 1.35f)) .clip(RoundedCornerShape(10.dp)) .background(if (inWideStage) p.card else p.s1), contentAlignment = Alignment.Center) { Icon(painter = painterResource(PebbleIcons.List), contentDescription = null, tint = p.text, modifier = Modifier.size(scaledIconDp(18.dp, maxScale = 1.35f))) }; Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) { Unit; Text(text = task.displayTitle, color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); if (routing != null || meta.isNotEmpty()) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { if (routing != null) { CompactRoutingBadge(routing) }; if (meta.isNotEmpty()) { Text(text = meta, color = p.text2, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)) } } } }; TagPill(taskStatusText(task.status, store), bg, fg) }
+                        ) { Unit; Box(modifier = Modifier .size(scaledIconDp(34.dp, maxScale = 1.35f)) .clip(RoundedCornerShape(10.dp)) .background(p.s1), contentAlignment = Alignment.Center) { Icon(painter = painterResource(PebbleIcons.List), contentDescription = null, tint = p.text, modifier = Modifier.size(scaledIconDp(18.dp, maxScale = 1.35f))) }; Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) { Unit; Text(text = task.displayTitle, color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); if (routing != null || meta.isNotEmpty()) { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { if (routing != null) { CompactRoutingBadge(routing) }; if (meta.isNotEmpty()) { Text(text = meta, color = p.text2, fontSize = PebbleFont.caption, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)) } } } }; TagPill(taskStatusText(task.status, store), bg, fg) }
                     }
                 }
             }
@@ -122,10 +122,10 @@ internal fun StageNewTabView(store: PebbleStore, botId: String, canUseFiles: Boo
 @Composable private fun StageLauncherCard(icon: Int, title: String, description: String, inWideStage: Boolean, onClick: () -> Unit) {
     val p = LocalPalette.current; val shape = RoundedCornerShape(16.dp)
     Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(shape).background(if (inWideStage) p.s1 else p.card).border(0.5.dp, p.s2, shape)
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(shape).background(p.card).border(0.5.dp, p.s2, shape)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
-    ) { Unit; Box(modifier = Modifier .size(scaledIconDp(38.dp, maxScale = 1.35f)) .clip(RoundedCornerShape(10.dp)) .background(if (inWideStage) p.card else p.s1), contentAlignment = Alignment.Center) { Icon(painter = painterResource(icon), contentDescription = null, tint = p.text, modifier = Modifier.size(scaledIconDp(20.dp, maxScale = 1.35f))) }; Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Unit; Text(text = title, color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold); Text(text = description, color = p.text2, fontSize = PebbleFont.secondary) }; Icon(painter = painterResource(PebbleIcons.ChevronRight), contentDescription = null, tint = p.mute, modifier = Modifier.size(18.dp)) }
+    ) { Unit; Box(modifier = Modifier .size(scaledIconDp(38.dp, maxScale = 1.35f)) .clip(RoundedCornerShape(10.dp)) .background(p.s1), contentAlignment = Alignment.Center) { Icon(painter = painterResource(icon), contentDescription = null, tint = p.text, modifier = Modifier.size(scaledIconDp(20.dp, maxScale = 1.35f))) }; Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Unit; Text(text = title, color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold); Text(text = description, color = p.text2, fontSize = PebbleFont.secondary) }; Icon(painter = painterResource(PebbleIcons.ChevronRight), contentDescription = null, tint = p.mute, modifier = Modifier.size(18.dp)) }
 }

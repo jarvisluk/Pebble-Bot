@@ -43,7 +43,7 @@ enum class SettingsTab(val titleKey: String, @DrawableRes val icon: Int) {
 }
 @OptIn(ExperimentalMaterial3Api::class) @Composable
 fun SettingsSidebar(store: PebbleStore, compact: Boolean, selectedTab: SettingsTab?, onSelectTab: (SettingsTab) -> Unit, onBack: () -> Unit) {
-    val p = LocalPalette.current; val baseColor = if (compact) p.page else p.card; val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
+    val p = LocalPalette.current; val baseColor = p.page; val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     Column(modifier = Modifier .fillMaxSize() .background(baseColor) .nestedScroll(scrollBehavior.nestedScrollConnection)) { Unit;
         TopAppBar(
             scrollBehavior = scrollBehavior,

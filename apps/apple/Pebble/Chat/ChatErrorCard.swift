@@ -64,7 +64,7 @@ struct ChatErrorCard: View {
                 Text(pillText).font(AppFont.font(.caption)).foregroundStyle(p.text2).lineLimit(1).truncationMode(.tail)
                 if let code = info.code, !code.isEmpty { Text(code).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1).fixedSize(horizontal: true, vertical: false).layoutPriority(1) }
                 Image(systemName: "chevron.right").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.mute)
-            }.padding(.horizontal, 10).padding(.vertical, 6).frame(minHeight: 34).background(inSidebar ? p.s1 : p.card, in: Capsule()).hubCompactPillHitTarget()
+            }.padding(.horizontal, 10).padding(.vertical, 6).frame(minHeight: 34).background(p.card, in: Capsule()).hubCompactPillHitTarget()
         }.buttonStyle(PressStyle()).sensoryFeedback(.success, trigger: copyFeedbackSeq).accessibilityLabel(pillText).accessibilityHint(hub.t("chatErrorShowDetails"))
         .popover(isPresented: $showDetail) {
             HubSheetScaffold(

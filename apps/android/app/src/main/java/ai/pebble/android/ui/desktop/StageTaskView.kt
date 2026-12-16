@@ -96,7 +96,7 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
         onConfirmRollback = { remove -> showRollbackConfirm = false; performRollback(removeWorktree = remove) },
     )
     previewMedia?.let { media -> MediaPreviewDialog(store = store, media = media, onDismiss = { previewMedia = null }) }
-    val bgColor = if (inWideStage) p.card else p.page; val stampBg = if (inWideStage) p.s1 else p.card; val diffCount = diff?.files?.size ?: 0
+    val bgColor = p.page; val stampBg = p.card; val diffCount = diff?.files?.size ?: 0
     val isInputBlank by remember(textFieldState) { derivedStateOf { textFieldState.text.isBlank() } }
     val showStop = running && isInputBlank && pendingAttachments.isEmpty()
     Column(modifier = modifier .fillMaxSize() .background(bgColor)) {

@@ -5,7 +5,7 @@ struct StageJumpCard: View {
         Button { onOpen() } label: {
             HStack(spacing: 10) {
                 let box = min(iconBoxSize, 44)
-                Image(systemName: StageStateOps.symbolName(for: kind, rawKind: ref.kind)).font(AppFont.font(.body, weight: .medium)).dynamicTypeSize(...DynamicTypeSize.xLarge).foregroundStyle(p.text).frame(width: box, height: box).background(inSidebar ? p.card : p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).accessibilityHidden(true)
+                Image(systemName: StageStateOps.symbolName(for: kind, rawKind: ref.kind)).font(AppFont.font(.body, weight: .medium)).dynamicTypeSize(...DynamicTypeSize.xLarge).foregroundStyle(p.text).frame(width: box, height: box).background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous)).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(titleText).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                     Text(subtitleText).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1).truncationMode(.middle)
@@ -15,7 +15,7 @@ struct StageJumpCard: View {
                     Text(hub.t("stageOpenAction")).font(AppFont.font(.caption, weight: .semibold)).lineLimit(1)
                     Image(systemName: "chevron.right").font(AppFont.font(.caption, weight: .semibold)).imageScale(.small).accessibilityHidden(true)
                 }.fixedSize(horizontal: true, vertical: false).foregroundStyle(p.text2)
-            }.padding(.horizontal, 12).padding(.vertical, 10).frame(maxWidth: 360, alignment: .leading).background(inSidebar ? p.s1 : p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous)).contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            }.padding(.horizontal, 12).padding(.vertical, 10).frame(maxWidth: 360, alignment: .leading).background(p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous)).contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }.buttonStyle(PressStyle())
     }
 }

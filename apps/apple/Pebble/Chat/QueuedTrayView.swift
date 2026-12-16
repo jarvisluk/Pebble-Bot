@@ -68,10 +68,10 @@ struct QueuedTrayView: View {
         }.padding(.horizontal, 12).padding(.vertical, 6).background(p.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 12, style: .continuous) .stroke(queueHeld ? p.busy.opacity(0.55) : p.s3, style: StrokeStyle(lineWidth: 1, dash: [5, 4])))
     }
     @ViewBuilder private func chatBubbleRowView(_ item: QueuedItem) -> some View {
-        let isUser = item.isUserItem; let editable = item.isEditable; let isEditing = editable && editingId == item.id; let isBusy = busyId == item.id; let steerLabel = (running && !supportsSteer) ? hub.t("sendSteerQueuedFront") : hub.t("queueSteerNow"); let statusLabel = item.mode == "queued_front" ? hub.t("queueFrontBadge") : hub.t("queueItemQueued"); let displayText = item.text.isEmpty ? "[\(item.mediaCount ?? 1)]" : item.text; let radius: CGFloat = inSidebar ? 16 : 20; let hPad: CGFloat = inSidebar ? 12 : (compact ? 14 : 16); let vPad: CGFloat = inSidebar ? 9 : 10
+        let isUser = item.isUserItem; let editable = item.isEditable; let isEditing = editable && editingId == item.id; let isBusy = busyId == item.id; let steerLabel = (running && !supportsSteer) ? hub.t("sendSteerQueuedFront") : hub.t("queueSteerNow"); let statusLabel = item.mode == "queued_front" ? hub.t("queueFrontBadge") : hub.t("queueItemQueued"); let displayText = item.text.isEmpty ? "[\(item.mediaCount ?? 1)]" : item.text; let radius: CGFloat = 20; let hPad: CGFloat = inSidebar ? 12 : (compact ? 14 : 16); let vPad: CGFloat = inSidebar ? 9 : 10
         let fill: Color = isUser
             ? (soft ?? accent.opacity(0.14)).opacity(0.55)
-            : (inSidebar ? p.s1 : p.card).opacity(0.65)
+            : p.card.opacity(0.65)
         let stroke: Color = isUser ? accent.opacity(0.55) : p.s3
         VStack(alignment: isUser ? .trailing : .leading, spacing: 4) {
             ChatBubbleRowLayout(alignment: isUser ? .trailing : .leading, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: isUser), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {

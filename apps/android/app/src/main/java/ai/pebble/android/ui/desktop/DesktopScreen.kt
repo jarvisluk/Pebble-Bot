@@ -182,7 +182,7 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
         LaunchedEffect(deskFullscreen) { if (deskFullscreen && showChatSidebarCompact) { showChatSidebarCompact = false } }
         BackHandler(enabled = deskFullscreen || standalone) { if (standalone) { if (showText) { lastKeyboardClosedMs = SystemClock.elapsedRealtime(); showText = false } else { onClose() } } else { fsState = fsState.onUserSetFullscreen(false, inCompactLandscape = isCompactLandscape) } }
         if (!standalone && !deskFullscreen && !isWide && showChatSidebarCompact) {
-            ModalBottomSheet(onDismissRequest = { showChatSidebarCompact = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = p.card) { Unit;
+            ModalBottomSheet(onDismissRequest = { showChatSidebarCompact = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = p.page) { Unit;
                 Box(modifier = Modifier.heightIn(min = 380.dp, max = 660.dp)) { Unit;
                     if (resolvedBotId != null) {
                         ChatScreen(
@@ -244,7 +244,7 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                 AnimatedVisibility(visible = !deskFullscreen && isWide && showChatSidebarWide && resolvedBotId != null, enter = expandHorizontally(tween(220, easing = FastOutSlowInEasing), expandFrom = Alignment.Start) + slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it / 4 } + fadeIn(tween(180)), exit = shrinkHorizontally(tween(180, easing = FastOutSlowInEasing), shrinkTowards = Alignment.Start) + slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) { -it / 4 } + fadeOut(tween(140))) { Unit;
                     if (resolvedBotId != null) {
                         Row(modifier = Modifier .width(340.dp) .fillMaxHeight()) { Unit;
-                            Column(modifier = Modifier .weight(1f) .fillMaxHeight() .background(p.card)) { Unit;
+                            Column(modifier = Modifier .weight(1f) .fillMaxHeight() .background(p.page)) { Unit;
                                 Row(modifier = Modifier .fillMaxWidth() .heightIn(min = 56.dp) .padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) { Unit;
                                     IconButton(onClick = onClose) { Icon(painterResource(PebbleIcons.ArrowBackIosNew), contentDescription = store.t("backToChat"), tint = p.text, modifier = Modifier.size(20.dp)) }
                                     IconButton(onClick = { showChatSidebarWide = false }) {

@@ -57,28 +57,27 @@ struct BotListView: View {
     }
     @ToolbarContentBuilder
     private var compactToolbar: some ToolbarContent { ToolbarItem(placement: .hubLeading) { if hub.desktopTargets.count > 1 { Menu { desktopTargetMenuItems } label: { ZStack(alignment: .topTrailing) { Label(hub.t("remoteDesktop"), systemImage: "display").labelStyle(.iconOnly); if !hub.takeovers.isEmpty { Circle().fill(p.busy).frame(width: 7, height: 7).offset(x: 2, y: -2) } } }.disabled(!hub.isConnected).accessibilityLabel(hub.t("remoteDesktop")).help(hub.t("remoteDesktopTitle")).accessibilityIdentifier("botlist.toolbar.desktop") } else { Button { router.openQuickDesktop(hub: hub) } label: { ZStack(alignment: .topTrailing) { Label(hub.t("remoteDesktop"), systemImage: "display").labelStyle(.iconOnly); if !hub.takeovers.isEmpty { Circle().fill(p.busy).frame(width: 7, height: 7).offset(x: 2, y: -2) } } }.disabled(!hub.isConnected).accessibilityLabel(hub.t("remoteDesktop")).help(hub.t("remoteDesktopTitle")).accessibilityIdentifier("botlist.toolbar.desktop") } }; ToolbarItemGroup(placement: .hubTrailing) { Button { go(.createBot) } label: { Label(hub.t("newBot"), systemImage: "plus") }.disabled(hub.managedMode && !hub.isConnected).accessibilityLabel(hub.t("newBot")).help(hub.t("newBot")).accessibilityIdentifier("botlist.toolbar.newbot"); Button { router.openSettings(compact: compact) } label: { Label(hub.t("settings"), systemImage: "gearshape") }.accessibilityLabel(hub.t("settings")).help(hub.t("settings")).accessibilityIdentifier("botlist.toolbar.settings") } }
+    @ViewBuilder private func statusBannerCard<Content: View>(fill: Color, isCompactList: Bool, @ViewBuilder content: () -> Content) -> some View {
+        let card = content().padding(10).frame(maxWidth: .infinity, alignment: .leading).background(fill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        if isCompactList {
+            card.listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 6, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden)
+        } else {
+            card.padding(.bottom, 4)
+        }
+    }
+    @ViewBuilder private func statusBannerRows(isCompactList: Bool, includeTakeover: Bool) -> some View {
+        if showConnectionBanner { statusBannerCard(fill: hub.connState == .error ? p.pink : p.s1, isCompactList: isCompactList) { connectionBanner } }
+        if hub.showCompatBanner { statusBannerCard(fill: hub.isClientUpgradeRequired ? p.pink : p.s1, isCompactList: isCompactList) { compatBanner } }
+        if hub.showUpdateBanner { statusBannerCard(fill: p.s1, isCompactList: isCompactList) { updateBanner } }
+        if hub.totalRoutineErrors > 0 { statusBannerCard(fill: p.pink, isCompactList: isCompactList) { routineErrorBanner } }
+        if includeTakeover, let to = hub.takeovers.first { statusBannerCard(fill: p.s1, isCompactList: isCompactList) { takeoverCard(to) } }
+    }
     @ViewBuilder private var compactRows: some View {
         HStack(spacing: 6) {
             HubSearchBar(text: $query, placeholder: hub.t("searchBot"), focusOnGlobalShortcut: true).frame(minWidth: 0, maxWidth: .infinity)
             sortMenuButton
         }.listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 8, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden)
-        if showConnectionBanner {
-            connectionBanner
-                .padding(10).frame(maxWidth: .infinity, alignment: .leading).background(hub.connState == .error ? p.pink : p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 6, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden)
-        }
-        if hub.showCompatBanner {
-            compatBanner
-                .padding(10).frame(maxWidth: .infinity, alignment: .leading).background(hub.isClientUpgradeRequired ? p.pink : p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 6, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden)
-        }
-        if hub.showUpdateBanner {
-            updateBanner
-                .padding(10).frame(maxWidth: .infinity, alignment: .leading).background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 6, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden)
-        }
-        if hub.totalRoutineErrors > 0 {
-            routineErrorBanner
-                .padding(10).frame(maxWidth: .infinity, alignment: .leading).background(p.pink, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 6, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden)
-        }
-        if let to = hub.takeovers.first { takeoverCard(to).padding(10).frame(maxWidth: .infinity, alignment: .leading).background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 6, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden) }
+        statusBannerRows(isCompactList: true, includeTakeover: true)
         let res = resolved
         if res.isSearching { ForEach(res.searchResults) { item in compactBotRow(item, pinned: layout.pinnedIds.contains(item.id), draggablePayload: nil, dropTarget: nil) } } else {
             let canReorderPinned = res.pinned.count > 1
@@ -188,22 +187,7 @@ struct BotListView: View {
     }
     @ViewBuilder private var botRows: some View {
         let res = resolved
-        if showConnectionBanner {
-            connectionBanner
-                .padding(10).frame(maxWidth: .infinity, alignment: .leading).background(hub.connState == .error ? p.pink : p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).padding(.bottom, 4)
-        }
-        if hub.showCompatBanner {
-            compatBanner
-                .padding(10).frame(maxWidth: .infinity, alignment: .leading).background(hub.isClientUpgradeRequired ? p.pink : p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).padding(.bottom, 4)
-        }
-        if hub.showUpdateBanner {
-            updateBanner
-                .padding(10).frame(maxWidth: .infinity, alignment: .leading).background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).padding(.bottom, 4)
-        }
-        if hub.totalRoutineErrors > 0 {
-            routineErrorBanner
-                .padding(10).frame(maxWidth: .infinity, alignment: .leading).background(p.pink, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).padding(.bottom, 4)
-        }
+        statusBannerRows(isCompactList: false, includeTakeover: false)
         if res.isSearching {
             ForEach(res.searchResults) { item in
                 let pinned = layout.pinnedIds.contains(item.id); let active = !compact && router.selected == item.id

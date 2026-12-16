@@ -60,7 +60,7 @@ struct SubBotTimelineCard: View {
         let avatarMembers = Array((runningMembers.isEmpty ? members : runningMembers).prefix(3))
         let cardBg: Color = pill.isWarn
             ? p.busy.opacity(p.dark ? 0.14 : 0.10)
-            : (pill.isSettled ? (inSidebar ? p.s2 : p.s1) : p.card)
+            : (pill.isSettled ? p.s1 : p.card)
         let strokeColor: Color = pill.isWarn
             ? p.busy.opacity(0.45)
             : (pill.isSettled ? Color.clear : p.s2)
@@ -109,7 +109,7 @@ struct SubBotTimelineCard: View {
         }()
         let cardBg: Color = blocked
             ? p.busy.opacity(p.dark ? 0.14 : 0.10)
-            : (terminal && status != "failed" ? (inSidebar ? p.s2 : p.s1) : p.card)
+            : (terminal && status != "failed" ? p.s1 : p.card)
         let strokeColor: Color = blocked
             ? p.busy.opacity(0.45)
             : (status == "failed" ? p.pinkInk.opacity(0.42) : (terminal ? Color.clear : p.s2))

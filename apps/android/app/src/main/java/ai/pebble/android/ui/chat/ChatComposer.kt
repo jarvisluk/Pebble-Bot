@@ -83,8 +83,7 @@ onUpdateInput("$before@${item.value} ") }
                 }
             }
         }
-        Column(modifier = Modifier.fillMaxWidth().onSizeChanged { onHeightPxChanged?.invoke(it.height) } .then(if (inDesktopSidebar) { Modifier.background(p.card) } else { Modifier.bottomFadeScrim(p.page, fadeHeight = 32.dp) }), horizontalAlignment = Alignment.CenterHorizontally) {
-            if (inDesktopSidebar) { HorizontalDivider(thickness = 0.5.dp, color = p.s2) }
+        Column(modifier = Modifier.fillMaxWidth().onSizeChanged { onHeightPxChanged?.invoke(it.height) } .then(Modifier.bottomFadeScrim(p.page, fadeHeight = 32.dp)), horizontalAlignment = Alignment.CenterHorizontally) {
             Column(modifier = Modifier .padding(start = hPad, end = hPad, top = if (inDesktopSidebar) 10.dp else 24.dp, bottom = if (inDesktopSidebar) 10.dp else 8.dp) .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 topDock?.invoke(); val effectiveResume: (suspend () -> Unit) = onResumeQueue ?: { store.resumeBotQueue(botId) }
                 AnimatedVisibility(visible = pendingAttachments.isNotEmpty(), enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom), exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom)) {
@@ -166,8 +165,8 @@ onRemoveAttachment(att.id) },
                         }
                     }
                 }
-            val defaultRunningMode = if (store.settings?.defaultRunningSendMode == "queue") "queue" else "steer"; val runningWithContent = running && hasContent; val effectiveRunningMode = if (isSlashDraft) "queue" else defaultRunningMode; val canFlipMode = runningWithContent && !isSlashDraft; val showResume = !running && queueHeld && !hasContent && (queuedItems.isNotEmpty() || queuedCount > 0); val floatBg = if (inDesktopSidebar) p.s1 else if (p.dark) p.card else Color.White; val cardTapInteraction = remember { MutableInteractionSource() }
-            Surface(color = floatBg, shape = PebbleDimens.composerShape, shadowElevation = if (inDesktopSidebar) 0.dp else 3.dp, modifier = Modifier.fillMaxWidth()) {
+            val defaultRunningMode = if (store.settings?.defaultRunningSendMode == "queue") "queue" else "steer"; val runningWithContent = running && hasContent; val effectiveRunningMode = if (isSlashDraft) "queue" else defaultRunningMode; val canFlipMode = runningWithContent && !isSlashDraft; val showResume = !running && queueHeld && !hasContent && (queuedItems.isNotEmpty() || queuedCount > 0); val floatBg = if (p.dark) p.card else Color.White; val cardTapInteraction = remember { MutableInteractionSource() }
+            Surface(color = floatBg, shape = PebbleDimens.composerShape, shadowElevation = 3.dp, modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.fillMaxWidth()
                         .clickable(interactionSource = cardTapInteraction, indication = null, onClick = focusComposer),
