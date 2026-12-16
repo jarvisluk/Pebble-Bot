@@ -1105,6 +1105,13 @@ extension View {
         self.background(fallbackFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         #endif
     }
+    @ViewBuilder func hubStageFloatingCircleBackground(fallbackFill: Color) -> some View {
+        #if os(iOS)
+        if #available(iOS 26.0, *) { self.glassEffect(.regular.interactive(), in: Circle()) } else { self.background(fallbackFill, in: Circle()) }
+        #else
+        self.background(fallbackFill, in: Circle())
+        #endif
+    }
     @ViewBuilder func macSeamlessWindowToolbar() -> some View {
         #if os(macOS)
         modifier(MacSeamlessWindowToolbarModifier())

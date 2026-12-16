@@ -60,8 +60,15 @@ struct StageDesktopCanvas: View {
     private var shouldSuppressStandaloneCommand: Bool { DesktopShortcutMapper.shouldSuppressStandaloneCommand(clientIsMac: !platformIsTouch, remotePlatform: controlClient.platform, mode: effectiveKeyRemapMode) }; private var controlClientSelfControlForTarget: Bool { controlClient.isRunningForTarget == target && controlClient.selfControl }; private var effectiveSelfControl: Bool { isSelfControl || serverFlaggedSelfControl || controlClientSelfControlForTarget || coordinator.fsm.lastErrorCode == "self_control_blocked" }; private var inputReadOnly: Bool { effectiveSelfControl || viewOnly || !controlClient.inputEnabled }; private var firstOtherTarget: DesktopTarget? { otherTargets.first }; private var controlClient: DesktopControlClient { hub.desktopStream.controlClient }
     private var hasBoundTarget: Bool { guard let bid = resolvedBotId, let bound = hub.bots.first(where: { $0.id == bid })?.desktopTarget, !bound.isEmpty else { return false }; return true }; private var activeTakeover: TakeoverRequest? { hub.takeovers.first { $0.target == target } }; private var activeStreamMode: StreamMode { switch coordinator.fsm.currentTier { case .v2HEVC, .v1HEVC: return .wsHEVC; case .v2H264, .v1H264: return .wsH264; case .v2JPEG: return .wsJPEG; case .degradedPolling: return .framePolling } }; private var showAccessibilityBanner: Bool { !effectiveSelfControl && controlClient.accessibilityDenied && !accessibilityBannerDismissed && coordinator.fsm.state != .blockedPermission }
     private func localizedControlHeldText(ownerName: String? = nil) -> String { let explicit = (ownerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let fromClient = controlClient.lastInputErrorOwnerName.trimmingCharacters(in: .whitespacesAndNewlines); let fromScreen = (controlClient.screenState?.ownerClientName ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let effective = !explicit.isEmpty ? explicit : (!fromClient.isEmpty ? fromClient : fromScreen); if !effective.isEmpty { return hub.t("deskControlHeldBy", ["name": effective]) }; return hub.t("deskControlHeld") }; private var transientInputToastText: String { if effectiveSelfControl { return "" }; let code = controlClient.lastInputErrorCode; if code == "accessibility_denied" || code == "screen_recording_denied" { return "" }; if code == "control_held" { return localizedControlHeldText() }; if !code.isEmpty, let key = DesktopV2ErrorMapper.i18nKey(for: code) { return hub.t(key) }; return controlClient.lastInputErrorMessage.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var isFullscreenStage: Bool { fullscreenMode != .none }
+    private var hasTopBanner: Bool { hub.activeDesktopTarget.temporary || activeTakeover != nil || showAccessibilityBanner }
+    private var currentTargetDisplayName: String {
+        if let found = allTargets.first(where: { $0.id == target }) {
+            return hub.desktopTargetDisplayName(found)
+        }
+        return target == "local" ? hub.t("localDesktopName") : target
+    }
     var body: some View {
-        let hasTopBanner = hub.activeDesktopTarget.temporary || activeTakeover != nil || showAccessibilityBanner
         let canvas = VStack(spacing: 0) {
             if hasTopBanner {
                 VStack(spacing: 0) {
@@ -321,7 +328,16 @@ struct StageDesktopCanvas: View {
                         }.padding(.horizontal, 14).padding(.vertical, 8).background(p.stagePill.opacity(0.92), in: Capsule()).padding(.horizontal, 14 + max(fullscreenSafeInsets.leading, fullscreenSafeInsets.trailing)).padding(.bottom, 14 + (showText ? 0 : fullscreenSafeInsets.bottom))
                     }.environment(\.colorScheme, .dark)
                 } else if (!localHintText.isEmpty || !transientInputToastText.isEmpty) && (state == .streaming || state == .degradedPolling) { let toastMsg = !localHintText.isEmpty ? localHintText : transientInputToastText; VStack { Spacer(); Text(toastMsg).font(AppFont.font(.secondary)).foregroundStyle(p.stageText).padding(.horizontal, 12).padding(.vertical, 6).background(p.stagePill.opacity(0.92), in: Capsule()).padding(.horizontal, 10 + max(fullscreenSafeInsets.leading, fullscreenSafeInsets.trailing)).padding(.bottom, 10 + (showText ? 0 : fullscreenSafeInsets.bottom)) }.allowsHitTesting(false) }
-            }.onChange(of: geo.size) { oldSize, newSize in guard newSize.width > 0, newSize.height > 0 else { return }; if oldSize.width > 0, oldSize.height > 0 { let wasLandscape = oldSize.width > oldSize.height; let isLandscape = newSize.width > newSize.height; if wasLandscape != isLandscape { viewport.reset() } else if viewport.isZoomed { viewport = viewport.clamped(boxSize: newSize, imageSize: currentImageSize()) } } }.overlay(alignment: .topLeading) {
+            }.onChange(of: geo.size) { oldSize, newSize in guard newSize.width > 0, newSize.height > 0 else { return }; if oldSize.width > 0, oldSize.height > 0 { let wasLandscape = oldSize.width > oldSize.height; let isLandscape = newSize.width > newSize.height; if wasLandscape != isLandscape { viewport.reset() } else if viewport.isZoomed { viewport = viewport.clamped(boxSize: newSize, imageSize: currentImageSize()) } } }
+            .overlay(alignment: .top) {
+                if isFullscreenStage {
+                    desktopFullscreenTopBar(boxSize: geo.size)
+                        .padding(.top, 10 + (hasTopBanner ? 0 : fullscreenSafeInsets.top))
+                        .padding(.leading, 14 + fullscreenSafeInsets.leading)
+                        .padding(.trailing, 14 + fullscreenSafeInsets.trailing)
+                }
+            }
+            .overlay(alignment: .topLeading) {
                 let effectiveFps = isPolling ? coordinator.frameFps : streamCtrl.fps
                 let effectiveBitrateKbps = isPolling ? coordinator.frameBitrateKbps : streamCtrl.liveBitrateKbps
                 let effectiveRttMs = controlClient.rttMs ?? streamCtrl.rttMs
@@ -347,12 +363,15 @@ struct StageDesktopCanvas: View {
                         .allowsHitTesting(false)
                     }
                 }
-                .padding(.top, 10 + fullscreenSafeInsets.top)
-                .padding(.leading, 10 + fullscreenSafeInsets.leading)
+                .padding(.top, (isFullscreenStage ? 64 : 10) + (hasTopBanner ? 0 : fullscreenSafeInsets.top))
+                .padding(.leading, 14 + fullscreenSafeInsets.leading)
             }
-            .overlay(alignment: .bottomTrailing) {
+            .overlay(alignment: geo.size.width < 540 ? .bottom : .bottomTrailing) {
+                let isCompactBar = geo.size.width < 540
                 desktopFloatingBar(boxSize: geo.size)
-                    .padding(.trailing, 14 + fullscreenSafeInsets.trailing).padding(.bottom, (state == .reconnecting ? 72 : 14) + (showText ? 0 : fullscreenSafeInsets.bottom))
+                    .padding(.leading, isCompactBar ? max(12, fullscreenSafeInsets.leading) : 14)
+                    .padding(.trailing, isCompactBar ? max(12, fullscreenSafeInsets.trailing) : (14 + fullscreenSafeInsets.trailing))
+                    .padding(.bottom, (state == .reconnecting ? 72 : 14) + (showText ? 0 : fullscreenSafeInsets.bottom))
             }
             .onDrop(of: [.fileURL], isTargeted: $isFileDropTargeted) { providers in
                 guard !inputReadOnly else { return false }
@@ -450,9 +469,167 @@ struct StageDesktopCanvas: View {
         }
     }
     private func localizedErrorText() -> String { let code = coordinator.fsm.lastErrorCode; if code == "control_held" { return localizedControlHeldText() }; if !code.isEmpty, let key = DesktopV2ErrorMapper.i18nKey(for: code) { return hub.t(key) }; if !coordinator.fsm.lastErrorMessage.isEmpty { return coordinator.fsm.lastErrorMessage }; return hub.t("connFailed") }; private func syncBoundState() { let nextState = coordinator.fsm.state; if sessionState != nextState { sessionState = nextState }; let nextMode = activeStreamMode; if streamMode != nextMode { streamMode = nextMode }; if nextState == .error || nextState == .blockedPermission { let msg = localizedErrorText(); if error != msg { error = msg } } else if !error.isEmpty { error = "" } }
-    @ViewBuilder private func desktopFloatingBar(boxSize: CGSize) -> some View {
-        HStack(spacing: 6) {
+    @ViewBuilder private func desktopFullscreenTopBar(boxSize: CGSize) -> some View {
+        let canSwitchTarget = allTargets.count > 1 || (standalone && onOpenAllScreens != nil)
+        let showCenterTarget = standalone || canSwitchTarget
+        HStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Button {
+                    feedbackCount += 1
+                    platformTriggerDesktopHaptic(.selection)
+                    if standalone {
+                        onCloseStandalone?()
+                    } else if fullscreenMode == .display {
+                        onToggleDisplayFullscreen?()
+                    } else {
+                        onTogglePageFullscreen?()
+                    }
+                } label: {
+                    Image(systemName: standalone ? "xmark" : "arrow.down.right.and.arrow.up.left")
+                        .font(AppFont.font(.secondary, weight: .semibold))
+                        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                        .foregroundStyle(p.stageText)
+                        .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.borderless)
+                .hubStageFloatingCircleBackground(fallbackFill: p.stagePill)
+                .shadow(color: Color.black.opacity(0.32), radius: 10, x: 0, y: 3)
+                .accessibilityLabel(standalone ? hub.t("closeDesktop") : hub.t("deskExitFullscreen"))
+                .help(standalone ? hub.t("closeDesktop") : hub.t("deskExitFullscreen"))
+                .accessibilityIdentifier(standalone ? "standalone.desktop.close" : "stage.desktop.exitFullscreen")
+
+                if standalone && platformSupportsDisplayFullscreen {
+                    let displayActive = fullscreenMode == .display
+                    Button {
+                        feedbackCount += 1
+                        onToggleDisplayFullscreen?()
+                    } label: {
+                        Image(systemName: displayActive ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                            .font(AppFont.font(.secondary, weight: .semibold))
+                            .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                            .foregroundStyle(displayActive ? p.stage : p.stageText)
+                            .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                            .background(Circle().fill(displayActive ? p.stageText : Color.clear))
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.borderless)
+                    .hubStageFloatingCircleBackground(fallbackFill: p.stagePill)
+                    .shadow(color: Color.black.opacity(0.32), radius: 10, x: 0, y: 3)
+                    .accessibilityLabel(displayActive ? hub.t("deskExitDisplayFullscreen") : hub.t("deskDisplayFullscreen"))
+                    .help(displayActive ? hub.t("deskExitDisplayFullscreen") : hub.t("deskDisplayFullscreen"))
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            if showCenterTarget {
+                if canSwitchTarget {
+                    Menu {
+                        targetSwitcherMenuContent
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "display")
+                                .font(AppFont.font(.caption, weight: .semibold))
+                                .foregroundStyle(p.stageMute)
+                                .accessibilityHidden(true)
+                            Text(currentTargetDisplayName)
+                                .font(AppFont.font(.secondary, weight: .semibold))
+                                .foregroundStyle(p.stageText)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(AppFont.font(.caption, weight: .semibold))
+                                .foregroundStyle(p.stageMute)
+                                .accessibilityHidden(true)
+                        }
+                        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: platformMinHitTarget)
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.borderless)
+                    .hubBorderlessMenu()
+                    .menuIndicator(.hidden)
+                    .hubStageFloatingBarBackground(fallbackFill: p.stagePill)
+                    .shadow(color: Color.black.opacity(0.32), radius: 10, x: 0, y: 3)
+                    .accessibilityLabel(hub.t("botDesktopTarget"))
+                    .help(hub.t("botDesktopTarget"))
+                    .accessibilityIdentifier(standalone ? "standalone.desktop.targets" : "stage.desktop.targets")
+                } else {
+                    HStack(spacing: 6) {
+                        Image(systemName: "display")
+                            .font(AppFont.font(.caption, weight: .semibold))
+                            .foregroundStyle(p.stageMute)
+                            .accessibilityHidden(true)
+                        Text(currentTargetDisplayName)
+                            .font(AppFont.font(.secondary, weight: .semibold))
+                            .foregroundStyle(p.stageText)
+                            .lineLimit(1)
+                    }
+                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: platformMinHitTarget)
+                    .hubStageFloatingBarBackground(fallbackFill: p.stagePill)
+                    .shadow(color: Color.black.opacity(0.32), radius: 10, x: 0, y: 3)
+                    .allowsHitTesting(false)
+                }
+            }
+
+            Spacer(minLength: 4)
+
             if viewport.isZoomed {
+                Button {
+                    feedbackCount += 1
+                    platformTriggerDesktopHaptic(.selection)
+                    viewport.reset()
+                } label: {
+                    Text(viewport.zoomPercentText)
+                        .font(AppFont.font(.caption, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(p.stageText)
+                        .padding(.horizontal, 12)
+                        .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.borderless)
+                .hubStageFloatingBarBackground(fallbackFill: p.stagePill)
+                .shadow(color: Color.black.opacity(0.32), radius: 10, x: 0, y: 3)
+                .accessibilityLabel(hub.t("deskResetZoom"))
+                .help(hub.t("deskResetZoom"))
+            } else if showCenterTarget {
+                Color.clear
+                    .frame(width: platformMinHitTarget, height: platformMinHitTarget)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .glassRowContainer(spacing: 8)
+        .environment(\.colorScheme, .dark)
+        .environment(\.palette, Palette.dark)
+    }
+
+    @ViewBuilder private var targetSwitcherMenuContent: some View {
+        if effectiveSelfControl { Section { Text(hub.t("deskSelfControlTag")) } }
+        ForEach(allTargets) { tr in
+            let base = hub.desktopTargetDisplayName(tr)
+            let lbl = hub.isSelfControlDesktopTarget(tr.id)
+                ? "\(base) (\(hub.t("deskSelfControlTag")))"
+                : base
+            Button {
+                if let onSelectTarget { onSelectTarget(tr.id) } else { target = tr.id }
+            } label: { Label(lbl, systemImage: tr.id == target ? "checkmark" : "display") }
+        }
+        if standalone, let onOpenAllScreens {
+            Divider()
+            Button { onOpenAllScreens() } label: { Label(hub.t("stageAllScreens"), systemImage: "square.grid.2x2") }
+        }
+    }
+
+    @ViewBuilder private func desktopFloatingBar(boxSize: CGSize) -> some View {
+        let isCompactBar = boxSize.width < 540
+        let isFullscreen = isFullscreenStage
+        HStack(spacing: isCompactBar ? 4 : 6) {
+            if viewport.isZoomed && !isFullscreen {
                 Button {
                     feedbackCount += 1
                     platformTriggerDesktopHaptic(.selection)
@@ -472,48 +649,14 @@ struct StageDesktopCanvas: View {
                 .accessibilityLabel(hub.t("deskResetZoom"))
                 .help(hub.t("deskResetZoom"))
             }
-            stagePillButton(systemImage: streaming ? "pause.fill" : "play.fill", label: streaming ? hub.t("pause") : hub.t("resume"), active: false) {
-                feedbackCount += 1
-                streaming.toggle()
-            }
-            stagePillButton(systemImage: audioEnabled ? "speaker.wave.2.fill" : "speaker.slash", label: audioEnabled ? hub.t("deskAudioMute") : hub.t("deskAudioUnmute"), active: audioEnabled) {
-                feedbackCount += 1
-                platformTriggerDesktopHaptic(.selection)
-                audioEnabled.toggle()
-            }
-            if controlClient.displays.count > 1 {
-                Menu {
-                    ForEach(controlClient.displays) { disp in
-                        Button {
-                            feedbackCount += 1
-                            _ = controlClient.sendSwitchDisplay(disp.id)
-                        } label: {
-                            Label(disp.displayLabel, systemImage: disp.id == controlClient.activeDisplayId ? "checkmark" : "display")
-                        }
-                    }
-                } label: {
-                    Image(systemName: "display.2")
-                        .font(AppFont.font(.secondary, weight: .semibold))
-                        .dynamicTypeSize(...DynamicTypeSize.xLarge)
-                        .foregroundStyle(p.stageMute)
-                        .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .hubBorderlessMenu()
-                .menuIndicator(.hidden)
-                .accessibilityLabel(hub.t("deskSwitchDisplay"))
-                .help(hub.t("deskSwitchDisplay"))
-            }
-            if !effectiveSelfControl {
-                stagePillButton(systemImage: viewOnly ? "eye.fill" : "eye", label: hub.t("deskViewOnly"), active: viewOnly) {
+            if !isCompactBar {
+                stagePillButton(systemImage: streaming ? "pause.fill" : "play.fill", label: streaming ? hub.t("pause") : hub.t("resume"), active: false) {
                     feedbackCount += 1
-                    platformTriggerDesktopHaptic(.selection)
-                    viewOnly.toggle()
+                    streaming.toggle()
                 }
             }
-            if !inputReadOnly {
-                if platformIsTouch {
+            if isCompactBar {
+                if !inputReadOnly && platformIsTouch {
                     stagePillButton(systemImage: pointerMode == .trackpad ? "rectangle.and.hand.point.up.left.filled" : "hand.tap", label: pointerMode == .trackpad ? hub.t("deskInputTrackpad") : hub.t("deskInputDirectTouch"), active: pointerMode == .trackpad) {
                         feedbackCount += 1
                         platformTriggerDesktopHaptic(.selection)
@@ -531,15 +674,41 @@ struct StageDesktopCanvas: View {
                         showText.toggle()
                         draftFocused = showText
                     }
-                } else if platformSupportsCaptureShortcuts {
-                    stagePillButton(systemImage: captureSystemShortcuts ? "command.square.fill" : "command.square", label: hub.t("deskCaptureSystemShortcuts"), active: captureSystemShortcuts) {
-                        feedbackCount += 1
-                        captureSystemShortcuts.toggle()
-                    }
                 }
-            }
-            if platformIsTouch {
+                stagePillButton(systemImage: audioEnabled ? "speaker.wave.2.fill" : "speaker.slash", label: audioEnabled ? hub.t("deskAudioMute") : hub.t("deskAudioUnmute"), active: audioEnabled) {
+                    feedbackCount += 1
+                    platformTriggerDesktopHaptic(.selection)
+                    audioEnabled.toggle()
+                }
                 Menu {
+                    Button {
+                        feedbackCount += 1
+                        streaming.toggle()
+                    } label: {
+                        Label(streaming ? hub.t("pause") : hub.t("resume"), systemImage: streaming ? "pause.fill" : "play.fill")
+                    }
+                    if controlClient.displays.count > 1 {
+                        Menu {
+                            ForEach(controlClient.displays) { disp in
+                                Button {
+                                    feedbackCount += 1
+                                    _ = controlClient.sendSwitchDisplay(disp.id)
+                                } label: {
+                                    Label(disp.displayLabel, systemImage: disp.id == controlClient.activeDisplayId ? "checkmark" : "display")
+                                }
+                            }
+                        } label: {
+                            Label(hub.t("deskSwitchDisplay"), systemImage: "display.2")
+                        }
+                    }
+                    if !isFullscreen && (allTargets.count > 1 || (standalone && onOpenAllScreens != nil)) {
+                        Menu {
+                            targetSwitcherMenuContent
+                        } label: {
+                            Label(hub.t("botDesktopTarget"), systemImage: "display")
+                        }
+                    }
+                    Divider()
                     advancedDesktopMenuContent(boxSize: boxSize)
                 } label: {
                     Image(systemName: "ellipsis.circle")
@@ -554,103 +723,167 @@ struct StageDesktopCanvas: View {
                 .menuIndicator(.hidden)
                 .accessibilityLabel(hub.t("moreActions"))
                 .help(hub.t("moreActions"))
-            } else {
-                Menu {
-                    if !inputReadOnly {
-                        Toggle(isOn: Binding(
-                            get: { showText },
-                            set: { v in
-                                showText = v
-                                draftFocused = v
-                            }
-                        )) { Label(hub.t("aaInput"), systemImage: "keyboard") }
-                        if platformSupportsCaptureShortcuts {
-                            Toggle(isOn: $captureShortcuts) { Label(hub.t("deskCaptureShortcuts"), systemImage: "command") }
-                            Toggle(isOn: $captureSystemShortcuts) { Label(hub.t("deskCaptureSystemShortcuts"), systemImage: "command.square") }
-                        }
-                        if desktopSupportsRelativeMouse {
-                            Toggle(isOn: $relativeMouseMode) { Label(hub.t("deskRelativeMouse"), systemImage: "cursorarrow.motionlines") }
-                        }
-                        Divider()
-                    }
-                    advancedDesktopMenuContent(boxSize: boxSize)
-                    if !inputReadOnly {
-                        Divider()
-                        Button { send(isRemoteMac ? ["kind": "key", "key": "Tab", "code": "Tab", "meta": true] : ["kind": "key", "key": "Tab", "code": "Tab", "alt": true]) } label: { Label(hub.t("deskSwitchWindow"), systemImage: "macwindow.on.rectangle") }
-                        Button { send(isRemoteMac ? ["kind": "key", "key": " ", "code": "Space", "meta": true] : ["kind": "key", "key": "Meta", "code": "MetaLeft"]) } label: { Label(hub.t("deskRemoteLauncher"), systemImage: "magnifyingglass") }
-                        Button { send(["kind": "key", "key": "Delete", "code": "Delete", "ctrl": true, "alt": true]) } label: { Label("Ctrl+Alt+Del", systemImage: "exclamationmark.triangle") }
-                        Button { send(isRemoteMac ? ["kind": "key", "key": "q", "code": "KeyQ", "ctrl": true, "meta": true] : ["kind": "key", "key": "l", "code": "KeyL", "meta": true]) } label: { Label(hub.t("deskLockScreen"), systemImage: "lock") }
-                        Divider()
-                        Button { send(isRemoteMac ? ["kind": "key", "key": "c", "code": "KeyC", "meta": true] : ["kind": "key", "key": "c", "code": "KeyC", "ctrl": true]) } label: { Label(hub.t("copy"), systemImage: "doc.on.doc") }
-                        Button { send(isRemoteMac ? ["kind": "key", "key": "v", "code": "KeyV", "meta": true] : ["kind": "key", "key": "v", "code": "KeyV", "ctrl": true]) } label: { Label(hub.t("pasteClipboard"), systemImage: "doc.on.clipboard") }
-                        Button { typeLocalClipboard() } label: { Label(hub.t("deskTypeClipboard"), systemImage: "keyboard.badge.ellipsis") }
-                        Button {
-                            _ = controlClient.sendClipboardGet()
-                            showLocalHint(hub.t("deskClipboardSynced"))
-                        } label: { Label(hub.t("deskClipboardPull"), systemImage: "arrow.down.doc") }
-                        Button {
-                            syncLocalClipboardToRemoteIfChanged(force: true)
-                            showLocalHint(hub.t("deskClipboardSynced"))
-                        } label: { Label(hub.t("deskClipboardPush"), systemImage: "arrow.up.doc") }
-                        Divider()
-                        Button(hub.t("keyEnter")) { send(["kind": "key", "key": "Return", "code": "Enter"]) }
-                        Button(hub.t("keyBackspace")) { send(["kind": "key", "key": "Backspace", "code": "Backspace"]) }
-                        Button("Delete") { send(["kind": "key", "key": "Delete", "code": "Delete"]) }
-                        Button("Esc") { send(["kind": "key", "key": "Escape", "code": "Escape"]) }
-                        Button("Tab") { send(["kind": "key", "key": "Tab", "code": "Tab"]) }
-                        Divider()
-                        Button(hub.t("keyScrollUp")) { send(["kind": "wheel", "dx": 0, "dy": -48]) }
-                        Button(hub.t("keyScrollDown")) { send(["kind": "wheel", "dx": 0, "dy": 48]) }
-                    }
-                } label: { Image(systemName: inputReadOnly ? "ellipsis.circle" : "keyboard").font(AppFont.font(.secondary, weight: .semibold)).dynamicTypeSize(...DynamicTypeSize.xLarge).foregroundStyle(showText && !inputReadOnly ? p.stage : p.stageMute).padding(.horizontal, 8).padding(.vertical, 6).background(RoundedRectangle(cornerRadius: 10, style: .continuous) .fill(showText && !inputReadOnly ? p.stageText : Color.clear)).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Rectangle()) }.buttonStyle(.borderless).hubBorderlessMenu().menuIndicator(.hidden).accessibilityLabel(inputReadOnly ? hub.t("moreActions") : hub.t("aaInput")).help(inputReadOnly ? hub.t("moreActions") : hub.t("aaInput"))
-            }
-            if allTargets.count > 1 || (standalone && onOpenAllScreens != nil) {
-                Menu {
-                    if effectiveSelfControl { Section { Text(hub.t("deskSelfControlTag")) } }
-                    ForEach(allTargets) { tr in
-                        let base = hub.desktopTargetDisplayName(tr)
-                        let lbl = hub.isSelfControlDesktopTarget(tr.id)
-                            ? "\(base) (\(hub.t("deskSelfControlTag")))"
-                            : base
-                        Button {
-                            if let onSelectTarget { onSelectTarget(tr.id) } else { target = tr.id }
-                        } label: { Label(lbl, systemImage: tr.id == target ? "checkmark" : "display") }
-                    }
-                    if standalone, let onOpenAllScreens { Divider(); Button { onOpenAllScreens() } label: { Label(hub.t("stageAllScreens"), systemImage: "square.grid.2x2") } }
-                } label: { Image(systemName: "display").font(AppFont.font(.secondary, weight: .semibold)).dynamicTypeSize(...DynamicTypeSize.xLarge).foregroundStyle(p.stageMute).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Rectangle()) }.buttonStyle(.borderless).hubBorderlessMenu().menuIndicator(.hidden).accessibilityLabel(hub.t("botDesktopTarget")).help(hub.t("botDesktopTarget")).accessibilityIdentifier(standalone ? "standalone.desktop.targets" : "stage.desktop.targets")
-            }
-            if standalone {
-                if platformSupportsDisplayFullscreen {
-                    let displayActive = fullscreenMode == .display
-                    stagePillButton(systemImage: displayActive ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", label: displayActive ? hub.t("deskExitDisplayFullscreen") : hub.t("deskDisplayFullscreen"), active: displayActive) {
+                if !isFullscreen {
+                    stagePillButton(systemImage: "arrow.up.left.and.arrow.down.right", label: hub.t("fullscreen"), active: false) {
                         feedbackCount += 1
-                        onToggleDisplayFullscreen?()
+                        platformTriggerDesktopHaptic(.selection)
+                        onTogglePageFullscreen?()
                     }
                 }
-                stagePillButton(systemImage: "xmark", label: hub.t("closeDesktop"), active: true) {
-                    feedbackCount += 1
-                    onCloseStandalone?()
-                }
-            } else if platformSupportsDisplayFullscreen {
-                let pageActive = fullscreenMode == .page
-                stagePillButton(systemImage: pageActive ? "arrow.down.right.and.arrow.up.left.square" : "arrow.up.left.and.arrow.down.right.square", label: pageActive ? hub.t("deskExitPageFullscreen") : hub.t("deskPageFullscreen"), active: pageActive) {
-                    feedbackCount += 1
-                    onTogglePageFullscreen?()
-                }
-                let displayActive = fullscreenMode == .display
-                stagePillButton(systemImage: displayActive ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", label: displayActive ? hub.t("deskExitDisplayFullscreen") : hub.t("deskDisplayFullscreen"), active: displayActive) {
-                    feedbackCount += 1
-                    onToggleDisplayFullscreen?()
-                }
             } else {
-                let isFs = fullscreenMode != .none
-                stagePillButton(systemImage: isFs ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", label: isFs ? hub.t("deskExitFullscreen") : hub.t("fullscreen"), active: isFs) {
+                stagePillButton(systemImage: audioEnabled ? "speaker.wave.2.fill" : "speaker.slash", label: audioEnabled ? hub.t("deskAudioMute") : hub.t("deskAudioUnmute"), active: audioEnabled) {
                     feedbackCount += 1
                     platformTriggerDesktopHaptic(.selection)
-                    onTogglePageFullscreen?()
+                    audioEnabled.toggle()
+                }
+                if controlClient.displays.count > 1 {
+                    Menu {
+                        ForEach(controlClient.displays) { disp in
+                            Button {
+                                feedbackCount += 1
+                                _ = controlClient.sendSwitchDisplay(disp.id)
+                            } label: {
+                                Label(disp.displayLabel, systemImage: disp.id == controlClient.activeDisplayId ? "checkmark" : "display")
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "display.2")
+                            .font(AppFont.font(.secondary, weight: .semibold))
+                            .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                            .foregroundStyle(p.stageMute)
+                            .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .hubBorderlessMenu()
+                    .menuIndicator(.hidden)
+                    .accessibilityLabel(hub.t("deskSwitchDisplay"))
+                    .help(hub.t("deskSwitchDisplay"))
+                }
+                if !effectiveSelfControl {
+                    stagePillButton(systemImage: viewOnly ? "eye.fill" : "eye", label: hub.t("deskViewOnly"), active: viewOnly) {
+                        feedbackCount += 1
+                        platformTriggerDesktopHaptic(.selection)
+                        viewOnly.toggle()
+                    }
+                }
+                if !inputReadOnly {
+                    if platformIsTouch {
+                        stagePillButton(systemImage: pointerMode == .trackpad ? "rectangle.and.hand.point.up.left.filled" : "hand.tap", label: pointerMode == .trackpad ? hub.t("deskInputTrackpad") : hub.t("deskInputDirectTouch"), active: pointerMode == .trackpad) {
+                            feedbackCount += 1
+                            platformTriggerDesktopHaptic(.selection)
+                            let next = pointerMode.toggled; pointerMode = next
+                            next.persist()
+                        }
+                        stagePillButton(systemImage: "command.square", label: hub.t("deskAccessoryBar"), active: showShortcutBar && !showText) {
+                            feedbackCount += 1
+                            platformTriggerDesktopHaptic(.selection)
+                            showShortcutBar.toggle()
+                        }
+                        stagePillButton(systemImage: showText ? "keyboard.chevron.compact.down" : "keyboard", label: hub.t("aaInput"), active: showText) {
+                            feedbackCount += 1
+                            platformTriggerDesktopHaptic(.selection)
+                            showText.toggle()
+                            draftFocused = showText
+                        }
+                    } else if platformSupportsCaptureShortcuts {
+                        stagePillButton(systemImage: captureSystemShortcuts ? "command.square.fill" : "command.square", label: hub.t("deskCaptureSystemShortcuts"), active: captureSystemShortcuts) {
+                            feedbackCount += 1
+                            captureSystemShortcuts.toggle()
+                        }
+                    }
+                }
+                if platformIsTouch {
+                    Menu {
+                        advancedDesktopMenuContent(boxSize: boxSize)
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(AppFont.font(.secondary, weight: .semibold))
+                            .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                            .foregroundStyle(p.stageMute)
+                            .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .hubBorderlessMenu()
+                    .menuIndicator(.hidden)
+                    .accessibilityLabel(hub.t("moreActions"))
+                    .help(hub.t("moreActions"))
+                } else {
+                    Menu {
+                        if !inputReadOnly {
+                            Toggle(isOn: Binding(
+                                get: { showText },
+                                set: { v in
+                                    showText = v
+                                    draftFocused = v
+                                }
+                            )) { Label(hub.t("aaInput"), systemImage: "keyboard") }
+                            if platformSupportsCaptureShortcuts {
+                                Toggle(isOn: $captureShortcuts) { Label(hub.t("deskCaptureShortcuts"), systemImage: "command") }
+                                Toggle(isOn: $captureSystemShortcuts) { Label(hub.t("deskCaptureSystemShortcuts"), systemImage: "command.square") }
+                            }
+                            if desktopSupportsRelativeMouse {
+                                Toggle(isOn: $relativeMouseMode) { Label(hub.t("deskRelativeMouse"), systemImage: "cursorarrow.motionlines") }
+                            }
+                            Divider()
+                        }
+                        advancedDesktopMenuContent(boxSize: boxSize)
+                        if !inputReadOnly {
+                            Divider()
+                            Button { send(isRemoteMac ? ["kind": "key", "key": "Tab", "code": "Tab", "meta": true] : ["kind": "key", "key": "Tab", "code": "Tab", "alt": true]) } label: { Label(hub.t("deskSwitchWindow"), systemImage: "macwindow.on.rectangle") }
+                            Button { send(isRemoteMac ? ["kind": "key", "key": " ", "code": "Space", "meta": true] : ["kind": "key", "key": "Meta", "code": "MetaLeft"]) } label: { Label(hub.t("deskRemoteLauncher"), systemImage: "magnifyingglass") }
+                            Button { send(["kind": "key", "key": "Delete", "code": "Delete", "ctrl": true, "alt": true]) } label: { Label("Ctrl+Alt+Del", systemImage: "exclamationmark.triangle") }
+                            Button { send(isRemoteMac ? ["kind": "key", "key": "q", "code": "KeyQ", "ctrl": true, "meta": true] : ["kind": "key", "key": "l", "code": "KeyL", "meta": true]) } label: { Label(hub.t("deskLockScreen"), systemImage: "lock") }
+                            Divider()
+                            Button { send(isRemoteMac ? ["kind": "key", "key": "c", "code": "KeyC", "meta": true] : ["kind": "key", "key": "c", "code": "KeyC", "ctrl": true]) } label: { Label(hub.t("copy"), systemImage: "doc.on.doc") }
+                            Button { send(isRemoteMac ? ["kind": "key", "key": "v", "code": "KeyV", "meta": true] : ["kind": "key", "key": "v", "code": "KeyV", "ctrl": true]) } label: { Label(hub.t("pasteClipboard"), systemImage: "doc.on.clipboard") }
+                            Button { typeLocalClipboard() } label: { Label(hub.t("deskTypeClipboard"), systemImage: "keyboard.badge.ellipsis") }
+                            Button {
+                                _ = controlClient.sendClipboardGet()
+                                showLocalHint(hub.t("deskClipboardSynced"))
+                            } label: { Label(hub.t("deskClipboardPull"), systemImage: "arrow.down.doc") }
+                            Button {
+                                syncLocalClipboardToRemoteIfChanged(force: true)
+                                showLocalHint(hub.t("deskClipboardSynced"))
+                            } label: { Label(hub.t("deskClipboardPush"), systemImage: "arrow.up.doc") }
+                            Divider()
+                            Button(hub.t("keyEnter")) { send(["kind": "key", "key": "Return", "code": "Enter"]) }
+                            Button(hub.t("keyBackspace")) { send(["kind": "key", "key": "Backspace", "code": "Backspace"]) }
+                            Button("Delete") { send(["kind": "key", "key": "Delete", "code": "Delete"]) }
+                            Button("Esc") { send(["kind": "key", "key": "Escape", "code": "Escape"]) }
+                            Button("Tab") { send(["kind": "key", "key": "Tab", "code": "Tab"]) }
+                            Divider()
+                            Button(hub.t("keyScrollUp")) { send(["kind": "wheel", "dx": 0, "dy": -48]) }
+                            Button(hub.t("keyScrollDown")) { send(["kind": "wheel", "dx": 0, "dy": 48]) }
+                        }
+                    } label: { Image(systemName: inputReadOnly ? "ellipsis.circle" : "keyboard").font(AppFont.font(.secondary, weight: .semibold)).dynamicTypeSize(...DynamicTypeSize.xLarge).foregroundStyle(showText && !inputReadOnly ? p.stage : p.stageMute).padding(.horizontal, 8).padding(.vertical, 6).background(RoundedRectangle(cornerRadius: 10, style: .continuous) .fill(showText && !inputReadOnly ? p.stageText : Color.clear)).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Rectangle()) }.buttonStyle(.borderless).hubBorderlessMenu().menuIndicator(.hidden).accessibilityLabel(inputReadOnly ? hub.t("moreActions") : hub.t("aaInput")).help(inputReadOnly ? hub.t("moreActions") : hub.t("aaInput"))
+                }
+                if !isFullscreen && (allTargets.count > 1 || (standalone && onOpenAllScreens != nil)) {
+                    Menu {
+                        targetSwitcherMenuContent
+                    } label: { Image(systemName: "display").font(AppFont.font(.secondary, weight: .semibold)).dynamicTypeSize(...DynamicTypeSize.xLarge).foregroundStyle(p.stageMute).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Rectangle()) }.buttonStyle(.borderless).hubBorderlessMenu().menuIndicator(.hidden).accessibilityLabel(hub.t("botDesktopTarget")).help(hub.t("botDesktopTarget")).accessibilityIdentifier(standalone ? "standalone.desktop.targets" : "stage.desktop.targets")
+                }
+                if !isFullscreen {
+                    if platformSupportsDisplayFullscreen {
+                        stagePillButton(systemImage: "arrow.up.left.and.arrow.down.right.square", label: hub.t("deskPageFullscreen"), active: false) {
+                            feedbackCount += 1
+                            onTogglePageFullscreen?()
+                        }
+                        stagePillButton(systemImage: "arrow.up.left.and.arrow.down.right", label: hub.t("deskDisplayFullscreen"), active: false) {
+                            feedbackCount += 1
+                            onToggleDisplayFullscreen?()
+                        }
+                    } else {
+                        stagePillButton(systemImage: "arrow.up.left.and.arrow.down.right", label: hub.t("fullscreen"), active: false) {
+                            feedbackCount += 1
+                            platformTriggerDesktopHaptic(.selection)
+                            onTogglePageFullscreen?()
+                        }
+                    }
                 }
             }
-        }.padding(4).hubStageFloatingBarBackground(fallbackFill: p.stagePill).glassRowContainer(spacing: 6).shadow(color: Color.black.opacity(0.35), radius: 12, x: 0, y: 4).environment(\.colorScheme, .dark).environment(\.palette, Palette.dark)
+        }.padding(4).hubStageFloatingBarBackground(fallbackFill: p.stagePill).glassRowContainer(spacing: isCompactBar ? 4 : 6).shadow(color: Color.black.opacity(0.35), radius: 12, x: 0, y: 4).environment(\.colorScheme, .dark).environment(\.palette, Palette.dark)
     }
     private func stagePillButton(systemImage: String, label: String, active: Bool, action: @escaping () -> Void) -> some View { Button(action: action) { Image(systemName: systemImage).font(AppFont.font(.secondary, weight: .semibold)).dynamicTypeSize(...DynamicTypeSize.xLarge).foregroundStyle(active ? p.stage : p.stageMute).padding(.horizontal, 8).padding(.vertical, 6).background(RoundedRectangle(cornerRadius: 10, style: .continuous) .fill(active ? p.stageText : Color.clear)).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Rectangle()) }.buttonStyle(.borderless).help(label).accessibilityLabel(label).help(label) }
     @ViewBuilder private var desktopAccessoryBarOnly: some View {
