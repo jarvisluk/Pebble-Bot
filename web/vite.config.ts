@@ -8,7 +8,13 @@ function resolveAppVersion(): string {
   }
 }
 export default defineConfig({
-  plugins: [react()],
+  plugins: [
+    react({
+      babel: {
+        plugins: [['babel-plugin-react-compiler', {}]],
+      },
+    }),
+  ],
   define: { __PEBBLE_APP_VERSION__: JSON.stringify(resolveAppVersion()) },
   build: {
     outDir: '../internal/web/dist',
