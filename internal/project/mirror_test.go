@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -210,4 +211,62 @@ func TestMirrorDiffNoExtDiffAndTimezoneSafeTimestamps(t *testing.T) {
 	st := tbVal(mgr.InspectMirror(ctx, "tzproj"))(t, "InspectMirror: %v")
 	tbErrIf(t, st.UpdatedAt != "2026-12-03T05:00:00Z", "UpdatedAt = %q, want 2026-12-03T05:00:00Z", st.UpdatedAt)
 	tbLazyErrF(t, len(st.Comparisons) != 1 || st.Comparisons[0].BaselineName != "node-utc", "expected baseline node-utc (newer instant), got %+v", func() []any { return []any{st.Comparisons} })
+}
+
+func TestMirrorInspectCacheHitInvalidationAndCloneIsolation(t *testing.T) {
+	ctx, mgr := context.Background(), NewMirrorManagerFromStateDir(t.TempDir())
+	mirrorPath, err := mgr.EnsureMirror(ctx, "cached-proj")
+	tbMust(t, err)
+
+	baseRepo := initTestRepo(t, map[string]string{"a.txt": "v1\n"})
+	testRunGit(t, baseRepo, "push", mirrorPath, "+refs/heads/main:refs/nodes/node-a/heads/main")
+
+	// First inspect populates cache.
+	st1 := tbVal(mgr.InspectMirror(ctx, "cached-proj"))(t, "first InspectMirror: %v")
+	tbFailIf(t, !st1.Exists || len(st1.Nodes) != 1 || len(st1.Nodes[0].Branches) != 1, "unexpected st1: %+v", st1)
+	origSHA := st1.Nodes[0].Branches[0].SHA
+
+	mgr.inspectCacheMu.Lock()
+	cacheLen := len(mgr.inspectCache)
+	mgr.inspectCacheMu.Unlock()
+	tbFailIf(t, cacheLen != 1, "expected 1 inspect cache entry, got %d", cacheLen)
+
+	// Mutate returned struct to verify deep-clone isolation.
+	st1.DefaultBranch = "mutated-branch"
+	st1.Nodes[0].Branches[0].Name = "mutated-name"
+
+	// Second inspect hits cache and must return unmutated values.
+	st2 := tbVal(mgr.InspectMirror(ctx, "cached-proj"))(t, "second InspectMirror: %v")
+	tbFailIf(t, st2.DefaultBranch == "mutated-branch" || st2.Nodes[0].Branches[0].Name != "main" || st2.Nodes[0].Branches[0].SHA != origSHA, "cache clone isolation violated: %+v", st2)
+
+	// Concurrent inspections with caller mutation must be race-free.
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			st, err := mgr.InspectMirror(ctx, "cached-proj")
+			if err != nil {
+				t.Errorf("concurrent InspectMirror failed: %v", err)
+				return
+			}
+			st.DefaultBranch = "caller-override"
+			if len(st.Nodes) != 1 || st.Nodes[0].Branches[0].SHA != origSHA {
+				t.Errorf("unexpected concurrent InspectMirror result: %+v", st)
+			}
+		}()
+	}
+	wg.Wait()
+
+	// Push a new commit directly to the mirror -> fingerprint changes -> cache misses immediately.
+	newSHA := writeAndCommit(t, baseRepo, "a.txt", "v2\n", "second commit")
+	testRunGit(t, baseRepo, "push", mirrorPath, "+refs/heads/main:refs/nodes/node-a/heads/main")
+
+	st3 := tbVal(mgr.InspectMirror(ctx, "cached-proj"))(t, "third InspectMirror after push: %v")
+	tbFailIf(t, len(st3.Nodes) != 1 || st3.Nodes[0].Branches[0].SHA != newSHA, "expected updated SHA %s after push, got %+v", newSHA, st3)
+
+	// DeleteMirror invalidates cache and InspectMirror reports Exists=false.
+	tbMustf(t, mgr.DeleteMirror("cached-proj"), "DeleteMirror: %v")
+	st4 := tbVal(mgr.InspectMirror(ctx, "cached-proj"))(t, "InspectMirror after delete: %v")
+	tbFailIf(t, st4.Exists, "expected Exists=false after DeleteMirror, got %+v", st4)
 }

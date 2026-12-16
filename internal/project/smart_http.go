@@ -375,6 +375,9 @@ func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Requ
 		copyErrCh <- cErr
 	}()
 	copyErr, waitErr := <-copyErrCh, cmd.Wait()
+	if waitErr == nil {
+		h.mirrors.InvalidateInspectCache(projectID)
+	}
 	releaseLock()
 	if errors.Is(copyErr, ErrPayloadTooLarge) || rawLim.exceeded || (decompLim != nil && decompLim.exceeded) {
 		http.Error(w, ErrPayloadTooLarge.Error(), http.StatusRequestEntityTooLarge)
