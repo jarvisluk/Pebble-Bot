@@ -1,4 +1,6 @@
 package ai.pebble.android.data
+
+import android.os.SystemClock
 import ai.pebble.android.i18n.L; import ai.pebble.android.notify.BotActivityService; import androidx.compose.runtime.snapshots.Snapshot; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.async; import kotlinx.coroutines.coroutineScope; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.serialization.encodeToString; import okhttp3.HttpUrl.Companion.toHttpUrlOrNull; internal const val EPHEMERAL_SERVER_ID = "__ephemeral__"; private const val DIRECT_MESH_HINTS_KEY = "pebble.directMeshHints.v1"; private const val MESH_ENTRY_HINTS_KEY = "pebble.meshEntryHints.v1"; internal fun resolveActiveServer(ephemeralServer: ServerProfile?, servers: List<ServerProfile>, activeServerId: String?): ServerProfile? = ephemeralServer ?: servers.firstOrNull { it.id == activeServerId }
 private fun PebbleStore.loadMeshEntryHints(): MutableMap<String, List<String>> {
     if (isEphemeralSession) return mutableMapOf()
@@ -430,6 +432,7 @@ private fun PebbleStore.applyBootstrapSecondary(boot: BootstrapResp, validIds: S
     return activeHandled
 }
 private suspend fun PebbleStore.connectEndpoint(profile: ServerProfile, rawAddress: String, rawToken: String, isStandby: Boolean, hasFallback: Boolean = false, seq: Int, onPhase: ((PairingPhase) -> Unit)? = null) {
+    val connectStartedAtMs = SystemClock.elapsedRealtime()
     val norm = normalizeAddress(rawAddress); var tok = rawToken.ifEmpty { norm.token }; var url = norm.cleanAddress
     val nextScope = if (isEphemeralSession || profile.id == EPHEMERAL_SERVER_ID) null else "profile:${profile.id}"
     try {
@@ -490,7 +493,7 @@ private suspend fun PebbleStore.finishConnectedProfile(norm: NormalizedAddress, 
         }
         hydrateChatCache(nextScope, list, seq); if (seq != connSeq) return; persistBotSnapshotImmediate()
         Snapshot.withMutableSnapshot { usingStandby = isStandby; connState = ConnState.CONNECTED; connError = "" }
-        ClientDiagnosticsLogger.attach(this); ClientDiagnosticsLogger.log("info", "conn", "connected to hub", mapOf("standby" to isStandby.toString())); syncBackgroundService(); drainPendingNotificationInterrupts(); val previewsIncluded = data.botPreviewsIncluded == true; applyBotPreviews(list)
+        ClientDiagnosticsLogger.attach(this); ClientDiagnosticsLogger.log("info", "conn", "connected to hub", mapOf("standby" to isStandby.toString())); val connectMs = (SystemClock.elapsedRealtime() - connectStartedAtMs).coerceAtLeast(0L); val transport = when { norm.isTailcat -> "tailcat"; norm.isTailscale -> "tailscale"; norm.isMesh -> "mesh"; else -> "direct" }; ClientDiagnosticsLogger.log(if (connectMs >= 1500L) "warn" else "info", "perf", "hub_connect_perf (${connectMs}ms)", mapOf("connectMs" to connectMs.toString(), "transport" to transport, "standby" to isStandby.toString())); ClientDiagnosticsLogger.recordColdStartIfNeeded("hub_connected"); syncBackgroundService(); drainPendingNotificationInterrupts(); val previewsIncluded = data.botPreviewsIncluded == true; applyBotPreviews(list)
         if (boot != null) {
             val activeHandled = applyBootstrapSecondary(boot, validIds, seq)
             if (!activeHandled) {

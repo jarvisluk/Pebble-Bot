@@ -17,6 +17,7 @@ import (
 	"bot-hub/internal/tunnel"
 	"bot-hub/internal/update"
 	"bot-hub/internal/web"
+	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -586,7 +587,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	s.mountWebDAVIfEnabled(mux)
 	mux.HandleFunc("POST /hooks/{id}", s.handleWebhook)
 	mux.HandleFunc("POST /hooks/{id}/routines/{routineId}", s.handleRoutineWebhook)
-	s.srv = &http.Server{Addr: fmt.Sprintf("%s:%d", cfg.Host, cfg.Port), Handler: s.recoverPanic(s.guard(withGzip(mux))), ReadHeaderTimeout: 10 * time.Second, Protocols: newH2CServerProtocols(), BaseContext: func(net.Listener) context.Context { return s.serverBaseContext() }}
+	s.srv = &http.Server{Addr: fmt.Sprintf("%s:%d", cfg.Host, cfg.Port), Handler: s.recoverPanic(s.recordSlowAPI(s.guard(withGzip(mux)))), ReadHeaderTimeout: 10 * time.Second, Protocols: newH2CServerProtocols(), BaseContext: func(net.Listener) context.Context { return s.serverBaseContext() }}
 	if h != nil {
 		h.SetStandbyMirrorSyncFunc(s.syncStandbyProjectMirrors)
 		h.SetPeerMirrorPushFunc(s.pushProjectMirrorToPeers)
@@ -874,6 +875,75 @@ func (s *HTTPServer) recoverPanic(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
+
+const slowHTTPAPIThreshold = 500 * time.Millisecond
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *statusRecorder) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
+}
+
+func (r *statusRecorder) Flush() {
+	if fl, ok := r.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if hj, ok := r.ResponseWriter.(http.Hijacker); ok {
+		return hj.Hijack()
+	}
+	return nil, nil, fmt.Errorf("response writer does not support hijacking")
+}
+
+func isStreamingAPIPath(r *http.Request) bool {
+	if r == nil {
+		return true
+	}
+	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") || strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream") {
+		return true
+	}
+	p := r.URL.Path
+	if !strings.HasPrefix(p, "/api/") {
+		return true
+	}
+	for _, sub := range []string{"/events", "/stream", "/video", "/audio", "/terminal", "/pty", "/ws", "/desktop/v2", "/desktop/control", "/desktop/screen"} {
+		if strings.Contains(p, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *HTTPServer) recordSlowAPI(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isStreamingAPIPath(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		if dur := time.Since(start); dur >= slowHTTPAPIThreshold {
+			s.logDiag("warn", "perf", fmt.Sprintf("slow_http_api %s %s (%dms)", r.Method, r.URL.Path, dur.Milliseconds()), map[string]string{
+				"method":     r.Method,
+				"path":       r.URL.Path,
+				"status":     strconv.Itoa(rec.status),
+				"durationMs": strconv.FormatInt(dur.Milliseconds(), 10),
+			})
+		}
+	})
+}
+
 func (s *HTTPServer) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if origin := r.Header.Get("Origin"); origin != "" {

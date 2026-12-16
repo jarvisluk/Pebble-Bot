@@ -106,6 +106,8 @@ private final class DiagMetricKitSubscriber: NSObject, MXMetricManagerSubscriber
 
 @MainActor final class ClientDiagnosticsLogger {
     static let shared = ClientDiagnosticsLogger()
+    private static let processStartTime = CFAbsoluteTimeGetCurrent()
+    private var coldStartRecorded = false
     private let maxRingCount = 500
     private let maxPendingCount = 240
     private let maxDiskBytes = 512 * 1024
@@ -244,6 +246,14 @@ private final class DiagMetricKitSubscriber: NSObject, MXMetricManagerSubscriber
             MXMetricManager.shared.add(sub)
         }
         #endif
+    }
+
+    func recordColdStartIfNeeded(stage: String) {
+        guard !coldStartRecorded else { return }
+        coldStartRecorded = true
+        let ms = max(0, Int((CFAbsoluteTimeGetCurrent() - Self.processStartTime) * 1000))
+        let level = ms >= 2000 ? "warn" : "info"
+        log(level, category: "perf", "app_cold_start (\(ms)ms)", fields: ["coldStartMs": "\(ms)", "stage": stage])
     }
 
     func attach(hub: HubStore) {

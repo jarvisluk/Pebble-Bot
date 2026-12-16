@@ -366,7 +366,17 @@ func (h *Hub) StartMesh() error {
 	} else {
 		listenAddr = meshCfg.EffectiveListenAddr()
 	}
-	mn, err := mesh.NewNode(mesh.NodeConfig{Identity: id, ListenAddr: listenAddr, PacketConn: udpConn, Relay: relay, Manifest: manifest, IsRevoked: h.isMeshPeerRevoked})
+	mn, err := mesh.NewNode(mesh.NodeConfig{Identity: id, ListenAddr: listenAddr, PacketConn: udpConn, Relay: relay, Manifest: manifest, IsRevoked: h.isMeshPeerRevoked, OnSlowStreamOpen: func(peer mesh.PeerID, kind mesh.StreamKind, dur time.Duration, openErr error) {
+		fields := map[string]string{
+			"method":     kind.String(),
+			"peer":       peer.ShortString(),
+			"durationMs": strconv.FormatInt(dur.Milliseconds(), 10),
+		}
+		if openErr != nil {
+			fields["err"] = openErr.Error()
+		}
+		h.LogDiag("warn", "perf", fmt.Sprintf("slow_mesh_rpc %s (%dms)", kind.String(), dur.Milliseconds()), fields)
+	}})
 	if err != nil {
 		if udpConn != nil {
 			_ = udpConn.Close()
