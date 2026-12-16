@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -91,6 +92,7 @@ func (s *HTTPServer) handleDesktopReset(w http.ResponseWriter, r *http.Request) 
 	DesktopResetFunc()
 }
 func (s *HTTPServer) handleSettings(w http.ResponseWriter, r *http.Request) {
+	tStart := time.Now()
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	if r.URL.Query().Get("fresh") == "1" {
@@ -104,16 +106,22 @@ func (s *HTTPServer) handleSettings(w http.ResponseWriter, r *http.Request) {
 		localCap     execplane.PeerCapability
 		capsByPeerID map[string]execplane.PeerCapability
 		extraCaps    []execplane.PeerCapability
+		harnessesMs  int64
+		peerCapsMs   int64
 		wg           sync.WaitGroup
 	)
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
+		t := time.Now()
 		harnesses = s.hub.Harnesses(ctx)
+		harnessesMs = time.Since(t).Milliseconds()
 	}()
 	go func() {
 		defer wg.Done()
+		t := time.Now()
 		meshPeers, localCap, capsByPeerID, extraCaps = s.currentMeshPeersSnapshotWithAllCaps(ctx)
+		peerCapsMs = time.Since(t).Milliseconds()
 	}()
 	wg.Wait()
 	harnesses = s.enrichHarnessesWithMeshSnapshot(harnesses, meshPeers, capsByPeerID)
@@ -136,6 +144,7 @@ func (s *HTTPServer) handleSettings(w http.ResponseWriter, r *http.Request) {
 			meshReadyHarnesses = append(meshReadyHarnesses, meshReadyHarnessEntry{ID: hi.ID, Label: hi.Label, Peers: append([]hub.HarnessPeerRef(nil), readyPeers...)})
 		}
 	}
+	tMeta := time.Now()
 	completed := s.hub.OnboardingCompleted()
 	hasConversation := completed
 	if !completed {
@@ -155,7 +164,24 @@ func (s *HTTPServer) handleSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	recommendedTier, nodeSnap, sessionCtx := s.hub.RecommendedPriorityTier(hasOtherPrimary, localCap.OnBattery), s.hub.NodeSettings(), s.hub.SessionContextConfig()
 	pinnedBots, pinnedBotsUpdatedAt := s.hub.PinnedBotsSnapshot()
-	writeJSON(w, http.StatusOK, map[string]any{"primaryBotId": s.hub.PrimaryBotID(), "pinnedBots": pinnedBots, "pinnedBotsUpdatedAt": pinnedBotsUpdatedAt, "desktopHarness": deskHarness, "desktopModel": deskModel, "backgroundModel": s.hub.BackgroundModelConfig(), "defaultHarness": s.hub.DefaultHarness(), "defaultPermissionMode": s.hub.DefaultPermissionMode(), "defaultRunningSendMode": s.hub.DefaultRunningSendMode(), "defaultModel": defaultModel, "defaultModels": defaultModels, "sharedUserMd": s.hub.SharedUserMD(), "memory": s.hub.MemoryConfig(), "sessionContext": sessionCtx, "showContextStats": sessionCtx.ShouldShowContextStats(), "node": nodeSnap, "desktop": s.hub.DesktopSharingSnapshot(), "intranet": map[string]any{"allowPeerAccess": s.peerIntranetAllowed()}, "mesh": s.meshStatus(), "harnesses": harnesses, "canResetDesktopMode": DesktopResetFunc != nil, "onboarding": map[string]any{"completed": completed, "needsSetup": (!completed && !hasConversation) || !localSetupCompleted, "meshInitialized": meshInitialized, "localSetupCompleted": localSetupCompleted, "needsLocalSetup": !localSetupCompleted, "installedHarnesses": installedIDs, "meshReadyHarnesses": meshReadyHarnesses, "recommendedTier": recommendedTier, "deviceName": nodeSnap.Name, "priorityTier": nodeSnap.PriorityTier, "meshId": s.meshFingerprint()}})
+	metaMs := time.Since(tMeta).Milliseconds()
+	tMem := time.Now()
+	memCfg := s.hub.MemoryConfig()
+	memMs := time.Since(tMem).Milliseconds()
+	tMesh := time.Now()
+	meshSt := s.meshStatus()
+	meshMs := time.Since(tMesh).Milliseconds()
+	if totalMs := time.Since(tStart).Milliseconds(); totalMs >= slowHTTPAPIThreshold.Milliseconds() {
+		s.logDiag("warn", "perf", "settings_perf_breakdown", map[string]string{
+			"totalMs":     strconv.FormatInt(totalMs, 10),
+			"harnessesMs": strconv.FormatInt(harnessesMs, 10),
+			"peerCapsMs":  strconv.FormatInt(peerCapsMs, 10),
+			"metaMs":      strconv.FormatInt(metaMs, 10),
+			"memoryMs":    strconv.FormatInt(memMs, 10),
+			"meshMs":      strconv.FormatInt(meshMs, 10),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"primaryBotId": s.hub.PrimaryBotID(), "pinnedBots": pinnedBots, "pinnedBotsUpdatedAt": pinnedBotsUpdatedAt, "desktopHarness": deskHarness, "desktopModel": deskModel, "backgroundModel": s.hub.BackgroundModelConfig(), "defaultHarness": s.hub.DefaultHarness(), "defaultPermissionMode": s.hub.DefaultPermissionMode(), "defaultRunningSendMode": s.hub.DefaultRunningSendMode(), "defaultModel": defaultModel, "defaultModels": defaultModels, "sharedUserMd": s.hub.SharedUserMD(), "memory": memCfg, "sessionContext": sessionCtx, "showContextStats": sessionCtx.ShouldShowContextStats(), "node": nodeSnap, "desktop": s.hub.DesktopSharingSnapshot(), "intranet": map[string]any{"allowPeerAccess": s.peerIntranetAllowed()}, "mesh": meshSt, "harnesses": harnesses, "canResetDesktopMode": DesktopResetFunc != nil, "onboarding": map[string]any{"completed": completed, "needsSetup": (!completed && !hasConversation) || !localSetupCompleted, "meshInitialized": meshInitialized, "localSetupCompleted": localSetupCompleted, "needsLocalSetup": !localSetupCompleted, "installedHarnesses": installedIDs, "meshReadyHarnesses": meshReadyHarnesses, "recommendedTier": recommendedTier, "deviceName": nodeSnap.Name, "priorityTier": nodeSnap.PriorityTier, "meshId": s.meshFingerprint()}})
 }
 func sortedMapKeys(m map[string]string) []string {
 	keys := make([]string, 0, len(m))
