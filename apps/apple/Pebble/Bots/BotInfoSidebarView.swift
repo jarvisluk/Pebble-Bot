@@ -35,11 +35,96 @@ struct BotInfoSidebarView: View {
     @Environment(Router.self) private var router
     @Environment(\.palette) private var p
     var botId: String
+    var compact = false
 
     private var botIndex: Int { hub.bots.firstIndex { $0.id == botId } ?? 0 }
     private var bot: BotStatus? { hub.bots.first { $0.id == botId } }
 
     var body: some View {
+        if compact {
+            List {
+                if let bot {
+                    Section {
+                        HStack(spacing: 12) {
+                            BotAvatar(id: botId, size: 48, index: botIndex, avatar: bot.avatar, color: bot.color)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(bot.displayName)
+                                        .font(AppFont.font(.cardTitle, weight: .semibold))
+                                        .foregroundStyle(p.text)
+                                        .lineLimit(1)
+                                    if let tag = bot.tag?.trimmingCharacters(in: .whitespacesAndNewlines), !tag.isEmpty {
+                                        Text(tag)
+                                            .font(AppFont.font(.caption, weight: .medium))
+                                            .foregroundStyle(p.text2)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(p.s1, in: Capsule())
+                                            .lineLimit(1)
+                                    }
+                                }
+                                Text("@\(botId)")
+                                    .font(AppFont.font(.caption, design: .monospaced))
+                                    .foregroundStyle(p.mute)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.vertical, 2)
+                        .listRowBackground(p.formCard)
+
+                        if let session = bot.session,
+                           let fillState = computeContextFillState(
+                               session: session,
+                               fallbackWindowTokens: hub.effectiveContextWindowTokens(for: botId, override: bot.sessionContext)
+                           ) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 6) {
+                                    Text(hub.t("ctxCurrentContext"))
+                                        .font(AppFont.font(.caption))
+                                        .foregroundStyle(p.mute)
+                                    Spacer(minLength: 4)
+                                    Text("\(fillState.pct)%")
+                                        .font(AppFont.font(.caption, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(fillState.level == .high ? p.danger : (fillState.level == .warn ? p.busyInk : p.text2))
+                                }
+                                ContextFillBarView(state: fillState)
+                            }
+                            .padding(.vertical, 2)
+                            .listRowBackground(p.formCard)
+                        }
+                    }
+                }
+
+                Section {
+                    ForEach(BotInfoSection.allCases) { section in
+                        Button {
+                            router.botInfoSection = section
+                            router.botInfoCompactSection = section
+                        } label: {
+                            HStack(spacing: 8) {
+                                Label(hub.t(section.titleKey), systemImage: section.icon)
+                                    .foregroundStyle(p.text)
+                                Spacer(minLength: 4)
+                                Image(systemName: "chevron.right")
+                                    .font(AppFont.font(.caption, weight: .semibold))
+                                    .foregroundStyle(p.mute)
+                                    .accessibilityHidden(true)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .listRowBackground(p.formCard)
+                        .accessibilityIdentifier("botInfo.nav.\(section.rawValue)")
+                    }
+                }
+            }
+            .hubColumnList(compact: true, page: p.page)
+            .hubListSectionSpacing(12)
+            .contentMargins(.top, 8, for: .scrollContent)
+            .navigationTitle(bot?.displayName ?? botId)
+            .inlineNavTitle()
+        } else {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
                 if let bot {
@@ -90,6 +175,7 @@ struct BotInfoSidebarView: View {
         .frame(width: 204)
         .frame(maxHeight: .infinity)
         .sensoryFeedback(.selection, trigger: router.botInfoSection)
+        }
     }
 
     @ViewBuilder

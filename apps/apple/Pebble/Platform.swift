@@ -1098,30 +1098,6 @@ extension View {
         self
         #endif
     }
-    @ViewBuilder func hubCompactTabPill<ID: Hashable>(selected: Bool, namespace: Namespace.ID, id: ID, fallbackFill: Color) -> some View {
-        #if os(iOS)
-        if #available(iOS 26.0, *) {
-            if selected {
-                self.glassEffect(.regular.interactive(), in: Capsule())
-                    .glassEffectID(id, in: namespace)
-            } else {
-                self
-            }
-        } else {
-            if selected {
-                self.background(fallbackFill, in: Capsule())
-            } else {
-                self
-            }
-        }
-        #else
-        if selected {
-            self.background(fallbackFill, in: Capsule())
-        } else {
-            self
-        }
-        #endif
-    }
     @ViewBuilder func hubStageFloatingBarBackground(fallbackFill: Color) -> some View {
         #if os(iOS)
         if #available(iOS 26.0, *) { self.glassEffect(.regular.interactive(), in: Capsule()) } else { self.background(fallbackFill, in: Capsule()) }

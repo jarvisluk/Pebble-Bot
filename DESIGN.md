@@ -83,7 +83,7 @@ Web 样式按 `tokens.css` → `primitives.css` → `layout.css` → `features.c
 | 场景 / 骨架 | 桌面 & 平板宽屏（macOS / iPad / Android `≥600dp` / Web `>820px`） | 手机窄屏（iPhone compact / Android `<600dp` / Web `≤820px`） | 状态机不变量 |
 |---|---|---|---|
 | **主工作区** | 左右分栏（左侧 Bot 列表 + 右侧主区） | 单栈推入（列表 → 聊天 / 设置 / Bot 详情），保留系统原生返回与侧滑手势 | 切换或返回不丢失聊天滚动位与当前选中态 |
-| **多分区详情/设置页** | 左侧导航栏（Apple `NavRail` / Android `NavigationRail` / Web 左侧 nav）+ 右侧内容 | 顶部独立占位横向分区条（iOS `safeAreaInset` 胶囊条 / Android `FilterChip` 行 / Web 顶部胶囊条）+ 下方独立滚动内容 | 分区数与语义一致；顶部条不得遮挡下方首屏内容 |
+| **多分区详情/设置页** | 左侧导航栏（Apple `NavRail` / Android `NavigationRail` / Web 左侧 nav）+ 右侧内容 | 先进入分区列表页（即桌面端左侧栏），点击某项原生推入对应二级详情页（Bot 详情与设置页完全同构） | 分区数与语义一致；手机端逐级原生返回（详情页 → 分区列表 → 来源页）；仅 `dirty \|\| saving` 时拦截确认 |
 | **返回与未保存保护** | 标题栏返回 / 关闭按钮 | 系统原生 `<` 返回键 + 左边缘侧滑 / 预测性返回 | 仅 `dirty \|\| saving` 时拦截并弹确认；非脏态交由系统原生返回；从设置进入的详情页返回须回到设置 |
 | **轻量操作 / 表单** | 原生 Sheet / Modal / `.dlg` | 原生 Sheet / `ModalBottomSheet` / 全宽 `.dlg` | 统一确认与错误反馈语义 |
 

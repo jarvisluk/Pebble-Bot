@@ -6,6 +6,7 @@ struct BotInfoSheet: View {
     @Environment(\.palette) private var p
     @Environment(\.hubCompact) private var compact
     var botId: String
+    var compactSection: BotInfoSection? = nil
 
     @State private var detail: BotStatus?
     @State private var loading = false
@@ -36,7 +37,6 @@ struct BotInfoSheet: View {
     @State private var showUnsavedAlert = false
     @State private var alertPendingAction: BotInfoPendingAction? = nil
     @State private var saveFeedback = 0
-    @Namespace private var compactTabNamespace
 
     private var index: Int { hub.bots.firstIndex { $0.id == botId } ?? -1 }
     private var bot: BotStatus? { index >= 0 ? hub.bots[index] : nil }
@@ -150,7 +150,7 @@ struct BotInfoSheet: View {
 
     var body: some View {
         let pal = p.bot(botId, index, custom: editColor.isEmpty ? active?.color : editColor)
-        let currentSection = router.botInfoSection
+        let currentSection = compact ? (compactSection ?? router.botInfoSection) : router.botInfoSection
         let sectionContent = Group {
             if currentSection == .instructions {
                 instructionsEditorView
@@ -181,15 +181,6 @@ struct BotInfoSheet: View {
         Group {
             if compact {
                 sectionContent
-                    .safeAreaInset(edge: .top, spacing: 0) {
-                        VStack(spacing: 0) {
-                            compactSectionStrip
-                            Rectangle()
-                                .fill(platformSeparatorColor)
-                                .frame(height: 0.5)
-                        }
-                        .background(p.page)
-                    }
             } else {
                 sectionContent
                     .safeAreaInset(edge: .leading, spacing: 0) {
@@ -203,14 +194,18 @@ struct BotInfoSheet: View {
                     }
             }
         }
-        .navigationTitle(active?.displayName ?? botId)
+        .navigationTitle(compact ? hub.t(currentSection.titleKey) : (active?.displayName ?? botId))
         .inlineNavTitle()
         .navigationBarBackButtonHidden(compact && (dirty || saving))
         .toolbar {
             if !compact || dirty || saving {
                 ToolbarItem(placement: .hubLeading) {
                     Button {
-                        router.requestCloseBotInfo()
+                        if compact {
+                            router.requestLeaveBotInfoCompactSection()
+                        } else {
+                            router.requestCloseBotInfo()
+                        }
                     } label: {
                         Label(hub.t("back"), systemImage: "chevron.left")
                     }
@@ -270,44 +265,6 @@ struct BotInfoSheet: View {
         }
         .onDisappear { router.clearBotInfoDirty() }
         .task(id: botId) { await open() }
-    }
-
-    @ViewBuilder
-    private var compactSectionStrip: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(BotInfoSection.allCases) { sec in
-                        let selected = router.botInfoSection == sec
-                        Button {
-                            withAnimation(.snappy(duration: 0.24)) {
-                                router.botInfoSection = sec
-                            }
-                        } label: {
-                            Label(hub.t(sec.titleKey), systemImage: sec.icon)
-                                .font(AppFont.font(.secondary, weight: selected ? .semibold : .regular))
-                                .foregroundStyle(selected ? p.text : p.text2)
-                                .padding(.horizontal, 12)
-                                .frame(minHeight: platformMinHitTarget)
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(.borderless)
-                        .hubCompactTabPill(selected: selected, namespace: compactTabNamespace, id: sec, fallbackFill: p.sel)
-                        .id(sec)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                        .accessibilityIdentifier("botInfo.nav.\(sec.rawValue)")
-                    }
-                }
-                .glassRowContainer(spacing: 6)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 6)
-            }
-            .onChange(of: router.botInfoSection) { _, next in
-                withAnimation(.snappy(duration: 0.24)) {
-                    proxy.scrollTo(next, anchor: .center)
-                }
-            }
-        }
     }
 
     @ViewBuilder
