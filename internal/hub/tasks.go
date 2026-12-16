@@ -784,13 +784,24 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		if cur, ok := h.taskRuns[task.ID]; ok && cur == run {
 			delete(h.taskRuns, task.ID)
 		}
+		failedIsolation := false
 		if cur, hasCur, _ := h.store.GetBotTask(task.ID); !hasCur || cur.Status != state.TaskStatusCancelled {
 			zzSet(hasCur, &task, cur)
 			task.Status, task.Error = state.TaskStatusFailed, err.Error()
 			task.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
 			_ = h.store.UpdateBotTask(task)
+			failedIsolation = true
 		}
 		h.tasksMu.Unlock()
+		if failedIsolation {
+			h.LogDiag("error", "task", fmt.Sprintf("Task isolation failed: %v", err), map[string]string{
+				"botId":   task.BotID,
+				"taskId":  task.ID,
+				"kind":    string(task.Kind),
+				"harness": task.Harness,
+				"err":     err.Error(),
+			})
+		}
 		close(run.done)
 		h.notifyTaskWaiters(task.ID)
 		h.notifyDrainState()
@@ -3073,6 +3084,13 @@ func (h *Hub) finalizeTaskFailed(task *state.BotTask, errMsg string, run *active
 		log.Printf("[tasks] fenced out persisting failed task=%s dispatchSeq=%d err=%v", task.ID, dispatchSeq, uErr)
 		return false
 	}
+	h.LogDiag("error", "task", fmt.Sprintf("Background task failed: %s", errMsg), map[string]string{
+		"botId":   task.BotID,
+		"taskId":  task.ID,
+		"kind":    string(task.Kind),
+		"harness": task.Harness,
+		"err":     errMsg,
+	})
 	h.removeRemoteBridge(task.ID)
 	harness.CleanupOpenCodeTaskConfig(task.ID)
 	if preservedFollowUps > 0 {

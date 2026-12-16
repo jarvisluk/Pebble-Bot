@@ -472,6 +472,9 @@ func (h *Hub) setMeshStartError(err error) {
 	h.meshMu.Lock()
 	h.meshErr = err.Error()
 	h.meshMu.Unlock()
+	h.LogDiag("error", "mesh", fmt.Sprintf("Mesh start failed: %v", err), map[string]string{
+		"err": err.Error(),
+	})
 }
 func (h *Hub) MeshStatus() MeshStatus {
 	st := MeshStatus{ListenAddrs: []string{}, ConnectedPeers: []string{}}

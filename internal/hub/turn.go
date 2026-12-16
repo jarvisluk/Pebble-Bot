@@ -1899,6 +1899,12 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				clearCurrentInFlight()
 				if !errors.Is(ctx.Err(), context.Canceled) && gen == lane.sessionGen.Load() {
 					h.recordAutoCompactFailure(lane, sess.ID, bot.Harness, sess.TurnCount)
+					h.LogDiag("warn", "turn", fmt.Sprintf("Auto-compact failed: %v", err), map[string]string{
+						"botId":     bot.ID,
+						"sessionId": sess.ID,
+						"harness":   bot.Harness,
+						"err":       err.Error(),
+					})
 					if res != nil && strings.TrimSpace(res.Text) != "" {
 						h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: sess.TurnCount, Tools: tools, From: "bot:" + bot.ID, Text: res.Text})
 					}
@@ -2006,6 +2012,15 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					}
 					clearCurrentInFlight()
 				}
+				if !userStopped {
+					reason := formatCancelReason(ctx, err)
+					h.LogDiag("warn", "turn", fmt.Sprintf("Turn execution cancelled: %s", reason), map[string]string{
+						"botId":     bot.ID,
+						"sessionId": sess.ID,
+						"harness":   bot.Harness,
+						"err":       reason,
+					})
+				}
 				return nil, err
 			}
 			if !fatalSessionRetried && h.store != nil && (handoffKind == handoffDelta || isMissingRuntimeSessionError(err)) && !modelSwitch.ModelChanged && effectiveRuntimeSessionID != "" && isFatalSessionError(err) {
@@ -2029,6 +2044,12 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, From: "bot:" + bot.ID, Text: res.Text})
 				}
 				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed (%s): %v", firstLineSummary(prompt, 80), err)})
+				h.LogDiag("warn", "harness", fmt.Sprintf("Session error detected; archiving session and retrying: %v", err), map[string]string{
+					"botId":     bot.ID,
+					"sessionId": sess.ID,
+					"harness":   bot.Harness,
+					"err":       err.Error(),
+				})
 				_, _, _ = h.store.ArchiveSessionByID(sess.ID, "error", err.Error(), "")
 				h.InvalidateBotStatusCache(bot.ID)
 				h.triggerSessionFlushAsync(bot.ID, sess.ID, "session_overflow")
@@ -2106,6 +2127,12 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Tools: tools, Role: "system", From: "error", Text: fmt.Sprintf("Execution failed: %v", err)})
 				clearCurrentInFlight()
 			}
+			h.LogDiag("error", "turn", fmt.Sprintf("Turn execution failed: %v", err), map[string]string{
+				"botId":     bot.ID,
+				"sessionId": sess.ID,
+				"harness":   bot.Harness,
+				"err":       err.Error(),
+			})
 			return nil, err
 		}
 		genChanged := gen != lane.sessionGen.Load()

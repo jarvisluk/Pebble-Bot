@@ -182,3 +182,26 @@ test('fetchDebugLogs passes scope=mesh and pagehide uses keepalive fetch', async
   assert.equal(calls[1].init.method, 'POST');
   assert.equal(calls[1].init.keepalive, true);
 });
+
+test('clearDebugLogs sends DELETE /api/debug/logs?scope=mesh', async (t) => {
+  const calls = [];
+  const mock = makeMockWindow({ 'pebble.diag.web_device_id': 'web-clear-id' });
+  globalThis.window = mock.window;
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, init });
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  t.after(() => {
+    globalThis.fetch = origFetch;
+    globalThis.window = origWindow;
+  });
+
+  const { clearDebugLogs } = await import('./diagnosticsLogger.ts');
+  await clearDebugLogs();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, '/api/debug/logs?scope=mesh');
+  assert.equal(calls[0].init.method, 'DELETE');
+});

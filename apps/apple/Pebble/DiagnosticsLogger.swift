@@ -120,6 +120,7 @@ private final class DiagMetricKitSubscriber: NSObject, MXMetricManagerSubscriber
     private weak var hub: HubStore?
     private var flushTask: Task<Void, Never>?
     private var flushing = false
+    private var consecutiveFlushFailures = 0
     private var sessionStarted = false
     private var exceptionHandlerInstalled = false
     #if canImport(MetricKit)
@@ -247,6 +248,7 @@ private final class DiagMetricKitSubscriber: NSObject, MXMetricManagerSubscriber
 
     func attach(hub: HubStore) {
         self.hub = hub
+        self.consecutiveFlushFailures = 0
         if !pending.isEmpty { scheduleFlush(delayMs: 800) }
     }
 
@@ -355,11 +357,13 @@ private final class DiagMetricKitSubscriber: NSObject, MXMetricManagerSubscriber
         return out
     }
 
-    @discardableResult func flushNow(includeRecentIfEmpty: Bool = false) async -> Int {
+    @discardableResult func flushNow(includeRecentIfEmpty: Bool = false, fromScheduledTimer: Bool = false) async -> Int {
         guard let hub, hub.isConnected, hub.supports("debug.logs") else { return 0 }
         guard !flushing else { return 0 }
-        flushTask?.cancel()
-        flushTask = nil
+        if !fromScheduledTimer {
+            flushTask?.cancel()
+            flushTask = nil
+        }
         let fromPending = !pending.isEmpty
         let uploadedCount: Int
         let batch: [DiagLogEntry]
@@ -377,6 +381,7 @@ private final class DiagMetricKitSubscriber: NSObject, MXMetricManagerSubscriber
         defer { flushing = false }
         do {
             let accepted = try await hub.uploadDebugLogs(source: source, sourceId: sourceId, sourceName: sourceName, entries: batch)
+            consecutiveFlushFailures = 0
             if fromPending && uploadedCount > 0 {
                 let toRemove = min(uploadedCount, pending.count)
                 pending.removeFirst(toRemove)
@@ -386,6 +391,12 @@ private final class DiagMetricKitSubscriber: NSObject, MXMetricManagerSubscriber
             }
             return accepted
         } catch {
+            consecutiveFlushFailures += 1
+            if !pending.isEmpty, let hub = self.hub, hub.isConnected, hub.supports("debug.logs") {
+                let shift = min(consecutiveFlushFailures - 1, 3)
+                let backoffMs = min(UInt64(60_000), UInt64(5_000) * (UInt64(1) << shift))
+                scheduleFlush(delayMs: backoffMs)
+            }
             return 0
         }
     }
@@ -397,7 +408,8 @@ private final class DiagMetricKitSubscriber: NSObject, MXMetricManagerSubscriber
         flushTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: delayMs * 1_000_000)
             guard let self, !Task.isCancelled else { return }
-            _ = await self.flushNow(includeRecentIfEmpty: false)
+            self.flushTask = nil
+            _ = await self.flushNow(includeRecentIfEmpty: false, fromScheduledTimer: true)
         }
     }
 }
@@ -433,6 +445,6 @@ extension HubStore {
 
     func clearDebugLogs() async throws {
         struct OKResp: Codable { var ok: Bool? }
-        _ = try await callAPI("/api/debug/logs", method: "DELETE", timeout: 10, as: OKResp.self)
+        _ = try await callAPI("/api/debug/logs?scope=mesh", method: "DELETE", timeout: 10, as: OKResp.self)
     }
 }

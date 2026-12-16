@@ -72,6 +72,10 @@ func (h *Hub) tryCheckoutProjectFromMeshPeer(ctx context.Context, proj project.P
 		lastErr = err
 	}
 	if lastErr != nil {
+		h.LogDiag("warn", "mesh", fmt.Sprintf("Mesh project checkout failed for %q: %v", proj.ID, lastErr), map[string]string{
+			"projectId": proj.ID,
+			"err":       lastErr.Error(),
+		})
 		return nil, lastErr
 	}
 	return nil, fmt.Errorf("failed to fetch project %q from mesh peers", proj.ID)

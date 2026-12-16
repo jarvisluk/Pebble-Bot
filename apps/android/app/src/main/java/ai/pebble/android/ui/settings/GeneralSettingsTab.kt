@@ -90,13 +90,14 @@ import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.Pe
             }
         }
     }
-    if (store.isConnected && store.supports("debug.logs")) {
+    if (!store.isConnected || store.supports("debug.logs")) {
+        val canSyncDebugLogs = store.isConnected && store.supports("debug.logs")
         var showDebugLogs by remember { mutableStateOf(false) }; var diagUploading by remember { mutableStateOf(false) }; var diagNotice by remember { mutableStateOf("") }; SectionHeader(store.t("debugLogsSection"))
         SectionCard {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Unit;
                 @OptIn(ExperimentalLayoutApi::class) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Button(onClick = { showDebugLogs = true }, colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent)) { Text(store.t("debugLogsOpenBtn"), fontSize = PebbleFont.secondary) }
-                    OutlinedButton(onClick = { scope.launch { diagUploading = true; diagNotice = ""; val n = ClientDiagnosticsLogger.flushNow(includeRecentIfEmpty = true); diagNotice = store.t("debugLogsUploaded", mapOf("n" to n)); diagUploading = false } }, enabled = !diagUploading) { Text(store.t("debugLogsUploadBtn"), fontSize = PebbleFont.secondary) }
+                    OutlinedButton(onClick = { scope.launch { diagUploading = true; diagNotice = ""; val n = ClientDiagnosticsLogger.flushNow(includeRecentIfEmpty = true); diagNotice = store.t("debugLogsUploaded", mapOf("n" to n)); diagUploading = false } }, enabled = canSyncDebugLogs && !diagUploading) { Text(store.t("debugLogsUploadBtn"), fontSize = PebbleFont.secondary) }
                 }
                 if (diagNotice.isNotEmpty()) { Text(diagNotice, color = p.text2, fontSize = PebbleFont.caption) }
             }

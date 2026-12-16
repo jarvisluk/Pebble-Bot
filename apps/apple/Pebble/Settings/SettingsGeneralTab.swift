@@ -18,7 +18,7 @@ struct SettingsGeneralTab: View {
         if hub.isConnected { messagingSection; primaryBotSection; botTrashSection }
         notificationsSection
         if hub.isConnected && hub.supports("update.check") { updateSection }
-        if hub.isConnected && hub.supports("debug.logs") { diagnosticsSection }
+        if !hub.isConnected || hub.supports("debug.logs") { diagnosticsSection }
         aboutSection
             .sheet(isPresented: $showDebugLogs) {
                 SettingsDiagnosticsSheet(onClose: { showDebugLogs = false }).hubSheetFrame(width: 640, height: 520)
@@ -185,12 +185,13 @@ struct SettingsGeneralTab: View {
     }
     private func updateErrorText(_ st: UpdateStatus?) -> String { switch st?.errorCode { case "rate_limited": return hub.t("updateErrRateLimited"); case "network_error": return hub.t("updateErrNetwork"); case "self_update_unsupported": return hub.t("updateErrUnsupported"); case "not_writable": return hub.t("updateErrNotWritable"); case "asset_not_found": return hub.t("updateErrAssetNotFound"); case "bundle_incompatible": return hub.t("updateErrBundleIncompatible"); case "peer_unavailable": return hub.t("updateErrPeerUnavailable"); case "checksum_mismatch": return hub.t("updateErrChecksum"); case "verify_failed": return hub.t("updateErrVerify"); case "drain_timeout": return hub.t("updateErrDrainTimeout"); case "apply_failed": return hub.t("updateErrApply"); case "local_update_forbidden": return hub.t("updateErrLocalForbidden"); case "invalid_local_artifact": return hub.t("updateErrInvalidLocal"); default: let msg = st?.error ?? ""; return msg.isEmpty ? hub.t("updateErrGeneric") : msg } }; private func formattedCheckedAt(_ iso: String?) -> String { guard let iso, !iso.isEmpty else { return "" }; let date = Self.isoFractionalFormatter.date(from: iso) ?? Self.isoBasicFormatter.date(from: iso); guard let date else { return iso }; return Self.checkedAtDateFormatter.string(from: date) }
     private var diagnosticsSection: some View {
-        Section {
+        let canSyncLogs = hub.isConnected && hub.supports("debug.logs")
+        return Section {
             FlowLayout(spacing: 8) {
                 Button(hub.t("debugLogsOpenBtn")) { showDebugLogs = true }
                 .buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground().controlSize(platformControlSize)
                 Button(hub.t("debugLogsUploadBtn")) { diagUploading = true; diagUploadNotice = ""; Task { let n = await ClientDiagnosticsLogger.shared.flushNow(includeRecentIfEmpty: true); diagUploadNotice = hub.t("debugLogsUploaded", ["n": n]); diagUploading = false } }
-                .buttonStyle(.bordered).controlSize(platformControlSize).disabled(diagUploading)
+                .buttonStyle(.bordered).controlSize(platformControlSize).disabled(diagUploading || !canSyncLogs)
             }
             if !diagUploadNotice.isEmpty { Text(diagUploadNotice).font(AppFont.font(.caption)).foregroundStyle(p.text2) }
         } header: { Text(hub.t("debugLogsSection")) } footer: { Text(hub.t("debugLogsDesc")) }
