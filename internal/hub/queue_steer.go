@@ -374,7 +374,7 @@ func (h *Hub) enqueueOrSteerBot(ctx context.Context, botID, prompt string, opts 
 		}
 	}
 	if !opts.autoCompact {
-		lane.cancelPreExpiryWarmTimer()
+		h.cancelPreExpiryWarmTimer(lane, "new_user_turn")
 	}
 	slash := isSlashPrompt(prompt)
 	if wantsSteer := !withResp && !opts.autoCompact && !slash && reqMode == DeliveryModeSteer; wantsSteer && lane.busy.Load() && !lane.compacting.Load() && !lane.stopRequested.Load() {

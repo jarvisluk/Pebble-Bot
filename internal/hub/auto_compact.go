@@ -7,6 +7,7 @@ import (
 	"bot-hub/internal/state"
 	"context"
 	"log"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -267,7 +268,7 @@ func (h *Hub) maybeArmPreExpiryWarmCompact(lane *botLane, bot config.BotConfig, 
 	if lane == nil || doRotate || isSlashCmd || isCompactTurn || sessionID == "" || runtimeSessionID == "" || h.isHubClosed() || h.IsDraining() {
 		return false
 	}
-	if !sc.IsAutoRotateForHarness(bot.Harness) || !h.HarnessSupportsCompact(bot.Harness) {
+	if !sc.IsPreExpiryWarmCompact() || !sc.IsAutoRotateForHarness(bot.Harness) || !h.HarnessSupportsCompact(bot.Harness) {
 		return false
 	}
 	if minTokens := sc.EffectiveMinRotateTokens(); actualContextTokens <= 0 || actualContextTokens < minTokens {
@@ -291,6 +292,12 @@ func (h *Hub) maybeArmPreExpiryWarmCompact(lane *botLane, bot config.BotConfig, 
 		FallbackTTLSec:     sc.EffectiveFallbackTTLSec(),
 	})
 	if !isPreExpiryWarmEligibleTarget(target, resolved) {
+		h.logCacheDiag("info", "pre_expiry_warm_skipped", map[string]string{
+			"bot":     bot.ID,
+			"session": sessionID,
+			"harness": bot.Harness,
+			"reason":  "non_deterministic_ttl",
+		})
 		return false
 	}
 	effectiveTTL := time.Duration(resolved.TTLSec) * time.Second
@@ -299,12 +306,30 @@ func (h *Hub) maybeArmPreExpiryWarmCompact(lane *botLane, bot config.BotConfig, 
 	fireAt := expiresAt.Add(-lead)
 	now := h.now()
 	if !now.Before(expiresAt) {
+		h.logCacheDiag("warn", "pre_expiry_warm_skipped", map[string]string{
+			"bot":     bot.ID,
+			"session": sessionID,
+			"harness": bot.Harness,
+			"reason":  "ttl_missed",
+		})
 		return false
 	}
 	if lane.queued.Load() > 0 || lane.compacting.Load() || lane.autoCompactQueued.Load() {
+		h.logCacheDiag("info", "pre_expiry_warm_skipped", map[string]string{
+			"bot":     bot.ID,
+			"session": sessionID,
+			"harness": bot.Harness,
+			"reason":  "lane_busy",
+		})
 		return false
 	}
 	if h.autoCompactCooldownBlocked(lane, sessionID, bot.Harness, turnNum, actualContextTokens, now) {
+		h.logCacheDiag("info", "pre_expiry_warm_skipped", map[string]string{
+			"bot":     bot.ID,
+			"session": sessionID,
+			"harness": bot.Harness,
+			"reason":  "cooldown",
+		})
 		return false
 	}
 	lane.enqueueMu.Lock()
@@ -332,6 +357,7 @@ func (h *Hub) maybeArmPreExpiryWarmCompact(lane *botLane, bot config.BotConfig, 
 	seq := lane.preExpirySeq
 	prev := lane.preExpiryTimer
 	lane.preExpiryTimer = nil
+	lane.preExpirySessionID = ""
 	lane.preExpiryMu.Unlock()
 	if prev != nil {
 		prev.Stop()
@@ -342,7 +368,18 @@ func (h *Hub) maybeArmPreExpiryWarmCompact(lane *botLane, bot config.BotConfig, 
 	lane.preExpiryMu.Lock()
 	if lane.preExpirySeq == seq && !h.isHubClosed() {
 		lane.preExpiryTimer = timer
+		lane.preExpirySessionID = sessionID
 		lane.preExpiryMu.Unlock()
+		h.logCacheDiag("info", "pre_expiry_warm_armed", map[string]string{
+			"bot":            bot.ID,
+			"session":        sessionID,
+			"harness":        bot.Harness,
+			"model":          bot.Model,
+			"ttl_sec":        strconv.Itoa(resolved.TTLSec),
+			"lead_sec":       strconv.Itoa(int(lead.Seconds())),
+			"fire_in_sec":    strconv.Itoa(int(delay.Seconds())),
+			"context_tokens": strconv.Itoa(actualContextTokens),
+		})
 		return true
 	}
 	lane.preExpiryMu.Unlock()
@@ -363,17 +400,29 @@ func (h *Hub) firePreExpiryWarmCompact(lane *botLane, spec preExpiryWarmSpec, se
 	}
 	lane.preExpirySeq++
 	lane.preExpiryTimer = nil
+	lane.preExpirySessionID = ""
 	lane.preExpiryMu.Unlock()
+	logSkip := func(level, reason string) {
+		h.logCacheDiag(level, "pre_expiry_warm_skipped", map[string]string{
+			"bot":     spec.botID,
+			"session": spec.sessionID,
+			"harness": spec.harness,
+			"reason":  reason,
+		})
+	}
 	if h.isHubClosed() || h.IsDraining() {
 		return
 	}
 	if lane.busy.Load() || lane.compacting.Load() || lane.queued.Load() > 0 || lane.queuedUser.Load() > 0 || lane.autoCompactQueued.Load() {
+		logSkip("info", "lane_busy")
 		return
 	}
 	if lane.sessionGen.Load() != spec.sessionGen {
+		logSkip("info", "session_changed")
 		return
 	}
 	if h.hasActiveBotSubtasks(spec.botID) {
+		logSkip("info", "lane_busy")
 		return
 	}
 	h.lanesMu.RLock()
@@ -386,9 +435,11 @@ func (h *Hub) firePreExpiryWarmCompact(lane *botLane, spec preExpiryWarmSpec, se
 	}
 	h.lanesMu.RUnlock()
 	if curLane != lane || bot.Harness != spec.harness || strings.TrimSpace(bot.Model) != strings.TrimSpace(spec.model) {
+		logSkip("info", "session_changed")
 		return
 	}
-	if !sc.IsAutoRotateForHarness(bot.Harness) || !h.HarnessSupportsCompact(bot.Harness) {
+	if !sc.IsPreExpiryWarmCompact() || !sc.IsAutoRotateForHarness(bot.Harness) || !h.HarnessSupportsCompact(bot.Harness) {
+		logSkip("info", "disabled")
 		return
 	}
 	if h.store == nil {
@@ -396,6 +447,7 @@ func (h *Hub) firePreExpiryWarmCompact(lane *botLane, spec preExpiryWarmSpec, se
 	}
 	sess, ok := h.store.Get(bot.ID)
 	if !ok || sess.ID != spec.sessionID || sess.Status != "active" || sess.TurnCount != spec.turnCount {
+		logSkip("info", "session_changed")
 		return
 	}
 	binding, hasBinding, _ := h.store.GetHarnessBinding(state.HarnessBindingOwnerSession, sess.ID, bot.Harness)
@@ -404,6 +456,7 @@ func (h *Hub) firePreExpiryWarmCompact(lane *botLane, spec preExpiryWarmSpec, se
 		runtimeID = strings.TrimSpace(binding.RuntimeSessionID)
 	}
 	if runtimeID == "" {
+		logSkip("info", "session_changed")
 		return
 	}
 	if strings.TrimSpace(sess.LastCacheTouchAt) == "" {
@@ -449,15 +502,31 @@ func (h *Hub) firePreExpiryWarmCompact(lane *botLane, spec preExpiryWarmSpec, se
 		FallbackTTLSec:     sc.EffectiveFallbackTTLSec(),
 	})
 	if !isPreExpiryWarmEligibleTarget(liveTarget, resolved) {
+		logSkip("info", "non_deterministic_ttl")
 		return
 	}
 	expiresAt := lastTouch.Add(time.Duration(resolved.TTLSec) * time.Second)
 	now := h.now()
 	if !now.Before(expiresAt) {
+		logSkip("warn", "ttl_missed")
 		return
 	}
 	if h.autoCompactCooldownBlocked(lane, sess.ID, bot.Harness, sess.TurnCount, liveCtxTokens, now) {
+		logSkip("info", "cooldown")
 		return
 	}
-	h.enqueueAutoCompactJob(lane, sess.ID, bot.Harness, liveCtxTokens, expiresAt, true)
+	if h.enqueueAutoCompactJob(lane, sess.ID, bot.Harness, liveCtxTokens, expiresAt, true) {
+		h.logCacheDiag("info", "pre_expiry_warm_fired", map[string]string{
+			"bot":           bot.ID,
+			"session":       sess.ID,
+			"harness":       bot.Harness,
+			"before_tokens": strconv.Itoa(liveCtxTokens),
+		})
+	} else {
+		if !h.now().Before(expiresAt) {
+			logSkip("warn", "ttl_missed")
+		} else {
+			logSkip("info", "lane_busy")
+		}
+	}
 }

@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/diaglog"
 	"bot-hub/internal/harness"
 	"context"
 	"sync"
@@ -566,4 +567,241 @@ func TestPreExpiryWarmCompactCooldownPreventsLoop(t *testing.T) {
 		}
 	}
 	tbGotEq(t, dividers, 1, "expected 1 auto_compact divider, got %d")
+}
+
+func TestPreExpiryWarmCompactDisabledCancelsTimersAndPreventsArming(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{
+		kind:              "claude",
+		nativeAutoCompact: true,
+		nextSpecs: []cacheTestTurnSpec{
+			{
+				provider: "anthropic",
+				model:    "claude-sonnet-4-5",
+				text:     "turn 1 reply",
+				usage: harness.Usage{
+					ContextUsedTokens:   60000,
+					ContextWindowTokens: 200000,
+					InputTokens:         60000,
+					OutputTokens:        200,
+				},
+			},
+			{
+				provider: "anthropic",
+				model:    "claude-sonnet-4-5",
+				text:     "turn 2 reply",
+				usage: harness.Usage{
+					ContextUsedTokens:   65000,
+					ContextWindowTokens: 200000,
+					InputTokens:         5000,
+					CacheReadTokens:     60000,
+					FirstStep:           &harness.StepUsage{InputTokens: 5000, CacheReadTokens: 60000},
+					OutputTokens:        200,
+				},
+			},
+		},
+	}
+	sc := &config.SessionContextConfig{
+		AutoRotate:           boolPtrAC(true),
+		PreExpiryWarmCompact: boolPtrAC(true),
+		MinRotateTokens:      24000,
+		FallbackTTLSec:       300,
+	}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-5"}}, sc)
+	timers := newFakeHubTimerFactory()
+	h.setAfterFunc(timers.afterFunc)
+
+	_, err := h.HandleInput(context.Background(), "coder", "turn 1", SendOptions{Source: "web"})
+	tbFailIf(t, err != nil, "turn 1 failed: %v", err)
+	tm := timers.waitArmed(t)
+	tbFailIf(t, tm.isStopped(), "timer should be active before disabling setting")
+
+	err = h.SetSessionContextConfig(&config.SessionContextConfig{PreExpiryWarmCompact: boolPtrAC(false)})
+	tbFailIf(t, err != nil, "SetSessionContextConfig failed: %v", err)
+	tbFailIf(t, !tm.isStopped(), "disabling preExpiryWarmCompact must immediately cancel armed timers")
+
+	// Turning it off must also emit pre_expiry_warm_cancelled(settings_disabled).
+	entries := h.DiagLogs().Query(diaglog.QueryFilter{Category: "cache", Limit: 50}).Entries
+	var sawCancelled bool
+	for _, e := range entries {
+		if e.Message == "pre_expiry_warm_cancelled" && e.Fields["reason"] == "settings_disabled" && e.Fields["bot"] == "coder" {
+			sawCancelled = true
+			break
+		}
+	}
+	tbFailIf(t, !sawCancelled, "expected pre_expiry_warm_cancelled with reason=settings_disabled, got %+v", entries)
+
+	// Next turn with preExpiryWarmCompact=false must not arm a timer.
+	_, err = h.HandleInput(context.Background(), "coder", "turn 2", SendOptions{Source: "web"})
+	tbFailIf(t, err != nil, "turn 2 failed: %v", err)
+	tbGotEq(t, timers.count(), 1, "expected no new timer armed when preExpiryWarmCompact=false, got %d")
+}
+
+func TestCacheDiagLogsColdTurnsAndPreExpiryWarmLifecycle(t *testing.T) {
+	t.Parallel()
+	compactDone := make(chan struct{})
+	th := &cacheTestHarness{
+		kind:              "claude",
+		nativeAutoCompact: true,
+		nextSpecs: []cacheTestTurnSpec{
+			{
+				provider: "anthropic",
+				model:    "claude-sonnet-4-5",
+				text:     "turn 1 reply",
+				usage: harness.Usage{
+					ContextUsedTokens:   60000,
+					ContextWindowTokens: 200000,
+					InputTokens:         60000,
+					OutputTokens:        200,
+				},
+			},
+			{
+				provider: "anthropic",
+				model:    "claude-sonnet-4-5",
+				text:     "compacted",
+				usage: harness.Usage{
+					ContextUsedTokens:   18000,
+					ContextWindowTokens: 200000,
+					InputTokens:         1000,
+					CacheReadTokens:     59000,
+					FirstStep:           &harness.StepUsage{InputTokens: 1000, CacheReadTokens: 59000},
+					OutputTokens:        200,
+				},
+				onRun: func(harness.RunOptions) {
+					close(compactDone)
+				},
+			},
+			{
+				provider: "anthropic",
+				model:    "claude-sonnet-4-5",
+				text:     "turn 2 cold after ttl",
+				usage: harness.Usage{
+					ContextUsedTokens:   45000,
+					ContextWindowTokens: 200000,
+					InputTokens:         45000,
+					CacheReadTokens:     0,
+					FirstStep:           &harness.StepUsage{InputTokens: 45000, CacheReadTokens: 0},
+					OutputTokens:        200,
+				},
+			},
+			{
+				provider: "anthropic",
+				model:    "claude-sonnet-4-5",
+				text:     "turn 3",
+				usage: harness.Usage{
+					ContextUsedTokens:   50000,
+					ContextWindowTokens: 200000,
+					InputTokens:         5000,
+					CacheReadTokens:     45000,
+					FirstStep:           &harness.StepUsage{InputTokens: 5000, CacheReadTokens: 45000},
+					OutputTokens:        200,
+				},
+			},
+		},
+	}
+	sc := &config.SessionContextConfig{
+		AutoRotate:           boolPtrAC(true),
+		PreExpiryWarmCompact: boolPtrAC(true),
+		MinRotateTokens:      24000,
+		FallbackTTLSec:       300,
+	}
+	h, clock, clockMu := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-5"}}, sc)
+	timers := newFakeHubTimerFactory()
+	h.setAfterFunc(timers.afterFunc)
+	subID, evCh := h.Subscribe()
+	defer h.Unsubscribe(subID)
+
+	// Turn 1: cold_turn(new_session) + pre_expiry_warm_armed.
+	_, err := h.HandleInput(context.Background(), "coder", "turn 1", SendOptions{Source: "web"})
+	tbFailIf(t, err != nil, "turn 1 failed: %v", err)
+	tm1 := timers.waitArmed(t)
+
+	// Advance to T+225s and fire -> pre_expiry_warm_fired + pre_expiry_warm_completed(warm_hit=true).
+	clockMu.Lock()
+	*clock = clock.Add(225 * time.Second)
+	clockMu.Unlock()
+	tm1.fire()
+	select {
+	case <-compactDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for warm compact")
+	}
+	waitForBotIdleViaEvents(t, h, "coder", evCh, 2, th)
+
+	// Turn 2 after 400s idle with 0 cache reads -> cold_turn(provider_ttl_expired, warn) + pre_expiry_warm_skipped(cooldown).
+	// Disable auto-rotate temporarily so Turn 2 doesn't rotate away before classifying provider_ttl_expired.
+	tbFailIf(t, h.SetSessionContextConfig(&config.SessionContextConfig{AutoRotate: boolPtrAC(false)}) != nil, "disable autoRotate failed")
+	clockMu.Lock()
+	*clock = clock.Add(400 * time.Second)
+	clockMu.Unlock()
+	_, err = h.HandleInput(context.Background(), "coder", "turn 2", SendOptions{Source: "web"})
+	tbFailIf(t, err != nil, "turn 2 failed: %v", err)
+
+	// Re-enable auto-rotate and clear cooldown by simulating 4 turns on Turn 3 -> arms timer, then fire past TTL -> pre_expiry_warm_skipped(ttl_missed).
+	tbFailIf(t, h.SetSessionContextConfig(&config.SessionContextConfig{AutoRotate: boolPtrAC(true)}) != nil, "re-enable autoRotate failed")
+	h.lanesMu.RLock()
+	lane := h.lanes["coder"]
+	h.lanesMu.RUnlock()
+	lane.compactMu.Lock()
+	lane.lastCompactTurn = 0
+	lane.lastCompactAfterTokens = 0
+	lane.compactMu.Unlock()
+	if sess, ok := h.store.Get("coder"); ok {
+		_ = h.store.RecordHarnessCompactOutcome("session", sess.ID, "claude", 0, "", 0, false, false)
+	}
+	_, err = h.HandleInput(context.Background(), "coder", "turn 3", SendOptions{Source: "web"})
+	tbFailIf(t, err != nil, "turn 3 failed: %v", err)
+	tm2 := timers.waitArmed(t)
+	clockMu.Lock()
+	*clock = clock.Add(320 * time.Second)
+	clockMu.Unlock()
+	tm2.fire()
+
+	entries := h.DiagLogs().Query(diaglog.QueryFilter{Category: "cache", Limit: 100}).Entries
+	var sawNewSession, sawProviderTTL, sawArmed, sawFired, sawCompleted, sawSkippedTTL bool
+	for _, e := range entries {
+		switch e.Message {
+		case "cold_turn":
+			if e.Fields["reason"] == "new_session" && e.Level == "info" {
+				sawNewSession = true
+			}
+			if e.Fields["reason"] == "provider_ttl_expired" && e.Level == "warn" {
+				sawProviderTTL = true
+			}
+		case "pre_expiry_warm_armed":
+			if e.Level == "info" && e.Fields["ttl_sec"] == "300" && e.Fields["context_tokens"] != "" {
+				sawArmed = true
+			}
+		case "pre_expiry_warm_fired":
+			if e.Level == "info" && e.Fields["bot"] == "coder" {
+				sawFired = true
+			}
+		case "pre_expiry_warm_completed":
+			if e.Level == "info" && e.Fields["warm_hit"] == "true" && e.Fields["reason"] == "ok" {
+				sawCompleted = true
+			}
+		case "pre_expiry_warm_skipped":
+			if e.Level == "warn" && e.Fields["reason"] == "ttl_missed" {
+				sawSkippedTTL = true
+			}
+		}
+	}
+	tbFailIf(t, !sawNewSession, "missing cold_turn(new_session) in cache diaglog: %+v", entries)
+	tbFailIf(t, !sawProviderTTL, "missing cold_turn(provider_ttl_expired) in cache diaglog: %+v", entries)
+	tbFailIf(t, !sawArmed, "missing pre_expiry_warm_armed in cache diaglog: %+v", entries)
+	tbFailIf(t, !sawFired, "missing pre_expiry_warm_fired in cache diaglog: %+v", entries)
+	tbFailIf(t, !sawCompleted, "missing pre_expiry_warm_completed in cache diaglog: %+v", entries)
+	tbFailIf(t, !sawSkippedTTL, "missing pre_expiry_warm_skipped(ttl_missed) in cache diaglog: %+v", entries)
+}
+
+func TestPreExpiryWarmHarnessesDefaultRegistry(t *testing.T) {
+	t.Parallel()
+	var nilHub *Hub
+	got := nilHub.PreExpiryWarmHarnesses()
+	set := map[string]bool{}
+	for _, k := range got {
+		set[k] = true
+	}
+	tbFailIf(t, !set["claude"] || !set["opencode"] || !set["pi"], "expected claude, opencode, pi in PreExpiryWarmHarnesses, got %+v", got)
+	tbFailIf(t, set["codex"] || set["dsh"] || set["grok"] || set["agy"], "expected non-deterministic/non-compactable harnesses excluded, got %+v", got)
 }

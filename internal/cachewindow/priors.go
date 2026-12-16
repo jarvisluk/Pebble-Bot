@@ -46,6 +46,10 @@ func HasDeterministicTTL(target Target) bool {
 	return CacheModeForTarget(target) == CacheModeExplicit
 }
 
+func IsMultiProviderDefault(target Target) bool {
+	return target.Provider == defaultProvider
+}
+
 func LookupPrior(target Target) PriorSpec {
 	h, p, m := cleanToken(target.Harness), cleanToken(target.Provider), cleanToken(target.Model)
 	if h == "" && p == "" && m == "" {

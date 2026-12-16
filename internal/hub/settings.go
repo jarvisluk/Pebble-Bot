@@ -175,7 +175,11 @@ func (h *Hub) SetDefaultHarness(harness string) error {
 		if lane := h.lanes[b.ID]; lane != nil {
 			lane.bot.Harness = b.Harness
 			if lane.bot.Model = b.Model; b.Harness != prevHarness || b.Model != prevModel {
-				lane.cancelPreExpiryWarmTimer()
+				reason := "model_changed"
+				if b.Harness != prevHarness {
+					reason = "harness_changed"
+				}
+				h.cancelPreExpiryWarmTimer(lane, reason)
 				lane.sessionGen.Add(1)
 				changedSnaps = append(changedSnaps, h.snapshotLaneLocked(lane))
 			}
@@ -305,7 +309,7 @@ func (h *Hub) SetDefaultModels(defaultModel string, perHarness map[string]string
 			b.Model = h.cfg.DefaultModelFor(b.Harness)
 			if lane := h.lanes[b.ID]; lane != nil {
 				if lane.bot.Model = b.Model; b.Model != prevModel {
-					lane.cancelPreExpiryWarmTimer()
+					h.cancelPreExpiryWarmTimer(lane, "model_changed")
 					lane.sessionGen.Add(1)
 					changedSnaps = append(changedSnaps, h.snapshotLaneLocked(lane))
 				}
@@ -479,7 +483,7 @@ func (h *Hub) SessionContextConfig() *config.SessionContextConfig {
 	h.lanesMu.RLock()
 	sc := h.cfg.SessionContext
 	h.lanesMu.RUnlock()
-	autoRotate, recent, showStats, explicitWindow := sc.IsAutoRotate(), sc.EffectiveRecentMessages(), sc.ShouldShowContextStats(), 0
+	autoRotate, preExpiryWarm, recent, showStats, explicitWindow := sc.IsAutoRotate(), sc.IsPreExpiryWarmCompact(), sc.EffectiveRecentMessages(), sc.ShouldShowContextStats(), 0
 	if sc != nil && sc.HasExplicitContextWindow() {
 		explicitWindow = sc.ContextWindowTokens
 	}
@@ -499,7 +503,7 @@ func (h *Hub) SessionContextConfig() *config.SessionContextConfig {
 			}
 		}
 	}
-	return &config.SessionContextConfig{AutoRotate: &autoRotate, HarnessAutoRotate: harnessAutoRotate, RecentMessages: &recent, MinRotateTokens: sc.EffectiveMinRotateTokens(), SeedMaxChars: sc.EffectiveSeedMaxChars(), FallbackTTLSec: sc.EffectiveFallbackTTLSec(), HarnessDefaultTTLSec: harnessTTL, ShowContextStats: &showStats, ContextWindowTokens: explicitWindow, AutoCompactThresholdPct: sc.EffectiveAutoCompactThresholdPct()}
+	return &config.SessionContextConfig{AutoRotate: &autoRotate, HarnessAutoRotate: harnessAutoRotate, PreExpiryWarmCompact: &preExpiryWarm, PreExpiryWarmHarnesses: h.PreExpiryWarmHarnesses(), RecentMessages: &recent, MinRotateTokens: sc.EffectiveMinRotateTokens(), SeedMaxChars: sc.EffectiveSeedMaxChars(), FallbackTTLSec: sc.EffectiveFallbackTTLSec(), HarnessDefaultTTLSec: harnessTTL, ShowContextStats: &showStats, ContextWindowTokens: explicitWindow, AutoCompactThresholdPct: sc.EffectiveAutoCompactThresholdPct()}
 }
 func (h *Hub) SetSessionContextConfig(patch *config.SessionContextConfig) error {
 	if patch == nil {
@@ -521,12 +525,19 @@ func (h *Hub) SetSessionContextConfig(patch *config.SessionContextConfig) error 
 	}
 	h.cfg.SessionContext = merged
 	snaps := make([]botLaneSnapshot, 0, len(h.order))
+	var cancelLanes []*botLane
 	for _, id := range h.order {
 		if lane := h.lanes[id]; lane != nil {
+			if !lane.bot.EffectiveSessionContext(h.cfg).IsPreExpiryWarmCompact() {
+				cancelLanes = append(cancelLanes, lane)
+			}
 			snaps = append(snaps, h.snapshotLaneLocked(lane))
 		}
 	}
 	h.lanesMu.Unlock()
+	for _, lane := range cancelLanes {
+		h.cancelPreExpiryWarmTimer(lane, "settings_disabled")
+	}
 	for _, snap := range snaps {
 		st := h.buildBotStatus(snap)
 		h.broadcast(Event{Type: "bot_status", BotID: st.ID, Payload: st})

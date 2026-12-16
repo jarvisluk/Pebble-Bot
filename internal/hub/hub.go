@@ -638,6 +638,7 @@ func (h *Hub) Close() {
 	}
 	h.lanesMu.RUnlock()
 	for _, lane := range lanes {
+		h.cancelPreExpiryWarmTimer(lane, "hub_shutdown")
 		lane.beginStop(errTurnHubShutdown)
 	}
 	h.cancelAllIsolated()

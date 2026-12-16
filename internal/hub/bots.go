@@ -1068,7 +1068,7 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 	h.InvalidateBotCommandsCache(botID)
 	var st BotStatus
 	if harnessChanged {
-		lane.cancelPreExpiryWarmTimer()
+		h.cancelPreExpiryWarmTimer(lane, "harness_changed")
 		if bot.Harness == "claude" {
 			_ = config.EnsureWorkspaceSkill(&bot)
 		}
@@ -1085,7 +1085,7 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 		}
 		st, _ = h.statusOne(botID)
 	} else if modelChanged {
-		lane.cancelPreExpiryWarmTimer()
+		h.cancelPreExpiryWarmTimer(lane, "model_changed")
 		lane.sessionGen.Add(1)
 		if h.store != nil {
 			_ = h.store.InvalidateActiveSessionModelContext(botID)
@@ -1093,6 +1093,9 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 		h.InvalidateBotStatusCache(botID)
 		st, _ = h.statusOne(botID)
 	} else {
+		if (upd.SessionContext != nil || upd.ClearSessionContext) && !snap.effectiveSC.IsPreExpiryWarmCompact() {
+			h.cancelPreExpiryWarmTimer(lane, "settings_disabled")
+		}
 		st = h.buildBotStatus(snap)
 	}
 	if harnessChanged || permChanged {
@@ -1117,14 +1120,19 @@ func cloneSessionContextConfig(sc *config.SessionContextConfig) *config.SessionC
 	if sc == nil {
 		return nil
 	}
-	if sc.AutoRotate == nil && len(sc.HarnessAutoRotate) == 0 && sc.RecentMessages == nil && sc.ShowContextStats == nil && sc.MinRotateTokens == 0 && sc.SeedMaxChars == 0 && sc.FallbackTTLSec == 0 && len(sc.HarnessDefaultTTLSec) == 0 && sc.ContextWindowTokens == 0 && sc.AutoCompactThresholdPct == 0 {
+	if sc.AutoRotate == nil && len(sc.HarnessAutoRotate) == 0 && sc.PreExpiryWarmCompact == nil && sc.RecentMessages == nil && sc.ShowContextStats == nil && sc.MinRotateTokens == 0 && sc.SeedMaxChars == 0 && sc.FallbackTTLSec == 0 && len(sc.HarnessDefaultTTLSec) == 0 && sc.ContextWindowTokens == 0 && sc.AutoCompactThresholdPct == 0 {
 		return nil
 	}
 	cp := *sc
 	cp.ClearContextWindow, cp.ClearHarnessDefaultTTL, cp.ClearHarnessAutoRotate = false, false, false
+	cp.PreExpiryWarmHarnesses = nil
 	if sc.AutoRotate != nil {
 		v := *sc.AutoRotate
 		cp.AutoRotate = &v
+	}
+	if sc.PreExpiryWarmCompact != nil {
+		v := *sc.PreExpiryWarmCompact
+		cp.PreExpiryWarmCompact = &v
 	}
 	if len(sc.HarnessAutoRotate) > 0 {
 		cloned := make(map[string]bool, len(sc.HarnessAutoRotate))
