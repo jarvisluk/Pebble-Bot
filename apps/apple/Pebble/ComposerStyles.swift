@@ -72,7 +72,15 @@ extension View {
 }
 #if os(macOS)
 private struct MacComposerCardSurfaceModifier: ViewModifier {
-    @Environment(\.palette) private var p; var onCard: Bool = false; func body(content: Content) -> some View { let shape = RoundedRectangle(cornerRadius: 24, style: .continuous); let floatFill = p.float; content.background(onCard ? p.s1 : floatFill, in: shape).shadow(color: .black.opacity(p.dark ? 0.28 : 0.08), radius: 10, y: 3) }
+    @Environment(\.palette) private var p; var onCard: Bool = false
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+        if #available(macOS 26.0, *) {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content.background(p.float, in: shape).shadow(color: .black.opacity(p.dark ? 0.28 : 0.08), radius: 10, y: 3)
+        }
+    }
 }
 private struct MacComposerInlineIconButtonStyle: ButtonStyle {
     @Environment(\.palette) private var p; @Environment(\.isEnabled) private var isEnabled; @State private var hovering = false; var onCard: Bool = false; func makeBody(configuration: Configuration) -> some View { let hoverFill = onCard ? p.s2 : p.s1; let pressFill = onCard ? p.s3 : p.s2; configuration.label.frame(width: composerInlineActionSize, height: composerInlineActionSize).foregroundStyle(isEnabled ? p.text : p.mute).background(Circle().fill(configuration.isPressed ? pressFill : (hovering ? hoverFill : .clear))).contentShape(Circle()).onHover { hovering = $0 } }

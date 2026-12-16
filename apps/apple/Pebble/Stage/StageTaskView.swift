@@ -114,7 +114,7 @@ struct StageTaskView: View {
         return stamps
     }
     var body: some View {
-        let t = task; let running = t.map { isSubBotRunning($0.status) } ?? false; let cardFill = inWideStage ? p.s1 : p.card; let displayName = t.map { subBotLabel($0) } ?? taskId; let liveTool = running ? hub.taskLiveChannel(taskId).activeTool : ""; let diffCount = diff?.files.count ?? 0; let items = streamItems
+        let t = task; let running = t.map { isSubBotRunning($0.status) } ?? false; let cardFill = p.card; let displayName = t.map { subBotLabel($0) } ?? taskId; let liveTool = running ? hub.taskLiveChannel(taskId).activeTool : ""; let diffCount = diff?.files.count ?? 0; let items = streamItems
         VStack(spacing: 0) {
             let identityView = HStack(spacing: 10) {
                 BotAvatar(id: avatarSeed, size: 28, color: parentColorHex, busy: running, subBot: true)
@@ -439,7 +439,7 @@ struct StageTaskView: View {
                     expandResetTask?.cancel()
                     expandResetTask = nil; isExpandingHistory = false
                 }
-                .hubFloatingComposerBar(fadeColor: inWideStage ? p.card : p.page) {
+                .hubFloatingComposerBar(fadeColor: p.page) {
                     let canCompose = t?.canAcceptMessages == true; let showErrBanner = !err.isEmpty
                     if showErrBanner || canCompose {
                         VStack(spacing: 6) {
@@ -506,7 +506,7 @@ struct StageTaskView: View {
                     }
                 }
             }
-        }.frame(maxWidth: .infinity, maxHeight: .infinity).background(inWideStage ? p.card : p.page).hubDropAttachments(isTargeted: $stageDropTargeted) { urls in
+        }.frame(maxWidth: .infinity, maxHeight: .infinity).background(p.page).hubDropAttachments(isTargeted: $stageDropTargeted) { urls in
             guard task?.canAcceptMessages == true else { return }; let seq = (pendingDrop?.seq ?? 0) + 1; pendingDrop = (seq, urls)
         }
         .overlay {

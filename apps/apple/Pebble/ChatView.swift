@@ -132,9 +132,7 @@ struct ChatView: View {
             .overlay {
                 if chatDropTargeted { Text(hub.t("dropFilesHint")).font(AppFont.font(.body, weight: .medium)).foregroundStyle(pal.accent).padding(.horizontal, 14).padding(.vertical, 8).background(p.card, in: Capsule()).overlay(Capsule().stroke(pal.accent, lineWidth: 1.5)).allowsHitTesting(false) }
             }
-            .background {
-                if inDesktopSidebar { p.card.ignoresSafeArea() } else { p.page.ignoresSafeArea() }
-            }.hubMarkdownFileLinks(botId: botId)
+            .hubSplitColumnSurface(inGlassColumn: inDesktopSidebar && !compactSheetSidebar, fallback: p.page).hubMarkdownFileLinks(botId: botId)
             .sheet(item: $previewMedia) { media in MediaPreviewSheet(media: media) }
             .sheet(item: $selectTextMessage) { msg in
                 MessageSelectTextSheet(message: msg, botName: name, onQuote: { selected in replyingTo = makeMessageReplyTarget(msg: msg, botName: name, hub: hub, quote: selected) }, onDismiss: { selectTextMessage = nil })
@@ -287,7 +285,7 @@ struct ChatView: View {
             }
             .controlSize(platformControlSize)
             if isExpanded, !reason.isEmpty { Text(reason).font(AppFont.font(.secondary)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).padding(.leading, 22).padding(.bottom, 2) }
-        }.padding(.horizontal, 16).padding(.vertical, 6).background(p.card)
+        }.padding(.horizontal, 16).padding(.vertical, 6).background((inDesktopSidebar && !compact) ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(p.card))
     }
     private func bannerRow<L: View, A: View>(label: L, @ViewBuilder actions: () -> A) -> some View {
         ViewThatFits(in: .horizontal) {
@@ -302,7 +300,7 @@ struct ChatView: View {
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
         .controlSize(platformControlSize)
-        .padding(.horizontal, 16).padding(.vertical, 8).background(p.card)
+        .padding(.horizontal, 16).padding(.vertical, 8).background((inDesktopSidebar && !compact) ? AnyShapeStyle(.regularMaterial) : AnyShapeStyle(p.card))
     }
     private func openBotDesktop() {
         let toTarget: String
@@ -351,7 +349,7 @@ struct ChatView: View {
         }
     }
     @ViewBuilder private func thread(_ pal: (accent: Color, text: Color, soft: Color)) -> some View {
-        let snapshot = timelineSnapshot; let allEntries = snapshot.entries; let composerFade = inDesktopSidebar ? p.card : p.page; let hasQueued = (bot?.queued ?? 0) > 0 || !(bot?.queuedItems?.isEmpty ?? true) || bot?.queueHeld == true
+        let snapshot = timelineSnapshot; let allEntries = snapshot.entries; let composerFade: Color? = (inDesktopSidebar && !compact) ? nil : p.page; let hasQueued = (bot?.queued ?? 0) > 0 || !(bot?.queuedItems?.isEmpty ?? true) || bot?.queueHeld == true
         if allEntries.isEmpty && bot?.isBusy != true && bot?.isCompacting != true && !hasQueued && botQuestions.isEmpty && botSecrets.isEmpty && sendErr.isEmpty {
             GeometryReader { geo in
                 let viewportWidth = geo.size.width
@@ -374,7 +372,7 @@ struct ChatView: View {
             }
         }
     }
-    private func threadScrollBody(beforeRows: [CachedTimelineRow], afterRows: [CachedTimelineRow], totalRowCount: Int, hasHiddenEarlier: Bool, suppressedTaskIds: Set<String>, pal: (accent: Color, text: Color, soft: Color), composerFade: Color, proxy: ScrollViewProxy) -> some View {
+    private func threadScrollBody(beforeRows: [CachedTimelineRow], afterRows: [CachedTimelineRow], totalRowCount: Int, hasHiddenEarlier: Bool, suppressedTaskIds: Set<String>, pal: (accent: Color, text: Color, soft: Color), composerFade: Color?, proxy: ScrollViewProxy) -> some View {
         let standaloneLiveTasks = trailingLiveStandaloneTasks(excluding: suppressedTaskIds)
         let runCodeAction: RunCodeBlockHandler? = hub.supports("stage.terminal") ? RunCodeBlockHandler(id: "chat:\(botId)") { code in
             Task {
