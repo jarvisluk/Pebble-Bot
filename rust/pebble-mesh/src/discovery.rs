@@ -81,6 +81,41 @@ fn is_link_local_ipv6(ip: IpAddr) -> bool {
     }
 }
 
+/// Excluded virtual/tunnel/loopback interface prefixes that must never be used for
+/// LAN mDNS advertisement (matching Go commit `31bfcc05`).
+const EXCLUDED_LAN_INTERFACE_PREFIXES: &[&str] = &[
+    "utun",
+    "tailscale",
+    "wg",
+    "docker",
+    "tun",
+    "tap",
+    "lo",
+    "awdl",
+    "llw",
+    "bridge",
+];
+
+/// Returns `true` if `iface_name` is a virtual, tunnel, loopback, or Apple AWDL/bridge
+/// interface that should be excluded from LAN mDNS discovery advertisement.
+pub fn is_excluded_lan_interface(iface_name: &str) -> bool {
+    let lower = iface_name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return true;
+    }
+    EXCLUDED_LAN_INTERFACE_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
+/// Returns `true` if `ip` is an RFC 1918 private LAN IPv4 address suitable for LAN
+/// mDNS advertisement (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`).
+/// Excludes loopback, link-local, CGNAT (`100.64.0.0/10`), multicast, broadcast,
+/// unspecified, and public addresses.
+pub fn is_lan_advertise_ipv4(ip: Ipv4Addr) -> bool {
+    ip.is_private()
+}
+
 /// Computes the 6-digit Short Authentication String (`"123 456"`) matching Go `ComputeSASCode`.
 pub fn compute_sas_code(inviter_peer_id: &str, joiner_peer_id: &str, nonce: &str) -> String {
     let mut hasher = Blake2bVar::new(32).expect("valid blake2b output size");
@@ -667,5 +702,52 @@ mod tests {
         let ll_v6: IpAddr = "fe80::1".parse().unwrap();
         let peers = parse_mdns_response_packet(&pkt, Some(ll_v6)).unwrap();
         assert!(peers[0].addrs.is_empty());
+    }
+
+    #[test]
+    fn lan_interface_and_rfc1918_ipv4_filters() {
+        for excluded in [
+            "utun0",
+            "utun4",
+            "tailscale0",
+            "wg0",
+            "docker0",
+            "tun0",
+            "tap0",
+            "lo0",
+            "lo",
+            "awdl0",
+            "llw0",
+            "bridge0",
+            "BRIDGE100",
+            "",
+        ] {
+            assert!(
+                is_excluded_lan_interface(excluded),
+                "{excluded:?} should be excluded"
+            );
+        }
+        for allowed in ["en0", "en1", "eth0", "wlan0", "wlp2s0"] {
+            assert!(
+                !is_excluded_lan_interface(allowed),
+                "{allowed:?} should be allowed"
+            );
+        }
+
+        // RFC 1918 private ranges accepted
+        assert!(is_lan_advertise_ipv4(Ipv4Addr::new(10, 0, 0, 1)));
+        assert!(is_lan_advertise_ipv4(Ipv4Addr::new(172, 16, 0, 1)));
+        assert!(is_lan_advertise_ipv4(Ipv4Addr::new(172, 31, 255, 254)));
+        assert!(is_lan_advertise_ipv4(Ipv4Addr::new(192, 168, 1, 42)));
+
+        // Non-RFC1918 ranges rejected (CGNAT/Tailscale, loopback, link-local, public, multicast)
+        assert!(!is_lan_advertise_ipv4(Ipv4Addr::new(100, 64, 0, 1)));
+        assert!(!is_lan_advertise_ipv4(Ipv4Addr::new(127, 0, 0, 1)));
+        assert!(!is_lan_advertise_ipv4(Ipv4Addr::new(169, 254, 1, 1)));
+        assert!(!is_lan_advertise_ipv4(Ipv4Addr::new(172, 15, 0, 1)));
+        assert!(!is_lan_advertise_ipv4(Ipv4Addr::new(172, 32, 0, 1)));
+        assert!(!is_lan_advertise_ipv4(Ipv4Addr::new(8, 8, 8, 8)));
+        assert!(!is_lan_advertise_ipv4(Ipv4Addr::new(224, 0, 0, 251)));
+        assert!(!is_lan_advertise_ipv4(Ipv4Addr::UNSPECIFIED));
     }
 }

@@ -1,3 +1,7 @@
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::time::{Duration, Instant};
+
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
@@ -19,6 +23,9 @@ pub const RELAY_HEADER_DELIVER_SIZE: usize = 1 + 32;
 pub const RELAY_AUTH_TIMESTAMP_SIZE: usize = 8;
 pub const RELAY_AUTH_TAG_SIZE: usize = 16;
 pub const RELAY_AUTH_MAX_CLOCK_SKEW: i64 = 60;
+pub const DEFAULT_RELAY_PEER_TTL: Duration = Duration::from_secs(120);
+pub const DEFAULT_RELAY_MAX_PEERS: usize = 4096;
+pub const DEFAULT_RELAY_MAX_PPS: u32 = 10_000;
 
 /// Computes the 16-byte truncated HMAC-SHA256 authentication tag matching Go `computeRelayAuthTag`.
 pub fn compute_relay_auth_tag(key: &[u8], body: &[u8]) -> [u8; RELAY_AUTH_TAG_SIZE] {
@@ -189,27 +196,30 @@ pub fn decode_relay_packet(
             Ok(RelayPacket::RegisterAck { peer: src })
         }
         RELAY_TYPE_REGISTER_AUTH => {
+            let Some(key) = auth_key else {
+                return Err(MeshError::InvalidRelayPacket(
+                    "authenticated register_auth rejected when relay auth is disabled".into(),
+                ));
+            };
             let body_end = RELAY_HEADER_REGISTER_SIZE + RELAY_AUTH_TIMESTAMP_SIZE;
             if raw.len() != body_end + RELAY_AUTH_TAG_SIZE {
                 return Err(MeshError::InvalidRelayPacket(
                     "invalid register_auth length".into(),
                 ));
             }
-            if let Some(key) = auth_key {
-                let expected = compute_relay_auth_tag(key, &raw[..body_end]);
-                if !bool::from(raw[body_end..].ct_eq(&expected)) {
-                    return Err(MeshError::InvalidRelayPacket(
-                        "register_auth HMAC mismatch".into(),
-                    ));
-                }
-                if !is_valid_relay_auth_timestamp(
-                    &raw[RELAY_HEADER_REGISTER_SIZE..body_end],
-                    now_unix,
-                ) {
-                    return Err(MeshError::InvalidRelayPacket(
-                        "register_auth timestamp skew".into(),
-                    ));
-                }
+            let expected = compute_relay_auth_tag(key, &raw[..body_end]);
+            if !bool::from(raw[body_end..].ct_eq(&expected)) {
+                return Err(MeshError::InvalidRelayPacket(
+                    "register_auth HMAC mismatch".into(),
+                ));
+            }
+            if !is_valid_relay_auth_timestamp(
+                &raw[RELAY_HEADER_REGISTER_SIZE..body_end],
+                now_unix,
+            ) {
+                return Err(MeshError::InvalidRelayPacket(
+                    "register_auth timestamp skew".into(),
+                ));
             }
             let ts = u64::from_be_bytes(
                 raw[RELAY_HEADER_REGISTER_SIZE..body_end]
@@ -245,6 +255,11 @@ pub fn decode_relay_packet(
             }
         }
         RELAY_TYPE_FORWARD_AUTH => {
+            let Some(key) = auth_key else {
+                return Err(MeshError::InvalidRelayPacket(
+                    "authenticated forward_auth rejected when relay auth is disabled".into(),
+                ));
+            };
             let header_end = RELAY_HEADER_FORWARD_SIZE + RELAY_AUTH_TIMESTAMP_SIZE;
             if raw.len() <= header_end + RELAY_AUTH_TAG_SIZE {
                 return Err(MeshError::InvalidRelayPacket(
@@ -252,21 +267,19 @@ pub fn decode_relay_packet(
                 ));
             }
             let body_end = raw.len() - RELAY_AUTH_TAG_SIZE;
-            if let Some(key) = auth_key {
-                let expected = compute_relay_auth_tag(key, &raw[..body_end]);
-                if !bool::from(raw[body_end..].ct_eq(&expected)) {
-                    return Err(MeshError::InvalidRelayPacket(
-                        "forward_auth HMAC mismatch".into(),
-                    ));
-                }
-                if !is_valid_relay_auth_timestamp(
-                    &raw[RELAY_HEADER_FORWARD_SIZE..header_end],
-                    now_unix,
-                ) {
-                    return Err(MeshError::InvalidRelayPacket(
-                        "forward_auth timestamp skew".into(),
-                    ));
-                }
+            let expected = compute_relay_auth_tag(key, &raw[..body_end]);
+            if !bool::from(raw[body_end..].ct_eq(&expected)) {
+                return Err(MeshError::InvalidRelayPacket(
+                    "forward_auth HMAC mismatch".into(),
+                ));
+            }
+            if !is_valid_relay_auth_timestamp(
+                &raw[RELAY_HEADER_FORWARD_SIZE..header_end],
+                now_unix,
+            ) {
+                return Err(MeshError::InvalidRelayPacket(
+                    "forward_auth timestamp skew".into(),
+                ));
             }
             let dst = PeerId::from_public_key_bytes(&raw[33..65])?;
             let ts = u64::from_be_bytes(
@@ -284,6 +297,161 @@ pub fn decode_relay_packet(
         other => Err(MeshError::InvalidRelayPacket(format!(
             "unknown relay packet type 0x{other:02x}"
         ))),
+    }
+}
+
+#[derive(Clone, Debug)]
+struct TokenBucket {
+    tokens: f64,
+    last_refill: Instant,
+}
+
+/// Lightweight per-IP token-bucket rate limiter for UDP relay ingress protection.
+#[derive(Debug)]
+pub struct RelayRateLimiter {
+    rate_per_sec: f64,
+    burst: f64,
+    max_entries: usize,
+    stale_after: Duration,
+    buckets: HashMap<IpAddr, TokenBucket>,
+}
+
+impl RelayRateLimiter {
+    pub fn new(rate_per_sec: u32, burst: u32) -> Self {
+        let rate = rate_per_sec.max(1) as f64;
+        let cap = burst.max(1) as f64;
+        Self {
+            rate_per_sec: rate,
+            burst: cap,
+            max_entries: DEFAULT_RELAY_MAX_PEERS,
+            stale_after: Duration::from_secs(60),
+            buckets: HashMap::new(),
+        }
+    }
+
+    pub fn allow(&mut self, ip: IpAddr) -> bool {
+        self.allow_at(ip, Instant::now())
+    }
+
+    pub fn allow_at(&mut self, ip: IpAddr, now: Instant) -> bool {
+        if !self.buckets.contains_key(&ip) && self.buckets.len() >= self.max_entries {
+            self.purge_stale(now);
+            if self.buckets.len() >= self.max_entries {
+                return false;
+            }
+        }
+        let bucket = self.buckets.entry(ip).or_insert(TokenBucket {
+            tokens: self.burst,
+            last_refill: now,
+        });
+        let elapsed = now.saturating_duration_since(bucket.last_refill).as_secs_f64();
+        if elapsed > 0.0 {
+            bucket.tokens = (bucket.tokens + elapsed * self.rate_per_sec).min(self.burst);
+            bucket.last_refill = now;
+        }
+        if bucket.tokens >= 1.0 {
+            bucket.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn purge_stale(&mut self, now: Instant) -> usize {
+        let before = self.buckets.len();
+        self.buckets
+            .retain(|_, b| now.saturating_duration_since(b.last_refill) < self.stale_after);
+        before - self.buckets.len()
+    }
+
+    pub fn len(&self) -> usize {
+        self.buckets.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.buckets.is_empty()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RelayPeerEntry {
+    addr: SocketAddr,
+    last_seen: Instant,
+}
+
+/// Bounded peer registration table with TTL expiration matching Go `udpRelayServer`.
+#[derive(Debug)]
+pub struct RelayPeerTable {
+    peer_ttl: Duration,
+    max_peers: usize,
+    peers: HashMap<PeerId, RelayPeerEntry>,
+}
+
+impl RelayPeerTable {
+    pub fn new(peer_ttl: Duration, max_peers: usize) -> Self {
+        Self {
+            peer_ttl: if peer_ttl.is_zero() {
+                DEFAULT_RELAY_PEER_TTL
+            } else {
+                peer_ttl
+            },
+            max_peers: if max_peers == 0 {
+                DEFAULT_RELAY_MAX_PEERS
+            } else {
+                max_peers
+            },
+            peers: HashMap::new(),
+        }
+    }
+
+    /// Inserts or refreshes a peer's UDP address. Returns `false` if the table is at capacity
+    /// even after purging expired entries.
+    pub fn upsert(&mut self, peer: PeerId, addr: SocketAddr, now: Instant) -> bool {
+        if peer.is_zero() {
+            return false;
+        }
+        let needs_slot = match self.peers.get(&peer) {
+            None => true,
+            Some(entry) => now.saturating_duration_since(entry.last_seen) > self.peer_ttl,
+        };
+        if needs_slot && self.peers.len() >= self.max_peers {
+            self.purge_expired(now);
+            if !self.peers.contains_key(&peer) && self.peers.len() >= self.max_peers {
+                return false;
+            }
+        }
+        self.peers.insert(
+            peer,
+            RelayPeerEntry {
+                addr,
+                last_seen: now,
+            },
+        );
+        true
+    }
+
+    /// Looks up an active (non-expired) peer's UDP address.
+    pub fn lookup(&self, peer: PeerId, now: Instant) -> Option<SocketAddr> {
+        let entry = self.peers.get(&peer)?;
+        if now.saturating_duration_since(entry.last_seen) > self.peer_ttl {
+            return None;
+        }
+        Some(entry.addr)
+    }
+
+    pub fn purge_expired(&mut self, now: Instant) -> usize {
+        let before = self.peers.len();
+        self.peers
+            .retain(|_, e| now.saturating_duration_since(e.last_seen) <= self.peer_ttl);
+        before - self.peers.len()
+    }
+
+    pub fn len(&self) -> usize {
+        self.peers.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.peers.is_empty()
     }
 }
 
@@ -368,5 +536,54 @@ mod tests {
         // Overflow-safe timestamp check with extreme negative now_unix
         let ts_bytes = (i64::MAX as u64).to_be_bytes();
         assert!(!is_valid_relay_auth_timestamp(&ts_bytes, i64::MIN));
+    }
+
+    #[test]
+    fn auth_packets_fail_closed_when_auth_key_is_none() {
+        let a = Identity::generate().unwrap().peer_id();
+        let b = Identity::generate().unwrap().peer_id();
+        let now = 1_700_000_000i64;
+        let key = b"relay-secret";
+
+        let reg_auth = encode_register_auth_packet(a, now as u64, key);
+        assert!(
+            decode_relay_packet(&reg_auth, None, now, false).is_err(),
+            "0x03 REGISTER_AUTH must fail closed when auth_key is None"
+        );
+
+        let fwd_auth = encode_forward_auth_packet(a, b, now as u64, b"payload", key);
+        assert!(
+            decode_relay_packet(&fwd_auth, None, now, false).is_err(),
+            "0x04 FORWARD_AUTH must fail closed when auth_key is None"
+        );
+    }
+
+    #[test]
+    fn relay_rate_limiter_and_peer_ttl_table() {
+        let ip: IpAddr = "192.168.1.10".parse().unwrap();
+        let t0 = Instant::now();
+        let mut limiter = RelayRateLimiter::new(10, 3);
+        assert!(limiter.allow_at(ip, t0));
+        assert!(limiter.allow_at(ip, t0));
+        assert!(limiter.allow_at(ip, t0));
+        assert!(!limiter.allow_at(ip, t0), "burst exhausted");
+        // After 100ms at 10 pps, 1 token refills
+        assert!(limiter.allow_at(ip, t0 + Duration::from_millis(100)));
+        assert!(!limiter.allow_at(ip, t0 + Duration::from_millis(100)));
+
+        let p1 = Identity::generate().unwrap().peer_id();
+        let p2 = Identity::generate().unwrap().peer_id();
+        let a1: SocketAddr = "127.0.0.1:4001".parse().unwrap();
+        let a2: SocketAddr = "127.0.0.1:4002".parse().unwrap();
+        let mut table = RelayPeerTable::new(Duration::from_secs(30), 1);
+        assert!(table.upsert(p1, a1, t0));
+        assert_eq!(table.lookup(p1, t0), Some(a1));
+        // Capacity 1 reached while p1 is active
+        assert!(!table.upsert(p2, a2, t0 + Duration::from_secs(10)));
+        // Once p1 expires, p2 can be admitted
+        let t_expired = t0 + Duration::from_secs(31);
+        assert_eq!(table.lookup(p1, t_expired), None);
+        assert!(table.upsert(p2, a2, t_expired));
+        assert_eq!(table.lookup(p2, t_expired), Some(a2));
     }
 }

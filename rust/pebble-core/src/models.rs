@@ -65,6 +65,8 @@ pub struct ChatMessage {
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
     pub role: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
@@ -105,6 +107,77 @@ pub struct ChatMessage {
 impl ChatMessage {
     pub fn body(&self) -> &str {
         self.text.as_deref().unwrap_or("")
+    }
+
+    /// Merges non-None fields from `patch` into `self` without clobbering existing fields
+    /// omitted in a partial `MessageUpdated` event.
+    pub fn merge_from(&mut self, patch: ChatMessage) {
+        if patch.bot_id.is_some() {
+            self.bot_id = patch.bot_id;
+        }
+        if patch.session_id.is_some() {
+            self.session_id = patch.session_id;
+        }
+        if patch.turn.is_some() {
+            self.turn = patch.turn;
+        }
+        if patch.turn_id.is_some() {
+            self.turn_id = patch.turn_id;
+        }
+        if !patch.role.is_empty() {
+            self.role = patch.role;
+        }
+        if patch.from.is_some() {
+            self.from = patch.from;
+        }
+        if patch.to.is_some() {
+            self.to = patch.to;
+        }
+        if patch.text.is_some() {
+            self.text = patch.text;
+        }
+        if patch.media.is_some() {
+            self.media = patch.media;
+        }
+        if patch.reply_to.is_some() {
+            self.reply_to = patch.reply_to;
+        }
+        if patch.created_at.is_some() {
+            self.created_at = patch.created_at;
+        }
+        if patch.tools.is_some() {
+            self.tools = patch.tools;
+        }
+        if patch.duration_ms.is_some() {
+            self.duration_ms = patch.duration_ms;
+        }
+        if patch.cost_usd.is_some() {
+            self.cost_usd = patch.cost_usd;
+        }
+        if patch.output_tokens.is_some() {
+            self.output_tokens = patch.output_tokens;
+        }
+        if patch.context_tokens.is_some() {
+            self.context_tokens = patch.context_tokens;
+        }
+        if patch.cache_read_tokens.is_some() {
+            self.cache_read_tokens = patch.cache_read_tokens;
+        }
+        if patch.cache_write_tokens.is_some() {
+            self.cache_write_tokens = patch.cache_write_tokens;
+        }
+        if patch.cache_hit_rate.is_some() {
+            self.cache_hit_rate = patch.cache_hit_rate;
+        }
+        if patch.steered.is_some() {
+            self.steered = patch.steered;
+        }
+        if patch.bot_read_at.is_some() {
+            self.bot_read_at = patch.bot_read_at;
+        }
+        if patch.origin_host.is_some() {
+            self.origin_host = patch.origin_host;
+        }
     }
 }
 
@@ -368,11 +441,16 @@ pub enum ConnectionState {
 #[serde(rename_all = "camelCase")]
 pub struct TurnChunkPayload {
     pub bot_id: String,
+    #[serde(default)]
     pub chunk: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub segment_seq: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finalized: Option<bool>,
 }
 
 /// Sync merged notification payload.

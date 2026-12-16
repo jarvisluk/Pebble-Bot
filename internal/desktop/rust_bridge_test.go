@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -67,9 +68,14 @@ func locateOrBuildDesktopDaemon(t *testing.T) string {
 	return bin
 }
 
-func startDesktopDaemon(t *testing.T, ctx context.Context, bin, sockPath string) (*exec.Cmd, <-chan error, *lockedBuffer) {
+func startDesktopDaemon(t *testing.T, ctx context.Context, bin, sockPath string) (*exec.Cmd, <-chan error, *lockedBuffer, string) {
 	t.Helper()
+	token, err := GenerateDesktopAuthToken()
+	if err != nil {
+		t.Fatalf("GenerateDesktopAuthToken: %v", err)
+	}
 	cmd := exec.CommandContext(ctx, bin, "--socket", sockPath)
+	cmd.Env = append(os.Environ(), desktopAuthTokenEnv+"="+token)
 	stderr := &lockedBuffer{}
 	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
@@ -90,14 +96,14 @@ func startDesktopDaemon(t *testing.T, ctx context.Context, bin, sockPath string)
 		conn, err := net.DialTimeout("unix", sockPath, 100*time.Millisecond)
 		if err == nil {
 			_ = conn.Close()
-			return cmd, waitCh, stderr
+			return cmd, waitCh, stderr, token
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
 	_ = cmd.Process.Kill()
 	<-waitCh
 	t.Fatalf("timed out waiting for unix socket %s (stderr=%s)", sockPath, stderr.String())
-	return nil, nil, nil
+	return nil, nil, nil, ""
 }
 
 func shortTempDir(t *testing.T) string {
@@ -110,7 +116,7 @@ func shortTempDir(t *testing.T) string {
 	return dir
 }
 
-func TestRustBridge(t *testing.T) {
+func TestRustDesktopBridgeEndToEnd(t *testing.T) {
 	bin := locateOrBuildDesktopDaemon(t)
 	tmpDir := shortTempDir(t)
 	sockPath := filepath.Join(tmpDir, "run", "d.sock")
@@ -118,7 +124,7 @@ func TestRustBridge(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	cmd, waitCh, stderr := startDesktopDaemon(t, ctx, bin, sockPath)
+	cmd, waitCh, stderr, token := startDesktopDaemon(t, ctx, bin, sockPath)
 	cleanedUp := false
 	defer func() {
 		if !cleanedUp && cmd.Process != nil {
@@ -139,9 +145,9 @@ func TestRustBridge(t *testing.T) {
 		t.Fatalf("expected socket perm 0600, got %04o", perm)
 	}
 
-	client, err := DialRustDesktop(ctx, sockPath)
+	client, err := DialRustDesktopWithToken(ctx, sockPath, token)
 	if err != nil {
-		t.Fatalf("DialRustDesktop: %v (stderr=%s)", err, stderr.String())
+		t.Fatalf("DialRustDesktopWithToken: %v (stderr=%s)", err, stderr.String())
 	}
 	defer client.Close()
 
@@ -180,25 +186,34 @@ func TestRustBridge(t *testing.T) {
 	}
 	t.Logf("IdleSeconds ok: %.3fs", idleSecs)
 
-	// 4. QoSStep (congestion backoff + PLI cooldown)
+	// 4. QoSStep (frame #1 IDR exemption + congestion backoff + PLI cooldown)
+	writeInit := 450.0
 	writeSlow := 900.0
+	initBytes := uint32(90_000)
+	frameBytes := uint32(40_000)
 	q1, err := client.QoSStep(ctx, RustQoSStepRequest{
+		SessionID:       "viewer-main",
 		Reset:           true,
 		Transport:       "wan",
 		RequestedPreset: "auto",
 		MaxViewportDim:  1920,
 		NowMs:           1_000,
+		WriteMs:         &writeInit,
+		FrameBytes:      &initBytes,
+		IsKeyframe:      true,
 		PLIRequested:    true,
 	})
 	if err != nil {
 		t.Fatalf("QoSStep init: %v", err)
 	}
-	if !q1.RequestKeyframe || q1.BitrateKbps != 8000 {
-		t.Fatalf("unexpected initial QoS state: %+v", q1)
+	if !q1.RequestKeyframe || q1.BitrateKbps != 8000 || q1.BitrateChanged {
+		t.Fatalf("unexpected initial QoS state (frame #1 slow IDR should be exempt): %+v", q1)
 	}
 	q2, err := client.QoSStep(ctx, RustQoSStepRequest{
+		SessionID:    "viewer-main",
 		NowMs:        2_600,
 		WriteMs:      &writeSlow,
+		FrameBytes:   &frameBytes,
 		PLIRequested: true,
 	})
 	if err != nil {
@@ -211,7 +226,7 @@ func TestRustBridge(t *testing.T) {
 		t.Fatalf("expected PLI to be suppressed during cooldown, got %+v", q2)
 	}
 
-	// 5. InjectHID dry-run validation
+	// 5. InjectHID dry-run validation (mouse_move, scroll, text_utf8)
 	x, y := 240.0, 180.0
 	hidRes, err := client.InjectHID(ctx, RustInjectHIDRequest{
 		Kind:   "mouse_move",
@@ -225,11 +240,29 @@ func TestRustBridge(t *testing.T) {
 	if !hidRes.DryRun || !hidRes.Validated || hidRes.Injected {
 		t.Fatalf("unexpected dry_run HID result: %+v", hidRes)
 	}
+	dx, dy := int32(-10), int32(40)
+	scrollRes, err := client.InjectHID(ctx, RustInjectHIDRequest{
+		Kind:   "scroll",
+		DX:     &dx,
+		DY:     &dy,
+		DryRun: true,
+	})
+	if err != nil || !scrollRes.Validated {
+		t.Fatalf("InjectHID scroll dry_run failed: res=%+v err=%v", scrollRes, err)
+	}
+	textRes, err := client.InjectHID(ctx, RustInjectHIDRequest{
+		Kind:   "text_utf8",
+		Text:   "hello\nworld\t😀",
+		DryRun: true,
+	})
+	if err != nil || !textRes.Validated {
+		t.Fatalf("InjectHID text_utf8 dry_run failed: res=%+v err=%v", textRes, err)
+	}
 
-	// 6. FragmentNALU + Byte-for-Byte Wire Parity against Go's v2_wire.go
+	// 6. Binary PBV1 FragmentNALU + Byte-for-Byte Wire Parity against Go's v2_wire.go
 	sps := []byte{0x67, 0x64, 0x00, 0x28, 0xAC}
 	pps := []byte{0x68, 0xCE, 0x38, 0x80}
-	idr := make([]byte, 120)
+	idr := make([]byte, 500)
 	idr[0] = 0x65
 	for i := 1; i < len(idr); i++ {
 		idr[i] = byte((i*7 + 3) & 0xFF)
@@ -251,7 +284,7 @@ func TestRustBridge(t *testing.T) {
 	annexB.Write(nonIDR)
 
 	const (
-		mtu      = 86
+		mtu      = 256
 		epoch    = uint16(9)
 		baseSeq  = uint32(42)
 		ptsUs    = uint64(1734321000123456)
@@ -278,11 +311,7 @@ func TestRustBridge(t *testing.T) {
 		EmitConfig: true,
 	})
 	if err != nil {
-		t.Fatalf("FragmentNALU: %v", err)
-	}
-
-	if len(fragRes.Nalus) != 4 {
-		t.Fatalf("expected 4 parsed NALUs, got %d", len(fragRes.Nalus))
+		t.Fatalf("FragmentNALU (PBV1): %v", err)
 	}
 	if len(fragRes.Packets) != 5 {
 		t.Fatalf("expected 5 wire packets, got %d", len(fragRes.Packets))
@@ -381,15 +410,15 @@ func TestRustBridge(t *testing.T) {
 	}
 }
 
-func TestRustBridgeConcurrentAndProtocolSafety(t *testing.T) {
+func TestRustDesktopAuthAndSecurity(t *testing.T) {
 	bin := locateOrBuildDesktopDaemon(t)
 	tmpDir := shortTempDir(t)
-	sockPath := filepath.Join(tmpDir, "c.sock")
+	sockPath := filepath.Join(tmpDir, "sec.sock")
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	cmd, waitCh, stderr := startDesktopDaemon(t, ctx, bin, sockPath)
+	cmd, waitCh, stderr, token := startDesktopDaemon(t, ctx, bin, sockPath)
 	cleanedUp := false
 	defer func() {
 		if !cleanedUp && cmd.Process != nil {
@@ -398,26 +427,138 @@ func TestRustBridgeConcurrentAndProtocolSafety(t *testing.T) {
 		}
 	}()
 
-	client, err := DialRustDesktop(ctx, sockPath)
+	// Unauthenticated client (wrong token) must be rejected on both JSON-RPC and binary PBV1
+	badClient, err := DialRustDesktopWithToken(ctx, sockPath, "definitely-wrong-token")
 	if err != nil {
-		t.Fatalf("DialRustDesktop: %v (stderr=%s)", err, stderr.String())
+		t.Fatalf("DialRustDesktopWithToken(bad): %v (stderr=%s)", err, stderr.String())
+	}
+	defer badClient.Close()
+
+	if _, err := badClient.Ping(ctx); err == nil || !strings.Contains(err.Error(), "unauthorized") {
+		t.Fatalf("expected unauthorized error on Ping with wrong token, got %v", err)
+	}
+	if err := badClient.Shutdown(ctx); err == nil || !strings.Contains(err.Error(), "unauthorized") {
+		t.Fatalf("expected unauthorized error on Shutdown with wrong token, got %v", err)
+	}
+	if _, err := badClient.FragmentNALU(ctx, RustFragmentNALURequest{
+		AnnexB: []byte{0, 0, 0, 1, 0x65, 0x88, 0x84},
+		Epoch:  1,
+		Seq:    1,
+	}); err == nil || !strings.Contains(err.Error(), "unauthorized") {
+		t.Fatalf("expected unauthorized error on PBV1 FragmentNALU with wrong token, got %v", err)
+	}
+
+	// Valid token still works cleanly
+	goodClient, err := DialRustDesktopWithToken(ctx, sockPath, token)
+	if err != nil {
+		t.Fatalf("DialRustDesktopWithToken(good): %v", err)
+	}
+	defer goodClient.Close()
+
+	if _, err := goodClient.Ping(ctx); err != nil {
+		t.Fatalf("Ping with valid token failed: %v", err)
+	}
+	// Tiny MTU (37) must be rejected cleanly by pebble-desktopd without OOM amplification
+	if _, err := goodClient.FragmentNALU(ctx, RustFragmentNALURequest{
+		AnnexB: []byte{0, 0, 0, 1, 0x65, 0x88, 0x84},
+		MTU:    37,
+		Epoch:  1,
+		Seq:    1,
+	}); err == nil || !strings.Contains(err.Error(), "invalid MTU") {
+		t.Fatalf("expected invalid MTU error for mtu=37, got %v", err)
+	}
+	if err := goodClient.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown with valid token failed: %v", err)
+	}
+	select {
+	case err := <-waitCh:
+		cleanedUp = true
+		if err != nil {
+			t.Fatalf("daemon exit error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for daemon exit")
+	}
+}
+
+func TestRustDesktopConcurrentDualChannelAndProtocolSafety(t *testing.T) {
+	bin := locateOrBuildDesktopDaemon(t)
+	tmpDir := shortTempDir(t)
+	sockPath := filepath.Join(tmpDir, "c.sock")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	cmd, waitCh, stderr, token := startDesktopDaemon(t, ctx, bin, sockPath)
+	cleanedUp := false
+	defer func() {
+		if !cleanedUp && cmd.Process != nil {
+			_ = cmd.Process.Kill()
+			<-waitCh
+		}
+	}()
+
+	client, err := DialRustDesktopWithToken(ctx, sockPath, token)
+	if err != nil {
+		t.Fatalf("DialRustDesktopWithToken: %v (stderr=%s)", err, stderr.String())
 	}
 	defer client.Close()
 
-	// Concurrent RPCs across goroutines under -race
+	// Build a large synthetic IDR frame (~256KB) to hammer the binary PBV1 video channel
+	// concurrently with control-plane HID/Ping/QoS calls under -race.
+	bigIDR := make([]byte, 256*1024)
+	copy(bigIDR[:5], []byte{0x00, 0x00, 0x00, 0x01, 0x65})
+	bigIDR[5] = 0x88
+	for i := 6; i < len(bigIDR); i++ {
+		bigIDR[i] = byte(i & 0xFF)
+	}
+
 	var wg sync.WaitGroup
-	errCh := make(chan error, 24)
-	for g := 0; g < 8; g++ {
+	errCh := make(chan error, 48)
+	// Control-plane goroutines
+	for g := 0; g < 6; g++ {
 		wg.Add(1)
-		go func(id int) {
+		go func() {
 			defer wg.Done()
-			for i := 0; i < 3; i++ {
+			x, y := 100.0, 200.0
+			for i := 0; i < 4; i++ {
 				if _, err := client.Ping(ctx); err != nil {
 					errCh <- err
 					return
 				}
-				if _, err := client.IdleSeconds(ctx); err != nil {
+				if _, err := client.InjectHID(ctx, RustInjectHIDRequest{
+					Kind:   "mouse_move",
+					X:      &x,
+					Y:      &y,
+					DryRun: true,
+				}); err != nil {
 					errCh <- err
+					return
+				}
+			}
+		}()
+	}
+	// Video-plane goroutines (PBV1 binary channel)
+	for g := 0; g < 3; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 4; i++ {
+				res, err := client.FragmentNALU(ctx, RustFragmentNALURequest{
+					AnnexB:   bigIDR,
+					MTU:      1200,
+					Epoch:    1,
+					Seq:      uint32(id*100 + i + 1),
+					Width:    1920,
+					Height:   1080,
+					AVCCMode: true,
+				})
+				if err != nil {
+					errCh <- err
+					return
+				}
+				if len(res.Packets) == 0 {
+					errCh <- context.DeadlineExceeded
 					return
 				}
 			}
@@ -426,14 +567,14 @@ func TestRustBridgeConcurrentAndProtocolSafety(t *testing.T) {
 	wg.Wait()
 	close(errCh)
 	for err := range errCh {
-		t.Fatalf("concurrent RPC error: %v", err)
+		t.Fatalf("concurrent dual-channel RPC error: %v", err)
 	}
 
 	// Verify ID-mismatch closes the client so a desynchronized stream is never reused
 	c1, c2 := net.Pipe()
 	badClient := &RustDesktopClient{
-		conn:   c1,
-		reader: bufio.NewReader(c1),
+		controlConn:   c1,
+		controlReader: bufio.NewReader(c1),
 	}
 	go func() {
 		defer c2.Close()
@@ -453,8 +594,8 @@ func TestRustBridgeConcurrentAndProtocolSafety(t *testing.T) {
 	b1, b2 := net.Pipe()
 	defer b2.Close()
 	blockedClient := &RustDesktopClient{
-		conn:   b1,
-		reader: bufio.NewReader(b1),
+		controlConn:   b1,
+		controlReader: bufio.NewReader(b1),
 	}
 	go func() {
 		buf := make([]byte, 256)

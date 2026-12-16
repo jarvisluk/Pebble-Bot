@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/sha512"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/csv"
 	"encoding/hex"
@@ -245,8 +246,8 @@ func OpenArchive(raw []byte, passphrase string, kr *Keyring) (ArchivePayload, er
 		if af.Plain == nil {
 			return ArchivePayload{}, ErrInvalidArchive
 		}
-		if af.Signature != nil && strings.TrimSpace(af.PayloadSHA512) == "" {
-			return ArchivePayload{}, fmt.Errorf("%w: signed plain archive missing payloadSha512", ErrInvalidArchive)
+		if strings.TrimSpace(af.PayloadSHA512) == "" {
+			return ArchivePayload{}, fmt.Errorf("%w: plain archive missing payloadSha512", ErrInvalidArchive)
 		}
 		if plainBytes, err = json.Marshal(*af.Plain); err != nil {
 			return ArchivePayload{}, fmt.Errorf("%w: %v", ErrInvalidArchive, err)
@@ -255,7 +256,13 @@ func OpenArchive(raw []byte, passphrase string, kr *Keyring) (ArchivePayload, er
 		return ArchivePayload{}, fmt.Errorf("%w: unsupported mode %q", ErrInvalidArchive, af.Mode)
 	}
 	if af.PayloadSHA512 != "" {
-		if sum := sha512.Sum512(plainBytes); !strings.EqualFold(hex.EncodeToString(sum[:]), af.PayloadSHA512) {
+		matched := sha512MatchesHex(plainBytes, af.PayloadSHA512)
+		if !matched && af.Mode == ExportModePlain && af.Plain != nil {
+			if unescapedBytes, uErr := marshalJSONNoEscapeHTML(*af.Plain); uErr == nil {
+				matched = sha512MatchesHex(unescapedBytes, af.PayloadSHA512)
+			}
+		}
+		if !matched {
 			return ArchivePayload{}, fmt.Errorf("%w: SHA-512 integrity check failed", ErrInvalidArchive)
 		}
 	}
@@ -267,6 +274,29 @@ func OpenArchive(raw []byte, passphrase string, kr *Keyring) (ArchivePayload, er
 }
 func archiveTranscript(af ArchiveFile) []byte {
 	return []byte(af.Magic + "|" + af.Suite + "|" + af.Mode + "|" + af.ExportedAt + "|" + af.PayloadSHA512)
+}
+
+func marshalJSONNoEscapeHTML(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	b := buf.Bytes()
+	if len(b) > 0 && b[len(b)-1] == '\n' {
+		b = b[:len(b)-1]
+	}
+	return b, nil
+}
+
+func sha512MatchesHex(data []byte, expectedHex string) bool {
+	expected, err := hex.DecodeString(strings.TrimSpace(expectedHex))
+	if err != nil || len(expected) != sha512.Size {
+		return false
+	}
+	sum := sha512.Sum512(data)
+	return subtle.ConstantTimeCompare(sum[:], expected) == 1
 }
 func DetectImportFormat(content, filename string) string {
 	trimmed, lowerName := strings.TrimSpace(content), strings.ToLower(strings.TrimSpace(filename))

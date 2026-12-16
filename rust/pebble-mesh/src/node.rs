@@ -1,6 +1,10 @@
+use std::collections::HashMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
 use std::net::SocketAddr;
-use std::sync::Arc;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use bytes::Bytes;
 use ed25519_dalek::{Signature as EdSignature, Verifier as _};
@@ -17,13 +21,14 @@ use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvi
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{
-    DigitallySignedStruct, DistinguishedName as RustlsDn, Error as TlsError, SignatureScheme,
+    DigitallySignedStruct, DistinguishedName as RustlsDn, Error as TlsError, NamedGroup,
+    SignatureScheme,
 };
 use sha2::{Digest, Sha256};
 use x509_parser::prelude::*;
 use zeroize::Zeroizing;
 
-use crate::datagram::{decode_datagram, encode_datagram, DatagramHeader};
+use crate::datagram::{decode_datagram, decode_datagram_bytes, encode_datagram, DatagramHeader};
 use crate::identity::{
     ClusterManifest, Identity, PeerId, ALPN_PROTOCOL, PQC_ATTEST_DOMAIN, PQC_EKM_LABEL,
     PQ_SIGNATURE_ALGORITHM,
@@ -38,6 +43,17 @@ const OID_ED25519: &str = "1.3.101.112";
 const PQC_AUTH_MAX_MESSAGE_BYTES: usize = 16 * 1024;
 const PQC_AUTH_TIMEOUT: Duration = Duration::from_secs(12);
 const ERR_CODE_PQC_AUTH_FAILED: u32 = 0x401;
+
+/// Ephemeral self-signed certificate validity window (30 days).
+pub const EPHEMERAL_CERT_VALIDITY: Duration = Duration::from_secs(30 * 24 * 3600);
+/// Lead time before certificate expiry when rotation should be triggered (24 hours).
+pub const CERT_ROTATION_LEAD_TIME: Duration = Duration::from_secs(24 * 3600);
+const EPHEMERAL_CERT_BACKDATE: Duration = Duration::from_secs(3600);
+/// Maximum accepted peer certificate validity span (30 days + 2 hours skew tolerance).
+const MAX_PEER_CERT_LIFETIME_SECS: i64 = (30 * 24 + 2) * 3600;
+/// Default filename for persisting the bound QUIC UDP port inside a state directory.
+pub const DEFAULT_UDP_PORT_FILE: &str = "mesh-udp-port";
+const DEFAULT_ENDPOINT_FRESH_TTL: Duration = Duration::from_secs(300);
 
 /// Configuration for a `MeshNode`.
 pub struct MeshNodeConfig {
@@ -126,6 +142,13 @@ impl MeshConnection {
             .map_err(|e| MeshError::Transport(format!("send_datagram: {e}")))
     }
 
+    /// Sends a pre-encoded RFC 9221 QUIC Datagram `Bytes` buffer without extra copying.
+    pub fn send_datagram_bytes(&self, raw: Bytes) -> Result<(), MeshError> {
+        self.conn
+            .send_datagram(raw)
+            .map_err(|e| MeshError::Transport(format!("send_datagram: {e}")))
+    }
+
     /// Receives and decodes the next 12-byte RFC 9221 QUIC Datagram.
     pub async fn recv_datagram(&self) -> Result<(DatagramHeader, Vec<u8>), MeshError> {
         let raw = self
@@ -135,6 +158,21 @@ impl MeshConnection {
             .map_err(|e| MeshError::Transport(format!("read_datagram: {e}")))?;
         let (hdr, payload) = decode_datagram(&raw)?;
         Ok((hdr, payload.to_vec()))
+    }
+
+    /// Zero-copy receive path for the next 12-byte RFC 9221 QUIC Datagram.
+    pub async fn recv_datagram_bytes(&self) -> Result<(DatagramHeader, Bytes), MeshError> {
+        let raw = self
+            .conn
+            .read_datagram()
+            .await
+            .map_err(|e| MeshError::Transport(format!("read_datagram: {e}")))?;
+        decode_datagram_bytes(raw)
+    }
+
+    /// Returns `true` if the underlying QUIC connection has been closed or lost.
+    pub fn is_closed(&self) -> bool {
+        self.conn.close_reason().is_some()
     }
 
     /// Sends a `PEBBLE-PING\n` over `StreamKind::ControlRpc` and verifies `PEBBLE-PONG\n`.
@@ -164,8 +202,8 @@ impl MeshConnection {
     }
 }
 
-/// Pure-Rust QUIC Peer Capability Mesh Node (`quinn` + `rustls` with `aws-lc-rs` PQ `X25519MLKEM768` KEX,
-/// ALPN `pebble-mesh/1`, and mutual `StreamPQCAuth` ML-DSA-65 attestation).
+/// Pure-Rust QUIC Peer Capability Mesh Node (`quinn` + `rustls` with `aws-lc-rs` PQ-only `X25519MLKEM768` KEX,
+/// ALPN `pebble-mesh/1`, and mutual `StreamPQCAuth` ML-DSA-65 attestation with automatic TOFU pinning).
 pub struct MeshNode {
     identity: Identity,
     manifest: Arc<ClusterManifest>,
@@ -173,35 +211,43 @@ pub struct MeshNode {
     alpn: Vec<Vec<u8>>,
     cert_der: CertificateDer<'static>,
     key_pkcs8_der: Zeroizing<Vec<u8>>,
+    cert_not_after: SystemTime,
+    crypto_provider: Arc<CryptoProvider>,
+    transport_config: Arc<TransportConfig>,
+    peer_pq_keys: Arc<RwLock<HashMap<PeerId, Vec<u8>>>>,
+    peers: Arc<RwLock<HashMap<PeerId, MeshConnection>>>,
 }
 
 impl MeshNode {
     /// Binds a QUIC UDP socket and starts listening for mutual-TLS mesh connections.
     pub fn bind(cfg: MeshNodeConfig) -> Result<Self, MeshError> {
-        let (cert_der, key_pkcs8_der) = generate_ephemeral_ed25519_cert(&cfg.identity)?;
-        let provider = pq_crypto_provider();
+        let (cert_der, key_pkcs8_der, cert_not_after) =
+            generate_ephemeral_ed25519_cert(&cfg.identity)?;
+        let crypto_provider = pq_crypto_provider();
+        let transport_config = Arc::new(default_transport_config());
 
         let client_verifier = Arc::new(MeshPeerVerifier {
             expected_peer: None,
             manifest: Arc::clone(&cfg.manifest),
-            provider: Arc::clone(&provider),
+            provider: Arc::clone(&crypto_provider),
         });
 
-        let mut server_tls = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(|e| MeshError::Transport(format!("tls server versions: {e}")))?
-            .with_client_cert_verifier(client_verifier)
-            .with_single_cert(
-                vec![cert_der.clone()],
-                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_pkcs8_der.to_vec())),
-            )
-            .map_err(|e| MeshError::Transport(format!("tls server cert: {e}")))?;
+        let mut server_tls =
+            rustls::ServerConfig::builder_with_provider(Arc::clone(&crypto_provider))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .map_err(|e| MeshError::Transport(format!("tls server versions: {e}")))?
+                .with_client_cert_verifier(client_verifier)
+                .with_single_cert(
+                    vec![cert_der.clone()],
+                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_pkcs8_der.to_vec())),
+                )
+                .map_err(|e| MeshError::Transport(format!("tls server cert: {e}")))?;
         server_tls.alpn_protocols = cfg.alpn.clone();
 
         let quic_server_cfg = QuicServerConfig::try_from(server_tls)
             .map_err(|e| MeshError::Transport(format!("quic server config: {e}")))?;
         let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(quic_server_cfg));
-        server_config.transport_config(Arc::new(default_transport_config()));
+        server_config.transport_config(Arc::clone(&transport_config));
 
         let endpoint = Endpoint::server(server_config, cfg.listen_addr)
             .map_err(|e| MeshError::Transport(format!("bind quic endpoint: {e}")))?;
@@ -213,6 +259,11 @@ impl MeshNode {
             alpn: cfg.alpn,
             cert_der,
             key_pkcs8_der,
+            cert_not_after,
+            crypto_provider,
+            transport_config,
+            peer_pq_keys: Arc::new(RwLock::new(HashMap::new())),
+            peers: Arc::new(RwLock::new(HashMap::new())),
         })
     }
 
@@ -234,14 +285,93 @@ impl MeshNode {
             .map_err(|e| MeshError::Transport(format!("local_addr: {e}")))
     }
 
+    /// Returns the expiry timestamp (`notAfter`) of the node's ephemeral TLS certificate.
+    pub fn cert_not_after(&self) -> SystemTime {
+        self.cert_not_after
+    }
+
+    /// Returns `true` if the node's ephemeral TLS certificate is within 24 hours of expiry.
+    pub fn needs_cert_rotation(&self) -> bool {
+        needs_cert_rotation(self.cert_not_after, SystemTime::now())
+    }
+
+    /// Returns the TOFU-pinned ML-DSA-65 public key bytes for `peer_id`, if recorded.
+    pub fn pinned_peer_pq_key(&self, peer_id: PeerId) -> Option<Vec<u8>> {
+        self.peer_pq_keys
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&peer_id)
+            .cloned()
+    }
+
+    /// Looks up a live pooled connection for `peer_id`, automatically evicting closed/stale connections.
+    pub fn get_peer(&self, peer_id: PeerId) -> Option<MeshConnection> {
+        let mut guard = self.peers.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(conn) = guard.get(&peer_id) {
+            if conn.is_closed() {
+                guard.remove(&peer_id);
+                return None;
+            }
+            return Some(conn.clone());
+        }
+        None
+    }
+
+    /// Registers a live connection in the peer pool, replacing any stale/closed entry.
+    pub fn register_peer(&self, conn: MeshConnection) {
+        let peer_id = conn.peer_id();
+        let mut guard = self.peers.write().unwrap_or_else(|e| e.into_inner());
+        guard.insert(peer_id, conn);
+    }
+
+    /// Evicts all closed/stale QUIC connections from the peer pool and returns the number evicted.
+    pub fn evict_stale_peers(&self) -> usize {
+        let mut guard = self.peers.write().unwrap_or_else(|e| e.into_inner());
+        let before = guard.len();
+        guard.retain(|_, conn| !conn.is_closed());
+        before - guard.len()
+    }
+
+    /// Returns the peer IDs of all currently live (non-closed) pooled connections.
+    pub fn connected_peers(&self) -> Vec<PeerId> {
+        let guard = self.peers.read().unwrap_or_else(|e| e.into_inner());
+        guard
+            .iter()
+            .filter_map(|(&pid, conn)| (!conn.is_closed()).then_some(pid))
+            .collect()
+    }
+
+    fn verify_and_record_peer_pq_key(
+        &self,
+        peer_id: PeerId,
+        presented: &ml_dsa_65::PublicKey,
+    ) -> Result<(), MeshError> {
+        if peer_id.is_zero() {
+            return Err(MeshError::InvalidPeerId("zero peer id".into()));
+        }
+        let presented_bytes = presented.clone().into_bytes().to_vec();
+        let mut guard = self.peer_pq_keys.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = guard.get(&peer_id) {
+            if *existing != presented_bytes {
+                return Err(MeshError::PqcKeyMismatch(format!(
+                    "peer {} presented ML-DSA-65 public key does not match TOFU pinned key",
+                    peer_id.short_string()
+                )));
+            }
+            return Ok(());
+        }
+        guard.insert(peer_id, presented_bytes);
+        Ok(())
+    }
+
     /// Connects to a remote mesh peer over QUIC with mutual Ed25519 TLS 1.3 authentication,
-    /// `X25519MLKEM768` PQ KEX, ALPN `pebble-mesh/1`, and mutual `StreamPQCAuth (0x09)` ML-DSA-65 attestation.
+    /// `X25519MLKEM768` PQ-only KEX, ALPN `pebble-mesh/1`, and mutual `StreamPQCAuth (0x09)` ML-DSA-65 attestation.
     pub async fn connect_peer(
         &self,
         addr: SocketAddr,
         expected_peer: Option<PeerId>,
     ) -> Result<MeshConnection, MeshError> {
-        let provider = pq_crypto_provider();
+        let provider = Arc::clone(&self.crypto_provider);
         let server_verifier = Arc::new(MeshPeerVerifier {
             expected_peer,
             manifest: Arc::clone(&self.manifest),
@@ -263,7 +393,7 @@ impl MeshNode {
         let quic_client_cfg = QuicClientConfig::try_from(client_tls)
             .map_err(|e| MeshError::Transport(format!("quic client config: {e}")))?;
         let mut client_config = quinn::ClientConfig::new(Arc::new(quic_client_cfg));
-        client_config.transport_config(Arc::new(default_transport_config()));
+        client_config.transport_config(Arc::clone(&self.transport_config));
 
         let server_name = match expected_peer {
             Some(pid) if !pid.is_zero() => peer_sni_name(pid),
@@ -277,6 +407,12 @@ impl MeshNode {
         let conn = connecting
             .await
             .map_err(|e| MeshError::Transport(format!("quic handshake failed: {e}")))?;
+
+        if let Err(err) = verify_post_quantum_tls_state(&conn, &self.crypto_provider) {
+            conn.close(ERR_CODE_PQC_AUTH_FAILED.into(), b"post-quantum kex required");
+            return Err(err);
+        }
+
         let peer_id = extract_peer_id_from_connection(&conn)?;
 
         let peer_pq_public = match tokio::time::timeout(
@@ -296,11 +432,18 @@ impl MeshNode {
             }
         };
 
-        Ok(MeshConnection {
+        if let Err(err) = self.verify_and_record_peer_pq_key(peer_id, &peer_pq_public) {
+            conn.close(ERR_CODE_PQC_AUTH_FAILED.into(), b"pqc key mismatch");
+            return Err(err);
+        }
+
+        let mesh_conn = MeshConnection {
             conn,
             peer_id,
             peer_pq_public,
-        })
+        };
+        self.register_peer(mesh_conn.clone());
+        Ok(mesh_conn)
     }
 
     /// Accepts the next inbound QUIC peer connection and completes mutual `StreamPQCAuth (0x09)` attestation.
@@ -313,6 +456,12 @@ impl MeshNode {
         let conn = incoming
             .await
             .map_err(|e| MeshError::Transport(format!("accept handshake failed: {e}")))?;
+
+        if let Err(err) = verify_post_quantum_tls_state(&conn, &self.crypto_provider) {
+            conn.close(ERR_CODE_PQC_AUTH_FAILED.into(), b"post-quantum kex required");
+            return Err(err);
+        }
+
         let peer_id = extract_peer_id_from_connection(&conn)?;
 
         let peer_pq_public = match tokio::time::timeout(
@@ -332,11 +481,18 @@ impl MeshNode {
             }
         };
 
-        Ok(MeshConnection {
+        if let Err(err) = self.verify_and_record_peer_pq_key(peer_id, &peer_pq_public) {
+            conn.close(ERR_CODE_PQC_AUTH_FAILED.into(), b"pqc key mismatch");
+            return Err(err);
+        }
+
+        let mesh_conn = MeshConnection {
             conn,
             peer_id,
             peer_pq_public,
-        })
+        };
+        self.register_peer(mesh_conn.clone());
+        Ok(mesh_conn)
     }
 
     pub fn close(&self) {
@@ -344,24 +500,247 @@ impl MeshNode {
     }
 }
 
-/// Returns the `aws-lc-rs` rustls `CryptoProvider` with `X25519MLKEM768` PQ KEX prioritized first.
+/// Returns `true` if `group` is a post-quantum hybrid or pure PQ key exchange group.
+fn is_post_quantum_named_group(group: NamedGroup) -> bool {
+    matches!(
+        group,
+        NamedGroup::X25519MLKEM768
+            | NamedGroup::secp256r1MLKEM768
+            | NamedGroup::secp384r1MLKEM1024
+            | NamedGroup::MLKEM512
+            | NamedGroup::MLKEM768
+            | NamedGroup::MLKEM1024
+    )
+}
+
+/// Returns the `aws-lc-rs` rustls `CryptoProvider` with ONLY post-quantum hybrid
+/// `X25519MLKEM768` KEX enabled (all classical groups `X25519`, `SECP256R1`, `SECP384R1` stripped).
 fn pq_crypto_provider() -> Arc<CryptoProvider> {
     let mut provider = rustls::crypto::aws_lc_rs::default_provider();
-    let pq_kx = rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768;
-    provider.kx_groups.retain(|g| g.name() != pq_kx.name());
-    provider.kx_groups.insert(0, pq_kx);
+    provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519MLKEM768];
     Arc::new(provider)
+}
+
+/// Post-handshake verification enforcing that the active TLS 1.3 provider and completed
+/// handshake strictly used post-quantum key exchange (fails closed if any classical KEX
+/// group is permitted or handshake state is missing).
+fn verify_post_quantum_tls_state(
+    conn: &Connection,
+    provider: &CryptoProvider,
+) -> Result<(), MeshError> {
+    if provider.kx_groups.is_empty()
+        || !provider
+            .kx_groups
+            .iter()
+            .all(|g| is_post_quantum_named_group(g.name()))
+    {
+        return Err(MeshError::PostQuantumKexRequired(
+            "TLS provider contains non-post-quantum KEX groups".into(),
+        ));
+    }
+    let Some(hd) = conn
+        .handshake_data()
+        .and_then(|d| d.downcast::<quinn::crypto::rustls::HandshakeData>().ok())
+    else {
+        return Err(MeshError::PostQuantumKexRequired(
+            "missing completed TLS 1.3 handshake state".into(),
+        ));
+    };
+    if hd.protocol.is_none() {
+        return Err(MeshError::PostQuantumKexRequired(
+            "missing negotiated ALPN protocol in TLS 1.3 handshake".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Returns `true` if a certificate expiring at `not_after` should be rotated at `now`
+/// (within [`CERT_ROTATION_LEAD_TIME`] = 24 hours before expiry, or already expired).
+pub fn needs_cert_rotation(not_after: SystemTime, now: SystemTime) -> bool {
+    match not_after.duration_since(now) {
+        Ok(remaining) => remaining <= CERT_ROTATION_LEAD_TIME,
+        Err(_) => true,
+    }
 }
 
 fn default_transport_config() -> TransportConfig {
     let mut cfg = TransportConfig::default();
-    cfg.datagram_receive_buffer_size(Some(64 * 1024));
-    cfg.datagram_send_buffer_size(64 * 1024);
+    cfg.datagram_receive_buffer_size(Some(2 * 1024 * 1024));
+    cfg.datagram_send_buffer_size(2 * 1024 * 1024);
+    cfg.receive_window((32 * 1024 * 1024u32).into());
+    cfg.stream_receive_window((16 * 1024 * 1024u32).into());
+    cfg.max_concurrent_bidi_streams(512u32.into());
+    cfg.max_concurrent_uni_streams(128u32.into());
     cfg.keep_alive_interval(Some(Duration::from_secs(15)));
     if let Ok(timeout) = IdleTimeout::try_from(Duration::from_secs(60)) {
         cfg.max_idle_timeout(Some(timeout));
     }
     cfg
+}
+
+/// Atomically saves a bound QUIC UDP port to `state_dir/mesh-udp-port` using an
+/// exclusively created (`O_CREAT|O_EXCL`) random temp file, `sync_all()`, and `rename()`.
+pub fn save_udp_port(state_dir: &Path, port: u16) -> Result<(), MeshError> {
+    if port == 0 {
+        return Err(MeshError::Transport("cannot persist UDP port 0".into()));
+    }
+    fs::create_dir_all(state_dir)?;
+    let path = state_dir.join(DEFAULT_UDP_PORT_FILE);
+    let nonce: u64 = rand::Rng::gen(&mut rand::rngs::OsRng);
+    let tmp = PathBuf::from(format!(
+        "{}.{}.{nonce:016x}.tmp",
+        path.display(),
+        std::process::id()
+    ));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&tmp)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = f.set_permissions(fs::Permissions::from_mode(0o600)) {
+            drop(f);
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+    }
+    if let Err(e) = writeln!(f, "{port}").and_then(|_| f.sync_all()) {
+        drop(f);
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    drop(f);
+    if let Err(e) = fs::rename(&tmp, &path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+/// Loads a previously persisted QUIC UDP port from `state_dir/mesh-udp-port`, or saves
+/// and returns `fallback_port` when no valid persisted port exists.
+pub fn load_or_save_udp_port(state_dir: &Path, fallback_port: u16) -> Result<u16, MeshError> {
+    let path = state_dir.join(DEFAULT_UDP_PORT_FILE);
+    if let Ok(raw) = fs::read_to_string(&path) {
+        if let Ok(port) = raw.trim().parse::<u16>() {
+            if port > 0 {
+                return Ok(port);
+            }
+        }
+    }
+    if fallback_port > 0 {
+        save_udp_port(state_dir, fallback_port)?;
+    }
+    Ok(fallback_port)
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PeerEndpointEntry {
+    addr: SocketAddr,
+    is_hint: bool,
+    updated_at: Instant,
+}
+
+/// Priority-aware peer endpoint book ensuring stale lower-priority discovery hints
+/// never overwrite fresh authoritative peer endpoints.
+#[derive(Debug)]
+pub struct PeerEndpointBook {
+    fresh_ttl: Duration,
+    entries: HashMap<PeerId, PeerEndpointEntry>,
+}
+
+impl Default for PeerEndpointBook {
+    fn default() -> Self {
+        Self::new(DEFAULT_ENDPOINT_FRESH_TTL)
+    }
+}
+
+impl PeerEndpointBook {
+    pub fn new(fresh_ttl: Duration) -> Self {
+        Self {
+            fresh_ttl: if fresh_ttl.is_zero() {
+                DEFAULT_ENDPOINT_FRESH_TTL
+            } else {
+                fresh_ttl
+            },
+            entries: HashMap::new(),
+        }
+    }
+
+    /// Records an authoritative/direct endpoint for `peer` (always overwrites hints and older entries).
+    pub fn add_peer(&mut self, peer: PeerId, addr: SocketAddr) {
+        self.add_peer_at(peer, addr, Instant::now());
+    }
+
+    pub fn add_peer_at(&mut self, peer: PeerId, addr: SocketAddr, now: Instant) {
+        if peer.is_zero() {
+            return;
+        }
+        self.entries.insert(
+            peer,
+            PeerEndpointEntry {
+                addr,
+                is_hint: false,
+                updated_at: now,
+            },
+        );
+    }
+
+    /// Records a lower-priority endpoint hint (e.g. from mDNS or gossip).
+    /// Returns `true` if the hint was accepted; returns `false` if a fresh authoritative
+    /// endpoint already exists for `peer` (stale hints never overwrite fresh endpoints).
+    pub fn add_peer_hint(&mut self, peer: PeerId, addr: SocketAddr) -> bool {
+        self.add_peer_hint_at(peer, addr, Instant::now())
+    }
+
+    pub fn add_peer_hint_at(&mut self, peer: PeerId, addr: SocketAddr, now: Instant) -> bool {
+        if peer.is_zero() {
+            return false;
+        }
+        if let Some(existing) = self.entries.get(&peer) {
+            let fresh = now.saturating_duration_since(existing.updated_at) < self.fresh_ttl;
+            if !existing.is_hint && fresh {
+                return false;
+            }
+        }
+        self.entries.insert(
+            peer,
+            PeerEndpointEntry {
+                addr,
+                is_hint: true,
+                updated_at: now,
+            },
+        );
+        true
+    }
+
+    pub fn get(&self, peer: PeerId) -> Option<SocketAddr> {
+        self.entries.get(&peer).map(|e| e.addr)
+    }
+
+    pub fn remove(&mut self, peer: PeerId) -> Option<SocketAddr> {
+        self.entries.remove(&peer).map(|e| e.addr)
+    }
+
+    pub fn prune_stale(&mut self, now: Instant) -> usize {
+        let before = self.entries.len();
+        self.entries
+            .retain(|_, e| now.saturating_duration_since(e.updated_at) < self.fresh_ttl);
+        before - self.entries.len()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
 }
 
 // --- Mutual StreamPQCAuth (0x09) CBOR + ML-DSA-65 Attestation ---
@@ -631,10 +1010,18 @@ fn ed25519_seed_to_pkcs8_der(seed: &[u8; 32]) -> Zeroizing<Vec<u8>> {
     der
 }
 
-/// Generates an ephemeral self-signed Ed25519 X.509 certificate matching Go `newEphemeralCertificateAt`.
+/// Generates an ephemeral self-signed Ed25519 X.509 certificate matching Go `newEphemeralCertificateAt`
+/// with a bounded 30-day validity window (`not_before = now - 1h`, `not_after = now + 30 days`).
 fn generate_ephemeral_ed25519_cert(
     identity: &Identity,
-) -> Result<(CertificateDer<'static>, Zeroizing<Vec<u8>>), MeshError> {
+) -> Result<(CertificateDer<'static>, Zeroizing<Vec<u8>>, SystemTime), MeshError> {
+    generate_ephemeral_ed25519_cert_at(identity, SystemTime::now())
+}
+
+fn generate_ephemeral_ed25519_cert_at(
+    identity: &Identity,
+    now: SystemTime,
+) -> Result<(CertificateDer<'static>, Zeroizing<Vec<u8>>, SystemTime), MeshError> {
     let seed = identity.ed25519_seed();
     let pkcs8_der = ed25519_seed_to_pkcs8_der(&seed);
     let key_pair = KeyPair::from_pkcs8_der_and_sign_algo(
@@ -644,7 +1031,14 @@ fn generate_ephemeral_ed25519_cert(
     .map_err(|e| MeshError::InvalidPeerCertificate(format!("build rcgen Ed25519 keypair: {e}")))?;
 
     let peer_hex = identity.peer_id().to_string();
+    let not_before = now
+        .checked_sub(EPHEMERAL_CERT_BACKDATE)
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    let not_after = now + EPHEMERAL_CERT_VALIDITY;
+
     let mut params = CertificateParams::default();
+    params.not_before = not_before.into();
+    params.not_after = not_after.into();
     let mut dn = DistinguishedName::new();
     dn.push(DnType::CommonName, peer_hex);
     params.distinguished_name = dn;
@@ -665,7 +1059,7 @@ fn generate_ephemeral_ed25519_cert(
     let cert = params
         .self_signed(&key_pair)
         .map_err(|e| MeshError::InvalidPeerCertificate(format!("self-sign cert: {e}")))?;
-    Ok((cert.der().clone(), pkcs8_der))
+    Ok((cert.der().clone(), pkcs8_der, not_after))
 }
 
 fn verify_peer_cert_der(
@@ -680,6 +1074,17 @@ fn verify_peer_cert_der(
         return Err(TlsError::InvalidCertificate(
             rustls::CertificateError::Expired,
         ));
+    }
+
+    let not_before = cert.validity().not_before.timestamp();
+    let not_after = cert.validity().not_after.timestamp();
+    match not_after.checked_sub(not_before) {
+        Some(span) if (0..=MAX_PEER_CERT_LIFETIME_SECS).contains(&span) => {}
+        _ => {
+            return Err(TlsError::InvalidCertificate(
+                rustls::CertificateError::BadEncoding,
+            ));
+        }
     }
 
     let spki = cert.public_key();
@@ -748,11 +1153,16 @@ impl ServerCertVerifier for MeshPeerVerifier {
     fn verify_server_cert(
         &self,
         end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
+        intermediates: &[CertificateDer<'_>],
         _server_name: &ServerName<'_>,
         _ocsp_response: &[u8],
         _now: UnixTime,
     ) -> Result<ServerCertVerified, TlsError> {
+        if !intermediates.is_empty() {
+            return Err(TlsError::InvalidCertificate(
+                rustls::CertificateError::BadEncoding,
+            ));
+        }
         verify_peer_cert_der(end_entity, self.expected_peer, &self.manifest)?;
         Ok(ServerCertVerified::assertion())
     }
@@ -800,9 +1210,14 @@ impl ClientCertVerifier for MeshPeerVerifier {
     fn verify_client_cert(
         &self,
         end_entity: &CertificateDer<'_>,
-        _intermediates: &[CertificateDer<'_>],
+        intermediates: &[CertificateDer<'_>],
         _now: UnixTime,
     ) -> Result<ClientCertVerified, TlsError> {
+        if !intermediates.is_empty() {
+            return Err(TlsError::InvalidCertificate(
+                rustls::CertificateError::BadEncoding,
+            ));
+        }
         verify_peer_cert_der(end_entity, self.expected_peer, &self.manifest)?;
         Ok(ClientCertVerified::assertion())
     }
@@ -1082,5 +1497,430 @@ mod tests {
 
         client.close();
         server_task.await.unwrap();
+    }
+
+    fn classical_only_crypto_provider() -> Arc<CryptoProvider> {
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider.kx_groups = vec![rustls::crypto::aws_lc_rs::kx_group::X25519];
+        Arc::new(provider)
+    }
+
+    #[test]
+    fn pq_crypto_provider_strips_all_classical_kex_groups() {
+        let provider = pq_crypto_provider();
+        assert_eq!(provider.kx_groups.len(), 1);
+        assert_eq!(provider.kx_groups[0].name(), NamedGroup::X25519MLKEM768);
+        assert!(provider
+            .kx_groups
+            .iter()
+            .all(|g| is_post_quantum_named_group(g.name())));
+        assert!(!is_post_quantum_named_group(NamedGroup::X25519));
+        assert!(!is_post_quantum_named_group(NamedGroup::secp256r1));
+        assert!(!is_post_quantum_named_group(NamedGroup::secp384r1));
+    }
+
+    #[tokio::test]
+    async fn classical_only_client_rejected_by_mesh_node_server() {
+        let server_id = Identity::generate().unwrap();
+        let client_id = Identity::generate().unwrap();
+        let server_peer = server_id.peer_id();
+
+        let server = MeshNode::bind(MeshNodeConfig::new(
+            server_id,
+            "127.0.0.1:0".parse().unwrap(),
+        ))
+        .unwrap();
+        let server_addr = server.local_addr().unwrap();
+
+        let server_task = tokio::spawn(async move {
+            let res = tokio::time::timeout(Duration::from_secs(3), server.accept()).await;
+            match res {
+                Ok(accept_res) => {
+                    assert!(
+                        accept_res.is_err(),
+                        "MeshNode server must reject classical-only X25519 client"
+                    );
+                }
+                Err(_) => {
+                    // Handshake failure at TLS alert level may prevent accept() from completing
+                }
+            }
+            server.close();
+        });
+
+        // Build a classical-only (X25519-only) QUIC client
+        let classical_provider = classical_only_crypto_provider();
+        let (cert_der, key_pkcs8_der, _) = generate_ephemeral_ed25519_cert(&client_id).unwrap();
+        let server_verifier = Arc::new(MeshPeerVerifier {
+            expected_peer: Some(server_peer),
+            manifest: Arc::new(ClusterManifest::default()),
+            provider: Arc::clone(&classical_provider),
+        });
+        let mut client_tls =
+            rustls::ClientConfig::builder_with_provider(Arc::clone(&classical_provider))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .dangerous()
+                .with_custom_certificate_verifier(server_verifier)
+                .with_client_auth_cert(
+                    vec![cert_der],
+                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_pkcs8_der.to_vec())),
+                )
+                .unwrap();
+        client_tls.alpn_protocols = vec![ALPN_PROTOCOL.as_bytes().to_vec()];
+        let quic_client_cfg = QuicClientConfig::try_from(client_tls).unwrap();
+        let client_config = quinn::ClientConfig::new(Arc::new(quic_client_cfg));
+        let client_ep = Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        let connect_res = client_ep
+            .connect_with(client_config, server_addr, &peer_sni_name(server_peer))
+            .unwrap()
+            .await;
+        assert!(
+            connect_res.is_err(),
+            "classical-only X25519 client must be rejected by PQ-only MeshNode server"
+        );
+        client_ep.close(0u32.into(), b"done");
+        server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn classical_only_server_rejected_by_mesh_node_client() {
+        let server_id = Identity::generate().unwrap();
+        let client_id = Identity::generate().unwrap();
+        let server_peer = server_id.peer_id();
+
+        // Build a classical-only (X25519-only) QUIC server
+        let classical_provider = classical_only_crypto_provider();
+        let (cert_der, key_pkcs8_der, _) = generate_ephemeral_ed25519_cert(&server_id).unwrap();
+        let client_verifier = Arc::new(MeshPeerVerifier {
+            expected_peer: None,
+            manifest: Arc::new(ClusterManifest::default()),
+            provider: Arc::clone(&classical_provider),
+        });
+        let mut server_tls =
+            rustls::ServerConfig::builder_with_provider(Arc::clone(&classical_provider))
+                .with_protocol_versions(&[&rustls::version::TLS13])
+                .unwrap()
+                .with_client_cert_verifier(client_verifier)
+                .with_single_cert(
+                    vec![cert_der],
+                    PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_pkcs8_der.to_vec())),
+                )
+                .unwrap();
+        server_tls.alpn_protocols = vec![ALPN_PROTOCOL.as_bytes().to_vec()];
+        let quic_server_cfg = QuicServerConfig::try_from(server_tls).unwrap();
+        let server_config = quinn::ServerConfig::with_crypto(Arc::new(quic_server_cfg));
+        let server_ep =
+            Endpoint::server(server_config, "127.0.0.1:0".parse().unwrap()).unwrap();
+        let server_addr = server_ep.local_addr().unwrap();
+
+        let server_task = tokio::spawn(async move {
+            if let Ok(Some(incoming)) =
+                tokio::time::timeout(Duration::from_secs(3), server_ep.accept()).await
+            {
+                let _ = incoming.await;
+            }
+            server_ep.close(0u32.into(), b"done");
+        });
+
+        let client = MeshNode::bind(MeshNodeConfig::new(
+            client_id,
+            "127.0.0.1:0".parse().unwrap(),
+        ))
+        .unwrap();
+        let connect_res = client.connect_peer(server_addr, Some(server_peer)).await;
+        assert!(
+            connect_res.is_err(),
+            "PQ-only MeshNode client must reject classical-only X25519 server"
+        );
+        client.close();
+        server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn tofu_ml_dsa_65_pin_on_first_use_and_mismatch_rejection() {
+        let server_id = Identity::generate().unwrap();
+        let server_peer = server_id.peer_id();
+
+        let ed_seed = [0x42u8; 32];
+        let pq_seed_1 = [0x11u8; 32];
+        let pq_seed_2 = [0x22u8; 32];
+        let client_id_1 = Identity::from_seeds(ed_seed, pq_seed_1).unwrap();
+        let client_id_2 = Identity::from_seeds(ed_seed, pq_seed_2).unwrap();
+        assert_eq!(client_id_1.peer_id(), client_id_2.peer_id());
+        assert_ne!(
+            client_id_1.pq_public_key_bytes(),
+            client_id_2.pq_public_key_bytes()
+        );
+        let client_peer = client_id_1.peer_id();
+        let expected_pinned_pq = client_id_1.pq_public_key_bytes().to_vec();
+
+        let server = Arc::new(
+            MeshNode::bind(MeshNodeConfig::new(
+                server_id,
+                "127.0.0.1:0".parse().unwrap(),
+            ))
+            .unwrap(),
+        );
+        let server_addr = server.local_addr().unwrap();
+
+        let client1 = MeshNode::bind(MeshNodeConfig::new(
+            client_id_1,
+            "127.0.0.1:0".parse().unwrap(),
+        ))
+        .unwrap();
+
+        // 1st connection: TOFU pins client1's ML-DSA-65 public key automatically
+        let server_first = Arc::clone(&server);
+        let t1 = tokio::spawn(async move {
+            let conn = server_first.accept().await.expect("1st TOFU accept");
+            assert_eq!(conn.peer_id(), client_peer);
+            assert_eq!(
+                server_first.pinned_peer_pq_key(client_peer).as_deref(),
+                Some(expected_pinned_pq.as_slice())
+            );
+        });
+        let c1 = client1
+            .connect_peer(server_addr, Some(server_peer))
+            .await
+            .expect("1st TOFU connect");
+        assert!(client1.pinned_peer_pq_key(server_peer).is_some());
+        t1.await.unwrap();
+        c1.close(0, b"done");
+        client1.close();
+
+        // 2nd connection: same Ed25519 PeerId but DIFFERENT ML-DSA-65 key -> PqcKeyMismatch
+        let client2 = MeshNode::bind(MeshNodeConfig::new(
+            client_id_2,
+            "127.0.0.1:0".parse().unwrap(),
+        ))
+        .unwrap();
+        let server_second = Arc::clone(&server);
+        let t2 = tokio::spawn(async move {
+            let err = server_second
+                .accept()
+                .await
+                .err()
+                .expect("mismatched TOFU ML-DSA-65 key must be rejected");
+            assert!(
+                matches!(err, MeshError::PqcKeyMismatch(_)),
+                "expected PqcKeyMismatch, got {err:?}"
+            );
+        });
+        let c2_res = client2.connect_peer(server_addr, Some(server_peer)).await;
+        assert!(
+            c2_res.is_err(),
+            "client with rotated/spoofed ML-DSA-65 key must fail"
+        );
+        t2.await.unwrap();
+        client2.close();
+        server.close();
+    }
+
+    #[test]
+    fn ephemeral_cert_30_day_bounds_rotation_and_intermediate_chain_rejection() {
+        let id = Identity::generate().unwrap();
+        let now = SystemTime::now();
+        let (cert_der, _, not_after) = generate_ephemeral_ed25519_cert_at(&id, now).unwrap();
+        let (_, parsed) = X509Certificate::from_der(cert_der.as_ref()).unwrap();
+
+        let now_secs = now
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        let nb = parsed.validity().not_before.timestamp();
+        let na = parsed.validity().not_after.timestamp();
+        assert!((nb - (now_secs - 3600)).abs() <= 2, "not_before should be now - 1h");
+        assert!(
+            (na - (now_secs + 30 * 24 * 3600)).abs() <= 2,
+            "not_after should be now + 30d"
+        );
+
+        // Rotation helper checks (24h lead time)
+        assert!(!needs_cert_rotation(not_after, now));
+        assert!(!needs_cert_rotation(
+            not_after,
+            not_after - Duration::from_secs(25 * 3600)
+        ));
+        assert!(needs_cert_rotation(
+            not_after,
+            not_after - Duration::from_secs(24 * 3600)
+        ));
+        assert!(needs_cert_rotation(
+            not_after,
+            not_after + Duration::from_secs(60)
+        ));
+
+        // Intermediate chain rejection on BOTH ServerCertVerifier and ClientCertVerifier
+        let verifier = MeshPeerVerifier {
+            expected_peer: Some(id.peer_id()),
+            manifest: Arc::new(ClusterManifest::default()),
+            provider: pq_crypto_provider(),
+        };
+        let extra = cert_der.clone();
+        let sni = ServerName::try_from("pebble.mesh").unwrap();
+        let now_unix = UnixTime::now();
+
+        assert!(verifier
+            .verify_server_cert(&cert_der, &[], &sni, &[], now_unix)
+            .is_ok());
+        assert!(verifier
+            .verify_server_cert(&cert_der, &[extra.clone()], &sni, &[], now_unix)
+            .is_err());
+
+        assert!(verifier
+            .verify_client_cert(&cert_der, &[], now_unix)
+            .is_ok());
+        assert!(verifier
+            .verify_client_cert(&cert_der, &[extra], now_unix)
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn zero_copy_datagrams_and_stale_peer_eviction_and_sni_none_interop() {
+        let server_id = Identity::generate().unwrap();
+        let client_id = Identity::generate().unwrap();
+        let server_peer = server_id.peer_id();
+        let client_peer = client_id.peer_id();
+
+        let server = MeshNode::bind(MeshNodeConfig::new(
+            server_id,
+            "127.0.0.1:0".parse().unwrap(),
+        ))
+        .unwrap();
+        let server_addr = server.local_addr().unwrap();
+        let client = MeshNode::bind(MeshNodeConfig::new(
+            client_id,
+            "127.0.0.1:0".parse().unwrap(),
+        ))
+        .unwrap();
+
+        let server_task = tokio::spawn(async move {
+            let conn = server.accept().await.unwrap();
+            let (hdr, payload) = conn.recv_datagram_bytes().await.unwrap();
+            assert_eq!(hdr.kind, DatagramKind::InputEvent);
+            assert_eq!(hdr.frame_id, 7);
+            assert_eq!(&payload[..], b"zero-copy-msg");
+            conn.close(0, b"done");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(server.get_peer(client_peer).is_none());
+            assert_eq!(server.evict_stale_peers(), 0);
+            server.close();
+        });
+
+        // Connect with expected_peer = None (default "pebble.mesh" SNI, SPKI-bound auth)
+        let conn = client.connect_peer(server_addr, None).await.unwrap();
+        assert_eq!(conn.peer_id(), server_peer);
+        assert!(client.get_peer(server_peer).is_some());
+
+        let frags = crate::datagram::fragment_datagram_bytes(
+            DatagramKind::InputEvent,
+            7,
+            0,
+            0,
+            b"zero-copy-msg",
+            1000,
+        )
+        .unwrap();
+        conn.send_datagram_bytes(frags[0].clone()).unwrap();
+
+        server_task.await.unwrap();
+        conn.close(0, b"client-done");
+        assert_eq!(client.evict_stale_peers(), 1);
+        assert!(client.connected_peers().is_empty());
+        client.close();
+    }
+
+    #[test]
+    fn persistent_udp_port_and_peer_endpoint_book_priority() {
+        let dir = std::env::temp_dir().join(format!(
+            "pebble-mesh-port-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        assert_eq!(load_or_save_udp_port(&dir, 9443).unwrap(), 9443);
+        // Subsequent load returns persisted 9443 even if fallback differs
+        assert_eq!(load_or_save_udp_port(&dir, 9999).unwrap(), 9443);
+        save_udp_port(&dir, 9555).unwrap();
+        assert_eq!(load_or_save_udp_port(&dir, 9443).unwrap(), 9555);
+        let _ = fs::remove_dir_all(&dir);
+
+        // PeerEndpointBook: stale hints must never overwrite fresh authoritative endpoints
+        let peer = Identity::generate().unwrap().peer_id();
+        let direct: SocketAddr = "192.168.1.50:9443".parse().unwrap();
+        let hint1: SocketAddr = "192.168.1.99:9443".parse().unwrap();
+        let hint2: SocketAddr = "192.168.1.100:9443".parse().unwrap();
+        let t0 = Instant::now();
+
+        let mut book = PeerEndpointBook::new(Duration::from_secs(60));
+        assert!(book.add_peer_hint_at(peer, hint1, t0));
+        assert_eq!(book.get(peer), Some(hint1));
+
+        // Authoritative add_peer overwrites hint
+        book.add_peer_at(peer, direct, t0 + Duration::from_secs(5));
+        assert_eq!(book.get(peer), Some(direct));
+
+        // Lower-priority hint rejected while direct endpoint is fresh
+        assert!(!book.add_peer_hint_at(peer, hint2, t0 + Duration::from_secs(10)));
+        assert_eq!(book.get(peer), Some(direct));
+
+        // After TTL expires, hint is accepted again
+        assert!(book.add_peer_hint_at(peer, hint2, t0 + Duration::from_secs(70)));
+        assert_eq!(book.get(peer), Some(hint2));
+    }
+
+    #[test]
+    fn rejects_over_30_day_and_year_4096_peer_certs() {
+        let id = Identity::generate().unwrap();
+        let manifest = Arc::new(ClusterManifest::default());
+        let seed = id.ed25519_seed();
+        let pkcs8_der = ed25519_seed_to_pkcs8_der(&seed);
+        let key_pair = KeyPair::from_pkcs8_der_and_sign_algo(
+            &PrivatePkcs8KeyDer::from(pkcs8_der.as_slice()),
+            &rcgen::PKCS_ED25519,
+        )
+        .unwrap();
+
+        // 1. Default rcgen CertificateParams (year 4096) must be rejected
+        let default_cert = CertificateParams::default().self_signed(&key_pair).unwrap();
+        assert!(
+            verify_peer_cert_der(default_cert.der(), Some(id.peer_id()), &manifest).is_err(),
+            "year-4096 peer certificate must be rejected"
+        );
+
+        // 2. 31-day cert (exceeds 30d + 2h bound) must be rejected
+        let now = SystemTime::now();
+        let mut over_30d_params = CertificateParams::default();
+        over_30d_params.not_before = (now - Duration::from_secs(3600)).into();
+        over_30d_params.not_after = (now + Duration::from_secs(31 * 24 * 3600)).into();
+        let over_30d_cert = over_30d_params.self_signed(&key_pair).unwrap();
+        assert!(
+            verify_peer_cert_der(over_30d_cert.der(), Some(id.peer_id()), &manifest).is_err(),
+            "31-day peer certificate must be rejected"
+        );
+
+        let verifier = MeshPeerVerifier {
+            expected_peer: Some(id.peer_id()),
+            manifest: Arc::clone(&manifest),
+            provider: pq_crypto_provider(),
+        };
+        let sni = ServerName::try_from("pebble.mesh").unwrap();
+        let now_unix = UnixTime::now();
+        assert!(verifier
+            .verify_server_cert(over_30d_cert.der(), &[], &sni, &[], now_unix)
+            .is_err());
+        assert!(verifier
+            .verify_client_cert(over_30d_cert.der(), &[], now_unix)
+            .is_err());
+
+        // 3. Valid 30-day ephemeral cert still passes
+        let (valid_cert, _, _) = generate_ephemeral_ed25519_cert(&id).unwrap();
+        assert_eq!(
+            verify_peer_cert_der(&valid_cert, Some(id.peer_id()), &manifest).unwrap(),
+            id.peer_id()
+        );
     }
 }

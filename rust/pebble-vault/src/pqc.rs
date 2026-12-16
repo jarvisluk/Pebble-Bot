@@ -684,31 +684,35 @@ impl Keyring {
         Ok(grants)
     }
 
-    /// Verifies (when `sender_pq_pub` is supplied) and decapsulates a `VaultKeyGrant`, importing the root key into the keyring.
+    /// Verifies and decapsulates a `VaultKeyGrant`, importing the root key into the keyring.
+    /// Fails closed if `sender_pq_pub` is `None`, `from_peer_id` is empty, or the hybrid signature is missing/invalid.
     pub fn accept_key_grant(
         &self,
         grant: &VaultKeyGrant,
         sender_pq_pub: Option<&ml_dsa_65::PublicKey>,
     ) -> Result<bool, VaultError> {
-        if let Some(pq_pub) = sender_pq_pub {
-            if grant.from_peer_id.trim().is_empty() {
-                return Err(VaultError::InvalidSignature(
-                    "missing from_peer_id on authenticated key grant".into(),
-                ));
-            }
-            let sig = grant.signature.as_ref().ok_or_else(|| {
-                VaultError::InvalidSignature("missing signature on authenticated key grant".into())
-            })?;
-            let sender_peer = PeerId::parse(&grant.from_peer_id)?;
-            verify_hybrid(
-                sender_peer,
-                pq_pub,
-                GRANT_SIGN_DOMAIN,
-                &grant_transcript(grant),
-                sig,
+        let pq_pub = sender_pq_pub.ok_or_else(|| {
+            VaultError::InvalidSignature(
+                "missing sender PQ public key on authenticated key grant".into(),
             )
-            .map_err(|e| VaultError::InvalidSignature(e.to_string()))?;
+        })?;
+        if grant.from_peer_id.trim().is_empty() {
+            return Err(VaultError::InvalidSignature(
+                "missing from_peer_id on authenticated key grant".into(),
+            ));
         }
+        let sig = grant.signature.as_ref().ok_or_else(|| {
+            VaultError::InvalidSignature("missing signature on authenticated key grant".into())
+        })?;
+        let sender_peer = PeerId::parse(&grant.from_peer_id)?;
+        verify_hybrid(
+            sender_peer,
+            pq_pub,
+            GRANT_SIGN_DOMAIN,
+            &grant_transcript(grant),
+            sig,
+        )
+        .map_err(|e| VaultError::InvalidSignature(e.to_string()))?;
         let ctx_info = format!(
             "grant:{}:{}->{}",
             grant.key_id, grant.from_peer_id, grant.to_peer_id
@@ -766,19 +770,46 @@ fn persist_locked(guard: &KeyringInner) -> Result<(), VaultError> {
     }
     raw.push(b'\n');
 
-    let tmp = path.with_extension("json.tmp");
+    let mut rand_bytes = [0u8; 8];
+    OsRng.fill_bytes(&mut rand_bytes);
+    let rand_hex = hex::encode(rand_bytes);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(KEYRING_FILENAME);
+    let tmp_name = format!("{file_name}.{}.{rand_hex}.tmp", std::process::id());
+    let tmp = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
+        _ => PathBuf::from(tmp_name),
+    };
+
     let mut opts = OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
     let mut file = opts.open(&tmp)?;
-    file.write_all(&raw)?;
-    file.sync_all()?;
+    let write_res: Result<(), VaultError> = (|| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(&raw)?;
+        file.sync_all()?;
+        Ok(())
+    })();
     drop(file);
-    fs::rename(&tmp, path)?;
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.into());
+    }
     Ok(())
 }
 
@@ -801,9 +832,11 @@ pub fn verify_signed_kem_public(
     bundle: &SignedKemPublic,
     pq_pub: Option<&ml_dsa_65::PublicKey>,
 ) -> Result<(), VaultError> {
-    let Some(pq_pub) = pq_pub else {
-        return Ok(());
-    };
+    let pq_pub = pq_pub.ok_or_else(|| {
+        VaultError::InvalidSignature(
+            "missing sender PQ public key on signed KEM public".into(),
+        )
+    })?;
     if bundle.peer_id.trim().is_empty() {
         return Err(VaultError::InvalidSignature(
             "missing peer_id on signed KEM public".into(),
@@ -1062,6 +1095,32 @@ mod tests {
             kr_b.accept_key_grant(&empty_from_grant, Some(sender_id.pq_public_key())),
             Err(VaultError::InvalidSignature(_))
         ));
+
+        // Missing sender_pq_pub (None) must fail closed on both verify_signed_kem_public and accept_key_grant
+        assert!(matches!(
+            verify_signed_kem_public(&signed_pub_b, None),
+            Err(VaultError::InvalidSignature(_))
+        ));
+        let active_before = kr_b.active_key_id();
+        let hijack_env = encapsulate_hybrid(
+            &kr_b.kem_public(),
+            &format!("grant:0:->{}", receiver_id.peer_id()),
+            &[0x99u8; 32],
+        )
+        .unwrap();
+        let unauth_hijack_grant = VaultKeyGrant {
+            key_id: "0".into(),
+            from_peer_id: String::new(),
+            to_peer_id: receiver_id.peer_id().to_string(),
+            envelope: hijack_env,
+            signature: None,
+        };
+        assert!(matches!(
+            kr_b.accept_key_grant(&unauth_hijack_grant, None),
+            Err(VaultError::InvalidSignature(_))
+        ));
+        assert!(!kr_b.has_key("0"));
+        assert_eq!(kr_b.active_key_id(), active_before);
     }
 
     #[test]
@@ -1083,5 +1142,42 @@ mod tests {
             decapsulate_hybrid(&priv_key, &env, "ctx:test"),
             Err(VaultError::Crypto(_))
         ));
+    }
+
+    #[test]
+    fn keyring_persist_sets_0600_and_leaves_no_temp_files() {
+        let mut rand_bytes = [0u8; 8];
+        OsRng.fill_bytes(&mut rand_bytes);
+        let dir = std::env::temp_dir().join(format!(
+            "pebble-vault-kr-test-{}-{}",
+            std::process::id(),
+            hex::encode(rand_bytes)
+        ));
+        let path = dir.join(KEYRING_FILENAME);
+        let kr = Keyring::load_or_create(&dir).unwrap();
+        // Trigger a second persist via import_key
+        let raw_key = [0x42u8; 32];
+        assert!(kr.import_key("vk_0000000000000001", &raw_key, true).unwrap());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let meta = fs::metadata(&path).unwrap();
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        }
+
+        // Verify no leftover .tmp files exist in the directory
+        let entries: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(entries, vec![KEYRING_FILENAME.to_string()]);
+
+        // Reload and verify persisted key is intact
+        let reloaded = Keyring::load_or_create(&dir).unwrap();
+        assert!(reloaded.has_key("vk_0000000000000001"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
