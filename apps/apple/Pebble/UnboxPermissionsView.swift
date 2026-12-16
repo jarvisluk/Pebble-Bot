@@ -12,6 +12,7 @@ struct UnboxPermissionsView: View {
                         Text(hub.t(perms.subtitleKey)).font(AppFont.font(.secondary)).foregroundStyle(p.text2).multilineTextAlignment(.center)
                     }.padding(.top, (onBack == nil || footerInWizard) ? 20 : 8)
                     if perms.isTranslocatedOrDMG { translocatedBanner }
+                    if perms.signatureChangedDetected && perms.hasPendingRemoteDesktop { signatureChangedBanner }
                     if perms.items.isEmpty && perms.loading { ProgressView().padding(.vertical, 32) } else {
                         if !perms.essentialItems.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
@@ -65,6 +66,19 @@ struct UnboxPermissionsView: View {
                 Text(hub.t("ubPermTranslocatedTitle")).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text); Text(hub.t("ubPermTranslocatedDesc")).font(AppFont.font(.secondary)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true)
                 Button(hub.t("ubPermRevealApp")) { selectionFeedback += 1; platformRevealRunningAppInFinder() }
                 .buttonStyle(.bordered).controlSize(platformControlSize)
+            }
+            Spacer(minLength: 0)
+        }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(p.formCard, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+    private var signatureChangedBanner: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "key.slash.fill").font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.busyInk).padding(.top, 2).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(hub.t("permSignChangedTitle")).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text)
+                Text(hub.t("permSignChangedDesc")).font(AppFont.font(.secondary)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true)
+                Button(hub.t("permSignResetAllBtn")) { selectionFeedback += 1; Task { await perms.resetAllRemoteDesktopTCC() } }
+                .buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground(disabled: !perms.busyItemId.isEmpty).controlSize(platformControlSize)
+                .disabled(!perms.busyItemId.isEmpty)
             }
             Spacer(minLength: 0)
         }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(p.formCard, in: RoundedRectangle(cornerRadius: 18, style: .continuous))

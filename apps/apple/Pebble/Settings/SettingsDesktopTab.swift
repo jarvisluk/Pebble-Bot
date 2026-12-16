@@ -30,13 +30,23 @@ struct SettingsDesktopTab: View {
         let opts = targetOptions
         return Section {
             if opts.count > 1 { HubMenuPicker(title: hub.t("deskPermTarget"), selection: Binding(get: { permTarget }, set: { next in guard next != permTarget else { return }; permTarget = next; Task { await loadTargetDetails(for: next) } }), options: opts) } else if let sole = opts.first { LabeledContent(hub.t("deskPermTarget"), value: sole.1) }; if !permBannerMsg.isEmpty { Text(permBannerMsg).font(AppFont.font(.secondary)).foregroundStyle(p.danger) }
+            if selectedIsSelf && PermissionsManager.shared.signatureChangedDetected && deskPerms.contains(where: { $0.id != "full_disk_access" && $0.status != "granted" && $0.status != "unsupported" }) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(hub.t("permSignChangedTitle")).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.busyInk)
+                    Text(hub.t("permSignChangedDesc")).font(AppFont.font(.secondary)).foregroundStyle(.secondary)
+                    Button(hub.t("permSignResetAllBtn")) { reqPerm("all", openSettings: false, reset: true) }
+                        .buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground(disabled: !permBusyId.isEmpty)
+                        .controlSize(platformControlSize)
+                        .disabled(!permBusyId.isEmpty)
+                }.padding(.vertical, 4)
+            }
             if deskPerms.isEmpty { if deskPermsLoading { ProgressView() } else { Text(hub.t("deskPermsDesc")).foregroundStyle(.secondary) } } else {
                 ForEach(deskPerms) { item in
                     let stLabel = item.status == "granted" ? hub.t("deskPermGranted")
                         : item.status == "denied" ? hub.t("deskPermDenied")
                         : item.status == "unsupported" ? hub.t("deskPermUnsupported")
                         : hub.t("deskPermNotDetermined")
-                    let fg: Color = item.status == "granted" ? p.sageInk : item.status == "denied" ? p.pinkInk : .secondary; let rowBusy = permBusyId == item.id || permBusyId == "reload"; let canReset = item.status != "granted" && item.status != "unsupported" && item.id != "full_disk_access" && attemptedPermIds.contains(item.id)
+                    let fg: Color = item.status == "granted" ? p.sageInk : item.status == "denied" ? p.pinkInk : .secondary; let rowBusy = permBusyId == item.id || permBusyId == "reload" || permBusyId == "all"; let canReset = item.status != "granted" && item.status != "unsupported" && item.id != "full_disk_access" && (attemptedPermIds.contains(item.id) || item.status == "denied" || (selectedIsSelf && PermissionsManager.shared.signatureChangedDetected))
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) { Text(permText("deskPermName_\(item.id)", item.name)).font(AppFont.font(.body, weight: .semibold)); Spacer(); StatusIndicator(text: stLabel, color: fg) }; if item.status != "granted" { Text(permText("deskPermDesc_\(item.id)", item.description)).font(AppFont.font(.secondary)).foregroundStyle(.secondary); if canReset { Text(hub.t("deskPermResetHint")).font(AppFont.font(.caption)).foregroundStyle(.secondary) } }
                         if (item.canPrompt == true && item.status != "granted") || item.canOpenSettings == true || item.needsRestart == true {
@@ -108,5 +118,30 @@ struct SettingsDesktopTab: View {
     private func permText(_ key: String, _ fallback: String) -> String { let val = hub.t(key); return val == key ? fallback : val }; private func syncWorker() { guard !deskTouched, let s = hub.settings else { return }; deskHarness = s.desktopHarness ?? ""; deskModel = s.desktopModel ?? "" }; private func registerHandlers() { router.registerSettingsHandlers(for: .desktop, dirty: deskDirty, save: { await saveWorker() }, discard: { deskTouched = false; deskHarness = hub.settings?.desktopHarness ?? ""; deskModel = hub.settings?.desktopModel ?? "" }) }
     private func saveWorker() async -> Bool { hubDismissKeyboard(); error = ""; saved = ""; deskSaving = true; defer { deskSaving = false }; do { try await hub.setDesktopWorker(harness: deskHarness, model: deskModel); deskTouched = false; deskHarness = hub.settings?.desktopHarness ?? ""; deskModel = hub.settings?.desktopModel ?? ""; router.updateSettingsDirty(for: .desktop, dirty: false); saved = hub.t("deskWorkerSaved"); saveFeedbackSeq += 1; return true } catch { self.error = errText(error, hub.t("saveFailed")); return false } }; private func loadTargetDetails(for target: String) async { deskPermsLoading = true; permBannerMsg = ""; defer { deskPermsLoading = false }; do { let st = try await hub.fetchDesktopState(target); selectedIsSelf = st.isSelf ?? (target == "local"); allowPeerView = st.allowPeerView ?? true; allowPeerControl = st.allowPeerControl ?? allowPeerView } catch let hubErr as HubError { if hubErr.code == "peer_view_disabled" { selectedIsSelf = false; allowPeerView = false; allowPeerControl = false } } catch {}; do { let resp = try await hub.fetchDesktopPermissions(target); deskPerms = resp.items ?? [] } catch let hubErr as HubError { deskPerms = []; if hubErr.code == "peer_view_disabled" { permBannerMsg = hub.t("desktopPeerViewDisabled") } else { permBannerMsg = hubErr.message } } catch { guard !isCancellationError(error) else { return }; deskPerms = []; permBannerMsg = errText(error, hub.t("opFailed")) } }
     private func updateSharing(allowPeerView nextView: Bool?, allowPeerControl nextControl: Bool?) async { guard !sharingBusy else { return }; sharingBusy = true; defer { sharingBusy = false }; error = ""; saved = ""; do { let updated = try await hub.updateDesktopSharing(allowPeerView: nextView, allowPeerControl: nextControl); if let d = updated.desktop { allowPeerView = d.allowPeerView; allowPeerControl = d.allowPeerControl }; saveFeedbackSeq += 1; saved = hub.t("desktopSharingSaved") } catch { self.error = errText(error, hub.t("saveFailed")) } }; private func refreshPermissionsOnly(for target: String, silent: Bool) async { if !silent { deskPermsLoading = true }; defer { if !silent { deskPermsLoading = false } }; if let resp = try? await hub.fetchDesktopPermissions(target) { let nextItems = resp.items ?? []; let hadNewGrant = nextItems.contains { item in item.status == "granted" && deskPerms.first(where: { $0.id == item.id })?.status != "granted" }; deskPerms = nextItems; if hadNewGrant { saveFeedbackSeq += 1 } } }
-    private func startFollowUpPolling(for target: String) { permPollTask?.cancel(); permPollTask = Task { for _ in 0..<40 { try? await Task.sleep(for: .milliseconds(1000)); guard !Task.isCancelled else { return }; await refreshPermissionsOnly(for: target, silent: true); let pending = deskPerms.contains { $0.id != "full_disk_access" && $0.status != "unsupported" && $0.status != "granted" }; if !pending { break } } } }; private func reloadLocalDaemon() { error = ""; saved = ""; permBusyId = "reload"; Task { defer { permBusyId = "" }; if await platformHotReloadLocalDesktopDaemon() { try? await Task.sleep(for: .milliseconds(350)); await refreshPermissionsOnly(for: permTarget, silent: true); saveFeedbackSeq += 1; saved = hub.t("deskPermApplied") } } }; private func reqPerm(_ id: String, openSettings: Bool, reset: Bool = false) { error = ""; saved = ""; permBusyId = id; attemptedPermIds.insert(id); let activeTarget = permTarget; Task { defer { permBusyId = "" }; do { let res = try await hub.requestDesktopPermission(target: activeTarget, permission: id, openSettings: openSettings, reset: reset); if let items = res.items { deskPerms = items }; if reset { saved = hub.t("deskPermResetDone") } else if res.openedSettings == true { saved = hub.t("deskPermOpened") } else if res.prompted == true { saved = hub.t("deskPermPrompted") }; startFollowUpPolling(for: activeTarget) } catch { self.error = errText(error, hub.t("opFailed")) } } }
+    private func startFollowUpPolling(for target: String) { permPollTask?.cancel(); permPollTask = Task { for _ in 0..<40 { try? await Task.sleep(for: .milliseconds(1000)); guard !Task.isCancelled else { return }; await refreshPermissionsOnly(for: target, silent: true); let pending = deskPerms.contains { $0.id != "full_disk_access" && $0.status != "unsupported" && $0.status != "granted" }; if !pending { break } } } }; private func reloadLocalDaemon() { error = ""; saved = ""; permBusyId = "reload"; Task { defer { permBusyId = "" }; if await platformHotReloadLocalDesktopDaemon() { try? await Task.sleep(for: .milliseconds(350)); await refreshPermissionsOnly(for: permTarget, silent: true); saveFeedbackSeq += 1; saved = hub.t("deskPermApplied") } } }; private func reqPerm(_ id: String, openSettings: Bool, reset: Bool = false) {
+        error = ""; saved = ""; permBusyId = id; attemptedPermIds.insert(id)
+        let activeTarget = permTarget; let isLocalTarget = selectedIsSelf || activeTarget == "local"
+        Task {
+            defer { permBusyId = "" }
+            do {
+                let res = try await hub.requestDesktopPermission(target: activeTarget, permission: id, openSettings: openSettings, reset: reset)
+                if let items = res.items { deskPerms = items }
+                if reset { saved = hub.t("deskPermResetDone") }
+                else if res.openedSettings == true { saved = hub.t("deskPermOpened") }
+                else if res.prompted == true { saved = hub.t("deskPermPrompted") }
+                if isLocalTarget {
+                    let guideId = id == "all"
+                        ? (deskPerms.first(where: { $0.status != "granted" && $0.status != "unsupported" && PermissionDragGuidePanel.supports($0.id) })?.id ?? "")
+                        : id
+                    if !guideId.isEmpty && PermissionDragGuidePanel.supports(guideId) && (openSettings || reset || res.openedSettings == true) {
+                        PermissionsManager.shared.fallbackHub = hub
+                        await PermissionsManager.shared.refresh(silent: true)
+                        PermissionsManager.shared.startLiveMonitor()
+                        PermissionDragGuidePanel.shared.show(for: guideId)
+                    }
+                }
+                startFollowUpPolling(for: activeTarget)
+            } catch { self.error = errText(error, hub.t("opFailed")) }
+        }
+    }
 }

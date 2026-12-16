@@ -248,7 +248,18 @@
     "ubPermSubMobile": "按场景选择开启：通知与联网用于收发消息，相机仅扫码配对时用到",
     "pairingInProgressTitle": "正在配对…",
     "pairingInProgressDesc": "已识别二维码，正在连接设备并完成配对…",
-    "pairingConnectingDesc": "正在连接设备…"
+    "pairingConnectingDesc": "正在连接设备…",
+    "permSignChangedTitle": "检测到应用签名变更，旧的系统权限记录可能已失效",
+    "permSignChangedDesc": "若系统设置中无法勾选或删除旧条目，点下方按钮清理旧权限记录后再重新授权即可。",
+    "permSignResetAllBtn": "一键重置旧权限",
+    "permDragGuideTitle": "拖拽授权 · {name}",
+    "permDragGuideBadge": "拖住图标放到左侧列表",
+    "permDragGuideHint": "直接将左侧 Pebble 图标拖入系统设置列表中，即可写入当前签名并开启权限。",
+    "permDragGuideResetBtn": "卡住了？重置旧记录",
+    "permDragGuideRevealBtn": "在访达中显示",
+    "permDragGuideGranted": "权限已开启，正在自动关闭引导窗…",
+    "permDragGuideNeedsRestart": "权限已开启，需重启服务或应用后生效。",
+    "permDragGuideRelaunchBtn": "立即应用并重启"
   },
   "native": {
     "aaInput": "输入文本",
