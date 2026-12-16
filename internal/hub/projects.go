@@ -320,11 +320,11 @@ func (h *Hub) ProjectRefNamespace(projectID string) string {
 	}
 	return project.DefaultRefNamespace
 }
-func persistProjectsRawLocked(cfg *config.HubConfig, mutateRaw func(raw *config.HubConfig) error) error {
+func (h *Hub) persistProjectsRawLocked(cfg *config.HubConfig, mutateRaw func(raw *config.HubConfig) error) error {
 	if cfg == nil || strings.TrimSpace(cfg.ConfigPath) == "" {
 		return nil
 	}
-	err := config.UpdateRaw(cfg, mutateRaw)
+	err := h.cfgPersist.updateRawSync(cfg, mutateRaw)
 	if err == nil {
 		return nil
 	}
@@ -930,7 +930,7 @@ func (h *Hub) AddProject(ctx context.Context, req ProjectCreateRequest) (*Projec
 	}
 	prev := config.CloneProjects(h.cfg.Projects)
 	h.cfg.Projects = append(h.cfg.Projects, config.CloneProjectConfig(proj))
-	if err := persistProjectsRawLocked(h.cfg, func(raw *config.HubConfig) error {
+	if err := h.persistProjectsRawLocked(h.cfg, func(raw *config.HubConfig) error {
 		for _, p := range raw.Projects {
 			if p.ID == proj.ID {
 				return fmt.Errorf("project %q already exists: %w", proj.ID, ErrProjectExists)
@@ -1084,7 +1084,7 @@ func (h *Hub) UpdateProject(ctx context.Context, id string, req ProjectUpdateReq
 	updated.Relay.RefNamespace = updated.Relay.EffectiveRefNamespace()
 	updated.Sync.AutoFastForward = updated.Sync.EffectiveAutoFastForward()
 	h.cfg.Projects[idx] = config.CloneProjectConfig(updated)
-	if err := persistProjectsRawLocked(h.cfg, func(raw *config.HubConfig) error {
+	if err := h.persistProjectsRawLocked(h.cfg, func(raw *config.HubConfig) error {
 		for i := range raw.Projects {
 			if raw.Projects[i].ID == pid {
 				cp := config.CloneProjectConfig(raw.Projects[i])
@@ -1146,7 +1146,7 @@ func (h *Hub) RemoveProject(ctx context.Context, id string, deleteMirror bool) e
 			}
 		}
 	}
-	if err := persistProjectsRawLocked(h.cfg, func(raw *config.HubConfig) error {
+	if err := h.persistProjectsRawLocked(h.cfg, func(raw *config.HubConfig) error {
 		next := make([]project.ProjectConfig, 0, len(raw.Projects))
 		for _, p := range raw.Projects {
 			if p.ID != pid {
@@ -1277,7 +1277,7 @@ func (h *Hub) updateProjectMetadataFromProbe(pid string, probe *project.RepoProb
 		h.lanesMu.Unlock()
 		return nil
 	}
-	if err := persistProjectsRawLocked(h.cfg, func(raw *config.HubConfig) error {
+	if err := h.persistProjectsRawLocked(h.cfg, func(raw *config.HubConfig) error {
 		for i := range raw.Projects {
 			if raw.Projects[i].ID == pid {
 				apply(&raw.Projects[i])
@@ -1360,7 +1360,7 @@ func (h *Hub) upsertLocalProjectWorkspace(ws config.NodeWorkspaceConfig) (string
 		return wsID
 	}
 	wsID := apply(&h.cfg.Node)
-	if err := persistProjectsRawLocked(h.cfg, func(raw *config.HubConfig) error {
+	if err := h.persistProjectsRawLocked(h.cfg, func(raw *config.HubConfig) error {
 		rawWS := ws
 		if rawWS.ID = wsID; raw.Node == nil {
 			raw.Node = &config.NodeConfig{}

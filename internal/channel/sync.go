@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"hash/fnv"
 	"io"
 	"net/http"
 	"net/url"
@@ -90,8 +91,20 @@ func (s *HTTPServer) handleSyncPortablePost(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
 	}
+	rawBody, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid portable bundle body"})
+		return
+	}
+	h64 := fnv.New64a()
+	_, _ = h64.Write(rawBody)
+	payloadHash := h64.Sum64()
+	if s.hub.IsUnchangedPortablePayloadHash(payloadHash) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "changed": false})
+		return
+	}
 	var bundle config.PortableBundle
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&bundle); err != nil {
+	if err := json.Unmarshal(rawBody, &bundle); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid portable bundle json"})
 		return
 	}
@@ -100,7 +113,8 @@ func (s *HTTPServer) handleSyncPortablePost(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	if res.Changed {
+	s.hub.RecordAppliedPortablePayloadHash(payloadHash)
+	if res.Changed && (len(res.Added) > 0 || len(res.Updated) > 0 || len(res.Deleted) > 0) {
 		if err := syncer.RebuildWorkspaceGlue(cfgSnap); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return

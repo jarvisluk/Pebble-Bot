@@ -431,7 +431,7 @@ func (h *Hub) saveRoutine(botID string, raw config.ScheduleConfig, targetID stri
 		idx = len(nextRawList) - 1
 	}
 	if h.cfg.ConfigPath != "" {
-		if err := config.UpdateRaw(h.cfg, func(rawCfg *config.HubConfig) error {
+		if err := h.cfgPersist.updateRawSync(h.cfg, func(rawCfg *config.HubConfig) error {
 			for i := range rawCfg.Bots {
 				rb := &rawCfg.Bots[i]
 				if rb.ID != botID {
@@ -506,7 +506,7 @@ func (h *Hub) DeleteRoutine(botID, routineID string) error {
 		return fmt.Errorf("routine %q not found: %w", routineID, ErrRoutineNotFound)
 	}
 	if h.cfg.ConfigPath != "" {
-		if err := config.UpdateRaw(h.cfg, func(rawCfg *config.HubConfig) error {
+		if err := h.cfgPersist.updateRawSync(h.cfg, func(rawCfg *config.HubConfig) error {
 			for i := range rawCfg.Bots {
 				rb := &rawCfg.Bots[i]
 				if rb.ID != botID {

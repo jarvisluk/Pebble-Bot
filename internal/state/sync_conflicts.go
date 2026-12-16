@@ -229,10 +229,12 @@ func (s *Store) SavePortableMeta(st PortableMetaState) error {
 	if err != nil {
 		return err
 	}
+	s.portableMetaMu.Lock()
+	defer s.portableMetaMu.Unlock()
 	return s.SetMeta(portableMetaKey, string(raw))
 }
 func (s *Store) UpdatePortableMeta(fn func(st *PortableMetaState) error) (PortableMetaState, error) {
-	out := PortableMetaState{Bots: make(map[string]PortableBotMeta)}
+	out := PortableMetaState{Bots: make(map[string]PortableBotMeta), Projects: make(map[string]PortableProjectMeta)}
 	if s == nil || s.db == nil {
 		if fn != nil {
 			if err := fn(&out); err != nil {
@@ -241,13 +243,11 @@ func (s *Store) UpdatePortableMeta(fn func(st *PortableMetaState) error) (Portab
 		}
 		return out, nil
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return out, err
-	}
-	defer func() { _ = tx.Rollback() }()
+	s.portableMetaMu.Lock()
+	defer s.portableMetaMu.Unlock()
 	var raw string
-	if qerr := tx.QueryRow(`SELECT value FROM meta WHERE key = ?`, portableMetaKey).Scan(&raw); qerr != nil && qerr != sql.ErrNoRows {
+	qerr := s.db.QueryRow(`SELECT value FROM meta WHERE key = ?`, portableMetaKey).Scan(&raw)
+	if qerr != nil && qerr != sql.ErrNoRows {
 		return out, qerr
 	}
 	if strings.TrimSpace(raw) != "" {
@@ -264,13 +264,14 @@ func (s *Store) UpdatePortableMeta(fn func(st *PortableMetaState) error) (Portab
 	if err != nil {
 		return out, err
 	}
-	if _, err := tx.Exec(`
+	if qerr == nil && string(encoded) == raw {
+		// Unchanged: 0 write transactions, 0 INSERT, 0 COMMIT.
+		return out, nil
+	}
+	if _, err := s.db.Exec(`
 		INSERT INTO meta(key, value) VALUES (?, ?)
 		ON CONFLICT(key) DO UPDATE SET value = excluded.value
 	`, portableMetaKey, string(encoded)); err != nil {
-		return out, err
-	}
-	if err := tx.Commit(); err != nil {
 		return out, err
 	}
 	return out, nil

@@ -607,6 +607,25 @@ func (s *Syncer) PushPortableToPeer(ctx context.Context, client *http.Client, pe
 	}
 	return applyResp.Changed, nil
 }
+
+// PushPortableBytesToPeer pushes a pre-serialized PortableBundle JSON payload
+// to a peer, allowing N-peer fanout to export and marshal once.
+func (s *Syncer) PushPortableBytesToPeer(ctx context.Context, client *http.Client, peerBaseURL, peerToken string, rawBundle []byte) (bool, error) {
+	if s == nil || s.cfg == nil {
+		return false, errors.New("syncer config is nil")
+	}
+	base, tok, cli := s.resolvePeer(client, peerBaseURL, peerToken)
+	if base == "" {
+		return false, errors.New("peerUrl is required")
+	}
+	var applyResp struct {
+		Changed bool `json:"changed"`
+	}
+	if err := s.doPeerJSON(ctx, cli, base, http.MethodPost, base+"/api/sync/portable", tok, json.RawMessage(rawBundle), &applyResp); err != nil {
+		return false, fmt.Errorf("push portable config: %w", err)
+	}
+	return applyResp.Changed, nil
+}
 func (s *Syncer) PushDeltaToPeer(ctx context.Context, client *http.Client, peerBaseURL, peerToken, peerHost string, extraMsgUIDs []string) (int, error) {
 	if s == nil || s.cfg == nil {
 		return 0, errors.New("syncer config is nil")
@@ -1255,9 +1274,15 @@ func doJSONRequestWithOptions(ctx context.Context, cli *http.Client, method, tar
 	var bodyReader io.Reader
 	var gzipped bool
 	if body != nil {
-		raw, err := json.Marshal(body)
-		if err != nil {
-			return err
+		var raw []byte
+		if rm, ok := body.(json.RawMessage); ok {
+			raw = []byte(rm)
+		} else {
+			var err error
+			raw, err = json.Marshal(body)
+			if err != nil {
+				return err
+			}
 		}
 		if compressBody {
 			raw, gzipped = maybeGzipBytes(raw)

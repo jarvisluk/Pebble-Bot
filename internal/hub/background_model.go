@@ -271,27 +271,27 @@ func (h *Hub) SetBackgroundModelConfig(patch BackgroundModelConfigPatch) error {
 		prevAt = strings.TrimSpace(prevExpanded.UpdatedAt)
 	}
 	nextExpanded.UpdatedAt = nextMonotonicEmbedTimestamp(prevAt)
-	if h.cfg.ConfigPath != "" {
-		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
-			raw.BackgroundModel = mergeBackgroundModelOnDisk(raw.BackgroundModel, prevExpanded, nextExpanded, patch)
-			zzIf(raw.Memory != nil && raw.Memory.Dream != nil && raw.Memory.Dream.Model != "", func() { raw.Memory.Dream.Model = "" })
-			return nil
-		}); err != nil {
-			h.lanesMu.Unlock()
-			return fmt.Errorf("save config: %w", err)
-		}
-	}
+	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
 	h.cfg.BackgroundModel = nextExpanded
+	nextExpandedSnap := config.CloneBackgroundModelConfig(nextExpanded)
 	zzIf(h.cfg.Memory != nil && h.cfg.Memory.Dream != nil && h.cfg.Memory.Dream.Model != "", func() { h.cfg.Memory.Dream.Model = "" })
 	memStore, engineCfg := h.memory, buildMemoryEngineConfig(h.cfg.Memory, "")
 	if lbl := formatBackgroundEffectiveLabel(h.resolveBackgroundTargetLocked(nil)); lbl != "" {
 		engineCfg.DreamModel = lbl
 	}
 	h.lanesMu.Unlock()
+	if cfgPath != "" {
+		h.cfgPersist.enqueue(cfgPath, projectRoot, "", func(raw *config.HubConfig) error {
+			raw.BackgroundModel = mergeBackgroundModelOnDisk(raw.BackgroundModel, prevExpanded, nextExpandedSnap, patch)
+			zzIf(raw.Memory != nil && raw.Memory.Dream != nil && raw.Memory.Dream.Model != "", func() { raw.Memory.Dream.Model = "" })
+			return nil
+		})
+	}
+	h.InvalidateAppliedPortableHashes()
 	zzIf(memStore != nil, func() { memStore.UpdateConfig(engineCfg) })
 	h.notifySchedulesChanged()
 	h.broadcast(Event{Type: "settings_changed"})
-	h.notifyLocalSyncChange("portable", "")
+	h.notifyLocalSettingsSync()
 	return nil
 }
 func (h *Hub) RunBackgroundTask(ctx context.Context, opts BackgroundRunOptions) (*BackgroundRunResult, error) {

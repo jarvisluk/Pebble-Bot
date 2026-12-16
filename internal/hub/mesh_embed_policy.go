@@ -145,7 +145,7 @@ func (h *Hub) ReconcileMeshEmbeddingPolicy() bool {
 	zzIf(config.ContainsEnvRef(existingModel), func() { nextModel = existingModel })
 	h.cfg.Memory.Embedding = &config.MemoryEmbedConfig{Enabled: evPol.Enabled, Provider: evPol.Provider, LocalModel: evPol.LocalModel, IdleTimeoutSec: existingIdle, MirrorURL: existingMirror, BaseURL: nextBase, APIKey: existingKey, Model: nextModel, UpdatedAt: evPol.UpdatedAt}
 	if strings.TrimSpace(h.cfg.ConfigPath) != "" {
-		err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
+		err := h.cfgPersist.updateRawSync(h.cfg, func(raw *config.HubConfig) error {
 			zzIf(raw.Memory == nil, func() { raw.Memory = &config.MemoryConfig{} })
 			zzIf(raw.Memory.Embedding == nil, func() { raw.Memory.Embedding = &config.MemoryEmbedConfig{} })
 			raw.Memory.Embedding.Enabled, raw.Memory.Embedding.Provider, raw.Memory.Embedding.LocalModel = evPol.Enabled, evPol.Provider, evPol.LocalModel

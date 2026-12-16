@@ -83,7 +83,7 @@ func (h *Hub) SetPrimaryBotID(botID string) error {
 	}
 	prev := h.cfg.EffectivePrimaryBotID()
 	if h.cfg.ConfigPath != "" {
-		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
+		if err := h.cfgPersist.updateRawSync(h.cfg, func(raw *config.HubConfig) error {
 			raw.PrimaryBotID = target
 			return nil
 		}); err != nil {
@@ -212,7 +212,7 @@ func (h *Hub) DeleteBotWithActor(botID, deletedBy string) error {
 		nextPinnedAt = now.Format(state.FixedWidthUTCFormat)
 	}
 	if h.cfg.ConfigPath != "" {
-		if err := config.UpdateRaw(
+		if err := h.cfgPersist.updateRawSync(
 			h.cfg,
 			func(raw *config.HubConfig) error {
 				filtered, found := make([]config.BotConfig, 0, len(raw.Bots)), false
@@ -407,7 +407,7 @@ func (h *Hub) RestoreTrashedBot(botID string) (*BotStatus, error) {
 		return nil, fmt.Errorf("restore workspace for %q: %w", id, err)
 	}
 	if h.cfg.ConfigPath != "" {
-		if err := config.UpdateRaw(
+		if err := h.cfgPersist.updateRawSync(
 			h.cfg,
 			func(raw *config.HubConfig) error {
 				for _, existing := range raw.Bots {

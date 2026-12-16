@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/diaglog"
+	"bot-hub/internal/execplane"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/intranet"
 	"bot-hub/internal/mesh"
@@ -84,11 +85,21 @@ type HTTPServer struct {
 	autoSyncRunning                                     bool
 	autoSyncInFlight                                    atomic.Bool
 	autoSyncIntervalOverride                            time.Duration
-	fastSyncMu                                                                    sync.Mutex
-	fastSyncTimer                                                                 *time.Timer
-	fastSyncRunning, fastSyncPortable, fastSyncMessages, fastSyncEventLog, fastSyncFiles bool
-	fastSyncMsgUIDs                                                               map[string]struct{}
-	fastSyncDebounceOverride                                                      time.Duration
+	fastSyncMu                                                                                         sync.Mutex
+	fastSyncTimer                                                                                      *time.Timer
+	fastSyncRunning, fastSyncPortable, fastSyncSettingsOnly, fastSyncMessages, fastSyncEventLog, fastSyncFiles bool
+	fastSyncLastPortableDone                                                                           time.Time
+	fastSyncMsgUIDs                                                                                    map[string]struct{}
+	fastSyncDebounceOverride                                                                           time.Duration
+	fastSyncSentHashMu                                                                                 sync.Mutex
+	fastSyncLastSentHash                                                                               map[string]string
+	settingsTopoCacheMu                                                                                sync.RWMutex
+	settingsTopoCachedAt                                                                               time.Time
+	settingsTopoHarnesses                                                                              []hub.HarnessInfo
+	settingsTopoMeshPeers                                                                              []meshPeerView
+	settingsTopoLocalCap                                                                               execplane.PeerCapability
+	settingsTopoCapsByID                                                                               map[string]execplane.PeerCapability
+	settingsTopoExtraCaps                                                                              []execplane.PeerCapability
 	reconnectSyncMu                                                               sync.Mutex
 	reconnectSyncInFlight                                                         map[string]bool
 	liveSyncMu                                          sync.Mutex

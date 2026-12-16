@@ -138,18 +138,18 @@ func (h *Hub) SetMemoryConfig(patch MemoryConfigPatch) error {
 			publishEmb = &cp
 		}
 	}
-	if h.cfg.ConfigPath != "" {
-		if err := config.UpdateRaw(h.cfg, func(raw *config.HubConfig) error {
-			raw.Memory = mergeMemoryConfigOnDisk(raw.Memory, prevExpanded, nextExpanded, patch)
-			return nil
-		}); err != nil {
-			h.lanesMu.Unlock()
-			return fmt.Errorf("save config: %w", err)
-		}
-	}
+	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
 	h.cfg.Memory = nextExpanded
+	nextExpandedSnap := cloneMemoryConfig(nextExpanded)
 	memStore, engineCfg := h.memory, buildMemoryEngineConfigWithDreamLabel(nextExpanded, "", formatBackgroundEffectiveLabel(h.resolveBackgroundTargetLocked(nil)))
 	h.lanesMu.Unlock()
+	if cfgPath != "" {
+		h.cfgPersist.enqueue(cfgPath, projectRoot, "", func(raw *config.HubConfig) error {
+			raw.Memory = mergeMemoryConfigOnDisk(raw.Memory, prevExpanded, nextExpandedSnap, patch)
+			return nil
+		})
+	}
+	h.InvalidateAppliedPortableHashes()
 	zzIf(publishEmb != nil, func() { h.recordMeshEmbeddingPolicyToEventLog(publishEmb) })
 	if memStore != nil {
 		memStore.UpdateConfig(engineCfg)
@@ -157,7 +157,7 @@ func (h *Hub) SetMemoryConfig(patch MemoryConfigPatch) error {
 	}
 	h.notifySchedulesChanged()
 	h.broadcast(Event{Type: "settings_changed"})
-	h.notifyLocalSyncChange("portable", "")
+	h.notifyLocalSettingsSync()
 	return nil
 }
 func cloneMemoryConfig(m *config.MemoryConfig) *config.MemoryConfig {
