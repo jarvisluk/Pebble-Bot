@@ -608,7 +608,7 @@ private final class PendingInterruptDarwinObserver {
 struct RootView: View {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router
     @Environment(\.horizontalSizeClass) private var hsc
-    @Environment(\.scenePhase) private var phase; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @State private var resumingFromBackground = false; @State private var resumeTracker = ForegroundResumeTracker(); @State private var columnVisibility: NavigationSplitViewVisibility = .all; private var showGate: Bool { shouldShowConnectionGate(managedMode: hub.managedMode, hasActiveServer: hub.activeServer != nil, connState: hub.connState) }
+    @Environment(\.scenePhase) private var phase; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @State private var resumingFromBackground = false; @State private var resumeTracker = ForegroundResumeTracker(); @State private var columnVisibility: NavigationSplitViewVisibility = .all; @State private var showDelayedConnecting = false; private var showGate: Bool { shouldShowConnectionGate(managedMode: hub.managedMode, hasActiveServer: hub.activeServer != nil, connState: hub.connState) }
     var body: some View {
         let dark = PlatformAppearance.shared.resolvedDark(themePref: hub.themePref); let palette = Palette.resolved(dark: dark)
         let resolvedScheme: ColorScheme = dark ? .dark : .light
@@ -728,16 +728,20 @@ struct RootView: View {
                     } detail: {
                         let detailBody = Group {
                             if router.inSettings { SettingsView(tab: router.settingsTab ?? .general) } else if let infoId = router.botInfoBotId, hub.bots.contains(where: { $0.id == infoId }) { BotInfoSheet(botId: infoId) } else if let id = selectedBotId { ChatView(botId: id) } else {
-                                let detailHint: String = {
-                                    if !hub.bots.isEmpty || hub.isConnected { return hub.t("selectBotHint") }
-                                    if hub.connState == .connecting {
-                                        return hub.managedMode && !hub.managedStatusText.isEmpty
-                                            ? hub.managedStatusText
-                                            : hub.t("connectingHost")
-                                    }
-                                    return hub.t("connectHost")
-                                }()
-                                ContentUnavailableView(detailHint, systemImage: "bubble.left.and.bubble.right").frame(maxWidth: .infinity, maxHeight: .infinity).background(palette.page.ignoresSafeArea()).hubDismissKeyboardOnTap().navigationTitle("").inlineNavTitle()
+                                if hub.bots.isEmpty && !hub.isConnected && hub.connState == .connecting && !showDelayedConnecting {
+                                    Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity).background(palette.page.ignoresSafeArea()).navigationTitle("").inlineNavTitle()
+                                } else {
+                                    let detailHint: String = {
+                                        if !hub.bots.isEmpty || hub.isConnected { return hub.t("selectBotHint") }
+                                        if hub.connState == .connecting {
+                                            return hub.managedMode && !hub.managedStatusText.isEmpty
+                                                ? hub.managedStatusText
+                                                : hub.t("connectingHost")
+                                        }
+                                        return hub.t("connectHost")
+                                    }()
+                                    ContentUnavailableView(detailHint, systemImage: "bubble.left.and.bubble.right").frame(maxWidth: .infinity, maxHeight: .infinity).background(palette.page.ignoresSafeArea()).hubDismissKeyboardOnTap().navigationTitle("").inlineNavTitle()
+                                }
                             }
                         }.frame(minWidth: 0, minHeight: 0)
                         NavigationStack { detailBody }.id("\(router.inSettings)-\(router.botInfoBotId ?? "")")
@@ -754,6 +758,11 @@ struct RootView: View {
                     }.macRestoreWindowToolbar()
                 }
             }
+        }.task(id: hub.connState == .connecting) {
+            guard hub.connState == .connecting else { showDelayedConnecting = false; return }
+            try? await Task.sleep(for: .milliseconds(800))
+            guard !Task.isCancelled, hub.connState == .connecting else { return }
+            showDelayedConnecting = true
         }.tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.colorScheme, resolvedScheme)
         .sheet(item: $r.sheet) { route in SheetHost(route: route).deepLinkConfirmationAlerts(active: DeepLinkRoute.shouldPresentConfirmationOnSheet(macStage: macStage, hasDesktop: router.desktop != nil)).environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubWindowVisible, windowVisible).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme) }.onChange(of: router.selected) { _, id in
             if id == nil { router.detailOpen = false }

@@ -3,7 +3,7 @@ import androidx.activity.compose.BackHandler; import androidx.compose.animation.
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.CompositionLocalProvider; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.SideEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import ai.pebble.android.data.StageRef; import ai.pebble.android.data.StageTab; import ai.pebble.android.ui.desktop.BotStageState; import ai.pebble.android.ui.desktop.DesktopStreamHub; import ai.pebble.android.ui.desktop.StageStateOps; import androidx.compose.ui.Alignment; import androidx.compose.ui.ExperimentalComposeUiApi; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.drawWithContent; import androidx.compose.ui.input.pointer.PointerEventPass; import androidx.compose.ui.input.pointer.pointerInput; import androidx.compose.ui.platform.LocalConfiguration; import androidx.compose.ui.semantics.clearAndSetSemantics; import androidx.compose.ui.semantics.hideFromAccessibility; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.semantics.testTagsAsResourceId; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.TakeoverRequest; import ai.pebble.android.data.BotTask; import ai.pebble.android.data.ConnState; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.approveLANJoinRequest; import ai.pebble.android.data.rejectLANJoinRequest; import ai.pebble.android.data.Ripple; import ai.pebble.android.data.StageKind; import ai.pebble.android.data.StageOpenEvent; import ai.pebble.android.data.normalizeAddress; import ai.pebble.android.data.shouldShowConnectionGate; import ai.pebble.android.data.stripLinkFragment; import ai.pebble.android.ui.bots.BotDetailScreen; import ai.pebble.android.ui.bots.BotInfoSheet; import ai.pebble.android.ui.bots.BotListScreen; import ai.pebble.android.ui.bots.CreateBotSheet; import ai.pebble.android.ui.chat.ChatScreen; import ai.pebble.android.ui.connect.ConnectScreen; import ai.pebble.android.ui.desktop.DesktopScreen; import ai.pebble.android.ui.settings.ContextSubTab; import ai.pebble.android.ui.settings.MemorySubTab; import ai.pebble.android.ui.settings.VaultSubTab; import ai.pebble.android.ui.settings.SettingsDetailScreen; import ai.pebble.android.ui.settings.SettingsSidebar; import ai.pebble.android.ui.settings.SettingsTab; import ai.pebble.android.ui.theme.LocalIsLifecycleStarted; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleFont
-import androidx.compose.ui.res.painterResource; import ai.pebble.android.ui.theme.PebbleIcons; import kotlinx.coroutines.launch
+import androidx.compose.ui.res.painterResource; import ai.pebble.android.ui.theme.PebbleIcons; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch
 sealed interface SheetRoute {
     data class Connect(val scan: Boolean = false) : SheetRoute
     data object CreateBot : SheetRoute
@@ -105,7 +105,7 @@ internal fun Modifier.occluded(hidden: Boolean): Modifier =
 fun RootScaffold(store: PebbleStore, router: PebbleRouter) {
     val p = LocalPalette.current; val parentStarted = LocalIsLifecycleStarted.current; val scope = rememberCoroutineScope(); val config = LocalConfiguration.current; val maxWidth = config.screenWidthDp.dp; val maxHeight = config.screenHeightDp.dp; val compact = isCompactViewport(maxWidth.value, maxHeight.value); val hasInspectorSpace = maxWidth >= 1000.dp; val sidebarWidth = if (maxWidth >= 1000.dp) 280.dp else 260.dp
     SideEffect { router.translate = store::t; router.isCompact = compact }
-    val canUseFiles = store.supports("stage.files"); LaunchedEffect(canUseFiles) { if (!canUseFiles) router.stripFileTabs() }; val showGate = shouldShowConnectionGate(hasActiveServer = store.activeServer != null, connState = store.connState)
+    val canUseFiles = store.supports("stage.files"); LaunchedEffect(canUseFiles) { if (!canUseFiles) router.stripFileTabs() }; val showGate = shouldShowConnectionGate(hasActiveServer = store.activeServer != null, connState = store.connState); var showDelayedConnecting by remember { mutableStateOf(false) }; LaunchedEffect(store.connState == ConnState.CONNECTING) { if (store.connState != ConnState.CONNECTING) { showDelayedConnecting = false; return@LaunchedEffect }; delay(800); if (store.connState == ConnState.CONNECTING) showDelayedConnecting = true }
     LaunchedEffect(showGate) { if (showGate) { router.sheet = null; router.desktop = null; router.dismissPendingInterrupt(); router.desktopStream.stopNow(); router.desktopStream.clearFallbackCache(); router.closeBot() } }
     LaunchedEffect(store.pendingStageOpen) { val ev = store.pendingStageOpen ?: return@LaunchedEffect; router.handleStageOpen(ev); store.consumePendingStageOpen() }
     LaunchedEffect(store.connState, store.bots, router.pendingBotId) { if (store.connState == ConnState.CONNECTED) { router.consumePendingBotIfAvailable(store.bots) } }
@@ -166,14 +166,16 @@ fun RootScaffold(store: PebbleStore, router: PebbleRouter) {
                                                 }
                                             } else {
                                                 Box(modifier = Modifier .fillMaxSize() .background(p.page), contentAlignment = Alignment.Center) { Unit;
-                                                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                                        Icon(painterResource( PebbleIcons.Forum), contentDescription = null, tint = p.mute, modifier = Modifier.size(44.dp))
-                                                        val detailHint = when {
-                                                            store.bots.isNotEmpty() || store.isConnected -> store.t("selectBotHint")
-                                                            store.connState == ConnState.CONNECTING -> store.t("connectingHost")
-                                                            else -> store.t("connectHost")
+                                                    if (!(store.bots.isEmpty() && !store.isConnected && store.connState == ConnState.CONNECTING && !showDelayedConnecting)) {
+                                                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                            Icon(painterResource( PebbleIcons.Forum), contentDescription = null, tint = p.mute, modifier = Modifier.size(44.dp))
+                                                            val detailHint = when {
+                                                                store.bots.isNotEmpty() || store.isConnected -> store.t("selectBotHint")
+                                                                store.connState == ConnState.CONNECTING -> store.t("connectingHost")
+                                                                else -> store.t("connectHost")
+                                                            }
+                                                            Text(text = detailHint, color = p.text2, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.Medium)
                                                         }
-                                                        Text(text = detailHint, color = p.text2, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.Medium)
                                                     }
                                                 }
                                             }

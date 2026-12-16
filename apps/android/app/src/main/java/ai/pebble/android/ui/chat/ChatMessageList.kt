@@ -93,7 +93,7 @@ private fun timelineEntryContentType(entry: TimelineEntry): String = when (entry
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(start = hPad, end = hPad, top = 12.dp, bottom = bottomContentPadding), verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         if (messagesIsEmpty) {
             item(key = "empty_state", contentType = "empty_state") {
-                if (isSyncingMessages) { Column(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(top = 80.dp, bottom = 20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) { CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp, color = p.mute); Text(text = store.t("loading"), color = p.mute, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center) } } else {
+                if (isSyncingMessages) { if (showSyncIndicator) { Row(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(top = 80.dp, bottom = 20.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) { CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.8.dp, color = p.mute.copy(alpha = 0.78f)); Spacer(Modifier.size(6.dp)); Text(text = store.t("loading"), color = p.mute.copy(alpha = 0.78f), fontSize = PebbleFont.caption, textAlign = TextAlign.Center) } } else { Spacer(Modifier.height(1.dp)) } } else {
                     Column(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(top = 40.dp, bottom = 20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) { BotAvatar(id = botId, size = 72.dp, index = index, avatar = bot?.avatar, color = bot?.color, interactive = true); Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Text(botName, color = p.text, fontSize = PebbleFont.hero, fontWeight = FontWeight.Bold); val heroTag = bot?.trimmedTag.orEmpty(); if (heroTag.isNotEmpty()) { BotTagBadge(tag = heroTag) } }; Text(text = bot?.description?.takeIf { it.isNotEmpty() } ?: store.t("emptyChatHint"), color = p.text2, fontSize = PebbleFont.body, textAlign = TextAlign.Center) }
                 }
             }
@@ -181,9 +181,9 @@ Icon(
         if (showSyncIndicator && !messagesIsEmpty) {
 item(key = "sync_indicator", contentType = "sync_indicator") {
 Row(modifier = Modifier .widthIn(max = ChatThreadMaxWidth) .fillMaxWidth() .padding(vertical = 6.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = p.mute)
+CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.8.dp, color = p.mute.copy(alpha = 0.75f))
 Spacer(Modifier.size(6.dp))
-Text(text = store.t("loading"), color = p.mute, fontSize = PebbleFont.caption)
+Text(text = store.t("loading"), color = p.mute.copy(alpha = 0.75f), fontSize = PebbleFont.caption)
 }
 } }
         item(key = "bottom_pad", contentType = "spacer") { Spacer(Modifier.height(4.dp)) }

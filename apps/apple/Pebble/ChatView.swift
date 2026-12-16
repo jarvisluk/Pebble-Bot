@@ -10,7 +10,7 @@ struct ChatView: View {
     @State private var flashEntryId: String?
     @State private var flashVisible = false; @State private var flashSeq = 0; @State private var awayFromBottom = false
     @State private var newSinceBaseline: Set<String>?
-    @State private var jumpLatestFeedbackSeq = 0; @State private var jumpToBottomSeq = 0; @State private var visibleRowLimit = ChatTimelineWindow.initialLimit; @State private var prependAnchor: HubScrollPrependAnchor? = nil; @State private var isExpandingHistory = false; @State private var expandResetTask: Task<Void, Never>? = nil; @State private var takeoverExpanded = false; @State private var expandedTakeoverId: String? = nil; @State private var showSyncIndicator = false
+    @State private var jumpLatestFeedbackSeq = 0; @State private var jumpToBottomSeq = 0; @State private var visibleRowLimit = ChatTimelineWindow.initialLimit; @State private var prependAnchor: HubScrollPrependAnchor? = nil; @State private var isExpandingHistory = false; @State private var expandResetTask: Task<Void, Never>? = nil; @State private var takeoverExpanded = false; @State private var expandedTakeoverId: String? = nil; @State private var showSyncIndicator = false; @State private var showDelayedConnecting = false
     private struct SearchJump: Equatable { let seq: Int; let entryId: String }
     private struct SearchKey: Equatable { let botId: String; let query: String }
     private func liveTurnInsertIndex(in entries: [CachedTimelineEntry]) -> Int {
@@ -105,11 +105,17 @@ struct ChatView: View {
                 awayFromBottom = false; newSinceBaseline = nil; scrollCtl.didInitialScroll = false; scrollCtl.hasUserScrolledAway = false; scrollCtl.suppressAwayUntil = .distantPast; showSyncIndicator = false
                 resetHistoryWindow()
             }
-            .task(id: "\(botId)-\(isSyncingMessages)-\(hub.isConnected)") {
+            .task(id: "\(botId)-\(isSyncingMessages)-\(hub.isConnected)-\(list.isEmpty)") {
                 guard isSyncingMessages else { showSyncIndicator = false; return }
-                if !hub.isConnected { showSyncIndicator = true; return }
-                try? await Task.sleep(for: .milliseconds(120))
+                let delayMs: Int64 = list.isEmpty ? 400 : 600
+                try? await Task.sleep(for: .milliseconds(delayMs))
                 guard !Task.isCancelled, isSyncingMessages else { return }; showSyncIndicator = true
+            }
+            .task(id: hub.connState == .connecting) {
+                guard hub.connState == .connecting else { showDelayedConnecting = false; return }
+                try? await Task.sleep(for: .milliseconds(800))
+                guard !Task.isCancelled, hub.connState == .connecting else { return }
+                showDelayedConnecting = true
             }
             .task(id: "\(botId)-\(hub.isConnected)") {
                 hub.setActiveChat(botId, owner: ObjectIdentifier(activeChatOwner))
@@ -213,7 +219,7 @@ struct ChatView: View {
         }
     }
     @ViewBuilder private func topBanners(_ pal: (accent: Color, text: Color, soft: Color)) -> some View {
-        let showConn = compact && !inDesktopSidebar && (hub.connState == .connecting || hub.connState == .error); let showStandby = !inDesktopSidebar && hub.usingStandby; let showTemp = !inDesktopSidebar && hub.activeDesktopTarget.temporary; let takeover = hub.takeovers.first
+        let showConn = compact && !inDesktopSidebar && (hub.connState == .error || (hub.connState == .connecting && showDelayedConnecting)); let showStandby = !inDesktopSidebar && hub.usingStandby; let showTemp = !inDesktopSidebar && hub.activeDesktopTarget.temporary; let takeover = hub.takeovers.first
         if showConn || showStandby || showTemp || takeover != nil {
             VStack(spacing: 0) {
                 if showConn {
@@ -355,10 +361,15 @@ struct ChatView: View {
                 ScrollView(.vertical) {
                     Group {
                         if isSyncingMessages {
-                            VStack(spacing: 10) {
-                                ProgressView()
-                                Text(hub.t("loading")).font(AppFont.font(.secondary)).foregroundStyle(p.mute)
-                            }.frame(maxWidth: .infinity)
+                            if showSyncIndicator {
+                                HStack(spacing: 6) {
+                                    ProgressView()
+                                        .controlSize(platformInlineProgressControlSize)
+                                    Text(hub.t("loading")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+                                }.opacity(0.78).frame(maxWidth: .infinity).transition(.opacity)
+                            } else {
+                                Color.clear.frame(maxWidth: .infinity)
+                            }
                         } else { emptyState(pal) }
                     }.frame(maxWidth: .infinity, minHeight: max(0, geo.size.height - 96)).padding(.horizontal, 24).frame(width: viewportWidth > 0 ? viewportWidth : nil, alignment: .center).frame(maxWidth: viewportWidth > 0 ? nil : .infinity)
                 }.scrollBounceBehavior(.basedOnSize, axes: .horizontal).hubChatTopScrollEdge(fadeColor: composerFade).scrollDismissesKeyboard(.interactively).hubDismissKeyboardOnTap()
@@ -421,7 +432,7 @@ struct ChatView: View {
                             .controlSize(platformInlineProgressControlSize)
                         Text(hub.t("loading")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
                         Spacer(minLength: 0)
-                    }.padding(.vertical, 6)
+                    }.opacity(0.75).padding(.vertical, 6).transition(.opacity)
                 }
                 Color.clear
                     .frame(height: 1).id("bottom")
