@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import os
 #if canImport(MetricKit)
@@ -106,7 +107,21 @@ private final class DiagMetricKitSubscriber: NSObject, MXMetricManagerSubscriber
 
 @MainActor final class ClientDiagnosticsLogger {
     static let shared = ClientDiagnosticsLogger()
-    private static let processStartTime = CFAbsoluteTimeGetCurrent()
+    private static let processStartUnixTime: TimeInterval = {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        let result = mib.withUnsafeMutableBufferPointer { ptr in
+            sysctl(ptr.baseAddress, u_int(ptr.count), &info, &size, nil, 0)
+        }
+        if result == 0 {
+            let tv = info.kp_proc.p_starttime
+            if tv.tv_sec > 0 {
+                return TimeInterval(tv.tv_sec) + TimeInterval(tv.tv_usec) / 1_000_000.0
+            }
+        }
+        return Date().timeIntervalSince1970
+    }()
     private var coldStartRecorded = false
     private let maxRingCount = 500
     private let maxPendingCount = 240
@@ -251,7 +266,7 @@ private final class DiagMetricKitSubscriber: NSObject, MXMetricManagerSubscriber
     func recordColdStartIfNeeded(stage: String) {
         guard !coldStartRecorded else { return }
         coldStartRecorded = true
-        let ms = max(0, Int((CFAbsoluteTimeGetCurrent() - Self.processStartTime) * 1000))
+        let ms = max(0, Int((Date().timeIntervalSince1970 - Self.processStartUnixTime) * 1000))
         let level = ms >= 2000 ? "warn" : "info"
         log(level, category: "perf", "app_cold_start (\(ms)ms)", fields: ["coldStartMs": "\(ms)", "stage": stage])
     }

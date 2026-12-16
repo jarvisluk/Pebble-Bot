@@ -320,6 +320,10 @@ func (s *HTTPServer) currentMeshPeersSnapshot(ctx context.Context) []meshPeerVie
 	return peers
 }
 func (s *HTTPServer) currentMeshPeersSnapshotWithCaps(ctx context.Context) ([]meshPeerView, map[string]execplane.PeerCapability) {
+	peers, _, capsByPeerID, _ := s.currentMeshPeersSnapshotWithAllCaps(ctx)
+	return peers, capsByPeerID
+}
+func (s *HTTPServer) currentMeshPeersSnapshotWithAllCaps(ctx context.Context) ([]meshPeerView, execplane.PeerCapability, map[string]execplane.PeerCapability, []execplane.PeerCapability) {
 	selfHostID := s.selfHostID()
 	hostDisplay, _ := osHostnameFallback(selfHostID)
 	selfVersion := protocol.AppVersion
@@ -359,7 +363,7 @@ func (s *HTTPServer) currentMeshPeersSnapshotWithCaps(ctx context.Context) ([]me
 	}
 	localCap, capsByPeerID, extraMeshCaps := s.collectPeerCapsForStatus(ctx)
 	peers, _ := s.buildMeshPeersView(selfHostID, hosts, nodesOut, localCap, capsByPeerID, extraMeshCaps, nil)
-	return peers, capsByPeerID
+	return peers, localCap, capsByPeerID, extraMeshCaps
 }
 func osHostnameFallback(fallback string) (string, error) {
 	if h, err := os.Hostname(); err == nil && strings.TrimSpace(h) != "" {

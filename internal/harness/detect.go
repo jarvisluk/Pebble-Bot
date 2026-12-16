@@ -204,7 +204,7 @@ type authInflightCall struct {
 var authCacheMu sync.Mutex
 var authCache, authInflight = make(map[string]authCacheEntry), make(map[string]*authInflightCall)
 
-const authCacheTTL, authUnknownCacheTTL = 30 * time.Second, 15 * time.Second
+const authCacheTTL, authUnknownCacheTTL = 5 * time.Minute, 15 * time.Second
 
 func InvalidateAuthCache() {
 	authCacheMu.Lock()
@@ -220,9 +220,33 @@ func isTransientAuthCheckErr(ctx context.Context, err error) bool {
 }
 func DetectHarnessAuthCached(ctx context.Context, kind string) (string, string) {
 	authCacheMu.Lock()
-	if ent, ok := authCache[kind]; ok && time.Since(ent.fetched) < ent.ttl {
-		authCacheMu.Unlock()
-		return ent.status, ent.detail
+	if ent, ok := authCache[kind]; ok {
+		if time.Since(ent.fetched) < ent.ttl {
+			authCacheMu.Unlock()
+			return ent.status, ent.detail
+		}
+		// Stale-while-revalidate: serve the last known non-unknown status immediately
+		// and refresh asynchronously so periodic TTL expiry never stalls HTTP APIs.
+		if ent.status != "unknown" {
+			if _, inflight := authInflight[kind]; !inflight {
+				call := &authInflightCall{done: make(chan struct{})}
+				authInflight[kind] = call
+				go func() {
+					bgCtx, bgCancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer bgCancel()
+					st, det := DetectHarnessAuth(bgCtx, kind)
+					call.status, call.detail = st, det
+					authCacheMu.Lock()
+					delete(authInflight, kind)
+					ttl := zzPick(st == "unknown", authUnknownCacheTTL, authCacheTTL)
+					authCache[kind] = authCacheEntry{status: st, detail: det, fetched: time.Now(), ttl: ttl}
+					close(call.done)
+					authCacheMu.Unlock()
+				}()
+			}
+			authCacheMu.Unlock()
+			return ent.status, ent.detail
+		}
 	}
 	if call, ok := authInflight[kind]; ok {
 		authCacheMu.Unlock()

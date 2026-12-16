@@ -235,3 +235,47 @@ func TestDetectHarnessHonorsBinAndConfigDirEnvOverrides(t *testing.T) {
 		t.Fatalf("DetectHarnessAuth(codex) with CODEX_HOME = %q, want ready", st)
 	}
 }
+func TestDetectHarnessAuthCachedStaleWhileRevalidate(t *testing.T) {
+	origLookPath, origAuthCheck := lookPathFunc, runAuthCheckFunc
+	t.Cleanup(func() { lookPathFunc, runAuthCheckFunc = origLookPath, origAuthCheck; InvalidateAuthCache() })
+	InvalidateAuthCache()
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	lookPathFunc = func(bin string) (string, error) { return "/usr/local/bin/" + bin, nil }
+	var calls atomic.Int32
+	refreshGate := make(chan struct{})
+	runAuthCheckFunc = func(context.Context, string, ...string) (int, string, error) {
+		n := calls.Add(1)
+		if n == 1 {
+			return 1, `{"loggedIn":false}`, errors.New("exit 1")
+		}
+		<-refreshGate
+		return 0, `{"loggedIn":true}`, nil
+	}
+	st, _ := DetectHarnessAuthCached(context.Background(), "claude")
+	tbFailIf(t, st != "needs_login", "initial status = %q, want needs_login", st)
+
+	// Expire the cached entry artificially so the next call exercises SWR.
+	authCacheMu.Lock()
+	ent := authCache["claude"]
+	ent.fetched = time.Now().Add(-10 * time.Minute)
+	authCache["claude"] = ent
+	authCacheMu.Unlock()
+
+	t0 := time.Now()
+	st, _ = DetectHarnessAuthCached(context.Background(), "claude")
+	elapsed := time.Since(t0)
+	tbFailIf(t, st != "needs_login", "stale-while-revalidate status = %q, want needs_login", st)
+	tbFailIf(t, elapsed > 100*time.Millisecond, "stale-while-revalidate blocked for %v", elapsed)
+
+	close(refreshGate)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if cur, _ := DetectHarnessAuthCached(context.Background(), "claude"); cur == "ready" {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("background SWR refresh did not update cache to ready (calls=%d)", calls.Load())
+}

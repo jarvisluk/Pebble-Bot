@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"bot-hub/internal/execplane"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/protocol"
@@ -132,6 +133,12 @@ func (s *HTTPServer) enrichHarnessesWithMesh(ctx context.Context, harnesses []hu
 		return harnesses
 	}
 	peers, capsByPeerID := s.currentMeshPeersSnapshotWithCaps(ctx)
+	return s.enrichHarnessesWithMeshSnapshot(harnesses, peers, capsByPeerID)
+}
+func (s *HTTPServer) enrichHarnessesWithMeshSnapshot(harnesses []hub.HarnessInfo, peers []meshPeerView, capsByPeerID map[string]execplane.PeerCapability) []hub.HarnessInfo {
+	if len(harnesses) == 0 {
+		return harnesses
+	}
 	idxByKind := make(map[string]int, len(harnesses))
 	for i := range harnesses {
 		idxByKind[strings.ToLower(strings.TrimSpace(harnesses[i].ID))], harnesses[i].MeshReadyPeers, harnesses[i].MeshInstalledPeers = i, nil, nil

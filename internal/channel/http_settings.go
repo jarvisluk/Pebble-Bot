@@ -2,6 +2,7 @@ package channel
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/execplane"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/protocol"
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -96,8 +98,25 @@ func (s *HTTPServer) handleSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	defaultModel, defaultModels := s.hub.DefaultModelsSnapshot()
 	deskHarness, deskModel := s.hub.DesktopWorkerSnapshot()
-	harnesses := s.hub.Harnesses(ctx)
-	harnesses = s.enrichHarnessesWithMesh(ctx, harnesses)
+	var (
+		harnesses    []hub.HarnessInfo
+		meshPeers    []meshPeerView
+		localCap     execplane.PeerCapability
+		capsByPeerID map[string]execplane.PeerCapability
+		extraCaps    []execplane.PeerCapability
+		wg           sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		harnesses = s.hub.Harnesses(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		meshPeers, localCap, capsByPeerID, extraCaps = s.currentMeshPeersSnapshotWithAllCaps(ctx)
+	}()
+	wg.Wait()
+	harnesses = s.enrichHarnessesWithMeshSnapshot(harnesses, meshPeers, capsByPeerID)
 	installedIDs := []string{}
 	type meshReadyHarnessEntry struct {
 		ID    string               `json:"id"`
@@ -127,7 +146,6 @@ func (s *HTTPServer) handleSettings(w http.ResponseWriter, r *http.Request) {
 		hasSyncPeers = true
 	}
 	meshInitialized := completed || hasConversation || hasSyncPeers
-	localCap, _, extraCaps := s.collectPeerCapsForStatus(ctx)
 	hasOtherPrimary := false
 	for _, c := range extraCaps {
 		if c.Online && strings.EqualFold(strings.TrimSpace(c.PriorityTier), protocol.PeerPriorityPrimary) {
