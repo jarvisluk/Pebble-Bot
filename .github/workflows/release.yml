@@ -628,15 +628,24 @@ jobs:
           done < <(find "$DIR" -maxdepth 1 -type f | LC_ALL=C sort)
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${ASSETS[@]}" --clobber
             EDIT_ARGS=("$TAG" "--notes-file" "release-notes/release-notes.md")
             if [ "$IS_DRAFT" != "true" ]; then
               EDIT_ARGS+=("--latest=$IS_LATEST")
             fi
             gh release edit "${EDIT_ARGS[@]}"
           else
-            gh release create "${ARGS[@]}" "${ASSETS[@]}"
+            gh release create "${ARGS[@]}"
           fi
+          for attempt in 1 2 3; do
+            if gh release upload "$TAG" "${ASSETS[@]}" --clobber; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            echo "warn: gh release upload failed (attempt $attempt/3), retrying in 5s..."
+            sleep 5
+          done
 
       - name: Publish static update manifest
         if: ${{ inputs.draft != true }}

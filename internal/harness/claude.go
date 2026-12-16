@@ -598,9 +598,20 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 	}
 	caps := h.MediaCapabilities()
 	if err = p.send(buildClaudeUserMessage(opts.Prompt, opts.Attachments, caps)); err != nil {
+		// If the child exited before reading stdin (e.g. broken pipe on invalid --resume),
+		// wait briefly for the reaper goroutine to drain stderr/waitErr so exitDetail()
+		// reflects the actual CLI exit reason instead of a transient EPIPE.
+		select {
+		case <-p.done:
+		case <-time.After(500 * time.Millisecond):
+		}
 		detail := p.exitDetail()
 		dropProc()
-		return nil, wrapClaudeResumeError(opts, acqInfo.Reused, false, fmt.Errorf("claude process: %w", err), detail)
+		baseErr := fmt.Errorf("claude process: %w", err)
+		if detail != "" && detail != "process exited" {
+			baseErr = fmt.Errorf("claude exited: %s", detail)
+		}
+		return nil, wrapClaudeResumeError(opts, acqInfo.Reused, false, baseErr, detail)
 	}
 	partial := &TurnResult{BotID: bot.ID, SessionID: opts.SessionID, Provider: claudeProviderFromEnvWithWorkspace(bot.Workspace, opts.ExtraEnv, bot.Env), Model: strings.TrimSpace(bot.Model)}
 	applyPoolAcquireInfo(partial, opts.SessionID, acqInfo)
