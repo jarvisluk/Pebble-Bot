@@ -100,9 +100,111 @@ import java.util.Locale
 enum class BotInfoSection(val titleKey: String, @DrawableRes val icon: Int) {
     OVERVIEW("botNavOverview", PebbleIcons.Forum),
     INSTRUCTIONS("botNavInstructions", PebbleIcons.Description),
+    ROUTINES("tabRoutines", PebbleIcons.Schedule),
+    MEMORY("tabMemory", PebbleIcons.Psychology),
     MODEL("botNavModel", PebbleIcons.Memory),
     WORKSPACE("botNavWorkspace", PebbleIcons.FolderShared),
     ADVANCED("botNavAdvanced", PebbleIcons.Tune),
+}
+
+@Composable
+private fun BotRoutineStatusSummaryRow(
+    store: PebbleStore,
+    botId: String,
+    onClick: () -> Unit,
+) {
+    val p = LocalPalette.current
+    val list = store.routines[botId].orEmpty()
+    val featured = list.firstOrNull { it.running == true }
+        ?: list.firstOrNull { it.enabled != false && it.isErrorActive }
+        ?: list.mapNotNull { rt ->
+            val stamp = rt.lastRun?.finishedAt ?: rt.lastRun?.startedAt
+            if (stamp.isNullOrBlank()) null else rt to stamp
+        }.maxByOrNull { it.second }?.first
+        ?: list.firstOrNull { it.enabled != false }
+        ?: list.firstOrNull()
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(PebbleDimens.rowShape)
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (featured != null) {
+            val (statusText, statusColor, showDot) = when {
+                featured.running == true -> Triple(store.t("rtStatusRunning"), p.sageInk, true)
+                featured.isErrorActive -> Triple(store.t("rtStatusError"), p.danger, true)
+                featured.isErrorAcked -> Triple(store.t("rtErrorAcked"), p.mute, false)
+                featured.enabled != true -> Triple(store.t("rtDisabled"), p.mute, false)
+                featured.lastRun?.status == "ok" -> Triple(store.t("rtStatusOk"), p.sageInk, true)
+                featured.lastRun?.status == "silent" -> Triple(store.t("rtStatusSilent"), p.mute, false)
+                else -> Triple(store.t("rtFilterEnabled"), p.sageInk, true)
+            }
+            val lastStamp = ai.pebble.android.data.formatShortTime(featured.lastRun?.finishedAt ?: featured.lastRun?.startedAt)
+            val nextStamp = if (featured.enabled == true) ai.pebble.android.data.formatShortTime(featured.nextRunAt) else ""
+            val timing = when {
+                lastStamp.isNotEmpty() -> store.t("rtLastRun", mapOf("time" to lastStamp))
+                nextStamp.isNotEmpty() -> store.t("rtNextAt", mapOf("time" to nextStamp))
+                else -> ""
+            }
+            Icon(
+                painter = painterResource(PebbleIcons.Schedule),
+                contentDescription = null,
+                tint = statusColor,
+                modifier = Modifier.size(16.dp),
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = featured.name ?: featured.id,
+                        color = p.text,
+                        fontSize = PebbleFont.secondary,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    ai.pebble.android.ui.theme.StatusIndicator(text = statusText, color = statusColor, showDot = showDot)
+                }
+                if (timing.isNotEmpty()) {
+                    Text(
+                        text = timing,
+                        color = p.mute,
+                        fontSize = PebbleFont.caption,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (list.size > 1) {
+                Text("${list.size}", color = p.mute, fontSize = PebbleFont.caption, fontFamily = MonoFont)
+            }
+        } else {
+            Icon(
+                painter = painterResource(PebbleIcons.Schedule),
+                contentDescription = null,
+                tint = p.mute,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = "${store.t("tabRoutines")} · ${store.t("rtEmpty")}",
+                color = p.mute,
+                fontSize = PebbleFont.secondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Icon(
+            painter = painterResource(PebbleIcons.ChevronRight),
+            contentDescription = null,
+            tint = p.mute,
+            modifier = Modifier.size(16.dp),
+        )
+    }
 }
 
 @Composable
@@ -640,6 +742,11 @@ fun BotInfoSheet(
                     }
                 }
 
+                // Tasks History
+                BotTasksBlock(store = store, botId = botId, onSelectTask = onOpenTask, onError = { err = it })
+                }
+
+                BotInfoSection.ROUTINES -> {
                 // Routines Management
                 RoutinesBlock(
                     store = store,
@@ -652,10 +759,9 @@ fun BotInfoSheet(
                     },
                     onError = { err = it },
                 )
+                }
 
-                // Tasks History
-                BotTasksBlock(store = store, botId = botId, onSelectTask = onOpenTask, onError = { err = it })
-
+                BotInfoSection.MEMORY -> {
                 // Memory Management
                 BotMemorySection(store = store, botId = botId, pal = pal, onError = { err = it }, onConfirm = { confirm = it })
                 }
@@ -1094,6 +1200,15 @@ fun BotInfoSheet(
                                         Text("@$botId", color = p.mute, fontSize = PebbleFont.caption, fontFamily = MonoFont)
                                     }
                                 }
+                                CardDivider()
+                                BotRoutineStatusSummaryRow(
+                                    store = store,
+                                    botId = botId,
+                                    onClick = {
+                                        selectedSection = BotInfoSection.ROUTINES
+                                        compactSection = BotInfoSection.ROUTINES
+                                    },
+                                )
                                 val listFill = computeContextFillState(
                                     session = active?.session,
                                     fallbackWindowTokens = store.effectiveContextWindowTokensFor(botId, active?.sessionContext),

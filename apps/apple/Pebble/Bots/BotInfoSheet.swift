@@ -164,6 +164,10 @@ struct BotInfoSheet: View {
                         overviewSections(accent: pal.accent)
                     case .instructions:
                         EmptyView()
+                    case .routines:
+                        routinesSections
+                    case .memory:
+                        BotMemorySectionView(botId: botId, accent: pal.accent, error: $err, confirm: $confirm)
                     case .model:
                         modelPolicySections(accent: pal.accent)
                     case .workspace:
@@ -306,22 +310,23 @@ struct BotInfoSheet: View {
         }
 
         Section {
-            RoutinesSection(botId: botId, onSelectTask: { taskId, title, fromSheet in
-                router.openTask(botId: botId, taskId: taskId, title: title, fromPresentedSheet: fromSheet)
-            })
-            .listRowBackground(Color.clear)
-            .listRowInsets(EdgeInsets())
-        }
-
-        Section {
             BotTasksSection(botId: botId, isActive: true, onSelectTask: { task in
                 router.openTask(botId: botId, task: task)
             })
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets())
         }
+    }
 
-        BotMemorySectionView(botId: botId, accent: accent, error: $err, confirm: $confirm)
+    @ViewBuilder
+    private var routinesSections: some View {
+        Section {
+            RoutinesSection(botId: botId, onSelectTask: { taskId, title, fromSheet in
+                router.openTask(botId: botId, taskId: taskId, title: title, fromPresentedSheet: fromSheet)
+            })
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets())
+        }
     }
 
     @ViewBuilder
