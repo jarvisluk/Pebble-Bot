@@ -105,6 +105,8 @@ final class HubStore {
     @ObservationIgnored var syncedMessageBots: Set<String> = []
     @ObservationIgnored var messageGapBots: Set<String> = []
     @ObservationIgnored var messageEtags: [String: String] = [:]
+    @ObservationIgnored var bootstrapEtag: String = ""
+    @ObservationIgnored var projectsEtag: String = ""
     @ObservationIgnored var messageRetryTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored var messageRetryTaskTokens: [String: UUID] = [:]
     @ObservationIgnored var messageUpdateSeq: Int = 0
