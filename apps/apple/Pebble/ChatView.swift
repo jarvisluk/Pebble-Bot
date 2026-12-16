@@ -447,7 +447,7 @@ struct ChatView: View {
                     ChatJumpToLatestButton(newCount: newMessageCount) { jumpToLatest() }.transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.85)).combined(with: .move(edge: .bottom)))
                 }
             }.frame(maxWidth: ChatThreadMetrics.maxContentWidth).padding(.horizontal, ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar)).padding(.bottom, 10).frame(maxWidth: .infinity).allowsHitTesting(awayFromBottom)
-        }.hubStabilizeLiveResize(alignment: .leading).hubFloatingComposerBar(fadeColor: composerFade) { bottomComposerDock(pal) }
+        }.hubFloatingComposerBar(fadeColor: composerFade) { bottomComposerDock(pal) }
     }
     private func applyCoreScrollObservers<V: View>(to view: V, proxy: ScrollViewProxy) -> some View {
         view
