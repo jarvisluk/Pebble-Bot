@@ -61,9 +61,66 @@ fun ContextSettingsTab(store: PebbleStore, router: PebbleRouter, saving: Boolean
     }
     fun loadCands(harnessId: String, force: Boolean = false) { if (harnessId.isEmpty()) return; if (!force && !store.models[harnessId].isNullOrEmpty()) return; if (!force && harnessId in loadingModelsFor) return; loadingModelsFor = loadingModelsFor + harnessId; scope.launch { try { store.loadModels(harnessId, force = force) } catch (e: Throwable) { if (force) onError(errText(e, store.t("loadModelsFailed"))) } finally { loadingModelsFor = loadingModelsFor - harnessId } } }; fun preloadAllModels(force: Boolean = false) { installedHarnesses.forEach { h -> loadCands(h.id, force = force) } }
     suspend fun saveAll(): Boolean {
-        onError(""); onSaved(""); val parsedRecent = recentMessagesText.trim().ifEmpty { currentBaseRecentMessages().toString() }.toIntOrNull(); val parsedMinTok = minRotateTokensText.trim().ifEmpty { currentBaseMinRotateTokens().toString() }.toIntOrNull(); val parsedSeedMax = seedMaxCharsText.trim().ifEmpty { currentBaseSeedMaxChars().toString() }.toIntOrNull(); val parsedFallbackTtl = fallbackTtlSecText.trim().ifEmpty { currentBaseFallbackTtlSec().toString() }.toIntOrNull(); if (parsedRecent == null || parsedMinTok == null || parsedSeedMax == null || parsedFallbackTtl == null || parsedRecent < 0 || parsedMinTok < 0 || parsedSeedMax < 0 || parsedFallbackTtl < 0) { onError(store.t("sessionCtxInvalidNumber")); return false }; val cwRaw = contextWindowTokensText.trim()
-        val parsedWindow = if (cwRaw.isEmpty()) { 0 } else { val v = cwRaw.toIntOrNull(); if (v == null || v !in MIN_CONTEXT_WINDOW_TOKENS..MAX_CONTEXT_WINDOW_TOKENS) { onError(store.t("ctxWindowInvalid")); return false }; v }; val parsedThreshold = autoCompactThresholdPctText.trim().ifEmpty { DEFAULT_AUTO_COMPACT_THRESHOLD_PCT.toString() }.toIntOrNull(); if (parsedThreshold == null || parsedThreshold !in MIN_AUTO_COMPACT_THRESHOLD_PCT..MAX_AUTO_COMPACT_THRESHOLD_PCT) { onError(store.t("ctxAutoCompactThresholdInvalid")); return false }
-        onSavingChange(true); return try { store.saveSessionContext(autoRotate = autoRotate, preExpiryWarmCompact = preExpiryWarmCompact, recentMessages = parsedRecent.coerceIn(0, 100), minRotateTokens = parsedMinTok, seedMaxChars = parsedSeedMax, fallbackTtlSec = parsedFallbackTtl, showContextStats = showContextStats, contextWindowTokens = parsedWindow, autoCompactThresholdPct = parsedThreshold); sessionCtxTouched = false; sync(); router.updateSettingsDirty(SettingsTab.CONTEXT, false); onSaved(store.t("settingsSaved")); true } catch (e: Throwable) { onError(errText(e, store.t("saveFailed"))); false } finally { onSavingChange(false) }
+        onError(""); onSaved("")
+        val baseAutoRotate = currentBaseAutoRotate()
+        val basePreExpiry = currentBasePreExpiryWarmCompact()
+        val baseShowStats = currentBaseShowContextStats()
+        val baseRecent = currentBaseRecentMessages()
+        val baseMinTok = currentBaseMinRotateTokens()
+        val baseSeedMax = currentBaseSeedMaxChars()
+        val baseFallbackTtl = currentBaseFallbackTtlSec()
+        val baseWindow = currentBaseContextWindowTokens()
+        val baseWindowText = currentBaseContextWindowTokensText()
+        val baseThreshold = currentBaseAutoCompactThresholdPct()
+        val patch = mutableMapOf<String, Any?>()
+        if (autoRotate != baseAutoRotate) patch["autoRotate"] = autoRotate
+        if (preExpiryWarmCompact != basePreExpiry) patch["preExpiryWarmCompact"] = preExpiryWarmCompact
+        if (showContextStats != baseShowStats) patch["showContextStats"] = showContextStats
+        val rmRaw = recentMessagesText.trim()
+        if (rmRaw != baseRecent.toString()) {
+            val parsedRecent = rmRaw.ifEmpty { baseRecent.toString() }.toIntOrNull()
+            if (parsedRecent == null || parsedRecent < 0) { onError(store.t("sessionCtxInvalidNumber")); return false }
+            val clamped = parsedRecent.coerceIn(0, 100)
+            if (clamped != baseRecent) patch["recentMessages"] = clamped
+        }
+        val mtRaw = minRotateTokensText.trim()
+        if (mtRaw != baseMinTok.toString()) {
+            val parsedMinTok = mtRaw.ifEmpty { baseMinTok.toString() }.toIntOrNull()
+            if (parsedMinTok == null || parsedMinTok < 0) { onError(store.t("sessionCtxInvalidNumber")); return false }
+            if (parsedMinTok != baseMinTok) patch["minRotateTokens"] = parsedMinTok
+        }
+        val smRaw = seedMaxCharsText.trim()
+        if (smRaw != baseSeedMax.toString()) {
+            val parsedSeedMax = smRaw.ifEmpty { baseSeedMax.toString() }.toIntOrNull()
+            if (parsedSeedMax == null || parsedSeedMax < 0) { onError(store.t("sessionCtxInvalidNumber")); return false }
+            if (parsedSeedMax != baseSeedMax) patch["seedMaxChars"] = parsedSeedMax
+        }
+        val ttlRaw = fallbackTtlSecText.trim()
+        if (ttlRaw != baseFallbackTtl.toString()) {
+            val parsedFallbackTtl = ttlRaw.ifEmpty { baseFallbackTtl.toString() }.toIntOrNull()
+            if (parsedFallbackTtl == null || parsedFallbackTtl < 0) { onError(store.t("sessionCtxInvalidNumber")); return false }
+            if (parsedFallbackTtl != baseFallbackTtl) patch["fallbackTtlSec"] = parsedFallbackTtl
+        }
+        val cwRaw = contextWindowTokensText.trim()
+        if (cwRaw != baseWindowText) {
+            val parsedWindow = if (cwRaw.isEmpty()) { 0 } else {
+                val v = cwRaw.toIntOrNull()
+                if (v == null || v !in MIN_CONTEXT_WINDOW_TOKENS..MAX_CONTEXT_WINDOW_TOKENS) { onError(store.t("ctxWindowInvalid")); return false }
+                v
+            }
+            if (parsedWindow != baseWindow) patch["contextWindowTokens"] = parsedWindow
+        }
+        val pctRaw = autoCompactThresholdPctText.trim()
+        if (pctRaw != baseThreshold.toString()) {
+            val parsedThreshold = pctRaw.ifEmpty { DEFAULT_AUTO_COMPACT_THRESHOLD_PCT.toString() }.toIntOrNull()
+            if (parsedThreshold == null || parsedThreshold !in MIN_AUTO_COMPACT_THRESHOLD_PCT..MAX_AUTO_COMPACT_THRESHOLD_PCT) { onError(store.t("ctxAutoCompactThresholdInvalid")); return false }
+            if (parsedThreshold != baseThreshold) patch["autoCompactThresholdPct"] = parsedThreshold
+        }
+        onSavingChange(true)
+        return try {
+            if (patch.isNotEmpty()) { store.saveSessionContextPatch(patch) }
+            sessionCtxTouched = false; sync(); router.updateSettingsDirty(SettingsTab.CONTEXT, false); onSaved(store.t("settingsSaved")); true
+        } catch (e: Throwable) { onError(errText(e, store.t("saveFailed"))); false } finally { onSavingChange(false) }
     }
     LaunchedEffect(dirty) { router.updateSettingsDirty(SettingsTab.CONTEXT, dirty) }; LaunchedEffect(store.settings) { sync() }; LaunchedEffect(store.isConnected) { if (store.isConnected) { runCatching { store.loadSettings() }; sync(); preloadAllModels() } }; LaunchedEffect(store.modelsGeneration, installedHarnesses.map { it.id }) { if (store.isConnected) { preloadAllModels() } }; DisposableEffect(Unit) { router.registerSettingsHandlers(tab = SettingsTab.CONTEXT, dirty = dirty, save = { saveAll() }, discard = { sessionCtxTouched = false; sync() }); onDispose { router.clearSettingsHandlers(SettingsTab.CONTEXT) } }; val subTabs = listOf(ContextSubTab.POLICY to store.t("ctxSubPolicy"), ContextSubTab.DIAGNOSTICS to store.t("ctxSubDiagnostics"))
     SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) { subTabs.forEachIndexed { idx, (sub, label) -> SegmentedButton(selected = router.contextSubTab == sub, onClick = { router.contextSubTab = sub }, shape = SegmentedButtonDefaults.itemShape(idx, subTabs.size), label = { Text(label, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }) } }

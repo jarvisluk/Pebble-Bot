@@ -107,8 +107,47 @@ struct SettingsContextTab: View {
     }
     private func sync() { guard hub.settings != nil else { return }; if !scTouched { scAutoRotate = baseScAutoRotate; scPreExpiryWarmCompact = baseScPreExpiryWarmCompact; scShowContextStats = baseScShowContextStats; scRecentMessages = "\(baseScRecentMessages)"; scMinRotateTokens = "\(baseScMinRotateTokens)"; scSeedMaxChars = "\(baseScSeedMaxChars)"; scFallbackTtlSec = "\(baseScFallbackTtlSec)"; scContextWindowTokens = baseScContextWindowTokensText; scAutoCompactThresholdPct = "\(baseScAutoCompactThresholdPct)" }; if probeHarness.isEmpty { probeHarness = baseDefaultHarness.isEmpty ? (installedHarnesses.first?.id ?? "") : baseDefaultHarness } }; private func registerHandlers() { router.registerSettingsHandlers(for: .context, dirty: dirty, save: { await saveAll() }, discard: { scTouched = false; sync() }) }
     private func saveAll() async -> Bool {
-        hubDismissKeyboard(); error = ""; saved = ""; let rmStr = scRecentMessages.trimmingCharacters(in: .whitespacesAndNewlines); let mtStr = scMinRotateTokens.trimmingCharacters(in: .whitespacesAndNewlines); let smStr = scSeedMaxChars.trimmingCharacters(in: .whitespacesAndNewlines); let ttlStr = scFallbackTtlSec.trimmingCharacters(in: .whitespacesAndNewlines); let cwStr = scContextWindowTokens.trimmingCharacters(in: .whitespacesAndNewlines); let pctStr = scAutoCompactThresholdPct.trimmingCharacters(in: .whitespacesAndNewlines); guard let rm = rmStr.isEmpty ? baseScRecentMessages : Int(rmStr), rm >= 0, let mt = mtStr.isEmpty ? baseScMinRotateTokens : Int(mtStr), mt >= 0, let sm = smStr.isEmpty ? baseScSeedMaxChars : Int(smStr), sm >= 0, let ttl = ttlStr.isEmpty ? baseScFallbackTtlSec : Int(ttlStr), ttl >= 0 else { self.error = hub.t("sessionContextInvalidNumber"); return false }; let cw: Int; if cwStr.isEmpty { cw = 0 } else if let parsed = Int(cwStr), (minContextWindowTokens...maxContextWindowTokens).contains(parsed) { cw = parsed } else { self.error = hub.t("ctxWindowInvalid"); return false }
-        guard let pct = pctStr.isEmpty ? baseScAutoCompactThresholdPct : Int(pctStr), (minAutoCompactThresholdPct...maxAutoCompactThresholdPct).contains(pct) else { self.error = hub.t("ctxAutoCompactThresholdInvalid"); return false }; let payload: [String: Any] = ["autoRotate": scAutoRotate, "preExpiryWarmCompact": scPreExpiryWarmCompact, "showContextStats": scShowContextStats, "recentMessages": min(100, rm), "minRotateTokens": mt, "seedMaxChars": sm, "fallbackTtlSec": ttl, "contextWindowTokens": cw, "autoCompactThresholdPct": pct]; do { try await hub.saveSessionContext(payload); scTouched = false; sync(); router.updateSettingsDirty(for: .context, dirty: false); saved = hub.t("settingsSaved"); saveFeedbackSeq += 1; return true } catch { self.error = errText(error, hub.t("saveFailed")); return false }
+        hubDismissKeyboard(); error = ""; saved = ""
+        let rmStr = scRecentMessages.trimmingCharacters(in: .whitespacesAndNewlines)
+        let mtStr = scMinRotateTokens.trimmingCharacters(in: .whitespacesAndNewlines)
+        let smStr = scSeedMaxChars.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ttlStr = scFallbackTtlSec.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cwStr = scContextWindowTokens.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pctStr = scAutoCompactThresholdPct.trimmingCharacters(in: .whitespacesAndNewlines)
+        var payload: [String: Any] = [:]
+        if scAutoRotate != baseScAutoRotate { payload["autoRotate"] = scAutoRotate }
+        if scPreExpiryWarmCompact != baseScPreExpiryWarmCompact { payload["preExpiryWarmCompact"] = scPreExpiryWarmCompact }
+        if scShowContextStats != baseScShowContextStats { payload["showContextStats"] = scShowContextStats }
+        if rmStr != "\(baseScRecentMessages)" {
+            guard let rm = rmStr.isEmpty ? baseScRecentMessages : Int(rmStr), rm >= 0 else { self.error = hub.t("sessionContextInvalidNumber"); return false }
+            let clamped = min(100, rm)
+            if clamped != baseScRecentMessages { payload["recentMessages"] = clamped }
+        }
+        if mtStr != "\(baseScMinRotateTokens)" {
+            guard let mt = mtStr.isEmpty ? baseScMinRotateTokens : Int(mtStr), mt >= 0 else { self.error = hub.t("sessionContextInvalidNumber"); return false }
+            if mt != baseScMinRotateTokens { payload["minRotateTokens"] = mt }
+        }
+        if smStr != "\(baseScSeedMaxChars)" {
+            guard let sm = smStr.isEmpty ? baseScSeedMaxChars : Int(smStr), sm >= 0 else { self.error = hub.t("sessionContextInvalidNumber"); return false }
+            if sm != baseScSeedMaxChars { payload["seedMaxChars"] = sm }
+        }
+        if ttlStr != "\(baseScFallbackTtlSec)" {
+            guard let ttl = ttlStr.isEmpty ? baseScFallbackTtlSec : Int(ttlStr), ttl >= 0 else { self.error = hub.t("sessionContextInvalidNumber"); return false }
+            if ttl != baseScFallbackTtlSec { payload["fallbackTtlSec"] = ttl }
+        }
+        if cwStr != baseScContextWindowTokensText {
+            let cw: Int
+            if cwStr.isEmpty { cw = 0 } else if let parsed = Int(cwStr), (minContextWindowTokens...maxContextWindowTokens).contains(parsed) { cw = parsed } else { self.error = hub.t("ctxWindowInvalid"); return false }
+            if cw != baseScContextWindowTokens { payload["contextWindowTokens"] = cw }
+        }
+        if pctStr != "\(baseScAutoCompactThresholdPct)" {
+            guard let pct = pctStr.isEmpty ? baseScAutoCompactThresholdPct : Int(pctStr), (minAutoCompactThresholdPct...maxAutoCompactThresholdPct).contains(pct) else { self.error = hub.t("ctxAutoCompactThresholdInvalid"); return false }
+            if pct != baseScAutoCompactThresholdPct { payload["autoCompactThresholdPct"] = pct }
+        }
+        do {
+            if !payload.isEmpty { try await hub.saveSessionContext(payload) }
+            scTouched = false; sync(); router.updateSettingsDirty(for: .context, dirty: false); saved = hub.t("settingsSaved"); saveFeedbackSeq += 1; return true
+        } catch { self.error = errText(error, hub.t("saveFailed")); return false }
     }
     private func clearHarnessAutoRotateOverride(_ harnessId: String?) {
         guard !clearingOverrides else { return }
