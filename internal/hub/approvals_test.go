@@ -94,11 +94,30 @@ drain:
 		}
 	}
 	tbFailIf(t, !sawQuestionsEvent, "expected questions SSE event to be broadcast")
-	res2, err := h.Send(context.Background(), "ops", "cron", SendOptions{Source: "routine:morning"})
-	tbFailIf(t, err != nil || res2.Text != "unattended", "unexpected unattended turn result: %+v err=%v", res2, err)
+	routineDone := make(chan out, 1)
+	go func() {
+		r, err := h.Send(context.Background(), "ops", "cron", SendOptions{Source: "routine:morning"})
+		routineDone <- out{r, err}
+	}()
+	var qID2 string
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if items := h.ListQuestions("ops"); len(items) == 1 {
+			qID2 = items[0].ID
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	tbFailIf(t, qID2 == "", "expected pending question for routine turn")
+	_, err = h.AnswerQuestion(qID2, map[string]any{"q0": "coffee"}, false, "")
+	tbFailIf(t, err != nil, "AnswerQuestion for routine failed: %v", err)
+	res2 := <-routineDone
+	tbFailIf(t, res2.err != nil || res2.res.Text != "coffee", "unexpected routine interactive turn result: %+v err=%v", res2.res, res2.err)
+	res3, err := h.Send(context.Background(), "ops", "compact", SendOptions{Source: "auto_compact"})
+	tbFailIf(t, err != nil || res3.Text != "unattended", "unexpected auto_compact turn result: %+v err=%v", res3, err)
 	mu.Lock()
 	defer mu.Unlock()
-	tbFailIf(t, len(sawOnQuestion) != 2 || !sawOnQuestion[0] || sawOnQuestion[1], "expected OnQuestion=[true, false], got %v", sawOnQuestion)
+	tbFailIf(t, len(sawOnQuestion) != 3 || !sawOnQuestion[0] || !sawOnQuestion[1] || sawOnQuestion[2], "expected OnQuestion=[true, true, false], got %v", sawOnQuestion)
 }
 
 type envCaptureHarness struct {
@@ -237,7 +256,7 @@ func TestBackgroundSourceConsistencyTaskAndRipple(t *testing.T) {
 		name                        string
 		opts                        SendOptions
 		wantDirect, wantInteractive bool
-	}{{name: "empty_user_source", opts: SendOptions{}, wantDirect: true, wantInteractive: true}, {name: "web_user_source", opts: SendOptions{Source: "web"}, wantDirect: true, wantInteractive: true}, {name: "cli_source", opts: SendOptions{Source: "cli"}, wantDirect: true, wantInteractive: false}, {name: "desktop_task", opts: SendOptions{Source: "desktop_task"}, wantDirect: true, wantInteractive: false}, {name: "webhook", opts: SendOptions{Source: "webhook"}, wantDirect: false, wantInteractive: false}, {name: "routine_prefixed", opts: SendOptions{Source: "routine:morning"}, wantDirect: false, wantInteractive: false}, {name: "routine_bare", opts: SendOptions{Source: "routine"}, wantDirect: false, wantInteractive: false}, {name: "schedule_prefixed", opts: SendOptions{Source: "schedule:daily"}, wantDirect: false, wantInteractive: false}, {name: "bot_prefixed", opts: SendOptions{Source: "bot:alice"}, wantDirect: false, wantInteractive: false}, {name: "bot_reply_prefixed", opts: SendOptions{Source: "bot_reply:tsk_1"}, wantDirect: false, wantInteractive: false}, {name: "from_bot_id", opts: SendOptions{Source: "web", FromBotID: "alice"}, wantDirect: false, wantInteractive: false}, {name: "task_wakeup", opts: SendOptions{Source: "task:tsk_123"}, wantDirect: false, wantInteractive: false}, {name: "ripple_wakeup", opts: SendOptions{Source: "ripple:rpl_456"}, wantDirect: false, wantInteractive: false}, {name: "auto_compact", opts: SendOptions{Source: "auto_compact", autoCompact: true}, wantDirect: false, wantInteractive: false}}
+	}{{name: "empty_user_source", opts: SendOptions{}, wantDirect: true, wantInteractive: true}, {name: "web_user_source", opts: SendOptions{Source: "web"}, wantDirect: true, wantInteractive: true}, {name: "cli_source", opts: SendOptions{Source: "cli"}, wantDirect: true, wantInteractive: true}, {name: "desktop_task", opts: SendOptions{Source: "desktop_task"}, wantDirect: true, wantInteractive: true}, {name: "webhook", opts: SendOptions{Source: "webhook"}, wantDirect: false, wantInteractive: true}, {name: "routine_prefixed", opts: SendOptions{Source: "routine:morning"}, wantDirect: false, wantInteractive: true}, {name: "routine_bare", opts: SendOptions{Source: "routine"}, wantDirect: false, wantInteractive: true}, {name: "schedule_prefixed", opts: SendOptions{Source: "schedule:daily"}, wantDirect: false, wantInteractive: true}, {name: "bot_prefixed", opts: SendOptions{Source: "bot:alice"}, wantDirect: false, wantInteractive: true}, {name: "bot_reply_prefixed", opts: SendOptions{Source: "bot_reply:tsk_1"}, wantDirect: false, wantInteractive: true}, {name: "from_bot_id", opts: SendOptions{Source: "web", FromBotID: "alice"}, wantDirect: false, wantInteractive: true}, {name: "task_wakeup", opts: SendOptions{Source: "task:tsk_123"}, wantDirect: false, wantInteractive: true}, {name: "ripple_wakeup", opts: SendOptions{Source: "ripple:rpl_456"}, wantDirect: false, wantInteractive: true}, {name: "auto_compact_both", opts: SendOptions{Source: "auto_compact", autoCompact: true}, wantDirect: false, wantInteractive: false}, {name: "auto_compact_source_only", opts: SendOptions{Source: "auto_compact"}, wantDirect: false, wantInteractive: false}, {name: "auto_compact_flag_only", opts: SendOptions{autoCompact: true}, wantDirect: false, wantInteractive: false}}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := isUserDirectSource(tc.opts); got != tc.wantDirect {
@@ -282,9 +301,9 @@ func TestBackgroundSourceConsistencyTaskAndRipple(t *testing.T) {
 	tbMustf(t, tbDrop1(h.Send(context.Background(), "ops", "ripple explicit-send", SendOptions{Source: "ripple:rpl_1"})), "ripple explicit-send wakeup failed: %v")
 	mu.Lock()
 	for i := range sawOnQuestion {
-		if sawOnQuestion[i] || sawOnPerm[i] {
+		if !sawOnQuestion[i] || !sawOnPerm[i] {
 			mu.Unlock()
-			t.Fatalf("background turn %d received interactive callbacks: onQuestion=%v onPerm=%v", i, sawOnQuestion[i], sawOnPerm[i])
+			t.Fatalf("background turn %d expected interactive callbacks, got onQuestion=%v onPerm=%v", i, sawOnQuestion[i], sawOnPerm[i])
 		}
 	}
 	mu.Unlock()
@@ -463,4 +482,68 @@ func TestCloneAttributionOnApprovalsAndQuestions(t *testing.T) {
 	}
 	missingCancel()
 	<-missingDone
+}
+
+func TestRequestCrossBotApprovalPausesSubTaskTurnTimeout(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t)
+	defer store.Close()
+	reg := harness.NewRegistry()
+	reg.Register(&questionTestHarness{
+		run: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "ok"}, nil
+		},
+	})
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Bots: []config.BotConfig{
+			{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "ops"), Harness: "opencode"},
+			{ID: "worker", Name: "Worker", Workspace: filepath.Join(tmp, "worker"), Harness: "opencode"},
+		},
+	}
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+	baseCtx, group := harness.WithTurnTimeoutPauseGroup(context.Background())
+	turnCtx, cancelTurn := harness.NewPausableTimeout(baseCtx, 600*time.Millisecond)
+	defer cancelTurn()
+	taskID := "tsk_cross_bot_pause"
+	run := &activeTaskRun{botID: "ops"}
+	run.setActivePauseGroup(group)
+	h.tasksMu.Lock()
+	if h.taskRuns == nil {
+		h.taskRuns = make(map[string]*activeTaskRun)
+	}
+	h.taskRuns[taskID] = run
+	h.tasksMu.Unlock()
+	defer func() {
+		h.tasksMu.Lock()
+		delete(h.taskRuns, taskID)
+		h.tasksMu.Unlock()
+	}()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- h.RequestCrossBotApproval(context.Background(), CrossBotApprovalRequest{
+			CallerBotID: "ops",
+			TaskID:      taskID,
+			TargetBotID: "worker",
+			Action:      "update_bot",
+		})
+	}()
+	var aprID string
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if items := h.ListApprovals("ops"); len(items) == 1 {
+			aprID = items[0].ID
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	tbFailNowIf(t, aprID == "", "expected pending cross-bot approval")
+	time.Sleep(800 * time.Millisecond)
+	tbMustf(t, turnCtx.Err(), "expected sub-task turn timeout to stay paused while waiting on cross-bot approval, got %v")
+	tbMustf(t, tbDrop1(h.ReplyApproval(aprID, "allow_once", "", "")), "ReplyApproval failed: %v")
+	tbMustf(t, <-errCh, "RequestCrossBotApproval failed: %v")
 }

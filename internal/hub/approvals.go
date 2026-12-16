@@ -76,13 +76,7 @@ func isUserDirectSource(opts SendOptions) bool {
 	return true
 }
 func isInteractiveQuestionSource(opts SendOptions) bool {
-	if !isUserDirectSource(opts) {
-		return false
-	}
-	if src := strings.TrimSpace(opts.Source); src == "desktop_task" || src == "cli" {
-		return false
-	}
-	return true
+	return !opts.autoCompact && strings.TrimSpace(opts.Source) != "auto_compact"
 }
 func newQuestionID() string {
 	b := make([]byte, 8)
@@ -641,8 +635,8 @@ func (h *Hub) RequestCrossBotApproval(ctx context.Context, req CrossBotApprovalR
 		RawInput: rawInput,
 		Options:  harness.StandardPermissionOptions(req.AllowAlways),
 	}
-	resumeLaneTimeout := h.pauseBotLaneTurnTimeout(callerID)
-	defer resumeLaneTimeout()
+	resumeTurnTimeout := h.PauseTurnTimeoutForTakeover(req.TaskID, callerID)
+	defer resumeTurnTimeout()
 	resp, err := h.RequestApprovalForTask(ctx, callerBot, req.TaskID, req.DeviceID, config.PermissionModeAsk, permReq)
 	if err != nil {
 		return fmt.Errorf("%w: cross-bot modification of bot %q cancelled: %v", ErrForbidden, targetID, err)

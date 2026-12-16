@@ -746,3 +746,64 @@ func TestSameDshModelIDRespectsExplicitProvider(t *testing.T) {
 		t.Fatal("bare requested model should match same bare model")
 	}
 }
+func TestDshSettleTimerDoesNotKillActivePermission(t *testing.T) {
+	origGrace := acpSilentSettleGrace
+	acpSilentSettleGrace = 60 * time.Millisecond
+	t.Cleanup(func() { acpSilentSettleGrace = origGrace })
+
+	tmp := t.TempDir()
+	fakeDsh := filepath.Join(tmp, "fake-dsh-settle-perm")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"dsh-sp-1","modes":{"currentModeId":"default","availableModes":[{"id":"default"}]}}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      # Emit settled silent text first so settleTimer arms, then request permission
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"dsh-sp-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"NO_REPLY"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":9001,"method":"session/request_permission","params":{"sessionId":"dsh-sp-1","toolCall":{"toolCallId":"tc-1","title":"bash","kind":"execute"},"options":[{"optionId":"allow_once","kind":"allow_once","name":"Allow"}]}}\n'
+      prompt_id="$id"
+      ;;
+    *'"id":9001'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"dsh-sp-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":" approved-done"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$prompt_id"
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakeDsh, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h := &DshHarness{binary: fakeDsh}
+	defer h.Close()
+
+	var permCancelled bool
+	res, err := h.RunTurn(context.Background(), RunOptions{
+		Bot: config.BotConfig{ID: "dsh-sp", Workspace: tmp, PermissionMode: config.PermissionModeAsk},
+		Prompt: "run something",
+		OnPermission: func(pCtx context.Context, _ PermissionRequest) (PermissionResponse, error) {
+			select {
+			case <-pCtx.Done():
+				permCancelled = true
+				return PermissionResponse{Decision: "cancelled"}, pCtx.Err()
+			case <-time.After(150 * time.Millisecond):
+				return PermissionResponse{Decision: "allow_once"}, nil
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("dsh RunTurn failed: %v", err)
+	}
+	if permCancelled {
+		t.Fatal("settleTimer cancelled active OnPermission request")
+	}
+	if !strings.Contains(res.Text, "approved-done") {
+		t.Fatalf("expected approved-done in response text, got %q", res.Text)
+	}
+}
+

@@ -567,12 +567,21 @@ func isPrimaryBotManageRoute(method, cp string) bool {
 	}
 	return false
 }
-func isCoordinatorBotPatchOrValidateRoute(method, cp string) bool {
+func isCoordinatorBotManageRoute(method, cp string) bool {
+	if cp == "/api/bots/trash" && method == http.MethodGet {
+		return true
+	}
+	if strings.HasPrefix(cp, "/api/bots/trash/") {
+		if parts := strings.Split(strings.TrimPrefix(cp, "/api/bots/trash/"), "/"); len(parts) == 2 && isSingleSegment(parts[0]) && parts[1] == "restore" && method == http.MethodPost {
+			return true
+		}
+		return false
+	}
 	botID, rest, ok := splitBotRoute(cp)
 	if !ok || strings.EqualFold(botID, "trash") {
 		return false
 	}
-	if len(rest) == 0 && method == http.MethodPatch {
+	if len(rest) == 0 && (method == http.MethodPatch || method == http.MethodDelete) {
 		return true
 	}
 	return len(rest) == 1 && rest[0] == "validate" && method == http.MethodPost
@@ -659,7 +668,7 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 		if p.CanManageBots && isPrimaryBotManageRoute(method, cp) {
 			return true
 		}
-		if p.BotID != "" && isCoordinatorBotPatchOrValidateRoute(method, cp) {
+		if p.BotID != "" && isCoordinatorBotManageRoute(method, cp) {
 			return true
 		}
 		if isCoordinatorProjectRegisterRoute(method, cp) {

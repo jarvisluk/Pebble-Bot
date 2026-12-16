@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1413,3 +1414,77 @@ func TestOpenCodePersistentTaskConfigDirIsDeterministicAndCleanable(t *testing.T
 		t.Fatalf("expected CleanupOpenCodeTaskConfig to remove %q, stat err=%v", dir1, err)
 	}
 }
+func TestOpenCodeEmptyFormFallbackAndCancelledPerm(t *testing.T) {
+	t.Parallel()
+	prompted := make(chan struct{}, 1)
+	var permReplyBody, formReplyBody string
+	var mu sync.Mutex
+	permReplied := make(chan struct{}, 1)
+	formReplied := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/info":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/event":
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher, _ := w.(http.Flusher)
+			_, _ = w.Write([]byte("data: {\"type\":\"server.connected\",\"data\":{}}\n\n"))
+			tbIf(flusher != nil, func() { flusher.Flush() })
+			<-prompted
+			_, _ = w.Write([]byte("data: {\"type\":\"permission.asked\",\"data\":{\"id\":\"p_cancel\",\"sessionID\":\"ses_fb\",\"action\":\"bash\",\"resources\":[\"ls\"]}}\n\n"))
+			tbIf(flusher != nil, func() { flusher.Flush() })
+			<-permReplied
+			_, _ = w.Write([]byte("data: {\"type\":\"form.created\",\"data\":{\"sessionID\":\"ses_fb\",\"form\":{\"id\":\"frm_empty\",\"title\":\"Enter deploy tag\",\"fields\":[]}}}\n\n"))
+			tbIf(flusher != nil, func() { flusher.Flush() })
+			<-formReplied
+			_, _ = w.Write([]byte("data: {\"type\":\"session.text.ended\",\"data\":{\"sessionID\":\"ses_fb\",\"text\":\"all-good\"}}\n\n"))
+			_, _ = w.Write([]byte("data: {\"type\":\"session.execution.succeeded\",\"data\":{\"sessionID\":\"ses_fb\"}}\n\n"))
+			tbIf(flusher != nil, func() { flusher.Flush() })
+			<-r.Context().Done()
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session":
+			_, _ = w.Write([]byte(`{"data":{"id":"ses_fb"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_fb/prompt":
+			_, _ = w.Write([]byte(`{}`))
+			prompted <- struct{}{}
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_fb/permission/p_cancel/reply":
+			b, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			permReplyBody = string(b)
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{}`))
+			permReplied <- struct{}{}
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses_fb/form/frm_empty/reply":
+			b, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			formReplyBody = string(b)
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{}`))
+			formReplied <- struct{}{}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	h := NewOpenCodeHarness(srv.URL)
+	defer h.Close()
+	var gotQ QuestionRequest
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	res, err := h.RunTurn(ctx, RunOptions{
+		Bot: config.BotConfig{ID: "oc-fb", Workspace: t.TempDir(), PermissionMode: config.PermissionModeAsk}, Prompt: "go",
+		OnPermission: func(_ context.Context, _ PermissionRequest) (PermissionResponse, error) {
+			return PermissionResponse{Decision: "cancelled", Reason: "card expired"}, nil
+		},
+		OnQuestion: func(_ context.Context, req QuestionRequest) (QuestionResponse, error) {
+			gotQ = req
+			return QuestionResponse{Answers: map[string]any{"answer": "v2.0"}}, nil
+		},
+	})
+	tbFailIf(t, err != nil || res.Text != "all-good", "RunTurn failed: res=%+v err=%v", res, err)
+	tbFailIf(t, len(gotQ.Fields) != 1 || gotQ.Fields[0].Title != "Enter deploy tag" || gotQ.Fields[0].Type != "text", "unexpected fallback QuestionRequest: %+v", gotQ)
+	mu.Lock()
+	defer mu.Unlock()
+	tbFailIf(t, !strings.Contains(permReplyBody, "transient interruption"), "expected transient interruption message in permission reply, got: %s", permReplyBody)
+	tbFailIf(t, !strings.Contains(formReplyBody, `"v2.0"`), "expected fallback form answer in reply, got: %s", formReplyBody)
+}
+

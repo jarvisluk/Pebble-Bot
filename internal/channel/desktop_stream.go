@@ -252,7 +252,7 @@ func (s *HTTPServer) handleDesktopTakeoverRequest(w http.ResponseWriter, r *http
 		}
 	}
 	coordTarget := s.normalizeCoordTarget(desktop.NormalizeTarget(body.Target))
-	if body.Async && body.TimeoutSec <= 0 && s.hub != nil {
+	if body.Async && s.hub != nil {
 		if tid := strings.TrimSpace(body.TaskID); tid != "" {
 			if handle, ok := s.hub.BeginTaskTakeover(tid, coordTarget, body.BotID, botName, body.Reason, body.App, body.DeviceID); ok {
 				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "async": true, "takeoverId": handle.ID, "note": "Takeover requested on " + coordTarget + ". Stop calling tools and end this turn now; this task will stay paused in waiting_takeover and automatically resume as soon as the user clicks 'Done & Resume AI'."})

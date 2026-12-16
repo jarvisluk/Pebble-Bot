@@ -350,7 +350,7 @@ func (p *claudeProc) coversReadOnlyPaths(paths []string) bool {
 func (h *ClaudeHarness) proc(opts RunOptions) (*claudeProc, func(), poolAcquireInfo, error) {
 	bot, bin, mode := opts.Bot, h.effectiveBinary(), EffectivePermissionMode(opts)
 	baseModel, effort, fastMode := resolveClaudeModelOptions(bot)
-	agent, needPromptTool := strings.TrimSpace(bot.Agent), mode != config.PermissionModeAuto && !opts.isTextOnly()
+	agent, needPromptTool := strings.TrimSpace(bot.Agent), !opts.isTextOnly() && (mode != config.PermissionModeAuto || opts.OnQuestion != nil)
 	envFP := computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeWindow|poolDigestIncludeMCP)
 	return h.pool.acquireObserved(bot.ID, func(p *claudeProc) (bool, string, string) {
 		if p.binary != bin {
@@ -377,7 +377,7 @@ func (h *ClaudeHarness) proc(opts RunOptions) (*claudeProc, func(), poolAcquireI
 		if p.permissionMode != mode {
 			return false, "permission_mode_changed", ""
 		}
-		if p.hasPromptTool != needPromptTool {
+		if needPromptTool && !p.hasPromptTool {
 			return false, "prompt_tool_changed", ""
 		}
 		if p.workspaceSandbox != opts.WorkspaceSandbox {
@@ -466,7 +466,7 @@ func (h *ClaudeHarness) CleanupSession(_ context.Context, sessionID string) erro
 }
 func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (*claudeProc, error) {
 	bot, mode, textOnly, isComputerUse, skipWorkspaceWrites := opts.Bot, EffectivePermissionMode(opts), opts.isTextOnly(), opts.isComputerUseRole(), shouldAvoidWorkspaceMutation(opts)
-	needPromptTool := mode != config.PermissionModeAuto && !textOnly
+	needPromptTool := !textOnly && (mode != config.PermissionModeAuto || opts.OnQuestion != nil)
 	if !skipWorkspaceWrites {
 		claudeMD := filepath.Join(bot.Workspace, "CLAUDE.md")
 		const wantClaudeMD, legacyClaudeMD = "@_shared/" + config.PlatformInstructionsFilename + "\n@AGENTS.md\n", "@_shared/" + config.LegacyPlatformInstructionsFilename + "\n@AGENTS.md\n"
@@ -721,40 +721,42 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				toolName = cmp.Or(toolName, "tool")
 				origInput, suggestions := evt.Request.Input, evt.Request.PermissionSuggestions
 				if strings.EqualFold(toolName, "AskUserQuestion") && opts.OnQuestion != nil {
-					if qReq, ok := claudeAskUserQuestionRequest(reqID, origInput); ok {
-						qCtx, qCancel := context.WithCancel(ctx)
-						qEntry := &activePermEntry{cancel: qCancel}
-						permMu.Lock()
-						if prev, exists := activePerms[reqID]; exists {
-							prev.cancel()
-						}
-						activePerms[reqID] = qEntry
-						permMu.Unlock()
-						go func() {
-							defer qCancel()
-							resp, qErr := opts.OnQuestion(qCtx, qReq)
-							permMu.Lock()
-							if activePerms[reqID] == qEntry {
-								delete(activePerms, reqID)
-							}
-							permMu.Unlock()
-							if qCtx.Err() != nil && ctx.Err() == nil || !p.alive() {
-								return
-							}
-							if qErr != nil || resp.Cancelled {
-								reason := cmp.Or(strings.TrimSpace(resp.Message), "User cancelled question")
-								_ = p.send(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": reqID, "response": map[string]any{"behavior": "deny", "message": reason}}})
-								return
-							}
-							updatedInput := make(map[string]any, len(origInput)+1)
-							for k, v := range origInput {
-								updatedInput[k] = v
-							}
-							updatedInput["answers"] = claudeAskUserQuestionAnswers(origInput, resp.Answers)
-							_ = p.send(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": reqID, "response": map[string]any{"behavior": "allow", "updatedInput": updatedInput}}})
-						}()
-						continue
+					qReq, ok := claudeAskUserQuestionRequest(reqID, origInput)
+					if !ok {
+						qReq = claudeAskUserQuestionFallbackRequest(reqID, origInput)
 					}
+					qCtx, qCancel := context.WithCancel(ctx)
+					qEntry := &activePermEntry{cancel: qCancel}
+					permMu.Lock()
+					if prev, exists := activePerms[reqID]; exists {
+						prev.cancel()
+					}
+					activePerms[reqID] = qEntry
+					permMu.Unlock()
+					go func() {
+						defer qCancel()
+						resp, qErr := opts.OnQuestion(qCtx, qReq)
+						permMu.Lock()
+						if activePerms[reqID] == qEntry {
+							delete(activePerms, reqID)
+						}
+						permMu.Unlock()
+						if qCtx.Err() != nil && ctx.Err() == nil || !p.alive() {
+							return
+						}
+						if qErr != nil || resp.Cancelled {
+							reason := cmp.Or(strings.TrimSpace(resp.Message), "User cancelled question")
+							_ = p.send(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": reqID, "response": map[string]any{"behavior": "deny", "message": reason}}})
+							return
+						}
+						updatedInput := make(map[string]any, len(origInput)+1)
+						for k, v := range origInput {
+							updatedInput[k] = v
+						}
+						updatedInput["answers"] = claudeAskUserQuestionAnswers(origInput, resp.Answers)
+						_ = p.send(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": reqID, "response": map[string]any{"behavior": "allow", "updatedInput": updatedInput}}})
+					}()
+					continue
 				}
 				title, summary := SummarizeToolCall(toolName, origInput)
 				if summary == "" {
@@ -783,7 +785,8 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 					if pCtx.Err() != nil && ctx.Err() == nil || !p.alive() {
 						return
 					}
-					if resp.Decision == "allow_once" || resp.Decision == "allow_always" {
+					switch resp.Decision {
+					case "allow_once", "allow_always":
 						updatedInput := origInput
 						zzSet(updatedInput == nil, &updatedInput, map[string]any{})
 						allowBody := map[string]any{"behavior": "allow", "updatedInput": updatedInput}
@@ -791,10 +794,16 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 							allowBody["updatedPermissions"] = suggestions
 						}
 						_ = p.send(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": reqID, "response": allowBody}})
-						return
+					case "cancelled":
+						reason := "Approval prompt was interrupted transiently (not denied by the user); retry the action or ask the user via a card if confirmation is still needed"
+						if r := strings.TrimSpace(resp.Reason); r != "" {
+							reason = r + " (transient interruption, not denied by user; retry or ask the user via a card)"
+						}
+						_ = p.send(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": reqID, "response": map[string]any{"behavior": "deny", "message": reason}}})
+					default:
+						reason := cmp.Or(strings.TrimSpace(resp.Reason), "User denied permission")
+						_ = p.send(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": reqID, "response": map[string]any{"behavior": "deny", "message": reason}}})
 					}
-					reason := cmp.Or(strings.TrimSpace(resp.Reason), "User denied permission")
-					_ = p.send(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": reqID, "response": map[string]any{"behavior": "deny", "message": reason}}})
 				}()
 			case "system":
 				if evt.Subtype == "init" {
@@ -1308,6 +1317,31 @@ func claudeAskUserQuestionRequest(reqID string, input map[string]any) (QuestionR
 		return QuestionRequest{}, false
 	}
 	return QuestionRequest{ID: reqID, Fields: fields}, true
+}
+func claudeAskUserQuestionFallbackRequest(reqID string, input map[string]any) QuestionRequest {
+	title, desc := "Additional information needed", ""
+	for _, k := range []string{"question", "prompt", "title", "message", "header"} {
+		if s, ok := input[k].(string); ok && strings.TrimSpace(s) != "" {
+			title = strings.TrimSpace(s)
+			break
+		}
+	}
+	if title == "Additional information needed" {
+		if _, s := SummarizeToolCall("AskUserQuestion", input); strings.TrimSpace(s) != "" {
+			desc = strings.TrimSpace(s)
+		}
+	}
+	return QuestionRequest{
+		ID: reqID,
+		Fields: []QuestionField{{
+			Key:         "answer",
+			Title:       title,
+			Description: desc,
+			Type:        "text",
+			Required:    true,
+			Custom:      true,
+		}},
+	}
 }
 func claudeAskUserQuestionAnswers(input, answers map[string]any) map[string]string {
 	out := make(map[string]string, len(answers))

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -68,7 +69,7 @@ func TestDesktopSetupScopedTokenAndBotContextGuards(t *testing.T) {
 	t.Setenv("PEBBLE_API_TOKEN", "pbl_s_bot_scoped")
 	t.Setenv("PEBBLE_BOT_ID", "ops")
 	_, errOut, code := runIn(plainDir, "desktop", "setup", "--node", "local")
-	tbFailIf(t, code == 0 || !strings.Contains(errOut, "scoped token"), "expected scoped token rejected on desktop setup --node local, code=%d err=%q", code, errOut)
+	tbFailIf(t, code == 0 || !strings.Contains(errOut, "scoped token") || !strings.Contains(errOut, "ask the user to run 'pebble desktop setup' or approve desktop setup in Pebble Settings"), "expected scoped token rejected with actionable guidance on desktop setup --node local, code=%d err=%q", code, errOut)
 	_, errOut, code = runIn(plainDir, "desktop", "setup")
 	tbFailIf(t, code == 0 || !strings.Contains(errOut, "scoped token"), "expected scoped token rejected on desktop setup, code=%d err=%q", code, errOut)
 	tbLazyF(t, localSetupCalls.Load() != 0 || len(remoteTargets) != 0, "scoped token bypassed guard: localCalls=%d remoteTargets=%v", func() []any { return []any{localSetupCalls.Load(), remoteTargets} })
@@ -191,4 +192,6 @@ func TestTaskApproveLiveToggleAndCLICoveragePaths(t *testing.T) {
 			t.Fatalf("expected non-zero exit code for %v", bad)
 		}
 	}
+	wrapped := wrapVaultCheckoutError(errors.New("credential not found"))
+	tbFailIf(t, wrapped == nil || !strings.Contains(wrapped.Error(), "pebble secret request") || !strings.Contains(wrapped.Error(), "--force-prompt"), "unexpected wrapped vault checkout error: %v", wrapped)
 }

@@ -474,15 +474,24 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 					return
 				}
 				decision := "reject"
+				var msg string
 				switch resp.Decision {
 				case "allow_once":
 					decision = "once"
 				case "allow_always":
 					decision = "always"
+				case "cancelled":
+					decision = "reject"
+					msg = "Approval prompt was interrupted transiently (not denied by the user); retry the action or ask the user via a card if confirmation is still needed"
+					if r := strings.TrimSpace(resp.Reason); r != "" {
+						msg = r + " (transient interruption, not denied by user; retry or ask the user via a card)"
+					}
+				default:
+					msg = strings.TrimSpace(resp.Reason)
 				}
 				body := map[string]any{"decision": decision}
-				if decision == "reject" && strings.TrimSpace(resp.Reason) != "" {
-					body["message"] = strings.TrimSpace(resp.Reason)
+				if decision == "reject" && msg != "" {
+					body["message"] = msg
 				}
 				rctx, rcancel := context.WithTimeout(context.Background(), 5*time.Second)
 				_, _ = api.do(rctx, http.MethodPost, "/api/session/"+sid+"/permission/"+url.PathEscape(permID)+"/reply", body, nil)
@@ -512,9 +521,13 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 				}
 				fields = append(fields, QuestionField{Key: f.Key, Title: f.Title, Description: f.Description, Type: f.Type, Required: f.Required, Placeholder: f.Placeholder, Default: f.Default, Options: f.Options, Custom: f.Custom})
 			}
-			if opts.OnQuestion == nil || len(fields) == 0 {
+			if opts.OnQuestion == nil {
 				go cancelForm(d.Form.ID, "non-interactive")
 				return nil, nil, false
+			}
+			if len(fields) == 0 {
+				title := cmp.Or(strings.TrimSpace(d.Form.Title), "Additional information needed")
+				fields = []QuestionField{{Key: "answer", Title: title, Type: "text", Required: true, Custom: true}}
 			}
 			qCtx, qCancel := context.WithCancel(ctx)
 			formID, formTitle, formEntry := d.Form.ID, d.Form.Title, &activePermEntry{cancel: qCancel}

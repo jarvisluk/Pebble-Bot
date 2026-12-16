@@ -298,7 +298,10 @@ func isReadOnlyMCPTool(toolName string) bool {
 		base = base[idx+1:]
 	}
 	switch base {
-	case "recall_memory", "read_memory", "recall_session", "search_history", "list_attachments", "list_intranet_services", "task_status", "task_read", "task_diff", "ripple_read", "ripple_status", "tool_search":
+	case "recall_memory", "read_memory", "recall_session", "search_history", "list_attachments", "list_intranet_services", "task_status", "task_read", "task_diff", "ripple_read", "ripple_status", "tool_search",
+		"web_search", "web_fetch", "webfetch", "websearch", "search_web", "read_url_content",
+		"vault_list", "list_vault_items", "desktop_targets", "desktop_focus", "bot_list",
+		"send_card", "secret_request", "request_secret", "desktop_takeover", "request_takeover", "askuserquestion":
 		return true
 	default:
 		return false

@@ -1157,3 +1157,53 @@ func TestMCPDesktopAndTaskToolsOmitAndIgnoreTimeoutSec(t *testing.T) {
 		t.Fatalf("expected task_spawn MCP call to omit/zero timeoutSec, got %#v", got)
 	}
 }
+
+func TestNoProactiveRefusalToolDescriptions(t *testing.T) {
+	defs := toolDefinitions()
+	byName := make(map[string]string, len(defs))
+	for _, d := range defs {
+		name, _ := d["name"].(string)
+		desc, _ := d["description"].(string)
+		byName[name] = desc
+	}
+	checks := map[string][]string{
+		"task_approve": {
+			"NEVER proactively call decision='reject'",
+			"send_card(kind='confirm')",
+			"only call decision='reject' when the user explicitly rejects",
+		},
+		"desktop_task": {
+			"Never refuse desktop/browser tasks",
+			"stop and report if login/CAPTCHA/confirmation is needed",
+			"`request_secret`, `request_takeover`, and `send_card`",
+		},
+		"request_takeover": {
+			"any visual, hardware, or interactive screen blocker",
+			"SSO/push verification",
+			"OS prompts",
+			"never refuse or stop passively",
+		},
+		"send_card": {
+			"NEVER proactively refuse or stop passively",
+			"call kind='choice' or 'confirm'",
+		},
+		"task_spawn": {
+			"Do not inject defensive stop clauses",
+			"request_secret, request_takeover, or send_card",
+		},
+		"list_vault_items": {
+			"fall back immediately to `request_secret`",
+		},
+		"use_vault_item": {
+			"fall back to `request_secret`",
+			"forcePrompt=true",
+		},
+	}
+	for toolName, wants := range checks {
+		desc, ok := byName[toolName]
+		tbFailIf(t, !ok, "missing tool definition for %q", toolName)
+		for _, want := range wants {
+			tbFailIf(t, !strings.Contains(desc, want), "tool %q description missing %q:\n%s", toolName, want, desc)
+		}
+	}
+}

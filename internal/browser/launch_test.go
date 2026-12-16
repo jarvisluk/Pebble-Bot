@@ -167,13 +167,15 @@ func TestDarwinHeadlessPreferenceOrder(t *testing.T) {
 	got, err = findBrowserExecutableWith(env, false)
 	tbFailIf(t, err != nil || got != canaryApp, "expected Chrome Canary, got (%q, %v)", got, err)
 
-	// 5. With ONLY system Google Chrome.app, headless mode refuses to hijack com.google.Chrome.
+	// 5. With ONLY system Google Chrome.app, headless mode avoids hijacking com.google.Chrome and returns actionable recovery hints.
 	env = newIsolatedDarwinEnv(t, home, nil, map[string]bool{
 		chromeApp: true,
 	}, nil)
 	got, err = findBrowserExecutableWith(env, false)
-	tbFailIf(t, err == nil || got != "", "expected refusal on Chrome.app-only macOS headless, got (%q, %v)", got, err)
-	tbFailIf(t, !strings.Contains(err.Error(), "com.google.Chrome") || !strings.Contains(err.Error(), "pebble browser install") || !strings.Contains(err.Error(), "chrome-headless-shell"), "unexpected refusal error: %v", err)
+	tbFailIf(t, err == nil || got != "", "expected error on Chrome.app-only macOS headless, got (%q, %v)", got, err)
+	for _, wantSub := range []string{"com.google.Chrome", "--headed", "--auto-connect", "send_card", "pebble browser install", "chrome-headless-shell"} {
+		tbFailIf(t, !strings.Contains(err.Error(), wantSub), "expected %q in headless fallback error: %v", wantSub, err)
+	}
 
 	// 6. Headed mode on the same Chrome.app-only machine still launches Google Chrome.app.
 	got, err = findBrowserExecutableWith(env, true)

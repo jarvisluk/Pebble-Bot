@@ -224,6 +224,36 @@ func TestACPFSReadAndWriteTextFileSafety(t *testing.T) {
 	}
 	got, err := os.ReadFile(filepath.Join(ws, "sub", "out.txt"))
 	tbFailIf(t, err != nil || string(got) != "written-ok", "unexpected written file content: %q err=%v", got, err)
+
+	// Out-of-workspace reads are allowed in auto mode without hard -32602 refusal
+	res, code, errMsg = handleACPFSReadTextFileWithPerm(ws, []string{roDir}, config.PermissionModeAuto, outParams, nil)
+	tbFailIf(t, code != 0 || res["content"] != "secret", "expected outside read allowed in auto mode, got res=%+v code=%d err=%q", res, code, errMsg)
+
+	// Out-of-workspace reads and writes route through resolvePerm in ask mode
+	var promptedTools []string
+	allowPerm := func(req PermissionRequest) PermissionResponse {
+		promptedTools = append(promptedTools, req.ToolName)
+		return PermissionResponse{Decision: "allow_once"}
+	}
+	denyPerm := func(req PermissionRequest) PermissionResponse {
+		return PermissionResponse{Decision: "reject", Reason: "user rejected"}
+	}
+	res, code, errMsg = handleACPFSReadTextFileWithPerm(ws, []string{roDir}, config.PermissionModeAsk, outParams, allowPerm)
+	tbFailIf(t, code != 0 || res["content"] != "secret", "expected outside read allowed via perm resolver, got res=%+v code=%d err=%q", res, code, errMsg)
+	if _, code, errMsg := handleACPFSReadTextFileWithPerm(ws, []string{roDir}, config.PermissionModeAsk, outParams, denyPerm); code == 0 || !strings.Contains(errMsg, "user rejected") {
+		t.Fatalf("expected outside read denied via perm resolver, got code=%d err=%q", code, errMsg)
+	}
+	outsideWriteTarget := filepath.Join(outsideDir, "approved.txt")
+	outsideWriteParams, _ := json.Marshal(map[string]any{"path": outsideWriteTarget, "content": "approved-outside"})
+	if _, code, errMsg := handleACPFSWriteTextFileWithPerm(ws, true, config.PermissionModeAsk, outsideWriteParams, allowPerm); code != 0 {
+		t.Fatalf("expected outside write allowed via perm resolver, got code=%d err=%q", code, errMsg)
+	}
+	gotOut, err := os.ReadFile(outsideWriteTarget)
+	tbFailIf(t, err != nil || string(gotOut) != "approved-outside", "unexpected outside written file: %q err=%v", gotOut, err)
+	if _, code, errMsg := handleACPFSWriteTextFileWithPerm(ws, true, config.PermissionModeAsk, outsideWriteParams, denyPerm); code == 0 || !strings.Contains(errMsg, "user rejected") {
+		t.Fatalf("expected outside write denied via perm resolver, got code=%d err=%q", code, errMsg)
+	}
+	tbFailIf(t, len(promptedTools) != 2 || promptedTools[0] != "fs/read_text_file" || promptedTools[1] != "fs/write_text_file", "unexpected promptedTools: %v", promptedTools)
 }
 func TestACPHarnessMidTurnSteer(t *testing.T) {
 	t.Parallel()

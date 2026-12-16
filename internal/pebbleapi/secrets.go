@@ -50,9 +50,6 @@ func (c *Client) RequestSecret(ctx context.Context, req SecretRequest) ([]byte, 
 		return nil, errors.New("label is required")
 	}
 	if c.Policy().IsComputerUse() {
-		if d := strings.TrimSpace(req.Delivery); d != "" && d != "file" {
-			return nil, errors.New("computer_use workers only support delivery=file")
-		}
 		req.Delivery = "file"
 	}
 	return c.DoJSON(ctx, http.MethodPost, "/api/bots/"+url.PathEscape(target)+"/secrets", req)

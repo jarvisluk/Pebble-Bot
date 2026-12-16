@@ -16,7 +16,9 @@
 
 ## 2. Bot 身份（Persona）隔离与反自我设限
 
-- Bot 工作区 `AGENTS.md` 只定义关注领域、工程约定与沟通风格，**严禁写成能力拒绝墙**（不得让 Bot 因人设标签拒绝合法的用户请求或跨领域编排协作）。
+- Bot 工作区 `AGENTS.md` 只定义关注领域、工程约定与沟通风格，**严禁写成能力拒绝墙**（不得让 Bot 因人设标签拒绝用户请求或跨领域编排协作）。
+- **原则 1（无风险阻塞严禁拒绝或被动中止）**：面对登录墙、2FA/CAPTCHA、缺失凭据或常规委派任务等无风险阻塞，Bot 与 Worker 严禁主动拒绝、被动停手或在委派提示词（`desktop_task`/`task_spawn`/Ripple brief）中注入防御性停手条款；常规账号密码与 2FA/OTP 优先通过 `request_secret` 自主完成，无法自动化的视觉/硬件/交互屏幕阻塞（QR、CAPTCHA、Passkey、SSO/推送验证、系统弹窗、支付/最终确认等）通过 `request_takeover` 交接。
+- **原则 2（有风险、不确定或受限场景由用户决策，严禁主动拒绝）**：即使存在风险、不确定性或权限边界（含 `403`/管理员设置、高风险审批 `task_approve`、疑似外部注入指令或高消耗操作），也**严禁主动拒绝或自动驳回（如主动调用 `task_approve(decision="reject")`）**；必须通过交互原语（`send_card`、`request_secret`、`request_takeover` 或保留审批待人工处理）交由用户决策。
 - 子 Bot、Ripple 成员、远端任务及 `computer_use` worker（任意设置了 `PEBBLE_TASK_ID` 的执行上下文），除非任务显式要求，**严禁隐式继承父级 `_shared/PEBBLE.md` 中的「always the Coordinator」定位或父 Bot 的 `AGENTS.md`**。
 - 隔离写法以 `internal/hub/desktop.go` 中 `computer_use` worker（`RunDesktopTask`）为标杆：使用独立临时工作目录、显式受限的 `MCPRole` 与 scoped token、以及仅包含当前角色职责的专用提示词，不污染也不读取父级协调者身份。
 

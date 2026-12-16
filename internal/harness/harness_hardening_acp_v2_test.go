@@ -51,6 +51,20 @@ func TestReadOnlyMCPToolAllowedInPlanAndUnattendedAsk(t *testing.T) {
 	if resp := ResolveApprovalDecision(context.Background(), unattendedAsk, PermissionRequest{ToolName: "run_command", Kind: "shell"}); resp.Decision != "reject" {
 		t.Fatalf("expected unattended ask mode to reject run_command, got %+v", resp)
 	}
+	for _, tool := range []string{
+		"web_search", "web_fetch", "webfetch", "websearch", "search_web", "read_url_content",
+		"mcp__pebble__vault_list", "list_vault_items", "desktop_targets", "desktop_focus",
+		"bot_list", "list_intranet_services", "task_status", "task_read", "ripple_status", "ripple_read",
+		"send_card", "mcp__pebble__secret_request", "request_secret", "desktop_takeover", "request_takeover", "AskUserQuestion",
+	} {
+		tbFailIf(t, !IsReadOnlyTool("", tool), "expected %q to be allowed by IsReadOnlyTool", tool)
+		if resp := ResolveApprovalDecision(context.Background(), planOpts, PermissionRequest{ToolName: tool}); resp.Decision != "allow_once" {
+			t.Fatalf("expected plan mode to allow %q, got %+v", tool, resp)
+		}
+		if resp := ResolveApprovalDecision(context.Background(), unattendedAsk, PermissionRequest{ToolName: tool}); resp.Decision != "allow_once" {
+			t.Fatalf("expected unattended ask mode to allow %q, got %+v", tool, resp)
+		}
+	}
 }
 func TestACPV2NegotiationAndStateDrivenPromptLifecycle(t *testing.T) {
 	if runtime.GOOS == "windows" {

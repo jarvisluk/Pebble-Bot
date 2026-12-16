@@ -164,7 +164,7 @@ func TestHubSecretWaitPausesMainSessionTurnTimeout(t *testing.T) {
 	h.lanesMu.RUnlock()
 	tbFailNowIf(t, lane == nil, "expected ops lane")
 	baseCtx, group := harness.WithTurnTimeoutPauseGroup(context.Background())
-	turnCtx, cancelTurn := harness.NewPausableTimeout(baseCtx, 400*time.Millisecond)
+	turnCtx, cancelTurn := harness.NewPausableTimeout(baseCtx, 800*time.Millisecond)
 	defer cancelTurn()
 	lane.cancelMu.Lock()
 	lane.activePauseGroup = group
@@ -189,9 +189,108 @@ func TestHubSecretWaitPausesMainSessionTurnTimeout(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	tbFailNowIf(t, secretID == "", "expected pending secret")
-	time.Sleep(600 * time.Millisecond)
+	time.Sleep(1000 * time.Millisecond)
 	tbMustf(t, turnCtx.Err(), "expected main-session turn timeout to stay paused while waiting on secret card, got %v")
 	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), secretID, SecretRespondParams{Action: "submit", Value: "pw-ok"})), "RespondSecret: %v")
 	res := <-done
 	tbFailIf(t, res.Status != SecretStatusSaved, "expected saved status, got %+v", res)
+}
+
+func TestHubSecretRoutineTaskAllowedAndNoDefaultTimeout(t *testing.T) {
+	t.Parallel()
+	h, store, _ := newSecretTestHub(t)
+	tk := state.BotTask{ID: "tsk_routine_sec", BotID: "ops", Kind: state.TaskKindRoutine, Title: "Nightly Sync", Prompt: "sync", Status: state.TaskStatusRunning, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+	tbMustf(t, tbDrop1(store.CreateBotTask(tk)), "create routine task: %v")
+	done, errCh := make(chan SecretRequestResult, 1), make(chan error, 1)
+	go func() {
+		res, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{TaskID: tk.ID, Label: "Sync Token", Preset: SecretPresetAPIToken})
+		done <- res
+		errCh <- err
+	}()
+	var pending PendingSecretRequest
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if cur, _ := h.GetTask(tk.ID); len(h.ListSecrets("ops")) == 1 && cur != nil && cur.Status == state.TaskStatusWaitingSecret {
+			pending = h.ListSecrets("ops")[0]
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	tbFailNowIf(t, pending.ID == "", "expected routine task to surface pending secret request")
+	tbFailIf(t, pending.TimeoutSec != 0 || pending.ExpiresAt != "", "expected no default auto-expiry timeout, got timeoutSec=%d expiresAt=%q", pending.TimeoutSec, pending.ExpiresAt)
+	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), pending.ID, SecretRespondParams{Action: "submit", Value: "tok-routine-1"})), "RespondSecret: %v")
+	res := <-done
+	tbMustf(t, <-errCh, "RequestSecret err: %v")
+	tbFailIf(t, res.Status != SecretStatusSaved, "expected saved status, got %+v", res)
+	if cur, _ := h.GetTask(tk.ID); cur == nil || cur.Status != state.TaskStatusRunning {
+		t.Fatalf("expected routine task status restored to running, got %+v", cur)
+	}
+}
+
+func TestHubSecretExplicitTimeoutSetsExpiresAtAndClamps(t *testing.T) {
+	t.Parallel()
+	h, _, _ := newSecretTestHub(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan SecretRequestResult, 1)
+	go func() {
+		res, _ := h.RequestSecret(ctx, "ops", SecretRequestParams{Label: "Short OTP", Preset: SecretPresetOTP, TimeoutSec: 5})
+		done <- res
+	}()
+	var pending PendingSecretRequest
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if items := h.ListSecrets("ops"); len(items) == 1 {
+			pending = items[0]
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	tbFailNowIf(t, pending.ID == "", "expected pending secret with explicit timeout")
+	tbFailIf(t, pending.TimeoutSec != minSecretTimeoutSec || pending.ExpiresAt == "", "expected clamped timeoutSec=%d and non-empty expiresAt, got timeoutSec=%d expiresAt=%q", minSecretTimeoutSec, pending.TimeoutSec, pending.ExpiresAt)
+	cancel()
+	res := <-done
+	tbFailIf(t, res.Status != SecretStatusCancelled, "expected cancelled status, got %+v", res)
+}
+
+func TestHubSecretForceFileOnlyCoercesDelivery(t *testing.T) {
+	t.Parallel()
+	h, _, _ := newSecretTestHub(t)
+	done, errCh := make(chan SecretRequestResult, 1), make(chan error, 1)
+	go func() {
+		res, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{Label: "CU Secret", Delivery: SecretDeliveryRef, ForceFileOnly: true})
+		done <- res
+		errCh <- err
+	}()
+	var pending PendingSecretRequest
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if items := h.ListSecrets("ops"); len(items) == 1 {
+			pending = items[0]
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	tbFailNowIf(t, pending.ID == "", "expected pending secret after ForceFileOnly coercion")
+	tbFailIf(t, pending.Delivery != SecretDeliveryFile, "expected delivery coerced to file, got %q", pending.Delivery)
+	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), pending.ID, SecretRespondParams{Action: "submit", Value: "cu-pass-1"})), "RespondSecret: %v")
+	res := <-done
+	tbMustf(t, <-errCh, "RequestSecret err: %v")
+	tbFailIf(t, res.Status != SecretStatusSaved || res.File == "" || res.SecretRef != "", "expected file delivery result, got %+v", res)
+}
+
+func TestHubSecretCanOfferTakeoverDefaults(t *testing.T) {
+	t.Parallel()
+	h, store, _ := newSecretTestHub(t)
+	bot := config.BotConfig{ID: "ops", Name: "Ops", DesktopTarget: "local"}
+	deskTask := state.BotTask{ID: "tsk_desk_takeover", BotID: "ops", Kind: state.TaskKindDesktop, Title: "Browser", Prompt: "login", Status: state.TaskStatusRunning, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+	tbMustf(t, tbDrop1(store.CreateBotTask(deskTask)), "create desktop task: %v")
+	tbFailIf(t, !h.canOfferSecretTakeover(bot, "", "local", SecretPresetWebsiteLogin, nil), "expected takeover allowed for website_login")
+	tbFailIf(t, !h.canOfferSecretTakeover(bot, "", "local", SecretPresetOTP, nil), "expected takeover allowed for otp")
+	tbFailIf(t, !h.canOfferSecretTakeover(bot, "", "local", SecretPresetTerminal, nil), "expected takeover allowed for terminal_secret")
+	tbFailIf(t, h.canOfferSecretTakeover(bot, "", "local", SecretPresetAPIToken, nil), "expected takeover disabled by default for api_token on non-desktop task")
+	tbFailIf(t, !h.canOfferSecretTakeover(bot, deskTask.ID, "local", SecretPresetAPIToken, nil), "expected takeover allowed for api_token on desktop task")
+	falseVal, trueVal := false, true
+	tbFailIf(t, h.canOfferSecretTakeover(bot, deskTask.ID, "local", SecretPresetWebsiteLogin, &falseVal), "expected explicit false to disable takeover")
+	tbFailIf(t, !h.canOfferSecretTakeover(bot, "", "local", SecretPresetAPIToken, &trueVal), "expected explicit true to enable takeover when desktop target available")
 }

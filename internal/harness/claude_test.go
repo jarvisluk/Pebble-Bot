@@ -439,3 +439,74 @@ done
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
 	tbFailIf(t, len(lines) != 3, "expected 3 claude spawns (reuse on PEBBLE_HOP, restart on token + Bot.Env), got %d:\n%s", len(lines), raw)
 }
+func TestClaudeAutoModePromptToolFallbackQuestionAndCancelledPerm(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "ws")
+	tbMust(t, os.MkdirAll(ws, 0o755))
+	argsLog, inLog, fakeClaude := filepath.Join(tmp, "args.log"), filepath.Join(tmp, "in.log"), filepath.Join(tmp, "claude")
+	script := `#!/bin/sh
+printf 'PID=%d ARGS=%s\n' "$$" "$*" >> "` + argsLog + `"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "` + inLog + `"
+  case "$line" in
+    *'"ask_fallback"'*)
+      printf '{"type":"control_request","request_id":"req-q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"prompt":"Which branch should I target?"}}}\n'
+      ;;
+    *'"req-q1"'*)
+      printf '{"type":"result","session_id":"cl-npr-1","is_error":false,"result":"question-ok"}\n'
+      ;;
+    *'"cancel_perm"'*)
+      printf '{"type":"control_request","request_id":"req-p1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"echo hi"}}}\n'
+      ;;
+    *'"req-p1"'*)
+      printf '{"type":"result","session_id":"cl-npr-2","is_error":false,"result":"perm-cancel-ok"}\n'
+      ;;
+    *'"type":"user"'*)
+      printf '{"type":"result","session_id":"cl-npr-1","is_error":false,"result":"plain-ok"}\n'
+      ;;
+  esac
+done
+`
+	tbMust(t, os.WriteFile(fakeClaude, []byte(script), 0o755))
+	h := &ClaudeHarness{binary: fakeClaude, cmdCache: make(map[string][]SlashCommand)}
+	defer h.Close()
+
+	// Turn 1: auto mode without OnQuestion -> no --permission-prompt-tool
+	res0, err := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cl-npr", Workspace: ws, PermissionMode: config.PermissionModeAuto}, SessionID: "cl-npr-1", Prompt: "plain"})
+	tbFailIf(t, err != nil || res0.Text != "plain-ok", "turn 1 failed: res=%+v err=%v", res0, err)
+
+	// Turn 2: auto mode WITH OnQuestion -> must respawn with --permission-prompt-tool stdio and handle unparsed AskUserQuestion schema
+	var gotQ QuestionRequest
+	res1, err := h.RunTurn(context.Background(), RunOptions{
+		Bot: config.BotConfig{ID: "cl-npr", Workspace: ws, PermissionMode: config.PermissionModeAuto}, SessionID: "cl-npr-1", Prompt: "ask_fallback",
+		OnQuestion: func(_ context.Context, req QuestionRequest) (QuestionResponse, error) {
+			gotQ = req
+			return QuestionResponse{Answers: map[string]any{"answer": "main"}}, nil
+		},
+	})
+	tbFailIf(t, err != nil || res1.Text != "question-ok", "turn 2 failed: res=%+v err=%v", res1, err)
+	tbFailIf(t, len(gotQ.Fields) != 1 || gotQ.Fields[0].Type != "text" || gotQ.Fields[0].Title != "Which branch should I target?", "unexpected fallback QuestionRequest: %+v", gotQ)
+
+	// Turn 3: ask mode with cancelled permission -> must not report "User denied permission"
+	res2, err := h.RunTurn(context.Background(), RunOptions{
+		Bot: config.BotConfig{ID: "cl-npr-ask", Workspace: ws, PermissionMode: config.PermissionModeAsk}, SessionID: "cl-npr-2", Prompt: "cancel_perm",
+		OnPermission: func(_ context.Context, _ PermissionRequest) (PermissionResponse, error) {
+			return PermissionResponse{Decision: "cancelled", Reason: "card expired"}, nil
+		},
+	})
+	tbFailIf(t, err != nil || res2.Text != "perm-cancel-ok", "turn 3 failed: res=%+v err=%v", res2, err)
+
+	argsRaw, _ := os.ReadFile(argsLog)
+	argsLines := strings.Split(strings.TrimSpace(string(argsRaw)), "\n")
+	tbFailIf(t, len(argsLines) < 2, "expected respawn when OnQuestion became non-nil, got:\n%s", argsRaw)
+	tbFailIf(t, strings.Contains(argsLines[0], "--permission-prompt-tool"), "turn 1 without OnQuestion should not pass --permission-prompt-tool: %s", argsLines[0])
+	tbFailIf(t, !strings.Contains(argsLines[1], "--permission-prompt-tool stdio"), "turn 2 with OnQuestion in auto mode must pass --permission-prompt-tool stdio: %s", argsLines[1])
+
+	inRaw, _ := os.ReadFile(inLog)
+	tbFailIf(t, !strings.Contains(string(inRaw), `"answers":{"answer":"main"}`), "expected fallback answer in stdin log, got:\n%s", inRaw)
+	tbFailIf(t, strings.Contains(string(inRaw), "User denied permission"), "cancelled permission must not claim User denied permission:\n%s", inRaw)
+	tbFailIf(t, !strings.Contains(string(inRaw), "transient interruption"), "expected transient interruption guidance in stdin log:\n%s", inRaw)
+}
+

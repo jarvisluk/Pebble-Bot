@@ -223,3 +223,24 @@ func TestClientHealthQueryAndPolicy(t *testing.T) {
 		t.Fatalf("expected computer_use role to reject Health, got %v", err)
 	}
 }
+
+func TestRequestSecretComputerUseCoercesDeliveryToFile(t *testing.T) {
+	t.Parallel()
+	var gotBody map[string]any
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/bots/ops/secrets" {
+			gotBody = map[string]any{}
+			_ = json.NewDecoder(r.Body).Decode(&gotBody)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"saved","file":"/tmp/sec"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer api.Close()
+	cu := NewClient(Options{HubURL: api.URL, BotID: "ops", Token: "tok-cu", Role: RoleComputerUse})
+	raw, err := cu.RequestSecret(context.Background(), SecretRequest{Label: "Portal Login", Delivery: "secretRef"})
+	tbMustf(t, err, "expected computer_use RequestSecret to coerce delivery=file instead of failing: %v")
+	tbFailIf(t, !strings.Contains(string(raw), `"saved"`), "unexpected response: %s", string(raw))
+	tbFailIf(t, gotBody["delivery"] != "file", "expected coerced delivery=file in payload, got %#v", gotBody)
+}

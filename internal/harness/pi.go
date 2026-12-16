@@ -1335,6 +1335,8 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 							_ = p.send(map[string]any{"type": "extension_ui_response", "id": reqID, "value": "allow_always"})
 						case "allow_once":
 							_ = p.send(map[string]any{"type": "extension_ui_response", "id": reqID, "value": "allow_once"})
+						case "cancelled":
+							_ = p.send(map[string]any{"type": "extension_ui_response", "id": reqID, "cancelled": true})
 						default:
 							reason := strings.TrimSpace(resp.Reason)
 							if reason == "" {

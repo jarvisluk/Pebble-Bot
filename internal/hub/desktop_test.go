@@ -561,3 +561,110 @@ func TestRunDesktopTaskAsyncNonBlockingAndCleanup(t *testing.T) {
 		t.Fatal("expected async browser session to be closed after completion")
 	}
 }
+
+func TestDesktopBrowserModePromptAndHints(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	store, fakeH, reg := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t), &desktopWorkerFakeHarness{kind: "opencode"}, harness.NewRegistry()
+	reg.Register(fakeH)
+	cfg := &config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "workspaces", "_shared"), StateFile: filepath.Join(tmp, "sessions.json"), DesktopHarness: "opencode", DesktopModel: "anthropic/claude-haiku-4-5", Bots: []config.BotConfig{{ID: "ops", Name: "Ops", Workspace: filepath.Join(tmp, "workspaces", "ops"), Harness: "opencode"}}}
+	h := New(cfg, store, nil, reg)
+	defer h.Close()
+	h.Desktop().SetPhysicalIdleFunc(func() (time.Duration, bool) { return time.Minute, true })
+	h.closeBrowserSessionFn = func(string) {}
+
+	_, err := h.RunDesktopTaskResult(context.Background(), DesktopTaskRequest{BotID: "ops", Target: "local", Mode: DesktopTaskModeBrowser, Goal: "Sign in to portal"})
+	tbMust(t, err)
+
+	fakeH.mu.Lock()
+	if len(fakeH.calls) != 1 {
+		fakeH.mu.Unlock()
+		t.Fatalf("expected 1 browser worker call, got %d", len(fakeH.calls))
+	}
+	prompt := fakeH.calls[0].Prompt
+	fakeH.mu.Unlock()
+
+	tbFailIf(t, strings.Contains(prompt, "or report that clearly for visible desktop takeover"), "browser prompt still has escape hatch:\n%s", prompt)
+	tbFailIf(t, strings.Contains(prompt, "Do not lock or disturb"), "browser prompt still discourages headed login:\n%s", prompt)
+	for _, want := range []string{"pebble browser --headed", "request_takeover(reason=...)", "waiting_takeover", "Done & Resume AI"} {
+		tbFailIf(t, !strings.Contains(prompt, want), "browser prompt missing %q:\n%s", want, prompt)
+	}
+
+	busyErr := h.desktopTaskBusyError("local", "local", "ops")
+	for _, want := range []string{`mode="browser"`, "virtual:<slot>", "send_card"} {
+		tbFailIf(t, !strings.Contains(busyErr.Error(), want), "desktopTaskBusyError missing %q: %v", want, busyErr)
+	}
+	tbFailIf(t, !errors.Is(busyErr, ErrDesktopTaskBusy), "desktopTaskBusyError must wrap ErrDesktopTaskBusy: %v", busyErr)
+
+	// Verify local physical desktop busy timeout wraps context.DeadlineExceeded with actionable recovery hints.
+	h.Desktop().SetPhysicalIdleFunc(func() (time.Duration, bool) { return 0, true })
+	shortCtx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	_, idleErr := h.RunDesktopTaskResult(shortCtx, DesktopTaskRequest{BotID: "ops", Target: "local", Mode: DesktopTaskModeDesktop, Goal: "Click button"})
+	if !errors.Is(idleErr, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded on busy local desktop, got %v", idleErr)
+	}
+	tbFailIf(t, !strings.Contains(idleErr.Error(), "send_card") || !strings.Contains(idleErr.Error(), `mode="browser"`), "expected actionable hint in local busy error, got %v", idleErr)
+}
+
+func TestDesktopSyncWaitTimeoutPreservesWaitingTakeover(t *testing.T) {
+	t.Parallel()
+	var h *Hub
+	var turnNum atomic.Int32
+	th := &taskTestHarness{
+		kind: "desksyncwait",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if turnNum.Add(1) == 1 {
+				taskID := opts.ExtraEnv["PEBBLE_TASK_ID"]
+				if _, ok := h.BeginTaskTakeover(taskID, "local", opts.Bot.ID, opts.Bot.Name, "Scan QR", "Chrome", "local"); !ok {
+					return nil, errors.New("BeginTaskTakeover failed")
+				}
+				return &harness.TurnResult{BotID: opts.Bot.ID, Text: "waiting for QR scan"}, nil
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "login completed"}, nil
+		},
+	}
+	h, _ = newTaskTestHub(t, th, func(cfg *config.HubConfig) {
+		cfg.DesktopHarness, cfg.DesktopModel = "desksyncwait", "cheap-desktop"
+	})
+
+	callCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type syncOut struct {
+		res *DesktopTaskResult
+		err error
+	}
+	outCh := make(chan syncOut, 1)
+	go func() {
+		r, err := h.RunDesktopTaskResult(callCtx, DesktopTaskRequest{BotID: "ops", Target: "local", Mode: DesktopTaskModeDesktop, Goal: "Sign in via QR"})
+		outCh <- syncOut{res: r, err: err}
+	}()
+
+	var taskID string
+	waitForHubCondition(t, 3*time.Second, func() bool {
+		list, err := h.ListTasks("ops", state.TaskListFilter{Limit: 10})
+		if err != nil || len(list) == 0 {
+			return false
+		}
+		taskID = list[0].ID
+		return list[0].Status == state.TaskStatusWaitingTakeover && len(h.Desktop().ListTakeovers()) == 1
+	}, "task parked in waiting_takeover")
+
+	cancel()
+	out := <-outCh
+	res, err := out.res, out.err
+	tbFailIf(t, err != nil, "expected nil error when sync wait expires while task is waiting_takeover, got %v", err)
+	if res == nil || res.TaskID != taskID || res.Status != state.TaskStatusWaitingTakeover {
+		t.Fatalf("expected waiting_takeover result for %s, got %+v", taskID, res)
+	}
+
+	tk, gErr := h.GetTask(res.TaskID)
+	tbFailIf(t, gErr != nil || tk.Status != state.TaskStatusWaitingTakeover, "expected task to remain in waiting_takeover, got tk=%+v err=%v", tk, gErr)
+	if len(h.Desktop().ListTakeovers()) != 1 {
+		t.Fatalf("expected active takeover preserved, got %+v", h.Desktop().ListTakeovers())
+	}
+
+	tbFailNowIf(t, !h.Desktop().ResolveTakeover(h.Desktop().ListTakeovers()[0].ID, "QR scanned"), "ResolveTakeover failed")
+	done, wErr := h.WaitTask(context.Background(), res.TaskID)
+	tbFailIf(t, wErr != nil || done.Status != state.TaskStatusCompleted || done.Output != "login completed", "expected resumed task completion, got done=%+v err=%v", done, wErr)
+}

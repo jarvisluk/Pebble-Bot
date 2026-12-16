@@ -114,7 +114,7 @@ func runDesktopCmd(ctx context.Context, args []string, cwd string, stdout, stder
 			return err
 		}
 		if c.Policy().ScopedToken {
-			return errors.New("desktop setup requires admin credentials and cannot run with a scoped token")
+			return errors.New("desktop setup requires admin credentials and cannot run with a scoped token; ask the user to run 'pebble desktop setup' or approve desktop setup in Pebble Settings")
 		}
 		target := strings.TrimSpace(*nodeID)
 		if target == "" || strings.EqualFold(target, "local") {

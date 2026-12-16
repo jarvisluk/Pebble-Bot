@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -45,10 +44,8 @@ func agyStreamModeArgs(mode string) ([]string, error) {
 		mode = norm
 	}
 	switch mode {
-	case config.PermissionModePlan:
+	case config.PermissionModePlan, config.PermissionModeAsk:
 		return []string{"--mode", "plan"}, nil
-	case config.PermissionModeAsk:
-		return nil, errors.New("agy legacy stream-json does not support interactive ask permission mode; upgrade agy for ACP support or use auto/plan mode")
 	default:
 		return []string{"--dangerously-skip-permissions"}, nil
 	}
