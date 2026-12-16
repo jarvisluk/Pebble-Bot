@@ -1,68 +1,125 @@
 <p align="center">
-  <img width="64" height="64" alt="Pebble" src="web/public/favicon.svg">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bot-parade-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/bot-parade-light.png">
+    <img src="docs/assets/bot-parade-dark.png" alt="Pebble ceramic glaze bot squad and Ripple sub-bots" width="700">
+  </picture>
 </p>
 
 <h1 align="center">Pebble</h1>
 
-<p align="center"><b>A distributed bot built on multi-agent orchestration over your existing harnesses.</b></p>
-
 <p align="center">
-  <b>Synced Across Devices</b>&nbsp;&nbsp;·&nbsp;&nbsp;<b>Reuse 10 Harness Subscriptions &amp; Tokens</b>&nbsp;&nbsp;·&nbsp;&nbsp;<b>Non-Intrusive Remote Desktop</b>&nbsp;&nbsp;·&nbsp;&nbsp;<b>Built-in QUIC Private Mesh</b>
+  <b>Distributed multi-agent bots across every device — powered by the coding harnesses you already pay for.</b><br>
+  <code>10 Harnesses</code> · <code>Pure-Go QUIC Mesh</code> · <code>macOS · iOS · Android · Web</code> · <a href="LICENSE"><code>MIT</code></a><br>
+  <b>English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="site/index.html">Website</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 <p align="center">
-  <code>Go · Userland QUIC Mesh</code>&nbsp;&nbsp;·&nbsp;&nbsp;<code>macOS · iOS · Android · Web</code>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="LICENSE"><code>MIT License</code></a>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-showcase-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-showcase-light.png">
+    <img alt="Pebble native macOS app with Split Stage, Ripples, and responsive mobile client" src="docs/assets/hero-showcase-light.png" width="100%">
+  </picture>
 </p>
 
-<p align="center">
-  <b>English</b>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="README.zh-CN.md">简体中文</a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="site/index.html">Website</a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="CHANGELOG.md">Changelog</a>
-</p>
+## <img src="docs/assets/bots/jade.svg" height="24" align="absmiddle" alt=""> Meet Your Bots
 
-Pebble is a **distributed bot** powered by **multi-agent orchestration** over the open- and closed-source agent harnesses you already use. Reuse your existing memberships, subscriptions, and token plans; keep bot configurations, actions, and registered projects continuously synced across devices; and give bots non-intrusive native desktop control over a lightweight built-in private mesh.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bot-squad-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/bot-squad-light.png">
+  <img src="docs/assets/bot-squad-dark.png" alt="Pebble bot squad: Assistant, Code Reviewer, Ops & Mesh, and Researcher with isolated workspaces and Ripple sub-bots" width="100%">
+</picture>
 
----
+## <img src="docs/assets/bots/cobalt.svg" height="24" align="absmiddle" alt=""> Why Pebble?
 
-## Four Core Pillars
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/assets/bots/jade.svg" height="20" align="absmiddle" alt=""> <b>1. One Bot, Synced Everywhere</b> — <code>1 Bot = 1 Workspace = 1 Session</code><br>
+      Each bot owns an isolated folder, <code>AGENTS.md</code>, persistent session, and Markdown memory, staying synced across Macs, Linux boxes, and phones.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/assets/bots/ochre.svg" height="20" align="absmiddle" alt=""> <b>2. Reuse 10 Existing Harnesses</b> — <code>Zero Duplicate Billing</code><br>
+      Orchestrate <b>OpenCode, Claude Code, Codex, Pi, DeepSeek, Antigravity, CodeBuddy, Qoder, Trae, and Grok</b> using your existing OAuth logins without proxying credentials.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/assets/bots/pair-ripple.svg" height="20" align="absmiddle" alt=""> <b>3. Split Stage &amp; Parallel Ripples</b> — <code>Git Worktree Sub-Bots</code><br>
+      Pair any chat with a fullscreen Stage for files, terminal, 4K60 Remote Desktop (with HID idle-yield &amp; <code>request_takeover</code>), and parallel worktree sub-bots with one-click diff &amp; land.
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/assets/bots/terracotta.svg" height="20" align="absmiddle" alt=""> <b>4. Built-in Pure-Go QUIC Mesh</b> — <code>No VPN · No Port 22</code><br>
+      Ed25519 + post-quantum mTLS 1.3, LAN mDNS auto-discovery, QR/SAS pairing, offline HLC sync, zero-proxy remote execution, and portless <code>pebble ssh</code>.
+    </td>
+  </tr>
+</table>
 
-### 1. Distributed bots &amp; synced workspaces: `1 Bot = 1 Workspace = 1 Session`
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/card-clients-dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/card-clients-light.png">
+        <img alt="Pebble native macOS and Web clients" src="docs/assets/card-clients-light.png" width="100%">
+      </picture>
+      <br><img src="docs/assets/bots/cobalt.svg" height="20" align="absmiddle" alt=""> <b>Native Clients Everywhere</b> — macOS / iOS / iPadOS SwiftUI (menu bar launcher, Dynamic Island Live Activities), Android Compose M3, and zero-CDN embedded Web UI.
+    </td>
+    <td width="50%" valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/card-mesh-dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/card-mesh-light.png">
+        <img alt="Pebble Connections and Peer Capability Mesh" src="docs/assets/card-mesh-light.png" width="100%">
+      </picture>
+      <br><img src="docs/assets/bots/lavender.svg" height="20" align="absmiddle" alt=""> <b>Peer Capability Mesh</b> — Keep OAuth logins on your Agent Host while executing code or GUI tools on any target Mac or Linux GPU box via Git sync, pinned <code>StreamSSH</code>, or Remote Desktop v2.
+    </td>
+  </tr>
+</table>
 
-Bot configurations stay consistent across every device you own. Bots run distributed on whichever machine fits best, while their conversation state, actions, Markdown memory, and registered projects stay continuously synced.
+## <img src="docs/assets/bots/terracotta.svg" height="24" align="absmiddle" alt=""> Architecture
 
-- **Isolated workspaces &amp; serialized lanes:** Every bot owns a dedicated directory on disk, its own `AGENTS.md` instructions, a persistent session, and a serialized lane (`botLane`) so interactive chats, scheduled routines, and cross-bot handoffs never collide.
-- **Mid-turn steering &amp; priority queue:** Send follow-up guidance mid-turn (`steer`) with live bot-read receipts, queue messages in an editable dashed-bubble queue at the bottom of the thread, or interrupt any running turn immediately.
-- **Synced projects &amp; shared context:** Register repositories across devices with per-bot `AllowedProjects` allowlists, conflict-free Git mirror sync, and anonymous snapshots that never dirty your working `HEAD` or `.git/index`. Write global preferences once in `_shared/USER.md` and every bot symlinks it automatically.
+```mermaid
+flowchart LR
+    subgraph Devices["Native Clients"]
+      direction TB
+      M["macOS · iOS · iPadOS (SwiftUI)"]
+      A["Android (Compose M3)"]
+      W["Web · CLI (Embedded React / Go)"]
+    end
 
-<details>
-<summary><b>On disk:</b> workspace, memory, and state layout</summary>
+    subgraph Mesh["Pure-Go QUIC Private Mesh (Ed25519 + PQ mTLS)"]
+      direction TB
+      P1["Primary Agent Host\nOAuth & 10 Harnesses"]
+      P2["Target Peer (Mac / Linux GPU)\nStreamSSH · Git Sync · 4K60 NVENC"]
+      P1 <-->|"7 Streams + Datagrams"| P2
+    end
 
-```text
-pebble/
-├── config/bots.json                 # Bot roster, model defaults, mesh peers & schedules (preserves ${VAR} refs)
-├── state/
-│   ├── hub.db                       # Pure-Go SQLite store (sessions, FTS5 message & memory index, tasks)
-│   └── harnesses/<kind>/            # Isolated managed runtime state per harness
-└── workspaces/
-    ├── _shared/                     # Global context (USER.md + hub-managed PEBBLE.md)
-    └── assistant/                   # Dedicated workspace for one bot
-        ├── AGENTS.md                # Role definition and workspace rules
-        ├── memory/                  # File-first Markdown memory (items/, daily/, dreams/)
-        ├── _shared -> ../_shared    # Automatic symlink to shared context
-        ├── .pebble/context.json     # 0600 local CLI/MCP context (excluded from sync/files API)
-        └── .agents/skills/          # Managed Pebble setup and workflow skills
+    subgraph Bot["1 Bot = 1 Workspace"]
+      WS["AGENTS.md · Markdown Memory\nGit Worktree Ripples · Stage"]
+    end
+
+    Devices <-->|"mDNS / QR"| Mesh
+    P1 --- Bot
 ```
 
-</details>
+## <img src="docs/assets/bots/moss.svg" height="24" align="absmiddle" alt=""> Quick Start
 
-### 2. Multi-agent orchestration over existing harnesses (reuse your subscriptions &amp; tokens)
+Download the latest signed macOS `.dmg`, Android `.apk`, or CLI archive from **Releases**, or build from source (**Go 1.24+**, **Node.js 22+**, and at least one supported agent CLI on `PATH`):
 
-Instead of reinventing an isolated agent runtime or forcing duplicate API billing, Pebble orchestrates the open- and closed-source agent harnesses already installed on your machines as its engine—tapping directly into their native capabilities, memberships, OAuth subscriptions, and token quotas without ever proxying personal credentials across devices.
+```bash
+make web && make build                     # Build embedded Web UI + bin/pebble
+./bin/pebble serve                         # Start Web UI (127.0.0.1:3789), API & Peer Mesh
+./bin/pebble chat assistant                # Interactive terminal chat
 
-- **10 harnesses side by side:** Different bots can run different harnesses, models, thinking levels, and permission modes (`auto`, `ask`, `plan`), with opt-in native CLI workspace sandboxing (`workspaceSandbox`) for Codex and Claude Code.
-- **Ripple orchestration &amp; Git worktrees:** When a task spans multiple modules or benefits from parallel work, a coordinator bot spawns isolated sub-bots or launches a **Ripple** backed by per-task Git worktrees. Main chats stay clean with in-thread evolving cards; click any sub-bot for a focused bubble-less session with diff, land, and rollback controls.
-- **Cross-bot collaboration:** Bots automatically receive the built-in `pebble mcp` server and delegate to specialist teammates (`message_bot` / `/ask <bot> <msg>`) with `hop <= 4` loop protection.
+./bin/pebble mesh init                     # Generate short-lived QUIC mesh invite
+./bin/pebble mesh join '<invite-link>'     # Join from a second machine
+./bin/pebble ssh <peer-name-or-id>         # Portless authenticated remote shell
+```
+
+## <img src="docs/assets/bots/lavender.svg" height="24" align="absmiddle" alt=""> Reference & Security
 
 <details>
-<summary><b>Supported harnesses (10):</b> runtime, protocol, and isolation</summary>
+<summary><b>Supported Harnesses (10):</b> runtime, protocol, and isolation</summary>
 
 | Harness | Runtime | How Pebble drives it |
 | --- | --- | --- |
@@ -77,181 +134,58 @@ Instead of reinventing an isolated agent runtime or forcing duplicate API billin
 | `trae` | Trae CLI | `traecli acp serve` over ACP stdio with pooled sessions and scoped MCP servers. |
 | `grok` | Grok CLI | `grok agent stdio` over ACP stdio with pooled sessions and scoped MCP servers. |
 
-Managed runtime state (SQLite DBs, TUI hooks, heavy interactive plugins) is isolated under `state/harnesses/<kind>/` while reusing host authentication. Strict runs (`ProbeMode`, `TextOnly`, `computer_use`, `Ephemeral`) use disposable directories with zero host plugin leakage.
+Managed runtime state is isolated under `state/harnesses/<kind>/` while reusing host authentication. Strict runs (`ProbeMode`, `TextOnly`, `computer_use`, `Ephemeral`) use disposable directories with zero host plugin leakage.
 
 </details>
 
-### 3. Non-intrusive native remote desktop over NAT traversal &amp; tunnels
-
-Over peer-to-peer NAT traversal and encrypted tunnels, bots gain native graphical desktop control designed to work alongside you without disrupting the device you are actively using. Every bot pairs its thread with a split-view **Stage** hosting workspace files, terminal, browser preview, Ripple overview, and **Remote Desktop v2**.
-
-- **Built to stay out of your way:** Computer-use workers prioritize isolated `agent-browser` instances and virtual display slots before touching a physical screen, enforce HID idle-yield control leases so they never fight your cursor, and pause cleanly with `request_takeover` whenever QR login, CAPTCHA, Passkey, or payment requires your hands.
-- **Hardware-accelerated 4K60 over QUIC Datagrams:** Captures macOS via ScreenCaptureKit + VideoToolbox and Linux via NVENC (H.264/HEVC, up to 4K60) and streams directly over RFC 9221 unreliable QUIC Datagrams—eliminating TCP-over-TCP stalls and WebRTC overhead.
-
-### 4. Built-in lightweight private mesh (no bloated external VPN / Tailnet)
-
-Connecting distributed bots, synced projects, and low-latency remote desktops traditionally requires installing and maintaining external VPN or Tailscale/Tailnet stacks. Pebble builds its own lightweight private mesh and traversal tunnel straight into a single Go binary—no public IP, no third-party VPN account, and no OS TUN virtual network interface.
-
-- **Pure-Go userland QUIC private network (`internal/mesh`):** Ed25519 `PeerID` mutual TLS 1.3 + post-quantum key exchange, `ClusterManifest` revocation, 7 typed multiplexed streams (`ControlRPC`, `EventSync`, `AgentTurn`, `BlobCAS`, `GitPack`, `StreamSSH`, `StreamPTY`), plus built-in traversal/relay and account-free UDP underlay fallback.
-- **Zero-proxy capability routing (`internal/execplane`):** Peers advertise priority tiers (`primary` > `standard` > `on_demand` > `client_only`) and ready harnesses. Tasks run locally when eligible, or split cleanly between an **Agent Host** and a **Target Device** via anonymous Git snapshots (`split_git_sync`), pinned persistent `StreamSSH`/SFTP (`split_remote_shell`—also available directly via `pebble ssh <peer>`), or graphical desktop tools (`split_remote_tools`).
-- **Causal sync &amp; durable failover (`internal/eventlog`, `internal/durable`):** Signed Hybrid Logical Clock (HLC) SQLite event logs converge via Negentropy range reconciliation and BLAKE2b-256 content-addressed blobs; event-sourced tasks use monotonic `LeaseEpoch` fencing for crash and sleep recovery.
-- **Zero-config onboarding:** LAN devices auto-discover via mDNS with Short Authentication String (SAS) approval and short-lived invite links.
-
-### Native file-first memory & Dream consolidation
-
-Pebble's memory engine (`internal/memory`) stores plain Markdown files inside `workspaces/` as the source of truth—human-readable, Git-friendly, and portable—backed by a derived SQLite FTS5 + vector hybrid index.
-
-- **Three scopes:** `global` (`_shared/`), `bot` (per-workspace), and `project` (repo-scoped).
-- **Local or Mesh embeddings:** Run optional on-demand local GGUF embeddings (`llama-server`), route embedding requests to a stronger peer over the mesh, or plug in a custom OpenAI-compatible endpoint.
-- **Daily Dream consolidation:** Automatically promotes high-signal daily notes into durable memory items with evidence tracking and anti-bloat hygiene.
-
-### Proactive routines, interactive cards & zero-persistence secrets
-
-- **Routines & zero-token watch probes:** Schedule bots by interval (`everyMinutes`), time of day (`dailyAt`), cron, or one-off `runAt` with timezone awareness and optional zero-token watch probes that only invoke an LLM when a condition triggers. External scripts and CI can wake any bot via `/hooks/{id}`.
-- **Native inline settings & decision cards (`send_card`):** Bots can propose configuration changes, confirmations, or choices using real platform-native controls rendered directly in chat.
-- **Zero-persistence secret cards (`request_secret`):** When an agent needs a website login, OTP, API token, or terminal/SSH secret, Pebble prompts you via an isolated card supporting native OS autofill and 1Password CLI. Secrets never enter chat history or LLM context, are written as `0600` temp files or one-time `secretRef` handles, and collapse into a redacted receipt once submitted.
-
----
-
-## Native Clients
-
-Pebble ships a cohesive, quiet interface across every platform (pure white / pure black themes, neutral chrome, per-bot ceramic glaze pebble avatars, full EN & zh-CN localization):
-
-| Platform | Implementation | Highlights |
-| --- | --- | --- |
-| **macOS** | Native SwiftUI (`apps/apple`) + Go host daemon | Native `NSStatusItem` menu bar launcher with bot avatars, Liquid Glass toolbars, fullscreen split Stage, ScreenCaptureKit 4K60 capture. |
-| **iOS & iPadOS** | Native SwiftUI (`apps/apple`) + `libbothub` | Dynamic Island & Lock Screen Live Activities (single unified multi-bot activity), APNs unread badges, touch/trackpad Remote Desktop v2. |
-| **Android** | Native Kotlin + Jetpack Compose Material 3 (`apps/android`) | Ongoing progress notifications with tool trails, Material 3 Expressive adaptive layout, MediaCodec hardware Remote Desktop v2. |
-| **Web** | Vite + React + TypeScript (`web/`, embedded in binary) | Instant zero-CDN embedded UI, WebCodecs AVCC Remote Desktop v2, drag-and-drop folders/images, keyboard shortcuts (`⌘/Ctrl+F`, `⌘⇧D`). |
-| **CLI & Daemon** | Single Go binary (`cmd/pebble`) | Linux/Windows/macOS headless daemon (`pebble serve`), terminal chat (`pebble chat`), remote shell (`pebble ssh`), full JSON automation CLI. |
-
----
-
-## Quick Start
-
-### Option 1: Download a release (recommended)
-
-Grab the latest signed macOS `.dmg`, Android `.apk`, or Linux/Windows/macOS CLI archive from the repository's **Releases** page.
-
-On first launch, Pebble walks you through:
-1. Detecting installed agent CLIs (`opencode`, `claude`, `codex`, `pi`, `dsh`, `agy`, `codebuddy`, `qoder`, `trae`, `grok`) and picking your default harness/model.
-2. Starting a local peer or joining an existing device over LAN auto-discovery (mDNS + SAS) or an invite link.
-
-### Option 2: Build and run from source
-
-Requires **Go** (1.24+), **Node.js 22+** (for Web UI), and at least one supported agent CLI on `PATH`:
-
-```bash
-# 1. Build embedded Web UI and bin/pebble (plus bin/bot-hub compatibility symlink)
-make web && make build
-
-# 2. (Optional) Start from the example config
-cp config/bots.example.json config/bots.json
-
-# 3. Start Web UI, HTTP/SSE API, scheduler, and Peer Mesh
-./bin/pebble serve
-```
-
-Open `http://127.0.0.1:3789`, or interact from the terminal:
-
-```bash
-./bin/pebble chat assistant
-./bin/pebble status
-```
-
-To build the native macOS app (`bin/Pebble.app`) or Android APK:
-
-```bash
-make app            # macOS SwiftUI app (bundles agent-desktop & agent-browser)
-make android-native # Android Release APK
-```
-
-### Option 3: Connect another device (Peer Capability Mesh)
-
-```bash
-# On your primary machine: initialize or print a short-lived invite
-./bin/pebble mesh init
-
-# On a second computer: join via LAN discovery or invite link
-./bin/pebble mesh join '<invite-link>'
-
-# Open an authenticated remote shell over the mesh (zero port 22, zero authorized_keys)
-./bin/pebble ssh <peer-name-or-id>
-```
-
-Mobile clients (iOS / iPadOS / Android) join automatically via LAN discovery + SAS approval or by scanning the QR code in **Settings → Connections & Devices**.
-
----
-
-## Reference
-
 <details>
-<summary><b>MCP tools &amp; CLI superset:</b> 14 core MCP primitives, 35+ full tools, and <code>pebble</code> CLI</summary>
+<summary><b>Clients, Memory, Routines &amp; Zero-Persistence Secrets</b></summary>
 
-By default (`PEBBLE_MCP_TOOLSET=core`), `pebble mcp` exposes **14 core runtime primitives**:
-
-| Tool | Purpose |
+| Platform / Module | Highlights |
 | --- | --- |
-| `send_message` | Post visible Markdown text, images, or files to the user (also supports `NO_REPLY`). |
-| `message_bot` | Delegate to another bot synchronously or asynchronously (`hop <= 4`). |
-| `recall_memory` / `read_memory` / `save_memory` | Hybrid search, full read, and durable save across Pebble's Markdown memory scopes. |
-| `search_history` / `recall_session` | Full-text search and sliced transcript recall across active and archived sessions. |
-| `list_attachments` / `materialize_attachment` | Inspect and materialize historical CAS attachments to read-only local paths. |
-| `open_stage` | Open a tab in the user's Stage UI (`file`, `files`, `desktop`, `task`, `browser`, `artifact`, `mcp-app`). |
-| `send_card` | Post persistent inline confirmation, choice, or native Settings proposal cards. |
-| `desktop_task` | Delegate multi-step GUI or visible-browser work to an isolated computer-use worker. |
-| `request_takeover` | Suspend automation and hand control to the user in Remote Desktop until resumed. |
-| `request_secret` | Prompt the user via a zero-persistence secret card (never enters chat history or LLM context). |
-
-Set `PEBBLE_MCP_TOOLSET=full` to expose all 35+ tools (adding `forget_memory`, `node_exec`, `node_file`, `task_*`, `ripple_*`, and conditional `task_approve`). Computer-use workers (`PEBBLE_MCP_ROLE=computer_use`) are locked to a strict 4-tool allowlist.
-
-**CLI commands:**
-- `pebble serve` · `pebble chat [bot]` · `pebble status` · `pebble health`
-- `pebble mesh id|init|join|listen|ping|relay` · `pebble ssh <peer>`
-- `pebble mcp [--toolset core|full]`
-- Full JSON automation superset: `pebble <bot|settings|session|cache|memory|stage|card|secret|task|ripple|worktree|routine|project|node|desktop> ...`
+| **macOS** (`make app`) | Native SwiftUI (`apps/apple`) + Go daemon, `NSStatusItem` menu bar launcher, Liquid Glass toolbars, fullscreen split Stage, ScreenCaptureKit 4K60 capture. |
+| **iOS &amp; iPadOS** | Native SwiftUI (`apps/apple`) + `libbothub`, unified multi-bot Dynamic Island &amp; Lock Screen Live Activities, APNs badges, touch/trackpad Remote Desktop v2. |
+| **Android** (`make android-native`) | Kotlin + Jetpack Compose Material 3 (`apps/android`), ongoing tool-trail progress notifications, MediaCodec hardware Remote Desktop v2. |
+| **Web &amp; CLI** | Zero-CDN embedded Vite + React UI (`127.0.0.1:3789`), WebCodecs Remote Desktop v2, single-binary headless daemon (`pebble serve`), full JSON CLI. |
+| **File-First Memory &amp; Dream** | Plain Markdown in `workspaces/` (`global`, `bot`, `project` scopes) indexed by SQLite FTS5 + local GGUF or Mesh embeddings, with daily Dream consolidation. |
+| **Routines &amp; Zero-Token Probes** | Interval, daily, cron, one-off `runAt`, or `/hooks/{id}` webhooks; optional watch probes run locally at zero token cost until triggered. |
+| **Inline Native Cards &amp; Secrets** | `send_card` renders native confirmation/settings controls in chat; `request_secret` captures logins/OTPs/API keys via OS autofill &amp; 1Password CLI without entering chat history or LLM context. |
 
 </details>
 
 <details>
-<summary><b>HTTP / SSE API</b> (default <code>127.0.0.1:3789</code>)</summary>
+<summary><b>On-disk layout, MCP tools (14 core / 35+ full) &amp; HTTP/SSE API</b></summary>
 
-- `GET /` — Embedded multi-bot Web UI
-- `GET /healthz`, `GET /api/health` — Liveness and runtime diagnostics
-- `GET /api/events` — Real-time SSE stream with `hubEpoch` resync cursor
-- `GET / POST /api/bots`, `GET / PATCH / DELETE /api/bots/{id}` — Bot lifecycle, model/harness/sandbox config, project focus
-- `GET / POST /api/bots/{id}/messages`, `/message`, `/interrupt`, `/reset`, `/rotate` — Chat, steering, queuing, and session rotation
-- `GET /api/sessions`, `GET /api/sessions/{sessionId}` — Full-text session search and sliced recall
-- `GET / POST / PATCH / DELETE /api/memory` — Native Markdown memory, hybrid search, and Dream status
-- `GET / POST /api/projects`, `/api/projects/{id}/context` — Multi-project Git sync and context injection
-- `GET / PUT /api/settings`, `GET /api/models` — Defaults, permissions, and native model discovery
-- `POST /hooks/{id}` — Authenticated external webhook wakeup
+```text
+pebble/
+├── config/bots.json                 # Bot roster, model defaults, mesh peers & schedules (preserves ${VAR} refs)
+├── state/
+│   ├── hub.db                       # Pure-Go SQLite store (sessions, FTS5 message & memory index, tasks)
+│   └── harnesses/<kind>/            # Isolated managed runtime state per harness
+└── workspaces/
+    ├── _shared/                     # Global context (USER.md + hub-managed PEBBLE.md)
+    └── assistant/                   # Dedicated workspace per bot (AGENTS.md, memory/, .pebble/context.json)
+```
+
+- **Core MCP (`pebble mcp`, `PEBBLE_MCP_TOOLSET=core`)**: `send_message`, `message_bot` (`hop <= 4`), `recall_memory` / `read_memory` / `save_memory`, `search_history` / `recall_session`, `list_attachments` / `materialize_attachment`, `open_stage`, `send_card`, `desktop_task`, `request_takeover`, `request_secret`. Set `PEBBLE_MCP_TOOLSET=full` for all 35+ tools.
+- **HTTP / SSE API (`127.0.0.1:3789`)**: `GET /`, `/healthz`, `/api/health`, `/api/events` (SSE with `hubEpoch`), `/api/bots`, `/api/bots/{id}/messages|message|interrupt|reset|rotate`, `/api/sessions`, `/api/memory`, `/api/projects`, `/api/settings`, `/api/models`, `POST /hooks/{id}`.
 
 </details>
 
 <details>
-<summary><b>Project documentation</b></summary>
+<summary><b>Security boundaries &amp; documentation index</b></summary>
 
-| Document | Covers |
-| --- | --- |
-| [`AGENTS.md`](AGENTS.md) | Repository layout, build & test verification matrix, and engineering rules. |
-| [`DESIGN.md`](DESIGN.md) | Cross-platform visual design system, color tokens, typography, and motion specs. |
-| [`docs/peer-capability-mesh.md`](docs/peer-capability-mesh.md) | Symmetric Peer Capability Mesh architecture (QUIC P2P, HLC event log, zero-proxy placement, durable actor). |
-| [`docs/remote-desktop-v2.md`](docs/remote-desktop-v2.md) | Remote Desktop v2 hardware video pipeline, wire codec, and control protocol. |
-| [`docs/memory-system.md`](docs/memory-system.md) | File-first Markdown memory engine, hybrid retrieval, and Dream consolidation. |
-| [`docs/project-git-sync.md`](docs/project-git-sync.md) | Multi-device Git history sync and non-invasive snapshot rules. |
-| [`apps/apple/README.md`](apps/apple/README.md) | Native SwiftUI client for macOS, iOS, and iPadOS. |
-| [`config/bots.example.json`](config/bots.example.json) | Starter multi-bot configuration with scheduled routines. |
+- **Zero-trust peer auth:** Ed25519 `PeerID` mutual TLS 1.3 with post-quantum key exchange and live `ClusterManifest` revocation—no static cluster passwords and no exposed port 22.
+- **No credential proxying:** CLI OAuth sessions and API keys remain strictly on the device where you logged in.
+- **HTTP, webhook &amp; secret hygiene:** Strict `Origin` / loopback `Host` validation, `http.apiToken` for non-loopback binds, constant-time `http.webhookSecret` verification, `${VAR}` preservation on config rewrite, `0600` `.pebble/context.json`, and strict allowlists for `computer_use` workers and `StreamSSH`.
+- **Docs:** [`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/peer-capability-mesh.md`](docs/peer-capability-mesh.md) · [`docs/remote-desktop-v2.md`](docs/remote-desktop-v2.md) · [`docs/memory-system.md`](docs/memory-system.md) · [`docs/project-git-sync.md`](docs/project-git-sync.md) · [`apps/apple/README.md`](apps/apple/README.md) · [`config/bots.example.json`](config/bots.example.json)
 
 </details>
-
-## Security
-
-- **Zero-trust peer auth:** Mesh connections authenticate via Ed25519 `PeerID` mutual TLS 1.3 with post-quantum key exchange and live `ClusterManifest` revocation—no shared static cluster passwords and no exposed port 22.
-- **No credential proxying:** CLI OAuth sessions and API keys remain strictly on the device where you logged in. Host-local runtime bindings never replicate across peers.
-- **HTTP & webhook hardening:** Strict `Origin` and loopback `Host` validation defends against CSRF and DNS rebinding; non-loopback binds require `http.apiToken` (Bearer token or `SameSite=Strict`, `HttpOnly` cookie); `/hooks/{id}` verifies `http.webhookSecret` in constant time.
-- **Secret & worker hygiene:** Config rewrites preserve `${VAR}` references on disk; `.pebble/context.json` is `0600` and blocked from file APIs, sync, and Git snapshots; `request_secret` never persists plaintext secrets; `computer_use` workers and `StreamSSH` sessions enforce strict allowlists and workspace path pinning.
 
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+<p align="center">
+  <img src="docs/assets/bots/footer-huddle.svg" height="44" alt="Pebble bots">
+</p>
