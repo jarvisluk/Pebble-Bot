@@ -7,6 +7,60 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.215] - 2026-12-16
+
+### Features
+- **hub,state,channel**: persist sticky bot execution host affinity with 3h TTL and deviceOrder fallback (`c56860ac`)
+- **desktop**: unlock cellular 4K60 ultra preset with XOR FEC, micro-pacing, and peer mesh QoS feedback (`f34301d9`)
+- **diag,hub,mesh,apple,android**: add category=perf telemetry for cold start, connect, first frame, turn stages, and slow API/Mesh RPC (`e3e87c4f`)
+- **site**: enable staged scroll and dual-row carousel autoplay on mobile (`064d4ca9`)
+- **macos**: add floating drag-to-grant permission panel and signature-change TCC reset (`3ea960f4`)
+- **apple**: add elastic spring Stage sidebar split and restrained bubble reflow motion (`b554c329`)
+- **release**: add dual-track iOS IPA and conditional TestFlight release (`9a0e1694`)
+- **ui**: refactor bot settings into sidebar layout with bidirectional settings jump (`65e6f3bd`)
+- **composer**: fall back to harness logo when model label cannot fit (`ec7dbc08`)
+- **site**: tighten OG cover to 1008x630 (16:10) and bust preview cache (`682996bf`)
+
+### Bug Fixes
+- **apple**: pass connectStartedAt into finishConnectedProfile for hub_connect_perf (`65aecfdd`)
+- **apple**: use H264StreamMeta.preset in video_first_frame perf diaglog (`c27b482e`)
+- **apple**: use single NavigationStack root in NavigationSplitView detail for native macOS 26 Liquid Glass scroll edge (`7ecc063f`)
+- **hub,state**: keep 0% cacheHitRate on cold fresh starts for footer display and detect stale cross-host bindings (`7ef32290`)
+- **apple**: mount BotInfoSheet and SettingsView in sibling NavigationStacks for native Liquid Glass (`ac1bb609`)
+- **apple**: hide underlying ChatView and its toolbar while BotInfoSheet overlay is active (`5d16d495`)
+- **apple**: remove live-resize layout freeze so chat text stays visible and reflows live during sidebar drag (`cd315790`)
+- **apple**: render BotInfoSidebarView inside BotInfoSheet page instead of replacing outer sidebar (`39ae0b33`)
+- **apple,desktop**: keep iOS desktop alive across transient overlays, add background grace keepalive & fast-probe resume (`77da759d`)
+- **release**: always pass -allowProvisioningUpdates in archive-ios.sh (`b43a452a`)
+- **apple**: smooth Stage sidebar drag resize and match collapsed toolbar chrome (`8fe1d265`)
+- **diag,apple,android,web,mesh**: fix client auto-flush self-cancellation, wire Hub.LogDiag, add mesh-wide clear and dedupe (`2364b130`)
+- **test**: filter peerRequests path in desktop_peer_test and guard Unix-only rust_bridge_test on Windows (`9ccc6001`)
+- **site**: guard localStorage access and fix GitHub Pages footer links (`5fef2f61`)
+- enforce user-decided escalation and eliminate silent refusals across prompts, browser, approvals, secrets, and harnesses (`890e6f86`)
+- **browser**: harden isolation, add install/doctor, and scope hub lifecycle teardown (`1a0c8b9b`)
+- **browser**: isolate macOS headless Chrome, reap idle orphans, and fix --help URL launch (`15679d69`)
+
+### Performance
+- **pairing**: pipeline QUIC PQC, inline join bootstrap, and cache slow bootstrap sub-handlers (`4f238e65`)
+- **pairing**: instant QR pairing feedback and parallel cellular fast-path (`00ed30ca`)
+- **macos**: keep single persistent NavigationSplitView/NavigationStack for settings and optimize page transitions (`c43e33e5`)
+
+### Documentation
+- **site,readme**: focus positioning on cross-harness collaboration (`65b8246e`)
+- **site**: align security heading copy with private mesh positioning (`6a7dde8b`)
+
+### Maintenance
+- bump version to 0.2.212 (`e1e3bef1`)
+- untrack local apps/mobile build artifacts (`112be80a`)
+- bump version after cold cache display and cross-host binding fix (`3b1f6202`)
+- bump version to 0.2.210 (`ea145c73`)
+- bump version after removing live-resize freeze (`a4564b7b`)
+- **release**: keep -allowProvisioningUpdates enabled by default in archive-ios.sh (`ba956bf0`)
+- untrack local apps/mobile build artifacts (`482c6c5e`)
+- bump version for Stage sidebar drag and toolbar fix (`7ff7d3f0`)
+- **release**: automate iOS TestFlight archive and upload on release (`8b1ca059`)
+- skip CI jobs for release-pr/* pull requests (`98a79dad`)
+
 ## [v0.2.198] - 2026-12-16
 
 ### Features
