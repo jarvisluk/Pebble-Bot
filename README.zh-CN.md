@@ -11,7 +11,7 @@
 <p align="center">
   <b>跨设备分布式多 Agent Bot —— 直接编排你已付费的开源与闭源编程 Harness。</b><br>
   <code>支持 10 款 Harness</code> · <code>纯 Go QUIC 内网</code> · <code>macOS · iOS · Android · Web</code> · <a href="LICENSE"><code>MIT</code></a><br>
-  <a href="README.md">English</a> · <b>简体中文</b> · <a href="site/index.html">宣传网站</a> · <a href="CHANGELOG.md">更新日志</a>
+  <a href="README.md">English</a> · <b>简体中文</b> · <a href="https://jarvisluk.github.io/pebble/">宣传网站</a> · <a href="CHANGELOG.md">更新日志</a>
 </p>
 
 <p align="center">
@@ -174,6 +174,10 @@ pebble/
 - **文档索引**：[`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/peer-capability-mesh.md`](docs/peer-capability-mesh.md) · [`docs/remote-desktop-v2.md`](docs/remote-desktop-v2.md) · [`docs/memory-system.md`](docs/memory-system.md) · [`docs/project-git-sync.md`](docs/project-git-sync.md) · [`apps/apple/README.md`](apps/apple/README.md) · [`config/bots.example.json`](config/bots.example.json)
 
 </details>
+
+## 相关项目
+
+- **[Gemini Desktop Swarm](https://github.com/jarvisluk/gemini-desktop-swarm)** — 将 Google Antigravity 原生 `/swarm` 移植到 Gemini Desktop 与 Gemini 网页端的开源 Skill，支持 5–12+ 高并发子代理、持久化 `#seq` 共享消息板、独立 Verifier 验收与中英文双语 Canvas 看板。
 
 ## 开源许可
 

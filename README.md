@@ -11,7 +11,7 @@
 <p align="center">
   <b>Distributed multi-agent bots across every device — powered by the coding harnesses you already pay for.</b><br>
   <code>10 Harnesses</code> · <code>Pure-Go QUIC Mesh</code> · <code>macOS · iOS · Android · Web</code> · <a href="LICENSE"><code>MIT</code></a><br>
-  <b>English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="site/index.html">Website</a> · <a href="CHANGELOG.md">Changelog</a>
+  <b>English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="https://jarvisluk.github.io/pebble/">Website</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
 <p align="center">
@@ -182,6 +182,10 @@ pebble/
 - **Docs:** [`AGENTS.md`](AGENTS.md) · [`DESIGN.md`](DESIGN.md) · [`docs/peer-capability-mesh.md`](docs/peer-capability-mesh.md) · [`docs/remote-desktop-v2.md`](docs/remote-desktop-v2.md) · [`docs/memory-system.md`](docs/memory-system.md) · [`docs/project-git-sync.md`](docs/project-git-sync.md) · [`apps/apple/README.md`](apps/apple/README.md) · [`config/bots.example.json`](config/bots.example.json)
 
 </details>
+
+## Related Projects
+
+- **[Gemini Desktop Swarm](https://github.com/jarvisluk/gemini-desktop-swarm)** — Antigravity-style `/swarm` multi-agent skill for Gemini Desktop & Gemini Web with 5–12+ parallel subagents, persistent `#seq` shared board, independent Verifier, and bilingual (EN / 中文) Canvas Swarm Board.
 
 ## License
 
