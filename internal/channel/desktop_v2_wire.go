@@ -13,7 +13,7 @@ const V2WireVersion uint8 = 0x02
 const V2FrameHeaderLen = 36
 const V2MsgCodecConfig, V2MsgVideoFrame, V2MsgStillJPEG, V2CodecH264, V2CodecHEVC, V2CodecJPEG, V2FlagKey, V2FlagConfigChanged, V2FlagDiscontinuity, V2FlagRemoteFallback, V2FlagIdleHeartbeat uint8 = 0x01, 0x02, 0x03, 0x01, 0x02, 0x03, 0x01, 0x02, 0x04, 0x08, 0x10
 const ErrCodeScreenRecordingDenied, ErrCodeAccessibilityDenied, ErrCodeCaptureStalled, ErrCodeCaptureInterrupted, ErrCodeStreamTimeout, ErrCodeDecoderFailed, ErrCodeTargetOffline, ErrCodeInputDisabled, ErrCodeInputOverloaded, ErrCodeTooManyViewers, ErrCodeUnsupportedSlot, ErrCodePeerViewDisabled = "screen_recording_denied", "accessibility_denied", "capture_stalled", "capture_interrupted", "stream_timeout", "decoder_failed", "target_offline", "input_disabled", "input_overloaded", "too_many_viewers", "unsupported_slot", "peer_view_disabled"
-const ErrCodePeerControlDisabled, ErrCodeSelfControlBlocked = "peer_control_disabled", "self_control_blocked"
+const ErrCodePeerControlDisabled, ErrCodeSelfControlBlocked, ErrCodeAudioUnavailable = "peer_control_disabled", "self_control_blocked", "audio_unavailable"
 
 var ErrV2TruncatedHeader, ErrV2InvalidVersion, ErrV2UnknownMsgType, ErrV2UnknownCodec, ErrV2CodecMismatch, ErrV2PayloadLengthMismatch, ErrV2InvalidDimensions, ErrV2InvalidCodecConfig, ErrV2InvalidVideoPayload = errors.New("desktop v2 frame truncated: shorter than 36-byte header"), errors.New("desktop v2 frame has unsupported wire version"), errors.New("desktop v2 frame has unknown message type"), errors.New("desktop v2 frame has unknown codec"), errors.New("desktop v2 frame codec does not match message type"), errors.New("desktop v2 frame payload length does not match message size"), errors.New("desktop v2 frame width and height must be positive"), errors.New("desktop v2 codec config payload is malformed"), errors.New("desktop v2 video frame AVCC/HVCC payload is malformed")
 
@@ -45,11 +45,17 @@ func V2ErrorMessage(code string) string {
 	if d, ok := LookupV2Error(code); ok {
 		return d.DefaultMessage
 	}
+	if strings.TrimSpace(code) == ErrCodeAudioUnavailable {
+		return "System audio streaming is unavailable on this host."
+	}
 	return "Desktop stream error."
 }
 func V2ErrorRetryable(code string) bool {
 	if d, ok := LookupV2Error(code); ok {
 		return d.Retryable
+	}
+	if strings.TrimSpace(code) == ErrCodeAudioUnavailable {
+		return false
 	}
 	return true
 }
@@ -433,21 +439,37 @@ type V2VideoClientMsg struct {
 	QueueDepth    int     `json:"queueDepth,omitempty"`
 	TS            int64   `json:"ts,omitempty"`
 }
-type V2DisplayMetrics struct {
-	LogicalX      float64 `json:"logicalX"`
-	LogicalY      float64 `json:"logicalY"`
+type V2DisplayInfo struct {
+	ID            string  `json:"id"`
+	Index         int     `json:"index"`
+	Name          string  `json:"name"`
+	Width         int     `json:"width"`
+	Height        int     `json:"height"`
 	LogicalWidth  float64 `json:"logicalWidth"`
 	LogicalHeight float64 `json:"logicalHeight"`
-	PixelWidth    int     `json:"pixelWidth"`
-	PixelHeight   int     `json:"pixelHeight"`
+	LogicalX      float64 `json:"logicalX"`
+	LogicalY      float64 `json:"logicalY"`
+	Primary       bool    `json:"primary"`
+	Active        bool    `json:"active"`
+}
+type V2DisplayMetrics struct {
+	LogicalX        float64         `json:"logicalX"`
+	LogicalY        float64         `json:"logicalY"`
+	LogicalWidth    float64         `json:"logicalWidth"`
+	LogicalHeight   float64         `json:"logicalHeight"`
+	PixelWidth      int             `json:"pixelWidth"`
+	PixelHeight     int             `json:"pixelHeight"`
+	Displays        []V2DisplayInfo `json:"displays,omitempty"`
+	ActiveDisplayID string          `json:"activeDisplayId,omitempty"`
 }
 type V2PermissionsState struct {
 	ScreenRecording string `json:"screenRecording"`
 	Accessibility   string `json:"accessibility"`
 }
 type V2ScreenState struct {
-	Target string `json:"target"`
-	Owner  string `json:"owner"`
+	Target        string `json:"target"`
+	Owner         string `json:"owner"`
+	CurtainActive bool   `json:"curtainActive,omitempty"`
 }
 type V2ControlHelloMsg struct {
 	Type            string             `json:"type"`
@@ -456,19 +478,28 @@ type V2ControlHelloMsg struct {
 	Platform        string             `json:"platform"`
 	TargetState     string             `json:"targetState"`
 	DisplayMetrics  V2DisplayMetrics   `json:"displayMetrics"`
+	Displays        []V2DisplayInfo    `json:"displays,omitempty"`
+	ActiveDisplayID string             `json:"activeDisplayId,omitempty"`
 	InputEnabled    bool               `json:"inputEnabled"`
 	SelfControl     bool               `json:"selfControl,omitempty"`
+	CurtainActive   bool               `json:"curtainActive,omitempty"`
 	Permissions     V2PermissionsState `json:"permissions"`
 	Screen          V2ScreenState      `json:"screen"`
 }
 type V2DisplayMetricsMsg struct {
-	Type          string  `json:"type"`
-	LogicalX      float64 `json:"logicalX"`
-	LogicalY      float64 `json:"logicalY"`
-	LogicalWidth  float64 `json:"logicalWidth"`
-	LogicalHeight float64 `json:"logicalHeight"`
-	PixelWidth    int     `json:"pixelWidth"`
-	PixelHeight   int     `json:"pixelHeight"`
+	Type            string          `json:"type"`
+	LogicalX        float64         `json:"logicalX"`
+	LogicalY        float64         `json:"logicalY"`
+	LogicalWidth    float64         `json:"logicalWidth"`
+	LogicalHeight   float64         `json:"logicalHeight"`
+	PixelWidth      int             `json:"pixelWidth"`
+	PixelHeight     int             `json:"pixelHeight"`
+	Displays        []V2DisplayInfo `json:"displays,omitempty"`
+	ActiveDisplayID string          `json:"activeDisplayId,omitempty"`
+}
+type V2CursorShapeMsg struct {
+	Type  string `json:"type"`
+	Shape string `json:"shape"`
 }
 type V2InputAckMsg struct {
 	Type     string `json:"type"`
@@ -484,54 +515,75 @@ type V2PermissionsMsg struct {
 	Accessibility   string `json:"accessibility"`
 }
 type V2ScreenStateMsg struct {
-	Type   string `json:"type"`
-	Target string `json:"target"`
-	Owner  string `json:"owner"`
+	Type          string `json:"type"`
+	Target        string `json:"target"`
+	Owner         string `json:"owner"`
+	CurtainActive bool   `json:"curtainActive,omitempty"`
 }
 type V2ClipboardDataMsg struct {
-	Type  string `json:"type"`
-	ID    uint64 `json:"id"`
-	OK    bool   `json:"ok"`
-	Text  string `json:"text,omitempty"`
-	Code  string `json:"code,omitempty"`
-	Error string `json:"error,omitempty"`
+	Type        string `json:"type"`
+	ID          uint64 `json:"id"`
+	OK          bool   `json:"ok"`
+	Text        string `json:"text,omitempty"`
+	MIME        string `json:"mime,omitempty"`
+	ImageBase64 string `json:"imageBase64,omitempty"`
+	Auto        bool   `json:"auto,omitempty"`
+	Code        string `json:"code,omitempty"`
+	Error       string `json:"error,omitempty"`
 }
 type V2InputEvent struct {
-	Kind       string   `json:"kind"`
-	NX         *float64 `json:"nx,omitempty"`
-	NY         *float64 `json:"ny,omitempty"`
-	X          *float64 `json:"x,omitempty"`
-	Y          *float64 `json:"y,omitempty"`
-	FromNX     *float64 `json:"fromNX,omitempty"`
-	FromNY     *float64 `json:"fromNY,omitempty"`
-	FromX      *float64 `json:"fromX,omitempty"`
-	FromY      *float64 `json:"fromY,omitempty"`
-	ToNX       *float64 `json:"toNX,omitempty"`
-	ToNY       *float64 `json:"toNY,omitempty"`
-	ToX        *float64 `json:"toX,omitempty"`
-	ToY        *float64 `json:"toY,omitempty"`
-	Button     string   `json:"button,omitempty"`
-	ClickCount int      `json:"clickCount,omitempty"`
-	DX         float64  `json:"dx,omitempty"`
-	DY         float64  `json:"dy,omitempty"`
-	DeltaX     float64  `json:"deltaX,omitempty"`
-	DeltaY     float64  `json:"deltaY,omitempty"`
-	ScrollUnit string   `json:"scrollUnit,omitempty"`
-	Key        string   `json:"key,omitempty"`
-	Code       string   `json:"code,omitempty"`
-	Shift      bool     `json:"shift,omitempty"`
-	Ctrl       bool     `json:"ctrl,omitempty"`
-	Alt        bool     `json:"alt,omitempty"`
-	Meta       bool     `json:"meta,omitempty"`
-	Modifiers  []string `json:"modifiers,omitempty"`
-	Text       string   `json:"text,omitempty"`
+	Kind        string   `json:"kind"`
+	NX          *float64 `json:"nx,omitempty"`
+	NY          *float64 `json:"ny,omitempty"`
+	X           *float64 `json:"x,omitempty"`
+	Y           *float64 `json:"y,omitempty"`
+	FromNX      *float64 `json:"fromNX,omitempty"`
+	FromNY      *float64 `json:"fromNY,omitempty"`
+	FromX       *float64 `json:"fromX,omitempty"`
+	FromY       *float64 `json:"fromY,omitempty"`
+	ToNX        *float64 `json:"toNX,omitempty"`
+	ToNY        *float64 `json:"toNY,omitempty"`
+	ToX         *float64 `json:"toX,omitempty"`
+	ToY         *float64 `json:"toY,omitempty"`
+	Button      string   `json:"button,omitempty"`
+	ClickCount  int      `json:"clickCount,omitempty"`
+	DX          float64  `json:"dx,omitempty"`
+	DY          float64  `json:"dy,omitempty"`
+	DeltaX      float64  `json:"deltaX,omitempty"`
+	DeltaY      float64  `json:"deltaY,omitempty"`
+	ScrollUnit  string   `json:"scrollUnit,omitempty"`
+	Relative    bool     `json:"relative,omitempty"`
+	Gesture     string   `json:"gesture,omitempty"`
+	Scale       float64  `json:"scale,omitempty"`
+	Rotation    float64  `json:"rotation,omitempty"`
+	Pressure    float64  `json:"pressure,omitempty"`
+	TiltX       float64  `json:"tiltX,omitempty"`
+	TiltY       float64  `json:"tiltY,omitempty"`
+	PointerType string   `json:"pointerType,omitempty"`
+	Key         string   `json:"key,omitempty"`
+	Code        string   `json:"code,omitempty"`
+	Shift       bool     `json:"shift,omitempty"`
+	Ctrl        bool     `json:"ctrl,omitempty"`
+	Alt         bool     `json:"alt,omitempty"`
+	Meta        bool     `json:"meta,omitempty"`
+	Modifiers   []string `json:"modifiers,omitempty"`
+	Text        string   `json:"text,omitempty"`
 }
 type V2ControlClientMsg struct {
-	Type  string        `json:"type"`
-	ID    uint64        `json:"id,omitempty"`
-	Event *V2InputEvent `json:"event,omitempty"`
-	Text  string        `json:"text,omitempty"`
-	TS    int64         `json:"ts,omitempty"`
+	Type             string        `json:"type"`
+	ID               uint64        `json:"id,omitempty"`
+	Event            *V2InputEvent `json:"event,omitempty"`
+	Text             string        `json:"text,omitempty"`
+	MIME             string        `json:"mime,omitempty"`
+	ImageBase64      string        `json:"imageBase64,omitempty"`
+	Auto             bool          `json:"auto,omitempty"`
+	DisplayID        string        `json:"displayId,omitempty"`
+	Width            int           `json:"width,omitempty"`
+	Height           int           `json:"height,omitempty"`
+	Scale            float64       `json:"scale,omitempty"`
+	Enabled          *bool         `json:"enabled,omitempty"`
+	LockOnDisconnect *bool         `json:"lockOnDisconnect,omitempty"`
+	TS               int64         `json:"ts,omitempty"`
 }
 
 func clampFloat64(v, minV, maxV float64) float64 {
@@ -561,25 +613,35 @@ func ResolveV2InputCoordinates(ev V2InputEvent, m V2DisplayMetrics) (x, y float6
 }
 func (ev V2InputEvent) ToUnifiedInput(m V2DisplayMetrics) desktop.UnifiedInput {
 	out := desktop.UnifiedInput{
-		Kind:       ev.Kind,
-		Button:     ev.Button,
-		ClickCount: ev.ClickCount,
-		DX:         ev.DX,
-		DY:         ev.DY,
-		DeltaX:     ev.DeltaX,
-		DeltaY:     ev.DeltaY,
-		ScrollUnit: ev.ScrollUnit,
-		Key:        ev.Key,
-		Code:       ev.Code,
-		Shift:      ev.Shift,
-		Ctrl:       ev.Ctrl,
-		Alt:        ev.Alt,
-		Meta:       ev.Meta,
-		Modifiers:  ev.Modifiers,
-		Text:       ev.Text,
+		Kind:        ev.Kind,
+		Button:      ev.Button,
+		ClickCount:  ev.ClickCount,
+		DX:          ev.DX,
+		DY:          ev.DY,
+		DeltaX:      ev.DeltaX,
+		DeltaY:      ev.DeltaY,
+		ScrollUnit:  ev.ScrollUnit,
+		Relative:    ev.Relative,
+		Gesture:     ev.Gesture,
+		Scale:       ev.Scale,
+		Rotation:    ev.Rotation,
+		Pressure:    ev.Pressure,
+		TiltX:       ev.TiltX,
+		TiltY:       ev.TiltY,
+		PointerType: ev.PointerType,
+		Key:         ev.Key,
+		Code:        ev.Code,
+		Shift:       ev.Shift,
+		Ctrl:        ev.Ctrl,
+		Alt:         ev.Alt,
+		Meta:        ev.Meta,
+		Modifiers:   ev.Modifiers,
+		Text:        ev.Text,
 	}
-	if x, y, ok := resolveV2Point(ev.NX, ev.NY, ev.X, ev.Y, m); ok {
-		out.X, out.Y = &x, &y
+	if !ev.Relative {
+		if x, y, ok := resolveV2Point(ev.NX, ev.NY, ev.X, ev.Y, m); ok {
+			out.X, out.Y = &x, &y
+		}
 	}
 	if fx, fy, ok := resolveV2Point(ev.FromNX, ev.FromNY, ev.FromX, ev.FromY, m); ok {
 		out.FromX, out.FromY = &fx, &fy

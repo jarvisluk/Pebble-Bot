@@ -34,3 +34,23 @@ func mainDisplayMetricsWithEnv(ctx context.Context, extraEnv []string) (nativeW,
 	return mainDisplayMetrics(ctx)
 }
 func macDisplayIsAsleep() bool { return false }
+
+func listDisplaysWithEnv(ctx context.Context, extraEnv []string) []DisplayInfo {
+	pw, ph, b, ok := mainDisplayMetricsWithEnv(ctx, extraEnv)
+	if !ok || b.Width <= 0 || b.Height <= 0 {
+		return nil
+	}
+	return []DisplayInfo{{
+		ID:            "0",
+		Index:         0,
+		Name:          "Display 1",
+		Width:         pw,
+		Height:        ph,
+		LogicalWidth:  b.Width,
+		LogicalHeight: b.Height,
+		LogicalX:      b.X,
+		LogicalY:      b.Y,
+		Primary:       true,
+		Active:        true,
+	}}
+}

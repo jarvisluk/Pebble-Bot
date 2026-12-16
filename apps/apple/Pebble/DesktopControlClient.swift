@@ -5,7 +5,7 @@ struct DesktopDisplayMetrics: Equatable, Sendable {
 struct DesktopPermissionsState: Equatable, Sendable { var screenRecording: String = ""; var accessibility: String = "" }
 @MainActor @Observable
 final class DesktopControlClient {
-    var connected: Bool = false; var canonicalTarget: String = ""; var platform: String = ""; var targetState: String = ""; var targetStateCode: String = ""; var targetStateError: String = ""; var targetStateSeq: Int = 0; var displayMetrics: DesktopDisplayMetrics? = nil; var inputEnabled: Bool = true; var selfControl: Bool = false; var permissions = DesktopPermissionsState(); var screenState: ScreenState? = nil; var accessibilityDenied: Bool = false; var screenRecordingDenied: Bool = false; var lastInputErrorCode: String = ""; var lastInputErrorMessage: String = ""; var lastInputErrorOwnerName: String = ""; var lastInputErrorSeq: Int = 0; var lastAckEditable: Bool = false; var lastAckEditableSeq: Int = 0; var lastClipboardText: String = ""; var lastClipboardSeq: Int = 0
+    var connected: Bool = false; var canonicalTarget: String = ""; var platform: String = ""; var targetState: String = ""; var targetStateCode: String = ""; var targetStateError: String = ""; var targetStateSeq: Int = 0; var displayMetrics: DesktopDisplayMetrics? = nil; var inputEnabled: Bool = true; var selfControl: Bool = false; var permissions = DesktopPermissionsState(); var screenState: ScreenState? = nil; var accessibilityDenied: Bool = false; var screenRecordingDenied: Bool = false; var lastInputErrorCode: String = ""; var lastInputErrorMessage: String = ""; var lastInputErrorOwnerName: String = ""; var lastInputErrorSeq: Int = 0; var lastAckEditable: Bool = false; var lastAckEditableSeq: Int = 0; var lastClipboardText: String = ""; var lastClipboardMime: String = "text/plain"; var lastClipboardImageBase64: String = ""; var lastClipboardSeq: Int = 0; var displays: [DesktopDisplayInfo] = []; var activeDisplayId: String = ""; var remoteCursorShape: DesktopCursorShape = .default; var curtainEnabled: Bool = false; var lockOnDisconnect: Bool = false
     @ObservationIgnored private var task: URLSessionWebSocketTask?
     @ObservationIgnored private var taskDelegate: HubWebSocketTaskDelegate?
     @ObservationIgnored private var receiveLoop: Task<Void, Never>?
@@ -26,7 +26,7 @@ final class DesktopControlClient {
         if activeTarget == target, activeRequest?.url == request.url, activeRequest?.value(forHTTPHeaderField: "Authorization") == request.value(forHTTPHeaderField: "Authorization"), (task != nil || reconnectTask != nil) { return }; disconnect(); activeRequest = request; activeTarget = target; reconnectAttempt = 0; openSocket(request: request)
     }
     func disconnect() {
-        generation += 1; isSoftPaused = false; activeRequest = nil; activeTarget = ""; reconnectAttempt = 0; connectedSince = nil; cancelActiveSocketAndTimers(); if connected { connected = false }; canonicalTarget = ""; platform = ""; targetState = ""; targetStateCode = ""; targetStateError = ""; displayMetrics = nil; inputEnabled = true; selfControl = false; permissions = DesktopPermissionsState(); screenState = nil; accessibilityDenied = false; screenRecordingDenied = false; lastInputErrorCode = ""; lastInputErrorMessage = ""; lastInputErrorOwnerName = ""; lastAckEditable = false
+        generation += 1; isSoftPaused = false; activeRequest = nil; activeTarget = ""; reconnectAttempt = 0; connectedSince = nil; cancelActiveSocketAndTimers(); if connected { connected = false }; canonicalTarget = ""; platform = ""; targetState = ""; targetStateCode = ""; targetStateError = ""; displayMetrics = nil; inputEnabled = true; selfControl = false; permissions = DesktopPermissionsState(); screenState = nil; accessibilityDenied = false; screenRecordingDenied = false; lastInputErrorCode = ""; lastInputErrorMessage = ""; lastInputErrorOwnerName = ""; lastAckEditable = false; displays = []; activeDisplayId = ""; remoteCursorShape = .default; curtainEnabled = false; lockOnDisconnect = false; lastClipboardMime = "text/plain"; lastClipboardImageBase64 = ""
     }
     func setSoftPaused(_ paused: Bool) {
         if paused {
@@ -68,7 +68,28 @@ final class DesktopControlClient {
     @discardableResult func sendInput(_ rawEvent: [String: Any]) -> Bool {
         guard connected, task != nil, inputEnabled, !selfControl else { return false }; let event = Self.normalizeV2Event(rawEvent); let kind = (event["kind"] as? String) ?? ""
         if kind == "move" {
-            let now = Date(); if now.timeIntervalSince(lastMoveSentAt) >= moveCoalesceInterval && pendingMoveEvent == nil { lastMoveSentAt = now; sendControlJSON(["type": "input", "id": 0, "event": event]) } else { pendingMoveEvent = event; scheduleMoveFlush() }; return true
+            let now = Date()
+            if now.timeIntervalSince(lastMoveSentAt) >= moveCoalesceInterval && pendingMoveEvent == nil {
+                lastMoveSentAt = now
+                sendControlJSON(["type": "input", "id": 0, "event": event])
+            } else {
+                if (event["relative"] as? Bool) == true,
+                   let prev = pendingMoveEvent,
+                   (prev["relative"] as? Bool) == true {
+                    var merged = event
+                    let prevDx = (prev["dx"] as? NSNumber)?.doubleValue ?? 0
+                    let prevDy = (prev["dy"] as? NSNumber)?.doubleValue ?? 0
+                    let curDx = (event["dx"] as? NSNumber)?.doubleValue ?? 0
+                    let curDy = (event["dy"] as? NSNumber)?.doubleValue ?? 0
+                    merged["dx"] = prevDx + curDx
+                    merged["dy"] = prevDy + curDy
+                    pendingMoveEvent = merged
+                } else {
+                    pendingMoveEvent = event
+                }
+                scheduleMoveFlush()
+            }
+            return true
         }
         if kind == "up", let pendingMove = pendingMoveEvent {
             pendingMoveEvent = nil; moveFlushTask?.cancel(); moveFlushTask = nil; lastMoveSentAt = Date(); sendControlJSON(["type": "input", "id": 0, "event": pendingMove])
@@ -85,7 +106,45 @@ final class DesktopControlClient {
         guard connected, task != nil else { return false }; let id = nextInputId; nextInputId += 1; sendControlJSON(["type": "clipboard_get", "id": id]); return true
     }
     @discardableResult func sendClipboardSet(_ text: String) -> Bool {
-        guard connected, task != nil, inputEnabled, !selfControl else { return false }; let id = nextInputId; nextInputId += 1; sendControlJSON(["type": "clipboard_set", "id": id, "text": text]); return true
+        guard connected, task != nil, inputEnabled, !selfControl else { return false }; let id = nextInputId; nextInputId += 1; sendControlJSON(["type": "clipboard_set", "id": id, "mime": "text/plain", "text": text]); return true
+    }
+    @discardableResult func sendClipboardSetImage(pngBase64: String, mime: String = "image/png") -> Bool {
+        guard connected, task != nil, inputEnabled, !selfControl, !pngBase64.isEmpty else { return false }; let id = nextInputId; nextInputId += 1; sendControlJSON(["type": "clipboard_set", "id": id, "mime": mime, "imageBase64": pngBase64]); return true
+    }
+    @discardableResult func sendSwitchDisplay(_ displayId: String) -> Bool {
+        let clean = displayId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard connected, task != nil, !clean.isEmpty else { return false }
+        let id = nextInputId; nextInputId += 1
+        activeDisplayId = clean
+        sendControlJSON(["type": "switch_display", "id": id, "displayId": clean])
+        return true
+    }
+    @discardableResult func sendResizeDisplay(width: Int, height: Int, scale: Double) -> Bool {
+        guard connected, task != nil, width > 0, height > 0 else { return false }
+        let id = nextInputId; nextInputId += 1
+        let clampedScale = scale.isFinite && scale > 0 ? scale : 1.0
+        sendControlJSON(["type": "resize_display", "id": id, "width": width, "height": height, "scale": clampedScale])
+        return true
+    }
+    @discardableResult func sendCurtain(enabled: Bool) -> Bool {
+        guard connected, task != nil, inputEnabled, !selfControl else { return false }
+        let id = nextInputId; nextInputId += 1
+        curtainEnabled = enabled
+        sendControlJSON(["type": "curtain", "id": id, "enabled": enabled])
+        return true
+    }
+    @discardableResult func sendSessionOptions(lockOnDisconnect: Bool) -> Bool {
+        guard connected, task != nil, inputEnabled, !selfControl else { return false }
+        let id = nextInputId; nextInputId += 1
+        self.lockOnDisconnect = lockOnDisconnect
+        sendControlJSON(["type": "session_options", "id": id, "lockOnDisconnect": lockOnDisconnect])
+        return true
+    }
+    @discardableResult func sendWakeUnlock() -> Bool {
+        guard connected, task != nil else { return false }
+        let id = nextInputId; nextInputId += 1
+        sendControlJSON(["type": "wake_unlock", "id": id])
+        return true
     }
     private func cancelActiveSocketAndTimers() { connectTimer?.cancel(); connectTimer = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fastProbeTask?.cancel(); fastProbeTask = nil; reconnectTask?.cancel(); reconnectTask = nil; receiveLoop?.cancel(); receiveLoop = nil; moveFlushTask?.cancel(); moveFlushTask = nil; pendingMoveEvent = nil; task?.cancel(with: .goingAway, reason: nil); task = nil; taskDelegate = nil }
     private func openSocket(request: URLRequest) {
@@ -153,9 +212,47 @@ final class DesktopControlClient {
         guard let ws = wsOverride ?? task, JSONSerialization.isValidJSONObject(obj), let data = try? JSONSerialization.data(withJSONObject: obj), let text = String(data: data, encoding: .utf8) else { return }; ws.send(.string(text)) { _ in }
     }
     private func handleText(_ text: String, gen: Int) {
-        guard gen == generation, let data = text.data(using: .utf8), let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let type = obj["type"] as? String else { return }; if !connected { connected = true; connectedSince = Date(); connectTimer?.cancel(); connectTimer = nil }
+        guard gen == generation, let data = text.data(using: .utf8), let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        if !connected { connected = true; connectedSince = Date(); connectTimer?.cancel(); connectTimer = nil }
+        applyControlMessage(obj)
+    }
+    func applyControlMessage(_ obj: [String: Any]) {
+        guard let type = obj["type"] as? String else { return }
         switch type {
-        case "hello": ClientDiagnosticsLogger.shared.log("info", category: "desktop", "control ws hello", fields: ["target": activeTarget, "targetState": (obj["targetState"] as? String) ?? "", "platform": (obj["platform"] as? String) ?? ""]); if let ct = obj["canonicalTarget"] as? String, !ct.isEmpty { canonicalTarget = ct }; if let plat = obj["platform"] as? String { platform = plat }; if let ts = obj["targetState"] as? String, !ts.isEmpty { applyTargetState(state: ts, code: "", error: "") }; if let metricsObj = obj["displayMetrics"] as? [String: Any] { applyDisplayMetrics(metricsObj) }; if let enabled = obj["inputEnabled"] as? Bool { inputEnabled = enabled }; if let sc = obj["selfControl"] as? Bool { selfControl = sc }; if let permsObj = obj["permissions"] as? [String: Any] { applyPermissions(permsObj) }; if let screenObj = obj["screen"] as? [String: Any], let decoded: ScreenState = decodeAny(screenObj) { screenState = decoded }; case "display_metrics": applyDisplayMetrics(obj); case "permissions": applyPermissions(obj)
+        case "hello":
+            ClientDiagnosticsLogger.shared.log("info", category: "desktop", "control ws hello", fields: ["target": activeTarget, "targetState": (obj["targetState"] as? String) ?? "", "platform": (obj["platform"] as? String) ?? ""])
+            if let ct = obj["canonicalTarget"] as? String, !ct.isEmpty { canonicalTarget = ct }
+            if let plat = obj["platform"] as? String { platform = plat }
+            if let ts = obj["targetState"] as? String, !ts.isEmpty { applyTargetState(state: ts, code: "", error: "") }
+            if let metricsObj = obj["displayMetrics"] as? [String: Any] { applyDisplayMetrics(metricsObj) }
+            if let enabled = obj["inputEnabled"] as? Bool { inputEnabled = enabled }
+            if let sc = obj["selfControl"] as? Bool { selfControl = sc }
+            if let permsObj = obj["permissions"] as? [String: Any] { applyPermissions(permsObj) }
+            if let screenObj = obj["screen"] as? [String: Any], let decoded: ScreenState = decodeAny(screenObj) { screenState = decoded }
+            applyDisplays(from: obj)
+            if let shape = obj["cursorShape"] as? String { remoteCursorShape = DesktopCursorShape.parse(shape) }
+            let screenObjForCurtain = obj["screen"] as? [String: Any]
+            if let curtain = (obj["curtainActive"] as? Bool)
+                ?? (screenObjForCurtain?["curtainActive"] as? Bool)
+                ?? (obj["curtainEnabled"] as? Bool)
+                ?? (obj["curtain"] as? Bool) {
+                curtainEnabled = curtain
+            }
+            if let lock = obj["lockOnDisconnect"] as? Bool { lockOnDisconnect = lock }
+        case "display_metrics":
+            applyDisplayMetrics(obj)
+            applyDisplays(from: obj)
+        case "displays_changed", "display_list":
+            applyDisplays(from: obj)
+        case "cursor_shape":
+            let rawShape = (obj["shape"] as? String) ?? (obj["cursor"] as? String)
+            remoteCursorShape = DesktopCursorShape.parse(rawShape)
+        case "curtain", "curtain_state":
+            if let enabled = (obj["curtainActive"] as? Bool) ?? (obj["enabled"] as? Bool) ?? (obj["curtain"] as? Bool) { curtainEnabled = enabled }
+        case "session_options":
+            if let lock = obj["lockOnDisconnect"] as? Bool { lockOnDisconnect = lock }
+        case "permissions":
+            applyPermissions(obj)
         case "input_ack":
             let ok = (obj["ok"] as? Bool) ?? true
             if ok {
@@ -163,7 +260,50 @@ final class DesktopControlClient {
             } else {
                 let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; let owner = (obj["ownerClientName"] as? String) ?? ""; if code == "accessibility_denied" && !accessibilityDenied { accessibilityDenied = true }; if code == "input_disabled" && inputEnabled { inputEnabled = false }; recordInputError(code: code, message: msg, ownerName: owner)
             }
-        case "clipboard_data": let ok = (obj["ok"] as? Bool) ?? true; if !ok { let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; let owner = (obj["ownerClientName"] as? String) ?? ""; recordInputError(code: code, message: msg, ownerName: owner) } else if let text = obj["text"] as? String { lastClipboardText = text; lastClipboardSeq += 1 }; case "target_state": let state = (obj["state"] as? String) ?? ""; let code = (obj["code"] as? String) ?? ""; let err = (obj["error"] as? String) ?? ""; applyTargetState(state: state, code: code, error: err); case "screen_state": if let decoded: ScreenState = decodeAny(obj) { screenState = decoded }; case "error": let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; let owner = (obj["ownerClientName"] as? String) ?? ""; if code == "screen_recording_denied" { screenRecordingDenied = true } else if code == "accessibility_denied" { accessibilityDenied = true } else if code == "input_disabled" { inputEnabled = false }; recordInputError(code: code, message: msg, ownerName: owner); case "pong": lastAliveAt = Date(); default: break
+        case "clipboard_data":
+            let ok = (obj["ok"] as? Bool) ?? true
+            if !ok {
+                let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; let owner = (obj["ownerClientName"] as? String) ?? ""; recordInputError(code: code, message: msg, ownerName: owner)
+            } else {
+                let mime = ((obj["mime"] as? String) ?? "text/plain").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if mime.hasPrefix("image/"), let imgB64 = obj["imageBase64"] as? String, !imgB64.isEmpty {
+                    lastClipboardMime = mime
+                    lastClipboardImageBase64 = imgB64
+                    lastClipboardText = ""
+                    lastClipboardSeq += 1
+                } else if let text = obj["text"] as? String {
+                    lastClipboardMime = "text/plain"
+                    lastClipboardImageBase64 = ""
+                    lastClipboardText = text
+                    lastClipboardSeq += 1
+                }
+            }
+        case "target_state":
+            let state = (obj["state"] as? String) ?? ""; let code = (obj["code"] as? String) ?? ""; let err = (obj["error"] as? String) ?? ""; applyTargetState(state: state, code: code, error: err)
+        case "screen_state":
+            if let decoded: ScreenState = decodeAny(obj) { screenState = decoded }
+            if let curtain = (obj["curtainActive"] as? Bool) ?? (obj["curtainEnabled"] as? Bool) { curtainEnabled = curtain }
+        case "error":
+            let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; let owner = (obj["ownerClientName"] as? String) ?? ""; if code == "screen_recording_denied" { screenRecordingDenied = true } else if code == "accessibility_denied" { accessibilityDenied = true } else if code == "input_disabled" { inputEnabled = false }; recordInputError(code: code, message: msg, ownerName: owner)
+        case "pong":
+            lastAliveAt = Date()
+        default:
+            break
+        }
+    }
+    private func applyDisplays(from obj: [String: Any]) {
+        if let rawList = obj["displays"] {
+            let parsed = DesktopDisplayInfo.parseList(from: rawList)
+            if !parsed.isEmpty || (rawList as? [Any])?.isEmpty == true {
+                displays = parsed
+            }
+        }
+        if let active = obj["activeDisplayId"] as? String {
+            activeDisplayId = active
+        } else if let activeNum = obj["activeDisplayId"] as? NSNumber {
+            activeDisplayId = activeNum.stringValue
+        } else if activeDisplayId.isEmpty, let primary = displays.first(where: { $0.isPrimary }) ?? displays.first {
+            activeDisplayId = primary.id
         }
     }
     private func applyDisplayMetrics(_ obj: [String: Any]) {
@@ -181,5 +321,104 @@ final class DesktopControlClient {
             switch kind { case "scroll": ev["kind"] = "wheel"; case "type": ev["kind"] = "text"; default: break }
         }
         if ev["dx"] == nil, let dx = ev["deltaX"] { ev["dx"] = dx }; ev.removeValue(forKey: "deltaX"); if ev["dy"] == nil, let dy = ev["deltaY"] { ev["dy"] = dy }; ev.removeValue(forKey: "deltaY"); return ev
+    }
+}
+struct DesktopRemoteFileItem: Identifiable, Equatable, Decodable, Sendable {
+    var name: String
+    var size: Int64?
+    var modTime: String?
+    var isDir: Bool?
+    var id: String { name }
+}
+enum DesktopFileTransferClient {
+    private struct FileListEnvelope: Decodable {
+        var files: [DesktopRemoteFileItem]?
+        var items: [DesktopRemoteFileItem]?
+    }
+
+    private static func makeURL(baseURL: String, path: String, queryItems: [URLQueryItem]) throws -> URL {
+        guard !baseURL.isEmpty, var comps = URLComponents(string: baseURL) else {
+            throw URLError(.badURL)
+        }
+        comps.path = path
+        comps.queryItems = queryItems
+        guard let url = comps.url else { throw URLError(.badURL) }
+        return url
+    }
+
+    static func listFiles(baseURL: String, authToken: String, target: String) async throws -> [DesktopRemoteFileItem] {
+        let url = try makeURL(baseURL: baseURL, path: "/api/desktop/v2/files/list", queryItems: [URLQueryItem(name: "target", value: target)])
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 20
+        APIClient.attachClientHeaders(&req)
+        if !authToken.isEmpty { req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization") }
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw HubError(message: HTTPURLResponse.localizedString(forStatusCode: http.statusCode))
+        }
+        if let env = try? JSONDecoder().decode(FileListEnvelope.self, from: data) {
+            return env.files ?? env.items ?? []
+        }
+        if let direct = try? JSONDecoder().decode([DesktopRemoteFileItem].self, from: data) {
+            return direct
+        }
+        return []
+    }
+
+    static func uploadFile(baseURL: String, authToken: String, target: String, fileURL: URL) async throws {
+        let scoped = fileURL.startAccessingSecurityScopedResource()
+        defer { if scoped { fileURL.stopAccessingSecurityScopedResource() } }
+        let fileData = try Data(contentsOf: fileURL)
+        let filename = fileURL.lastPathComponent.isEmpty ? "upload.bin" : fileURL.lastPathComponent
+        let url = try makeURL(baseURL: baseURL, path: "/api/desktop/v2/files/upload", queryItems: [URLQueryItem(name: "target", value: target)])
+        let boundary = "Boundary-\(UUID().uuidString)"
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 120
+        APIClient.attachClientHeaders(&req)
+        if !authToken.isEmpty { req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization") }
+        req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        var body = Data()
+        let safeName = filename.replacingOccurrences(of: "\"", with: "_")
+        body.append(Data("--\(boundary)\r\n".utf8))
+        body.append(Data("Content-Disposition: form-data; name=\"file\"; filename=\"\(safeName)\"\r\n".utf8))
+        body.append(Data("Content-Type: application/octet-stream\r\n\r\n".utf8))
+        body.append(fileData)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        let (_, resp) = try await URLSession.shared.upload(for: req, from: body)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw HubError(message: HTTPURLResponse.localizedString(forStatusCode: http.statusCode))
+        }
+    }
+
+    static func downloadFileData(baseURL: String, authToken: String, target: String, name: String) async throws -> Data {
+        let url = try makeURL(baseURL: baseURL, path: "/api/desktop/v2/files/download", queryItems: [
+            URLQueryItem(name: "target", value: target),
+            URLQueryItem(name: "name", value: name)
+        ])
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.timeoutInterval = 120
+        APIClient.attachClientHeaders(&req)
+        if !authToken.isEmpty { req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization") }
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw HubError(message: HTTPURLResponse.localizedString(forStatusCode: http.statusCode))
+        }
+        return data
+    }
+}
+extension HubStore {
+    func makeDesktopV2AudioWSRequest(target: String) -> URLRequest? {
+        guard !baseURL.isEmpty, var comps = URLComponents(string: baseURL) else { return nil }
+        comps.scheme = (comps.scheme?.lowercased() == "https") ? "wss" : "ws"
+        comps.path = "/api/desktop/v2/audio/ws"
+        comps.queryItems = [URLQueryItem(name: "target", value: target)]
+        guard let url = comps.url else { return nil }
+        var req = URLRequest(url: url)
+        APIClient.attachClientHeaders(&req)
+        if !authToken.isEmpty { req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization") }
+        return req
     }
 }

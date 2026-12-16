@@ -311,6 +311,16 @@ func injectLinuxXdotoolInput(ctx context.Context, extraEnv []string, ev UnifiedI
 	case "blur":
 		return nil
 	case "move":
+		if ev.Relative {
+			dx, dy := int(math.Round(ev.DX)), int(math.Round(ev.DY))
+			if dx == 0 && ev.DeltaX != 0 {
+				dx = int(math.Round(ev.DeltaX))
+			}
+			if dy == 0 && ev.DeltaY != 0 {
+				dy = int(math.Round(ev.DeltaY))
+			}
+			return run("mousemove_relative", "--", strconv.Itoa(dx), strconv.Itoa(dy))
+		}
 		if !hasXY {
 			return nil
 		}
@@ -430,6 +440,33 @@ func injectLinuxXdotoolInput(ctx context.Context, extraEnv []string, ev UnifiedI
 			return nil
 		}
 		return run("keyup", combo)
+	case "gesture":
+		switch strings.ToLower(strings.TrimSpace(ev.Gesture)) {
+		case "pinch":
+			if ev.Scale > 1.0 {
+				return run("key", "ctrl+plus")
+			}
+			if ev.Scale > 0 && ev.Scale < 1.0 {
+				return run("key", "ctrl+minus")
+			}
+			return nil
+		case "rotate":
+			if ev.Rotation > 0 {
+				return run("key", "ctrl+r")
+			}
+			if ev.Rotation < 0 {
+				return run("key", "ctrl+shift+r")
+			}
+			return nil
+		case "swipe_left":
+			return run("key", "alt+Left")
+		case "swipe_right":
+			return run("key", "alt+Right")
+		case "mission_control", "app_expose":
+			return run("key", "Super_L")
+		default:
+			return fmt.Errorf("unsupported gesture %q", ev.Gesture)
+		}
 	default:
 		return fmt.Errorf("unsupported input event kind %q", ev.Kind)
 	}

@@ -199,3 +199,138 @@ struct DesktopTouchShortcutBar: View {
     private func modChip(label: String, a11y: String, active: Binding<Bool>) -> some View { Button { platformTriggerDesktopHaptic(.selection); active.wrappedValue.toggle() } label: { Text(label).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(active.wrappedValue ? p.stage : p.stageText).padding(.horizontal, 10).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).background(RoundedRectangle(cornerRadius: 10, style: .continuous) .fill(active.wrappedValue ? p.stageText : p.stagePill)).contentShape(Rectangle()) }.buttonStyle(.borderless).accessibilityLabel(a11y).help(a11y) }; private func keyChip(label: String, a11y: String, action: @escaping () -> Void) -> some View { Button { platformTriggerDesktopHaptic(.tap); action() } label: { Text(label).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.stageText).padding(.horizontal, 10).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).background(RoundedRectangle(cornerRadius: 10, style: .continuous) .fill(p.stagePill)).contentShape(Rectangle()) }.buttonStyle(.borderless).accessibilityLabel(a11y).help(a11y) }
     private func iconKeyChip(systemImage: String, label: String, action: @escaping () -> Void) -> some View { Button { platformTriggerDesktopHaptic(.tap); action() } label: { HStack(spacing: 4) { Image(systemName: systemImage).font(AppFont.font(.caption, weight: .semibold)); Text(label).font(AppFont.font(.caption, weight: .medium)).lineLimit(1) }.foregroundStyle(p.stageText).padding(.horizontal, 10).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).background(RoundedRectangle(cornerRadius: 10, style: .continuous) .fill(p.stagePill)).contentShape(Rectangle()) }.buttonStyle(.borderless).accessibilityLabel(label).help(label) }
 }
+enum DesktopGestureMode: String, CaseIterable, Sendable {
+    case localZoom = "local_zoom"
+    case remoteGestures = "remote_gestures"
+}
+enum DesktopGestureEventBuilder {
+    static func pinch(scale: Double, phase: String, nx: Double, ny: Double) -> [String: Any] {
+        [
+            "kind": "gesture",
+            "gesture": "pinch",
+            "scale": scale.isFinite ? max(0.1, min(scale, 10.0)) : 1.0,
+            "phase": phase,
+            "nx": min(max(nx, 0.0), 1.0),
+            "ny": min(max(ny, 0.0), 1.0)
+        ]
+    }
+    static func rotate(rotation: Double, phase: String, nx: Double, ny: Double) -> [String: Any] {
+        [
+            "kind": "gesture",
+            "gesture": "rotate",
+            "rotation": rotation.isFinite ? rotation : 0.0,
+            "phase": phase,
+            "nx": min(max(nx, 0.0), 1.0),
+            "ny": min(max(ny, 0.0), 1.0)
+        ]
+    }
+    static func swipe(direction: String, fingers: Int = 3) -> [String: Any] {
+        [
+            "kind": "gesture",
+            "gesture": direction,
+            "fingers": max(2, fingers)
+        ]
+    }
+    static func classifySwipe(dx: Double, dy: Double, threshold: Double = 42.0) -> String? {
+        let ax = abs(dx)
+        let ay = abs(dy)
+        guard max(ax, ay) >= threshold else { return nil }
+        if ax >= ay {
+            return dx < 0 ? "swipe_left" : "swipe_right"
+        }
+        return dy < 0 ? "mission_control" : "app_expose"
+    }
+}
+struct DesktopStylusMetadata: Equatable, Sendable {
+    var pointerType: String = "pen"
+    var pressure: Double
+    var tiltX: Double
+    var tiltY: Double
+
+    func applying(to payload: [String: Any]) -> [String: Any] {
+        var out = payload
+        out["pointerType"] = pointerType
+        out["pressure"] = min(max(pressure, 0.0), 1.0)
+        out["tiltX"] = min(max(tiltX, -90.0), 90.0)
+        out["tiltY"] = min(max(tiltY, -90.0), 90.0)
+        return out
+    }
+
+    static func fromApplePencil(force: CGFloat, maxForce: CGFloat, altitudeAngle: CGFloat, azimuthAngle: CGFloat) -> DesktopStylusMetadata {
+        let normalizedForce: Double
+        if maxForce > 0, force.isFinite, maxForce.isFinite {
+            normalizedForce = min(max(Double(force / maxForce), 0.0), 1.0)
+        } else {
+            normalizedForce = 0.5
+        }
+        let clampedAlt = altitudeAngle.isFinite ? min(max(Double(altitudeAngle), 0.0), Double.pi / 2.0) : (Double.pi / 2.0)
+        let tiltDeg = ((Double.pi / 2.0) - clampedAlt) * 180.0 / Double.pi
+        let az = azimuthAngle.isFinite ? Double(azimuthAngle) : 0.0
+        let tx = min(max(tiltDeg * cos(az), -90.0), 90.0)
+        let ty = min(max(tiltDeg * sin(az), -90.0), 90.0)
+        return DesktopStylusMetadata(pointerType: "pen", pressure: normalizedForce, tiltX: tx, tiltY: ty)
+    }
+
+    static func fromMacTablet(pressure: Float, tiltX: CGFloat, tiltY: CGFloat) -> DesktopStylusMetadata {
+        let p = pressure.isFinite ? min(max(Double(pressure), 0.0), 1.0) : 0.5
+        let tx = tiltX.isFinite ? min(max(Double(tiltX) * 90.0, -90.0), 90.0) : 0.0
+        let ty = tiltY.isFinite ? min(max(Double(tiltY) * 90.0, -90.0), 90.0) : 0.0
+        return DesktopStylusMetadata(pointerType: "pen", pressure: p, tiltX: tx, tiltY: ty)
+    }
+}
+struct DesktopPrecisionLoupeState: Equatable, Sendable {
+    var screenPoint: CGPoint
+    var normalizedX: Double
+    var normalizedY: Double
+    var logicalX: Double
+    var logicalY: Double
+}
+struct DesktopPrecisionLoupeOverlay: View {
+    @Environment(\.palette) private var p
+    let state: DesktopPrecisionLoupeState
+    let boxSize: CGSize
+    private let diameter: CGFloat = 88
+
+    private var loupeCenter: CGPoint {
+        let half = diameter / 2.0
+        let pad: CGFloat = 12
+        let x = min(max(state.screenPoint.x, half + pad), max(half + pad, boxSize.width - half - pad))
+        let preferredY = state.screenPoint.y - 78
+        let y: CGFloat = preferredY >= (half + pad) ? preferredY : min(boxSize.height - half - pad, state.screenPoint.y + 78)
+        return CGPoint(x: x, y: max(half + pad, y))
+    }
+
+    var body: some View {
+        let center = loupeCenter
+        VStack(spacing: 4) {
+            ZStack {
+                Circle()
+                    .fill(p.stagePill.opacity(0.86))
+                Circle()
+                    .strokeBorder(p.stageText.opacity(0.92), lineWidth: 2)
+                Rectangle()
+                    .fill(p.accent.opacity(0.9))
+                    .frame(width: 1, height: 26)
+                Rectangle()
+                    .fill(p.accent.opacity(0.9))
+                    .frame(width: 26, height: 1)
+                Circle()
+                    .strokeBorder(p.accent, lineWidth: 1.5)
+                    .frame(width: 8, height: 8)
+            }
+            .frame(width: diameter, height: diameter)
+            .shadow(color: Color.black.opacity(0.45), radius: 8, x: 0, y: 3)
+
+            Text("\(Int(state.logicalX.rounded())), \(Int(state.logicalY.rounded()))")
+                .font(AppFont.font(.caption, weight: .semibold, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(p.stageText)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(p.stagePill.opacity(0.92), in: Capsule())
+        }
+        .position(center)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}

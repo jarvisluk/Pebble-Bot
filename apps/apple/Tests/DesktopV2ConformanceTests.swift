@@ -1,7 +1,7 @@
 import Foundation; @main
 enum DesktopV2ConformanceTests {
     private static var passed = 0; private static var failed = 0; private static func expectEqual<T: Equatable>(_ actual: T, _ expected: T, _ label: String, file: StaticString = #file, line: UInt = #line) { if actual == expected { passed += 1 } else { failed += 1; fputs("FAIL [\(label)] (\(file):\(line))\n  expected: \(expected)\n  actual:   \(actual)\n", stderr) } }; private static func expectTrue(_ condition: Bool, _ label: String, file: StaticString = #file, line: UInt = #line) { expectEqual(condition, true, label, file: file, line: line) }; private static func expectThrows(_ expectedError: DesktopV2ParseError? = nil, _ label: String, file: StaticString = #file, line: UInt = #line, _ block: () throws -> Void) { do { try block(); failed += 1; fputs("FAIL [\(label)] (\(file):\(line))\n  expected throw, but succeeded\n", stderr) } catch let err as DesktopV2ParseError { if let expectedError { expectEqual(err, expectedError, label, file: file, line: line) } else { passed += 1 } } catch { if expectedError == nil { passed += 1 } else { failed += 1; fputs("FAIL [\(label)] (\(file):\(line))\n  expected: \(String(describing: expectedError))\n  actual:   \(error)\n", stderr) } } }
-    private static func hexToData(_ hex: String) -> Data { let clean = hex.filter { !$0.isWhitespace }; precondition(clean.count % 2 == 0, "hex string must have even length"); var out = Data(capacity: clean.count / 2); var idx = clean.startIndex; while idx < clean.endIndex { let next = clean.index(idx, offsetBy: 2); let byte = UInt8(clean[idx..<next], radix: 16)!; out.append(byte); idx = next }; return out }; private static func dataToHex(_ data: Data) -> String { data.map { String(format: "%02x", $0) }.joined() }; private static func locateRepoRoot() -> URL? { var dir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true); for _ in 0..<8 { if FileManager.default.fileExists(atPath: dir.appendingPathComponent("go.mod").path) { return dir }; let parent = dir.deletingLastPathComponent(); if parent.path == dir.path { break }; dir = parent }; return nil }; static func main() { runGoldenCodecConfigTests(); runHeaderAndFramingTests(); runNegativeRejectionTests(); runErrorMapperAndTargetResolverTests(); runStateMachineTests(); runMacScrollAccumulatorTests(); runTrackpadCursorMathTests(); runMacButtonAndMoveCoalescerTests(); runExternalFixtureTestsIfPresent(); print("DesktopV2ConformanceTests: \(passed) passed, \(failed) failed"); if failed > 0 { exit(1) } }
+    private static func hexToData(_ hex: String) -> Data { let clean = hex.filter { !$0.isWhitespace }; precondition(clean.count % 2 == 0, "hex string must have even length"); var out = Data(capacity: clean.count / 2); var idx = clean.startIndex; while idx < clean.endIndex { let next = clean.index(idx, offsetBy: 2); let byte = UInt8(clean[idx..<next], radix: 16)!; out.append(byte); idx = next }; return out }; private static func dataToHex(_ data: Data) -> String { data.map { String(format: "%02x", $0) }.joined() }; private static func locateRepoRoot() -> URL? { var dir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true); for _ in 0..<8 { if FileManager.default.fileExists(atPath: dir.appendingPathComponent("go.mod").path) { return dir }; let parent = dir.deletingLastPathComponent(); if parent.path == dir.path { break }; dir = parent }; return nil }; static func main() { runGoldenCodecConfigTests(); runHeaderAndFramingTests(); runNegativeRejectionTests(); runErrorMapperAndTargetResolverTests(); runStateMachineTests(); runMacScrollAccumulatorTests(); runTrackpadCursorMathTests(); runMacButtonAndMoveCoalescerTests(); runAdvancedProtocolTests(); runExternalFixtureTestsIfPresent(); print("DesktopV2ConformanceTests: \(passed) passed, \(failed) failed"); if failed > 0 { exit(1) } }
     private static func runGoldenCodecConfigTests() {
         let goldenHex =
             "02010102" +
@@ -188,5 +188,29 @@ enum DesktopV2ConformanceTests {
         expectEqual(coalescer.flush(now: 1.011), nil, "second flush is empty")
         coalescer.reset()
         expectEqual(coalescer.enqueue("drag1", now: 1.012), "drag1", "reset on mouseDown allows immediate first drag move")
+    }
+    private static func runAdvancedProtocolTests() {
+        let displays = DesktopDisplayInfo.parseList(from: [
+            ["id": "1", "name": "Main", "width": 2560, "height": 1440, "primary": true],
+            ["id": "2", "name": "Side", "width": 1920, "height": 1080, "primary": false]
+        ])
+        expectEqual(displays.count, 2, "parsed 2 displays")
+        expectEqual(displays[0].displayLabel, "Main (2560x1440)", "display label format")
+        expectEqual(DesktopCursorShape.parse("pointer"), .pointer, "cursor pointer")
+        expectEqual(DesktopCursorShape.parse("not-allowed"), .notAllowed, "cursor not-allowed")
+        expectEqual(DesktopCursorShape.parse("none"), .none, "cursor none")
+
+        let pcm = Data([0x01, 0x02, 0x03, 0x04])
+        let audioHdr = DesktopV2AudioHeader(ver: 2, codec: 1, channels: 1, reserved: 0, sampleRate: 24_000, ptsUs: 55_000)
+        let audioPkt = audioHdr.encode(pcmPayload: pcm)
+        expectEqual(audioPkt.count, 20, "audio packet 16B header + 4B PCM")
+        do {
+            let parsed = try DesktopV2AudioHeader.parse(audioPkt)
+            expectEqual(parsed.header, audioHdr, "audio header round-trip")
+            expectEqual(parsed.pcmPayload, pcm, "audio PCM payload round-trip")
+        } catch {
+            failed += 1
+            fputs("FAIL [audio header parse] unexpected error: \(error)\n", stderr)
+        }
     }
 }

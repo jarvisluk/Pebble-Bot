@@ -14,9 +14,50 @@ export interface ClickChainMeta { at: number; x: number; y: number; button: Desk
 export function computeNextClickCount(prev: ClickChainMeta, next: { at: number; x: number; y: number; button: DesktopMouseButton; }): { count: number; meta: ClickChainMeta; } { const closeInTime = next.at - prev.at <= CLICK_CHAIN_MAX_MS; const closeInSpace = Math.abs(next.x - prev.x) <= CLICK_CHAIN_MAX_DIST_PX && Math.abs(next.y - prev.y) <= CLICK_CHAIN_MAX_DIST_PX; const count = closeInTime && closeInSpace && prev.button === next.button ? Math.min(3, prev.count + 1) : 1; return { count, meta: { at: next.at, x: next.x, y: next.y, button: next.button, count } }; }
 export function isDragMovement(startX: number, startY: number, endX: number, endY: number, threshold = DRAG_THRESHOLD_PX): boolean { return Math.hypot(endX - startX, endY - startY) >= threshold; }
 export function normalizeWheelDelta(deltaX: number, deltaY: number, deltaMode: number): { dx: number; dy: number; } { const scale = deltaMode === 1 ? 16 : deltaMode === 2 ? 400 : 1; return { dx: (Number.isFinite(deltaX) ? deltaX : 0) * scale, dy: (Number.isFinite(deltaY) ? deltaY : 0) * scale }; }
-export type WheelActionKind = 'viewport_zoom' | 'remote_scroll';
-export function classifyWheelAction(opts: { ctrlKey: boolean; physicalCtrlHeld: boolean; altKey?: boolean; metaKey?: boolean; deltaMode: number; }): WheelActionKind { if (opts.ctrlKey && !opts.physicalCtrlHeld && !opts.altKey && !opts.metaKey && opts.deltaMode === 0) { return 'viewport_zoom'; } return 'remote_scroll'; }
+export type WheelActionKind = 'viewport_zoom' | 'remote_pinch' | 'remote_scroll';
+export type DesktopGestureMode = 'local_zoom' | 'remote_gestures';
+export function classifyWheelAction(opts: { ctrlKey: boolean; physicalCtrlHeld: boolean; altKey?: boolean; metaKey?: boolean; deltaMode: number; gestureMode?: DesktopGestureMode; }): WheelActionKind {
+  if (opts.ctrlKey && !opts.physicalCtrlHeld && !opts.altKey && !opts.metaKey && opts.deltaMode === 0) {
+    return opts.gestureMode === 'remote_gestures' ? 'remote_pinch' : 'viewport_zoom';
+  }
+  return 'remote_scroll';
+}
 export function computeWheelZoomFactor(deltaY: number): number { if (!Number.isFinite(deltaY) || deltaY === 0) return 1; const clamped = Math.max(-120, Math.min(120, deltaY)); return Math.exp(-clamped * 0.01); }
 export function isTapAndDragStart(prevTap: { at: number; x: number; y: number; } | null, x: number, y: number, nowMs: number): boolean { if (!prevTap) return false; const dt = nowMs - prevTap.at; if (dt < 0 || dt > TAP_DRAG_WINDOW_MS) return false; return Math.hypot(x - prevTap.x, y - prevTap.y) <= TAP_DRAG_MAX_DIST_PX; }
 export type RemoteQuickShortcutAction = 'esc' | 'tab' | 'spotlight' | 'switch_window' | 'ctrl_alt_del' | 'lock_screen' | 'copy' | 'paste';
+export type DesktopGestureAction = 'mission_control' | 'app_expose' | 'swipe_left' | 'swipe_right';
+export function buildRemoteGestureEvent(gesture: DesktopGestureAction): DesktopV2InputEvent {
+  return { kind: 'gesture', gesture };
+}
+export function extractPointerStylusFields(e: {
+  pointerType?: string;
+  pressure?: number;
+  tiltX?: number;
+  tiltY?: number;
+}): {
+  pointerType: 'mouse' | 'touch' | 'pen';
+  pressure?: number;
+  tiltX?: number;
+  tiltY?: number;
+} {
+  const rawType = (e.pointerType || '').toLowerCase();
+  const pointerType: 'mouse' | 'touch' | 'pen' =
+    rawType === 'pen' ? 'pen' : rawType === 'touch' ? 'touch' : 'mouse';
+  const out: {
+    pointerType: 'mouse' | 'touch' | 'pen';
+    pressure?: number;
+    tiltX?: number;
+    tiltY?: number;
+  } = { pointerType };
+  if (typeof e.pressure === 'number' && Number.isFinite(e.pressure)) {
+    out.pressure = Math.max(0, Math.min(1, e.pressure));
+  }
+  if (typeof e.tiltX === 'number' && Number.isFinite(e.tiltX)) {
+    out.tiltX = Math.max(-90, Math.min(90, Math.round(e.tiltX)));
+  }
+  if (typeof e.tiltY === 'number' && Number.isFinite(e.tiltY)) {
+    out.tiltY = Math.max(-90, Math.min(90, Math.round(e.tiltY)));
+  }
+  return out;
+}
 export function buildRemoteQuickShortcut(action: RemoteQuickShortcutAction, isRemoteMac: boolean): DesktopV2InputEvent { switch (action) { case 'esc': return { kind: 'key', key: 'Escape', code: 'Escape' }; case 'tab': return { kind: 'key', key: 'Tab', code: 'Tab' }; case 'spotlight': return isRemoteMac ? { kind: 'key', key: ' ', code: 'Space', meta: true } : { kind: 'key', key: ' ', code: 'Space', ctrl: true }; case 'switch_window': return isRemoteMac ? { kind: 'key', key: 'Tab', code: 'Tab', meta: true } : { kind: 'key', key: 'Tab', code: 'Tab', alt: true }; case 'ctrl_alt_del': return { kind: 'key', key: 'Delete', code: 'Delete', ctrl: true, alt: true }; case 'lock_screen': return isRemoteMac ? { kind: 'key', key: 'q', code: 'KeyQ', ctrl: true, meta: true } : { kind: 'key', key: 'l', code: 'KeyL', meta: true }; case 'copy': return isRemoteMac ? { kind: 'key', key: 'c', code: 'KeyC', meta: true } : { kind: 'key', key: 'c', code: 'KeyC', ctrl: true }; case 'paste': return isRemoteMac ? { kind: 'key', key: 'v', code: 'KeyV', meta: true } : { kind: 'key', key: 'v', code: 'KeyV', ctrl: true }; } }

@@ -79,6 +79,9 @@ int bh_input_focused_editable(void) {
     return editable;
 }
 int bh_input_mouse(int action, double x, double y, int button, int clickCount, int64_t eventNumber, int64_t deltaX, int64_t deltaY, uint64_t flags) {
+    return bh_input_mouse_stylus(action, x, y, button, clickCount, eventNumber, deltaX, deltaY, flags, 0.0, 0.0, 0.0, BH_POINTER_MOUSE);
+}
+int bh_input_mouse_stylus(int action, double x, double y, int button, int clickCount, int64_t eventNumber, int64_t deltaX, int64_t deltaY, uint64_t flags, double pressure, double tiltX, double tiltY, int pointerType) {
     CGMouseButton cgBtn = kCGMouseButtonLeft;
     if (button == BH_BTN_RIGHT) {
         cgBtn = kCGMouseButtonRight;
@@ -140,6 +143,22 @@ int bh_input_mouse(int action, double x, double y, int button, int clickCount, i
     if ((action == BH_MOUSE_MOVE || action == BH_MOUSE_DRAG) && (deltaX != 0 || deltaY != 0)) {
         CGEventSetIntegerValueField(ev, kCGMouseEventDeltaX, deltaX);
         CGEventSetIntegerValueField(ev, kCGMouseEventDeltaY, deltaY);
+    }
+    if (pointerType == BH_POINTER_PEN || pointerType == BH_POINTER_ERASER) {
+        double p = pressure;
+        if (p < 0.0) p = 0.0;
+        if (p > 1.0) p = 1.0;
+        double tx = tiltX;
+        if (tx < -1.0) tx = -1.0;
+        if (tx > 1.0) tx = 1.0;
+        double ty = tiltY;
+        if (ty < -1.0) ty = -1.0;
+        if (ty > 1.0) ty = 1.0;
+        CGEventSetIntegerValueField(ev, kCGMouseEventSubtype, kCGEventMouseSubtypeTabletPoint);
+        CGEventSetDoubleValueField(ev, kCGTabletEventPointPressure, p);
+        CGEventSetDoubleValueField(ev, kCGTabletEventTiltX, tx);
+        CGEventSetDoubleValueField(ev, kCGTabletEventTiltY, ty);
+        CGEventSetIntegerValueField(ev, kCGTabletProximityEventPointerType, pointerType == BH_POINTER_ERASER ? 3 : 1);
     }
     if (flags != 0) {
         CGEventSetFlags(ev, (CGEventFlags)flags);

@@ -380,6 +380,7 @@ type sharedVideoStream struct {
 	cancel              context.CancelFunc
 	done                chan struct{}
 	err                 error
+	restarted           atomic.Bool
 	lastKeyReqAt        time.Time
 	graceTimer          *time.Timer
 	streamEpoch         uint16
@@ -501,6 +502,32 @@ func (h *StreamHub) ActiveStreamCount() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return len(h.streams)
+}
+func (h *StreamHub) RestartAll() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	list := make([]*sharedVideoStream, 0, len(h.streams))
+	for k, st := range h.streams {
+		list = append(list, st)
+		delete(h.streams, k)
+	}
+	clear(h.coldSnapshots)
+	h.mu.Unlock()
+	for _, st := range list {
+		st.restarted.Store(true)
+		st.mu.Lock()
+		if st.graceTimer != nil {
+			st.graceTimer.Stop()
+			st.graceTimer = nil
+		}
+		cancel := st.cancel
+		st.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+	}
 }
 func (h *StreamHub) Close() {
 	if h == nil {
@@ -1188,12 +1215,15 @@ func (h *StreamHub) runShared(ctx context.Context, st *sharedVideoStream) {
 	if stalled.Load() && ctx.Err() == nil {
 		err = ErrCaptureStalled
 	}
+	if st.restarted.Load() {
+		err = nil
+	}
 	st.mu.Lock()
 	st.err = err
 	st.mu.Unlock()
 	h.mu.Lock()
 	st.mu.Lock()
-	if err == nil || errors.Is(err, context.Canceled) {
+	if !st.restarted.Load() && (err == nil || errors.Is(err, context.Canceled)) {
 		h.saveColdSnapshotLocked(st.key, st)
 	} else {
 		delete(h.coldSnapshots, st.key)

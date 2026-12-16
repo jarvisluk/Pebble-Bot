@@ -7,6 +7,7 @@ import (
 	"math"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -53,44 +54,54 @@ type FrameResult struct {
 	Timestamp     int64   `json:"timestamp"`
 }
 type DisplayMetrics struct {
-	LogicalX      float64 `json:"logicalX"`
-	LogicalY      float64 `json:"logicalY"`
-	LogicalWidth  float64 `json:"logicalWidth"`
-	LogicalHeight float64 `json:"logicalHeight"`
-	PixelWidth    int     `json:"pixelWidth"`
-	PixelHeight   int     `json:"pixelHeight"`
+	LogicalX        float64       `json:"logicalX"`
+	LogicalY        float64       `json:"logicalY"`
+	LogicalWidth    float64       `json:"logicalWidth"`
+	LogicalHeight   float64       `json:"logicalHeight"`
+	PixelWidth      int           `json:"pixelWidth"`
+	PixelHeight     int           `json:"pixelHeight"`
+	Displays        []DisplayInfo `json:"displays,omitempty"`
+	ActiveDisplayID string        `json:"activeDisplayId,omitempty"`
 }
 type UnifiedInput struct {
-	Kind       string   `json:"kind"`
-	X          *float64 `json:"x,omitempty"`
-	Y          *float64 `json:"y,omitempty"`
-	NX         *float64 `json:"nx,omitempty"`
-	NY         *float64 `json:"ny,omitempty"`
-	FromX      *float64 `json:"fromX,omitempty"`
-	FromY      *float64 `json:"fromY,omitempty"`
-	FromNX     *float64 `json:"fromNX,omitempty"`
-	FromNY     *float64 `json:"fromNY,omitempty"`
-	ToX        *float64 `json:"toX,omitempty"`
-	ToY        *float64 `json:"toY,omitempty"`
-	ToNX       *float64 `json:"toNX,omitempty"`
-	ToNY       *float64 `json:"toNY,omitempty"`
-	Button     string   `json:"button,omitempty"`
-	ClickCount int      `json:"clickCount,omitempty"`
-	DX         float64  `json:"dx,omitempty"`
-	DY         float64  `json:"dy,omitempty"`
-	DeltaX     float64  `json:"deltaX,omitempty"`
-	DeltaY     float64  `json:"deltaY,omitempty"`
-	ScrollUnit string   `json:"scrollUnit,omitempty"`
-	Key        string   `json:"key,omitempty"`
-	Code       string   `json:"code,omitempty"`
-	Modifiers  []string `json:"modifiers,omitempty"`
-	Shift      bool     `json:"shift,omitempty"`
-	Ctrl       bool     `json:"ctrl,omitempty"`
-	Alt        bool     `json:"alt,omitempty"`
-	Meta       bool     `json:"meta,omitempty"`
-	Text       string   `json:"text,omitempty"`
-	WindowID   string   `json:"windowId,omitempty"`
-	App        string   `json:"app,omitempty"`
+	Kind        string   `json:"kind"`
+	X           *float64 `json:"x,omitempty"`
+	Y           *float64 `json:"y,omitempty"`
+	NX          *float64 `json:"nx,omitempty"`
+	NY          *float64 `json:"ny,omitempty"`
+	FromX       *float64 `json:"fromX,omitempty"`
+	FromY       *float64 `json:"fromY,omitempty"`
+	FromNX      *float64 `json:"fromNX,omitempty"`
+	FromNY      *float64 `json:"fromNY,omitempty"`
+	ToX         *float64 `json:"toX,omitempty"`
+	ToY         *float64 `json:"toY,omitempty"`
+	ToNX        *float64 `json:"toNX,omitempty"`
+	ToNY        *float64 `json:"toNY,omitempty"`
+	Button      string   `json:"button,omitempty"`
+	ClickCount  int      `json:"clickCount,omitempty"`
+	DX          float64  `json:"dx,omitempty"`
+	DY          float64  `json:"dy,omitempty"`
+	DeltaX      float64  `json:"deltaX,omitempty"`
+	DeltaY      float64  `json:"deltaY,omitempty"`
+	ScrollUnit  string   `json:"scrollUnit,omitempty"`
+	Relative    bool     `json:"relative,omitempty"`
+	Gesture     string   `json:"gesture,omitempty"`
+	Scale       float64  `json:"scale,omitempty"`
+	Rotation    float64  `json:"rotation,omitempty"`
+	Pressure    float64  `json:"pressure,omitempty"`
+	TiltX       float64  `json:"tiltX,omitempty"`
+	TiltY       float64  `json:"tiltY,omitempty"`
+	PointerType string   `json:"pointerType,omitempty"`
+	Key         string   `json:"key,omitempty"`
+	Code        string   `json:"code,omitempty"`
+	Modifiers   []string `json:"modifiers,omitempty"`
+	Shift       bool     `json:"shift,omitempty"`
+	Ctrl        bool     `json:"ctrl,omitempty"`
+	Alt         bool     `json:"alt,omitempty"`
+	Meta        bool     `json:"meta,omitempty"`
+	Text        string   `json:"text,omitempty"`
+	WindowID    string   `json:"windowId,omitempty"`
+	App         string   `json:"app,omitempty"`
 }
 
 var ErrScreenRecordingDenied = errors.New("macOS Screen Recording permission is denied; allow Pebble in System Settings -> Privacy & Security -> Screen & System Audio Recording and retry")
@@ -181,8 +192,21 @@ type Engine struct {
 	streamLeaseCount    int
 	hubMu               sync.Mutex
 	streamHub           *StreamHub
+	audioHub            *AudioHub
 	streamInputDisabled atomic.Bool
 	displayMetricsFn    func(context.Context) DisplayMetrics
+	listDisplaysFn      func(context.Context) []DisplayInfo
+	activeDisplayMu     sync.RWMutex
+	activeDisplayID     string
+	profileBoundsMu     sync.RWMutex
+	profileMaxW         int
+	profileMaxH         int
+	profileScale        float64
+	curtainMu           sync.Mutex
+	curtainActive       bool
+	savedBrightness     float32
+	curtainSetFn        func(displayID uint32, enabled bool, savedBrightness *float32) error
+	lockScreenFn        func(ctx context.Context) error
 }
 
 func NewEngine() *Engine                            { return NewEngineWithConfig(VirtualConfig{}) }
@@ -290,9 +314,17 @@ func (e *Engine) Close() {
 	e.hubMu.Lock()
 	sh := e.streamHub
 	e.streamHub = nil
+	ah := e.audioHub
+	e.audioHub = nil
 	e.hubMu.Unlock()
 	if sh != nil {
 		sh.Close()
+	}
+	if ah != nil {
+		ah.Close()
+	}
+	if e.CurtainActive() {
+		_ = e.SetCurtain(context.Background(), false)
 	}
 	e.releaseStreamLease()
 	if e.host != nil {
@@ -602,6 +634,23 @@ func (e *Engine) DisplayMetrics(ctx context.Context) DisplayMetrics {
 	if e != nil && e.displayMetricsFn != nil {
 		return e.displayMetricsFn(ctx)
 	}
+	displays := e.ListDisplays(ctx)
+	activeID := e.ActiveDisplayID()
+	if len(displays) > 0 {
+		resolvedID, active, marked := resolveActiveDisplay(displays, activeID)
+		if active != nil && active.LogicalWidth > 0 && active.LogicalHeight > 0 {
+			return DisplayMetrics{
+				LogicalX:        active.LogicalX,
+				LogicalY:        active.LogicalY,
+				LogicalWidth:    active.LogicalWidth,
+				LogicalHeight:   active.LogicalHeight,
+				PixelWidth:      active.Width,
+				PixelHeight:     active.Height,
+				Displays:        marked,
+				ActiveDisplayID: resolvedID,
+			}
+		}
+	}
 	var env []string
 	if e != nil {
 		env = e.Env()
@@ -618,6 +667,218 @@ func (e *Engine) DisplayMetrics(ctx context.Context) DisplayMetrics {
 	}
 	b := fallbackBounds(ctx)
 	return DisplayMetrics{LogicalX: b.X, LogicalY: b.Y, LogicalWidth: b.Width, LogicalHeight: b.Height, PixelWidth: int(math.Round(b.Width)), PixelHeight: int(math.Round(b.Height))}
+}
+func (e *Engine) ListDisplays(ctx context.Context) []DisplayInfo {
+	if e == nil {
+		return nil
+	}
+	var raw []DisplayInfo
+	if e.listDisplaysFn != nil {
+		raw = e.listDisplaysFn(ctx)
+	} else {
+		raw = listDisplaysWithEnv(ctx, e.Env())
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	_, _, marked := resolveActiveDisplay(raw, e.ActiveDisplayID())
+	return marked
+}
+func (e *Engine) ActiveDisplayID() string {
+	if e == nil {
+		return ""
+	}
+	e.activeDisplayMu.RLock()
+	id := e.activeDisplayID
+	e.activeDisplayMu.RUnlock()
+	return id
+}
+func (e *Engine) activeNativeDisplayID() uint32 {
+	if e == nil {
+		return 0
+	}
+	if did := virtualDisplayIDFromEnv(e.Env()); did != 0 {
+		return did
+	}
+	if raw := strings.TrimSpace(e.ActiveDisplayID()); raw != "" {
+		if parsed, err := strconv.ParseUint(raw, 10, 32); err == nil && parsed > 0 {
+			return uint32(parsed)
+		}
+	}
+	return 0
+}
+func (e *Engine) SwitchDisplay(ctx context.Context, displayID string) (DisplayMetrics, error) {
+	if e == nil {
+		return DisplayMetrics{}, errors.New("desktop engine unavailable")
+	}
+	displays := e.ListDisplays(ctx)
+	if len(displays) == 0 {
+		return e.DisplayMetrics(ctx), errors.New("no displays available")
+	}
+	wanted := strings.TrimSpace(displayID)
+	found := false
+	resolvedID := ""
+	if wanted == "" || strings.EqualFold(wanted, "primary") {
+		for _, d := range displays {
+			if d.Primary {
+				resolvedID = d.ID
+				found = true
+				break
+			}
+		}
+		if !found {
+			resolvedID = displays[0].ID
+			found = true
+		}
+	} else {
+		for _, d := range displays {
+			if d.ID == wanted {
+				resolvedID = d.ID
+				found = true
+				break
+			}
+		}
+		if !found {
+			if idx, err := strconv.Atoi(wanted); err == nil && idx >= 0 && idx < len(displays) {
+				resolvedID = displays[idx].ID
+				found = true
+			}
+		}
+	}
+	if !found {
+		return e.DisplayMetrics(ctx), fmt.Errorf("display %q not found", displayID)
+	}
+	e.activeDisplayMu.Lock()
+	changed := e.activeDisplayID != resolvedID
+	e.activeDisplayID = resolvedID
+	e.activeDisplayMu.Unlock()
+	if changed {
+		e.invalidateStatusCache()
+		e.RestartStreams()
+	}
+	return e.DisplayMetrics(ctx), nil
+}
+func (e *Engine) RestartStreams() {
+	if e == nil {
+		return
+	}
+	e.hubMu.Lock()
+	sh := e.streamHub
+	e.hubMu.Unlock()
+	if sh != nil {
+		sh.RestartAll()
+	}
+}
+func (e *Engine) AudioHub() *AudioHub {
+	if e == nil {
+		return nil
+	}
+	e.hubMu.Lock()
+	defer e.hubMu.Unlock()
+	if e.audioHub == nil {
+		e.audioHub = NewAudioHub(nil)
+	}
+	return e.audioHub
+}
+
+type displayResizer interface {
+	Resize(ctx context.Context, width, height int, scale float64) error
+}
+
+func (e *Engine) ResizeDisplay(ctx context.Context, width, height int, scale float64) (DisplayMetrics, bool, error) {
+	if e == nil {
+		return DisplayMetrics{}, false, errors.New("desktop engine unavailable")
+	}
+	if width < 640 {
+		width = 640
+	}
+	if width > 7680 {
+		width = 7680
+	}
+	if height < 480 {
+		height = 480
+	}
+	if height > 4320 {
+		height = 4320
+	}
+	if scale <= 0 {
+		scale = 1.0
+	}
+	if scale > 3.0 {
+		scale = 3.0
+	}
+	e.profileBoundsMu.Lock()
+	e.profileMaxW = width
+	e.profileMaxH = height
+	e.profileScale = scale
+	e.profileBoundsMu.Unlock()
+	if e.vm != nil {
+		if resizer, ok := e.vm.backend.(displayResizer); ok && e.vm.Status().Virtual && e.vm.Status().PowerState == PowerRunning {
+			if err := resizer.Resize(ctx, width, height, scale); err != nil {
+				return e.DisplayMetrics(ctx), false, err
+			}
+			e.invalidateStatusCache()
+			e.RestartStreams()
+			return e.DisplayMetrics(ctx), true, nil
+		}
+	}
+	return e.DisplayMetrics(ctx), false, nil
+}
+func (e *Engine) StreamProfileBounds() (maxW, maxH int, scale float64) {
+	if e == nil {
+		return 0, 0, 0
+	}
+	e.profileBoundsMu.RLock()
+	defer e.profileBoundsMu.RUnlock()
+	return e.profileMaxW, e.profileMaxH, e.profileScale
+}
+func (e *Engine) CurtainActive() bool {
+	if e == nil {
+		return false
+	}
+	e.curtainMu.Lock()
+	defer e.curtainMu.Unlock()
+	return e.curtainActive
+}
+func (e *Engine) SetCurtain(_ context.Context, enabled bool) error {
+	if e == nil {
+		return errors.New("desktop engine unavailable")
+	}
+	e.curtainMu.Lock()
+	defer e.curtainMu.Unlock()
+	fn := e.curtainSetFn
+	if fn == nil {
+		fn = nativeSetCurtain
+	}
+	if err := fn(e.activeNativeDisplayID(), enabled, &e.savedBrightness); err != nil {
+		return err
+	}
+	e.curtainActive = enabled
+	return nil
+}
+func (e *Engine) LockScreen(ctx context.Context) error {
+	if e == nil {
+		return errors.New("desktop engine unavailable")
+	}
+	fn := e.lockScreenFn
+	if fn == nil {
+		fn = nativeLockScreen
+	}
+	return fn(ctx)
+}
+func (e *Engine) WakeDisplay(_ context.Context) error {
+	if e == nil {
+		return errors.New("desktop engine unavailable")
+	}
+	if runtime.GOOS == "darwin" {
+		e.wakeMacDisplay(true)
+		return nil
+	}
+	if runtime.GOOS == "linux" {
+		wakeLinuxNativeDisplay()
+		return nil
+	}
+	return nil
 }
 func (e *Engine) StreamInputEnabled() bool {
 	if e == nil {
@@ -651,6 +912,9 @@ func resolvePointCoords(nx, ny, x, y *float64, m DisplayMetrics) (*float64, *flo
 	return x, y
 }
 func resolveInputCoordinates(ctx context.Context, ev UnifiedInput, metricsFn func(context.Context) DisplayMetrics) UnifiedInput {
+	if ev.Relative && normalizeInputKind(ev.Kind) == "move" {
+		return ev
+	}
 	isFin := func(p *float64) bool { return p != nil && !math.IsNaN(*p) && !math.IsInf(*p, 0) }
 	hasMain := (isFin(ev.NX) && isFin(ev.NY)) || (isFin(ev.X) && isFin(ev.Y))
 	hasFrom := (isFin(ev.FromNX) && isFin(ev.FromNY)) || (isFin(ev.FromX) && isFin(ev.FromY))

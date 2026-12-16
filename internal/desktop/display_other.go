@@ -11,3 +11,5 @@ func mainDisplayMetricsWithEnv(ctx context.Context, _ []string) (nativeW, native
 	return mainDisplayMetrics(ctx)
 }
 func macDisplayIsAsleep() bool { return false }
+
+func listDisplaysWithEnv(_ context.Context, _ []string) []DisplayInfo { return nil }
