@@ -18,6 +18,30 @@ import (
 	"unicode/utf8"
 )
 
+func setFastBootstrapTestOverrides(srv *HTTPServer) {
+	now := time.Now()
+	okJSON := json.RawMessage(`{"ok":true}`)
+	targetsJSON := json.RawMessage(`{"targets":[]}`)
+	srv.bootstrapCache.mu.Lock()
+	srv.bootstrapCache.testOverrides = map[string]func(http.ResponseWriter, *http.Request){
+		"settings":                func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
+		"tailcat":                 func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
+		"tailscale":               func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
+		"update":                  func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
+		"desktopTargets:sameHost": func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"targets": []any{}}) },
+		"desktopTargets:remote":   func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"targets": []any{}}) },
+	}
+	srv.bootstrapCache.entries = map[string]*bootstrapSubCacheEntry{
+		"settings":                {val: okJSON, updatedAt: now},
+		"tailcat":                 {val: okJSON, updatedAt: now},
+		"tailscale":               {val: okJSON, updatedAt: now},
+		"update":                  {val: okJSON, updatedAt: now},
+		"desktopTargets:sameHost": {val: targetsJSON, updatedAt: now},
+		"desktopTargets:remote":   {val: targetsJSON, updatedAt: now},
+	}
+	srv.bootstrapCache.mu.Unlock()
+}
+
 func TestBootstrapAndIncrementalMessagesDelta(t *testing.T) {
 	t.Parallel()
 	const tok = "bootstrap-test-tok"
@@ -39,15 +63,7 @@ func TestBootstrapAndIncrementalMessagesDelta(t *testing.T) {
 	h := hub.New(cfg, store, nil, reg)
 	t.Cleanup(func() { h.Close() })
 	srv := NewHTTPServer(h, cfg.HTTP)
-	srv.bootstrapCache.mu.Lock()
-	srv.bootstrapCache.testOverrides = map[string]func(http.ResponseWriter, *http.Request){
-		"tailcat":                 func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
-		"tailscale":               func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
-		"update":                  func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
-		"desktopTargets:sameHost": func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"targets": []any{}}) },
-		"desktopTargets:remote":   func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"targets": []any{}}) },
-	}
-	srv.bootstrapCache.mu.Unlock()
+	setFastBootstrapTestOverrides(srv)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -200,15 +216,7 @@ func TestBootstrapIncludesDirectMeshLink(t *testing.T) {
 	h := hub.New(cfg, store, nil, reg)
 	t.Cleanup(func() { h.Close() })
 	srv := NewHTTPServer(h, cfg.HTTP)
-	srv.bootstrapCache.mu.Lock()
-	srv.bootstrapCache.testOverrides = map[string]func(http.ResponseWriter, *http.Request){
-		"tailcat":                 func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
-		"tailscale":               func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
-		"update":                  func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
-		"desktopTargets:sameHost": func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"targets": []any{}}) },
-		"desktopTargets:remote":   func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"targets": []any{}}) },
-	}
-	srv.bootstrapCache.mu.Unlock()
+	setFastBootstrapTestOverrides(srv)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -261,15 +269,7 @@ func TestBootstrapIncludesClusterMeshEntryLinksWithoutTokens(t *testing.T) {
 	h := hub.New(cfg, store, nil, reg)
 	t.Cleanup(func() { h.Close() })
 	srv := NewHTTPServer(h, cfg.HTTP)
-	srv.bootstrapCache.mu.Lock()
-	srv.bootstrapCache.testOverrides = map[string]func(http.ResponseWriter, *http.Request){
-		"tailcat":                 func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
-		"tailscale":               func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
-		"update":                  func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
-		"desktopTargets:sameHost": func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"targets": []any{}}) },
-		"desktopTargets:remote":   func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"targets": []any{}}) },
-	}
-	srv.bootstrapCache.mu.Unlock()
+	setFastBootstrapTestOverrides(srv)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -328,15 +328,7 @@ func TestBootstrapFastReturnWhenSlowSubHandlersCold(t *testing.T) {
 	h := hub.New(cfg, store, nil, reg)
 	t.Cleanup(func() { h.Close() })
 	srv := NewHTTPServer(h, cfg.HTTP)
-	srv.bootstrapCache.mu.Lock()
-	srv.bootstrapCache.testOverrides = map[string]func(http.ResponseWriter, *http.Request){
-		"tailcat":                 func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
-		"tailscale":               func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
-		"update":                  func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
-		"desktopTargets:sameHost": func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"targets": []any{}}) },
-		"desktopTargets:remote":   func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"targets": []any{}}) },
-	}
-	srv.bootstrapCache.mu.Unlock()
+	setFastBootstrapTestOverrides(srv)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -345,21 +337,21 @@ func TestBootstrapFastReturnWhenSlowSubHandlersCold(t *testing.T) {
 
 	unblock := make(chan struct{})
 	srv.bootstrapCache.mu.Lock()
-	srv.bootstrapCache.testOverrides = map[string]func(http.ResponseWriter, *http.Request){
-		"tailscale": func(w http.ResponseWriter, r *http.Request) {
-			select {
-			case <-unblock:
-				writeJSON(w, http.StatusOK, map[string]any{"enabled": false, "state": "disabled", "warmed": true})
-			case <-r.Context().Done():
-			}
-		},
-		"update": func(w http.ResponseWriter, r *http.Request) {
-			select {
-			case <-unblock:
-				writeJSON(w, http.StatusOK, map[string]any{"state": "idle", "warmed": true})
-			case <-r.Context().Done():
-			}
-		},
+	delete(srv.bootstrapCache.entries, "tailscale")
+	delete(srv.bootstrapCache.entries, "update")
+	srv.bootstrapCache.testOverrides["tailscale"] = func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-unblock:
+			writeJSON(w, http.StatusOK, map[string]any{"enabled": false, "state": "disabled", "warmed": true})
+		case <-r.Context().Done():
+		}
+	}
+	srv.bootstrapCache.testOverrides["update"] = func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-unblock:
+			writeJSON(w, http.StatusOK, map[string]any{"state": "idle", "warmed": true})
+		case <-r.Context().Done():
+		}
 	}
 	srv.bootstrapCache.mu.Unlock()
 
@@ -427,15 +419,7 @@ func TestBootstrapETagNotModifiedAndTerminalTaskCompaction(t *testing.T) {
 	h := hub.New(cfg, store, nil, reg)
 	t.Cleanup(func() { h.Close() })
 	srv := NewHTTPServer(h, cfg.HTTP)
-	srv.bootstrapCache.mu.Lock()
-	srv.bootstrapCache.testOverrides = map[string]func(http.ResponseWriter, *http.Request){
-		"tailcat":                 func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
-		"tailscale":               func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
-		"update":                  func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"ok": true}) },
-		"desktopTargets:sameHost": func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"targets": []any{}}) },
-		"desktopTargets:remote":   func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, map[string]any{"targets": []any{}}) },
-	}
-	srv.bootstrapCache.mu.Unlock()
+	setFastBootstrapTestOverrides(srv)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
