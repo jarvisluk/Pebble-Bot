@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { BotStatus, ResolvedLang } from '../../types';
 import {
   buildLinearTimeline,
+  visibleLiveTimelineItems,
   type LiveTurnState,
   type LiveTurnToolStep,
 } from '../../lib/liveTurn';
@@ -221,6 +222,10 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
   }
 
   const timeline = useMemo(() => buildLinearTimeline(liveTurn), [liveTurn]);
+  const visibleTimeline = useMemo(
+    () => visibleLiveTimelineItems(timeline, expanded),
+    [timeline, expanded]
+  );
   const toolChips = useMemo(() => aggregateToolChips(liveTurn.steps), [liveTurn.steps]);
   const semanticSummary = useMemo(
     () => formatToolSummary(toolChips, (k, vars) => translate(lang, k, vars)),
@@ -263,7 +268,7 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
     [showRawTextHtml, liveTurn.text, lang]
   );
 
-  const lastItem = timeline.length > 0 ? timeline[timeline.length - 1] : undefined;
+  const lastItem = visibleTimeline.length > 0 ? visibleTimeline[visibleTimeline.length - 1] : undefined;
   const tailHasActiveProse = Boolean(lastItem && lastItem.kind === 'prose' && lastItem.isActive);
 
   return (
@@ -310,7 +315,7 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
               </span>
             )}
           </summary>
-          {expanded && (
+          {expanded && timeline.length === 0 && (
             <div className="agent-reply-body">
               {toolChips.length > 0 && (
                 <div className="agent-reply-tools">
@@ -352,9 +357,9 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
           </div>
         )}
 
-        {timeline.length > 0 && (
+        {visibleTimeline.length > 0 && (
           <div className="live-timeline">
-            {timeline.map((item) => {
+            {visibleTimeline.map((item) => {
               if (item.kind === 'thought') {
                 return (
                   <LiveThoughtItem

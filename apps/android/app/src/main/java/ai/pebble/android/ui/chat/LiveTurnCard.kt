@@ -8,6 +8,7 @@ import ai.pebble.android.data.aggregateToolChips
 import ai.pebble.android.data.buildLiveTurnTimeline
 import ai.pebble.android.data.formatDurationMs
 import ai.pebble.android.data.formatToolSummary
+import ai.pebble.android.data.visibleLiveTimelineItems
 import ai.pebble.android.ui.theme.BotAvatar
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.LocalReduceMotion
@@ -15,6 +16,7 @@ import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
 import ai.pebble.android.ui.theme.pebbleMoodFor
+import ai.pebble.android.ui.theme.scaledIconDp
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -22,6 +24,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +35,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -50,6 +54,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -164,7 +170,7 @@ private fun InterimPlanRow(store: PebbleStore, plan: LiveTurnPlan) {
 }
 
 @Composable
-private fun ThoughtTimelineBlock(store: PebbleStore, text: String) {
+private fun ThoughtTimelineBlock(store: PebbleStore, text: String, expanded: Boolean) {
     val p = LocalPalette.current
     Row(
         modifier = Modifier
@@ -198,6 +204,8 @@ private fun ThoughtTimelineBlock(store: PebbleStore, text: String) {
                 text = text,
                 color = p.text2,
                 fontSize = PebbleFont.secondary,
+                maxLines = if (expanded) Int.MAX_VALUE else 3,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -205,8 +213,11 @@ private fun ThoughtTimelineBlock(store: PebbleStore, text: String) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ToolBurstRow(chips: List<String>) {
+private fun ToolBurstRow(chips: List<String>, expanded: Boolean, compact: Boolean) {
     val p = LocalPalette.current
+    val chipCap = if (compact) 3 else 4
+    val overflow = if (!expanded && chips.size > chipCap) chips.size - chipCap else 0
+    val shownChips = if (overflow > 0) chips.take(chipCap) else chips
     FlowRow(
         modifier = Modifier
             .fillMaxWidth()
@@ -214,7 +225,7 @@ private fun ToolBurstRow(chips: List<String>) {
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        chips.forEach { chip ->
+        shownChips.forEach { chip ->
             Surface(
                 color = p.s1,
                 shape = RoundedCornerShape(8.dp),
@@ -227,6 +238,22 @@ private fun ToolBurstRow(chips: List<String>) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+        }
+        if (overflow > 0) {
+            Surface(
+                color = p.s1,
+                shape = RoundedCornerShape(8.dp),
+            ) {
+                Text(
+                    text = "+$overflow",
+                    color = p.mute,
+                    fontSize = PebbleFont.caption,
+                    fontFamily = MonoFont,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                 )
             }
         }
@@ -273,7 +300,12 @@ internal fun LiveTurnCard(
 ) {
     val p = LocalPalette.current
     val reducedMotion = LocalReduceMotion.current
+    val haptic = LocalHapticFeedback.current
     val timeline = remember(liveTurn) { buildLiveTurnTimeline(liveTurn) }
+    val resolvedExpandKey = expandKey.ifEmpty { liveTurn.turnId.ifEmpty { "live_$botId" } }
+    val expanded = store.expandedReplyKeys[resolvedExpandKey] == true
+    val canToggle = timeline.isNotEmpty()
+    val visibleTimeline = remember(timeline, expanded) { visibleLiveTimelineItems(timeline, expanded) }
     val steps = liveTurn.steps.orEmpty()
     val toolChips = remember(steps, liveTurn.tools) { aggregateToolChips(steps, liveTurn.tools) }
     val semanticSummary = formatToolSummary(toolChips, store::t)
@@ -305,13 +337,33 @@ internal fun LiveTurnCard(
             horizontalAlignment = Alignment.Start,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                modifier = Modifier
+            val headerModifier = if (canToggle) {
+                Modifier
+                    .heightIn(min = 36.dp)
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        store.expandedReplyKeys[resolvedExpandKey] = !expanded
+                    }
                     .padding(vertical = 2.dp)
-                    .testTag("chat.liveTurn.header"),
+                    .testTag("chat.liveTurn.header")
+            } else {
+                Modifier
+                    .padding(vertical = 2.dp)
+                    .testTag("chat.liveTurn.header")
+            }
+            Row(
+                modifier = headerModifier,
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (canToggle) {
+                    Icon(
+                        painter = painterResource(if (expanded) PebbleIcons.ExpandMore else PebbleIcons.ChevronRight),
+                        contentDescription = store.t(if (expanded) "agentReplyCollapse" else "agentReplyExpand"),
+                        tint = p.mute,
+                        modifier = Modifier.size(scaledIconDp(14.dp)),
+                    )
+                }
                 if (botId.isNotEmpty()) {
                     BotAvatar(
                         id = botId,
@@ -343,12 +395,12 @@ internal fun LiveTurnCard(
                 InterimPlanRow(store = store, plan = plan)
             }
 
-            timeline.forEach { item ->
+            visibleTimeline.forEach { item ->
                 key(item.id) {
                     when (item) {
                         is LiveTimelineItem.Segment -> {
                             if (item.kind == "thought") {
-                                ThoughtTimelineBlock(store = store, text = item.text)
+                                ThoughtTimelineBlock(store = store, text = item.text, expanded = expanded)
                             } else {
                                 ProseTimelineBubble(
                                     text = item.text,
@@ -358,13 +410,13 @@ internal fun LiveTurnCard(
                             }
                         }
                         is LiveTimelineItem.ToolBurst -> {
-                            ToolBurstRow(chips = item.chips)
+                            ToolBurstRow(chips = item.chips, expanded = expanded, compact = compact)
                         }
                     }
                 }
             }
 
-            if (timeline.isNotEmpty() || plan != null) {
+            if (visibleTimeline.isNotEmpty() || plan != null) {
                 InterimShimmerFooter(
                     text = shimmerLabel,
                     color = p.mute,

@@ -28,6 +28,7 @@ enum LiveTimelineTests {
         runOrderedTimelineTests()
         runLegacyFallbackTests()
         runDeduplicationAndStableIdTests()
+        runCollapsedVisibilityTests()
         if failed > 0 {
             fputs("LiveTimelineTests: \(passed) passed, \(failed) failed\n", stderr)
             exit(1)
@@ -225,5 +226,35 @@ enum LiveTimelineTests {
         if case let .toolBurst(_, _, _, _, isActive) = after[2] {
             expectEqual(isActive, true, "tail tool burst with no active text after it is active")
         } else { expect(false, "expected active tail toolBurst") }
+    }
+
+    private static func runCollapsedVisibilityTests() {
+        let items: [LiveTimelineItem] = [
+            .thought(id: "t1", seq: 1, text: "First thought", isStreaming: false, createdAt: 1000),
+            .toolBurst(id: "b1", chips: ["read_file"], stepCount: 1, latestTool: "read_file", isActive: false),
+            .thought(id: "t2", seq: 2, text: "Second thought", isStreaming: false, createdAt: 1010),
+            .prose(id: "p1", seq: 3, text: "Mid-turn update", isStreaming: false, createdAt: 1020),
+            .toolBurst(id: "b2", chips: ["bash", "grep"], stepCount: 2, latestTool: "grep", isActive: true)
+        ]
+
+        let collapsed = visibleLiveTimelineItems(from: items, expanded: false)
+        expectEqual(collapsed.map(\.id), ["p1", "b2"], "collapsed mode keeps prose items and only the single tail process item")
+
+        let expanded = visibleLiveTimelineItems(from: items, expanded: true)
+        expectEqual(expanded.map(\.id), items.map(\.id), "expanded mode returns full linear timeline")
+
+        let trailingProse: [LiveTimelineItem] = [
+            .thought(id: "t1", seq: 1, text: "Reasoning", isStreaming: false, createdAt: 1000),
+            .toolBurst(id: "b1", chips: ["bash"], stepCount: 1, latestTool: "bash", isActive: false),
+            .prose(id: "p1", seq: 2, text: "Streaming reply", isStreaming: true, createdAt: 1010)
+        ]
+        expectEqual(visibleLiveTimelineItems(from: trailingProse, expanded: false).map(\.id), ["p1"], "collapsed mode with trailing prose folds all earlier process steps")
+
+        let processOnly: [LiveTimelineItem] = [
+            .thought(id: "t1", seq: 1, text: "Thought 1", isStreaming: false, createdAt: 1000),
+            .toolBurst(id: "b1", chips: ["read_file"], stepCount: 1, latestTool: "read_file", isActive: false),
+            .thought(id: "t2", seq: 2, text: "Thought 2", isStreaming: true, createdAt: 1010)
+        ]
+        expectEqual(visibleLiveTimelineItems(from: processOnly, expanded: false).map(\.id), ["t2"], "collapsed mode with only process items keeps only latest tail item")
     }
 }
