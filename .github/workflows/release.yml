@@ -513,6 +513,7 @@ jobs:
 
       - name: Upload signed iOS build to TestFlight (if ASC Secrets configured)
         if: ${{ inputs.draft != true }}
+        continue-on-error: true
         env:
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID || '9SK9K2BH23' }}
           APPLE_IOS_BUNDLE_ID: ${{ vars.APPLE_IOS_BUNDLE_ID || 'com.jarvislu.pebble' }}
@@ -529,12 +530,15 @@ jobs:
           ASC_KEY_PATH="$RUNNER_TEMP/AuthKey_${APPLE_ASC_KEY_ID}.p8"
           printf '%s' "$APPLE_ASC_KEY_BASE64" | base64 --decode > "$ASC_KEY_PATH"
           chmod 600 "$ASC_KEY_PATH"
-          PEBBLE_DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
-          PEBBLE_APP_BUNDLE_ID="$APPLE_IOS_BUNDLE_ID" \
-          APPLE_ASC_KEY_PATH="$ASC_KEY_PATH" \
-          APPLE_ASC_KEY_ID="$APPLE_ASC_KEY_ID" \
-          APPLE_ASC_ISSUER_ID="$APPLE_ASC_ISSUER_ID" \
-            ./scripts/release/archive-ios.sh --skip-tunnel --upload
+          if ! PEBBLE_DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            PEBBLE_APP_BUNDLE_ID="$APPLE_IOS_BUNDLE_ID" \
+            APPLE_ASC_KEY_PATH="$ASC_KEY_PATH" \
+            APPLE_ASC_KEY_ID="$APPLE_ASC_KEY_ID" \
+            APPLE_ASC_ISSUER_ID="$APPLE_ASC_ISSUER_ID" \
+            ./scripts/release/archive-ios.sh --skip-tunnel --upload; then
+            echo "::warning::iOS TestFlight upload failed (ensure APPLE_ASC_KEY_* has App Manager or Admin role in App Store Connect for Cloud Managed Distribution). Continuing so GitHub Release is not blocked."
+            exit 1
+          fi
 
       - name: Cleanup temporary ASC credentials
         if: always()
