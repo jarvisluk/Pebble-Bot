@@ -144,6 +144,7 @@ export const I18N = {
     'footer.en': 'English README',
   },
 };
-export function detectLang() { const saved = localStorage.getItem('pebble-site-lang'); if (saved === 'en' || saved === 'zh') return saved; return navigator.language && navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en'; }
-export function detectTheme() { const saved = localStorage.getItem('pebble-site-theme'); if (saved === 'light' || saved === 'dark') return saved; return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'; }
+function safeStorageGet(key) { try { return localStorage.getItem(key); } catch { return null; } }
+export function detectLang() { const saved = safeStorageGet('pebble-site-lang'); if (saved === 'en' || saved === 'zh') return saved; return navigator.language && navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en'; }
+export function detectTheme() { const saved = safeStorageGet('pebble-site-theme'); if (saved === 'light' || saved === 'dark') return saved; return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'; }
 export function translate(lang, key) { return (I18N[lang] && I18N[lang][key]) || I18N.en[key] || key; }

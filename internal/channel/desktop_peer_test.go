@@ -22,7 +22,9 @@ func TestPeerTunnelPoolReusesTunnelAcrossRequestsAndSingleflightsColdStart(t *te
 	t.Parallel()
 	var peerRequests atomic.Int32
 	peerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		peerRequests.Add(1)
+		if strings.HasPrefix(r.URL.Path, "/api/peer/desktop/") {
+			peerRequests.Add(1)
+		}
 		if got := r.Header.Get("Authorization"); got != "Bearer peer-tok-1" {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "bad token"})
 			return
