@@ -295,7 +295,7 @@ func codexPoliciesWithSandbox(mode string, workspaceSandbox bool) (approvalPolic
 		return "never", "read-only", "readOnly"
 	default:
 		if workspaceSandbox {
-			return "never", "workspace-write", "workspaceWrite"
+			return "on-request", "workspace-write", "workspaceWrite"
 		}
 		return "never", "danger-full-access", "dangerFullAccess"
 	}

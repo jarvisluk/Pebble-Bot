@@ -22,7 +22,7 @@ import (
 	"time"
 )
 
-const SecretPresetWebsiteLogin, SecretPresetTerminal, SecretPresetOTP, SecretPresetAPIToken, SecretDeliveryFile, SecretDeliveryRef, SecretStatusSaved, SecretStatusDeclined, SecretStatusCancelled, SecretStatusTimedOut, SecretStatusTakeoverRequested, defaultSecretTimeoutSec = "website_login", "terminal_secret", "otp", "api_token", "file", "secretRef", "saved", "declined", "cancelled", "timed_out", "takeover_requested", 600
+const SecretPresetWebsiteLogin, SecretPresetTerminal, SecretPresetOTP, SecretPresetAPIToken, SecretDeliveryFile, SecretDeliveryRef, SecretStatusSaved, SecretStatusDeclined, SecretStatusCancelled, SecretStatusTimedOut, SecretStatusTakeoverRequested = "website_login", "terminal_secret", "otp", "api_token", "file", "secretRef", "saved", "declined", "cancelled", "timed_out", "takeover_requested"
 const maxSecretTimeoutSec, minSecretTimeoutSec, maxSecretFields = 3600, 10, 8
 
 var ErrSecretNotFound, ErrSecretAlreadyResolved, ErrInteractiveSecretUnavailable = errors.New("secret request not found"), errors.New("secret request is already resolved"), errors.New("interactive_secret_unavailable")
@@ -239,8 +239,18 @@ func (h *Hub) canOfferSecretTakeover(bot config.BotConfig, taskID, nodeID, prese
 	if explicit != nil && !*explicit {
 		return false
 	}
-	if explicit == nil && preset != SecretPresetWebsiteLogin {
-		return false
+	isDesktopTask := false
+	if taskID != "" && h.store != nil {
+		if tk, ok, err := h.store.GetBotTask(taskID); err == nil && ok && tk.Kind == state.TaskKindDesktop {
+			isDesktopTask = true
+		}
+	}
+	if explicit == nil && !isDesktopTask {
+		switch preset {
+		case SecretPresetWebsiteLogin, SecretPresetOTP, SecretPresetTerminal:
+		default:
+			return false
+		}
 	}
 	if h.desktop == nil {
 		return false
@@ -249,13 +259,8 @@ func (h *Hub) canOfferSecretTakeover(bot config.BotConfig, taskID, nodeID, prese
 		_, ok := h.findRemoteDesktopNode(nodeID)
 		return ok
 	}
-	if h.localDeskPool != nil {
+	if h.localDeskPool != nil || isDesktopTask {
 		return true
-	}
-	if taskID != "" && h.store != nil {
-		if tk, ok, err := h.store.GetBotTask(taskID); err == nil && ok && tk.Kind == state.TaskKindDesktop {
-			return true
-		}
 	}
 	return strings.TrimSpace(bot.DesktopTarget) != ""
 }
@@ -396,10 +401,7 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 	if delivery = cmp.Or(delivery, SecretDeliveryFile); delivery != SecretDeliveryFile && delivery != SecretDeliveryRef {
 		return SecretRequestResult{}, fmt.Errorf("invalid delivery %q (expected file or secretRef)", delivery)
 	}
-	if params.ForceFileOnly && delivery != SecretDeliveryFile {
-		return SecretRequestResult{}, fmt.Errorf("computer_use workers only support delivery=file")
-	}
-	if len(fields) > 0 || params.Value != "" || len(params.Values) > 0 {
+	if params.ForceFileOnly || len(fields) > 0 || params.Value != "" || len(params.Values) > 0 {
 		delivery = SecretDeliveryFile
 	}
 	nodeID, nodeName, err := h.resolveSecretNodeTarget(params.NodeID, taskID)
@@ -462,15 +464,10 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 			}
 		}
 	}
-	if taskID != "" && h.store != nil {
-		if tk, found, gErr := h.store.GetBotTask(taskID); gErr == nil && found && tk.Kind == state.TaskKindRoutine {
-			return SecretRequestResult{}, ErrInteractiveSecretUnavailable
-		}
+	timeoutSec := 0
+	if params.TimeoutSec > 0 {
+		timeoutSec = min(max(params.TimeoutSec, minSecretTimeoutSec), maxSecretTimeoutSec)
 	}
-	timeoutSec := params.TimeoutSec
-	zzSet(timeoutSec <= 0, &timeoutSec, defaultSecretTimeoutSec)
-	timeoutSec = max(timeoutSec, minSecretTimeoutSec)
-	timeoutSec = min(timeoutSec, maxSecretTimeoutSec)
 	clientReqID := strings.TrimSpace(params.ClientRequestID)
 	if clientReqID != "" {
 		h.secretsMu.Lock()
@@ -491,7 +488,11 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 	}
 	taskAlias, taskTitle, rippleID := h.lookupTaskAttribution(taskID)
 	id, now, canTakeover := newSecretID(), time.Now().UTC(), h.canOfferSecretTakeover(botCfg, taskID, nodeID, preset, params.AllowTakeover)
-	item := PendingSecretRequest{ID: id, BotID: botCfg.ID, BotName: botCfg.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID, NodeID: nodeID, NodeName: nodeName, Label: label, Reason: strings.TrimSpace(params.Reason), Preset: preset, Delivery: delivery, URL: normURL, Host: host, Placeholder: strings.TrimSpace(params.Placeholder), Multiline: params.Multiline && len(fields) == 0, Fields: fields, CanTakeover: canTakeover, DefaultSaveToVault: preset != SecretPresetOTP, ProviderMatches: vaultMatches, TTLSec: int(ttl.Seconds()), TimeoutSec: timeoutSec, ExpiresAt: now.Add(time.Duration(timeoutSec) * time.Second).Format(time.RFC3339), CreatedAt: now.Format(time.RFC3339Nano)}
+	expiresAt := ""
+	if timeoutSec > 0 {
+		expiresAt = now.Add(time.Duration(timeoutSec) * time.Second).Format(time.RFC3339)
+	}
+	item := PendingSecretRequest{ID: id, BotID: botCfg.ID, BotName: botCfg.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID, NodeID: nodeID, NodeName: nodeName, Label: label, Reason: strings.TrimSpace(params.Reason), Preset: preset, Delivery: delivery, URL: normURL, Host: host, Placeholder: strings.TrimSpace(params.Placeholder), Multiline: params.Multiline && len(fields) == 0, Fields: fields, CanTakeover: canTakeover, DefaultSaveToVault: preset != SecretPresetOTP, ProviderMatches: vaultMatches, TTLSec: int(ttl.Seconds()), TimeoutSec: timeoutSec, ExpiresAt: expiresAt, CreatedAt: now.Format(time.RFC3339Nano)}
 	waitCh := make(chan SecretRequestResult, 1)
 	entry := &pendingSecretEntry{item: item, clientRequestID: clientReqID, updateVaultItemID: updateVaultItemID, ttl: ttl, waiters: []chan SecretRequestResult{waitCh}}
 	resumeTurnTimeout := harness.PauseTurnTimeout(ctx)
@@ -533,12 +534,16 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 			h.restoreTaskRunningState(taskID, botCfg.ID, state.TaskStatusWaitingSecret)
 		}
 	}()
-	timer := time.NewTimer(time.Duration(timeoutSec) * time.Second)
-	defer timer.Stop()
+	var timerCh <-chan time.Time
+	if timeoutSec > 0 {
+		timer := time.NewTimer(time.Duration(timeoutSec) * time.Second)
+		defer timer.Stop()
+		timerCh = timer.C
+	}
 	select {
 	case res := <-waitCh:
 		return res, nil
-	case <-timer.C:
+	case <-timerCh:
 		if h.expirePendingSecret(id) {
 			h.appendSecretReceipt(item, SecretStatusTimedOut)
 		}

@@ -566,3 +566,143 @@ func TestHubRestartDuringTakeoverSettlesAsInterruptedAndNotifiesMainSession(t *t
 		return strings.Contains(wokeText, res.TaskID) && strings.Contains(wokeText, "interrupted by hub restart")
 	}, "main session woken after restart with interrupted task failure")
 }
+
+func TestRoutineTaskSupportsTakeoverAndInteractiveCallbacks(t *testing.T) {
+	t.Parallel()
+	var h *Hub
+	var turnNum atomic.Int32
+	var sawQuestionCB, sawPermissionCB atomic.Bool
+	th := &taskTestHarness{
+		kind: "routinetakeover",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			if opts.OnQuestion != nil {
+				sawQuestionCB.Store(true)
+			}
+			if opts.OnPermission != nil {
+				sawPermissionCB.Store(true)
+			}
+			if turnNum.Add(1) == 1 {
+				taskID := opts.ExtraEnv["PEBBLE_TASK_ID"]
+				if _, ok := h.BeginTaskTakeover(taskID, "local", opts.Bot.ID, opts.Bot.Name, "Routine 2FA", "Chrome", "local"); !ok {
+					return nil, errors.New("BeginTaskTakeover rejected routine task")
+				}
+				return &harness.TurnResult{BotID: opts.Bot.ID, Text: "routine waiting for takeover"}, nil
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "routine resumed and finished"}, nil
+		},
+	}
+	h, _ = newTaskTestHub(t, th, nil)
+	tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Kind: state.TaskKindRoutine, Title: "Nightly check", Prompt: "check status", Delivery: state.TaskDeliverySilent})
+	tbMust(t, err)
+
+	waitForHubCondition(t, 2*time.Second, func() bool {
+		cur, gErr := h.GetTask(tk.ID)
+		return gErr == nil && cur.Status == state.TaskStatusWaitingTakeover && len(h.Desktop().ListTakeovers()) == 1
+	}, "routine task parked in waiting_takeover")
+	tbFailIf(t, !sawQuestionCB.Load() || !sawPermissionCB.Load(), "expected routine task to wire OnQuestion and OnPermission callbacks")
+
+	tbFailNowIf(t, !h.Desktop().ResolveTakeover(h.Desktop().ListTakeovers()[0].ID, "2FA done"), "ResolveTakeover failed")
+	done, wErr := h.WaitTask(context.Background(), tk.ID)
+	tbFailIf(t, wErr != nil || done.Status != state.TaskStatusCompleted || done.Output != "routine resumed and finished", "unexpected routine completion: done=%+v err=%v", done, wErr)
+}
+
+func TestSimultaneousPendingTakeoverAndCardAndErrorCleanup(t *testing.T) {
+	t.Parallel()
+	t.Run("turn error clears pendingCard", func(t *testing.T) {
+		var h *Hub
+		var runRef *activeTaskRun
+		th := &taskTestHarness{
+			kind: "carderr",
+			fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+				tid := opts.ExtraEnv["PEBBLE_TASK_ID"]
+				runRef = h.lookupTaskRun(tid)
+				runRef.setPendingCard(newTaskCardHandle("card-err-1"))
+				return nil, errors.New("boom")
+			},
+		}
+		h, _ = newTaskTestHub(t, th, nil)
+		tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Kind: state.TaskKindWorker, Title: "Card err", Prompt: "fail", Delivery: state.TaskDeliverySilent})
+		tbMust(t, err)
+		done, wErr := h.WaitTask(context.Background(), tk.ID)
+		tbFailIf(t, wErr != nil || done.Status != state.TaskStatusFailed, "expected failed task, got %+v err=%v", done, wErr)
+		tbFailIf(t, runRef == nil || runRef.hasPendingCard(), "expected pendingCard cleared on turn error")
+	})
+
+	t.Run("simultaneous takeover and card resumes cleanly when card resolved", func(t *testing.T) {
+		var h *Hub
+		var turnNum atomic.Int32
+		var secondPrompt string
+		var mu sync.Mutex
+		th := &taskTestHarness{
+			kind: "bothcard",
+			fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+				if turnNum.Add(1) == 1 {
+					tid := opts.ExtraEnv["PEBBLE_TASK_ID"]
+					if _, ok := h.BeginTaskTakeover(tid, "local", opts.Bot.ID, opts.Bot.Name, "Login", "", "local"); !ok {
+						return nil, errors.New("BeginTaskTakeover failed")
+					}
+					h.lookupTaskRun(tid).setPendingCard(newTaskCardHandle("card-sim-1"))
+					return &harness.TurnResult{BotID: opts.Bot.ID, Text: "paused on both"}, nil
+				}
+				mu.Lock()
+				secondPrompt = opts.Prompt
+				mu.Unlock()
+				return &harness.TurnResult{BotID: opts.Bot.ID, Text: "resumed via card"}, nil
+			},
+		}
+		h, _ = newTaskTestHub(t, th, nil)
+		tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Kind: state.TaskKindWorker, Title: "Both", Prompt: "work", Delivery: state.TaskDeliverySilent})
+		tbMust(t, err)
+		waitForHubCondition(t, 2*time.Second, func() bool {
+			cur, gErr := h.GetTask(tk.ID)
+			return gErr == nil && cur.Status == state.TaskStatusWaitingTakeover && h.hasPendingCardForTask(tk.ID)
+		}, "task waiting on both takeover and card")
+
+		tbFailNowIf(t, !h.resolveTaskCard(tk.ID, "card-sim-1", "User chose option B"), "resolveTaskCard failed")
+		done, wErr := h.WaitTask(context.Background(), tk.ID)
+		tbFailIf(t, wErr != nil || done.Status != state.TaskStatusCompleted || done.Output != "resumed via card", "unexpected completion: done=%+v err=%v", done, wErr)
+		tbFailIf(t, len(h.Desktop().ListTakeovers()) != 0, "expected takeover cancelled when card resumed task, got %+v", h.Desktop().ListTakeovers())
+		mu.Lock()
+		gotPrompt := secondPrompt
+		mu.Unlock()
+		tbFailIf(t, !strings.Contains(gotPrompt, "User chose option B"), "expected card prompt in turn 2, got %q", gotPrompt)
+	})
+
+	t.Run("simultaneous takeover and card does not stall turn 2 when takeover resolved", func(t *testing.T) {
+		var h *Hub
+		var turnNum atomic.Int32
+		th := &taskTestHarness{
+			kind: "bothtakeover",
+			fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+				if turnNum.Add(1) == 1 {
+					tid := opts.ExtraEnv["PEBBLE_TASK_ID"]
+					if _, ok := h.BeginTaskTakeover(tid, "local", opts.Bot.ID, opts.Bot.Name, "Login", "", "local"); !ok {
+						return nil, errors.New("BeginTaskTakeover failed")
+					}
+					h.lookupTaskRun(tid).setPendingCard(newTaskCardHandle("card-sim-2"))
+					return &harness.TurnResult{BotID: opts.Bot.ID, Text: "paused on both"}, nil
+				}
+				return &harness.TurnResult{BotID: opts.Bot.ID, Text: "resumed via takeover"}, nil
+			},
+		}
+		h, _ = newTaskTestHub(t, th, nil)
+		tk, err := h.SpawnTask(context.Background(), TaskSpawnRequest{BotID: "ops", Kind: state.TaskKindWorker, Title: "Both2", Prompt: "work", Delivery: state.TaskDeliverySilent})
+		tbMust(t, err)
+		waitForHubCondition(t, 2*time.Second, func() bool {
+			cur, gErr := h.GetTask(tk.ID)
+			return gErr == nil && cur.Status == state.TaskStatusWaitingTakeover && len(h.Desktop().ListTakeovers()) == 1
+		}, "task waiting on takeover")
+
+		tbFailNowIf(t, !h.Desktop().ResolveTakeover(h.Desktop().ListTakeovers()[0].ID, "logged in"), "ResolveTakeover failed")
+		done, wErr := h.WaitTask(context.Background(), tk.ID)
+		tbFailIf(t, wErr != nil || done.Status != state.TaskStatusCompleted || done.Output != "resumed via takeover", "unexpected completion: done=%+v err=%v", done, wErr)
+	})
+}
+
+func TestSubtaskPlatformInstructionsWorkerTakeoverParity(t *testing.T) {
+	t.Parallel()
+	got := subtaskPlatformInstructions(state.BotTask{Kind: state.TaskKindWorker})
+	for _, want := range []string{"request_takeover", "request_secret", "send_card"} {
+		tbFailIf(t, !strings.Contains(got, want), "worker platform instructions missing %q:\n%s", want, got)
+	}
+}

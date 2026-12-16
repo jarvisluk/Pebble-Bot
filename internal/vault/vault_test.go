@@ -6,6 +6,7 @@ import (
 	"crypto/mldsa"
 	"golang.org/x/crypto/ssh/agent"
 	"net"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -226,3 +227,17 @@ func TestResolveEnvRefsItemIDKeyNameNodePriorityAndBotACL(t *testing.T) {
 	tbFailIf(t, err != nil, "resolve denied: %v", err)
 	tbFailIf(t, len(denied) != 0 || len(deniedMissing) != 1 || deniedMissing[0] != globalBundle.ID, "expected ACL to block other-bot, got resolved=%+v missing=%+v", denied, deniedMissing)
 }
+func TestInstallExternalAgentIntegrationIncludesInteractiveFallbackHints(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	svc, err := NewService(ServiceOptions{StateDir: t.TempDir(), Store: newMemVaultBackend()})
+	tbFailIf(t, err != nil, "new service: %v", err)
+	defer svc.Close()
+	res, err := svc.InstallExternalAgentIntegration(home, "pebble", "http://127.0.0.1:8787")
+	tbFailIf(t, err != nil, "install external agent integration: %v", err)
+	raw, err := os.ReadFile(res.SkillPath)
+	tbFailIf(t, err != nil, "read SKILL.md: %v", err)
+	doc := string(raw)
+	tbFailIf(t, !strings.Contains(doc, "--force-prompt") || !strings.Contains(doc, "secret request"), "expected SKILL.md to include --force-prompt and secret request fallback hints, got:\n%s", doc)
+}
+

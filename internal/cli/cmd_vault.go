@@ -188,6 +188,12 @@ func detectCallerProcessName() string {
 	name := filepath.Base(strings.TrimSpace(string(out)))
 	return cmp.Or(name, "cli")
 }
+func wrapVaultCheckoutError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%w (if missing or denied, ask the user via 'pebble secret request' or retry 'pebble vault checkout --force-prompt')", err)
+}
 func runVaultCheckoutCmd(ctx context.Context, args []string, cwd string, stdout, stderr io.Writer) error {
 	var co connOpts
 	fs := newSubFlagSet("vault checkout", stderr, &co)
@@ -197,7 +203,7 @@ func runVaultCheckoutCmd(ctx context.Context, args []string, cwd string, stdout,
 	}
 	raw, err := resolveClient(co, cwd).CheckoutVault(ctx, pebbleapi.VaultCheckoutRequest{ItemID: strings.TrimSpace(*item), Query: strings.TrimSpace(*item), URL: strings.TrimSpace(*rawURL), Kind: strings.TrimSpace(*kind), NodeID: strings.TrimSpace(*nodeID), CallerProcess: detectCallerProcessName(), CallerCwd: cwd, TTLSec: *ttlSec, UseSSHAgent: *sshAgent, ForcePrompt: *forcePrompt})
 	if err != nil {
-		return err
+		return wrapVaultCheckoutError(err)
 	}
 	return writeJSONOut(stdout, raw)
 }
@@ -206,14 +212,14 @@ func loadVaultEnvIntoProcess(ctx context.Context, c *pebbleapi.Client, items []s
 	for _, it := range items {
 		raw, cErr := c.CheckoutVault(ctx, pebbleapi.VaultCheckoutRequest{ItemID: strings.TrimSpace(it), Query: strings.TrimSpace(it), Kind: vault.KindSystemKey, CallerProcess: callerProc, CallerCwd: cwd, TTLSec: 300})
 		if cErr != nil {
-			return nil, nil, revokeIDs, cErr
+			return nil, nil, revokeIDs, wrapVaultCheckoutError(cErr)
 		}
 		var res hub.VaultCheckoutResult
 		if err := json.Unmarshal(raw, &res); err != nil {
 			return nil, nil, revokeIDs, err
 		}
 		if res.Status != hub.SecretStatusSaved {
-			return nil, nil, revokeIDs, fmt.Errorf("vault checkout for %q returned status %s", it, res.Status)
+			return nil, nil, revokeIDs, fmt.Errorf("vault checkout for %q returned status %s (ask the user via 'pebble secret request' or retry 'pebble vault checkout --force-prompt')", it, res.Status)
 		}
 		if res.SecretID != "" {
 			revokeIDs = append(revokeIDs, res.SecretID)
@@ -321,14 +327,14 @@ func runVaultSSHCmd(ctx context.Context, args []string, cwd string, stdout, stde
 	c := resolveClient(co, cwd)
 	raw, err := c.CheckoutVault(ctx, pebbleapi.VaultCheckoutRequest{ItemID: strings.TrimSpace(*item), Query: strings.TrimSpace(*item), Kind: vault.KindSSHKey, CallerProcess: detectCallerProcessName(), CallerCwd: cwd, TTLSec: 900, UseSSHAgent: true})
 	if err != nil {
-		return err
+		return wrapVaultCheckoutError(err)
 	}
 	var res hub.VaultCheckoutResult
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return err
 	}
 	if res.Status != hub.SecretStatusSaved {
-		return fmt.Errorf("vault SSH checkout status: %s", res.Status)
+		return fmt.Errorf("vault SSH checkout status: %s (ask the user via 'pebble secret request' or retry 'pebble vault checkout --force-prompt')", res.Status)
 	}
 	if res.SecretID != "" {
 		defer func() { _, _ = c.RevokeSecret(context.Background(), res.SecretID) }()
@@ -376,14 +382,14 @@ func runVaultSudoCmd(ctx context.Context, args []string, cwd string, stdout, std
 	c := resolveClient(co, cwd)
 	raw, err := c.CheckoutVault(ctx, pebbleapi.VaultCheckoutRequest{ItemID: strings.TrimSpace(*item), Query: strings.TrimSpace(*item), Kind: vault.SubkindOSPassword, CallerProcess: detectCallerProcessName(), CallerCwd: cwd, TTLSec: 120})
 	if err != nil {
-		return err
+		return wrapVaultCheckoutError(err)
 	}
 	var res hub.VaultCheckoutResult
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return err
 	}
 	if res.Status != hub.SecretStatusSaved || res.File == "" {
-		return fmt.Errorf("vault sudo checkout status: %s", res.Status)
+		return fmt.Errorf("vault sudo checkout status: %s (ask the user via 'pebble secret request' or retry 'pebble vault checkout --force-prompt')", res.Status)
 	}
 	pwBytes, rErr := os.ReadFile(res.File)
 	if res.SecretID != "" {

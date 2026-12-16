@@ -359,7 +359,7 @@ func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 	defer p.clearTurn()
 	if targetMode := pickACPMode(p.availableModes, mode); mode != config.PermissionModeAuto {
 		if targetMode == "" {
-			if len(p.availableModes) > 0 || isACPBypassMode(p.appliedMode) {
+			if isACPBypassMode(p.appliedMode) {
 				dropProc()
 				return nil, fmt.Errorf("%s does not support permission mode %q", h.opts.Kind, mode)
 			}

@@ -107,6 +107,22 @@ func TestDesktopTakeoverAsyncRoute(t *testing.T) {
 	tbFailIf(t, !resp.OK || !resp.Async || resp.TakeoverID == "", "unexpected async takeover payload: %+v", resp)
 	tbLazyF(t, len(s.desktopCoord().ListTakeovers()) != 1, "expected active takeover retained after async response, got %+v", func() []any { return []any{s.desktopCoord().ListTakeovers()} })
 	s.desktopCoord().CancelTakeoversByBot("ops")
+
+	// Async takeover must still use durable suspend even when timeoutSec > 0 is passed.
+	reqWithTimeout := httptest.NewRequest(http.MethodPost, "/api/desktop/takeover/request", bytes.NewBufferString(`{"target":"local","botId":"ops","reason":"Scan QR with timeout","async":true,"timeoutSec":1}`))
+	reqWithTimeout.Host = "127.0.0.1:3789"
+	recWithTimeout := httptest.NewRecorder()
+	mux.ServeHTTP(recWithTimeout, reqWithTimeout)
+	tbLazyF(t, recWithTimeout.Code != http.StatusOK, "expected 200 for async takeover with timeoutSec, got %d %s", func() []any { return []any{recWithTimeout.Code, recWithTimeout.Body.String()} })
+	var resp2 struct {
+		OK         bool   `json:"ok"`
+		Async      bool   `json:"async"`
+		TakeoverID string `json:"takeoverId"`
+	}
+	tbMustf(t, json.Unmarshal(recWithTimeout.Body.Bytes(), &resp2), "decode async takeover with timeoutSec: %v")
+	tbFailIf(t, !resp2.OK || !resp2.Async || resp2.TakeoverID == "", "expected durable async response when timeoutSec>0, got %+v", resp2)
+	tbLazyF(t, len(s.desktopCoord().ListTakeovers()) != 1, "expected active takeover retained for async+timeoutSec, got %+v", func() []any { return []any{s.desktopCoord().ListTakeovers()} })
+	s.desktopCoord().CancelTakeoversByBot("ops")
 }
 
 type blockingDesktopHarness struct {

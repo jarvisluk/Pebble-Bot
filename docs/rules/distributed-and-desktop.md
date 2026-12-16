@@ -16,7 +16,7 @@
   1. `headless` / 隔离浏览器会话（`mode="browser"`、`agent-browser` 独立会话或 `--auto-connect --pin-tab`）；
   2. 虚拟显示槽位（Virtual Display Slot，`internal/desktop/virtual.go`、`internal/desktop/pool.go`）；
   3. 后台无障碍树操作（Background Accessibility / `agent-desktop`）；
-  4. 物理桌面（Physical Desktop，仅用于确需可见界面或人工介入登录/QR/2FA/CAPTCHA/支付的场景）。
+  4. 物理桌面（Physical Desktop，仅用于确需可见物理界面，或无法自动化的视觉/硬件/交互屏幕阻塞场景——如 QR、CAPTCHA、Passkey/生物识别、SSO/推送验证、系统弹窗、支付/最终确认等——经 `request_takeover` 交由用户接管；常规账号密码登录与 2FA/OTP 优先经 `request_secret` 凭据卡由 Bot 自主完成，严禁主动拒绝或被动中止）。
 - **物理桌面输入注入必须强制校验租约与物理用户优先**：
   - `Coordinator` 控制租约与让权原语（`ClaimControl`、`WaitHumanYield`、`BeginAITask` / `EndAITask`，见 `internal/desktop/coordinator.go`）必须在真实输入处理与执行链路（`internal/channel/desktop.go`、`internal/desktop/input_darwin.go`、`internal/desktop/input_linux.go`、`internal/node/exec_desktop.go`）中实际拦截与强制执行，禁止仅用于前端 UI 状态提示或仅存在于单元测试的假状态机；
   - 物理桌面键鼠注入必须尊重宿主机物理用户的实时 HID 活动，物理用户操作始终优先。

@@ -50,7 +50,11 @@ type SessionState struct {
 	UpdatedAt   int64               `json:"updatedAt"`
 }
 
-var safeSessionNameRe = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
+var (
+	safeSessionNameRe      = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
+	launchManagedBrowserFn = launchManagedBrowser
+	discoverRunningCDPFn   = DiscoverRunningCDP
+)
 
 // ResolveIdleTimeout returns the configured idle TTL for owned headless sessions.
 // Set PEBBLE_BROWSER_IDLE_TIMEOUT to a Go duration (e.g. "10m") or seconds (e.g. "600"),
@@ -449,6 +453,39 @@ func ListSessions(stateDir string) ([]*SessionState, error) {
 func CloseSession(ctx context.Context, session string) error {
 	return CloseSessionInDir(ctx, "", session)
 }
+func closeOwnedSessionProcess(ctx context.Context, st *SessionState) {
+	if st == nil || !st.Owned {
+		return
+	}
+	if st.WSURL != "" {
+		cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		if cli, derr := DialCDP(cctx, st.WSURL); derr == nil {
+			_ = cli.Call(cctx, "Browser.close", nil, nil)
+			_ = cli.Close()
+		}
+		cancel()
+	}
+	if st.PID > 0 {
+		terminateProcess(st.PID)
+	}
+	if st.TempProfile && isSafeTempProfileDir(st.UserDataDir) {
+		_ = os.RemoveAll(st.UserDataDir)
+	}
+}
+func captureSessionActiveURL(ctx context.Context, st *SessionState) string {
+	if st == nil || st.HTTPBase == "" {
+		return ""
+	}
+	target, err := resolvePageTarget(ctx, st)
+	if err != nil || target == nil {
+		return ""
+	}
+	u := strings.TrimSpace(target.URL)
+	if u == "" || strings.EqualFold(u, "about:blank") {
+		return ""
+	}
+	return u
+}
 func CloseSessionInDir(ctx context.Context, stateDir, session string) error {
 	opts := ResolveOptions(Options{Session: session, StateDir: stateDir})
 	st, err := LoadSessionState(opts.StateDir, opts.Session)
@@ -457,22 +494,7 @@ func CloseSessionInDir(ctx context.Context, stateDir, session string) error {
 		ReapStaleSessions(opts.StateDir, ResolveIdleTimeout())
 		return nil
 	}
-	if st.Owned {
-		if st.WSURL != "" {
-			cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			if cli, derr := DialCDP(cctx, st.WSURL); derr == nil {
-				_ = cli.Call(cctx, "Browser.close", nil, nil)
-				_ = cli.Close()
-			}
-			cancel()
-		}
-		if st.PID > 0 {
-			terminateProcess(st.PID)
-		}
-		if st.TempProfile && isSafeTempProfileDir(st.UserDataDir) {
-			_ = os.RemoveAll(st.UserDataDir)
-		}
-	}
+	closeOwnedSessionProcess(ctx, st)
 	removeSessionState(opts.StateDir, opts.Session)
 	ReapStaleSessions(opts.StateDir, ResolveIdleTimeout())
 	return nil
@@ -515,12 +537,41 @@ func EnsureSession(ctx context.Context, opts Options, launchIfMissing bool) (*Se
 		}
 	}
 	launchedNow := false
+	var promoteResumeURL string
+	if st != nil && strings.TrimSpace(opts.CDPEndpoint) == "" {
+		if opts.AutoConnect && st.Owned {
+			httpBase, err := discoverRunningCDPFn(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
+			ver, err := FetchCDPVersion(ctx, httpBase)
+			if err != nil {
+				return nil, nil, err
+			}
+			closeOwnedSessionProcess(ctx, st)
+			removeSessionState(opts.StateDir, opts.Session)
+			st = &SessionState{Session: opts.Session, Owned: false, HTTPBase: httpBase, WSURL: ver.WebSocketDebuggerURL, Pinned: opts.PinTab}
+		} else if opts.Headed && st.Owned && !st.Headed {
+			promoteResumeURL = captureSessionActiveURL(ctx, st)
+			if strings.TrimSpace(opts.Profile) == "" && !st.TempProfile && strings.TrimSpace(st.UserDataDir) != "" {
+				opts.Profile = st.UserDataDir
+			}
+			closeOwnedSessionProcess(ctx, st)
+			removeSessionState(opts.StateDir, opts.Session)
+			launched, err := launchManagedBrowserFn(ctx, opts)
+			if err != nil {
+				return nil, nil, err
+			}
+			st = launched
+			launchedNow = true
+		}
+	}
 	if st == nil {
 		if !launchIfMissing {
 			return nil, nil, fmt.Errorf("no active browser session %q (run 'pebble browser open <url>' first)", opts.Session)
 		}
 		if opts.AutoConnect {
-			httpBase, err := DiscoverRunningCDP(ctx)
+			httpBase, err := discoverRunningCDPFn(ctx)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -530,7 +581,7 @@ func EnsureSession(ctx context.Context, opts Options, launchIfMissing bool) (*Se
 			}
 			st = &SessionState{Session: opts.Session, Owned: false, HTTPBase: httpBase, WSURL: ver.WebSocketDebuggerURL, Pinned: opts.PinTab}
 		} else {
-			launched, err := launchManagedBrowser(ctx, opts)
+			launched, err := launchManagedBrowserFn(ctx, opts)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -567,6 +618,9 @@ func EnsureSession(ctx context.Context, opts Options, launchIfMissing bool) (*Se
 	if err != nil {
 		cleanupLaunched()
 		return nil, nil, err
+	}
+	if promoteResumeURL != "" {
+		_ = cli.Call(ctx, "Page.navigate", map[string]any{"url": promoteResumeURL}, nil)
 	}
 	if launchedNow && st.Owned && !st.Headed && st.PID > 0 {
 		startIdleWatchdog(sessionFilePath(opts.StateDir, st.Session), st.PID, st.UserDataDir, st.TempProfile, ResolveIdleTimeout())

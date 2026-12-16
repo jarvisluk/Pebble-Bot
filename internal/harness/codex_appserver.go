@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"bot-hub/internal/config"
 	"context"
 	"encoding/json"
 	"errors"
@@ -192,6 +193,9 @@ func (p *codexAppProc) openThread(ctx context.Context, opts RunOptions, ephemera
 	const codexSessionOpenTimeout = 60 * time.Second
 	bot, mode := opts.Bot, EffectivePermissionMode(opts)
 	approvalPolicy, sandboxMode, _ := codexPoliciesWithSandbox(mode, opts.WorkspaceSandbox)
+	if mode == config.PermissionModeAuto && opts.WorkspaceSandbox && opts.OnPermission == nil {
+		approvalPolicy = "never"
+	}
 	cwd := bot.Workspace
 	if cwd == "" {
 		cwd, _ = os.Getwd()
@@ -359,6 +363,36 @@ func (p *codexAppProc) handleServerRequest(msg rpcMessage) {
 		}
 	}
 	resolvePerm := func(req PermissionRequest) PermissionResponse {
+		hasTurn, turnOpts := p.turnSnapshot()
+		if hasTurn && turnOpts.WorkspaceSandbox && EffectivePermissionMode(turnOpts) == config.PermissionModeAuto && turnOpts.OnPermission != nil {
+			reqCopy := req
+			p.turnMu.Lock()
+			turnCtx := p.turnCtx
+			if turnCtx == nil {
+				turnCtx = context.Background()
+			}
+			pCtx, pCancel := context.WithCancel(turnCtx)
+			key := strings.TrimSpace(string(rawID))
+			entry := &activePermEntry{cancel: pCancel}
+			if p.activePerms == nil {
+				p.activePerms = make(map[string]*activePermEntry)
+			}
+			if prev, ok := p.activePerms[key]; ok {
+				prev.cancel()
+			}
+			p.activePerms[key] = entry
+			p.turnMu.Unlock()
+			askOpts := turnOpts
+			askOpts.PermissionMode = config.PermissionModeAsk
+			resp := ResolveApprovalDecision(pCtx, askOpts, reqCopy)
+			pCancel()
+			p.turnMu.Lock()
+			if p.activePerms[key] == entry {
+				delete(p.activePerms, key)
+			}
+			p.turnMu.Unlock()
+			return resp
+		}
 		return p.resolvePermission(strings.TrimSpace(string(rawID)), req)
 	}
 	switch msg.Method {

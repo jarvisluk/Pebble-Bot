@@ -26,20 +26,17 @@ func TestSecretsHTTPAndAuthBoundaries(t *testing.T) {
 	defer h.Close()
 	s := NewHTTPServer(h, config.HTTPConfig{Host: "127.0.0.1", APIToken: "admin-tok"})
 	defer s.Shutdown(t.Context())
-	mux, cuToken, req := s.srv.Handler, h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops", Role: "computer_use", DeviceID: "local"}), httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/bots/ops/secrets", bytes.NewBufferString(`{"label":"Bad ref","delivery":"secretRef"}`))
-	req.Header.Set("Authorization", "Bearer "+cuToken)
-	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, req)
-	tbLazyF(t, w.Code != http.StatusBadRequest, "expected computer_use delivery=secretRef rejected with 400, got %d: %s", func() []any { return []any{w.Code, w.Body.String()} })
+	mux, cuToken := s.srv.Handler, h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops", Role: "computer_use", DeviceID: "local"})
 	reqCh := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/bots/ops/secrets", bytes.NewBufferString(`{"label":"Portal Login","preset":"website_login","url":"https://portal.example.com/login"}`))
+		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/bots/ops/secrets", bytes.NewBufferString(`{"label":"Portal Login","delivery":"secretRef","preset":"website_login","url":"https://portal.example.com/login"}`))
 		r.Header.Set("Authorization", "Bearer "+cuToken)
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, r)
 		reqCh <- rec
 	}()
 	var secID string
+	var gotDelivery string
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
 		r := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/secrets?botId=ops", nil)
@@ -51,11 +48,13 @@ func TestSecretsHTTPAndAuthBoundaries(t *testing.T) {
 		}
 		if json.Unmarshal(rec.Body.Bytes(), &body) == nil && len(body.Items) == 1 {
 			secID = body.Items[0].ID
+			gotDelivery = body.Items[0].Delivery
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
 	tbFailNowIf(t, secID == "", "expected pending secret via GET /api/secrets")
+	tbLazyF(t, gotDelivery != hub.SecretDeliveryFile, "expected computer_use delivery=secretRef coerced to file, got %q", func() []any { return []any{gotDelivery} })
 	rForbidden := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/secrets/"+secID+"/respond", bytes.NewBufferString(`{"action":"submit","value":"injected"}`))
 	rForbidden.Header.Set("Authorization", "Bearer "+cuToken)
 	wForbidden := httptest.NewRecorder()

@@ -4,12 +4,16 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"github.com/coder/websocket"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -636,5 +640,211 @@ func TestInspectSessionsReadOnly(t *testing.T) {
 		if _, err := os.Stat(p); err != nil {
 			t.Fatalf("InspectSessions unexpectedly removed %s: %v", p, err)
 		}
+	}
+}
+
+type fakeCDPMethodCall struct {
+	Method string
+	Params map[string]any
+}
+
+func startFakeCDPServer(t *testing.T, targetURL string) (*httptest.Server, func() []fakeCDPMethodCall) {
+	t.Helper()
+	var mu sync.Mutex
+	var calls []fakeCDPMethodCall
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		wsBase := "ws" + strings.TrimPrefix(srv.URL, "http")
+		switch r.URL.Path {
+		case "/json/version":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(VersionInfo{
+				Browser:              "FakeChrome/1.0",
+				WebSocketDebuggerURL: wsBase + "/devtools/browser/1",
+			})
+		case "/json/list":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode([]TargetInfo{{
+				ID:                   "page-1",
+				Type:                 "page",
+				Title:                "Fake Page",
+				URL:                  targetURL,
+				WebSocketDebuggerURL: wsBase + "/devtools/page/page-1",
+			}})
+		case "/devtools/browser/1", "/devtools/page/page-1":
+			conn, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.CloseNow()
+			for {
+				_, data, err := conn.Read(r.Context())
+				if err != nil {
+					return
+				}
+				var req struct {
+					ID     int64          `json:"id"`
+					Method string         `json:"method"`
+					Params map[string]any `json:"params"`
+				}
+				if json.Unmarshal(data, &req) != nil {
+					continue
+				}
+				mu.Lock()
+				calls = append(calls, fakeCDPMethodCall{Method: req.Method, Params: req.Params})
+				mu.Unlock()
+				resp, _ := json.Marshal(map[string]any{"id": req.ID, "result": map[string]any{}})
+				if err := conn.Write(r.Context(), websocket.MessageText, resp); err != nil {
+					return
+				}
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv, func() []fakeCDPMethodCall {
+		mu.Lock()
+		defer mu.Unlock()
+		out := make([]fakeCDPMethodCall, len(calls))
+		copy(out, calls)
+		return out
+	}
+}
+
+func TestEnsureSessionPromotesHeadlessToHeadedOnSameURL(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX process lifecycle test requires non-Windows OS")
+	}
+	stateDir := t.TempDir()
+	headlessSrv, headlessCalls := startFakeCDPServer(t, "https://example.com/login")
+	headedSrv, headedCalls := startFakeCDPServer(t, "about:blank")
+
+	headlessWS := "ws" + strings.TrimPrefix(headlessSrv.URL, "http") + "/devtools/browser/1"
+	headedWS := "ws" + strings.TrimPrefix(headedSrv.URL, "http") + "/devtools/browser/1"
+	oldPID, oldDone := spawnDetachedSleep(t)
+
+	writeRawSessionFile(t, stateDir, &SessionState{
+		Session:   "promo-sess",
+		PID:       oldPID,
+		Owned:     true,
+		Headed:    false,
+		HTTPBase:  headlessSrv.URL,
+		WSURL:     headlessWS,
+		TargetID:  "page-1",
+		UpdatedAt: time.Now().UnixMilli(),
+	})
+
+	origLaunch := launchManagedBrowserFn
+	t.Cleanup(func() { launchManagedBrowserFn = origLaunch })
+	var launchedOpts Options
+	launchManagedBrowserFn = func(_ context.Context, opts Options) (*SessionState, error) {
+		launchedOpts = opts
+		return &SessionState{
+			Session:   opts.Session,
+			PID:       os.Getpid(),
+			Owned:     true,
+			Headed:    opts.Headed,
+			HTTPBase:  headedSrv.URL,
+			WSURL:     headedWS,
+			UpdatedAt: time.Now().UnixMilli(),
+		}, nil
+	}
+
+	st, cli, err := EnsureSession(context.Background(), Options{Session: "promo-sess", StateDir: stateDir, Headed: true}, false)
+	if err != nil {
+		t.Fatalf("EnsureSession headed promotion failed: %v", err)
+	}
+	defer cli.Close()
+
+	select {
+	case <-oldDone:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("expected old headless process %d to be terminated on headed promotion", oldPID)
+	}
+
+	if !launchedOpts.Headed || !st.Headed || st.HTTPBase != headedSrv.URL {
+		t.Fatalf("expected headed relaunch, launchedOpts=%+v st=%+v", launchedOpts, st)
+	}
+	var sawClose bool
+	for _, c := range headlessCalls() {
+		if c.Method == "Browser.close" {
+			sawClose = true
+		}
+	}
+	if !sawClose {
+		t.Fatalf("expected Browser.close on old headless session, got calls=%+v", headlessCalls())
+	}
+	var navURL string
+	for _, c := range headedCalls() {
+		if c.Method == "Page.navigate" {
+			if u, ok := c.Params["url"].(string); ok {
+				navURL = u
+			}
+		}
+	}
+	if navURL != "https://example.com/login" {
+		t.Fatalf("expected Page.navigate to https://example.com/login, got %q (calls=%+v)", navURL, headedCalls())
+	}
+	saved, err := LoadSessionState(stateDir, "promo-sess")
+	if err != nil || saved == nil || !saved.Headed || saved.HTTPBase != headedSrv.URL {
+		t.Fatalf("expected saved headed state, got %+v err=%v", saved, err)
+	}
+}
+
+func TestEnsureSessionAutoConnectSwitchesFromOwnedSession(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX process lifecycle test requires non-Windows OS")
+	}
+	stateDir := t.TempDir()
+	headlessSrv, headlessCalls := startFakeCDPServer(t, "https://example.com/app")
+	extSrv, _ := startFakeCDPServer(t, "https://example.com/logged-in")
+
+	headlessWS := "ws" + strings.TrimPrefix(headlessSrv.URL, "http") + "/devtools/browser/1"
+	oldPID, oldDone := spawnDetachedSleep(t)
+	writeRawSessionFile(t, stateDir, &SessionState{
+		Session:   "auto-sess",
+		PID:       oldPID,
+		Owned:     true,
+		Headed:    false,
+		HTTPBase:  headlessSrv.URL,
+		WSURL:     headlessWS,
+		TargetID:  "page-1",
+		UpdatedAt: time.Now().UnixMilli(),
+	})
+
+	origDiscover := discoverRunningCDPFn
+	t.Cleanup(func() { discoverRunningCDPFn = origDiscover })
+	discoverRunningCDPFn = func(_ context.Context) (string, error) {
+		return extSrv.URL, nil
+	}
+
+	st, cli, err := EnsureSession(context.Background(), Options{Session: "auto-sess", StateDir: stateDir, AutoConnect: true}, false)
+	if err != nil {
+		t.Fatalf("EnsureSession auto-connect switch failed: %v", err)
+	}
+	defer cli.Close()
+
+	select {
+	case <-oldDone:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("expected old owned headless process %d to be terminated on auto-connect switch", oldPID)
+	}
+
+	if st.Owned || st.HTTPBase != extSrv.URL {
+		t.Fatalf("expected unowned external CDP session %s, got %+v", extSrv.URL, st)
+	}
+	var sawClose bool
+	for _, c := range headlessCalls() {
+		if c.Method == "Browser.close" {
+			sawClose = true
+		}
+	}
+	if !sawClose {
+		t.Fatalf("expected Browser.close on old owned headless session, got calls=%+v", headlessCalls())
+	}
+	saved, err := LoadSessionState(stateDir, "auto-sess")
+	if err != nil || saved == nil || saved.Owned || saved.HTTPBase != extSrv.URL {
+		t.Fatalf("expected saved unowned external state, got %+v err=%v", saved, err)
 	}
 }

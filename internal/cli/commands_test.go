@@ -605,13 +605,13 @@ func TestCLIStageAsyncTakeoverContextDiscoveryAndComputerUseAllowlist(t *testing
 		t.Fatalf("expected computer_use worker without PEBBLE_API_TOKEN to fail auth rather than inheriting workspace token")
 	}
 	t.Setenv("PEBBLE_API_TOKEN", "tok-ctx")
-	allowedCases := [][]string{{"node", "exec", "--command", "uname"}, {"node", "file", "--op", "read", "--path", "~/a.txt"}, {"desktop", "takeover", "--reason", "scan QR"}}
+	allowedCases := [][]string{{"node", "exec", "--command", "uname"}, {"node", "file", "--op", "read", "--path", "~/a.txt"}, {"desktop", "takeover", "--reason", "scan QR"}, {"card", "send", "--title", "confirm"}}
 	for _, tc := range allowedCases {
 		if _, errOut, code := runIn(ws, tc...); code != 0 {
 			t.Fatalf("expected computer_use to allow %v, got code=%d err=%s", tc, code, errOut)
 		}
 	}
-	blockedCases := [][]string{{"bot", "list"}, {"bot", "get"}, {"bot", "message", "--id", "worker", "--message", "hi"}, {"bot", "send", "--text", "hi"}, {"stage", "open", "--kind", "files"}, {"card", "send", "--title", "blocked"}, {"settings", "get"}, {"settings", "models"}, {"session", "list"}, {"session", "recall"}, {"session", "rotate"}, {"session", "search", "foo"}, {"cache", "list"}, {"cache", "probe", "--harness", "claude"}, {"routine", "list"}, {"routine", "run", "--id", "r1"}, {"task", "list"}, {"task", "spawn", "--prompt", "hi"}, {"task", "approve", "--id", "apr_1", "--decision", "allow_once"}, {"memory", "search", "--query", "foo"}, {"memory", "get", "--id", "mem_1"}, {"memory", "status"}, {"node", "list"}, {"desktop", "targets"}, {"desktop", "focus"}, {"desktop", "task", "--goal", "open Safari"}, {"desktop", "setup", "--node", "local"}, {"desktop", "power", "--action", "wake"}, {"update", "check"}}
+	blockedCases := [][]string{{"bot", "list"}, {"bot", "get"}, {"bot", "message", "--id", "worker", "--message", "hi"}, {"bot", "send", "--text", "hi"}, {"stage", "open", "--kind", "files"}, {"settings", "get"}, {"settings", "models"}, {"session", "list"}, {"session", "recall"}, {"session", "rotate"}, {"session", "search", "foo"}, {"cache", "list"}, {"cache", "probe", "--harness", "claude"}, {"routine", "list"}, {"routine", "run", "--id", "r1"}, {"task", "list"}, {"task", "spawn", "--prompt", "hi"}, {"task", "approve", "--id", "apr_1", "--decision", "allow_once"}, {"memory", "search", "--query", "foo"}, {"memory", "get", "--id", "mem_1"}, {"memory", "status"}, {"node", "list"}, {"desktop", "targets"}, {"desktop", "focus"}, {"desktop", "task", "--goal", "open Safari"}, {"desktop", "setup", "--node", "local"}, {"desktop", "power", "--action", "wake"}, {"update", "check"}}
 	for _, tc := range blockedCases {
 		if _, _, code := runIn(ws, tc...); code == 0 {
 			t.Fatalf("expected computer_use role to block %v", tc)

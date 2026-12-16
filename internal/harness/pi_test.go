@@ -853,3 +853,46 @@ func TestResolveLocalModelIDAndPiCrossNodeAlias(t *testing.T) {
 		t.Fatalf("resolveLocalModel with thinking = %q, want magpie/auto/deepseek-v4.1-flash:high", got)
 	}
 }
+func TestPiCancelledPermissionSendsCancelledTrue(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	dir := t.TempDir()
+	inLog, fakePi := filepath.Join(dir, "pi-cancel.log"), filepath.Join(dir, "fake-pi-cancel")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "` + inLog + `"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"type":"get_state"'*)
+      printf '{"type":"response","id":"%s","command":"get_state","success":true,"data":{"sessionId":"pi-cancel-1"}}\n' "$id"
+      ;;
+    *'"type":"get_commands"'*)
+      printf '{"type":"response","id":"%s","command":"get_commands","success":true,"data":{"commands":[]}}\n' "$id"
+      ;;
+    *'"type":"prompt"'*)
+      printf '{"type":"response","id":"%s","command":"prompt","success":true}\n' "$id"
+      printf '%s\n' '{"type":"extension_ui_request","id":"perm-c1","method":"select","title":"__pebble_perm__:{\"toolName\":\"bash\",\"toolCallId\":\"tc1\",\"input\":{\"command\":\"ls\"}}","options":["allow_once","allow_always","reject"]}'
+      ;;
+    *'"type":"extension_ui_response"'*)
+      printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"done-after-cancel"}]}}\n'
+      printf '{"type":"agent_settled"}\n'
+      ;;
+  esac
+done
+`
+	tbMust(t, os.WriteFile(fakePi, []byte(script), 0o755))
+	h := &PiHarness{binary: fakePi}
+	defer h.Close()
+	res, err := h.RunTurn(context.Background(), RunOptions{
+		Bot: config.BotConfig{ID: "pi-cancel", Workspace: dir, PermissionMode: config.PermissionModeAsk},
+		Prompt: "run",
+		OnPermission: func(_ context.Context, _ PermissionRequest) (PermissionResponse, error) {
+			return PermissionResponse{Decision: "cancelled", Reason: "card interrupted"}, nil
+		},
+	})
+	tbFailIf(t, err != nil || res.Text != "done-after-cancel", "RunTurn failed: res=%+v err=%v", res, err)
+	raw, _ := os.ReadFile(inLog)
+	tbFailIf(t, !strings.Contains(string(raw), `"cancelled":true`), "expected cancelled:true extension_ui_response, got:\n%s", raw)
+	tbFailIf(t, strings.Contains(string(raw), `"reject:`), "cancelled permission must not send reject: response, got:\n%s", raw)
+}
+

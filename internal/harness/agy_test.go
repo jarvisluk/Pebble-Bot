@@ -312,11 +312,13 @@ done
 	h := NewAgyHarness()
 	h.binary = fakeAgy
 	defer h.Close()
-	if _, err := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "dev", Workspace: ws, PermissionMode: "edit"}, Prompt: "hi"}); err == nil || !strings.Contains(err.Error(), "ask permission mode") {
-		t.Fatalf("expected legacy stream-json fallback to reject edit/ask mode fail-closed, got err=%v", err)
+	editRes, err := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "dev", Workspace: ws, PermissionMode: "edit"}, Prompt: "hi"})
+	if err != nil {
+		t.Fatalf("expected legacy stream-json fallback to degrade edit/ask mode safely without hard-aborting, got err=%v", err)
 	}
-	if raw, _ := os.ReadFile(argsLog); strings.Contains(string(raw), "--mode auto") {
-		t.Fatalf("legacy stream-json must never map ask/edit to --mode auto, got:\n%s", raw)
+	tbFailIf(t, editRes.Text != "fallback ok", "unexpected edit fallback result: %+v", editRes)
+	if raw, _ := os.ReadFile(argsLog); strings.Contains(string(raw), "--mode auto") || strings.Contains(string(raw), "--dangerously-skip-permissions") {
+		t.Fatalf("legacy stream-json must never map ask/edit to --mode auto or bypass, got:\n%s", raw)
 	}
 	res := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "dev", Workspace: ws, PermissionMode: config.PermissionModePlan}, Prompt: "hi"}))(t, "fallback plan RunTurn failed: %v")
 	tbFailIf(t, res.Text != "fallback ok" || res.SessionID != "fallback-1", "unexpected fallback result: %+v", res)
@@ -475,7 +477,7 @@ func TestAgyStreamPermissionModeMappingAndPoolKeys(t *testing.T) {
 		mode, want string
 		wantErr    bool
 	}{
-		{mode: "", want: "--dangerously-skip-permissions"}, {mode: config.PermissionModeAuto, want: "--dangerously-skip-permissions"}, {mode: config.PermissionModePlan, want: "--mode plan"}, {mode: config.PermissionModeAsk, wantErr: true}, {mode: "edit", wantErr: true},
+		{mode: "", want: "--dangerously-skip-permissions"}, {mode: config.PermissionModeAuto, want: "--dangerously-skip-permissions"}, {mode: config.PermissionModePlan, want: "--mode plan"}, {mode: config.PermissionModeAsk, want: "--mode plan"}, {mode: "edit", want: "--mode plan"},
 	} {
 		args, err := agyStreamModeArgs(tc.mode)
 		if tc.wantErr {

@@ -633,6 +633,19 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 		taskEnv = map[string]string{"AGENT_BROWSER_SESSION": browserSession}
 		if isLocalTarget {
 			h.trackBrowserSession(browserSession)
+			if spec.IsVirtualSlot() && h.localDeskPool != nil {
+				if eng, err := h.localDeskPool.ForSlot(spec.VirtualSlot); err == nil {
+					releaseEngineLease = eng.AcquireTaskLease()
+					_ = eng.PrepareForTask(ctx)
+					if envs := eng.Env(); len(envs) > 0 {
+						for _, kv := range envs {
+							if k, v, ok := strings.Cut(kv, "="); ok {
+								taskEnv[k] = v
+							}
+						}
+					}
+				}
+			}
 		}
 	} else {
 		if lockKey = desktop.CanonicalTarget(target, selfHostID); !isLocalTarget {
@@ -649,16 +662,28 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 		if req.TimeoutSec > 0 {
 			waitCtx, cancelWait = context.WithTimeout(ctx, time.Duration(req.TimeoutSec)*time.Second)
 		}
+		wrapLocalBusyErr := func(err error) error {
+			if err == nil || errors.Is(err, context.Canceled) {
+				return err
+			}
+			if isLocalTarget && !spec.IsVirtualSlot() {
+				if h.localDeskPool != nil && h.localDeskPool.VirtualSupported() {
+					return fmt.Errorf("local physical desktop is busy (%w); retry on an isolated virtual:<slot> display (e.g. target=\"virtual:%s\"), use mode=\"browser\" for web tasks, or call send_card(kind='choice') to let the user choose", err, botID)
+				}
+				return fmt.Errorf("local physical desktop is busy (%w); use mode=\"browser\" for web tasks or call send_card(kind='choice') to ask the user when to proceed", err)
+			}
+			return err
+		}
 		waitHumanYield := func() error {
 			if h.desktop == nil {
 				return nil
 			}
 			if err := h.desktop.WaitHumanYield(waitCtx, coordTarget); err != nil {
-				return err
+				return wrapLocalBusyErr(err)
 			}
 			if coordTarget != target {
 				if err := h.desktop.WaitHumanYield(waitCtx, target); err != nil {
-					return err
+					return wrapLocalBusyErr(err)
 				}
 			}
 			return nil
@@ -675,7 +700,7 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 					if cancelWait != nil {
 						cancelWait()
 					}
-					return nil, err
+					return nil, wrapLocalBusyErr(err)
 				}
 				if err := waitHumanYield(); err != nil {
 					if cancelWait != nil {
@@ -742,7 +767,12 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 		if app := strings.TrimSpace(req.App); app != "" {
 			lines = append(lines, fmt.Sprintf("Target app: %s", app))
 		}
-		lines = append(lines, "Tools & Rules:", "- Complete this web/browser task using `pebble browser` (locally or via `node_exec` on remote targets). Keep `--session $AGENT_BROWSER_SESSION` if invoking inside a shared-server harness.", "- Prefer headless `pebble browser` for background/read-only work, or `pebble browser --auto-connect --pin-tab` when reusing existing logged-in Chromium tabs without stealing focus.", "- Save tokens: prefer compact interactive snapshots (`pebble browser snapshot -i -c`) and targeted text extraction (`pebble browser get text|url|title`) over raw HTML dumps or unnecessary screenshots.", "- For website username/password or 2FA/OTP codes, immediately call `request_secret(preset='website_login'|'otp', url=..., fields=[...])` (delivery='file' only) without asking in text first, read the 0600 temp file without printing its contents, and run `pebble secret revoke <secretId>` when done. If the user chooses 'Remote desktop' (`status='takeover_requested'`), escalate to `request_takeover` or report that clearly for visible desktop takeover.", "- For user confirmation or a choice (such as confirming a submission, selecting an account, or deciding how to proceed), call `send_card(kind='confirm'|'choice', ...)` directly and immediately end this turn so the card reaches the user right away and your worker automatically resumes when the user clicks (without waiting on the parent Coordinator).", "- Do not lock or disturb the user's visible desktop. Only escalate to a visible `desktop` task / `request_takeover` for visual/hardware steps that cannot be entered via `request_secret` (QR code, CAPTCHA, Passkey/biometrics, payment confirmation) or when `request_secret` returns `takeover_requested`.", "- Never call `desktop_task` recursively. Only `node_exec`, `node_file`, `request_takeover`, `request_secret`, and `send_card` are permitted in this worker.", "- Your final summary is returned to the parent Coordinator (and surfaced directly if the Coordinator is busy). Return a concise factual summary of what was found or done; if blocked by something outside browser scope (network, TLS, service config, permissions), report exact evidence and actionable next steps rather than closing with a passive refusal.", "", "Goal:", goal)
+		if spec.IsVirtualSlot() {
+			if did := strings.TrimSpace(taskEnv[desktop.EnvVirtualDisplayID]); did != "" {
+				lines = append(lines, fmt.Sprintf("Virtual display: id=%s bounds=%s (isolated from the user's physical display)", did, taskEnv[desktop.EnvVirtualDisplayBounds]))
+			}
+		}
+		lines = append(lines, "Tools & Rules:", "- Complete this web/browser task using `pebble browser` (locally or via `node_exec` on remote targets). Keep `--session $AGENT_BROWSER_SESSION` if invoking inside a shared-server harness.", "- Prefer headless `pebble browser` for background/read-only work, or `pebble browser --auto-connect --pin-tab` when reusing existing logged-in Chromium tabs without stealing focus; use `pebble browser --headed` whenever a visible window is needed for login or takeover.", "- Save tokens: prefer compact interactive snapshots (`pebble browser snapshot -i -c`) and targeted text extraction (`pebble browser get text|url|title`) over raw HTML dumps or unnecessary screenshots.", "- For website username/password or 2FA/OTP codes, immediately call `request_secret(preset='website_login'|'otp', url=..., fields=[...])` (delivery='file' only) without asking in text first, read the 0600 temp file without printing its contents, and run `pebble secret revoke <secretId>` when done.", "- Whenever `request_secret` returns `status='takeover_requested'` or you hit any visual/hardware blocker (QR code, CAPTCHA, Passkey/biometrics, payment confirmation, or visible login), open a visible browser (`pebble browser --headed` or `pebble browser --auto-connect --pin-tab`) on the target page, call `request_takeover(reason=...)`, and immediately stop calling tools and end this turn so the task stays paused in `waiting_takeover` and automatically resumes once the user clicks 'Done & Resume AI'.", "- For user confirmation or a choice (such as confirming a submission, selecting an account, or deciding how to proceed), call `send_card(kind='confirm'|'choice', ...)` directly and immediately end this turn so the card reaches the user right away and your worker automatically resumes when the user clicks (without waiting on the parent Coordinator).", "- Never call `desktop_task` recursively. Only `node_exec`, `node_file`, `request_takeover`, `request_secret`, and `send_card` are permitted in this worker.", "- Your final summary is returned to the parent Coordinator (and surfaced directly if the Coordinator is busy). Return a concise factual summary of what was found or done; if blocked by something outside browser scope (network, TLS, service config, permissions), report exact evidence and actionable next steps rather than closing with a passive refusal.", "", "Goal:", goal)
 	} else {
 		lines = append(lines, "[Computer Use Worker · Desktop]", fmt.Sprintf("Target desktop: %s", target))
 		if app := strings.TrimSpace(req.App); app != "" {
@@ -809,6 +839,26 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 	}
 	finished, waitErr := h.WaitTask(ctx, task.ID)
 	if waitErr != nil {
+		if cur, gErr := h.GetTask(task.ID); gErr == nil && cur != nil && isTaskWaitingForUserStatus(cur.Status) {
+			handedOff = true
+			taskID, workdir := task.ID, cuWorkdir
+			if watchAsync := func() {
+				if doneTask, wErr := h.WaitTask(h.TurnContext(), taskID); wErr != nil || !state.IsTaskTerminalStatus(doneTask.Status) {
+					return
+				}
+				releaseDesktopResources(taskID)
+				h.cleanupDesktopWorkdir(taskID, workdir)
+			}; !h.GoBackground(watchAsync) {
+				go watchAsync()
+			}
+			msg := fmt.Sprintf("Desktop task %s is paused in %s awaiting user action; keeping the prompt active so it can resume automatically.", cur.ID, cur.Status)
+			text := strings.TrimSpace(cur.Output)
+			if text == "" {
+				text = msg
+			}
+			turnRes := &harness.TurnResult{BotID: botID, SessionID: cur.RuntimeSessionID, Provider: cur.Harness, Model: cur.Model, Text: text, Tools: cur.Tools, DurationMs: cur.DurationMs, Usage: harness.Usage{CostUSD: cur.CostUSD, InputTokens: cur.InputTokens, OutputTokens: cur.OutputTokens}}
+			return &DesktopTaskResult{Async: false, TaskID: cur.ID, Status: cur.Status, Target: target, Mode: mode, Message: msg, Task: cur, Turn: turnRes}, nil
+		}
 		_, _ = h.CancelTask(task.ID)
 		turnRes := &harness.TurnResult{BotID: botID, Provider: task.Harness, Model: task.Model}
 		return &DesktopTaskResult{Async: false, TaskID: task.ID, Status: state.TaskStatusCancelled, Target: target, Mode: mode, Turn: turnRes}, waitErr
@@ -824,18 +874,27 @@ func (h *Hub) RunDesktopTaskResult(ctx context.Context, req DesktopTaskRequest) 
 		return out, nil
 	}
 }
+func isTaskWaitingForUserStatus(status string) bool {
+	switch status {
+	case state.TaskStatusWaitingTakeover, state.TaskStatusWaitingQuestion, state.TaskStatusWaitingSecret, state.TaskStatusWaitingApproval:
+		return true
+	default:
+		return false
+	}
+}
 func (h *Hub) desktopTaskBusyError(target, coordTarget, holder string) error {
+	const busyHint = `; recovery: use mode="browser" for isolated web work, target an isolated virtual:<slot> display, or call send_card(kind='choice') to let the user choose`
 	if h != nil && h.desktop != nil {
 		for _, item := range h.desktop.ListTakeovers() {
 			if item.Target == coordTarget || desktop.NormalizeTarget(item.Target) == coordTarget || item.Target == target {
 				if item.TaskID != "" {
-					return fmt.Errorf("%w (%s, held by bot %q; waiting for human takeover on task %s — resolve or cancel it first)", ErrDesktopTaskBusy, target, holder, item.TaskID)
+					return fmt.Errorf("%w (%s, held by bot %q; waiting for human takeover on task %s — resolve or cancel it first%s)", ErrDesktopTaskBusy, target, holder, item.TaskID, busyHint)
 				}
-				return fmt.Errorf("%w (%s, held by bot %q; waiting for human takeover — resolve it first)", ErrDesktopTaskBusy, target, holder)
+				return fmt.Errorf("%w (%s, held by bot %q; waiting for human takeover — resolve it first%s)", ErrDesktopTaskBusy, target, holder, busyHint)
 			}
 		}
 	}
-	return fmt.Errorf("%w (%s, held by bot %q)", ErrDesktopTaskBusy, target, holder)
+	return fmt.Errorf("%w (%s, held by bot %q%s)", ErrDesktopTaskBusy, target, holder, busyHint)
 }
 func (h *Hub) attachRecoveredDesktopLease(task state.BotTask, req *TaskSpawnRequest) {
 	if h == nil || req == nil || task.Kind != state.TaskKindDesktop {

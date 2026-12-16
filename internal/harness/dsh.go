@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -37,6 +38,15 @@ type dshUpdateQueue struct {
 
 func newDshUpdateQueue() *dshUpdateQueue {
 	return &dshUpdateQueue{notify: make(chan struct{}, 1)}
+}
+func (q *dshUpdateQueue) signal() {
+	if q == nil {
+		return
+	}
+	select {
+	case q.notify <- struct{}{}:
+	default:
+	}
 }
 func (q *dshUpdateQueue) push(u acpSessionUpdate) {
 	q.mu.Lock()
@@ -82,6 +92,7 @@ type dshSession struct {
 	appliedOptions map[string]string
 	bypassSession  bool
 	turnLock       chan struct{}
+	activeReqs     atomic.Int32
 }
 
 func newDshSession(workspace string) *dshSession {
@@ -407,11 +418,18 @@ func (h *DshHarness) answerPermission(c *dshConn, msg rpcMessage) {
 	sessID, req, acpOpts := buildACPPermissionRequest(msg.Params)
 	c.mu.Lock()
 	s := c.open[sessID]
+	q := c.subs[sessID]
 	c.mu.Unlock()
 	var resp PermissionResponse
 	if s == nil {
 		resp = PermissionResponse{Decision: "reject"}
 	} else {
+		s.activeReqs.Add(1)
+		q.signal()
+		defer func() {
+			s.activeReqs.Add(-1)
+			q.signal()
+		}()
 		resp = s.resolvePermission(strings.TrimSpace(string(rawID)), req)
 	}
 	sendACPPermissionResult(c.proc, rawID, buildACPPermissionOutcome(resp, acpOpts))
@@ -421,6 +439,7 @@ func (h *DshHarness) answerQuestion(c *dshConn, msg rpcMessage) {
 	sessID, req, isElicitation := buildACPQuestionRequest(msg.Method, msg.Params)
 	c.mu.Lock()
 	s := c.open[sessID]
+	q := c.subs[sessID]
 	c.mu.Unlock()
 	var (
 		resp QuestionResponse
@@ -429,6 +448,12 @@ func (h *DshHarness) answerQuestion(c *dshConn, msg rpcMessage) {
 	if s == nil {
 		resp = QuestionResponse{Cancelled: true}
 	} else {
+		s.activeReqs.Add(1)
+		q.signal()
+		defer func() {
+			s.activeReqs.Add(-1)
+			q.signal()
+		}()
 		resp, err = s.resolveQuestion(strings.TrimSpace(string(rawID)), req)
 	}
 	sendRPCResult(c.proc, rawID, buildACPQuestionResult(resp, err, isElicitation))
@@ -441,6 +466,7 @@ func (h *DshHarness) answerFSRequest(c *dshConn, msg rpcMessage) {
 	_ = json.Unmarshal(msg.Params, &meta)
 	c.mu.Lock()
 	s := c.open[meta.SessionID]
+	q := c.subs[meta.SessionID]
 	c.mu.Unlock()
 	if s == nil {
 		sendRPCError(c.proc, rawID, -32000, "unknown session")
@@ -451,15 +477,27 @@ func (h *DshHarness) answerFSRequest(c *dshConn, msg rpcMessage) {
 	if workspace == "" {
 		workspace = turnOpts.Bot.Workspace
 	}
+	permMode := EffectivePermissionMode(turnOpts)
+	reqKey := "fs:" + strings.TrimSpace(string(rawID))
+	resolvePerm := func(req PermissionRequest) PermissionResponse {
+		req.ID = reqKey
+		s.activeReqs.Add(1)
+		q.signal()
+		defer func() {
+			s.activeReqs.Add(-1)
+			q.signal()
+		}()
+		return s.resolvePermission(reqKey, req)
+	}
 	if msg.Method == "fs/read_text_file" {
-		if res, code, errMsg := handleACPFSReadTextFile(workspace, turnOpts.ReadOnlyPaths, msg.Params); code != 0 {
+		if res, code, errMsg := handleACPFSReadTextFileWithPerm(workspace, turnOpts.ReadOnlyPaths, permMode, msg.Params, resolvePerm); code != 0 {
 			sendRPCError(c.proc, rawID, code, errMsg)
 		} else {
 			sendRPCResult(c.proc, rawID, res)
 		}
 		return
 	}
-	if res, code, errMsg := handleACPFSWriteTextFile(workspace, hasTurn, EffectivePermissionMode(turnOpts), msg.Params); code != 0 {
+	if res, code, errMsg := handleACPFSWriteTextFileWithPerm(workspace, hasTurn, permMode, msg.Params, resolvePerm); code != 0 {
 		sendRPCError(c.proc, rawID, code, errMsg)
 	} else {
 		sendRPCResult(c.proc, rawID, res)
@@ -731,7 +769,7 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 	s.mu.Unlock()
 	if targetMode := pickACPMode(availModes, mode); mode != config.PermissionModeAuto {
 		if targetMode == "" {
-			if len(availModes) > 0 || isACPBypassMode(curAppliedMode) {
+			if isACPBypassMode(curAppliedMode) {
 				return partial, fmt.Errorf("dsh does not support permission mode %q", mode)
 			}
 		} else if targetMode != curAppliedMode {
@@ -893,7 +931,7 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 	}
 	defer stopSettle()
 	refreshSettle := func() {
-		if canSettle := (!isV2 && len(pendingIDs) == 1) || (isV2 && len(pendingIDs) == 0 && !acc.v2Settled); cancelled || acpSilentSettleGrace <= 0 || !canSettle || !acc.isSettledSilentReply() {
+		if canSettle := (!isV2 && len(pendingIDs) == 1) || (isV2 && len(pendingIDs) == 0 && !acc.v2Settled); cancelled || acpSilentSettleGrace <= 0 || s.activeReqs.Load() > 0 || !canSettle || !acc.isSettledSilentReply() {
 			stopSettle()
 			return
 		}
@@ -932,7 +970,7 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 		case <-settleCh:
 			settleTimer = nil
 			settleCh = nil
-			if canSettle := (!isV2 && len(pendingIDs) == 1) || (isV2 && len(pendingIDs) == 0 && !acc.v2Settled); !cancelled && canSettle && acc.isSettledSilentReply() {
+			if canSettle := (!isV2 && len(pendingIDs) == 1) || (isV2 && len(pendingIDs) == 0 && !acc.v2Settled); !cancelled && s.activeReqs.Load() == 0 && canSettle && acc.isSettledSilentReply() {
 				s.cancelAllPerms()
 				logACPPromptDiagnostic("dsh", "silent_settle", bot.ID, sid, started, acc, c.proc.stderr.String(), "")
 				sendACPCancel(c.proc, sid)

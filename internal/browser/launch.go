@@ -216,9 +216,9 @@ func findDarwinHeadlessExecutable(env browserSearchEnv) (string, error) {
 	// doing so registers com.google.Chrome with LaunchServices and hijacks Dock/Spotlight
 	// launches when normal Chrome is not running.
 	if isExecutableFile(env, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome") {
-		return "", errors.New("refusing to launch system Google Chrome.app in headless mode on macOS because it can hijack the com.google.Chrome LaunchServices singleton; run 'pebble browser install' to install chrome-headless-shell, install Chromium (brew install --cask chromium), or set PEBBLE_BROWSER_EXECUTABLE_PATH")
+		return "", errors.New("cannot launch system Google Chrome.app in headless mode on macOS because it can hijack the com.google.Chrome LaunchServices singleton; retry with '--headed' or '--auto-connect', or ask the user via send_card before running 'pebble browser install' to install chrome-headless-shell (or install Chromium via 'brew install --cask chromium' / set PEBBLE_BROWSER_EXECUTABLE_PATH)")
 	}
-	return "", errors.New("no headless-safe Chromium browser found on macOS; run 'pebble browser install' to install chrome-headless-shell, install Chromium (brew install --cask chromium), or set PEBBLE_BROWSER_EXECUTABLE_PATH")
+	return "", errors.New("no headless-safe Chromium browser found on macOS; retry with '--headed' or '--auto-connect', or ask the user via send_card before running 'pebble browser install' to install chrome-headless-shell (or install Chromium via 'brew install --cask chromium' / set PEBBLE_BROWSER_EXECUTABLE_PATH)")
 }
 
 func findDarwinHeadlessShell(env browserSearchEnv) string {
@@ -693,7 +693,7 @@ func DiscoverRunningCDP(ctx context.Context) (string, error) {
 			return base, nil
 		}
 	}
-	return "", errors.New("no running Chromium CDP endpoint found (start Chrome with --remote-debugging-port=9222 or omit --auto-connect)")
+	return "", errors.New("no running Chromium CDP endpoint found (start Chrome with --remote-debugging-port=9222, or omit --auto-connect to launch a managed --headed browser and use request_secret/request_takeover if login is needed)")
 }
 
 func launchManagedBrowser(ctx context.Context, opts Options) (*SessionState, error) {

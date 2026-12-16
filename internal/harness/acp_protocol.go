@@ -665,6 +665,9 @@ func resolveACPFSPath(workspace, rawPath string) (string, error) {
 	return filepath.Clean(p), nil
 }
 func handleACPFSReadTextFile(workspace string, readOnlyPaths []string, raw json.RawMessage) (map[string]any, int, string) {
+	return handleACPFSReadTextFileWithPerm(workspace, readOnlyPaths, "", raw, nil)
+}
+func handleACPFSReadTextFileWithPerm(workspace string, readOnlyPaths []string, permMode string, raw json.RawMessage, resolvePerm func(PermissionRequest) PermissionResponse) (map[string]any, int, string) {
 	var params struct {
 		Path  string `json:"path"`
 		Line  int    `json:"line"`
@@ -686,8 +689,21 @@ func handleACPFSReadTextFile(workspace string, readOnlyPaths []string, raw json.
 			}
 		}
 	}
-	if !allowed {
-		return nil, -32602, "path outside allowed workspace"
+	if !allowed && permMode != config.PermissionModeAuto {
+		if resolvePerm == nil {
+			return nil, -32602, "path outside allowed workspace"
+		}
+		resp := resolvePerm(PermissionRequest{
+			ToolName: "fs/read_text_file",
+			Kind:     "read",
+			Title:    "Read file outside workspace",
+			Summary:  target,
+			RawInput: map[string]any{"path": target},
+			Options:  StandardPermissionOptions(true),
+		})
+		if resp.Decision != "allow_once" && resp.Decision != "allow_always" {
+			return nil, -32000, cmp.Or(strings.TrimSpace(resp.Reason), "permission denied for path outside allowed workspace")
+		}
 	}
 	info, err := os.Stat(target)
 	if err != nil {
@@ -722,11 +738,11 @@ func handleACPFSReadTextFile(workspace string, readOnlyPaths []string, raw json.
 	return map[string]any{"content": content}, 0, ""
 }
 func handleACPFSWriteTextFile(workspace string, hasTurn bool, permMode string, raw json.RawMessage) (map[string]any, int, string) {
+	return handleACPFSWriteTextFileWithPerm(workspace, hasTurn, permMode, raw, nil)
+}
+func handleACPFSWriteTextFileWithPerm(workspace string, hasTurn bool, permMode string, raw json.RawMessage, resolvePerm func(PermissionRequest) PermissionResponse) (map[string]any, int, string) {
 	if !hasTurn {
 		return nil, -32000, "no active turn"
-	}
-	if permMode == config.PermissionModePlan {
-		return nil, -32000, "file writes are not allowed in plan mode"
 	}
 	var params struct {
 		Path    string `json:"path"`
@@ -739,8 +755,36 @@ func handleACPFSWriteTextFile(workspace string, hasTurn bool, permMode string, r
 	if err != nil {
 		return nil, -32602, err.Error()
 	}
-	if !isPathWithinBase(target, workspace) {
-		return nil, -32602, "path outside allowed workspace"
+	if permMode == config.PermissionModePlan {
+		if resolvePerm == nil {
+			return nil, -32000, "file writes are not allowed in plan mode"
+		}
+		resp := resolvePerm(PermissionRequest{
+			ToolName: "fs/write_text_file",
+			Kind:     "write",
+			Title:    "Write file",
+			Summary:  target,
+			RawInput: map[string]any{"path": target},
+			Options:  StandardPermissionOptions(true),
+		})
+		if resp.Decision != "allow_once" && resp.Decision != "allow_always" {
+			return nil, -32000, cmp.Or(strings.TrimSpace(resp.Reason), "file writes are not allowed in plan mode")
+		}
+	} else if !isPathWithinBase(target, workspace) {
+		if resolvePerm == nil {
+			return nil, -32602, "path outside allowed workspace"
+		}
+		resp := resolvePerm(PermissionRequest{
+			ToolName: "fs/write_text_file",
+			Kind:     "write",
+			Title:    "Write file outside workspace",
+			Summary:  target,
+			RawInput: map[string]any{"path": target},
+			Options:  StandardPermissionOptions(true),
+		})
+		if resp.Decision != "allow_once" && resp.Decision != "allow_always" {
+			return nil, -32000, cmp.Or(strings.TrimSpace(resp.Reason), "permission denied for path outside allowed workspace")
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return nil, -32000, err.Error()
@@ -1810,14 +1854,24 @@ func (c *acpClient) handleServerRequest(msg rpcMessage) {
 		sendRPCResult(c.lineProc, rawID, buildACPQuestionResult(resp, err, isElicitation))
 	case msg.Method == "fs/read_text_file":
 		_, turnOpts := c.turnSnapshot()
-		if res, code, errMsg := handleACPFSReadTextFile(c.workspace, turnOpts.ReadOnlyPaths, msg.Params); code != 0 {
+		reqKey := "fs:" + strings.TrimSpace(string(rawID))
+		resolvePerm := func(req PermissionRequest) PermissionResponse {
+			req.ID = reqKey
+			return c.resolvePermission(reqKey, req)
+		}
+		if res, code, errMsg := handleACPFSReadTextFileWithPerm(c.workspace, turnOpts.ReadOnlyPaths, EffectivePermissionMode(turnOpts), msg.Params, resolvePerm); code != 0 {
 			sendRPCError(c.lineProc, rawID, code, errMsg)
 		} else {
 			sendRPCResult(c.lineProc, rawID, res)
 		}
 	case msg.Method == "fs/write_text_file":
 		hasTurn, turnOpts := c.turnSnapshot()
-		if res, code, errMsg := handleACPFSWriteTextFile(c.workspace, hasTurn, EffectivePermissionMode(turnOpts), msg.Params); code != 0 {
+		reqKey := "fs:" + strings.TrimSpace(string(rawID))
+		resolvePerm := func(req PermissionRequest) PermissionResponse {
+			req.ID = reqKey
+			return c.resolvePermission(reqKey, req)
+		}
+		if res, code, errMsg := handleACPFSWriteTextFileWithPerm(c.workspace, hasTurn, EffectivePermissionMode(turnOpts), msg.Params, resolvePerm); code != 0 {
 			sendRPCError(c.lineProc, rawID, code, errMsg)
 		} else {
 			sendRPCResult(c.lineProc, rawID, res)

@@ -128,7 +128,7 @@ func (h *Hub) BeginTaskTakeover(taskID, coordTarget, botID, botName, reason, app
 		return nil, false
 	}
 	run.mu.Lock()
-	if run.cancelled || run.finishing || (run.kind != state.TaskKindDesktop && run.kind != state.TaskKindWorker) {
+	if run.cancelled || run.finishing || (run.kind != state.TaskKindDesktop && run.kind != state.TaskKindWorker && run.kind != state.TaskKindRoutine) {
 		run.mu.Unlock()
 		return nil, false
 	}
