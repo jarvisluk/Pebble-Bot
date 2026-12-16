@@ -70,6 +70,31 @@ func isPreExpiryWarmEligibleTarget(target cachewindow.Target, resolved cachewind
 	return resolved.Source == cachewindow.TTLSourceResponse1h && resolved.CacheMode == cachewindow.CacheModeExplicit
 }
 
+func sessionMatchesTargetForTTL(sess state.SessionRecord, botHarness string, target cachewindow.Target) bool {
+	if strings.TrimSpace(sess.Harness) == "" || !strings.EqualFold(strings.TrimSpace(sess.Harness), strings.TrimSpace(botHarness)) {
+		return false
+	}
+	sessTarget := cachewindow.NormalizeTarget(sess.Harness, sess.Provider, sess.Model, "")
+	return sessTarget.Key() == target.Key()
+}
+
+func preExpiryWarmSettingsCancelReason(prevSC, nextSC *config.SessionContextConfig, harnessKind string) string {
+	if !nextSC.IsPreExpiryWarmCompact() {
+		return "settings_disabled"
+	}
+	if prevSC == nil {
+		return ""
+	}
+	if prevSC.EffectiveFallbackTTLSec() != nextSC.EffectiveFallbackTTLSec() ||
+		prevSC.EffectiveManualTTLForHarness(harnessKind) != nextSC.EffectiveManualTTLForHarness(harnessKind) {
+		return "settings_ttl_changed"
+	}
+	if prevSC.EffectiveMinRotateTokens() != nextSC.EffectiveMinRotateTokens() {
+		return "settings_min_tokens_changed"
+	}
+	return ""
+}
+
 func isAutoCompactSource(opts SendOptions) bool { return opts.autoCompact }
 func effectiveContextWindowTokens(sc *config.SessionContextConfig, reportedWindow int) int {
 	if sc != nil && sc.HasExplicitContextWindow() {
@@ -190,7 +215,7 @@ func (h *Hub) autoCompactCooldownBlocked(lane *botLane, sessionID, harnessKind s
 	return false
 }
 
-func (h *Hub) enqueueAutoCompactJob(lane *botLane, sessionID, harnessKind string, beforeTokens int, deadline time.Time, requireIdle bool) bool {
+func (h *Hub) enqueueAutoCompactJob(lane *botLane, sessionID, harnessKind string, beforeTokens int, deadline time.Time, requireIdle bool, expectedTurnCount int) bool {
 	if lane == nil || sessionID == "" || harnessKind == "" {
 		return false
 	}
@@ -210,6 +235,7 @@ func (h *Hub) enqueueAutoCompactJob(lane *botLane, sessionID, harnessKind string
 		queuedHarness:           harnessKind,
 		autoCompactBeforeTokens: beforeTokens,
 		autoCompactDeadline:     deadline,
+		autoCompactExpectedTurn: expectedTurnCount,
 		respCh:                  make(chan turnResponse, 1),
 	}
 	lane.enqueueMu.Lock()
@@ -250,7 +276,7 @@ func (h *Hub) maybeEnqueueAutoCompact(lane *botLane, bot config.BotConfig, sc *c
 	if h.autoCompactCooldownBlocked(lane, sessionID, bot.Harness, turnNum, actualContextTokens, h.now()) {
 		return false
 	}
-	return h.enqueueAutoCompactJob(lane, sessionID, bot.Harness, actualContextTokens, time.Time{}, false)
+	return h.enqueueAutoCompactJob(lane, sessionID, bot.Harness, actualContextTokens, time.Time{}, false, 0)
 }
 
 type preExpiryWarmSpec struct {
@@ -459,12 +485,15 @@ func (h *Hub) firePreExpiryWarmCompact(lane *botLane, spec preExpiryWarmSpec, se
 		logSkip("info", "session_changed")
 		return
 	}
-	if strings.TrimSpace(sess.LastCacheTouchAt) == "" {
-		return
-	}
-	touchRaw := sess.LastCacheTouchAt
+	touchRaw := ""
 	if hasBinding && strings.TrimSpace(binding.LastCacheTouchAt) != "" {
-		touchRaw = binding.LastCacheTouchAt
+		touchRaw = strings.TrimSpace(binding.LastCacheTouchAt)
+	}
+	if touchRaw == "" {
+		touchRaw = strings.TrimSpace(sess.LastCacheTouchAt)
+	}
+	if touchRaw == "" {
+		return
 	}
 	lastTouch, ok := parseTimestamp(touchRaw)
 	if !ok {
@@ -475,6 +504,7 @@ func (h *Hub) firePreExpiryWarmCompact(lane *botLane, spec preExpiryWarmSpec, se
 		liveCtxTokens = binding.LastContextTokens
 	}
 	if liveCtxTokens <= 0 || liveCtxTokens < sc.EffectiveMinRotateTokens() {
+		logSkip("info", "below_min_tokens")
 		return
 	}
 	provider := sess.Provider
@@ -486,9 +516,12 @@ func (h *Hub) firePreExpiryWarmCompact(lane *botLane, spec preExpiryWarmSpec, se
 		liveModel = binding.LastModel
 	}
 	liveTarget := cachewindow.NormalizeTarget(bot.Harness, provider, liveModel, bot.Model)
-	sessionTTL := sess.LastCacheTTLSec
-	if hasBinding && binding.LastCacheTTLSec > sessionTTL {
+	sessionTTL := 0
+	if hasBinding && binding.LastCacheTTLSec > 0 {
 		sessionTTL = binding.LastCacheTTLSec
+	}
+	if sessionMatchesTargetForTTL(sess, bot.Harness, liveTarget) && sess.LastCacheTTLSec > sessionTTL {
+		sessionTTL = sess.LastCacheTTLSec
 	}
 	var prof cachewindow.Profile
 	if sp, found, err := h.store.GetCacheWindowProfile(liveTarget.Key()); err == nil && found {
@@ -505,17 +538,31 @@ func (h *Hub) firePreExpiryWarmCompact(lane *botLane, spec preExpiryWarmSpec, se
 		logSkip("info", "non_deterministic_ttl")
 		return
 	}
-	expiresAt := lastTouch.Add(time.Duration(resolved.TTLSec) * time.Second)
+	effectiveTTL := time.Duration(resolved.TTLSec) * time.Second
+	lead := preExpiryWarmLeadWindow(effectiveTTL)
+	expiresAt := lastTouch.Add(effectiveTTL)
+	fireAt := expiresAt.Add(-lead)
 	now := h.now()
 	if !now.Before(expiresAt) {
 		logSkip("warn", "ttl_missed")
+		return
+	}
+	if now.Before(fireAt) {
+		rearmed := h.maybeArmPreExpiryWarmCompact(lane, bot, sc, sess.ID, runtimeID, liveTarget, sess.TurnCount, liveCtxTokens, touchRaw, sessionTTL, spec.sessionGen, false, false, false)
+		h.logCacheDiag("info", "pre_expiry_warm_skipped", map[string]string{
+			"bot":     spec.botID,
+			"session": spec.sessionID,
+			"harness": spec.harness,
+			"reason":  "early_fire_rearmed",
+			"rearmed": strconv.FormatBool(rearmed),
+		})
 		return
 	}
 	if h.autoCompactCooldownBlocked(lane, sess.ID, bot.Harness, sess.TurnCount, liveCtxTokens, now) {
 		logSkip("info", "cooldown")
 		return
 	}
-	if h.enqueueAutoCompactJob(lane, sess.ID, bot.Harness, liveCtxTokens, expiresAt, true) {
+	if h.enqueueAutoCompactJob(lane, sess.ID, bot.Harness, liveCtxTokens, expiresAt, true, sess.TurnCount) {
 		h.logCacheDiag("info", "pre_expiry_warm_fired", map[string]string{
 			"bot":           bot.ID,
 			"session":       sess.ID,

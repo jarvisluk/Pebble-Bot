@@ -500,6 +500,14 @@ func TestCLISessionSearchCacheAndSettingsSessionContext(t *testing.T) {
 	}
 	sc, ok := gotSettings["sessionContext"].(map[string]any)
 	tbFailIf(t, !ok || sc["autoRotate"] != false || sc["recentMessages"] != float64(20) || sc["minRotateTokens"] != float64(30000) || sc["fallbackTtlSec"] != float64(600) || sc["showContextStats"] != true || sc["contextWindowTokens"] != float64(250000) || sc["autoCompactThresholdPct"] != float64(80), "unexpected sessionContext payload: %#v", gotSettings)
+	// Omitting --auto-rotate while setting --pre-expiry-warm-compact=false must not include autoRotate in payload.
+	gotSettings = nil
+	if out, errOut, code := run("settings", "set", "--hub-url", api.URL, "--force", "--pre-expiry-warm-compact=false"); code != 0 || !strings.Contains(out, "sessionContext") {
+		t.Fatalf("settings set --pre-expiry-warm-compact=false failed: code=%d out=%s err=%s", code, out, errOut)
+	}
+	sc2, ok := gotSettings["sessionContext"].(map[string]any)
+	_, hasAutoRotate := sc2["autoRotate"]
+	tbFailIf(t, !ok || hasAutoRotate || sc2["preExpiryWarmCompact"] != false, "expected only preExpiryWarmCompact=false without autoRotate, got %#v", gotSettings)
 }
 func TestCLIStageAsyncTakeoverContextDiscoveryAndComputerUseAllowlist(t *testing.T) {
 	var gotStage, gotCard, gotAsyncMsg, gotTakeover map[string]any

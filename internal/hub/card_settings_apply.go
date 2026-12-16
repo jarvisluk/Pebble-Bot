@@ -52,6 +52,9 @@ func applySessionContextField(sc *config.SessionContextConfig, field string, val
 	case "autoRotate":
 		b := val.(bool)
 		sc.AutoRotate = &b
+	case "preExpiryWarmCompact":
+		b := val.(bool)
+		sc.PreExpiryWarmCompact = &b
 	case "showContextStats":
 		b := val.(bool)
 		sc.ShowContextStats = &b
