@@ -548,6 +548,22 @@ internal fun buildLiveTurnTimeline(liveTurn: LiveTurn): List<LiveTimelineItem> {
     return out
 }
 
+internal fun visibleLiveTimelineItems(
+    items: List<LiveTimelineItem>,
+    expanded: Boolean,
+): List<LiveTimelineItem> {
+    if (expanded || items.isEmpty()) return items
+    val lastIdx = items.lastIndex
+    return buildList(items.size) {
+        items.forEachIndexed { idx, item ->
+            val isProse = item is LiveTimelineItem.Segment && item.kind != "thought"
+            if (isProse || idx == lastIdx) {
+                add(item)
+            }
+        }
+    }
+}
+
 internal fun mergeTaskToolEvent(
     existing: List<BotTaskEvent>,
     taskId: String,

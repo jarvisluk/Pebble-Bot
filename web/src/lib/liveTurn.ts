@@ -873,3 +873,12 @@ export function buildLinearTimeline(liveTurn: LiveTurnState): LinearTimelineItem
 
   return out;
 }
+
+export function visibleLiveTimelineItems(
+  items: LinearTimelineItem[],
+  expanded: boolean
+): LinearTimelineItem[] {
+  if (expanded || items.length === 0) return items;
+  const lastIdx = items.length - 1;
+  return items.filter((item, idx) => item.kind === 'prose' || idx === lastIdx);
+}

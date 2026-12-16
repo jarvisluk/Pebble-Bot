@@ -383,3 +383,20 @@ func buildLiveTimeline(for live: LiveTurn) -> [LiveTimelineItem] {
     }
     return items
 }
+func visibleLiveTimelineItems(from items: [LiveTimelineItem], expanded: Bool) -> [LiveTimelineItem] {
+    guard !expanded, !items.isEmpty else { return items }
+    var visible: [LiveTimelineItem] = []
+    visible.reserveCapacity(items.count)
+    let lastIdx = items.count - 1
+    for (idx, item) in items.enumerated() {
+        switch item {
+        case .prose:
+            visible.append(item)
+        case .thought, .toolBurst:
+            if idx == lastIdx {
+                visible.append(item)
+            }
+        }
+    }
+    return visible
+}

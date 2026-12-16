@@ -8,6 +8,7 @@ import {
   clearLiveTurn,
   hydrateLiveTurnsFromBots,
   mergeLiveTurnFromStatus,
+  visibleLiveTimelineItems,
 } from './liveTurn.ts';
 
 const BOT = 'bot1';
@@ -380,4 +381,30 @@ test('buildLinearTimeline places active tail after ordered items when interimOrd
     ['thought', 'tool_burst', 'prose']
   );
   assert.equal(timeline[2].kind === 'prose' ? timeline[2].isActive : false, true);
+});
+
+test('visibleLiveTimelineItems folds historical thoughts and tool bursts when collapsed', () => {
+  const map = mergeLiveTurnFromStatus({}, BOT, {
+    turnId: 't-fold',
+    startedAt: 1000,
+    segments: [
+      { seq: 1, kind: 'thought', text: 'Thought 1', createdAt: 1001, order: 1 },
+      { seq: 2, kind: 'prose', text: 'Interim reply', createdAt: 1003, order: 3 },
+      { seq: 3, kind: 'thought', text: 'Thought 2', createdAt: 1004, order: 4 },
+    ],
+    steps: [
+      { seq: 1, kind: 'tool', tool: 'read', createdAt: 1002, order: 2 },
+      { seq: 2, kind: 'tool', tool: 'bash', createdAt: 1005, order: 5 },
+    ],
+  });
+  const timeline = buildLinearTimeline(map[BOT]);
+  assert.deepEqual(
+    timeline.map((item) => item.kind),
+    ['thought', 'tool_burst', 'prose', 'thought', 'tool_burst']
+  );
+  assert.deepEqual(
+    visibleLiveTimelineItems(timeline, false).map((item) => item.kind),
+    ['prose', 'tool_burst']
+  );
+  assert.equal(visibleLiveTimelineItems(timeline, true).length, 5);
 });

@@ -91,10 +91,26 @@ struct LiveTurnCardView: View {
         return hub.t("thinking")
     }
 
+    private func isExpanded(for live: LiveTurn) -> Bool {
+        hub.expandedLiveTurnIds.contains(hub.liveTurnExpandKey(botId: botId, turnId: live.turnId))
+    }
+
+    private func toggleExpanded(for live: LiveTurn) {
+        let key = hub.liveTurnExpandKey(botId: botId, turnId: live.turnId)
+        if hub.expandedLiveTurnIds.contains(key) {
+            hub.expandedLiveTurnIds.remove(key)
+        } else {
+            hub.expandedLiveTurnIds.insert(key)
+        }
+    }
+
     var body: some View {
         if let live {
             let label = statusLabel(for: live)
             let timelineItems = buildLiveTimeline(for: live)
+            let expanded = isExpanded(for: live)
+            let visibleItems = visibleLiveTimelineItems(from: timelineItems, expanded: expanded)
+            let canToggle = !timelineItems.isEmpty
             let mood = pebbleMoodFor(
                 tool: (live.lastTool ?? "").isEmpty ? activeTool : live.lastTool,
                 interimKind: live.interimKind,
@@ -106,29 +122,59 @@ struct LiveTurnCardView: View {
                 maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)
             ) {
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 6) {
-                        BotAvatar(id: botId, size: 20, index: avatarIndex, avatar: avatar, color: avatarColor, showBusyDot: false, mood: mood)
-                            .fixedSize()
-                        Text(label)
-                            .font(AppFont.font(.caption, weight: .medium))
-                            .foregroundStyle(p.text2)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        ElapsedTimerLabel(startedDate: live.startedDate, turnId: live.turnId, startedAt: live.startedAt)
+                    if canToggle {
+                        Button {
+                            withAnimation(.easeOut(duration: 0.18)) { toggleExpanded(for: live) }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "chevron.right")
+                                    .font(AppFont.font(.caption, weight: .semibold))
+                                    .foregroundStyle(p.mute)
+                                    .rotationEffect(.degrees(expanded ? 90 : 0))
+                                    .fixedSize()
+                                BotAvatar(id: botId, size: 20, index: avatarIndex, avatar: avatar, color: avatarColor, showBusyDot: false, mood: mood)
+                                    .fixedSize()
+                                Text(label)
+                                    .font(AppFont.font(.caption, weight: .medium))
+                                    .foregroundStyle(p.text2)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                ElapsedTimerLabel(startedDate: live.startedDate, turnId: live.turnId, startedAt: live.startedAt)
+                            }
+                            .padding(.vertical, 2)
+                            .hubCompactPillHitTarget()
+                        }
+                        .buttonStyle(PressStyle())
+                        .sensoryFeedback(.selection, trigger: expanded)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel(label)
+                        .accessibilityHint(hub.t(expanded ? "agentReplyCollapseHint" : "agentReplyExpandHint"))
+                        .accessibilityIdentifier("chat.liveTurn.card")
+                    } else {
+                        HStack(spacing: 6) {
+                            BotAvatar(id: botId, size: 20, index: avatarIndex, avatar: avatar, color: avatarColor, showBusyDot: false, mood: mood)
+                                .fixedSize()
+                            Text(label)
+                                .font(AppFont.font(.caption, weight: .medium))
+                                .foregroundStyle(p.text2)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            ElapsedTimerLabel(startedDate: live.startedDate, turnId: live.turnId, startedAt: live.startedAt)
+                        }
+                        .padding(.vertical, 2)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel(label)
+                        .accessibilityIdentifier("chat.liveTurn.card")
                     }
-                    .padding(.vertical, 2)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel(label)
-                    .accessibilityIdentifier("chat.liveTurn.card")
 
                     if let plan = live.plan, plan.total > 0 {
                         planHeader(plan)
                     }
 
-                    if !timelineItems.isEmpty {
+                    if !visibleItems.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            ForEach(timelineItems) { item in
-                                timelineItemView(item)
+                            ForEach(visibleItems) { item in
+                                timelineItemView(item, expanded: expanded)
                             }
                         }
                     }
@@ -157,7 +203,7 @@ struct LiveTurnCardView: View {
     }
 
     @ViewBuilder
-    private func timelineItemView(_ item: LiveTimelineItem) -> some View {
+    private func timelineItemView(_ item: LiveTimelineItem, expanded: Bool) -> some View {
         switch item {
         case let .thought(_, _, text, isStreaming, _):
             VStack(alignment: .leading, spacing: 4) {
@@ -165,6 +211,8 @@ struct LiveTurnCardView: View {
                     .font(AppFont.font(.secondary))
                     .foregroundStyle(p.text2)
                     .lineSpacing(3)
+                    .lineLimit(expanded ? nil : 3)
+                    .truncationMode(.tail)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if isStreaming {
@@ -180,14 +228,25 @@ struct LiveTurnCardView: View {
             }
 
         case let .toolBurst(_, chips, _, _, isActive):
+            let chipCap = compact ? 3 : 4
+            let overflow = (!expanded && chips.count > chipCap) ? (chips.count - chipCap) : 0
+            let shownChips = overflow > 0 ? Array(chips.prefix(chipCap)) : chips
             FlowLayout(spacing: 6) {
-                ForEach(Array(chips.enumerated()), id: \.offset) { _, chip in
+                ForEach(Array(shownChips.enumerated()), id: \.offset) { _, chip in
                     Text(chip)
                         .font(AppFont.font(.caption, design: .monospaced))
                         .foregroundStyle(p.text2)
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(p.s1, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                if overflow > 0 {
+                    Text("+\(overflow)")
+                        .font(AppFont.font(.caption, design: .monospaced))
+                        .foregroundStyle(p.mute)
+                        .padding(.horizontal, 6)
                         .padding(.vertical, 3)
                         .background(p.s1, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
