@@ -244,3 +244,66 @@ func TestIsClaudeModelTokenBoundaries(t *testing.T) {
 		tbFailIf(t, isClaudeModelToken(m), "expected isClaudeModelToken(%q) = false", m)
 	}
 }
+
+func TestImplicitShortIdleMissFilteringAndLearnedFloor(t *testing.T) {
+	now := time.Date(2026, 12, 17, 1, 0, 0, 0, time.UTC)
+
+	// 1. agy::google::gemini-4-neon-medium (3600s implicit prior -> 300s short-miss filter & learned floor).
+	agyNeon := NormalizeTarget("agy", "google", "gemini-4-neon-medium", "")
+	neonNoisyObs := []Observation{
+		{Source: SourcePassive, SessionID: "s1", IdleSec: 40, Hit: true, ContextTokens: 30000, CacheReadTokens: 25000, ObservedAt: now.Add(-30 * time.Minute)},
+		{Source: SourcePassive, SessionID: "s1", IdleSec: 65, Hit: false, ContextTokens: 30000, ObservedAt: now.Add(-20 * time.Minute)},
+		{Source: SourcePassive, SessionID: "s2", IdleSec: 103, Hit: false, ContextTokens: 30000, ObservedAt: now.Add(-15 * time.Minute)},
+		{Source: SourcePassive, SessionID: "s3", IdleSec: 246, Hit: false, ContextTokens: 30000, ObservedAt: now.Add(-10 * time.Minute)},
+	}
+	neonProf := RecomputeProfileForTarget(agyNeon, neonNoisyObs, now)
+	tbFailIf(t, neonProf.Status == StatusUnsupported, "short-idle implicit misses must not mark neon unsupported: %+v", neonProf)
+	tbFailIf(t, neonProf.UpperBoundSec != 0, "short-idle implicit misses (<300s) must not tighten neon UpperBoundSec: %+v", neonProf)
+	neonRes := ResolveTTL(ResolveTTLInput{Target: agyNeon, Profile: neonProf, FallbackTTLSec: 300})
+	tbFailIf(t, neonRes.TTLSec != 3600 || neonRes.CacheMode != CacheModeImplicit, "expected neon TTL=3600 after filtering short misses, got %+v", neonRes)
+
+	// Real passive misses >= 300s across 2 sessions still tighten UpperBoundSec.
+	neonRealMissObs := append(append([]Observation(nil), neonNoisyObs...),
+		Observation{Source: SourcePassive, SessionID: "s4", IdleSec: 450, Hit: false, ContextTokens: 30000, ObservedAt: now.Add(-5 * time.Minute)},
+		Observation{Source: SourcePassive, SessionID: "s5", IdleSec: 480, Hit: false, ContextTokens: 30000, ObservedAt: now.Add(-2 * time.Minute)},
+	)
+	neonRealProf := RecomputeProfileForTarget(agyNeon, neonRealMissObs, now)
+	tbFailIf(t, neonRealProf.UpperBoundSec != 480, "expected passive misses >=300s to tighten UpperBoundSec to 480, got %+v", neonRealProf)
+
+	// Active probe misses below 300s are NOT filtered.
+	neonProbeObs := []Observation{
+		{Source: SourceProbe, SessionID: "p1", IdleSec: 40, Hit: true, ContextTokens: 30000, CacheReadTokens: 25000, ObservedAt: now.Add(-10 * time.Minute)},
+		{Source: SourceProbe, SessionID: "p1", IdleSec: 120, Hit: false, ContextTokens: 30000, ObservedAt: now.Add(-5 * time.Minute)},
+	}
+	neonProbeProf := RecomputeProfileForTarget(agyNeon, neonProbeObs, now)
+	tbFailIf(t, neonProbeProf.Status != StatusProbed || neonProbeProf.UpperBoundSec != 120, "active probe miss must not be filtered: %+v", neonProbeProf)
+
+	// Polluted historical profile in DB (StatusLearning, EstimatedTTLSec=246) is protected by 300s learned floor in ResolveTTL & DecideRotation.
+	pollutedNeon := Profile{Status: StatusLearning, LowerBoundSec: 180, UpperBoundSec: 260, EstimatedTTLSec: 246}
+	pollutedRes := ResolveTTL(ResolveTTLInput{Target: agyNeon, Profile: pollutedNeon, FallbackTTLSec: 300})
+	tbFailIf(t, pollutedRes.TTLSec != 300 || pollutedRes.Source != TTLSourceLearned, "expected polluted neon learned TTL clamped to 300s, got %+v", pollutedRes)
+	pollutedDec := DecideRotation(RotationInput{Target: agyNeon, Profile: pollutedNeon, IdleSec: 250, CurrentContextTokens: 80000, EstSeedTokens: 15000, MinRotateTokens: 24000, FallbackTTLSec: 300, AutoRotateEnabled: true})
+	tbFailIf(t, pollutedDec.ShouldRotate || pollutedDec.EffectiveTTLSec != 300, "polluted neon profile must not prematurely rotate at 250s: %+v", pollutedDec)
+
+	// 2. agy::google::gemini-4-hydrogen-medium (300s implicit prior -> 150s short-miss filter & learned floor).
+	agyHydrogen := NormalizeTarget("agy", "google", "gemini-4-hydrogen-medium", "")
+	hydroNoisyObs := []Observation{
+		{Source: SourcePassive, SessionID: "h1", IdleSec: 15, Hit: true, ContextTokens: 30000, CacheReadTokens: 25000, ObservedAt: now.Add(-20 * time.Minute)},
+		{Source: SourcePassive, SessionID: "h1", IdleSec: 25, Hit: false, ContextTokens: 30000, ObservedAt: now.Add(-15 * time.Minute)},
+		{Source: SourcePassive, SessionID: "h2", IdleSec: 26, Hit: false, ContextTokens: 30000, ObservedAt: now.Add(-10 * time.Minute)},
+		{Source: SourcePassive, SessionID: "h3", IdleSec: 120, Hit: false, ContextTokens: 30000, ObservedAt: now.Add(-5 * time.Minute)},
+	}
+	hydroProf := RecomputeProfileForTarget(agyHydrogen, hydroNoisyObs, now)
+	tbFailIf(t, hydroProf.UpperBoundSec != 0, "short-idle implicit misses (<150s) must not tighten hydrogen UpperBoundSec: %+v", hydroProf)
+	hydroRes := ResolveTTL(ResolveTTLInput{Target: agyHydrogen, Profile: hydroProf, FallbackTTLSec: 300})
+	tbFailIf(t, hydroRes.TTLSec != 300, "expected hydrogen TTL=300, got %+v", hydroRes)
+
+	pollutedHydro := Profile{Status: StatusLearning, LowerBoundSec: 15, UpperBoundSec: 25, EstimatedTTLSec: 20}
+	pollutedHydroRes := ResolveTTL(ResolveTTLInput{Target: agyHydrogen, Profile: pollutedHydro, FallbackTTLSec: 300})
+	tbFailIf(t, pollutedHydroRes.TTLSec != 150 || pollutedHydroRes.Source != TTLSourceLearned, "expected polluted hydrogen learned TTL clamped to 150s, got %+v", pollutedHydroRes)
+
+	// 3. Explicit target (claude) retains passive misses at 65s.
+	claudeTarget := NormalizeTarget("claude", "anthropic", "claude-sonnet-4-6", "")
+	claudeProf := RecomputeProfileForTarget(claudeTarget, neonNoisyObs, now)
+	tbFailIf(t, claudeProf.UpperBoundSec != 103, "expected explicit target to retain passive upper bound 103s, got %+v", claudeProf)
+}

@@ -473,11 +473,11 @@ done
 	h := &ClaudeHarness{binary: fakeClaude, cmdCache: make(map[string][]SlashCommand)}
 	defer h.Close()
 
-	// Turn 1: auto mode without OnQuestion -> no --permission-prompt-tool
+	// Turn 1: auto mode without OnQuestion -> already passes --permission-prompt-tool stdio so warm process is reused on interactive turns.
 	res0, err := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cl-npr", Workspace: ws, PermissionMode: config.PermissionModeAuto}, SessionID: "cl-npr-1", Prompt: "plain"})
 	tbFailIf(t, err != nil || res0.Text != "plain-ok", "turn 1 failed: res=%+v err=%v", res0, err)
 
-	// Turn 2: auto mode WITH OnQuestion -> must respawn with --permission-prompt-tool stdio and handle unparsed AskUserQuestion schema
+	// Turn 2: auto mode WITH OnQuestion -> reuses warm process (no prompt_tool_changed eviction) and handles unparsed AskUserQuestion schema.
 	var gotQ QuestionRequest
 	res1, err := h.RunTurn(context.Background(), RunOptions{
 		Bot: config.BotConfig{ID: "cl-npr", Workspace: ws, PermissionMode: config.PermissionModeAuto}, SessionID: "cl-npr-1", Prompt: "ask_fallback",
@@ -487,7 +487,15 @@ done
 		},
 	})
 	tbFailIf(t, err != nil || res1.Text != "question-ok", "turn 2 failed: res=%+v err=%v", res1, err)
+	tbFailIf(t, !res1.PoolReused, "turn 2 with OnQuestion in auto mode must reuse warm process without prompt_tool_changed eviction")
 	tbFailIf(t, len(gotQ.Fields) != 1 || gotQ.Fields[0].Type != "text" || gotQ.Fields[0].Title != "Which branch should I target?", "unexpected fallback QuestionRequest: %+v", gotQ)
+
+	// Turn 2b: auto mode WITHOUT OnQuestion receiving AskUserQuestion -> reuses warm process and safely denies non-interactively.
+	res1b, err := h.RunTurn(context.Background(), RunOptions{
+		Bot: config.BotConfig{ID: "cl-npr", Workspace: ws, PermissionMode: config.PermissionModeAuto}, SessionID: "cl-npr-1", Prompt: "ask_fallback",
+	})
+	tbFailIf(t, err != nil || res1b.Text != "question-ok", "turn 2b failed: res=%+v err=%v", res1b, err)
+	tbFailIf(t, !res1b.PoolReused, "turn 2b without OnQuestion in auto mode must reuse warm process")
 
 	// Turn 3: ask mode with cancelled permission -> must not report "User denied permission"
 	res2, err := h.RunTurn(context.Background(), RunOptions{
@@ -500,12 +508,12 @@ done
 
 	argsRaw, _ := os.ReadFile(argsLog)
 	argsLines := strings.Split(strings.TrimSpace(string(argsRaw)), "\n")
-	tbFailIf(t, len(argsLines) < 2, "expected respawn when OnQuestion became non-nil, got:\n%s", argsRaw)
-	tbFailIf(t, strings.Contains(argsLines[0], "--permission-prompt-tool"), "turn 1 without OnQuestion should not pass --permission-prompt-tool: %s", argsLines[0])
-	tbFailIf(t, !strings.Contains(argsLines[1], "--permission-prompt-tool stdio"), "turn 2 with OnQuestion in auto mode must pass --permission-prompt-tool stdio: %s", argsLines[1])
+	tbFailIf(t, len(argsLines) != 2, "expected exactly 2 spawns (1 reused cl-npr + 1 cl-npr-ask), got %d:\n%s", len(argsLines), argsRaw)
+	tbFailIf(t, !strings.Contains(argsLines[0], "--permission-prompt-tool stdio"), "turn 1 in auto mode must pre-enable --permission-prompt-tool stdio: %s", argsLines[0])
 
 	inRaw, _ := os.ReadFile(inLog)
 	tbFailIf(t, !strings.Contains(string(inRaw), `"answers":{"answer":"main"}`), "expected fallback answer in stdin log, got:\n%s", inRaw)
+	tbFailIf(t, !strings.Contains(string(inRaw), "Interactive user questions are unavailable"), "expected non-interactive AskUserQuestion deny fallback in stdin log, got:\n%s", inRaw)
 	tbFailIf(t, strings.Contains(string(inRaw), "User denied permission"), "cancelled permission must not claim User denied permission:\n%s", inRaw)
 	tbFailIf(t, !strings.Contains(string(inRaw), "transient interruption"), "expected transient interruption guidance in stdin log:\n%s", inRaw)
 }
