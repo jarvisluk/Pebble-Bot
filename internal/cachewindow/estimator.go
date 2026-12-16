@@ -90,7 +90,17 @@ type weightedObs struct {
 }
 
 func RecomputeProfileForTarget(target Target, obs []Observation, now time.Time) Profile {
-	p := RecomputeProfile(obs, now)
+	filtered := obs
+	if !HasDeterministicTTL(target) && len(obs) > 0 {
+		filtered = make([]Observation, 0, len(obs))
+		for _, o := range obs {
+			if o.Source == SourcePassive && !o.Hit && o.IdleSec >= 0 && o.IdleSec < MinEffectiveTTLSec {
+				continue
+			}
+			filtered = append(filtered, o)
+		}
+	}
+	p := RecomputeProfile(filtered, now)
 	p.Key = target.Key()
 	p.Harness, p.Provider, p.Model = target.Harness, target.Provider, target.Model
 	return p

@@ -100,6 +100,7 @@ func (s *Store) LatestBotExecutionHost(botID string) (originHost string, execute
 		  AND origin_host != ''
 		  AND role IN ('assistant', 'internal')
 		  AND sender NOT LIKE 'routine:%'
+		  AND sender NOT LIKE 'task:%'
 		  AND (input_tokens > 0 OR output_tokens > 0 OR cache_read_tokens > 0 OR cache_write_tokens > 0 OR context_tokens > 0 OR duration_ms > 0)
 		ORDER BY created_at DESC, id DESC
 		LIMIT 1

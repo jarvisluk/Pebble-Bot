@@ -5,13 +5,21 @@ import "strings"
 const TTLSourceResponse1h, TTLSourceManual, TTLSourceProbed, TTLSourceLearned, TTLSourcePrior, TTLSourceFallback, Explicit1hCacheTTLSec, MinCacheWrite1hTokens, DefaultShortPriorTTLSec, DefaultLongPriorTTLSec = "response_1h", "manual", "probed", "learned", "prior", "fallback", 3600, 1024, 300, 3600
 const ExplorationMaxContextToken, ExplorationCadence = 80000, 5
 
+type CacheMode string
+
+const (
+	CacheModeExplicit CacheMode = "explicit"
+	CacheModeImplicit CacheMode = "implicit"
+)
+
 type PriorSpec struct {
-	TTLSec             int     `json:"ttlSec"`
-	ReadCostFactor     float64 `json:"readCostFactor"`
-	WriteCostFactor    float64 `json:"writeCostFactor"`
-	Write1hCostFactor  float64 `json:"write1hCostFactor"`
-	TelemetrySupported bool    `json:"telemetrySupported"`
-	Known              bool    `json:"known"`
+	TTLSec             int       `json:"ttlSec"`
+	ReadCostFactor     float64   `json:"readCostFactor"`
+	WriteCostFactor    float64   `json:"writeCostFactor"`
+	Write1hCostFactor  float64   `json:"write1hCostFactor"`
+	CacheMode          CacheMode `json:"cacheMode,omitempty"`
+	TelemetrySupported bool      `json:"telemetrySupported"`
+	Known              bool      `json:"known"`
 }
 type ResolveTTLInput struct {
 	Target                                           Target
@@ -19,21 +27,33 @@ type ResolveTTLInput struct {
 	SessionCacheTTLSec, ManualTTLSec, FallbackTTLSec int
 }
 type ResolvedTTL struct {
-	TTLSec             int     `json:"ttlSec"`
-	Source             string  `json:"source"`
-	ReadCostFactor     float64 `json:"readCostFactor"`
-	WriteCostFactor    float64 `json:"writeCostFactor"`
-	TelemetrySupported bool    `json:"telemetrySupported"`
+	TTLSec             int       `json:"ttlSec"`
+	Source             string    `json:"source"`
+	ReadCostFactor     float64   `json:"readCostFactor"`
+	WriteCostFactor    float64   `json:"writeCostFactor"`
+	CacheMode          CacheMode `json:"cacheMode,omitempty"`
+	TelemetrySupported bool      `json:"telemetrySupported"`
+}
+
+func CacheModeForTarget(target Target) CacheMode {
+	if p := LookupPrior(target); p.CacheMode != "" {
+		return p.CacheMode
+	}
+	return CacheModeImplicit
+}
+
+func HasDeterministicTTL(target Target) bool {
+	return CacheModeForTarget(target) == CacheModeExplicit
 }
 
 func LookupPrior(target Target) PriorSpec {
 	h, p, m := cleanToken(target.Harness), cleanToken(target.Provider), cleanToken(target.Model)
 	if h == "" && p == "" && m == "" {
-		return PriorSpec{TTLSec: DefaultFallbackTTLSec, ReadCostFactor: keepCachedCostFactor, WriteCostFactor: missWriteCostFactor, Write1hCostFactor: 2.0, TelemetrySupported: true, Known: false}
+		return PriorSpec{TTLSec: DefaultFallbackTTLSec, ReadCostFactor: keepCachedCostFactor, WriteCostFactor: missWriteCostFactor, Write1hCostFactor: 2.0, CacheMode: CacheModeImplicit, TelemetrySupported: true, Known: false}
 	}
 	switch h {
 	case "grok", "codebuddy", "qoder", "trae":
-		return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: 0.25, WriteCostFactor: 1.00, Write1hCostFactor: 1.00, TelemetrySupported: false, Known: true}
+		return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: 0.25, WriteCostFactor: 1.00, Write1hCostFactor: 1.00, CacheMode: CacheModeImplicit, TelemetrySupported: false, Known: true}
 	}
 	resolvedProvider := p
 	if resolvedProvider == "" || resolvedProvider == defaultProvider {
@@ -44,17 +64,17 @@ func LookupPrior(target Target) PriorSpec {
 		}
 	}
 	if h == "codex" && (resolvedProvider == "openai" || resolvedProvider == "chatgpt") {
-		return PriorSpec{TTLSec: DefaultLongPriorTTLSec, ReadCostFactor: 0.10, WriteCostFactor: 1.00, Write1hCostFactor: 1.00, TelemetrySupported: true, Known: true}
+		return PriorSpec{TTLSec: DefaultLongPriorTTLSec, ReadCostFactor: 0.10, WriteCostFactor: 1.00, Write1hCostFactor: 1.00, CacheMode: CacheModeImplicit, TelemetrySupported: true, Known: true}
 	}
 	switch resolvedProvider {
 	case "anthropic":
-		return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: 0.10, WriteCostFactor: 1.25, Write1hCostFactor: 2.00, TelemetrySupported: true, Known: true}
+		return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: 0.10, WriteCostFactor: 1.25, Write1hCostFactor: 2.00, CacheMode: CacheModeExplicit, TelemetrySupported: true, Known: true}
 	case "bedrock", "vertex":
-		return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: 0.10, WriteCostFactor: 1.25, Write1hCostFactor: 2.00, TelemetrySupported: true, Known: true}
+		return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: 0.10, WriteCostFactor: 1.25, Write1hCostFactor: 2.00, CacheMode: CacheModeExplicit, TelemetrySupported: true, Known: true}
 	case "deepseek":
-		return PriorSpec{TTLSec: DefaultLongPriorTTLSec, ReadCostFactor: 0.10, WriteCostFactor: 1.00, Write1hCostFactor: 1.00, TelemetrySupported: true, Known: true}
+		return PriorSpec{TTLSec: DefaultLongPriorTTLSec, ReadCostFactor: 0.10, WriteCostFactor: 1.00, Write1hCostFactor: 1.00, CacheMode: CacheModeImplicit, TelemetrySupported: true, Known: true}
 	case "openai":
-		return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: 0.25, WriteCostFactor: 1.00, Write1hCostFactor: 1.00, TelemetrySupported: true, Known: true}
+		return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: 0.25, WriteCostFactor: 1.00, Write1hCostFactor: 1.00, CacheMode: CacheModeImplicit, TelemetrySupported: true, Known: true}
 	case "google", "gemini":
 		ttl := DefaultShortPriorTTLSec
 		if h == "agy" {
@@ -63,21 +83,23 @@ func LookupPrior(target Target) PriorSpec {
 				ttl = DefaultLongPriorTTLSec
 			case strings.HasPrefix(m, "gemini-pro-orchestrator"):
 				ttl = 600
+			case strings.HasPrefix(m, "gemini-4-hydrogen"):
+				ttl = DefaultShortPriorTTLSec
 			}
 		}
-		return PriorSpec{TTLSec: ttl, ReadCostFactor: 0.25, WriteCostFactor: 1.00, Write1hCostFactor: 1.00, TelemetrySupported: true, Known: true}
+		return PriorSpec{TTLSec: ttl, ReadCostFactor: 0.25, WriteCostFactor: 1.00, Write1hCostFactor: 1.00, CacheMode: CacheModeImplicit, TelemetrySupported: true, Known: true}
 	}
 	if strings.Contains(resolvedProvider, "deepseek") {
-		return PriorSpec{TTLSec: DefaultLongPriorTTLSec, ReadCostFactor: 0.10, WriteCostFactor: 1.00, Write1hCostFactor: 1.00, TelemetrySupported: true, Known: true}
+		return PriorSpec{TTLSec: DefaultLongPriorTTLSec, ReadCostFactor: 0.10, WriteCostFactor: 1.00, Write1hCostFactor: 1.00, CacheMode: CacheModeImplicit, TelemetrySupported: true, Known: true}
 	}
-	return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: keepCachedCostFactor, WriteCostFactor: missWriteCostFactor, Write1hCostFactor: 2.00, TelemetrySupported: h == "claude" || h == "pi" || h == "opencode" || h == "codex" || h == "agy" || h == "dsh", Known: false}
+	return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: keepCachedCostFactor, WriteCostFactor: missWriteCostFactor, Write1hCostFactor: 2.00, CacheMode: CacheModeImplicit, TelemetrySupported: h == "claude" || h == "pi" || h == "opencode" || h == "codex" || h == "agy" || h == "dsh", Known: false}
 }
 func ResolveTTL(in ResolveTTLInput) ResolvedTTL {
 	prior, fallback := LookupPrior(in.Target), in.FallbackTTLSec
 	zzSet(fallback <= 0, &fallback, DefaultFallbackTTLSec)
-	base := ResolvedTTL{ReadCostFactor: prior.ReadCostFactor, WriteCostFactor: prior.WriteCostFactor, TelemetrySupported: prior.TelemetrySupported}
+	base := ResolvedTTL{ReadCostFactor: prior.ReadCostFactor, WriteCostFactor: prior.WriteCostFactor, CacheMode: prior.CacheMode, TelemetrySupported: prior.TelemetrySupported}
 	if in.SessionCacheTTLSec >= Explicit1hCacheTTLSec {
-		base.TTLSec, base.Source = in.SessionCacheTTLSec, TTLSourceResponse1h
+		base.TTLSec, base.Source, base.CacheMode = in.SessionCacheTTLSec, TTLSourceResponse1h, CacheModeExplicit
 		if prior.Write1hCostFactor > 0 {
 			base.WriteCostFactor = prior.Write1hCostFactor
 		}

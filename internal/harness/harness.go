@@ -128,6 +128,7 @@ type TurnResult struct {
 	DurationMs      int64         `json:"durationMs"`
 	Duration        time.Duration `json:"-"`
 	Usage           Usage         `json:"usage,omitempty"`
+	PoolReused      bool          `json:"poolReused,omitempty"`
 	PoolColdReason  string        `json:"poolColdReason,omitempty"`
 	PoolEvictDetail string        `json:"poolEvictDetail,omitempty"`
 }

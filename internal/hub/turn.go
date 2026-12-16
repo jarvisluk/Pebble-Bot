@@ -1459,6 +1459,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			pendingColdReason         state.ColdReason
 		)
 		localHost := strings.TrimSpace(h.HostID())
+		if h.store != nil && sess.ID != "" && retryColdReason == state.ColdReasonNone {
+			if pr, pErr := h.store.ConsumePendingColdReason(bot.ID, sess.ID); pErr == nil && pr != state.ColdReasonNone {
+				pendingColdReason = pr
+			}
+		}
 		if h.store != nil && sess.ID != "" && bot.Harness != "" {
 			binding, hasBinding, _ = h.store.GetHarnessBinding(state.HarnessBindingOwnerSession, sess.ID, bot.Harness)
 			if hasBinding {
@@ -1469,6 +1474,18 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		} else {
 			effectiveRuntimeSessionID = strings.TrimSpace(sess.RuntimeSessionID)
 		}
+		hasOtherHarnessBinding := false
+		if !hasBinding && h.store != nil && sess.ID != "" && bot.Harness != "" {
+			if allBindings, bErr := h.store.ListHarnessBindings(state.HarnessBindingOwnerSession, sess.ID); bErr == nil {
+				for _, ob := range allBindings {
+					if ob.Harness != "" && !strings.EqualFold(strings.TrimSpace(ob.Harness), strings.TrimSpace(bot.Harness)) {
+						hasOtherHarnessBinding = true
+						break
+					}
+				}
+			}
+		}
+		sameHarness := strings.TrimSpace(sess.Harness) == "" || strings.EqualFold(strings.TrimSpace(sess.Harness), strings.TrimSpace(bot.Harness))
 		staleRemoteOwner := false
 		if hasBinding && strings.TrimSpace(binding.HostID) != "" && localHost != "" && !strings.EqualFold(strings.TrimSpace(binding.HostID), localHost) {
 			staleRemoteOwner = true
@@ -1482,6 +1499,19 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					staleRemoteOwner = true
 					log.Printf("[hub] local harness binding for bot=%s session=%s harness=%s superseded by newer turn on host %s (local=%s localTouch=%s remoteExec=%s); clearing stale binding for fresh handoff", bot.ID, sess.ID, bot.Harness, lastHost, localHost, localTouch, lastExecAt)
 				}
+			}
+		} else if !hasBinding && !hasOtherHarnessBinding && pendingColdReason != state.ColdReasonHarnessSwitched && sess.TurnCount > 0 && sameHarness && localHost != "" {
+			remoteHost := ""
+			if ownerHost := strings.TrimSpace(sess.OwnerHost); ownerHost != "" && !strings.EqualFold(ownerHost, localHost) {
+				remoteHost = ownerHost
+			} else if h.store != nil && sess.ID != "" {
+				if lastHost, _, ok := h.store.LatestSessionWarmHost(sess.ID); ok && lastHost != "" && !strings.EqualFold(lastHost, localHost) {
+					remoteHost = lastHost
+				}
+			}
+			if remoteHost != "" {
+				staleRemoteOwner = true
+				log.Printf("[hub] session without local harness binding for bot=%s session=%s harness=%s was last owned by host %s (local=%s); starting cross-host handoff", bot.ID, sess.ID, bot.Harness, remoteHost, localHost)
 			}
 		}
 		if staleRemoteOwner {
@@ -1515,11 +1545,6 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				sess.RuntimeSessionID, sess.LastContextTokens, sess.LastContextWindowTokens, sess.LastCacheTouchAt = "", 0, 0, ""
 			}
 			effectiveRuntimeSessionID = ""
-		}
-		if h.store != nil && sess.ID != "" && !crossHostSuperseded && !missingRuntimeCleared && retryColdReason == state.ColdReasonNone {
-			if pr, pErr := h.store.ConsumePendingColdReason(bot.ID, sess.ID); pErr == nil && pr != state.ColdReasonNone {
-				pendingColdReason = pr
-			}
 		}
 		prevExecutedTarget, hasPrevExecuted := resolveLastExecutedTarget(bot.Harness, sess.Harness, sess.Provider, sess.Model, binding, hasBinding)
 		prevContextTokensForSwitch := sess.LastContextTokens
@@ -1602,6 +1627,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 		}
 		prevTurnCount, prevContextTokens, prevCacheTouchAt, turnNum := sess.TurnCount, sess.LastContextTokens, sess.LastCacheTouchAt, sess.TurnCount+1
+		if prevCacheTouchAt == "" && hasBinding {
+			prevCacheTouchAt = binding.LastCacheTouchAt
+		}
 		var (
 			handoffKind          = handoffNone
 			isModelSwitchHandoff bool
@@ -2358,6 +2386,14 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			rounded := math.Round(rate*10000) / 10000
 			cacheHitRate = &rounded
 		}
+		turnIdleSec := -1
+		if prevCacheTouchAt != "" {
+			if lastTouch, ok := parseTimestamp(prevCacheTouchAt); ok {
+				if sec := int(turnStart.Sub(lastTouch).Seconds()); sec >= 0 {
+					turnIdleSec = sec
+				}
+			}
+		}
 		var coldReason state.ColdReason
 		switch {
 		case retryColdReason == state.ColdReasonResumeFailedFallback:
@@ -2375,15 +2411,44 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		case modelSwitch.ForceFreshRuntime || isModelSwitchHandoff:
 			coldReason = state.ColdReasonModelSwitched
 		case handoffKind == handoffSeed:
-			coldReason = state.ColdReasonHarnessSwitched
+			if hasOtherHarnessBinding || (sess.Harness != "" && !strings.EqualFold(strings.TrimSpace(sess.Harness), strings.TrimSpace(bot.Harness))) {
+				coldReason = state.ColdReasonHarnessSwitched
+			} else {
+				coldReason = state.ColdReasonMissingRuntimeSession
+			}
 		case state.NormalizeColdReason(res.PoolColdReason) != state.ColdReasonNone:
 			coldReason = state.NormalizeColdReason(res.PoolColdReason)
 		case turnNum > 1 && coldFreshRuntime && cacheHitRate != nil && *cacheHitRate == 0.0:
 			coldReason = state.ColdReasonMissingRuntimeSession
 		case turnNum > 1 && !coldFreshRuntime && cacheHitRate != nil && *cacheHitRate == 0.0:
-			coldReason = state.ColdReasonProviderTTLExpired
+			var prof cachewindow.Profile
+			if h.store != nil {
+				if sp, found, err := h.store.GetCacheWindowProfile(target.Key()); err == nil && found {
+					prof = stateProfileToCacheWindow(sp)
+				}
+			}
+			sessionTTL := sess.LastCacheTTLSec
+			if sessionTTL <= 0 && hasBinding {
+				sessionTTL = binding.LastCacheTTLSec
+			}
+			resolvedTTL := cachewindow.ResolveTTL(cachewindow.ResolveTTLInput{
+				Target:             target,
+				Profile:            prof,
+				SessionCacheTTLSec: sessionTTL,
+				ManualTTLSec:       sc.EffectiveManualTTLForHarness(bot.Harness),
+				FallbackTTLSec:     sc.EffectiveFallbackTTLSec(),
+			})
+			if turnIdleSec >= 0 && resolvedTTL.TTLSec > 0 && turnIdleSec < resolvedTTL.TTLSec && resolvedTTL.CacheMode != cachewindow.CacheModeExplicit {
+				coldReason = state.ColdReasonImplicitCacheMiss
+			} else {
+				coldReason = state.ColdReasonProviderTTLExpired
+			}
 		case isFreshSession:
 			coldReason = state.ColdReasonNewSession
+		}
+		if turnNum > 1 && !coldFreshRuntime && !isCompactTurn && turnIdleSec >= 0 && turnIdleSec < 60 && firstCacheRead == 0 && firstExact && telemetryPresent && firstTotal > 0 {
+			log.Printf("[hub] acp_resume_diag bot=%s session=%s harness=%s model=%s reusedProc=%t poolColdReason=%s idleSec=%d firstStepContextTokens=%d turnCacheReadTokens=%d coldReason=%s",
+				bot.ID, sess.ID, bot.Harness, modelToSave, res.PoolReused, strings.TrimSpace(res.PoolColdReason), turnIdleSec, firstStepContextTokens, res.Usage.CacheReadTokens, coldReason)
 		}
 		if coldReason != state.ColdReasonNone && coldReason != state.ColdReasonNewSession {
 			if detail := strings.TrimSpace(res.PoolEvictDetail); detail != "" {
@@ -2640,7 +2705,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			if lastTouch, ok := parseTimestamp(prevCacheTouchAt); ok {
 				if idleSec := int(turnStart.Sub(lastTouch).Seconds()); idleSec >= 0 {
 					if usable, hit, _ := cachewindow.ClassifyHit(prevContextTokens, firstTotal, firstCacheRead, firstCacheWrite, telemetryPresent); usable {
-						h.recordPassiveCacheObservation(bot.ID, sess.ID, target, idleSec, hit, firstTotal, firstCacheRead, firstCacheWrite)
+						if hit || cachewindow.HasDeterministicTTL(target) || idleSec >= cachewindow.MinEffectiveTTLSec {
+							h.recordPassiveCacheObservation(bot.ID, sess.ID, target, idleSec, hit, firstTotal, firstCacheRead, firstCacheWrite)
+						}
 					}
 				}
 			}

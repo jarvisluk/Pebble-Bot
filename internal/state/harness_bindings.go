@@ -469,6 +469,7 @@ func (s *Store) SessionContextMessagesAfterSeq(sessionID string, afterSeq int64,
 			  AND msg_uid != ?
 			  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
 			  AND sender NOT LIKE 'routine:%'
+			  AND sender NOT LIKE 'task:%'
 			  AND TRIM(text) != ''
 			  AND (created_at < ? OR (created_at = ? AND id < ?) OR role IN ('assistant', 'agent_reply', 'bot_out'))
 			ORDER BY created_at ASC, id ASC
@@ -485,6 +486,7 @@ func (s *Store) SessionContextMessagesAfterSeq(sessionID string, afterSeq int64,
 			  AND msg_uid != ?
 			  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
 			  AND sender NOT LIKE 'routine:%'
+			  AND sender NOT LIKE 'task:%'
 			  AND TRIM(text) != ''
 			ORDER BY created_at ASC, id ASC
 		`,
@@ -529,6 +531,7 @@ func (s *Store) RecentSessionContextMessagesBefore(sessionID string, limit int, 
 			  AND msg_uid != ?
 			  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
 			  AND sender NOT LIKE 'routine:%'
+			  AND sender NOT LIKE 'task:%'
 			  AND TRIM(text) != ''
 			  AND (created_at < ? OR (created_at = ? AND id < ?) OR role IN ('assistant', 'agent_reply', 'bot_out'))
 			ORDER BY created_at DESC, id DESC
@@ -545,6 +548,7 @@ func (s *Store) RecentSessionContextMessagesBefore(sessionID string, limit int, 
 			  AND msg_uid != ?
 			  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
 			  AND sender NOT LIKE 'routine:%'
+			  AND sender NOT LIKE 'task:%'
 			  AND TRIM(text) != ''
 			ORDER BY created_at DESC, id DESC
 			LIMIT ?
@@ -593,6 +597,7 @@ func (s *Store) FirstSessionUserMessage(sessionID, beforeMsgUID string) (ChatMes
 			  AND msg_uid != ?
 			  AND role IN ('user', 'bot_in')
 			  AND sender NOT LIKE 'routine:%'
+			  AND sender NOT LIKE 'task:%'
 			  AND TRIM(text) != ''
 			  AND (created_at < ? OR (created_at = ? AND id < ?))
 			ORDER BY created_at ASC, id ASC
@@ -609,6 +614,7 @@ func (s *Store) FirstSessionUserMessage(sessionID, beforeMsgUID string) (ChatMes
 			  AND msg_uid != ?
 			  AND role IN ('user', 'bot_in')
 			  AND sender NOT LIKE 'routine:%'
+			  AND sender NOT LIKE 'task:%'
 			  AND TRIM(text) != ''
 			ORDER BY created_at ASC, id ASC
 			LIMIT 1
@@ -649,6 +655,7 @@ func (s *Store) CountSessionContextMessagesBefore(sessionID, beforeMsgUID string
 			  AND msg_uid != ?
 			  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
 			  AND sender NOT LIKE 'routine:%'
+			  AND sender NOT LIKE 'task:%'
 			  AND TRIM(text) != ''
 			  AND (created_at < ? OR (created_at = ? AND id < ?) OR role IN ('assistant', 'agent_reply', 'bot_out'))
 		`,
@@ -663,6 +670,7 @@ func (s *Store) CountSessionContextMessagesBefore(sessionID, beforeMsgUID string
 			  AND msg_uid != ?
 			  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
 			  AND sender NOT LIKE 'routine:%'
+			  AND sender NOT LIKE 'task:%'
 			  AND TRIM(text) != ''
 		`,
 			sessionID, beforeMsgUID,

@@ -196,7 +196,11 @@ func poolEnvDigest(opts RunOptions) string {
 }
 
 func applyPoolAcquireInfo(res *TurnResult, sessionID string, info poolAcquireInfo) {
-	if res == nil || sessionID == "" || info.Reused {
+	if res == nil || sessionID == "" {
+		return
+	}
+	res.PoolReused = info.Reused
+	if info.Reused {
 		return
 	}
 	if info.ColdReason != "" {

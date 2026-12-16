@@ -1076,7 +1076,7 @@ func ctxErr(ctx context.Context, botID string, timeoutSec int) error {
 }
 func finish(partial *TurnResult, text string, usage Usage, started time.Time) *TurnResult {
 	dur := time.Since(started)
-	return &TurnResult{BotID: partial.BotID, SessionID: partial.SessionID, Provider: partial.Provider, Model: partial.Model, Text: text, Tools: partial.Tools, DurationMs: dur.Milliseconds(), Duration: dur, Usage: usage, PoolColdReason: partial.PoolColdReason, PoolEvictDetail: partial.PoolEvictDetail}
+	return &TurnResult{BotID: partial.BotID, SessionID: partial.SessionID, Provider: partial.Provider, Model: partial.Model, Text: text, Tools: partial.Tools, DurationMs: dur.Milliseconds(), Duration: dur, Usage: usage, PoolReused: partial.PoolReused, PoolColdReason: partial.PoolColdReason, PoolEvictDetail: partial.PoolEvictDetail}
 }
 func claudeModelUsageWindow(v any) (window int, totalInput int) {
 	mu, ok := v.(map[string]any)
