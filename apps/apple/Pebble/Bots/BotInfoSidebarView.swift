@@ -41,50 +41,49 @@ struct BotInfoSidebarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
-                    if let bot {
-                        HStack(spacing: 10) {
-                            BotAvatar(id: botId, size: 34, index: botIndex, avatar: bot.avatar, color: bot.color)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(bot.displayName)
-                                    .font(AppFont.font(.body, weight: .semibold))
-                                    .foregroundStyle(p.text)
-                                    .lineLimit(1)
-                                Text("@\(botId)")
-                                    .font(AppFont.font(.caption, design: .monospaced))
-                                    .foregroundStyle(p.mute)
-                                    .lineLimit(1)
-                            }
-                            Spacer(minLength: 0)
+            VStack(alignment: .leading, spacing: 4) {
+                if let bot {
+                    HStack(spacing: 10) {
+                        BotAvatar(id: botId, size: 34, index: botIndex, avatar: bot.avatar, color: bot.color)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(bot.displayName)
+                                .font(AppFont.font(.body, weight: .semibold))
+                                .foregroundStyle(p.text)
+                                .lineLimit(1)
+                            Text("@\(botId)")
+                                .font(AppFont.font(.caption, design: .monospaced))
+                                .foregroundStyle(p.mute)
+                                .lineLimit(1)
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
+                        Spacer(minLength: 0)
                     }
-
-                    ForEach(BotInfoSection.allCases) { section in
-                        let active = router.botInfoSection == section
-                        Button {
-                            router.botInfoSection = section
-                        } label: {
-                            Label(hub.t(section.titleKey), systemImage: section.icon)
-                                .font(AppFont.font(.body, weight: active ? .semibold : .regular))
-                                .foregroundStyle(active ? p.text : p.text2)
-                                .padding(.vertical, 9)
-                                .padding(.horizontal, 12)
-                                .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
-                                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        }
-                        .buttonStyle(HubListRowButtonStyle(selected: active, cornerRadius: 12))
-                        .accessibilityAddTraits(active ? .isSelected : [])
-                        .accessibilityIdentifier("botInfo.nav.\(section.rawValue)")
-                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
                 }
-                .padding(.horizontal, 12)
-                .padding(.top, 4)
-                .padding(.bottom, 12)
+
+                ForEach(BotInfoSection.allCases) { section in
+                    let active = router.botInfoSection == section
+                    Button {
+                        router.botInfoSection = section
+                    } label: {
+                        Label(hub.t(section.titleKey), systemImage: section.icon)
+                            .font(AppFont.font(.body, weight: active ? .semibold : .regular))
+                            .foregroundStyle(active ? p.text : p.text2)
+                            .padding(.vertical, 9)
+                            .padding(.horizontal, 12)
+                            .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
+                            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(HubListRowButtonStyle(selected: active, cornerRadius: 12))
+                    .accessibilityAddTraits(active ? .isSelected : [])
+                    .accessibilityIdentifier("botInfo.nav.\(section.rawValue)")
+                }
             }
-            .hubChatTopScrollEdge(fadeColor: nil)
+            .padding(.horizontal, 12)
+            .padding(.top, 4)
+            .padding(.bottom, 12)
+
+            Spacer(minLength: 0)
 
             bottomStatusSummary
         }
@@ -95,21 +94,16 @@ struct BotInfoSidebarView: View {
 
     @ViewBuilder
     private var bottomStatusSummary: some View {
-        let session = bot?.session
-        let turns = session?.turnCount ?? 0
-        let cost = String(format: "$%.4f", session?.totalCostUsd ?? 0)
-        let fillState: ContextFillState? = session.flatMap {
-            computeContextFillState(
-                session: $0,
-                fallbackWindowTokens: hub.effectiveContextWindowTokens(for: botId, override: bot?.sessionContext)
-            )
-        }
-        VStack(alignment: .leading, spacing: 8) {
-            Rectangle()
-                .fill(Color.primary.opacity(p.dark ? 0.11 : 0.08))
-                .frame(height: 0.5)
-            VStack(alignment: .leading, spacing: 6) {
-                if let fillState {
+        if let session = bot?.session,
+           let fillState = computeContextFillState(
+               session: session,
+               fallbackWindowTokens: hub.effectiveContextWindowTokens(for: botId, override: bot?.sessionContext)
+           ) {
+            VStack(alignment: .leading, spacing: 8) {
+                Rectangle()
+                    .fill(Color.primary.opacity(p.dark ? 0.11 : 0.08))
+                    .frame(height: 0.5)
+                VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
                         Text(hub.t("ctxCurrentContext"))
                             .font(AppFont.font(.caption))
@@ -121,28 +115,9 @@ struct BotInfoSidebarView: View {
                     }
                     ContextFillBarView(state: fillState)
                 }
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(hub.t("statTurns"))
-                            .font(AppFont.font(.caption))
-                            .foregroundStyle(p.mute)
-                        Text("\(turns)")
-                            .font(AppFont.font(.caption, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(p.text2)
-                    }
-                    Spacer(minLength: 4)
-                    VStack(alignment: .trailing, spacing: 1) {
-                        Text(hub.t("statCost"))
-                            .font(AppFont.font(.caption))
-                            .foregroundStyle(p.mute)
-                        Text(cost)
-                            .font(AppFont.font(.caption, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(p.text2)
-                    }
-                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 12)
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 12)
         }
     }
 }
