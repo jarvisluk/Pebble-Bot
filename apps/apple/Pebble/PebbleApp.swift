@@ -865,8 +865,6 @@ struct RootView: View {
                     let showingDetailOverlay = router.inSettings || activeBotInfoId != nil
                     let workspaceVisible = windowVisible && !showingDetailOverlay
                     let sidebarMotion: Animation = reduceMotion ? .easeOut(duration: 0.12) : .easeInOut(duration: 0.16)
-                    let detailMotion: Animation = reduceMotion ? .easeOut(duration: 0.14) : .snappy(duration: 0.22, extraBounce: 0)
-                    let settingsDetailTransition: AnyTransition = reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 12))
                     let canEscapeCloseSettings = showingDetailOverlay
                         && router.sheet == nil
                         && router.desktop == nil
@@ -912,22 +910,25 @@ struct RootView: View {
                                 }
                             }
                         }.frame(minWidth: 0, minHeight: 0)
-                        NavigationStack {
-                            Group {
-                                if let infoId = activeBotInfoId {
+                        Group {
+                            if let infoId = activeBotInfoId {
+                                NavigationStack {
                                     BotInfoSheet(botId: infoId)
                                         .id(infoId)
-                                        .transition(settingsDetailTransition)
-                                } else if router.inSettings {
+                                }
+                                .id("botInfo-\(infoId)")
+                            } else if router.inSettings {
+                                NavigationStack {
                                     SettingsView(tab: router.settingsTab ?? .general)
-                                        .transition(settingsDetailTransition)
-                                } else {
+                                }
+                                .id("settings")
+                            } else {
+                                NavigationStack {
                                     detailBody
                                         .environment(\.hubWindowVisible, workspaceVisible)
                                 }
+                                .id("chat")
                             }
-                            .animation(detailMotion, value: showingDetailOverlay)
-                            .animation(detailMotion, value: activeBotInfoId)
                         }
                         .frame(minWidth: 0, minHeight: 0)
                     }
