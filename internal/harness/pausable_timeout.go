@@ -13,6 +13,8 @@ type TurnTimeoutPauseGroup struct {
 	parentDL     *pausableDeadline
 	opMu, mu     sync.Mutex
 	paused       int
+	pauseStart   time.Time
+	pausedTotal  time.Duration
 	entries      map[*pausableDeadline]struct{}
 	parentResume func()
 }
@@ -91,7 +93,10 @@ func (g *TurnTimeoutPauseGroup) Pause() func() {
 	g.paused++
 	first := g.paused == 1
 	var snap []*pausableDeadline
-	zzIf(first, func() { snap = g.snapshot() })
+	if first {
+		g.pauseStart = time.Now()
+		snap = g.snapshot()
+	}
 	g.mu.Unlock()
 	for _, d := range snap {
 		d.pause()
@@ -113,6 +118,12 @@ func (g *TurnTimeoutPauseGroup) Pause() func() {
 			var snap []*pausableDeadline
 			var parentResume func()
 			if last {
+				if !g.pauseStart.IsZero() {
+					if elapsed := time.Since(g.pauseStart); elapsed > 0 {
+						g.pausedTotal += elapsed
+					}
+					g.pauseStart = time.Time{}
+				}
 				snap = g.snapshot()
 				parentResume, g.parentResume = g.parentResume, nil
 			}
@@ -124,6 +135,20 @@ func (g *TurnTimeoutPauseGroup) Pause() func() {
 		})
 	}
 }
+func (g *TurnTimeoutPauseGroup) PausedDuration() time.Duration {
+	if g == nil {
+		return 0
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	total := g.pausedTotal
+	if g.paused > 0 && !g.pauseStart.IsZero() {
+		if elapsed := time.Since(g.pauseStart); elapsed > 0 {
+			total += elapsed
+		}
+	}
+	return total
+}
 
 type pausableDeadline struct {
 	context.Context
@@ -133,7 +158,8 @@ type pausableDeadline struct {
 	stopParent                          func() bool
 	mu                                  sync.Mutex
 	idleBudget, maxRemaining, remaining time.Duration
-	startedAt                           time.Time
+	startedAt, pauseStart               time.Time
+	pausedTotal                         time.Duration
 	timer                               *time.Timer
 	timerGen                            uint64
 	paused                              int
@@ -236,6 +262,12 @@ func (d *pausableDeadline) finishLocked(err error) bool {
 	if d.doneClosed {
 		return false
 	}
+	if d.paused > 0 && !d.pauseStart.IsZero() {
+		if elapsed := time.Since(d.pauseStart); elapsed > 0 {
+			d.pausedTotal += elapsed
+		}
+		d.pauseStart = time.Time{}
+	}
 	zzIf(err == nil, func() { err = context.Canceled })
 	d.doneClosed, d.err = true, err
 	d.timerGen++
@@ -264,6 +296,7 @@ func (d *pausableDeadline) pause() {
 	if d.paused != 1 {
 		return
 	}
+	d.pauseStart = time.Now()
 	d.timerGen++
 	if d.timer != nil {
 		d.timer.Stop()
@@ -291,6 +324,12 @@ func (d *pausableDeadline) resume() {
 	if d.paused != 0 {
 		d.mu.Unlock()
 		return
+	}
+	if !d.pauseStart.IsZero() {
+		if elapsed := time.Since(d.pauseStart); elapsed > 0 {
+			d.pausedTotal += elapsed
+		}
+		d.pauseStart = time.Time{}
 	}
 	zzIf(d.idleBudget > 0 && d.maxRemaining < d.remaining, func() { d.remaining = d.maxRemaining })
 	if d.remaining <= 0 {
@@ -350,6 +389,32 @@ func TouchTurnTimeout(ctx context.Context) {
 	for d, _ := ctx.Value(pausableDeadlineCtxKey{}).(*pausableDeadline); d != nil; d = d.parent {
 		d.touch()
 	}
+}
+func (d *pausableDeadline) pausedDuration() time.Duration {
+	if d == nil {
+		return 0
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	total := d.pausedTotal
+	if d.paused > 0 && !d.pauseStart.IsZero() {
+		if elapsed := time.Since(d.pauseStart); elapsed > 0 {
+			total += elapsed
+		}
+	}
+	return total
+}
+func TurnTimeoutPausedMs(ctx context.Context) int64 {
+	if ctx == nil {
+		return 0
+	}
+	if g, _ := ctx.Value(pauseGroupCtxKey{}).(*TurnTimeoutPauseGroup); g != nil {
+		return g.PausedDuration().Milliseconds()
+	}
+	if d, _ := ctx.Value(pausableDeadlineCtxKey{}).(*pausableDeadline); d != nil {
+		return d.pausedDuration().Milliseconds()
+	}
+	return 0
 }
 func PauseTurnTimeout(ctx context.Context) func() {
 	if ctx == nil {

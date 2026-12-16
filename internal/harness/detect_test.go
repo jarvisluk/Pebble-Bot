@@ -339,3 +339,72 @@ func TestDetectHarnessAuthCachedColdBootNonBlockingAndFreshSync(t *testing.T) {
 	tbFailIf(t, st != "ready", "fresh probe after InvalidateAuthCache = %q, want ready", st)
 	tbGotEq(t, calls.Load(), 2, "expected 2 probes total after fresh refresh, got %d")
 }
+
+func TestDetectCacheStatsHitsMissesInvalidationsAndConcurrency(t *testing.T) {
+	origLookPath, origExtraDirs := lookPathFunc, extraBinDirsFunc
+	t.Cleanup(func() {
+		lookPathFunc, extraBinDirsFunc = origLookPath, origExtraDirs
+		InvalidateDetectCache()
+		ResetDetectCacheStatsForTest()
+	})
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("CLAUDE_BIN", "")
+	extraBinDirsFunc = func() []string { return nil }
+	lookPathFunc = func(bin string) (string, error) {
+		if bin == "claude" {
+			return "/usr/local/bin/claude", nil
+		}
+		return "", errors.New("not found")
+	}
+
+	InvalidateDetectCache()
+	ResetDetectCacheStatsForTest()
+
+	if st := DetectCacheStats(); st.Hits != 0 || st.Misses != 0 || st.Invalidations != 0 {
+		t.Fatalf("initial DetectCacheStats = %+v, want all zero", st)
+	}
+
+	if ok, p := DetectHarnessCached("claude"); !ok || p != "/usr/local/bin/claude" {
+		t.Fatalf("first DetectHarnessCached(claude) = (%v, %q), want (true, /usr/local/bin/claude)", ok, p)
+	}
+	if st := DetectCacheStats(); st.Misses != 1 || st.Hits != 0 || st.Invalidations != 0 {
+		t.Fatalf("after first miss DetectCacheStats = %+v, want Misses=1 Hits=0 Invalidations=0", st)
+	}
+
+	if ok, p := DetectHarnessCached("claude"); !ok || p != "/usr/local/bin/claude" {
+		t.Fatalf("second DetectHarnessCached(claude) = (%v, %q), want (true, /usr/local/bin/claude)", ok, p)
+	}
+	if st := DetectCacheStats(); st.Misses != 1 || st.Hits != 1 || st.Invalidations != 0 {
+		t.Fatalf("after first hit DetectCacheStats = %+v, want Misses=1 Hits=1 Invalidations=0", st)
+	}
+
+	const workers = 8
+	const iters = 15
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range iters {
+				DetectHarnessCached("claude")
+			}
+		}()
+	}
+	wg.Wait()
+
+	wantHits := int64(1 + workers*iters)
+	if st := DetectCacheStats(); st.Hits != wantHits || st.Misses != 1 || st.Invalidations != 0 {
+		t.Fatalf("after concurrent calls DetectCacheStats = %+v, want Hits=%d Misses=1 Invalidations=0", st, wantHits)
+	}
+
+	InvalidateDetectCache()
+	if st := DetectCacheStats(); st.Invalidations != 1 {
+		t.Fatalf("after InvalidateDetectCache stats = %+v, want Invalidations=1", st)
+	}
+
+	DetectHarnessCached("claude")
+	if st := DetectCacheStats(); st.Misses != 2 || st.Hits != wantHits || st.Invalidations != 1 {
+		t.Fatalf("after post-invalidation call DetectCacheStats = %+v, want Misses=2 Hits=%d Invalidations=1", st, wantHits)
+	}
+}

@@ -74,6 +74,7 @@ type piEvent struct {
 	Placeholder  string          `json:"placeholder"`
 	Prefill      string          `json:"prefill"`
 	ToolName     string          `json:"toolName"`
+	ToolCallID   string          `json:"toolCallId"`
 	Aborted      bool            `json:"aborted"`
 	ErrorMessage string          `json:"errorMessage"`
 	FinalError   string          `json:"finalError"`
@@ -886,7 +887,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 	var unpooled = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
 	if opts.Ephemeral {
 		bin := h.effectiveBinary()
-		if p, release, err = h.pool.acquireUnpooled(func() (*piProc, error) { return h.startProc(bin, opts, "", true) }); err != nil {
+		if p, release, acqInfo, err = h.pool.acquireUnpooledObserved(func() (*piProc, error) { return h.startProc(bin, opts, "", true) }); err != nil {
 			return nil, err
 		}
 		defer release()
@@ -895,7 +896,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 		if sessionID = opts.SessionID; sessionID == "" {
 			sessionID = newUUID()
 		}
-		if p, release, err = h.pool.acquireUnpooled(func() (*piProc, error) { return h.startProc(bin, opts, sessionID, false) }); err != nil {
+		if p, release, acqInfo, err = h.pool.acquireUnpooledObserved(func() (*piProc, error) { return h.startProc(bin, opts, sessionID, false) }); err != nil {
 			return nil, err
 		}
 		defer release()
@@ -919,6 +920,8 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 	initProv, initModel := splitProviderModel(initModelArg)
 	partial := &TurnResult{BotID: bot.ID, SessionID: sessionID, Provider: initProv, Model: initModel}
 	applyPoolAcquireInfo(partial, opts.SessionID, acqInfo)
+	timing := newTurnTimingTracker(started)
+	sessionOpenStart := time.Now()
 	if bot.Model != "" && bot.Model != p.model {
 		modelArg, thinkingLevel := splitPiModelThinking(bot.Model)
 		if thinkingLevel == "" {
@@ -1008,6 +1011,9 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 			}
 		}
 	}
+	if sessionOpenMs := time.Since(sessionOpenStart).Milliseconds(); sessionOpenMs > 0 {
+		ensureTurnTiming(partial).SessionOpenMs = sessionOpenMs
+	}
 	if cmdName, cmdArgs, ok := ParseSlashCommand(opts.Prompt); ok && strings.EqualFold(cmdName, "compact") {
 		req := map[string]any{"type": "compact"}
 		if cmdArgs != "" {
@@ -1043,6 +1049,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 				}
 			}
 		}
+		timing.applyTo(ctx, partial)
 		return finish(partial, text, usage, started), nil
 	}
 	caps := h.MediaCapabilities()
@@ -1057,6 +1064,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 	}
 	if _, err := h.call(ctx, p, promptReq); err != nil {
 		if errors.Is(err, errPiCommandHandled) {
+			timing.applyTo(ctx, partial)
 			return finish(partial, "Command executed.", Usage{}, started), nil
 		}
 		dropProc()
@@ -1110,6 +1118,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 			if err := p.send(map[string]any{"type": "abort"}); err != nil {
 				partial.Text = lastNonEmptyText(texts)
 				dropProc()
+				timing.applyTo(ctx, partial)
 				if lastErr != "" {
 					return partial, &InterruptedAfterError{Cause: fmt.Sprintf("pi interrupted after error for bot %q: %s", bot.ID, lastErr)}
 				}
@@ -1119,6 +1128,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 		case <-abortDeadline:
 			partial.Text = lastNonEmptyText(texts)
 			dropProc()
+			timing.applyTo(ctx, partial)
 			if lastErr != "" {
 				return partial, &InterruptedAfterError{Cause: fmt.Sprintf("pi interrupted after error for bot %q: %s", bot.ID, lastErr)}
 			}
@@ -1164,6 +1174,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 			if !ok {
 				partial.Text = lastNonEmptyText(texts)
 				dropProc()
+				timing.applyTo(ctx, partial)
 				return partial, fmt.Errorf("pi failed for bot %q: %s", bot.ID, p.exitDetail())
 			}
 			var evt piEvent
@@ -1206,6 +1217,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 				if evt.AME != nil && evt.AME.Delta != "" {
 					switch evt.AME.Type {
 					case "text_delta":
+						timing.markFirstEvent()
 						steerTracker.onAgentActivity("", opts.OnSteerConsumed)
 						if streamedText = true; needTextBreak {
 							if needTextBreak = false; opts.OnTextBreak != nil {
@@ -1216,6 +1228,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 							opts.OnText(evt.AME.Delta)
 						}
 					case "thinking_delta", "reasoning_delta":
+						timing.markFirstEvent()
 						steerTracker.onAgentActivity("", opts.OnSteerConsumed)
 						if opts.OnThought != nil {
 							opts.OnThought(evt.AME.Delta)
@@ -1223,6 +1236,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 					}
 				}
 			case "tool_execution_start":
+				timing.onToolStart(evt.ToolCallID)
 				steerTracker.onAgentActivity("", opts.OnSteerConsumed)
 				openToolCount++
 				if len(texts) > 0 || streamedText {
@@ -1235,6 +1249,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 					opts.OnToolUse(evt.ToolName)
 				}
 			case "tool_execution_end":
+				timing.onToolEnd(evt.ToolCallID)
 				if openToolCount > 0 {
 					openToolCount--
 				}
@@ -1267,6 +1282,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 				}
 				steerTracker.markStepBoundary()
 				if t := strings.TrimSpace(piText(m.Content)); t != "" {
+					timing.markFirstEvent()
 					texts, needTextBreak = append(texts, t), true
 				}
 				if m.Stop == "error" {
@@ -1402,6 +1418,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 				if p.contextWindow > 0 && usage.ContextWindowTokens == 0 {
 					usage.ContextWindowTokens = p.contextWindow
 				}
+				timing.applyTo(ctx, partial)
 				if partial.Usage = usage; interrupted || evt.Aborted {
 					if partial.Text = lastNonEmptyText(texts); lastErr != "" {
 						if interrupted {

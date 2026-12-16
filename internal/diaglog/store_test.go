@@ -1,6 +1,7 @@
 package diaglog
 
 import (
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -72,5 +73,101 @@ func TestStoreQuerySinceTS(t *testing.T) {
 	gotEmpty := st.Query(QueryFilter{SinceTS: 4000, Limit: 10})
 	if len(gotEmpty.Entries) != 0 {
 		t.Fatalf("SinceTS=4000 got %d entries, want 0", len(gotEmpty.Entries))
+	}
+}
+
+func TestStoreTokenMetricsNotRedactedAndSecretsStillRedacted(t *testing.T) {
+	t.Parallel()
+	st := NewStore("", 20)
+
+	metricFields := map[string]string{
+		"inputTokens":               "1200",
+		"outputTokens":              "340",
+		"cacheReadTokens":           "800",
+		"cacheWriteTokens":          "200",
+		"cacheWrite1hTokens":        "150",
+		"contextTokens":             "4096",
+		"firstStepInputTokens":      "1100",
+		"firstStepCacheReadTokens":  "750",
+		"firstStepCacheWriteTokens": "180",
+		"estSeedTokens":             "600",
+		"prompt_tokens":             "900",
+		"completion_tokens":         "250",
+	}
+	st.Append(Entry{Level: "info", Source: "hub", Category: "turn_perf", Message: "turn metrics", Fields: metricFields})
+
+	secretFields := map[string]string{
+		"token":         "tok-1",
+		"api_token":     "tok-2",
+		"auth_token":    "tok-3",
+		"access_token":  "tok-4",
+		"refresh_token": "tok-5",
+		"bearer":        "tok-6",
+		"secret":        "sec-1",
+		"password":      "pw-1",
+		"passwd":        "pw-2",
+		"authorization": "Bearer xyz123456789",
+		"cookie":        "sid=abc",
+		"apikey":        "ak-1",
+		"api_key":       "ak-2",
+		"private":       "priv-1",
+		"session_token": "sess-1",
+		"csrf_token":    "csrf-1",
+		"auth_tokens":   "tok-list-1",
+		"access_tokens": "tok-list-2",
+		"api_tokens":    "tok-list-3",
+	}
+	st.Append(Entry{Level: "info", Source: "hub", Category: "auth", Message: "secret fields", Fields: secretFields})
+
+	res := st.Query(QueryFilter{Limit: 10})
+	if len(res.Entries) != 2 {
+		t.Fatalf("got %d entries, want 2", len(res.Entries))
+	}
+
+	gotMetrics := res.Entries[0].Fields
+	for k, want := range metricFields {
+		if got := gotMetrics[k]; got != want {
+			t.Errorf("metric field %q = %q, want %q", k, got, want)
+		}
+	}
+
+	gotSecrets := res.Entries[1].Fields
+	for k := range secretFields {
+		if got := gotSecrets[k]; got != "[redacted]" {
+			t.Errorf("secret field %q = %q, want [redacted]", k, got)
+		}
+	}
+}
+
+func TestStoreMaxFieldsPerEntry32(t *testing.T) {
+	t.Parallel()
+	st := NewStore("", 20)
+
+	fields32 := make(map[string]string, 32)
+	for i := 0; i < 30; i++ {
+		fields32[fmt.Sprintf("f%02d", i)] = fmt.Sprintf("v%02d", i)
+	}
+	fields32["totalMs"] = "1234"
+	fields32["ttftMs"] = "210"
+	st.Append(Entry{Level: "info", Source: "hub", Category: "turn_perf", Message: "exact 32 fields", Fields: fields32})
+
+	fields40 := make(map[string]string, 40)
+	for i := 0; i < 40; i++ {
+		fields40[fmt.Sprintf("k%02d", i)] = fmt.Sprintf("v%02d", i)
+	}
+	st.Append(Entry{Level: "info", Source: "hub", Category: "turn_perf", Message: "overflow 40 fields", Fields: fields40})
+
+	res := st.Query(QueryFilter{Limit: 10})
+	if len(res.Entries) != 2 {
+		t.Fatalf("got %d entries, want 2", len(res.Entries))
+	}
+	if len(res.Entries[0].Fields) != 32 {
+		t.Fatalf("32-field entry got %d fields, want 32", len(res.Entries[0].Fields))
+	}
+	if res.Entries[0].Fields["totalMs"] != "1234" || res.Entries[0].Fields["ttftMs"] != "210" {
+		t.Fatalf("late keys dropped in 32-field entry: totalMs=%q ttftMs=%q", res.Entries[0].Fields["totalMs"], res.Entries[0].Fields["ttftMs"])
+	}
+	if len(res.Entries[1].Fields) != 32 {
+		t.Fatalf("40-field entry got %d fields, want truncated to 32", len(res.Entries[1].Fields))
 	}
 }

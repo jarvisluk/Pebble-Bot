@@ -486,9 +486,10 @@ type procEntry[P poolProc] struct {
 	evicted  bool
 }
 type poolAcquireInfo struct {
-	Reused      bool
-	ColdReason  string
-	EvictDetail string
+	Reused         bool
+	ColdReason     string
+	EvictDetail    string
+	AcquireSpawnMs int64
 }
 type procPool[P poolProc] struct {
 	mu           sync.Mutex
@@ -553,28 +554,35 @@ func (p *procPool[P]) unpooledReleaseFunc(proc P) func() {
 	}
 }
 func (p *procPool[P]) acquireUnpooled(start func() (P, error)) (P, func(), error) {
+	proc, rel, _, err := p.acquireUnpooledObserved(start)
+	return proc, rel, err
+}
+func (p *procPool[P]) acquireUnpooledObserved(start func() (P, error)) (P, func(), poolAcquireInfo, error) {
+	var info poolAcquireInfo
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
 		var zero P
-		return zero, nil, errors.New("harness closed")
+		return zero, nil, info, errors.New("harness closed")
 	}
 	p.mu.Unlock()
+	spawnStart := time.Now()
 	proc, err := start()
+	info.AcquireSpawnMs = time.Since(spawnStart).Milliseconds()
 	if err != nil {
 		var zero P
-		return zero, nil, err
+		return zero, nil, info, err
 	}
 	p.mu.Lock()
 	if p.closed {
 		p.mu.Unlock()
 		proc.kill()
 		var zero P
-		return zero, nil, errors.New("harness closed")
+		return zero, nil, info, errors.New("harness closed")
 	}
 	p.trackUnpooledLocked(proc)
 	p.mu.Unlock()
-	return proc, p.unpooledReleaseFunc(proc), nil
+	return proc, p.unpooledReleaseFunc(proc), info, nil
 }
 func (p *procPool[P]) has(botID string, match func(P) bool) bool {
 	p.mu.Lock()
@@ -645,7 +653,9 @@ func (p *procPool[P]) acquireObserved(botID string, check func(P) (ok bool, reas
 		log.Printf("[harness] pool evict key=%s reason=%s detail=%s", botID, info.ColdReason, info.EvictDetail)
 		old.kill()
 	}
+	spawnStart := time.Now()
 	proc, err := start()
+	info.AcquireSpawnMs = time.Since(spawnStart).Milliseconds()
 	if err != nil {
 		var zero P
 		return zero, nil, info, err

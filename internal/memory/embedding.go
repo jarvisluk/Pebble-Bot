@@ -12,25 +12,35 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const defaultEmbeddingTimeout, localEmbeddingTimeout, embeddingBatchSize, queryCacheMaxEntries, queryCacheTTL, defaultEmbedMaxInputRunes = 15 * time.Second, 60 * time.Second, 32, 64, 5 * time.Minute, 4000
+
+type EmbeddingCacheStatsSnapshot struct {
+	Hits      int64 `json:"hits"`
+	Misses    int64 `json:"misses"`
+	Evictions int64 `json:"evictions"`
+}
 
 type cachedQueryVec struct {
 	vec       []float32
 	expiresAt time.Time
 }
 type EmbeddingClient struct {
-	cfg           EmbeddingConfig
-	endpoint      string
-	endpointLease func(ctx context.Context) (string, func(), error)
-	customEmbed   func(ctx context.Context, model string, inputs []string) ([][]float32, error)
-	readyFn       func() bool
-	httpClient    *http.Client
-	maxInputRunes int
-	cacheMu       sync.Mutex
-	cache         map[string]cachedQueryVec
+	cfg            EmbeddingConfig
+	endpoint       string
+	endpointLease  func(ctx context.Context) (string, func(), error)
+	customEmbed    func(ctx context.Context, model string, inputs []string) ([][]float32, error)
+	readyFn        func() bool
+	httpClient     *http.Client
+	maxInputRunes  int
+	cacheMu        sync.Mutex
+	cache          map[string]cachedQueryVec
+	cacheHits      atomic.Int64
+	cacheMisses    atomic.Int64
+	cacheEvictions atomic.Int64
 }
 
 func NewEmbeddingClient(cfg EmbeddingConfig) *EmbeddingClient {
@@ -193,14 +203,33 @@ func (c *EmbeddingClient) Embed(ctx context.Context, inputs []string) ([][]float
 	}
 	return out, nil
 }
+func (c *EmbeddingClient) EmbeddingCacheStats() EmbeddingCacheStatsSnapshot {
+	if c == nil {
+		return EmbeddingCacheStatsSnapshot{}
+	}
+	return EmbeddingCacheStatsSnapshot{
+		Hits:      c.cacheHits.Load(),
+		Misses:    c.cacheMisses.Load(),
+		Evictions: c.cacheEvictions.Load(),
+	}
+}
+func (s *Store) EmbeddingCacheStats() EmbeddingCacheStatsSnapshot {
+	if s == nil {
+		return EmbeddingCacheStatsSnapshot{}
+	}
+	_, client := s.runtimeConfig()
+	return client.EmbeddingCacheStats()
+}
 func (c *EmbeddingClient) EmbedQuery(ctx context.Context, query string) ([]float32, error) {
 	key, now := c.Model()+"|"+strings.TrimSpace(query), time.Now()
 	c.cacheMu.Lock()
 	if hit, ok := c.cache[key]; ok && now.Before(hit.expiresAt) {
 		c.cacheMu.Unlock()
+		c.cacheHits.Add(1)
 		return hit.vec, nil
 	}
 	c.cacheMu.Unlock()
+	c.cacheMisses.Add(1)
 	vecs, err := c.Embed(ctx, []string{query})
 	if err != nil {
 		return nil, err
@@ -210,10 +239,20 @@ func (c *EmbeddingClient) EmbedQuery(ctx context.Context, query string) ([]float
 	}
 	c.cacheMu.Lock()
 	if len(c.cache) >= queryCacheMaxEntries {
+		var evicted int64
 		for k, v := range c.cache {
-			zzIf(now.After(v.expiresAt), func() { delete(c.cache, k) })
+			if now.After(v.expiresAt) {
+				delete(c.cache, k)
+				evicted++
+			}
 		}
-		zzIf(len(c.cache) >= queryCacheMaxEntries, func() { c.cache = make(map[string]cachedQueryVec) })
+		if len(c.cache) >= queryCacheMaxEntries {
+			evicted += int64(len(c.cache))
+			c.cache = make(map[string]cachedQueryVec)
+		}
+		if evicted > 0 {
+			c.cacheEvictions.Add(evicted)
+		}
 	}
 	c.cache[key] = cachedQueryVec{vec: vecs[0], expiresAt: now.Add(queryCacheTTL)}
 	c.cacheMu.Unlock()
@@ -358,6 +397,9 @@ func (s *Store) invalidateVecCache() {
 	s.sessionVecGen++
 	s.sessionVecCache, s.searchCache, s.searchCacheOverflow = nil, nil, false
 	s.vecCacheMu.Unlock()
+	if stats := s.searchCacheStats(); stats != nil {
+		stats.invalidations.Add(1)
+	}
 }
 func (s *Store) getOrLoadMetaCache(ctx context.Context) (*metaCacheSnapshot, error) {
 	if s == nil || s.readerDB() == nil {

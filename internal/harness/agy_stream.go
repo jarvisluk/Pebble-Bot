@@ -84,7 +84,7 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 	var err error
 	var unpooled = opts.Ephemeral || opts.NoPool || opts.isTextOnly()
 	if unpooled {
-		if p, release, err = h.pool.acquireUnpooled(func() (*agyProc, error) { return h.startProc(bin, opts, opts.Ephemeral) }); err != nil {
+		if p, release, acqInfo, err = h.pool.acquireUnpooledObserved(func() (*agyProc, error) { return h.startProc(bin, opts, opts.Ephemeral) }); err != nil {
 			return nil, err
 		}
 		defer release()
@@ -114,6 +114,7 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 	}
 	partial := &TurnResult{BotID: bot.ID, SessionID: opts.SessionID, Provider: inferAgyProvider(bot.Model), Model: strings.TrimSpace(bot.Model)}
 	applyPoolAcquireInfo(partial, opts.SessionID, acqInfo)
+	timing := newTurnTimingTracker(started)
 	var textTracker stepTextTracker
 	seenToolSteps, sawTool, resumedWithoutBaseline, steerCh := make(map[int]bool), false, strings.TrimSpace(opts.SessionID) != "" && p.prevInput == 0 && p.prevOutput == 0 && p.prevCacheRead == 0 && p.prevCacheWrite == 0, opts.SteerCh
 	for {
@@ -121,6 +122,7 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 		case <-ctx.Done():
 			partial.Text = textTracker.finalText()
 			dropProc()
+			timing.applyTo(ctx, partial)
 			return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 		case req, ok := <-steerCh:
 			if !ok {
@@ -137,6 +139,7 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 			if !ok {
 				partial.Text = textTracker.finalText()
 				dropProc()
+				timing.applyTo(ctx, partial)
 				return partial, fmt.Errorf("agy failed for bot %q: %s", bot.ID, p.exitDetail())
 			}
 			var evt agyEvent
@@ -154,6 +157,7 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 				switch su.StepType {
 				case "agent_response":
 					if su.TextDelta != "" {
+						timing.markFirstEvent()
 						stepID := ""
 						zzIf(su.StepIndex > 0, func() { stepID = fmt.Sprintf("step-%d", su.StepIndex) })
 						zzIf(textTracker.appendChunk(stepID, su.TextDelta) && opts.OnTextBreak != nil, func() { opts.OnTextBreak() })
@@ -164,6 +168,7 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 					textTracker.markBoundary()
 					if su.ToolName != "" && !seenToolSteps[su.StepIndex] {
 						seenToolSteps[su.StepIndex] = true
+						timing.onToolStart(fmt.Sprintf("step-%d", su.StepIndex))
 						zzIf(opts.OnToolUse != nil, func() { opts.OnToolUse(su.ToolName) })
 					}
 				}
@@ -177,6 +182,7 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 					msg := cmp.Or(strings.TrimSpace(res.Error), res.Status)
 					partial.Text = textTracker.finalText()
 					dropProc()
+					timing.applyTo(ctx, partial)
 					return partial, fmt.Errorf("agy failed for bot %q: %s", bot.ID, msg)
 				}
 				text := strings.TrimSpace(res.Response)
@@ -193,6 +199,7 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 					usage.CacheWriteTokens = deltaCounter(res.Usage.CacheWriteTokens, &p.prevCacheWrite)
 				}
 				zzIf((sawTool || len(seenToolSteps) > 0 || resumedWithoutBaseline) && usage.FirstStep == nil, func() { usage.AggregatedOnly = true })
+				timing.applyTo(ctx, partial)
 				return finish(partial, text, usage, started), nil
 			}
 		}

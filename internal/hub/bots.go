@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 )
 
 type BotStatus struct {
@@ -185,6 +186,32 @@ type botLaneSnapshot struct {
 	live                            *LiveTurnStatus
 }
 
+type BotStatusCacheStatsSnapshot struct {
+	Hits              int64 `json:"hits"`
+	Misses            int64 `json:"misses"`
+	Invalidations     int64 `json:"invalidations"`
+	FullInvalidations int64 `json:"fullInvalidations"`
+}
+
+type botStatusCacheCounters struct {
+	hits              atomic.Int64
+	misses            atomic.Int64
+	invalidations     atomic.Int64
+	fullInvalidations atomic.Int64
+}
+
+func (h *Hub) BotStatusCacheStats() BotStatusCacheStatsSnapshot {
+	if h == nil {
+		return BotStatusCacheStatsSnapshot{}
+	}
+	return BotStatusCacheStatsSnapshot{
+		Hits:              h.botStatsCounters.hits.Load(),
+		Misses:            h.botStatsCounters.misses.Load(),
+		Invalidations:     h.botStatsCounters.invalidations.Load(),
+		FullInvalidations: h.botStatsCounters.fullInvalidations.Load(),
+	}
+}
+
 func (h *Hub) InvalidateBotStatusCache(botID string) {
 	if h == nil {
 		return
@@ -193,12 +220,15 @@ func (h *Hub) InvalidateBotStatusCache(botID string) {
 	if botID == "" {
 		clear(h.botStats)
 		h.botStatsAllGen++
+		h.botStatsCounters.invalidations.Add(1)
+		h.botStatsCounters.fullInvalidations.Add(1)
 	} else {
 		delete(h.botStats, botID)
 		if h.botStatsGen == nil {
 			h.botStatsGen = make(map[string]uint64)
 		}
 		h.botStatsGen[botID]++
+		h.botStatsCounters.invalidations.Add(1)
 	}
 	h.botStatsMu.Unlock()
 }
@@ -343,9 +373,11 @@ func (h *Hub) loadBotStatusStats(botID, harnessKind, botModel string, enabledRou
 		h.botStatsMu.RUnlock()
 		if ok {
 			if !cached.hasSession {
+				h.botStatsCounters.hits.Add(1)
 				return cached
 			}
 			if wantKey := cachewindow.NormalizeTarget(harnessKind, cached.session.Provider, cached.session.Model, botModel).Key(); cached.profileKey == wantKey {
+				h.botStatsCounters.hits.Add(1)
 				return cached
 			}
 		}
@@ -353,6 +385,7 @@ func (h *Hub) loadBotStatusStats(botID, harnessKind, botModel string, enabledRou
 		if cached, ok = h.botStats[botID]; ok {
 			if !cached.hasSession || cached.profileKey == cachewindow.NormalizeTarget(harnessKind, cached.session.Provider, cached.session.Model, botModel).Key() {
 				h.botStatsMu.Unlock()
+				h.botStatsCounters.hits.Add(1)
 				return cached
 			}
 		}
@@ -361,6 +394,7 @@ func (h *Hub) loadBotStatusStats(botID, harnessKind, botModel string, enabledRou
 			<-waitCh
 			continue
 		}
+		h.botStatsCounters.misses.Add(1)
 		done := make(chan struct{})
 		if h.botStatsLoading == nil {
 			h.botStatsLoading = make(map[string]chan struct{})

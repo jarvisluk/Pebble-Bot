@@ -355,6 +355,7 @@ type Hub struct {
 	botStatsGen                                                  map[string]uint64
 	botStatsLoading                                              map[string]chan struct{}
 	botStatsAllGen                                               uint64
+	botStatsCounters                                             botStatusCacheCounters
 	msgVerEpoch                                                  string
 	msgVerMu                                                     sync.RWMutex
 	msgVers                                                      map[string]*atomic.Uint64

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -135,15 +136,41 @@ type detectCacheEntry struct {
 	fetched                           time.Time
 }
 
+type DetectCacheStatsSnapshot struct {
+	Hits          int64 `json:"hits"`
+	Misses        int64 `json:"misses"`
+	Invalidations int64 `json:"invalidations"`
+}
+
 const detectCacheTTL = 30 * time.Second
 
 var detectCacheMu sync.RWMutex
 var detectCache = make(map[string]detectCacheEntry)
+var (
+	detectCacheHits          atomic.Int64
+	detectCacheMisses        atomic.Int64
+	detectCacheInvalidations atomic.Int64
+)
+
+func DetectCacheStats() DetectCacheStatsSnapshot {
+	return DetectCacheStatsSnapshot{
+		Hits:          detectCacheHits.Load(),
+		Misses:        detectCacheMisses.Load(),
+		Invalidations: detectCacheInvalidations.Load(),
+	}
+}
+
+func ResetDetectCacheStatsForTest() {
+	detectCacheHits.Store(0)
+	detectCacheMisses.Store(0)
+	detectCacheInvalidations.Store(0)
+}
 
 func InvalidateDetectCache() {
 	detectCacheMu.Lock()
 	clear(detectCache)
 	detectCacheMu.Unlock()
+	detectCacheInvalidations.Add(1)
 }
 func DetectHarnessCached(kind string) (installed bool, binPath string) {
 	envVal := ""
@@ -155,8 +182,10 @@ func DetectHarnessCached(kind string) (installed bool, binPath string) {
 	ent, ok := detectCache[kind]
 	detectCacheMu.RUnlock()
 	if ok && ent.envVal == envVal && ent.pathEnv == pathEnv && ent.homeEnv == homeEnv && time.Since(ent.fetched) < detectCacheTTL {
+		detectCacheHits.Add(1)
 		return ent.installed, ent.binPath
 	}
+	detectCacheMisses.Add(1)
 	installed, binPath = DetectHarness(kind)
 	detectCacheMu.Lock()
 	detectCache[kind] = detectCacheEntry{installed: installed, binPath: binPath, envVal: envVal, pathEnv: pathEnv, homeEnv: homeEnv, fetched: time.Now()}
