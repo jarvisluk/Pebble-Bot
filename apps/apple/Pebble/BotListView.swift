@@ -2,6 +2,7 @@ import SwiftUI; import UniformTypeIdentifiers
 struct BotListView: View {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; var compact = true; @State private var query = ""; @AppStorage("bothub_bot_sort_mode") private var sortModeRaw = BotSortMode.recent.rawValue; @State private var layout = BotListLayoutState.load(); @StateObject private var dragCoordinator = BotDragCoordinator()
     @State private var confirm: ConfirmItem?
+    @State private var showDelayedConnecting = false
     @State private var hapticSelectionSeq = 0; @State private var showCreateGroupAlert = false
     @State private var createGroupForBotId: String?
     @State private var renameGroupId: String?
@@ -13,7 +14,7 @@ struct BotListView: View {
             router.sheet = .connect(scan: false)
         }
     }
-    private var showConnectionBanner: Bool { hub.connState == .connecting || hub.connState == .error }; private var connectingBannerText: String { if hub.managedMode && !hub.managedStatusText.isEmpty { return hub.managedStatusText }; return hub.t("connectingHost") }; private var emptyListHint: String { if !query.isEmpty { return hub.t("noMatchedBots") }; if hub.connState == .connecting { return connectingBannerText }; if hub.connState == .error { return hub.connError.isEmpty ? hub.t("connFailed") : hub.connError }; return hub.t("noBotsYet") }; private func mutateLayout(_ work: (inout BotListLayoutState) -> Bool) { let prevPinned = layout.pinnedIds; var next = layout; guard work(&next) else { return }; withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { layout = next }; layout.save(); hapticSelectionSeq += 1; if next.pinnedIds != prevPinned { hub.syncPinnedBotsToServer(next.pinnedIds) } }; private func syncPinnedFromHub(_ nextPinned: [String], animated: Bool) { guard layout.pinnedIds != nextPinned else { return }; var next = layout; next.pinnedIds = nextPinned; if animated { withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { layout = next } } else { layout = next }; if !hub.ephemeralPrefs { next.save() } }; private func togglePin(_ id: String) { mutateLayout { state in state.togglePin(id); return true } }
+    private var showConnectionBanner: Bool { hub.connState == .error || (hub.connState == .connecting && showDelayedConnecting) }; private var connectingBannerText: String { if hub.managedMode && !hub.managedStatusText.isEmpty { return hub.managedStatusText }; return hub.t("connectingHost") }; private var emptyListHint: String { if !query.isEmpty { return hub.t("noMatchedBots") }; if hub.connState == .connecting { return connectingBannerText }; if hub.connState == .error { return hub.connError.isEmpty ? hub.t("connFailed") : hub.connError }; return hub.t("noBotsYet") }; private func mutateLayout(_ work: (inout BotListLayoutState) -> Bool) { let prevPinned = layout.pinnedIds; var next = layout; guard work(&next) else { return }; withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { layout = next }; layout.save(); hapticSelectionSeq += 1; if next.pinnedIds != prevPinned { hub.syncPinnedBotsToServer(next.pinnedIds) } }; private func syncPinnedFromHub(_ nextPinned: [String], animated: Bool) { guard layout.pinnedIds != nextPinned else { return }; var next = layout; next.pinnedIds = nextPinned; if animated { withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { layout = next } } else { layout = next }; if !hub.ephemeralPrefs { next.save() } }; private func togglePin(_ id: String) { mutateLayout { state in state.togglePin(id); return true } }
     private func toggleUnread(_ id: String) { hub.toggleUnread(id); hapticSelectionSeq += 1 }; private func promptCreateGroup(forBotId: String? = nil) { createGroupForBotId = forBotId; groupNameDraft = ""; showCreateGroupAlert = true }; private func commitCreateGroup() { let name = groupNameDraft; let initialBot = createGroupForBotId; createGroupForBotId = nil; groupNameDraft = ""; mutateLayout { state in state.createGroup(name: name, initialBotId: initialBot, allBotIds: allBotIds) != nil }; if sortMode != .manual { withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { sortModeRaw = BotSortMode.manual.rawValue } } }; private func promptRenameGroup(_ group: BotGroup) { renameGroupId = group.id; groupNameDraft = group.name }; private func commitRenameGroup() { guard let gid = renameGroupId else { return }; let name = groupNameDraft; renameGroupId = nil; groupNameDraft = ""; mutateLayout { $0.renameGroup(id: gid, name: name) } }
     private func moveBotToGroup(_ botId: String, groupId: String?) { mutateLayout { $0.moveBotToGroup(botId: botId, groupId: groupId, allBotIds: allBotIds) }; if groupId != nil && sortMode != .manual { withAnimation(.spring(response: 0.26, dampingFraction: 0.86)) { sortModeRaw = BotSortMode.manual.rawValue } } }; private func groupHasAttention(_ members: [ResolvedBotItem]) -> Bool { let attn = hub.cachedAttentionSnapshot(); for member in members { if attn.allAttentionBotIds.contains(member.id) || member.bot.isBusy || member.bot.isCompacting { return true } }; return false }; private func groupHasUnread(_ members: [ResolvedBotItem]) -> Bool { members.contains { (hub.unread[$0.id] ?? 0) > 0 } }; private func promptDelete(_ bot: BotStatus) { confirm = ConfirmItem(title: hub.t("deleteBotTitle", ["name": bot.displayName]), message: hub.t("deleteBotDesc")) { try? await hub.deleteBot(bot.id); if router.selected == bot.id { router.closeBot() } } }
     var body: some View {
@@ -35,6 +36,12 @@ struct BotListView: View {
             }
         }.confirmAlert($confirm).sensoryFeedback(.selection, trigger: hapticSelectionSeq)
         .onAppear { syncPinnedFromHub(hub.pinnedBotIds, animated: false) }.onChange(of: hub.pinnedBotIds) { _, nextPinned in syncPinnedFromHub(nextPinned, animated: true) }
+        .task(id: hub.connState == .connecting) {
+            guard hub.connState == .connecting else { showDelayedConnecting = false; return }
+            try? await Task.sleep(for: .milliseconds(800))
+            guard !Task.isCancelled, hub.connState == .connecting else { return }
+            showDelayedConnecting = true
+        }
         .alert(hub.t("botGroupNew"), isPresented: $showCreateGroupAlert) {
             TextField(hub.t("botGroupNamePh"), text: $groupNameDraft)
             Button(hub.t("cancel"), role: .cancel) { createGroupForBotId = nil; groupNameDraft = "" }
@@ -66,7 +73,7 @@ struct BotListView: View {
         }
     }
     @ViewBuilder private func statusBannerRows(isCompactList: Bool, includeTakeover: Bool) -> some View {
-        if showConnectionBanner { statusBannerCard(fill: hub.connState == .error ? p.pink : p.s1, isCompactList: isCompactList) { connectionBanner } }
+        if showConnectionBanner { statusBannerCard(fill: hub.connState == .error ? p.pink : p.s1, isCompactList: isCompactList) { connectionBanner }.transition(.opacity) }
         if hub.showCompatBanner { statusBannerCard(fill: hub.isClientUpgradeRequired ? p.pink : p.s1, isCompactList: isCompactList) { compatBanner } }
         if hub.showUpdateBanner { statusBannerCard(fill: p.s1, isCompactList: isCompactList) { updateBanner } }
         if hub.totalRoutineErrors > 0 { statusBannerCard(fill: p.pink, isCompactList: isCompactList) { routineErrorBanner } }
@@ -89,7 +96,7 @@ struct BotListView: View {
                 }
             }
         }
-        if res.isEmpty && (!query.isEmpty || !showConnectionBanner) { ContentUnavailableView(emptyListHint, systemImage: query.isEmpty ? "bubble.left.and.bubble.right" : "magnifyingglass").frame(maxWidth: .infinity, minHeight: 240).listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden) }
+        if res.isEmpty && (!query.isEmpty || (!showConnectionBanner && hub.connState != .connecting)) { ContentUnavailableView(emptyListHint, systemImage: query.isEmpty ? "bubble.left.and.bubble.right" : "magnifyingglass").frame(maxWidth: .infinity, minHeight: 240).listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden) }
     }
     @ViewBuilder private func compactBotRow(_ item: ResolvedBotItem, pinned: Bool, draggablePayload: BotDragPayload?, dropTarget: BotDropTargetKind?) -> some View {
         let bot = item.bot; let isUnread = (hub.unread[bot.id] ?? 0) > 0
@@ -225,7 +232,7 @@ struct BotListView: View {
                 }
             }
         }
-        if res.isEmpty && (!query.isEmpty || !showConnectionBanner) { ContentUnavailableView(emptyListHint, systemImage: query.isEmpty ? "bubble.left.and.bubble.right" : "magnifyingglass").frame(maxWidth: .infinity, minHeight: 200) }
+        if res.isEmpty && (!query.isEmpty || (!showConnectionBanner && hub.connState != .connecting)) { ContentUnavailableView(emptyListHint, systemImage: query.isEmpty ? "bubble.left.and.bubble.right" : "magnifyingglass").frame(maxWidth: .infinity, minHeight: 200) }
     }
     @ViewBuilder private func botContextMenu(_ bot: BotStatus, pinned: Bool) -> some View {
         let isUnread = (hub.unread[bot.id] ?? 0) > 0; let currentGroupId = layout.groupId(for: bot.id)

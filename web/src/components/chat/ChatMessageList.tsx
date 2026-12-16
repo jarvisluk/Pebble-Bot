@@ -741,10 +741,14 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
           queuedCount <= 0 &&
           !queueHeld ? (
           messagesLoading ? (
-            <div className="hello chat-loading" role="status" aria-live="polite">
-              <span className="cset-spin" aria-hidden="true" />
-              <span>{t('loading')}</span>
-            </div>
+            showSyncIndicator ? (
+              <div className="hello chat-loading" role="status" aria-live="polite">
+                <span className="cset-spin" aria-hidden="true" />
+                <span>{t('loading')}</span>
+              </div>
+            ) : (
+              <div className="hello chat-loading" aria-hidden="true" />
+            )
           ) : (
             <div className="hello">
               <BotAvatar id={activeBot.id} bots={bots} />
