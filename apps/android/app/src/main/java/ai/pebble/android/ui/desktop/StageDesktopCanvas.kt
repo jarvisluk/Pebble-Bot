@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -87,6 +88,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -179,6 +183,7 @@ internal fun StageDesktopCanvas(
     streamConnected: Boolean,
     streamFps: Int = 0,
     streamBitrateKbps: Int = 0,
+    controlRttMs: Int? = null,
     activeCodecLabel: String = "",
     controlConnected: Boolean,
     controlWarningCode: String,
@@ -213,7 +218,10 @@ internal fun StageDesktopCanvas(
     onSendText: () -> Unit,
     onSendKeyEvent: (key: String, code: String, modifiers: DesktopStickyModifiers) -> Unit = { _, _, _ -> },
     onPasteClipboard: () -> Unit = {},
+    onTypeClipboard: () -> Unit = {},
     onPullClipboard: () -> Unit = {},
+    onReleaseAllKeys: () -> Unit = {},
+    onRefreshStream: () -> Unit = {},
     onReleaseAndBlur: (List<DesktopControlInputEvent>) -> Unit = {},
     onSendControlMove: (DesktopControlInputEvent) -> Unit,
     onSendControlEvent: (DesktopControlInputEvent) -> Unit,
@@ -242,9 +250,15 @@ internal fun StageDesktopCanvas(
     relativeMouseMode: Boolean = false,
     keyRemapMode: DesktopKeyRemapMode = DesktopKeyRemapMode.AUTO,
     captureShortcuts: Boolean = true,
+    viewOnly: Boolean = false,
+    showStatsHud: Boolean = false,
+    showAccessoryBar: Boolean = false,
     curtainEnabled: Boolean = false,
     lockOnDisconnect: Boolean = false,
     onSwitchDisplay: (String) -> Unit = {},
+    onToggleViewOnly: () -> Unit = {},
+    onToggleStatsHud: () -> Unit = {},
+    onToggleAccessoryBar: () -> Unit = {},
     onToggleAudio: () -> Unit = {},
     onToggleAutoSyncClipboard: () -> Unit = {},
     onToggleGestureMode: () -> Unit = {},
@@ -456,6 +470,7 @@ internal fun StageDesktopCanvas(
             val currentRelativeMouseMode by rememberUpdatedState(relativeMouseMode)
             val currentKeyRemapMode by rememberUpdatedState(keyRemapMode)
             val currentCaptureShortcuts by rememberUpdatedState(captureShortcuts)
+            val currentViewOnly by rememberUpdatedState(viewOnly)
             val currentRemotePlatform by rememberUpdatedState(remotePlatform)
             val doubleTapTracker = remember(density.density) { DesktopDoubleTapTracker(maxDistancePx = 28f * density.density) }
             val mouseClickTracker = remember(density.density) { DesktopDoubleTapTracker(maxDistancePx = 12f * density.density) }
@@ -505,6 +520,7 @@ internal fun StageDesktopCanvas(
             }
 
             fun emitMove(pt: MappedDesktopPoint, stylus: DesktopStylusMetadata = DesktopStylusMetadata()) {
+                if (!DesktopInputPolicy.allowsOutgoingInput(currentViewOnly)) return
                 lastKnownPoint = pt
                 if (currentControlConnected) {
                     currentOnSendControlMove(
@@ -526,6 +542,7 @@ internal fun StageDesktopCanvas(
             }
 
             fun emitRelativeMove(dx: Double, dy: Double) {
+                if (!DesktopInputPolicy.allowsOutgoingInput(currentViewOnly)) return
                 if (abs(dx) < 0.01 && abs(dy) < 0.01) return
                 if (currentControlConnected) {
                     currentOnSendControlMove(
@@ -540,6 +557,7 @@ internal fun StageDesktopCanvas(
             }
 
             fun emitGesture(gestureName: String, scaleVal: Double? = null, pt: MappedDesktopPoint? = null) {
+                if (!DesktopInputPolicy.allowsOutgoingInput(currentViewOnly)) return
                 if (currentControlConnected) {
                     currentOnSendControlEvent(
                         DesktopControlInputEvent(
@@ -563,6 +581,7 @@ internal fun StageDesktopCanvas(
                 mods: DesktopStickyModifiers = DesktopStickyModifiers(),
                 stylus: DesktopStylusMetadata = DesktopStylusMetadata(),
             ) {
+                if (!DesktopInputPolicy.allowsOutgoingInput(currentViewOnly)) return
                 lastKnownPoint = pt
                 if (kind == "down" && button != null) {
                     heldInputs.markButtonDown(button)
@@ -617,6 +636,7 @@ internal fun StageDesktopCanvas(
             }
 
             fun emitWheelDeltas(wheelDx: Double, wheelDy: Double, anchor: MappedDesktopPoint?) {
+                if (!DesktopInputPolicy.allowsOutgoingInput(currentViewOnly)) return
                 if (abs(wheelDx) < 0.5 && abs(wheelDy) < 0.5) return
                 if (currentControlConnected) {
                     currentOnSendControlEvent(
@@ -701,6 +721,12 @@ internal fun StageDesktopCanvas(
                 }
             }
 
+            LaunchedEffect(viewOnly) {
+                if (viewOnly) {
+                    releaseAllHeldInputs()
+                }
+            }
+
             DisposableEffect(target) {
                 onDispose {
                     releaseAllHeldInputs()
@@ -718,7 +744,7 @@ internal fun StageDesktopCanvas(
                     .focusRequester(canvasFocusRequester)
                     .focusable()
                     .onPreviewKeyEvent { keyEv ->
-                        if (showText) return@onPreviewKeyEvent false
+                        if (showText || !DesktopInputPolicy.allowsOutgoingInput(currentViewOnly)) return@onPreviewKeyEvent false
                         val nativeEv = keyEv.nativeKeyEvent
                         val mapped = DesktopHardwareKeyMapper.mapAndroidKeyCode(
                             keyCode = nativeEv.keyCode,
@@ -798,6 +824,18 @@ internal fun StageDesktopCanvas(
                                     continue
                                 }
                                 val pos = primaryChange.position
+                                if (currentViewport.isZoomed && !currentRelativeMouseMode && event.type == PointerEventType.Move) {
+                                    val iw = (currentMeta?.imageWidth ?: 0.0).toFloat()
+                                    val ih = (currentMeta?.imageHeight ?: 0.0).toFloat()
+                                    val nextVp = currentViewport.applyingEdgePan(pos, currentBoxW, currentBoxH, iw, ih)
+                                    if (nextVp != currentViewport) {
+                                        viewport = nextVp
+                                    }
+                                }
+                                if (!DesktopInputPolicy.allowsOutgoingInput(currentViewOnly)) {
+                                    lastMousePos = if (event.type == PointerEventType.Exit) null else pos
+                                    continue
+                                }
                                 val pt = mapScreenPoint(pos, clamp = true)
                                 val stylusMeta = DesktopStylusExtractor.fromMotionEvent(
                                     motionEvent = event.motionEvent,
@@ -924,17 +962,21 @@ internal fun StageDesktopCanvas(
                             val armTrackpadDrag = mode == DesktopInputMode.TRACKPAD &&
                                 (downTime - lastTrackpadTapMs.longValue <= DesktopDoubleTapTracker.TAP_DRAG_WINDOW_MS)
 
-                            var longPressJob: Job? = scope.launch {
-                                delay(DesktopSingleFingerGesture.LONG_PRESS_DRAG_DELAY_MS)
-                                if (twoFingerActive || threeFingerActive || isViewportPanning || isDirectDragging || isTrackpadMoving || isTrackpadDragging) {
-                                    return@launch
+                            var longPressJob: Job? = if (!DesktopInputPolicy.allowsOutgoingInput(currentViewOnly)) {
+                                null
+                            } else {
+                                scope.launch {
+                                    delay(DesktopSingleFingerGesture.LONG_PRESS_DRAG_DELAY_MS)
+                                    if (twoFingerActive || threeFingerActive || isViewportPanning || isDirectDragging || isTrackpadMoving || isTrackpadDragging) {
+                                        return@launch
+                                    }
+                                    longPressArmed = true
+                                    if (mode == DesktopInputMode.DIRECT_TOUCH) {
+                                        loupePos = startPos
+                                        loupeDragging = false
+                                    }
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 }
-                                longPressArmed = true
-                                if (mode == DesktopInputMode.DIRECT_TOUCH) {
-                                    loupePos = startPos
-                                    loupeDragging = false
-                                }
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             }
 
                             try {
@@ -1014,7 +1056,7 @@ internal fun StageDesktopCanvas(
                                                     DesktopTwoFingerGestureKind.PINCH -> {
                                                         isPinchPan = true
                                                         val factor = dist / maxOf(1f, twoFingerLastDist)
-                                                        if (currentGestureMode == DesktopGestureMode.REMOTE_GESTURES) {
+                                                        if (currentGestureMode == DesktopGestureMode.REMOTE_GESTURES && DesktopInputPolicy.allowsOutgoingInput(currentViewOnly)) {
                                                             val now = System.currentTimeMillis()
                                                             if (now - lastRemotePinchSentMs >= 24L) {
                                                                 lastRemotePinchSentMs = now
@@ -1050,7 +1092,7 @@ internal fun StageDesktopCanvas(
                                                 }
                                             } else if (isPinchPan) {
                                                 val factor = dist / maxOf(1f, twoFingerLastDist)
-                                                if (currentGestureMode == DesktopGestureMode.REMOTE_GESTURES) {
+                                                if (currentGestureMode == DesktopGestureMode.REMOTE_GESTURES && DesktopInputPolicy.allowsOutgoingInput(currentViewOnly)) {
                                                     val now = System.currentTimeMillis()
                                                     if (now - lastRemotePinchSentMs >= 24L) {
                                                         lastRemotePinchSentMs = now
@@ -1090,7 +1132,7 @@ internal fun StageDesktopCanvas(
                                         val dx = pos.x - lastPos.x
                                         val dy = pos.y - lastPos.y
                                         lastPos = pos
-                                        if (mode == DesktopInputMode.DIRECT_TOUCH) {
+                                        if (mode == DesktopInputMode.DIRECT_TOUCH || !DesktopInputPolicy.allowsOutgoingInput(currentViewOnly)) {
                                             if (isViewportPanning) {
                                                 val iw = (currentMeta?.imageWidth ?: 0.0).toFloat()
                                                 val ih = (currentMeta?.imageHeight ?: 0.0).toFloat()
@@ -1099,6 +1141,14 @@ internal fun StageDesktopCanvas(
                                             } else if (isDirectDragging) {
                                                 loupePos = pos
                                                 loupeDragging = true
+                                                if (currentViewport.isZoomed) {
+                                                    val iw = (currentMeta?.imageWidth ?: 0.0).toFloat()
+                                                    val ih = (currentMeta?.imageHeight ?: 0.0).toFloat()
+                                                    val nextVp = currentViewport.applyingEdgePan(pos, currentBoxW, currentBoxH, iw, ih)
+                                                    if (nextVp != currentViewport) {
+                                                        viewport = nextVp
+                                                    }
+                                                }
                                                 mapScreenPoint(pos, clamp = true)?.let { pt ->
                                                     lastMappedPoint = pt
                                                     virtualCursor = currentCursor.synced(pt.nx, pt.ny).copy(dragging = true)
@@ -1110,7 +1160,7 @@ internal fun StageDesktopCanvas(
                                                 longPressJob = null
                                                 val action = DesktopSingleFingerGesture.classifyDirectMove(
                                                     isZoomed = currentViewport.isZoomed,
-                                                    readOnly = false,
+                                                    readOnly = currentViewOnly,
                                                     longPressDragActive = longPressArmed,
                                                     tapDragArmed = armDirectTapDrag,
                                                     dragLocked = currentDragLocked,
@@ -1228,13 +1278,15 @@ internal fun StageDesktopCanvas(
                                         virtualCursor = currentCursor.copy(dragging = false)
                                     }
                                 }
-                                if (isPinchPan && currentGestureMode == DesktopGestureMode.LOCAL_ZOOM) {
+                                if (isPinchPan && (currentGestureMode == DesktopGestureMode.LOCAL_ZOOM || currentViewOnly)) {
                                     val iw = (currentMeta?.imageWidth ?: 0.0).toFloat()
                                     val ih = (currentMeta?.imageHeight ?: 0.0).toFloat()
                                     viewport = currentViewport.snappedAfterGesture(currentBoxW, currentBoxH, iw, ih)
                                 }
                             }
-                            if (threeFingerActive) {
+                            if (!DesktopInputPolicy.allowsOutgoingInput(currentViewOnly)) {
+                                Unit
+                            } else if (threeFingerActive) {
                                 Unit
                             } else if (twoFingerActive) {
                                 if (!isPinchPan && !isTwoFingerScroll &&
@@ -1365,16 +1417,58 @@ internal fun StageDesktopCanvas(
                 }
                 tapRipple?.let { ripple -> DesktopTapRippleOverlay(ripple = ripple) }
                 loupePos?.let { lp -> DesktopPrecisionLoupeOverlay(pos = lp, dragging = loupeDragging) }
-                DesktopInfoPanel(
-                    store = store,
-                    sessionState = sessionState,
-                    activeTier = activeTier,
-                    activeCodecLabel = activeCodecLabel,
-                    hasFallbackBitmap = fallbackBitmap != null,
-                    fps = streamFps,
-                    bitrateKbps = streamBitrateKbps,
-                    modifier = Modifier.align(Alignment.TopStart).then(fullscreenCutoutModifier).padding(10.dp),
-                )
+                if (showStatsHud) {
+                    DesktopInfoPanel(
+                        store = store,
+                        sessionState = sessionState,
+                        activeTier = activeTier,
+                        activeCodecLabel = activeCodecLabel,
+                        hasFallbackBitmap = fallbackBitmap != null,
+                        fps = streamFps,
+                        bitrateKbps = streamBitrateKbps,
+                        rttMs = controlRttMs,
+                        modifier = Modifier.align(Alignment.TopStart).then(fullscreenCutoutModifier).padding(10.dp),
+                    )
+                }
+                if (viewOnly) {
+                    val viewOnlyLabel = stringResource(R.string.desk_view_only_badge)
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .then(fullscreenCutoutModifier)
+                            .padding(10.dp)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .clickable(role = Role.Button) { onToggleViewOnly() }
+                            .semantics { contentDescription = viewOnlyLabel },
+                        contentAlignment = Alignment.TopEnd,
+                    ) {
+                        Surface(
+                            color = pillBg.copy(alpha = 0.90f),
+                            shape = CircleShape,
+                            shadowElevation = 4.dp,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Icon(
+                                    painter = painterResource(PebbleIcons.Visibility),
+                                    contentDescription = null,
+                                    tint = p.busy,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = viewOnlyLabel,
+                                    color = pillText,
+                                    fontSize = PebbleFont.caption,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
                 if (localHintText.isNotEmpty() &&
                     (sessionState == DesktopSessionState.Streaming || sessionState == DesktopSessionState.DegradedPolling)
                 ) {
@@ -1933,6 +2027,69 @@ internal fun StageDesktopCanvas(
                                     }
                                     HorizontalDivider(color = p.s2)
                                     DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.desk_view_only), color = p.text, fontSize = PebbleFont.body) },
+                                        leadingIcon = {
+                                            Icon(
+                                                painter = painterResource(PebbleIcons.Visibility),
+                                                contentDescription = null,
+                                                tint = p.text2,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        },
+                                        trailingIcon = {
+                                            if (viewOnly) {
+                                                Icon(
+                                                    painter = painterResource(PebbleIcons.Check),
+                                                    contentDescription = null,
+                                                    tint = p.text,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        },
+                                        onClick = {
+                                            settingsMenuOpen = false
+                                            onToggleViewOnly()
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.desk_stats_hud), color = p.text, fontSize = PebbleFont.body) },
+                                        trailingIcon = {
+                                            if (showStatsHud) {
+                                                Icon(
+                                                    painter = painterResource(PebbleIcons.Check),
+                                                    contentDescription = null,
+                                                    tint = p.text,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        },
+                                        onClick = {
+                                            settingsMenuOpen = false
+                                            onToggleStatsHud()
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.desk_accessory_bar), color = p.text, fontSize = PebbleFont.body) },
+                                        trailingIcon = {
+                                            if (showAccessoryBar) {
+                                                Icon(
+                                                    painter = painterResource(PebbleIcons.Check),
+                                                    contentDescription = null,
+                                                    tint = p.text,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        },
+                                        onClick = {
+                                            settingsMenuOpen = false
+                                            onToggleAccessoryBar()
+                                        },
+                                    )
+                                    HorizontalDivider(color = p.s2)
+                                    val menuIw = (currentMeta?.imageWidth ?: 0.0).toFloat()
+                                    val menuIh = (currentMeta?.imageHeight ?: 0.0).toFloat()
+                                    val isActualPixelMode = viewport.isActualSize(currentBoxW, currentBoxH, menuIw, menuIh)
+                                    DropdownMenuItem(
                                         text = { Text(stringResource(R.string.desk_zoom_fit), color = p.text, fontSize = PebbleFont.body) },
                                         trailingIcon = {
                                             if (!viewport.isZoomed) {
@@ -1951,11 +2108,23 @@ internal fun StageDesktopCanvas(
                                     )
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.desk_zoom_actual), color = p.text, fontSize = PebbleFont.body) },
+                                        trailingIcon = {
+                                            if (isActualPixelMode) {
+                                                Icon(
+                                                    painter = painterResource(PebbleIcons.Check),
+                                                    contentDescription = null,
+                                                    tint = p.text,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        },
                                         onClick = {
                                             settingsMenuOpen = false
-                                            val iw = (currentMeta?.imageWidth ?: 0.0).toFloat()
-                                            val ih = (currentMeta?.imageHeight ?: 0.0).toFloat()
-                                            viewport = DesktopViewportState.actualSize(currentBoxW, currentBoxH, iw, ih)
+                                            viewport = if (isActualPixelMode) {
+                                                DesktopViewportState()
+                                            } else {
+                                                DesktopViewportState.actualSize(currentBoxW, currentBoxH, menuIw, menuIh)
+                                            }
                                         },
                                     )
                                     DropdownMenuItem(
@@ -2078,10 +2247,52 @@ internal fun StageDesktopCanvas(
                                         },
                                     )
                                     DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.desk_type_clipboard), color = p.text, fontSize = PebbleFont.body) },
+                                        leadingIcon = {
+                                            Icon(
+                                                painter = painterResource(PebbleIcons.Keyboard),
+                                                contentDescription = null,
+                                                tint = p.text2,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        },
+                                        onClick = {
+                                            settingsMenuOpen = false
+                                            onTypeClipboard()
+                                        },
+                                    )
+                                    DropdownMenuItem(
                                         text = { Text(store.t("deskClipboardPull"), color = p.text, fontSize = PebbleFont.body) },
                                         onClick = {
                                             settingsMenuOpen = false
                                             onPullClipboard()
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.desk_release_stuck_keys), color = p.text, fontSize = PebbleFont.body) },
+                                        onClick = {
+                                            settingsMenuOpen = false
+                                            mouseButtonTracker.releaseAll()
+                                            heldInputs.releaseAll(lastKnownPoint)
+                                            dragLocked = false
+                                            virtualCursor = virtualCursor.copy(dragging = false)
+                                            stickyMods = DesktopStickyModifiers()
+                                            onReleaseAllKeys()
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.desk_refresh_stream), color = p.text, fontSize = PebbleFont.body) },
+                                        leadingIcon = {
+                                            Icon(
+                                                painter = painterResource(PebbleIcons.Refresh),
+                                                contentDescription = null,
+                                                tint = p.text2,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        },
+                                        onClick = {
+                                            settingsMenuOpen = false
+                                            onRefreshStream()
                                         },
                                     )
                                     DropdownMenuItem(
@@ -2241,7 +2452,7 @@ internal fun StageDesktopCanvas(
                 }
             }
         }
-        if (showText) {
+        if (!viewOnly && (showText || showAccessoryBar)) {
             val sentinel = "\u200B"
             val fieldValue = remember(draft) {
                 val combined = sentinel + draft
@@ -2296,8 +2507,10 @@ internal fun StageDesktopCanvas(
                     onSendKey = { k, c -> dispatchKeyWithSticky(k, c) },
                     onSendShortcut = { k, c, mods -> dispatchShortcut(k, c, mods) },
                     onPasteClipboard = onPasteClipboard,
+                    onTypeClipboard = onTypeClipboard,
                     onPullClipboard = onPullClipboard,
                 )
+                if (showText) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -2402,6 +2615,7 @@ internal fun StageDesktopCanvas(
                             )
                         }
                     }
+                }
                 }
             }
         }

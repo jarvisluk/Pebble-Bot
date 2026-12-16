@@ -9,6 +9,7 @@ export interface DesktopKeyEvent {
 }
 
 export type DesktopKeyMapMode = 'auto' | 'swap_cmd_ctrl' | 'raw';
+export type ClientOSPlatform = 'darwin' | 'windows' | 'linux';
 
 const MAC_SHORTCUT_KEYS_FROM_NON_MAC = new Set([
   'a', 'c', 'v', 'x', 'z', 'y', 's', 'f', 'g', 'p', 'r', 't', 'w', 'n', 'o', 'l', 'k', 'b', 'i', 'u', '+', '-', '=', '0', '/', '[', ']',
@@ -27,9 +28,25 @@ export function normalizeKeyMapMode(modeOrEnabled: boolean | DesktopKeyMapMode):
   return 'auto';
 }
 
+export function detectClientPlatform(
+  nav: { platform?: string; userAgent?: string } | null | undefined = typeof navigator !== 'undefined' ? navigator : null
+): ClientOSPlatform {
+  const raw = `${nav?.platform || ''} ${nav?.userAgent || ''}`.toLowerCase();
+  if (/mac|iphone|ipad|ipod/.test(raw)) return 'darwin';
+  if (/win/.test(raw)) return 'windows';
+  return 'linux';
+}
+
 export function isRemoteMacPlatform(remotePlatform: string): boolean {
   const normalized = (remotePlatform || '').trim().toLowerCase();
   return normalized === 'darwin' || normalized === 'macos' || normalized === 'mac';
+}
+
+export function shouldAutoEnableSwapCmdCtrl(clientPlatform: string, remotePlatform: string): boolean {
+  const clientTrimmed = (clientPlatform || '').trim();
+  const remoteTrimmed = (remotePlatform || '').trim();
+  if (!clientTrimmed || !remoteTrimmed) return false;
+  return isRemoteMacPlatform(clientTrimmed) !== isRemoteMacPlatform(remoteTrimmed);
 }
 
 export function shouldSuppressStandaloneMeta(
@@ -82,7 +99,7 @@ export function translateDesktopShortcutEvent(
         ...ev,
         key: 'Control',
         code: ev.code === 'MetaRight' ? 'ControlRight' : 'ControlLeft',
-        ctrl: true,
+        ctrl: ev.kind === 'keyup' ? false : true,
         meta: false,
       };
     }
@@ -92,14 +109,15 @@ export function translateDesktopShortcutEvent(
         key: 'Meta',
         code: ev.code === 'ControlRight' ? 'MetaRight' : 'MetaLeft',
         ctrl: false,
-        meta: true,
+        meta: ev.kind === 'keyup' ? false : true,
       };
     }
-    if (!key || key === 'Alt' || key === 'Shift') {
+    if (!key) {
       return ev;
     }
     if (ctrl !== meta) {
-      const atomicKind: DesktopKeyEvent['kind'] = ev.kind === 'keydown' && meta ? 'key' : ev.kind;
+      const isModOnly = key === 'Alt' || key === 'Shift';
+      const atomicKind: DesktopKeyEvent['kind'] = !isModOnly && ev.kind === 'keydown' && meta ? 'key' : ev.kind;
       return {
         ...ev,
         kind: atomicKind,

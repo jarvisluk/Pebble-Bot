@@ -169,6 +169,41 @@ data class DesktopViewportState(val scale: Float = MIN_SCALE, val offsetX: Float
         return applyingPan(dx, dy, boxW, boxH, imageW, imageH)
     }
 
+    fun applyingEdgePan(
+        screenPoint: Offset,
+        boxW: Float,
+        boxH: Float,
+        imageW: Float = 0f,
+        imageH: Float = 0f,
+        margin: Float? = null,
+        maxStepPx: Float = 24f,
+    ): DesktopViewportState {
+        if (!isZoomed || boxW <= 0f || boxH <= 0f) return this
+        val pad = margin ?: minOf(56f, minOf(boxW, boxH) * 0.12f)
+        if (pad <= 0f) return this
+        val step = maxStepPx.coerceAtLeast(1f)
+        var dx = 0f
+        var dy = 0f
+        if (screenPoint.x < pad) {
+            dx = ((pad - screenPoint.x) / pad).coerceIn(0f, 1f) * step
+        } else if (screenPoint.x > boxW - pad) {
+            dx = -((screenPoint.x - (boxW - pad)) / pad).coerceIn(0f, 1f) * step
+        }
+        if (screenPoint.y < pad) {
+            dy = ((pad - screenPoint.y) / pad).coerceIn(0f, 1f) * step
+        } else if (screenPoint.y > boxH - pad) {
+            dy = -((screenPoint.y - (boxH - pad)) / pad).coerceIn(0f, 1f) * step
+        }
+        if (dx == 0f && dy == 0f) return this
+        return applyingPan(dx, dy, boxW, boxH, imageW, imageH)
+    }
+
+    fun isActualSize(boxW: Float, boxH: Float, imageW: Float, imageH: Float): Boolean {
+        if (!isZoomed) return false
+        val target = actualSize(boxW, boxH, imageW, imageH)
+        return target.isZoomed && abs(scale - target.scale) <= 0.02f
+    }
+
     companion object {
         const val MIN_SCALE = 1f
         const val MAX_SCALE = 6f
@@ -278,6 +313,12 @@ data class DesktopStickyModifiers(
 ) {
     val hasAny: Boolean
         get() = ctrl || alt || meta || shift
+
+    fun toggleCtrl(): DesktopStickyModifiers = copy(ctrl = !ctrl)
+    fun toggleAlt(): DesktopStickyModifiers = copy(alt = !alt)
+    fun toggleMeta(): DesktopStickyModifiers = copy(meta = !meta)
+    fun toggleShift(): DesktopStickyModifiers = copy(shift = !shift)
+    fun cleared(): DesktopStickyModifiers = DesktopStickyModifiers()
 
     companion object {
         fun shortcutKeyFromTypedDelta(oldText: String, newText: String): Pair<String, String>? {
@@ -670,8 +711,34 @@ object DesktopHardwareKeyMapper {
         return Triple(nextKey, nextCode, swappedMods)
     }
 
+    fun shouldSwapCmdCtrl(remapMode: DesktopKeyRemapMode, remotePlatform: String): Boolean = when (remapMode) {
+        DesktopKeyRemapMode.RAW -> false
+        DesktopKeyRemapMode.SWAP_CMD_CTRL -> true
+        DesktopKeyRemapMode.AUTO -> remotePlatform.lowercase().contains("darwin")
+    }
+
+    fun remapForSwapCmdCtrl(
+        key: String,
+        code: String,
+        modifiers: DesktopStickyModifiers,
+        swapCmdCtrl: Boolean,
+    ): Triple<String, String, DesktopStickyModifiers> = remapKeyAndModifiers(
+        key = key,
+        code = code,
+        modifiers = modifiers,
+        remapMode = if (swapCmdCtrl) DesktopKeyRemapMode.SWAP_CMD_CTRL else DesktopKeyRemapMode.RAW,
+        isRemoteMac = false,
+    )
+
     fun isShortcutChord(modifiers: DesktopStickyModifiers): Boolean =
         modifiers.ctrl || modifiers.alt || modifiers.meta
+}
+
+object DesktopInputPolicy {
+    fun allowsOutgoingInput(viewOnly: Boolean): Boolean = !viewOnly
+
+    fun allowsAutoClipboardPush(viewOnly: Boolean, autoSyncClipboard: Boolean): Boolean =
+        !viewOnly && autoSyncClipboard
 }
 
 enum class DesktopGestureMode(val wireName: String) {
@@ -990,6 +1057,11 @@ object DesktopTelemetryFormat {
         }
         return "$clamped kbps"
     }
+
+    fun rttText(rttMs: Int?, live: Boolean): String {
+        if (!live || rttMs == null || rttMs < 0) return "—"
+        return "$rttMs ms"
+    }
 }
 
 @Composable
@@ -1107,6 +1179,7 @@ internal fun DesktopTouchShortcutBar(
     onSendKey: (key: String, code: String) -> Unit,
     onSendShortcut: (key: String, code: String, mods: DesktopStickyModifiers) -> Unit,
     onPasteClipboard: () -> Unit,
+    onTypeClipboard: () -> Unit = {},
     onPullClipboard: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -1196,6 +1269,8 @@ internal fun DesktopTouchShortcutBar(
             item { DesktopActionChip("Del", "Delete") { onSendKey("Delete", "Delete") } }
             item { DesktopActionChip("Home", "Home") { onSendKey("Home", "Home") } }
             item { DesktopActionChip("End", "End") { onSendKey("End", "End") } }
+            item { DesktopActionChip("PgUp", "Page Up") { onSendKey("PageUp", "PageUp") } }
+            item { DesktopActionChip("PgDn", "Page Down") { onSendKey("PageDown", "PageDown") } }
             item {
                 Box {
                     AssistChip(
@@ -1238,6 +1313,13 @@ internal fun DesktopTouchShortcutBar(
                             },
                         )
                         DropdownMenuItem(
+                            text = { Text(stringResource(R.string.desk_type_clipboard), color = p.text, fontSize = PebbleFont.body) },
+                            onClick = {
+                                quickMenuOpen = false
+                                onTypeClipboard()
+                            },
+                        )
+                        DropdownMenuItem(
                             text = { Text(store.t("deskClipboardPull"), color = p.text, fontSize = PebbleFont.body) },
                             onClick = {
                                 quickMenuOpen = false
@@ -1246,6 +1328,30 @@ internal fun DesktopTouchShortcutBar(
                         )
                     }
                 }
+            }
+            item {
+                AssistChip(
+                    onClick = onTypeClipboard,
+                    label = {
+                        Text(
+                            text = stringResource(R.string.desk_type_clipboard),
+                            fontSize = PebbleFont.caption,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            painter = painterResource(PebbleIcons.Keyboard),
+                            contentDescription = null,
+                            tint = p.stageText,
+                        )
+                    },
+                    colors = AssistChipDefaults.assistChipColors(
+                        containerColor = p.stagePill,
+                        labelColor = p.stageText,
+                    ),
+                    border = BorderStroke(1.dp, p.stageMute.copy(alpha = 0.25f)),
+                )
             }
             item {
                 AssistChip(

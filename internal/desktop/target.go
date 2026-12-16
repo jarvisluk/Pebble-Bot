@@ -36,7 +36,8 @@ func ParseTarget(raw string) TargetSpec {
 		}
 		return TargetSpec{Raw: "virtual:" + slot, Kind: TargetKindLocal, VirtualSlot: slot, LegacyAlias: true}
 	}
-	if strings.HasPrefix(lower, "host:") {
+	if strings.HasPrefix(lower, "host:") || strings.HasPrefix(lower, "peer:") {
+		isPeerAlias := strings.HasPrefix(lower, "peer:")
 		rest := strings.TrimSpace(t[len("host:"):])
 		if rest == "" {
 			return TargetSpec{Raw: "local", Kind: TargetKindLocal, LegacyAlias: true}
@@ -47,11 +48,11 @@ func ParseTarget(raw string) TargetSpec {
 				return TargetSpec{Raw: "local", Kind: TargetKindLocal, LegacyAlias: true}
 			}
 			if slot == "" {
-				return TargetSpec{Raw: "host:" + hostID, Kind: TargetKindHost, HostID: hostID}
+				return TargetSpec{Raw: "host:" + hostID, Kind: TargetKindHost, HostID: hostID, LegacyAlias: isPeerAlias}
 			}
-			return TargetSpec{Raw: "host:" + hostID + ":virtual:" + slot, Kind: TargetKindHost, HostID: hostID, VirtualSlot: slot}
+			return TargetSpec{Raw: "host:" + hostID + ":virtual:" + slot, Kind: TargetKindHost, HostID: hostID, VirtualSlot: slot, LegacyAlias: isPeerAlias}
 		}
-		return TargetSpec{Raw: "host:" + rest, Kind: TargetKindHost, HostID: rest}
+		return TargetSpec{Raw: "host:" + rest, Kind: TargetKindHost, HostID: rest, LegacyAlias: isPeerAlias}
 	}
 	if strings.HasPrefix(lower, "node:") {
 		rest := strings.TrimSpace(t[len("node:"):])

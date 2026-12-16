@@ -61,3 +61,131 @@ export function extractPointerStylusFields(e: {
   return out;
 }
 export function buildRemoteQuickShortcut(action: RemoteQuickShortcutAction, isRemoteMac: boolean): DesktopV2InputEvent { switch (action) { case 'esc': return { kind: 'key', key: 'Escape', code: 'Escape' }; case 'tab': return { kind: 'key', key: 'Tab', code: 'Tab' }; case 'spotlight': return isRemoteMac ? { kind: 'key', key: ' ', code: 'Space', meta: true } : { kind: 'key', key: ' ', code: 'Space', ctrl: true }; case 'switch_window': return isRemoteMac ? { kind: 'key', key: 'Tab', code: 'Tab', meta: true } : { kind: 'key', key: 'Tab', code: 'Tab', alt: true }; case 'ctrl_alt_del': return { kind: 'key', key: 'Delete', code: 'Delete', ctrl: true, alt: true }; case 'lock_screen': return isRemoteMac ? { kind: 'key', key: 'q', code: 'KeyQ', ctrl: true, meta: true } : { kind: 'key', key: 'l', code: 'KeyL', meta: true }; case 'copy': return isRemoteMac ? { kind: 'key', key: 'c', code: 'KeyC', meta: true } : { kind: 'key', key: 'c', code: 'KeyC', ctrl: true }; case 'paste': return isRemoteMac ? { kind: 'key', key: 'v', code: 'KeyV', meta: true } : { kind: 'key', key: 'v', code: 'KeyV', ctrl: true }; } }
+
+export function shouldSuppressOutgoingInput(opts: {
+  viewOnly?: boolean;
+  selfControl?: boolean;
+  inputEnabled?: boolean;
+}): boolean {
+  return Boolean(opts.viewOnly || opts.selfControl || opts.inputEnabled === false);
+}
+
+export function shouldSuppressAutoClipboardPush(opts: {
+  viewOnly?: boolean;
+  selfControl?: boolean;
+  inputEnabled?: boolean;
+  autoClipboardSync?: boolean;
+}): boolean {
+  if (shouldSuppressOutgoingInput(opts)) return true;
+  return opts.autoClipboardSync === false;
+}
+
+export const EDGE_PAN_MARGIN_PX = 36;
+export const EDGE_PAN_MAX_SPEED_PX_PER_SEC = 540;
+
+export function computeEdgePanVelocity(
+  cursorX: number,
+  cursorY: number,
+  boxW: number,
+  boxH: number,
+  marginPx = EDGE_PAN_MARGIN_PX,
+  maxSpeedPxPerSec = EDGE_PAN_MAX_SPEED_PX_PER_SEC
+): { vx: number; vy: number } {
+  if (
+    !Number.isFinite(cursorX) ||
+    !Number.isFinite(cursorY) ||
+    !Number.isFinite(boxW) ||
+    !Number.isFinite(boxH) ||
+    boxW <= 0 ||
+    boxH <= 0 ||
+    marginPx <= 0 ||
+    maxSpeedPxPerSec <= 0
+  ) {
+    return { vx: 0, vy: 0 };
+  }
+  const effMarginX = Math.min(marginPx, boxW / 2);
+  const effMarginY = Math.min(marginPx, boxH / 2);
+  let vx = 0;
+  if (cursorX < effMarginX) {
+    const intensity = Math.min(1, Math.max(0, (effMarginX - cursorX) / effMarginX));
+    vx = intensity * maxSpeedPxPerSec;
+  } else if (cursorX > boxW - effMarginX) {
+    const intensity = Math.min(1, Math.max(0, (cursorX - (boxW - effMarginX)) / effMarginX));
+    vx = -intensity * maxSpeedPxPerSec;
+  }
+  let vy = 0;
+  if (cursorY < effMarginY) {
+    const intensity = Math.min(1, Math.max(0, (effMarginY - cursorY) / effMarginY));
+    vy = intensity * maxSpeedPxPerSec;
+  } else if (cursorY > boxH - effMarginY) {
+    const intensity = Math.min(1, Math.max(0, (cursorY - (boxH - effMarginY)) / effMarginY));
+    vy = -intensity * maxSpeedPxPerSec;
+  }
+  return { vx, vy };
+}
+
+export function computeEdgePanDelta(
+  cursorX: number,
+  cursorY: number,
+  boxW: number,
+  boxH: number,
+  dtMs: number,
+  marginPx = EDGE_PAN_MARGIN_PX,
+  maxSpeedPxPerSec = EDGE_PAN_MAX_SPEED_PX_PER_SEC
+): { dx: number; dy: number } {
+  if (!Number.isFinite(dtMs) || dtMs <= 0) return { dx: 0, dy: 0 };
+  const clampedDtSec = Math.min(dtMs, 100) / 1000;
+  const { vx, vy } = computeEdgePanVelocity(cursorX, cursorY, boxW, boxH, marginPx, maxSpeedPxPerSec);
+  return { dx: vx * clampedDtSec, dy: vy * clampedDtSec };
+}
+
+export type DesktopStickyModifierKey = keyof DesktopStickyModifiers;
+
+export const DESKTOP_FUNCTION_KEYS = [
+  'F1',
+  'F2',
+  'F3',
+  'F4',
+  'F5',
+  'F6',
+  'F7',
+  'F8',
+  'F9',
+  'F10',
+  'F11',
+  'F12',
+] as const;
+
+export function toggleStickyModifier(
+  mods: DesktopStickyModifiers,
+  key: DesktopStickyModifierKey
+): DesktopStickyModifiers {
+  return { ...mods, [key]: !mods[key] };
+}
+
+export function clearStickyModifiers(): DesktopStickyModifiers {
+  return { ...INITIAL_STICKY_MODS };
+}
+
+export function consumeStickyModifiers(mods: DesktopStickyModifiers): {
+  active: DesktopStickyModifiers;
+  next: DesktopStickyModifiers;
+} {
+  return {
+    active: { ...mods },
+    next: hasAnyStickyModifier(mods) ? { ...INITIAL_STICKY_MODS } : mods,
+  };
+}
+
+export function applyStickyModifiersToKeyEvent(
+  ev: DesktopV2InputEvent,
+  mods: DesktopStickyModifiers
+): DesktopV2InputEvent {
+  return {
+    ...ev,
+    ...(mods.ctrl || ev.ctrl ? { ctrl: true } : {}),
+    ...(mods.alt || ev.alt ? { alt: true } : {}),
+    ...(mods.meta || ev.meta ? { meta: true } : {}),
+    ...(mods.shift || ev.shift ? { shift: true } : {}),
+  };
+}

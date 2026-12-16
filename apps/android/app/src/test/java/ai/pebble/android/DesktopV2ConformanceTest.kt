@@ -4,10 +4,14 @@ import ai.pebble.android.ui.desktop.buildControlClipboardSetJson
 import ai.pebble.android.ui.desktop.buildControlCurtainJson
 import ai.pebble.android.ui.desktop.buildControlInputJson
 import ai.pebble.android.ui.desktop.buildControlPingJson
+import ai.pebble.android.ui.desktop.buildControlRefreshStreamJson
+import ai.pebble.android.ui.desktop.buildControlReleaseAllJson
 import ai.pebble.android.ui.desktop.buildControlResizeDisplayJson
 import ai.pebble.android.ui.desktop.buildControlSessionOptionsJson
 import ai.pebble.android.ui.desktop.buildControlSwitchDisplayJson
+import ai.pebble.android.ui.desktop.buildControlTypeTextJson
 import ai.pebble.android.ui.desktop.buildControlWakeUnlockJson
+import ai.pebble.android.ui.desktop.computeControlRttMs
 import ai.pebble.android.ui.desktop.mapDesktopCanvasPointFull
 import ai.pebble.android.ui.desktop.parseControlTextMessage; import ai.pebble.android.ui.desktop.parseGridTextMessage; import kotlinx.serialization.json.JsonArray; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.booleanOrNull; import kotlinx.serialization.json.doubleOrNull; import kotlinx.serialization.json.intOrNull; import kotlinx.serialization.json.jsonArray; import kotlinx.serialization.json.jsonObject; import kotlinx.serialization.json.jsonPrimitive; import kotlinx.serialization.json.longOrNull; import org.junit.Assert.assertArrayEquals; import org.junit.Assert.assertEquals; import org.junit.Assert.assertFalse; import org.junit.Assert.assertNotNull; import org.junit.Assert.assertNull; import org.junit.Assert.assertTrue; import org.junit.Test; import java.io.File; import java.nio.ByteBuffer
 class DesktopV2ConformanceTest {
@@ -231,6 +235,29 @@ class DesktopV2ConformanceTest {
         assertEquals(0.8, stylusEv["pressure"]?.jsonPrimitive?.doubleOrNull ?: 0.0, 0.001)
         assertEquals(0.25, stylusEv["tiltX"]?.jsonPrimitive?.doubleOrNull ?: 0.0, 0.001)
         assertEquals(-0.15, stylusEv["tiltY"]?.jsonPrimitive?.doubleOrNull ?: 0.0, 0.001)
+
+        // v3 control protocol: type_text, release_all, refresh_stream, and pong RTT parsing
+        val typeTextObj = HubJson.parseToJsonElement(buildControlTypeTextJson(59L, "hello 世界 123")).jsonObject
+        assertEquals("type_text", typeTextObj["type"]?.asDisplayString())
+        assertEquals(59L, typeTextObj["id"]?.jsonPrimitive?.longOrNull)
+        assertEquals("hello 世界 123", typeTextObj["text"]?.asDisplayString())
+
+        val releaseAllObj = HubJson.parseToJsonElement(buildControlReleaseAllJson(60L)).jsonObject
+        assertEquals("release_all", releaseAllObj["type"]?.asDisplayString())
+        assertEquals(60L, releaseAllObj["id"]?.jsonPrimitive?.longOrNull)
+
+        val refreshStreamObj = HubJson.parseToJsonElement(buildControlRefreshStreamJson(61L)).jsonObject
+        assertEquals("refresh_stream", refreshStreamObj["type"]?.asDisplayString())
+        assertEquals(61L, refreshStreamObj["id"]?.jsonPrimitive?.longOrNull)
+
+        val pongMsg = parseControlTextMessage("""{"type":"pong","ts":1733180000500}""") as? DesktopControlMessage.Pong
+        assertNotNull(pongMsg)
+        assertEquals(1733180000500L, pongMsg!!.ts)
+        assertEquals(42, computeControlRttMs(pongTs = pongMsg.ts, nowMs = 1733180000542L))
+        assertEquals(0, computeControlRttMs(pongTs = pongMsg.ts, nowMs = 1733180000500L))
+        assertNull(computeControlRttMs(pongTs = 0L, nowMs = 1733180000542L))
+        assertNull(computeControlRttMs(pongTs = 1733180000600L, nowMs = 1733180000542L))
+        assertNull(computeControlRttMs(pongTs = 1733180000000L, nowMs = 1733180090000L))
     }
     @Test fun unified9StateFsmEnforcesLadderLatchBackoffAndNoInfiniteSpinner() {
         assertEquals(5_000L, DesktopV2Protocol.WS_CONNECT_TIMEOUT_MS); assertEquals(4_000L, DesktopV2Protocol.FIRST_FRAME_WATCHDOG_MS); assertEquals(5_000L, DesktopV2Protocol.PING_INTERVAL_MS); assertEquals(15_000L, DesktopV2Protocol.PONG_TIMEOUT_MS); assertArrayEquals(longArrayOf(500L, 1_000L, 2_000L, 4_000L, 8_000L), DesktopV2Protocol.RECONNECT_BACKOFF_MS); assertEquals(10_000L, DesktopV2Protocol.STREAMING_RESET_BACKOFF_MS); assertEquals(10_000L, DesktopV2Protocol.FRAME_POLL_TIMEOUT_MS); assertEquals(2, DesktopV2Protocol.FRAME_POLL_MAX_CONSEC_ERRORS); assertEquals(400L, DesktopV2Protocol.computeReconnectDelayMs(0, jitterUnit = -1.0)); assertEquals(500L, DesktopV2Protocol.computeReconnectDelayMs(0, jitterUnit = 0.0)); assertEquals(600L, DesktopV2Protocol.computeReconnectDelayMs(0, jitterUnit = 1.0)); assertEquals(8_000L, DesktopV2Protocol.computeReconnectDelayMs(4, jitterUnit = 0.0)); assertEquals(9_600L, DesktopV2Protocol.computeReconnectDelayMs(99, jitterUnit = 1.0)); val ladder = DesktopV2Protocol.buildFallbackLadder(supportsV2 = true, supportsV2Hevc = true, supportsV1H264 = true, supportsV1Hevc = true, isLocalTarget = true, clientHwHevc = true); assertEquals(listOf(DesktopTransportTier.V2_HEVC, DesktopTransportTier.V2_H264, DesktopTransportTier.V2_JPEG, DesktopTransportTier.DEGRADED_POLLING), ladder); val fsm = DesktopSessionFsm(ladder, jitterProvider = { 0.0 })

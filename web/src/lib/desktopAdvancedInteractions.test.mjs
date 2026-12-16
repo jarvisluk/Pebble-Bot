@@ -1,19 +1,40 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  buildRefreshStreamControlMsg,
+  buildReleaseAllControlMsg,
+  buildTypeTextControlMsg,
   mapRemoteCursorShapeToCss,
+  normalizeDesktopQualityPreset,
 } from '../components/desktop/desktopV2Protocol.ts';
 import {
+  detectClientPlatform,
   normalizeKeyMapMode,
+  shouldAutoEnableSwapCmdCtrl,
   shouldCaptureSystemShortcut,
   shouldSuppressStandaloneMeta,
   translateDesktopShortcutEvent,
 } from '../components/desktop/desktopShortcutMapper.ts';
 import {
+  DESKTOP_FUNCTION_KEYS,
+  EDGE_PAN_MARGIN_PX,
+  INITIAL_STICKY_MODS,
+  applyStickyModifiersToKeyEvent,
   buildRemoteGestureEvent,
   classifyWheelAction,
+  clearStickyModifiers,
+  computeEdgePanDelta,
+  computeEdgePanVelocity,
+  consumeStickyModifiers,
   extractPointerStylusFields,
+  shouldSuppressAutoClipboardPush,
+  shouldSuppressOutgoingInput,
+  toggleStickyModifier,
 } from '../components/desktop/desktopInteraction.ts';
+import {
+  FULLSCREEN_KEYBOARD_LOCK_KEYS,
+  lockFullscreenKeyboard,
+} from './desktopFullscreen.ts';
 import {
   DESKTOP_AUDIO_CODEC_PCM16LE,
   DESKTOP_AUDIO_HEADER_SIZE,
@@ -276,8 +297,20 @@ test('all new advanced desktop interaction i18n keys exist in EN and ZH without 
     'deskMoreControls',
     'deskPointerLock',
     'deskPrivacyCurtain',
+    'deskClipboardEmpty',
+    'deskClipboardTyped',
+    'deskFnKeys',
+    'deskHoldEscExitFullscreen',
+    'deskKeysReleased',
+    'deskQualityPreset',
+    'deskReleaseStuckKeys',
     'deskScreenshot',
     'deskScreenshotSaved',
+    'deskStatsHud',
+    'deskSwapCmdCtrl',
+    'deskTypeClipboard',
+    'deskViewOnly',
+    'deskViewOnlyActive',
     'deskWakeUnlock',
   ];
   const cjkRe = /[\u3000-\u303F\u3400-\u4DBF\u4E00-\u9FFF\uFF01-\uFF5E]/;
@@ -286,4 +319,169 @@ test('all new advanced desktop interaction i18n keys exist in EN and ZH without 
     assert.ok(I18N['zh-CN'][key]?.length > 0, `missing ZH key ${key}`);
     assert.equal(cjkRe.test(I18N.en[key]), false, `EN key ${key} must not contain CJK`);
   }
+});
+
+test('cross-OS swapCmdCtrl auto-detection and Meta/Control remapping on keydown, keyup, and modifier masks', () => {
+  assert.equal(detectClientPlatform({ platform: 'MacIntel', userAgent: '' }), 'darwin');
+  assert.equal(detectClientPlatform({ platform: 'Win32', userAgent: '' }), 'windows');
+  assert.equal(detectClientPlatform({ platform: 'Linux x86_64', userAgent: '' }), 'linux');
+
+  assert.equal(shouldAutoEnableSwapCmdCtrl('darwin', 'windows'), true);
+  assert.equal(shouldAutoEnableSwapCmdCtrl('darwin', 'linux'), true);
+  assert.equal(shouldAutoEnableSwapCmdCtrl('windows', 'darwin'), true);
+  assert.equal(shouldAutoEnableSwapCmdCtrl('linux', 'darwin'), true);
+  assert.equal(shouldAutoEnableSwapCmdCtrl('darwin', 'darwin'), false);
+  assert.equal(shouldAutoEnableSwapCmdCtrl('windows', 'linux'), false);
+  assert.equal(shouldAutoEnableSwapCmdCtrl('darwin', ''), false);
+
+  const metaUp = translateDesktopShortcutEvent(
+    { kind: 'keyup', key: 'Meta', code: 'MetaRight', meta: false },
+    true,
+    'windows',
+    'swap_cmd_ctrl'
+  );
+  assert.deepEqual(metaUp, {
+    kind: 'keyup',
+    key: 'Control',
+    code: 'ControlRight',
+    ctrl: false,
+    meta: false,
+  });
+
+  const ctrlUp = translateDesktopShortcutEvent(
+    { kind: 'keyup', key: 'Control', code: 'ControlLeft', ctrl: false },
+    false,
+    'darwin',
+    'swap_cmd_ctrl'
+  );
+  assert.deepEqual(ctrlUp, {
+    kind: 'keyup',
+    key: 'Meta',
+    code: 'MetaLeft',
+    ctrl: false,
+    meta: false,
+  });
+
+  const shiftWithMeta = translateDesktopShortcutEvent(
+    { kind: 'keydown', key: 'Shift', code: 'ShiftLeft', shift: true, meta: true },
+    true,
+    'linux',
+    'swap_cmd_ctrl'
+  );
+  assert.deepEqual(shiftWithMeta, {
+    kind: 'keydown',
+    key: 'Shift',
+    code: 'ShiftLeft',
+    shift: true,
+    ctrl: true,
+    meta: false,
+  });
+});
+
+test('viewOnly suppression blocks outgoing input and auto-clipboard-push cleanly', () => {
+  assert.equal(shouldSuppressOutgoingInput({ viewOnly: false, selfControl: false, inputEnabled: true }), false);
+  assert.equal(shouldSuppressOutgoingInput({ viewOnly: true, selfControl: false, inputEnabled: true }), true);
+  assert.equal(shouldSuppressOutgoingInput({ viewOnly: false, selfControl: true, inputEnabled: true }), true);
+  assert.equal(shouldSuppressOutgoingInput({ viewOnly: false, selfControl: false, inputEnabled: false }), true);
+
+  assert.equal(
+    shouldSuppressAutoClipboardPush({ viewOnly: false, selfControl: false, inputEnabled: true, autoClipboardSync: true }),
+    false
+  );
+  assert.equal(
+    shouldSuppressAutoClipboardPush({ viewOnly: true, selfControl: false, inputEnabled: true, autoClipboardSync: true }),
+    true
+  );
+  assert.equal(
+    shouldSuppressAutoClipboardPush({ viewOnly: false, selfControl: false, inputEnabled: true, autoClipboardSync: false }),
+    true
+  );
+});
+
+test('v3 control message builders (type_text, release_all, refresh_stream) and quality presets', () => {
+  assert.deepEqual(buildTypeTextControlMsg(7, 'hello world'), {
+    type: 'type_text',
+    id: 7,
+    text: 'hello world',
+  });
+  assert.deepEqual(buildReleaseAllControlMsg(8), {
+    type: 'release_all',
+    id: 8,
+  });
+  assert.deepEqual(buildRefreshStreamControlMsg(9), {
+    type: 'refresh_stream',
+    id: 9,
+  });
+
+  assert.equal(normalizeDesktopQualityPreset('low'), 'low');
+  assert.equal(normalizeDesktopQualityPreset('MEDIUM'), 'medium');
+  assert.equal(normalizeDesktopQualityPreset('high'), 'high');
+  assert.equal(normalizeDesktopQualityPreset('ultra'), 'ultra');
+  assert.equal(normalizeDesktopQualityPreset('unknown'), 'auto');
+  assert.equal(normalizeDesktopQualityPreset(null), 'auto');
+});
+
+test('viewport edge-panning velocity and delta math scale smoothly near edges and stay zero inside', () => {
+  assert.equal(EDGE_PAN_MARGIN_PX, 36);
+  // Center of 1000x600 viewport -> zero pan
+  assert.deepEqual(computeEdgePanVelocity(500, 300, 1000, 600), { vx: 0, vy: 0 });
+  assert.deepEqual(computeEdgePanDelta(500, 300, 1000, 600, 16), { dx: 0, dy: 0 });
+
+  // Left edge (x=0) -> positive vx (shifts canvas right to reveal left area)
+  const leftEdge = computeEdgePanVelocity(0, 300, 1000, 600, 36, 540);
+  assert.equal(leftEdge.vx, 540);
+  assert.equal(leftEdge.vy, 0);
+
+  // Halfway into right edge (x = 1000 - 18 = 982) -> -50% max speed
+  const rightHalf = computeEdgePanVelocity(982, 300, 1000, 600, 36, 540);
+  assert.equal(rightHalf.vx, -270);
+  assert.equal(rightHalf.vy, 0);
+
+  // Top-left corner delta over 50ms -> positive dx & dy
+  const cornerDelta = computeEdgePanDelta(0, 0, 1000, 600, 50, 36, 500);
+  assert.equal(cornerDelta.dx, 25);
+  assert.equal(cornerDelta.dy, 25);
+
+  // Bottom-right corner clamps huge dtMs at 100ms
+  const clampedDelta = computeEdgePanDelta(1000, 600, 1000, 600, 5000, 36, 500);
+  assert.equal(clampedDelta.dx, -50);
+  assert.equal(clampedDelta.dy, -50);
+});
+
+test('sticky modifier state machine toggles, applies, consumes, clears, and exposes F1-F12', () => {
+  assert.equal(DESKTOP_FUNCTION_KEYS.length, 12);
+  assert.equal(DESKTOP_FUNCTION_KEYS[0], 'F1');
+  assert.equal(DESKTOP_FUNCTION_KEYS[11], 'F12');
+
+  let mods = toggleStickyModifier(INITIAL_STICKY_MODS, 'ctrl');
+  mods = toggleStickyModifier(mods, 'shift');
+  assert.deepEqual(mods, { ctrl: true, alt: false, meta: false, shift: true });
+
+  // Toggling ctrl off again
+  mods = toggleStickyModifier(mods, 'ctrl');
+  assert.deepEqual(mods, { ctrl: false, alt: false, meta: false, shift: true });
+
+  const applied = applyStickyModifiersToKeyEvent({ kind: 'key', key: 'Tab', code: 'Tab' }, mods);
+  assert.deepEqual(applied, { kind: 'key', key: 'Tab', code: 'Tab', shift: true });
+
+  const consumed = consumeStickyModifiers(mods);
+  assert.deepEqual(consumed.active, { ctrl: false, alt: false, meta: false, shift: true });
+  assert.deepEqual(consumed.next, INITIAL_STICKY_MODS);
+
+  assert.deepEqual(clearStickyModifiers(), INITIAL_STICKY_MODS);
+});
+
+test('fullscreen keyboard lock passes required system shortcut keyCodes', async () => {
+  let receivedKeys = null;
+  const fakeNav = {
+    keyboard: {
+      lock: async (keys) => {
+        receivedKeys = keys;
+      },
+    },
+  };
+  const ok = await lockFullscreenKeyboard(fakeNav);
+  assert.equal(ok, true);
+  assert.deepEqual(receivedKeys, [...FULLSCREEN_KEYBOARD_LOCK_KEYS]);
+  assert.deepEqual(receivedKeys, ['Escape', 'Tab', 'KeyW', 'KeyT', 'KeyN', 'KeyR', 'KeyQ']);
 });

@@ -966,6 +966,12 @@ func (e *Engine) SendInput(ctx context.Context, ev UnifiedInput) error {
 	}
 	return injectFallbackInput(ctx, e.Env(), ev)
 }
+func (e *Engine) ReleaseAll(ctx context.Context) error {
+	if e == nil {
+		return errors.New("desktop engine unavailable")
+	}
+	return e.SendInput(ctx, UnifiedInput{Kind: "release_all"})
+}
 func (e *Engine) SetStreamInput(ctx context.Context, enabled bool) error {
 	if e != nil {
 		e.streamInputDisabled.Store(!enabled)

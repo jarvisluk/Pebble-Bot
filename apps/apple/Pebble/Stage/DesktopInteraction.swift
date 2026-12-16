@@ -20,6 +20,29 @@ struct DesktopViewportState: Equatable, Sendable {
         let anchor = CGPoint(x: boxSize.width / 2.0, y: boxSize.height / 2.0)
         return applyingZoom(factor: clampedScale / max(Self.minScale, scale), anchor: anchor, panDelta: .zero, boxSize: boxSize, imageSize: imageSize)
     }
+    func applyingEdgePan(pointer: CGPoint, boxSize: CGSize, imageSize: CGSize? = nil, edgeMargin: CGFloat = 48, maxStep: CGFloat = 18) -> DesktopViewportState {
+        guard isZoomed, boxSize.width > 0, boxSize.height > 0, edgeMargin > 0, maxStep > 0 else { return self }
+        let margin = min(edgeMargin, min(boxSize.width, boxSize.height) * 0.25)
+        guard margin > 0 else { return self }
+        var dx: CGFloat = 0
+        var dy: CGFloat = 0
+        if pointer.x < margin {
+            let t = min(max((margin - pointer.x) / margin, 0), 1)
+            dx = maxStep * t
+        } else if pointer.x > boxSize.width - margin {
+            let t = min(max((pointer.x - (boxSize.width - margin)) / margin, 0), 1)
+            dx = -maxStep * t
+        }
+        if pointer.y < margin {
+            let t = min(max((margin - pointer.y) / margin, 0), 1)
+            dy = maxStep * t
+        } else if pointer.y > boxSize.height - margin {
+            let t = min(max((pointer.y - (boxSize.height - margin)) / margin, 0), 1)
+            dy = -maxStep * t
+        }
+        guard dx != 0 || dy != 0 else { return self }
+        return applyingPan(delta: CGSize(width: dx, height: dy), boxSize: boxSize, imageSize: imageSize)
+    }
 }
 enum DesktopTwoFingerGestureKind: Equatable, Sendable { case pending; case pinch; case scroll }
 enum DesktopTwoFingerGesture {
@@ -34,8 +57,26 @@ enum DesktopSingleFingerGesture {
         return readOnly ? .ignore : .mouseDrag
     }
 }
+enum DesktopQualityPreset: String, CaseIterable, Identifiable, Sendable {
+    case auto = "auto"
+    case low = "low"
+    case medium = "medium"
+    case high = "high"
+    case ultra = "ultra"
+    var id: String { rawValue }
+    var i18nKey: String {
+        switch self {
+        case .auto: return "deskPresetAuto"
+        case .low: return "deskPresetLow"
+        case .medium: return "deskPresetMedium"
+        case .high: return "deskPresetHigh"
+        case .ultra: return "deskPresetUltra"
+        }
+    }
+}
 enum DesktopTelemetryFormat {
     static func fpsText(_ fps: Int, live: Bool) -> String { guard live else { return "—" }; return "\(max(0, fps)) fps" }; static func bitrateText(kbps: Int, live: Bool) -> String { guard live else { return "—" }; let clamped = max(0, kbps); if clamped >= 1000 { let mbps = Double(clamped) / 1000.0; return String(format: "%.1f Mbps", mbps) }; return "\(clamped) kbps" }
+    static func rttText(_ rttMs: Int?, live: Bool) -> String { guard live, let rttMs, rttMs >= 0 else { return "—" }; return "\(rttMs) ms" }
 }
 struct DesktopVirtualCursorState: Equatable, Sendable {
     var nx: Double = 0.5; var ny: Double = 0.5; var dragging: Bool = false; mutating func sync(nx: Double, ny: Double) { self.nx = min(max(nx, 0), 1); self.ny = min(max(ny, 0), 1) }; mutating func applyDelta(dx: CGFloat, dy: CGFloat, boxSize: CGSize, imageSize: CGSize? = nil, viewportScale: CGFloat, dt: TimeInterval? = nil) -> (nx: Double, ny: Double) { let fitted = DesktopViewportState.fittedContentSize(boxSize: boxSize, imageSize: imageSize); let next = DesktopTrackpadCursorMath.step(nx: nx, ny: ny, dx: Double(dx), dy: Double(dy), contentWidth: Double(fitted.width), contentHeight: Double(fitted.height), viewportScale: Double(viewportScale), dt: dt); nx = next.nx; ny = next.ny; return (nx, ny) }; func screenPoint(in boxSize: CGSize, imageSize: CGSize, viewport: DesktopViewportState) -> CGPoint? { guard boxSize.width > 0, boxSize.height > 0, imageSize.width > 0, imageSize.height > 0 else { return nil }; let fitScale = min(boxSize.width / imageSize.width, boxSize.height / imageSize.height); let dw = imageSize.width * fitScale; let dh = imageSize.height * fitScale; let contentPt = CGPoint(x: (boxSize.width - dw) / 2.0 + CGFloat(nx) * dw, y: (boxSize.height - dh) / 2.0 + CGFloat(ny) * dh); return viewport.contentToViewport(contentPt, boxSize: boxSize) }
@@ -100,100 +141,116 @@ struct DesktopTouchShortcutBar: View {
     let onSendCombo: (_ key: String, _ code: String, _ ctrl: Bool, _ meta: Bool) -> Void
     let onSendPayload: (_ payload: [String: Any]) -> Void
     let onPasteClipboard: () -> Void
+    let onTypeClipboard: () -> Void
     let onPullClipboard: () -> Void
     let onPushClipboard: () -> Void
+    @State private var expanded = false
     private var isRemoteMac: Bool { DesktopShortcutMapper.isRemoteMac(remotePlatform) }
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                modChip(label: isRemoteMac ? "⌃" : "Ctrl", a11y: "Control", active: $modifiers.ctrl)
-                modChip(label: isRemoteMac ? "⌥" : "Alt", a11y: isRemoteMac ? "Option" : "Alt", active: $modifiers.alt)
-                modChip(label: isRemoteMac ? "⌘" : "Win", a11y: isRemoteMac ? "Command" : "Meta", active: $modifiers.meta)
-                modChip(label: "⇧", a11y: "Shift", active: $modifiers.shift)
-                keyChip(label: "Esc", a11y: "Escape") { onSendKey("Escape", "Escape") }
-                keyChip(label: "Tab", a11y: "Tab") { onSendKey("Tab", "Tab") }
-                keyChip(label: "←", a11y: "Arrow Left") { onSendKey("ArrowLeft", "ArrowLeft") }
-                keyChip(label: "↑", a11y: "Arrow Up") { onSendKey("ArrowUp", "ArrowUp") }
-                keyChip(label: "↓", a11y: "Arrow Down") { onSendKey("ArrowDown", "ArrowDown") }
-                keyChip(label: "→", a11y: "Arrow Right") { onSendKey("ArrowRight", "ArrowRight") }
-                keyChip(label: "Del", a11y: "Delete") { onSendKey("Delete", "Delete") }
-                keyChip(label: "Home", a11y: "Home") { onSendKey("Home", "Home") }
-                keyChip(label: "End", a11y: "End") { onSendKey("End", "End") }
-                Menu {
-                    ForEach(1...12, id: \.self) { idx in
-                        Button("F\(idx)") {
-                            platformTriggerDesktopHaptic(.tap)
-                            onSendKey("F\(idx)", "F\(idx)")
+        VStack(spacing: 6) {
+            if expanded {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        keyChip(label: "Home", a11y: "Home") { onSendKey("Home", "Home") }
+                        keyChip(label: "End", a11y: "End") { onSendKey("End", "End") }
+                        keyChip(label: "PgUp", a11y: "Page Up") { onSendKey("PageUp", "PageUp") }
+                        keyChip(label: "PgDn", a11y: "Page Down") { onSendKey("PageDown", "PageDown") }
+                        keyChip(label: "Del", a11y: "Delete") { onSendKey("Delete", "Delete") }
+                        ForEach(1...12, id: \.self) { idx in
+                            keyChip(label: "F\(idx)", a11y: "F\(idx)") { onSendKey("F\(idx)", "F\(idx)") }
                         }
+                    }.padding(.horizontal, 2)
+                }
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    modChip(label: isRemoteMac ? "⌃" : "Ctrl", a11y: "Control", active: $modifiers.ctrl)
+                    modChip(label: isRemoteMac ? "⌥" : "Opt", a11y: isRemoteMac ? "Option" : "Alt", active: $modifiers.alt)
+                    modChip(label: isRemoteMac ? "⌘" : "Win", a11y: isRemoteMac ? "Command" : "Meta", active: $modifiers.meta)
+                    modChip(label: "⇧", a11y: "Shift", active: $modifiers.shift)
+                    keyChip(label: "Esc", a11y: "Escape") { onSendKey("Escape", "Escape") }
+                    keyChip(label: "Tab", a11y: "Tab") { onSendKey("Tab", "Tab") }
+                    keyChip(label: "←", a11y: "Arrow Left") { onSendKey("ArrowLeft", "ArrowLeft") }
+                    keyChip(label: "↑", a11y: "Arrow Up") { onSendKey("ArrowUp", "ArrowUp") }
+                    keyChip(label: "↓", a11y: "Arrow Down") { onSendKey("ArrowDown", "ArrowDown") }
+                    keyChip(label: "→", a11y: "Arrow Right") { onSendKey("ArrowRight", "ArrowRight") }
+                    Button {
+                        platformTriggerDesktopHaptic(.selection)
+                        withAnimation(.easeOut(duration: 0.16)) { expanded.toggle() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("Fn")
+                                .font(AppFont.font(.caption, weight: .semibold))
+                            Image(systemName: expanded ? "chevron.down" : "chevron.up")
+                                .font(AppFont.font(.caption, weight: .semibold))
+                                .accessibilityHidden(true)
+                        }
+                        .foregroundStyle(expanded ? p.stage : p.stageText)
+                        .padding(.horizontal, 10)
+                        .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(expanded ? p.stageText : p.stagePill))
+                        .contentShape(Rectangle())
                     }
-                } label: {
-                    Text("Fn")
-                        .font(AppFont.font(.caption, weight: .medium))
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(expanded ? hub.t("deskCollapseKeys") : hub.t("deskExpandKeys"))
+                    .help(expanded ? hub.t("deskCollapseKeys") : hub.t("deskExpandKeys"))
+                    iconKeyChip(systemImage: "keyboard.badge.ellipsis", label: hub.t("deskTypeClipboard")) { onTypeClipboard() }
+                    Menu {
+                        Button {
+                            platformTriggerDesktopHaptic(.tap)
+                            onSendPayload(isRemoteMac ? ["kind": "key", "key": "Tab", "code": "Tab", "meta": true] : ["kind": "key", "key": "Tab", "code": "Tab", "alt": true])
+                        } label: { Label(hub.t("deskSwitchWindow"), systemImage: "macwindow.on.rectangle") }
+                        Button {
+                            platformTriggerDesktopHaptic(.tap)
+                            onSendPayload(isRemoteMac ? ["kind": "key", "key": " ", "code": "Space", "meta": true] : ["kind": "key", "key": "Meta", "code": "MetaLeft"])
+                        } label: { Label(hub.t("deskRemoteLauncher"), systemImage: "magnifyingglass") }
+                        Button {
+                            platformTriggerDesktopHaptic(.tap)
+                            onSendPayload(["kind": "key", "key": "Delete", "code": "Delete", "ctrl": true, "alt": true])
+                        } label: { Label("Ctrl+Alt+Del", systemImage: "exclamationmark.triangle") }
+                        Button {
+                            platformTriggerDesktopHaptic(.tap)
+                            onSendPayload(isRemoteMac ? ["kind": "key", "key": "q", "code": "KeyQ", "ctrl": true, "meta": true] : ["kind": "key", "key": "l", "code": "KeyL", "meta": true])
+                        } label: { Label(hub.t("deskLockScreen"), systemImage: "lock") }
+                        Divider()
+                        Button {
+                            platformTriggerDesktopHaptic(.tap)
+                            onSendCombo("a", "KeyA", !isRemoteMac, isRemoteMac)
+                        } label: { Label(hub.t("deskSelectAll"), systemImage: "selection.pin.in.out") }
+                        Button {
+                            platformTriggerDesktopHaptic(.tap)
+                            onSendCombo("x", "KeyX", !isRemoteMac, isRemoteMac)
+                        } label: { Label(hub.t("deskCut"), systemImage: "scissors") }
+                        Divider()
+                        Button {
+                            platformTriggerDesktopHaptic(.tap)
+                            onPullClipboard()
+                        } label: { Label(hub.t("deskClipboardPull"), systemImage: "arrow.down.doc") }
+                        Button {
+                            platformTriggerDesktopHaptic(.tap)
+                            onPushClipboard()
+                        } label: { Label(hub.t("deskClipboardPush"), systemImage: "arrow.up.doc") }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "command").font(AppFont.font(.caption, weight: .semibold))
+                            Text(hub.t("deskShortcuts")).font(AppFont.font(.caption, weight: .medium)).lineLimit(1)
+                        }
                         .foregroundStyle(p.stageText)
                         .padding(.horizontal, 10)
                         .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
                         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(p.stagePill))
                         .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .menuIndicator(.hidden)
-                .accessibilityLabel(hub.t("deskFunctionKeys"))
-                .help(hub.t("deskFunctionKeys"))
-                Menu {
-                    Button {
-                        platformTriggerDesktopHaptic(.tap)
-                        onSendPayload(isRemoteMac ? ["kind": "key", "key": "Tab", "code": "Tab", "meta": true] : ["kind": "key", "key": "Tab", "code": "Tab", "alt": true])
-                    } label: { Label(hub.t("deskSwitchWindow"), systemImage: "macwindow.on.rectangle") }
-                    Button {
-                        platformTriggerDesktopHaptic(.tap)
-                        onSendPayload(isRemoteMac ? ["kind": "key", "key": " ", "code": "Space", "meta": true] : ["kind": "key", "key": "Meta", "code": "MetaLeft"])
-                    } label: { Label(hub.t("deskRemoteLauncher"), systemImage: "magnifyingglass") }
-                    Button {
-                        platformTriggerDesktopHaptic(.tap)
-                        onSendPayload(["kind": "key", "key": "Delete", "code": "Delete", "ctrl": true, "alt": true])
-                    } label: { Label("Ctrl+Alt+Del", systemImage: "exclamationmark.triangle") }
-                    Button {
-                        platformTriggerDesktopHaptic(.tap)
-                        onSendPayload(isRemoteMac ? ["kind": "key", "key": "q", "code": "KeyQ", "ctrl": true, "meta": true] : ["kind": "key", "key": "l", "code": "KeyL", "meta": true])
-                    } label: { Label(hub.t("deskLockScreen"), systemImage: "lock") }
-                    Divider()
-                    Button {
-                        platformTriggerDesktopHaptic(.tap)
-                        onSendCombo("a", "KeyA", !isRemoteMac, isRemoteMac)
-                    } label: { Label(hub.t("deskSelectAll"), systemImage: "selection.pin.in.out") }
-                    Button {
-                        platformTriggerDesktopHaptic(.tap)
-                        onSendCombo("x", "KeyX", !isRemoteMac, isRemoteMac)
-                    } label: { Label(hub.t("deskCut"), systemImage: "scissors") }
-                    Divider()
-                    Button {
-                        platformTriggerDesktopHaptic(.tap)
-                        onPullClipboard()
-                    } label: { Label(hub.t("deskClipboardPull"), systemImage: "arrow.down.doc") }
-                    Button {
-                        platformTriggerDesktopHaptic(.tap)
-                        onPushClipboard()
-                    } label: { Label(hub.t("deskClipboardPush"), systemImage: "arrow.up.doc") }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "command").font(AppFont.font(.caption, weight: .semibold))
-                        Text(hub.t("deskShortcuts")).font(AppFont.font(.caption, weight: .medium)).lineLimit(1)
                     }
-                    .foregroundStyle(p.stageText)
-                    .padding(.horizontal, 10)
-                    .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
-                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(p.stagePill))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .menuIndicator(.hidden)
-                .accessibilityLabel(hub.t("deskShortcuts"))
-                .help(hub.t("deskShortcuts"))
-                iconKeyChip(systemImage: "doc.on.clipboard", label: hub.t("pasteClipboard")) { onPasteClipboard() }
-                keyChip(label: isRemoteMac ? "⌘C" : "Ctrl+C", a11y: hub.t("copy")) { onSendCombo("c", "KeyC", !isRemoteMac, isRemoteMac) }
-                keyChip(label: isRemoteMac ? "⌘V" : "Ctrl+V", a11y: hub.t("pasteClipboard")) { onSendCombo("v", "KeyV", !isRemoteMac, isRemoteMac) }
-                keyChip(label: isRemoteMac ? "⌘Z" : "Ctrl+Z", a11y: "Undo") { onSendCombo("z", "KeyZ", !isRemoteMac, isRemoteMac) }
-            }.padding(.horizontal, 2)
+                    .buttonStyle(.borderless)
+                    .menuIndicator(.hidden)
+                    .accessibilityLabel(hub.t("deskShortcuts"))
+                    .help(hub.t("deskShortcuts"))
+                    iconKeyChip(systemImage: "doc.on.clipboard", label: hub.t("pasteClipboard")) { onPasteClipboard() }
+                    keyChip(label: isRemoteMac ? "⌘C" : "Ctrl+C", a11y: hub.t("copy")) { onSendCombo("c", "KeyC", !isRemoteMac, isRemoteMac) }
+                    keyChip(label: isRemoteMac ? "⌘V" : "Ctrl+V", a11y: hub.t("pasteClipboard")) { onSendCombo("v", "KeyV", !isRemoteMac, isRemoteMac) }
+                    keyChip(label: isRemoteMac ? "⌘Z" : "Ctrl+Z", a11y: "Undo") { onSendCombo("z", "KeyZ", !isRemoteMac, isRemoteMac) }
+                }.padding(.horizontal, 2)
+            }
         }.environment(\.colorScheme, .dark).environment(\.palette, Palette.dark)
     }
     private func modChip(label: String, a11y: String, active: Binding<Bool>) -> some View { Button { platformTriggerDesktopHaptic(.selection); active.wrappedValue.toggle() } label: { Text(label).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(active.wrappedValue ? p.stage : p.stageText).padding(.horizontal, 10).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).background(RoundedRectangle(cornerRadius: 10, style: .continuous) .fill(active.wrappedValue ? p.stageText : p.stagePill)).contentShape(Rectangle()) }.buttonStyle(.borderless).accessibilityLabel(a11y).help(a11y) }; private func keyChip(label: String, a11y: String, action: @escaping () -> Void) -> some View { Button { platformTriggerDesktopHaptic(.tap); action() } label: { Text(label).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.stageText).padding(.horizontal, 10).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).background(RoundedRectangle(cornerRadius: 10, style: .continuous) .fill(p.stagePill)).contentShape(Rectangle()) }.buttonStyle(.borderless).accessibilityLabel(a11y).help(a11y) }

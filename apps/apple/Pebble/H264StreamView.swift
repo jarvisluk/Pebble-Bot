@@ -78,7 +78,8 @@ final class SampleBufferCanvasNSView: NSView {
             if (oldValue == nil) != (onInput == nil) { syncTrackingArea() }
         }
     }
-    var onBlur: (() -> Void)?; var onFocus: (() -> Void)?; var onReadOnlyTap: (() -> Void)?; var onMagnify: ((CGFloat, CGPoint, Bool) -> Void)?; var onRelativeMouseModeChange: ((Bool) -> Void)?; var readOnlyLabel: String?; var captureShortcuts: Bool = true; var suppressStandaloneCommand: Bool = false
+    static let systemShortcutKeyCodes: Set<UInt16> = [13, 17, 4, 46, 12, 45, 15]
+    var onBlur: (() -> Void)?; var onFocus: (() -> Void)?; var onReadOnlyTap: (() -> Void)?; var onMagnify: ((CGFloat, CGPoint, Bool) -> Void)?; var onRelativeMouseModeChange: ((Bool) -> Void)?; var onPointerHover: ((CGPoint) -> Void)? { didSet { if (oldValue == nil) != (onPointerHover == nil) { syncTrackingArea() } } }; var readOnlyLabel: String?; var captureShortcuts: Bool = true; var captureSystemShortcuts: Bool = false { didSet { if oldValue != captureSystemShortcuts { syncSystemShortcutMonitor() } } }; var suppressStandaloneCommand: Bool = false
     var remoteCursorShape: DesktopCursorShape = .default {
         didSet {
             guard oldValue != remoteCursorShape else { return }
@@ -100,6 +101,7 @@ final class SampleBufferCanvasNSView: NSView {
             }
             syncTrackingArea()
             syncRelativeMouseCapture()
+            syncSystemShortcutMonitor()
         }
     }
     override var isHidden: Bool {
@@ -110,6 +112,7 @@ final class SampleBufferCanvasNSView: NSView {
             }
             syncTrackingArea()
             syncRelativeMouseCapture()
+            syncSystemShortcutMonitor()
         }
     }
     private var trackingAreaRef: NSTrackingArea?
@@ -124,9 +127,13 @@ final class SampleBufferCanvasNSView: NSView {
     private var scrollAccumulator = DesktopMacScrollAccumulator()
     private var markedTextStorage = NSMutableAttributedString(); private var markedSelectedRange = NSRange(location: NSNotFound, length: 0)
     private var windowResignObserver: NSObjectProtocol?
+    private var windowBecomeKeyObserver: NSObjectProtocol?
     private var appResignObserver: NSObjectProtocol?
+    private var systemShortcutMonitor: Any?
     deinit {
+        if let systemShortcutMonitor { NSEvent.removeMonitor(systemShortcutMonitor) }
         if let windowResignObserver { NotificationCenter.default.removeObserver(windowResignObserver) }
+        if let windowBecomeKeyObserver { NotificationCenter.default.removeObserver(windowBecomeKeyObserver) }
         if let appResignObserver { NotificationCenter.default.removeObserver(appResignObserver) }
         pendingMoveWorkItem?.cancel()
         if isCursorDisassociated {
@@ -145,28 +152,61 @@ final class SampleBufferCanvasNSView: NSView {
     override init(frame frameRect: NSRect) { super.init(frame: frameRect); wantsLayer = true; layer?.backgroundColor = NSColor.black.cgColor; displayLayer.videoGravity = .resizeAspect; layer?.addSublayer(displayLayer); setContentCompressionResistancePriority(.defaultLow, for: .horizontal); setContentCompressionResistancePriority(.defaultLow, for: .vertical) }; required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }; private func applyCornerRadius() { CATransaction.begin(); CATransaction.setDisableActions(true); layer?.cornerRadius = cornerRadius; layer?.masksToBounds = cornerRadius > 0; displayLayer.cornerRadius = cornerRadius; displayLayer.masksToBounds = cornerRadius > 0; CATransaction.commit() }; override var isFlipped: Bool { true }; override var acceptsFirstResponder: Bool { isInputActive && !isHidden && onInput != nil }; override func acceptsFirstMouse(for event: NSEvent?) -> Bool { isInputActive && !isHidden && onInput != nil }; override func isAccessibilityElement() -> Bool { !isHidden && !isInputActive && onReadOnlyTap != nil }; override func accessibilityRole() -> NSAccessibility.Role? { (!isHidden && !isInputActive && onReadOnlyTap != nil) ? .button : super.accessibilityRole() }; override func accessibilityLabel() -> String? { (!isHidden && !isInputActive && onReadOnlyTap != nil) ? (readOnlyLabel ?? "View only") : super.accessibilityLabel() }; override func accessibilityIdentifier() -> String { (!isHidden && !isInputActive && onReadOnlyTap != nil) ? "desktop-readonly-canvas" : super.accessibilityIdentifier() }
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if let windowResignObserver { NotificationCenter.default.removeObserver(windowResignObserver); self.windowResignObserver = nil }
-        if newWindow == nil { releaseHeldInputs() }
+        if let windowBecomeKeyObserver { NotificationCenter.default.removeObserver(windowBecomeKeyObserver); self.windowBecomeKeyObserver = nil }
+        if newWindow == nil { removeSystemShortcutMonitor(); releaseHeldInputs() }
         super.viewWillMove(toWindow: newWindow)
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if appResignObserver == nil {
             appResignObserver = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor [weak self] in self?.releaseHeldInputs() }
+                Task { @MainActor [weak self] in self?.removeSystemShortcutMonitor(); self?.releaseHeldInputs() }
             }
         }
         if let win = window {
             windowResignObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: win, queue: .main) { [weak self] _ in
-                Task { @MainActor [weak self] in self?.releaseHeldInputs() }
+                Task { @MainActor [weak self] in self?.removeSystemShortcutMonitor(); self?.releaseHeldInputs() }
+            }
+            windowBecomeKeyObserver = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: win, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.syncSystemShortcutMonitor() }
             }
         }
+        syncSystemShortcutMonitor()
     }
     override func accessibilityPerformPress() -> Bool {
         guard !isHidden, !isInputActive, let tap = onReadOnlyTap else { return super.accessibilityPerformPress() }; tap(); return true
     }
     override func layout() { super.layout(); CATransaction.begin(); CATransaction.setDisableActions(true); displayLayer.frame = bounds; CATransaction.commit() }
     private func syncTrackingArea() {
-        if let trackingAreaRef { removeTrackingArea(trackingAreaRef); self.trackingAreaRef = nil }; guard isInputActive, !isHidden, onInput != nil else { setRemoteCursorHidden(false); return }; let area = NSTrackingArea(rect: bounds, options: [.activeInKeyWindow, .mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .inVisibleRect], owner: self, userInfo: nil); addTrackingArea(area); trackingAreaRef = area
+        if let trackingAreaRef { removeTrackingArea(trackingAreaRef); self.trackingAreaRef = nil }; guard !isHidden, ((isInputActive && onInput != nil) || onPointerHover != nil) else { setRemoteCursorHidden(false); return }; let area = NSTrackingArea(rect: bounds, options: [.activeInKeyWindow, .mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .inVisibleRect], owner: self, userInfo: nil); addTrackingArea(area); trackingAreaRef = area
+    }
+    private func removeSystemShortcutMonitor() {
+        if let mon = systemShortcutMonitor {
+            NSEvent.removeMonitor(mon)
+            systemShortcutMonitor = nil
+        }
+    }
+    private func syncSystemShortcutMonitor() {
+        let shouldMonitor = captureSystemShortcuts && isInputActive && !isHidden && (window?.firstResponder === self) && (window?.isKeyWindow ?? false)
+        if shouldMonitor {
+            guard systemShortcutMonitor == nil else { return }
+            systemShortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self else { return event }
+                guard self.captureSystemShortcuts, self.isInputActive, !self.isHidden, self.window?.firstResponder === self, self.window?.isKeyWindow == true else {
+                    self.removeSystemShortcutMonitor()
+                    return event
+                }
+                let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+                if flags.contains(.command), Self.systemShortcutKeyCodes.contains(event.keyCode) {
+                    if self.forwardKeyDown(event) {
+                        return nil
+                    }
+                }
+                return event
+            }
+        } else {
+            removeSystemShortcutMonitor()
+        }
     }
     override func updateTrackingAreas() { super.updateTrackingAreas(); syncTrackingArea() }
     override func mouseEntered(with event: NSEvent) {
@@ -296,6 +336,7 @@ final class SampleBufferCanvasNSView: NSView {
         }
     }
     private func releaseHeldInputs() {
+        removeSystemShortcutMonitor()
         exitRelativeMouseModeIfActive()
         setRemoteCursorHidden(false)
         cancelPendingMove()
@@ -321,9 +362,9 @@ final class SampleBufferCanvasNSView: NSView {
         if hadButtons || hadKeys || hadMods { onBlur?() }
     }
     override func becomeFirstResponder() -> Bool {
-        let ok = super.becomeFirstResponder(); if ok, isInputActive, !isHidden { syncRelativeMouseCapture(); onFocus?() }; return ok
+        let ok = super.becomeFirstResponder(); if ok, isInputActive, !isHidden { syncRelativeMouseCapture(); syncSystemShortcutMonitor(); onFocus?() }; return ok
     }
-    override func resignFirstResponder() -> Bool { releaseHeldInputs(); onBlur?(); return super.resignFirstResponder() }
+    override func resignFirstResponder() -> Bool { removeSystemShortcutMonitor(); releaseHeldInputs(); onBlur?(); return super.resignFirstResponder() }
     private func handleMouseDown(event: NSEvent, button: String, notifyReadOnly: Bool) {
         guard !isHidden else { return }
         if !isInputActive {
@@ -354,6 +395,7 @@ final class SampleBufferCanvasNSView: NSView {
             emitRelativeMouseDelta(event)
             return
         }
+        onPointerHover?(convert(event.locationInWindow, from: nil))
         guard let pt = mapped(event, clamp: heldButtons.contains(button)) else { return }
         emitMoveThrottled(pt: pt, modifiers: event.modifierFlags, event: event)
     }
@@ -370,7 +412,11 @@ final class SampleBufferCanvasNSView: NSView {
         onInput?(pointerPayload(kind: "up", pt: pt, button: button, clickCount: max(1, event.clickCount), modifiers: event.modifierFlags, event: event))
     }
     override func mouseMoved(with event: NSEvent) {
-        guard isInputActive, !isHidden else { return }
+        guard !isHidden else { return }
+        if !relativeMouseMode {
+            onPointerHover?(convert(event.locationInWindow, from: nil))
+        }
+        guard isInputActive else { return }
         if relativeMouseMode {
             emitRelativeMouseDelta(event)
             return
@@ -451,7 +497,10 @@ final class SampleBufferCanvasNSView: NSView {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard isInputActive, !isHidden, window?.firstResponder === self, event.type == .keyDown else { return super.performKeyEquivalent(with: event) }; let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
         if flags.contains(.command) {
-            guard captureShortcuts else { return super.performKeyEquivalent(with: event) }; let keepLocal = !flags.contains(.control) && !flags.contains(.option) && !flags.contains(.shift) && (event.keyCode == 12 || event.keyCode == 4); if keepLocal { return super.performKeyEquivalent(with: event) }; if forwardKeyDown(event) { return true }; return super.performKeyEquivalent(with: event)
+            if captureSystemShortcuts && Self.systemShortcutKeyCodes.contains(event.keyCode) {
+                if forwardKeyDown(event) { return true }
+            }
+            guard captureShortcuts else { return super.performKeyEquivalent(with: event) }; let keepLocal = !captureSystemShortcuts && !flags.contains(.control) && !flags.contains(.option) && !flags.contains(.shift) && (event.keyCode == 12 || event.keyCode == 4); if keepLocal { return super.performKeyEquivalent(with: event) }; if forwardKeyDown(event) { return true }; return super.performKeyEquivalent(with: event)
         }
         if flags.contains(.control) || flags.contains(.option) || Self.specialKeyMapping(keyCode: event.keyCode) != nil {
             if forwardKeyDown(event) { return true }
@@ -534,22 +583,22 @@ extension SampleBufferCanvasNSView: NSTextInputClient {
     func characterIndex(for point: NSPoint) -> Int { NSNotFound }
 }
 struct H264DisplayView: NSViewRepresentable {
-    let controller: H264StreamController; var owner: DesktopStreamOwner = .stage; var cornerRadius: CGFloat = 0; var isActive: Bool = true; var captureShortcuts: Bool = true; var suppressStandaloneCommand: Bool = false; var remoteCursorShape: DesktopCursorShape = .default; var gestureMode: DesktopGestureMode = .localZoom; var relativeMouseMode: Bool = false; var onRelativeMouseModeChange: ((Bool) -> Void)? = nil; var mapPoint: ((CGPoint, CGSize, Bool) -> DesktopMappedPoint?)? = nil; var onInput: (([String: Any]) -> Void)? = nil; var onBlur: (() -> Void)? = nil; var onFocus: (() -> Void)? = nil; var onReadOnlyTap: (() -> Void)? = nil; var onMagnify: ((CGFloat, CGPoint, Bool) -> Void)? = nil; var readOnlyLabel: String? = nil
+    let controller: H264StreamController; var owner: DesktopStreamOwner = .stage; var cornerRadius: CGFloat = 0; var isActive: Bool = true; var captureShortcuts: Bool = true; var captureSystemShortcuts: Bool = false; var suppressStandaloneCommand: Bool = false; var remoteCursorShape: DesktopCursorShape = .default; var gestureMode: DesktopGestureMode = .localZoom; var relativeMouseMode: Bool = false; var onRelativeMouseModeChange: ((Bool) -> Void)? = nil; var onPointerHover: ((CGPoint) -> Void)? = nil; var mapPoint: ((CGPoint, CGSize, Bool) -> DesktopMappedPoint?)? = nil; var onInput: (([String: Any]) -> Void)? = nil; var onBlur: (() -> Void)? = nil; var onFocus: (() -> Void)? = nil; var onReadOnlyTap: (() -> Void)? = nil; var onMagnify: ((CGFloat, CGPoint, Bool) -> Void)? = nil; var readOnlyLabel: String? = nil
     final class Coordinator {
         weak var controller: H264StreamController?
         weak var attachedLayer: AVSampleBufferDisplayLayer?
         var owner: DesktopStreamOwner = .stage
     }
-    func makeCoordinator() -> Coordinator { Coordinator() }; func makeNSView(context: Context) -> SampleBufferCanvasNSView { let v = SampleBufferCanvasNSView(); v.cornerRadius = cornerRadius; v.mapPoint = mapPoint; v.onInput = onInput; v.onBlur = onBlur; v.onFocus = onFocus; v.onReadOnlyTap = onReadOnlyTap; v.onMagnify = onMagnify; v.onRelativeMouseModeChange = onRelativeMouseModeChange; v.readOnlyLabel = readOnlyLabel; v.captureShortcuts = captureShortcuts; v.suppressStandaloneCommand = suppressStandaloneCommand; v.remoteCursorShape = remoteCursorShape; v.gestureMode = gestureMode; v.relativeMouseMode = relativeMouseMode; v.isHidden = !isActive; v.isInputActive = isActive && (onInput != nil); context.coordinator.controller = controller; context.coordinator.owner = owner; context.coordinator.attachedLayer = v.displayLayer; controller.attach(layer: v.displayLayer, owner: owner); return v }
+    func makeCoordinator() -> Coordinator { Coordinator() }; func makeNSView(context: Context) -> SampleBufferCanvasNSView { let v = SampleBufferCanvasNSView(); v.cornerRadius = cornerRadius; v.mapPoint = mapPoint; v.onInput = onInput; v.onBlur = onBlur; v.onFocus = onFocus; v.onReadOnlyTap = onReadOnlyTap; v.onMagnify = onMagnify; v.onRelativeMouseModeChange = onRelativeMouseModeChange; v.onPointerHover = onPointerHover; v.readOnlyLabel = readOnlyLabel; v.captureShortcuts = captureShortcuts; v.captureSystemShortcuts = captureSystemShortcuts; v.suppressStandaloneCommand = suppressStandaloneCommand; v.remoteCursorShape = remoteCursorShape; v.gestureMode = gestureMode; v.relativeMouseMode = relativeMouseMode; v.isHidden = !isActive; v.isInputActive = isActive && (onInput != nil); context.coordinator.controller = controller; context.coordinator.owner = owner; context.coordinator.attachedLayer = v.displayLayer; controller.attach(layer: v.displayLayer, owner: owner); return v }
     func updateNSView(_ nsView: SampleBufferCanvasNSView, context: Context) {
-        nsView.cornerRadius = cornerRadius; nsView.mapPoint = mapPoint; nsView.onInput = onInput; nsView.onBlur = onBlur; nsView.onFocus = onFocus; nsView.onReadOnlyTap = onReadOnlyTap; nsView.onMagnify = onMagnify; nsView.onRelativeMouseModeChange = onRelativeMouseModeChange; nsView.readOnlyLabel = readOnlyLabel; nsView.captureShortcuts = captureShortcuts; nsView.suppressStandaloneCommand = suppressStandaloneCommand; nsView.remoteCursorShape = remoteCursorShape; nsView.gestureMode = gestureMode; nsView.relativeMouseMode = relativeMouseMode; nsView.isHidden = !isActive; nsView.isInputActive = isActive && (onInput != nil); let needsAttach = context.coordinator.controller !== controller || context.coordinator.owner != owner || context.coordinator.attachedLayer !== nsView.displayLayer; if needsAttach { context.coordinator.controller = controller; context.coordinator.owner = owner; context.coordinator.attachedLayer = nsView.displayLayer; controller.attach(layer: nsView.displayLayer, owner: owner) }
+        nsView.cornerRadius = cornerRadius; nsView.mapPoint = mapPoint; nsView.onInput = onInput; nsView.onBlur = onBlur; nsView.onFocus = onFocus; nsView.onReadOnlyTap = onReadOnlyTap; nsView.onMagnify = onMagnify; nsView.onRelativeMouseModeChange = onRelativeMouseModeChange; nsView.onPointerHover = onPointerHover; nsView.readOnlyLabel = readOnlyLabel; nsView.captureShortcuts = captureShortcuts; nsView.captureSystemShortcuts = captureSystemShortcuts; nsView.suppressStandaloneCommand = suppressStandaloneCommand; nsView.remoteCursorShape = remoteCursorShape; nsView.gestureMode = gestureMode; nsView.relativeMouseMode = relativeMouseMode; nsView.isHidden = !isActive; nsView.isInputActive = isActive && (onInput != nil); let needsAttach = context.coordinator.controller !== controller || context.coordinator.owner != owner || context.coordinator.attachedLayer !== nsView.displayLayer; if needsAttach { context.coordinator.controller = controller; context.coordinator.owner = owner; context.coordinator.attachedLayer = nsView.displayLayer; controller.attach(layer: nsView.displayLayer, owner: owner) }
     }
     static func dismantleNSView(_ nsView: SampleBufferCanvasNSView, coordinator: Coordinator) { nsView.isInputActive = false; coordinator.controller?.detach(layer: nsView.displayLayer, owner: coordinator.owner) }; func sizeThatFits(_ proposal: ProposedViewSize, nsView: SampleBufferCanvasNSView, context: Context) -> CGSize? { CGSize(width: proposal.width ?? 240, height: proposal.height ?? 150) }
 }
 #endif
 @MainActor @Observable
 final class H264StreamController {
-    var meta: H264StreamMeta?; var stillImage: PlatformImage?; var fps: Int = 0; var liveBitrateKbps: Int = 0; var connected: Bool = false; var wsOpen: Bool = false; var isV2Mode: Bool = false; var error: String = ""; var screenRecordingDenied: Bool = false; var lastErrorCode: String = ""; var preFirstFrameFailureSeq: Int = 0; var currentEpoch: UInt16 = 0; @ObservationIgnored private let decoder = H264DecoderWorker()
+    var meta: H264StreamMeta?; var stillImage: PlatformImage?; var fps: Int = 0; var liveBitrateKbps: Int = 0; var rttMs: Int? = nil; var connected: Bool = false; var wsOpen: Bool = false; var isV2Mode: Bool = false; var error: String = ""; var screenRecordingDenied: Bool = false; var lastErrorCode: String = ""; var preFirstFrameFailureSeq: Int = 0; var currentEpoch: UInt16 = 0; @ObservationIgnored private let decoder = H264DecoderWorker()
     @ObservationIgnored private var task: URLSessionWebSocketTask?
     @ObservationIgnored private var taskDelegate: HubWebSocketTaskDelegate?
     @ObservationIgnored private var receiveLoop: Task<Void, Never>?
@@ -626,7 +675,7 @@ final class H264StreamController {
     }
     func snapshotV2Preview() -> DesktopV2PreviewKeyframe? { decoder.snapshotV2Preview() }
     func start(request: URLRequest, isV2: Bool = false, attemptId: Int = 0, trackFPS: Bool = true, preserveDisplayedFrame: Bool = false, initialPreview: DesktopV2PreviewKeyframe? = nil, callbacks: DesktopStreamCallbacks = DesktopStreamCallbacks()) {
-        stop(clearDisplayedImage: !preserveDisplayedFrame); generation += 1; let gen = generation; attemptStartedAt = CFAbsoluteTimeGetCurrent(); stillCoalescer.reset(generation: gen); activeAttemptId = attemptId; isV2Mode = isV2; self.callbacks = callbacks; error = ""; screenRecordingDenied = false; lastErrorCode = ""; wsOpen = false; currentEpoch = 0; hadFirstFrameInCurrentGen = false; epochNeedsFirstFrame = false; hadMetaInCurrentGen = false; reportedFailureInCurrentGen = false; aliveTracker.touch(); byteCounter.reset(); stillFrameCount = 0; if liveBitrateKbps != 0 { liveBitrateKbps = 0 }; lastRTTMs = 0; let urlQuery = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems } ?? []; activeIsCellular = urlQuery.contains { $0.name == "net" && $0.value?.lowercased() == "cellular" }; activeRequestedPreset = urlQuery.first(where: { $0.name == "preset" })?.value?.lowercased() ?? "auto"; legacyCellularLowApplied = false; if !preserveDisplayedFrame { stillImage = nil }
+        stop(clearDisplayedImage: !preserveDisplayedFrame); generation += 1; let gen = generation; attemptStartedAt = CFAbsoluteTimeGetCurrent(); stillCoalescer.reset(generation: gen); activeAttemptId = attemptId; isV2Mode = isV2; self.callbacks = callbacks; error = ""; screenRecordingDenied = false; lastErrorCode = ""; wsOpen = false; currentEpoch = 0; hadFirstFrameInCurrentGen = false; epochNeedsFirstFrame = false; hadMetaInCurrentGen = false; reportedFailureInCurrentGen = false; aliveTracker.touch(); byteCounter.reset(); stillFrameCount = 0; if liveBitrateKbps != 0 { liveBitrateKbps = 0 }; lastRTTMs = 0; rttMs = nil; let urlQuery = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems } ?? []; activeIsCellular = urlQuery.contains { $0.name == "net" && $0.value?.lowercased() == "cellular" }; activeRequestedPreset = urlQuery.first(where: { $0.name == "preset" })?.value?.lowercased() ?? "auto"; legacyCellularLowApplied = false; if !preserveDisplayedFrame { stillImage = nil }
         decoder.reset(
             generation: gen,
             fpsScale: 30,
@@ -662,7 +711,7 @@ final class H264StreamController {
         ws.delegate = del; taskDelegate = del; task = ws; ws.resume(); setTrackFPS(trackFPS); startHeartbeatLoop(ws: ws, gen: gen, attemptId: attemptId, isV2: isV2); let worker = decoder; let alive = aliveTracker; let bytes = byteCounter; let coalescer = stillCoalescer; receiveLoop = Task.detached(priority: .userInitiated) { [weak self, ws, worker, alive, bytes, coalescer] in await self?.runReceive(ws: ws, gen: gen, attemptId: attemptId, isV2: isV2, decoder: worker, alive: alive, bytes: bytes, stillCoalescer: coalescer) }
     }
     func stop(clearDisplayedImage: Bool = true) {
-        generation += 1; isSoftPaused = false; fastProbeTask?.cancel(); fastProbeTask = nil; stillCoalescer.reset(generation: generation); receiveLoop?.cancel(); receiveLoop = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fpsTimer?.cancel(); fpsTimer = nil; task?.cancel(with: .goingAway, reason: nil); task = nil; taskDelegate = nil; callbacks = DesktopStreamCallbacks(); if connected { connected = false }; if wsOpen { wsOpen = false }; if fps != 0 { fps = 0 }; if liveBitrateKbps != 0 { liveBitrateKbps = 0 }; byteCounter.reset(); hadFirstFrameInCurrentGen = false; epochNeedsFirstFrame = false; hadMetaInCurrentGen = false; reportedFailureInCurrentGen = false; stillFrameCount = 0; activeIsCellular = false; activeRequestedPreset = "auto"; legacyCellularLowApplied = false; if clearDisplayedImage { stillImage = nil }; decoder.stopAndFlush(generation: generation, removeDisplayedImage: clearDisplayedImage)
+        generation += 1; isSoftPaused = false; fastProbeTask?.cancel(); fastProbeTask = nil; stillCoalescer.reset(generation: generation); receiveLoop?.cancel(); receiveLoop = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fpsTimer?.cancel(); fpsTimer = nil; task?.cancel(with: .goingAway, reason: nil); task = nil; taskDelegate = nil; callbacks = DesktopStreamCallbacks(); if connected { connected = false }; if wsOpen { wsOpen = false }; if fps != 0 { fps = 0 }; if liveBitrateKbps != 0 { liveBitrateKbps = 0 }; rttMs = nil; byteCounter.reset(); hadFirstFrameInCurrentGen = false; epochNeedsFirstFrame = false; hadMetaInCurrentGen = false; reportedFailureInCurrentGen = false; stillFrameCount = 0; activeIsCellular = false; activeRequestedPreset = "auto"; legacyCellularLowApplied = false; if clearDisplayedImage { stillImage = nil }; decoder.stopAndFlush(generation: generation, removeDisplayedImage: clearDisplayedImage)
     }
     func setPreset(_ preset: String) {
         let clean = preset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -730,6 +779,9 @@ final class H264StreamController {
     }
     func requestKeyframe() {
         decoder.requestKeyframe(); guard let ws = task else { return }; ws.send(.string("{\"type\":\"keyframe\"}")) { _ in }
+    }
+    func refreshDecoder() {
+        requestKeyframe()
     }
     func sendInput(_ event: [String: Any]) {
         guard !isV2Mode, let ws = task else { return }
@@ -939,7 +991,7 @@ final class H264StreamController {
                     }
                 }
             case "video_qos": var next = meta ?? H264StreamMeta(); if let preset = obj["preset"] as? String, !preset.isEmpty { next.preset = preset }; if let fpsVal = (obj["fps"] as? NSNumber)?.intValue, fpsVal > 0 { next.fps = fpsVal; decoder.updateFPSScale(Int32(fpsVal)) }; if let kbps = (obj["bitrateKbps"] as? NSNumber)?.intValue { next.bitrateKbps = kbps }; if meta != next { meta = next }
-            case "target_state": let state = (obj["state"] as? String) ?? ""; let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; ClientDiagnosticsLogger.shared.log(state == "live" ? "info" : "warn", category: "desktop", "video target_state", fields: ["attemptId": "\(attemptId)", "state": state, "code": code, "error": msg]); if state == "permission_denied" || code == "screen_recording_denied" { screenRecordingDenied = true; lastErrorCode = "screen_recording_denied" }; callbacks.onTargetState?(attemptId, state, code, msg); case "error": let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; let retryable = (obj["retryable"] as? Bool) ?? (code != "screen_recording_denied"); if code == "screen_recording_denied" && !screenRecordingDenied { screenRecordingDenied = true }; if !code.isEmpty { lastErrorCode = code }; if error != msg { error = msg }; if connected { connected = false }; recordPreFrameFailure(code: code); callbacks.onServerError?(attemptId, code, msg, retryable); case "pong": aliveTracker.touch(); if let ts = (obj["ts"] as? NSNumber)?.int64Value, ts > 0 { let nowMs = Int64(Date().timeIntervalSince1970 * 1000); let diff = max(0, min(60_000, nowMs - ts)); lastRTTMs = Double(diff) }; default: break
+            case "target_state": let state = (obj["state"] as? String) ?? ""; let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; ClientDiagnosticsLogger.shared.log(state == "live" ? "info" : "warn", category: "desktop", "video target_state", fields: ["attemptId": "\(attemptId)", "state": state, "code": code, "error": msg]); if state == "permission_denied" || code == "screen_recording_denied" { screenRecordingDenied = true; lastErrorCode = "screen_recording_denied" }; callbacks.onTargetState?(attemptId, state, code, msg); case "error": let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; let retryable = (obj["retryable"] as? Bool) ?? (code != "screen_recording_denied"); if code == "screen_recording_denied" && !screenRecordingDenied { screenRecordingDenied = true }; if !code.isEmpty { lastErrorCode = code }; if error != msg { error = msg }; if connected { connected = false }; recordPreFrameFailure(code: code); callbacks.onServerError?(attemptId, code, msg, retryable); case "pong": aliveTracker.touch(); if let ts = (obj["ts"] as? NSNumber)?.int64Value, ts > 0 { let nowMs = Int64(Date().timeIntervalSince1970 * 1000); let diff = max(0, min(60_000, nowMs - ts)); lastRTTMs = Double(diff); rttMs = Int(diff) }; default: break
             }
             return
         }
@@ -1267,7 +1319,7 @@ private func parseAnnexBNALURanges(_ data: Data) -> [Range<Data.Index>] {
     return out
 }
 struct HubDesktopStageSurface: View {
-    let controller: H264StreamController; var isActive: Bool = true; var readOnly: Bool = false; var captureShortcuts: Bool = false; var suppressStandaloneCommand: Bool = false; var remoteCursorShape: DesktopCursorShape = .default; var gestureMode: DesktopGestureMode = .localZoom; var relativeMouseMode: Bool = false; var onRelativeMouseModeChange: ((Bool) -> Void)? = nil; var onLoupeChange: ((DesktopPrecisionLoupeState?) -> Void)? = nil; let isFramePolling: Bool; let fallbackImage: PlatformImage?; let boxSize: CGSize; var imageSize: CGSize? = nil; @Binding var viewport: DesktopViewportState; var pointerMode: DesktopPointerMode = .directTouch; @Binding var virtualCursor: DesktopVirtualCursorState
+    let controller: H264StreamController; var isActive: Bool = true; var readOnly: Bool = false; var captureShortcuts: Bool = false; var captureSystemShortcuts: Bool = false; var suppressStandaloneCommand: Bool = false; var remoteCursorShape: DesktopCursorShape = .default; var gestureMode: DesktopGestureMode = .localZoom; var relativeMouseMode: Bool = false; var onRelativeMouseModeChange: ((Bool) -> Void)? = nil; var onLoupeChange: ((DesktopPrecisionLoupeState?) -> Void)? = nil; let isFramePolling: Bool; let fallbackImage: PlatformImage?; let boxSize: CGSize; var imageSize: CGSize? = nil; @Binding var viewport: DesktopViewportState; var pointerMode: DesktopPointerMode = .directTouch; @Binding var virtualCursor: DesktopVirtualCursorState
     let mapPoint: (CGPoint, CGSize, Bool) -> DesktopMappedPoint?; let mapNormalizedPoint: (Double, Double) -> DesktopMappedPoint?
     let onInput: ([String: Any]) -> Void; var onBlur: (() -> Void)? = nil; var onFocus: (() -> Void)? = nil; var onReadOnlyTap: (() -> Void)? = nil; var readOnlyLabel: String? = nil; var onTapFeedback: ((CGPoint, Bool) -> Void)? = nil
     private var displayedStillImage: PlatformImage? {
@@ -1281,11 +1333,18 @@ struct HubDesktopStageSurface: View {
                     controller: controller,
                     isActive: isActive,
                     captureShortcuts: captureShortcuts && !readOnly,
+                    captureSystemShortcuts: captureSystemShortcuts && !readOnly,
                     suppressStandaloneCommand: suppressStandaloneCommand && !readOnly,
                     remoteCursorShape: remoteCursorShape,
                     gestureMode: gestureMode,
                     relativeMouseMode: relativeMouseMode && !readOnly,
                     onRelativeMouseModeChange: onRelativeMouseModeChange,
+                    onPointerHover: { contentPt in
+                        guard viewport.isZoomed else { return }
+                        let screenPt = viewport.contentToViewport(contentPt, boxSize: boxSize)
+                        let next = viewport.applyingEdgePan(pointer: screenPt, boxSize: boxSize, imageSize: imageSize)
+                        if next != viewport { viewport = next }
+                    },
                     mapPoint: readOnly ? nil : { pt, size, clamp in
                         return mapPoint(pt, size, clamp)
                     },
@@ -1349,9 +1408,14 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     override var canBecomeFirstResponder: Bool { isActive && !readOnly }
     @objc private func handleHover(_ gr: UIHoverGestureRecognizer) {
-        guard isActive, !readOnly else { return }
+        guard isActive else { return }
         guard gr.state == .began || gr.state == .changed else { return }
         let loc = gr.location(in: self)
+        if viewportState.isZoomed {
+            let next = viewportState.applyingEdgePan(pointer: loc, boxSize: currentSize(), imageSize: imageSize)
+            if next != viewportState { updateViewport(next) }
+        }
+        guard !readOnly else { return }
         if let pt = mappedPoint(screenPoint: loc, clamp: false) {
             emitMoveThrottled(pt, now: CACurrentMediaTime())
             if pointerMode == .trackpad {

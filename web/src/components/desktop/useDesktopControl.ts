@@ -7,6 +7,9 @@ import {
   RECONNECT_BACKOFF_MS,
   STREAMING_RESET_BACKOFF_MS,
   WS_CONNECT_TIMEOUT_MS,
+  buildRefreshStreamControlMsg,
+  buildReleaseAllControlMsg,
+  buildTypeTextControlMsg,
   computeReconnectDelayMs,
   mapRemoteCursorShapeToCss,
   type DesktopClipboardPayload,
@@ -67,6 +70,9 @@ export interface DesktopControlHandle {
   inputError: DesktopControlInputError | null;
   controlRttMs: number;
   sendControlInput: (event: DesktopV2InputEvent, opts?: { coalesceMove?: boolean }) => boolean;
+  sendTypeText: (text: string) => boolean;
+  sendReleaseAll: () => boolean;
+  sendRefreshStream: () => boolean;
   sendBlur: () => boolean;
   sendClipboardGet: () => boolean;
   sendClipboardSet: (payload: string | DesktopClipboardPayload) => boolean;
@@ -248,6 +254,43 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
     },
     [cancelPendingMove, flushPendingMove]
   );
+
+  const sendTypeText = useCallback((text: string): boolean => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN || !text) return false;
+    const id = nextInputIdRef.current++;
+    try {
+      ws.send(JSON.stringify(buildTypeTextControlMsg(id, text)));
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const sendReleaseAll = useCallback((): boolean => {
+    cancelPendingMove();
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    const id = nextInputIdRef.current++;
+    try {
+      ws.send(JSON.stringify(buildReleaseAllControlMsg(id)));
+      return true;
+    } catch {
+      return false;
+    }
+  }, [cancelPendingMove]);
+
+  const sendRefreshStream = useCallback((): boolean => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    const id = nextInputIdRef.current++;
+    try {
+      ws.send(JSON.stringify(buildRefreshStreamControlMsg(id)));
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
 
   const sendBlur = useCallback((): boolean => {
     cancelPendingMove();
@@ -807,6 +850,9 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
     inputError,
     controlRttMs,
     sendControlInput,
+    sendTypeText,
+    sendReleaseAll,
+    sendRefreshStream,
     sendBlur,
     sendClipboardGet,
     sendClipboardSet,

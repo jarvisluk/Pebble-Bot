@@ -128,12 +128,13 @@ func (h *AudioHub) Subscribe(ctx context.Context, onWireFrame func(frame []byte)
 	sub.id = h.nextID
 	h.subs[sub.id] = sub
 	if h.cancel == nil {
+		prevDone := h.done
 		cctx, ccancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
 		h.cancel = ccancel
 		h.done = done
 		h.lastErr = nil
-		go h.runCapture(cctx, done)
+		go h.runCapture(cctx, prevDone, done)
 	}
 	done := h.done
 	h.mu.Unlock()
@@ -177,8 +178,15 @@ func (h *AudioHub) Subscribe(ctx context.Context, onWireFrame func(frame []byte)
 	}
 }
 
-func (h *AudioHub) runCapture(ctx context.Context, done chan struct{}) {
+func (h *AudioHub) runCapture(ctx context.Context, prevDone, done chan struct{}) {
 	defer close(done)
+	if prevDone != nil {
+		select {
+		case <-prevDone:
+		case <-ctx.Done():
+			return
+		}
+	}
 	err := h.captureFn(ctx, func(ptsUs uint64, pcm16le []byte) {
 		if len(pcm16le) == 0 {
 			return

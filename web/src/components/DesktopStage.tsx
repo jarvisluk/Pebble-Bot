@@ -29,25 +29,37 @@ import {
   desktopErrorCodeToI18nKey,
   desktopStateToI18nKey,
   isSelfControlDesktopTarget,
+  normalizeDesktopQualityPreset,
   type DesktopClipboardPayload,
+  type DesktopQualityPreset,
 } from './desktop/desktopV2Protocol';
 import {
+  DESKTOP_FUNCTION_KEYS,
   INITIAL_STICKY_MODS,
   INITIAL_VIEWPORT,
   VIEWPORT_ZOOM_STEP,
+  applyStickyModifiersToKeyEvent,
   applyViewportZoom,
   buildRemoteGestureEvent,
   buildRemoteQuickShortcut,
+  clearStickyModifiers,
+  consumeStickyModifiers,
   extractShortcutKeyDelta,
   formatDesktopBitrate,
   formatDesktopFps,
   hasAnyStickyModifier,
   isViewportZoomed,
+  shouldSuppressOutgoingInput,
+  toggleStickyModifier,
   type DesktopGestureMode,
   type DesktopStickyModifiers,
   type DesktopViewportState,
 } from './desktop/desktopInteraction';
-import type { DesktopKeyMapMode } from './desktop/desktopShortcutMapper';
+import {
+  detectClientPlatform,
+  shouldAutoEnableSwapCmdCtrl,
+  type DesktopKeyMapMode,
+} from './desktop/desktopShortcutMapper';
 import {
   base64ToUint8Array,
   buildDesktopFileDownloadUrl,
@@ -152,10 +164,20 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   const [panMode, setPanMode] = useState(false);
   const [viewport, setViewport] = useState<DesktopViewportState>(INITIAL_VIEWPORT);
   const [typePopOpen, setTypePopOpen] = useState(false);
+  const [fnRowOpen, setFnRowOpen] = useState(false);
   const [filesPopOpen, setFilesPopOpen] = useState(false);
   const [morePopOpen, setMorePopOpen] = useState(false);
   const [typeDraft, setTypeDraft] = useState('');
   const [stickyMods, setStickyMods] = useState<DesktopStickyModifiers>(INITIAL_STICKY_MODS);
+  const [viewOnly, setViewOnly] = useState(false);
+  const [statsHudOpen, setStatsHudOpen] = useState(false);
+  const [qualityPreset, setQualityPreset] = useState<DesktopQualityPreset>(() => {
+    try {
+      return normalizeDesktopQualityPreset(window.localStorage.getItem('pebble.desktop.qualityPreset'));
+    } catch {
+      return 'auto';
+    }
+  });
   const [fps, setFps] = useState(0);
   const [rtt, setRtt] = useState(0);
   const [resLabel, setResLabel] = useState('—');
@@ -454,6 +476,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     supportsHEVC,
     selfHostId,
     viewOnly: isSelfControlTarget,
+    qualityPreset,
     openRef,
     targetRef,
     selectedWindowIdRef,
@@ -506,14 +529,24 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     }
   }, [control.selfControl, session.errorCode]);
 
-  const inputReadOnly = isSelfControlTarget || !control.inputEnabled;
+  const clientPlatform = detectClientPlatform();
+  const isCrossOS = shouldAutoEnableSwapCmdCtrl(clientPlatform, control.platform);
+  const swapCmdCtrlActive = keyMapMode === 'swap_cmd_ctrl' || (keyMapMode === 'auto' && isCrossOS);
+  const effectiveKeyMapMode: DesktopKeyMapMode =
+    keyMapMode === 'auto' && isCrossOS ? 'swap_cmd_ctrl' : keyMapMode;
+
+  const inputReadOnly = shouldSuppressOutgoingInput({
+    viewOnly,
+    selfControl: isSelfControlTarget,
+    inputEnabled: control.inputEnabled,
+  });
   useEffect(() => {
     if (inputReadOnly && typePopOpen) {
       setTypePopOpen(false);
     }
   }, [inputReadOnly, typePopOpen]);
 
-  const { sendInput, pushLocalClipboard, mediaHandlers, imeHandlers } = useDesktopInput({
+  const { sendInput, pushLocalClipboard, releaseStuckKeys, mediaHandlers, imeHandlers } = useDesktopInput({
     mode,
     openRef,
     modeRef,
@@ -531,7 +564,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     control,
     isV2ControlActive: control.connected && !inputReadOnly,
     readOnly: inputReadOnly,
-    keyMapMode,
+    keyMapMode: effectiveKeyMapMode,
     captureShortcuts,
     autoClipboardSync,
     pointerLocked,
@@ -546,14 +579,27 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   });
 
   useEffect(() => {
+    if (viewOnly) {
+      setStickyMods(clearStickyModifiers());
+      releaseStuckKeys();
+    }
+  }, [viewOnly, releaseStuckKeys]);
+
+  useEffect(() => {
     if (open && fullscreenMode === 'display' && !inputReadOnly && captureShortcuts) {
-      void lockFullscreenKeyboard();
+      let cancelled = false;
+      void lockFullscreenKeyboard().then((locked) => {
+        if (!cancelled && locked) {
+          showToast(t('deskHoldEscExitFullscreen'), 3200);
+        }
+      });
       return () => {
+        cancelled = true;
         unlockFullscreenKeyboard();
       };
     }
     unlockFullscreenKeyboard();
-  }, [open, fullscreenMode, inputReadOnly, captureShortcuts]);
+  }, [open, fullscreenMode, inputReadOnly, captureShortcuts, showToast, lang]);
 
   useEffect(() => {
     if (!isViewportZoomed(viewport) && panMode) {
@@ -820,6 +866,46 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     void manualRetry();
     control.reconnectControl();
   };
+  const handleRefreshStream = () => {
+    if (control.connected) {
+      control.sendRefreshStream();
+    }
+    void refreshWindows();
+    handleManualRetry();
+  };
+  const handleTypeClipboard = async () => {
+    if (inputReadOnly) return;
+    try {
+      const txt = await navigator.clipboard?.readText();
+      if (!txt) {
+        showToast(t('deskClipboardEmpty'), 2000);
+        return;
+      }
+      const sent = control.connected ? control.sendTypeText(txt) : false;
+      if (!sent) {
+        sendInput({ kind: 'text', text: txt });
+      }
+      showToast(t('deskClipboardTyped'), 2000);
+    } catch {}
+  };
+  const handleReleaseStuckKeys = () => {
+    setStickyMods(clearStickyModifiers());
+    releaseStuckKeys();
+    showToast(t('deskKeysReleased'), 2000);
+  };
+  const handleQualityPresetChange = (next: DesktopQualityPreset) => {
+    setQualityPreset(next);
+    try {
+      window.localStorage.setItem('pebble.desktop.qualityPreset', next);
+    } catch {}
+  };
+  const toggleSwapCmdCtrl = () => {
+    const next: DesktopKeyMapMode = swapCmdCtrlActive ? 'raw' : 'swap_cmd_ctrl';
+    setKeyMapMode(next);
+    try {
+      window.localStorage.setItem('pebble.desktop.keyMapMode', next);
+    } catch {}
+  };
   const handleWakeVirtual = async () => {
     try {
       const res = await api<{ status?: DesktopHostStatus }>('/api/desktop/power', {
@@ -835,19 +921,20 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   };
 
   const sendKeyWithSticky = (key: string, code: string) => {
-    const mods = stickyMods;
-    if (hasAnyStickyModifier(mods)) {
-      setStickyMods(INITIAL_STICKY_MODS);
+    const { active, next } = consumeStickyModifiers(stickyMods);
+    if (next !== stickyMods) {
+      setStickyMods(next);
     }
-    sendInput({
-      kind: 'key',
-      key,
-      code,
-      ...(mods.ctrl ? { ctrl: true } : {}),
-      ...(mods.alt ? { alt: true } : {}),
-      ...(mods.meta ? { meta: true } : {}),
-      ...(mods.shift ? { shift: true } : {}),
-    });
+    sendInput(
+      applyStickyModifiersToKeyEvent(
+        {
+          kind: 'key',
+          key,
+          code,
+        },
+        active
+      )
+    );
   };
 
   const pasteClipboardText = async () => {
@@ -1171,6 +1258,15 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
                     </option>
                   ))}
                 </select>
+                {viewOnly && (
+                  <span id="deskViewOnlyPill" className="d-readonly-pill" role="status" aria-live="polite">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                      <circle cx="12" cy="12" r="3" />
+                    </svg>
+                    <span>{t('deskViewOnlyActive')}</span>
+                  </span>
+                )}
               </div>
               <dl id="deskDetails" className="d-details" hidden={!detailsOpen}>
                 <dt>{t('deskInfoStatus')}</dt>
@@ -1243,6 +1339,31 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
               </div>
             )}
           </div>
+
+          {statsHudOpen && (
+            <div id="deskStatsHud" className="d-stats-hud" role="status" aria-label={t('deskStatsHud')}>
+              <span className="d-stats-item">
+                <span className="d-stats-k">{t('deskLatency')}</span>
+                <span className="d-stats-v">{effectiveRtt ? `${effectiveRtt} ms` : '—'}</span>
+              </span>
+              <span className="d-stats-item">
+                <span className="d-stats-k">{t('deskInfoFps')}</span>
+                <span className="d-stats-v">{fpsLabel}</span>
+              </span>
+              <span className="d-stats-item">
+                <span className="d-stats-k">{t('deskResolution')}</span>
+                <span className="d-stats-v">{effectiveRes}</span>
+              </span>
+              <span className="d-stats-item">
+                <span className="d-stats-k">{t('deskInfoBitrate')}</span>
+                <span className="d-stats-v">{bitrateLabel}</span>
+              </span>
+              <span className="d-stats-item">
+                <span className="d-stats-k">{t('deskQualityPreset')}</span>
+                <span className="d-stats-v">{(activePreset || qualityPreset || 'auto').toUpperCase()}</span>
+              </span>
+            </div>
+          )}
 
           {activeDeskTarget?.temporary && (
             <div className="d-pill top-alert temp-target">
@@ -1369,7 +1490,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
                 type="button"
                 className={`d-key-chip${stickyMods.ctrl ? ' on' : ''}`}
                 aria-pressed={stickyMods.ctrl}
-                onClick={() => setStickyMods((m) => ({ ...m, ctrl: !m.ctrl }))}
+                onClick={() => setStickyMods((m) => toggleStickyModifier(m, 'ctrl'))}
               >
                 {isRemoteMac ? '⌃' : 'Ctrl'}
               </button>
@@ -1377,7 +1498,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
                 type="button"
                 className={`d-key-chip${stickyMods.alt ? ' on' : ''}`}
                 aria-pressed={stickyMods.alt}
-                onClick={() => setStickyMods((m) => ({ ...m, alt: !m.alt }))}
+                onClick={() => setStickyMods((m) => toggleStickyModifier(m, 'alt'))}
               >
                 {isRemoteMac ? '⌥' : 'Alt'}
               </button>
@@ -1385,7 +1506,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
                 type="button"
                 className={`d-key-chip${stickyMods.meta ? ' on' : ''}`}
                 aria-pressed={stickyMods.meta}
-                onClick={() => setStickyMods((m) => ({ ...m, meta: !m.meta }))}
+                onClick={() => setStickyMods((m) => toggleStickyModifier(m, 'meta'))}
               >
                 {isRemoteMac ? '⌘' : 'Win'}
               </button>
@@ -1393,7 +1514,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
                 type="button"
                 className={`d-key-chip${stickyMods.shift ? ' on' : ''}`}
                 aria-pressed={stickyMods.shift}
-                onClick={() => setStickyMods((m) => ({ ...m, shift: !m.shift }))}
+                onClick={() => setStickyMods((m) => toggleStickyModifier(m, 'shift'))}
               >
                 ⇧
               </button>
@@ -1415,8 +1536,39 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
               <button type="button" className="d-key-chip" aria-label="Arrow Right" onClick={() => sendKeyWithSticky('ArrowRight', 'ArrowRight')}>
                 →
               </button>
+              <button type="button" className="d-key-chip" onClick={() => sendKeyWithSticky('Home', 'Home')}>
+                Home
+              </button>
+              <button type="button" className="d-key-chip" onClick={() => sendKeyWithSticky('End', 'End')}>
+                End
+              </button>
+              <button type="button" className="d-key-chip" onClick={() => sendKeyWithSticky('PageUp', 'PageUp')}>
+                PgUp
+              </button>
+              <button type="button" className="d-key-chip" onClick={() => sendKeyWithSticky('PageDown', 'PageDown')}>
+                PgDn
+              </button>
               <button type="button" className="d-key-chip" onClick={() => sendKeyWithSticky('Delete', 'Delete')}>
                 Del
+              </button>
+              <button
+                type="button"
+                id="deskFnKeysBtn"
+                className={`d-key-chip${fnRowOpen ? ' on' : ''}`}
+                aria-pressed={fnRowOpen}
+                title={t('deskFnKeys')}
+                onClick={() => setFnRowOpen((v) => !v)}
+              >
+                Fn
+              </button>
+              <button
+                type="button"
+                id="deskTypeBarClipboardBtn"
+                className="d-key-chip"
+                title={t('deskTypeClipboard')}
+                onClick={() => void handleTypeClipboard()}
+              >
+                {t('deskTypeClipboard')}
               </button>
               <button
                 type="button"
@@ -1496,6 +1648,20 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
                 </>
               )}
             </div>
+            {fnRowOpen && (
+              <div className="d-fn-strip" role="toolbar" aria-label={t('deskFnKeys')}>
+                {DESKTOP_FUNCTION_KEYS.map((fnKey) => (
+                  <button
+                    key={fnKey}
+                    type="button"
+                    className="d-key-chip"
+                    onClick={() => sendKeyWithSticky(fnKey, fnKey)}
+                  >
+                    {fnKey}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="d-type-row">
               <input
                 ref={typeInRef}
@@ -1594,6 +1760,37 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
             </div>
 
             <div className="d-more-row">
+              <label className="d-more-lbl" htmlFor="deskQualitySel">
+                {t('deskQualityPreset')}
+              </label>
+              <select
+                id="deskQualitySel"
+                className="d-sel"
+                value={qualityPreset}
+                onChange={(e) => handleQualityPresetChange(normalizeDesktopQualityPreset(e.target.value))}
+              >
+                <option value="auto">{t('deskPresetAuto')}</option>
+                <option value="low">{t('deskPresetLow')}</option>
+                <option value="medium">{t('deskPresetMedium')}</option>
+                <option value="high">{t('deskPresetHigh')}</option>
+                <option value="ultra">{t('deskPresetUltra')}</option>
+              </select>
+            </div>
+
+            <div className="d-more-row">
+              <span className="d-more-lbl">{t('deskStatsHud')}</span>
+              <button
+                type="button"
+                id="deskStatsHudMenuBtn"
+                className={`d-key-chip${statsHudOpen ? ' on' : ''}`}
+                aria-pressed={statsHudOpen}
+                onClick={() => setStatsHudOpen((v) => !v)}
+              >
+                {statsHudOpen ? 'ON' : 'OFF'}
+              </button>
+            </div>
+
+            <div className="d-more-row">
               <label className="d-more-lbl" htmlFor="deskKeyMapSel">
                 {t('deskKeyMap')}
               </label>
@@ -1681,6 +1878,22 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
 
             {!inputReadOnly && (
               <div className="d-more-group">
+                <button
+                  type="button"
+                  id="deskTypeClipboardBtn"
+                  className="d-key-chip"
+                  onClick={() => void handleTypeClipboard()}
+                >
+                  {t('deskTypeClipboard')}
+                </button>
+                <button
+                  type="button"
+                  id="deskReleaseKeysBtn"
+                  className="d-key-chip"
+                  onClick={handleReleaseStuckKeys}
+                >
+                  {t('deskReleaseStuckKeys')}
+                </button>
                 <button
                   type="button"
                   className="d-key-chip"
@@ -1785,6 +1998,34 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
           </div>
 
           <div className="d-tools">
+            <button
+              type="button"
+              id="deskViewOnlyBtn"
+              className={`d-btn${viewOnly || isSelfControlTarget ? ' on' : ''}`}
+              title={t('deskViewOnly')}
+              aria-label={t('deskViewOnly')}
+              aria-pressed={viewOnly || isSelfControlTarget}
+              disabled={isSelfControlTarget}
+              onClick={() => setViewOnly((v) => !v)}
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                <circle cx="12" cy="12" r="3" />
+              </svg>
+            </button>
+            {!inputReadOnly && (
+              <button
+                type="button"
+                id="deskSwapCmdCtrlBtn"
+                className={`d-btn${swapCmdCtrlActive ? ' on' : ''}`}
+                title={t('deskSwapCmdCtrl')}
+                aria-label={t('deskSwapCmdCtrl')}
+                aria-pressed={swapCmdCtrlActive}
+                onClick={toggleSwapCmdCtrl}
+              >
+                ⌘↔⌃
+              </button>
+            )}
             {!inputReadOnly && (
               <button
                 type="button"
@@ -1809,6 +2050,19 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
                 Aa
               </button>
             )}
+            <button
+              type="button"
+              id="deskStatsHudBtn"
+              className={`d-btn${statsHudOpen ? ' on' : ''}`}
+              title={t('deskStatsHud')}
+              aria-label={t('deskStatsHud')}
+              aria-pressed={statsHudOpen}
+              onClick={() => setStatsHudOpen((v) => !v)}
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+              </svg>
+            </button>
             {supportsV2 && (
               <button
                 type="button"
@@ -1992,10 +2246,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
               id="deskRefreshBtn"
               className="d-btn"
               title={t('refreshStream')}
-              onClick={() => {
-                void refreshWindows();
-                handleManualRetry();
-              }}
+              onClick={handleRefreshStream}
             >
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
                 <path d="M21 12a9 9 0 1 1-2.64-6.36" />

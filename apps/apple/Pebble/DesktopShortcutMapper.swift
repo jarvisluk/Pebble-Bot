@@ -11,6 +11,11 @@ enum DesktopShortcutMapper {
         let normalized = remotePlatform.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return normalized == "darwin" || normalized == "macos" || normalized == "mac"
     }
+    static func shouldAutoSwapCmdCtrl(localPlatform: String = "darwin", remotePlatform: String) -> Bool {
+        let trimmed = remotePlatform.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return isRemoteMac(localPlatform) != isRemoteMac(trimmed)
+    }
     static func shouldSuppressStandaloneCommand(clientIsMac: Bool, remotePlatform: String, enabled: Bool) -> Bool {
         shouldSuppressStandaloneCommand(clientIsMac: clientIsMac, remotePlatform: remotePlatform, mode: enabled ? .auto : .raw)
     }
@@ -24,11 +29,14 @@ enum DesktopShortcutMapper {
         translate(body, clientIsMac: clientIsMac, remotePlatform: remotePlatform, mode: enabled ? .auto : .raw)
     }
     static func translate(_ body: [String: Any], clientIsMac: Bool, remotePlatform: String, mode: DesktopKeyRemapMode) -> [String: Any] {
-        guard let kind = body["kind"] as? String, kind == "key" || kind == "keydown" || kind == "keyup" else { return body }
+        guard let kind = body["kind"] as? String else { return body }
         switch mode {
         case .raw:
             return body
         case .swapCmdCtrl:
+            let isKeyEvent = (kind == "key" || kind == "keydown" || kind == "keyup")
+            let hasModFlags = (body["ctrl"] != nil || body["meta"] != nil)
+            guard isKeyEvent || hasModFlags else { return body }
             var out = body
             let ctrl = (body["ctrl"] as? Bool) ?? false
             let meta = (body["meta"] as? Bool) ?? false
@@ -36,7 +44,7 @@ enum DesktopShortcutMapper {
                 out["ctrl"] = meta
                 out["meta"] = ctrl
             }
-            if let key = body["key"] as? String {
+            if isKeyEvent, let key = body["key"] as? String {
                 if key == "Meta" {
                     out["key"] = "Control"
                     if let code = body["code"] as? String {
@@ -51,6 +59,7 @@ enum DesktopShortcutMapper {
             }
             return out
         case .auto:
+            guard kind == "key" || kind == "keydown" || kind == "keyup" else { return body }
             let trimmedPlatform = remotePlatform.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmedPlatform.isEmpty else { return body }
             let key = (body["key"] as? String) ?? ""

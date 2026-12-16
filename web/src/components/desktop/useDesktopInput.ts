@@ -12,6 +12,7 @@ import {
   classifySingleFingerDirectMove,
   classifyTwoFingerGesture,
   classifyWheelAction,
+  computeEdgePanDelta,
   computeNextClickCount,
   computeTwoFingerWheelDelta,
   computeWheelZoomFactor,
@@ -120,6 +121,9 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
   const heldClickCountRef = useRef<Map<DesktopMouseButton, number>>(new Map());
   const downPointRef = useRef<Map<DesktopMouseButton, { clientX: number; clientY: number; pt: MappedDesktopPoint }>>(new Map());
   const mousePanRef = useRef<{ pointerId: number; lastX: number; lastY: number } | null>(null);
+  const edgePanCursorRef = useRef<{ clientX: number; clientY: number } | null>(null);
+  const edgePanRafRef = useRef<number | null>(null);
+  const edgePanLastTsRef = useRef<number>(0);
 
   const touchPointsRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const touchModeRef = useRef<
@@ -365,7 +369,99 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
     [hasLiveRealtimeChannel, mapClientPoint, sendInput]
   );
 
+  const stopEdgePan = useCallback(() => {
+    edgePanCursorRef.current = null;
+    if (edgePanRafRef.current !== null) {
+      window.cancelAnimationFrame(edgePanRafRef.current);
+      edgePanRafRef.current = null;
+    }
+    edgePanLastTsRef.current = 0;
+  }, []);
+
+  const stepEdgePan = useCallback(
+    (now: number) => {
+      edgePanRafRef.current = null;
+      const cursor = edgePanCursorRef.current;
+      const box = viewportContainerRef?.current;
+      if (!cursor || !box || !openRef.current || mousePanRef.current) {
+        edgePanLastTsRef.current = 0;
+        return;
+      }
+      const rect = box.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) {
+        edgePanLastTsRef.current = 0;
+        return;
+      }
+      const curVp = viewportRef?.current;
+      const zoomed = Boolean(curVp && isViewportZoomed(curVp));
+      const scrollable = !zoomed && (box.scrollWidth > box.clientWidth + 1 || box.scrollHeight > box.clientHeight + 1);
+      if (!zoomed && !scrollable) {
+        edgePanLastTsRef.current = 0;
+        return;
+      }
+      const dtMs = edgePanLastTsRef.current > 0 ? now - edgePanLastTsRef.current : 16;
+      edgePanLastTsRef.current = now;
+      const { dx, dy } = computeEdgePanDelta(
+        cursor.clientX - rect.left,
+        cursor.clientY - rect.top,
+        rect.width,
+        rect.height,
+        dtMs
+      );
+      if (dx === 0 && dy === 0) {
+        edgePanLastTsRef.current = 0;
+        return;
+      }
+      if (zoomed && curVp && viewportRef) {
+        const nextVp = applyViewportPan(curVp, dx, dy, rect.width, rect.height);
+        if (nextVp.offsetX !== curVp.offsetX || nextVp.offsetY !== curVp.offsetY) {
+          viewportRef.current = nextVp;
+          onViewportChangeRef.current?.(nextVp);
+        }
+      } else if (scrollable) {
+        box.scrollLeft -= dx;
+        box.scrollTop -= dy;
+      }
+      edgePanRafRef.current = window.requestAnimationFrame(stepEdgePan);
+    },
+    [openRef, viewportContainerRef, viewportRef]
+  );
+
+  const updateEdgePanCursor = useCallback(
+    (clientX: number, clientY: number) => {
+      const box = viewportContainerRef?.current;
+      if (!box || !openRef.current || mousePanRef.current) {
+        stopEdgePan();
+        return;
+      }
+      const curVp = viewportRef?.current;
+      const zoomed = Boolean(curVp && isViewportZoomed(curVp));
+      const scrollable = !zoomed && (box.scrollWidth > box.clientWidth + 1 || box.scrollHeight > box.clientHeight + 1);
+      if (!zoomed && !scrollable) {
+        stopEdgePan();
+        return;
+      }
+      const rect = box.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) {
+        stopEdgePan();
+        return;
+      }
+      const { dx, dy } = computeEdgePanDelta(clientX - rect.left, clientY - rect.top, rect.width, rect.height, 16);
+      if (dx === 0 && dy === 0) {
+        stopEdgePan();
+        return;
+      }
+      edgePanCursorRef.current = { clientX, clientY };
+      if (edgePanRafRef.current === null) {
+        edgePanLastTsRef.current = performance.now();
+        edgePanRafRef.current = window.requestAnimationFrame(stepEdgePan);
+      }
+    },
+    [openRef, stepEdgePan, stopEdgePan, viewportContainerRef, viewportRef]
+  );
+
   const releaseAllInputs = useCallback(() => {
+    stopEdgePan();
     mousePanRef.current = null;
     physicalCtrlHeldRef.current = false;
     releaseHeldButtons();
@@ -379,7 +475,34 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
         ws.send(JSON.stringify({ type: 'blur' }));
       } catch {}
     }
-  }, [modeRef, releaseHeldButtons, wsRef]);
+  }, [modeRef, releaseHeldButtons, stopEdgePan, wsRef]);
+
+  const releaseStuckKeys = useCallback(() => {
+    stopEdgePan();
+    clearLongPressTimer();
+    mousePanRef.current = null;
+    physicalCtrlHeldRef.current = false;
+    composingRef.current = false;
+    suppressedKeyUpCodesRef.current.clear();
+    pressedButtonsRef.current.clear();
+    activePointersRef.current.clear();
+    heldClickCountRef.current.clear();
+    downPointRef.current.clear();
+    if (controlRef.current.connectedRef.current) {
+      if (!controlRef.current.sendReleaseAll()) {
+        controlRef.current.sendBlur();
+      }
+      return;
+    }
+    const ws = wsRef.current;
+    if (modeRef.current === 'ws-h264' && ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(JSON.stringify({ type: 'blur' }));
+      } catch {}
+    }
+  }, [clearLongPressTimer, modeRef, stopEdgePan, wsRef]);
+
+  useEffect(() => () => stopEdgePan(), [stopEdgePan]);
 
   useEffect(() => {
     const realtimeReady = isV2ControlActive || mode === 'ws-h264';
@@ -558,12 +681,14 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
   );
 
   const handleCompositionStart = useCallback(() => {
+    if (readOnlyRef.current) return;
     composingRef.current = true;
   }, []);
 
   const handleCompositionEnd = useCallback(
     (e: React.CompositionEvent<HTMLElement>) => {
       composingRef.current = false;
+      if (readOnlyRef.current) return;
       if (e.data) {
         sendInput({ kind: 'text', text: e.data });
       }
@@ -576,7 +701,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
 
   const handleImeInput = useCallback(
     (e: React.FormEvent<HTMLTextAreaElement>) => {
-      if (composingRef.current) return;
+      if (readOnlyRef.current || composingRef.current) return;
       const el = e.currentTarget;
       const val = el.value;
       if (!val) return;
@@ -904,18 +1029,19 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
         return;
       }
 
-      if (readOnlyRef.current) {
-        onReadOnlyTapRef.current?.();
-        return;
-      }
       if (!e.isPrimary) return;
       const button = mapPointerButton(e.button);
       if (panModeRef.current && button === 'left' && viewportRef?.current && isViewportZoomed(viewportRef.current)) {
         e.preventDefault();
+        stopEdgePan();
         try {
           e.currentTarget.setPointerCapture(e.pointerId);
         } catch {}
         mousePanRef.current = { pointerId: e.pointerId, lastX: e.clientX, lastY: e.clientY };
+        return;
+      }
+      if (readOnlyRef.current) {
+        onReadOnlyTapRef.current?.();
         return;
       }
       focusDesktopInput(e.currentTarget);
@@ -1111,6 +1237,10 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
           onViewportChangeRef.current?.(nextVp);
         }
         return;
+      }
+
+      if (e.isPrimary && !pointerLockedRef.current) {
+        updateEdgePanCursor(e.clientX, e.clientY);
       }
 
       if (readOnlyRef.current) return;
@@ -1385,6 +1515,9 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
         releaseHeldButtons(e.clientX, e.clientY, trackedBtn);
       }
     },
+    onPointerLeave: () => {
+      stopEdgePan();
+    },
     onFocus: handleFocus,
     onBlur: handleBlur,
     onContextMenu: (e: React.MouseEvent<HTMLElement>) => {
@@ -1397,5 +1530,5 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
     onPaste: handlePaste,
   };
 
-  return { sendInput, pushLocalClipboard, mediaHandlers, imeHandlers };
+  return { sendInput, pushLocalClipboard, releaseAllInputs, releaseStuckKeys, mediaHandlers, imeHandlers };
 }
