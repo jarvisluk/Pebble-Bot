@@ -82,7 +82,8 @@ struct APIClient {
     func resolveRequestTarget(_ path: String, requireSameOrigin: Bool = false) throws -> ResolvedAPIRequestTarget { switch resolveAPIRequestTarget(base: base, path: path, requireSameOrigin: requireSameOrigin) { case .success(let target): return target; case .failure(.crossOriginRejected): throw HubError(message: "Cross-origin URL rejected", status: 403, code: "cross_origin_rejected"); case .failure(.invalidAddress): throw HubError(message: L.t("enterValidAddr")) } }
     func buildRequest(_ path: String, method: String = "GET", body: [String: Any]? = nil, headers: [String: String]? = nil, timeout: TimeInterval = 45, requireSameOrigin: Bool = false) throws -> URLRequest { let target = try resolveRequestTarget(path, requireSameOrigin: requireSameOrigin); var req = URLRequest(url: target.url); req.httpMethod = method; req.timeoutInterval = timeout; Self.attachClientHeaders(&req); if let headers { for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) } }; if let body { req.setValue("application/json", forHTTPHeaderField: "Content-Type"); req.httpBody = try JSONSerialization.data(withJSONObject: body) }; if !token.isEmpty && target.attachAuth { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }; return req }
     func raw(_ path: String, method: String = "GET", body: [String: Any]? = nil, headers: [String: String]? = nil, timeout: TimeInterval = 45, requireSameOrigin: Bool = false) async throws -> Data { let req = try buildRequest(path, method: method, body: body, headers: headers, timeout: timeout, requireSameOrigin: requireSameOrigin); let (data, resp) = try await hubAPISession.data(for: req); let code = (resp as? HTTPURLResponse)?.statusCode ?? 0; if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data) }; return data }
-    func call<T: Decodable>(_ path: String, method: String = "GET", body: [String: Any]? = nil, headers: [String: String]? = nil, timeout: TimeInterval = 45, as: T.Type = T.self) async throws -> T { let data = try await raw(path, method: method, body: body, headers: headers, timeout: timeout); return try JSONDecoder().decode(T.self, from: data.isEmpty ? Data("{}".utf8) : data) }
+    private static let emptyJSONObjectData = Data("{}".utf8)
+    func call<T: Decodable>(_ path: String, method: String = "GET", body: [String: Any]? = nil, headers: [String: String]? = nil, timeout: TimeInterval = 45, as: T.Type = T.self) async throws -> T { let data = try await raw(path, method: method, body: body, headers: headers, timeout: timeout); return try SharedJSONCodec.decode(T.self, from: data.isEmpty ? Self.emptyJSONObjectData : data) }
     enum MessagesFetchResult {
         case notModified(etag: String)
         case modified(messages: [ChatMessage], etag: String, delta: Bool = false)
@@ -114,7 +115,7 @@ struct APIClient {
         let responseEtag = httpResp?.value(forHTTPHeaderField: "ETag") ?? ""
         if code == 304 { return .notModified(etag: responseEtag.isEmpty ? ifNoneMatch : responseEtag) }
         if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data) }
-        let decoded = try JSONDecoder().decode(BootstrapResp.self, from: data.isEmpty ? Data("{}".utf8) : data)
+        let decoded = try SharedJSONCodec.decode(BootstrapResp.self, from: data.isEmpty ? Self.emptyJSONObjectData : data)
         return .modified(bootstrap: decoded, etag: responseEtag)
     }
     func fetchBootstrap(activeBot: String? = nil, messagesLimit: Int = 200, activeBotEtag: String = "", activeBotAfterId: String = "", timeout: TimeInterval = 45) async throws -> BootstrapResp {
@@ -126,7 +127,7 @@ struct APIClient {
     }
     func fetchMessages(botId: String, limit: Int = 200, etag: String = "", afterId: String = "") async throws -> MessagesFetchResult {
         let afterParam = (!afterId.isEmpty && !etag.isEmpty) ? "&afterId=\(enc(afterId))" : ""
-        var req = try buildRequest("/api/bots/\(enc(botId))/messages?limit=\(limit)\(afterParam)"); req.cachePolicy = .reloadIgnoringLocalCacheData; if !etag.isEmpty { req.setValue(etag, forHTTPHeaderField: "If-None-Match") }; let (data, resp) = try await hubAPISession.data(for: req); let httpResp = resp as? HTTPURLResponse; let code = httpResp?.statusCode ?? 0; if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }; let responseEtag = httpResp?.value(forHTTPHeaderField: "ETag") ?? ""; if code == 304 { return .notModified(etag: responseEtag.isEmpty ? etag : responseEtag) }; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data) }; let decoded = try JSONDecoder().decode(MessagesResp.self, from: data.isEmpty ? Data("{}".utf8) : data); return .modified(messages: decoded.messages ?? [], etag: responseEtag, delta: decoded.delta == true)
+        var req = try buildRequest("/api/bots/\(enc(botId))/messages?limit=\(limit)\(afterParam)"); req.cachePolicy = .reloadIgnoringLocalCacheData; if !etag.isEmpty { req.setValue(etag, forHTTPHeaderField: "If-None-Match") }; let (data, resp) = try await hubAPISession.data(for: req); let httpResp = resp as? HTTPURLResponse; let code = httpResp?.statusCode ?? 0; if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }; let responseEtag = httpResp?.value(forHTTPHeaderField: "ETag") ?? ""; if code == 304 { return .notModified(etag: responseEtag.isEmpty ? etag : responseEtag) }; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data) }; let decoded = try SharedJSONCodec.decode(MessagesResp.self, from: data.isEmpty ? Self.emptyJSONObjectData : data); return .modified(messages: decoded.messages ?? [], etag: responseEtag, delta: decoded.delta == true)
     }
     func deleteStagedAttachment(botId: String, attachmentId: String) async { guard !botId.isEmpty, !attachmentId.isEmpty else { return }; let _: OkResp? = try? await call("/api/bots/\(enc(botId))/attachments/\(enc(attachmentId))", method: "DELETE", timeout: 15) }
     func uploadAttachmentSmart(botId: String, data: Data, filename: String, mimeType: String, onProgress: (@Sendable (Double) -> Void)? = nil) async throws -> InboundAttachmentResponse {
@@ -146,7 +147,7 @@ struct APIClient {
     func uploadAttachment(_ path: String, data: Data, filename: String, mimeType: String) async throws -> InboundAttachmentResponse {
         let target = try resolveRequestTarget(path, requireSameOrigin: true); let boundary = "Boundary-\(UUID().uuidString)"; var req = URLRequest(url: target.url); req.httpMethod = "POST"; req.timeoutInterval = 60; Self.attachClientHeaders(&req); req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type"); if !token.isEmpty && target.attachAuth { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }; let safeFilename = filename.replacingOccurrences(of: "\"", with: "_")
         let body = await Task.detached(priority: .userInitiated) { var buf = Data(); buf.reserveCapacity(data.count + 256); buf.append("--\(boundary)\r\n".data(using: .utf8)!); buf.append("Content-Disposition: form-data; name=\"file\"; filename=\"\(safeFilename)\"\r\n".data(using: .utf8)!); buf.append("Content-Type: \(mimeType)\r\n\r\n".data(using: .utf8)!); buf.append(data); buf.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!); return buf }.value
-        req.httpBody = body; let (respData, resp) = try await hubAPISession.data(for: req); let code = (resp as? HTTPURLResponse)?.statusCode ?? 0; if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: respData) }; return try JSONDecoder().decode(InboundAttachmentResponse.self, from: respData)
+        req.httpBody = body; let (respData, resp) = try await hubAPISession.data(for: req); let code = (resp as? HTTPURLResponse)?.statusCode ?? 0; if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: respData) }; return try SharedJSONCodec.decode(InboundAttachmentResponse.self, from: respData)
     }
     func listWorkspaceFiles(botId: String, path: String = "", showHidden: Bool = false) async throws -> WorkspaceListResult { var comps = [String](); if !path.isEmpty { comps.append("path=\(enc(path))") }; if showHidden { comps.append("showHidden=1") }; let qs = comps.isEmpty ? "" : "?" + comps.joined(separator: "&"); return try await call("/api/bots/\(enc(botId))/files\(qs)") }
     func readWorkspaceFile(botId: String, path: String) async throws -> WorkspaceFileContent { return try await call("/api/bots/\(enc(botId))/files/content?path=\(enc(path))") }
@@ -161,8 +162,8 @@ struct APIClient {
     func cancelCacheWindowProbe(profileKey: String) async throws -> CacheProbeCancelResp { try await call("/api/cache-windows/probe/cancel", method: "POST", body: ["profileKey": profileKey]) }
     func deleteCacheWindowProfile(profileKey: String) async throws -> CacheProfileDeleteResp { try await call("/api/cache-windows/profile/delete", method: "POST", body: ["profileKey": profileKey]) }
     func loadContextStats(botId: String? = nil, days: Int = 30, limit: Int = 20) async throws -> ContextStatsSummary { var items: [URLQueryItem] = [URLQueryItem(name: "days", value: "\(days)"), URLQueryItem(name: "limit", value: "\(limit)")]; if let botId = botId?.trimmingCharacters(in: .whitespacesAndNewlines), !botId.isEmpty { items.insert(URLQueryItem(name: "botId", value: botId), at: 0) }; var comps = URLComponents(); comps.queryItems = items; let qs = comps.percentEncodedQuery.map { "?\($0)" } ?? ""; return try await call("/api/context-stats\(qs)") }
-    func rawEncodable<B: Encodable>(_ path: String, method: String = "POST", body: B, timeout: TimeInterval = 45, requireSameOrigin: Bool = false) async throws -> Data { let target = try resolveRequestTarget(path, requireSameOrigin: requireSameOrigin); var req = URLRequest(url: target.url); req.httpMethod = method; req.timeoutInterval = timeout; Self.attachClientHeaders(&req); req.setValue("application/json", forHTTPHeaderField: "Content-Type"); req.httpBody = try JSONEncoder().encode(body); if !token.isEmpty && target.attachAuth { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }; let (data, resp) = try await hubAPISession.data(for: req); let code = (resp as? HTTPURLResponse)?.statusCode ?? 0; if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data) }; return data }
-    func callEncodable<B: Encodable, T: Decodable>(_ path: String, method: String = "POST", body: B, timeout: TimeInterval = 45, as: T.Type = T.self) async throws -> T { let data = try await rawEncodable(path, method: method, body: body, timeout: timeout); return try JSONDecoder().decode(T.self, from: data.isEmpty ? Data("{}".utf8) : data) }
+    func rawEncodable<B: Encodable>(_ path: String, method: String = "POST", body: B, timeout: TimeInterval = 45, requireSameOrigin: Bool = false) async throws -> Data { let target = try resolveRequestTarget(path, requireSameOrigin: requireSameOrigin); var req = URLRequest(url: target.url); req.httpMethod = method; req.timeoutInterval = timeout; Self.attachClientHeaders(&req); req.setValue("application/json", forHTTPHeaderField: "Content-Type"); req.httpBody = try SharedJSONCodec.encode(body); if !token.isEmpty && target.attachAuth { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }; let (data, resp) = try await hubAPISession.data(for: req); let code = (resp as? HTTPURLResponse)?.statusCode ?? 0; if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data) }; return data }
+    func callEncodable<B: Encodable, T: Decodable>(_ path: String, method: String = "POST", body: B, timeout: TimeInterval = 45, as: T.Type = T.self) async throws -> T { let data = try await rawEncodable(path, method: method, body: body, timeout: timeout); return try SharedJSONCodec.decode(T.self, from: data.isEmpty ? Self.emptyJSONObjectData : data) }
     func listProjectsConditional(ifNoneMatch: String = "") async throws -> ProjectsFetchResult {
         var req = try buildRequest("/api/projects")
         req.cachePolicy = .reloadIgnoringLocalCacheData
@@ -174,7 +175,7 @@ struct APIClient {
         let responseEtag = httpResp?.value(forHTTPHeaderField: "ETag") ?? ""
         if code == 304 { return .notModified(etag: responseEtag.isEmpty ? ifNoneMatch : responseEtag) }
         if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data) }
-        let decoded = try JSONDecoder().decode(ProjectsListResponse.self, from: data.isEmpty ? Data("{}".utf8) : data)
+        let decoded = try SharedJSONCodec.decode(ProjectsListResponse.self, from: data.isEmpty ? Self.emptyJSONObjectData : data)
         return .modified(projects: decoded.projects ?? [], etag: responseEtag)
     }
     func listProjects() async throws -> ProjectsListResponse { try await call("/api/projects") }
@@ -233,6 +234,52 @@ struct APIClient {
         return req
     }
 }
+private final class SSEChunkStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    enum Event: Sendable {
+        case response(Int)
+        case chunk(Data)
+    }
+    private let continuation: AsyncThrowingStream<Event, Error>.Continuation
+    private let lock = NSLock()
+    private var finished = false
+
+    init(continuation: AsyncThrowingStream<Event, Error>.Continuation) {
+        self.continuation = continuation
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        continuation.yield(.response(code))
+        if code == 200 {
+            completionHandler(.allow)
+        } else {
+            completionHandler(.cancel)
+            finish(throwing: nil)
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard !data.isEmpty else { return }
+        continuation.yield(.chunk(data))
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        finish(throwing: error)
+    }
+
+    private func finish(throwing error: Error?) {
+        lock.lock()
+        let shouldFinish = !finished
+        finished = true
+        lock.unlock()
+        guard shouldFinish else { return }
+        if let error {
+            continuation.finish(throwing: error)
+        } else {
+            continuation.finish()
+        }
+    }
+}
 final class EventStream {
     private var task: Task<Void, Never>?
     private let cursorLock = NSLock(); private var storedBase: String = ""; private var storedCursor = SSECursorTracker(); private var lastActivityAt: Date? = nil; private func touchActivity() { cursorLock.lock(); lastActivityAt = Date(); cursorLock.unlock() }
@@ -250,10 +297,69 @@ final class EventStream {
                 do {
                     let lastEventId = cursor.lastEventId; let eventPath = lastEventId.isEmpty ? "/api/events" : "/api/events?since=\(enc(lastEventId))"; guard let url = URL(string: base + eventPath) else { return }; var req = URLRequest(url: url); req.timeoutInterval = idleTimeoutSec; APIClient.attachClientHeaders(&req); req.setValue("text/event-stream", forHTTPHeaderField: "Accept"); if !lastEventId.isEmpty { req.setValue(lastEventId, forHTTPHeaderField: "Last-Event-ID") }; if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
                     let readerTask = Task { () throws -> (SSECursorTracker, Int, Bool) in
-                        var localCursor = cursor; var localOpened = openedCount; let (bytes, resp) = try await hubEventSession.bytes(for: req); let code = (resp as? HTTPURLResponse)?.statusCode ?? 0; if code == 401 { return (localCursor, localOpened, true) }; if code != 200 { throw HubError(message: "HTTP \(code)") }; self?.touchActivity(); var buf: [UInt8] = []; var event = "message"; var eventId = ""; var dataLines: [String] = []
-                        for try await byte in bytes {
-                            if Task.isCancelled { break }; if byte != 10 { buf.append(byte); continue }; self?.touchActivity(); var line = String(decoding: buf, as: UTF8.self); buf.removeAll(keepingCapacity: true); if line.hasSuffix("\r") { line.removeLast() }
-                            if line.isEmpty { if Task.isCancelled { break }; if event == "ready" { localOpened += 1; await onStatus(true); if localOpened > 1 && lastEventId.isEmpty { await onResyncNeeded?() } } else if !dataLines.isEmpty { let rawData = Data(dataLines.joined(separator: "\n").utf8); if let frame = SSEEventDecoder.decode(event: event, rawData: rawData, decoder: decoder) { let needsResync = localCursor.observe(event: event, eventId: eventId, payloadSeq: frame.seq, payloadEpoch: frame.epoch, payloadLatestSeq: frame.latestSeq); self?.persistCursor(localCursor, for: base); if case .ignored = frame.event {} else { await onEvent(frame.event) }; if needsResync { await onResyncNeeded?() } } else if !eventId.isEmpty { let needsResync = localCursor.observe(event: event, eventId: eventId, payloadSeq: nil); self?.persistCursor(localCursor, for: base); if needsResync { await onResyncNeeded?() } } }; event = "message"; eventId = ""; dataLines = [] } else if line.hasPrefix(":") { continue } else if line.hasPrefix("id:") { let rawId = line.dropFirst(3).trimmingCharacters(in: .whitespaces); if !rawId.isEmpty { eventId = rawId } } else if line.hasPrefix("event:") { event = line.dropFirst(6).trimmingCharacters(in: .whitespaces) } else if line.hasPrefix("data:") { dataLines.append(String(line.dropFirst(5).drop(while: { $0 == " " }))) }
+                        var localCursor = cursor; var localOpened = openedCount
+                        let chunkStream = AsyncThrowingStream<SSEChunkStreamDelegate.Event, Error> { cont in
+                            let del = SSEChunkStreamDelegate(continuation: cont)
+                            let dataTask = hubEventSession.dataTask(with: req)
+                            dataTask.delegate = del
+                            cont.onTermination = { _ in
+                                _ = del
+                                dataTask.cancel()
+                            }
+                            dataTask.resume()
+                        }
+                        var parser = SSEFrameParser()
+                        enum ParsedDispatch {
+                            case ready
+                            case event(DecodedSSEEvent, needsResync: Bool)
+                            case resyncOnly
+                        }
+                        var pending: [ParsedDispatch] = []
+                        pending.reserveCapacity(8)
+                        for try await item in chunkStream {
+                            if Task.isCancelled { break }
+                            switch item {
+                            case let .response(code):
+                                if code == 401 { return (localCursor, localOpened, true) }
+                                if code != 200 { throw HubError(message: "HTTP \(code)") }
+                                self?.touchActivity()
+                            case let .chunk(chunk):
+                                self?.touchActivity()
+                                pending.removeAll(keepingCapacity: true)
+                                parser.feed(chunk) { evName, evId, rawData, hasData in
+                                    if evName == "ready" {
+                                        pending.append(.ready)
+                                    } else if hasData {
+                                        if let frame = SSEEventDecoder.decode(event: evName, rawData: rawData, decoder: decoder) {
+                                            let needsResync = localCursor.observe(event: evName, eventId: evId, payloadSeq: frame.seq, payloadEpoch: frame.epoch, payloadLatestSeq: frame.latestSeq)
+                                            self?.persistCursor(localCursor, for: base)
+                                            if case .ignored = frame.event {
+                                                if needsResync { pending.append(.resyncOnly) }
+                                            } else {
+                                                pending.append(.event(frame.event, needsResync: needsResync))
+                                            }
+                                        } else if !evId.isEmpty {
+                                            let needsResync = localCursor.observe(event: evName, eventId: evId, payloadSeq: nil)
+                                            self?.persistCursor(localCursor, for: base)
+                                            if needsResync { pending.append(.resyncOnly) }
+                                        }
+                                    }
+                                }
+                                for action in pending {
+                                    if Task.isCancelled { break }
+                                    switch action {
+                                    case .ready:
+                                        localOpened += 1
+                                        await onStatus(true)
+                                        if localOpened > 1 && lastEventId.isEmpty { await onResyncNeeded?() }
+                                    case let .event(decoded, needsResync):
+                                        await onEvent(decoded)
+                                        if needsResync { await onResyncNeeded?() }
+                                    case .resyncOnly:
+                                        await onResyncNeeded?()
+                                    }
+                                }
+                            }
                         }
                         return (localCursor, localOpened, false)
                     }
@@ -316,9 +422,9 @@ enum Tunnel {
     }
     static func stop() async { await Task.detached { BothubStopTunnel() }.value }
     private static var defaultTailscaleDir: String { let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory; return base.appendingPathComponent("tsnet", isDirectory: true).path }
-    static func tailscaleStart(hostname: String = "", controlUrl: String = "", authKey: String = "") async -> MobileTailscaleStatus { triggerCellularProbeOnce(); let dir = defaultTailscaleDir; let json: String = await Task.detached { let d = strdup(dir), h = strdup(hostname), c = strdup(controlUrl), k = strdup(authKey); defer { free(d); free(h); free(c); free(k) }; guard let r = BothubTailscaleStart(d, h, c, k) else { return "{\"state\":\"error\",\"error\":\"null\"}" }; defer { BothubFreeString(r) }; return String(cString: r) }.value; return (try? JSONDecoder().decode(MobileTailscaleStatus.self, from: Data(json.utf8))) ?? MobileTailscaleStatus(state: "error", error: "decode failed") }
-    static func tailscaleStatus(includePeers: Bool = false) async -> MobileTailscaleStatus { let json: String = await Task.detached { guard let r = BothubTailscaleStatus(includePeers ? 1 : 0) else { return "{\"state\":\"disabled\"}" }; defer { BothubFreeString(r) }; return String(cString: r) }.value; return (try? JSONDecoder().decode(MobileTailscaleStatus.self, from: Data(json.utf8))) ?? MobileTailscaleStatus(state: "disabled") }
-    static func tailscaleLogout() async -> MobileTailscaleStatus { let json: String = await Task.detached { guard let r = BothubTailscaleLogout() else { return "{\"state\":\"disabled\"}" }; defer { BothubFreeString(r) }; return String(cString: r) }.value; return (try? JSONDecoder().decode(MobileTailscaleStatus.self, from: Data(json.utf8))) ?? MobileTailscaleStatus(state: "disabled") }
+    static func tailscaleStart(hostname: String = "", controlUrl: String = "", authKey: String = "") async -> MobileTailscaleStatus { triggerCellularProbeOnce(); let dir = defaultTailscaleDir; let json: String = await Task.detached { let d = strdup(dir), h = strdup(hostname), c = strdup(controlUrl), k = strdup(authKey); defer { free(d); free(h); free(c); free(k) }; guard let r = BothubTailscaleStart(d, h, c, k) else { return "{\"state\":\"error\",\"error\":\"null\"}" }; defer { BothubFreeString(r) }; return String(cString: r) }.value; return (try? SharedJSONCodec.decode(MobileTailscaleStatus.self, from: Data(json.utf8))) ?? MobileTailscaleStatus(state: "error", error: "decode failed") }
+    static func tailscaleStatus(includePeers: Bool = false) async -> MobileTailscaleStatus { let json: String = await Task.detached { guard let r = BothubTailscaleStatus(includePeers ? 1 : 0) else { return "{\"state\":\"disabled\"}" }; defer { BothubFreeString(r) }; return String(cString: r) }.value; return (try? SharedJSONCodec.decode(MobileTailscaleStatus.self, from: Data(json.utf8))) ?? MobileTailscaleStatus(state: "disabled") }
+    static func tailscaleLogout() async -> MobileTailscaleStatus { let json: String = await Task.detached { guard let r = BothubTailscaleLogout() else { return "{\"state\":\"disabled\"}" }; defer { BothubFreeString(r) }; return String(cString: r) }.value; return (try? SharedJSONCodec.decode(MobileTailscaleStatus.self, from: Data(json.utf8))) ?? MobileTailscaleStatus(state: "disabled") }
     #else
     static func start(link: String, token: String) async throws -> (url: String, token: String) { throw HubError(message: L.t("connFailed")) }; static func startRace(candidates: [(link: String, token: String)], defaultToken: String, directTimeoutMs: Int = 1000, staggerMs: Int = 150, directOnly: Bool = false, probePath: String? = nil) async throws -> (url: String, token: String, matchedLink: String) { throw HubError(message: L.t("connFailed")) }; static func stop() async {}; static func tailscaleStart(hostname: String = "", controlUrl: String = "", authKey: String = "") async -> MobileTailscaleStatus { MobileTailscaleStatus(state: "disabled") }; static func tailscaleStatus(includePeers: Bool = false) async -> MobileTailscaleStatus { MobileTailscaleStatus(state: "disabled") }
     static func tailscaleLogout() async -> MobileTailscaleStatus { MobileTailscaleStatus(state: "disabled") }

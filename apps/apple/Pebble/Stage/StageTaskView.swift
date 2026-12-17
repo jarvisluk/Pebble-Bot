@@ -17,9 +17,9 @@ struct StageTaskView: View {
     @State private var copiedId: String?
     @State private var openSettingsTrigger = 0; @State private var err = ""; @State private var stageDropTargeted = false; @State private var awayFromBottom = false; @State private var jumpToBottomSeq = 0; @State private var scrollCtl = HubChatScrollController(); @State private var visibleItemLimit = ChatTimelineWindow.initialLimit; @State private var prependAnchor: HubScrollPrependAnchor? = nil; @State private var isExpandingHistory = false
     @State private var expandResetTask: Task<Void, Never>?
-    @State private var feedbackCount = 0; @State private var copyFeedbackCount = 0; @ScaledMetric(relativeTo: .caption) private var gitStatusColWidth: CGFloat = 24; private var botIndex: Int { hub.bots.firstIndex { $0.id == botId } ?? -1 }; private var bot: BotStatus? { botIndex >= 0 ? hub.bots[botIndex] : nil }; private var parentPal: (accent: Color, text: Color, soft: Color) { p.bot(botId, max(0, botIndex), custom: bot?.color) }
+    @State private var feedbackCount = 0; @State private var copyFeedbackCount = 0; @ScaledMetric(relativeTo: .caption) private var gitStatusColWidth: CGFloat = 24; private var botIndex: Int { hub.botIndex(for: botId) ?? -1 }; private var bot: BotStatus? { hub.bot(for: botId) }; private var parentPal: (accent: Color, text: Color, soft: Color) { p.bot(botId, max(0, botIndex), custom: bot?.color) }
     private var task: BotTask? {
-        hub.tasks[botId]?.first(where: { $0.id == taskId }) ?? fallbackTask
+        hub.task(for: taskId, botId: botId) ?? fallbackTask
     }
     private func expandEarlierItems(totalCount: Int, contentHeight: Double, normalizedY: Double) {
         let nextLimit = ChatTimelineWindow.expandedLimit(currentLimit: visibleItemLimit, totalCount: totalCount); guard nextLimit > visibleItemLimit else { return }; isExpandingHistory = true; prependAnchor = HubScrollPrependAnchor(seq: (prependAnchor?.seq ?? 0) + 1, prevContentHeight: contentHeight, prevNormalizedY: normalizedY); visibleItemLimit = nextLimit; expandResetTask?.cancel(); let targetTask = taskId
@@ -38,7 +38,7 @@ struct StageTaskView: View {
     }
     private var parentColorHex: String { parentBotColorHex(botId, bots: hub.bots) }
     private var subPal: (accent: Color, text: Color, soft: Color) {
-        let idx = hub.bots.firstIndex(where: { $0.id == botId }) ?? -1; let custom = idx >= 0 ? hub.bots[idx].color : nil; return p.bot(botId, idx, custom: custom)
+        let idx = hub.botIndex(for: botId) ?? -1; let custom = hub.bot(for: botId)?.color; return p.bot(botId, idx, custom: custom)
     }
     private var runtimeOverride: ChatRuntimeOverride? {
         guard let t = task else { return nil }; let explicitModel = (t.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let inheritedModel = explicitModel.isEmpty ? (bot?.model ?? "") : explicitModel; return ChatRuntimeOverride(id: t.id, harness: (t.harness ?? "").isEmpty ? bot?.harness : t.harness, model: inheritedModel, modelInherited: explicitModel.isEmpty, permissionMode: (t.permissionMode ?? "").isEmpty ? bot?.permissionMode : t.permissionMode)

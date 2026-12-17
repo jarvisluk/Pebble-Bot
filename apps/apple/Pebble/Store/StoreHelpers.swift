@@ -19,7 +19,21 @@ enum ConnState { case idle, connecting, connected, unauthorized, error }
 func shouldShowConnectionGate(managedMode: Bool, hasActiveServer: Bool, connState: ConnState) -> Bool { if managedMode { return connState == .unauthorized }; return !hasActiveServer || connState == .unauthorized }
 func shouldShowMacSetup(isRegressionMode: Bool, ephemeralPrefs: Bool, hasReceivedStatus: Bool, snapshotMode: String, lastConfiguredMode: String) -> Bool { if isRegressionMode || ephemeralPrefs { return false }; if hasReceivedStatus { return snapshotMode.isEmpty }; return lastConfiguredMode.isEmpty }
 func resolveDefaultModel(_ g: String, _ h: String, defaultHarness: String = "") -> String { if g.isEmpty { return "" }; let hh = h.trimmingCharacters(in: .whitespacesAndNewlines); if g.contains("/") { return hh.isEmpty || hh == "opencode" || hh == "pi" ? g : "" }; let dh = defaultHarness.trimmingCharacters(in: .whitespacesAndNewlines); if !dh.isEmpty && !hh.isEmpty && dh != hh { return "" }; return g }
-private let compactModelDateRegex = try? NSRegularExpression(pattern: "-\\d{8}$")
+@inline(__always)
+private func isASCIIDigit(_ b: UInt8) -> Bool { b >= 0x30 && b <= 0x39 }
+
+private func stripTrailingDateSuffix(_ s: String) -> String {
+    let utf8 = s.utf8
+    guard utf8.count >= 9 else { return s }
+    let dashIdx = utf8.index(utf8.endIndex, offsetBy: -9)
+    guard utf8[dashIdx] == 0x2D /* '-' */ else { return s }
+    var idx = utf8.index(after: dashIdx)
+    while idx < utf8.endIndex {
+        if !isASCIIDigit(utf8[idx]) { return s }
+        idx = utf8.index(after: idx)
+    }
+    return String(s[..<dashIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+}
 func resolveHarnessDefaultModel(_ harnessId: String, settings: SettingsData?) -> String {
     let harness = harnessId.trimmingCharacters(in: .whitespacesAndNewlines)
     if !harness.isEmpty { let perHarness = (settings?.defaultModels?[harness] ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !perHarness.isEmpty { return perHarness } }
@@ -36,7 +50,7 @@ func resolveEffectiveBotModel(_ bot: BotStatus, settings: SettingsData?) -> Stri
         : (bot.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     if !explicit.isEmpty { return explicit }; let inherited = (bot.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !inherited.isEmpty { return inherited }; return resolveHarnessDefaultModel(bot.harness ?? "", settings: settings)
 }
-func formatCompactModelName(_ rawModel: String, fallback: String) -> String { var s = rawModel.trimmingCharacters(in: .whitespacesAndNewlines); if s.isEmpty { return fallback }; if let slashIdx = s.lastIndex(of: "/") { let tail = String(s[s.index(after: slashIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines); if !tail.isEmpty { s = tail } }; if let re = compactModelDateRegex { let stripped = re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "").trimmingCharacters(in: .whitespacesAndNewlines); if !stripped.isEmpty { s = stripped } }; return s.isEmpty ? fallback : s }
+func formatCompactModelName(_ rawModel: String, fallback: String) -> String { var s = rawModel.trimmingCharacters(in: .whitespacesAndNewlines); if s.isEmpty { return fallback }; if let slashIdx = s.lastIndex(of: "/") { let tail = String(s[s.index(after: slashIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines); if !tail.isEmpty { s = tail } }; let stripped = stripTrailingDateSuffix(s); if !stripped.isEmpty { s = stripped }; return s.isEmpty ? fallback : s }
 let thinkingLevelOrder = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]; private let thinkingLevelSet = Set(thinkingLevelOrder); private let thinkingLevelDefaultPreference = ["high", "medium", "low", "xhigh", "max", "minimal", "off"]
 struct ModelVariant: Equatable, Hashable { let level: String; let modelId: String }
 struct GroupedModel: Identifiable, Equatable { let id: String; let hasVariants: Bool; let variants: [ModelVariant]; let defaultModelId: String }
@@ -138,20 +152,86 @@ func splitCompactModelDisplay(_ rawModel: String, catalogModels: [String]?, disp
 }
 func formatCompactModelSummary(_ rawModel: String, catalogModels: [String]?, displayNames: [String: String]? = nil, fallback: String = "", precomputedGroups: [GroupedModel]? = nil, precomputedIndex: ModelCatalogIndex? = nil) -> String { let split = splitCompactModelDisplay(rawModel, catalogModels: catalogModels, displayNames: displayNames, fallback: fallback, precomputedGroups: precomputedGroups, precomputedIndex: precomputedIndex); if let lvl = split.thinkingLevel, !lvl.isEmpty { return "\(split.label) · \(L.t("thinkingLevel_\(lvl)"))" }; return split.label }
 func resolveCatalogForModel(_ rawModel: String, harness: String?, harnesses: [HarnessInfo], models: [String: [String]], modelNames: [String: [String: String]]) -> (catalog: [String], displayNames: [String: String]?, matchedHarnessId: String?) { let h = (harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !h.isEmpty { return (models[h] ?? [], modelNames[h], h) }; let trimmed = rawModel.trimmingCharacters(in: .whitespacesAndNewlines); if !trimmed.isEmpty { for info in harnesses { let cat = models[info.id] ?? []; if !cat.isEmpty, findGroupedModel(groupModelVariants(cat), rawModel: trimmed) != nil { return (cat, modelNames[info.id], info.id) } } }; if let first = harnesses.first { return (models[first.id] ?? [], modelNames[first.id], first.id) }; return ([], nil, nil) }
-private let parenThinkingRegex = try? NSRegularExpression(pattern: "\\s*\\((?:off|minimal|low|medium|high|xhigh|extra|max)\\)\\s*$", options: .caseInsensitive); private let sizeTokenRegex = try? NSRegularExpression(pattern: "^\\d+(?:\\.\\d+)?[bkmt]$", options: .caseInsensitive); private let versionPrefixTokenRegex = try? NSRegularExpression(pattern: "^[vmrk]\\d+(?:\\.\\d+)*$", options: .caseInsensitive); private let shortIntTokenRegex = try? NSRegularExpression(pattern: "^\\d{1,2}$"); private let modelBrandTokens: [String: String] = ["gpt": "GPT", "oss": "OSS", "glm": "GLM", "deepseek": "DeepSeek", "minimax": "MiniMax", "chatgpt": "ChatGPT", "openai": "OpenAI", "ai": "AI", "it": "IT", "vl": "VL", "o1": "o1", "o3": "o3", "o4": "o4", "xhigh": "Extra"]
-private func matchesRegex(_ re: NSRegularExpression?, _ s: String) -> Bool { guard let re else { return false }; return re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil }
-func stripParenthesizedThinkingLevel(_ label: String) -> String { let s = label.trimmingCharacters(in: .whitespacesAndNewlines); guard let re = parenThinkingRegex else { return s }; let stripped = re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: "").trimmingCharacters(in: .whitespacesAndNewlines); return stripped.isEmpty ? s : stripped }
+private let parenThinkingLevels: Set<String> = ["off", "minimal", "low", "medium", "high", "xhigh", "extra", "max"]
+private let modelBrandTokens: [String: String] = ["gpt": "GPT", "oss": "OSS", "glm": "GLM", "deepseek": "DeepSeek", "minimax": "MiniMax", "chatgpt": "ChatGPT", "openai": "OpenAI", "ai": "AI", "it": "IT", "vl": "VL", "o1": "o1", "o3": "o3", "o4": "o4", "xhigh": "Extra"]
+
+private func isSizeToken(_ s: String) -> Bool {
+    let u = s.utf8
+    guard u.count >= 2 else { return false }
+    let last = u[u.index(before: u.endIndex)] | 0x20
+    guard last == 0x62 || last == 0x6B || last == 0x6D || last == 0x74 else { return false } // b, k, m, t
+    let bodyEnd = u.index(before: u.endIndex)
+    var i = u.startIndex
+    var digitsBeforeDot = 0
+    while i < bodyEnd && isASCIIDigit(u[i]) {
+        digitsBeforeDot += 1
+        i = u.index(after: i)
+    }
+    guard digitsBeforeDot > 0 else { return false }
+    if i == bodyEnd { return true }
+    guard u[i] == 0x2E /* '.' */ else { return false }
+    i = u.index(after: i)
+    var digitsAfterDot = 0
+    while i < bodyEnd && isASCIIDigit(u[i]) {
+        digitsAfterDot += 1
+        i = u.index(after: i)
+    }
+    return digitsAfterDot > 0 && i == bodyEnd
+}
+
+private func isVersionPrefixToken(_ s: String) -> Bool {
+    let u = s.utf8
+    guard u.count >= 2 else { return false }
+    let first = u[u.startIndex] | 0x20
+    guard first == 0x76 || first == 0x6D || first == 0x72 || first == 0x6B else { return false } // v, m, r, k
+    var i = u.index(after: u.startIndex)
+    var hasDigitsInSegment = false
+    while i < u.endIndex {
+        let b = u[i]
+        if isASCIIDigit(b) {
+            hasDigitsInSegment = true
+        } else if b == 0x2E /* '.' */ {
+            guard hasDigitsInSegment else { return false }
+            hasDigitsInSegment = false
+        } else {
+            return false
+        }
+        i = u.index(after: i)
+    }
+    return hasDigitsInSegment
+}
+
+@inline(__always)
+private func isShortIntToken(_ s: String) -> Bool {
+    let u = s.utf8
+    let c = u.count
+    guard c == 1 || c == 2 else { return false }
+    for b in u where !isASCIIDigit(b) { return false }
+    return true
+}
+
+func stripParenthesizedThinkingLevel(_ label: String) -> String {
+    let s = label.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard s.hasSuffix(")"), let openIdx = s.lastIndex(of: "(") else { return s }
+    let innerStart = s.index(after: openIdx)
+    let innerEnd = s.index(before: s.endIndex)
+    guard innerStart < innerEnd else { return s }
+    let inner = s[innerStart..<innerEnd].lowercased()
+    guard parenThinkingLevels.contains(inner) else { return s }
+    let stripped = String(s[..<openIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
+    return stripped.isEmpty ? s : stripped
+}
 func splitModelRoutePrefix(_ rawModel: String) -> (prefix: String, tail: String) { let s = rawModel.trimmingCharacters(in: .whitespacesAndNewlines); guard let slashIdx = s.lastIndex(of: "/"), slashIdx > s.startIndex, s.index(after: slashIdx) < s.endIndex else { return ("", s) }; return (String(s[..<slashIdx]).trimmingCharacters(in: .whitespacesAndNewlines), String(s[s.index(after: slashIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines)) }
 func humanizeModelSlug(_ rawModel: String) -> String {
-    let tail = splitModelRoutePrefix(rawModel).tail; guard !tail.isEmpty else { return "" }; var core = tail; if let re = compactModelDateRegex { core = re.stringByReplacingMatches(in: core, range: NSRange(core.startIndex..., in: core), withTemplate: "").trimmingCharacters(in: .whitespacesAndNewlines) }; var ctxSuffix = ""; if let atIdx = core.firstIndex(of: "@"), atIdx > core.startIndex, core.index(after: atIdx) < core.endIndex { ctxSuffix = String(core[core.index(after: atIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines); core = String(core[..<atIdx]).trimmingCharacters(in: .whitespacesAndNewlines) }; let rawTokens = core.split { $0 == "-" || $0 == "_" }.map(String.init).filter { !$0.isEmpty }; guard !rawTokens.isEmpty else { return tail }
-    func formatToken(_ tok: String) -> String { let low = tok.lowercased(); if let mapped = modelBrandTokens[low] { return mapped }; if matchesRegex(sizeTokenRegex, tok) { return tok.uppercased() }; if matchesRegex(versionPrefixTokenRegex, tok) { return tok.prefix(1).uppercased() + tok.dropFirst() }; if tok.contains(where: { $0.isUppercase }) { return tok }; return tok.prefix(1).uppercased() + tok.dropFirst() }
+    let tail = splitModelRoutePrefix(rawModel).tail; guard !tail.isEmpty else { return "" }; var core = stripTrailingDateSuffix(tail); var ctxSuffix = ""; if let atIdx = core.firstIndex(of: "@"), atIdx > core.startIndex, core.index(after: atIdx) < core.endIndex { ctxSuffix = String(core[core.index(after: atIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines); core = String(core[..<atIdx]).trimmingCharacters(in: .whitespacesAndNewlines) }; let rawTokens = core.split { $0 == "-" || $0 == "_" }.map(String.init).filter { !$0.isEmpty }; guard !rawTokens.isEmpty else { return tail }
+    func formatToken(_ tok: String) -> String { let low = tok.lowercased(); if let mapped = modelBrandTokens[low] { return mapped }; if isSizeToken(tok) { return tok.uppercased() }; if isVersionPrefixToken(tok) { return tok.prefix(1).uppercased() + tok.dropFirst() }; if tok.contains(where: { $0.isUppercase }) { return tok }; return tok.prefix(1).uppercased() + tok.dropFirst() }
     var out = ""; var prevLow = ""
     var i = 0
     while i < rawTokens.count {
         var tok = rawTokens[i]; let low = tok.lowercased()
-        if matchesRegex(shortIntTokenRegex, tok),
+        if isShortIntToken(tok),
            i + 1 < rawTokens.count,
-           matchesRegex(shortIntTokenRegex, rawTokens[i + 1]),
+           isShortIntToken(rawTokens[i + 1]),
            prevLow != "gpt",
            prevLow != "glm" { tok = "\(tok).\(rawTokens[i + 1])"; i += 1 }
         let formatted = formatToken(tok); if out.isEmpty { out = formatted } else if (prevLow == "gpt" && ((tok.first?.isNumber == true) || low == "oss")) || (prevLow == "glm" && (tok.first?.isNumber == true)) || ((prevLow == "o1" || prevLow == "o3" || prevLow == "o4") && (low == "mini" || low == "pro")) { out += "-" + formatted } else { out += " " + formatted }; prevLow = low; i += 1
@@ -199,11 +279,127 @@ func formatStamp(_ iso: String?) -> String {
     guard let d = parseISO(iso) else { return "" }; let cal = Calendar.current; let t = hhmm(d); if cal.isDateInToday(d) { return "\(L.t("today")) \(t)" }; if cal.isDateInYesterday(d) { return "\(L.t("yesterday")) \(t)" }; let c = cal.dateComponents([.month, .day], from: d)
     return L.lang == "en" ? "\(c.month ?? 0)/\(c.day ?? 0) \(t)" : "\(c.month ?? 0)月\(c.day ?? 0)日 \(t)" // i18n:allow-cjk
 }
-private let previewCodeRegex = try? NSRegularExpression(pattern: "```[\\s\\S]*?```"); private let previewLinkRegex = try? NSRegularExpression(pattern: "\\[([^\\]]+)\\]\\((?:<[^>\\n]+>|[^)\\s]+(?:\\s+\"[^\"]*\")?)\\)"); private let previewMdRegex = try? NSRegularExpression(pattern: "[#>*`_\\[\\]]"); private let previewWsRegex = try? NSRegularExpression(pattern: "\\s+")
 private let plainPreviewCache: NSCache<NSString, NSString> = { let c = NSCache<NSString, NSString>(); c.countLimit = 256; return c }()
+@inline(__always)
+private func isPreviewStrippedScalar(_ sc: UnicodeScalar) -> Bool {
+    switch sc.value {
+    case 0x23, 0x3E, 0x2A, 0x60, 0x5F, 0x5B, 0x5D: return true // # > * ` _ [ ]
+    default: return false
+    }
+}
+private func appendCleanedPreview(_ sub: Substring, to out: inout String, pendingSpace: inout Bool) {
+    for sc in sub.unicodeScalars {
+        if isPreviewStrippedScalar(sc) { continue }
+        if sc.properties.isWhitespace {
+            if !out.isEmpty { pendingSpace = true }
+            continue
+        }
+        if pendingSpace {
+            out.append(" ")
+            pendingSpace = false
+        }
+        out.unicodeScalars.append(sc)
+    }
+}
+private func matchPreviewMarkdownLink(in s: String, from start: String.Index) -> (label: Substring, nextIndex: String.Index)? {
+    let end = s.endIndex
+    let labelStart = s.index(after: start)
+    guard labelStart < end else { return nil }
+    var cursor = labelStart
+    while cursor < end && s[cursor] != "]" {
+        cursor = s.index(after: cursor)
+    }
+    guard cursor > labelStart, cursor < end else { return nil }
+    let labelEnd = cursor
+    let openParen = s.index(after: cursor)
+    guard openParen < end, s[openParen] == "(" else { return nil }
+    var urlCursor = s.index(after: openParen)
+    guard urlCursor < end else { return nil }
+    if s[urlCursor] == "<" {
+        urlCursor = s.index(after: urlCursor)
+        let angleStart = urlCursor
+        while urlCursor < end && s[urlCursor] != ">" && s[urlCursor] != "\n" {
+            urlCursor = s.index(after: urlCursor)
+        }
+        guard urlCursor > angleStart, urlCursor < end, s[urlCursor] == ">" else { return nil }
+        let closeParen = s.index(after: urlCursor)
+        guard closeParen < end, s[closeParen] == ")" else { return nil }
+        return (s[labelStart..<labelEnd], s.index(after: closeParen))
+    }
+    let urlStart = urlCursor
+    while urlCursor < end && s[urlCursor] != ")" && !s[urlCursor].isWhitespace {
+        urlCursor = s.index(after: urlCursor)
+    }
+    guard urlCursor > urlStart, urlCursor < end else { return nil }
+    if s[urlCursor] == ")" {
+        return (s[labelStart..<labelEnd], s.index(after: urlCursor))
+    }
+    // Optional whitespace + "title"
+    var wsCount = 0
+    while urlCursor < end && s[urlCursor].isWhitespace {
+        wsCount += 1
+        urlCursor = s.index(after: urlCursor)
+    }
+    guard wsCount > 0, urlCursor < end, s[urlCursor] == "\"" else { return nil }
+    urlCursor = s.index(after: urlCursor)
+    while urlCursor < end && s[urlCursor] != "\"" {
+        urlCursor = s.index(after: urlCursor)
+    }
+    guard urlCursor < end, s[urlCursor] == "\"" else { return nil }
+    let closeParen = s.index(after: urlCursor)
+    guard closeParen < end, s[closeParen] == ")" else { return nil }
+    return (s[labelStart..<labelEnd], s.index(after: closeParen))
+}
+func plainPreviewUncached(_ s: String) -> String {
+    guard !s.isEmpty else { return "" }
+    var out = ""
+    out.reserveCapacity(min(s.utf8.count, 512))
+    var pendingSpace = false
+    let end = s.endIndex
+    let hasFence = s.contains("```")
+    let hasLink = s.contains("](")
+    var i = s.startIndex
+    while i < end {
+        let ch = s[i]
+        if hasFence && ch == "`",
+           let i1 = s.index(i, offsetBy: 1, limitedBy: end), i1 < end, s[i1] == "`",
+           let i2 = s.index(i, offsetBy: 2, limitedBy: end), i2 < end, s[i2] == "`" {
+            let searchStart = s.index(after: i2)
+            if let closeRange = s.range(of: "```", range: searchStart..<end) {
+                let tag = L.t("codeTag")
+                appendCleanedPreview(tag[...], to: &out, pendingSpace: &pendingSpace)
+                i = closeRange.upperBound
+                continue
+            }
+        }
+        if hasLink && ch == "[", let matched = matchPreviewMarkdownLink(in: s, from: i) {
+            appendCleanedPreview(matched.label, to: &out, pendingSpace: &pendingSpace)
+            i = matched.nextIndex
+            continue
+        }
+        for sc in ch.unicodeScalars {
+            if isPreviewStrippedScalar(sc) { continue }
+            if sc.properties.isWhitespace {
+                if !out.isEmpty { pendingSpace = true }
+                continue
+            }
+            if pendingSpace {
+                out.append(" ")
+                pendingSpace = false
+            }
+            out.unicodeScalars.append(sc)
+        }
+        i = s.index(after: i)
+    }
+    return out
+}
 func plainPreview(_ s: String) -> String {
-    if s.isEmpty { return "" }; let cacheKey: NSString? = s.count <= 4096 ? ("\(L.lang)|\(s)" as NSString) : nil; if let cacheKey, let cached = plainPreviewCache.object(forKey: cacheKey) { return cached as String }; var out = s; if out.contains("```"), let re = previewCodeRegex { out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: NSRegularExpression.escapedTemplate(for: L.t("codeTag"))) }; if out.contains("]("), let re = previewLinkRegex { out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "$1") }; if let re = previewMdRegex { out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "") }; if let re = previewWsRegex { out = re.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: " ") }; let trimmed = out.trimmingCharacters(in: .whitespaces)
-    if let cacheKey { plainPreviewCache.setObject(trimmed as NSString, forKey: cacheKey) }; return trimmed
+    if s.isEmpty { return "" }
+    let cacheKey: NSString? = s.count <= 4096 ? ("\(L.lang)|\(s)" as NSString) : nil
+    if let cacheKey, let cached = plainPreviewCache.object(forKey: cacheKey) { return cached as String }
+    let trimmed = plainPreviewUncached(s)
+    if let cacheKey { plainPreviewCache.setObject(trimmed as NSString, forKey: cacheKey) }
+    return trimmed
 }
 func formatClockTime(_ iso: String?) -> String { guard let d = parseISO(iso) else { return "" }; return hhmm(d) }
 func countToolCalls(_ tools: [String]?) -> Int { guard let tools, !tools.isEmpty else { return 0 }; var total = 0; for item in tools { if let idx = item.lastIndex(of: "\u{00d7}"), let n = Int(item[item.index(after: idx)...].trimmingCharacters(in: .whitespaces)), n > 0 { total += n } else { total += 1 } }; return total }
@@ -215,8 +411,42 @@ func classifyToolName(_ raw: String) -> ToolSummaryCategory {
     if s.contains("bash") || s.contains("shell") || s.contains("exec") || s.contains("command") { return .run }; if s.contains("grep") || s.contains("search") || s.contains("glob") || s.contains("find") { return .search }; return .other
 }
 func normalizeToolLabel(_ raw: String) -> String {
-    raw.components(separatedBy: .whitespacesAndNewlines)
-        .filter { !$0.isEmpty }.joined(separator: " ")
+    guard !raw.isEmpty else { return "" }
+    var needsNormalization = false
+    var prevWasSpace = true
+    for b in raw.utf8 {
+        if b > 0x7F {
+            needsNormalization = true
+            break
+        }
+        if b == 0x20 {
+            if prevWasSpace { needsNormalization = true; break }
+            prevWasSpace = true
+        } else if b < 0x20 {
+            needsNormalization = true
+            break
+        } else {
+            prevWasSpace = false
+        }
+    }
+    if !needsNormalization && !prevWasSpace {
+        return raw
+    }
+    var out = ""
+    out.reserveCapacity(raw.utf8.count)
+    var pendingSpace = false
+    for sc in raw.unicodeScalars {
+        if sc.properties.isWhitespace {
+            if !out.isEmpty { pendingSpace = true }
+            continue
+        }
+        if pendingSpace {
+            out.append(" ")
+            pendingSpace = false
+        }
+        out.unicodeScalars.append(sc)
+    }
+    return out
 }
 func aggregateToolChips(steps: [LiveTurnStep], fallbackTools: [String]? = nil) -> [String] { if !steps.isEmpty { var order: [String] = []; var counts: [String: Int] = [:]; for step in steps { let name = normalizeToolLabel(step.tool ?? ""); guard !name.isEmpty else { continue }; if counts[name] == nil { order.append(name) }; counts[name, default: 0] += 1 }; return order.map { name in let n = counts[name] ?? 1; return n > 1 ? "\(name) \u{00d7}\(n)" : name } }; return (fallbackTools ?? []).map { normalizeToolLabel($0) }.filter { !$0.isEmpty } }
 func formatToolSummary(_ tools: [String]?, t: (String, [String: String]) -> String) -> String {

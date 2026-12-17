@@ -69,9 +69,10 @@ struct LiveTurnCardView: View {
     private var activeTool: String { channel.activeTool }
 
     private var waitingHuman: Bool {
-        hub.approvals.contains { $0.botId == botId }
-            || hub.questions.contains { $0.botId == botId }
-            || hub.secrets.contains { $0.botId == botId }
+        let snap = hub.cachedAttentionSnapshot()
+        return snap.approvalBotIds.contains(botId)
+            || snap.questionBotIds.contains(botId)
+            || snap.secretBotIds.contains(botId)
     }
 
     private func toolChips(for live: LiveTurn) -> [String] {

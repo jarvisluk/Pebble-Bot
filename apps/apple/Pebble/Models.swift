@@ -160,8 +160,20 @@ struct LiveTurnPlan: Codable, Hashable {
 struct LiveTurn: Codable, Hashable {
     var turnId: String; var sessionId: String?; var turn: Int?; var startedAt: Int64?; var steps: [LiveTurnStep]?; var tools: [String]?; var toolCount: Int?; var lastTool: String?; var text: String?; var segmentSeq: Int?; var interimKind: String?; var interimText: String?; var interimOrder: Int64?; var segments: [LiveTurnSegment]?; var plan: LiveTurnPlan?
     var startedDate: Date? { guard let startedAt, startedAt > 0 else { return nil }; return Date(timeIntervalSince1970: Double(startedAt) / 1000.0) }
-    var sortedSteps: [LiveTurnStep] { (steps ?? []).sorted { $0.seq < $1.seq } }
-    var sortedSegments: [LiveTurnSegment] { (segments ?? []).sorted { $0.seq < $1.seq } }
+    var sortedSteps: [LiveTurnStep] {
+        guard let steps, steps.count > 1 else { return steps ?? [] }
+        for i in 1..<steps.count where steps[i].seq < steps[i - 1].seq {
+            return steps.sorted { $0.seq < $1.seq }
+        }
+        return steps
+    }
+    var sortedSegments: [LiveTurnSegment] {
+        guard let segments, segments.count > 1 else { return segments ?? [] }
+        for i in 1..<segments.count where segments[i].seq < segments[i - 1].seq {
+            return segments.sorted { $0.seq < $1.seq }
+        }
+        return segments
+    }
     init(turnId: String, sessionId: String? = nil, turn: Int? = nil, startedAt: Int64? = nil, steps: [LiveTurnStep]? = nil, tools: [String]? = nil, toolCount: Int? = nil, lastTool: String? = nil, text: String? = nil, segmentSeq: Int? = nil, interimKind: String? = nil, interimText: String? = nil, interimOrder: Int64? = nil, segments: [LiveTurnSegment]? = nil, plan: LiveTurnPlan? = nil) { self.turnId = turnId; self.sessionId = sessionId; self.turn = turn; self.startedAt = startedAt; self.steps = steps; self.tools = tools; self.toolCount = toolCount; self.lastTool = lastTool; self.text = text; self.segmentSeq = segmentSeq; self.interimKind = interimKind; self.interimText = interimText; self.interimOrder = interimOrder; self.segments = segments; self.plan = plan }
     enum CodingKeys: String, CodingKey {
         case turnId, sessionId, turn, startedAt, steps, tools, toolCount, lastTool, text

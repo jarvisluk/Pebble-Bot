@@ -296,7 +296,7 @@ extension HubStore {
             if let autoCompactThresholdPct = sc.autoCompactThresholdPct { scDict["autoCompactThresholdPct"] = autoCompactThresholdPct }
             payload["sessionContext"] = scDict
         }
-        let st: BotStatus = try await callAPI("/api/bots/\(enc(botId))", method: "PATCH", body: payload); if let i = bots.firstIndex(where: { $0.id == st.id }) { bots[i] = st }; scheduleBotSnapshotPersist(); return st
+        let st: BotStatus = try await callAPI("/api/bots/\(enc(botId))", method: "PATCH", body: payload); if let i = botIndex(for: st.id) { bots[i] = st }; scheduleBotSnapshotPersist(); return st
     }
     func deleteBot(_ botId: String) async throws {
         _ = try await rawAPI("/api/bots/\(enc(botId))", method: "DELETE"); removeBotState(botId); try? await loadTrashedBots()
@@ -305,7 +305,7 @@ extension HubStore {
         let resp: TrashedBotsResp = try await callAPI("/api/bots/trash"); let items = resp.bots ?? []; trashedBots = items; return items
     }
     @discardableResult func restoreTrashedBot(_ botId: String) async throws -> BotStatus {
-        let st: BotStatus = try await callAPI("/api/bots/trash/\(enc(botId))/restore", method: "POST"); if let idx = bots.firstIndex(where: { $0.id == st.id }) { bots[idx] = st } else { bots.append(st) }; trashedBots.removeAll { $0.id == botId }; scheduleBotSnapshotPersist(); return st
+        let st: BotStatus = try await callAPI("/api/bots/trash/\(enc(botId))/restore", method: "POST"); if let idx = botIndex(for: st.id) { bots[idx] = st } else { bots.append(st) }; trashedBots.removeAll { $0.id == botId }; scheduleBotSnapshotPersist(); return st
     }
     func purgeTrashedBot(_ botId: String) async throws {
         _ = try await rawAPI("/api/bots/trash/\(enc(botId))", method: "DELETE"); trashedBots.removeAll { $0.id == botId }
@@ -321,7 +321,7 @@ extension HubStore {
         bots.reduce(0) { $0 + $1.failingRoutineCount }
     }
     func syncBotRoutineErrorCount(_ botId: String) {
-        guard let idx = bots.firstIndex(where: { $0.id == botId }) else { return }; let items = routines[botId] ?? []
+        guard let idx = botIndex(for: botId) else { return }; let items = routines[botId] ?? []
         let count = items.reduce(0) { acc, rt in
             guard rt.enabled != false else { return acc }; return acc + (rt.isErrorActive ? 1 : 0)
         }
@@ -375,7 +375,7 @@ extension HubStore {
             if merged.placement == nil { merged.placement = list[idx].placement }; let prevStatus = list[idx].status; list[idx] = merged
             if prevStatus != "running" && merged.status == "running" { setTaskStreamText(merged.id, merged.liveText ?? ""); setTaskTool(merged.id, nil) }
         } else { list.insert(merged, at: 0) }
-        tasks[merged.botId] = list; syncTaskLiveState(merged); let botName = bots.first(where: { $0.id == merged.botId })?.displayName; LiveActivityManager.shared.handleTasks(botId: merged.botId, tasks: list, botName: botName, finishedSummary: finishedSummary)
+        tasks[merged.botId] = list; syncTaskLiveState(merged); let botName = bot(for: merged.botId)?.displayName; LiveActivityManager.shared.handleTasks(botId: merged.botId, tasks: list, botName: botName, finishedSummary: finishedSummary)
     }
     @discardableResult func fetchBotTasks(_ botId: String, kind: String? = nil, status: String? = nil, limit: Int = 50) async throws -> [BotTask] {
         let isUnfiltered = (kind ?? "").isEmpty && (status ?? "").isEmpty
@@ -384,7 +384,7 @@ extension HubStore {
             let task = Task<[BotTask], Error> { @MainActor in
                 let r: TasksResp = try await self.callAPI("/api/bots/\(enc(botId))/tasks?limit=\(limit)"); let list = r.tasks ?? []
                 if self.taskLoadSeq[botId] == seq, !Task.isCancelled {
-                    self.derivedCache.tasksFetchedAtByBot[botId] = .now; if self.tasks[botId] != list { self.tasks[botId] = list }; for tk in list { self.syncTaskLiveState(tk) }; let botName = self.bots.first(where: { $0.id == botId })?.displayName; LiveActivityManager.shared.handleTasks(botId: botId, tasks: list, botName: botName)
+                    self.derivedCache.tasksFetchedAtByBot[botId] = .now; if self.tasks[botId] != list { self.tasks[botId] = list }; for tk in list { self.syncTaskLiveState(tk) }; let botName = self.bot(for: botId)?.displayName; LiveActivityManager.shared.handleTasks(botId: botId, tasks: list, botName: botName)
                 }
                 return list
             }

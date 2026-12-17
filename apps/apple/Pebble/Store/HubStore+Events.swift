@@ -124,7 +124,11 @@ extension HubStore {
         if let inPlan = incoming.plan, inPlan.total > 0 { target.plan = inPlan }
     }
     func pushIncoming(_ botId: String, _ msg: ChatMessage) {
-        var list = msgs[botId] ?? []; if list.contains(where: { $0.id == msg.id }) { return }
+        if !msg.id.isEmpty, liveMessageIds[botId]?.contains(msg.id) == true { return }
+        var list = msgs[botId] ?? []
+        if !msg.id.isEmpty {
+            for i in stride(from: list.count - 1, through: 0, by: -1) where list[i].id == msg.id { return }
+        }
         if msg.role == "context_rotation", let sid = msg.sessionId, !sid.isEmpty, (msg.turn ?? 0) == 0,
            let insertAt = list.firstIndex(where: { $0.sessionId == sid && $0.role != "context_rotation" }) { list.insert(msg, at: insertAt) } else if let tail = list.last,
                   let inD = parseISO(msg.createdAt),
@@ -157,7 +161,7 @@ extension HubStore {
     }
     func updateIncoming(_ botId: String, _ msg: ChatMessage) {
         markMessageUpdated(msg.id)
-        if var list = msgs[botId], let idx = list.firstIndex(where: { $0.id == msg.id }) {
+        if var list = msgs[botId], let idx = list.lastIndex(where: { $0.id == msg.id }) {
             let merged = mergeMessageUpdate(existing: list[idx], incoming: msg); list[idx] = merged; msgs[botId] = list
             if last[botId]?.id == msg.id { last[botId] = merged }
         } else if let existingLast = last[botId], existingLast.id == msg.id { last[botId] = mergeMessageUpdate(existing: existingLast, incoming: msg) }
@@ -366,7 +370,7 @@ extension HubStore {
         case let .turnPlan(payload):
             guard let bid = payload.botId, !bid.isEmpty, let plan = payload.plan else { break }; flushPendingTurnChunks(for: bid); let incoming = LiveTurn(turnId: payload.turnId ?? "", sessionId: payload.sessionId, turn: payload.turn, startedAt: payload.startedAt, plan: plan)
             mergeLiveTurn(bid, incoming: incoming)
-        case let .botCreated(st): if !bots.contains(where: { $0.id == st.id }) { bots.append(st) }
+        case let .botCreated(st): if botIndex(for: st.id) == nil { bots.append(st) }
         case let .botDeleted(bid): removeBotState(bid)
         case .botTrashUpdated: Task { [weak self] in _ = try? await self?.loadTrashedBots() }
         case let .nodesChanged(list): nodes = list
@@ -402,7 +406,7 @@ extension HubStore {
             takeovers = list
             #if os(macOS)
             for item in list where !oldIDs.contains(item.id) {
-                let botIdx = item.botId.flatMap { bid in bots.firstIndex(where: { $0.id == bid }) } ?? -1; let botObj = botIdx >= 0 ? bots[botIdx] : nil; let botName = item.botName ?? botObj?.displayName ?? item.botId ?? "Pebble"; let reason = (item.reason ?? "").isEmpty ? L.t("remoteDesktop") : (item.reason ?? ""); let tgt = (item.target ?? "").isEmpty ? "local" : (item.target ?? "local"); let bid = (item.botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let botIdx = item.botId.flatMap { botIndex(for: $0) } ?? -1; let botObj = botIdx >= 0 ? bots[botIdx] : nil; let botName = item.botName ?? botObj?.displayName ?? item.botId ?? "Pebble"; let reason = (item.reason ?? "").isEmpty ? L.t("remoteDesktop") : (item.reason ?? ""); let tgt = (item.target ?? "").isEmpty ? "local" : (item.target ?? "local"); let bid = (item.botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let deepLink = bid.isEmpty
                     ? "pebble://desktop?target=\(enc(tgt))"
                     : "pebble://desktop?target=\(enc(tgt))&bot=\(enc(bid))"
@@ -416,7 +420,7 @@ extension HubStore {
             secrets = list
             #if os(macOS)
             for item in list where !oldIDs.contains(item.id) {
-                let botIdx = bots.firstIndex(where: { $0.id == item.botId }) ?? -1; let botObj = botIdx >= 0 ? bots[botIdx] : nil; let botName = item.botName ?? botObj?.displayName ?? item.botId; PushManager.shared.postLocalNotification(id: "secret-\(item.id)", botId: item.botId, title: "\(botName) · \(L.t("secretWaitingBadge"))", body: L.t("taskWaitingSecretHint"), deepLink: "pebble://bot/\(enc(item.botId))", botName: botName, botAvatar: botObj?.avatar, botColor: botObj?.color, botIndex: botIdx, kind: "secret", badgeCount: totalBadgeCount)
+                let botIdx = botIndex(for: item.botId) ?? -1; let botObj = botIdx >= 0 ? bots[botIdx] : nil; let botName = item.botName ?? botObj?.displayName ?? item.botId; PushManager.shared.postLocalNotification(id: "secret-\(item.id)", botId: item.botId, title: "\(botName) · \(L.t("secretWaitingBadge"))", body: L.t("taskWaitingSecretHint"), deepLink: "pebble://bot/\(enc(item.botId))", botName: botName, botAvatar: botObj?.avatar, botColor: botObj?.color, botIndex: botIdx, kind: "secret", badgeCount: totalBadgeCount)
             }
             #endif
         case let .approvals(list):
@@ -424,14 +428,14 @@ extension HubStore {
             approvals = list
             #if os(macOS)
             for item in list where !oldIDs.contains(item.id) {
-                let botIdx = bots.firstIndex(where: { $0.id == item.botId }) ?? -1; let botObj = botIdx >= 0 ? bots[botIdx] : nil; let botName = item.botName ?? botObj?.displayName ?? item.botId; let label = item.toolName.isEmpty ? (item.title ?? L.t("approvalTitle")) : item.toolName; let summary = (item.summary ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let body = summary.isEmpty ? label : "\(label): \(summary)"; PushManager.shared.postLocalNotification(id: "approval-\(item.id)", botId: item.botId, title: "\(botName) · \(L.t("approvalWaitingBadge"))", body: body, deepLink: "pebble://bot/\(enc(item.botId))", subtitle: L.t("approvalWaitingBadge"), botName: botName, botAvatar: botObj?.avatar, botColor: botObj?.color, botIndex: botIdx, kind: "approval", badgeCount: totalBadgeCount)
+                let botIdx = botIndex(for: item.botId) ?? -1; let botObj = botIdx >= 0 ? bots[botIdx] : nil; let botName = item.botName ?? botObj?.displayName ?? item.botId; let label = item.toolName.isEmpty ? (item.title ?? L.t("approvalTitle")) : item.toolName; let summary = (item.summary ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let body = summary.isEmpty ? label : "\(label): \(summary)"; PushManager.shared.postLocalNotification(id: "approval-\(item.id)", botId: item.botId, title: "\(botName) · \(L.t("approvalWaitingBadge"))", body: body, deepLink: "pebble://bot/\(enc(item.botId))", subtitle: L.t("approvalWaitingBadge"), botName: botName, botAvatar: botObj?.avatar, botColor: botObj?.color, botIndex: botIdx, kind: "approval", badgeCount: totalBadgeCount)
             }
             #endif
             LiveActivityManager.shared.handleApprovals(list, bots: bots)
         case let .routineUpdated(bid): reloadBotRoutines(bid)
         case let .routineRun(bid, run):
             if let run, run.status == "error", !bid.isEmpty {
-                if !(isAppActive && activeChat == bid) { unread[bid, default: 0] += 1 }; let botIdx = bots.firstIndex(where: { $0.id == bid }) ?? -1; let botObj = botIdx >= 0 ? bots[botIdx] : nil; let botName = botObj?.displayName ?? bid; let rtName = (run.routineName ?? run.routineId ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let title = rtName.isEmpty ? botName : "\(botName) · \(L.t("rtRunErrorTitle", ["name": rtName]))"; let subtitle = rtName.isEmpty ? nil : L.t("rtRunErrorTitle", ["name": rtName]); let body = (run.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !(isAppActive && activeChat == bid) { unread[bid, default: 0] += 1 }; let botIdx = botIndex(for: bid) ?? -1; let botObj = botIdx >= 0 ? bots[botIdx] : nil; let botName = botObj?.displayName ?? bid; let rtName = (run.routineName ?? run.routineId ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let title = rtName.isEmpty ? botName : "\(botName) · \(L.t("rtRunErrorTitle", ["name": rtName]))"; let subtitle = rtName.isEmpty ? nil : L.t("rtRunErrorTitle", ["name": rtName]); let body = (run.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 PushManager.shared.postLocalNotification(id: "routine-err-\(run.id)", botId: bid, title: title, body: body.isEmpty ? L.t("rtStatusError") : plainPreview(body), deepLink: "pebble://bot/\(enc(bid))", subtitle: subtitle, botName: botName, botAvatar: botObj?.avatar, botColor: botObj?.color, botIndex: botIdx, kind: "routine_error", badgeCount: totalBadgeCount)
             }
             if !bid.isEmpty { reloadBotRoutines(bid) }
@@ -464,7 +468,7 @@ extension HubStore {
             let shouldNotifyFailed = task.status == "failed" && task.delivery != "receipt"
             let shouldNotifySilentDone = task.status == "completed" && task.delivery == "silent"
             if (shouldNotifyFailed || shouldNotifySilentDone), !task.botId.isEmpty {
-                let botIdx = bots.firstIndex(where: { $0.id == task.botId }) ?? -1
+                let botIdx = botIndex(for: task.botId) ?? -1
                 let botObj = botIdx >= 0 ? bots[botIdx] : nil
                 let botName = botObj?.displayName ?? task.botId
                 let title = taskLabel.isEmpty ? botName : "\(botName) · \(taskLabel)"

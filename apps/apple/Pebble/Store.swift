@@ -40,7 +40,7 @@ final class HubStore {
     var contextStats: ContextStatsSummary?
     var models: [String: [String]] = [:] { didSet { groupedModelsCache.removeAll(keepingCapacity: true); compactModelDisplayCache.removeAll(keepingCapacity: true) } }
     var modelNames: [String: [String: String]] = [:] { didSet { compactModelDisplayCache.removeAll(keepingCapacity: true) } }
-    var modelsGeneration = 0; var nodes: [NodeInfo] = []; var terminalsById: [String: TerminalSession] = [:]; var terminalTargets: [TerminalTarget] = []; var activeIntranetForwards: [IntranetForwardView] = []; var pendingIntranetPick: IntranetDevicePickPrompt? = nil; var projects: [ProjectItem] = []; var projectStatuses: [String: ProjectStatus] = [:]; var projectsLoading = false; var projectsSyncingIds: Set<String> = []; var projectsSyncingAll = false
+    var modelsGeneration = 0; var nodes: [NodeInfo] = [] { didSet { nodesRevision &+= 1 } }; var terminalsById: [String: TerminalSession] = [:]; var terminalTargets: [TerminalTarget] = []; var activeIntranetForwards: [IntranetForwardView] = []; var pendingIntranetPick: IntranetDevicePickPrompt? = nil; var projects: [ProjectItem] = []; var projectStatuses: [String: ProjectStatus] = [:]; var projectsLoading = false; var projectsSyncingIds: Set<String> = []; var projectsSyncingAll = false
     var vaultStatus: VaultStatus?
     var vaultItems: [VaultItemSummary] = []; var vaultLoading = false; var vaultRefreshSeq: Int = 0
     var tailcat: TailcatStatus?; var mobileTailscale: MobileTailscaleStatus?; var hostTailscale: HostTailscaleStatus?
@@ -49,17 +49,17 @@ final class HubStore {
     var questions: [PendingQuestion] = [] { didSet { attentionRevision &+= 1; if questions.count != oldValue.count { syncAppBadge() } } }
     var secrets: [PendingSecretRequest] = [] { didSet { attentionRevision &+= 1; if secrets.count != oldValue.count { syncAppBadge() } } }
     var approvals: [PendingApproval] = [] { didSet { attentionRevision &+= 1; if approvals.count != oldValue.count { syncAppBadge() } } }
-    var desktopTargets: [DesktopTarget] = []; var lanJoinRequests: [LANJoinRequestView] = []; var lastMeshInviteUsed: MeshInviteUsedEvent? = nil; var clusterActiveHostId: String = ""; var desktopClientSameHost: Bool? = nil; var activeDesktopTarget = ActiveDesktopTarget(target: "local", name: nil, temporary: false, expiresAt: nil); var usingStandby = false; var managedMode = false; var managedStatusText = ""
+    var desktopTargets: [DesktopTarget] = [] { didSet { desktopTargetsRevision &+= 1 } }; var lanJoinRequests: [LANJoinRequestView] = []; var lastMeshInviteUsed: MeshInviteUsedEvent? = nil; var clusterActiveHostId: String = ""; var desktopClientSameHost: Bool? = nil; var activeDesktopTarget = ActiveDesktopTarget(target: "local", name: nil, temporary: false, expiresAt: nil); var usingStandby = false; var managedMode = false; var managedStatusText = ""
     var serverInfo: ServerInfo?
     var unsupportedCaps: Set<String> = []; var dismissedCompatProto = 0
     var updateStatus: UpdateStatus?
-    var updateChecking = false; var dismissedUpdateVersion = ""; var routines: [String: [RoutineItem]] = [:]; var tasks: [String: [BotTask]] = [:]
+    var updateChecking = false; var dismissedUpdateVersion = ""; var routines: [String: [RoutineItem]] = [:]; var tasks: [String: [BotTask]] = [:] { didSet { tasksRevision &+= 1 } }
     @ObservationIgnored var taskEvents: [String: [BotTaskEvent]] = [:]
     @ObservationIgnored var taskTools: [String: String] = [:]
     @ObservationIgnored var taskStreamText: [String: String] = [:]
     var taskUnsequencedToolTick: [String: Int] = [:]; var taskFetchedMaxSeq: [String: Int64] = [:]
     @ObservationIgnored var liveTurns: [String: LiveTurn] = [:]
-    var expandedLiveTurnIds: Set<String> = []; var expandedAgentReplyIds: Set<String> = []; var ripples: [String: [Ripple]] = [:]; var ripplePosts: [String: [RipplePost]] = [:]; var rippleEventSeq: [String: Int] = [:]; var rippleFetchedMaxSeq: [String: Int64] = [:]
+    var expandedLiveTurnIds: Set<String> = []; var expandedAgentReplyIds: Set<String> = []; var ripples: [String: [Ripple]] = [:] { didSet { ripplesRevision &+= 1 } }; var ripplePosts: [String: [RipplePost]] = [:]; var rippleEventSeq: [String: Int] = [:]; var rippleFetchedMaxSeq: [String: Int64] = [:]
     var pendingStageOpen: StageOpenEvent?; var pendingChatInsert: PendingChatInsert?
     var toastMessage: String = ""
     @ObservationIgnored var chatDrafts: [String: String] = [:]
@@ -74,6 +74,10 @@ final class HubStore {
     @ObservationIgnored var botsRevision: UInt64 = 0
     @ObservationIgnored var lastRevision: UInt64 = 0
     @ObservationIgnored var attentionRevision: UInt64 = 0
+    @ObservationIgnored var nodesRevision: UInt64 = 0
+    @ObservationIgnored var desktopTargetsRevision: UInt64 = 0
+    @ObservationIgnored var tasksRevision: UInt64 = 0
+    @ObservationIgnored var ripplesRevision: UInt64 = 0
     @ObservationIgnored let derivedCache = HubDerivedCacheStore()
     @ObservationIgnored var chatDraftPersistTask: Task<Void, Never>? = nil
     @ObservationIgnored var chatDraftLoadedScope: String = ""
@@ -146,7 +150,7 @@ final class HubStore {
     var selfDeviceDisplayName: String {
         let selfId = (serverInfo?.hostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if !selfId.isEmpty {
-            if let n = nodes.first(where: { $0.id == selfId })?.name?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty { return n }
+            if let n = node(for: selfId)?.name?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty { return n }
             if let h = clusterStatus?.hosts.first(where: { $0.hostId == selfId })?.name.trimmingCharacters(in: .whitespacesAndNewlines), !h.isEmpty { return h }
             if let p = clusterStatus?.peers?.first(where: { $0.id == selfId })?.name.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty { return p }
         }
@@ -178,7 +182,7 @@ final class HubStore {
         if !ephemeralPrefs { PebbleSharedStore.setPreferredLang(lang) }
         #endif
         if managedMode && !ephemeralPrefs { let env = ProcessInfo.processInfo.environment; let customDataDir = !(env["PEBBLE_DATA_DIR"] ?? "").isEmpty || !(env["BOT_HUB_DATA_DIR"] ?? "").isEmpty; if !customDataDir, let savedScope = d.string(forKey: "pebble.mac.lastCacheScope"), !savedScope.isEmpty { prehydrateCachedScope(savedScope) }; if !customDataDir, let savedMode = d.string(forKey: "pebble.mac.lastMode"), !savedMode.isEmpty { connState = .connecting } }
-        if autoConnect { if let data = SecureStore.read("servers"), let list = try? JSONDecoder().decode([ServerProfile].self, from: data) { servers = list }; let savedActive = UserDefaults.standard.string(forKey: "bothub.active"); let target = servers.first { $0.id == savedActive } ?? servers.first; activeServerId = target?.id; if tsBound { Task { _ = await Tunnel.tailscaleStart(controlUrl: tsControlUrl); await refreshMobileTailscale(includePeers: true) } }; if let target { if !ephemeralPrefs { prehydrateCachedScope("profile:\(target.id)") }; connState = .connecting; Task { await connectProfile(target) } } }
+        if autoConnect { if let data = SecureStore.read("servers"), let list = try? SharedJSONCodec.decode([ServerProfile].self, from: data) { servers = list }; let savedActive = UserDefaults.standard.string(forKey: "bothub.active"); let target = servers.first { $0.id == savedActive } ?? servers.first; activeServerId = target?.id; if tsBound { Task { _ = await Tunnel.tailscaleStart(controlUrl: tsControlUrl); await refreshMobileTailscale(includePeers: true) } }; if let target { if !ephemeralPrefs { prehydrateCachedScope("profile:\(target.id)") }; connState = .connecting; Task { await connectProfile(target) } } }
     }
     var lang: String { langPref == "zh-CN" || langPref == "en" ? langPref : L.systemLang }; func t(_ key: String, _ vars: [String: Any] = [:]) -> String { _ = lang; return L.t(key, vars) }; var activeServer: ServerProfile? { ephemeralServer ?? servers.first { $0.id == activeServerId } }; var api: APIClient { APIClient(base: baseURL, token: authToken) }; var isConnected: Bool { connState == .connected }; var showContextStatsInChat: Bool { settings?.sessionContext?.showContextStats == true }
     func showContextStatsInChat(for botId: String?, override: SessionContextConfig? = nil) -> Bool { if let v = override?.showContextStats { return v }; if let botId, let v = bot(for: botId)?.sessionContext?.showContextStats { return v }; return showContextStatsInChat }
@@ -216,5 +220,5 @@ final class HubStore {
         }
     }
     func rawAPI(_ path: String, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 45, requireSameOrigin: Bool = false) async throws -> Data { try await performAPI { try await $0.raw(path, method: method, body: body, timeout: timeout, requireSameOrigin: requireSameOrigin) } }
-    func persistServers() { guard !ephemeralPrefs else { return }; SecureStore.write("servers", try? JSONEncoder().encode(servers)); UserDefaults.standard.set(activeServerId, forKey: "bothub.active") }
+    func persistServers() { guard !ephemeralPrefs else { return }; SecureStore.write("servers", try? SharedJSONCodec.encode(servers)); UserDefaults.standard.set(activeServerId, forKey: "bothub.active") }
 }

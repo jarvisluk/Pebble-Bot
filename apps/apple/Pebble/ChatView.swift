@@ -34,8 +34,8 @@ struct ChatView: View {
             isCompacting: bot?.isCompacting == true
         )
     }
-    private var timelineSnapshot: HubTimelineSnapshot { hub.cachedTimelineSnapshot(for: botId) }; private var timelineEntries: [CachedTimelineEntry] { timelineSnapshot.entries }; private var index: Int { hub.botIndex(for: botId) ?? -1 }; private var bot: BotStatus? { hub.bot(for: botId) }; private var name: String { bot?.displayName ?? botId }; private var list: [ChatMessage] { hub.msgs[botId] ?? [] }; private var isSyncingMessages: Bool { hub.loadingMessageBots.contains(botId) || (!hub.isConnected && hub.connState == .connecting) }; private var messageSyncSeq: Int { hub.messageSyncSeq[botId] ?? 0 }; private var listTailKey: String { "\(list.count)-\(list.last?.id ?? "")" }; private var hasTopPendingScroll: Bool { router.pendingChatScroll?.botId == botId && router.pendingChatScroll?.position == "top" }; private var botApprovals: [PendingApproval] { hub.approvals.filter { $0.botId == botId } }
-    private var botQuestions: [PendingQuestion] { hub.questions.filter { $0.botId == botId } }; private var botSecrets: [PendingSecretRequest] { hub.secrets.filter { $0.botId == botId } }; private var pendingPromptCount: Int { botApprovals.count + botQuestions.count + botSecrets.count }
+    private var timelineSnapshot: HubTimelineSnapshot { hub.cachedTimelineSnapshot(for: botId) }; private var timelineEntries: [CachedTimelineEntry] { timelineSnapshot.entries }; private var index: Int { hub.botIndex(for: botId) ?? -1 }; private var bot: BotStatus? { hub.bot(for: botId) }; private var name: String { bot?.displayName ?? botId }; private var list: [ChatMessage] { hub.msgs[botId] ?? [] }; private var isSyncingMessages: Bool { hub.loadingMessageBots.contains(botId) || (!hub.isConnected && hub.connState == .connecting) }; private var messageSyncSeq: Int { hub.messageSyncSeq[botId] ?? 0 }; private var listTailKey: String { "\(list.count)-\(list.last?.id ?? "")" }; private var hasTopPendingScroll: Bool { router.pendingChatScroll?.botId == botId && router.pendingChatScroll?.position == "top" }; private var botApprovals: [PendingApproval] { guard hub.cachedAttentionSnapshot().approvalBotIds.contains(botId) else { return [] }; return hub.approvals.filter { $0.botId == botId } }
+    private var botQuestions: [PendingQuestion] { guard hub.cachedAttentionSnapshot().questionBotIds.contains(botId) else { return [] }; return hub.questions.filter { $0.botId == botId } }; private var botSecrets: [PendingSecretRequest] { guard hub.cachedAttentionSnapshot().secretBotIds.contains(botId) else { return [] }; return hub.secrets.filter { $0.botId == botId } }; private var pendingPromptCount: Int { botApprovals.count + botQuestions.count + botSecrets.count }
     @ViewBuilder private func botPendingCardsView(pal: (accent: Color, text: Color, soft: Color)) -> some View {
         ForEach(botApprovals) { apr in ApprovalCardView(approval: apr, pal: pal) }
         ForEach(botQuestions) { q in QuestionCardView(question: q, pal: pal) }
@@ -138,8 +138,8 @@ struct ChatView: View {
                 MessageSelectTextSheet(message: msg, botName: name, onQuote: { selected in replyingTo = makeMessageReplyTarget(msg: msg, botName: name, hub: hub, quote: selected) }, onDismiss: { selectTextMessage = nil })
                 .hubSheetFrame(width: 480, height: 380)
             }
-            .onDisappear { hub.clearActiveChat(ifMatching: botId, owner: ObjectIdentifier(activeChatOwner)) }.onChange(of: hub.bots.map(\.id)) { _, ids in
-                if !inDesktopSidebar, !ids.isEmpty, !ids.contains(botId) { router.closeBot() }
+            .onDisappear { hub.clearActiveChat(ifMatching: botId, owner: ObjectIdentifier(activeChatOwner)) }.onChange(of: !hub.bots.isEmpty && hub.botIndex(for: botId) == nil) { _, missing in
+                if !inDesktopSidebar, missing { router.closeBot() }
             }
         if compactSheetSidebar {
             HubSheetScaffold(title: name, onClose: onCloseSidebar) { base }
@@ -348,12 +348,12 @@ struct ChatView: View {
         } else {
             let entries = snapshot.entries; let allRows = snapshot.rows; let liveIdx = liveTurnInsertIndex(in: entries); let startIdx = ChatTimelineWindow.sliceStartIndex(totalCount: allRows.count, visibleLimit: visibleRowLimit); let adjustedLiveIdx = max(0, liveIdx - startIdx); let visibleCount = allRows.count - startIdx; let splitOffset = min(adjustedLiveIdx, visibleCount); let splitGlobalIdx = startIdx + splitOffset; let beforeRows = Array(allRows[startIdx..<splitGlobalIdx]); let afterRows = Array(allRows[splitGlobalIdx..<allRows.count])
             ScrollViewReader { proxy in
-                let baseScroll = threadScrollBody(beforeRows: beforeRows, afterRows: afterRows, totalRowCount: entries.count, hasHiddenEarlier: startIdx > 0, suppressedTaskIds: snapshot.stageTaskIds, pal: pal, composerFade: composerFade, proxy: proxy)
+                let baseScroll = threadScrollBody(beforeRows: beforeRows, afterRows: afterRows, totalRowCount: entries.count, hasHiddenEarlier: startIdx > 0, suppressedTaskIds: snapshot.stageTaskIds, latestTurnMsgId: snapshot.latestTurnMsgId, pal: pal, composerFade: composerFade, proxy: proxy)
                 applyLiveScrollObservers(to: applyCoreScrollObservers(to: baseScroll, proxy: proxy))
             }
         }
     }
-    private func threadScrollBody(beforeRows: [CachedTimelineRow], afterRows: [CachedTimelineRow], totalRowCount: Int, hasHiddenEarlier: Bool, suppressedTaskIds: Set<String>, pal: (accent: Color, text: Color, soft: Color), composerFade: Color?, proxy: ScrollViewProxy) -> some View {
+    private func threadScrollBody(beforeRows: [CachedTimelineRow], afterRows: [CachedTimelineRow], totalRowCount: Int, hasHiddenEarlier: Bool, suppressedTaskIds: Set<String>, latestTurnMsgId: String?, pal: (accent: Color, text: Color, soft: Color), composerFade: Color?, proxy: ScrollViewProxy) -> some View {
         let standaloneLiveTasks = trailingLiveStandaloneTasks(excluding: suppressedTaskIds)
         let runCodeAction: RunCodeBlockHandler? = hub.supports("stage.terminal") ? RunCodeBlockHandler(id: "chat:\(botId)") { code in
             Task {
@@ -378,7 +378,6 @@ struct ChatView: View {
                         if #unavailable(iOS 18.0, macOS 15.0), !scrollCtl.isPinnedToBottom, let firstId = beforeRows.first?.id ?? afterRows.first?.id { expandEarlierRowsLegacy(totalCount: totalRowCount, anchorId: firstId, proxy: proxy) }
                     }
                 }
-                let latestTurnMsgId = list.last(where: { $0.role == "user" || $0.role == "assistant" })?.id
                 ForEach(beforeRows) { row in timelineRowView(row, pal: pal, suppressedTaskIds: suppressedTaskIds, latestTurnMsgId: latestTurnMsgId).id(row.id) }
                 if hasLiveTurnSection {
                     liveTurnSection

@@ -153,7 +153,7 @@ struct MessageBubble: View {
                         mediaGrid
                         if !meta.isEmpty { Text(meta.joined(separator: " · ")).font(AppFont.font(.caption)).foregroundStyle(p.mute) }
                         if let ref = msg.stage, ref.resolvedKind == .task, let tid = ref.taskId, !tid.isEmpty, !suppressedTaskFooterIds.contains(tid) {
-                            let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; let liveTask = (hub.tasks[targetBotId] ?? []).first(where: { $0.id == tid }); let statusRaw = liveTask?.status ?? (ref.subtitle ?? "completed"); let vis = taskStatusVisual(statusRaw, palette: p); let label = (ref.title ?? "").isEmpty ? (liveTask?.displayTitle ?? tid) : ref.title!
+                            let targetBotId = (msg.botId ?? "").isEmpty ? botId : msg.botId!; let liveTask = hub.task(for: tid, botId: targetBotId); let statusRaw = liveTask?.status ?? (ref.subtitle ?? "completed"); let vis = taskStatusVisual(statusRaw, palette: p); let label = (ref.title ?? "").isEmpty ? (liveTask?.displayTitle ?? tid) : ref.title!
                             Rectangle().fill(Color.primary.opacity(p.dark ? 0.10 : 0.08)).frame(height: 0.5)
                             Button {
                                 if let liveTask { router.openTask(botId: targetBotId, task: liveTask) } else { router.openStage(botId: targetBotId, ref: ref) }
@@ -216,7 +216,7 @@ struct MessageBubble: View {
                     inSidebar: inSidebar,
                     taskId: errTaskId,
                     onOpenTask: (errTaskId ?? "").isEmpty ? nil : {
-                        if let tid = errTaskId, let liveTask = (hub.tasks[targetBotId] ?? []).first(where: { $0.id == tid }) { router.openTask(botId: targetBotId, task: liveTask) } else if let ref = msg.stage { router.openStage(botId: targetBotId, ref: ref) } else if let tid = errTaskId { router.openTask(botId: targetBotId, taskId: tid, title: msg.stage?.title) }
+                        if let tid = errTaskId, let liveTask = hub.task(for: tid, botId: targetBotId) { router.openTask(botId: targetBotId, task: liveTask) } else if let ref = msg.stage { router.openStage(botId: targetBotId, ref: ref) } else if let tid = errTaskId { router.openTask(botId: targetBotId, taskId: tid, title: msg.stage?.title) }
                     }
                 )
             } else { Text(msg.body).font(AppFont.font(.caption)).foregroundStyle(p.mute).multilineTextAlignment(.center).textSelection(.enabled).frame(maxWidth: .infinity) }
@@ -227,11 +227,13 @@ struct MessageBubble: View {
 struct AgentReplyBubble: View {
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var msg: ChatMessage; var botId: String = ""; var inSidebar: Bool = false; var suppressedTaskFooterIds: Set<String> = []; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; private var expanded: Bool { hub.expandedAgentReplyIds.contains(msg.id) }
     private func toggleExpanded() { if hub.expandedAgentReplyIds.contains(msg.id) { hub.expandedAgentReplyIds.remove(msg.id) } else { hub.expandedAgentReplyIds.insert(msg.id) } }
-    private var pillLabel: String {
-        let semantic = formatToolSummary(msg.tools) { k, vars in hub.t(k, vars) }; return semantic.isEmpty ? hub.t("agentReplyLabel") : semantic
-    }
-    private var pillMeta: String {
-        let semantic = formatToolSummary(msg.tools) { k, vars in hub.t(k, vars) }; let toolCalls = countToolCalls(msg.tools); let dur = (msg.durationMs ?? 0) >= 1000 ? formatDurationMs(msg.durationMs) : ""; let parts: [String] = [semantic.isEmpty && toolCalls > 0 ? hub.t("msgToolCalls", ["count": "\(toolCalls)"]) : nil, dur.isEmpty ? nil : dur].compactMap { $0 }; return parts.joined(separator: " · ")
+    private func pillLabelAndMeta() -> (label: String, meta: String) {
+        let semantic = formatToolSummary(msg.tools) { k, vars in hub.t(k, vars) }
+        let label = semantic.isEmpty ? hub.t("agentReplyLabel") : semantic
+        let toolCalls = countToolCalls(msg.tools)
+        let dur = (msg.durationMs ?? 0) >= 1000 ? formatDurationMs(msg.durationMs) : ""
+        let parts: [String] = [semantic.isEmpty && toolCalls > 0 ? hub.t("msgToolCalls", ["count": "\(toolCalls)"]) : nil, dur.isEmpty ? nil : dur].compactMap { $0 }
+        return (label, parts.joined(separator: " · "))
     }
     private var footerMeta: [String] {
         let clock = formatClockTime(msg.createdAt); let tps = formatTokenSpeed(outputTokens: msg.outputTokens, durationMs: msg.durationMs)
@@ -241,7 +243,7 @@ struct AgentReplyBubble: View {
         return [clock.isEmpty ? nil : clock, tps.isEmpty ? nil : hub.t("msgTps", ["tps": tps]), contextMeta].compactMap { $0 }
     }
     var body: some View {
-        let label = pillLabel; let meta = pillMeta; let accessibilityTitle = meta.isEmpty ? label : "\(label), \(meta)"
+        let pill = pillLabelAndMeta(); let label = pill.label; let meta = pill.meta; let accessibilityTitle = meta.isEmpty ? label : "\(label), \(meta)"
         ChatBubbleRowLayout(alignment: .leading, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: false), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) {
             VStack(alignment: .leading, spacing: 6) {
                 Button {

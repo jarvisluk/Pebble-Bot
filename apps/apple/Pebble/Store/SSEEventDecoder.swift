@@ -343,3 +343,143 @@ enum SSEEventDecoder {
         }
     }
 }
+
+enum SharedJSONCodec {
+    private static let lock = NSLock()
+    private static var decoderPool: [JSONDecoder] = []
+    private static var encoderPool: [JSONEncoder] = []
+    private static let maxPoolSize = 4
+
+    static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        lock.lock()
+        let decoder = decoderPool.popLast() ?? JSONDecoder()
+        lock.unlock()
+        defer {
+            lock.lock()
+            if decoderPool.count < maxPoolSize { decoderPool.append(decoder) }
+            lock.unlock()
+        }
+        return try decoder.decode(type, from: data)
+    }
+
+    static func encode<T: Encodable>(_ value: T) throws -> Data {
+        lock.lock()
+        let encoder = encoderPool.popLast() ?? JSONEncoder()
+        lock.unlock()
+        defer {
+            lock.lock()
+            if encoderPool.count < maxPoolSize { encoderPool.append(encoder) }
+            lock.unlock()
+        }
+        return try encoder.encode(value)
+    }
+}
+
+/// Chunked, byte-level SSE frame parser that avoids per-byte async iteration and
+/// String<->Data UTF-8 round-trips for `data:` lines.
+struct SSEFrameParser {
+    private var lineBuf: [UInt8] = []
+    private var event: String = "message"
+    private var eventId: String = ""
+    private var dataBuf = Data()
+    private var hasData = false
+
+    init() {
+        lineBuf.reserveCapacity(512)
+        dataBuf.reserveCapacity(2048)
+    }
+
+    mutating func feed(_ chunk: Data, onFrame: (_ event: String, _ eventId: String, _ data: Data, _ hasData: Bool) -> Void) {
+        chunk.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.bindMemory(to: UInt8.self).baseAddress else { return }
+            let count = rawBuf.count
+            var start = 0
+            while start < count {
+                var nl = start
+                while nl < count && base[nl] != 0x0A {
+                    nl &+= 1
+                }
+                if nl < count {
+                    if lineBuf.isEmpty {
+                        processLine(base: base + start, length: nl - start, onFrame: onFrame)
+                    } else {
+                        if nl > start {
+                            lineBuf.append(contentsOf: UnsafeBufferPointer(start: base + start, count: nl - start))
+                        }
+                        lineBuf.withUnsafeBufferPointer { buf in
+                            if let ptr = buf.baseAddress {
+                                processLine(base: ptr, length: buf.count, onFrame: onFrame)
+                            } else {
+                                processEmptyLine(onFrame: onFrame)
+                            }
+                        }
+                        lineBuf.removeAll(keepingCapacity: true)
+                    }
+                    start = nl &+ 1
+                } else {
+                    if count > start {
+                        lineBuf.append(contentsOf: UnsafeBufferPointer(start: base + start, count: count - start))
+                    }
+                    break
+                }
+            }
+        }
+    }
+
+    private mutating func processEmptyLine(onFrame: (_ event: String, _ eventId: String, _ data: Data, _ hasData: Bool) -> Void) {
+        if event == "ready" || hasData {
+            onFrame(event, eventId, dataBuf, hasData)
+        }
+        event = "message"
+        eventId = ""
+        dataBuf.removeAll(keepingCapacity: true)
+        hasData = false
+    }
+
+    private mutating func processLine(base: UnsafePointer<UInt8>, length: Int, onFrame: (_ event: String, _ eventId: String, _ data: Data, _ hasData: Bool) -> Void) {
+        var len = length
+        if len > 0 && base[len - 1] == 0x0D { len -= 1 }
+        if len == 0 {
+            processEmptyLine(onFrame: onFrame)
+            return
+        }
+        let b0 = base[0]
+        if b0 == 0x3A { // ":"
+            return
+        }
+        // "data:" (0x64 0x61 0x74 0x61 0x3A)
+        if len >= 5 && b0 == 0x64 && base[1] == 0x61 && base[2] == 0x74 && base[3] == 0x61 && base[4] == 0x3A {
+            var pos = 5
+            while pos < len && base[pos] == 0x20 { pos &+= 1 }
+            if hasData {
+                dataBuf.append(0x0A)
+            }
+            if pos < len {
+                dataBuf.append(base + pos, count: len - pos)
+            }
+            hasData = true
+            return
+        }
+        // "event:" (0x65 0x76 0x65 0x6E 0x74 0x3A)
+        if len >= 6 && b0 == 0x65 && base[1] == 0x76 && base[2] == 0x65 && base[3] == 0x6E && base[4] == 0x74 && base[5] == 0x3A {
+            event = Self.trimmedUTF8(base: base + 6, length: len - 6)
+            return
+        }
+        // "id:" (0x69 0x64 0x3A)
+        if len >= 3 && b0 == 0x69 && base[1] == 0x64 && base[2] == 0x3A {
+            let rawId = Self.trimmedUTF8(base: base + 3, length: len - 3)
+            if !rawId.isEmpty { eventId = rawId }
+            return
+        }
+    }
+
+    @inline(__always)
+    private static func trimmedUTF8(base: UnsafePointer<UInt8>, length: Int) -> String {
+        var start = 0
+        var end = length
+        while start < end && (base[start] == 0x20 || base[start] == 0x09) { start &+= 1 }
+        while end > start && (base[end - 1] == 0x20 || base[end - 1] == 0x09) { end -= 1 }
+        guard end > start else { return "" }
+        return String(decoding: UnsafeBufferPointer(start: base + start, count: end - start), as: UTF8.self)
+    }
+}
