@@ -14,6 +14,19 @@ const PermissionModeAsk, PermissionModePlan, PeerPriorityPrimary, PeerPrioritySt
 const DefaultMemorySnapshotMaxChars, DefaultMemoryDreamDailyAt, DefaultMemoryDreamMinMessages, DefaultMemoryEmbedLocalModel, DefaultMemoryEmbedIdleSec, MaxMemoryEmbedIdleSec, DefaultSessionRecentMessages, MaxSessionRecentMessages, DefaultSessionMinRotateTokens, MaxSessionMinRotateTokens, DefaultSessionSeedMaxChars, MaxSessionSeedMaxChars = 12000, "03:30", 4, "embeddinggemma-300m", 300, 3600, 16, 100, 24000, 2000000, 28000, 200000
 const DefaultSessionFallbackTTLSec, MaxSessionFallbackTTLSec, DefaultSessionContextWindowTokens, MinSessionContextWindowTokens, MaxSessionContextWindowTokens, DefaultSessionAutoCompactThreshold, MinSessionAutoCompactThreshold, MaxSessionAutoCompactThreshold, DefaultRoutineWatchTimeoutSec, MinRoutineWatchTimeoutSec, MaxRoutineWatchTimeoutSec, DefaultBotTimeoutSec = 300, 86400, 400000, 16000, 4000000, 75, 50, 95, 30, 1, 300, 1800
 const LegacyDefaultBotTimeoutSec = 300
+const (
+	CompactionModeAuto                    = "auto"
+	CompactionModePebbleRollover          = "pebble_rollover"
+	CompactionModeNative                  = "native"
+	DefaultSessionMinCompactGrowthTokens  = 50000
+	MinSessionMinCompactGrowthTokens      = 10000
+	MaxSessionMinCompactGrowthTokens      = 200000
+	DefaultSessionSoftCompactThresholdPct = 55
+	MinSessionSoftCompactThresholdPct     = 35
+	MaxSessionSoftCompactThresholdPct     = 85
+	DefaultSessionIdleCompactGraceSec     = 20
+	MaxSessionIdleCompactGraceSec         = 300
+)
 
 type ScheduleConfig struct {
 	ID              string `json:"id,omitempty"`
@@ -881,6 +894,10 @@ type SessionContextConfig struct {
 	ContextWindowTokens     int             `json:"contextWindowTokens,omitempty"`
 	ClearContextWindow      bool            `json:"-"`
 	AutoCompactThresholdPct int             `json:"autoCompactThresholdPct,omitempty"`
+	CompactionMode          string          `json:"compactionMode,omitempty"`
+	MinCompactGrowthTokens  int             `json:"minCompactGrowthTokens,omitempty"`
+	SoftCompactThresholdPct int             `json:"softCompactThresholdPct,omitempty"`
+	IdleCompactGraceSec     int             `json:"idleCompactGraceSec,omitempty"`
 	UpdatedAt               string          `json:"updatedAt,omitempty"`
 }
 
@@ -947,6 +964,55 @@ func (s *SessionContextConfig) EffectiveAutoCompactThresholdPct() int {
 		return MaxSessionAutoCompactThreshold
 	}
 	return s.AutoCompactThresholdPct
+}
+func (s *SessionContextConfig) EffectiveCompactionMode() string {
+	if s == nil {
+		return CompactionModeAuto
+	}
+	switch strings.ToLower(strings.TrimSpace(s.CompactionMode)) {
+	case CompactionModePebbleRollover:
+		return CompactionModePebbleRollover
+	case CompactionModeNative:
+		return CompactionModeNative
+	default:
+		return CompactionModeAuto
+	}
+}
+func (s *SessionContextConfig) EffectiveMinCompactGrowthTokens() int {
+	if s == nil || s.MinCompactGrowthTokens <= 0 {
+		return DefaultSessionMinCompactGrowthTokens
+	}
+	if s.MinCompactGrowthTokens < MinSessionMinCompactGrowthTokens {
+		return MinSessionMinCompactGrowthTokens
+	}
+	if s.MinCompactGrowthTokens > MaxSessionMinCompactGrowthTokens {
+		return MaxSessionMinCompactGrowthTokens
+	}
+	return s.MinCompactGrowthTokens
+}
+func (s *SessionContextConfig) EffectiveSoftCompactThresholdPct() int {
+	if s == nil || s.SoftCompactThresholdPct <= 0 {
+		return DefaultSessionSoftCompactThresholdPct
+	}
+	if s.SoftCompactThresholdPct < MinSessionSoftCompactThresholdPct {
+		return MinSessionSoftCompactThresholdPct
+	}
+	if s.SoftCompactThresholdPct > MaxSessionSoftCompactThresholdPct {
+		return MaxSessionSoftCompactThresholdPct
+	}
+	return s.SoftCompactThresholdPct
+}
+func (s *SessionContextConfig) EffectiveIdleCompactGraceSec() int {
+	if s == nil || s.IdleCompactGraceSec == 0 {
+		return DefaultSessionIdleCompactGraceSec
+	}
+	if s.IdleCompactGraceSec < 0 {
+		return 0
+	}
+	if s.IdleCompactGraceSec > MaxSessionIdleCompactGraceSec {
+		return MaxSessionIdleCompactGraceSec
+	}
+	return s.IdleCompactGraceSec
 }
 func (s *SessionContextConfig) EffectiveRecentMessages() int {
 	if s == nil || s.RecentMessages == nil {
@@ -1100,6 +1166,18 @@ func (s *SessionContextConfig) Merge(override *SessionContextConfig) *SessionCon
 		out.ClearContextWindow = false
 		if override.AutoCompactThresholdPct > 0 {
 			out.AutoCompactThresholdPct = override.AutoCompactThresholdPct
+		}
+		if mode := strings.TrimSpace(override.CompactionMode); mode != "" {
+			out.CompactionMode = mode
+		}
+		if override.MinCompactGrowthTokens > 0 {
+			out.MinCompactGrowthTokens = override.MinCompactGrowthTokens
+		}
+		if override.SoftCompactThresholdPct > 0 {
+			out.SoftCompactThresholdPct = override.SoftCompactThresholdPct
+		}
+		if override.IdleCompactGraceSec != 0 {
+			out.IdleCompactGraceSec = override.IdleCompactGraceSec
 		}
 		if ts := strings.TrimSpace(override.UpdatedAt); ts != "" {
 			out.UpdatedAt = ts

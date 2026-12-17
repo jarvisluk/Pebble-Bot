@@ -22,8 +22,10 @@ type HistoryHit struct {
 	From      string   `json:"from,omitempty"`
 	To        string   `json:"to,omitempty"`
 	Excerpt   string   `json:"excerpt"`
-	CreatedAt string   `json:"createdAt"`
-	Tools     []string `json:"tools,omitempty"`
+	CreatedAt  string   `json:"createdAt"`
+	Tools      []string `json:"tools,omitempty"`
+	BlockID    string   `json:"blockId,omitempty"`
+	BlockTopic string   `json:"blockTopic,omitempty"`
 }
 type HistorySearchResult struct {
 	Query    string       `json:"query"`

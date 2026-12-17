@@ -1,0 +1,913 @@
+package hub
+
+import (
+	"bot-hub/internal/config"
+	"bot-hub/internal/harness"
+	"bot-hub/internal/state"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+	"unicode/utf8"
+)
+
+type ucFakeTimer struct {
+	mu      sync.Mutex
+	stopped bool
+	cb      func()
+}
+
+func (t *ucFakeTimer) Stop() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.stopped {
+		return false
+	}
+	t.stopped = true
+	return true
+}
+
+func (t *ucFakeTimer) fire() bool {
+	t.mu.Lock()
+	if t.stopped {
+		t.mu.Unlock()
+		return false
+	}
+	cb := t.cb
+	t.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
+	return true
+}
+
+func newUniversalCompactBenchHub(b *testing.B, th harness.Harness, bots []config.BotConfig, sc *config.SessionContextConfig) *Hub {
+	b.Helper()
+	tmp := b.TempDir()
+	for i := range bots {
+		if bots[i].Workspace == "" {
+			bots[i].Workspace = filepath.Join(tmp, "ws-"+bots[i].ID)
+		}
+		if err := os.MkdirAll(bots[i].Workspace, 0o755); err != nil {
+			b.Fatal(err)
+		}
+	}
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = store.Close() })
+	msgStore, err := state.NewMessageStore(filepath.Join(tmp, "messages"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	reg := harness.NewRegistry()
+	reg.Register(th)
+	cfg := &config.HubConfig{
+		SharedDir:      filepath.Join(tmp, "shared"),
+		StateFile:      filepath.Join(tmp, "sessions.json"),
+		MessagesDir:    filepath.Join(tmp, "messages"),
+		SessionContext: sc,
+		Bots:           bots,
+	}
+	return New(cfg, store, msgStore, reg)
+}
+
+type ucBlockingHarness struct {
+	cacheTestHarness
+	onRun func(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error)
+}
+
+func (u *ucBlockingHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+	return u.onRun(ctx, opts)
+}
+
+func TestUniversalCompactEvaluateCompactionGate(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{kind: "agy"}
+	sc := &config.SessionContextConfig{
+		ContextWindowTokens:     200000,
+		SoftCompactThresholdPct: 55, // 110,000
+		AutoCompactThresholdPct: 75, // 150,000
+		MinCompactGrowthTokens:  50000,
+	}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "agy"}}, sc)
+	defer h.Close()
+
+	// 1. Below soft threshold -> none
+	sess := state.SessionRecord{ID: "ses_gate_1", BotID: "coder", LastContextTokens: 80000, LastContextWindowTokens: 200000}
+	g := h.EvaluateCompactionGate("coder", "agy", sess, *sc)
+	tbFailIf(t, g.State != CompactionGateNone || g.SoftCompactTokens != 110000 || g.HardCompactTokens != 150000, "unexpected gate below soft: %+v", g)
+
+	// 2. At soft threshold with >= 50K growth -> soft_nudge
+	sess.LastContextTokens = 115000
+	g = h.EvaluateCompactionGate("coder", "agy", sess, *sc)
+	tbFailIf(t, g.State != CompactionGateSoftNudge || g.GrowthTokens != 115000, "expected soft_nudge, got %+v", g)
+
+	// 3. At hard threshold -> hard_compact
+	sess.LastContextTokens = 155000
+	g = h.EvaluateCompactionGate("coder", "agy", sess, *sc)
+	tbFailIf(t, g.State != CompactionGateHardCompact, "expected hard_compact, got %+v", g)
+
+	// 4. Below MinCompactGrowthTokens after previous compact -> none (even above hard threshold!)
+	lane := h.lanes["coder"]
+	lane.compactMu.Lock()
+	lane.lastCompactSessionID = sess.ID
+	lane.lastCompactHarness = "agy"
+	lane.lastCompactAfterTokens = 120000 // growth = 155000 - 120000 = 35000 < 50000
+	lane.compactMu.Unlock()
+	g = h.EvaluateCompactionGate("coder", "agy", sess, *sc)
+	tbFailIf(t, g.State != CompactionGateNone || g.GrowthTokens != 35000, "expected none when growth < MinCompactGrowthTokens, got %+v", g)
+
+	// 5. Fallback estimation from session messages (chars/4) when LastContextTokens == 0
+	ensured, err := h.store.EnsureActiveSession("coder", "agy", "gemini-3-pro")
+	tbMust(t, err)
+	bigText := strings.Repeat("abcd", 120000) // 480,000 chars -> 120,000 estimated tokens (>= 110K soft, >= 50K growth)
+	_, err = h.store.AppendMessage(state.ChatMessage{BotID: "coder", SessionID: ensured.ID, Turn: 1, Role: "user", From: "user", Text: bigText})
+	tbMust(t, err)
+	estSess := state.SessionRecord{ID: ensured.ID, BotID: "coder", LastContextTokens: 0, LastContextWindowTokens: 200000}
+	g = h.EvaluateCompactionGate("coder", "agy", estSess, *sc)
+	tbFailIf(t, !g.EstimatedFromMessages || g.ContextTokens < 110000 || g.State != CompactionGateSoftNudge, "expected message-based fallback soft_nudge, got %+v", g)
+}
+
+func TestUniversalCompactPebbleRolloverSuppressesNativeAutoCompact(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{
+		kind: "claude",
+		nextSpecs: []cacheTestTurnSpec{
+			{provider: "anthropic", model: "claude-sonnet-4-6", text: "ok", usage: harness.Usage{ContextUsedTokens: 30000, ContextWindowTokens: 200000}},
+		},
+	}
+	sc := &config.SessionContextConfig{
+		CompactionMode:          config.CompactionModePebbleRollover,
+		ContextWindowTokens:     200000,
+		AutoCompactThresholdPct: 75,
+	}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-6"}}, sc)
+	defer h.Close()
+
+	_, err := h.HandleInput(context.Background(), "coder", "hello", SendOptions{Source: "web"})
+	tbMust(t, err)
+
+	calls := th.getCalls()
+	tbFailIf(t, len(calls) != 1, "expected 1 call, got %d", len(calls))
+	tbFailIf(t, calls[0].AutoCompactThresholdPct != 0, "expected AutoCompactThresholdPct suppressed (0) in pebble_rollover, got %d", calls[0].AutoCompactThresholdPct)
+	tbFailIf(t, calls[0].ExtraEnv["DISABLE_AUTO_COMPACT"] != "1", "expected DISABLE_AUTO_COMPACT=1 for claude in pebble_rollover, got %q", calls[0].ExtraEnv["DISABLE_AUTO_COMPACT"])
+	tbFailIf(t, !strings.Contains(calls[0].SystemPromptAppend, "expand_compacted_block") || !strings.Contains(calls[0].SystemPromptAppend, "search_history"), "expected compaction doctrine in SystemPromptAppend, got %q", calls[0].SystemPromptAppend)
+}
+
+func TestUniversalCompactSoftThresholdNudge(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{
+		kind: "claude",
+		nextSpecs: []cacheTestTurnSpec{
+			{provider: "anthropic", model: "claude-sonnet-4-6", text: "turn 1", usage: harness.Usage{ContextUsedTokens: 120000, ContextWindowTokens: 200000}},
+			{provider: "anthropic", model: "claude-sonnet-4-6", text: "turn 2", usage: harness.Usage{ContextUsedTokens: 125000, ContextWindowTokens: 200000}},
+		},
+	}
+	sc := &config.SessionContextConfig{
+		CompactionMode:          config.CompactionModePebbleRollover,
+		ContextWindowTokens:     200000,
+		SoftCompactThresholdPct: 55,
+		AutoCompactThresholdPct: 75,
+		MinCompactGrowthTokens:  50000,
+		IdleCompactGraceSec:     -1, // disable idle timer for this prompt-nudge test
+	}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-6"}}, sc)
+	defer h.Close()
+
+	_, err := h.HandleInput(context.Background(), "coder", "start work", SendOptions{Source: "web"})
+	tbMust(t, err)
+	_, err = h.HandleInput(context.Background(), "coder", "continue work", SendOptions{Source: "web"})
+	tbMust(t, err)
+
+	calls := th.getCalls()
+	tbFailIf(t, len(calls) != 2, "expected 2 calls, got %d", len(calls))
+	tbFailIf(t, strings.Contains(calls[0].Prompt, "checkpoint_session"), "turn 1 should not include soft nudge, got %q", calls[0].Prompt)
+	tbFailIf(t, !strings.Contains(calls[1].Prompt, "checkpoint_session(defer=true"), "turn 2 should include soft-threshold gentle nudge, got %q", calls[1].Prompt)
+	tbFailIf(t, strings.Contains(calls[1].Prompt, "%"), "soft-threshold nudge must not reveal fill percentage, got %q", calls[1].Prompt)
+}
+
+func TestUniversalCompactIdleGraceTimerFiresAndCancelsOnUserTurn(t *testing.T) {
+	t.Parallel()
+
+	t.Run("fires_when_idle_and_compacts_silently", func(t *testing.T) {
+		t.Parallel()
+		compactJSON := `<pebble_compact_summary>
+{"topic":"Auth refactor","summary":"Refactored JWT middleware and updated handlers.","key_files":["internal/auth/jwt.go"],"open_tasks":["add refresh token test"]}
+</pebble_compact_summary>`
+		th := &cacheTestHarness{
+			kind: "agy",
+			nextSpecs: []cacheTestTurnSpec{
+				{provider: "antigravity", model: "gemini-3-pro", text: "Refactored JWT middleware.", usage: harness.Usage{ContextUsedTokens: 120000, ContextWindowTokens: 200000}},
+				{provider: "antigravity", model: "gemini-3-pro", text: compactJSON, usage: harness.Usage{ContextUsedTokens: 120500, ContextWindowTokens: 200000}},
+			},
+		}
+		sc := &config.SessionContextConfig{
+			ContextWindowTokens:     200000,
+			SoftCompactThresholdPct: 55,
+			AutoCompactThresholdPct: 75,
+			MinCompactGrowthTokens:  50000,
+			IdleCompactGraceSec:     20,
+		}
+		h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "agy", Model: "gemini-3-pro"}}, sc)
+		defer h.Close()
+
+		timerArmedCh := make(chan *ucFakeTimer, 4)
+		h.setAfterFunc(func(_ time.Duration, cb func()) hubTimer {
+			ft := &ucFakeTimer{cb: cb}
+			timerArmedCh <- ft
+			return ft
+		})
+
+		res, err := h.HandleInput(context.Background(), "coder", "refactor auth", SendOptions{Source: "web"})
+		tbMust(t, err)
+		tbFailIf(t, res.Text != "Refactored JWT middleware.", "unexpected reply: %q", res.Text)
+
+		var ft *ucFakeTimer
+		select {
+		case ft = <-timerArmedCh:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for idle grace timer to arm")
+		}
+
+		// Wait until lane is idle before firing timer.
+		waitForCondition(t, 3*time.Second, func() bool {
+			sts, _ := h.Status("coder")
+			return len(sts) == 1 && !sts[0].Busy && !sts[0].Compacting && sts[0].Queued == 0
+		}, "lane idle before firing idle grace timer")
+
+		tbFailIf(t, !ft.fire(), "expected fake timer to fire")
+
+		waitForCondition(t, 5*time.Second, func() bool {
+			if len(th.getCalls()) < 2 {
+				return false
+			}
+			blocks, _ := h.ListCompactionBlocks("coder", "coder", true, 10)
+			if len(blocks) != 1 {
+				return false
+			}
+			sts, _ := h.Status("coder")
+			return len(sts) == 1 && !sts[0].Busy && !sts[0].Compacting && sts[0].Queued == 0
+		}, "idle grace pebble_compact completion")
+
+		blocks, err := h.ListCompactionBlocks("coder", "coder", true, 10)
+		tbMust(t, err)
+		tbFailIf(t, len(blocks) != 1 || blocks[0].Topic != "Auth refactor" || blocks[0].Tier != 1, "unexpected block: %+v", blocks)
+		tbFailIf(t, len(blocks[0].KeyFiles) != 1 || blocks[0].KeyFiles[0] != "internal/auth/jwt.go", "unexpected key files: %+v", blocks[0].KeyFiles)
+
+		prev, hasPrev := h.store.LatestArchivedSession("coder")
+		tbFailIf(t, !hasPrev || prev.Status != "compacted", "expected archived session with status='compacted', got hasPrev=%v prev=%+v", hasPrev, prev)
+
+		msgs, err := h.Messages("coder", 50)
+		tbMust(t, err)
+		var userCount, dividerCount int
+		for _, m := range msgs {
+			if m.Role == "user" {
+				userCount++
+				tbFailIf(t, strings.Contains(m.Text, "pebble_compact_summary"), "synthetic compaction prompt must never be persisted as role:user")
+			}
+			if m.Role == "context_rotation" {
+				dividerCount++
+				tbFailIf(t, m.Rotation == nil || m.Rotation.Reason != "pebble_compact", "unexpected divider rotation: %+v", m.Rotation)
+			}
+		}
+		tbFailIf(t, userCount != 1 || dividerCount != 1, "expected 1 user msg and 1 divider, got user=%d divider=%d", userCount, dividerCount)
+	})
+
+	t.Run("cancels_immediately_on_new_user_turn", func(t *testing.T) {
+		t.Parallel()
+		th := &cacheTestHarness{
+			kind: "agy",
+			nextSpecs: []cacheTestTurnSpec{
+				{provider: "antigravity", model: "gemini-3-pro", text: "turn 1", usage: harness.Usage{ContextUsedTokens: 120000, ContextWindowTokens: 200000}},
+				{provider: "antigravity", model: "gemini-3-pro", text: "turn 2", usage: harness.Usage{ContextUsedTokens: 122000, ContextWindowTokens: 200000}},
+			},
+		}
+		sc := &config.SessionContextConfig{
+			ContextWindowTokens:     200000,
+			SoftCompactThresholdPct: 55,
+			AutoCompactThresholdPct: 75,
+			MinCompactGrowthTokens:  50000,
+			IdleCompactGraceSec:     20,
+		}
+		h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "agy", Model: "gemini-3-pro"}}, sc)
+		defer h.Close()
+
+		timerArmedCh := make(chan *ucFakeTimer, 4)
+		h.setAfterFunc(func(_ time.Duration, cb func()) hubTimer {
+			ft := &ucFakeTimer{cb: cb}
+			timerArmedCh <- ft
+			return ft
+		})
+
+		_, err := h.HandleInput(context.Background(), "coder", "turn 1", SendOptions{Source: "web"})
+		tbMust(t, err)
+
+		var ft1 *ucFakeTimer
+		select {
+		case ft1 = <-timerArmedCh:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for turn 1 idle timer")
+		}
+
+		// New user turn enters enqueueOrSteerBot -> cancels ft1 immediately!
+		_, err = h.HandleInput(context.Background(), "coder", "turn 2", SendOptions{Source: "web"})
+		tbMust(t, err)
+
+		tbFailIf(t, ft1.fire(), "expected first idle timer to be cancelled by turn 2")
+		blocks, err := h.ListCompactionBlocks("coder", "coder", true, 10)
+		tbMust(t, err)
+		tbFailIf(t, len(blocks) != 0, "cancelled idle timer must not create compaction block, got %+v", blocks)
+	})
+}
+
+func TestUniversalCompactHardThresholdImmediateAndOverflowFallback(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{
+		kind: "claude",
+		nextSpecs: []cacheTestTurnSpec{
+			{provider: "anthropic", model: "claude-sonnet-4-6", text: "heavy work done", usage: harness.Usage{ContextUsedTokens: 160000, ContextWindowTokens: 200000}},
+			{err: errors.New("API error: context_length_exceeded: prompt is too long")},
+		},
+	}
+	sc := &config.SessionContextConfig{
+		CompactionMode:          config.CompactionModePebbleRollover,
+		ContextWindowTokens:     200000,
+		SoftCompactThresholdPct: 55,
+		AutoCompactThresholdPct: 75,
+		MinCompactGrowthTokens:  50000,
+	}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude", Model: "claude-sonnet-4-6"}}, sc)
+	defer h.Close()
+
+	_, err := h.HandleInput(context.Background(), "coder", "run big migration", SendOptions{Source: "web"})
+	tbMust(t, err)
+
+	waitForCondition(t, 5*time.Second, func() bool {
+		blocks, _ := h.ListCompactionBlocks("coder", "coder", true, 10)
+		if len(blocks) != 1 {
+			return false
+		}
+		sts, _ := h.Status("coder")
+		return len(sts) == 1 && !sts[0].Busy && !sts[0].Compacting && sts[0].Queued == 0
+	}, "hard_compact overflow deterministic fallback completion")
+
+	blocks, err := h.ListCompactionBlocks("coder", "coder", true, 10)
+	tbMust(t, err)
+	tbFailIf(t, len(blocks) != 1 || !strings.Contains(blocks[0].Summary, "Deterministic compaction summary"), "expected deterministic fallback block, got %+v", blocks)
+	prev, hasPrev := h.store.LatestArchivedSession("coder")
+	tbFailIf(t, !hasPrev || prev.Status != "compacted", "expected compacted archived session, got %+v", prev)
+}
+
+func TestUniversalCompactSlashCompactInterception(t *testing.T) {
+	t.Parallel()
+	compactReply := `<pebble_compact_summary>{"topic":"ACP compact","summary":"Intercepted slash compact on dsh.","key_files":["main.go"],"open_tasks":[]}</pebble_compact_summary>`
+	th := &cacheTestHarness{
+		kind:      "dsh",
+		noCompact: true,
+		nextSpecs: []cacheTestTurnSpec{
+			{text: "first turn on dsh", usage: harness.Usage{ContextUsedTokens: 20000, ContextWindowTokens: 200000}},
+			{text: compactReply, usage: harness.Usage{ContextUsedTokens: 21000, ContextWindowTokens: 200000}},
+		},
+	}
+	sc := &config.SessionContextConfig{ContextWindowTokens: 200000}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "dsh"}}, sc)
+	defer h.Close()
+
+	_, err := h.HandleInput(context.Background(), "coder", "inspect repo", SendOptions{Source: "web"})
+	tbMust(t, err)
+
+	res, err := h.HandleInput(context.Background(), "coder", "/compact focus on main.go", SendOptions{Source: "web"})
+	tbMust(t, err)
+	tbFailIf(t, !strings.Contains(res.Text, "Session compacted into block"), "expected intercepted compact reply, got %q", res.Text)
+
+	calls := th.getCalls()
+	tbFailIf(t, len(calls) != 2, "expected 2 calls, got %d", len(calls))
+	tbFailIf(t, !strings.Contains(calls[1].Prompt, "<pebble_compact_summary>") || !strings.Contains(calls[1].Prompt, "focus on main.go"), "expected synthetic compaction prompt with focus, got %q", calls[1].Prompt)
+
+	blocks, err := h.ListCompactionBlocks("coder", "coder", true, 10)
+	tbMust(t, err)
+	tbFailIf(t, len(blocks) != 1 || blocks[0].Topic != "ACP compact", "unexpected blocks: %+v", blocks)
+}
+
+func TestUniversalCompactRehydrationAndT1ToT2Distillation(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{
+		kind: "claude",
+		nextSpecs: []cacheTestTurnSpec{
+			{text: "rehydrated turn reply", usage: harness.Usage{ContextUsedTokens: 5000, ContextWindowTokens: 200000}},
+		},
+	}
+	sc := &config.SessionContextConfig{ContextWindowTokens: 200000}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude"}}, sc)
+	defer h.Close()
+
+	// Create 6 T1 blocks via CheckpointSession -> triggers T1->T2 distillation (oldest 3 folded into 1 T2).
+	for i := 1; i <= 6; i++ {
+		sess, err := h.store.EnsureActiveSession("coder", "claude", "claude-sonnet-4-6")
+		tbMust(t, err)
+		_, err = h.store.AppendMessage(state.ChatMessage{
+			BotID: "coder", SessionID: sess.ID, Turn: 1, Role: "user", From: "user",
+			Text: fmt.Sprintf("milestone %d request", i),
+		})
+		tbMust(t, err)
+		_, err = h.CheckpointSession("coder", "coder", CheckpointSessionInput{
+			Topic:     fmt.Sprintf("Milestone %d", i),
+			Summary:   fmt.Sprintf("Completed milestone %d cleanly.", i),
+			KeyFiles:  []string{fmt.Sprintf("pkg/m%d.go", i)},
+			OpenTasks: []string{fmt.Sprintf("verify m%d", i)},
+			Defer:     false,
+		})
+		tbMust(t, err)
+	}
+
+	active, err := h.ListCompactionBlocks("coder", "coder", true, 20)
+	tbMust(t, err)
+	var t1Count, t2Count int
+	var t2Block state.CompactionBlock
+	for _, b := range active {
+		if b.Tier == 1 {
+			t1Count++
+		} else if b.Tier == 2 {
+			t2Count++
+			t2Block = b
+		}
+	}
+	tbFailIf(t, t2Count != 1 || t1Count != 3 || len(t2Block.ChildBlockIDs) != 3, "expected 1 T2 (3 children) + 3 T1 active blocks, got t2=%d t1=%d children=%v", t2Count, t1Count, t2Block.ChildBlockIDs)
+
+	// Next normal turn on fresh session should re-hydrate active <pebble_compacted_block> tags + recent seed.
+	_, err = h.HandleInput(context.Background(), "coder", "what is next?", SendOptions{Source: "web"})
+	tbMust(t, err)
+	calls := th.getCalls()
+	tbFailIf(t, len(calls) != 1, "expected 1 harness call, got %d", len(calls))
+	p := calls[0].Prompt
+	tbFailIf(t, !strings.Contains(p, `<pebble_compacted_block id="`+t2Block.ID+`" tier="2"`), "expected T2 block rehydrated in prompt, got:\n%s", p)
+	tbFailIf(t, !strings.Contains(p, `expand_compacted_block(blockId="...")`), "expected expansion hint in prompt, got:\n%s", p)
+	tbFailIf(t, !strings.Contains(p, "milestone 6 request"), "expected allowRecentSeed for status='compacted', got:\n%s", p)
+
+	// Verify FormatCompactedBlocks enforces 8000 rune cap.
+	var hugeBlocks []state.CompactionBlock
+	for i := 0; i < 10; i++ {
+		hugeBlocks = append(hugeBlocks, state.CompactionBlock{
+			ID:        fmt.Sprintf("cmp_big_%d", i),
+			SessionID: fmt.Sprintf("ses_%d", i),
+			Tier:      1,
+			Topic:     fmt.Sprintf("Big %d", i),
+			Summary:   strings.Repeat("x", 2000),
+			CreatedAt: fmt.Sprintf("2026-01-01 00:00:%02d", i),
+		})
+	}
+	formatted := FormatCompactedBlocks(hugeBlocks, 8000)
+	tbFailIf(t, utf8.RuneCountInString(formatted) > 8000, "formatted compacted blocks exceeded 8000 runes: %d", utf8.RuneCountInString(formatted))
+}
+
+func TestUniversalCompactCheckpointSessionDeferAndPrivacy(t *testing.T) {
+	t.Parallel()
+	turnStarted := make(chan struct{})
+	releaseTurn := make(chan struct{})
+	th := &ucBlockingHarness{
+		cacheTestHarness: cacheTestHarness{kind: "claude"},
+		onRun: func(_ context.Context, _ harness.RunOptions) (*harness.TurnResult, error) {
+			close(turnStarted)
+			<-releaseTurn
+			return &harness.TurnResult{BotID: "coder", SessionID: "rt_1", Text: "done with task"}, nil
+		},
+	}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{
+		{ID: "coder", Name: "Coder", Harness: "claude", PrivateSessions: true},
+		{ID: "other", Name: "Other", Harness: "claude"},
+	}, nil)
+	defer h.Close()
+
+	// Cross-bot private access must be denied.
+	_, err := h.CheckpointSession("other", "coder", CheckpointSessionInput{Topic: "x", Summary: "y"})
+	tbFailIf(t, !errors.Is(err, ErrForbidden), "expected ErrForbidden for private bot checkpoint, got %v", err)
+
+	doneCh := make(chan error, 1)
+	go func() {
+		_, runErr := h.HandleInput(context.Background(), "coder", "long running turn", SendOptions{Source: "web"})
+		doneCh <- runErr
+	}()
+
+	select {
+	case <-turnStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for turn to start")
+	}
+
+	// Deferred checkpoint while lane is busy.
+	cpRes, err := h.CheckpointSession("coder", "coder", CheckpointSessionInput{
+		Topic:   "Deferred milestone",
+		Summary: "Checkpointed mid-turn.",
+		Defer:   true,
+	})
+	tbMust(t, err)
+	tbFailIf(t, !cpRes.Deferred || cpRes.Rotated || cpRes.Block.ID == "", "expected deferred=true rotated=false, got %+v", cpRes)
+
+	close(releaseTurn)
+	select {
+	case runErr := <-doneCh:
+		tbMust(t, runErr)
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for turn to complete")
+	}
+
+	prev, hasPrev := h.store.LatestArchivedSession("coder")
+	tbFailIf(t, !hasPrev || prev.Status != "compacted", "expected deferred checkpoint to archive with status='compacted', got hasPrev=%v prev=%+v", hasPrev, prev)
+}
+
+func TestUniversalCompactExpandCompactedBlockSecurityAndModes(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{kind: "claude"}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{
+		{ID: "coder", Name: "Coder", Harness: "claude", PrivateSessions: true},
+		{ID: "other", Name: "Other", Harness: "claude"},
+	}, nil)
+	defer h.Close()
+
+	sess, err := h.store.EnsureActiveSession("coder", "claude", "claude-sonnet-4-6")
+	tbMust(t, err)
+	m1, err := h.store.AppendMessage(state.ChatMessage{BotID: "coder", SessionID: sess.ID, Turn: 1, Role: "user", From: "user", Text: "line 1\nline 2"})
+	tbMust(t, err)
+	m2, err := h.store.AppendMessage(state.ChatMessage{BotID: "coder", SessionID: sess.ID, Turn: 1, Role: "assistant", From: "bot:coder", Text: strings.Repeat("Z", 500)})
+	tbMust(t, err)
+
+	cpRes, err := h.CheckpointSession("coder", "coder", CheckpointSessionInput{
+		Topic:   "Expand test",
+		Summary: "Testing file and inline expansion.",
+		Defer:   false,
+	})
+	tbMust(t, err)
+	blockID := cpRes.Block.ID
+
+	// Path traversal / invalid blockID rejections.
+	for _, badID := range []string{"", "../secret", "a/b", `a\b`, "cmp..1"} {
+		_, err := h.ExpandCompactedBlock("coder", "coder", badID, "file", 0, 0, 0)
+		tbFailIf(t, err == nil, "expected error for invalid blockID %q", badID)
+	}
+
+	// Ownership & privacy rejections.
+	_, err = h.ExpandCompactedBlock("other", "other", blockID, "file", 0, 0, 0)
+	tbFailIf(t, !errors.Is(err, ErrForbidden), "expected ErrForbidden for wrong targetBotID, got %v", err)
+	_, err = h.ExpandCompactedBlock("other", "coder", blockID, "file", 0, 0, 0)
+	tbFailIf(t, !errors.Is(err, ErrForbidden), "expected ErrForbidden for private bot, got %v", err)
+
+	// Default mode="file": atomic write + exact 1-based LineIndex.
+	fileRes, err := h.ExpandCompactedBlock("coder", "coder", blockID, "", 0, 0, 0)
+	tbMust(t, err)
+	tbFailIf(t, fileRes.Mode != "file" || fileRes.TotalMessages != 2 || fileRes.ReturnedMessages != 2 || len(fileRes.LineIndex) != 2, "unexpected file expand result: %+v", fileRes)
+	bot, _ := h.GetBot("coder")
+	expectedDir := filepath.Join(bot.Workspace, ".pebble", "expanded")
+	tbFailIf(t, !strings.HasPrefix(fileRes.FilePath, expectedDir) && !strings.Contains(fileRes.FilePath, filepath.Join(".pebble", "expanded", blockID+".md")), "unexpected expanded path: %q", fileRes.FilePath)
+
+	rawBytes, err := os.ReadFile(fileRes.FilePath)
+	tbMust(t, err)
+	lines := strings.Split(string(rawBytes), "\n")
+	// Verify LineIndex[0] covers m1 and LineIndex[1] covers m2 accurately (1-based).
+	idx0, idx1 := fileRes.LineIndex[0], fileRes.LineIndex[1]
+	tbFailIf(t, idx0.MessageID != m1.ID || idx1.MessageID != m2.ID, "unexpected message IDs in LineIndex: %+v", fileRes.LineIndex)
+	tbFailIf(t, !strings.Contains(lines[idx0.StartLine-1], m1.ID) || lines[idx0.EndLine-1] != "line 2", "LineIndex[0] mismatch: %+v lines=%q", idx0, lines[idx0.StartLine-1:idx0.EndLine])
+	tbFailIf(t, !strings.Contains(lines[idx1.StartLine-1], m2.ID) || lines[idx1.EndLine-1] != strings.Repeat("Z", 500), "LineIndex[1] mismatch: %+v", idx1)
+
+	// Mode="inline" with maxChars cap.
+	inlineRes, err := h.ExpandCompactedBlock("coder", "coder", blockID, "inline", 0, 0, 100)
+	tbMust(t, err)
+	tbFailIf(t, inlineRes.Mode != "inline" || !inlineRes.Truncated || len(inlineRes.Messages) != 1, "expected truncated 1-message inline result, got %+v", inlineRes)
+
+	// Warm cache hit returns identical metadata, and privacy/ownership checks remain enforced after warming.
+	cachedRes, err := h.ExpandCompactedBlock("coder", "coder", blockID, "file", 0, 0, 0)
+	tbMust(t, err)
+	tbFailIf(t, cachedRes.FilePath != fileRes.FilePath || cachedRes.TotalMessages != 2 || cachedRes.ReturnedMessages != 2 || len(cachedRes.LineIndex) != 2, "unexpected cached expand result: %+v", cachedRes)
+	_, err = h.ExpandCompactedBlock("other", "coder", blockID, "file", 0, 0, 0)
+	tbFailIf(t, !errors.Is(err, ErrForbidden), "expected ErrForbidden on warm cache for private bot, got %v", err)
+
+	// Paginated file mode bypasses full-block cache and returns exact slice.
+	pagedRes, err := h.ExpandCompactedBlock("coder", "coder", blockID, "file", 1, 1, 0)
+	tbMust(t, err)
+	tbFailIf(t, pagedRes.TotalMessages != 2 || pagedRes.ReturnedMessages != 1 || len(pagedRes.LineIndex) != 1 || pagedRes.LineIndex[0].MessageID != m2.ID, "unexpected paginated file expand result: %+v", pagedRes)
+
+	// Deleting materialized file forces clean re-materialization on next full-block call.
+	tbMust(t, os.Remove(fileRes.FilePath))
+	rebuiltRes, err := h.ExpandCompactedBlock("coder", "coder", blockID, "file", 0, 0, 0)
+	tbMust(t, err)
+	tbFailIf(t, rebuiltRes.TotalMessages != 2 || rebuiltRes.ReturnedMessages != 2 || len(rebuiltRes.LineIndex) != 2, "unexpected rebuilt expand result: %+v", rebuiltRes)
+	_, err = os.Stat(rebuiltRes.FilePath)
+	tbMust(t, err)
+}
+
+func TestUniversalCompactSearchHistoryAnnotationAndFusion(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{kind: "claude"}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude"}}, nil)
+	defer h.Close()
+
+	sess, err := h.store.EnsureActiveSession("coder", "claude", "claude-sonnet-4-6")
+	tbMust(t, err)
+	_, err = h.store.AppendMessage(state.ChatMessage{
+		BotID: "coder", SessionID: sess.ID, Turn: 1, Role: "user", From: "user",
+		Text: "Fix panic in parseTokenHeader when bearer prefix is missing",
+	})
+	tbMust(t, err)
+	cpRes, err := h.CheckpointSession("coder", "coder", CheckpointSessionInput{
+		Topic:   "JWT Authentication Hardening",
+		Summary: "Resolved nil-pointer panic and tightened OAuth2 audience validation.",
+		Defer:   false,
+	})
+	tbMust(t, err)
+
+	// 1. Verbatim code search hits raw message AND annotates BlockID + BlockTopic.
+	res1, err := h.SearchHistory("coder", state.HistorySearchOptions{Query: "parseTokenHeader", Limit: 10})
+	tbMust(t, err)
+	tbFailIf(t, len(res1.Hits) != 1 || res1.Hits[0].BlockID != cpRes.Block.ID || res1.Hits[0].BlockTopic != "JWT Authentication Hardening", "expected annotated message hit, got %+v", res1.Hits)
+
+	// 2. Abstract topic search only matches CompactionBlock summary -> fused compaction_block hit.
+	res2, err := h.SearchHistory("coder", state.HistorySearchOptions{Query: "OAuth2 audience validation", Limit: 10})
+	tbMust(t, err)
+	tbFailIf(t, len(res2.Hits) != 1 || res2.Hits[0].Role != "compaction_block" || res2.Hits[0].BlockID != cpRes.Block.ID, "expected fused compaction_block hit, got %+v", res2.Hits)
+}
+
+func TestUniversalCompactGetContextStatus(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{kind: "agy"}
+	sc := &config.SessionContextConfig{
+		CompactionMode:          config.CompactionModePebbleRollover,
+		ContextWindowTokens:     200000,
+		SoftCompactThresholdPct: 55,
+		AutoCompactThresholdPct: 75,
+		MinCompactGrowthTokens:  50000,
+	}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "agy"}}, sc)
+	defer h.Close()
+
+	sess, err := h.store.EnsureActiveSession("coder", "agy", "gemini-3-pro")
+	tbMust(t, err)
+	_, err = h.store.CommitTurnOutcome(state.TurnOutcomeCommit{
+		BotID:     "coder",
+		SessionID: sess.ID,
+		TurnUpdate: &state.TurnRecordUpdate{
+			ContextTokens:       120000,
+			ContextWindowTokens: 200000,
+			IncrementTurn:       true,
+		},
+	})
+	tbMust(t, err)
+
+	st, err := h.GetContextStatus("coder", "coder")
+	tbMust(t, err)
+	tbFailIf(t, st.BotID != "coder" || st.CompactionMode != config.CompactionModePebbleRollover || st.ContextTokens != 120000 || st.GateState != CompactionGateSoftNudge || st.SoftThresholdTokens != 110000 || st.HardThresholdTokens != 150000, "unexpected context status: %+v", st)
+}
+
+func TestUniversalCompactFormatBlocksCacheCollisionsAndOrder(t *testing.T) {
+	t.Parallel()
+
+	// (a) Identical ID & same-length different Summary, KeyFiles, and OpenTasks must NOT collide.
+	base := state.CompactionBlock{
+		ID:        "cmp_same_len_collision",
+		SessionID: "ses_1",
+		Tier:      1,
+		Topic:     "Cache safety",
+		Summary:   "Alpha summary text 1111",
+		KeyFiles:  []string{"internal/hub/aaa.go"},
+		OpenTasks: []string{"task-111"},
+		MsgCount:  5,
+		CreatedAt: "2026-01-01 00:00:01",
+	}
+	diffSummary := base
+	diffSummary.Summary = "Bravo summary text 2222" // exact same length
+
+	diffKeyFiles := base
+	diffKeyFiles.KeyFiles = []string{"internal/hub/bbb.go"} // exact same length
+
+	diffOpenTasks := base
+	diffOpenTasks.OpenTasks = []string{"task-222"} // exact same length
+
+	outBase := FormatCompactedBlocks([]state.CompactionBlock{base}, 4000)
+	outSummary := FormatCompactedBlocks([]state.CompactionBlock{diffSummary}, 4000)
+	outKeyFiles := FormatCompactedBlocks([]state.CompactionBlock{diffKeyFiles}, 4000)
+	outOpenTasks := FormatCompactedBlocks([]state.CompactionBlock{diffOpenTasks}, 4000)
+
+	tbFailIf(t, !strings.Contains(outBase, "Alpha summary text 1111"), "expected base summary, got:\n%s", outBase)
+	tbFailIf(t, !strings.Contains(outSummary, "Bravo summary text 2222") || outSummary == outBase, "same-length summary collided in cache:\n%s", outSummary)
+	tbFailIf(t, !strings.Contains(outKeyFiles, "internal/hub/bbb.go") || outKeyFiles == outBase, "same-length keyFiles collided in cache:\n%s", outKeyFiles)
+	tbFailIf(t, !strings.Contains(outOpenTasks, "task-222") || outOpenTasks == outBase, "same-length openTasks collided in cache:\n%s", outOpenTasks)
+
+	// (b) Identical block IDs/content with swapped CreatedAt order must emit in the updated chronological order.
+	blkA1 := state.CompactionBlock{
+		ID:        "cmp_order_a",
+		SessionID: "ses_a",
+		Tier:      1,
+		Topic:     "First topic",
+		Summary:   "Summary A",
+		MsgCount:  3,
+		CreatedAt: "2026-01-01 00:00:01",
+	}
+	blkB1 := state.CompactionBlock{
+		ID:        "cmp_order_b",
+		SessionID: "ses_b",
+		Tier:      1,
+		Topic:     "Second topic",
+		Summary:   "Summary B",
+		MsgCount:  4,
+		CreatedAt: "2026-01-01 00:00:02",
+	}
+	outOrder1 := FormatCompactedBlocks([]state.CompactionBlock{blkA1, blkB1}, 4000)
+	idxA1 := strings.Index(outOrder1, `id="cmp_order_a"`)
+	idxB1 := strings.Index(outOrder1, `id="cmp_order_b"`)
+	tbFailIf(t, idxA1 < 0 || idxB1 < 0 || idxA1 >= idxB1, "expected cmp_order_a before cmp_order_b when A is older, got:\n%s", outOrder1)
+
+	// Swap CreatedAt timestamps while keeping slice positions identical.
+	blkA2 := blkA1
+	blkB2 := blkB1
+	blkA2.CreatedAt = "2026-01-01 00:00:02"
+	blkB2.CreatedAt = "2026-01-01 00:00:01"
+	outOrder2 := FormatCompactedBlocks([]state.CompactionBlock{blkA2, blkB2}, 4000)
+	idxA2 := strings.Index(outOrder2, `id="cmp_order_a"`)
+	idxB2 := strings.Index(outOrder2, `id="cmp_order_b"`)
+	tbFailIf(t, idxA2 < 0 || idxB2 < 0 || idxB2 >= idxA2, "expected cmp_order_b before cmp_order_a after CreatedAt swap, got:\n%s", outOrder2)
+}
+
+func TestUniversalCompactExpandBlockFileCacheMtimeAndPartialSlice(t *testing.T) {
+	t.Parallel()
+	th := &cacheTestHarness{kind: "claude"}
+	h, _, _ := newCacheTestHub(t, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude"}}, nil)
+	defer h.Close()
+
+	sess, err := h.store.EnsureActiveSession("coder", "claude", "claude-sonnet-4-6")
+	tbMust(t, err)
+	for i := 1; i <= 5; i++ {
+		_, err = h.store.AppendMessage(state.ChatMessage{
+			BotID: "coder", SessionID: sess.ID, Turn: i, Role: "user", From: "user",
+			Text: fmt.Sprintf("verbatim message number %d", i),
+		})
+		tbMust(t, err)
+	}
+	cpRes, err := h.CheckpointSession("coder", "coder", CheckpointSessionInput{
+		Topic: "Expand cache test", Summary: "Testing mtime and partial slices.", Defer: false,
+	})
+	tbMust(t, err)
+
+	// 1. Materialize full block and verify cached path.
+	fullRes, err := h.ExpandCompactedBlock("coder", "coder", cpRes.Block.ID, "file", 0, 0, 0)
+	tbMust(t, err)
+	tbFailIf(t, fullRes.ReturnedMessages != 5 || filepath.Base(fullRes.FilePath) != cpRes.Block.ID+".md", "unexpected full expand result: %+v", fullRes)
+	origBytes, err := os.ReadFile(fullRes.FilePath)
+	tbMust(t, err)
+
+	// (a) Same-size in-place modification with different mtime must invalidate cache and re-materialize.
+	tampered := append([]byte(nil), origBytes...)
+	copy(tampered, []byte("TAMPERED"))
+	tbFailIf(t, len(tampered) != len(origBytes), "expected identical length")
+	tbMust(t, os.WriteFile(fullRes.FilePath, tampered, 0o644))
+	future := time.Now().Add(5 * time.Second)
+	tbMust(t, os.Chtimes(fullRes.FilePath, future, future))
+
+	reRes, err := h.ExpandCompactedBlock("coder", "coder", cpRes.Block.ID, "file", 0, 0, 0)
+	tbMust(t, err)
+	rematBytes, err := os.ReadFile(reRes.FilePath)
+	tbMust(t, err)
+	tbFailIf(t, string(rematBytes) != string(origBytes), "expected mtime change to invalidate cache and re-materialize original content")
+
+	// (b) Partial mode="file" writes <blockID>_o<offset>_l<limit>.md without corrupting full <blockID>.md.
+	partialRes, err := h.ExpandCompactedBlock("coder", "coder", cpRes.Block.ID, "file", 1, 2, 0)
+	tbMust(t, err)
+	wantPartialName := fmt.Sprintf("%s_o1_l2.md", cpRes.Block.ID)
+	tbFailIf(t, filepath.Base(partialRes.FilePath) != wantPartialName || partialRes.ReturnedMessages != 2, "unexpected partial expand result: %+v", partialRes)
+	partialBytes, err := os.ReadFile(partialRes.FilePath)
+	tbMust(t, err)
+	tbFailIf(t, !strings.Contains(string(partialBytes), "verbatim message number 2") || !strings.Contains(string(partialBytes), "verbatim message number 3") || strings.Contains(string(partialBytes), "verbatim message number 1"), "unexpected partial file content:\n%s", string(partialBytes))
+
+	fullBytesAfter, err := os.ReadFile(fullRes.FilePath)
+	tbMust(t, err)
+	tbFailIf(t, string(fullBytesAfter) != string(origBytes), "partial expansion must not overwrite or corrupt full block file")
+}
+
+func BenchmarkEvaluateCompactionGate(b *testing.B) {
+	th := &cacheTestHarness{kind: "agy"}
+	sc := &config.SessionContextConfig{ContextWindowTokens: 200000, SoftCompactThresholdPct: 55, AutoCompactThresholdPct: 75, MinCompactGrowthTokens: 50000}
+	h := newUniversalCompactBenchHub(b, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "agy"}}, sc)
+	defer h.Close()
+	sess := state.SessionRecord{ID: "ses_bench", BotID: "coder", LastContextTokens: 125000, LastContextWindowTokens: 200000}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = h.EvaluateCompactionGate("coder", "agy", sess, *sc)
+	}
+}
+
+func BenchmarkFormatCompactedBlocks(b *testing.B) {
+	blocks := make([]state.CompactionBlock, 8)
+	for i := range blocks {
+		blocks[i] = state.CompactionBlock{
+			ID:        fmt.Sprintf("cmp_bench_%d", i),
+			SessionID: fmt.Sprintf("ses_bench_%d", i),
+			Tier:      1,
+			Topic:     fmt.Sprintf("Bench topic %d", i),
+			Summary:   strings.Repeat("Summary sentence with file path internal/hub/turn.go. ", 12),
+			KeyFiles:  []string{"internal/hub/turn.go", "internal/hub/universal_compact.go"},
+			OpenTasks: []string{"finish benchmark"},
+			MsgCount:  24,
+			CreatedAt: fmt.Sprintf("2026-01-01 00:00:%02d", i),
+		}
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = FormatCompactedBlocks(blocks, maxCompactedBlocksPromptRunes)
+	}
+}
+
+func BenchmarkExpandCompactedBlockFile(b *testing.B) {
+	th := &cacheTestHarness{kind: "claude"}
+	h := newUniversalCompactBenchHub(b, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude"}}, nil)
+	defer h.Close()
+
+	sess, err := h.store.EnsureActiveSession("coder", "claude", "claude-sonnet-4-6")
+	if err != nil {
+		b.Fatal(err)
+	}
+	for i := 0; i < 20; i++ {
+		if _, err := h.store.AppendMessage(state.ChatMessage{
+			BotID: "coder", SessionID: sess.ID, Turn: i + 1, Role: "user", From: "user",
+			Text: fmt.Sprintf("message %d content with details", i),
+		}); err != nil {
+			b.Fatal(err)
+		}
+	}
+	cpRes, err := h.CheckpointSession("coder", "coder", CheckpointSessionInput{
+		Topic: "Bench expand", Summary: "Summary", Defer: false,
+	})
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := h.ExpandCompactedBlock("coder", "coder", cpRes.Block.ID, "file", 0, 0, 0); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkSearchHistoryWithBlocks(b *testing.B) {
+	th := &cacheTestHarness{kind: "claude"}
+	h := newUniversalCompactBenchHub(b, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "claude"}}, nil)
+	defer h.Close()
+
+	for i := 0; i < 5; i++ {
+		sess, err := h.store.EnsureActiveSession("coder", "claude", "claude-sonnet-4-6")
+		if err != nil {
+			b.Fatal(err)
+		}
+		if _, err := h.store.AppendMessage(state.ChatMessage{
+			BotID: "coder", SessionID: sess.ID, Turn: 1, Role: "user", From: "user",
+			Text: fmt.Sprintf("investigate cacheWindowLookup_%d latency spike", i),
+		}); err != nil {
+			b.Fatal(err)
+		}
+		if _, err := h.CheckpointSession("coder", "coder", CheckpointSessionInput{
+			Topic: fmt.Sprintf("Latency topic %d", i), Summary: "Investigated lookup latency.", Defer: false,
+		}); err != nil {
+			b.Fatal(err)
+		}
+	}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := h.SearchHistory("coder", state.HistorySearchOptions{Query: "cacheWindowLookup", Limit: 10}); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkGetContextStatus(b *testing.B) {
+	th := &cacheTestHarness{kind: "agy"}
+	sc := &config.SessionContextConfig{ContextWindowTokens: 200000, SoftCompactThresholdPct: 55, AutoCompactThresholdPct: 75}
+	h := newUniversalCompactBenchHub(b, th, []config.BotConfig{{ID: "coder", Name: "Coder", Harness: "agy"}}, sc)
+	defer h.Close()
+
+	sess, err := h.store.EnsureActiveSession("coder", "agy", "gemini-3-pro")
+	if err != nil {
+		b.Fatal(err)
+	}
+	_, _ = h.store.CommitTurnOutcome(state.TurnOutcomeCommit{
+		BotID:     "coder",
+		SessionID: sess.ID,
+		TurnUpdate: &state.TurnRecordUpdate{
+			ContextTokens:       120000,
+			ContextWindowTokens: 200000,
+			IncrementTurn:       true,
+		},
+	})
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := h.GetContextStatus("coder", "coder"); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

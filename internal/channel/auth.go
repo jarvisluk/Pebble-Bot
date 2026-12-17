@@ -334,11 +334,11 @@ func isMCPRoute(method, reqPath string) bool {
 			return method == http.MethodGet
 		case 1:
 			switch rest[0] {
-			case "messages", "commands", "mentions", "files", "attachments", "sessions", "history", "routines", "routine-runs", "preflight":
+			case "messages", "commands", "mentions", "files", "attachments", "sessions", "history", "routines", "routine-runs", "preflight", "context-status", "compaction-blocks":
 				return method == http.MethodGet
 			case "tasks", "ripples":
 				return method == http.MethodGet || method == http.MethodPost
-			case "outbound", "message", "stage", "cards", "rotate", "secrets", "bootstrap":
+			case "outbound", "message", "stage", "cards", "rotate", "checkpoint", "secrets", "bootstrap":
 				return method == http.MethodPost
 			default:
 				return false
@@ -367,6 +367,9 @@ func isMCPRoute(method, reqPath string) bool {
 			}
 			if rest[0] == "routines" && isSingleSegment(rest[1]) && rest[2] == "preflight" {
 				return method == http.MethodGet
+			}
+			if rest[0] == "compaction-blocks" && isSingleSegment(rest[1]) && rest[2] == "expand" {
+				return method == http.MethodPost
 			}
 			return false
 		default:
@@ -623,6 +626,26 @@ func isBotRoutineMutationRoute(method, cp string) (string, bool) {
 	}
 	return "", false
 }
+func isBotCompactionOrRotateRoute(method, cp string) (string, bool) {
+	botID, rest, ok := splitBotRoute(cp)
+	if !ok || strings.EqualFold(botID, "trash") {
+		return "", false
+	}
+	switch len(rest) {
+	case 1:
+		switch rest[0] {
+		case "checkpoint", "rotate":
+			return botID, method == http.MethodPost
+		case "context-status", "compaction-blocks":
+			return botID, method == http.MethodGet
+		}
+	case 3:
+		if rest[0] == "compaction-blocks" && isSingleSegment(rest[1]) && rest[2] == "expand" {
+			return botID, method == http.MethodPost
+		}
+	}
+	return "", false
+}
 func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 	cp := cleanAPIPath(reqPath)
 	if strings.EqualFold(strings.TrimSpace(p.Role), "computer_use") {
@@ -660,6 +683,9 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 	}
 	if p.TaskID != "" && isCoordinatorOnlyScopedRoute(method, cp) {
 		return false
+	}
+	if targetBotID, ok := isBotCompactionOrRotateRoute(method, cp); ok {
+		return p.BotID != "" && targetBotID == p.BotID
 	}
 	if isMCPRoute(method, cp) || isScopedProjectRoute(method, cp) {
 		return true
