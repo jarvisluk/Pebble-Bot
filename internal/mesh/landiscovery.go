@@ -463,7 +463,7 @@ func GroupLANPeersByMesh(peers []LANDiscoveredPeer) []LANMeshGroup {
 }
 func isExcludedLANInterface(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
-	for _, prefix := range []string{"utun", "tun", "tap", "tailscale", "wg", "awdl", "llw", "lo", "docker", "veth", "br-"} {
+	for _, prefix := range []string{"utun", "tun", "tap", "tailscale", "wg", "awdl", "llw", "lo", "docker", "veth", "br-", "meta"} {
 		if strings.HasPrefix(lower, prefix) {
 			return true
 		}
