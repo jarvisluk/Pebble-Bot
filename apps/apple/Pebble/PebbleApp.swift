@@ -1227,13 +1227,17 @@ private struct LANJoinApprovalSheetView: View {
 
     var body: some View {
         let isInvite = request.source == "invite"
+        let isPull = request.direction == "pull"
+        let targetMesh = (request.targetMeshName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let roleLabel = hub.t(request.role == "client_only" ? "meshRoleClientOnly" : "meshRolePeer")
         let sourceLabel = hub.t(isInvite ? "lanApproveSourceInvite" : "lanApproveSourceLan")
         let platformLabel = formatJoinPlatform(os: request.os, arch: request.arch)
-        let descKey = isInvite ? "lanApproveInviteDesc" : "lanApproveDesc"
+        let descText = isPull
+            ? hub.t("lanApprovePullDesc", ["name": request.name, "mesh": targetMesh.isEmpty ? "Pebble" : targetMesh])
+            : hub.t(isInvite ? "lanApproveInviteDesc" : "lanApproveDesc", ["name": request.name, "role": roleLabel])
 
         HubSheetScaffold(
-            title: hub.t("lanApproveTitle"),
+            title: hub.t(isPull ? "lanApprovePullTitle" : "lanApproveTitle"),
             closeTitle: hub.t("lanApproveReject"),
             onClose: {
                 guard !busy else { return }
@@ -1244,7 +1248,7 @@ private struct LANJoinApprovalSheetView: View {
                 }
             },
             enableCancelShortcut: !busy,
-            actionTitle: hub.t("lanApproveAllow"),
+            actionTitle: hub.t(isPull ? "lanApprovePullAllow" : "lanApproveAllow"),
             loading: busy,
             onAction: {
                 guard !busy else { return }
@@ -1260,7 +1264,7 @@ private struct LANJoinApprovalSheetView: View {
         ) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text(hub.t(descKey, ["name": request.name, "role": roleLabel]))
+                    Text(descText)
                         .font(AppFont.font(.body))
                         .foregroundStyle(p.text2)
 

@@ -34,6 +34,9 @@ type meshInviteRecord struct {
 	ID          string    `json:"id"`
 	EnrollToken string    `json:"-"`
 	URI         string    `json:"uri"`
+	MeshID      string    `json:"meshId,omitempty"`
+	MeshSize    int       `json:"meshSize,omitempty"`
+	PullEnroll  bool      `json:"-"`
 	MeshLink    string    `json:"meshLink,omitempty"`
 	TailcatLink string    `json:"tailcatLink,omitempty"`
 	Channels    []string  `json:"channels,omitempty"`
@@ -85,6 +88,10 @@ type lanJoinRequestRecord struct {
 	SASCode           string    `json:"sasCode"`
 	Status            string    `json:"status"`
 	SourceAddr        string    `json:"sourceAddr,omitempty"`
+	Direction         string    `json:"direction,omitempty"`
+	TargetMeshID      string    `json:"targetMeshId,omitempty"`
+	TargetMeshName    string    `json:"targetMeshName,omitempty"`
+	TargetInviteURI   string    `json:"-"`
 	CreatedAt         time.Time `json:"createdAt"`
 	ExpiresAt         time.Time `json:"expiresAt"`
 	nonce             string
@@ -115,8 +122,11 @@ type lanJoinRequestView struct {
 	PriorityTier string `json:"priorityTier,omitempty"`
 	SASCode      string `json:"sasCode"`
 	Status       string `json:"status"`
-	Source       string `json:"source,omitempty"`
-	CreatedAt    string `json:"createdAt"`
+	Source         string `json:"source,omitempty"`
+	Direction      string `json:"direction,omitempty"`
+	TargetMeshID   string `json:"targetMeshId,omitempty"`
+	TargetMeshName string `json:"targetMeshName,omitempty"`
+	CreatedAt      string `json:"createdAt"`
 	ExpiresAt    string `json:"expiresAt"`
 }
 const (
@@ -133,6 +143,8 @@ type meshOnboardingState struct {
 	lanAdv           *mesh.LANDiscoveryAdvertiser
 	lanAdvClosed     bool
 	browseFn         func(ctx context.Context, timeout time.Duration, excludePeerID string) ([]mesh.LANDiscoveredPeer, error)
+	joinByInviteFn   func(ctx context.Context, rawLink string, opts tunnel.MeshJoinClientOptions) (tunnel.MeshBootstrapResult, error)
+	meshProfilesMu   sync.Mutex
 	lanPeersMu       sync.Mutex
 	lanPeersGen      uint64
 	lanPeersExclude  string
@@ -716,7 +728,23 @@ func toLANJoinRequestView(rec *lanJoinRequestRecord) lanJoinRequestView {
 	if strings.HasPrefix(rec.SourceAddr, "invite:") {
 		src = "invite"
 	}
-	return lanJoinRequestView{ID: rec.ID, PeerID: rec.PeerID, Name: rec.Name, OS: rec.OS, Arch: rec.Arch, Role: rec.Role, PriorityTier: rec.PriorityTier, SASCode: rec.SASCode, Status: rec.Status, Source: src, CreatedAt: rec.CreatedAt.UTC().Format(time.RFC3339), ExpiresAt: rec.ExpiresAt.UTC().Format(time.RFC3339)}
+	return lanJoinRequestView{
+		ID:             rec.ID,
+		PeerID:         rec.PeerID,
+		Name:           rec.Name,
+		OS:             rec.OS,
+		Arch:           rec.Arch,
+		Role:           rec.Role,
+		PriorityTier:   rec.PriorityTier,
+		SASCode:        rec.SASCode,
+		Status:         rec.Status,
+		Source:         src,
+		Direction:      rec.Direction,
+		TargetMeshID:   rec.TargetMeshID,
+		TargetMeshName: rec.TargetMeshName,
+		CreatedAt:      rec.CreatedAt.UTC().Format(time.RFC3339),
+		ExpiresAt:      rec.ExpiresAt.UTC().Format(time.RFC3339),
+	}
 }
 func (s *HTTPServer) handleMeshInvitesCreate(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
@@ -736,8 +764,9 @@ func (s *HTTPServer) handleMeshInvitesCreate(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var body struct {
-		TTLSeconds int `json:"ttlSeconds"`
-		MaxUses    int `json:"maxUses"`
+		TTLSeconds int  `json:"ttlSeconds"`
+		MaxUses    int  `json:"maxUses"`
+		PullEnroll bool `json:"pullEnroll"`
 	}
 	if r.Body != nil {
 		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body)
@@ -751,6 +780,9 @@ func (s *HTTPServer) handleMeshInvitesCreate(w http.ResponseWriter, r *http.Requ
 	maxUses := body.MaxUses
 	zzSet(maxUses <= 0, &maxUses, 1)
 	maxUses = min(maxUses, maxMeshInviteUses)
+	if body.PullEnroll {
+		maxUses = 1
+	}
 	idTok, err := mesh.RandomHexToken(8)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to generate invite id"})
@@ -766,7 +798,8 @@ func (s *HTTPServer) handleMeshInvitesCreate(w http.ResponseWriter, r *http.Requ
 		relay = cfg.Mesh.EffectiveRelayAddr()
 	}
 	tcAddr, tcLink := s.effectiveTailcatMeshAddr(mn)
-	invPayload := mesh.InvitePayload{Version: 1, PeerID: mn.PeerID().String(), EnrollToken: enrollTok, Addrs: addrs, Relay: relay, Tailcat: tcAddr, Name: s.localDeviceDisplayName(), MeshID: s.meshFingerprint()}
+	meshID, meshSize := s.meshFingerprint(), max(1, s.cachedMeshPeerCount())
+	invPayload := mesh.InvitePayload{Version: 1, PeerID: mn.PeerID().String(), EnrollToken: enrollTok, Addrs: addrs, Relay: relay, Tailcat: tcAddr, Name: s.localDeviceDisplayName(), MeshID: meshID, MeshSize: meshSize}
 	var channels []string
 	if len(addrs) > 0 {
 		channels = append(channels, "lan")
@@ -778,7 +811,7 @@ func (s *HTTPServer) handleMeshInvitesCreate(w http.ResponseWriter, r *http.Requ
 		channels = append(channels, "relay")
 	}
 	uri, now := mesh.FormatInviteURI(invPayload), time.Now().UTC()
-	rec := &meshInviteRecord{ID: "inv_" + idTok, EnrollToken: enrollTok, URI: uri, MeshLink: invPayload.PrimaryMeshLink(), TailcatLink: tcLink, Channels: channels, QRURL: "/api/mesh/invites/inv_" + idTok + "/qr.png", CreatedAt: now, ExpiresAt: now.Add(ttl), MaxUses: maxUses, UsedCount: 0}
+	rec := &meshInviteRecord{ID: "inv_" + idTok, EnrollToken: enrollTok, URI: uri, MeshID: meshID, MeshSize: meshSize, PullEnroll: body.PullEnroll, MeshLink: invPayload.PrimaryMeshLink(), TailcatLink: tcLink, Channels: channels, QRURL: "/api/mesh/invites/inv_" + idTok + "/qr.png", CreatedAt: now, ExpiresAt: now.Add(ttl), MaxUses: maxUses, UsedCount: 0}
 	s.meshOnboard.mu.Lock()
 	if s.meshOnboard.invites == nil {
 		s.meshOnboard.invites = make(map[string]*meshInviteRecord)
@@ -1237,11 +1270,91 @@ func (s *HTTPServer) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http
 		return
 	}
 	recName, recSAS, recPeerID, recOS, recRole, recIncludeBoot := rec.Name, rec.SASCode, rec.PeerID, rec.OS, rec.Role, rec.includeBootstrap
+	recDirection, recTargetMeshName, recTargetInviteURI := rec.Direction, rec.TargetMeshName, rec.TargetInviteURI
 	s.meshOnboard.mu.Unlock()
 
 	authCtx := withOwnerAuthPIN(r.Context(), r.Header.Get(ownerAuthPINHeader))
 	if err := s.verifyHostOwnerAuth(authCtx, fmt.Sprintf("Approve pairing request for %s (SAS %s)", recName, recSAS)); err != nil {
 		writeOwnerAuthError(w, err)
+		return
+	}
+
+	if recDirection == "pull" && recTargetInviteURI != "" {
+		if s.meshProfileStateDir() != "" {
+			if _, bErr := s.backupCurrentMeshProfile(s.meshFingerprint(), s.localDeviceDisplayName()); bErr != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": fmt.Sprintf("failed to backup current mesh profile: %v", bErr), "code": "profile_backup_failed"})
+				return
+			}
+		}
+		s.meshOnboard.mu.Lock()
+		joinFn := s.meshOnboard.joinByInviteFn
+		s.meshOnboard.mu.Unlock()
+		if joinFn == nil {
+			joinFn = tunnel.JoinMeshByInvite
+		}
+		var joinIdentity *mesh.Identity
+		var listenAddrs []string
+		var priorityTier string
+		if s.hub != nil {
+			if mn := s.hub.MeshNode(); mn != nil {
+				joinIdentity = mn.Identity()
+			}
+			listenAddrs = s.collectLocalAdvertisableMeshAddrs()
+			priorityTier = s.hub.NodeSettings().PriorityTier
+		}
+		joinBS, joinErr := joinFn(r.Context(), recTargetInviteURI, tunnel.MeshJoinClientOptions{
+			Identity:     joinIdentity,
+			Name:         s.localDeviceDisplayName(),
+			Role:         "peer",
+			PriorityTier: priorityTier,
+			ListenAddrs:  listenAddrs,
+		})
+		if joinErr != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"error": fmt.Sprintf("failed to join target mesh: %v", joinErr), "code": "pull_join_failed"})
+			return
+		}
+		if joinBS.InviterPeerID != "" {
+			var invAddrs []string
+			if parsed, pErr := mesh.ParsePeerTargetFull(joinBS.MeshLink); pErr == nil && parsed.Addr != "" {
+				invAddrs = append(invAddrs, parsed.Addr)
+			}
+			s.registerJoinedMeshPeer(joinBS.InviterPeerID, cmp.Or(joinBS.InviterName, recTargetMeshName, "Mesh Peer"), "peer", protocol.PeerPriorityStandard, invAddrs)
+		}
+		pullBoot := &meshJoinBootstrap{
+			MeshID:        joinBS.MeshID,
+			RemoteHostID:  joinBS.RemoteHostID,
+			InviterPeerID: joinBS.InviterPeerID,
+			InviterName:   joinBS.InviterName,
+			MeshLink:      joinBS.MeshLink,
+			FallbackLinks: append([]string(nil), joinBS.FallbackLinks...),
+			Role:          joinBS.Role,
+		}
+		s.meshOnboard.mu.Lock()
+		s.pruneMeshOnboardingLocked(time.Now().UTC())
+		rec = s.meshOnboard.joinReqs[id]
+		if rec == nil || rec.Status != "pending" {
+			st := "expired"
+			if rec != nil {
+				st = rec.Status
+			}
+			s.meshOnboard.mu.Unlock()
+			writeJSON(w, http.StatusConflict, map[string]any{"error": fmt.Sprintf("join request already %s", st), "status": st})
+			return
+		}
+		rec.Status, rec.bootstrap = "approved", pullBoot
+		rec.signalResolvedLocked()
+		view := toLANJoinRequestView(rec)
+		s.meshOnboard.mu.Unlock()
+		if s.hub != nil {
+			s.hub.BroadcastEvent("mesh_join_request_resolved", "", view)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":        true,
+			"status":    "approved",
+			"direction": "pull",
+			"request":   view,
+			"bootstrap": joinBS,
+		})
 		return
 	}
 
@@ -1344,6 +1457,10 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 		Nonce            string   `json:"nonce"`
 		ListenAddrs      []string `json:"listenAddrs"`
 		IncludeBootstrap bool     `json:"includeBootstrap"`
+		Direction        string   `json:"direction"`
+		TargetMeshID     string   `json:"targetMeshId"`
+		TargetMeshName   string   `json:"targetMeshName"`
+		TargetInviteURI  string   `json:"targetInviteUri"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
@@ -1436,6 +1553,46 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invite is invalid, expired, or already used", "code": "invalid_or_expired_invite"})
 			return
 		}
+		if matched.PullEnroll {
+			matched.UsedCount++
+			remaining := max(matched.MaxUses-matched.UsedCount, 0)
+			exhausted := matched.UsedCount >= matched.MaxUses
+			if exhausted {
+				delete(s.meshOnboard.invites, matched.ID)
+			}
+			usedEvent := &meshInviteUsedEvent{InviteID: matched.ID, DeviceName: devName, OS: strings.TrimSpace(body.OS), Role: role, UsedCount: matched.UsedCount, MaxUses: matched.MaxUses, RemainingUses: remaining, Exhausted: exhausted, JoinedAt: now.Format(time.RFC3339)}
+			s.meshOnboard.mu.Unlock()
+
+			rawTok, mintedDT, err := s.mintPairedDeviceToken(peerIDStr, devName, strings.TrimSpace(body.OS), role)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to mint device token"})
+				return
+			}
+			if peerIDStr != "" {
+				s.registerJoinedMeshPeer(peerIDStr, devName, role, tier, body.ListenAddrs)
+			}
+			bs := s.buildMeshBootstrapPayload(role, rawTok)
+			resp := map[string]any{"ok": true, "status": "approved", "bootstrap": bs}
+			if includeBootstrap {
+				bootReq := r.Clone(withAuthPrincipal(r.Context(), authPrincipal{Kind: principalDevice, TokenID: mintedDT.ID, Scopes: mintedDT.Scopes}))
+				bootReq.Method = http.MethodGet
+				if bootReq.URL != nil {
+					bootReq.URL.Path = "/api/bootstrap"
+					bootReq.URL.RawQuery = ""
+				}
+				if appBoot, bErr := s.buildBootstrapPayload(bootReq); bErr == nil && appBoot != nil {
+					resp["appBootstrap"] = appBoot
+				}
+			}
+			writeJSON(w, http.StatusOK, resp)
+			h := s.hub
+			s.bgWG.Add(1)
+			go func() {
+				defer s.bgWG.Done()
+				h.BroadcastEvent("mesh_invite_used", "", usedEvent)
+			}()
+			return
+		}
 		pendingCount := 0
 		for _, existing := range s.meshOnboard.joinReqs {
 			if existing.Status == "pending" {
@@ -1456,6 +1613,10 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 		usedEvent := &meshInviteUsedEvent{InviteID: matched.ID, DeviceName: devName, OS: strings.TrimSpace(body.OS), Role: role, UsedCount: matched.UsedCount, MaxUses: matched.MaxUses, RemainingUses: remaining, Exhausted: exhausted, JoinedAt: now.Format(time.RFC3339)}
 		sasPeer := cmp.Or(peerIDStr, "invite:"+matched.ID)
 		sas := mesh.ComputeSASCode(selfPeerID, sasPeer, pollNonce)
+		direction := strings.ToLower(strings.TrimSpace(body.Direction))
+		if direction != "pull" && direction != "join" {
+			direction = ""
+		}
 		rec := &lanJoinRequestRecord{
 			ID:               "ljr_" + reqTok,
 			PeerID:           peerIDStr,
@@ -1468,6 +1629,10 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 			SASCode:          sas,
 			Status:           "pending",
 			SourceAddr:       "invite:" + extractRemoteIP(r),
+			Direction:        direction,
+			TargetMeshID:     strings.TrimSpace(body.TargetMeshID),
+			TargetMeshName:   strings.TrimSpace(body.TargetMeshName),
+			TargetInviteURI:  strings.TrimSpace(body.TargetInviteURI),
 			CreatedAt:        now,
 			ExpiresAt:        now.Add(defaultLANJoinRequestTTL),
 			nonce:            pollNonce,
@@ -1563,6 +1728,9 @@ func (s *HTTPServer) handleMeshLeave(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
+	}
+	if s.meshProfileStateDir() != "" {
+		_, _ = s.backupCurrentMeshProfile(s.meshFingerprint(), s.localDeviceDisplayName())
 	}
 	s.meshOnboard.mu.Lock()
 	revokedInvites := len(s.meshOnboard.invites)

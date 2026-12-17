@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"bot-hub/internal/cluster"
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
@@ -12,6 +13,8 @@ import (
 	"github.com/tailscale/tailcat"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -459,4 +462,193 @@ func TestCollectLocalAdvertisableMeshAddrsCacheConsistency(t *testing.T) {
 	if len(second) != len(first) || second[0] != orig0 {
 		t.Fatalf("cached addrs corrupted or inconsistent: got %v want first=%q", second, orig0)
 	}
+}
+
+func TestMeshInviteIncludesMeshIDAndMeshSize(t *testing.T) {
+	srv, h := newMeshOnboardingTestServer(t, "mesh-size-tok")
+	handler := srv.srv.Handler
+
+	createInvite := func(body string) meshInviteRecord {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/mesh/invites", strings.NewReader(body))
+		req.Host, req.RemoteAddr = "127.0.0.1:3789", "127.0.0.1:50000"
+		req.Header.Set("Authorization", "Bearer mesh-size-tok")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("create invite failed: %d %s", rec.Code, rec.Body.String())
+		}
+		var inv meshInviteRecord
+		tbMustf(t, json.Unmarshal(rec.Body.Bytes(), &inv), "decode invite: %v")
+		return inv
+	}
+
+	inv1 := createInvite(`{"maxUses":2,"ttlSeconds":300}`)
+	tbFailIf(t, inv1.MeshID == "" || inv1.MeshID != srv.meshFingerprint(), "expected meshId=%q, got %q", srv.meshFingerprint(), inv1.MeshID)
+	tbFailIf(t, inv1.MeshSize != 1, "expected standalone meshSize=1, got %d", inv1.MeshSize)
+	parsed1, err := mesh.ParseInviteURI(inv1.URI)
+	tbMustf(t, err, "parse invite 1: %v")
+	tbFailIf(t, parsed1.MeshID != inv1.MeshID || parsed1.MeshSize != 1, "parsed URI mismatch: %+v", parsed1)
+
+	// Simulate a second peer in the Mesh via fleet peer observation so cachedMeshPeerCount() > 1.
+	srv.fleetObsMu.Lock()
+	if srv.fleetPeerObs == nil {
+		srv.fleetPeerObs = make(map[string]cluster.PeerObservation)
+	}
+	srv.fleetPeerObs["peer-mac-mini"] = cluster.PeerObservation{HostID: "peer-mac-mini", Online: true}
+	srv.fleetObsMu.Unlock()
+	_ = h
+
+	inv2 := createInvite(`{"maxUses":2,"ttlSeconds":300}`)
+	tbFailIf(t, inv2.MeshSize < 2, "expected multi-device meshSize >= 2, got %d", inv2.MeshSize)
+	parsed2, err := mesh.ParseInviteURI(inv2.URI)
+	tbMustf(t, err, "parse invite 2: %v")
+	tbFailIf(t, parsed2.MeshSize != inv2.MeshSize, "expected URI s=%d, got %d (uri=%q)", inv2.MeshSize, parsed2.MeshSize, inv2.URI)
+}
+
+func TestMeshPullEnrollSingleUseAndDirectionPullApprove(t *testing.T) {
+	// srvMesh is the existing multi-device Mesh; srvNew is the standalone computer being pulled in.
+	srvMesh, _ := newMeshOnboardingTestServer(t, "mesh-admin-tok")
+	srvNew, _ := newMeshOnboardingTestServer(t, "new-admin-tok")
+
+	doReq := func(h http.Handler, method, path, auth, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Host, req.RemoteAddr = "127.0.0.1:3789", "127.0.0.1:50000"
+		if auth != "" {
+			req.Header.Set("Authorization", "Bearer "+auth)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Direct pullEnroll=true invite forces maxUses=1, immediately approves on first redemption, and rejects reuse.
+	pullInvRec := doReq(srvMesh.srv.Handler, http.MethodPost, "/api/mesh/invites", "mesh-admin-tok", `{"maxUses":5,"ttlSeconds":300,"pullEnroll":true}`)
+	if pullInvRec.Code != http.StatusOK {
+		t.Fatalf("create pullEnroll invite failed: %d %s", pullInvRec.Code, pullInvRec.Body.String())
+	}
+	tbFailIf(t, strings.Contains(pullInvRec.Body.String(), "pullEnroll"), "internal pullEnroll flag must not be serialized in JSON: %s", pullInvRec.Body.String())
+	var pullInv meshInviteRecord
+	tbMustf(t, json.Unmarshal(pullInvRec.Body.Bytes(), &pullInv), "decode pullEnroll invite: %v")
+	tbFailIf(t, pullInv.MaxUses != 1, "expected pullEnroll invite to force maxUses=1, got %d", pullInv.MaxUses)
+	parsedPull, err := mesh.ParseInviteURI(pullInv.URI)
+	tbMustf(t, err, "parse pull invite uri: %v")
+
+	directJoiner := tbVal(mesh.GenerateIdentity())(t, "gen direct joiner: %v")
+	directBody, _ := json.Marshal(map[string]any{
+		"enrollToken": parsedPull.EnrollToken,
+		"peerId":      directJoiner.PeerID.String(),
+		"name":        "Direct Pull Mac",
+		"os":          "darwin",
+		"role":        "peer",
+	})
+	directRec := doReq(srvMesh.srv.Handler, http.MethodPost, "/api/mesh/join", "", string(directBody))
+	if directRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 immediate approval for pullEnroll invite, got %d %s", directRec.Code, directRec.Body.String())
+	}
+	var directResp struct {
+		OK        bool               `json:"ok"`
+		Status    string             `json:"status"`
+		Bootstrap *meshJoinBootstrap `json:"bootstrap"`
+	}
+	tbMustf(t, json.Unmarshal(directRec.Body.Bytes(), &directResp), "decode direct pull resp: %v")
+	tbFailIf(t, !directResp.OK || directResp.Status != "approved" || directResp.Bootstrap == nil || !strings.HasPrefix(directResp.Bootstrap.Token, "pbd_"),
+		"unexpected direct pull-enroll response: %+v", directResp)
+
+	// Reusing the single-use pullEnroll invite must fail with 401.
+	reuseRec := doReq(srvMesh.srv.Handler, http.MethodPost, "/api/mesh/join", "", string(directBody))
+	tbFailIf(t, reuseRec.Code != http.StatusUnauthorized, "expected 401 on reused pullEnroll invite, got %d %s", reuseRec.Code, reuseRec.Body.String())
+
+	// 2. Full direction="pull" approval flow over real QUIC mesh transport:
+	//    srvMesh mints a fresh pullEnroll invite, submits a direction="pull" join to srvNew,
+	//    and when srvNew's owner approves, srvNew backs up its current profile and joins srvMesh via tunnel.JoinMeshByInvite.
+	pullInv2Rec := doReq(srvMesh.srv.Handler, http.MethodPost, "/api/mesh/invites", "mesh-admin-tok", `{"pullEnroll":true,"ttlSeconds":300}`)
+	if pullInv2Rec.Code != http.StatusOK {
+		t.Fatalf("create pullEnroll invite 2 failed: %d %s", pullInv2Rec.Code, pullInv2Rec.Body.String())
+	}
+	var pullInv2 meshInviteRecord
+	tbMustf(t, json.Unmarshal(pullInv2Rec.Body.Bytes(), &pullInv2), "decode pullEnroll invite 2: %v")
+	parsedPull2, err := mesh.ParseInviteURI(pullInv2.URI)
+	tbMustf(t, err, "parse pull invite 2: %v")
+	// Build loopback-reachable target invite URI pointing directly at srvMesh's test MeshNode.
+	targetInviteURI := mesh.FormatInviteURI(mesh.InvitePayload{
+		Version:     1,
+		PeerID:      srvMesh.hub.MeshNode().PeerID().String(),
+		EnrollToken: parsedPull2.EnrollToken,
+		Addrs:       []string{srvMesh.hub.MeshNode().LocalAddr().String()},
+		Name:        srvMesh.localDeviceDisplayName(),
+		MeshID:      srvMesh.meshFingerprint(),
+		MeshSize:    2,
+	})
+
+	// Seed a sentinel vault file on srvNew so we can verify automatic backup on pull approval.
+	newStateDir := srvNew.meshProfileStateDir()
+	prePullVault := filepath.Join(newStateDir, "vault", "pre-pull.json")
+	tbMustf(t, os.MkdirAll(filepath.Dir(prePullVault), 0o700), "mkdir srvNew vault: %v")
+	tbMustf(t, os.WriteFile(prePullVault, []byte(`{"origin":"srvNew"}`), 0o600), "write pre-pull vault: %v")
+
+	// srvNew creates its unified QR invite.
+	newInvRec := doReq(srvNew.srv.Handler, http.MethodPost, "/api/mesh/invites", "new-admin-tok", `{"maxUses":1,"ttlSeconds":300}`)
+	if newInvRec.Code != http.StatusOK {
+		t.Fatalf("create srvNew invite failed: %d %s", newInvRec.Code, newInvRec.Body.String())
+	}
+	var newInv meshInviteRecord
+	tbMustf(t, json.Unmarshal(newInvRec.Body.Bytes(), &newInv), "decode srvNew invite: %v")
+	parsedNewInv, err := mesh.ParseInviteURI(newInv.URI)
+	tbMustf(t, err, "parse srvNew invite: %v")
+
+	// Initiator sends direction="pull" join request to srvNew with targetInviteUri.
+	pullReqBody, _ := json.Marshal(map[string]any{
+		"enrollToken":     parsedNewInv.EnrollToken,
+		"peerId":          srvMesh.hub.MeshNode().PeerID().String(),
+		"name":            "Studio Mesh",
+		"os":              "darwin",
+		"role":            "peer",
+		"direction":       "pull",
+		"targetMeshId":    srvMesh.meshFingerprint(),
+		"targetMeshName":  "Studio Mesh",
+		"targetInviteUri": targetInviteURI,
+	})
+	pendRec := doReq(srvNew.srv.Handler, http.MethodPost, "/api/mesh/join", "", string(pullReqBody))
+	if pendRec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 pending for direction=pull join, got %d %s", pendRec.Code, pendRec.Body.String())
+	}
+	var pendResp struct {
+		RequestID string `json:"requestId"`
+		PollNonce string `json:"pollNonce"`
+	}
+	tbMustf(t, json.Unmarshal(pendRec.Body.Bytes(), &pendResp), "decode pend resp: %v")
+
+	// Verify GET /api/mesh/join-requests exposes direction, targetMeshId, targetMeshName (and hides targetInviteUri).
+	listReqsRec := doReq(srvNew.srv.Handler, http.MethodGet, "/api/mesh/join-requests", "new-admin-tok", "")
+	tbFailIf(t, listReqsRec.Code != http.StatusOK, "list join requests failed: %d", listReqsRec.Code)
+	tbFailIf(t, strings.Contains(listReqsRec.Body.String(), parsedPull2.EnrollToken), "join-requests view must not leak targetInviteUri token")
+	var reqList struct {
+		Requests []lanJoinRequestView `json:"requests"`
+	}
+	tbMustf(t, json.Unmarshal(listReqsRec.Body.Bytes(), &reqList), "decode join-requests: %v")
+	tbFailIf(t, len(reqList.Requests) != 1 || reqList.Requests[0].Direction != "pull" || reqList.Requests[0].TargetMeshID != srvMesh.meshFingerprint() || reqList.Requests[0].TargetMeshName != "Studio Mesh",
+		"unexpected join request view: %+v", reqList.Requests)
+
+	// Approve on srvNew -> backs up srvNew profile and calls tunnel.JoinMeshByInvite against srvMesh!
+	approveRec := doReq(srvNew.srv.Handler, http.MethodPost, "/api/mesh/join-requests/"+pendResp.RequestID+"/approve", "new-admin-tok", "")
+	if approveRec.Code != http.StatusOK {
+		t.Fatalf("approve direction=pull failed: %d %s", approveRec.Code, approveRec.Body.String())
+	}
+	var approveResp struct {
+		OK        bool               `json:"ok"`
+		Status    string             `json:"status"`
+		Direction string             `json:"direction"`
+		Bootstrap *meshJoinBootstrap `json:"bootstrap"`
+	}
+	tbMustf(t, json.Unmarshal(approveRec.Body.Bytes(), &approveResp), "decode pull approve resp: %v")
+	tbFailIf(t, !approveResp.OK || approveResp.Status != "approved" || approveResp.Direction != "pull" || approveResp.Bootstrap == nil || approveResp.Bootstrap.MeshID != srvMesh.meshFingerprint() || !strings.HasPrefix(approveResp.Bootstrap.Token, "pbd_"),
+		"unexpected pull approve response: %+v", approveResp)
+
+	// Verify srvNew's previous Mesh profile was automatically backed up before joining srvMesh.
+	backedUpVault := filepath.Join(newStateDir, meshProfilesDirName, srvNew.meshFingerprint(), "vault", "pre-pull.json")
+	rawBackup, err := os.ReadFile(backedUpVault)
+	tbMustf(t, err, "expected pre-pull vault backup at %s: %v", backedUpVault, err)
+	tbFailIf(t, string(rawBackup) != `{"origin":"srvNew"}`, "unexpected backed up vault content: %q", string(rawBackup))
 }

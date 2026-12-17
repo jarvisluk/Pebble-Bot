@@ -19,17 +19,40 @@ func TestComputeSASCodeDeterministicAndFormatted(t *testing.T) {
 }
 func TestInviteURIRoundTripAndMeshCompat(t *testing.T) {
 	id := tbVal(GenerateIdentity())(t, "gen id: %v")
-	orig := InvitePayload{Version: 1, PeerID: id.PeerID.String(), EnrollToken: "enr_abc123", Addrs: []string{"192.168.1.10:4433", "10.0.0.2:4433"}, Relay: "https://relay.example.com", Tailcat: "tc1234", Name: "Mac Studio", MeshID: "a1b2c3d4e5f6"}
+	orig := InvitePayload{Version: 1, PeerID: id.PeerID.String(), EnrollToken: "enr_abc123", Addrs: []string{"192.168.1.10:4433", "10.0.0.2:4433"}, Relay: "https://relay.example.com", Tailcat: "tc1234", Name: "Mac Studio", MeshID: "a1b2c3d4e5f6", MeshSize: 3}
 	uri := FormatInviteURI(orig)
 	tbFailIf(t, !strings.HasPrefix(uri, "pebble://join?"), "unexpected invite uri %q", uri)
 	parsed := tbVal(ParseInviteURI(uri))(t, "parse invite: %v")
-	tbFailIf(t, parsed.PeerID != orig.PeerID || parsed.EnrollToken != orig.EnrollToken || parsed.Name != orig.Name || parsed.MeshID != orig.MeshID || parsed.Relay != orig.Relay || parsed.Tailcat != orig.Tailcat, "roundtrip mismatch: got %+v want %+v", parsed, orig)
+	tbFailIf(t, parsed.PeerID != orig.PeerID || parsed.EnrollToken != orig.EnrollToken || parsed.Name != orig.Name || parsed.MeshID != orig.MeshID || parsed.MeshSize != orig.MeshSize || parsed.Relay != orig.Relay || parsed.Tailcat != orig.Tailcat, "roundtrip mismatch: got %+v want %+v", parsed, orig)
 	tbLazyF(t, len(parsed.Addrs) != 2 || parsed.Addrs[0] != "192.168.1.10:4433", "unexpected addrs: %v", func() []any { return []any{parsed.Addrs} })
 	links := parsed.CandidateMeshLinks()
 	tbFailIf(t, len(links) < 2, "expected candidate mesh links, got %v", links)
 	meshRaw := "mesh://" + id.PeerID.String() + "@192.168.1.20:4433#token=tok-xyz"
 	meshParsed := tbVal(ParseInviteURI(meshRaw))(t, "parse legacy mesh link: %v")
 	tbFailIf(t, meshParsed.PeerID != id.PeerID.String() || meshParsed.EnrollToken != "tok-xyz" || len(meshParsed.Addrs) != 1 || meshParsed.Addrs[0] != "192.168.1.20:4433", "unexpected mesh parsed: %+v", meshParsed)
+}
+
+func TestResolvePairingDirection(t *testing.T) {
+	cases := []struct {
+		name           string
+		localMeshID    string
+		localMeshSize  int
+		targetMeshID   string
+		targetMeshSize int
+		want           PairingDirection
+	}{
+		{"same_mesh_case_insensitive", "abc123", 3, "ABC123", 3, PairingDirectionAlreadySameMesh},
+		{"standalone_scans_standalone", "m1", 1, "m2", 1, PairingDirectionJoinTarget},
+		{"standalone_scans_existing_mesh", "", 1, "m2", 3, PairingDirectionJoinTarget},
+		{"existing_mesh_scans_standalone", "m1", 3, "m2", 1, PairingDirectionPullTarget},
+		{"existing_mesh_scans_zero_size_legacy", "m1", 2, "m2", 0, PairingDirectionPullTarget},
+		{"two_distinct_multi_device_meshes", "m1", 3, "m2", 4, PairingDirectionChoose},
+	}
+	for _, tc := range cases {
+		if got := ResolvePairingDirection(tc.localMeshID, tc.localMeshSize, tc.targetMeshID, tc.targetMeshSize); got != tc.want {
+			t.Fatalf("%s: ResolvePairingDirection(%q,%d,%q,%d) = %q, want %q", tc.name, tc.localMeshID, tc.localMeshSize, tc.targetMeshID, tc.targetMeshSize, got, tc.want)
+		}
+	}
 }
 func TestMDNSBuildAndParseRoundTrip(t *testing.T) {
 	id, q := tbVal(GenerateIdentity())(t, "gen id: %v"), tbVal(BuildMDNSQueryPacket(MDNSServiceType))(t, "build query: %v")

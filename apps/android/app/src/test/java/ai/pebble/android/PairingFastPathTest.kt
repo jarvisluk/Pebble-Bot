@@ -8,6 +8,7 @@ import ai.pebble.android.data.LANMeshGroup
 import ai.pebble.android.data.MeshJoinBootstrap
 import ai.pebble.android.data.cleanDiscoveredHostName
 import ai.pebble.android.data.resolvedDiscoveredHostName
+import ai.pebble.android.data.PairingDirection
 import ai.pebble.android.data.PairingPhase
 import ai.pebble.android.data.ParsedMeshInvite
 import ai.pebble.android.data.RaceCandidate
@@ -17,6 +18,7 @@ import ai.pebble.android.data.hasDualPathMeshLink
 import ai.pebble.android.data.isPrivateLanHost
 import ai.pebble.android.data.orderInviteAddrs
 import ai.pebble.android.data.pairingPhaseSubtitleKey
+import ai.pebble.android.data.resolvePairingDirection
 import ai.pebble.android.i18n.L
 import ai.pebble.android.ui.connect.PairingScreenState
 import ai.pebble.android.ui.connect.isValidPairingQr
@@ -330,5 +332,14 @@ class PairingFastPathTest {
         assertEquals(2, bs.peers.size)
         assertEquals("mesh://peer2@192.168.31.20:3789", bs.peers[0].link)
         assertEquals("mesh://peer3@192.168.31.21:3789", bs.peers[1].link)
+    }
+
+    @Test
+    fun pairingDirectionResolvesAllFourCases() {
+        assertEquals(PairingDirection.SAME_MESH, resolvePairingDirection("mesh-a", 2, "mesh-a", 2))
+        assertEquals(PairingDirection.JOIN_TARGET, resolvePairingDirection("", 0, "mesh-b", 1))
+        assertEquals(PairingDirection.JOIN_TARGET, resolvePairingDirection("mesh-a", 1, "mesh-b", 3))
+        assertEquals(PairingDirection.PULL_TARGET, resolvePairingDirection("mesh-a", 2, "mesh-b", 1))
+        assertEquals(PairingDirection.CHOOSE, resolvePairingDirection("mesh-a", 2, "mesh-b", 3))
     }
 }
