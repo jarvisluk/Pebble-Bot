@@ -1,3 +1,6 @@
+// GENERATED FROM pebble-kit/diaglog/store.go
+// DO NOT EDIT DIRECTLY — run pebble-kit/scripts/sync-diaglog.sh to update.
+
 package diaglog
 
 import (
