@@ -159,6 +159,10 @@ type VaultCheckoutResult struct {
 	Status             string                 `json:"status"`
 	SecretID           string                 `json:"secretId,omitempty"`
 	VaultItemID        string                 `json:"vaultItemId,omitempty"`
+	SaveToVault        *bool                  `json:"saveToVault,omitempty"`
+	SavedToVault       *bool                  `json:"savedToVault,omitempty"`
+	VaultSaveStatus    string                 `json:"vaultSaveStatus,omitempty"`
+	VaultSaveError     string                 `json:"vaultSaveError,omitempty"`
 	Title              string                 `json:"title,omitempty"`
 	Kind               string                 `json:"kind,omitempty"`
 	Subkind            string                 `json:"subkind,omitempty"`
@@ -260,7 +264,7 @@ func (h *Hub) CheckoutVault(ctx context.Context, actorKind string, params VaultC
 	if err != nil {
 		return VaultCheckoutResult{}, err
 	}
-	out := VaultCheckoutResult{Status: secRes.Status, SecretID: secRes.SecretID, VaultItemID: secRes.VaultItemID, NodeID: secRes.NodeID, File: secRes.File, Files: secRes.Files, ExpiresAt: secRes.ExpiresAt, Note: secRes.Note}
+	out := VaultCheckoutResult{Status: secRes.Status, SecretID: secRes.SecretID, VaultItemID: secRes.VaultItemID, SaveToVault: secRes.SaveToVault, SavedToVault: secRes.SavedToVault, VaultSaveStatus: secRes.VaultSaveStatus, VaultSaveError: secRes.VaultSaveError, NodeID: secRes.NodeID, File: secRes.File, Files: secRes.Files, ExpiresAt: secRes.ExpiresAt, Note: secRes.Note}
 	if params.UseSSHAgent && secRes.Status == SecretStatusSaved && secRes.VaultItemID != "" && (nodeID == "" || nodeID == "local") {
 		if rec, ok, gErr := h.store.GetVaultRecord(secRes.VaultItemID, false); gErr == nil && ok && rec.Kind == vault.KindSSHKey {
 			return h.materializeVaultCheckout(ctx, svc, rec, nodeID, actorKind, actorLabel, params)
@@ -273,8 +277,8 @@ func (h *Hub) materializeVaultCheckout(ctx context.Context, svc *vault.Service, 
 	if err != nil {
 		return VaultCheckoutResult{}, err
 	}
-	ttl, secID := secretstore.NormalizeTTL(time.Duration(params.TTLSec)*time.Second), newSecretID()
-	out := VaultCheckoutResult{Status: SecretStatusSaved, SecretID: secID, VaultItemID: rec.ID, Title: rec.Title, Kind: rec.Kind, Subkind: rec.Subkind, NodeID: nodeID}
+	ttl, secID, saved := secretstore.NormalizeTTL(time.Duration(params.TTLSec)*time.Second), newSecretID(), true
+	out := VaultCheckoutResult{Status: SecretStatusSaved, SecretID: secID, VaultItemID: rec.ID, SavedToVault: &saved, VaultSaveStatus: VaultSaveStatusReused, Title: rec.Title, Kind: rec.Kind, Subkind: rec.Subkind, NodeID: nodeID}
 	switch rec.Kind {
 	case vault.KindSSHKey:
 		out.SSHUser, out.SSHHost, out.SSHPort, out.SSHFingerprint = rec.Username, rec.SSHHost, rec.SSHPort, rec.SSHFingerprint
@@ -512,14 +516,14 @@ func (h *Hub) mapVaultRecordToFields(rec vault.StoredRecord, sec vault.SecretPay
 	}
 	return "", out, nil
 }
-func (h *Hub) saveSubmittedSecretToVault(item PendingSecretRequest, params SecretRespondParams, updateItemID string) string {
+func (h *Hub) saveSubmittedSecretToVault(item PendingSecretRequest, params SecretRespondParams, updateItemID string) (string, string, string, string) {
 	svc, err := h.EnsureVault()
 	if err != nil {
-		return ""
+		return "", "", VaultSaveStatusFailed, err.Error()
 	}
 	preset := item.Preset
 	if preset == SecretPresetOTP {
-		return ""
+		return "", "", VaultSaveStatusSkipped, "otp secrets are not saved to vault"
 	}
 	in := vault.UpsertInput{ID: strings.TrimSpace(updateItemID), Title: strings.TrimSpace(item.Label), TargetNodeID: ""}
 	if item.NodeID != "" && item.NodeID != "local" {
@@ -560,7 +564,7 @@ func (h *Hub) saveSubmittedSecretToVault(item PendingSecretRequest, params Secre
 			pass = params.Value
 		}
 		if strings.TrimSpace(pass) == "" {
-			return ""
+			return "", "", VaultSaveStatusSkipped, "missing password value"
 		}
 		in.Username, in.Password = user, &pass
 		if otp != "" {
@@ -589,7 +593,7 @@ func (h *Hub) saveSubmittedSecretToVault(item PendingSecretRequest, params Secre
 				}
 			}
 			if len(envMap) == 0 {
-				return ""
+				return "", "", VaultSaveStatusSkipped, "missing secret fields"
 			}
 			in.Subkind, in.Env = vault.SubkindAPIEnv, envMap
 		} else {
@@ -618,10 +622,10 @@ func (h *Hub) saveSubmittedSecretToVault(item PendingSecretRequest, params Secre
 	}
 	saved, err := svc.UpsertItem(in)
 	if err != nil {
-		return ""
+		return "", "", VaultSaveStatusFailed, err.Error()
 	}
 	h.BroadcastVaultUpdated()
-	return saved.ID
+	return saved.ID, saved.Title, VaultSaveStatusSaved, ""
 }
 func sanitizeEnvKeyCandidate(raw string) string {
 	s := strings.ToUpper(strings.TrimSpace(raw))
