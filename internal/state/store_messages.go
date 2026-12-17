@@ -1089,6 +1089,63 @@ func cloneChatMessages(in []ChatMessage) []ChatMessage {
 	}
 	return out
 }
+type lastPreviewCacheEntry struct {
+	ver uint64
+	msg ChatMessage
+	ok  bool
+}
+
+func (s *Store) GetLastPreviewMessage(botID string) (ChatMessage, bool, error) {
+	if s == nil || s.reader() == nil {
+		return ChatMessage{}, false, nil
+	}
+	trimmed := strings.TrimSpace(botID)
+	if trimmed == "" {
+		return ChatMessage{}, false, nil
+	}
+	_, ver := s.BotMessageVersion(trimmed)
+	s.msgCacheMu.RLock()
+	if ent, ok := s.lastPreviewCache[trimmed]; ok && ent.ver == ver {
+		s.msgCacheMu.RUnlock()
+		if !ent.ok {
+			return ChatMessage{}, false, nil
+		}
+		return cloneChatMessage(ent.msg), true, nil
+	}
+	s.msgCacheMu.RUnlock()
+	row := s.reader().QueryRow(
+		`
+		SELECT `+messageSelectCols+`
+		FROM messages
+		WHERE bot_id = ?
+		  AND role != 'internal'
+		  AND role NOT IN ('context_rotation', 'system', 'agent_reply')
+		ORDER BY created_at DESC, id DESC
+		LIMIT 1
+	`,
+		trimmed,
+	)
+	m, err := scanMessageRow(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		s.msgCacheMu.Lock()
+		if s.lastPreviewCache == nil {
+			s.lastPreviewCache = make(map[string]lastPreviewCacheEntry, 16)
+		}
+		s.lastPreviewCache[trimmed] = lastPreviewCacheEntry{ver: ver, ok: false}
+		s.msgCacheMu.Unlock()
+		return ChatMessage{}, false, nil
+	}
+	if err != nil {
+		return ChatMessage{}, false, err
+	}
+	s.msgCacheMu.Lock()
+	if s.lastPreviewCache == nil {
+		s.lastPreviewCache = make(map[string]lastPreviewCacheEntry, 16)
+	}
+	s.lastPreviewCache[trimmed] = lastPreviewCacheEntry{ver: ver, msg: cloneChatMessage(m), ok: true}
+	s.msgCacheMu.Unlock()
+	return m, true, nil
+}
 func (s *Store) ListMessages(botID string, limit int) ([]ChatMessage, error) {
 	if limit <= 0 {
 		limit = 200

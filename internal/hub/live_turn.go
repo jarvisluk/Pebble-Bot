@@ -50,7 +50,7 @@ type LiveTurnStatus struct {
 	nextOrder                                                                        int64
 	toolOrder                                                                        []string
 	toolCounts                                                                       map[string]int
-	needNewline, proseSealed, thoughtSealed, sawTool, hasStreamedProse, thoughtDirty bool
+	needNewline, proseSealed, thoughtSealed, sawTool, hasStreamedProse, thoughtDirty, proseDirty bool
 	textBuf, activeProseBuf, activeProseFullBuf, activeThoughtBuf                    strings.Builder
 	activeProse, activeProseFull, lastSubstantiveProseFull                           string
 	lastSubstantiveProseSeq                                                          int64
@@ -76,6 +76,11 @@ func (l *LiveTurnStatus) filterNextStepLiveChunkLocked(chunk string) string {
 	if l.inNextStepFence {
 		l.fenceHoldBuf.WriteString(chunk)
 		return ""
+	}
+	// Fast path: 99%+ of streamed chunks contain no backticks and have no pending fence buffer.
+	if l.fenceHoldBuf.Len() == 0 && strings.IndexByte(chunk, '`') < 0 {
+		l.liveLineNonEmpty = chunk[len(chunk)-1] != '\n'
+		return chunk
 	}
 	var out strings.Builder
 	for i := 0; i < len(chunk); {
@@ -138,10 +143,20 @@ func (l *LiveTurnStatus) syncThoughtLocked() {
 		l.InterimText = summary
 	}
 }
+func (l *LiveTurnStatus) syncProseLocked() {
+	if l == nil || !l.proseDirty {
+		return
+	}
+	l.proseDirty = false
+	if l.InterimKind == "prose" {
+		l.InterimText = strings.TrimSpace(l.activeProseBuf.String())
+	}
+}
 func (l *LiveTurnStatus) syncTextLocked() {
 	if l == nil {
 		return
 	}
+	l.syncProseLocked()
 	if l.textBuf.Len() > 0 {
 		l.Text = l.textBuf.String()
 	}
@@ -441,7 +456,7 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 		lt.activeProseFullBuf.Reset()
 		lt.activeThoughtBuf.Reset()
 		lt.resetFenceHoldbackLocked()
-		lt.thoughtDirty, lt.proseSealed, lt.thoughtSealed = false, false, false
+		lt.thoughtDirty, lt.proseDirty, lt.proseSealed, lt.thoughtSealed = false, false, false, false
 		lt.SegmentSeq++
 		lt.nextOrder++
 		lt.InterimOrder = lt.nextOrder
@@ -473,7 +488,7 @@ func (h *Hub) liveAppendText(lane *botLane, chunk string) {
 			} else {
 				lt.activeProseBuf.WriteString(visibleChunk)
 			}
-			lt.InterimText = strings.TrimSpace(lt.activeProseBuf.String())
+			lt.proseDirty = true
 		}
 		lane.liveChunk, lane.liveChunkDirty = append(lane.liveChunk, visibleChunk...), true
 		if len(lane.liveChunk) >= liveChunkFlushBytes {
@@ -513,7 +528,7 @@ func (h *Hub) liveAppendThought(lane *botLane, chunk string) {
 		lt.activeProseFullBuf.Reset()
 		lt.activeThoughtBuf.Reset()
 		lt.resetFenceHoldbackLocked()
-		lt.thoughtDirty, lt.proseSealed, lt.thoughtSealed = false, false, false
+		lt.thoughtDirty, lt.proseDirty, lt.proseSealed, lt.thoughtSealed = false, false, false, false
 		lt.SegmentSeq++
 		lt.nextOrder++
 		lt.InterimOrder = lt.nextOrder
@@ -581,21 +596,37 @@ func (h *Hub) flushLiveChunk(lane *botLane) {
 	}
 }
 func (h *Hub) takeLiveChunkEventLocked(lane *botLane) *Event {
-	chunk, dirty := lane.liveChunk, lane.liveChunkDirty
-	lane.liveChunk, lane.liveChunkDirty = nil, false
+	chunkLen, dirty := len(lane.liveChunk), lane.liveChunkDirty
+	var chunkStr string
+	if chunkLen > 0 {
+		chunkStr = string(lane.liveChunk)
+		if cap(lane.liveChunk) <= 4096 {
+			lane.liveChunk = lane.liveChunk[:0]
+		} else {
+			lane.liveChunk = nil
+		}
+	}
+	lane.liveChunkDirty = false
 	lane.stopLiveTimerLocked()
 	lt := lane.live
-	if lt == nil || (len(chunk) == 0 && !dirty) {
+	if lt == nil || (chunkLen == 0 && !dirty) {
 		return nil
 	}
 	lt.syncThoughtLocked()
+	lt.syncProseLocked()
 	if lt.textBuf.Len() > 0 {
 		lt.Text = lt.textBuf.String()
 	}
-	if len(chunk) == 0 && lt.InterimText == "" && len(lt.pendingSegments) == 0 {
+	if chunkLen == 0 && lt.InterimText == "" && len(lt.pendingSegments) == 0 {
 		return nil
 	}
-	payload := map[string]any{"botId": lane.bot.ID, "turnId": lt.TurnID, "sessionId": lt.SessionID, "turn": lt.Turn, "chunk": string(chunk), "startedAt": lt.StartedAt}
+	payload := make(map[string]any, 11)
+	payload["botId"] = lane.bot.ID
+	payload["turnId"] = lt.TurnID
+	payload["sessionId"] = lt.SessionID
+	payload["turn"] = lt.Turn
+	payload["chunk"] = chunkStr
+	payload["startedAt"] = lt.StartedAt
 	if lt.SegmentSeq > 0 {
 		payload["segmentSeq"] = lt.SegmentSeq
 	}
@@ -608,7 +639,7 @@ func (h *Hub) takeLiveChunkEventLocked(lane *botLane) *Event {
 	segOrKindChanged := lt.SegmentSeq != lt.lastSentInterimSeq || lt.InterimKind != lt.lastSentInterimKind
 	interimChanged, includeInterimText := segOrKindChanged || lt.InterimText != lt.lastSentInterimText, false
 	if lt.InterimText != "" && interimChanged {
-		zzSet(lt.InterimKind == "thought" || segOrKindChanged || len(chunk) == 0, &includeInterimText, true)
+		zzSet(lt.InterimKind == "thought" || segOrKindChanged || chunkLen == 0, &includeInterimText, true)
 	}
 	if includeInterimText {
 		payload["interimText"] = lt.InterimText
@@ -621,7 +652,7 @@ func (h *Hub) takeLiveChunkEventLocked(lane *botLane) *Event {
 	if len(lt.pendingSegments) > 0 {
 		payload["segments"], lt.pendingSegments = append([]LiveTurnSegment(nil), lt.pendingSegments...), nil
 	}
-	if len(chunk) == 0 && !includeInterimText && payload["segments"] == nil {
+	if chunkLen == 0 && !includeInterimText && payload["segments"] == nil {
 		return nil
 	}
 	return &Event{Type: "turn_chunk", BotID: lane.bot.ID, Payload: payload}
@@ -633,11 +664,11 @@ func (h *Hub) emitLiveToolStep(lane *botLane, botID, tool string) {
 	}
 	lane.liveMu.Lock()
 	preEvt := h.takeLiveChunkEventLocked(lane)
-	var snap *LiveTurnStatus
-	var deltaSegments []LiveTurnSegment
+	var toolPayload map[string]any
 	if tool != "" && lane.live != nil {
 		lt := lane.live
 		lt.syncThoughtLocked()
+		lt.syncProseLocked()
 		lt.nextSeq++
 		lt.nextOrder++
 		step := LiveTurnStep{Seq: lt.nextSeq, Order: lt.nextOrder, Kind: "tool", Tool: tool, CreatedAt: h.now().UnixMilli()}
@@ -664,12 +695,16 @@ func (h *Hub) emitLiveToolStep(lane *botLane, botID, tool string) {
 			lt.proseSealed = true
 		}
 		zzSet(lt.InterimKind == "thought" && strings.TrimSpace(lt.InterimText) != "", &lt.thoughtSealed, true)
+		var deltaSegments []LiveTurnSegment
 		if len(lt.pendingSegments) > 0 {
 			deltaSegments, lt.pendingSegments = append([]LiveTurnSegment(nil), lt.pendingSegments...), nil
 		}
-		snap = lt.clone()
+		// Build payload directly under lane.liveMu without cloning full Steps/Segments/Text.
+		toolPayload = liveToolUsePayload(botID, tool, lt, deltaSegments)
+	} else {
+		toolPayload = liveToolUsePayload(botID, tool, nil, nil)
 	}
-	toolEvt := Event{Type: "tool_use", BotID: botID, Payload: liveToolUsePayload(botID, tool, snap, deltaSegments)}
+	toolEvt := Event{Type: "tool_use", BotID: botID, Payload: toolPayload}
 	lane.liveMu.Unlock()
 	if preEvt != nil {
 		h.broadcast(*preEvt)
@@ -677,10 +712,12 @@ func (h *Hub) emitLiveToolStep(lane *botLane, botID, tool string) {
 	h.broadcast(toolEvt)
 }
 func liveToolUsePayload(botID, tool string, lt *LiveTurnStatus, deltaSegments []LiveTurnSegment) map[string]any {
-	payload := map[string]any{"botId": botID, "tool": tool}
 	if lt == nil {
-		return payload
+		return map[string]any{"botId": botID, "tool": tool}
 	}
+	payload := make(map[string]any, 16)
+	payload["botId"] = botID
+	payload["tool"] = tool
 	payload["turnId"], payload["sessionId"], payload["turn"] = lt.TurnID, lt.SessionID, lt.Turn
 	if n := len(lt.Steps); n > 0 {
 		lastStep := lt.Steps[n-1]
@@ -706,7 +743,8 @@ func liveToolUsePayload(botID, tool string, lt *LiveTurnStatus, deltaSegments []
 		payload["segments"] = deltaSegments
 	}
 	if lt.Plan != nil {
-		payload["plan"] = lt.Plan
+		p := *lt.Plan
+		payload["plan"] = &p
 	}
 	return payload
 }

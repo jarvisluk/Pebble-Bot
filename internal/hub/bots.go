@@ -133,6 +133,24 @@ func (h *Hub) activeTaskCountForBot(botID string) int {
 	}
 	return count
 }
+func (h *Hub) activeTaskCountsByBot() map[string]int {
+	if h == nil {
+		return nil
+	}
+	h.tasksMu.Lock()
+	if len(h.taskRuns) == 0 {
+		h.tasksMu.Unlock()
+		return nil
+	}
+	counts := make(map[string]int, len(h.taskRuns))
+	for _, run := range h.taskRuns {
+		if run != nil && run.botID != "" {
+			counts[run.botID]++
+		}
+	}
+	h.tasksMu.Unlock()
+	return counts
+}
 func (h *Hub) Bots() []config.BotConfig {
 	h.lanesMu.RLock()
 	defer h.lanesMu.RUnlock()
@@ -422,10 +440,9 @@ func (h *Hub) loadBotStatusStats(botID, harnessKind, botModel string, enabledRou
 				}
 			}
 			stats.archivedCount = h.store.ArchivedCount(botID)
-			if recentMsgs, rErr := h.store.ListMessages(botID, 10); rErr == nil {
-				if preview, hasPrev := pickLastPreviewMessage(recentMsgs); hasPrev {
-					stats.hasLastMessage, stats.lastMessage = true, preview
-				}
+			if preview, hasPrev, rErr := h.store.GetLastPreviewMessage(botID); rErr == nil && hasPrev {
+				preview.Text = truncatePreviewText(preview.Text, 512)
+				stats.hasLastMessage, stats.lastMessage = true, preview
 			}
 			if len(enabledRoutines) > 0 {
 				routineIDs := make([]string, 0, len(enabledRoutines))
@@ -475,6 +492,9 @@ func (h *Hub) snapshotLaneLocked(lane *botLane) botLaneSnapshot {
 	return botLaneSnapshot{bot: botCopy, isPrimary: h.isPrimaryBotLocked(lane.bot.ID), effectiveSC: lane.bot.EffectiveSessionContext(h.cfg), enabledRoutines: enabledRoutines, busy: lane.busy.Load(), compacting: lane.compacting.Load(), supportsSteer: h.botSupportsSteer(botCopy), queued: int64(len(queuedItems)), queueHeld: lane.queueHeld.Load(), queuedItems: queuedItems, live: lane.liveTurnSnapshot()}
 }
 func (h *Hub) buildBotStatus(snap botLaneSnapshot) BotStatus {
+	return h.buildBotStatusWithActiveCount(snap, h.activeTaskCountForBot(snap.bot.ID))
+}
+func (h *Hub) buildBotStatusWithActiveCount(snap botLaneSnapshot, activeTaskCount int) BotStatus {
 	var sessPtr *state.SessionRecord
 	var lastMsgPtr *state.ChatMessage
 	archivedCount, routineErrorCount := 0, 0
@@ -498,7 +518,9 @@ func (h *Hub) buildBotStatus(snap botLaneSnapshot) BotStatus {
 			sessPtr = &recCopy
 		}
 	}
-	st := BotStatus{ID: snap.bot.ID, Name: snap.bot.Name, Tag: snap.bot.Tag, Description: snap.bot.Description, Avatar: snap.bot.Avatar, Color: snap.bot.Color, Workspace: snap.bot.Workspace, Harness: snap.bot.Harness, Model: snap.bot.Model, ModelOptions: config.CloneModelOptions(snap.bot.ModelOptions), IsPrimary: snap.isPrimary, ModelInherited: snap.bot.ModelInherited, PrivateSessions: snap.bot.PrivateSessions, DesktopTarget: snap.bot.DesktopTarget, ProjectTarget: snap.bot.ProjectTarget, BrowserMode: snap.bot.BrowserMode, PermissionMode: snap.bot.EffectivePermissionMode(), WorkspaceSandbox: snap.bot.WorkspaceSandbox, CoordinatorCanApprove: snap.bot.CoordinatorCanApprove, AllowedProjects: config.CloneAllowedProjects(snap.bot.AllowedProjects), EnvRefs: config.CloneEnvRefs(snap.bot.EnvRefs), RequiresBins: config.CloneStringSlice(snap.bot.RequiresBins), SetupCommand: strings.TrimSpace(snap.bot.SetupCommand), SessionContext: snap.bot.SessionContext, ArchivedSessions: archivedCount, Busy: snap.busy, ActiveTaskCount: h.activeTaskCountForBot(snap.bot.ID), Compacting: snap.compacting, SupportsSteer: snap.supportsSteer, Queued: snap.queued, QueueHeld: snap.queueHeld, QueuedItems: snap.queuedItems, LiveTurn: snap.live, Session: sessPtr, LatestStage: h.getBotLatestStage(snap.bot.ID), LastMessage: lastMsgPtr, RoutineErrorCount: routineErrorCount}
+	// snap.bot.AllowedProjects, EnvRefs, RequiresBins, SessionContext, CoordinatorCanApprove
+	// are already owned deep clones produced by snapshotLaneLocked.
+	st := BotStatus{ID: snap.bot.ID, Name: snap.bot.Name, Tag: snap.bot.Tag, Description: snap.bot.Description, Avatar: snap.bot.Avatar, Color: snap.bot.Color, Workspace: snap.bot.Workspace, Harness: snap.bot.Harness, Model: snap.bot.Model, ModelOptions: config.CloneModelOptions(snap.bot.ModelOptions), IsPrimary: snap.isPrimary, ModelInherited: snap.bot.ModelInherited, PrivateSessions: snap.bot.PrivateSessions, DesktopTarget: snap.bot.DesktopTarget, ProjectTarget: snap.bot.ProjectTarget, BrowserMode: snap.bot.BrowserMode, PermissionMode: snap.bot.EffectivePermissionMode(), WorkspaceSandbox: snap.bot.WorkspaceSandbox, CoordinatorCanApprove: snap.bot.CoordinatorCanApprove, AllowedProjects: snap.bot.AllowedProjects, EnvRefs: snap.bot.EnvRefs, RequiresBins: snap.bot.RequiresBins, SetupCommand: strings.TrimSpace(snap.bot.SetupCommand), SessionContext: snap.bot.SessionContext, ArchivedSessions: archivedCount, Busy: snap.busy, ActiveTaskCount: activeTaskCount, Compacting: snap.compacting, SupportsSteer: snap.supportsSteer, Queued: snap.queued, QueueHeld: snap.queueHeld, QueuedItems: snap.queuedItems, LiveTurn: snap.live, Session: sessPtr, LatestStage: h.getBotLatestStage(snap.bot.ID), LastMessage: lastMsgPtr, RoutineErrorCount: routineErrorCount}
 	if !st.Busy && !st.Compacting && st.LiveTurn == nil && st.Queued == 0 && !st.QueueHeld {
 		if remote, ok := h.lookupRemoteBotLive(snap.bot.ID); ok {
 			st.Busy = remote.Busy
@@ -532,8 +554,13 @@ func (h *Hub) Status(botID string) ([]BotStatus, error) {
 	}
 	h.lanesMu.RUnlock()
 	out := make([]BotStatus, len(snaps))
+	if len(snaps) == 1 {
+		out[0] = h.buildBotStatus(snaps[0])
+		return out, nil
+	}
+	activeCounts := h.activeTaskCountsByBot()
 	for i, snap := range snaps {
-		out[i] = h.buildBotStatus(snap)
+		out[i] = h.buildBotStatusWithActiveCount(snap, activeCounts[snap.bot.ID])
 	}
 	return out, nil
 }

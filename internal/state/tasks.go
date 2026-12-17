@@ -583,39 +583,100 @@ func (s *Store) MarkBotTaskEventsBotRead(taskID string, seqs []int64, readAt str
 		readAt = NormalizeTimestampUTC(readAt)
 	}
 	taskID = strings.TrimSpace(taskID)
-	updated, seen := make([]BotTaskEvent, 0, len(seqs)), make(map[int64]bool, len(seqs))
+	uniqueSeqs := make([]int64, 0, len(seqs))
+	seen := make(map[int64]bool, len(seqs))
 	for _, seq := range seqs {
 		if seq <= 0 || seen[seq] {
 			continue
 		}
 		seen[seq] = true
-		var botID, eventType, payloadJSON, createdAt string
-		err := s.db.QueryRow(
-			`
-			SELECT bot_id, event_type, payload_json, created_at
-			FROM bot_task_events
-			WHERE task_id = ? AND seq = ?
-			LIMIT 1
-		`,
-			taskID, seq,
-		).Scan(&botID, &eventType, &payloadJSON, &createdAt)
-		if err != nil {
+		uniqueSeqs = append(uniqueSeqs, seq)
+	}
+	if len(uniqueSeqs) == 0 {
+		return nil, nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	type rawEvent struct {
+		seq         int64
+		botID       string
+		eventType   string
+		payloadJSON string
+		createdAt   string
+	}
+	bySeq := make(map[int64]rawEvent, len(uniqueSeqs))
+	const chunkSize = 500
+	for start := 0; start < len(uniqueSeqs); start += chunkSize {
+		end := min(start+chunkSize, len(uniqueSeqs))
+		chunk := uniqueSeqs[start:end]
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")
+		args := make([]any, 0, len(chunk)+1)
+		args = append(args, taskID)
+		for _, seq := range chunk {
+			args = append(args, seq)
+		}
+		rows, qerr := tx.Query(
+			`SELECT seq, bot_id, event_type, payload_json, created_at FROM bot_task_events WHERE task_id = ? AND seq IN (`+placeholders+`)`,
+			args...,
+		)
+		if qerr != nil {
+			return nil, qerr
+		}
+		for rows.Next() {
+			var r rawEvent
+			if serr := rows.Scan(&r.seq, &r.botID, &r.eventType, &r.payloadJSON, &r.createdAt); serr != nil {
+				_ = rows.Close()
+				return nil, serr
+			}
+			bySeq[r.seq] = r
+		}
+		if rerr := rows.Err(); rerr != nil {
+			_ = rows.Close()
+			return nil, rerr
+		}
+		_ = rows.Close()
+	}
+	if len(bySeq) == 0 {
+		return []BotTaskEvent{}, nil
+	}
+
+	updStmt, err := tx.Prepare(`UPDATE bot_task_events SET payload_json = ? WHERE task_id = ? AND seq = ?`)
+	if err != nil {
+		return nil, err
+	}
+	defer updStmt.Close()
+
+	updated := make([]BotTaskEvent, 0, len(bySeq))
+	for _, seq := range uniqueSeqs {
+		r, ok := bySeq[seq]
+		if !ok {
 			continue
 		}
 		payloadMap := map[string]any{}
-		zzIf(strings.TrimSpace(payloadJSON) != "", func() { _ = json.Unmarshal([]byte(payloadJSON), &payloadMap) })
+		zzIf(strings.TrimSpace(r.payloadJSON) != "", func() { _ = json.Unmarshal([]byte(r.payloadJSON), &payloadMap) })
 		if existing, _ := payloadMap["botReadAt"].(string); strings.TrimSpace(existing) != "" {
 			continue
 		}
 		payloadMap["botReadAt"] = readAt
-		b, err := json.Marshal(payloadMap)
-		if err != nil {
+		b, merr := json.Marshal(payloadMap)
+		if merr != nil {
 			continue
 		}
-		if _, err := s.db.Exec(`UPDATE bot_task_events SET payload_json = ? WHERE task_id = ? AND seq = ?`, string(b), taskID, seq); err != nil {
-			return updated, err
+		if _, uerr := updStmt.Exec(string(b), taskID, seq); uerr != nil {
+			return updated, uerr
 		}
-		updated = append(updated, BotTaskEvent{Seq: seq, TaskID: taskID, BotID: botID, EventType: eventType, Payload: payloadMap, CreatedAt: createdAt})
+		updated = append(updated, BotTaskEvent{Seq: seq, TaskID: taskID, BotID: r.botID, EventType: r.eventType, Payload: payloadMap, CreatedAt: r.createdAt})
+	}
+	if len(updated) == 0 {
+		return updated, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
 	return updated, nil
 }
@@ -635,8 +696,8 @@ func (s *Store) ListBotTaskEventsFiltered(taskID string, afterSeq int64, limit i
 	`
 	args := []any{strings.TrimSpace(taskID), afterSeq}
 	if excludeChunks {
-		query += ` AND event_type != ?`
-		args = append(args, TaskEventChunk)
+		// Use literal 'chunk' so SQLite matches partial index idx_bot_task_events_nonchunk.
+		query += ` AND event_type != 'chunk'`
 	}
 	query += ` ORDER BY seq ASC LIMIT ?`
 	args = append(args, limit)

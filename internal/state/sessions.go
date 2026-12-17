@@ -397,8 +397,27 @@ func (s *Store) LatestArchivedSession(botID string) (SessionRecord, bool) {
 	return rec, true
 }
 func (s *Store) ArchivedCount(botID string) int {
+	ver := s.activeSessionCache.ver.Load() + 1
+	s.archivedCountMu.RLock()
+	ent, hit := s.archivedCountCache[botID]
+	s.archivedCountMu.RUnlock()
+	if hit && ent.ver == ver {
+		return ent.val
+	}
 	var n int
-	_ = s.reader().QueryRow(`SELECT COUNT(*) FROM sessions WHERE bot_id = ? AND status != 'active'`, botID).Scan(&n)
+	if err := s.reader().QueryRow(`SELECT COUNT(*) FROM sessions WHERE bot_id = ? AND status != 'active'`, botID).Scan(&n); err != nil {
+		return 0
+	}
+	if s.activeSessionCache.ver.Load()+1 == ver {
+		s.archivedCountMu.Lock()
+		if s.activeSessionCache.ver.Load()+1 == ver {
+			if s.archivedCountCache == nil || len(s.archivedCountCache) >= 128 {
+				s.archivedCountCache = make(map[string]versionedCacheEntry[int], 16)
+			}
+			s.archivedCountCache[botID] = versionedCacheEntry[int]{ver: ver, val: n}
+		}
+		s.archivedCountMu.Unlock()
+	}
 	return n
 }
 func (s *Store) RecordTurn(botID, runtimeSessionID string, costUSD float64) (SessionRecord, error) {

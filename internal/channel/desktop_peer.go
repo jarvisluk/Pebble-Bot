@@ -1140,8 +1140,9 @@ func (s *HTTPServer) handlePeerDesktopThumb(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"jpegBase64": fr.JPEGBase64, "imageWidth": fr.ImageWidth, "imageHeight": fr.ImageHeight, "logicalX": fr.LogicalX, "logicalY": fr.LogicalY, "logicalWidth": fr.LogicalWidth, "logicalHeight": fr.LogicalHeight, "hash": hash, "powerState": string(pState), "timestamp": fr.Timestamp})
 }
 const (
-	peerDesktopStateFreshTTL = 2 * time.Second
-	peerDesktopStateStaleTTL = 15 * time.Second
+	peerDesktopStateFreshTTL        = 2 * time.Second
+	peerDesktopStateStaleTTL        = 15 * time.Second
+	maxPeerDesktopStateCacheEntries = 32
 )
 
 type peerDesktopStateSnap struct {
@@ -1192,6 +1193,38 @@ func (s *HTTPServer) invalidatePeerDesktopStateCache(slot string) {
 	}
 }
 
+// getOrCreatePeerDesktopStateEntryLocked returns the cached entry for slot,
+// enforcing maxPeerDesktopStateCacheEntries by evicting the oldest idle entry.
+// If every entry is actively refreshing, it returns an uncached transient entry.
+func (s *HTTPServer) getOrCreatePeerDesktopStateEntryLocked(slot string) (*peerDesktopStateCacheEntry, bool) {
+	if s.peerDesktopStateCache == nil {
+		s.peerDesktopStateCache = make(map[string]*peerDesktopStateCacheEntry)
+	}
+	if ent := s.peerDesktopStateCache[slot]; ent != nil {
+		return ent, true
+	}
+	if len(s.peerDesktopStateCache) >= maxPeerDesktopStateCacheEntries {
+		var victimKey string
+		var victimTime time.Time
+		foundVictim := false
+		for k, e := range s.peerDesktopStateCache {
+			if e.refreshing {
+				continue
+			}
+			if !foundVictim || e.updatedAt.Before(victimTime) {
+				victimKey, victimTime, foundVictim = k, e.updatedAt, true
+			}
+		}
+		if !foundVictim {
+			return &peerDesktopStateCacheEntry{}, false
+		}
+		delete(s.peerDesktopStateCache, victimKey)
+	}
+	ent := &peerDesktopStateCacheEntry{}
+	s.peerDesktopStateCache[slot] = ent
+	return ent, true
+}
+
 func (s *HTTPServer) computePeerDesktopState(ctx context.Context, slot string) (peerDesktopStateSnap, error) {
 	eng, err := s.localDeskPool().ForSlot(slot)
 	if err != nil {
@@ -1216,36 +1249,48 @@ func (s *HTTPServer) computePeerDesktopState(ctx context.Context, slot string) (
 }
 
 func (s *HTTPServer) loadPeerDesktopState(ctx context.Context, slot string, fresh bool) (peerDesktopStateSnap, error) {
+	slot = strings.TrimSpace(slot)
+	// Reject invalid/arbitrary slots before touching the cache so unbounded
+	// caller-supplied keys can never grow peerDesktopStateCache.
+	if _, err := s.localDeskPool().ForSlot(slot); err != nil {
+		return peerDesktopStateSnap{}, err
+	}
 	if fresh {
-		s.invalidatePeerDesktopStateCache(slot)
+		s.peerDesktopStateMu.Lock()
+		ent, stored := s.getOrCreatePeerDesktopStateEntryLocked(slot)
+		ent.gen++
+		ent.updatedAt = time.Time{}
+		gen := ent.gen
+		s.peerDesktopStateMu.Unlock()
+
 		snap, err := s.computePeerDesktopState(ctx, slot)
 		if err != nil {
+			if stored {
+				s.peerDesktopStateMu.Lock()
+				if s.peerDesktopStateCache[slot] == ent && ent.updatedAt.IsZero() && !ent.refreshing {
+					delete(s.peerDesktopStateCache, slot)
+				}
+				s.peerDesktopStateMu.Unlock()
+			}
 			return peerDesktopStateSnap{}, err
 		}
-		s.peerDesktopStateMu.Lock()
-		if s.peerDesktopStateCache == nil {
-			s.peerDesktopStateCache = make(map[string]*peerDesktopStateCacheEntry)
+		if stored {
+			s.peerDesktopStateMu.Lock()
+			if s.peerDesktopStateCache[slot] == ent && ent.gen == gen {
+				ent.snap = peerDesktopStateSnap{status: clonePeerHostStatus(snap.status), meshEnabled: snap.meshEnabled, meshDisplaySlot: snap.meshDisplaySlot}
+				ent.updatedAt = time.Now()
+			}
+			s.peerDesktopStateMu.Unlock()
 		}
-		ent := s.peerDesktopStateCache[slot]
-		if ent == nil {
-			ent = &peerDesktopStateCacheEntry{}
-			s.peerDesktopStateCache[slot] = ent
-		}
-		ent.snap = peerDesktopStateSnap{status: clonePeerHostStatus(snap.status), meshEnabled: snap.meshEnabled, meshDisplaySlot: snap.meshDisplaySlot}
-		ent.updatedAt = time.Now()
-		s.peerDesktopStateMu.Unlock()
 		return snap, nil
 	}
 	for {
 		now := time.Now()
 		s.peerDesktopStateMu.Lock()
-		if s.peerDesktopStateCache == nil {
-			s.peerDesktopStateCache = make(map[string]*peerDesktopStateCacheEntry)
-		}
-		ent := s.peerDesktopStateCache[slot]
-		if ent == nil {
-			ent = &peerDesktopStateCacheEntry{}
-			s.peerDesktopStateCache[slot] = ent
+		ent, stored := s.getOrCreatePeerDesktopStateEntryLocked(slot)
+		if !stored {
+			s.peerDesktopStateMu.Unlock()
+			return s.computePeerDesktopState(ctx, slot)
 		}
 		if !ent.updatedAt.IsZero() && now.Sub(ent.updatedAt) < peerDesktopStateStaleTTL {
 			hit := peerDesktopStateSnap{
@@ -1262,7 +1307,7 @@ func (s *HTTPServer) loadPeerDesktopState(ctx context.Context, slot string, fres
 					defer bgCancel()
 					refreshed, err := s.computePeerDesktopState(bgCtx, slot)
 					s.peerDesktopStateMu.Lock()
-					if err == nil && ent.gen == gen {
+					if err == nil && s.peerDesktopStateCache[slot] == ent && ent.gen == gen {
 						ent.snap = peerDesktopStateSnap{
 							status:          clonePeerHostStatus(refreshed.status),
 							meshEnabled:     refreshed.meshEnabled,
@@ -1303,7 +1348,7 @@ func (s *HTTPServer) loadPeerDesktopState(ctx context.Context, slot string, fres
 
 		snap, err := s.computePeerDesktopState(ctx, slot)
 		s.peerDesktopStateMu.Lock()
-		if err == nil && ent.gen == gen {
+		if err == nil && s.peerDesktopStateCache[slot] == ent && ent.gen == gen {
 			ent.snap = peerDesktopStateSnap{
 				status:          clonePeerHostStatus(snap.status),
 				meshEnabled:     snap.meshEnabled,
@@ -1315,6 +1360,9 @@ func (s *HTTPServer) loadPeerDesktopState(ctx context.Context, slot string, fres
 		if ent.waitCh == waitCh {
 			close(waitCh)
 			ent.waitCh = nil
+		}
+		if err != nil && s.peerDesktopStateCache[slot] == ent && ent.updatedAt.IsZero() {
+			delete(s.peerDesktopStateCache, slot)
 		}
 		s.peerDesktopStateMu.Unlock()
 		return snap, err

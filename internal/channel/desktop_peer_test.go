@@ -2,6 +2,7 @@ package channel
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/desktop"
 	"bot-hub/internal/protocol"
 	"bytes"
 	"context"
@@ -348,4 +349,90 @@ func TestDialPeerWebSocketAndSpliceOverPooledTunnel(t *testing.T) {
 	cleanup404()
 	tbFailIf(t, err404 == nil || resp404 == nil || resp404.StatusCode != http.StatusNotFound, "expected 404 from missing peer endpoint, got resp=%v err=%v", resp404, err404)
 	tbLazyF(t, pool.len() != 1 || connectCalls.Load() != 1, "HTTP 404 should keep healthy tunnel pooled: len=%d connectCalls=%d", func() []any { return []any{pool.len(), connectCalls.Load()} })
+}
+
+func TestPeerDesktopStateCacheHardening(t *testing.T) {
+	srv, _, _ := newPerfR2TestServer(t, "tok")
+
+	// 1. Invalid/arbitrary slot keys must never populate peerDesktopStateCache.
+	for i := 0; i < 40; i++ {
+		badSlot := fmt.Sprintf("../invalid slot %d", i)
+		if _, err := srv.loadPeerDesktopState(context.Background(), badSlot, false); err == nil {
+			t.Fatalf("expected error for invalid slot %q", badSlot)
+		}
+		if _, err := srv.loadPeerDesktopState(context.Background(), badSlot, true); err == nil {
+			t.Fatalf("expected error for fresh invalid slot %q", badSlot)
+		}
+	}
+	srv.peerDesktopStateMu.Lock()
+	invalidCount := len(srv.peerDesktopStateCache)
+	srv.peerDesktopStateMu.Unlock()
+	if invalidCount != 0 {
+		t.Fatalf("invalid slots leaked into peerDesktopStateCache: len=%d, want 0", invalidCount)
+	}
+
+	// 2. Cache size is strictly bounded by maxPeerDesktopStateCacheEntries.
+	srv.peerDesktopStateMu.Lock()
+	base := time.Now().Add(-time.Hour)
+	for i := 0; i < maxPeerDesktopStateCacheEntries+20; i++ {
+		ent, stored := srv.getOrCreatePeerDesktopStateEntryLocked(fmt.Sprintf("slot-%02d", i))
+		if !stored || ent == nil {
+			srv.peerDesktopStateMu.Unlock()
+			t.Fatalf("expected entry stored for slot-%02d", i)
+		}
+		ent.updatedAt = base.Add(time.Duration(i) * time.Second)
+	}
+	boundedCount := len(srv.peerDesktopStateCache)
+	srv.peerDesktopStateMu.Unlock()
+	if boundedCount > maxPeerDesktopStateCacheEntries {
+		t.Fatalf("peerDesktopStateCache exceeded cap: len=%d, cap=%d", boundedCount, maxPeerDesktopStateCacheEntries)
+	}
+
+	// 3. Concurrent invalidation during fresh=true must prevent stale snapshot write (ent.gen == gen guard).
+	srv2, _, _ := newPerfR2TestServer(t, "tok")
+	inFlight := make(chan struct{})
+	release := make(chan struct{})
+	var callNum atomic.Int32
+	srv2.v2LocalHooks = &desktopV2LocalHooks{
+		displayMetrics: func(_ context.Context, _ string) desktop.DisplayMetrics {
+			n := callNum.Add(1)
+			if n == 1 {
+				close(inFlight)
+				<-release
+				return desktop.DisplayMetrics{LogicalWidth: 1111, LogicalHeight: 777}
+			}
+			return desktop.DisplayMetrics{LogicalWidth: 2222, LogicalHeight: 888}
+		},
+	}
+
+	doneFresh := make(chan peerDesktopStateSnap, 1)
+	go func() {
+		snap, err := srv2.loadPeerDesktopState(context.Background(), "", true)
+		if err != nil {
+			t.Errorf("fresh loadPeerDesktopState failed: %v", err)
+			return
+		}
+		doneFresh <- snap
+	}()
+	<-inFlight
+	// Invalidate while fresh=true computePeerDesktopState is still in flight.
+	srv2.invalidatePeerDesktopStateCache("")
+	close(release)
+	freshSnap := <-doneFresh
+	if freshSnap.status == nil || freshSnap.status.LogicalWidth != 1111 {
+		t.Fatalf("unexpected freshSnap: %+v", freshSnap.status)
+	}
+	// Cache entry must NOT hold the stale pre-invalidation snapshot (updatedAt must remain zero).
+	srv2.peerDesktopStateMu.Lock()
+	ent := srv2.peerDesktopStateCache[""]
+	staleCached := ent != nil && !ent.updatedAt.IsZero()
+	srv2.peerDesktopStateMu.Unlock()
+	if staleCached {
+		t.Fatalf("fresh=true overwrote cache despite concurrent invalidation (updatedAt=%v)", ent.updatedAt)
+	}
+	// Next non-fresh read must recompute and see the new 2222 width.
+	nextSnap, err := srv2.loadPeerDesktopState(context.Background(), "", false)
+	if err != nil || nextSnap.status == nil || nextSnap.status.LogicalWidth != 2222 {
+		t.Fatalf("expected recomputed LogicalWidth=2222 after concurrent invalidation, got %+v err=%v", nextSnap.status, err)
+	}
 }

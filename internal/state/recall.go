@@ -44,7 +44,7 @@ func (s *Store) ListSessions(opts SessionListOptions) ([]SessionSummary, error) 
 			return toSummary(rec), err
 		}, min(limit, 32))
 	}
-	buildSearchSQL := func(msgCond string) string {
+	buildSearchSQL := func(msgClause string) string {
 		return `
 		SELECT DISTINCT ` + prefixCols(sessionSelectCols, "s.") + `
 		FROM sessions s
@@ -53,25 +53,36 @@ func (s *Store) ListSessions(opts SessionListOptions) ([]SessionSummary, error) 
 		    LOWER(s.title) LIKE ? ESCAPE '\'
 		    OR LOWER(s.last_error) LIKE ? ESCAPE '\'
 		    OR LOWER(s.handoff_note) LIKE ? ESCAPE '\'
-		    OR EXISTS (
-		      SELECT 1 FROM messages m
-		      WHERE m.session_id = s.id
-		        AND m.role NOT IN ('internal', 'context_rotation')
-		        AND ` + msgCond + `
-		    )
+		    OR ` + msgClause + `
 		  )
 		ORDER BY s.last_active_at DESC, s.id DESC
 		LIMIT ?`
 	}
-	matchedMsgCond, msgArgs := s.messageTextCondition(query)
 	metaLike := "%" + escapeLike(strings.ToLower(query)) + "%"
-	qArgs := append(append([]any{}, args...), metaLike, metaLike, metaLike)
-	qArgs = append(qArgs, msgArgs...)
-	qArgs = append(qArgs, limit)
-	rows, err := s.reader().Query(buildSearchSQL(matchedMsgCond), qArgs...)
-	if err != nil && canUseTrigramFTS(query) {
-		qArgs = append(append([]any{}, args...), metaLike, metaLike, metaLike, metaLike, limit)
-		rows, err = s.reader().Query(buildSearchSQL(`LOWER(m.text) LIKE ? ESCAPE '\'`), qArgs...)
+	var rows *sql.Rows
+	var err error
+	if canUseTrigramFTS(query) {
+		if ftsQ := buildFTSQuery(query); ftsQ != "" {
+			ftsClause := `s.id IN (
+		      SELECT m.session_id
+		      FROM messages_fts f
+		      JOIN messages m ON m.id = f.rowid
+		      WHERE messages_fts MATCH ?
+		        AND m.role NOT IN ('internal', 'context_rotation')
+		    )`
+			qArgs := append(append([]any{}, args...), metaLike, metaLike, metaLike, ftsQ, limit)
+			rows, err = s.reader().Query(buildSearchSQL(ftsClause), qArgs...)
+		}
+	}
+	if rows == nil {
+		likeClause := `EXISTS (
+		      SELECT 1 FROM messages m
+		      WHERE m.session_id = s.id
+		        AND m.role NOT IN ('internal', 'context_rotation')
+		        AND LOWER(m.text) LIKE ? ESCAPE '\'
+		    )`
+		qArgs := append(append([]any{}, args...), metaLike, metaLike, metaLike, metaLike, limit)
+		rows, err = s.reader().Query(buildSearchSQL(likeClause), qArgs...)
 	}
 	if err != nil {
 		return nil, err
@@ -83,11 +94,103 @@ func (s *Store) ListSessions(opts SessionListOptions) ([]SessionSummary, error) 
 	if err != nil {
 		return nil, err
 	}
-	for i := range out {
-		snips, _ := s.sessionSnippets(out[i].SessionID, query, 3)
-		out[i].Snippets = snips
+	if len(out) > 0 {
+		sids := make([]string, len(out))
+		for i := range out {
+			sids[i] = out[i].SessionID
+		}
+		if snipsBySession, sErr := s.sessionSnippetsBatch(sids, query, 3); sErr == nil {
+			for i := range out {
+				out[i].Snippets = snipsBySession[out[i].SessionID]
+			}
+		} else {
+			for i := range out {
+				snips, _ := s.sessionSnippets(out[i].SessionID, query, 3)
+				out[i].Snippets = snips
+			}
+		}
 	}
 	return out, nil
+}
+func (s *Store) sessionSnippetsBatch(sessionIDs []string, query string, maxPerSession int) (map[string][]SearchSnippet, error) {
+	result := make(map[string][]SearchSnippet, len(sessionIDs))
+	if len(sessionIDs) == 0 || maxPerSession <= 0 {
+		return result, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(sessionIDs)), ",")
+	var rows *sql.Rows
+	var err error
+	if canUseTrigramFTS(query) {
+		if ftsQ := buildFTSQuery(query); ftsQ != "" {
+			args := make([]any, 0, len(sessionIDs)+1)
+			args = append(args, ftsQ)
+			for _, sid := range sessionIDs {
+				args = append(args, sid)
+			}
+			rows, err = s.reader().Query(
+				`
+				SELECT m.session_id, m.msg_uid, m.turn, m.role, m.text, m.created_at
+				FROM messages_fts f
+				JOIN messages m ON m.id = f.rowid
+				WHERE messages_fts MATCH ?
+				  AND m.session_id IN (`+placeholders+`)
+				  AND m.role NOT IN ('internal', 'context_rotation')
+				ORDER BY m.created_at DESC, m.id DESC
+			`,
+				args...,
+			)
+		}
+	}
+	if rows == nil {
+		like := "%" + escapeLike(strings.ToLower(strings.TrimSpace(query))) + "%"
+		args := make([]any, 0, len(sessionIDs)+1)
+		for _, sid := range sessionIDs {
+			args = append(args, sid)
+		}
+		args = append(args, like)
+		rows, err = s.reader().Query(
+			`
+			SELECT m.session_id, m.msg_uid, m.turn, m.role, m.text, m.created_at
+			FROM messages m
+			WHERE m.session_id IN (`+placeholders+`)
+			  AND m.role NOT IN ('internal', 'context_rotation')
+			  AND LOWER(m.text) LIKE ? ESCAPE '\'
+			ORDER BY m.created_at DESC, m.id DESC
+		`,
+			args...,
+		)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var sid, id, role, text, createdAt string
+		var turn int
+		if err := rows.Scan(&sid, &id, &turn, &role, &text, &createdAt); err != nil {
+			continue
+		}
+		if len(result[sid]) >= maxPerSession {
+			continue
+		}
+		result[sid] = append(result[sid], SearchSnippet{
+			MessageID: id,
+			Turn:      turn,
+			Role:      role,
+			Excerpt:   buildSnippetExcerpt(text, query, 160),
+			CreatedAt: createdAt,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for sid, snips := range result {
+		for i, j := 0, len(snips)-1; i < j; i, j = i+1, j-1 {
+			snips[i], snips[j] = snips[j], snips[i]
+		}
+		result[sid] = snips
+	}
+	return result, nil
 }
 func prefixCols(cols, prefix string) string {
 	parts := strings.Split(cols, ",")

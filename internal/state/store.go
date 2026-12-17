@@ -139,6 +139,7 @@ type Store struct {
 	msgGlobalRewriteVer                           atomic.Uint64
 	msgCacheMu                                    sync.RWMutex
 	msgListCache                                  map[msgListCacheKey]msgListCacheEntry
+	lastPreviewCache                              map[string]lastPreviewCacheEntry
 	taskVer                                       atomic.Uint64
 	taskCacheMu                                   sync.RWMutex
 	taskListCache                                 map[taskListCacheKey]taskListCacheEntry
@@ -168,6 +169,8 @@ type Store struct {
 	clusterManifestDirty                          atomic.Bool
 	metaCache                                     versionedCache[string, string]
 	activeSessionCache                            versionedCache[string, optVal[SessionRecord]]
+	archivedCountMu                               sync.RWMutex
+	archivedCountCache                            map[string]versionedCacheEntry[int]
 	bindingCache                                  versionedCache[harnessBindingCacheKey, optVal[HarnessBinding]]
 	pushListCache                                 versionedCache[struct{}, pushDevicesSnapshot]
 	taskByIDCache                                 versionedCache[string, optVal[BotTask]]
