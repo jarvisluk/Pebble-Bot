@@ -1,7 +1,58 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'; import type { LANMeshGroup } from '../types'; import { resolveLang, translate } from '../lib/i18n'; import { applyThemePref, getThemePref } from '../lib/theme'; import { PEBBLE_COLOR } from '../lib/pebble'; import { BotAvatar } from './BotAvatar'; import { DragBar } from './DragBar'; interface PendingLANJoinState { id: string; status: string; sasCode: string; expiresAt?: string; inviterPeerId?: string; inviterName?: string; meshId?: string; targetLink?: string; } interface DesktopStateResponse { mode?: string; status?: string; statusState?: '' | 'starting' | 'error'; statusError?: string; dataDir?: string; deviceName?: string; priorityTier?: string; legacyRemoteLink?: string; pendingLanJoin?: PendingLANJoinState | null; } interface LANDiscoveryResp { groups?: LANMeshGroup[]; }
+function isValidJoinableLanPeer(peer: LANMeshGroup['primaryPeer'] | undefined): boolean {
+  if (!peer) return false;
+  const link = (peer.meshLink || '').trim();
+  if (!link.startsWith('mesh://') || !link.includes('@')) return false;
+  const meta = peer as { serviceType?: string; service?: string };
+  const svcType = (meta.serviceType || '').trim().toLowerCase();
+  if (svcType && (svcType.includes('_pebble-remote') || svcType.includes('_pebble-desktop'))) return false;
+  const svc = (meta.service || '').trim().toLowerCase();
+  if (svc === 'pebble-remote-desktop' || svc === 'pebble-desktop') return false;
+  return Boolean((peer.peerId || '').trim());
+}
+function dedupLanGroups(rawGroups: LANMeshGroup[]): LANMeshGroup[] {
+  const byMeshId = new Map<string, LANMeshGroup>();
+  const seenPeerIds = new Set<string>();
+  const seenPrimaryAddrs = new Set<string>();
+  for (const g of rawGroups) {
+    if (!g || !isValidJoinableLanPeer(g.primaryPeer)) continue;
+    const meshKey = (g.meshId || `peer:${g.primaryPeer.peerId}`).trim().toLowerCase();
+    const peerKey = g.primaryPeer.peerId.trim().toLowerCase();
+    const addrKey = (g.primaryPeer.addrs?.[0] || '').trim().toLowerCase();
+    const validPeers = (g.peers || [g.primaryPeer]).filter(isValidJoinableLanPeer);
+    const existing = byMeshId.get(meshKey);
+    if (existing) {
+      const mergedPeers = [...existing.peers];
+      const existingPeerSet = new Set(mergedPeers.map((p) => p.peerId.trim().toLowerCase()));
+      for (const p of validPeers) {
+        const pk = p.peerId.trim().toLowerCase();
+        if (!existingPeerSet.has(pk)) { existingPeerSet.add(pk); mergedPeers.push(p); }
+      }
+      existing.peers = mergedPeers;
+      continue;
+    }
+    if (seenPeerIds.has(peerKey)) continue;
+    if (addrKey && seenPrimaryAddrs.has(addrKey)) continue;
+    seenPeerIds.add(peerKey);
+    if (addrKey) seenPrimaryAddrs.add(addrKey);
+    const dedupedPeers: LANMeshGroup['peers'] = [];
+    const seenGroupPeer = new Set<string>();
+    const seenGroupAddr = new Set<string>();
+    for (const p of validPeers) {
+      const pk = p.peerId.trim().toLowerCase();
+      const pa = (p.addrs?.[0] || '').trim().toLowerCase();
+      if (seenGroupPeer.has(pk) || (pa && seenGroupAddr.has(pa))) continue;
+      seenGroupPeer.add(pk);
+      if (pa) seenGroupAddr.add(pa);
+      dedupedPeers.push(p);
+    }
+    byMeshId.set(meshKey, { ...g, peers: dedupedPeers.length > 0 ? dedupedPeers : [g.primaryPeer] });
+  }
+  return Array.from(byMeshId.values());
+}
 export default function DesktopSetup() {
   const [lang] = useState(() => resolveLang()); const t = useCallback((key: string, vars?: Record<string, string | number>) => translate(lang, key, vars), [lang]); const [dataDir, setDataDir] = useState(''); const [inviteLink, setInviteLink] = useState(''); const [legacyRemoteLink, setLegacyRemoteLink] = useState(''); const [pendingLanJoin, setPendingLanJoin] = useState<PendingLANJoinState | null>(null); const [lanGroups, setLanGroups] = useState<LANMeshGroup[]>([]); const [lanScanning, setLanScanning] = useState(false); const [statusState, setStatusState] = useState<'' | 'starting' | 'error'>(''); const [statusError, setStatusError] = useState(''); const [legacyStatus, setLegacyStatus] = useState(''); const [busy, setBusy] = useState(false); const pollTimerRef = useRef<number | null>(null); const mountedRef = useRef(true); useEffect(() => { mountedRef.current = true; applyThemePref(getThemePref()); document.documentElement.lang = lang; return () => { mountedRef.current = false; if (pollTimerRef.current !== null) window.clearTimeout(pollTimerRef.current); }; }, [lang]);
-  const refresh = useCallback(async (): Promise<boolean> => { const res = await fetch('/api/desktop'); const s = (await res.json()) as DesktopStateResponse; if (!mountedRef.current) return false; setDataDir(s.dataDir || ''); setLegacyRemoteLink(s.legacyRemoteLink || ''); setPendingLanJoin(s.pendingLanJoin || null); const stState = s.statusState || ''; setStatusState(stState); setStatusError(s.statusError || ''); setLegacyStatus(stState ? '' : s.status || ''); const isBusy = stState === 'starting'; setBusy(isBusy); return isBusy || Boolean(s.pendingLanJoin); }, []); const schedulePoll = useCallback(() => { if (pollTimerRef.current !== null) window.clearTimeout(pollTimerRef.current); pollTimerRef.current = window.setTimeout(async () => { try { const keepPolling = await refresh(); if (keepPolling && mountedRef.current) { schedulePoll(); } } catch { if (mountedRef.current) setBusy(false); } }, 600); }, [refresh]); const scanLAN = useCallback(async () => { setLanScanning(true); try { const res = await fetch('/api/desktop/lan-peers?timeoutMs=1500'); if (!res.ok) return; const data = (await res.json()) as LANDiscoveryResp; if (!mountedRef.current) return; setLanGroups(data.groups || []); } catch { } finally { if (mountedRef.current) setLanScanning(false); } }, []); useEffect(() => { void refresh().then((keep) => { if (keep && mountedRef.current) schedulePoll(); }); void scanLAN(); }, [refresh, scanLAN, schedulePoll]);
+  const refresh = useCallback(async (): Promise<boolean> => { const res = await fetch('/api/desktop'); const s = (await res.json()) as DesktopStateResponse; if (!mountedRef.current) return false; setDataDir(s.dataDir || ''); setLegacyRemoteLink(s.legacyRemoteLink || ''); setPendingLanJoin(s.pendingLanJoin || null); const stState = s.statusState || ''; setStatusState(stState); setStatusError(s.statusError || ''); setLegacyStatus(stState ? '' : s.status || ''); const isBusy = stState === 'starting'; setBusy(isBusy); return isBusy || Boolean(s.pendingLanJoin); }, []); const schedulePoll = useCallback(() => { if (pollTimerRef.current !== null) window.clearTimeout(pollTimerRef.current); pollTimerRef.current = window.setTimeout(async () => { try { const keepPolling = await refresh(); if (keepPolling && mountedRef.current) { schedulePoll(); } } catch { if (mountedRef.current) setBusy(false); } }, 600); }, [refresh]); const scanLAN = useCallback(async () => { setLanScanning(true); try { const res = await fetch('/api/desktop/lan-peers?timeoutMs=1500'); if (!res.ok) return; const data = (await res.json()) as LANDiscoveryResp; if (!mountedRef.current) return; setLanGroups(dedupLanGroups(data.groups || [])); } catch { } finally { if (mountedRef.current) setLanScanning(false); } }, []); useEffect(() => { void refresh().then((keep) => { if (keep && mountedRef.current) schedulePoll(); }); void scanLAN(); }, [refresh, scanLAN, schedulePoll]);
   const startCreateMesh = async () => { setStatusState('starting'); setStatusError(''); setLegacyStatus(''); setBusy(true); try { await fetch('/api/desktop/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'local' }) }); schedulePoll(); } catch { if (mountedRef.current) { setStatusState(''); setBusy(false); } } }; const startJoinMesh = async (rawLink: string) => { const trimmed = rawLink.trim(); if (!trimmed) return; setStatusState('starting'); setStatusError(''); setLegacyStatus(''); setBusy(true); try { await fetch('/api/desktop/join', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ link: trimmed }) }); schedulePoll(); } catch { if (mountedRef.current) { setStatusState(''); setBusy(false); } } };
   const requestLANJoin = async (targetLink: string) => { setStatusError(''); setStatusState(''); try { const res = await fetch('/api/desktop/lan-join/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetLink }) }); const data = (await res.json()) as PendingLANJoinState & { error?: string; }; if (!mountedRef.current) return; if (!res.ok || data.error) { setStatusState('error'); setStatusError(data.error || t('connFailed')); return; } setPendingLanJoin(data); schedulePoll(); } catch (e) { if (mountedRef.current) { setStatusState('error'); setStatusError(e instanceof Error ? e.message : t('connFailed')); } } }; const cancelLANJoin = async () => { try { await fetch('/api/desktop/lan-join/cancel', { method: 'POST' }); } catch {} if (mountedRef.current) { setPendingLanJoin(null); } }; const trimmedInvite = inviteLink.trim(); const isError = statusState === 'error'; const statusText = statusState === 'starting' ? t('desktopSetupStarting') : statusState === 'error' ? `${t('desktopSetupStartFailed')}${statusError}` : legacyStatus;
   return (

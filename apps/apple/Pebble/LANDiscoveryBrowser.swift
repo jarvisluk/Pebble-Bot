@@ -12,6 +12,9 @@ func cleanDiscoveredHostName(_ raw: String) -> String {
     } else if lower.hasSuffix(".local") {
         s = String(s.dropLast(6))
     }
+    if let range = s.range(of: #"\s+\(\d+\)$"#, options: .regularExpression) {
+        s.removeSubrange(range)
+    }
     if let range = s.range(of: #"-[0-9a-fA-F]{4}-[0-9a-fA-F]{6,16}$"#, options: .regularExpression) {
         s.removeSubrange(range)
     } else if let range = s.range(of: #"-[0-9a-fA-F]{8,16}$"#, options: .regularExpression) {
@@ -19,6 +22,146 @@ func cleanDiscoveredHostName(_ raw: String) -> String {
     }
     s = s.trimmingCharacters(in: CharacterSet(charactersIn: "-_ ").union(.whitespacesAndNewlines))
     return s.isEmpty ? trimmed : s
+}
+
+func isValidFullPeerId(_ raw: String) -> Bool {
+    var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if s.lowercased().hasPrefix("peer:") {
+        s = String(s.dropFirst(5))
+    }
+    guard s.count == 64 else { return false }
+    var nonZero = false
+    for b in s.utf8 {
+        switch b {
+        case UInt8(ascii: "0")...UInt8(ascii: "9"):
+            if b != UInt8(ascii: "0") { nonZero = true }
+        case UInt8(ascii: "a")...UInt8(ascii: "f"), UInt8(ascii: "A")...UInt8(ascii: "F"):
+            nonZero = true
+        default:
+            return false
+        }
+    }
+    return nonZero
+}
+
+private func isValidPebbleService(type: String?, txt: [String: String]) -> Bool {
+    if let t = type?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !t.isEmpty {
+        if t.contains("_pebble-remote") || t.contains("_pebble-desktop") || !t.hasPrefix("_pebble._tcp") {
+            return false
+        }
+    }
+    if let svc = txt["service"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !svc.isEmpty {
+        if svc != "pebble" {
+            return false
+        }
+    }
+    return true
+}
+
+private func extractHostIP(_ addr: String) -> String {
+    let s = addr.trimmingCharacters(in: .whitespacesAndNewlines)
+    if s.hasPrefix("["), let end = s.firstIndex(of: "]") {
+        return String(s[s.index(after: s.startIndex)..<end])
+    }
+    if let colon = s.lastIndex(of: ":") {
+        return String(s[..<colon])
+    }
+    return s
+}
+
+private func mergeDiscoveredPeer(_ existing: LANDiscoveredPeer, with incoming: LANDiscoveredPeer) -> LANDiscoveredPeer {
+    var out = existing
+    let rank: (String?) -> Int = { tier in
+        switch (tier ?? "").lowercased() {
+        case "primary": return 0
+        case "standard": return 1
+        case "on_demand": return 2
+        default: return 3
+        }
+    }
+    if !isValidFullPeerId(out.peerId) && isValidFullPeerId(incoming.peerId) {
+        out.peerId = incoming.peerId
+    }
+    if rank(incoming.priorityTier) < rank(out.priorityTier) {
+        out.priorityTier = incoming.priorityTier
+    }
+    if (out.meshId ?? "").isEmpty, let mid = incoming.meshId, !mid.isEmpty { out.meshId = mid }
+    if (out.hostId ?? "").isEmpty, let hid = incoming.hostId, !hid.isEmpty { out.hostId = hid }
+    if out.httpPort == nil, let hp = incoming.httpPort { out.httpPort = hp }
+    if (out.version ?? "").isEmpty, let ver = incoming.version, !ver.isEmpty { out.version = ver }
+    let cleanIncoming = cleanDiscoveredHostName(incoming.name)
+    if out.name.isEmpty || (!cleanIncoming.isEmpty && cleanIncoming.count < out.name.count) {
+        out.name = cleanIncoming
+    }
+    if out.meshPort == 0 || incoming.meshPort == 0 || out.meshPort == incoming.meshPort {
+        if out.meshPort == 0 { out.meshPort = incoming.meshPort }
+        var merged = out.addrs
+        for a in incoming.addrs where !a.isEmpty && !merged.contains(a) {
+            merged.append(a)
+        }
+        out.addrs = merged
+    }
+    if let first = out.addrs.first, isValidFullPeerId(out.peerId) {
+        out.meshLink = "mesh://\(out.peerId.lowercased())@\(first)"
+    }
+    return out
+}
+
+func deduplicateDiscoveredPeers(_ peers: [LANDiscoveredPeer]) -> [LANDiscoveredPeer] {
+    var out: [LANDiscoveredPeer] = []
+    var byPeerId: [String: Int] = [:]
+    var byAddr: [String: Int] = [:]
+    var byHostPort: [String: Int] = [:]
+
+    func index(_ idx: Int) {
+        let p = out[idx]
+        let pid = p.peerId.lowercased()
+        if !pid.isEmpty { byPeerId[pid] = idx }
+        let hk = cleanDiscoveredHostName(p.name).lowercased()
+        for a in p.addrs where !a.isEmpty {
+            byAddr[a] = idx
+            if !hk.isEmpty && p.meshPort > 0 {
+                let ip = extractHostIP(a)
+                if !ip.isEmpty { byHostPort["\(hk)|\(ip)|\(p.meshPort)"] = idx }
+            }
+        }
+    }
+
+    for peer in peers {
+        let pid = peer.peerId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard isValidFullPeerId(pid), !peer.addrs.isEmpty, peer.meshPort > 0 else { continue }
+        guard peer.meshLink.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("mesh://") else { continue }
+        var matchIdx: Int? = byPeerId[pid]
+        if matchIdx == nil {
+            for a in peer.addrs {
+                if let idx = byAddr[a] { matchIdx = idx; break }
+            }
+        }
+        if matchIdx == nil {
+            let hk = cleanDiscoveredHostName(peer.name).lowercased()
+            if !hk.isEmpty {
+                for a in peer.addrs {
+                    let ip = extractHostIP(a)
+                    if !ip.isEmpty, let idx = byHostPort["\(hk)|\(ip)|\(peer.meshPort)"] {
+                        matchIdx = idx
+                        break
+                    }
+                }
+            }
+        }
+        if let idx = matchIdx {
+            out[idx] = mergeDiscoveredPeer(out[idx], with: peer)
+            index(idx)
+        } else {
+            var normalized = peer
+            normalized.peerId = pid
+            normalized.name = cleanDiscoveredHostName(peer.name)
+            normalized.meshLink = "mesh://\(pid)@\(peer.addrs[0])"
+            out.append(normalized)
+            index(out.count - 1)
+        }
+    }
+    return out
 }
 
 func resolvedDiscoveredHostName(txt: [String: String], fallback: String) -> String {
@@ -160,7 +303,9 @@ final class LANDiscoveryBrowser {
         var loadedAny = false
         for var peer in payload.peers {
             let key = peer.peerId.lowercased()
-            guard !key.isEmpty, key != excludePeerId, !peer.addrs.isEmpty else { continue }
+            guard isValidFullPeerId(key), key != excludePeerId, !peer.addrs.isEmpty, peer.meshPort > 0 else { continue }
+            guard peer.meshLink.hasPrefix("mesh://") else { continue }
+            peer.peerId = key
             peer.name = cleanDiscoveredHostName(peer.name)
             discoveredByPeer[key] = peer
             loadedAny = true
@@ -190,12 +335,14 @@ final class LANDiscoveryBrowser {
         var currentKeys = Set<String>()
         for res in results {
             guard case let .service(name, type, domain, _) = res.endpoint else { continue }
+            guard isValidPebbleService(type: type, txt: [:]) else { continue }
             var txt: [String: String] = [:]
             if case let .bonjour(record) = res.metadata {
-                for key in ["v", "peer", "mesh", "host", "hostname", "name", "tier", "mport", "hport", "ver", "ip", "addr", "addrs"] {
+                for key in ["v", "peer", "mesh", "host", "hostname", "name", "tier", "mport", "hport", "ver", "service", "ip", "addr", "addrs"] {
                     if let val = record[key], !val.isEmpty { txt[key] = val }
                 }
             }
+            guard isValidPebbleService(type: type, txt: txt) else { continue }
             let key = "\(name).\(type).\(domain)"
             currentKeys.insert(key)
 
@@ -244,7 +391,9 @@ final class LANDiscoveryBrowser {
     }
 
     private func buildFastPeerFromTXT(txt: [String: String], serviceName: String) -> LANDiscoveredPeer? {
-        guard let peerId = txt["peer"]?.trimmingCharacters(in: .whitespacesAndNewlines), !peerId.isEmpty else { return nil }
+        guard isValidPebbleService(type: nil, txt: txt) else { return nil }
+        guard let rawPeerId = txt["peer"]?.trimmingCharacters(in: .whitespacesAndNewlines), isValidFullPeerId(rawPeerId) else { return nil }
+        let peerId = rawPeerId.lowercased()
         guard let mport = Int(txt["mport"] ?? ""), mport > 0 else { return nil }
         let rawAddrs = (txt["addrs"] ?? txt["addr"] ?? txt["ip"] ?? "")
             .split(separator: ",")
@@ -276,9 +425,17 @@ final class LANDiscoveryBrowser {
     }
 
     private func ingest(peer: LANDiscoveredPeer, isLive: Bool) {
-        let key = peer.peerId.lowercased()
-        guard !key.isEmpty, key != excludePeerId else { return }
-        discoveredByPeer[key] = peer
+        let key = peer.peerId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard isValidFullPeerId(key), key != excludePeerId, !peer.addrs.isEmpty, peer.meshPort > 0 else { return }
+        guard peer.meshLink.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("mesh://") else { return }
+        var normalized = peer
+        normalized.peerId = key
+        normalized.name = cleanDiscoveredHostName(peer.name)
+        if let existing = discoveredByPeer[key] {
+            discoveredByPeer[key] = mergeDiscoveredPeer(existing, with: normalized)
+        } else {
+            discoveredByPeer[key] = normalized
+        }
         if isLive {
             livePeerIds.insert(key)
             persistCache()
@@ -287,8 +444,9 @@ final class LANDiscoveryBrowser {
     }
 
     private func rebuildGroups() {
+        let deduped = deduplicateDiscoveredPeers(Array(discoveredByPeer.values))
         var buckets: [String: [LANDiscoveredPeer]] = [:]
-        for peer in discoveredByPeer.values {
+        for peer in deduped {
             let gid = (peer.meshId?.isEmpty == false ? peer.meshId! : "peer:\(peer.peerId)")
             buckets[gid, default: []].append(peer)
         }
@@ -334,7 +492,9 @@ private final class ServiceResolverDelegate: NSObject, NetServiceDelegate {
                 }
             }
         }
-        guard let peerId = txt["peer"], !peerId.isEmpty else { return }
+        guard isValidPebbleService(type: sender.type, txt: txt) else { return }
+        guard let rawPeerId = txt["peer"], isValidFullPeerId(rawPeerId) else { return }
+        let peerId = rawPeerId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let mport = Int(txt["mport"] ?? "") ?? (sender.port > 0 ? sender.port : 0)
         guard mport > 0 else { return }
         let hport = Int(txt["hport"] ?? "")

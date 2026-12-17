@@ -19,6 +19,7 @@ import java.util.concurrent.Executors
 
 private val PEER_ID_TAIL_COMPOUND = Regex("-[0-9a-fA-F]{4}-[0-9a-fA-F]{6,16}$")
 private val PEER_ID_TAIL_SINGLE = Regex("-[0-9a-fA-F]{8,16}$")
+private val BONJOUR_COLLISION_SUFFIX = Regex("\\s+\\(\\d+\\)$")
 
 internal fun cleanDiscoveredHostName(raw: String): String {
     val trimmed = raw.trim()
@@ -30,6 +31,7 @@ internal fun cleanDiscoveredHostName(raw: String): String {
         lower.endsWith(".local") -> s.dropLast(6)
         else -> s
     }
+    s = s.replace(BONJOUR_COLLISION_SUFFIX, "")
     s = when {
         PEER_ID_TAIL_COMPOUND.containsMatchIn(s) -> s.replace(PEER_ID_TAIL_COMPOUND, "")
         PEER_ID_TAIL_SINGLE.containsMatchIn(s) -> s.replace(PEER_ID_TAIL_SINGLE, "")
@@ -37,6 +39,141 @@ internal fun cleanDiscoveredHostName(raw: String): String {
     }
     s = s.trimEnd('-', '_', ' ').trimStart()
     return s.ifEmpty { trimmed }
+}
+
+internal fun isValidFullPeerId(raw: String): Boolean {
+    var s = raw.trim()
+    if (s.lowercase().startsWith("peer:")) s = s.substring(5)
+    if (s.length != 64) return false
+    var nonZero = false
+    for (c in s) {
+        when (c) {
+            in '0'..'9' -> if (c != '0') nonZero = true
+            in 'a'..'f', in 'A'..'F' -> nonZero = true
+            else -> return false
+        }
+    }
+    return nonZero
+}
+
+private fun isValidPebbleService(serviceType: String?, txtService: String?): Boolean {
+    val st = serviceType?.trim()?.lowercase().orEmpty()
+    if (st.isNotEmpty()) {
+        if (st.contains("_pebble-remote") || st.contains("_pebble-desktop") || !st.contains("_pebble._tcp")) {
+            return false
+        }
+    }
+    val svc = txtService?.trim()?.lowercase().orEmpty()
+    if (svc.isNotEmpty() && svc != "pebble") {
+        return false
+    }
+    return true
+}
+
+private fun extractHostIp(addr: String): String {
+    val s = addr.trim()
+    if (s.startsWith("[")) {
+        val end = s.indexOf(']')
+        return if (end > 1) s.substring(1, end) else ""
+    }
+    val colon = s.lastIndexOf(':')
+    return if (colon > 0) s.substring(0, colon) else s
+}
+
+private fun mergeLanPeer(existing: LANDiscoveredPeer, incoming: LANDiscoveredPeer): LANDiscoveredPeer {
+    val bestPeerId = if (isValidFullPeerId(existing.peerId)) existing.peerId else incoming.peerId
+    val bestTier = if (tierRank(incoming.priorityTier) < tierRank(existing.priorityTier)) incoming.priorityTier else existing.priorityTier
+    val cleanIncoming = cleanDiscoveredHostName(incoming.name)
+    val bestName = when {
+        existing.name.isBlank() -> cleanIncoming
+        cleanIncoming.isNotBlank() && cleanIncoming.length < existing.name.length -> cleanIncoming
+        else -> existing.name
+    }
+    val mergedAddrs = if (existing.meshPort == 0 || incoming.meshPort == 0 || existing.meshPort == incoming.meshPort) {
+        (existing.addrs + incoming.addrs).filter { it.isNotBlank() }.distinct()
+    } else {
+        existing.addrs
+    }
+    val bestPort = if (existing.meshPort > 0) existing.meshPort else incoming.meshPort
+    val bestLink = if (mergedAddrs.isNotEmpty() && isValidFullPeerId(bestPeerId)) {
+        "mesh://${bestPeerId.lowercase()}@${mergedAddrs.first()}"
+    } else {
+        existing.meshLink.ifBlank { incoming.meshLink }
+    }
+    return existing.copy(
+        peerId = bestPeerId.lowercase(),
+        meshId = existing.meshId.ifBlank { incoming.meshId },
+        hostId = existing.hostId.ifBlank { incoming.hostId },
+        name = bestName,
+        priorityTier = bestTier,
+        meshPort = bestPort,
+        httpPort = if (existing.httpPort > 0) existing.httpPort else incoming.httpPort,
+        version = existing.version.ifBlank { incoming.version },
+        addrs = mergedAddrs,
+        meshLink = bestLink,
+    )
+}
+
+internal fun deduplicateLanPeers(peers: List<LANDiscoveredPeer>): List<LANDiscoveredPeer> {
+    if (peers.isEmpty()) return emptyList()
+    val out = mutableListOf<LANDiscoveredPeer>()
+    val byPeerId = hashMapOf<String, Int>()
+    val byAddr = hashMapOf<String, Int>()
+    val byHostPort = hashMapOf<String, Int>()
+
+    fun index(idx: Int) {
+        val p = out[idx]
+        val pid = p.peerId.lowercase()
+        if (pid.isNotEmpty()) byPeerId[pid] = idx
+        val hk = cleanDiscoveredHostName(p.name).lowercase()
+        for (a in p.addrs) {
+            if (a.isBlank()) continue
+            byAddr[a] = idx
+            if (hk.isNotEmpty() && p.meshPort > 0) {
+                val ip = extractHostIp(a)
+                if (ip.isNotEmpty()) byHostPort["$hk|$ip|${p.meshPort}"] = idx
+            }
+        }
+    }
+
+    for (peer in peers) {
+        val pid = peer.peerId.trim().lowercase()
+        if (!isValidFullPeerId(pid) || peer.addrs.isEmpty() || peer.meshPort <= 0) continue
+        if (!peer.meshLink.trim().startsWith("mesh://")) continue
+        var matchIdx = byPeerId[pid]
+        if (matchIdx == null) {
+            for (a in peer.addrs) {
+                val idx = byAddr[a]
+                if (idx != null) { matchIdx = idx; break }
+            }
+        }
+        if (matchIdx == null) {
+            val hk = cleanDiscoveredHostName(peer.name).lowercase()
+            if (hk.isNotEmpty()) {
+                for (a in peer.addrs) {
+                    val ip = extractHostIp(a)
+                    if (ip.isNotEmpty()) {
+                        val idx = byHostPort["$hk|$ip|${peer.meshPort}"]
+                        if (idx != null) { matchIdx = idx; break }
+                    }
+                }
+            }
+        }
+        if (matchIdx != null) {
+            out[matchIdx] = mergeLanPeer(out[matchIdx], peer)
+            index(matchIdx)
+        } else {
+            val normalized = peer.copy(
+                peerId = pid,
+                name = cleanDiscoveredHostName(peer.name),
+                addrs = peer.addrs.filter { it.isNotBlank() }.distinct(),
+                meshLink = "mesh://$pid@${peer.addrs.first()}",
+            )
+            out.add(normalized)
+            index(out.lastIndex)
+        }
+    }
+    return out
 }
 
 internal fun resolvedDiscoveredHostName(txt: Map<String, String>, fallback: String): String {
@@ -145,6 +282,7 @@ class LanDiscoveryBrowser(private val context: Context) {
         val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(regType: String) {}
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                if (!isValidPebbleService(serviceInfo.serviceType, null)) return
                 val key = "${serviceInfo.serviceName}.${serviceInfo.serviceType}"
                 synchronized(seenServices) { if (!seenServices.add(key)) return }
                 resolveServiceCompat(nsd, serviceInfo, key)
@@ -210,8 +348,9 @@ class LanDiscoveryBrowser(private val context: Context) {
         var loaded = false
         for (peer in payload.peers) {
             val key = peer.peerId.lowercase()
-            if (key.isEmpty() || peer.addrs.isEmpty()) continue
-            discoveredByPeer[key] = peer.copy(name = cleanDiscoveredHostName(peer.name))
+            if (!isValidFullPeerId(key) || peer.addrs.isEmpty() || peer.meshPort <= 0) continue
+            if (!peer.meshLink.startsWith("mesh://")) continue
+            discoveredByPeer[key] = peer.copy(peerId = key, name = cleanDiscoveredHostName(peer.name))
             loaded = true
         }
         if (loaded) {
@@ -304,8 +443,9 @@ class LanDiscoveryBrowser(private val context: Context) {
             if (str.isNotEmpty()) txtMap[k.lowercase()] = str
         }
         fun txt(k: String): String = txtMap[k].orEmpty()
+        if (!isValidPebbleService(info.serviceType, txt("service"))) return
         val peerId = txt("peer").lowercase()
-        if (peerId.isEmpty()) return
+        if (!isValidFullPeerId(peerId)) return
         val meshPort = txt("mport").toIntOrNull()?.takeIf { it > 0 } ?: info.port
         if (meshPort <= 0) return
         val hosts = mutableListOf<InetAddress>()
@@ -337,7 +477,8 @@ class LanDiscoveryBrowser(private val context: Context) {
         mainHandler.post {
             serviceKeyToPeer[serviceKey] = peer.peerId
             livePeerIds.add(peer.peerId)
-            discoveredByPeer[peer.peerId] = peer
+            val existing = discoveredByPeer[peer.peerId]
+            discoveredByPeer[peer.peerId] = if (existing != null) mergeLanPeer(existing, peer) else peer
             persistCache()
             groups = groupLanPeersByMesh(discoveredByPeer.values.toList())
         }
@@ -369,9 +510,10 @@ private fun tierRank(tier: String): Int = when (tier.lowercase()) {
 }
 
 internal fun groupLanPeersByMesh(peers: List<LANDiscoveredPeer>): List<LANMeshGroup> {
-    if (peers.isEmpty()) return emptyList()
+    val deduped = deduplicateLanPeers(peers)
+    if (deduped.isEmpty()) return emptyList()
     val grouped = linkedMapOf<String, MutableList<LANDiscoveredPeer>>()
-    for (p in peers) {
+    for (p in deduped) {
         val key = p.meshId.ifEmpty { "peer:${p.peerId}" }
         grouped.getOrPut(key) { mutableListOf() }.add(p)
     }
