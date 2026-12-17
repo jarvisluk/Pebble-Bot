@@ -4,16 +4,27 @@ import (
 	"bot-hub/internal/project"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
 
-const defaultNodeProjectPollInterval, defaultNodeProjectDebounce, defaultNodeProjectReconcileInterval = 1 * time.Second, 3 * time.Second, 300 * time.Second
+const (
+	defaultNodeProjectPollInterval      = 1 * time.Second
+	defaultNodeProjectDebounce          = 3 * time.Second
+	defaultNodeProjectReconcileInterval = 300 * time.Second
+	defaultNodeProjectWIPInterval       = 5 * time.Second
+	wipPollMetaKey                      = "\x00wip_poll_interval"
+	wipCleanDigest                      = "clean"
+)
 
 type nodeProjectRelayMeta struct {
 	RelayMode, RelayURL, RefNamespace, CredEnvVar string
@@ -21,6 +32,7 @@ type nodeProjectRelayMeta struct {
 	IntervalSec                                   int
 	ShadowWIP                                     *bool
 	AutoFastForward, ExpectedRoot                 string
+	wipPollInterval                               time.Duration
 }
 
 func (m nodeProjectRelayMeta) effectiveMode() string {
@@ -52,9 +64,27 @@ func (m nodeProjectRelayMeta) effectiveAutoFastForward() string {
 }
 
 type nodeWorkspaceSyncState struct {
-	lastDigest, pendingDigest   string
-	pendingSince, lastReconcile time.Time
-	fetchQueued                 bool
+	lastDigest, pendingDigest       string
+	lastWIPDigest, pendingWIPDigest string
+	pendingSince, lastReconcile     time.Time
+	lastWIPCheck                    time.Time
+	lastFetchAt, lastPushAt         time.Time
+	lastSkippedFF                   []string
+	lastBusyOp                      string
+	fetchQueued                     bool
+}
+
+type WorkspaceSyncDiagnostic struct {
+	ProjectID     string    `json:"projectId"`
+	WorkspaceID   string    `json:"workspaceId,omitempty"`
+	Path          string    `json:"path"`
+	LastDigest    string    `json:"lastDigest,omitempty"`
+	LastWIPDigest string    `json:"lastWipDigest,omitempty"`
+	LastSkippedFF []string  `json:"lastSkippedFf,omitempty"`
+	LastBusyOp    string    `json:"lastBusyOp,omitempty"`
+	LastFetchAt   time.Time `json:"lastFetchAt,omitempty"`
+	LastPushAt    time.Time `json:"lastPushAt,omitempty"`
+	FetchQueued   bool      `json:"fetchQueued,omitempty"`
 }
 type ProjectProbeArgs struct {
 	WorkspaceID string `json:"workspaceId,omitempty"`
@@ -518,8 +548,12 @@ func (a *Agent) rpcProjectSync(ctx context.Context, raw json.RawMessage) Result 
 		if perr != nil {
 			return projectErrorResult(perr)
 		}
-		if resp.Push = pushRes; pushRes != nil && pushRes.RefsDigest != "" && !pushRes.Deferred {
-			a.recordWorkspaceDigest(projectID, dir, pushRes.RefsDigest)
+		if resp.Push = pushRes; pushRes != nil {
+			if pushRes.Deferred {
+				a.recordWorkspaceBusyOp(projectID, dir, pushRes.BusyOp)
+			} else {
+				a.recordWorkspacePush(projectID, dir, pushRes.RefsDigest, "", time.Now())
+			}
 		}
 		if pushRes != nil && pushRes.Pushed && strings.EqualFold(relayMode, project.RelayModeExternal) {
 			wsID := args.WorkspaceID
@@ -535,6 +569,13 @@ func (a *Agent) rpcProjectSync(ctx context.Context, raw json.RawMessage) Result 
 			return projectErrorResult(ferr)
 		}
 		resp.Fetch = fetchRes
+		if fetchRes != nil {
+			if fetchRes.Deferred {
+				a.recordWorkspaceBusyOp(projectID, dir, fetchRes.BusyOp)
+			} else {
+				a.recordWorkspaceFetch(projectID, dir, fetchRes.SkippedFF, time.Now(), false)
+			}
+		}
 	}
 	b, err := json.Marshal(resp)
 	if err != nil {
@@ -597,12 +638,33 @@ func (a *Agent) rpcProjectCheckout(ctx context.Context, raw json.RawMessage) Res
 	}
 	return Result{OK: true, Output: string(b)}
 }
+func (a *Agent) SetProjectSyncWIPInterval(d time.Duration) {
+	a.projSyncMu.Lock()
+	if a.projRelays == nil {
+		a.projRelays = make(map[string]nodeProjectRelayMeta)
+	}
+	m := a.projRelays[wipPollMetaKey]
+	m.wipPollInterval = d
+	a.projRelays[wipPollMetaKey] = m
+	a.projSyncMu.Unlock()
+}
+
+func (a *Agent) projectWIPInterval() time.Duration {
+	a.projSyncMu.Lock()
+	d := a.projRelays[wipPollMetaKey].wipPollInterval
+	a.projSyncMu.Unlock()
+	if d > 0 {
+		return d
+	}
+	return defaultNodeProjectWIPInterval
+}
+
 func (a *Agent) workspaceSyncKey(projectID, dir string) string {
 	return strings.TrimSpace(projectID) + "\x00" + filepath.Clean(strings.TrimSpace(dir))
 }
-func (a *Agent) recordWorkspaceDigest(projectID, dir, digest string) {
+
+func (a *Agent) ensureWorkspaceSyncStateLocked(projectID, dir string) *nodeWorkspaceSyncState {
 	key := a.workspaceSyncKey(projectID, dir)
-	a.projSyncMu.Lock()
 	if a.projStates == nil {
 		a.projStates = make(map[string]*nodeWorkspaceSyncState)
 	}
@@ -611,8 +673,140 @@ func (a *Agent) recordWorkspaceDigest(projectID, dir, digest string) {
 		st = &nodeWorkspaceSyncState{}
 		a.projStates[key] = st
 	}
+	return st
+}
+
+func (a *Agent) recordWorkspaceDigest(projectID, dir, digest string) {
+	a.projSyncMu.Lock()
+	st := a.ensureWorkspaceSyncStateLocked(projectID, dir)
 	st.lastDigest, st.pendingDigest = digest, ""
 	a.projSyncMu.Unlock()
+}
+
+func (a *Agent) recordWorkspaceBusyOp(projectID, dir, busyOp string) {
+	a.projSyncMu.Lock()
+	st := a.ensureWorkspaceSyncStateLocked(projectID, dir)
+	st.lastBusyOp = strings.TrimSpace(busyOp)
+	a.projSyncMu.Unlock()
+}
+
+func (a *Agent) recordWorkspaceFetch(projectID, dir string, skippedFF []string, at time.Time, updateReconcile bool) {
+	a.projSyncMu.Lock()
+	st := a.ensureWorkspaceSyncStateLocked(projectID, dir)
+	st.fetchQueued = false
+	st.lastFetchAt = at
+	st.lastBusyOp = ""
+	st.lastSkippedFF = append([]string(nil), skippedFF...)
+	if updateReconcile {
+		st.lastReconcile = at
+	}
+	a.projSyncMu.Unlock()
+}
+
+func (a *Agent) recordWorkspacePush(projectID, dir, refsDigest, wipDigest string, at time.Time) {
+	a.projSyncMu.Lock()
+	st := a.ensureWorkspaceSyncStateLocked(projectID, dir)
+	if refsDigest != "" {
+		st.lastDigest = refsDigest
+	}
+	if wipDigest != "" {
+		st.lastWIPDigest = wipDigest
+	}
+	st.pendingDigest = ""
+	st.pendingWIPDigest = ""
+	st.lastPushAt = at
+	st.lastBusyOp = ""
+	st.lastReconcile = at
+	a.projSyncMu.Unlock()
+}
+
+func (a *Agent) WorkspaceSyncDiagnostics() []WorkspaceSyncDiagnostic {
+	workspaces := a.snapshotWorkspaces()
+	wsByKey := make(map[string]string, len(workspaces))
+	for _, ws := range workspaces {
+		if strings.TrimSpace(ws.ProjectID) == "" || strings.TrimSpace(ws.Path) == "" {
+			continue
+		}
+		wsByKey[a.workspaceSyncKey(ws.ProjectID, ws.Path)] = ws.ID
+	}
+	a.projSyncMu.Lock()
+	out := make([]WorkspaceSyncDiagnostic, 0, len(a.projStates))
+	for key, st := range a.projStates {
+		if st == nil {
+			continue
+		}
+		pid, dir, ok := strings.Cut(key, "\x00")
+		if !ok {
+			continue
+		}
+		out = append(out, WorkspaceSyncDiagnostic{
+			ProjectID:     pid,
+			WorkspaceID:   wsByKey[key],
+			Path:          dir,
+			LastDigest:    st.lastDigest,
+			LastWIPDigest: st.lastWIPDigest,
+			LastSkippedFF: append([]string(nil), st.lastSkippedFF...),
+			LastBusyOp:    st.lastBusyOp,
+			LastFetchAt:   st.lastFetchAt,
+			LastPushAt:    st.lastPushAt,
+			FetchQueued:   st.fetchQueued,
+		})
+	}
+	a.projSyncMu.Unlock()
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ProjectID != out[j].ProjectID {
+			return out[i].ProjectID < out[j].ProjectID
+		}
+		return out[i].Path < out[j].Path
+	})
+	return out
+}
+
+func computeNodeWIPDigest(ctx context.Context, dir string) (string, error) {
+	cleanDir := strings.TrimSpace(dir)
+	if cleanDir == "" {
+		return "", errors.New("empty workspace directory")
+	}
+	if busy, op := project.IsRepoBusy(cleanDir); busy {
+		return "", &project.Error{Code: project.ErrCodeRepoBusy, Message: op}
+	}
+	cmd := exec.CommandContext(ctx, "git",
+		"-c", "core.quotepath=false",
+		"-c", "core.hooksPath="+os.DevNull,
+		"-c", "core.fsmonitor=false",
+		"-c", "protocol.ext.allow=never",
+		"-C", cleanDir,
+		"status", "--porcelain=v1",
+	)
+	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
+	out, err := cmd.Output()
+	if err != nil {
+		return "", err
+	}
+	trimmed := strings.TrimRight(string(out), "\r\n")
+	if trimmed == "" {
+		return wipCleanDigest, nil
+	}
+	h := sha256.New()
+	for _, line := range strings.Split(trimmed, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if line == "" {
+			continue
+		}
+		h.Write([]byte(line))
+		h.Write([]byte{0})
+		if len(line) > 3 {
+			relPath := line[3:]
+			if idx := strings.Index(relPath, " -> "); idx >= 0 {
+				relPath = relPath[idx+4:]
+			}
+			if info, serr := os.Lstat(filepath.Join(cleanDir, filepath.FromSlash(relPath))); serr == nil {
+				fmt.Fprintf(h, "%d:%d:%d", info.Mode(), info.Size(), info.ModTime().UnixNano())
+			}
+		}
+		h.Write([]byte{'\n'})
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 func (a *Agent) emitExternalProjectPushed(projectID, workspaceID string, pushRes *project.PushResult) {
 	if pushRes == nil {
@@ -743,6 +937,7 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 	if defaultReconcile <= 0 {
 		defaultReconcile = defaultNodeProjectReconcileInterval
 	}
+	wipInterval := a.projectWIPInterval()
 	now, connected := time.Now(), a.isConnected()
 	for _, ws := range workspaces {
 		if ctx.Err() != nil {
@@ -778,29 +973,30 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 		if a.projReconcileInterval <= 0 && meta.IntervalSec > 0 {
 			reconcileInterval = time.Duration(meta.IntervalSec) * time.Second
 		}
-		key := a.workspaceSyncKey(projectID, ws.Path)
 		a.projSyncMu.Lock()
-		if a.projStates == nil {
-			a.projStates = make(map[string]*nodeWorkspaceSyncState)
-		}
-		st, ok := a.projStates[key]
-		if !ok {
-			st = &nodeWorkspaceSyncState{}
-			a.projStates[key] = st
-		}
-		needFetch, lastDigest, pendingDigest, pendingSince, dueReconcile := st.fetchQueued, st.lastDigest, st.pendingDigest, st.pendingSince, st.lastReconcile.IsZero() || now.Sub(st.lastReconcile) >= reconcileInterval
+		st := a.ensureWorkspaceSyncStateLocked(projectID, ws.Path)
+		needFetch := st.fetchQueued
+		lastDigest, pendingDigest := st.lastDigest, st.pendingDigest
+		lastWIPDigest, pendingWIPDigest := st.lastWIPDigest, st.pendingWIPDigest
+		pendingSince := st.pendingSince
+		dueReconcile := st.lastReconcile.IsZero() || now.Sub(st.lastReconcile) >= reconcileInterval
+		dueWIPCheck := shadowWIP && (st.lastWIPCheck.IsZero() || now.Sub(st.lastWIPCheck) >= wipInterval)
 		a.projSyncMu.Unlock()
 		if (needFetch || dueReconcile) && meta.isAutoFetch() {
-			if busy, _ := project.IsRepoBusy(ws.Path); !busy {
+			if busy, op := project.IsRepoBusy(ws.Path); busy {
+				a.recordWorkspaceBusyOp(projectID, ws.Path, op)
+			} else {
 				fctx, fcancel := context.WithTimeout(ctx, 45*time.Second)
 				fres, ferr := project.FetchNodeRefs(fctx, project.FetchOptions{Dir: ws.Path, SelfNodeID: a.nodeID, RemoteName: project.DefaultRemoteName, RemoteURL: remoteURL, RefNamespace: refNS, BearerToken: bearerToken, CredEnvVar: credEnv, AutoFastForward: autoFF})
 				fcancel()
-				if ferr == nil && (fres == nil || !fres.Deferred) {
-					a.projSyncMu.Lock()
-					if st.fetchQueued = false; dueReconcile {
-						st.lastReconcile = now
+				if ferr == nil && fres != nil {
+					if fres.Deferred {
+						a.recordWorkspaceBusyOp(projectID, ws.Path, fres.BusyOp)
+					} else {
+						a.recordWorkspaceFetch(projectID, ws.Path, fres.SkippedFF, now, dueReconcile)
 					}
-					a.projSyncMu.Unlock()
+				} else if ferr == nil {
+					a.recordWorkspaceFetch(projectID, ws.Path, nil, now, dueReconcile)
 				}
 			}
 		} else if dueReconcile {
@@ -817,11 +1013,39 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 		if derr != nil || digest == "" {
 			continue
 		}
+		effectiveWIPDigest := lastWIPDigest
+		if shadowWIP {
+			if dueWIPCheck {
+				if busy, op := project.IsRepoBusy(ws.Path); busy {
+					a.recordWorkspaceBusyOp(projectID, ws.Path, op)
+					continue
+				}
+				wctx, wcancel := context.WithTimeout(ctx, 10*time.Second)
+				wipDigest, werr := computeNodeWIPDigest(wctx, ws.Path)
+				wcancel()
+				if werr == nil && wipDigest != "" {
+					a.projSyncMu.Lock()
+					st.lastWIPCheck = now
+					if st.lastWIPDigest == "" && wipDigest == wipCleanDigest {
+						st.lastWIPDigest = wipCleanDigest
+						lastWIPDigest = wipCleanDigest
+					}
+					a.projSyncMu.Unlock()
+					effectiveWIPDigest = wipDigest
+				}
+			} else if pendingWIPDigest != "" {
+				effectiveWIPDigest = pendingWIPDigest
+			}
+		}
+		refsChanged := digest != lastDigest
+		wipChanged := shadowWIP && effectiveWIPDigest != "" && effectiveWIPDigest != lastWIPDigest
 		shouldPush := false
-		if digest != lastDigest {
-			if pendingDigest != digest {
+		if refsChanged || wipChanged {
+			if pendingDigest != digest || pendingWIPDigest != effectiveWIPDigest {
 				a.projSyncMu.Lock()
-				st.pendingDigest, st.pendingSince = digest, now
+				st.pendingDigest = digest
+				st.pendingWIPDigest = effectiveWIPDigest
+				st.pendingSince = now
 				a.projSyncMu.Unlock()
 			} else if now.Sub(pendingSince) >= debounce {
 				shouldPush = true
@@ -832,21 +1056,25 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 		if !shouldPush {
 			continue
 		}
-		if busy, _ := project.IsRepoBusy(ws.Path); busy {
+		if busy, op := project.IsRepoBusy(ws.Path); busy {
+			a.recordWorkspaceBusyOp(projectID, ws.Path, op)
 			continue
 		}
 		pctx, pcancel := context.WithTimeout(ctx, 60*time.Second)
 		pres, perr := project.PushNodeRefs(pctx, project.PushOptions{Dir: ws.Path, NodeID: a.nodeID, RemoteName: project.DefaultRemoteName, RemoteURL: remoteURL, RefNamespace: refNS, BearerToken: bearerToken, CredEnvVar: credEnv, ShadowWIP: shadowWIP, ExpectedRoot: expectedRoot})
 		pcancel()
-		if perr != nil || pres == nil || pres.Deferred {
+		if perr != nil || pres == nil {
 			continue
 		}
-		a.projSyncMu.Lock()
-		if pres.RefsDigest != "" {
-			st.lastDigest = pres.RefsDigest
+		if pres.Deferred {
+			a.recordWorkspaceBusyOp(projectID, ws.Path, pres.BusyOp)
+			continue
 		}
-		st.pendingDigest, st.lastReconcile = "", now
-		a.projSyncMu.Unlock()
+		pushedWIP := ""
+		if shadowWIP {
+			pushedWIP = effectiveWIPDigest
+		}
+		a.recordWorkspacePush(projectID, ws.Path, pres.RefsDigest, pushedWIP, now)
 		if pres.Pushed && mode == project.RelayModeExternal {
 			a.emitExternalProjectPushed(projectID, ws.ID, pres)
 		}

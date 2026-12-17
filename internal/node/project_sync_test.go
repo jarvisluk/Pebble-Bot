@@ -262,3 +262,292 @@ func TestNodeRelayMetaEffectiveAutoFastForwardDefaultsToCleanCurrent(t *testing.
 		}
 	}
 }
+
+func findWorkspaceDiag(diags []WorkspaceSyncDiagnostic, projectID, dir string) (WorkspaceSyncDiagnostic, bool) {
+	want := canonicalNodePath(dir)
+	for _, d := range diags {
+		if d.ProjectID == projectID && canonicalNodePath(d.Path) == want {
+			return d, true
+		}
+	}
+	return WorkspaceSyncDiagnostic{}, false
+}
+
+func TestProjectSyncFastWIPChangeDetectionWithoutReconcile(t *testing.T) {
+	tmp := t.TempDir()
+	extRelay := filepath.Join(tmp, "wip-relay.git")
+	tbMust(t, os.MkdirAll(extRelay, 0o755))
+	runTestGit(t, extRelay, "init", "--bare", "-b", "main")
+	repoA := filepath.Join(tmp, "repo-a")
+	initTestRepo(t, repoA, "main.txt", "v1\n")
+
+	swTrue := true
+	agent := NewAgent(AgentOptions{
+		NodeID:                       "wip-fast",
+		BaseURL:                      "http://127.0.0.1:1",
+		Permissions:                  []string{PermFiles},
+		Workspaces:                   []NodeWorkspace{{ID: "ws-wip", Name: "repo-a", Path: repoA, IsGit: true, ProjectID: "wip-fast-proj", ShadowWIP: &swTrue}},
+		Enabled:                      false,
+		DisableWS:                    true,
+		ProjectSyncPollInterval:      30 * time.Millisecond,
+		ProjectSyncDebounce:          60 * time.Millisecond,
+		ProjectSyncReconcileInterval: 10 * time.Minute,
+	})
+	defer agent.Close()
+	agent.SetProjectSyncWIPInterval(40 * time.Millisecond)
+
+	attachRaw, _ := json.Marshal(ProjectAttachArgs{
+		ProjectID:    "wip-fast-proj",
+		WorkspaceID:  "ws-wip",
+		RelayMode:    project.RelayModeExternal,
+		RelayURL:     extRelay,
+		RefNamespace: project.DefaultRefNamespace,
+		ShadowWIP:    &swTrue,
+	})
+	attachRes := agent.execute(context.Background(), Command{Action: "project_attach", Args: attachRaw})
+	tbFailIf(t, !attachRes.OK, "project_attach failed: %+v", attachRes)
+
+	loopCtx, loopCancel := context.WithCancel(context.Background())
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		agent.runProjectSyncLoop(loopCtx)
+	}()
+	defer func() {
+		loopCancel()
+		<-loopDone
+	}()
+
+	waitNodeCond(t, 5*time.Second, func() bool {
+		d, ok := findWorkspaceDiag(agent.WorkspaceSyncDiagnostics(), "wip-fast-proj", repoA)
+		return ok && !d.LastPushAt.IsZero() && d.LastWIPDigest == wipCleanDigest
+	}, "initial clean push with shadowWIP enabled")
+
+	tbMust(t, os.WriteFile(filepath.Join(repoA, "main.txt"), []byte("v2 uncommitted\n"), 0o644))
+	wipRef := "refs/nodes/wip-fast/wip/main"
+	waitNodeCond(t, 5*time.Second, func() bool {
+		out, err := exec.Command("git", "-C", extRelay, "show", wipRef+":main.txt").Output()
+		if err != nil {
+			return false
+		}
+		d, ok := findWorkspaceDiag(agent.WorkspaceSyncDiagnostics(), "wip-fast-proj", repoA)
+		return strings.TrimSpace(string(out)) == "v2 uncommitted" && ok && d.LastWIPDigest != "" && d.LastWIPDigest != wipCleanDigest
+	}, "fast WIP push after first uncommitted edit without waiting for reconcileInterval")
+
+	firstDiag, _ := findWorkspaceDiag(agent.WorkspaceSyncDiagnostics(), "wip-fast-proj", repoA)
+	tbMust(t, os.WriteFile(filepath.Join(repoA, "main.txt"), []byte("v3 uncommitted second edit\n"), 0o644))
+	waitNodeCond(t, 5*time.Second, func() bool {
+		out, err := exec.Command("git", "-C", extRelay, "show", wipRef+":main.txt").Output()
+		if err != nil {
+			return false
+		}
+		d, ok := findWorkspaceDiag(agent.WorkspaceSyncDiagnostics(), "wip-fast-proj", repoA)
+		return strings.TrimSpace(string(out)) == "v3 uncommitted second edit" && ok && d.LastWIPDigest != firstDiag.LastWIPDigest
+	}, "fast WIP push after second edit to already-dirty tracked file")
+}
+
+func TestProjectSyncBusyRepoSkipsWIPDigestAndPush(t *testing.T) {
+	tmp := t.TempDir()
+	extRelay := filepath.Join(tmp, "busy-relay.git")
+	tbMust(t, os.MkdirAll(extRelay, 0o755))
+	runTestGit(t, extRelay, "init", "--bare", "-b", "main")
+	repoA := filepath.Join(tmp, "repo-busy")
+	initTestRepo(t, repoA, "main.txt", "v1\n")
+
+	lockPath := filepath.Join(repoA, ".git", "index.lock")
+	tbMust(t, os.WriteFile(lockPath, []byte("locked"), 0o600))
+	if _, err := computeNodeWIPDigest(context.Background(), repoA); project.ErrorCode(err) != project.ErrCodeRepoBusy {
+		t.Fatalf("computeNodeWIPDigest while locked err=%v (code=%q), want %q", err, project.ErrorCode(err), project.ErrCodeRepoBusy)
+	}
+	_ = os.Remove(lockPath)
+
+	swTrue := true
+	agent := NewAgent(AgentOptions{
+		NodeID:                       "wip-busy",
+		BaseURL:                      "http://127.0.0.1:1",
+		Permissions:                  []string{PermFiles},
+		Workspaces:                   []NodeWorkspace{{ID: "ws-busy", Name: "repo-busy", Path: repoA, IsGit: true, ProjectID: "wip-busy-proj", ShadowWIP: &swTrue}},
+		Enabled:                      false,
+		DisableWS:                    true,
+		ProjectSyncPollInterval:      30 * time.Millisecond,
+		ProjectSyncDebounce:          60 * time.Millisecond,
+		ProjectSyncReconcileInterval: 10 * time.Minute,
+	})
+	defer agent.Close()
+	agent.SetProjectSyncWIPInterval(40 * time.Millisecond)
+
+	attachRaw, _ := json.Marshal(ProjectAttachArgs{
+		ProjectID:    "wip-busy-proj",
+		WorkspaceID:  "ws-busy",
+		RelayMode:    project.RelayModeExternal,
+		RelayURL:     extRelay,
+		RefNamespace: project.DefaultRefNamespace,
+		ShadowWIP:    &swTrue,
+	})
+	attachRes := agent.execute(context.Background(), Command{Action: "project_attach", Args: attachRaw})
+	tbFailIf(t, !attachRes.OK, "project_attach failed: %+v", attachRes)
+
+	loopCtx, loopCancel := context.WithCancel(context.Background())
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		agent.runProjectSyncLoop(loopCtx)
+	}()
+	defer func() {
+		loopCancel()
+		<-loopDone
+	}()
+
+	waitNodeCond(t, 5*time.Second, func() bool {
+		d, ok := findWorkspaceDiag(agent.WorkspaceSyncDiagnostics(), "wip-busy-proj", repoA)
+		return ok && !d.LastPushAt.IsZero() && d.LastWIPDigest == wipCleanDigest
+	}, "initial clean push before locking repo")
+
+	tbMust(t, os.WriteFile(lockPath, []byte("locked"), 0o600))
+	tbMust(t, os.WriteFile(filepath.Join(repoA, "main.txt"), []byte("dirty while locked\n"), 0o644))
+
+	waitNodeCond(t, 5*time.Second, func() bool {
+		d, ok := findWorkspaceDiag(agent.WorkspaceSyncDiagnostics(), "wip-busy-proj", repoA)
+		return ok && d.LastBusyOp == "index_lock"
+	}, "busyOp index_lock recorded while index.lock is held")
+
+	wipRef := "refs/nodes/wip-busy/wip/main"
+	if out, err := exec.Command("git", "-C", extRelay, "rev-parse", "--verify", wipRef).CombinedOutput(); err == nil {
+		t.Fatalf("expected WIP push skipped while index.lock is held, but ref exists: %s", strings.TrimSpace(string(out)))
+	}
+
+	_ = os.Remove(lockPath)
+	waitNodeCond(t, 5*time.Second, func() bool {
+		out, err := exec.Command("git", "-C", extRelay, "show", wipRef+":main.txt").Output()
+		if err != nil {
+			return false
+		}
+		d, ok := findWorkspaceDiag(agent.WorkspaceSyncDiagnostics(), "wip-busy-proj", repoA)
+		return strings.TrimSpace(string(out)) == "dirty while locked" && ok && d.LastBusyOp == ""
+	}, "WIP push resumes and clears busyOp after index.lock is removed")
+}
+
+func TestProjectSyncDirtyWorkingTreeRecordsSkippedFF(t *testing.T) {
+	tmp := t.TempDir()
+	extRelay := filepath.Join(tmp, "ff-relay.git")
+	tbMust(t, os.MkdirAll(extRelay, 0o755))
+	runTestGit(t, extRelay, "init", "--bare", "-b", "main")
+
+	repoA := filepath.Join(tmp, "repo-a")
+	rootSHA := initTestRepo(t, repoA, "main.txt", "v1\n")
+	repoB := filepath.Join(tmp, "repo-b")
+	runTestGit(t, tmp, "clone", repoA, repoB)
+
+	agentA := NewAgent(AgentOptions{
+		NodeID:      "node-a",
+		BaseURL:     "http://127.0.0.1:1",
+		Permissions: []string{PermFiles},
+		Workspaces:  []NodeWorkspace{{ID: "ws-a", Name: "repo-a", Path: repoA, IsGit: true, ProjectID: "ff-proj"}},
+		Enabled:     false,
+		DisableWS:   true,
+	})
+	defer agentA.Close()
+
+	agentB := NewAgent(AgentOptions{
+		NodeID:                       "node-b",
+		BaseURL:                      "http://127.0.0.1:1",
+		Permissions:                  []string{PermFiles},
+		Workspaces:                   []NodeWorkspace{{ID: "ws-b", Name: "repo-b", Path: repoB, IsGit: true, ProjectID: "ff-proj", AutoFastForward: project.AutoFFCleanCurrent}},
+		Enabled:                      false,
+		DisableWS:                    true,
+		ProjectSyncPollInterval:      30 * time.Millisecond,
+		ProjectSyncDebounce:          60 * time.Millisecond,
+		ProjectSyncReconcileInterval: 10 * time.Minute,
+	})
+	defer agentB.Close()
+
+	attachB, _ := json.Marshal(ProjectAttachArgs{
+		ProjectID:       "ff-proj",
+		WorkspaceID:     "ws-b",
+		RelayMode:       project.RelayModeExternal,
+		RelayURL:        extRelay,
+		RefNamespace:    project.DefaultRefNamespace,
+		AutoFastForward: project.AutoFFCleanCurrent,
+	})
+	resB := agentB.execute(context.Background(), Command{Action: "project_attach", Args: attachB})
+	tbFailIf(t, !resB.OK, "agentB project_attach failed: %+v", resB)
+
+	// Make a human dirty edit on repoB's current branch before peer pushes.
+	dirtyContent := "human dirty edit on main\n"
+	tbMust(t, os.WriteFile(filepath.Join(repoB, "main.txt"), []byte(dirtyContent), 0o644))
+
+	// Advance main on repoA and push to relay.
+	tbMust(t, os.WriteFile(filepath.Join(repoA, "peer.txt"), []byte("peer commit\n"), 0o644))
+	runTestGit(t, repoA, "add", "peer.txt")
+	runTestGit(t, repoA, "commit", "-m", "peer advance")
+	peerSHA := runTestGit(t, repoA, "rev-parse", "HEAD")
+
+	pushA, _ := json.Marshal(ProjectSyncArgs{
+		ProjectID:    "ff-proj",
+		WorkspaceID:  "ws-a",
+		Direction:    "push",
+		RelayMode:    project.RelayModeExternal,
+		RelayURL:     extRelay,
+		RefNamespace: project.DefaultRefNamespace,
+	})
+	resPushA := agentA.execute(context.Background(), Command{Action: "project_sync", Args: pushA})
+	tbFailIf(t, !resPushA.OK, "agentA project_sync push failed: %+v", resPushA)
+
+	// Notify agentB so its background loop fetches and attempts clean_current fast-forward.
+	loopCtx, loopCancel := context.WithCancel(context.Background())
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		agentB.runProjectSyncLoop(loopCtx)
+	}()
+	defer func() {
+		loopCancel()
+		<-loopDone
+	}()
+
+	agentB.handleProjectSyncNotify(ProjectSyncNotifyPayload{
+		ProjectID:       "ff-proj",
+		SourceNodeID:    "node-a",
+		Source:          "node",
+		RelayMode:       project.RelayModeExternal,
+		RelayURL:        extRelay,
+		RefNamespace:    project.DefaultRefNamespace,
+		AutoFastForward: project.AutoFFCleanCurrent,
+	})
+
+	waitNodeCond(t, 5*time.Second, func() bool {
+		d, ok := findWorkspaceDiag(agentB.WorkspaceSyncDiagnostics(), "ff-proj", repoB)
+		if !ok || d.LastFetchAt.IsZero() {
+			return false
+		}
+		for _, b := range d.LastSkippedFF {
+			if b == "main" {
+				return true
+			}
+		}
+		return false
+	}, "dirty working tree records main in LastSkippedFF")
+
+	// Verify working tree and HEAD were NOT mutated.
+	if headB := runTestGit(t, repoB, "rev-parse", "HEAD"); headB != rootSHA {
+		t.Fatalf("dirty repoB HEAD mutated to %s (peer %s), want %s", headB, peerSHA, rootSHA)
+	}
+	gotContent, err := os.ReadFile(filepath.Join(repoB, "main.txt"))
+	tbMust(t, err)
+	if string(gotContent) != dirtyContent {
+		t.Fatalf("dirty repoB main.txt mutated: got %q, want %q", string(gotContent), dirtyContent)
+	}
+	if gotRef := runTestGit(t, repoB, "rev-parse", "--verify", "refs/remotes/pebble/node-a/heads/main"); gotRef != peerSHA {
+		t.Fatalf("expected peer tracking ref updated to %s, got %s", peerSHA, gotRef)
+	}
+
+	// Verify WorkspaceSyncDiagnostics returns a defensive copy of LastSkippedFF.
+	diags := agentB.WorkspaceSyncDiagnostics()
+	d, ok := findWorkspaceDiag(diags, "ff-proj", repoB)
+	tbFailIf(t, !ok || len(d.LastSkippedFF) == 0, "expected diagnostics entry with LastSkippedFF")
+	d.LastSkippedFF[0] = "mutated"
+	d2, _ := findWorkspaceDiag(agentB.WorkspaceSyncDiagnostics(), "ff-proj", repoB)
+	if d2.LastSkippedFF[0] != "main" {
+		t.Fatalf("expected defensive copy of LastSkippedFF, got %v", d2.LastSkippedFF)
+	}
+}
