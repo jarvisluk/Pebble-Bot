@@ -98,6 +98,8 @@ private struct MacWindowRootView: View {
         .deepLinkConfirmationAlerts(active: router.sheet == nil)
         .onAppear {
             appDelegate.onReopenWindow = { MacLaunchAtLoginManager.shared.revealMainWindow(openWindow: { openWindow(id: "main") }) }; hub.onManagedSwitchMode = { await host.resetMode() }; hub.onManagedRetry = { await host.retryCurrentMode() }
+            router.onPrewarmDesktop = { [weak hub] target in hub?.prewarmDesktopSession(target: target) }
+            H264StreamController.prewarmMediaPipeline()
             router.onMacConfirmedConnect = { link, token in
                 if host.ready {
                     Task { await host.joinMesh(link: link, token: token) }
@@ -293,6 +295,7 @@ final class Router {
     @ObservationIgnored var lastRegressionCmdSeq = 0
     var pendingConnectConfirm: PendingDeepLinkConnect? = nil; var pendingInterruptConfirm: PendingDeepLinkInterrupt? = nil
     @ObservationIgnored var onMacConfirmedConnect: ((String, String) -> Void)? = nil
+    @ObservationIgnored var onPrewarmDesktop: ((String) -> Void)? = nil
     @ObservationIgnored var deepLinkRouteSeq = 0
     @ObservationIgnored var settingsSaveAction: (() async -> Bool)? = nil
     @ObservationIgnored var settingsDiscardAction: (() -> Void)? = nil
@@ -603,6 +606,7 @@ final class Router {
         botStages[bid] = cur
         if !bid.isEmpty, selected != bid { openBot(bid) }
         let target = (tab.kind == .desktop ? (tab.target ?? "local") : "local"); let presBotId = bid.isEmpty ? nil : bid
+        if tab.kind == .desktop { onPrewarmDesktop?(target) }
         if desktop == nil {
             presentDesktop(DesktopPresentation(target: target, botId: presBotId), deferAfterModal: hadModal)
         } else {
@@ -649,11 +653,12 @@ final class Router {
         openStage(botId: botId, tab: StageStateOps.newTab(title: L.t("stageNewTab")), replaceNew: false)
     }
     func openDesktop(_ target: String = "local", botId: String? = nil) {
-        let resolved = target.trimmingCharacters(in: .whitespacesAndNewlines); let dest = resolved.isEmpty ? "local" : resolved; let tab = StageStateOps.desktopTab(target: dest, title: L.t("stageDesktopTab"))
+        let resolved = target.trimmingCharacters(in: .whitespacesAndNewlines); let dest = resolved.isEmpty ? "local" : resolved; onPrewarmDesktop?(dest); let tab = StageStateOps.desktopTab(target: dest, title: L.t("stageDesktopTab"))
         openStage(botId: botId ?? selected, tab: tab, replaceNew: false)
     }
     func openStandaloneDesktop(target: String = "local") {
         let resolved = target.trimmingCharacters(in: .whitespacesAndNewlines); let dest = resolved.isEmpty ? "local" : resolved
+        onPrewarmDesktop?(dest)
         let hadModal = (sheet != nil) || detailOpen
         sheet = nil
         if inSettings { leaveSettings(ignoreReturnToBot: true) }
@@ -1076,6 +1081,8 @@ struct RootView: View {
         }
         .onAppear {
             ClientDiagnosticsLogger.shared.startSession()
+            router.onPrewarmDesktop = { [weak hub] target in hub?.prewarmDesktopSession(target: target) }
+            H264StreamController.prewarmMediaPipeline()
             hub.setAppActive(phase == .active)
             #if os(iOS)
             PendingInterruptDarwinObserver.shared.start()

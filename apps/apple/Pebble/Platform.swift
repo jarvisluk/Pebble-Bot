@@ -677,6 +677,7 @@ private final class MacWindowObserverView: NSView {
     var onVisibilityChange: ((Bool) -> Void)?
     private weak var observedWindow: NSWindow?
     private var tokens: [NSObjectProtocol] = []
+    private var revealGraceUntil: CFAbsoluteTime = 0
     deinit { removeObservers() }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -693,16 +694,23 @@ private final class MacWindowObserverView: NSView {
         guard win !== observedWindow || tokens.isEmpty else { return }
         removeObservers()
         observedWindow = win; let nc = NotificationCenter.default
-        tokens.append(nc.addObserver(forName: NSApplication.didHideNotification, object: NSApp, queue: .main) { [weak self] _ in self?.evaluateVisibility() })
+        tokens.append(nc.addObserver(forName: .hubMacWindowRevealing, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.revealGraceUntil = CFAbsoluteTimeGetCurrent() + 0.6
+            self.onVisibilityChange?(true)
+        })
+        tokens.append(nc.addObserver(forName: NSApplication.didHideNotification, object: NSApp, queue: .main) { [weak self] _ in self?.revealGraceUntil = 0; self?.evaluateVisibility() })
         tokens.append(nc.addObserver(forName: NSApplication.didUnhideNotification, object: NSApp, queue: .main) { [weak self] _ in self?.evaluateVisibility() })
         guard let win else { return }; let names: [Notification.Name] = [NSWindow.didChangeOcclusionStateNotification, NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification]
         for name in names {
             tokens.append(nc.addObserver(forName: name, object: win, queue: .main) { [weak self] _ in self?.evaluateVisibility() })
         }
-        tokens.append(nc.addObserver(forName: NSWindow.willCloseNotification, object: win, queue: .main) { [weak self] _ in self?.onVisibilityChange?(false) })
+        tokens.append(nc.addObserver(forName: NSWindow.willCloseNotification, object: win, queue: .main) { [weak self] _ in self?.revealGraceUntil = 0; self?.onVisibilityChange?(false) })
     }
     func evaluateVisibility() {
         guard let win = window else { return }; let isVisible = !(NSApp?.isHidden ?? false) && win.isVisible && !win.isMiniaturized && win.occlusionState.contains(.visible)
+        if !isVisible && CFAbsoluteTimeGetCurrent() < revealGraceUntil { return }
+        if isVisible { revealGraceUntil = 0 }
         onVisibilityChange?(isVisible)
     }
 }
@@ -733,6 +741,9 @@ private struct MacWindowVisibilityModifier: ViewModifier {
             .environment(\.hubDesktopKeepalive, visible)
             .environment(\.hubDesktopBackgroundPaused, false)
             .background(MacWindowVisibilityBridge(visible: $visible))
+            .onReceive(NotificationCenter.default.publisher(for: .hubMacWindowRevealing)) { _ in
+                if !visible { visible = true }
+            }
     }
 }
 private final class MacEscapeKeyMonitorView: NSView {
@@ -1579,7 +1590,7 @@ extension View {
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     #endif
 }
-extension Notification.Name { static let hubFocusSearch = Notification.Name("pebble.focusSearch"); static let hubFocusChatSearch = Notification.Name("pebble.focusChatSearch"); static let hubOpenSettings = Notification.Name("pebble.openSettings"); static let hubNewBot = Notification.Name("pebble.newBot"); static let hubOpenDesktop = Notification.Name("pebble.openDesktop"); static let hubOpenUnboxPermissions = Notification.Name("pebble.openUnboxPermissions") }
+extension Notification.Name { static let hubFocusSearch = Notification.Name("pebble.focusSearch"); static let hubFocusChatSearch = Notification.Name("pebble.focusChatSearch"); static let hubOpenSettings = Notification.Name("pebble.openSettings"); static let hubNewBot = Notification.Name("pebble.newBot"); static let hubOpenDesktop = Notification.Name("pebble.openDesktop"); static let hubOpenUnboxPermissions = Notification.Name("pebble.openUnboxPermissions"); static let hubMacWindowRevealing = Notification.Name("pebble.macWindowRevealing") }
 @MainActor func platformAuthenticateLocal(reason: String) async -> Bool {
     let ctx = LAContext()
     var err: NSError?

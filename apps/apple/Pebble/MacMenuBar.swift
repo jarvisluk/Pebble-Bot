@@ -124,6 +124,7 @@ final class MacLaunchAtLoginManager {
     }
 
     func revealMainWindow(openWindow: (() -> Void)? = nil) {
+        NotificationCenter.default.post(name: .hubMacWindowRevealing, object: nil)
         isWindowlessSession = false
         pendingWindowSuppression = false
         removeWindowlessObservers()
@@ -270,11 +271,16 @@ private enum MacMenuBarAvatarCache {
         switch kind { case .approval: return "exclamationmark.circle"; case .question: return "questionmark.circle"; case .secret: return "key"; case .takeover: return "display" }
     }
     private func openAttention(_ item: MacMenuBarAttentionItem) {
-        guard let hub, let router else { return }; bringMainWindowFront()
+        guard let hub, let router else { return }
+        if item.kind == .takeover {
+            let target = item.desktopTarget ?? "local"
+            hub.prewarmDesktopSession(target: target)
+            bringMainWindowFront()
+            if item.botId.isEmpty { router.openStandaloneDesktop(target: target) } else { router.openDesktop(target, botId: item.botId) }
+            return
+        }
+        bringMainWindowFront()
         DispatchQueue.main.async {
-            if item.kind == .takeover {
-                let target = item.desktopTarget ?? "local"; if item.botId.isEmpty { router.openStandaloneDesktop(target: target) } else { router.openDesktop(target, botId: item.botId) }; return
-            }
             router.sheet = nil
             router.desktop = nil; router.detailOpen = false; router.leaveSettings()
             if !item.botId.isEmpty {
@@ -295,7 +301,12 @@ private enum MacMenuBarAvatarCache {
         }
     }
     func menuNeedsUpdate(_ menu: NSMenu) {
-        menu.removeAllItems(); actions.removeAll(); nextTag = 1; guard let hub, let host, let router else { return }; let pinnedIds = hub.pinnedBotIds; let snap = MacMenuBarPlanner.build(bots: hub.bots, unread: hub.unread, tools: hub.tools, lastMessages: hub.last, tasks: hub.tasks, pinnedIds: pinnedIds, approvals: hub.approvals, questions: hub.questions, secrets: hub.secrets, takeovers: hub.takeovers, desktopTargets: hub.desktopTargets, resolveDesktopName: { hub.desktopTargetDisplayName($0) }, isSelfControlDesktop: { hub.isSelfControlDesktopTarget($0) }, isConnected: hub.isConnected, connIsError: hub.connState == .error || hub.connState == .unauthorized, hostMode: host.snapshot.mode, hostLink: "", hostStatusState: host.snapshot.statusState, hostDaemonError: host.daemonError, failoverActive: false, canFailback: false, remoteFallbackName: hub.t("macRemoteDeviceFallback"))
+        menu.removeAllItems(); actions.removeAll(); nextTag = 1; guard let hub, let host, let router else { return }; H264StreamController.prewarmMediaPipeline(); let pinnedIds = hub.pinnedBotIds; let snap = MacMenuBarPlanner.build(bots: hub.bots, unread: hub.unread, tools: hub.tools, lastMessages: hub.last, tasks: hub.tasks, pinnedIds: pinnedIds, approvals: hub.approvals, questions: hub.questions, secrets: hub.secrets, takeovers: hub.takeovers, desktopTargets: hub.desktopTargets, resolveDesktopName: { hub.desktopTargetDisplayName($0) }, isSelfControlDesktop: { hub.isSelfControlDesktopTarget($0) }, isConnected: hub.isConnected, connIsError: hub.connState == .error || hub.connState == .unauthorized, hostMode: host.snapshot.mode, hostLink: "", hostStatusState: host.snapshot.statusState, hostDaemonError: host.daemonError, failoverActive: false, canFailback: false, remoteFallbackName: hub.t("macRemoteDeviceFallback"))
+        if hub.isConnected {
+            for target in snap.desktopTargets {
+                hub.desktopStream.loadDiskPreviewIfNeeded(for: target.id)
+            }
+        }
         switch snap.hostBanner {
         case .none: break
         case let .remoteOffline(hostLabel):
@@ -336,20 +347,27 @@ private enum MacMenuBarAvatarCache {
                     ? "\(target.name) (\(hub.t("deskSelfControlTag")))"
                     : target.name
                 sub.addItem(makeActionItem(title: label, image: symbolImage(target.hasTakeover ? "exclamationmark.circle.fill" : "display")) { [weak self] in
+                    hub.prewarmDesktopSession(target: target.id)
                     self?.bringMainWindowFront()
-                    DispatchQueue.main.async { router.openStandaloneDesktop(target: target.id) }
+                    router.openStandaloneDesktop(target: target.id)
                 })
             }
             sub.addItem(.separator())
             sub.addItem(makeActionItem(title: hub.t("stageAllScreens"), image: symbolImage("square.grid.2x2")) { [weak self] in
                 self?.bringMainWindowFront()
-                DispatchQueue.main.async { router.openStandaloneDesktopGrid() }
+                router.openStandaloneDesktopGrid()
             })
             parent.submenu = sub; menu.addItem(parent)
         } else {
+            let singleTarget = snap.desktopTargets.first?.id
             menu.addItem(makeActionItem(title: hub.t("remoteDesktop"), image: symbolImage("display"), enabled: hub.isConnected) { [weak self] in
+                if let firstTakeover = hub.takeovers.first {
+                    hub.prewarmDesktopSession(target: StageStateOps.resolveTakeoverTarget(takeover: firstTakeover))
+                } else if let t = singleTarget {
+                    hub.prewarmDesktopSession(target: t)
+                }
                 self?.bringMainWindowFront()
-                DispatchQueue.main.async { NotificationCenter.default.post(name: .hubOpenDesktop, object: nil) }
+                router.openQuickDesktop(hub: hub)
             })
         }
         let listeningForwards = hub.activeIntranetForwards.filter { $0.enabled && $0.status == "listening" }

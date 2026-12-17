@@ -71,7 +71,13 @@ struct StageDesktopGridView: View {
             return ""
         }()
         ZStack {
-            Button { onOpenScreen(sc.id, sc.name, takeover?.botId) } label: {
+            Button {
+                if let img = client.images[sc.id] {
+                    hub.desktopStream.cachePreviewImage(target: sc.id, image: img)
+                }
+                hub.prewarmDesktopSession(target: sc.id)
+                onOpenScreen(sc.id, sc.name, takeover?.botId)
+            } label: {
                 ZStack(alignment: .bottom) {
                     p.stage
                     if let img = client.images[sc.id] { Image(platform: img).resizable().aspectRatio(contentMode: .fit).frame(maxWidth: .infinity, maxHeight: .infinity) }
