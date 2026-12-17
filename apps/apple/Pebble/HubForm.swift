@@ -27,16 +27,16 @@ extension View {
 struct HubFormField<Field: View>: View {
     @Environment(\.palette) private var p; var label: String; @ViewBuilder var field: () -> Field
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(label).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute)
-            field().labelsHidden().frame(maxWidth: .infinity, minHeight: platformIsTouch ? 44 : 0, alignment: .leading).accessibilityLabel(label)
+            field().labelsHidden().frame(maxWidth: .infinity, minHeight: platformIsTouch ? 24 : 0, alignment: .leading).accessibilityLabel(label)
         }
     }
 }
 struct HubInlineField<Field: View>: View {
     @Environment(\.palette) private var p; var label: String; @ViewBuilder var field: () -> Field
     var body: some View {
-        LabeledContent { field().labelsHidden().multilineTextAlignment(.trailing).foregroundStyle(p.text).frame(minWidth: 56, maxWidth: platformIsTouch ? 160 : 112, minHeight: platformIsTouch ? 44 : 0, alignment: .trailing) } label: { Text(label).layoutPriority(1) }
+        LabeledContent { field().labelsHidden().multilineTextAlignment(.trailing).foregroundStyle(p.text).frame(minWidth: 56, maxWidth: platformIsTouch ? 160 : 112, minHeight: platformIsTouch ? 24 : 0, alignment: .trailing) } label: { Text(label).layoutPriority(1) }
     }
 }
 struct HubLabeledContentStyle: LabeledContentStyle {
@@ -112,7 +112,7 @@ struct HubRowButtonStyle: ButtonStyle {
                                                 let flush = subview.containerValues.hubFlushRow
                                                 if subview.id != firstId { Rectangle().fill(Color.primary.opacity(p.dark ? 0.11 : 0.08)).frame(height: 0.5).padding(.leading, flush ? 0 : 16) }
                                                 subview
-                                                    .frame(maxWidth: .infinity, minHeight: flush ? 0 : (platformIsTouch ? 40 : 0), alignment: .leading).padding(.horizontal, flush ? 0 : 16).padding(.vertical, flush ? 0 : (platformIsTouch ? 4 : 11))
+                                                    .frame(maxWidth: .infinity, minHeight: flush ? 0 : (platformIsTouch ? 24 : 0), alignment: .leading).padding(.horizontal, flush ? 0 : 16).padding(.vertical, flush ? 0 : (platformIsTouch ? 10 : 11))
                                             }
                                         }.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).background(cardFill, in: RoundedRectangle(cornerRadius: 20, style: .continuous)).clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                                     }
