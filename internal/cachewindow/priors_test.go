@@ -307,3 +307,22 @@ func TestImplicitShortIdleMissFilteringAndLearnedFloor(t *testing.T) {
 	claudeProf := RecomputeProfileForTarget(claudeTarget, neonNoisyObs, now)
 	tbFailIf(t, claudeProf.UpperBoundSec != 103, "expected explicit target to retain passive upper bound 103s, got %+v", claudeProf)
 }
+
+func TestImplicitShortMissFloorSec(t *testing.T) {
+	cases := []struct {
+		name   string
+		target Target
+		want   int
+	}{
+		{name: "agy neon 1h implicit prior", target: NormalizeTarget("agy", "google", "gemini-4-neon-medium", ""), want: 300},
+		{name: "agy hydrogen 5m implicit prior", target: NormalizeTarget("agy", "google", "gemini-4-hydrogen-medium", ""), want: 150},
+		{name: "codex openai 1h implicit prior", target: NormalizeTarget("codex", "openai", "gpt-5.4", ""), want: 300},
+		{name: "claude anthropic explicit", target: NormalizeTarget("claude", "anthropic", "claude-sonnet-4-6", ""), want: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ImplicitShortMissFloorSec(tc.target)
+			tbFailIf(t, got != tc.want, "ImplicitShortMissFloorSec(%+v) = %d, want %d", tc.target, got, tc.want)
+		})
+	}
+}

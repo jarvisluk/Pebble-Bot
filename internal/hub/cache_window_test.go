@@ -925,3 +925,104 @@ func TestCacheHitRateSkipsColdFreshRuntimeAndKeepsWarmMiss(t *testing.T) {
 		tbFailIf(t, mC2.ColdReason != state.ColdReasonProviderTTLExpired, "expected explicit target miss ColdReason=%q, got %q", state.ColdReasonProviderTTLExpired, mC2.ColdReason)
 	})
 }
+
+func TestPassiveObservationImplicitShortMissFloor(t *testing.T) {
+	t.Parallel()
+	autoOff := false
+
+	// 1. Implicit target agy::google::gemini-4-neon-medium (floor=300s):
+	//    - 68s miss: skipped (passiveSkipReason=implicit_short_idle_miss), while message still records implicit_cache_miss
+	//    - 68s hit: recorded
+	//    - 300s miss: recorded
+	mockAgy := &cacheTestHarness{
+		kind: "agy",
+		nextSpecs: []cacheTestTurnSpec{
+			{provider: "google", model: "gemini-4-neon-medium", text: "turn 1", usage: harness.Usage{InputTokens: 30000, OutputTokens: 100}},
+			{provider: "google", model: "gemini-4-neon-medium", text: "turn 2 short miss", usage: harness.Usage{InputTokens: 32000, OutputTokens: 100, CacheReadTokens: 0}},
+			{provider: "google", model: "gemini-4-neon-medium", text: "turn 3 short hit", usage: harness.Usage{InputTokens: 2000, OutputTokens: 100, CacheReadTokens: 30000}},
+			{provider: "google", model: "gemini-4-neon-medium", text: "turn 4 floor miss", usage: harness.Usage{InputTokens: 34000, OutputTokens: 100, CacheReadTokens: 0}},
+		},
+	}
+	hAgy, nowAgy, nowMuAgy := newCacheTestHub(t, mockAgy, []config.BotConfig{{ID: "agy-neon", Name: "Agy Neon", Harness: "agy", Model: "gemini-4-neon-medium"}}, &config.SessionContextConfig{AutoRotate: &autoOff})
+	tbMustf(t, tbDrop1(hAgy.Send(context.Background(), "agy-neon", "turn 1", SendOptions{Source: "web"})), "agy turn 1: %v")
+
+	nowMuAgy.Lock()
+	*nowAgy = nowAgy.Add(68 * time.Second)
+	nowMuAgy.Unlock()
+	tbMustf(t, tbDrop1(hAgy.Send(context.Background(), "agy-neon", "turn 2", SendOptions{Source: "web"})), "agy turn 2: %v")
+
+	neonTarget := cachewindow.NormalizeTarget("agy", "google", "gemini-4-neon-medium", "")
+	obs, err := hAgy.store.ListCacheWindowObservations(neonTarget.Key(), 0)
+	tbMustf(t, err, "ListCacheWindowObservations after turn 2: %v")
+	tbFailIf(t, len(obs) != 0, "expected 0 passive observations after 68s neon miss, got %+v", obs)
+
+	msgs, err := hAgy.store.ListMessages("agy-neon", 20)
+	tbMustf(t, err, "ListMessages: %v")
+	var m2 *state.ChatMessage
+	for i := range msgs {
+		if msgs[i].Role == "assistant" && msgs[i].Turn == 2 {
+			m2 = &msgs[i]
+			break
+		}
+	}
+	tbFailNowIf(t, m2 == nil, "assistant turn 2 message not found")
+	tbFailIf(t, m2.ColdReason != state.ColdReasonImplicitCacheMiss, "expected turn 2 ColdReason=%q, got %q", state.ColdReasonImplicitCacheMiss, m2.ColdReason)
+	tbFailIf(t, m2.CacheHitRate == nil || *m2.CacheHitRate != 0, "expected turn 2 CacheHitRate=0, got %v", m2.CacheHitRate)
+
+	var foundT2Skip bool
+	for _, e := range findDiagEntries(hAgy, "cache", "cache_diag") {
+		if e.Fields["turn"] == "2" {
+			foundT2Skip = true
+			tbFailIf(t, e.Fields["passiveRecorded"] != "false" || e.Fields["passiveSkipReason"] != "implicit_short_idle_miss",
+				"expected turn 2 passiveRecorded=false passiveSkipReason=implicit_short_idle_miss, got %+v", e.Fields)
+		}
+	}
+	tbFailIf(t, !foundT2Skip, "expected turn 2 cache_diag entry")
+
+	nowMuAgy.Lock()
+	*nowAgy = nowAgy.Add(68 * time.Second)
+	nowMuAgy.Unlock()
+	tbMustf(t, tbDrop1(hAgy.Send(context.Background(), "agy-neon", "turn 3", SendOptions{Source: "web"})), "agy turn 3: %v")
+
+	obs, err = hAgy.store.ListCacheWindowObservations(neonTarget.Key(), 0)
+	tbMustf(t, err, "ListCacheWindowObservations after turn 3: %v")
+	tbFailIf(t, len(obs) != 1 || !obs[0].Hit || obs[0].IdleSec != 68, "expected 1 hit observation at 68s, got %+v", obs)
+
+	nowMuAgy.Lock()
+	*nowAgy = nowAgy.Add(300 * time.Second)
+	nowMuAgy.Unlock()
+	tbMustf(t, tbDrop1(hAgy.Send(context.Background(), "agy-neon", "turn 4", SendOptions{Source: "web"})), "agy turn 4: %v")
+
+	obs, err = hAgy.store.ListCacheWindowObservations(neonTarget.Key(), 0)
+	tbMustf(t, err, "ListCacheWindowObservations after turn 4: %v")
+	tbFailIf(t, len(obs) != 2, "expected 2 passive observations after 300s miss, got %+v", obs)
+	var saw300Miss bool
+	for _, o := range obs {
+		if !o.Hit && o.IdleSec == 300 {
+			saw300Miss = true
+		}
+	}
+	tbFailIf(t, !saw300Miss, "expected miss observation at 300s in %+v", obs)
+
+	// 2. Explicit target claude::anthropic::claude-sonnet-4-6 (floor=0):
+	//    - 68s miss is still recorded as a passive observation.
+	mockClaude := &cacheTestHarness{
+		kind: "claude",
+		nextSpecs: []cacheTestTurnSpec{
+			{provider: "anthropic", model: "claude-sonnet-4-6", text: "turn 1", usage: harness.Usage{InputTokens: 30000, OutputTokens: 100}},
+			{provider: "anthropic", model: "claude-sonnet-4-6", text: "turn 2 miss", usage: harness.Usage{InputTokens: 32000, OutputTokens: 100, CacheReadTokens: 0, CacheWriteTokens: 32000}},
+		},
+	}
+	hClaude, nowC, nowMuC := newCacheTestHub(t, mockClaude, []config.BotConfig{{ID: "cl-exp-68", Name: "Claude Exp", Harness: "claude", Model: "claude-sonnet-4-6"}}, &config.SessionContextConfig{AutoRotate: &autoOff})
+	tbMustf(t, tbDrop1(hClaude.Send(context.Background(), "cl-exp-68", "turn 1", SendOptions{Source: "web"})), "claude turn 1: %v")
+
+	nowMuC.Lock()
+	*nowC = nowC.Add(68 * time.Second)
+	nowMuC.Unlock()
+	tbMustf(t, tbDrop1(hClaude.Send(context.Background(), "cl-exp-68", "turn 2", SendOptions{Source: "web"})), "claude turn 2: %v")
+
+	claudeTarget := cachewindow.NormalizeTarget("claude", "anthropic", "claude-sonnet-4-6", "")
+	obsC, err := hClaude.store.ListCacheWindowObservations(claudeTarget.Key(), 0)
+	tbMustf(t, err, "ListCacheWindowObservations claude: %v")
+	tbFailIf(t, len(obsC) != 1 || obsC[0].Hit || obsC[0].IdleSec != 68, "expected explicit target 68s miss to be recorded, got %+v", obsC)
+}

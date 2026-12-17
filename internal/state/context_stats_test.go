@@ -116,3 +116,65 @@ func TestContextStatsEffectivenessDiagnostics(t *testing.T) {
 		tbLazyF(t, !codes[want], "expected diagnostic %q in %+v", func() []any { return []any{want, stats.Diagnostics} })
 	}
 }
+
+func TestContextStatsMissedColdTurnsRespectsProfileLowerBound(t *testing.T) {
+	t.Parallel()
+	store := tbVal(NewStore(filepath.Join(t.TempDir(), "pebble.db")))(t)
+	defer store.Close()
+
+	now := time.Now().UTC()
+	neonKey := "agy::google::gemini-4-neon-medium"
+	hydroKey := "agy::google::gemini-4-hydrogen-medium"
+	codexKey := "codex::openai::gpt-5.4"
+
+	tbMust(t, store.UpsertCacheWindowProfile(CacheWindowProfile{
+		ProfileKey:      neonKey,
+		Harness:         "agy",
+		Provider:        "google",
+		Model:           "gemini-4-neon-medium",
+		Status:          "learning",
+		LowerBoundSec:   296,
+		EstimatedTTLSec: 3600,
+	}))
+	tbMust(t, store.UpsertCacheWindowProfile(CacheWindowProfile{
+		ProfileKey:      hydroKey,
+		Harness:         "agy",
+		Provider:        "google",
+		Model:           "gemini-4-hydrogen-medium",
+		Status:          "learning",
+		LowerBoundSec:   0,
+		EstimatedTTLSec: 300,
+	}))
+
+	// 1. idle_sec (68) < lower_bound_sec (296): excluded from MissedColdTurns / MissedColdTokens.
+	tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{
+		ProfileKey: neonKey, BotID: "bot-hot-miss", SessionID: "s1", Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium",
+		Source: "passive", IdleSec: 68, Hit: false, ContextTokens: 60000, CreatedAt: now.Add(-4 * time.Minute).Format(time.RFC3339Nano),
+	})))
+	// 2. idle_sec (300) >= lower_bound_sec (296): counted.
+	tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{
+		ProfileKey: neonKey, BotID: "bot-mixed", SessionID: "s2", Harness: "agy", Provider: "google", Model: "gemini-4-neon-medium",
+		Source: "passive", IdleSec: 300, Hit: false, ContextTokens: 50000, CreatedAt: now.Add(-3 * time.Minute).Format(time.RFC3339Nano),
+	})))
+	// 3. No profile row (p.lower_bound_sec IS NULL): counted.
+	tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{
+		ProfileKey: codexKey, BotID: "bot-mixed", SessionID: "s3", Harness: "codex", Provider: "openai", Model: "gpt-5.4",
+		Source: "passive", IdleSec: 120, Hit: false, ContextTokens: 40000, CreatedAt: now.Add(-2 * time.Minute).Format(time.RFC3339Nano),
+	})))
+	// 4. Profile with lower_bound_sec <= 0: counted.
+	tbMust(t, tbDrop1(store.AppendCacheWindowObservation(CacheWindowObservation{
+		ProfileKey: hydroKey, BotID: "bot-mixed", SessionID: "s4", Harness: "agy", Provider: "google", Model: "gemini-4-hydrogen-medium",
+		Source: "passive", IdleSec: 100, Hit: false, ContextTokens: 30000, CreatedAt: now.Add(-1 * time.Minute).Format(time.RFC3339Nano),
+	})))
+
+	hotOnly := tbVal(store.GetContextStats("bot-hot-miss", 7, 10))(t)
+	tbFailIf(t, hotOnly.CacheEvalCount != 1 || hotOnly.MissedColdTurns != 0 || hotOnly.MissedColdTokens != 0,
+		"expected miss below profile lower_bound_sec to be excluded from missed cold stats, got %+v", hotOnly)
+	for _, d := range hotOnly.Diagnostics {
+		tbFailIf(t, d.Code == "missed_cold_turns", "unexpected missed_cold_turns diagnostic: %+v", hotOnly.Diagnostics)
+	}
+
+	all := tbVal(store.GetContextStats("", 7, 10))(t)
+	tbFailIf(t, all.CacheEvalCount != 4 || all.MissedColdTurns != 3 || all.MissedColdTokens != 120000,
+		"expected CacheEvalCount=4 MissedColdTurns=3 MissedColdTokens=120000, got %+v", all)
+}

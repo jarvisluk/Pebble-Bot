@@ -3544,7 +3544,8 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			} else if idleSec := int(turnStart.Sub(lastTouch).Seconds()); idleSec < 0 {
 				passiveSkipReason = "no_prev_touch"
 			} else if usable, hit, _ := cachewindow.ClassifyHit(prevContextTokens, firstTotal, firstCacheRead, firstCacheWrite, telemetryPresent); usable {
-				if hit || cachewindow.HasDeterministicTTL(target) || idleSec >= cachewindow.MinEffectiveTTLSec {
+				shortMissFloor := cachewindow.ImplicitShortMissFloorSec(target)
+				if hit || shortMissFloor <= 0 || idleSec >= shortMissFloor {
 					h.recordPassiveCacheObservation(bot.ID, sess.ID, target, idleSec, hit, firstTotal, firstCacheRead, firstCacheWrite)
 					passiveRecorded = true
 				} else {

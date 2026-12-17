@@ -189,6 +189,10 @@ func ResolveTTL(in ResolveTTLInput) ResolvedTTL {
 	return base
 }
 
+func ImplicitShortMissFloorSec(target Target) int {
+	return implicitShortMissFloorSec(LookupPrior(target))
+}
+
 func implicitShortMissFloorSec(prior PriorSpec) int {
 	if prior.CacheMode != CacheModeImplicit {
 		return 0

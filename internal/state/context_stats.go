@@ -321,19 +321,20 @@ func (s *Store) GetContextStats(botID string, days, limit int) (*ContextStatsSum
 	zzIf(limit <= 0, func() { limit = 20 })
 	limit, botID = min(limit, 200), strings.TrimSpace(botID)
 	cutoff, summary := time.Now().UTC().AddDate(0, 0, -days).Format(time.RFC3339), &ContextStatsSummary{Days: days, BotID: botID, HarnessEvaluations: []HarnessCacheEval{}, Diagnostics: []ContextRotationDiagnostic{}, RecentRotations: []ContextRotationRecord{}}
-	obsWhere, obsArgs := `source = 'passive' AND created_at >= ?`, []any{cutoff}
+	obsWhere, obsArgs := `o.source = 'passive' AND o.created_at >= ?`, []any{cutoff}
 	if botID != "" {
-		obsWhere += ` AND bot_id = ?`
+		obsWhere += ` AND o.bot_id = ?`
 		obsArgs = append(obsArgs, botID)
 	}
 	if err := s.reader().QueryRow(
 		`
 		SELECT
 			COUNT(*),
-			COALESCE(SUM(CASE WHEN hit != 0 THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN hit = 0 AND context_tokens >= ? THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN hit = 0 AND context_tokens >= ? THEN context_tokens ELSE 0 END), 0)
-		FROM cache_window_observations
+			COALESCE(SUM(CASE WHEN o.hit != 0 THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN o.hit = 0 AND o.context_tokens >= ? AND (p.lower_bound_sec IS NULL OR p.lower_bound_sec <= 0 OR o.idle_sec >= p.lower_bound_sec) THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN o.hit = 0 AND o.context_tokens >= ? AND (p.lower_bound_sec IS NULL OR p.lower_bound_sec <= 0 OR o.idle_sec >= p.lower_bound_sec) THEN o.context_tokens ELSE 0 END), 0)
+		FROM cache_window_observations o
+		LEFT JOIN cache_window_profiles p ON p.profile_key = o.profile_key
 		WHERE `+obsWhere,
 		append([]any{defaultMissedColdMinContextTokens, defaultMissedColdMinContextTokens}, obsArgs...)...,
 	).Scan(
