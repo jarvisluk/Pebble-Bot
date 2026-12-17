@@ -2,6 +2,7 @@ package vault
 
 import (
 	"bot-hub/internal/mesh"
+	"crypto/cipher"
 	"crypto/ecdh"
 	"crypto/hkdf"
 	"crypto/mldsa"
@@ -206,6 +207,8 @@ type Keyring struct {
 	path, activeKeyID string
 	keys              map[string][32]byte
 	kemPriv           *HybridKEMPrivate
+	aeadMu            sync.RWMutex
+	aeadCache         map[string]cipher.AEAD
 }
 
 func LoadOrCreateKeyring(stateDir string) (*Keyring, error) {
@@ -433,34 +436,54 @@ func (kr *Keyring) EncryptPayload(itemID, kind, subkind string, payload SecretPa
 	return activeID, hex.EncodeToString(salt[:]), hex.EncodeToString(nonce[:]), base64.StdEncoding.EncodeToString(sealed), nil
 }
 func (kr *Keyring) DecryptPayload(rec StoredRecord) (SecretPayload, error) {
-	kr.mu.RLock()
-	rootKey, ok := kr.keys[rec.KeyID]
-	kr.mu.RUnlock()
-	if !ok {
-		return SecretPayload{}, fmt.Errorf("%w: %s", ErrKeyNotFound, rec.KeyID)
-	}
-	salt, err := hex.DecodeString(strings.TrimSpace(rec.SaltHex))
-	if err != nil || len(salt) != 32 {
+	saltStr := strings.TrimSpace(rec.SaltHex)
+	if len(saltStr) != 64 {
 		return SecretPayload{}, ErrDecryptFailed
 	}
-	nonce, err := hex.DecodeString(strings.TrimSpace(rec.NonceHex))
-	if err != nil || len(nonce) != chacha20poly1305.NonceSizeX {
+	nonceStr := strings.TrimSpace(rec.NonceHex)
+	if len(nonceStr) != chacha20poly1305.NonceSizeX*2 {
+		return SecretPayload{}, ErrDecryptFailed
+	}
+	var nonceBuf [chacha20poly1305.NonceSizeX]byte
+	if _, err := hex.Decode(nonceBuf[:], []byte(nonceStr)); err != nil {
 		return SecretPayload{}, ErrDecryptFailed
 	}
 	sealed, err := base64.StdEncoding.DecodeString(strings.TrimSpace(rec.CiphertextB64))
 	if err != nil {
 		return SecretPayload{}, ErrDecryptFailed
 	}
-	info := dekInfoPrefix + rec.ID + ":" + rec.Kind
-	dek, err := hkdf.Key(sha512.New, rootKey[:], salt, info, chacha20poly1305.KeySize)
-	if err != nil {
-		return SecretPayload{}, ErrDecryptFailed
+	cacheKey := rec.ID + "|" + rec.KeyID + "|" + saltStr
+	kr.aeadMu.RLock()
+	aead := kr.aeadCache[cacheKey]
+	kr.aeadMu.RUnlock()
+	if aead == nil {
+		kr.mu.RLock()
+		rootKey, ok := kr.keys[rec.KeyID]
+		kr.mu.RUnlock()
+		if !ok {
+			return SecretPayload{}, fmt.Errorf("%w: %s", ErrKeyNotFound, rec.KeyID)
+		}
+		var saltBuf [32]byte
+		if _, err := hex.Decode(saltBuf[:], []byte(saltStr)); err != nil {
+			return SecretPayload{}, ErrDecryptFailed
+		}
+		info := dekInfoPrefix + rec.ID + ":" + rec.Kind
+		dek, err := hkdf.Key(sha512.New, rootKey[:], saltBuf[:], info, chacha20poly1305.KeySize)
+		if err != nil {
+			return SecretPayload{}, ErrDecryptFailed
+		}
+		aead, err = chacha20poly1305.NewX(dek)
+		if err != nil {
+			return SecretPayload{}, ErrDecryptFailed
+		}
+		kr.aeadMu.Lock()
+		if kr.aeadCache == nil || len(kr.aeadCache) >= 256 {
+			kr.aeadCache = make(map[string]cipher.AEAD, 32)
+		}
+		kr.aeadCache[cacheKey] = aead
+		kr.aeadMu.Unlock()
 	}
-	aead, err := chacha20poly1305.NewX(dek)
-	if err != nil {
-		return SecretPayload{}, ErrDecryptFailed
-	}
-	plain, err := aead.Open(nil, nonce, sealed, recordAAD(rec.ID, rec.Kind, rec.Subkind, rec.KeyID))
+	plain, err := aead.Open(nil, nonceBuf[:], sealed, recordAAD(rec.ID, rec.Kind, rec.Subkind, rec.KeyID))
 	if err != nil {
 		return SecretPayload{}, ErrDecryptFailed
 	}
