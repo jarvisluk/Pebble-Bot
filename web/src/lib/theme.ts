@@ -24,6 +24,46 @@ export function botColor(id: string, bots: BotStatus[], overrideColor?: string):
   return BOT_COLORS[h % BOT_COLORS.length];
 }
 const TIME_FMT: Record<ResolvedLang, Intl.DateTimeFormat> = { en: new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit' }), 'zh-CN': new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' }) };
+const TIME_SEC_FMT: Record<ResolvedLang, Intl.DateTimeFormat> = { en: new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' }), 'zh-CN': new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) };
+const TIME_SEC_24_FMT: Record<ResolvedLang, Intl.DateTimeFormat> = { en: new Intl.DateTimeFormat('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }), 'zh-CN': new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) };
+const MONTH_DAY_TIME_FMT: Record<ResolvedLang, Intl.DateTimeFormat> = { en: new Intl.DateTimeFormat('en-US', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }), 'zh-CN': new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) };
+const SHORT_MONTH_DAY_TIME_24_FMT: Record<ResolvedLang, Intl.DateTimeFormat> = { en: new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }), 'zh-CN': new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) };
+const ISO_MS_CACHE_MAX = 2048;
+const isoMsCache = new Map<string, number>();
+export function parseIsoMs(iso: string | undefined): number {
+  if (!iso) return Number.NaN;
+  const hit = isoMsCache.get(iso);
+  if (hit !== undefined) return hit;
+  const ms = Date.parse(iso);
+  if (isoMsCache.size >= ISO_MS_CACHE_MAX) {
+    const oldest = isoMsCache.keys().next().value;
+    if (oldest !== undefined) isoMsCache.delete(oldest);
+  }
+  isoMsCache.set(iso, ms);
+  return ms;
+}
+export function formatTimeOnly(iso: string | undefined, lang: ResolvedLang, withSeconds = false): string {
+  const ts = parseIsoMs(iso);
+  if (Number.isNaN(ts)) return '';
+  const map = withSeconds ? TIME_SEC_FMT : TIME_FMT;
+  return (map[lang] ?? map['zh-CN']).format(ts);
+}
+export function formatMonthDayTime(iso: string | undefined, lang: ResolvedLang): string {
+  if (!iso) return '';
+  const ts = parseIsoMs(iso);
+  if (Number.isNaN(ts)) return iso;
+  try {
+    return (MONTH_DAY_TIME_FMT[lang] ?? MONTH_DAY_TIME_FMT['zh-CN']).format(ts);
+  } catch {
+    return iso;
+  }
+}
+export function formatShortMonthDayTime24(dateOrMs: Date | number, lang: ResolvedLang): string {
+  return (SHORT_MONTH_DAY_TIME_24_FMT[lang] ?? SHORT_MONTH_DAY_TIME_24_FMT['zh-CN']).format(dateOrMs);
+}
+export function formatClockTimeWithSeconds24(dateOrMs: Date | number, lang: ResolvedLang): string {
+  return (TIME_SEC_24_FMT[lang] ?? TIME_SEC_24_FMT['zh-CN']).format(dateOrMs);
+}
 let cachedDayTodayStart = 0;
 let cachedDayTomorrowStart = 0;
 let cachedDayYesterdayStart = 0;
@@ -42,24 +82,22 @@ function getDayBounds(): { yesterdayStart: number; todayStart: number; tomorrowS
   return { yesterdayStart: cachedDayYesterdayStart, todayStart: cachedDayTodayStart, tomorrowStart: cachedDayTomorrowStart };
 }
 export function formatStamp(iso: string | undefined, lang: ResolvedLang): string {
-  if (!iso) return '';
-  const d = new Date(iso);
-  const ts = d.getTime();
+  const ts = parseIsoMs(iso);
   if (Number.isNaN(ts)) return '';
-  const timeStr = (TIME_FMT[lang] ?? TIME_FMT['zh-CN']).format(d);
+  const timeStr = (TIME_FMT[lang] ?? TIME_FMT['zh-CN']).format(ts);
   const { yesterdayStart, todayStart, tomorrowStart } = getDayBounds();
   if (ts >= todayStart && ts < tomorrowStart) return `${translate(lang, 'today')} ${timeStr}`;
   if (ts >= yesterdayStart && ts < todayStart) return `${translate(lang, 'yesterday')} ${timeStr}`;
+  const d = new Date(ts);
   return translate(lang, 'dateFmt', { m: d.getMonth() + 1, d: d.getDate(), t: timeStr });
 }
 export function formatShortTime(iso: string | undefined, lang: ResolvedLang): string {
-  if (!iso) return '';
-  const d = new Date(iso);
-  const ts = d.getTime();
+  const ts = parseIsoMs(iso);
   if (Number.isNaN(ts)) return '';
   const { yesterdayStart, todayStart, tomorrowStart } = getDayBounds();
-  if (ts >= todayStart && ts < tomorrowStart) { return (TIME_FMT[lang] ?? TIME_FMT['zh-CN']).format(d); }
+  if (ts >= todayStart && ts < tomorrowStart) { return (TIME_FMT[lang] ?? TIME_FMT['zh-CN']).format(ts); }
   if (ts >= yesterdayStart && ts < todayStart) return translate(lang, 'yesterday');
+  const d = new Date(ts);
   return `${d.getMonth() + 1}/${d.getDate()}`;
-} export function plainPreviewText(s: string | undefined, lang: ResolvedLang): string { return String(s || '') .replace(/```[\s\S]*?```/g, translate(lang, 'codeTag')) .replace(/\[([^\]]+)\]\((?:<[^>\n]+>|[^)\s]+(?:\s+"[^"]*")?)\)/g, '$1') .replace(/[#>*`_\[\]]/g, '') .replace(/\s+/g, ' ') .trim(); } export function formatClockTime(iso: string | undefined): string { if (!iso) return ''; const d = new Date(iso); if (Number.isNaN(d.getTime())) return ''; const hh = String(d.getHours()).padStart(2, '0'); const mm = String(d.getMinutes()).padStart(2, '0'); return `${hh}:${mm}`; }
+} export function plainPreviewText(s: string | undefined, lang: ResolvedLang): string { return String(s || '') .replace(/```[\s\S]*?```/g, translate(lang, 'codeTag')) .replace(/\[([^\]]+)\]\((?:<[^>\n]+>|[^)\s]+(?:\s+"[^"]*")?)\)/g, '$1') .replace(/[#>*`_\[\]]/g, '') .replace(/\s+/g, ' ') .trim(); } export function formatClockTime(iso: string | undefined): string { const ts = parseIsoMs(iso); if (Number.isNaN(ts)) return ''; const d = new Date(ts); const hh = String(d.getHours()).padStart(2, '0'); const mm = String(d.getMinutes()).padStart(2, '0'); return `${hh}:${mm}`; }
 export function countToolCalls(tools?: string[]): number { if (!tools || tools.length === 0) return 0; let total = 0; for (const item of tools) { const idx = item.lastIndexOf('\u00d7'); if (idx >= 0) { const n = Number.parseInt(item.slice(idx + 1), 10); total += Number.isFinite(n) && n > 0 ? n : 1; } else { total += 1; } } return total; } export function formatDurationMs(ms?: number): string { if (!ms || ms <= 0) return ''; const sec = ms / 1000; if (sec < 60) return `${sec.toFixed(1)}s`; let mins = Math.floor(sec / 60); let rem = Math.round(sec % 60); if (rem === 60) { mins += 1; rem = 0; } return `${mins}m ${rem}s`; } export function formatTokenSpeed(outputTokens?: number, durationMs?: number): string { if (!outputTokens || outputTokens <= 0 || !durationMs || durationMs <= 0) return ''; const tps = outputTokens / (durationMs / 1000); if (!Number.isFinite(tps) || tps < 0.1) return ''; return tps >= 100 ? String(Math.round(tps)) : tps.toFixed(1); }

@@ -74,6 +74,7 @@ export function findIndexAtOffset(offsets: Float64Array, y: number): number {
 
 export interface ComputeVirtualWindowOpts {
   heights: readonly number[];
+  offsets?: Float64Array;
   gap?: number;
   scrollTop: number;
   viewportHeight: number;
@@ -98,6 +99,7 @@ export interface VirtualWindowResult {
 export function computeVirtualWindow(opts: ComputeVirtualWindowOpts): VirtualWindowResult {
   const {
     heights,
+    offsets: precomputedOffsets,
     gap = DEFAULT_VIRTUAL_GAP_PX,
     scrollTop,
     viewportHeight,
@@ -110,7 +112,10 @@ export function computeVirtualWindow(opts: ComputeVirtualWindowOpts): VirtualWin
   } = opts;
 
   const n = heights.length;
-  const offsets = buildPrefixOffsets(heights, gap);
+  const offsets =
+    precomputedOffsets && precomputedOffsets.length === n + 1
+      ? precomputedOffsets
+      : buildPrefixOffsets(heights, gap);
   const totalHeight = offsets[n];
 
   if (n === 0 || forceAll || n <= minVirtualizeCount) {

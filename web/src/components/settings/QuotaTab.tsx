@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type { HarnessQuota, HarnessQuotasResponse, NodeInfo, QuotaBucket, QuotaCreditBalance, ResolvedLang } from '../../types';
 import { api } from '../../lib/api';
 import { translate } from '../../lib/i18n';
+import { formatClockTimeWithSeconds24, formatShortMonthDayTime24 } from '../../lib/theme';
 
 interface QuotaTabProps {
   active: boolean;
@@ -69,13 +70,7 @@ function formatResetTime(iso: string | undefined, lang: ResolvedLang, t: (k: str
       rel = h > 0 ? t('quotaRelDayHour', { d, h }) : t('quotaRelDay', { d });
     }
   }
-  const formatted = dt.toLocaleString(lang === 'zh-CN' ? 'zh-CN' : 'en-US', {
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
+  const formatted = formatShortMonthDayTime24(dt, lang);
   return rel ? `${rel} · ${formatted}` : formatted;
 }
 
@@ -199,12 +194,7 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, nodes, l
     if (!latestFetchedAt) return '';
     const dt = new Date(latestFetchedAt);
     if (Number.isNaN(dt.getTime())) return '';
-    return dt.toLocaleTimeString(lang === 'zh-CN' ? 'zh-CN' : 'en-US', {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false,
-    });
+    return formatClockTimeWithSeconds24(dt, lang);
   }, [latestFetchedAt, lang]);
 
   const machineViews = useMemo(() => {
