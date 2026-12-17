@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
+	"testing"
 )
 
 const DefaultMaxVirtualSlots = 16
@@ -38,7 +40,11 @@ func NewEnginePoolWithFactory(cfg VirtualConfig, factory func() virtualBackend) 
 	if factory != nil {
 		defBackend = factory()
 	}
-	return &EnginePool{cfg: cfg, newBackend: factory, defaultEng: NewEngineWithBackend(cfg, defBackend), slots: make(map[string]*Engine)}
+	p := &EnginePool{cfg: cfg, newBackend: factory, defaultEng: NewEngineWithBackend(cfg, defBackend), slots: make(map[string]*Engine)}
+	if factory == nil && !testing.Testing() && runtime.GOOS == "darwin" && nativeCaptureAvailable() {
+		p.defaultEng.PrewarmCaptureAsync()
+	}
+	return p
 }
 func (p *EnginePool) Default() *Engine {
 	if p == nil {
