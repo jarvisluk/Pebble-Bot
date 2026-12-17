@@ -5,9 +5,113 @@ export function mergeFetchedMessages(
 ): ChatMessage[] {
   if (current.length === 0) return fetched; const fetchedIds = new Set<string>(); for (const m of fetched) { if (m.id) fetchedIds.add(m.id); } let currentUpdatedById: Map<string, ChatMessage> | null = null; if (updatedIds && updatedIds.size > 0) { currentUpdatedById = new Map<string, ChatMessage>(); for (const m of current) { if (m.id && updatedIds.has(m.id)) { currentUpdatedById.set(m.id, m); } } } let replacedAny = false; const mergedFetched = currentUpdatedById && currentUpdatedById.size > 0 ? fetched.map((m) => { if (m.id) { const newer = currentUpdatedById.get(m.id); if (newer) { replacedAny = true; return newer; } } return m; }) : fetched; const preserved: ChatMessage[] = []; for (const m of current) { if (!m.id || fetchedIds.has(m.id)) continue; if (!preFetchIds.has(m.id) || isSyntheticLocalMessage(m)) { preserved.push(m); } } if (!replacedAny && preserved.length === 0) return fetched; if (preserved.length === 0) return mergedFetched; const out = [...mergedFetched]; for (const m of preserved) { if (m.role === 'context_rotation' && m.sessionId && (m.turn ?? 0) === 0) { const insertAt = out.findIndex((x) => x.sessionId === m.sessionId && x.role !== 'context_rotation'); if (insertAt >= 0) { out.splice(insertAt, 0, m); continue; } } if (isSyntheticLocalMessage(m) && m.createdAt) { const mTs = parseIsoMs(m.createdAt); if (Number.isFinite(mTs)) { const tailTs = out.length > 0 ? parseIsoMs(out[out.length - 1].createdAt) : Number.NaN; if (out.length === 0 || (Number.isFinite(tailTs) && tailTs <= mTs)) { out.push(m); continue; } let insertAt = out.length; for (let i = 0; i < out.length; i += 1) { const t = parseIsoMs(out[i].createdAt); if (Number.isFinite(t) && t > mTs) { insertAt = i; break; } } if (insertAt === out.length) out.push(m); else out.splice(insertAt, 0, m); continue; } } out.push(m); } return out;
 }
-export function appendBoundedTaskChunk(prev: Record<string, string>, taskId: string, chunk: string, maxChars = MAX_TASK_CHUNK_CHARS, maxEntries = MAX_TASK_CHUNK_ENTRIES): Record<string, string> { if (!taskId || !chunk) return prev; const existing = prev[taskId]; const combined = (existing || '') + chunk; const bounded = combined.length > maxChars ? combined.slice(combined.length - maxChars) : combined; const keys = Object.keys(prev); const hasKey = existing !== undefined; const otherCount = hasKey ? keys.length - 1 : keys.length; let skip = Math.max(0, otherCount - (maxEntries - 1)); const next: Record<string, string> = {}; for (let i = 0; i < keys.length; i += 1) { const k = keys[i]; if (k === taskId) continue; if (skip > 0) { skip -= 1; continue; } next[k] = prev[k]; } next[taskId] = bounded; return next; }
+export function appendBoundedTaskChunk(prev: Record<string, string>, taskId: string, chunk: string, maxChars = MAX_TASK_CHUNK_CHARS, maxEntries = MAX_TASK_CHUNK_ENTRIES): Record<string, string> {
+  if (!taskId || !chunk) return prev;
+  const existing = prev[taskId];
+  const combined = (existing || '') + chunk;
+  const bounded = combined.length > maxChars ? combined.slice(combined.length - maxChars) : combined;
+  const keys = Object.keys(prev);
+  const hasKey = existing !== undefined;
+  if (hasKey && keys.length <= maxEntries && keys[keys.length - 1] === taskId) {
+    return bounded === existing ? prev : { ...prev, [taskId]: bounded };
+  }
+  if (!hasKey && keys.length < maxEntries) {
+    return { ...prev, [taskId]: bounded };
+  }
+  const otherCount = hasKey ? keys.length - 1 : keys.length;
+  let skip = Math.max(0, otherCount - (maxEntries - 1));
+  const next: Record<string, string> = {};
+  for (let i = 0; i < keys.length; i += 1) {
+    const k = keys[i];
+    if (k === taskId) continue;
+    if (skip > 0) { skip -= 1; continue; }
+    next[k] = prev[k];
+  }
+  next[taskId] = bounded;
+  return next;
+}
+const sortedTaskEventArrays = new WeakSet<BotTaskEvent[]>();
+function bsearchTaskEventSeq(arr: BotTaskEvent[], seq: number): number {
+  let lo = 0;
+  let hi = arr.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const s = arr[mid].seq;
+    if (s === seq) return mid;
+    if (s < seq) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return -1;
+}
+function hasBotReadAt(ev: BotTaskEvent): boolean {
+  const p = ev.payload as Record<string, unknown> | undefined;
+  return typeof p?.botReadAt === 'string' && p.botReadAt.length > 0;
+}
 export function mergeTaskEventsBySeq(prev: BotTaskEvent[], more: BotTaskEvent[]): BotTaskEvent[] {
-  if (more.length === 0) return prev; const indexBySeq = new Map<number, number>(); for (let i = 0; i < prev.length; i += 1) { indexBySeq.set(prev[i].seq, i); } let changed = false; let needsSort = false; let lastSeq = prev.length > 0 ? prev[prev.length - 1].seq : -Infinity; const merged = [...prev]; for (const ev of more) { const existingIdx = indexBySeq.get(ev.seq); if (existingIdx === undefined) { indexBySeq.set(ev.seq, merged.length); if (ev.seq < lastSeq) needsSort = true; else lastSeq = ev.seq; merged.push(ev); changed = true; } else { const curPayload = merged[existingIdx].payload as Record<string, unknown> | undefined; const nextPayload = ev.payload as Record<string, unknown> | undefined; const curRead = typeof curPayload?.botReadAt === 'string' ? curPayload.botReadAt : ''; const nextRead = typeof nextPayload?.botReadAt === 'string' ? nextPayload.botReadAt : ''; if (!curRead && nextRead) { merged[existingIdx] = ev; changed = true; } } } if (!changed) return prev; if (needsSort) { merged.sort((a, b) => a.seq - b.seq); } return merged;
+  if (more.length === 0) return prev;
+  const prevLen = prev.length;
+  const prevSorted = prevLen <= 1 || sortedTaskEventArrays.has(prev);
+  if (prevSorted) {
+    // Fast path 1: strictly monotonic ascending append (hot path on live SSE / poll bursts)
+    if (prevLen === 0 || more[0].seq > prev[prevLen - 1].seq) {
+      let strictlyAsc = true;
+      for (let i = 1; i < more.length; i += 1) {
+        if (more[i].seq <= more[i - 1].seq) { strictlyAsc = false; break; }
+      }
+      if (strictlyAsc) {
+        const out = prevLen === 0 ? more.slice() : prev.concat(more);
+        sortedTaskEventArrays.add(out);
+        return out;
+      }
+    }
+    // Fast path 2: small batch already present in sorted prev with no botReadAt upgrade (zero allocations)
+    if (prevLen > 0 && more.length <= 32) {
+      let allUnchanged = true;
+      for (let i = 0; i < more.length; i += 1) {
+        const ev = more[i];
+        const idx = bsearchTaskEventSeq(prev, ev.seq);
+        if (idx < 0 || (!hasBotReadAt(prev[idx]) && hasBotReadAt(ev))) {
+          allUnchanged = false;
+          break;
+        }
+      }
+      if (allUnchanged) return prev;
+    }
+  }
+  const indexBySeq = new Map<number, number>();
+  let prevWasSorted = true;
+  for (let i = 0; i < prevLen; i += 1) {
+    if (i > 0 && prev[i].seq < prev[i - 1].seq) prevWasSorted = false;
+    indexBySeq.set(prev[i].seq, i);
+  }
+  if (prevWasSorted && prevLen > 1) sortedTaskEventArrays.add(prev);
+  let changed = false;
+  let needsSort = false;
+  let lastSeq = prevLen > 0 ? prev[prevLen - 1].seq : -Infinity;
+  const merged = [...prev];
+  for (const ev of more) {
+    const existingIdx = indexBySeq.get(ev.seq);
+    if (existingIdx === undefined) {
+      indexBySeq.set(ev.seq, merged.length);
+      if (ev.seq < lastSeq) needsSort = true;
+      else lastSeq = ev.seq;
+      merged.push(ev);
+      changed = true;
+    } else {
+      if (!hasBotReadAt(merged[existingIdx]) && hasBotReadAt(ev)) {
+        merged[existingIdx] = ev;
+        changed = true;
+      }
+    }
+  }
+  if (!changed) return prev;
+  if (needsSort) {
+    merged.sort((a, b) => a.seq - b.seq);
+    sortedTaskEventArrays.add(merged);
+  } else if (prevWasSorted) {
+    sortedTaskEventArrays.add(merged);
+  }
+  return merged;
 }
 export function findLongestSuffixPrefixOverlap(a: string, b: string): number {
   const maxLen = Math.min(a.length, b.length); if (maxLen === 0) return 0; if (b.startsWith(a)) return a.length; if (a.endsWith(b)) return b.length; const anchorLen = 32; if (maxLen >= anchorLen) { const anchor = a.slice(a.length - anchorLen); let searchFrom = maxLen - anchorLen; let tries = 0; while (searchFrom >= 0 && tries < 64) { const idx = b.lastIndexOf(anchor, searchFrom); if (idx < 0) break; const candLen = idx + anchorLen; if (a.charCodeAt(a.length - candLen) === b.charCodeAt(0) && a.endsWith(b.slice(0, candLen))) { return candLen; } searchFrom = idx - 1; tries += 1; } if (tries >= 64) { const pat = b.slice(0, maxLen); const lps = new Int32Array(pat.length); for (let i = 1, len = 0; i < pat.length; ) { if (pat.charCodeAt(i) === pat.charCodeAt(len)) { lps[i++] = ++len; } else if (len > 0) { len = lps[len - 1]; } else { lps[i++] = 0; } } const startA = a.length - maxLen; let j = 0; for (let i = startA; i < a.length; ) { if (a.charCodeAt(i) === pat.charCodeAt(j)) { i++; j++; if (j === pat.length) return j; } else if (j > 0) { j = lps[j - 1]; } else { i++; } } return j; } }

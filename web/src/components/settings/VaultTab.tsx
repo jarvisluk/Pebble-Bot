@@ -231,12 +231,16 @@ export const VaultTab: React.FC<VaultTabProps> = ({
     [revealedMap]
   );
 
+  const revealedMapRef = useRef(revealedMap);
+  revealedMapRef.current = revealedMap;
+
   useEffect(() => {
     if (!active || !hasRevealedTotp) return;
     const pollTotp = () => {
       if (document.hidden) return;
-      for (const id of Object.keys(revealedMap)) {
-        const cur = revealedMap[id];
+      const snapshot = revealedMapRef.current;
+      for (const id of Object.keys(snapshot)) {
+        const cur = snapshot[id];
         if (!cur?.item.hasTotp || (cur.otpType || cur.item.otpType || 'totp') === 'hotp') continue;
         void revealVaultItem(id)
           .then((fresh) => {
@@ -251,7 +255,7 @@ export const VaultTab: React.FC<VaultTabProps> = ({
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', pollTotp);
     };
-  }, [active, hasRevealedTotp, revealedMap]);
+  }, [active, hasRevealedTotp]);
 
   const searchIndex = useMemo(() => buildVaultSearchIndex(items), [items]);
   const filteredItems = useMemo(

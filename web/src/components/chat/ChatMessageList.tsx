@@ -762,6 +762,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     [msgById, onReplyMessage]
   );
 
+  const handleCloseCtxMenu = useCallback(() => setCtxMenu(null), []);
   const handleCopyText = useCallback((text: string) => {
     if (!text) return;
     void navigator.clipboard?.writeText(text).catch(() => {});
@@ -991,7 +992,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
           lang={lang}
           onReply={onReplyMessage}
           onCopy={handleCopyText}
-          onClose={() => setCtxMenu(null)}
+          onClose={handleCloseCtxMenu}
         />
       )}
     </div>
