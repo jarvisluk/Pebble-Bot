@@ -108,18 +108,29 @@ func selectBestBrain(cands []brainCandidate) (brainCandidate, bool, bool) {
 	if len(cands) == 0 {
 		return brainCandidate{}, false, false
 	}
-	var higher, onDemand []brainCandidate
-	for _, c := range cands {
+	var bestHigher, bestOnDemand brainCandidate
+	hasHigher, hasOnDemand := false, false
+	for i := range cands {
+		c := cands[i]
 		if c.isOnDemand {
-			onDemand = append(onDemand, c)
+			if !hasOnDemand || compareBrainCandidates(c, bestOnDemand) < 0 {
+				bestOnDemand = c
+				hasOnDemand = true
+			}
 		} else {
-			higher = append(higher, c)
+			if !hasHigher || compareBrainCandidates(c, bestHigher) < 0 {
+				bestHigher = c
+				hasHigher = true
+			}
 		}
 	}
-	pool, usedOnDemandFallback := higher, false
-	zzIf(len(pool) == 0, func() { pool, usedOnDemandFallback = onDemand, true })
-	slices.SortFunc(pool, compareBrainCandidates)
-	return pool[0], true, usedOnDemandFallback
+	if hasHigher {
+		return bestHigher, true, false
+	}
+	if hasOnDemand {
+		return bestOnDemand, true, true
+	}
+	return brainCandidate{}, false, false
 }
 func findTargetPeer(peers []PeerCapability, explicitDeviceID, targetWorkspaceID, taskKind string) (*PeerCapability, bool, error) {
 	if dev := strings.TrimSpace(explicitDeviceID); dev != "" {

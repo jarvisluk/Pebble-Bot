@@ -355,6 +355,10 @@ func (e *Engine) executeTask(ctx context.Context, taskID string, fn TaskFunc, is
 	}
 	return e.Inspect(context.Background(), taskID)
 }
+type completedStepLoader interface {
+	LoadCompletedStep(ctx context.Context, taskID string, stepSeq uint64) (StepResult, bool, error)
+}
+
 func (e *Engine) RunStep(ctx context.Context, taskID string, stepSeq uint64, kind string, fn StepFunc) (StepResult, error) {
 	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return StepResult{}, fmt.Errorf("task id is required")
@@ -378,20 +382,34 @@ func (e *Engine) RunStep(ctx context.Context, taskID string, stepSeq uint64, kin
 	if err := e.verifyLeaseFresh(ctx, lease); err != nil {
 		return StepResult{}, err
 	}
-	steps, err := e.store.LoadSteps(ctx, taskID)
-	if err != nil {
-		return StepResult{}, err
-	}
-	if len(steps) > 0 {
-		snap, rErr := Replay(taskID, steps)
-		if rErr != nil {
-			return StepResult{}, rErr
+	if loader, ok := e.store.(completedStepLoader); ok {
+		cached, found, lErr := loader.LoadCompletedStep(ctx, taskID, stepSeq)
+		if lErr != nil {
+			return StepResult{}, lErr
 		}
-		if cached, ok := snap.CompletedSteps[stepSeq]; ok {
-			if cached.Replayed = true; cached.Status == StepStatusFailed {
+		if found {
+			cached.Replayed = true
+			if cached.Status == StepStatusFailed {
 				return cached, errors.New(cached.Error)
 			}
 			return cached, nil
+		}
+	} else {
+		steps, err := e.store.LoadSteps(ctx, taskID)
+		if err != nil {
+			return StepResult{}, err
+		}
+		if len(steps) > 0 {
+			snap, rErr := Replay(taskID, steps)
+			if rErr != nil {
+				return StepResult{}, rErr
+			}
+			if cached, ok := snap.CompletedSteps[stepSeq]; ok {
+				if cached.Replayed = true; cached.Status == StepStatusFailed {
+					return cached, errors.New(cached.Error)
+				}
+				return cached, nil
+			}
 		}
 	}
 	idemKey := fmt.Sprintf("%s:%d", taskID, stepSeq)

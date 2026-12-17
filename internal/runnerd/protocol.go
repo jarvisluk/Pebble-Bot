@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/harness"
 	"bufio"
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -119,6 +120,21 @@ type Frame struct {
 	Canceled       bool                        `json:"canceled,omitempty"`
 	CancelReason   string                      `json:"cancelReason,omitempty"`
 }
+const maxPooledFrameBufBytes = 64 << 10
+
+var frameEncBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 1024))
+	},
+}
+
+var frameReadBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 1024)
+		return &b
+	},
+}
+
 type frameWriter struct {
 	mu sync.Mutex
 	bw *bufio.Writer
@@ -127,57 +143,71 @@ type frameWriter struct {
 func newFrameWriter(w io.Writer) *frameWriter {
 	return &frameWriter{bw: bufio.NewWriterSize(w, frameIOBufSize)}
 }
-func (fw *frameWriter) writeEncodedLocked(raw []byte) error {
-	var hdr [4]byte
-	binary.BigEndian.PutUint32(hdr[:], uint32(len(raw)))
-	if _, err := fw.bw.Write(hdr[:]); err != nil {
+func encodeLengthPrefixedFrame(dst *bytes.Buffer, f Frame) error {
+	start := dst.Len()
+	dst.Write([]byte{0, 0, 0, 0})
+	enc := json.NewEncoder(dst)
+	if err := enc.Encode(f); err != nil {
 		return err
 	}
-	if len(raw) > 0 {
-		if _, err := fw.bw.Write(raw); err != nil {
-			return err
-		}
+	raw := dst.Bytes()
+	end := len(raw)
+	if end > start+4 && raw[end-1] == '\n' {
+		end--
+		dst.Truncate(end)
 	}
+	payloadLen := end - (start + 4)
+	if payloadLen > maxFrameBytes {
+		return fmt.Errorf("runnerd frame exceeds %d bytes", maxFrameBytes)
+	}
+	binary.BigEndian.PutUint32(raw[start:start+4], uint32(payloadLen))
 	return nil
 }
 func (fw *frameWriter) Write(f Frame) error {
-	raw, err := json.Marshal(f)
+	buf := frameEncBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	err := encodeLengthPrefixedFrame(buf, f)
 	if err != nil {
+		if buf.Cap() <= maxPooledFrameBufBytes {
+			frameEncBufPool.Put(buf)
+		}
 		return err
-	}
-	if len(raw) > maxFrameBytes {
-		return fmt.Errorf("runnerd frame exceeds %d bytes", maxFrameBytes)
 	}
 	fw.mu.Lock()
-	defer fw.mu.Unlock()
-	if err := fw.writeEncodedLocked(raw); err != nil {
-		return err
+	_, wErr := fw.bw.Write(buf.Bytes())
+	if wErr == nil {
+		wErr = fw.bw.Flush()
 	}
-	return fw.bw.Flush()
+	fw.mu.Unlock()
+	if buf.Cap() <= maxPooledFrameBufBytes {
+		frameEncBufPool.Put(buf)
+	}
+	return wErr
 }
 func (fw *frameWriter) WriteBatch(frames []Frame) error {
 	if len(frames) == 0 {
 		return nil
 	}
-	encoded := make([][]byte, 0, len(frames))
-	for _, f := range frames {
-		raw, err := json.Marshal(f)
-		if err != nil {
+	buf := frameEncBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	for i := range frames {
+		if err := encodeLengthPrefixedFrame(buf, frames[i]); err != nil {
+			if buf.Cap() <= maxPooledFrameBufBytes {
+				frameEncBufPool.Put(buf)
+			}
 			return err
 		}
-		if len(raw) > maxFrameBytes {
-			return fmt.Errorf("runnerd frame exceeds %d bytes", maxFrameBytes)
-		}
-		encoded = append(encoded, raw)
 	}
 	fw.mu.Lock()
-	defer fw.mu.Unlock()
-	for _, raw := range encoded {
-		if err := fw.writeEncodedLocked(raw); err != nil {
-			return err
-		}
+	_, wErr := fw.bw.Write(buf.Bytes())
+	if wErr == nil {
+		wErr = fw.bw.Flush()
 	}
-	return fw.bw.Flush()
+	fw.mu.Unlock()
+	if buf.Cap() <= maxPooledFrameBufBytes {
+		frameEncBufPool.Put(buf)
+	}
+	return wErr
 }
 func newFrameReader(r io.Reader) *bufio.Reader {
 	if br, ok := r.(*bufio.Reader); ok {
@@ -194,12 +224,31 @@ func readFrame(r io.Reader) (Frame, error) {
 	if n == 0 || n > maxFrameBytes {
 		return Frame{}, fmt.Errorf("invalid runnerd frame length %d", n)
 	}
-	buf := make([]byte, n)
+	var buf []byte
+	var pooled *[]byte
+	if int(n) <= maxPooledFrameBufBytes {
+		pooled = frameReadBufPool.Get().(*[]byte)
+		if cap(*pooled) < int(n) {
+			*pooled = make([]byte, n)
+		} else {
+			*pooled = (*pooled)[:n]
+		}
+		buf = *pooled
+	} else {
+		buf = make([]byte, n)
+	}
 	if _, err := io.ReadFull(r, buf); err != nil {
+		if pooled != nil {
+			frameReadBufPool.Put(pooled)
+		}
 		return Frame{}, err
 	}
 	var f Frame
-	if err := json.Unmarshal(buf, &f); err != nil {
+	err := json.Unmarshal(buf, &f)
+	if pooled != nil {
+		frameReadBufPool.Put(pooled)
+	}
+	if err != nil {
 		return Frame{}, err
 	}
 	return f, nil

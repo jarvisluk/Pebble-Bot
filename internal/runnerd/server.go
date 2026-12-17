@@ -50,6 +50,7 @@ type managedRun struct {
 	status                                            string
 	finished                                          bool
 	finishedAt                                        string
+	finishedAtTime                                    time.Time
 	doneCh                                            chan struct{}
 	baseSeq, lastSeq                                  int64
 	events                                            []Frame
@@ -86,19 +87,23 @@ func (r *managedRun) appendEventLocked(f Frame) int64 {
 	return f.Seq
 }
 func (r *managedRun) sliceEventsAfterLocked(cursor int64) []Frame {
+	return r.sliceEventsAfterIntoLocked(cursor, nil)
+}
+func (r *managedRun) sliceEventsAfterIntoLocked(cursor int64, dst []Frame) []Frame {
+	dst = dst[:0]
 	n := len(r.events)
 	if n == 0 || cursor >= r.lastSeq {
-		return nil
+		return dst
 	}
 	start := 0
 	if cursor >= r.baseSeq {
 		offset := cursor - r.baseSeq + 1
 		if offset >= int64(n) {
-			return nil
+			return dst
 		}
 		start = int(offset)
 	}
-	return append([]Frame(nil), r.events[start:]...)
+	return append(dst, r.events[start:]...)
 }
 
 type runChunkBatcher struct {
@@ -352,12 +357,19 @@ func (s *Server) pruneExpiredRuns() {
 	}
 	for id, r := range s.runs {
 		r.mu.Lock()
-		fin, finAt := r.finished, r.finishedAt
+		fin, finAt, finTime := r.finished, r.finishedAt, r.finishedAtTime
 		r.mu.Unlock()
-		if !fin || finAt == "" {
+		if !fin || (finTime.IsZero() && finAt == "") {
 			continue
 		}
-		if t, err := time.Parse(time.RFC3339Nano, finAt); err == nil && now.Sub(t) >= ttl {
+		if finTime.IsZero() {
+			var err error
+			finTime, err = time.Parse(time.RFC3339Nano, finAt)
+			if err != nil {
+				continue
+			}
+		}
+		if now.Sub(finTime) >= ttl {
 			delete(s.runs, id)
 		}
 	}
@@ -645,8 +657,10 @@ func (s *Server) executeManagedRun(run *managedRun, runner harness.Harness, opts
 	res, err := runner.RunTurn(turnCtx, hOpts)
 	chunkBatcher.Flush()
 	run.mu.Lock()
+	nowFin := time.Now().UTC()
 	run.finished = true
-	if run.finishedAt = time.Now().UTC().Format(time.RFC3339Nano); run.doneCh != nil {
+	run.finishedAtTime = nowFin
+	if run.finishedAt = nowFin.Format(time.RFC3339Nano); run.doneCh != nil {
 		close(run.doneCh)
 	}
 	if err != nil {
@@ -761,9 +775,11 @@ func (s *Server) streamRun(br *bufio.Reader, fw *frameWriter, run *managedRun, a
 		}
 	}()
 	cursor, sentQID, sentPID := afterSeq, "", ""
+	var batchBuf []Frame
 	for {
 		run.mu.Lock()
-		batch := run.sliceEventsAfterLocked(cursor)
+		batchBuf = run.sliceEventsAfterIntoLocked(cursor, batchBuf)
+		batch := batchBuf
 		var qFrame *Frame
 		if run.pendingQ != nil && run.pendingQ.reqID != sentQID {
 			reqCopy := run.pendingQ.req

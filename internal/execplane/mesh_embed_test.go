@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -28,7 +29,7 @@ func TestMeshEmbedStreamRoundTripAndAuth(t *testing.T) {
 	defer nodeB.Close()
 	nodeA.AddPeer(idB.PeerID, nodeB.LocalAddr().String())
 	nodeB.AddPeer(idA.PeerID, nodeA.LocalAddr().String())
-	var reject bool
+	var reject atomic.Bool
 	srv := NewMeshEmbedServer(func(_ context.Context, model string, inputs []string) ([][]float32, error) {
 		out := make([][]float32, len(inputs))
 		for i, in := range inputs {
@@ -37,7 +38,7 @@ func TestMeshEmbedStreamRoundTripAndAuth(t *testing.T) {
 		return out, nil
 	},
 		func(_ mesh.PeerID, _ MeshEmbedRequest) error {
-			if reject {
+			if reject.Load() {
 				return errors.New("denied")
 			}
 			return nil
@@ -49,6 +50,6 @@ func TestMeshEmbedStreamRoundTripAndAuth(t *testing.T) {
 	defer cancel()
 	vecs := tbVal(CallMeshEmbed(ctx, nodeA, idB.PeerID, "embeddinggemma-300m", []string{"hello", "mesh world"}))(t, "CallMeshEmbed: %v")
 	tbFailIf(t, len(vecs) != 2 || len(vecs[0]) != 3 || vecs[0][0] != 5 || vecs[1][0] != 10, "unexpected vectors: %#v", vecs)
-	reject = true
+	reject.Store(true)
 	tbFailIf(t, tbDrop1(CallMeshEmbed(ctx, nodeA, idB.PeerID, "embeddinggemma-300m", []string{"blocked"})) == nil, "expected authorization error when rejected")
 }

@@ -310,11 +310,33 @@ func (s *Scheduler) trigger(ctx context.Context, botID, routineID, triggerName, 
 	}
 	return s.execute(ctx, botID, *target, triggerName, webhookPayload)
 }
+var (
+	schedLocCacheMu sync.RWMutex
+	schedLocCache   = make(map[string]*time.Location)
+)
+
 func scheduleLocation(tz string) *time.Location {
+	tz = strings.TrimSpace(tz)
+	if tz == "" {
+		return time.Local
+	}
+	schedLocCacheMu.RLock()
+	if loc, ok := schedLocCache[tz]; ok {
+		schedLocCacheMu.RUnlock()
+		return loc
+	}
+	schedLocCacheMu.RUnlock()
+
 	loc, err := config.ResolveLocation(tz)
 	if err != nil || loc == nil {
 		return time.Local
 	}
+	schedLocCacheMu.Lock()
+	if len(schedLocCache) >= 128 {
+		clear(schedLocCache)
+	}
+	schedLocCache[tz] = loc
+	schedLocCacheMu.Unlock()
 	return loc
 }
 func isPureOneShot(spec config.ScheduleConfig) bool {
@@ -483,11 +505,23 @@ func (s *Scheduler) execute(ctx context.Context, botID string, sched config.Sche
 func (s *Scheduler) executeWithSlot(ctx context.Context, botID string, sched config.ScheduleConfig, trigger, webhookPayload string, scheduledAt time.Time) (*state.RoutineRun, error) {
 	return s.executeWithSlotKind(ctx, botID, sched, trigger, webhookPayload, scheduledAt, "")
 }
+var (
+	subMinuteCronMu    sync.RWMutex
+	subMinuteCronCache = make(map[string]bool)
+)
+
 func isSubMinuteCron(expr string) bool {
 	expr = strings.TrimSpace(expr)
 	if expr == "" {
 		return false
 	}
+	subMinuteCronMu.RLock()
+	if v, ok := subMinuteCronCache[expr]; ok {
+		subMinuteCronMu.RUnlock()
+		return v
+	}
+	subMinuteCronMu.RUnlock()
+
 	cs, err := config.ParseCron(expr)
 	if err != nil {
 		return false
@@ -495,7 +529,14 @@ func isSubMinuteCron(expr string) bool {
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	t1 := cs.Next(base)
 	t2 := cs.Next(t1)
-	return !t1.IsZero() && !t2.IsZero() && t2.Sub(t1) < time.Minute
+	res := !t1.IsZero() && !t2.IsZero() && t2.Sub(t1) < time.Minute
+	subMinuteCronMu.Lock()
+	if len(subMinuteCronCache) >= 256 {
+		clear(subMinuteCronCache)
+	}
+	subMinuteCronCache[expr] = res
+	subMinuteCronMu.Unlock()
+	return res
 }
 func inferSlotKind(sched config.ScheduleConfig, slotKind string) string {
 	if kind := strings.TrimSpace(slotKind); kind != "" {

@@ -96,11 +96,30 @@ func readMeshEmbedPayload(r io.Reader, out any) error {
 	if n == 0 || int(n) > maxMeshEmbedFrameBytes {
 		return fmt.Errorf("invalid mesh embed frame size %d", n)
 	}
-	buf := make([]byte, n)
+	var buf []byte
+	var pooled *[]byte
+	if int(n) <= maxPooledMeshBufBytes {
+		pooled = meshTurnReadBufPool.Get().(*[]byte)
+		if cap(*pooled) < int(n) {
+			*pooled = make([]byte, n)
+		} else {
+			*pooled = (*pooled)[:n]
+		}
+		buf = *pooled
+	} else {
+		buf = make([]byte, n)
+	}
 	if _, err := io.ReadFull(r, buf); err != nil {
+		if pooled != nil {
+			meshTurnReadBufPool.Put(pooled)
+		}
 		return err
 	}
-	return meshEmbedCBORDec.Unmarshal(buf, out)
+	err := meshEmbedCBORDec.Unmarshal(buf, out)
+	if pooled != nil {
+		meshTurnReadBufPool.Put(pooled)
+	}
+	return err
 }
 func (s *MeshEmbedServer) handleStream(ctx context.Context, peer mesh.PeerID, stream io.ReadWriteCloser) {
 	defer func() { _ = stream.Close() }()

@@ -215,7 +215,11 @@ func LookPathWithWorkspace(bin, workdir string) (string, bool) {
 	if name == "" {
 		return "", false
 	}
-	for _, dir := range WorkspaceBinDirs(workdir) {
+	return lookPathWithDirs(name, WorkspaceBinDirs(workdir), os.Getenv("PATH"))
+}
+
+func lookPathWithDirs(name string, wsDirs []string, pathEnv string) (string, bool) {
+	for _, dir := range wsDirs {
 		cand := filepath.Join(dir, name)
 		if isExecutableFile(cand) {
 			return cand, true
@@ -228,10 +232,55 @@ func LookPathWithWorkspace(bin, workdir string) (string, bool) {
 			}
 		}
 	}
-	if p, err := exec.LookPath(name); err == nil && p != "" {
-		return p, true
+	return cachedLookPath(name, pathEnv)
+}
+
+type lookPathEntry struct {
+	path      string
+	ok        bool
+	checkedAt time.Time
+}
+
+const (
+	maxBinCacheEntries          = 64
+	maxLookPathCacheEntries     = 256
+	maxManifestHashCacheEntries = 256
+)
+
+var (
+	lookPathCacheMu sync.RWMutex
+	lookPathCache   = make(map[string]lookPathEntry)
+)
+
+func cachedLookPath(name, pathEnv string) (string, bool) {
+	key := pathEnv + "\x00" + name
+	now := time.Now()
+	lookPathCacheMu.RLock()
+	if ent, ok := lookPathCache[key]; ok && now.Sub(ent.checkedAt) < binDetectCacheTTL {
+		lookPathCacheMu.RUnlock()
+		return ent.path, ent.ok
 	}
-	return "", false
+	lookPathCacheMu.RUnlock()
+
+	p, err := exec.LookPath(name)
+	found := err == nil && p != ""
+	if !found {
+		p = ""
+	}
+	lookPathCacheMu.Lock()
+	if len(lookPathCache) >= maxLookPathCacheEntries {
+		for k, v := range lookPathCache {
+			if now.Sub(v.checkedAt) >= binDetectCacheTTL {
+				delete(lookPathCache, k)
+			}
+		}
+		if len(lookPathCache) >= maxLookPathCacheEntries {
+			lookPathCache = make(map[string]lookPathEntry, maxLookPathCacheEntries/2)
+		}
+	}
+	lookPathCache[key] = lookPathEntry{path: p, ok: found, checkedAt: now}
+	lookPathCacheMu.Unlock()
+	return p, found
 }
 
 func isExecutableFile(path string) bool {
@@ -245,11 +294,20 @@ func isExecutableFile(path string) bool {
 	return info.Mode()&0o111 != 0
 }
 
+type binCacheEntry struct {
+	at    time.Time
+	found []string
+}
+
+type binDetectCall struct {
+	wg    sync.WaitGroup
+	found []string
+}
+
 var (
-	binCacheMu    sync.Mutex
-	binCacheAt    time.Time
-	binCacheKey   string
-	binCacheFound []string
+	binCacheMu  sync.Mutex
+	binCacheMap = make(map[string]binCacheEntry)
+	binInFlight = make(map[string]*binDetectCall)
 )
 
 func DetectInstalledBins(extraCandidates []string, workdir string) []string {
@@ -272,26 +330,50 @@ func DetectInstalledBins(extraCandidates []string, workdir string) []string {
 		}
 	}
 	sort.Strings(cands)
-	cacheKey := strings.TrimSpace(workdir) + "|" + strings.Join(cands, ",")
+	pathEnv := os.Getenv("PATH")
+	cacheKey := strings.TrimSpace(workdir) + "|" + pathEnv + "|" + strings.Join(cands, ",")
+
 	binCacheMu.Lock()
-	if cacheKey == binCacheKey && time.Since(binCacheAt) < binDetectCacheTTL {
-		out := append([]string(nil), binCacheFound...)
+	if ent, ok := binCacheMap[cacheKey]; ok && time.Since(ent.at) < binDetectCacheTTL {
+		out := append([]string(nil), ent.found...)
 		binCacheMu.Unlock()
 		return out
 	}
+	if call, ok := binInFlight[cacheKey]; ok {
+		binCacheMu.Unlock()
+		call.wg.Wait()
+		return append([]string(nil), call.found...)
+	}
+	call := &binDetectCall{}
+	call.wg.Add(1)
+	binInFlight[cacheKey] = call
 	binCacheMu.Unlock()
 
+	wsDirs := WorkspaceBinDirs(workdir)
 	found := make([]string, 0, len(cands))
 	for _, b := range cands {
-		if _, ok := LookPathWithWorkspace(b, workdir); ok {
+		if _, ok := lookPathWithDirs(b, wsDirs, pathEnv); ok {
 			found = append(found, b)
 		}
 	}
+	call.found = found
+
+	now := time.Now()
 	binCacheMu.Lock()
-	binCacheAt = time.Now()
-	binCacheKey = cacheKey
-	binCacheFound = append([]string(nil), found...)
+	delete(binInFlight, cacheKey)
+	if len(binCacheMap) >= maxBinCacheEntries {
+		for k, v := range binCacheMap {
+			if now.Sub(v.at) >= binDetectCacheTTL {
+				delete(binCacheMap, k)
+			}
+		}
+		if len(binCacheMap) >= maxBinCacheEntries {
+			binCacheMap = make(map[string]binCacheEntry, maxBinCacheEntries/2)
+		}
+	}
+	binCacheMap[cacheKey] = binCacheEntry{at: now, found: append([]string(nil), found...)}
 	binCacheMu.Unlock()
+	call.wg.Done()
 	return found
 }
 
@@ -349,6 +431,46 @@ func ResolveAutoSetupCommand(workdir string) string {
 	return ""
 }
 
+type manifestHashEntry struct {
+	size        int64
+	modTimeNano int64
+	sumHex      string
+}
+
+var (
+	manifestHashMu    sync.RWMutex
+	manifestHashCache = make(map[string]manifestHashEntry)
+)
+
+func cachedManifestSHA256Hex(fullPath string) (string, bool) {
+	info, err := os.Stat(fullPath)
+	if err != nil || info.IsDir() {
+		return "", false
+	}
+	size, modNano := info.Size(), info.ModTime().UnixNano()
+	manifestHashMu.RLock()
+	if ent, ok := manifestHashCache[fullPath]; ok && ent.size == size && ent.modTimeNano == modNano {
+		manifestHashMu.RUnlock()
+		return ent.sumHex, true
+	}
+	manifestHashMu.RUnlock()
+
+	data, err := os.ReadFile(fullPath)
+	if err != nil {
+		return "", false
+	}
+	sum := sha256.Sum256(data)
+	sumHex := hex.EncodeToString(sum[:])
+
+	manifestHashMu.Lock()
+	if len(manifestHashCache) >= maxManifestHashCacheEntries {
+		manifestHashCache = make(map[string]manifestHashEntry, maxManifestHashCacheEntries/2)
+	}
+	manifestHashCache[fullPath] = manifestHashEntry{size: size, modTimeNano: modNano, sumHex: sumHex}
+	manifestHashMu.Unlock()
+	return sumHex, true
+}
+
 func ComputeBootstrapFingerprint(workdir, effectiveCmd string) string {
 	h := sha256.New()
 	_, _ = io.WriteString(h, runtime.GOOS+"/"+runtime.GOARCH+"\n")
@@ -356,12 +478,11 @@ func ComputeBootstrapFingerprint(workdir, effectiveCmd string) string {
 	wd := strings.TrimSpace(workdir)
 	if wd != "" {
 		for _, name := range manifestFiles {
-			data, err := os.ReadFile(filepath.Join(wd, name))
-			if err != nil {
+			sumHex, ok := cachedManifestSHA256Hex(filepath.Join(wd, name))
+			if !ok {
 				continue
 			}
-			sum := sha256.Sum256(data)
-			_, _ = io.WriteString(h, name+":"+hex.EncodeToString(sum[:])+"\n")
+			_, _ = io.WriteString(h, name+":"+sumHex+"\n")
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil))
@@ -441,6 +562,10 @@ func expectedEnvDirMissing(workdir, effectiveCmd string) bool {
 
 func (m *BootstrapManager) IsPending(botID, workdir, rawSetupCmd string) bool {
 	effective := ResolveEffectiveSetupCommand(workdir, rawSetupCmd)
+	return m.isPendingEffective(botID, workdir, effective)
+}
+
+func (m *BootstrapManager) isPendingEffective(botID, workdir, effective string) bool {
 	if effective == "" {
 		return false
 	}
@@ -547,6 +672,8 @@ func (m *BootstrapManager) EnsureReady(ctx context.Context, req BootstrapRequest
 
 func (m *BootstrapManager) Preflight(req PreflightRequest) PreflightResult {
 	wd := strings.TrimSpace(req.Workdir)
+	wsDirs := WorkspaceBinDirs(wd)
+	pathEnv := os.Getenv("PATH")
 	effective := ResolveEffectiveSetupCommand(wd, req.SetupCommand)
 	var missingBins []string
 	seen := make(map[string]struct{}, len(req.RequiresBins))
@@ -559,7 +686,7 @@ func (m *BootstrapManager) Preflight(req PreflightRequest) PreflightResult {
 			continue
 		}
 		seen[b] = struct{}{}
-		if _, ok := LookPathWithWorkspace(b, wd); !ok {
+		if _, ok := lookPathWithDirs(b, wsDirs, pathEnv); !ok {
 			missingBins = append(missingBins, b)
 		}
 	}
@@ -569,7 +696,7 @@ func (m *BootstrapManager) Preflight(req PreflightRequest) PreflightResult {
 	}
 	pending := false
 	if effective != "" {
-		pending = m.IsPending(req.BotID, wd, req.SetupCommand)
+		pending = m.isPendingEffective(req.BotID, wd, effective)
 	}
 	return PreflightResult{
 		Ready:                 len(missingBins) == 0 && len(missingEnv) == 0 && !pending,
@@ -577,17 +704,18 @@ func (m *BootstrapManager) Preflight(req PreflightRequest) PreflightResult {
 		MissingEnvRefs:        missingEnv,
 		BootstrapPending:      pending,
 		EffectiveSetupCommand: effective,
-		WorkspaceBinDirs:      WorkspaceBinDirs(wd),
+		WorkspaceBinDirs:      wsDirs,
 		CheckedAt:             time.Now().UTC().Format(time.RFC3339),
 	}
 }
 
 func InvalidateBinDetectCache() {
 	binCacheMu.Lock()
-	binCacheAt = time.Time{}
-	binCacheKey = ""
-	binCacheFound = nil
+	binCacheMap = make(map[string]binCacheEntry)
 	binCacheMu.Unlock()
+	lookPathCacheMu.Lock()
+	lookPathCache = make(map[string]lookPathEntry)
+	lookPathCacheMu.Unlock()
 }
 
 func RedactSecrets(text string, secrets []string) string {

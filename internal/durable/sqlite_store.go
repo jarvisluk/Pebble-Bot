@@ -53,13 +53,17 @@ func WithSQLiteClock(clock func() time.Time) SQLiteOption {
 }
 
 type SQLiteStepStore struct {
-	db    *sql.DB
-	mu    sync.Mutex
-	clock func() time.Time
+	db                    *sql.DB
+	mu                    sync.Mutex
+	clock                 func() time.Time
+	stmtCurrentLease      *sql.Stmt
+	stmtLoadCompletedStep *sql.Stmt
+	stmtLoadSteps         *sql.Stmt
 }
 
 var _ StepLog = (*SQLiteStepStore)(nil)
 var _ LeaseFencer = (*SQLiteStepStore)(nil)
+var _ completedStepLoader = (*SQLiteStepStore)(nil)
 
 func OpenSQLiteStepStore(dbPath string, opts ...SQLiteOption) (*SQLiteStepStore, error) {
 	if strings.TrimSpace(dbPath) == "" {
@@ -91,11 +95,37 @@ func OpenSQLiteStepStore(dbPath string, opts ...SQLiteOption) (*SQLiteStepStore,
 	for _, opt := range opts {
 		zzIf(opt != nil, func() { opt(s) })
 	}
+	if err := s.prepareStatements(); err != nil {
+		_ = s.Close()
+		return nil, err
+	}
 	return s, nil
+}
+func (s *SQLiteStepStore) prepareStatements() error {
+	var err error
+	if s.stmtCurrentLease, err = s.db.Prepare(`SELECT task_id, owner_peer, epoch, active, acquired_at, expires_at FROM durable_leases WHERE task_id = ?`); err != nil {
+		return fmt.Errorf("prepare current lease stmt: %w", err)
+	}
+	if s.stmtLoadCompletedStep, err = s.db.Prepare(`SELECT step_kind, status, lease_epoch, payload_json, error_text FROM durable_steps WHERE task_id = ? AND step_seq = ? AND event_kind = ? ORDER BY log_seq DESC LIMIT 1`); err != nil {
+		return fmt.Errorf("prepare completed step stmt: %w", err)
+	}
+	if s.stmtLoadSteps, err = s.db.Prepare(`SELECT log_seq, task_id, step_seq, event_kind, step_kind, state, status, lease_epoch, owner_peer, idempotency_key, payload_json, error_text, created_at FROM durable_steps WHERE task_id = ? ORDER BY log_seq ASC`); err != nil {
+		return fmt.Errorf("prepare load steps stmt: %w", err)
+	}
+	return nil
 }
 func (s *SQLiteStepStore) Close() error {
 	if s == nil || s.db == nil {
 		return nil
+	}
+	if s.stmtCurrentLease != nil {
+		_ = s.stmtCurrentLease.Close()
+	}
+	if s.stmtLoadCompletedStep != nil {
+		_ = s.stmtLoadCompletedStep.Close()
+	}
+	if s.stmtLoadSteps != nil {
+		_ = s.stmtLoadSteps.Close()
 	}
 	return s.db.Close()
 }
@@ -107,7 +137,7 @@ func (s *SQLiteStepStore) now() time.Time {
 }
 func buildSQLiteDSN(dbPath string) (string, error) {
 	if dbPath == ":memory:" {
-		return "file::memory:?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)", nil
+		return "file::memory:?_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)&_pragma=foreign_keys(ON)", nil
 	}
 	absPath, err := filepath.Abs(dbPath)
 	if err != nil {
@@ -115,7 +145,7 @@ func buildSQLiteDSN(dbPath string) (string, error) {
 	}
 	slash := filepath.ToSlash(absPath)
 	zzIf(!strings.HasPrefix(slash, "/"), func() { slash = "/" + slash })
-	u := url.URL{Scheme: "file", Path: slash, RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)"}
+	u := url.URL{Scheme: "file", Path: slash, RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)&_pragma=foreign_keys(ON)"}
 	return u.String(), nil
 }
 func isSQLiteBusyErr(err error) bool {
@@ -197,7 +227,7 @@ func (s *SQLiteStepStore) CurrentLease(ctx context.Context, taskID string) (Leas
 	var activeInt int
 	var acqStr, expStr string
 	var epochInt64 int64
-	err := s.db.QueryRowContext(ctx, `SELECT task_id, owner_peer, epoch, active, acquired_at, expires_at FROM durable_leases WHERE task_id = ?`, taskID).Scan(&l.TaskID, &l.OwnerPeer, &epochInt64, &activeInt, &acqStr, &expStr)
+	err := s.stmtCurrentLease.QueryRowContext(ctx, taskID).Scan(&l.TaskID, &l.OwnerPeer, &epochInt64, &activeInt, &acqStr, &expStr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Lease{}, false, nil
 	}
@@ -357,21 +387,45 @@ func (s *SQLiteStepStore) AppendStep(ctx context.Context, record StepRecord) err
 		return err
 	})
 }
+func (s *SQLiteStepStore) LoadCompletedStep(ctx context.Context, taskID string, stepSeq uint64) (StepResult, bool, error) {
+	if taskID = strings.TrimSpace(taskID); taskID == "" {
+		return StepResult{}, false, fmt.Errorf("task id is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var stepKind, statusStr, payloadStr, errText string
+	var leaseEpoch int64
+	err := s.stmtLoadCompletedStep.QueryRowContext(ctx, taskID, int64(stepSeq), string(EventStepCompleted)).Scan(&stepKind, &statusStr, &leaseEpoch, &payloadStr, &errText)
+	if errors.Is(err, sql.ErrNoRows) {
+		return StepResult{}, false, nil
+	}
+	if err != nil {
+		return StepResult{}, false, err
+	}
+	status := StepStatus(statusStr)
+	zzIf(status == "", func() { status = zzPick(errText != "", StepStatusFailed, StepStatusDone) })
+	var out json.RawMessage
+	if payloadStr != "" {
+		out = json.RawMessage(payloadStr)
+	}
+	return StepResult{
+		TaskID:     taskID,
+		StepSeq:    stepSeq,
+		Kind:       stepKind,
+		Status:     status,
+		Output:     out,
+		Error:      errText,
+		Replayed:   true,
+		LeaseEpoch: uint64(leaseEpoch),
+	}, true, nil
+}
 func (s *SQLiteStepStore) LoadSteps(ctx context.Context, taskID string) ([]StepRecord, error) {
 	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return nil, fmt.Errorf("task id is required")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rows, err := s.db.QueryContext(
-		ctx,
-		`SELECT log_seq, task_id, step_seq, event_kind, step_kind, state, status,
-		        lease_epoch, owner_peer, idempotency_key, payload_json, error_text, created_at
-		 FROM durable_steps
-		 WHERE task_id = ?
-		 ORDER BY log_seq ASC`,
-		taskID,
-	)
+	rows, err := s.stmtLoadSteps.QueryContext(ctx, taskID)
 	if err != nil {
 		return nil, err
 	}

@@ -144,8 +144,9 @@ func DetachedGitContext(parent context.Context, timeout time.Duration) (context.
 	return context.WithTimeout(context.WithoutCancel(parent), timeout)
 }
 func CleanGitEnv(extra []string) []string {
-	var env []string
-	for _, kv := range os.Environ() {
+	osEnv := os.Environ()
+	env := make([]string, 0, len(osEnv)+2+len(extra))
+	for _, kv := range osEnv {
 		k, _, _ := strings.Cut(kv, "=")
 		switch k {
 		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX", "GIT_SUPER_PREFIX", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_EXTERNAL_DIFF", "GIT_DIFF_OPTS":
@@ -293,6 +294,68 @@ func RunGitRaw(ctx context.Context, dir string, extraEnv []string, maxBytes int,
 	}
 	return data, false, nil
 }
+const (
+	gitRootCacheTTL        = 10 * time.Second
+	maxGitRootCacheEntries = 256
+)
+
+type gitRootCacheEntry struct {
+	root    string
+	gitPath string
+	at      time.Time
+}
+
+type gitRootCall struct {
+	wg   sync.WaitGroup
+	root string
+	ok   bool
+}
+
+var (
+	gitTopLevelMu       sync.Mutex
+	gitTopLevelCache    = make(map[string]gitRootCacheEntry)
+	gitTopLevelInFlight = make(map[string]*gitRootCall)
+
+	gitMainRootMu       sync.Mutex
+	gitMainRootCache    = make(map[string]gitRootCacheEntry)
+	gitMainRootInFlight = make(map[string]*gitRootCall)
+)
+
+func gitCacheLookup(mu *sync.Mutex, cache map[string]gitRootCacheEntry, key string) (string, bool) {
+	mu.Lock()
+	ent, ok := cache[key]
+	mu.Unlock()
+	if !ok || time.Since(ent.at) >= gitRootCacheTTL {
+		return "", false
+	}
+	if ent.gitPath != "" {
+		if _, err := os.Stat(ent.gitPath); err != nil {
+			mu.Lock()
+			delete(cache, key)
+			mu.Unlock()
+			return "", false
+		}
+	}
+	return ent.root, true
+}
+
+func gitCacheStore(mu *sync.Mutex, cache map[string]gitRootCacheEntry, key, root, gitPath string) {
+	now := time.Now()
+	mu.Lock()
+	if len(cache) >= maxGitRootCacheEntries {
+		for k, v := range cache {
+			if now.Sub(v.at) >= gitRootCacheTTL {
+				delete(cache, k)
+			}
+		}
+		if len(cache) >= maxGitRootCacheEntries {
+			clear(cache)
+		}
+	}
+	cache[key] = gitRootCacheEntry{root: root, gitPath: gitPath, at: now}
+	mu.Unlock()
+}
+
 func RepoTopLevel(ctx context.Context, dir string) (string, bool) {
 	if strings.TrimSpace(dir) == "" {
 		return "", false
@@ -300,11 +363,33 @@ func RepoTopLevel(ctx context.Context, dir string) (string, bool) {
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 		return "", false
 	}
-	top, err := RunGit(ctx, dir, nil, "rev-parse", "--show-toplevel")
-	if err != nil || strings.TrimSpace(top) == "" {
-		return "", false
+	key := EvalCleanPath(dir)
+	if cached, ok := gitCacheLookup(&gitTopLevelMu, gitTopLevelCache, key); ok {
+		return cached, true
 	}
-	return EvalCleanPath(top), true
+	gitTopLevelMu.Lock()
+	if call, ok := gitTopLevelInFlight[key]; ok {
+		gitTopLevelMu.Unlock()
+		call.wg.Wait()
+		return call.root, call.ok
+	}
+	call := &gitRootCall{}
+	call.wg.Add(1)
+	gitTopLevelInFlight[key] = call
+	gitTopLevelMu.Unlock()
+
+	top, err := RunGit(ctx, dir, nil, "rev-parse", "--show-toplevel")
+	if err == nil && strings.TrimSpace(top) != "" {
+		cleanTop := EvalCleanPath(top)
+		call.root, call.ok = cleanTop, true
+		gitCacheStore(&gitTopLevelMu, gitTopLevelCache, key, cleanTop, filepath.Join(cleanTop, ".git"))
+	}
+
+	gitTopLevelMu.Lock()
+	delete(gitTopLevelInFlight, key)
+	gitTopLevelMu.Unlock()
+	call.wg.Done()
+	return call.root, call.ok
 }
 func MainRepoRoot(ctx context.Context, dir string) (string, bool) {
 	if strings.TrimSpace(dir) == "" {
@@ -313,14 +398,40 @@ func MainRepoRoot(ctx context.Context, dir string) (string, bool) {
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 		return "", false
 	}
+	key := EvalCleanPath(dir)
+	if cached, ok := gitCacheLookup(&gitMainRootMu, gitMainRootCache, key); ok {
+		return cached, true
+	}
+	gitMainRootMu.Lock()
+	if call, ok := gitMainRootInFlight[key]; ok {
+		gitMainRootMu.Unlock()
+		call.wg.Wait()
+		return call.root, call.ok
+	}
+	call := &gitRootCall{}
+	call.wg.Add(1)
+	gitMainRootInFlight[key] = call
+	gitMainRootMu.Unlock()
+
 	if commonDir, err := RunGit(ctx, dir, nil, "rev-parse", "--git-common-dir"); err == nil && strings.TrimSpace(commonDir) != "" {
 		zzIf(!filepath.IsAbs(commonDir), func() { commonDir = filepath.Join(dir, commonDir) })
-		if commonDir = EvalCleanPath(commonDir); filepath.Base(commonDir) == ".git" {
-			return filepath.Dir(commonDir), true
+		commonDir = EvalCleanPath(commonDir)
+		root := commonDir
+		if filepath.Base(commonDir) == ".git" {
+			root = filepath.Dir(commonDir)
 		}
-		return commonDir, true
+		call.root, call.ok = root, true
+		gitCacheStore(&gitMainRootMu, gitMainRootCache, key, root, commonDir)
+	} else if top, ok := RepoTopLevel(ctx, dir); ok {
+		call.root, call.ok = top, true
+		gitCacheStore(&gitMainRootMu, gitMainRootCache, key, top, filepath.Join(top, ".git"))
 	}
-	return RepoTopLevel(ctx, dir)
+
+	gitMainRootMu.Lock()
+	delete(gitMainRootInFlight, key)
+	gitMainRootMu.Unlock()
+	call.wg.Done()
+	return call.root, call.ok
 }
 func SnapshotWorkingTreeTree(ctx context.Context, repoRoot, readTreeRef string) (string, error) {
 	tmpDir, err := os.MkdirTemp("", "pebble-tree-*")
