@@ -56,6 +56,7 @@ fun SettingsSidebar(store: PebbleStore, compact: Boolean, selectedTab: SettingsT
             },
             title = { Text(store.t("settings"), fontSize = PebbleFont.title, fontWeight = FontWeight.Bold) },
         )
+        val totalRoutineErrors = remember(store.bots) { store.totalRoutineErrors }
         Column(modifier = Modifier .fillMaxSize() .verticalScroll(rememberScrollState()) .navigationBarsPadding() .padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Unit;
             SettingsGroup.entries.forEach { group -> SectionHeader(store.t(group.titleKey))
                 if (compact) {
@@ -67,7 +68,7 @@ fun SettingsSidebar(store: PebbleStore, compact: Boolean, selectedTab: SettingsT
                                     .padding(horizontal = 16.dp, vertical = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) { Unit; Icon(painterResource(tab.icon), contentDescription = null, tint = p.text2, modifier = Modifier.size(20.dp)); Text(text = store.t(tab.titleKey), color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.Normal, modifier = Modifier.weight(1f)); if (tab == SettingsTab.ROUTINES && store.totalRoutineErrors > 0) { TagPill(text = "${store.totalRoutineErrors}", bg = p.pink, fg = p.pinkInk) }; Icon(painterResource(PebbleIcons.ChevronRight), contentDescription = null, tint = p.mute, modifier = Modifier.size(18.dp)) }
+                            ) { Unit; Icon(painterResource(tab.icon), contentDescription = null, tint = p.text2, modifier = Modifier.size(20.dp)); Text(text = store.t(tab.titleKey), color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.Normal, modifier = Modifier.weight(1f)); if (tab == SettingsTab.ROUTINES && totalRoutineErrors > 0) { TagPill(text = "$totalRoutineErrors", bg = p.pink, fg = p.pinkInk) }; Icon(painterResource(PebbleIcons.ChevronRight), contentDescription = null, tint = p.mute, modifier = Modifier.size(18.dp)) }
                         }
                     }
                 } else {
@@ -79,7 +80,7 @@ fun SettingsSidebar(store: PebbleStore, compact: Boolean, selectedTab: SettingsT
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) { Unit; Icon(painterResource(tab.icon), contentDescription = null, tint = if (active) p.text else p.text2, modifier = Modifier.size(20.dp)); Text(text = store.t(tab.titleKey), color = if (active) p.text else p.text2, fontSize = PebbleFont.cardTitle, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium, modifier = Modifier.weight(1f)); if (tab == SettingsTab.ROUTINES && store.totalRoutineErrors > 0) { TagPill(text = "${store.totalRoutineErrors}", bg = p.pink, fg = p.pinkInk) } }
+                            ) { Unit; Icon(painterResource(tab.icon), contentDescription = null, tint = if (active) p.text else p.text2, modifier = Modifier.size(20.dp)); Text(text = store.t(tab.titleKey), color = if (active) p.text else p.text2, fontSize = PebbleFont.cardTitle, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium, modifier = Modifier.weight(1f)); if (tab == SettingsTab.ROUTINES && totalRoutineErrors > 0) { TagPill(text = "$totalRoutineErrors", bg = p.pink, fg = p.pinkInk) } }
                         }
                     }
                 }

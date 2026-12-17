@@ -540,6 +540,56 @@ internal fun coalesceChunkBatch(batch: List<Pair<String, JsonObject>>): List<Pai
     turnAccs?.forEach { (idx, acc) -> out[idx] = out[idx].first to acc.build() }
     return out
 }
+
+internal fun coalesceSseEventBatch(batch: List<Pair<String, JsonObject>>): List<Pair<String, JsonObject>> {
+    if (batch.size <= 1) return batch
+    val out = ArrayList<Pair<String, JsonObject>>(batch.size)
+    var chunkRunStart = -1
+    var lastBotStatusIdxById: HashMap<String, Int>? = null
+    fun flushChunkRun(endExclusive: Int) {
+        if (chunkRunStart < 0) return
+        val len = endExclusive - chunkRunStart
+        if (len == 1) {
+            out.add(batch[chunkRunStart])
+        } else {
+            out.addAll(coalesceChunkBatch(batch.subList(chunkRunStart, endExclusive)))
+        }
+        chunkRunStart = -1
+    }
+    for (i in batch.indices) {
+        val pair = batch[i]
+        val ev = pair.first
+        if (ev == "turn_chunk" || ev == "task_chunk") {
+            if (chunkRunStart < 0) chunkRunStart = i
+            lastBotStatusIdxById?.clear()
+            continue
+        }
+        flushChunkRun(i)
+        if (ev == "bot_status") {
+            val obj = pair.second
+            val id = obj.strField("id")
+            if (id.isNotEmpty()) {
+                val map = lastBotStatusIdxById ?: HashMap<String, Int>(4).also { lastBotStatusIdxById = it }
+                val prevIdx = map[id]
+                if (prevIdx != null) {
+                    val prevObj = out[prevIdx].second
+                    if (prevObj["busy"] == obj["busy"] && prevObj["compacting"] == obj["compacting"]) {
+                        out[prevIdx] = pair
+                        continue
+                    }
+                }
+                map[id] = out.size
+            }
+            out.add(pair)
+        } else {
+            val botId = pair.second.strField("botId").ifEmpty { pair.second.strField("id") }
+            if (botId.isNotEmpty()) lastBotStatusIdxById?.remove(botId) else lastBotStatusIdxById?.clear()
+            out.add(pair)
+        }
+    }
+    flushChunkRun(batch.size)
+    return out
+}
 class EventStream {
     private val lock = Any(); private var job: Job? = null; private var activeCall: Call? = null; private var storedBase: String = ""; private var storedCursor = SseCursorTracker(); @Volatile private var streamGen: Long = 0L
     private fun cursorForBase(base: String): SseCursorTracker = synchronized(lock) { if (storedBase != base) { storedBase = base; storedCursor = SseCursorTracker() }; storedCursor }
@@ -553,7 +603,7 @@ class EventStream {
                 while (isActive && streamGen == myGen) {
                     val next = if (pendingChunks.isEmpty()) { eventQueue.receiveCatching().getOrNull() ?: break } else { val remainingMs = ((flushDeadlineNs - System.nanoTime()) / 1_000_000L).coerceAtLeast(1L); var timedOut = false; val received = select<ChannelResult<Pair<String, JsonObject>>?> { eventQueue.onReceiveCatching { it }; onTimeout(remainingMs) { timedOut = true; null } }; if (timedOut) { flushPendingChunks(); continue }; received?.getOrNull() ?: break }
                     val (ev, obj) = next; if (streamGen != myGen) break
-                    if (ev == "turn_chunk" || ev == "task_chunk") { if (pendingChunks.isEmpty()) { flushDeadlineNs = System.nanoTime() + 50_000_000L }; pendingChunks.add(ev to obj); if (pendingChunks.size >= 24) { flushPendingChunks() } } else { val coalesced = if (pendingChunks.isNotEmpty()) { coalesceChunkBatch(pendingChunks).also { pendingChunks.clear(); flushDeadlineNs = 0L } } else { emptyList() }; if (streamGen != myGen) break; withContext(Dispatchers.Main) { if (streamGen != myGen) return@withContext; Snapshot.withMutableSnapshot { for ((cev, cobj) in coalesced) { onEvent(cev, cobj) }; onEvent(ev, obj) } } }
+                    if (ev == "turn_chunk" || ev == "task_chunk") { if (pendingChunks.isEmpty()) { flushDeadlineNs = System.nanoTime() + 50_000_000L }; pendingChunks.add(ev to obj); if (pendingChunks.size >= 24) { flushPendingChunks() } } else { val burst = ArrayList<Pair<String, JsonObject>>(pendingChunks.size + 8); if (pendingChunks.isNotEmpty()) { burst.addAll(pendingChunks); pendingChunks.clear(); flushDeadlineNs = 0L }; burst.add(ev to obj); while (burst.size < 64) { val more = eventQueue.tryReceive().getOrNull() ?: break; burst.add(more) }; val coalesced = coalesceSseEventBatch(burst); if (streamGen != myGen) break; withContext(Dispatchers.Main) { if (streamGen != myGen) return@withContext; Snapshot.withMutableSnapshot { for ((cev, cobj) in coalesced) { onEvent(cev, cobj) } } } }
                 }
                 flushPendingChunks()
             }

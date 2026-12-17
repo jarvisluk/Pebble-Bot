@@ -161,32 +161,34 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
                     Column {
                         filteredItems.forEachIndexed { idx, item -> if (idx > 0) CardDivider()
                             val revealed = revealedMap[item.id]
-                            val metaParts = buildList {
-                                add(categoryLabel(item))
-                                if (item.kind == "passkey") {
-                                    item.passkeyRpId?.takeIf { it.isNotBlank() }?.let(::add)
-                                    item.username?.takeIf { it.isNotBlank() }?.let(::add)
-                                    item.passkeySignCount?.let { add(store.t("vaultPasskeySignCount", mapOf("count" to it))) }
-                                }
-                                if (item.hasTotp) {
-                                    val otpBadge = when (item.otpType?.lowercase()) {
-                                        "hotp" -> "HOTP"
-                                        "steam" -> "Steam"
-                                        else -> store.t("vaultBadgeTotp")
+                            val metaText = remember(item, store.langRevision) {
+                                buildList {
+                                    add(categoryLabel(item))
+                                    if (item.kind == "passkey") {
+                                        item.passkeyRpId?.takeIf { it.isNotBlank() }?.let(::add)
+                                        item.username?.takeIf { it.isNotBlank() }?.let(::add)
+                                        item.passkeySignCount?.let { add(store.t("vaultPasskeySignCount", mapOf("count" to it))) }
                                     }
-                                    add(otpBadge)
-                                }
-                                if (item.hasRecoveryCodes) add(store.t("vaultBadgeRecovery"))
-                                item.externalSource?.takeIf { it.isNotBlank() }?.let(::add)
-                                if (item.kind != "passkey") {
-                                    item.subtitle?.takeIf { it.isNotBlank() }?.let(::add)
-                                }
-                                item.targetNodeId?.takeIf { it.isNotBlank() }?.let(::add)
-                                item.lastUsedBy?.takeIf { it.isNotBlank() }?.let { add(store.t("vaultLastUsed", mapOf("actor" to it))) }
+                                    if (item.hasTotp) {
+                                        val otpBadge = when (item.otpType?.lowercase()) {
+                                            "hotp" -> "HOTP"
+                                            "steam" -> "Steam"
+                                            else -> store.t("vaultBadgeTotp")
+                                        }
+                                        add(otpBadge)
+                                    }
+                                    if (item.hasRecoveryCodes) add(store.t("vaultBadgeRecovery"))
+                                    item.externalSource?.takeIf { it.isNotBlank() }?.let(::add)
+                                    if (item.kind != "passkey") {
+                                        item.subtitle?.takeIf { it.isNotBlank() }?.let(::add)
+                                    }
+                                    item.targetNodeId?.takeIf { it.isNotBlank() }?.let(::add)
+                                    item.lastUsedBy?.takeIf { it.isNotBlank() }?.let { add(store.t("vaultLastUsed", mapOf("actor" to it))) }
+                                }.joinToString(" · ")
                             }
                             Column(modifier = Modifier .fillMaxWidth() .padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Unit;
                                 Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Unit; Text(text = item.title, color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)); StatusIndicator(text = store.t(if (item.autoApprove) "vaultBadgeAuto" else "vaultBadgeConfirm"), color = if (item.autoApprove) p.sageInk else p.mute, showDot = item.autoApprove) }
-                                Text(text = metaParts.joinToString(" · "), color = p.mute, fontSize = PebbleFont.caption, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(text = metaText, color = p.mute, fontSize = PebbleFont.caption, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     if (item.kind == "ssh_key" && !item.sshPublicKey.isNullOrBlank()) { OutlinedButton(onClick = { copyValue(item.sshPublicKey) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) { Text(store.t("vaultCopyPub"), fontSize = PebbleFont.caption, color = p.text) } }
                                     OutlinedButton(

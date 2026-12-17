@@ -32,11 +32,96 @@ fun sameSession(msg: ChatMessage): Boolean = targetSession.isEmpty() || msg.sess
     }
     @Immutable data class Collab(override val id: String, val peerId: String, val items: List<ChatMessage>, override val createdAt: String?, override val showStamp: Boolean = false, override val stampText: String = "", override val switchedSide: Boolean = false) : TimelineEntry
 }
+private fun timelineMessageSide(msg: ChatMessage): TimelineSide = when (msg.role) {
+    "user", "bot_out" -> TimelineSide.USER
+    "assistant", "agent_reply", "bot_in", "stage", "card" -> TimelineSide.BOT
+    else -> if (msg.from == "command") TimelineSide.BOT else TimelineSide.NEUTRAL
+}
+private fun isOver300Seconds(prev: java.time.Instant, cur: java.time.Instant): Boolean {
+    var secs = cur.epochSecond - prev.epochSecond
+    if (secs > 0L && cur.nano < prev.nano) secs -= 1L
+    else if (secs < 0L && cur.nano > prev.nano) secs += 1L
+    return secs > 300L
+}
 internal fun buildTimelineEntries(messages: List<ChatMessage>, showContextStats: Boolean): List<TimelineEntry> {
-    val raw = ArrayList<TimelineEntry>(messages.size)
-    for (m in orderMessagesForDisplay(messages)) { if (m.role == "agent_reply" || m.role == "internal") continue; if (m.role == "context_rotation" && !showContextStats && m.rotation?.reason != "auto_compact") continue; if (m.role == "bot_out" || m.role == "bot_in") { val rawPeer = if (m.role == "bot_out") m.to.orEmpty() else m.from.orEmpty(); val peerId = rawPeer.removePrefix("bot:"); val lastEntry = raw.lastOrNull(); if (lastEntry is TimelineEntry.Collab && lastEntry.peerId == peerId) { raw[raw.lastIndex] = lastEntry.copy(items = lastEntry.items + m) } else { raw.add(TimelineEntry.Collab("collab_${m.id}", peerId, listOf(m), m.createdAt)) } } else { raw.add(TimelineEntry.Message(m)) } }
-    if (raw.isEmpty()) return raw; val out = ArrayList<TimelineEntry>(raw.size); var prevEntry: TimelineEntry? = null; var prevInstant: java.time.Instant? = null
-    for (entry in raw) { val curInstant = parseIsoInstant(entry.createdAt); val showStamp = if (prevEntry == null) true else if (curInstant != null && prevInstant != null) Duration.between(prevInstant, curInstant).seconds > 300 else false; val stampText = if (showStamp) formatStamp(entry.createdAt) else ""; val switchedSide = !showStamp && prevEntry != null && run { val a = timelineEntrySide(prevEntry); val b = timelineEntrySide(entry); a != TimelineSide.NEUTRAL && b != TimelineSide.NEUTRAL && a != b }; val annotated = when (entry) { is TimelineEntry.Message -> entry.copy(showStamp = showStamp, stampText = stampText, switchedSide = switchedSide); is TimelineEntry.Collab -> entry.copy(showStamp = showStamp, stampText = stampText, switchedSide = switchedSide) }; out.add(annotated); prevEntry = annotated; prevInstant = curInstant }
+    if (messages.isEmpty()) return emptyList()
+    val ordered = orderMessagesForDisplay(messages)
+    val out = ArrayList<TimelineEntry>(ordered.size)
+    var hasPrev = false
+    var prevInstant: java.time.Instant? = null
+    var prevSide = TimelineSide.NEUTRAL
+    var pendingCollabId: String? = null
+    var pendingCollabPeer: String? = null
+    var pendingCollabCreatedAt: String? = null
+    var pendingCollabItems: ArrayList<ChatMessage>? = null
+
+    for (m in ordered) {
+        if (m.role == "agent_reply" || m.role == "internal") continue
+        if (m.role == "context_rotation" && !showContextStats && m.rotation?.reason != "auto_compact") continue
+        if (m.role == "bot_out" || m.role == "bot_in") {
+            val rawPeer = if (m.role == "bot_out") m.to.orEmpty() else m.from.orEmpty()
+            val peerId = rawPeer.removePrefix("bot:")
+            val curItems = pendingCollabItems
+            if (curItems != null && pendingCollabPeer == peerId) {
+                curItems.add(m)
+            } else {
+                if (curItems != null) {
+                    val createdAt = pendingCollabCreatedAt
+                    val curInstant = parseIsoInstant(createdAt)
+                    val pInst = prevInstant
+                    val showStamp = if (!hasPrev) true else if (curInstant != null && pInst != null) isOver300Seconds(pInst, curInstant) else false
+                    val stampText = if (showStamp) formatStamp(createdAt) else ""
+                    val switchedSide = !showStamp && hasPrev && prevSide != TimelineSide.NEUTRAL && prevSide != TimelineSide.BOT
+                    out.add(TimelineEntry.Collab(id = pendingCollabId!!, peerId = pendingCollabPeer!!, items = curItems, createdAt = createdAt, showStamp = showStamp, stampText = stampText, switchedSide = switchedSide))
+                    hasPrev = true
+                    prevInstant = curInstant
+                    prevSide = TimelineSide.BOT
+                }
+                pendingCollabId = "collab_${m.id}"
+                pendingCollabPeer = peerId
+                pendingCollabCreatedAt = m.createdAt
+                pendingCollabItems = ArrayList<ChatMessage>(4).apply { add(m) }
+            }
+        } else {
+            val curItems = pendingCollabItems
+            if (curItems != null) {
+                val createdAt = pendingCollabCreatedAt
+                val curInstant = parseIsoInstant(createdAt)
+                val pInst = prevInstant
+                val showStamp = if (!hasPrev) true else if (curInstant != null && pInst != null) isOver300Seconds(pInst, curInstant) else false
+                val stampText = if (showStamp) formatStamp(createdAt) else ""
+                val switchedSide = !showStamp && hasPrev && prevSide != TimelineSide.NEUTRAL && prevSide != TimelineSide.BOT
+                out.add(TimelineEntry.Collab(id = pendingCollabId!!, peerId = pendingCollabPeer!!, items = curItems, createdAt = createdAt, showStamp = showStamp, stampText = stampText, switchedSide = switchedSide))
+                hasPrev = true
+                prevInstant = curInstant
+                prevSide = TimelineSide.BOT
+                pendingCollabId = null
+                pendingCollabPeer = null
+                pendingCollabCreatedAt = null
+                pendingCollabItems = null
+            }
+            val curInstant = parseIsoInstant(m.createdAt)
+            val pInst = prevInstant
+            val showStamp = if (!hasPrev) true else if (curInstant != null && pInst != null) isOver300Seconds(pInst, curInstant) else false
+            val stampText = if (showStamp) formatStamp(m.createdAt) else ""
+            val curSide = timelineMessageSide(m)
+            val switchedSide = !showStamp && hasPrev && prevSide != TimelineSide.NEUTRAL && curSide != TimelineSide.NEUTRAL && prevSide != curSide
+            out.add(TimelineEntry.Message(msg = m, showStamp = showStamp, stampText = stampText, switchedSide = switchedSide))
+            hasPrev = true
+            prevInstant = curInstant
+            prevSide = curSide
+        }
+    }
+    val tailItems = pendingCollabItems
+    if (tailItems != null) {
+        val createdAt = pendingCollabCreatedAt
+        val curInstant = parseIsoInstant(createdAt)
+        val pInst = prevInstant
+        val showStamp = if (!hasPrev) true else if (curInstant != null && pInst != null) isOver300Seconds(pInst, curInstant) else false
+        val stampText = if (showStamp) formatStamp(createdAt) else ""
+        val switchedSide = !showStamp && hasPrev && prevSide != TimelineSide.NEUTRAL && prevSide != TimelineSide.BOT
+        out.add(TimelineEntry.Collab(id = pendingCollabId!!, peerId = pendingCollabPeer!!, items = tailItems, createdAt = createdAt, showStamp = showStamp, stampText = stampText, switchedSide = switchedSide))
+    }
     return out
 }
 internal fun isLiveTurnAlreadyPersisted(liveTurn: ai.pebble.android.data.LiveTurn?, entries: List<TimelineEntry>): Boolean {
@@ -61,7 +146,7 @@ private fun timelineEntryContentType(entry: TimelineEntry): String = when (entry
 @Composable private fun LiveTurnSlot(store: PebbleStore, botId: String, bot: ai.pebble.android.data.BotStatus?, index: Int, waiting: Boolean, inSidebar: Boolean, compact: Boolean = false) { val liveTurn = store.liveTurns[botId] ?: return; LiveTurnCard(store = store, liveTurn = liveTurn, inSidebar = inSidebar, compact = compact, expandKey = liveTurn.turnId.ifEmpty { "live_$botId" }, botId = botId, avatarIndex = index, avatar = bot?.avatar, avatarColor = bot?.color, waiting = waiting) }
 @Composable internal fun ChatMessageList(store: PebbleStore, botId: String, bot: ai.pebble.android.data.BotStatus?, index: Int, botName: String, pal: ai.pebble.android.ui.theme.BotAccent, inDesktopSidebar: Boolean, compact: Boolean, listState: androidx.compose.foundation.lazy.LazyListState, timelineEntries: List<TimelineEntry>, botApprovals: List<ai.pebble.android.data.PendingApproval>, botQuestions: List<ai.pebble.android.data.PendingQuestion>, botSecrets: List<ai.pebble.android.data.PendingSecretRequest> = emptyList(), sendErr: String, isEmptyMessages: Boolean, isSyncingMessages: Boolean = false, showSyncIndicator: Boolean = false, onCollabClick: (String) -> Unit, onPreviewMedia: (MessageMedia) -> Unit, onOpenStageRef: (ai.pebble.android.data.StageRef) -> Unit = {}, onReplyMessage: ((ChatMessage, String?) -> Unit)? = null, onSelectTextMessage: ((ChatMessage) -> Unit)? = null, onJumpToMessage: ((String) -> Unit)? = null, highlightEntryId: String? = null, highlightAlpha: () -> Float = { 0f }, bottomContentPadding: androidx.compose.ui.unit.Dp = 112.dp, onLayoutSettled: () -> Unit = {}, onQueueError: (String) -> Unit = {}) {
     val p = LocalPalette.current
-    val botIndexById = remember(store.bots) { buildMap<String, Int>(store.bots.size) { store.bots.forEachIndexed { i, b -> put(b.id, i) } } }
+    val botIndexById = store.botIndexMap()
     val stageTaskIds = remember(timelineEntries) { buildSet { for (e in timelineEntries) { val m = (e as? TimelineEntry.Message)?.msg ?: continue; val st = m.stage ?: continue; if (m.role == "stage" && st.resolvedKind == ai.pebble.android.data.StageKind.TASK && !st.taskId.isNullOrBlank()) { add(st.taskId) } } } }
     val botTasks = store.tasks[botId].orEmpty()
     val trailingLiveTasks = remember(botTasks, stageTaskIds) { botTasks.filter { tk -> tk.rippleId.isNullOrBlank() && isSubBotLive(tk.status) && tk.id !in stageTaskIds } }

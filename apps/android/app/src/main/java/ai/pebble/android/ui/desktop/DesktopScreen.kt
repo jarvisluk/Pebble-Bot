@@ -21,14 +21,12 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
     var standaloneGridMode by remember(initialGridMode) { mutableStateOf(initialGridMode) }; var chatBotId by remember(initialBotId) { mutableStateOf(initialBotId.orEmpty()) }
     val resolvedBotId = remember(standalone, chatBotId, store.bots) {
         if (standalone) null else when {
-            chatBotId.isNotEmpty() && store.bots.any { it.id == chatBotId } -> chatBotId
+            chatBotId.isNotEmpty() && store.botIndexOf(chatBotId) >= 0 -> chatBotId
             else -> store.bots.firstOrNull()?.id
         }
     }
     val stageBotKey = resolvedBotId.orEmpty().ifEmpty { "__global__" }
-    val currentBot = remember(resolvedBotId, store.bots) {
-        resolvedBotId?.let { bid -> store.bots.firstOrNull { it.id == bid } }
-    }
+    val currentBot = resolvedBotId?.let { store.botById(it) }
     val stageState = remember(router.botStages, stageBotKey, store.langRevision, canUseFiles) { val raw = router.botStages[stageBotKey] ?: BotStageState(); val filtered = if (canUseFiles) raw else raw.copy(tabs = raw.tabs.filter { it.kind != StageKind.FILES && it.kind != StageKind.FILE }); StageStateOps.ensureNonEmpty(filtered, newTabTitle = store.t("stageNewTab")) }
     val activeTab = stageState.activeTab; val activeKind = if (standalone) { if (standaloneGridMode) StageKind.DESKTOP_GRID else StageKind.DESKTOP } else { activeTab?.kind ?: StageKind.NEW }; var target by remember(initialTarget) { mutableStateOf(initialTarget.ifEmpty { "local" }) }; var streaming by remember { mutableStateOf(true) }; var preset by remember { mutableStateOf("auto") }; var showText by remember { mutableStateOf(false) }; var draft by remember { mutableStateOf("") }
     var inputMode by remember { val raw = store.prefs.getString("desktop_pointer_mode", "direct"); mutableStateOf(if (raw == "trackpad") DesktopInputMode.TRACKPAD else DesktopInputMode.DIRECT_TOUCH) }

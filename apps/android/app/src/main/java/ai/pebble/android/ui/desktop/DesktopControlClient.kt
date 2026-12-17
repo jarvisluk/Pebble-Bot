@@ -338,71 +338,167 @@ fun parseControlTextMessage(text: String): DesktopControlMessage? = runCatching 
     }
 }.getOrNull()
 
-fun buildControlInputJson(id: Long, event: DesktopControlInputEvent): String =
-    mapToJsonObject(mapOf("type" to "input", "id" to id, "event" to event.toMap())).toString()
+internal fun appendJsonQuoted(sb: StringBuilder, value: String) {
+    sb.append('"')
+    for (i in value.indices) {
+        when (val c = value[i]) {
+            '"' -> sb.append("\\\"")
+            '\\' -> sb.append("\\\\")
+            '\b' -> sb.append("\\b")
+            '\u000C' -> sb.append("\\f")
+            '\n' -> sb.append("\\n")
+            '\r' -> sb.append("\\r")
+            '\t' -> sb.append("\\t")
+            else -> {
+                val code = c.code
+                if (code < 0x20) {
+                    sb.append("\\u00")
+                    val hex = "0123456789abcdef"
+                    sb.append(hex[(code ushr 4) and 0xF])
+                    sb.append(hex[code and 0xF])
+                } else {
+                    sb.append(c)
+                }
+            }
+        }
+    }
+    sb.append('"')
+}
+
+fun buildControlInputJson(id: Long, event: DesktopControlInputEvent): String = buildString(128) {
+    append("{\"type\":\"input\",\"id\":").append(id).append(",\"event\":{\"kind\":")
+    appendJsonQuoted(this, event.kind)
+    val nx = event.nx
+    if (nx != null && nx.isFinite()) append(",\"nx\":").append(nx)
+    val ny = event.ny
+    if (ny != null && ny.isFinite()) append(",\"ny\":").append(ny)
+    val x = event.x
+    if (x != null && x.isFinite()) append(",\"x\":").append(x)
+    val y = event.y
+    if (y != null && y.isFinite()) append(",\"y\":").append(y)
+    if (!event.button.isNullOrEmpty()) {
+        append(",\"button\":")
+        appendJsonQuoted(this, event.button)
+    }
+    val clickCount = event.clickCount
+    if (clickCount != null && clickCount > 0) append(",\"clickCount\":").append(clickCount)
+    val dx = event.dx
+    if (dx != null && dx.isFinite()) append(",\"dx\":").append(dx)
+    val dy = event.dy
+    if (dy != null && dy.isFinite()) append(",\"dy\":").append(dy)
+    if (!event.key.isNullOrEmpty()) {
+        append(",\"key\":")
+        appendJsonQuoted(this, event.key)
+    }
+    if (!event.code.isNullOrEmpty()) {
+        append(",\"code\":")
+        appendJsonQuoted(this, event.code)
+    }
+    if (event.shift) append(",\"shift\":true")
+    if (event.ctrl) append(",\"ctrl\":true")
+    if (event.alt) append(",\"alt\":true")
+    if (event.meta) append(",\"meta\":true")
+    if (event.text != null) {
+        append(",\"text\":")
+        appendJsonQuoted(this, event.text)
+    }
+    if (event.relative) append(",\"relative\":true")
+    if (!event.gesture.isNullOrEmpty()) {
+        append(",\"gesture\":")
+        appendJsonQuoted(this, event.gesture)
+    }
+    val scale = event.scale
+    if (scale != null && scale.isFinite()) append(",\"scale\":").append(scale)
+    val pressure = event.pressure
+    if (pressure != null && pressure.isFinite()) append(",\"pressure\":").append(pressure)
+    val tiltX = event.tiltX
+    if (tiltX != null && tiltX.isFinite()) append(",\"tiltX\":").append(tiltX)
+    val tiltY = event.tiltY
+    if (tiltY != null && tiltY.isFinite()) append(",\"tiltY\":").append(tiltY)
+    if (!event.pointerType.isNullOrEmpty()) {
+        append(",\"pointerType\":")
+        appendJsonQuoted(this, event.pointerType)
+    }
+    append("}}")
+}
 
 fun buildControlInputMapJson(id: Long, event: Map<String, Any?>): String =
     mapToJsonObject(mapOf("type" to "input", "id" to id, "event" to event)).toString()
 
 fun buildControlBlurJson(): String = """{"type":"blur"}"""
 
-fun buildControlPingJson(tsMs: Long): String =
-    mapToJsonObject(mapOf("type" to "ping", "ts" to tsMs)).toString()
+fun buildControlPingJson(tsMs: Long): String = buildString(40) {
+    append("{\"type\":\"ping\",\"ts\":").append(tsMs).append('}')
+}
 
-fun buildControlClipboardGetJson(id: Long): String =
-    mapToJsonObject(mapOf("type" to "clipboard_get", "id" to id)).toString()
+fun buildControlClipboardGetJson(id: Long): String = buildString(44) {
+    append("{\"type\":\"clipboard_get\",\"id\":").append(id).append('}')
+}
 
 fun buildControlClipboardSetJson(
     id: Long,
     text: String = "",
     mime: String = "text/plain",
     imageBase64: String = "",
-): String {
-    val payload = LinkedHashMap<String, Any?>()
-    payload["type"] = "clipboard_set"
-    payload["id"] = id
+): String = buildString(64 + text.length + imageBase64.length) {
+    append("{\"type\":\"clipboard_set\",\"id\":").append(id)
     if (mime == "image/png" && imageBase64.isNotEmpty()) {
-        payload["mime"] = "image/png"
-        payload["imageBase64"] = imageBase64
-        if (text.isNotEmpty()) payload["text"] = text
+        append(",\"mime\":\"image/png\",\"imageBase64\":")
+        appendJsonQuoted(this, imageBase64)
+        if (text.isNotEmpty()) {
+            append(",\"text\":")
+            appendJsonQuoted(this, text)
+        }
     } else {
-        payload["text"] = text
-        if (mime.isNotEmpty() && mime != "text/plain") payload["mime"] = mime
+        append(",\"text\":")
+        appendJsonQuoted(this, text)
+        if (mime.isNotEmpty() && mime != "text/plain") {
+            append(",\"mime\":")
+            appendJsonQuoted(this, mime)
+        }
     }
-    return mapToJsonObject(payload).toString()
+    append('}')
 }
 
-fun buildControlSwitchDisplayJson(id: Long, displayId: String): String =
-    mapToJsonObject(mapOf("type" to "switch_display", "id" to id, "displayId" to displayId)).toString()
+fun buildControlSwitchDisplayJson(id: Long, displayId: String): String = buildString(64 + displayId.length) {
+    append("{\"type\":\"switch_display\",\"id\":").append(id).append(",\"displayId\":")
+    appendJsonQuoted(this, displayId)
+    append('}')
+}
 
-fun buildControlResizeDisplayJson(id: Long, width: Int, height: Int, scale: Double): String =
-    mapToJsonObject(
-        mapOf(
-            "type" to "resize_display",
-            "id" to id,
-            "width" to width,
-            "height" to height,
-            "scale" to scale,
-        ),
-    ).toString()
+fun buildControlResizeDisplayJson(id: Long, width: Int, height: Int, scale: Double): String = buildString(96) {
+    append("{\"type\":\"resize_display\",\"id\":").append(id)
+        .append(",\"width\":").append(width)
+        .append(",\"height\":").append(height)
+        .append(",\"scale\":").append(scale)
+        .append('}')
+}
 
-fun buildControlCurtainJson(id: Long, enabled: Boolean): String =
-    mapToJsonObject(mapOf("type" to "curtain", "id" to id, "enabled" to enabled)).toString()
+fun buildControlCurtainJson(id: Long, enabled: Boolean): String = buildString(56) {
+    append("{\"type\":\"curtain\",\"id\":").append(id).append(",\"enabled\":").append(enabled).append('}')
+}
 
-fun buildControlSessionOptionsJson(id: Long, lockOnDisconnect: Boolean): String =
-    mapToJsonObject(mapOf("type" to "session_options", "id" to id, "lockOnDisconnect" to lockOnDisconnect)).toString()
+fun buildControlSessionOptionsJson(id: Long, lockOnDisconnect: Boolean): String = buildString(72) {
+    append("{\"type\":\"session_options\",\"id\":").append(id).append(",\"lockOnDisconnect\":").append(lockOnDisconnect).append('}')
+}
 
-fun buildControlWakeUnlockJson(id: Long): String =
-    mapToJsonObject(mapOf("type" to "wake_unlock", "id" to id)).toString()
+fun buildControlWakeUnlockJson(id: Long): String = buildString(44) {
+    append("{\"type\":\"wake_unlock\",\"id\":").append(id).append('}')
+}
 
-fun buildControlTypeTextJson(id: Long, text: String): String =
-    mapToJsonObject(mapOf("type" to "type_text", "id" to id, "text" to text)).toString()
+fun buildControlTypeTextJson(id: Long, text: String): String = buildString(48 + text.length) {
+    append("{\"type\":\"type_text\",\"id\":").append(id).append(",\"text\":")
+    appendJsonQuoted(this, text)
+    append('}')
+}
 
-fun buildControlReleaseAllJson(id: Long): String =
-    mapToJsonObject(mapOf("type" to "release_all", "id" to id)).toString()
+fun buildControlReleaseAllJson(id: Long): String = buildString(44) {
+    append("{\"type\":\"release_all\",\"id\":").append(id).append('}')
+}
 
-fun buildControlRefreshStreamJson(id: Long): String =
-    mapToJsonObject(mapOf("type" to "refresh_stream", "id" to id)).toString()
+fun buildControlRefreshStreamJson(id: Long): String = buildString(48) {
+    append("{\"type\":\"refresh_stream\",\"id\":").append(id).append('}')
+}
 
 fun computeControlRttMs(pongTs: Long, nowMs: Long = System.currentTimeMillis()): Int? {
     if (pongTs <= 0L) return null

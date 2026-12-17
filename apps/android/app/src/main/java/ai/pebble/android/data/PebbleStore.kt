@@ -1,5 +1,36 @@
 package ai.pebble.android.data
 import android.content.Context; import android.util.Log; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableIntStateOf; import androidx.compose.runtime.mutableStateMapOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.setValue; import ai.pebble.android.i18n.L; import ai.pebble.android.notify.BotActivityService; import ai.pebble.android.notify.NotificationHelper; import kotlinx.coroutines.CoroutineExceptionHandler; import kotlinx.coroutines.CoroutineScope; import kotlinx.coroutines.Deferred; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.Job; import kotlinx.coroutines.SupervisorJob; import kotlinx.coroutines.launch; import kotlinx.coroutines.withTimeoutOrNull; import kotlinx.serialization.encodeToString; import java.io.File; import java.util.concurrent.ConcurrentHashMap
+internal class BotLookupIndex {
+    @Volatile private var cachedBots: List<BotStatus> = emptyList()
+    @Volatile private var cachedIndex: Map<String, Int> = emptyMap()
+
+    fun indexMap(bots: List<BotStatus>): Map<String, Int> {
+        if (bots === cachedBots) return cachedIndex
+        if (bots.isEmpty()) {
+            cachedBots = bots
+            cachedIndex = emptyMap()
+            return emptyMap()
+        }
+        val map = HashMap<String, Int>(bots.size * 2)
+        for (i in bots.indices) {
+            val id = bots[i].id
+            if (!map.containsKey(id)) map[id] = i
+        }
+        cachedBots = bots
+        cachedIndex = map
+        return map
+    }
+
+    fun indexOf(bots: List<BotStatus>, botId: String): Int {
+        if (botId.isEmpty() || bots.isEmpty()) return -1
+        return indexMap(bots)[botId] ?: -1
+    }
+
+    fun get(bots: List<BotStatus>, botId: String): BotStatus? {
+        val idx = indexOf(bots, botId)
+        return if (idx >= 0 && idx < bots.size) bots[idx] else null
+    }
+}
 class PebbleStore(context: Context) {
     internal val appContext = context.applicationContext
     fun showToast(message: String) { if (message.isBlank()) return; scope.launch { runCatching { android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_SHORT).show() } } }
@@ -59,6 +90,10 @@ class PebbleStore(context: Context) {
         internal set
     var bots by mutableStateOf<List<BotStatus>>(emptyList()); var trashedBots by mutableStateOf<List<TrashedBotSummary>>(emptyList())
         internal set
+    private val botLookup = BotLookupIndex()
+    fun botIndexOf(botId: String): Int = botLookup.indexOf(bots, botId)
+    fun botById(botId: String): BotStatus? = botLookup.get(bots, botId)
+    fun botIndexMap(): Map<String, Int> = botLookup.indexMap(bots)
     val msgs = KeyedStateMap<List<ChatMessage>>(); internal val liveMessageIds = HashMap<String, MutableSet<String>>(); val messageSyncSeq = KeyedStateMap<Int>(); var loadingMessageBots by mutableStateOf<Set<String>>(emptySet())
         internal set
     val last = KeyedStateMap<ChatMessage>(); val unread = KeyedStateMap<Int>(); val tools = KeyedStateMap<String>(); val liveTurns = KeyedStateMap<LiveTurn>(); val expandedReplyKeys = KeyedStateMap<Boolean>(); val chatDrafts = ConcurrentHashMap<String, String>(); internal val chatDraftResetNonce = KeyedStateMap<Int>(); internal var chatDraftScopeNonce by mutableIntStateOf(0); internal val chatDraftAttachments = mutableMapOf<String, MutableList<PendingAttachment>>(); internal var chatDraftLoadedScope: String = ""; internal var chatDraftPersistJob: Job? = null; var settings by mutableStateOf<SettingsData?>(null)
@@ -206,9 +241,9 @@ class PebbleStore(context: Context) {
         get() = connState == ConnState.CONNECTED
     val showContextStatsInChat: Boolean
         get() = settings?.sessionContext?.showContextStats == true
-    fun showContextStatsInChatFor(botId: String?, override: SessionContextConfig? = null): Boolean { override?.showContextStats?.let { return it }; if (botId != null) { bots.firstOrNull { it.id == botId }?.sessionContext?.showContextStats?.let { return it } }; return showContextStatsInChat }
-    fun effectiveFallbackTtlSecFor(botId: String?, override: SessionContextConfig? = null): Int { override?.fallbackTtlSec?.takeIf { it > 0 }?.let { return it }; if (botId != null) { bots.firstOrNull { it.id == botId }?.sessionContext?.fallbackTtlSec?.takeIf { it > 0 }?.let { return it } }; return settings?.sessionContext?.fallbackTtlSec?.takeIf { it > 0 } ?: 300 }
-    fun effectiveContextWindowTokensFor(botId: String?, override: SessionContextConfig? = null): Int { override?.contextWindowTokens?.takeIf { it > 0 }?.let { return it }; if (botId != null) { bots.firstOrNull { it.id == botId }?.sessionContext?.contextWindowTokens?.takeIf { it > 0 }?.let { return it } }; return settings?.sessionContext?.contextWindowTokens?.takeIf { it > 0 } ?: DEFAULT_CONTEXT_WINDOW_TOKENS }
+    fun showContextStatsInChatFor(botId: String?, override: SessionContextConfig? = null): Boolean { override?.showContextStats?.let { return it }; if (botId != null) { botById(botId)?.sessionContext?.showContextStats?.let { return it } }; return showContextStatsInChat }
+    fun effectiveFallbackTtlSecFor(botId: String?, override: SessionContextConfig? = null): Int { override?.fallbackTtlSec?.takeIf { it > 0 }?.let { return it }; if (botId != null) { botById(botId)?.sessionContext?.fallbackTtlSec?.takeIf { it > 0 }?.let { return it } }; return settings?.sessionContext?.fallbackTtlSec?.takeIf { it > 0 } ?: 300 }
+    fun effectiveContextWindowTokensFor(botId: String?, override: SessionContextConfig? = null): Int { override?.contextWindowTokens?.takeIf { it > 0 }?.let { return it }; if (botId != null) { botById(botId)?.sessionContext?.contextWindowTokens?.takeIf { it > 0 }?.let { return it } }; return settings?.sessionContext?.contextWindowTokens?.takeIf { it > 0 } ?: DEFAULT_CONTEXT_WINDOW_TOKENS }
     fun updateThemePref(value: String, persist: Boolean = !isEphemeralSession) { themePref = value; if (persist) { prefs.edit().putString("pebble.theme", value).apply() } }
     fun updateLangPref(value: String, persist: Boolean = !isEphemeralSession) { langPref = value; if (persist) { prefs.edit().putString("pebble.lang", value).apply() }; L.lang = resolvedLang; langRevision += 1; NotificationHelper.ensureChannels(appContext) }
     fun markUnboxPermsDone() { unboxPermsDone = true; if (!isEphemeralSession) { prefs.edit().putBoolean("pebble.unboxPermsDone", true).apply() } }
@@ -266,12 +301,12 @@ class PebbleStore(context: Context) {
                     from.startsWith("webhook")
                 val shouldNotify = (!inForeground || activeChat != botId) &&
                     (isAutomatedReceipt || botId !in activeBusyBots)
-                if (shouldNotify) { val botIdx = bots.indexOfFirst { it.id == botId }; val botObj = bots.getOrNull(botIdx); val botName = botObj?.displayName ?: botId; val preview = plainPreview(msg.body); val body = preview.ifEmpty { L.t("newMessage") }; NotificationHelper.showBotMessageAlert(context = appContext, id = msg.id.ifEmpty { "$botId:${System.currentTimeMillis()}" }, botId = botId, title = botName, body = body, botName = botName, botAvatar = botObj?.avatar, botColor = botObj?.color, botIndex = botIdx) }
+                if (shouldNotify) { val botIdx = botIndexOf(botId); val botObj = bots.getOrNull(botIdx); val botName = botObj?.displayName ?: botId; val preview = plainPreview(msg.body); val body = preview.ifEmpty { L.t("newMessage") }; NotificationHelper.showBotMessageAlert(context = appContext, id = msg.id.ifEmpty { "$botId:${System.currentTimeMillis()}" }, botId = botId, title = botName, body = body, botName = botName, botAvatar = botObj?.avatar, botColor = botObj?.color, botIndex = botIdx) }
             }
         }
     }
     internal fun updateIncoming(botId: String, msg: ChatMessage) { markMessageUpdated(msg.id); val existing = msgs[botId]; if (existing != null) { val idx = existing.indexOfLast { it.id == msg.id }; if (idx >= 0) { val merged = mergeMessageUpdate(existing[idx], msg); val next = existing.toMutableList(); next[idx] = merged; msgs[botId] = next; if (last[botId]?.id == msg.id) { last[botId] = merged } } else if (last[botId]?.id == msg.id) { last[botId] = mergeMessageUpdate(last[botId]!!, msg) } } else if (last[botId]?.id == msg.id) { last[botId] = mergeMessageUpdate(last[botId]!!, msg) }; messageEtags.remove(botId); scheduleBotCachePersist(botId) }
-    internal fun upsertBot(st: BotStatus) { val current = bots; val idx = current.indexOfFirst { it.id == st.id }; if (idx >= 0 && current[idx] == st) return; val list = current.toMutableList(); if (idx >= 0) list[idx] = st else list.add(st); bots = list }
+    internal fun upsertBot(st: BotStatus) { val current = bots; val idx = botLookup.indexOf(current, st.id); if (idx >= 0 && current[idx] == st) return; val list = current.toMutableList(); if (idx >= 0) list[idx] = st else list.add(st); bots = list }
     internal fun startStream(url: String, tok: String) = startStreamImpl(url, tok); internal fun syncBackgroundService() = syncBackgroundServiceImpl(); suspend fun connectProfile(profile: ServerProfile, onPhase: ((PairingPhase) -> Unit)? = null) = connectProfileImpl(profile, onPhase = onPhase); suspend fun cancelPendingConnect() = cancelPendingConnectImpl(); suspend fun resume() = resumeImpl(); suspend fun addAndConnectServer(label: String, address: String, token: String, standbyAddress: String? = null, standbyToken: String? = null, ephemeral: Boolean = false, onPhase: ((PairingPhase) -> Unit)? = null) = addAndConnectServerImpl(label, address, token, standbyAddress, standbyToken, ephemeral, onPhase = onPhase); suspend fun connectEphemeralServer(address: String, token: String = "", label: String = "") = connectEphemeralServerImpl(label, address, token); suspend fun selectServer(id: String) = selectServerImpl(id); suspend fun removeServer(id: String) = removeServerImpl(id); suspend fun reconnect() = reconnectImpl(); suspend fun refreshBots() = refreshBotsImpl(); suspend fun loadMessages(botId: String, force: Boolean = false) = loadMessagesImpl(botId, force); suspend fun loadCollabMessages(botId: String, peerId: String, limit: Int = 200) : List<ChatMessage> = loadCollabMessagesImpl(botId, peerId, limit); suspend fun fetchMediaBytes(path: String) : ByteArray = fetchMediaBytesImpl(path); suspend fun fetchCommands(botId: String, force: Boolean = false) : List<SlashCommandItem> = fetchCommandsImpl(botId, force); suspend fun fetchMentions(botId: String, query: String) : List<MentionCandidate> = fetchMentionsImpl(botId, query)
     suspend fun searchHistory(botId: String, query: String) : List<HistoryHit> = searchHistoryImpl(botId, query); suspend fun uploadAttachment(botId: String, bytes: ByteArray, filename: String, mimeType: String, onProgress: ((Int) -> Unit)? = null): InboundAttachmentResponse = uploadAttachmentImpl(botId, bytes, filename, mimeType, onProgress); suspend fun deleteStagedAttachment(botId: String, attachmentId: String) = deleteStagedAttachmentImpl(botId, attachmentId); suspend fun sendMessage(botId: String, text: String, mediaIds: List<String> = emptyList(), mode: String? = null, replyTo: MessageReplyTo? = null): String? = sendMessageImpl(botId, text, mediaIds, mode, replyTo); suspend fun deleteBotQueueItem(botId: String, itemId: Long) = deleteBotQueueItemImpl(botId, itemId); suspend fun updateBotQueueItem(botId: String, itemId: Long, text: String) = updateBotQueueItemImpl(botId, itemId, text); suspend fun steerBotQueueItem(botId: String, itemId: Long): String? = steerBotQueueItemImpl(botId, itemId); suspend fun resumeBotQueue(botId: String) = resumeBotQueueImpl(botId); suspend fun interruptBot(botId: String) : Boolean = interruptBotImpl(botId); suspend fun resetBot(botId: String) = resetBotImpl(botId); suspend fun botDetail(botId: String) : BotStatus = botDetailImpl(botId); suspend fun createBot(body: Map<String, Any?>) : BotStatus = createBotImpl(body); suspend fun createBot(req: CreateBotRequest) : BotStatus = createBotImpl(req)
     suspend fun updateBot(botId: String, body: Map<String, Any?>) : BotStatus = updateBotImpl(botId, body); suspend fun updateBot(botId: String, update: BotUpdate) : BotStatus = updateBotImpl(botId, update); suspend fun fetchBotPreflight(botId: String): RuntimePreflightResult = api.fetchBotPreflight(botId); suspend fun runBotBootstrap(botId: String, setupCommand: String? = null, force: Boolean = true): RuntimeBootstrapResult = api.runBotBootstrap(botId, setupCommand, force); suspend fun updateBotAllowedProjects(botId: String, allowedProjects: List<String>) : BotStatus = updateBotAllowedProjectsImpl(botId, allowedProjects); suspend fun deleteBot(botId: String) = deleteBotImpl(botId); suspend fun loadTrashedBots(): List<TrashedBotSummary> = loadTrashedBotsImpl(); suspend fun restoreTrashedBot(botId: String): BotStatus = restoreTrashedBotImpl(botId); suspend fun purgeTrashedBot(botId: String) = purgeTrashedBotImpl(botId); suspend fun fetchMemories(scope: String, botId: String? = null, query: String = "", kind: String = "", tags: String = "", status: String = "", limit: Int = 50): MemoryList = fetchMemoriesImpl(scope, botId, query, kind, tags, status, limit); suspend fun saveMemory(body: Map<String, Any?>): MemorySaveResp = saveMemoryImpl(body); suspend fun patchMemory(id: String, body: Map<String, Any?>): MemoryPatchResp = patchMemoryImpl(id, body); suspend fun deleteMemory(id: String, hard: Boolean = false, dismiss: Boolean = false) = deleteMemoryImpl(id, hard, dismiss); suspend fun fetchMemoryIndex(scope: String? = null, botId: String? = null): MemoryIndexDoc = fetchMemoryIndexImpl(scope, botId)

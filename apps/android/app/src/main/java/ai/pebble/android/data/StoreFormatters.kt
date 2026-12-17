@@ -154,11 +154,77 @@ fun formatStamp(iso: String?): String {
     return out
 }
 fun formatClockTime(iso: String?): String { if (iso.isNullOrBlank()) return ""; val zone = ZoneId.systemDefault(); val key = "${L.lang}|${zone.id}|$iso"; synchronized(clockTimeCache) { clockTimeCache[key]?.let { return it } }; val inst = parseIsoInstant(iso) ?: return ""; val out = formatHhMm(inst, zone); synchronized(clockTimeCache) { clockTimeCache[key] = out }; return out }
-fun plainPreview(s: String): String { if (s.isEmpty()) return ""; val cacheKey = if (s.length <= 4096) "${L.lang}|$s" else null; if (cacheKey != null) { synchronized(plainPreviewCache) { plainPreviewCache[cacheKey]?.let { return it } } }; var out = s.replace(previewCodeRegex, L.t("codeTag")); out = out.replace(previewLinkRegex, "$1"); out = out.replace(previewMdRegex, ""); out = out.replace(previewWsRegex, " "); val trimmed = out.trim(); if (cacheKey != null) { synchronized(plainPreviewCache) { plainPreviewCache[cacheKey] = trimmed } }; return trimmed }
+private fun isPreviewMdChar(c: Char): Boolean = c == '#' || c == '>' || c == '*' || c == '`' || c == '_' || c == '[' || c == ']'
+private fun isRegexWhitespace(c: Char): Boolean = c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000B' || c == '\u000C'
+private fun stripMdAndCollapseWhitespace(s: String): String {
+    val len = s.length
+    if (len == 0) return ""
+    var needsTransform = false
+    var prevWs = false
+    var i = 0
+    while (i < len) {
+        val c = s[i]
+        if (isPreviewMdChar(c) || (c != ' ' && isRegexWhitespace(c)) || (c == ' ' && (prevWs || i == 0 || i == len - 1)) || (c.isWhitespace() && (i == 0 || i == len - 1))) {
+            needsTransform = true
+            break
+        }
+        prevWs = c == ' '
+        i += 1
+    }
+    if (!needsTransform) return s
+    val sb = StringBuilder(len)
+    var pendingSpace = false
+    var j = 0
+    while (j < len) {
+        val c = s[j]
+        if (isPreviewMdChar(c)) {
+            j += 1
+            continue
+        }
+        if (isRegexWhitespace(c)) {
+            if (sb.isNotEmpty()) pendingSpace = true
+        } else {
+            if (pendingSpace) {
+                sb.append(' ')
+                pendingSpace = false
+            }
+            sb.append(c)
+        }
+        j += 1
+    }
+    if (sb.isEmpty()) return ""
+    val first = sb[0]
+    val last = sb[sb.length - 1]
+    return if (first.isWhitespace() || last.isWhitespace()) sb.toString().trim() else sb.toString()
+}
+private fun formatTenths(value: Double, suffix: String = "", trimPointZero: Boolean = false): String {
+    val tenths = if (value >= 0.0) kotlin.math.floor(value * 10.0 + 0.5).toLong() else -kotlin.math.floor(-value * 10.0 + 0.5).toLong()
+    val whole = tenths / 10L
+    val frac = kotlin.math.abs(tenths % 10L)
+    if (trimPointZero && frac == 0L) return if (suffix.isEmpty()) whole.toString() else "$whole$suffix"
+    return buildString(12) {
+        if (tenths < 0L && whole == 0L) append('-')
+        append(whole).append('.').append(frac)
+        if (suffix.isNotEmpty()) append(suffix)
+    }
+}
+fun plainPreview(s: String): String {
+    if (s.isEmpty()) return ""
+    val hasCode = s.contains("```")
+    val hasLink = s.contains("](")
+    if (!hasCode && !hasLink) return stripMdAndCollapseWhitespace(s)
+    val cacheKey = if (s.length <= 4096) "${L.lang}|$s" else null
+    if (cacheKey != null) { synchronized(plainPreviewCache) { plainPreviewCache[cacheKey]?.let { return it } } }
+    var out = if (hasCode) s.replace(previewCodeRegex, L.t("codeTag")) else s
+    if (hasLink) out = out.replace(previewLinkRegex, "$1")
+    val trimmed = stripMdAndCollapseWhitespace(out)
+    if (cacheKey != null) { synchronized(plainPreviewCache) { plainPreviewCache[cacheKey] = trimmed } }
+    return trimmed
+}
 fun formatLastMessagePreview(msg: ChatMessage, t: (String) -> String): String = when (msg.role) { "card" -> { val c = msg.card; if (c != null) "${t("cardPreviewPrefix")}${c.title}".trim() else msg.body }; "stage" -> { val st = msg.stage; val label = st?.title?.takeIf { it.isNotBlank() } ?: st?.path?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: t("stageLatestTab"); "${t("stageCardSubmitted")}: $label" }; "agent_reply" -> { val snippet = plainPreview(msg.body); val label = t("agentReplyLabel"); if (snippet.isNotEmpty()) "$label: $snippet" else label } else -> { val prefix = if (msg.role == "user") t("youPrefix") else ""; val txt = plainPreview(msg.body); val display = if (txt.isEmpty() && !msg.media.isNullOrEmpty()) "[${t("attachments")}]" else txt; "$prefix$display" } }
 fun countToolCalls(tools: List<String>?): Int { if (tools.isNullOrEmpty()) return 0; var total = 0; for (item in tools) { val idx = item.lastIndexOf('\u00d7'); val n = if (idx >= 0) item.substring(idx + 1).toIntOrNull() else null; total += if (n != null && n > 0) n else 1 }; return total }
-fun formatDurationMs(ms: Double?): String { if (ms == null || ms <= 0.0) return ""; val sec = ms / 1000.0; if (sec < 60.0) return String.format(Locale.US, "%.1fs", sec); var mins = (sec / 60.0).toInt(); var rem = (sec % 60.0).roundToInt(); if (rem == 60) { mins += 1; rem = 0 }; return "${mins}m ${rem}s" }
-fun formatTokenSpeed(outputTokens: Int?, durationMs: Double?): String { if (outputTokens == null || outputTokens <= 0 || durationMs == null || durationMs <= 0.0) return ""; val tps = outputTokens.toDouble() / (durationMs / 1000.0); if (!tps.isFinite() || tps < 0.1) return ""; return if (tps >= 100.0) { tps.roundToInt().toString() } else { String.format(Locale.US, "%.1f", tps) } }
+fun formatDurationMs(ms: Double?): String { if (ms == null || ms <= 0.0) return ""; val sec = ms / 1000.0; if (sec < 60.0) return formatTenths(sec, suffix = "s"); var mins = (sec / 60.0).toInt(); var rem = (sec % 60.0).roundToInt(); if (rem == 60) { mins += 1; rem = 0 }; return "${mins}m ${rem}s" }
+fun formatTokenSpeed(outputTokens: Int?, durationMs: Double?): String { if (outputTokens == null || outputTokens <= 0 || durationMs == null || durationMs <= 0.0) return ""; val tps = outputTokens.toDouble() / (durationMs / 1000.0); if (!tps.isFinite() || tps < 0.1) return ""; return if (tps >= 100.0) { tps.roundToInt().toString() } else { formatTenths(tps) } }
 fun formatCacheDurationSec(sec: Int): String { if (sec <= 0) return ""; if (sec < 60) return "${sec}s"; val mins = sec / 60; val rem = sec % 60; return if (rem == 0) "${mins}m" else "${mins}m ${rem}s" }
 fun formatCacheBounds(lowerSec: Int, upperSec: Int): String = when {
     lowerSec > 0 && upperSec > 0 -> "${lowerSec}\u2013${upperSec}s"; lowerSec > 0 -> "\u2265${lowerSec}s"
@@ -181,7 +247,7 @@ fun formatCacheTargetLabel(provider: String, model: String): String {
         else -> "\u2014"
     }
 }
-fun formatCompactTokens(tokens: Int): String { if (tokens <= 0) return "0"; if (tokens < 1_000) return "$tokens"; if (tokens < 100_000) { val raw = String.format(Locale.US, "%.1f", tokens / 1_000.0); return "${raw.removeSuffix(".0")}K" }; if (tokens < 1_000_000) { return "${(tokens / 1_000.0).roundToInt()}K" }; val raw = String.format(Locale.US, "%.1f", tokens / 1_000_000.0); return "${raw.removeSuffix(".0")}M" }
+fun formatCompactTokens(tokens: Int): String { if (tokens <= 0) return "0"; if (tokens < 1_000) return "$tokens"; if (tokens < 100_000) return formatTenths(tokens / 1_000.0, suffix = "K", trimPointZero = true); if (tokens < 1_000_000) return "${(tokens / 1_000.0).roundToInt()}K"; return formatTenths(tokens / 1_000_000.0, suffix = "M", trimPointZero = true) }
 fun formatPercent(rate: Double): String { val pct = if (rate > 1.0) { rate.roundToInt().coerceIn(0, 100) } else { (rate.coerceIn(0.0, 1.0) * 100.0).roundToInt() }; return "$pct%" }
 fun ContextRotationRecord.effectiveNewContextTokens(): Int = if (actualFirstTurnContextTokens > 0) actualFirstTurnContextTokens else estSeedTokens
 fun ContextRotationRecord.effectiveSavedTokens(): Int { if (actualFirstTurnContextTokens <= 0) return 0; if (savedTokens != 0) return savedTokens; return if (prevContextTokens > 0) prevContextTokens - actualFirstTurnContextTokens else 0 }
