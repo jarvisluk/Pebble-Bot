@@ -327,12 +327,12 @@ func BenchmarkLANIngestDedupGroupPipeline_1000(b *testing.B) {
 				if !IsValidPebbleMeshPeer(p) {
 					continue
 				}
-				key := lowerASCIIStr(strings.TrimSpace(p.PeerID))
+				key := asciiLowerIfNeeded(strings.TrimSpace(p.PeerID))
 				if key == "" {
 					continue
 				}
 				if prev, exists := found[key]; exists {
-					mergeLANPeer(&prev, p)
+					mergeDiscoveredPeersInPlace(&prev, &p)
 					found[key] = prev
 				} else {
 					found[key] = p

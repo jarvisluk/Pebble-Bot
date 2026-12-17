@@ -263,7 +263,7 @@ func TestDeduplicateLANPeersComprehensive(t *testing.T) {
 	}
 
 	deduped := DeduplicateLANPeers(input)
-	tbFailIf(t, len(deduped) != 2, "expected 2 deduplicated peers, got %d: %+v", len(deduped), deduped)
+	tbFailIf(t, len(deduped) != 3, "expected 3 deduplicated peers (2 pebble mesh + 1 isolated remote-desktop), got %d: %+v", len(deduped), deduped)
 	var predator, macMini *LANDiscoveredPeer
 	for i := range deduped {
 		switch deduped[i].PeerID {
