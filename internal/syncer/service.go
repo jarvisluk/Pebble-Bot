@@ -153,6 +153,7 @@ type Syncer struct {
 	glueSyncedOnce    bool
 	applyPortableFn   ApplyPortableFunc
 	exportPortableFn  ExportPortableFunc
+	syncConfigFn      func() *config.SyncConfig
 	lastSync          *SyncSummary
 	lastCheckpoint    string
 	lastCheckpointOK  bool
@@ -188,6 +189,24 @@ func (s *Syncer) SetExportPortableFunc(fn ExportPortableFunc) {
 	s.mu.Lock()
 	s.exportPortableFn = fn
 	s.mu.Unlock()
+}
+func (s *Syncer) SetSyncConfigFunc(fn func() *config.SyncConfig) {
+	s.mu.Lock()
+	s.syncConfigFn = fn
+	s.mu.Unlock()
+}
+func (s *Syncer) syncConfig() *config.SyncConfig {
+	s.mu.Lock()
+	fn := s.syncConfigFn
+	cfg := s.cfg
+	s.mu.Unlock()
+	if fn != nil {
+		return fn()
+	}
+	if cfg != nil {
+		return cfg.Sync
+	}
+	return nil
 }
 func (s *Syncer) applyPortable(bundle config.PortableBundle) (bool, []string, []string, *config.HubConfig, error) {
 	s.mu.Lock()
@@ -716,12 +735,13 @@ func (s *Syncer) fetchPeerPortable(ctx context.Context, cli *http.Client, base, 
 	return bundle, false, nil
 }
 func (s *Syncer) Status() SyncStatus {
+	sc := s.syncConfig()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	st := SyncStatus{HostID: s.hostID, Role: s.cfg.Sync.EffectiveRole(), GitEnabled: s.cfg.Sync.GitEnabled(), WebDAVEnabled: s.cfg.Sync.WebDAVEnabled(), WebDAVReadOnly: s.cfg.Sync.WebDAVReadOnly(), LastSync: s.lastSync, LastCheckpoint: s.lastCheckpoint, LastCheckpointOK: s.lastCheckpointOK, LastError: s.lastError}
-	if s.cfg.Sync != nil {
-		if st.PeerURL = sanitizePublicPeerURL(s.cfg.Sync.PeerURL); s.cfg.Sync.WebDAV != nil && s.cfg.Sync.WebDAV.Enabled {
-			st.WebDAVPrefix = s.cfg.Sync.WebDAV.EffectivePrefix()
+	st := SyncStatus{HostID: s.hostID, Role: sc.EffectiveRole(), GitEnabled: sc.GitEnabled(), WebDAVEnabled: sc.WebDAVEnabled(), WebDAVReadOnly: sc.WebDAVReadOnly(), LastSync: s.lastSync, LastCheckpoint: s.lastCheckpoint, LastCheckpointOK: s.lastCheckpointOK, LastError: s.lastError}
+	if sc != nil {
+		if st.PeerURL = sanitizePublicPeerURL(sc.PeerURL); sc.WebDAV != nil && sc.WebDAV.Enabled {
+			st.WebDAVPrefix = sc.WebDAV.EffectivePrefix()
 		}
 	}
 	return st
@@ -1474,13 +1494,13 @@ func (s *Syncer) resolvePeer(client *http.Client, peerBaseURL, peerToken string)
 	rawBase := strings.TrimRight(strings.TrimSpace(peerBaseURL), "/")
 	base := rawBase
 	tok := strings.TrimSpace(peerToken)
-	if s.cfg != nil && s.cfg.Sync != nil {
-		cfgPeerURL := strings.TrimRight(strings.TrimSpace(s.cfg.Sync.PeerURL), "/")
+	if sc := s.syncConfig(); sc != nil {
+		cfgPeerURL := strings.TrimRight(strings.TrimSpace(sc.PeerURL), "/")
 		if base == "" {
 			base = cfgPeerURL
 		}
 		if tok == "" && (rawBase == "" || samePeerOrigin(rawBase, cfgPeerURL)) {
-			tok = s.cfg.Sync.PeerToken
+			tok = sc.PeerToken
 		}
 	}
 	cli := client

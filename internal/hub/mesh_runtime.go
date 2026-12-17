@@ -914,6 +914,21 @@ func (h *Hub) MeshStatus() MeshStatus {
 	return st
 }
 
+// SyncConfigSnapshot returns a deep copy of the hub's current SyncConfig
+// guarded by lanesMu so concurrent readers (such as syncer.Status and peer
+// resolution) do not race with LeaveMeshNetwork or other sync config mutations.
+func (h *Hub) SyncConfigSnapshot() *config.SyncConfig {
+	if h == nil {
+		return nil
+	}
+	h.lanesMu.Lock()
+	defer h.lanesMu.Unlock()
+	if h.cfg == nil {
+		return nil
+	}
+	return cloneSyncConfig(h.cfg.Sync)
+}
+
 type MeshLeaveResult struct {
 	DisconnectedPeers    int `json:"disconnectedPeers"`
 	RemovedSyncPeers     int `json:"removedSyncPeers"`

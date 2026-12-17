@@ -669,6 +669,9 @@ func (c *Client) consumeRunStream(ctx context.Context, detachCh <-chan struct{},
 						return
 					}
 					resp, qErr := cbs.OnQuestion(promptCtx, reqCopy)
+					if promptCtx.Err() != nil || wasDetached() || isChannelClosed(detachCh) {
+						return
+					}
 					out := Frame{Kind: FrameQuestionResp, RunID: runID, ReqID: reqID, QuestionResp: &resp}
 					if qErr != nil {
 						out.Error = qErr.Error()
@@ -685,6 +688,9 @@ func (c *Client) consumeRunStream(ctx context.Context, detachCh <-chan struct{},
 						return
 					}
 					resp, pErr := cbs.OnPermission(promptCtx, reqCopy)
+					if promptCtx.Err() != nil || wasDetached() || isChannelClosed(detachCh) {
+						return
+					}
 					out := Frame{Kind: FramePermissionResp, RunID: runID, ReqID: reqID, PermissionResp: &resp}
 					if pErr != nil {
 						out.Error = pErr.Error()

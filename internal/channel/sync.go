@@ -61,6 +61,7 @@ func (s *HTTPServer) syncService() *syncer.Syncer {
 				return changed, added, updated, cfgSnap, err
 			})
 			s.syncSvc.SetExportPortableFunc(s.hub.ExportPortableBundle)
+			s.syncSvc.SetSyncConfigFunc(s.hub.SyncConfigSnapshot)
 		}
 	})
 	return s.syncSvc

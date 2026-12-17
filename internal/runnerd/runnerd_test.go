@@ -169,11 +169,13 @@ func TestPendingQuestionSurvivesDetachAndSteerCancelWork(t *testing.T) {
 	defer stop()
 	meta := srv.Meta()
 	c, detach1, errCh := NewClient(ClientOptions{StateDir: stateDir, MetaOverride: &meta}), make(chan struct{}), make(chan error, 1)
+	questionReachedClient := make(chan struct{})
 	go func() {
 		_, err := c.StartRun(
 			context.Background(), detach1, StartRunRequest{RunID: "run-q", OwnerKind: "bot", OwnerID: "forge", HarnessKind: "fake", Options: SerializableRunOptions{Bot: config.BotConfig{ID: "forge", Harness: "fake"}, Prompt: "go", HasQuestion: true, AllowSteer: true}},
 			RunCallbacks{
 				OnQuestion: func(qCtx context.Context, _ harness.QuestionRequest) (harness.QuestionResponse, error) {
+					close(questionReachedClient)
 					<-qCtx.Done()
 					return harness.QuestionResponse{}, qCtx.Err()
 				},
@@ -182,7 +184,11 @@ func TestPendingQuestionSurvivesDetachAndSteerCancelWork(t *testing.T) {
 		errCh <- err
 	}()
 	<-questionAsked
-	time.Sleep(40 * time.Millisecond)
+	select {
+	case <-questionReachedClient:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for initial client to receive question")
+	}
 	close(detach1)
 	if err := <-errCh; !errors.Is(err, ErrRunDetached) {
 		t.Fatalf("expected ErrRunDetached, got %v", err)
