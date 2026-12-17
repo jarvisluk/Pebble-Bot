@@ -61,6 +61,11 @@ type Host struct {
 	lanJoinCancel                                            context.CancelFunc
 	lanJoinPending                                           *tunnel.LANJoinPending
 	saveMu, mu                                               sync.Mutex
+	hostIDMu                                                 sync.Mutex
+	cachedHostID                                             string
+	cachedHostIDMod                                          time.Time
+	cachedHostIDSize                                         int64
+	cachedHostIDValid                                        bool
 	prefs                                                    Prefs
 	activeURL, activeToken, status, statusState, statusError string
 	stop                                                     func()
@@ -77,6 +82,36 @@ func (h *Host) Prefs() Prefs {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.prefs
+}
+func (h *Host) localHostID() string {
+	if h == nil || strings.TrimSpace(h.dir) == "" {
+		return ""
+	}
+	path := filepath.Join(strings.TrimSpace(h.dir), "state", "cluster-identity.json")
+	info, err := os.Stat(path)
+	if err != nil {
+		h.hostIDMu.Lock()
+		h.cachedHostID = ""
+		h.cachedHostIDValid = false
+		h.hostIDMu.Unlock()
+		return ""
+	}
+	h.hostIDMu.Lock()
+	if h.cachedHostIDValid && info.ModTime().Equal(h.cachedHostIDMod) && info.Size() == h.cachedHostIDSize {
+		id := h.cachedHostID
+		h.hostIDMu.Unlock()
+		return id
+	}
+	h.hostIDMu.Unlock()
+
+	id := readLocalHostID(h.dir)
+	h.hostIDMu.Lock()
+	h.cachedHostID = id
+	h.cachedHostIDMod = info.ModTime()
+	h.cachedHostIDSize = info.Size()
+	h.cachedHostIDValid = true
+	h.hostIDMu.Unlock()
+	return id
 }
 func (h *Host) Snapshot() Snapshot {
 	h.mu.Lock()
@@ -96,7 +131,7 @@ func (h *Host) Snapshot() Snapshot {
 	if strings.TrimSpace(p.Mode) == "" {
 		localSibling = DetectLocalSiblingMesh("", h.dir)
 	}
-	return Snapshot{Mode: p.Mode, DataDir: h.dir, ActiveURL: activeURL, ActiveToken: activeToken, Status: status, StatusState: statusState, StatusError: statusError, HostID: readLocalHostID(h.dir), DeviceName: devName, PriorityTier: protocol.EffectivePriorityTier(p.PriorityTier), LegacyRemoteLink: strings.TrimSpace(p.LegacyRemoteLink), PendingLANJoin: pendingCopy, LocalSiblingMesh: localSibling, DaemonProtocol: protocol.CurrentProtocol}
+	return Snapshot{Mode: p.Mode, DataDir: h.dir, ActiveURL: activeURL, ActiveToken: activeToken, Status: status, StatusState: statusState, StatusError: statusError, HostID: h.localHostID(), DeviceName: devName, PriorityTier: protocol.EffectivePriorityTier(p.PriorityTier), LegacyRemoteLink: strings.TrimSpace(p.LegacyRemoteLink), PendingLANJoin: pendingCopy, LocalSiblingMesh: localSibling, DaemonProtocol: protocol.CurrentProtocol}
 }
 func (h *Host) notify() { zzIf(h.hooks.OnChange != nil, func() { h.hooks.OnChange(h.Snapshot()) }) }
 func (h *Host) Load() {

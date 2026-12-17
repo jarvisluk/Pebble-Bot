@@ -1,13 +1,11 @@
 package desktop
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"hash/fnv"
 	"math"
 	"strconv"
@@ -1381,11 +1379,31 @@ func buildConfigV2(codecName string, meta *H264Meta, paramSets [][]byte, codecDe
 	return cfg
 }
 func configFingerprint(codecName string, meta *H264Meta, paramSets [][]byte, codecDesc []byte) string {
-	var b bytes.Buffer
+	total := len(codecName) + 1 + 4 + len(codecDesc)
+	if meta != nil {
+		total += 64
+	}
+	for _, ps := range paramSets {
+		total += 4 + len(ps)
+	}
+	var b strings.Builder
+	b.Grow(total)
 	b.WriteString(codecName)
 	b.WriteByte('|')
+	var numBuf [24]byte
 	if meta != nil {
-		fmt.Fprintf(&b, "%dx%d@%d,%d,%d,%d|", meta.Width, meta.Height, int(math.Round(meta.LogicalX)), int(math.Round(meta.LogicalY)), int(math.Round(meta.LogicalWidth)), int(math.Round(meta.LogicalHeight)))
+		b.Write(strconv.AppendInt(numBuf[:0], int64(meta.Width), 10))
+		b.WriteByte('x')
+		b.Write(strconv.AppendInt(numBuf[:0], int64(meta.Height), 10))
+		b.WriteByte('@')
+		b.Write(strconv.AppendInt(numBuf[:0], int64(math.Round(meta.LogicalX)), 10))
+		b.WriteByte(',')
+		b.Write(strconv.AppendInt(numBuf[:0], int64(math.Round(meta.LogicalY)), 10))
+		b.WriteByte(',')
+		b.Write(strconv.AppendInt(numBuf[:0], int64(math.Round(meta.LogicalWidth)), 10))
+		b.WriteByte(',')
+		b.Write(strconv.AppendInt(numBuf[:0], int64(math.Round(meta.LogicalHeight)), 10))
+		b.WriteByte('|')
 	}
 	var lbuf [4]byte
 	binary.BigEndian.PutUint32(lbuf[:], uint32(len(codecDesc)))

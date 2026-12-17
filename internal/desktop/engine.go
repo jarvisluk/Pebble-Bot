@@ -164,7 +164,24 @@ func IsScreenRecordingDeniedError(err error) bool {
 	return strings.Contains(msg, "screen recording") && (strings.Contains(msg, "denied") || strings.Contains(msg, "declined"))
 }
 
-const ffmpegProbeCacheTTL, statusFastCacheTTL = 30 * time.Second, 2 * time.Second
+const ffmpegProbeCacheTTL, statusFastCacheTTL, displayCacheTTL, engineFrameCacheTTL = 30 * time.Second, 2 * time.Second, 2 * time.Second, 80 * time.Millisecond
+
+type engineFrameKey struct {
+	windowID string
+	maxDim   int
+	quality  int
+}
+
+type engineFrameEntry struct {
+	frame     *FrameResult
+	fetchedAt time.Time
+}
+
+type engineFrameCall struct {
+	done  chan struct{}
+	frame *FrameResult
+	err   error
+}
 
 var ffmpegProbeMu sync.Mutex
 var ffmpegProbeExpires time.Time
@@ -219,6 +236,14 @@ type Engine struct {
 	streamInputDisabled atomic.Bool
 	displayMetricsFn    func(context.Context) DisplayMetrics
 	listDisplaysFn      func(context.Context) []DisplayInfo
+	displayCacheMu      sync.RWMutex
+	cachedDisplays      []DisplayInfo
+	displaysCachedAt    time.Time
+	displaysCacheEnvKey string
+	frameCacheMu        sync.Mutex
+	frameCache          map[engineFrameKey]engineFrameEntry
+	frameInflight       map[engineFrameKey]*engineFrameCall
+	captureFrameFn      func(ctx context.Context, env []string, windowID string, maxDim, quality int) (*FrameResult, error)
 	activeDisplayMu     sync.RWMutex
 	activeDisplayID     string
 	profileBoundsMu     sync.RWMutex
@@ -263,6 +288,22 @@ func (e *Engine) invalidateStatusCache() {
 	e.statusMu.Lock()
 	e.cachedStatus, e.statusCachedAt, e.statusCacheKey = nil, time.Time{}, ""
 	e.statusMu.Unlock()
+}
+func (e *Engine) invalidateDisplayCache() {
+	if e == nil {
+		return
+	}
+	e.displayCacheMu.Lock()
+	e.cachedDisplays, e.displaysCachedAt, e.displaysCacheEnvKey = nil, time.Time{}, ""
+	e.displayCacheMu.Unlock()
+}
+func (e *Engine) invalidateFrameCache() {
+	if e == nil {
+		return
+	}
+	e.frameCacheMu.Lock()
+	clear(e.frameCache)
+	e.frameCacheMu.Unlock()
 }
 func (e *Engine) recordScreenRecording(state string) {
 	if state == "" {
@@ -369,16 +410,21 @@ func (e *Engine) wakeMacDisplay(wait bool) bool {
 	if !shouldRun {
 		return false
 	}
+	if !wait {
+		go func() {
+			cmd := exec.Command("/usr/bin/caffeinate", "-u", "-t", "5")
+			_ = cmd.Run()
+		}()
+		return true
+	}
 	cmd := exec.Command("/usr/bin/caffeinate", "-u", "-t", "5")
 	if err := cmd.Start(); err != nil {
 		return false
 	}
 	go func() { _ = cmd.Wait() }()
-	if wait {
-		deadline := time.Now().Add(450 * time.Millisecond)
-		for macDisplayIsAsleep() && time.Now().Before(deadline) {
-			time.Sleep(20 * time.Millisecond)
-		}
+	deadline := time.Now().Add(450 * time.Millisecond)
+	for macDisplayIsAsleep() && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
 	}
 	return true
 }
@@ -394,6 +440,8 @@ func (e *Engine) Close() {
 		pcancel()
 	}
 	e.invalidateStatusCache()
+	e.invalidateDisplayCache()
+	e.invalidateFrameCache()
 	e.hubMu.Lock()
 	sh := e.streamHub
 	e.streamHub = nil
@@ -512,6 +560,8 @@ func (e *Engine) Power(ctx context.Context, action string) (*HostStatus, error) 
 		return nil, err
 	}
 	e.invalidateStatusCache()
+	e.invalidateDisplayCache()
+	e.invalidateFrameCache()
 	return e.Status(ctx)
 }
 func (e *Engine) Setup(ctx context.Context) (*SetupResult, error) {
@@ -670,6 +720,7 @@ func (e *Engine) Focus(ctx context.Context, app, windowID string) error {
 	if err := e.prepareActive(ctx); err != nil {
 		return err
 	}
+	e.invalidateFrameCache()
 	return focusFallbackWindow(ctx, e.Env(), app, windowID)
 }
 func (e *Engine) Frame(ctx context.Context, windowID string, maxDim, quality int) (*FrameResult, error) {
@@ -681,7 +732,58 @@ func (e *Engine) Frame(ctx context.Context, windowID string, maxDim, quality int
 	}
 	zzSet(maxDim <= 0, &maxDim, 1440)
 	zzSet(quality <= 0, &quality, 75)
+	key := engineFrameKey{windowID: windowID, maxDim: maxDim, quality: quality}
+	if e != nil {
+		now := time.Now()
+		e.frameCacheMu.Lock()
+		if ent, ok := e.frameCache[key]; ok && ent.frame != nil && now.Sub(ent.fetchedAt) < engineFrameCacheTTL {
+			fr := ent.frame
+			e.frameCacheMu.Unlock()
+			return fr, nil
+		}
+		if call, ok := e.frameInflight[key]; ok {
+			e.frameCacheMu.Unlock()
+			select {
+			case <-call.done:
+				return call.frame, call.err
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		call := &engineFrameCall{done: make(chan struct{})}
+		if e.frameInflight == nil {
+			e.frameInflight = make(map[engineFrameKey]*engineFrameCall, 4)
+		}
+		e.frameInflight[key] = call
+		e.frameCacheMu.Unlock()
+
+		fr, err := e.captureFrameUncached(ctx, windowID, maxDim, quality)
+
+		e.frameCacheMu.Lock()
+		if e.frameInflight[key] == call {
+			delete(e.frameInflight, key)
+		}
+		if err == nil && fr != nil {
+			if e.frameCache == nil {
+				e.frameCache = make(map[engineFrameKey]engineFrameEntry, 4)
+			}
+			if len(e.frameCache) >= 16 {
+				clear(e.frameCache)
+			}
+			e.frameCache[key] = engineFrameEntry{frame: fr, fetchedAt: time.Now()}
+		}
+		call.frame, call.err = fr, err
+		close(call.done)
+		e.frameCacheMu.Unlock()
+		return fr, err
+	}
+	return e.captureFrameUncached(ctx, windowID, maxDim, quality)
+}
+func (e *Engine) captureFrameUncached(ctx context.Context, windowID string, maxDim, quality int) (*FrameResult, error) {
 	e.wakeMacDisplay(false)
+	if e != nil && e.captureFrameFn != nil {
+		return e.captureFrameFn(ctx, e.Env(), windowID, maxDim, quality)
+	}
 	if e.host.Available() {
 		params := map[string]any{"maxDim": maxDim, "quality": quality}
 		if windowID != "" {
@@ -751,16 +853,47 @@ func (e *Engine) DisplayMetrics(ctx context.Context) DisplayMetrics {
 	b := fallbackBounds(ctx)
 	return DisplayMetrics{LogicalX: b.X, LogicalY: b.Y, LogicalWidth: b.Width, LogicalHeight: b.Height, PixelWidth: int(math.Round(b.Width)), PixelHeight: int(math.Round(b.Height))}
 }
+func displayEnvCacheKey(env []string) string {
+	if len(env) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "DISPLAY=") || strings.HasPrefix(kv, "PEBBLE_VIRTUAL_DISPLAY_ID=") {
+			if b.Len() > 0 {
+				b.WriteByte('\x00')
+			}
+			b.WriteString(kv)
+		}
+	}
+	return b.String()
+}
+func (e *Engine) listDisplaysRaw(ctx context.Context) []DisplayInfo {
+	if e.listDisplaysFn != nil {
+		return e.listDisplaysFn(ctx)
+	}
+	env := e.Env()
+	envKey := displayEnvCacheKey(env)
+	e.displayCacheMu.RLock()
+	if !e.displaysCachedAt.IsZero() && e.displaysCacheEnvKey == envKey && time.Since(e.displaysCachedAt) < displayCacheTTL {
+		cached := e.cachedDisplays
+		e.displayCacheMu.RUnlock()
+		return cached
+	}
+	e.displayCacheMu.RUnlock()
+	raw := listDisplaysWithEnv(ctx, env)
+	e.displayCacheMu.Lock()
+	e.cachedDisplays = raw
+	e.displaysCachedAt = time.Now()
+	e.displaysCacheEnvKey = envKey
+	e.displayCacheMu.Unlock()
+	return raw
+}
 func (e *Engine) ListDisplays(ctx context.Context) []DisplayInfo {
 	if e == nil {
 		return nil
 	}
-	var raw []DisplayInfo
-	if e.listDisplaysFn != nil {
-		raw = e.listDisplaysFn(ctx)
-	} else {
-		raw = listDisplaysWithEnv(ctx, e.Env())
-	}
+	raw := e.listDisplaysRaw(ctx)
 	if len(raw) == 0 {
 		return nil
 	}
@@ -837,6 +970,8 @@ func (e *Engine) SwitchDisplay(ctx context.Context, displayID string) (DisplayMe
 	e.activeDisplayMu.Unlock()
 	if changed {
 		e.invalidateStatusCache()
+		e.invalidateDisplayCache()
+		e.invalidateFrameCache()
 		e.RestartStreams()
 	}
 	return e.DisplayMetrics(ctx), nil
@@ -901,6 +1036,8 @@ func (e *Engine) ResizeDisplay(ctx context.Context, width, height int, scale flo
 				return e.DisplayMetrics(ctx), false, err
 			}
 			e.invalidateStatusCache()
+			e.invalidateDisplayCache()
+			e.invalidateFrameCache()
 			e.RestartStreams()
 			return e.DisplayMetrics(ctx), true, nil
 		}
@@ -1044,6 +1181,7 @@ func (e *Engine) SendInput(ctx context.Context, ev UnifiedInput) error {
 		return err
 	}
 	e.NotifyInputActivity()
+	e.invalidateFrameCache()
 	if ev = resolveInputCoordinates(ctx, ev, e.DisplayMetrics); e.host != nil && e.host.Available() {
 		if events, ok := toBotHostEvents(ev); ok {
 			if ev.App != "" && strings.ToLower(ev.Kind) != "move" {

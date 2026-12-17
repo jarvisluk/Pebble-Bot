@@ -215,7 +215,7 @@ func (m *Manager) Create(opts CreateOptions) (*Session, error) {
 		}
 	}
 	sess := &Session{
-		id: id, botID: botID, taskID: strings.TrimSpace(opts.TaskID), title: title, target: target, targetName: targetName, cwd: cwd, shell: shellPath, status: StatusRunning, cols: cols, rows: rows, createdAt: now, lastActivityAt: now, backend: backend, subs: make(map[uint64]chan []byte), doneCh: make(chan struct{}),
+		id: id, botID: botID, taskID: strings.TrimSpace(opts.TaskID), title: title, target: target, targetName: targetName, cwd: cwd, shell: shellPath, status: StatusRunning, cols: cols, rows: rows, createdAt: now, lastActivityAt: now, backend: backend, replay: newByteRing(defaultReplayCapBytes), transcript: newByteRing(defaultTranscriptCapBytes), subs: make(map[uint64]chan []byte), doneCh: make(chan struct{}),
 		onExit: func(s *Session) {
 			info := s.Info()
 			m.emit("terminal_updated", info.BotID, info)
@@ -400,6 +400,121 @@ func (m *Manager) CommitDeltas(cursors map[string]int64) {
 	}
 }
 
+type byteRing struct {
+	buf   []byte
+	cap   int
+	head  int
+	count int
+}
+
+func newByteRing(capacity int) byteRing {
+	return byteRing{cap: capacity}
+}
+
+func (r *byteRing) len() int { return r.count }
+
+func (r *byteRing) clear() {
+	r.buf = nil
+	r.head = 0
+	r.count = 0
+}
+
+func (r *byteRing) write(p []byte) int {
+	if len(p) == 0 || r.cap <= 0 {
+		return 0
+	}
+	if len(p) >= r.cap {
+		dropped := r.count + len(p) - r.cap
+		if len(r.buf) < r.cap {
+			r.buf = make([]byte, r.cap)
+		}
+		copy(r.buf, p[len(p)-r.cap:])
+		r.head = 0
+		r.count = r.cap
+		return dropped
+	}
+	if r.head == 0 && r.count+len(p) <= r.cap {
+		if len(r.buf) == r.cap {
+			copy(r.buf[r.count:], p)
+			r.count += len(p)
+			return 0
+		}
+		r.buf = append(r.buf[:r.count], p...)
+		r.count = len(r.buf)
+		return 0
+	}
+	if len(r.buf) < r.cap {
+		ring := make([]byte, r.cap)
+		copy(ring, r.buf[:r.count])
+		r.buf = ring
+		r.head = 0
+	}
+	writePos := r.head + r.count
+	if writePos >= r.cap {
+		writePos -= r.cap
+	}
+	first := min(len(p), r.cap-writePos)
+	copy(r.buf[writePos:], p[:first])
+	if first < len(p) {
+		copy(r.buf[0:], p[first:])
+	}
+	if total := r.count + len(p); total > r.cap {
+		dropped := total - r.cap
+		r.head += dropped
+		if r.head >= r.cap {
+			r.head -= r.cap
+		}
+		r.count = r.cap
+		return dropped
+	}
+	r.count += len(p)
+	return 0
+}
+
+func (r *byteRing) snapshot() []byte {
+	if r.count == 0 {
+		return nil
+	}
+	out := make([]byte, r.count)
+	if r.head == 0 {
+		copy(out, r.buf[:r.count])
+		return out
+	}
+	first := min(r.count, r.cap-r.head)
+	copy(out, r.buf[r.head:r.head+first])
+	if first < r.count {
+		copy(out[first:], r.buf[:r.count-first])
+	}
+	return out
+}
+
+func (r *byteRing) sliceString(startOffset int64) string {
+	if startOffset < 0 {
+		startOffset = 0
+	}
+	if startOffset >= int64(r.count) {
+		return ""
+	}
+	n := r.count - int(startOffset)
+	if r.head == 0 {
+		off := int(startOffset)
+		return string(r.buf[off : off+n])
+	}
+	pos := r.head + int(startOffset)
+	if pos >= r.cap {
+		pos -= r.cap
+	}
+	first := min(n, r.cap-pos)
+	if first == n {
+		return string(r.buf[pos : pos+n])
+	}
+	var b strings.Builder
+	b.Grow(n)
+	b.Write(r.buf[pos : pos+first])
+	b.Write(r.buf[:n-first])
+	return b.String()
+}
+
 type Session struct {
 	id, botID, taskID, target, targetName, cwd, shell string
 	createdAt                                         time.Time
@@ -410,7 +525,7 @@ type Session struct {
 	cols, rows                                        uint16
 	lastActivityAt                                    time.Time
 	closed                                            bool
-	replay, transcript                                []byte
+	replay, transcript                                byteRing
 	transcriptBase, transcriptEnd, lastSyncedSeq      int64
 	subs                                              map[uint64]chan []byte
 	nextSubID                                         uint64
@@ -488,13 +603,13 @@ func (s *Session) Resize(cols, rows uint16) error {
 }
 func (s *Session) ClearDisplay() {
 	s.mu.Lock()
-	s.replay = nil
+	s.replay.clear()
 	s.mu.Unlock()
 }
 func (s *Session) Subscribe() ([]byte, <-chan []byte, <-chan struct{}, func()) {
 	ch := make(chan []byte, 128)
 	s.mu.Lock()
-	replay := append([]byte(nil), s.replay...)
+	replay := s.replay.snapshot()
 	var id uint64
 	if !s.closed {
 		s.nextSubID++
@@ -521,7 +636,7 @@ func (s *Session) ReadOutput(tailLines, maxBytes int) (string, int64, bool) {
 	zzSet(tailLines <= 0, &tailLines, 120)
 	zzSet(maxBytes <= 0, &maxBytes, 16*1024)
 	s.mu.Lock()
-	raw, seq := string(s.transcript), s.transcriptEnd
+	raw, seq := s.transcript.sliceString(0), s.transcriptEnd
 	s.mu.Unlock()
 	cleaned := CleanForBot(raw)
 	trimmed, truncated := TailLinesAndBytes(cleaned, tailLines, maxBytes)
@@ -536,8 +651,9 @@ func (s *Session) peekUnreadDelta(maxLines, maxBytes int) (string, int64, bool) 
 	}
 	startOffset := s.lastSyncedSeq - s.transcriptBase
 	startOffset = max(startOffset, 0)
-	zzSet(startOffset > int64(len(s.transcript)), &startOffset, int64(len(s.transcript)))
-	raw, seq := string(s.transcript[startOffset:]), s.transcriptEnd
+	tLen := int64(s.transcript.len())
+	zzSet(startOffset > tLen, &startOffset, tLen)
+	raw, seq := s.transcript.sliceString(startOffset), s.transcriptEnd
 	s.mu.Unlock()
 	cleaned := CleanForBot(raw)
 	if cleaned == "" {
@@ -571,13 +687,11 @@ func (s *Session) ConsumeHandback(selection string, maxLines, maxBytes int) (str
 	return tail, countLines(tail), tailTrunc
 }
 func (s *Session) readLoop(b Backend) {
-	buf := make([]byte, 8192)
+	buf := make([]byte, 32*1024)
 	for {
 		n, err := b.Read(buf)
 		if n > 0 {
-			chunk := make([]byte, n)
-			copy(chunk, buf[:n])
-			s.appendOutput(chunk)
+			s.appendOutput(buf[:n])
 		}
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
@@ -587,42 +701,30 @@ func (s *Session) readLoop(b Backend) {
 		}
 	}
 }
-func appendCappedBytes(dst, chunk []byte, capBytes int) ([]byte, int) {
-	if len(chunk) >= capBytes {
-		dropped := len(dst) + len(chunk) - capBytes
-		if cap(dst) < capBytes {
-			dst = make([]byte, capBytes)
-		} else {
-			dst = dst[:capBytes]
-		}
-		copy(dst, chunk[len(chunk)-capBytes:])
-		return dst, dropped
-	}
-	if total := len(dst) + len(chunk); total > capBytes {
-		excess := total - capBytes
-		keep := len(dst) - excess
-		copy(dst, dst[excess:])
-		dst = dst[:keep]
-		dst = append(dst, chunk...)
-		return dst, excess
-	}
-	return append(dst, chunk...), 0
-}
-func (s *Session) appendOutput(chunk []byte) {
+func (s *Session) appendOutput(data []byte) {
 	now := time.Now().UTC()
 	s.mu.Lock()
+	if s.replay.cap == 0 {
+		s.replay.cap = defaultReplayCapBytes
+	}
+	if s.transcript.cap == 0 {
+		s.transcript.cap = defaultTranscriptCapBytes
+	}
 	s.lastActivityAt = now
-	s.replay, _ = appendCappedBytes(s.replay, chunk, defaultReplayCapBytes)
-	var excess int
-	s.transcript, excess = appendCappedBytes(s.transcript, chunk, defaultTranscriptCapBytes)
-	s.transcriptEnd += int64(len(chunk))
+	s.replay.write(data)
+	excess := s.transcript.write(data)
+	s.transcriptEnd += int64(len(data))
 	if excess > 0 {
 		s.transcriptBase += int64(excess)
 	}
-	for _, ch := range s.subs {
-		select {
-		case ch <- chunk:
-		default:
+	if len(s.subs) > 0 {
+		chunk := make([]byte, len(data))
+		copy(chunk, data)
+		for _, ch := range s.subs {
+			select {
+			case ch <- chunk:
+			default:
+			}
 		}
 	}
 	s.mu.Unlock()

@@ -6,40 +6,166 @@ import (
 	"unicode/utf8"
 )
 
-var oscSeqRe, dcsSeqRe, csiSeqRe, escSingleRe, bearerTokenRe, envSecretRe, privateKeyRe, blankMultiLine = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`), regexp.MustCompile(`\x1b[PX^_][^\x1b]*\x1b\\`), regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`), regexp.MustCompile(`\x1b[@-Z\\-_]|\x1b[()#][0-9A-Za-z]`), regexp.MustCompile(`(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{12,}`), regexp.MustCompile(`(?i)\b((?:pebble_api_token|api_key|api_token|access_token|secret_key|password|passwd)\s*=\s*)([^\s'"]{6,})`), regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`), regexp.MustCompile(`\n{3,}`)
+var (
+	bearerTokenRe = regexp.MustCompile(`(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{12,}`)
+	envSecretRe   = regexp.MustCompile(`(?i)\b((?:pebble_api_token|api_key|api_token|access_token|secret_key|password|passwd)\s*=\s*)([^\s'"]{6,})`)
+	privateKeyRe  = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+)
+
+// stripANSISequences removes OSC, DCS/SOS/PM/APC, CSI, and single-byte ESC
+// sequences in a single linear pass without regex overhead.
+func stripANSISequences(raw string) string {
+	escIdx := strings.IndexByte(raw, 0x1b)
+	if escIdx < 0 {
+		return raw
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	n := len(raw)
+	segStart := 0
+	for i := escIdx; i < n; {
+		if raw[i] != 0x1b {
+			next := strings.IndexByte(raw[i:], 0x1b)
+			if next < 0 {
+				break
+			}
+			i += next
+		}
+		if i+1 >= n {
+			break
+		}
+		nextByte := raw[i+1]
+		end := -1
+		switch nextByte {
+		case ']': // OSC: \x1b\][^\x07\x1b]*(?:\x07|\x1b\\)
+			j := i + 2
+			for j < n && raw[j] != 0x07 && raw[j] != 0x1b {
+				j++
+			}
+			if j < n {
+				if raw[j] == 0x07 {
+					end = j + 1
+				} else if raw[j] == 0x1b && j+1 < n && raw[j+1] == '\\' {
+					end = j + 2
+				}
+			}
+		case 'P', 'X', '^', '_': // DCS/SOS/PM/APC: \x1b[PX^_][^\x1b]*\x1b\\
+			j := i + 2
+			for j < n && raw[j] != 0x1b {
+				j++
+			}
+			if j+1 < n && raw[j] == 0x1b && raw[j+1] == '\\' {
+				end = j + 2
+			}
+		case '[': // CSI: \x1b\[[0-9;?]*[ -/]*[@-~]
+			j := i + 2
+			for j < n && ((raw[j] >= '0' && raw[j] <= '9') || raw[j] == ';' || raw[j] == '?') {
+				j++
+			}
+			for j < n && raw[j] >= ' ' && raw[j] <= '/' {
+				j++
+			}
+			if j < n && raw[j] >= '@' && raw[j] <= '~' {
+				end = j + 1
+			}
+		case '(', ')', '#': // Charset/DEC double-byte: \x1b[()#][0-9A-Za-z]
+			if i+2 < n {
+				c := raw[i+2]
+				if (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') {
+					end = i + 3
+				}
+			}
+		default: // Single ESC: \x1b[@-Z\\-_]
+			if (nextByte >= '@' && nextByte <= 'Z') || nextByte == '\\' || nextByte == '-' || nextByte == '_' {
+				end = i + 2
+			}
+		}
+		if end > i {
+			if i > segStart {
+				b.WriteString(raw[segStart:i])
+			}
+			i = end
+			segStart = end
+		} else {
+			i++
+		}
+	}
+	if segStart < n {
+		b.WriteString(raw[segStart:])
+	}
+	return b.String()
+}
 
 func StripANSI(raw string) string {
 	if raw == "" {
 		return ""
 	}
-	s := oscSeqRe.ReplaceAllString(raw, "")
-	s = dcsSeqRe.ReplaceAllString(s, "")
-	s = csiSeqRe.ReplaceAllString(s, "")
-	s = escSingleRe.ReplaceAllString(s, "")
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	lines := strings.Split(s, "\n")
-	out := make([]string, 0, len(lines))
-	for _, line := range lines {
-		if strings.ContainsRune(line, '\r') {
-			parts, kept := strings.Split(line, "\r"), ""
-			for i := len(parts) - 1; i >= 0; i-- {
-				if parts[i] != "" {
-					kept = parts[i]
+	s := stripANSISequences(raw)
+	var out strings.Builder
+	out.Grow(len(s))
+
+	wroteAny := false
+	pendingNewlines := 0
+	pos := 0
+	n := len(s)
+	for pos <= n {
+		nl := strings.IndexByte(s[pos:], '\n')
+		var line string
+		if nl < 0 {
+			line = s[pos:]
+			pos = n + 1
+		} else {
+			line = s[pos : pos+nl]
+			pos += nl + 1
+		}
+		// Strip trailing \r from CRLF.
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
+		// Resolve carriage-return overwrites without allocating a slice.
+		if strings.IndexByte(line, '\r') >= 0 {
+			kept := ""
+			end := len(line)
+			for end > 0 {
+				cr := strings.LastIndexByte(line[:end], '\r')
+				seg := line[cr+1 : end]
+				if seg != "" {
+					kept = seg
 					break
 				}
+				if cr < 0 {
+					break
+				}
+				end = cr
 			}
 			line = kept
 		}
 		line = applyBackspaces(line)
 		line = stripControlChars(line)
-		out = append(out, strings.TrimRight(line, " \t"))
+		line = strings.TrimRight(line, " \t")
+
+		if line == "" {
+			if wroteAny {
+				pendingNewlines++
+			}
+			continue
+		}
+		if wroteAny {
+			if pendingNewlines >= 1 {
+				out.WriteString("\n\n")
+			} else {
+				out.WriteByte('\n')
+			}
+		}
+		pendingNewlines = 0
+		out.WriteString(line)
+		wroteAny = true
 	}
-	joined := strings.Join(out, "\n")
-	joined = blankMultiLine.ReplaceAllString(joined, "\n\n")
-	return strings.Trim(joined, "\n")
+	return out.String()
 }
+
 func applyBackspaces(line string) string {
-	if !strings.ContainsRune(line, '\b') && !strings.ContainsRune(line, 0x7f) {
+	if strings.IndexByte(line, '\b') < 0 && strings.IndexByte(line, 0x7f) < 0 {
 		return line
 	}
 	runes := make([]rune, 0, len(line))
@@ -52,33 +178,95 @@ func applyBackspaces(line string) string {
 	}
 	return string(runes)
 }
+
 func stripControlChars(line string) string {
+	hasCtrl := false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if c < 0x20 && c != '\t' {
+			hasCtrl = true
+			break
+		}
+	}
+	if !hasCtrl {
+		return line
+	}
 	var b strings.Builder
 	b.Grow(len(line))
 	for _, r := range line {
-		zzIf(r == '\t' || r >= 0x20, func() { b.WriteRune(r) })
+		if r == '\t' || r >= 0x20 {
+			b.WriteRune(r)
+		}
 	}
 	return b.String()
 }
+
+func containsASCIIFold(s, lowerNeedle string) bool {
+	nLen := len(lowerNeedle)
+	if nLen == 0 || len(s) < nLen {
+		return false
+	}
+	firstLo := lowerNeedle[0]
+	firstHi := firstLo - ('a' - 'A')
+	limit := len(s) - nLen
+	for i := 0; i <= limit; i++ {
+		c := s[i]
+		if c != firstLo && c != firstHi {
+			continue
+		}
+		match := true
+		for j := 1; j < nLen; j++ {
+			b := s[i+j]
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if b != lowerNeedle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
 func RedactSecrets(text string) string {
 	if text == "" {
 		return ""
 	}
-	s := privateKeyRe.ReplaceAllString(text, "[REDACTED PRIVATE KEY]")
-	s = bearerTokenRe.ReplaceAllString(s, "${1}[REDACTED]")
-	s = envSecretRe.ReplaceAllString(s, "${1}[REDACTED]")
+	s := text
+	if strings.Contains(s, "-----BEGIN ") {
+		s = privateKeyRe.ReplaceAllString(s, "[REDACTED PRIVATE KEY]")
+	}
+	if containsASCIIFold(s, "bearer") {
+		s = bearerTokenRe.ReplaceAllString(s, "${1}[REDACTED]")
+	}
+	if strings.IndexByte(s, '=') >= 0 {
+		s = envSecretRe.ReplaceAllString(s, "${1}[REDACTED]")
+	}
 	return s
 }
+
 func CleanForBot(raw string) string { return RedactSecrets(StripANSI(raw)) }
+
 func TailLinesAndBytes(text string, maxLines, maxBytes int) (string, bool) {
 	if text == "" {
 		return "", false
 	}
 	truncated, res := false, text
 	if maxLines > 0 {
-		if lines := strings.Split(res, "\n"); len(lines) > maxLines {
-			lines = lines[len(lines)-maxLines:]
-			res, truncated = strings.Join(lines, "\n"), true
+		nlCount := 0
+		for i := len(res) - 1; i >= 0; i-- {
+			if res[i] == '\n' {
+				nlCount++
+				if nlCount == maxLines {
+					res = res[i+1:]
+					truncated = true
+					break
+				}
+			}
 		}
 	}
 	if maxBytes > 0 && len(res) > maxBytes {

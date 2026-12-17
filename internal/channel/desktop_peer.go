@@ -75,13 +75,29 @@ func (s *HTTPServer) configuredPeerHosts() []config.SyncPeerConfig {
 }
 func (s *HTTPServer) findPeerHost(hostID string) (config.SyncPeerConfig, bool) {
 	want := strings.TrimSpace(hostID)
-	if want == "" {
+	if want == "" || s.hub == nil {
 		return config.SyncPeerConfig{}, false
 	}
-	for _, p := range s.configuredPeerHosts() {
-		if p.ID == want || strings.EqualFold(p.ID, want) {
+	_, peers, peerURL, peerToken := s.hub.ClusterSyncSnapshot()
+	hasAny := false
+	for _, p := range peers {
+		u := strings.TrimRight(strings.TrimSpace(p.URL), "/")
+		if u == "" {
+			continue
+		}
+		hasAny = true
+		id := strings.TrimSpace(p.ID)
+		zzIf(id == "", func() { id = strings.TrimSpace(p.Label) })
+		id = cmp.Or(id, u)
+		if id == want || strings.EqualFold(id, want) {
+			p.ID, p.URL = id, u
+			zzIf(p.Priority <= 0, func() { p.Priority = 20 })
 			return p, true
 		}
+	}
+	if !hasAny && strings.TrimSpace(peerURL) != "" && strings.EqualFold("peer", want) {
+		u := strings.TrimRight(strings.TrimSpace(peerURL), "/")
+		return config.SyncPeerConfig{ID: "peer", Label: "Peer Host", URL: u, Token: peerToken, Priority: 20}, true
 	}
 	return config.SyncPeerConfig{}, false
 }
@@ -106,6 +122,7 @@ type peerTunnelEntry struct {
 	key, baseURL        string
 	meshPeerID          mesh.PeerID
 	transport           peerHTTPTransport
+	rt                  *peerRoundTripper
 	closeFn             func() error
 	active              int
 	lastUsed            time.Time
@@ -403,15 +420,22 @@ func (p *peerTunnelPool) acquire(ctx context.Context, peer config.SyncPeerConfig
 			p.mu.Unlock()
 			return nil, "", errors.New("peer tunnel pool is closed")
 		}
-		expired := p.collectExpiredLocked()
+		var expiredEntry *peerTunnelEntry
+		now := p.now()
 		if e := p.entries[key]; e != nil && !e.evicted {
-			e.active++
-			e.lastUsed = p.now()
-			p.mu.Unlock()
-			for _, ex := range expired {
-				ex.closeNow()
+			if e.active == 0 && !e.lastUsed.IsZero() && now.Sub(e.lastUsed) >= p.idleTTL {
+				delete(p.entries, key)
+				e.evicted = true
+				if !e.closed {
+					e.closed = true
+					expiredEntry = e
+				}
+			} else {
+				e.active++
+				e.lastUsed = now
+				p.mu.Unlock()
+				return e, token, nil
 			}
-			return e, token, nil
 		}
 		call, leader := p.inflight[key], false
 		var dialCtx context.Context
@@ -422,8 +446,8 @@ func (p *peerTunnelPool) acquire(ctx context.Context, peer config.SyncPeerConfig
 			p.inflight[key], leader = call, true
 		}
 		p.mu.Unlock()
-		for _, ex := range expired {
-			ex.closeNow()
+		if expiredEntry != nil {
+			expiredEntry.closeNow()
 		}
 		if leader {
 			go func() {
@@ -442,6 +466,7 @@ func (p *peerTunnelPool) acquire(ctx context.Context, peer config.SyncPeerConfig
 					closeAfterUnlock = entry
 					call.err = errors.New("peer tunnel pool dial invalidated")
 				} else {
+					entry.rt = &peerRoundTripper{pool: p, entry: entry}
 					entry.lastUsed = p.now()
 					p.entries[key] = entry
 					p.ensureSweepTimerLocked()
@@ -560,6 +585,8 @@ func (p *peerTunnelPool) len() int {
 	return len(p.entries)
 }
 
+var currentProtocolHeaderVal = strconv.Itoa(protocol.CurrentProtocol)
+
 type peerRoundTripper struct {
 	pool  *peerTunnelPool
 	entry *peerTunnelEntry
@@ -568,7 +595,7 @@ type peerRoundTripper struct {
 func (rt *peerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req != nil && (req.Header.Get(protocol.HeaderProtocol) == "" || req.Header.Get(protocol.HeaderVersion) == "") {
 		clone := req.Clone(req.Context())
-		zzIf(clone.Header.Get(protocol.HeaderProtocol) == "", func() { clone.Header.Set(protocol.HeaderProtocol, strconv.Itoa(protocol.CurrentProtocol)) })
+		zzIf(clone.Header.Get(protocol.HeaderProtocol) == "", func() { clone.Header.Set(protocol.HeaderProtocol, currentProtocolHeaderVal) })
 		zzIf(clone.Header.Get(protocol.HeaderVersion) == "", func() { clone.Header.Set(protocol.HeaderVersion, protocol.AppVersion) })
 		req = clone
 	}
@@ -579,10 +606,16 @@ func (rt *peerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 	return resp, err
 }
 
-var serverPeerPoolsMu sync.Mutex
+var serverPeerPoolsMu sync.RWMutex
 var serverPeerPools = make(map[*HTTPServer]*peerTunnelPool)
 
 func (s *HTTPServer) peerPool() *peerTunnelPool {
+	serverPeerPoolsMu.RLock()
+	if p := serverPeerPools[s]; p != nil {
+		serverPeerPoolsMu.RUnlock()
+		return p
+	}
+	serverPeerPoolsMu.RUnlock()
 	serverPeerPoolsMu.Lock()
 	if p := serverPeerPools[s]; p != nil {
 		serverPeerPoolsMu.Unlock()
@@ -647,7 +680,11 @@ func (s *HTTPServer) dialPeerHTTP(ctx context.Context, peer config.SyncPeerConfi
 	if err != nil {
 		return nil, "", "", func() {}, err
 	}
-	cli := &http.Client{Timeout: timeout, Transport: &peerRoundTripper{pool: pool, entry: entry}}
+	rt := entry.rt
+	if rt == nil {
+		rt = &peerRoundTripper{pool: pool, entry: entry}
+	}
+	cli := &http.Client{Timeout: timeout, Transport: rt}
 	var releaseOnce sync.Once
 	cleanup := func() { releaseOnce.Do(func() { pool.release(entry) }) }
 	return cli, entry.baseURL, peerToken, cleanup, nil
@@ -1020,6 +1057,16 @@ func (e *peerHTTPError) Error() string {
 	}
 	return fmt.Sprintf("peer desktop request failed (http %d)", e.Status)
 }
+const maxPooledPeerJSONBufCap = 2 << 20
+
+var peerJSONBodyBufPool = sync.Pool{
+	New: func() any {
+		b := new(bytes.Buffer)
+		b.Grow(16 * 1024)
+		return b
+	},
+}
+
 func (s *HTTPServer) callPeerDesktopJSON(ctx context.Context, hostID, method, endpointPath string, body, out any) error {
 	peer, ok := s.findPeerHost(hostID)
 	if !ok {
@@ -1042,6 +1089,8 @@ func (s *HTTPServer) callPeerDesktopJSON(ctx context.Context, hostID, method, en
 	if err != nil {
 		return err
 	}
+	req.Header.Set(protocol.HeaderProtocol, currentProtocolHeaderVal)
+	req.Header.Set(protocol.HeaderVersion, protocol.AppVersion)
 	zzIf(body != nil, func() { req.Header.Set("Content-Type", "application/json") })
 	zzIf(tok != "", func() { req.Header.Set("Authorization", "Bearer "+tok) })
 	resp, err := cli.Do(req)
@@ -1049,7 +1098,19 @@ func (s *HTTPServer) callPeerDesktopJSON(ctx context.Context, hostID, method, en
 		return err
 	}
 	defer resp.Body.Close()
-	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	buf := peerJSONBodyBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	if resp.ContentLength > 0 && resp.ContentLength <= 8<<20 {
+		buf.Grow(int(resp.ContentLength))
+	}
+	_, rerr := io.Copy(buf, io.LimitReader(resp.Body, 8<<20))
+	raw := buf.Bytes()
+	defer func() {
+		if buf.Cap() <= maxPooledPeerJSONBufCap {
+			buf.Reset()
+			peerJSONBodyBufPool.Put(buf)
+		}
+	}()
 	if rerr != nil {
 		return rerr
 	}
@@ -1405,7 +1466,26 @@ func (s *HTTPServer) handlePeerDesktopFrame(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	fr, err := eng.Frame(ctx, winID, maxDim, quality)
+	target := "local"
+	if slot != "" {
+		target = "virtual:" + slot
+	}
+	cacheKey := desktopFrameCacheKey{
+		target:   target,
+		windowID: winID,
+		maxDim:   maxDim,
+		quality:  quality,
+	}
+	frame, err := s.frameCache().getOrFetch(ctx, cacheKey, func(fctx context.Context) (*cachedDesktopFrame, error) {
+		fr, ferr := eng.Frame(fctx, winID, maxDim, quality)
+		if ferr != nil {
+			return nil, ferr
+		}
+		if fr == nil {
+			return newCachedDesktopFrameFromResult(desktop.FrameResult{}, time.Now().UnixNano()), nil
+		}
+		return newCachedDesktopFrameFromResult(*fr, time.Now().UnixNano()), nil
+	})
 	if err != nil {
 		status, payload := http.StatusBadRequest, map[string]any{"error": err.Error()}
 		if desktop.IsScreenRecordingDeniedError(err) {
@@ -1414,7 +1494,7 @@ func (s *HTTPServer) handlePeerDesktopFrame(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, status, payload)
 		return
 	}
-	writeJSON(w, http.StatusOK, fr)
+	writeDesktopFrameResponse(w, r, frame)
 }
 func (s *HTTPServer) handlePeerDesktopWindows(w http.ResponseWriter, r *http.Request) {
 	if !s.peerDesktopViewAllowed() {

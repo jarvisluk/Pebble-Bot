@@ -389,18 +389,24 @@ func (s *AnnexBSplitter) flushAU(emit func(H264Chunk) error) error {
 	s.auHasSlice = false
 	return emit(H264Chunk{Data: out, Key: key, AVCCData: avccOut, ParamSets: paramSets, PTSUs: uint64(time.Now().UnixMicro())})
 }
+var h264StartCode3 = []byte{0, 0, 1}
+
 func findStartCode(b []byte, from int) (idx int, length int) {
-	for i := from; i+2 < len(b); i++ {
-		if b[i] == 0 && b[i+1] == 0 {
-			if b[i+2] == 1 {
-				return i, 3
-			}
-			if i+3 < len(b) && b[i+2] == 0 && b[i+3] == 1 {
-				return i, 4
-			}
-		}
+	if from < 0 {
+		from = 0
 	}
-	return -1, 0
+	if from+2 >= len(b) {
+		return -1, 0
+	}
+	rel := bytes.Index(b[from:], h264StartCode3)
+	if rel < 0 {
+		return -1, 0
+	}
+	pos := from + rel
+	if pos > from && b[pos-1] == 0 {
+		return pos - 1, 4
+	}
+	return pos, 3
 }
 func AnnexBToAVCC(annexB []byte, isHEVC bool) (avcc []byte, paramSets [][]byte, hasIDR bool) {
 	if len(annexB) == 0 {
