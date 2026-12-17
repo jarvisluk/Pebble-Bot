@@ -164,18 +164,22 @@ func (m *SessionManager) OpenOrReuse(target, deviceName string, remotePort int, 
 		MaxIdleConns: 32, MaxIdleConnsPerHost: 16, IdleConnTimeout: 60 * time.Second,
 	}
 	upstreamHost := fmt.Sprintf("localhost:%d", remotePort)
+	upstreamOrigin := "http://" + upstreamHost
+	localPortStr := strconv.Itoa(localPort)
+	remotePortStr := strconv.Itoa(remotePort)
+	tokenBytes := []byte(sess.token)
 	rp := &httputil.ReverseProxy{
 		Transport: tr, FlushInterval: -1,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme, pr.Out.URL.Host, pr.Out.Host = "http", upstreamHost, upstreamHost
 			stripInternalCookies(pr.Out)
 			if orig := strings.TrimSpace(pr.In.Header.Get("Origin")); orig != "" {
-				if u, perr := url.Parse(orig); perr == nil && u.Port() == strconv.Itoa(localPort) {
-					pr.Out.Header.Set("Origin", "http://"+upstreamHost)
+				if u, perr := url.Parse(orig); perr == nil && u.Port() == localPortStr {
+					pr.Out.Header.Set("Origin", upstreamOrigin)
 				}
 			}
 			if ref := strings.TrimSpace(pr.In.Header.Get("Referer")); ref != "" {
-				if u, perr := url.Parse(ref); perr == nil && u.Port() == strconv.Itoa(localPort) {
+				if u, perr := url.Parse(ref); perr == nil && u.Port() == localPortStr {
 					u.Scheme, u.Host = "http", upstreamHost
 					pr.Out.Header.Set("Referer", u.String())
 				}
@@ -189,7 +193,7 @@ func (m *SessionManager) OpenOrReuse(target, deviceName string, remotePort int, 
 			if loc := strings.TrimSpace(resp.Header.Get("Location")); loc != "" {
 				if u, perr := url.Parse(loc); perr == nil {
 					h, p := strings.ToLower(u.Hostname()), u.Port()
-					if (h == "localhost" || h == "127.0.0.1" || h == "::1") && (p == strconv.Itoa(remotePort) || p == "") {
+					if (h == "localhost" || h == "127.0.0.1" || h == "::1") && (p == remotePortStr || p == "") {
 						rel := u.RequestURI()
 						if u.Fragment != "" {
 							rel += "#" + u.Fragment
@@ -206,23 +210,25 @@ func (m *SessionManager) OpenOrReuse(target, deviceName string, remotePort int, 
 	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sess.touch()
-		if ticket := strings.TrimSpace(r.URL.Query().Get(sessionTicketParam)); ticket != "" {
-			if subtle.ConstantTimeCompare([]byte(ticket), []byte(sess.token)) != 1 {
-				http.Error(w, "invalid session ticket", http.StatusForbidden)
+		if r.URL.RawQuery != "" && strings.Contains(r.URL.RawQuery, sessionTicketParam) {
+			if ticket := strings.TrimSpace(r.URL.Query().Get(sessionTicketParam)); ticket != "" {
+				if subtle.ConstantTimeCompare([]byte(ticket), tokenBytes) != 1 {
+					http.Error(w, "invalid session ticket", http.StatusForbidden)
+					return
+				}
+				http.SetCookie(w, &http.Cookie{Name: sessionCookieName, Value: sess.token, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode})
+				q := r.URL.Query()
+				q.Del(sessionTicketParam)
+				cleanURL := r.URL.Path
+				cleanURL = cmp.Or(cleanURL, "/")
+				if enc := q.Encode(); enc != "" {
+					cleanURL += "?" + enc
+				}
+				http.Redirect(w, r, cleanURL, http.StatusFound)
 				return
 			}
-			http.SetCookie(w, &http.Cookie{Name: sessionCookieName, Value: sess.token, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode})
-			q := r.URL.Query()
-			q.Del(sessionTicketParam)
-			cleanURL := r.URL.Path
-			cleanURL = cmp.Or(cleanURL, "/")
-			if enc := q.Encode(); enc != "" {
-				cleanURL += "?" + enc
-			}
-			http.Redirect(w, r, cleanURL, http.StatusFound)
-			return
 		}
-		if c, cerr := r.Cookie(sessionCookieName); cerr != nil || subtle.ConstantTimeCompare([]byte(c.Value), []byte(sess.token)) != 1 {
+		if c, cerr := r.Cookie(sessionCookieName); cerr != nil || subtle.ConstantTimeCompare([]byte(c.Value), tokenBytes) != 1 {
 			http.Error(w, "unauthorized intranet preview session", http.StatusForbidden)
 			return
 		}
@@ -288,26 +294,46 @@ func stripInternalCookies(r *http.Request) {
 	if len(rawCookies) == 0 {
 		return
 	}
-	var kept []string
+	hasInternal := false
 	for _, line := range rawCookies {
-		for _, part := range strings.Split(line, ";") {
+		if strings.Contains(line, sessionCookieName) || strings.Contains(line, hubAuthCookieName) {
+			hasInternal = true
+			break
+		}
+	}
+	if !hasInternal {
+		return
+	}
+	var b strings.Builder
+	for _, line := range rawCookies {
+		for rem := line; len(rem) > 0; {
+			var part string
+			if idx := strings.IndexByte(rem, ';'); idx >= 0 {
+				part, rem = rem[:idx], rem[idx+1:]
+			} else {
+				part, rem = rem, ""
+			}
 			trimmed := strings.TrimSpace(part)
 			if trimmed == "" {
 				continue
 			}
-			eq, name := strings.IndexByte(trimmed, '='), trimmed
-			if eq >= 0 {
+			name := trimmed
+			if eq := strings.IndexByte(trimmed, '='); eq >= 0 {
 				name = strings.TrimSpace(trimmed[:eq])
 			}
 			if name == sessionCookieName || name == hubAuthCookieName {
 				continue
 			}
-			kept = append(kept, trimmed)
+			if b.Len() > 0 {
+				b.WriteString("; ")
+			}
+			b.WriteString(trimmed)
 		}
 	}
-	r.Header.Del("Cookie")
-	if len(kept) > 0 {
-		r.Header.Set("Cookie", strings.Join(kept, "; "))
+	if b.Len() == 0 {
+		r.Header.Del("Cookie")
+	} else {
+		r.Header["Cookie"] = []string{b.String()}
 	}
 }
 func renderWaitingPage(w http.ResponseWriter, r *http.Request, deviceName, target string, port int, proxyErr error) {

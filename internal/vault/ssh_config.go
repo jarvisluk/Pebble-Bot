@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -22,12 +21,73 @@ const (
 	SSHConfigIncludeMarkerEnd   = "# END PEBBLE-VAULT-INCLUDE"
 )
 
-var (
-	reSafeSSHHost  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,252}$`)
-	reSafeSSHUser  = regexp.MustCompile(`^[A-Za-z0-9._@][A-Za-z0-9._@+-]{0,127}$`)
-	reSafeSSHAlias = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,127}$`)
-	reSafeEnvKey   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,255}$`)
-)
+func isSafeSSHHostASCII(h string) bool {
+	if len(h) == 0 || len(h) > 253 {
+		return false
+	}
+	c0 := h[0]
+	if !((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || (c0 >= '0' && c0 <= '9')) {
+		return false
+	}
+	for i := 1; i < len(h); i++ {
+		c := h[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == ':' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafeSSHUserASCII(u string) bool {
+	if len(u) == 0 || len(u) > 128 {
+		return false
+	}
+	c0 := u[0]
+	if !((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || (c0 >= '0' && c0 <= '9') || c0 == '.' || c0 == '_' || c0 == '@') {
+		return false
+	}
+	for i := 1; i < len(u); i++ {
+		c := u[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '@' || c == '+' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafeSSHAliasASCII(a string) bool {
+	if len(a) == 0 || len(a) > 128 {
+		return false
+	}
+	c0 := a[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= '0' && c0 <= '9')) {
+		return false
+	}
+	for i := 1; i < len(a); i++ {
+		c := a[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafeEnvKeyASCII(k string) bool {
+	if len(k) == 0 || len(k) > 256 {
+		return false
+	}
+	c0 := k[0]
+	if !((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || c0 == '_') {
+		return false
+	}
+	for i := 1; i < len(k); i++ {
+		c := k[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
+}
 
 // blockedEnvKeys are loader, shell-startup, proxy/TLS, or execution-hijack variables that
 // must never be injected or exported from Vault into a user shell or child process.
@@ -175,7 +235,7 @@ func ValidateSSHHost(host string) error {
 	if strings.HasPrefix(h, "-") {
 		return errors.New("ssh host must not start with '-'")
 	}
-	if !reSafeSSHHost.MatchString(h) {
+	if !isSafeSSHHostASCII(h) {
 		return fmt.Errorf("ssh host %q fails strict allowlist", h)
 	}
 	return nil
@@ -195,7 +255,7 @@ func ValidateSSHUser(user string) error {
 	if strings.HasPrefix(user, "-") {
 		return errors.New("ssh username must not start with '-'")
 	}
-	if !reSafeSSHUser.MatchString(user) {
+	if !isSafeSSHUserASCII(user) {
 		return fmt.Errorf("ssh username %q fails strict allowlist", user)
 	}
 	return nil
@@ -264,7 +324,7 @@ func DeriveSSHAlias(title string) (string, error) {
 		}
 	}
 	alias := strings.Trim(b.String(), "-.")
-	if alias == "" || !reSafeSSHAlias.MatchString(alias) {
+	if alias == "" || !isSafeSSHAliasASCII(alias) {
 		return "", fmt.Errorf("cannot derive safe ssh alias from %q", title)
 	}
 	return alias, nil
@@ -618,7 +678,7 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 // ValidateEnvVarName enforces a strict POSIX env var identifier allowlist and
 // blocks dynamic-linker / shell-hijack variables (LD_PRELOAD, DYLD_INSERT_LIBRARIES, PATH, etc.).
 func ValidateEnvVarName(name string) error {
-	if !reSafeEnvKey.MatchString(name) {
+	if !isSafeEnvKeyASCII(name) {
 		return fmt.Errorf("invalid environment variable name %q", name)
 	}
 	upper := strings.ToUpper(name)

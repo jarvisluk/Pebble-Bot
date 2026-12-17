@@ -223,13 +223,19 @@ type diskKeyringFile struct {
 	X25519SeedB64 string            `json:"x25519SeedB64"`
 	MLKEMSeedB64  string            `json:"mlkemSeedB64"`
 }
+type aeadCacheKey struct {
+	id      string
+	keyID   string
+	saltHex string
+}
+
 type Keyring struct {
 	mu                sync.RWMutex
 	path, activeKeyID string
 	keys              map[string][32]byte
 	kemPriv           *HybridKEMPrivate
 	aeadMu            sync.RWMutex
-	aeadCache         map[string]cipher.AEAD
+	aeadCache         map[aeadCacheKey]cipher.AEAD
 }
 
 func LoadOrCreateKeyring(stateDir string) (*Keyring, error) {
@@ -431,8 +437,36 @@ func (kr *Keyring) ImportKey(keyID string, rawKey []byte, adoptIfLexicallyLower 
 	}
 	return true, nil
 }
-func recordAAD(itemID, kind, subkind, keyID string) []byte {
-	return []byte("pebble-vault-aad-v1|" + itemID + "|" + kind + "|" + subkind + "|" + keyID)
+func appendRecordAAD(dst []byte, itemID, kind, subkind, keyID string) []byte {
+	dst = append(dst, "pebble-vault-aad-v1|"...)
+	dst = append(dst, itemID...)
+	dst = append(dst, '|')
+	dst = append(dst, kind...)
+	dst = append(dst, '|')
+	dst = append(dst, subkind...)
+	dst = append(dst, '|')
+	dst = append(dst, keyID...)
+	return dst
+}
+var hexDecodeLut = [256]byte{
+	'0': 1, '1': 2, '2': 3, '3': 4, '4': 5, '5': 6, '6': 7, '7': 8, '8': 9, '9': 10,
+	'a': 11, 'b': 12, 'c': 13, 'd': 14, 'e': 15, 'f': 16,
+	'A': 11, 'B': 12, 'C': 13, 'D': 14, 'E': 15, 'F': 16,
+}
+
+func decodeHexString(dst []byte, s string) bool {
+	if len(s) != len(dst)*2 {
+		return false
+	}
+	for i := 0; i < len(dst); i++ {
+		hi := hexDecodeLut[s[2*i]]
+		lo := hexDecodeLut[s[2*i+1]]
+		if hi == 0 || lo == 0 {
+			return false
+		}
+		dst[i] = ((hi - 1) << 4) | (lo - 1)
+	}
+	return true
 }
 func (kr *Keyring) EncryptPayload(itemID, kind, subkind string, payload SecretPayload) (keyID, saltHex, nonceHex, ciphertextB64 string, err error) {
 	kr.mu.RLock()
@@ -463,7 +497,9 @@ func (kr *Keyring) EncryptPayload(itemID, kind, subkind string, payload SecretPa
 	if err != nil {
 		return "", "", "", "", err
 	}
-	sealed := aead.Seal(nil, nonce[:], plain, recordAAD(itemID, kind, subkind, activeID))
+	var aadBuf [192]byte
+	aad := appendRecordAAD(aadBuf[:0], itemID, kind, subkind, activeID)
+	sealed := aead.Seal(nil, nonce[:], plain, aad)
 	return activeID, hex.EncodeToString(salt[:]), hex.EncodeToString(nonce[:]), base64.StdEncoding.EncodeToString(sealed), nil
 }
 func (kr *Keyring) DecryptPayload(rec StoredRecord) (SecretPayload, error) {
@@ -472,18 +508,15 @@ func (kr *Keyring) DecryptPayload(rec StoredRecord) (SecretPayload, error) {
 		return SecretPayload{}, ErrDecryptFailed
 	}
 	nonceStr := strings.TrimSpace(rec.NonceHex)
-	if len(nonceStr) != chacha20poly1305.NonceSizeX*2 {
-		return SecretPayload{}, ErrDecryptFailed
-	}
 	var nonceBuf [chacha20poly1305.NonceSizeX]byte
-	if _, err := hex.Decode(nonceBuf[:], []byte(nonceStr)); err != nil {
+	if !decodeHexString(nonceBuf[:], nonceStr) {
 		return SecretPayload{}, ErrDecryptFailed
 	}
 	sealed, err := base64.StdEncoding.DecodeString(strings.TrimSpace(rec.CiphertextB64))
 	if err != nil {
 		return SecretPayload{}, ErrDecryptFailed
 	}
-	cacheKey := rec.ID + "|" + rec.KeyID + "|" + saltStr
+	cacheKey := aeadCacheKey{id: rec.ID, keyID: rec.KeyID, saltHex: saltStr}
 	kr.aeadMu.RLock()
 	aead := kr.aeadCache[cacheKey]
 	kr.aeadMu.RUnlock()
@@ -495,7 +528,7 @@ func (kr *Keyring) DecryptPayload(rec StoredRecord) (SecretPayload, error) {
 			return SecretPayload{}, fmt.Errorf("%w: %s", ErrKeyNotFound, rec.KeyID)
 		}
 		var saltBuf [32]byte
-		if _, err := hex.Decode(saltBuf[:], []byte(saltStr)); err != nil {
+		if !decodeHexString(saltBuf[:], saltStr) {
 			return SecretPayload{}, ErrDecryptFailed
 		}
 		info := dekInfoPrefix + rec.ID + ":" + rec.Kind
@@ -509,12 +542,14 @@ func (kr *Keyring) DecryptPayload(rec StoredRecord) (SecretPayload, error) {
 		}
 		kr.aeadMu.Lock()
 		if kr.aeadCache == nil || len(kr.aeadCache) >= 256 {
-			kr.aeadCache = make(map[string]cipher.AEAD, 32)
+			kr.aeadCache = make(map[aeadCacheKey]cipher.AEAD, 32)
 		}
 		kr.aeadCache[cacheKey] = aead
 		kr.aeadMu.Unlock()
 	}
-	plain, err := aead.Open(nil, nonceBuf[:], sealed, recordAAD(rec.ID, rec.Kind, rec.Subkind, rec.KeyID))
+	var aadBuf [192]byte
+	aad := appendRecordAAD(aadBuf[:0], rec.ID, rec.Kind, rec.Subkind, rec.KeyID)
+	plain, err := aead.Open(sealed[:0], nonceBuf[:], sealed, aad)
 	if err != nil {
 		return SecretPayload{}, ErrDecryptFailed
 	}

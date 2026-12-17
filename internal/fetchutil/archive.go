@@ -81,20 +81,32 @@ func (l *limitedStreamReader) Read(p []byte) (int, error) {
 }
 func CleanArchivePath(rawName string) (string, bool) {
 	trimmed := strings.TrimSpace(rawName)
-	if trimmed == "" || strings.ContainsRune(trimmed, '\x00') {
+	if trimmed == "" || strings.IndexByte(trimmed, 0) >= 0 {
 		return "", false
 	}
-	norm := strings.ReplaceAll(trimmed, "\\", "/")
-	if strings.HasPrefix(norm, "/") || filepath.IsAbs(trimmed) || (len(norm) >= 2 && norm[1] == ':') {
+	norm := trimmed
+	if strings.IndexByte(trimmed, '\\') >= 0 {
+		norm = strings.ReplaceAll(trimmed, "\\", "/")
+	}
+	if norm[0] == '/' || filepath.IsAbs(trimmed) || (len(norm) >= 2 && norm[1] == ':') {
 		return "", false
 	}
-	for _, seg := range strings.Split(norm, "/") {
+	for start := 0; start < len(norm); {
+		end := strings.IndexByte(norm[start:], '/')
+		var seg string
+		if end < 0 {
+			seg = norm[start:]
+			start = len(norm)
+		} else {
+			seg = norm[start : start+end]
+			start += end + 1
+		}
 		if seg == ".." {
 			return "", false
 		}
 	}
 	cleaned := path.Clean(norm)
-	if cleaned == "" || strings.HasPrefix(cleaned, "/") || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+	if cleaned == "" || cleaned[0] == '/' || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
 		return "", false
 	}
 	return cleaned, true

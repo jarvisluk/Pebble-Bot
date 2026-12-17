@@ -3,11 +3,9 @@ package intranet
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"html"
-	"io"
-	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,7 +22,7 @@ type rawListeningPort struct {
 	Process string
 }
 
-var reHTMLTitle, defaultBlockedSystemPorts = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`), map[int]bool{22: true, 25: true, 53: true, 88: true, 110: true, 111: true, 135: true, 139: true, 143: true, 389: true, 445: true, 631: true, 993: true, 995: true, 1433: true, 1521: true, 2049: true, 3306: true, 3389: true, 5432: true, 5900: true, 6379: true, 11211: true, 27017: true}
+var defaultBlockedSystemPorts = map[int]bool{22: true, 25: true, 53: true, 88: true, 110: true, 111: true, 135: true, 139: true, 143: true, 389: true, 445: true, 631: true, 993: true, 995: true, 1433: true, 1521: true, 2049: true, 3306: true, 3389: true, 5432: true, 5900: true, 6379: true, 11211: true, 27017: true}
 var ignoredProcessNames = map[string]bool{"pebble": true, "bot-hub": true, "bot-hub-desktop": true, "llama-server": true, "rapportd": true, "controlcenter": true, "airplayxpchelper": true, "mdnsresponder": true, "launchd": true, "systemuiserver": true, "sharingd": true, "wifiagent": true, " cupsd": true, "cupsd": true, "sshd": true, "postgres": true, "mysqld": true, "mariadbd": true, "redis-server": true, "mongod": true, " tailscaled": true, "tailscaled": true}
 
 func IsNoisePortOrProcess(port int, proc string) bool {
@@ -242,8 +240,11 @@ func ProbeLocalHTTPPort(ctx context.Context, port int) (string, bool) {
 	}
 	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(220 * time.Millisecond))
-	req := fmt.Sprintf("GET / HTTP/1.1\r\nHost: localhost:%d\r\nUser-Agent: Pebble-Intranet/1.0\r\nAccept: text/html,application/xhtml+xml,*/*\r\nConnection: close\r\n\r\n", port)
-	if _, err := io.WriteString(conn, req); err != nil {
+	var reqBuf [192]byte
+	req := append(reqBuf[:0], "GET / HTTP/1.1\r\nHost: localhost:"...)
+	req = strconv.AppendInt(req, int64(port), 10)
+	req = append(req, "\r\nUser-Agent: Pebble-Intranet/1.0\r\nAccept: text/html,application/xhtml+xml,*/*\r\nConnection: close\r\n\r\n"...)
+	if _, err := conn.Write(req); err != nil {
 		return "", false
 	}
 	bp := httpProbeBufPool.Get().(*[]byte)
@@ -282,19 +283,112 @@ func ProbeLocalHTTPPort(ctx context.Context, port int) (string, bool) {
 	}
 	return ExtractHTMLTitle(buf[:total]), true
 }
+func indexFoldASCII(haystack []byte, lowerNeedle string) int {
+	n := len(lowerNeedle)
+	if n == 0 || len(haystack) < n {
+		return -1
+	}
+	first := lowerNeedle[0]
+	// Fast path: when first byte is non-letter (like '<'), jump with SIMD bytes.IndexByte.
+	if first < 'a' || first > 'z' {
+		for offset := 0; offset <= len(haystack)-n; {
+			idx := bytes.IndexByte(haystack[offset:len(haystack)-n+1], first)
+			if idx < 0 {
+				return -1
+			}
+			pos := offset + idx
+			match := true
+			for j := 1; j < n; j++ {
+				ch := haystack[pos+j]
+				if ch >= 'A' && ch <= 'Z' {
+					ch += 'a' - 'A'
+				}
+				if ch != lowerNeedle[j] {
+					match = false
+					break
+				}
+			}
+			if match {
+				return pos
+			}
+			offset = pos + 1
+		}
+		return -1
+	}
+	limit := len(haystack) - n
+	for i := 0; i <= limit; i++ {
+		c := haystack[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != first {
+			continue
+		}
+		match := true
+		for j := 1; j < n; j++ {
+			ch := haystack[i+j]
+			if ch >= 'A' && ch <= 'Z' {
+				ch += 'a' - 'A'
+			}
+			if ch != lowerNeedle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return i
+		}
+	}
+	return -1
+}
+
 func ExtractHTMLTitle(raw []byte) string {
-	m := reHTMLTitle.FindSubmatch(raw)
-	if len(m) < 2 {
+	openIdx := indexFoldASCII(raw, "<title")
+	if openIdx < 0 {
 		return ""
 	}
-	unescaped := html.UnescapeString(string(m[1]))
-	fields := strings.Fields(unescaped)
-	if len(fields) == 0 {
+	afterOpen := raw[openIdx+len("<title"):]
+	gtIdx := bytes.IndexByte(afterOpen, '>')
+	if gtIdx < 0 {
 		return ""
 	}
-	clean := strings.Join(fields, " ")
-	if runes := []rune(clean); len(runes) > 72 {
-		return string(runes[:71]) + "…"
+	contentStart := afterOpen[gtIdx+1:]
+	closeIdx := indexFoldASCII(contentStart, "</title>")
+	if closeIdx < 0 {
+		return ""
 	}
-	return clean
+	titleBytes := contentStart[:closeIdx]
+	var s string
+	if bytes.IndexByte(titleBytes, '&') >= 0 {
+		s = html.UnescapeString(string(titleBytes))
+	} else {
+		s = string(titleBytes)
+	}
+	// Collapse all whitespace runs into single spaces without allocating a []string slice.
+	var b strings.Builder
+	b.Grow(min(len(s), 80))
+	inSpace := true
+	runeCount := 0
+	for _, r := range s {
+		if r == ' ' || r == '\t' || r == '\n' || r == '\r' || r == '\f' || r == '\v' {
+			inSpace = true
+			continue
+		}
+		if inSpace && b.Len() > 0 {
+			if runeCount >= 71 {
+				return b.String() + "…"
+			}
+			b.WriteByte(' ')
+			runeCount++
+		}
+		inSpace = false
+		if runeCount >= 72 {
+			// Already exceeded 72 runes; trim last rune and add ellipsis.
+			out := []rune(b.String())
+			return string(out[:71]) + "…"
+		}
+		b.WriteRune(r)
+		runeCount++
+	}
+	return b.String()
 }

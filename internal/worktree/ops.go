@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -295,57 +296,127 @@ func resolveDiffRepo(ctx context.Context, req DiffRequest) (string, error) {
 		return "", errors.New("task does not have an accessible git workspace")
 	}
 }
+func parseASCIIIntBytes(b []byte) int {
+	n := 0
+	for _, c := range b {
+		if c < '0' || c > '9' {
+			return 0
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n
+}
+
+func nextZToken(rem []byte) (tok, next []byte, ok bool) {
+	if len(rem) == 0 {
+		return nil, nil, false
+	}
+	if idx := bytes.IndexByte(rem, 0); idx >= 0 {
+		return rem[:idx], rem[idx+1:], true
+	}
+	return rem, nil, true
+}
+
 func ParseRawNumstatZ(data []byte) ([]DiffFile, []string) {
 	if len(data) == 0 {
 		return []DiffFile{}, nil
 	}
-	tokens, statusByPath := bytes.Split(data, []byte{0}), make(map[string]string)
-	var rawOrder, gitlinks []string
-	gitlinkSeen := make(map[string]bool)
+	est := bytes.Count(data, []byte{0}) / 3
+	if est < 4 {
+		est = 4
+	}
+	statusByPath := make(map[string]string, est)
+	rawOrder := make([]string, 0, est)
+	var gitlinks []string
+	var gitlinkSeen map[string]bool
 	type numEntry struct {
 		adds, dels int
 		binary     bool
 	}
-	numByPath := make(map[string]numEntry)
-	var numOrder []string
-	for i := 0; i < len(tokens); i++ {
-		tok := tokens[i]
+	numByPath := make(map[string]numEntry, est)
+	numOrder := make([]string, 0, est)
+
+	for rem := data; len(rem) > 0; {
+		tok, next, ok := nextZToken(rem)
+		if !ok {
+			break
+		}
+		rem = next
 		if len(tok) == 0 {
 			continue
 		}
 		if tok[0] == ':' {
-			fields := strings.Fields(string(tok[1:]))
-			if i+1 >= len(tokens) {
+			// Format: ":oldMode newMode oldHash newHash status" followed by NUL-terminated path.
+			pathTok, next2, ok2 := nextZToken(rem)
+			if !ok2 {
 				break
 			}
-			i++
-			p := string(tokens[i])
-			if p == "" {
+			rem = next2
+			if len(pathTok) == 0 {
 				continue
 			}
-			if len(fields) >= 5 {
-				oldMode, newMode, st := fields[0], fields[1], fields[4]
-				zzIf(len(st) > 1, func() { st = st[:1] })
+			// Extract 5 space-separated fields from tok[1:] without allocating []string.
+			s := tok[1:]
+			var f [5][]byte
+			fc := 0
+			for len(s) > 0 && fc < 5 {
+				for len(s) > 0 && (s[0] == ' ' || s[0] == '\t') {
+					s = s[1:]
+				}
+				if len(s) == 0 {
+					break
+				}
+				j := 0
+				for j < len(s) && s[j] != ' ' && s[j] != '\t' {
+					j++
+				}
+				f[fc] = s[:j]
+				fc++
+				s = s[j:]
+			}
+			if fc >= 5 {
+				p := string(pathTok)
+				stBytes := f[4]
+				if len(stBytes) > 1 {
+					stBytes = stBytes[:1]
+				}
 				if _, exists := statusByPath[p]; !exists {
 					rawOrder = append(rawOrder, p)
 				}
-				if statusByPath[p] = st; (oldMode == "160000" || newMode == "160000") && !gitlinkSeen[p] {
-					gitlinkSeen[p], gitlinks = true, append(gitlinks, p)
+				statusByPath[p] = string(stBytes)
+				if bytes.Equal(f[0], []byte("160000")) || bytes.Equal(f[1], []byte("160000")) {
+					if gitlinkSeen == nil {
+						gitlinkSeen = make(map[string]bool, 2)
+					}
+					if !gitlinkSeen[p] {
+						gitlinkSeen[p] = true
+						gitlinks = append(gitlinks, p)
+					}
 				}
 			}
 			continue
 		}
-		parts := strings.SplitN(string(tok), "\t", 3)
-		if len(parts) != 3 {
+		t1 := bytes.IndexByte(tok, '\t')
+		if t1 < 0 {
 			continue
 		}
-		p := parts[2]
-		if p == "" {
+		rest := tok[t1+1:]
+		t2 := bytes.IndexByte(rest, '\t')
+		if t2 < 0 {
 			continue
 		}
-		isBin := parts[0] == "-" && parts[1] == "-"
-		adds, _ := strconv.Atoi(parts[0])
-		dels, _ := strconv.Atoi(parts[1])
+		pathBytes := rest[t2+1:]
+		if len(pathBytes) == 0 {
+			continue
+		}
+		addBytes, delBytes := tok[:t1], rest[:t2]
+		p := string(pathBytes)
+		isBin := len(addBytes) == 1 && addBytes[0] == '-' && len(delBytes) == 1 && delBytes[0] == '-'
+		adds, dels := 0, 0
+		if !isBin {
+			adds = parseASCIIIntBytes(addBytes)
+			dels = parseASCIIIntBytes(delBytes)
+		}
 		if _, exists := numByPath[p]; !exists {
 			numOrder = append(numOrder, p)
 		}
@@ -354,13 +425,11 @@ func ParseRawNumstatZ(data []byte) ([]DiffFile, []string) {
 	order := rawOrder
 	if len(order) == 0 {
 		order = numOrder
-	} else {
-		seen := make(map[string]bool, len(order))
-		for _, p := range order {
-			seen[p] = true
-		}
+	} else if len(numOrder) > 0 {
 		for _, p := range numOrder {
-			zzIf(!seen[p], func() { order = append(order, p) })
+			if _, ok := statusByPath[p]; !ok {
+				order = append(order, p)
+			}
 		}
 	}
 	files := make([]DiffFile, 0, len(order))
@@ -433,13 +502,28 @@ func Diff(ctx context.Context, req DiffRequest) (*DiffResult, error) {
 	}
 	var metaRaw, patchRaw []byte
 	var truncated bool
+	runMetaAndPatch := func(gitEnv, metaArgs, patchArgs []string) error {
+		var metaErr, patchErr error
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			metaRaw, _, metaErr = RunGitRaw(ctx, repoDir, gitEnv, 0, metaArgs...)
+		}()
+		go func() {
+			defer wg.Done()
+			patchRaw, truncated, patchErr = RunGitRaw(ctx, repoDir, gitEnv, MaxDiffBytes, patchArgs...)
+		}()
+		wg.Wait()
+		if metaErr != nil {
+			return metaErr
+		}
+		return patchErr
+	}
 	if excludes := append([]string{"--", "."}, PebbleExcludePathspecs()...); targetRef != "" {
 		metaArgs := append(DeterministicGitDiffArgs("--raw", "--numstat", "-z", baseRef, targetRef), excludes...)
-		if metaRaw, _, err = RunGitRaw(ctx, repoDir, nil, 0, metaArgs...); err != nil {
-			return nil, err
-		}
 		patchArgs := append(DeterministicGitDiffArgs("--binary", "--no-color", baseRef, targetRef), excludes...)
-		if patchRaw, truncated, err = RunGitRaw(ctx, repoDir, nil, MaxDiffBytes, patchArgs...); err != nil {
+		if err = runMetaAndPatch(nil, metaArgs, patchArgs); err != nil {
 			return nil, err
 		}
 	} else {
@@ -455,12 +539,10 @@ func Diff(ctx context.Context, req DiffRequest) (*DiffResult, error) {
 			return nil, ierr
 		}
 		defer os.RemoveAll(tmpDir)
-		gitEnv, metaArgs := []string{"GIT_INDEX_FILE=" + idxPath}, append(DeterministicGitDiffArgs("--raw", "--numstat", "-z", baseRef), excludes...)
-		if metaRaw, _, err = RunGitRaw(ctx, repoDir, gitEnv, 0, metaArgs...); err != nil {
-			return nil, err
-		}
+		gitEnv := []string{"GIT_INDEX_FILE=" + idxPath}
+		metaArgs := append(DeterministicGitDiffArgs("--raw", "--numstat", "-z", baseRef), excludes...)
 		patchArgs := append(DeterministicGitDiffArgs("--binary", "--no-color", baseRef), excludes...)
-		if patchRaw, truncated, err = RunGitRaw(ctx, repoDir, gitEnv, MaxDiffBytes, patchArgs...); err != nil {
+		if err = runMetaAndPatch(gitEnv, metaArgs, patchArgs); err != nil {
 			return nil, err
 		}
 	}

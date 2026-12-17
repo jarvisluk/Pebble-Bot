@@ -90,8 +90,9 @@ type meshTurnFrameWriter struct {
 func (w *meshTurnFrameWriter) WriteFrame(f meshTurnFrame) error {
 	buf := meshTurnEncBufPool.Get().(*bytes.Buffer)
 	buf.Reset()
-	buf.Write([]byte{0, 0, 0, 0})
-	if err := meshTurnCBOREnc.NewEncoder(buf).Encode(f); err != nil {
+	var hdr [4]byte
+	buf.Write(hdr[:])
+	if err := meshTurnCBOREnc.NewEncoder(buf).Encode(&f); err != nil {
 		if buf.Cap() <= maxPooledMeshBufBytes {
 			meshTurnEncBufPool.Put(buf)
 		}

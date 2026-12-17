@@ -42,6 +42,62 @@ type vaultRecordCache struct {
 	sshCount      int
 	loginCount    int
 	passkeyCount  int
+	searchOnce    sync.Once
+	searchBlobs   []string
+}
+
+func (c *vaultRecordCache) getSearchBlobs() []string {
+	c.searchOnce.Do(func() {
+		blobs := make([]string, len(c.all))
+		var b strings.Builder
+		for i := range c.all {
+			r := &c.all[i]
+			b.Reset()
+			writeLower := func(s string) {
+				if s == "" {
+					return
+				}
+				if b.Len() > 0 {
+					b.WriteByte(0)
+				}
+				for j := 0; j < len(s); j++ {
+					ch := s[j]
+					if ch >= 'A' && ch <= 'Z' {
+						b.WriteByte(ch + ('a' - 'A'))
+					} else if ch < 0x80 {
+						b.WriteByte(ch)
+					} else {
+						b.WriteString(strings.ToLower(s[j:]))
+						return
+					}
+				}
+			}
+			writeLower(r.Title)
+			writeLower(r.Subtitle)
+			writeLower(r.Username)
+			writeLower(r.URL)
+			writeLower(r.SSHHost)
+			writeLower(r.TargetNodeID)
+			writeLower(r.SSHFingerprint)
+			writeLower(r.PasskeyRPID)
+			writeLower(r.PasskeyRPName)
+			writeLower(r.PasskeyCredentialID)
+			writeLower(r.PasskeyUserDisplayName)
+			writeLower(r.ExternalSource)
+			for _, h := range r.Hosts {
+				writeLower(h)
+			}
+			for _, k := range r.EnvKeys {
+				writeLower(k)
+			}
+			for _, tag := range r.Tags {
+				writeLower(tag)
+			}
+			blobs[i] = b.String()
+		}
+		c.searchBlobs = blobs
+	})
+	return c.searchBlobs
 }
 
 type StorageBackend interface {
@@ -430,16 +486,32 @@ func (s *Service) ListItems(kindFilter, query, callerBotID string) ([]ItemSummar
 	kf := strings.ToLower(strings.TrimSpace(kindFilter))
 	q := strings.ToLower(strings.TrimSpace(query))
 	botID := strings.TrimSpace(callerBotID)
-	out := make([]ItemSummary, 0, len(recs))
-	for _, r := range recs {
+	var searchBlobs []string
+	useBlobs := q != "" && strings.IndexByte(q, 0) < 0
+	if useBlobs {
+		searchBlobs = cache.getSearchBlobs()
+	}
+	initCap := len(recs)
+	if q != "" && initCap > 16 {
+		initCap = 16
+	}
+	out := make([]ItemSummary, 0, initCap)
+	for i := range recs {
+		r := &recs[i]
 		if kf != "" && kf != "all" && r.Kind != kf && r.Subkind != kf {
 			continue
 		}
 		if botID != "" && !botAllowed(r.AllowedBots, botID) {
 			continue
 		}
-		if q != "" && !matchesQuery(r, q) {
-			continue
+		if q != "" {
+			if useBlobs {
+				if !strings.Contains(searchBlobs[i], q) {
+					continue
+				}
+			} else if !matchesQuery(*r, q) {
+				continue
+			}
 		}
 		out = append(out, r.Summary())
 	}

@@ -3,12 +3,10 @@
 package intranet
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"net"
 	"os/exec"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -24,11 +22,16 @@ func listOSListeningPorts(ctx context.Context) []rawListeningPort {
 	return parseLsofListenOutput(out)
 }
 func parseLsofListenOutput(out []byte) []rawListeningPort {
-	var res []rawListeningPort
+	res := make([]rawListeningPort, 0, 16)
 	var curProc string
-	sc := bufio.NewScanner(bytes.NewReader(out))
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
+	for len(out) > 0 {
+		var rawLine []byte
+		if idx := bytes.IndexByte(out, '\n'); idx >= 0 {
+			rawLine, out = out[:idx], out[idx+1:]
+		} else {
+			rawLine, out = out, nil
+		}
+		line := bytes.TrimSpace(rawLine)
 		if len(line) < 2 {
 			continue
 		}
@@ -36,24 +39,53 @@ func parseLsofListenOutput(out []byte) []rawListeningPort {
 		case 'p':
 			curProc = ""
 		case 'c':
-			curProc = unescapeLsofCommand(line[1:])
+			cmdBytes := line[1:]
+			if bytes.Contains(cmdBytes, []byte("\\x20")) {
+				curProc = strings.ReplaceAll(string(cmdBytes), "\\x20", " ")
+			} else {
+				curProc = string(cmdBytes)
+			}
 		case 'n':
 			addr := line[1:]
-			host, portStr, err := splitHostPortLoose(addr)
-			if err != nil {
+			if idx := bytes.LastIndex(addr, []byte("->")); idx >= 0 {
+				addr = addr[:idx]
+			}
+			colon := bytes.LastIndexByte(addr, ':')
+			if colon < 0 || colon+1 >= len(addr) {
 				continue
 			}
-			port, err := strconv.Atoi(portStr)
-			if err != nil || !IsValidPort(port) {
+			portBytes := addr[colon+1:]
+			port := 0
+			validPort := true
+			for _, c := range portBytes {
+				if c < '0' || c > '9' {
+					validPort = false
+					break
+				}
+				port = port*10 + int(c-'0')
+			}
+			if !validPort || !IsValidPort(port) {
 				continue
 			}
-			if !isLocalReachableBindHost(host) {
+			hostBytes := addr[:colon]
+			if !isLocalReachableBindHostBytes(hostBytes) {
 				continue
 			}
 			res = append(res, rawListeningPort{Port: port, Process: curProc})
 		}
 	}
 	return res
+}
+func isLocalReachableBindHostBytes(host []byte) bool {
+	h := bytes.Trim(bytes.TrimSpace(host), "[]")
+	if len(h) == 0 || (len(h) == 1 && h[0] == '*') {
+		return true
+	}
+	if bytes.Equal(h, []byte("127.0.0.1")) || bytes.Equal(h, []byte("::1")) || bytes.Equal(h, []byte("0.0.0.0")) || bytes.Equal(h, []byte("::")) || bytes.EqualFold(h, []byte("localhost")) {
+		return true
+	}
+	ip := net.ParseIP(string(h))
+	return ip != nil && (ip.IsLoopback() || ip.IsUnspecified())
 }
 func unescapeLsofCommand(s string) string { return strings.ReplaceAll(s, "\\x20", " ") }
 func splitHostPortLoose(addr string) (string, string, error) {

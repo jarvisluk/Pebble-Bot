@@ -143,9 +143,10 @@ type frameWriter struct {
 func newFrameWriter(w io.Writer) *frameWriter {
 	return &frameWriter{bw: bufio.NewWriterSize(w, frameIOBufSize)}
 }
-func encodeLengthPrefixedFrame(dst *bytes.Buffer, f Frame) error {
+func encodeLengthPrefixedFrame(dst *bytes.Buffer, f *Frame) error {
 	start := dst.Len()
-	dst.Write([]byte{0, 0, 0, 0})
+	var hdr [4]byte
+	dst.Write(hdr[:])
 	enc := json.NewEncoder(dst)
 	if err := enc.Encode(f); err != nil {
 		return err
@@ -166,7 +167,7 @@ func encodeLengthPrefixedFrame(dst *bytes.Buffer, f Frame) error {
 func (fw *frameWriter) Write(f Frame) error {
 	buf := frameEncBufPool.Get().(*bytes.Buffer)
 	buf.Reset()
-	err := encodeLengthPrefixedFrame(buf, f)
+	err := encodeLengthPrefixedFrame(buf, &f)
 	if err != nil {
 		if buf.Cap() <= maxPooledFrameBufBytes {
 			frameEncBufPool.Put(buf)
@@ -191,7 +192,7 @@ func (fw *frameWriter) WriteBatch(frames []Frame) error {
 	buf := frameEncBufPool.Get().(*bytes.Buffer)
 	buf.Reset()
 	for i := range frames {
-		if err := encodeLengthPrefixedFrame(buf, frames[i]); err != nil {
+		if err := encodeLengthPrefixedFrame(buf, &frames[i]); err != nil {
 			if buf.Cap() <= maxPooledFrameBufBytes {
 				frameEncBufPool.Put(buf)
 			}

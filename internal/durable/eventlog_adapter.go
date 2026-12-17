@@ -43,18 +43,33 @@ func WithEventLogClock(clock func() time.Time) EventLogOption {
 	}
 }
 
+type eventLogLeaseCursor struct {
+	seenLen int
+	best    Lease
+	bestUp  time.Time
+	found   bool
+}
+
+const maxEventLogLeaseCacheEntries = 1024
+
 type EventLogStepStore struct {
 	sink         EventLogSink
 	streamPrefix string
 	clock        func() time.Time
 	mu           sync.Mutex
+	leaseCache   map[string]eventLogLeaseCursor
 }
 
 var _ StepLog = (*EventLogStepStore)(nil)
 var _ LeaseFencer = (*EventLogStepStore)(nil)
 
 func NewEventLogStepStore(sink EventLogSink, opts ...EventLogOption) *EventLogStepStore {
-	s := &EventLogStepStore{sink: sink, streamPrefix: DefaultEventLogStreamPrefix, clock: func() time.Time { return time.Now().UTC() }}
+	s := &EventLogStepStore{
+		sink:         sink,
+		streamPrefix: DefaultEventLogStreamPrefix,
+		clock:        func() time.Time { return time.Now().UTC() },
+		leaseCache:   make(map[string]eventLogLeaseCursor),
+	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(s)
@@ -79,7 +94,13 @@ func (s *EventLogStepStore) readLeaseUnlocked(ctx context.Context, taskID string
 	var best Lease
 	var bestUp time.Time
 	var found bool
-	for _, e := range entries {
+	startIdx := 0
+	if cur, ok := s.leaseCache[taskID]; ok && len(entries) >= cur.seenLen {
+		best, bestUp, found = cur.best, cur.bestUp, cur.found
+		startIdx = cur.seenLen
+	}
+	for i := startIdx; i < len(entries); i++ {
+		e := &entries[i]
 		if e.Kind != EventLogKindLease {
 			continue
 		}
@@ -110,6 +131,15 @@ func (s *EventLogStepStore) readLeaseUnlocked(ctx context.Context, taskID string
 		} else if env.Lease.Active == best.Active && !env.UpdatedAt.Before(bestUp) {
 			best, bestUp = env.Lease, env.UpdatedAt
 		}
+	}
+	if s.leaseCache == nil || len(s.leaseCache) >= maxEventLogLeaseCacheEntries {
+		s.leaseCache = make(map[string]eventLogLeaseCursor, 64)
+	}
+	s.leaseCache[taskID] = eventLogLeaseCursor{
+		seenLen: len(entries),
+		best:    best,
+		bestUp:  bestUp,
+		found:   found,
 	}
 	return best, found, nil
 }

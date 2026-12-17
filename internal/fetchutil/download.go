@@ -53,31 +53,40 @@ func ValidatePublicIP(ip net.IP) error {
 	}
 	return nil
 }
+func validateParsedURL(u *url.URL, allowPrivate bool) error {
+	if u == nil {
+		return fmt.Errorf("invalid URL: missing URL")
+	}
+	if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return fmt.Errorf("%w: unsupported URL scheme %q", ErrInsecureRedirect, u.Scheme)
+	}
+	host := strings.TrimSpace(u.Hostname())
+	if host == "" {
+		return fmt.Errorf("invalid URL: missing host")
+	}
+	if allowPrivate {
+		return nil
+	}
+	if strings.IndexByte(host, '%') >= 0 {
+		return fmt.Errorf("%w: IPv6 zone ID not allowed in %q", ErrBlockedAddress, host)
+	}
+	if isBlockedHostname(host) {
+		return fmt.Errorf("%w: host %q is not allowed", ErrBlockedAddress, host)
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if err := ValidatePublicIP(ip); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 func ValidateRemoteURL(rawURL string, allowPrivate bool) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
 		return nil, fmt.Errorf("invalid URL: %w", err)
 	}
-	if scheme := strings.ToLower(u.Scheme); scheme != "http" && scheme != "https" {
-		return nil, fmt.Errorf("%w: unsupported URL scheme %q", ErrInsecureRedirect, u.Scheme)
-	}
-	host := strings.TrimSpace(u.Hostname())
-	if host == "" {
-		return nil, fmt.Errorf("invalid URL: missing host")
-	}
-	if allowPrivate {
-		return u, nil
-	}
-	if strings.Contains(host, "%") {
-		return nil, fmt.Errorf("%w: IPv6 zone ID not allowed in %q", ErrBlockedAddress, host)
-	}
-	if isBlockedHostname(host) {
-		return nil, fmt.Errorf("%w: host %q is not allowed", ErrBlockedAddress, host)
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		if err := ValidatePublicIP(ip); err != nil {
-			return nil, err
-		}
+	if err := validateParsedURL(u, allowPrivate); err != nil {
+		return nil, err
 	}
 	return u, nil
 }
@@ -227,7 +236,7 @@ type safeRoundTripper struct {
 }
 
 func (s *safeRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	if _, err := ValidateRemoteURL(req.URL.String(), s.allowPrivate); err != nil {
+	if err := validateParsedURL(req.URL, s.allowPrivate); err != nil {
 		return nil, err
 	}
 	if !s.allowPrivate && s.proxyFn != nil {
@@ -290,7 +299,7 @@ func SafeCheckRedirect(allowPrivate bool, orig func(*http.Request, []*http.Reque
 		if len(via) >= 10 {
 			return errors.New("stopped after 10 redirects")
 		}
-		if _, err := ValidateRemoteURL(r.URL.String(), allowPrivate); err != nil {
+		if err := validateParsedURL(r.URL, allowPrivate); err != nil {
 			return err
 		}
 		for _, prev := range via {
