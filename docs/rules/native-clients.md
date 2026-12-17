@@ -60,7 +60,7 @@
 make check-ui
 ```
 
-`make check-ui` 串联执行三道静态门禁（可按端单独运行 `make check-native` / `make check-web` / `make check-i18n`）：
+`make check-ui` 串联执行静态门禁（可按端单独运行 `make check-native` / `make check-web` / `make check-i18n` / `make check-icons`；Web 端构建后配合 `make check-web-layout` 做无头 DOM 几何与 Windows `win-app` 壳层门禁）：
 
 ### 5.1 原生端门禁（`make check-native`，30 项核查）
 
@@ -89,4 +89,5 @@ make check-ui
 5. 全局具备 `:focus-visible` 与 `prefers-reduced-motion: reduce`（含无限闪烁/呼吸动效），禁止无 `:focus-visible` 配对的裸 `outline: none`；
 6. 桌面可点击控件不低于 `24px`，`@media (max-width: 820px), (pointer: coarse)` 下触控目标 `>= 44px`；
 7. TSX 无嵌套 `<button>` 或 `<div role="button">` 嵌套交互控件，所有弹窗/灯箱具备 `role="dialog"` + `aria-modal="true"` + 标题关联，表单控件与 `<img>` 具备完整无障碍标签/替代文本；
-8. Wails macOS 壳层一致性：`macShell.ts` 覆盖 `.stage-topbar`、`DragBar.tsx` 支持 `bothubDrag` 与 `aria-hidden`、`.dsetup-drag` `84px` 左边距且仅在 `html.mac-app` 显示、`.dlg-wrap`/`.dsetup-page`/`.img-lightbox` 具备 `52px` 顶部安全区、`theme-init.js` 无遗留 `bothub.accent` 覆写。
+8. Wails macOS / Windows 壳层一致性：`macShell.ts` 覆盖 `.stage-topbar`、`DragBar.tsx` 支持 `bothubDrag` 与 `aria-hidden`、`.dsetup-drag` `84px` 左边距且仅在 `html.mac-app` 显示、`.dlg-wrap`/`.dsetup-page`/`.img-lightbox` 具备 `52px` 顶部安全区、`theme-init.js` 无遗留 `bothub.accent` 覆写；Windows `html.win-app` 顶栏安全区、DPI 胶囊行高、窄桌面栅格与滚动条收缩由 `make check-web-layout`（`scripts/web-layout-audit.mjs`）做无头 DOM 几何门禁验证；
+9. 跨端图标门禁（`make check-icons`）：校验 Web / Apple / Android 三端图标资源命名、可渲染性与无死链引用。

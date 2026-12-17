@@ -16,7 +16,8 @@ Options:
                                (default: web,macos,ios,ipad,android)
   --routes <csv>               Comma-separated routes (default: bot/assistant,settings/general)
   --themes <csv>               Comma-separated themes (default: dark,light)
-  --lang <lang>                UI language (default: zh-CN)
+  --lang <csv>                 UI language(s), comma-separated (default: zh-CN; e.g. zh-CN,en)
+  --win-app                    Emulate Windows Wails shell (html.win-app + caption controls) on Web target
   --gallery <md-path>          Output Markdown gallery path (default: <out>/ui_regression_gallery.md)
   --baseline <dir-or-meta>     Optional baseline output dir or run_meta.json for Before/After collages
   --no-collage                 Disable automatic collage generation and embed raw screenshots
@@ -369,34 +370,52 @@ run_target_web() {
   fi
   web_wait_settle "$browser_bin" "$session_id"
   local any_ok=0; local any_fail=0
-  local vp_spec
-  for vp_spec in "wide:1440:900" "narrow:390:844"; do
-    local vp_name="${vp_spec%%:*}"
-    local rest="${vp_spec#*:}"
-    local vp_w="${rest%%:*}"
-    local vp_h="${rest#*:}"
-    "$browser_bin" --session "$session_id" set viewport "$vp_w" "$vp_h" >/dev/null 2>&1 || true
-    local theme route
-    for theme in ${THEME_ARR[@]+"${THEME_ARR[@]}"}; do
-      "$browser_bin" --session "$session_id" set media "$theme" >/dev/null 2>&1 || true
-      for route in ${ROUTE_ARR[@]+"${ROUTE_ARR[@]}"}; do
-        local hash_frag
-        hash_frag="$(python3 "$SEED_PY" route-url --platform web --base-url "$URL" --route "$route" --theme "$theme" --lang "$LANG_CODE" --hash-only)"
-        local nav_js
-        nav_js="$(python3 -c 'import json,sys; print(f"window.location.hash = {json.dumps(sys.argv[1])};")' "$hash_frag")"
-        "$browser_bin" --session "$session_id" eval "$nav_js" >/dev/null 2>&1 || true
-        web_wait_settle "$browser_bin" "$session_id"
-        run_after_route_hook "web" "$route" "$theme" "$session_id" ""
-        local slug
-        slug="$(sanitize_slug "$route")"
-        local png_path="$OUT_DIR/web_${vp_name}_${slug}_${theme}.png"
-        "$browser_bin" --session "$session_id" screenshot "$png_path" >/dev/null 2>&1 || true
-        append_capture_record "$captures_jsonl" "$route" "$theme" "$LANG_CODE" "${vp_name} (${vp_w}x${vp_h})" "$png_path"
-        if python3 "$SEED_PY" check-png "$png_path" >/dev/null 2>&1; then
-          any_ok=1
-        else
-          any_fail=1
-        fi
+  local -a vp_specs=("wide:1440:900" "narrow:390:844")
+  if [ "$WIN_APP_MODE" -eq 1 ]; then
+    vp_specs=("winwide:1100:760" "wintight:821:640" "winmin:680:520")
+  fi
+  local vp_spec lang_code lang_sfx
+  for lang_code in ${LANG_ARR[@]+"${LANG_ARR[@]}"}; do
+    lang_sfx=""
+    if [ "${#LANG_ARR[@]}" -gt 1 ]; then
+      lang_sfx="_$(sanitize_slug "$lang_code")"
+    fi
+    for vp_spec in "${vp_specs[@]}"; do
+      local vp_name="${vp_spec%%:*}"
+      local rest="${vp_spec#*:}"
+      local vp_w="${rest%%:*}"
+      local vp_h="${rest#*:}"
+      "$browser_bin" --session "$session_id" set viewport "$vp_w" "$vp_h" >/dev/null 2>&1 || true
+      local theme route
+      for theme in ${THEME_ARR[@]+"${THEME_ARR[@]}"}; do
+        "$browser_bin" --session "$session_id" set media "$theme" >/dev/null 2>&1 || true
+        for route in ${ROUTE_ARR[@]+"${ROUTE_ARR[@]}"}; do
+          local hash_frag
+          hash_frag="$(python3 "$SEED_PY" route-url --platform web --base-url "$URL" --route "$route" --theme "$theme" --lang "$lang_code" --hash-only)"
+          local nav_js
+          nav_js="$(python3 -c 'import json,sys; print(f"window.location.hash = {json.dumps(sys.argv[1])};")' "$hash_frag")"
+          "$browser_bin" --session "$session_id" eval "$nav_js" >/dev/null 2>&1 || true
+          web_wait_settle "$browser_bin" "$session_id"
+          if [ "$WIN_APP_MODE" -eq 1 ]; then
+            "$browser_bin" --session "$session_id" eval "document.documentElement.classList.add('win-app');" >/dev/null 2>&1 || true
+            sleep_ms 120
+          fi
+          run_after_route_hook "web" "$route" "$theme" "$session_id" ""
+          local slug
+          slug="$(sanitize_slug "$route")"
+          local win_tag=""
+          if [ "$WIN_APP_MODE" -eq 1 ]; then
+            win_tag="_winapp"
+          fi
+          local png_path="$OUT_DIR/web${win_tag}_${vp_name}_${slug}_${theme}${lang_sfx}.png"
+          "$browser_bin" --session "$session_id" screenshot "$png_path" >/dev/null 2>&1 || true
+          append_capture_record "$captures_jsonl" "$route" "$theme" "$lang_code" "${vp_name} (${vp_w}x${vp_h})" "$png_path"
+          if python3 "$SEED_PY" check-png "$png_path" >/dev/null 2>&1; then
+            any_ok=1
+          else
+            any_fail=1
+          fi
+        done
       done
     done
   done
@@ -443,9 +462,9 @@ run_target_macos() {
   local before_pids before_wids
   before_pids="$(list_app_pids "$exec_prefix")"
   before_wids="$(list_sorted_window_ids "$desktop_bin")"
-  local first_theme="${THEME_ARR[0]:-dark}"; local first_route="${ROUTE_ARR[0]:-bot/assistant}"
+  local first_theme="${THEME_ARR[0]:-dark}"; local first_route="${ROUTE_ARR[0]:-bot/assistant}"; local first_lang="${LANG_ARR[0]:-zh-CN}"
   local first_route_url
-  first_route_url="$(python3 "$SEED_PY" route-url --platform macos --base-url "$URL" --route "$first_route" --theme "$first_theme" --lang "$LANG_CODE")"
+  first_route_url="$(python3 "$SEED_PY" route-url --platform macos --base-url "$URL" --route "$first_route" --theme "$first_theme" --lang "$first_lang")"
   local cmd_file="$RUN_META_DIR/macos_cmd.json"; local ack_file="$RUN_META_DIR/macos_ack.json"
   printf '{"seq":0,"url":""}\n' > "$cmd_file"
   printf '{"seq":0,"ok":true,"url":""}\n' > "$ack_file"
@@ -503,25 +522,31 @@ run_target_macos() {
     return 0
   fi
   local any_ok=0; local any_fail=0; local cmd_seq=0
-  local theme route
-  for theme in ${THEME_ARR[@]+"${THEME_ARR[@]}"}; do
-    for route in ${ROUTE_ARR[@]+"${ROUTE_ARR[@]}"}; do
-      cmd_seq=$((cmd_seq + 1))
-      local deeplink
-      deeplink="$(python3 "$SEED_PY" route-url --platform macos --base-url "$URL" --route "$route" --theme "$theme" --lang "$LANG_CODE")"
-      macos_send_cmd "$cmd_file" "$ack_file" "$cmd_seq" "$deeplink" 5.0 || true
-      sleep_ms "$SETTLE_MS"
-      run_after_route_hook "macos" "$route" "$theme" "" ""
-      local slug
-      slug="$(sanitize_slug "$route")"
-      local png_path="$OUT_DIR/macos_${slug}_${theme}.png"
-      "$desktop_bin" screenshot --window-id "$win_id" "$png_path" >/dev/null 2>&1 || true
-      append_capture_record "$captures_jsonl" "$route" "$theme" "$LANG_CODE" "macOS window" "$png_path"
-      if python3 "$SEED_PY" check-png "$png_path" >/dev/null 2>&1; then
-        any_ok=1
-      else
-        any_fail=1
-      fi
+  local lang_code lang_sfx theme route
+  for lang_code in ${LANG_ARR[@]+"${LANG_ARR[@]}"}; do
+    lang_sfx=""
+    if [ "${#LANG_ARR[@]}" -gt 1 ]; then
+      lang_sfx="_$(sanitize_slug "$lang_code")"
+    fi
+    for theme in ${THEME_ARR[@]+"${THEME_ARR[@]}"}; do
+      for route in ${ROUTE_ARR[@]+"${ROUTE_ARR[@]}"}; do
+        cmd_seq=$((cmd_seq + 1))
+        local deeplink
+        deeplink="$(python3 "$SEED_PY" route-url --platform macos --base-url "$URL" --route "$route" --theme "$theme" --lang "$lang_code")"
+        macos_send_cmd "$cmd_file" "$ack_file" "$cmd_seq" "$deeplink" 5.0 || true
+        sleep_ms "$SETTLE_MS"
+        run_after_route_hook "macos" "$route" "$theme" "" ""
+        local slug
+        slug="$(sanitize_slug "$route")"
+        local png_path="$OUT_DIR/macos_${slug}_${theme}${lang_sfx}.png"
+        "$desktop_bin" screenshot --window-id "$win_id" "$png_path" >/dev/null 2>&1 || true
+        append_capture_record "$captures_jsonl" "$route" "$theme" "$lang_code" "macOS window" "$png_path"
+        if python3 "$SEED_PY" check-png "$png_path" >/dev/null 2>&1; then
+          any_ok=1
+        else
+          any_fail=1
+        fi
+      done
     done
   done
   cleanup_macos
@@ -717,25 +742,31 @@ run_target_sim() {
   fi
   sleep_ms "$((SETTLE_MS + 600))"
   local any_ok=0; local any_fail=0
-  local theme route
-  for theme in ${THEME_ARR[@]+"${THEME_ARR[@]}"}; do
-    mobile_set_appearance "$target" "$driver_bin" "$theme" "$device_id"
-    for route in ${ROUTE_ARR[@]+"${ROUTE_ARR[@]}"}; do
-      local deeplink
-      deeplink="$(python3 "$SEED_PY" route-url --platform "$target" --base-url "$URL" --route "$route" --theme "$theme" --lang "$LANG_CODE")"
-      mobile_open_url "$target" "$deeplink" "$driver_bin" "$device_id" || true
-      sleep_ms "$SETTLE_MS"
-      run_after_route_hook "$target" "$route" "$theme" "" "$driver_bin"
-      local slug
-      slug="$(sanitize_slug "$route")"
-      local png_path="$OUT_DIR/${target}_${slug}_${theme}.png"
-      mobile_screenshot "$target" "$png_path" "$driver_bin" "$device_id"
-      append_capture_record "$captures_jsonl" "$route" "$theme" "$LANG_CODE" "$viewport_label" "$png_path"
-      if python3 "$SEED_PY" check-png "$png_path" >/dev/null 2>&1; then
-        any_ok=1
-      else
-        any_fail=1
-      fi
+  local lang_code lang_sfx theme route
+  for lang_code in ${LANG_ARR[@]+"${LANG_ARR[@]}"}; do
+    lang_sfx=""
+    if [ "${#LANG_ARR[@]}" -gt 1 ]; then
+      lang_sfx="_$(sanitize_slug "$lang_code")"
+    fi
+    for theme in ${THEME_ARR[@]+"${THEME_ARR[@]}"}; do
+      mobile_set_appearance "$target" "$driver_bin" "$theme" "$device_id"
+      for route in ${ROUTE_ARR[@]+"${ROUTE_ARR[@]}"}; do
+        local deeplink
+        deeplink="$(python3 "$SEED_PY" route-url --platform "$target" --base-url "$URL" --route "$route" --theme "$theme" --lang "$lang_code")"
+        mobile_open_url "$target" "$deeplink" "$driver_bin" "$device_id" || true
+        sleep_ms "$SETTLE_MS"
+        run_after_route_hook "$target" "$route" "$theme" "" "$driver_bin"
+        local slug
+        slug="$(sanitize_slug "$route")"
+        local png_path="$OUT_DIR/${target}_${slug}_${theme}${lang_sfx}.png"
+        mobile_screenshot "$target" "$png_path" "$driver_bin" "$device_id"
+        append_capture_record "$captures_jsonl" "$route" "$theme" "$lang_code" "$viewport_label" "$png_path"
+        if python3 "$SEED_PY" check-png "$png_path" >/dev/null 2>&1; then
+          any_ok=1
+        else
+          any_fail=1
+        fi
+      done
     done
   done
   local status="ok"; local reason=""
@@ -814,25 +845,31 @@ run_target_android() {
   mobile_open_url "android" "$connect_url" "$driver_bin" "$open_device_id" "$adb_bin" || true
   sleep_ms "$((SETTLE_MS + 600))"
   local any_ok=0; local any_fail=0
-  local theme route
-  for theme in ${THEME_ARR[@]+"${THEME_ARR[@]}"}; do
-    mobile_set_appearance "android" "$driver_bin" "$theme" "$open_device_id"
-    for route in ${ROUTE_ARR[@]+"${ROUTE_ARR[@]}"}; do
-      local deeplink
-      deeplink="$(python3 "$SEED_PY" route-url --platform android --base-url "$URL" --route "$route" --theme "$theme" --lang "$LANG_CODE")"
-      mobile_open_url "android" "$deeplink" "$driver_bin" "$open_device_id" "$adb_bin" || true
-      sleep_ms "$SETTLE_MS"
-      run_after_route_hook "android" "$route" "$theme" "" "$driver_bin"
-      local slug
-      slug="$(sanitize_slug "$route")"
-      local png_path="$OUT_DIR/android_${slug}_${theme}.png"
-      mobile_screenshot "android" "$png_path" "$driver_bin" "$open_device_id" "$adb_bin"
-      append_capture_record "$captures_jsonl" "$route" "$theme" "$LANG_CODE" "$viewport_label" "$png_path"
-      if python3 "$SEED_PY" check-png "$png_path" >/dev/null 2>&1; then
-        any_ok=1
-      else
-        any_fail=1
-      fi
+  local lang_code lang_sfx theme route
+  for lang_code in ${LANG_ARR[@]+"${LANG_ARR[@]}"}; do
+    lang_sfx=""
+    if [ "${#LANG_ARR[@]}" -gt 1 ]; then
+      lang_sfx="_$(sanitize_slug "$lang_code")"
+    fi
+    for theme in ${THEME_ARR[@]+"${THEME_ARR[@]}"}; do
+      mobile_set_appearance "android" "$driver_bin" "$theme" "$open_device_id"
+      for route in ${ROUTE_ARR[@]+"${ROUTE_ARR[@]}"}; do
+        local deeplink
+        deeplink="$(python3 "$SEED_PY" route-url --platform android --base-url "$URL" --route "$route" --theme "$theme" --lang "$lang_code")"
+        mobile_open_url "android" "$deeplink" "$driver_bin" "$open_device_id" "$adb_bin" || true
+        sleep_ms "$SETTLE_MS"
+        run_after_route_hook "android" "$route" "$theme" "" "$driver_bin"
+        local slug
+        slug="$(sanitize_slug "$route")"
+        local png_path="$OUT_DIR/android_${slug}_${theme}${lang_sfx}.png"
+        mobile_screenshot "android" "$png_path" "$driver_bin" "$open_device_id" "$adb_bin"
+        append_capture_record "$captures_jsonl" "$route" "$theme" "$lang_code" "$viewport_label" "$png_path"
+        if python3 "$SEED_PY" check-png "$png_path" >/dev/null 2>&1; then
+          any_ok=1
+        else
+          any_fail=1
+        fi
+      done
     done
   done
   cleanup_android
@@ -927,7 +964,7 @@ build_requested_targets() {
   fi
 }
 URL=""; TOKEN=""; OUT_DIR=""; TARGETS_CSV="web,macos,ios,ipad,android"; ROUTES_CSV="bot/assistant,settings/general"; THEMES_CSV="dark,light"; LANG_CODE="zh-CN"; GALLERY_PATH=""; MACOS_APP="$REPO_ROOT/bin/Pebble.app"; WAILS_APP=""; IOS_UDID=""; IPAD_UDID=""; ANDROID_SERIAL=""; IOS_AGENT_DEVICE="${PEBBLE_IOS_AGENT_DEVICE:-}"; IPAD_AGENT_DEVICE="${PEBBLE_IPAD_AGENT_DEVICE:-}"; ANDROID_AGENT_DEVICE="${PEBBLE_ANDROID_AGENT_DEVICE:-}"; AUTO_SANDBOX=0; SANDBOX_PRESET="full"; FIXTURE_PATH=""; SEED_SCRIPT=""; AFTER_ROUTE_SCRIPT=""; DO_BUILD=0; SANDBOX_BIN=""; SANDBOX_WEB_DIR=""; SETTLE_MS=900
-SETTLE_MS_EXPLICIT=0; KEEP_SIM=0; BASELINE_PATH=""; NO_COLLAGE=0; DIFF_PANEL=0; ONLY_CHANGED=0; WITH_CROSS=0; COLLAGE_BG="auto"; SIM_LOCK_PREFIX="${TMPDIR:-/tmp}/pebble-sim"; SIM_LOCK_WAIT_SECONDS=1800
+SETTLE_MS_EXPLICIT=0; KEEP_SIM=0; WIN_APP_MODE=0; BASELINE_PATH=""; NO_COLLAGE=0; DIFF_PANEL=0; ONLY_CHANGED=0; WITH_CROSS=0; COLLAGE_BG="auto"; SIM_LOCK_PREFIX="${TMPDIR:-/tmp}/pebble-sim"; SIM_LOCK_WAIT_SECONDS=1800
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --url=*) URL="${1#*=}" ;;
@@ -944,6 +981,7 @@ while [ "$#" -gt 0 ]; do
     --themes) shift; THEMES_CSV="${1:-}" ;;
     --lang=*) LANG_CODE="${1#*=}" ;;
     --lang) shift; LANG_CODE="${1:-}" ;;
+    --win-app) WIN_APP_MODE=1 ;;
     --gallery=*) GALLERY_PATH="${1#*=}" ;;
     --gallery) shift; GALLERY_PATH="${1:-}" ;;
     --baseline=*) BASELINE_PATH="${1#*=}" ;;
@@ -1033,6 +1071,7 @@ fi
 IFS=',' read -r -a TARGET_ARR <<< "$TARGETS_CSV"
 IFS=',' read -r -a _RAW_ROUTES <<< "$ROUTES_CSV"
 IFS=',' read -r -a _RAW_THEMES <<< "$THEMES_CSV"
+IFS=',' read -r -a _RAW_LANGS <<< "$LANG_CODE"
 NORM_TARGETS=()
 for _raw_t in ${TARGET_ARR[@]+"${TARGET_ARR[@]}"}; do
   _nt="$(printf '%s' "$_raw_t" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
@@ -1048,6 +1087,14 @@ for _t in ${_RAW_THEMES[@]+"${_RAW_THEMES[@]}"}; do
   _t="$(printf '%s' "$_t" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
   [ -n "$_t" ] && THEME_ARR+=("$_t")
 done
+LANG_ARR=()
+for _l in ${_RAW_LANGS[@]+"${_RAW_LANGS[@]}"}; do
+  _l="$(printf '%s' "$_l" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  [ -n "$_l" ] && LANG_ARR+=("$_l")
+done
+if [ "${#LANG_ARR[@]}" -eq 0 ]; then
+  LANG_ARR=("zh-CN")
+fi
 mkdir -p "$OUT_DIR"
 OUT_DIR="$(resolve_abs_path "$OUT_DIR")"
 if [ -z "$GALLERY_PATH" ]; then

@@ -44,6 +44,8 @@
 ```
 
 常用扩展选项：
+- `--lang <csv>`：支持单语（默认 `zh-CN`）或双语并发回归（如 `--lang zh-CN,en`），自动在多语言输出文件名附加语言后缀防止覆盖。
+- `--win-app`：在 Web 目标上启用 Windows Wails 桌面壳模拟（注入 `html.win-app` 并覆盖 `1100×760`、`821×640`、`680×520` 桌面最小宽断点），无需启动 Windows VM 即可验证标题栏控制按钮安全区与布局对齐。
 - `--baseline <dir-or-meta>`：传入改前基线输出目录（`ui-regress.sh` 每次均会在 `--out` 下持久化 `run_meta.json`，可直接作为基线；也支持普通散图目录按文件名自动配对）或 `run_meta.json` 路径，自动生成左 `Before` 右 `After` 前后对比拼图与像素变化率摘要表（默认不再重复生成独立跨端图以省 Token）。
 - `--only-changed`：与 `--baseline` 配合使用时，仅将存在像素/尺寸变化或新增/缺失的组渲染进对比拼图，`0.00%` 无变化项只保留在文字摘要表，进一步节省图片 Token。
 - `--with-cross`：与 `--baseline` 配合使用时，额外输出独立的跨端并排拼图。
@@ -107,7 +109,8 @@
 ### Web 端（仅 `web/` UI 改动）
 
 - 日常快速迭代可执行 `make web`（产出 `internal/web/dist`），启动隔离服务时设 `PEBBLE_WEB_DIST_DIR=internal/web/dist`（或 `--web-dir=internal/web/dist` / `--build`）直接读盘提供静态资源，免重编 Go；最终交付前仍执行 `make web && make build` 将产物编入二进制。
-- 使用无头浏览器 `agent-browser` 配合独立 `AGENT_BROWSER_SESSION`，通过 `POST /api/login` 登录并切换 `#/<route>`（内置异步稳定等待：检测 `document.readyState === 'complete'`、可见 `<img>` 加载完成且无 `.loading` 占位后再截屏），覆盖改动涉及页面的浅色/深色模式，以及受影响的桌面宽屏（`1440×900`）与窄屏（`390×844` / `≤820`）。
+- **零依赖 DOM 几何与 Windows 布局审计（`make check-web-layout`）**：直接运行 `node scripts/web-layout-audit.mjs`（无需启动后端守护进程），在无头 Edge/Chrome 中遍历 `web` 与 `win-app` 双壳层、`zh-CN` / `en` 双语（支持 `--pseudo` 伪本地化膨胀压测）、`1100×760 / 960×720 / 821×640 / 680×520 / 390×844` 多视口及核心路由，模拟 Windows 17px 经典滚动条与 `Microsoft YaHei` 字体度量，自动断言零水平溢出、按钮/胶囊零纵向裁切、`.win-caption-controls` 与顶栏元素零重叠及相邻弹性子项零重叠；失败时自动输出截屏与 JSON 报告至 `/tmp/web-layout-audit-failures/`。跨端图标改动同步运行 `make check-icons`。
+- 使用无头浏览器 `agent-browser` 配合独立 `AGENT_BROWSER_SESSION`，通过 `POST /api/login` 登录并切换 `#/<route>`（内置异步稳定等待：检测 `document.readyState === 'complete'`、可见 `<img>` 加载完成且无 `.loading` 占位后再截屏），覆盖改动涉及页面的浅色/深色模式、双语（`--lang zh-CN,en`）、受影响的桌面宽屏（`1440×900`）与窄屏（`390×844` / `≤820`），涉及桌面顶栏/壳层时加测 `--win-app`。
 
 ### Wails 桌面壳回归（`cmd/bot-hub-desktop/` 及桌面壳交互改动）
 
