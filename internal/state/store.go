@@ -133,6 +133,7 @@ type Store struct {
 	closed                                        bool
 	hostIDMu                                      sync.Mutex
 	hostID, msgVerEpoch                           string
+	hostIDCache                                   atomic.Value
 	msgVerMu                                      sync.RWMutex
 	msgVers                                       map[string]*atomic.Uint64
 	msgGlobalVer                                  atomic.Uint64
@@ -153,6 +154,9 @@ type Store struct {
 	histIdxOverflow                               bool
 	histIdxGen                                    uint64
 	portableMetaMu                                sync.Mutex
+	meshCleanupMu                                 sync.Mutex
+	pushDevicesDirty                              atomic.Bool
+	clusterManifestDirty                          atomic.Bool
 }
 
 func NewStore(filePath string) (*Store, error) {
@@ -169,6 +173,8 @@ func NewStore(filePath string) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{db: db, dbPath: dbPath, legacySessionsPath: legacySessions, legacyMessagesDir: legacyMsgs, msgVerEpoch: randomIDSuffix(6), msgVers: make(map[string]*atomic.Uint64), msgRewriteVers: make(map[string]*atomic.Uint64)}
+	s.pushDevicesDirty.Store(true)
+	s.clusterManifestDirty.Store(true)
 	if err := s.migrateLegacyIfNeeded(); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate legacy state: %w", err)

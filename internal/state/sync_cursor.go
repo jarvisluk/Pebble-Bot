@@ -99,20 +99,33 @@ func (s *Store) GetMeta(key string) string {
 	}
 	return val
 }
+func isClusterManifestMetaKey(key string) bool {
+	return key == "cluster_manifest" || key == "cluster_manifest_v1"
+}
 func (s *Store) SetMeta(key, value string) error {
 	if s == nil || s.db == nil {
 		return nil
+	}
+	markManifest := isClusterManifestMetaKey(key) && strings.TrimSpace(value) != ""
+	if markManifest {
+		s.clusterManifestDirty.Store(true)
 	}
 	if key == "sync_host_id" {
 		s.hostIDMu.Lock()
 		defer s.hostIDMu.Unlock()
 		err := s.setMetaLocked(key, value)
 		if err == nil {
-			s.hostID = strings.TrimSpace(value)
+			trimmed := strings.TrimSpace(value)
+			s.hostID = trimmed
+			s.hostIDCache.Store(trimmed)
 		}
 		return err
 	}
-	return s.setMetaLocked(key, value)
+	err := s.setMetaLocked(key, value)
+	if err == nil && markManifest {
+		s.clusterManifestDirty.Store(true)
+	}
+	return err
 }
 func (s *Store) SetMetaBatch(pairs map[string]string) error {
 	if s == nil || s.db == nil || len(pairs) == 0 {
@@ -136,17 +149,29 @@ func (s *Store) SetMetaBatch(pairs map[string]string) error {
 		return err
 	}
 	defer stmt.Close()
+	markManifest := false
 	for k, v := range pairs {
+		if isClusterManifestMetaKey(k) && strings.TrimSpace(v) != "" {
+			markManifest = true
+		}
 		if _, err := stmt.Exec(k, v); err != nil {
 			return err
 		}
 	}
+	if markManifest {
+		s.clusterManifestDirty.Store(true)
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	if markManifest {
+		s.clusterManifestDirty.Store(true)
+	}
 	if hostVal, ok := pairs["sync_host_id"]; ok {
 		s.hostIDMu.Lock()
-		s.hostID = strings.TrimSpace(hostVal)
+		trimmed := strings.TrimSpace(hostVal)
+		s.hostID = trimmed
+		s.hostIDCache.Store(trimmed)
 		s.hostIDMu.Unlock()
 	}
 	return nil
