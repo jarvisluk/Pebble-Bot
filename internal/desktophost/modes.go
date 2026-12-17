@@ -159,6 +159,26 @@ func (h *Host) startLocal(ctx context.Context, p Prefs, done chan struct{}) (str
 	}
 	return "", "", errors.New("local service did not respond")
 }
+func isJoinableLANMeshPeer(p mesh.LANDiscoveredPeer) bool {
+	if st := strings.ToLower(strings.TrimSpace(p.ServiceType)); st != "" {
+		stNorm := strings.TrimSuffix(st, ".")
+		if !strings.HasSuffix(stNorm, ".local") {
+			stNorm += ".local"
+		}
+		if stNorm+"." != mesh.MDNSServiceType {
+			return false
+		}
+	}
+	if svc := strings.ToLower(strings.TrimSpace(p.Service)); svc == "pebble-remote-desktop" || svc == "pebble-desktop" {
+		return false
+	}
+	link := strings.TrimSpace(p.MeshLink)
+	if !strings.HasPrefix(link, "mesh://") || !strings.Contains(link, "@") {
+		return false
+	}
+	return len(p.Addrs) > 0 && strings.TrimSpace(p.PeerID) != ""
+}
+
 func (h *Host) DiscoverLANPeers(ctx context.Context, timeout time.Duration) LANDiscoveryResponse {
 	zzIf(timeout <= 0, func() { timeout = 1500 * time.Millisecond })
 	excludePeer := ""
@@ -172,7 +192,14 @@ func (h *Host) DiscoverLANPeers(ctx context.Context, timeout time.Duration) LAND
 		return LANDiscoveryResponse{Peers: []mesh.LANDiscoveredPeer{}, Groups: []mesh.LANMeshGroup{}}
 	}
 	peers = mesh.FilterOutLocalPeers(peers)
-	return LANDiscoveryResponse{Peers: peers, Groups: mesh.GroupLANPeersByMesh(peers)}
+	filtered := make([]mesh.LANDiscoveredPeer, 0, len(peers))
+	for _, p := range peers {
+		if isJoinableLANMeshPeer(p) {
+			filtered = append(filtered, p)
+		}
+	}
+	deduped := mesh.DeduplicateLANPeers(filtered)
+	return LANDiscoveryResponse{Peers: deduped, Groups: mesh.GroupLANPeersByMesh(deduped)}
 }
 func (h *Host) resolveDeviceIdentityForJoin(deviceName, priorityTier string) (*mesh.Identity, string, string, error) {
 	stateDir := filepath.Join(h.dir, "state")
