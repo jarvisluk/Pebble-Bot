@@ -9,8 +9,6 @@ else
   GO_TAGS="${GO_TAGS:-}"
 fi
 IOS_UNIVERSAL_SIM="${IOS_UNIVERSAL_SIM:-1}"
-IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
-SIM_SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
 if command -v shasum >/dev/null 2>&1; then
   SHA256_CMD=(shasum -a 256)
 elif command -v sha256sum >/dev/null 2>&1; then
@@ -19,11 +17,10 @@ else
   echo "ERROR: neither shasum nor sha256sum is available" >&2
   exit 1
 fi
-GO_VERSION="$(go version)"
 compute_hash() {
   (
     cd "$ROOT"
-    printf '%s\n%s\n%s\n%s\nIOS_UNIVERSAL_SIM=%s\n' "$GO_VERSION" "$IOS_SDK" "$SIM_SDK" "$GO_TAGS" "$IOS_UNIVERSAL_SIM"
+    printf '%s\n%s\n%s\n%s\nIOS_UNIVERSAL_SIM=%s\n' "${GO_VERSION:-$(go version)}" "$IOS_SDK" "$SIM_SDK" "$GO_TAGS" "$IOS_UNIVERSAL_SIM"
     local -a src_dirs=()
     local d
     for d in cmd/libbothub internal/tunnel internal/mesh; do
@@ -40,19 +37,51 @@ compute_hash() {
     fi
   ) | "${SHA256_CMD[@]}" | awk '{print $1}'
 }
+
+HASH_FILE="$OUT_BASE/.build-hash"
+FAST_STAMP="$OUT_BASE/.fast-fp"
+
+# Ultra-fast stat-fingerprint warm no-op fastpath (<50ms, skips xcrun/go/full-file hashing).
+compute_fast_fp() {
+  (
+    cd "$ROOT"
+    printf 'v1|GO_TAGS=%s|IOS_UNIVERSAL_SIM=%s\n' "$GO_TAGS" "$IOS_UNIVERSAL_SIM"
+    stat -f '%m:%z:%N' go.mod go.sum scripts/build-tunnel-ios.sh "$TAGS_FILE" \
+      "$HASH_FILE" "$OUT_BASE/PebbleTunnel.xcframework/Info.plist" 2>/dev/null || true
+    local -a src_dirs=()
+    local d
+    for d in cmd/libbothub internal/tunnel internal/mesh; do
+      [ -d "$d" ] && src_dirs+=("$d")
+    done
+    if [ "${#src_dirs[@]}" -gt 0 ]; then
+      find "${src_dirs[@]}" -type f -name '*.go' -exec stat -f '%m:%z:%N' {} + 2>/dev/null | LC_ALL=C sort
+    fi
+  ) | if [ -x /sbin/md5 ]; then /sbin/md5 -q; else "${SHA256_CMD[@]}" | awk '{print $1}'; fi
+}
+
+if [ "${FORCE_TUNNEL_REBUILD:-0}" != "1" ] && [ -f "$FAST_STAMP" ] && [ -f "$HASH_FILE" ] \
+  && [ -f "$OUT_BASE/PebbleTunnel.xcframework/Info.plist" ]; then
+  FAST_FP="$(compute_fast_fp)"
+  if [ "$(cat "$FAST_STAMP" 2>/dev/null || true)" = "$FAST_FP" ]; then
+    echo "iOS tunnel up-to-date (fast ${FAST_FP:0:12}), skipped rebuild."
+    exit 0
+  fi
+fi
+
+IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+SIM_SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+GO_VERSION="$(go version)"
 copy_tree() {
   local src="$1" dst="$2"
-  if [ -x "$ROOT/scripts/build-cache.py" ] && python3 "$ROOT/scripts/build-cache.py" clone "$src" "$dst" 2>/dev/null; then
-    return 0
-  fi
+  # Native APFS zero-copy clone first (avoids python3 startup overhead).
   cp -cR "$src" "$dst" 2>/dev/null || cp -R "$src" "$dst"
 }
 BUILD_HASH="$(compute_hash)"
-HASH_FILE="$OUT_BASE/.build-hash"
 CACHE_ROOT="${PEBBLE_TUNNEL_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/pebble-tunnel}/ios"
 CACHE_DIR="$CACHE_ROOT/$BUILD_HASH"
 if [ "${FORCE_TUNNEL_REBUILD:-0}" != "1" ] && [ -f "$HASH_FILE" ] && [ "$(cat "$HASH_FILE")" = "$BUILD_HASH" ] \
   && [ -f "$OUT_BASE/PebbleTunnel.xcframework/Info.plist" ]; then
+  compute_fast_fp > "$FAST_STAMP"
   echo "iOS tunnel up-to-date (hash ${BUILD_HASH:0:12}), skipped rebuild."
   exit 0
 fi
@@ -61,6 +90,7 @@ if [ "${FORCE_TUNNEL_REBUILD:-0}" != "1" ] && [ -f "$CACHE_DIR/PebbleTunnel.xcfr
   rm -rf "$OUT_BASE/BotHubTunnel.xcframework" "$OUT_BASE/PebbleTunnel.xcframework"
   copy_tree "$CACHE_DIR/PebbleTunnel.xcframework" "$OUT_BASE/PebbleTunnel.xcframework"
   printf '%s\n' "$BUILD_HASH" > "$HASH_FILE"
+  compute_fast_fp > "$FAST_STAMP"
   echo "iOS tunnel restored from shared cache (hash ${BUILD_HASH:0:12})."
   exit 0
 fi
@@ -82,6 +112,11 @@ trap cleanup EXIT
 CLANG="$(xcrun --find clang)"
 WORK="$(mktemp -d)"
 mkdir -p "$WORK/device/headers" "$WORK/sim-arm64" "$WORK/sim-amd64" "$WORK/sim/headers" "$OUT_BASE"
+DEFAULT_SLICE_JOBS=5
+if [ "$IOS_UNIVERSAL_SIM" = "1" ]; then
+  DEFAULT_SLICE_JOBS=4
+fi
+SLICE_JOBS="${PEBBLE_GO_JOBS:-$DEFAULT_SLICE_JOBS}"
 build_slice() {
   local goarch="$1" sdk="$2" target="$3" dir="$4"
   local -a tag_args=()
@@ -91,7 +126,7 @@ build_slice() {
   CGO_ENABLED=1 GOOS=ios GOARCH="$goarch" CC="$CLANG" \
     CGO_CFLAGS="-isysroot $sdk -target $target" \
     CGO_LDFLAGS="-isysroot $sdk -target $target" \
-    nice -n 10 go build -p "${PEBBLE_GO_JOBS:-4}" -trimpath ${tag_args[@]+"${tag_args[@]}"} -ldflags="-s -w" -buildmode=c-archive \
+    nice -n 10 go build -p "$SLICE_JOBS" -trimpath ${tag_args[@]+"${tag_args[@]}"} -ldflags="-s -w" -buildmode=c-archive \
     -o "$dir/libbothub.a" "$ROOT/cmd/libbothub"
 }
 write_modulemap() {
@@ -131,6 +166,7 @@ xcodebuild -create-xcframework \
   -library "$WORK/sim/libbothub.a" -headers "$WORK/sim/headers" \
   -output "$OUT_BASE/PebbleTunnel.xcframework"
 printf '%s\n' "$BUILD_HASH" > "$HASH_FILE"
+compute_fast_fp > "$FAST_STAMP"
 publish_cache() {
   local tmp_cache="$1" cache_dir="$2" force="$3"
   local lock_path="${cache_dir}.lock"

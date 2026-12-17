@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 OUT_BASE="$ROOT/build/mobile/android/jniLibs"
 NATIVE_LIBS="$ROOT/apps/android/app/src/main/jniLibs"
 TAGS_FILE="$ROOT/scripts/go-build-tags.txt"
@@ -14,23 +14,29 @@ ABIS_NORM="$(printf '%s' "$RAW_ABIS" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[
 if [ -z "$ABIS_NORM" ]; then
   ABIS_NORM="arm64-v8a,x86_64"
 fi
+ABIS_SLUG="$(printf '%s' "$ABIS_NORM" | tr ',' '_')"
 IFS=',' read -r -a ABIS <<< "$ABIS_NORM"
 for abi in "${ABIS[@]}"; do
   case "$abi" in
-    arm64-v8a|x86_64) ;;
+    arm64-v8a|armeabi-v7a|x86_64) ;;
     *)
-      echo "Unsupported Android ABI: $abi (supported: arm64-v8a, x86_64)" >&2
+      echo "Unsupported Android ABI: $abi (supported: arm64-v8a, armeabi-v7a, x86_64)" >&2
       exit 1
       ;;
   esac
 done
-ANDROID_SDK="${ANDROID_HOME:-}"
-if [ -z "$ANDROID_SDK" ]; then
-  if [ -d "/opt/homebrew/share/android-commandlinetools" ]; then
-    ANDROID_SDK="/opt/homebrew/share/android-commandlinetools"
-  elif [ -d "$HOME/Library/Android/sdk" ]; then
-    ANDROID_SDK="$HOME/Library/Android/sdk"
-  fi
+ANDROID_SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+if [ -z "$ANDROID_SDK" ] || [ ! -d "$ANDROID_SDK" ]; then
+  for cand in \
+    "/Volumes/WD_BLACK/dev/android-sdk" \
+    "$HOME/Library/Android/sdk" \
+    "/opt/homebrew/share/android-commandlinetools" \
+    "$HOME/Android/Sdk"; do
+    if [ -d "$cand" ]; then
+      ANDROID_SDK="$cand"
+      break
+    fi
+  done
 fi
 NDK="${ANDROID_NDK_HOME:-}"
 if [ -z "$NDK" ] && [ -n "$ANDROID_SDK" ] && [ -d "$ANDROID_SDK/ndk" ]; then
@@ -54,12 +60,11 @@ else
   echo "ERROR: neither shasum nor sha256sum is available" >&2
   exit 1
 fi
-GO_VERSION="$(go version)"
 compute_hash() {
-  local abis_key="${1:-$ABIS_NORM}"
+  local extra_salt="${1:-${ABIS_NORM:-}}"
   (
     cd "$ROOT"
-    printf '%s\n%s\n%s\n%s\n' "$GO_VERSION" "$PREBUILT" "$GO_TAGS" "$abis_key"
+    printf '%s\n%s\n%s\n%s\n' "${GO_VERSION:-$(go version)}" "$PREBUILT" "$GO_TAGS" "$extra_salt"
     local -a src_dirs=()
     local d
     for d in cmd/libbothub internal/tunnel internal/mesh; do
@@ -76,6 +81,59 @@ compute_hash() {
     fi
   ) | "${SHA256_CMD[@]}" | awk '{print $1}'
 }
+compute_base_hash() {
+  compute_hash "__base__"
+}
+if [ "$HOST_OS" = "darwin" ]; then
+  STAT_FMT=(-f '%m:%z:%N')
+else
+  STAT_FMT=(-c '%Y:%s:%n')
+fi
+GO_VERSION="$(go version)"
+stat_fingerprint() {
+  (
+    cd "$ROOT"
+    printf '%s\n%s\n%s\n%s\n' "$GO_VERSION" "$PREBUILT" "$GO_TAGS" "$ABIS_NORM"
+    local -a src_dirs=()
+    local d abi
+    for d in cmd/libbothub internal/tunnel internal/mesh; do
+      [ -d "$d" ] && src_dirs+=("$d")
+    done
+    if [ "${#src_dirs[@]}" -gt 0 ]; then
+      find "${src_dirs[@]}" -type f -name '*.go' -print0 \
+        | LC_ALL=C sort -z \
+        | xargs -0 stat "${STAT_FMT[@]}" 2>/dev/null
+    fi
+    local -a static_files=(go.mod go.sum scripts/build-tunnel-android.sh)
+    [ -f "$TAGS_FILE" ] && static_files+=(scripts/go-build-tags.txt)
+    for abi in "${ABIS[@]}"; do
+      static_files+=("$OUT_BASE/$abi/libbothub.so" "$NATIVE_LIBS/$abi/libbothub.so")
+    done
+    stat "${STAT_FMT[@]}" "${static_files[@]}" 2>/dev/null || return 1
+  ) | "${SHA256_CMD[@]}" | awk '{print $1}'
+}
+have_all_synced_outputs() {
+  local abi
+  for abi in "${ABIS[@]}"; do
+    [ -f "$OUT_BASE/$abi/libbothub.so" ] && [ -f "$NATIVE_LIBS/$abi/libbothub.so" ] || return 1
+  done
+  return 0
+}
+STAT_STAMP="$OUT_BASE/.stat-fingerprint-${ABIS_SLUG}"
+write_stat_stamp() {
+  mkdir -p "$OUT_BASE"
+  local fp
+  if fp="$(stat_fingerprint)"; then
+    printf '%s\n' "$fp" > "$STAT_STAMP"
+  fi
+}
+if [ "${FORCE_TUNNEL_REBUILD:-0}" != "1" ] && [ -f "$STAT_STAMP" ] && have_all_synced_outputs; then
+  CUR_STAT_FP="$(stat_fingerprint || true)"
+  if [ -n "$CUR_STAT_FP" ] && [ "$(cat "$STAT_STAMP" 2>/dev/null)" = "$CUR_STAT_FP" ]; then
+    echo "Android tunnel up-to-date (fast-stat, abis ${ABIS_NORM}), skipped rebuild."
+    exit 0
+  fi
+fi
 copy_tree() {
   local src="$1" dst="$2"
   if [ -x "$ROOT/scripts/build-cache.py" ] && python3 "$ROOT/scripts/build-cache.py" clone "$src" "$dst" 2>/dev/null; then
@@ -140,8 +198,8 @@ have_all_outputs() {
   done
   return 0
 }
-BASE_HASH="$(compute_hash "__base__")"
-BUILD_HASH="$(compute_hash "$ABIS_NORM")"
+BASE_HASH="$(compute_base_hash)"
+BUILD_HASH="$(printf '%s\n%s\n' "$BASE_HASH" "$ABIS_NORM" | "${SHA256_CMD[@]}" | awk '{print $1}')"
 HASH_FILE="$OUT_BASE/.build-hash"
 CACHE_ROOT="${PEBBLE_TUNNEL_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/pebble-tunnel}/android"
 CACHE_DIR="$CACHE_ROOT/$BUILD_HASH"
@@ -160,6 +218,7 @@ else
 fi
 if [ "$all_local_fresh" = "1" ]; then
   sync_all
+  write_stat_stamp
   echo "Android tunnel up-to-date (hash ${BUILD_HASH:0:12}, abis ${ABIS_NORM}), skipped rebuild."
   exit 0
 fi
@@ -169,6 +228,7 @@ if [ "${FORCE_TUNNEL_REBUILD:-0}" != "1" ] && [ -f "$HASH_FILE" ] && [ "$(cat "$
     printf '%s\n' "${BASE_HASH}_${abi}" > "$OUT_BASE/$abi/.build-hash"
   done
   sync_all
+  write_stat_stamp
   echo "Android tunnel up-to-date (hash ${BUILD_HASH:0:12}, abis ${ABIS_NORM}), skipped rebuild."
   exit 0
 fi
@@ -197,23 +257,39 @@ if [ "${FORCE_TUNNEL_REBUILD:-0}" != "1" ]; then
   if [ "${#MISSING_ABIS[@]}" -eq 0 ]; then
     printf '%s\n' "$BUILD_HASH" > "$HASH_FILE"
     sync_all
+    write_stat_stamp
     echo "Android tunnel restored from shared cache (hash ${BUILD_HASH:0:12}, abis ${ABIS_NORM})."
     exit 0
   fi
 else
   MISSING_ABIS=("${ABIS[@]}")
 fi
+NCPU="$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)"
+DEFAULT_JOBS=$(( NCPU > 2 ? NCPU - 2 : 2 ))
+[ "$DEFAULT_JOBS" -gt 8 ] && DEFAULT_JOBS=8
+TOTAL_GO_JOBS="${PEBBLE_GO_JOBS:-$DEFAULT_JOBS}"
+PER_ABI_JOBS=$(( TOTAL_GO_JOBS / ${#MISSING_ABIS[@]} ))
+[ "$PER_ABI_JOBS" -lt 2 ] && PER_ABI_JOBS=2
 build_abi() {
-  local goarch="$1" triple="$2" abi="$3"
+  local goarch="$1" triple="$2" abi="$3" goarm="${4:-}"
   local cc="$PREBUILT/bin/${triple}24-clang"
   mkdir -p "$OUT_BASE/$abi"
   local -a tag_args=()
   if [ -n "$GO_TAGS" ]; then
     tag_args=(-tags="$GO_TAGS")
   fi
-  CGO_ENABLED=1 GOOS=android GOARCH="$goarch" CC="$cc" \
-    CGO_LDFLAGS="-Wl,-z,max-page-size=16384" \
-    nice -n 10 go build -p "${PEBBLE_GO_JOBS:-4}" -trimpath ${tag_args[@]+"${tag_args[@]}"} -ldflags="-s -w" -buildmode=c-shared \
+  local -a env_args=(
+    CGO_ENABLED=1
+    GOOS=android
+    "GOARCH=$goarch"
+    "CC=$cc"
+    "CGO_LDFLAGS=-Wl,-z,max-page-size=16384"
+  )
+  if [ -n "$goarm" ]; then
+    env_args+=("GOARM=$goarm")
+  fi
+  env "${env_args[@]}" \
+    nice -n 10 go build -p "$PER_ABI_JOBS" -trimpath ${tag_args[@]+"${tag_args[@]}"} -ldflags="-s -w" -buildmode=c-shared \
     -o "$OUT_BASE/$abi/libbothub.so" "$ROOT/cmd/libbothub"
   printf '%s\n' "${BASE_HASH}_${abi}" > "$OUT_BASE/$abi/.build-hash"
 }
@@ -224,17 +300,28 @@ for abi in "${MISSING_ABIS[@]}"; do
       build_abi arm64 aarch64-linux-android arm64-v8a &
       pids+=($!)
       ;;
+    armeabi-v7a)
+      build_abi arm armv7a-linux-androideabi armeabi-v7a 7 &
+      pids+=($!)
+      ;;
     x86_64)
       build_abi amd64 x86_64-linux-android x86_64 &
       pids+=($!)
       ;;
   esac
 done
+build_failed=0
 for pid in "${pids[@]}"; do
-  wait "$pid"
+  if ! wait "$pid"; then
+    build_failed=1
+  fi
 done
+if [ "$build_failed" -ne 0 ]; then
+  exit 1
+fi
 printf '%s\n' "$BUILD_HASH" > "$HASH_FILE"
 sync_all
+write_stat_stamp
 TMP_CACHE=""
 LOCK_DIR=""
 cleanup() {
@@ -303,6 +390,8 @@ for p in root.iterdir():
         continue
     if p.name.startswith("abi-arm64-v8a-"):
         g = "arm64-v8a"
+    elif p.name.startswith("abi-armeabi-v7a-"):
+        g = "armeabi-v7a"
     elif p.name.startswith("abi-x86_64-"):
         g = "x86_64"
     else:

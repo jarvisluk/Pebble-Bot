@@ -14,54 +14,9 @@ if [ "$UNIVERSAL" = "1" ]; then
 fi
 RES_BIN="$APP/Contents/Resources/bin"
 ARCH="$(uname -m)"
-XCODE_SHARED_CACHE="${XCODE_SHARED_CACHE_DIR:-$HOME/Library/Caches/Pebble}"; CAS_PATH="$XCODE_CAS_PATH"
-if [ -z "$CAS_PATH" ]; then
-  dd="$(defaults read com.apple.dt.Xcode IDECustomDerivedDataLocation 2>/dev/null || true)"
-  case "$dd" in
-    /*) CAS_PATH="$dd/CompilationCache.noindex" ;;
-    *) CAS_PATH="$XCODE_SHARED_CACHE/CompilationCache.noindex" ;;
-  esac
-fi
-DEV_DIR="$(xcode-select -p 2>/dev/null || echo /Applications/Xcode.app/Contents/Developer)"
-XCODE_VER="$(/usr/libexec/PlistBuddy -c 'Print :ProductBuildVersion' "$DEV_DIR/../version.plist" 2>/dev/null || xcodebuild -version 2>/dev/null | tr '\n' ' ' | sed 's/ *$//' || echo unknown)"
-SIGN_LINES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
-IDENTITY="$CODESIGN_IDENTITY"
-if [ -z "$IDENTITY" ]; then
-  IDENTITY="$(printf '%s\n' "$SIGN_LINES" | awk '/Developer ID Application:/ {print $2; exit}')"
-fi
-if [ -z "$IDENTITY" ]; then
-  IDENTITY="$(printf '%s\n' "$SIGN_LINES" | awk '/Apple Development:/ {print $2; exit}')"
-fi
-if [ -z "$IDENTITY" ]; then
-  IDENTITY="$(printf '%s\n' "$SIGN_LINES" | awk '/Pebble Local Signing/ {print $2; exit}')"
-fi
-if [ -z "$IDENTITY" ]; then
-  IDENTITY="-"
-  echo "WARNING: No code signing identity found; falling back to ad-hoc signing (-). Every rebuild will reset macOS TCC permissions (Screen Recording / Documents / etc.). Install an Apple Development certificate or create a trusted 'Pebble Local Signing' certificate in Keychain." >&2
-fi
-RUNTIME_FLAGS=""
-if [ "$IDENTITY" != "-" ] && { [ "$CODESIGN_RUNTIME" = "1" ] || printf '%s' "$IDENTITY" | grep -q "^Developer ID Application:" || \
-  printf '%s\n' "$SIGN_LINES" | grep -F -- "$IDENTITY" | grep -q "Developer ID Application:"; }; then
-  RUNTIME_FLAGS="--options runtime --timestamp"
-fi
-resolve_tool_path() {
-  local tool="$1"
-  local src
-  src="$(command -v "$tool" 2>/dev/null || true)"
-  if [ -z "$src" ]; then
-    local cand
-    for cand in "/opt/homebrew/bin/$tool" "/usr/local/bin/$tool" "$HOME/.nvm/versions/node"/*/bin/"$tool"; do
-      if [ -x "$cand" ]; then
-        src="$cand"
-        break
-      fi
-    done
-  fi
-  printf '%s' "$src"
-}
-AD_SRC=""; AB_SRC=""; BH_ARCH="$ARCH"
+BH_ARCH="$ARCH"
 if [ "$BH_ARCH" = "x86_64" ]; then BH_ARCH="x64"; fi
-BH_SRC=""
+AD_SRC=""; AB_SRC=""; BH_SRC=""
 for cand in "${BOT_HOST_BIN:-}" "$(command -v bot-host 2>/dev/null || true)" \
   "$HOME/.cache/opencode-bot/bin/bot-host-darwin-$BH_ARCH"; do
   if [ -n "$cand" ] && [ -f "$cand" ]; then
@@ -69,27 +24,6 @@ for cand in "${BOT_HOST_BIN:-}" "$(command -v bot-host 2>/dev/null || true)" \
     break
   fi
 done
-read -r AD_REAL AD_STAT AB_REAL AB_STAT BH_REAL BH_STAT < <(
-  python3 - "$AD_SRC" "$AB_SRC" "$BH_SRC" <<'PY'
-import os, sys
-out = []
-for p in sys.argv[1:]:
-    if not p:
-        out.extend(["-", "-"])
-        continue
-    r = os.path.realpath(p)
-    try:
-        st = os.stat(r)
-        s = f"{st.st_size}:{st.st_mtime_ns}"
-    except OSError:
-        s = "-"
-    out.extend([r, s])
-print(" ".join(out))
-PY
-)
-[ "$AD_REAL" = "-" ] && AD_REAL=""
-[ "$AB_REAL" = "-" ] && AB_REAL=""
-[ "$BH_REAL" = "-" ] && BH_REAL=""
 SIDECAR_OUT="bin/pebble"
 if [ "$APP" != "bin/Pebble.app" ]; then
   SIDECAR_OUT="build/apple-mac/pebble"
@@ -104,7 +38,110 @@ fi
 APP_SLUG="$(printf '%s' "$APP" | tr '/ :' '___')"
 STAMP_DIR="build/.stamps"
 mkdir -p "$STAMP_DIR"
-BUNDLE_STAMP="$STAMP_DIR/macos-bundle-${MODE}-${APP_SLUG}.stamp"; SIGN_STAMP="$STAMP_DIR/macos-sign-${APP_SLUG}.stamp"; SIDECAR_STAMP="$STAMP_DIR/macos-sidecar-${APP_SLUG}.stamp"; PRODUCT_STAMP="$STAMP_DIR/macos-product-${APP_CONFIG}-${ARCH}.stamp"; PRODUCT_APP="build/apple-mac/Build/Products/${APP_CONFIG}/Pebble.app"
+FAST_STAMP="$STAMP_DIR/macos-fast-${MODE}-${APP_SLUG}.stamp"
+BUNDLE_STAMP="$STAMP_DIR/macos-bundle-${MODE}-${APP_SLUG}.stamp"
+SIGN_STAMP="$STAMP_DIR/macos-sign-${APP_SLUG}.stamp"
+SIDECAR_STAMP="$STAMP_DIR/macos-sidecar-${APP_SLUG}.stamp"
+PRODUCT_STAMP="$STAMP_DIR/macos-product-${APP_CONFIG}-${ARCH}.stamp"
+PRODUCT_APP="build/apple-mac/Build/Products/${APP_CONFIG}/Pebble.app"
+
+# Ultra-fast stat-fingerprint warm no-op fastpath (<100ms, zero python3/security/go/xcrun calls).
+compute_fast_fp() {
+  {
+    printf 'v1|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
+      "$MODE" "$APP" "$APP_CONFIG" "$DSYM" "$WHOLE_MODULE" "$REBUILD_SIDECAR" \
+      "$CODESIGN_IDENTITY" "$CODESIGN_RUNTIME" "$GIT_COMMIT" "$GO_TAGS" "$GO_LDFLAGS" \
+      "$XCODE_CAS_PATH" "$VERIFY_HELPER_VERSIONS" "$AGENT_DESKTOP_VERSION" \
+      "$AGENT_BROWSER_VERSION" "$NEED_SIDECAR"
+    stat -f '%m:%z:%N' scripts/build-macos-app.sh "$APP/Contents/MacOS/Pebble" "$RES_BIN/pebble" 2>/dev/null || true
+    if [ "$NEED_SIDECAR" = "1" ] && [ "$SIDECAR_OUT" = "bin/pebble" ]; then
+      stat -f '%m:%z:%N' bin/pebble 2>/dev/null || true
+    fi
+    stat -f '%m:%z:%N' "$HOME/Library/Keychains/login.keychain-db" "/Library/Keychains/System.keychain" 2>/dev/null || true
+    if [ -n "$BH_SRC" ]; then
+      stat -L -f '%m:%z:%N' "$BH_SRC" 2>/dev/null || true
+    fi
+    find apps/apple -type f ! -name '.DS_Store' -exec stat -f '%m:%z:%N' {} + 2>/dev/null | LC_ALL=C sort
+    if [ "$NEED_SIDECAR" = "1" ]; then
+      stat -f '%m:%z:%N' go.mod go.sum scripts/go-build-tags.txt 2>/dev/null || true
+      find cmd/pebble internal -type f ! -name '.DS_Store' -exec stat -f '%m:%z:%N' {} + 2>/dev/null | LC_ALL=C sort
+    fi
+  } | if [ -x /sbin/md5 ]; then /sbin/md5 -q; else shasum -a 256 | awk '{print $1}'; fi
+}
+
+if [ "$FORCE_REBUILD" != "1" ] && [ "${PEBBLE_NO_BUILD_CACHE:-0}" != "1" ] \
+  && [ -f "$FAST_STAMP" ] && [ -x "$APP/Contents/MacOS/Pebble" ] && [ -x "$RES_BIN/pebble" ]; then
+  FAST_FP="$(compute_fast_fp)"
+  if [ "$(cat "$FAST_STAMP" 2>/dev/null || true)" = "$FAST_FP" ]; then
+    echo "macos-bundle-signed: up-to-date (fast ${FAST_FP:0:12})"
+    exit 0
+  fi
+fi
+
+XCODE_SHARED_CACHE="${XCODE_SHARED_CACHE_DIR:-$HOME/Library/Caches/Pebble}"
+SPM_CACHE_PATH="${XCODE_SPM_CACHE_DIR:-$XCODE_SHARED_CACHE/SourcePackages}"
+CAS_PATH="$XCODE_CAS_PATH"
+if [ -z "$CAS_PATH" ]; then
+  dd="$(defaults read com.apple.dt.Xcode IDECustomDerivedDataLocation 2>/dev/null || true)"
+  case "$dd" in
+    /*) CAS_PATH="$dd/CompilationCache.noindex" ;;
+    *) CAS_PATH="$XCODE_SHARED_CACHE/CompilationCache.noindex" ;;
+  esac
+fi
+DEV_DIR="$(xcode-select -p 2>/dev/null || echo /Applications/Xcode.app/Contents/Developer)"
+XCODE_VER="$(/usr/libexec/PlistBuddy -c 'Print :ProductBuildVersion' "$DEV_DIR/../version.plist" 2>/dev/null || xcodebuild -version 2>/dev/null | tr '\n' ' ' | sed 's/ *$//' || echo unknown)"
+
+# Cache Keychain signing identity resolution keyed by Keychain DB stat + override env vars.
+ID_CACHE="$STAMP_DIR/codesign-identity.cache"
+KEYCHAIN_STAT="$(stat -f '%m:%z' "$HOME/Library/Keychains/login.keychain-db" "/Library/Keychains/System.keychain" 2>/dev/null | tr '\n' '|')"
+ID_CACHE_KEY="${CODESIGN_IDENTITY}|${CODESIGN_RUNTIME}|${KEYCHAIN_STAT}"
+IDENTITY=""
+RUNTIME_FLAGS=""
+ID_HIT=0
+if [ -f "$ID_CACHE" ]; then
+  {
+    IFS= read -r cached_key || true
+    IFS= read -r cached_id || true
+    IFS= read -r cached_rt || true
+  } < "$ID_CACHE"
+  if [ "${cached_key:-}" = "$ID_CACHE_KEY" ] && [ -n "${cached_id:-}" ]; then
+    IDENTITY="$cached_id"
+    RUNTIME_FLAGS="${cached_rt:-}"
+    ID_HIT=1
+  fi
+fi
+if [ "$ID_HIT" != "1" ]; then
+  SIGN_LINES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+  IDENTITY="$CODESIGN_IDENTITY"
+  if [ -z "$IDENTITY" ]; then
+    IDENTITY="$(printf '%s\n' "$SIGN_LINES" | awk '/Developer ID Application:/ {print $2; exit}')"
+  fi
+  if [ -z "$IDENTITY" ]; then
+    IDENTITY="$(printf '%s\n' "$SIGN_LINES" | awk '/Apple Development:/ {print $2; exit}')"
+  fi
+  if [ -z "$IDENTITY" ]; then
+    IDENTITY="$(printf '%s\n' "$SIGN_LINES" | awk '/Pebble Local Signing/ {print $2; exit}')"
+  fi
+  if [ -z "$IDENTITY" ]; then
+    IDENTITY="-"
+    echo "WARNING: No code signing identity found; falling back to ad-hoc signing (-). Every rebuild will reset macOS TCC permissions (Screen Recording / Documents / etc.). Install an Apple Development certificate or create a trusted 'Pebble Local Signing' certificate in Keychain." >&2
+  fi
+  if [ "$IDENTITY" != "-" ] && { [ "$CODESIGN_RUNTIME" = "1" ] || printf '%s' "$IDENTITY" | grep -q "^Developer ID Application:" || \
+    printf '%s\n' "$SIGN_LINES" | grep -F -- "$IDENTITY" | grep -q "Developer ID Application:"; }; then
+    RUNTIME_FLAGS="--options runtime --timestamp"
+  fi
+  printf '%s\n%s\n%s\n' "$ID_CACHE_KEY" "$IDENTITY" "$RUNTIME_FLAGS" > "$ID_CACHE"
+fi
+
+# Pure-shell helper stat (avoids spawning python3 on every incremental build).
+AD_REAL=""; AD_STAT="-"
+AB_REAL=""; AB_STAT="-"
+BH_REAL=""; BH_STAT="-"
+if [ -n "$BH_SRC" ]; then
+  BH_REAL="$BH_SRC"
+  BH_STAT="$(stat -L -f '%z:%m' "$BH_SRC" 2>/dev/null || echo '-')"
+fi
+
 APPLE_CACHE_ARGS=(
   --root "$ROOT"
   --namespace "apple-mac-product"
@@ -116,25 +153,36 @@ APPLE_CACHE_ARGS=(
   --salt "whole_module=$WHOLE_MODULE"
   --salt "xcode=$XCODE_VER"
 )
-APPLE_KEY="$(python3 "$ROOT/scripts/build-cache.py" key "${APPLE_CACHE_ARGS[@]}")"
-GO_META="$(go env GOVERSION GOOS GOARCH CGO_ENABLED | tr '\n' '|')"
-SIDECAR_CACHE_ARGS=(
-  --root "$ROOT"
-  --namespace "go-pebble"
-  --git-path "cmd/pebble"
-  --git-path "internal"
-  --git-path "go.mod"
-  --git-path "go.sum"
-  --git-path "scripts/go-build-tags.txt"
-  --extra-path "internal/web/dist"
-  --salt "go=$GO_META"
-  --salt "cgo_flags=${CGO_CFLAGS:-}|${CGO_LDFLAGS:-}"
-  --salt "tags=$GO_TAGS"
-  --salt "ldflags=$GO_LDFLAGS"
-)
 if [ "$NEED_SIDECAR" = "1" ]; then
-  SIDECAR_KEY="$(python3 "$ROOT/scripts/build-cache.py" key "${SIDECAR_CACHE_ARGS[@]}")"
+  GO_META="$(go env GOVERSION GOOS GOARCH CGO_ENABLED | tr '\n' '|')"
+  SIDECAR_CACHE_ARGS=(
+    --root "$ROOT"
+    --namespace "go-pebble"
+    --git-path "cmd/pebble"
+    --git-path "internal"
+    --git-path "go.mod"
+    --git-path "go.sum"
+    --git-path "scripts/go-build-tags.txt"
+    --extra-path "internal/web/dist"
+    --salt "go=$GO_META"
+    --salt "cgo_flags=${CGO_CFLAGS:-}|${CGO_LDFLAGS:-}"
+    --salt "tags=$GO_TAGS"
+    --salt "ldflags=$GO_LDFLAGS"
+  )
+  # Compute Apple and Go cache keys concurrently.
+  _ak_tmp="$STAMP_DIR/.ak.$$"
+  _sk_tmp="$STAMP_DIR/.sk.$$"
+  python3 "$ROOT/scripts/build-cache.py" key "${APPLE_CACHE_ARGS[@]}" > "$_ak_tmp" &
+  _ak_pid=$!
+  python3 "$ROOT/scripts/build-cache.py" key "${SIDECAR_CACHE_ARGS[@]}" > "$_sk_tmp" &
+  _sk_pid=$!
+  wait "$_ak_pid"
+  wait "$_sk_pid"
+  APPLE_KEY="$(cat "$_ak_tmp")"
+  SIDECAR_KEY="$(cat "$_sk_tmp")"
+  rm -f "$_ak_tmp" "$_sk_tmp"
 else
+  APPLE_KEY="$(python3 "$ROOT/scripts/build-cache.py" key "${APPLE_CACHE_ARGS[@]}")"
   SIDECAR_KEY="$(stat -f '%z:%m' "$RES_BIN/pebble" 2>/dev/null || echo existing)"
 fi
 SIGN_SIG="${IDENTITY}|${RUNTIME_FLAGS}"
@@ -150,8 +198,11 @@ if python3 "$ROOT/scripts/build-cache.py" fetch \
   if [ "$NEED_SIDECAR" = "1" ]; then
     printf '%s\n' "$SIDECAR_KEY" > "$SIDECAR_STAMP"
   fi
+  compute_fast_fp > "$FAST_STAMP"
   exit 0
 fi
+
+NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 8)"
 build_sidecar() {
   local stamp="$STAMP_DIR/go-pebble-$(printf '%s' "$SIDECAR_OUT" | tr '/ ' '__').stamp"
   if python3 "$ROOT/scripts/build-cache.py" fetch "${SIDECAR_CACHE_ARGS[@]}" \
@@ -178,21 +229,30 @@ build_xcode() {
   if [ "$DSYM" != "1" ]; then
     extra_args+=(DEBUG_INFORMATION_FORMAT=dwarf)
   fi
-  if [ "$APP_CONFIG" = "Release" ] && [ "$WHOLE_MODULE" != "1" ]; then
+  if [ "$APP_CONFIG" = "Debug" ]; then
+    extra_args+=(SWIFT_COMPILATION_MODE=incremental)
+  elif [ "$APP_CONFIG" = "Release" ] && [ "$WHOLE_MODULE" != "1" ]; then
     extra_args+=(SWIFT_COMPILATION_MODE=incremental SWIFT_OPTIMIZATION_LEVEL=-O)
   fi
-  local xcode_jobs="${PEBBLE_XCODE_JOBS:-6}"; local cas_limit_mb="${PEBBLE_CAS_LIMIT_MB:-2048}"
-  mkdir -p "$XCODE_SHARED_CACHE" "$XCODE_SHARED_CACHE/ModuleCache.noindex"
-  nice -n 10 xcodebuild -jobs "$xcode_jobs" -project apps/apple/Pebble.xcodeproj -scheme PebbleMac -configuration "$APP_CONFIG" -derivedDataPath build/apple-mac \
+  local default_xcode_jobs=6
+  if [ "$NEED_SIDECAR" != "1" ]; then
+    default_xcode_jobs=$(( NCPU > 2 ? NCPU - 2 : NCPU ))
+  fi
+  local xcode_jobs="${PEBBLE_XCODE_JOBS:-$default_xcode_jobs}"; local cas_limit_mb="${PEBBLE_CAS_LIMIT_MB:-2048}"; local cas_limit_bytes=$(( cas_limit_mb * 1024 * 1024 ))
+  mkdir -p "$XCODE_SHARED_CACHE" "$XCODE_SHARED_CACHE/ModuleCache.noindex" "$SPM_CACHE_PATH"
+  nice -n 10 xcodebuild -jobs "$xcode_jobs" -project apps/apple/Pebble.xcodeproj -scheme PebbleMac -configuration "$APP_CONFIG" \
+    -derivedDataPath build/apple-mac \
+    -clonedSourcePackagesDirPath "$SPM_CACHE_PATH" \
     -destination "platform=macOS,arch=$ARCH" ONLY_ACTIVE_ARCH=YES \
     ${extra_args[@]+"${extra_args[@]}"} \
     PEBBLE_GIT_COMMIT="$GIT_COMMIT" \
     ENABLE_PREVIEWS=NO \
     COMPILER_INDEX_STORE_ENABLE=NO \
+    SWIFT_EMIT_LOC_STRINGS=NO \
     SWIFT_ENABLE_BATCH_MODE=NO \
     COMPILATION_CACHE_ENABLE_CACHING=YES \
     COMPILATION_CACHE_CAS_PATH="$CAS_PATH" \
-    COMPILATION_CACHE_LIMIT_SIZE="$cas_limit_mb" \
+    COMPILATION_CACHE_LIMIT_SIZE="$cas_limit_bytes" \
     SWIFT_ENABLE_PREFIX_MAPPING=YES \
     SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES \
     SWIFT_OTHER_PREFIX_MAPPINGS="$ROOT=/^repo" \
@@ -204,13 +264,20 @@ build_xcode() {
     CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO build
   python3 "$ROOT/scripts/build-cache.py" store "${APPLE_CACHE_ARGS[@]}" \
     --key "$APPLE_KEY" --output "$PRODUCT_APP" --stamp "$PRODUCT_STAMP" --sentinel "Contents/MacOS/Pebble" --max-entries 2
+  # Keep Build/Intermediates.noindex, ModuleCache.noindex (Session.modulevalidation), and
+  # SDKExplicitPrecompiledModules by default so incremental Swift rebuilds stay fast;
+  # only prune redundant local cache dirs unless PEBBLE_PRUNE_INTERMEDIATES=1.
   if [ -f "$ROOT/.git" ] && [ "${PEBBLE_KEEP_DERIVED_DATA:-0}" != "1" ]; then
-    rm -rf build/apple-mac/Build/Intermediates.noindex \
-      build/apple-mac/SDKExplicitPrecompiledModules \
+    rm -rf \
       build/apple-mac/CompilationCache.noindex \
-      build/apple-mac/ModuleCache.noindex \
       build/apple-mac/SDKStatCaches.noindex \
       build/apple-mac/Index.noindex
+    if [ "${PEBBLE_PRUNE_INTERMEDIATES:-0}" = "1" ]; then
+      rm -rf \
+        build/apple-mac/Build/Intermediates.noindex \
+        build/apple-mac/SDKExplicitPrecompiledModules \
+        build/apple-mac/ModuleCache.noindex
+    fi
   fi
 }
 go_pid=""; xcode_pid=""
@@ -234,7 +301,7 @@ xcode_pid=""
 trap - EXIT INT TERM
 mkdir -p "$(dirname "$APP")"
 if [ ! -d "$APP" ]; then
-  python3 "$ROOT/scripts/build-cache.py" clone "$PRODUCT_APP" "$APP"
+  cp -cR "$PRODUCT_APP" "$APP" 2>/dev/null || cp -R "$PRODUCT_APP" "$APP"
   rm -rf "$APP/Contents/_CodeSignature"
 else
   rsync -a --delete --exclude '/Contents/Resources/bin' --exclude '/Contents/_CodeSignature' \
@@ -246,7 +313,7 @@ if [ "$CUR_PLIST_COMMIT" != "$GIT_COMMIT" ]; then
   plutil -replace PebbleGitCommit -string "$GIT_COMMIT" "$APP/Contents/Info.plist"
 fi
 if [ ! -f "$APP/Contents/Resources/AppIcon.icns" ] && [ -f build/darwin/AppIcon.icns ]; then
-  cp build/darwin/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+  cp -fc build/darwin/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns" 2>/dev/null || cp build/darwin/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 fi
 PREV_SIGN_SIG=""
 if [ -f "$SIGN_STAMP" ]; then
@@ -319,7 +386,14 @@ for name in ${RESIGN_NAMES[@]+"${RESIGN_NAMES[@]}"}; do
 done
 for dylib in "$APP/Contents/MacOS"/*.dylib "$APP/Contents/Frameworks"/*.dylib; do
   if [ -f "$dylib" ] && [ ! -L "$dylib" ]; then
-    codesign --force $RUNTIME_FLAGS --sign "$IDENTITY" "$dylib"
+    dylib_base="$(basename "$dylib")"
+    dylib_stamp="$STAMP_DIR/dylib-${APP_SLUG}-${dylib_base}.stamp"
+    dylib_sha="$(shasum -a 256 "$dylib" | awk '{print $1}')"
+    if [ "$FORCE_RESIGN_ALL" = "1" ] || [ ! -f "$dylib_stamp" ] || [ "$(cat "$dylib_stamp" 2>/dev/null || true)" != "${SIGN_SIG}|${dylib_sha}" ]; then
+      codesign --force $RUNTIME_FLAGS --sign "$IDENTITY" "$dylib"
+      dylib_sha="$(shasum -a 256 "$dylib" | awk '{print $1}')"
+      printf '%s\n' "${SIGN_SIG}|${dylib_sha}" > "$dylib_stamp"
+    fi
   fi
 done
 codesign --force $RUNTIME_FLAGS --sign "$IDENTITY" --entitlements apps/apple/Pebble/PebbleMac.entitlements "$APP"
@@ -333,3 +407,4 @@ fi
 python3 "$ROOT/scripts/build-cache.py" store \
   --root "$ROOT" --namespace "macos-bundle-signed" --key "$BUNDLE_KEY" \
   --output "$APP" --stamp "$BUNDLE_STAMP" --sentinel "Contents/MacOS/Pebble" --max-entries 2
+compute_fast_fp > "$FAST_STAMP"

@@ -37,6 +37,7 @@ permissions:
 jobs:
   release-pr:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       action: ${{ steps.plan.outputs.action }}
       tag: ${{ steps.plan.outputs.tag }}

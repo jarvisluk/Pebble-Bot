@@ -64,6 +64,11 @@ GO_TAG_ARGS=()
 if [ -n "$GO_TAGS" ]; then
   GO_TAG_ARGS=(-tags="$GO_TAGS")
 fi
+GO_JOBS="${PEBBLE_GO_JOBS:-}"
+if [ -z "$GO_JOBS" ]; then
+  GO_JOBS="$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 8)"
+  if [ "$GO_JOBS" -gt 12 ]; then GO_JOBS=12; elif [ "$GO_JOBS" -lt 2 ]; then GO_JOBS=2; fi
+fi
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/pebble-wails-verify.XXXXXX")"
 HAD_BIN_DIR=0; HAD_PREV_DESKTOP_BIN=0; PREV_DESKTOP_BIN="$TMP_DIR/prev-bot-hub-desktop"
 cleanup() {
@@ -81,18 +86,28 @@ cleanup() {
   rm -rf "$TMP_DIR"
 }
 trap cleanup EXIT
-echo "==> [1/3] Running go vet on cmd/bot-hub-desktop"
-go vet "${GO_TAG_ARGS[@]}" ./cmd/bot-hub-desktop/...
-echo "==> [2/3] Running headless Wails & desktophost tests (-race)"
-go test -race -count=1 -v "${GO_TAG_ARGS[@]}" ./cmd/bot-hub-desktop/... ./internal/desktophost/...
-echo "==> [3/3] Building cmd/bot-hub-desktop into temporary output"
+echo "==> [1/3] Running go vet and build in parallel on cmd/bot-hub-desktop (-p $GO_JOBS)"
 TMP_BIN="$TMP_DIR/bot-hub-desktop"
-go build -trimpath "${GO_TAG_ARGS[@]}" -o "$TMP_BIN" ./cmd/bot-hub-desktop
+VET_LOG="$TMP_DIR/vet.log"
+BUILD_LOG="$TMP_DIR/build.log"
+go vet "${GO_TAG_ARGS[@]}" ./cmd/bot-hub-desktop/... >"$VET_LOG" 2>&1 &
+VET_PID=$!
+go build -p "$GO_JOBS" -trimpath "${GO_TAG_ARGS[@]}" -o "$TMP_BIN" ./cmd/bot-hub-desktop >"$BUILD_LOG" 2>&1 &
+BUILD_PID=$!
+VET_RC=0; BUILD_RC=0
+wait "$VET_PID" || VET_RC=$?
+wait "$BUILD_PID" || BUILD_RC=$?
+if [ -s "$VET_LOG" ]; then cat "$VET_LOG"; fi
+if [ -s "$BUILD_LOG" ]; then cat "$BUILD_LOG"; fi
+if [ "$VET_RC" -ne 0 ]; then exit "$VET_RC"; fi
+if [ "$BUILD_RC" -ne 0 ]; then exit "$BUILD_RC"; fi
 if [ ! -x "$TMP_BIN" ]; then
   echo "ERROR: built binary missing or not executable: $TMP_BIN" >&2
   exit 1
 fi
-echo "==> Verifying CLI passthrough on temporary binary"
+echo "==> [2/3] Running headless Wails & desktophost tests (-race, -p $GO_JOBS)"
+go test -race -p "$GO_JOBS" -count=1 -v "${GO_TAG_ARGS[@]}" ./cmd/bot-hub-desktop/... ./internal/desktophost/...
+echo "==> [3/3] Verifying CLI passthrough on temporary binary"
 "$TMP_BIN" version
 if [ "$BUNDLE" = "1" ]; then
   echo "==> [bundle] Packaging temporary Wails macOS bundle via make app-wails"
@@ -101,7 +116,7 @@ if [ "$BUNDLE" = "1" ]; then
   fi
   if [ -f "$ROOT/bin/bot-hub-desktop" ]; then
     HAD_PREV_DESKTOP_BIN=1
-    cp -p "$ROOT/bin/bot-hub-desktop" "$PREV_DESKTOP_BIN"
+    cp -cp "$ROOT/bin/bot-hub-desktop" "$PREV_DESKTOP_BIN" 2>/dev/null || cp -p "$ROOT/bin/bot-hub-desktop" "$PREV_DESKTOP_BIN"
   fi
   TMP_APP="$TMP_DIR/Pebble-wails.app"; SIGN_ID="${CODESIGN_IDENTITY:--}"
   make app-wails APP="$TMP_APP" CODESIGN_IDENTITY="$SIGN_ID"
