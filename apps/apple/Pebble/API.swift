@@ -25,22 +25,44 @@ struct HubError: LocalizedError, Equatable {
 func isCancellationError(_ error: Error) -> Bool { if error is CancellationError { return true }; if let u = error as? URLError, u.code == .cancelled { return true }; let ns = error as NSError; return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled }
 func errText(_ error: Error, _ fallback: String) -> String { if let e = error as? HubError { if e.code == "control_held" { if let owner = e.ownerClientName?.trimmingCharacters(in: .whitespacesAndNewlines), !owner.isEmpty { return L.t("deskControlHeldBy", ["name": owner]) }; return L.t("deskControlHeld") }; if !e.code.isEmpty, let i18nKey = DesktopV2ErrorMapper.i18nKey(for: e.code) { let localized = L.t(i18nKey); if localized != i18nKey { return localized } }; return e.message.isEmpty ? fallback : e.message }; if let u = error as? URLError { switch u.code { case .timedOut: return L.t("netTimeout"); case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed: return L.t("netUnreachable"); default: return fallback } }; return fallback }
 func projectErrText(_ error: Error, fallback: String? = nil) -> String { let resolvedFallback = fallback ?? L.t("projectErrGeneric"); if let e = error as? HubError { let code = e.code.trimmingCharacters(in: .whitespacesAndNewlines); if !code.isEmpty { let key = "projectErr_\(code)"; if L.hasKey(key) { return L.t(key) } }; return e.message.isEmpty ? resolvedFallback : e.message }; return errText(error, resolvedFallback) }
-func enc(_ s: String) -> String { var allowed = CharacterSet.alphanumerics; allowed.insert(charactersIn: "-_.!~*'()"); return s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s }
+private let urlQueryAllowedChars: CharacterSet = {
+    var allowed = CharacterSet.alphanumerics
+    allowed.insert(charactersIn: "-_.!~*'()")
+    return allowed
+}()
+func enc(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: urlQueryAllowedChars) ?? s }
+private func stripCRAndLF(_ s: String) -> String {
+    guard s.contains("\r") || s.contains("\n") else { return s }
+    return String(s.unicodeScalars.filter { $0 != "\r" && $0 != "\n" })
+}
+private func hasHTTPPrefixCaseInsensitive(_ s: String) -> Bool {
+    let utf8 = s.utf8
+    guard utf8.count >= 7 else { return false }
+    var it = utf8.makeIterator()
+    func lower(_ b: UInt8) -> UInt8 { (b >= 65 && b <= 90) ? (b + 32) : b }
+    guard lower(it.next()!) == 104, lower(it.next()!) == 116, lower(it.next()!) == 116, lower(it.next()!) == 112 else { return false }
+    let fifth = it.next()!
+    if fifth == 58 { // ://
+        return it.next() == 47 && it.next() == 47
+    }
+    if lower(fifth) == 115 { // s://
+        return it.next() == 58 && it.next() == 47 && it.next() == 47
+    }
+    return false
+}
 struct NormalizedAddress { var cleanAddress: String; var token: String; var isTailcat: Bool; var isTailscale: Bool; var isMesh: Bool = false; var isInvite: Bool = false }
 func normalizeAddress(_ raw: String) -> NormalizedAddress {
-    let trimmed = raw
-        .trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "[\\r\\n]+", with: "", options: .regularExpression)
+    let trimmed = stripCRAndLF(raw.trimmingCharacters(in: .whitespacesAndNewlines))
     var base = trimmed; var token = ""
     if let hash = trimmed.firstIndex(of: "#") { base = String(trimmed[..<hash]); let frag = trimmed[trimmed.index(after: hash)...]; for part in frag.split(separator: "&") { let kv = part.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false); let k = String(kv[0]).removingPercentEncoding ?? String(kv[0]); if k == "token" { let v = kv.count > 1 ? String(kv[1]).replacingOccurrences(of: "+", with: "%20") : ""; token = (v.removingPercentEncoding ?? v).trimmingCharacters(in: .whitespaces); break } } }
     let s = base.trimmingCharacters(in: .whitespacesAndNewlines); let lower = s.lowercased(); if lower.hasPrefix("pebble://join") || lower.hasPrefix("bothub://join") { return NormalizedAddress(cleanAddress: trimmed, token: token, isTailcat: false, isTailscale: false, isMesh: false, isInvite: true) }; if lower.hasPrefix("mesh://") { return NormalizedAddress(cleanAddress: s, token: token, isTailcat: false, isTailscale: false, isMesh: true, isInvite: false) }; if lower.hasPrefix("tailcat://") { return NormalizedAddress(cleanAddress: s, token: token, isTailcat: true, isTailscale: false) }; if lower.hasPrefix("tailscale://") { return NormalizedAddress(cleanAddress: s, token: token, isTailcat: false, isTailscale: true) }; if s.isEmpty { return NormalizedAddress(cleanAddress: "", token: token, isTailcat: false, isTailscale: false) }
-    var withProto = s.range(of: "^https?://", options: [.regularExpression, .caseInsensitive]) != nil ? s : "http://\(s)"
+    var withProto = hasHTTPPrefixCaseInsensitive(s) ? s : "http://\(s)"
     while withProto.hasSuffix("/") { withProto.removeLast() }
     return NormalizedAddress(cleanAddress: withProto, token: token, isTailcat: false, isTailscale: false)
 }
 private let pairingTokenAllowedChars = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 func stripLinkFragment(_ raw: String) -> String {
-    let trimmed = raw
-        .trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "[\\r\\n]+", with: "", options: .regularExpression)
+    let trimmed = stripCRAndLF(raw.trimmingCharacters(in: .whitespacesAndNewlines))
     if let hash = trimmed.firstIndex(of: "#") { return String(trimmed[..<hash]).trimmingCharacters(in: .whitespacesAndNewlines) }; return trimmed
 }
 func maskedPairingLink(_ baseLink: String) -> String { let base = stripLinkFragment(baseLink); return base.isEmpty ? "" : "\(base)#token=••••••••" }
@@ -116,7 +138,7 @@ struct APIClient {
         let base = "/api/bots/\(enc(botId))/attachments/uploads"; let initSess: ChunkedUploadSessionResponse = try await call(base, method: "POST", body: ["filename": filename, "size": data.count, "sha256": sha256Hex], timeout: 30); let uploadId = initSess.uploadId; let chunkSize = max(256 * 1024, initSess.chunkSize ?? (4 * 1024 * 1024)); var offset = 0
         func abortRemote() async { let _: OkResp? = try? await call("\(base)/\(enc(uploadId))", method: "DELETE", timeout: 10) }
         do {
-            while offset < data.count { try Task.checkCancellation(); let end = min(data.count, offset + chunkSize); let slice = data.subdata(in: offset..<end); let target = try resolveRequestTarget("\(base)/\(enc(uploadId))?offset=\(offset)", requireSameOrigin: true); var req = URLRequest(url: target.url); req.httpMethod = "PUT"; req.timeoutInterval = 60; Self.attachClientHeaders(&req); req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type"); if !token.isEmpty && target.attachAuth { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }; req.httpBody = slice; let (respData, resp) = try await hubAPISession.data(for: req); let code = (resp as? HTTPURLResponse)?.statusCode ?? 0; if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: respData) }; offset = end; let pct = min(99.0, Double(offset) * 100.0 / Double(data.count)); onProgress?(pct) }
+            while offset < data.count { try Task.checkCancellation(); let end = min(data.count, offset + chunkSize); let slice = data[offset..<end]; let target = try resolveRequestTarget("\(base)/\(enc(uploadId))?offset=\(offset)", requireSameOrigin: true); var req = URLRequest(url: target.url); req.httpMethod = "PUT"; req.timeoutInterval = 60; Self.attachClientHeaders(&req); req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type"); if !token.isEmpty && target.attachAuth { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }; req.httpBody = slice; let (respData, resp) = try await hubAPISession.data(for: req); let code = (resp as? HTTPURLResponse)?.statusCode ?? 0; if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: respData) }; offset = end; let pct = min(99.0, Double(offset) * 100.0 / Double(data.count)); onProgress?(pct) }
             try Task.checkCancellation(); let done: InboundAttachmentResponse = try await call("\(base)/\(enc(uploadId))/complete", method: "POST", body: [:], timeout: 60); onProgress?(100)
             return done
         } catch { if Task.isCancelled { await abortRemote() }; throw error }

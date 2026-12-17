@@ -305,6 +305,11 @@ struct UserImageThumbStrip: View {
 struct UserMessageInlineText: View {
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var text: String; var images: [MessageMedia]; var linkColor: Color; var onPreviewMedia: ((MessageMedia) -> Void)? = nil
     private var attributedContent: AttributedString {
+        if images.isEmpty && !text.contains("[") {
+            var plain = AttributedString(text)
+            plain.foregroundColor = p.text
+            return plain
+        }
         let ns = text as NSString; let matches = inlineImageTokenRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)); var result = AttributedString(); var referenced: Set<Int> = []; var cursor = 0
         func appendPlain(_ s: String) { guard !s.isEmpty else { return }; var seg = AttributedString(s); seg.foregroundColor = p.text; result += seg }
         func appendLink(_ index: Int) { var seg = AttributedString(hub.t("inlineImageRef", ["n": index])); seg.link = URL(string: "pebble-img://\(index)"); seg.foregroundColor = linkColor; seg.underlineStyle = .single; seg.font = AppFont.font(.body, weight: .medium); result += seg }

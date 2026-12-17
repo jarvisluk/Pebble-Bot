@@ -233,7 +233,6 @@ private final class DesktopConnectTrace: @unchecked Sendable {
     }
 
     func recordPacket(msgType: String, isKey: Bool, bytes: Int, formatDescReady: Bool, layerAttached: Bool) -> Bool {
-        let elapsed = currentElapsedMs()
         var logFirstPkt = false
         var logFirstKF = false
         lock.lock()
@@ -246,23 +245,25 @@ private final class DesktopConnectTrace: @unchecked Sendable {
             keyFrames += 1
             if !firstKeyframeLogged {
                 firstKeyframeLogged = true
-                keyFrameMs = elapsed
+                keyFrameMs = currentElapsedMs()
                 logFirstKF = true
             }
         }
         lock.unlock()
-        let baseExtra: [String: String] = [
-            "msgType": msgType,
-            "isKey": isKey ? "true" : "false",
-            "bytes": "\(bytes)",
-            "formatDescReady": formatDescReady ? "true" : "false",
-            "layerAttached": layerAttached ? "true" : "false"
-        ]
-        if logFirstPkt {
-            emit(level: "info", event: "first_packet", extra: baseExtra)
-        }
-        if logFirstKF {
-            emit(level: "info", event: "first_keyframe", extra: baseExtra)
+        if logFirstPkt || logFirstKF {
+            let baseExtra: [String: String] = [
+                "msgType": msgType,
+                "isKey": isKey ? "true" : "false",
+                "bytes": "\(bytes)",
+                "formatDescReady": formatDescReady ? "true" : "false",
+                "layerAttached": layerAttached ? "true" : "false"
+            ]
+            if logFirstPkt {
+                emit(level: "info", event: "first_packet", extra: baseExtra)
+            }
+            if logFirstKF {
+                emit(level: "info", event: "first_keyframe", extra: baseExtra)
+            }
         }
         return logFirstKF
     }
@@ -1387,7 +1388,7 @@ final class H264StreamController {
                         }
                     } else {
                         if data.count > 7, data[data.startIndex] == 0x11 {
-                            openedNotified = true; showingStillImage = true; let jpegPayload = Data(data[(data.startIndex + 7)..<data.endIndex])
+                            openedNotified = true; showingStillImage = true; let jpegPayload = data[(data.startIndex + 7)..<data.endIndex]
                             stillCoalescer.enqueue(data: jpegPayload, isV2: false, isIdle: false, gen: gen, attemptId: attemptId) { [weak self] img, _, _, g, aid in
                                 Task { @MainActor [weak self] in
                                     self?.deliverV1StillJPEGOnMain(img, gen: g, attemptId: aid)

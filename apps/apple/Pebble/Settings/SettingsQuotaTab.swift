@@ -317,6 +317,19 @@ struct SettingsQuotaTab: View {
         return c.displayValue ?? "—"
     }
 
+    private static let updatedAtFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.timeStyle = .medium
+        df.dateStyle = .none
+        return df
+    }()
+
+    private static let resetTimeFormatter: DateFormatter = {
+        let df = DateFormatter()
+        df.dateFormat = "MMM d HH:mm"
+        return df
+    }()
+
     private var formattedUpdatedAt: String? {
         var latestDate: Date?
         for m in machines {
@@ -327,10 +340,7 @@ struct SettingsQuotaTab: View {
             }
         }
         guard let dt = latestDate else { return nil }
-        let df = DateFormatter()
-        df.timeStyle = .medium
-        df.dateStyle = .none
-        return df.string(from: dt)
+        return Self.updatedAtFormatter.string(from: dt)
     }
 
     private func formatResetTime(_ iso: String?) -> String? {
@@ -351,19 +361,8 @@ struct SettingsQuotaTab: View {
                 rel = h > 0 ? hub.t("quotaRelDayHour", ["d": d, "h": h]) : hub.t("quotaRelDay", ["d": d])
             }
         }
-        let df = DateFormatter()
-        df.dateFormat = "MMM d HH:mm"
-        let formatted = df.string(from: dt)
+        let formatted = Self.resetTimeFormatter.string(from: dt)
         return rel.isEmpty ? formatted : "\(rel) · \(formatted)"
-    }
-
-    private func parseISO(_ iso: String) -> Date? {
-        let f1 = ISO8601DateFormatter()
-        f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = f1.date(from: iso) { return d }
-        let f2 = ISO8601DateFormatter()
-        f2.formatOptions = [.withInternetDateTime]
-        return f2.date(from: iso)
     }
 
     private func loadAll(fresh: Bool) async {

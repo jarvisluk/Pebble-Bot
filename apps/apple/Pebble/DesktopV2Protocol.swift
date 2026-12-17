@@ -47,7 +47,7 @@ struct DesktopV2Packet: Equatable, Sendable {
         guard expectedTotal == UInt64(data.count) else {
             let clampedExpected = expectedTotal > UInt64(Int.max) ? Int.max : Int(expectedTotal); throw DesktopV2ParseError.lengthMismatch(expected: clampedExpected, actual: data.count)
         }
-        let payloadStart = data.startIndex + DesktopV2Wire.headerSize; let payload = Data(data[payloadStart..<data.endIndex]); return DesktopV2Packet(header: header, payload: payload)
+        let payloadStart = data.startIndex + DesktopV2Wire.headerSize; let payload = data[payloadStart..<data.endIndex]; return DesktopV2Packet(header: header, payload: payload)
     }
     func encode() -> Data {
         var hdr = header; hdr.payloadLen = UInt32(payload.count); var out = Data(capacity: DesktopV2Wire.headerSize + payload.count); out.append(hdr.encode()); out.append(payload); return out
@@ -598,7 +598,7 @@ struct DesktopV2AudioHeader: Equatable, Sendable {
             throw DesktopV2AudioParseError.invalidSampleRate(sampleRate)
         }
         let ptsUs = readUInt64BE(data, at: base + 8)
-        let payload = Data(data[(base + Self.headerSize)..<data.endIndex])
+        let payload = data[(base + Self.headerSize)..<data.endIndex]
         let frameBytes = Int(channels) * 2
         if !payload.isEmpty && (payload.count % frameBytes != 0) {
             throw DesktopV2AudioParseError.misalignedPCMPayload(bytes: payload.count)
