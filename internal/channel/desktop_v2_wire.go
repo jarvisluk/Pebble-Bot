@@ -375,6 +375,32 @@ func BuildV2StillJPEGFrame(p V2StillJPEGParams) ([]byte, error) {
 	return EncodeV2Frame(h, p.JPEG)
 }
 
+const (
+	V2ConnectStageMeshResolving        = "mesh_resolving"
+	V2ConnectStageMeshDialing          = "mesh_dialing"
+	V2ConnectStageMeshStreamHandshake  = "mesh_stream_handshake"
+	V2ConnectStageMeshFallbackDatagram = "mesh_fallback_datagram"
+	V2ConnectStageMeshFallbackWS       = "mesh_fallback_ws"
+	V2ConnectStageCaptureStarting      = "capture_starting"
+	V2ConnectStageFirstFrameProxied    = "first_frame_proxied"
+	V2ConnectStageStallWarning         = "stall_warning"
+	V2ConnectStageFatalError           = "fatal_error"
+)
+
+type V2ConnectStageMsg struct {
+	Type      string `json:"type"`
+	TraceID   string `json:"traceId,omitempty"`
+	Stage     string `json:"stage"`
+	Detail    string `json:"detail,omitempty"`
+	Transport string `json:"transport,omitempty"`
+	Route     string `json:"route,omitempty"`
+	PeerAddr  string `json:"peerAddr,omitempty"`
+	ElapsedMs int64  `json:"elapsedMs"`
+	Attempt   int    `json:"attempt,omitempty"`
+	Warning   string `json:"warning,omitempty"`
+	ErrorCode string `json:"errorCode,omitempty"`
+}
+
 type V2VideoReadyMsg struct {
 	Type           string `json:"type"`
 	StreamEpoch    uint16 `json:"streamEpoch"`

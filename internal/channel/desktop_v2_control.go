@@ -55,8 +55,10 @@ type desktopV2LocalHooks struct {
 	releaseAll      func(ctx context.Context, slot string) error
 	refreshStream   func(slot string)
 	osPassword      func() string
-	qosFactory      func(opts desktop.QoSOptions) *desktop.QoSController
-	writeTimeout    time.Duration
+	qosFactory             func(opts desktop.QoSOptions) *desktop.QoSController
+	writeTimeout           time.Duration
+	dgramStallWarnTimeout  time.Duration
+	dgramFirstFrameTimeout time.Duration
 }
 
 const headerClientTransportClass = "X-Pebble-Client-Transport"
@@ -95,7 +97,11 @@ func classifyDirectSocketTransport(r *http.Request) desktop.TransportClass {
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
 	}
-	ip := net.ParseIP(strings.Trim(host, "[]"))
+	host = strings.Trim(host, "[]")
+	if zoneIdx := strings.IndexByte(host, '%'); zoneIdx >= 0 {
+		host = host[:zoneIdx]
+	}
+	ip := net.ParseIP(host)
 	if ip == nil {
 		return desktop.TransportWAN
 	}

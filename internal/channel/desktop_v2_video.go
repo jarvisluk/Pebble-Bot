@@ -171,12 +171,19 @@ func (s *HTTPServer) handleDesktopV2VideoWS(w http.ResponseWriter, r *http.Reque
 	}
 	defer releaseViewer()
 	rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("codec"))), strings.ToLower(strings.TrimSpace(r.URL.Query().Get("preset"))), parsePositiveQueryInt(r, "maxW", 4096), parsePositiveQueryInt(r, "maxH", 4096), classifyTransportClass(r)
+	trace := newDesktopConnectTrace(resolveDesktopTraceID(r), target, transportClass)
+	s.logDesktopConnectEvent("info", "desktop_connect_start", trace.traceID, map[string]string{
+		"target":    target,
+		"codec":     rawCodec,
+		"preset":    reqPreset,
+		"transport": string(transportClass),
+	})
 	if spec.IsLocalFor(selfHostID) {
-		s.serveLocalDesktopV2VideoWS(ctx, conn, target, spec.VirtualSlot, rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass)
+		s.serveLocalDesktopV2VideoWS(ctx, conn, target, spec.VirtualSlot, rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass, trace)
 		return
 	}
 	if spec.IsPeerHost(selfHostID) {
-		s.servePeerDesktopV2VideoWS(ctx, conn, target, spec, rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass)
+		s.servePeerDesktopV2VideoWS(ctx, conn, target, spec, rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass, trace)
 		return
 	}
 	s.serveNodeDesktopV2VideoWS(ctx, conn, target, spec, rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass)
@@ -233,7 +240,15 @@ func (s *HTTPServer) handlePeerDesktopV2VideoWS(w http.ResponseWriter, r *http.R
 	}
 	defer releaseViewer()
 	rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("codec"))), strings.ToLower(strings.TrimSpace(r.URL.Query().Get("preset"))), parsePositiveQueryInt(r, "maxW", 4096), parsePositiveQueryInt(r, "maxH", 4096), classifyTransportClass(r)
-	s.serveLocalDesktopV2VideoWS(ctx, conn, target, slot, rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass)
+	trace := newDesktopConnectTrace(resolveDesktopTraceID(r), target, transportClass)
+	s.logDesktopConnectEvent("info", "desktop_connect_start", trace.traceID, map[string]string{
+		"target":    target,
+		"mode":      "peer_ws",
+		"codec":     rawCodec,
+		"preset":    reqPreset,
+		"transport": string(transportClass),
+	})
+	s.serveLocalDesktopV2VideoWS(ctx, conn, target, slot, rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass, trace)
 }
 func writeV2WSJSONDirect(ctx context.Context, conn *websocket.Conn, v any) error {
 	b, err := json.Marshal(v)
@@ -274,7 +289,10 @@ func (s *HTTPServer) v2VideoWriteDeadline() time.Duration {
 	}
 	return v2VideoWriteTimeout
 }
-func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn *websocket.Conn, target, slot, rawCodec, reqPreset string, reqMaxW, reqMaxH int, transportClass desktop.TransportClass) {
+func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn *websocket.Conn, target, slot, rawCodec, reqPreset string, reqMaxW, reqMaxH int, transportClass desktop.TransportClass, trace *desktopConnectTrace) {
+	if trace == nil {
+		trace = newDesktopConnectTrace("", target, transportClass)
+	}
 	sessionStart := time.Now()
 	var framesSent, bytesSent, droppedFrames, keyframeRequests atomic.Uint64
 	var sessionOpenLogged atomic.Bool
@@ -300,6 +318,11 @@ func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn 
 			s.logDesktopSessionOpen(time.Since(sessionStart).Milliseconds(), target, "v2_local", transportClass, rawCodec, reqPreset, 0, "error", err.Error())
 		}
 		_ = writeJSONMsg(NewV2ErrorMsg(code, err.Error()))
+		_ = trace.emitStage(ctx, pw, V2ConnectStageFatalError, connectStageOpts{
+			Detail:    err.Error(),
+			Route:     "local",
+			ErrorCode: code,
+		})
 		_ = conn.Close(websocket.StatusUnsupportedData, code)
 		return
 	}
@@ -478,6 +501,10 @@ func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn 
 			mu.Unlock()
 			if sessionOpenLogged.CompareAndSwap(false, true) {
 				s.logDesktopSessionOpen(time.Since(sessionStart).Milliseconds(), target, "v2_local", transportClass, c, preset, fps, "ok", "")
+				_ = trace.emitStage(ctx, pw, V2ConnectStageCaptureStarting, connectStageOpts{
+					Detail: "local screen capture started",
+					Route:  "local",
+				})
 			}
 			return writeJSONMsg(V2VideoReadyMsg{Type: "video_ready", StreamEpoch: ep, Codec: c, Preset: preset, FPS: fps, BitrateKbps: qos.CurrentBitrateKbps(), Backend: meta.Backend, TransportClass: string(transportClass)})
 		}
@@ -529,6 +556,13 @@ func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn 
 				if encErr != nil {
 					return encErr
 				}
+				isFirstVideoFrame := pkt.Kind == desktop.PacketVideoFrame && !firstCaptureFrameLogged
+				if isFirstVideoFrame {
+					_ = trace.emitStage(sctx, pw, V2ConnectStageFirstFrameProxied, connectStageOpts{
+						Detail: "first local video frame ready",
+						Route:  "local",
+					})
+				}
 				writeDur, werr := writeBinaryMsg(sctx, wireBytes)
 				if werr != nil {
 					return werr
@@ -551,6 +585,12 @@ func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn 
 							fps = presetCfg.FPS
 						}
 						s.logDesktopCaptureFirstFrame(time.Since(subStart).Milliseconds(), lastMeta.Backend, V2CodecName(pkt.Codec), w, h, fps, qos.CurrentBitrateKbps())
+						s.logDesktopConnectEvent("info", "desktop_first_frame_proxied", trace.traceID, map[string]string{
+							"target":    target,
+							"backend":   lastMeta.Backend,
+							"route":     "local",
+							"elapsedMs": strconv.FormatInt(trace.elapsedMs(), 10),
+						})
 					}
 					var action desktop.QoSAction
 					if pkt.Flags&desktop.FlagDiscontinuity != 0 {
@@ -605,6 +645,11 @@ func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn 
 				s.logDesktopSessionOpen(time.Since(sessionStart).Milliseconds(), target, "v2_local", transportClass, reqCodec, preset, presetCfg.FPS, "error", subErr.Error())
 			}
 			_ = writeJSONMsg(NewV2ErrorMsg(code, subErr.Error()))
+			_ = trace.emitStage(ctx, pw, V2ConnectStageFatalError, connectStageOpts{
+				Detail:    subErr.Error(),
+				Route:     "local",
+				ErrorCode: code,
+			})
 			closeStatus := websocket.StatusInternalError
 			if code == ErrCodeScreenRecordingDenied {
 				closeStatus = websocket.StatusPolicyViolation
@@ -803,10 +848,26 @@ type v2RemoteFrame struct {
 	LogicalX, LogicalY, LogicalWidth, LogicalHeight float64
 }
 
-func (s *HTTPServer) servePeerDesktopV2VideoWS(parentCtx context.Context, conn *websocket.Conn, target string, spec desktop.TargetSpec, rawCodec, reqPreset string, reqMaxW, reqMaxH int, transportClass desktop.TransportClass) {
-	if s.tryServePeerDesktopV2VideoOverMesh(parentCtx, conn, target, spec, rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass) {
+func (s *HTTPServer) servePeerDesktopV2VideoWS(parentCtx context.Context, conn *websocket.Conn, target string, spec desktop.TargetSpec, rawCodec, reqPreset string, reqMaxW, reqMaxH int, transportClass desktop.TransportClass, trace *desktopConnectTrace) {
+	if trace == nil {
+		trace = newDesktopConnectTrace("", target, transportClass)
+	}
+	if s.tryServePeerDesktopV2VideoOverMesh(parentCtx, conn, target, spec, rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass, trace) {
 		return
 	}
+	pwStage := newPriorityWSWriter(conn, s.v2VideoWriteDeadline())
+	s.logDesktopConnectEvent("warn", "desktop_mesh_fallback", trace.traceID, map[string]string{
+		"target":    target,
+		"hostId":    spec.HostID,
+		"from":      "mesh",
+		"to":        "ws",
+		"reason":    "mesh_unavailable_or_timeout",
+		"elapsedMs": strconv.FormatInt(trace.elapsedMs(), 10),
+	})
+	_ = trace.emitStage(parentCtx, pwStage, V2ConnectStageMeshFallbackWS, connectStageOpts{
+		Detail: "falling back to WebSocket video proxy",
+		Route:  "ws",
+	})
 	q := url.Values{}
 	if spec.VirtualSlot != "" {
 		q.Set("slot", spec.VirtualSlot)
@@ -826,6 +887,9 @@ func (s *HTTPServer) servePeerDesktopV2VideoWS(parentCtx context.Context, conn *
 	if transportClass == desktop.TransportCellular {
 		q.Set("net", "cellular")
 	}
+	if trace.traceID != "" {
+		q.Set("trace_id", trace.traceID)
+	}
 	endpoint := "/api/peer/desktop/v2/video/ws"
 	if enc := q.Encode(); enc != "" {
 		endpoint += "?" + enc
@@ -833,6 +897,9 @@ func (s *HTTPServer) servePeerDesktopV2VideoWS(parentCtx context.Context, conn *
 	extraHdr := make(http.Header)
 	if transportClass != "" {
 		extraHdr.Set(headerClientTransportClass, string(transportClass))
+	}
+	if trace.traceID != "" {
+		extraHdr.Set(headerDesktopTraceID, trace.traceID)
 	}
 	peerConn, resp, cleanup, err := s.dialPeerWebSocket(parentCtx, spec.HostID, endpoint, extraHdr)
 	if err != nil && resp == nil && parentCtx.Err() == nil {
@@ -864,6 +931,11 @@ func (s *HTTPServer) servePeerDesktopV2VideoWS(parentCtx context.Context, conn *
 		}
 		_ = writeJSONMsg(V2TargetStateMsg{Type: "target_state", Target: target, State: "permission_denied", Code: code, Error: v2ErrorDetail(code, errors.New(detail))})
 		_ = writeJSONMsg(NewV2ErrorMsg(code, detail))
+		_ = trace.emitStage(ctx, pw, V2ConnectStageFatalError, connectStageOpts{
+			Detail:    detail,
+			Route:     "ws",
+			ErrorCode: code,
+		})
 		_ = conn.Close(websocket.StatusPolicyViolation, code)
 		return
 	}
@@ -874,9 +946,14 @@ func (s *HTTPServer) servePeerDesktopV2VideoWS(parentCtx context.Context, conn *
 		})
 		return
 	}
-	s.logDiag("warn", "desktop", "peer v2 video dial failed", map[string]string{"target": target, "hostId": spec.HostID, "err": err.Error()})
+	s.logDiag("warn", "desktop", "peer v2 video dial failed", map[string]string{"target": target, "hostId": spec.HostID, "traceId": trace.traceID, "err": err.Error()})
 	_ = writeJSONMsg(V2TargetStateMsg{Type: "target_state", Target: target, State: "offline", Code: ErrCodeTargetOffline, Error: v2ErrorDetail(ErrCodeTargetOffline, err)})
 	_ = writeJSONMsg(NewV2ErrorMsg(ErrCodeTargetOffline, err.Error()))
+	_ = trace.emitStage(ctx, pw, V2ConnectStageFatalError, connectStageOpts{
+		Detail:    err.Error(),
+		Route:     "ws",
+		ErrorCode: ErrCodeTargetOffline,
+	})
 	_ = conn.Close(websocket.StatusGoingAway, ErrCodeTargetOffline)
 }
 func (s *HTTPServer) fetchPeerStillJPEGV2(ctx context.Context, hostID, slot string, maxDim, quality int, ifNoneMatch string) (v2RemoteFrame, error) {
