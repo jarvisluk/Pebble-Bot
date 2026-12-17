@@ -538,6 +538,8 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/tailscale", s.handleTailscale)
 	mux.HandleFunc("POST /api/tailscale", s.handleSetTailscale)
 	mux.HandleFunc("GET /api/tailscale/qr.png", s.handleTailscaleQR)
+	mux.HandleFunc("GET /api/info", s.handleHostInfo)
+	mux.HandleFunc("GET /api/mesh/peers", s.handleMeshPeersList)
 	mux.HandleFunc("GET /api/mesh/status", s.handleMeshStatus)
 	mux.HandleFunc("POST /api/mesh/sync", s.handleMeshSync)
 	mux.HandleFunc("POST /api/mesh/devices/order", s.handleMeshDevicesOrder)
