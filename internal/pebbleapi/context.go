@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"github.com/jarvisluk/pebble-kit/paths"
 	"strings"
 )
 
@@ -69,7 +70,7 @@ func ResolveOptions(explicit Options, cwd string) Options {
 		}
 		mergeMissingConn(&out, ws)
 	}
-	out.HubURL = cmp.Or(out.HubURL, "http://127.0.0.1:3789")
+	out.HubURL = cmp.Or(out.HubURL, paths.DefaultLocalPebbleURL)
 	return out
 }
 func DiscoverWorkspaceContext(cwd string) Options {

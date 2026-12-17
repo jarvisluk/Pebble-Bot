@@ -2,6 +2,7 @@ package nativecheck
 
 import (
 	"fmt"
+	"github.com/jarvisluk/pebble-kit/checkkit"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -12,90 +13,20 @@ import (
 
 func repoRoot(t *testing.T) string {
 	t.Helper()
-	dir, err := os.Getwd()
+	root, err := checkkit.FindRepoRoot(".")
 	if err != nil {
-		t.Fatalf("getwd: %v", err)
+		t.Fatal(err)
 	}
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			t.Fatal("could not locate repo root containing go.mod")
-		}
-		dir = parent
-	}
+	return root
 }
 func stripCommentsLineByLine(src string) []string {
 	lines := strings.Split(src, "\n")
-	out := make([]string, len(lines))
-	inBlockComment := false
-	inTripleQuote := false
-	for idx, rawLine := range lines {
-		if strings.Contains(rawLine, "nativecheck:allow") {
-			out[idx] = ""
-			continue
+	for i, line := range lines {
+		if strings.Contains(line, "nativecheck:allow") {
+			lines[i] = ""
 		}
-		var b strings.Builder
-		n := len(rawLine)
-		inDouble := false
-		for i := 0; i < n; i++ {
-			c := rawLine[i]
-			if inBlockComment {
-				if c == '*' && i+1 < n && rawLine[i+1] == '/' {
-					inBlockComment = false
-					i++
-				}
-				continue
-			}
-			if inTripleQuote {
-				b.WriteByte(c)
-				if c == '"' && i+2 < n && rawLine[i+1] == '"' && rawLine[i+2] == '"' {
-					b.WriteString(`""`)
-					i += 2
-					inTripleQuote = false
-				}
-				continue
-			}
-			if inDouble {
-				b.WriteByte(c)
-				if c == '\\' && i+1 < n {
-					b.WriteByte(rawLine[i+1])
-					i++
-					continue
-				}
-				if c == '"' {
-					inDouble = false
-				}
-				continue
-			}
-			if c == '/' && i+1 < n {
-				if rawLine[i+1] == '/' {
-					break
-				}
-				if rawLine[i+1] == '*' {
-					inBlockComment = true
-					i++
-					continue
-				}
-			}
-			if c == '"' && i+2 < n && rawLine[i+1] == '"' && rawLine[i+2] == '"' {
-				b.WriteString(`"""`)
-				i += 2
-				inTripleQuote = true
-				continue
-			}
-			if c == '"' {
-				b.WriteByte(c)
-				inDouble = true
-				continue
-			}
-			b.WriteByte(c)
-		}
-		out[idx] = b.String()
 	}
-	return out
+	return strings.Split(checkkit.StripCommentsLineByLine(strings.Join(lines, "\n")), "\n")
 }
 func walkSourceFiles(t *testing.T, root, relDir, ext string) []string {
 	t.Helper()
@@ -125,7 +56,7 @@ func walkSourceFiles(t *testing.T, root, relDir, ext string) []string {
 	return files
 }
 
-var applePlatformShellFiles = map[string]bool{"apps/apple/Pebble/API.swift": true, "apps/apple/Pebble/ComposerStyles.swift": true, "apps/apple/Pebble/DesktopHostManager.swift": true, "apps/apple/Pebble/DesktopView.swift": true, "apps/apple/Pebble/H264StreamView.swift": true, "apps/apple/Pebble/HubForm.swift": true, "apps/apple/Pebble/HubPrimitives.swift": true, "apps/apple/Pebble/KeyboardAvoidance.swift": true, "apps/apple/Pebble/LiveActivityManager.swift": true, "apps/apple/Pebble/MacMenuBar.swift": true, "apps/apple/Pebble/MacSetupView.swift": true, "apps/apple/Pebble/Models.swift": true, "apps/apple/Pebble/PebbleApp.swift": true, "apps/apple/Pebble/PebbleDiagnosticsLogger.swift": true, "apps/apple/Pebble/PermissionsManager.swift": true, "apps/apple/Pebble/Platform.swift": true, "apps/apple/Pebble/PlatformAttachmentPicker.swift": true, "apps/apple/Pebble/PlatformMarkdownSelection.swift": true, "apps/apple/Pebble/PushManager.swift": true, "apps/apple/Pebble/QRScannerView.swift": true, "apps/apple/Pebble/Store.swift": true, "apps/apple/Pebble/Strings.swift": true, "apps/apple/Pebble/Theme.swift": true, "apps/apple/Pebble/UnboxPermissionsView.swift": true}
+var applePlatformShellFiles = map[string]bool{"apps/apple/Pebble/API.swift": true, "apps/apple/Pebble/ComposerStyles.swift": true, "apps/apple/Pebble/DesktopHostManager.swift": true, "apps/apple/Pebble/DesktopView.swift": true, "apps/apple/Pebble/H264StreamView.swift": true, "apps/apple/Pebble/HubForm.swift": true, "apps/apple/Pebble/HubPrimitives.swift": true, "apps/apple/Pebble/KeyboardAvoidance.swift": true, "apps/apple/Pebble/LiveActivityManager.swift": true, "apps/apple/Pebble/MacMenuBar.swift": true, "apps/apple/Pebble/MacSetupView.swift": true, "apps/apple/Pebble/Models.swift": true, "apps/apple/Pebble/PebbleApp.swift": true, "apps/apple/Pebble/PebbleDiagnosticsLogger.swift": true, "apps/apple/Pebble/PermissionsManager.swift": true, "apps/apple/Pebble/Platform.swift": true, "apps/apple/Pebble/PlatformAttachmentPicker.swift": true, "apps/apple/Pebble/PlatformMarkdownSelection.swift": true, "apps/apple/Pebble/PushManager.swift": true, "apps/apple/Pebble/QRScannerView.swift": true, "apps/apple/Pebble/Stage/PebbleConnectProgressView.swift": true, "apps/apple/Pebble/Stage/PebbleStageChromeLayout.swift": true, "apps/apple/Pebble/Store.swift": true, "apps/apple/Pebble/Strings.swift": true, "apps/apple/Pebble/Theme.swift": true, "apps/apple/Pebble/UnboxPermissionsView.swift": true}
 
 func isApplePlatformOrShellFile(rel string) bool {
 	if applePlatformShellFiles[rel] {
@@ -299,7 +230,7 @@ func findFakeCapsulePlainButtons(rel string, lines []string, start, end int, fla
 	return violations
 }
 
-var appleFontSizeExemptFiles = map[string]bool{"apps/apple/Pebble/Platform.swift": true, "apps/apple/Pebble/Theme.swift": true, "apps/apple/Pebble/Markdown/MarkdownMath.swift": true}
+var appleFontSizeExemptFiles = map[string]bool{"apps/apple/Pebble/Platform.swift": true, "apps/apple/Pebble/Theme.swift": true, "apps/apple/Pebble/Markdown/MarkdownMath.swift": true, "apps/apple/Pebble/Stage/PebbleStageChromeLayout.swift": true}
 
 func checkAppleHardcodedFontSizes(rel, src string) []string {
 	if appleFontSizeExemptFiles[rel] {

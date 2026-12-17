@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/mcp"
 	"bot-hub/internal/pebbleapi"
+	"github.com/jarvisluk/pebble-kit/checkkit"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,16 +13,9 @@ import (
 
 func findRepoRoot(t *testing.T) string {
 	t.Helper()
-	dir, err := os.Getwd()
-	tbFailIf(t, err != nil, "getwd: %v", err)
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		tbFailNowIf(t, parent == dir, "could not locate repo root containing go.mod")
-		dir = parent
-	}
+	root, err := checkkit.FindRepoRoot(".")
+	tbFailIf(t, err != nil, "find repo root: %v", err)
+	return root
 }
 func TestDocsAndToolSurfaceConsistency(t *testing.T) {
 	root := findRepoRoot(t)

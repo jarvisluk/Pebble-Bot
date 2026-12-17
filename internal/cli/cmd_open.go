@@ -7,11 +7,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/jarvisluk/pebble-kit/paths"
 	"io"
 	"strings"
 )
 
-const defaultOpenURL = "http://127.0.0.1:3789"
+const defaultOpenURL = paths.DefaultLocalPebbleURL
 
 var openAppWindowFn = browser.OpenAppWindow
 

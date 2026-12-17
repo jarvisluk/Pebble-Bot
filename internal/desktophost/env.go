@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"github.com/jarvisluk/pebble-kit/paths"
 	"time"
 )
 
@@ -34,7 +35,7 @@ func hasInitializedDataDir(dir string) bool {
 	return false
 }
 func resolveDefaultDataDir(base string) string {
-	pebbleDir := filepath.Join(base, "pebble")
+	pebbleDir := filepath.Join(base, paths.AppPebble)
 	legacyDir := filepath.Join(base, "bot-hub")
 	if hasInitializedDataDir(pebbleDir) {
 		return pebbleDir

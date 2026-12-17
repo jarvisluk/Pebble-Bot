@@ -188,8 +188,8 @@ public struct PebbleConnectDiagnostics: Equatable, Sendable {
 ///
 /// Replaces plain text loading states with a quiet 4pt progress track, 3 milestone nodes
 /// (handshake -> decode -> first frame), a subtle sheen while advancing, a crisp green
-/// lock state as the first frame reveals, and an expandable diagnostic card when stalled
-/// or toggled by the user.
+/// lock state as the first frame reveals, and an optional expandable diagnostic card when
+/// stalled or toggled by the user.
 public struct PebbleConnectProgressView: View {
     public let phase: PebbleConnectPhase
     public let label: String
@@ -241,6 +241,27 @@ public struct PebbleConnectProgressView: View {
             return userToggledDetails
         }
         return diagnostics.isStalled
+    }
+
+    private var connectControlSize: ControlSize {
+        #if os(macOS)
+        return .small
+        #else
+        return .regular
+        #endif
+    }
+
+    private var connectMinHitTarget: CGFloat {
+        #if os(macOS)
+        return 28
+        #else
+        return 44
+        #endif
+    }
+
+    private var trackMaxWidth: CGFloat {
+        guard diagnostics != nil else { return 240 }
+        return isDetailsExpanded ? 360 : 260
     }
 
     public var body: some View {
@@ -323,7 +344,7 @@ public struct PebbleConnectProgressView: View {
                                     .accessibilityHidden(true)
                             }
                             .foregroundStyle(muteColor)
-                            .frame(minHeight: platformMinHitTarget)
+                            .frame(minHeight: connectMinHitTarget)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.borderless)
@@ -332,7 +353,7 @@ public struct PebbleConnectProgressView: View {
                     }
                 }
             }
-            .frame(maxWidth: isDetailsExpanded ? 360 : 260)
+            .frame(maxWidth: trackMaxWidth)
 
             if let diagnostics, isDetailsExpanded {
                 diagnosticCard(diagnostics)
@@ -368,7 +389,7 @@ public struct PebbleConnectProgressView: View {
             }
 
             // Telemetry chips
-            FlowLayout(spacing: 6) {
+            PebbleConnectFlowLayout(spacing: 6) {
                 telemetryChip(title: "Route", value: diag.routeDisplay)
                 telemetryChip(title: "Tier", value: diag.tierDisplay)
                 telemetryChip(
@@ -414,13 +435,13 @@ public struct PebbleConnectProgressView: View {
             }
 
             if onRetry != nil || onCompatMode != nil || onCopyDiagnostics != nil {
-                FlowLayout(spacing: 8) {
+                PebbleConnectFlowLayout(spacing: 8) {
                     if let onRetry {
                         Button("Retry") {
                             onRetry()
                         }
                         .buttonStyle(.borderedProminent)
-                        .controlSize(platformControlSize)
+                        .controlSize(connectControlSize)
                         .tint(inkColor)
                         .foregroundStyle(Color.black)
                     }
@@ -429,7 +450,7 @@ public struct PebbleConnectProgressView: View {
                             onCompatMode()
                         }
                         .buttonStyle(.bordered)
-                        .controlSize(platformControlSize)
+                        .controlSize(connectControlSize)
                         .tint(inkColor)
                     }
                     if let onCopyDiagnostics {
@@ -442,7 +463,7 @@ public struct PebbleConnectProgressView: View {
                             }
                         }
                         .buttonStyle(.bordered)
-                        .controlSize(platformControlSize)
+                        .controlSize(connectControlSize)
                         .tint(inkColor)
                     }
                 }
@@ -491,5 +512,53 @@ public struct PebbleConnectProgressView: View {
             .frame(width: 8, height: 8)
             .scaleEffect(isActive ? 1.25 : 1.0)
             .animation(PebbleMotion.resolved(PebbleMotion.view, reduceMotion: reduceMotion), value: phase)
+    }
+}
+
+private struct PebbleConnectFlowLayout: Layout {
+    var spacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxW = proposal.width ?? .infinity
+        let boundedW = maxW.isFinite && maxW > 0
+        let itemProposal = ProposedViewSize(width: boundedW ? maxW : nil, height: nil)
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowH: CGFloat = 0
+        var width: CGFloat = 0
+        for v in subviews {
+            let raw = v.sizeThatFits(itemProposal)
+            let w = boundedW ? min(raw.width, maxW) : raw.width
+            if x > 0, x + w > maxW {
+                x = 0
+                y += rowH + spacing
+                rowH = 0
+            }
+            x += w + spacing
+            rowH = max(rowH, raw.height)
+            width = max(width, x - spacing)
+        }
+        return CGSize(width: proposal.width ?? width, height: y + rowH)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let maxW = bounds.width
+        let boundedW = maxW.isFinite && maxW > 0
+        let itemProposal = ProposedViewSize(width: boundedW ? maxW : nil, height: nil)
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowH: CGFloat = 0
+        for v in subviews {
+            let raw = v.sizeThatFits(itemProposal)
+            let w = boundedW ? min(raw.width, maxW) : raw.width
+            if x > bounds.minX, x + w > bounds.maxX {
+                x = bounds.minX
+                y += rowH + spacing
+                rowH = 0
+            }
+            v.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: w, height: raw.height))
+            x += w + spacing
+            rowH = max(rowH, raw.height)
+        }
     }
 }

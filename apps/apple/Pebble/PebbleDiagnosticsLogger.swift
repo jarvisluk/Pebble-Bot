@@ -212,6 +212,93 @@ private final class DiagMetricKitSubscriber: NSObject, MXMetricManagerSubscriber
 }
 #endif
 
+// MARK: - Persistent Disk Writer (owned exclusively by diskQueue)
+
+internal final class DiagDiskWriter: @unchecked Sendable {
+    private let encoder = JSONEncoder()
+    private var handle: FileHandle?
+    private var openPath: String?
+    private var currentSize: Int = 0
+    private var dirCreated: Bool = false
+
+    func close() {
+        if let h = handle {
+            try? h.close()
+        }
+        handle = nil
+        openPath = nil
+        currentSize = 0
+    }
+
+    func removeFile(at url: URL) {
+        if openPath == url.path {
+            close()
+        }
+        try? FileManager.default.removeItem(at: url)
+    }
+
+    func append(_ entry: DiagLogEntry, to url: URL, maxBytes: Int, trimBytes: Int) {
+        guard var line = try? encoder.encode(entry) else { return }
+        line.append(0x0A)
+        let path = url.path
+
+        if handle == nil || openPath != path {
+            close()
+            let fm = FileManager.default
+            if !dirCreated {
+                try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                dirCreated = true
+            }
+            if !fm.fileExists(atPath: path) {
+                try? line.write(to: url, options: .atomic)
+                if let h = try? FileHandle(forWritingTo: url) {
+                    _ = try? h.seekToEnd()
+                    handle = h
+                    openPath = path
+                    currentSize = line.count
+                }
+                return
+            }
+            if let h = try? FileHandle(forWritingTo: url) {
+                let endOff = (try? h.seekToEnd()) ?? 0
+                handle = h
+                openPath = path
+                currentSize = Int(endOff)
+            } else {
+                return
+            }
+        }
+
+        if let h = handle {
+            do {
+                try h.write(contentsOf: line)
+                currentSize += line.count
+            } catch {
+                close()
+                return
+            }
+        }
+
+        if currentSize > maxBytes {
+            close()
+            if let full = try? Data(contentsOf: url), full.count > trimBytes {
+                var slice = full.suffix(trimBytes)
+                if let nl = slice.firstIndex(of: 0x0A), nl < slice.endIndex {
+                    slice = slice[slice.index(after: nl)...]
+                }
+                let trimmed = Data(slice)
+                try? trimmed.write(to: url, options: .atomic)
+                if let h = try? FileHandle(forWritingTo: url) {
+                    _ = try? h.seekToEnd()
+                    handle = h
+                    openPath = path
+                    currentSize = trimmed.count
+                }
+            }
+        }
+    }
+}
+
 // MARK: - ClientDiagnosticsLogger
 
 @MainActor
@@ -247,8 +334,12 @@ public final class ClientDiagnosticsLogger {
         category: "diag"
     )
 
+    private let diskWriter = DiagDiskWriter()
+
     private var ring: [DiagLogEntry] = []
+    private var ringHead: Int = 0
     private var pending: [DiagLogEntry] = []
+    private var pendingHead: Int = 0
     private var localSeq: UInt64 = 0
     private weak var transport: (any DiagLogTransport)?
     private var flushTask: Task<Void, Never>?
@@ -311,11 +402,13 @@ public final class ClientDiagnosticsLogger {
         let curURL = currentLogURL
         let prevURL = prevLogURL
         let crashURL = crashFileURL
+        let writer = diskWriter
 
         installExceptionHandler()
         registerMetricKit()
 
         diskQueue.async { [weak self] in
+            writer.close()
             var crashRecord: DiagCrashRecord?
             var prevTail: [DiagLogEntry] = []
             let fm = FileManager.default
@@ -412,7 +505,7 @@ public final class ClientDiagnosticsLogger {
     public func attach(transport: any DiagLogTransport) {
         self.transport = transport
         self.consecutiveFlushFailures = 0
-        if !pending.isEmpty {
+        if pendingCount > 0 {
             scheduleFlush(delayMs: 800)
         }
     }
@@ -443,13 +536,19 @@ public final class ClientDiagnosticsLogger {
 
     public func clearLocal() {
         ring.removeAll()
+        ringHead = 0
         pending.removeAll()
+        pendingHead = 0
         if let url = currentLogURL {
+            let writer = diskWriter
             diskQueue.async {
-                try? FileManager.default.removeItem(at: url)
+                writer.removeFile(at: url)
             }
         }
     }
+
+    private var ringCount: Int { ring.count - ringHead }
+    private var pendingCount: Int { pending.count - pendingHead }
 
     public func localEntries(
         source: String = "",
@@ -461,28 +560,62 @@ public final class ClientDiagnosticsLogger {
         let srcFilter = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let catFilter = category.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let lvlFilter = level.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let filtered = ring.filter { e in
-            if !srcFilter.isEmpty && srcFilter != "all" && e.source.lowercased() != srcFilter { return false }
-            if !catFilter.isEmpty && catFilter != "all" && e.category.lowercased() != catFilter { return false }
-            if !lvlFilter.isEmpty && lvlFilter != "all" && e.level.lowercased() != lvlFilter { return false }
-            if !q.isEmpty {
-                let fieldsStr = e.fields?.map { "\($0.key)=\($0.value)" }.joined(separator: " ") ?? ""
-                let hay = "\(e.category) \(e.message) \(fieldsStr)".lowercased()
-                if !hay.contains(q) { return false }
-            }
-            return true
-        }
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let checkSrc = !srcFilter.isEmpty && srcFilter != "all"
+        let checkCat = !catFilter.isEmpty && catFilter != "all"
+        let checkLvl = !lvlFilter.isEmpty && lvlFilter != "all"
+        let checkQ = !q.isEmpty
+
         let clampedLimit = max(1, min(1000, limit))
-        return Array(filtered.suffix(clampedLimit))
+        var out: [DiagLogEntry] = []
+        out.reserveCapacity(min(clampedLimit, ringCount))
+
+        // Scan backwards so we stop as soon as we collect `clampedLimit` newest matches.
+        var idx = ring.count - 1
+        while idx >= ringHead && out.count < clampedLimit {
+            let e = ring[idx]
+            idx -= 1
+            if checkSrc && e.source.lowercased() != srcFilter { continue }
+            if checkCat && e.category != catFilter && e.category.lowercased() != catFilter { continue }
+            if checkLvl && e.level != lvlFilter && e.level.lowercased() != lvlFilter { continue }
+            if checkQ {
+                var matched = e.message.range(of: q, options: .caseInsensitive) != nil
+                    || e.category.range(of: q, options: .caseInsensitive) != nil
+                if !matched, let fields = e.fields {
+                    for (k, v) in fields {
+                        if k.range(of: q, options: .caseInsensitive) != nil
+                            || v.range(of: q, options: .caseInsensitive) != nil {
+                            matched = true
+                            break
+                        }
+                    }
+                }
+                if !matched { continue }
+            }
+            out.append(e)
+        }
+        out.reverse()
+        return out
     }
 
     private func appendToMemory(_ entry: DiagLogEntry, enqueuePending: Bool) {
         ring.append(entry)
-        if ring.count > maxRingCount { ring.removeFirst(ring.count - maxRingCount) }
+        if ringCount > maxRingCount {
+            ringHead += ringCount - maxRingCount
+            if ringHead >= maxRingCount {
+                ring.removeFirst(ringHead)
+                ringHead = 0
+            }
+        }
         if enqueuePending {
             pending.append(entry)
-            if pending.count > maxPendingCount { pending.removeFirst(pending.count - maxPendingCount) }
+            if pendingCount > maxPendingCount {
+                pendingHead += pendingCount - maxPendingCount
+                if pendingHead >= maxPendingCount {
+                    pending.removeFirst(pendingHead)
+                    pendingHead = 0
+                }
+            }
         }
     }
 
@@ -501,29 +634,9 @@ public final class ClientDiagnosticsLogger {
         guard let url = currentLogURL else { return }
         let maxBytes = maxDiskBytes
         let trimBytes = trimTargetBytes
+        let writer = diskWriter
         diskQueue.async {
-            guard let encoded = try? JSONEncoder().encode(entry) else { return }
-            var line = encoded
-            line.append(0x0A)
-            let fm = FileManager.default
-            if !fm.fileExists(atPath: url.path) {
-                try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try? line.write(to: url, options: .atomic)
-                return
-            }
-            if let handle = try? FileHandle(forWritingTo: url) {
-                defer { try? handle.close() }
-                _ = try? handle.seekToEnd()
-                try? handle.write(contentsOf: line)
-            }
-            if let size = (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int), size > maxBytes,
-               let full = try? Data(contentsOf: url), full.count > trimBytes {
-                var slice = full.suffix(trimBytes)
-                if let nl = slice.firstIndex(of: 0x0A), nl < slice.endIndex {
-                    slice = slice[slice.index(after: nl)...]
-                }
-                try? Data(slice).write(to: url, options: .atomic)
-            }
+            writer.append(entry, to: url, maxBytes: maxBytes, trimBytes: trimBytes)
         }
     }
 
@@ -549,15 +662,16 @@ public final class ClientDiagnosticsLogger {
             flushTask?.cancel()
             flushTask = nil
         }
-        let fromPending = !pending.isEmpty
+        let fromPending = pendingCount > 0
         let uploadedCount: Int
         let batch: [DiagLogEntry]
         if fromPending {
-            uploadedCount = min(pending.count, 80)
-            batch = Array(pending.prefix(uploadedCount))
+            uploadedCount = min(pendingCount, 80)
+            batch = Array(pending[pendingHead..<(pendingHead + uploadedCount)])
         } else if includeRecentIfEmpty {
             uploadedCount = 0
-            batch = Array(ring.suffix(60))
+            let take = min(ringCount, 60)
+            batch = Array(ring[(ring.count - take)..<ring.count])
         } else {
             return 0
         }
@@ -573,16 +687,23 @@ public final class ClientDiagnosticsLogger {
             )
             consecutiveFlushFailures = 0
             if fromPending && uploadedCount > 0 {
-                let toRemove = min(uploadedCount, pending.count)
-                pending.removeFirst(toRemove)
+                let toRemove = min(uploadedCount, pendingCount)
+                pendingHead += toRemove
+                if pendingHead == pending.count {
+                    pending.removeAll(keepingCapacity: true)
+                    pendingHead = 0
+                } else if pendingHead >= maxPendingCount {
+                    pending.removeFirst(pendingHead)
+                    pendingHead = 0
+                }
             }
-            if !pending.isEmpty {
+            if pendingCount > 0 {
                 scheduleFlush(delayMs: 600)
             }
             return accepted
         } catch {
             consecutiveFlushFailures += 1
-            if !pending.isEmpty, let transport = self.transport, transport.canUploadDiagLogs {
+            if pendingCount > 0, let transport = self.transport, transport.canUploadDiagLogs {
                 let shift = min(consecutiveFlushFailures - 1, 3)
                 let backoffMs = min(UInt64(60_000), UInt64(5_000) * (UInt64(1) << shift))
                 scheduleFlush(delayMs: backoffMs)

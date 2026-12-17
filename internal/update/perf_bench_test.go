@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"github.com/jarvisluk/pebble-kit/checkkit"
 	"testing"
 	"time"
 )
@@ -483,23 +484,20 @@ func TestUpdateFullChainProfile(t *testing.T) {
 
 func findRepoRoot(t *testing.T) string {
 	t.Helper()
-	dir, _ := os.Getwd()
-	for i := 0; i < 6; i++ {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			// If we're in a worktree, check parent repo too for bin/pebble
-			if _, berr := os.Stat(filepath.Join(dir, "bin", "pebble")); berr == nil {
-				return dir
-			}
-			// Check ../../bin/pebble (worktrees/<name>)
-			parent := filepath.Dir(filepath.Dir(dir))
-			if _, berr := os.Stat(filepath.Join(parent, "bin", "pebble")); berr == nil {
-				return parent
-			}
-			return dir
-		}
-		dir = filepath.Dir(dir)
+	dir, err := checkkit.FindRepoRoot(".")
+	if err != nil {
+		return "."
 	}
-	return "."
+	// If we're in a worktree, check parent repo too for bin/pebble
+	if _, berr := os.Stat(filepath.Join(dir, "bin", "pebble")); berr == nil {
+		return dir
+	}
+	// Check ../../bin/pebble (worktrees/<name>)
+	parent := filepath.Dir(filepath.Dir(dir))
+	if _, berr := os.Stat(filepath.Join(parent, "bin", "pebble")); berr == nil {
+		return parent
+	}
+	return dir
 }
 
 func cloneOrCopy(t *testing.T, src, dst string) {

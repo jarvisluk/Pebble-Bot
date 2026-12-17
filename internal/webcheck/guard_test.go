@@ -2,7 +2,7 @@ package webcheck
 
 import (
 	"fmt"
-	"math"
+	"github.com/jarvisluk/pebble-kit/checkkit"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,20 +14,11 @@ import (
 
 func repoRoot(t *testing.T) string {
 	t.Helper()
-	dir, err := os.Getwd()
+	root, err := checkkit.FindRepoRoot(".")
 	if err != nil {
-		t.Fatalf("getwd: %v", err)
+		t.Fatal(err)
 	}
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			t.Fatal("could not locate repo root containing go.mod")
-		}
-		dir = parent
-	}
+	return root
 }
 func collectFiles(t *testing.T, root string, ext string) []string {
 	t.Helper()
@@ -104,40 +95,12 @@ func parseTokenBlock(src string, header string) map[string]string {
 	}
 	return tokens
 }
-func parseHexColor(s string) (r, g, b float64, ok bool) {
-	if s = strings.TrimPrefix(strings.TrimSpace(s), "#"); len(s) == 3 {
-		s = string([]byte{s[0], s[0], s[1], s[1], s[2], s[2]})
-	}
-	if len(s) != 6 {
-		return 0, 0, 0, false
-	}
-	v, err := strconv.ParseUint(s, 16, 32)
-	if err != nil {
-		return 0, 0, 0, false
-	}
-	return float64((v>>16)&0xff) / 255.0, float64((v>>8)&0xff) / 255.0, float64(v&0xff) / 255.0, true
-}
-func relativeLuminance(r, g, b float64) float64 {
-	lin := func(c float64) float64 {
-		if c <= 0.03928 {
-			return c / 12.92
-		}
-		return math.Pow((c+0.055)/1.055, 2.4)
-	}
-	return 0.2126*lin(r) + 0.7152*lin(g) + 0.0722*lin(b)
-}
 func wcagContrast(hexA, hexB string) (float64, error) {
-	r1, g1, b1, ok1 := parseHexColor(hexA)
-	r2, g2, b2, ok2 := parseHexColor(hexB)
-	if !ok1 || !ok2 {
+	ratio, ok := checkkit.WCAGContrast(hexA, hexB)
+	if !ok {
 		return 0, fmt.Errorf("invalid hex pair: %q vs %q", hexA, hexB)
 	}
-	l1 := relativeLuminance(r1, g1, b1)
-	l2 := relativeLuminance(r2, g2, b2)
-	if l1 < l2 {
-		l1, l2 = l2, l1
-	}
-	return (l1 + 0.05) / (l2 + 0.05), nil
+	return ratio, nil
 }
 func TestWebTokensWCAGContrast(t *testing.T) {
 	t.Parallel()
