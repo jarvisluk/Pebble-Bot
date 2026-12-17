@@ -502,3 +502,43 @@ func TestSecurityHeadersAndDesktopResetLoopbackRemoteAddr(t *testing.T) {
 		t.Fatalf("loopback RemoteAddr /api/desktop/reset = %d called=%d, want 200/1", localRec.Code, called.Load())
 	}
 }
+
+func TestOutboundEndpointBlocksSubBotTaskAndTracksRoutineTask(t *testing.T) {
+	t.Parallel()
+	srv, h := newTestServer(t, `{"http":{"apiToken":"tok"},"bots":[{"id":"tide","name":"Tide"}]}`)
+	workerTask, err := h.Store().CreateBotTask(state.BotTask{ID: "tsk_worker_1", BotID: "tide", Kind: state.TaskKindWorker, Title: "w", Status: state.TaskStatusRunning})
+	tbMust(t, err)
+	routineTask, err := h.Store().CreateBotTask(state.BotTask{ID: "tsk_routine_1", BotID: "tide", Kind: state.TaskKindRoutine, Title: "r", Status: state.TaskStatusRunning})
+	tbMust(t, err)
+
+	postOutbound := func(tok, text string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]any{"text": text})
+		req := httptest.NewRequest(http.MethodPost, "/api/bots/tide/outbound", bytes.NewReader(body))
+		req.Host = "127.0.0.1:3789"
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		srv.srv.Handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	workerTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "tide", TaskID: workerTask.ID})
+	if rec := postOutbound(workerTok, "sneaky worker reply"); rec.Code != http.StatusForbidden {
+		t.Fatalf("worker task outbound = %d %s, want 403", rec.Code, rec.Body.String())
+	}
+	msgs, err := h.Messages("tide", 10)
+	tbMust(t, err)
+	if len(msgs) != 0 {
+		t.Fatalf("expected 0 messages after rejected worker outbound, got %d", len(msgs))
+	}
+
+	routineTok := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "tide", TaskID: routineTask.ID})
+	if rec := postOutbound(routineTok, "routine direct alert"); rec.Code != http.StatusOK {
+		t.Fatalf("routine task outbound = %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	if n := h.ConsumeTaskOutboundSent(routineTask.ID); n != 1 {
+		t.Fatalf("ConsumeTaskOutboundSent = %d, want 1", n)
+	}
+	if n := h.ConsumeTaskOutboundSent(routineTask.ID); n != 0 {
+		t.Fatalf("second ConsumeTaskOutboundSent = %d, want 0", n)
+	}
+}

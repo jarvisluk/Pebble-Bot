@@ -23,6 +23,7 @@ type fakeRoutineHarness struct {
 	mu               sync.Mutex
 	reply            string
 	blockCh, started chan struct{}
+	onTurn           func(opts harness.RunOptions)
 	calls            []harness.RunOptions
 }
 
@@ -33,8 +34,11 @@ func (f *fakeRoutineHarness) Close()                                   {}
 func (f *fakeRoutineHarness) RunTurn(ctx context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
 	f.mu.Lock()
 	f.calls = append(f.calls, opts)
-	reply, block, started := f.reply, f.blockCh, f.started
+	reply, block, started, onTurn := f.reply, f.blockCh, f.started, f.onTurn
 	f.mu.Unlock()
+	if onTurn != nil {
+		onTurn(opts)
+	}
 	if opts.Ephemeral && started != nil {
 		select {
 		case <-started:
@@ -394,4 +398,69 @@ func TestSchedulerShutdownDrainRecordsClearErrorAndSkipsPreSpawnDrainingError(t 
 	runs, err := store.ListRoutineRuns("ops", "slow-job", 10)
 	tbMust(t, err)
 	tbFailIf(t, len(runs) != 1, "expected only 1 recorded run (draining reject must not record bogus error), got %d: %+v", len(runs), runs)
+}
+
+func TestSchedulerSuppressesDuplicateDeliveryAfterRoutineSendMessage(t *testing.T) {
+	t.Parallel()
+	var hRef *hub.Hub
+	fh := &fakeRoutineHarness{
+		reply: "Completed digest and sent via send_message.",
+		onTurn: func(opts harness.RunOptions) {
+			if !opts.Ephemeral {
+				return
+			}
+			taskID := opts.ExtraEnv["PEBBLE_TASK_ID"]
+			if taskID == "" {
+				t.Errorf("missing PEBBLE_TASK_ID in routine turn env")
+				return
+			}
+			if _, err := hRef.SendOutboundMessageForTask(opts.Bot.ID, taskID, "Daily digest payload", nil); err != nil {
+				t.Errorf("SendOutboundMessageForTask failed: %v", err)
+			}
+		},
+	}
+	h, _ := newTestSchedulerHub(t, fh)
+	hRef = h
+	s := New(h)
+	h.SetOnSchedulesChanged(s.Sync)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() {
+		cancel()
+		s.Wait()
+	}()
+	s.Start(ctx)
+	enabled := true
+
+	// 1. Receipt mode: routine calls send_message AND returns summary text -> only 1 chat message, no duplicate receipt.
+	tbMust(t, tbDrop1(h.CreateRoutine("ops", config.ScheduleConfig{ID: "digest-receipt", Name: "Digest Receipt", EveryMinutes: 60, Prompt: "check mail", MainDelivery: config.RoutineDeliveryReceipt, Enabled: &enabled})))
+	run1, err := s.RunNow(ctx, "ops", "digest-receipt")
+	tbFailIf(t, err != nil || run1.Status != "ok", "RunNow digest-receipt = %+v err=%v", run1, err)
+	msgs := tbVal(h.Messages("ops", 20))(t)
+	tbFailIf(t, len(msgs) != 1, "expected exactly 1 message after receipt routine send_message, got %d: %+v", len(msgs), msgs)
+	tbFailIf(t, msgs[0].From != "bot:ops" || msgs[0].Text != "Daily digest payload", "unexpected message: %+v", msgs[0])
+
+	// 2. Notify mode: routine calls send_message AND returns summary text -> no duplicate main-bot wake.
+	tbMust(t, tbDrop1(h.CreateRoutine("ops", config.ScheduleConfig{ID: "digest-notify", Name: "Digest Notify", EveryMinutes: 60, Prompt: "check mail", MainDelivery: config.RoutineDeliveryNotify, Enabled: &enabled})))
+	run2, err := s.RunNow(ctx, "ops", "digest-notify")
+	tbFailIf(t, err != nil || run2.Status != "ok", "RunNow digest-notify = %+v err=%v", run2, err)
+	msgs = tbVal(h.Messages("ops", 20))(t)
+	tbFailIf(t, len(msgs) != 2, "expected exactly 2 total messages (no main-bot notify duplicate), got %d: %+v", len(msgs), msgs)
+	fh.mu.Lock()
+	mainCalls := 0
+	for _, c := range fh.calls {
+		if !c.Ephemeral {
+			mainCalls++
+		}
+	}
+	fh.mu.Unlock()
+	tbFailIf(t, mainCalls != 0, "expected 0 main-bot wakeups when routine already called send_message, got %d", mainCalls)
+
+	// 3. Routine calls send_message and follows prompt by returning NO_REPLY -> recorded as ok, still only 1 new message.
+	fh.mu.Lock()
+	fh.reply = "NO_REPLY"
+	fh.mu.Unlock()
+	run3, err := s.RunNow(ctx, "ops", "digest-receipt")
+	tbFailIf(t, err != nil || run3.Status != "ok", "RunNow send_message+NO_REPLY = %+v err=%v, want status=ok", run3, err)
+	msgs = tbVal(h.Messages("ops", 20))(t)
+	tbFailIf(t, len(msgs) != 3, "expected exactly 3 total messages, got %d: %+v", len(msgs), msgs)
 }

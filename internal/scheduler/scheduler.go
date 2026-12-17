@@ -668,6 +668,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	runHarness, runModel := firstNonEmptyString(task.Harness, harnessUsed), strings.TrimSpace(task.Model)
 	zzSet(runModel == "" && strings.TrimSpace(task.Harness) == "", &runModel, modelUsed)
 	finishedTask, waitErr := s.hub.WaitTask(ctx, task.ID)
+	outboundSent := s.hub.ConsumeTaskOutboundSent(task.ID)
 	if waitErr != nil {
 		_, _ = s.hub.CancelTask(task.ID)
 		finished, recSlotKey := s.currentTime(), slotKey
@@ -735,7 +736,11 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 			log.Printf("[scheduler] watch probe error not suppressed by silent reply %s/%s in %dms: %s", botID, rid, run.DurationMs, errText)
 			return &run, errors.New(errText)
 		}
-		run.Status = "silent"
+		if outboundSent > 0 {
+			run.Status = "ok"
+		} else {
+			run.Status = "silent"
+		}
 		saved, recErr := s.hub.RecordRoutineRun(run)
 		zzSet(recErr == nil, &run, saved)
 		s.commitWatchState(watchOut.pendingState)
@@ -745,7 +750,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		}
 		s.hub.BroadcastRoutineRun(run)
 		s.hub.TriggerPostExecutionSync(botID)
-		log.Printf("[scheduler] silent %s/%s in %dms", botID, rid, run.DurationMs)
+		log.Printf("[scheduler] %s %s/%s in %dms (outboundSent=%d)", run.Status, botID, rid, run.DurationMs, outboundSent)
 		return &run, nil
 	}
 	run.Status, run.Output = "ok", strings.TrimSpace(finishedTask.Output)
@@ -754,7 +759,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		taskStage = hub.TaskStageRef(*finishedTask)
 	}
 	effectiveDelivery := delivery
-	if delivery == config.RoutineDeliveryNotify {
+	if outboundSent == 0 && delivery == config.RoutineDeliveryNotify {
 		msg := fmt.Sprintf("[Routine notification: %s]\n%s", sched.Name, run.Output)
 		if _, sendErr := s.hub.Send(ctx, botID, msg, hub.SendOptions{Source: "routine:" + sched.Name, Stage: taskStage}); sendErr != nil {
 			log.Printf("[scheduler] main notify failed %s/%s, falling back to receipt: %v", botID, rid, sendErr)
@@ -765,7 +770,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	}
 	saved, recErr := s.hub.RecordRoutineRun(run)
 	zzSet(recErr == nil, &run, saved)
-	if effectiveDelivery == config.RoutineDeliveryReceipt {
+	if outboundSent == 0 && effectiveDelivery == config.RoutineDeliveryReceipt {
 		s.hub.AppendRoutineReceiptWithStage(botID, sched.Name, run.Output, run.DurationMs, run.CostUSD, run.InputTokens, run.OutputTokens, taskStage)
 	}
 	s.commitWatchState(watchOut.pendingState)
@@ -774,7 +779,11 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	}
 	s.hub.BroadcastRoutineRun(run)
 	s.hub.TriggerPostExecutionSync(botID)
-	log.Printf("[scheduler] done %s/%s in %dms (delivery=%s)", botID, rid, run.DurationMs, effectiveDelivery)
+	if outboundSent > 0 {
+		log.Printf("[scheduler] done %s/%s in %dms (delivery=%s, suppressed duplicate after %d direct send_message call(s))", botID, rid, run.DurationMs, effectiveDelivery, outboundSent)
+	} else {
+		log.Printf("[scheduler] done %s/%s in %dms (delivery=%s)", botID, rid, run.DurationMs, effectiveDelivery)
+	}
 	webhookFailed := false
 	if strings.TrimSpace(sched.WebhookURL) != "" {
 		if werr := postWebhookWithBackoffs(ctx, bot, sched, run, s.effectiveWebhookBackoffs()); werr != nil {

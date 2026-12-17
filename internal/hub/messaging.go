@@ -570,7 +570,62 @@ func (h *Hub) CollabMessages(botID, peerID string, limit int) ([]state.ChatMessa
 	}
 	return h.messages.ListCollab(botID, peerID, limit)
 }
+var ErrSubBotOutboundForbidden = errors.New("send_message is unavailable in sub-bot sessions; reply directly in ordinary text or post updates via ripple_post")
+
+func (h *Hub) taskKindForOutbound(taskID string) (string, bool) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return "", false
+	}
+	h.tasksMu.Lock()
+	run, ok := h.taskRuns[taskID]
+	h.tasksMu.Unlock()
+	if ok && run != nil {
+		return strings.TrimSpace(run.kind), true
+	}
+	if h.store != nil {
+		if t, found, err := h.store.GetBotTask(taskID); err == nil && found {
+			return strings.TrimSpace(t.Kind), true
+		}
+	}
+	return "", false
+}
+func (h *Hub) ConsumeTaskOutboundSent(taskID string) int {
+	taskID = strings.TrimSpace(taskID)
+	if h == nil || taskID == "" {
+		return 0
+	}
+	h.tasksMu.Lock()
+	defer h.tasksMu.Unlock()
+	n := h.taskOutboundSent[taskID]
+	delete(h.taskOutboundSent, taskID)
+	return n
+}
 func (h *Hub) SendOutboundMessage(botID, text string, images []OutboundImage, files ...OutboundFile) (state.ChatMessage, error) {
+	return h.sendOutboundMessage(botID, "", text, images, files...)
+}
+func (h *Hub) SendOutboundMessageForTask(botID, taskID, text string, images []OutboundImage, files ...OutboundFile) (state.ChatMessage, error) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return h.sendOutboundMessage(botID, "", text, images, files...)
+	}
+	kind, ok := h.taskKindForOutbound(taskID)
+	if !ok || !strings.EqualFold(kind, state.TaskKindRoutine) {
+		return state.ChatMessage{}, ErrSubBotOutboundForbidden
+	}
+	msg, err := h.sendOutboundMessage(botID, taskID, text, images, files...)
+	if err != nil {
+		return state.ChatMessage{}, err
+	}
+	h.tasksMu.Lock()
+	if h.taskOutboundSent == nil {
+		h.taskOutboundSent = make(map[string]int)
+	}
+	h.taskOutboundSent[taskID]++
+	h.tasksMu.Unlock()
+	return msg, nil
+}
+func (h *Hub) sendOutboundMessage(botID, taskID, text string, images []OutboundImage, files ...OutboundFile) (state.ChatMessage, error) {
 	h.lanesMu.RLock()
 	lane, ok := h.lanes[botID]
 	laneBot := config.BotConfig{}
@@ -609,15 +664,17 @@ func (h *Hub) SendOutboundMessage(botID, text string, images []OutboundImage, fi
 		}
 	}
 	saved := h.appendMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turn, Role: "assistant", From: "bot:" + botID, Text: text, Media: media})
-	lane.turnMu.Lock()
-	lane.turnLastMsgID = saved.ID
-	if trimmed := strings.TrimSpace(text); trimmed != "" {
-		lane.turnSentTexts = append(lane.turnSentTexts, trimmed)
-	}
-	lane.turnMu.Unlock()
-	lane.turnSentCount.Add(1)
-	if lane.turnSteeredByUser.Load() {
-		lane.turnSentAfterUserSteer.Add(1)
+	if taskID == "" {
+		lane.turnMu.Lock()
+		lane.turnLastMsgID = saved.ID
+		if trimmed := strings.TrimSpace(text); trimmed != "" {
+			lane.turnSentTexts = append(lane.turnSentTexts, trimmed)
+		}
+		lane.turnMu.Unlock()
+		lane.turnSentCount.Add(1)
+		if lane.turnSteeredByUser.Load() {
+			lane.turnSentAfterUserSteer.Add(1)
+		}
 	}
 	h.markLaneInitialRead(lane)
 	return saved, nil
