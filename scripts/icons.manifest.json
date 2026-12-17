@@ -1,0 +1,219 @@
+{
+  "generators": {
+    "scripts/generate-icons.swift": "052c2bcc74b5ace951903ee17018f2693804ff60de2b2e61d8908ca11af2640e",
+    "scripts/generate-win-syso.py": "12de5f131063d9104974f900d157f208d5259160d7d248aab9d5a3f368013b28"
+  },
+  "harness_sources": {
+    "web/src/assets/harnesses/agy.svg": "652128cf55a28bb958563ee372d0bd00208d9e6fd446f523f77aafd811eef8ca",
+    "web/src/assets/harnesses/claude.svg": "670b3d8d749d0815ad8f7e62a59d51cb5e2053cb19403f3541a8aed7036a877f",
+    "web/src/assets/harnesses/codebuddy.svg": "033d5da624460e686046f22b4e242b6b86484ad84ec4877e4efa15a9fb642b97",
+    "web/src/assets/harnesses/codex.svg": "4a2f43ce46b5b6e3722c95088f88d26ef91e6a8c2e598e70642a1c54367386e4",
+    "web/src/assets/harnesses/dsh.svg": "deba5f98a5c1796e20fcac3149bcd7eb8a32f0bdd04d048819400b1f28bd1439",
+    "web/src/assets/harnesses/grok.svg": "9175fc90c22655160231976c849f25a03b888d7cc0e04c5f1b987b659bb07c95",
+    "web/src/assets/harnesses/opencode.svg": "7cfa6e9d6726f7c9fa26c7d9aef0dfec52d20a137380454340f30f12ccbfd302",
+    "web/src/assets/harnesses/pi.svg": "d82978781b824273c55473822c1f243a6ed34fc6e8c2dbfe1a90dfc66ae43ee8",
+    "web/src/assets/harnesses/qoder.svg": "396596d247477e2a036c141a16ec266df7b14c0130b777a68fd04bc89af50bc8",
+    "web/src/assets/harnesses/trae.svg": "e7aca314ce71b8fa0a7aece005d585772bac24266fc6688cf398e622d4acaf02"
+  },
+  "outputs": {
+    "apps/android/app/src/main/res/drawable-nodpi/ic_launcher_background_img.png": {
+      "bytes": 20607,
+      "has_alpha": true,
+      "height": 1024,
+      "sha256": "c806319847dcb9624a9ab29d036b8ee90f7e745db7795c7e4d130fb92e32af0f",
+      "width": 1024
+    },
+    "apps/android/app/src/main/res/drawable-nodpi/ic_launcher_foreground_img.png": {
+      "bytes": 122455,
+      "has_alpha": true,
+      "height": 1024,
+      "sha256": "825af4f5910fa04ee4c6694a0ad16fabf7d74aebfbaca6bf121489cfd332b830",
+      "width": 1024
+    },
+    "apps/android/app/src/main/res/drawable-nodpi/ic_launcher_monochrome_img.png": {
+      "bytes": 29708,
+      "has_alpha": true,
+      "height": 1024,
+      "sha256": "a9989c24b7a304098aa1245577d5ec2bd9eb50fcbef9355a53b2287c9c6ad5f3",
+      "width": 1024
+    },
+    "apps/apple/Pebble/Assets.xcassets/AppIcon.appiconset/icon-dark.png": {
+      "bytes": 520741,
+      "has_alpha": false,
+      "height": 1024,
+      "sha256": "53b17bba761f32f6687beb74632902989a588794c6f7c7a70dc79b856ab99ede",
+      "width": 1024
+    },
+    "apps/apple/Pebble/Assets.xcassets/AppIcon.appiconset/icon-tinted.png": {
+      "bytes": 130643,
+      "has_alpha": false,
+      "height": 1024,
+      "sha256": "599919a8b2fecf8be40730bfad3180b255594945e2330597b460f5b443b396af",
+      "width": 1024
+    },
+    "apps/apple/Pebble/Assets.xcassets/AppIcon.appiconset/icon.png": {
+      "bytes": 248061,
+      "has_alpha": false,
+      "height": 1024,
+      "sha256": "f8871a78d977f55020a6a2172224bdf7c576dd96d0d0bfe7ce6de04fc0339769",
+      "width": 1024
+    },
+    "apps/apple/Pebble/Assets.xcassets/MenuBarIcon.imageset/menubar@1x.png": {
+      "bytes": 458,
+      "has_alpha": true,
+      "height": 18,
+      "sha256": "142d942d0f24db31f8976a0a87bd2a431920a63f161346a7d1f46a2d277a4b9e",
+      "width": 18
+    },
+    "apps/apple/Pebble/Assets.xcassets/MenuBarIcon.imageset/menubar@2x.png": {
+      "bytes": 751,
+      "has_alpha": true,
+      "height": 36,
+      "sha256": "6535cbe31501061054d3d7bde6eb2ba5cb9bc58d1c672e23b2e5108ade208e7c",
+      "width": 36
+    },
+    "apps/apple/Pebble/Assets.xcassets/MenuBarIcon.imageset/menubar@3x.png": {
+      "bytes": 1189,
+      "has_alpha": true,
+      "height": 54,
+      "sha256": "f303084e015fbea5f27b7fa8cf39b8db5f28cc547f1d2e1272ec8c2867e18401",
+      "width": 54
+    },
+    "build/darwin/AppIcon.icns": {
+      "bytes": 422011,
+      "sha256": "12163f525e90dedb32f3016f0c9c968da627ce724af90f89f43c730e2a8ccbd7"
+    },
+    "cmd/bot-hub-desktop/assets/app_icon.ico": {
+      "bytes": 30997,
+      "sha256": "4c62279bc2e53b1c40b2dc6be58fbb858c752a3041fba034776b5cb8463ba18a"
+    },
+    "cmd/bot-hub-desktop/assets/app_icon.png": {
+      "bytes": 22699,
+      "has_alpha": true,
+      "height": 256,
+      "sha256": "cc730d1a6eb43bf4884b628a5e17e646e76fb2f480b3281a2d3a303856d4ffc0",
+      "width": 256
+    },
+    "cmd/bot-hub-desktop/assets/tray_color.png": {
+      "bytes": 3894,
+      "has_alpha": true,
+      "height": 64,
+      "sha256": "b993f643b38948bdf06e40458db20701d6fc8d48ceb76ce2899e0add60c70d95",
+      "width": 64
+    },
+    "cmd/bot-hub-desktop/assets/tray_mac_template.png": {
+      "bytes": 790,
+      "has_alpha": true,
+      "height": 44,
+      "sha256": "84169db55a33f066bf7340ce44b5b1ebeb3d1297cdec9d91539b91298e567d1b",
+      "width": 44
+    },
+    "cmd/bot-hub-desktop/rsrc_windows_amd64.syso": {
+      "bytes": 31598,
+      "sha256": "058f8d4f9cced86ee99214afb163696ef012cbb0bf6b89717c8db2b4fdbe3c75"
+    },
+    "cmd/bot-hub-desktop/rsrc_windows_arm64.syso": {
+      "bytes": 31598,
+      "sha256": "97ddc78df625f40b4e3c587ab52cb76958d0869dfbe687b74e305a564598feeb"
+    },
+    "site/apple-touch-icon.png": {
+      "bytes": 12384,
+      "has_alpha": false,
+      "height": 180,
+      "sha256": "9c1865ae8626328ac5f265dab8baa877e4751298553577a73134bb861c24a8eb",
+      "width": 180
+    },
+    "site/assets/harnesses/agy.svg": {
+      "bytes": 7634,
+      "sha256": "652128cf55a28bb958563ee372d0bd00208d9e6fd446f523f77aafd811eef8ca"
+    },
+    "site/assets/harnesses/claude.svg": {
+      "bytes": 424,
+      "sha256": "670b3d8d749d0815ad8f7e62a59d51cb5e2053cb19403f3541a8aed7036a877f"
+    },
+    "site/assets/harnesses/codebuddy.svg": {
+      "bytes": 1589,
+      "sha256": "033d5da624460e686046f22b4e242b6b86484ad84ec4877e4efa15a9fb642b97"
+    },
+    "site/assets/harnesses/codex.svg": {
+      "bytes": 1769,
+      "sha256": "4a2f43ce46b5b6e3722c95088f88d26ef91e6a8c2e598e70642a1c54367386e4"
+    },
+    "site/assets/harnesses/dsh.svg": {
+      "bytes": 2164,
+      "sha256": "deba5f98a5c1796e20fcac3149bcd7eb8a32f0bdd04d048819400b1f28bd1439"
+    },
+    "site/assets/harnesses/grok.svg": {
+      "bytes": 756,
+      "sha256": "9175fc90c22655160231976c849f25a03b888d7cc0e04c5f1b987b659bb07c95"
+    },
+    "site/assets/harnesses/opencode.svg": {
+      "bytes": 235,
+      "sha256": "7cfa6e9d6726f7c9fa26c7d9aef0dfec52d20a137380454340f30f12ccbfd302"
+    },
+    "site/assets/harnesses/pi.svg": {
+      "bytes": 313,
+      "sha256": "d82978781b824273c55473822c1f243a6ed34fc6e8c2dbfe1a90dfc66ae43ee8"
+    },
+    "site/assets/harnesses/qoder.svg": {
+      "bytes": 6196,
+      "sha256": "396596d247477e2a036c141a16ec266df7b14c0130b777a68fd04bc89af50bc8"
+    },
+    "site/assets/harnesses/trae.svg": {
+      "bytes": 377,
+      "sha256": "e7aca314ce71b8fa0a7aece005d585772bac24266fc6688cf398e622d4acaf02"
+    },
+    "site/favicon-192.png": {
+      "bytes": 15177,
+      "has_alpha": true,
+      "height": 192,
+      "sha256": "b307bde22955f8c023b947d87a940617785f872804b561b892c062f1ebb2e83c",
+      "width": 192
+    },
+    "site/favicon-48.png": {
+      "bytes": 1952,
+      "has_alpha": true,
+      "height": 48,
+      "sha256": "9b12e7b070876e65b8f6e37d01dbe3ef5f1a647875b478d672b23bcf6752e0c2",
+      "width": 48
+    },
+    "site/favicon.ico": {
+      "bytes": 7825,
+      "sha256": "ad5ec9eeb30476cdbf3a83f41c0199b413114d3bc33003bcd54a413cc137d761"
+    },
+    "site/favicon.png": {
+      "bytes": 2805,
+      "has_alpha": true,
+      "height": 64,
+      "sha256": "addc24b50c9362efee980598d6c8b05402ee759517c9b46763c6bf1b9fad5e18",
+      "width": 64
+    },
+    "site/favicon.svg": {
+      "bytes": 1132,
+      "sha256": "a527fddec0a1e0b52160c187ff999f8783edcdfaa5b1cd7e28f00c030ecfb46e"
+    },
+    "web/public/apple-touch-icon.png": {
+      "bytes": 12384,
+      "has_alpha": false,
+      "height": 180,
+      "sha256": "9c1865ae8626328ac5f265dab8baa877e4751298553577a73134bb861c24a8eb",
+      "width": 180
+    },
+    "web/public/favicon.ico": {
+      "bytes": 7825,
+      "sha256": "ad5ec9eeb30476cdbf3a83f41c0199b413114d3bc33003bcd54a413cc137d761"
+    },
+    "web/public/favicon.png": {
+      "bytes": 2805,
+      "has_alpha": true,
+      "height": 64,
+      "sha256": "addc24b50c9362efee980598d6c8b05402ee759517c9b46763c6bf1b9fad5e18",
+      "width": 64
+    },
+    "web/public/favicon.svg": {
+      "bytes": 1132,
+      "sha256": "a527fddec0a1e0b52160c187ff999f8783edcdfaa5b1cd7e28f00c030ecfb46e"
+    }
+  },
+  "version": 1
+}

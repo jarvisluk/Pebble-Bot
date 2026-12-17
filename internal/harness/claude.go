@@ -520,7 +520,7 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 		claudeSettings = `{"disableAllHooks":true,"fastMode":true}`
 	}
 	args = append(args, "--settings", claudeSettings)
-	if !textOnly && opts.ContextWindowTokens >= claudeMinAutoCompactWindowTokens && h.supportsAutoCompactFlag(bin) {
+	if !textOnly && opts.AutoCompactThresholdPct > 0 && opts.ContextWindowTokens >= claudeMinAutoCompactWindowTokens && h.supportsAutoCompactFlag(bin) {
 		args = append(args, "--autocompact", strconv.Itoa(opts.ContextWindowTokens))
 	}
 	args = applyClaudeWorkspaceSandboxArgs(args, opts.WorkspaceSandbox)

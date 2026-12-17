@@ -1,0 +1,1038 @@
+#!/usr/bin/env node
+/**
+ * Zero-dependency headless Chromium/Edge DOM geometry & Windows layout audit.
+ * Runs on macOS and Linux CI using Node's built-in http, child_process, fetch, and WebSocket.
+ *
+ * Usage:
+ *   node scripts/web-layout-audit.mjs [--dist <dir>] [--browser <path>] [--out-dir <dir>]
+ *                                     [--routes <csv>] [--langs <csv>] [--modes <csv>]
+ *                                     [--pseudo] [--keep-screenshots]
+ */
+
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { spawn, execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..');
+
+function parseArgs(argv) {
+  const opts = {
+    distDir: '',
+    browser: process.env.WEB_LAYOUT_AUDIT_BROWSER || '',
+    outDir: '/tmp/web-layout-audit-failures',
+    routes: null,
+    langs: ['zh-CN', 'en'],
+    modes: ['web', 'win-app'],
+    pseudo: false,
+    keepScreenshots: false,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--dist' && argv[i + 1]) opts.distDir = path.resolve(argv[++i]);
+    else if (a.startsWith('--dist=')) opts.distDir = path.resolve(a.slice(7));
+    else if (a === '--browser' && argv[i + 1]) opts.browser = argv[++i];
+    else if (a.startsWith('--browser=')) opts.browser = a.slice(10);
+    else if (a === '--out-dir' && argv[i + 1]) opts.outDir = path.resolve(argv[++i]);
+    else if (a.startsWith('--out-dir=')) opts.outDir = path.resolve(a.slice(10));
+    else if (a === '--routes' && argv[i + 1]) opts.routes = argv[++i].split(',').map((s) => s.trim()).filter(Boolean);
+    else if (a.startsWith('--routes=')) opts.routes = a.slice(9).split(',').map((s) => s.trim()).filter(Boolean);
+    else if (a === '--langs' && argv[i + 1]) opts.langs = argv[++i].split(',').map((s) => s.trim()).filter(Boolean);
+    else if (a.startsWith('--langs=')) opts.langs = a.slice(8).split(',').map((s) => s.trim()).filter(Boolean);
+    else if (a === '--modes' && argv[i + 1]) opts.modes = argv[++i].split(',').map((s) => s.trim()).filter(Boolean);
+    else if (a.startsWith('--modes=')) opts.modes = a.slice(8).split(',').map((s) => s.trim()).filter(Boolean);
+    else if (a === '--pseudo') opts.pseudo = true;
+    else if (a === '--keep-screenshots') opts.keepScreenshots = true;
+    else if (a === '-h' || a === '--help') {
+      console.log(`Usage: node scripts/web-layout-audit.mjs [options]
+Options:
+  --dist <dir>         Built web dist directory (default: internal/web/dist or web/dist)
+  --browser <path>     Path to Edge/Chrome/Chromium binary
+  --out-dir <dir>      Failure screenshot & JSON report dir (default: /tmp/web-layout-audit-failures)
+  --routes <csv>       Comma-separated route list override
+  --langs <csv>        Comma-separated locales (default: zh-CN,en)
+  --modes <csv>        Comma-separated shell modes (default: web,win-app)
+  --pseudo             Enable pseudo-localization (+35% string expansion stress)
+  --keep-screenshots   Save screenshots for all audited states, not just failures`);
+      process.exit(0);
+    }
+  }
+  if (!opts.distDir) {
+    const candidates = [
+      path.join(REPO_ROOT, 'internal', 'web', 'dist'),
+      path.join(REPO_ROOT, 'web', 'dist'),
+    ];
+    opts.distDir = candidates.find((d) => fs.existsSync(path.join(d, 'index.html'))) || candidates[0];
+  }
+  return opts;
+}
+
+function findBrowser(preferred) {
+  if (preferred && fs.existsSync(preferred)) return preferred;
+  const macCandidates = [
+    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+  ];
+  for (const c of macCandidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  const pathNames = [
+    'microsoft-edge',
+    'microsoft-edge-stable',
+    'google-chrome',
+    'google-chrome-stable',
+    'chromium',
+    'chromium-browser',
+  ];
+  for (const name of pathNames) {
+    try {
+      const resolved = execFileSync('which', [name], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+      if (resolved && fs.existsSync(resolved)) return resolved;
+    } catch {
+      // ignore
+    }
+  }
+  throw new Error('No headless Edge/Chrome/Chromium binary found. Pass --browser <path> or set WEB_LAYOUT_AUDIT_BROWSER.');
+}
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.json': 'application/json; charset=utf-8',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.txt': 'text/plain; charset=utf-8',
+};
+
+function buildMockApiData() {
+  const now = new Date('2026-12-17T08:00:00Z').toISOString();
+  const bots = [
+    {
+      id: 'assistant',
+      name: 'Pebble Assistant',
+      tag: 'Coordinator',
+      description: 'Primary engineering coordinator for multi-platform builds and audits.',
+      avatar: 'pebble:a1b2c3',
+      color: '#5b8bb5',
+      harness: 'claude',
+      model: 'claude-sonnet-4-5',
+      effort: 'high',
+      permissionMode: 'plan',
+      running: false,
+      unread: 0,
+      pinned: true,
+      lastMessageAt: now,
+      lastMessagePreview: 'Completed the Windows DPI layout audit across all settings views.',
+      context: {
+        usedTokens: 42800,
+        limitTokens: 200000,
+        percent: 21.4,
+        level: 'normal',
+        cacheWarm: true,
+        cacheReadTokens: 31200,
+        cacheTtlSec: 280,
+      },
+    },
+    {
+      id: 'coder',
+      name: 'Systems Engineer',
+      tag: 'Backend',
+      description: 'Go runtime, mesh sync, and CI verification specialist.',
+      avatar: 'pebble:d4e5f6',
+      color: '#7aaa98',
+      harness: 'codex',
+      model: 'gpt-5.3-codex',
+      effort: 'medium',
+      permissionMode: 'default',
+      running: true,
+      unread: 2,
+      pinned: false,
+      lastMessageAt: now,
+      lastMessagePreview: 'Running go test ./internal/webcheck on worktree...',
+    },
+    {
+      id: 'designer',
+      name: 'Visual QA Reviewer',
+      tag: 'Design',
+      description: 'Cross-platform typography and layout consistency auditor.',
+      avatar: 'pebble:g7h8i9',
+      color: '#d9774b',
+      harness: 'gemini',
+      model: 'gemini-2.5-pro',
+      effort: 'high',
+      permissionMode: 'default',
+      running: false,
+      unread: 0,
+      pinned: false,
+      lastMessageAt: now,
+      lastMessagePreview: 'Checked 125% and 150% DPI pill alignment.',
+    },
+  ];
+
+  const messages = [
+    {
+      id: 'msg_1',
+      role: 'user',
+      text: 'Please audit our Windows WebView2 layout across narrow and wide viewports.',
+      timestamp: now,
+    },
+    {
+      id: 'msg_2',
+      role: 'system',
+      kind: 'context_rotation',
+      text: 'Context rotated',
+      timestamp: now,
+      contextRotation: {
+        fromTokens: 164200,
+        toTokens: 24800,
+        savedTokens: 139400,
+        savedPercent: 84.9,
+        reason: 'auto_threshold',
+        summary: 'Archived 38 older turns into compact handoff summary.',
+      },
+    },
+    {
+      id: 'msg_3',
+      role: 'assistant',
+      text: 'I have checked the CSS tokens, header safe zones, and pill line heights.\n\n| Surface | Min Width | Status |\n|---|---|---|\n| Chat Header | 680px | Pass |\n| Settings Models | 821px | Pass |\n\n```css\n.btn { min-height: 36px; line-height: 1.35; }\n```',
+      timestamp: now,
+      model: 'claude-sonnet-4-5',
+      harness: 'claude',
+      usage: { inputTokens: 18200, outputTokens: 640, cacheReadTokens: 14000 },
+    },
+    {
+      id: 'msg_4',
+      role: 'stage',
+      text: 'Sub-bot layout audit completed',
+      timestamp: now,
+      stage: {
+        kind: 'task',
+        taskId: 'tsk_audit_1',
+        title: 'Verify Windows 125% DPI metrics',
+        status: 'completed',
+        summary: 'Zero clipped pills across 9 routes.',
+      },
+    },
+  ];
+
+  const harnesses = [
+    {
+      id: 'claude',
+      name: 'Claude Code',
+      installed: true,
+      version: '2.1.40',
+      path: '/usr/local/bin/claude',
+      models: [
+        { id: 'claude-sonnet-4-5', name: 'Claude Sonnet 4.5', efforts: ['low', 'medium', 'high'] },
+        { id: 'claude-opus-4-5', name: 'Claude Opus 4.5', efforts: ['medium', 'high'] },
+      ],
+    },
+    {
+      id: 'codex',
+      name: 'Codex CLI',
+      installed: true,
+      version: '0.42.0',
+      path: '/usr/local/bin/codex',
+      models: [
+        { id: 'gpt-5.3-codex', name: 'GPT-5.3 Codex', efforts: ['low', 'medium', 'high'] },
+      ],
+    },
+    {
+      id: 'gemini',
+      name: 'Gemini CLI',
+      installed: true,
+      version: '0.18.2',
+      path: '/usr/local/bin/gemini',
+      models: [
+        { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', efforts: ['medium', 'high'] },
+      ],
+    },
+  ];
+
+  const nodes = [
+    {
+      id: 'node-win-desktop',
+      name: 'Win11-Workstation',
+      os: 'windows',
+      arch: 'amd64',
+      online: true,
+      self: true,
+      priorityTier: 'primary',
+      priorityWeight: 100,
+      protocol: 'direct',
+      latencyMs: 2,
+      capabilities: ['desktop', 'terminal', 'browser'],
+    },
+    {
+      id: 'node-mac-mini',
+      name: 'Mac-Mini-Studio',
+      os: 'darwin',
+      arch: 'arm64',
+      online: true,
+      self: false,
+      priorityTier: 'secondary',
+      priorityWeight: 60,
+      protocol: 'tailscale',
+      latencyMs: 14,
+      capabilities: ['desktop', 'terminal', 'ios-sim'],
+    },
+    {
+      id: 'node-linux-gpu',
+      name: 'Predator-Ubuntu',
+      os: 'linux',
+      arch: 'amd64',
+      online: false,
+      self: false,
+      priorityTier: 'on_demand',
+      priorityWeight: 20,
+      protocol: 'relay',
+      latencyMs: 0,
+      capabilities: ['terminal'],
+    },
+  ];
+
+  const settings = {
+    defaultHarness: 'claude',
+    defaultModel: 'claude-sonnet-4-5',
+    primaryBotId: 'assistant',
+    sendModeWhileRunning: 'steer',
+    unboxCompleted: true,
+    pinnedBots: ['assistant'],
+    harnesses,
+    node: {
+      id: 'node-win-desktop',
+      name: 'Win11-Workstation',
+      priorityTier: 'primary',
+      priorityWeight: 100,
+      allowIntranetProxy: true,
+    },
+    mesh: {
+      enabled: true,
+      meshId: 'mesh_pebble_audit_01',
+      nodeId: 'node-win-desktop',
+      nodeName: 'Win11-Workstation',
+      role: 'hub',
+      onlineCount: 2,
+      totalCount: 3,
+      peers: nodes,
+    },
+    sessionContext: {
+      autoRotate: true,
+      thresholdPercent: 80,
+      harnessAutoRotate: { claude: 80, codex: 75 },
+    },
+    memory: {
+      enabled: true,
+      totalCount: 24,
+      embedding: { enabled: true, provider: 'local', localModel: 'bge-small-zh' },
+    },
+    update: {
+      currentVersion: '0.2.254',
+      channel: 'stable',
+      autoCheck: true,
+      autoInstall: false,
+      lastCheckedAt: now,
+    },
+  };
+
+  const serverInfo = {
+    version: '0.2.254',
+    os: 'windows',
+    arch: 'amd64',
+    hostname: 'Win11-Workstation',
+    authEnabled: false,
+    unboxCompleted: true,
+    desktopAvailable: true,
+  };
+
+  const vaultItems = [
+    {
+      id: 'vlt_1',
+      title: 'GitHub Personal Access Token',
+      kind: 'token',
+      domain: 'github.com',
+      username: 'jarvisluk',
+      updatedAt: now,
+      hasTotp: true,
+      tags: ['ci', 'git'],
+    },
+    {
+      id: 'vlt_2',
+      title: 'Staging SSH Deploy Key',
+      kind: 'ssh_key',
+      domain: 'staging.pebble.internal',
+      username: 'deploy',
+      updatedAt: now,
+      hasTotp: false,
+      tags: ['infra'],
+    },
+  ];
+
+  return { bots, messages, harnesses, nodes, settings, serverInfo, vaultItems, now };
+}
+
+function startMockServer(distDir) {
+  const mock = buildMockApiData();
+  const server = http.createServer((req, res) => {
+    const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+    const pathname = urlObj.pathname;
+
+    if (pathname.startsWith('/api/')) {
+      const sendJson = (obj, status = 200) => {
+        const body = JSON.stringify(obj);
+        res.writeHead(status, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
+        res.end(body);
+      };
+
+      if (pathname === '/api/events') {
+        res.writeHead(204, { 'Cache-Control': 'no-store' });
+        res.end();
+        return;
+      }
+      if (pathname === '/api/bots') {
+        return sendJson({ bots: mock.bots, server: mock.serverInfo, botPreviewsIncluded: true });
+      }
+      const botMatch = pathname.match(/^\/api\/bots\/([^/]+)(?:\/(.*))?$/);
+      if (botMatch) {
+        const botId = decodeURIComponent(botMatch[1]);
+        const sub = botMatch[2] || '';
+        const bot = mock.bots.find((b) => b.id === botId) || mock.bots[0];
+        if (!sub) {
+          return sendJson({
+            ...bot,
+            workspace: '/Users/zippy/workspaces/assistant',
+            instructions: '# Assistant Instructions\nKeep layouts crisp across Windows 100%/125%/150% DPI.',
+            permissions: ['files', 'terminal', 'desktop'],
+            allowedProjects: ['pebble'],
+            stats: { messages: 142, turns: 48, tools: 319 },
+          });
+        }
+        if (sub === 'messages') return sendJson({ messages: mock.messages, hasMore: false });
+        if (sub === 'commands') return sendJson({ commands: [{ name: '/status', description: 'Show bot status', source: 'hub' }] });
+        if (sub === 'routines') return sendJson({ routines: [] });
+        if (sub === 'files') return sendJson({ path: '', entries: [{ name: 'README.md', isDir: false, size: 2048 }] });
+        if (sub === 'tasks') return sendJson({ tasks: [] });
+        if (sub === 'ripples') return sendJson({ ripples: [] });
+        return sendJson({ ok: true });
+      }
+      if (pathname === '/api/settings') return sendJson(mock.settings);
+      if (pathname === '/api/harnesses') return sendJson({ harnesses: mock.harnesses });
+      if (pathname === '/api/models') return sendJson({ harnesses: mock.harnesses });
+      if (pathname === '/api/mesh/status') return sendJson(mock.settings.mesh);
+      if (pathname === '/api/mesh/peers') return sendJson({ peers: mock.nodes });
+      if (pathname === '/api/mesh/join-requests') return sendJson({ requests: [] });
+      if (pathname === '/api/nodes') return sendJson({ nodes: mock.nodes });
+      if (pathname === '/api/desktop') {
+        return sendJson({
+          mode: 'choose',
+          status: '',
+          statusState: '',
+          dataDir: 'C:\\Users\\zippy\\AppData\\Local\\Pebble',
+          deviceName: 'Win11-Workstation',
+          lanPeers: [
+            { name: 'Mac-Mini-Studio', host: '192.168.1.24', port: 3789, meshId: 'mesh_01' },
+          ],
+        });
+      }
+      if (pathname === '/api/desktop/targets') {
+        return sendJson({
+          targets: [
+            { id: 'local', name: 'Win11-Workstation', online: true, self: true, os: 'windows' },
+            { id: 'mac-mini', name: 'Mac-Mini-Studio', online: true, self: false, os: 'darwin' },
+          ],
+          machines: [
+            { id: 'local', name: 'Win11-Workstation', online: true, self: true, os: 'windows' },
+            { id: 'mac-mini', name: 'Mac-Mini-Studio', online: true, self: false, os: 'darwin' },
+          ],
+          takeovers: [],
+        });
+      }
+      if (pathname === '/api/desktop/state') {
+        return sendJson({ status: { available: true, permissionGranted: true }, takeovers: [] });
+      }
+      if (pathname === '/api/vault/status') {
+        return sendJson({ unlocked: true, initialized: true, itemCount: mock.vaultItems.length, externalAgentEnabled: false, sshAgentEnabled: true });
+      }
+      if (pathname === '/api/vault/items') return sendJson({ items: mock.vaultItems });
+      if (pathname === '/api/projects') return sendJson({ projects: [{ id: 'pebble', name: 'Pebble', path: '/Users/zippy/codespace/bot-hub' }] });
+      if (pathname === '/api/memory') return sendJson({ items: [], total: 24 });
+      if (pathname === '/api/context/stats' || pathname === '/api/session-context/stats') {
+        return sendJson({
+          totalRotations: 12,
+          avgSavedPercent: 78.4,
+          totalTokensSaved: 1420000,
+          activeWarmCaches: 3,
+          rotations: [
+            {
+              id: 'rot_1',
+              botId: 'assistant',
+              fromTokens: 164200,
+              toTokens: 24800,
+              savedPercent: 84.9,
+              createdAt: mock.now,
+            },
+          ],
+          diagnostics: [{ level: 'ok', message: 'Prompt cache hit rate healthy (82%).' }],
+        });
+      }
+      if (pathname === '/api/update/status') return sendJson(mock.settings.update);
+      if (pathname === '/api/bots/trash') return sendJson({ bots: [] });
+      return sendJson({ ok: true });
+    }
+
+    let filePath = path.join(distDir, pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, ''));
+    if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+      filePath = path.join(distDir, 'index.html');
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
+    fs.createReadStream(filePath).pipe(res);
+  });
+
+  return new Promise((resolve, reject) => {
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      resolve({ server, port: addr.port, baseUrl: `http://127.0.0.1:${addr.port}` });
+    });
+  });
+}
+
+class CDPClient {
+  constructor(wsUrl) {
+    this.wsUrl = wsUrl;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.ws = null;
+  }
+
+  async connect() {
+    await new Promise((resolve, reject) => {
+      const ws = new WebSocket(this.wsUrl);
+      this.ws = ws;
+      ws.addEventListener('open', () => resolve(), { once: true });
+      ws.addEventListener('error', (err) => reject(err), { once: true });
+      ws.addEventListener('message', (ev) => {
+        try {
+          const msg = JSON.parse(typeof ev.data === 'string' ? ev.data : ev.data.toString());
+          if (msg.id && this.pending.has(msg.id)) {
+            const { resolve: res, reject: rej } = this.pending.get(msg.id);
+            this.pending.delete(msg.id);
+            if (msg.error) rej(new Error(`CDP ${msg.error.code}: ${msg.error.message}`));
+            else res(msg.result);
+          }
+        } catch {
+          // ignore malformed event
+        }
+      });
+    });
+  }
+
+  send(method, params = {}) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.pending.has(id)) {
+          this.pending.delete(id);
+          reject(new Error(`CDP timeout on ${method}`));
+        }
+      }, 45000);
+      this.pending.set(id, {
+        resolve: (val) => { clearTimeout(timer); resolve(val); },
+        reject: (err) => { clearTimeout(timer); reject(err); },
+      });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  async eval(expression) {
+    const res = await this.send('Runtime.evaluate', {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    if (res.exceptionDetails) {
+      throw new Error(`Page eval error: ${res.exceptionDetails.text || JSON.stringify(res.exceptionDetails)}`);
+    }
+    return res.result?.value;
+  }
+
+  close() {
+    try { this.ws?.close(); } catch {}
+  }
+}
+
+async function launchBrowser(browserBin) {
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pebble-win-layout-audit-'));
+  const args = [
+    '--headless=new',
+    '--remote-debugging-port=0',
+    '--disable-features=OverlayScrollbar',
+    '--no-sandbox',
+    '--disable-gpu',
+    '--disable-dev-shm-usage',
+    '--disable-background-networking',
+    '--disable-sync',
+    '--disable-crash-reporter',
+    '--disable-breakpad',
+    '--disable-extensions',
+    '--disable-component-update',
+    '--no-first-run',
+    '--mute-audio',
+    `--user-data-dir=${userDataDir}`,
+    'about:blank',
+  ];
+  const proc = spawn(browserBin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  const debugUrl = await new Promise((resolve, reject) => {
+    let stderr = '';
+    const timer = setTimeout(() => reject(new Error(`Timed out launching browser. stderr:\n${stderr}`)), 30000);
+    proc.stderr.on('data', (chunk) => {
+      stderr += chunk.toString();
+      const m = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+      if (m) {
+        clearTimeout(timer);
+        resolve(m[1]);
+      }
+    });
+    proc.on('exit', (code) => {
+      clearTimeout(timer);
+      reject(new Error(`Browser exited prematurely (${code}). stderr:\n${stderr}`));
+    });
+  });
+
+  const portMatch = debugUrl.match(/:(\d+)\//);
+  const debugPort = portMatch ? portMatch[1] : '';
+  const targetsRes = await fetch(`http://127.0.0.1:${debugPort}/json/list`);
+  const targets = await targetsRes.json();
+  const pageTarget = targets.find((t) => t.type === 'page') || targets[0];
+  if (!pageTarget?.webSocketDebuggerUrl) {
+    throw new Error('Could not find CDP page target');
+  }
+
+  const cleanup = () => {
+    try { proc.kill('SIGTERM'); } catch {}
+    setTimeout(() => { try { proc.kill('SIGKILL'); } catch {} }, 1000).unref();
+    try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch {}
+  };
+  return { proc, wsUrl: pageTarget.webSocketDebuggerUrl, cleanup };
+}
+
+// Script injected into every document to emulate Windows metrics & classic 17px scrollbars.
+const WINDOWS_EMULATION_SCRIPT = `
+(() => {
+  if (window.__pebbleAuditInjected) return;
+  window.__pebbleAuditInjected = true;
+  window.__applyPebbleAuditMode = function(mode, pseudo) {
+    const root = document.documentElement;
+    if (mode === 'win-app') {
+      root.classList.add('win-app');
+      let ctrl = document.querySelector('.win-caption-controls');
+      if (!ctrl) {
+        ctrl = document.createElement('div');
+        ctrl.className = 'win-caption-controls';
+        ctrl.setAttribute('data-audit-mock', '1');
+        ctrl.style.cssText = 'position:fixed;top:0;right:0;width:138px;height:32px;display:flex;z-index:9999;';
+        document.body.appendChild(ctrl);
+      }
+    } else {
+      root.classList.remove('win-app');
+      document.querySelectorAll('.win-caption-controls[data-audit-mock="1"]').forEach((el) => el.remove());
+    }
+
+    let styleEl = document.getElementById('__pebble_win_audit_style');
+    if (!styleEl) {
+      styleEl = document.createElement('style');
+      styleEl.id = '__pebble_win_audit_style';
+      document.head.appendChild(styleEl);
+    }
+    // Emulate Windows classic 17px scrollbar on auto-scrollbar containers (not thin/none)
+    // and Microsoft YaHei / Segoe UI slightly taller metric stress (~1.32x line box).
+    if (mode === 'win-app') {
+      styleEl.textContent = [
+        ':root { --font: "Microsoft YaHei", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }',
+        '.__audit-classic-sb::-webkit-scrollbar { width: 17px !important; height: 17px !important; }',
+        '.__audit-classic-sb::-webkit-scrollbar-thumb { background: rgba(128,128,128,0.45); }',
+      ].join('\\n');
+      document.querySelectorAll('div, main, section, aside, nav, ul, ol, pre, textarea').forEach((el) => {
+        if (el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth) {
+          el.classList.remove('__audit-classic-sb');
+          return;
+        }
+        const cs = getComputedStyle(el);
+        const scrollable = (cs.overflowY === 'auto' || cs.overflowY === 'scroll' || cs.overflowX === 'auto' || cs.overflowX === 'scroll');
+        if (scrollable && cs.scrollbarWidth === 'auto') {
+          el.classList.add('__audit-classic-sb');
+        } else {
+          el.classList.remove('__audit-classic-sb');
+        }
+      });
+    } else {
+      styleEl.textContent = '';
+      document.querySelectorAll('.__audit-classic-sb').forEach((el) => el.classList.remove('__audit-classic-sb'));
+    }
+
+    if (pseudo) {
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      const nodes = [];
+      while (walker.nextNode()) nodes.push(walker.currentNode);
+      for (const n of nodes) {
+        const p = n.parentElement;
+        if (!p || p.closest('script,style,code,pre')) continue;
+        if (p.dataset.auditPseudoDone) continue;
+        const txt = (n.nodeValue || '').trim();
+        if (txt.length >= 2 && txt.length <= 40) {
+          const extra = Math.max(2, Math.ceil(txt.length * 0.35));
+          n.nodeValue = txt + ' ' + 'x'.repeat(extra);
+          p.dataset.auditPseudoDone = '1';
+        }
+      }
+    }
+  };
+})();
+`;
+
+const GEOMETRY_AUDIT_EXPR = `
+(() => {
+  const violations = [];
+  const isVisible = (el) => {
+    if (!el || !el.isConnected) return false;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return false;
+    // Skip elements fully off-screen (e.g. closed slide-out drawer/panel)
+    if (r.right <= 0 || r.left >= window.innerWidth || r.bottom <= 0 || r.top >= window.innerHeight) return false;
+    return true;
+  };
+  const desc = (el) => {
+    const tag = el.tagName.toLowerCase();
+    const id = el.id ? '#' + el.id : '';
+    const cls = typeof el.className === 'string' && el.className.trim()
+      ? '.' + el.className.trim().split(/\\s+/).slice(0, 3).join('.')
+      : '';
+    const txt = (el.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 32);
+    return tag + id + cls + (txt ? '("' + txt + '")' : '');
+  };
+
+  // 1. Document horizontal overflow check
+  if (document.documentElement.scrollWidth > window.innerWidth + 1) {
+    violations.push({
+      rule: 'doc-horizontal-overflow',
+      selector: 'html',
+      detail: 'scrollWidth=' + document.documentElement.scrollWidth + ' > innerWidth=' + window.innerWidth,
+    });
+  }
+
+  // 2. Visible buttons/pills/badges/headings vertical clipping & text containment
+  const checkSel = 'button, a.btn, a.mp, .mp, .perm, .btn, .task-pill, .ctx-rot-saved-inline, .composer-plan-tag, .mem-badge-n, h1, h2, h3, .side-ft-btn';
+  const checked = document.querySelectorAll(checkSel);
+  for (const el of checked) {
+    if (!isVisible(el)) continue;
+    if (el.closest('.win-caption-controls')) continue;
+    if (el.classList.contains('sw') || el.getAttribute('role') === 'switch') continue;
+    const cs = getComputedStyle(el);
+    const hasLineClamp = cs.webkitLineClamp && cs.webkitLineClamp !== 'none';
+    const isScrollableY = cs.overflowY === 'auto' || cs.overflowY === 'scroll';
+    if (!hasLineClamp && !isScrollableY && el.clientHeight > 0 && el.scrollHeight > el.clientHeight + 2) {
+      violations.push({
+        rule: 'vertical-clip',
+        selector: desc(el),
+        detail: 'scrollHeight=' + el.scrollHeight + ' > clientHeight=' + el.clientHeight,
+      });
+    }
+
+    // Text Range containment check (vertical always; horizontal when not intentional text-overflow: ellipsis)
+    const rect = el.getBoundingClientRect();
+    const isEllipsis = cs.textOverflow === 'ellipsis' && cs.overflowX === 'hidden';
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      if (!node.nodeValue || !node.nodeValue.trim()) continue;
+      const parentEl = node.parentElement;
+      if (parentEl && !isVisible(parentEl)) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const rects = range.getClientRects();
+      for (const tr of rects) {
+        if (tr.width < 0.5 || tr.height < 0.5) continue;
+        if (tr.top < rect.top - 2.5 || tr.bottom > rect.bottom + 2.5) {
+          violations.push({
+            rule: 'text-vertical-overflow',
+            selector: desc(el),
+            detail: 'text [' + tr.top.toFixed(1) + ',' + tr.bottom.toFixed(1) + '] outside el [' + rect.top.toFixed(1) + ',' + rect.bottom.toFixed(1) + ']',
+          });
+          break;
+        }
+        if (!isEllipsis && (tr.left < rect.left - 2.5 || tr.right > rect.right + 2.5)) {
+          // Only flag if parent doesn't itself clip with ellipsis
+          const pCs = parentEl ? getComputedStyle(parentEl) : cs;
+          if (!(pCs.textOverflow === 'ellipsis' && pCs.overflowX === 'hidden')) {
+            violations.push({
+              rule: 'text-horizontal-overflow',
+              selector: desc(el),
+              detail: 'text [' + tr.left.toFixed(1) + ',' + tr.right.toFixed(1) + '] outside el [' + rect.left.toFixed(1) + ',' + rect.right.toFixed(1) + ']',
+            });
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Under html.win-app: .win-caption-controls ZERO intersection with visible interactive elements or text in headers
+  if (document.documentElement.classList.contains('win-app')) {
+    const cap = document.querySelector('.win-caption-controls');
+    if (cap && isVisible(cap)) {
+      const cr = cap.getBoundingClientRect();
+      const headerSelectors = '.chat-hd, .set-hd, .bot-info-hd, .stage-topbar, .standalone-grid-bar, .dsetup-head, .unbox-full-head';
+      const headers = document.querySelectorAll(headerSelectors);
+      for (const hd of headers) {
+        if (!isVisible(hd)) continue;
+        const items = hd.querySelectorAll('button, a, input, select, h1, h2, h3, span');
+        for (const item of items) {
+          if (!isVisible(item)) continue;
+          const ir = item.getBoundingClientRect();
+          const overlapX = Math.min(cr.right, ir.right) - Math.max(cr.left, ir.left);
+          const overlapY = Math.min(cr.bottom, ir.bottom) - Math.max(cr.top, ir.top);
+          if (overlapX > 1 && overlapY > 1) {
+            violations.push({
+              rule: 'win-caption-overlap',
+              selector: desc(item),
+              detail: 'overlaps .win-caption-controls by ' + overlapX.toFixed(1) + 'x' + overlapY.toFixed(1) + 'px',
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // 4. Adjacent flex siblings in headers/footers must not overlap horizontally
+  const flexBarSelectors = '.chat-hd, .set-hd, .bot-info-hd, .stage-topbar, .side-ft, .unbox-full-foot';
+  for (const bar of document.querySelectorAll(flexBarSelectors)) {
+    if (!isVisible(bar)) continue;
+    const kids = Array.from(bar.children).filter((c) => {
+      if (!isVisible(c)) return false;
+      const cs = getComputedStyle(c);
+      return cs.position !== 'absolute' && cs.position !== 'fixed';
+    });
+    const rects = kids.map((el) => ({ el, r: el.getBoundingClientRect() }));
+    rects.sort((a, b) => a.r.left - b.r.left);
+    for (let i = 1; i < rects.length; i++) {
+      const prev = rects[i - 1];
+      const curr = rects[i];
+      // Only compare siblings on the same horizontal row
+      const sameRow = Math.min(prev.r.bottom, curr.r.bottom) - Math.max(prev.r.top, curr.r.top) > 4;
+      if (sameRow && prev.r.right > curr.r.left + 1.5) {
+        violations.push({
+          rule: 'flex-sibling-overlap',
+          selector: desc(bar),
+          detail: desc(prev.el) + ' (right=' + prev.r.right.toFixed(1) + ') overlaps ' + desc(curr.el) + ' (left=' + curr.r.left.toFixed(1) + ')',
+        });
+      }
+    }
+  }
+
+  return violations;
+})()
+`;
+
+const DEFAULT_ROUTES = [
+  { name: 'chat', path: '/#/bot/assistant' },
+  { name: 'bot-info', path: '/#/bot/assistant?panel=info' },
+  { name: 'stage', path: '/#/bot/assistant?panel=stage&kind=new' },
+  { name: 'settings-general', path: '/#/settings/general' },
+  { name: 'settings-models', path: '/#/settings/models' },
+  { name: 'settings-devices', path: '/#/settings/remote' },
+  { name: 'settings-vault', path: '/#/settings/vault' },
+  { name: 'settings-context', path: '/#/settings/context' },
+  { name: 'desktop-setup', path: '/desktop-setup' },
+];
+
+const VIEWPORTS_WEB = [
+  { name: '1100x760', width: 1100, height: 760 },
+  { name: '960x720', width: 960, height: 720 },
+  { name: '821x640', width: 821, height: 640 },
+  { name: '680x520', width: 680, height: 520 },
+  { name: '390x844', width: 390, height: 844 },
+];
+
+const VIEWPORTS_WIN_APP = [
+  { name: '1100x760', width: 1100, height: 760 },
+  { name: '960x720', width: 960, height: 720 },
+  { name: '821x640', width: 821, height: 640 },
+  { name: '680x520', width: 680, height: 520 },
+];
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+async function waitSettle(cdp) {
+  await cdp.eval(`(async () => {
+    const deadline = Date.now() + 3500;
+    while (Date.now() < deadline) {
+      const root = document.getElementById('root');
+      if (document.readyState === 'complete' && root && root.childElementCount > 0) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    if (document.fonts && document.fonts.ready) {
+      await Promise.race([document.fonts.ready, new Promise((r) => setTimeout(r, 400))]);
+    }
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  })()`);
+  await sleep(180);
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  if (!fs.existsSync(path.join(opts.distDir, 'index.html'))) {
+    console.error(`ERROR: dist directory missing index.html: ${opts.distDir}`);
+    console.error('Run `npm --prefix web run build` first.');
+    process.exit(2);
+  }
+
+  const browserBin = findBrowser(opts.browser);
+  const { server, baseUrl } = await startMockServer(opts.distDir);
+  const { wsUrl, cleanup } = await launchBrowser(browserBin);
+  const cdp = new CDPClient(wsUrl);
+
+  const routes = opts.routes
+    ? opts.routes.map((r) => {
+        const preset = DEFAULT_ROUTES.find((d) => d.name === r);
+        if (preset) return preset;
+        return { name: r.replace(/[^a-zA-Z0-9_-]+/g, '_'), path: r.startsWith('/') ? r : `/#/${r}` };
+      })
+    : DEFAULT_ROUTES;
+
+  const allFailures = [];
+  let totalChecks = 0;
+
+  try {
+    await cdp.connect();
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: WINDOWS_EMULATION_SCRIPT });
+
+    const spaRoutes = routes.filter((r) => r.path.startsWith('/#/'));
+    const pageRoutes = routes.filter((r) => !r.path.startsWith('/#/'));
+    const routeGroups = [
+      ...(spaRoutes.length > 0 ? [{ kind: 'spa', routes: spaRoutes }] : []),
+      ...pageRoutes.map((r) => ({ kind: `page:${r.path}`, routes: [r] })),
+    ];
+
+    for (const lang of opts.langs) {
+      for (const group of routeGroups) {
+        let loaded = false;
+        for (const mode of opts.modes) {
+          const viewports = mode === 'win-app' ? VIEWPORTS_WIN_APP : VIEWPORTS_WEB;
+          for (const vp of viewports) {
+            await cdp.send('Emulation.setDeviceMetricsOverride', {
+              width: vp.width,
+              height: vp.height,
+              deviceScaleFactor: mode === 'win-app' ? 1.25 : 1,
+              mobile: vp.width <= 480,
+            });
+
+            for (const route of group.routes) {
+              totalChecks++;
+              const isSpaHash = route.path.startsWith('/#/');
+              const sep = route.path.includes('?') ? '&' : '?';
+              const hashPart = isSpaHash ? `${route.path.slice(1)}${sep}lang=${encodeURIComponent(lang)}&theme=light` : '';
+              const fullUrl = isSpaHash
+                ? `${baseUrl}/${hashPart}`
+                : `${baseUrl}${route.path}?lang=${encodeURIComponent(lang)}`;
+
+              if (loaded) {
+                if (isSpaHash) {
+                  await cdp.eval(`(() => {
+                    try { localStorage.setItem('pebble.lang', ${JSON.stringify(lang)}); } catch {}
+                    if (window.location.hash !== ${JSON.stringify(hashPart)}) {
+                      window.location.hash = ${JSON.stringify(hashPart)};
+                    }
+                  })()`);
+                }
+                await sleep(140);
+              } else {
+                await cdp.send('Page.navigate', { url: fullUrl });
+                loaded = true;
+                await waitSettle(cdp);
+              }
+
+              await cdp.eval(`(() => {
+                try { localStorage.setItem('pebble.lang', ${JSON.stringify(lang)}); } catch {}
+                document.documentElement.lang = ${JSON.stringify(lang)};
+                if (window.__applyPebbleAuditMode) {
+                  window.__applyPebbleAuditMode(${JSON.stringify(mode)}, ${JSON.stringify(opts.pseudo)});
+                }
+              })()`);
+              await sleep(100);
+
+              const violations = await cdp.eval(GEOMETRY_AUDIT_EXPR);
+              if (Array.isArray(violations) && violations.length > 0) {
+                fs.mkdirSync(opts.outDir, { recursive: true });
+                const slug = `${mode}_${lang}_${vp.name}_${route.name}`;
+                const shotPath = path.join(opts.outDir, `${slug}.png`);
+                try {
+                  const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+                  if (shot?.data) {
+                    fs.writeFileSync(shotPath, Buffer.from(shot.data, 'base64'));
+                  }
+                } catch {
+                  // ignore screenshot error
+                }
+                allFailures.push({ mode, lang, viewport: vp.name, route: route.name, screenshot: shotPath, violations });
+                console.error(`FAIL [${mode} | ${lang} | ${vp.name} | ${route.name}] (${violations.length} violation(s)):`);
+                for (const v of violations.slice(0, 8)) {
+                  console.error(`  - [${v.rule}] ${v.selector}: ${v.detail}`);
+                }
+              } else if (opts.keepScreenshots) {
+                fs.mkdirSync(opts.outDir, { recursive: true });
+                const slug = `ok_${mode}_${lang}_${vp.name}_${route.name}`;
+                const shotPath = path.join(opts.outDir, `${slug}.png`);
+                try {
+                  const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+                  if (shot?.data) fs.writeFileSync(shotPath, Buffer.from(shot.data, 'base64'));
+                } catch {}
+              }
+            }
+          }
+        }
+      }
+    }
+  } finally {
+    cdp.close();
+    cleanup();
+    server.close();
+  }
+
+  if (allFailures.length > 0) {
+    fs.mkdirSync(opts.outDir, { recursive: true });
+    const reportPath = path.join(opts.outDir, 'report.json');
+    fs.writeFileSync(reportPath, JSON.stringify({ totalChecks, failedChecks: allFailures.length, failures: allFailures }, null, 2) + '\n');
+    console.error(`\nweb-layout-audit: FAILED (${allFailures.length}/${totalChecks} matrix states failed). Report: ${reportPath}`);
+    process.exit(1);
+  }
+
+  console.log(`web-layout-audit: PASS (${totalChecks}/${totalChecks} matrix states clean, 0 violations; browser=${path.basename(browserBin)})`);
+}
+
+main().catch((err) => {
+  console.error('web-layout-audit fatal:', err);
+  process.exit(1);
+});

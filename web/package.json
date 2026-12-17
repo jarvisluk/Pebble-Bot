@@ -1,13 +1,13 @@
 {
   "name": "bot-hub-web",
   "private": true,
-  "version": "0.2.254",
+  "version": "0.2.257",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "node scripts/build.mjs",
-    "typecheck": "tsc --noEmit",
-    "test": "node --test src/lib/*.test.mjs"
+    "typecheck": "tsc -b",
+    "test": "node scripts/test.mjs"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.11.0",

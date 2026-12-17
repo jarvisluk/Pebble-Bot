@@ -28,3 +28,30 @@ struct DesktopInfoPanel: View {
     }
     private func infoRow(label: String, value: String) -> some View { HStack(alignment: .firstTextBaseline, spacing: 12) { Text(label).font(AppFont.font(.caption)).foregroundStyle(p.stageMute).lineLimit(1); Spacer(minLength: 8); Text(value).font(AppFont.font(.caption, weight: .semibold)).monospacedDigit().foregroundStyle(p.stageText).lineLimit(1) } }
 }
+
+/// Isolated telemetry observer so 1Hz fps/bitrate/rtt ticks only re-render the HUD
+/// when `showStatsHUD` is enabled, keeping StageDesktopCanvas and all toolbar buttons idle.
+struct DesktopLiveInfoPanel: View {
+    let sessionState: DesktopSessionState
+    let streamMode: StageDesktopCanvas.StreamMode
+    let isPolling: Bool
+    let isSelfControl: Bool
+    let coordinator: DesktopStageCoordinator
+    let streamCtrl: H264StreamController
+    let controlClient: DesktopControlClient
+
+    var body: some View {
+        let effectiveFps = isPolling ? coordinator.frameFps : streamCtrl.fps
+        let effectiveBitrateKbps = isPolling ? coordinator.frameBitrateKbps : streamCtrl.liveBitrateKbps
+        let effectiveRttMs = controlClient.rttMs ?? streamCtrl.rttMs
+        DesktopInfoPanel(
+            sessionState: sessionState,
+            streamMode: streamMode,
+            hasFallbackImage: coordinator.fallbackImage != nil,
+            isSelfControl: isSelfControl,
+            fps: effectiveFps,
+            bitrateKbps: effectiveBitrateKbps,
+            rttMs: effectiveRttMs
+        )
+    }
+}

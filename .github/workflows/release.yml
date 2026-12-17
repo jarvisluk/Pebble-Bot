@@ -45,6 +45,10 @@ env:
   AGENT_BROWSER_SHA256_DARWIN_ARM64: "a402fef2489c221b17522aa21f103ca5dc47f00ff5879d4a72c39881544730ab"
   AGENT_BROWSER_SHA256_DARWIN_X64: "f108d4aa02f41eee05d6b1b05817475fd5d576d802826783ef80800da16f33e2"
 
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: ${{ inputs.draft == true }}
+
 permissions:
   contents: read
 
@@ -119,10 +123,11 @@ jobs:
           name: release-notes
           path: release-notes.md
 
-  build-cli-linux:
+  build-web:
     needs: prepare
     if: needs.prepare.outputs.already_published != 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
@@ -134,12 +139,33 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
 
+      - name: Build Web UI once for all release targets
+        run: cd web && npm ci && npm run build
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web-dist
+          path: internal/web/dist
+          retention-days: 1
+
+  build-cli-linux:
+    needs: [prepare, build-web]
+    if: needs.prepare.outputs.already_published != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: internal/web/dist
+
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-
-      - name: Build Web UI
-        run: cd web && npm ci && npm run build
+          cache: true
 
       - name: Build Linux and Windows CLI archives
         env:
@@ -153,13 +179,18 @@ jobs:
           path: dist/release/${{ needs.prepare.outputs.version }}/*
 
   build-macos:
-    needs: prepare
+    needs: [prepare, build-web]
     if: needs.prepare.outputs.already_published != 'true'
     runs-on: xcode-27
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.tag }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: internal/web/dist
 
       - uses: actions/setup-node@v7
         with:
@@ -170,11 +201,22 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: true
 
-      - name: Build Web UI and install pinned bundled desktop tools
+      - name: Cache Xcode build and SwiftPM caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/Pebble
+            ~/Library/Caches/org.swift.swiftpm
+            build/apple-mac/SourcePackages
+          key: xcode-macos-${{ runner.os }}-${{ hashFiles('apps/apple/Pebble.xcodeproj/project.pbxproj', 'apps/apple/**/project.yml') }}
+          restore-keys: |
+            xcode-macos-${{ runner.os }}-
+
+      - name: Install pinned bundled desktop tools
         run: |
           set -euo pipefail
-          cd web && npm ci && npm run build
           cd "$GITHUB_WORKSPACE"
           TOOLS_PREFIX="$RUNNER_TEMP/bundled-tools"
           TOOLS_BIN="$TOOLS_PREFIX/verified-bin"
@@ -349,7 +391,7 @@ jobs:
           path: dist/release/${{ needs.prepare.outputs.version }}/*
 
   build-windows:
-    needs: prepare
+    needs: [prepare, build-web]
     if: needs.prepare.outputs.already_published != 'true'
     runs-on: windows-latest
     steps:
@@ -357,19 +399,15 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.tag }}
 
-      - uses: actions/setup-node@v7
+      - uses: actions/download-artifact@v8
         with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
+          name: web-dist
+          path: internal/web/dist
 
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-
-      - name: Build Web UI
-        shell: bash
-        run: cd web && npm ci && npm run build
+          cache: true
 
       - name: Package Pebble Windows desktop archives (.zip)
         shell: bash
@@ -394,6 +432,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: true
 
       - uses: actions/setup-java@v6
         with:
@@ -444,6 +483,8 @@ jobs:
           fi
 
       - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: false
 
       - name: Configure Android release keystore
         env:
@@ -502,6 +543,18 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: true
+
+      - name: Cache Xcode build and SwiftPM caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/Pebble
+            ~/Library/Caches/org.swift.swiftpm
+            ~/Library/Developer/Xcode/DerivedData/*/SourcePackages
+          key: xcode-ios-${{ runner.os }}-${{ hashFiles('apps/apple/Pebble.xcodeproj/project.pbxproj', 'apps/apple/**/project.yml') }}
+          restore-keys: |
+            xcode-ios-${{ runner.os }}-
 
       - name: Build iOS Go tunnel XCFramework
         run: IOS_UNIVERSAL_SIM=0 make ios-tunnel
@@ -553,6 +606,9 @@ jobs:
     needs: [prepare, build-cli-linux, build-macos, build-windows, build-android, build-ios]
     if: needs.prepare.outputs.already_published != 'true'
     runs-on: ubuntu-latest
+    concurrency:
+      group: release-publish-${{ needs.prepare.outputs.tag }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -626,6 +682,13 @@ jobs:
           while IFS= read -r f; do
             ASSETS+=("$f")
           done < <(find "$DIR" -maxdepth 1 -type f | LC_ALL=C sort)
+
+          DUP_ASSETS="$(printf '%s\n' "${ASSETS[@]}" | xargs -n1 basename | tr '[:upper:]' '[:lower:]' | sort | uniq -d || true)"
+          if [ -n "$DUP_ASSETS" ]; then
+            echo "ERROR: case-insensitive duplicate release asset names detected: $DUP_ASSETS" >&2
+            printf '  %s\n' "${ASSETS[@]}" >&2
+            exit 1
+          fi
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             EDIT_ARGS=("$TAG" "--notes-file" "release-notes/release-notes.md")

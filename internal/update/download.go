@@ -67,7 +67,7 @@ func SelectAssetForTarget(sums map[string]string, version, installKind, goos, go
 		zzIf(goarch == "amd64", func() { archLabel = "x86_64" })
 		candidates = []string{fmt.Sprintf("Pebble_%s_macos_%s.zip", ver, archLabel), fmt.Sprintf("Pebble_%s_macos_universal.zip", ver)}
 	case InstallKindWindowsApp:
-		candidates = []string{fmt.Sprintf("Pebble_%s_windows_%s.zip", ver, goarch)}
+		candidates = []string{fmt.Sprintf("Pebble_%s_windows_desktop_%s.zip", ver, goarch), fmt.Sprintf("Pebble_%s_windows_%s.zip", ver, goarch)}
 	case InstallKindBinary:
 		ext := "tar.gz"
 		zzIf(goos == "windows", func() { ext = "zip" })

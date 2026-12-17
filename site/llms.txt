@@ -1,6 +1,6 @@
 # Pebble Bot
 
-> Local-first multi-agent coding orchestrator for Claude Code, Codex, OpenCode, and 10 coding harnesses across a built-in pure-Go private QUIC mesh, with Git worktree Ripples, post-quantum Pebble Vault, MCP integration, and non-intrusive 4K60 native remote desktop.
+> Private mesh multi-agent orchestrator for Claude Code, Codex, OpenCode, and 10 coding harnesses across a built-in pure-Go private QUIC mesh, with Git worktree Ripples, post-quantum Pebble Vault, MCP integration, and non-intrusive 4K60 native remote desktop.
 
 - **Official Site (EN)**: https://jarvisluk.github.io/Pebble-Bot/
 - **Official Site (简体中文)**: https://jarvisluk.github.io/Pebble-Bot/zh/

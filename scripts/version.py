@@ -275,7 +275,10 @@ def detect_release_commit(root: Path, ref: str = "HEAD") -> dict[str, object]:
     matched_tag = _subject_tag(ref)
     if matched_tag is None:
         p2 = _git(root, "rev-parse", "-q", "--verify", f"{ref}^2")
-        if p2.returncode == 0: matched_tag = _subject_tag(f"{ref}^2")
+        if p2.returncode == 0:
+            p2_tag = _subject_tag(f"{ref}^2")
+            if p2_tag is not None and not tag_exists(root, p2_tag):
+                matched_tag = p2_tag
     if matched_tag is None: return {"isReleaseCommit": False, "tag": None, "version": state.version, "build": state.build, "tagMatchesVersion": False, "tagExists": False, "needsTag": False}
     matches_ver = matched_tag == state.tag; exists = tag_exists(root, matched_tag)
     return {"isReleaseCommit": True, "tag": matched_tag, "version": state.version, "build": state.build, "tagMatchesVersion": matches_ver, "tagExists": exists, "needsTag": matches_ver and not exists}

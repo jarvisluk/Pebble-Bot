@@ -28,6 +28,7 @@ export interface DesktopAudioHandle {
   error: string;
   toggleMute: () => void;
   setMuted: (muted: boolean) => void;
+  stopAudio: () => void;
 }
 
 const TARGET_LEAD_SEC = 0.04;
@@ -42,7 +43,26 @@ export function useDesktopAudio(opts: UseDesktopAudioOpts): DesktopAudioHandle {
 
   const ctxRef = useRef<AudioContext | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const mutedRef = useRef(true);
   const nextPlayTimeRef = useRef(0);
+
+  const stopAudio = useCallback(() => {
+    const ws = wsRef.current;
+    wsRef.current = null;
+    if (ws) {
+      try {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        ws.close();
+      } catch {}
+    }
+    nextPlayTimeRef.current = 0;
+    if (ctxRef.current && ctxRef.current.state === 'running') {
+      void ctxRef.current.suspend().catch(() => {});
+    }
+  }, []);
 
   const ensureAudioContext = useCallback((): AudioContext | null => {
     if (typeof window === 'undefined') return null;
@@ -62,20 +82,25 @@ export function useDesktopAudio(opts: UseDesktopAudioOpts): DesktopAudioHandle {
 
   const setMuted = useCallback(
     (nextMuted: boolean) => {
+      mutedRef.current = nextMuted;
       setError('');
-      if (!nextMuted) {
+      if (nextMuted) {
+        stopAudio();
+        setActive(false);
+      } else {
         ensureAudioContext();
       }
       setMutedState(nextMuted);
     },
-    [ensureAudioContext]
+    [ensureAudioContext, stopAudio]
   );
 
   const toggleMute = useCallback(() => {
-    setMuted(!muted);
-  }, [muted, setMuted]);
+    setMuted(!mutedRef.current);
+  }, [setMuted]);
 
   useEffect(() => {
+    mutedRef.current = true;
     setMutedState(true);
     setActive(false);
     setError('');
@@ -200,5 +225,5 @@ export function useDesktopAudio(opts: UseDesktopAudioOpts): DesktopAudioHandle {
     };
   }, []);
 
-  return { muted, active, error, toggleMute, setMuted };
+  return { muted, active, error, toggleMute, setMuted, stopAudio };
 }

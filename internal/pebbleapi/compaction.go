@@ -1,0 +1,111 @@
+package pebbleapi
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+)
+
+type CheckpointSessionRequest struct {
+	BotID     string
+	Topic     string
+	Summary   string
+	KeyFiles  []string
+	OpenTasks []string
+	Defer     *bool
+}
+
+type ExpandCompactedBlockRequest struct {
+	BotID    string
+	BlockID  string
+	Mode     string
+	Offset   int
+	Limit    int
+	MaxChars int
+}
+
+func (c *Client) CheckpointSession(ctx context.Context, req CheckpointSessionRequest) ([]byte, error) {
+	if err := c.Check(CapSessionMutate, "checkpoint_session"); err != nil {
+		return nil, err
+	}
+	target := c.ResolveBotID(req.BotID)
+	if target == "" {
+		return nil, errors.New("bot ID is required (--bot or PEBBLE_BOT_ID)")
+	}
+	topic := strings.TrimSpace(req.Topic)
+	if topic == "" {
+		return nil, errors.New("topic is required")
+	}
+	summary := strings.TrimSpace(req.Summary)
+	if summary == "" {
+		return nil, errors.New("summary is required")
+	}
+	deferVal := true
+	if req.Defer != nil {
+		deferVal = *req.Defer
+	}
+	payload := map[string]any{
+		"topic":   topic,
+		"summary": summary,
+		"defer":   deferVal,
+	}
+	zzIf(len(req.KeyFiles) > 0, func() { payload["keyFiles"] = req.KeyFiles })
+	zzIf(len(req.OpenTasks) > 0, func() { payload["openTasks"] = req.OpenTasks })
+	return c.DoJSON(ctx, http.MethodPost, "/api/bots/"+url.PathEscape(target)+"/checkpoint", payload)
+}
+
+func (c *Client) ContextStatus(ctx context.Context, botID string) ([]byte, error) {
+	if err := c.Check(CapSessionRead, "context_status"); err != nil {
+		return nil, err
+	}
+	target := c.ResolveBotID(botID)
+	if target == "" {
+		return nil, errors.New("bot ID is required (--bot or PEBBLE_BOT_ID)")
+	}
+	return c.DoJSON(ctx, http.MethodGet, "/api/bots/"+url.PathEscape(target)+"/context-status", nil)
+}
+
+func (c *Client) ExpandCompactedBlock(ctx context.Context, req ExpandCompactedBlockRequest) ([]byte, error) {
+	if err := c.Check(CapSessionRead, "expand_compacted_block"); err != nil {
+		return nil, err
+	}
+	target := c.ResolveBotID(req.BotID)
+	if target == "" {
+		return nil, errors.New("bot ID is required (--bot or PEBBLE_BOT_ID)")
+	}
+	blockID := strings.TrimSpace(req.BlockID)
+	if blockID == "" {
+		return nil, errors.New("blockId is required")
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	zzSet(mode == "", &mode, "file")
+	if mode != "file" && mode != "inline" {
+		return nil, errors.New("mode must be 'file' or 'inline'")
+	}
+	payload := map[string]any{"mode": mode}
+	zzIf(req.Offset > 0, func() { payload["offset"] = req.Offset })
+	zzIf(req.Limit > 0, func() { payload["limit"] = req.Limit })
+	zzIf(req.MaxChars > 0, func() { payload["maxChars"] = req.MaxChars })
+	return c.DoJSON(ctx, http.MethodPost, "/api/bots/"+url.PathEscape(target)+"/compaction-blocks/"+url.PathEscape(blockID)+"/expand", payload)
+}
+
+func (c *Client) ListCompactionBlocks(ctx context.Context, botID string, activeOnly bool, limit int) ([]byte, error) {
+	if err := c.Check(CapSessionRead, "list_compaction_blocks"); err != nil {
+		return nil, err
+	}
+	target := c.ResolveBotID(botID)
+	if target == "" {
+		return nil, errors.New("bot ID is required (--bot or PEBBLE_BOT_ID)")
+	}
+	q := url.Values{}
+	q.Set("activeOnly", strconv.FormatBool(activeOnly))
+	zzIf(limit > 0, func() { q.Set("limit", strconv.Itoa(limit)) })
+	apiPath := "/api/bots/" + url.PathEscape(target) + "/compaction-blocks"
+	if enc := q.Encode(); enc != "" {
+		apiPath += "?" + enc
+	}
+	return c.DoJSON(ctx, http.MethodGet, apiPath, nil)
+}

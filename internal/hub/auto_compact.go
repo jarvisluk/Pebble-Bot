@@ -265,7 +265,7 @@ func (h *Hub) enqueueAutoCompactJob(lane *botLane, sessionID, harnessKind string
 }
 
 func (h *Hub) maybeEnqueueAutoCompact(lane *botLane, bot config.BotConfig, sc *config.SessionContextConfig, sessionID, runtimeSessionID string, turnNum, actualContextTokens, reportedWindow int, doRotate, isSlashCmd bool) bool {
-	if lane == nil || doRotate || isSlashCmd || sessionID == "" || runtimeSessionID == "" || h.IsDraining() || !h.HarnessSupportsCompact(bot.Harness) || actualContextTokens <= 0 {
+	if lane == nil || doRotate || isSlashCmd || sessionID == "" || runtimeSessionID == "" || h.IsDraining() || h.shouldSuppressNativeAutoCompact(sc) || !h.HarnessSupportsCompact(bot.Harness) || actualContextTokens <= 0 {
 		return false
 	}
 	windowTokens, thresholdPct := effectiveContextWindowTokens(sc, reportedWindow), sc.EffectiveAutoCompactThresholdPct()
@@ -300,7 +300,7 @@ func (h *Hub) maybeArmPreExpiryWarmCompact(lane *botLane, bot config.BotConfig, 
 	if lane == nil || doRotate || isSlashCmd || isCompactTurn || sessionID == "" || runtimeSessionID == "" || h.isHubClosed() || h.IsDraining() {
 		return false
 	}
-	if !sc.IsPreExpiryWarmCompact() || !h.HarnessSupportsCompact(bot.Harness) {
+	if !sc.IsPreExpiryWarmCompact() || h.shouldSuppressNativeAutoCompact(sc) || !h.HarnessSupportsCompact(bot.Harness) {
 		return false
 	}
 	if minTokens := sc.EffectiveMinRotateTokens(); actualContextTokens <= 0 || actualContextTokens < minTokens {
@@ -473,7 +473,7 @@ func (h *Hub) firePreExpiryWarmCompact(lane *botLane, spec preExpiryWarmSpec, se
 		logSkip("info", "session_changed")
 		return
 	}
-	if !sc.IsPreExpiryWarmCompact() || !h.HarnessSupportsCompact(bot.Harness) {
+	if !sc.IsPreExpiryWarmCompact() || !h.HarnessSupportsCompact(bot.Harness) || h.shouldSuppressNativeAutoCompact(sc) {
 		logSkip("info", "disabled")
 		return
 	}
@@ -654,7 +654,7 @@ func (h *Hub) rearmPreExpiryWarmForSession(lane *botLane, bot config.BotConfig, 
 	h.lanesMu.RLock()
 	sc := bot.EffectiveSessionContext(h.cfg)
 	h.lanesMu.RUnlock()
-	if !sc.IsPreExpiryWarmCompact() || !h.HarnessSupportsCompact(bot.Harness) {
+	if !sc.IsPreExpiryWarmCompact() || h.shouldSuppressNativeAutoCompact(sc) || !h.HarnessSupportsCompact(bot.Harness) {
 		return false
 	}
 	sess, ok := h.store.Get(bot.ID)

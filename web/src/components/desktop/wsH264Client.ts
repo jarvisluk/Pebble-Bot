@@ -98,6 +98,10 @@ export function drawJpegBase64ToDesktopCanvas(
   });
 }
 
+export function getCachedClientHwHevc(): boolean | null {
+  return cachedClientHwHevc;
+}
+
 export async function detectClientHwHevc(): Promise<boolean> {
   if (cachedClientHwHevc !== null) return cachedClientHwHevc;
   if (pendingClientHwHevc) return pendingClientHwHevc;
@@ -107,20 +111,26 @@ export async function detectClientHwHevc(): Promise<boolean> {
   }
   pendingClientHwHevc = (async () => {
     const candidates = ['hvc1.1.6.L120.90', 'hev1.1.6.L120.90', 'hvc1.1.6.L150.90'];
-    for (const codec of candidates) {
-      try {
-        const sup = await VideoDecoder.isConfigSupported({
-          codec,
-          hardwareAcceleration: 'prefer-hardware',
-          optimizeForLatency: true,
-        });
-        if (sup?.supported) {
-          cachedClientHwHevc = true;
-          cachedV1HevcCodecStr = codec;
-          cachedDecoderAccelByCodec.set(codec, 'prefer-hardware');
-          return true;
+    const results = await Promise.all(
+      candidates.map(async (codec) => {
+        try {
+          const sup = await VideoDecoder.isConfigSupported({
+            codec,
+            hardwareAcceleration: 'prefer-hardware',
+            optimizeForLatency: true,
+          });
+          return sup?.supported ? codec : null;
+        } catch {
+          return null;
         }
-      } catch {}
+      })
+    );
+    const matched = results.find((c): c is string => c !== null);
+    if (matched) {
+      cachedClientHwHevc = true;
+      cachedV1HevcCodecStr = matched;
+      cachedDecoderAccelByCodec.set(matched, 'prefer-hardware');
+      return true;
     }
     cachedClientHwHevc = false;
     return false;
@@ -253,6 +263,12 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
   let lastPongAt = Date.now();
   let lastFrameCodec: DesktopActiveCodec = codec;
   let workerQueueDepth = 0;
+  const attemptStartedAt = performance.now();
+  let firstFramePerfLogged = false;
+  let activeTransport = '';
+  let activePresetLabel = preset || 'auto';
+  let lastActiveDecodeAt = 0;
+  let lastDecodeStallLogAt = 0;
   const submittedAtByTs = new Map<
     number,
     { t0: number; idle: boolean; epoch: number; codec: DesktopActiveCodec }
@@ -270,6 +286,23 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
   let firstFrameTimer: number | null = null;
   let pingTimer: number | null = null;
   let statsTimer: number | null = null;
+
+  const reportFirstFramePerf = (renderedCodec: DesktopActiveCodec) => {
+    if (firstFramePerfLogged) return;
+    firstFramePerfLogged = true;
+    const ms = Math.max(0, Math.round(performance.now() - attemptStartedAt));
+    lastActiveDecodeAt = performance.now();
+    diagLogger.log(ms >= 1500 ? 'warn' : 'info', 'perf', `video_first_frame (${ms}ms)`, {
+      firstFrameMs: String(ms),
+      codec: renderedCodec,
+      preset: activePresetLabel,
+      transport: activeTransport,
+      hwDecode: renderedCodec === 'jpeg' ? 'false' : 'true',
+      decodePath,
+      v2: 'true',
+      target,
+    });
+  };
 
   const clearTimer = (id: number | null) => {
     if (id !== null) window.clearTimeout(id);
@@ -529,6 +562,7 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
         epochHasFrame = true;
         clearTimer(firstFrameTimer);
         firstFrameTimer = null;
+        reportFirstFramePerf(meta?.codec || lastFrameCodec);
         onFrameRendered(attemptId, meta?.codec || lastFrameCodec, meta?.epoch || activeEpoch);
       },
       error: (err) => {
@@ -597,6 +631,7 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
         epochHasFrame = true;
         clearTimer(firstFrameTimer);
         firstFrameTimer = null;
+        reportFirstFramePerf('jpeg');
         onFrameRendered(attemptId, 'jpeg', item.header.streamEpoch);
         if (pendingJpeg) pumpStillJpeg();
       })
@@ -704,6 +739,7 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
         epochHasFrame = true;
         clearTimer(firstFrameTimer);
         firstFrameTimer = null;
+        reportFirstFramePerf(msg.codec || lastFrameCodec);
         onFrameRendered(attemptId, msg.codec || lastFrameCodec, msg.streamEpoch || activeEpoch);
         break;
       case 'request_keyframe':
@@ -802,6 +838,24 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
       const avgDecodeMs = decodeMsCount > 0 ? Math.round((decodeMsSum / decodeMsCount) * 10) / 10 : 0;
       decodeMsSum = 0;
       decodeMsCount = 0;
+      const qDepth = decodePath === 'worker' ? workerQueueDepth : (activeDecoder?.decodeQueueSize ?? 0);
+      const nowPerf = performance.now();
+      if (decodedFps > 0) {
+        lastActiveDecodeAt = nowPerf;
+      } else if (hadFrame && lastActiveDecodeAt > 0 && (dropped > 0 || qDepth > 0 || avgDecodeMs >= 250)) {
+        const stallMs = Math.max(Math.round(nowPerf - lastActiveDecodeAt), Math.round(avgDecodeMs));
+        if (stallMs >= 250 && nowPerf - lastDecodeStallLogAt >= 5000) {
+          lastDecodeStallLogAt = nowPerf;
+          diagLogger.log('warn', 'perf', `desktop_decode_stall (${stallMs}ms)`, {
+            stallMs: String(stallMs),
+            droppedFrames: String(dropped),
+            queueDepth: String(qDepth),
+            codec: lastFrameCodec,
+            transport: activeTransport,
+            target,
+          });
+        }
+      }
       setFps((prev) => (prev === decodedFps ? prev : decodedFps));
       setLiveBitrateKbps?.(measuredBitrateKbps);
       if (hadFrame && ws.readyState === WebSocket.OPEN) {
@@ -811,7 +865,7 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
           decodeMs: avgDecodeMs,
           decodedFps,
           droppedFrames: dropped,
-          queueDepth: decodePath === 'worker' ? workerQueueDepth : (activeDecoder?.decodeQueueSize ?? 0),
+          queueDepth: qDepth,
         });
       }
     }, 1000);
@@ -828,6 +882,7 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
           codec?: string;
           preset?: string;
           bitrateKbps?: number;
+          transportClass?: string;
           state?: string;
           code?: string;
           error?: string;
@@ -835,9 +890,12 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
           ts?: number;
         };
         if (msg.type === 'video_ready') {
+          if (typeof msg.transportClass === 'string') activeTransport = msg.transportClass;
+          if (typeof msg.preset === 'string' && msg.preset) activePresetLabel = msg.preset;
           diagLogger.log('info', 'desktop', 'video_ready', {
             codec: msg.codec || '',
             preset: msg.preset || '',
+            transport: msg.transportClass || '',
             target,
           });
           if (typeof msg.preset === 'string') setActivePreset(msg.preset);

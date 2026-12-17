@@ -200,6 +200,7 @@ type queuedInput struct {
 	event            desktop.UnifiedInput
 	flushMove        *queuedInput
 	isBlur, hasCoord bool
+	enqueuedAt       time.Time
 }
 type inputDispatcher struct {
 	ctx           context.Context
@@ -207,6 +208,7 @@ type inputDispatcher struct {
 	sendFn        func(context.Context, desktop.UnifiedInput) error
 	onResult      func(id uint64, isMove bool, err error)
 	onEventResult func(id uint64, ev desktop.UnifiedInput, isMove, queueEmpty bool, err error)
+	onSlowInput   func(ev desktop.UnifiedInput, rttMs int64, queueDepth int, err error)
 	sess          *desktop.InputSession
 	mu            sync.Mutex
 	pendingMove   *queuedInput
@@ -215,6 +217,15 @@ type inputDispatcher struct {
 	blurPending   atomic.Bool
 	done          chan struct{}
 	closeOnce     sync.Once
+}
+
+func (d *inputDispatcher) SetSlowInputHook(fn func(ev desktop.UnifiedInput, rttMs int64, queueDepth int, err error)) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	d.onSlowInput = fn
+	d.mu.Unlock()
 }
 
 func newInputDispatcher(parentCtx context.Context, sendFn func(context.Context, desktop.UnifiedInput) error, onResult func(id uint64, isMove bool, err error)) *inputDispatcher {
@@ -244,6 +255,7 @@ func (d *inputDispatcher) Enqueue(id uint64, ev desktop.UnifiedInput) bool {
 		}
 		return true
 	}
+	now := time.Now()
 	hasCoord := ev.X != nil || ev.Y != nil || ev.NX != nil || ev.NY != nil
 	if kind == "move" || kind == "mouse_move" || kind == "mousemove" {
 		d.mu.Lock()
@@ -251,7 +263,7 @@ func (d *inputDispatcher) Enqueue(id uint64, ev desktop.UnifiedInput) bool {
 			ev.DX += d.pendingMove.event.DX
 			ev.DY += d.pendingMove.event.DY
 		}
-		d.pendingMove = &queuedInput{id: id, event: ev, hasCoord: hasCoord}
+		d.pendingMove = &queuedInput{id: id, event: ev, hasCoord: hasCoord, enqueuedAt: now}
 		d.mu.Unlock()
 		select {
 		case d.moveWake <- struct{}{}:
@@ -259,7 +271,7 @@ func (d *inputDispatcher) Enqueue(id uint64, ev desktop.UnifiedInput) bool {
 		}
 		return true
 	}
-	item := queuedInput{id: id, event: ev, hasCoord: hasCoord}
+	item := queuedInput{id: id, event: ev, hasCoord: hasCoord, enqueuedAt: now}
 	var savedMove *queuedInput
 	d.mu.Lock()
 	if d.pendingMove != nil {
@@ -351,6 +363,7 @@ func (d *inputDispatcher) processDiscrete(item queuedInput) {
 	}
 	d.sess.Track(item.event)
 	err := d.sendWithTimeout(d.ctx, item.event)
+	d.reportSlowInput(item, err)
 	if d.onEventResult != nil {
 		d.onEventResult(item.id, item.event, false, len(d.discreteCh) == 0, err)
 	} else if d.onResult != nil {
@@ -359,10 +372,26 @@ func (d *inputDispatcher) processDiscrete(item queuedInput) {
 }
 func (d *inputDispatcher) processMove(item queuedInput) {
 	err := d.sendWithTimeout(d.ctx, item.event)
+	d.reportSlowInput(item, err)
 	if d.onEventResult != nil {
 		d.onEventResult(item.id, item.event, true, len(d.discreteCh) == 0, err)
 	} else if d.onResult != nil {
 		d.onResult(item.id, true, err)
+	}
+}
+func (d *inputDispatcher) reportSlowInput(item queuedInput, err error) {
+	if item.enqueuedAt.IsZero() {
+		return
+	}
+	rttMs := time.Since(item.enqueuedAt).Milliseconds()
+	if rttMs < desktopInputRTTWarnThresholdMs {
+		return
+	}
+	d.mu.Lock()
+	fn := d.onSlowInput
+	d.mu.Unlock()
+	if fn != nil {
+		fn(item.event, rttMs, len(d.discreteCh), err)
 	}
 }
 func (d *inputDispatcher) run() {
@@ -1308,6 +1337,12 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 			}
 		},
 	)
+	inputRTTLimiter := newDiagRateLimiter(desktopInputRTTMinInterval)
+	dispatcher.SetSlowInputHook(func(ev desktop.UnifiedInput, rttMs int64, queueDepth int, err error) {
+		if inputRTTLimiter.Allow(time.Now()) {
+			s.logDesktopInputRTT(target, ev.Kind, rttMs, queueDepth, err)
+		}
+	})
 	defer dispatcher.Close()
 	for {
 		_, data, rerr := conn.Read(ctx)
@@ -1798,6 +1833,12 @@ func (s *HTTPServer) serveLegacyPeerDesktopV2ControlWS(ctx context.Context, conn
 			}
 		},
 	)
+	peerInputRTTLimiter := newDiagRateLimiter(desktopInputRTTMinInterval)
+	dispatcher.SetSlowInputHook(func(ev desktop.UnifiedInput, rttMs int64, queueDepth int, err error) {
+		if peerInputRTTLimiter.Allow(time.Now()) {
+			s.logDesktopInputRTT(target, ev.Kind, rttMs, queueDepth, err)
+		}
+	})
 	defer dispatcher.Close()
 	for {
 		_, data, rerr := conn.Read(ctx)
@@ -1993,6 +2034,12 @@ func (s *HTTPServer) serveNodeDesktopV2ControlWS(ctx context.Context, conn *webs
 			}
 		},
 	)
+	nodeInputRTTLimiter := newDiagRateLimiter(desktopInputRTTMinInterval)
+	dispatcher.SetSlowInputHook(func(ev desktop.UnifiedInput, rttMs int64, queueDepth int, err error) {
+		if nodeInputRTTLimiter.Allow(time.Now()) {
+			s.logDesktopInputRTT(target, ev.Kind, rttMs, queueDepth, err)
+		}
+	})
 	defer dispatcher.Close()
 	for {
 		_, data, rerr := conn.Read(ctx)

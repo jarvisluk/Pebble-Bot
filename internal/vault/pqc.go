@@ -25,7 +25,7 @@ import (
 	"sync"
 )
 
-const keyringFilename, dekInfoPrefix, kemWrapInfoPrefix, grantSignDomain, recordSignDomain, recordSignDomainV2, kemPubBindSignDomain = "vault-keyring.json", "pebble-vault-dek-v1:", "pebble-vault-kem-v1:", "pebble-vault-grant-v1", "pebble-vault-item-v1", "pebble-vault-item-v2", "pebble-vault-kem-pub-v1"
+const keyringFilename, dekInfoPrefix, kemWrapInfoPrefix, grantSignDomain, recordSignDomain, recordSignDomainV2, recordSignDomainV3, kemPubBindSignDomain = "vault-keyring.json", "pebble-vault-dek-v1:", "pebble-vault-kem-v1:", "pebble-vault-grant-v1", "pebble-vault-item-v1", "pebble-vault-item-v2", "pebble-vault-item-v3", "pebble-vault-kem-pub-v1"
 
 type HybridKEMPublic struct {
 	Suite        string `json:"suite"`
@@ -652,15 +652,28 @@ func recordTranscriptV2(r StoredRecord) []byte {
 	}
 	return h.Sum(nil)
 }
+func recordTranscriptV3(r StoredRecord) []byte {
+	v2 := recordTranscriptV2(r)
+	h := sha512.New()
+	_, _ = h.Write(v2)
+	writeLenPrefixedStr(h, r.SSHHost)
+	var portBuf [4]byte
+	binary.BigEndian.PutUint32(portBuf[:], uint32(r.SSHPort))
+	_, _ = h.Write(portBuf[:])
+	writeLenPrefixedStr(h, r.Username)
+	writeLenPrefixedStr(h, r.SSHPublicKey)
+	writeLenPrefixedSlice(h, r.Tags)
+	return h.Sum(nil)
+}
 func recordTranscript(r StoredRecord) []byte {
-	return recordTranscriptV2(r)
+	return recordTranscriptV3(r)
 }
 func SignRecordHybrid(r *StoredRecord, id *mesh.Identity) error {
 	if r == nil || id == nil || id.PeerID.IsZero() || id.PQPrivateKey == nil {
 		return nil
 	}
 	r.OriginPeerID = id.PeerID.String()
-	sig, err := id.SignHybrid(recordSignDomainV2, recordTranscriptV2(*r))
+	sig, err := id.SignHybrid(recordSignDomainV3, recordTranscriptV3(*r))
 	if err != nil {
 		return err
 	}
@@ -672,8 +685,11 @@ func SignRecordHybrid(r *StoredRecord, id *mesh.Identity) error {
 	return nil
 }
 func VerifyRecordHybrid(r StoredRecord, pqPub *mldsa.PublicKey) error {
-	if r.OriginPeerID == "" || r.PQSigJSON == "" || pqPub == nil {
+	if r.OriginPeerID == "" || pqPub == nil {
 		return nil
+	}
+	if strings.TrimSpace(r.PQSigJSON) == "" {
+		return fmt.Errorf("%w: missing hybrid signature for pinned peer %s", ErrInvalidSignature, r.OriginPeerID)
 	}
 	peerID, err := mesh.ParsePeerID(r.OriginPeerID)
 	if err != nil {
@@ -683,6 +699,10 @@ func VerifyRecordHybrid(r StoredRecord, pqPub *mldsa.PublicKey) error {
 	if err := json.Unmarshal([]byte(r.PQSigJSON), &sig); err != nil {
 		return fmt.Errorf("%w: malformed signature json", ErrInvalidSignature)
 	}
+	if err := mesh.VerifyHybrid(peerID, pqPub, recordSignDomainV3, recordTranscriptV3(r), sig); err == nil {
+		return nil
+	}
+	// Backwards-compatible fallback for pre-v3 peers during rolling upgrades.
 	if err := mesh.VerifyHybrid(peerID, pqPub, recordSignDomainV2, recordTranscriptV2(r), sig); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidSignature, err)
 	}

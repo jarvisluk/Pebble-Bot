@@ -24,9 +24,10 @@ func (h *Hub) ResetSession(botID string) (state.SessionRecord, bool, error) {
 		return state.SessionRecord{}, false, fmt.Errorf("bot %q not found", botID)
 	}
 	h.cancelPreExpiryWarmTimer(lane, "session_reset")
+	h.cancelIdleCompactTimer(lane, "session_reset")
 	lane.sessionGen.Add(1)
 	lane.rotateMu.Lock()
-	lane.pendingRotate, lane.pendingHandoff = false, ""
+	lane.pendingRotate, lane.pendingHandoff, lane.pendingRotateStatus = false, "", ""
 	lane.rotateMu.Unlock()
 	lane.clearInjectedProjectContext()
 	lane.cancelMu.Lock()
@@ -63,15 +64,16 @@ func (h *Hub) RotateSession(botID, handoffNote string, deferUntilTurnEnd bool) (
 	note := strings.TrimSpace(handoffNote)
 	if deferUntilTurnEnd && lane.busy.Load() {
 		lane.rotateMu.Lock()
-		lane.pendingRotate, lane.pendingHandoff = true, note
+		lane.pendingRotate, lane.pendingHandoff, lane.pendingRotateStatus = true, note, "reset"
 		lane.rotateMu.Unlock()
 		rec, _ := h.store.Get(botID)
 		return &RotateResult{Deferred: true, SessionID: rec.ID}, nil
 	}
 	h.cancelPreExpiryWarmTimer(lane, "session_rotated")
+	h.cancelIdleCompactTimer(lane, "session_rotated")
 	lane.sessionGen.Add(1)
 	lane.rotateMu.Lock()
-	lane.pendingRotate, lane.pendingHandoff = false, ""
+	lane.pendingRotate, lane.pendingHandoff, lane.pendingRotateStatus = false, "", ""
 	lane.rotateMu.Unlock()
 	lane.clearInjectedProjectContext()
 	h.CancelApprovalsByBot(botID)
@@ -94,11 +96,13 @@ func (h *Hub) privateBotIDsExcept(callerBotID string) []string {
 		return nil
 	}
 	h.lanesMu.RLock()
-	defer h.lanesMu.RUnlock()
 	var excluded []string
 	for id, lane := range h.lanes {
-		zzIf(id != callerBotID && lane.bot.PrivateSessions, func() { excluded = append(excluded, id) })
+		if id != callerBotID && lane.bot.PrivateSessions {
+			excluded = append(excluded, id)
+		}
 	}
+	h.lanesMu.RUnlock()
 	return excluded
 }
 func (h *Hub) isPrivateFor(targetBotID, callerBotID string) bool {
@@ -155,8 +159,9 @@ func (h *Hub) trackPostRotationRecall(callerBotID, targetBotID string) {
 	}
 }
 func (h *Hub) SearchHistory(callerBotID string, opts state.HistorySearchOptions) (*state.HistorySearchResult, error) {
+	queryTrimmed := strings.TrimSpace(opts.Query)
 	if h.store == nil {
-		return &state.HistorySearchResult{Query: strings.TrimSpace(opts.Query), Hits: []state.HistoryHit{}}, nil
+		return &state.HistorySearchResult{Query: queryTrimmed, Hits: []state.HistoryHit{}}, nil
 	}
 	callerBotID = strings.TrimSpace(callerBotID)
 	botFilter := strings.TrimSpace(opts.BotID)
@@ -167,63 +172,154 @@ func (h *Hub) SearchHistory(callerBotID string, opts state.HistorySearchOptions)
 	if botFilter != "" && botFilter != "*" && h.isPrivateFor(botFilter, callerBotID) {
 		return nil, fmt.Errorf("%w: bot %q sessions are private", ErrForbidden, botFilter)
 	}
-	opts.ExcludedBotIDs = append(opts.ExcludedBotIDs, h.privateBotIDsExcept(callerBotID)...)
+	if privExcluded := h.privateBotIDsExcept(callerBotID); len(privExcluded) > 0 {
+		opts.ExcludedBotIDs = append(opts.ExcludedBotIDs, privExcluded...)
+	}
 	h.trackPostRotationRecall(callerBotID, botFilter)
 	lexRes, err := h.store.SearchHistory(opts)
 	if err != nil {
 		return nil, err
 	}
-	if h.memory == nil || !h.memory.EmbeddingReady() || strings.TrimSpace(opts.Query) == "" {
-		return lexRes, nil
-	}
 	limit := opts.Limit
-	zzIf(limit <= 0, func() { limit = 10 })
-	vecSessionID := strings.TrimSpace(opts.SessionID)
-	if vecSessionID != "" {
-		if rec, ok := h.store.GetSessionByID(vecSessionID); ok && rec.ID != "" {
-			vecSessionID = rec.ID
+	if limit <= 0 {
+		limit = 10
+	}
+	sessionTrimmed := strings.TrimSpace(opts.SessionID)
+	res := lexRes
+	if h.memory != nil && h.memory.EmbeddingReady() && queryTrimmed != "" {
+		vecSessionID := sessionTrimmed
+		if vecSessionID != "" {
+			if rec, ok := h.store.GetSessionByID(vecSessionID); ok && rec.ID != "" {
+				vecSessionID = rec.ID
+			}
+		}
+		vecCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		vecHits, vecErr := h.memory.SearchHistoryVector(vecCtx, memory.SessionVectorSearchOpts{Query: opts.Query, BotID: opts.BotID, ExcludedBotIDs: opts.ExcludedBotIDs, SessionID: vecSessionID, Before: opts.Before, After: opts.After, Limit: limit})
+		cancel()
+		if vecErr == nil && len(vecHits) > 0 {
+			type fusedHit struct {
+				hit   state.HistoryHit
+				score float64
+			}
+			byID := make(map[string]*fusedHit, len(lexRes.Hits)+len(vecHits))
+			const rrfK = 40.0
+			for i, hit := range lexRes.Hits {
+				byID[hit.MessageID] = &fusedHit{hit: hit, score: 1.0 / (rrfK + float64(i+1))}
+			}
+			for i, vh := range vecHits {
+				vecScore := (1.0 / (rrfK + float64(i+1))) * (0.7 + 0.6*vh.Score)
+				if existing, ok := byID[vh.MessageID]; ok {
+					existing.score += vecScore
+					continue
+				}
+				byID[vh.MessageID] = &fusedHit{hit: state.HistoryHit{MessageID: vh.MessageID, SessionID: vh.SessionID, BotID: vh.BotID, Turn: vh.Turn, Role: "user", Excerpt: vh.Excerpt, CreatedAt: vh.CreatedAt}, score: vecScore}
+			}
+			merged := make([]*fusedHit, 0, len(byID))
+			for _, item := range byID {
+				merged = append(merged, item)
+			}
+			sort.SliceStable(merged, func(i, j int) bool {
+				if merged[i].score != merged[j].score {
+					return merged[i].score > merged[j].score
+				}
+				return merged[i].hit.CreatedAt > merged[j].hit.CreatedAt
+			})
+			hasMore := lexRes.HasMore || len(merged) > limit
+			if len(merged) > limit {
+				merged = merged[:limit]
+			}
+			outHits := make([]state.HistoryHit, len(merged))
+			for i, m := range merged {
+				outHits[i] = m.hit
+			}
+			total := lexRes.Total
+			if len(byID) > total {
+				total = len(byID)
+			}
+			res = &state.HistorySearchResult{Query: lexRes.Query, Total: total, Returned: len(outHits), HasMore: hasMore, Hits: outHits}
 		}
 	}
-	vecCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	vecHits, vecErr := h.memory.SearchHistoryVector(vecCtx, memory.SessionVectorSearchOpts{Query: opts.Query, BotID: opts.BotID, ExcludedBotIDs: opts.ExcludedBotIDs, SessionID: vecSessionID, Before: opts.Before, After: opts.After, Limit: limit})
-	cancel()
-	if vecErr != nil || len(vecHits) == 0 {
-		return lexRes, nil
+	h.annotateAndFuseCompactionBlocks(res, opts, queryTrimmed, sessionTrimmed, limit)
+	return res, nil
+}
+
+func (h *Hub) annotateAndFuseCompactionBlocks(res *state.HistorySearchResult, opts state.HistorySearchOptions, queryTrimmed, sessionTrimmed string, limit int) {
+	if h == nil || h.store == nil || res == nil {
+		return
 	}
-	type fusedHit struct {
-		hit   state.HistoryHit
-		score float64
+	wantFuse := queryTrimmed != "" && sessionTrimmed == ""
+	var seenSession map[string]struct{}
+	if len(res.Hits) > 0 {
+		seenSession = make(map[string]struct{}, len(res.Hits))
+		sessIDs := make([]string, 0, len(res.Hits))
+		for i := range res.Hits {
+			sid := res.Hits[i].SessionID
+			if sid == "" {
+				continue
+			}
+			if _, dup := seenSession[sid]; !dup {
+				seenSession[sid] = struct{}{}
+				sessIDs = append(sessIDs, sid)
+			}
+		}
+		if len(sessIDs) > 0 {
+			if blockMetaBySession := h.store.LookupBlocksBySessionIDs(sessIDs); len(blockMetaBySession) > 0 {
+				for i := range res.Hits {
+					if meta, ok := blockMetaBySession[res.Hits[i].SessionID]; ok {
+						res.Hits[i].BlockID = meta.ID
+						res.Hits[i].BlockTopic = meta.Topic
+					}
+				}
+			}
+		}
 	}
-	byID := make(map[string]*fusedHit, len(lexRes.Hits)+len(vecHits))
-	const rrfK = 40.0
-	for i, hit := range lexRes.Hits {
-		byID[hit.MessageID] = &fusedHit{hit: hit, score: 1.0 / (rrfK + float64(i+1))}
+	if !wantFuse {
+		return
 	}
-	for i, vh := range vecHits {
-		vecScore := (1.0 / (rrfK + float64(i+1))) * (0.7 + 0.6*vh.Score)
-		if existing, ok := byID[vh.MessageID]; ok {
-			existing.score += vecScore
+	blockHits, err := h.store.SearchCompactionBlocks(opts.BotID, opts.ExcludedBotIDs, queryTrimmed, limit)
+	if err != nil || len(blockHits) == 0 {
+		return
+	}
+	if seenSession == nil {
+		seenSession = make(map[string]struct{}, len(blockHits))
+	}
+	seenBlock := make(map[string]struct{}, len(res.Hits)+len(blockHits))
+	for i := range res.Hits {
+		if bid := res.Hits[i].BlockID; bid != "" {
+			seenBlock[bid] = struct{}{}
+		}
+	}
+	added := 0
+	for i := range blockHits {
+		bh := &blockHits[i]
+		if _, dupBlock := seenBlock[bh.BlockID]; dupBlock {
 			continue
 		}
-		byID[vh.MessageID] = &fusedHit{hit: state.HistoryHit{MessageID: vh.MessageID, SessionID: vh.SessionID, BotID: vh.BotID, Turn: vh.Turn, Role: "user", Excerpt: vh.Excerpt, CreatedAt: vh.CreatedAt}, score: vecScore}
-	}
-	merged := make([]*fusedHit, 0, len(byID))
-	for _, item := range byID {
-		merged = append(merged, item)
-	}
-	sort.SliceStable(merged, func(i, j int) bool {
-		if merged[i].score != merged[j].score {
-			return merged[i].score > merged[j].score
+		if bh.SessionID != "" {
+			if _, dupSess := seenSession[bh.SessionID]; dupSess {
+				continue
+			}
+			seenSession[bh.SessionID] = struct{}{}
 		}
-		return merged[i].hit.CreatedAt > merged[j].hit.CreatedAt
-	})
-	hasMore := lexRes.HasMore || len(merged) > limit
-	zzIf(len(merged) > limit, func() { merged = merged[:limit] })
-	outHits := make([]state.HistoryHit, len(merged))
-	for i, m := range merged {
-		outHits[i] = m.hit
+		seenBlock[bh.BlockID] = struct{}{}
+		if len(res.Hits) < limit {
+			res.Hits = append(res.Hits, state.HistoryHit{
+				MessageID:  "block:" + bh.BlockID,
+				SessionID:  bh.SessionID,
+				BotID:      bh.BotID,
+				Role:       "compaction_block",
+				Excerpt:    bh.Excerpt,
+				CreatedAt:  bh.CreatedAt,
+				BlockID:    bh.BlockID,
+				BlockTopic: bh.Topic,
+			})
+		} else {
+			res.HasMore = true
+		}
+		added++
 	}
-	total := lexRes.Total
-	zzIf(len(byID) > total, func() { total = len(byID) })
-	return &state.HistorySearchResult{Query: lexRes.Query, Total: total, Returned: len(outHits), HasMore: hasMore, Hits: outHits}, nil
+	if added > 0 {
+		res.Total += added
+		res.Returned = len(res.Hits)
+	}
 }

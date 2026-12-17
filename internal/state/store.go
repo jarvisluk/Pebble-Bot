@@ -156,6 +156,8 @@ type Store struct {
 	stageCardCache                                map[stageCardCacheKey]stageCardCacheEntry
 	interactiveMsgMu                              sync.RWMutex
 	interactiveMsgCache                           map[string]ChatMessage
+	stmtInsertCompactionBlock                     *sql.Stmt
+	compactionCache                               compactionBlockCache
 	histIdxMu                                     sync.RWMutex
 	histIdx                                       *historySearchIndex
 	histIdxOverflow                               bool
@@ -201,6 +203,10 @@ func NewStore(filePath string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := ensureCompactionBlocksSchema(db); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("init compaction_blocks schema: %w", err)
+	}
 	s := &Store{db: db, dbPath: dbPath, legacySessionsPath: legacySessions, legacyMessagesDir: legacyMsgs, msgVerEpoch: randomIDSuffix(6), msgVers: make(map[string]*atomic.Uint64), msgRewriteVers: make(map[string]*atomic.Uint64)}
 	s.pushDevicesDirty.Store(true)
 	s.clusterManifestDirty.Store(true)
@@ -231,6 +237,14 @@ func NewStore(filePath string) (*Store, error) {
 	s.stmtUpdateMessageNextSteps, _ = db.Prepare(`UPDATE messages SET next_steps_json = ? WHERE msg_uid = ?`)
 	s.stmtUpdateMessageStage, _ = db.Prepare(`UPDATE messages SET stage_json = ? WHERE msg_uid = ?`)
 	s.stmtFindTaskStageCard, _ = db.Prepare(`SELECT msg_uid, stage_json FROM messages WHERE bot_id = ? AND role = 'stage' AND stage_json LIKE ? ORDER BY created_at DESC, id DESC LIMIT 1`)
+	s.stmtInsertCompactionBlock, _ = db.Prepare(`
+		INSERT INTO compaction_blocks (
+			id, bot_id, session_id, tier, topic, summary,
+			key_files_json, open_tasks_json, from_msg_id, to_msg_id,
+			msg_count, token_before, token_after, child_block_ids_json,
+			superseded_by, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`)
 	return s, nil
 }
 func (s *Store) reader() *sql.DB {
@@ -283,6 +297,10 @@ func (s *Store) Close() error {
 	s.stmtUpdateMessageNextSteps = nil
 	s.stmtUpdateMessageStage = nil
 	s.stmtFindTaskStageCard = nil
+	if s.stmtInsertCompactionBlock != nil {
+		_ = s.stmtInsertCompactionBlock.Close()
+		s.stmtInsertCompactionBlock = nil
+	}
 	var readErr, writeErr error
 	if s.readDB != nil {
 		readErr = s.readDB.Close()

@@ -369,6 +369,8 @@ type Hub struct {
 	cacheExploreCounts                                           map[string]int
 	nowFunc                                                      atomic.Pointer[func() time.Time]
 	afterFunc                                                    atomic.Pointer[func(d time.Duration, cb func()) hubTimer]
+	idleCompactGraceOverride                                     atomic.Int64
+	expandedFileCache                                            expandedBlockFileCache
 	turnRetryBackoff                                             atomic.Pointer[func(retryIdx int) time.Duration]
 	execPlaneMu                                                  sync.Mutex
 	execPlane                                                    *hubExecPlaneState
@@ -532,6 +534,11 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 	if cfg != nil && cfg.Mesh != nil && cfg.Mesh.IsEnabled() {
 		if err := h.StartMesh(); err != nil {
 			log.Printf("[mesh] startup failed: %v", err)
+		}
+	}
+	if store != nil && !isTempVaultPath(h.stateDir()) {
+		if _, err := h.EnsureVault(); err != nil {
+			log.Printf("[vault] startup init failed: %v", err)
 		}
 	}
 	h.startRippleWatchdog()

@@ -46,7 +46,7 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
     var pendingManualClipboardPull by remember { mutableStateOf(false) }
     val audioClient = remember { DesktopAudioClient() }
     var lastKeyboardClosedMs by remember { mutableLongStateOf(0L) }; var localHintText by remember { mutableStateOf("") }; var showChatSidebarWide by remember { mutableStateOf(true) }; var showChatSidebarCompact by remember { mutableStateOf(false) }; var showHiddenFiles by remember { mutableStateOf(false) }; var filesRefreshSeq by remember { mutableIntStateOf(0) }; var retrySeq by remember { mutableIntStateOf(0) }; var switchingTerminalTabId by remember { mutableStateOf<String?>(null) }; var fsState by remember { mutableStateOf(DesktopLandscapeFullscreenState()) }; val initialLadder = remember { buildDesktopLadder(store, target) }; var currentLadder by remember { mutableStateOf(initialLadder) }; val fsm = remember { DesktopSessionFsm(initialLadder) }; var fsmSnap by remember { mutableStateOf(fsm.snapshot()) }; var readyReconnectAttemptId by remember { mutableLongStateOf(0L) }; fun syncFsm(next: DesktopSessionSnapshot) { fsmSnap = next }; val controlClient = remember { DesktopControlClient() }; val streamCtrl = remember { H264StreamController() }
-    var fallbackBitmap by remember { mutableStateOf<ImageBitmap?>(router.desktopStream.cachedFallback(target)?.first) }; var frameFps by remember { mutableIntStateOf(0) }; var frameBitrateKbps by remember { mutableIntStateOf(0) }; var streamMeta by remember { mutableStateOf<DesktopStreamMeta?>(router.desktopStream.cachedFallback(target)?.second) }; var streamConnected by remember { mutableStateOf(false) }; var streamFps by remember { mutableIntStateOf(0) }; var streamBitrateKbps by remember { mutableIntStateOf(0) }; var activeCodecLabel by remember { mutableStateOf("") }; var legacyInputError by remember { mutableStateOf("") }; var legacyInputErrorCode by remember { mutableStateOf("") }; var legacyControlHolderName by remember { mutableStateOf("") }; var desktopOwnerClientName by remember { mutableStateOf("") }; val keyboardController = LocalSoftwareKeyboardController.current; val viewerClientId = remember { "android-stage-${java.util.UUID.randomUUID().toString().take(8)}" }
+    var fallbackBitmap by remember { mutableStateOf<ImageBitmap?>(router.desktopStream.cachedFallback(target)?.first) }; var frameFps by remember { mutableIntStateOf(0) }; var frameBitrateKbps by remember { mutableIntStateOf(0) }; var streamMeta by remember { mutableStateOf<DesktopStreamMeta?>(router.desktopStream.cachedFallback(target)?.second) }; var streamConnected by remember { mutableStateOf(false) }; var streamFps by remember { mutableIntStateOf(0) }; var streamBitrateKbps by remember { mutableIntStateOf(0) }; var activeCodecLabel by remember { mutableStateOf("") }; var legacyInputError by remember { mutableStateOf("") }; var legacyInputErrorCode by remember { mutableStateOf("") }; var legacyControlHolderName by remember { mutableStateOf("") }; var desktopOwnerClientName by remember { mutableStateOf("") }; val keyboardController = LocalSoftwareKeyboardController.current; val viewerClientId = remember { "android-stage-${java.util.UUID.randomUUID().toString().take(8)}" }; var isClosing by remember { mutableStateOf(false) }; val triggerClose: () -> Unit = { if (!isClosing) { isClosing = true; keyboardController?.hide(); onClose() } }
     fun toggleInputMode() { val next = if (inputMode == DesktopInputMode.TRACKPAD) { DesktopInputMode.DIRECT_TOUCH } else { DesktopInputMode.TRACKPAD }; inputMode = next; store.prefs.edit().putString("desktop_pointer_mode", if (next == DesktopInputMode.TRACKPAD) "trackpad" else "direct").apply() }
     LaunchedEffect(controlClient.lastAckEditableSeq, viewOnly) { if (!viewOnly && controlClient.lastAckEditableSeq > 0 && controlClient.lastAckEditable && activeKind == StageKind.DESKTOP && !controlClient.selfControl && controlClient.inputEnabled && !showText && SystemClock.elapsedRealtime() - lastKeyboardClosedMs >= 1200L) { Unit; showText = true } }
     LaunchedEffect(localHintText) { if (localHintText.isNotEmpty()) { delay(1800L); localHintText = "" } }
@@ -165,28 +165,37 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
         val remoteIsMac = controlClient.remotePlatform.lowercase().contains("darwin"); val primaryMod = if (remoteIsMac) { modifiers.meta && !modifiers.ctrl && !modifiers.alt } else { modifiers.ctrl && !modifiers.meta && !modifiers.alt }; val lowerKey = keyName.lowercase(); val isPaste = primaryMod && !modifiers.shift && (codeName == "KeyV" || lowerKey == "v"); val isCopyOrCut = primaryMod && !modifiers.shift &&
             (codeName == "KeyC" || codeName == "KeyX" || lowerKey == "c" || lowerKey == "x")
         if (isPaste && controlClient.connected) {
-            val payload = readLocalClipboardPayload(clipboardView.context)
-            if (payload != null) {
-                lastClipboardFingerprint = payload.fingerprint
-                controlClient.sendClipboardSet(text = payload.text, mime = payload.mime, imageBase64 = payload.imageBase64)
+            val ctx = clipboardView.context
+            scope.launch {
+                val payload = withContext(Dispatchers.IO) { readLocalClipboardPayload(ctx) }
+                if (payload != null) {
+                    lastClipboardFingerprint = payload.fingerprint
+                    controlClient.sendClipboardSet(text = payload.text, mime = payload.mime, imageBase64 = payload.imageBase64)
+                }
+                if (controlClient.connected) {
+                    controlClient.sendDiscreteInput(DesktopControlInputEvent(kind = "key", key = keyName, code = codeName, shift = modifiers.shift, ctrl = modifiers.ctrl, alt = modifiers.alt, meta = modifiers.meta))
+                }
             }
+            return
         }
         if (controlClient.connected) { controlClient.sendDiscreteInput(DesktopControlInputEvent(kind = "key", key = keyName, code = codeName, shift = modifiers.shift, ctrl = modifiers.ctrl, alt = modifiers.alt, meta = modifiers.meta)); if (isCopyOrCut) { scope.launch { delay(180L); if (controlClient.connected) { controlClient.sendClipboardGet() } } } } else { val payload = LinkedHashMap<String, Any?>(); payload["kind"] = "key"; payload["key"] = keyName; if (codeName.isNotEmpty()) payload["code"] = codeName; if (modifiers.shift) payload["shift"] = true; if (modifiers.ctrl) payload["ctrl"] = true; if (modifiers.alt) payload["alt"] = true; if (modifiers.meta) payload["meta"] = true; sendLegacyInput(payload) }
     }
     fun sendText() { if (!DesktopInputPolicy.allowsOutgoingInput(viewOnly) || draft.isEmpty()) return; val txt = draft; draft = ""; if (controlClient.connected) { controlClient.sendDiscreteInput(DesktopControlInputEvent(kind = "text", text = txt)) } else { sendLegacyInput(mapOf("kind" to "type", "text" to txt)) } }
     fun pasteLocalClipboard(context: Context) {
         if (!DesktopInputPolicy.allowsOutgoingInput(viewOnly)) return
-        val payload = readLocalClipboardPayload(context)
-        if (payload == null) { localHintText = store.t("clipboardEmpty"); return }
-        lastClipboardFingerprint = payload.fingerprint
-        if (controlClient.connected) {
-            controlClient.sendClipboardSet(text = payload.text, mime = payload.mime, imageBase64 = payload.imageBase64)
-            if (payload.mime != "image/png" && payload.text.isNotEmpty()) {
-                controlClient.sendDiscreteInput(DesktopControlInputEvent(kind = "text", text = payload.text))
+        scope.launch {
+            val payload = withContext(Dispatchers.IO) { readLocalClipboardPayload(context) }
+            if (payload == null) { localHintText = store.t("clipboardEmpty"); return@launch }
+            lastClipboardFingerprint = payload.fingerprint
+            if (controlClient.connected) {
+                controlClient.sendClipboardSet(text = payload.text, mime = payload.mime, imageBase64 = payload.imageBase64)
+                if (payload.mime != "image/png" && payload.text.isNotEmpty()) {
+                    controlClient.sendDiscreteInput(DesktopControlInputEvent(kind = "text", text = payload.text))
+                }
+                localHintText = if (payload.mime == "image/png") clipboardImageSyncedText else store.t("deskClipboardSynced")
+            } else if (payload.text.isNotEmpty()) {
+                sendLegacyInput(mapOf("kind" to "type", "text" to payload.text))
             }
-            localHintText = if (payload.mime == "image/png") clipboardImageSyncedText else store.t("deskClipboardSynced")
-        } else if (payload.text.isNotEmpty()) {
-            sendLegacyInput(mapOf("kind" to "type", "text" to payload.text))
         }
     }
     fun typeLocalClipboard(context: Context) {
@@ -257,7 +266,7 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
         fsmSnap.tier.isV2 -> store.makeDesktopV2VideoWsUrl(target = target, codec = fsmSnap.tier.codecParam, preset = preset, maxWidth = viewportCap.first, maxHeight = viewportCap.second, cellular = isCellularNet).orEmpty()
         else -> store.makeDesktopWsUrl(target, preset = preset, codec = fsmSnap.tier.codecParam).orEmpty()
     }
-    val wsStreamKey = "${store.baseURL}|$target|${fsmSnap.tier.wireName}|$preset"
+    val wsStreamKey = "${store.baseURL}|$target|${fsmSnap.tier.wireName}"
     val effectiveWarnCode = controlClient.inputWarningCode.ifEmpty { legacyInputErrorCode.ifEmpty { if (legacyInputError.isNotEmpty()) "legacy_input_error" else "" } }
     val effectiveWarnMsg = controlClient.inputWarningMessage.ifEmpty { legacyInputError }
     val effectiveControlHolderName = controlClient.controlHolderName
@@ -277,7 +286,7 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
         val isWide = isWideStageViewport(maxWidth.value, maxHeight.value); val isCompactLandscape = isCompactLandscapeViewport(maxWidth.value, maxHeight.value); val showChatSidebar = if (isWide) showChatSidebarWide else showChatSidebarCompact
         LaunchedEffect(standalone, isCompactLandscape, activeKind) { if (standalone) return@LaunchedEffect; fsState = if (activeKind != StageKind.DESKTOP) { fsState.reset() } else { fsState.onLandscapeChanged(isCompactLandscape) } }
         LaunchedEffect(deskFullscreen) { if (deskFullscreen && showChatSidebarCompact) { showChatSidebarCompact = false } }
-        BackHandler(enabled = deskFullscreen || standalone) { if (standalone) { if (showText) { lastKeyboardClosedMs = SystemClock.elapsedRealtime(); showText = false } else { onClose() } } else { fsState = fsState.onUserSetFullscreen(false, inCompactLandscape = isCompactLandscape) } }
+        BackHandler(enabled = deskFullscreen || standalone) { if (standalone) { if (showText) { lastKeyboardClosedMs = SystemClock.elapsedRealtime(); showText = false } else { triggerClose() } } else { fsState = fsState.onUserSetFullscreen(false, inCompactLandscape = isCompactLandscape) } }
         if (showFileTransferSheet) {
             DesktopFileTransferSheet(
                 store = store,
@@ -330,7 +339,7 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = p.page, titleContentColor = p.text),
                     navigationIcon = {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) { Unit;
-                            IconButton(onClick = onClose) { Icon(painterResource(PebbleIcons.ArrowBackIosNew), contentDescription = store.t("close"), tint = p.text, modifier = Modifier.size(20.dp)) }
+                            IconButton(onClick = triggerClose) { Icon(painterResource(PebbleIcons.ArrowBackIosNew), contentDescription = store.t("close"), tint = p.text, modifier = Modifier.size(20.dp)) }
                             if (!standalone) {
                                 IconButton(onClick = { showChatSidebarCompact = !showChatSidebarCompact }) { Unit;
                                     Box(modifier = Modifier .size(36.dp) .clip(CircleShape) .background(if (showChatSidebar) p.s1 else Color.Transparent), contentAlignment = Alignment.Center) { Unit;
@@ -351,7 +360,7 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                         Row(modifier = Modifier .width(340.dp) .fillMaxHeight()) { Unit;
                             Column(modifier = Modifier .weight(1f) .fillMaxHeight() .background(p.page)) { Unit;
                                 Row(modifier = Modifier .fillMaxWidth() .heightIn(min = 56.dp) .padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) { Unit;
-                                    IconButton(onClick = onClose) { Icon(painterResource(PebbleIcons.ArrowBackIosNew), contentDescription = store.t("backToChat"), tint = p.text, modifier = Modifier.size(20.dp)) }
+                                    IconButton(onClick = triggerClose) { Icon(painterResource(PebbleIcons.ArrowBackIosNew), contentDescription = store.t("backToChat"), tint = p.text, modifier = Modifier.size(20.dp)) }
                                     IconButton(onClick = { showChatSidebarWide = false }) {
                                         Box(modifier = Modifier .size(36.dp) .clip(CircleShape) .background(p.s1), contentAlignment = Alignment.Center) { Unit;
                                             Icon(painterResource(PebbleIcons.Chat), contentDescription = store.t("deskChatSidebar"), tint = p.text, modifier = Modifier.size(20.dp))
@@ -390,7 +399,7 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                             if (isWide) {
                                 Row(modifier = Modifier .fillMaxWidth() .heightIn(min = 56.dp) .background(p.page) .padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) { Unit;
                                     if (!showChatSidebarWide || resolvedBotId == null) {
-                                        IconButton(onClick = onClose) { Icon(painterResource(PebbleIcons.ArrowBackIosNew), contentDescription = store.t("backToChat"), tint = p.text, modifier = Modifier.size(20.dp)) }
+                                        IconButton(onClick = triggerClose) { Icon(painterResource(PebbleIcons.ArrowBackIosNew), contentDescription = store.t("backToChat"), tint = p.text, modifier = Modifier.size(20.dp)) }
                                         IconButton(onClick = { showChatSidebarWide = true }) { Icon(painterResource(PebbleIcons.Chat), contentDescription = store.t("deskChatSidebar"), tint = p.text, modifier = Modifier.size(20.dp)) }
                                         StageBotSwitcher(store = store, selectedBotId = resolvedBotId, onSelectBot = selectBot, avatarOnly = true); Box(modifier = Modifier .padding(horizontal = 4.dp) .width(0.5.dp) .height(20.dp) .background(p.s2))
                                     }
@@ -458,9 +467,9 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                                     fallbackBitmap = fallbackBitmap,
                                     streamMeta = effectiveMeta,
                                     streamConnected = streamConnected,
-                                    streamFps = if (fsmSnap.tier == DesktopTransportTier.DEGRADED_POLLING) frameFps else streamFps,
-                                    streamBitrateKbps = if (fsmSnap.tier == DesktopTransportTier.DEGRADED_POLLING) frameBitrateKbps else streamBitrateKbps,
-                                    controlRttMs = controlClient.rttMs,
+                                    streamFpsProvider = { if (fsmSnap.tier == DesktopTransportTier.DEGRADED_POLLING) frameFps else streamFps },
+                                    streamBitrateKbpsProvider = { if (fsmSnap.tier == DesktopTransportTier.DEGRADED_POLLING) frameBitrateKbps else streamBitrateKbps },
+                                    controlRttMsProvider = { controlClient.rttMs },
                                     activeCodecLabel = activeCodecLabel,
                                     controlConnected = controlClient.connected,
                                     controlWarningCode = effectiveWarnCode,
@@ -490,7 +499,7 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                                     onToggleInputMode = ::toggleInputMode,
                                     onEnterFullscreen = { fsState = fsState.onUserSetFullscreen(true, inCompactLandscape = isCompactLandscape) },
                                     onExitFullscreen = {
-                                        if (standalone) onClose()
+                                        if (standalone) triggerClose()
                                         else fsState = fsState.onUserSetFullscreen(false, inCompactLandscape = isCompactLandscape)
                                     },
                                     standalone = standalone,
@@ -683,15 +692,17 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                                 StageKind.TERMINAL -> {
                                     val termTabId = activeTab?.id.orEmpty(); val termId = activeTab?.terminalId.orEmpty().ifEmpty { termTabId.removePrefix("terminal:") }
                                     if (termId.isNotBlank()) {
-                                        StageTerminalView(
-                                            store = store,
-                                            terminalId = termId,
-                                            isActive = activeKind == StageKind.TERMINAL,
-                                            switchingTarget = switchingTerminalTabId == termTabId,
-                                            onSelectTarget = { nextTarget -> val bid = resolvedBotId.orEmpty()
-                                                if (bid.isNotBlank() && switchingTerminalTabId == null) { switchingTerminalTabId = termTabId; val taskId = store.terminalsById[termId]?.taskId; scope.launch { try { val nextTerm = store.api.createTerminal(botId = bid, taskId = taskId, target = nextTarget); store.terminalsById[nextTerm.id] = nextTerm; router.replaceStageTab(stageBotKey, termTabId, StageStateOps.terminalTab(nextTerm, store.t("stageTerminalTab"))); store.terminalsById.remove(termId); runCatching { store.api.deleteTerminal(termId) } } catch (e: Exception) { store.showToast(errText(e, store.t("terminalCreateFailed"))) } finally { if (switchingTerminalTabId == termTabId) { switchingTerminalTabId = null } } } }
-                                            },
-                                        )
+                                        androidx.compose.runtime.key(termId) {
+                                            StageTerminalView(
+                                                store = store,
+                                                terminalId = termId,
+                                                isActive = activeKind == StageKind.TERMINAL && isStarted,
+                                                switchingTarget = switchingTerminalTabId == termTabId,
+                                                onSelectTarget = { nextTarget -> val bid = resolvedBotId.orEmpty()
+                                                    if (bid.isNotBlank() && switchingTerminalTabId == null) { switchingTerminalTabId = termTabId; val taskId = store.terminalsById[termId]?.taskId; scope.launch { try { val nextTerm = store.api.createTerminal(botId = bid, taskId = taskId, target = nextTarget); store.terminalsById[nextTerm.id] = nextTerm; router.replaceStageTab(stageBotKey, termTabId, StageStateOps.terminalTab(nextTerm, store.t("stageTerminalTab"))); store.terminalsById.remove(termId); runCatching { store.api.deleteTerminal(termId) } } catch (e: Exception) { store.showToast(errText(e, store.t("terminalCreateFailed"))) } finally { if (switchingTerminalTabId == termTabId) { switchingTerminalTabId = null } } } }
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                                 StageKind.BROWSER -> {

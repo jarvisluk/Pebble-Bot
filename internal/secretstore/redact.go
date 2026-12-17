@@ -5,6 +5,7 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"sync"
 )
 
 const RedactedPlaceholder = "[REDACTED]"
@@ -12,6 +13,7 @@ const RedactedPlaceholder = "[REDACTED]"
 var redactedPlaceholderBytes = []byte(RedactedPlaceholder)
 
 type RedactWriter struct {
+	mu      sync.Mutex
 	dst     io.Writer
 	secrets [][]byte
 	maxLen  int
@@ -46,6 +48,8 @@ func (w *RedactWriter) Write(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if len(w.secrets) == 0 {
 		return w.dst.Write(p)
 	}
@@ -65,6 +69,8 @@ func (w *RedactWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 func (w *RedactWriter) Flush() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	if len(w.pending) == 0 {
 		return nil
 	}

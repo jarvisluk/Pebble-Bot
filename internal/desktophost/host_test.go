@@ -212,3 +212,53 @@ func TestStartLocalDoesNotBlockOnSlowSettings(t *testing.T) {
 	}
 	tbFailIf(t, settingsHit.Load() == 0, "expected async /api/settings warmup to be triggered")
 }
+
+func TestDiscoverLANPeersFiltersRemoteDesktopAndDeduplicates(t *testing.T) {
+	id, err := mesh.GenerateIdentity()
+	tbMust(t, err)
+	fullPID := id.PeerID.String()
+
+	dir := t.TempDir()
+	h := New(dir, Hooks{})
+	h.browseLANFn = func(_ context.Context, _ time.Duration, _ string) ([]mesh.LANDiscoveredPeer, error) {
+		return []mesh.LANDiscoveredPeer{
+			{
+				PeerID:       fullPID[:12],
+				MeshID:       "2db25013de25",
+				Name:         "predator",
+				Service:      "pebble-remote-desktop",
+				ServiceType:  mesh.MDNSRemoteDesktopServiceType,
+				HTTPPort:     7890,
+				Addrs:        []string{"192.168.31.13:7890"},
+				MeshLink:     "",
+			},
+			{
+				PeerID:       fullPID,
+				MeshID:       "8f7b38121f99",
+				Name:         "predator-a0c1",
+				Service:      "pebble",
+				ServiceType:  mesh.MDNSServiceType,
+				PriorityTier: "primary",
+				MeshPort:     43237,
+				Addrs:        []string{"192.168.31.13:43237"},
+				MeshLink:     mesh.FormatPeerLink(id.PeerID, "192.168.31.13:43237"),
+			},
+			{
+				PeerID:       fullPID,
+				MeshID:       "8f7b38121f99",
+				Name:         "predator-a0c1 (2)",
+				Service:      "pebble",
+				ServiceType:  mesh.MDNSServiceType,
+				PriorityTier: "standard",
+				MeshPort:     43237,
+				Addrs:        []string{"192.168.31.113:43237"},
+				MeshLink:     mesh.FormatPeerLink(id.PeerID, "192.168.31.113:43237"),
+			},
+		}, nil
+	}
+	resp := h.DiscoverLANPeers(context.Background(), 100*time.Millisecond)
+	tbFailIf(t, len(resp.Peers) != 1, "expected 1 valid deduplicated peer, got %d: %+v", len(resp.Peers), resp.Peers)
+	tbFailIf(t, len(resp.Groups) != 1, "expected 1 group, got %d: %+v", len(resp.Groups), resp.Groups)
+	tbFailIf(t, resp.Groups[0].PrimaryPeer.Name != "predator-a0c1", "unexpected primary name: %+v", resp.Groups[0].PrimaryPeer)
+	tbFailIf(t, len(resp.Groups[0].PrimaryPeer.Addrs) != 2, "expected 2 merged addrs, got %v", resp.Groups[0].PrimaryPeer.Addrs)
+}

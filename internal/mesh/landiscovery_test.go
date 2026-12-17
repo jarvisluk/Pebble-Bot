@@ -162,3 +162,188 @@ func TestMDNSQueryParseQUAndLiveBrowseRoundTrip(t *testing.T) {
 	}
 	tbLazyF(t, !found, "expected BrowseLANPeers to discover live advertiser %s, got %+v", func() []any { return []any{id.PeerID.String(), peers} })
 }
+
+func TestFilterOutLocalPeers(t *testing.T) {
+	localIPs := map[string]struct{}{
+		"127.0.0.1":     {},
+		"::1":           {},
+		"192.168.31.86": {},
+	}
+	peers := []LANDiscoveredPeer{
+		{
+			PeerID:   "self-pebble",
+			Name:     "Mac-Mini",
+			Addrs:    []string{"192.168.31.86:4242"},
+			MeshLink: "mesh://self-pebble@192.168.31.86:4242",
+		},
+		{
+			PeerID:   "self-desktop",
+			Name:     "Mac-Mini",
+			Addrs:    []string{"192.168.31.86:7890"},
+			MeshLink: "mesh://self-desktop@192.168.31.86:7890",
+		},
+		{
+			PeerID:   "self-loopback",
+			Name:     "Loopback",
+			Addrs:    []string{"127.0.0.1:4242"},
+			MeshLink: "mesh://self-loopback@127.0.0.1:4242",
+		},
+		{
+			PeerID:   "remote-predator",
+			Name:     "predator",
+			Addrs:    []string{"192.168.31.99:4242"},
+			MeshLink: "mesh://remote-predator@192.168.31.99:4242",
+		},
+	}
+	got := filterOutLocalPeersWithSet(peers, localIPs)
+	if len(got) != 1 || got[0].PeerID != "remote-predator" {
+		t.Fatalf("expected only remote-predator, got %+v", got)
+	}
+}
+
+func TestParseMDNSResponsePacketForServicesRejectsRemoteDesktop(t *testing.T) {
+	id := tbVal(GenerateIdentity())(t, "gen id: %v")
+	pebblePkt := tbVal(BuildMDNSResponsePacketForService(LANServiceInfo{
+		PeerID:       id.PeerID.String(),
+		MeshID:       "8f7b38121f99",
+		HostID:       "predator",
+		Name:         "predator-a0c1",
+		Hostname:     "predator.local",
+		Service:      "pebble",
+		ServiceType:  MDNSServiceType,
+		PriorityTier: "primary",
+		MeshPort:     43237,
+		HTTPPort:     3789,
+		IPs:          []net.IP{net.ParseIP("192.168.31.13")},
+	}, MDNSServiceType, 120))(t, "build pebble pkt: %v")
+
+	remotePkt := tbVal(BuildMDNSResponsePacketForService(LANServiceInfo{
+		PeerID:      id.PeerID.String()[:12],
+		MeshID:      "2db25013de25",
+		HostID:      "predator",
+		Name:        "predator",
+		Hostname:    "predator",
+		Service:     "pebble-remote-desktop",
+		ServiceType: MDNSRemoteDesktopServiceType,
+		HTTPPort:    7890,
+		IPs:         []net.IP{net.ParseIP("192.168.31.13")},
+	}, MDNSRemoteDesktopServiceType, 120))(t, "build remote pkt: %v")
+
+	legacyPkt := tbVal(BuildMDNSResponsePacketForService(LANServiceInfo{
+		PeerID:      id.PeerID.String()[:12],
+		MeshID:      "2db25013de25",
+		HostID:      "predator",
+		Name:        "predator",
+		Service:     "pebble-desktop",
+		ServiceType: MDNSDesktopLegacyServiceType,
+		HTTPPort:    7890,
+		IPs:         []net.IP{net.ParseIP("192.168.31.13")},
+	}, MDNSDesktopLegacyServiceType, 120))(t, "build legacy pkt: %v")
+
+	srcIP := net.ParseIP("192.168.31.13")
+	peers, ok := ParseMDNSResponsePacketForServices(pebblePkt, srcIP, MDNSServiceType)
+	tbFailIf(t, !ok || len(peers) != 1, "expected 1 pebble peer, got ok=%v len=%d", ok, len(peers))
+	tbFailIf(t, !IsValidPebbleMeshPeer(peers[0]), "expected valid pebble mesh peer: %+v", peers[0])
+
+	if rp, rok := ParseMDNSResponsePacketForServices(remotePkt, srcIP, MDNSServiceType); rok || len(rp) != 0 {
+		t.Fatalf("expected _pebble-remote._tcp.local. to be rejected, got ok=%v peers=%+v", rok, rp)
+	}
+	if lp, lok := ParseMDNSResponsePacketForServices(legacyPkt, srcIP, MDNSServiceType); lok || len(lp) != 0 {
+		t.Fatalf("expected _pebble-desktop._tcp.local. to be rejected, got ok=%v peers=%+v", lok, lp)
+	}
+}
+
+func TestDeduplicateLANPeersComprehensive(t *testing.T) {
+	id1 := tbVal(GenerateIdentity())(t, "gen id1: %v")
+	id2 := tbVal(GenerateIdentity())(t, "gen id2: %v")
+	pid1 := id1.PeerID.String()
+	pid2 := id2.PeerID.String()
+
+	input := []LANDiscoveredPeer{
+		// Exact canonical PeerID duplicate across two NICs + Bonjour (2) suffix.
+		{
+			PeerID:       strings.ToUpper(pid1),
+			MeshID:       "8f7b38121f99",
+			HostID:       "predator",
+			Name:         "predator-a0c1 (2)",
+			Hostname:     "predator.local",
+			Service:      "pebble",
+			ServiceType:  MDNSServiceType,
+			PriorityTier: "standard",
+			MeshPort:     43237,
+			Addrs:        []string{"192.168.31.13:43237"},
+			MeshLink:     FormatPeerLink(id1.PeerID, "192.168.31.13:43237"),
+		},
+		{
+			PeerID:       pid1,
+			MeshID:       "8f7b38121f99",
+			HostID:       "predator",
+			Name:         "predator-a0c1",
+			Hostname:     "predator.local",
+			Service:      "pebble",
+			ServiceType:  MDNSServiceType,
+			PriorityTier: "primary",
+			MeshPort:     43237,
+			Addrs:        []string{"192.168.31.113:43237"},
+			MeshLink:     FormatPeerLink(id1.PeerID, "192.168.31.113:43237"),
+		},
+		// Short 12-hex PeerID prefix on same host (remote desktop port 7890 must NOT pollute Addrs).
+		{
+			PeerID:      pid1[:12],
+			MeshID:      "2db25013de25",
+			HostID:      "predator",
+			Name:        "predator",
+			Service:     "pebble-remote-desktop",
+			ServiceType: MDNSRemoteDesktopServiceType,
+			HTTPPort:    7890,
+			Addrs:       []string{"192.168.31.13:7890"},
+		},
+		// Bonjour (2) collision on same host IP + port with a stale/different peer ID.
+		{
+			PeerID:       pid2,
+			MeshID:       "8f7b38121f99",
+			HostID:       "mac-mini",
+			Name:         "Mac mini (2)",
+			Hostname:     "Mac-mini.local",
+			Service:      "pebble",
+			ServiceType:  MDNSServiceType,
+			PriorityTier: "standard",
+			MeshPort:     4433,
+			Addrs:        []string{"192.168.31.86:4433"},
+			MeshLink:     FormatPeerLink(id2.PeerID, "192.168.31.86:4433"),
+		},
+		{
+			PeerID:       pid2[:12],
+			MeshID:       "8f7b38121f99",
+			HostID:       "mac-mini",
+			Name:         "Mac mini",
+			Hostname:     "Mac-mini.local",
+			Service:      "pebble",
+			ServiceType:  MDNSServiceType,
+			PriorityTier: "standard",
+			MeshPort:     4433,
+			Addrs:        []string{"192.168.31.86:4433"},
+		},
+	}
+
+	deduped := DeduplicateLANPeers(input)
+	tbFailIf(t, len(deduped) != 3, "expected 3 deduplicated peers (2 pebble mesh + 1 isolated remote-desktop), got %d: %+v", len(deduped), deduped)
+	var predator, macMini *LANDiscoveredPeer
+	for i := range deduped {
+		switch deduped[i].PeerID {
+		case pid1:
+			predator = &deduped[i]
+		case pid2:
+			macMini = &deduped[i]
+		}
+	}
+	tbFailIf(t, predator == nil, "missing predator peer in %+v", deduped)
+	tbFailIf(t, predator.Name != "predator-a0c1", "expected clean name without (2), got %q", predator.Name)
+	tbFailIf(t, predator.PriorityTier != "primary", "expected primary tier preserved, got %q", predator.PriorityTier)
+	tbFailIf(t, len(predator.Addrs) != 2, "expected 2 merged mesh addrs (and no 7890), got %v", predator.Addrs)
+	for _, a := range predator.Addrs {
+		tbFailIf(t, strings.HasSuffix(a, ":7890"), "remote desktop port 7890 leaked into addrs: %v", predator.Addrs)
+	}
+	tbFailIf(t, macMini == nil, "missing macMini peer in %+v", deduped)
+	tbFailIf(t, macMini.Name != "Mac mini", "expected clean Mac mini name, got %q", macMini.Name)
+}

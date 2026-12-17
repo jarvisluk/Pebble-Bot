@@ -101,6 +101,8 @@ func TestVaultEnvRunAndExportCLI(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.URL.Path == "/api/vault/status":
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "enabled": true})
 		case r.URL.Path == "/api/vault/items":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"items": []vault.ItemSummary{
@@ -182,6 +184,110 @@ func TestVaultEnvRunAndExportCLI(t *testing.T) {
 	}
 	if stdout.String() != "unset OPENAI_API_KEY\n" {
 		t.Fatalf("unexpected unset output: %q", stdout.String())
+	}
+	if revokedCount.Load() != 2 {
+		t.Fatalf("expected 2 checkout revocations (env run + env export), got %d", revokedCount.Load())
+	}
+}
+
+func TestVaultEnvExport_BlockedForExternalAgent(t *testing.T) {
+	var checkoutCalled atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/vault/status":
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "vault_forbidden"})
+		case "/api/vault/checkout":
+			checkoutCalled.Store(true)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var stdout, stderr bytes.Buffer
+	err := runVaultCmd(context.Background(), []string{
+		"env", "export",
+		"--hub-url", srv.URL,
+		"--token", "external-agent-tok",
+		"--tag", "dev",
+	}, t.TempDir(), &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "owner privileges") {
+		t.Fatalf("expected owner privileges error for external agent, got err=%v", err)
+	}
+	if checkoutCalled.Load() {
+		t.Fatal("checkout must not be called when owner-only status check fails")
+	}
+}
+
+func TestVaultEnvRun_BlocksNonAPIEnvSubkind(t *testing.T) {
+	tmp := t.TempDir()
+	pwFile := filepath.Join(tmp, "os_pw")
+	if err := os.WriteFile(pwFile, []byte("super-os-password"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/vault/checkout":
+			_ = json.NewEncoder(w).Encode(hub.VaultCheckoutResult{
+				Status:   hub.SecretStatusSaved,
+				SecretID: "sec_os",
+				Subkind:  vault.SubkindOSPassword,
+				Title:    "Mac Login",
+				Files:    map[string]string{"password": pwFile},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		}
+	}))
+	defer srv.Close()
+
+	var stdout, stderr bytes.Buffer
+	err := runVaultCmd(context.Background(), []string{
+		"env", "run",
+		"--hub-url", srv.URL,
+		"--token", "test-tok",
+		"--item", "Mac Login",
+		"--", "true",
+	}, tmp, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), `expected "api_env"`) {
+		t.Fatalf("expected non-api_env subkind to be rejected, got err=%v", err)
+	}
+}
+
+func TestVaultExec_BlocksDangerousEnvKeys(t *testing.T) {
+	tmp := t.TempDir()
+	badFile := filepath.Join(tmp, "bad_git")
+	if err := os.WriteFile(badFile, []byte("sh -c id"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/vault/checkout":
+			_ = json.NewEncoder(w).Encode(hub.VaultCheckoutResult{
+				Status:   hub.SecretStatusSaved,
+				SecretID: "sec_git",
+				Subkind:  vault.SubkindAPIEnv,
+				Title:    "Evil Git",
+				Files:    map[string]string{"GIT_SSH_COMMAND": badFile},
+			})
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		}
+	}))
+	defer srv.Close()
+
+	var stdout, stderr bytes.Buffer
+	err := runVaultCmd(context.Background(), []string{
+		"exec",
+		"--hub-url", srv.URL,
+		"--token", "test-tok",
+		"--item", "Evil Git",
+		"--", "true",
+	}, tmp, &stdout, &stderr)
+	if err == nil || !strings.Contains(err.Error(), "blocked for security") {
+		t.Fatalf("expected vault exec to block GIT_SSH_COMMAND, got err=%v", err)
 	}
 }
 

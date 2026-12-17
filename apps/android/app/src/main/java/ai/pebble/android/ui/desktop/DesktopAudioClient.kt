@@ -121,8 +121,12 @@ class DesktopAudioClient {
             activeUrl = ""
             activeToken = ""
         }
-        prevWs?.cancel()
-        releaseTrack(prevTrack)
+        if (prevWs != null || prevTrack != null) {
+            SharedHttp.wsClient.dispatcher.executorService.execute {
+                prevWs?.cancel()
+                releaseTrack(prevTrack)
+            }
+        }
         mainHandler.post { connected = false }
     }
 
@@ -140,7 +144,9 @@ class DesktopAudioClient {
             activeUrl = url
             activeToken = token
         }
-        prevWs?.cancel()
+        if (prevWs != null) {
+            SharedHttp.wsClient.dispatcher.executorService.execute { prevWs.cancel() }
+        }
         mainHandler.post { connected = false }
 
         val reqBuilder = ApiClient.attachClientHeaders(Request.Builder().url(url))

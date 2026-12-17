@@ -270,6 +270,14 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 		cleanReqPreset = ""
 	}
 	qos := b.srv.newV2QoSController(desktop.QoSOptions{RequestedPreset: cleanReqPreset, Transport: effTransport, MaxViewportDim: max(req.MaxW, req.MaxH)})
+	sessionStart := time.Now()
+	var framesSent, bytesSent, droppedFrames, keyframeRequests atomic.Uint64
+	var sessionOpenLogged atomic.Bool
+	closeReason := "closed"
+	defer func() {
+		b.srv.logDesktopSessionClose(time.Since(sessionStart).Milliseconds(), target, closeReason, framesSent.Load(), bytesSent.Load(), droppedFrames.Load())
+	}()
+	encodeSlowLimiter := newDiagRateLimiter(desktopEncodeSlowMinInterval)
 
 	var mu sync.Mutex
 	var streamCtrl desktop.StreamControl
@@ -309,6 +317,7 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 				_ = mw.writeJSON(V2PongMsg{Type: "pong", TS: msg.TS})
 			case "keyframe":
 				b.pliRecv.Add(1)
+				keyframeRequests.Add(1)
 				mu.Lock()
 				ctrl := streamCtrl
 				mu.Unlock()
@@ -339,6 +348,7 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 			case "profile":
 				maxDim := max(msg.MaxWidth, msg.MaxHeight)
 				if action := qos.SetProfile(msg.Preset, maxDim); action.PresetChanged {
+					b.srv.logDesktopQoSAdapt(target, effTransport, action)
 					var cancelFn context.CancelFunc
 					mu.Lock()
 					reconfigure, cancelFn = true, streamCancel
@@ -347,6 +357,7 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 						cancelFn()
 					}
 				} else if action.BitrateChanged {
+					b.srv.logDesktopQoSAdapt(target, effTransport, action)
 					mu.Lock()
 					ctrl, ep, fps := streamCtrl, wireEpoch, lastFPS
 					mu.Unlock()
@@ -357,6 +368,7 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 				}
 			case "qos_feedback":
 				if action := qos.OnClientFeedback(desktop.QoSFeedback{RTTMs: msg.RTTMs, DecodeMs: msg.DecodeMs, DecodedFPS: msg.DecodedFPS, DroppedFrames: msg.DroppedFrames, QueueDepth: msg.QueueDepth}); action.PresetChanged {
+					b.srv.logDesktopQoSAdapt(target, effTransport, action)
 					var cancelFn context.CancelFunc
 					mu.Lock()
 					reconfigure, cancelFn = true, streamCancel
@@ -365,6 +377,7 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 						cancelFn()
 					}
 				} else if action.BitrateChanged {
+					b.srv.logDesktopQoSAdapt(target, effTransport, action)
 					mu.Lock()
 					ctrl, ep, fps := streamCtrl, wireEpoch, lastFPS
 					mu.Unlock()
@@ -398,6 +411,8 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 		}
 		preset := qos.CurrentPreset()
 		_, presetCfg := desktop.ResolveVideoPreset(preset)
+		subStart := time.Now()
+		var firstCaptureFrameLogged bool
 		sctx, scancel := context.WithCancel(ctx)
 		mu.Lock()
 		streamCancel, streamCtrl, reconfigure, lastFPS = scancel, nil, false, presetCfg.FPS
@@ -436,6 +451,9 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 			mu.Lock()
 			lastFPS = fps
 			mu.Unlock()
+			if sessionOpenLogged.CompareAndSwap(false, true) {
+				b.srv.logDesktopSessionOpen(time.Since(sessionStart).Milliseconds(), target, "mesh_quic", effTransport, c, preset, fps, "ok", "")
+			}
 			return mw.writeJSON(V2VideoReadyMsg{Type: "video_ready", StreamEpoch: ep, Codec: c, Preset: preset, FPS: fps, BitrateKbps: qos.CurrentBitrateKbps(), Backend: "mesh/quic-stream", TransportClass: string(effTransport)})
 		}
 
@@ -493,14 +511,40 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 					return werr
 				}
 				b.framesSent.Add(1)
+				framesSent.Add(1)
+				bytesSent.Add(uint64(len(wireBytes)))
 				if pkt.Kind == desktop.PacketVideoFrame {
+					if !firstCaptureFrameLogged {
+						firstCaptureFrameLogged = true
+						w := int(pkt.Width)
+						if w == 0 {
+							w = lastMeta.Width
+						}
+						h := int(pkt.Height)
+						if h == 0 {
+							h = lastMeta.Height
+						}
+						fps := lastMeta.FPS
+						if fps <= 0 {
+							fps = presetCfg.FPS
+						}
+						b.srv.logDesktopCaptureFirstFrame(time.Since(subStart).Milliseconds(), "mesh/quic-stream", V2CodecName(pkt.Codec), w, h, fps, qos.CurrentBitrateKbps())
+					}
 					var action desktop.QoSAction
 					if pkt.Flags&desktop.FlagDiscontinuity != 0 {
+						droppedFrames.Add(1)
 						action = qos.OnCongestionSignal()
 					} else {
 						action = qos.OnFrameWriteEx(writeDur, pkt.Flags&desktop.FlagIDR != 0, len(wireBytes), pkt.Flags&desktop.FlagIdleHeartbeat != 0)
 					}
+					if writeDur.Milliseconds() >= desktopEncodeSlowThresholdMs && encodeSlowLimiter.Allow(time.Now()) {
+						mu.Lock()
+						fps := lastFPS
+						mu.Unlock()
+						b.srv.logDesktopEncodeSlow(writeDur.Milliseconds(), 0, droppedFrames.Load(), keyframeRequests.Load(), qos.CurrentBitrateKbps(), fps, V2CodecName(pkt.Codec))
+					}
 					if action.PresetChanged {
+						b.srv.logDesktopQoSAdapt(target, effTransport, action)
 						mu.Lock()
 						reconfigure = true
 						mu.Unlock()
@@ -508,6 +552,7 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 						return nil
 					}
 					if action.BitrateChanged {
+						b.srv.logDesktopQoSAdapt(target, effTransport, action)
 						mu.Lock()
 						ctrl, fps := streamCtrl, lastFPS
 						mu.Unlock()
@@ -533,6 +578,10 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 		}
 		if subErr != nil {
 			code := mapDesktopErrorCode(subErr)
+			closeReason = "error:" + code
+			if sessionOpenLogged.CompareAndSwap(false, true) {
+				b.srv.logDesktopSessionOpen(time.Since(sessionStart).Milliseconds(), target, "mesh_quic", effTransport, reqCodec, preset, presetCfg.FPS, "error", subErr.Error())
+			}
 			_ = mw.writeJSON(NewV2ErrorMsg(code, subErr.Error()))
 			return
 		}

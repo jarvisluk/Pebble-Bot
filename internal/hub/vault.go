@@ -650,7 +650,7 @@ func sanitizeEnvKeyCandidate(raw string) string {
 }
 func isTempVaultPath(p string) bool {
 	tmpDir, cleanPath := filepath.Clean(os.TempDir()), filepath.Clean(p)
-	return strings.HasPrefix(cleanPath, tmpDir+string(os.PathSeparator)) || strings.HasPrefix(cleanPath, "/tmp/") || strings.HasPrefix(cleanPath, "/private/var/folders/")
+	return strings.HasPrefix(cleanPath, tmpDir+string(os.PathSeparator)) || strings.HasPrefix(cleanPath, "/tmp/") || strings.HasPrefix(cleanPath, "/var/tmp/") || strings.HasPrefix(cleanPath, "/private/var/folders/")
 }
 func MirrorExternalAgentTokenToHome(tokPath string) {
 	if strings.TrimSpace(tokPath) == "" {
@@ -672,9 +672,36 @@ func MirrorExternalAgentTokenToHome(tokPath string) {
 	if err := os.MkdirAll(dstDir, 0o700); err != nil {
 		return
 	}
+	if fi, err := os.Lstat(dstDir); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return
+	}
+	_ = os.Chmod(dstDir, 0o700)
 	dst := filepath.Join(dstDir, "agent-vault.token")
-	_ = os.WriteFile(dst, raw, 0o600)
-	_ = os.Chmod(dst, 0o600)
+	if fi, err := os.Lstat(dst); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return
+	}
+	tmp, err := os.CreateTemp(dstDir, ".agent-vault-tok-*")
+	if err != nil {
+		return
+	}
+	tmpPath := tmp.Name()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		_ = os.Remove(tmpPath)
+	}
 }
 func (h *Hub) ResolveExecutionVaultEnv(bot config.BotConfig, extraRefs []string, taskID string) (map[string]string, []string) {
 	if h == nil || (len(bot.EnvRefs) == 0 && len(extraRefs) == 0) {

@@ -111,6 +111,14 @@ func runVaultSSHConfigCmd(ctx context.Context, args []string, cwd string, stdout
 	resolvedSock := strings.TrimSpace(*agentSock)
 	if resolvedSock == "" {
 		resolvedSock = filepath.Join(home, ".pebble", "vault-ssh.sock")
+	} else if !filepath.IsAbs(resolvedSock) && cwd != "" {
+		resolvedSock = filepath.Join(cwd, resolvedSock)
+	}
+	if !filepath.IsAbs(resolvedOut) {
+		return fmt.Errorf("--out path %q must be absolute", resolvedOut)
+	}
+	if resolvedSock != "" && !filepath.IsAbs(resolvedSock) {
+		return fmt.Errorf("--agent-sock path %q must be absolute", resolvedSock)
 	}
 	resolvedPubDir := strings.TrimSpace(*pubDir)
 	if strings.EqualFold(resolvedPubDir, "none") {
@@ -300,6 +308,11 @@ func runVaultEnvExportCmd(ctx context.Context, args []string, cwd string, stdout
 	if !*allowTTY && isTerminalWriter(stdout) {
 		return errors.New("refusing to print secret env exports directly to an interactive TTY; use eval \"$(pebble vault env export ...)\", or pass --allow-tty to override")
 	}
+	// Enforce Human-Viewable, Agent-Opaque boundary: VaultStatus requires owner principal
+	// (rejects principalExternalAgent and principalScoped with 403 vault_forbidden).
+	if _, err := c.VaultStatus(ctx); err != nil {
+		return fmt.Errorf("vault env export requires owner privileges: %w", err)
+	}
 
 	targetItems, err := resolveEnvTargetItems(ctx, c, items, tags, *nodeID)
 	if err != nil {
@@ -397,7 +410,7 @@ func fetchVaultAPIEnvItems(ctx context.Context, c *pebbleapi.Client, tags []stri
 		if it.Kind != vault.KindSystemKey {
 			continue
 		}
-		if it.Subkind != "" && it.Subkind != vault.SubkindAPIEnv {
+		if it.Subkind != vault.SubkindAPIEnv {
 			continue
 		}
 		if wantNode != "" && it.TargetNodeID != "" && !strings.EqualFold(it.TargetNodeID, wantNode) {
@@ -498,6 +511,9 @@ func loadValidatedVaultEnvMap(ctx context.Context, c *pebbleapi.Client, items []
 		}
 		if res.SecretID != "" {
 			revokeIDs = append(revokeIDs, res.SecretID)
+		}
+		if res.Subkind != "" && res.Subkind != vault.SubkindAPIEnv {
+			return nil, nil, revokeIDs, fmt.Errorf("vault item %q has subkind %q (expected %q); refusing non-env secret checkout", it, res.Subkind, vault.SubkindAPIEnv)
 		}
 		if len(res.Files) > 0 {
 			for k, p := range res.Files {

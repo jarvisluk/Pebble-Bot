@@ -37,6 +37,7 @@ permissions:
 jobs:
   release-pr:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       action: ${{ steps.plan.outputs.action }}
       tag: ${{ steps.plan.outputs.tag }}
@@ -72,10 +73,19 @@ jobs:
           echo "$DET_JSON"
           IS_REL="$(python3 -c 'import json,sys; print("true" if json.load(sys.stdin)["isReleaseCommit"] else "false")' <<< "$DET_JSON")"
           MATCHES_VER="$(python3 -c 'import json,sys; print("true" if json.load(sys.stdin)["tagMatchesVersion"] else "false")' <<< "$DET_JSON")"
+          TAG_EXISTS="$(python3 -c 'import json,sys; print("true" if json.load(sys.stdin)["tagExists"] else "false")' <<< "$DET_JSON")"
           NEEDS_TAG="$(python3 -c 'import json,sys; print("true" if json.load(sys.stdin)["needsTag"] else "false")' <<< "$DET_JSON")"
           REL_TAG="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["tag"] or "")' <<< "$DET_JSON")"
 
           if [ "$IS_REL" = "true" ]; then
+            if [ "$TAG_EXISTS" = "true" ]; then
+              echo "Release tag $REL_TAG already exists; skipping duplicate publish"
+              {
+                echo "action=noop"
+                echo "tag=$REL_TAG"
+              } >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             if [ "$MATCHES_VER" != "true" ]; then
               echo "ERROR: release commit tag ($REL_TAG) does not match version.json" >&2
               exit 1
@@ -87,12 +97,6 @@ jobs:
               echo "Created and pushed release tag $REL_TAG"
               {
                 echo "action=publish"
-                echo "tag=$REL_TAG"
-              } >> "$GITHUB_OUTPUT"
-            else
-              echo "Release tag $REL_TAG already exists; skipping duplicate publish"
-              {
-                echo "action=noop"
                 echo "tag=$REL_TAG"
               } >> "$GITHUB_OUTPUT"
             fi

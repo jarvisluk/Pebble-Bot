@@ -2,12 +2,14 @@ package vault
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,7 +29,7 @@ var (
 	reSafeEnvKey   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,255}$`)
 )
 
-// blockedEnvKeys are loader, shell-startup, or execution-hijack variables that
+// blockedEnvKeys are loader, shell-startup, proxy/TLS, or execution-hijack variables that
 // must never be injected or exported from Vault into a user shell or child process.
 var blockedEnvKeys = map[string]bool{
 	"PATH":                  true,
@@ -42,13 +44,64 @@ var blockedEnvKeys = map[string]bool{
 	"ENV":                   true,
 	"ZDOTDIR":               true,
 	"PROMPT_COMMAND":        true,
+	"PS0":                   true,
+	"PS1":                   true,
+	"PS2":                   true,
 	"PS4":                   true,
+	"FPATH":                 true,
+	"CDPATH":                true,
+	"SHELL":                 true,
 	"SHELLOPTS":             true,
 	"BASHOPTS":              true,
 	"PERL5OPT":              true,
+	"PERL5LIB":              true,
+	"PERLLIB":               true,
 	"PYTHONSTARTUP":         true,
+	"PYTHONPATH":            true,
+	"PYTHONHOME":            true,
+	"PYTHONUSERBASE":        true,
 	"NODE_OPTIONS":          true,
+	"NODE_PATH":             true,
+	"NODE_EXTRA_CA_CERTS":   true,
 	"RUBYOPT":               true,
+	"RUBYLIB":               true,
+	"JAVA_TOOL_OPTIONS":     true,
+	"_JAVA_OPTIONS":         true,
+	"JDK_JAVA_OPTIONS":      true,
+	"GOFLAGS":               true,
+	"NPM_CONFIG_USERCONFIG": true,
+	"PIP_CONFIG_FILE":       true,
+	"GIT_SSH_COMMAND":       true,
+	"GIT_SSH":               true,
+	"GIT_EXEC_PATH":         true,
+	"GIT_EXTERNAL_DIFF":     true,
+	"GIT_CONFIG_PARAMETERS": true,
+	"GIT_CONFIG_COUNT":      true,
+	"SSH_AUTH_SOCK":         true,
+	"SSH_ASKPASS":           true,
+	"EDITOR":                true,
+	"VISUAL":                true,
+	"PAGER":                 true,
+	"HTTP_PROXY":            true,
+	"HTTPS_PROXY":           true,
+	"ALL_PROXY":             true,
+	"SSL_CERT_FILE":         true,
+	"SSL_CERT_DIR":          true,
+	"OPENSSL_CONF":          true,
+	"REQUESTS_CA_BUNDLE":    true,
+	"CURL_CA_BUNDLE":        true,
+	"GCONV_PATH":            true,
+	"LOCPATH":               true,
+	"NLSPATH":               true,
+	"HOSTALIASES":           true,
+	"RESOLV_HOST_CONF":      true,
+	"RES_OPTIONS":           true,
+	"HOME":                  true,
+	"XDG_CONFIG_HOME":       true,
+	"XDG_DATA_HOME":         true,
+	"TMPDIR":                true,
+	"TEMP":                  true,
+	"TMP":                   true,
 }
 
 type SSHConfigRenderOptions struct {
@@ -159,14 +212,22 @@ func ValidateSSHPort(port int) (int, error) {
 	return port, nil
 }
 
-// ValidateSSHPath checks that a path written into IdentityAgent or IdentityFile
-// cannot inject newlines, quotes, NUL bytes, or OpenSSH % token expansions.
+// ValidateSSHPath checks that a path written into IdentityAgent, IdentityFile, or Include
+// cannot inject newlines, quotes, control chars, OpenSSH % token expansions, or Include globs.
 func ValidateSSHPath(p string) error {
 	if p == "" {
 		return nil
 	}
-	if strings.ContainsAny(p, "\r\n\x00\"'`%$") {
+	if strings.ContainsAny(p, "\r\n\x00\"'`%$*?[]") {
 		return errors.New("ssh config path contains forbidden characters")
+	}
+	if runtime.GOOS != "windows" && strings.ContainsRune(p, '\\') {
+		return errors.New("ssh config path contains forbidden backslash")
+	}
+	for _, r := range p {
+		if r < 0x20 || r == 0x7f {
+			return errors.New("ssh config path contains control characters")
+		}
 	}
 	return nil
 }
@@ -301,8 +362,18 @@ func RenderSSHConfig(items []ItemSummary, opts SSHConfigRenderOptions) (SSHConfi
 			continue
 		}
 		if usedAliases[alias] {
-			suffix := shortStableHash(it.ID + ":" + it.SSHHost)
-			alias = alias + "-" + suffix
+			base := alias
+			for n := 0; ; n++ {
+				seed := it.ID + ":" + it.SSHHost
+				if n > 0 {
+					seed += ":" + strconv.Itoa(n)
+				}
+				candidate := base + "-" + shortStableHash(seed)
+				if !usedAliases[candidate] {
+					alias = candidate
+					break
+				}
+			}
 		}
 		usedAliases[alias] = true
 
@@ -490,23 +561,31 @@ func ensureSSHConfigInclude(mainConfigPath, includeTarget string, prepend bool) 
 }
 
 func stripMarkerBlock(text, startMarker, endMarker string) string {
-	startIdx := strings.Index(text, startMarker)
-	if startIdx < 0 {
-		return text
+	for {
+		startIdx := strings.Index(text, startMarker)
+		if startIdx < 0 {
+			return text
+		}
+		endIdx := strings.Index(text[startIdx:], endMarker)
+		if endIdx < 0 {
+			return text
+		}
+		endPos := startIdx + endIdx + len(endMarker)
+		if endPos < len(text) && text[endPos] == '\n' {
+			endPos++
+		}
+		text = text[:startIdx] + text[endPos:]
 	}
-	endIdx := strings.Index(text[startIdx:], endMarker)
-	if endIdx < 0 {
-		return text
-	}
-	endPos := startIdx + endIdx + len(endMarker)
-	if endPos < len(text) && text[endPos] == '\n' {
-		endPos++
-	}
-	return text[:startIdx] + text[endPos:]
 }
 
 func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to write through symlink %q", path)
+	}
 	dir := filepath.Dir(path)
+	if fi, err := os.Lstat(dir); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to write inside symlink directory %q", dir)
+	}
 	tmp, err := os.CreateTemp(dir, ".pebble-tmp-*")
 	if err != nil {
 		return err
@@ -533,7 +612,6 @@ func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	cleanup = false
-	_ = os.Chmod(path, perm)
 	return nil
 }
 
@@ -544,7 +622,7 @@ func ValidateEnvVarName(name string) error {
 		return fmt.Errorf("invalid environment variable name %q", name)
 	}
 	upper := strings.ToUpper(name)
-	if blockedEnvKeys[upper] || strings.HasPrefix(upper, "DYLD_") || strings.HasPrefix(upper, "LD_") {
+	if blockedEnvKeys[upper] || strings.HasPrefix(upper, "DYLD_") || strings.HasPrefix(upper, "LD_") || strings.HasPrefix(upper, "BASH_FUNC_") {
 		return fmt.Errorf("environment variable %q is blocked for security", name)
 	}
 	return nil
@@ -649,5 +727,14 @@ func shellSingleQuoteFish(s string) string {
 }
 
 func shellSingleQuotePowerShell(s string) string {
+	// PowerShell treats Unicode typographic quotes (U+2018..U+201B) as single-quote
+	// string delimiters, and line-oriented Invoke-Expression breaks on newlines.
+	// Encode via Base64 whenever any smart quote, newline, or control char is present.
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || (r >= '\u2018' && r <= '\u201b') {
+			b64 := base64.StdEncoding.EncodeToString([]byte(s))
+			return "[System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('" + b64 + "'))"
+		}
+	}
 	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }

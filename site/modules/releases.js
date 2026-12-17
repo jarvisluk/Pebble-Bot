@@ -86,8 +86,13 @@ export function createReleaseManager({ getLang, t }) {
     if (os === 'windows') {
       const a = arch === 'arm64' ? 'arm64' : 'amd64';
       const hit = findAssetUrl(
-        [new RegExp(`^pebble_.*_windows_${a}\\.zip$`, 'i'), /^pebble_.*_windows_amd64\.zip$/i],
-        `pebble_${ver}_windows_${a}.zip`,
+        [
+          new RegExp(`^Pebble_.*_windows_desktop_${a}\\.zip$`, 'i'),
+          /^Pebble_.*_windows_desktop_amd64\.zip$/i,
+          new RegExp(`^pebble_.*_windows_${a}\\.zip$`, 'i'),
+          /^pebble_.*_windows_amd64\.zip$/i,
+        ],
+        `Pebble_${ver}_windows_desktop_${a}.zip`,
       );
       const archLabel = a === 'arm64' ? 'ARM64' : 'x64';
       return {

@@ -2,6 +2,8 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 struct RGB {
     let r: CGFloat
@@ -157,7 +159,42 @@ func drawBot(ctx: CGContext, canvasSize: CGFloat, heroFraction: CGFloat, variant
     ctx.restoreGState()
 }
 
-func savePNG(_ rep: NSBitmapImageRep, to path: String) throws { let url = URL(fileURLWithPath: path); try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true); guard let data = rep.representation(using: .png, properties: [:]) else { fatalError("Failed to encode PNG: \(path)") }; try data.write(to: url) }
+func savePNG(_ rep: NSBitmapImageRep, to path: String, stripAlpha: Bool = false) throws {
+    let url = URL(fileURLWithPath: path)
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+    if stripAlpha, let srcCG = rep.cgImage {
+        let width = srcCG.width
+        let height = srcCG.height
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+        guard let opaqueCtx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+        ) else {
+            fatalError("Failed to create opaque RGB context for: \(path)")
+        }
+        opaqueCtx.draw(srcCG, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let opaqueCG = opaqueCtx.makeImage(),
+              let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+            fatalError("Failed to create PNG destination: \(path)")
+        }
+        CGImageDestinationAddImage(dest, opaqueCG, nil)
+        guard CGImageDestinationFinalize(dest) else {
+            fatalError("Failed to finalize opaque PNG: \(path)")
+        }
+        return
+    }
+
+    guard let data = rep.representation(using: .png, properties: [:]) else {
+        fatalError("Failed to encode PNG: \(path)")
+    }
+    try data.write(to: url)
+}
 
 func renderFullBleedIcon(size: Int, variant: Variant, heroFraction: CGFloat = 0.82, circleMask: Bool = false) -> NSBitmapImageRep {
     let (rep, ctx) = makeBitmapContext(size: size)
@@ -333,13 +370,20 @@ if menubarOnly { print("Generated menu bar / tray icon assets successfully."); e
 let appleIconDir = "\(root)/apps/apple/Pebble/Assets.xcassets/AppIcon.appiconset"
 let androidDrawableDir = "\(root)/apps/android/app/src/main/res/drawable-nodpi"
 let webPublicDir = "\(root)/web/public"
-let macIconsetDir = "/tmp/pebble-AppIcon.iconset"
+let siteDir = "\(root)/site"
+let darwinIcnsPath = "\(root)/build/darwin/AppIcon.icns"
+let macIconsetDir = "\(NSTemporaryDirectory())pebble-AppIcon-\(ProcessInfo.processInfo.processIdentifier).iconset"
 
-try savePNG(renderFullBleedIcon(size: 1024, variant: .light), to: "\(appleIconDir)/icon.png")
-try savePNG(renderFullBleedIcon(size: 1024, variant: .dark), to: "\(appleIconDir)/icon-dark.png")
-try savePNG(renderFullBleedIcon(size: 1024, variant: .tinted), to: "\(appleIconDir)/icon-tinted.png")
+try savePNG(renderFullBleedIcon(size: 1024, variant: .light), to: "\(appleIconDir)/icon.png", stripAlpha: true)
+try savePNG(renderFullBleedIcon(size: 1024, variant: .dark), to: "\(appleIconDir)/icon-dark.png", stripAlpha: true)
+try savePNG(renderFullBleedIcon(size: 1024, variant: .tinted), to: "\(appleIconDir)/icon-tinted.png", stripAlpha: true)
+
+for macSize in [16, 32, 64, 128, 256, 512, 1024] {
+    try savePNG(renderMacOSSquircleIcon(size: macSize), to: "\(appleIconDir)/icon-mac-\(macSize).png")
+}
 
 try? FileManager.default.removeItem(atPath: macIconsetDir)
+defer { try? FileManager.default.removeItem(atPath: macIconsetDir) }
 for (pt, scale, name) in [
     (16, 1, "icon_16x16.png"),
     (16, 2, "icon_16x16@2x.png"),
@@ -353,8 +397,25 @@ for (pt, scale, name) in [
     (512, 2, "icon_512x512@2x.png"),
 ] { try savePNG(renderMacOSSquircleIcon(size: pt * scale), to: "\(macIconsetDir)/\(name)") }
 
-try savePNG(renderFullBleedIcon(size: 180, variant: .light), to: "\(webPublicDir)/apple-touch-icon.png")
-try savePNG(renderFullBleedIcon(size: 64, variant: .light), to: "\(webPublicDir)/favicon.png")
+try FileManager.default.createDirectory(at: URL(fileURLWithPath: darwinIcnsPath).deletingLastPathComponent(), withIntermediateDirectories: true)
+let iconutil = Process()
+iconutil.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
+iconutil.arguments = ["-c", "icns", macIconsetDir, "-o", darwinIcnsPath]
+try iconutil.run()
+iconutil.waitUntilExit()
+guard iconutil.terminationStatus == 0 else {
+    fatalError("iconutil failed with status \(iconutil.terminationStatus)")
+}
+
+let appleTouchIcon = renderFullBleedIcon(size: 180, variant: .light)
+let favicon64 = renderFullBleedIcon(size: 64, variant: .light)
+try savePNG(appleTouchIcon, to: "\(webPublicDir)/apple-touch-icon.png", stripAlpha: true)
+try savePNG(favicon64, to: "\(webPublicDir)/favicon.png")
+
+try savePNG(appleTouchIcon, to: "\(siteDir)/apple-touch-icon.png", stripAlpha: true)
+try savePNG(favicon64, to: "\(siteDir)/favicon.png")
+try savePNG(renderFullBleedIcon(size: 48, variant: .light), to: "\(siteDir)/favicon-48.png")
+try savePNG(renderFullBleedIcon(size: 192, variant: .light), to: "\(siteDir)/favicon-192.png")
 
 let pathD = PebbleSpec.bodySVGPathD()
 let eyeCxL = PebbleSpec.eyeEx - PebbleSpec.eyeGap / 2.0
@@ -363,9 +424,11 @@ let eyeY = PebbleSpec.eyeEy - PebbleSpec.eyeH
 let svg = """
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
   <style>
-    .bg { fill: #ffffff; }.eye { fill: rgba(28, 20, 14, 0.90); }
+    .bg { fill: #ffffff; }
+    .eye { fill: rgba(28, 20, 14, 0.90); }
     @media (prefers-color-scheme: dark) {
-      .bg { fill: #171717; }.eye { fill: rgba(20, 16, 13, 0.92); }
+      .bg { fill: #171717; }
+      .eye { fill: rgba(20, 16, 13, 0.92); }
     }
   </style>
   <defs>
@@ -386,8 +449,12 @@ let svg = """
 </svg>
 """
 try FileManager.default.createDirectory(atPath: webPublicDir, withIntermediateDirectories: true)
+try FileManager.default.createDirectory(atPath: siteDir, withIntermediateDirectories: true)
 try svg.write(toFile: "\(webPublicDir)/favicon.svg", atomically: true, encoding: .utf8)
+try svg.write(toFile: "\(siteDir)/favicon.svg", atomically: true, encoding: .utf8)
 
 try savePNG(renderBackgroundOnly(size: 1024, dark: false), to: "\(androidDrawableDir)/ic_launcher_background_img.png")
+try savePNG(renderFullBleedIcon(size: 1024, variant: .splash, heroFraction: 0.50), to: "\(androidDrawableDir)/ic_launcher_foreground_img.png")
+try savePNG(renderFullBleedIcon(size: 1024, variant: .monochrome, heroFraction: 0.50), to: "\(androidDrawableDir)/ic_launcher_monochrome_img.png")
 
-print("Generated PNG/SVG assets successfully. pathD=\(pathD)")
+print("Generated PNG/SVG/ICNS assets successfully. pathD=\(pathD)")

@@ -126,10 +126,18 @@ type QoSFeedback struct {
 	QueueDepth    int     `json:"queueDepth"`
 }
 type QoSAction struct {
-	BitrateChanged bool
-	NewBitrateKbps int
-	PresetChanged  bool
-	NewPreset      string
+	BitrateChanged  bool
+	NewBitrateKbps  int
+	PresetChanged   bool
+	NewPreset       string
+	Reason          string
+	PrevPreset      string
+	PrevBitrateKbps int
+	RTTMs           float64
+	RTTInflationMs  float64
+	DropRatio       float64
+	QueueDepth      int
+	IdleResume      bool
 }
 
 const (
@@ -244,7 +252,15 @@ func (c *QoSController) SetProfile(requestedPreset string, maxViewportDim int) Q
 	defer c.mu.Unlock()
 	prevPreset, prevBitrate := c.curPreset, c.curBitrateKbps
 	c.applyProfileLocked(requestedPreset, maxViewportDim, c.now())
-	return QoSAction{PresetChanged: c.curPreset != prevPreset, NewPreset: c.curPreset, BitrateChanged: c.curBitrateKbps != prevBitrate, NewBitrateKbps: c.curBitrateKbps}
+	return QoSAction{
+		PresetChanged:   c.curPreset != prevPreset,
+		NewPreset:       c.curPreset,
+		BitrateChanged:  c.curBitrateKbps != prevBitrate,
+		NewBitrateKbps:  c.curBitrateKbps,
+		Reason:          "profile",
+		PrevPreset:      prevPreset,
+		PrevBitrateKbps: prevBitrate,
+	}
 }
 func (c *QoSController) OnFrameWrite(writeDur time.Duration, isKey bool, frameBytes int) QoSAction {
 	return c.OnFrameWriteEx(writeDur, isKey, frameBytes, false)
@@ -293,13 +309,24 @@ func (c *QoSController) OnFrameWriteEx(writeDur time.Duration, isKey bool, frame
 				softCap = softTarget
 			}
 			if c.curBitrateKbps > softCap {
+				prevBitrate := c.curBitrateKbps
 				c.curBitrateKbps = softCap
 				c.lastRampAt = now
-				return QoSAction{BitrateChanged: true, NewBitrateKbps: c.curBitrateKbps}
+				return QoSAction{
+					BitrateChanged:  true,
+					NewBitrateKbps:  c.curBitrateKbps,
+					NewPreset:       c.curPreset,
+					Reason:          "idle_resume_soft_cap",
+					PrevPreset:      c.curPreset,
+					PrevBitrateKbps: prevBitrate,
+					IdleResume:      true,
+				}
 			}
 		}
 		if writeDur >= qosCatastrophicWrite {
-			return c.applyBackoffLocked(now, true)
+			act := c.applyBackoffLocked(now, true, "catastrophic_write_backoff")
+			act.IdleResume = true
+			return act
 		}
 		return QoSAction{}
 	}
@@ -325,7 +352,13 @@ func (c *QoSController) OnFrameWriteEx(writeDur time.Duration, isKey bool, frame
 	}
 	ewmaSustained, burstSlow := !c.ewmaHighSince.IsZero() && now.Sub(c.ewmaHighSince) >= qosEWMAHoldDuration, c.consecutiveSlow >= qosSlowWritesForAction
 	if catastrophic := writeDur >= qosCatastrophicWrite; ewmaSustained || burstSlow || catastrophic {
-		return c.applyBackoffLocked(now, catastrophic)
+		reason := "write_ewma_backoff"
+		if catastrophic {
+			reason = "catastrophic_write_backoff"
+		} else if burstSlow {
+			reason = "burst_slow_write_backoff"
+		}
+		return c.applyBackoffLocked(now, catastrophic, reason)
 	}
 	if !motionFrame {
 		return QoSAction{}
@@ -336,7 +369,7 @@ func (c *QoSController) OnFrameWriteEx(writeDur time.Duration, isKey bool, frame
 			if c.healthySince.IsZero() {
 				c.healthySince = now
 			}
-			return c.maybeRampUpLocked(now)
+			return c.maybeRampUpLocked(now, "healthy_write_ramp")
 		}
 	} else if writeDur > 80*time.Millisecond {
 		c.healthySince = now
@@ -395,7 +428,16 @@ func (c *QoSController) OnClientFeedback(fb QoSFeedback) QoSAction {
 	if congested := dropRatio > 0.05 || fb.QueueDepth >= 4 || rttCongested; congested {
 		severe := fb.RTTMs >= qosSevereRTTMs || dropRatio >= 0.35 || fb.QueueDepth >= 6
 		c.lastClientBadAt, c.healthySince = now, now
-		return c.applyBackoffLocked(now, severe)
+		reason := "client_congestion_backoff"
+		if severe {
+			reason = "client_severe_congestion_backoff"
+		}
+		act := c.applyBackoffLocked(now, severe, reason)
+		act.RTTMs = fb.RTTMs
+		act.RTTInflationMs = rttInflation
+		act.DropRatio = dropRatio
+		act.QueueDepth = fb.QueueDepth
+		return act
 	}
 	_, _, recoveringPreset := c.isBelowInitialAutoPresetLocked()
 	hasActiveContent := fb.DecodedFPS >= 5 && (recoveringPreset || c.hasSufficientLoadToRampLocked(now))
@@ -405,7 +447,12 @@ func (c *QoSController) OnClientFeedback(fb QoSFeedback) QoSAction {
 		if c.healthySince.IsZero() {
 			c.healthySince = now
 		}
-		return c.maybeRampUpLocked(now)
+		act := c.maybeRampUpLocked(now, "client_healthy_ramp")
+		act.RTTMs = fb.RTTMs
+		act.RTTInflationMs = rttInflation
+		act.DropRatio = dropRatio
+		act.QueueDepth = fb.QueueDepth
+		return act
 	}
 	return QoSAction{}
 }
@@ -414,12 +461,13 @@ func (c *QoSController) OnCongestionSignal() QoSAction {
 	defer c.mu.Unlock()
 	now := c.now()
 	c.lastClientBadAt, c.healthySince = now, now
-	return c.applyBackoffLocked(now, false)
+	return c.applyBackoffLocked(now, false, "congestion_signal_backoff")
 }
-func (c *QoSController) applyBackoffLocked(now time.Time, severe bool) QoSAction {
+func (c *QoSController) applyBackoffLocked(now time.Time, severe bool, reason string) QoSAction {
 	if minGap := zzPick(severe, qosSevereBackoffMinGap, qosBackoffMinGap); !c.lastBackoffAt.IsZero() && now.Sub(c.lastBackoffAt) < minGap {
 		return QoSAction{}
 	}
+	prevPreset, prevBitrate := c.curPreset, c.curBitrateKbps
 	c.lastBackoffAt, c.healthySince, c.consecutiveSlow = now, now, 0
 	if floorKbps, _, _ := c.tierBoundsLocked(); c.curBitrateKbps > floorKbps {
 		var next int
@@ -434,7 +482,14 @@ func (c *QoSController) applyBackoffLocked(now time.Time, severe bool) QoSAction
 		}
 		changed := next != c.curBitrateKbps
 		c.curBitrateKbps = next
-		return QoSAction{BitrateChanged: changed, NewBitrateKbps: c.curBitrateKbps}
+		return QoSAction{
+			BitrateChanged:  changed,
+			NewBitrateKbps:  c.curBitrateKbps,
+			NewPreset:       c.curPreset,
+			Reason:          reason,
+			PrevPreset:      prevPreset,
+			PrevBitrateKbps: prevBitrate,
+		}
 	}
 	if c.atFloorSince.IsZero() {
 		c.atFloorSince = now
@@ -446,12 +501,21 @@ func (c *QoSController) applyBackoffLocked(now time.Time, severe bool) QoSAction
 			_, initKbps, ceilKbps := c.tierBoundsLocked()
 			initKbps = min(initKbps, ceilKbps)
 			c.curBitrateKbps, c.atFloorSince, c.ewmaHighSince, c.lastPresetChangeAt = initKbps, time.Time{}, time.Time{}, now
-			return QoSAction{PresetChanged: true, NewPreset: nextPreset, BitrateChanged: true, NewBitrateKbps: c.curBitrateKbps}
+			return QoSAction{
+				PresetChanged:   true,
+				NewPreset:       nextPreset,
+				BitrateChanged:  true,
+				NewBitrateKbps:  c.curBitrateKbps,
+				Reason:          reason + "_step_down",
+				PrevPreset:      prevPreset,
+				PrevBitrateKbps: prevBitrate,
+			}
 		}
 	}
 	return QoSAction{}
 }
-func (c *QoSController) maybeRampUpLocked(now time.Time) QoSAction {
+func (c *QoSController) maybeRampUpLocked(now time.Time, reason string) QoSAction {
+	prevPreset, prevBitrate := c.curPreset, c.curBitrateKbps
 	initAutoPreset, initAutoKbps, recoveringPreset := c.isBelowInitialAutoPresetLocked()
 	if recoveringPreset {
 		if hold := zzPick(c.transport == TransportLAN, qosPresetUpHoldLAN, qosPresetUpHoldWAN); now.Sub(c.healthySince) >= hold && (c.lastPresetChangeAt.IsZero() || now.Sub(c.lastPresetChangeAt) >= hold) {
@@ -463,7 +527,15 @@ func (c *QoSController) maybeRampUpLocked(now time.Time) QoSAction {
 				}
 				initKbps = min(initKbps, nextCeil)
 				c.curBitrateKbps, c.lastRampAt, c.lastPresetChangeAt, c.healthySince = initKbps, now, now, now
-				return QoSAction{PresetChanged: true, NewPreset: nextPreset, BitrateChanged: true, NewBitrateKbps: c.curBitrateKbps}
+				return QoSAction{
+					PresetChanged:   true,
+					NewPreset:       nextPreset,
+					BitrateChanged:  true,
+					NewBitrateKbps:  c.curBitrateKbps,
+					Reason:          reason + "_recover_preset",
+					PrevPreset:      prevPreset,
+					PrevBitrateKbps: prevBitrate,
+				}
 			}
 		}
 		return QoSAction{}
@@ -479,7 +551,14 @@ func (c *QoSController) maybeRampUpLocked(now time.Time) QoSAction {
 		zzSet(next < c.curBitrateKbps+500, &next, c.curBitrateKbps+500)
 		next = min(next, ceilKbps)
 		c.curBitrateKbps, c.lastRampAt = next, now
-		return QoSAction{BitrateChanged: true, NewBitrateKbps: next}
+		return QoSAction{
+			BitrateChanged:  true,
+			NewBitrateKbps:  next,
+			NewPreset:       c.curPreset,
+			Reason:          reason,
+			PrevPreset:      prevPreset,
+			PrevBitrateKbps: prevBitrate,
+		}
 	}
 	if c.autoMode && c.curPreset != c.maxPreset {
 		if hold := zzPick(c.transport == TransportLAN, qosPresetUpHoldLAN, qosPresetUpHoldWAN); now.Sub(c.healthySince) >= hold && (c.lastPresetChangeAt.IsZero() || now.Sub(c.lastPresetChangeAt) >= hold) {
@@ -496,7 +575,15 @@ func (c *QoSController) maybeRampUpLocked(now time.Time) QoSAction {
 				}
 				initKbps = min(initKbps, nextCeil)
 				c.curBitrateKbps, c.lastRampAt, c.lastPresetChangeAt, c.healthySince = initKbps, now, now, now
-				return QoSAction{PresetChanged: true, NewPreset: nextPreset, BitrateChanged: true, NewBitrateKbps: c.curBitrateKbps}
+				return QoSAction{
+					PresetChanged:   true,
+					NewPreset:       nextPreset,
+					BitrateChanged:  true,
+					NewBitrateKbps:  c.curBitrateKbps,
+					Reason:          reason + "_step_up",
+					PrevPreset:      prevPreset,
+					PrevBitrateKbps: prevBitrate,
+				}
 			}
 		}
 	}

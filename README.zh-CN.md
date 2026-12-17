@@ -9,7 +9,7 @@
 <h1 align="center">Pebble Bot</h1>
 
 <p align="center">
-  <b>本地优先（Local-first）的跨设备分布式多 Agent 工作空间，统一编排 OpenCode、Claude Code、Codex 等 10 款 AI 编程 Harness，覆盖 macOS、iOS、Android、Windows 与 Web。</b><br>
+  <b>基于私有内网（Private Mesh）的跨设备分布式多 Agent 编排平台，统一编排 OpenCode、Claude Code、Codex 等 10 款 AI 编程 Harness，覆盖 macOS、iOS、Android、Windows 与 Web。</b><br>
   内置纯 Go QUIC 私有内网、独立 Git Worktree 隔离工作区、作用域化 MCP 工具、后量子 Vault 凭据库与 4K60 远程桌面。<br>
   <code>支持 10 款 Harness</code> · <code>纯 Go QUIC 内网</code> · <code>macOS · iOS · Android · Windows · Web</code> · <a href="LICENSE"><code>MIT</code></a><br>
   <a href="README.md">English</a> · <b>简体中文</b> · <a href="https://jarvisluk.github.io/Pebble-Bot/zh/">官方网站</a> · <a href="https://github.com/jarvisluk/Pebble-Bot/releases">版本发布</a> · <a href="CHANGELOG.md">更新日志</a>
