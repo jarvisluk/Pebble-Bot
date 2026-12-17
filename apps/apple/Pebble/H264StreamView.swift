@@ -1,4 +1,4 @@
-import AVFoundation; import CoreMedia; import Foundation; import Observation; import SwiftUI
+import AVFoundation; import CoreMedia; import Foundation; import Observation; import os; import SwiftUI
 #if os(iOS)
 import UIKit
 #elseif os(macOS)
@@ -48,9 +48,349 @@ private final class LatestStillJPEGCoalescer: @unchecked Sendable {
     }
 }
 struct DesktopMappedPoint: Sendable { var x: Double; var y: Double; var nx: Double; var ny: Double }; enum DesktopStreamOwner: Hashable, Sendable { case sidebar; case stage }
+struct DesktopConnectTelemetrySnapshot: Equatable, Sendable {
+    var traceId: String = ""
+    var attemptId: Int = 0
+    var target: String = ""
+    var tier: String = ""
+    var route: String = ""
+    var transport: String = ""
+    var wsOpen: Bool = false
+    var wsOpenMs: Int = -1
+    var videoReady: Bool = false
+    var codecConfigReady: Bool = false
+    var configMs: Int = -1
+    var keyFrameMs: Int = -1
+    var binaryPackets: Int = 0
+    var keyFrames: Int = 0
+    var droppedNonKey: Int = 0
+    var formatDescNilDrops: Int = 0
+    var layerNilDrops: Int = 0
+    var keyframeRequestsSent: Int = 0
+    var lastEpoch: UInt16 = 0
+    var lastServerStage: String = ""
+    var lastServerDetail: String = ""
+    var lastServerWarning: String = ""
+    var elapsedMs: Int = 0
+}
+private let desktopConnectOSLogger = os.Logger(subsystem: "com.pebble.desktop", category: "connect")
+private final class DesktopConnectTrace: @unchecked Sendable {
+    private let lock = NSLock()
+    let traceId: String
+    let attemptId: Int
+    let target: String
+    let tier: String
+    let preset: String
+    let isV2: Bool
+    let startedAt: CFAbsoluteTime
+    private var wsOpen = false
+    private var wsOpenMs = -1
+    private var videoReady = false
+    private var codecConfigReady = false
+    private var configMs = -1
+    private var firstPacketLogged = false
+    private var firstKeyframeLogged = false
+    private var keyFrameMs = -1
+    private var firstFrameLogged = false
+    private var binaryPackets = 0
+    private var keyFrames = 0
+    private var droppedNonKey = 0
+    private var formatDescNilDrops = 0
+    private var layerNilDrops = 0
+    private var keyframeRequestsSent = 0
+    private var lastEpoch: UInt16 = 0
+    private var lastServerStage = ""
+    private var lastServerDetail = ""
+    private var lastServerWarning = ""
+    private var route = ""
+    private var transport = ""
+
+    init(traceId: String, attemptId: Int, target: String, tier: String, preset: String, isV2: Bool, startedAt: CFAbsoluteTime) {
+        self.traceId = traceId
+        self.attemptId = attemptId
+        self.target = target
+        self.tier = tier
+        self.preset = preset
+        self.isV2 = isV2
+        self.startedAt = startedAt
+    }
+
+    private func currentElapsedMs() -> Int {
+        max(0, Int((CFAbsoluteTimeGetCurrent() - startedAt) * 1000))
+    }
+
+    private func emit(level: String, event: String, extra: [String: String]) {
+        let elapsed = currentElapsedMs()
+        var fields: [String: String] = [
+            "traceId": traceId,
+            "attemptId": "\(attemptId)",
+            "target": target,
+            "tier": tier,
+            "elapsedMs": "\(elapsed)"
+        ]
+        for (k, v) in extra { fields[k] = v }
+        let summary = fields.keys.sorted().map { "\($0)=\(fields[$0] ?? "")" }.joined(separator: " ")
+        switch level {
+        case "error":
+            desktopConnectOSLogger.error("\(event, privacy: .public) \(summary, privacy: .public)")
+        case "warn":
+            desktopConnectOSLogger.warning("\(event, privacy: .public) \(summary, privacy: .public)")
+        default:
+            desktopConnectOSLogger.info("\(event, privacy: .public) \(summary, privacy: .public)")
+        }
+        Task { @MainActor in
+            ClientDiagnosticsLogger.shared.log(level, category: "connect", event, fields: fields)
+        }
+    }
+
+    func logConnectStart(host: String, port: String) {
+        emit(level: "info", event: "connect_start", extra: [
+            "host": host,
+            "port": port,
+            "preset": preset,
+            "isV2": isV2 ? "true" : "false"
+        ])
+    }
+
+    func markWSOpened() {
+        let elapsed = currentElapsedMs()
+        var shouldLog = false
+        lock.lock()
+        if !wsOpen {
+            wsOpen = true
+            wsOpenMs = elapsed
+            shouldLog = true
+        }
+        lock.unlock()
+        if shouldLog {
+            emit(level: "info", event: "ws_opened", extra: ["wsOpenMs": "\(elapsed)"])
+        }
+    }
+
+    func recordConnectStage(_ ev: DesktopConnectStageEvent) {
+        lock.lock()
+        if !ev.stage.isEmpty { lastServerStage = ev.stage }
+        if !ev.detail.isEmpty { lastServerDetail = ev.detail }
+        if !ev.warning.isEmpty { lastServerWarning = ev.warning }
+        if !ev.route.isEmpty { route = ev.route }
+        if !ev.transport.isEmpty { transport = ev.transport }
+        lock.unlock()
+        let lvl = !ev.errorCode.isEmpty ? "error" : (!ev.warning.isEmpty ? "warn" : "info")
+        emit(level: lvl, event: "connect_stage", extra: [
+            "stage": ev.stage,
+            "route": ev.route,
+            "transport": ev.transport,
+            "detail": ev.detail,
+            "warning": ev.warning,
+            "errorCode": ev.errorCode
+        ])
+    }
+
+    func recordVideoReady(codec: String, backend: String, transport: String, streamEpoch: UInt16) {
+        lock.lock()
+        videoReady = true
+        if !transport.isEmpty { self.transport = transport }
+        if streamEpoch > 0 { lastEpoch = streamEpoch }
+        lock.unlock()
+        emit(level: "info", event: "video_ready", extra: [
+            "codec": codec,
+            "backend": backend,
+            "transport": transport,
+            "streamEpoch": "\(streamEpoch)"
+        ])
+    }
+
+    func recordEpoch(_ epoch: UInt16) {
+        lock.lock()
+        lastEpoch = epoch
+        lock.unlock()
+    }
+
+    func recordCodecConfig(codec: String, paramSetCount: Int, osStatus: OSStatus, width: Int, height: Int) {
+        let elapsed = currentElapsedMs()
+        lock.lock()
+        if osStatus == noErr {
+            codecConfigReady = true
+            if configMs < 0 { configMs = elapsed }
+        }
+        lock.unlock()
+        emit(level: osStatus == noErr ? "info" : "error", event: "codec_config", extra: [
+            "codec": codec,
+            "paramSetCount": "\(paramSetCount)",
+            "osStatus": "\(osStatus)",
+            "width": "\(width)",
+            "height": "\(height)"
+        ])
+    }
+
+    func recordPacket(msgType: String, isKey: Bool, bytes: Int, formatDescReady: Bool, layerAttached: Bool) -> Bool {
+        let elapsed = currentElapsedMs()
+        var logFirstPkt = false
+        var logFirstKF = false
+        lock.lock()
+        binaryPackets += 1
+        if !firstPacketLogged {
+            firstPacketLogged = true
+            logFirstPkt = true
+        }
+        if isKey {
+            keyFrames += 1
+            if !firstKeyframeLogged {
+                firstKeyframeLogged = true
+                keyFrameMs = elapsed
+                logFirstKF = true
+            }
+        }
+        lock.unlock()
+        let baseExtra: [String: String] = [
+            "msgType": msgType,
+            "isKey": isKey ? "true" : "false",
+            "bytes": "\(bytes)",
+            "formatDescReady": formatDescReady ? "true" : "false",
+            "layerAttached": layerAttached ? "true" : "false"
+        ]
+        if logFirstPkt {
+            emit(level: "info", event: "first_packet", extra: baseExtra)
+        }
+        if logFirstKF {
+            emit(level: "info", event: "first_keyframe", extra: baseExtra)
+        }
+        return logFirstKF
+    }
+
+    func recordPreFrameDrop(reason: String, isKey: Bool, bytes: Int, formatDescReady: Bool, layerAttached: Bool) {
+        var count = 0
+        var alreadyRendered = false
+        lock.lock()
+        alreadyRendered = firstFrameLogged
+        switch reason {
+        case "non_keyframe":
+            droppedNonKey += 1
+            count = droppedNonKey
+        case "format_desc_nil":
+            formatDescNilDrops += 1
+            count = formatDescNilDrops
+        case "layer_nil":
+            layerNilDrops += 1
+            count = layerNilDrops
+        default:
+            count = 1
+        }
+        lock.unlock()
+        guard !alreadyRendered else { return }
+        if count == 1 || count % 10 == 0 {
+            emit(level: "warn", event: "pre_frame_drop", extra: [
+                "reason": reason,
+                "count": "\(count)",
+                "isKey": isKey ? "true" : "false",
+                "bytes": "\(bytes)",
+                "formatDescReady": formatDescReady ? "true" : "false",
+                "layerAttached": layerAttached ? "true" : "false"
+            ])
+        }
+    }
+
+    func recordKeyframeRequested(reason: String, sendError: String) {
+        lock.lock()
+        keyframeRequestsSent += 1
+        let total = keyframeRequestsSent
+        lock.unlock()
+        emit(level: sendError.isEmpty ? "info" : "warn", event: "keyframe_requested", extra: [
+            "reason": reason,
+            "sendError": sendError,
+            "count": "\(total)"
+        ])
+    }
+
+    func recordDecodeFailure(stage: String, osStatus: OSStatus = 0, detail: String) {
+        emit(level: "error", event: "decode_failure", extra: [
+            "stage": stage,
+            "osStatus": "\(osStatus)",
+            "detail": detail
+        ])
+    }
+
+    func recordFirstFrameRendered(codec: String) {
+        let totalMs = currentElapsedMs()
+        var shouldLog = false
+        var wsMs = -1
+        var cfgMs = -1
+        var kfMs = -1
+        lock.lock()
+        if !firstFrameLogged {
+            firstFrameLogged = true
+            shouldLog = true
+            wsMs = wsOpenMs
+            cfgMs = configMs
+            kfMs = keyFrameMs
+        }
+        lock.unlock()
+        guard shouldLog else { return }
+        emit(level: totalMs >= 1500 ? "warn" : "info", event: "first_frame_rendered", extra: [
+            "totalMs": "\(totalMs)",
+            "wsOpenMs": "\(wsMs)",
+            "configMs": "\(cfgMs)",
+            "keyFrameMs": "\(kfMs)",
+            "codec": codec
+        ])
+    }
+
+    func logFirstFrameTimeout() {
+        let snap = snapshot()
+        emit(level: "warn", event: "first_frame_timeout", extra: [
+            "wsOpen": snap.wsOpen ? "true" : "false",
+            "videoReady": snap.videoReady ? "true" : "false",
+            "codecConfigReady": snap.codecConfigReady ? "true" : "false",
+            "binaryPackets": "\(snap.binaryPackets)",
+            "keyFrames": "\(snap.keyFrames)",
+            "droppedNonKey": "\(snap.droppedNonKey)",
+            "formatDescNilDrops": "\(snap.formatDescNilDrops)",
+            "layerNilDrops": "\(snap.layerNilDrops)",
+            "keyframeRequestsSent": "\(snap.keyframeRequestsSent)",
+            "lastEpoch": "\(snap.lastEpoch)",
+            "lastServerStage": snap.lastServerStage
+        ])
+    }
+
+    func snapshot() -> DesktopConnectTelemetrySnapshot {
+        let elapsed = currentElapsedMs()
+        lock.lock()
+        let snap = DesktopConnectTelemetrySnapshot(
+            traceId: traceId,
+            attemptId: attemptId,
+            target: target,
+            tier: tier,
+            route: route,
+            transport: transport,
+            wsOpen: wsOpen,
+            wsOpenMs: wsOpenMs,
+            videoReady: videoReady,
+            codecConfigReady: codecConfigReady,
+            configMs: configMs,
+            keyFrameMs: keyFrameMs,
+            binaryPackets: binaryPackets,
+            keyFrames: keyFrames,
+            droppedNonKey: droppedNonKey,
+            formatDescNilDrops: formatDescNilDrops,
+            layerNilDrops: layerNilDrops,
+            keyframeRequestsSent: keyframeRequestsSent,
+            lastEpoch: lastEpoch,
+            lastServerStage: lastServerStage,
+            lastServerDetail: lastServerDetail,
+            lastServerWarning: lastServerWarning,
+            elapsedMs: elapsed
+        )
+        lock.unlock()
+        return snap
+    }
+}
 struct DesktopStreamCallbacks {
     var onWSOpened: (@MainActor (Int) -> Void)?; var onFirstFrame: (@MainActor (Int) -> Void)?; var onDecodeFailure: (@MainActor (Int, String) -> Void)?; var onServerError: (@MainActor (Int, String, String, Bool) -> Void)?; var onTargetState: (@MainActor (Int, String, String, String) -> Void)?; var onStreamDropped: (@MainActor (Int, String, String) -> Void)?; var onPongTimeout: (@MainActor (Int) -> Void)?; var onProbeFailed: (@MainActor (Int) -> Void)?
     var onEpochChanged: (@MainActor (Int, UInt16) -> Void)?
+    var onConnectStage: (@MainActor (Int, DesktopConnectStageEvent) -> Void)?
+    var onVideoReady: (@MainActor (Int, String, String, String) -> Void)?
+    var onCodecConfig: (@MainActor (Int, String, Int, Int) -> Void)?
+    var onFirstKeyframe: (@MainActor (Int, Int) -> Void)?
 }
 #if os(iOS)
 final class SampleBufferCanvasView: UIView {
@@ -606,7 +946,12 @@ final class H264StreamController {
     @ObservationIgnored private var fastProbeTask: Task<Void, Never>?
     @ObservationIgnored private var fpsTimer: Task<Void, Never>?
     @ObservationIgnored private var isSoftPaused: Bool = false
-    @ObservationIgnored private var generation: Int = 0; @ObservationIgnored private var activeAttemptId: Int = 0; @ObservationIgnored private var callbacks = DesktopStreamCallbacks(); @ObservationIgnored private var hadFirstFrameInCurrentGen = false; @ObservationIgnored private var attemptStartedAt: CFAbsoluteTime = 0; @ObservationIgnored private var epochNeedsFirstFrame = false; @ObservationIgnored private var hadMetaInCurrentGen = false; @ObservationIgnored private var reportedFailureInCurrentGen = false; @ObservationIgnored private let aliveTracker = AtomicTimestamp(); @ObservationIgnored private let byteCounter = AtomicByteCounter(); @ObservationIgnored private let stillCoalescer = LatestStillJPEGCoalescer(); @ObservationIgnored private var stillFrameCount: Int = 0; @ObservationIgnored private var lastRTTMs: Double = 0; @ObservationIgnored private var activeIsCellular: Bool = false; @ObservationIgnored private var activeRequestedPreset: String = "auto"; @ObservationIgnored private var legacyCellularLowApplied: Bool = false; @ObservationIgnored private var activeTransport: String = ""; @ObservationIgnored private var lastActiveDecodeTickAt: CFAbsoluteTime = 0; @ObservationIgnored private var lastDecodeStallLogAt: CFAbsoluteTime = 0; @ObservationIgnored private var totalDecodedFrames: Int = 0; @ObservationIgnored private var decodeStallCount: Int = 0; var isRunning: Bool { task != nil }
+    @ObservationIgnored private var generation: Int = 0; @ObservationIgnored private var activeAttemptId: Int = 0; @ObservationIgnored private var callbacks = DesktopStreamCallbacks(); @ObservationIgnored private var hadFirstFrameInCurrentGen = false; @ObservationIgnored private var attemptStartedAt: CFAbsoluteTime = 0; @ObservationIgnored private var epochNeedsFirstFrame = false; @ObservationIgnored private var hadMetaInCurrentGen = false; @ObservationIgnored private var reportedFailureInCurrentGen = false; @ObservationIgnored private let aliveTracker = AtomicTimestamp(); @ObservationIgnored private let byteCounter = AtomicByteCounter(); @ObservationIgnored private let stillCoalescer = LatestStillJPEGCoalescer(); @ObservationIgnored private var stillFrameCount: Int = 0; @ObservationIgnored private var lastRTTMs: Double = 0; @ObservationIgnored private var activeIsCellular: Bool = false; @ObservationIgnored private var activeRequestedPreset: String = "auto"; @ObservationIgnored private var legacyCellularLowApplied: Bool = false; @ObservationIgnored private var activeTransport: String = ""; @ObservationIgnored private var lastActiveDecodeTickAt: CFAbsoluteTime = 0; @ObservationIgnored private var lastDecodeStallLogAt: CFAbsoluteTime = 0; @ObservationIgnored private var totalDecodedFrames: Int = 0; @ObservationIgnored private var decodeStallCount: Int = 0; @ObservationIgnored private var connectTrace: DesktopConnectTrace? = nil; @ObservationIgnored private var sentInitialVideoReadyKeyframe: Bool = false; var isRunning: Bool { task != nil }
+    func connectTelemetrySnapshot() -> DesktopConnectTelemetrySnapshot? { connectTrace?.snapshot() }
+    func logFirstFrameTimeout(attemptId: Int) {
+        guard activeAttemptId == attemptId else { return }
+        connectTrace?.logFirstFrameTimeout()
+    }
     var isAlive: Bool {
         guard task != nil, error.isEmpty, !screenRecordingDenied else { return false }; let lastAliveAt = aliveTracker.get(); let pongLimitSec = Double(DesktopSessionTiming.pongTimeoutMs) / 1000.0; if wsOpen { return Date().timeIntervalSince(lastAliveAt) < pongLimitSec }; let connectMs = activeIsCellular ? DesktopSessionTiming.wsConnectTimeoutCellularMs : DesktopSessionTiming.wsConnectTimeoutMs; let connectLimitSec = Double(connectMs) / 1000.0 + 1.0; return Date().timeIntervalSince(lastAliveAt) < connectLimitSec
     }
@@ -688,13 +1033,20 @@ final class H264StreamController {
         }
     }
     func snapshotV2Preview() -> DesktopV2PreviewKeyframe? { decoder.snapshotV2Preview() }
-    func start(request: URLRequest, isV2: Bool = false, attemptId: Int = 0, trackFPS: Bool = true, preserveDisplayedFrame: Bool = false, initialPreview: DesktopV2PreviewKeyframe? = nil, callbacks: DesktopStreamCallbacks = DesktopStreamCallbacks()) {
-        stop(clearDisplayedImage: !preserveDisplayedFrame); generation += 1; let gen = generation; attemptStartedAt = CFAbsoluteTimeGetCurrent(); stillCoalescer.reset(generation: gen); activeAttemptId = attemptId; isV2Mode = isV2; self.callbacks = callbacks; error = ""; screenRecordingDenied = false; lastErrorCode = ""; wsOpen = false; currentEpoch = 0; hadFirstFrameInCurrentGen = false; epochNeedsFirstFrame = false; hadMetaInCurrentGen = false; reportedFailureInCurrentGen = false; aliveTracker.touch(); byteCounter.reset(); stillFrameCount = 0; if liveBitrateKbps != 0 { liveBitrateKbps = 0 }; lastRTTMs = 0; rttMs = nil; let urlQuery = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems } ?? []; activeIsCellular = urlQuery.contains { $0.name == "net" && $0.value?.lowercased() == "cellular" }; activeRequestedPreset = urlQuery.first(where: { $0.name == "preset" })?.value?.lowercased() ?? "auto"; legacyCellularLowApplied = false; if !preserveDisplayedFrame { stillImage = nil }
+    func start(request: URLRequest, isV2: Bool = false, attemptId: Int = 0, trackFPS: Bool = true, preserveDisplayedFrame: Bool = false, initialPreview: DesktopV2PreviewKeyframe? = nil, traceId: String = "", target: String = "", tier: String = "", callbacks: DesktopStreamCallbacks = DesktopStreamCallbacks()) {
+        stop(clearDisplayedImage: !preserveDisplayedFrame); generation += 1; let gen = generation; attemptStartedAt = CFAbsoluteTimeGetCurrent(); stillCoalescer.reset(generation: gen); activeAttemptId = attemptId; isV2Mode = isV2; self.callbacks = callbacks; error = ""; screenRecordingDenied = false; lastErrorCode = ""; wsOpen = false; currentEpoch = 0; hadFirstFrameInCurrentGen = false; epochNeedsFirstFrame = false; hadMetaInCurrentGen = false; reportedFailureInCurrentGen = false; sentInitialVideoReadyKeyframe = false; aliveTracker.touch(); byteCounter.reset(); stillFrameCount = 0; if liveBitrateKbps != 0 { liveBitrateKbps = 0 }; lastRTTMs = 0; rttMs = nil; let urlComps = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }; let urlQuery = urlComps?.queryItems ?? []; activeIsCellular = urlQuery.contains { $0.name == "net" && $0.value?.lowercased() == "cellular" }; activeRequestedPreset = urlQuery.first(where: { $0.name == "preset" })?.value?.lowercased() ?? "auto"; legacyCellularLowApplied = false; if !preserveDisplayedFrame { stillImage = nil }
+        let resolvedTraceId = !traceId.isEmpty ? traceId : (urlQuery.first(where: { $0.name == "trace_id" })?.value ?? DesktopSessionTiming.makeTraceId())
+        let resolvedTarget = !target.isEmpty ? target : (urlQuery.first(where: { $0.name == "target" })?.value ?? "")
+        let resolvedTier = !tier.isEmpty ? tier : (isV2 ? "v2-\(urlQuery.first(where: { $0.name == "codec" })?.value ?? "auto")" : "v1-\(urlQuery.first(where: { $0.name == "codec" })?.value ?? "h264")")
+        let trace = DesktopConnectTrace(traceId: resolvedTraceId, attemptId: attemptId, target: resolvedTarget, tier: resolvedTier, preset: activeRequestedPreset, isV2: isV2, startedAt: attemptStartedAt)
+        connectTrace = trace
+        trace.logConnectStart(host: urlComps?.host ?? "", port: urlComps?.port.map(String.init) ?? "")
         decoder.reset(
             generation: gen,
             fpsScale: 30,
             removeDisplayedImage: !preserveDisplayedFrame,
             initialPreview: preserveDisplayedFrame ? nil : initialPreview,
+            trace: trace,
             onFirstFrame: { [weak self] in
                 Task { @MainActor [weak self] in
                     guard let self, self.generation == gen else { return }; self.markFirstFrameRendered(gen: gen, attemptId: attemptId)
@@ -703,12 +1055,12 @@ final class H264StreamController {
             onNeedKeyframe: { [weak self] in
                 Task { @MainActor [weak self] in
                     guard let self, self.generation == gen, self.task != nil else { return }
-                    self.requestKeyframe()
+                    self.requestKeyframe(reason: "decoder_need_keyframe")
                 }
             },
             onDecodeFailure: { [weak self] detail in
                 Task { @MainActor [weak self] in
-                    guard let self, self.generation == gen else { return }; self.handleDecodeFailure(detail: detail, gen: gen, attemptId: attemptId)
+                    guard let self, self.generation == gen else { return }; self.handleDecodeFailure(detail: detail, gen: gen, attemptId: attemptId, stage: "decoder")
                 }
             }
         )
@@ -722,7 +1074,7 @@ final class H264StreamController {
                 }
             }
         )
-        ws.delegate = del; taskDelegate = del; task = ws; ws.resume(); setTrackFPS(trackFPS); startHeartbeatLoop(ws: ws, gen: gen, attemptId: attemptId, isV2: isV2); let worker = decoder; let alive = aliveTracker; let bytes = byteCounter; let coalescer = stillCoalescer; receiveLoop = Task.detached(priority: .userInitiated) { [weak self, ws, worker, alive, bytes, coalescer] in await self?.runReceive(ws: ws, gen: gen, attemptId: attemptId, isV2: isV2, decoder: worker, alive: alive, bytes: bytes, stillCoalescer: coalescer) }
+        ws.delegate = del; taskDelegate = del; task = ws; ws.resume(); setTrackFPS(trackFPS); startHeartbeatLoop(ws: ws, gen: gen, attemptId: attemptId, isV2: isV2); let worker = decoder; let alive = aliveTracker; let bytes = byteCounter; let coalescer = stillCoalescer; receiveLoop = Task.detached(priority: .userInitiated) { [weak self, ws, worker, alive, bytes, coalescer, trace] in await self?.runReceive(ws: ws, gen: gen, attemptId: attemptId, isV2: isV2, decoder: worker, alive: alive, bytes: bytes, stillCoalescer: coalescer, trace: trace) }
     }
     func stop(clearDisplayedImage: Bool = true) {
         if attemptStartedAt > 0 && (task != nil || hadFirstFrameInCurrentGen) {
@@ -730,7 +1082,7 @@ final class H264StreamController {
             let reason = lastErrorCode.isEmpty ? "closed" : "error:\(lastErrorCode)"
             ClientDiagnosticsLogger.shared.log(lastErrorCode.isEmpty ? "info" : "warn", category: "perf", "desktop_session_close \(reason) (\(durationMs)ms)", fields: ["durationMs": "\(durationMs)", "reason": reason, "codec": meta?.codec ?? "", "transport": activeTransport, "framesDecoded": "\(totalDecodedFrames)", "stallCount": "\(decodeStallCount)"])
         }
-        attemptStartedAt = 0; activeTransport = ""; lastActiveDecodeTickAt = 0; totalDecodedFrames = 0; decodeStallCount = 0
+        attemptStartedAt = 0; activeTransport = ""; lastActiveDecodeTickAt = 0; totalDecodedFrames = 0; decodeStallCount = 0; connectTrace = nil; sentInitialVideoReadyKeyframe = false
         generation += 1; isSoftPaused = false; fastProbeTask?.cancel(); fastProbeTask = nil; stillCoalescer.reset(generation: generation); receiveLoop?.cancel(); receiveLoop = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fpsTimer?.cancel(); fpsTimer = nil; task?.cancel(with: .goingAway, reason: nil); task = nil; taskDelegate = nil; callbacks = DesktopStreamCallbacks(); if connected { connected = false }; if wsOpen { wsOpen = false }; if fps != 0 { fps = 0 }; if liveBitrateKbps != 0 { liveBitrateKbps = 0 }; rttMs = nil; byteCounter.reset(); hadFirstFrameInCurrentGen = false; epochNeedsFirstFrame = false; hadMetaInCurrentGen = false; reportedFailureInCurrentGen = false; stillFrameCount = 0; activeIsCellular = false; activeRequestedPreset = "auto"; legacyCellularLowApplied = false; if clearDisplayedImage { stillImage = nil }; decoder.stopAndFlush(generation: generation, removeDisplayedImage: clearDisplayedImage)
     }
     func setPreset(_ preset: String) {
@@ -797,11 +1149,27 @@ final class H264StreamController {
             }
         }
     }
-    func requestKeyframe() {
-        decoder.requestKeyframe(); guard let ws = task else { return }; ws.send(.string("{\"type\":\"keyframe\"}")) { _ in }
+    func requestKeyframe(reason: String = "manual") {
+        decoder.requestKeyframe()
+        let gen = generation
+        let trace = connectTrace
+        guard let ws = task else {
+            trace?.recordKeyframeRequested(reason: reason, sendError: "no_socket")
+            return
+        }
+        ws.send(.string("{\"type\":\"keyframe\"}")) { [weak self] err in
+            let errMsg = err?.localizedDescription ?? ""
+            trace?.recordKeyframeRequested(reason: reason, sendError: errMsg)
+            if !errMsg.isEmpty {
+                Task { @MainActor [weak self] in
+                    guard let self, self.generation == gen else { return }
+                    ClientDiagnosticsLogger.shared.log("warn", category: "desktop", "keyframe send failed", fields: ["reason": reason, "error": errMsg])
+                }
+            }
+        }
     }
     func refreshDecoder() {
-        requestKeyframe()
+        requestKeyframe(reason: "refresh_decoder")
     }
     func sendInput(_ event: [String: Any]) {
         guard !isV2Mode, let ws = task else { return }
@@ -812,7 +1180,7 @@ final class H264StreamController {
     private func markSocketOpened(gen: Int, attemptId: Int) {
         guard generation == gen else { return }; aliveTracker.touch()
         if !wsOpen {
-            wsOpen = true; callbacks.onWSOpened?(attemptId)
+            wsOpen = true; connectTrace?.markWSOpened(); callbacks.onWSOpened?(attemptId)
             if isV2Mode, let ws = task {
                 let ts = Int64(Date().timeIntervalSince1970 * 1000); ws.send(.string("{\"type\":\"ping\",\"ts\":\(ts)}")) { _ in }
             }
@@ -821,15 +1189,15 @@ final class H264StreamController {
     private func markFirstFrameRendered(gen: Int, attemptId: Int) {
         guard generation == gen else { return }; aliveTracker.touch()
         if !wsOpen {
-            wsOpen = true; callbacks.onWSOpened?(attemptId)
+            wsOpen = true; connectTrace?.markWSOpened(); callbacks.onWSOpened?(attemptId)
             if isV2Mode, let ws = task {
                 let ts = Int64(Date().timeIntervalSince1970 * 1000); ws.send(.string("{\"type\":\"ping\",\"ts\":\(ts)}")) { _ in }
             }
         }
-        if !hadFirstFrameInCurrentGen { hadFirstFrameInCurrentGen = true; lastActiveDecodeTickAt = CFAbsoluteTimeGetCurrent(); if attemptStartedAt > 0 { let ms = max(0, Int((CFAbsoluteTimeGetCurrent() - attemptStartedAt) * 1000)); let codecVal = meta?.codec ?? ""; let hwDecode = codecVal.lowercased() == "jpeg" ? "false" : "true"; ClientDiagnosticsLogger.shared.log(ms >= 1500 ? "warn" : "info", category: "perf", "video_first_frame (\(ms)ms)", fields: ["firstFrameMs": "\(ms)", "codec": codecVal, "preset": meta?.preset ?? "", "hwDecode": hwDecode, "transport": activeTransport, "v2": isV2Mode ? "true" : "false"]) } }; epochNeedsFirstFrame = false; if !connected { connected = true }; if !error.isEmpty { error = "" }; callbacks.onFirstFrame?(attemptId)
+        if !hadFirstFrameInCurrentGen { hadFirstFrameInCurrentGen = true; lastActiveDecodeTickAt = CFAbsoluteTimeGetCurrent(); connectTrace?.recordFirstFrameRendered(codec: meta?.codec ?? ""); if attemptStartedAt > 0 { let ms = max(0, Int((CFAbsoluteTimeGetCurrent() - attemptStartedAt) * 1000)); let codecVal = meta?.codec ?? ""; let hwDecode = codecVal.lowercased() == "jpeg" ? "false" : "true"; ClientDiagnosticsLogger.shared.log(ms >= 1500 ? "warn" : "info", category: "perf", "video_first_frame (\(ms)ms)", fields: ["firstFrameMs": "\(ms)", "codec": codecVal, "preset": meta?.preset ?? "", "hwDecode": hwDecode, "transport": activeTransport, "v2": isV2Mode ? "true" : "false"]) } }; epochNeedsFirstFrame = false; if !connected { connected = true }; if !error.isEmpty { error = "" }; callbacks.onFirstFrame?(attemptId)
     }
-    private func handleDecodeFailure(detail: String, gen: Int, attemptId: Int) {
-        guard generation == gen else { return }; lastErrorCode = "decoder_failed"
+    private func handleDecodeFailure(detail: String, gen: Int, attemptId: Int, stage: String = "decode", osStatus: OSStatus = 0) {
+        guard generation == gen else { return }; lastErrorCode = "decoder_failed"; connectTrace?.recordDecodeFailure(stage: stage, osStatus: osStatus, detail: detail)
         if !hadFirstFrameInCurrentGen {
             if error.isEmpty { error = detail }; recordPreFrameFailure(code: "decoder_failed")
         }
@@ -854,7 +1222,7 @@ final class H264StreamController {
             }
         }
     }
-    private nonisolated func runReceive(ws: URLSessionWebSocketTask, gen: Int, attemptId: Int, isV2: Bool, decoder: H264DecoderWorker, alive: AtomicTimestamp, bytes: AtomicByteCounter, stillCoalescer: LatestStillJPEGCoalescer) async {
+    private nonisolated func runReceive(ws: URLSessionWebSocketTask, gen: Int, attemptId: Int, isV2: Bool, decoder: H264DecoderWorker, alive: AtomicTimestamp, bytes: AtomicByteCounter, stillCoalescer: LatestStillJPEGCoalescer, trace: DesktopConnectTrace?) async {
         var openedNotified = false; var lastEpoch: UInt16 = 0; var lastHeaderKey: V2HeaderMetaKey? = nil; var showingStillImage = false
         while !Task.isCancelled {
             do {
@@ -864,11 +1232,11 @@ final class H264StreamController {
                 case let .data(data):
                     bytes.add(data.count)
                     if isV2 {
-    let packet: DesktopV2Packet
+                        let packet: DesktopV2Packet
                         do { packet = try DesktopV2Packet.parse(data) } catch {
                             let detail = "v2 frame protocol error: \(error)"
                             await MainActor.run { [weak self] in
-                                guard let self, self.generation == gen else { return }; self.markSocketOpened(gen: gen, attemptId: attemptId); self.error = detail; self.lastErrorCode = "decoder_failed"; self.recordPreFrameFailure(code: "decoder_failed"); self.callbacks.onDecodeFailure?(attemptId, detail)
+                                guard let self, self.generation == gen else { return }; self.markSocketOpened(gen: gen, attemptId: attemptId); self.handleDecodeFailure(detail: detail, gen: gen, attemptId: attemptId, stage: "v2_parse")
                             }
                             continue
                         }
@@ -884,16 +1252,22 @@ final class H264StreamController {
                                     header: hdr,
                                     config: cfg,
                                     generation: gen,
+                                    onConfigReady: { [weak self] codecName, w, h in
+                                        Task { @MainActor [weak self] in
+                                            guard let self, self.generation == gen else { return }
+                                            self.callbacks.onCodecConfig?(attemptId, codecName, w, h)
+                                        }
+                                    },
                                     onDecodeFailure: { [weak self] detail in
                                         Task { @MainActor [weak self] in
-                                            guard let self, self.generation == gen else { return }; self.handleDecodeFailure(detail: detail, gen: gen, attemptId: attemptId)
+                                            guard let self, self.generation == gen else { return }; self.handleDecodeFailure(detail: detail, gen: gen, attemptId: attemptId, stage: "codec_config")
                                         }
                                     }
                                 )
                             } catch {
                                 let detail = "v2 codec config parse error: \(error)"
                                 await MainActor.run { [weak self] in
-                                    guard let self, self.generation == gen else { return }; self.handleDecodeFailure(detail: detail, gen: gen, attemptId: attemptId)
+                                    guard let self, self.generation == gen else { return }; self.handleDecodeFailure(detail: detail, gen: gen, attemptId: attemptId, stage: "codec_config_parse")
                                 }
                             }
                         case .videoFrame:
@@ -906,19 +1280,32 @@ final class H264StreamController {
                                         guard let self, self.generation == gen else { return }; self.markFirstFrameRendered(gen: gen, attemptId: attemptId)
                                     }
                                 },
+                                onFirstKeyframe: { [weak self] byteLen in
+                                    Task { @MainActor [weak self] in
+                                        guard let self, self.generation == gen else { return }; self.callbacks.onFirstKeyframe?(attemptId, byteLen)
+                                    }
+                                },
                                 onNeedKeyframe: { [weak self] in
                                     Task { @MainActor [weak self] in
-                                        guard let self, self.generation == gen else { return }; self.requestKeyframe()
+                                        guard let self, self.generation == gen else { return }; self.requestKeyframe(reason: "decoder_need_keyframe")
                                     }
                                 },
                                 onDecodeFailure: { [weak self] detail in
                                     Task { @MainActor [weak self] in
-                                        guard let self, self.generation == gen else { return }; self.handleDecodeFailure(detail: detail, gen: gen, attemptId: attemptId)
+                                        guard let self, self.generation == gen else { return }; self.handleDecodeFailure(detail: detail, gen: gen, attemptId: attemptId, stage: "v2_video_frame")
                                     }
                                 }
                             )
                         case .stillJPEG:
                             let isIdle = hdr.flags.contains(.idleHeartbeat); showingStillImage = true
+                            let isFirstKF = trace?.recordPacket(msgType: "still_jpeg", isKey: true, bytes: packet.payload.count, formatDescReady: true, layerAttached: true) ?? false
+                            if isFirstKF {
+                                let byteLen = packet.payload.count
+                                Task { @MainActor [weak self] in
+                                    guard let self, self.generation == gen else { return }
+                                    self.callbacks.onFirstKeyframe?(attemptId, byteLen)
+                                }
+                            }
                             stillCoalescer.enqueue(data: packet.payload, isV2: true, isIdle: isIdle, gen: gen, attemptId: attemptId) { [weak self] img, _, idle, g, aid in
                                 Task { @MainActor [weak self] in
                                     self?.deliverV2StillJPEGOnMain(img, isIdle: idle, gen: g, attemptId: aid)
@@ -989,7 +1376,7 @@ final class H264StreamController {
     private func syncV2HeaderOnMain(_ hdr: DesktopV2FrameHeader, clearStillImage: Bool, gen: Int, attemptId: Int) {
         guard gen == generation else { return }; markSocketOpened(gen: gen, attemptId: attemptId)
         if hdr.streamEpoch != currentEpoch {
-            let hadPrior = currentEpoch != 0; currentEpoch = hdr.streamEpoch; if hadPrior { epochNeedsFirstFrame = true; callbacks.onEpochChanged?(attemptId, hdr.streamEpoch) }
+            let hadPrior = currentEpoch != 0; currentEpoch = hdr.streamEpoch; connectTrace?.recordEpoch(hdr.streamEpoch); if hadPrior { epochNeedsFirstFrame = true; callbacks.onEpochChanged?(attemptId, hdr.streamEpoch) }
         }
         applyV2HeaderMeta(hdr); if clearStillImage && stillImage != nil { stillImage = nil }
     }
@@ -1004,16 +1391,43 @@ final class H264StreamController {
     }
     private func handleText(_ text: String, gen: Int, attemptId: Int, isV2: Bool) {
         guard gen == generation else { return }; markSocketOpened(gen: gen, attemptId: attemptId); guard let data = text.data(using: .utf8), let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let type = obj["type"] as? String else { return }
+        if type == "connect_stage" {
+            let ev = DesktopConnectStageEvent(
+                traceId: (obj["traceId"] as? String) ?? "",
+                stage: (obj["stage"] as? String) ?? "",
+                detail: (obj["detail"] as? String) ?? "",
+                transport: (obj["transport"] as? String) ?? "",
+                route: (obj["route"] as? String) ?? "",
+                peerAddr: (obj["peerAddr"] as? String) ?? "",
+                elapsedMs: (obj["elapsedMs"] as? NSNumber)?.intValue ?? 0,
+                attempt: (obj["attempt"] as? NSNumber)?.intValue ?? 0,
+                warning: (obj["warning"] as? String) ?? "",
+                errorCode: (obj["errorCode"] as? String) ?? ""
+            )
+            if activeTransport.isEmpty && !ev.transport.isEmpty { activeTransport = ev.transport }
+            connectTrace?.recordConnectStage(ev)
+            callbacks.onConnectStage?(attemptId, ev)
+            return
+        }
         if isV2 {
             switch type {
             case "video_ready":
+                let readyCodec = (obj["codec"] as? String) ?? ""
+                let readyBackend = (obj["backend"] as? String) ?? ""
                 let readyTransport = (obj["transportClass"] as? String) ?? ""
+                let readyEpoch = (obj["streamEpoch"] as? NSNumber)?.uint16Value ?? 0
                 activeTransport = readyTransport
-                ClientDiagnosticsLogger.shared.log("info", category: "desktop", "video_ready", fields: [ "codec": (obj["codec"] as? String) ?? "", "preset": (obj["preset"] as? String) ?? "", "backend": (obj["backend"] as? String) ?? "", "transport": readyTransport ]); var next = meta ?? H264StreamMeta(); if let codec = obj["codec"] as? String, !codec.isEmpty { next.codec = codec }; if let preset = obj["preset"] as? String { next.preset = preset }; if let fpsVal = (obj["fps"] as? NSNumber)?.intValue, fpsVal > 0 { next.fps = fpsVal; decoder.updateFPSScale(Int32(fpsVal)) }; if let kbps = (obj["bitrateKbps"] as? NSNumber)?.intValue { next.bitrateKbps = kbps }
+                connectTrace?.recordVideoReady(codec: readyCodec, backend: readyBackend, transport: readyTransport, streamEpoch: readyEpoch)
+                ClientDiagnosticsLogger.shared.log("info", category: "desktop", "video_ready", fields: [ "codec": readyCodec, "preset": (obj["preset"] as? String) ?? "", "backend": readyBackend, "transport": readyTransport ]); var next = meta ?? H264StreamMeta(); if !readyCodec.isEmpty { next.codec = readyCodec }; if let preset = obj["preset"] as? String { next.preset = preset }; if let fpsVal = (obj["fps"] as? NSNumber)?.intValue, fpsVal > 0 { next.fps = fpsVal; decoder.updateFPSScale(Int32(fpsVal)) }; if let kbps = (obj["bitrateKbps"] as? NSNumber)?.intValue { next.bitrateKbps = kbps }
                 if let epoch = (obj["streamEpoch"] as? NSNumber)?.uint16Value, epoch != currentEpoch {
-                    let hadPrior = currentEpoch != 0; currentEpoch = epoch; if hadPrior { epochNeedsFirstFrame = true; callbacks.onEpochChanged?(attemptId, epoch) }
+                    let hadPrior = currentEpoch != 0; currentEpoch = epoch; connectTrace?.recordEpoch(epoch); if hadPrior { epochNeedsFirstFrame = true; callbacks.onEpochChanged?(attemptId, epoch) }
                 }
-                if meta != next { meta = next }; if !error.isEmpty { error = "" }; let presetLower = ((obj["preset"] as? String) ?? "").lowercased(); let transportLower = ((obj["transportClass"] as? String) ?? "").lowercased()
+                if meta != next { meta = next }; if !error.isEmpty { error = "" }; let presetLower = ((obj["preset"] as? String) ?? "").lowercased(); let transportLower = readyTransport.lowercased()
+                callbacks.onVideoReady?(attemptId, readyCodec, readyBackend, readyTransport)
+                if !sentInitialVideoReadyKeyframe && !hadFirstFrameInCurrentGen {
+                    sentInitialVideoReadyKeyframe = true
+                    requestKeyframe(reason: "video_ready")
+                }
                 if activeIsCellular, activeRequestedPreset == "auto", !legacyCellularLowApplied, transportLower != "cellular", presetLower == "ultra", let ws = task {
                     legacyCellularLowApplied = true; let profilePayload: [String: Any] = ["type": "profile", "preset": "auto", "maxWidth": 2560, "maxHeight": 1440]
                     if let pdata = try? JSONSerialization.data(withJSONObject: profilePayload), let ptxt = String(data: pdata, encoding: .utf8) {
@@ -1051,6 +1465,7 @@ private final class H264DecoderWorker: @unchecked Sendable {
     private weak var observedLayer: AVSampleBufferDisplayLayer?
     private var currentFirstFrameHandler: (@Sendable () -> Void)?; private var currentNeedKeyframeHandler: (@Sendable () -> Void)?; private var currentDecodeFailureHandler: (@Sendable (String) -> Void)?
     private var activeGeneration = 0
+    private var connectTrace: DesktopConnectTrace? = nil
     private var formatDesc: CMVideoFormatDescription?; private var vpsData: Data?; private var spsData: Data?; private var ppsData: Data?
     private var cachedV2Codec: DesktopV2Codec?; private var cachedV2Config: DesktopV2CodecConfig?; private var cachedV2ConfigEpoch: UInt16 = 0
     private var lastV2KeyFrame: (header: DesktopV2FrameHeader, payload: Data)?; private var lastV1KeyPacket: Data?
@@ -1107,16 +1522,16 @@ private final class H264DecoderWorker: @unchecked Sendable {
         }
         if activeGeneration > 0 { needKeyframe = true; onNeedKeyframe() }
     }
-    func reset(generation: Int, fpsScale: Int32, removeDisplayedImage: Bool = true, initialPreview: DesktopV2PreviewKeyframe? = nil, onFirstFrame: (@Sendable () -> Void)? = nil, onNeedKeyframe: (@Sendable () -> Void)? = nil, onDecodeFailure: (@Sendable (String) -> Void)? = nil) {
+    func reset(generation: Int, fpsScale: Int32, removeDisplayedImage: Bool = true, initialPreview: DesktopV2PreviewKeyframe? = nil, trace: DesktopConnectTrace? = nil, onFirstFrame: (@Sendable () -> Void)? = nil, onNeedKeyframe: (@Sendable () -> Void)? = nil, onDecodeFailure: (@Sendable (String) -> Void)? = nil) {
         counterLock.lock(); frameCounter = 0; droppedCounter = 0; pendingFrameCount = 0; fastNeedKeyframe = true; lastKeyframeRequestAt = 0; latestPreviewSnapshot = nil; counterLock.unlock()
         queue.async { [weak self] in
-            guard let self else { return }; self.activeGeneration = generation; self.currentFirstFrameHandler = onFirstFrame; self.currentNeedKeyframeHandler = onNeedKeyframe; self.currentDecodeFailureHandler = onDecodeFailure; self.fpsScale = max(1, fpsScale); self.formatDesc = nil; self.vpsData = nil; self.spsData = nil; self.ppsData = nil; self.cachedV2Codec = nil; self.cachedV2Config = nil; self.cachedV2ConfigEpoch = 0; self.lastV2KeyFrame = nil; self.lastV1KeyPacket = nil; self.pendingReplayOnAttach = false; self.pendingPreviewOnAttach = initialPreview; self.needKeyframe = true; self.reportedConnected = false; self.ptsCounter = 0; self.lastKeyframeRequestAt = 0; if removeDisplayedImage && initialPreview == nil { self.stageLayer?.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil); self.sidebarLayer?.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil) } else { self.stageLayer?.sampleBufferRenderer.flush(); self.sidebarLayer?.sampleBufferRenderer.flush() }; if let preview = initialPreview, let layer = self.activeLayer { self.pendingPreviewOnAttach = nil; self.renderPreviewKeyframe(preview, onto: layer) }
+            guard let self else { return }; self.activeGeneration = generation; self.connectTrace = trace; self.currentFirstFrameHandler = onFirstFrame; self.currentNeedKeyframeHandler = onNeedKeyframe; self.currentDecodeFailureHandler = onDecodeFailure; self.fpsScale = max(1, fpsScale); self.formatDesc = nil; self.vpsData = nil; self.spsData = nil; self.ppsData = nil; self.cachedV2Codec = nil; self.cachedV2Config = nil; self.cachedV2ConfigEpoch = 0; self.lastV2KeyFrame = nil; self.lastV1KeyPacket = nil; self.pendingReplayOnAttach = false; self.pendingPreviewOnAttach = initialPreview; self.needKeyframe = true; self.reportedConnected = false; self.ptsCounter = 0; self.lastKeyframeRequestAt = 0; if removeDisplayedImage && initialPreview == nil { self.stageLayer?.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil); self.sidebarLayer?.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil) } else { self.stageLayer?.sampleBufferRenderer.flush(); self.sidebarLayer?.sampleBufferRenderer.flush() }; if let preview = initialPreview, let layer = self.activeLayer { self.pendingPreviewOnAttach = nil; self.renderPreviewKeyframe(preview, onto: layer) }
         }
     }
     func stopAndFlush(generation: Int, removeDisplayedImage: Bool = true) {
         counterLock.lock(); frameCounter = 0; droppedCounter = 0; pendingFrameCount = 0; fastNeedKeyframe = true; lastKeyframeRequestAt = 0; latestPreviewSnapshot = nil; counterLock.unlock()
         queue.async { [weak self] in
-            guard let self else { return }; self.activeGeneration = generation; self.currentFirstFrameHandler = nil; self.currentNeedKeyframeHandler = nil; self.currentDecodeFailureHandler = nil; self.formatDesc = nil; self.vpsData = nil; self.spsData = nil; self.ppsData = nil; self.cachedV2Codec = nil; self.cachedV2Config = nil; self.cachedV2ConfigEpoch = 0; self.lastV2KeyFrame = nil; self.lastV1KeyPacket = nil; self.pendingReplayOnAttach = false; self.pendingPreviewOnAttach = nil; self.needKeyframe = true; self.reportedConnected = false
+            guard let self else { return }; self.activeGeneration = generation; self.connectTrace = nil; self.currentFirstFrameHandler = nil; self.currentNeedKeyframeHandler = nil; self.currentDecodeFailureHandler = nil; self.formatDesc = nil; self.vpsData = nil; self.spsData = nil; self.ppsData = nil; self.cachedV2Codec = nil; self.cachedV2Config = nil; self.cachedV2ConfigEpoch = 0; self.lastV2KeyFrame = nil; self.lastV1KeyPacket = nil; self.pendingReplayOnAttach = false; self.pendingPreviewOnAttach = nil; self.needKeyframe = true; self.reportedConnected = false
             if removeDisplayedImage {
                 self.installFailureObserverIfNeeded(for: nil)
                 self.stageLayer?.sampleBufferRenderer.stopRequestingMediaData()
@@ -1143,22 +1558,27 @@ private final class H264DecoderWorker: @unchecked Sendable {
         counterLock.lock(); let shouldSend = shouldRequestKeyframeLocked(minInterval: minInterval); counterLock.unlock(); if shouldSend { handler() }
     }
     func drainFrameCount() -> Int { counterLock.lock(); let c = frameCounter; frameCounter = 0; counterLock.unlock(); return c }; func drainQoSStats() -> (decoded: Int, dropped: Int, queueDepth: Int) { counterLock.lock(); let dec = frameCounter; let drp = droppedCounter; let qd = pendingFrameCount; frameCounter = 0; droppedCounter = 0; counterLock.unlock(); return (dec, drp, qd) }
-    func enqueueV2Config(header: DesktopV2FrameHeader, config: DesktopV2CodecConfig, generation: Int, onDecodeFailure: @escaping @Sendable (String) -> Void) {
+    func enqueueV2Config(header: DesktopV2FrameHeader, config: DesktopV2CodecConfig, generation: Int, onConfigReady: (@Sendable (String, Int, Int) -> Void)? = nil, onDecodeFailure: @escaping @Sendable (String) -> Void) {
         queue.async { [weak self] in
             guard let self, self.activeGeneration == generation else { return }; let changed = self.cachedV2Config != config || self.cachedV2Codec != header.codec || self.cachedV2ConfigEpoch != header.streamEpoch; self.cachedV2Codec = header.codec; self.cachedV2Config = config; self.cachedV2ConfigEpoch = header.streamEpoch
             if changed {
                 self.lastV2KeyFrame = nil; self.needKeyframe = true; self.setFastNeedKeyframe(true); if self.formatDesc != nil { self.activeLayer?.sampleBufferRenderer.flush() }
             }
-            _ = self.buildV2FormatDesc(codec: header.codec, config: config, onDecodeFailure: onDecodeFailure)
+            if self.buildV2FormatDesc(codec: header.codec, config: config, width: Int(header.width), height: Int(header.height), onDecodeFailure: onDecodeFailure) {
+                onConfigReady?(header.codec.wireName, Int(header.width), Int(header.height))
+            }
         }
     }
-    func enqueueV2Frame(header: DesktopV2FrameHeader, payload: Data, generation: Int, onFirstFrame: @escaping @Sendable () -> Void, onNeedKeyframe: @escaping @Sendable () -> Void, onDecodeFailure: @escaping @Sendable (String) -> Void) {
-        let isKey = header.flags.contains(.key); counterLock.lock()
+    func enqueueV2Frame(header: DesktopV2FrameHeader, payload: Data, generation: Int, onFirstFrame: @escaping @Sendable () -> Void, onFirstKeyframe: (@Sendable (Int) -> Void)? = nil, onNeedKeyframe: @escaping @Sendable () -> Void, onDecodeFailure: @escaping @Sendable (String) -> Void) {
+        let isKey = header.flags.contains(.key); let byteLen = payload.count; counterLock.lock()
         if !isKey && (fastNeedKeyframe || pendingFrameCount >= 8) {
             let wasWaiting = fastNeedKeyframe; fastNeedKeyframe = true; droppedCounter += 1; let shouldRequest = shouldRequestKeyframeLocked(minInterval: wasWaiting ? 1.5 : 0.3); counterLock.unlock()
-            if shouldRequest {
-                queue.async { [weak self] in
-                    guard let self, self.activeGeneration == generation else { return }; self.needKeyframe = true; onNeedKeyframe()
+            queue.async { [weak self] in
+                guard let self, self.activeGeneration == generation else { return }
+                let _ = self.connectTrace?.recordPacket(msgType: "video_frame", isKey: false, bytes: byteLen, formatDescReady: self.formatDesc != nil, layerAttached: self.activeLayer != nil)
+                self.connectTrace?.recordPreFrameDrop(reason: "non_keyframe", isKey: false, bytes: byteLen, formatDescReady: self.formatDesc != nil, layerAttached: self.activeLayer != nil)
+                if shouldRequest {
+                    self.needKeyframe = true; onNeedKeyframe()
                 }
             }
             return
@@ -1170,6 +1590,8 @@ private final class H264DecoderWorker: @unchecked Sendable {
                 self.counterLock.lock(); if self.pendingFrameCount > 0 { self.pendingFrameCount -= 1 }; self.counterLock.unlock()
             }
             guard self.activeGeneration == generation else { return }; let isIdle = header.flags.contains(.idleHeartbeat)
+            let isFirstKF = self.connectTrace?.recordPacket(msgType: "video_frame", isKey: isKey, bytes: byteLen, formatDescReady: self.formatDesc != nil, layerAttached: self.activeLayer != nil) ?? false
+            if isFirstKF { onFirstKeyframe?(byteLen) }
             guard DesktopV2CodecConfig.validateAVCCAccessUnit(payload) else {
                 onDecodeFailure("Invalid AVCC/HVCC access unit framing"); return
             }
@@ -1181,23 +1603,30 @@ private final class H264DecoderWorker: @unchecked Sendable {
                     self.counterLock.unlock()
                 }
             }
-            if self.needKeyframe && !isKey { self.setFastNeedKeyframe(true); self.requestKeyframeThrottled(onNeedKeyframe, minInterval: 1.5); return }
+            if self.needKeyframe && !isKey {
+                self.connectTrace?.recordPreFrameDrop(reason: "non_keyframe", isKey: false, bytes: byteLen, formatDescReady: self.formatDesc != nil, layerAttached: self.activeLayer != nil)
+                self.setFastNeedKeyframe(true); self.requestKeyframeThrottled(onNeedKeyframe, minInterval: 1.5); return
+            }
             if self.formatDesc == nil, let cfg = self.cachedV2Config, let codec = self.cachedV2Codec {
-                if !self.buildV2FormatDesc(codec: codec, config: cfg, onDecodeFailure: onDecodeFailure) { return }
+                if !self.buildV2FormatDesc(codec: codec, config: cfg, width: Int(header.width), height: Int(header.height), onDecodeFailure: onDecodeFailure) { return }
             }
             guard let fmt = self.formatDesc else {
+                self.connectTrace?.recordPreFrameDrop(reason: "format_desc_nil", isKey: isKey, bytes: byteLen, formatDescReady: false, layerAttached: self.activeLayer != nil)
                 if isKey { self.needKeyframe = true; self.setFastNeedKeyframe(true); self.requestKeyframeThrottled(onNeedKeyframe) }; return
             }
-            guard let layer = self.activeLayer else { self.pendingReplayOnAttach = true; return }; self.installFailureObserverIfNeeded(for: layer); if isKey && header.flags.contains(.discontinuity) { layer.sampleBufferRenderer.flush() }; let ok = self.enqueueZeroCopyAVCC(payload: payload, formatDesc: fmt, isKey: isKey, onto: layer, onNeedKeyframe: onNeedKeyframe, onDecodeFailure: onDecodeFailure)
+            guard let layer = self.activeLayer else {
+                self.connectTrace?.recordPreFrameDrop(reason: "layer_nil", isKey: isKey, bytes: byteLen, formatDescReady: true, layerAttached: false)
+                self.pendingReplayOnAttach = true; return
+            }; self.installFailureObserverIfNeeded(for: layer); if isKey && header.flags.contains(.discontinuity) { layer.sampleBufferRenderer.flush() }; let ok = self.enqueueZeroCopyAVCC(payload: payload, formatDesc: fmt, isKey: isKey, onto: layer, onNeedKeyframe: onNeedKeyframe, onDecodeFailure: onDecodeFailure)
             if ok {
                 self.needKeyframe = false; if !isIdle { self.counterLock.lock(); self.frameCounter += 1; self.counterLock.unlock() }; if !self.reportedConnected { self.reportedConnected = true; onFirstFrame() }
             }
         }
     }
-    @discardableResult private func buildV2FormatDesc(codec: DesktopV2Codec, config: DesktopV2CodecConfig, onDecodeFailure: @escaping @Sendable (String) -> Void) -> Bool {
-        let paramDatas = config.paramSets.map(\.data).filter { !$0.isEmpty }; guard !paramDatas.isEmpty else { onDecodeFailure("CodecConfig missing parameter sets"); return false }
+    @discardableResult private func buildV2FormatDesc(codec: DesktopV2Codec, config: DesktopV2CodecConfig, width: Int = 0, height: Int = 0, onDecodeFailure: @escaping @Sendable (String) -> Void) -> Bool {
+        let paramDatas = config.paramSets.map(\.data).filter { !$0.isEmpty }; guard !paramDatas.isEmpty else { connectTrace?.recordCodecConfig(codec: codec.wireName, paramSetCount: 0, osStatus: -1, width: width, height: height); onDecodeFailure("CodecConfig missing parameter sets"); return false }
         switch codec {
-        case .h264: guard paramDatas.count >= 2 else { onDecodeFailure("H.264 CodecConfig requires SPS and PPS"); return false }; let status = createH264FormatDesc(paramSets: paramDatas); if status != noErr { onDecodeFailure("CMVideoFormatDescriptionCreateFromH264ParameterSets failed (OSStatus \(status))"); return false }; return true; case .hevc: guard paramDatas.count >= 3 else { onDecodeFailure("HEVC CodecConfig requires VPS, SPS, and PPS"); return false }; let status = createHEVCFormatDesc(paramSets: paramDatas); if status != noErr { onDecodeFailure("CMVideoFormatDescriptionCreateFromHEVCParameterSets failed (OSStatus \(status))"); return false }; return true; case .jpeg: return true
+        case .h264: guard paramDatas.count >= 2 else { connectTrace?.recordCodecConfig(codec: codec.wireName, paramSetCount: paramDatas.count, osStatus: -1, width: width, height: height); onDecodeFailure("H.264 CodecConfig requires SPS and PPS"); return false }; let status = createH264FormatDesc(paramSets: paramDatas); connectTrace?.recordCodecConfig(codec: codec.wireName, paramSetCount: paramDatas.count, osStatus: status, width: width, height: height); if status != noErr { onDecodeFailure("CMVideoFormatDescriptionCreateFromH264ParameterSets failed (OSStatus \(status))"); return false }; return true; case .hevc: guard paramDatas.count >= 3 else { connectTrace?.recordCodecConfig(codec: codec.wireName, paramSetCount: paramDatas.count, osStatus: -1, width: width, height: height); onDecodeFailure("HEVC CodecConfig requires VPS, SPS, and PPS"); return false }; let status = createHEVCFormatDesc(paramSets: paramDatas); connectTrace?.recordCodecConfig(codec: codec.wireName, paramSetCount: paramDatas.count, osStatus: status, width: width, height: height); if status != noErr { onDecodeFailure("CMVideoFormatDescriptionCreateFromHEVCParameterSets failed (OSStatus \(status))"); return false }; return true; case .jpeg: return true
         }
     }
     private func createH264FormatDesc(paramSets: [Data]) -> OSStatus {
@@ -1250,7 +1679,7 @@ private final class H264DecoderWorker: @unchecked Sendable {
     }
     func enqueueV1Packet(_ packet: Data, generation: Int, onFirstFrame: @escaping @Sendable () -> Void, onNeedKeyframe: @escaping @Sendable () -> Void, onDecodeFailure: @escaping @Sendable (String) -> Void) {
         queue.async { [weak self] in
-            guard let self, self.activeGeneration == generation else { return }; guard packet.count > 2 else { return }; let kind = packet[packet.startIndex]; let isKey = (kind == 0x02 || kind == 0x04); if isKey { self.lastV1KeyPacket = packet }; guard let layer = self.activeLayer else { self.pendingReplayOnAttach = true; return }; self.installFailureObserverIfNeeded(for: layer); _ = self.decodeAndEnqueueV1(packet, onto: layer, trackStats: true, onFirstFrame: onFirstFrame, onNeedKeyframe: onNeedKeyframe, onDecodeFailure: onDecodeFailure)
+            guard let self, self.activeGeneration == generation else { return }; guard packet.count > 2 else { return }; let kind = packet[packet.startIndex]; let isKey = (kind == 0x02 || kind == 0x04); let _ = self.connectTrace?.recordPacket(msgType: "v1_video", isKey: isKey, bytes: packet.count, formatDescReady: self.formatDesc != nil, layerAttached: self.activeLayer != nil); if isKey { self.lastV1KeyPacket = packet }; guard let layer = self.activeLayer else { self.connectTrace?.recordPreFrameDrop(reason: "layer_nil", isKey: isKey, bytes: packet.count, formatDescReady: self.formatDesc != nil, layerAttached: false); self.pendingReplayOnAttach = true; return }; self.installFailureObserverIfNeeded(for: layer); _ = self.decodeAndEnqueueV1(packet, onto: layer, trackStats: true, onFirstFrame: onFirstFrame, onNeedKeyframe: onNeedKeyframe, onDecodeFailure: onDecodeFailure)
         }
     }
     @discardableResult private func decodeAndEnqueueV1(_ packet: Data, onto layer: AVSampleBufferDisplayLayer, trackStats: Bool, onFirstFrame: (@Sendable () -> Void)?, onNeedKeyframe: @escaping @Sendable () -> Void, onDecodeFailure: @escaping @Sendable (String) -> Void) -> Bool {
@@ -1307,7 +1736,7 @@ final class DesktopStreamHub {
         }
         cachedPreviewByTarget[activeTarget] = preview
     }
-    func acquire(owner: DesktopStreamOwner, hub: HubStore, target: String, codec: String, preset: String, isV2: Bool = false, viewOnly: Bool = false, trackFPS: Bool, reconnectGen: Int = 0, attemptId: Int = 0, preserveDisplayedFrame: Bool = false, callbacks: DesktopStreamCallbacks = DesktopStreamCallbacks()) { leaseEpoch &+= 1; stopGraceTask?.cancel(); stopGraceTask = nil; leases[owner] = Lease(target: target, codec: codec, preset: preset, isV2: isV2, viewOnly: viewOnly, trackFPS: trackFPS, reconnectGen: reconnectGen); reconcile(hub: hub, attemptId: attemptId, preserveDisplayedFrame: preserveDisplayedFrame, callbacks: callbacks) }
+    func acquire(owner: DesktopStreamOwner, hub: HubStore, target: String, codec: String, preset: String, isV2: Bool = false, viewOnly: Bool = false, trackFPS: Bool, reconnectGen: Int = 0, attemptId: Int = 0, preserveDisplayedFrame: Bool = false, traceId: String = "", tier: String = "", callbacks: DesktopStreamCallbacks = DesktopStreamCallbacks()) { leaseEpoch &+= 1; stopGraceTask?.cancel(); stopGraceTask = nil; leases[owner] = Lease(target: target, codec: codec, preset: preset, isV2: isV2, viewOnly: viewOnly, trackFPS: trackFPS, reconnectGen: reconnectGen); reconcile(hub: hub, attemptId: attemptId, preserveDisplayedFrame: preserveDisplayedFrame, traceId: traceId, tier: tier, callbacks: callbacks) }
     func release(owner: DesktopStreamOwner, hub: HubStore? = nil, immediate: Bool = false, clearImage: Bool = false) {
         leases.removeValue(forKey: owner)
         if !leases.isEmpty {
@@ -1334,14 +1763,15 @@ final class DesktopStreamHub {
         guard cachedFallbackTarget == target, let img = cachedFallbackImage else { return nil }; return (img, cachedFallbackMeta)
     }
     func clearFallbackCache() { cachedFallbackTarget = ""; cachedFallbackImage = nil; cachedFallbackMeta = nil; cachedPreviewByTarget.removeAll() }
-    private func reconcile(hub: HubStore, attemptId: Int = 0, preserveDisplayedFrame: Bool = false, callbacks: DesktopStreamCallbacks = DesktopStreamCallbacks()) {
+    private func reconcile(hub: HubStore, attemptId: Int = 0, preserveDisplayedFrame: Bool = false, traceId: String = "", tier: String = "", callbacks: DesktopStreamCallbacks = DesktopStreamCallbacks()) {
         guard let win = leases[.stage] ?? leases[.sidebar] else { stopVideoOnly(clearImage: false); return }; let canReuse = controller.isAlive && activeTarget == win.target && activeCodec == win.codec && activeIsV2 == win.isV2 && activeViewOnly == win.viewOnly && activeBaseURL == hub.baseURL && activeAuthToken == hub.authToken && activeReconnectGen == win.reconnectGen
         if canReuse {
             controller.setTrackFPS(win.trackFPS); if activePreset != win.preset { activePreset = win.preset; controller.setPreset(win.preset) }; return
         }
         saveCurrentPreviewIfAvailable()
-    let req: URLRequest?
-        if win.isV2 { req = hub.makeDesktopV2VideoWSRequest(target: win.target, preset: win.preset, codec: win.codec, viewOnly: win.viewOnly) } else { let reqPreset = win.preset == "auto" ? nil : win.preset; req = hub.makeDesktopWSRequest(target: win.target, preset: reqPreset, codec: win.codec, viewOnly: win.viewOnly) }; guard let req else { stopVideoOnly(clearImage: !preserveDisplayedFrame); return }; let preview = win.isV2 ? cachedPreviewByTarget[win.target] : nil; activeTarget = win.target; activeCodec = win.codec; activePreset = win.preset; activeIsV2 = win.isV2; activeViewOnly = win.viewOnly; activeBaseURL = hub.baseURL; activeAuthToken = hub.authToken; activeReconnectGen = win.reconnectGen; controller.start(request: req, isV2: win.isV2, attemptId: attemptId, trackFPS: win.trackFPS, preserveDisplayedFrame: preserveDisplayedFrame, initialPreview: preview, callbacks: callbacks)
+        let resolvedTraceId = traceId.isEmpty ? DesktopSessionTiming.makeTraceId() : traceId
+        let req: URLRequest?
+        if win.isV2 { req = hub.makeDesktopV2VideoWSRequest(target: win.target, preset: win.preset, codec: win.codec, viewOnly: win.viewOnly, traceId: resolvedTraceId) } else { let reqPreset = win.preset == "auto" ? nil : win.preset; req = hub.makeDesktopWSRequest(target: win.target, preset: reqPreset, codec: win.codec, viewOnly: win.viewOnly, traceId: resolvedTraceId) }; guard let req else { stopVideoOnly(clearImage: !preserveDisplayedFrame); return }; let preview = win.isV2 ? cachedPreviewByTarget[win.target] : nil; activeTarget = win.target; activeCodec = win.codec; activePreset = win.preset; activeIsV2 = win.isV2; activeViewOnly = win.viewOnly; activeBaseURL = hub.baseURL; activeAuthToken = hub.authToken; activeReconnectGen = win.reconnectGen; controller.start(request: req, isV2: win.isV2, attemptId: attemptId, trackFPS: win.trackFPS, preserveDisplayedFrame: preserveDisplayedFrame, initialPreview: preview, traceId: resolvedTraceId, target: win.target, tier: tier, callbacks: callbacks)
     }
 }
 private func parseAnnexBNALURanges(_ data: Data) -> [Range<Data.Index>] {

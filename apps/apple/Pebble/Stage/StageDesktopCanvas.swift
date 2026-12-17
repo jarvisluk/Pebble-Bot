@@ -3,11 +3,19 @@ final class DesktopStageCoordinator {
     var fsm = DesktopSessionFSM()
     var fallbackImage: PlatformImage?; var fallbackMeta: H264StreamMeta?
     var frameFps: Int = 0; var frameBitrateKbps: Int = 0; var lastTargetState: String = ""; var wakingTarget: Bool = false
+    var connectDiagnostics: PebbleConnectDiagnostics? = nil
     @ObservationIgnored private var connectTimerTask: Task<Void, Never>?
     @ObservationIgnored private var firstFrameWatchdogTask: Task<Void, Never>?
     @ObservationIgnored private var reconnectTimerTask: Task<Void, Never>?
     @ObservationIgnored private var stabilityTimerTask: Task<Void, Never>?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private var diagTickerTask: Task<Void, Never>?
+    @ObservationIgnored private var epochWatchdogResetCount: Int = 0
+    @ObservationIgnored private var epochWatchdogResetAttemptId: Int = 0
+    @ObservationIgnored private var activeTraceId: String = ""
+    @ObservationIgnored private var attemptStartedAt: CFAbsoluteTime = 0
+    @ObservationIgnored private var connectSteps: [PebbleConnectStep] = []
+    @ObservationIgnored private var lastConnectStageEvent: DesktopConnectStageEvent? = nil
     @ObservationIgnored private weak var hub: HubStore?
     @ObservationIgnored private var activeTarget: String = "local"; @ObservationIgnored private var activeViewOnly: Bool = false; @ObservationIgnored private var activePreset: String = "auto"; @ObservationIgnored private var wsReconnectSeq: Int = 0; func bind(hub: HubStore, target: String, viewOnly: Bool = false, preset: String = "auto") { self.hub = hub; self.activeTarget = target.isEmpty ? "local" : target; self.activeViewOnly = viewOnly; let cleanPreset = preset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); self.activePreset = cleanPreset.isEmpty ? "auto" : cleanPreset }; func capabilities(for hub: HubStore, target: String) -> DesktopSessionCapabilities { DesktopSessionCapabilities(supportsV2: hub.supports("desktop.v2"), supportsV2HEVC: hub.supports("desktop.v2_hevc"), supportsV1H264: hub.supports("desktop.ws_h264"), supportsV1HEVC: hub.supports("desktop.ws_hevc"), isLocalTarget: hub.isLocalDesktopTarget(target), clientHWHEVC: platformSupportsHardwareHEVC, supportsV2RemoteVideo: hub.supports("desktop.v2_remote_video")) }
     func open(hub: HubStore, target: String, viewOnly: Bool = false, preset: String = "auto") { bind(hub: hub, target: target, viewOnly: viewOnly, preset: preset); lastTargetState = ""; if let cached = hub.desktopStream.cachedFallback(for: activeTarget) { fallbackImage = cached.image; fallbackMeta = cached.meta } else { fallbackImage = nil; fallbackMeta = nil }; frameFps = 0; frameBitrateKbps = 0; let caps = capabilities(for: hub, target: activeTarget); dispatch(.open(capabilities: caps)) }
@@ -28,15 +36,217 @@ final class DesktopStageCoordinator {
     }
     func manualRetry() { guard let hub else { return }; lastTargetState = ""; fallbackImage = nil; fallbackMeta = nil; frameFps = 0; frameBitrateKbps = 0; let caps = capabilities(for: hub, target: activeTarget); dispatch(.manualRetry(capabilities: caps)) }; func switchCompat() { dispatch(.switchCompat) }; func pause() { hub?.desktopStream.controller.sendPause(); dispatch(.pause) }; func resume() { dispatch(.resume) }; func setBackgroundPaused(_ paused: Bool) { guard fsm.state == .streaming || fsm.state == .waitingFirstFrame || fsm.state == .connecting else { return }; hub?.desktopStream.controller.setSoftPaused(paused) }; func disconnect(clearImage: Bool = false, deferred: Bool = false) { cancelAllTasks(); let effects = fsm.handle(.disconnect); apply(effects: effects, clearImageOnStop: clearImage, deferStopTransport: deferred) }
     func notifyPermissionDenied(message: String) { let aid = fsm.attemptId; dispatch(.serverError(attemptId: aid, code: "screen_recording_denied", message: message, retryable: false)) }; func notifyControlTargetState(state: String, code: String, error: String) { let clean = state.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); if !clean.isEmpty { lastTargetState = clean }; ClientDiagnosticsLogger.shared.log(clean == "live" ? "info" : "warn", category: "desktop", "control target_state", fields: ["target": activeTarget, "state": clean, "code": code, "fsmState": fsm.state.rawValue, "error": error]); if clean == "offline" && fsm.state == .streaming { return }; if clean == "live" && fsm.state == .error && fsm.lastErrorCode == "target_offline" { manualRetry(); return }; let aid = fsm.attemptId; dispatch(.targetStateChanged(attemptId: aid, state: clean, code: code, message: error)) }; func wakeAndRetry() async { guard let hub, !wakingTarget else { return }; wakingTarget = true; defer { wakingTarget = false }; try? await hub.wakeDesktopTarget(activeTarget); manualRetry() }
-    func dispatch(_ event: DesktopSessionEvent) { let prevState = fsm.state; let prevTier = fsm.currentTier; let effects = fsm.handle(event); if fsm.state != prevState || fsm.currentTier != prevTier || fsm.state == .error { let lvl = (fsm.state == .error || fsm.state == .blockedPermission) ? "error" : (fsm.state == .reconnecting ? "warn" : "info"); ClientDiagnosticsLogger.shared.log(lvl, category: "desktop", "fsm transition \(prevState.rawValue) -> \(fsm.state.rawValue)", fields: ["target": activeTarget, "tier": fsm.currentTier.rawValue, "attemptId": "\(fsm.attemptId)", "errorCode": fsm.lastErrorCode, "error": fsm.lastErrorMessage]) }; let shouldClearImage = (fsm.state == .blockedPermission || fsm.state == .disconnected); apply(effects: effects, clearImageOnStop: shouldClearImage) }; private func nowMs() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }; private func cancelAllTasks() { connectTimerTask?.cancel(); connectTimerTask = nil; firstFrameWatchdogTask?.cancel(); firstFrameWatchdogTask = nil; reconnectTimerTask?.cancel(); reconnectTimerTask = nil; stabilityTimerTask?.cancel(); stabilityTimerTask = nil; pollTask?.cancel(); pollTask = nil }
-    private func apply(effects: [DesktopSessionEffect], clearImageOnStop: Bool, deferStopTransport: Bool = false) { for effect in effects { switch effect { case .cancelTimers: connectTimerTask?.cancel(); connectTimerTask = nil; firstFrameWatchdogTask?.cancel(); firstFrameWatchdogTask = nil; reconnectTimerTask?.cancel(); reconnectTimerTask = nil; case .stopTransport: pollTask?.cancel(); pollTask = nil; stabilityTimerTask?.cancel(); stabilityTimerTask = nil; if deferStopTransport { let expectedAttemptId = fsm.attemptId; let targetHub = hub; Task { @MainActor [weak self] in await Task.yield(); guard let self, self.fsm.attemptId == expectedAttemptId, self.fsm.state == .disconnected else { return }; targetHub?.desktopStream.release(owner: .stage, hub: targetHub, immediate: true, clearImage: clearImageOnStop) } } else { hub?.desktopStream.release(owner: .stage, hub: hub, immediate: true, clearImage: clearImageOnStop) }; case .requestKeyframe: hub?.desktopStream.controller.requestKeyframe(); case .startVideoWS(let attemptId, let tier, let connectTimeoutMs): startVideoWS(attemptId: attemptId, tier: tier, connectTimeoutMs: connectTimeoutMs); case .startFirstFrameWatchdog(let attemptId, let timeoutMs): startFirstFrameWatchdog(attemptId: attemptId, timeoutMs: timeoutMs); case .startPolling(let attemptId): startPolling(attemptId: attemptId); case .scheduleReconnect(let attemptId, let delayMs): scheduleReconnect(attemptId: attemptId, delayMs: delayMs) } } }
-    private func startVideoWS(attemptId: Int, tier: DesktopTransportTier, connectTimeoutMs: Int) {
-        guard let hub else { return }; pollTask?.cancel(); pollTask = nil; wsReconnectSeq += 1; let preserveLast = (fsm.state == .reconnecting || fsm.hasRenderedFrameInSession); let effectiveConnectTimeoutMs = hub.isCellularNetwork ? max(connectTimeoutMs, DesktopSessionTiming.wsConnectTimeoutCellularMs) : connectTimeoutMs; connectTimerTask?.cancel(); connectTimerTask = Task { [weak self] in try? await Task.sleep(nanoseconds: UInt64(effectiveConnectTimeoutMs) * 1_000_000); guard let self, !Task.isCancelled else { return }; self.dispatch(.wsConnectTimeout(attemptId: attemptId)) }
-        let callbacks = DesktopStreamCallbacks(onWSOpened: { [weak self] aid in self?.connectTimerTask?.cancel(); self?.connectTimerTask = nil; self?.dispatch(.wsOpened(attemptId: aid)) }, onFirstFrame: { [weak self] aid in guard let self else { return }; self.dispatch(.firstFrameRendered(attemptId: aid, nowMs: self.nowMs())); self.scheduleStreamingStabilityReset(attemptId: aid) }, onDecodeFailure: { [weak self] aid, detail in self?.dispatch(.decoderFailed(attemptId: aid, message: detail)) }, onServerError: { [weak self] aid, code, msg, retryable in self?.dispatch(.serverError(attemptId: aid, code: code, message: msg, retryable: retryable)) }, onTargetState: { [weak self] aid, state, code, msg in guard let self else { return }; let clean = state.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); if !clean.isEmpty { self.lastTargetState = clean }; if clean == "offline" && self.fsm.state == .streaming { return }; self.dispatch(.targetStateChanged(attemptId: aid, state: clean, code: code, message: msg)) }, onStreamDropped: { [weak self] aid, code, msg in guard let self else { return }; self.dispatch(.streamDropped(attemptId: aid, code: code, message: msg, nowMs: self.nowMs())) }, onPongTimeout: { [weak self] aid in guard let self else { return }; self.dispatch(.pongTimeout(attemptId: aid, nowMs: self.nowMs())) }, onProbeFailed: { [weak self] aid in guard let self else { return }; self.dispatch(.probeFailed(attemptId: aid, nowMs: self.nowMs())) }, onEpochChanged: { [weak self] aid, _ in self?.startFirstFrameWatchdog(attemptId: aid, timeoutMs: DesktopSessionTiming.firstFrameWatchdogMs) })
-        hub.desktopStream.acquire(owner: .stage, hub: hub, target: activeTarget, codec: tier.codecQuery, preset: activePreset, isV2: tier.isV2, viewOnly: activeViewOnly, trackFPS: true, reconnectGen: wsReconnectSeq, attemptId: attemptId, preserveDisplayedFrame: preserveLast, callbacks: callbacks)
+    func dispatch(_ event: DesktopSessionEvent) { let prevState = fsm.state; let prevTier = fsm.currentTier; let effects = fsm.handle(event); if fsm.state != prevState || fsm.currentTier != prevTier || fsm.state == .error { let lvl = (fsm.state == .error || fsm.state == .blockedPermission) ? "error" : (fsm.state == .reconnecting ? "warn" : "info"); ClientDiagnosticsLogger.shared.log(lvl, category: "desktop", "fsm transition \(prevState.rawValue) -> \(fsm.state.rawValue)", fields: ["target": activeTarget, "tier": fsm.currentTier.rawValue, "attemptId": "\(fsm.attemptId)", "traceId": activeTraceId, "errorCode": fsm.lastErrorCode, "error": fsm.lastErrorMessage]) }; if fsm.state == .streaming || fsm.state == .disconnected || fsm.state == .paused || fsm.state == .blockedPermission || fsm.state == .error { diagTickerTask?.cancel(); diagTickerTask = nil; connectDiagnostics = nil }; let shouldClearImage = (fsm.state == .blockedPermission || fsm.state == .disconnected); apply(effects: effects, clearImageOnStop: shouldClearImage) }; private func nowMs() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }; private func cancelAllTasks() { connectTimerTask?.cancel(); connectTimerTask = nil; firstFrameWatchdogTask?.cancel(); firstFrameWatchdogTask = nil; reconnectTimerTask?.cancel(); reconnectTimerTask = nil; stabilityTimerTask?.cancel(); stabilityTimerTask = nil; pollTask?.cancel(); pollTask = nil; diagTickerTask?.cancel(); diagTickerTask = nil }
+    private func apply(effects: [DesktopSessionEffect], clearImageOnStop: Bool, deferStopTransport: Bool = false) { for effect in effects { switch effect { case .cancelTimers: connectTimerTask?.cancel(); connectTimerTask = nil; firstFrameWatchdogTask?.cancel(); firstFrameWatchdogTask = nil; reconnectTimerTask?.cancel(); reconnectTimerTask = nil; case .stopTransport: pollTask?.cancel(); pollTask = nil; stabilityTimerTask?.cancel(); stabilityTimerTask = nil; if deferStopTransport { let expectedAttemptId = fsm.attemptId; let targetHub = hub; Task { @MainActor [weak self] in await Task.yield(); guard let self, self.fsm.attemptId == expectedAttemptId, self.fsm.state == .disconnected else { return }; targetHub?.desktopStream.release(owner: .stage, hub: targetHub, immediate: true, clearImage: clearImageOnStop) } } else { hub?.desktopStream.release(owner: .stage, hub: hub, immediate: true, clearImage: clearImageOnStop) }; case .requestKeyframe: hub?.desktopStream.controller.requestKeyframe(reason: "fsm_effect"); case .startVideoWS(let attemptId, let tier, let connectTimeoutMs): startVideoWS(attemptId: attemptId, tier: tier, connectTimeoutMs: connectTimeoutMs); case .startFirstFrameWatchdog(let attemptId, let timeoutMs): startFirstFrameWatchdog(attemptId: attemptId, timeoutMs: timeoutMs); case .startPolling(let attemptId): startPolling(attemptId: attemptId); case .scheduleReconnect(let attemptId, let delayMs): scheduleReconnect(attemptId: attemptId, delayMs: delayMs) } } }
+    private func appendConnectStep(_ label: String, detail: String = "", isWarning: Bool = false) {
+        let elapsed = attemptStartedAt > 0 ? max(0, Int((CFAbsoluteTimeGetCurrent() - attemptStartedAt) * 1000)) : 0
+        connectSteps.append(PebbleConnectStep(elapsedMs: elapsed, label: label, detail: detail, isWarning: isWarning))
+        if connectSteps.count > 20 { connectSteps.removeFirst(connectSteps.count - 20) }
     }
-    private func startFirstFrameWatchdog(attemptId: Int, timeoutMs: Int) { firstFrameWatchdogTask?.cancel(); let effectiveTimeoutMs = (hub?.isCellularNetwork ?? false) ? max(timeoutMs, DesktopSessionTiming.firstFrameWatchdogMs + 1_500) : timeoutMs; firstFrameWatchdogTask = Task { [weak self] in try? await Task.sleep(nanoseconds: UInt64(effectiveTimeoutMs) * 1_000_000); guard let self, !Task.isCancelled else { return }; self.dispatch(.firstFrameTimeout(attemptId: attemptId)) } }; private func scheduleStreamingStabilityReset(attemptId: Int) { stabilityTimerTask?.cancel(); let delayNs = UInt64(DesktopSessionTiming.streamingResetMs) * 1_000_000; stabilityTimerTask = Task { [weak self] in try? await Task.sleep(nanoseconds: delayNs); guard let self, !Task.isCancelled else { return }; self.dispatch(.streamingHeartbeat(attemptId: attemptId, nowMs: self.nowMs())) } }; private func scheduleReconnect(attemptId: Int, delayMs: Int) { reconnectTimerTask?.cancel(); reconnectTimerTask = Task { [weak self] in try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000); guard let self, !Task.isCancelled else { return }; self.dispatch(.reconnectTimerFired(attemptId: attemptId)) } }
-    private func startPolling(attemptId: Int) { guard let hub else { return }; pollTask?.cancel(); if fallbackImage == nil, let cached = hub.desktopStream.cachedFallback(for: activeTarget) { fallbackImage = cached.image; fallbackMeta = cached.meta }; let target = activeTarget; pollTask = Task { [weak self] in await self?.runPollLoop(hub: hub, target: target, attemptId: attemptId) } }
+    private func handleEpochChanged(attemptId: Int, epoch: UInt16) {
+        guard fsm.attemptId == attemptId, fsm.state == .waitingFirstFrame || fsm.state == .connecting || fsm.state == .reconnecting else { return }
+        if epochWatchdogResetAttemptId != attemptId {
+            epochWatchdogResetAttemptId = attemptId
+            epochWatchdogResetCount = 0
+        }
+        if epochWatchdogResetCount < DesktopSessionTiming.maxEpochWatchdogResets {
+            epochWatchdogResetCount += 1
+            appendConnectStep("Epoch \(epoch)", detail: "reset \(epochWatchdogResetCount)/\(DesktopSessionTiming.maxEpochWatchdogResets)")
+            startFirstFrameWatchdog(attemptId: attemptId, timeoutMs: DesktopSessionTiming.firstFrameWatchdogMs)
+        } else {
+            appendConnectStep("Epoch \(epoch)", detail: "watchdog cap reached", isWarning: true)
+            ClientDiagnosticsLogger.shared.log("warn", category: "connect", "epoch_watchdog_cap_reached", fields: ["traceId": activeTraceId, "attemptId": "\(attemptId)", "target": activeTarget, "epoch": "\(epoch)", "resets": "\(epochWatchdogResetCount)"])
+        }
+        refreshConnectDiagnostics()
+    }
+    private func refreshConnectDiagnostics() {
+        let state = fsm.state
+        guard state == .connecting || state == .waitingFirstFrame || (state == .degradedPolling && fallbackImage == nil) else {
+            if connectDiagnostics != nil { connectDiagnostics = nil }
+            return
+        }
+        let snap = hub?.desktopStream.controller.connectTelemetrySnapshot()
+        let elapsedSec = attemptStartedAt > 0 ? max(0, CFAbsoluteTimeGetCurrent() - attemptStartedAt) : Double(snap?.elapsedMs ?? 0) / 1000.0
+        let inferredRoute: String
+        if let r = snap?.route, !r.isEmpty {
+            inferredRoute = r
+        } else if let evRoute = lastConnectStageEvent?.route, !evRoute.isEmpty {
+            inferredRoute = evRoute
+        } else if let hub, hub.isLocalDesktopTarget(activeTarget) {
+            inferredRoute = "local"
+        } else {
+            inferredRoute = "ws"
+        }
+        let wsOpen = snap?.wsOpen ?? (state == .waitingFirstFrame)
+        let videoReady = snap?.videoReady ?? false
+        let codecConfigReady = snap?.codecConfigReady ?? false
+        let binaryPackets = snap?.binaryPackets ?? 0
+        let keyFrames = snap?.keyFrames ?? 0
+        let droppedNonKey = snap?.droppedNonKey ?? 0
+        let formatDescNilDrops = snap?.formatDescNilDrops ?? 0
+        let layerNilDrops = snap?.layerNilDrops ?? 0
+        let keyframeRequestsSent = snap?.keyframeRequestsSent ?? 0
+        let lastServerStage = snap?.lastServerStage ?? lastConnectStageEvent?.stage ?? ""
+        let substatus: String
+        if state == .degradedPolling {
+            substatus = "Fetching compat frame…"
+        } else if let ev = lastConnectStageEvent, !ev.detail.isEmpty {
+            substatus = ev.detail
+        } else if !lastServerStage.isEmpty && !videoReady {
+            substatus = lastServerStage
+        } else if !wsOpen {
+            substatus = "Opening WebSocket…"
+        } else if !videoReady {
+            substatus = "Waiting for video_ready…"
+        } else if !codecConfigReady {
+            substatus = "Waiting for codec config…"
+        } else if keyFrames == 0 {
+            substatus = "Waiting for keyframe…"
+        } else if layerNilDrops > 0 {
+            substatus = "Waiting for display layer…"
+        } else {
+            substatus = "Decoding first frame…"
+        }
+        let stallHint: String
+        if elapsedSec >= 2.5 {
+            if state == .degradedPolling {
+                stallHint = "Compat snapshot fetch is taking longer than expected."
+            } else if let warn = lastConnectStageEvent?.warning, !warn.isEmpty {
+                stallHint = warn
+            } else if !wsOpen {
+                stallHint = "WebSocket handshake is taking longer than expected."
+            } else if !videoReady {
+                stallHint = "Socket is open, waiting for remote encoder to start."
+            } else if formatDescNilDrops > 0 || !codecConfigReady {
+                stallHint = "Receiving video stream without codec configuration yet."
+            } else if layerNilDrops > 0 {
+                stallHint = "Video frames arrived before display surface attached."
+            } else if binaryPackets == 0 {
+                stallHint = "Stream initialized, but no video packets received yet."
+            } else if keyFrames == 0 {
+                stallHint = "Received \(binaryPackets) packets, waiting for a keyframe."
+            } else {
+                stallHint = "Keyframe received, waiting for hardware decoder output."
+            }
+        } else {
+            stallHint = ""
+        }
+        connectDiagnostics = PebbleConnectDiagnostics(
+            traceId: snap?.traceId.isEmpty == false ? (snap?.traceId ?? activeTraceId) : activeTraceId,
+            target: activeTarget,
+            route: inferredRoute,
+            tier: fsm.currentTier.rawValue,
+            substatus: substatus,
+            elapsedSec: elapsedSec,
+            wsOpen: wsOpen,
+            videoReady: videoReady,
+            codecConfigReady: codecConfigReady,
+            binaryPackets: binaryPackets,
+            keyFrames: keyFrames,
+            droppedNonKey: droppedNonKey,
+            formatDescNilDrops: formatDescNilDrops,
+            layerNilDrops: layerNilDrops,
+            keyframeRequestsSent: keyframeRequestsSent,
+            lastServerStage: lastServerStage,
+            stallHint: stallHint,
+            steps: connectSteps
+        )
+    }
+    private func startDiagTicker(attemptId: Int) {
+        diagTickerTask?.cancel()
+        refreshConnectDiagnostics()
+        diagTickerTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard let self, !Task.isCancelled, self.fsm.attemptId == attemptId else { break }
+                let st = self.fsm.state
+                if st != .connecting && st != .waitingFirstFrame && !(st == .degradedPolling && self.fallbackImage == nil) {
+                    break
+                }
+                self.refreshConnectDiagnostics()
+            }
+        }
+    }
+    private func startVideoWS(attemptId: Int, tier: DesktopTransportTier, connectTimeoutMs: Int) {
+        guard let hub else { return }; pollTask?.cancel(); pollTask = nil; wsReconnectSeq += 1; epochWatchdogResetCount = 0; epochWatchdogResetAttemptId = attemptId; lastConnectStageEvent = nil; connectSteps = []; activeTraceId = DesktopSessionTiming.makeTraceId(); attemptStartedAt = CFAbsoluteTimeGetCurrent(); appendConnectStep("Opening stream", detail: tier.rawValue); let preserveLast = (fsm.state == .reconnecting || fsm.hasRenderedFrameInSession); let effectiveConnectTimeoutMs = hub.isCellularNetwork ? max(connectTimeoutMs, DesktopSessionTiming.wsConnectTimeoutCellularMs) : connectTimeoutMs; connectTimerTask?.cancel(); connectTimerTask = Task { [weak self] in try? await Task.sleep(nanoseconds: UInt64(effectiveConnectTimeoutMs) * 1_000_000); guard let self, !Task.isCancelled else { return }; self.appendConnectStep("WS connect timeout", isWarning: true); self.dispatch(.wsConnectTimeout(attemptId: attemptId)) }
+        let callbacks = DesktopStreamCallbacks(
+            onWSOpened: { [weak self] aid in
+                guard let self else { return }
+                self.connectTimerTask?.cancel(); self.connectTimerTask = nil
+                self.appendConnectStep("WebSocket open")
+                self.dispatch(.wsOpened(attemptId: aid))
+                self.refreshConnectDiagnostics()
+            },
+            onFirstFrame: { [weak self] aid in
+                guard let self else { return }
+                self.dispatch(.firstFrameRendered(attemptId: aid, nowMs: self.nowMs()))
+                self.scheduleStreamingStabilityReset(attemptId: aid)
+            },
+            onDecodeFailure: { [weak self] aid, detail in
+                guard let self else { return }
+                self.appendConnectStep("Decode failure", detail: detail, isWarning: true)
+                self.refreshConnectDiagnostics()
+                self.dispatch(.decoderFailed(attemptId: aid, message: detail))
+            },
+            onServerError: { [weak self] aid, code, msg, retryable in
+                guard let self else { return }
+                self.appendConnectStep("Server error", detail: code.isEmpty ? msg : code, isWarning: true)
+                self.dispatch(.serverError(attemptId: aid, code: code, message: msg, retryable: retryable))
+            },
+            onTargetState: { [weak self] aid, state, code, msg in
+                guard let self else { return }
+                let clean = state.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !clean.isEmpty { self.lastTargetState = clean }
+                if clean == "offline" && self.fsm.state == .streaming { return }
+                self.dispatch(.targetStateChanged(attemptId: aid, state: clean, code: code, message: msg))
+            },
+            onStreamDropped: { [weak self] aid, code, msg in
+                guard let self else { return }
+                self.appendConnectStep("Stream dropped", detail: code.isEmpty ? msg : code, isWarning: true)
+                self.dispatch(.streamDropped(attemptId: aid, code: code, message: msg, nowMs: self.nowMs()))
+            },
+            onPongTimeout: { [weak self] aid in
+                guard let self else { return }
+                self.dispatch(.pongTimeout(attemptId: aid, nowMs: self.nowMs()))
+            },
+            onProbeFailed: { [weak self] aid in
+                guard let self else { return }
+                self.dispatch(.probeFailed(attemptId: aid, nowMs: self.nowMs()))
+            },
+            onEpochChanged: { [weak self] aid, epoch in
+                self?.handleEpochChanged(attemptId: aid, epoch: epoch)
+            },
+            onConnectStage: { [weak self] aid, ev in
+                guard let self, self.fsm.attemptId == aid else { return }
+                self.lastConnectStageEvent = ev
+                let label = ev.stage.isEmpty ? "Server stage" : ev.stage
+                let detail = !ev.warning.isEmpty ? ev.warning : ev.detail
+                self.appendConnectStep(label, detail: detail, isWarning: !ev.warning.isEmpty || !ev.errorCode.isEmpty)
+                self.refreshConnectDiagnostics()
+            },
+            onVideoReady: { [weak self] aid, codec, backend, _ in
+                guard let self, self.fsm.attemptId == aid else { return }
+                let detail = [codec, backend].filter { !$0.isEmpty }.joined(separator: " · ")
+                self.appendConnectStep("Stream ready", detail: detail)
+                self.refreshConnectDiagnostics()
+            },
+            onCodecConfig: { [weak self] aid, codec, w, h in
+                guard let self, self.fsm.attemptId == aid else { return }
+                let dims = (w > 0 && h > 0) ? "\(w)x\(h)" : ""
+                self.appendConnectStep("Codec config", detail: [codec, dims].filter { !$0.isEmpty }.joined(separator: " "))
+                self.refreshConnectDiagnostics()
+            },
+            onFirstKeyframe: { [weak self] aid, byteLen in
+                guard let self, self.fsm.attemptId == aid else { return }
+                self.appendConnectStep("First keyframe", detail: "\(byteLen) B")
+                self.refreshConnectDiagnostics()
+            }
+        )
+        hub.desktopStream.acquire(owner: .stage, hub: hub, target: activeTarget, codec: tier.codecQuery, preset: activePreset, isV2: tier.isV2, viewOnly: activeViewOnly, trackFPS: true, reconnectGen: wsReconnectSeq, attemptId: attemptId, preserveDisplayedFrame: preserveLast, traceId: activeTraceId, tier: tier.rawValue, callbacks: callbacks)
+        startDiagTicker(attemptId: attemptId)
+    }
+    private func startFirstFrameWatchdog(attemptId: Int, timeoutMs: Int) { firstFrameWatchdogTask?.cancel(); let effectiveTimeoutMs = (hub?.isCellularNetwork ?? false) ? max(timeoutMs, DesktopSessionTiming.firstFrameWatchdogMs + 1_500) : timeoutMs; firstFrameWatchdogTask = Task { [weak self] in try? await Task.sleep(nanoseconds: UInt64(effectiveTimeoutMs) * 1_000_000); guard let self, !Task.isCancelled else { return }; self.hub?.desktopStream.controller.logFirstFrameTimeout(attemptId: attemptId); self.appendConnectStep("First frame timeout", isWarning: true); self.dispatch(.firstFrameTimeout(attemptId: attemptId)) } }; private func scheduleStreamingStabilityReset(attemptId: Int) { stabilityTimerTask?.cancel(); let delayNs = UInt64(DesktopSessionTiming.streamingResetMs) * 1_000_000; stabilityTimerTask = Task { [weak self] in try? await Task.sleep(nanoseconds: delayNs); guard let self, !Task.isCancelled else { return }; self.dispatch(.streamingHeartbeat(attemptId: attemptId, nowMs: self.nowMs())) } }; private func scheduleReconnect(attemptId: Int, delayMs: Int) { reconnectTimerTask?.cancel(); reconnectTimerTask = Task { [weak self] in try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000); guard let self, !Task.isCancelled else { return }; self.dispatch(.reconnectTimerFired(attemptId: attemptId)) } }
+    private func startPolling(attemptId: Int) { guard let hub else { return }; pollTask?.cancel(); if fallbackImage == nil, let cached = hub.desktopStream.cachedFallback(for: activeTarget) { fallbackImage = cached.image; fallbackMeta = cached.meta }; if fallbackImage == nil { activeTraceId = DesktopSessionTiming.makeTraceId(); attemptStartedAt = CFAbsoluteTimeGetCurrent(); lastConnectStageEvent = nil; connectSteps = []; appendConnectStep("Compat polling"); startDiagTicker(attemptId: attemptId) }; let target = activeTarget; pollTask = Task { [weak self] in await self?.runPollLoop(hub: hub, target: target, attemptId: attemptId) } }
     private func runPollLoop(hub: HubStore, target: String, attemptId: Int) async {
         var windowFrames = 0; var windowBytes = 0; var fpsWindowStart = Date()
         while !Task.isCancelled && fsm.attemptId == attemptId && fsm.state == .degradedPolling {
@@ -399,13 +609,32 @@ struct StageDesktopCanvas: View {
         case .connecting, .degradedPolling, .waitingFirstFrame:
             let phase: PebbleConnectPhase = state == .waitingFirstFrame ? .decoding : .handshake
             let label = state == .waitingFirstFrame ? hub.t("deskStateWaitingFrame") : hub.t("deskStateConnecting")
+            let diag = coordinator.connectDiagnostics
+            let canSwitchCompat = coordinator.fsm.currentTier != .degradedPolling
             PebbleConnectProgressView(
                 phase: phase,
                 label: label,
                 accentColor: p.stageAccent,
                 inkColor: p.stageText,
                 muteColor: p.stageMute,
-                readyColor: p.sageInk
+                readyColor: p.sageInk,
+                diagnostics: diag,
+                onRetry: {
+                    feedbackCount += 1
+                    streaming = true
+                    coordinator.manualRetry()
+                },
+                onCompatMode: canSwitchCompat ? {
+                    feedbackCount += 1
+                    streaming = true
+                    coordinator.switchCompat()
+                } : nil,
+                onCopyDiagnostics: diag.map { snapshot in
+                    {
+                        feedbackCount += 1
+                        copyToClipboard(snapshot.diagnosticSummaryText)
+                    }
+                }
             ).padding(20)
         case .paused:
             VStack(spacing: 12) {

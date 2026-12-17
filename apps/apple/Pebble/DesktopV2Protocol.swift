@@ -129,16 +129,33 @@ enum DesktopTargetResolver {
     }
 }
 enum DesktopSessionTiming {
-    static let wsConnectTimeoutMs: Int = 2_500; static let wsConnectTimeoutCellularMs: Int = 3_500; static let firstFrameWatchdogMs: Int = 3_000; static let pingIntervalMs: Int = 5_000; static let pongTimeoutMs: Int = 15_000; static let fastProbeTimeoutMs: Int = 1_500; static let backgroundKeepaliveGraceSec: TimeInterval = 25; static let reconnectBackoffMs: [Int] = [500, 1_000, 2_000, 4_000, 8_000]; static let reconnectJitterFraction: Double = 0.20; static let streamingResetMs: Int64 = 10_000; static let framePollTimeoutMs: Int = 2_500; static let framePollErrorThreshold: Int = 2; static let maxInitialTierRetries: Int = 0; static let maxTransientOfflineRetries: Int = 2; static let maxReconnectBeforeStepDown: Int = 3; static let maxTotalReconnects: Int = 5; static let maxConsecutiveDecodeFailures: Int = 3
+    static let wsConnectTimeoutMs: Int = 2_500; static let wsConnectTimeoutCellularMs: Int = 3_500; static let firstFrameWatchdogMs: Int = 3_000; static let maxEpochWatchdogResets: Int = 2; static let pingIntervalMs: Int = 5_000; static let pongTimeoutMs: Int = 15_000; static let fastProbeTimeoutMs: Int = 1_500; static let backgroundKeepaliveGraceSec: TimeInterval = 25; static let reconnectBackoffMs: [Int] = [500, 1_000, 2_000, 4_000, 8_000]; static let reconnectJitterFraction: Double = 0.20; static let streamingResetMs: Int64 = 10_000; static let framePollTimeoutMs: Int = 2_500; static let framePollErrorThreshold: Int = 2; static let maxInitialTierRetries: Int = 0; static let maxTransientOfflineRetries: Int = 2; static let maxReconnectBeforeStepDown: Int = 3; static let maxTotalReconnects: Int = 5; static let maxConsecutiveDecodeFailures: Int = 3
     static func backoffDelayMs(attempt: Int, jitterUnit: Double? = nil) -> Int {
         let idx = min(max(0, attempt), reconnectBackoffMs.count - 1); let base = Double(reconnectBackoffMs[idx]); let u = max(-1.0, min(1.0, jitterUnit ?? Double.random(in: -1.0...1.0))); return max(100, Int((base * (1.0 + reconnectJitterFraction * u)).rounded()))
     }
+    static func makeTraceId() -> String {
+        let hex = String(format: "%08x", UInt32.random(in: 0...UInt32.max))
+        return "ds_\(hex)"
+    }
+}
+struct DesktopConnectStageEvent: Equatable, Sendable {
+    var traceId: String = ""
+    var stage: String = ""
+    var detail: String = ""
+    var transport: String = ""
+    var route: String = ""
+    var peerAddr: String = ""
+    var elapsedMs: Int = 0
+    var attempt: Int = 0
+    var warning: String = ""
+    var errorCode: String = ""
 }
 enum DesktopSessionState: String, Equatable, Sendable, CaseIterable {
     case disconnected; case connecting; case waitingFirstFrame = "waiting_first_frame"; case streaming; case reconnecting; case degradedPolling = "degraded_polling"; case paused; case blockedPermission = "blocked_permission"; case error
     var hasActiveOverlayCTA: Bool {
         switch self {
-        case .paused, .blockedPermission, .error: return true; case .disconnected, .connecting, .waitingFirstFrame, .streaming, .reconnecting, .degradedPolling: return false
+        case .connecting, .waitingFirstFrame, .degradedPolling, .paused, .blockedPermission, .error: return true
+        case .disconnected, .streaming, .reconnecting: return false
         }
     }
 }
