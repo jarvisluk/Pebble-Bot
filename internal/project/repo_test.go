@@ -366,3 +366,128 @@ func TestAutoFastForwardNewBranchAndDeletionNoResurrection(t *testing.T) {
 	}
 	tbLazyF(t, !foundSkipped, "expected feat/diverged in SkippedFF, got %+v", func() []any { return []any{resB3.SkippedFF} })
 }
+
+func TestShadowWIPIncludeUntrackedFiltersIgnoredSensitiveAndLargeFiles(t *testing.T) {
+	ctx, bare := context.Background(), filepath.Join(t.TempDir(), "mirror.git")
+	testRunGit(t, "", "init", "--bare", bare)
+	repo := initTestRepo(t, map[string]string{
+		"app.go":     "package app\n// clean\n",
+		".gitignore": "ignored.log\nbuild/\n",
+	})
+	tbMust(t, os.WriteFile(filepath.Join(repo, "new_feature.go"), []byte("package app\nfunc NewFeature() {}\n"), 0o644))
+	tbMust(t, os.MkdirAll(filepath.Join(repo, "docs"), 0o755))
+	tbMust(t, os.WriteFile(filepath.Join(repo, "docs/notes.txt"), []byte("wip notes\n"), 0o644))
+	tbMust(t, os.WriteFile(filepath.Join(repo, "ignored.log"), []byte("ignored log\n"), 0o644))
+	tbMust(t, os.MkdirAll(filepath.Join(repo, "build"), 0o755))
+	tbMust(t, os.WriteFile(filepath.Join(repo, "build/out.bin"), []byte("ignored build artifact\n"), 0o644))
+	tbMust(t, os.WriteFile(filepath.Join(repo, ".env"), []byte("SECRET=untracked-env\n"), 0o600))
+	tbMust(t, os.WriteFile(filepath.Join(repo, "private.key"), []byte("PRIVATE KEY DATA\n"), 0o600))
+	tbMust(t, os.WriteFile(filepath.Join(repo, "oversized.dat"), []byte(strings.Repeat("X", 256)), 0o644))
+	outside := filepath.Join(t.TempDir(), "outside.txt")
+	tbMust(t, os.WriteFile(outside, []byte("outside secret\n"), 0o600))
+	_ = os.Symlink(outside, filepath.Join(repo, "link.txt"))
+
+	pushRes := tbVal(PushNodeRefs(ctx, PushOptions{
+		Dir:                  repo,
+		NodeID:               "laptop",
+		RemoteURL:            bare,
+		ShadowWIP:            true,
+		IncludeUntracked:     true,
+		MaxWIPFileBytes:      128,
+		MaxWIPUntrackedFiles: 10,
+	}))(t, "PushNodeRefs(ShadowWIP+IncludeUntracked): %v")
+
+	tbFailIf(t, !pushRes.Pushed || pushRes.WIPRef != "refs/pebble/wip/main", "unexpected PushResult: %+v", pushRes)
+	tbFailIf(t, pushRes.WIPUntrackedCount != 2, "WIPUntrackedCount = %d, want 2", pushRes.WIPUntrackedCount)
+	tbFailIf(t, pushRes.WIPSkipped != 2, "WIPSkipped = %d, want 2 (.env and private.key)", pushRes.WIPSkipped)
+	tbFailIf(t, pushRes.WIPSkippedLarge != 1, "WIPSkippedLarge = %d, want 1", pushRes.WIPSkippedLarge)
+
+	wipRef := "refs/nodes/laptop/wip/main"
+	if got := testRunGit(t, bare, "show", wipRef+":new_feature.go"); !strings.Contains(got, "NewFeature") {
+		t.Fatalf("WIP missing new_feature.go: %q", got)
+	}
+	if got := testRunGit(t, bare, "show", wipRef+":docs/notes.txt"); !strings.Contains(got, "wip notes") {
+		t.Fatalf("WIP missing docs/notes.txt: %q", got)
+	}
+	for _, forbidden := range []string{"ignored.log", "build/out.bin", ".env", "private.key", "oversized.dat", "link.txt"} {
+		if _, err := runGitReadOnly(ctx, bare, "cat-file", "-e", wipRef+":"+forbidden); err == nil {
+			t.Fatalf("forbidden file %q must not appear in Shadow WIP", forbidden)
+		}
+	}
+	if realStaged := testRunGit(t, repo, "diff", "--cached", "--name-only"); realStaged != "" {
+		t.Fatalf("real git index was mutated: %q", realStaged)
+	}
+	statusOut := testRunGit(t, repo, "status", "--porcelain", "--untracked-files=all")
+	if !strings.Contains(statusOut, "?? new_feature.go") || !strings.Contains(statusOut, "?? .env") {
+		t.Fatalf("working tree untracked files were unexpectedly altered:\n%s", statusOut)
+	}
+
+	// Verify MaxWIPUntrackedFiles cap works cleanly.
+	tbMust(t, os.WriteFile(filepath.Join(repo, "extra1.txt"), []byte("1\n"), 0o644))
+	tbMust(t, os.WriteFile(filepath.Join(repo, "extra2.txt"), []byte("2\n"), 0o644))
+	capRes := tbVal(PushNodeRefs(ctx, PushOptions{
+		Dir:                  repo,
+		NodeID:               "laptop",
+		RemoteURL:            bare,
+		ShadowWIP:            true,
+		IncludeUntracked:     true,
+		MaxWIPFileBytes:      128,
+		MaxWIPUntrackedFiles: 2,
+	}))(t, "PushNodeRefs(capped): %v")
+	tbFailIf(t, capRes.WIPUntrackedCount != 2, "capped WIPUntrackedCount = %d, want 2", capRes.WIPUntrackedCount)
+}
+
+func TestResolveLatestBranchRef(t *testing.T) {
+	ctx, bare := context.Background(), filepath.Join(t.TempDir(), "mirror.git")
+	testRunGit(t, "", "init", "--bare", bare)
+
+	nodeLocal := initTestRepo(t, map[string]string{"file.txt": "base\n"})
+	baseSHA := testRunGit(t, nodeLocal, "rev-parse", "HEAD")
+
+	// 1. no_remote when no peer tracking refs exist.
+	resNoRemote := tbVal(ResolveLatestBranchRef(ctx, nodeLocal, "main", "local", false))(t, "ResolveLatestBranchRef(no_remote): %v")
+	tbFailIf(t, resNoRemote.Relation != RefRelationNoRemote || resNoRemote.LocalSHA != baseSHA, "no_remote = %+v", resNoRemote)
+
+	// Clone peerA and peerB from nodeLocal.
+	peerA := filepath.Join(t.TempDir(), "peerA")
+	peerB := filepath.Join(t.TempDir(), "peerB")
+	testRunGit(t, "", "clone", nodeLocal, peerA)
+	testRunGit(t, "", "clone", nodeLocal, peerB)
+
+	// Push peerA at baseSHA -> up_to_date.
+	tbMust(t, tbDrop1(PushNodeRefs(ctx, PushOptions{Dir: peerA, NodeID: "peer-a", RemoteURL: bare})))
+	tbMust(t, tbDrop1(FetchNodeRefs(ctx, FetchOptions{Dir: nodeLocal, SelfNodeID: "local", RemoteURL: bare, AutoFastForward: AutoFFOff})))
+	resUpToDate := tbVal(ResolveLatestBranchRef(ctx, nodeLocal, "main", "local", false))(t, "ResolveLatestBranchRef(up_to_date): %v")
+	tbFailIf(t, resUpToDate.Relation != RefRelationUpToDate || resUpToDate.LocalSHA != baseSHA || resUpToDate.BestSHA != baseSHA, "up_to_date = %+v", resUpToDate)
+
+	// 2. fast_forward selecting newest ahead peer (peer-b is descendant of peer-a).
+	shaA1 := writeAndCommit(t, peerA, "a.txt", "a1\n", "peer-a commit 1")
+	tbMust(t, tbDrop1(PushNodeRefs(ctx, PushOptions{Dir: peerA, NodeID: "peer-a", RemoteURL: bare})))
+	testRunGit(t, peerB, "pull", "--ff-only", peerA, "main")
+	shaB2 := writeAndCommit(t, peerB, "b.txt", "b2\n", "peer-b commit 2")
+	tbMust(t, tbDrop1(PushNodeRefs(ctx, PushOptions{Dir: peerB, NodeID: "peer-b", RemoteURL: bare})))
+	tbMust(t, tbDrop1(FetchNodeRefs(ctx, FetchOptions{Dir: nodeLocal, SelfNodeID: "local", RemoteURL: bare, AutoFastForward: AutoFFOff})))
+
+	resFF := tbVal(ResolveLatestBranchRef(ctx, nodeLocal, "main", "local", false))(t, "ResolveLatestBranchRef(fast_forward): %v")
+	tbFailIf(t, resFF.Relation != RefRelationFastForward || resFF.BestSHA != shaB2 || resFF.SourceNodeID != "peer-b" || resFF.BestRef != "refs/remotes/pebble/peer-b/heads/main" || resFF.IsWIP, "fast_forward = %+v (shaA1=%s shaB2=%s)", resFF, shaA1, shaB2)
+
+	// 3. includeWIP: true picks peer-b's WIP ref when it extends peer-b's head.
+	tbMust(t, os.WriteFile(filepath.Join(peerB, "wip_draft.go"), []byte("package wip\n"), 0o644))
+	tbMust(t, tbDrop1(PushNodeRefs(ctx, PushOptions{Dir: peerB, NodeID: "peer-b", RemoteURL: bare, ShadowWIP: true, IncludeUntracked: true})))
+	tbMust(t, tbDrop1(FetchNodeRefs(ctx, FetchOptions{Dir: nodeLocal, SelfNodeID: "local", RemoteURL: bare, AutoFastForward: AutoFFOff})))
+	wipSHA := testRunGit(t, nodeLocal, "rev-parse", "refs/remotes/pebble/peer-b/wip/main")
+
+	resWIP := tbVal(ResolveLatestBranchRef(ctx, nodeLocal, "main", "local", true))(t, "ResolveLatestBranchRef(includeWIP): %v")
+	tbFailIf(t, resWIP.Relation != RefRelationFastForward || !resWIP.IsWIP || resWIP.BestSHA != wipSHA || resWIP.SourceNodeID != "peer-b" || resWIP.BestRef != "refs/remotes/pebble/peer-b/wip/main", "includeWIP = %+v", resWIP)
+
+	// 4. diverged when peer-a and peer-b have non-ancestor commits.
+	writeAndCommit(t, peerA, "div_a.txt", "diverge-a\n", "peer-a diverged commit")
+	tbMust(t, tbDrop1(PushNodeRefs(ctx, PushOptions{Dir: peerA, NodeID: "peer-a", RemoteURL: bare})))
+	tbMust(t, tbDrop1(FetchNodeRefs(ctx, FetchOptions{Dir: nodeLocal, SelfNodeID: "local", RemoteURL: bare, AutoFastForward: AutoFFOff})))
+
+	resDiv := tbVal(ResolveLatestBranchRef(ctx, nodeLocal, "main", "local", false))(t, "ResolveLatestBranchRef(diverged): %v")
+	tbFailIf(t, resDiv.Relation != RefRelationDiverged, "diverged = %+v", resDiv)
+	if len(resDiv.DivergedPeers) != 2 || resDiv.DivergedPeers[0] != "peer-a" || resDiv.DivergedPeers[1] != "peer-b" {
+		t.Fatalf("DivergedPeers = %v, want [peer-a peer-b]", resDiv.DivergedPeers)
+	}
+}

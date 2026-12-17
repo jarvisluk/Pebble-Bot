@@ -108,3 +108,32 @@ func TestCollectProjectContextBudgetTruncation(t *testing.T) {
 	tbFailNowIf(t, !got.Truncated, "expected Truncated=true")
 	tbLazyF(t, len(got.Instructions) != 1 || !got.Instructions[0].Truncated, "expected truncated first instruction and skipped second, got %+v", func() []any { return []any{got.Instructions} })
 }
+
+func TestCollectProjectContextSurfacesDivergedAndWIPPeers(t *testing.T) {
+	ctx, bare := context.Background(), filepath.Join(t.TempDir(), "mirror.git")
+	testRunGit(t, "", "init", "--bare", bare)
+	nodeLocal := initTestRepo(t, map[string]string{"AGENTS.md": "# Rules\nKeep sync clean.\n"})
+	peerA := filepath.Join(t.TempDir(), "peerA")
+	peerB := filepath.Join(t.TempDir(), "peerB")
+	testRunGit(t, "", "clone", nodeLocal, peerA)
+	testRunGit(t, "", "clone", nodeLocal, peerB)
+
+	writeAndCommit(t, peerA, "a.txt", "a\n", "peer-a commit")
+	tbMust(t, os.WriteFile(filepath.Join(peerA, "wip.txt"), []byte("wip on a\n"), 0o644))
+	tbMust(t, tbDrop1(PushNodeRefs(ctx, PushOptions{Dir: peerA, NodeID: "peer-a", RemoteURL: bare, ShadowWIP: true, IncludeUntracked: true})))
+
+	writeAndCommit(t, peerB, "b.txt", "b\n", "peer-b commit")
+	tbMust(t, tbDrop1(PushNodeRefs(ctx, PushOptions{Dir: peerB, NodeID: "peer-b", RemoteURL: bare})))
+
+	tbMust(t, tbDrop1(FetchNodeRefs(ctx, FetchOptions{Dir: nodeLocal, SelfNodeID: "local", RemoteURL: bare, AutoFastForward: AutoFFOff})))
+
+	got := tbVal(CollectProjectContext(ctx, nodeLocal, ContextOptions{ProjectID: "demo", NodeID: "local"}))(t, "CollectProjectContext: %v")
+	tbFailIf(t, got.SyncRelation != RefRelationDiverged, "SyncRelation = %q, want %q", got.SyncRelation, RefRelationDiverged)
+	tbFailIf(t, len(got.DivergedPeers) != 2 || got.DivergedPeers[0] != "peer-a" || got.DivergedPeers[1] != "peer-b", "DivergedPeers = %v, want [peer-a peer-b]", got.DivergedPeers)
+	tbFailIf(t, len(got.WIPPeers) != 1 || got.WIPPeers[0] != "peer-a", "WIPPeers = %v, want [peer-a]", got.WIPPeers)
+
+	md := got.FormatForCoordinator()
+	for _, want := range []string{"sync=diverged", "diverged_peers=peer-a,peer-b", "wip_peers=peer-a"} {
+		tbErrIf(t, !strings.Contains(md, want), "FormatForCoordinator missing %q:\n%s", want, md)
+	}
+}

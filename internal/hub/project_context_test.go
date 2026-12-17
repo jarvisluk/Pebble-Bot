@@ -254,3 +254,47 @@ func TestSessionAndPersistentProjectFocusLifecycle(t *testing.T) {
 		t.Fatalf("expected ErrProjectForbidden for disallowed project, got %v", err)
 	}
 }
+
+func TestGetProjectContextIncludesMeshDivergenceNotice(t *testing.T) {
+	tmp := t.TempDir()
+	h, _ := newTaskTestHub(t, &capturePromptHarness{kind: "fake"}, func(cfg *config.HubConfig) {
+		cfg.Node = &config.NodeConfig{ID: "hub-main", Name: "Hub Main"}
+	})
+	repoA := filepath.Join(tmp, "repo-a")
+	initHubTestRepo(t, repoA, "AGENTS.md", "# Rules\nBase rule.\n")
+	tbMustf(t, tbDrop1(h.AddProject(context.Background(), ProjectCreateRequest{
+		ID:            "ctx-div",
+		Name:          "Context Divergence",
+		DefaultBranch: "main",
+		InitialMount:  &ProjectInitialMount{NodeID: "local", Path: repoA},
+	})), "AddProject: %v")
+
+	repoB := filepath.Join(tmp, "repo-b")
+	runHubTestGit(t, tmp, "clone", repoA, repoB)
+
+	// Diverge repoA and repoB on main and push both to mirror.
+	tbMust(t, os.WriteFile(filepath.Join(repoA, "a.txt"), []byte("commit a\n"), 0o644))
+	runHubTestGit(t, repoA, "add", "a.txt")
+	runHubTestGit(t, repoA, "commit", "-m", "commit a")
+
+	tbMust(t, os.WriteFile(filepath.Join(repoB, "b.txt"), []byte("commit b\n"), 0o644))
+	runHubTestGit(t, repoB, "add", "b.txt")
+	runHubTestGit(t, repoB, "commit", "-m", "commit b")
+
+	mirrorPath := tbVal(h.Mirrors().EnsureMirror(context.Background(), "ctx-div"))(t, "EnsureMirror: %v")
+	tbMustf(t, tbDrop1(project.PushNodeRefs(context.Background(), project.PushOptions{Dir: repoA, NodeID: "hub-main", RemoteName: project.DefaultRemoteName, RemoteURL: mirrorPath})), "push hub-main: %v")
+	tbMustf(t, tbDrop1(project.PushNodeRefs(context.Background(), project.PushOptions{Dir: repoB, NodeID: "macbook", RemoteName: project.DefaultRemoteName, RemoteURL: mirrorPath})), "push macbook: %v")
+
+	pctx := tbVal(h.GetProjectContext(context.Background(), ProjectContextRequest{ProjectID: "ctx-div"}))(t, "GetProjectContext: %v")
+	foundNotice := false
+	for _, instr := range pctx.Instructions {
+		if instr.Path == ".pebble/mesh-divergence-notice.md" &&
+			strings.Contains(instr.Content, "[Mesh Sync Divergence Notice]") &&
+			strings.Contains(instr.Content, "hub-main") &&
+			strings.Contains(instr.Content, "macbook") {
+			foundNotice = true
+			break
+		}
+	}
+	tbFailIf(t, !foundNotice, "expected mesh divergence notice in ProjectContext.Instructions, got %+v", pctx.Instructions)
+}

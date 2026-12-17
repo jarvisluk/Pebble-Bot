@@ -126,8 +126,9 @@ type ProjectSyncNotifyPayload struct {
 	AutoPush        *bool    `json:"autoPush,omitempty"`
 	AutoFetch       *bool    `json:"autoFetch,omitempty"`
 	IntervalSec     int      `json:"intervalSec,omitempty"`
-	ShadowWIP       *bool    `json:"shadowWip,omitempty"`
-	AutoFastForward string   `json:"autoFastForward,omitempty"`
+	ShadowWIP          *bool    `json:"shadowWip,omitempty"`
+	ShadowWIPUntracked *bool    `json:"shadowWipUntracked,omitempty"`
+	AutoFastForward    string   `json:"autoFastForward,omitempty"`
 	ExpectedRoot    string   `json:"expectedRoot,omitempty"`
 	UpdatedRefs     []string `json:"updatedRefs,omitempty"`
 	Timestamp       int64    `json:"ts,omitempty"`

@@ -8,6 +8,7 @@ import (
 	"bot-hub/internal/project"
 	"bot-hub/internal/state"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/coder/websocket"
@@ -492,4 +493,254 @@ func TestSnapshotLocalProjectWorkspacesParallel(t *testing.T) {
 	// Repeated snapshot hits FastProbeBranchAndDirty cache and remains consistent.
 	snaps2 := h.SnapshotLocalProjectWorkspaces(context.Background())
 	tbFailIf(t, len(snaps2) != 3 || snaps2[1].CurrentBranch != "feat/parallel" || !snaps2[1].Dirty, "unexpected cached snaps2: %+v", snaps2)
+}
+
+func TestHandoffFlushPushThenFetchAndAutoAlignLatestRef(t *testing.T) {
+	tmp := t.TempDir()
+	var gotWorkdirFile string
+	fakeH := &taskTestHarness{
+		kind: "handoff-align",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			b, err := os.ReadFile(filepath.Join(opts.Bot.Workspace, "latest.txt"))
+			if err == nil {
+				gotWorkdirFile = strings.TrimSpace(string(b))
+			}
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s-align", Text: "ok"}, nil
+		},
+	}
+	h, _ := newTaskTestHub(t, fakeH, func(cfg *config.HubConfig) {
+		cfg.Node, cfg.Bots[0].PermissionMode = &config.NodeConfig{ID: "hub-host"}, config.PermissionModeAuto
+	})
+
+	hubRepo := filepath.Join(tmp, "hub-checkout")
+	initHubTestRepo(t, hubRepo, "base.txt", "v1\n")
+	tbMustf(t, tbDrop1(h.AddProject(context.Background(), ProjectCreateRequest{
+		ID:            "handoff-proj",
+		DefaultBranch: "main",
+		InitialMount:  &ProjectInitialMount{NodeID: "local", Path: hubRepo},
+	})), "AddProject failed: %v")
+
+	// Peer clones hubRepo and advances main with a new commit that has NOT been pushed yet.
+	peerRepo := filepath.Join(tmp, "macbook-checkout")
+	runHubTestGit(t, tmp, "clone", hubRepo, peerRepo)
+	tbMust(t, os.WriteFile(filepath.Join(peerRepo, "latest.txt"), []byte("from-peer-main\n"), 0o644))
+	runHubTestGit(t, peerRepo, "add", "latest.txt")
+	runHubTestGit(t, peerRepo, "commit", "-m", "peer advances main")
+	peerMainSHA := runHubTestGit(t, peerRepo, "rev-parse", "HEAD")
+
+	gitHTTP := project.NewSmartHTTPHandler(project.SmartHTTPOptions{
+		Mirrors:    h.Mirrors(),
+		PathPrefix: "/api/git/",
+		OnPush:     h.OnMirrorPush,
+	})
+	wsSrv := startTestNodeWSAndGitServer(t, h, gitHTTP)
+	peerAgent := node.NewAgent(node.AgentOptions{
+		NodeID:      "macbook",
+		BaseURL:     wsSrv.URL,
+		Permissions: []string{node.PermFiles},
+		Workspaces: []node.NodeWorkspace{{
+			ID:        "ws-mac",
+			Name:      "handoff-proj",
+			Path:      peerRepo,
+			IsGit:     true,
+			ProjectID: "handoff-proj",
+		}},
+		Enabled: true,
+	})
+	defer peerAgent.Close()
+
+	waitForHubCondition(t, 5*time.Second, func() bool {
+		info, ok := h.Nodes().Get("macbook")
+		return ok && info.Connected && len(info.Workspaces) == 1
+	}, "macbook connected with bound workspace")
+
+	// Spawn a task on hub-host with EMPTY FromRef: handoff flush must push macbook -> mirror,
+	// fetch mirror -> hub-host, and auto-align worktree to macbook's strictly-ahead main commit.
+	task, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:     h.cfg.Bots[0].ID,
+		Prompt:    "work from latest mesh commit",
+		ProjectID: "handoff-proj",
+		Isolation: state.TaskIsolationWorktree,
+	})
+	tbFailIf(t, err != nil, "SpawnTask with handoff auto-align failed: %v", err)
+
+	baseSHA := runHubTestGit(t, hubRepo, "rev-parse", "--verify", task.BaseRef)
+	tbFailIf(t, baseSHA != peerMainSHA, "expected task worktree base SHA %s (peer latest), got %s", peerMainSHA, baseSHA)
+
+	waitForHubCondition(t, 5*time.Second, func() bool {
+		cur, err := h.GetTask(task.ID)
+		return err == nil && cur.Status == state.TaskStatusCompleted
+	}, "task completion")
+	tbFailIf(t, gotWorkdirFile != "from-peer-main", "expected worktree file from peer main, got %q", gotWorkdirFile)
+}
+
+func TestHandoffFlushNonBlockingWhenPeerDeferred(t *testing.T) {
+	tmp := t.TempDir()
+	fakeH := &taskTestHarness{
+		kind: "handoff-deferred",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s-def", Text: "ok"}, nil
+		},
+	}
+	h, _ := newTaskTestHub(t, fakeH, func(cfg *config.HubConfig) {
+		cfg.Node, cfg.Bots[0].PermissionMode = &config.NodeConfig{ID: "hub-host"}, config.PermissionModeAuto
+	})
+
+	hubRepo := filepath.Join(tmp, "hub-checkout")
+	initHubTestRepo(t, hubRepo, "base.txt", "v1\n")
+	tbMustf(t, tbDrop1(h.AddProject(context.Background(), ProjectCreateRequest{
+		ID:            "busy-proj",
+		DefaultBranch: "main",
+		InitialMount:  &ProjectInitialMount{NodeID: "local", Path: hubRepo},
+	})), "AddProject failed: %v")
+
+	// Peer has an active .git/index.lock so push returns deferred (busy) without blocking task spawn.
+	peerRepo := filepath.Join(tmp, "busy-peer")
+	runHubTestGit(t, tmp, "clone", hubRepo, peerRepo)
+	tbMust(t, os.WriteFile(filepath.Join(peerRepo, ".git", "index.lock"), []byte("locked"), 0o644))
+
+	gitHTTP := project.NewSmartHTTPHandler(project.SmartHTTPOptions{
+		Mirrors:    h.Mirrors(),
+		PathPrefix: "/api/git/",
+		OnPush:     h.OnMirrorPush,
+	})
+	wsSrv := startTestNodeWSAndGitServer(t, h, gitHTTP)
+	peerAgent := node.NewAgent(node.AgentOptions{
+		NodeID:      "busy-mac",
+		BaseURL:     wsSrv.URL,
+		Permissions: []string{node.PermFiles},
+		Workspaces: []node.NodeWorkspace{{
+			ID:        "ws-busy",
+			Name:      "busy-proj",
+			Path:      peerRepo,
+			IsGit:     true,
+			ProjectID: "busy-proj",
+		}},
+		Enabled: true,
+	})
+	defer peerAgent.Close()
+
+	waitForHubCondition(t, 5*time.Second, func() bool {
+		info, ok := h.Nodes().Get("busy-mac")
+		return ok && info.Connected && len(info.Workspaces) == 1
+	}, "busy-mac connected")
+
+	task, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:     h.cfg.Bots[0].ID,
+		Prompt:    "proceed despite busy peer",
+		ProjectID: "busy-proj",
+		Isolation: state.TaskIsolationWorktree,
+	})
+	tbFailIf(t, err != nil, "SpawnTask should not fail when peer push is deferred: %v", err)
+
+	waitForHubCondition(t, 5*time.Second, func() bool {
+		cur, err := h.GetTask(task.ID)
+		return err == nil && cur.Status == state.TaskStatusCompleted
+	}, "task completion despite deferred peer")
+}
+
+func TestHandoffDivergenceProtectionAndTaskNotice(t *testing.T) {
+	tmp := t.TempDir()
+	var sysAppendMu sync.Mutex
+	var gotSysAppend string
+	fakeH := &taskTestHarness{
+		kind: "handoff-diverge",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			sysAppendMu.Lock()
+			gotSysAppend = opts.SystemPromptAppend
+			sysAppendMu.Unlock()
+			return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s-div", Text: "ok"}, nil
+		},
+	}
+	h, _ := newTaskTestHub(t, fakeH, func(cfg *config.HubConfig) {
+		cfg.Node, cfg.Bots[0].PermissionMode = &config.NodeConfig{ID: "hub-host"}, config.PermissionModeAuto
+	})
+
+	hubRepo := filepath.Join(tmp, "hub-checkout")
+	initHubTestRepo(t, hubRepo, "base.txt", "v1\n")
+	tbMustf(t, tbDrop1(h.AddProject(context.Background(), ProjectCreateRequest{
+		ID:            "div-proj",
+		DefaultBranch: "main",
+		InitialMount:  &ProjectInitialMount{NodeID: "local", Path: hubRepo},
+	})), "AddProject failed: %v")
+
+	// Peer clones base before hub-host diverges.
+	peerRepo := filepath.Join(tmp, "macbook-div")
+	runHubTestGit(t, tmp, "clone", hubRepo, peerRepo)
+
+	// Hub makes commit A on main.
+	tbMust(t, os.WriteFile(filepath.Join(hubRepo, "hub-only.txt"), []byte("hub commit\n"), 0o644))
+	runHubTestGit(t, hubRepo, "add", "hub-only.txt")
+	runHubTestGit(t, hubRepo, "commit", "-m", "hub diverges on main")
+	hubMainSHA := runHubTestGit(t, hubRepo, "rev-parse", "HEAD")
+
+	// Peer makes commit B on main (diverged from hub commit A).
+	tbMust(t, os.WriteFile(filepath.Join(peerRepo, "peer-only.txt"), []byte("peer commit\n"), 0o644))
+	runHubTestGit(t, peerRepo, "add", "peer-only.txt")
+	runHubTestGit(t, peerRepo, "commit", "-m", "peer diverges on main")
+	peerMainSHA := runHubTestGit(t, peerRepo, "rev-parse", "HEAD")
+
+	gitHTTP := project.NewSmartHTTPHandler(project.SmartHTTPOptions{
+		Mirrors:    h.Mirrors(),
+		PathPrefix: "/api/git/",
+		OnPush:     h.OnMirrorPush,
+	})
+	wsSrv := startTestNodeWSAndGitServer(t, h, gitHTTP)
+	peerAgent := node.NewAgent(node.AgentOptions{
+		NodeID:      "macbook",
+		BaseURL:     wsSrv.URL,
+		Permissions: []string{node.PermFiles},
+		Workspaces: []node.NodeWorkspace{{
+			ID:        "ws-mac-div",
+			Name:      "div-proj",
+			Path:      peerRepo,
+			IsGit:     true,
+			ProjectID: "div-proj",
+		}},
+		Enabled: true,
+	})
+	defer peerAgent.Close()
+
+	waitForHubCondition(t, 5*time.Second, func() bool {
+		info, ok := h.Nodes().Get("macbook")
+		return ok && info.Connected && len(info.Workspaces) == 1
+	}, "macbook connected for divergence test")
+
+	// Spawn task with empty FromRef: must NOT silently pick macbook's diverged tip;
+	// must stay on local hubMainSHA and inject divergence notice into task context and events.
+	task, err := h.SpawnTask(context.Background(), TaskSpawnRequest{
+		BotID:     h.cfg.Bots[0].ID,
+		Prompt:    "check divergence behavior",
+		ProjectID: "div-proj",
+		Isolation: state.TaskIsolationWorktree,
+	})
+	tbFailIf(t, err != nil, "SpawnTask on diverged project failed: %v", err)
+
+	baseSHA := runHubTestGit(t, hubRepo, "rev-parse", "--verify", task.BaseRef)
+	tbFailIf(t, baseSHA != hubMainSHA, "diverged project must not silently switch to peer SHA %s; want local %s, got %s", peerMainSHA, hubMainSHA, baseSHA)
+
+	waitForHubCondition(t, 5*time.Second, func() bool {
+		cur, err := h.GetTask(task.ID)
+		return err == nil && cur.Status == state.TaskStatusCompleted
+	}, "diverged task completion")
+
+	sysAppendMu.Lock()
+	capturedAppend := gotSysAppend
+	sysAppendMu.Unlock()
+	tbFailIf(t, !strings.Contains(capturedAppend, "[Mesh Sync Divergence Notice]"), "expected divergence notice in bot SystemPromptAppend, got %q", capturedAppend)
+	tbFailIf(t, !strings.Contains(capturedAppend, "macbook") || !strings.Contains(capturedAppend, shortGitSHA(peerMainSHA)), "expected macbook ref and short SHA in divergence notice, got %q", capturedAppend)
+	tbFailIf(t, !strings.Contains(capturedAppend, "hub-host") || !strings.Contains(capturedAppend, shortGitSHA(hubMainSHA)), "expected hub-host ref and short SHA in divergence notice, got %q", capturedAppend)
+
+	// Verify queued task status event also recorded the divergenceNotice.
+	events, err := h.ListTaskEvents(task.ID, 0, 50)
+	tbFailIf(t, err != nil, "ListTaskEvents failed: %v", err)
+	foundEventNotice := false
+	for _, ev := range events {
+		raw, _ := json.Marshal(ev.Payload)
+		if strings.Contains(string(raw), "divergenceNotice") && strings.Contains(string(raw), "macbook") {
+			foundEventNotice = true
+			break
+		}
+	}
+	tbFailIf(t, !foundEventNotice, "expected divergenceNotice in task status events, got %+v", events)
 }

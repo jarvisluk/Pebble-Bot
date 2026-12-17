@@ -135,6 +135,8 @@ type activeTaskRun struct {
 	pendingInitialEventSeqs       []int64
 	pendingSteerEventSeqs         []int64
 	ephemeralBrowserSession       string
+	divergenceNotice              string
+	divergenceInjected            bool
 }
 
 type taskCardResolution struct {
@@ -644,6 +646,9 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		callerBotID = callerBotIDFromContext(ctx)
 	}
 	explicitWorkdir, workdir, resolvedProjectID := strings.TrimSpace(req.Workdir) != "", strings.TrimSpace(req.Workdir), strings.TrimSpace(req.ProjectID)
+	effectiveFromRef := strings.TrimSpace(req.FromRef)
+	var divergenceNotice string
+	var projectHandoffDone bool
 	var splitSnapshotUsed bool
 	var splitBaseRef string
 	var releaseSplitInFlight func()
@@ -665,19 +670,45 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 			}
 		}
 		if !splitSnapshotUsed && resolvedProjectID != "" {
-			resolvedWSID, resolvedWorkdir, projErr := h.prepareTaskProjectContext(ctx, resolvedProjectID, req.FromRef, deviceID, "", "")
+			handoffRes, projErr := h.prepareTaskProjectHandoff(ctx, taskProjectHandoffRequest{
+				ProjectID:    resolvedProjectID,
+				FromRef:      req.FromRef,
+				Branch:       explicitBranch,
+				DeviceID:     deviceID,
+				IncludeDirty: req.IncludeDirty,
+			})
 			if projErr != nil {
 				return nil, projErr
 			}
-			req.WorkspaceID, workdir = resolvedWSID, resolvedWorkdir
+			req.WorkspaceID, workdir, projectHandoffDone = handoffRes.WorkspaceID, handoffRes.Workdir, true
+			if effectiveFromRef == "" && handoffRes.ResolvedFromRef != "" {
+				effectiveFromRef = handoffRes.ResolvedFromRef
+			}
+			if handoffRes.DivergenceNotice != "" {
+				divergenceNotice = handoffRes.DivergenceNotice
+			}
 		}
 	default:
 		if resolvedProjectID != "" {
-			resolvedWSID, resolvedWorkdir, projErr := h.prepareTaskProjectContext(ctx, resolvedProjectID, req.FromRef, deviceID, req.WorkspaceID, workdir)
+			handoffRes, projErr := h.prepareTaskProjectHandoff(ctx, taskProjectHandoffRequest{
+				ProjectID:    resolvedProjectID,
+				FromRef:      req.FromRef,
+				Branch:       explicitBranch,
+				DeviceID:     deviceID,
+				WorkspaceID:  req.WorkspaceID,
+				Workdir:      workdir,
+				IncludeDirty: req.IncludeDirty,
+			})
 			if projErr != nil {
 				return nil, projErr
 			}
-			req.WorkspaceID, workdir = resolvedWSID, resolvedWorkdir
+			req.WorkspaceID, workdir, projectHandoffDone = handoffRes.WorkspaceID, handoffRes.Workdir, true
+			if effectiveFromRef == "" && handoffRes.ResolvedFromRef != "" {
+				effectiveFromRef = handoffRes.ResolvedFromRef
+			}
+			if handoffRes.DivergenceNotice != "" {
+				divergenceNotice = handoffRes.DivergenceNotice
+			}
 		}
 	}
 	cleanupSplitSnapshot := func() {
@@ -714,6 +745,24 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	if resolvedProjectID == "" {
 		if proj, _, ok := h.resolveProjectForMount(deviceID, req.WorkspaceID, workdir); ok {
 			resolvedProjectID = proj.ID
+		}
+	}
+	if !projectHandoffDone && resolvedProjectID != "" && !splitSnapshotUsed && decision.Mode != execplane.ModeSplitRemoteShell {
+		if handoffRes, hErr := h.prepareTaskProjectHandoff(ctx, taskProjectHandoffRequest{
+			ProjectID:    resolvedProjectID,
+			FromRef:      req.FromRef,
+			Branch:       explicitBranch,
+			DeviceID:     deviceID,
+			WorkspaceID:  req.WorkspaceID,
+			Workdir:      workdir,
+			IncludeDirty: req.IncludeDirty,
+		}); hErr == nil && handoffRes != nil {
+			if effectiveFromRef == "" && handoffRes.ResolvedFromRef != "" {
+				effectiveFromRef = handoffRes.ResolvedFromRef
+			}
+			if handoffRes.DivergenceNotice != "" {
+				divergenceNotice = handoffRes.DivergenceNotice
+			}
 		}
 	}
 	zzSet(placementRec.ProjectID == "" && resolvedProjectID != "", &placementRec.ProjectID, resolvedProjectID)
@@ -774,6 +823,7 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 		return nil, err
 	}
 	run := h.registerTaskRunLocked(task, hop, req)
+	run.divergenceNotice = divergenceNotice
 	h.tasksMu.Unlock()
 	h.notifyDrainState()
 	setupCmd := strings.TrimSpace(req.SetupCmd)
@@ -782,7 +832,7 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 			setupCmd = strings.TrimSpace(r.SetupCmd)
 		}
 	}
-	if err := h.prepareTaskIsolation(ctx, &task, autoWorktree, req.IncludeDirty, setupCmd, req.ProjectID, req.FromRef, explicitBranch); err != nil {
+	if err := h.prepareTaskIsolation(ctx, &task, autoWorktree, req.IncludeDirty, setupCmd, resolvedProjectID, effectiveFromRef, explicitBranch); err != nil {
 		h.tasksMu.Lock()
 		if cur, ok := h.taskRuns[task.ID]; ok && cur == run {
 			delete(h.taskRuns, task.ID)
@@ -851,7 +901,16 @@ func (h *Hub) SpawnTask(ctx context.Context, req TaskSpawnRequest) (*state.BotTa
 	h.cacheTaskPlacement(task.ID, placementRec)
 	h.HydrateTaskPlacement(&task)
 	h.recordDurableTaskCreatedAndPlaced(task, placementRec)
-	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, map[string]any{"status": state.TaskStatusQueued})
+	queuedPayload := map[string]any{"status": state.TaskStatusQueued}
+	if divergenceNotice != "" {
+		queuedPayload["divergenceNotice"] = divergenceNotice
+		h.LogDiag("warn", "project", divergenceNotice, map[string]string{
+			"projectId": resolvedProjectID,
+			"taskId":    task.ID,
+			"deviceId":  task.DeviceID,
+		})
+	}
+	_, _ = h.store.AppendBotTaskEvent(task.ID, task.BotID, state.TaskEventStatus, queuedPayload)
 	h.broadcast(Event{Type: "task_created", BotID: task.BotID, Payload: task})
 	if shouldEmitTaskStageCard(task, req.ManagedDelivery) {
 		h.appendTaskStageCard(task)
@@ -3198,6 +3257,14 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 	defer h.RevokeScopedToken(scopedTok)
 	if isRemoteBrain {
 		remoteSessionID, _, remotePrompt := h.prepareTaskHarnessTurn(ctx, task, bot, prompt, "", excludeEventSeqs)
+		if activeRun := h.lookupTaskRun(task.ID); activeRun != nil {
+			activeRun.mu.Lock()
+			if activeRun.divergenceNotice != "" && !activeRun.divergenceInjected {
+				activeRun.divergenceInjected = true
+				remotePrompt = activeRun.divergenceNotice + "\n\n" + remotePrompt
+			}
+			activeRun.mu.Unlock()
+		}
 		task.RuntimeSessionID = remoteSessionID
 		remoteEnv := make(map[string]string, len(req.ExtraEnv)+19)
 		if session, _, _, _ := h.GetBotBrowserInfo(bot.ID); session != "" {
@@ -3288,6 +3355,14 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 	var sysPromptAppend string
 	if !isComputerUse {
 		var appendParts []string
+		if activeRun := h.lookupTaskRun(task.ID); activeRun != nil {
+			activeRun.mu.Lock()
+			divNotice := strings.TrimSpace(activeRun.divergenceNotice)
+			activeRun.mu.Unlock()
+			if divNotice != "" {
+				appendParts = append(appendParts, divNotice)
+			}
+		}
 		if plat := strings.TrimSpace(subtaskPlatformInstructions(*task)); plat != "" {
 			appendParts = append(appendParts, plat)
 		}

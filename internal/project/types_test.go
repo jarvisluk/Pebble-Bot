@@ -117,6 +117,31 @@ func TestProjectConfigValidate(t *testing.T) {
 	if err := badBranch.Validate(); err == nil {
 		t.Fatal("expected error for leading-dash defaultBranch")
 	}
+	withPeers := ProjectConfig{ID: "demo-proj", BackupPeers: []string{" mac-mini ", "predator", "mac-mini"}}
+	if err := withPeers.Validate(); err != nil {
+		t.Fatalf("valid backupPeers failed: %v", err)
+	}
+	normPeers := withPeers.NormalizedBackupPeers()
+	if len(normPeers) != 2 || normPeers[0] != "mac-mini" || normPeers[1] != "predator" {
+		t.Fatalf("NormalizedBackupPeers() = %v, want [mac-mini predator]", normPeers)
+	}
+	for _, badPeers := range [][]string{{""}, {"   "}, {"../evil"}, {"bad peer"}, {"node.lock"}} {
+		cfg := ProjectConfig{ID: "demo-proj", BackupPeers: badPeers}
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("expected error for invalid backupPeers %v", badPeers)
+		} else if ErrorCode(err) != ErrCodeInvalidNodeID {
+			t.Errorf("backupPeers %v error code = %q, want %q", badPeers, ErrorCode(err), ErrCodeInvalidNodeID)
+		}
+	}
+	var defaultPolicy SyncPolicy
+	if !defaultPolicy.IsShadowWIPUntracked() {
+		t.Fatal("SyncPolicy.IsShadowWIPUntracked() should default to true when nil")
+	}
+	falseVal := false
+	offPolicy := SyncPolicy{ShadowWIPUntracked: &falseVal}
+	if offPolicy.IsShadowWIPUntracked() {
+		t.Fatal("SyncPolicy.IsShadowWIPUntracked() should return false when explicitly false")
+	}
 }
 func TestCredentialSanitizationAndAuthHygiene(t *testing.T) {
 	if got := SanitizeURL("user:supersecret@host:org/repo.git"); got != "user@host:org/repo.git" {

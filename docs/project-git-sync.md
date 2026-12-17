@@ -367,4 +367,31 @@ Clients and Hub handlers map `project.ErrorCode(err)` to localized UI copy:
 - `repo_busy`, `not_git_repo`, `payload_too_large`, `invalid_git_request`
 - `upstream_sync_failed`, `checkout_failed`, `git_command_failed`
 
+---
+
+## 8. Mode 1 Multi-Device Collaboration Enhancements
+
+Mode 1 collaboration aligns human developers, external coding agents (Claude Code, Codex, Cursor, etc.), and Pebble Bots working concurrently across multiple devices on the same Git repository.
+
+### 8.1 Coexistence Invariants (Human + External Agent + Pebble Bot)
+- **Main worktree ownership**: The primary checkout directory on each device is owned by the human developer and any local external coding agent. Pebble never resets, checks out, or clobbers a dirty working tree.
+- **Isolated Bot worktrees**: Pebble Bots execute in dedicated `git worktree` checkouts on readable `pebble/<slug>-<id>` branches, leaving the main worktree untouched unless the user explicitly lands changes.
+- **Lock & active-op safety**: All read-only probes and sync commands run with `GIT_OPTIONAL_LOCKS=0`, `-c core.hooksPath=<os.DevNull>`, `-c core.fsmonitor=false`, and `-c protocol.ext.allow=never`, and yield cleanly whenever `IsRepoBusy` detects `index.lock`, `rebase`, `merge`, `cherry_pick`, `revert`, `bisect`, `packed_refs_lock`, or `shallow_lock`.
+- **Observable skip & busy diagnostics**: Node agents track `lastSkippedFF`, `lastBusyOp`, `lastFetchAt`, `lastPushAt`, and `lastWIPDigest` per workspace (exposed via `Agent.WorkspaceSyncDiagnostics()`) so skipped fast-forwards on dirty trees and deferred lock operations are visible rather than silently swallowed.
+
+### 8.2 Cross-Device Bot Handoff Flush (`push -> fetch`)
+- Before handing a task or session from Device A to Device B, the Hub orchestrates a bounded `push -> fetch` handshake: flushing Device A's latest refs/WIP snapshot to the relay mirror and fetching into Device B before starting or resuming the target worktree.
+- This guarantees the receiving Bot starts from the latest committed or Shadow WIP state without waiting for background polling intervals.
+
+### 8.3 Fast WIP Change Detection & Untracked File Snapshots
+- When `shadowWip` is enabled, the node sync loop runs a throttled working-tree digest check (`computeNodeWIPDigest`, default every `5s`, skipped when `IsRepoBusy`) using `git status --porcelain=v1` plus file stat metadata.
+- Uncommitted edits trigger the same debounced push path (`3s` default) as new commits, syncing WIP across devices within seconds instead of waiting for the full `reconcileInterval` (`60s–300s`).
+- Shadow WIP snapshots cover both modified tracked files and non-ignored untracked files while strictly enforcing sensitive-path exclusions (`.env*`, keys, `.pebble/`, credentials) and per-file/total size caps so large binaries or secrets are never pushed.
+
+### 8.4 Worktree Auto-Alignment & Divergence Visibility
+- Isolated Bot worktrees can auto-align to the latest mesh peer ref when clean and fast-forwardable; when local commits and peer refs diverge, Pebble surfaces the divergence explicitly rather than force-rewriting history or silently discarding commits.
+
+### 8.5 Multi-Host `backupPeers` Relay Roadmap / Failover
+- In multi-host mesh deployments, projects support configuring backup relay peers (`backupPeers`) alongside the primary Hub mirror so nodes can fail over or catch up through an available mesh peer when the primary Hub is temporarily offline, converging back to the primary mirror once connectivity is restored.
+
 > Related: [Pebble Bot Official Site](https://jarvisluk.github.io/Pebble-Bot/) · [中文官网](https://jarvisluk.github.io/Pebble-Bot/zh/) · [README](../README.md)

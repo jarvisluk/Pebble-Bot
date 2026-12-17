@@ -441,22 +441,26 @@ type BranchNodeComparison struct {
 	CommittedAt string `json:"committedAt,omitempty"`
 }
 type BranchComparison struct {
-	Branch       string                 `json:"branch"`
-	BaselineRef  string                 `json:"baselineRef"`
-	BaselineName string                 `json:"baselineName"`
-	BaselineSHA  string                 `json:"baselineSha"`
-	Diverged     bool                   `json:"diverged"`
-	Nodes        []BranchNodeComparison `json:"nodes"`
+	Branch        string                 `json:"branch"`
+	BaselineRef   string                 `json:"baselineRef"`
+	BaselineName  string                 `json:"baselineName"`
+	BaselineSHA   string                 `json:"baselineSha"`
+	Diverged      bool                   `json:"diverged"`
+	DivergedPeers []string               `json:"divergedPeers,omitempty"`
+	WIPPeers      []string               `json:"wipPeers,omitempty"`
+	Nodes         []BranchNodeComparison `json:"nodes"`
 }
 type MirrorStatus struct {
-	ProjectID     string               `json:"projectId"`
-	Exists        bool                 `json:"exists"`
-	DefaultBranch string               `json:"defaultBranch,omitempty"`
-	RootCommit    string               `json:"rootCommit,omitempty"`
-	UpdatedAt     string               `json:"updatedAt,omitempty"`
-	Upstream      *UpstreamMirrorState `json:"upstream,omitempty"`
-	Nodes         []NodeMirrorState    `json:"nodes"`
-	Comparisons   []BranchComparison   `json:"comparisons,omitempty"`
+	ProjectID        string               `json:"projectId"`
+	Exists           bool                 `json:"exists"`
+	DefaultBranch    string               `json:"defaultBranch,omitempty"`
+	RootCommit       string               `json:"rootCommit,omitempty"`
+	UpdatedAt        string               `json:"updatedAt,omitempty"`
+	Upstream         *UpstreamMirrorState `json:"upstream,omitempty"`
+	Nodes            []NodeMirrorState    `json:"nodes"`
+	Comparisons      []BranchComparison   `json:"comparisons,omitempty"`
+	DivergedBranches []string             `json:"divergedBranches,omitempty"`
+	WIPRefCount      int                  `json:"wipRefCount,omitempty"`
 }
 
 func cloneMirrorStatus(src *MirrorStatus) *MirrorStatus {
@@ -497,8 +501,17 @@ func cloneMirrorStatus(src *MirrorStatus) *MirrorStatus {
 			if c.Nodes != nil {
 				ccp.Nodes = append([]BranchNodeComparison(nil), c.Nodes...)
 			}
+			if c.DivergedPeers != nil {
+				ccp.DivergedPeers = append([]string(nil), c.DivergedPeers...)
+			}
+			if c.WIPPeers != nil {
+				ccp.WIPPeers = append([]string(nil), c.WIPPeers...)
+			}
 			cp.Comparisons[i] = ccp
 		}
+	}
+	if src.DivergedBranches != nil {
+		cp.DivergedBranches = append([]string(nil), src.DivergedBranches...)
 	}
 	return &cp
 }
@@ -686,6 +699,14 @@ func inspectMirrorUncached(ctx context.Context, mirrorPath, projectID, ns string
 	status.RootCommit = detectMirrorRootCommit(ctx, mirrorPath, status.DefaultBranch)
 	status.UpdatedAt = latestUpdated
 	status.Comparisons = computeBranchComparisons(ctx, mirrorPath, status.Upstream, status.Nodes)
+	for _, n := range status.Nodes {
+		status.WIPRefCount += len(n.WIPRefs)
+	}
+	for _, c := range status.Comparisons {
+		if c.Diverged {
+			status.DivergedBranches = append(status.DivergedBranches, c.Branch)
+		}
+	}
 	return status, nil
 }
 func computeBranchComparisons(ctx context.Context, mirrorPath string, upstream *UpstreamMirrorState, nodes []NodeMirrorState) []BranchComparison {
@@ -694,9 +715,16 @@ func computeBranchComparisons(ctx context.Context, mirrorPath string, upstream *
 		ref    RefInfo
 	}
 	byBranch := make(map[string][]nodeTip)
+	wipByBranch := make(map[string]map[string]bool)
 	for _, n := range nodes {
 		for _, b := range n.Branches {
 			byBranch[b.Name] = append(byBranch[b.Name], nodeTip{nodeID: n.NodeID, ref: b})
+		}
+		for _, w := range n.WIPRefs {
+			if wipByBranch[w.Name] == nil {
+				wipByBranch[w.Name] = make(map[string]bool)
+			}
+			wipByBranch[w.Name][n.NodeID] = true
 		}
 	}
 	upByBranch := make(map[string]RefInfo)
@@ -737,6 +765,15 @@ func computeBranchComparisons(ctx context.Context, mirrorPath string, upstream *
 			continue
 		}
 		comp := BranchComparison{Branch: bName, BaselineRef: baseRef, BaselineName: baseName, BaselineSHA: baseSHA, Nodes: make([]BranchNodeComparison, 0, len(tips))}
+		if wipSet := wipByBranch[bName]; len(wipSet) > 0 {
+			wipPeers := make([]string, 0, len(wipSet))
+			for id := range wipSet {
+				wipPeers = append(wipPeers, id)
+			}
+			sort.Strings(wipPeers)
+			comp.WIPPeers = wipPeers
+		}
+		divergedSet := make(map[string]bool)
 		for _, t := range tips {
 			ahead, behind, st := 0, 0, "synced"
 			if t.ref.SHA != baseSHA {
@@ -744,6 +781,7 @@ func computeBranchComparisons(ctx context.Context, mirrorPath string, upstream *
 				switch {
 				case ahead > 0 && behind > 0:
 					st, comp.Diverged = "diverged", true
+					divergedSet[t.nodeID] = true
 				case ahead > 0:
 					st = "ahead"
 				case behind > 0:
@@ -752,8 +790,7 @@ func computeBranchComparisons(ctx context.Context, mirrorPath string, upstream *
 			}
 			comp.Nodes = append(comp.Nodes, BranchNodeComparison{NodeID: t.nodeID, FullRef: t.ref.FullRef, SHA: t.ref.SHA, ShortSHA: t.ref.ShortSHA, Ahead: ahead, Behind: behind, Status: st, CommittedAt: t.ref.CommittedAt})
 		}
-		if !comp.Diverged && len(tips) > 1 {
-		pairLoop:
+		if len(tips) > 1 {
 			for i := 0; i < len(tips); i++ {
 				for j := i + 1; j < len(tips); j++ {
 					if tips[i].ref.SHA == tips[j].ref.SHA {
@@ -761,10 +798,19 @@ func computeBranchComparisons(ctx context.Context, mirrorPath string, upstream *
 					}
 					if left, right := revListLeftRightCount(ctx, mirrorPath, tips[i].ref.SHA, tips[j].ref.SHA); left > 0 && right > 0 {
 						comp.Diverged = true
-						break pairLoop
+						divergedSet[tips[i].nodeID] = true
+						divergedSet[tips[j].nodeID] = true
 					}
 				}
 			}
+		}
+		if len(divergedSet) > 0 {
+			peers := make([]string, 0, len(divergedSet))
+			for id := range divergedSet {
+				peers = append(peers, id)
+			}
+			sort.Strings(peers)
+			comp.DivergedPeers = peers
 		}
 		out = append(out, comp)
 	}
