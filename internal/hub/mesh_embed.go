@@ -3,7 +3,7 @@ package hub
 import (
 	"bot-hub/internal/execplane"
 	"bot-hub/internal/memory"
-	"bot-hub/internal/mesh"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/protocol"
 	"cmp"
 	"context"

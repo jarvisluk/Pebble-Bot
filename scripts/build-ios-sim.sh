@@ -21,7 +21,9 @@ compute_fast_fp() {
       go.mod go.sum scripts/go-build-tags.txt \
       build/mobile/ios/.build-hash build/mobile/ios/PebbleTunnel.xcframework/Info.plist \
       "$PRODUCT_APP/Pebble" 2>/dev/null || true
-    find apps/apple cmd/libbothub internal/tunnel internal/mesh -type f ! -name '.DS_Store' \
+    local -a sim_dirs=(apps/apple cmd/libbothub internal/tunnel)
+    [ -d "../pebble-kit/mesh" ] && sim_dirs+=("../pebble-kit/mesh")
+    find "${sim_dirs[@]}" -type f ! -name '.DS_Store' \
       -exec stat -f '%m:%z:%N' {} + 2>/dev/null | LC_ALL=C sort
   } | if [ -x /sbin/md5 ]; then /sbin/md5 -q; else shasum -a 256 | awk '{print $1}'; fi
 }

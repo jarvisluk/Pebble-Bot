@@ -3,7 +3,7 @@ package hub
 import (
 	"bot-hub/internal/eventlog"
 	"bot-hub/internal/harness"
-	"bot-hub/internal/mesh"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"cmp"
 	"context"
 	"errors"

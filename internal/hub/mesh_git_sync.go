@@ -3,7 +3,7 @@ package hub
 import (
 	"bot-hub/internal/eventlog"
 	"bot-hub/internal/execplane"
-	"bot-hub/internal/mesh"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/project"
 	"context"
 	"errors"

@@ -4,7 +4,7 @@ import (
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/hub"
 	"bot-hub/internal/intranet"
-	"bot-hub/internal/mesh"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/tunnel"
 	"cmp"
 	"context"

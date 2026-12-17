@@ -1,7 +1,7 @@
 package vault
 
 import (
-	"bot-hub/internal/mesh"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"crypto/ed25519"
 	"crypto/rand"
 	"net"

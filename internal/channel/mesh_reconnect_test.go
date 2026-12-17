@@ -2,7 +2,7 @@ package channel
 
 import (
 	"bot-hub/internal/config"
-	"bot-hub/internal/mesh"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"context"
 	"net/http"
 	"net/http/httptest"

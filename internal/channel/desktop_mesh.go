@@ -3,7 +3,7 @@ package channel
 import (
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/hub"
-	"bot-hub/internal/mesh"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"cmp"
 	"context"
 	"encoding/binary"

@@ -23,7 +23,7 @@ compute_hash() {
     printf '%s\n%s\n%s\n%s\nIOS_UNIVERSAL_SIM=%s\n' "${GO_VERSION:-$(go version)}" "$IOS_SDK" "$SIM_SDK" "$GO_TAGS" "$IOS_UNIVERSAL_SIM"
     local -a src_dirs=()
     local d
-    for d in cmd/libbothub internal/tunnel internal/mesh; do
+    for d in cmd/libbothub internal/tunnel ../pebble-kit/mesh; do
       [ -d "$d" ] && src_dirs+=("$d")
     done
     if [ "${#src_dirs[@]}" -gt 0 ]; then
@@ -50,7 +50,7 @@ compute_fast_fp() {
       "$HASH_FILE" "$OUT_BASE/PebbleTunnel.xcframework/Info.plist" 2>/dev/null || true
     local -a src_dirs=()
     local d
-    for d in cmd/libbothub internal/tunnel internal/mesh; do
+    for d in cmd/libbothub internal/tunnel ../pebble-kit/mesh; do
       [ -d "$d" ] && src_dirs+=("$d")
     done
     if [ "${#src_dirs[@]}" -gt 0 ]; then

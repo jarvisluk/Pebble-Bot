@@ -1,7 +1,7 @@
 package tunnel
 
 import (
-	"bot-hub/internal/mesh"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"context"
 	"crypto/ed25519"
 	"io"

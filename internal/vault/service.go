@@ -1,7 +1,7 @@
 package vault
 
 import (
-	"bot-hub/internal/mesh"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/subtle"

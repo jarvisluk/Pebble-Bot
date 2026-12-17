@@ -1,7 +1,7 @@
 package hub
 
 import (
-	"bot-hub/internal/mesh"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/state"
 	"context"
 	"encoding/binary"

@@ -2,7 +2,7 @@ package hub
 
 import (
 	"bot-hub/internal/config"
-	"bot-hub/internal/mesh"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/secretstore"
 	"bot-hub/internal/vault"
 	"context"
