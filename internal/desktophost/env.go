@@ -27,7 +27,7 @@ func DataDir() (string, error) {
 }
 func hasInitializedDataDir(dir string) bool {
 	for _, rel := range []string{"desktop.json", filepath.Join("config", "bots.json"), filepath.Join("state", "hub.db")} {
-		if info, err := os.Stat(filepath.Join(dir, rel)); err == nil && !info.IsDir() {
+		if info, err := os.Stat(filepath.Join(dir, rel)); err == nil && !info.IsDir() && info.Size() > 0 {
 			return true
 		}
 	}

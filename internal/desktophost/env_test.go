@@ -57,3 +57,28 @@ func TestShellEnvPreservesExistingIdleTimeout(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveDefaultDataDirIgnoresZeroByteHubDB(t *testing.T) {
+	base := t.TempDir()
+	pebbleDir := filepath.Join(base, "pebble")
+	legacyDir := filepath.Join(base, "bot-hub")
+
+	if err := os.MkdirAll(filepath.Join(pebbleDir, "state"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pebbleDir, "state", "hub.db"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.MkdirAll(legacyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(legacyDir, "desktop.json"), []byte(`{"mode":"local"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got := resolveDefaultDataDir(base)
+	if got != legacyDir {
+		t.Fatalf("resolveDefaultDataDir(%q) = %q, want legacy initialized dir %q", base, got, legacyDir)
+	}
+}

@@ -7,7 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -19,10 +22,13 @@ type tunnelRaceCandidate struct {
 }
 
 type tunnelRaceSpec struct {
-	Candidates      []tunnelRaceCandidate `json:"candidates"`
-	DirectTimeoutMs int                   `json:"directTimeoutMs,omitempty"`
-	StaggerMs       int                   `json:"staggerMs,omitempty"`
-	DirectOnly      bool                  `json:"directOnly,omitempty"`
+	Candidates        []tunnelRaceCandidate `json:"candidates"`
+	DirectTimeoutMs   int                   `json:"directTimeoutMs,omitempty"`
+	StaggerMs         int                   `json:"staggerMs,omitempty"`
+	DirectOnly        bool                  `json:"directOnly,omitempty"`
+	ProbePath         string                `json:"probePath,omitempty"`
+	ProbeTimeoutMs    int                   `json:"probeTimeoutMs,omitempty"`
+	UnderlayTimeoutMs int                   `json:"underlayTimeoutMs,omitempty"`
 }
 
 type raceMeshPeer struct {
@@ -52,8 +58,41 @@ type raceDialOutcome struct {
 	err            error
 }
 
-var meshRaceTransportFn = func() (*tunnel.MeshTransport, error) {
-	return tunnel.NewMeshTransport(tunnel.MeshTransportOptions{Identity: sharedMeshIdentity(), StreamKind: mesh.StreamHTTP})
+var (
+	meshRaceTransportFn = func() (*tunnel.MeshTransport, error) {
+		return tunnel.NewMeshTransport(tunnel.MeshTransportOptions{Identity: sharedMeshIdentity(), StreamKind: mesh.StreamHTTP})
+	}
+	lastFastPeerMu sync.Mutex
+	lastFastPeerID mesh.PeerID
+	lastFastPeerAt time.Time
+)
+
+const lastFastPeerTTL = 10 * time.Minute
+
+func rememberLastFastPeer(pid mesh.PeerID) {
+	if pid.IsZero() {
+		return
+	}
+	lastFastPeerMu.Lock()
+	lastFastPeerID = pid
+	lastFastPeerAt = time.Now()
+	lastFastPeerMu.Unlock()
+}
+
+func currentLastFastPeer() mesh.PeerID {
+	lastFastPeerMu.Lock()
+	defer lastFastPeerMu.Unlock()
+	if lastFastPeerID.IsZero() || time.Since(lastFastPeerAt) > lastFastPeerTTL {
+		return mesh.PeerID{}
+	}
+	return lastFastPeerID
+}
+
+func resetLastFastPeerForTest() {
+	lastFastPeerMu.Lock()
+	lastFastPeerID = mesh.PeerID{}
+	lastFastPeerAt = time.Time{}
+	lastFastPeerMu.Unlock()
 }
 
 func parseTunnelRaceSpec(raw string) (tunnelRaceSpec, bool, error) {
@@ -180,35 +219,71 @@ func startTunnelRaceInternal(spec tunnelRaceSpec, explicitToken string) (string,
 	if len(meshPeers) == 0 && len(others) == 0 {
 		return "", "", "", errors.New("no valid tunnel race candidates")
 	}
+	if preferred := currentLastFastPeer(); !preferred.IsZero() && len(meshPeers) > 1 {
+		for i, mp := range meshPeers {
+			if mp.peerID == preferred && i > 0 {
+				copy(meshPeers[1:i+1], meshPeers[0:i])
+				meshPeers[0] = mp
+				break
+			}
+		}
+	}
 	if !spec.DirectOnly {
 		for _, mp := range meshPeers {
 			if url, reusedTok, matched, ok := tryReusePreJoinMeshTunnel(mp.peerID.String(), mp.token); ok {
+				rememberLastFastPeer(mp.peerID)
 				return url, reusedTok, cmp.Or(matched, mp.fullLink), nil
 			}
 		}
 	}
 
-	directTimeout := 1500 * time.Millisecond
+	directTimeout := 1000 * time.Millisecond
 	if spec.DirectTimeoutMs > 0 {
 		ms := spec.DirectTimeoutMs
-		if ms < 300 {
-			ms = 300
+		if ms < 200 {
+			ms = 200
 		}
 		if ms > 15000 {
 			ms = 15000
 		}
 		directTimeout = time.Duration(ms) * time.Millisecond
 	}
-	stagger := 500 * time.Millisecond
+	stagger := 150 * time.Millisecond
 	if spec.StaggerMs > 0 {
 		ms := spec.StaggerMs
-		if ms < 100 {
-			ms = 100
+		if ms < 50 {
+			ms = 50
 		}
 		if ms > 5000 {
 			ms = 5000
 		}
 		stagger = time.Duration(ms) * time.Millisecond
+	}
+	underlayTimeout := 8 * time.Second
+	if spec.UnderlayTimeoutMs > 0 {
+		ms := spec.UnderlayTimeoutMs
+		if ms < 1000 {
+			ms = 1000
+		}
+		if ms > 25000 {
+			ms = 25000
+		}
+		underlayTimeout = time.Duration(ms) * time.Millisecond
+	}
+	probePath := strings.TrimSpace(spec.ProbePath)
+	if probePath != "" && !strings.HasPrefix(probePath, "/") {
+		probePath = "/" + probePath
+	}
+	probeTimeout := 1500 * time.Millisecond
+	if spec.ProbeTimeoutMs > 0 {
+		ms := spec.ProbeTimeoutMs
+		if ms < 200 {
+			ms = 200
+		}
+		if ms > 5000 {
+			ms = 5000
+		}
+		probeTimeout = time.Duration(ms) * time.Millisecond
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -229,7 +304,7 @@ func startTunnelRaceInternal(spec tunnelRaceSpec, explicitToken string) (string,
 		return "", "", "", context.Canceled
 	}
 
-	outcome := dialTunnelRace(ctx, meshPeers, others, directTimeout, stagger, spec.DirectOnly)
+	outcome := dialTunnelRace(ctx, meshPeers, others, directTimeout, stagger, underlayTimeout, probePath, probeTimeout, spec.DirectOnly)
 
 	tunnelMu.Lock()
 	zzIf(tunnelGen == myGen, func() { connecting, connectingIsTS = nil, false })
@@ -250,6 +325,7 @@ func startTunnelRaceInternal(spec tunnelRaceSpec, explicitToken string) (string,
 	var matchedPeerID string
 	if pid, _, perr := tunnel.ParseMeshLink(outcome.matchedLink); perr == nil && pid != nil && !pid.IsZero() {
 		matchedPeerID = pid.String()
+		rememberLastFastPeer(*pid)
 	}
 	localURL, tok, err := startTunnelServerForGenLocked(myGen, ctx, cancel, outcome.dial, outcome.closeClient, outcome.token, outcome.isTailscale, matchedPeerID, outcome.matchedLink)
 	if err != nil {
@@ -258,7 +334,40 @@ func startTunnelRaceInternal(spec tunnelRaceSpec, explicitToken string) (string,
 	return localURL, tok, outcome.matchedLink, nil
 }
 
-func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []raceOtherTarget, directTimeout, stagger time.Duration, directOnly bool) raceDialOutcome {
+func probeRaceOutcome(ctx context.Context, out raceDialOutcome, probePath string, probeTimeout time.Duration) error {
+	if probePath == "" || out.dial == nil {
+		return nil
+	}
+	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	tr := &http.Transport{
+		DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) {
+			return out.dial(dctx)
+		},
+		DisableKeepAlives:     true,
+		ResponseHeaderTimeout: probeTimeout,
+	}
+	defer tr.CloseIdleConnections()
+	req, err := http.NewRequestWithContext(pctx, http.MethodGet, "http://pebble.race.local"+probePath, nil)
+	if err != nil {
+		return err
+	}
+	if tok := strings.TrimSpace(out.token); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := (&http.Client{Transport: tr}).Do(req)
+	if err != nil {
+		return err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+	if resp.StatusCode >= 500 {
+		return fmt.Errorf("race health probe status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []raceOtherTarget, directTimeout, stagger, underlayTimeout time.Duration, probePath string, probeTimeout time.Duration, directOnly bool) raceDialOutcome {
 	raceCtx, raceCancel := context.WithCancel(ctx)
 	defer raceCancel()
 
@@ -321,13 +430,18 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 					resCh <- raceDialOutcome{err: err}
 					return
 				}
-				resCh <- raceDialOutcome{
+				cand := raceDialOutcome{
 					dial:           sharedTr.DialFunc(peer.fullLink),
 					closeClient:    sharedTr.Close,
 					token:          peer.token,
 					matchedLink:    peer.fullLink,
 					usesSharedMesh: true,
 				}
+				if err := probeRaceOutcome(raceCtx, cand, probePath, probeTimeout); err != nil {
+					resCh <- raceDialOutcome{err: err}
+					return
+				}
+				resCh <- cand
 			}()
 		}
 	} else {
@@ -353,17 +467,27 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 			for _, mp := range underlayPeers {
 				peer := mp
 				go func() {
-					dial, closeFn, err := meshConnectFn(raceCtx, peer.underlayURL)
+					uctx, ucancel := context.WithTimeout(raceCtx, underlayTimeout)
+					dial, closeFn, err := meshConnectFn(uctx, peer.underlayURL)
+					ucancel()
 					if err != nil {
 						resCh <- raceDialOutcome{err: err}
 						return
 					}
-					resCh <- raceDialOutcome{
+					cand := raceDialOutcome{
 						dial:        dial,
 						closeClient: closeFn,
 						token:       peer.token,
 						matchedLink: peer.fullLink,
 					}
+					if err := probeRaceOutcome(raceCtx, cand, probePath, probeTimeout); err != nil {
+						if closeFn != nil {
+							_ = closeFn()
+						}
+						resCh <- raceDialOutcome{err: err}
+						return
+					}
+					resCh <- cand
 				}()
 			}
 			for _, ot := range others {
@@ -378,26 +502,41 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 							return
 						}
 						tsTarget := target.tsTarget
-						resCh <- raceDialOutcome{
+						cand := raceDialOutcome{
 							dial:        func(dctx context.Context) (net.Conn, error) { return dialTailscale(dctx, tsTarget) },
 							closeClient: func() error { return nil },
 							token:       target.token,
 							matchedLink: target.link,
 							isTailscale: true,
 						}
+						if err := probeRaceOutcome(raceCtx, cand, probePath, probeTimeout); err != nil {
+							resCh <- raceDialOutcome{err: err}
+							return
+						}
+						resCh <- cand
 						return
 					}
-					dial, closeFn, err := tunnelConnectFn(raceCtx, target.link)
+					uctx, ucancel := context.WithTimeout(raceCtx, underlayTimeout)
+					dial, closeFn, err := tunnelConnectFn(uctx, target.link)
+					ucancel()
 					if err != nil {
 						resCh <- raceDialOutcome{err: err}
 						return
 					}
-					resCh <- raceDialOutcome{
+					cand := raceDialOutcome{
 						dial:        dial,
 						closeClient: closeFn,
 						token:       target.token,
 						matchedLink: target.link,
 					}
+					if err := probeRaceOutcome(raceCtx, cand, probePath, probeTimeout); err != nil {
+						if closeFn != nil {
+							_ = closeFn()
+						}
+						resCh <- raceDialOutcome{err: err}
+						return
+					}
+					resCh <- cand
 				}()
 			}
 		}()

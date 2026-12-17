@@ -142,8 +142,15 @@ func (s *HTTPServer) cachedMeshEntryLinks() []string {
 						pid = *parsed.Peer
 					}
 					if pid == *parsed.Peer {
-						if len(addrs) == 0 {
-							addrs = append(addrs, parsed.AllAddrs()...)
+						seenAddr := make(map[string]struct{}, len(addrs))
+						for _, a := range addrs {
+							seenAddr[a] = struct{}{}
+						}
+						for _, a := range parsed.AllAddrs() {
+							if _, exists := seenAddr[a]; !exists {
+								seenAddr[a] = struct{}{}
+								addrs = append(addrs, a)
+							}
 						}
 						if tcAddr == "" {
 							tcAddr = strings.TrimSpace(parsed.TailcatAddr)
