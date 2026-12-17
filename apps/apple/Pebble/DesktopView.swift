@@ -7,7 +7,7 @@ struct DesktopView: View {
     var initialTarget: String; var initialBotId: String? = nil; var standalone: Bool = false; var initialGridMode: Bool = false; var onClose: (() -> Void)? = nil; @State private var target: String; @State private var chatBotId: String; @State private var standaloneGridMode: Bool; @State private var columnVisibility: NavigationSplitViewVisibility = .all; @State private var savedColumnVisibility: NavigationSplitViewVisibility = .all; @State private var showChatSheet = false; @State private var streaming = true
     @State private var streamMode: StageDesktopCanvas.StreamMode = .wsHEVC; @State private var sessionState: DesktopSessionState = .disconnected; @State private var captureShortcuts = true
     @State private var fallbackImage: PlatformImage?
-    @State private var frameFps = 0; @State private var error = ""; @State private var showText = false; @State private var draft = ""; @State private var pointerMode = DesktopPointerMode.loadPersisted(); @State private var showHiddenFiles = false; @State private var filesRefreshSeq = 0; @State private var viewerClientId = "apple-stage-\(UUID().uuidString.prefix(8))"; @State private var fsState = DesktopFullscreenState(); @State private var windowFsCtrl = PlatformWindowFullscreenController(); @State private var draftFocused = false; @State private var stageSafeSize: CGSize = .zero; @State private var stageSafeInsets: EdgeInsets = EdgeInsets(); @State private var detailPaneWidth: CGFloat = 0; @State private var switchingTerminalTabId: String? = nil; private var streamCtrl: H264StreamController { hub.desktopStream.controller }
+    @State private var frameFps = 0; @State private var error = ""; @State private var showText = false; @State private var draft = ""; @State private var pointerMode = DesktopPointerMode.loadPersisted(); @State private var showHiddenFiles = false; @State private var filesRefreshSeq = 0; @State private var viewerClientId = "apple-stage-\(UUID().uuidString.prefix(8))"; @State private var fsState = DesktopFullscreenState(); @State private var windowFsCtrl = PlatformWindowFullscreenController(); @State private var draftFocused = false; @State private var stageSafeSize: CGSize = .zero; @State private var stageSafeInsets: EdgeInsets = EdgeInsets(); @State private var detailPaneWidth: CGFloat = 0; @State private var switchingTerminalTabId: String? = nil; @State private var isClosing = false; private var streamCtrl: H264StreamController { hub.desktopStream.controller }
     init(initialTarget: String, initialBotId: String? = nil, standalone: Bool = false, initialGridMode: Bool = false, onClose: (() -> Void)? = nil) { self.initialTarget = initialTarget; self.initialBotId = initialBotId; self.standalone = standalone; self.initialGridMode = initialGridMode; self.onClose = onClose; _target = State(initialValue: initialTarget.isEmpty ? "local" : initialTarget); _chatBotId = State(initialValue: initialBotId ?? ""); _standaloneGridMode = State(initialValue: initialGridMode) }
     private var isPhoneLandscape: Bool {
         #if os(iOS)
@@ -34,7 +34,7 @@ struct DesktopView: View {
         if standalone { return !standaloneGridMode }
         return activeTab.kind == .desktop && fsState.mode != .none
     }
-    private func closeView() { hubDismissKeyboard(); if fsState.mode != .none || fsState.dismissedLandscapeAuto { applyFullscreen(.reset, animated: false) }; if let onClose { onClose() } else { dismiss() }; hub.desktopStream.stopNowDeferred() }
+    private func closeView() { guard !isClosing else { return }; isClosing = true; hubDismissKeyboard(); if let onClose { onClose() } else { dismiss() }; if windowFsCtrl.currentWindowFullscreen { windowFsCtrl.setSystemFullscreen(false) }; hub.desktopStream.stopNowDeferred() }
     private var isCompactLandscape: Bool { hubIsCompactLandscape(compact: compact, verticalIsCompact: isPhoneLandscape, size: stageSafeSize) }
     private func applyFullscreen(_ action: DesktopFullscreenAction, animated: Bool = true) {
         let wasFullscreen = fsState.mode != .none; let transition = DesktopFullscreenReducer.reduce(state: fsState, action: action, supportsDisplay: platformSupportsDisplayFullscreen, windowIsSystemFullscreen: windowFsCtrl.currentWindowFullscreen, inCompactLandscape: isCompactLandscape); let nowFullscreen = transition.next.mode != .none
@@ -70,7 +70,7 @@ struct DesktopView: View {
         } else { 16 }
         let trailingReserve: CGFloat = activeTab.kind == .files ? 64 : 24; return max(160, baseWidth - leadingReserve - trailingReserve)
     }
-    private func closeStage() { hubDismissKeyboard(); if fsState.mode != .none || fsState.dismissedLandscapeAuto { applyFullscreen(.reset, animated: false) }; if let onClose { onClose() } else { dismiss() }; hub.desktopStream.stopNowDeferred() }
+    private func closeStage() { closeView() }
     private func switchBot(_ nextId: String) { guard !nextId.isEmpty, nextId != resolvedBotId else { return }; chatBotId = nextId; router.desktop?.botId = nextId; router.openBot(nextId) }
     var body: some View {
         let desktopFullscreen = isDesktopFullscreen

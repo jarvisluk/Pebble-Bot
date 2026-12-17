@@ -183,9 +183,9 @@ internal fun StageDesktopCanvas(
     fallbackBitmap: ImageBitmap?,
     streamMeta: DesktopStreamMeta?,
     streamConnected: Boolean,
-    streamFps: Int = 0,
-    streamBitrateKbps: Int = 0,
-    controlRttMs: Int? = null,
+    streamFpsProvider: () -> Int = { 0 },
+    streamBitrateKbpsProvider: () -> Int = { 0 },
+    controlRttMsProvider: () -> Int? = { null },
     activeCodecLabel: String = "",
     controlConnected: Boolean,
     controlWarningCode: String,
@@ -1426,9 +1426,9 @@ internal fun StageDesktopCanvas(
                         activeTier = activeTier,
                         activeCodecLabel = activeCodecLabel,
                         hasFallbackBitmap = fallbackBitmap != null,
-                        fps = streamFps,
-                        bitrateKbps = streamBitrateKbps,
-                        rttMs = controlRttMs,
+                        fpsProvider = streamFpsProvider,
+                        bitrateKbpsProvider = streamBitrateKbpsProvider,
+                        rttMsProvider = controlRttMsProvider,
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .then(fullscreenCutoutModifier)
@@ -1891,7 +1891,7 @@ internal fun StageDesktopCanvas(
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
-                                                    store.t("deskFrameModeLabel", mapOf("fps" to "$streamFps")),
+                                                    store.t("deskFrameModeLabel", mapOf("fps" to "${streamFpsProvider()}")),
                                                     color = p.mute,
                                                     fontSize = PebbleFont.secondary,
                                                 )
@@ -1905,7 +1905,7 @@ internal fun StageDesktopCanvas(
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
-                                                    "$codecLabel · $streamFps fps",
+                                                    "$codecLabel · ${streamFpsProvider()} fps",
                                                     color = p.mute,
                                                     fontSize = PebbleFont.secondary,
                                                 )

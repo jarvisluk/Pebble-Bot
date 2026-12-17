@@ -124,7 +124,7 @@ function readStoredBool(key: string, fallback: boolean): boolean {
   return fallback;
 }
 
-export const DesktopStage: React.FC<DesktopStageProps> = ({
+const DesktopStageInner: React.FC<DesktopStageProps> = ({
   open,
   target,
   activeDeskTarget,
@@ -218,6 +218,8 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   const [filesLoading, setFilesLoading] = useState(false);
   const [filesError, setFilesError] = useState('');
   const [statusToast, setStatusToast] = useState('');
+  const [resolvingTakeoverIds, setResolvingTakeoverIds] = useState<Record<string, boolean>>({});
+  const [powerBusy, setPowerBusy] = useState(false);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const viewportContainerRef = useRef<HTMLDivElement>(null);
@@ -242,6 +244,8 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   const selectedWindowIdRef = useRef(selectedWindowId);
   const targetsRef = useRef(targets);
   const windowsRef = useRef(windows);
+  const inputReadOnlyRef = useRef(false);
+  const panModeRef = useRef(panMode);
   const lastMoveRef = useRef(0);
   const wheelAccRef = useRef({ dx: 0, dy: 0 });
   const wheelTimerRef = useRef<number | null>(null);
@@ -255,6 +259,54 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   selectedWindowIdRef.current = selectedWindowId;
   targetsRef.current = targets;
   windowsRef.current = windows;
+  panModeRef.current = panMode;
+
+  const setRttGuarded = useCallback((v: number) => {
+    setRtt((prev) => (prev === v ? prev : v));
+  }, []);
+  const setResLabelGuarded = useCallback((s: string) => {
+    setResLabel((prev) => (prev === s ? prev : s));
+  }, []);
+  const setActivePresetGuarded = useCallback((s: string) => {
+    setActivePreset((prev) => (prev === s ? prev : s));
+  }, []);
+  const setBitrateKbpsGuarded = useCallback((v: number) => {
+    setBitrateKbps((prev) => (prev === v ? prev : v));
+  }, []);
+  const setLiveBitrateKbpsGuarded = useCallback((v: number) => {
+    setLiveBitrateKbps((prev) => (prev === v ? prev : v));
+  }, []);
+
+  const handleCursorShape = useCallback((shape: string) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    if (inputReadOnlyRef.current) {
+      canvas.style.cursor = 'default';
+      return;
+    }
+    if (panModeRef.current && isViewportZoomed(viewportRef.current)) {
+      canvas.style.cursor = 'grab';
+      return;
+    }
+    canvas.style.cursor = shape;
+  }, []);
+
+  const handleViewportChange = useCallback((next: DesktopViewportState) => {
+    const canvas = canvasRef.current;
+    const zoomed = isViewportZoomed(next);
+    if (canvas) {
+      canvas.style.transform = zoomed
+        ? `translate(${next.offsetX}px, ${next.offsetY}px) scale(${next.scale})`
+        : '';
+    }
+    setViewport((prev) => {
+      const prevZoomed = isViewportZoomed(prev);
+      if (prevZoomed !== zoomed || Math.round(prev.scale * 100) !== Math.round(next.scale * 100)) {
+        return next;
+      }
+      return prev;
+    });
+  }, []);
 
   const showToast = useCallback((msg: string, durationMs = 2600) => {
     setStatusToast(msg);
@@ -447,6 +499,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
       });
     },
     onClipboardData: handleRemoteClipboardData,
+    onCursorShape: handleCursorShape,
     onUnsupportedCap,
   });
 
@@ -495,11 +548,11 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     setTargets,
     setWindows,
     setFps,
-    setRtt,
-    setResLabel,
-    setActivePreset,
-    setBitrateKbps,
-    setLiveBitrateKbps,
+    setRtt: setRttGuarded,
+    setResLabel: setResLabelGuarded,
+    setActivePreset: setActivePresetGuarded,
+    setBitrateKbps: setBitrateKbpsGuarded,
+    setLiveBitrateKbps: setLiveBitrateKbpsGuarded,
     setScreen,
     setHostStatus,
     setInstallCmdHint,
@@ -540,6 +593,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     selfControl: isSelfControlTarget,
     inputEnabled: control.inputEnabled,
   });
+  inputReadOnlyRef.current = inputReadOnly;
   useEffect(() => {
     if (inputReadOnly && typePopOpen) {
       setTypePopOpen(false);
@@ -575,8 +629,44 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     },
     viewportContainerRef,
     viewportRef,
-    onViewportChange: setViewport,
+    onViewportChange: handleViewportChange,
   });
+
+  const handleCloseDesktop = useCallback(() => {
+    openRef.current = false;
+    streamGenRef.current += 1;
+    if (statsTimerRef.current !== null) {
+      window.clearInterval(statsTimerRef.current);
+      statsTimerRef.current = null;
+    }
+    if (frameTimerRef.current !== null) {
+      window.clearTimeout(frameTimerRef.current);
+      frameTimerRef.current = null;
+    }
+    if (wheelTimerRef.current !== null) {
+      window.clearTimeout(wheelTimerRef.current);
+      wheelTimerRef.current = null;
+    }
+    onClose();
+    queueMicrotask(() => {
+      stopStreams();
+      control.disconnectControl();
+      audio.stopAudio();
+      const doc = document as unknown as FullscreenDocumentLike;
+      if (stageRef.current && getFullscreenElement(doc) === stageRef.current) {
+        void exitDocumentFullscreen(doc);
+      }
+      unlockFullscreenKeyboard();
+      if (typeof document !== 'undefined' && document.pointerLockElement === canvasRef.current) {
+        try {
+          document.exitPointerLock?.();
+        } catch {}
+      }
+      if (fsStateRef.current.mode !== 'none' && !standalone) {
+        applyFullscreenAction('reset');
+      }
+    });
+  }, [applyFullscreenAction, audio, control, onClose, standalone, stopStreams]);
 
   useEffect(() => {
     if (viewOnly) {
@@ -727,7 +817,8 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     (tr) => tr.id !== target && !isSelfControlDesktopTarget(tr.id, { selfHostId, clientSameHost, targets })
   );
   const firstOtherTarget = otherTargets[0] || null;
-  const activeTakeover = takeovers.find((to) => to.target === target) || null;
+  const activeTakeover =
+    takeovers.find((to) => to.target === target && !resolvingTakeoverIds[to.id]) || null;
   const [expandedTakeoverId, setExpandedTakeoverId] = useState<string | null>(null);
   const activeTakeoverBotLabel = (activeTakeover?.botName || '').trim();
   const activeTakeoverTitle = activeTakeoverBotLabel
@@ -906,18 +997,47 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
       window.localStorage.setItem('pebble.desktop.keyMapMode', next);
     } catch {}
   };
-  const handleWakeVirtual = async () => {
-    try {
-      const res = await api<{ status?: DesktopHostStatus }>('/api/desktop/power', {
-        method: 'POST',
-        body: { target: targetRef.current, action: 'wake' },
-      });
-      if (res.status) {
-        hostStatusRef.current = res.status;
-        setHostStatus(res.status);
-      }
+  const handlePowerAction = (act: 'freeze' | 'wake') => {
+    if (powerBusy) return;
+    const prevStatus = hostStatusRef.current;
+    const optimisticPower = act === 'freeze' ? 'frozen' : 'running';
+    setPowerBusy(true);
+    if (prevStatus) {
+      const nextStatus: DesktopHostStatus = { ...prevStatus, powerState: optimisticPower };
+      hostStatusRef.current = nextStatus;
+      setHostStatus(nextStatus);
+    }
+    if (act === 'freeze') {
+      stopStreams();
+      markSleeping();
+    } else {
       handleManualRetry();
-    } catch {}
+    }
+    void api<{ status?: DesktopHostStatus }>('/api/desktop/power', {
+      method: 'POST',
+      body: { target: targetRef.current, action: act },
+    })
+      .then((res) => {
+        if (res.status) {
+          hostStatusRef.current = res.status;
+          setHostStatus(res.status);
+        }
+        if (act === 'wake' && openRef.current) {
+          handleManualRetry();
+        }
+      })
+      .catch(() => {
+        if (prevStatus) {
+          hostStatusRef.current = prevStatus;
+          setHostStatus(prevStatus);
+        }
+      })
+      .finally(() => {
+        setPowerBusy(false);
+      });
+  };
+  const handleWakeVirtual = () => {
+    handlePowerAction('wake');
   };
 
   const sendKeyWithSticky = (key: string, code: string) => {
@@ -963,9 +1083,9 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
   const isRemoteMac = control.platform.toLowerCase().includes('darwin');
   const isTouchZoomed = isViewportZoomed(viewport);
   const canvasStyle: React.CSSProperties = {
-    cursor: inputReadOnly ? 'default' : panMode && isTouchZoomed ? 'grab' : control.cursorShape,
+    cursor: inputReadOnly ? 'default' : panMode && isTouchZoomed ? 'grab' : control.cursorShapeRef.current,
     ...(isTouchZoomed
-      ? { transform: `translate(${viewport.offsetX}px, ${viewport.offsetY}px) scale(${viewport.scale})` }
+      ? { transform: `translate(${viewportRef.current.offsetX}px, ${viewportRef.current.offsetY}px) scale(${viewportRef.current.scale})` }
       : {}),
   };
 
@@ -1329,7 +1449,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
                     className="d-btn"
                     aria-label={t('closeDesktop')}
                     title={t('closeDesktop')}
-                    onClick={onClose}
+                    onClick={handleCloseDesktop}
                   >
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
                       <path d="M6 6l12 12M18 6 6 18" />
@@ -1408,7 +1528,22 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
                     </svg>
                   )}
                 </button>
-                <button type="button" id="deskAlertBtn" className="btn go" onClick={() => void onResolveTakeover(activeTakeover)}>
+                <button
+                  type="button"
+                  id="deskAlertBtn"
+                  className="btn go"
+                  onClick={() => {
+                    const targetTakeover = activeTakeover;
+                    setResolvingTakeoverIds((prev) => ({ ...prev, [targetTakeover.id]: true }));
+                    void onResolveTakeover(targetTakeover).catch(() => {
+                      setResolvingTakeoverIds((prev) => {
+                        const next = { ...prev };
+                        delete next[targetTakeover.id];
+                        return next;
+                      });
+                    });
+                  }}
+                >
                   {t('resumeAI')}
                 </button>
               </div>
@@ -2303,25 +2438,11 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
                 type="button"
                 id="deskPowerBtn"
                 className="d-btn"
+                disabled={powerBusy}
                 title={hostStatus.powerState === 'running' ? t('deskSleepBtn') : t('deskWakeBtn')}
-                onClick={async () => {
+                onClick={() => {
                   const act = hostStatus.powerState === 'running' ? 'freeze' : 'wake';
-                  try {
-                    const res = await api<{ status?: DesktopHostStatus }>('/api/desktop/power', {
-                      method: 'POST',
-                      body: { target: targetRef.current, action: act },
-                    });
-                    if (res.status) {
-                      hostStatusRef.current = res.status;
-                      setHostStatus(res.status);
-                    }
-                    if (act === 'freeze') {
-                      stopStreams();
-                      markSleeping();
-                    } else {
-                      handleManualRetry();
-                    }
-                  } catch {}
+                  handlePowerAction(act);
                 }}
               >
                 {hostStatus.powerState === 'running' ? t('deskSleepBtn') : t('deskWakeBtn')}
@@ -2388,10 +2509,7 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
               id="deskCloseBtn"
               className="d-btn"
               title={t('closeDesktop')}
-              onClick={() => {
-                applyFullscreenAction('reset');
-                onClose();
-              }}
+              onClick={handleCloseDesktop}
             >
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
                 <path d="M6 6l12 12M18 6 6 18" />
@@ -2445,3 +2563,5 @@ export const DesktopStage: React.FC<DesktopStageProps> = ({
     </section>
   );
 };
+
+export const DesktopStage = React.memo(DesktopStageInner);

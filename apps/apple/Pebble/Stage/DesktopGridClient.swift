@@ -83,9 +83,13 @@ final class DesktopGridClient {
             reconnectAttempt = 0; openSocket(request: req, targets: wantedTargets, maxDim: wantedMaxDim, maxFps: wantedMaxFps)
         }
     }
-    func disconnect(clearImages: Bool = true) { connGen += 1; jpegCoalescer.reset(generation: connGen); reconnectAttempt = 0; wsOpen = false; connectTimer?.cancel(); connectTimer = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fastProbeTask?.cancel(); fastProbeTask = nil; reconnectTask?.cancel(); reconnectTask = nil; receiveLoop?.cancel(); receiveLoop = nil; task?.cancel(with: .goingAway, reason: nil); task = nil; taskDelegate = nil; activeRequest = nil; wantedTargets = []; subscribedTargets = []; targetsBox.set([]); if clearImages { images.removeAll(); states.removeAll() }; connectionState = "disconnected" }
+    private static func cancelSocketInBackground(_ ws: URLSessionWebSocketTask?) {
+        guard let ws else { return }
+        DispatchQueue.global(qos: .utility).async { ws.cancel(with: .goingAway, reason: nil) }
+    }
+    func disconnect(clearImages: Bool = true) { connGen += 1; jpegCoalescer.reset(generation: connGen); reconnectAttempt = 0; wsOpen = false; connectTimer?.cancel(); connectTimer = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fastProbeTask?.cancel(); fastProbeTask = nil; reconnectTask?.cancel(); reconnectTask = nil; receiveLoop?.cancel(); receiveLoop = nil; let prev = task; task = nil; taskDelegate = nil; Self.cancelSocketInBackground(prev); activeRequest = nil; wantedTargets = []; subscribedTargets = []; targetsBox.set([]); if clearImages { images.removeAll(); states.removeAll() }; connectionState = "disconnected" }
     private func openSocket(request: URLRequest, targets: [String], maxDim: Int, maxFps: Double) {
-        connectTimer?.cancel(); connectTimer = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fastProbeTask?.cancel(); fastProbeTask = nil; reconnectTask?.cancel(); reconnectTask = nil; receiveLoop?.cancel(); receiveLoop = nil; task?.cancel(with: .goingAway, reason: nil); task = nil; taskDelegate = nil; connGen += 1; let gen = connGen; jpegCoalescer.reset(generation: gen); wsOpen = false; lastAliveAt = Date(); subscribedTargets = targets; targetsBox.set(targets); if connectionState != "reconnecting" { connectionState = "connecting" }; let ws = hubWebSocketSession.webSocketTask(with: request); ws.maximumMessageSize = 16 * 1024 * 1024
+        connectTimer?.cancel(); connectTimer = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fastProbeTask?.cancel(); fastProbeTask = nil; reconnectTask?.cancel(); reconnectTask = nil; receiveLoop?.cancel(); receiveLoop = nil; let prev = task; task = nil; taskDelegate = nil; Self.cancelSocketInBackground(prev); connGen += 1; let gen = connGen; jpegCoalescer.reset(generation: gen); wsOpen = false; lastAliveAt = Date(); subscribedTargets = targets; targetsBox.set(targets); if connectionState != "reconnecting" { connectionState = "connecting" }; let ws = hubWebSocketSession.webSocketTask(with: request); ws.maximumMessageSize = 16 * 1024 * 1024
         let del = HubWebSocketTaskDelegate(
             onOpen: { [weak self] in
                 Task { @MainActor [weak self] in
@@ -146,7 +150,7 @@ final class DesktopGridClient {
         }
     }
     private func handleSocketLost(ws: URLSessionWebSocketTask, gen: Int, immediate: Bool = false) {
-        guard connGen == gen, task === ws else { return }; connectTimer?.cancel(); connectTimer = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fastProbeTask?.cancel(); fastProbeTask = nil; ws.cancel(with: .goingAway, reason: nil); task = nil; taskDelegate = nil; wsOpen = false; connectionState = "reconnecting"; let fallbackState = reconnectAttempt >= 6 ? "offline" : "reconnecting"
+        guard connGen == gen, task === ws else { return }; connectTimer?.cancel(); connectTimer = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fastProbeTask?.cancel(); fastProbeTask = nil; task = nil; taskDelegate = nil; Self.cancelSocketInBackground(ws); wsOpen = false; connectionState = "reconnecting"; let fallbackState = reconnectAttempt >= 6 ? "offline" : "reconnecting"
         for t in wantedTargets {
             let cur = states[t] ?? ""; if cur != "frozen" && cur != "stopped" && cur != "permission_denied" { states[t] = fallbackState }
         }

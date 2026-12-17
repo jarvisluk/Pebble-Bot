@@ -45,6 +45,7 @@ export interface UseDesktopControlOpts {
   onPermissionsChange?: (perms: DesktopPermissionsState) => void;
   onFocusEditable?: (editable: boolean) => void;
   onClipboardData?: (payload: DesktopClipboardPayload) => void;
+  onCursorShape?: (shape: DesktopCursorCss) => void;
   onUnsupportedCap?: (cap: string) => void;
 }
 
@@ -59,6 +60,7 @@ export interface DesktopControlHandle {
   displays: DesktopDisplayInfo[];
   activeDisplayId: string;
   cursorShape: DesktopCursorCss;
+  cursorShapeRef: React.MutableRefObject<DesktopCursorCss>;
   curtainActive: boolean;
   lockOnDisconnect: boolean;
   permissions: DesktopPermissionsState | null;
@@ -85,6 +87,7 @@ export interface DesktopControlHandle {
   reportInputError: (err: Omit<DesktopControlInputError, 'at'>) => void;
   clearInputError: () => void;
   reconnectControl: () => void;
+  disconnectControl: () => void;
 }
 
 interface ControlServerMsg {
@@ -141,6 +144,7 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
     onPermissionsChange,
     onFocusEditable,
     onClipboardData,
+    onCursorShape,
     onUnsupportedCap,
   } = opts;
   const [connected, setConnected] = useState(false);
@@ -165,7 +169,9 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
 
   const wsRef = useRef<WebSocket | null>(null);
   const connectedRef = useRef(false);
+  const cursorShapeRef = useRef<DesktopCursorCss>('default');
   const displayMetricsRef = useRef<DesktopDisplayMetrics | null>(null);
+  const clearControlTimersRef = useRef<() => void>(() => {});
   const nextInputIdRef = useRef(1);
   const pendingMoveRef = useRef<DesktopV2InputEvent | null>(null);
   const moveRafRef = useRef<number | null>(null);
@@ -175,12 +181,14 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
   const onPermissionsChangeRef = useRef(onPermissionsChange);
   const onFocusEditableRef = useRef(onFocusEditable);
   const onClipboardDataRef = useRef(onClipboardData);
+  const onCursorShapeRef = useRef(onCursorShape);
   const onUnsupportedCapRef = useRef(onUnsupportedCap);
   onScreenStateRef.current = onScreenState;
   onTargetStateRef.current = onTargetState;
   onPermissionsChangeRef.current = onPermissionsChange;
   onFocusEditableRef.current = onFocusEditable;
   onClipboardDataRef.current = onClipboardData;
+  onCursorShapeRef.current = onCursorShape;
   onUnsupportedCapRef.current = onUnsupportedCap;
 
   const cancelPendingMove = useCallback(() => {
@@ -422,6 +430,24 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
     setReconnectNonce((n) => n + 1);
   }, []);
 
+  const disconnectControl = useCallback(() => {
+    clearControlTimersRef.current();
+    cancelPendingMove();
+    connectedRef.current = false;
+    cursorShapeRef.current = 'default';
+    const ws = wsRef.current;
+    wsRef.current = null;
+    if (ws) {
+      try {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        ws.close();
+      } catch {}
+    }
+  }, [cancelPendingMove]);
+
   useEffect(() => {
     setDisplayMetrics(null);
     displayMetricsRef.current = null;
@@ -489,6 +515,7 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
         slowRetryTimer = null;
       }
     };
+    clearControlTimersRef.current = clearTimers;
 
     const closeSocket = (ws: WebSocket | null) => {
       if (!ws) return;
@@ -680,7 +707,15 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
           }
           case 'cursor_shape': {
             if (typeof msg.shape === 'string') {
-              setCursorShape(mapRemoteCursorShapeToCss(msg.shape));
+              const css = mapRemoteCursorShapeToCss(msg.shape);
+              if (cursorShapeRef.current !== css) {
+                cursorShapeRef.current = css;
+                if (onCursorShapeRef.current) {
+                  onCursorShapeRef.current(css);
+                } else {
+                  setCursorShape(css);
+                }
+              }
             }
             break;
           }
@@ -784,7 +819,7 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
           case 'pong': {
             if (typeof msg.ts === 'number' && msg.ts > 0) {
               const rtt = Math.max(0, Date.now() - msg.ts);
-              setControlRttMs(rtt);
+              setControlRttMs((prev) => (prev === rtt ? prev : rtt));
             }
             break;
           }
@@ -839,6 +874,7 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
     displays,
     activeDisplayId,
     cursorShape,
+    cursorShapeRef,
     curtainActive,
     lockOnDisconnect,
     permissions,
@@ -865,5 +901,6 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
     reportInputError,
     clearInputError,
     reconnectControl,
+    disconnectControl,
   };
 }
