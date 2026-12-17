@@ -294,3 +294,105 @@ func TestHubSecretCanOfferTakeoverDefaults(t *testing.T) {
 	tbFailIf(t, h.canOfferSecretTakeover(bot, deskTask.ID, "local", SecretPresetWebsiteLogin, &falseVal), "expected explicit false to disable takeover")
 	tbFailIf(t, !h.canOfferSecretTakeover(bot, "", "local", SecretPresetAPIToken, &trueVal), "expected explicit true to enable takeover when desktop target available")
 }
+
+func TestHubSecretVaultToggleAndSaveStatus(t *testing.T) {
+	t.Parallel()
+	h, _, _ := newSecretTestHub(t)
+	waitPending := func(label string) PendingSecretRequest {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			for _, it := range h.ListSecrets("ops") {
+				if it.Label == label {
+					return it
+				}
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for pending secret %q", label)
+		return PendingSecretRequest{}
+	}
+
+	// 1. Toggle ON -> saved to Vault
+	trueVal, falseVal := true, false
+	done1, err1 := make(chan SecretRequestResult, 1), make(chan error, 1)
+	go func() {
+		res, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{Label: "Vercel API Token", Preset: SecretPresetAPIToken})
+		done1 <- res
+		err1 <- err
+	}()
+	p1 := waitPending("Vercel API Token")
+	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), p1.ID, SecretRespondParams{Action: "submit", Value: "tok_saved_123", SaveToVault: &trueVal})), "RespondSecret save=true: %v")
+	r1 := <-done1
+	tbMustf(t, <-err1, "RequestSecret save=true err: %v")
+	tbFailIf(t, r1.SaveToVault == nil || !*r1.SaveToVault, "expected saveToVault=true, got %+v", r1)
+	tbFailIf(t, r1.SavedToVault == nil || !*r1.SavedToVault, "expected savedToVault=true, got %+v", r1)
+	tbFailIf(t, r1.VaultSaveStatus != VaultSaveStatusSaved || r1.VaultItemID == "" || r1.VaultSaveError != "", "expected vaultSaveStatus=saved with vaultItemId, got %+v", r1)
+
+	// 2. Toggle OFF -> not_requested
+	done2, err2 := make(chan SecretRequestResult, 1), make(chan error, 1)
+	go func() {
+		res, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{Label: "Ephemeral Token", Preset: SecretPresetAPIToken})
+		done2 <- res
+		err2 <- err
+	}()
+	p2 := waitPending("Ephemeral Token")
+	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), p2.ID, SecretRespondParams{Action: "submit", Value: "tok_temp_456", SaveToVault: &falseVal})), "RespondSecret save=false: %v")
+	r2 := <-done2
+	tbMustf(t, <-err2, "RequestSecret save=false err: %v")
+	tbFailIf(t, r2.SaveToVault == nil || *r2.SaveToVault, "expected saveToVault=false, got %+v", r2)
+	tbFailIf(t, r2.SavedToVault == nil || *r2.SavedToVault, "expected savedToVault=false, got %+v", r2)
+	tbFailIf(t, r2.VaultSaveStatus != VaultSaveStatusNotRequested || r2.VaultItemID != "", "expected vaultSaveStatus=not_requested without vaultItemId, got %+v", r2)
+
+	// 3. OTP with explicit saveToVault=true -> skipped with reason
+	done3, err3 := make(chan SecretRequestResult, 1), make(chan error, 1)
+	go func() {
+		res, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{Label: "Login OTP", Preset: SecretPresetOTP})
+		done3 <- res
+		err3 <- err
+	}()
+	p3 := waitPending("Login OTP")
+	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), p3.ID, SecretRespondParams{Action: "submit", Value: "123456", SaveToVault: &trueVal})), "RespondSecret otp: %v")
+	r3 := <-done3
+	tbMustf(t, <-err3, "RequestSecret otp err: %v")
+	tbFailIf(t, r3.SaveToVault == nil || !*r3.SaveToVault, "expected saveToVault=true on otp override, got %+v", r3)
+	tbFailIf(t, r3.SavedToVault == nil || *r3.SavedToVault, "expected savedToVault=false on otp, got %+v", r3)
+	tbFailIf(t, r3.VaultSaveStatus != VaultSaveStatusSkipped || r3.VaultSaveError == "", "expected vaultSaveStatus=skipped with error reason, got %+v", r3)
+
+	// 4. Direct value escape hatch -> saveToVault=false, savedToVault=false, not_requested
+	r4, err4 := h.RequestSecret(context.Background(), "ops", SecretRequestParams{Label: "Chat Pasted", Value: "raw_secret_789"})
+	tbMustf(t, err4, "RequestSecret value escape hatch err: %v")
+	tbFailIf(t, r4.SaveToVault == nil || *r4.SaveToVault, "expected saveToVault=false for direct value, got %+v", r4)
+	tbFailIf(t, r4.SavedToVault == nil || *r4.SavedToVault, "expected savedToVault=false for direct value, got %+v", r4)
+	tbFailIf(t, r4.VaultSaveStatus != VaultSaveStatusNotRequested, "expected vaultSaveStatus=not_requested for direct value, got %+v", r4)
+
+	// 5. Pick existing Vault item via provider="vault" -> savedToVault=true, vaultSaveStatus=reused
+	done5, err5 := make(chan SecretRequestResult, 1), make(chan error, 1)
+	go func() {
+		res, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{Label: "Reuse Vercel", Preset: SecretPresetAPIToken, ForcePrompt: true})
+		done5 <- res
+		err5 <- err
+	}()
+	p5 := waitPending("Reuse Vercel")
+	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), p5.ID, SecretRespondParams{Action: "provider", Provider: "vault", ItemID: r1.VaultItemID})), "RespondSecret provider=vault: %v")
+	r5 := <-done5
+	tbMustf(t, <-err5, "RequestSecret provider=vault err: %v")
+	tbFailIf(t, r5.SavedToVault == nil || !*r5.SavedToVault, "expected savedToVault=true on vault provider, got %+v", r5)
+	tbFailIf(t, r5.VaultSaveStatus != VaultSaveStatusReused || r5.VaultItemID != r1.VaultItemID, "expected vaultSaveStatus=reused with matching vaultItemId, got %+v", r5)
+
+	// Verify receipt labels distinguish saved vs not saved
+	msgs, _ := h.Messages("ops", 30)
+	var sawSavedReceipt, sawNotSavedReceipt bool
+	for _, m := range msgs {
+		if m.Card == nil || m.Card.Kind != "secret_receipt" {
+			continue
+		}
+		if m.Card.Title == "Vercel API Token" && strings.Contains(m.Card.ResolvedLabel, "Vault") {
+			sawSavedReceipt = true
+		}
+		if m.Card.Title == "Ephemeral Token" && strings.Contains(m.Card.ResolvedLabel, "Not saved to Vault") {
+			sawNotSavedReceipt = true
+		}
+	}
+	tbFailIf(t, !sawSavedReceipt || !sawNotSavedReceipt, "expected receipt labels to distinguish saved (%v) vs not saved (%v)", sawSavedReceipt, sawNotSavedReceipt)
+}

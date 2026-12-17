@@ -23,6 +23,7 @@ import (
 )
 
 const SecretPresetWebsiteLogin, SecretPresetTerminal, SecretPresetOTP, SecretPresetAPIToken, SecretDeliveryFile, SecretDeliveryRef, SecretStatusSaved, SecretStatusDeclined, SecretStatusCancelled, SecretStatusTimedOut, SecretStatusTakeoverRequested = "website_login", "terminal_secret", "otp", "api_token", "file", "secretRef", "saved", "declined", "cancelled", "timed_out", "takeover_requested"
+const VaultSaveStatusSaved, VaultSaveStatusReused, VaultSaveStatusNotRequested, VaultSaveStatusSkipped, VaultSaveStatusFailed = "saved", "reused", "not_requested", "skipped", "failed"
 const maxSecretTimeoutSec, minSecretTimeoutSec, maxSecretFields = 3600, 10, 8
 
 var ErrSecretNotFound, ErrSecretAlreadyResolved, ErrInteractiveSecretUnavailable = errors.New("secret request not found"), errors.New("secret request is already resolved"), errors.New("interactive_secret_unavailable")
@@ -93,15 +94,19 @@ type SecretRequestParams struct {
 	ForceFileOnly   bool               `json:"-"`
 }
 type SecretRequestResult struct {
-	Status      string            `json:"status"`
-	SecretID    string            `json:"secretId,omitempty"`
-	VaultItemID string            `json:"vaultItemId,omitempty"`
-	NodeID      string            `json:"nodeId,omitempty"`
-	File        string            `json:"file,omitempty"`
-	Files       map[string]string `json:"files,omitempty"`
-	SecretRef   string            `json:"secretRef,omitempty"`
-	ExpiresAt   string            `json:"expiresAt,omitempty"`
-	Note        string            `json:"note,omitempty"`
+	Status          string            `json:"status"`
+	SecretID        string            `json:"secretId,omitempty"`
+	VaultItemID     string            `json:"vaultItemId,omitempty"`
+	SaveToVault     *bool             `json:"saveToVault,omitempty"`
+	SavedToVault    *bool             `json:"savedToVault,omitempty"`
+	VaultSaveStatus string            `json:"vaultSaveStatus,omitempty"`
+	VaultSaveError  string            `json:"vaultSaveError,omitempty"`
+	NodeID          string            `json:"nodeId,omitempty"`
+	File            string            `json:"file,omitempty"`
+	Files           map[string]string `json:"files,omitempty"`
+	SecretRef       string            `json:"secretRef,omitempty"`
+	ExpiresAt       string            `json:"expiresAt,omitempty"`
+	Note            string            `json:"note,omitempty"`
 }
 type SecretRespondParams struct {
 	Action      string            `json:"action"`
@@ -410,7 +415,15 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 	}
 	if params.Value != "" || len(params.Values) > 0 {
 		secID := newSecretID()
-		return h.writeSecretToTarget(ctx, secID, botID, nodeID, SecretDeliveryFile, ttl, params.Value, params.Values)
+		res, wErr := h.writeSecretToTarget(ctx, secID, botID, nodeID, SecretDeliveryFile, ttl, params.Value, params.Values)
+		if wErr != nil {
+			return SecretRequestResult{}, wErr
+		}
+		saveToggle, saved := false, false
+		res.SaveToVault = &saveToggle
+		res.SavedToVault = &saved
+		res.VaultSaveStatus = VaultSaveStatusNotRequested
+		return res, nil
 	}
 	label := strings.TrimSpace(params.Label)
 	if label == "" {
@@ -439,7 +452,10 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 						if single, multi, mErr := h.mapVaultRecordToFields(cands[0], sec, fields); mErr == nil {
 							secID := newSecretID()
 							if autoRes, wErr := h.writeSecretToTarget(ctx, secID, botID, nodeID, delivery, ttl, single, multi); wErr == nil {
+								saved := true
 								autoRes.VaultItemID = cands[0].ID
+								autoRes.SavedToVault = &saved
+								autoRes.VaultSaveStatus = VaultSaveStatusReused
 								h.markVaultItemServed(botID, taskID, cands[0].ID)
 								actorKind, actorID := "bot", botCfg.ID
 								if botID == ExternalAgentVirtualBotID {
@@ -448,7 +464,7 @@ func (h *Hub) RequestSecret(ctx context.Context, botID string, params SecretRequ
 								svc.RecordUsage(cands[0], actorKind, actorID, "", "auto_secret")
 								h.BroadcastVaultUpdated()
 								taskAlias, taskTitle, rippleID := h.lookupTaskAttribution(taskID)
-								h.appendSecretReceiptWithNote(PendingSecretRequest{ID: secID, BotID: botCfg.ID, BotName: botCfg.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID, NodeID: nodeID, NodeName: nodeName, Label: label, Preset: preset}, SecretStatusSaved, "Vault · "+cands[0].Title)
+								h.appendSecretReceiptWithNote(PendingSecretRequest{ID: secID, BotID: botCfg.ID, BotName: botCfg.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID, NodeID: nodeID, NodeName: nodeName, Label: label, Preset: preset}, SecretStatusSaved, "Vault · "+cands[0].Title, &autoRes)
 								return autoRes, nil
 							}
 						}
@@ -661,7 +677,10 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 			if res, err = h.writeSecretToTarget(ctx, id, item.BotID, item.NodeID, item.Delivery, ttl, single, multi); err != nil {
 				return nil, err
 			}
+			saved := true
 			res.VaultItemID = rec.ID
+			res.SavedToVault = &saved
+			res.VaultSaveStatus = VaultSaveStatusReused
 			h.markVaultItemServed(item.BotID, item.TaskID, rec.ID)
 			actorKind, actorID := "bot", item.BotID
 			if item.BotID == ExternalAgentVirtualBotID {
@@ -687,6 +706,9 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 			if err != nil {
 				return nil, err
 			}
+			saved := false
+			res.SavedToVault = &saved
+			res.VaultSaveStatus = VaultSaveStatusNotRequested
 			status = SecretStatusSaved
 		} else {
 			return nil, fmt.Errorf("unsupported secret provider %q", params.Provider)
@@ -715,11 +737,35 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 		if params.SaveToVault != nil {
 			shouldSave = *params.SaveToVault
 		}
+		res.SaveToVault = &shouldSave
 		if shouldSave {
-			if vID := h.saveSubmittedSecretToVault(item, params, updateVaultID); vID != "" {
+			vID, vTitle, vStatus, vErr := h.saveSubmittedSecretToVault(item, params, updateVaultID)
+			res.VaultSaveStatus = vStatus
+			if vID != "" {
+				saved := true
 				res.VaultItemID = vID
+				res.SavedToVault = &saved
 				h.markVaultItemServed(item.BotID, item.TaskID, vID)
+				if vTitle != "" {
+					resolvedLabel = "Vault · " + vTitle
+				} else {
+					resolvedLabel = "Saved to Vault"
+				}
+			} else {
+				saved := false
+				res.SavedToVault = &saved
+				res.VaultSaveError = vErr
+				if vStatus == VaultSaveStatusFailed {
+					resolvedLabel = "Submitted · Vault save failed"
+				} else {
+					resolvedLabel = "Submitted · Not saved to Vault"
+				}
 			}
+		} else {
+			saved := false
+			res.SavedToVault = &saved
+			res.VaultSaveStatus = VaultSaveStatusNotRequested
+			resolvedLabel = "Submitted · Not saved to Vault"
 		}
 		status = SecretStatusSaved
 	default:
@@ -738,7 +784,7 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 	items := h.listSecretsLocked("")
 	h.secretsMu.Unlock()
 	deliverSecretResult(current, res)
-	h.appendSecretReceiptWithNote(item, status, resolvedLabel)
+	h.appendSecretReceiptWithNote(item, status, resolvedLabel, &res)
 	h.broadcastSecrets(items)
 	return items, nil
 }
@@ -866,14 +912,32 @@ func secretReceiptFallbackLabel(status string) string {
 	}
 }
 func (h *Hub) appendSecretReceipt(item PendingSecretRequest, status string) {
-	h.appendSecretReceiptWithNote(item, status, "")
+	h.appendSecretReceiptWithNote(item, status, "", nil)
 }
-func (h *Hub) appendSecretReceiptWithNote(item PendingSecretRequest, status, customLabel string) {
+func (h *Hub) appendSecretReceiptWithNote(item PendingSecretRequest, status, customLabel string, res *SecretRequestResult) {
 	if h == nil || h.store == nil || strings.TrimSpace(item.BotID) == "" || item.BotID == ExternalAgentVirtualBotID {
 		return
 	}
 	if item.TaskID != "" {
-		_, _ = h.store.AppendBotTaskEvent(item.TaskID, item.BotID, state.TaskEventSecret, map[string]any{"secretId": item.ID, "label": item.Label, "status": status, "nodeId": item.NodeID, "nodeName": item.NodeName})
+		ev := map[string]any{"secretId": item.ID, "label": item.Label, "status": status, "nodeId": item.NodeID, "nodeName": item.NodeName}
+		if res != nil {
+			if res.SaveToVault != nil {
+				ev["saveToVault"] = *res.SaveToVault
+			}
+			if res.SavedToVault != nil {
+				ev["savedToVault"] = *res.SavedToVault
+			}
+			if res.VaultSaveStatus != "" {
+				ev["vaultSaveStatus"] = res.VaultSaveStatus
+			}
+			if res.VaultItemID != "" {
+				ev["vaultItemId"] = res.VaultItemID
+			}
+			if res.VaultSaveError != "" {
+				ev["vaultSaveError"] = res.VaultSaveError
+			}
+		}
+		_, _ = h.store.AppendBotTaskEvent(item.TaskID, item.BotID, state.TaskEventSecret, ev)
 	}
 	h.lanesMu.RLock()
 	lane, ok := h.lanes[item.BotID]
