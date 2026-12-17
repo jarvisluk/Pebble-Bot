@@ -1,0 +1,22 @@
+# Pebble Rust workspace build configuration.
+#
+# Shared target directory across git worktrees (recommended on macOS / Linux):
+#   macOS: export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/Library/Caches/Pebble/cargo-target}"
+#   Linux: export CARGO_TARGET_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/pebble/cargo-target"
+#
+# Optional sccache auto-detection in shell / CI (not hardcoded here so hosts without
+# sccache continue to build cleanly):
+#   command -v sccache >/dev/null 2>&1 && export RUSTC_WRAPPER="$(command -v sccache)"
+
+[build]
+# Overlap metadata emission with downstream crate compilation.
+pipelining = true
+# Enable incremental compilation for dev/test builds by default.
+incremental = true
+
+[net]
+# Reuse system git credentials and avoid libgit2 stalls when fetching git dependencies.
+git-fetch-with-cli = true
+
+[registries.crates-io]
+protocol = "sparse"

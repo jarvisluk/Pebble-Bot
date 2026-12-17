@@ -12,8 +12,24 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 
+[profile.dev]
+# Keep line tables for crisp panic backtraces while cutting debuginfo emission & link I/O.
+debug = "line-tables-only"
+incremental = true
+
+[profile.dev.package."*"]
+# Skip debuginfo on third-party crates during local dev/test builds.
+debug = 0
+
+[profile.test]
+debug = "line-tables-only"
+incremental = true
+
 [profile.release]
+# Parallel ThinLTO: codegen-units = 16 unlocks multi-core LLVM codegen & ThinLTO
+# instead of serializing every crate onto 1 core (codegen-units = 1).
 lto = "thin"
-codegen-units = 1
+codegen-units = 16
 opt-level = "s"
+debug = 0
 strip = "symbols"
