@@ -29,6 +29,42 @@ var trayMacTemplateIcon []byte
 //go:embed assets/tray_color.png
 var trayColorIcon []byte
 
+//go:embed assets/app_icon.png
+var appIcon []byte
+
+const (
+	macShellInitJS = "if(/Mac/.test(navigator.platform)){window.__bothubMacShell=true;document.documentElement.classList.add('mac-app');}"
+	winShellInitJS = "if(/Win/i.test(navigator.platform)||/Windows/i.test(navigator.userAgent)){window.__pebbleWinShell=true;document.documentElement.classList.add('win-app');}"
+)
+
+func desktopWindowOptions(isWin bool) application.WebviewWindowOptions {
+	bg := application.NewRGB(255, 255, 255)
+	if isWin {
+		bg = application.NewRGB(23, 23, 23)
+	}
+	return application.WebviewWindowOptions{
+		Title:                "Pebble",
+		Width:                1100,
+		Height:               760,
+		MinWidth:             680,
+		MinHeight:            520,
+		Frameless:            isWin,
+		AllowSimpleEventEmit: isWin,
+		BackgroundColour:     bg,
+		URL:                  "/desktop-setup",
+		JS:                   macShellInitJS + winShellInitJS,
+		Mac: application.MacWindow{
+			TitleBar:           application.MacTitleBarHiddenInset,
+			WebviewPreferences: application.MacWebviewPreferences{FullscreenEnabled: application.Enabled},
+		},
+		Windows: application.WindowsWindow{
+			Theme:                             application.SystemDefault,
+			DisableFramelessWindowDecorations: false,
+			NonClientRegionSupport:            true,
+		},
+	}
+}
+
 func main() {
 	log.SetFlags(log.Ltime | log.Lmsgprefix)
 	if len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-psn") {
@@ -107,18 +143,33 @@ func (d *desktop) execPendingRestart() error {
 }
 func (d *desktop) setWindowURL(u string) { zzIf(d.win != nil, func() { d.win.SetURL(u) }) }
 func (d *desktop) run() {
-	app := application.New(application.Options{Name: "Pebble", Description: "Personal bot hub", Assets: application.AssetOptions{Handler: http.HandlerFunc(d.serveSetup), DisableLogging: true}, Mac: application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: false}, OnShutdown: func() { d.host.Halt() }})
+	app := application.New(application.Options{Name: "Pebble", Description: "Personal bot hub", Icon: appIcon, Assets: application.AssetOptions{Handler: http.HandlerFunc(d.serveSetup), DisableLogging: true}, Mac: application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: false}, OnShutdown: func() { d.host.Halt() }})
 	d.restartMu.Lock()
 	d.app = app
 	d.restartMu.Unlock()
-	d.win = d.app.Window.NewWithOptions(application.WebviewWindowOptions{Title: "Pebble", Width: 1100, Height: 760, MinWidth: 680, MinHeight: 520, BackgroundColour: application.NewRGB(255, 255, 255), URL: "/desktop-setup", JS: "if(/Mac/.test(navigator.platform)){window.__bothubMacShell=true;document.documentElement.classList.add('mac-app');}", Mac: application.MacWindow{TitleBar: application.MacTitleBarHiddenInset, WebviewPreferences: application.MacWebviewPreferences{FullscreenEnabled: application.Enabled}}})
+	isWin := runtime.GOOS == "windows"
+	d.win = d.app.Window.NewWithOptions(desktopWindowOptions(isWin))
 	d.win.RegisterHook(events.Mac.WindowDidOrderOnScreen, func(*application.WindowEvent) { configureMacWindow(d.win.NativeWindow()) })
 	d.win.RegisterHook(events.Mac.WebViewDidFinishNavigation, func(*application.WindowEvent) {
 		configureMacWindow(d.win.NativeWindow())
 		if runtime.GOOS == "darwin" {
-			d.win.ExecJS("if(/Mac/.test(navigator.platform)){window.__bothubMacShell=true;document.documentElement.classList.add('mac-app');}")
+			d.win.ExecJS(macShellInitJS)
 		}
 	})
+	if isWin {
+		syncWinMax := func(max bool) {
+			d.win.ExecJS("document.documentElement.classList.toggle('win-maximized'," + strconv.FormatBool(max) + ");")
+		}
+		d.win.RegisterHook(events.Windows.WebViewNavigationCompleted, func(*application.WindowEvent) {
+			d.win.ExecJS(winShellInitJS + "document.documentElement.classList.toggle('win-maximized'," + strconv.FormatBool(d.win.IsMaximised()) + ");")
+		})
+		d.win.RegisterHook(events.Windows.WindowMaximise, func(*application.WindowEvent) { syncWinMax(true) })
+		d.win.RegisterHook(events.Windows.WindowUnMaximise, func(*application.WindowEvent) { syncWinMax(false) })
+		d.win.RegisterHook(events.Windows.WindowRestore, func(*application.WindowEvent) { syncWinMax(d.win.IsMaximised()) })
+		d.app.Event.On("pebble:win:minimize", func(*application.CustomEvent) { d.win.Minimise() })
+		d.app.Event.On("pebble:win:maximize", func(*application.CustomEvent) { d.win.ToggleMaximise() })
+		d.app.Event.On("pebble:win:close", func(*application.CustomEvent) { d.win.Close() })
+	}
 	d.win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) { d.win.Hide(); e.Cancel() })
 	d.app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) { d.win.Show() })
 	tray := d.app.SystemTray.New()

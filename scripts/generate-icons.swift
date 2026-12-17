@@ -322,6 +322,7 @@ func generateMenuBarAssets(root: String) throws {
     try FileManager.default.createDirectory(atPath: desktopAssetsDir, withIntermediateDirectories: true)
     try savePNG(renderMenuBarIcon(size: 44, bodyFraction: 15.5 / 22.0, template: true), to: "\(desktopAssetsDir)/tray_mac_template.png")
     try savePNG(renderMenuBarIcon(size: 64, bodyFraction: 0.86, template: false), to: "\(desktopAssetsDir)/tray_color.png")
+    try savePNG(renderMacOSSquircleIcon(size: 256), to: "\(desktopAssetsDir)/app_icon.png")
 }
 
 let root = FileManager.default.currentDirectoryPath

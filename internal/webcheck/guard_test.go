@@ -819,8 +819,8 @@ func TestWebMacShellConsistency(t *testing.T) {
 	if strings.Contains(unbox, "left: 76px") || !strings.Contains(unbox, "left: 84px") {
 		t.Error("web/src/styles/features/unbox.css .dsetup-drag must use left: 84px (not 76px)")
 	}
-	if !strings.Contains(unbox, "html:not(.mac-app) .dsetup-drag") {
-		t.Error("web/src/styles/features/unbox.css must hide .dsetup-drag outside html.mac-app")
+	if !strings.Contains(unbox, "html:not(.mac-app):not(.win-app) .dsetup-drag") {
+		t.Error("web/src/styles/features/unbox.css must hide .dsetup-drag outside html.mac-app and html.win-app")
 	}
 	layoutBytes, err := os.ReadFile(filepath.Join(root, "web/src/styles/layout.css"))
 	if err != nil {

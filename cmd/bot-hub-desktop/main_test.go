@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/wailsapp/wails/v3/pkg/application"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -65,4 +66,21 @@ func TestRequestUpdateRestartExecutesPendingCallback(t *testing.T) {
 	tbFailIf(t, !called, "expected Exec callback to run")
 	_ = context.Background()
 	_ = desktophost.Snapshot{}
+}
+
+func TestDesktopWindowOptions(t *testing.T) {
+	winOpts := desktopWindowOptions(true)
+	tbFailIf(t, !winOpts.Frameless, "expected Windows Frameless=true")
+	tbFailIf(t, !winOpts.AllowSimpleEventEmit, "expected Windows AllowSimpleEventEmit=true")
+	tbFailIf(t, !winOpts.Windows.NonClientRegionSupport, "expected Windows NonClientRegionSupport=true")
+	tbFailIf(t, winOpts.Windows.DisableFramelessWindowDecorations, "expected Windows DisableFramelessWindowDecorations=false")
+	tbFailIf(t, winOpts.Windows.Theme != application.SystemDefault, "expected Windows Theme=SystemDefault, got %v", winOpts.Windows.Theme)
+	tbFailIf(t, winOpts.BackgroundColour != application.NewRGB(23, 23, 23), "expected dark Windows background, got %+v", winOpts.BackgroundColour)
+	tbFailIf(t, !strings.Contains(winOpts.JS, "win-app"), "expected win-app init JS, got %q", winOpts.JS)
+	tbFailIf(t, len(appIcon) == 0, "expected embedded appIcon PNG")
+
+	macOpts := desktopWindowOptions(false)
+	tbFailIf(t, macOpts.Frameless, "expected non-Windows Frameless=false")
+	tbFailIf(t, macOpts.AllowSimpleEventEmit, "expected non-Windows AllowSimpleEventEmit=false")
+	tbFailIf(t, macOpts.BackgroundColour != application.NewRGB(255, 255, 255), "expected white non-Windows background, got %+v", macOpts.BackgroundColour)
 }
