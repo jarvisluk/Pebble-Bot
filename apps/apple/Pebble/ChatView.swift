@@ -413,13 +413,8 @@ struct ChatView: View {
                     }
         }
         return ScrollView(.vertical) {
-            Group {
-                if inDesktopSidebar {
-                    VStack(alignment: .leading, spacing: 6) { stackContent }
-                } else {
-                    LazyVStack(alignment: .leading, spacing: 6) { stackContent }
-                }
-            }.environment(\.runCodeBlock, runCodeAction)
+            VStack(alignment: .leading, spacing: 6) { stackContent }
+                .environment(\.runCodeBlock, runCodeAction)
             .padding(.horizontal, hPad)
             .padding(.vertical, 12)
             .frame(maxWidth: ChatThreadMetrics.maxContentWidth + hPad * 2)

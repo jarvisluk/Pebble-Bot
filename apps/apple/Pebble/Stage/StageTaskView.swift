@@ -197,7 +197,7 @@ struct StageTaskView: View {
             ScrollViewReader { proxy in
                 let startIdx = ChatTimelineWindow.sliceStartIndex(totalCount: items.count, visibleLimit: visibleItemLimit); let visibleItems = startIdx > 0 ? Array(items[startIdx...]) : items; let hasHiddenEarlier = startIdx > 0
                 ScrollView(.vertical) {
-                    LazyVStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 16) {
                         worktreeFeedbackBanner(inForm: false)
                         if hasHiddenEarlier {
                             HStack {
