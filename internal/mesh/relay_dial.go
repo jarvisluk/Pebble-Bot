@@ -118,6 +118,16 @@ func dialRelayRace(ctx context.Context, localPeer PeerID, id *Identity, candidat
 			graceTimer.Stop()
 		}
 		raceCancel()
+		// If a UDP relay won and a WSS candidate was also configured, attach it as
+		// a warm-standby fallback so DPI UDP throttling can steer to WSS instantly.
+		if uc, ok := winner.(*UDPRelayClient); ok && uc != nil {
+			for _, cand := range candidates {
+				if isWSSRelayURL(cand) {
+					uc.AttachWSSFallback(cand, authToken, id)
+					break
+				}
+			}
+		}
 		// Drain remaining in-flight goroutines in background so any late winners are closed cleanly.
 		remaining := n - completed
 		if remaining > 0 {
@@ -200,7 +210,7 @@ func dialRelayRace(ctx context.Context, localPeer PeerID, id *Identity, candidat
 
 func dialSingleRelay(ctx context.Context, localPeer PeerID, id *Identity, spec, authToken string, probeUDP bool) (RelayTransport, error) {
 	if isWSSRelayURL(spec) {
-		wc, err := NewWSSRelayClient(ctx, localPeer, spec, WSSRelayClientOptions{AuthToken: authToken, Identity: id, Stripes: 1})
+		wc, err := NewWSSRelayClient(ctx, localPeer, spec, WSSRelayClientOptions{AuthToken: authToken, Identity: id, Stripes: 2})
 		if err != nil {
 			return nil, err
 		}

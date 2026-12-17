@@ -13,15 +13,16 @@ type DatagramKind uint8
 
 const DatagramVideoNALU, DatagramInputEvent, DatagramVideoPLI, DatagramVideoFEC DatagramKind = 0x10, 0x11, 0x12, 0x13
 const DatagramFlagKeyframe uint8 = 1 << 0
-const DatagramHeaderSize, MaxDatagramPayload, MaxDatagramSize, defaultMaxPendingFrames, defaultFrameTimeout, defaultMaxFrameBytes = 12, 1180, DatagramHeaderSize + MaxDatagramPayload, 32, 150 * time.Millisecond, 4 * 1024 * 1024
+const DatagramHeaderSize, MaxDatagramPayload, MaxDatagramSize, defaultMaxPendingFrames, defaultFrameTimeout, defaultMaxFrameBytes = 12, 1180, DatagramHeaderSize + MaxDatagramPayload, 32, 500 * time.Millisecond, 4 * 1024 * 1024
 const (
 	fecMinFragments         = 4
 	fecGroupSizeIDR         = 6
 	fecGroupSizeDelta       = 8
 	fecGroupSizeIDRMedLoss  = 4
 	fecGroupSizeDeltaMed    = 5
-	fecGroupSizeIDRHighLoss = 2
-	fecGroupSizeDeltaHigh   = 3
+	fecGroupSizeIDRHighLoss = 3
+	fecGroupSizeDeltaHigh   = 4
+	deadFrameMaxEntries     = 256
 )
 
 // xorBytes XORs src into dst (len(dst) must be >= len(src)) 8 bytes at a time.
@@ -192,7 +193,7 @@ func EncodeVideoNALUWithFEC(frameID uint32, flags uint8, displaySlot uint16, pay
 // given the current observed packet loss rate (0.0-1.0).
 func AdaptiveFECGroupSize(keyframe bool, lossRate float64) int {
 	switch {
-	case lossRate >= 0.04:
+	case lossRate >= 0.025:
 		if keyframe {
 			return fecGroupSizeIDRHighLoss
 		}
@@ -212,20 +213,22 @@ func AdaptiveFECGroupSize(keyframe bool, lossRate float64) int {
 
 // EncodeVideoNALUWithAdaptiveFEC fragments a video NALU and interleaves XOR
 // parity packets whose group size adapts to the observed network packet loss
-// rate, using a single contiguous parity slab and 64-bit word-wise XOR.
+// rate, using a single contiguous parity slab, 64-bit word-wise XOR, and
+// round-robin group interleaving to survive multi-packet burst drops.
 func EncodeVideoNALUWithAdaptiveFEC(frameID uint32, flags uint8, displaySlot uint16, payload []byte, maxPayload int, lossRate float64) ([][]byte, error) {
 	dataPkts, err := FragmentDatagram(DatagramVideoNALU, frameID, flags, displaySlot, payload, maxPayload)
 	if err != nil {
 		return dataPkts, err
 	}
+	isKey := flags&DatagramFlagKeyframe != 0
 	minFrags := fecMinFragments
-	if lossRate >= 0.04 {
+	if lossRate >= 0.01 {
 		minFrags = 2
 	}
 	if len(dataPkts) < minFrags {
 		return dataPkts, nil
 	}
-	groupSize := AdaptiveFECGroupSize(flags&DatagramFlagKeyframe != 0, lossRate)
+	groupSize := AdaptiveFECGroupSize(isKey, lossRate)
 	numGroups := (len(dataPkts) + groupSize - 1) / groupSize
 
 	// Pre-compute total parity slab size for a single contiguous allocation.
@@ -246,8 +249,9 @@ func EncodeVideoNALUWithAdaptiveFEC(frameID uint32, flags uint8, displaySlot uin
 	paritySlab := make([]byte, totalParityBytes)
 	slabOff := 0
 
-	out := make([][]byte, 0, len(dataPkts)+numGroups)
-	for start := 0; start < len(dataPkts); start += groupSize {
+	parityPkts := make([][]byte, numGroups)
+	for g := 0; g < numGroups; g++ {
+		start := g * groupSize
 		end := start + groupSize
 		if end > len(dataPkts) {
 			end = len(dataPkts)
@@ -256,7 +260,6 @@ func EncodeVideoNALUWithAdaptiveFEC(frameID uint32, flags uint8, displaySlot uin
 		var xorLen uint16
 		for i := start; i < end; i++ {
 			p := dataPkts[i][DatagramHeaderSize:]
-			out = append(out, dataPkts[i])
 			if len(p) > maxLen {
 				maxLen = len(p)
 			}
@@ -274,7 +277,27 @@ func EncodeVideoNALUWithAdaptiveFEC(frameID uint32, flags uint8, displaySlot uin
 		for i := start; i < end; i++ {
 			xorBytes(xorDst, dataPkts[i][DatagramHeaderSize:])
 		}
-		out = append(out, parity)
+		parityPkts[g] = parity
+	}
+
+	out := make([][]byte, 0, len(dataPkts)+numGroups)
+	if numGroups == 1 {
+		out = append(out, dataPkts...)
+		out = append(out, parityPkts[0])
+		return out, nil
+	}
+	// Round-robin interleave across groups so burst drops of up to numGroups
+	// consecutive packets hit at most 1 packet per FEC group.
+	for slot := 0; slot < groupSize; slot++ {
+		for g := 0; g < numGroups; g++ {
+			idx := g*groupSize + slot
+			if idx < len(dataPkts) {
+				out = append(out, dataPkts[idx])
+			}
+		}
+	}
+	for g := 0; g < numGroups; g++ {
+		out = append(out, parityPkts[g])
 	}
 	return out, nil
 }
@@ -341,6 +364,7 @@ type DatagramReassembler struct {
 	onPLI                            PLICallback
 	pending                          map[frameKey]*pendingFrame
 	pendingFEC                       map[uint32]map[fecGroupKey]fecParityEntry
+	deadFrames                       map[frameKey]time.Time
 	hasLastDone                      map[slotKey]bool
 	lastDoneFrame                    map[slotKey]uint32
 	completed, dropped, pliTriggered uint64
@@ -356,7 +380,62 @@ func NewDatagramReassembler(cfg ReassemblerConfig) *DatagramReassembler {
 	zzIf(maxBytes <= 0, func() { maxBytes = defaultMaxFrameBytes })
 	nowFn := cfg.Now
 	zzIf(nowFn == nil, func() { nowFn = time.Now })
-	return &DatagramReassembler{maxPendingFrames: maxPending, frameTimeout: timeout, maxFrameBytes: maxBytes, nowFn: nowFn, onPLI: cfg.OnPLI, pending: make(map[frameKey]*pendingFrame), pendingFEC: make(map[uint32]map[fecGroupKey]fecParityEntry), hasLastDone: make(map[slotKey]bool), lastDoneFrame: make(map[slotKey]uint32)}
+	return &DatagramReassembler{maxPendingFrames: maxPending, frameTimeout: timeout, maxFrameBytes: maxBytes, nowFn: nowFn, onPLI: cfg.OnPLI, pending: make(map[frameKey]*pendingFrame), pendingFEC: make(map[uint32]map[fecGroupKey]fecParityEntry), deadFrames: make(map[frameKey]time.Time), hasLastDone: make(map[slotKey]bool), lastDoneFrame: make(map[slotKey]uint32)}
+}
+func (r *DatagramReassembler) deadFrameTTL() time.Duration {
+	ttl := r.frameTimeout * 4
+	if ttl < 2*time.Second {
+		ttl = 2 * time.Second
+	}
+	return ttl
+}
+func (r *DatagramReassembler) markDeadLocked(k frameKey, now time.Time) {
+	if r.deadFrames == nil {
+		r.deadFrames = make(map[frameKey]time.Time)
+	}
+	r.deadFrames[k] = now
+	if len(r.deadFrames) > deadFrameMaxEntries {
+		ttl := r.deadFrameTTL()
+		for dk, ts := range r.deadFrames {
+			if now.Sub(ts) >= ttl {
+				delete(r.deadFrames, dk)
+			}
+		}
+		for len(r.deadFrames) > deadFrameMaxEntries {
+			var oldestKey frameKey
+			var oldestTime time.Time
+			first := true
+			for dk, ts := range r.deadFrames {
+				if first || ts.Before(oldestTime) {
+					first, oldestKey, oldestTime = false, dk, ts
+				}
+			}
+			delete(r.deadFrames, oldestKey)
+		}
+	}
+}
+func (r *DatagramReassembler) isDeadFrameLocked(k frameKey, now time.Time) bool {
+	ts, ok := r.deadFrames[k]
+	if !ok {
+		return false
+	}
+	if now.Sub(ts) >= r.deadFrameTTL() {
+		delete(r.deadFrames, k)
+		return false
+	}
+	return true
+}
+func (r *DatagramReassembler) isDeadVideoFrameLocked(frameID uint32, now time.Time) bool {
+	ttl := r.deadFrameTTL()
+	for dk, ts := range r.deadFrames {
+		if dk.kind == DatagramVideoNALU && dk.frameID == frameID {
+			if now.Sub(ts) < ttl {
+				return true
+			}
+			delete(r.deadFrames, dk)
+		}
+	}
+	return false
 }
 func (r *DatagramReassembler) Push(raw []byte) (*ReassembledFrame, error) {
 	hdr, payload, err := DecodeDatagram(raw)
@@ -407,10 +486,18 @@ func (r *DatagramReassembler) PushDecoded(hdr DatagramHeader, payload []byte) (*
 		return done, nil
 	}
 	fkey := frameKey{displaySlot: hdr.DisplaySlot, kind: hdr.Kind, frameID: hdr.FrameID}
+	if r.isDeadFrameLocked(fkey, now) {
+		if hdr.Kind == DatagramVideoNALU {
+			delete(r.pendingFEC, hdr.FrameID)
+		}
+		r.mu.Unlock()
+		r.emitPLIs(plis)
+		return nil, nil
+	}
 	pf, exists := r.pending[fkey]
 	if !exists {
 		for len(r.pending) >= r.maxPendingFrames {
-			if ev := r.evictOldestLocked(); ev != nil {
+			if ev := r.evictOldestLocked(now); ev != nil {
 				plis = append(plis, *ev)
 			} else {
 				break
@@ -439,6 +526,7 @@ func (r *DatagramReassembler) PushDecoded(hdr DatagramHeader, payload []byte) (*
 	if pf.frags[hdr.FragIdx] == nil {
 		if pf.totalBytes+len(payload) > r.maxFrameBytes {
 			delete(r.pending, fkey)
+			r.markDeadLocked(fkey, now)
 			r.dropped++
 			if hdr.Kind == DatagramVideoNALU {
 				r.pliTriggered++
@@ -511,7 +599,7 @@ func (r *DatagramReassembler) pushFECLocked(hdr DatagramHeader, payload []byte, 
 	gkey := fecGroupKey{start: hdr.FragIdx, count: hdr.FragTotal}
 	pf := r.findPendingVideoFrameLocked(hdr.FrameID, hdr.Flags)
 	if pf == nil {
-		if r.isVideoFrameStaleForAllSlotsLocked(hdr.FrameID) {
+		if r.isVideoFrameStaleForAllSlotsLocked(hdr.FrameID) || r.isDeadVideoFrameLocked(hdr.FrameID, now) {
 			return nil, nil
 		}
 		if _, exists := r.pendingFEC[hdr.FrameID]; !exists {
@@ -639,9 +727,19 @@ func (r *DatagramReassembler) finishPendingFrameLocked(pf *pendingFrame) (*Reass
 func (r *DatagramReassembler) expireLocked(now time.Time) []pliNotification {
 	var plis []pliNotification
 	for k, pf := range r.pending {
-		if now.Sub(pf.firstSeen) >= r.frameTimeout {
+		timeout := r.frameTimeout
+		// Keyframes (IDRs) are 5-10x larger than P-frames; give them generous timeout
+		// grace (>=600ms) so congested high-RTT links never expire intact IDRs mid-flight.
+		if k.kind == DatagramVideoNALU && pf.flags&DatagramFlagKeyframe != 0 {
+			timeout = r.frameTimeout * 4
+			if timeout < 600*time.Millisecond {
+				timeout = 600 * time.Millisecond
+			}
+		}
+		if now.Sub(pf.firstSeen) >= timeout {
 			delete(r.pending, k)
 			delete(r.pendingFEC, k.frameID)
+			r.markDeadLocked(k, now)
 			r.dropped++
 			if k.kind == DatagramVideoNALU {
 				r.pliTriggered++
@@ -649,9 +747,13 @@ func (r *DatagramReassembler) expireLocked(now time.Time) []pliNotification {
 			}
 		}
 	}
+	fecTimeout := r.frameTimeout * 4
+	if fecTimeout < 600*time.Millisecond {
+		fecTimeout = 600 * time.Millisecond
+	}
 	for fid, groups := range r.pendingFEC {
 		for gkey, e := range groups {
-			if now.Sub(e.firstSeen) >= r.frameTimeout {
+			if now.Sub(e.firstSeen) >= fecTimeout {
 				delete(groups, gkey)
 			}
 		}
@@ -661,7 +763,7 @@ func (r *DatagramReassembler) expireLocked(now time.Time) []pliNotification {
 	}
 	return plis
 }
-func (r *DatagramReassembler) evictOldestLocked() *pliNotification {
+func (r *DatagramReassembler) evictOldestLocked(now time.Time) *pliNotification {
 	var oldestKey frameKey
 	var oldest *pendingFrame
 	for k, pf := range r.pending {
@@ -672,6 +774,7 @@ func (r *DatagramReassembler) evictOldestLocked() *pliNotification {
 	}
 	delete(r.pending, oldestKey)
 	delete(r.pendingFEC, oldestKey.frameID)
+	r.markDeadLocked(oldestKey, now)
 	r.dropped++
 	if oldestKey.kind == DatagramVideoNALU {
 		r.pliTriggered++

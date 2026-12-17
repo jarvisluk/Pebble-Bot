@@ -520,24 +520,31 @@ type udpRelayInbound struct {
 	payload []byte
 }
 type UDPRelayClient struct {
-	localPeer     PeerID
-	privKey       ed25519.PrivateKey
-	relayAddr     *net.UDPAddr
-	relayAddrPort netip.AddrPort
-	relayURL      string
-	authKey       []byte
-	hmacPool      *relayHMACPool
-	pc            net.PacketConn
-	udpConn       *net.UDPConn
-	ctx           context.Context
-	canc          context.CancelFunc
-	wg            sync.WaitGroup
-	closeOnce     sync.Once
-	writeMu       sync.RWMutex
-	recvCh        chan udpRelayInbound
-	ackCh         chan struct{}
-	acked         atomic.Bool
-	fragSeq       atomic.Uint32
+	localPeer        PeerID
+	privKey          ed25519.PrivateKey
+	relayAddr        *net.UDPAddr
+	relayAddrPort    netip.AddrPort
+	relayURL         string
+	authKey          []byte
+	hmacPool         *relayHMACPool
+	pc               net.PacketConn
+	udpConn          *net.UDPConn
+	ctx              context.Context
+	canc             context.CancelFunc
+	wg               sync.WaitGroup
+	closeOnce        sync.Once
+	writeMu          sync.RWMutex
+	recvCh           chan udpRelayInbound
+	ackCh            chan struct{}
+	acked            atomic.Bool
+	fragSeq          atomic.Uint32
+	wssMu            sync.RWMutex
+	wssDialMu        sync.Mutex
+	wssFallbackURL   string
+	wssFallbackToken string
+	wssFallbackID    *Identity
+	wssFallback      atomic.Pointer[WSSRelayClient]
+	wssPeers         map[PeerID]bool
 }
 
 type udpRelayFragKey struct {
@@ -853,12 +860,154 @@ steady:
 	}
 }
 func (c *UDPRelayClient) URL() string { return c.relayURL }
+
+// AttachWSSFallback configures a warm-standby WSS relay fallback on this UDP
+// relay client so peers experiencing DPI UDP throttling can steer to WSS/TCP
+// instantaneously without losing registration on either side.
+func (c *UDPRelayClient) AttachWSSFallback(wssURL, authToken string, id *Identity) {
+	if c == nil || strings.TrimSpace(wssURL) == "" {
+		return
+	}
+	c.wssMu.Lock()
+	if c.wssFallbackURL != "" {
+		c.wssMu.Unlock()
+		return
+	}
+	c.wssFallbackURL = strings.TrimSpace(wssURL)
+	c.wssFallbackToken = strings.TrimSpace(authToken)
+	c.wssFallbackID = id
+	if c.wssPeers == nil {
+		c.wssPeers = make(map[PeerID]bool)
+	}
+	c.wssMu.Unlock()
+
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		dctx, cancel := context.WithTimeout(c.ctx, 8*time.Second)
+		_, _ = c.ensureWSSFallback(dctx)
+		cancel()
+	}()
+}
+
+// HasWSSFallback reports whether a WSS fallback relay candidate is configured.
+func (c *UDPRelayClient) HasWSSFallback() bool {
+	if c == nil {
+		return false
+	}
+	c.wssMu.RLock()
+	has := c.wssFallbackURL != ""
+	c.wssMu.RUnlock()
+	return has
+}
+
+// IsPeerWSS reports whether traffic to peer is currently routed over the
+// promoted WSS fallback transport.
+func (c *UDPRelayClient) IsPeerWSS(peer PeerID) bool {
+	if c == nil || peer.IsZero() || c.wssFallback.Load() == nil {
+		return false
+	}
+	c.wssMu.RLock()
+	active := c.wssPeers[peer]
+	c.wssMu.RUnlock()
+	return active
+}
+
+func (c *UDPRelayClient) markPeerWSS(peer PeerID) {
+	if c == nil || peer.IsZero() {
+		return
+	}
+	c.wssMu.Lock()
+	if c.wssPeers == nil {
+		c.wssPeers = make(map[PeerID]bool)
+	}
+	c.wssPeers[peer] = true
+	c.wssMu.Unlock()
+}
+
+func (c *UDPRelayClient) ensureWSSFallback(ctx context.Context) (*WSSRelayClient, error) {
+	if wc := c.wssFallback.Load(); wc != nil {
+		return wc, nil
+	}
+	c.wssDialMu.Lock()
+	defer c.wssDialMu.Unlock()
+	if wc := c.wssFallback.Load(); wc != nil {
+		return wc, nil
+	}
+	if c.ctx.Err() != nil {
+		return nil, net.ErrClosed
+	}
+	c.wssMu.RLock()
+	wssURL := c.wssFallbackURL
+	tok := c.wssFallbackToken
+	id := c.wssFallbackID
+	c.wssMu.RUnlock()
+	if wssURL == "" {
+		return nil, errors.New("no wss fallback configured")
+	}
+	if ctx == nil {
+		ctx = c.ctx
+	}
+	wc, err := NewWSSRelayClient(ctx, c.localPeer, wssURL, WSSRelayClientOptions{
+		AuthToken: tok,
+		Identity:  id,
+		Stripes:   2,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if c.ctx.Err() != nil {
+		_ = wc.Close()
+		return nil, net.ErrClosed
+	}
+	c.wssFallback.Store(wc)
+	c.wg.Add(1)
+	go c.wssReadLoop(wc)
+	return wc, nil
+}
+
+func (c *UDPRelayClient) wssReadLoop(wc *WSSRelayClient) {
+	defer c.wg.Done()
+	for {
+		src, payload, err := wc.Receive(c.ctx)
+		if err != nil {
+			return
+		}
+		if src.IsZero() || len(payload) == 0 {
+			continue
+		}
+		c.markPeerWSS(src)
+		select {
+		case c.recvCh <- udpRelayInbound{src: src, payload: payload}:
+		case <-c.ctx.Done():
+			return
+		default:
+		}
+	}
+}
+
+// PromoteWSS ensures the standby WSS fallback is connected and routes traffic
+// for peer over unthrottled WSS/TCP.
+func (c *UDPRelayClient) PromoteWSS(ctx context.Context, peer PeerID) error {
+	if c == nil {
+		return errors.New("nil udp relay client")
+	}
+	if _, err := c.ensureWSSFallback(ctx); err != nil {
+		return err
+	}
+	c.markPeerWSS(peer)
+	return nil
+}
+
 func (c *UDPRelayClient) Send(ctx context.Context, dst PeerID, payload []byte) error {
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if dst.IsZero() {
 		return ErrInvalidPeerID
+	}
+	if wc := c.wssFallback.Load(); wc != nil && c.IsPeerWSS(dst) {
+		return wc.Send(ctx, dst, payload)
 	}
 	if len(payload) > udpRelayMaxSinglePayload {
 		return c.sendFragmented(ctx, dst, payload)
@@ -988,6 +1137,9 @@ func (c *UDPRelayClient) Close() error {
 	var err error
 	c.closeOnce.Do(func() {
 		c.canc()
+		if wc := c.wssFallback.Swap(nil); wc != nil {
+			_ = wc.Close()
+		}
 		err = c.pc.Close()
 		c.wg.Wait()
 	})

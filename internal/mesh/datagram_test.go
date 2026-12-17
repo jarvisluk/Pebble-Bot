@@ -173,3 +173,41 @@ func TestRealQUICDatagramsNALUInputAndPLI(t *testing.T) {
 		t.Fatal("timed out waiting for QUIC PLI feedback datagram")
 	}
 }
+
+func TestDatagramReassemblerNoZombieRecreationAndKeyframeGrace(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	var pliCount int
+	r := NewDatagramReassembler(ReassemblerConfig{
+		FrameTimeout: 100 * time.Millisecond,
+		Now:          func() time.Time { return now },
+		OnPLI:        func(_ uint16, _ uint32, _ string) { pliCount++ },
+	})
+
+	// P-frame expires at 100ms; late fragments arriving afterwards must NOT recreate it or fire duplicate PLIs.
+	pFrags, err := FragmentDatagram(DatagramVideoNALU, 50, 0, 0, bytes.Repeat([]byte("p"), 3000), 1000)
+	tbFailIf(t, err != nil || len(pFrags) != 3, "fragment pFrags: %v (len=%d)", err, len(pFrags))
+	tbMustf(t, tbDrop1(r.Push(pFrags[0])), "push pFrags[0]: %v")
+	now = now.Add(110 * time.Millisecond)
+	r.Expire(now)
+	tbFailIf(t, pliCount != 1, "expected 1 PLI on initial timeout, got %d", pliCount)
+	tbFailIf(t, r.Stats().Pending != 0, "expected 0 pending after expiry, got %d", r.Stats().Pending)
+
+	// Late fragment arrives after expiry -> must be ignored (no zombie pending entry, no second PLI).
+	tbMustf(t, tbDrop1(r.Push(pFrags[1])), "push late pFrags[1]: %v")
+	tbFailIf(t, r.Stats().Pending != 0, "late fragment recreated zombie frame (pending=%d)", r.Stats().Pending)
+	now = now.Add(200 * time.Millisecond)
+	r.Expire(now)
+	tbFailIf(t, pliCount != 1, "zombie frame triggered duplicate PLI (got %d, want 1)", pliCount)
+
+	// Keyframe gets 2.5x timeout grace (250ms when FrameTimeout=100ms).
+	kFrags, err := FragmentDatagram(DatagramVideoNALU, 51, DatagramFlagKeyframe, 0, bytes.Repeat([]byte("k"), 3000), 1000)
+	tbFailIf(t, err != nil || len(kFrags) != 3, "fragment kFrags: %v", err)
+	tbMustf(t, tbDrop1(r.Push(kFrags[0])), "push kFrags[0]: %v")
+	now = now.Add(180 * time.Millisecond)
+	r.Expire(now)
+	tbFailIf(t, r.Stats().Pending != 1, "keyframe expired prematurely at 180ms (<250ms grace)")
+	tbMustf(t, tbDrop1(r.Push(kFrags[1])), "push kFrags[1]: %v")
+	frame, err := r.Push(kFrags[2])
+	tbFailIf(t, err != nil || frame == nil || !frame.Keyframe, "expected keyframe to complete within grace window, frame=%+v err=%v", frame, err)
+	tbFailIf(t, pliCount != 1, "expected no extra PLI on completed keyframe, got %d", pliCount)
+}

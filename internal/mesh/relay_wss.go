@@ -23,6 +23,13 @@ import (
 )
 
 const defaultWSSSendQueueSize, defaultWSSPingInterval, defaultWSSDialTimeout = 1024, 30 * time.Second, 10 * time.Second
+const (
+	wssHighPriorityMaxBytes = 256
+	wssHighPriorityQueueCap = 256
+	wssClientBulkQueueSize  = 128
+	wssBulkMaxBatchFrames   = 12
+	wssBulkMaxBatchBytes    = 16 << 10
+)
 
 type WSSRelayConfig struct {
 	AuthToken                               string
@@ -45,6 +52,7 @@ type wssPeerConn struct {
 	ws            *websocket.Conn
 	authenticated bool
 	batchCapable  bool
+	hiSendCh      chan wssServerItem
 	sendCh        chan wssServerItem
 	done          chan struct{}
 	writeCtx      context.Context
@@ -70,7 +78,7 @@ type wssPeerGroup struct {
 	rr            atomic.Uint64
 }
 
-func (g *wssPeerGroup) pickConn() *wssPeerConn {
+func (g *wssPeerGroup) pickConnForPayload(payloadLen int) *wssPeerConn {
 	g.mu.RLock()
 	n := len(g.conns)
 	if n == 0 {
@@ -82,7 +90,14 @@ func (g *wssPeerGroup) pickConn() *wssPeerConn {
 		g.mu.RUnlock()
 		return pc
 	}
-	idx := g.rr.Add(1) % uint64(n)
+	// Dedicate stripe 0 to small low-latency packets (HID, PLI, QUIC ACKs) so
+	// they never queue behind bulk video in the kernel TCP send buffer.
+	if payloadLen <= wssHighPriorityMaxBytes {
+		pc := g.conns[0]
+		g.mu.RUnlock()
+		return pc
+	}
+	idx := 1 + int(g.rr.Add(1)%uint64(n-1))
 	pc := g.conns[idx]
 	g.mu.RUnlock()
 	return pc
@@ -443,7 +458,7 @@ func (s *WSSRelayServer) handleRelay(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *WSSRelayServer) enqueueDelivery(target *wssPeerGroup, src PeerID, payload []byte) {
-	dstPC := target.pickConn()
+	dstPC := target.pickConnForPayload(len(payload))
 	if dstPC == nil {
 		s.packetsDropped.Add(1)
 		return
@@ -451,8 +466,12 @@ func (s *WSSRelayServer) enqueueDelivery(target *wssPeerGroup, src PeerID, paylo
 	pooled, cp := getRelayBuf(len(payload))
 	copy(cp, payload)
 	item := wssServerItem{src: src, payload: cp, pooled: pooled}
+	ch := dstPC.sendCh
+	if len(payload) <= wssHighPriorityMaxBytes {
+		ch = dstPC.hiSendCh
+	}
 	select {
-	case dstPC.sendCh <- item:
+	case ch <- item:
 		s.packetsForwarded.Add(1)
 		s.bytesForwarded.Add(uint64(len(payload)))
 	case <-dstPC.done:
@@ -461,13 +480,13 @@ func (s *WSSRelayServer) enqueueDelivery(target *wssPeerGroup, src PeerID, paylo
 	default:
 		// Drop-oldest to avoid TCP/queue head-of-line bufferbloat under S4 loss.
 		select {
-		case stale := <-dstPC.sendCh:
+		case stale := <-ch:
 			putRelayBuf(stale.pooled)
 			s.packetsDropped.Add(1)
 		default:
 		}
 		select {
-		case dstPC.sendCh <- item:
+		case ch <- item:
 			s.packetsForwarded.Add(1)
 			s.bytesForwarded.Add(uint64(len(payload)))
 		default:
@@ -493,6 +512,7 @@ func (s *WSSRelayServer) registerPeer(peer PeerID, ws *websocket.Conn, authentic
 		ws:            ws,
 		authenticated: authenticated,
 		batchCapable:  batchCapable,
+		hiSendCh:      make(chan wssServerItem, wssHighPriorityQueueCap),
 		sendCh:        make(chan wssServerItem, s.sendQueueSize),
 		done:          make(chan struct{}),
 		writeCtx:      wctx,
@@ -552,6 +572,8 @@ func (s *WSSRelayServer) peerWriteLoop(pc *wssPeerConn) {
 	defer func() {
 		for {
 			select {
+			case item := <-pc.hiSendCh:
+				putRelayBuf(item.pooled)
 			case item := <-pc.sendCh:
 				putRelayBuf(item.pooled)
 			default:
@@ -569,26 +591,76 @@ func (s *WSSRelayServer) peerWriteLoop(pc *wssPeerConn) {
 
 	var batch [relayMaxBatchFrames]wssServerItem
 	for {
+		var first wssServerItem
+		var fromHi bool
+		// Strictly prioritize high-priority small packets (HID, PLI, QUIC ACKs).
 		select {
-		case <-s.ctx.Done():
-			return
-		case <-pc.done:
-			return
-		case first := <-pc.sendCh:
-			if first.isControl {
-				err := pc.ws.Write(pc.writeCtx, websocket.MessageBinary, first.raw)
+		case first = <-pc.hiSendCh:
+			fromHi = true
+		default:
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-pc.done:
+				return
+			case first = <-pc.hiSendCh:
+				fromHi = true
+			case first = <-pc.sendCh:
+			case <-pingTicker.C:
+				pctx, cancel := context.WithTimeout(pc.writeCtx, 5*time.Second)
+				err := pc.ws.Ping(pctx)
+				cancel()
 				if err != nil {
-					pc.close(websocket.StatusGoingAway, "write error")
+					pc.close(websocket.StatusGoingAway, "ping timeout")
 					return
 				}
 				continue
 			}
-			batch[0] = first
-			count := 1
-			totalBytes := 34 + len(first.payload)
-			var deferredControl *wssServerItem
-			if pc.batchCapable {
-				for count < relayMaxBatchFrames && totalBytes < relayMaxBatchBytes {
+		}
+		if first.isControl {
+			err := pc.ws.Write(pc.writeCtx, websocket.MessageBinary, first.raw)
+			if err != nil {
+				pc.close(websocket.StatusGoingAway, "write error")
+				return
+			}
+			continue
+		}
+		batch[0] = first
+		count := 1
+		totalBytes := 34 + len(first.payload)
+		var deferredControl *wssServerItem
+		if pc.batchCapable {
+			if fromHi {
+				for count < relayMaxBatchFrames && totalBytes < wssBulkMaxBatchBytes {
+					select {
+					case next := <-pc.hiSendCh:
+						if next.isControl {
+							cp := next
+							deferredControl = &cp
+							goto flushBatch
+						}
+						batch[count] = next
+						count++
+						totalBytes += 34 + len(next.payload)
+					default:
+						goto flushBatch
+					}
+				}
+			} else {
+				for count < wssBulkMaxBatchFrames && totalBytes < wssBulkMaxBatchBytes {
+					select {
+					case next := <-pc.hiSendCh:
+						// Immediately preempt bulk batching by placing hi-prio item in the same flush.
+						if next.isControl {
+							cp := next
+							deferredControl = &cp
+							goto flushBatch
+						}
+						batch[count] = next
+						count++
+						goto flushBatch
+					default:
+					}
 					select {
 					case next := <-pc.sendCh:
 						if next.isControl {
@@ -604,38 +676,30 @@ func (s *WSSRelayServer) peerWriteLoop(pc *wssPeerConn) {
 					}
 				}
 			}
-		flushBatch:
-			writeBuf = writeBuf[:0]
-			if count == 1 || !pc.batchCapable {
-				it := batch[0]
-				writeBuf = append(writeBuf, relayTypeForward)
-				writeBuf = append(writeBuf, it.src[:]...)
-				writeBuf = append(writeBuf, it.payload...)
+		}
+	flushBatch:
+		writeBuf = writeBuf[:0]
+		if count == 1 || !pc.batchCapable {
+			it := batch[0]
+			writeBuf = append(writeBuf, relayTypeForward)
+			writeBuf = append(writeBuf, it.src[:]...)
+			writeBuf = append(writeBuf, it.payload...)
+			putRelayBuf(it.pooled)
+		} else {
+			writeBuf = append(writeBuf, relayTypeDeliverBatch)
+			for i := 0; i < count; i++ {
+				it := batch[i]
+				writeBuf = appendDeliverBatchEntry(writeBuf, it.src, it.payload)
 				putRelayBuf(it.pooled)
-			} else {
-				writeBuf = append(writeBuf, relayTypeDeliverBatch)
-				for i := 0; i < count; i++ {
-					it := batch[i]
-					writeBuf = appendDeliverBatchEntry(writeBuf, it.src, it.payload)
-					putRelayBuf(it.pooled)
-				}
 			}
-			if err := pc.ws.Write(pc.writeCtx, websocket.MessageBinary, writeBuf); err != nil {
+		}
+		if err := pc.ws.Write(pc.writeCtx, websocket.MessageBinary, writeBuf); err != nil {
+			pc.close(websocket.StatusGoingAway, "write error")
+			return
+		}
+		if deferredControl != nil {
+			if err := pc.ws.Write(pc.writeCtx, websocket.MessageBinary, deferredControl.raw); err != nil {
 				pc.close(websocket.StatusGoingAway, "write error")
-				return
-			}
-			if deferredControl != nil {
-				if err := pc.ws.Write(pc.writeCtx, websocket.MessageBinary, deferredControl.raw); err != nil {
-					pc.close(websocket.StatusGoingAway, "write error")
-					return
-				}
-			}
-		case <-pingTicker.C:
-			pctx, cancel := context.WithTimeout(pc.writeCtx, 5*time.Second)
-			err := pc.ws.Ping(pctx)
-			cancel()
-			if err != nil {
-				pc.close(websocket.StatusGoingAway, "ping timeout")
 				return
 			}
 		}
@@ -662,6 +726,7 @@ type wssClientOutbound struct {
 type wssClientStripe struct {
 	conn         atomic.Pointer[websocket.Conn]
 	batchCapable atomic.Bool
+	hiSendCh     chan wssClientOutbound
 	sendCh       chan wssClientOutbound
 }
 
@@ -771,7 +836,8 @@ func NewWSSRelayClient(ctx context.Context, localPeer PeerID, rawURL string, opt
 	stripes := make([]*wssClientStripe, numStripes)
 	for i := range stripes {
 		stripes[i] = &wssClientStripe{
-			sendCh: make(chan wssClientOutbound, defaultWSSSendQueueSize),
+			hiSendCh: make(chan wssClientOutbound, wssHighPriorityQueueCap),
+			sendCh:   make(chan wssClientOutbound, wssClientBulkQueueSize),
 		}
 	}
 	c, parent := &WSSRelayClient{
@@ -979,6 +1045,8 @@ func (c *WSSRelayClient) runStripeWriteLoop(st *wssClientStripe) {
 	defer func() {
 		for {
 			select {
+			case item := <-st.hiSendCh:
+				putRelayBuf(item.pooled)
 			case item := <-st.sendCh:
 				putRelayBuf(item.pooled)
 			default:
@@ -996,16 +1064,45 @@ func (c *WSSRelayClient) runStripeWriteLoop(st *wssClientStripe) {
 
 	var batch [relayMaxBatchFrames]wssClientOutbound
 	for {
+		var first wssClientOutbound
+		var fromHi bool
 		select {
-		case <-c.ctx.Done():
-			return
-		case first := <-st.sendCh:
-			batch[0] = first
-			count := 1
-			totalBytes := 34 + len(first.payload)
-			batchCap := st.batchCapable.Load()
-			if batchCap {
-				for count < relayMaxBatchFrames && totalBytes < relayMaxBatchBytes {
+		case first = <-st.hiSendCh:
+			fromHi = true
+		default:
+			select {
+			case <-c.ctx.Done():
+				return
+			case first = <-st.hiSendCh:
+				fromHi = true
+			case first = <-st.sendCh:
+			}
+		}
+		batch[0] = first
+		count := 1
+		totalBytes := 34 + len(first.payload)
+		batchCap := st.batchCapable.Load()
+		if batchCap {
+			if fromHi {
+				for count < relayMaxBatchFrames && totalBytes < wssBulkMaxBatchBytes {
+					select {
+					case next := <-st.hiSendCh:
+						batch[count] = next
+						count++
+						totalBytes += 34 + len(next.payload)
+					default:
+						goto encodeBatch
+					}
+				}
+			} else {
+				for count < wssBulkMaxBatchFrames && totalBytes < wssBulkMaxBatchBytes {
+					select {
+					case next := <-st.hiSendCh:
+						batch[count] = next
+						count++
+						goto encodeBatch
+					default:
+					}
 					select {
 					case next := <-st.sendCh:
 						batch[count] = next
@@ -1016,38 +1113,38 @@ func (c *WSSRelayClient) runStripeWriteLoop(st *wssClientStripe) {
 					}
 				}
 			}
-		encodeBatch:
-			ws := st.conn.Load()
-			if ws == nil {
-				for i := 0; i < count; i++ {
-					putRelayBuf(batch[i].pooled)
-				}
-				continue
+		}
+	encodeBatch:
+		ws := st.conn.Load()
+		if ws == nil {
+			for i := 0; i < count; i++ {
+				putRelayBuf(batch[i].pooled)
 			}
-			writeBuf = writeBuf[:0]
-			if count == 1 || !batchCap {
-				it := batch[0]
-				writeBuf = append(writeBuf, relayTypeForward)
-				writeBuf = append(writeBuf, c.localPeer[:]...)
-				writeBuf = append(writeBuf, it.dst[:]...)
-				writeBuf = append(writeBuf, it.payload...)
+			continue
+		}
+		writeBuf = writeBuf[:0]
+		if count == 1 || !batchCap {
+			it := batch[0]
+			writeBuf = append(writeBuf, relayTypeForward)
+			writeBuf = append(writeBuf, c.localPeer[:]...)
+			writeBuf = append(writeBuf, it.dst[:]...)
+			writeBuf = append(writeBuf, it.payload...)
+			putRelayBuf(it.pooled)
+		} else {
+			writeBuf = appendForwardBatchHeader(writeBuf, c.localPeer)
+			for i := 0; i < count; i++ {
+				it := batch[i]
+				writeBuf = appendForwardBatchEntry(writeBuf, it.dst, it.payload)
 				putRelayBuf(it.pooled)
-			} else {
-				writeBuf = appendForwardBatchHeader(writeBuf, c.localPeer)
-				for i := 0; i < count; i++ {
-					it := batch[i]
-					writeBuf = appendForwardBatchEntry(writeBuf, it.dst, it.payload)
-					putRelayBuf(it.pooled)
-				}
 			}
-			if err := ws.Write(c.ctx, websocket.MessageBinary, writeBuf); err != nil {
-				st.conn.CompareAndSwap(ws, nil)
-				_ = ws.CloseNow()
-			}
+		}
+		if err := ws.Write(c.ctx, websocket.MessageBinary, writeBuf); err != nil {
+			st.conn.CompareAndSwap(ws, nil)
+			_ = ws.CloseNow()
 		}
 	}
 }
-func (c *WSSRelayClient) pickStripe() *wssClientStripe {
+func (c *WSSRelayClient) pickStripeForPayload(payloadLen int) *wssClientStripe {
 	n := len(c.stripes)
 	if n == 1 {
 		if c.stripes[0].conn.Load() != nil {
@@ -1055,11 +1152,24 @@ func (c *WSSRelayClient) pickStripe() *wssClientStripe {
 		}
 		return nil
 	}
-	start := int(c.stripeRR.Add(1) % uint64(n))
+	// Dedicate stripe 0 to small low-latency packets (HID, PLI, QUIC ACKs) so
+	// they bypass bulk video queued in other stripes' TCP kernel send buffers.
+	if payloadLen <= wssHighPriorityMaxBytes {
+		if c.stripes[0].conn.Load() != nil {
+			return c.stripes[0]
+		}
+	} else {
+		start := 1 + int(c.stripeRR.Add(1)%uint64(n-1))
+		for i := 0; i < n-1; i++ {
+			st := c.stripes[1+((start-1+i)%(n-1))]
+			if st.conn.Load() != nil {
+				return st
+			}
+		}
+	}
 	for i := 0; i < n; i++ {
-		st := c.stripes[(start+i)%n]
-		if st.conn.Load() != nil {
-			return st
+		if c.stripes[i].conn.Load() != nil {
+			return c.stripes[i]
 		}
 	}
 	return nil
@@ -1075,25 +1185,29 @@ func (c *WSSRelayClient) Send(ctx context.Context, dst PeerID, payload []byte) e
 	if dst.IsZero() {
 		return ErrInvalidPeerID
 	}
-	st := c.pickStripe()
+	st := c.pickStripeForPayload(len(payload))
 	if st == nil {
 		return errors.New("wss relay reconnecting")
 	}
 	pooled, cp := getRelayBuf(len(payload))
 	copy(cp, payload)
 	item := wssClientOutbound{dst: dst, payload: cp, pooled: pooled}
+	ch := st.sendCh
+	if len(payload) <= wssHighPriorityMaxBytes {
+		ch = st.hiSendCh
+	}
 	select {
-	case st.sendCh <- item:
+	case ch <- item:
 		return nil
 	default:
 		// Drop oldest to avoid blocking QUIC sender on TCP backpressure.
 		select {
-		case stale := <-st.sendCh:
+		case stale := <-ch:
 			putRelayBuf(stale.pooled)
 		default:
 		}
 		select {
-		case st.sendCh <- item:
+		case ch <- item:
 			return nil
 		default:
 			putRelayBuf(pooled)

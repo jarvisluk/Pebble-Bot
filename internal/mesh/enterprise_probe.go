@@ -320,17 +320,23 @@ func evaluateConnDegradation(stats quic.ConnectionStats, prev *peerPathSample, n
 		deliveryBPS = prev.lastDeliverBPS
 	}
 
-	// Criterion 1: Severe packet loss (e.g. DPI UDP policer dropping bursts).
-	if (dSent >= throttleMinDeltaPkts && lossRate >= throttleLossThreshold) ||
-		(stats.PacketsSent >= 30 && float64(stats.PacketsLost)/float64(stats.PacketsSent) >= 0.15) {
+	// Criterion 1: Sustained severe packet loss (e.g. DPI UDP policer dropping bursts).
+	// Require a large enough packet window so 3% random WAN loss never false-triggers WSS.
+	if (dSent >= 40 && lossRate >= 0.20) ||
+		(stats.PacketsSent >= 60 && float64(stats.PacketsLost)/float64(stats.PacketsSent) >= 0.20) {
 		return true, lossRate, deliveryBPS
 	}
-	// Criterion 2: Congestion window crushed alongside persistent loss and high RTT.
-	if lossRate >= 0.06 && stats.CongestionWindow > 0 && stats.CongestionWindow <= throttleCWNDThreshold && stats.SmoothedRTT >= throttleRTTThreshold {
+	// Criterion 2: Congestion window crushed alongside persistent severe loss and high RTT.
+	if dSent >= 24 && lossRate >= 0.15 && stats.CongestionWindow > 0 && stats.CongestionWindow <= throttleCWNDThreshold && stats.SmoothedRTT >= throttleRTTThreshold {
 		return true, lossRate, deliveryBPS
 	}
-	// Criterion 3: Extreme latency + loss combination.
-	if stats.SmoothedRTT >= 400*time.Millisecond && lossRate >= 0.05 && stats.PacketsSent >= 16 {
+	// Criterion 3: Extreme latency + severe loss combination.
+	if stats.SmoothedRTT >= 500*time.Millisecond && lossRate >= 0.15 && stats.PacketsSent >= 32 {
+		return true, lossRate, deliveryBPS
+	}
+	// Criterion 4: Severe DPI bandwidth throttling (e.g. 256kbps = 32KB/s policer
+	// inflating RTT & crushing throughput far below normal WAN video rates).
+	if stats.SmoothedRTT >= 250*time.Millisecond && stats.BytesSent >= 24*1024 && deliveryBPS > 0 && deliveryBPS < 55*1024 {
 		return true, lossRate, deliveryBPS
 	}
 	return false, lossRate, deliveryBPS
@@ -413,7 +419,13 @@ func (n *Node) peerLossRate(peer PeerID, conn *quic.Conn) float64 {
 		prev = nil
 	}
 	_, lossRate, deliveryBPS := evaluateConnDegradation(stats, prev, now)
-	if prev == nil || now.Sub(prev.ts) >= 500*time.Millisecond {
+	// Only refresh the sample window if a background steer check is not due;
+	// otherwise let maybeTriggerBackgroundSteer observe the full delta window.
+	if prev == nil || (now.Sub(prev.ts) >= 500*time.Millisecond && now.Sub(prev.lastSteerCheck) < autoSteerMinInterval) {
+		var lastSteer time.Time
+		if prev != nil {
+			lastSteer = prev.lastSteerCheck
+		}
 		n.peerPathSamples[peer] = &peerPathSample{
 			conn:           conn,
 			ts:             now,
@@ -423,6 +435,7 @@ func (n *Node) peerLossRate(peer PeerID, conn *quic.Conn) float64 {
 			bytesReceived:  stats.BytesReceived,
 			lastLossRate:   lossRate,
 			lastDeliverBPS: deliveryBPS,
+			lastSteerCheck: lastSteer,
 		}
 	}
 	n.mu.Unlock()
@@ -542,7 +555,10 @@ func (n *Node) CheckAndSteerPeerPath(ctx context.Context, peer PeerID) (bool, er
 	if !degraded {
 		return false, nil
 	}
+	return n.steerPeerToFallback(ctx, peer, relay, relayHint)
+}
 
+func (n *Node) steerPeerToFallback(ctx context.Context, peer PeerID, relay RelayTransport, relayHint string) (bool, error) {
 	// Dial relay fallback and verify PQC before promoting.
 	baseCtx := ctx
 	if baseCtx == nil {
@@ -557,6 +573,11 @@ func (n *Node) CheckAndSteerPeerPath(ctx context.Context, peer PeerID) (bool, er
 		if rerr != nil || relay == nil {
 			return false, rerr
 		}
+	}
+	// If the active relay is a UDP relay with a warm-standby WSS fallback,
+	// promote WSS for this peer so DPI UDP throttling is bypassed completely.
+	if uc, ok := relay.(*UDPRelayClient); ok && uc.HasWSSFallback() {
+		_ = uc.PromoteWSS(steerCtx, peer)
 	}
 	clientTLS, err := n.clientTLSConfig(&peer)
 	if err != nil {
@@ -642,6 +663,6 @@ func (n *Node) maybeTriggerBackgroundSteer(peer PeerID, conn *quic.Conn) {
 			delete(n.steeringPeers, peer)
 			n.mu.Unlock()
 		}()
-		_, _ = n.CheckAndSteerPeerPath(n.ctx, peer)
+		_, _ = n.steerPeerToFallback(n.ctx, peer, relay, relayHint)
 	}()
 }

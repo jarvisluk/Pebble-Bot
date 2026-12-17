@@ -399,6 +399,7 @@ func AnnexBToAVCC(annexB []byte, isHEVC bool) (avcc []byte, paramSets [][]byte, 
 	if len(annexB) == 0 {
 		return nil, nil, false
 	}
+	avcc = make([]byte, 0, len(annexB))
 	offset := 0
 	for {
 		sc1, sc1Len := findStartCode(annexB, offset)

@@ -1576,7 +1576,7 @@ func (n *Node) registerConn(peer PeerID, conn *quic.Conn) {
 		return
 	}
 	existing := n.conns[peer]
-	keepExisting := existing != nil && existing != conn && existing.Context().Err() == nil && isDirectLANUDPAddr(existing.RemoteAddr()) && isIndirectMeshAddr(conn.RemoteAddr())
+	keepExisting := existing != nil && existing != conn && existing.Context().Err() == nil && isDirectLANUDPAddr(existing.RemoteAddr()) && isIndirectMeshAddr(conn.RemoteAddr()) && !n.shouldPreferIncomingRelay(peer, existing, conn)
 	if !keepExisting {
 		n.conns[peer] = conn
 	}
@@ -1736,7 +1736,7 @@ func (n *Node) handleInboundPQCStream(peer PeerID, conn *quic.Conn, st *quic.Str
 		return
 	}
 	existing := n.conns[peer]
-	keepExisting := existing != nil && existing != conn && existing.Context().Err() == nil && isDirectLANUDPAddr(existing.RemoteAddr()) && isIndirectMeshAddr(conn.RemoteAddr())
+	keepExisting := existing != nil && existing != conn && existing.Context().Err() == nil && isDirectLANUDPAddr(existing.RemoteAddr()) && isIndirectMeshAddr(conn.RemoteAddr()) && !n.shouldPreferIncomingRelay(peer, existing, conn)
 	if !keepExisting {
 		n.conns[peer] = conn
 	}
@@ -1974,11 +1974,54 @@ func (n *Node) SendDatagram(ctx context.Context, peer PeerID, raw []byte) error 
 	return nil
 }
 const (
-	videoPaceThresholdPackets = 16
-	videoPaceBatchSize        = 10
-	videoPaceBatchDelay       = 300 * time.Microsecond
-	videoPaceMaxFrameDelay    = 6 * time.Millisecond
+	videoPaceThresholdPackets = 12
+	videoPaceBatchSize        = 6
+	videoPaceBatchDelay       = 200 * time.Microsecond
+	videoPaceMaxFrameDelay    = 2 * time.Millisecond
 )
+
+func (n *Node) isWSSRelayConn(conn *quic.Conn, peer PeerID) bool {
+	if conn == nil {
+		return false
+	}
+	var relayURL string
+	switch a := conn.RemoteAddr().(type) {
+	case RelayAddr:
+		relayURL = a.RelayURL
+	case *RelayAddr:
+		if a != nil {
+			relayURL = a.RelayURL
+		}
+	default:
+		return false
+	}
+	if isWSSRelayURL(relayURL) {
+		return true
+	}
+	if n != nil && n.magic != nil {
+		if uc, ok := n.magic.Relay().(*UDPRelayClient); ok && uc.IsPeerWSS(peer) {
+			return true
+		}
+	}
+	return false
+}
+
+func (n *Node) shouldPreferIncomingRelay(peer PeerID, existing, incoming *quic.Conn) bool {
+	if n.isWSSRelayConn(incoming, peer) {
+		return true
+	}
+	if existing == nil {
+		return true
+	}
+	st := existing.ConnectionStats()
+	if st.SmoothedRTT >= 250*time.Millisecond {
+		return true
+	}
+	if st.PacketsSent >= 16 && float64(st.PacketsLost)/float64(st.PacketsSent) >= 0.05 {
+		return true
+	}
+	return false
+}
 
 func sleepWithContext(ctx context.Context, d time.Duration) error {
 	if d <= 0 {
@@ -2054,17 +2097,31 @@ func (n *Node) sendFragmentedVideoNALU(ctx context.Context, peer PeerID, frameID
 	}
 	lossRate := n.peerLossRate(peer, conn)
 	n.maybeTriggerBackgroundSteer(peer, conn)
+	wssConn := n.isWSSRelayConn(conn, peer)
 	maxPayload := n.initialDatagramPayloadLimit(conn)
 	for attempt := 0; attempt < 2; attempt++ {
-		pkts, err := EncodeVideoNALUWithAdaptiveFEC(frameID, flags, displaySlot, payload, maxPayload, lossRate)
+		var (
+			pkts [][]byte
+			err  error
+		)
+		if wssConn {
+			// Reliable TCP/WSS relay does not drop individual shards; skip FEC parity
+			// overhead to reduce S2 bandwidth and TCP bufferbloat.
+			pkts, err = FragmentDatagram(DatagramVideoNALU, frameID, flags, displaySlot, payload, maxPayload)
+		} else {
+			pkts, err = EncodeVideoNALUWithAdaptiveFEC(frameID, flags, displaySlot, payload, maxPayload, lossRate)
+		}
 		if err != nil {
 			return err
 		}
 		var tooLarge *quic.DatagramTooLargeError
 		retry := false
-		pace := len(pkts) > videoPaceThresholdPackets
+		pace := !wssConn && len(pkts) > videoPaceThresholdPackets
 		var pacedDelay time.Duration
 		for i, pkt := range pkts {
+			if i > 0 && i%4 == 0 {
+				n.maybeTriggerBackgroundSteer(peer, conn)
+			}
 			if pace && i > 0 && i%videoPaceBatchSize == 0 && pacedDelay < videoPaceMaxFrameDelay {
 				delay := videoPaceBatchDelay
 				if rem := videoPaceMaxFrameDelay - pacedDelay; delay > rem {

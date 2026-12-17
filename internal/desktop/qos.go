@@ -113,10 +113,11 @@ func InitialAutoProfile(transport TransportClass, maxViewportDim int) (preset st
 }
 
 type QoSOptions struct {
-	RequestedPreset string
-	Transport       TransportClass
-	MaxViewportDim  int
-	Now             func() time.Time
+	RequestedPreset    string
+	Transport          TransportClass
+	MaxViewportDim     int
+	Now                func() time.Time
+	ExtremeNetworkMode bool
 }
 type QoSFeedback struct {
 	RTTMs         float64 `json:"rttMs"`
@@ -124,12 +125,18 @@ type QoSFeedback struct {
 	DecodedFPS    float64 `json:"decodedFps"`
 	DroppedFrames int     `json:"droppedFrames"`
 	QueueDepth    int     `json:"queueDepth"`
+	LossRate      float64 `json:"lossRate,omitempty"`
+	QueueDelayMs  float64 `json:"queueDelayMs,omitempty"`
+	AvailableKbps int     `json:"availableKbps,omitempty"`
 }
 type QoSAction struct {
 	BitrateChanged  bool
 	NewBitrateKbps  int
 	PresetChanged   bool
 	NewPreset       string
+	TargetFPS       int
+	CompactIDR      bool
+	ExtremeMode     bool
 	Reason          string
 	PrevPreset      string
 	PrevBitrateKbps int
@@ -178,6 +185,10 @@ type QoSController struct {
 	consecutiveSlow                                                                                           int
 	minRTTMs                                                                                                  float64
 	minRTTAt                                                                                                  time.Time
+	lastRTTMs                                                                                                 float64
+	rttGradientMs                                                                                             float64
+	extremeEnabled                                                                                            bool
+	extremeActive                                                                                             bool
 	windowStart                                                                                               time.Time
 	windowBytes                                                                                               int64
 	windowFrames                                                                                              int
@@ -192,9 +203,17 @@ func NewQoSController(opts QoSOptions) *QoSController {
 	zzSet(nowFn == nil, &nowFn, time.Now)
 	transport := opts.Transport
 	transport = cmp.Or(transport, TransportWAN)
-	c := &QoSController{nowFn: nowFn, transport: transport, maxViewportDim: opts.MaxViewportDim}
+	c := &QoSController{nowFn: nowFn, transport: transport, maxViewportDim: opts.MaxViewportDim, extremeEnabled: opts.ExtremeNetworkMode}
 	c.applyProfileLocked(opts.RequestedPreset, opts.MaxViewportDim, nowFn())
 	return c
+}
+
+// IsExtremeMode reports whether the controller is currently operating in the
+// ultra-lean extreme-network survival profile.
+func (c *QoSController) IsExtremeMode() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.extremeActive
 }
 func (c *QoSController) now() time.Time { return c.nowFn() }
 func (c *QoSController) applyProfileLocked(requestedPreset string, maxViewportDim int, now time.Time) {
@@ -410,10 +429,50 @@ func (c *QoSController) OnClientFeedback(fb QoSFeedback) QoSAction {
 		}
 	}
 	if fb.RTTMs > 0 {
+		if c.lastRTTMs > 0 {
+			grad := fb.RTTMs - c.lastRTTMs
+			c.rttGradientMs = 0.5*c.rttGradientMs + 0.5*grad
+		}
+		c.lastRTTMs = fb.RTTMs
 		if c.minRTTMs <= 0 || fb.RTTMs < c.minRTTMs || now.Sub(c.minRTTAt) >= qosMinRTTDecayWindow {
 			c.minRTTMs, c.minRTTAt = fb.RTTMs, now
 		} else if fb.RTTMs < c.minRTTMs*1.15 {
 			c.minRTTAt = now
+		}
+	}
+	if c.isExtremeFeedbackLocked(fb, c.rttGradientMs) || (fb.DecodedFPS <= 5 && (dropRatio >= 0.50 || fb.RTTMs >= 400.0)) {
+		prevPreset, prevBitrate := c.curPreset, c.curBitrateKbps
+		act := c.applyExtremeBackoffLocked(now, fb, c.rttGradientMs)
+		if act.PresetChanged || act.BitrateChanged {
+			rttInf := 0.0
+			if fb.RTTMs > 0 && c.minRTTMs > 0 && fb.RTTMs > c.minRTTMs {
+				rttInf = fb.RTTMs - c.minRTTMs
+			}
+			act.Reason = "extreme_fast_aimd"
+			act.PrevPreset = prevPreset
+			act.PrevBitrateKbps = prevBitrate
+			act.RTTMs = fb.RTTMs
+			act.RTTInflationMs = rttInf
+			act.DropRatio = max(dropRatio, fb.LossRate)
+			act.QueueDepth = fb.QueueDepth
+		}
+		return act
+	}
+	if c.extremeActive {
+		prevPreset, prevBitrate := c.curPreset, c.curBitrateKbps
+		if act := c.maybeExtremeRampUpLocked(now, fb); act.PresetChanged || act.BitrateChanged {
+			rttInf := 0.0
+			if fb.RTTMs > 0 && c.minRTTMs > 0 && fb.RTTMs > c.minRTTMs {
+				rttInf = fb.RTTMs - c.minRTTMs
+			}
+			act.Reason = "extreme_smooth_probe"
+			act.PrevPreset = prevPreset
+			act.PrevBitrateKbps = prevBitrate
+			act.RTTMs = fb.RTTMs
+			act.RTTInflationMs = rttInf
+			act.DropRatio = dropRatio
+			act.QueueDepth = fb.QueueDepth
+			return act
 		}
 	}
 	congestedRTT, healthyRTT, inflationThreshold, minCongestedRTT := 350.0, 180.0, 120.0, 180.0
@@ -460,8 +519,58 @@ func (c *QoSController) OnCongestionSignal() QoSAction {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
+	prevPreset, prevBitrate := c.curPreset, c.curBitrateKbps
 	c.lastClientBadAt, c.healthySince = now, now
-	return c.applyBackoffLocked(now, false, "congestion_signal_backoff")
+	// Sender-side queue overflow (FlagDiscontinuity) is direct evidence that the
+	// transport CWND is saturated below the current bitrate/FPS. React fast so
+	// lossy high-RTT links converge to a sustainable preset instead of looping
+	// in backpressure IDR storms.
+	if !c.lastBackoffAt.IsZero() && now.Sub(c.lastBackoffAt) < 400*time.Millisecond {
+		return QoSAction{}
+	}
+	c.lastBackoffAt, c.consecutiveSlow = now, 0
+	floorKbps, _, _ := c.tierBoundsLocked()
+	if c.curBitrateKbps > floorKbps {
+		next := max(c.curBitrateKbps/2, floorKbps)
+		if next == floorKbps && c.atFloorSince.IsZero() {
+			c.atFloorSince = now
+		}
+		changed := next != c.curBitrateKbps
+		c.curBitrateKbps = next
+		return QoSAction{
+			BitrateChanged:  changed,
+			NewBitrateKbps:  c.curBitrateKbps,
+			NewPreset:       c.curPreset,
+			Reason:          "congestion_signal",
+			PrevPreset:      prevPreset,
+			PrevBitrateKbps: prevBitrate,
+		}
+	}
+	if c.atFloorSince.IsZero() {
+		c.atFloorSince = now
+	}
+	if c.autoMode && now.Sub(c.atFloorSince) >= 400*time.Millisecond {
+		if nextPreset, ok := StepDownPreset(c.curPreset); ok {
+			prevKbps := c.curBitrateKbps
+			c.curPreset = nextPreset
+			_, initKbps, ceilKbps := c.tierBoundsLocked()
+			initKbps = min(initKbps, ceilKbps)
+			if prevKbps > 0 && initKbps > prevKbps {
+				initKbps = prevKbps
+			}
+			c.curBitrateKbps, c.atFloorSince, c.ewmaHighSince, c.lastPresetChangeAt = initKbps, time.Time{}, time.Time{}, now
+			return QoSAction{
+				PresetChanged:   true,
+				NewPreset:       nextPreset,
+				BitrateChanged:  true,
+				NewBitrateKbps:  c.curBitrateKbps,
+				Reason:          "congestion_signal_step_down",
+				PrevPreset:      prevPreset,
+				PrevBitrateKbps: prevBitrate,
+			}
+		}
+	}
+	return QoSAction{}
 }
 func (c *QoSController) applyBackoffLocked(now time.Time, severe bool, reason string) QoSAction {
 	if minGap := zzPick(severe, qosSevereBackoffMinGap, qosBackoffMinGap); !c.lastBackoffAt.IsZero() && now.Sub(c.lastBackoffAt) < minGap {
@@ -497,9 +606,13 @@ func (c *QoSController) applyBackoffLocked(now time.Time, severe bool, reason st
 	}
 	if stepHold := zzPick(severe || c.transport == TransportCellular, qosSevereStepDownHold, qosFloorStepDownHold); c.autoMode && now.Sub(c.atFloorSince) >= stepHold {
 		if nextPreset, ok := StepDownPreset(c.curPreset); ok {
+			prevKbps := c.curBitrateKbps
 			c.curPreset = nextPreset
 			_, initKbps, ceilKbps := c.tierBoundsLocked()
 			initKbps = min(initKbps, ceilKbps)
+			if prevKbps > 0 && initKbps > prevKbps {
+				initKbps = prevKbps
+			}
 			c.curBitrateKbps, c.atFloorSince, c.ewmaHighSince, c.lastPresetChangeAt = initKbps, time.Time{}, time.Time{}, now
 			return QoSAction{
 				PresetChanged:   true,
