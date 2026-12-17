@@ -154,7 +154,7 @@ func (h *CodexHarness) appProcFor(ctx context.Context, bin string, opts RunOptio
 		if p.workspace != bot.Workspace {
 			return false, "workspace_changed", ""
 		}
-		if p.effort != effort {
+		if effort == "" && p.effort != "" {
 			return false, "effort_changed", ""
 		}
 		if p.fastMode != fastMode {

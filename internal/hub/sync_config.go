@@ -667,7 +667,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 							permChangedBots = append(permChangedBots, b.ID)
 						}
 						harnessSwitched := strings.TrimSpace(prevBot.Harness) != strings.TrimSpace(b.Harness)
-						modelSwitched := strings.TrimSpace(prevBot.Model) != strings.TrimSpace(b.Model)
+						modelSwitched := !harnessSwitched && !sameConfiguredModelIdentity(b.Harness, prevBot.Model, b.Model, b.Env)
 						optsSwitched := !maps.Equal(prevBot.ModelOptions, b.ModelOptions)
 						if harnessSwitched || modelSwitched || optsSwitched {
 							lane.sessionGen.Add(1)

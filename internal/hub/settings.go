@@ -162,7 +162,7 @@ func (h *Hub) SetDefaultHarness(harness string) error {
 	}
 	h.cfg.DefaultHarness = harness
 	effHarness := h.cfg.EffectiveDefaultHarness()
-	var changedSnaps []botLaneSnapshot
+	var changedSnaps, invalidateSnaps []botLaneSnapshot
 	for i := range h.cfg.Bots {
 		b := &h.cfg.Bots[i]
 		prevHarness, prevModel := b.Harness, b.Model
@@ -175,21 +175,26 @@ func (h *Hub) SetDefaultHarness(harness string) error {
 		if lane := h.lanes[b.ID]; lane != nil {
 			lane.bot.Harness = b.Harness
 			if lane.bot.Model = b.Model; b.Harness != prevHarness || b.Model != prevModel {
-				reason := "model_changed"
-				if b.Harness != prevHarness {
-					reason = "harness_changed"
+				if b.Harness != prevHarness || !sameConfiguredModelIdentity(b.Harness, prevModel, b.Model, b.Env) {
+					reason := "model_changed"
+					if b.Harness != prevHarness {
+						reason = "harness_changed"
+					}
+					h.cancelPreExpiryWarmTimer(lane, reason)
+					lane.sessionGen.Add(1)
+					invalidateSnaps = append(invalidateSnaps, h.snapshotLaneLocked(lane))
 				}
-				h.cancelPreExpiryWarmTimer(lane, reason)
-				lane.sessionGen.Add(1)
 				changedSnaps = append(changedSnaps, h.snapshotLaneLocked(lane))
 			}
 		}
 	}
 	h.lanesMu.Unlock()
-	for _, snap := range changedSnaps {
+	for _, snap := range invalidateSnaps {
 		if h.store != nil {
 			_ = h.store.InvalidateActiveSessionModelContext(snap.bot.ID)
 		}
+	}
+	for _, snap := range changedSnaps {
 		h.InvalidateBotStatusCache(snap.bot.ID)
 		st, err := h.statusOne(snap.bot.ID)
 		if err != nil {
@@ -312,25 +317,30 @@ func (h *Hub) SetDefaultModels(defaultModel string, perHarness map[string]string
 	}
 	h.cfg.DefaultModel = defaultModel
 	h.cfg.DefaultModels = clean
-	var changedSnaps []botLaneSnapshot
+	var changedSnaps, invalidateSnaps []botLaneSnapshot
 	for i := range h.cfg.Bots {
 		if b := &h.cfg.Bots[i]; b.ModelInherited {
 			prevModel := b.Model
 			b.Model = h.cfg.DefaultModelFor(b.Harness)
 			if lane := h.lanes[b.ID]; lane != nil {
 				if lane.bot.Model = b.Model; b.Model != prevModel {
-					h.cancelPreExpiryWarmTimer(lane, "model_changed")
-					lane.sessionGen.Add(1)
+					if !sameConfiguredModelIdentity(b.Harness, prevModel, b.Model, b.Env) {
+						h.cancelPreExpiryWarmTimer(lane, "model_changed")
+						lane.sessionGen.Add(1)
+						invalidateSnaps = append(invalidateSnaps, h.snapshotLaneLocked(lane))
+					}
 					changedSnaps = append(changedSnaps, h.snapshotLaneLocked(lane))
 				}
 			}
 		}
 	}
 	h.lanesMu.Unlock()
-	for _, snap := range changedSnaps {
+	for _, snap := range invalidateSnaps {
 		if h.store != nil {
 			_ = h.store.InvalidateActiveSessionModelContext(snap.bot.ID)
 		}
+	}
+	for _, snap := range changedSnaps {
 		h.InvalidateBotStatusCache(snap.bot.ID)
 		st, err := h.statusOne(snap.bot.ID)
 		if err != nil {

@@ -189,6 +189,43 @@ func resolveLastExecutedTarget(harnessKind, sessHarness, sessProvider, sessModel
 	}
 	return t, true
 }
+var modelThinkingSuffixes = map[string]bool{
+	"off":        true,
+	"none":       true,
+	"minimal":    true,
+	"low":        true,
+	"medium":     true,
+	"high":       true,
+	"xhigh":      true,
+	"extra_high": true,
+	"extra":      true,
+	"max":        true,
+}
+
+func stripModelThinkingSuffix(model string) (string, string) {
+	s := strings.ToLower(strings.TrimSpace(model))
+	if s == "" {
+		return "", ""
+	}
+	sepIdx := max(strings.LastIndexByte(s, '-'), strings.LastIndexByte(s, ':'))
+	if sepIdx <= 0 || sepIdx >= len(s)-1 {
+		return s, ""
+	}
+	base := strings.TrimSpace(s[:sepIdx])
+	if base == "" || strings.HasSuffix(base, "/") {
+		return s, ""
+	}
+	suffix := strings.TrimSpace(s[sepIdx+1:])
+	if !modelThinkingSuffixes[suffix] {
+		return s, ""
+	}
+	return base, suffix
+}
+func normalizeModelIdentityName(model string) string {
+	m := stripModelContextSuffix(model)
+	m, _ = stripModelThinkingSuffix(m)
+	return stripModelContextSuffix(m)
+}
 func sameModelIdentity(harnessKind string, prev, next cachewindow.Target, configuredModel string, botEnv ...map[string]string) bool {
 	if cfgModel := strings.ToLower(strings.TrimSpace(configuredModel)); cfgModel == "" || cfgModel == "default" || cfgModel == "auto" {
 		return true
@@ -199,8 +236,8 @@ func sameModelIdentity(harnessKind string, prev, next cachewindow.Target, config
 		prev.Provider != next.Provider {
 		return false
 	}
-	pm := stripModelContextSuffix(prev.Model)
-	nm := stripModelContextSuffix(next.Model)
+	pm := normalizeModelIdentityName(prev.Model)
+	nm := normalizeModelIdentityName(next.Model)
 	if pm == "" || pm == "default" || nm == "" || nm == "default" || nm == "auto" {
 		return pm == nm
 	}
@@ -219,6 +256,24 @@ func sameModelIdentity(harnessKind string, prev, next cachewindow.Target, config
 		return true
 	}
 	return false
+}
+func sameConfiguredModelIdentity(harnessKind, prevModel, nextModel string, botEnv ...map[string]string) bool {
+	pmRaw := strings.ToLower(strings.TrimSpace(prevModel))
+	nmRaw := strings.ToLower(strings.TrimSpace(nextModel))
+	if pmRaw == nmRaw {
+		return true
+	}
+	if pmRaw == "" || pmRaw == "default" || pmRaw == "auto" || nmRaw == "" || nmRaw == "default" || nmRaw == "auto" {
+		return false
+	}
+	prevTarget := resolveDesiredModelTarget(harnessKind, prevModel, botEnv...)
+	nextTarget := resolveDesiredModelTarget(harnessKind, nextModel, botEnv...)
+	if prevTarget.Provider != "" && prevTarget.Provider != "default" &&
+		nextTarget.Provider != "" && nextTarget.Provider != "default" &&
+		prevTarget.Provider != nextTarget.Provider {
+		return false
+	}
+	return sameModelIdentity(harnessKind, prevTarget, nextTarget, nextModel, botEnv...)
 }
 
 type modelSwitchDecision struct {

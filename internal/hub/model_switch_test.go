@@ -426,3 +426,169 @@ func TestExplicitProviderFromBotEnvSchemelessAndMalformedURLs(t *testing.T) {
 		}
 	}
 }
+
+func TestThinkingLevelSuffixSwitchPreservesModelIdentityAcrossHarnesses(t *testing.T) {
+	t.Parallel()
+	sameCases := []struct {
+		name, harness, prevProv, prevModel, nextModel string
+	}{
+		{"agy gemini medium to high", "agy", "google", "gemini-4-neon-medium", "gemini-4-neon-high"},
+		{"agy gemini high to low", "agy", "google", "gemini-4-neon-high", "gemini-4-neon-low"},
+		{"agy claude thinking suffix", "agy", "anthropic", "claude-sonnet-4-6-medium", "claude-sonnet-4-6-high"},
+		{"pi colon thinking suffix", "pi", "anthropic", "claude-sonnet-4-5:low", "anthropic/claude-sonnet-4-5:high"},
+		{"claude dash effort suffix", "claude", "anthropic", "claude-opus-4-6-medium", "claude-opus-4-6-max"},
+		{"claude context and thinking suffix", "claude", "anthropic", "claude-opus-4-6[1m]", "claude-opus-4-6[1m]:high"},
+		{"codex dash effort suffix", "codex", "openai", "gpt-5.4-low", "gpt-5.4-xhigh"},
+		{"codex bare to effort suffix", "codex", "openai", "gpt-5.4", "gpt-5.4-high"},
+		{"opencode thinking suffix", "opencode", "google", "gemini-2.5-pro-low", "google/gemini-2.5-pro-high"},
+	}
+	for _, tc := range sameCases {
+		t.Run(tc.name, func(t *testing.T) {
+			prev, ok := resolveLastExecutedTarget(tc.harness, tc.harness, tc.prevProv, tc.prevModel, state.HarnessBinding{}, false)
+			if !ok {
+				t.Fatalf("expected resolved prev target for %s/%s", tc.harness, tc.prevModel)
+			}
+			dec := evaluateModelSwitch(tc.harness, prev, true, tc.nextModel, 190000, nil)
+			if dec.ModelChanged || dec.ProviderChanged || dec.ForceFreshRuntime {
+				t.Fatalf("thinking-level switch %s -> %s must preserve runtime session, got %+v", tc.prevModel, tc.nextModel, dec)
+			}
+			if !sameConfiguredModelIdentity(tc.harness, tc.prevModel, tc.nextModel) {
+				t.Fatalf("sameConfiguredModelIdentity(%q, %q, %q) = false, want true", tc.harness, tc.prevModel, tc.nextModel)
+			}
+		})
+	}
+	diffCases := []struct {
+		name, harness, prevProv, prevModel, nextModel string
+	}{
+		{"agy different base model", "agy", "google", "gemini-4-neon-medium", "gemini-4-hydrogen-medium"},
+		{"pi cross provider with thinking suffix", "pi", "anthropic", "claude-sonnet-4-5:low", "openrouter/claude-sonnet-4-5:high"},
+		{"qwen max vs plus", "qoder", "qwen", "qwen-max", "qwen-plus"},
+		{"claude sonnet vs opus with effort", "claude", "anthropic", "claude-sonnet-4-6-high", "claude-opus-4-6-high"},
+	}
+	for _, tc := range diffCases {
+		t.Run(tc.name, func(t *testing.T) {
+			prev, ok := resolveLastExecutedTarget(tc.harness, tc.harness, tc.prevProv, tc.prevModel, state.HarnessBinding{}, false)
+			if !ok {
+				t.Fatalf("expected resolved prev target for %s/%s", tc.harness, tc.prevModel)
+			}
+			dec := evaluateModelSwitch(tc.harness, prev, true, tc.nextModel, 190000, nil)
+			if !dec.ModelChanged || !dec.ForceFreshRuntime {
+				t.Fatalf("real model switch %s -> %s must still force fresh runtime on 190k ctx, got %+v", tc.prevModel, tc.nextModel, dec)
+			}
+			if sameConfiguredModelIdentity(tc.harness, tc.prevModel, tc.nextModel) {
+				t.Fatalf("sameConfiguredModelIdentity(%q, %q, %q) = true, want false", tc.harness, tc.prevModel, tc.nextModel)
+			}
+		})
+	}
+}
+
+func TestThinkingLevelSwitchPreservesRuntimeSessionAndCacheOnLargeContext(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	var (
+		mu    sync.Mutex
+		calls []handoffCallRecord
+	)
+	agyH := &handoffFakeHarness{kind: "agy"}
+	agyH.onRun = func(_ context.Context, callIdx int, opts harness.RunOptions) (*harness.TurnResult, error) {
+		mu.Lock()
+		calls = append(calls, handoffCallRecord{Harness: "agy", SessionID: opts.SessionID, Prompt: opts.Prompt, Model: opts.Bot.Model})
+		mu.Unlock()
+		sid := opts.SessionID
+		if sid == "" {
+			sid = fmt.Sprintf("rt_agy_%d", callIdx+1)
+		}
+		if callIdx == 0 {
+			return &harness.TurnResult{
+				BotID: opts.Bot.ID, SessionID: sid, Provider: "google", Model: opts.Bot.Model,
+				Text: "turn 1 on medium",
+				Usage: harness.Usage{
+					InputTokens: 190000, CacheReadTokens: 0, ContextWindowTokens: 1000000,
+					FirstStep: &harness.StepUsage{InputTokens: 190000},
+				},
+			}, nil
+		}
+		return &harness.TurnResult{
+			BotID: opts.Bot.ID, SessionID: sid, Provider: "google", Model: opts.Bot.Model,
+			Text: "turn 2 on high with warm cache",
+			Usage: harness.Usage{
+				InputTokens: 4000, CacheReadTokens: 186000, ContextWindowTokens: 1000000,
+				FirstStep: &harness.StepUsage{InputTokens: 4000, CacheReadTokens: 186000},
+			},
+		}, nil
+	}
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "workspaces", "pebble")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store, err := state.NewStore(filepath.Join(tmp, "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	reg := harness.NewRegistry()
+	reg.Register(agyH)
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "hub.db"),
+		Bots:        []config.BotConfig{{ID: "pebble", Name: "Pebble", Workspace: ws, Harness: "agy", Model: "gemini-4-neon-medium"}},
+	}
+	h := New(cfg, store, nil, reg)
+	t.Cleanup(func() { h.Close() })
+
+	if _, err := h.Send(ctx, "pebble", "turn 1 build large context", SendOptions{Source: "web"}); err != nil {
+		t.Fatalf("Turn 1 failed: %v", err)
+	}
+	sessBefore, ok := store.Get("pebble")
+	if !ok || sessBefore.RuntimeSessionID != "rt_agy_1" || sessBefore.LastCacheTouchAt == "" || sessBefore.LastContextWindowTokens != 1000000 {
+		t.Fatalf("unexpected sessBefore: ok=%v %+v", ok, sessBefore)
+	}
+	highModel := "gemini-4-neon-high"
+	if _, err := h.UpdateBot("pebble", BotUpdate{Model: &highModel}); err != nil {
+		t.Fatalf("UpdateBot high: %v", err)
+	}
+	sessAfterUpdate, _ := store.Get("pebble")
+	if sessAfterUpdate.LastCacheTouchAt == "" || sessAfterUpdate.LastContextWindowTokens != 1000000 {
+		t.Fatalf("thinking-level UpdateBot must NOT invalidate cache touch or context window, got %+v", sessAfterUpdate)
+	}
+	if _, err := h.Send(ctx, "pebble", "turn 2 after switching thinking level", SendOptions{Source: "web"}); err != nil {
+		t.Fatalf("Turn 2 failed: %v", err)
+	}
+	mu.Lock()
+	gotCalls := append([]handoffCallRecord(nil), calls...)
+	mu.Unlock()
+	if len(gotCalls) != 2 {
+		t.Fatalf("expected 2 harness calls, got %d", len(gotCalls))
+	}
+	if gotCalls[1].SessionID != "rt_agy_1" {
+		t.Fatalf("Turn 2 after thinking-level switch must reuse runtime session rt_agy_1, got %q", gotCalls[1].SessionID)
+	}
+	if gotCalls[1].Model != "gemini-4-neon-high" {
+		t.Fatalf("Turn 2 must pass updated thinking-level model gemini-4-neon-high, got %q", gotCalls[1].Model)
+	}
+	if strings.Contains(gotCalls[1].Prompt, "Model switch handoff") {
+		t.Fatalf("Turn 2 must not inject Model switch handoff:\n%s", gotCalls[1].Prompt)
+	}
+	msgs, err := store.ListMessages("pebble", 50)
+	if err != nil {
+		t.Fatalf("ListMessages: %v", err)
+	}
+	var lastAssistant *state.ChatMessage
+	for i := range msgs {
+		if msgs[i].Role == "assistant" && msgs[i].Turn == 2 {
+			lastAssistant = &msgs[i]
+			break
+		}
+	}
+	if lastAssistant == nil {
+		t.Fatalf("assistant message for turn 2 not found in %+v", msgs)
+	}
+	if lastAssistant.ColdReason != state.ColdReasonNone {
+		t.Fatalf("expected warm turn with empty ColdReason, got %q", lastAssistant.ColdReason)
+	}
+	if lastAssistant.CacheHitRate == nil || *lastAssistant.CacheHitRate < 0.9 {
+		t.Fatalf("expected high CacheHitRate >= 0.9, got %v", lastAssistant.CacheHitRate)
+	}
+}

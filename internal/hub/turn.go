@@ -2963,7 +2963,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			h.lanesMu.RUnlock()
 			if curLaneBot.Harness != bot.Harness {
 				harnessSwitchedMidFlight = true
-			} else if strings.TrimSpace(curLaneBot.Model) != strings.TrimSpace(bot.Model) {
+			} else if !sameConfiguredModelIdentity(bot.Harness, bot.Model, curLaneBot.Model, bot.Env) {
 				modelSwitchedMidFlight = true
 			}
 			if !harnessSwitchedMidFlight && h.store != nil && sess.ID != "" {
@@ -2973,7 +2973,8 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 		}
 		prevRawTarget, hasPrevRawTarget := resolveLastExecutedRawTarget(bot.Harness, sess.Harness, sess.Provider, sess.Model, binding, hasBinding)
-		sameTarget := !modelSwitch.ModelChanged && !modelSwitch.ProviderChanged && handoffKind == handoffNone && hasPrevRawTarget && prevRawTarget.Key() == target.Key()
+		sameTarget := !modelSwitch.ModelChanged && !modelSwitch.ProviderChanged && handoffKind == handoffNone && hasPrevRawTarget &&
+			(prevRawTarget.Key() == target.Key() || (prevRawTarget.Harness == target.Harness && prevRawTarget.Provider == target.Provider && sameModelIdentity(bot.Harness, prevRawTarget, target, modelToSave, bot.Env)))
 		targetChanged := !sameTarget || modelSwitch.ModelChanged || modelSwitch.ProviderChanged
 		bindingCacheTouchAt, bindingCacheTTLSec, detectedCacheTTLSec := binding.LastCacheTouchAt, binding.LastCacheTTLSec, 0
 		if targetChanged {

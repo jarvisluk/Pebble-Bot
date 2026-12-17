@@ -1052,7 +1052,7 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 	if bot.ModelInherited {
 		bot.Model = h.cfg.DefaultModelFor(bot.Harness)
 	}
-	permChanged, modelChanged := bot.EffectivePermissionMode() != prevPermMode, !harnessChanged && strings.TrimSpace(bot.Model) != prevModel
+	permChanged, modelChanged := bot.EffectivePermissionMode() != prevPermMode, !harnessChanged && !sameConfiguredModelIdentity(bot.Harness, prevModel, bot.Model, bot.Env)
 	if h.cfg.ConfigPath != "" {
 		if err := h.cfgPersist.updateRawFast(
 			h.cfg,
