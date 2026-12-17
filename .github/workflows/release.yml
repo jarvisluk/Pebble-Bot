@@ -155,7 +155,7 @@ jobs:
   build-macos:
     needs: prepare
     if: needs.prepare.outputs.already_published != 'true'
-    runs-on: macos-26
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v7
         with:
@@ -492,7 +492,7 @@ jobs:
   build-ios:
     needs: prepare
     if: needs.prepare.outputs.already_published != 'true'
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
