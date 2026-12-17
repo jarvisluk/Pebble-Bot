@@ -146,13 +146,17 @@ func (s *HTTPServer) handleGetTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	taskID := r.PathValue("taskId")
-	if !s.ensureTaskAccessible(w, r, taskID) {
-		return
-	}
 	task, err := s.hub.GetTask(taskID)
 	if err != nil {
 		writeHubErr(w, err)
 		return
+	}
+	p := authPrincipalFromRequest(r)
+	if !(p.Kind == principalAdmin || (p.Kind == principalDevice && !p.isRestrictedDeviceToken())) {
+		if s.isBotPrivateForPrincipal(task.BotID, p) {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot task is private"})
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, task)
 }

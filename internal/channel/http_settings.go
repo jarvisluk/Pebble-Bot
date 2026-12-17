@@ -91,18 +91,154 @@ func (s *HTTPServer) handleDesktopReset(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	DesktopResetFunc()
 }
-const settingsTopoCacheTTL = 5 * time.Second
+const (
+	settingsTopoFreshTTL       = 10 * time.Second
+	settingsTopoStaleTTL       = 60 * time.Second
+	settingsTopoRefreshTimeout = 15 * time.Second
+)
 
 func (s *HTTPServer) invalidateSettingsTopoCache() {
 	if s == nil {
 		return
 	}
 	s.settingsTopoCacheMu.Lock()
+	s.settingsTopoGen++
 	s.settingsTopoCachedAt = time.Time{}
 	s.settingsTopoCacheMu.Unlock()
 }
+
+type settingsTopoSnapshot struct {
+	harnesses    []hub.HarnessInfo
+	meshPeers    []meshPeerView
+	localCap     execplane.PeerCapability
+	capsByPeerID map[string]execplane.PeerCapability
+	extraCaps    []execplane.PeerCapability
+}
+
+func (s *HTTPServer) computeSettingsTopo(ctx context.Context) (settingsTopoSnapshot, int64, int64) {
+	var (
+		snap        settingsTopoSnapshot
+		harnessesMs int64
+		peerCapsMs  int64
+		wg          sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		t := time.Now()
+		snap.harnesses = s.hub.Harnesses(ctx)
+		harnessesMs = time.Since(t).Milliseconds()
+	}()
+	go func() {
+		defer wg.Done()
+		t := time.Now()
+		snap.meshPeers, snap.localCap, snap.capsByPeerID, snap.extraCaps = s.currentMeshPeersSnapshotWithAllCaps(ctx)
+		peerCapsMs = time.Since(t).Milliseconds()
+	}()
+	wg.Wait()
+	snap.harnesses = s.enrichHarnessesWithMeshSnapshot(snap.harnesses, snap.meshPeers, snap.capsByPeerID)
+	return snap, harnessesMs, peerCapsMs
+}
+
+func (s *HTTPServer) loadSettingsTopoSnapshot(ctx context.Context, allowCached bool) (settingsTopoSnapshot, int64, int64) {
+	if !allowCached {
+		s.settingsTopoCacheMu.Lock()
+		gen := s.settingsTopoGen
+		s.settingsTopoCacheMu.Unlock()
+		snap, harnessesMs, peerCapsMs := s.computeSettingsTopo(ctx)
+		s.settingsTopoCacheMu.Lock()
+		if s.settingsTopoGen == gen {
+			s.settingsTopoHarnesses = snap.harnesses
+			s.settingsTopoMeshPeers = snap.meshPeers
+			s.settingsTopoLocalCap = snap.localCap
+			s.settingsTopoCapsByID = snap.capsByPeerID
+			s.settingsTopoExtraCaps = snap.extraCaps
+			s.settingsTopoCachedAt = time.Now()
+		}
+		s.settingsTopoCacheMu.Unlock()
+		return snap, harnessesMs, peerCapsMs
+	}
+	for {
+		now := time.Now()
+		s.settingsTopoCacheMu.Lock()
+		if !s.settingsTopoCachedAt.IsZero() && now.Sub(s.settingsTopoCachedAt) < settingsTopoStaleTTL {
+			snap := settingsTopoSnapshot{
+				harnesses:    s.settingsTopoHarnesses,
+				meshPeers:    s.settingsTopoMeshPeers,
+				localCap:     s.settingsTopoLocalCap,
+				capsByPeerID: s.settingsTopoCapsByID,
+				extraCaps:    s.settingsTopoExtraCaps,
+			}
+			if now.Sub(s.settingsTopoCachedAt) >= settingsTopoFreshTTL && !s.settingsTopoRefreshing {
+				s.settingsTopoRefreshing = true
+				gen := s.settingsTopoGen
+				s.settingsTopoCacheMu.Unlock()
+				go func() {
+					bgCtx, bgCancel := context.WithTimeout(s.serverBaseContext(), settingsTopoRefreshTimeout)
+					defer bgCancel()
+					fresh, _, _ := s.computeSettingsTopo(bgCtx)
+					s.settingsTopoCacheMu.Lock()
+					if s.settingsTopoGen == gen {
+						s.settingsTopoHarnesses = fresh.harnesses
+						s.settingsTopoMeshPeers = fresh.meshPeers
+						s.settingsTopoLocalCap = fresh.localCap
+						s.settingsTopoCapsByID = fresh.capsByPeerID
+						s.settingsTopoExtraCaps = fresh.extraCaps
+						s.settingsTopoCachedAt = time.Now()
+					}
+					s.settingsTopoRefreshing = false
+					if s.settingsTopoWaitCh != nil {
+						close(s.settingsTopoWaitCh)
+						s.settingsTopoWaitCh = nil
+					}
+					s.settingsTopoCacheMu.Unlock()
+				}()
+				return snap, 0, 0
+			}
+			s.settingsTopoCacheMu.Unlock()
+			return snap, 0, 0
+		}
+		if s.settingsTopoRefreshing {
+			if s.settingsTopoWaitCh == nil {
+				s.settingsTopoWaitCh = make(chan struct{})
+			}
+			waitCh := s.settingsTopoWaitCh
+			s.settingsTopoCacheMu.Unlock()
+			select {
+			case <-waitCh:
+				continue
+			case <-ctx.Done():
+				return s.computeSettingsTopo(ctx)
+			}
+		}
+		s.settingsTopoRefreshing = true
+		waitCh := make(chan struct{})
+		s.settingsTopoWaitCh = waitCh
+		gen := s.settingsTopoGen
+		s.settingsTopoCacheMu.Unlock()
+
+		snap, harnessesMs, peerCapsMs := s.computeSettingsTopo(ctx)
+		s.settingsTopoCacheMu.Lock()
+		if s.settingsTopoGen == gen {
+			s.settingsTopoHarnesses = snap.harnesses
+			s.settingsTopoMeshPeers = snap.meshPeers
+			s.settingsTopoLocalCap = snap.localCap
+			s.settingsTopoCapsByID = snap.capsByPeerID
+			s.settingsTopoExtraCaps = snap.extraCaps
+			s.settingsTopoCachedAt = time.Now()
+		}
+		s.settingsTopoRefreshing = false
+		if s.settingsTopoWaitCh == waitCh {
+			close(waitCh)
+			s.settingsTopoWaitCh = nil
+		}
+		s.settingsTopoCacheMu.Unlock()
+		return snap, harnessesMs, peerCapsMs
+	}
+}
+
 func (s *HTTPServer) handleSettings(w http.ResponseWriter, r *http.Request) {
-	s.handleSettingsWithOptions(w, r, false)
+	s.handleSettingsWithOptions(w, r, true)
 }
 func (s *HTTPServer) handleSettingsWithOptions(w http.ResponseWriter, r *http.Request, allowCachedTopo bool) {
 	tStart := time.Now()
@@ -115,54 +251,10 @@ func (s *HTTPServer) handleSettingsWithOptions(w http.ResponseWriter, r *http.Re
 	}
 	defaultModel, defaultModels := s.hub.DefaultModelsSnapshot()
 	deskHarness, deskModel := s.hub.DesktopWorkerSnapshot()
-	var (
-		harnesses    []hub.HarnessInfo
-		meshPeers    []meshPeerView
-		localCap     execplane.PeerCapability
-		capsByPeerID map[string]execplane.PeerCapability
-		extraCaps    []execplane.PeerCapability
-		harnessesMs  int64
-		peerCapsMs   int64
-		usedCache    bool
-	)
-	if allowCachedTopo {
-		s.settingsTopoCacheMu.RLock()
-		if !s.settingsTopoCachedAt.IsZero() && time.Since(s.settingsTopoCachedAt) < settingsTopoCacheTTL {
-			harnesses = s.settingsTopoHarnesses
-			meshPeers = s.settingsTopoMeshPeers
-			localCap = s.settingsTopoLocalCap
-			capsByPeerID = s.settingsTopoCapsByID
-			extraCaps = s.settingsTopoExtraCaps
-			usedCache = true
-		}
-		s.settingsTopoCacheMu.RUnlock()
-	}
-	if !usedCache {
-		var wg sync.WaitGroup
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			t := time.Now()
-			harnesses = s.hub.Harnesses(ctx)
-			harnessesMs = time.Since(t).Milliseconds()
-		}()
-		go func() {
-			defer wg.Done()
-			t := time.Now()
-			meshPeers, localCap, capsByPeerID, extraCaps = s.currentMeshPeersSnapshotWithAllCaps(ctx)
-			peerCapsMs = time.Since(t).Milliseconds()
-		}()
-		wg.Wait()
-		harnesses = s.enrichHarnessesWithMeshSnapshot(harnesses, meshPeers, capsByPeerID)
-		s.settingsTopoCacheMu.Lock()
-		s.settingsTopoHarnesses = harnesses
-		s.settingsTopoMeshPeers = meshPeers
-		s.settingsTopoLocalCap = localCap
-		s.settingsTopoCapsByID = capsByPeerID
-		s.settingsTopoExtraCaps = extraCaps
-		s.settingsTopoCachedAt = time.Now()
-		s.settingsTopoCacheMu.Unlock()
-	}
+	topo, harnessesMs, peerCapsMs := s.loadSettingsTopoSnapshot(ctx, allowCachedTopo)
+	harnesses := topo.harnesses
+	localCap := topo.localCap
+	extraCaps := topo.extraCaps
 	installedIDs := []string{}
 	type meshReadyHarnessEntry struct {
 		ID    string               `json:"id"`
@@ -556,6 +648,13 @@ func (s *HTTPServer) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	if body.DefaultHarness != nil || body.Node != nil || body.Intranet != nil {
 		s.invalidateSettingsTopoCache()
 	}
+	if body.Desktop != nil {
+		s.invalidatePeerDesktopStateCache("")
+	}
+	if body.Intranet != nil {
+		s.invalidateIntranetServicesCache()
+	}
+	s.invalidateBootstrapSubCache("settings")
 	_ = s.hub.FlushConfigPersistNoSync()
 	s.handleSettingsWithOptions(w, r, true)
 }

@@ -10,16 +10,94 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 )
 
 const (
-	maxMeshDiagLogFrameBytes = 2 << 20
-	meshDiagLogRPCTimeout    = 2500 * time.Millisecond
-	maxMeshDiagLogLimit      = 200
+	maxMeshDiagLogFrameBytes   = 2 << 20
+	meshDiagLogRPCTimeout      = 2500 * time.Millisecond
+	maxMeshDiagLogLimit        = 200
+	meshDiagLogFreshTTL        = 3 * time.Second
+	meshDiagLogStaleTTL        = 30 * time.Second
+	meshDiagLogMaxCacheEntries = 64
 )
+
+type meshDiagLogFreshCtxKey struct{}
+
+// WithFreshMeshDiagLog marks a context to bypass the mesh diagnostic log SWR cache.
+func WithFreshMeshDiagLog(ctx context.Context) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, meshDiagLogFreshCtxKey{}, true)
+}
+
+func isFreshMeshDiagLog(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(meshDiagLogFreshCtxKey{}).(bool)
+	return v
+}
+
+type meshDiagLogCacheKey struct {
+	source   string
+	sourceID string
+	category string
+	level    string
+	query    string
+	sinceTS  int64
+	limit    int
+	peersSig string
+}
+
+type meshDiagLogCacheEntry struct {
+	res        MeshDiagLogFanoutResult
+	updatedAt  time.Time
+	gen        uint64
+	refreshing bool
+	waitCh     chan struct{}
+}
+
+func cloneMeshDiagLogFanoutResult(in MeshDiagLogFanoutResult) MeshDiagLogFanoutResult {
+	out := MeshDiagLogFanoutResult{
+		PeersQueried: in.PeersQueried,
+		PeerErrors:   make(map[string]string, len(in.PeerErrors)),
+		Responses:    make([]*MeshDiagLogResponse, 0, len(in.Responses)),
+	}
+	for k, v := range in.PeerErrors {
+		out.PeerErrors[k] = v
+	}
+	for _, r := range in.Responses {
+		if r == nil {
+			continue
+		}
+		cp := *r
+		if len(r.Entries) > 0 {
+			cp.Entries = append([]diaglog.Entry(nil), r.Entries...)
+		}
+		if len(r.Sources) > 0 {
+			cp.Sources = append([]diaglog.SourceSummary(nil), r.Sources...)
+		}
+		out.Responses = append(out.Responses, &cp)
+	}
+	return out
+}
+
+func (h *Hub) InvalidateMeshDiagLogCache() {
+	if h == nil {
+		return
+	}
+	h.meshDiagLogCacheMu.Lock()
+	h.meshDiagLogCacheGen++
+	for _, ent := range h.meshDiagLogCache {
+		ent.updatedAt = time.Time{}
+	}
+	h.meshDiagLogCacheMu.Unlock()
+}
 
 // MeshDiagLogRequest asks a remote mesh peer for a filtered slice of its
 // diagnostic logs, or to clear its diagnostic logs when Action == "clear".
@@ -278,37 +356,16 @@ func CallMeshDiagLog(ctx context.Context, n *mesh.Node, peer mesh.PeerID, req Me
 	return &resp, nil
 }
 
-// QueryMeshPeerDiagLogs fans out a diagnostic log query concurrently to all
-// connected non-revoked mesh peers within a bounded 2.5s deadline.
-func (h *Hub) QueryMeshPeerDiagLogs(ctx context.Context, req MeshDiagLogRequest) MeshDiagLogFanoutResult {
-	out := MeshDiagLogFanoutResult{PeerErrors: map[string]string{}}
-	if h == nil {
-		return out
+func (h *Hub) queryMeshPeerDiagLogsLive(ctx context.Context, mn *mesh.Node, eligible []mesh.PeerID, req MeshDiagLogRequest) MeshDiagLogFanoutResult {
+	out := MeshDiagLogFanoutResult{
+		PeersQueried: len(eligible),
+		PeerErrors:   map[string]string{},
 	}
-	mn := h.MeshNode()
-	if mn == nil {
-		return out
-	}
-	selfID, allPeers := mn.PeerID(), mn.ConnectedPeers()
-	eligible := make([]mesh.PeerID, 0, len(allPeers))
-	for _, pid := range allPeers {
-		if pid.IsZero() || pid == selfID || h.isMeshPeerRevoked(pid) {
-			continue
-		}
-		eligible = append(eligible, pid)
-	}
-	if len(eligible) == 0 {
-		return out
-	}
-	out.PeersQueried = len(eligible)
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	callCtx, cancel := context.WithTimeout(ctx, meshDiagLogRPCTimeout)
 	defer cancel()
-	if req.Limit <= 0 || req.Limit > maxMeshDiagLogLimit {
-		req.Limit = maxMeshDiagLogLimit
-	}
 	var (
 		mu sync.Mutex
 		wg sync.WaitGroup
@@ -333,9 +390,160 @@ func (h *Hub) QueryMeshPeerDiagLogs(ctx context.Context, req MeshDiagLogRequest)
 	return out
 }
 
+// QueryMeshPeerDiagLogs fans out a diagnostic log query concurrently to all
+// connected non-revoked mesh peers within a bounded 2.5s deadline, using SWR +
+// singleflight caching so steady-state and burst reads never block on slow peers.
+func (h *Hub) QueryMeshPeerDiagLogs(ctx context.Context, req MeshDiagLogRequest) MeshDiagLogFanoutResult {
+	out := MeshDiagLogFanoutResult{PeerErrors: map[string]string{}}
+	if h == nil {
+		return out
+	}
+	mn := h.MeshNode()
+	if mn == nil {
+		return out
+	}
+	selfID, allPeers := mn.PeerID(), mn.ConnectedPeers()
+	eligible := make([]mesh.PeerID, 0, len(allPeers))
+	peerIDs := make([]string, 0, len(allPeers))
+	for _, pid := range allPeers {
+		if pid.IsZero() || pid == selfID || h.isMeshPeerRevoked(pid) {
+			continue
+		}
+		eligible = append(eligible, pid)
+		peerIDs = append(peerIDs, pid.String())
+	}
+	if len(eligible) == 0 {
+		return out
+	}
+	if req.Limit <= 0 || req.Limit > maxMeshDiagLogLimit {
+		req.Limit = maxMeshDiagLogLimit
+	}
+	sort.Strings(peerIDs)
+	key := meshDiagLogCacheKey{
+		source:   req.Source,
+		sourceID: req.SourceID,
+		category: req.Category,
+		level:    req.Level,
+		query:    req.Query,
+		sinceTS:  req.SinceTS,
+		limit:    req.Limit,
+		peersSig: strings.Join(peerIDs, ","),
+	}
+
+	if isFreshMeshDiagLog(ctx) {
+		h.meshDiagLogCacheMu.Lock()
+		gen := h.meshDiagLogCacheGen
+		h.meshDiagLogCacheMu.Unlock()
+		res := h.queryMeshPeerDiagLogsLive(ctx, mn, eligible, req)
+		h.meshDiagLogCacheMu.Lock()
+		if h.meshDiagLogCacheGen == gen {
+			if h.meshDiagLogCache == nil {
+				h.meshDiagLogCache = make(map[meshDiagLogCacheKey]*meshDiagLogCacheEntry)
+			}
+			ent := h.meshDiagLogCache[key]
+			if ent == nil {
+				ent = &meshDiagLogCacheEntry{}
+				h.meshDiagLogCache[key] = ent
+			}
+			ent.res = cloneMeshDiagLogFanoutResult(res)
+			ent.updatedAt = time.Now()
+			ent.gen = gen
+		}
+		h.meshDiagLogCacheMu.Unlock()
+		return res
+	}
+
+	for {
+		now := time.Now()
+		h.meshDiagLogCacheMu.Lock()
+		if h.meshDiagLogCache == nil {
+			h.meshDiagLogCache = make(map[meshDiagLogCacheKey]*meshDiagLogCacheEntry)
+		}
+		ent := h.meshDiagLogCache[key]
+		if ent != nil && !ent.updatedAt.IsZero() && now.Sub(ent.updatedAt) < meshDiagLogStaleTTL {
+			hit := cloneMeshDiagLogFanoutResult(ent.res)
+			if now.Sub(ent.updatedAt) >= meshDiagLogFreshTTL && !ent.refreshing {
+				ent.refreshing = true
+				gen := h.meshDiagLogCacheGen
+				h.meshDiagLogCacheMu.Unlock()
+				go func() {
+					refreshed := h.queryMeshPeerDiagLogsLive(context.Background(), mn, eligible, req)
+					h.meshDiagLogCacheMu.Lock()
+					if h.meshDiagLogCacheGen == gen {
+						ent.res = cloneMeshDiagLogFanoutResult(refreshed)
+						ent.updatedAt = time.Now()
+						ent.gen = gen
+					}
+					ent.refreshing = false
+					if ent.waitCh != nil {
+						close(ent.waitCh)
+						ent.waitCh = nil
+					}
+					h.meshDiagLogCacheMu.Unlock()
+				}()
+				return hit
+			}
+			h.meshDiagLogCacheMu.Unlock()
+			return hit
+		}
+		if ent != nil && ent.refreshing {
+			if ent.waitCh == nil {
+				ent.waitCh = make(chan struct{})
+			}
+			waitCh := ent.waitCh
+			h.meshDiagLogCacheMu.Unlock()
+			if ctx == nil {
+				<-waitCh
+				continue
+			}
+			select {
+			case <-waitCh:
+				continue
+			case <-ctx.Done():
+				return MeshDiagLogFanoutResult{PeersQueried: len(eligible), PeerErrors: map[string]string{"context": ctx.Err().Error()}}
+			}
+		}
+		if len(h.meshDiagLogCache) >= meshDiagLogMaxCacheEntries {
+			for k, v := range h.meshDiagLogCache {
+				if !v.refreshing && (v.updatedAt.IsZero() || now.Sub(v.updatedAt) >= meshDiagLogStaleTTL) {
+					delete(h.meshDiagLogCache, k)
+				}
+			}
+			if len(h.meshDiagLogCache) >= meshDiagLogMaxCacheEntries {
+				h.meshDiagLogCache = make(map[meshDiagLogCacheKey]*meshDiagLogCacheEntry)
+			}
+		}
+		if ent == nil {
+			ent = &meshDiagLogCacheEntry{}
+			h.meshDiagLogCache[key] = ent
+		}
+		ent.refreshing = true
+		waitCh := make(chan struct{})
+		ent.waitCh = waitCh
+		gen := h.meshDiagLogCacheGen
+		h.meshDiagLogCacheMu.Unlock()
+
+		res := h.queryMeshPeerDiagLogsLive(ctx, mn, eligible, req)
+		h.meshDiagLogCacheMu.Lock()
+		if h.meshDiagLogCacheGen == gen {
+			ent.res = cloneMeshDiagLogFanoutResult(res)
+			ent.updatedAt = time.Now()
+			ent.gen = gen
+		}
+		ent.refreshing = false
+		if ent.waitCh == waitCh {
+			close(waitCh)
+			ent.waitCh = nil
+		}
+		h.meshDiagLogCacheMu.Unlock()
+		return res
+	}
+}
+
 // ClearMeshPeerDiagLogs fans out a diagnostic log clear request concurrently to
 // all connected non-revoked mesh peers within a bounded 2.5s deadline.
 func (h *Hub) ClearMeshPeerDiagLogs(ctx context.Context) MeshDiagLogClearResult {
+	h.InvalidateMeshDiagLogCache()
 	out := MeshDiagLogClearResult{PeerErrors: map[string]string{}}
 	if h == nil {
 		return out

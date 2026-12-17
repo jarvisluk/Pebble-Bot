@@ -99,13 +99,21 @@ type HTTPServer struct {
 	fastSyncDebounceOverride                                                                           time.Duration
 	fastSyncSentHashMu                                                                                 sync.Mutex
 	fastSyncLastSentHash                                                                               map[string]string
-	settingsTopoCacheMu                                                                                sync.RWMutex
+	settingsTopoCacheMu                                                                                sync.Mutex
 	settingsTopoCachedAt                                                                               time.Time
+	settingsTopoGen                                                                                    uint64
+	settingsTopoRefreshing                                                                             bool
+	settingsTopoWaitCh                                                                                 chan struct{}
 	settingsTopoHarnesses                                                                              []hub.HarnessInfo
 	settingsTopoMeshPeers                                                                              []meshPeerView
 	settingsTopoLocalCap                                                                               execplane.PeerCapability
 	settingsTopoCapsByID                                                                               map[string]execplane.PeerCapability
 	settingsTopoExtraCaps                                                                              []execplane.PeerCapability
+	peerDesktopStateMu                                                                                 sync.Mutex
+	peerDesktopStateCache                                                                              map[string]*peerDesktopStateCacheEntry
+	intranetServicesMu                                                                                 sync.Mutex
+	intranetServicesCache                                                                              map[intranetServicesCacheKey]*intranetServicesCacheEntry
+	intranetServicesGen                                                                                uint64
 	reconnectSyncMu                                                               sync.Mutex
 	reconnectSyncInFlight                                                         map[string]bool
 	liveSyncMu                                          sync.Mutex
@@ -143,6 +151,10 @@ type HTTPServer struct {
 	nodeVideoPending                                    map[string]*nodeVideoRendezvousEntry
 	diagLogsOnce                                        sync.Once
 	fallbackDiagLogs                                    *diaglog.Store
+	diagHostNameOnce                                    sync.Once
+	diagHostName                                        string
+	diagHTTPHandlerOnce                                 sync.Once
+	diagHTTPHandler                                     *diaglog.HTTPHandler
 	meshBridgeMu                                        sync.Mutex
 	meshBridgeClosed                                    bool
 	meshBridge                                          *DesktopMeshBridge

@@ -1139,34 +1139,206 @@ func (s *HTTPServer) handlePeerDesktopThumb(w http.ResponseWriter, r *http.Reque
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"jpegBase64": fr.JPEGBase64, "imageWidth": fr.ImageWidth, "imageHeight": fr.ImageHeight, "logicalX": fr.LogicalX, "logicalY": fr.LogicalY, "logicalWidth": fr.LogicalWidth, "logicalHeight": fr.LogicalHeight, "hash": hash, "powerState": string(pState), "timestamp": fr.Timestamp})
 }
+const (
+	peerDesktopStateFreshTTL = 2 * time.Second
+	peerDesktopStateStaleTTL = 15 * time.Second
+)
+
+type peerDesktopStateSnap struct {
+	status          *desktop.HostStatus
+	meshEnabled     bool
+	meshDisplaySlot uint16
+}
+
+type peerDesktopStateCacheEntry struct {
+	snap       peerDesktopStateSnap
+	updatedAt  time.Time
+	gen        uint64
+	refreshing bool
+	waitCh     chan struct{}
+}
+
+func clonePeerHostStatus(in *desktop.HostStatus) *desktop.HostStatus {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	if len(in.MissingDeps) > 0 {
+		cp.MissingDeps = append([]string(nil), in.MissingDeps...)
+	}
+	return &cp
+}
+
+func (s *HTTPServer) invalidatePeerDesktopStateCache(slot string) {
+	if s == nil {
+		return
+	}
+	slot = strings.TrimSpace(slot)
+	s.peerDesktopStateMu.Lock()
+	defer s.peerDesktopStateMu.Unlock()
+	if s.peerDesktopStateCache == nil {
+		return
+	}
+	if slot == "" {
+		for _, ent := range s.peerDesktopStateCache {
+			ent.gen++
+			ent.updatedAt = time.Time{}
+		}
+		return
+	}
+	if ent := s.peerDesktopStateCache[slot]; ent != nil {
+		ent.gen++
+		ent.updatedAt = time.Time{}
+	}
+}
+
+func (s *HTTPServer) computePeerDesktopState(ctx context.Context, slot string) (peerDesktopStateSnap, error) {
+	eng, err := s.localDeskPool().ForSlot(slot)
+	if err != nil {
+		return peerDesktopStateSnap{}, err
+	}
+	stCtx, stCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	st, err := eng.Status(stCtx)
+	stCancel()
+	if err != nil {
+		return peerDesktopStateSnap{}, err
+	}
+	if hooks := s.v2LocalHooks; hooks != nil && hooks.displayMetrics != nil && st != nil {
+		m := hooks.displayMetrics(ctx, slot)
+		st.LogicalX, st.LogicalY, st.LogicalWidth, st.LogicalHeight = m.LogicalX, m.LogicalY, m.LogicalWidth, m.LogicalHeight
+	}
+	snap := peerDesktopStateSnap{status: clonePeerHostStatus(st)}
+	if bridge := s.DesktopMeshBridge(); bridge != nil {
+		snap.meshEnabled = true
+		snap.meshDisplaySlot = bridge.ResolveOrAssignDisplaySlot(slot)
+	}
+	return snap, nil
+}
+
+func (s *HTTPServer) loadPeerDesktopState(ctx context.Context, slot string, fresh bool) (peerDesktopStateSnap, error) {
+	if fresh {
+		s.invalidatePeerDesktopStateCache(slot)
+		snap, err := s.computePeerDesktopState(ctx, slot)
+		if err != nil {
+			return peerDesktopStateSnap{}, err
+		}
+		s.peerDesktopStateMu.Lock()
+		if s.peerDesktopStateCache == nil {
+			s.peerDesktopStateCache = make(map[string]*peerDesktopStateCacheEntry)
+		}
+		ent := s.peerDesktopStateCache[slot]
+		if ent == nil {
+			ent = &peerDesktopStateCacheEntry{}
+			s.peerDesktopStateCache[slot] = ent
+		}
+		ent.snap = peerDesktopStateSnap{status: clonePeerHostStatus(snap.status), meshEnabled: snap.meshEnabled, meshDisplaySlot: snap.meshDisplaySlot}
+		ent.updatedAt = time.Now()
+		s.peerDesktopStateMu.Unlock()
+		return snap, nil
+	}
+	for {
+		now := time.Now()
+		s.peerDesktopStateMu.Lock()
+		if s.peerDesktopStateCache == nil {
+			s.peerDesktopStateCache = make(map[string]*peerDesktopStateCacheEntry)
+		}
+		ent := s.peerDesktopStateCache[slot]
+		if ent == nil {
+			ent = &peerDesktopStateCacheEntry{}
+			s.peerDesktopStateCache[slot] = ent
+		}
+		if !ent.updatedAt.IsZero() && now.Sub(ent.updatedAt) < peerDesktopStateStaleTTL {
+			hit := peerDesktopStateSnap{
+				status:          clonePeerHostStatus(ent.snap.status),
+				meshEnabled:     ent.snap.meshEnabled,
+				meshDisplaySlot: ent.snap.meshDisplaySlot,
+			}
+			if now.Sub(ent.updatedAt) >= peerDesktopStateFreshTTL && !ent.refreshing {
+				ent.refreshing = true
+				gen := ent.gen
+				s.peerDesktopStateMu.Unlock()
+				go func() {
+					bgCtx, bgCancel := context.WithTimeout(s.serverBaseContext(), 6*time.Second)
+					defer bgCancel()
+					refreshed, err := s.computePeerDesktopState(bgCtx, slot)
+					s.peerDesktopStateMu.Lock()
+					if err == nil && ent.gen == gen {
+						ent.snap = peerDesktopStateSnap{
+							status:          clonePeerHostStatus(refreshed.status),
+							meshEnabled:     refreshed.meshEnabled,
+							meshDisplaySlot: refreshed.meshDisplaySlot,
+						}
+						ent.updatedAt = time.Now()
+					}
+					ent.refreshing = false
+					if ent.waitCh != nil {
+						close(ent.waitCh)
+						ent.waitCh = nil
+					}
+					s.peerDesktopStateMu.Unlock()
+				}()
+				return hit, nil
+			}
+			s.peerDesktopStateMu.Unlock()
+			return hit, nil
+		}
+		if ent.refreshing {
+			if ent.waitCh == nil {
+				ent.waitCh = make(chan struct{})
+			}
+			waitCh := ent.waitCh
+			s.peerDesktopStateMu.Unlock()
+			select {
+			case <-waitCh:
+				continue
+			case <-ctx.Done():
+				return peerDesktopStateSnap{}, ctx.Err()
+			}
+		}
+		ent.refreshing = true
+		waitCh := make(chan struct{})
+		ent.waitCh = waitCh
+		gen := ent.gen
+		s.peerDesktopStateMu.Unlock()
+
+		snap, err := s.computePeerDesktopState(ctx, slot)
+		s.peerDesktopStateMu.Lock()
+		if err == nil && ent.gen == gen {
+			ent.snap = peerDesktopStateSnap{
+				status:          clonePeerHostStatus(snap.status),
+				meshEnabled:     snap.meshEnabled,
+				meshDisplaySlot: snap.meshDisplaySlot,
+			}
+			ent.updatedAt = time.Now()
+		}
+		ent.refreshing = false
+		if ent.waitCh == waitCh {
+			close(waitCh)
+			ent.waitCh = nil
+		}
+		s.peerDesktopStateMu.Unlock()
+		return snap, err
+	}
+}
+
 func (s *HTTPServer) handlePeerDesktopState(w http.ResponseWriter, r *http.Request) {
 	if !s.peerDesktopViewAllowed() {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "peer screen viewing is disabled on this host", "code": "peer_view_disabled"})
 		return
 	}
 	slot := strings.TrimSpace(r.URL.Query().Get("slot"))
+	fresh := r.URL.Query().Get("fresh") == "1"
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 	defer cancel()
-	eng, err := s.localDeskPool().ForSlot(slot)
+	snap, err := s.loadPeerDesktopState(ctx, slot, fresh)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	stCtx, stCancel := context.WithTimeout(ctx, 500*time.Millisecond)
-	st, err := eng.Status(stCtx)
-	stCancel()
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
-		return
-	}
-	if hooks := s.v2LocalHooks; hooks != nil && hooks.displayMetrics != nil && st != nil {
-		m := hooks.displayMetrics(ctx, slot)
-		st.LogicalX, st.LogicalY, st.LogicalWidth, st.LogicalHeight = m.LogicalX, m.LogicalY, m.LogicalWidth, m.LogicalHeight
-	}
-	respPayload := map[string]any{"status": st, "allowPeerView": s.peerDesktopViewAllowed(), "allowPeerControl": s.peerDesktopControlAllowed()}
-	if bridge := s.DesktopMeshBridge(); bridge != nil {
+	respPayload := map[string]any{"status": snap.status, "allowPeerView": s.peerDesktopViewAllowed(), "allowPeerControl": s.peerDesktopControlAllowed()}
+	if snap.meshEnabled {
 		respPayload["meshEnabled"] = true
-		respPayload["meshDisplaySlot"] = bridge.ResolveOrAssignDisplaySlot(slot)
+		respPayload["meshDisplaySlot"] = snap.meshDisplaySlot
 	}
 	writeJSON(w, http.StatusOK, respPayload)
 }
@@ -1242,6 +1414,7 @@ func (s *HTTPServer) handlePeerDesktopFocus(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	s.invalidatePeerDesktopStateCache(body.Slot)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 func (s *HTTPServer) handlePeerDesktopInput(w http.ResponseWriter, r *http.Request) {

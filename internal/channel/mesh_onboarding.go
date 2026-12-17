@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"reflect"
 	"rsc.io/qr"
 	"runtime"
 	"sort"
@@ -118,7 +119,11 @@ type lanJoinRequestView struct {
 	CreatedAt    string `json:"createdAt"`
 	ExpiresAt    string `json:"expiresAt"`
 }
-const localMeshAddrsCacheTTL = 5 * time.Second
+const (
+	localMeshAddrsCacheTTL = 5 * time.Second
+	lanPeersFreshTTL       = 10 * time.Second
+	lanPeersStaleTTL       = 60 * time.Second
+)
 
 type meshOnboardingState struct {
 	mu               sync.Mutex
@@ -128,6 +133,15 @@ type meshOnboardingState struct {
 	lanAdv           *mesh.LANDiscoveryAdvertiser
 	lanAdvClosed     bool
 	browseFn         func(ctx context.Context, timeout time.Duration, excludePeerID string) ([]mesh.LANDiscoveredPeer, error)
+	lanPeersMu       sync.Mutex
+	lanPeersGen      uint64
+	lanPeersExclude  string
+	lanPeersBrowseID uintptr
+	lanPeersAt       time.Time
+	lanPeersVal      []mesh.LANDiscoveredPeer
+	lanGroupsVal     []mesh.LANMeshGroup
+	lanPeersRefresh  bool
+	lanPeersWaitCh   chan struct{}
 	addrsCacheMu     sync.Mutex
 	addrsCachePeerID string
 	addrsCachePort   int
@@ -827,6 +841,30 @@ func (s *HTTPServer) handleMeshInviteQR(w http.ResponseWriter, r *http.Request) 
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(code.PNG())
 }
+func (s *HTTPServer) invalidateLANPeersCache() {
+	if s == nil {
+		return
+	}
+	s.meshOnboard.lanPeersMu.Lock()
+	s.meshOnboard.lanPeersGen++
+	s.meshOnboard.lanPeersAt = time.Time{}
+	s.meshOnboard.lanPeersMu.Unlock()
+}
+
+func cloneLANPeers(in []mesh.LANDiscoveredPeer) []mesh.LANDiscoveredPeer {
+	if len(in) == 0 {
+		return []mesh.LANDiscoveredPeer{}
+	}
+	out := make([]mesh.LANDiscoveredPeer, len(in))
+	for i := range in {
+		out[i] = in[i]
+		if len(in[i].Addrs) > 0 {
+			out[i].Addrs = append([]string(nil), in[i].Addrs...)
+		}
+	}
+	return out
+}
+
 func (s *HTTPServer) handleMeshLANPeers(w http.ResponseWriter, r *http.Request) {
 	timeout := 1500 * time.Millisecond
 	if raw := strings.TrimSpace(r.URL.Query().Get("timeoutMs")); raw != "" {
@@ -834,6 +872,7 @@ func (s *HTTPServer) handleMeshLANPeers(w http.ResponseWriter, r *http.Request) 
 			timeout = time.Duration(ms) * time.Millisecond
 		}
 	}
+	fresh := r.URL.Query().Get("fresh") == "1"
 	excludePeer := ""
 	if s.hub != nil {
 		if mn := s.hub.MeshNode(); mn != nil {
@@ -846,13 +885,133 @@ func (s *HTTPServer) handleMeshLANPeers(w http.ResponseWriter, r *http.Request) 
 	if browse == nil {
 		browse = mesh.BrowseLANPeers
 	}
-	peers, err := browse(r.Context(), timeout, excludePeer)
-	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"peers": []mesh.LANDiscoveredPeer{}, "groups": []mesh.LANMeshGroup{}, "error": err.Error()})
+	browseID := reflect.ValueOf(browse).Pointer()
+
+	if fresh {
+		s.invalidateLANPeersCache()
+		peers, err := browse(r.Context(), timeout, excludePeer)
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"peers": []mesh.LANDiscoveredPeer{}, "groups": []mesh.LANMeshGroup{}, "error": err.Error()})
+			return
+		}
+		peers = mesh.FilterOutLocalPeers(peers)
+		groups := mesh.GroupLANPeersByMesh(peers)
+		s.meshOnboard.lanPeersMu.Lock()
+		s.meshOnboard.lanPeersExclude = excludePeer
+		s.meshOnboard.lanPeersBrowseID = browseID
+		s.meshOnboard.lanPeersVal = cloneLANPeers(peers)
+		s.meshOnboard.lanGroupsVal = groups
+		s.meshOnboard.lanPeersAt = time.Now()
+		s.meshOnboard.lanPeersMu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"peers": peers, "groups": groups})
 		return
 	}
-	peers = mesh.FilterOutLocalPeers(peers)
-	writeJSON(w, http.StatusOK, map[string]any{"peers": peers, "groups": mesh.GroupLANPeersByMesh(peers)})
+
+	for {
+		now := time.Now()
+		s.meshOnboard.lanPeersMu.Lock()
+		cacheMatches := !s.meshOnboard.lanPeersAt.IsZero() &&
+			s.meshOnboard.lanPeersExclude == excludePeer &&
+			s.meshOnboard.lanPeersBrowseID == browseID &&
+			now.Sub(s.meshOnboard.lanPeersAt) < lanPeersStaleTTL
+		if cacheMatches {
+			peers := cloneLANPeers(s.meshOnboard.lanPeersVal)
+			groups := s.meshOnboard.lanGroupsVal
+			if now.Sub(s.meshOnboard.lanPeersAt) >= lanPeersFreshTTL && !s.meshOnboard.lanPeersRefresh {
+				s.meshOnboard.lanPeersRefresh = true
+				gen := s.meshOnboard.lanPeersGen
+				s.meshOnboard.lanPeersMu.Unlock()
+				go func() {
+					bgCtx, bgCancel := context.WithTimeout(s.serverBaseContext(), timeout+500*time.Millisecond)
+					defer bgCancel()
+					freshPeers, err := browse(bgCtx, timeout, excludePeer)
+					if err == nil {
+						freshPeers = mesh.FilterOutLocalPeers(freshPeers)
+						freshGroups := mesh.GroupLANPeersByMesh(freshPeers)
+						s.meshOnboard.lanPeersMu.Lock()
+						if s.meshOnboard.lanPeersGen == gen {
+							s.meshOnboard.lanPeersExclude = excludePeer
+							s.meshOnboard.lanPeersBrowseID = browseID
+							s.meshOnboard.lanPeersVal = cloneLANPeers(freshPeers)
+							s.meshOnboard.lanGroupsVal = freshGroups
+							s.meshOnboard.lanPeersAt = time.Now()
+						}
+						s.meshOnboard.lanPeersRefresh = false
+						if s.meshOnboard.lanPeersWaitCh != nil {
+							close(s.meshOnboard.lanPeersWaitCh)
+							s.meshOnboard.lanPeersWaitCh = nil
+						}
+						s.meshOnboard.lanPeersMu.Unlock()
+						return
+					}
+					s.meshOnboard.lanPeersMu.Lock()
+					s.meshOnboard.lanPeersRefresh = false
+					if s.meshOnboard.lanPeersWaitCh != nil {
+						close(s.meshOnboard.lanPeersWaitCh)
+						s.meshOnboard.lanPeersWaitCh = nil
+					}
+					s.meshOnboard.lanPeersMu.Unlock()
+				}()
+				writeJSON(w, http.StatusOK, map[string]any{"peers": peers, "groups": groups})
+				return
+			}
+			s.meshOnboard.lanPeersMu.Unlock()
+			writeJSON(w, http.StatusOK, map[string]any{"peers": peers, "groups": groups})
+			return
+		}
+		if s.meshOnboard.lanPeersRefresh && s.meshOnboard.lanPeersExclude == excludePeer && s.meshOnboard.lanPeersBrowseID == browseID {
+			if s.meshOnboard.lanPeersWaitCh == nil {
+				s.meshOnboard.lanPeersWaitCh = make(chan struct{})
+			}
+			waitCh := s.meshOnboard.lanPeersWaitCh
+			s.meshOnboard.lanPeersMu.Unlock()
+			select {
+			case <-waitCh:
+				continue
+			case <-r.Context().Done():
+				writeJSON(w, http.StatusOK, map[string]any{"peers": []mesh.LANDiscoveredPeer{}, "groups": []mesh.LANMeshGroup{}, "error": r.Context().Err().Error()})
+				return
+			}
+		}
+		s.meshOnboard.lanPeersRefresh = true
+		waitCh := make(chan struct{})
+		s.meshOnboard.lanPeersWaitCh = waitCh
+		s.meshOnboard.lanPeersExclude = excludePeer
+		s.meshOnboard.lanPeersBrowseID = browseID
+		gen := s.meshOnboard.lanPeersGen
+		s.meshOnboard.lanPeersMu.Unlock()
+
+		peers, err := browse(r.Context(), timeout, excludePeer)
+		if err != nil {
+			s.meshOnboard.lanPeersMu.Lock()
+			s.meshOnboard.lanPeersRefresh = false
+			if s.meshOnboard.lanPeersWaitCh == waitCh {
+				close(waitCh)
+				s.meshOnboard.lanPeersWaitCh = nil
+			}
+			s.meshOnboard.lanPeersMu.Unlock()
+			writeJSON(w, http.StatusOK, map[string]any{"peers": []mesh.LANDiscoveredPeer{}, "groups": []mesh.LANMeshGroup{}, "error": err.Error()})
+			return
+		}
+		peers = mesh.FilterOutLocalPeers(peers)
+		groups := mesh.GroupLANPeersByMesh(peers)
+		s.meshOnboard.lanPeersMu.Lock()
+		if s.meshOnboard.lanPeersGen == gen {
+			s.meshOnboard.lanPeersExclude = excludePeer
+			s.meshOnboard.lanPeersBrowseID = browseID
+			s.meshOnboard.lanPeersVal = cloneLANPeers(peers)
+			s.meshOnboard.lanGroupsVal = groups
+			s.meshOnboard.lanPeersAt = time.Now()
+		}
+		s.meshOnboard.lanPeersRefresh = false
+		if s.meshOnboard.lanPeersWaitCh == waitCh {
+			close(waitCh)
+			s.meshOnboard.lanPeersWaitCh = nil
+		}
+		s.meshOnboard.lanPeersMu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"peers": peers, "groups": groups})
+		return
+	}
 }
 func (s *HTTPServer) handleMeshJoinRequestCreate(w http.ResponseWriter, r *http.Request) {
 	srcKeys, ok := isLANJoinRequestSource(r)

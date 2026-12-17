@@ -338,10 +338,153 @@ func (s *HTTPServer) collectAllIntranetServices(ctx context.Context, force bool,
 	zzSet(items == nil, &items, []IntranetServiceItem{})
 	return items
 }
+const (
+	intranetServicesFreshTTL       = 10 * time.Second
+	intranetServicesStaleTTL       = 60 * time.Second
+	intranetServicesRefreshTimeout = 3 * time.Second
+)
+
+type intranetServicesCacheKey struct {
+	callerViaTunnel bool
+	allowPeerAccess bool
+}
+
+type intranetServicesCacheEntry struct {
+	items      []IntranetServiceItem
+	updatedAt  time.Time
+	gen        uint64
+	refreshing bool
+	waitCh     chan struct{}
+}
+
+func cloneIntranetServiceItems(in []IntranetServiceItem) []IntranetServiceItem {
+	if len(in) == 0 {
+		return []IntranetServiceItem{}
+	}
+	out := make([]IntranetServiceItem, len(in))
+	copy(out, in)
+	return out
+}
+
+func (s *HTTPServer) invalidateIntranetServicesCache() {
+	if s == nil {
+		return
+	}
+	s.intranetServicesMu.Lock()
+	s.intranetServicesGen++
+	for _, ent := range s.intranetServicesCache {
+		ent.updatedAt = time.Time{}
+	}
+	s.intranetServicesMu.Unlock()
+}
+
+func (s *HTTPServer) collectAllIntranetServicesCached(ctx context.Context, force bool, callerViaTunnel bool) []IntranetServiceItem {
+	key := intranetServicesCacheKey{
+		callerViaTunnel: callerViaTunnel,
+		allowPeerAccess: s.peerIntranetAllowed(),
+	}
+	if force {
+		s.invalidateIntranetServicesCache()
+		s.intranetServicesMu.Lock()
+		gen := s.intranetServicesGen
+		s.intranetServicesMu.Unlock()
+		items := s.collectAllIntranetServices(ctx, true, callerViaTunnel)
+		s.intranetServicesMu.Lock()
+		if s.intranetServicesGen == gen {
+			if s.intranetServicesCache == nil {
+				s.intranetServicesCache = make(map[intranetServicesCacheKey]*intranetServicesCacheEntry)
+			}
+			ent := s.intranetServicesCache[key]
+			if ent == nil {
+				ent = &intranetServicesCacheEntry{}
+				s.intranetServicesCache[key] = ent
+			}
+			ent.items = cloneIntranetServiceItems(items)
+			ent.updatedAt = time.Now()
+			ent.gen = gen
+		}
+		s.intranetServicesMu.Unlock()
+		return items
+	}
+	for {
+		now := time.Now()
+		s.intranetServicesMu.Lock()
+		if s.intranetServicesCache == nil {
+			s.intranetServicesCache = make(map[intranetServicesCacheKey]*intranetServicesCacheEntry)
+		}
+		ent := s.intranetServicesCache[key]
+		if ent == nil {
+			ent = &intranetServicesCacheEntry{}
+			s.intranetServicesCache[key] = ent
+		}
+		if !ent.updatedAt.IsZero() && now.Sub(ent.updatedAt) < intranetServicesStaleTTL {
+			hit := cloneIntranetServiceItems(ent.items)
+			if now.Sub(ent.updatedAt) >= intranetServicesFreshTTL && !ent.refreshing {
+				ent.refreshing = true
+				gen := s.intranetServicesGen
+				s.intranetServicesMu.Unlock()
+				go func() {
+					bgCtx, bgCancel := context.WithTimeout(s.serverBaseContext(), intranetServicesRefreshTimeout)
+					defer bgCancel()
+					fresh := s.collectAllIntranetServices(bgCtx, false, callerViaTunnel)
+					s.intranetServicesMu.Lock()
+					if s.intranetServicesGen == gen {
+						ent.items = cloneIntranetServiceItems(fresh)
+						ent.updatedAt = time.Now()
+						ent.gen = gen
+					}
+					ent.refreshing = false
+					if ent.waitCh != nil {
+						close(ent.waitCh)
+						ent.waitCh = nil
+					}
+					s.intranetServicesMu.Unlock()
+				}()
+				return hit
+			}
+			s.intranetServicesMu.Unlock()
+			return hit
+		}
+		if ent.refreshing {
+			if ent.waitCh == nil {
+				ent.waitCh = make(chan struct{})
+			}
+			waitCh := ent.waitCh
+			s.intranetServicesMu.Unlock()
+			select {
+			case <-waitCh:
+				continue
+			case <-ctx.Done():
+				return []IntranetServiceItem{}
+			}
+		}
+		ent.refreshing = true
+		waitCh := make(chan struct{})
+		ent.waitCh = waitCh
+		gen := s.intranetServicesGen
+		s.intranetServicesMu.Unlock()
+
+		items := s.collectAllIntranetServices(ctx, false, callerViaTunnel)
+		s.intranetServicesMu.Lock()
+		if s.intranetServicesGen == gen {
+			ent.items = cloneIntranetServiceItems(items)
+			ent.updatedAt = time.Now()
+			ent.gen = gen
+		}
+		ent.refreshing = false
+		if ent.waitCh == waitCh {
+			close(waitCh)
+			ent.waitCh = nil
+		}
+		s.intranetServicesMu.Unlock()
+		return items
+	}
+}
+
 func (s *HTTPServer) handleIntranetServices(w http.ResponseWriter, r *http.Request) {
 	s.initIntranet()
-	force := r.URL.Query().Get("force") == "1"
-	svcs, forwards := s.collectAllIntranetServices(r.Context(), force, tunnel.ViaTunnel(r)), s.intranetForwards.Snapshot(s.resolveIntranetDeviceName)
+	force := r.URL.Query().Get("force") == "1" || r.URL.Query().Get("fresh") == "1"
+	svcs, forwards := s.collectAllIntranetServicesCached(r.Context(), force, tunnel.ViaTunnel(r)), s.intranetForwards.Snapshot(s.resolveIntranetDeviceName)
 	if forwards == nil {
 		forwards = []intranet.ForwardView{}
 	}
@@ -584,6 +727,7 @@ func (s *HTTPServer) handleUpsertIntranetForward(w http.ResponseWriter, r *http.
 	}
 	s.intranetForwards.SyncRules(allRules)
 	s.intranetScanner.Invalidate()
+	s.invalidateIntranetServicesCache()
 	items := s.intranetForwards.Snapshot(s.resolveIntranetDeviceName)
 	var activeView *intranet.ForwardView
 	for i := range items {
@@ -616,6 +760,7 @@ func (s *HTTPServer) handleDeleteIntranetForward(w http.ResponseWriter, r *http.
 	}
 	s.intranetForwards.SyncRules(remaining)
 	s.intranetScanner.Invalidate()
+	s.invalidateIntranetServicesCache()
 	items := s.intranetForwards.Snapshot(s.resolveIntranetDeviceName)
 	if items == nil {
 		items = []intranet.ForwardView{}
@@ -646,6 +791,7 @@ func (s *HTTPServer) handleSetIntranetHiddenPort(w http.ResponseWriter, r *http.
 		return
 	}
 	s.intranetScanner.Invalidate()
+	s.invalidateIntranetServicesCache()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "hiddenPorts": snap.HiddenPorts})
 }
 func writeIntranetErr(w http.ResponseWriter, err error) {

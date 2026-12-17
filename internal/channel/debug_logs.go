@@ -29,72 +29,79 @@ func (s *HTTPServer) logDiag(level, category, msg string, fields map[string]stri
 		return
 	}
 	lvl, hostID := diaglog.NormalizeLevel(level), s.selfHostID()
-	hostName := hostID
-	if hn, err := os.Hostname(); err == nil && strings.TrimSpace(hn) != "" {
-		hostName = strings.TrimSpace(hn)
-	}
+	hostName := s.localDiagHostName()
 	st.Append(diaglog.Entry{Level: lvl, Source: "hub", SourceID: hostID, SourceName: hostName, Category: category, Message: msg, Fields: fields})
 	zzIf(lvl == "warn" || lvl == "error", func() { log.Printf("[diag/%s][%s] %s %v", category, lvl, msg, fields) })
 }
 
 func (s *HTTPServer) localDiagHostName() string {
-	hostID := s.selfHostID()
-	if hn, err := os.Hostname(); err == nil && strings.TrimSpace(hn) != "" {
-		return strings.TrimSpace(hn)
+	s.diagHostNameOnce.Do(func() {
+		if hn, err := os.Hostname(); err == nil && strings.TrimSpace(hn) != "" {
+			s.diagHostName = strings.TrimSpace(hn)
+		}
+	})
+	if s.diagHostName != "" {
+		return s.diagHostName
 	}
-	return hostID
+	return s.selfHostID()
 }
 
 func (s *HTTPServer) diagLogHTTPHandler() *diaglog.HTTPHandler {
-	return diaglog.NewHTTPHandler(diaglog.HTTPHandlerConfig{
-		Store: s.diagLogs,
-		Mesh: &diaglog.MeshHooks{
-			LocalHostName: s.localDiagHostName,
-			QueryMesh: func(ctx context.Context, req diaglog.MeshQueryRequest) diaglog.MeshQueryResult {
-				if s.hub == nil {
-					return diaglog.MeshQueryResult{}
-				}
-				fanout := s.hub.QueryMeshPeerDiagLogs(ctx, hub.MeshDiagLogRequest{
-					Source:   req.Source,
-					SourceID: req.SourceID,
-					Category: req.Category,
-					Level:    req.Level,
-					Query:    req.Query,
-					SinceTS:  req.SinceTS,
-					Limit:    req.Limit,
-				})
-				out := diaglog.MeshQueryResult{
-					PeersQueried: fanout.PeersQueried,
-					PeerErrors:   fanout.PeerErrors,
-					Responses:    make([]*diaglog.MeshQueryResponse, 0, len(fanout.Responses)),
-				}
-				for _, pr := range fanout.Responses {
-					if pr == nil {
-						continue
+	s.diagHTTPHandlerOnce.Do(func() {
+		s.diagHTTPHandler = diaglog.NewHTTPHandler(diaglog.HTTPHandlerConfig{
+			Store: s.diagLogs,
+			Mesh: &diaglog.MeshHooks{
+				LocalHostName: s.localDiagHostName,
+				QueryMesh: func(ctx context.Context, req diaglog.MeshQueryRequest) diaglog.MeshQueryResult {
+					if s.hub == nil {
+						return diaglog.MeshQueryResult{}
 					}
-					out.Responses = append(out.Responses, &diaglog.MeshQueryResponse{
-						Entries: pr.Entries,
-						Sources: pr.Sources,
-						Total:   pr.Total,
+					fanout := s.hub.QueryMeshPeerDiagLogs(ctx, hub.MeshDiagLogRequest{
+						Source:   req.Source,
+						SourceID: req.SourceID,
+						Category: req.Category,
+						Level:    req.Level,
+						Query:    req.Query,
+						SinceTS:  req.SinceTS,
+						Limit:    req.Limit,
 					})
-				}
-				return out
+					out := diaglog.MeshQueryResult{
+						PeersQueried: fanout.PeersQueried,
+						PeerErrors:   fanout.PeerErrors,
+						Responses:    make([]*diaglog.MeshQueryResponse, 0, len(fanout.Responses)),
+					}
+					for _, pr := range fanout.Responses {
+						if pr == nil {
+							continue
+						}
+						out.Responses = append(out.Responses, &diaglog.MeshQueryResponse{
+							Entries: pr.Entries,
+							Sources: pr.Sources,
+							Total:   pr.Total,
+						})
+					}
+					return out
+				},
+				ClearMesh: func(ctx context.Context) diaglog.MeshClearResult {
+					if s.hub == nil {
+						return diaglog.MeshClearResult{}
+					}
+					res := s.hub.ClearMeshPeerDiagLogs(ctx)
+					return diaglog.MeshClearResult{
+						PeersCleared: res.PeersCleared,
+						PeerErrors:   res.PeerErrors,
+					}
+				},
 			},
-			ClearMesh: func(ctx context.Context) diaglog.MeshClearResult {
-				if s.hub == nil {
-					return diaglog.MeshClearResult{}
-				}
-				res := s.hub.ClearMeshPeerDiagLogs(ctx)
-				return diaglog.MeshClearResult{
-					PeersCleared: res.PeersCleared,
-					PeerErrors:   res.PeerErrors,
-				}
-			},
-		},
+		})
 	})
+	return s.diagHTTPHandler
 }
 
 func (s *HTTPServer) handleDebugLogsGet(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get("fresh") == "1" {
+		r = r.WithContext(hub.WithFreshMeshDiagLog(r.Context()))
+	}
 	s.diagLogHTTPHandler().HandleGet(w, r)
 }
 

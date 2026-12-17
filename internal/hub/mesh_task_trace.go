@@ -192,8 +192,102 @@ func CallMeshTaskTrace(ctx context.Context, n *mesh.Node, peer mesh.PeerID, req 
 	return &resp, nil
 }
 
-// fetchRemoteMeshTaskTrace queries connected non-revoked mesh peers on demand
-// when a task (e.g. a routine run executed on another node) is missing locally.
+const (
+	meshTaskTracePositiveTerminalTTL = 30 * time.Second
+	meshTaskTracePositiveActiveTTL   = 3 * time.Second
+	meshTaskTraceNegativeTTL         = 5 * time.Second
+	meshTaskTraceMaxCacheEntries     = 512
+)
+
+type meshTaskTraceCacheKey struct {
+	taskID        string
+	includeEvents bool
+	afterSeq      int64
+	limit         int
+	excludeChunks bool
+}
+
+type meshTaskTraceCacheEntry struct {
+	resp       *MeshTaskTraceResponse
+	found      bool
+	expiresAt  time.Time
+	refreshing bool
+	waitCh     chan struct{}
+}
+
+func cloneMeshTaskTraceResponse(in *MeshTaskTraceResponse) *MeshTaskTraceResponse {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	if in.Task != nil {
+		t := *in.Task
+		if len(in.Task.DependsOn) > 0 {
+			t.DependsOn = append([]string(nil), in.Task.DependsOn...)
+		}
+		if len(in.Task.Tools) > 0 {
+			t.Tools = append([]string(nil), in.Task.Tools...)
+		}
+		if in.Task.Placement != nil {
+			p := *in.Task.Placement
+			t.Placement = &p
+		}
+		cp.Task = &t
+	}
+	if len(in.Events) > 0 {
+		cp.Events = append([]state.BotTaskEvent(nil), in.Events...)
+	}
+	return &cp
+}
+
+func (h *Hub) queryRemoteMeshTaskTraceParallel(ctx context.Context, mn *mesh.Node, eligible []mesh.PeerID, req MeshTaskTraceRequest) (*MeshTaskTraceResponse, bool) {
+	callCtx, cancel := context.WithTimeout(ctx, meshTaskTraceRPCTimeout)
+	defer cancel()
+	if len(eligible) == 1 {
+		resp, err := CallMeshTaskTrace(callCtx, mn, eligible[0], req)
+		if err != nil || resp == nil || !resp.Found {
+			return nil, false
+		}
+		return resp, true
+	}
+	resCh := make(chan *MeshTaskTraceResponse, 1)
+	var wg sync.WaitGroup
+	for _, pid := range eligible {
+		wg.Add(1)
+		go func(peer mesh.PeerID) {
+			defer wg.Done()
+			resp, err := CallMeshTaskTrace(callCtx, mn, peer, req)
+			if err != nil || resp == nil || !resp.Found {
+				return
+			}
+			select {
+			case resCh <- resp:
+				cancel()
+			default:
+			}
+		}(pid)
+	}
+	doneCh := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(doneCh)
+	}()
+	select {
+	case resp := <-resCh:
+		return resp, true
+	case <-doneCh:
+		select {
+		case resp := <-resCh:
+			return resp, true
+		default:
+			return nil, false
+		}
+	}
+}
+
+// fetchRemoteMeshTaskTrace queries connected non-revoked mesh peers in parallel
+// with singleflight coalescing and bounded TTL caching when a task (e.g. a
+// routine run executed on another node) is missing locally.
 func (h *Hub) fetchRemoteMeshTaskTrace(ctx context.Context, req MeshTaskTraceRequest) (*MeshTaskTraceResponse, bool) {
 	if h == nil || strings.TrimSpace(req.TaskID) == "" {
 		return nil, false
@@ -206,17 +300,79 @@ func (h *Hub) fetchRemoteMeshTaskTrace(ctx context.Context, req MeshTaskTraceReq
 	if len(peers) == 0 {
 		return nil, false
 	}
-	callCtx, cancel := context.WithTimeout(ctx, meshTaskTraceRPCTimeout)
-	defer cancel()
+	eligible := make([]mesh.PeerID, 0, len(peers))
 	for _, pid := range peers {
 		if pid.IsZero() || pid == selfID || h.isMeshPeerRevoked(pid) {
 			continue
 		}
-		resp, err := CallMeshTaskTrace(callCtx, mn, pid, req)
-		if err != nil || resp == nil || !resp.Found {
-			continue
-		}
-		return resp, true
+		eligible = append(eligible, pid)
 	}
-	return nil, false
+	if len(eligible) == 0 {
+		return nil, false
+	}
+	key := meshTaskTraceCacheKey{
+		taskID:        strings.TrimSpace(req.TaskID),
+		includeEvents: req.IncludeEvents,
+		afterSeq:      req.AfterSeq,
+		limit:         req.Limit,
+		excludeChunks: req.ExcludeChunks,
+	}
+	for {
+		now := time.Now()
+		h.meshTaskTraceCacheMu.Lock()
+		if h.meshTaskTraceCache == nil {
+			h.meshTaskTraceCache = make(map[meshTaskTraceCacheKey]*meshTaskTraceCacheEntry)
+		}
+		ent := h.meshTaskTraceCache[key]
+		if ent != nil && !ent.expiresAt.IsZero() && now.Before(ent.expiresAt) {
+			found := ent.found
+			resp := cloneMeshTaskTraceResponse(ent.resp)
+			h.meshTaskTraceCacheMu.Unlock()
+			return resp, found
+		}
+		if ent != nil && ent.refreshing {
+			waitCh := ent.waitCh
+			h.meshTaskTraceCacheMu.Unlock()
+			select {
+			case <-waitCh:
+				continue
+			case <-ctx.Done():
+				return nil, false
+			}
+		}
+		if len(h.meshTaskTraceCache) >= meshTaskTraceMaxCacheEntries {
+			for k, v := range h.meshTaskTraceCache {
+				if !v.refreshing && (v.expiresAt.IsZero() || now.After(v.expiresAt)) {
+					delete(h.meshTaskTraceCache, k)
+				}
+			}
+			if len(h.meshTaskTraceCache) >= meshTaskTraceMaxCacheEntries {
+				h.meshTaskTraceCache = make(map[meshTaskTraceCacheKey]*meshTaskTraceCacheEntry)
+			}
+		}
+		ent = &meshTaskTraceCacheEntry{
+			refreshing: true,
+			waitCh:     make(chan struct{}),
+		}
+		h.meshTaskTraceCache[key] = ent
+		waitCh := ent.waitCh
+		h.meshTaskTraceCacheMu.Unlock()
+
+		resp, found := h.queryRemoteMeshTaskTraceParallel(ctx, mn, eligible, req)
+		ttl := meshTaskTraceNegativeTTL
+		if found {
+			ttl = meshTaskTracePositiveActiveTTL
+			if resp != nil && resp.Task != nil && state.IsTaskTerminalStatus(resp.Task.Status) {
+				ttl = meshTaskTracePositiveTerminalTTL
+			}
+		}
+		h.meshTaskTraceCacheMu.Lock()
+		ent.resp = cloneMeshTaskTraceResponse(resp)
+		ent.found = found
+		ent.expiresAt = time.Now().Add(ttl)
+		ent.refreshing = false
+		close(waitCh)
+		h.meshTaskTraceCacheMu.Unlock()
+		return resp, found
+	}
 }
