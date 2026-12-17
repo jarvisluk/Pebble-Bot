@@ -16,63 +16,128 @@ type TargetSpec struct {
 	LegacyAlias                 bool
 }
 
+func hasPrefixASCIIFold(s, lowerPrefix string) bool {
+	if len(s) < len(lowerPrefix) {
+		return false
+	}
+	for i := 0; i < len(lowerPrefix); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lowerPrefix[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func indexVirtualTagASCIIFold(s string) int {
+	const needle = ":virtual:"
+	n := len(s)
+	if n < len(needle) {
+		return -1
+	}
+	pos := 0
+	for pos <= n-len(needle) {
+		rel := strings.IndexByte(s[pos:], ':')
+		if rel < 0 {
+			return -1
+		}
+		idx := pos + rel
+		if idx+len(needle) > n {
+			return -1
+		}
+		if hasPrefixASCIIFold(s[idx:], needle) {
+			return idx
+		}
+		pos = idx + 1
+	}
+	return -1
+}
+
 func ParseTarget(raw string) TargetSpec {
 	t := strings.TrimSpace(raw)
-	if t == "" || strings.EqualFold(t, "local") {
+	if t == "" || t == "local" || strings.EqualFold(t, "local") {
 		return TargetSpec{Raw: "local", Kind: TargetKindLocal, LegacyAlias: true}
 	}
-	lower := strings.ToLower(t)
-	if strings.HasPrefix(lower, "local:virtual:") {
+	if hasPrefixASCIIFold(t, "local:virtual:") {
 		slot := strings.TrimSpace(t[len("local:virtual:"):])
 		if slot == "" {
 			return TargetSpec{Raw: "local", Kind: TargetKindLocal, LegacyAlias: true}
 		}
 		return TargetSpec{Raw: "virtual:" + slot, Kind: TargetKindLocal, VirtualSlot: slot, LegacyAlias: true}
 	}
-	if strings.HasPrefix(lower, "virtual:") {
-		slot := strings.TrimSpace(t[len("virtual:"):])
+	if hasPrefixASCIIFold(t, "virtual:") {
+		rawSlot := t[len("virtual:"):]
+		slot := strings.TrimSpace(rawSlot)
 		if slot == "" {
 			return TargetSpec{Raw: "local", Kind: TargetKindLocal, LegacyAlias: true}
 		}
-		return TargetSpec{Raw: "virtual:" + slot, Kind: TargetKindLocal, VirtualSlot: slot, LegacyAlias: true}
+		canonical := t
+		if !strings.HasPrefix(t, "virtual:") || len(slot) != len(rawSlot) {
+			canonical = "virtual:" + slot
+		}
+		return TargetSpec{Raw: canonical, Kind: TargetKindLocal, VirtualSlot: slot, LegacyAlias: true}
 	}
-	if strings.HasPrefix(lower, "host:") || strings.HasPrefix(lower, "peer:") {
-		isPeerAlias := strings.HasPrefix(lower, "peer:")
-		rest := strings.TrimSpace(t[len("host:"):])
+	if hasPrefixASCIIFold(t, "host:") || hasPrefixASCIIFold(t, "peer:") {
+		isPeerAlias := hasPrefixASCIIFold(t, "peer:")
+		rawRest := t[len("host:"):]
+		rest := strings.TrimSpace(rawRest)
 		if rest == "" {
 			return TargetSpec{Raw: "local", Kind: TargetKindLocal, LegacyAlias: true}
 		}
-		if idx := strings.Index(strings.ToLower(rest), ":virtual:"); idx > 0 {
-			hostID, slot := strings.TrimSpace(rest[:idx]), strings.TrimSpace(rest[idx+len(":virtual:"):])
+		if idx := indexVirtualTagASCIIFold(rest); idx > 0 {
+			rawHost, rawSlot := rest[:idx], rest[idx+len(":virtual:"):]
+			hostID, slot := strings.TrimSpace(rawHost), strings.TrimSpace(rawSlot)
 			if hostID == "" {
 				return TargetSpec{Raw: "local", Kind: TargetKindLocal, LegacyAlias: true}
 			}
 			if slot == "" {
 				return TargetSpec{Raw: "host:" + hostID, Kind: TargetKindHost, HostID: hostID, LegacyAlias: isPeerAlias}
 			}
-			return TargetSpec{Raw: "host:" + hostID + ":virtual:" + slot, Kind: TargetKindHost, HostID: hostID, VirtualSlot: slot, LegacyAlias: isPeerAlias}
+			canonical := t
+			if isPeerAlias || !strings.HasPrefix(t, "host:") || len(rest) != len(rawRest) || len(hostID) != len(rawHost) || len(slot) != len(rawSlot) || rest[idx:idx+len(":virtual:")] != ":virtual:" {
+				canonical = "host:" + hostID + ":virtual:" + slot
+			}
+			return TargetSpec{Raw: canonical, Kind: TargetKindHost, HostID: hostID, VirtualSlot: slot, LegacyAlias: isPeerAlias}
 		}
-		return TargetSpec{Raw: "host:" + rest, Kind: TargetKindHost, HostID: rest, LegacyAlias: isPeerAlias}
+		canonical := t
+		if isPeerAlias || !strings.HasPrefix(t, "host:") || len(rest) != len(rawRest) {
+			canonical = "host:" + rest
+		}
+		return TargetSpec{Raw: canonical, Kind: TargetKindHost, HostID: rest, LegacyAlias: isPeerAlias}
 	}
-	if strings.HasPrefix(lower, "node:") {
-		rest := strings.TrimSpace(t[len("node:"):])
+	if hasPrefixASCIIFold(t, "node:") {
+		rawRest := t[len("node:"):]
+		rest := strings.TrimSpace(rawRest)
 		if rest == "" {
 			return TargetSpec{Raw: "local", Kind: TargetKindLocal, LegacyAlias: true}
 		}
-		if idx := strings.Index(strings.ToLower(rest), ":virtual:"); idx > 0 {
-			nodeID, slot := strings.TrimSpace(rest[:idx]), strings.TrimSpace(rest[idx+len(":virtual:"):])
+		if idx := indexVirtualTagASCIIFold(rest); idx > 0 {
+			rawNode, rawSlot := rest[:idx], rest[idx+len(":virtual:"):]
+			nodeID, slot := strings.TrimSpace(rawNode), strings.TrimSpace(rawSlot)
 			if nodeID == "" {
 				return TargetSpec{Raw: "local", Kind: TargetKindLocal, LegacyAlias: true}
 			}
 			if slot == "" {
 				return TargetSpec{Raw: "node:" + nodeID, Kind: TargetKindNode, NodeID: nodeID}
 			}
-			return TargetSpec{Raw: "node:" + nodeID + ":virtual:" + slot, Kind: TargetKindNode, NodeID: nodeID, VirtualSlot: slot}
+			canonical := t
+			if !strings.HasPrefix(t, "node:") || len(rest) != len(rawRest) || len(nodeID) != len(rawNode) || len(slot) != len(rawSlot) || rest[idx:idx+len(":virtual:")] != ":virtual:" {
+				canonical = "node:" + nodeID + ":virtual:" + slot
+			}
+			return TargetSpec{Raw: canonical, Kind: TargetKindNode, NodeID: nodeID, VirtualSlot: slot}
 		}
-		return TargetSpec{Raw: "node:" + rest, Kind: TargetKindNode, NodeID: rest}
+		canonical := t
+		if !strings.HasPrefix(t, "node:") || len(rest) != len(rawRest) {
+			canonical = "node:" + rest
+		}
+		return TargetSpec{Raw: canonical, Kind: TargetKindNode, NodeID: rest}
 	}
-	if idx := strings.Index(lower, ":virtual:"); idx > 0 {
-		nodeID, slot := strings.TrimSpace(t[:idx]), strings.TrimSpace(t[idx+len(":virtual:"):])
+	if idx := indexVirtualTagASCIIFold(t); idx > 0 {
+		rawNode, rawSlot := t[:idx], t[idx+len(":virtual:"):]
+		nodeID, slot := strings.TrimSpace(rawNode), strings.TrimSpace(rawSlot)
 		if nodeID == "" || strings.EqualFold(nodeID, "local") {
 			if slot == "" {
 				return TargetSpec{Raw: "local", Kind: TargetKindLocal, LegacyAlias: true}
@@ -82,7 +147,11 @@ func ParseTarget(raw string) TargetSpec {
 		if slot == "" {
 			return TargetSpec{Raw: nodeID, Kind: TargetKindNode, NodeID: nodeID, LegacyAlias: true}
 		}
-		return TargetSpec{Raw: nodeID + ":virtual:" + slot, Kind: TargetKindNode, NodeID: nodeID, VirtualSlot: slot, LegacyAlias: true}
+		canonical := t
+		if len(nodeID) != len(rawNode) || len(slot) != len(rawSlot) || t[idx:idx+len(":virtual:")] != ":virtual:" {
+			canonical = nodeID + ":virtual:" + slot
+		}
+		return TargetSpec{Raw: canonical, Kind: TargetKindNode, NodeID: nodeID, VirtualSlot: slot, LegacyAlias: true}
 	}
 	return TargetSpec{Raw: t, Kind: TargetKindNode, NodeID: t, LegacyAlias: true}
 }

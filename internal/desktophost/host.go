@@ -9,7 +9,6 @@ import (
 	"bot-hub/internal/update"
 	"context"
 	"encoding/json"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -259,11 +258,28 @@ func isLoopbackHost(hostport string) bool {
 	if host == "" {
 		return false
 	}
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
+	if host[0] == '[' {
+		end := strings.IndexByte(host, ']')
+		if end < 0 {
+			return false
+		}
+		// Must be either "[::1]" or "[::1]:port".
+		if end+1 < len(host) && host[end+1] != ':' {
+			return false
+		}
+		return host[1:end] == "::1"
 	}
-	host = strings.Trim(strings.ToLower(host), "[]")
-	return host == "127.0.0.1" || host == "localhost" || host == "::1"
+	if colon := strings.LastIndexByte(host, ':'); colon >= 0 {
+		// If there is another ':', it's a bare IPv6 literal (e.g. "::1").
+		if strings.IndexByte(host[:colon], ':') >= 0 {
+			return host == "::1"
+		}
+		host = host[:colon]
+	}
+	if host == "127.0.0.1" || host == "localhost" {
+		return true
+	}
+	return len(host) == len("localhost") && strings.EqualFold(host, "localhost")
 }
 func requireLoopbackHost(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -1,15 +1,14 @@
 package terminal
 
 import (
+	"bytes"
 	"regexp"
 	"strings"
 	"unicode/utf8"
 )
 
 var (
-	bearerTokenRe = regexp.MustCompile(`(?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{12,}`)
-	envSecretRe   = regexp.MustCompile(`(?i)\b((?:pebble_api_token|api_key|api_token|access_token|secret_key|password|passwd)\s*=\s*)([^\s'"]{6,})`)
-	privateKeyRe  = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	privateKeyRe = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
 )
 
 // stripANSISequences removes OSC, DCS/SOS/PM/APC, CSI, and single-byte ESC
@@ -141,6 +140,167 @@ func isAlreadyCleanANSI(s string) bool {
 	return lineHasContent
 }
 
+func stripLineANSIAndControl(line string, firstESC int, dst []byte) (out []byte, ok bool) {
+	n := len(line)
+	dst = dst[:0]
+	segStart := 0
+	for i := firstESC; i < n; {
+		if line[i] != 0x1b {
+			rel := strings.IndexByte(line[i:], 0x1b)
+			if rel < 0 {
+				break
+			}
+			i += rel
+		}
+		if i > segStart {
+			dst = append(dst, line[segStart:i]...)
+		}
+		if i+1 >= n {
+			segStart = n
+			break
+		}
+		nextByte := line[i+1]
+		end := -1
+		switch nextByte {
+		case ']': // OSC: \x1b\][^\x07\x1b]*(?:\x07|\x1b\\)
+			j := i + 2
+			for j < n && line[j] != 0x07 && line[j] != 0x1b {
+				j++
+			}
+			if j < n {
+				if line[j] == 0x07 {
+					end = j + 1
+				} else if line[j] == 0x1b && j+1 < n && line[j+1] == '\\' {
+					end = j + 2
+				}
+			} else {
+				// Unclosed OSC may span multiple lines; fall back to full-buffer pass.
+				return nil, false
+			}
+		case 'P', 'X', '^', '_': // DCS/SOS/PM/APC: \x1b[PX^_][^\x1b]*\x1b\\
+			j := i + 2
+			for j < n && line[j] != 0x1b {
+				j++
+			}
+			if j+1 < n && line[j] == 0x1b && line[j+1] == '\\' {
+				end = j + 2
+			} else {
+				// Unclosed DCS/SOS/PM/APC may span multiple lines; fall back.
+				return nil, false
+			}
+		case '[': // CSI: \x1b\[[0-9;?]*[ -/]*[@-~]
+			j := i + 2
+			for j < n && ((line[j] >= '0' && line[j] <= '9') || line[j] == ';' || line[j] == '?') {
+				j++
+			}
+			for j < n && line[j] >= ' ' && line[j] <= '/' {
+				j++
+			}
+			if j < n && line[j] >= '@' && line[j] <= '~' {
+				end = j + 1
+			}
+		case '(', ')', '#': // Charset/DEC double-byte: \x1b[()#][0-9A-Za-z]
+			if i+2 < n {
+				c2 := line[i+2]
+				if (c2 >= '0' && c2 <= '9') || (c2 >= 'A' && c2 <= 'Z') || (c2 >= 'a' && c2 <= 'z') {
+					end = i + 3
+				}
+			}
+		default: // Single ESC: \x1b[@-Z\\-_]
+			if (nextByte >= '@' && nextByte <= 'Z') || nextByte == '\\' || nextByte == '-' || nextByte == '_' {
+				end = i + 2
+			}
+		}
+		if end > i {
+			i = end
+			segStart = end
+		} else {
+			// Unrecognized ESC is a control char (< 0x20) and gets stripped.
+			i++
+			segStart = i
+		}
+	}
+	if segStart < n {
+		dst = append(dst, line[segStart:]...)
+	}
+	return dst, true
+}
+
+func resolveCROverwriteBytes(b []byte) []byte {
+	if len(b) > 0 && b[len(b)-1] == '\r' {
+		b = b[:len(b)-1]
+	}
+	if bytes.IndexByte(b, '\r') < 0 {
+		return b
+	}
+	end := len(b)
+	for end > 0 {
+		cr := bytes.LastIndexByte(b[:end], '\r')
+		seg := b[cr+1 : end]
+		if len(seg) > 0 {
+			return seg
+		}
+		if cr < 0 {
+			break
+		}
+		end = cr
+	}
+	return nil
+}
+
+func applyBackspacesAndControlInPlace(b []byte) []byte {
+	if bytes.IndexByte(b, '\b') >= 0 || bytes.IndexByte(b, 0x7f) >= 0 {
+		w := 0
+		for i := 0; i < len(b); {
+			if b[i] == '\b' || b[i] == 0x7f {
+				if w > 0 {
+					w--
+					for w > 0 && !utf8.RuneStart(b[w]) {
+						w--
+					}
+				}
+				i++
+				continue
+			}
+			_, sz := utf8.DecodeRune(b[i:])
+			if w != i {
+				copy(b[w:w+sz], b[i:i+sz])
+			}
+			w += sz
+			i += sz
+		}
+		b = b[:w]
+	}
+	firstCtrl := -1
+	for i := 0; i < len(b); i++ {
+		if b[i] < 0x20 && b[i] != '\t' {
+			firstCtrl = i
+			break
+		}
+	}
+	if firstCtrl >= 0 {
+		w := firstCtrl
+		for i := firstCtrl + 1; i < len(b); i++ {
+			c := b[i]
+			if c < 0x20 && c != '\t' {
+				continue
+			}
+			b[w] = c
+			w++
+		}
+		b = b[:w]
+	}
+	return b
+}
+
+func trimRightSpaceTabBytes(b []byte) []byte {
+	end := len(b)
+	for end > 0 && (b[end-1] == ' ' || b[end-1] == '\t') {
+		end--
+	}
+	return b[:end]
+}
+
 func StripANSI(raw string) string {
 	if raw == "" {
 		return ""
@@ -148,6 +308,107 @@ func StripANSI(raw string) string {
 	if isAlreadyCleanANSI(raw) {
 		return raw
 	}
+	if out, ok := stripANSISinglePass(raw); ok {
+		return out
+	}
+	return stripANSIFallback(raw)
+}
+
+func stripANSISinglePass(raw string) (string, bool) {
+	var out strings.Builder
+	out.Grow(len(raw))
+	var lineStack [256]byte
+	lineBuf := lineStack[:0]
+
+	wroteAny := false
+	pendingNewlines := 0
+	pos := 0
+	n := len(raw)
+	for pos <= n {
+		nl := strings.IndexByte(raw[pos:], '\n')
+		var line string
+		if nl < 0 {
+			line = raw[pos:]
+			pos = n + 1
+		} else {
+			line = raw[pos : pos+nl]
+			pos += nl + 1
+		}
+
+		firstESC := strings.IndexByte(line, 0x1b)
+		if firstESC < 0 {
+			// Fast path: no ESC on this line.
+			if len(line) > 0 && line[len(line)-1] == '\r' {
+				line = line[:len(line)-1]
+			}
+			if strings.IndexByte(line, '\r') >= 0 {
+				kept := ""
+				end := len(line)
+				for end > 0 {
+					cr := strings.LastIndexByte(line[:end], '\r')
+					seg := line[cr+1 : end]
+					if seg != "" {
+						kept = seg
+						break
+					}
+					if cr < 0 {
+						break
+					}
+					end = cr
+				}
+				line = kept
+			}
+			line = applyBackspaces(line)
+			line = stripControlChars(line)
+			line = strings.TrimRight(line, " \t")
+			if line == "" {
+				if wroteAny {
+					pendingNewlines++
+				}
+				continue
+			}
+			if wroteAny {
+				if pendingNewlines >= 1 {
+					out.WriteString("\n\n")
+				} else {
+					out.WriteByte('\n')
+				}
+			}
+			pendingNewlines = 0
+			out.WriteString(line)
+			wroteAny = true
+			continue
+		}
+
+		stripped, ok := stripLineANSIAndControl(line, firstESC, lineBuf)
+		if !ok {
+			return "", false
+		}
+		lineBuf = stripped
+		b := resolveCROverwriteBytes(stripped)
+		b = applyBackspacesAndControlInPlace(b)
+		b = trimRightSpaceTabBytes(b)
+		if len(b) == 0 {
+			if wroteAny {
+				pendingNewlines++
+			}
+			continue
+		}
+		if wroteAny {
+			if pendingNewlines >= 1 {
+				out.WriteString("\n\n")
+			} else {
+				out.WriteByte('\n')
+			}
+		}
+		pendingNewlines = 0
+		out.Write(b)
+		wroteAny = true
+	}
+	return out.String(), true
+}
+
+func stripANSIFallback(raw string) string {
 	s := stripANSISequences(raw)
 	var out strings.Builder
 	out.Grow(len(s))
@@ -257,35 +518,167 @@ func stripControlChars(line string) string {
 	return b.String()
 }
 
-func containsASCIIFold(s, lowerNeedle string) bool {
-	nLen := len(lowerNeedle)
-	if nLen == 0 || len(s) < nLen {
+func isASCIIWordByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+func isRegexSpaceByte(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'
+}
+
+func equalASCIIFold(s, lowerTarget string) bool {
+	if len(s) != len(lowerTarget) {
 		return false
 	}
-	firstLo := lowerNeedle[0]
-	firstHi := firstLo - ('a' - 'A')
-	limit := len(s) - nLen
-	for i := 0; i <= limit; i++ {
+	for i := 0; i < len(s); i++ {
 		c := s[i]
-		if c != firstLo && c != firstHi {
-			continue
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
 		}
-		match := true
-		for j := 1; j < nLen; j++ {
-			b := s[i+j]
-			if b >= 'A' && b <= 'Z' {
-				b += 'a' - 'A'
-			}
-			if b != lowerNeedle[j] {
-				match = false
-				break
-			}
-		}
-		if match {
-			return true
+		if c != lowerTarget[i] {
+			return false
 		}
 	}
-	return false
+	return true
+}
+
+func isSecretEnvKey(key string) bool {
+	switch len(key) {
+	case 6:
+		return equalASCIIFold(key, "passwd")
+	case 7:
+		return equalASCIIFold(key, "api_key")
+	case 8:
+		return equalASCIIFold(key, "password")
+	case 9:
+		return equalASCIIFold(key, "api_token")
+	case 10:
+		return equalASCIIFold(key, "secret_key")
+	case 12:
+		return equalASCIIFold(key, "access_token")
+	case 16:
+		return equalASCIIFold(key, "pebble_api_token")
+	default:
+		return false
+	}
+}
+
+func isBearerTokenByte(c byte) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+		c == '.' || c == '_' || c == '~' || c == '+' || c == '/' || c == '=' || c == '-'
+}
+
+// redactBearerTokensFast matches bearerTokenRe: (?i)\b(bearer\s+)[A-Za-z0-9._~+/=-]{12,}
+// with zero allocations when no bearer token is present.
+func redactBearerTokensFast(s string) string {
+	n := len(s)
+	if n < 19 { // len("bearer ") + 12
+		return s
+	}
+	var b strings.Builder
+	lastCopied := 0
+	for i := 0; i <= n-19; i++ {
+		c := s[i]
+		if c != 'b' && c != 'B' {
+			continue
+		}
+		if i > 0 && isASCIIWordByte(s[i-1]) {
+			continue
+		}
+		if !equalASCIIFold(s[i:i+6], "bearer") {
+			continue
+		}
+		j := i + 6
+		if j >= n || !isRegexSpaceByte(s[j]) {
+			continue
+		}
+		for j < n && isRegexSpaceByte(s[j]) {
+			j++
+		}
+		tokStart := j
+		for j < n && isBearerTokenByte(s[j]) {
+			j++
+		}
+		if j-tokStart < 12 {
+			continue
+		}
+		if b.Len() == 0 {
+			b.Grow(n)
+		}
+		b.WriteString(s[lastCopied:tokStart])
+		b.WriteString("[REDACTED]")
+		lastCopied = j
+		i = j - 1
+	}
+	if lastCopied == 0 {
+		return s
+	}
+	b.WriteString(s[lastCopied:])
+	return b.String()
+}
+
+// redactEnvSecretsFast matches envSecretRe:
+// (?i)\b((?:pebble_api_token|api_key|api_token|access_token|secret_key|password|passwd)\s*=\s*)([^\s'"]{6,})
+// anchored on SIMD strings.IndexByte(..., '=') with zero allocations when no secret is present.
+func redactEnvSecretsFast(s string) string {
+	n := len(s)
+	pos := 0
+	lastCopied := 0
+	var b strings.Builder
+	for pos < n {
+		rel := strings.IndexByte(s[pos:], '=')
+		if rel < 0 {
+			break
+		}
+		eq := pos + rel
+		pos = eq + 1
+
+		// Walk backward across optional \s* before '='.
+		keyEnd := eq
+		for keyEnd > lastCopied && isRegexSpaceByte(s[keyEnd-1]) {
+			keyEnd--
+		}
+		// Walk backward across word chars to find the identifier immediately preceding '='.
+		keyStart := keyEnd
+		for keyStart > lastCopied && isASCIIWordByte(s[keyStart-1]) {
+			keyStart--
+		}
+		if keyEnd-keyStart < 6 || keyEnd-keyStart > 16 {
+			continue
+		}
+		// Word boundary check if keyStart == lastCopied > 0.
+		if keyStart > 0 && isASCIIWordByte(s[keyStart-1]) {
+			continue
+		}
+		if !isSecretEnvKey(s[keyStart:keyEnd]) {
+			continue
+		}
+
+		// Walk forward across optional \s* after '='.
+		valStart := eq + 1
+		for valStart < n && isRegexSpaceByte(s[valStart]) {
+			valStart++
+		}
+		valEnd := valStart
+		for valEnd < n && !isRegexSpaceByte(s[valEnd]) && s[valEnd] != '\'' && s[valEnd] != '"' {
+			valEnd++
+		}
+		if valEnd-valStart < 6 {
+			continue
+		}
+		if b.Len() == 0 {
+			b.Grow(n)
+		}
+		b.WriteString(s[lastCopied:valStart])
+		b.WriteString("[REDACTED]")
+		lastCopied = valEnd
+		pos = valEnd
+	}
+	if lastCopied == 0 {
+		return s
+	}
+	b.WriteString(s[lastCopied:])
+	return b.String()
 }
 
 func RedactSecrets(text string) string {
@@ -296,12 +689,8 @@ func RedactSecrets(text string) string {
 	if strings.Contains(s, "-----BEGIN ") {
 		s = privateKeyRe.ReplaceAllString(s, "[REDACTED PRIVATE KEY]")
 	}
-	if containsASCIIFold(s, "bearer") {
-		s = bearerTokenRe.ReplaceAllString(s, "${1}[REDACTED]")
-	}
-	if strings.IndexByte(s, '=') >= 0 && (containsASCIIFold(s, "token") || containsASCIIFold(s, "key") || containsASCIIFold(s, "pass")) {
-		s = envSecretRe.ReplaceAllString(s, "${1}[REDACTED]")
-	}
+	s = redactBearerTokensFast(s)
+	s = redactEnvSecretsFast(s)
 	return s
 }
 

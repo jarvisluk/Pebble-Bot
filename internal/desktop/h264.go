@@ -169,13 +169,9 @@ func (s *AnnexBSplitter) Push(p []byte, emit func(H264Chunk) error) error {
 	}
 	s.buf = append(s.buf, p...)
 	offset := 0
-	for {
-		sc1, sc1Len := findStartCode(s.buf, offset)
-		if sc1 < 0 {
-			zzSet(len(s.buf)-offset > 4, &offset, len(s.buf)-4)
-			break
-		}
-		sc2, _ := findStartCode(s.buf, sc1+sc1Len)
+	sc1, sc1Len := findStartCode(s.buf, offset)
+	for sc1 >= 0 {
+		sc2, sc2Len := findStartCode(s.buf, sc1+sc1Len)
 		if sc2 < 0 {
 			offset = sc1
 			break
@@ -186,6 +182,10 @@ func (s *AnnexBSplitter) Push(p []byte, emit func(H264Chunk) error) error {
 			return err
 		}
 		offset = sc2
+		sc1, sc1Len = sc2, sc2Len
+	}
+	if sc1 < 0 && len(s.buf)-offset > 4 {
+		offset = len(s.buf) - 4
 	}
 	s.compactBuf(offset)
 	return nil
@@ -227,14 +227,18 @@ func (s *AnnexBSplitter) handleNAL(nal []byte, emit func(H264Chunk) error) error
 				return err
 			}
 		}
-		s.sps = append([]byte(nil), nal...)
+		if !bytes.Equal(s.sps, nal) {
+			s.sps = append(s.sps[:0], nal...)
+		}
 	case 8:
 		if s.auHasSlice {
 			if err := s.flushAU(emit); err != nil {
 				return err
 			}
 		}
-		s.pps = append([]byte(nil), nal...)
+		if !bytes.Equal(s.pps, nal) {
+			s.pps = append(s.pps[:0], nal...)
+		}
 	case 9:
 		if s.auHasSlice {
 			return s.flushAU(emit)
@@ -287,21 +291,27 @@ func (s *AnnexBSplitter) handleHEVCNAL(nal []byte, emit func(H264Chunk) error) e
 				return err
 			}
 		}
-		s.vps = append([]byte(nil), nal...)
+		if !bytes.Equal(s.vps, nal) {
+			s.vps = append(s.vps[:0], nal...)
+		}
 	case nalType == 33:
 		if s.auHasSlice {
 			if err := s.flushAU(emit); err != nil {
 				return err
 			}
 		}
-		s.sps = append([]byte(nil), nal...)
+		if !bytes.Equal(s.sps, nal) {
+			s.sps = append(s.sps[:0], nal...)
+		}
 	case nalType == 34:
 		if s.auHasSlice {
 			if err := s.flushAU(emit); err != nil {
 				return err
 			}
 		}
-		s.pps = append([]byte(nil), nal...)
+		if !bytes.Equal(s.pps, nal) {
+			s.pps = append(s.pps[:0], nal...)
+		}
 	case nalType == 35:
 		if s.auHasSlice {
 			return s.flushAU(emit)
@@ -412,17 +422,20 @@ func AnnexBToAVCC(annexB []byte, isHEVC bool) (avcc []byte, paramSets [][]byte, 
 	if len(annexB) == 0 {
 		return nil, nil, false
 	}
-	avcc = make([]byte, 0, len(annexB))
-	offset := 0
-	for {
-		sc1, sc1Len := findStartCode(annexB, offset)
-		if sc1 < 0 {
-			break
-		}
+	sc1, sc1Len := findStartCode(annexB, 0)
+	if sc1 < 0 {
+		return nil, nil, false
+	}
+	// Reserve small slack (+32) so 3-byte Annex-B start codes expanding to 4-byte
+	// AVCC length prefixes do not force a full-frame slice reallocation.
+	avcc = make([]byte, 0, len(annexB)+32)
+	for sc1 >= 0 {
 		start := sc1 + sc1Len
-		sc2, _ := findStartCode(annexB, start)
+		sc2, sc2Len := findStartCode(annexB, start)
 		end := len(annexB)
-		zzSet(sc2 >= 0, &end, sc2)
+		if sc2 >= 0 {
+			end = sc2
+		}
 		if nal := annexB[start:end]; len(nal) > 0 {
 			if isHEVC {
 				if len(nal) >= 2 {
@@ -432,10 +445,10 @@ func AnnexBToAVCC(annexB []byte, isHEVC bool) (avcc []byte, paramSets [][]byte, 
 						paramSets = append(paramSets, append([]byte(nil), nal...))
 					case nalType == 35:
 					default:
-						zzSet(nalType >= 16 && nalType <= 21, &hasIDR, true)
-						var hdr [4]byte
-						binary.BigEndian.PutUint32(hdr[:], uint32(len(nal)))
-						avcc = append(avcc, hdr[:]...)
+						if nalType >= 16 && nalType <= 21 {
+							hasIDR = true
+						}
+						avcc = binary.BigEndian.AppendUint32(avcc, uint32(len(nal)))
 						avcc = append(avcc, nal...)
 					}
 				}
@@ -446,18 +459,15 @@ func AnnexBToAVCC(annexB []byte, isHEVC bool) (avcc []byte, paramSets [][]byte, 
 					paramSets = append(paramSets, append([]byte(nil), nal...))
 				case 9:
 				default:
-					zzSet(nalType == 5, &hasIDR, true)
-					var hdr [4]byte
-					binary.BigEndian.PutUint32(hdr[:], uint32(len(nal)))
-					avcc = append(avcc, hdr[:]...)
+					if nalType == 5 {
+						hasIDR = true
+					}
+					avcc = binary.BigEndian.AppendUint32(avcc, uint32(len(nal)))
 					avcc = append(avcc, nal...)
 				}
 			}
 		}
-		if sc2 < 0 {
-			break
-		}
-		offset = sc2
+		sc1, sc1Len = sc2, sc2Len
 	}
 	return avcc, paramSets, hasIDR
 }

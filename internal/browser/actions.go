@@ -91,8 +91,33 @@ type axNode struct {
 	ChildIDs         []string `json:"childIds"`
 }
 
-var interactiveAXRoles = map[string]bool{"button": true, "link": true, "textbox": true, "searchbox": true, "combobox": true, "listbox": true, "option": true, "checkbox": true, "radio": true, "switch": true, "tab": true, "menuitem": true, "menuitemcheckbox": true, "menuitemradio": true, "slider": true, "spinbutton": true, "treeitem": true}
-var structuralAXRoles = map[string]bool{"heading": true, "navigation": true, "main": true, "dialog": true, "alert": true, "form": true, "region": true, "article": true, "banner": true}
+func isInteractiveAXRole(role string) bool {
+	switch role {
+	case "button", "link", "textbox", "searchbox", "combobox", "listbox", "option",
+		"checkbox", "radio", "switch", "tab", "menuitem", "menuitemcheckbox",
+		"menuitemradio", "slider", "spinbutton", "treeitem":
+		return true
+	default:
+		return false
+	}
+}
+
+func isStructuralAXRole(role string) bool {
+	switch role {
+	case "heading", "navigation", "main", "dialog", "alert", "form", "region", "article", "banner":
+		return true
+	default:
+		return false
+	}
+}
+
+var axRefTable [257]string
+
+func init() {
+	for i := 1; i < len(axRefTable); i++ {
+		axRefTable[i] = "@e" + strconv.Itoa(i)
+	}
+}
 
 func axValString(v *axValue) string {
 	if v == nil || v.Value == nil {
@@ -155,7 +180,7 @@ func formatAXTree(nodes []axNode, title, curURL string, sopts SnapshotOptions) (
 	b.WriteString(" (")
 	b.WriteString(curURL)
 	b.WriteByte(')')
-	var scratch [64]byte
+	var scratch [256]byte
 	refSeq, emitted := 0, 0
 	var walk func(nodeID string, depth int)
 	if walk = func(nodeID string, depth int) {
@@ -169,13 +194,18 @@ func formatAXTree(nodes []axNode, title, curURL string, sopts SnapshotOptions) (
 		nextDepth := depth
 		if !n.Ignored {
 			role := asciiLowerFast(axValString(n.Role))
-			isInteractive := interactiveAXRoles[role] && n.BackendDOMNodeID > 0
+			isInteractive := n.BackendDOMNodeID > 0 && isInteractiveAXRole(role)
 			if isInteractive {
 				name, val := axValString(n.Name), axValString(n.Value)
 				refSeq++
-				refBuf := append(scratch[:0], '@', 'e')
-				refBuf = strconv.AppendInt(refBuf, int64(refSeq), 10)
-				ref := string(refBuf)
+				var ref string
+				if refSeq < len(axRefTable) {
+					ref = axRefTable[refSeq]
+				} else {
+					refBuf := append(scratch[:0], '@', 'e')
+					refBuf = strconv.AppendInt(refBuf, int64(refSeq), 10)
+					ref = string(refBuf)
+				}
 				refs[ref] = RefEntry{Ref: ref, BackendDOMNodeID: n.BackendDOMNodeID, Role: role, Name: name, Value: val}
 				b.WriteByte('\n')
 				if !sopts.Compact && depth > 0 {
@@ -195,7 +225,7 @@ func formatAXTree(nodes []axNode, title, curURL string, sopts SnapshotOptions) (
 				}
 				emitted++
 				nextDepth = depth + 1
-			} else if !sopts.InteractiveOnly && (structuralAXRoles[role] || (role == "statictext" && !sopts.Compact)) {
+			} else if !sopts.InteractiveOnly && (isStructuralAXRole(role) || (role == "statictext" && !sopts.Compact)) {
 				if name := axValString(n.Name); name != "" {
 					b.WriteByte('\n')
 					if !sopts.Compact && depth > 0 {
@@ -674,6 +704,17 @@ func CloseTab(ctx context.Context, opts Options, targetID string) error {
 	return nil
 }
 func pageURLAndTitle(ctx context.Context, cli *CDPClient) (string, string) {
+	var resp struct {
+		Result struct {
+			Value struct {
+				URL   string `json:"u"`
+				Title string `json:"t"`
+			} `json:"value"`
+		} `json:"result"`
+	}
+	if err := cli.Call(ctx, "Runtime.evaluate", map[string]any{"expression": `({u:location.href,t:document.title})`, "returnByValue": true}, &resp); err == nil {
+		return resp.Result.Value.URL, resp.Result.Value.Title
+	}
 	u, _ := evalString(ctx, cli, `location.href`)
 	t, _ := evalString(ctx, cli, `document.title`)
 	return u, t
@@ -700,74 +741,205 @@ func evalBool(ctx context.Context, cli *CDPClient, expr string) (bool, error) {
 	}
 	return resp.Result.Value, nil
 }
+var (
+	cdpKeyCodeAZ    = [26]string{"KeyA", "KeyB", "KeyC", "KeyD", "KeyE", "KeyF", "KeyG", "KeyH", "KeyI", "KeyJ", "KeyK", "KeyL", "KeyM", "KeyN", "KeyO", "KeyP", "KeyQ", "KeyR", "KeyS", "KeyT", "KeyU", "KeyV", "KeyW", "KeyX", "KeyY", "KeyZ"}
+	cdpKeyCodeDigit = [10]string{"Digit0", "Digit1", "Digit2", "Digit3", "Digit4", "Digit5", "Digit6", "Digit7", "Digit8", "Digit9"}
+)
+
+func equalASCIIFoldBrowser(s, lowerTarget string) bool {
+	if len(s) != len(lowerTarget) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lowerTarget[i] {
+			return false
+		}
+	}
+	return true
+}
+
 func parseCDPKeyCombo(combo string) (key, code string, vk, modifiers int, text string) {
-	parts, main := strings.Split(combo, "+"), ""
-	for _, raw := range parts {
+	main := ""
+	rest := combo
+	for {
+		var raw string
+		if idx := strings.IndexByte(rest, '+'); idx >= 0 {
+			raw = rest[:idx]
+			rest = rest[idx+1:]
+		} else {
+			raw = rest
+			rest = ""
+		}
 		p := strings.TrimSpace(raw)
-		if p == "" {
-			continue
+		if p != "" {
+			switch len(p) {
+			case 3:
+				if equalASCIIFoldBrowser(p, "alt") || equalASCIIFoldBrowser(p, "opt") {
+					modifiers |= 1
+				} else if equalASCIIFoldBrowser(p, "cmd") {
+					modifiers |= 4
+				} else {
+					main = p
+				}
+			case 4:
+				if equalASCIIFoldBrowser(p, "ctrl") {
+					modifiers |= 2
+				} else if equalASCIIFoldBrowser(p, "meta") {
+					modifiers |= 4
+				} else {
+					main = p
+				}
+			case 5:
+				if equalASCIIFoldBrowser(p, "super") {
+					modifiers |= 4
+				} else if equalASCIIFoldBrowser(p, "shift") {
+					modifiers |= 8
+				} else {
+					main = p
+				}
+			case 6:
+				if equalASCIIFoldBrowser(p, "option") {
+					modifiers |= 1
+				} else {
+					main = p
+				}
+			case 7:
+				if equalASCIIFoldBrowser(p, "control") {
+					modifiers |= 2
+				} else if equalASCIIFoldBrowser(p, "command") {
+					modifiers |= 4
+				} else {
+					main = p
+				}
+			default:
+				main = p
+			}
 		}
-		switch strings.ToLower(p) {
-		case "alt", "option", "opt":
-			modifiers |= 1
-		case "ctrl", "control":
-			modifiers |= 2
-		case "meta", "cmd", "command", "super":
-			modifiers |= 4
-		case "shift":
-			modifiers |= 8
-		default:
-			main = p
+		if rest == "" && strings.IndexByte(combo, '+') < 0 {
+			break
+		}
+		if rest == "" {
+			break
 		}
 	}
-	switch strings.ToLower(main) {
-	case "enter", "return":
-		return "Enter", "Enter", 13, modifiers, "\r"
-	case "tab":
-		return "Tab", "Tab", 9, modifiers, ""
-	case "escape", "esc":
-		return "Escape", "Escape", 27, modifiers, ""
-	case "backspace":
-		return "Backspace", "Backspace", 8, modifiers, ""
-	case "delete", "del":
-		return "Delete", "Delete", 46, modifiers, ""
-	case "space", "spacebar", " ":
-		return " ", "Space", 32, modifiers, " "
-	case "arrowup", "up":
-		return "ArrowUp", "ArrowUp", 38, modifiers, ""
-	case "arrowdown", "down":
-		return "ArrowDown", "ArrowDown", 40, modifiers, ""
-	case "arrowleft", "left":
-		return "ArrowLeft", "ArrowLeft", 37, modifiers, ""
-	case "arrowright", "right":
-		return "ArrowRight", "ArrowRight", 39, modifiers, ""
-	case "home":
-		return "Home", "Home", 36, modifiers, ""
-	case "end":
-		return "End", "End", 35, modifiers, ""
-	case "pageup":
-		return "PageUp", "PageUp", 33, modifiers, ""
-	case "pagedown":
-		return "PageDown", "PageDown", 34, modifiers, ""
-	}
-	if len(main) == 1 {
+	switch len(main) {
+	case 1:
 		ch := main[0]
-		if upper := strings.ToUpper(main); upper[0] >= 'A' && upper[0] <= 'Z' {
-			return main, "Key" + upper, int(upper[0]), modifiers, main
+		if ch == ' ' {
+			return " ", "Space", 32, modifiers, " "
+		}
+		if ch >= 'a' && ch <= 'z' {
+			u := ch - ('a' - 'A')
+			return main, cdpKeyCodeAZ[u-'A'], int(u), modifiers, main
+		}
+		if ch >= 'A' && ch <= 'Z' {
+			return main, cdpKeyCodeAZ[ch-'A'], int(ch), modifiers, main
 		}
 		if ch >= '0' && ch <= '9' {
-			return main, "Digit" + main, int(ch), modifiers, main
+			return main, cdpKeyCodeDigit[ch-'0'], int(ch), modifiers, main
 		}
 		return main, main, int(ch), modifiers, main
+	case 2:
+		if equalASCIIFoldBrowser(main, "up") {
+			return "ArrowUp", "ArrowUp", 38, modifiers, ""
+		}
+	case 3:
+		if equalASCIIFoldBrowser(main, "tab") {
+			return "Tab", "Tab", 9, modifiers, ""
+		}
+		if equalASCIIFoldBrowser(main, "esc") {
+			return "Escape", "Escape", 27, modifiers, ""
+		}
+		if equalASCIIFoldBrowser(main, "del") {
+			return "Delete", "Delete", 46, modifiers, ""
+		}
+		if equalASCIIFoldBrowser(main, "end") {
+			return "End", "End", 35, modifiers, ""
+		}
+	case 4:
+		if equalASCIIFoldBrowser(main, "down") {
+			return "ArrowDown", "ArrowDown", 40, modifiers, ""
+		}
+		if equalASCIIFoldBrowser(main, "left") {
+			return "ArrowLeft", "ArrowLeft", 37, modifiers, ""
+		}
+		if equalASCIIFoldBrowser(main, "home") {
+			return "Home", "Home", 36, modifiers, ""
+		}
+	case 5:
+		if equalASCIIFoldBrowser(main, "enter") {
+			return "Enter", "Enter", 13, modifiers, "\r"
+		}
+		if equalASCIIFoldBrowser(main, "space") {
+			return " ", "Space", 32, modifiers, " "
+		}
+		if equalASCIIFoldBrowser(main, "right") {
+			return "ArrowRight", "ArrowRight", 39, modifiers, ""
+		}
+	case 6:
+		if equalASCIIFoldBrowser(main, "return") {
+			return "Enter", "Enter", 13, modifiers, "\r"
+		}
+		if equalASCIIFoldBrowser(main, "escape") {
+			return "Escape", "Escape", 27, modifiers, ""
+		}
+		if equalASCIIFoldBrowser(main, "delete") {
+			return "Delete", "Delete", 46, modifiers, ""
+		}
+		if equalASCIIFoldBrowser(main, "pageup") {
+			return "PageUp", "PageUp", 33, modifiers, ""
+		}
+	case 7:
+		if equalASCIIFoldBrowser(main, "arrowup") {
+			return "ArrowUp", "ArrowUp", 38, modifiers, ""
+		}
+	case 8:
+		if equalASCIIFoldBrowser(main, "spacebar") {
+			return " ", "Space", 32, modifiers, " "
+		}
+		if equalASCIIFoldBrowser(main, "pagedown") {
+			return "PageDown", "PageDown", 34, modifiers, ""
+		}
+	case 9:
+		if equalASCIIFoldBrowser(main, "backspace") {
+			return "Backspace", "Backspace", 8, modifiers, ""
+		}
+		if equalASCIIFoldBrowser(main, "arrowdown") {
+			return "ArrowDown", "ArrowDown", 40, modifiers, ""
+		}
+		if equalASCIIFoldBrowser(main, "arrowleft") {
+			return "ArrowLeft", "ArrowLeft", 37, modifiers, ""
+		}
+	case 10:
+		if equalASCIIFoldBrowser(main, "arrowright") {
+			return "ArrowRight", "ArrowRight", 39, modifiers, ""
+		}
 	}
 	return main, main, 0, modifiers, ""
 }
 func truncateStr(s string, maxLen int) string {
-	r := []rune(s)
-	if len(r) <= maxLen {
+	if len(s) <= maxLen {
 		return s
 	}
-	return string(r[:maxLen-1]) + "…"
+	if maxLen <= 0 {
+		return ""
+	}
+	runeCount := 0
+	cutByte := 0
+	for i := range s {
+		if runeCount == maxLen-1 {
+			cutByte = i
+		}
+		runeCount++
+		if runeCount > maxLen {
+			return s[:cutByte] + "…"
+		}
+	}
+	return s
 }
 func minInt(a, b int) int {
 	if a < b {

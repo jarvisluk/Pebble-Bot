@@ -93,7 +93,20 @@ func (s *controlServer) authorize(w http.ResponseWriter, r *http.Request) bool {
 		http.Error(w, `{"error":"forbidden host"}`, http.StatusForbidden)
 		return false
 	}
-	if got := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")); got == "" || subtle.ConstantTimeCompare([]byte(got), s.secretBytes) != 1 {
+	got := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	if got == "" {
+		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		return false
+	}
+	var tokStack [128]byte
+	var gotBytes []byte
+	if len(got) <= len(tokStack) {
+		n := copy(tokStack[:], got)
+		gotBytes = tokStack[:n]
+	} else {
+		gotBytes = []byte(got)
+	}
+	if subtle.ConstantTimeCompare(gotBytes, s.secretBytes) != 1 {
 		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 		return false
 	}
@@ -140,7 +153,11 @@ func (s *controlServer) handler() http.Handler {
 			case <-r.Context().Done():
 				return
 			case ev := <-c.ch:
-				fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.name, ev.data)
+				_, _ = io.WriteString(w, "event: ")
+				_, _ = io.WriteString(w, ev.name)
+				_, _ = io.WriteString(w, "\ndata: ")
+				_, _ = io.WriteString(w, ev.data)
+				_, _ = io.WriteString(w, "\n\n")
 				flusher.Flush()
 			case <-ticker.C:
 				fmt.Fprint(w, ": ping\n\n")

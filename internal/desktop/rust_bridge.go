@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -194,10 +195,16 @@ type rustRPCResponse struct {
 // (InjectHID/QoSStep/ListDisplays/Ping/Shutdown) and a separate binary PBV1
 // video channel for zero-Base64 FragmentNALU calls.
 type RustDesktopClient struct {
-	authToken string
+	authToken      string
+	authTokenBytes []byte
 
 	controlMu sync.Mutex
 	videoMu   sync.Mutex
+
+	// Protected by videoMu: caches the most recent codec string returned by PBV1
+	// so steady-state frames avoid allocating a fresh string on every frame.
+	lastCodecBytes []byte
+	lastCodecStr   string
 
 	connMu        sync.Mutex
 	controlConn   net.Conn
@@ -233,11 +240,12 @@ func DialRustDesktopWithToken(ctx context.Context, socketPath, authToken string)
 		return nil, fmt.Errorf("dial pebble-desktopd video unix socket %q: %w", socketPath, err)
 	}
 	return &RustDesktopClient{
-		authToken:     authToken,
-		controlConn:   ctrlConn,
-		controlReader: bufio.NewReaderSize(ctrlConn, 64*1024),
-		videoConn:     vidConn,
-		videoReader:   bufio.NewReaderSize(vidConn, 128*1024),
+		authToken:      authToken,
+		authTokenBytes: []byte(authToken),
+		controlConn:    ctrlConn,
+		controlReader:  bufio.NewReaderSize(ctrlConn, 64*1024),
+		videoConn:      vidConn,
+		videoReader:    bufio.NewReaderSize(vidConn, 128*1024),
 	}, nil
 }
 
@@ -247,6 +255,9 @@ func readBoundedLine(r *bufio.Reader, maxBytes int) ([]byte, error) {
 		frag, err := r.ReadSlice('\n')
 		if len(out)+len(frag) > maxBytes {
 			return nil, fmt.Errorf("rpc response exceeds maximum size (%d bytes)", maxBytes)
+		}
+		if err == nil && len(out) == 0 {
+			return frag, nil
 		}
 		out = append(out, frag...)
 		if err == nil {
@@ -441,7 +452,11 @@ func (c *RustDesktopClient) FragmentNALU(ctx context.Context, req RustFragmentNA
 		}
 	}()
 
-	tokBytes := []byte(c.authToken)
+	tokBytes := c.authTokenBytes
+	if tokBytes == nil && c.authToken != "" {
+		tokBytes = []byte(c.authToken)
+		c.authTokenBytes = tokBytes
+	}
 	if len(tokBytes) > 0xFFFF {
 		return nil, errors.New("auth token exceeds maximum length")
 	}
@@ -464,14 +479,21 @@ func (c *RustDesktopClient) FragmentNALU(ctx context.Context, req RustFragmentNA
 		flags |= pbv1FlagAVCCMode
 	}
 
+	hdrLen := 10 + len(tokBytes) + pbv1MetaLen
 	bodyLen := 2 + len(tokBytes) + pbv1MetaLen + len(req.AnnexB)
-	frame := make([]byte, 8+bodyLen)
-	copy(frame[0:4], pbv1Magic)
-	binary.BigEndian.PutUint32(frame[4:8], uint32(bodyLen))
-	binary.BigEndian.PutUint16(frame[8:10], uint16(len(tokBytes)))
-	copy(frame[10:10+len(tokBytes)], tokBytes)
+	var hdrStack [256]byte
+	var hdrBuf []byte
+	if hdrLen <= len(hdrStack) {
+		hdrBuf = hdrStack[:hdrLen]
+	} else {
+		hdrBuf = make([]byte, hdrLen)
+	}
+	copy(hdrBuf[0:4], pbv1Magic)
+	binary.BigEndian.PutUint32(hdrBuf[4:8], uint32(bodyLen))
+	binary.BigEndian.PutUint16(hdrBuf[8:10], uint16(len(tokBytes)))
+	copy(hdrBuf[10:10+len(tokBytes)], tokBytes)
 
-	m := frame[10+len(tokBytes) : 10+len(tokBytes)+pbv1MetaLen]
+	m := hdrBuf[10+len(tokBytes) : hdrLen]
 	binary.BigEndian.PutUint32(m[0:4], req.Seq)
 	binary.BigEndian.PutUint64(m[4:12], req.PTSUs)
 	binary.BigEndian.PutUint16(m[12:14], req.Width)
@@ -483,14 +505,20 @@ func (c *RustDesktopClient) FragmentNALU(ctx context.Context, req RustFragmentNA
 	binary.BigEndian.PutUint16(m[24:26], uint16(mtu))
 	binary.BigEndian.PutUint16(m[26:28], req.Epoch)
 	m[28] = flags
-	copy(frame[10+len(tokBytes)+pbv1MetaLen:], req.AnnexB)
 
-	if _, err := conn.Write(frame); err != nil {
+	var writeErr error
+	if len(req.AnnexB) == 0 {
+		_, writeErr = conn.Write(hdrBuf)
+	} else {
+		bufs := net.Buffers{hdrBuf, req.AnnexB}
+		_, writeErr = bufs.WriteTo(conn)
+	}
+	if writeErr != nil {
 		_ = c.Close()
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
-		return nil, fmt.Errorf("write PBV1 request: %w", err)
+		return nil, fmt.Errorf("write PBV1 request: %w", writeErr)
 	}
 
 	var hdr [5]byte
@@ -532,12 +560,24 @@ func (c *RustDesktopClient) FragmentNALU(ctx context.Context, req RustFragmentNA
 	csLen := int(binary.BigEndian.Uint16(csLenBuf[:]))
 	var codecStr string
 	if csLen > 0 {
-		csBuf := make([]byte, csLen)
+		var csStack [64]byte
+		var csBuf []byte
+		if csLen <= len(csStack) {
+			csBuf = csStack[:csLen]
+		} else {
+			csBuf = make([]byte, csLen)
+		}
 		if _, err := io.ReadFull(reader, csBuf); err != nil {
 			_ = c.Close()
 			return nil, fmt.Errorf("read PBV1 codec string: %w", err)
 		}
-		codecStr = string(csBuf)
+		if len(c.lastCodecBytes) == csLen && bytes.Equal(c.lastCodecBytes, csBuf) {
+			codecStr = c.lastCodecStr
+		} else {
+			codecStr = string(csBuf)
+			c.lastCodecBytes = append(c.lastCodecBytes[:0], csBuf...)
+			c.lastCodecStr = codecStr
+		}
 	}
 
 	var countBuf [4]byte

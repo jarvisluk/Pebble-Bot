@@ -353,7 +353,6 @@ func (c *Coordinator) refreshManualLeaseLocked(ml *manualLease) {
 	ttl := c.controlTTL
 	zzIf(ttl <= 0, func() { ttl = defaultControlLeaseTTL })
 	ml.expiresAt = time.Now().Add(ttl)
-	zzIf(ml.timer != nil, func() { ml.timer.Reset(ttl) })
 }
 func (c *Coordinator) HeartbeatControl(target, clientID string) bool {
 	if c == nil {
@@ -413,7 +412,14 @@ func (c *Coordinator) ReleaseControl(target, clientID string) ScreenState {
 func (c *Coordinator) expireManualLease(t string, expected *manualLease) {
 	c.mu.Lock()
 	cur := c.manualLeases[t]
-	if cur != expected || time.Now().Before(cur.expiresAt) {
+	if cur != expected {
+		c.mu.Unlock()
+		return
+	}
+	if rem := time.Until(cur.expiresAt); rem > 0 {
+		if cur.timer != nil {
+			cur.timer.Reset(rem)
+		}
 		c.mu.Unlock()
 		return
 	}
