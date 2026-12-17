@@ -317,6 +317,8 @@ func (s *HTTPServer) handleOutboundMessage(w http.ResponseWriter, r *http.Reques
 	)
 	if p.Kind == principalScoped && strings.TrimSpace(p.TaskID) != "" {
 		msg, err = s.hub.SendOutboundMessageForTask(botID, p.TaskID, req.Text, req.Images, req.Files...)
+	} else if p.Kind == principalScoped && strings.EqualFold(strings.TrimSpace(p.Role), "watch_probe") {
+		msg, err = s.hub.SendOutboundMessageDetached(botID, req.Text, req.Images, req.Files...)
 	} else {
 		msg, err = s.hub.SendOutboundMessage(botID, req.Text, req.Images, req.Files...)
 	}

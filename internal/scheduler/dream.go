@@ -116,6 +116,7 @@ func (s *Scheduler) executeMemoryDream(ctx context.Context, scheduledAt time.Tim
 		return false, nil
 	}
 	log.Printf("[scheduler] firing system memory dream")
+	s.hub.RecordMeshRoutineSlotStarted(memoryDreamBotID, memoryDreamRoutineID, slotKey)
 	started := s.currentTime()
 	results, err := s.hub.RunMemoryDream(ctx, "", false)
 	finished := s.currentTime()

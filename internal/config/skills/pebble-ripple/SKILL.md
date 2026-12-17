@@ -38,7 +38,7 @@ pebble task land --id <taskId> --remove-worktree
 - Completion reports and milestone events are recorded on the Ripple timeline automatically; idle completed members cost **zero tokens** and do not trigger stall watchdog noise.
 - Mention recipients with bare `@alias` (outside Markdown code spans) ONLY when you want to wake or steer them; wrap names in backticks (`` `@alias` ``) when passively referencing them. Directed mentions on steerable harnesses (`agy`, `claude`, `codex`, `pi`) steer running members at the next tool boundary. Output **ONLY `NO_REPLY`** if a wake-up needs no action or board post.
 - If a member hits a model quota/rate limit (`paused_quota`), it pauses without blind retries and alerts `@coordinator`. Move it onto another model or harness via `pebble ripple model --id <id> --alias <alias> --harness <h> --model <m>` to resume cleanly.
-- Sub-bot members (`PEBBLE_TASK_ID` set) cannot invoke coordinator-only mutations (`ripple start|add|model|land|retire|close`, `task land|rollback|cancel|update`, `worktree prune|remove`).
+- Sub-bot members (`PEBBLE_TASK_ID` set) cannot invoke coordinator-only mutations (`ripple start|add|model|land|retire|close`, `task land|rollback|cancel|update`, `worktree prune|remove`), `send_message` / `pebble bot send` (`403`), or spawning `kind=routine` / `delivery=receipt` tasks.
 
 ## 4. Parallel Ripple Workflow
 

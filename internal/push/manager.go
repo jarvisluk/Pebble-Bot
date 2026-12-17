@@ -572,15 +572,17 @@ func (m *Manager) handleBotStatus(botID string, payload any) {
 }
 func (m *Manager) handleTaskLifecycle(evtType, botID string, payload any) {
 	var t struct {
-		ID       string `json:"id"`
-		TaskID   string `json:"taskId"`
-		BotID    string `json:"botId"`
-		Status   string `json:"status"`
-		Alias    string `json:"alias"`
-		Title    string `json:"title"`
-		Delivery string `json:"delivery"`
-		Output   string `json:"output"`
-		Error    string `json:"error"`
+		ID           string `json:"id"`
+		TaskID       string `json:"taskId"`
+		BotID        string `json:"botId"`
+		Kind         string `json:"kind"`
+		ReplyToBotID string `json:"replyToBotId"`
+		Status       string `json:"status"`
+		Alias        string `json:"alias"`
+		Title        string `json:"title"`
+		Delivery     string `json:"delivery"`
+		Output       string `json:"output"`
+		Error        string `json:"error"`
 	}
 	if !decodePayload(payload, &t) {
 		return
@@ -697,12 +699,19 @@ func (m *Manager) handleTaskLifecycle(evtType, botID string, payload any) {
 		m.syncUnifiedBotActivity(false, "", "", time.Time{}, 0, "")
 	}
 	if evtType == "task_completed" {
-		m.maybeAlertTaskCompleted(botID, taskID, taskLabel, status, delivery, taskBody)
+		m.maybeAlertTaskCompleted(botID, taskID, taskLabel, t.Kind, t.ReplyToBotID, status, delivery, taskBody)
 	}
 }
-func (m *Manager) maybeAlertTaskCompleted(botID, taskID, taskLabel, status, delivery, body string) {
+func isPushNoReplyText(s string) bool {
+	clean := strings.Trim(strings.TrimSpace(s), " \t\r\n`*_\"'.。!") // i18n:allow-cjk
+	return strings.EqualFold(clean, "NO_REPLY")
+}
+func (m *Manager) maybeAlertTaskCompleted(botID, taskID, taskLabel, taskKind, replyToBotID, status, delivery, body string) {
+	if strings.EqualFold(strings.TrimSpace(taskKind), state.TaskKindRoutine) {
+		return
+	}
 	shouldNotifyFailed := status == state.TaskStatusFailed && delivery != state.TaskDeliveryReceipt
-	shouldNotifySilentDone := status == state.TaskStatusCompleted && delivery == state.TaskDeliverySilent
+	shouldNotifySilentDone := status == state.TaskStatusCompleted && delivery == state.TaskDeliverySilent && strings.TrimSpace(replyToBotID) == "" && !isPushNoReplyText(body)
 	if !shouldNotifyFailed && !shouldNotifySilentDone {
 		return
 	}

@@ -488,3 +488,42 @@ func TestMeshStandbyGracePreventsSplitBrainAndClaimsInFlightSlot(t *testing.T) {
 	tbFailIf(t, err != nil || run == nil || run.Status != "ok", "expected standby takeover when higher peers stay offline after grace, got run=%+v err=%v", run, err)
 	tbFailIf(t, waited != 30*time.Second, "expected 30s grace wait before takeover, got %s", waited)
 }
+
+func TestMeshHardeningIntervalAlignmentOnDemandAndOnceRunningSlot(t *testing.T) {
+	// 1. Interval routines align to deterministic UTC buckets across staggered node boot times.
+	sched := config.ScheduleConfig{ID: "live-rolling-summary", EveryMinutes: 10}
+	tA := time.Date(2026, 12, 17, 9, 54, 55, 0, time.UTC)
+	tB := time.Date(2026, 12, 17, 9, 55, 25, 0, time.UTC)
+	nextA := nextAlignedInterval(tA, 10)
+	nextB := nextAlignedInterval(tB, 10)
+	tbFailIf(t, !nextA.Equal(nextB) || nextA.Minute() != 0 || nextA.Hour() != 10, "expected staggered 10m intervals to align to 10:00 UTC, got nextA=%s nextB=%s", nextA, nextB)
+	slotA := buildRoutineSlotKey("echo", "live-rolling-summary", sched, tA, "interval")
+	slotB := buildRoutineSlotKey("echo", "live-rolling-summary", sched, tB, "interval")
+	tbFailIf(t, slotA != slotB || slotA != "echo:live-rolling-summary:interval:2026-12-17T09:50", "expected identical UTC bucket slotKey, got slotA=%s slotB=%s", slotA, slotB)
+
+	// 2. Unlisted / on_demand node gets higherCount > 0 (never 0) and once routines respect active running claims.
+	tmp := t.TempDir()
+	store := tbVal(state.NewStore(filepath.Join(tmp, "sessions.json")))(t)
+	meshEnabled := true
+	h := hub.New(&config.HubConfig{ProjectRoot: tmp, SharedDir: filepath.Join(tmp, "shared"), StateFile: filepath.Join(tmp, "sessions.json"), Mesh: &config.MeshConfig{Enabled: &meshEnabled, ListenAddr: "127.0.0.1:0"}}, store, nil, harness.NewRegistry())
+	defer h.Close()
+	tbFailIf(t, h.StartMesh() != nil, "start mesh")
+	onDemand := []string{h.HostID()}
+	_, schedErr := h.SetMeshDeviceSchedule([]string{"predator-a0c1", "mac-mini"}, &onDemand)
+	tbFailIf(t, schedErr != nil, "set mesh schedule: %v", schedErr)
+	tbFailIf(t, h.MeshScheduleHigherDeviceCount() != 2, "expected on_demand node to see 2 higher devices, got %d", h.MeshScheduleHigherDeviceCount())
+	tbFailIf(t, h.IsHighestConfiguredScheduleDevice(), "on_demand node must not be highest configured schedule device")
+
+	onceSlot := "ops:one-shot:once:2026-12-17T12:00:00"
+	h.RecordMeshRoutineSlotStarted("ops", "one-shot", onceSlot)
+	tbFailIf(t, !h.HasMeshRoutineSlotKey(onceSlot, true), "expected active running claim to block completedOnly once-slot check")
+	_, _ = h.RecordRoutineRun(state.RoutineRun{BotID: "ops", RoutineID: "one-shot", Status: "error", SlotKey: onceSlot})
+	tbFailIf(t, h.HasMeshRoutineSlotKey(onceSlot, true), "expected terminal error status to unblock once-slot retry")
+
+	// 3. Shared IsNoReplyMarker handles markdown/punctuation variants uniformly.
+	for _, sample := range []string{"NO_REPLY", " `NO_REPLY` ", "**NO_REPLY**", "no_reply.", "\"NO_REPLY\"!"} {
+		tbFailIf(t, !hub.IsNoReplyMarker(sample), "expected IsNoReplyMarker(%q) == true", sample)
+	}
+	tbFailIf(t, hub.IsNoReplyMarker("NO_REPLY please check this"), "unexpected match on non-marker text")
+}
+

@@ -842,7 +842,8 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 		}
 		return targetNode == allowedNode || targetNode == "_default"
 	}
-	if p.TaskID != "" && isCoordinatorOnlyScopedRoute(method, cp) {
+	isWatchProbe := strings.EqualFold(strings.TrimSpace(p.Role), "watch_probe")
+	if (p.TaskID != "" || isWatchProbe) && isCoordinatorOnlyScopedRoute(method, cp) {
 		return false
 	}
 	if targetBotID, ok := isBotCompactionOrRotateRoute(method, cp); ok {
@@ -851,7 +852,7 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 	if isMCPRoute(method, cp) || isScopedProjectRoute(method, cp) {
 		return true
 	}
-	if p.TaskID == "" {
+	if p.TaskID == "" && !isWatchProbe {
 		if p.CanManageBots && isPrimaryBotManageRoute(method, cp) {
 			return true
 		}
@@ -876,7 +877,7 @@ func scopedTokenAllowsRequest(p authPrincipal, method, reqPath string) bool {
 			return true
 		}
 	}
-	if botID, ok := isBotRoutineMutationRoute(method, cp); ok && p.BotID != "" {
+	if botID, ok := isBotRoutineMutationRoute(method, cp); ok && p.BotID != "" && !isWatchProbe {
 		if botID == p.BotID || p.TaskID == "" {
 			return true
 		}

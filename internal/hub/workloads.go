@@ -130,7 +130,9 @@ func (h *Hub) persistWorkloadLease(ctx context.Context, lease WorkloadLease) err
 		}
 		wctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		_, _ = evLog.AppendLocal(wctx, meshWorkloadLeaseStream, meshWorkloadLeaseEventKind, raw)
+		if _, err := evLog.AppendLocal(wctx, meshWorkloadLeaseStream, meshWorkloadLeaseEventKind, raw); err == nil {
+			h.notifyLocalSyncChange("eventlog", "")
+		}
 	}
 	return nil
 }

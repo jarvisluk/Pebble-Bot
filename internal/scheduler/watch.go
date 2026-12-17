@@ -291,7 +291,7 @@ func (s *Scheduler) prepareWatchProbe(ctx context.Context, bot config.BotConfig,
 	}
 	timeoutSec, scopedTok := sched.EffectiveWatchTimeoutSec(), ""
 	if s.hub != nil {
-		scopedTok = s.hub.IssueScopedToken(hub.ScopedTokenClaims{BotID: bot.ID, Role: "bot", CanApprove: false})
+		scopedTok = s.hub.IssueScopedToken(hub.ScopedTokenClaims{BotID: bot.ID, Role: "watch_probe", CanApprove: false})
 		defer s.hub.RevokeScopedToken(scopedTok)
 	}
 	var vaultEnv map[string]string

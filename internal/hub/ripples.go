@@ -1298,7 +1298,10 @@ func (h *Hub) buildRippleUnreadDigest(r state.Ripple, afterSeq, upToSeq int64) s
 	return digest
 }
 func (h *Hub) buildRippleUnreadDigestForMember(r state.Ripple, afterSeq, upToSeq int64, selfTaskID string) (string, int64) {
-	fallback := fmt.Sprintf("[Ripple %s board update #%d] Check the board (`pebble ripple read --id %s`) and respond via `pebble ripple post --id %s --body \"...\"`.", r.ID, upToSeq, r.ID, r.ID)
+	fallback := fmt.Sprintf("[Ripple %s board update #%d] Check the board (`pebble ripple read --id %s`) and reply in ordinary text (auto-posted to `@coordinator`; output `NO_REPLY` if no action is needed, or use `pebble ripple post --id %s --body \"...\"` only to ping a teammate).", r.ID, upToSeq, r.ID, r.ID)
+	if selfTaskID == "" {
+		fallback = fmt.Sprintf("[Ripple %s board update #%d] Check the board (`pebble ripple read --id %s`) and steer teammates via `pebble ripple post --id %s --body \"@alias ...\"` if needed.", r.ID, upToSeq, r.ID, r.ID)
+	}
 	if h.store == nil {
 		return fallback, 0
 	}
@@ -1345,7 +1348,11 @@ func (h *Hub) buildRippleUnreadDigestForMember(r state.Ripple, afterSeq, upToSeq
 	if included == 0 {
 		return fallback, 0
 	}
-	lines = append(lines, fmt.Sprintf("Respond on the board via `pebble ripple post --id %s --body \"...\"` mentioning `@coordinator` or the relevant teammate.", r.ID))
+	if selfTaskID != "" {
+		lines = append(lines, fmt.Sprintf("Reply in ordinary text (auto-posted to `@coordinator`), output `NO_REPLY` if silent, or use `pebble ripple post --id %s --body \"...\"` only for mid-run updates or pinging a teammate.", r.ID))
+	} else {
+		lines = append(lines, fmt.Sprintf("To steer or reply to a teammate on the board, run `pebble ripple post --id %s --body \"@alias ...\"`.", r.ID))
+	}
 	return strings.Join(lines, "\n\n"), deliveredSeq
 }
 
@@ -1585,7 +1592,7 @@ func (h *Hub) flushRippleCoordinatorWake(r state.Ripple, latestSeq int64) {
 	if memberSummary != "" {
 		summaryBlock = "\n\n" + memberSummary
 	}
-	coordinatorPrompt := fmt.Sprintf("%s%s\n\n[Coordinator Reminder: You are coordinating Ripple %s (%s). Assess the progress and changed files above. If any change touches core capabilities, shared contracts, security/data layers, or shows overlapping files across workers, dispatch an independent reviewer (`pebble ripple add --id %s --alias review-<topic> --role reviewer --brief \"...\"`) or inspect diffs (`pebble ripple diff --id %s --alias <worker>`). If changes are straightforward and verified, land worktrees (`pebble ripple land --id %s --alias <worker> --remove-worktree`), close the Ripple (`pebble ripple close --id %s --cleanup-worktrees`), and report to the user in plain language (lead with the outcome and next step; omit raw task/branch IDs, hashes, code symbols, and test commands unless asked, and use inline code sparingly). Never proactively refuse, auto-reject approvals, or forward a passive dead-end on blockers or uncertainty — resolve what you can or escalate to the user via `send_card`, `request_secret`, or `request_takeover`.]", digest, summaryBlock, r.ID, r.Title, r.ID, r.ID, r.ID, r.ID)
+	coordinatorPrompt := fmt.Sprintf("%s%s\n\n[Coordinator Reminder: You are coordinating Ripple %s (%s). Assess the progress and changed files above. If any change touches core capabilities, shared contracts, security/data layers, or shows overlapping files across workers, dispatch an independent reviewer (`pebble ripple add --id %s --alias review-<topic> --role reviewer --brief \"...\"`) or inspect diffs (`pebble ripple diff --id %s --alias <worker>`). If changes are straightforward and verified, land worktrees (`pebble ripple land --id %s --alias <worker> --remove-worktree`), close the Ripple (`pebble ripple close --id %s --cleanup-worktrees`), and report to the user via `send_message` in plain language (ordinary text in background Ripple wakeups is stored as internal; lead with the outcome and next step; omit raw task/branch IDs, hashes, code symbols, and test commands unless asked, and use inline code sparingly; end with `NO_REPLY` once sent). Never proactively refuse, auto-reject approvals, or forward a passive dead-end on blockers or uncertainty — resolve what you can or escalate to the user via `send_card`, `request_secret`, or `request_takeover`.]", digest, summaryBlock, r.ID, r.Title, r.ID, r.ID, r.ID, r.ID)
 	if _, err := h.SendAsync(r.BotID, coordinatorPrompt, SendOptions{Source: "ripple:" + r.ID}); err != nil {
 		log.Printf("[ripple] wake coordinator bot=%s for ripple=%s failed: %v", r.BotID, r.ID, err)
 		return
@@ -1994,7 +2001,7 @@ func (h *Hub) notifyRippleWorkerFailed(task state.BotTask, errMsg string) {
 }
 func (h *Hub) maybeAutoPostRippleWorkerOutput(task state.BotTask, output string, turnStartedAt time.Time, turnStartBoardSeq int64) {
 	trimmed := strings.TrimSpace(output)
-	if trimmed == "" || trimmed == "NO_REPLY" || h.store == nil {
+	if trimmed == "" || IsNoReplyMarker(trimmed) || h.store == nil {
 		return
 	}
 	const pageLimit = 200

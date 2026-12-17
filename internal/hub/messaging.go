@@ -590,6 +590,15 @@ func (h *Hub) taskKindForOutbound(taskID string) (string, bool) {
 	}
 	return "", false
 }
+func (h *Hub) TaskOutboundSentCount(taskID string) int {
+	taskID = strings.TrimSpace(taskID)
+	if h == nil || taskID == "" {
+		return 0
+	}
+	h.tasksMu.Lock()
+	defer h.tasksMu.Unlock()
+	return h.taskOutboundSent[taskID]
+}
 func (h *Hub) ConsumeTaskOutboundSent(taskID string) int {
 	taskID = strings.TrimSpace(taskID)
 	if h == nil || taskID == "" {
@@ -603,6 +612,9 @@ func (h *Hub) ConsumeTaskOutboundSent(taskID string) int {
 }
 func (h *Hub) SendOutboundMessage(botID, text string, images []OutboundImage, files ...OutboundFile) (state.ChatMessage, error) {
 	return h.sendOutboundMessage(botID, "", text, images, files...)
+}
+func (h *Hub) SendOutboundMessageDetached(botID, text string, images []OutboundImage, files ...OutboundFile) (state.ChatMessage, error) {
+	return h.sendOutboundMessage(botID, "detached", text, images, files...)
 }
 func (h *Hub) SendOutboundMessageForTask(botID, taskID, text string, images []OutboundImage, files ...OutboundFile) (state.ChatMessage, error) {
 	taskID = strings.TrimSpace(taskID)
