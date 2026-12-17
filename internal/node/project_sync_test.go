@@ -551,3 +551,74 @@ func TestProjectSyncDirtyWorkingTreeRecordsSkippedFF(t *testing.T) {
 		t.Fatalf("expected defensive copy of LastSkippedFF, got %v", d2.LastSkippedFF)
 	}
 }
+
+func TestNodeRPCProjectAttachMultiRootAndMismatch(t *testing.T) {
+	tmp := t.TempDir()
+	extRelay := filepath.Join(tmp, "relay.git")
+	tbMust(t, os.MkdirAll(extRelay, 0o755))
+	runTestGit(t, extRelay, "init", "--bare", "-b", "main")
+
+	multiRepo := filepath.Join(tmp, "multi-root")
+	origRoot := initTestRepo(t, multiRepo, "orig.txt", "original\n")
+	runTestGit(t, multiRepo, "checkout", "--orphan", "newer")
+	runTestGit(t, multiRepo, "rm", "-rf", ".")
+	tbMust(t, os.WriteFile(filepath.Join(multiRepo, "newer.txt"), []byte("newer\n"), 0o644))
+	runTestGit(t, multiRepo, "add", "newer.txt")
+	runTestGit(t, multiRepo, "commit", "-m", "newer root")
+	newerRoot := runTestGit(t, multiRepo, "rev-parse", "HEAD")
+	runTestGit(t, multiRepo, "merge", "--allow-unrelated-histories", "-m", "merge orig", "main")
+	runTestGit(t, multiRepo, "checkout", "-B", "main")
+	runTestGit(t, multiRepo, "branch", "-D", "newer")
+
+	unrelatedRepo := filepath.Join(tmp, "unrelated")
+	initTestRepo(t, unrelatedRepo, "other.txt", "other\n")
+
+	agent := NewAgent(AgentOptions{
+		NodeID:      "node-multi",
+		BaseURL:     "http://127.0.0.1:1",
+		Permissions: []string{PermFiles},
+		Enabled:     false,
+	})
+	defer agent.Close()
+
+	// 1. Multi-root repo where --first-parent is newerRoot, but ExpectedRoot is second-parent origRoot -> must succeed.
+	attachArgs, err := json.Marshal(ProjectAttachArgs{
+		ProjectID:    "multi-proj",
+		Path:         multiRepo,
+		RelayMode:    project.RelayModeExternal,
+		RelayURL:     extRelay,
+		ExpectedRoot: origRoot,
+	})
+	tbMust(t, err)
+	res := agent.execute(context.Background(), Command{Action: "project_attach", Args: attachArgs})
+	tbFailIf(t, !res.OK, "expected multi-root project_attach to succeed, got %+v", res)
+
+	var resp ProjectAttachResponse
+	tbMust(t, json.Unmarshal([]byte(res.Output), &resp))
+	tbFailIf(t, !resp.Attached || resp.Probe == nil, "unexpected attach response: %+v", resp)
+	tbFailIf(t, resp.Probe.RootCommit != newerRoot || !resp.Probe.MatchesRootCommit(origRoot), "expected probe first-parent=%s matching origRoot=%s, got %+v", newerRoot, origRoot, resp.Probe)
+
+	wsList := agent.snapshotWorkspaces()
+	tbFailIf(t, len(wsList) != 1 || wsList[0].RootCommit != origRoot, "expected persisted workspace RootCommit=%s, got %+v", origRoot, wsList)
+	if meta := agent.relayMetaFor("multi-proj"); meta.ExpectedRoot != origRoot {
+		t.Fatalf("expected relay meta ExpectedRoot=%s, got %q", origRoot, meta.ExpectedRoot)
+	}
+
+	// 2. Unrelated repo where no root matches ExpectedRoot -> must fail with root_commit_mismatch.
+	badArgs, err := json.Marshal(ProjectAttachArgs{
+		ProjectID:    "other-proj",
+		Path:         unrelatedRepo,
+		RelayMode:    project.RelayModeExternal,
+		RelayURL:     extRelay,
+		ExpectedRoot: origRoot,
+	})
+	tbMust(t, err)
+	badRes := agent.execute(context.Background(), Command{Action: "project_attach", Args: badArgs})
+	tbFailIf(t, badRes.OK, "expected unrelated project_attach to fail, got %+v", badRes)
+	var errPayload struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	tbMust(t, json.Unmarshal([]byte(badRes.Output), &errPayload))
+	tbFailIf(t, errPayload.Code != project.ErrCodeRootCommitMismatch, "expected error code %q, got %+v", project.ErrCodeRootCommitMismatch, errPayload)
+}

@@ -252,3 +252,52 @@ func TestHubMeshProjectRPCSecurityPolicies(t *testing.T) {
 		t.Fatal("expected revoked peer project_attach to fail closed")
 	}
 }
+
+func TestHubMeshProjectAttachMultiRootAndMismatch(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	enabled := true
+	tmp := t.TempDir()
+	realTmp, err := filepath.EvalSymlinks(tmp)
+	if err != nil {
+		realTmp = tmp
+	}
+	multiRepo := filepath.Join(realTmp, "multi-repo")
+	origRoot, _ := makeHubMultiRootRepo(t, multiRepo)
+	unrelatedRepo := filepath.Join(realTmp, "unrelated-repo")
+	initHubTestRepo(t, unrelatedRepo, "other.txt", "other\n")
+
+	dummy := &taskTestHarness{
+		kind: "codex",
+		fn: func(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+			return &harness.TurnResult{BotID: opts.Bot.ID, Text: "ok"}, nil
+		},
+	}
+	hubB, _ := newTaskTestHub(t, dummy, func(cfg *config.HubConfig) {
+		cfg.Mesh = &config.MeshConfig{Enabled: &enabled, ListenAddr: "127.0.0.1:0"}
+		cfg.Node = &config.NodeConfig{ID: "mesh-b", Name: "Mesh B", Permissions: []string{node.PermFiles}}
+	})
+	hubA, _ := newTaskTestHub(t, dummy, func(cfg *config.HubConfig) {
+		cfg.Mesh = &config.MeshConfig{Enabled: &enabled, ListenAddr: "127.0.0.1:0"}
+		cfg.Node = &config.NodeConfig{ID: "mesh-a", Name: "Mesh A", Permissions: []string{node.PermFiles}}
+		cfg.Projects = []project.ProjectConfig{{ID: "mesh-multi", Name: "Mesh Multi", RootCommit: origRoot}}
+	})
+
+	hubA.RegisterDeviceMeshPeer("mesh-b", hubB.MeshNode().PeerID(), hubB.MeshNode().LocalAddr().String())
+	hubB.RegisterDeviceMeshPeer("mesh-a", hubA.MeshNode().PeerID(), hubA.MeshNode().LocalAddr().String())
+
+	// 1. Multi-root repo where origRoot is second-parent root -> attach over mesh succeeds.
+	view, err := hubA.AttachProject(ctx, "mesh-multi", ProjectAttachRequest{NodeID: "mesh-b", Path: multiRepo})
+	tbFailIf(t, err != nil, "mesh AttachProject(multi-root) failed: %v", err)
+	tbFailIf(t, view == nil || view.Config.RootCommit != origRoot, "unexpected mesh attach view: %+v", view)
+
+	hubBWorkspaces := hubB.snapshotLocalWorkspaces()
+	tbFailIf(t, len(hubBWorkspaces) != 1 || hubBWorkspaces[0].RootCommit != origRoot, "expected mesh-b persisted workspace RootCommit=%s, got %+v", origRoot, hubBWorkspaces)
+
+	// 2. Unrelated repo -> fails with ErrRootCommitMismatch.
+	if _, err := hubA.AttachProject(ctx, "mesh-multi", ProjectAttachRequest{NodeID: "mesh-b", Path: unrelatedRepo}); !errors.Is(err, project.ErrRootCommitMismatch) {
+		t.Fatalf("expected ErrRootCommitMismatch over mesh for unrelated repo, got %v", err)
+	}
+}

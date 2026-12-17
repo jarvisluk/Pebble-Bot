@@ -413,12 +413,10 @@ func (a *Agent) rpcProjectAttach(ctx context.Context, raw json.RawMessage) Resul
 	if existingWS != nil && strings.TrimSpace(existingWS.ProjectID) != "" && strings.TrimSpace(existingWS.ProjectID) != projectID {
 		return projectErrorResult(&project.Error{Code: project.ErrCodeMountConflict, Message: fmt.Sprintf("directory %q is already mounted to project %q (workspace %q)", existingWS.Path, existingWS.ProjectID, existingWS.ID), Err: project.ErrMountConflict})
 	}
-	if expected := strings.TrimSpace(args.ExpectedRoot); expected != "" {
-		if err := project.ValidateRootCommit(expected); err != nil {
+	expectedRoot := strings.TrimSpace(args.ExpectedRoot)
+	if expectedRoot != "" {
+		if err := project.VerifyLocalRootCommit(ctx, probe.RepoRoot, expectedRoot); err != nil {
 			return projectErrorResult(err)
-		}
-		if probe.RootCommit != "" && !strings.EqualFold(probe.RootCommit, expected) {
-			return projectErrorResult(&project.Error{Code: project.ErrCodeRootCommitMismatch, Message: fmt.Sprintf("repository root commit %s does not match project root commit %s", probe.RootCommit, expected), Err: project.ErrRootCommitMismatch})
 		}
 	}
 	for _, other := range workspaces {
@@ -454,13 +452,17 @@ func (a *Agent) rpcProjectAttach(ctx context.Context, raw json.RawMessage) Resul
 		if strings.TrimSpace(args.CredEnvVar) != "" || m.effectiveMode() == project.RelayModeHubMirror {
 			m.CredEnvVar = strings.TrimSpace(args.CredEnvVar)
 		}
-		if strings.TrimSpace(args.ExpectedRoot) != "" {
-			m.ExpectedRoot = strings.TrimSpace(args.ExpectedRoot)
+		if expectedRoot != "" {
+			m.ExpectedRoot = expectedRoot
 		} else if probe.RootCommit != "" {
 			m.ExpectedRoot = probe.RootCommit
 		}
 	})
-	ws := NodeWorkspace{Path: probe.RepoRoot, IsGit: true, DefaultBranch: probe.DefaultBranch, ProjectID: projectID, SyncEnabled: cloneBoolPtr(args.SyncEnabled), AutoFastForward: strings.ToLower(strings.TrimSpace(args.AutoFastForward)), ShadowWIP: cloneBoolPtr(args.ShadowWIP), RootCommit: probe.RootCommit, CanonicalOrigin: probe.CanonicalOrigin, UpstreamURL: probe.OriginURL}
+	wsRoot := probe.RootCommit
+	if expectedRoot != "" && probe.HasRootCommits() {
+		wsRoot = expectedRoot
+	}
+	ws := NodeWorkspace{Path: probe.RepoRoot, IsGit: true, DefaultBranch: probe.DefaultBranch, ProjectID: projectID, SyncEnabled: cloneBoolPtr(args.SyncEnabled), AutoFastForward: strings.ToLower(strings.TrimSpace(args.AutoFastForward)), ShadowWIP: cloneBoolPtr(args.ShadowWIP), RootCommit: wsRoot, CanonicalOrigin: probe.CanonicalOrigin, UpstreamURL: probe.OriginURL}
 	if existingWS != nil {
 		ws.ID, ws.Name = existingWS.ID, existingWS.Name
 		if alreadyMounted {
@@ -631,7 +633,10 @@ func (a *Agent) rpcProjectCheckout(ctx context.Context, raw json.RawMessage) Res
 		if m.RelayURL = strings.TrimSpace(args.RelayURL); strings.TrimSpace(args.RefNamespace) != "" {
 			m.RefNamespace = strings.TrimSpace(args.RefNamespace)
 		}
-		if m.CredEnvVar = strings.TrimSpace(args.RelayCredEnv); res.RootCommit != "" {
+		m.CredEnvVar = strings.TrimSpace(args.RelayCredEnv)
+		if expected := strings.TrimSpace(args.ExpectedRoot); expected != "" {
+			m.ExpectedRoot = expected
+		} else if res.RootCommit != "" {
 			m.ExpectedRoot = res.RootCommit
 		}
 	})

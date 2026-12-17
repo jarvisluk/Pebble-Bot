@@ -696,65 +696,114 @@ func listRefNamesUnderPrefixFast(commonDir, prefix string) ([]string, bool) {
 }
 
 type rootCommitCacheKey struct {
-	commonDir string
-	headSHA   string
+	commonDir  string
+	headSHA    string
+	refsDigest string
+}
+
+type rootCommitCacheEntry struct {
+	rootCommit  string
+	rootCommits []string
 }
 
 type rootCommitWaiter struct {
-	done       chan struct{}
-	rootCommit string
+	done        chan struct{}
+	rootCommit  string
+	rootCommits []string
 }
 
 const rootCommitCacheMaxSize = 1024
 
 var (
 	rootCommitCacheMu       sync.Mutex
-	rootCommitCache         = make(map[rootCommitCacheKey]string)
+	rootCommitCache         = make(map[rootCommitCacheKey]rootCommitCacheEntry)
 	rootCommitCacheInFlight = make(map[rootCommitCacheKey]*rootCommitWaiter)
 )
 
-func resolveRootCommitCached(ctx context.Context, repoRoot, commonDir, headSHA string) string {
-	if headSHA == "" {
-		return ""
+func resolveRootCommitsCached(ctx context.Context, repoRoot, commonDir, headSHA string) (string, []string) {
+	refsDigest, digestOK := computeRefsDigestFast(repoRoot, []string{"refs"})
+	if headSHA == "" && digestOK && refsDigest == "" {
+		return "", nil
 	}
-	key := rootCommitCacheKey{commonDir: commonDir, headSHA: headSHA}
+	if !digestOK {
+		return computeRootCommits(ctx, repoRoot, headSHA)
+	}
+	key := rootCommitCacheKey{commonDir: commonDir, headSHA: headSHA, refsDigest: refsDigest}
 	rootCommitCacheMu.Lock()
 	if cached, ok := rootCommitCache[key]; ok {
 		rootCommitCacheMu.Unlock()
-		return cached
+		return cached.rootCommit, append([]string(nil), cached.rootCommits...)
 	}
 	if waiter, pending := rootCommitCacheInFlight[key]; pending {
 		rootCommitCacheMu.Unlock()
 		select {
 		case <-waiter.done:
-			return waiter.rootCommit
+			return waiter.rootCommit, append([]string(nil), waiter.rootCommits...)
 		case <-ctx.Done():
-			return ""
+			return "", nil
 		}
 	}
 	waiter := &rootCommitWaiter{done: make(chan struct{})}
 	rootCommitCacheInFlight[key] = waiter
 	rootCommitCacheMu.Unlock()
 
-	var root string
-	if roots, err := runGitReadOnly(ctx, repoRoot, "rev-list", "--max-parents=0", "--first-parent", headSHA, "--"); err == nil {
-		root = lastNonEmptyLine(roots)
-	}
-	if root == "" {
-		if roots, err := runGitReadOnly(ctx, repoRoot, "rev-list", "--max-parents=0", headSHA, "--"); err == nil {
-			root = lastNonEmptyLine(roots)
-		}
-	}
+	root, allRoots := computeRootCommits(ctx, repoRoot, headSHA)
 	waiter.rootCommit = root
+	waiter.rootCommits = allRoots
 	rootCommitCacheMu.Lock()
-	if root != "" {
+	if root != "" || len(allRoots) > 0 {
 		if len(rootCommitCache) >= rootCommitCacheMaxSize {
 			clear(rootCommitCache)
 		}
-		rootCommitCache[key] = root
+		rootCommitCache[key] = rootCommitCacheEntry{rootCommit: root, rootCommits: allRoots}
 	}
 	delete(rootCommitCacheInFlight, key)
 	close(waiter.done)
 	rootCommitCacheMu.Unlock()
-	return root
+	return root, append([]string(nil), allRoots...)
+}
+
+func computeRootCommits(ctx context.Context, repoRoot, headSHA string) (string, []string) {
+	var allArgs []string
+	if headSHA != "" {
+		allArgs = []string{"rev-list", "--max-parents=0", "--all", headSHA, "--"}
+	} else {
+		allArgs = []string{"rev-list", "--max-parents=0", "--all"}
+	}
+	var allRoots []string
+	seen := make(map[string]struct{})
+	addRoot := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return
+		}
+		low := strings.ToLower(s)
+		if _, ok := seen[low]; ok {
+			return
+		}
+		seen[low] = struct{}{}
+		allRoots = append(allRoots, s)
+	}
+	if out, err := runGitReadOnly(ctx, repoRoot, allArgs...); err == nil {
+		for _, f := range strings.Fields(out) {
+			addRoot(f)
+		}
+	}
+	var root string
+	if headSHA != "" {
+		if len(allRoots) == 1 {
+			root = allRoots[0]
+		} else {
+			if roots, err := runGitReadOnly(ctx, repoRoot, "rev-list", "--max-parents=0", "--first-parent", headSHA, "--"); err == nil {
+				root = lastNonEmptyLine(roots)
+			}
+			if root == "" {
+				if roots, err := runGitReadOnly(ctx, repoRoot, "rev-list", "--max-parents=0", headSHA, "--"); err == nil {
+					root = lastNonEmptyLine(roots)
+				}
+			}
+			addRoot(root)
+		}
+	}
+	return root, allRoots
 }

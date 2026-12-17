@@ -744,3 +744,99 @@ func TestHandoffDivergenceProtectionAndTaskNotice(t *testing.T) {
 	}
 	tbFailIf(t, !foundEventNotice, "expected divergenceNotice in task status events, got %+v", events)
 }
+
+func makeHubMultiRootRepo(t *testing.T, dir string) (origRoot, newerRoot string) {
+	t.Helper()
+	origRoot = initHubTestRepo(t, dir, "orig.txt", "original\n")
+	runHubTestGit(t, dir, "checkout", "--orphan", "newer")
+	runHubTestGit(t, dir, "rm", "-rf", ".")
+	tbMust(t, os.WriteFile(filepath.Join(dir, "newer.txt"), []byte("newer\n"), 0o644))
+	runHubTestGit(t, dir, "add", "newer.txt")
+	runHubTestGit(t, dir, "commit", "-m", "newer root")
+	newerRoot = runHubTestGit(t, dir, "rev-parse", "HEAD")
+	runHubTestGit(t, dir, "merge", "--allow-unrelated-histories", "-m", "merge original root", "main")
+	runHubTestGit(t, dir, "checkout", "-B", "main")
+	runHubTestGit(t, dir, "branch", "-D", "newer")
+	return origRoot, newerRoot
+}
+
+func TestHubAttachAndAddProjectMultiRootCommit(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	multiRepo := filepath.Join(tmp, "multi-repo")
+	origRoot, newerRoot := makeHubMultiRootRepo(t, multiRepo)
+	tbFailIf(t, origRoot == newerRoot, "expected distinct roots")
+
+	unrelatedRepo := filepath.Join(tmp, "unrelated-repo")
+	unrelatedRoot := initHubTestRepo(t, unrelatedRepo, "other.txt", "other\n")
+
+	// 1. Local AttachProject to an existing project whose RootCommit is the second-parent origRoot.
+	h, _ := newTaskTestHub(t, &taskTestHarness{kind: "fake"}, func(cfg *config.HubConfig) {
+		cfg.Node = &config.NodeConfig{ID: "hub-local", Name: "Hub Local"}
+		cfg.Projects = []project.ProjectConfig{{ID: "multi-proj", Name: "Multi Proj", RootCommit: origRoot}}
+	})
+	view, err := h.AttachProject(ctx, "multi-proj", ProjectAttachRequest{NodeID: "local", Path: multiRepo})
+	tbFailIf(t, err != nil, "local AttachProject(multi-root) failed: %v", err)
+	tbFailIf(t, view.Config.RootCommit != origRoot, "project RootCommit mutated: got %q, want %q", view.Config.RootCommit, origRoot)
+	localWS := h.snapshotLocalWorkspaces()
+	tbFailIf(t, len(localWS) != 1 || localWS[0].RootCommit != origRoot, "expected attached workspace RootCommit=%s, got %+v", origRoot, localWS)
+
+	// Unrelated repo must still fail with ErrRootCommitMismatch.
+	if _, err := h.AttachProject(ctx, "multi-proj", ProjectAttachRequest{NodeID: "local", Path: unrelatedRepo}); !errors.Is(err, project.ErrRootCommitMismatch) {
+		t.Fatalf("expected ErrRootCommitMismatch for unrelated local attach, got %v", err)
+	}
+
+	// 2. AddProject with InitialMount on a fresh clone of multiRepo:
+	//    - No ID -> dedups by matched_root_commit against origRoot.
+	//    - Explicit existing ID -> matches and attaches (no ErrRootCommitMismatch).
+	//    - Explicit existing ID with unrelated repo -> fails with ErrRootCommitMismatch.
+	multiClone := filepath.Join(tmp, "multi-clone")
+	runHubTestGit(t, tmp, "clone", multiRepo, multiClone)
+
+	h2, _ := newTaskTestHub(t, &taskTestHarness{kind: "fake"}, func(cfg *config.HubConfig) {
+		cfg.Node = &config.NodeConfig{ID: "hub-dedup", Name: "Hub Dedup"}
+		cfg.Projects = []project.ProjectConfig{{ID: "existing-multi", Name: "Existing Multi", RootCommit: origRoot}}
+	})
+	dedupView, err := h2.AddProject(ctx, ProjectCreateRequest{
+		Name:         "Different Name",
+		InitialMount: &ProjectInitialMount{NodeID: "local", Path: multiClone},
+	})
+	tbFailIf(t, err != nil, "AddProject dedup(multi-root) failed: %v", err)
+	tbFailIf(t, dedupView.Config.ID != "existing-multi" || !dedupView.Deduplicated || dedupView.DedupReason != "matched_root_commit", "unexpected dedup view: %+v", dedupView)
+
+	idMatchView, err := h2.AddProject(ctx, ProjectCreateRequest{
+		ID:           "existing-multi",
+		InitialMount: &ProjectInitialMount{NodeID: "local", Path: multiClone},
+	})
+	tbFailIf(t, err != nil, "AddProject existing-ID(multi-root) failed: %v", err)
+	tbFailIf(t, idMatchView.Config.ID != "existing-multi" || !idMatchView.Deduplicated, "unexpected existing-ID view: %+v", idMatchView)
+
+	if _, err := h2.AddProject(ctx, ProjectCreateRequest{
+		ID:           "existing-multi",
+		InitialMount: &ProjectInitialMount{NodeID: "local", Path: unrelatedRepo},
+	}); !errors.Is(err, project.ErrRootCommitMismatch) {
+		t.Fatalf("expected ErrRootCommitMismatch for AddProject existing-ID with unrelated repo, got %v", err)
+	}
+
+	// 3. AddProject with explicit RootCommit + multi-root upstream mirror fetch.
+	multiUpstream := filepath.Join(tmp, "multi-upstream.git")
+	tbMust(t, os.MkdirAll(multiUpstream, 0o755))
+	runHubTestGit(t, multiUpstream, "init", "--bare", "-b", "main")
+	runHubTestGit(t, multiRepo, "push", multiUpstream, "refs/heads/main:refs/heads/main")
+	mirrorFetch := true
+	upView, err := h2.AddProject(ctx, ProjectCreateRequest{
+		ID:         "upstream-multi-ok",
+		RootCommit: origRoot,
+		Upstream:   &project.UpstreamConfig{URL: multiUpstream, MirrorFetch: &mirrorFetch},
+	})
+	tbFailIf(t, err != nil, "AddProject upstream multi-root failed: %v", err)
+	tbFailIf(t, upView.Config.RootCommit != origRoot, "expected preserved RootCommit=%s, got %q", origRoot, upView.Config.RootCommit)
+
+	if _, err := h2.AddProject(ctx, ProjectCreateRequest{
+		ID:         "upstream-multi-bad",
+		RootCommit: unrelatedRoot,
+		Upstream:   &project.UpstreamConfig{URL: multiUpstream, MirrorFetch: &mirrorFetch},
+	}); !errors.Is(err, project.ErrRootCommitMismatch) {
+		t.Fatalf("expected ErrRootCommitMismatch for AddProject upstream with unrelated expected root, got %v", err)
+	}
+}

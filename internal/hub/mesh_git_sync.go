@@ -215,13 +215,22 @@ func (h *Hub) checkoutProjectFromMeshPeerID(ctx context.Context, ms *eventlog.Me
 		}
 		return nil, errors.New("mesh-fetched directory is not a valid git repository")
 	}
-	if wantRoot := strings.TrimSpace(proj.RootCommit); wantRoot != "" && strings.TrimSpace(probe.RootCommit) != "" && !strings.EqualFold(wantRoot, strings.TrimSpace(probe.RootCommit)) {
-		_ = os.RemoveAll(targetDir)
-		return nil, &project.Error{Code: project.ErrCodeRootCommitMismatch, Message: fmt.Sprintf("mesh peer %q project %q root commit %s does not match expected %s", peerDeviceID, proj.ID, probe.RootCommit, wantRoot)}
+	wantRoot := strings.TrimSpace(proj.RootCommit)
+	if wantRoot != "" {
+		if err := project.VerifyLocalRootCommit(ctx, targetDir, wantRoot); err != nil {
+			_ = os.RemoveAll(targetDir)
+			if errors.Is(err, project.ErrRootCommitMismatch) {
+				return nil, &project.Error{Code: project.ErrCodeRootCommitMismatch, Message: fmt.Sprintf("mesh peer %q project %q root commit %s does not match expected %s", peerDeviceID, proj.ID, probe.RootCommit, wantRoot), Err: project.ErrRootCommitMismatch}
+			}
+			return nil, err
+		}
 	}
 	headSHA := strings.TrimSpace(probe.HeadSHA)
 	zzIf(headSHA == "", func() { headSHA = strings.TrimSpace(snap.CommitSHA) })
 	rootCommit := strings.TrimSpace(probe.RootCommit)
+	if wantRoot != "" && probe.HasRootCommits() {
+		rootCommit = wantRoot
+	}
 	zzIf(rootCommit == "", func() { rootCommit = strings.TrimSpace(snap.RootCommit) })
 	return &project.CheckoutResult{TargetDir: targetDir, ClonedFrom: "mesh://" + peerDeviceID + "/" + proj.ID, OriginURL: probe.OriginURL, CurrentBranch: probe.CurrentBranch, HeadSHA: headSHA, RootCommit: rootCommit}, nil
 }

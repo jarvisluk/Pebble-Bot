@@ -491,3 +491,51 @@ func TestResolveLatestBranchRef(t *testing.T) {
 		t.Fatalf("DivergedPeers = %v, want [peer-a peer-b]", resDiv.DivergedPeers)
 	}
 }
+
+func TestProbeRepoAndVerifyLocalRootCommitMultiRoot(t *testing.T) {
+	ctx := context.Background()
+	repo := initTestRepo(t, map[string]string{"orig.txt": "original\n"})
+	origRoot := testRunGit(t, repo, "rev-parse", "HEAD")
+
+	// Create an orphan branch with a newer root and merge the original root as second parent,
+	// then point main at the merge commit so --first-parent HEAD resolves to newerRoot.
+	testRunGit(t, repo, "checkout", "--orphan", "newer")
+	testRunGit(t, repo, "rm", "-rf", ".")
+	tbMust(t, os.WriteFile(filepath.Join(repo, "newer.txt"), []byte("newer root\n"), 0o644))
+	testRunGit(t, repo, "add", "newer.txt")
+	testRunGit(t, repo, "commit", "-m", "newer root")
+	newerRoot := testRunGit(t, repo, "rev-parse", "HEAD")
+	testRunGit(t, repo, "merge", "--allow-unrelated-histories", "-m", "merge original history", "main")
+	testRunGit(t, repo, "checkout", "-B", "main")
+	testRunGit(t, repo, "branch", "-D", "newer")
+
+	unrelated := initTestRepo(t, map[string]string{"other.txt": "unrelated\n"})
+	unrelatedRoot := testRunGit(t, unrelated, "rev-parse", "HEAD")
+
+	probe, err := ProbeRepo(ctx, repo)
+	tbFailIf(t, err != nil, "ProbeRepo(multi-root): %v", err)
+	tbFailIf(t, !probe.IsGit || probe.RootCommit != newerRoot, "expected first-parent RootCommit=%s, got %+v", newerRoot, probe)
+	tbFailIf(t, !probe.HasRootCommits() || len(probe.RootCommits) != 2, "expected 2 RootCommits, got %+v", probe.RootCommits)
+	tbFailIf(t, !probe.MatchesRootCommit(origRoot), "expected probe to match second-parent root %s, got %+v", origRoot, probe.RootCommits)
+	tbFailIf(t, !probe.MatchesRootCommit(newerRoot), "expected probe to match first-parent root %s, got %+v", newerRoot, probe.RootCommits)
+	tbFailIf(t, probe.MatchesRootCommit(unrelatedRoot), "expected probe NOT to match unrelated root %s", unrelatedRoot)
+
+	tbMustf(t, VerifyLocalRootCommit(ctx, repo, origRoot), "VerifyLocalRootCommit(origRoot) failed: %v")
+	tbMustf(t, VerifyLocalRootCommit(ctx, repo, newerRoot), "VerifyLocalRootCommit(newerRoot) failed: %v")
+	if err := VerifyLocalRootCommit(ctx, repo, unrelatedRoot); !errors.Is(err, ErrRootCommitMismatch) {
+		t.Fatalf("VerifyLocalRootCommit(unrelatedRoot) = %v, want ErrRootCommitMismatch", err)
+	}
+	if err := VerifyLocalRootCommit(ctx, unrelated, origRoot); !errors.Is(err, ErrRootCommitMismatch) {
+		t.Fatalf("VerifyLocalRootCommit(unrelated repo, origRoot) = %v, want ErrRootCommitMismatch", err)
+	}
+
+	// CheckoutProject with ExpectedRoot=origRoot should succeed and report matched RootCommit.
+	checkoutDir := filepath.Join(t.TempDir(), "co-multi")
+	coRes, err := CheckoutProject(ctx, CheckoutOptions{
+		TargetDir:    checkoutDir,
+		UpstreamURL:  repo,
+		ExpectedRoot: origRoot,
+	})
+	tbFailIf(t, err != nil, "CheckoutProject(multi-root, ExpectedRoot=origRoot) failed: %v", err)
+	tbFailIf(t, coRes.RootCommit != origRoot, "CheckoutResult.RootCommit = %q, want %q", coRes.RootCommit, origRoot)
+}

@@ -15,18 +15,50 @@ import (
 )
 
 type RepoProbe struct {
-	IsGit           bool   `json:"isGit"`
-	RepoRoot        string `json:"repoRoot,omitempty"`
-	CommonDir       string `json:"commonDir,omitempty"`
-	GitDir          string `json:"gitDir,omitempty"`
-	RootCommit      string `json:"rootCommit,omitempty"`
-	CanonicalOrigin string `json:"canonicalOrigin,omitempty"`
-	OriginURL       string `json:"originUrl,omitempty"`
-	DefaultBranch   string `json:"defaultBranch,omitempty"`
-	CurrentBranch   string `json:"currentBranch,omitempty"`
-	HeadSHA         string `json:"headSha,omitempty"`
-	Dirty           bool   `json:"dirty"`
-	BusyOp          string `json:"busyOp,omitempty"`
+	IsGit           bool     `json:"isGit"`
+	RepoRoot        string   `json:"repoRoot,omitempty"`
+	CommonDir       string   `json:"commonDir,omitempty"`
+	GitDir          string   `json:"gitDir,omitempty"`
+	RootCommit      string   `json:"rootCommit,omitempty"`
+	RootCommits     []string `json:"rootCommits,omitempty"`
+	CanonicalOrigin string   `json:"canonicalOrigin,omitempty"`
+	OriginURL       string   `json:"originUrl,omitempty"`
+	DefaultBranch   string   `json:"defaultBranch,omitempty"`
+	CurrentBranch   string   `json:"currentBranch,omitempty"`
+	HeadSHA         string   `json:"headSha,omitempty"`
+	Dirty           bool     `json:"dirty"`
+	BusyOp          string   `json:"busyOp,omitempty"`
+}
+
+func (p *RepoProbe) HasRootCommits() bool {
+	if p == nil {
+		return false
+	}
+	if strings.TrimSpace(p.RootCommit) != "" {
+		return true
+	}
+	for _, r := range p.RootCommits {
+		if strings.TrimSpace(r) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *RepoProbe) MatchesRootCommit(expected string) bool {
+	want := strings.TrimSpace(expected)
+	if p == nil || want == "" {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(p.RootCommit), want) {
+		return true
+	}
+	for _, r := range p.RootCommits {
+		if strings.EqualFold(strings.TrimSpace(r), want) {
+			return true
+		}
+	}
+	return false
 }
 
 func ProbeRepo(ctx context.Context, dir string) (*RepoProbe, error) {
@@ -92,9 +124,7 @@ func ProbeRepo(ctx context.Context, dir string) (*RepoProbe, error) {
 	} else {
 		probe.DefaultBranch = detectLocalDefaultBranch(ctx, repoRoot, probe.CurrentBranch)
 	}
-	if probe.HeadSHA != "" {
-		probe.RootCommit = resolveRootCommitCached(ctx, repoRoot, commonDir, probe.HeadSHA)
-	}
+	probe.RootCommit, probe.RootCommits = resolveRootCommitsCached(ctx, repoRoot, commonDir, probe.HeadSHA)
 	if st, err := runGitReadOnly(ctx, repoRoot, "status", "--porcelain", "--untracked-files=normal"); err == nil {
 		probe.Dirty = strings.TrimSpace(st) != ""
 	}
@@ -274,7 +304,9 @@ func PushNodeRefs(ctx context.Context, opts PushOptions) (*PushResult, error) {
 		}
 	}
 	refspecs, res := []string{fmt.Sprintf("+refs/heads/*:%s/%s/heads/*", ns, opts.NodeID), fmt.Sprintf("+refs/tags/*:%s/%s/tags/*", ns, opts.NodeID)}, &PushResult{RefsDigest: digest}
-	if roots, rErr := runGitReadOnly(ctx, opts.Dir, "rev-list", "--max-parents=0", "--first-parent", "HEAD", "--"); rErr == nil {
+	if expected := strings.TrimSpace(opts.ExpectedRoot); expected != "" {
+		res.RootCommit = expected
+	} else if roots, rErr := runGitReadOnly(ctx, opts.Dir, "rev-list", "--max-parents=0", "--first-parent", "HEAD", "--"); rErr == nil {
 		res.RootCommit = lastNonEmptyLine(roots)
 	}
 	if opts.ShadowWIP {
@@ -305,6 +337,16 @@ func PushNodeRefs(ctx context.Context, opts PushOptions) (*PushResult, error) {
 	res.PushedRefs = collectLocalNodePushTargets(ctx, opts.Dir, ns, opts.NodeID, opts.ShadowWIP)
 	snapshotAndPersistLocalBranchState(ctx, opts.Dir)
 	return res, nil
+}
+func VerifyLocalRootCommit(ctx context.Context, dir, expectedRoot string) error {
+	expected := strings.TrimSpace(expectedRoot)
+	if expected == "" {
+		return nil
+	}
+	if err := ValidateRootCommit(expected); err != nil {
+		return err
+	}
+	return verifyLocalRootCommit(ctx, dir, expected)
 }
 func verifyLocalRootCommit(ctx context.Context, dir, expectedRoot string) error {
 	out, err := runGitReadOnly(ctx, dir, "rev-list", "--max-parents=0", "--all")
@@ -1358,7 +1400,11 @@ func CheckoutProject(ctx context.Context, opts CheckoutOptions) (*CheckoutResult
 	if err != nil {
 		return nil, err
 	}
-	res := &CheckoutResult{TargetDir: probe.RepoRoot, ClonedFrom: clonedFrom, OriginURL: probe.OriginURL, RelayURL: SanitizeURL(relayURL), CurrentBranch: probe.CurrentBranch, HeadSHA: probe.HeadSHA, RootCommit: probe.RootCommit}
+	rootCommit := probe.RootCommit
+	if expected := strings.TrimSpace(opts.ExpectedRoot); expected != "" && probe.HasRootCommits() {
+		rootCommit = expected
+	}
+	res := &CheckoutResult{TargetDir: probe.RepoRoot, ClonedFrom: clonedFrom, OriginURL: probe.OriginURL, RelayURL: SanitizeURL(relayURL), CurrentBranch: probe.CurrentBranch, HeadSHA: probe.HeadSHA, RootCommit: rootCommit}
 	zzIf(res.TargetDir == "", func() { res.TargetDir = evalCleanPath(targetDir) })
 	return res, nil
 }

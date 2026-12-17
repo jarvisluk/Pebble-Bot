@@ -773,9 +773,10 @@ func (h *Hub) findMatchingProjectForProbe(probe *project.RepoProbe) (project.Pro
 		return project.ProjectConfig{}, "", false
 	}
 	cfgs := h.snapshotProjectConfigs()
-	if probe.RootCommit != "" {
+	hasRoots := probe.HasRootCommits()
+	if hasRoots {
 		for _, p := range cfgs {
-			if p.RootCommit != "" && strings.EqualFold(p.RootCommit, probe.RootCommit) {
+			if p.RootCommit != "" && probe.MatchesRootCommit(p.RootCommit) {
 				return p, "matched_root_commit", true
 			}
 		}
@@ -785,7 +786,7 @@ func (h *Hub) findMatchingProjectForProbe(probe *project.RepoProbe) (project.Pro
 			if p.CanonicalOrigin == "" || !strings.EqualFold(p.CanonicalOrigin, probe.CanonicalOrigin) {
 				continue
 			}
-			if p.RootCommit != "" && probe.RootCommit != "" && !strings.EqualFold(p.RootCommit, probe.RootCommit) {
+			if p.RootCommit != "" && hasRoots && !probe.MatchesRootCommit(p.RootCommit) {
 				continue
 			}
 			return p, "matched_canonical_origin", true
@@ -822,7 +823,7 @@ func (h *Hub) AddProject(ctx context.Context, req ProjectCreateRequest) (*Projec
 		}
 		if id != "" {
 			if existingByID, ok := h.findProjectConfig(id); ok {
-				if existingByID.RootCommit != "" && probe.RootCommit != "" && !strings.EqualFold(existingByID.RootCommit, probe.RootCommit) {
+				if existingByID.RootCommit != "" && probe.HasRootCommits() && !probe.MatchesRootCommit(existingByID.RootCommit) {
 					return nil, &project.Error{Code: project.ErrCodeRootCommitMismatch, Message: fmt.Sprintf("repository root commit %s does not match existing project %q root commit %s", probe.RootCommit, existingByID.ID, existingByID.RootCommit), Err: project.ErrRootCommitMismatch}
 				}
 				if err := checkProjectAccessFilter(ctx, existingByID.ID); err != nil {
@@ -917,11 +918,15 @@ func (h *Hub) AddProject(ctx context.Context, req ProjectCreateRequest) (*Projec
 			upRes, upErr := h.mirrors.CloneBareFromUpstream(upCtx, proj.ID, proj.Upstream.URL, proj.Upstream.CredEnvVar)
 			upCancel()
 			if upErr == nil && upRes != nil {
-				if proj.RootCommit != "" && upRes.RootCommit != "" && !strings.EqualFold(proj.RootCommit, upRes.RootCommit) {
-					_ = h.mirrors.DeleteMirror(proj.ID)
-					return nil, &project.Error{Code: project.ErrCodeRootCommitMismatch, Message: fmt.Sprintf("upstream root commit %s does not match expected %s", upRes.RootCommit, proj.RootCommit), Err: project.ErrRootCommitMismatch}
-				}
-				if proj.RootCommit == "" && upRes.RootCommit != "" {
+				if proj.RootCommit != "" {
+					if verr := h.mirrors.VerifyRootCommit(ctx, proj.ID, proj.RootCommit); verr != nil {
+						_ = h.mirrors.DeleteMirror(proj.ID)
+						if errors.Is(verr, project.ErrRootCommitMismatch) {
+							return nil, &project.Error{Code: project.ErrCodeRootCommitMismatch, Message: fmt.Sprintf("upstream root commit %s does not match expected %s", upRes.RootCommit, proj.RootCommit), Err: project.ErrRootCommitMismatch}
+						}
+						return nil, verr
+					}
+				} else if upRes.RootCommit != "" {
 					proj.RootCommit = upRes.RootCommit
 				}
 				if proj.DefaultBranch == "" && upRes.DefaultBranch != "" {
@@ -1489,8 +1494,10 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 		if existingWS != nil && strings.TrimSpace(existingWS.ProjectID) != "" && strings.TrimSpace(existingWS.ProjectID) != proj.ID {
 			return nil, &project.Error{Code: project.ErrCodeMountConflict, Message: fmt.Sprintf("directory %q is already mounted to project %q (workspace %q)", existingWS.Path, existingWS.ProjectID, existingWS.ID), Err: project.ErrMountConflict}
 		}
-		if proj.RootCommit != "" && probe.RootCommit != "" && !strings.EqualFold(proj.RootCommit, probe.RootCommit) {
-			return nil, &project.Error{Code: project.ErrCodeRootCommitMismatch, Message: fmt.Sprintf("repository root commit %s does not match project root commit %s", probe.RootCommit, proj.RootCommit), Err: project.ErrRootCommitMismatch}
+		if proj.RootCommit != "" {
+			if err := project.VerifyLocalRootCommit(ctx, probe.RepoRoot, proj.RootCommit); err != nil {
+				return nil, err
+			}
 		}
 		for _, other := range localWS {
 			if strings.TrimSpace(other.ProjectID) != proj.ID {
@@ -1517,7 +1524,11 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 		if updated, ok := h.findProjectConfig(proj.ID); ok {
 			proj = updated
 		}
-		wsCfg := config.NodeWorkspaceConfig{ID: strings.TrimSpace(req.WorkspaceID), Name: filepath.Base(probe.RepoRoot), Path: probe.RepoRoot, IsGit: true, DefaultBranch: probe.DefaultBranch, ProjectID: proj.ID, SyncEnabled: cloneBoolPtrHub(req.SyncEnabled), AutoFastForward: strings.ToLower(strings.TrimSpace(req.AutoFastForward)), ShadowWIP: cloneBoolPtrHub(req.ShadowWIP), RootCommit: probe.RootCommit, CanonicalOrigin: probe.CanonicalOrigin, UpstreamURL: probe.OriginURL}
+		wsRoot := probe.RootCommit
+		if proj.RootCommit != "" && probe.HasRootCommits() {
+			wsRoot = proj.RootCommit
+		}
+		wsCfg := config.NodeWorkspaceConfig{ID: strings.TrimSpace(req.WorkspaceID), Name: filepath.Base(probe.RepoRoot), Path: probe.RepoRoot, IsGit: true, DefaultBranch: probe.DefaultBranch, ProjectID: proj.ID, SyncEnabled: cloneBoolPtrHub(req.SyncEnabled), AutoFastForward: strings.ToLower(strings.TrimSpace(req.AutoFastForward)), ShadowWIP: cloneBoolPtrHub(req.ShadowWIP), RootCommit: wsRoot, CanonicalOrigin: probe.CanonicalOrigin, UpstreamURL: probe.OriginURL}
 		if existingWS != nil {
 			wsCfg.ID, wsCfg.Name = existingWS.ID, existingWS.Name
 			if alreadyMounted {

@@ -393,16 +393,10 @@ func (s *meshProjectRPCServer) rpcProjectAttach(ctx context.Context, raw json.Ra
 			Err:     project.ErrMountConflict,
 		})
 	}
-	if expected := strings.TrimSpace(args.ExpectedRoot); expected != "" {
-		if err := project.ValidateRootCommit(expected); err != nil {
+	expectedRoot := strings.TrimSpace(args.ExpectedRoot)
+	if expectedRoot != "" {
+		if err := project.VerifyLocalRootCommit(ctx, probe.RepoRoot, expectedRoot); err != nil {
 			return meshProjectErrorResult(err)
-		}
-		if probe.RootCommit != "" && !strings.EqualFold(probe.RootCommit, expected) {
-			return meshProjectErrorResult(&project.Error{
-				Code:    project.ErrCodeRootCommitMismatch,
-				Message: fmt.Sprintf("repository root commit %s does not match project root commit %s", probe.RootCommit, expected),
-				Err:     project.ErrRootCommitMismatch,
-			})
 		}
 	}
 	for _, other := range workspaces {
@@ -429,6 +423,10 @@ func (s *meshProjectRPCServer) rpcProjectAttach(ctx context.Context, raw json.Ra
 	} else if strings.EqualFold(strings.TrimSpace(args.RelayMode), project.RelayModeExternal) {
 		return meshProjectErrorResult(rerr)
 	}
+	wsRoot := probe.RootCommit
+	if expectedRoot != "" && probe.HasRootCommits() {
+		wsRoot = expectedRoot
+	}
 	wsCfg := config.NodeWorkspaceConfig{
 		ID:              strings.TrimSpace(args.WorkspaceID),
 		Name:            filepath.Base(probe.RepoRoot),
@@ -439,7 +437,7 @@ func (s *meshProjectRPCServer) rpcProjectAttach(ctx context.Context, raw json.Ra
 		SyncEnabled:     cloneBoolPtrHub(args.SyncEnabled),
 		AutoFastForward: strings.ToLower(strings.TrimSpace(args.AutoFastForward)),
 		ShadowWIP:       cloneBoolPtrHub(args.ShadowWIP),
-		RootCommit:      probe.RootCommit,
+		RootCommit:      wsRoot,
 		CanonicalOrigin: probe.CanonicalOrigin,
 		UpstreamURL:     probe.OriginURL,
 	}
