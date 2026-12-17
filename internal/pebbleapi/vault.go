@@ -50,6 +50,16 @@ type VaultOTPRequest struct {
 func (c *Client) VaultStatus(ctx context.Context) ([]byte, error) {
 	return c.DoJSON(ctx, http.MethodGet, "/api/vault/status", nil)
 }
+func (c *Client) UpdateVaultConfig(ctx context.Context, externalAgentEnabled, sshAgentSockEnabled *bool) ([]byte, error) {
+	body := map[string]any{}
+	if externalAgentEnabled != nil {
+		body["externalAgentEnabled"] = *externalAgentEnabled
+	}
+	if sshAgentSockEnabled != nil {
+		body["sshAgentSockEnabled"] = *sshAgentSockEnabled
+	}
+	return c.DoJSON(ctx, http.MethodPost, "/api/vault/config", body)
+}
 func (c *Client) ListVaultItems(ctx context.Context, kind, query string) ([]byte, error) {
 	v := url.Values{}
 	if strings.TrimSpace(kind) != "" {
