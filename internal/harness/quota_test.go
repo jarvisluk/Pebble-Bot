@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,17 +11,23 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
-func TestQueryAgyQuotaParsingAndCache(t *testing.T) {
+func TestQueryAgyQuotaParsingCacheAndCooldown(t *testing.T) {
 	InvalidateQuotaCache()
 	origLook := lookPathFunc
 	origExec := quotaExecFunc
+	origNow := quotaNowFunc
 	defer func() {
 		lookPathFunc = origLook
 		quotaExecFunc = origExec
+		quotaNowFunc = origNow
 		InvalidateQuotaCache()
 	}()
+
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	quotaNowFunc = func() time.Time { return now }
 
 	lookPathFunc = func(bin string) (string, error) {
 		if bin == "agy" {
@@ -49,7 +56,8 @@ func TestQueryAgyQuotaParsingAndCache(t *testing.T) {
 						{
 							"name":"Claude and GPT models",
 							"buckets":[
-								{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","disabled":true,"remaining_fraction":1}
+								{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","disabled":true,"remaining_fraction":1},
+								{"id":"3p-omitted","name":"Omitted Fraction","window":"weekly"}
 							]
 						}
 					]
@@ -63,7 +71,7 @@ func TestQueryAgyQuotaParsingAndCache(t *testing.T) {
 	if q.Status != "ok" || q.Source != "agy_cli" {
 		t.Fatalf("unexpected agy quota: %+v", q)
 	}
-	if len(q.Groups) != 2 || len(q.Groups[0].Buckets) != 2 {
+	if len(q.Groups) != 2 || len(q.Groups[0].Buckets) != 2 || len(q.Groups[1].Buckets) != 2 {
 		t.Fatalf("unexpected groups: %+v", q.Groups)
 	}
 	if q.Groups[0].Buckets[0].RemainingPercent == nil || *q.Groups[0].Buckets[0].RemainingPercent != 2.0 {
@@ -72,14 +80,80 @@ func TestQueryAgyQuotaParsingAndCache(t *testing.T) {
 	if !q.Groups[1].Buckets[0].Disabled || q.Groups[1].Buckets[0].RemainingPercent != nil {
 		t.Fatalf("expected disabled bucket without remaining percent, got %+v", q.Groups[1].Buckets[0])
 	}
-
-	// Second call should hit cache
-	q2 := QueryHarnessQuota(context.Background(), "agy", "Antigravity CLI", false)
-	if !q2.Cached {
-		t.Fatalf("expected cached response on second call")
+	if q.Groups[1].Buckets[1].RemainingPercent != nil {
+		t.Fatalf("expected omitted remaining_fraction to remain nil, got %+v", q.Groups[1].Buckets[1].RemainingPercent)
 	}
-	if calls.Load() != 1 {
-		t.Fatalf("expected 1 exec call with cache, got %d", calls.Load())
+
+	// Second call within TTL hits cache
+	now = now.Add(10 * time.Second)
+	q2 := QueryHarnessQuota(context.Background(), "agy", "Antigravity CLI", false)
+	if !q2.Cached || calls.Load() != 1 {
+		t.Fatalf("expected cached response on second call, cached=%v calls=%d", q2.Cached, calls.Load())
+	}
+
+	// Force refresh within 30s cooldown floor MUST still return cached result without hitting agy CLI
+	q3 := QueryHarnessQuota(context.Background(), "agy", "Antigravity CLI", true)
+	if !q3.Cached || calls.Load() != 1 {
+		t.Fatalf("expected cooldown floor to block forceRefresh within 30s, cached=%v calls=%d", q3.Cached, calls.Load())
+	}
+
+	// After 31s, forceRefresh is allowed
+	now = now.Add(25 * time.Second)
+	q4 := QueryHarnessQuota(context.Background(), "agy", "Antigravity CLI", true)
+	if q4.Cached || calls.Load() != 2 {
+		t.Fatalf("expected forceRefresh after 30s cooldown to execute, cached=%v calls=%d", q4.Cached, calls.Load())
+	}
+}
+
+func TestQueryAgy403CircuitBreakerAndAPIKey(t *testing.T) {
+	InvalidateQuotaCache()
+	origLook := lookPathFunc
+	origExec := quotaExecFunc
+	origNow := quotaNowFunc
+	defer func() {
+		lookPathFunc = origLook
+		quotaExecFunc = origExec
+		quotaNowFunc = origNow
+		InvalidateQuotaCache()
+	}()
+
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	quotaNowFunc = func() time.Time { return now }
+
+	lookPathFunc = func(bin string) (string, error) {
+		if bin == "agy" {
+			return "/usr/local/bin/agy", nil
+		}
+		return "", os.ErrNotExist
+	}
+
+	var calls atomic.Int32
+	quotaExecFunc = func(ctx context.Context, bin string, args ...string) (int, []byte, []byte, error) {
+		calls.Add(1)
+		return 1, nil, []byte("HTTP 403: This service has been disabled in this account for violation of Terms of Service."), errors.New("exit status 1")
+	}
+
+	q := QueryHarnessQuota(context.Background(), "agy", "Antigravity CLI", true)
+	if q.Status != "error" || q.ErrorCode != "account_restricted" {
+		t.Fatalf("expected account_restricted error, got %+v", q)
+	}
+
+	// Even after 60s (> 30s cooldown) with forceRefresh=true, circuit breaker MUST prevent retries for 15m
+	now = now.Add(60 * time.Second)
+	q2 := QueryHarnessQuota(context.Background(), "agy", "Antigravity CLI", true)
+	if !q2.Cached || calls.Load() != 1 {
+		t.Fatalf("expected 403 circuit breaker to block retry, cached=%v calls=%d", q2.Cached, calls.Load())
+	}
+
+	// GEMINI_API_KEY exit code 2 should map cleanly to api_key
+	InvalidateQuotaCache()
+	t.Setenv("GEMINI_API_KEY", "AIza-test")
+	quotaExecFunc = func(ctx context.Context, bin string, args ...string) (int, []byte, []byte, error) {
+		return 2, nil, []byte("The agy usage command isn't available when you sign in with a Gemini API key."), errors.New("exit status 2")
+	}
+	qAPI := QueryHarnessQuota(context.Background(), "agy", "Antigravity CLI", true)
+	if qAPI.Status != "api_key" || qAPI.ErrorCode != "api_key_metered" {
+		t.Fatalf("expected api_key for GEMINI_API_KEY, got %+v", qAPI)
 	}
 }
 
@@ -110,9 +184,9 @@ func TestQueryCodexQuotaParsing(t *testing.T) {
 		return &codexRateLimitsResult{
 			OrdinaryUsageAllowed: true,
 			RateLimits: &codexRateLimitEntry{
-				LimitID:  "codex",
-				PlanType: "pro",
-				Primary:  &codexRateLimitWindow{UsedPercent: 25, WindowDurationMins: 300, ResetsAt: 1798309742},
+				LimitID:   "codex",
+				PlanType:  "pro",
+				Primary:   &codexRateLimitWindow{UsedPercent: 25, WindowDurationMins: 300, ResetsAt: 1798309742},
 				Secondary: &codexRateLimitWindow{UsedPercent: 40, WindowDurationMins: 10080, ResetsAt: 1798909742},
 				Credits: &struct {
 					HasCredits bool    `json:"hasCredits"`
@@ -141,17 +215,13 @@ func TestQueryCodexQuotaParsing(t *testing.T) {
 	}
 }
 
-func TestQueryClaudeQuotaOAuthAndAPIKey(t *testing.T) {
+func TestQueryClaudePassiveStreamAndFallbacks(t *testing.T) {
 	InvalidateQuotaCache()
 	origLook := lookPathFunc
-	origTok := quotaClaudeTokFn
-	origURL := claudeUsageURL
-	origClient := quotaHTTPClient
+	origAuth := runAuthCheckFunc
 	defer func() {
 		lookPathFunc = origLook
-		quotaClaudeTokFn = origTok
-		claudeUsageURL = origURL
-		quotaHTTPClient = origClient
+		runAuthCheckFunc = origAuth
 		InvalidateQuotaCache()
 	}()
 
@@ -161,46 +231,93 @@ func TestQueryClaudeQuotaOAuthAndAPIKey(t *testing.T) {
 		}
 		return "", os.ErrNotExist
 	}
+	runAuthCheckFunc = func(ctx context.Context, bin string, args ...string) (int, string, error) {
+		return 0, `{"loggedIn":true}`, nil
+	}
+	t.Setenv("ANTHROPIC_API_KEY", "")
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer test-oauth-tok" {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"five_hour": map[string]any{"utilization": 30.0, "resets_at": "2026-12-17T22:00:00Z"},
-			"seven_day": map[string]any{"utilization": 15.5, "resets_at": "2026-12-24T00:00:00Z"},
-			"extra_usage": map[string]any{
-				"is_enabled":    true,
-				"monthly_limit": 5000.0,
-				"used_credits":  1234.0,
-			},
-		})
-	}))
-	defer srv.Close()
-	claudeUsageURL = srv.URL
-	quotaHTTPClient = srv.Client()
-	quotaClaudeTokFn = func(ctx context.Context) (string, string, bool) {
-		return "test-oauth-tok", "max", true
+	// Without passive stream observation, Claude never harvests OAuth tokens and reports unsupported cleanly.
+	qIdle := QueryHarnessQuota(context.Background(), "claude", "Claude Code", true)
+	if qIdle.Status != "unsupported" || qIdle.ErrorCode != "quota_unsupported" {
+		t.Fatalf("expected unsupported without passive observation, got %+v", qIdle)
 	}
 
-	q := QueryHarnessQuota(context.Background(), "claude", "Claude Code", true)
-	if q.Status != "ok" || q.Plan != "max" || len(q.Groups) != 1 || len(q.Groups[0].Buckets) != 2 {
-		t.Fatalf("unexpected claude oauth quota: %+v", q)
-	}
-	if *q.Groups[0].Buckets[0].RemainingPercent != 70.0 {
-		t.Fatalf("expected 70%% remaining, got %+v", q.Groups[0].Buckets[0].RemainingPercent)
-	}
-	if q.Credits == nil || *q.Credits.Used != 12.34 || *q.Credits.Limit != 50.0 {
-		t.Fatalf("unexpected extra_usage credits: %+v", q.Credits)
-	}
-
-	// API key fallback when no OAuth token
-	quotaClaudeTokFn = func(ctx context.Context) (string, string, bool) { return "", "", false }
+	// API key mode
+	InvalidateQuotaCache()
 	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test")
 	qAPI := QueryHarnessQuota(context.Background(), "claude", "Claude Code", true)
 	if qAPI.Status != "api_key" || qAPI.ErrorCode != "api_key_metered" {
 		t.Fatalf("expected api_key fallback, got %+v", qAPI)
+	}
+
+	// Passive rate_limit_event from official claude -p --output-format stream-json
+	InvalidateQuotaCache()
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	recordClaudeRateLimitEvent(json.RawMessage(`{
+		"unifiedWindows": {
+			"five_hour": {"utilization": 0.30, "resetsAt": "2026-12-17T22:00:00Z"},
+			"seven_day": {"utilization": 0.155, "resetsAt": "2026-12-24T00:00:00Z"}
+		}
+	}`))
+	qPassive := QueryHarnessQuota(context.Background(), "claude", "Claude Code", true)
+	if qPassive.Status != "ok" || qPassive.Source != "claude_stream_passive" || len(qPassive.Groups) != 1 || len(qPassive.Groups[0].Buckets) != 2 {
+		t.Fatalf("unexpected passive claude quota: %+v", qPassive)
+	}
+	if *qPassive.Groups[0].Buckets[0].RemainingPercent != 70.0 {
+		t.Fatalf("expected 70%% remaining, got %+v", qPassive.Groups[0].Buckets[0].RemainingPercent)
+	}
+}
+
+func TestQueryGrokManagementAPIAndPiUnsupported(t *testing.T) {
+	InvalidateQuotaCache()
+	origLook := lookPathFunc
+	origBase := xaiManagementBase
+	origClient := quotaHTTPClient
+	origExec := quotaExecFunc
+	defer func() {
+		lookPathFunc = origLook
+		xaiManagementBase = origBase
+		quotaHTTPClient = origClient
+		quotaExecFunc = origExec
+		InvalidateQuotaCache()
+	}()
+
+	lookPathFunc = func(bin string) (string, error) {
+		if bin == "grok" || bin == "pi" {
+			return "/usr/local/bin/" + bin, nil
+		}
+		return "", os.ErrNotExist
+	}
+	quotaExecFunc = func(ctx context.Context, bin string, args ...string) (int, []byte, []byte, error) {
+		t.Fatalf("unexpected CLI exec for %s %v", bin, args)
+		return 1, nil, nil, nil
+	}
+
+	// Pi must strictly return unsupported and never read auth.json or call Anthropic OAuth
+	qPi := QueryHarnessQuota(context.Background(), "pi", "Pi", true)
+	if qPi.Status != "unsupported" || qPi.ErrorCode != "quota_unsupported" {
+		t.Fatalf("expected pi unsupported, got %+v", qPi)
+	}
+
+	// Grok official Management API when XAI_MANAGEMENT_KEY + XAI_TEAM_ID are configured
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/billing/teams/team-123/prepaid/balance" || r.Header.Get("Authorization") != "Bearer mgmt-key" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"total": map[string]any{"val": "2550"},
+		})
+	}))
+	defer srv.Close()
+	xaiManagementBase = srv.URL
+	quotaHTTPClient = srv.Client()
+	t.Setenv("XAI_MANAGEMENT_KEY", "mgmt-key")
+	t.Setenv("XAI_TEAM_ID", "team-123")
+
+	qGrok := QueryHarnessQuota(context.Background(), "grok", "Grok CLI", true)
+	if qGrok.Status != "ok" || qGrok.Source != "xai_management_api" || qGrok.Credits == nil || *qGrok.Credits.Balance != 25.5 {
+		t.Fatalf("unexpected grok management API quota: %+v", qGrok)
 	}
 }
 
