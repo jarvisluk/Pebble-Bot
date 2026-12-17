@@ -12,6 +12,14 @@
   if (isNativeMacShell && !isMobileUA && /Mac/.test(navigator.platform)) {
     document.documentElement.classList.add('mac-app');
   }
+  var isNativeWinShell = Boolean(
+    window.__pebbleWinShell ||
+      window._wails ||
+      /wails\.io/i.test(navigator.userAgent)
+  );
+  if (isNativeWinShell && !isMobileUA && (/Win/i.test(navigator.platform) || /Windows/i.test(navigator.userAgent))) {
+    document.documentElement.classList.add('win-app');
+  }
   try {
     var t = localStorage.getItem('bothub.theme');
     if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;

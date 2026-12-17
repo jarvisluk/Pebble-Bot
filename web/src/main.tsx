@@ -4,6 +4,7 @@ import './styles/app.css';
 import App from './App';
 import DesktopSetup from './components/DesktopSetup';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { WinWindowControls } from './components/WinWindowControls';
 import { diagLogger } from './lib/diagnosticsLogger';
 
 function summarizeStack(stack?: string): string {
@@ -43,6 +44,9 @@ const isDesktopSetup =
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <ErrorBoundary>{isDesktopSetup ? <DesktopSetup /> : <App />}</ErrorBoundary>
+    <ErrorBoundary>
+      {isDesktopSetup ? <DesktopSetup /> : <App />}
+      <WinWindowControls />
+    </ErrorBoundary>
   </React.StrictMode>,
 );
