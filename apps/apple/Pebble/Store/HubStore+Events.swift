@@ -138,27 +138,20 @@ extension HubStore {
         } else { list.append(msg) }
         if !msg.id.isEmpty && !isSyntheticLocalMessage(msg) { liveMessageIds[botId, default: []].insert(msg.id) }
         msgs[botId] = list; if !isSyntheticLocalMessage(msg) { messageEtags.removeValue(forKey: botId); scheduleBotCachePersist(botId) }
-        if msg.role != "system" && msg.role != "context_rotation" {
-            let redundantAgentReply = isRedundantAgentReply(msg, in: list, currentLast: last[botId])
+        if msg.role != "system" && msg.role != "context_rotation" && msg.role != "agent_reply" && msg.role != "internal" {
             let existingLastIsNewer: Bool = {
                 guard let cur = last[botId],
                       let curD = parseISO(cur.createdAt),
                       let inD = parseISO(msg.createdAt) else { return false }
                 return curD > inD
             }()
-            if !redundantAgentReply {
-                if !existingLastIsNewer {
-                    last[botId] = msg; if !isSyntheticLocalMessage(msg) { scheduleBotSnapshotPersist() }
-                }
-                if msg.role != "user" && !(isAppActive && activeChat == botId) { unread[botId, default: 0] += 1 }
-                if msg.role != "user" {
-                    let botIdx = bots.firstIndex(where: { $0.id == botId }) ?? -1; let botObj = botIdx >= 0 ? bots[botIdx] : nil; let botName = botObj?.displayName ?? botId; let preview = plainPreview(msg.body); let notifBody: String
-                    if msg.role == "agent_reply" {
-                        let label = L.t("agentReplyLabel")
-                        notifBody = preview.isEmpty ? label : "\(label): \(preview)"
-                    } else { notifBody = preview.isEmpty ? L.t("newMessage") : preview }
-                    PushManager.shared.postLocalNotification(id: "msg-\(msg.id)", botId: botId, title: botName, body: notifBody, deepLink: "pebble://bot/\(enc(botId))", botName: botName, botAvatar: botObj?.avatar, botColor: botObj?.color, botIndex: botIdx, kind: "bot_message", badgeCount: totalBadgeCount)
-                }
+            if !existingLastIsNewer {
+                last[botId] = msg; if !isSyntheticLocalMessage(msg) { scheduleBotSnapshotPersist() }
+            }
+            if msg.role != "user" && !(isAppActive && activeChat == botId) { unread[botId, default: 0] += 1 }
+            if msg.role == "assistant" {
+                let botIdx = bots.firstIndex(where: { $0.id == botId }) ?? -1; let botObj = botIdx >= 0 ? bots[botIdx] : nil; let botName = botObj?.displayName ?? botId; let preview = plainPreview(msg.body); let notifBody = preview.isEmpty ? L.t("newMessage") : preview
+                PushManager.shared.postLocalNotification(id: "msg-\(msg.id)", botId: botId, title: botName, body: notifBody, deepLink: "pebble://bot/\(enc(botId))", botName: botName, botAvatar: botObj?.avatar, botColor: botObj?.color, botIndex: botIdx, kind: "bot_message", badgeCount: totalBadgeCount)
             }
         }
     }

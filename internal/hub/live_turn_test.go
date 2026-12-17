@@ -450,9 +450,8 @@ func TestLiveTurnThoughtProsePlanAndOrcaSplit(t *testing.T) {
 	tbFailIf(t, !sawPlan, "expected turn_plan event in SSE stream")
 	tbFailIf(t, maxSegSeq < 3, "expected >=3 interim segments (thought -> pre-tool prose -> post-tool prose), got maxSegSeq=%v", maxSegSeq)
 	msgs := tbVal(h.Messages("alpha", 20))(t)
-	tbFailIf(t, len(msgs) != 3, "expected 3 messages (user, agent_reply, assistant), got %d: %+v", len(msgs), msgs)
-	tbFailIf(t, msgs[1].Role != "agent_reply" || len(msgs[1].Tools) != 2 || !strings.Contains(msgs[1].Text, "Found the missing registration"), "unexpected agent_reply: %+v", msgs[1])
-	tbLazyF(t, msgs[2].Role != "assistant" || msgs[2].Text != strings.TrimSpace(bigPostTool), "expected untruncated post-tool prose promoted to assistant (len=%d), got role=%q len=%d", func() []any { return []any{len(strings.TrimSpace(bigPostTool)), msgs[2].Role, len(msgs[2].Text)} })
+	tbFailIf(t, len(msgs) != 2, "expected 2 visible messages (user, assistant; intermediate trace stored as internal), got %d: %+v", len(msgs), msgs)
+	tbLazyF(t, msgs[1].Role != "assistant" || msgs[1].Text != strings.TrimSpace(bigPostTool), "expected untruncated post-tool prose promoted to assistant (len=%d), got role=%q len=%d", func() []any { return []any{len(strings.TrimSpace(bigPostTool)), msgs[1].Role, len(msgs[1].Text)} })
 }
 func TestLiveTurnNoReplyStaysSilent(t *testing.T) {
 	t.Parallel()
@@ -618,9 +617,8 @@ func TestLiveTurnAsyncWakeupTextBreakSplitsWaitingProse(t *testing.T) {
 	t.Cleanup(func() { h.Close() })
 	tbMust(t, tbDrop1(h.Send(context.Background(), "alpha", "run report", SendOptions{Source: "web"})))
 	msgs := tbVal(h.Messages("alpha", 20))(t)
-	tbFailIf(t, len(msgs) != 3, "expected 3 messages (user, agent_reply, assistant), got %d: %+v", len(msgs), msgs)
-	tbFailIf(t, msgs[1].Role != "agent_reply" || msgs[1].Text != "Waiting for eagle_say.py to finish.", "unexpected process trace agent_reply: %+v", msgs[1])
-	tbFailIf(t, msgs[2].Role != "assistant" || msgs[2].Text != "12-13 14:00 Daily Report", "unexpected final assistant message: %+v", msgs[2])
+	tbFailIf(t, len(msgs) != 2, "expected 2 visible messages (user, assistant), got %d: %+v", len(msgs), msgs)
+	tbFailIf(t, msgs[1].Role != "assistant" || msgs[1].Text != "12-13 14:00 Daily Report", "unexpected final assistant message: %+v", msgs[1])
 }
 func TestLiveTurnTrailingNoReplyRecoversPriorSubstantiveProse(t *testing.T) {
 	t.Parallel()
@@ -646,10 +644,8 @@ func TestLiveTurnTrailingNoReplyRecoversPriorSubstantiveProse(t *testing.T) {
 		t.Fatalf("expected TurnResult.Text to recover full reply (len=%d), got len=%d text=%q", len(longReply), len(res.Text), res.Text)
 	}
 	msgs := tbVal(h.Messages("alpha", 20))(t)
-	tbFailIf(t, len(msgs) != 3, "expected 3 messages (user, agent_reply, assistant), got %d: %+v", len(msgs), msgs)
-	tbFailIf(t, msgs[1].Role != "agent_reply", "expected msgs[1] to be agent_reply, got %+v", msgs[1])
-	tbLazyF(t, strings.Contains(msgs[1].Text, "NO_REPLY") || strings.Contains(msgs[1].Text, "Completed full setup"), "process trace must not duplicate final reply or leak NO_REPLY: %q", func() []any { return []any{msgs[1].Text} })
-	tbLazyF(t, msgs[2].Role != "assistant" || msgs[2].Text != longReply, "expected untruncated recovered reply in assistant bubble (len=%d), got role=%q len=%d", func() []any { return []any{len(longReply), msgs[2].Role, len(msgs[2].Text)} })
+	tbFailIf(t, len(msgs) != 2, "expected 2 visible messages (user, assistant), got %d: %+v", len(msgs), msgs)
+	tbLazyF(t, msgs[1].Role != "assistant" || msgs[1].Text != longReply, "expected untruncated recovered reply in assistant bubble (len=%d), got role=%q len=%d", func() []any { return []any{len(longReply), msgs[1].Role, len(msgs[1].Text)} })
 }
 func TestLiveTurnToolWorkThenNoReplyEmitsFallbackNotice(t *testing.T) {
 	t.Parallel()
@@ -669,9 +665,8 @@ func TestLiveTurnToolWorkThenNoReplyEmitsFallbackNotice(t *testing.T) {
 	t.Cleanup(func() { h.Close() })
 	tbMust(t, tbDrop1(h.Send(context.Background(), "alpha", "do work", SendOptions{Source: "web"})))
 	msgs := tbVal(h.Messages("alpha", 20))(t)
-	tbFailIf(t, len(msgs) != 3, "expected 3 messages (user, agent_reply, system), got %d: %+v", len(msgs), msgs)
-	tbFailIf(t, msgs[1].Role != "agent_reply" || len(msgs[1].Tools) != 1, "expected tool trace in agent_reply, got %+v", msgs[1])
-	tbFailIf(t, msgs[2].Role != "system" || msgs[2].Text != "No response returned.", "expected fallback system notice, got %+v", msgs[2])
+	tbFailIf(t, len(msgs) != 2, "expected 2 visible messages (user, system), got %d: %+v", len(msgs), msgs)
+	tbFailIf(t, msgs[1].Role != "system" || msgs[1].Text != "No response returned.", "expected fallback system notice, got %+v", msgs[1])
 }
 func TestLiveTurnOutboundSendThenNoReplyStaysQuiet(t *testing.T) {
 	t.Parallel()
