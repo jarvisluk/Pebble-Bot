@@ -473,6 +473,8 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/debug/logs", s.handleDebugLogsGet)
 	mux.HandleFunc("POST /api/debug/logs", s.handleDebugLogsPost)
 	mux.HandleFunc("DELETE /api/debug/logs", s.handleDebugLogsClear)
+	mux.HandleFunc("GET /api/debug/speedtest", s.handleDebugSpeedtestGet)
+	mux.HandleFunc("POST /api/debug/speedtest", s.handleDebugSpeedtestPost)
 	mux.HandleFunc("GET /api/update/self-bundle", s.handleUpdateSelfBundle)
 	mux.HandleFunc("POST /api/update/check", s.handleUpdateCheck)
 	mux.HandleFunc("POST /api/update/apply", s.handleUpdateApply)
@@ -960,7 +962,7 @@ func isStreamingAPIPath(r *http.Request) bool {
 	if !strings.HasPrefix(p, "/api/") {
 		return true
 	}
-	for _, sub := range []string{"/events", "/stream", "/video", "/audio", "/terminal", "/pty", "/ws", "/desktop/v2", "/desktop/control", "/desktop/screen"} {
+	for _, sub := range []string{"/events", "/stream", "/video", "/audio", "/terminal", "/pty", "/ws", "/desktop/v2", "/desktop/control", "/desktop/screen", "/debug/speedtest"} {
 		if strings.Contains(p, sub) {
 			return true
 		}

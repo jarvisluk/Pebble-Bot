@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -104,6 +105,21 @@ func (s *HTTPServer) handlePeerDesktopV2AudioWS(w http.ResponseWriter, r *http.R
 }
 
 func (s *HTTPServer) serveLocalDesktopV2AudioWS(parentCtx context.Context, conn *websocket.Conn, slot string) {
+	sessionStart := time.Now()
+	target := "local"
+	if slot != "" {
+		target = "virtual:" + slot
+	}
+	var framesSent, bytesSent, underruns atomic.Uint64
+	var firstFrameLogged bool
+	var lastFrameAt time.Time
+	underrunLimiter := newDiagRateLimiter(desktopAudioPerfMinInterval)
+	status := "ok"
+	errStr := ""
+	defer func() {
+		s.logDesktopAudioPerf("close", target, status, time.Since(sessionStart).Milliseconds(), framesSent.Load(), bytesSent.Load(), underruns.Load(), errStr)
+	}()
+
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
@@ -133,6 +149,9 @@ func (s *HTTPServer) serveLocalDesktopV2AudioWS(parentCtx context.Context, conn 
 	} else {
 		eng, err := s.localDeskPool().ForSlot(slot)
 		if err != nil {
+			status = "unavailable"
+			errStr = err.Error()
+			s.logDesktopAudioPerf("start", target, status, time.Since(sessionStart).Milliseconds(), 0, 0, 0, errStr)
 			_ = writeJSONMsg(NewV2ErrorMsg(ErrCodeAudioUnavailable, err.Error()))
 			_ = conn.Close(websocket.StatusUnsupportedData, ErrCodeAudioUnavailable)
 			return
@@ -156,9 +175,29 @@ func (s *HTTPServer) serveLocalDesktopV2AudioWS(parentCtx context.Context, conn 
 	}()
 
 	err := ah.Subscribe(ctx, func(frame []byte) error {
+		now := time.Now()
+		if !firstFrameLogged {
+			firstFrameLogged = true
+			s.logDesktopAudioPerf("start", target, "ok", now.Sub(sessionStart).Milliseconds(), 1, uint64(len(frame)), 0, "")
+		} else if !lastFrameAt.IsZero() {
+			if gapMs := now.Sub(lastFrameAt).Milliseconds(); gapMs >= desktopAudioUnderrunThresholdMs {
+				u := underruns.Add(1)
+				if underrunLimiter.Allow(now) {
+					s.logDesktopAudioPerf("underrun", target, "warn", gapMs, framesSent.Load(), bytesSent.Load(), u, "")
+				}
+			}
+		}
+		lastFrameAt = now
+		framesSent.Add(1)
+		bytesSent.Add(uint64(len(frame)))
 		return writeBinaryMsg(frame)
 	})
 	if err != nil && ctx.Err() == nil {
+		status = "error"
+		errStr = err.Error()
+		if !firstFrameLogged {
+			s.logDesktopAudioPerf("start", target, status, time.Since(sessionStart).Milliseconds(), 0, 0, 0, errStr)
+		}
 		_ = writeJSONMsg(NewV2ErrorMsg(ErrCodeAudioUnavailable, err.Error()))
 		_ = conn.Close(websocket.StatusGoingAway, ErrCodeAudioUnavailable)
 	}

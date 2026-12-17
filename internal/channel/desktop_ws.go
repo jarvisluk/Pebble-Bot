@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -141,6 +142,14 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 	}
 	reqPreset, transportClass := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("preset"))), classifyTransportClass(r)
 	qos, reqCodec, writeTimeout := s.newV2QoSController(desktop.QoSOptions{RequestedPreset: reqPreset, Transport: transportClass}), desktop.NormalizeVideoCodec(r.URL.Query().Get("codec")), s.v2VideoWriteDeadline()
+	sessionStart := time.Now()
+	var framesSent, bytesSent, droppedFrames, keyframeRequests atomic.Uint64
+	var sessionOpenLogged atomic.Bool
+	closeReason := "closed"
+	defer func() {
+		s.logDesktopSessionClose(time.Since(sessionStart).Milliseconds(), target, closeReason, framesSent.Load(), bytesSent.Load(), droppedFrames.Load())
+	}()
+	encodeSlowLimiter := newDiagRateLimiter(desktopEncodeSlowMinInterval)
 	var mu sync.Mutex
 	var streamCtrl desktop.StreamControl
 	var streamCancel context.CancelFunc
@@ -170,6 +179,12 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 			_ = writeText(V2InputAckMsg{Type: "input_ack", ID: id, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
 		},
 	)
+	v1InputRTTLimiter := newDiagRateLimiter(desktopInputRTTMinInterval)
+	dispatcher.SetSlowInputHook(func(ev desktop.UnifiedInput, rttMs int64, queueDepth int, err error) {
+		if v1InputRTTLimiter.Allow(time.Now()) {
+			s.logDesktopInputRTT(target, ev.Kind, rttMs, queueDepth, err)
+		}
+	})
 	defer dispatcher.Close()
 	go func() {
 		defer cancel()
@@ -194,6 +209,7 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 			case "blur":
 				dispatcher.EnqueueBlur()
 			case "keyframe":
+				keyframeRequests.Add(1)
 				mu.Lock()
 				ctrl := streamCtrl
 				mu.Unlock()
@@ -212,12 +228,14 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 				}
 			case "profile":
 				if action := qos.SetProfile(msg.Preset, 0); action.PresetChanged {
+					s.logDesktopQoSAdapt(target, transportClass, action)
 					var cancelFn context.CancelFunc
 					mu.Lock()
 					reconfigure, cancelFn = true, streamCancel
 					mu.Unlock()
 					zzIf(cancelFn != nil, func() { cancelFn() })
 				} else if action.BitrateChanged {
+					s.logDesktopQoSAdapt(target, transportClass, action)
 					mu.Lock()
 					ctrl := streamCtrl
 					mu.Unlock()
@@ -244,6 +262,10 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 		}
 	drained:
 		preset := qos.CurrentPreset()
+		subStart := time.Now()
+		var firstCaptureFrameLogged atomic.Bool
+		var lastMetaMu sync.Mutex
+		var lastMeta desktop.H264Meta
 		sctx, scancel := context.WithCancel(ctx)
 		mu.Lock()
 		streamCancel, streamCtrl, reconfigure = scancel, nil, false
@@ -256,6 +278,7 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 			}
 			applyQoSAction := func(action desktop.QoSAction) bool {
 				if action.PresetChanged {
+					s.logDesktopQoSAdapt(target, transportClass, action)
 					mu.Lock()
 					steppedForCongestion = true
 					mu.Unlock()
@@ -263,6 +286,7 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 					return true
 				}
 				if action.BitrateChanged {
+					s.logDesktopQoSAdapt(target, transportClass, action)
 					mu.Lock()
 					ctrl := streamCtrl
 					mu.Unlock()
@@ -323,7 +347,22 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 							scancel()
 							return
 						}
-						if applyQoSAction(qos.OnFrameWrite(time.Since(t0), chunk.Key, len(pktBuf))) {
+						writeDur := time.Since(t0)
+						framesSent.Add(1)
+						bytesSent.Add(uint64(len(pktBuf)))
+						if firstCaptureFrameLogged.CompareAndSwap(false, true) {
+							lastMetaMu.Lock()
+							m := lastMeta
+							lastMetaMu.Unlock()
+							s.logDesktopCaptureFirstFrame(time.Since(subStart).Milliseconds(), m.Backend, codec, m.Width, m.Height, m.FPS, qos.CurrentBitrateKbps())
+						}
+						if writeDur.Milliseconds() >= desktopEncodeSlowThresholdMs && encodeSlowLimiter.Allow(time.Now()) {
+							lastMetaMu.Lock()
+							fps := lastMeta.FPS
+							lastMetaMu.Unlock()
+							s.logDesktopEncodeSlow(writeDur.Milliseconds(), 0, droppedFrames.Load(), keyframeRequests.Load(), qos.CurrentBitrateKbps(), fps, codec)
+						}
+						if applyQoSAction(qos.OnFrameWrite(writeDur, chunk.Key, len(pktBuf))) {
 							return
 						}
 					}
@@ -331,12 +370,18 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 			}
 		}()
 		err := subscribeV1(sctx, preset, reqCodec, func(meta desktop.H264Meta) error {
+			lastMetaMu.Lock()
+			lastMeta = meta
+			lastMetaMu.Unlock()
 			mu.Lock()
 			zzIf(meta.Codec != "", func() { activeCodec = meta.Codec })
 			codec := activeCodec
 			mu.Unlock()
 			kbps := qos.CurrentBitrateKbps()
 			zzIf(kbps <= 0, func() { kbps = meta.BitrateKbps })
+			if sessionOpenLogged.CompareAndSwap(false, true) {
+				s.logDesktopSessionOpen(time.Since(sessionStart).Milliseconds(), target, "v1_local", transportClass, codec, meta.Preset, meta.FPS, "ok", "")
+			}
 			return writeText(map[string]any{"type": "meta", "codec": codec, "preset": meta.Preset, "auto": qos.IsAuto(), "fps": meta.FPS, "bitrateKbps": kbps, "imageWidth": meta.Width, "imageHeight": meta.Height, "logicalX": meta.LogicalX, "logicalY": meta.LogicalY, "logicalWidth": meta.LogicalWidth, "logicalHeight": meta.LogicalHeight, "backend": meta.Backend})
 		},
 			func(ctrl desktop.StreamControl) {
@@ -355,12 +400,14 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 				}
 				dropped, needKeyframe := frameQ.Push(chunk)
 				if dropped {
+					droppedFrames.Add(1)
 					select {
 					case congestionCh <- struct{}{}:
 					default:
 					}
 				}
 				if needKeyframe {
+					keyframeRequests.Add(1)
 					mu.Lock()
 					ctrl, now := streamCtrl, time.Now()
 					allowKey := ctrl != nil && (lastKeyReqAt.IsZero() || now.Sub(lastKeyReqAt) >= time.Second)
@@ -391,6 +438,10 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 		}
 		if err != nil {
 			code := mapDesktopErrorCode(err)
+			closeReason = "error:" + code
+			if sessionOpenLogged.CompareAndSwap(false, true) {
+				s.logDesktopSessionOpen(time.Since(sessionStart).Milliseconds(), target, "v1_local", transportClass, reqCodec, preset, 0, "error", err.Error())
+			}
 			_ = writeText(map[string]any{"type": "error", "code": code, "error": err.Error()})
 			_ = conn.Close(websocket.StatusInternalError, "stream failed")
 			return

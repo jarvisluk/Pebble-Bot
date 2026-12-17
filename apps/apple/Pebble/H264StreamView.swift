@@ -606,7 +606,7 @@ final class H264StreamController {
     @ObservationIgnored private var fastProbeTask: Task<Void, Never>?
     @ObservationIgnored private var fpsTimer: Task<Void, Never>?
     @ObservationIgnored private var isSoftPaused: Bool = false
-    @ObservationIgnored private var generation: Int = 0; @ObservationIgnored private var activeAttemptId: Int = 0; @ObservationIgnored private var callbacks = DesktopStreamCallbacks(); @ObservationIgnored private var hadFirstFrameInCurrentGen = false; @ObservationIgnored private var attemptStartedAt: CFAbsoluteTime = 0; @ObservationIgnored private var epochNeedsFirstFrame = false; @ObservationIgnored private var hadMetaInCurrentGen = false; @ObservationIgnored private var reportedFailureInCurrentGen = false; @ObservationIgnored private let aliveTracker = AtomicTimestamp(); @ObservationIgnored private let byteCounter = AtomicByteCounter(); @ObservationIgnored private let stillCoalescer = LatestStillJPEGCoalescer(); @ObservationIgnored private var stillFrameCount: Int = 0; @ObservationIgnored private var lastRTTMs: Double = 0; @ObservationIgnored private var activeIsCellular: Bool = false; @ObservationIgnored private var activeRequestedPreset: String = "auto"; @ObservationIgnored private var legacyCellularLowApplied: Bool = false; var isRunning: Bool { task != nil }
+    @ObservationIgnored private var generation: Int = 0; @ObservationIgnored private var activeAttemptId: Int = 0; @ObservationIgnored private var callbacks = DesktopStreamCallbacks(); @ObservationIgnored private var hadFirstFrameInCurrentGen = false; @ObservationIgnored private var attemptStartedAt: CFAbsoluteTime = 0; @ObservationIgnored private var epochNeedsFirstFrame = false; @ObservationIgnored private var hadMetaInCurrentGen = false; @ObservationIgnored private var reportedFailureInCurrentGen = false; @ObservationIgnored private let aliveTracker = AtomicTimestamp(); @ObservationIgnored private let byteCounter = AtomicByteCounter(); @ObservationIgnored private let stillCoalescer = LatestStillJPEGCoalescer(); @ObservationIgnored private var stillFrameCount: Int = 0; @ObservationIgnored private var lastRTTMs: Double = 0; @ObservationIgnored private var activeIsCellular: Bool = false; @ObservationIgnored private var activeRequestedPreset: String = "auto"; @ObservationIgnored private var legacyCellularLowApplied: Bool = false; @ObservationIgnored private var activeTransport: String = ""; @ObservationIgnored private var lastActiveDecodeTickAt: CFAbsoluteTime = 0; @ObservationIgnored private var lastDecodeStallLogAt: CFAbsoluteTime = 0; @ObservationIgnored private var totalDecodedFrames: Int = 0; @ObservationIgnored private var decodeStallCount: Int = 0; var isRunning: Bool { task != nil }
     var isAlive: Bool {
         guard task != nil, error.isEmpty, !screenRecordingDenied else { return false }; let lastAliveAt = aliveTracker.get(); let pongLimitSec = Double(DesktopSessionTiming.pongTimeoutMs) / 1000.0; if wsOpen { return Date().timeIntervalSince(lastAliveAt) < pongLimitSec }; let connectMs = activeIsCellular ? max(DesktopSessionTiming.wsConnectTimeoutMs, 10_000) : DesktopSessionTiming.wsConnectTimeoutMs; let connectLimitSec = Double(connectMs) / 1000.0 + 1.0; return Date().timeIntervalSince(lastAliveAt) < connectLimitSec
     }
@@ -664,6 +664,20 @@ final class H264StreamController {
         fpsTimer = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000); guard let self, !Task.isCancelled, self.generation == gen else { break }; let stats = self.decoder.drainQoSStats(); let jpegFps = self.stillFrameCount; self.stillFrameCount = 0; let bytes = self.byteCounter.drain(); let nextFps = stats.decoded + jpegFps; let nextBitrateKbps = Int((Double(bytes) * 8.0 / 1000.0).rounded()); if enabled && self.fps != nextFps { self.fps = nextFps }; if enabled && self.liveBitrateKbps != nextBitrateKbps { self.liveBitrateKbps = nextBitrateKbps }
+                let nowTick = CFAbsoluteTimeGetCurrent()
+                if nextFps > 0 {
+                    self.totalDecodedFrames += nextFps
+                    self.lastActiveDecodeTickAt = nowTick
+                } else if self.hadFirstFrameInCurrentGen, !self.isSoftPaused, self.lastActiveDecodeTickAt > 0, (stats.dropped > 0 || stats.queueDepth > 0) {
+                    let stallMs = Int((nowTick - self.lastActiveDecodeTickAt) * 1000)
+                    if stallMs >= 250 {
+                        self.decodeStallCount += 1
+                        if nowTick - self.lastDecodeStallLogAt >= 5.0 {
+                            self.lastDecodeStallLogAt = nowTick
+                            ClientDiagnosticsLogger.shared.log("warn", category: "perf", "desktop_decode_stall (\(stallMs)ms)", fields: ["stallMs": "\(stallMs)", "droppedFrames": "\(stats.dropped)", "queueDepth": "\(stats.queueDepth)", "codec": self.meta?.codec ?? "", "transport": self.activeTransport])
+                        }
+                    }
+                }
                 if self.isV2Mode, self.hadFirstFrameInCurrentGen, let ws = self.task {
                     let payload: [String: Any] = ["type": "qos_feedback", "rttMs": self.lastRTTMs, "decodeMs": 0.0, "decodedFps": nextFps, "droppedFrames": stats.dropped, "queueDepth": stats.queueDepth]
                     if let data = try? JSONSerialization.data(withJSONObject: payload), let txt = String(data: data, encoding: .utf8) {
@@ -711,6 +725,12 @@ final class H264StreamController {
         ws.delegate = del; taskDelegate = del; task = ws; ws.resume(); setTrackFPS(trackFPS); startHeartbeatLoop(ws: ws, gen: gen, attemptId: attemptId, isV2: isV2); let worker = decoder; let alive = aliveTracker; let bytes = byteCounter; let coalescer = stillCoalescer; receiveLoop = Task.detached(priority: .userInitiated) { [weak self, ws, worker, alive, bytes, coalescer] in await self?.runReceive(ws: ws, gen: gen, attemptId: attemptId, isV2: isV2, decoder: worker, alive: alive, bytes: bytes, stillCoalescer: coalescer) }
     }
     func stop(clearDisplayedImage: Bool = true) {
+        if attemptStartedAt > 0 && (task != nil || hadFirstFrameInCurrentGen) {
+            let durationMs = max(0, Int((CFAbsoluteTimeGetCurrent() - attemptStartedAt) * 1000))
+            let reason = lastErrorCode.isEmpty ? "closed" : "error:\(lastErrorCode)"
+            ClientDiagnosticsLogger.shared.log(lastErrorCode.isEmpty ? "info" : "warn", category: "perf", "desktop_session_close \(reason) (\(durationMs)ms)", fields: ["durationMs": "\(durationMs)", "reason": reason, "codec": meta?.codec ?? "", "transport": activeTransport, "framesDecoded": "\(totalDecodedFrames)", "stallCount": "\(decodeStallCount)"])
+        }
+        attemptStartedAt = 0; activeTransport = ""; lastActiveDecodeTickAt = 0; totalDecodedFrames = 0; decodeStallCount = 0
         generation += 1; isSoftPaused = false; fastProbeTask?.cancel(); fastProbeTask = nil; stillCoalescer.reset(generation: generation); receiveLoop?.cancel(); receiveLoop = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fpsTimer?.cancel(); fpsTimer = nil; task?.cancel(with: .goingAway, reason: nil); task = nil; taskDelegate = nil; callbacks = DesktopStreamCallbacks(); if connected { connected = false }; if wsOpen { wsOpen = false }; if fps != 0 { fps = 0 }; if liveBitrateKbps != 0 { liveBitrateKbps = 0 }; rttMs = nil; byteCounter.reset(); hadFirstFrameInCurrentGen = false; epochNeedsFirstFrame = false; hadMetaInCurrentGen = false; reportedFailureInCurrentGen = false; stillFrameCount = 0; activeIsCellular = false; activeRequestedPreset = "auto"; legacyCellularLowApplied = false; if clearDisplayedImage { stillImage = nil }; decoder.stopAndFlush(generation: generation, removeDisplayedImage: clearDisplayedImage)
     }
     func setPreset(_ preset: String) {
@@ -806,7 +826,7 @@ final class H264StreamController {
                 let ts = Int64(Date().timeIntervalSince1970 * 1000); ws.send(.string("{\"type\":\"ping\",\"ts\":\(ts)}")) { _ in }
             }
         }
-        if !hadFirstFrameInCurrentGen { hadFirstFrameInCurrentGen = true; if attemptStartedAt > 0 { let ms = max(0, Int((CFAbsoluteTimeGetCurrent() - attemptStartedAt) * 1000)); ClientDiagnosticsLogger.shared.log(ms >= 1500 ? "warn" : "info", category: "perf", "video_first_frame (\(ms)ms)", fields: ["firstFrameMs": "\(ms)", "codec": meta?.codec ?? "", "preset": meta?.preset ?? "", "v2": isV2Mode ? "true" : "false"]) } }; epochNeedsFirstFrame = false; if !connected { connected = true }; if !error.isEmpty { error = "" }; callbacks.onFirstFrame?(attemptId)
+        if !hadFirstFrameInCurrentGen { hadFirstFrameInCurrentGen = true; lastActiveDecodeTickAt = CFAbsoluteTimeGetCurrent(); if attemptStartedAt > 0 { let ms = max(0, Int((CFAbsoluteTimeGetCurrent() - attemptStartedAt) * 1000)); let codecVal = meta?.codec ?? ""; let hwDecode = codecVal.lowercased() == "jpeg" ? "false" : "true"; ClientDiagnosticsLogger.shared.log(ms >= 1500 ? "warn" : "info", category: "perf", "video_first_frame (\(ms)ms)", fields: ["firstFrameMs": "\(ms)", "codec": codecVal, "preset": meta?.preset ?? "", "hwDecode": hwDecode, "transport": activeTransport, "v2": isV2Mode ? "true" : "false"]) } }; epochNeedsFirstFrame = false; if !connected { connected = true }; if !error.isEmpty { error = "" }; callbacks.onFirstFrame?(attemptId)
     }
     private func handleDecodeFailure(detail: String, gen: Int, attemptId: Int) {
         guard generation == gen else { return }; lastErrorCode = "decoder_failed"
@@ -979,7 +999,9 @@ final class H264StreamController {
         if isV2 {
             switch type {
             case "video_ready":
-                ClientDiagnosticsLogger.shared.log("info", category: "desktop", "video_ready", fields: [ "codec": (obj["codec"] as? String) ?? "", "preset": (obj["preset"] as? String) ?? "", "backend": (obj["backend"] as? String) ?? "", "transport": (obj["transportClass"] as? String) ?? "" ]); var next = meta ?? H264StreamMeta(); if let codec = obj["codec"] as? String, !codec.isEmpty { next.codec = codec }; if let preset = obj["preset"] as? String { next.preset = preset }; if let fpsVal = (obj["fps"] as? NSNumber)?.intValue, fpsVal > 0 { next.fps = fpsVal; decoder.updateFPSScale(Int32(fpsVal)) }; if let kbps = (obj["bitrateKbps"] as? NSNumber)?.intValue { next.bitrateKbps = kbps }
+                let readyTransport = (obj["transportClass"] as? String) ?? ""
+                activeTransport = readyTransport
+                ClientDiagnosticsLogger.shared.log("info", category: "desktop", "video_ready", fields: [ "codec": (obj["codec"] as? String) ?? "", "preset": (obj["preset"] as? String) ?? "", "backend": (obj["backend"] as? String) ?? "", "transport": readyTransport ]); var next = meta ?? H264StreamMeta(); if let codec = obj["codec"] as? String, !codec.isEmpty { next.codec = codec }; if let preset = obj["preset"] as? String { next.preset = preset }; if let fpsVal = (obj["fps"] as? NSNumber)?.intValue, fpsVal > 0 { next.fps = fpsVal; decoder.updateFPSScale(Int32(fpsVal)) }; if let kbps = (obj["bitrateKbps"] as? NSNumber)?.intValue { next.bitrateKbps = kbps }
                 if let epoch = (obj["streamEpoch"] as? NSNumber)?.uint16Value, epoch != currentEpoch {
                     let hadPrior = currentEpoch != 0; currentEpoch = epoch; if hadPrior { epochNeedsFirstFrame = true; callbacks.onEpochChanged?(attemptId, epoch) }
                 }

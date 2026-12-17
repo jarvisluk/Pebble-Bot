@@ -482,6 +482,8 @@ class DesktopControlClient {
     private var connectTimeoutRunnable: Runnable? = null
     private var pingRunnable: Runnable? = null
     private var reconnectRunnable: Runnable? = null
+    private val pendingInputSentAt = HashMap<Long, Pair<Long, String>>()
+    private var lastInputRttLogMs: Long = 0L
 
     private val moveFlushRunnable = Runnable {
         val toSend: DesktopControlInputEvent?
@@ -620,6 +622,12 @@ class DesktopControlClient {
             socket.send(buildControlInputJson(0L, moveToFlush!!))
         }
         val id = nextInputId.incrementAndGet()
+        synchronized(stateLock) {
+            if (pendingInputSentAt.size >= 64) {
+                pendingInputSentAt.clear()
+            }
+            pendingInputSentAt[id] = SystemClock.elapsedRealtime() to event.kind
+        }
         val ok = socket.send(buildControlInputJson(id, event))
         return if (ok) id else -1L
     }
@@ -728,6 +736,7 @@ class DesktopControlClient {
             ws = null
             pendingMove = null
             moveFlushScheduled = false
+            pendingInputSentAt.clear()
         }
         prevWs?.cancel()
         activeUrl = ""
@@ -785,6 +794,7 @@ class DesktopControlClient {
             ws = null
             pendingMove = null
             moveFlushScheduled = false
+            pendingInputSentAt.clear()
         }
         prevWs?.cancel()
         activeUrl = url
@@ -957,6 +967,20 @@ class DesktopControlClient {
                 }
             }
             is DesktopControlMessage.InputAck -> {
+                val sent = synchronized(stateLock) { pendingInputSentAt.remove(msg.id) }
+                if (sent != null) {
+                    val nowMs = SystemClock.elapsedRealtime()
+                    val rttMs = (nowMs - sent.first).coerceAtLeast(0L)
+                    if (rttMs >= 120L && nowMs - lastInputRttLogMs >= 2_000L) {
+                        lastInputRttLogMs = nowMs
+                        ai.pebble.android.data.ClientDiagnosticsLogger.log(
+                            "warn",
+                            "perf",
+                            "desktop_input_rtt ${sent.second} (${rttMs}ms)",
+                            mapOf("kind" to sent.second, "rttMs" to rttMs.toString(), "ok" to msg.ok.toString()),
+                        )
+                    }
+                }
                 if (msg.ok) {
                     if (accessibilityDenied) accessibilityDenied = false
                     if (inputWarningCode != DesktopV2Protocol.ERR_PEER_CONTROL_DISABLED &&

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ScreenState } from '../../types';
 import { withProtocolQuery } from '../../lib/api';
+import { diagLogger } from '../../lib/diagnosticsLogger';
 import {
   PING_INTERVAL_MS,
   PONG_TIMEOUT_MS,
@@ -167,6 +168,8 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
   const connectedRef = useRef(false);
   const displayMetricsRef = useRef<DesktopDisplayMetrics | null>(null);
   const nextInputIdRef = useRef(1);
+  const pendingInputSentAtRef = useRef<Map<number, { sentAt: number; kind: string }>>(new Map());
+  const lastInputRttLogAtRef = useRef(0);
   const pendingMoveRef = useRef<DesktopV2InputEvent | null>(null);
   const moveRafRef = useRef<number | null>(null);
 
@@ -245,10 +248,15 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
         flushPendingMove();
       }
       const id = nextInputIdRef.current++;
+      if (pendingInputSentAtRef.current.size >= 64) {
+        pendingInputSentAtRef.current.clear();
+      }
+      pendingInputSentAtRef.current.set(id, { sentAt: performance.now(), kind: event.kind });
       try {
         ws.send(JSON.stringify({ type: 'input', id, event }));
         return true;
       } catch {
+        pendingInputSentAtRef.current.delete(id);
         return false;
       }
     },
@@ -692,6 +700,23 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
           }
           case 'input_ack':
           case 'clipboard_data': {
+            if (msg.type === 'input_ack' && typeof msg.id === 'number') {
+              const sent = pendingInputSentAtRef.current.get(msg.id);
+              if (sent) {
+                pendingInputSentAtRef.current.delete(msg.id);
+                const now = performance.now();
+                const rttMs = Math.max(0, Math.round(now - sent.sentAt));
+                if (rttMs >= 120 && now - lastInputRttLogAtRef.current >= 2000) {
+                  lastInputRttLogAtRef.current = now;
+                  diagLogger.log('warn', 'perf', `desktop_input_rtt ${sent.kind} (${rttMs}ms)`, {
+                    target,
+                    kind: sent.kind,
+                    rttMs: String(rttMs),
+                    ok: String(msg.ok !== false),
+                  });
+                }
+              }
+            }
             if (msg.ok === false) {
               const code = msg.code || '';
               if (code === 'accessibility_denied') {
