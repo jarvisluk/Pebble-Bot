@@ -85,6 +85,12 @@ func (h *Hub) meshGitSyncCandidates(ctx context.Context, projectID string) []exe
 	}
 	peers := h.buildExecPlanePeers(ctx, "")
 	freshness := h.peerProjectFreshness(ctx, pid)
+	backupPeerSet := make(map[string]bool)
+	if proj, ok := h.findProject(pid); ok {
+		for _, bp := range proj.NormalizedBackupPeers() {
+			backupPeerSet[strings.ToLower(bp)] = true
+		}
+	}
 	var cands []execplane.PeerCapability
 	for _, p := range peers {
 		if p.IsLocal || !p.Online || p.IsClientOnly() {
@@ -96,12 +102,21 @@ func (h *Hub) meshGitSyncCandidates(ctx context.Context, projectID string) []exe
 		if mp, ok := h.ResolveDeviceMeshPeer(p.PeerID); ok && !mp.IsZero() && h.isMeshPeerRevoked(mp) {
 			continue
 		}
-		hasProj := p.HasProject(pid) || h.meshPeerHasProjectMount(p.PeerID, pid)
+		isBackup := backupPeerSet[strings.ToLower(strings.TrimSpace(p.PeerID))]
+		hasProj := isBackup || p.HasProject(pid) || h.meshPeerHasProjectMount(p.PeerID, pid)
 		if hasProj || len(p.Workspaces) == 0 {
 			cands = append(cands, p)
 		}
 	}
 	slices.SortFunc(cands, func(a, b execplane.PeerCapability) int {
+		aBackup := backupPeerSet[strings.ToLower(strings.TrimSpace(a.PeerID))]
+		bBackup := backupPeerSet[strings.ToLower(strings.TrimSpace(b.PeerID))]
+		if aBackup != bBackup {
+			if aBackup {
+				return -1
+			}
+			return 1
+		}
 		aHas := a.HasProject(pid) || h.meshPeerHasProjectMount(a.PeerID, pid)
 		bHas := b.HasProject(pid) || h.meshPeerHasProjectMount(b.PeerID, pid)
 		if aHas != bHas {

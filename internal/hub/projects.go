@@ -95,6 +95,7 @@ type ProjectCreateRequest struct {
 	Relay           project.RelayConfig     `json:"relay,omitempty"`
 	Upstream        *project.UpstreamConfig `json:"upstream,omitempty"`
 	Sync            project.SyncPolicy      `json:"sync,omitempty"`
+	BackupPeers     []string                `json:"backupPeers,omitempty"`
 	InitialMount    *ProjectInitialMount    `json:"initialMount,omitempty"`
 }
 type ProjectRelayPatch struct {
@@ -110,11 +111,12 @@ type ProjectUpstreamPatch struct {
 	CredEnvVar  *string `json:"credEnvVar,omitempty"`
 }
 type ProjectSyncPatch struct {
-	AutoPush        *bool   `json:"autoPush,omitempty"`
-	AutoFetch       *bool   `json:"autoFetch,omitempty"`
-	IntervalSec     *int    `json:"intervalSec,omitempty"`
-	ShadowWIP       *bool   `json:"shadowWip,omitempty"`
-	AutoFastForward *string `json:"autoFastForward,omitempty"`
+	AutoPush           *bool   `json:"autoPush,omitempty"`
+	AutoFetch          *bool   `json:"autoFetch,omitempty"`
+	IntervalSec        *int    `json:"intervalSec,omitempty"`
+	ShadowWIP          *bool   `json:"shadowWip,omitempty"`
+	ShadowWIPUntracked *bool   `json:"shadowWipUntracked,omitempty"`
+	AutoFastForward    *string `json:"autoFastForward,omitempty"`
 }
 type ProjectUpdateRequest struct {
 	Name          *string               `json:"name,omitempty"`
@@ -124,6 +126,7 @@ type ProjectUpdateRequest struct {
 	Upstream      *ProjectUpstreamPatch `json:"upstream,omitempty"`
 	ClearUpstream bool                  `json:"clearUpstream,omitempty"`
 	Sync          *ProjectSyncPatch     `json:"sync,omitempty"`
+	BackupPeers   *[]string             `json:"backupPeers,omitempty"`
 }
 type ProjectAttachRequest struct {
 	NodeID          string `json:"nodeId,omitempty"`
@@ -890,9 +893,13 @@ func (h *Hub) AddProject(ctx context.Context, req ProjectCreateRequest) (*Projec
 			}
 		}
 	}
+	if len(req.BackupPeers) > 0 {
+		proj.BackupPeers = append([]string(nil), req.BackupPeers...)
+	}
 	if err := config.ValidateProjectConfig(proj); err != nil {
 		return nil, err
 	}
+	proj.BackupPeers = proj.NormalizedBackupPeers()
 	proj.Relay.RefNamespace = proj.Relay.EffectiveRefNamespace()
 	proj.Sync.AutoFastForward = proj.Sync.EffectiveAutoFastForward()
 	h.lanesMu.RLock()
@@ -1077,9 +1084,16 @@ func (h *Hub) UpdateProject(ctx context.Context, id string, req ProjectUpdateReq
 			if req.Sync.ShadowWIP != nil {
 				dst.Sync.ShadowWIP = *req.Sync.ShadowWIP
 			}
+			if req.Sync.ShadowWIPUntracked != nil {
+				v := *req.Sync.ShadowWIPUntracked
+				dst.Sync.ShadowWIPUntracked = &v
+			}
 			if req.Sync.AutoFastForward != nil {
 				dst.Sync.AutoFastForward = strings.ToLower(strings.TrimSpace(*req.Sync.AutoFastForward))
 			}
+		}
+		if req.BackupPeers != nil {
+			dst.BackupPeers = append([]string(nil), (*req.BackupPeers)...)
 		}
 		dst.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	}
@@ -1525,7 +1539,7 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 		if wsCfg.ShadowWIP != nil {
 			shadowWIP = *wsCfg.ShadowWIP
 		}
-		pushRes, pushErr := project.PushNodeRefs(ctx, project.PushOptions{Dir: probe.RepoRoot, NodeID: localNodeID, RemoteName: project.DefaultRemoteName, RemoteURL: remoteURL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: credEnv, ShadowWIP: shadowWIP, ExpectedRoot: proj.RootCommit})
+		pushRes, pushErr := project.PushNodeRefs(ctx, project.PushOptions{Dir: probe.RepoRoot, NodeID: localNodeID, RemoteName: project.DefaultRemoteName, RemoteURL: remoteURL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: credEnv, ShadowWIP: shadowWIP, IncludeUntracked: shadowWIP && proj.Sync.IsShadowWIPUntracked(), ExpectedRoot: proj.RootCommit})
 		h.recordMountSync(proj.ID, localNodeID, probe.RepoRoot, probe.CurrentBranch, probe.Dirty, pushErr)
 		if pushErr == nil && pushRes != nil && pushRes.Pushed {
 			h.recordLocalMountDigest(proj.ID, localNodeID, probe.RepoRoot, pushRes.RefsDigest)
@@ -1839,7 +1853,7 @@ func (h *Hub) SyncProject(ctx context.Context, id string, req ProjectSyncRequest
 	if direction == "push" || direction == "both" {
 		for i, t := range targets {
 			if t.isLocal {
-				if pushRes, perr := project.PushNodeRefs(ctx, project.PushOptions{Dir: t.path, NodeID: t.nodeID, RemoteName: project.DefaultRemoteName, RemoteURL: localRelayURL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: localCredEnv, ShadowWIP: t.shadowWIP, ExpectedRoot: proj.RootCommit}); perr != nil {
+				if pushRes, perr := project.PushNodeRefs(ctx, project.PushOptions{Dir: t.path, NodeID: t.nodeID, RemoteName: project.DefaultRemoteName, RemoteURL: localRelayURL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: localCredEnv, ShadowWIP: t.shadowWIP, IncludeUntracked: t.shadowWIP && proj.Sync.IsShadowWIPUntracked(), ExpectedRoot: proj.RootCommit}); perr != nil {
 					resultByIdx[i].OK, resultByIdx[i].Error = false, perr.Error()
 					h.recordMountSync(proj.ID, t.nodeID, t.path, "", false, perr)
 				} else {
@@ -2280,7 +2294,7 @@ func (h *Hub) projectSyncTick(ctx context.Context) {
 			continue
 		}
 		pctx, pcancel := context.WithTimeout(ctx, 60*time.Second)
-		pres, perr := project.PushNodeRefs(pctx, project.PushOptions{Dir: ws.Path, NodeID: localNodeID, RemoteName: project.DefaultRemoteName, RemoteURL: remoteURL, RefNamespace: refNS, CredEnvVar: credEnv, ShadowWIP: shadowWIP, ExpectedRoot: proj.RootCommit})
+		pres, perr := project.PushNodeRefs(pctx, project.PushOptions{Dir: ws.Path, NodeID: localNodeID, RemoteName: project.DefaultRemoteName, RemoteURL: remoteURL, RefNamespace: refNS, CredEnvVar: credEnv, ShadowWIP: shadowWIP, IncludeUntracked: shadowWIP && proj.Sync.IsShadowWIPUntracked(), ExpectedRoot: proj.RootCommit})
 		pcancel()
 		if perr != nil {
 			h.recordMountSync(proj.ID, localNodeID, ws.Path, "", false, perr)
@@ -3367,14 +3381,15 @@ func (h *Hub) handoffPushSinglePeer(ctx context.Context, proj project.ProjectCon
 				sw = true
 			}
 			pres, perr := project.PushNodeRefs(ctx, project.PushOptions{
-				Dir:          ws.Path,
-				NodeID:       localID,
-				RemoteName:   project.DefaultRemoteName,
-				RemoteURL:    relayURL,
-				RefNamespace: proj.Relay.EffectiveRefNamespace(),
-				CredEnvVar:   credEnv,
-				ShadowWIP:    sw,
-				ExpectedRoot: proj.RootCommit,
+				Dir:              ws.Path,
+				NodeID:           localID,
+				RemoteName:       project.DefaultRemoteName,
+				RemoteURL:        relayURL,
+				RefNamespace:     proj.Relay.EffectiveRefNamespace(),
+				CredEnvVar:       credEnv,
+				ShadowWIP:        sw,
+				IncludeUntracked: sw && proj.Sync.IsShadowWIPUntracked(),
+				ExpectedRoot:     proj.RootCommit,
 			})
 			if perr != nil {
 				log.Printf("[projects] handoff flush push skipped project=%s node=%s err=%s", proj.ID, localID, compactLogError(perr))
@@ -3787,7 +3802,7 @@ func (h *Hub) bestEffortPushNodeForProject(ctx context.Context, proj project.Pro
 			if ws.ShadowWIP != nil {
 				sw = *ws.ShadowWIP
 			}
-			if pres, perr := project.PushNodeRefs(ctx, project.PushOptions{Dir: ws.Path, NodeID: localID, RemoteName: project.DefaultRemoteName, RemoteURL: relayURL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: credEnv, ShadowWIP: sw, ExpectedRoot: proj.RootCommit}); perr == nil && pres != nil && pres.Pushed {
+			if pres, perr := project.PushNodeRefs(ctx, project.PushOptions{Dir: ws.Path, NodeID: localID, RemoteName: project.DefaultRemoteName, RemoteURL: relayURL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: credEnv, ShadowWIP: sw, IncludeUntracked: sw && proj.Sync.IsShadowWIPUntracked(), ExpectedRoot: proj.RootCommit}); perr == nil && pres != nil && pres.Pushed {
 				h.recordLocalMountDigest(proj.ID, localID, ws.Path, pres.RefsDigest)
 				h.notifyAfterPush(proj, localID, pres.PushedRefs)
 			}

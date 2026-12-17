@@ -544,7 +544,7 @@ func (a *Agent) rpcProjectSync(ctx context.Context, raw json.RawMessage) Result 
 	}
 	var resp ProjectSyncResponse
 	if direction == "push" || direction == "both" {
-		pushRes, perr := project.PushNodeRefs(ctx, project.PushOptions{Dir: dir, NodeID: a.nodeID, RemoteName: remoteName, RemoteURL: remoteURL, RefNamespace: refNS, BearerToken: bearerToken, CredEnvVar: effectiveCred, ShadowWIP: shadowWIP, ExpectedRoot: strings.TrimSpace(args.ExpectedRoot)})
+		pushRes, perr := project.PushNodeRefs(ctx, project.PushOptions{Dir: dir, NodeID: a.nodeID, RemoteName: remoteName, RemoteURL: remoteURL, RefNamespace: refNS, BearerToken: bearerToken, CredEnvVar: effectiveCred, ShadowWIP: shadowWIP, IncludeUntracked: shadowWIP, ExpectedRoot: strings.TrimSpace(args.ExpectedRoot)})
 		if perr != nil {
 			return projectErrorResult(perr)
 		}
@@ -1061,7 +1061,7 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 			continue
 		}
 		pctx, pcancel := context.WithTimeout(ctx, 60*time.Second)
-		pres, perr := project.PushNodeRefs(pctx, project.PushOptions{Dir: ws.Path, NodeID: a.nodeID, RemoteName: project.DefaultRemoteName, RemoteURL: remoteURL, RefNamespace: refNS, BearerToken: bearerToken, CredEnvVar: credEnv, ShadowWIP: shadowWIP, ExpectedRoot: expectedRoot})
+		pres, perr := project.PushNodeRefs(pctx, project.PushOptions{Dir: ws.Path, NodeID: a.nodeID, RemoteName: project.DefaultRemoteName, RemoteURL: remoteURL, RefNamespace: refNS, BearerToken: bearerToken, CredEnvVar: credEnv, ShadowWIP: shadowWIP, IncludeUntracked: shadowWIP, ExpectedRoot: expectedRoot})
 		pcancel()
 		if perr != nil || pres == nil {
 			continue
