@@ -89,13 +89,56 @@ type canonicalEventBody struct {
 	Payload    []byte   `cbor:"6,keyasint"`
 }
 
+func appendCBORHead(dst []byte, major byte, n uint64) []byte {
+	switch {
+	case n < 24:
+		return append(dst, major|byte(n))
+	case n <= 0xff:
+		return append(dst, major|24, byte(n))
+	case n <= 0xffff:
+		return append(dst, major|25, byte(n>>8), byte(n))
+	case n <= 0xffffffff:
+		return append(dst, major|26, byte(n>>24), byte(n>>16), byte(n>>8), byte(n))
+	default:
+		return append(dst, major|27,
+			byte(n>>56), byte(n>>48), byte(n>>40), byte(n>>32),
+			byte(n>>24), byte(n>>16), byte(n>>8), byte(n),
+		)
+	}
+}
+
 func (e Event) CanonicalBytes() ([]byte, error) {
 	payload := e.Payload
-	if payload == nil {
-		payload = []byte{}
+	// Fixed 6-entry integer-keyed canonical CBOR map matching canonicalEventBody.
+	est := 64 + len(e.StreamID) + len(e.Kind) + len(payload)
+	buf := make([]byte, 0, est)
+	buf = append(buf, 0xa6) // map(6)
+	// 1: StreamID (text string)
+	buf = append(buf, 0x01)
+	buf = appendCBORHead(buf, 3<<5, uint64(len(e.StreamID)))
+	buf = append(buf, e.StreamID...)
+	// 2: HLCMs (int64)
+	buf = append(buf, 0x02)
+	if e.HLC.PhysicalMs >= 0 {
+		buf = appendCBORHead(buf, 0<<5, uint64(e.HLC.PhysicalMs))
+	} else {
+		buf = appendCBORHead(buf, 1<<5, uint64(-1-e.HLC.PhysicalMs))
 	}
-	body := canonicalEventBody{StreamID: e.StreamID, HLCMs: e.HLC.PhysicalMs, HLCSeq: e.HLC.Logical, AuthorPeer: e.AuthorPeer, Kind: e.Kind, Payload: payload}
-	return cborEncMode.Marshal(body)
+	// 3: HLCSeq (uint32)
+	buf = append(buf, 0x03)
+	buf = appendCBORHead(buf, 0<<5, uint64(e.HLC.Logical))
+	// 4: AuthorPeer ([32]byte)
+	buf = append(buf, 0x04, 0x58, 0x20)
+	buf = append(buf, e.AuthorPeer[:]...)
+	// 5: Kind (text string)
+	buf = append(buf, 0x05)
+	buf = appendCBORHead(buf, 3<<5, uint64(len(e.Kind)))
+	buf = append(buf, e.Kind...)
+	// 6: Payload ([]byte)
+	buf = append(buf, 0x06)
+	buf = appendCBORHead(buf, 2<<5, uint64(len(payload)))
+	buf = append(buf, payload...)
+	return buf, nil
 }
 func (e Event) ComputeID() ([32]byte, error) {
 	raw, err := e.CanonicalBytes()
@@ -565,6 +608,8 @@ func (l *Log) AppendLocalBatch(ctx context.Context, items []LocalEventInput) ([]
 		return nil, fmt.Errorf("prepare local event insert: %w", err)
 	}
 	defer insStmt.Close()
+	bp := newBatchProjector(tx, false)
+	defer bp.Close()
 	newlyInserted := make([]Event, 0, len(signed))
 	for _, ev := range signed {
 		payload := ev.Payload
@@ -582,10 +627,13 @@ func (l *Log) AppendLocalBatch(ctx context.Context, items []LocalEventInput) ([]
 		if affected == 0 {
 			continue
 		}
-		if err := projectEventTx(ctx, tx, ev); err != nil {
+		if err := bp.project(ctx, ev); err != nil {
 			return nil, fmt.Errorf("project local event %s: %w", ev.IDHex(), err)
 		}
 		newlyInserted = append(newlyInserted, ev)
+	}
+	if err := bp.flush(ctx); err != nil {
+		return nil, fmt.Errorf("flush local event projections: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit local event batch tx: %w", err)
@@ -733,6 +781,8 @@ func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event
 			newEvents = append(newEvents, ev)
 		}
 	}
+	bp := newBatchProjector(tx, false)
+	defer bp.Close()
 	var newlyInserted []Event
 	for _, ev := range newEvents {
 		if _, err := l.clock.Observe(ev.HLC); err != nil {
@@ -753,10 +803,13 @@ func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event
 		if affected == 0 {
 			continue
 		}
-		if err := projectEventTx(ctx, tx, ev); err != nil {
+		if err := bp.project(ctx, ev); err != nil {
 			return nil, fmt.Errorf("project event %s: %w", ev.IDHex(), err)
 		}
 		newlyInserted = append(newlyInserted, ev)
+	}
+	if err := bp.flush(ctx); err != nil {
+		return nil, fmt.Errorf("flush event projections: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit event batch tx: %w", err)
@@ -775,21 +828,26 @@ func (l *Log) appendBatchReturning(ctx context.Context, events []Event) ([]Event
 	return newlyInserted, nil
 }
 func (l *Log) insertEvent(ctx context.Context, ev Event, observeClock bool) (bool, error) {
+	if exists, ready := l.idIdx.contains(ev.ID); ready && exists {
+		return false, nil
+	}
 	tx, err := l.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("begin event tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	var exists int
-	err = tx.QueryRowContext(ctx, `SELECT 1 FROM events WHERE event_id = ? LIMIT 1`, ev.ID[:]).Scan(&exists)
-	if err == nil {
-		return false, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return false, fmt.Errorf("check duplicate event: %w", err)
+	if _, ready := l.idIdx.contains(ev.ID); !ready {
+		var exists int
+		err = tx.QueryRowContext(ctx, `SELECT 1 FROM events WHERE event_id = ? LIMIT 1`, ev.ID[:]).Scan(&exists)
+		if err == nil {
+			return false, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return false, fmt.Errorf("check duplicate event: %w", err)
+		}
 	}
 	if observeClock {
-		if _, err := l.clock.Observe(ev.HLC); err != nil {
+		if err := l.clock.ValidateDrift(ev.HLC); err != nil {
 			return false, err
 		}
 	}
@@ -810,6 +868,11 @@ func (l *Log) insertEvent(ctx context.Context, ev Event, observeClock bool) (boo
 	}
 	if affected == 0 {
 		return false, nil
+	}
+	if observeClock {
+		if _, err := l.clock.Observe(ev.HLC); err != nil {
+			return false, err
+		}
 	}
 	if err := projectEventTx(ctx, tx, ev); err != nil {
 		return false, fmt.Errorf("project event %s: %w", ev.IDHex(), err)

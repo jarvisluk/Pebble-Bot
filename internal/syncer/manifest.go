@@ -545,9 +545,119 @@ func CheckLocalFileOversized(projectRoot, relPath string) error {
 	return nil
 }
 
+type RemoteFileApplyItem struct {
+	Entry          FileEntry
+	Data           []byte
+	VerifiedSHA256 string
+}
+
+type applyRemoteBatchState struct {
+	trackedMap  map[string]state.SyncFileRecord
+	toUpsert    []state.SyncFileRecord
+	toConflicts []state.SyncConflict
+	ensuredDirs map[string]bool
+	nowStr      string
+}
+
+func (b *applyRemoteBatchState) getSyncFile(p string) (state.SyncFileRecord, bool) {
+	rec, ok := b.trackedMap[p]
+	return rec, ok
+}
+
+func (b *applyRemoteBatchState) queueUpsert(rec state.SyncFileRecord) {
+	b.trackedMap[rec.Path] = rec
+	b.toUpsert = append(b.toUpsert, rec)
+}
+
+func (b *applyRemoteBatchState) ensureDir(dir string) error {
+	if b.ensuredDirs[dir] {
+		return nil
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	b.ensuredDirs[dir] = true
+	return nil
+}
+
+// ApplyRemoteFileEntriesBatch applies a batch of already-fetched remote file entries
+// with a single SQLite read (ListSyncFiles) and a single batched SQLite write
+// (UpsertSyncFilesBatch), preserving exact per-file conflict, vector-clock,
+// tombstone, and oversize semantics.
+func ApplyRemoteFileEntriesBatch(
+	projectRoot, localHostID string,
+	store *state.Store,
+	items []RemoteFileApplyItem,
+) (synced int, conflicts []string, err error) {
+	if len(items) == 0 {
+		return 0, nil, nil
+	}
+	var batch *applyRemoteBatchState
+	if store != nil {
+		tracked, lErr := store.ListSyncFiles()
+		if lErr != nil {
+			return 0, nil, lErr
+		}
+		trackedMap := make(map[string]state.SyncFileRecord, len(tracked)+len(items))
+		for _, rec := range tracked {
+			trackedMap[rec.Path] = rec
+		}
+		batch = &applyRemoteBatchState{
+			trackedMap:  trackedMap,
+			toUpsert:    make([]state.SyncFileRecord, 0, len(items)),
+			ensuredDirs: make(map[string]bool, 16),
+			nowStr:      time.Now().UTC().Format(time.RFC3339),
+		}
+		defer func() {
+			if len(batch.toUpsert) > 0 {
+				_ = store.UpsertSyncFilesBatch(batch.toUpsert)
+			}
+			for _, cf := range batch.toConflicts {
+				_, _ = store.RecordSyncConflict(cf)
+			}
+		}()
+	}
+	for i := range items {
+		data := items[i].Data
+		applied, conflict, aErr := applyRemoteFileEntryWithBatch(
+			projectRoot,
+			localHostID,
+			store,
+			batch,
+			items[i].Entry,
+			func() ([]byte, error) { return data, nil },
+			items[i].VerifiedSHA256,
+		)
+		if aErr != nil {
+			if errors.Is(aErr, ErrLocalFileExceedsMaxSyncSize) {
+				continue
+			}
+			return synced, conflicts, fmt.Errorf("apply %s: %w", items[i].Entry.Path, aErr)
+		}
+		if applied || conflict != "" {
+			synced++
+		}
+		if conflict != "" {
+			conflicts = append(conflicts, conflict)
+		}
+	}
+	return synced, conflicts, nil
+}
+
 func applyRemoteFileEntry(
 	projectRoot, localHostID string,
 	store *state.Store,
+	remote FileEntry,
+	fetchData func() ([]byte, error),
+	verifiedSHA256 string,
+) (applied bool, conflictPath string, err error) {
+	return applyRemoteFileEntryWithBatch(projectRoot, localHostID, store, nil, remote, fetchData, verifiedSHA256)
+}
+
+func applyRemoteFileEntryWithBatch(
+	projectRoot, localHostID string,
+	store *state.Store,
+	batch *applyRemoteBatchState,
 	remote FileEntry,
 	fetchData func() ([]byte, error),
 	verifiedSHA256 string,
@@ -576,9 +686,43 @@ func applyRemoteFileEntry(
 		cPath, wErr := WriteSyncedFile(projectRoot, remote.Path, remote.UpdatedBy, data, time.Unix(remote.ModTimeUnix, 0))
 		return true, cPath, wErr
 	}
-	rec, exists, err := store.GetSyncFile(remote.Path)
-	if err != nil {
-		return false, "", err
+	var (
+		rec    state.SyncFileRecord
+		exists bool
+	)
+	if batch != nil {
+		rec, exists = batch.getSyncFile(remote.Path)
+	} else {
+		rec, exists, err = store.GetSyncFile(remote.Path)
+		if err != nil {
+			return false, "", err
+		}
+	}
+	upsertRec := func(r state.SyncFileRecord) {
+		if batch != nil {
+			batch.queueUpsert(r)
+		} else {
+			_ = store.UpsertSyncFile(r)
+		}
+	}
+	recordConflict := func(cf state.SyncConflict) {
+		if batch != nil {
+			batch.toConflicts = append(batch.toConflicts, cf)
+		} else {
+			_, _ = store.RecordSyncConflict(cf)
+		}
+	}
+	ensureParentDir := func(dir string) error {
+		if batch != nil {
+			return batch.ensureDir(dir)
+		}
+		return os.MkdirAll(dir, 0o755)
+	}
+	nowRFC3339 := func() string {
+		if batch != nil {
+			return batch.nowStr
+		}
+		return time.Now().UTC().Format(time.RFC3339)
 	}
 	localVC := ParseVectorClock(rec.VCJSON)
 	remoteVC := remote.VC.Clone()
@@ -611,9 +755,9 @@ func applyRemoteFileEntry(
 					localVC[localHostID] = rv + 1
 				}
 			}
-			rec = state.SyncFileRecord{Path: remote.Path, SHA256: diskSHA, Size: fi.Size(), MTimeUnix: fi.ModTime().Unix(), Deleted: false, VCJSON: localVC.MarshalJSONString(), UpdatedBy: localHostID, UpdatedAt: time.Now().UTC().Format(time.RFC3339)}
+			rec = state.SyncFileRecord{Path: remote.Path, SHA256: diskSHA, Size: fi.Size(), MTimeUnix: fi.ModTime().Unix(), Deleted: false, VCJSON: localVC.MarshalJSONString(), UpdatedBy: localHostID, UpdatedAt: nowRFC3339()}
 			exists = true
-			_ = store.UpsertSyncFile(rec)
+			upsertRec(rec)
 		}
 	} else if errors.Is(statErr, os.ErrNotExist) {
 		if exists && !rec.Deleted {
@@ -621,8 +765,8 @@ func applyRemoteFileEntry(
 				localVC = make(VectorClock)
 			}
 			localVC.Increment(localHostID)
-			rec = state.SyncFileRecord{Path: remote.Path, SHA256: "", Size: 0, MTimeUnix: time.Now().Unix(), Deleted: true, VCJSON: localVC.MarshalJSONString(), UpdatedBy: localHostID, UpdatedAt: time.Now().UTC().Format(time.RFC3339)}
-			_ = store.UpsertSyncFile(rec)
+			rec = state.SyncFileRecord{Path: remote.Path, SHA256: "", Size: 0, MTimeUnix: time.Now().Unix(), Deleted: true, VCJSON: localVC.MarshalJSONString(), UpdatedBy: localHostID, UpdatedAt: nowRFC3339()}
+			upsertRec(rec)
 		}
 	} else {
 		return false, "", statErr
@@ -639,26 +783,26 @@ func applyRemoteFileEntry(
 	case VCBefore:
 		if remote.Deleted {
 			_ = os.Remove(abs)
-			_ = store.UpsertSyncFile(state.SyncFileRecord{Path: remote.Path, SHA256: "", Size: 0, MTimeUnix: remote.ModTimeUnix, Deleted: true, VCJSON: remoteVC.MarshalJSONString(), UpdatedBy: remote.UpdatedBy, UpdatedAt: remote.UpdatedAt})
+			upsertRec(state.SyncFileRecord{Path: remote.Path, SHA256: "", Size: 0, MTimeUnix: remote.ModTimeUnix, Deleted: true, VCJSON: remoteVC.MarshalJSONString(), UpdatedBy: remote.UpdatedBy, UpdatedAt: remote.UpdatedAt})
 			return true, "", nil
 		}
 		data, actualSHA, fErr := fetchAndVerifyRemoteData(remote, fetchData, verifiedSHA256)
 		if fErr != nil {
 			return false, "", fErr
 		}
-		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+		if err := ensureParentDir(filepath.Dir(abs)); err != nil {
 			return false, "", err
 		}
 		if err := atomicWriteFile(abs, data, 0o644, time.Unix(remote.ModTimeUnix, 0)); err != nil {
 			return false, "", err
 		}
-		_ = store.UpsertSyncFile(state.SyncFileRecord{Path: remote.Path, SHA256: actualSHA, Size: int64(len(data)), MTimeUnix: remote.ModTimeUnix, Deleted: false, VCJSON: remoteVC.MarshalJSONString(), UpdatedBy: remote.UpdatedBy, UpdatedAt: remote.UpdatedAt})
+		upsertRec(state.SyncFileRecord{Path: remote.Path, SHA256: actualSHA, Size: int64(len(data)), MTimeUnix: remote.ModTimeUnix, Deleted: false, VCJSON: remoteVC.MarshalJSONString(), UpdatedBy: remote.UpdatedBy, UpdatedAt: remote.UpdatedAt})
 		return true, "", nil
 	default:
 		mergedVC := localVC.Merge(remoteVC)
 		if (rec.Deleted && remote.Deleted) || (!rec.Deleted && !remote.Deleted && rec.SHA256 != "" && remote.SHA256 != "" && strings.EqualFold(rec.SHA256, remote.SHA256)) {
 			rec.VCJSON = mergedVC.MarshalJSONString()
-			_ = store.UpsertSyncFile(rec)
+			upsertRec(rec)
 			return false, "", nil
 		}
 		if rec.Deleted && !remote.Deleted {
@@ -666,20 +810,20 @@ func applyRemoteFileEntry(
 			if fErr != nil {
 				return false, "", fErr
 			}
-			if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			if err := ensureParentDir(filepath.Dir(abs)); err != nil {
 				return false, "", err
 			}
 			if err := atomicWriteFile(abs, data, 0o644, time.Unix(remote.ModTimeUnix, 0)); err != nil {
 				return false, "", err
 			}
 			mergedVC.Increment(localHostID)
-			_ = store.UpsertSyncFile(state.SyncFileRecord{Path: remote.Path, SHA256: actualSHA, Size: int64(len(data)), MTimeUnix: remote.ModTimeUnix, Deleted: false, VCJSON: mergedVC.MarshalJSONString(), UpdatedBy: remote.UpdatedBy, UpdatedAt: remote.UpdatedAt})
+			upsertRec(state.SyncFileRecord{Path: remote.Path, SHA256: actualSHA, Size: int64(len(data)), MTimeUnix: remote.ModTimeUnix, Deleted: false, VCJSON: mergedVC.MarshalJSONString(), UpdatedBy: remote.UpdatedBy, UpdatedAt: remote.UpdatedAt})
 			return true, "", nil
 		}
 		if !rec.Deleted && remote.Deleted {
 			mergedVC.Increment(localHostID)
 			rec.VCJSON = mergedVC.MarshalJSONString()
-			_ = store.UpsertSyncFile(rec)
+			upsertRec(rec)
 			return false, "", nil
 		}
 		data, actualSHA, fErr := fetchAndVerifyRemoteData(remote, fetchData, verifiedSHA256)
@@ -688,7 +832,7 @@ func applyRemoteFileEntry(
 		}
 		if rec.SHA256 != "" && strings.EqualFold(rec.SHA256, actualSHA) {
 			rec.VCJSON = mergedVC.MarshalJSONString()
-			_ = store.UpsertSyncFile(rec)
+			upsertRec(rec)
 			return false, "", nil
 		}
 		if remoteWinsConflict(rec, localVC, remote, remoteVC) {
@@ -699,14 +843,15 @@ func applyRemoteFileEntry(
 					conflictPath = conflictRel
 				}
 			}
-			if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+			if err := ensureParentDir(filepath.Dir(abs)); err != nil {
 				return false, "", err
 			}
 			if err := atomicWriteFile(abs, data, 0o644, time.Unix(remote.ModTimeUnix, 0)); err != nil {
 				return false, "", err
 			}
-			if _ = store.UpsertSyncFile(state.SyncFileRecord{Path: remote.Path, SHA256: actualSHA, Size: int64(len(data)), MTimeUnix: remote.ModTimeUnix, Deleted: false, VCJSON: mergedVC.MarshalJSONString(), UpdatedBy: remote.UpdatedBy, UpdatedAt: remote.UpdatedAt}); conflictPath != "" {
-				_, _ = store.RecordSyncConflict(state.SyncConflict{Path: remote.Path, LocalHost: localHostID, RemoteHost: remote.UpdatedBy, WinnerSHA: actualSHA, ConflictSHA: rec.SHA256, ConflictPath: conflictPath})
+			upsertRec(state.SyncFileRecord{Path: remote.Path, SHA256: actualSHA, Size: int64(len(data)), MTimeUnix: remote.ModTimeUnix, Deleted: false, VCJSON: mergedVC.MarshalJSONString(), UpdatedBy: remote.UpdatedBy, UpdatedAt: remote.UpdatedAt})
+			if conflictPath != "" {
+				recordConflict(state.SyncConflict{Path: remote.Path, LocalHost: localHostID, RemoteHost: remote.UpdatedBy, WinnerSHA: actualSHA, ConflictSHA: rec.SHA256, ConflictPath: conflictPath})
 			}
 			return true, conflictPath, nil
 		}
@@ -718,8 +863,9 @@ func applyRemoteFileEntry(
 			conflictPath = conflictRel
 		}
 		rec.VCJSON = mergedVC.MarshalJSONString()
-		if _ = store.UpsertSyncFile(rec); conflictPath != "" {
-			_, _ = store.RecordSyncConflict(state.SyncConflict{Path: remote.Path, LocalHost: localHostID, RemoteHost: remote.UpdatedBy, WinnerSHA: rec.SHA256, ConflictSHA: actualSHA, ConflictPath: conflictPath})
+		upsertRec(rec)
+		if conflictPath != "" {
+			recordConflict(state.SyncConflict{Path: remote.Path, LocalHost: localHostID, RemoteHost: remote.UpdatedBy, WinnerSHA: rec.SHA256, ConflictSHA: actualSHA, ConflictPath: conflictPath})
 		}
 		return false, conflictPath, nil
 	}
@@ -1057,9 +1203,13 @@ func rejectSymlinkComponents(root, cleanRel string) (string, error) {
 		deepestExisting = cur
 	}
 	if rootExists || deepestExisting != absRoot {
-		resolvedExisting, rerr := filepath.EvalSymlinks(deepestExisting)
-		if rerr != nil {
-			return "", fmt.Errorf("%w: %v", errForbiddenPath, rerr)
+		resolvedExisting := resolvedRoot
+		if deepestExisting != absRoot {
+			var rerr error
+			resolvedExisting, rerr = filepath.EvalSymlinks(deepestExisting)
+			if rerr != nil {
+				return "", fmt.Errorf("%w: %v", errForbiddenPath, rerr)
+			}
 		}
 		if resolvedExisting != resolvedRoot && !strings.HasPrefix(resolvedExisting, resolvedRoot+string(filepath.Separator)) {
 			return "", fmt.Errorf("%w: path escapes root: %q", errForbiddenPath, cleanRel)

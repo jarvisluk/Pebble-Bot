@@ -396,3 +396,365 @@ func FastProbeBranchAndDirty(ctx context.Context, dir string) (branch string, di
 	fastDirtyCacheMu.Unlock()
 	return branch, dirty, true
 }
+
+func resolveWorktreeFast(dir string) (repoRoot, gitDir, commonDir string, isInsideWorkTree, ok bool) {
+	if os.Getenv("GIT_DIR") != "" || os.Getenv("GIT_WORK_TREE") != "" {
+		return "", "", "", false, false
+	}
+	clean := strings.TrimSpace(dir)
+	if clean == "" {
+		return "", "", "", false, false
+	}
+	abs := evalCleanPath(clean)
+	if info, err := os.Stat(abs); err != nil || !info.IsDir() {
+		return "", "", "", false, false
+	}
+	cur := abs
+	for {
+		if filepath.Base(cur) == ".git" || isBareGitDir(cur) {
+			return "", "", "", false, true
+		}
+		dotGit := filepath.Join(cur, ".git")
+		if fi, serr := os.Stat(dotGit); serr == nil {
+			if fi.IsDir() {
+				if !hasGitHeadAndRefs(dotGit) {
+					return "", "", "", false, false
+				}
+				gd := evalCleanPath(dotGit)
+				cd := evalCleanPath(resolveCommonDirFast(gd))
+				return cur, gd, cd, true, true
+			}
+			raw, rerr := os.ReadFile(dotGit)
+			if rerr != nil {
+				return "", "", "", false, false
+			}
+			line := strings.TrimSpace(string(raw))
+			if !strings.HasPrefix(line, "gitdir:") {
+				return "", "", "", false, false
+			}
+			target := strings.TrimSpace(strings.TrimPrefix(line, "gitdir:"))
+			if target == "" {
+				return "", "", "", false, false
+			}
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(cur, target)
+			}
+			target = filepath.Clean(target)
+			if !hasGitHeadAndRefs(target) {
+				return "", "", "", false, false
+			}
+			gd := evalCleanPath(target)
+			cd := evalCleanPath(resolveCommonDirFast(gd))
+			return cur, gd, cd, true, true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", "", "", false, true
+		}
+		cur = parent
+	}
+}
+
+func hasReftable(commonDir string) bool {
+	_, err := os.Stat(filepath.Join(commonDir, "reftable"))
+	return err == nil
+}
+
+func isHexSHA(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func readRemoteURLFromCommonDir(commonDir, remoteName string) (url string, found bool, ok bool) {
+	f, err := os.Open(filepath.Join(commonDir, "config"))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", false, true
+		}
+		return "", false, false
+	}
+	defer func() { _ = f.Close() }()
+	targetHeader := `[remote "` + remoteName + `"]`
+	inSection := false
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || line[0] == '#' || line[0] == ';' {
+			continue
+		}
+		if line[0] == '[' {
+			low := strings.ToLower(line)
+			if strings.HasPrefix(low, "[include") {
+				return "", false, false
+			}
+			inSection = line == targetHeader
+			continue
+		}
+		if !inSection {
+			continue
+		}
+		k, v, hasEq := strings.Cut(line, "=")
+		if !hasEq {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(k), "url") {
+			url = strings.TrimSpace(v)
+			found = true
+		}
+	}
+	if sc.Err() != nil {
+		return "", false, false
+	}
+	return url, found, true
+}
+
+func resolveRefValueFast(commonDir, refName string) (sha string, symTarget string, found bool) {
+	if refName == "" {
+		return "", "", false
+	}
+	if raw, err := os.ReadFile(filepath.Join(commonDir, filepath.FromSlash(refName))); err == nil {
+		val := strings.TrimSpace(string(raw))
+		if strings.HasPrefix(val, "ref:") {
+			return "", strings.TrimSpace(strings.TrimPrefix(val, "ref:")), true
+		}
+		if val != "" {
+			return val, "", true
+		}
+	}
+	f, err := os.Open(filepath.Join(commonDir, "packed-refs"))
+	if err != nil {
+		return "", "", false
+	}
+	defer func() { _ = f.Close() }()
+	sc := bufio.NewScanner(f)
+	buf := make([]byte, 0, 16*1024)
+	sc.Buffer(buf, 1024*1024)
+	for sc.Scan() {
+		line := sc.Text()
+		if line == "" || line[0] == '#' || line[0] == '^' {
+			continue
+		}
+		oid, name, hasSpace := strings.Cut(line, " ")
+		if hasSpace && name == refName && oid != "" {
+			return oid, "", true
+		}
+	}
+	return "", "", false
+}
+
+func resolveRefSHAFast(commonDir, refName string) (string, bool) {
+	cur := refName
+	for depth := 0; depth < 6; depth++ {
+		sha, sym, found := resolveRefValueFast(commonDir, cur)
+		if !found {
+			return "", false
+		}
+		if sha != "" {
+			if isHexSHA(sha) {
+				return sha, true
+			}
+			return "", false
+		}
+		if sym == "" {
+			return "", false
+		}
+		cur = sym
+	}
+	return "", false
+}
+
+func readHeadStateFast(gitDir, commonDir string) (branch, headSHA string, ok bool) {
+	if hasReftable(commonDir) {
+		return "", "", false
+	}
+	raw, err := os.ReadFile(filepath.Join(gitDir, "HEAD"))
+	if err != nil {
+		return "", "", false
+	}
+	headRaw := strings.TrimSpace(string(raw))
+	if strings.HasPrefix(headRaw, "ref:") {
+		target := strings.TrimSpace(strings.TrimPrefix(headRaw, "ref:"))
+		if target == "" {
+			return "", "", false
+		}
+		if strings.HasPrefix(target, "refs/heads/") {
+			branch = strings.TrimPrefix(target, "refs/heads/")
+		} else if strings.HasPrefix(target, "refs/remotes/") {
+			branch = strings.TrimPrefix(target, "refs/remotes/")
+		} else if strings.HasPrefix(target, "refs/tags/") {
+			branch = strings.TrimPrefix(target, "refs/tags/")
+		} else {
+			branch = target
+		}
+		if sha, resolved := resolveRefSHAFast(commonDir, target); resolved {
+			headSHA = sha
+		}
+		return branch, headSHA, true
+	}
+	if isHexSHA(headRaw) {
+		return "", headRaw, true
+	}
+	return "", "", false
+}
+
+func detectLocalDefaultBranchFast(commonDir, currentBranch string) (string, bool) {
+	if hasReftable(commonDir) {
+		return "", false
+	}
+	if _, sym, found := resolveRefValueFast(commonDir, "refs/remotes/origin/HEAD"); found && sym != "" {
+		if b := strings.TrimPrefix(sym, "refs/remotes/origin/"); b != "" && b != sym {
+			return b, true
+		}
+		if b := strings.TrimPrefix(sym, "origin/"); b != "" && b != sym {
+			return b, true
+		}
+	}
+	if _, sym, found := resolveRefValueFast(commonDir, LocalUpstreamTrackingBase+"/HEAD"); found && sym != "" {
+		if b := strings.TrimPrefix(sym, LocalUpstreamTrackingBase+"/heads/"); b != "" && b != sym {
+			return b, true
+		}
+	}
+	for _, cand := range []string{"main", "master"} {
+		if _, ok := resolveRefSHAFast(commonDir, "refs/heads/"+cand); ok {
+			return cand, true
+		}
+	}
+	return currentBranch, true
+}
+
+func listRefNamesUnderPrefixFast(commonDir, prefix string) ([]string, bool) {
+	if hasReftable(commonDir) {
+		return nil, false
+	}
+	normPrefix := strings.Trim(strings.TrimSpace(prefix), "/")
+	if normPrefix == "" {
+		return nil, false
+	}
+	seen := make(map[string]struct{})
+	prefixSlash := normPrefix + "/"
+	if f, err := os.Open(filepath.Join(commonDir, "packed-refs")); err == nil {
+		sc := bufio.NewScanner(f)
+		buf := make([]byte, 0, 16*1024)
+		sc.Buffer(buf, 1024*1024)
+		for sc.Scan() {
+			line := sc.Text()
+			if line == "" || line[0] == '#' || line[0] == '^' {
+				continue
+			}
+			_, name, hasSpace := strings.Cut(line, " ")
+			if hasSpace && (name == normPrefix || strings.HasPrefix(name, prefixSlash)) {
+				seen[name] = struct{}{}
+			}
+		}
+		_ = f.Close()
+		if sc.Err() != nil {
+			return nil, false
+		}
+	}
+	root := filepath.Join(commonDir, filepath.FromSlash(normPrefix))
+	if _, err := os.Stat(root); err == nil {
+		walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				if os.IsNotExist(err) {
+					return nil
+				}
+				return err
+			}
+			if d.IsDir() || strings.HasSuffix(d.Name(), ".lock") {
+				return nil
+			}
+			rel, rerr := filepath.Rel(commonDir, p)
+			if rerr != nil {
+				return rerr
+			}
+			seen[filepath.ToSlash(rel)] = struct{}{}
+			return nil
+		})
+		if walkErr != nil {
+			return nil, false
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, false
+	}
+	if len(seen) == 0 {
+		return nil, true
+	}
+	out := make([]string, 0, len(seen))
+	for name := range seen {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out, true
+}
+
+type rootCommitCacheKey struct {
+	commonDir string
+	headSHA   string
+}
+
+type rootCommitWaiter struct {
+	done       chan struct{}
+	rootCommit string
+}
+
+const rootCommitCacheMaxSize = 1024
+
+var (
+	rootCommitCacheMu       sync.Mutex
+	rootCommitCache         = make(map[rootCommitCacheKey]string)
+	rootCommitCacheInFlight = make(map[rootCommitCacheKey]*rootCommitWaiter)
+)
+
+func resolveRootCommitCached(ctx context.Context, repoRoot, commonDir, headSHA string) string {
+	if headSHA == "" {
+		return ""
+	}
+	key := rootCommitCacheKey{commonDir: commonDir, headSHA: headSHA}
+	rootCommitCacheMu.Lock()
+	if cached, ok := rootCommitCache[key]; ok {
+		rootCommitCacheMu.Unlock()
+		return cached
+	}
+	if waiter, pending := rootCommitCacheInFlight[key]; pending {
+		rootCommitCacheMu.Unlock()
+		select {
+		case <-waiter.done:
+			return waiter.rootCommit
+		case <-ctx.Done():
+			return ""
+		}
+	}
+	waiter := &rootCommitWaiter{done: make(chan struct{})}
+	rootCommitCacheInFlight[key] = waiter
+	rootCommitCacheMu.Unlock()
+
+	var root string
+	if roots, err := runGitReadOnly(ctx, repoRoot, "rev-list", "--max-parents=0", "--first-parent", headSHA, "--"); err == nil {
+		root = lastNonEmptyLine(roots)
+	}
+	if root == "" {
+		if roots, err := runGitReadOnly(ctx, repoRoot, "rev-list", "--max-parents=0", headSHA, "--"); err == nil {
+			root = lastNonEmptyLine(roots)
+		}
+	}
+	waiter.rootCommit = root
+	rootCommitCacheMu.Lock()
+	if root != "" {
+		if len(rootCommitCache) >= rootCommitCacheMaxSize {
+			clear(rootCommitCache)
+		}
+		rootCommitCache[key] = root
+	}
+	delete(rootCommitCacheInFlight, key)
+	close(waiter.done)
+	rootCommitCacheMu.Unlock()
+	return root
+}

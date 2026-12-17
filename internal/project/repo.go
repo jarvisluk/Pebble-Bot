@@ -41,43 +41,59 @@ func ProbeRepo(ctx context.Context, dir string) (*RepoProbe, error) {
 	if !info.IsDir() {
 		return &RepoProbe{IsGit: false}, nil
 	}
-	inside, err := runGitReadOnly(ctx, cleanDir, "rev-parse", "--is-inside-work-tree")
-	if err != nil || strings.TrimSpace(inside) != "true" {
-		return &RepoProbe{IsGit: false}, nil
+	var repoRoot, commonDir, gitDir string
+	if fastRoot, fastGitDir, fastCommonDir, insideWT, ok := resolveWorktreeFast(cleanDir); ok {
+		if !insideWT {
+			return &RepoProbe{IsGit: false}, nil
+		}
+		repoRoot, gitDir, commonDir = fastRoot, fastGitDir, fastCommonDir
+	} else {
+		inside, err := runGitReadOnly(ctx, cleanDir, "rev-parse", "--is-inside-work-tree")
+		if err != nil || strings.TrimSpace(inside) != "true" {
+			return &RepoProbe{IsGit: false}, nil
+		}
+		out, err := runGitReadOnly(ctx, cleanDir, "rev-parse", "--show-toplevel", "--git-common-dir", "--git-dir")
+		if err != nil {
+			return &RepoProbe{IsGit: false}, nil
+		}
+		lines := strings.Split(out, "\n")
+		if len(lines) < 3 {
+			return &RepoProbe{IsGit: false}, nil
+		}
+		repoRoot, commonDir, gitDir = evalCleanPath(strings.TrimSpace(lines[0])), resolveRelativeGitPath(cleanDir, strings.TrimSpace(lines[1])), resolveRelativeGitPath(cleanDir, strings.TrimSpace(lines[2]))
 	}
-	out, err := runGitReadOnly(ctx, cleanDir, "rev-parse", "--show-toplevel", "--git-common-dir", "--git-dir")
-	if err != nil {
-		return &RepoProbe{IsGit: false}, nil
-	}
-	lines := strings.Split(out, "\n")
-	if len(lines) < 3 {
-		return &RepoProbe{IsGit: false}, nil
-	}
-	repoRoot, commonDir, gitDir := evalCleanPath(strings.TrimSpace(lines[0])), resolveRelativeGitPath(cleanDir, strings.TrimSpace(lines[1])), resolveRelativeGitPath(cleanDir, strings.TrimSpace(lines[2]))
 	probe := &RepoProbe{IsGit: true, RepoRoot: repoRoot, CommonDir: commonDir, GitDir: gitDir}
 	if _, busyOp := isGitDirBusy(gitDir, commonDir); busyOp != "" {
 		probe.BusyOp = busyOp
 	}
-	if originURL, err := runGitReadOnly(ctx, repoRoot, "config", "--get", "remote.origin.url"); err == nil && strings.TrimSpace(originURL) != "" {
+	if rawOrigin, found, ok := readRemoteURLFromCommonDir(commonDir, "origin"); ok {
+		if found && rawOrigin != "" {
+			probe.OriginURL = SanitizeURL(rawOrigin)
+			probe.CanonicalOrigin = CanonicalOriginURL(rawOrigin)
+		}
+	} else if originURL, err := runGitReadOnly(ctx, repoRoot, "config", "--get", "remote.origin.url"); err == nil && strings.TrimSpace(originURL) != "" {
 		rawOrigin := strings.TrimSpace(originURL)
 		probe.OriginURL = SanitizeURL(rawOrigin)
 		probe.CanonicalOrigin = CanonicalOriginURL(rawOrigin)
 	}
-	if headSHA, err := runGitReadOnly(ctx, repoRoot, "rev-parse", "--verify", "HEAD"); err == nil {
-		probe.HeadSHA = strings.TrimSpace(headSHA)
-	}
-	if branch, err := runGitReadOnly(ctx, repoRoot, "symbolic-ref", "--short", "-q", "HEAD"); err == nil {
-		probe.CurrentBranch = strings.TrimSpace(branch)
-	}
-	if probe.DefaultBranch = detectLocalDefaultBranch(ctx, repoRoot, probe.CurrentBranch); probe.HeadSHA != "" {
-		if roots, err := runGitReadOnly(ctx, repoRoot, "rev-list", "--max-parents=0", "--first-parent", "HEAD", "--"); err == nil {
-			probe.RootCommit = lastNonEmptyLine(roots)
+	if branch, headSHA, ok := readHeadStateFast(gitDir, commonDir); ok {
+		probe.CurrentBranch = branch
+		probe.HeadSHA = headSHA
+	} else {
+		if headSHA, err := runGitReadOnly(ctx, repoRoot, "rev-parse", "--verify", "HEAD"); err == nil {
+			probe.HeadSHA = strings.TrimSpace(headSHA)
 		}
-		if probe.RootCommit == "" {
-			if roots, err := runGitReadOnly(ctx, repoRoot, "rev-list", "--max-parents=0", "HEAD", "--"); err == nil {
-				probe.RootCommit = lastNonEmptyLine(roots)
-			}
+		if branch, err := runGitReadOnly(ctx, repoRoot, "symbolic-ref", "--short", "-q", "HEAD"); err == nil {
+			probe.CurrentBranch = strings.TrimSpace(branch)
 		}
+	}
+	if defBranch, ok := detectLocalDefaultBranchFast(commonDir, probe.CurrentBranch); ok {
+		probe.DefaultBranch = defBranch
+	} else {
+		probe.DefaultBranch = detectLocalDefaultBranch(ctx, repoRoot, probe.CurrentBranch)
+	}
+	if probe.HeadSHA != "" {
+		probe.RootCommit = resolveRootCommitCached(ctx, repoRoot, commonDir, probe.HeadSHA)
 	}
 	if st, err := runGitReadOnly(ctx, repoRoot, "status", "--porcelain", "--untracked-files=normal"); err == nil {
 		probe.Dirty = strings.TrimSpace(st) != ""
@@ -906,7 +922,8 @@ func ResolveLatestBranchRef(ctx context.Context, dir, branch, selfNodeID string,
 	if cleanDir == "" {
 		return nil, newError(ErrCodeInvalidConfig, "directory path is required", nil)
 	}
-	if _, _, ok := resolveGitDirsFast(cleanDir); !ok {
+	fastGitDir, fastCommonDir, fastOK := resolveGitDirsFast(cleanDir)
+	if !fastOK {
 		if _, err := runGitReadOnly(ctx, cleanDir, "rev-parse", "--git-dir"); err != nil {
 			return nil, newError(ErrCodeNotGitRepo, fmt.Sprintf("%q is not a git repository", cleanDir), ErrNotGitRepo)
 		}
@@ -922,6 +939,12 @@ func ResolveLatestBranchRef(ctx context.Context, dir, branch, selfNodeID string,
 		if err := ValidateBranchName(branch); err != nil {
 			return nil, err
 		}
+	} else if fastOK {
+		if b, _, ok := readHeadStateFast(fastGitDir, fastCommonDir); ok {
+			branch = b
+		} else if sym, err := runGitReadOnly(ctx, cleanDir, "symbolic-ref", "--short", "-q", "HEAD"); err == nil {
+			branch = strings.TrimSpace(sym)
+		}
 	} else {
 		if sym, err := runGitReadOnly(ctx, cleanDir, "symbolic-ref", "--short", "-q", "HEAD"); err == nil {
 			branch = strings.TrimSpace(sym)
@@ -929,8 +952,16 @@ func ResolveLatestBranchRef(ctx context.Context, dir, branch, selfNodeID string,
 	}
 	var localSHA string
 	if branch != "" {
-		if out, err := runGitReadOnly(ctx, cleanDir, "rev-parse", "--verify", "refs/heads/"+branch+"^{commit}"); err == nil {
+		if fastOK && !hasReftable(fastCommonDir) {
+			if sha, ok := resolveRefSHAFast(fastCommonDir, "refs/heads/"+branch); ok {
+				localSHA = sha
+			}
+		} else if out, err := runGitReadOnly(ctx, cleanDir, "rev-parse", "--verify", "refs/heads/"+branch+"^{commit}"); err == nil {
 			localSHA = strings.TrimSpace(out)
+		}
+	} else if fastOK && !hasReftable(fastCommonDir) {
+		if _, sha, ok := readHeadStateFast(fastGitDir, fastCommonDir); ok {
+			localSHA = sha
 		}
 	} else if out, err := runGitReadOnly(ctx, cleanDir, "rev-parse", "--verify", "HEAD^{commit}"); err == nil {
 		localSHA = strings.TrimSpace(out)
@@ -942,6 +973,11 @@ func ResolveLatestBranchRef(ctx context.Context, dir, branch, selfNodeID string,
 	}
 	if branch == "" {
 		return res, nil
+	}
+	if fastOK {
+		if refNames, ok := listRefNamesUnderPrefixFast(fastCommonDir, LocalNodeTrackingBase); ok && len(refNames) == 0 {
+			return res, nil
+		}
 	}
 	out, err := runGitReadOnly(ctx, cleanDir, "for-each-ref", "--format=%(refname)%1f%(objectname)%1f%(creatordate:iso-strict)", LocalNodeTrackingBase)
 	if err != nil || strings.TrimSpace(out) == "" {
@@ -1082,14 +1118,28 @@ func collectRemoteWIPPeers(ctx context.Context, dir, branch, selfNodeID string) 
 	if branch == "" {
 		return nil
 	}
-	out, err := runGitReadOnly(ctx, dir, "for-each-ref", "--format=%(refname)", LocalNodeTrackingBase)
-	if err != nil || strings.TrimSpace(out) == "" {
+	var lines []string
+	fastUsed := false
+	if _, commonDir, ok := resolveGitDirsFast(dir); ok {
+		if refNames, fastOK := listRefNamesUnderPrefixFast(commonDir, LocalNodeTrackingBase); fastOK {
+			lines = refNames
+			fastUsed = true
+		}
+	}
+	if !fastUsed {
+		out, err := runGitReadOnly(ctx, dir, "for-each-ref", "--format=%(refname)", LocalNodeTrackingBase)
+		if err != nil || strings.TrimSpace(out) == "" {
+			return nil
+		}
+		lines = strings.Split(out, "\n")
+	}
+	if len(lines) == 0 {
 		return nil
 	}
 	prefix := LocalNodeTrackingBase + "/"
 	wipTarget := "wip/" + branch
 	seen := make(map[string]bool)
-	for _, line := range strings.Split(out, "\n") {
+	for _, line := range lines {
 		ref := strings.TrimSpace(line)
 		if !strings.HasPrefix(ref, prefix) {
 			continue

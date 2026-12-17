@@ -101,9 +101,11 @@ while IFS= read -r line; do
       printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
       ;;
     *'"method":"session/resume"'*)
+      printf 'SESSION_RPC=%s\n' "$line" >> "` + launchLog + `"
       printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"probe-s1"}}\n' "$id"
       ;;
     *'"method":"session/new"'*)
+      printf 'SESSION_RPC=%s\n' "$line" >> "` + launchLog + `"
       printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"probe-s1"}}\n' "$id"
       ;;
     *'"method":"session/set_mode"'*)
@@ -132,25 +134,35 @@ done
 	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "cache-probe", Workspace: probeWS, PermissionMode: config.PermissionModePlan}, SessionID: resP1.SessionID, NoPool: true, ProbeMode: true, Prompt: "probe 2"})), "probe turn 2: %v")
 	rawLog, err := os.ReadFile(launchLog)
 	tbMust(t, err)
-	lines := strings.Split(strings.TrimSpace(string(rawLog)), "\n")
-	tbFailIf(t, len(lines) != 4, "expected 4 launches, got %d:\n%s", len(lines), rawLog)
-	if !strings.Contains(lines[0], "GDIR="+stateDir+"|") || !strings.Contains(lines[0], "--app-data-dir pebble-acp") || !strings.Contains(lines[0], "GEMINI=yes|HOOKS=no|PLUGINS=no|TOK=yes") || !strings.Contains(lines[0], "host-mcp") || strings.Contains(lines[0], "heavy") {
-		t.Fatalf("unexpected normal agy launch:\n%s", lines[0])
+	var launchLines, rpcLines []string
+	for _, line := range strings.Split(strings.TrimSpace(string(rawLog)), "\n") {
+		if strings.HasPrefix(line, "SESSION_RPC=") {
+			rpcLines = append(rpcLines, line)
+		} else if line != "" {
+			launchLines = append(launchLines, line)
+		}
+	}
+	tbFailIf(t, len(launchLines) != 4 || len(rpcLines) != 4, "expected 4 launches and 4 session RPCs, got %d/%d:\n%s", len(launchLines), len(rpcLines), rawLog)
+	if !strings.Contains(launchLines[0], "GDIR="+stateDir+"|") || !strings.Contains(launchLines[0], "--app-data-dir pebble-acp") || !strings.Contains(launchLines[0], "GEMINI=yes|HOOKS=no|PLUGINS=no|TOK=yes") || !strings.Contains(launchLines[0], `MCP={"mcpServers":{}}`) || strings.Contains(launchLines[0], "heavy") {
+		t.Fatalf("unexpected normal agy launch:\n%s", launchLines[0])
+	}
+	if !strings.Contains(rpcLines[0], `"name":"host-mcp"`) {
+		t.Fatalf("expected normal agy ACP session/new to pass host-mcp synchronously, got:\n%s", rpcLines[0])
 	}
 	var strictDir string
-	for _, part := range strings.Split(lines[1], "|") {
+	for _, part := range strings.Split(launchLines[1], "|") {
 		zzSet(strings.HasPrefix(part, "GDIR="), &strictDir, strings.TrimPrefix(part, "GDIR="))
 	}
-	if strictDir == "" || strictDir == stateDir || !strings.Contains(lines[1], "GEMINI=no|HOOKS=no|PLUGINS=no|TOK=yes") || strings.Contains(lines[1], "host-mcp") {
-		t.Fatalf("unexpected strict agy launch:\n%s", lines[1])
+	if strictDir == "" || strictDir == stateDir || !strings.Contains(launchLines[1], "GEMINI=no|HOOKS=no|PLUGINS=no|TOK=yes") || strings.Contains(launchLines[1], "host-mcp") || strings.Contains(rpcLines[1], "host-mcp") {
+		t.Fatalf("unexpected strict agy launch:\n%s\n%s", launchLines[1], rpcLines[1])
 	}
 	if _, err := os.Stat(strictDir); !os.IsNotExist(err) {
 		t.Fatalf("expected strict temp agy dir %q cleaned up, stat err=%v", strictDir, err)
 	}
 	wantProbeDir := filepath.Join(probeWS, ".pebble-probe-agy")
 	for i := 2; i <= 3; i++ {
-		if !strings.Contains(lines[i], "GDIR="+wantProbeDir+"|") || !strings.Contains(lines[i], "GEMINI=no|HOOKS=no|PLUGINS=no|TOK=yes") || strings.Contains(lines[i], "host-mcp") {
-			t.Fatalf("unexpected probe turn %d agy launch:\n%s", i-1, lines[i])
+		if !strings.Contains(launchLines[i], "GDIR="+wantProbeDir+"|") || !strings.Contains(launchLines[i], "GEMINI=no|HOOKS=no|PLUGINS=no|TOK=yes") || strings.Contains(launchLines[i], "host-mcp") || strings.Contains(rpcLines[i], "host-mcp") {
+			t.Fatalf("unexpected probe turn %d agy launch:\n%s\n%s", i-1, launchLines[i], rpcLines[i])
 		}
 	}
 }
@@ -519,4 +531,51 @@ func TestAgyHasRuntimeSession(t *testing.T) {
 	t.Setenv("PEBBLE_AGY_GEMINI_DIR", "")
 	hStream := &AgyHarness{binary: fakeStreamBin, stateDir: stateDir, acpSupported: map[string]bool{fakeStreamBin: false}}
 	tbFailNowIf(t, !hStream.HasRuntimeSession(bot, "missing-sid"), "expected true when agy ACP is known unsupported (legacy stream mode)")
+}
+func TestAgyIsolationStripsPebbleFromHostMCPConfig(t *testing.T) {
+	tmp := t.TempDir()
+	fakeHome := filepath.Join(tmp, "home")
+	hostCfg := filepath.Join(fakeHome, ".gemini", "config")
+	tbMust(t, os.MkdirAll(hostCfg, 0o755))
+	hostMCP := filepath.Join(hostCfg, "mcp_config.json")
+	hostContent := `{"mcpServers":{"zeta":{"command":"echo","args":["z"]},"magpie":{"serverUrl":"http://127.0.0.1:3425/mcp/magpie"},"disabled-srv":{"command":"echo","disabled":true},"pebble":{"command":"/host/pebble"},"bot-hub":{"command":"/host/old"}}}`
+	tbMust(t, os.WriteFile(hostMCP, []byte(hostContent), 0o600))
+
+	// Pre-create a legacy symlink at stateDir/config/mcp_config.json -> hostMCP
+	// to verify prepareAgyGeminiDir replaces the symlink with empty mcpServers without mutating hostMCP.
+	stateDir := filepath.Join(tmp, "state", "harnesses", "agy")
+	isoCfg := filepath.Join(stateDir, "config")
+	tbMust(t, os.MkdirAll(isoCfg, 0o755))
+	isoMCP := filepath.Join(isoCfg, "mcp_config.json")
+	tbMust(t, os.Symlink(hostMCP, isoMCP))
+
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("PEBBLE_AGY_GEMINI_DIR", "")
+	t.Setenv("AGY_GEMINI_DIR", "")
+
+	opts := RunOptions{Bot: config.BotConfig{ID: "forge", Workspace: filepath.Join(tmp, "ws")}}
+	h, err := prepareAgyGeminiDir(stateDir, opts)
+	tbMust(t, err)
+	defer h.cleanup()
+
+	fi := tbVal(os.Lstat(isoMCP))(t)
+	tbFailIf(t, fi.Mode()&os.ModeSymlink != 0, "expected isolated mcp_config.json to be a regular file, not a symlink")
+	isoRaw := strings.TrimSpace(string(tbVal(os.ReadFile(isoMCP))(t)))
+	tbFailIf(t, isoRaw != `{"mcpServers":{}}`, "expected empty isolated mcp_config.json to prevent async loading race, got: %s", isoRaw)
+
+	// Host MCP servers are loaded deterministically sorted for ACP mcpServers (excluding pebble/bot-hub/disabled).
+	extra := loadAgyHostACPServers(opts)
+	tbFailIf(t, len(extra) != 2, "expected 2 host ACP MCP servers (magpie, zeta), got %d: %#v", len(extra), extra)
+	m0, _ := extra[0].(map[string]any)
+	m1, _ := extra[1].(map[string]any)
+	tbFailIf(t, m0["name"] != "magpie" || m0["type"] != "http" || m0["url"] != "http://127.0.0.1:3425/mcp/magpie", "unexpected first host ACP server: %#v", m0)
+	tbFailIf(t, m1["name"] != "zeta" || m1["command"] != "echo", "unexpected second host ACP server: %#v", m1)
+
+	// Strict / text-only runs must never load host ACP MCP servers.
+	tbFailIf(t, len(loadAgyHostACPServers(RunOptions{Bot: opts.Bot, Ephemeral: true})) != 0, "ephemeral run must not load host ACP servers")
+	tbFailIf(t, len(loadAgyHostACPServers(RunOptions{Bot: opts.Bot, TextOnly: true})) != 0, "text-only run must not load host ACP servers")
+
+	// Host file must remain untouched.
+	hostAfter := string(tbVal(os.ReadFile(hostMCP))(t))
+	tbFailIf(t, hostAfter != hostContent, "host mcp_config.json was unexpectedly mutated:\ngot:  %s\nwant: %s", hostAfter, hostContent)
 }

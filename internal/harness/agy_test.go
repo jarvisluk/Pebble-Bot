@@ -1154,3 +1154,168 @@ done
 	tbFailIf(t, strings.Contains(logStr, `"modeId":"auto"`), "must never call session/set_mode with modeId=auto when skipPerms is active:\n%s", logStr)
 	tbFailIf(t, !strings.Contains(logStr, `"modeId":"default"`), "expected plan drift recovery to call session/set_mode(default):\n%s", logStr)
 }
+func TestAgyACPStripsWorkspacePebbleMCPAndKeepsStableNameAcrossReconnect(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "ws")
+	tbMust(t, os.MkdirAll(filepath.Join(ws, ".agents", "rules"), 0o755))
+	mcpPath := filepath.Join(ws, ".agents", "mcp_config.json")
+	tbMust(t, os.WriteFile(mcpPath, []byte(`{"mcpServers":{"keep":{"command":"echo"},"pebble":{"command":"/old/pebble"},"bot-hub":{"command":"/old/bot-hub"}}}`), 0o600))
+	tbMust(t, os.WriteFile(filepath.Join(ws, ".agents", "rules", "bot-hub.md"), []byte("legacy rule"), 0o644))
+	instPath := filepath.Join(tmp, "PEBBLE.md")
+	tbMust(t, os.WriteFile(instPath, []byte("# Pebble Guide\n- Stable MCP.\n"), 0o644))
+	rpcLog, fakeAgy := filepath.Join(tmp, "acp-rpc.log"), filepath.Join(tmp, "agy-acp")
+	script := `#!/bin/sh
+if [ "$1" = "acp" ] && [ "$2" = "--help" ]; then
+  echo "Agent Client Protocol"
+  exit 0
+fi
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{},"load":{}}}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      echo "NEW:$line" >> "` + rpcLog + `"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"agy-stable-1"}}\n' "$id"
+      ;;
+    *'"method":"session/resume"'*)
+      echo "RESUME:$line" >> "` + rpcLog + `"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"agy-stable-1"}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"agy-stable-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+	tbMust(t, os.WriteFile(fakeAgy, []byte(script), 0o755))
+	stateDir := filepath.Join(tmp, "state", "harnesses", "agy")
+	h := NewAgyHarnessWithStateDir(stateDir)
+	h.binary, h.acpSupported = fakeAgy, map[string]bool{fakeAgy: true}
+	defer h.Close()
+
+	bot := config.BotConfig{ID: "forge", Workspace: ws, PermissionMode: config.PermissionModeAuto}
+	res1 := tbVal(h.RunTurn(context.Background(), RunOptions{
+		Bot:                      bot,
+		Prompt:                   "turn 1",
+		PlatformInstructionsPath: instPath,
+		MCPCommand:               []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "forge"},
+		MCPEnv:                   map[string]string{"PEBBLE_API_TOKEN": "tok-turn-1"},
+	}))(t, "turn 1 failed: %v")
+	tbFailIf(t, res1.SessionID != "agy-stable-1", "unexpected sessionID %q", res1.SessionID)
+
+	// Workspace .agents/mcp_config.json must have stripped pebble & bot-hub while keeping user servers.
+	mcpRaw := tbVal(os.ReadFile(mcpPath))(t)
+	var mcpDoc map[string]map[string]any
+	tbMust(t, json.Unmarshal(mcpRaw, &mcpDoc))
+	tbFailIf(t, mcpDoc["mcpServers"]["keep"] == nil, "expected user MCP server 'keep' preserved: %s", mcpRaw)
+	tbFailIf(t, mcpDoc["mcpServers"]["pebble"] != nil || mcpDoc["mcpServers"]["bot-hub"] != nil, "expected ACP mode to strip pebble/bot-hub from .agents/mcp_config.json: %s", mcpRaw)
+	ruleRaw := tbVal(os.ReadFile(filepath.Join(ws, ".agents", "rules", "pebble.md")))(t)
+	tbFailIf(t, !strings.Contains(string(ruleRaw), "Stable MCP."), "expected .agents/rules/pebble.md written: %s", ruleRaw)
+	if _, err := os.Stat(filepath.Join(ws, ".agents", "rules", "bot-hub.md")); !os.IsNotExist(err) {
+		t.Fatalf("expected legacy .agents/rules/bot-hub.md removed, got err=%v", err)
+	}
+
+	// Force reconnect with rotated token; ACP session/resume must keep exact "name":"pebble".
+	h.acpPool.clear()
+	res2 := tbVal(h.RunTurn(context.Background(), RunOptions{
+		Bot:                      bot,
+		SessionID:                res1.SessionID,
+		Prompt:                   "turn 2",
+		PlatformInstructionsPath: instPath,
+		MCPCommand:               []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "forge"},
+		MCPEnv:                   map[string]string{"PEBBLE_API_TOKEN": "tok-turn-2"},
+	}))(t, "turn 2 failed: %v")
+	tbFailIf(t, res2.SessionID != "agy-stable-1", "unexpected turn 2 sessionID %q", res2.SessionID)
+
+	rawLog := string(tbVal(os.ReadFile(rpcLog))(t))
+	var newLine, resumeLine string
+	for _, line := range strings.Split(strings.TrimSpace(rawLog), "\n") {
+		if strings.HasPrefix(line, "NEW:") {
+			newLine = line
+		} else if strings.HasPrefix(line, "RESUME:") {
+			resumeLine = line
+		}
+	}
+	tbFailIf(t, !strings.Contains(newLine, `"name":"pebble"`) || !strings.Contains(newLine, "tok-turn-1"), "session/new missing stable pebble MCP name or tok-turn-1:\n%s", rawLog)
+	tbFailIf(t, !strings.Contains(resumeLine, `"name":"pebble"`) || !strings.Contains(resumeLine, "tok-turn-2"), "session/resume missing stable pebble MCP name or tok-turn-2:\n%s", rawLog)
+}
+func TestAgyACPReusesWarmProcessOnMCPEnvOnlyChange(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "ws")
+	tbMust(t, os.MkdirAll(ws, 0o755))
+	rpcLog, fakeAgy := filepath.Join(tmp, "acp-warm.log"), filepath.Join(tmp, "agy-warm")
+	script := `#!/bin/sh
+if [ "$1" = "acp" ] && [ "$2" = "--help" ]; then
+  echo "Agent Client Protocol"
+  exit 0
+fi
+printf 'PID=%d\n' "$$" >> "` + rpcLog + `"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{},"load":{}}}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf 'NEW:%s\n' "$line" >> "` + rpcLog + `"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"warm-s1"}}\n' "$id"
+      ;;
+    *'"method":"session/resume"'*)
+      printf 'RESUME:%s\n' "$line" >> "` + rpcLog + `"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"warm-s1"}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"warm-s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+	tbMust(t, os.WriteFile(fakeAgy, []byte(script), 0o755))
+	h := NewAgyHarnessWithStateDir(filepath.Join(tmp, "state", "harnesses", "agy"))
+	h.binary, h.acpSupported = fakeAgy, map[string]bool{fakeAgy: true}
+	defer h.Close()
+
+	bot := config.BotConfig{ID: "warm-bot", Workspace: ws, PermissionMode: config.PermissionModeAuto}
+	// Turn 1: cold start
+	res1 := tbVal(h.RunTurn(context.Background(), RunOptions{
+		Bot:        bot,
+		Prompt:     "t1",
+		MCPCommand: []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "warm-bot"},
+		ExtraEnv:   map[string]string{"PEBBLE_API_TOKEN": "bot-tok-1"},
+		MCPEnv:     map[string]string{"PEBBLE_API_TOKEN": "mcp-tok-1"},
+	}))(t, "t1 failed: %v")
+
+	// Turn 2: ONLY MCPEnv changes -> must reuse warm ACP process (same PID) and refresh session/resume in-place.
+	res2 := tbVal(h.RunTurn(context.Background(), RunOptions{
+		Bot:        bot,
+		SessionID:  res1.SessionID,
+		Prompt:     "t2",
+		MCPCommand: []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "warm-bot"},
+		ExtraEnv:   map[string]string{"PEBBLE_API_TOKEN": "bot-tok-1"},
+		MCPEnv:     map[string]string{"PEBBLE_API_TOKEN": "mcp-tok-2", "PEBBLE_RIPPLE_ID": "rip-2"},
+	}))(t, "t2 failed: %v")
+	tbFailIf(t, !res2.PoolReused, "expected warm ACP process reuse on MCPEnv-only change, got PoolReused=false (coldReason=%q)", res2.PoolColdReason)
+
+	// Turn 3: ExtraEnv PEBBLE_API_TOKEN rotates -> must restart OS process for security isolation.
+	res3 := tbVal(h.RunTurn(context.Background(), RunOptions{
+		Bot:        bot,
+		SessionID:  res1.SessionID,
+		Prompt:     "t3",
+		MCPCommand: []string{"/usr/local/bin/pebble", "mcp", "--bot-id", "warm-bot"},
+		ExtraEnv:   map[string]string{"PEBBLE_API_TOKEN": "bot-tok-2"},
+		MCPEnv:     map[string]string{"PEBBLE_API_TOKEN": "mcp-tok-2"},
+	}))(t, "t3 failed: %v")
+	tbFailIf(t, res3.PoolReused, "expected ACP process restart when ExtraEnv PEBBLE_API_TOKEN rotated")
+
+	raw := string(tbVal(os.ReadFile(rpcLog))(t))
+	tbFailIf(t, strings.Count(raw, "PID=") != 2, "expected exactly 2 ACP spawns (reuse on MCPEnv-only change, restart on ExtraEnv token rotation), got:\n%s", raw)
+	tbFailIf(t, !strings.Contains(raw, `"PEBBLE_RIPPLE_ID"`) || !strings.Contains(raw, `"mcp-tok-2"`), "expected in-place session/resume to carry updated MCPEnv:\n%s", raw)
+}

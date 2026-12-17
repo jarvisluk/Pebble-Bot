@@ -347,14 +347,7 @@ func (h *AgyHarness) setACPSupported(bin string, supported bool) {
 	h.acpSupported[bin] = supported
 	h.acpProbeMu.Unlock()
 }
-func writeAgyWorkspaceFiles(workspace string, opts RunOptions) error {
-	if shouldAvoidWorkspaceMutation(opts) {
-		return nil
-	}
-	agentsDir := filepath.Join(workspace, ".agents")
-	if err := upsertMCPConfigWithTimeout(filepath.Join(agentsDir, "mcp_config.json"), opts, -1); err != nil {
-		return err
-	}
+func writeAgyRulesFile(agentsDir string, opts RunOptions) error {
 	if raw := readPlatformInstructions(opts.PlatformInstructionsPath); raw != "" {
 		rulesDir := filepath.Join(agentsDir, "rules")
 		if err := os.MkdirAll(rulesDir, 0o755); err != nil {
@@ -370,6 +363,30 @@ func writeAgyWorkspaceFiles(workspace string, opts RunOptions) error {
 		_ = os.Remove(filepath.Join(rulesDir, "bot-hub.md"))
 	}
 	return nil
+}
+func writeAgyWorkspaceFiles(workspace string, opts RunOptions) error {
+	if shouldAvoidWorkspaceMutation(opts) {
+		return nil
+	}
+	agentsDir := filepath.Join(workspace, ".agents")
+	if err := upsertMCPConfigWithTimeout(filepath.Join(agentsDir, "mcp_config.json"), opts, -1); err != nil {
+		return err
+	}
+	return writeAgyRulesFile(agentsDir, opts)
+}
+func writeAgyACPWorkspaceFiles(workspace string, opts RunOptions) error {
+	if shouldAvoidWorkspaceMutation(opts) {
+		return nil
+	}
+	agentsDir := filepath.Join(workspace, ".agents")
+	// ACP passes Pebble's MCP server per-session via session/new|resume|load mcpServers.
+	// Keeping a duplicate "pebble" entry in .agents/mcp_config.json causes agy acp to
+	// disambiguate the collision with a random pebble_<8hex> suffix on every reconnect,
+	// invalidating the upstream prompt cache prefix.
+	if err := removeMCPConfigServers(filepath.Join(agentsDir, "mcp_config.json"), config.MCPServerName, config.LegacyMCPServerName); err != nil {
+		return err
+	}
+	return writeAgyRulesFile(agentsDir, opts)
 }
 func injectAgyPlatformInstructions(opts RunOptions) RunOptions {
 	if opts.isTextOnly() || !opts.Ephemeral && strings.TrimSpace(opts.SessionID) != "" {

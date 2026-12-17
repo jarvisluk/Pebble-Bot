@@ -303,6 +303,51 @@ func acpMCPServers(opts RunOptions) []any {
 	}
 	return []any{map[string]any{"name": config.MCPServerName, "command": opts.MCPCommand[0], "args": opts.MCPCommand[1:], "env": env}}
 }
+func acpMCPServersWithExtra(opts RunOptions, extra []any) []any {
+	if opts.isTextOnly() {
+		return []any{}
+	}
+	base := acpMCPServers(opts)
+	if len(extra) == 0 {
+		return base
+	}
+	byName := make(map[string]any, len(base)+len(extra))
+	for _, item := range extra {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := m["name"].(string)
+		if name = strings.TrimSpace(name); name == "" {
+			continue
+		}
+		byName[name] = m
+	}
+	for _, item := range base {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := m["name"].(string)
+		if name = strings.TrimSpace(name); name == "" {
+			continue
+		}
+		byName[name] = m
+	}
+	if len(byName) == 0 {
+		return []any{}
+	}
+	names := make([]string, 0, len(byName))
+	for name := range byName {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]any, 0, len(names))
+	for _, name := range names {
+		out = append(out, byName[name])
+	}
+	return out
+}
 func acpPromptBlocks(opts RunOptions, includeImages bool) []map[string]any {
 	caps := MediaCapabilities{ImageDelivery: ImageDeliveryNone}
 	if includeImages {
@@ -1050,12 +1095,42 @@ func parseACPSessionUpdate(msg rpcMessage) (acpSessionUpdateParams, bool) {
 	return params, true
 }
 func (u acpSessionUpdate) toolDisplayName() string {
-	for _, raw := range []string{u.Title, u.ToolName, u.Kind} {
-		if fields := strings.Fields(raw); len(fields) > 0 {
-			return strings.Join(fields, " ")
+	if s := compactWhitespaceField(u.Title); s != "" {
+		return s
+	}
+	if s := compactWhitespaceField(u.ToolName); s != "" {
+		return s
+	}
+	return compactWhitespaceField(u.Kind)
+}
+func compactWhitespaceField(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	// Fast path: already compact single-spaced ASCII without tabs/newlines/double-spaces.
+	needsCollapse := false
+	prevSpace := false
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if c >= 0x80 || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' {
+			needsCollapse = true
+			break
+		}
+		if c == ' ' {
+			if prevSpace {
+				needsCollapse = true
+				break
+			}
+			prevSpace = true
+		} else {
+			prevSpace = false
 		}
 	}
-	return ""
+	if !needsCollapse {
+		return trimmed
+	}
+	return strings.Join(strings.Fields(trimmed), " ")
 }
 func buildACPPlanProgress(entries []acpPlanEntry) (PlanProgress, bool) {
 	if len(entries) == 0 {
@@ -1083,31 +1158,47 @@ func buildACPPlanProgress(entries []acpPlanEntry) (PlanProgress, bool) {
 	return PlanProgress{Done: done, Total: len(entries), Current: current}, true
 }
 func extractACPChunkText(raw json.RawMessage) string {
-	if len(raw) == 0 {
+	// Skip leading ASCII whitespace to dispatch directly on '{' vs '[' without a failed unmarshal.
+	i := 0
+	for i < len(raw) && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\r' || raw[i] == '\n') {
+		i++
+	}
+	if i >= len(raw) {
 		return ""
 	}
-	var single struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if json.Unmarshal(raw, &single) == nil && single.Text != "" {
-		if single.Type == "" || single.Type == "text" {
-			return single.Text
+	trimmed := raw[i:]
+	switch trimmed[0] {
+	case '{':
+		var single struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
 		}
-		return ""
-	}
-	var list []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if json.Unmarshal(raw, &list) == nil {
-		var sb strings.Builder
-		for _, item := range list {
-			if item.Text != "" && (item.Type == "" || item.Type == "text") {
-				sb.WriteString(item.Text)
+		if json.Unmarshal(trimmed, &single) == nil && single.Text != "" {
+			if single.Type == "" || single.Type == "text" {
+				return single.Text
 			}
 		}
-		return sb.String()
+		return ""
+	case '[':
+		var list []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(trimmed, &list) == nil {
+			if len(list) == 1 {
+				if list[0].Text != "" && (list[0].Type == "" || list[0].Type == "text") {
+					return list[0].Text
+				}
+				return ""
+			}
+			var sb strings.Builder
+			for _, item := range list {
+				if item.Text != "" && (item.Type == "" || item.Type == "text") {
+					sb.WriteString(item.Text)
+				}
+			}
+			return sb.String()
+		}
 	}
 	return ""
 }
@@ -1640,6 +1731,7 @@ type acpClient struct {
 	sessionOpenTimeout, controlRPCTimeout                                     time.Duration
 	activeReqs                                                                atomic.Int32
 	lastHandshakeMs, lastSessionOpenMs                                        int64
+	extraMCPServers                                                           []any
 }
 
 func (c *acpClient) effectiveSessionOpenTimeout() time.Duration {
@@ -1921,7 +2013,7 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
-	mcpServers := acpMCPServers(opts)
+	mcpServers := acpMCPServersWithExtra(opts, c.extraMCPServers)
 	wrapOnMsg := func(msg rpcMessage) {
 		if params, ok := parseACPSessionUpdate(msg); ok {
 			switch params.Update.SessionUpdate {

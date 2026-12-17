@@ -85,7 +85,27 @@ func inferProviderFromModelPrefix(model string) string {
 		return ""
 	}
 }
-func cleanToken(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
+func cleanToken(s string) string {
+	n := len(s)
+	if n == 0 {
+		return ""
+	}
+	// Fast path: already trimmed lowercase ASCII (the common case for session IDs, harness, provider, model).
+	if s[0] > ' ' && s[n-1] > ' ' {
+		isClean := true
+		for i := 0; i < n; i++ {
+			c := s[i]
+			if c >= 0x80 || (c >= 'A' && c <= 'Z') {
+				isClean = false
+				break
+			}
+		}
+		if isClean {
+			return s
+		}
+	}
+	return strings.ToLower(strings.TrimSpace(s))
+}
 func normalizeSegment(s, fallback string) string {
 	v := cleanToken(s)
 	if v == "" {

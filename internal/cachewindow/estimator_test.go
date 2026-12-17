@@ -128,3 +128,67 @@ func TestZeroHitMissesNeverCollapseTTLOrOverwriteUnsupported(t *testing.T) {
 	usableWithWrite, hitWithWrite, _ := ClassifyHit(3000, 3200, 0, 3200, true)
 	tbFailIf(t, !usableWithWrite || hitWithWrite, "expected cacheWrite>0 with cacheRead=0 to be usable MISS, got usable=%v hit=%v", usableWithWrite, hitWithWrite)
 }
+func TestRecomputeProfileSporadicShortMissesVsLongerHit(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
+
+	t.Run("unbracketed agy neon with short hit preserves prior TTL instead of collapsing to 33s", func(t *testing.T) {
+		target := NormalizeTarget("agy", "google", "gemini-4-neon-medium", "")
+		obs := []Observation{
+			{Source: SourcePassive, SessionID: "s1", IdleSec: 174, Hit: false, ContextTokens: 52613, ObservedAt: now.Add(-36 * time.Hour)},
+			{Source: SourcePassive, SessionID: "s1", IdleSec: 33, Hit: true, ContextTokens: 55945, CacheReadTokens: 53245, ObservedAt: now.Add(-35 * time.Hour)},
+			{Source: SourcePassive, SessionID: "s2", IdleSec: 1248, Hit: false, ContextTokens: 65214, ObservedAt: now.Add(-30 * time.Hour)},
+			{Source: SourcePassive, SessionID: "s3", IdleSec: 1, Hit: true, ContextTokens: 66846, CacheReadTokens: 64470, ObservedAt: now.Add(-15 * time.Hour)},
+			{Source: SourcePassive, SessionID: "s1", IdleSec: 22, Hit: false, ContextTokens: 54223, ObservedAt: now.Add(-9 * time.Hour)},
+		}
+		p := RecomputeProfileForTarget(target, obs, now)
+		tbFailIf(t, p.LowerBoundSec != 33 || p.UpperBoundSec != 0, "got bounds [%d, %d], want [33, 0]", p.LowerBoundSec, p.UpperBoundSec)
+		tbFailIf(t, p.EstimatedTTLSec != DefaultLongPriorTTLSec, "EstimatedTTLSec = %d, want %d (must not collapse to 33s)", p.EstimatedTTLSec, DefaultLongPriorTTLSec)
+	})
+
+	t.Run("sporadic 22s miss followed by 576s hit does not collapse TTL", func(t *testing.T) {
+		obs := []Observation{
+			{Source: SourcePassive, SessionID: "s1", IdleSec: 33, Hit: true, ContextTokens: 55000, CacheReadTokens: 52000, ObservedAt: now.Add(-20 * time.Minute)},
+			{Source: SourcePassive, SessionID: "s1", IdleSec: 22, Hit: false, ContextTokens: 54000, ObservedAt: now.Add(-15 * time.Minute)},
+			{Source: SourcePassive, SessionID: "s1", IdleSec: 576, Hit: true, ContextTokens: 62000, CacheReadTokens: 60639, ObservedAt: now.Add(-5 * time.Minute)},
+		}
+		p := RecomputeProfile(obs, now)
+		tbFailIf(t, p.LowerBoundSec != 576 || p.UpperBoundSec != 0 || p.EstimatedTTLSec != 576, "got %+v, want lower=576 upper=0 est=576", p)
+	})
+
+	t.Run("multiple prior sporadic misses across sessions contradicted by newer 576s hit", func(t *testing.T) {
+		obs := []Observation{
+			{Source: SourcePassive, SessionID: "s1", IdleSec: 22, Hit: false, ContextTokens: 50000, ObservedAt: now.Add(-50 * time.Minute)},
+			{Source: SourcePassive, SessionID: "s2", IdleSec: 180, Hit: false, ContextTokens: 50000, ObservedAt: now.Add(-40 * time.Minute)},
+			{Source: SourcePassive, SessionID: "s3", IdleSec: 350, Hit: false, ContextTokens: 50000, ObservedAt: now.Add(-30 * time.Minute)},
+			{Source: SourcePassive, SessionID: "s4", IdleSec: 576, Hit: true, ContextTokens: 62000, CacheReadTokens: 60639, ObservedAt: now.Add(-5 * time.Minute)},
+		}
+		p := RecomputeProfile(obs, now)
+		tbFailIf(t, p.LowerBoundSec != 576 || p.UpperBoundSec != 0, "contradicted prior misses must not collapse LowerBoundSec: %+v", p)
+		tbFailIf(t, p.EstimatedTTLSec < 576, "EstimatedTTLSec = %d, want >= 576", p.EstimatedTTLSec)
+	})
+
+	t.Run("single-session newer sporadic misses do not collapse established lower bound", func(t *testing.T) {
+		obs := []Observation{
+			{Source: SourcePassive, SessionID: "s1", IdleSec: 576, Hit: true, ContextTokens: 62000, CacheReadTokens: 60639, ObservedAt: now.Add(-30 * time.Minute)},
+			{Source: SourcePassive, SessionID: "s2", IdleSec: 22, Hit: false, ContextTokens: 54000, ObservedAt: now.Add(-15 * time.Minute)},
+			{Source: SourcePassive, SessionID: "s2", IdleSec: 180, Hit: false, ContextTokens: 54000, ObservedAt: now.Add(-10 * time.Minute)},
+			{Source: SourcePassive, SessionID: "s2", IdleSec: 350, Hit: false, ContextTokens: 54000, ObservedAt: now.Add(-5 * time.Minute)},
+		}
+		p := RecomputeProfile(obs, now)
+		tbFailIf(t, p.LowerBoundSec != 576 || p.UpperBoundSec != 0, "single-session sporadic misses must not collapse LowerBoundSec: %+v", p)
+	})
+
+	t.Run("corroborating newer multi-session misses still detect genuine TTL decay", func(t *testing.T) {
+		obs := []Observation{
+			{Source: SourcePassive, SessionID: "s0", IdleSec: 600, Hit: true, ContextTokens: 60000, CacheReadTokens: 55000, ObservedAt: now.Add(-20 * 24 * time.Hour)},
+			{Source: SourcePassive, SessionID: "s1", IdleSec: 150, Hit: true, ContextTokens: 60000, CacheReadTokens: 55000, ObservedAt: now.Add(-90 * time.Minute)},
+			{Source: SourcePassive, SessionID: "s2", IdleSec: 210, Hit: false, ContextTokens: 60000, ObservedAt: now.Add(-60 * time.Minute)},
+			{Source: SourcePassive, SessionID: "s3", IdleSec: 240, Hit: false, ContextTokens: 60000, ObservedAt: now.Add(-30 * time.Minute)},
+		}
+		p := RecomputeProfile(obs, now)
+		tbFailIf(t, p.LowerBoundSec != 150, "LowerBoundSec = %d, want 150 after genuine multi-session decay", p.LowerBoundSec)
+		tbFailIf(t, p.UpperBoundSec != 240, "UpperBoundSec = %d, want 240", p.UpperBoundSec)
+		tbFailIf(t, p.EstimatedTTLSec < 150 || p.EstimatedTTLSec > 240, "EstimatedTTLSec = %d, want in [150, 240]", p.EstimatedTTLSec)
+	})
+}

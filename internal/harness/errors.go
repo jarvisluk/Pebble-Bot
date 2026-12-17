@@ -125,14 +125,26 @@ func ClassifyError(err error, stderr string) ClassifiedError {
 	if errors.Is(err, context.Canceled) {
 		return ClassifiedError{Kind: ErrorKindCancelled, Message: msg, Retryable: false, Err: err}
 	}
-	combined := strings.ToLower(errMsg + "\n" + stderrTrim)
-	if containsAny(combined, "rate limit", "rate_limit", "ratelimit", "too many requests", "http 429", "status 429", "status: 429", "code 429", "usage limit", "usage_limit", "hit your limit", "quota exceeded", "exceeded your current quota", "insufficient_quota", "credit balance is too low", "resource_exhausted", "overloaded_error", "is overloaded", "server overloaded", "api overloaded", "service overloaded", "temporarily overloaded", "http 529", "status 529", "status: 529", "code 529") || http429Regex.MatchString(combined) || http529Regex.MatchString(combined) {
+	var combined string
+	switch {
+	case errMsg == "":
+		combined = strings.ToLower(stderrTrim)
+	case stderrTrim == "":
+		combined = strings.ToLower(errMsg)
+	default:
+		combined = strings.ToLower(errMsg + "\n" + stderrTrim)
+	}
+	if containsAny(combined, "rate limit", "rate_limit", "ratelimit", "too many requests", "http 429", "status 429", "status: 429", "code 429", "usage limit", "usage_limit", "hit your limit", "quota exceeded", "exceeded your current quota", "insufficient_quota", "credit balance is too low", "resource_exhausted", "overloaded_error", "is overloaded", "server overloaded", "api overloaded", "service overloaded", "temporarily overloaded", "http 529", "status 529", "status: 529", "code 529") ||
+		(strings.Contains(combined, "429") && http429Regex.MatchString(combined)) ||
+		(strings.Contains(combined, "529") && http529Regex.MatchString(combined)) {
 		return ClassifiedError{Kind: ErrorKindUsageLimit, Message: msg, Retryable: true, Err: err}
 	}
 	if containsAny(combined, "unauthorized", "authentication failed", "authentication required", "authentication_error", "invalid api key", "invalid_api_key", "missing api key", "api key is required", "not logged in", "login required", "please login", "please run login", "auth required", "reauthenticate", "http 401", "status 401", "status: 401", "401 unauthorized", "token expired", "expired token") {
 		return ClassifiedError{Kind: ErrorKindAuthRequired, Message: msg, Retryable: false, Err: err}
 	}
-	if errors.Is(err, io.ErrUnexpectedEOF) || containsAny(combined, "bad gateway", "service unavailable", "gateway timeout", "gateway time-out", "connection reset", "econnreset", "connection refused", "econnrefused", "unexpected eof", "broken pipe", "epipe") || httpTransient5xxRegex.MatchString(combined) {
+	if errors.Is(err, io.ErrUnexpectedEOF) ||
+		containsAny(combined, "bad gateway", "service unavailable", "gateway timeout", "gateway time-out", "connection reset", "econnreset", "connection refused", "econnrefused", "unexpected eof", "broken pipe", "epipe") ||
+		((strings.Contains(combined, "502") || strings.Contains(combined, "503") || strings.Contains(combined, "504")) && httpTransient5xxRegex.MatchString(combined)) {
 		return ClassifiedError{Kind: ErrorKindTransient, Message: msg, Retryable: true, Err: err}
 	}
 	if containsAny(combined, "timed out", "timeout", "deadline exceeded") {

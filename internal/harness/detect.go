@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -26,6 +27,38 @@ type HarnessInstallInfo struct {
 }
 
 var lookPathFunc, runAuthCheckFunc, extraBinDirsFunc = exec.LookPath, defaultRunAuthCheck, defaultExtraBinDirs
+
+var (
+	defaultLookPathPtr     = reflect.ValueOf(exec.LookPath).Pointer()
+	defaultExtraBinDirsPtr = reflect.ValueOf(defaultExtraBinDirs).Pointer()
+)
+
+type extraBinDirsCacheEntry struct {
+	home    string
+	dirs    []string
+	joined  string
+	fetched time.Time
+}
+
+type binPathCacheKey struct {
+	bin     string
+	pathEnv string
+	homeEnv string
+}
+
+type binPathCacheEntry struct {
+	path    string
+	found   bool
+	fetched time.Time
+}
+
+var (
+	extraBinDirsMu    sync.RWMutex
+	extraBinDirsEntry extraBinDirsCacheEntry
+
+	binPathCacheMu sync.RWMutex
+	binPathCache   = make(map[binPathCacheKey]binPathCacheEntry)
+)
 
 func defaultRunAuthCheck(ctx context.Context, bin string, args ...string) (int, string, error) {
 	cctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
@@ -55,8 +88,23 @@ func HarnessInstallMeta(kind string) HarnessInstallInfo {
 	return HarnessInstallInfo{Binary: kind, Category: "advanced"}
 }
 func defaultExtraBinDirs() []string {
+	dirs, _ := defaultExtraBinDirsCached()
+	return dirs
+}
+
+func defaultExtraBinDirsCached() ([]string, string) {
+	home, _ := os.UserHomeDir()
+	now := time.Now()
+	extraBinDirsMu.RLock()
+	if extraBinDirsEntry.fetched != (time.Time{}) && extraBinDirsEntry.home == home && now.Sub(extraBinDirsEntry.fetched) < detectCacheTTL {
+		dirs, joined := extraBinDirsEntry.dirs, extraBinDirsEntry.joined
+		extraBinDirsMu.RUnlock()
+		return dirs, joined
+	}
+	extraBinDirsMu.RUnlock()
+
 	var dirs []string
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
+	if home != "" {
 		dirs = append(dirs,
 			filepath.Join(home, ".opencode", "bin"),
 			filepath.Join(home, ".local", "bin"),
@@ -75,12 +123,39 @@ func defaultExtraBinDirs() []string {
 		}
 	}
 	dirs = append(dirs, platformExtraBinDirs()...)
-	return dirs
+	dirs = dirs[:len(dirs):len(dirs)]
+	joined := strings.Join(dirs, string(os.PathListSeparator))
+
+	extraBinDirsMu.Lock()
+	extraBinDirsEntry = extraBinDirsCacheEntry{home: home, dirs: dirs, joined: joined, fetched: now}
+	extraBinDirsMu.Unlock()
+	return dirs, joined
 }
 func findBinary(bin string) (string, bool) {
 	if bin == "" {
 		return "", false
 	}
+	useCache := reflect.ValueOf(lookPathFunc).Pointer() == defaultLookPathPtr &&
+		reflect.ValueOf(extraBinDirsFunc).Pointer() == defaultExtraBinDirsPtr
+	var key binPathCacheKey
+	if useCache {
+		key = binPathCacheKey{bin: bin, pathEnv: os.Getenv("PATH"), homeEnv: os.Getenv("HOME")}
+		binPathCacheMu.RLock()
+		if ent, ok := binPathCache[key]; ok && time.Since(ent.fetched) < detectCacheTTL {
+			binPathCacheMu.RUnlock()
+			return ent.path, ent.found
+		}
+		binPathCacheMu.RUnlock()
+	}
+	path, found := findBinaryUncached(bin)
+	if useCache {
+		binPathCacheMu.Lock()
+		binPathCache[key] = binPathCacheEntry{path: path, found: found, fetched: time.Now()}
+		binPathCacheMu.Unlock()
+	}
+	return path, found
+}
+func findBinaryUncached(bin string) (string, bool) {
 	if p, err := lookPathFunc(bin); err == nil && p != "" {
 		return p, true
 	}
@@ -186,6 +261,12 @@ func InvalidateDetectCache() {
 	detectCacheMu.Lock()
 	clear(detectCache)
 	detectCacheMu.Unlock()
+	extraBinDirsMu.Lock()
+	extraBinDirsEntry = extraBinDirsCacheEntry{}
+	extraBinDirsMu.Unlock()
+	binPathCacheMu.Lock()
+	clear(binPathCache)
+	binPathCacheMu.Unlock()
 	detectCacheInvalidations.Add(1)
 }
 func DetectHarnessCached(kind string) (installed bool, binPath string) {

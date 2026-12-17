@@ -191,6 +191,18 @@ func diffPoolEnvFingerprint(old, cur poolEnvFingerprint) []string {
 	return changed
 }
 
+func isMCPOnlyPoolEnvDiff(diff []string) bool {
+	if len(diff) == 0 {
+		return false
+	}
+	for _, k := range diff {
+		if !strings.HasPrefix(k, "mcp:") {
+			return false
+		}
+	}
+	return true
+}
+
 // isDefaultContextWindowConvergence reports whether a pool env fingerprint diff
 // is solely the first-turn natural convergence from the default fallback window
 // (0 or config.DefaultSessionContextWindowTokens, i.e. 400000) to a model's
