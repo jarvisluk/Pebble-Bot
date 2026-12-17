@@ -1,6 +1,43 @@
 package ai.pebble.android.ui.desktop
-import android.graphics.BitmapFactory; import android.os.Handler; import android.os.Looper; import android.os.SystemClock; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.setValue; import androidx.compose.ui.graphics.ImageBitmap; import androidx.compose.ui.graphics.asImageBitmap; import ai.pebble.android.data.ApiClient; import ai.pebble.android.data.HubJson; import ai.pebble.android.data.SharedHttp; import ai.pebble.android.data.asDisplayString; import ai.pebble.android.data.asStringList; import ai.pebble.android.data.mapToJsonObject; import kotlinx.serialization.json.jsonObject; import kotlinx.serialization.json.jsonPrimitive; import kotlinx.serialization.json.longOrNull; import okhttp3.Request; import okhttp3.Response; import okhttp3.WebSocket; import okhttp3.WebSocketListener; import okio.ByteString; import java.util.concurrent.ExecutorService; import java.util.concurrent.Executors; import java.util.concurrent.atomic.AtomicBoolean; internal const val WS_GRID_FRAME_JPEG: Byte = 0x10
+import android.graphics.BitmapFactory; import android.os.Handler; import android.os.Looper; import android.os.SystemClock; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.setValue; import androidx.compose.ui.graphics.ImageBitmap; import androidx.compose.ui.graphics.asImageBitmap; import ai.pebble.android.data.ApiClient; import ai.pebble.android.data.HubJson; import ai.pebble.android.data.KeyedStateMap; import ai.pebble.android.data.SharedHttp; import ai.pebble.android.data.asDisplayString; import ai.pebble.android.data.asStringList; import ai.pebble.android.data.mapToJsonObject; import kotlinx.serialization.json.jsonObject; import kotlinx.serialization.json.jsonPrimitive; import kotlinx.serialization.json.longOrNull; import okhttp3.Request; import okhttp3.Response; import okhttp3.WebSocket; import okhttp3.WebSocketListener; import okio.ByteString; import java.util.concurrent.ExecutorService; import java.util.concurrent.Executors; import java.util.concurrent.atomic.AtomicBoolean; internal const val WS_GRID_FRAME_JPEG: Byte = 0x10
 internal data class GridBinaryFrame(val targetIdx: Int, val target: String, val seq: Long, val flags: Int, val jpegOffset: Int, val jpegLength: Int)
+internal data class PendingGridFrame(val gen: Long, val frame: GridBinaryFrame, val raw: ByteArray)
+internal class GridFrameCoalescer {
+    private val lock = Any()
+    private val pending = LinkedHashMap<String, PendingGridFrame>()
+    private var draining = false
+    var droppedFrames: Long = 0L
+        private set
+
+    fun enqueue(gen: Long, frame: GridBinaryFrame, raw: ByteArray): Boolean = synchronized(lock) {
+        val prev = pending.put(frame.target, PendingGridFrame(gen, frame, raw))
+        if (prev != null) droppedFrames += 1L
+        if (!draining) {
+            draining = true
+            true
+        } else {
+            false
+        }
+    }
+
+    fun pollNext(): PendingGridFrame? = synchronized(lock) {
+        val it = pending.entries.iterator()
+        if (!it.hasNext()) {
+            draining = false
+            return null
+        }
+        val entry = it.next()
+        it.remove()
+        entry.value
+    }
+
+    fun clear() = synchronized(lock) {
+        pending.clear()
+        draining = false
+    }
+
+    fun pendingTargetCount(): Int = synchronized(lock) { pending.size }
+}
 internal sealed interface GridServerEvent {
     data class Subscribed(val targets: List<String>, val version: Long = 0L, val maxDim: Int = 0, val maxFps: Double = 0.0) : GridServerEvent
     data class TargetState(val target: String, val state: String, val idx: Int? = null) : GridServerEvent
@@ -11,10 +48,11 @@ internal fun parseGridBinaryFrame(raw: ByteArray, subscribedTargets: List<String
 class DesktopGridClient {
     var connected by mutableStateOf(false)
         private set
-    var thumbs by mutableStateOf<Map<String, ImageBitmap>>(emptyMap())
-        private set
-    var targetStates by mutableStateOf<Map<String, String>>(emptyMap())
-        private set
+    private val _thumbs = KeyedStateMap<ImageBitmap>()
+    val thumbs: Map<String, ImageBitmap> get() = _thumbs
+    private val _targetStates = KeyedStateMap<String>()
+    val targetStates: Map<String, String> get() = _targetStates
+    private val frameCoalescer = GridFrameCoalescer()
     private val mainHandler = Handler(Looper.getMainLooper()); private val stateLock = Any(); private var decodeExec: ExecutorService? = null; private var ws: WebSocket? = null; @Volatile private var connGen: Long = 0L; @Volatile private var subscribedTargets: List<String> = emptyList(); private var activeUrl: String = ""; private var activeToken: String = ""; private var wantedTargets: List<String> = emptyList(); private var wantedFps: Int = 2; private var wantedMaxDim: Int = 480; private var expectsAppPong: Boolean = false; private var sawAppPong: Boolean = false; private var sawSubscribed: Boolean = false; private var openedAtMs: Long = 0L; private var lastActivityMs: Long = 0L; private var isPaused: Boolean = false; private var connectTimeoutRunnable: Runnable? = null; private var livenessRunnable: Runnable? = null; private var reconnectRunnable: Runnable? = null; fun sync(url: String?, token: String, targets: List<String>, active: Boolean, fps: Int = 2, maxDim: Int = 480, expectAppPong: Boolean = false) { wantedTargets = targets; wantedFps = fps; wantedMaxDim = maxDim; expectsAppPong = expectAppPong; if (!active || url.isNullOrBlank() || targets.isEmpty()) { pause(); if (url.isNullOrBlank()) disconnect(); return }; isPaused = false; val currentWs = synchronized(stateLock) { ws }; if (currentWs != null && activeUrl == url && activeToken == token) { if (connected) { sendResume(); sendSubscribe() }; return }; connect(url, token) }
     fun pause() {
         if (isPaused) return; isPaused = true
@@ -22,7 +60,7 @@ class DesktopGridClient {
             synchronized(stateLock) { ws }?.send("""{"type":"pause"}""")
         }
     }
-    fun disconnect() { cancelTimers(); val prevWs: WebSocket?; val prevExec: ExecutorService?; synchronized(stateLock) { connGen += 1L; prevWs = ws; ws = null; prevExec = decodeExec; decodeExec = null; subscribedTargets = emptyList(); sawAppPong = false; sawSubscribed = false }; if (prevWs != null || prevExec != null) { SharedHttp.wsClient.dispatcher.executorService.execute { prevWs?.cancel(); prevExec?.shutdownNow() } }; activeUrl = ""; activeToken = ""; connected = false; targetStates = emptyMap() }; fun dispose() { disconnect() }; private fun cancelTimers() { connectTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }; connectTimeoutRunnable = null; livenessRunnable?.let { mainHandler.removeCallbacks(it) }; livenessRunnable = null; reconnectRunnable?.let { mainHandler.removeCallbacks(it) }; reconnectRunnable = null }; private fun ensureDecodeExecLocked(): ExecutorService { val cur = decodeExec; if (cur != null && !cur.isShutdown) return cur; return Executors.newSingleThreadExecutor().also { decodeExec = it } }
+    fun disconnect() { cancelTimers(); frameCoalescer.clear(); val prevWs: WebSocket?; val prevExec: ExecutorService?; synchronized(stateLock) { connGen += 1L; prevWs = ws; ws = null; prevExec = decodeExec; decodeExec = null; subscribedTargets = emptyList(); sawAppPong = false; sawSubscribed = false }; if (prevWs != null || prevExec != null) { SharedHttp.wsClient.dispatcher.executorService.execute { prevWs?.cancel(); prevExec?.shutdownNow() } }; activeUrl = ""; activeToken = ""; connected = false; _targetStates.clear() }; fun dispose() { disconnect() }; private fun cancelTimers() { connectTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }; connectTimeoutRunnable = null; livenessRunnable?.let { mainHandler.removeCallbacks(it) }; livenessRunnable = null; reconnectRunnable?.let { mainHandler.removeCallbacks(it) }; reconnectRunnable = null }; private fun ensureDecodeExecLocked(): ExecutorService { val cur = decodeExec; if (cur != null && !cur.isShutdown) return cur; return Executors.newSingleThreadExecutor().also { decodeExec = it } }
     private fun connect(url: String, token: String) {
         cancelTimers(); val myGen: Long
         val prevWs: WebSocket?
@@ -42,15 +80,28 @@ class DesktopGridClient {
                     startLivenessWatchdog(myGen, webSocket, attemptEnded)
                 }
             }
-            override fun onMessage(webSocket: WebSocket, text: String) { if (connGen != myGen) return; synchronized(stateLock) { if (connGen != myGen) return; lastActivityMs = SystemClock.elapsedRealtime() }; when (val ev = parseGridTextMessage(text)) { is GridServerEvent.Subscribed -> { synchronized(stateLock) { if (connGen == myGen) { subscribedTargets = ev.targets; sawSubscribed = true } } }; is GridServerEvent.TargetState -> { mainHandler.post { if (connGen != myGen) return@post; val next = HashMap(targetStates); next[ev.target] = ev.state; targetStates = next } }; is GridServerEvent.Pong -> { synchronized(stateLock) { if (connGen == myGen) { sawAppPong = true } } }; null -> Unit } }
+            override fun onMessage(webSocket: WebSocket, text: String) { if (connGen != myGen) return; synchronized(stateLock) { if (connGen != myGen) return; lastActivityMs = SystemClock.elapsedRealtime() }; when (val ev = parseGridTextMessage(text)) { is GridServerEvent.Subscribed -> { synchronized(stateLock) { if (connGen == myGen) { subscribedTargets = ev.targets; sawSubscribed = true } } }; is GridServerEvent.TargetState -> { mainHandler.post { if (connGen != myGen) return@post; _targetStates[ev.target] = ev.state } }; is GridServerEvent.Pong -> { synchronized(stateLock) { if (connGen == myGen) { sawAppPong = true } } }; null -> Unit } }
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                 if (connGen != myGen) return; synchronized(stateLock) { if (connGen != myGen) return; lastActivityMs = SystemClock.elapsedRealtime() }; val raw = bytes.toByteArray(); val targetsSnapshot = synchronized(stateLock) { subscribedTargets }; val frame = parseGridBinaryFrame(raw, targetsSnapshot) ?: return
-                runCatching {
-                    exec.execute {
-                        if (connGen != myGen) return@execute
-                        val bmp = BitmapFactory.decodeByteArray(raw, frame.jpegOffset, frame.jpegLength)
-                            ?.asImageBitmap() ?: return@execute
-                        mainHandler.post { if (connGen != myGen) return@post; val nextThumbs = HashMap(thumbs); nextThumbs[frame.target] = bmp; thumbs = nextThumbs; if (targetStates[frame.target] != "live") { val nextStates = HashMap(targetStates); nextStates[frame.target] = "live"; targetStates = nextStates } }
+                if (frameCoalescer.enqueue(myGen, frame, raw)) {
+                    runCatching {
+                        exec.execute {
+                            while (true) {
+                                val next = frameCoalescer.pollNext() ?: break
+                                if (connGen != next.gen) continue
+                                val bmp = BitmapFactory.decodeByteArray(next.raw, next.frame.jpegOffset, next.frame.jpegLength)
+                                    ?.asImageBitmap() ?: continue
+                                val targetId = next.frame.target
+                                val frameGen = next.gen
+                                mainHandler.post {
+                                    if (connGen != frameGen) return@post
+                                    _thumbs[targetId] = bmp
+                                    if (_targetStates[targetId] != "live") {
+                                        _targetStates[targetId] = "live"
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

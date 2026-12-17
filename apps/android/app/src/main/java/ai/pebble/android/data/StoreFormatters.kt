@@ -117,8 +117,20 @@ private const val FORMAT_CACHE_MAX = 256; private const val INSTANT_CACHE_MAX = 
 fun parseIsoInstant(s: String?): Instant? { if (s.isNullOrBlank()) return null; synchronized(isoInstantCache) { isoInstantCache[s]?.let { return it } }; val parsed = runCatching { Instant.parse(s) }.getOrNull() ?: return null; synchronized(isoInstantCache) { isoInstantCache[s] = parsed }; return parsed }
 private val hhmmEnFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US); private val hhmmZhFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.CHINA); private val previewCodeRegex = Regex("```[\\s\\S]*?```"); private val previewLinkRegex = Regex("\\[([^\\]]+)\\]\\((?:<[^>\\n]+>|[^)\\s]+(?:\\s+\"[^\"]*\")?)\\)"); private val previewMdRegex = Regex("[#>*`_\\[\\]]"); private val previewWsRegex = Regex("\\s+")
 private fun formatHhMm(instant: Instant, zone: ZoneId = ZoneId.systemDefault()): String { val zdt = instant.atZone(zone); val fmt = if (L.lang == "en") hhmmEnFormatter else hhmmZhFormatter; return fmt.format(zdt) }
+private data class CachedDayClock(val sampleWallMs: Long, val zone: ZoneId, val today: LocalDate, val epochDay: Long)
+@Volatile private var cachedDayClock: CachedDayClock? = null
+private fun currentDayClock(): CachedDayClock {
+    val nowMs = System.currentTimeMillis()
+    val zone = ZoneId.systemDefault()
+    val prev = cachedDayClock
+    if (prev != null && prev.zone == zone && nowMs >= prev.sampleWallMs && nowMs - prev.sampleWallMs < 1_000L) {
+        return prev
+    }
+    val today = Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate()
+    return CachedDayClock(nowMs, zone, today, today.toEpochDay()).also { cachedDayClock = it }
+}
 fun formatShortTime(iso: String?): String {
-    if (iso.isNullOrBlank()) return ""; val zone = ZoneId.systemDefault(); val today = LocalDate.now(zone); val key = "${L.lang}|${zone.id}|${today.toEpochDay()}|$iso"
+    if (iso.isNullOrBlank()) return ""; val clk = currentDayClock(); val zone = clk.zone; val today = clk.today; val key = "${L.lang}|${zone.id}|${clk.epochDay}|$iso"
     synchronized(shortTimeCache) { shortTimeCache[key]?.let { return it } }
     val inst = parseIsoInstant(iso) ?: return ""; val date = inst.atZone(zone).toLocalDate()
     val out = when {
@@ -130,7 +142,7 @@ fun formatShortTime(iso: String?): String {
     return out
 }
 fun formatStamp(iso: String?): String {
-    if (iso.isNullOrBlank()) return ""; val zone = ZoneId.systemDefault(); val today = LocalDate.now(zone); val key = "${L.lang}|${zone.id}|${today.toEpochDay()}|$iso"
+    if (iso.isNullOrBlank()) return ""; val clk = currentDayClock(); val zone = clk.zone; val today = clk.today; val key = "${L.lang}|${zone.id}|${clk.epochDay}|$iso"
     synchronized(stampTimeCache) { stampTimeCache[key]?.let { return it } }
     val inst = parseIsoInstant(iso) ?: return ""; val date = inst.atZone(zone).toLocalDate(); val t = formatHhMm(inst, zone)
     val out = when {

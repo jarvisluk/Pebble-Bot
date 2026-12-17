@@ -510,18 +510,21 @@ private fun formatCredits(c: QuotaCreditBalance, store: PebbleStore): String {
     return c.displayValue?.ifBlank { "—" } ?: "—"
 }
 
+private val quotaUpdatedTimeFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
+private val quotaResetTimeFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d HH:mm")
+
 private fun formatUpdatedTime(iso: String?): String {
     if (iso.isNullOrBlank()) return ""
     return runCatching {
-        val inst = Instant.parse(iso)
-        DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneId.systemDefault()).format(inst)
+        val inst = ai.pebble.android.data.parseIsoInstant(iso) ?: return ""
+        quotaUpdatedTimeFormatter.format(inst.atZone(ZoneId.systemDefault()))
     }.getOrDefault("")
 }
 
 private fun formatResetTime(iso: String?, store: PebbleStore): String {
     if (iso.isNullOrBlank()) return ""
     return runCatching {
-        val inst = Instant.parse(iso)
+        val inst = ai.pebble.android.data.parseIsoInstant(iso) ?: return ""
         val diff = Duration.between(Instant.now(), inst)
         val rel = if (!diff.isNegative && !diff.isZero) {
             val mins = diff.toMinutes()
@@ -541,7 +544,7 @@ private fun formatResetTime(iso: String?, store: PebbleStore): String {
         } else {
             ""
         }
-        val formatted = DateTimeFormatter.ofPattern("MMM d HH:mm").withZone(ZoneId.systemDefault()).format(inst)
+        val formatted = quotaResetTimeFormatter.format(inst.atZone(ZoneId.systemDefault()))
         if (rel.isNotEmpty()) "$rel · $formatted" else formatted
     }.getOrDefault("")
 }
