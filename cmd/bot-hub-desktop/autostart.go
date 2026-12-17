@@ -1,67 +1,39 @@
 package main
 
 import (
-	"encoding/json"
-	"os"
-	"path/filepath"
-	"strings"
+	"unsafe"
+
+	"github.com/jarvisluk/pebble-kit/wailskit"
 )
 
-const autostartPrefsFile = "autostart.json"
+type autostartPrefs = wailskit.AutostartPrefs
 
-type autostartPrefs struct {
-	StartWithoutWindow bool `json:"startWithoutWindow"`
+var wailsAutostartConfig = wailskit.Config{
+	AppName:           "Pebble",
+	LaunchAgentLabel:  "local.pebble.desktop",
+	DesktopFileName:   "pebble.desktop",
+	RegistryValueName: "Pebble",
 }
 
-func defaultAutostartPrefs() autostartPrefs {
-	return autostartPrefs{StartWithoutWindow: true}
-}
-
+func defaultAutostartPrefs() autostartPrefs { return wailskit.DefaultAutostartPrefs() }
 func loadAutostartPrefs(dataDir string) autostartPrefs {
-	prefs := defaultAutostartPrefs()
-	if strings.TrimSpace(dataDir) == "" {
-		return prefs
-	}
-	b, err := os.ReadFile(filepath.Join(dataDir, autostartPrefsFile))
-	if err != nil {
-		return prefs
-	}
-	_ = json.Unmarshal(b, &prefs)
-	return prefs
+	return wailskit.LoadAutostartPrefs(dataDir)
 }
-
 func saveAutostartPrefs(dataDir string, prefs autostartPrefs) error {
-	if strings.TrimSpace(dataDir) == "" {
-		return nil
-	}
-	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return err
-	}
-	b, err := json.MarshalIndent(prefs, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(dataDir, autostartPrefsFile), b, 0o600)
+	return wailskit.SaveAutostartPrefs(dataDir, prefs)
 }
-
 func parseDesktopLaunchArgs(args []string) (startHidden bool, cliArgs []string) {
-	for _, a := range args {
-		switch {
-		case strings.HasPrefix(a, "-psn"):
-			continue
-		case a == "--background" || a == "--hidden":
-			startHidden = true
-		default:
-			cliArgs = append(cliArgs, a)
-		}
-	}
-	return startHidden, cliArgs
+	return wailskit.ParseDesktopLaunchArgs(args)
 }
-
 func formatAutostartExecLine(exePath string, hidden bool) string {
-	quoted := `"` + strings.ReplaceAll(exePath, `"`, `\"`) + `"`
-	if hidden {
-		return quoted + " --background"
-	}
-	return quoted
+	return wailskit.FormatAutostartExecLine(exePath, hidden)
+}
+func isAutostartEnabled() bool {
+	return wailskit.IsAutostartEnabled(wailsAutostartConfig)
+}
+func setAutostartEnabled(enabled bool, hidden bool) error {
+	return wailskit.SetAutostartEnabled(wailsAutostartConfig, enabled, hidden)
+}
+func configureMacWindow(ptr unsafe.Pointer) {
+	wailskit.ConfigureMacWindow(ptr)
 }
