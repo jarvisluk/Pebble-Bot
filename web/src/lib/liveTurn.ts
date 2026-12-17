@@ -582,17 +582,15 @@ export function applyToolUseEvent(
   return { ...map, [botId]: nextState };
 }
 
-export function applyTurnChunkEvent(
-  map: LiveTurnMap,
-  botId: string,
+function applyTurnChunkState(
+  existing: LiveTurnState | undefined,
   p: TurnChunkPayload,
-  nowMs = Date.now()
-): LiveTurnMap {
+  nowMs: number
+): LiveTurnState | undefined {
   const turnId = str(p.turnId);
   const chunk = str(p.chunk);
   const hasInterim = Boolean(str(p.interimText) || num(p.segmentSeq, 0) > 0);
-  if (!turnId || (!chunk && !hasInterim)) return map;
-  const existing = map[botId];
+  if (!turnId || (!chunk && !hasInterim)) return existing;
   if (existing && (existing.turnId === turnId || existing.turnId === '')) {
     const text = chunk ? trimText(existing.text + chunk) : existing.text;
     const startedAt = existing.startedAt > 0 ? existing.startedAt : toEpochMs(p.startedAt, nowMs);
@@ -608,19 +606,16 @@ export function applyTurnChunkEvent(
       interim.interimOrder === existing.interimOrder &&
       interim.segments === existing.segments
     ) {
-      return map;
+      return existing;
     }
     return {
-      ...map,
-      [botId]: {
-        ...existing,
-        turnId,
-        sessionId: p.sessionId ?? existing.sessionId,
-        turn: p.turn ?? existing.turn,
-        startedAt,
-        text,
-        ...interim,
-      },
+      ...existing,
+      turnId,
+      sessionId: p.sessionId ?? existing.sessionId,
+      turn: p.turn ?? existing.turn,
+      startedAt,
+      text,
+      ...interim,
     };
   }
   const startedAt = toEpochMs(p.startedAt, nowMs);
@@ -644,7 +639,118 @@ export function applyTurnChunkEvent(
     plan: undefined,
   };
   if (interimOrder !== undefined) nextState.interimOrder = interimOrder;
+  return nextState;
+}
+
+export function applyTurnChunkEvent(
+  map: LiveTurnMap,
+  botId: string,
+  p: TurnChunkPayload,
+  nowMs = Date.now()
+): LiveTurnMap {
+  const existing = map[botId];
+  const nextState = applyTurnChunkState(existing, p, nowMs);
+  if (nextState === existing || !nextState) return map;
   return { ...map, [botId]: nextState };
+}
+
+export function applyTurnChunkBatch(
+  map: LiveTurnMap,
+  botId: string,
+  items: TurnChunkPayload[],
+  nowMs = Date.now()
+): LiveTurnMap {
+  const len = items.length;
+  if (len === 0) return map;
+  if (len === 1) return applyTurnChunkEvent(map, botId, items[0], nowMs);
+  const existing: LiveTurnState | undefined = map[botId];
+  let state: LiveTurnState | undefined = existing;
+  let i = 0;
+  while (i < len) {
+    const first = items[i];
+    const turnId = str(first.turnId);
+    const firstChunk = str(first.chunk);
+    const firstInterim = str(first.interimText);
+    const firstSegSeq = num(first.segmentSeq, 0);
+    if (!turnId || (!firstChunk && !firstInterim && firstSegSeq <= 0)) {
+      i += 1;
+      continue;
+    }
+    const firstHasSegments = Boolean(first.segments && first.segments.length > 0);
+    const sameExistingTurn = Boolean(state && (state.turnId === turnId || state.turnId === ''));
+    const canCoalescePlain = Boolean(sameExistingTurn && (firstSegSeq > 0 || (state && state.segmentSeq > 0)));
+    if (firstHasSegments || (!firstInterim && !canCoalescePlain)) {
+      state = applyTurnChunkState(state, first, nowMs);
+      i += 1;
+      continue;
+    }
+    const firstKind = normalizeInterimKind(first.interimKind);
+    const firstOrder = posNum(first.interimOrder);
+    let mergedChunk = firstChunk;
+    let mergedInterim = firstInterim;
+    let sessionId = first.sessionId;
+    let turn = first.turn;
+    const startedAt = first.startedAt;
+    let j = i + 1;
+    while (j < len) {
+      const next = items[j];
+      const nextTurnId = str(next.turnId);
+      const nextChunk = str(next.chunk);
+      const nextInterim = str(next.interimText);
+      const nextSegSeq = num(next.segmentSeq, 0);
+      if (!nextTurnId || (!nextChunk && !nextInterim && nextSegSeq <= 0)) {
+        j += 1;
+        continue;
+      }
+      if (
+        nextTurnId !== turnId ||
+        (next.segments && next.segments.length > 0) ||
+        nextSegSeq !== firstSegSeq ||
+        normalizeInterimKind(next.interimKind) !== firstKind ||
+        posNum(next.interimOrder) !== firstOrder
+      ) {
+        break;
+      }
+      if (!mergedInterim && !nextInterim) {
+        if (nextChunk) mergedChunk += nextChunk;
+        if (next.sessionId !== undefined) sessionId = next.sessionId;
+        if (next.turn !== undefined) turn = next.turn;
+        j += 1;
+        continue;
+      }
+      if (mergedInterim && nextInterim && (nextInterim.length >= mergedInterim.length || firstKind === 'thought')) {
+        if (nextChunk) mergedChunk += nextChunk;
+        mergedInterim = nextInterim;
+        if (next.sessionId !== undefined) sessionId = next.sessionId;
+        if (next.turn !== undefined) turn = next.turn;
+        j += 1;
+        continue;
+      }
+      break;
+    }
+    if (j === i + 1) {
+      state = applyTurnChunkState(state, first, nowMs);
+    } else {
+      state = applyTurnChunkState(
+        state,
+        {
+          turnId,
+          sessionId,
+          turn,
+          chunk: mergedChunk,
+          startedAt,
+          segmentSeq: first.segmentSeq,
+          interimKind: first.interimKind,
+          interimText: mergedInterim || undefined,
+          interimOrder: first.interimOrder,
+        },
+        nowMs
+      );
+    }
+    i = j;
+  }
+  if (state === existing || !state) return map;
+  return { ...map, [botId]: state };
 }
 
 export function applyTurnPlanEvent(

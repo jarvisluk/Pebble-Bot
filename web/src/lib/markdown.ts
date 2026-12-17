@@ -1,4 +1,4 @@
-import { classifyMarkdownHref } from './workspaceLinks.ts'; const ESC_HTML_RE = /[&<>"']/g; const ESC_MAP: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }; export function escHtml(s: unknown): string { const str = String(s ?? ''); return str.replace(ESC_HTML_RE, (c) => ESC_MAP[c]); } const WORD_CHAR_RE = /[\p{L}\p{N}_]/u; const SPACE_CHAR_RE = /\s/; const DIGIT_RE = /\d/; const NUMERIC_MATH_RE = /^\d+(?:[.,]\d+)?$/; const ESCAPABLE_PUNCT_RE = /[\\`*_{}[\]()#+\-.!|>~$]/; const URL_PREV_RE = /[\s([:：，。、；！？（「『【《]/; // i18n:allow-cjk
+import { classifyMarkdownHref } from './workspaceLinks.ts'; const ESC_HTML_RE = /[&<>"']/g; const ESC_HTML_TEST_RE = /[&<>"']/; const ESC_MAP: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }; export function escHtml(s: unknown): string { const str = String(s ?? ''); if (!ESC_HTML_TEST_RE.test(str)) return str; return str.replace(ESC_HTML_RE, (c) => ESC_MAP[c]); } const WORD_CHAR_RE = /[\p{L}\p{N}_]/u; const SPACE_CHAR_RE = /\s/; const DIGIT_RE = /\d/; const NUMERIC_MATH_RE = /^\d+(?:[.,]\d+)?$/; const ESCAPABLE_PUNCT_RE = /[\\`*_{}[\]()#+\-.!|>~$]/; const INLINE_MD_SPECIAL_RE = /[\\`<![$*_~]|https?:\/\//; const URL_PREV_RE = /[\s([:：，。、；！？（「『【《]/; // i18n:allow-cjk
 const TRAILING_PUNCT_CHARS = '.,;:!?。，；：！？、）】」』》"\''; // i18n:allow-cjk
 function isAsciiLetterCode(code: number): boolean { return (code >= 65 && code <= 90) || (code >= 97 && code <= 122); } function isSafeUrl(url: string, allowMailto: boolean): boolean { const lower = url.trim().toLowerCase(); if (lower.startsWith('http://') || lower.startsWith('https://')) return true; if (allowMailto && lower.startsWith('mailto:')) return true; return false; } function isWordChar(ch: string | undefined): boolean { if (!ch) return false; return WORD_CHAR_RE.test(ch); }
 const LATEX_SYMBOLS: Record<string, string> = {
@@ -24,7 +24,7 @@ function findMatchingParen(src: string, openIdx: number): number { let depth = 0
 function renderAnchorHtml(href: string, innerHtml: string): string | null { const kind = classifyMarkdownHref(href, true); if (kind === 'external') { const safe = escHtml(href); return `<a href="${safe}" target="_blank" rel="noopener noreferrer">${innerHtml}</a>`; } if (kind === 'file') { const safe = escHtml(href); return `<a href="#" class="md-file-link" data-md-href="${safe}" title="${safe}">${innerHtml}</a>`; } return null; } function splitTrailingPunct(url: string): { url: string; trailing: string; } { let u = url; let trailing = ''; while (u.length > 0) { const last = u[u.length - 1]; if (TRAILING_PUNCT_CHARS.includes(last)) { trailing = last + trailing; u = u.slice(0, -1); } else if (last === ')') { const opens = (u.match(/\(/g) || []).length; const closes = (u.match(/\)/g) || []).length; if (closes > opens) { trailing = ')' + trailing; u = u.slice(0, -1); } else { break; } } else { break; } } return { url: u, trailing }; } const BR_TAG_Y_RE = /<br\s*\/?>/iy; const SAFE_INLINE_TAG_Y_RE = /<(sup|sub|u|s|del|b|strong|i|em|code|kbd|mark)>([\s\S]*?)<\/\1>/iy; const SAFE_ANCHOR_TAG_Y_RE = /<a\s+[^>]*href\s*=\s*(?:"([^">]+)"|'([^'>]+)')[^>]*>([\s\S]*?)<\/a>/iy; const AUTO_LINK_Y_RE = /<((?:https?:\/\/|mailto:|file:\/\/)[^>\s]+)>/iy; const FOOTNOTE_REF_Y_RE = /\[\^([^\]]+)\](?!:)/y; const BARE_URL_Y_RE = /https?:\/\/[^\s<]+/y; const RUNNABLE_SHELL_LANGS = new Set(['bash', 'sh', 'zsh', 'shell', 'console', 'fish', 'powershell', 'pwsh', 'cmd']);
 export function isRunnableShellLang(lang: string): boolean { const token = String(lang || '').trim().split(/\s+/)[0]?.toLowerCase() || ''; return RUNNABLE_SHELL_LANGS.has(token); } export interface MarkdownLabels { details?: string; image?: string; run?: string; }
 function inlineMd(src: string, depth = 0, imageLabel = 'Image'): string {
-  if (!src) return ''; if (depth > 8) return escHtml(src); let out = ''; let plainStart = 0; let i = 0; const n = src.length;
+  if (!src) return ''; if (depth > 8 || !INLINE_MD_SPECIAL_RE.test(src)) return escHtml(src); let out = ''; let plainStart = 0; let i = 0; const n = src.length;
   while (i < n) {
     const ch = src[i]; if (ch === '\\' && i + 1 < n && ESCAPABLE_PUNCT_RE.test(src[i + 1])) { if (i > plainStart) out += escHtml(src.slice(plainStart, i)); out += escHtml(src[i + 1]); i += 2; plainStart = i; continue; } if (ch === '`') { let ticks = 0; while (i + ticks < n && src[i + ticks] === '`') ticks++; const marker = ticks === 1 ? '`' : '`'.repeat(ticks); const end = src.indexOf(marker, i + ticks); if (end !== -1) { if (i > plainStart) out += escHtml(src.slice(plainStart, i)); let content = src.slice(i + ticks, end); if (ticks >= 2 && content.startsWith(' ') && content.endsWith(' ') && content.trim().length > 0) { content = content.slice(1, -1); } out += `<code>${escHtml(content)}</code>`; i = end + ticks; plainStart = i; continue; } }
     if (ch === '<' && i + 2 < n && isAsciiLetterCode(src.charCodeAt(i + 1))) {
@@ -43,32 +43,144 @@ function inlineMd(src: string, depth = 0, imageLabel = 'Image'): string {
   if (plainStart === 0) return escHtml(src); if (plainStart < n) out += escHtml(src.slice(plainStart)); return out;
 }
 function splitTableCells(line: string): string[] { let s = line.trim(); if (s.startsWith('|')) s = s.slice(1); if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1); const cells: string[] = []; let cur = ''; for (let i = 0; i < s.length; i++) { if (s[i] === '\\' && i + 1 < s.length && s[i + 1] === '|') { cur += '|'; i++; continue; } if (s[i] === '|') { cells.push(cur.trim()); cur = ''; } else { cur += s[i]; } } cells.push(cur.trim()); return cells; } function parseTableAlignments(line: string): Array<'left' | 'center' | 'right'> | null { const trimmed = line.trim(); if (!trimmed.includes('|')) return null; const cells = splitTableCells(trimmed); if (cells.length === 0) return null; const aligns: Array<'left' | 'center' | 'right'> = []; for (const c of cells) { if (!/^:?-{3,}:?$/.test(c)) return null; if (c.startsWith(':') && c.endsWith(':')) aligns.push('center'); else if (c.endsWith(':')) aligns.push('right'); else aligns.push('left'); } return aligns; }
-function calcIndentLevel(leading: string): number { let spaces = 0; for (const ch of leading) { spaces += ch === '\t' ? 2 : 1; } return Math.min(4, Math.floor(spaces / 2)); } interface ListItem { ordered: boolean; marker: string; task: boolean; checked: boolean; indent: number; text: string; } function parseListLine(line: string): ListItem | null { const m = line.match(/^([ \t]*)(?:([-*+])|(\d+)[.)])\s+(.*)$/); if (!m) return null; const indent = calcIndentLevel(m[1] || ''); const ordered = Boolean(m[3]); const marker = ordered ? `${m[3]}.` : '•'; let text = m[4] || ''; let task = false; let checked = false; const tm = text.match(/^\[([xX ])\]\s+(.*)$/); if (tm) { task = true; checked = tm[1].toLowerCase() === 'x'; text = tm[2]; } return { ordered, marker, task, checked, indent, text }; } function isClosingFence(trimmed: string, fenceChar: string, fenceLen: number): boolean { if (trimmed.length < fenceLen) return false; for (let k = 0; k < trimmed.length; k++) { if (trimmed[k] !== fenceChar) return false; } return true; }
+const BLOCK_FENCE_RE = /^(`{3,}|~{3,})(.*)$/; const BLOCK_DETAILS_OPEN_RE = /^<details(\s+open)?\s*>(.*)$/i; const BLOCK_DETAILS_CLOSE_RE = /<\/details>/i; const BLOCK_HEADING_RE = /^(#{1,6})\s+(.*)$/; const BLOCK_HR_RE = /^(?:-\s*){3,}$|^(?:\*\s*){3,}$|^(?:_\s*){3,}$/; const BLOCK_FN_DEF_RE = /^\[\^([^\]]+)\]:\s*(.*)$/; const LIST_LINE_RE = /^([ \t]*)(?:([-*+])|(\d+)[.)])\s+(.*)$/; const TASK_LINE_RE = /^\[([xX ])\]\s+(.*)$/;
+function calcIndentLevel(leading: string): number { let spaces = 0; for (const ch of leading) { spaces += ch === '\t' ? 2 : 1; } return Math.min(4, Math.floor(spaces / 2)); } interface ListItem { ordered: boolean; marker: string; task: boolean; checked: boolean; indent: number; text: string; } function parseListLine(line: string): ListItem | null { const m = LIST_LINE_RE.exec(line); if (!m) return null; const indent = calcIndentLevel(m[1] || ''); const ordered = Boolean(m[3]); const marker = ordered ? `${m[3]}.` : '•'; let text = m[4] || ''; let task = false; let checked = false; const tm = text.charCodeAt(0) === 91 ? TASK_LINE_RE.exec(text) : null; if (tm) { task = true; checked = tm[1].toLowerCase() === 'x'; text = tm[2]; } return { ordered, marker, task, checked, indent, text }; } function isClosingFence(trimmed: string, fenceChar: string, fenceLen: number): boolean { if (trimmed.length < fenceLen) return false; for (let k = 0; k < trimmed.length; k++) { if (trimmed[k] !== fenceChar) return false; } return true; }
 function renderBlocks(lines: string[], copyLabel: string, labels: Required<MarkdownLabels>): string[] {
   const { details: detailsLabel, image: imageLabel, run: runLabel } = labels; const out: string[] = []; let para: string[] = []; let list: ListItem[] = []; const flushPara = () => { if (para.length) { out.push(`<p>${para.map((ln) => inlineMd(ln, 0, imageLabel)).join('<br>')}</p>`); para = []; } }; const flushList = () => { if (!list.length) return; const rows = list .map((item) => { const cls = ['md-li', item.indent > 0 ? `md-indent-${item.indent}` : '', item.task ? 'md-task' : '', item.task && item.checked ? 'is-checked' : ''] .filter(Boolean) .join(' '); const markerHtml = item.task ? `<span class="md-check${item.checked ? ' is-checked' : ''}" aria-hidden="true">${item.checked ? '✓' : ''}</span>` : `<span class="md-li-mark">${escHtml(item.marker)}</span>`; return `<div class="${cls}">${markerHtml}<div class="md-li-body">${inlineMd(item.text, 0, imageLabel)}</div></div>`; }) .join(''); out.push(`<div class="md-list">${rows}</div>`); list = []; }; let i = 0;
   while (i < lines.length) {
-    const line = lines[i]; const trimmed = line.trim(); const fenceMatch = trimmed.match(/^(`{3,}|~{3,})(.*)$/); if (fenceMatch) { flushPara(); flushList(); const fenceChar = fenceMatch[1][0]; const fenceLen = fenceMatch[1].length; const lang = fenceMatch[2].trim(); const codeLines: string[] = []; i++; while (i < lines.length) { const closeTrim = lines[i].trim(); if (isClosingFence(closeTrim, fenceChar, fenceLen)) { i++; break; } codeLines.push(lines[i]); i++; } const showRun = Boolean(runLabel) && isRunnableShellLang(lang); const actionsHtml = showRun ? `<div class="code-actions"><button type="button" class="code-run" data-run>${escHtml(runLabel)}</button><button type="button" data-copy>${escHtml(copyLabel)}</button></div>` : `<button type="button" data-copy>${escHtml(copyLabel)}</button>`; out.push(`<div class="code"><div class="code-h"><span>${escHtml(lang || 'code')}</span>${actionsHtml}</div><pre><code>${escHtml(codeLines.join('\n'))}</code></pre></div>`); continue; }
-    if (trimmed.startsWith('$$')) { flushPara(); flushList(); if (trimmed.length > 4 && trimmed.endsWith('$$')) { out.push(`<div class="md-math">${renderMathHtml(trimmed.slice(2, -2).trim(), true)}</div>`); i++; continue; } const mathLines: string[] = []; const firstRest = trimmed.slice(2).trim(); if (firstRest) mathLines.push(firstRest); i++; while (i < lines.length) { const curTrim = lines[i].trim(); if (curTrim.endsWith('$$')) { const tail = curTrim.slice(0, -2).trim(); if (tail) mathLines.push(tail); i++; break; } mathLines.push(lines[i]); i++; } out.push(`<div class="md-math">${renderMathHtml(mathLines.join('\n').trim(), true)}</div>`); continue; } const detailsOpenMatch = trimmed.match(/^<details(\s+open)?\s*>(.*)$/i);
-    if (detailsOpenMatch) {
-      const hasEndOnSameOrLater = (() => { for (let k = i; k < lines.length; k++) { if (/<\/details>/i.test(lines[k])) return k; } return -1; })(); if (hasEndOnSameOrLater !== -1) { flushPara(); flushList(); const isOpen = Boolean(detailsOpenMatch[1]); const collected: string[] = []; if (detailsOpenMatch[2]) collected.push(detailsOpenMatch[2]); for (let k = i + 1; k <= hasEndOnSameOrLater; k++) { collected.push(lines[k]); } const rawBlock = collected.join('\n').replace(/<\/details>\s*$/i, '').trim(); let summaryText = detailsLabel; let bodyText = rawBlock; const sumMatch = rawBlock.match(/<summary>([\s\S]*?)<\/summary>/i); if (sumMatch) { summaryText = sumMatch[1].trim() || detailsLabel; bodyText = rawBlock.replace(sumMatch[0], '').trim(); } const bodyHtml = bodyText ? renderBlocks(bodyText.split('\n'), copyLabel, labels).join('') : ''; out.push(`<details class="md-details"${isOpen ? ' open' : ''}><summary>${inlineMd(summaryText, 0, imageLabel)}</summary>${bodyHtml ? `<div class="md-details-body">${bodyHtml}</div>` : ''}</details>`); i = hasEndOnSameOrLater + 1; continue; }
+    const line = lines[i]; const trimmed = line.trim();
+    if (!trimmed) { flushPara(); flushList(); i++; continue; }
+    const c0 = trimmed.charCodeAt(0);
+    if (c0 === 96 || c0 === 126) { const fenceMatch = BLOCK_FENCE_RE.exec(trimmed); if (fenceMatch) { flushPara(); flushList(); const fenceChar = fenceMatch[1][0]; const fenceLen = fenceMatch[1].length; const lang = fenceMatch[2].trim(); const codeLines: string[] = []; i++; while (i < lines.length) { const closeTrim = lines[i].trim(); if (isClosingFence(closeTrim, fenceChar, fenceLen)) { i++; break; } codeLines.push(lines[i]); i++; } const showRun = Boolean(runLabel) && isRunnableShellLang(lang); const actionsHtml = showRun ? `<div class="code-actions"><button type="button" class="code-run" data-run>${escHtml(runLabel)}</button><button type="button" data-copy>${escHtml(copyLabel)}</button></div>` : `<button type="button" data-copy>${escHtml(copyLabel)}</button>`; out.push(`<div class="code"><div class="code-h"><span>${escHtml(lang || 'code')}</span>${actionsHtml}</div><pre><code>${escHtml(codeLines.join('\n'))}</code></pre></div>`); continue; } }
+    if (c0 === 36 && trimmed.charCodeAt(1) === 36) { flushPara(); flushList(); if (trimmed.length > 4 && trimmed.endsWith('$$')) { out.push(`<div class="md-math">${renderMathHtml(trimmed.slice(2, -2).trim(), true)}</div>`); i++; continue; } const mathLines: string[] = []; const firstRest = trimmed.slice(2).trim(); if (firstRest) mathLines.push(firstRest); i++; while (i < lines.length) { const curTrim = lines[i].trim(); if (curTrim.endsWith('$$')) { const tail = curTrim.slice(0, -2).trim(); if (tail) mathLines.push(tail); i++; break; } mathLines.push(lines[i]); i++; } out.push(`<div class="md-math">${renderMathHtml(mathLines.join('\n').trim(), true)}</div>`); continue; }
+    if (c0 === 60) {
+      const detailsOpenMatch = BLOCK_DETAILS_OPEN_RE.exec(trimmed);
+      if (detailsOpenMatch) {
+        const hasEndOnSameOrLater = (() => { for (let k = i; k < lines.length; k++) { if (BLOCK_DETAILS_CLOSE_RE.test(lines[k])) return k; } return -1; })(); if (hasEndOnSameOrLater !== -1) { flushPara(); flushList(); const isOpen = Boolean(detailsOpenMatch[1]); const collected: string[] = []; if (detailsOpenMatch[2]) collected.push(detailsOpenMatch[2]); for (let k = i + 1; k <= hasEndOnSameOrLater; k++) { collected.push(lines[k]); } const rawBlock = collected.join('\n').replace(/<\/details>\s*$/i, '').trim(); let summaryText = detailsLabel; let bodyText = rawBlock; const sumMatch = rawBlock.match(/<summary>([\s\S]*?)<\/summary>/i); if (sumMatch) { summaryText = sumMatch[1].trim() || detailsLabel; bodyText = rawBlock.replace(sumMatch[0], '').trim(); } const bodyHtml = bodyText ? renderBlocks(bodyText.split('\n'), copyLabel, labels).join('') : ''; out.push(`<details class="md-details"${isOpen ? ' open' : ''}><summary>${inlineMd(summaryText, 0, imageLabel)}</summary>${bodyHtml ? `<div class="md-details-body">${bodyHtml}</div>` : ''}</details>`); i = hasEndOnSameOrLater + 1; continue; }
+      }
     }
-    if (!trimmed) { flushPara(); flushList(); i++; continue; } const hMatch = trimmed.match(/^(#{1,6})\s+(.*)$/); if (hMatch) { flushPara(); flushList(); const level = hMatch[1].length; out.push(`<h${level}>${inlineMd(hMatch[2], 0, imageLabel)}</h${level}>`); i++; continue; } if (/^(?:-\s*){3,}$|^(?:\*\s*){3,}$|^(?:_\s*){3,}$/.test(trimmed)) { flushPara(); flushList(); out.push('<hr>'); i++; continue; }
+    if (c0 === 35) { const hMatch = BLOCK_HEADING_RE.exec(trimmed); if (hMatch) { flushPara(); flushList(); const level = hMatch[1].length; out.push(`<h${level}>${inlineMd(hMatch[2], 0, imageLabel)}</h${level}>`); i++; continue; } }
+    if ((c0 === 45 || c0 === 42 || c0 === 95) && BLOCK_HR_RE.test(trimmed)) { flushPara(); flushList(); out.push('<hr>'); i++; continue; }
     if (trimmed.includes('|') && i + 1 < lines.length) {
       const aligns = parseTableAlignments(lines[i + 1]); if (aligns) { const headers = splitTableCells(line); if (headers.length > 0) { flushPara(); flushList(); const colCount = Math.max(headers.length, aligns.length); const ths = Array.from({ length: colCount }, (_, idx) => { const align = aligns[idx] || 'left'; return `<th style="text-align:${align}">${inlineMd(headers[idx] || '', 0, imageLabel)}</th>`; }).join(''); const bodyRows: string[] = []; i += 2; while (i < lines.length) { const rowTrim = lines[i].trim(); if (!rowTrim || !rowTrim.includes('|')) break; if (parseTableAlignments(lines[i])) break; const cells = splitTableCells(lines[i]); const tds = Array.from({ length: colCount }, (_, idx) => { const align = aligns[idx] || 'left'; return `<td style="text-align:${align}">${inlineMd(cells[idx] || '', 0, imageLabel)}</td>`; }).join(''); bodyRows.push(`<tr>${tds}</tr>`); i++; } out.push(`<div class="md-table-wrap"><table><thead><tr>${ths}</tr></thead>${bodyRows.length ? `<tbody>${bodyRows.join('')}</tbody>` : ''}</table></div>`); continue; } }
     }
-    if (trimmed.startsWith('>')) { flushPara(); flushList(); const quoteLines: string[] = []; while (i < lines.length && lines[i].trim().startsWith('>')) { quoteLines.push(lines[i].trim().replace(/^>\s?/, '')); i++; } out.push(`<blockquote>${renderBlocks(quoteLines, copyLabel, labels).join('')}</blockquote>`); continue; } const listItem = parseListLine(line); if (listItem) { flushPara(); list.push(listItem); i++; continue; } const fnDefMatch = trimmed.match(/^\[\^([^\]]+)\]:\s*(.*)$/); if (fnDefMatch) { flushPara(); flushList(); out.push(`<div class="md-footnote"><span class="md-fn-id">${escHtml(fnDefMatch[1])}</span><div class="md-fn-body">${inlineMd(fnDefMatch[2], 0, imageLabel)}</div></div>`); i++; continue; } flushList(); para.push(line); i++;
+    if (c0 === 62) { flushPara(); flushList(); const quoteLines: string[] = []; while (i < lines.length && lines[i].trim().startsWith('>')) { quoteLines.push(lines[i].trim().replace(/^>\s?/, '')); i++; } out.push(`<blockquote>${renderBlocks(quoteLines, copyLabel, labels).join('')}</blockquote>`); continue; }
+    if (c0 === 45 || c0 === 42 || c0 === 43 || (c0 >= 48 && c0 <= 57)) { const listItem = parseListLine(line); if (listItem) { flushPara(); list.push(listItem); i++; continue; } }
+    if (c0 === 91 && trimmed.charCodeAt(1) === 94) { const fnDefMatch = BLOCK_FN_DEF_RE.exec(trimmed); if (fnDefMatch) { flushPara(); flushList(); out.push(`<div class="md-footnote"><span class="md-fn-id">${escHtml(fnDefMatch[1])}</span><div class="md-fn-body">${inlineMd(fnDefMatch[2], 0, imageLabel)}</div></div>`); i++; continue; } }
+    flushList(); para.push(line); i++;
   }
   flushPara(); flushList(); return out;
 }
-const MD_CACHE_MAX = 512; const mdCache = new Map<string, string>(); const STREAM_MD_CACHE_MAX = 16; const STREAM_FENCE_OPEN_RE = /^(`{3,}|~{3,})/; const STREAM_DETAILS_OPEN_RE = /^<details(\s+open)?\s*>/i; const STREAM_DETAILS_CLOSE_RE = /<\/details>/i; interface StreamMdEntry { labelsKey: string; stablePrefix: string; stableHtml: string; lastCharCode: number; } const streamMdCache: StreamMdEntry[] = [];
-function findSafeMarkdownSplitOffset(normalized: string, startOffset: number): number {
-  const n = normalized.length; let pos = startOffset; let safeSplit = startOffset; let fenceChar = ''; let fenceLen = 0; let inMath = false; let inDetails = false; while (pos < n) { const nl = normalized.indexOf('\n', pos); if (nl === -1) break; const trimmed = normalized.slice(pos, nl).trim(); const nextPos = nl + 1; if (fenceLen > 0) { if (isClosingFence(trimmed, fenceChar, fenceLen)) { fenceChar = ''; fenceLen = 0; } } else if (inMath) { if (trimmed.endsWith('$$')) { inMath = false; } } else if (inDetails) { if (STREAM_DETAILS_CLOSE_RE.test(trimmed)) { inDetails = false; } } else if (trimmed === '') { safeSplit = nextPos; } else { const ch = trimmed[0]; if (ch === '`' || ch === '~') { const fm = STREAM_FENCE_OPEN_RE.exec(trimmed); if (fm) { fenceChar = fm[1][0]; fenceLen = fm[1].length; } } else if (ch === '$' && trimmed.startsWith('$$')) { if (!(trimmed.length > 4 && trimmed.endsWith('$$'))) { inMath = true; } } else if (ch === '<' && STREAM_DETAILS_OPEN_RE.test(trimmed)) { if (!STREAM_DETAILS_CLOSE_RE.test(trimmed)) { inDetails = true; } } } pos = nextPos; } return safeSplit;
+const MD_CACHE_MAX = 512; const mdCache = new Map<string, string>(); const STREAM_MD_CACHE_MAX = 16; const STREAM_FENCE_OPEN_RE = /^(`{3,}|~{3,})/; const STREAM_DETAILS_OPEN_RE = /^<details(\s+open)?\s*>/i; const STREAM_DETAILS_CLOSE_RE = /<\/details>/i;
+interface StreamScanState { safeSplit: number; scanOffset: number; fenceChar: string; fenceLen: number; inMath: boolean; inDetails: boolean; }
+interface StreamMdEntry { labelsKey: string; stablePrefix: string; stableHtml: string; lastCharCode: number; lastFullText: string; lastFullHtml: string; scanOffset: number; fenceChar: string; fenceLen: number; inMath: boolean; inDetails: boolean; }
+const streamMdCache: StreamMdEntry[] = [];
+function scanSafeMarkdownSplit(normalized: string, startPos: number, initialSafeSplit: number, initFenceChar: string, initFenceLen: number, initInMath: boolean, initInDetails: boolean): StreamScanState {
+  const n = normalized.length; let pos = startPos; let safeSplit = initialSafeSplit; let fenceChar = initFenceChar; let fenceLen = initFenceLen; let inMath = initInMath; let inDetails = initInDetails;
+  while (pos < n) {
+    const nl = normalized.indexOf('\n', pos);
+    if (nl === -1) break;
+    const trimmed = normalized.slice(pos, nl).trim();
+    const nextPos = nl + 1;
+    if (fenceLen > 0) {
+      if (isClosingFence(trimmed, fenceChar, fenceLen)) { fenceChar = ''; fenceLen = 0; }
+    } else if (inMath) {
+      if (trimmed.endsWith('$$')) { inMath = false; }
+    } else if (inDetails) {
+      if (STREAM_DETAILS_CLOSE_RE.test(trimmed)) { inDetails = false; }
+    } else if (trimmed === '') {
+      safeSplit = nextPos;
+    } else {
+      const ch = trimmed[0];
+      if (ch === '`' || ch === '~') {
+        const fm = STREAM_FENCE_OPEN_RE.exec(trimmed);
+        if (fm) { fenceChar = fm[1][0]; fenceLen = fm[1].length; }
+      } else if (ch === '$' && trimmed.startsWith('$$')) {
+        if (!(trimmed.length > 4 && trimmed.endsWith('$$'))) { inMath = true; }
+      } else if (ch === '<' && STREAM_DETAILS_OPEN_RE.test(trimmed)) {
+        if (!STREAM_DETAILS_CLOSE_RE.test(trimmed)) { inDetails = true; }
+      }
+    }
+    pos = nextPos;
+  }
+  return { safeSplit, scanOffset: pos, fenceChar, fenceLen, inMath, inDetails };
 }
 function renderStreamingMarkdownHtml(
   normalized: string, labelsKey: string, copyLabel: string, resolved: Required<MarkdownLabels>
 ): string {
-  let matchedIdx = -1; let matchedLen = -1; for (let i = 0; i < streamMdCache.length; i++) { const entry = streamMdCache[i]; const pLen = entry.stablePrefix.length; if (pLen > matchedLen && entry.labelsKey === labelsKey && normalized.length >= pLen && normalized.charCodeAt(pLen - 1) === entry.lastCharCode && normalized.startsWith(entry.stablePrefix)) { matchedIdx = i; matchedLen = pLen; } } const baseOffset = matchedIdx !== -1 ? matchedLen : 0; const baseHtml = matchedIdx !== -1 ? streamMdCache[matchedIdx].stableHtml : ''; const nextSplit = findSafeMarkdownSplitOffset(normalized, baseOffset); let stableHtml = baseHtml;
-  if (nextSplit > baseOffset) { const delta = normalized.slice(baseOffset, nextSplit); stableHtml = baseHtml + renderBlocks(delta.split('\n'), copyLabel, resolved).join(''); const updated: StreamMdEntry = { labelsKey, stablePrefix: normalized.slice(0, nextSplit), stableHtml, lastCharCode: normalized.charCodeAt(nextSplit - 1) }; if (matchedIdx !== -1) { streamMdCache.splice(matchedIdx, 1); } else if (streamMdCache.length >= STREAM_MD_CACHE_MAX) { streamMdCache.pop(); } streamMdCache.unshift(updated); } else if (matchedIdx > 0) { const [hit] = streamMdCache.splice(matchedIdx, 1); streamMdCache.unshift(hit); } const tail = nextSplit > 0 ? normalized.slice(nextSplit) : normalized; const tailHtml = tail ? renderBlocks(tail.split('\n'), copyLabel, resolved).join('') : ''; return `<div class="md">${stableHtml}${tailHtml}</div>`;
+  // 1. O(1) exact-hit fast path for unchanged re-renders during streaming
+  for (let i = 0; i < streamMdCache.length; i++) {
+    const entry = streamMdCache[i];
+    if (entry.labelsKey === labelsKey && entry.lastFullText.length === normalized.length && entry.lastFullText === normalized) {
+      if (i > 0) { streamMdCache.splice(i, 1); streamMdCache.unshift(entry); }
+      return entry.lastFullHtml;
+    }
+  }
+  // 2. O(delta) continuation from lastFullText (resumes scanner checkpoint even with no blank lines yet)
+  let contIdx = -1; let contLen = -1;
+  for (let i = 0; i < streamMdCache.length; i++) {
+    const entry = streamMdCache[i];
+    const fLen = entry.lastFullText.length;
+    if (fLen > contLen && fLen > 0 && entry.labelsKey === labelsKey && normalized.length > fLen && normalized.charCodeAt(fLen - 1) === entry.lastFullText.charCodeAt(fLen - 1) && normalized.startsWith(entry.lastFullText)) {
+      contIdx = i; contLen = fLen;
+    }
+  }
+  let matchedIdx = contIdx;
+  let baseOffset = 0;
+  let baseHtml = '';
+  let scan: StreamScanState;
+  if (contIdx !== -1) {
+    const entry = streamMdCache[contIdx];
+    baseOffset = entry.stablePrefix.length;
+    baseHtml = entry.stableHtml;
+    scan = scanSafeMarkdownSplit(normalized, entry.scanOffset, baseOffset, entry.fenceChar, entry.fenceLen, entry.inMath, entry.inDetails);
+  } else {
+    // 3. Fallback: longest matching stablePrefix
+    let matchedLen = 0;
+    for (let i = 0; i < streamMdCache.length; i++) {
+      const entry = streamMdCache[i];
+      const pLen = entry.stablePrefix.length;
+      if (pLen > matchedLen && entry.labelsKey === labelsKey && normalized.length >= pLen && normalized.charCodeAt(pLen - 1) === entry.lastCharCode && normalized.startsWith(entry.stablePrefix)) {
+        matchedIdx = i; matchedLen = pLen;
+      }
+    }
+    baseOffset = matchedIdx !== -1 ? matchedLen : 0;
+    baseHtml = matchedIdx !== -1 ? streamMdCache[matchedIdx].stableHtml : '';
+    scan = scanSafeMarkdownSplit(normalized, baseOffset, baseOffset, '', 0, false, false);
+  }
+  const nextSplit = scan.safeSplit;
+  let stableHtml = baseHtml;
+  let stablePrefix = matchedIdx !== -1 ? streamMdCache[matchedIdx].stablePrefix : '';
+  let lastCharCode = matchedIdx !== -1 ? streamMdCache[matchedIdx].lastCharCode : -1;
+  if (nextSplit > baseOffset) {
+    const delta = normalized.slice(baseOffset, nextSplit);
+    stableHtml = baseHtml + renderBlocks(delta.split('\n'), copyLabel, resolved).join('');
+    stablePrefix = normalized.slice(0, nextSplit);
+    lastCharCode = normalized.charCodeAt(nextSplit - 1);
+  }
+  const tail = nextSplit > 0 ? normalized.slice(nextSplit) : normalized;
+  const tailHtml = tail ? renderBlocks(tail.split('\n'), copyLabel, resolved).join('') : '';
+  const fullHtml = `<div class="md">${stableHtml}${tailHtml}</div>`;
+  const updated: StreamMdEntry = {
+    labelsKey,
+    stablePrefix,
+    stableHtml,
+    lastCharCode,
+    lastFullText: normalized,
+    lastFullHtml: fullHtml,
+    scanOffset: scan.scanOffset,
+    fenceChar: scan.fenceChar,
+    fenceLen: scan.fenceLen,
+    inMath: scan.inMath,
+    inDetails: scan.inDetails,
+  };
+  if (matchedIdx !== -1) {
+    streamMdCache.splice(matchedIdx, 1);
+  } else if (streamMdCache.length >= STREAM_MD_CACHE_MAX) {
+    streamMdCache.pop();
+  }
+  streamMdCache.unshift(updated);
+  return fullHtml;
 }
 export function renderMarkdownHtml(
   text: string, copyLabel: string, labels?: MarkdownLabels, opts?: { uncached?: boolean; }

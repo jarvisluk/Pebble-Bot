@@ -39,7 +39,7 @@ let lastFrameCodec: DesktopActiveCodec = 'h264';
 let lastCodecConfig: { header: DesktopV2Header; cfg: DesktopV2CodecConfig } | null = null;
 let pendingFrames: Array<{ header: DesktopV2Header; payload: Uint8Array }> = [];
 let jpegBusy = false;
-let pendingJpeg: { buf: ArrayBuffer; header: DesktopV2Header } | null = null;
+let pendingJpeg: { buf: Uint8Array<ArrayBuffer>; header: DesktopV2Header } | null = null;
 let lastMetricsKey = '';
 
 // V1 state
@@ -418,7 +418,7 @@ function handleV2Packet(sessionId: number, buf: ArrayBuffer): void {
       activeEpoch = header.streamEpoch;
     }
     lastFrameCodec = 'jpeg';
-    pendingJpeg = { buf: buf.slice(DESKTOP_V2_HEADER_SIZE), header };
+    pendingJpeg = { buf: new Uint8Array(buf, DESKTOP_V2_HEADER_SIZE), header };
     pumpStillJpeg(sessionId);
   }
 }
@@ -502,7 +502,7 @@ function handleV1Packet(sessionId: number, buf: ArrayBuffer): void {
   if (bytes.length < 2) return;
   const kind = bytes[0];
   if (kind === 0x11) {
-    const blob = new Blob([buf.slice(1)], { type: 'image/jpeg' });
+    const blob = new Blob([new Uint8Array(buf, 1)], { type: 'image/jpeg' });
     createImageBitmap(blob)
       .then((bmp) => {
         if (sessionId !== activeSessionId) {

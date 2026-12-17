@@ -417,6 +417,33 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     }
   }, []);
 
+  const itemRefCallbacksRef = useRef<Map<string, { idx: number; cb: (el: HTMLDivElement | null) => void }>>(new Map());
+  const getItemRefCallback = useCallback((key: string, idx: number) => {
+    const existing = itemRefCallbacksRef.current.get(key);
+    if (existing) {
+      existing.idx = idx;
+      const curEl = observedElsRef.current.get(key);
+      if (curEl) {
+        const meta = elMetaRef.current.get(curEl);
+        if (meta && meta.idx !== idx) {
+          meta.idx = idx;
+        }
+      }
+      return existing.cb;
+    }
+    const created = {
+      idx,
+      cb: (el: HTMLDivElement | null) => {
+        bindItemRef(key, created.idx, el);
+        if (!el) {
+          itemRefCallbacksRef.current.delete(key);
+        }
+      },
+    };
+    itemRefCallbacksRef.current.set(key, created);
+    return created.cb;
+  }, [bindItemRef]);
+
   const handleListScroll = useCallback(() => {
     onScroll?.();
     if (scrollSyncRafRef.current) return;
@@ -511,10 +538,12 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     if (liveTurn && botId) {
       const sameLive = Boolean(prev && prev.botId === botId && prev.turnId === liveKey);
       let latestAssistantId: string | undefined;
-      for (let i = messages.length - 1; i >= 0; i -= 1) {
-        if (messages[i].role === 'assistant') {
-          latestAssistantId = messages[i].id;
-          break;
+      if (!sameLive) {
+        for (let i = messages.length - 1; i >= 0; i -= 1) {
+          if (messages[i].role === 'assistant') {
+            latestAssistantId = messages[i].id;
+            break;
+          }
         }
       }
       const hasVisibleOutput = Boolean(
@@ -640,12 +669,15 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     return null;
   }, [botBusy, timelineItems]);
 
+  const liveSessionId = liveTurn?.sessionId;
+  const liveTurnNum = liveTurn?.turn;
+  const liveStartedAt = liveTurn?.startedAt ?? 0;
   const liveInsertIdx = useMemo(() => {
-    if (hasInlineLive && liveTurn) {
-      return findLiveTurnInsertIndex(timelineItems, liveTurn.sessionId, liveTurn.turn, 0, liveTurn.startedAt ?? 0);
+    if (hasInlineLive) {
+      return findLiveTurnInsertIndex(timelineItems, liveSessionId, liveTurnNum, 0, liveStartedAt);
     }
     return timelineItems.length;
-  }, [hasInlineLive, liveTurn, timelineItems]);
+  }, [hasInlineLive, liveSessionId, liveTurnNum, liveStartedAt, timelineItems]);
 
   const mappedLiveInsertIdx = useMemo(() => {
     for (let i = 0; i < renderEntries.length; i += 1) {
@@ -806,7 +838,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                     <div
                       className="chat-virt-item"
                       data-vrole={item.vrole}
-                      ref={(el) => bindItemRef(item.key, globalIdx, el)}
+                      ref={getItemRefCallback(item.key, globalIdx)}
                     >
                       <CollabRow
                         peerId={entry.peerId}
@@ -846,7 +878,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                   <div
                     className="chat-virt-item"
                     data-vrole={item.vrole}
-                    ref={(el) => bindItemRef(item.key, globalIdx, el)}
+                    ref={getItemRefCallback(item.key, globalIdx)}
                   >
                     <MessageRow
                       msg={m}

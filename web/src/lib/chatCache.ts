@@ -61,9 +61,8 @@ export function writeCachedBotsSnapshot(bots: BotStatus[], last: Record<string, 
   const canonical = JSON.stringify({ version: 1, origin: resolved, bots: cleanBots, last: cleanLast });
   const cacheMap = getStorageSnapshotMap(store);
   if (cacheMap.get(key) === canonical) return;
-  const snap: CachedBotSnapshot = { version: 1, origin: resolved, updatedAt: Date.now(), bots: cleanBots, last: cleanLast };
   try {
-    store.setItem(key, JSON.stringify(snap));
+    store.setItem(key, `{"updatedAt":${Date.now()},${canonical.slice(1)}`);
     cacheMap.set(key, canonical);
   } catch {}
 } export interface CachedBotHistory { key: string; scope: string; botId: string; etag: string; messages: ChatMessage[]; updatedAt: number; } export function resolveWebCacheScope(serverInfo?: ServerInfo | null, fallbackOrigin?: string): string { const hostId = serverInfo?.hostId?.trim(); if (hostId) return `hub:${hostId}`; const origin = fallbackOrigin ?? (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'local'); return `origin:${origin}`; } export function makeCacheKey(scope: string, botId: string): string { return `${scope}::${botId}`; } export function prepareMessagesForCache(messages: ChatMessage[], limit = MAX_CACHED_MESSAGES): ChatMessage[] { if (!Array.isArray(messages) || messages.length === 0) return []; const durable = messages.filter((m) => m && m.id && !isSyntheticLocalMessage(m)); if (durable.length <= limit) return durable; return durable.slice(durable.length - limit); }

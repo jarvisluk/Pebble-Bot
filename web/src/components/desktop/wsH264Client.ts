@@ -29,6 +29,14 @@ import {
 
 export { extractAvcCodecFromAnnexB };
 
+const canvas2dCtxCache = new WeakMap<HTMLCanvasElement, CanvasRenderingContext2D | null>();
+function get2dCtx(canvas: HTMLCanvasElement): CanvasRenderingContext2D | null {
+  if (!canvas2dCtxCache.has(canvas)) {
+    canvas2dCtxCache.set(canvas, canvas.getContext('2d'));
+  }
+  return canvas2dCtxCache.get(canvas) ?? null;
+}
+
 export type DesktopMode = 'idle' | 'connecting' | 'ws-h264' | 'frame' | 'error' | 'sleeping';
 
 export function isLocalTarget(tgt: string, ctx?: LocalTargetContext): boolean {
@@ -274,7 +282,8 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
     { t0: number; idle: boolean; epoch: number; codec: DesktopActiveCodec }
   >();
   let jpegBusy = false;
-  let pendingJpeg: { buf: ArrayBuffer; header: DesktopV2Header } | null = null;
+  let pendingJpeg: { buf: Uint8Array<ArrayBuffer>; header: DesktopV2Header } | null = null;
+  let lastResLabel = '';
 
   const canvasEl = canvasRef.current;
   let workerHost: DesktopCanvasWorkerHost | null = desktopCanvasWorkerRegistry.acquire(canvasEl);
@@ -401,17 +410,37 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
     const prev = frameRef.current;
     const w = h.width || prev?.imageWidth || 0;
     const hPx = h.height || prev?.imageHeight || 0;
-    frameRef.current = {
-      jpegBase64: '',
-      imageWidth: w || 1280,
-      imageHeight: hPx || 720,
-      logicalX: h.logicalW > 0 ? h.logicalX : (prev?.logicalX ?? 0),
-      logicalY: h.logicalH > 0 ? h.logicalY : (prev?.logicalY ?? 0),
-      logicalWidth: h.logicalW > 0 ? h.logicalW : (prev?.logicalWidth || w || 1440),
-      logicalHeight: h.logicalH > 0 ? h.logicalH : (prev?.logicalHeight || hPx || 900),
-    };
+    const nextW = w || 1280;
+    const nextH = hPx || 720;
+    const nextLX = h.logicalW > 0 ? h.logicalX : (prev?.logicalX ?? 0);
+    const nextLY = h.logicalH > 0 ? h.logicalY : (prev?.logicalY ?? 0);
+    const nextLW = h.logicalW > 0 ? h.logicalW : (prev?.logicalWidth || w || 1440);
+    const nextLH = h.logicalH > 0 ? h.logicalH : (prev?.logicalHeight || hPx || 900);
+    if (
+      !prev ||
+      prev.imageWidth !== nextW ||
+      prev.imageHeight !== nextH ||
+      prev.logicalX !== nextLX ||
+      prev.logicalY !== nextLY ||
+      prev.logicalWidth !== nextLW ||
+      prev.logicalHeight !== nextLH
+    ) {
+      frameRef.current = {
+        jpegBase64: '',
+        imageWidth: nextW,
+        imageHeight: nextH,
+        logicalX: nextLX,
+        logicalY: nextLY,
+        logicalWidth: nextLW,
+        logicalHeight: nextLH,
+      };
+    }
     if (w > 0 && hPx > 0) {
-      setResLabel(`${w}×${hPx}`);
+      const nextLabel = `${w}×${hPx}`;
+      if (nextLabel !== lastResLabel) {
+        lastResLabel = nextLabel;
+        setResLabel(nextLabel);
+      }
     }
   };
 
@@ -551,7 +580,7 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
             canvas.width = dw;
             canvas.height = dh;
           }
-          const ctx = canvas.getContext('2d');
+          const ctx = get2dCtx(canvas);
           ctx?.drawImage(vf, 0, 0, canvas.width, canvas.height);
         }
         vf.close();
@@ -618,7 +647,7 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
             canvas.width = bmp.width;
             canvas.height = bmp.height;
           }
-          const ctx = canvas.getContext('2d');
+          const ctx = get2dCtx(canvas);
           ctx?.drawImage(bmp, 0, 0, canvas.width, canvas.height);
         }
         bmp.close();
@@ -708,7 +737,7 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
         activeEpoch = header.streamEpoch;
       }
       lastFrameCodec = 'jpeg';
-      pendingJpeg = { buf: buf.slice(DESKTOP_V2_HEADER_SIZE), header };
+      pendingJpeg = { buf: new Uint8Array(buf, DESKTOP_V2_HEADER_SIZE), header };
       pumpStillJpeg();
     }
   };
@@ -1169,7 +1198,7 @@ export function connectDesktopV1VideoWs(opts: DesktopV1VideoWsOpts): DesktopVide
             canvas.width = vf.displayWidth;
             canvas.height = vf.displayHeight;
           }
-          const ctx = canvas.getContext('2d');
+          const ctx = get2dCtx(canvas);
           ctx?.drawImage(vf, 0, 0, canvas.width, canvas.height);
         }
         vf.close();
@@ -1215,7 +1244,7 @@ export function connectDesktopV1VideoWs(opts: DesktopV1VideoWsOpts): DesktopVide
     if (bytes.length < 2) return;
     const kind = bytes[0];
     if (kind === 0x11) {
-      const blob = new Blob([buf.slice(1)], { type: 'image/jpeg' });
+      const blob = new Blob([new Uint8Array(buf, 1)], { type: 'image/jpeg' });
       createImageBitmap(blob)
         .then((bmp) => {
           if (disposed || failureLatched) {
