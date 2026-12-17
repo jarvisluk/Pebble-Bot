@@ -94,10 +94,10 @@ private struct MacWindowRootView: View {
             } else if showMacPermsUnbox {
                 UnboxPermissionsView(onDone: { showMacPermsUnbox = false })
             } else { RootView() }
-        }.environment(\.palette, effectivePalette).tint(effectivePalette.accent).font(AppFont.font(.body)).environment(\.colorScheme, effectiveDark ? .dark : .light).hubApplyTheme(hub.themePref).hubTrackWindowVisibility().macSeamlessWindowToolbar()
+        }.environment(\.palette, effectivePalette).tint(effectivePalette.accent).font(AppFont.font(.body)).environment(\.colorScheme, effectiveDark ? .dark : .light).hubApplyTheme(hub.themePref).hubTrackWindowVisibility().macSeamlessWindowToolbar().background(MacBackgroundLaunchWindowSuppressor())
         .deepLinkConfirmationAlerts(active: router.sheet == nil)
         .onAppear {
-            appDelegate.onReopenWindow = { openWindow(id: "main") }; hub.onManagedSwitchMode = { await host.resetMode() }; hub.onManagedRetry = { await host.retryCurrentMode() }
+            appDelegate.onReopenWindow = { MacLaunchAtLoginManager.shared.revealMainWindow(openWindow: { openWindow(id: "main") }) }; hub.onManagedSwitchMode = { await host.resetMode() }; hub.onManagedRetry = { await host.retryCurrentMode() }
             router.onMacConfirmedConnect = { link, token in
                 if host.ready {
                     Task { await host.joinMesh(link: link, token: token) }

@@ -67,14 +67,19 @@ func desktopWindowOptions(isWin bool) application.WebviewWindowOptions {
 
 func main() {
 	log.SetFlags(log.Ltime | log.Lmsgprefix)
-	if len(os.Args) > 1 && !strings.HasPrefix(os.Args[1], "-psn") {
-		cli.Main(os.Args[1:])
+	startHidden, cliArgs := parseDesktopLaunchArgs(os.Args[1:])
+	if len(cliArgs) > 0 {
+		cli.Main(cliArgs)
 		return
+	}
+	if os.Getenv("PEBBLE_START_HIDDEN") == "1" {
+		startHidden = true
 	}
 	desktophost.ShellEnv()
 	dir, err := desktophost.DataDir()
 	zzIf(err != nil, func() { log.Fatal(err) })
 	d := newDesktop(dir)
+	d.startHidden = startHidden
 	d.host.Load()
 	channel.DesktopResetFunc = func() { go d.host.Reset() }
 	channel.OnAPITokenChanged = func(tok string) { d.host.SetLocalToken(tok) }
@@ -83,6 +88,7 @@ func main() {
 
 type desktop struct {
 	dir              string
+	startHidden      bool
 	host             *desktophost.Host
 	app              *application.App
 	win              *application.WebviewWindow
@@ -148,7 +154,9 @@ func (d *desktop) run() {
 	d.app = app
 	d.restartMu.Unlock()
 	isWin := runtime.GOOS == "windows"
-	d.win = d.app.Window.NewWithOptions(desktopWindowOptions(isWin))
+	winOpts := desktopWindowOptions(isWin)
+	winOpts.Hidden = d.startHidden
+	d.win = d.app.Window.NewWithOptions(winOpts)
 	d.win.RegisterHook(events.Mac.WindowDidOrderOnScreen, func(*application.WindowEvent) { configureMacWindow(d.win.NativeWindow()) })
 	d.win.RegisterHook(events.Mac.WebViewDidFinishNavigation, func(*application.WindowEvent) {
 		configureMacWindow(d.win.NativeWindow())
@@ -181,6 +189,31 @@ func (d *desktop) run() {
 	menu := d.app.NewMenu()
 	menu.Add("Open Pebble").OnClick(func(*application.Context) { d.win.Show(); d.win.Focus() })
 	menu.Add("Open Data Folder").OnClick(func(*application.Context) { _ = d.app.Browser.OpenFile(d.dir) })
+	menu.AddSeparator()
+	autoPrefs := loadAutostartPrefs(d.dir)
+	autoEnabled := isAutostartEnabled()
+	var launchItem, hiddenItem *application.MenuItem
+	launchItem = menu.AddCheckbox("Launch at Login", autoEnabled)
+	hiddenItem = menu.AddCheckbox("Start Without Window", autoPrefs.StartWithoutWindow)
+	launchItem.OnClick(func(*application.Context) {
+		next := launchItem.Checked()
+		if err := setAutostartEnabled(next, autoPrefs.StartWithoutWindow); err != nil {
+			log.Printf("[autostart] update failed: %v", err)
+			launchItem.SetChecked(isAutostartEnabled())
+			return
+		}
+		autoEnabled = isAutostartEnabled()
+		launchItem.SetChecked(autoEnabled)
+	})
+	hiddenItem.OnClick(func(*application.Context) {
+		autoPrefs.StartWithoutWindow = hiddenItem.Checked()
+		_ = saveAutostartPrefs(d.dir, autoPrefs)
+		if isAutostartEnabled() {
+			if err := setAutostartEnabled(true, autoPrefs.StartWithoutWindow); err != nil {
+				log.Printf("[autostart] update hidden failed: %v", err)
+			}
+		}
+	})
 	menu.AddSeparator()
 	menu.Add("Quit").OnClick(func(*application.Context) { d.app.Quit() })
 	d.trayMu.Lock()

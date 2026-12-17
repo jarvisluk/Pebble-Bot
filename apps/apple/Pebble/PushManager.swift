@@ -161,6 +161,14 @@ final class PushManager {
 }
 final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     @MainActor var onReopenWindow: (() -> Void)?
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        MainActor.assumeIsolated {
+            let isReg = RegressionLaunchConfig.fromProcessEnvironment() != nil
+            if MacLaunchAtLoginManager.shared.evaluateInitialLaunch(isRegressionMode: isReg) {
+                MacStatusBarController.shared.ensureStatusItemForBackgroundLaunch()
+            }
+        }
+    }
     func applicationDidFinishLaunching(_ notification: Notification) {
         UNUserNotificationCenter.current().delegate = self
         MainActor.assumeIsolated {
@@ -170,22 +178,27 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
                 PlatformAppearance.shared.apply(themePref: effectiveTheme)
                 return
             }
+            if MacLaunchAtLoginManager.shared.evaluateInitialLaunch(isRegressionMode: false) {
+                MacStatusBarController.shared.ensureStatusItemForBackgroundLaunch()
+            }
+            MacLaunchAtLoginManager.shared.refreshStatus()
             PlatformAppearance.shared.apply(themePref: normalizeThemePref(UserDefaults.standard.string(forKey: "bothub.theme")))
             DesktopHostManager.shared.startDaemonIfNeeded()
         }
     }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        MainActor.assumeIsolated {
+            MacLaunchAtLoginManager.shared.refreshStatus()
+        }
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        guard !flag else { return true }
         return MainActor.assumeIsolated {
-            if let miniaturized = sender.windows.first(where: { $0.isMiniaturized }) {
-                miniaturized.deminiaturize(nil)
-                miniaturized.makeKeyAndOrderFront(nil)
+            if MacLaunchAtLoginManager.shared.isWindowlessSession || !flag {
+                MacLaunchAtLoginManager.shared.revealMainWindow(openWindow: onReopenWindow)
                 return false
             }
-            guard let onReopenWindow else { return true }
-            onReopenWindow()
-            return false
+            return true
         }
     }
     func applicationWillTerminate(_ notification: Notification) {
@@ -210,7 +223,7 @@ final class MacAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
         let deepLink = resolveNotificationDeepLink(from: response.notification.request.content.userInfo)
         let finish: @MainActor () -> Void = {
-            if let deepLink { NSApp.activate(ignoringOtherApps: true); self.onReopenWindow?(); PushManager.shared.deliverDeepLink(deepLink) }; completionHandler()
+            if let deepLink { MacLaunchAtLoginManager.shared.revealMainWindow(openWindow: self.onReopenWindow); PushManager.shared.deliverDeepLink(deepLink) }; completionHandler()
         }
         if Thread.isMainThread {
             MainActor.assumeIsolated { finish() }

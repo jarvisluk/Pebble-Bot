@@ -486,7 +486,39 @@ struct PlatformMacMenuBarRow: View {
     var body: some View {
         #if os(macOS)
         @Bindable var h = hub
+        let launchMgr = MacLaunchAtLoginManager.shared
         Toggle(hub.t("macShowMenuBar"), isOn: $h.showMenuBarIcon).tint(p.sageInk)
+        Toggle(hub.t("macLaunchAtLogin"), isOn: Binding(
+            get: { launchMgr.isEnabled },
+            set: { next in
+                launchMgr.setEnabled(next) {
+                    if !hub.showMenuBarIcon { hub.showMenuBarIcon = true }
+                }
+            }
+        )).tint(p.sageInk)
+        VStack(alignment: .leading, spacing: 2) {
+            Toggle(hub.t("macStartWithoutWindow"), isOn: Binding(
+                get: { launchMgr.startWithoutWindow },
+                set: { next in
+                    launchMgr.setStartWithoutWindow(next) {
+                        if !hub.showMenuBarIcon { hub.showMenuBarIcon = true }
+                    }
+                }
+            )).tint(p.sageInk).disabled(!launchMgr.isEnabled)
+            Text(hub.t("macStartWithoutWindowDesc")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
+        }
+        .onAppear { launchMgr.refreshStatus() }
+        if launchMgr.requiresApproval {
+            HStack(spacing: 8) {
+                Text(hub.t("macLaunchNeedsApproval")).font(AppFont.font(.caption)).foregroundStyle(p.busyInk)
+                Spacer(minLength: 8)
+                Button(hub.t("macOpenLoginItems")) { launchMgr.openSystemSettingsLoginItems() }
+                    .buttonStyle(.bordered).controlSize(platformControlSize)
+            }
+        }
+        if !launchMgr.lastError.isEmpty {
+            Text(launchMgr.lastError).font(AppFont.font(.caption)).foregroundStyle(p.pinkInk)
+        }
         #else
         EmptyView()
         #endif
