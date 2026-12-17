@@ -341,7 +341,7 @@ struct BotRow: View {
         let avatarMood: PebbleMood? = {
             if parentWaiting || subBotWaiting { return .wait }
             if bot.isCompacting { return .think }
-            if bot.isBusy { return pebbleMoodFor(tool: activeTool, interimKind: liveCh.liveTurn?.interimKind, waiting: false) }
+            if bot.isBusy { return pebbleMoodFor(tool: activeTool, interimKind: liveCh.liveInterimKind, waiting: false) }
             return nil
         }()
         let (sub, subColor): (String, Color) = {

@@ -278,7 +278,7 @@ struct ChatView: View {
         let busy = (bot?.isBusy ?? false) || (bot?.isCompacting ?? false)
         let liveCh = hub.botLiveChannel(botId)
         let activeTool = liveCh.activeTool.isEmpty ? (bot?.liveTurn?.lastTool ?? "") : liveCh.activeTool
-        let mood: PebbleMood? = subWait ? .wait : ((bot?.isCompacting ?? false) ? .think : ((bot?.isBusy ?? false) ? pebbleMoodFor(tool: activeTool, interimKind: liveCh.liveTurn?.interimKind, waiting: false) : nil))
+        let mood: PebbleMood? = subWait ? .wait : ((bot?.isCompacting ?? false) ? .think : ((bot?.isBusy ?? false) ? pebbleMoodFor(tool: activeTool, interimKind: liveCh.liveInterimKind, waiting: false) : nil))
         return (busy, mood, subBusy, subWait)
     }
     private var titleView: some View {

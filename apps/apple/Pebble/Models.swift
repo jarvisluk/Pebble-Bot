@@ -76,28 +76,64 @@ struct ContextStatsSummary: Codable, Equatable {
 private let modelIsoLock = NSLock()
 private let modelIsoFracFormatter: ISO8601DateFormatter = { let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f }()
 private let modelIsoPlainFormatter: ISO8601DateFormatter = { let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime]; return f }()
-func parseFastRFC3339EpochMs(_ s: String) -> Int64? {
-    let bytes = Array(s.utf8); let n = bytes.count; guard n >= 20, bytes[4] == 45, bytes[7] == 45, (bytes[10] == 84 || bytes[10] == 116 || bytes[10] == 32), bytes[13] == 58, bytes[16] == 58 else { return nil }
-    func digit(_ idx: Int) -> Int? { let b = bytes[idx]; guard b >= 48 && b <= 57 else { return nil }; return Int(b - 48) }
-    func parse2(_ i: Int) -> Int? { guard let a = digit(i), let b = digit(i + 1) else { return nil }; return a * 10 + b }
-    func parse4(_ i: Int) -> Int? { guard let a = parse2(i), let b = parse2(i + 2) else { return nil }; return a * 100 + b }
-    guard let year = parse4(0),
-          let month = parse2(5), month >= 1, month <= 12,
-          let day = parse2(8), day >= 1, day <= 31,
-          let hour = parse2(11), hour >= 0, hour <= 23,
-          let minute = parse2(14), minute >= 0, minute <= 59,
-          let second = parse2(17), second >= 0, second <= 60 else { return nil }
-    var idx = 19; var millis = 0
-    if idx < n && bytes[idx] == 46 { idx += 1; var fracDigits = 0; var scale = 100; while idx < n, let d = digit(idx) { if scale > 0 { millis += d * scale; scale /= 10 }; fracDigits += 1; idx += 1 }; guard fracDigits > 0 else { return nil } }
-    var tzOffsetSec = 0; guard idx < n else { return nil }
-    if bytes[idx] == 90 || bytes[idx] == 122 { guard idx + 1 == n else { return nil } } else if bytes[idx] == 43 || bytes[idx] == 45 {
-        let sign = bytes[idx] == 43 ? 1 : -1; idx += 1
-        guard idx + 5 == n, bytes[idx + 2] == 58,
-              let tzH = parse2(idx), tzH <= 23,
-              let tzM = parse2(idx + 3), tzM <= 59 else { return nil }
-        tzOffsetSec = sign * (tzH * 3600 + tzM * 60)
+@inline(__always)
+private func rfc3339Digit(_ b: UInt8) -> Int? { guard b >= 48 && b <= 57 else { return nil }; return Int(b - 48) }
+@inline(__always)
+private func rfc3339Parse2(_ buf: UnsafeBufferPointer<UInt8>, _ i: Int) -> Int? { guard let a = rfc3339Digit(buf[i]), let b = rfc3339Digit(buf[i + 1]) else { return nil }; return a * 10 + b }
+@inline(__always)
+private func rfc3339Parse4(_ buf: UnsafeBufferPointer<UInt8>, _ i: Int) -> Int? { guard let a = rfc3339Parse2(buf, i), let b = rfc3339Parse2(buf, i + 2) else { return nil }; return a * 100 + b }
+@inline(__always)
+private func rfc3339DaysFromCivil(year: Int, month: Int, day: Int) -> Int64 {
+    var y = year; if month <= 2 { y -= 1 }
+    let era = (y >= 0 ? y : y - 399) / 400
+    let yoe = y - era * 400
+    let mp = month + (month > 2 ? -3 : 9)
+    let doy = (153 * mp + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return Int64(era) * 146097 + Int64(doe) - 719468
+}
+private func parseRFC3339EpochMsBuffer(_ buf: UnsafeBufferPointer<UInt8>) -> Int64? {
+    let n = buf.count
+    guard n >= 20, buf[4] == 45, buf[7] == 45, (buf[10] == 84 || buf[10] == 116 || buf[10] == 32), buf[13] == 58, buf[16] == 58 else { return nil }
+    guard let year = rfc3339Parse4(buf, 0),
+          let month = rfc3339Parse2(buf, 5), month >= 1, month <= 12,
+          let day = rfc3339Parse2(buf, 8), day >= 1, day <= 31,
+          let hour = rfc3339Parse2(buf, 11), hour >= 0, hour <= 23,
+          let minute = rfc3339Parse2(buf, 14), minute >= 0, minute <= 59,
+          let second = rfc3339Parse2(buf, 17), second >= 0, second <= 60 else { return nil }
+    var idx = 19; var millis: Int64 = 0
+    if idx < n && buf[idx] == 46 {
+        idx += 1; var fracDigits = 0; var scale: Int64 = 100
+        while idx < n, let d = rfc3339Digit(buf[idx]) {
+            if scale > 0 { millis += Int64(d) * scale; scale /= 10 }
+            fracDigits += 1; idx += 1
+        }
+        guard fracDigits > 0 else { return nil }
+    }
+    var tzOffsetSec: Int64 = 0; guard idx < n else { return nil }
+    if buf[idx] == 90 || buf[idx] == 122 {
+        guard idx + 1 == n else { return nil }
+    } else if buf[idx] == 43 || buf[idx] == 45 {
+        let sign: Int64 = buf[idx] == 43 ? 1 : -1; idx += 1
+        if idx + 5 == n, buf[idx + 2] == 58,
+           let tzH = rfc3339Parse2(buf, idx), tzH <= 23,
+           let tzM = rfc3339Parse2(buf, idx + 3), tzM <= 59 {
+            tzOffsetSec = sign * Int64(tzH * 3600 + tzM * 60)
+        } else if idx + 4 == n,
+                  let tzH = rfc3339Parse2(buf, idx), tzH <= 23,
+                  let tzM = rfc3339Parse2(buf, idx + 2), tzM <= 59 {
+            tzOffsetSec = sign * Int64(tzH * 3600 + tzM * 60)
+        } else {
+            return nil
+        }
     } else { return nil }
-    var t = tm(); t.tm_year = Int32(year - 1900); t.tm_mon = Int32(month - 1); t.tm_mday = Int32(day); t.tm_hour = Int32(hour); t.tm_min = Int32(minute); t.tm_sec = Int32(second); let sec = timegm(&t) - tzOffsetSec; return Int64(sec) * 1000 + Int64(millis)
+    let days = rfc3339DaysFromCivil(year: year, month: month, day: day)
+    let totalSec = days * 86_400 + Int64(hour * 3600 + minute * 60 + min(second, 59)) - tzOffsetSec
+    return totalSec * 1000 + millis
+}
+func parseFastRFC3339EpochMs(_ s: String) -> Int64? {
+    if let res = s.utf8.withContiguousStorageIfAvailable({ parseRFC3339EpochMsBuffer($0) }) { return res }
+    return Array(s.utf8).withUnsafeBufferPointer { parseRFC3339EpochMsBuffer($0) }
 }
 func parseFlexibleEpochMsString(_ raw: String) -> Int64? { let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty else { return nil }; if let num = Int64(trimmed) { return num }; if let fast = parseFastRFC3339EpochMs(trimmed) { return fast }; modelIsoLock.lock(); let d = modelIsoFracFormatter.date(from: trimmed) ?? modelIsoPlainFormatter.date(from: trimmed); modelIsoLock.unlock(); if let d { return Int64((d.timeIntervalSince1970 * 1000.0).rounded()) }; return nil }
 func decodeFlexibleEpochMs<K: CodingKey>(from c: KeyedDecodingContainer<K>, forKey key: K) -> Int64? { if let i = try? c.decodeIfPresent(Int64.self, forKey: key) { return i }; if let d = try? c.decodeIfPresent(Double.self, forKey: key), d.isFinite { return Int64(d.rounded()) }; if let s = try? c.decodeIfPresent(String.self, forKey: key) { return parseFlexibleEpochMsString(s) }; return nil }
@@ -492,9 +528,11 @@ struct PendingSecretRequest: Codable, Identifiable, Hashable {
 }
 struct SecretsResp: Decodable { var ok: Bool?; var items: [PendingSecretRequest]? }
 struct PermissionOption: Codable, Identifiable, Hashable { var id: String; var kind: String; var label: String; var description: String? }
+private let prettySortedEncoderLock = NSLock()
+private let prettySortedEncoder: JSONEncoder = { let e = JSONEncoder(); e.outputFormatting = [.prettyPrinted, .sortedKeys]; return e }()
 struct PendingApproval: Codable, Identifiable, Hashable {
     var id: String; var botId: String; var botName: String?; var taskId: String?; var taskAlias: String?; var taskTitle: String?; var rippleId: String?; var deviceId: String?; var toolName: String; var kind: String?; var title: String?; var summary: String?; var rawInput: [String: JSONValue]?; var options: [PermissionOption]?; var mode: String?; var createdAt: String?
-    var rawInputPretty: String? { guard let rawInput, !rawInput.isEmpty else { return nil }; let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]; guard let data = try? enc.encode(rawInput) else { return nil }; return String(data: data, encoding: .utf8) }
+    var rawInputPretty: String? { guard let rawInput, !rawInput.isEmpty else { return nil }; prettySortedEncoderLock.lock(); let data = try? prettySortedEncoder.encode(rawInput); prettySortedEncoderLock.unlock(); guard let data else { return nil }; return String(data: data, encoding: .utf8) }
 }
 struct ApprovalsResp: Decodable { var ok: Bool?; var items: [PendingApproval]? }
 struct RoutinesResp: Decodable { var routines: [RoutineItem]? }

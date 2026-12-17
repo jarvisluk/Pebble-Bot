@@ -23,6 +23,32 @@ extension MarkdownText {
         let inner = ns.substring(with: m.range(at: 3)); let full = ns.substring(with: m.range); return (href, inner, full.count)
     }
     private static func resolvedLinkURL(_ rawHref: String) -> URL? { switch WorkspaceLinkResolver.classifyHref(rawHref, allowMailto: true) { case .external: return WorkspaceLinkResolver.makeExternalURL(rawHref); case .file: return WorkspaceLinkResolver.makeInternalFileURL(rawHref); case .unsafe: return nil } }
+    private static func hasNoInlineSyntax(_ src: String) -> Bool {
+        func scan(_ buf: UnsafeBufferPointer<UInt8>) -> Bool {
+            let n = buf.count
+            var i = 0
+            while i < n {
+                let b = buf[i]
+                switch b {
+                case 92, 96, 60, 33, 91, 36, 42, 95, 126:
+                    return false
+                case 104:
+                    if i + 7 < n && buf[i + 1] == 116 && buf[i + 2] == 116 && buf[i + 3] == 112 {
+                        if (buf[i + 4] == 58 && buf[i + 5] == 47 && buf[i + 6] == 47) ||
+                           (buf[i + 4] == 115 && buf[i + 5] == 58 && buf[i + 6] == 47 && buf[i + 7] == 47) {
+                            return false
+                        }
+                    }
+                default:
+                    break
+                }
+                i += 1
+            }
+            return true
+        }
+        if let res = src.utf8.withContiguousStorageIfAvailable(scan) { return res }
+        return Array(src.utf8).withUnsafeBufferPointer(scan)
+    }
     static func buildInlineAttributed(_ src: String, palette: Palette, baseColor: Color, mathBaseSize: CGFloat = AppFont.body, depth: Int = 0, colorTag: UInt8 = 0, useCache: Bool = true) -> AttributedString {
         var result = AttributedString()
         if src.isEmpty { return result }
@@ -30,6 +56,12 @@ extension MarkdownText {
         let cacheKey: NSString?
         if useCache && depth == 0 { if colorTag != 0 { cacheKey = "\(L.lang)|\(palette.dark ? 1 : 0)|\(Int(mathBaseSize.rounded()))|\(colorTag)|\(src)" as NSString } else { cacheKey = "\(L.lang)|\(palette.dark ? 1 : 0)|\(Int(mathBaseSize.rounded()))|\(baseColor.description)|\(src)" as NSString } } else { cacheKey = nil }
         if let cacheKey, let cached = inlineCache.object(forKey: cacheKey) { return cached.attr }
+        if hasNoInlineSyntax(src) {
+            var plain = AttributedString(src)
+            plain.foregroundColor = baseColor
+            if let cacheKey { inlineCache.setObject(InlineAttrBox(plain), forKey: cacheKey) }
+            return plain
+        }
         let chars = Array(src); let n = chars.count; var i = 0; var plainBuf = ""
         func flushPlain() { if !plainBuf.isEmpty { var a = AttributedString(plainBuf); a.foregroundColor = baseColor; result.append(a); plainBuf = "" } }
         func appendStyled(_ sub: String, bold: Bool = false, italic: Bool = false, strike: Bool = false, underline: Bool = false) { var inner = buildInlineAttributed(sub, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: colorTag, useCache: useCache); for run in inner.runs { if bold { inner[run.range].inlinePresentationIntent = (inner[run.range].inlinePresentationIntent ?? []).union(.stronglyEmphasized) }; if italic { inner[run.range].inlinePresentationIntent = (inner[run.range].inlinePresentationIntent ?? []).union(.emphasized) }; if strike { inner[run.range].strikethroughStyle = .single; inner[run.range].foregroundColor = palette.text2 }; if underline { inner[run.range].underlineStyle = .single } }; result.append(inner) }

@@ -252,7 +252,7 @@ extension HubStore {
     @discardableResult func sendMessage(_ botId: String, _ text: String, mediaIds: [String] = [], mode: String? = nil, replyTo: MessageReplyTo? = nil) async throws -> String? {
         guard isConnected && !baseURL.isEmpty else { throw HubError(message: connState == .connecting ? L.t("connectingHost") : L.t("connFailed")) }; var body: [String: Any] = ["message": text, "source": "mobile", "async": true]; if !mediaIds.isEmpty { body["mediaIds"] = mediaIds }; if let mode, !mode.isEmpty { body["mode"] = mode }; if let replyTo, !replyTo.messageId.isEmpty { body["replyTo"] = replyTo.jsonDictionary }; let d: TextResp = try await callAPI("/api/bots/\(enc(botId))/message", method: "POST", body: body, timeout: 3600); let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if (["/bots", "/status", "/reset", "/mode", "/project"].contains(trimmed) || trimmed.hasPrefix("/mode ") || trimmed.hasPrefix("/project ")),
-           let out = d.text, !out.isEmpty { pushIncoming(botId, ChatMessage(id: "cmd_\(Int(Date().timeIntervalSince1970 * 1000))", botId: botId, role: "system", from: "command", text: out, createdAt: ISO8601DateFormatter().string(from: Date()))) }
+           let out = d.text, !out.isEmpty { pushIncoming(botId, ChatMessage(id: "cmd_\(Int(Date().timeIntervalSince1970 * 1000))", botId: botId, role: "system", from: "command", text: out, createdAt: formatISO(Date()))) }
         if trimmed == "/reset" || trimmed.hasPrefix("/mode ") || trimmed.hasPrefix("/project ") { try await refreshBots() }; return d.appliedMode
     }
     func deleteBotQueueItem(_ botId: String, itemId: Int64) async throws {
