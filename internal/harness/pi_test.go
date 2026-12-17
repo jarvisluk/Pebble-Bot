@@ -240,7 +240,10 @@ done
 		argsLog, stdinLog,
 	)
 	tbMust(t, os.WriteFile(script, []byte(sh), 0o755))
-	h := &PiHarness{binary: script, commands: make(map[string][]SlashCommand)}
+	stateDir := filepath.Join(dir, "pi-state")
+	tbMust(t, os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o700))
+	tbMust(t, os.WriteFile(filepath.Join(stateDir, "sessions", "sess-think.jsonl"), []byte("{}\n"), 0o600))
+	h := &PiHarness{binary: script, stateDir: stateDir, commands: make(map[string][]SlashCommand)}
 	defer h.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -322,7 +325,10 @@ done
 		argsLog, stdinLog,
 	)
 	tbMust(t, os.WriteFile(script, []byte(sh), 0o755))
-	h := &PiHarness{binary: script, commands: make(map[string][]SlashCommand)}
+	stateDir := filepath.Join(dir, "pi-state")
+	tbMust(t, os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o700))
+	tbMust(t, os.WriteFile(filepath.Join(stateDir, "sessions", "sess-perm.jsonl"), []byte("{}\n"), 0o600))
+	h := &PiHarness{binary: script, stateDir: stateDir, commands: make(map[string][]SlashCommand)}
 	defer h.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -508,6 +514,10 @@ done
 		}
 		cancel1()
 	}()
+	stateDir := filepath.Join(dir, "pi-state")
+	tbMust(t, os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o700))
+	tbMust(t, os.WriteFile(filepath.Join(stateDir, "sessions", "s-pi-1.jsonl"), []byte("{}\n"), 0o600))
+	h.stateDir = stateDir
 	tbFailNowIf(t, tbDrop1(h.RunTurn(ctx1, RunOptions{Bot: bot, SessionID: "s-pi-1", Prompt: "hang_prompt"})) == nil, "expected cancelled prompt to fail")
 	res2, err := h.RunTurn(context.Background(), RunOptions{Bot: bot, SessionID: "s-pi-1", Prompt: "ok"})
 	tbFailIf(t, err != nil || res2.Text != "fresh ok", "Turn 2 after dropped proc failed: res=%+v err=%v", res2, err)
@@ -607,7 +617,10 @@ done
 		rxLog, rxLog,
 	)
 	tbMust(t, os.WriteFile(script, []byte(sh), 0o755))
-	h := &PiHarness{binary: script, commands: make(map[string][]SlashCommand)}
+	stateDir := filepath.Join(dir, "pi-state")
+	tbMust(t, os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o700))
+	tbMust(t, os.WriteFile(filepath.Join(stateDir, "sessions", "sess-p2.jsonl"), []byte("{}\n"), 0o600))
+	h := &PiHarness{binary: script, stateDir: stateDir, commands: make(map[string][]SlashCommand)}
 	defer h.Close()
 	res, err := h.RunTurn(context.Background(), RunOptions{
 		Bot: config.BotConfig{ID: "pi-p2", Workspace: ws1}, SessionID: "sess-p2", Prompt: "hi",
@@ -740,7 +753,10 @@ while IFS= read -r line; do
 done
 `
 	tbMust(t, os.WriteFile(script, []byte(sh), 0o755))
-	h := &PiHarness{binary: script, commands: make(map[string][]SlashCommand)}
+	stateDir := filepath.Join(dir, "pi-state")
+	tbMust(t, os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o700))
+	tbMust(t, os.WriteFile(filepath.Join(stateDir, "sessions", "sess-win.jsonl"), []byte("{}\n"), 0o600))
+	h := &PiHarness{binary: script, stateDir: stateDir, commands: make(map[string][]SlashCommand)}
 	defer h.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -785,7 +801,10 @@ done
 		pidLog,
 	)
 	tbMust(t, os.WriteFile(script, []byte(sh), 0o755))
-	h := &PiHarness{binary: script, commands: make(map[string][]SlashCommand)}
+	stateDir := filepath.Join(dir, "pi-state")
+	tbMust(t, os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o700))
+	tbMust(t, os.WriteFile(filepath.Join(stateDir, "sessions", "pi-s1.jsonl"), []byte("{}\n"), 0o600))
+	h := &PiHarness{binary: script, stateDir: stateDir, commands: make(map[string][]SlashCommand)}
 	defer h.Close()
 	var remaining time.Duration
 	resQ, err := h.RunTurn(context.Background(), RunOptions{

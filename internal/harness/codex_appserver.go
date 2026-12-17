@@ -109,6 +109,7 @@ type codexAppProc struct {
 	readOnlyPaths                                                                                                        map[string]struct{}
 	needsInstructions, hasTotalBaseline                                                                          bool
 	prevTotalInput, prevTotalOutput, prevTotalCacheRead                                                          int
+	prevTotalCostUSD                                                                                             float64
 	nextID                                                                                                       atomic.Int64
 	tempDir                                                                                                      string
 	cleanOnce                                                                                                    sync.Once
@@ -297,7 +298,36 @@ func (p *codexAppProc) openThread(ctx context.Context, opts RunOptions, ephemera
 			params["agent"] = agent
 		}
 		resumeCtx, resumeCancel := context.WithTimeout(ctx, codexSessionOpenTimeout)
-		res, err = p.call(resumeCtx, "thread/resume", params, nil)
+		res, err = p.call(resumeCtx, "thread/resume", params, func(msg rpcMessage) {
+			if msg.Method != "thread/tokenUsage/updated" {
+				return
+			}
+			var tu struct {
+				ThreadID   string `json:"threadId"`
+				TokenUsage *struct {
+					CostUSD float64 `json:"costUsd"`
+					Total   *struct {
+						InputTokens       int     `json:"inputTokens"`
+						CachedInputTokens int     `json:"cachedInputTokens"`
+						OutputTokens      int     `json:"outputTokens"`
+						CostUSD           float64 `json:"costUsd"`
+					} `json:"total"`
+				} `json:"tokenUsage"`
+			}
+			if json.Unmarshal(msg.Params, &tu) == nil && tu.TokenUsage != nil && (tu.ThreadID == "" || tu.ThreadID == opts.SessionID) {
+				if tu.TokenUsage.Total != nil {
+					p.prevTotalInput = tu.TokenUsage.Total.InputTokens
+					p.prevTotalOutput = tu.TokenUsage.Total.OutputTokens
+					p.prevTotalCacheRead = tu.TokenUsage.Total.CachedInputTokens
+					p.hasTotalBaseline = true
+				}
+				if tu.TokenUsage.CostUSD > 0 {
+					p.prevTotalCostUSD = tu.TokenUsage.CostUSD
+				} else if tu.TokenUsage.Total != nil && tu.TokenUsage.Total.CostUSD > 0 {
+					p.prevTotalCostUSD = tu.TokenUsage.Total.CostUSD
+				}
+			}
+		})
 		resumeCancel()
 		if err != nil {
 			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
@@ -400,14 +430,14 @@ func (p *codexAppProc) call(ctx context.Context, method string, params any, onNo
 		}
 	}
 }
-func (p *codexAppProc) sendInterrupt(turnID string) {
+func (p *codexAppProc) sendInterrupt(turnID string) error {
 	if !p.alive() || p.threadID == "" || turnID == "" {
-		return
+		return errors.New("codex interrupt unavailable")
 	}
-	_ = p.send(map[string]any{"jsonrpc": "2.0", "id": p.nextID.Add(1), "method": "turn/interrupt", "params": map[string]any{"threadId": p.threadID, "turnId": turnID}})
+	return p.send(map[string]any{"jsonrpc": "2.0", "id": p.nextID.Add(1), "method": "turn/interrupt", "params": map[string]any{"threadId": p.threadID, "turnId": turnID}})
 }
 func (p *codexAppProc) drainBrieflyOnInterrupt(onNotify func(rpcMessage), isDone func() bool) {
-	timer := time.NewTimer(250 * time.Millisecond)
+	timer := time.NewTimer(500 * time.Millisecond)
 	defer timer.Stop()
 	for !isDone() {
 		select {

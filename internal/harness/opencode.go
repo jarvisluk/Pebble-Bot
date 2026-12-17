@@ -34,6 +34,9 @@ type OpenCodeHarness struct {
 	server                                          *ocServer
 	isolated                                        map[*ocServer]struct{}
 	isoPool                                         map[string]*ocServer
+	isoIdleTTL                                      *time.Duration
+	isoReapInterval                                 time.Duration
+	stopIsoReaper                                   chan struct{}
 	reloadGen                                       uint64
 	reloadCh                                        chan struct{}
 	closed                                          bool
@@ -56,6 +59,8 @@ type ocServer struct {
 	tempDir, poolKey, isoKey string
 	readOnlyPaths            map[string]struct{}
 	envFP                    poolEnvFingerprint
+	inUse                    int
+	lastUsed                 time.Time
 	resyncMu                 sync.Mutex
 	resyncCh                 chan struct{}
 	subsMu                   sync.Mutex
@@ -694,6 +699,86 @@ func opencodeIsolatedPoolKey(opts RunOptions) string {
 	}
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
+func (h *OpenCodeHarness) effectiveIsoIdleTTL() time.Duration {
+	if h.isoIdleTTL != nil {
+		return *h.isoIdleTTL
+	}
+	return configuredProcIdleTTL()
+}
+func (h *OpenCodeHarness) effectiveIsoReapInterval() time.Duration {
+	if h.isoReapInterval > 0 {
+		return h.isoReapInterval
+	}
+	return defaultProcReapInterval
+}
+func (h *OpenCodeHarness) ensureIsoReaperLocked() {
+	if h.stopIsoReaper != nil || h.closed {
+		return
+	}
+	if ttl := h.effectiveIsoIdleTTL(); ttl <= 0 {
+		return
+	}
+	interval, stop := h.effectiveIsoReapInterval(), make(chan struct{})
+	h.stopIsoReaper = stop
+	go func() {
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case now := <-t.C:
+				h.reapIdleIsolated(now)
+			}
+		}
+	}()
+}
+func (h *OpenCodeHarness) reapIdleIsolated(now time.Time) {
+	ttl := h.effectiveIsoIdleTTL()
+	if ttl <= 0 {
+		return
+	}
+	var toKill []*ocServer
+	h.mu.Lock()
+	for k, s := range h.isoPool {
+		if s == nil {
+			delete(h.isoPool, k)
+			continue
+		}
+		if s.inUse == 0 && (s.isDown() || now.Sub(s.lastUsed) >= ttl) {
+			if s.stopEv != nil {
+				s.stopEv()
+			}
+			s.markDown()
+			delete(h.isoPool, k)
+			delete(h.isolated, s)
+			toKill = append(toKill, s)
+		}
+	}
+	h.mu.Unlock()
+	grace := h.effectiveKillGrace()
+	for _, s := range toKill {
+		if s.cmd != nil {
+			terminateProcessGroup(s.cmd, s.exited, grace)
+		}
+		if s.tempDir != "" {
+			_ = os.RemoveAll(s.tempDir)
+		}
+	}
+}
+func (h *OpenCodeHarness) isoPoolReleaseFunc(srv *ocServer) func() {
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			h.mu.Lock()
+			if srv.inUse > 0 {
+				srv.inUse--
+			}
+			srv.lastUsed = time.Now()
+			h.mu.Unlock()
+		})
+	}
+}
 func (h *OpenCodeHarness) acquireIsolatedServer(ctx context.Context, opts RunOptions) (*ocServer, func(), poolAcquireInfo, error) {
 	if opts.Ephemeral || opts.NoPool || opts.isTextOnly() || strings.TrimSpace(opts.Bot.ID) == "" {
 		spawnStart := time.Now()
@@ -713,8 +798,11 @@ func (h *OpenCodeHarness) acquireIsolatedServer(ctx context.Context, opts RunOpt
 		return nil, nil, info, errors.New("opencode harness closed")
 	}
 	if existing := h.isoPool[poolKey]; existing != nil && !existing.isDown() && existing.isoKey == isoKey && existing.coversReadOnlyPaths(opts.ReadOnlyPaths) {
+		existing.inUse++
+		existing.lastUsed = time.Now()
+		h.ensureIsoReaperLocked()
 		h.mu.Unlock()
-		return existing, func() {}, poolAcquireInfo{Reused: true}, nil
+		return existing, h.isoPoolReleaseFunc(existing), poolAcquireInfo{Reused: true}, nil
 	} else if existing != nil {
 		reason, detail := "iso_key_changed", ""
 		if existing.isDown() {
@@ -751,15 +839,21 @@ func (h *OpenCodeHarness) acquireIsolatedServer(ctx context.Context, opts RunOpt
 	}
 	if existing := h.isoPool[poolKey]; existing != nil && existing != srv {
 		if !existing.isDown() && existing.isoKey == isoKey && existing.coversReadOnlyPaths(opts.ReadOnlyPaths) {
+			existing.inUse++
+			existing.lastUsed = time.Now()
+			h.ensureIsoReaperLocked()
 			h.mu.Unlock()
 			release()
-			return existing, func() {}, poolAcquireInfo{Reused: true}, nil
+			return existing, h.isoPoolReleaseFunc(existing), poolAcquireInfo{Reused: true}, nil
 		}
 		replaced = existing
 		delete(h.isolated, existing)
 	}
 	srv.poolKey, srv.isoKey, srv.readOnlyPaths, srv.envFP = poolKey, isoKey, roSet, envFP
+	srv.inUse = 1
+	srv.lastUsed = time.Now()
 	h.isoPool[poolKey] = srv
+	h.ensureIsoReaperLocked()
 	h.mu.Unlock()
 	if replaced != nil {
 		if replaced.stopEv != nil {
@@ -773,7 +867,7 @@ func (h *OpenCodeHarness) acquireIsolatedServer(ctx context.Context, opts RunOpt
 			_ = os.RemoveAll(replaced.tempDir)
 		}
 	}
-	return srv, func() {}, info, nil
+	return srv, h.isoPoolReleaseFunc(srv), info, nil
 }
 func (h *OpenCodeHarness) startIsolatedServer(ctx context.Context, opts RunOptions) (*ocServer, func(), error) {
 	h.mu.Lock()
@@ -942,6 +1036,10 @@ func (h *OpenCodeHarness) Close() {
 		if h.closed = true; h.closeCh != nil {
 			close(h.closeCh)
 		}
+	}
+	if h.stopIsoReaper != nil {
+		close(h.stopIsoReaper)
+		h.stopIsoReaper = nil
 	}
 	srv := h.server
 	h.resetLocked()

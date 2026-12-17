@@ -25,14 +25,30 @@ type PiHarness struct {
 }
 type piProc struct {
 	*lineProc
-	binary, workspace, model, agent, sessionID, permissionMode string
-	envFP                                                      poolEnvFingerprint
-	seq, contextWindow                                         int
-	stateChecked                                               bool
-	tempDir                                                    string
-	cleanOnce                                                  sync.Once
-	permMu                                                     sync.Mutex
-	allowedTools                                               map[string]bool
+	binary, workspace, model, thinkingLevel, agent, sessionID, permissionMode string
+	appendSystemPromptDigest                                                  string
+	envFP                                                                     poolEnvFingerprint
+	seq, contextWindow                                                        int
+	stateChecked                                                              bool
+	tempDir                                                                   string
+	cleanOnce                                                                 sync.Once
+	permMu                                                                    sync.Mutex
+	allowedTools                                                              map[string]bool
+}
+
+func effectivePiAppendSystemPrompt(opts RunOptions) string {
+	if opts.isTextOnly() {
+		return ""
+	}
+	if appendPrompt := strings.TrimSpace(opts.SystemPromptAppend); appendPrompt != "" {
+		return appendPrompt
+	}
+	if opts.PlatformInstructionsPath != "" {
+		if info, err := os.Stat(opts.PlatformInstructionsPath); err == nil && !info.IsDir() {
+			return opts.PlatformInstructionsPath
+		}
+	}
+	return ""
 }
 type piPlanItem struct {
 	Content    string `json:"content"`
@@ -524,12 +540,15 @@ func piSessionScan(sessionDir, sid string) (hasAnyJSONL bool, foundSID bool) {
 	if sessionDir == "" {
 		return false, false
 	}
+	if sid != "" {
+		if info, err := os.Stat(filepath.Join(sessionDir, sid+".jsonl")); err == nil && !info.IsDir() {
+			return true, true
+		}
+	}
 	entries, err := os.ReadDir(sessionDir)
 	if err != nil {
 		return false, false
 	}
-	seen := 0
-	const maxEntries = 512
 	checkName := func(name string) {
 		if !strings.HasSuffix(name, ".jsonl") {
 			return
@@ -540,20 +559,12 @@ func piSessionScan(sessionDir, sid string) (hasAnyJSONL bool, foundSID bool) {
 		}
 	}
 	for _, ent := range entries {
-		seen++
-		if seen > maxEntries {
-			break
-		}
 		if ent.IsDir() {
 			subEntries, serr := os.ReadDir(filepath.Join(sessionDir, ent.Name()))
 			if serr != nil {
 				continue
 			}
 			for _, sub := range subEntries {
-				seen++
-				if seen > maxEntries {
-					break
-				}
 				if !sub.IsDir() {
 					checkName(sub.Name())
 				}
@@ -593,6 +604,7 @@ func (h *PiHarness) HasRuntimeSession(bot config.BotConfig, sessionID string) bo
 func (h *PiHarness) proc(opts RunOptions, sessionID string) (*piProc, func(), poolAcquireInfo, error) {
 	bot, bin, envFP := opts.Bot, h.effectiveBinary(), computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP)
 	reqModel, reqAgent, permMode := strings.TrimSpace(bot.Model), strings.TrimSpace(bot.Agent), EffectivePermissionMode(opts)
+	appendPromptDigest := stringDigest(effectivePiAppendSystemPrompt(opts))
 	return h.pool.acquireObserved(bot.ID, func(p *piProc) (bool, string, string) {
 		if p.binary != bin {
 			return false, "binary_changed", ""
@@ -612,6 +624,9 @@ func (h *PiHarness) proc(opts RunOptions, sessionID string) (*piProc, func(), po
 		if reqModel == "" && strings.TrimSpace(p.model) != "" {
 			return false, "model_reset", ""
 		}
+		if p.appendSystemPromptDigest != appendPromptDigest {
+			return false, "system_prompt_changed", ""
+		}
 		if p.envFP.Digest != envFP.Digest {
 			return false, "pool_env_digest_changed", strings.Join(diffPoolEnvFingerprint(p.envFP, envFP), ",")
 		}
@@ -625,7 +640,7 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 	permMode := EffectivePermissionMode(opts)
 	if !ephemeral && !opts.ProbeMode && strings.TrimSpace(opts.SessionID) != "" {
 		if sessDir := h.resolveSessionDir(opts); sessDir != "" {
-			if hasAny, found := piSessionScan(sessDir, sessionID); hasAny && !found {
+			if _, found := piSessionScan(sessDir, sessionID); !found {
 				return nil, WrapSessionResumeUnavailable("pi", sessionID, "file_not_found", nil)
 			}
 		}
@@ -701,14 +716,9 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 	if !textOnly && reqAgent != "" {
 		args = append(args, "--agent", reqAgent)
 	}
-	if !textOnly {
-		if appendPrompt := strings.TrimSpace(opts.SystemPromptAppend); appendPrompt != "" {
-			args = append(args, "--append-system-prompt", appendPrompt)
-		} else if opts.PlatformInstructionsPath != "" {
-			if info, err := os.Stat(opts.PlatformInstructionsPath); err == nil && !info.IsDir() {
-				args = append(args, "--append-system-prompt", opts.PlatformInstructionsPath)
-			}
-		}
+	appendPrompt := effectivePiAppendSystemPrompt(opts)
+	if appendPrompt != "" {
+		args = append(args, "--append-system-prompt", appendPrompt)
 	}
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = bot.Workspace
@@ -724,7 +734,7 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 		}
 		return nil, err
 	}
-	return &piProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: bot.Model, agent: reqAgent, sessionID: sessionID, permissionMode: permMode, envFP: computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP), tempDir: tempDir}, nil
+	return &piProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: bot.Model, thinkingLevel: thinkingLevel, agent: reqAgent, sessionID: sessionID, permissionMode: permMode, appendSystemPromptDigest: stringDigest(appendPrompt), envFP: computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP), tempDir: tempDir}, nil
 }
 func piAgentDir(opts RunOptions) string {
 	if dir := lookupEnvMaps("PI_CODING_AGENT_DIR", opts.ExtraEnv, opts.Bot.Env); dir != "" {
@@ -922,16 +932,22 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 	applyPoolAcquireInfo(partial, opts.SessionID, acqInfo)
 	timing := newTurnTimingTracker(started)
 	sessionOpenStart := time.Now()
-	if bot.Model != "" && bot.Model != p.model {
-		modelArg, thinkingLevel := splitPiModelThinking(bot.Model)
-		if thinkingLevel == "" {
-			thinkingLevel = strings.ToLower(modelOptionValue(bot.ModelOptions, ModelOptionIDEffort, ModelOptionIDThoughtLevel))
-		}
-		prevModelArg, prevThinking := splitPiModelThinking(p.model)
-		if thinkingLevel == "" && prevThinking != "" {
-			thinkingLevel = piDefaultThinkingLevel
-		}
-		if modelArg != prevModelArg {
+	modelArg, thinkingLevel := splitPiModelThinking(bot.Model)
+	if thinkingLevel == "" {
+		thinkingLevel = strings.ToLower(modelOptionValue(bot.ModelOptions, ModelOptionIDEffort, ModelOptionIDThoughtLevel))
+	}
+	prevModelArg, prevModelThinking := splitPiModelThinking(p.model)
+	prevThinking := p.thinkingLevel
+	if prevThinking == "" {
+		prevThinking = prevModelThinking
+	}
+	if thinkingLevel == "" && prevThinking != "" {
+		thinkingLevel = piDefaultThinkingLevel
+	}
+	modelChanged := bot.Model != "" && modelArg != prevModelArg
+	thinkingChanged := thinkingLevel != "" && (modelChanged || thinkingLevel != prevThinking)
+	if modelChanged || thinkingChanged || (bot.Model != "" && bot.Model != p.model) {
+		if modelChanged {
 			provider, id := splitModel(modelArg)
 			setEvt, err := h.call(ctx, p, map[string]any{"type": "set_model", "provider": provider, "modelId": id})
 			if err != nil {
@@ -951,7 +967,7 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 				}
 			}
 		}
-		if thinkingLevel != "" && (modelArg != prevModelArg || thinkingLevel != prevThinking) {
+		if thinkingChanged {
 			if _, err := h.call(ctx, p, map[string]any{"type": "set_thinking_level", "level": thinkingLevel}); err != nil {
 				dropProc()
 				if ctx.Err() != nil {
@@ -959,8 +975,11 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 				}
 				return partial, fmt.Errorf("pi set_thinking_level %q for model %q: %w", thinkingLevel, bot.Model, err)
 			}
+			p.thinkingLevel = thinkingLevel
 		}
-		p.model = bot.Model
+		if bot.Model != "" {
+			p.model = bot.Model
+		}
 	}
 	h.mu.Lock()
 	_, hasCachedCmds := h.commands[bot.ID]

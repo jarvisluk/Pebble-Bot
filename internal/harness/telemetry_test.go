@@ -93,12 +93,15 @@ while IFS= read -r line; do
 done
 `
 	tbMust(t, os.WriteFile(script, []byte(sh), 0o755))
-	h := &PiHarness{binary: script, commands: make(map[string][]SlashCommand)}
+	stateDir := filepath.Join(dir, "pi-state")
+	h := &PiHarness{binary: script, stateDir: stateDir, commands: make(map[string][]SlashCommand)}
 	defer h.Close()
 	res1 := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "pi-probe", Workspace: dir, Model: "openrouter/anthropic/claude-sonnet-4-5"}, Prompt: "via_openrouter", NoPool: true}))(t, "turn 1 failed: %v")
 	tbFailIf(t, res1.Provider != "openrouter" || res1.Model != "anthropic/claude-sonnet-4-5", "unexpected provider/model: %q / %q", res1.Provider, res1.Model)
 	tbFailIf(t, res1.Usage.CacheReadTokens != 4100 || res1.Usage.CacheWriteTokens != 300 || res1.Usage.TotalInputTokens() != 4600, "unexpected usage: %+v", res1.Usage)
 	tbFailIf(t, res1.SessionID == "", "expected non-empty SessionID for NoPool turn")
+	tbMust(t, os.MkdirAll(filepath.Join(stateDir, "sessions"), 0o700))
+	tbMust(t, os.WriteFile(filepath.Join(stateDir, "sessions", res1.SessionID+".jsonl"), []byte("{}\n"), 0o600))
 	res2 := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "pi-probe", Workspace: dir, Model: "anthropic/claude-sonnet-4-5"}, SessionID: res1.SessionID, Prompt: "via_anthropic", NoPool: true}))(t, "turn 2 failed: %v")
 	tbFailIf(t, res2.Provider != "anthropic" || res2.Model != "claude-sonnet-4-5" || res2.Usage.CacheWriteTokens != 4300, "unexpected turn 2 result: %+v", res2)
 	h.pool.mu.Lock()

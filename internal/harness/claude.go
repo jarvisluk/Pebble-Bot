@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,10 +30,79 @@ type ClaudeHarness struct {
 type claudeProc struct {
 	*lineProc
 	binary, workspace, model, effort, agent, sessionID, permissionMode string
+	appendSystemPromptDigest                                           string
 	hasPromptTool, workspaceSandbox, fastMode, windowConverged         bool
 	contextWindowTokens                                                int
 	envFP                                                              poolEnvFingerprint
 	readOnlyPaths                                                      map[string]struct{}
+}
+
+func stringDigest(s string) string {
+	if s == "" {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(s)))
+}
+
+func lookupEnvSlice(env []string, key string) (string, bool) {
+	prefix := key + "="
+	val, found := "", false
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			val, found = kv[len(prefix):], true
+		}
+	}
+	return val, found
+}
+
+func effectiveClaudeAppendSystemPrompt(opts RunOptions) string {
+	if opts.isTextOnly() {
+		return ""
+	}
+	appendPrompt := strings.TrimSpace(opts.SystemPromptAppend)
+	if appendPrompt == "" && shouldAvoidWorkspaceMutation(opts) && !opts.isComputerUseRole() {
+		appendPrompt = readPlatformInstructions(opts.PlatformInstructionsPath)
+	}
+	return appendPrompt
+}
+
+func readClaudeSettingsEnvKey(path, key string) (string, bool) {
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) == 0 {
+		return "", false
+	}
+	var doc struct {
+		Env map[string]string `json:"env"`
+	}
+	if json.Unmarshal(raw, &doc) != nil || len(doc.Env) == 0 {
+		return "", false
+	}
+	v, ok := doc.Env[key]
+	return v, ok
+}
+
+func shouldOverrideClaudeToolSearchAuto(opts RunOptions, env []string) bool {
+	if v, ok := lookupEnvSlice(env, "ENABLE_TOOL_SEARCH"); ok {
+		return strings.EqualFold(strings.TrimSpace(v), "auto")
+	}
+	val, found := "", false
+	if cfgDir := claudeConfigDir(opts.ExtraEnv, opts.Bot.Env); cfgDir != "" {
+		if v, ok := readClaudeSettingsEnvKey(filepath.Join(cfgDir, "settings.json"), "ENABLE_TOOL_SEARCH"); ok {
+			val, found = v, true
+		}
+		if v, ok := readClaudeSettingsEnvKey(filepath.Join(cfgDir, "settings.local.json"), "ENABLE_TOOL_SEARCH"); ok {
+			val, found = v, true
+		}
+	}
+	if ws := strings.TrimSpace(opts.Bot.Workspace); ws != "" {
+		if v, ok := readClaudeSettingsEnvKey(filepath.Join(ws, ".claude", "settings.json"), "ENABLE_TOOL_SEARCH"); ok {
+			val, found = v, true
+		}
+		if v, ok := readClaudeSettingsEnvKey(filepath.Join(ws, ".claude", "settings.local.json"), "ENABLE_TOOL_SEARCH"); ok {
+			val, found = v, true
+		}
+	}
+	return found && strings.EqualFold(strings.TrimSpace(val), "auto")
 }
 
 func (h *ClaudeHarness) effectiveInterruptWait() time.Duration {
@@ -354,6 +424,7 @@ func (h *ClaudeHarness) proc(opts RunOptions) (*claudeProc, func(), poolAcquireI
 	bot, bin, mode := opts.Bot, h.effectiveBinary(), EffectivePermissionMode(opts)
 	baseModel, effort, fastMode := resolveClaudeModelOptions(bot)
 	agent, needPromptTool := strings.TrimSpace(bot.Agent), !opts.isTextOnly()
+	appendPromptDigest := stringDigest(effectiveClaudeAppendSystemPrompt(opts))
 	envFP := computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeWindow|poolDigestIncludeMCP)
 	return h.pool.acquireObserved(bot.ID, func(p *claudeProc) (bool, string, string) {
 		if p.binary != bin {
@@ -388,6 +459,9 @@ func (h *ClaudeHarness) proc(opts RunOptions) (*claudeProc, func(), poolAcquireI
 		}
 		if !p.coversReadOnlyPaths(opts.ReadOnlyPaths) {
 			return false, "read_only_paths_changed", ""
+		}
+		if p.appendSystemPromptDigest != appendPromptDigest {
+			return false, "system_prompt_changed", ""
 		}
 		if p.envFP.Digest != envFP.Digest {
 			ok, diff := isDefaultContextWindowConvergence(p.envFP, envFP, p.contextWindowTokens, opts.ContextWindowTokens, p.windowConverged)
@@ -507,14 +581,9 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 	if args = append(args, "--permission-mode", claudeCLIPermMode(mode)); needPromptTool {
 		args = append(args, "--permission-prompt-tool", "stdio")
 	}
-	if !textOnly {
-		appendPrompt := strings.TrimSpace(opts.SystemPromptAppend)
-		if appendPrompt == "" && skipWorkspaceWrites && !isComputerUse {
-			appendPrompt = readPlatformInstructions(opts.PlatformInstructionsPath)
-		}
-		if appendPrompt != "" {
-			args = append(args, "--append-system-prompt", appendPrompt)
-		}
+	appendPrompt := effectiveClaudeAppendSystemPrompt(opts)
+	if appendPrompt != "" {
+		args = append(args, "--append-system-prompt", appendPrompt)
 	}
 	claudeSettings := `{"disableAllHooks":true}`
 	if !textOnly && fastMode {
@@ -551,6 +620,14 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 		}
 	}
 	cmd.Env = procEnv(cmd, opts)
+	if !ephemeral && opts.SessionID != "" {
+		if _, ok := lookupEnvSlice(cmd.Env, "MCP_CONNECTION_NONBLOCKING"); !ok {
+			cmd.Env = setEnvVar(cmd.Env, "MCP_CONNECTION_NONBLOCKING", "0")
+		}
+	}
+	if shouldOverrideClaudeToolSearchAuto(opts, cmd.Env) {
+		cmd.Env = setEnvVar(cmd.Env, "ENABLE_TOOL_SEARCH", "true")
+	}
 	if !textOnly && opts.AutoCompactThresholdPct > 0 && lookupEnvMaps("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", opts.ExtraEnv, opts.Bot.Env) == "" {
 		cmd.Env = setEnvVar(cmd.Env, "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", strconv.Itoa(opts.AutoCompactThresholdPct))
 	}
@@ -558,7 +635,7 @@ func (h *ClaudeHarness) startProc(bin string, opts RunOptions, ephemeral bool) (
 	if err != nil {
 		return nil, err
 	}
-	return &claudeProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: baseModel, effort: effort, fastMode: fastMode, agent: agent, sessionID: opts.SessionID, permissionMode: mode, hasPromptTool: needPromptTool, workspaceSandbox: opts.WorkspaceSandbox, contextWindowTokens: opts.ContextWindowTokens, envFP: computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeWindow|poolDigestIncludeMCP), readOnlyPaths: readOnlySet}, nil
+	return &claudeProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: baseModel, effort: effort, fastMode: fastMode, agent: agent, sessionID: opts.SessionID, permissionMode: mode, appendSystemPromptDigest: stringDigest(appendPrompt), hasPromptTool: needPromptTool, workspaceSandbox: opts.WorkspaceSandbox, contextWindowTokens: opts.ContextWindowTokens, envFP: computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeWindow|poolDigestIncludeMCP), readOnlyPaths: readOnlySet}, nil
 }
 func (h *ClaudeHarness) drop(botID string, p *claudeProc) { h.pool.drop(botID, p) }
 func isClaudeSessionResumeError(baseErr error, detail string) bool {

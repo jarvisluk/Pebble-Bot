@@ -92,6 +92,9 @@ func prependPlatformInstructions(prompt, inst string) string {
 	}
 	const prefix = "[Pebble Platform Instructions]\n"
 	const suffix = "\n[/Pebble Platform Instructions]"
+	if strings.Contains(prompt, prefix) {
+		return prompt
+	}
 	if strings.TrimSpace(prompt) == "" {
 		return prefix + inst + suffix
 	}
@@ -175,7 +178,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 	if m := strings.TrimSpace(bot.Model); m != "" && m != "default" {
 		resolvedModel = m
 	}
-	partial, baseTotalIn, baseTotalOut, baseTotalCached, hasTotalBaseline := &TurnResult{BotID: bot.ID, SessionID: p.threadID, Provider: resolvedProvider, Model: resolvedModel}, p.prevTotalInput, p.prevTotalOutput, p.prevTotalCacheRead, p.hasTotalBaseline || opts.SessionID == ""
+	partial, baseTotalIn, baseTotalOut, baseTotalCached, baseTotalCostUSD, hasTotalBaseline := &TurnResult{BotID: bot.ID, SessionID: p.threadID, Provider: resolvedProvider, Model: resolvedModel}, p.prevTotalInput, p.prevTotalOutput, p.prevTotalCacheRead, p.prevTotalCostUSD, p.hasTotalBaseline || opts.SessionID == ""
 	applyPoolAcquireInfo(partial, opts.SessionID, acqInfo)
 	if !acqInfo.Reused {
 		tm := ensureTurnTiming(partial)
@@ -188,8 +191,11 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 	var tools []string
 	var usage = Usage{InputIncludesCache: true}
 	var stepSumIn, stepSumOut, stepSumCached int
+	var stepSumCostUSD float64
 	var hasLatestTotal bool
 	var latestTotalIn, latestTotalOut, latestTotalCached int
+	var hasLatestTotalCost bool
+	var latestTotalCostUSD float64
 	var turnID string
 	var turnDone bool
 	var turnFailed string
@@ -380,13 +386,6 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 				if w := tu.TokenUsage.ModelContextWindow; w != nil && *w > 0 {
 					usage.ContextWindowTokens = *w
 				}
-				if tu.TokenUsage.CostUSD > 0 {
-					usage.CostUSD = tu.TokenUsage.CostUSD
-				} else if tu.TokenUsage.Total != nil && tu.TokenUsage.Total.CostUSD > 0 {
-					usage.CostUSD = tu.TokenUsage.Total.CostUSD
-				} else if tu.TokenUsage.Last != nil && tu.TokenUsage.Last.CostUSD > 0 {
-					usage.CostUSD += tu.TokenUsage.Last.CostUSD
-				}
 				if tot := tu.TokenUsage.Total; tot != nil {
 					if hasLatestTotal && tot.InputTokens == latestTotalIn && tot.OutputTokens == latestTotalOut && tot.CachedInputTokens == latestTotalCached {
 						break
@@ -409,6 +408,27 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 						stepSumOut += last.OutputTokens
 						stepSumCached += last.CachedInputTokens
 					}
+					if tu.TokenUsage.Last.CostUSD > 0 {
+						stepSumCostUSD += tu.TokenUsage.Last.CostUSD
+					}
+				}
+				totalCost := tu.TokenUsage.CostUSD
+				if totalCost <= 0 && tu.TokenUsage.Total != nil && tu.TokenUsage.Total.CostUSD > 0 {
+					totalCost = tu.TokenUsage.Total.CostUSD
+				}
+				if totalCost > 0 {
+					hasLatestTotalCost, latestTotalCostUSD = true, totalCost
+					if hasTotalBaseline {
+						if delta := totalCost - baseTotalCostUSD; delta > 0 {
+							usage.CostUSD = delta
+						} else {
+							usage.CostUSD = 0
+						}
+					} else if stepSumCostUSD > 0 {
+						usage.CostUSD = stepSumCostUSD
+					}
+				} else if stepSumCostUSD > 0 {
+					usage.CostUSD = stepSumCostUSD
 				}
 				if tu.TokenUsage.Total != nil {
 					hasLatestTotal, latestTotalIn, latestTotalOut, latestTotalCached = true, tu.TokenUsage.Total.InputTokens, tu.TokenUsage.Total.OutputTokens, tu.TokenUsage.Total.CachedInputTokens
@@ -417,7 +437,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 					} else if usage.Steps > 0 {
 						usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens = stepSumIn, stepSumOut, stepSumCached
 					} else {
-						usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, usage.AggregatedOnly = latestTotalIn, latestTotalOut, latestTotalCached, true
+						usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, usage.AggregatedOnly = 0, 0, 0, true
 					}
 				} else if usage.Steps > 0 {
 					usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens = stepSumIn, stepSumOut, stepSumCached
@@ -516,13 +536,23 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 		select {
 		case <-ctx.Done():
 			p.cancelAllPerms()
-			p.sendInterrupt(turnID)
-			p.drainBrieflyOnInterrupt(onNotify, func() bool { return turnDone })
+			intErr := p.sendInterrupt(turnID)
+			if intErr == nil {
+				p.drainBrieflyOnInterrupt(onNotify, func() bool { return turnDone })
+			}
+			if hasLatestTotal {
+				p.prevTotalInput, p.prevTotalOutput, p.prevTotalCacheRead, p.hasTotalBaseline = latestTotalIn, latestTotalOut, latestTotalCached, true
+			}
+			if hasLatestTotalCost {
+				p.prevTotalCostUSD = latestTotalCostUSD
+			}
 			if partial.Text = textTracker.finalText(); partial.Text == "" {
 				partial.Text = fallbackMsg
 			}
 			partial.Tools = tools
-			dropProc()
+			if intErr != nil || !turnDone || !p.alive() {
+				dropProc()
+			}
 			timing.applyTo(ctx, partial)
 			return partial, false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 		case req, ok := <-steerCh:
@@ -590,6 +620,9 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 	}
 	if hasLatestTotal {
 		p.prevTotalInput, p.prevTotalOutput, p.prevTotalCacheRead, p.hasTotalBaseline = latestTotalIn, latestTotalOut, latestTotalCached, true
+	}
+	if hasLatestTotalCost {
+		p.prevTotalCostUSD = latestTotalCostUSD
 	}
 	if partial.Tools = tools; interrupted {
 		partial.Text = finalText
