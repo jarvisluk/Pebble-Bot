@@ -13,7 +13,7 @@ private fun PebbleStore.meshEntryHints(profile: ServerProfile): List<String> {
     if (key.isBlank()) return emptyList()
     return loadMeshEntryHints()[key].orEmpty().filter { it.lowercase().startsWith("mesh://") }
 }
-private fun PebbleStore.saveMeshEntryHints(links: List<String>?, fallbackDirect: String?, profile: ServerProfile) {
+internal fun PebbleStore.saveMeshEntryHints(links: List<String>?, fallbackDirect: String?, profile: ServerProfile) {
     if (isEphemeralSession) return
     val key = profileDirectHintKey(profile)
     if (key.isBlank()) return

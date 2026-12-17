@@ -4,6 +4,26 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.fillMaxSize; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.FilledTonalButton; import androidx.compose.material3.Icon; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.runtime.Composable; import androidx.compose.runtime.DisposableEffect; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableIntStateOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset; import androidx.compose.ui.geometry.Rect; import androidx.compose.ui.geometry.RoundRect; import androidx.compose.ui.graphics.ClipOp; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.Path; import androidx.compose.ui.graphics.Shape; import androidx.compose.ui.graphics.drawscope.Stroke; import androidx.compose.ui.graphics.drawscope.clipPath; import androidx.compose.ui.layout.onSizeChanged; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalView; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.unit.dp; import androidx.compose.ui.unit.sp; import androidx.compose.ui.viewinterop.AndroidView; import androidx.core.content.ContextCompat; import androidx.lifecycle.compose.LocalLifecycleOwner; import ai.pebble.android.i18n.L; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.PebbleFont; import com.google.mlkit.vision.barcode.BarcodeScannerOptions; import com.google.mlkit.vision.barcode.BarcodeScanning; import com.google.mlkit.vision.barcode.common.Barcode; import com.google.mlkit.vision.common.InputImage; import kotlinx.coroutines.delay; import java.util.concurrent.Executors; import java.util.concurrent.TimeUnit; import java.util.concurrent.atomic.AtomicBoolean; import androidx.compose.ui.res.painterResource; import ai.pebble.android.ui.theme.PebbleIcons
+internal object QrCameraPrewarmer {
+    @Volatile private var providerFuture: com.google.common.util.concurrent.ListenableFuture<ProcessCameraProvider>? = null
+
+    fun warmUp(context: android.content.Context) {
+        val appCtx = context.applicationContext
+        if (ContextCompat.checkSelfPermission(appCtx, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return
+        if (providerFuture == null) {
+            providerFuture = ProcessCameraProvider.getInstance(appCtx)
+        }
+    }
+
+    fun getOrFetchProvider(context: android.content.Context): com.google.common.util.concurrent.ListenableFuture<ProcessCameraProvider> {
+        val existing = providerFuture
+        if (existing != null) return existing
+        val created = ProcessCameraProvider.getInstance(context.applicationContext)
+        providerFuture = created
+        return created
+    }
+}
+
 internal fun isValidPairingQr(code: String): Boolean {
     val lower = code.trim().lowercase()
     return lower.startsWith("pebble://join") ||
@@ -32,7 +52,7 @@ fun QrScannerBox(onCode: (String) -> Unit, onMessage: (String) -> Unit, modifier
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx -> val pv = PreviewView(ctx).apply { implementationMode = PreviewView.ImplementationMode.COMPATIBLE; scaleType = PreviewView.ScaleType.FILL_CENTER }
-                    val future = ProcessCameraProvider.getInstance(ctx)
+                    val future = QrCameraPrewarmer.getOrFetchProvider(ctx)
                     future.addListener({
                         val provider = runCatching { future.get() }.getOrNull() ?: return@addListener; if (disposed.get()) return@addListener; cameraProviderRef = provider; val preview = Preview.Builder().build().also { it.surfaceProvider = pv.surfaceProvider }; val analysis = ImageAnalysis.Builder().setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).setResolutionSelector(ResolutionSelector.Builder().setResolutionStrategy(ResolutionStrategy(Size(1280, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)).build()).build()
                         analysis.setAnalyzer(executor) { imageProxy -> val mediaImage = imageProxy.image

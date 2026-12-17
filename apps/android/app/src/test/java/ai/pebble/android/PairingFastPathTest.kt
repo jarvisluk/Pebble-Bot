@@ -2,6 +2,12 @@ package ai.pebble.android
 
 import ai.pebble.android.data.EndpointRacer
 import ai.pebble.android.data.HubException
+import ai.pebble.android.data.HubJson
+import ai.pebble.android.data.LANDiscoveredPeer
+import ai.pebble.android.data.LANMeshGroup
+import ai.pebble.android.data.MeshJoinBootstrap
+import ai.pebble.android.data.cleanDiscoveredHostName
+import ai.pebble.android.data.resolvedDiscoveredHostName
 import ai.pebble.android.data.PairingPhase
 import ai.pebble.android.data.ParsedMeshInvite
 import ai.pebble.android.data.RaceCandidate
@@ -264,5 +270,65 @@ class PairingFastPathTest {
         job.join()
         assertTrue(cand1Cancelled.get())
         assertTrue(cand2Cancelled.get())
+    }
+
+    @Test
+    fun lanDiscoveryHostnameSanitizationStripsPeerIdTailsAndLocalSuffix() {
+        assertEquals("predator", cleanDiscoveredHostName("predator-a0c1-5d43350874"))
+        assertEquals("predator", cleanDiscoveredHostName("predator-a0c1-5d43350874.local."))
+        assertEquals("Mac-Mini", cleanDiscoveredHostName("Mac-Mini.local."))
+        assertEquals("Mac-Mini", cleanDiscoveredHostName("Mac-Mini.local"))
+        assertEquals("workstation", cleanDiscoveredHostName("workstation-5d43350874"))
+        assertEquals("mac-mini-2", cleanDiscoveredHostName("mac-mini-2"))
+        assertEquals(
+            "Mac Mini",
+            resolvedDiscoveredHostName(
+                mapOf("name" to "Mac Mini", "hostname" to "mac-mini.local"),
+                fallback = "predator-a0c1-5d43350874",
+            ),
+        )
+        assertEquals(
+            "predator",
+            resolvedDiscoveredHostName(
+                mapOf("hostname" to "predator-a0c1-5d43350874.local."),
+                fallback = "fallback-0000-11223344",
+            ),
+        )
+    }
+
+    @Test
+    fun lanMeshGroupCandidateLinksAndBootstrapPeersIncludeAllMachines() {
+        val p1 = LANDiscoveredPeer(
+            peerId = "peer1",
+            meshId = "mesh-1",
+            name = "predator-a0c1-5d43350874",
+            priorityTier = "primary",
+            meshPort = 3789,
+            addrs = listOf("192.168.31.13:3789", "192.168.31.14:3789"),
+            meshLink = "mesh://peer1@192.168.31.13:3789",
+        )
+        val p2 = LANDiscoveredPeer(
+            peerId = "peer2",
+            meshId = "mesh-1",
+            name = "Mac-Mini.local",
+            priorityTier = "standard",
+            meshPort = 3789,
+            addrs = listOf("192.168.31.20:3789"),
+            meshLink = "mesh://peer2@192.168.31.20:3789",
+        )
+        assertEquals("predator", p1.displayName)
+        assertEquals("Mac-Mini", p2.displayName)
+        val group = LANMeshGroup(meshId = "mesh-1", primaryPeer = p1, peers = listOf(p1, p2))
+        val links = group.candidateMeshLinks()
+        assertEquals(2, links.size)
+        assertTrue(links[0].contains("192.168.31.13:3789") && links[0].contains("192.168.31.14"))
+        assertEquals("mesh://peer2@192.168.31.20:3789", links[1])
+
+        val bs = HubJson.decodeFromString<MeshJoinBootstrap>(
+            """{"meshId":"mesh-1","meshLink":"mesh://peer1@192.168.31.13:3789","peers":[{"peerId":"peer2","name":"Mac Mini","link":"mesh://peer2@192.168.31.20:3789","online":true},{"peerId":"peer3","name":"MacBook","link":"mesh://peer3@192.168.31.21:3789","online":true}]}"""
+        )
+        assertEquals(2, bs.peers.size)
+        assertEquals("mesh://peer2@192.168.31.20:3789", bs.peers[0].link)
+        assertEquals("mesh://peer3@192.168.31.21:3789", bs.peers[1].link)
     }
 }
