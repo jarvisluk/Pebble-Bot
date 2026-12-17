@@ -31,12 +31,106 @@ export function reorderManualBot(
   if (from >= 0 && to >= 0) { if (from === to) return state; const [moved] = nextEntries.splice(from, 1); nextEntries.splice(to, 0, moved); return { ...base, groups: nextGroups, entries: nextEntries }; } const filteredEntries = nextEntries.filter((e) => !(e.type === 'bot' && e.id === draggedId)); const targetPos = filteredEntries.findIndex((e) => e.type === 'bot' && e.id === targetBotId); if (targetPos >= 0) { filteredEntries.splice(targetPos, 0, { type: 'bot', id: draggedId }); } else { filteredEntries.push({ type: 'bot', id: draggedId }); } return { ...base, groups: nextGroups, entries: filteredEntries };
 }
 export function reorderManualGroup(state: BotListLayoutState, draggedGroupId: string, targetEntry: BotManualEntry, allBotIds: string[]): BotListLayoutState { if (targetEntry.type === 'group' && targetEntry.id === draggedGroupId) return state; const base = materializeEntries(state, allBotIds); const nextEntries = [...base.entries]; const from = nextEntries.findIndex((e) => e.type === 'group' && e.id === draggedGroupId); const to = nextEntries.findIndex((e) => e.type === targetEntry.type && e.id === targetEntry.id); if (from < 0 || to < 0 || from === to) return state; const [moved] = nextEntries.splice(from, 1); nextEntries.splice(to, 0, moved); return { ...base, entries: nextEntries }; }
+function compareDescTimestamp(ta: string, tb: string): number {
+  if (ta === tb) return 0;
+  return ta < tb ? 1 : -1;
+}
+
 export function resolveBotList<T extends BotLike>(
   state: BotListLayoutState, bots: T[], lastTimestamps: Record<string, string>, query: string
 ): ResolvedBotList<T> {
-  const q = query.trim().toLowerCase(); const byId = new Map(bots.map((b) => [b.id, b])); const rawIdx = new Map(bots.map((b, i) => [b.id, i])); const pinnedRank = new Map(state.pinnedIds.map((id, i) => [id, i]));
-  if (q) { const matched = bots.filter((b) => `${b.name} ${b.tag || ''} ${b.id} ${b.description || ''}`.toLowerCase().includes(q)); const flatRank = new Map(flattenedManualBotIds(state).map((id, i) => [id, i])); const sorted = [...matched].sort((a, b) => { const ap = pinnedRank.get(a.id); const bp = pinnedRank.get(b.id); if (ap !== undefined && bp !== undefined) return ap - bp; if (ap !== undefined) return -1; if (bp !== undefined) return 1; if (state.sortMode === 'manual') { const ma = flatRank.get(a.id); const mb = flatRank.get(b.id); if (ma !== undefined && mb !== undefined) return ma - mb; if (ma !== undefined) return -1; if (mb !== undefined) return 1; return (rawIdx.get(a.id) ?? 0) - (rawIdx.get(b.id) ?? 0); } const ta = lastTimestamps[a.id] || ''; const tb = lastTimestamps[b.id] || ''; if (ta !== tb) return tb.localeCompare(ta); return (rawIdx.get(a.id) ?? 0) - (rawIdx.get(b.id) ?? 0); }); return { pinned: [], recentUnpinned: [], manualItems: [], searchResults: sorted, isSearching: true, showPinnedDivider: false, isEmpty: sorted.length === 0 }; }
-  const pinned = state.pinnedIds.map((id) => byId.get(id)).filter((b): b is T => Boolean(b)); const pinnedSet = new Set(pinned.map((b) => b.id)); if (state.sortMode === 'recent') { const recentUnpinned = bots .filter((b) => !pinnedSet.has(b.id)) .sort((a, b) => { const ta = lastTimestamps[a.id] || ''; const tb = lastTimestamps[b.id] || ''; if (ta !== tb) return tb.localeCompare(ta); return (rawIdx.get(a.id) ?? 0) - (rawIdx.get(b.id) ?? 0); }); return { pinned, recentUnpinned, manualItems: [], searchResults: [], isSearching: false, showPinnedDivider: pinned.length > 0 && recentUnpinned.length > 0, isEmpty: pinned.length === 0 && recentUnpinned.length === 0 }; } const groupMap = new Map(state.groups.map((g) => [g.id, g])); const groupedSet = new Set(state.groups.flatMap((g) => g.botIds)); const emittedGroups = new Set<string>(); const emittedBots = new Set<string>(); const manualItems: Array<ResolvedManualItem<T>> = [];
+  const q = query.trim().toLowerCase();
+  if (q) {
+    const pinnedRank = new Map<string, number>();
+    for (let i = 0; i < state.pinnedIds.length; i += 1) {
+      pinnedRank.set(state.pinnedIds[i], i);
+    }
+    const matched: T[] = [];
+    for (let i = 0; i < bots.length; i += 1) {
+      const b = bots[i];
+      if (
+        b.name.toLowerCase().includes(q) ||
+        (b.tag && b.tag.toLowerCase().includes(q)) ||
+        b.id.toLowerCase().includes(q) ||
+        (b.description && b.description.toLowerCase().includes(q))
+      ) {
+        matched.push(b);
+      }
+    }
+    const flatRank =
+      state.sortMode === 'manual'
+        ? new Map(flattenedManualBotIds(state).map((id, i) => [id, i]))
+        : null;
+    matched.sort((a, b) => {
+      const ap = pinnedRank.get(a.id);
+      const bp = pinnedRank.get(b.id);
+      if (ap !== undefined && bp !== undefined) return ap - bp;
+      if (ap !== undefined) return -1;
+      if (bp !== undefined) return 1;
+      if (flatRank) {
+        const ma = flatRank.get(a.id);
+        const mb = flatRank.get(b.id);
+        if (ma !== undefined && mb !== undefined) return ma - mb;
+        if (ma !== undefined) return -1;
+        if (mb !== undefined) return 1;
+        return 0;
+      }
+      const ta = lastTimestamps[a.id] || '';
+      const tb = lastTimestamps[b.id] || '';
+      if (ta !== tb) return compareDescTimestamp(ta, tb);
+      return 0;
+    });
+    return { pinned: [], recentUnpinned: [], manualItems: [], searchResults: matched, isSearching: true, showPinnedDivider: false, isEmpty: matched.length === 0 };
+  }
+  if (state.sortMode === 'recent') {
+    const pinned: T[] = [];
+    const recentUnpinned: T[] = [];
+    if (state.pinnedIds.length === 0) {
+      for (let i = 0; i < bots.length; i += 1) {
+        recentUnpinned.push(bots[i]);
+      }
+    } else {
+      const pinnedSet = new Set(state.pinnedIds);
+      const pinnedById = new Map<string, T>();
+      for (let i = 0; i < bots.length; i += 1) {
+        const b = bots[i];
+        if (pinnedSet.has(b.id)) pinnedById.set(b.id, b);
+        else recentUnpinned.push(b);
+      }
+      for (let i = 0; i < state.pinnedIds.length; i += 1) {
+        const b = pinnedById.get(state.pinnedIds[i]);
+        if (b) pinned.push(b);
+      }
+    }
+    recentUnpinned.sort((a, b) => {
+      const ta = lastTimestamps[a.id] || '';
+      const tb = lastTimestamps[b.id] || '';
+      if (ta !== tb) return compareDescTimestamp(ta, tb);
+      return 0;
+    });
+    return { pinned, recentUnpinned, manualItems: [], searchResults: [], isSearching: false, showPinnedDivider: pinned.length > 0 && recentUnpinned.length > 0, isEmpty: pinned.length === 0 && recentUnpinned.length === 0 };
+  }
+  const byId = new Map<string, T>();
+  for (let i = 0; i < bots.length; i += 1) {
+    byId.set(bots[i].id, bots[i]);
+  }
+  const pinned: T[] = [];
+  const pinnedSet = new Set<string>();
+  for (let i = 0; i < state.pinnedIds.length; i += 1) {
+    const b = byId.get(state.pinnedIds[i]);
+    if (b) {
+      pinned.push(b);
+      pinnedSet.add(b.id);
+    }
+  }
+  const groupMap = new Map(state.groups.map((g) => [g.id, g]));
+  const groupedSet = new Set<string>();
+  for (const g of state.groups) {
+    for (const bid of g.botIds) groupedSet.add(bid);
+  }
+  const emittedGroups = new Set<string>();
+  const emittedBots = new Set<string>();
+  const manualItems: Array<ResolvedManualItem<T>> = [];
   for (const e of state.entries) { if (e.type === 'group') { const g = groupMap.get(e.id); if (!g || emittedGroups.has(g.id)) continue; emittedGroups.add(g.id); const members = g.botIds .filter((bid) => !pinnedSet.has(bid) && !emittedBots.has(bid)) .map((bid) => { const b = byId.get(bid); if (b) emittedBots.add(bid); return b; }) .filter((b): b is T => Boolean(b)); manualItems.push({ kind: 'group', group: g, members }); } else { if (pinnedSet.has(e.id) || groupedSet.has(e.id) || emittedBots.has(e.id)) continue; const b = byId.get(e.id); if (b) { emittedBots.add(e.id); manualItems.push({ kind: 'bot', bot: b }); } } } for (const g of state.groups) { if (emittedGroups.has(g.id)) continue; emittedGroups.add(g.id); const members = g.botIds .filter((bid) => !pinnedSet.has(bid) && !emittedBots.has(bid)) .map((bid) => { const b = byId.get(bid); if (b) emittedBots.add(bid); return b; }) .filter((b): b is T => Boolean(b)); manualItems.push({ kind: 'group', group: g, members }); }
   for (const b of bots) { if (!pinnedSet.has(b.id) && !emittedBots.has(b.id)) { emittedBots.add(b.id); manualItems.push({ kind: 'bot', bot: b }); } } return { pinned, recentUnpinned: [], manualItems, searchResults: [], isSearching: false, showPinnedDivider: pinned.length > 0 && manualItems.length > 0, isEmpty: pinned.length === 0 && manualItems.length === 0 };
 }

@@ -199,7 +199,41 @@ const StageShellInner: React.FC<StageShellProps> = ({
   useEffect(() => { const clientId = viewerClientIdRef.current; return () => { if (hadReportedFocusRef.current && authenticatedRef.current) { hadReportedFocusRef.current = false; api('/api/desktop/viewer', { method: 'POST', body: { clientId, clear: true } }).catch(() => {}); } }; }, []); useEffect(() => { if (!deskOpen || !scrollRequest || scrollRequest.botId !== activeBotId) return; if (appliedStageScrollSeqRef.current === scrollRequest.seq) return; appliedStageScrollSeqRef.current = scrollRequest.seq; const applyStageScroll = () => { const body = stageBodyRef.current; if (!body) return; const sc = body.querySelector<HTMLElement>('.subchat-body, .ripple-feed, .ws-preview-body'); if (!sc) return; const top = scrollRequest.position === 'top' ? 0 : sc.scrollHeight; if (typeof sc.scrollTo === 'function') { sc.scrollTo({ top, behavior: 'smooth' }); } else { sc.scrollTop = top; } }; const rafId = window.requestAnimationFrame(applyStageScroll); const timerId = window.setTimeout(applyStageScroll, 250); return () => { window.cancelAnimationFrame(rafId); window.clearTimeout(timerId); }; }, [deskOpen, activeBotId, scrollRequest]); const activeBotMessages = activeBotId ? msgsMap[activeBotId] || EMPTY_MESSAGES : EMPTY_MESSAGES; const activeBotTasks = activeBotId ? tasksMap[activeBotId] || EMPTY_TASKS : EMPTY_TASKS;
   const activeBotRipples = activeBotId ? ripplesMap[activeBotId] || EMPTY_RIPPLES : EMPTY_RIPPLES; const activeBotApprovals = useMemo(() => { if (!activeBotId || approvals.length === 0) return EMPTY_APPROVALS; const filtered = approvals.filter((a) => a.botId === activeBotId); return filtered.length > 0 ? filtered : EMPTY_APPROVALS; }, [activeBotId, approvals]); const activeBotQuestions = useMemo(() => { if (!activeBotId || questions.length === 0) return EMPTY_QUESTIONS; const filtered = questions.filter((q) => q.botId === activeBotId); return filtered.length > 0 ? filtered : EMPTY_QUESTIONS; }, [activeBotId, questions]); const activeBotSecrets = useMemo(() => { if (!activeBotId || secrets.length === 0) return EMPTY_SECRETS; const filtered = secrets.filter((s) => s.botId === activeBotId); return filtered.length > 0 ? filtered : EMPTY_SECRETS; }, [activeBotId, secrets]); const handleConsumePendingInsert = useCallback((seq: number) => setStageInsert((cur) => (cur?.seq === seq ? null : cur)), [setStageInsert]);
   const handleSideOpenDesktopTarget = useCallback((target: string, targetBotId?: string) => { const resolved = target || 'local'; const cleanBot = (targetBotId || '').trim(); const resolvedBot = cleanBot && bots.some((b) => b.id === cleanBot) ? cleanBot : activeBotId || ''; if (resolvedBot && resolvedBot !== activeBotId) { void selectBot(resolvedBot); } setDeskTarget(resolved); onOpenStageTab(createDesktopTab(translate.bind(null, lang), resolved), false, resolvedBot || undefined); }, [activeBotId, bots, lang, onOpenStageTab, selectBot, setDeskTarget]); const handleSideResolveTakeover = useCallback((to: TakeoverRequest) => void handleResolveTakeover(to), [handleResolveTakeover]); const handleSideOpenCollab = useCallback((peerId: string) => setCollabPeerId(peerId), [setCollabPeerId]); const handleSideOpenCreate = useCallback(() => { setDeskOpen(false); closeAllOverlays(); setCreateOpen(true); }, [closeAllOverlays, setCreateOpen, setDeskOpen]); const handleSideSelectBot = useCallback((id: string) => void selectBot(id), [selectBot]);
-  const handleCloseDesktopChat = useCallback(() => setDeskChatOpen(false), [setDeskChatOpen]); const handleBackFromDesktop = useCallback(() => setDeskOpen(false), [setDeskOpen]); const activeTaskId = activeTab?.kind === 'task' ? activeTab.taskId || (activeTab.id.startsWith('task:') ? activeTab.id.slice('task:'.length) : activeTab.id) : ''; const activeTask = activeTaskId ? Object.values(tasksMap) .flat() .find((item) => item.id === activeTaskId) || null : null; const activeRippleId = activeTab?.kind === 'ripple' ? activeTab.rippleId || (activeTab.id.startsWith('ripple:') ? activeTab.id.slice('ripple:'.length) : activeTab.id) : ''; const activeRipple = activeRippleId ? Object.values(ripplesMap) .flat() .find((item) => item.id === activeRippleId) || null : null; const botAccentStyle: React.CSSProperties | undefined = activeBot ? ({ '--bot-accent': botColor(activeBot.id, bots), '--bot-accent-text': contrastText(botColor(activeBot.id, bots)) } as React.CSSProperties) : undefined;
+  const handleCloseDesktopChat = useCallback(() => setDeskChatOpen(false), [setDeskChatOpen]);
+  const handleBackFromDesktop = useCallback(() => setDeskOpen(false), [setDeskOpen]);
+  const activeTaskId = activeTab?.kind === 'task' ? activeTab.taskId || (activeTab.id.startsWith('task:') ? activeTab.id.slice('task:'.length) : activeTab.id) : '';
+  const activeTask = useMemo(() => {
+    if (!activeTaskId) return null;
+    if (activeBotId && tasksMap[activeBotId]) {
+      const hit = tasksMap[activeBotId].find((item) => item.id === activeTaskId);
+      if (hit) return hit;
+    }
+    for (const botId in tasksMap) {
+      if (botId === activeBotId) continue;
+      const list = tasksMap[botId];
+      if (!list) continue;
+      const hit = list.find((item) => item.id === activeTaskId);
+      if (hit) return hit;
+    }
+    return null;
+  }, [activeBotId, activeTaskId, tasksMap]);
+  const activeRippleId = activeTab?.kind === 'ripple' ? activeTab.rippleId || (activeTab.id.startsWith('ripple:') ? activeTab.id.slice('ripple:'.length) : activeTab.id) : '';
+  const activeRipple = useMemo(() => {
+    if (!activeRippleId) return null;
+    if (activeBotId && ripplesMap[activeBotId]) {
+      const hit = ripplesMap[activeBotId].find((item) => item.id === activeRippleId);
+      if (hit) return hit;
+    }
+    for (const botId in ripplesMap) {
+      if (botId === activeBotId) continue;
+      const list = ripplesMap[botId];
+      if (!list) continue;
+      const hit = list.find((item) => item.id === activeRippleId);
+      if (hit) return hit;
+    }
+    return null;
+  }, [activeBotId, activeRippleId, ripplesMap]);
+  const botAccentStyle: React.CSSProperties | undefined = activeBot ? ({ '--bot-accent': botColor(activeBot.id, bots), '--bot-accent-text': contrastText(botColor(activeBot.id, bots)) } as React.CSSProperties) : undefined;
   return (
     <div id="deskShell" className={`desk-fs-shell stage-shell${deskChatOpen ? ' chat-open' : ''}${isDesktopPageFullscreen ? ' desk-page-fs' : ''}`} data-surface="adaptive" hidden={!deskOpen}>
       <div
@@ -238,7 +272,7 @@ const StageShellInner: React.FC<StageShellProps> = ({
             {activeTab.kind === 'task' && activeTaskId && (
               <div className="stage-pane-slot">
                 <StageTaskPane
-                  taskId={activeTaskId} task={activeTask} bots={bots} nodes={nodes} settings={settings} harnesses={harnesses} models={models} modelNames={modelNames} liveTool={taskToolMap[activeTaskId]} liveChunk={taskChunksMap[activeTaskId] || ''} liveToolEvents={taskLiveEventsMap[activeTaskId]} taskRefreshSeq={taskEventSeqMap[activeTaskId] || 0} approvals={approvals} questions={questions} secrets={secrets} takeovers={takeovers} canUseTerminal={canUseTerminal} lang={lang} onToast={showToast} onConfirm={onConfirm} onTaskUpdated={onTaskUpdated} onRippleUpdated={onRippleUpdated} onOpenRipple={(rid) => { const rp = Object.values(ripplesMap) .flat() .find((r) => r.id === rid) || { id: rid, botId: activeBotId || '' }; onOpenStageTab(createRippleTab(rp, t), false); }} onLoadModels={onLoadModels} onReplyApproval={handleReplyApproval} onReplyQuestion={handleReplyQuestion} onRespondSecret={handleRespondSecret} onResolveTakeover={handleResolveTakeover}
+                  taskId={activeTaskId} task={activeTask} bots={bots} nodes={nodes} settings={settings} harnesses={harnesses} models={models} modelNames={modelNames} liveTool={taskToolMap[activeTaskId]} liveChunk={taskChunksMap[activeTaskId] || ''} liveToolEvents={taskLiveEventsMap[activeTaskId]} taskRefreshSeq={taskEventSeqMap[activeTaskId] || 0} approvals={approvals} questions={questions} secrets={secrets} takeovers={takeovers} canUseTerminal={canUseTerminal} lang={lang} onToast={showToast} onConfirm={onConfirm} onTaskUpdated={onTaskUpdated} onRippleUpdated={onRippleUpdated} onOpenRipple={(rid) => { let found: Ripple | undefined; if (activeBotId && ripplesMap[activeBotId]) { found = ripplesMap[activeBotId].find((r) => r.id === rid); } if (!found) { for (const botId in ripplesMap) { if (botId === activeBotId) continue; const hit = ripplesMap[botId]?.find((r) => r.id === rid); if (hit) { found = hit; break; } } } const rp = found || { id: rid, botId: activeBotId || '' }; onOpenStageTab(createRippleTab(rp, t), false); }} onLoadModels={onLoadModels} onReplyApproval={handleReplyApproval} onReplyQuestion={handleReplyQuestion} onRespondSecret={handleRespondSecret} onResolveTakeover={handleResolveTakeover}
                   onOpenDesktopTarget={(target) => { const resolved = target || 'local'; void selectDesktopTarget(resolved); onOpenStageTab(createDesktopTab(t, resolved), false); }}
                 />
               </div>

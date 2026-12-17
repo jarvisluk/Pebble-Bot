@@ -1,10 +1,11 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import type { ResolvedLang, TerminalSession, TerminalTarget } from '../../types';
 import { handbackTerminal, terminalWSUrl } from '../../lib/api';
 import { translate } from '../../lib/i18n';
+import { TerminalWriteBatcher, decodeBase64Bytes } from '../../lib/terminalWriteBatcher';
 
 interface StageTerminalPaneProps {
   terminalId: string;
@@ -17,14 +18,9 @@ interface StageTerminalPaneProps {
   onToast: (msg: string) => void;
 }
 
-function decodeBase64Bytes(b64: string): Uint8Array {
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) {
-    bytes[i] = bin.charCodeAt(i);
-  }
-  return bytes;
-}
+const IS_APPLE_PLATFORM =
+  typeof navigator !== 'undefined' &&
+  /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
 
 function readTerminalTheme() {
   const cs = getComputedStyle(document.documentElement);
@@ -33,11 +29,6 @@ function readTerminalTheme() {
   const cursor = cs.getPropertyValue('--stage-ok').trim() || fg;
   const selection = cs.getPropertyValue('--s3').trim() || undefined;
   return { background: bg, foreground: fg, cursor, selectionBackground: selection };
-}
-
-function isApplePlatform(): boolean {
-  if (typeof navigator === 'undefined') return false;
-  return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
 }
 
 async function writeClipboardText(text: string): Promise<boolean> {
@@ -82,7 +73,7 @@ async function readClipboardText(): Promise<{ ok: boolean; text: string }> {
   return { ok: false, text: '' };
 }
 
-export const StageTerminalPane: React.FC<StageTerminalPaneProps> = ({
+const StageTerminalPaneInner: React.FC<StageTerminalPaneProps> = ({
   terminalId,
   session,
   targets = [],
@@ -97,6 +88,7 @@ export const StageTerminalPane: React.FC<StageTerminalPaneProps> = ({
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const writeBatcherRef = useRef<TerminalWriteBatcher | null>(null);
   const lastSizeRef = useRef<{ cols: number; rows: number } | null>(null);
   const lastNativePasteTsRef = useRef(0);
   const pasteFallbackTimerRef = useRef<number | null>(null);
@@ -245,7 +237,7 @@ export const StageTerminalPane: React.FC<StageTerminalPaneProps> = ({
       if (e.type !== 'keydown') return true;
 
       const key = e.key.toLowerCase();
-      const isMac = isApplePlatform();
+      const isMac = IS_APPLE_PLATFORM;
       const hasMeta = e.metaKey && !e.ctrlKey && !e.altKey;
       const hasCtrl = e.ctrlKey && !e.metaKey && !e.altKey;
 
@@ -291,6 +283,7 @@ export const StageTerminalPane: React.FC<StageTerminalPaneProps> = ({
       // Clear scrollback: Cmd+K (Mac).
       if (isMac && hasMeta && !e.shiftKey && key === 'k') {
         e.preventDefault();
+        writeBatcherRef.current?.reset();
         term.clear();
         sendFrame({ type: 'clear' });
         return false;
@@ -375,6 +368,10 @@ export const StageTerminalPane: React.FC<StageTerminalPaneProps> = ({
     setConnState('connecting');
     const ws = new WebSocket(terminalWSUrl(terminalId));
     wsRef.current = ws;
+    const batcher = new TerminalWriteBatcher((chunk) => {
+      termRef.current?.write(chunk);
+    });
+    writeBatcherRef.current = batcher;
     ws.onopen = () => {
       setConnState('open');
       lastSizeRef.current = null;
@@ -389,19 +386,23 @@ export const StageTerminalPane: React.FC<StageTerminalPaneProps> = ({
           exitCode?: number;
         };
         if (msg.type === 'output' && msg.data) {
-          termRef.current?.write(decodeBase64Bytes(msg.data));
+          batcher.enqueue(decodeBase64Bytes(msg.data));
         } else if (msg.type === 'exit') {
+          batcher.flushNow();
           setExitCode(typeof msg.exitCode === 'number' ? msg.exitCode : 0);
         }
       } catch {}
     };
     ws.onclose = () => {
+      batcher.flushNow();
       if (wsRef.current === ws) {
         wsRef.current = null;
         setConnState('closed');
       }
     };
     return () => {
+      batcher.dispose();
+      if (writeBatcherRef.current === batcher) writeBatcherRef.current = null;
       if (wsRef.current === ws) wsRef.current = null;
       ws.close();
     };
@@ -441,6 +442,7 @@ export const StageTerminalPane: React.FC<StageTerminalPaneProps> = ({
   };
 
   const handleClear = () => {
+    writeBatcherRef.current?.reset();
     termRef.current?.clear();
     sendFrame({ type: 'clear' });
     termRef.current?.focus();
@@ -456,21 +458,22 @@ export const StageTerminalPane: React.FC<StageTerminalPaneProps> = ({
   };
 
   const currentTarget = session?.target || targets[0]?.id || '';
-  const targetOptions: TerminalTarget[] = (() => {
+  const sessionTargetName = session?.targetName;
+  const targetOptions = useMemo<TerminalTarget[]>(() => {
     const base =
       targets.length > 0
         ? targets
         : currentTarget
-          ? [{ id: currentTarget, name: session?.targetName || currentTarget, local: false, online: true }]
+          ? [{ id: currentTarget, name: sessionTargetName || currentTarget, local: false, online: true }]
           : [];
     if (!currentTarget || base.some((item) => item.id === currentTarget)) {
       return base;
     }
     return [
       ...base,
-      { id: currentTarget, name: session?.targetName || currentTarget, local: false, online: true },
+      { id: currentTarget, name: sessionTargetName || currentTarget, local: false, online: true },
     ];
-  })();
+  }, [currentTarget, sessionTargetName, targets]);
   const cwdText = session?.cwd || '';
   const isRunning = exitCode === null && connState !== 'closed';
 
@@ -624,3 +627,5 @@ export const StageTerminalPane: React.FC<StageTerminalPaneProps> = ({
     </div>
   );
 };
+
+export const StageTerminalPane = React.memo(StageTerminalPaneInner);

@@ -31,6 +31,7 @@ import {
   updateVaultItem,
 } from '../../lib/api';
 import { translate } from '../../lib/i18n';
+import { buildVaultSearchIndex, filterVaultSearchEntries, type VaultFilterKind } from '../../lib/vaultSearch';
 
 export interface VaultTabProps {
   active: boolean;
@@ -43,7 +44,7 @@ export interface VaultTabProps {
 }
 
 type VaultSubTab = 'credentials' | 'bridge';
-type FilterKind = 'all' | 'system_key' | 'ssh_key' | 'website_login' | 'passkey';
+type FilterKind = VaultFilterKind;
 type FormCategory = 'website_login' | 'passkey' | 'ssh_key' | 'os_password' | 'api_env';
 
 function parseVaultSubFromHash(hash: string): VaultSubTab | null {
@@ -252,30 +253,11 @@ export const VaultTab: React.FC<VaultTabProps> = ({
     };
   }, [active, hasRevealedTotp, revealedMap]);
 
-  const filteredItems = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return items.filter((it) => {
-      if (filter !== 'all' && it.kind !== filter) return false;
-      if (!q) return true;
-      const hay = [
-        it.title,
-        it.subtitle || '',
-        it.username || '',
-        it.url || '',
-        it.passkeyRpId || '',
-        it.passkeyRpName || '',
-        it.externalSource || '',
-        it.sshHost || '',
-        it.targetNodeId || '',
-        it.sshFingerprint || '',
-        ...(it.hosts || []),
-        ...(it.envKeys || []),
-      ]
-        .join(' ')
-        .toLowerCase();
-      return hay.includes(q);
-    });
-  }, [items, filter, query]);
+  const searchIndex = useMemo(() => buildVaultSearchIndex(items), [items]);
+  const filteredItems = useMemo(
+    () => filterVaultSearchEntries(searchIndex, filter, query),
+    [searchIndex, filter, query]
+  );
 
   const deviceOptions = useMemo(() => {
     const opts: Array<{ id: string; label: string }> = [];
