@@ -1,6 +1,6 @@
 # Pebble Bot — Complete Technical Reference for LLMs
 
-> Pebble Bot is a local-first, MIT-licensed distributed multi-agent coding orchestrator written in Go, Swift, Kotlin, and TypeScript. It unifies 10 open- and closed-source AI coding harnesses across macOS, Linux, Windows, iOS, iPadOS, Android, and Web over a self-contained pure-Go QUIC private mesh.
+> Pebble Bot is a private-mesh, MIT-licensed distributed multi-agent orchestrator written in Go, Swift, Kotlin, and TypeScript. It unifies 10 open- and closed-source AI coding harnesses across macOS, Linux, Windows, iOS, iPadOS, Android, and Web over a self-contained pure-Go QUIC private mesh.
 
 ## Metadata
 - **Project Name**: Pebble Bot (Pebble)

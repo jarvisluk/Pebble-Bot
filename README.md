@@ -9,7 +9,7 @@
 <h1 align="center">Pebble Bot</h1>
 
 <p align="center">
-  <b>Local-first, distributed multi-agent workspace orchestrating 10 AI coding harnesses — including OpenCode, Claude Code, and Codex — across macOS, iOS, Android, Windows, and Web.</b><br>
+  <b>Private-mesh, distributed multi-agent orchestrator unifying 10 AI coding harnesses — including OpenCode, Claude Code, and Codex — across macOS, iOS, Android, Windows, and Web.</b><br>
   Built on a pure-Go QUIC mesh with isolated Git worktrees, scoped MCP tools, a post-quantum Vault, and 4K60 remote desktop.<br>
   <code>10 Harnesses</code> · <code>Pure-Go QUIC Mesh</code> · <code>macOS · iOS · Android · Windows · Web</code> · <a href="LICENSE"><code>MIT</code></a><br>
   <b>English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="https://jarvisluk.github.io/Pebble-Bot/">Official Site</a> · <a href="https://github.com/jarvisluk/Pebble-Bot/releases">Releases</a> · <a href="CHANGELOG.md">Changelog</a>

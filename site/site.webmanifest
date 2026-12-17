@@ -1,5 +1,5 @@
 {
-  "name": "Pebble Bot — Local-First Multi-Agent Coding Orchestrator",
+  "name": "Pebble Bot — Private Mesh Multi-Agent Orchestrator",
   "short_name": "Pebble Bot",
   "description": "Orchestrate Claude Code, Codex, OpenCode & 10 coding agents over a private QUIC mesh with Git worktrees, MCP, post-quantum vault & native remote desktop.",
   "start_url": "/Pebble-Bot/",
