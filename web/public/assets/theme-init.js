@@ -15,10 +15,22 @@
   var isNativeWinShell = Boolean(
     window.__pebbleWinShell ||
       window._wails ||
+      (window.chrome && window.chrome.webview) ||
       /wails\.io/i.test(navigator.userAgent)
   );
   if (isNativeWinShell && !isMobileUA && (/Win/i.test(navigator.platform) || /Windows/i.test(navigator.userAgent))) {
+    window.__pebbleWinShell = true;
     document.documentElement.classList.add('win-app');
+    try {
+      if (!window.__pebbleWailsReadySent) {
+        window.__pebbleWailsReadySent = true;
+        if (window._wails && typeof window._wails.invoke === 'function') {
+          window._wails.invoke('wails:runtime:ready');
+        } else if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function') {
+          window.chrome.webview.postMessage('wails:runtime:ready');
+        }
+      }
+    } catch {}
   }
   try {
     var t = localStorage.getItem('bothub.theme');

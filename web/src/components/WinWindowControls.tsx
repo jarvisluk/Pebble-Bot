@@ -28,6 +28,23 @@ export const WinWindowControls: React.FC = () => {
 
   useEffect(() => {
     const root = document.documentElement;
+    const w = window as unknown as {
+      __pebbleWinShell?: boolean;
+      __pebbleWailsReadySent?: boolean;
+      _wails?: { invoke?: (m: string) => void };
+      chrome?: { webview?: { postMessage?: (m: string) => void } };
+    };
+    const isMobile = /iPhone|iPad|iPod|Android|Mobile/i.test(navigator.userAgent);
+    const isWinOS = /Win/i.test(navigator.platform) || /Windows/i.test(navigator.userAgent);
+    if (!isMobile && isWinOS && (w.__pebbleWinShell || w._wails || w.chrome?.webview)) {
+      w.__pebbleWinShell = true;
+      root.classList.add('win-app');
+      if (!w.__pebbleWailsReadySent) {
+        w.__pebbleWailsReadySent = true;
+        if (w._wails?.invoke) w._wails.invoke('wails:runtime:ready');
+        else w.chrome?.webview?.postMessage?.('wails:runtime:ready');
+      }
+    }
     const sync = () => {
       setMaximized(root.classList.contains('win-maximized'));
       setLang(readDocumentLang());
