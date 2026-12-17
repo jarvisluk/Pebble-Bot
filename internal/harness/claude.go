@@ -2,6 +2,7 @@ package harness
 
 import (
 	"bot-hub/internal/config"
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -190,6 +191,40 @@ type claudeEvent struct {
 	TotalCost  float64        `json:"total_cost_usd"`
 	ModelUsage map[string]any `json:"modelUsage"`
 	Usage      *claudeUsage   `json:"usage"`
+}
+
+type claudeStreamDeltaFast struct {
+	Type            string `json:"type"`
+	SessionID       string `json:"session_id"`
+	ParentToolUseID string `json:"parent_tool_use_id"`
+	IsSidechain     bool   `json:"isSidechain"`
+	Event           struct {
+		Type  string `json:"type"`
+		Delta struct {
+			Type     string `json:"type"`
+			Text     string `json:"text"`
+			Thinking string `json:"thinking"`
+		} `json:"delta"`
+	} `json:"event"`
+}
+
+var (
+	claudeStreamEventToken       = []byte(`"stream_event"`)
+	claudeContentBlockDeltaToken = []byte(`"content_block_delta"`)
+)
+
+func decodeClaudeStreamDelta(line []byte) (claudeStreamDeltaFast, bool) {
+	if !bytes.Contains(line, claudeStreamEventToken) || !bytes.Contains(line, claudeContentBlockDeltaToken) {
+		return claudeStreamDeltaFast{}, false
+	}
+	var fast claudeStreamDeltaFast
+	if json.Unmarshal(line, &fast) != nil {
+		return claudeStreamDeltaFast{}, false
+	}
+	if fast.Type != "stream_event" || fast.Event.Type != "content_block_delta" {
+		return claudeStreamDeltaFast{}, false
+	}
+	return fast, true
 }
 
 func NewClaudeHarness() *ClaudeHarness {
@@ -824,6 +859,47 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 				timing.applyTo(ctx, partial)
 				baseErr := fmt.Errorf("claude failed for bot %q: %s", bot.ID, detail)
 				return partial, wrapClaudeResumeError(opts, acqInfo.Reused, partial.Text != "" || sawToolUse, baseErr, detail)
+			}
+			if fast, ok := decodeClaudeStreamDelta(line); ok {
+				if fast.SessionID != "" {
+					partial.SessionID, p.sessionID = fast.SessionID, fast.SessionID
+					if opts.ProbeMode && bot.Workspace != "" {
+						h.mu.Lock()
+						if h.probeSessions == nil {
+							h.probeSessions = make(map[string]string)
+						}
+						h.probeSessions[fast.SessionID] = bot.Workspace
+						h.mu.Unlock()
+					}
+				}
+				if strings.TrimSpace(fast.ParentToolUseID) != "" || fast.IsSidechain {
+					continue
+				}
+				if fast.Event.Delta.Type == "text_delta" && fast.Event.Delta.Text != "" {
+					timing.markFirstEvent()
+					steerTracker.onAgentActivity(curStreamMsgID, opts.OnSteerConsumed)
+					if needTextBreak {
+						if needTextBreak = false; opts.OnTextBreak != nil {
+							opts.OnTextBreak()
+						}
+					}
+					if curStreamMsgID != "" {
+						streamedTextMsgIDs[curStreamMsgID] = true
+					} else {
+						streamedTextPending = true
+					}
+					streamedTextBuf.WriteString(fast.Event.Delta.Text)
+					if opts.OnText != nil {
+						opts.OnText(fast.Event.Delta.Text)
+					}
+				} else if fast.Event.Delta.Type == "thinking_delta" && fast.Event.Delta.Thinking != "" {
+					timing.markFirstEvent()
+					steerTracker.onAgentActivity(curStreamMsgID, opts.OnSteerConsumed)
+					if opts.OnThought != nil {
+						opts.OnThought(fast.Event.Delta.Thinking)
+					}
+				}
+				continue
 			}
 			var evt claudeEvent
 			if json.Unmarshal(line, &evt) != nil {

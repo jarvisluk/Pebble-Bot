@@ -80,7 +80,10 @@ func (r *managedRun) appendEventLocked(f Frame) int64 {
 		if trim = max(trim, 1); trim > len(r.events) {
 			trim = len(r.events)
 		}
-		r.events = append([]Frame(nil), r.events[trim:]...)
+		rem := len(r.events) - trim
+		copy(r.events, r.events[trim:])
+		clear(r.events[rem:])
+		r.events = r.events[:rem]
 		r.baseSeq += int64(trim)
 	}
 	r.events = append(r.events, f)

@@ -242,11 +242,78 @@ func extractTrigrams(s string, dst map[uint64]struct{}) {
 	if len(s) < 3 {
 		return
 	}
+	isASCII := true
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			isASCII = false
+			break
+		}
+	}
+	if isASCII {
+		b0 := s[0]
+		if b0 >= 'A' && b0 <= 'Z' {
+			b0 += 'a' - 'A'
+		}
+		b1 := s[1]
+		if b1 >= 'A' && b1 <= 'Z' {
+			b1 += 'a' - 'A'
+		}
+		for i := 2; i < len(s); i++ {
+			b2 := s[i]
+			if b2 >= 'A' && b2 <= 'Z' {
+				b2 += 'a' - 'A'
+			}
+			dst[(uint64(b0)<<42)|(uint64(b1)<<21)|uint64(b2)] = struct{}{}
+			b0, b1 = b1, b2
+		}
+		return
+	}
 	var r0, r1 rune
 	n := 0
 	for _, r := range s {
 		if r = unicode.ToLower(r); n >= 2 {
 			dst[packTrigram(r0, r1, r)] = struct{}{}
+		}
+		r0, r1 = r1, r
+		n++
+	}
+}
+
+func extractTrigramsMask(s string, dst map[uint64]uint8, mask uint8) {
+	if len(s) < 3 {
+		return
+	}
+	isASCII := true
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			isASCII = false
+			break
+		}
+	}
+	if isASCII {
+		b0 := s[0]
+		if b0 >= 'A' && b0 <= 'Z' {
+			b0 += 'a' - 'A'
+		}
+		b1 := s[1]
+		if b1 >= 'A' && b1 <= 'Z' {
+			b1 += 'a' - 'A'
+		}
+		for i := 2; i < len(s); i++ {
+			b2 := s[i]
+			if b2 >= 'A' && b2 <= 'Z' {
+				b2 += 'a' - 'A'
+			}
+			dst[(uint64(b0)<<42)|(uint64(b1)<<21)|uint64(b2)] |= mask
+			b0, b1 = b1, b2
+		}
+		return
+	}
+	var r0, r1 rune
+	n := 0
+	for _, r := range s {
+		if r = unicode.ToLower(r); n >= 2 {
+			dst[packTrigram(r0, r1, r)] |= mask
 		}
 		r0, r1 = r1, r
 		n++
@@ -382,7 +449,7 @@ func (s *Store) loadSearchCacheFromDB(ctx context.Context) (*searchCacheSnapshot
 	}
 	chunks, chunkByID, uniPostings, triPostings := make([]cachedSearchChunk, 0, totalRawChunks), make(map[string]string, totalRawChunks), make(map[string][]memUniPosting, totalRawChunks*8), make(map[uint64][]memTriPosting, totalRawChunks*16)
 	var totalTokens int64
-	titleTri, tagsTri, textTri, allTri := make(map[uint64]struct{}, 32), make(map[uint64]struct{}, 32), make(map[uint64]struct{}, 256), make(map[uint64]uint8, 256)
+	titleTri, tagsTri, allTri := make(map[uint64]struct{}, 32), make(map[uint64]struct{}, 32), make(map[uint64]uint8, 256)
 	type tfAcc struct {
 		title, tags, text uint16
 	}
@@ -425,17 +492,13 @@ func (s *Store) loadSearchCacheFromDB(ctx context.Context) (*searchCacheSnapshot
 			for tok, acc := range tfMap {
 				uniPostings[tok] = append(uniPostings[tok], memUniPosting{chunkIdx: cIdx, docIdx: int32(dIdx), tfTitle: acc.title, tfTags: acc.tags, tfText: acc.text})
 			}
-			clear(textTri)
 			clear(allTri)
-			extractTrigrams(lowerFTSText, textTri)
+			extractTrigramsMask(lowerFTSText, allTri, 4)
 			for tri := range titleTri {
 				allTri[tri] |= 1
 			}
 			for tri := range tagsTri {
 				allTri[tri] |= 2
-			}
-			for tri := range textTri {
-				allTri[tri] |= 4
 			}
 			for tri, mask := range allTri {
 				triPostings[tri] = append(triPostings[tri], memTriPosting{chunkIdx: cIdx, docIdx: int32(dIdx), fieldMask: mask})
@@ -893,7 +956,9 @@ func (snap *searchCacheSnapshot) searchTri(query string, matcher *docFilterMatch
 		}
 		doc, ch, allMatch, score := &snap.docs[c.docIdx], &snap.chunks[c.chunkIdx], true, 0.0
 		for _, tok := range longTokens {
-			inTitle, inTags, inText := strings.Contains(doc.lowerTitle, tok), strings.Contains(doc.lowerTags, tok), strings.Contains(ch.lowerText, tok)
+			inTitle := (c.fieldMask&1) != 0 && strings.Contains(doc.lowerTitle, tok)
+			inTags := (c.fieldMask&2) != 0 && strings.Contains(doc.lowerTags, tok)
+			inText := (c.fieldMask&4) != 0 && strings.Contains(ch.lowerText, tok)
 			if !inTitle && !inTags && !inText {
 				allMatch = false
 				break

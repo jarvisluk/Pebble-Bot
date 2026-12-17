@@ -130,6 +130,22 @@ func watchContextDeadline(ctx context.Context, rw io.ReadWriteCloser) func() {
 func writeFramedCBOR(w io.Writer, v any) error {
 	return writeFramedCBORWithCompress(w, v, false)
 }
+const reconcileMaxPooledBufBytes = 1 << 20
+
+var (
+	reconcileFrameBufPool = sync.Pool{
+		New: func() any {
+			return bytes.NewBuffer(make([]byte, 0, 4096))
+		},
+	}
+	reconcileReadBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, 0, 4096)
+			return &b
+		},
+	}
+)
+
 func writeFramedCBORWithCompress(w io.Writer, v any, allowCompress bool) error {
 	raw, err := cborEncMode.Marshal(v)
 	if err != nil {
@@ -138,25 +154,35 @@ func writeFramedCBORWithCompress(w io.Writer, v any, allowCompress bool) error {
 	if len(raw) > reconcileMaxFrameBytes {
 		return fmt.Errorf("%w: outgoing frame size %d exceeds limit %d", ErrInvalidReconcileFrame, len(raw), reconcileMaxFrameBytes)
 	}
-	payload := raw
-	var flags uint32
+	frameBuf := reconcileFrameBufPool.Get().(*bytes.Buffer)
+	frameBuf.Reset()
+	defer func() {
+		if frameBuf.Cap() <= reconcileMaxPooledBufBytes {
+			reconcileFrameBufPool.Put(frameBuf)
+		}
+	}()
+	var hdr [4]byte
+	frameBuf.Write(hdr[:])
 	if allowCompress && len(raw) >= reconcileCompressMinBytes {
-		var compressed bytes.Buffer
 		gz := reconcileGzipWriterPool.Get().(*gzip.Writer)
-		gz.Reset(&compressed)
+		gz.Reset(frameBuf)
 		_, werr := gz.Write(raw)
 		cerr := gz.Close()
 		gz.Reset(io.Discard)
 		reconcileGzipWriterPool.Put(gz)
-		if werr == nil && cerr == nil && compressed.Len() > 0 && compressed.Len() < len(raw) {
-			payload = compressed.Bytes()
-			flags = reconcileCompressedMask
+		compLen := frameBuf.Len() - 4
+		if werr == nil && cerr == nil && compLen > 0 && compLen < len(raw) {
+			out := frameBuf.Bytes()
+			binary.BigEndian.PutUint32(out[:4], uint32(compLen)|reconcileCompressedMask)
+			_, err = w.Write(out)
+			return err
 		}
+		frameBuf.Truncate(4)
 	}
-	buf := make([]byte, 4+len(payload))
-	binary.BigEndian.PutUint32(buf[:4], uint32(len(payload))|flags)
-	copy(buf[4:], payload)
-	_, err = w.Write(buf)
+	frameBuf.Write(raw)
+	out := frameBuf.Bytes()
+	binary.BigEndian.PutUint32(out[:4], uint32(len(raw)))
+	_, err = w.Write(out)
 	return err
 }
 func readFramedCBOR(r io.Reader, dst any) error {
@@ -178,10 +204,23 @@ func readFramedCBORWithCompress(r io.Reader, dst any, allowCompress bool) error 
 	if n == 0 || n > reconcileMaxFrameBytes {
 		return fmt.Errorf("%w: invalid frame size %d", ErrInvalidReconcileFrame, n)
 	}
-	buf := make([]byte, n)
+	bufPtr := reconcileReadBufPool.Get().(*[]byte)
+	buf := *bufPtr
+	if cap(buf) < int(n) {
+		buf = make([]byte, n)
+	} else {
+		buf = buf[:n]
+	}
+	defer func() {
+		if cap(buf) <= reconcileMaxPooledBufBytes {
+			*bufPtr = buf[:0]
+			reconcileReadBufPool.Put(bufPtr)
+		}
+	}()
 	if _, err := io.ReadFull(r, buf); err != nil {
 		return err
 	}
+	payload := buf
 	if compressed {
 		br := bytes.NewReader(buf)
 		var gz *gzip.Reader
@@ -195,7 +234,14 @@ func readFramedCBORWithCompress(r io.Reader, dst any, allowCompress bool) error 
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrInvalidReconcileFrame, err)
 		}
-		decompressed, rerr := io.ReadAll(io.LimitReader(gz, reconcileMaxFrameBytes+1))
+		decompBuf := reconcileFrameBufPool.Get().(*bytes.Buffer)
+		decompBuf.Reset()
+		defer func() {
+			if decompBuf.Cap() <= reconcileMaxPooledBufBytes {
+				reconcileFrameBufPool.Put(decompBuf)
+			}
+		}()
+		_, rerr := io.Copy(decompBuf, io.LimitReader(gz, reconcileMaxFrameBytes+1))
 		cerr := gz.Close()
 		reconcileGzipReaderPool.Put(gz)
 		if rerr != nil {
@@ -204,12 +250,12 @@ func readFramedCBORWithCompress(r io.Reader, dst any, allowCompress bool) error 
 		if cerr != nil {
 			return fmt.Errorf("%w: %v", ErrInvalidReconcileFrame, cerr)
 		}
-		if len(decompressed) > reconcileMaxFrameBytes {
+		if decompBuf.Len() > reconcileMaxFrameBytes {
 			return fmt.Errorf("%w: decompressed frame exceeds limit %d", ErrInvalidReconcileFrame, reconcileMaxFrameBytes)
 		}
-		buf = decompressed
+		payload = decompBuf.Bytes()
 	}
-	if err := cborDecMode.Unmarshal(buf, dst); err != nil {
+	if err := cborDecMode.Unmarshal(payload, dst); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidReconcileFrame, err)
 	}
 	return nil

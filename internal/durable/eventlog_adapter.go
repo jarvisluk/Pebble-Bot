@@ -284,9 +284,10 @@ func (s *EventLogStepStore) LoadSteps(ctx context.Context, taskID string) ([]Ste
 	if err != nil {
 		return nil, err
 	}
-	var out []StepRecord
+	out := make([]StepRecord, 0, len(entries))
 	var seq uint64
-	for _, e := range entries {
+	for i := range entries {
+		e := &entries[i]
 		if e.Kind != EventLogKindStep {
 			continue
 		}

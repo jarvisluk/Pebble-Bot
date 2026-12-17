@@ -27,6 +27,33 @@ func matchesAllTags(itemTags, reqTags []string) bool {
 	if len(reqTags) == 0 {
 		return true
 	}
+	if len(itemTags) == 0 {
+		for _, want := range reqTags {
+			if strings.TrimPrefix(strings.TrimSpace(want), "#") != "" {
+				return false
+			}
+		}
+		return true
+	}
+	if len(itemTags) <= 8 || len(reqTags) <= 2 {
+		for _, want := range reqTags {
+			w := strings.TrimPrefix(strings.TrimSpace(want), "#")
+			if w == "" {
+				continue
+			}
+			found := false
+			for _, t := range itemTags {
+				if strings.EqualFold(strings.TrimPrefix(strings.TrimSpace(t), "#"), w) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return false
+			}
+		}
+		return true
+	}
 	have := make(map[string]bool, len(itemTags))
 	for _, t := range itemTags {
 		have[strings.ToLower(strings.TrimPrefix(strings.TrimSpace(t), "#"))] = true
@@ -82,8 +109,10 @@ func queryNeedsTrigram(raw string) bool {
 	}
 	return false
 }
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
 func escapeLike(s string) string {
-	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+	return likeEscaper.Replace(s)
 }
 func prefixColumns(cols, prefix string) string {
 	parts := strings.Split(cols, ",")
@@ -143,14 +172,56 @@ func buildSnippetWithLowerTokens(text string, lowerTokens []string, maxRunes int
 			prevSpace = false
 		}
 	}
-	if isASCII && !needsCollapse && len(trimmed) <= maxRunes {
-		return trimmed
-	}
-	if !isASCII || needsCollapse {
-		clean = strings.Join(strings.Fields(trimmed), " ")
-		if clean == "" {
-			return ""
+	if isASCII {
+		if needsCollapse {
+			var b strings.Builder
+			b.Grow(len(trimmed))
+			inSpace := false
+			for i := 0; i < len(trimmed); i++ {
+				c := trimmed[i]
+				if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' {
+					if !inSpace && b.Len() > 0 {
+						b.WriteByte(' ')
+						inSpace = true
+					}
+				} else {
+					b.WriteByte(c)
+					inSpace = false
+				}
+			}
+			clean = b.String()
+			if clean == "" {
+				return ""
+			}
 		}
+		if len(clean) <= maxRunes {
+			return clean
+		}
+		if len(lowerTokens) > 0 {
+			for _, tok := range lowerTokens {
+				if byteIdx := indexFoldASCII(clean, tok); byteIdx >= 0 {
+					start := max(0, byteIdx-maxRunes/2)
+					end := start + maxRunes
+					if end > len(clean) {
+						end = len(clean)
+						start = max(0, end-maxRunes)
+					}
+					prefix, suffix := "", ""
+					if start > 0 {
+						prefix = "..."
+					}
+					if end < len(clean) {
+						suffix = "..."
+					}
+					return prefix + clean[start:end] + suffix
+				}
+			}
+		}
+		return clean[:maxRunes-3] + "..."
+	}
+	clean = strings.Join(strings.Fields(trimmed), " ")
+	if clean == "" {
+		return ""
 	}
 	runes := []rune(clean)
 	if len(runes) <= maxRunes {
@@ -168,13 +239,57 @@ func buildSnippetWithLowerTokens(text string, lowerTokens []string, maxRunes int
 					start = max(0, end-maxRunes)
 				}
 				prefix, suffix := "", ""
-				zzIf(start > 0, func() { prefix = "..." })
-				zzIf(end < len(runes), func() { suffix = "..." })
+				if start > 0 {
+					prefix = "..."
+				}
+				if end < len(runes) {
+					suffix = "..."
+				}
 				return prefix + string(runes[start:end]) + suffix
 			}
 		}
 	}
 	return string(runes[:maxRunes-3]) + "..."
+}
+
+func indexFoldASCII(s, lowerNeedle string) int {
+	n := len(lowerNeedle)
+	if n == 0 {
+		return 0
+	}
+	if n > len(s) {
+		return -1
+	}
+	first := lowerNeedle[0]
+	if first >= utf8.RuneSelf {
+		return -1
+	}
+	firstUpper := first
+	if first >= 'a' && first <= 'z' {
+		firstUpper = first - ('a' - 'A')
+	}
+	limit := len(s) - n
+	for i := 0; i <= limit; i++ {
+		c := s[i]
+		if c != first && c != firstUpper {
+			continue
+		}
+		match := true
+		for j := 1; j < n; j++ {
+			sc := s[i+j]
+			if sc >= 'A' && sc <= 'Z' {
+				sc += 'a' - 'A'
+			}
+			if sc != lowerNeedle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return i
+		}
+	}
+	return -1
 }
 func textNgrams(s string) map[string]struct{} {
 	norm := normalizeForFingerprint(s)
@@ -231,21 +346,116 @@ func fnv1a64RunePair(r0, r1 rune) uint64 {
 }
 
 func textNgramHashes(s string) []uint64 {
-	norm := normalizeForFingerprint(s)
-	if norm == "" {
+	s = strings.TrimSpace(s)
+	if s == "" {
 		return nil
 	}
 	out := make([]uint64, 0, 32)
-	for _, w := range strings.Fields(norm) {
-		if runes := []rune(w); hasCJKRunes(runes) {
+	var runeScratch [32]rune
+	var utf8Buf [4]byte
+	i := 0
+	n := len(s)
+	for i < n {
+		// Skip non-token characters.
+		c := s[i]
+		if c < utf8.RuneSelf {
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+				i++
+				continue
+			}
+		} else {
+			r, sz := utf8.DecodeRuneInString(s[i:])
+			lr := unicode.ToLower(r)
+			if !unicode.IsLetter(lr) && !unicode.IsNumber(lr) {
+				i += sz
+				continue
+			}
+		}
+
+		// Accumulate one normalized word. Fast path: stay in ASCII hashing until a non-ASCII rune appears.
+		h := uint64(fnvOffset64)
+		wordStart := i
+		hasNonASCII := false
+		for i < n {
+			b := s[i]
+			if b < utf8.RuneSelf {
+				if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') {
+					h ^= uint64(b)
+					h *= fnvPrime64
+					i++
+					continue
+				}
+				if b >= 'A' && b <= 'Z' {
+					h ^= uint64(b + ('a' - 'A'))
+					h *= fnvPrime64
+					i++
+					continue
+				}
+				break
+			}
+			r, _ := utf8.DecodeRuneInString(s[i:])
+			lr := unicode.ToLower(r)
+			if !unicode.IsLetter(lr) && !unicode.IsNumber(lr) {
+				break
+			}
+			hasNonASCII = true
+			break
+		}
+
+		if !hasNonASCII {
+			out = append(out, h)
+			continue
+		}
+
+		// Non-ASCII word path: replay from wordStart into stack rune buffer.
+		runes := runeScratch[:0]
+		hasCJK := false
+		for j := wordStart; j < n; {
+			b := s[j]
+			if b < utf8.RuneSelf {
+				if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') {
+					runes = append(runes, rune(b))
+					j++
+					continue
+				}
+				if b >= 'A' && b <= 'Z' {
+					runes = append(runes, rune(b+('a'-'A')))
+					j++
+					continue
+				}
+				i = j
+				break
+			}
+			r, sz := utf8.DecodeRuneInString(s[j:])
+			lr := unicode.ToLower(r)
+			if !unicode.IsLetter(lr) && !unicode.IsNumber(lr) {
+				i = j
+				break
+			}
+			if (lr >= 0x4E00 && lr <= 0x9FFF) || (lr >= 0x3400 && lr <= 0x4DBF) {
+				hasCJK = true
+			}
+			runes = append(runes, lr)
+			j += sz
+			i = j
+		}
+		if hasCJK {
 			if len(runes) == 1 {
 				out = append(out, fnv1a64RunePair(runes[0], 0))
 			}
-			for i := 0; i+2 <= len(runes); i++ {
-				out = append(out, fnv1a64RunePair(runes[i], runes[i+1]))
+			for k := 0; k+2 <= len(runes); k++ {
+				out = append(out, fnv1a64RunePair(runes[k], runes[k+1]))
 			}
 		} else {
-			out = append(out, fnv1a64String(w))
+			wh := uint64(fnvOffset64)
+			for _, r := range runes {
+				m := utf8.EncodeRune(utf8Buf[:], r)
+				for bIdx := 0; bIdx < m; bIdx++ {
+					wh ^= uint64(utf8Buf[bIdx])
+					wh *= fnvPrime64
+				}
+			}
+			out = append(out, wh)
 		}
 	}
 	if len(out) <= 1 {

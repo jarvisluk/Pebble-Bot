@@ -169,16 +169,32 @@ func Replay(taskID string, steps []StepRecord) (*TaskSnapshot, error) {
 	if len(steps) == 0 {
 		return nil, fmt.Errorf("%w: %s", ErrTaskNotFound, taskID)
 	}
-	snap := &TaskSnapshot{TaskID: taskID, CompletedSteps: make(map[uint64]StepResult), StartedSteps: make(map[uint64]StepRecord), Approvals: make(map[uint64]ApprovalDecision)}
-	for _, rec := range steps {
-		zzIf(snap.CreatedAt.IsZero() && !rec.CreatedAt.IsZero(), func() { snap.CreatedAt = rec.CreatedAt })
-		zzIf(!rec.CreatedAt.IsZero(), func() { snap.UpdatedAt = rec.CreatedAt })
-		zzIf(rec.LeaseEpoch > snap.LeaseEpoch, func() { snap.LeaseEpoch = rec.LeaseEpoch })
-		zzIf(rec.OwnerPeer != "", func() { snap.OwnerPeer = rec.OwnerPeer })
+	snap := &TaskSnapshot{
+		TaskID:         taskID,
+		CompletedSteps: make(map[uint64]StepResult, len(steps)/2),
+		StartedSteps:   make(map[uint64]StepRecord),
+		Approvals:      make(map[uint64]ApprovalDecision),
+	}
+	for i := range steps {
+		rec := &steps[i]
+		if snap.CreatedAt.IsZero() && !rec.CreatedAt.IsZero() {
+			snap.CreatedAt = rec.CreatedAt
+		}
+		if !rec.CreatedAt.IsZero() {
+			snap.UpdatedAt = rec.CreatedAt
+		}
+		if rec.LeaseEpoch > snap.LeaseEpoch {
+			snap.LeaseEpoch = rec.LeaseEpoch
+		}
+		if rec.OwnerPeer != "" {
+			snap.OwnerPeer = rec.OwnerPeer
+		}
 		switch rec.EventKind {
 		case EventTaskCreated:
 			snap.State = StateQueued
-			zzIf(rec.State != "", func() { snap.State = rec.State })
+			if rec.State != "" {
+				snap.State = rec.State
+			}
 		case EventTaskPlaced:
 			if snap.State = StatePlaced; len(rec.Payload) > 0 {
 				var pm PlacementMeta
@@ -187,39 +203,63 @@ func Replay(taskID string, steps []StepRecord) (*TaskSnapshot, error) {
 				}
 			}
 		case EventTaskStateChanged:
-			zzIf(rec.State != "", func() { snap.State = rec.State })
+			if rec.State != "" {
+				snap.State = rec.State
+			}
 			switch rec.State {
 			case StateCompleted:
-				zzIf(len(rec.Payload) > 0, func() { snap.Output = cloneRawJSON(rec.Payload) })
+				if len(rec.Payload) > 0 {
+					snap.Output = cloneRawJSON(rec.Payload)
+				}
 				snap.Error, snap.PendingApproval = "", nil
 			case StateFailed, StateCancelled:
 				snap.Error, snap.PendingApproval = rec.Error, nil
 			}
 		case EventStepStarted:
-			zzIf(rec.StepSeq > snap.LastStepSeq, func() { snap.LastStepSeq = rec.StepSeq })
+			if rec.StepSeq > snap.LastStepSeq {
+				snap.LastStepSeq = rec.StepSeq
+			}
 			if _, done := snap.CompletedSteps[rec.StepSeq]; !done {
-				snap.StartedSteps[rec.StepSeq] = rec
+				snap.StartedSteps[rec.StepSeq] = *rec
 			}
 		case EventStepCompleted:
-			zzIf(rec.StepSeq > snap.LastStepSeq, func() { snap.LastStepSeq = rec.StepSeq })
+			if rec.StepSeq > snap.LastStepSeq {
+				snap.LastStepSeq = rec.StepSeq
+			}
 			delete(snap.StartedSteps, rec.StepSeq)
 			status := rec.Status
-			zzIf(status == "", func() { status = zzPick(rec.Error != "", StepStatusFailed, StepStatusDone) })
+			if status == "" {
+				if rec.Error != "" {
+					status = StepStatusFailed
+				} else {
+					status = StepStatusDone
+				}
+			}
 			snap.CompletedSteps[rec.StepSeq] = StepResult{TaskID: taskID, StepSeq: rec.StepSeq, Kind: rec.StepKind, Status: status, Output: cloneRawJSON(rec.Payload), Error: rec.Error, Replayed: true, LeaseEpoch: rec.LeaseEpoch}
 		case EventApprovalRequested:
-			zzIf(rec.StepSeq > snap.LastStepSeq, func() { snap.LastStepSeq = rec.StepSeq })
+			if rec.StepSeq > snap.LastStepSeq {
+				snap.LastStepSeq = rec.StepSeq
+			}
 			snap.State = StateAwaitingApproval
 			var req ApprovalRequest
-			zzIf(len(rec.Payload) > 0, func() { _ = json.Unmarshal(rec.Payload, &req) })
+			if len(rec.Payload) > 0 {
+				_ = json.Unmarshal(rec.Payload, &req)
+			}
 			if _, alreadyResolved := snap.Approvals[rec.StepSeq]; !alreadyResolved {
 				snap.PendingApproval = &PendingApproval{StepSeq: rec.StepSeq, Request: req, RequestedAt: rec.CreatedAt}
 			}
 		case EventApprovalResolved:
-			zzIf(rec.StepSeq > snap.LastStepSeq, func() { snap.LastStepSeq = rec.StepSeq })
+			if rec.StepSeq > snap.LastStepSeq {
+				snap.LastStepSeq = rec.StepSeq
+			}
 			var dec ApprovalDecision
-			zzIf(len(rec.Payload) > 0, func() { _ = json.Unmarshal(rec.Payload, &dec) })
+			if len(rec.Payload) > 0 {
+				_ = json.Unmarshal(rec.Payload, &dec)
+			}
 			snap.Approvals[rec.StepSeq] = dec
-			zzIf(snap.PendingApproval != nil && snap.PendingApproval.StepSeq == rec.StepSeq, func() { snap.PendingApproval = nil })
+			if snap.PendingApproval != nil && snap.PendingApproval.StepSeq == rec.StepSeq {
+				snap.PendingApproval = nil
+			}
 		}
 	}
 	return snap, nil

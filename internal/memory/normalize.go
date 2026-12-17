@@ -131,6 +131,12 @@ func IsRecencyExempt(pin bool, kind string) bool {
 	if pin {
 		return true
 	}
+	switch kind {
+	case KindRule, KindPreference, KindProfile:
+		return true
+	case KindFact, KindEpisode, KindDecision, KindProcedure, KindReference, "":
+		return false
+	}
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case KindRule, KindPreference, KindProfile:
 		return true

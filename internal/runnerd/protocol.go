@@ -10,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"sync"
+	"unicode/utf8"
 )
 
 const ProtocolVersion, maxFrameBytes, frameIOBufSize = 1, 16 << 20, 32 << 10
@@ -143,21 +145,129 @@ type frameWriter struct {
 func newFrameWriter(w io.Writer) *frameWriter {
 	return &frameWriter{bw: bufio.NewWriterSize(w, frameIOBufSize)}
 }
+const hexDigits = "0123456789abcdef"
+
+func appendJSONString(dst *bytes.Buffer, s string) {
+	dst.WriteByte('"')
+	start := 0
+	for i := 0; i < len(s); {
+		b := s[i]
+		if b < utf8.RuneSelf {
+			if b >= 0x20 && b != '"' && b != '\\' && b != '<' && b != '>' && b != '&' {
+				i++
+				continue
+			}
+			if start < i {
+				dst.WriteString(s[start:i])
+			}
+			switch b {
+			case '\\', '"':
+				dst.WriteByte('\\')
+				dst.WriteByte(b)
+			case '\n':
+				dst.WriteString(`\n`)
+			case '\r':
+				dst.WriteString(`\r`)
+			case '\t':
+				dst.WriteString(`\t`)
+			default:
+				dst.WriteString(`\u00`)
+				dst.WriteByte(hexDigits[b>>4])
+				dst.WriteByte(hexDigits[b&0x0f])
+			}
+			i++
+			start = i
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && sz == 1 {
+			if start < i {
+				dst.WriteString(s[start:i])
+			}
+			dst.WriteString(`\ufffd`)
+			i++
+			start = i
+			continue
+		}
+		if r == '\u2028' || r == '\u2029' {
+			if start < i {
+				dst.WriteString(s[start:i])
+			}
+			dst.WriteString(`\u202`)
+			dst.WriteByte(hexDigits[r&0x0f])
+			i += sz
+			start = i
+			continue
+		}
+		i += sz
+	}
+	if start < len(s) {
+		dst.WriteString(s[start:])
+	}
+	dst.WriteByte('"')
+}
+
+func appendFastStreamFrame(dst *bytes.Buffer, f *Frame) bool {
+	switch f.Kind {
+	case FrameText, FrameThought, FrameToolUse, FrameTextBreak, FrameSteerConsumed:
+	default:
+		return false
+	}
+	if f.Token != "" || f.Protocol != 0 || f.ReqID != "" || f.AfterSeq != 0 ||
+		f.HarnessKind != "" || f.SessionID != "" || f.Version != "" || f.Commit != "" ||
+		f.BinaryPath != "" || f.Reason != "" || f.Prompt != "" || len(f.Attachments) != 0 ||
+		f.Start != nil || f.Plan != nil || f.QuestionReq != nil || f.QuestionResp != nil ||
+		f.PermissionReq != nil || f.PermissionResp != nil || f.Result != nil || f.Ping != nil ||
+		len(f.Runs) != 0 || f.Error != "" || f.ErrorCode != "" || f.Canceled || f.CancelReason != "" {
+		return false
+	}
+	dst.WriteString(`{"kind":`)
+	appendJSONString(dst, f.Kind)
+	if f.RunID != "" {
+		dst.WriteString(`,"runId":`)
+		appendJSONString(dst, f.RunID)
+	}
+	if f.Seq != 0 {
+		dst.WriteString(`,"seq":`)
+		var numBuf [24]byte
+		dst.Write(strconv.AppendInt(numBuf[:0], f.Seq, 10))
+	}
+	if f.Text != "" {
+		dst.WriteString(`,"text":`)
+		appendJSONString(dst, f.Text)
+	}
+	if f.ToolName != "" {
+		dst.WriteString(`,"toolName":`)
+		appendJSONString(dst, f.ToolName)
+	}
+	dst.WriteByte('}')
+	return true
+}
+
 func encodeLengthPrefixedFrame(dst *bytes.Buffer, f *Frame) error {
+	var enc *json.Encoder
+	return encodeLengthPrefixedFrameWithEncoder(dst, f, &enc)
+}
+
+func encodeLengthPrefixedFrameWithEncoder(dst *bytes.Buffer, f *Frame, encPtr **json.Encoder) error {
 	start := dst.Len()
 	var hdr [4]byte
 	dst.Write(hdr[:])
-	enc := json.NewEncoder(dst)
-	if err := enc.Encode(f); err != nil {
-		return err
+	if !appendFastStreamFrame(dst, f) {
+		if *encPtr == nil {
+			*encPtr = json.NewEncoder(dst)
+		}
+		if err := (*encPtr).Encode(f); err != nil {
+			return err
+		}
+		raw := dst.Bytes()
+		end := len(raw)
+		if end > start+4 && raw[end-1] == '\n' {
+			dst.Truncate(end - 1)
+		}
 	}
 	raw := dst.Bytes()
-	end := len(raw)
-	if end > start+4 && raw[end-1] == '\n' {
-		end--
-		dst.Truncate(end)
-	}
-	payloadLen := end - (start + 4)
+	payloadLen := len(raw) - (start + 4)
 	if payloadLen > maxFrameBytes {
 		return fmt.Errorf("runnerd frame exceeds %d bytes", maxFrameBytes)
 	}
@@ -191,8 +301,9 @@ func (fw *frameWriter) WriteBatch(frames []Frame) error {
 	}
 	buf := frameEncBufPool.Get().(*bytes.Buffer)
 	buf.Reset()
+	var enc *json.Encoder
 	for i := range frames {
-		if err := encodeLengthPrefixedFrame(buf, &frames[i]); err != nil {
+		if err := encodeLengthPrefixedFrameWithEncoder(buf, &frames[i], &enc); err != nil {
 			if buf.Cap() <= maxPooledFrameBufBytes {
 				frameEncBufPool.Put(buf)
 			}

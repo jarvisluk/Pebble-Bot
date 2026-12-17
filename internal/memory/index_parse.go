@@ -7,11 +7,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 type embCacheKey struct {
@@ -251,65 +253,131 @@ func chunkMarkdown(docID, body string, startLineOffset int) []docChunk {
 }
 func chunkMarkdownWithTitle(docID, title, body string, startLineOffset int) []docChunk {
 	const maxChunkRunes = 800
-	zzIf(startLineOffset <= 0, func() { startLineOffset = 1 })
+	if startLineOffset <= 0 {
+		startLineOffset = 1
+	}
 	trimmed := strings.TrimSpace(body)
 	if trimmed == "" {
 		return []docChunk{{chunkID: docID + "#0", chunkIndex: 0, startLine: startLineOffset, endLine: startLineOffset, text: "", sha256: sha256Hex([]byte(title))}}
 	}
-	lines := strings.Split(strings.ReplaceAll(body, "\r\n", "\n"), "\n")
 	var chunks []docChunk
-	var buf []string
+	buf := make([]string, 0, 16)
+	hasher := sha256.New()
+	var sumBuf [sha256.Size]byte
+	hashChunk := func(heading, text string) string {
+		hasher.Reset()
+		_, _ = io.WriteString(hasher, title)
+		_, _ = io.WriteString(hasher, "\n")
+		_, _ = io.WriteString(hasher, heading)
+		_, _ = io.WriteString(hasher, "\n")
+		_, _ = io.WriteString(hasher, text)
+		return hex.EncodeToString(hasher.Sum(sumBuf[:0]))
+	}
 	curHeading, curStart, curRunes := "", startLineOffset, 0
 	flush := func(endLine int) {
 		text := strings.TrimSpace(strings.Join(buf, "\n"))
 		if text == "" {
-			buf, curRunes = nil, 0
+			buf, curRunes = buf[:0], 0
 			return
 		}
 		idx := len(chunks)
-		chunks = append(chunks, docChunk{chunkID: docID + "#" + strconv.Itoa(idx), chunkIndex: idx, heading: curHeading, startLine: curStart, endLine: endLine, text: text, sha256: sha256Hex([]byte(title + "\n" + curHeading + "\n" + text))})
-		buf, curRunes = nil, 0
+		chunks = append(chunks, docChunk{
+			chunkID:    docID + "#" + strconv.Itoa(idx),
+			chunkIndex: idx,
+			heading:    curHeading,
+			startLine:  curStart,
+			endLine:    endLine,
+			text:       text,
+			sha256:     hashChunk(curHeading, text),
+		})
+		buf, curRunes = buf[:0], 0
 	}
-	for i, line := range lines {
-		lineNo, trimmedLine, lineRunes := startLineOffset+i, strings.TrimSpace(line), len([]rune(line))
+	rem := body
+	lineIdx := 0
+	for {
+		var line string
+		nl := strings.IndexByte(rem, '\n')
+		if nl >= 0 {
+			line = rem[:nl]
+			rem = rem[nl+1:]
+		} else {
+			line = rem
+		}
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
+		lineNo := startLineOffset + lineIdx
+		lineIdx++
+		trimmedLine := strings.TrimSpace(line)
+		lineRunes := utf8.RuneCountInString(line)
 		if isHeading := strings.HasPrefix(trimmedLine, "#") && len(trimmedLine) > 1 && (trimmedLine[1] == ' ' || trimmedLine[1] == '#'); isHeading {
-			zzIf(len(buf) > 0, func() { flush(lineNo - 1) })
+			if len(buf) > 0 {
+				flush(lineNo - 1)
+			}
 			if curHeading = truncateEmbedInput(strings.TrimSpace(strings.TrimLeft(trimmedLine, "# ")), 200); lineRunes > maxChunkRunes {
 				for _, part := range splitLongLine(line, maxChunkRunes) {
 					curStart, buf = lineNo, append(buf, part)
 					flush(lineNo)
 				}
+				if nl < 0 {
+					break
+				}
 				continue
 			}
 			curStart, buf = lineNo, append(buf, line)
 			curRunes += lineRunes
+			if nl < 0 {
+				break
+			}
 			continue
 		}
 		if lineRunes > maxChunkRunes {
-			zzIf(len(buf) > 0, func() { flush(lineNo - 1) })
+			if len(buf) > 0 {
+				flush(lineNo - 1)
+			}
 			for _, part := range splitLongLine(line, maxChunkRunes) {
 				curStart, buf = lineNo, append(buf, part)
 				flush(lineNo)
 			}
 			curStart = lineNo + 1
+			if nl < 0 {
+				break
+			}
 			continue
 		}
 		if len(buf) > 0 && curRunes+lineRunes+1 > maxChunkRunes && trimmedLine == "" {
 			flush(lineNo - 1)
 			curStart = lineNo + 1
+			if nl < 0 {
+				break
+			}
 			continue
 		}
 		if len(buf) > 0 && curRunes+lineRunes+1 > maxChunkRunes+200 {
 			flush(lineNo - 1)
 			curStart = lineNo
 		}
-		zzIf(len(buf) == 0, func() { curStart = lineNo })
+		if len(buf) == 0 {
+			curStart = lineNo
+		}
 		buf = append(buf, line)
 		curRunes += lineRunes + 1
+		if nl < 0 {
+			break
+		}
 	}
-	zzIf(len(buf) > 0, func() { flush(startLineOffset + len(lines) - 1) })
+	if len(buf) > 0 {
+		flush(startLineOffset + lineIdx - 1)
+	}
 	if len(chunks) == 0 {
-		chunks = append(chunks, docChunk{chunkID: docID + "#0", chunkIndex: 0, startLine: startLineOffset, endLine: startLineOffset + len(lines) - 1, text: trimmed, sha256: sha256Hex([]byte(title + "\n\n" + trimmed))})
+		chunks = append(chunks, docChunk{
+			chunkID:    docID + "#0",
+			chunkIndex: 0,
+			startLine:  startLineOffset,
+			endLine:    startLineOffset + lineIdx - 1,
+			text:       trimmed,
+			sha256:     hashChunk("", trimmed),
+		})
 	}
 	return chunks
 }
@@ -351,11 +419,66 @@ func decodeTagsJSON(raw string) []string {
 	if raw == "" || raw == "[]" || raw == "null" {
 		return nil
 	}
+	if len(raw) >= 2 && raw[0] == '[' && raw[len(raw)-1] == ']' && strings.IndexByte(raw, '\\') < 0 {
+		if out, ok := decodeSimpleStringArray(raw); ok {
+			return out
+		}
+	}
 	var out []string
 	if json.Unmarshal([]byte(raw), &out) != nil {
 		return nil
 	}
 	return out
+}
+
+func decodeSimpleStringArray(raw string) ([]string, bool) {
+	n := len(raw) - 1
+	i := 1
+	for i < n && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\n' || raw[i] == '\r') {
+		i++
+	}
+	if i == n {
+		return []string{}, true
+	}
+	// Pre-count commas to allocate exact/near-exact capacity once.
+	est := 1
+	for k := i; k < n; k++ {
+		if raw[k] == ',' {
+			est++
+		}
+	}
+	out := make([]string, 0, est)
+	for {
+		for i < n && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\n' || raw[i] == '\r') {
+			i++
+		}
+		if i >= n || raw[i] != '"' {
+			return nil, false
+		}
+		i++
+		start := i
+		for i < n && raw[i] != '"' {
+			if raw[i] < 0x20 {
+				return nil, false
+			}
+			i++
+		}
+		if i >= n {
+			return nil, false
+		}
+		out = append(out, raw[start:i])
+		i++ // closing quote
+		for i < n && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\n' || raw[i] == '\r') {
+			i++
+		}
+		if i == n {
+			return out, true
+		}
+		if raw[i] != ',' {
+			return nil, false
+		}
+		i++
+	}
 }
 func docTypeToOrigin(docType string) string {
 	switch docType {

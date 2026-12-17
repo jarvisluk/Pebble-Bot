@@ -116,12 +116,12 @@ func (p PeerCapability) DisplayName() string {
 }
 func isAuthReady(status string) bool { return strings.EqualFold(strings.TrimSpace(status), "ready") }
 func (p PeerCapability) FindHarness(kind string) (HarnessCap, bool) {
-	want := strings.ToLower(strings.TrimSpace(kind))
+	want := strings.TrimSpace(kind)
 	if want == "" {
 		return HarnessCap{}, false
 	}
 	for _, h := range p.Harnesses {
-		if strings.ToLower(strings.TrimSpace(h.Kind)) == want {
+		if strings.EqualFold(strings.TrimSpace(h.Kind), want) {
 			return h, true
 		}
 	}
@@ -151,6 +151,42 @@ func (p PeerCapability) ReadyHarnesses() []string {
 	sort.Strings(out)
 	return out
 }
+// FirstReadyHarness returns the lexicographically first unique ready harness kind
+// matching ReadyHarnesses()[0], without allocating a map or slice.
+func (p PeerCapability) FirstReadyHarness() (string, bool) {
+	best := ""
+	found := false
+	for i := range p.Harnesses {
+		h := &p.Harnesses[i]
+		if !h.Installed || !isAuthReady(h.AuthStatus) {
+			continue
+		}
+		k := strings.TrimSpace(h.Kind)
+		if k == "" {
+			continue
+		}
+		dup := false
+		for j := 0; j < i; j++ {
+			prev := &p.Harnesses[j]
+			if !prev.Installed || !isAuthReady(prev.AuthStatus) {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(prev.Kind), k) {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			continue
+		}
+		if !found || k < best {
+			best = k
+			found = true
+		}
+	}
+	return best, found
+}
+
 func (p PeerCapability) HasWorkspace(workspaceID string) bool {
 	want := strings.TrimSpace(workspaceID)
 	if want == "" {
@@ -179,12 +215,12 @@ func (p PeerCapability) SupportsEmbeddingModel(model string) bool {
 	if !p.HasEmbedding {
 		return false
 	}
-	want := strings.ToLower(strings.TrimSpace(model))
+	want := strings.TrimSpace(model)
 	if want == "" {
 		return len(p.EmbeddingModels) > 0
 	}
 	for _, m := range p.EmbeddingModels {
-		if strings.ToLower(strings.TrimSpace(m)) == want {
+		if strings.EqualFold(strings.TrimSpace(m), want) {
 			return true
 		}
 	}

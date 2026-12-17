@@ -15,6 +15,17 @@ import (
 	"time"
 )
 
+type ocDeltaEvent struct {
+	ExecutionID string `json:"executionID"`
+	Delta       string `json:"delta"`
+}
+
+func decodeOpenCodeDelta(raw json.RawMessage) ocDeltaEvent {
+	var d ocDeltaEvent
+	_ = json.Unmarshal(raw, &d)
+	return d
+}
+
 func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, error) {
 	started := time.Now()
 	ctx, opts, cancel := prepareTurnTimeout(ctx, opts)
@@ -296,6 +307,31 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 		return &TurnResult{BotID: bot.ID, SessionID: sid, Provider: rewriteOpenCodeProvider(partial.Provider), Model: partial.Model, Text: text, Tools: tools, DurationMs: dur.Milliseconds(), Duration: dur, Usage: usage, PoolReused: partial.PoolReused, PoolColdReason: partial.PoolColdReason, PoolEvictDetail: partial.PoolEvictDetail, Timing: partial.Timing}
 	}
 	handleEvent := func(evt ocEvent) (*TurnResult, error, bool) {
+		if evt.Type == "session.text.delta" || evt.Type == "session.reasoning.delta" {
+			delta := decodeOpenCodeDelta(evt.Data)
+			if turnExecID != "" && delta.ExecutionID != "" && delta.ExecutionID != turnExecID {
+				return nil, nil, false
+			}
+			sawTurnActivity = true
+			h.clearPendingInterrupt(sid)
+			if delta.Delta != "" {
+				timing.markFirstEvent()
+				steerTracker.onAgentActivity("", opts.OnSteerConsumed)
+				if evt.Type == "session.text.delta" {
+					if streamedText = true; needTextBreak {
+						if needTextBreak = false; opts.OnTextBreak != nil {
+							opts.OnTextBreak()
+						}
+					}
+					if opts.OnText != nil {
+						opts.OnText(delta.Delta)
+					}
+				} else if opts.OnThought != nil {
+					opts.OnThought(delta.Delta)
+				}
+			}
+			return nil, nil, false
+		}
 		var d struct {
 			ID            string         `json:"id"`
 			RequestID     string         `json:"requestID"`
