@@ -13,144 +13,29 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"github.com/jarvisluk/pebble-kit/checkkit"
 	"testing"
 )
 
 func repoRoot(t *testing.T) string {
 	t.Helper()
-	dir, err := os.Getwd()
+	root, err := checkkit.FindRepoRoot(".")
 	if err != nil {
-		t.Fatalf("getwd: %v", err)
+		t.Fatal(err)
 	}
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			t.Fatal("could not locate repo root containing go.mod")
-		}
-		dir = parent
-	}
+	return root
 }
 func hasCJK(s string) bool {
-	for _, r := range s {
-		switch {
-		case r >= 0x4E00 && r <= 0x9FFF:
-			return true
-		case r >= 0x3400 && r <= 0x4DBF:
-			return true
-		case r >= 0x3000 && r <= 0x303F:
-			return true
-		case r >= 0xFF01 && r <= 0xFF5E:
-			return true
-		}
-	}
-	return false
+	return checkkit.HasCJK(s)
 }
 func stripCommentsLineByLine(src, ext string) []string {
 	lines := strings.Split(src, "\n")
-	out := make([]string, len(lines))
-	supportsSingleQuote := ext != ".swift"
-	supportsBacktick := ext == ".go" || ext == ".js" || ext == ".jsx" || ext == ".ts" || ext == ".tsx"
-	supportsTripleQuote := ext == ".swift" || ext == ".kt"
-	inBlockComment := false
-	inBacktick := false
-	inTripleQuote := false
-	for idx, rawLine := range lines {
-		if strings.Contains(rawLine, "i18n:allow-cjk") {
-			out[idx] = ""
-			continue
+	for i, line := range lines {
+		if strings.Contains(line, "i18n:allow-cjk") {
+			lines[i] = ""
 		}
-		var b strings.Builder
-		n := len(rawLine)
-		inDouble := false
-		inSingle := false
-		for i := 0; i < n; i++ {
-			c := rawLine[i]
-			if inBlockComment {
-				if c == '*' && i+1 < n && rawLine[i+1] == '/' {
-					inBlockComment = false
-					i++
-				}
-				continue
-			}
-			if inBacktick {
-				b.WriteByte(c)
-				if c == '`' && (ext == ".go" || (i == 0 || rawLine[i-1] != '\\')) {
-					inBacktick = false
-				}
-				continue
-			}
-			if inTripleQuote {
-				b.WriteByte(c)
-				if c == '"' && i+2 < n && rawLine[i+1] == '"' && rawLine[i+2] == '"' {
-					b.WriteString(`""`)
-					i += 2
-					inTripleQuote = false
-				}
-				continue
-			}
-			if inDouble {
-				b.WriteByte(c)
-				if c == '\\' && i+1 < n {
-					b.WriteByte(rawLine[i+1])
-					i++
-					continue
-				}
-				if c == '"' {
-					inDouble = false
-				}
-				continue
-			}
-			if inSingle {
-				b.WriteByte(c)
-				if c == '\\' && i+1 < n {
-					b.WriteByte(rawLine[i+1])
-					i++
-					continue
-				}
-				if c == '\'' {
-					inSingle = false
-				}
-				continue
-			}
-			if c == '/' && i+1 < n {
-				if rawLine[i+1] == '/' {
-					break
-				}
-				if rawLine[i+1] == '*' {
-					inBlockComment = true
-					i++
-					continue
-				}
-			}
-			if supportsTripleQuote && c == '"' && i+2 < n && rawLine[i+1] == '"' && rawLine[i+2] == '"' {
-				b.WriteString(`"""`)
-				i += 2
-				inTripleQuote = true
-				continue
-			}
-			if c == '"' {
-				b.WriteByte(c)
-				inDouble = true
-				continue
-			}
-			if supportsSingleQuote && c == '\'' {
-				b.WriteByte(c)
-				inSingle = true
-				continue
-			}
-			if supportsBacktick && c == '`' {
-				b.WriteByte(c)
-				inBacktick = true
-				continue
-			}
-			b.WriteByte(c)
-		}
-		out[idx] = b.String()
 	}
-	return out
+	return strings.Split(checkkit.StripCommentsLineByLine(strings.Join(lines, "\n")), "\n")
 }
 func scanTreeForCJK(t *testing.T, root string, relDirs []string, exts map[string]bool, skipPath func(rel string) bool) []string {
 	t.Helper()

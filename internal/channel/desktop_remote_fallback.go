@@ -18,12 +18,13 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"github.com/jarvisluk/pebble-kit/paths"
 	"time"
 )
 
 const (
 	desktopHopHeader            = "X-Pebble-Desktop-Hop"
-	defaultRemoteDesktopBaseURL = "http://127.0.0.1:7890"
+	defaultRemoteDesktopBaseURL = paths.DefaultLocalRemoteDesktopURL
 
 	localPermCacheTTL       = 3 * time.Second
 	remotePeerProbeCacheTTL = 3 * time.Second

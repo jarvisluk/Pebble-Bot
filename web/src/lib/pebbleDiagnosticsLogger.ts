@@ -87,7 +87,9 @@ function isPersistableEntry(entry: DiagLogEntry): boolean {
 
 export class WebDiagnosticsLogger {
   private ring: DiagLogEntry[] = [];
+  private ringHead = 0;
   private pending: DiagLogEntry[] = [];
+  private pendingHead = 0;
   private seq = 0;
   private timer: number | null = null;
   private flushing = false;
@@ -125,6 +127,36 @@ export class WebDiagnosticsLogger {
     }
   }
 
+  private get ringLength(): number {
+    return this.ring.length - this.ringHead;
+  }
+
+  private get pendingLength(): number {
+    return this.pending.length - this.pendingHead;
+  }
+
+  private pushRing(entry: DiagLogEntry): void {
+    this.ring.push(entry);
+    if (this.ringLength > MAX_RING) {
+      this.ringHead += this.ringLength - MAX_RING;
+      if (this.ringHead >= MAX_RING) {
+        this.ring = this.ring.slice(this.ringHead);
+        this.ringHead = 0;
+      }
+    }
+  }
+
+  private pushPending(entry: DiagLogEntry): void {
+    this.pending.push(entry);
+    if (this.pendingLength > MAX_PENDING) {
+      this.pendingHead += this.pendingLength - MAX_PENDING;
+      if (this.pendingHead >= MAX_PENDING) {
+        this.pending = this.pending.slice(this.pendingHead);
+        this.pendingHead = 0;
+      }
+    }
+  }
+
   private restorePersistedPending(): void {
     try {
       const raw = window.localStorage.getItem(this.storageKey);
@@ -151,14 +183,8 @@ export class WebDiagnosticsLogger {
           message: rec.message.trim().slice(0, 600),
           fields,
         };
-        this.ring.push(entry);
-        this.pending.push(entry);
-      }
-      if (this.ring.length > MAX_RING) {
-        this.ring.splice(0, this.ring.length - MAX_RING);
-      }
-      if (this.pending.length > MAX_PENDING) {
-        this.pending.splice(0, this.pending.length - MAX_PENDING);
+        this.pushRing(entry);
+        this.pushPending(entry);
       }
     } catch {
       // ignore corrupted storage
@@ -167,10 +193,17 @@ export class WebDiagnosticsLogger {
 
   private persistPending(): void {
     try {
-      const toSave = this.pending.filter(isPersistableEntry).slice(-MAX_PERSISTED_PENDING);
+      const toSave: DiagLogEntry[] = [];
+      for (let i = this.pending.length - 1; i >= this.pendingHead && toSave.length < MAX_PERSISTED_PENDING; i--) {
+        const entry = this.pending[i];
+        if (isPersistableEntry(entry)) {
+          toSave.push(entry);
+        }
+      }
       if (toSave.length === 0) {
         window.localStorage.removeItem?.(this.storageKey);
       } else {
+        toSave.reverse();
         window.localStorage.setItem(this.storageKey, JSON.stringify(toSave));
       }
     } catch {
@@ -180,18 +213,20 @@ export class WebDiagnosticsLogger {
 
   setUploadEnabled(enabled: boolean): void {
     this.uploadEnabled = enabled;
-    if (enabled && this.pending.length > 0) {
+    if (enabled && this.pendingLength > 0) {
       this.scheduleFlush(800);
     }
   }
 
   getLocalEntries(): DiagLogEntry[] {
-    return [...this.ring];
+    return this.ringHead === 0 ? [...this.ring] : this.ring.slice(this.ringHead);
   }
 
   clearLocal(): void {
     this.ring = [];
+    this.ringHead = 0;
     this.pending = [];
+    this.pendingHead = 0;
     this.persistPending();
   }
 
@@ -210,14 +245,8 @@ export class WebDiagnosticsLogger {
       message: clean.slice(0, 600),
       fields: fields && Object.keys(fields).length > 0 ? fields : undefined,
     };
-    this.ring.push(entry);
-    if (this.ring.length > MAX_RING) {
-      this.ring.splice(0, this.ring.length - MAX_RING);
-    }
-    this.pending.push(entry);
-    if (this.pending.length > MAX_PENDING) {
-      this.pending.splice(0, this.pending.length - MAX_PENDING);
-    }
+    this.pushRing(entry);
+    this.pushPending(entry);
     if (isPersistableEntry(entry)) {
       this.persistPending();
     }
@@ -231,10 +260,25 @@ export class WebDiagnosticsLogger {
       window.clearTimeout(this.timer);
       this.timer = null;
     }
-    const fromPending = this.pending.length > 0;
-    const batch = fromPending
-      ? this.pending.splice(0, MAX_UPLOAD_BATCH)
-      : (includeRecentIfEmpty ? this.ring.slice(-60) : []);
+    const fromPending = this.pendingLength > 0;
+    let batch: DiagLogEntry[];
+    if (fromPending) {
+      const count = Math.min(this.pendingLength, MAX_UPLOAD_BATCH);
+      batch = this.pending.slice(this.pendingHead, this.pendingHead + count);
+      this.pendingHead += count;
+      if (this.pendingHead === this.pending.length) {
+        this.pending = [];
+        this.pendingHead = 0;
+      } else if (this.pendingHead >= MAX_PENDING) {
+        this.pending = this.pending.slice(this.pendingHead);
+        this.pendingHead = 0;
+      }
+    } else if (includeRecentIfEmpty) {
+      const take = Math.min(this.ringLength, 60);
+      batch = this.ring.slice(this.ring.length - take);
+    } else {
+      batch = [];
+    }
     if (batch.length === 0) return 0;
     this.flushing = true;
     let succeeded = false;
@@ -252,13 +296,16 @@ export class WebDiagnosticsLogger {
       return resp.accepted ?? batch.length;
     } catch {
       if (fromPending) {
-        this.pending = [...batch, ...this.pending].slice(-MAX_PENDING);
+        const rest = this.pendingHead === 0 ? this.pending : this.pending.slice(this.pendingHead);
+        const merged = [...batch, ...rest];
+        this.pending = merged.length > MAX_PENDING ? merged.slice(-MAX_PENDING) : merged;
+        this.pendingHead = 0;
         this.persistPending();
       }
       return 0;
     } finally {
       this.flushing = false;
-      if (succeeded && this.pending.length > 0) {
+      if (succeeded && this.pendingLength > 0) {
         this.scheduleFlush(400);
       }
     }
@@ -266,8 +313,9 @@ export class WebDiagnosticsLogger {
 
   flushOnPageHide(): void {
     this.persistPending();
-    if (!this.uploadEnabled || this.pending.length === 0 || typeof fetch !== 'function') return;
-    const entries = this.pending.slice(-40);
+    if (!this.uploadEnabled || this.pendingLength === 0 || typeof fetch !== 'function') return;
+    const take = Math.min(this.pendingLength, 40);
+    const entries = this.pending.slice(this.pending.length - take);
     let payload = JSON.stringify({
       source: this.source,
       sourceId: this.sourceId,
@@ -301,7 +349,12 @@ export class WebDiagnosticsLogger {
       })
         .then((res) => {
           if (res.ok) {
-            this.pending.splice(0, Math.min(this.pending.length, entries.length));
+            const drop = Math.min(this.pendingLength, entries.length);
+            this.pendingHead += drop;
+            if (this.pendingHead === this.pending.length) {
+              this.pending = [];
+              this.pendingHead = 0;
+            }
             this.persistPending();
           }
         })

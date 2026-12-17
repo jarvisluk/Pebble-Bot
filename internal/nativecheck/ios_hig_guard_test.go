@@ -2,7 +2,7 @@ package nativecheck
 
 import (
 	"fmt"
-	"math"
+	"github.com/jarvisluk/pebble-kit/checkkit"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -368,40 +368,15 @@ func checkThemeWCAGContrast(themeSrc string) []string {
 	return violations
 }
 func swiftContrastTextHex(hex string) string {
-	r, g, b := parseHexRGB(hex)
-	if lum := (0.2126*r*255.0 + 0.7152*g*255.0 + 0.0722*b*255.0) / 255.0; lum > 0.62 {
+	r, g, b, _ := checkkit.ParseHexColor(hex)
+	if lum := (0.2126*float64(r) + 0.7152*float64(g) + 0.0722*float64(b)) / 255.0; lum > 0.62 {
 		return "#171717"
 	}
 	return "#ffffff"
 }
 func wcagContrastRatio(hexA, hexB string) float64 {
-	l1 := relativeLuminance(hexA)
-	l2 := relativeLuminance(hexB)
-	if l1 < l2 {
-		l1, l2 = l2, l1
-	}
-	return (l1 + 0.05) / (l2 + 0.05)
-}
-func relativeLuminance(hex string) float64 {
-	r, g, b := parseHexRGB(hex)
-	return 0.2126*linearizeChannel(r) + 0.7152*linearizeChannel(g) + 0.0722*linearizeChannel(b)
-}
-func linearizeChannel(c float64) float64 {
-	if c <= 0.03928 {
-		return c / 12.92
-	}
-	return math.Pow((c+0.055)/1.055, 2.4)
-}
-func parseHexRGB(hex string) (float64, float64, float64) {
-	h := strings.TrimPrefix(strings.TrimSpace(hex), "#")
-	if len(h) != 6 {
-		return 0, 0, 0
-	}
-	v, err := strconv.ParseUint(h, 16, 32)
-	if err != nil {
-		return 0, 0, 0
-	}
-	return float64((v>>16)&0xff) / 255.0, float64((v>>8)&0xff) / 255.0, float64(v&0xff) / 255.0
+	ratio, _ := checkkit.WCAGContrast(hexA, hexB)
+	return ratio
 }
 func advanceTrailingClosures(lines []string, end int) int {
 	for end < len(lines) {

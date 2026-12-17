@@ -1,9 +1,10 @@
 package desktophost
 
 import (
-	"github.com/jarvisluk/pebble-kit/mesh"
 	"errors"
 	"fmt"
+	"github.com/jarvisluk/pebble-kit/mesh"
+	"github.com/jarvisluk/pebble-kit/paths"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,26 +21,22 @@ type LocalSiblingMesh struct {
 }
 
 func resolveLocalSiblingIdentityPath(homeDir, selfDir string) string {
-	home := strings.TrimSpace(homeDir)
-	if home == "" {
-		if h, err := os.UserHomeDir(); err == nil {
-			home = strings.TrimSpace(h)
-		}
-	}
-	if home == "" {
-		return ""
-	}
 	selfIDPath := ""
 	if strings.TrimSpace(selfDir) != "" {
 		selfIDPath = filepath.Clean(mesh.IdentityPath(filepath.Join(selfDir, "state")))
 	}
-	candidates := []string{
-		mesh.IdentityPath(filepath.Join(home, ".pebble-remote-desktop")),
-		mesh.IdentityPath(filepath.Join(home, "Library", "Application Support", "PebbleRemoteDesktop")),
-		mesh.IdentityPath(filepath.Join(home, "Library", "Application Support", "pebble-remote-desktop")),
+	var candidateDirs []string
+	if home := strings.TrimSpace(homeDir); home != "" {
+		candidateDirs = []string{
+			filepath.Join(home, "."+paths.AppPebbleRemoteDesktop),
+			filepath.Join(home, "Library", "Application Support", "PebbleRemoteDesktop"),
+			filepath.Join(home, "Library", "Application Support", paths.AppPebbleRemoteDesktop),
+		}
+	} else {
+		candidateDirs = paths.CandidateSiblingDirs(paths.AppPebble)
 	}
-	for _, cand := range candidates {
-		cleaned := filepath.Clean(cand)
+	for _, dir := range candidateDirs {
+		cleaned := filepath.Clean(mesh.IdentityPath(dir))
 		if selfIDPath != "" && cleaned == selfIDPath {
 			continue
 		}

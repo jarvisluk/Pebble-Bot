@@ -126,6 +126,8 @@ object ClientDiagnosticsLogger {
     private var consecutiveFailures = 0
     private var initialized = false
     private var diagDir: File? = null
+    private var sessionOut: FileOutputStream? = null
+    private var sessionFileBytes: Long = 0L
     private var crashHandlerInstalled = false
 
     val source: String = "android"
@@ -212,19 +214,35 @@ object ClientDiagnosticsLogger {
     ): List<DiagLogEntry> {
         val catFilter = category.trim().lowercase()
         val lvlFilter = level.trim().lowercase()
-        val q = query.trim().lowercase()
+        val q = query.trim()
+        val checkCat = catFilter.isNotEmpty() && catFilter != "all"
+        val checkLvl = lvlFilter.isNotEmpty() && lvlFilter != "all"
+        val checkQ = q.isNotEmpty()
+        val maxResults = limit.coerceIn(1, 1000)
         val snapshot = synchronized(lock) { ring.toList() }
-        val filtered = snapshot.filter { e ->
-            if (catFilter.isNotEmpty() && catFilter != "all" && e.category.lowercase() != catFilter) return@filter false
-            if (lvlFilter.isNotEmpty() && lvlFilter != "all" && e.level.lowercase() != lvlFilter) return@filter false
-            if (q.isNotEmpty()) {
-                val fieldsStr = e.fields?.entries?.joinToString(" ") { "${it.key}=${it.value}" }.orEmpty()
-                val hay = "${e.category} ${e.message} $fieldsStr".lowercase()
-                if (!hay.contains(q)) return@filter false
+        val out = ArrayList<DiagLogEntry>(minOf(maxResults, snapshot.size))
+        for (i in snapshot.lastIndex downTo 0) {
+            if (out.size >= maxResults) break
+            val e = snapshot[i]
+            if (checkCat && !e.category.equals(catFilter, ignoreCase = true)) continue
+            if (checkLvl && !e.level.equals(lvlFilter, ignoreCase = true)) continue
+            if (checkQ) {
+                var matched = e.message.contains(q, ignoreCase = true) ||
+                    e.category.contains(q, ignoreCase = true)
+                if (!matched && e.fields != null) {
+                    for ((k, v) in e.fields) {
+                        if (k.contains(q, ignoreCase = true) || v.contains(q, ignoreCase = true)) {
+                            matched = true
+                            break
+                        }
+                    }
+                }
+                if (!matched) continue
             }
-            true
+            out.add(e)
         }
-        return filtered.takeLast(limit.coerceIn(1, 1000))
+        out.reverse()
+        return out
     }
 
     fun clearLocal() {
@@ -235,7 +253,9 @@ object ClientDiagnosticsLogger {
         val dir = diagDir ?: return
         scope.launch {
             synchronized(ioLock) {
+                closeSessionOutLocked()
                 runCatching { File(dir, FILE_SESSION_CURRENT).writeText("") }
+                sessionFileBytes = 0L
             }
         }
     }
@@ -380,7 +400,14 @@ object ClientDiagnosticsLogger {
         }
     }
 
+    private fun closeSessionOutLocked() {
+        runCatching { sessionOut?.close() }
+        sessionOut = null
+    }
+
     private fun rotateSessionFilesLocked(dir: File) {
+        closeSessionOutLocked()
+        sessionFileBytes = 0L
         runCatching {
             val current = File(dir, FILE_SESSION_CURRENT)
             val prev = File(dir, FILE_SESSION_PREV)
@@ -448,12 +475,19 @@ object ClientDiagnosticsLogger {
             synchronized(ioLock) {
                 runCatching {
                     val file = File(dir, FILE_SESSION_CURRENT)
-                    val line = diagJson.encodeToString(entry) + "\n"
-                    FileOutputStream(file, true).use { fos ->
-                        fos.write(line.toByteArray(Charsets.UTF_8))
+                    val bytes = (diagJson.encodeToString(entry) + "\n").toByteArray(Charsets.UTF_8)
+                    var fos = sessionOut
+                    if (fos == null) {
+                        sessionFileBytes = if (file.exists()) file.length() else 0L
+                        fos = FileOutputStream(file, true)
+                        sessionOut = fos
                     }
-                    if (file.length() > MAX_SESSION_FILE_BYTES) {
+                    fos.write(bytes)
+                    sessionFileBytes += bytes.size
+                    if (sessionFileBytes > MAX_SESSION_FILE_BYTES) {
+                        closeSessionOutLocked()
                         trimFileToTailLocked(file, TRIM_TARGET_BYTES)
+                        sessionFileBytes = if (file.exists()) file.length() else 0L
                     }
                 }
             }

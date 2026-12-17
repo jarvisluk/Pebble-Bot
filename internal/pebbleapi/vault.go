@@ -3,10 +3,10 @@ package pebbleapi
 import (
 	"cmp"
 	"context"
+	"github.com/jarvisluk/pebble-kit/paths"
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 )
 
@@ -115,11 +115,7 @@ func readLocalExternalAgentToken() string {
 			}
 		}
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || strings.TrimSpace(home) == "" {
-		return ""
-	}
-	raw, err := os.ReadFile(filepath.Join(home, ".pebble", "agent-vault.token"))
+	raw, err := os.ReadFile(paths.AgentVaultTokenPath())
 	if err != nil {
 		return ""
 	}
