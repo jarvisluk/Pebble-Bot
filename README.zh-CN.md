@@ -169,7 +169,7 @@ pebble/
     └── assistant/                   # 单个 Bot 独立工作区（AGENTS.md、memory/、.pebble/context.json）
 ```
 
-- **核心 MCP 原语（`pebble mcp`，`PEBBLE_MCP_TOOLSET=core`）**：`send_message`、`message_bot`（`hop <= 4`）、`recall_memory` / `read_memory` / `save_memory`、`search_history` / `recall_session`、`list_attachments` / `materialize_attachment`、`open_stage`、`send_card`、`desktop_task`、`request_takeover`、`request_secret`、`list_vault_items`；设置 `PEBBLE_MCP_TOOLSET=full` 可开启全部 35+ 工具。
+- **核心 MCP 原语（`pebble mcp`，`PEBBLE_MCP_TOOLSET=core`）**：`send_message`、`message_bot`（`hop <= 4`）、`recall_memory` / `read_memory` / `save_memory`、`search_history` / `recall_session`、`checkpoint_session` / `context_status` / `expand_compacted_block` / `list_sessions`、`list_attachments` / `materialize_attachment`、`open_stage`、`send_card`、`desktop_task`、`request_takeover`、`request_secret`、`list_vault_items`；设置 `PEBBLE_MCP_TOOLSET=full` 可开启全部 35+ 工具。
 - **HTTP / SSE API（`127.0.0.1:3789`）**：`GET /`、`/healthz`、`/api/health`、`/api/events`（含 `hubEpoch` 游标）、`/api/bots`、`/api/bots/{id}/messages|message|interrupt|reset|rotate`、`/api/sessions`、`/api/memory`、`/api/projects`、`/api/settings`、`/api/models`、`POST /hooks/{id}`。
 
 </details>

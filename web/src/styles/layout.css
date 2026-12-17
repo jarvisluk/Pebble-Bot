@@ -18,7 +18,7 @@ html:not(.win-app) .win-caption-controls { display: none; }
 .win-cap-btn:active { background: var(--s2); }
 .win-cap-btn.win-cap-close:hover { background: var(--win-close-hover); color: var(--win-close-ink); }
 .win-cap-btn.win-cap-close:active { background: var(--win-close-active); color: var(--win-close-ink); }
-html.win-app:has(.desk-fs-shell.desk-page-fs) .win-cap-btn { color: #f3f1ee; }
+html.win-app:has(.desk-fs-shell.desk-page-fs) .win-cap-btn { color: var(--stage-text); }
 html.win-app:has(.desk-fs-shell.desk-page-fs) .win-cap-btn:hover { background: rgba(255, 255, 255, 0.12); }
 html.win-app .img-lightbox { padding-top: 40px; }
 .win-cap-restore { display: none; }

@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,9 +19,16 @@ const testFiles = readdirSync(libDir)
   .sort()
   .map((name) => join('src', 'lib', name));
 
+const supportsTestIsolationNone =
+  spawnSync(process.execPath, ['--test-isolation=none', '-e', ''], { stdio: 'ignore' }).status === 0;
+const nodeArgs = ['--test'];
+if (supportsTestIsolationNone) {
+  nodeArgs.push('--test-isolation=none');
+}
+
 const child = spawn(
   process.execPath,
-  ['--test', '--test-isolation=none', ...extraArgs, ...testFiles],
+  [...nodeArgs, ...extraArgs, ...testFiles],
   {
     cwd: webRoot,
     stdio: 'inherit',
