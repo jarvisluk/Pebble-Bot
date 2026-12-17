@@ -87,7 +87,7 @@ func isRunnableShellLang(_ lang: String) -> Bool {
     return runnableShellLangs.contains(token)
 }
 struct CodeCard: View {
-    @Environment(\.palette) private var p; @Environment(\.runCodeBlock) private var runCodeBlock; var lang: String; var code: String; @State private var copied = false; @State private var copyFeedbackSeq = 0; @State private var runFeedbackSeq = 0
+    @Environment(\.palette) private var p; @Environment(\.runCodeBlock) private var runCodeBlock; @Environment(\.accessibilityReduceMotion) private var reduceMotion; var lang: String; var code: String; @State private var copied = false; @State private var copyFeedbackSeq = 0; @State private var runFeedbackSeq = 0
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 4) {
@@ -103,8 +103,11 @@ struct CodeCard: View {
                 }
                 Button {
                     copyToClipboard(code)
-                    copyFeedbackSeq += 1; copied = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
+                    copyFeedbackSeq += 1
+                    PebbleMotion.withMotion(PebbleMotion.fast, reduceMotion: reduceMotion) { copied = true }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        PebbleMotion.withMotion(PebbleMotion.fast, reduceMotion: reduceMotion) { copied = false }
+                    }
                 } label: { Text(copied ? L.t("copied") : L.t("copy")).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text2).padding(.horizontal, 8).frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget).contentShape(Rectangle()) }
                 .buttonStyle(.plain)
                 .padding(.vertical, platformIsTouch ? -8 : -4).sensoryFeedback(.success, trigger: copyFeedbackSeq)

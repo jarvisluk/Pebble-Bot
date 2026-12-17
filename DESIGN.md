@@ -26,7 +26,7 @@
 | `--lilac` / `--lilac-ink` | `#ebe7fe` / `#6a55c9` | `#24203a` / `#b7aaf5` | 设备标签、只读规划模式标 |
 | `--sage` / `--sage-ink` | `#e6f6ec` / `#16a34a` | `#14261c` / `#30d158` | 成功、运行中、`/bots` |
 | `--busy` / `--busy-ink` / `--danger` | `#f59e0b` / `#92400e` / `#dc2626` | `#ff9f0a` / `#ff9f0a` / `#ff453a` | 工作中、警告 / 工作中深色高对比文字 / 未读提醒红点、删除、错误 |
-| `--stage` / `--stage-pill` / `--stage-text` / `--stage-mute` | `#111110` / `#1f1d1b` / `#f3f1ee` / `#a6a09a` | `#050505` / `#232323` / `#f3f1ee` / `#9b958f` | 远程桌面舞台与悬浮胶囊 |
+| `--stage` / `--stage-pill` / `--stage-text` / `--stage-mute` / `--stage-connect` | `#111110` / `#1f1d1b` / `#f3f1ee` / `#a6a09a` / `#5A8EC8` | `#050505` / `#232323` / `#f3f1ee` / `#9b958f` / `#7CB0E4` | 远程桌面舞台、悬浮胶囊与连接进度填充色 |
 
 深色模式下 `--pink` / `--sage` / `--lilac` 采用表格中的深色微着色底搭配高对比亮色文字；通过 `html[data-theme="light"|"dark"]` 覆盖系统 `prefers-color-scheme`。
 
@@ -113,14 +113,30 @@ Web 样式按 `tokens.css` → `primitives.css` → `layout.css` → `features.c
 
 ## 8. 动效
 
-统一使用 `:root` Token：`--ease-out: cubic-bezier(.22, 1, .36, 1)`、`--ease-sheet-in: cubic-bezier(.16, 1, .3, 1)`、`--ease-sheet-out: cubic-bezier(.32, .72, 0, 1)`、`--dur-fast: 150ms`、`--dur-view: 220ms`、`--dur-panel: 250ms`、`--dur-sheet: 340ms`，并遵循 `prefers-reduced-motion: reduce` / `accessibilityReduceMotion`。窗口不可见、最小化、被完全遮挡或应用进入后台时自动暂停一切持续动效、脉冲指示与视频流预览，确保闲置零占用。
+全端统一 Motion System 语义 Token，Web 声明于 `:root`，Apple 与 Android 原生端分别收敛在 `PebbleMotion.swift` 与 `PebbleMotion.kt`：
+
+| Token | 时长 / 曲线 | 用途 |
+|---|---|---|
+| `--dur-fast` | `150ms` | 微交互：按钮按压/悬停、开关、胶囊选中、Vault 复制确认反馈 |
+| `--dur-view` | `220ms` | 同级视图与步骤切换、连接进度里程碑节点状态切换、消息浮现 |
+| `--dur-panel` | `250ms` | 侧栏、抽屉、右侧详情面板折展与 Stage 对话侧栏收放 |
+| `--dur-sheet` | `340ms` | 整窗纵深浮层（宽屏设置进出）、远程桌面进度条推进与首帧揭示 |
+| `--dur-ambient` | `1800ms` | 环境流光与持续微动（文字流光 `shine`、远程桌面连接进度条轻流光），窗口不可见或进入后台自动暂停 |
+| `--ease-out` | `cubic-bezier(.22, 1, .36, 1)` | 默认减速缓出（视图切换、面板折展、首帧揭示、微交互落定） |
+| `--ease-sheet-in` | `cubic-bezier(.16, 1, .3, 1)` | 浮层展开与进度推进（快起柔收） |
+| `--ease-sheet-out` | `cubic-bezier(.32, .72, 0, 1)` | 浮层收起与退出 |
+
+所有动效严格遵循 `prefers-reduced-motion: reduce` / `accessibilityReduceMotion`（减弱动效下关闭位移、缩放、模糊、流光与持续脉冲，退化为无位移状态切换或柔和淡入淡出）。窗口不可见、最小化、被完全遮挡或应用进入后台时自动暂停一切持续动效、脉冲指示与视频流预览，确保闲置零占用。
 
 | 场景 | 动效 |
 |---|---|
 | 宽屏设置页进出（整窗纵深浮层） | 进入时主聊天工作区整体微缩退后（`scale 1 → 0.96`，轻暗化），设置作为独立双栏工作区自下微升并淡入覆盖（`translateY 28px + scale 0.975 → 1`，Web `340ms`，Apple `.spring(response: 0.36, dampingFraction: 0.92)`，Android `340ms`）；退出时反向轻落收起、底层工作区弹回原位；减弱动效模式下退化为无位移纯淡入淡出 |
-| 层级推进 / 同级与步骤切换 | 窄屏 `.view-deck` / `.unbox-step-pane` 左右滑动淡入淡出（`220ms`）；`.tab-pane` 上浮淡入（`180ms`） |
-| 面板 / 抽屉 / 对话框 | 面板与抽屉 `translateX` + 阴影 `250ms`；对话框 `0.15s` 淡入并 `0.98 → 1` |
-| 消息 / Toast / 状态 | `rise` `0.22s`；工作中圆点 `pulse` `1.2s`；文字流光 `shine` `1.8s`；思考纯字形化灰消散 `600ms`（`90%` 切出 + `90ms` 停顿 + 逐行 `85ms` 错峰 `440ms` 定影重现）；正文正式气泡实时流式生长并原位定格 |
+| 远程桌面连接进度条与首帧揭示 | 在深色 `--stage` 画布中央以统一三节点连续进度条替代纯文字/旋转圈加载：`4px`（`4pt`）胶囊轨道 + `--stage-connect` 动态填充（`--dur-sheet` `--ease-sheet-in`）与克制移动流光（`--dur-ambient`，减弱动效关闭）+ 3 枚里程碑圆点（握手连接 `34%` → 等待首帧/解码 `78%` → 首帧就绪 `100%` 并切换 `--stage-ok`）+ 左侧阶段文案与右侧等宽数字百分比；首帧到达进入 `streaming` 时，视频画布由 `scale(0.975)` + 轻模糊 `blur(4px)` 在 `--dur-sheet` `--ease-out` 内平滑定焦至 `scale(1)` 清晰态（减弱动效下直接清晰呈现，不缩放不模糊） |
+| Stage 侧栏折展（严格遵循平台原生） | 禁止跨端手写 JS 帧循环或强行覆写系统分栏动画：Apple 端（macOS / iPadOS）统一走 SwiftUI 原生 `NavigationSplitView` 与 Liquid Glass 工具栏折展；Android 端统一走 Compose 原生 `AnimatedVisibility` + `animateContentSize`；Web 端通过纯 CSS 过渡（宽屏 `width` / `grid-template-columns` + `opacity`，窄屏 `transform: translateX`）绑定 `--dur-panel` `--ease-out`，减弱动效下取消过渡 |
+| Vault 与 Mesh 微动效 | Vault 凭据复制按钮提供 `--dur-fast` `--ease-out` 轻量确认反馈（短暂切换 `--sage` / `--sage-ink` 语义态与轻微按压缩放，无布局抖动）；TOTP 倒计时圆环随剩余秒数以 `--dur-panel` `--ease-out` 平滑推进（最后 5 秒切换 `--busy` 提醒），减弱动效下定格为无过渡静态弧段；Mesh 节点在线态与拓扑连线切换使用 `--dur-fast` / `--dur-view`，活跃流光仅在前台可见时按 `--dur-ambient` 运行 |
+| 层级推进 / 同级与步骤切换 | 窄屏 `.view-deck` / `.unbox-step-pane` 左右滑动淡入淡出（`--dur-view` `220ms`）；`.tab-pane` 上浮淡入（`180ms`） |
+| 面板 / 抽屉 / 对话框 | 面板与抽屉 `translateX` + 阴影 `--dur-panel`（`250ms`）；对话框 `--dur-fast`（`150ms`）淡入并 `0.98 → 1` |
+| 消息 / Toast / 状态 | `rise` `0.22s`；工作中圆点 `pulse` `1.2s`；文字流光 `shine` `--dur-ambient`（`1.8s`）；思考纯字形化灰消散 `600ms`（`90%` 切出 + `90ms` 停顿 + 逐行 `85ms` 错峰 `440ms` 定影重现）；正文正式气泡实时流式生长并原位定格 |
 
 ## 9. 不要做
 

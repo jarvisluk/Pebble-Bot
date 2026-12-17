@@ -28,6 +28,8 @@ public struct PebbleStageChromeLayout<
     public let hideControlsLabel: String
     public let resetZoomLabel: String
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     private let topLeading: (_ isCompact: Bool) -> TopLeading
     private let topCenter: (_ isCompact: Bool) -> TopCenter
     private let topBanner: () -> TopBanner
@@ -84,20 +86,25 @@ public struct PebbleStageChromeLayout<
                     Spacer(minLength: 4)
 
                     if isZoomed {
-                        Button(action: onResetZoom) {
+                        Button {
+                            pebbleTriggerDesktopHaptic(.selection)
+                            onResetZoom()
+                        } label: {
                             Text(String(format: "%.1f×", zoomScale))
                                 .font(.caption.monospaced().weight(.semibold))
                                 .foregroundStyle(accentColor)
                                 .padding(.horizontal, 12)
-                                .frame(minHeight: Self.touchTargetSize)
+                                .frame(minWidth: Self.touchTargetSize, minHeight: Self.touchTargetSize)
                                 .pebbleStageGlassCapsule()
+                                .contentShape(Capsule())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PebbleInstantButtonStyle())
                         .accessibilityLabel(resetZoomLabel)
                         .help(resetZoomLabel)
                     } else {
                         Button {
-                            withAnimation(.easeOut(duration: 0.2)) {
+                            pebbleTriggerDesktopHaptic(.selection)
+                            PebbleMotion.withMotion(PebbleMotion.panel, reduceMotion: reduceMotion) {
                                 isControlsCollapsed.toggle()
                             }
                         } label: {
@@ -106,8 +113,9 @@ public struct PebbleStageChromeLayout<
                                 .foregroundStyle(inkColor)
                                 .frame(width: Self.touchTargetSize, height: Self.touchTargetSize)
                                 .pebbleStageGlassCircle()
+                                .contentShape(Circle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(PebbleInstantButtonStyle())
                         .accessibilityLabel(isControlsCollapsed ? showControlsLabel : hideControlsLabel)
                         .help(isControlsCollapsed ? showControlsLabel : hideControlsLabel)
                     }
@@ -139,8 +147,8 @@ public struct PebbleStageChromeLayout<
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .animation(.easeOut(duration: 0.2), value: isControlsCollapsed)
-            .animation(.easeOut(duration: 0.2), value: isZoomed)
+            .animation(PebbleMotion.resolved(PebbleMotion.panel, reduceMotion: reduceMotion), value: isControlsCollapsed)
+            .animation(PebbleMotion.resolved(PebbleMotion.view, reduceMotion: reduceMotion), value: isZoomed)
         }
     }
 }
@@ -176,6 +184,18 @@ public struct PebbleStageBarIcon: View {
                 Circle().fill(active ? accentColor.opacity(0.18) : Color.clear)
             )
             .contentShape(Circle())
+    }
+}
+
+/// Zero-delay button style with instant tactile press-down feedback for remote desktop controls.
+public struct PebbleInstantButtonStyle: ButtonStyle {
+    public init() {}
+
+    public func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.94 : 1.0)
+            .opacity(configuration.isPressed ? 0.72 : 1.0)
+            .animation(.easeOut(duration: 0.06), value: configuration.isPressed)
     }
 }
 

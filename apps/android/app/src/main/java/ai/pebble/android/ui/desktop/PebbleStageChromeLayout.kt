@@ -4,6 +4,7 @@
 package ai.pebble.android.ui.desktop
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -72,6 +73,7 @@ fun PebbleStageChromeLayout(
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val isCompact = maxWidth < 540.dp
+        val reducedMotion = rememberPebbleReducedMotion()
 
         // Top 3-slot bar
         Column(
@@ -138,16 +140,27 @@ fun PebbleStageChromeLayout(
             }
         }
 
-        // Keyboard / secondary overlay slot
-        if (!isControlsCollapsed) {
-            keyboardOverlay()
+        // Keyboard / secondary overlay slot (native Compose AnimatedVisibility)
+        AnimatedVisibility(
+            visible = !isControlsCollapsed,
+            enter = fadeIn(PebbleMotion.viewTween(reducedMotion)) +
+                slideInVertically(PebbleMotion.panelTween(reducedMotion)) { it / 3 },
+            exit = fadeOut(PebbleMotion.fastTween(reducedMotion)) +
+                slideOutVertically(PebbleMotion.panelTween(reducedMotion)) { it / 3 },
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                keyboardOverlay()
+            }
         }
 
         // Bottom centered Material 3 floating pill (48dp touch targets)
         AnimatedVisibility(
             visible = !isControlsCollapsed && !hideBottomBar,
-            enter = fadeIn() + slideInVertically { it / 2 },
-            exit = fadeOut() + slideOutVertically { it / 2 },
+            enter = fadeIn(PebbleMotion.viewTween(reducedMotion)) +
+                slideInVertically(PebbleMotion.panelTween(reducedMotion)) { it / 2 },
+            exit = fadeOut(PebbleMotion.fastTween(reducedMotion)) +
+                slideOutVertically(PebbleMotion.panelTween(reducedMotion)) { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
@@ -155,6 +168,7 @@ fun PebbleStageChromeLayout(
         ) {
             Row(
                 modifier = Modifier
+                    .animateContentSize(animationSpec = PebbleMotion.panelTween(reducedMotion))
                     .clip(CircleShape)
                     .background(colors.surface)
                     .border(0.75.dp, colors.border, CircleShape)

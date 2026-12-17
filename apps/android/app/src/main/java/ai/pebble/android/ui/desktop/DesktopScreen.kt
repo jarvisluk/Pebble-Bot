@@ -1,5 +1,5 @@
 package ai.pebble.android.ui.desktop
-import android.app.Activity; import android.content.ClipboardManager; import android.content.Context; import android.content.ContextWrapper; import android.graphics.BitmapFactory; import android.os.SystemClock; import android.util.Base64; import androidx.activity.compose.BackHandler; import androidx.compose.animation.AnimatedVisibility; import androidx.compose.animation.core.FastOutSlowInEasing; import androidx.compose.animation.core.tween; import androidx.compose.animation.expandHorizontally; import androidx.compose.animation.fadeIn; import androidx.compose.animation.fadeOut; import androidx.compose.animation.shrinkHorizontally; import androidx.compose.animation.slideInHorizontally; import androidx.compose.animation.slideOutHorizontally; import androidx.compose.foundation.background; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.BoxWithConstraints; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.RowScope; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.WindowInsets; import androidx.compose.foundation.layout.consumeWindowInsets; import androidx.compose.foundation.layout.fillMaxHeight; import androidx.compose.foundation.layout.fillMaxSize
+import android.app.Activity; import android.content.ClipboardManager; import android.content.Context; import android.content.ContextWrapper; import android.graphics.BitmapFactory; import android.os.SystemClock; import android.util.Base64; import androidx.activity.compose.BackHandler; import androidx.compose.animation.AnimatedVisibility; import androidx.compose.animation.animateContentSize; import androidx.compose.animation.expandHorizontally; import androidx.compose.animation.fadeIn; import androidx.compose.animation.fadeOut; import androidx.compose.animation.shrinkHorizontally; import androidx.compose.foundation.background; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.BoxWithConstraints; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.RowScope; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.WindowInsets; import androidx.compose.foundation.layout.consumeWindowInsets; import androidx.compose.foundation.layout.fillMaxHeight; import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.imePadding; import androidx.compose.foundation.layout.navigationBarsPadding; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.width; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
@@ -17,7 +17,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 private fun buildDesktopLadder(store: PebbleStore, target: String): List<DesktopTransportTier> = DesktopV2Protocol.buildFallbackLadder(supportsV2 = store.supports("desktop.v2"), supportsV2Hevc = store.supports("desktop.v2_hevc"), supportsV1H264 = store.supports("desktop.ws_h264"), supportsV1Hevc = store.supports("desktop.ws_hevc"), isLocalTarget = store.isLocalDesktopTarget(target), clientHwHevc = deviceSupportsHevcDecoder(), supportsV2RemoteVideo = store.supports("desktop.v2_remote_video"))
 @OptIn(ExperimentalMaterial3Api::class) @Composable
-fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: String, initialBotId: String?, standalone: Boolean = false, initialGridMode: Boolean = false, onClose: () -> Unit) { val p = LocalPalette.current; val scope = rememberCoroutineScope(); val canUseFiles = store.supports("stage.files")
+fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: String, initialBotId: String?, standalone: Boolean = false, initialGridMode: Boolean = false, onClose: () -> Unit) { val p = LocalPalette.current; val reducedMotion = rememberPebbleReducedMotion(); val scope = rememberCoroutineScope(); val canUseFiles = store.supports("stage.files")
     var standaloneGridMode by remember(initialGridMode) { mutableStateOf(initialGridMode) }; var chatBotId by remember(initialBotId) { mutableStateOf(initialBotId.orEmpty()) }
     val resolvedBotId = remember(standalone, chatBotId, store.bots) {
         if (standalone) null else when {
@@ -355,7 +355,11 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                 }
             },
         ) { innerPadding -> Row(modifier = Modifier .fillMaxSize() .padding(innerPadding) .consumeWindowInsets(innerPadding) .imePadding()) { Unit;
-                AnimatedVisibility(visible = !deskFullscreen && isWide && showChatSidebarWide && resolvedBotId != null, enter = expandHorizontally(tween(220, easing = FastOutSlowInEasing), expandFrom = Alignment.Start) + slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it / 4 } + fadeIn(tween(180)), exit = shrinkHorizontally(tween(180, easing = FastOutSlowInEasing), shrinkTowards = Alignment.Start) + slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) { -it / 4 } + fadeOut(tween(140))) { Unit;
+                AnimatedVisibility(
+                    visible = !deskFullscreen && isWide && showChatSidebarWide && resolvedBotId != null,
+                    enter = expandHorizontally(PebbleMotion.panelTween(reducedMotion), expandFrom = Alignment.Start) + fadeIn(PebbleMotion.panelTween(reducedMotion)),
+                    exit = shrinkHorizontally(PebbleMotion.panelTween(reducedMotion), shrinkTowards = Alignment.Start) + fadeOut(PebbleMotion.fastTween(reducedMotion)),
+                ) { Unit;
                     if (resolvedBotId != null) {
                         Row(modifier = Modifier .width(340.dp) .fillMaxHeight()) { Unit;
                             Column(modifier = Modifier .weight(1f) .fillMaxHeight() .background(p.page)) { Unit;
@@ -398,10 +402,16 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                         if (!standalone && !deskFullscreen) {
                             if (isWide) {
                                 Row(modifier = Modifier .fillMaxWidth() .heightIn(min = 56.dp) .background(p.page) .padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) { Unit;
-                                    if (!showChatSidebarWide || resolvedBotId == null) {
-                                        IconButton(onClick = triggerClose) { Icon(painterResource(PebbleIcons.ArrowBackIosNew), contentDescription = store.t("backToChat"), tint = p.text, modifier = Modifier.size(20.dp)) }
-                                        IconButton(onClick = { showChatSidebarWide = true }) { Icon(painterResource(PebbleIcons.Chat), contentDescription = store.t("deskChatSidebar"), tint = p.text, modifier = Modifier.size(20.dp)) }
-                                        StageBotSwitcher(store = store, selectedBotId = resolvedBotId, onSelectBot = selectBot, avatarOnly = true); Box(modifier = Modifier .padding(horizontal = 4.dp) .width(0.5.dp) .height(20.dp) .background(p.s2))
+                                    AnimatedVisibility(
+                                        visible = !showChatSidebarWide || resolvedBotId == null,
+                                        enter = expandHorizontally(PebbleMotion.panelTween(reducedMotion), expandFrom = Alignment.Start) + fadeIn(PebbleMotion.panelTween(reducedMotion)),
+                                        exit = shrinkHorizontally(PebbleMotion.panelTween(reducedMotion), shrinkTowards = Alignment.Start) + fadeOut(PebbleMotion.fastTween(reducedMotion)),
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            IconButton(onClick = triggerClose) { Icon(painterResource(PebbleIcons.ArrowBackIosNew), contentDescription = store.t("backToChat"), tint = p.text, modifier = Modifier.size(20.dp)) }
+                                            IconButton(onClick = { showChatSidebarWide = true }) { Icon(painterResource(PebbleIcons.Chat), contentDescription = store.t("deskChatSidebar"), tint = p.text, modifier = Modifier.size(20.dp)) }
+                                            StageBotSwitcher(store = store, selectedBotId = resolvedBotId, onSelectBot = selectBot, avatarOnly = true); Box(modifier = Modifier .padding(horizontal = 4.dp) .width(0.5.dp) .height(20.dp) .background(p.s2))
+                                        }
                                     }
                                     StageTabBar(store = store, tabs = stageState.tabs, activeTabId = activeTab?.id.orEmpty(), inCard = false, inHeader = true, modifier = Modifier.weight(1f), onSelect = { tabId -> router.selectStageTab(stageBotKey, tabId) }, onClose = closeStageTab, onNewTab = { router.openNewStageTab(stageBotKey) })
                                     Row(verticalAlignment = Alignment.CenterVertically) { stageActionButtons() }
@@ -722,7 +732,7 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                         }
                     }
                 }
-                Box(modifier = Modifier .weight(1f) .fillMaxHeight()) { Unit; rightPaneContent() }
+                Box(modifier = Modifier .weight(1f) .fillMaxHeight() .animateContentSize(animationSpec = PebbleMotion.panelTween(reducedMotion))) { Unit; rightPaneContent() }
             }
         }
     }

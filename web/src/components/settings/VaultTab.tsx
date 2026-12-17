@@ -134,6 +134,8 @@ export const VaultTab: React.FC<VaultTabProps> = ({
   const [revealedMap, setRevealedMap] = useState<Record<string, VaultRevealedItem>>({});
   const [revealingId, setRevealingId] = useState<string | null>(null);
   const [advancingOtpId, setAdvancingOtpId] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const [agentInstallInfo, setAgentInstallInfo] = useState<VaultInstallAgentResult | null>(null);
   const [installingAgent, setInstallingAgent] = useState(false);
 
@@ -285,10 +287,26 @@ export const VaultTab: React.FC<VaultTabProps> = ({
     return opts;
   }, [nodes, selfHostId]);
 
-  const copyText = async (val: string) => {
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const copyText = async (val: string, key?: string) => {
     if (!val) return;
     try {
       await navigator.clipboard.writeText(val);
+      if (key) {
+        setCopiedKey(key);
+        if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null;
+          setCopiedKey((cur) => (cur === key ? null : cur));
+        }, 1200);
+      }
       onToast(t('copied'));
     } catch {}
   };
@@ -815,7 +833,11 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                         </div>
                         <div className="mem-acts">
                           {item.kind === 'ssh_key' && item.sshPublicKey ? (
-                            <button type="button" className="mem-act" onClick={() => void copyText(item.sshPublicKey!)}>
+                            <button
+                              type="button"
+                              className={`mem-act vlt-copy-btn${copiedKey === `${item.id}:pub` ? ' copied' : ''}`}
+                              onClick={() => void copyText(item.sshPublicKey!, `${item.id}:pub`)}
+                            >
                               {t('vaultCopyPub')}
                             </button>
                           ) : null}
@@ -845,7 +867,28 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                                   ? t('vaultOtpHotpLabel', { counter: rev.item.otpCounter ?? 0 })
                                   : t('vaultTotpLive', { seconds: rev.totpRemainingSec || 0 })}
                               </span>
-                              <code className="vlt-totp-code">{rev.totpCode}</code>
+                              <span className="vlt-totp-wrap">
+                                {revOtpType !== 'hotp' ? (
+                                  <svg
+                                    className={`vlt-totp-ring${(rev.totpRemainingSec || 0) <= 5 ? ' low' : ''}`}
+                                    viewBox="0 0 16 16"
+                                    aria-hidden="true"
+                                  >
+                                    <circle className="vlt-totp-ring-bg" cx="8" cy="8" r="6" />
+                                    <circle
+                                      className="vlt-totp-ring-fg"
+                                      cx="8"
+                                      cy="8"
+                                      r="6"
+                                      strokeDasharray={37.7}
+                                      strokeDashoffset={
+                                        37.7 * (1 - Math.max(0, Math.min(30, rev.totpRemainingSec || 0)) / 30)
+                                      }
+                                    />
+                                  </svg>
+                                ) : null}
+                                <code className="vlt-totp-code">{rev.totpCode}</code>
+                              </span>
                               <div className="vlt-badges">
                                 {revOtpType === 'hotp' ? (
                                   <button
@@ -857,7 +900,11 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                                     {t('vaultOtpNextBtn')}
                                   </button>
                                 ) : null}
-                                <button type="button" className="mem-act" onClick={() => void copyText(rev.totpCode!)}>
+                                <button
+                                  type="button"
+                                  className={`mem-act vlt-copy-btn${copiedKey === `${item.id}:totp` ? ' copied' : ''}`}
+                                  onClick={() => void copyText(rev.totpCode!, `${item.id}:totp`)}
+                                >
                                   {t('vaultCopyTotp')}
                                 </button>
                               </div>
@@ -870,8 +917,8 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                               <code className="vlt-secret-v">{rev.secret.password}</code>
                               <button
                                 type="button"
-                                className="mem-act"
-                                onClick={() => void copyText(rev.secret.password!)}
+                                className={`mem-act vlt-copy-btn${copiedKey === `${item.id}:pw` ? ' copied' : ''}`}
+                                onClick={() => void copyText(rev.secret.password!, `${item.id}:pw`)}
                               >
                                 {t('copy')}
                               </button>
@@ -886,8 +933,8 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                                 </span>
                                 <button
                                   type="button"
-                                  className="mem-act"
-                                  onClick={() => void copyText(rev.secret.recoveryCodes!.join('\n'))}
+                                  className={`mem-act vlt-copy-btn${copiedKey === `${item.id}:rec` ? ' copied' : ''}`}
+                                  onClick={() => void copyText(rev.secret.recoveryCodes!.join('\n'), `${item.id}:rec`)}
                                 >
                                   {t('copy')}
                                 </button>
@@ -917,8 +964,8 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                                   <code className="vlt-secret-v">{rev.item.passkeyCredentialId}</code>
                                   <button
                                     type="button"
-                                    className="mem-act"
-                                    onClick={() => void copyText(rev.item.passkeyCredentialId!)}
+                                    className={`mem-act vlt-copy-btn${copiedKey === `${item.id}:cred` ? ' copied' : ''}`}
+                                    onClick={() => void copyText(rev.item.passkeyCredentialId!, `${item.id}:cred`)}
                                   >
                                     {t('copy')}
                                   </button>
@@ -932,8 +979,8 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                                   </code>
                                   <button
                                     type="button"
-                                    className="mem-act"
-                                    onClick={() => void copyText(rev.secret.passkeyPrivateKey!)}
+                                    className={`mem-act vlt-copy-btn${copiedKey === `${item.id}:pkpriv` ? ' copied' : ''}`}
+                                    onClick={() => void copyText(rev.secret.passkeyPrivateKey!, `${item.id}:pkpriv`)}
                                   >
                                     {t('copy')}
                                   </button>
@@ -948,7 +995,11 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                                 <div key={k} className="vlt-secret-line">
                                   <span className="vlt-secret-k">{k}</span>
                                   <code className="vlt-secret-v">{v}</code>
-                                  <button type="button" className="mem-act" onClick={() => void copyText(v)}>
+                                  <button
+                                    type="button"
+                                    className={`mem-act vlt-copy-btn${copiedKey === `${item.id}:env:${k}` ? ' copied' : ''}`}
+                                    onClick={() => void copyText(v, `${item.id}:env:${k}`)}
+                                  >
                                     {t('copy')}
                                   </button>
                                 </div>
@@ -962,8 +1013,8 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                               <code className="vlt-secret-v">{rev.item.sshPublicKey}</code>
                               <button
                                 type="button"
-                                className="mem-act"
-                                onClick={() => void copyText(rev.item.sshPublicKey!)}
+                                className={`mem-act vlt-copy-btn${copiedKey === `${item.id}:sshpub` ? ' copied' : ''}`}
+                                onClick={() => void copyText(rev.item.sshPublicKey!, `${item.id}:sshpub`)}
                               >
                                 {t('copy')}
                               </button>
@@ -978,8 +1029,8 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                               </code>
                               <button
                                 type="button"
-                                className="mem-act"
-                                onClick={() => void copyText(rev.secret.privateKey!)}
+                                className={`mem-act vlt-copy-btn${copiedKey === `${item.id}:sshpriv` ? ' copied' : ''}`}
+                                onClick={() => void copyText(rev.secret.privateKey!, `${item.id}:sshpriv`)}
                               >
                                 {t('copy')}
                               </button>
@@ -1060,8 +1111,8 @@ export const VaultTab: React.FC<VaultTabProps> = ({
                   <span className="vlt-secret-k">{t('vaultMcpSnippetLabel')}</span>
                   <button
                     type="button"
-                    className="mem-act"
-                    onClick={() => void copyText(agentInstallInfo.mcpConfigJson)}
+                    className={`mem-act vlt-copy-btn${copiedKey === 'mcp' ? ' copied' : ''}`}
+                    onClick={() => void copyText(agentInstallInfo.mcpConfigJson, 'mcp')}
                   >
                     {t('copy')}
                   </button>

@@ -50,7 +50,7 @@ final class DesktopStageCoordinator {
     }
 }
 struct StageDesktopCanvas: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.scenePhase) private var scenePhase; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubDesktopKeepalive) private var desktopKeepalive; @Environment(\.hubDesktopBackgroundPaused) private var desktopBackgroundPaused; var isActive: Bool
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.scenePhase) private var scenePhase; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubDesktopKeepalive) private var desktopKeepalive; @Environment(\.hubDesktopBackgroundPaused) private var desktopBackgroundPaused; var isActive: Bool
     var resolvedBotId: String?
     var inWideStage: Bool; @Binding var captureShortcuts: Bool; var isSelfControl: Bool = false; var otherTargets: [DesktopTarget] = []; var onSelectTarget: ((String) -> Void)? = nil; @Binding var target: String; @Binding var streaming: Bool; @Binding var showText: Bool; @Binding var draft: String; @Binding var pointerMode: DesktopPointerMode; @Binding var streamMode: StreamMode; @Binding var sessionState: DesktopSessionState
     @Binding var fallbackImage: PlatformImage?
@@ -300,9 +300,13 @@ struct StageDesktopCanvas: View {
     }
     private var stageView: some View {
         GeometryReader { geo in
-            let state = coordinator.fsm.state; let isPolling = (state == .degradedPolling || coordinator.fsm.currentTier.isPolling); let showCenterOverlay = shouldShowCenterOverlay(for: state); let overlayHasCTA = state.hasActiveOverlayCTA
+            let state = coordinator.fsm.state; let isPolling = (state == .degradedPolling || coordinator.fsm.currentTier.isPolling); let showCenterOverlay = shouldShowCenterOverlay(for: state); let overlayHasCTA = state.hasActiveOverlayCTA; let isFrameRevealed = (state == .streaming || state == .reconnecting || state == .paused || (state == .degradedPolling && coordinator.fallbackImage != nil))
             ZStack {
-                p.stage; HubDesktopStageSurface(controller: streamCtrl, isActive: isActive, readOnly: inputReadOnly, captureShortcuts: captureShortcuts && !inputReadOnly, captureSystemShortcuts: captureSystemShortcuts && !inputReadOnly, suppressStandaloneCommand: shouldSuppressStandaloneCommand && !inputReadOnly, remoteCursorShape: controlClient.remoteCursorShape, gestureMode: gestureMode, relativeMouseMode: relativeMouseMode && !inputReadOnly, onRelativeMouseModeChange: { next in relativeMouseMode = next }, onLoupeChange: { next in loupeState = next }, isFramePolling: isPolling, fallbackImage: coordinator.fallbackImage, boxSize: geo.size, imageSize: currentImageSize(), viewport: $viewport, pointerMode: pointerMode, virtualCursor: $virtualCursor, mapPoint: { pt, size, clamp in map(pt, in: size, clamp: clamp) }, mapNormalizedPoint: { nx, ny in mapNormalized(nx: nx, ny: ny) }, onInput: { send($0) }, onBlur: { controlClient.sendBlur() }, onFocus: { if autoSyncClipboard && !inputReadOnly { syncLocalClipboardToRemoteIfChanged(force: false) } }, onReadOnlyTap: { if effectiveSelfControl { showViewOnlyAlert = true } }, readOnlyLabel: effectiveSelfControl ? hub.t("deskSelfControlTitle") : (viewOnly ? hub.t("deskViewOnlyBadge") : nil), onTapFeedback: { pt, isRight in showTapRipple(at: pt, isRightClick: isRight) })
+                p.stage
+                HubDesktopStageSurface(controller: streamCtrl, isActive: isActive, readOnly: inputReadOnly, captureShortcuts: captureShortcuts && !inputReadOnly, captureSystemShortcuts: captureSystemShortcuts && !inputReadOnly, suppressStandaloneCommand: shouldSuppressStandaloneCommand && !inputReadOnly, remoteCursorShape: controlClient.remoteCursorShape, gestureMode: gestureMode, relativeMouseMode: relativeMouseMode && !inputReadOnly, onRelativeMouseModeChange: { next in relativeMouseMode = next }, onLoupeChange: { next in loupeState = next }, isFramePolling: isPolling, fallbackImage: coordinator.fallbackImage, boxSize: geo.size, imageSize: currentImageSize(), viewport: $viewport, pointerMode: pointerMode, virtualCursor: $virtualCursor, mapPoint: { pt, size, clamp in map(pt, in: size, clamp: clamp) }, mapNormalizedPoint: { nx, ny in mapNormalized(nx: nx, ny: ny) }, onInput: { send($0) }, onBlur: { controlClient.sendBlur() }, onFocus: { if autoSyncClipboard && !inputReadOnly { syncLocalClipboardToRemoteIfChanged(force: false) } }, onReadOnlyTap: { if effectiveSelfControl { showViewOnlyAlert = true } }, readOnlyLabel: effectiveSelfControl ? hub.t("deskSelfControlTitle") : (viewOnly ? hub.t("deskViewOnlyBadge") : nil), onTapFeedback: { pt, isRight in showTapRipple(at: pt, isRightClick: isRight) })
+                    .scaleEffect((isFrameRevealed || reduceMotion) ? 1.0 : 0.975)
+                    .opacity(isFrameRevealed ? 1.0 : 0.0)
+                    .animation(PebbleMotion.resolved(PebbleMotion.sheet, reduceMotion: reduceMotion), value: isFrameRevealed)
                 if platformIsTouch && pointerMode == .trackpad && !inputReadOnly && !showCenterOverlay, let imgSize = currentImageSize(), let cursorPt = virtualCursor.screenPoint(in: geo.size, imageSize: imgSize, viewport: viewport) { DesktopVirtualCursorOverlay(point: cursorPt, dragging: virtualCursor.dragging) }
                 if platformIsTouch, let loupe = loupeState, !inputReadOnly, !showCenterOverlay { DesktopPrecisionLoupeOverlay(state: loupe, boxSize: geo.size) }
                 if isFileDropTargeted && !inputReadOnly {
@@ -392,20 +396,17 @@ struct StageDesktopCanvas: View {
     private func shouldShowCenterOverlay(for state: DesktopSessionState) -> Bool { switch state { case .connecting, .waitingFirstFrame, .paused, .blockedPermission, .error: return true; case .degradedPolling: return coordinator.fallbackImage == nil; case .disconnected, .streaming, .reconnecting: return false } }
     @ViewBuilder private func centerStateOverlay(for state: DesktopSessionState) -> some View {
         switch state {
-        case .connecting, .degradedPolling:
-            VStack(spacing: 10) {
-                ProgressView()
-                    .controlSize(platformProgressControlSize)
-                    .tint(p.stageText)
-                Text(hub.t("deskStateConnecting")).font(AppFont.font(.body)).foregroundStyle(p.stageMute).multilineTextAlignment(.center)
-            }.padding(20)
-        case .waitingFirstFrame:
-            VStack(spacing: 10) {
-                ProgressView()
-                    .controlSize(platformProgressControlSize)
-                    .tint(p.stageText)
-                Text(hub.t("deskStateWaitingFrame")).font(AppFont.font(.body)).foregroundStyle(p.stageMute).multilineTextAlignment(.center)
-            }.padding(20)
+        case .connecting, .degradedPolling, .waitingFirstFrame:
+            let phase: PebbleConnectPhase = state == .waitingFirstFrame ? .decoding : .handshake
+            let label = state == .waitingFirstFrame ? hub.t("deskStateWaitingFrame") : hub.t("deskStateConnecting")
+            PebbleConnectProgressView(
+                phase: phase,
+                label: label,
+                accentColor: p.stageAccent,
+                inkColor: p.stageText,
+                muteColor: p.stageMute,
+                readyColor: p.sageInk
+            ).padding(20)
         case .paused:
             VStack(spacing: 12) {
                 Text(hub.t("deskStatePaused")).font(AppFont.font(.cardTitle, weight: .semibold)).foregroundStyle(p.stageText)

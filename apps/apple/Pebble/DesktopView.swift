@@ -1,6 +1,6 @@
 import SwiftUI
 struct DesktopView: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.dismiss) private var dismiss; @Environment(\.hubCompact) private var compact
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.dismiss) private var dismiss; @Environment(\.hubCompact) private var compact; @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(iOS)
     @Environment(\.verticalSizeClass) private var vsc
     #endif
@@ -39,7 +39,14 @@ struct DesktopView: View {
     private func applyFullscreen(_ action: DesktopFullscreenAction, animated: Bool = true) {
         let wasFullscreen = fsState.mode != .none; let transition = DesktopFullscreenReducer.reduce(state: fsState, action: action, supportsDisplay: platformSupportsDisplayFullscreen, windowIsSystemFullscreen: windowFsCtrl.currentWindowFullscreen, inCompactLandscape: isCompactLandscape); let nowFullscreen = transition.next.mode != .none
         fsState = transition.next
-        if !wasFullscreen && nowFullscreen { savedColumnVisibility = columnVisibility; columnVisibility = .detailOnly } else if wasFullscreen && !nowFullscreen { columnVisibility = savedColumnVisibility }
+        let updateVisibility = {
+            if !wasFullscreen && nowFullscreen { savedColumnVisibility = columnVisibility; columnVisibility = .detailOnly } else if wasFullscreen && !nowFullscreen { columnVisibility = savedColumnVisibility }
+        }
+        if animated {
+            PebbleMotion.withMotion(PebbleMotion.panel, reduceMotion: reduceMotion, updateVisibility)
+        } else {
+            updateVisibility()
+        }
         switch transition.effect { case .none: break; case .enterSystemFullscreen: windowFsCtrl.setSystemFullscreen(true); case .exitSystemFullscreen: windowFsCtrl.setSystemFullscreen(false) }
     }
     private var targets: [DesktopTarget] {
@@ -54,7 +61,7 @@ struct DesktopView: View {
         targets.filter { $0.id != target && !hub.isSelfControlDesktopTarget($0.id) }
     }
     private func setChatSidebar(_ open: Bool) {
-        withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
+        PebbleMotion.withMotion(PebbleMotion.panel, reduceMotion: reduceMotion) {
             columnVisibility = open ? .all : .detailOnly
         }
     }

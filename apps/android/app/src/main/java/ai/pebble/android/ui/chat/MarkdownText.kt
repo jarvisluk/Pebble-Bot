@@ -2,6 +2,7 @@ package ai.pebble.android.ui.chat
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -52,6 +53,8 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import ai.pebble.android.data.parseLoopbackHttpLink
 import ai.pebble.android.i18n.L
+import ai.pebble.android.ui.desktop.PebbleMotion
+import ai.pebble.android.ui.desktop.rememberPebbleReducedMotion
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.MonoFont
 import ai.pebble.android.ui.theme.PebbleFont
@@ -498,9 +501,15 @@ fun CodeCard(
     modifier: Modifier = Modifier,
 ) {
     val p = LocalPalette.current
+    val reducedMotion = rememberPebbleReducedMotion()
     val context = LocalContext.current
     val onRun = LocalRunCodeBlock.current
     var copied by remember { mutableStateOf(false) }
+    val copyColor by animateColorAsState(
+        targetValue = if (copied) p.sageInk else p.text2,
+        animationSpec = PebbleMotion.fastTween(reducedMotion),
+        label = "markdown_code_copy_color",
+    )
     LaunchedEffect(copied) {
         if (copied) {
             delay(1500)
@@ -561,7 +570,7 @@ fun CodeCard(
             ) {
                 Text(
                     text = if (copied) L.t("copied") else L.t("copy"),
-                    color = p.text2,
+                    color = copyColor,
                     fontSize = PebbleFont.secondary,
                     fontWeight = FontWeight.SemiBold,
                 )

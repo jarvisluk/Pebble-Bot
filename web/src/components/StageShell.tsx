@@ -202,8 +202,12 @@ const StageShellInner: React.FC<StageShellProps> = ({
   const handleCloseDesktopChat = useCallback(() => setDeskChatOpen(false), [setDeskChatOpen]); const handleBackFromDesktop = useCallback(() => setDeskOpen(false), [setDeskOpen]); const activeTaskId = activeTab?.kind === 'task' ? activeTab.taskId || (activeTab.id.startsWith('task:') ? activeTab.id.slice('task:'.length) : activeTab.id) : ''; const activeTask = activeTaskId ? Object.values(tasksMap) .flat() .find((item) => item.id === activeTaskId) || null : null; const activeRippleId = activeTab?.kind === 'ripple' ? activeTab.rippleId || (activeTab.id.startsWith('ripple:') ? activeTab.id.slice('ripple:'.length) : activeTab.id) : ''; const activeRipple = activeRippleId ? Object.values(ripplesMap) .flat() .find((item) => item.id === activeRippleId) || null : null; const botAccentStyle: React.CSSProperties | undefined = activeBot ? ({ '--bot-accent': botColor(activeBot.id, bots), '--bot-accent-text': contrastText(botColor(activeBot.id, bots)) } as React.CSSProperties) : undefined;
   return (
     <div id="deskShell" className={`desk-fs-shell stage-shell${deskChatOpen ? ' chat-open' : ''}${isDesktopPageFullscreen ? ' desk-page-fs' : ''}`} data-surface="adaptive" hidden={!deskOpen}>
-      {deskChatOpen && (<div className="desk-chat-shade" onClick={() => setDeskChatOpen(false)} />)}
-      <aside id="deskChatSide" className="desk-chat-side" hidden={!deskChatOpen}>
+      <div
+        className={`desk-chat-shade${deskChatOpen ? ' open' : ''}`}
+        aria-hidden={!deskChatOpen}
+        onClick={() => setDeskChatOpen(false)}
+      />
+      <aside id="deskChatSide" className={`desk-chat-side${deskChatOpen ? ' open' : ' collapsed'}`} aria-hidden={!deskChatOpen}>
         {deskOpen && deskChatOpen && (
           <ChatView
             hidden={false} viewState="active" viewDir="forward" viewAnim={false} bots={bots} activeBot={activeBot} messages={activeBotMessages} messageSyncSeq={activeBotId ? messageSyncSeqMap?.[activeBotId] || 0 : 0} messagesLoading={Boolean(activeBotId && loadingMessagesMap?.[activeBotId])} tasks={activeBotTasks} ripples={activeBotRipples} taskToolMap={taskToolMap} nodes={nodes} seenIds={seenIds} liveMessageIds={liveMessageIds} toolName={activeBotId ? toolMap[activeBotId] : undefined} liveTurnMap={liveTurnMap} takeovers={takeovers} approvals={activeBotApprovals} questions={activeBotQuestions} secrets={activeBotSecrets} settings={settings} harnesses={harnesses} models={models} modelNames={modelNames} showContextStats={showContextStats} fallbackCacheTtlSec={fallbackCacheTtlSec} contextWindowTokens={contextWindowTokens} deskOpen={deskOpen} canUseTerminal={canUseTerminal} inDesktopSidebar lang={lang} inputRef={deskInputRef} scrollRequest={scrollRequest} pendingInsert={stageInsert} onConsumePendingInsert={handleConsumePendingInsert} onReplyApproval={handleReplyApproval} onRespondCard={handleRespondCard} onSelectNextStep={handleSelectNextStep}

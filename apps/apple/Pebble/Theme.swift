@@ -54,7 +54,7 @@ struct Palette {
     var page, card, float, formCard, s1, s2, s3, text, text2, mute: Color
     var accent, onAccent, accentSoft, sel, segmentThumb: Color
     var pink, pinkInk, lilac, lilacInk, sage, sageInk, busy, busyInk, danger, eye: Color
-    var stage, stagePill, stageText, stageMute, swipePinTint: Color
+    var stage, stagePill, stageText, stageMute, stageAccent, swipePinTint: Color
 
     init(dark: Bool) {
         self.dark = dark
@@ -87,6 +87,7 @@ struct Palette {
         stagePill = dark ? Color(hex: "#232323") : Color(hex: "#1f1d1b")
         stageText = Color(hex: "#f3f1ee")
         stageMute = dark ? Color(hex: "#9b958f") : Color(hex: "#a6a09a")
+        stageAccent = Color(hex: "#5a8ec8")
         swipePinTint = dark ? Color(hex: "#3a3a3c") : Color(hex: "#171717")
     }
 

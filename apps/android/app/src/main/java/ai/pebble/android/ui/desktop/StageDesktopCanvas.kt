@@ -1,6 +1,10 @@
 package ai.pebble.android.ui.desktop
 
 import android.view.MotionEvent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -109,8 +113,10 @@ import ai.pebble.android.data.StageKind
 import ai.pebble.android.data.StageTab
 import ai.pebble.android.data.TakeoverRequest
 import ai.pebble.android.ui.theme.LocalPalette
+import ai.pebble.android.ui.theme.PEBBLE_COLOR_HEX
 import ai.pebble.android.ui.theme.PebbleFont
 import ai.pebble.android.ui.theme.PebbleIcons
+import ai.pebble.android.ui.theme.colorFromHex
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -276,6 +282,7 @@ internal fun StageDesktopCanvas(
     modifier: Modifier = Modifier,
 ) {
     val p = LocalPalette.current
+    val reducedMotion = rememberPebbleReducedMotion()
     val stageBg = p.stage
     val pillBg = p.stagePill
     val pillText = p.stageText
@@ -1368,12 +1375,27 @@ internal fun StageDesktopCanvas(
                         }
                     },
             ) {
+                val frameReady = sessionState == DesktopSessionState.Streaming ||
+                    (sessionState == DesktopSessionState.DegradedPolling && fallbackBitmap != null) ||
+                    sessionState == DesktopSessionState.Paused ||
+                    (sessionState == DesktopSessionState.Reconnecting && (streamConnected || fallbackBitmap != null))
+                val revealScale by animateFloatAsState(
+                    targetValue = if (frameReady || reducedMotion) 1f else 0.975f,
+                    animationSpec = PebbleMotion.sheetTween(reducedMotion),
+                    label = "desktop_first_frame_scale",
+                )
+                val revealAlpha by animateFloatAsState(
+                    targetValue = if (frameReady) 1f else 0f,
+                    animationSpec = PebbleMotion.sheetTween(reducedMotion),
+                    label = "desktop_first_frame_alpha",
+                )
                 Box(
                     modifier = Modifier.fillMaxSize().graphicsLayer {
-                        scaleX = viewport.scale
-                        scaleY = viewport.scale
+                        scaleX = viewport.scale * revealScale
+                        scaleY = viewport.scale * revealScale
                         translationX = viewport.offsetX
                         translationY = viewport.offsetY
+                        alpha = revealAlpha
                     },
                 ) {
                     if (activeTier == DesktopTransportTier.DEGRADED_POLLING) {
@@ -1490,54 +1512,42 @@ internal fun StageDesktopCanvas(
                         )
                     }
                 }
+                val connectOverlayPhase: Pair<PebbleConnectPhase, String>? = when (sessionState) {
+                    DesktopSessionState.Connecting -> PebbleConnectPhase.Handshake to store.t("deskStateConnecting")
+                    DesktopSessionState.WaitingFirstFrame -> PebbleConnectPhase.Decoding to store.t("deskStateWaitingFrame")
+                    DesktopSessionState.DegradedPolling -> if (fallbackBitmap == null) {
+                        PebbleConnectPhase.Handshake to store.t("deskStateWaitingFrame")
+                    } else {
+                        null
+                    }
+                    else -> null
+                }
+                var lastConnectOverlay by remember { mutableStateOf(PebbleConnectPhase.Handshake to "") }
+                if (connectOverlayPhase != null) {
+                    lastConnectOverlay = connectOverlayPhase
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = connectOverlayPhase != null,
+                    enter = fadeIn(PebbleMotion.viewTween(reducedMotion)),
+                    exit = fadeOut(PebbleMotion.fastTween(reducedMotion)),
+                    modifier = Modifier.align(Alignment.Center).padding(20.dp),
+                ) {
+                    val (phase, label) = connectOverlayPhase ?: lastConnectOverlay
+                    PebbleConnectProgress(
+                        phase = phase,
+                        label = label,
+                        accentColor = colorFromHex(PEBBLE_COLOR_HEX),
+                        inkColor = p.stageText,
+                        muteColor = p.stageMute,
+                        readyColor = p.sageInk,
+                        idleNodeColor = p.stagePill,
+                    )
+                }
                 when (sessionState) {
-                    DesktopSessionState.Connecting -> {
-                        Column(
-                            modifier = Modifier.align(Alignment.Center).padding(20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            CircularProgressIndicator(color = pillText, strokeWidth = 2.dp)
-                            Text(
-                                text = store.t("deskStateConnecting"),
-                                color = pillMute,
-                                fontSize = PebbleFont.body,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                    }
-                    DesktopSessionState.WaitingFirstFrame -> {
-                        Column(
-                            modifier = Modifier.align(Alignment.Center).padding(20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            CircularProgressIndicator(color = pillText, strokeWidth = 2.dp)
-                            Text(
-                                text = store.t("deskStateWaitingFrame"),
-                                color = pillMute,
-                                fontSize = PebbleFont.body,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                    }
-                    DesktopSessionState.DegradedPolling -> {
-                        if (fallbackBitmap == null) {
-                            Column(
-                                modifier = Modifier.align(Alignment.Center).padding(20.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                CircularProgressIndicator(color = pillText, strokeWidth = 2.dp)
-                                Text(
-                                    text = store.t("deskStateWaitingFrame"),
-                                    color = pillMute,
-                                    fontSize = PebbleFont.body,
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
-                        }
-                    }
+                    DesktopSessionState.Connecting,
+                    DesktopSessionState.WaitingFirstFrame,
+                    DesktopSessionState.DegradedPolling,
+                    -> Unit
                     DesktopSessionState.Reconnecting -> {
                         Surface(
                             color = pillBg,

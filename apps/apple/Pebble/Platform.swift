@@ -2086,6 +2086,9 @@ enum DesktopHapticKind {
     }
     #endif
 }
+@MainActor func pebbleTriggerDesktopHaptic(_ kind: DesktopHapticKind) {
+    platformTriggerDesktopHaptic(kind)
+}
 #if os(iOS)
 private final class BackspaceDetectingUITextField: UITextField {
     var onEmptyBackspace: (() -> Void)?

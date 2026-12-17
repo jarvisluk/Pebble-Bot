@@ -7,7 +7,7 @@ private struct VaultTextExportDocument: FileDocument {
 }
 private func parseVaultEnvLines(_ text: String) -> [String: String] { var out: [String: String] = [:]; for rawLine in text.components(separatedBy: .newlines) { var line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines); if line.isEmpty || line.hasPrefix("#") { continue }; if line.hasPrefix("export ") { line = String(line.dropFirst(7)).trimmingCharacters(in: .whitespaces) }; guard let eqIdx = line.firstIndex(of: "="), eqIdx > line.startIndex else { continue }; let key = String(line[..<eqIdx]).trimmingCharacters(in: .whitespaces); var val = String(line[line.index(after: eqIdx)...]).trimmingCharacters(in: .whitespaces); if val.count >= 2, (val.hasPrefix("\"") && val.hasSuffix("\"")) || (val.hasPrefix("'") && val.hasSuffix("'")) { val = String(val.dropFirst().dropLast()) }; if !key.isEmpty { out[key] = val } }; return out }; private func formatVaultEnvLines(_ env: [String: String]?) -> String { guard let env, !env.isEmpty else { return "" }; return env.keys.sorted().map { "\($0)=\(env[$0] ?? "")" }.joined(separator: "\n") }; private func parseRecoveryCodes(_ text: String) -> [String] { text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty } }
 struct SettingsVaultTab: View {
-    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Binding var error: String; @Binding var saved: String
+    @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @Binding var error: String; @Binding var saved: String
     @Binding var confirm: ConfirmItem?
     @State private var filter: VaultFilterKind = .all; @State private var query: String = ""; @State private var activeSheet: VaultSheetRoute? = nil; @State private var revealedMap: [String: VaultRevealedItem] = [:]; @State private var revealingId: String? = nil; @State private var installingAgent = false; @State private var agentInstallInfo: VaultInstallAgentResult? = nil; @State private var exportDoc: VaultTextExportDocument? = nil; @State private var exportFilename: String = "backup.pebble-vault"; @State private var exportContentType: UTType = .plainText; @State private var showExporter = false
     private var filteredItems: [VaultItemSummary] {
@@ -191,7 +191,23 @@ struct SettingsVaultTab: View {
     }
     private func secretLine(label: String, value: String, copyTitle: String, emphasize: Bool = false) -> some View {
         HStack(alignment: .center, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) { Text(label).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute); Text(value).font(AppFont.font(emphasize ? .body : .caption, weight: emphasize ? .semibold : .regular, design: .monospaced)).foregroundStyle(p.text).lineLimit(2).textSelection(.enabled) }; Spacer(minLength: 4)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label)
+                    .font(AppFont.font(.caption, weight: .medium))
+                    .monospacedDigit()
+                    .pebbleNumericTransition()
+                    .foregroundStyle(p.mute)
+                    .animation(emphasize ? PebbleMotion.resolved(PebbleMotion.view, reduceMotion: reduceMotion) : nil, value: label)
+                Text(value)
+                    .font(AppFont.font(emphasize ? .body : .caption, weight: emphasize ? .semibold : .regular, design: .monospaced))
+                    .monospacedDigit()
+                    .pebbleNumericTransition()
+                    .foregroundStyle(p.text)
+                    .lineLimit(2)
+                    .textSelection(.enabled)
+                    .animation(emphasize ? PebbleMotion.resolved(PebbleMotion.view, reduceMotion: reduceMotion) : nil, value: value)
+            }
+            Spacer(minLength: 4)
             Button(copyTitle) { copyValue(value) }.buttonStyle(.bordered)
             .controlSize(platformControlSize)
         }

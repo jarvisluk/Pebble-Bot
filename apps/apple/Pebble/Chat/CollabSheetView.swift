@@ -66,7 +66,7 @@ struct CollabSheetView: View {
     }
 }
 private struct CollabEntryRow: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var msg: ChatMessage; var isOut: Bool; var senderId: String; var senderIdx: Int; var senderObj: BotStatus?; var senderName: String; var targetName: String; var accentInk: Color; var surface: Color; var expanded: Bool; var onToggleExpand: () -> Void; var onPreviewMedia: (MessageMedia) -> Void; @State private var copied = false; @State private var copySeq = 0; private var displayText: String { cleanCollabDisplayText(msg.body) }; private var collapsible: Bool { isLongCollabBody(displayText) }; private var clamped: Bool { collapsible && !expanded }; private var cardBg: Color { p.dark ? p.s1 : p.card }; private var fadeColor: Color { isOut ? cardBg : surface }; private var metaText: String { let clock = formatClockTime(msg.createdAt); let dur = formatDurationMs(msg.durationMs); let cost = (msg.costUsd ?? 0) > 0 ? String(format: "$%.4f", msg.costUsd!) : ""; return [clock, dur, cost].filter { !$0.isEmpty }.joined(separator: " · ") }
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.accessibilityReduceMotion) private var reduceMotion; var msg: ChatMessage; var isOut: Bool; var senderId: String; var senderIdx: Int; var senderObj: BotStatus?; var senderName: String; var targetName: String; var accentInk: Color; var surface: Color; var expanded: Bool; var onToggleExpand: () -> Void; var onPreviewMedia: (MessageMedia) -> Void; @State private var copied = false; @State private var copySeq = 0; private var displayText: String { cleanCollabDisplayText(msg.body) }; private var collapsible: Bool { isLongCollabBody(displayText) }; private var clamped: Bool { collapsible && !expanded }; private var cardBg: Color { p.dark ? p.s1 : p.card }; private var fadeColor: Color { isOut ? cardBg : surface }; private var metaText: String { let clock = formatClockTime(msg.createdAt); let dur = formatDurationMs(msg.durationMs); let cost = (msg.costUsd ?? 0) > 0 ? String(format: "$%.4f", msg.costUsd!) : ""; return [clock, dur, cost].filter { !$0.isEmpty }.joined(separator: " · ") }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
@@ -78,8 +78,11 @@ private struct CollabEntryRow: View {
                 if !displayText.isEmpty {
                     Button {
                         copyToClipboard(displayText)
-                        copySeq += 1; copied = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { copied = false }
+                        copySeq += 1
+                        PebbleMotion.withMotion(PebbleMotion.fast, reduceMotion: reduceMotion) { copied = true }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                            PebbleMotion.withMotion(PebbleMotion.fast, reduceMotion: reduceMotion) { copied = false }
+                        }
                     } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(copied ? p.sageInk : p.mute).frame(minWidth: 24, minHeight: 24).contentShape(Rectangle()) }
                     .buttonStyle(.plain)
                     .help(hub.t(copied ? "copied" : "copy")).accessibilityLabel(hub.t(copied ? "copied" : "copy")).sensoryFeedback(.success, trigger: copySeq)

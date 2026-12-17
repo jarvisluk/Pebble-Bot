@@ -220,6 +220,8 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
   const [statusToast, setStatusToast] = useState('');
   const [resolvingTakeoverIds, setResolvingTakeoverIds] = useState<Record<string, boolean>>({});
   const [powerBusy, setPowerBusy] = useState(false);
+  const [frameRevealing, setFrameRevealing] = useState(false);
+  const prevStreamingRef = useRef(false);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const viewportContainerRef = useRef<HTMLDivElement>(null);
@@ -904,6 +906,24 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
   const isInteractiveOverlay =
     session.state === 'paused' || session.state === 'blocked_permission' || session.state === 'error';
   const showCenterOverlay = isPassiveLoading || isInteractiveOverlay;
+  const showConnectProgress = !setupBusy && !setupErr && isPassiveLoading;
+  const connectPhase: 0 | 1 | 2 =
+    session.state === 'waiting_first_frame' ? 1 : session.state === 'streaming' ? 2 : 0;
+  const connectPercent = connectPhase === 2 ? '100%' : connectPhase === 1 ? '78%' : '34%';
+
+  useEffect(() => {
+    const nowStreaming = session.state === 'streaming';
+    if (nowStreaming && !prevStreamingRef.current) {
+      prevStreamingRef.current = true;
+      setFrameRevealing(true);
+      const timer = window.setTimeout(() => setFrameRevealing(false), 380);
+      return () => window.clearTimeout(timer);
+    }
+    if (!nowStreaming) {
+      prevStreamingRef.current = false;
+      setFrameRevealing(false);
+    }
+  }, [session.state]);
 
   const centerMessageText = (() => {
     if (setupBusy) return t('deskInstalling');
@@ -1166,7 +1186,7 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
             ref={canvasRef}
             id="deskCanvas"
             draggable={false}
-            className={`desk-media${showDimmedCanvas ? ' dimmed' : ''}${inputReadOnly ? ' readonly' : ''}${panMode && isTouchZoomed ? ' panning' : ''}`}
+            className={`desk-media${showDimmedCanvas ? ' dimmed' : ''}${inputReadOnly ? ' readonly' : ''}${panMode && isTouchZoomed ? ' panning' : ''}${frameRevealing && !isTouchZoomed ? ' revealing' : ''}`}
             style={canvasStyle}
             tabIndex={inputReadOnly ? -1 : 0}
             data-desk-stage=""
@@ -1194,10 +1214,39 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
         )}
 
         <div id="deskCenterMsg" className={`d-center-msg${isInteractiveOverlay ? ' interactive' : ' passthrough'}`} hidden={!showCenterOverlay}>
-          <div className="d-center-head">
-            {(isPassiveLoading || setupBusy) && <span className="d-spinner" aria-hidden="true" />}
-            <div id="deskCenterText">{centerMessageText}</div>
-          </div>
+          {showConnectProgress ? (
+            <div
+              className={`d-conn-wrap phase-${connectPhase}`}
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={connectPhase === 1 ? 78 : 34}
+              aria-label={centerMessageText}
+            >
+              <div className="d-conn-track-wrap">
+                <div className="d-conn-track">
+                  <div className="d-conn-fill" />
+                </div>
+                <div className="d-conn-nodes" aria-hidden="true">
+                  {[0, 1, 2].map((idx) => (
+                    <span
+                      key={idx}
+                      className={`d-conn-node${idx < connectPhase ? ' done' : idx === connectPhase ? ' active' : ''}`}
+                    />
+                  ))}
+                </div>
+              </div>
+              <div className="d-conn-meta">
+                <div id="deskCenterText" className="d-conn-label">{centerMessageText}</div>
+                <span className="d-conn-pct">{connectPercent}</span>
+              </div>
+            </div>
+          ) : (
+            <div className="d-center-head">
+              {setupBusy && <span className="d-spinner" aria-hidden="true" />}
+              <div id="deskCenterText">{centerMessageText}</div>
+            </div>
+          )}
 
           {session.state === 'blocked_permission' && (
             <div className="d-hint">{t('deskRestartToApplyPerm')}</div>
