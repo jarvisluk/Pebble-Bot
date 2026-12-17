@@ -37,7 +37,7 @@ function replaceProxyUrlPath(baseProxyUrl: string, nextPath: string): string {
     return baseProxyUrl;
   }
 }
-export const StageBrowserPane: React.FC<StageBrowserPaneProps> = ({
+export const StageBrowserPane: React.FC<StageBrowserPaneProps> = React.memo(({
   tab,
   active,
   clientSameHost,
@@ -417,4 +417,4 @@ export const StageBrowserPane: React.FC<StageBrowserPaneProps> = ({
         )}
     </div>
   );
-};
+});

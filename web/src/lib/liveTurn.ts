@@ -205,6 +205,10 @@ function parseSegments(raw: LiveTurnFromStatus['segments'], fallbackTs: number):
 function mergeSegmentsMonotonic(existing: LiveTurnSegment[], incoming: LiveTurnSegment[]): LiveTurnSegment[] {
   if (incoming.length === 0) return existing;
   if (existing.length === 0) return incoming;
+  if (incoming.length === 1 && incoming[0].seq > existing[existing.length - 1].seq) {
+    if (existing.length < MAX_LIVE_SEGMENTS) return [...existing, incoming[0]];
+    return [...existing.slice(existing.length - MAX_LIVE_SEGMENTS + 1), incoming[0]];
+  }
   const bySeq = new Map<number, LiveTurnSegment>();
   for (const seg of existing) bySeq.set(seg.seq, seg);
   let changed = false;
@@ -350,6 +354,10 @@ function stepsFromStatus(live: LiveTurnFromStatus, fallbackTs: number): LiveTurn
 function mergeStepsMonotonic(existing: LiveTurnToolStep[], incoming: LiveTurnToolStep[]): LiveTurnToolStep[] {
   if (incoming.length === 0) return existing;
   if (existing.length === 0) return trimSteps(incoming);
+  if (incoming.length === 1 && incoming[0].seq > existing[existing.length - 1].seq) {
+    if (existing.length < MAX_LIVE_STEPS) return [...existing, incoming[0]];
+    return [...existing.slice(existing.length - MAX_LIVE_STEPS + 1), incoming[0]];
+  }
   const bySeq = new Map<number, LiveTurnToolStep>();
   for (const s of existing) {
     bySeq.set(s.seq, s);
@@ -526,10 +534,19 @@ export function applyToolUseEvent(
   if (sameTurn && existing) {
     const startedAt = existing.startedAt > 0 ? existing.startedAt : toEpochMs(p.startedAt, createdAt);
     const interim = mergeInterimFields(existing, p, startedAt);
-    const dupStep = Boolean(
-      tool &&
-        existing.steps.some((s) => s.seq === seq && s.tool === tool && (order === undefined || s.order === order))
-    );
+    let dupStep = false;
+    if (tool && existing.steps.length > 0 && seq <= existing.steps[existing.steps.length - 1].seq) {
+      for (let i = existing.steps.length - 1; i >= 0; i -= 1) {
+        const s = existing.steps[i];
+        if (s.seq === seq) {
+          if (s.tool === tool && (order === undefined || s.order === order)) {
+            dupStep = true;
+          }
+          break;
+        }
+        if (s.seq < seq) break;
+      }
+    }
     if (
       dupStep &&
       (!turnId || existing.turnId === turnId) &&

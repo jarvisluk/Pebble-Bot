@@ -1,5 +1,5 @@
-import type { BotStatus, ResolvedLang, ThemePref } from '../types'; import { translate } from './i18n.ts'; export const BOT_COLORS = ['#d9774b', '#e0a23a', '#7fa14a', '#7aaa98', '#5b8bb5', '#9a7bc0', '#c4605e']; export { normalizePebbleAvatar as normalizeBotAvatar, randomPebbleAvatar } from './pebbleCore.js'; import { pebbleHash as hashStr } from './pebbleCore.js'; export { hashStr }; export function contrastText(hex: string): string { const m = /^#?([0-9a-fA-F]{6})$/.exec(String(hex || '').trim()); if (!m) return '#ffffff'; const n = parseInt(m[1], 16); const r = (n >> 16) & 255; const g = (n >> 8) & 255; const b = n & 255; const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255; return lum > 0.62 ? '#171717' : '#ffffff'; } export function getThemePref(): ThemePref { try { const tv = localStorage.getItem('bothub.theme'); return tv === 'light' || tv === 'dark' ? tv : 'system'; } catch { return 'system'; } }
-export function applyThemePref(val: ThemePref): void { if (val === 'light' || val === 'dark') { document.documentElement.dataset.theme = val; try { localStorage.setItem('bothub.theme', val); } catch {} } else { delete document.documentElement.dataset.theme; try { localStorage.removeItem('bothub.theme'); } catch {} } } export function normalizeBotHex(hex: string | undefined): string { const clean = String(hex || '').trim().toLowerCase(); return /^#[0-9a-f]{6}$/.test(clean) ? clean : ''; } const BOT_COLOR_INDEX_CACHE = new WeakMap<BotStatus[], { len: number; byId: Map<string, string> }>();
+import type { BotStatus, ResolvedLang, ThemePref } from '../types'; import { translate } from './i18n.ts'; export const BOT_COLORS = ['#d9774b', '#e0a23a', '#7fa14a', '#7aaa98', '#5b8bb5', '#9a7bc0', '#c4605e']; export { normalizePebbleAvatar as normalizeBotAvatar, randomPebbleAvatar } from './pebbleCore.js'; import { pebbleHash as hashStr } from './pebbleCore.js'; export { hashStr }; const CONTRAST_HEX_RE = /^#?([0-9a-fA-F]{6})$/; const BOT_HEX_RE = /^#[0-9a-f]{6}$/; const CONTRAST_CACHE_MAX = 256; const contrastCache = new Map<string, string>(); export function contrastText(hex: string): string { const key = String(hex || '').trim(); if (!key) return '#ffffff'; const hit = contrastCache.get(key); if (hit !== undefined) return hit; const m = CONTRAST_HEX_RE.exec(key); if (!m) return '#ffffff'; const n = parseInt(m[1], 16); const r = (n >> 16) & 255; const g = (n >> 8) & 255; const b = n & 255; const lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255; const res = lum > 0.62 ? '#171717' : '#ffffff'; if (contrastCache.size >= CONTRAST_CACHE_MAX) { const oldest = contrastCache.keys().next().value; if (oldest !== undefined) contrastCache.delete(oldest); } contrastCache.set(key, res); return res; } export function getThemePref(): ThemePref { try { const tv = localStorage.getItem('bothub.theme'); return tv === 'light' || tv === 'dark' ? tv : 'system'; } catch { return 'system'; } }
+export function applyThemePref(val: ThemePref): void { if (val === 'light' || val === 'dark') { document.documentElement.dataset.theme = val; try { localStorage.setItem('bothub.theme', val); } catch {} } else { delete document.documentElement.dataset.theme; try { localStorage.removeItem('bothub.theme'); } catch {} } } export function normalizeBotHex(hex: string | undefined): string { const clean = String(hex || '').trim().toLowerCase(); return BOT_HEX_RE.test(clean) ? clean : ''; } const BOT_COLOR_INDEX_CACHE = new WeakMap<BotStatus[], { len: number; byId: Map<string, string> }>();
 function getBotColorMap(bots: BotStatus[]): Map<string, string> {
   const cached = BOT_COLOR_INDEX_CACHE.get(bots);
   if (cached && cached.len === bots.length) return cached.byId;
@@ -64,6 +64,10 @@ export function formatShortMonthDayTime24(dateOrMs: Date | number, lang: Resolve
 export function formatClockTimeWithSeconds24(dateOrMs: Date | number, lang: ResolvedLang): string {
   return (TIME_SEC_24_FMT[lang] ?? TIME_SEC_24_FMT['zh-CN']).format(dateOrMs);
 }
+const TIME_STR_CACHE_MAX = 2048;
+const stampCache = new Map<string, string>();
+const shortTimeCache = new Map<string, string>();
+const clockTimeCache = new Map<string, string>();
 let cachedDayTodayStart = 0;
 let cachedDayTomorrowStart = 0;
 let cachedDayYesterdayStart = 0;
@@ -79,25 +83,81 @@ function getDayBounds(): { yesterdayStart: number; todayStart: number; tomorrowS
   cachedDayTodayStart = new Date(y, m, day).getTime();
   cachedDayTomorrowStart = new Date(y, m, day + 1).getTime();
   cachedDayYesterdayStart = new Date(y, m, day - 1).getTime();
+  stampCache.clear();
+  shortTimeCache.clear();
   return { yesterdayStart: cachedDayYesterdayStart, todayStart: cachedDayTodayStart, tomorrowStart: cachedDayTomorrowStart };
 }
 export function formatStamp(iso: string | undefined, lang: ResolvedLang): string {
+  if (!iso) return '';
+  const { yesterdayStart, todayStart, tomorrowStart } = getDayBounds();
+  const cacheKey = `${lang}\u0000${iso}`;
+  const hit = stampCache.get(cacheKey);
+  if (hit !== undefined) return hit;
   const ts = parseIsoMs(iso);
   if (Number.isNaN(ts)) return '';
   const timeStr = (TIME_FMT[lang] ?? TIME_FMT['zh-CN']).format(ts);
-  const { yesterdayStart, todayStart, tomorrowStart } = getDayBounds();
-  if (ts >= todayStart && ts < tomorrowStart) return `${translate(lang, 'today')} ${timeStr}`;
-  if (ts >= yesterdayStart && ts < todayStart) return `${translate(lang, 'yesterday')} ${timeStr}`;
-  const d = new Date(ts);
-  return translate(lang, 'dateFmt', { m: d.getMonth() + 1, d: d.getDate(), t: timeStr });
+  let out: string;
+  if (ts >= todayStart && ts < tomorrowStart) out = `${translate(lang, 'today')} ${timeStr}`;
+  else if (ts >= yesterdayStart && ts < todayStart) out = `${translate(lang, 'yesterday')} ${timeStr}`;
+  else {
+    const d = new Date(ts);
+    out = translate(lang, 'dateFmt', { m: d.getMonth() + 1, d: d.getDate(), t: timeStr });
+  }
+  if (stampCache.size >= TIME_STR_CACHE_MAX) {
+    const oldest = stampCache.keys().next().value;
+    if (oldest !== undefined) stampCache.delete(oldest);
+  }
+  stampCache.set(cacheKey, out);
+  return out;
 }
 export function formatShortTime(iso: string | undefined, lang: ResolvedLang): string {
+  if (!iso) return '';
+  const { yesterdayStart, todayStart, tomorrowStart } = getDayBounds();
+  const cacheKey = `${lang}\u0000${iso}`;
+  const hit = shortTimeCache.get(cacheKey);
+  if (hit !== undefined) return hit;
   const ts = parseIsoMs(iso);
   if (Number.isNaN(ts)) return '';
-  const { yesterdayStart, todayStart, tomorrowStart } = getDayBounds();
-  if (ts >= todayStart && ts < tomorrowStart) { return (TIME_FMT[lang] ?? TIME_FMT['zh-CN']).format(ts); }
-  if (ts >= yesterdayStart && ts < todayStart) return translate(lang, 'yesterday');
+  let out: string;
+  if (ts >= todayStart && ts < tomorrowStart) out = (TIME_FMT[lang] ?? TIME_FMT['zh-CN']).format(ts);
+  else if (ts >= yesterdayStart && ts < todayStart) out = translate(lang, 'yesterday');
+  else {
+    const d = new Date(ts);
+    out = `${d.getMonth() + 1}/${d.getDate()}`;
+  }
+  if (shortTimeCache.size >= TIME_STR_CACHE_MAX) {
+    const oldest = shortTimeCache.keys().next().value;
+    if (oldest !== undefined) shortTimeCache.delete(oldest);
+  }
+  shortTimeCache.set(cacheKey, out);
+  return out;
+}
+const PREVIEW_CODE_FENCE_RE = /```[\s\S]*?```/g;
+const PREVIEW_MD_LINK_RE = /\[([^\]]+)\]\((?:<[^>\n]+>|[^)\s]+(?:\s+"[^"]*")?)\)/g;
+const PREVIEW_MD_PUNCT_RE = /[#>*`_\[\]]/g;
+const PREVIEW_WS_RE = /\s+/g;
+export function plainPreviewText(s: string | undefined, lang: ResolvedLang): string {
+  let out = String(s || '');
+  if (!out) return '';
+  if (out.includes('```')) out = out.replace(PREVIEW_CODE_FENCE_RE, translate(lang, 'codeTag'));
+  if (out.includes('](')) out = out.replace(PREVIEW_MD_LINK_RE, '$1');
+  return out.replace(PREVIEW_MD_PUNCT_RE, '').replace(PREVIEW_WS_RE, ' ').trim();
+}
+export function formatClockTime(iso: string | undefined): string {
+  if (!iso) return '';
+  const hit = clockTimeCache.get(iso);
+  if (hit !== undefined) return hit;
+  const ts = parseIsoMs(iso);
+  if (Number.isNaN(ts)) return '';
   const d = new Date(ts);
-  return `${d.getMonth() + 1}/${d.getDate()}`;
-} export function plainPreviewText(s: string | undefined, lang: ResolvedLang): string { return String(s || '') .replace(/```[\s\S]*?```/g, translate(lang, 'codeTag')) .replace(/\[([^\]]+)\]\((?:<[^>\n]+>|[^)\s]+(?:\s+"[^"]*")?)\)/g, '$1') .replace(/[#>*`_\[\]]/g, '') .replace(/\s+/g, ' ') .trim(); } export function formatClockTime(iso: string | undefined): string { const ts = parseIsoMs(iso); if (Number.isNaN(ts)) return ''; const d = new Date(ts); const hh = String(d.getHours()).padStart(2, '0'); const mm = String(d.getMinutes()).padStart(2, '0'); return `${hh}:${mm}`; }
+  const h = d.getHours();
+  const m = d.getMinutes();
+  const out = `${h < 10 ? '0' : ''}${h}:${m < 10 ? '0' : ''}${m}`;
+  if (clockTimeCache.size >= TIME_STR_CACHE_MAX) {
+    const oldest = clockTimeCache.keys().next().value;
+    if (oldest !== undefined) clockTimeCache.delete(oldest);
+  }
+  clockTimeCache.set(iso, out);
+  return out;
+}
 export function countToolCalls(tools?: string[]): number { if (!tools || tools.length === 0) return 0; let total = 0; for (const item of tools) { const idx = item.lastIndexOf('\u00d7'); if (idx >= 0) { const n = Number.parseInt(item.slice(idx + 1), 10); total += Number.isFinite(n) && n > 0 ? n : 1; } else { total += 1; } } return total; } export function formatDurationMs(ms?: number): string { if (!ms || ms <= 0) return ''; const sec = ms / 1000; if (sec < 60) return `${sec.toFixed(1)}s`; let mins = Math.floor(sec / 60); let rem = Math.round(sec % 60); if (rem === 60) { mins += 1; rem = 0; } return `${mins}m ${rem}s`; } export function formatTokenSpeed(outputTokens?: number, durationMs?: number): string { if (!outputTokens || outputTokens <= 0 || !durationMs || durationMs <= 0) return ''; const tps = outputTokens / (durationMs / 1000); if (!Number.isFinite(tps) || tps < 0.1) return ''; return tps >= 100 ? String(Math.round(tps)) : tps.toFixed(1); }
