@@ -56,6 +56,32 @@ func TestGroupLANPeersByMeshPrefersPrimary(t *testing.T) {
 	}
 	tbFailIf(t, m1 == nil || m1.PrimaryPeer.PeerID != "p-mini" || len(m1.Peers) != 2, "expected m1 primary peer p-mini, got %+v", m1)
 }
+func TestIsExcludedLANInterface(t *testing.T) {
+	cases := []struct {
+		name string
+		want bool
+	}{
+		{"meta", true},
+		{"Meta", true},
+		{"meta0", true},
+		{"utun3", true},
+		{"tun0", true},
+		{"tailscale0", true},
+		{"wg0", true},
+		{"docker0", true},
+		{"veth1234", true},
+		{"br-abc", true},
+		{"en0", false},
+		{"eth0", false},
+		{"Wi-Fi", false},
+		{"Ethernet", false},
+	}
+	for _, tc := range cases {
+		if got := isExcludedLANInterface(tc.name); got != tc.want {
+			t.Fatalf("isExcludedLANInterface(%q) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
 func TestIsLANAdvertiseIPv4(t *testing.T) {
 	cases := []struct {
 		ip   string
