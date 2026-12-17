@@ -292,7 +292,6 @@ public final class ClientDiagnosticsLogger {
 
         if let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
             let dir = caches.appendingPathComponent("PebbleDiagnostics", isDirectory: true)
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             self.currentLogURL = dir.appendingPathComponent("session-current.jsonl")
             self.prevLogURL = dir.appendingPathComponent("session-prev.jsonl")
             self.crashFileURL = dir.appendingPathComponent("crash-last.json")
@@ -320,6 +319,9 @@ public final class ClientDiagnosticsLogger {
             var crashRecord: DiagCrashRecord?
             var prevTail: [DiagLogEntry] = []
             let fm = FileManager.default
+            if let curURL {
+                try? fm.createDirectory(at: curURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            }
             if let curURL, let prevURL, fm.fileExists(atPath: curURL.path) {
                 let size = (try? fm.attributesOfItem(atPath: curURL.path)[.size] as? Int) ?? 0
                 if size > 0 {
@@ -505,6 +507,7 @@ public final class ClientDiagnosticsLogger {
             line.append(0x0A)
             let fm = FileManager.default
             if !fm.fileExists(atPath: url.path) {
+                try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try? line.write(to: url, options: .atomic)
                 return
             }
