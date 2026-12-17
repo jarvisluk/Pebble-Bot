@@ -81,7 +81,7 @@ private struct ChatBubbleSurface<Content: View>: View {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).fill(fill)
             content().padding(.horizontal, hPad).padding(.vertical, vPad)
         }
-        if inSidebar && !reduceMotion {
+        if inSidebar && !reduceMotion && platformStageWideUsesElasticSplit {
             layout
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { nextH in
                     guard nextH > 0 else { return }

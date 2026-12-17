@@ -8,7 +8,7 @@ struct ChatView: View {
     @State private var searchJump: SearchJump?
     @State private var searchFeedbackSeq = 0
     @State private var flashEntryId: String?
-    @State private var flashVisible = false; @State private var flashSeq = 0; @State private var awayFromBottom = false; @State private var sidebarWasVisible = false
+    @State private var flashVisible = false; @State private var flashSeq = 0; @State private var awayFromBottom = false
     @State private var newSinceBaseline: Set<String>?
     @State private var jumpLatestFeedbackSeq = 0; @State private var jumpToBottomSeq = 0; @State private var visibleRowLimit = ChatTimelineWindow.initialLimit; @State private var prependAnchor: HubScrollPrependAnchor? = nil; @State private var isExpandingHistory = false; @State private var expandResetTask: Task<Void, Never>? = nil; @State private var takeoverExpanded = false; @State private var expandedTakeoverId: String? = nil; @State private var showSyncIndicator = false; @State private var showDelayedConnecting = false
     private struct SearchJump: Equatable { let seq: Int; let entryId: String }
@@ -364,9 +364,8 @@ struct ChatView: View {
             }
         } : nil
         let hPad = ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar)
-        return ScrollView(.vertical) {
-            LazyVStack(alignment: .leading, spacing: 6) {
-                Color.clear.frame(height: inDesktopSidebar ? 8 : 1).id("top")
+        let stackContent = Group {
+            Color.clear.frame(height: inDesktopSidebar ? 8 : 1).id("top")
                 if hasHiddenEarlier {
                     HStack {
                         Spacer(minLength: 0)
@@ -412,6 +411,14 @@ struct ChatView: View {
                     .onDisappear {
                         if #unavailable(iOS 18.0, macOS 15.0) { scrollCtl.isPinnedToBottom = false }
                     }
+        }
+        return ScrollView(.vertical) {
+            Group {
+                if inDesktopSidebar {
+                    VStack(alignment: .leading, spacing: 6) { stackContent }
+                } else {
+                    LazyVStack(alignment: .leading, spacing: 6) { stackContent }
+                }
             }.environment(\.runCodeBlock, runCodeAction)
             .padding(.horizontal, hPad)
             .padding(.vertical, 12)
@@ -473,18 +480,10 @@ struct ChatView: View {
                 if let req = router.pendingChatScroll, req.botId == botId {
                     scrollCtl.didInitialScroll = true
                     applyPendingChatScroll()
-                } else if !list.isEmpty { performInitialBottomScroll(proxy: proxy) }
-            }
-            .onGeometryChange(for: Bool.self) { $0.size.width > 120 } action: { isVisible in
-                let wasVisible = sidebarWasVisible
-                sidebarWasVisible = isVisible
-                guard inDesktopSidebar, !wasVisible, isVisible, !list.isEmpty, !scrollCtl.isUserScrolling else { return }
-                scrollCtl.didInitialScroll = false
-                performInitialBottomScroll(proxy: proxy)
+                } else if !list.isEmpty { performInitialBottomScroll() }
             }
             .onDisappear {
                 scrollCtl.cancelAllTasks()
-                if inDesktopSidebar { scrollCtl.didInitialScroll = false }
                 expandResetTask?.cancel()
                 expandResetTask = nil; isExpandingHistory = false
                 scrollCtl.suppressAwayUntil = .distantPast
@@ -492,7 +491,7 @@ struct ChatView: View {
                 if let req = router.pendingChatScroll, req.botId == botId {
                     scrollCtl.didInitialScroll = true
                     applyPendingChatScroll()
-                } else if !scrollCtl.didInitialScroll && !list.isEmpty { performInitialBottomScroll(proxy: proxy) } else if !list.isEmpty {
+                } else if !scrollCtl.didInitialScroll && !list.isEmpty { performInitialBottomScroll() } else if !list.isEmpty {
                     let oldLastId = oldKey.split(separator: "-", maxSplits: 1).dropFirst().first.map(String.init) ?? ""; let curLastId = list.last?.id ?? ""; let userMsg = !curLastId.isEmpty && curLastId != oldLastId && list.last?.role == "user"
                     if userMsg {
                         scrollCtl.isPinnedToBottom = true; scrollCtl.hasUserScrolledAway = false; scrollCtl.isUserScrolling = false
@@ -616,7 +615,7 @@ struct ChatView: View {
             requestScrollToBottom(animated: false, force: false)
         }
     }
-    private func performInitialBottomScroll(proxy: ScrollViewProxy? = nil) {
+    private func performInitialBottomScroll() {
         guard !scrollCtl.didInitialScroll else { return }; scrollCtl.didInitialScroll = true; scrollCtl.isPinnedToBottom = true; scrollCtl.hasUserScrolledAway = false
         if scrollCtl.syncBaselineIds.isEmpty && !list.isEmpty { scrollCtl.syncBaselineIds = Set(list.compactMap { $0.id.isEmpty ? nil : $0.id }) }
         setAwayFromBottom(false)
@@ -627,13 +626,6 @@ struct ChatView: View {
         scrollCtl.scrollBottomTask = Task { @MainActor in
             await Task.yield(); guard !Task.isCancelled, botId == targetBot, scrollCtl.isPinnedToBottom, !scrollCtl.isUserScrolling else { return }
             emitScrollEdge(.bottom, animated: false, force: sidebar)
-            if sidebar {
-                proxy?.scrollTo("bottom", anchor: .bottom)
-                try? await Task.sleep(for: .milliseconds(220))
-                guard !Task.isCancelled, botId == targetBot, scrollCtl.isPinnedToBottom, !scrollCtl.isUserScrolling else { return }
-                proxy?.scrollTo("bottom", anchor: .bottom)
-                emitScrollEdge(.bottom, animated: false, force: true)
-            }
         }
     }
     private func snapToLatestAfterSync() {
