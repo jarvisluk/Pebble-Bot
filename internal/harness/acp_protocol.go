@@ -303,6 +303,51 @@ func acpMCPServers(opts RunOptions) []any {
 	}
 	return []any{map[string]any{"name": config.MCPServerName, "command": opts.MCPCommand[0], "args": opts.MCPCommand[1:], "env": env}}
 }
+func acpMCPServersWithExtra(opts RunOptions, extra []any) []any {
+	if opts.isTextOnly() {
+		return []any{}
+	}
+	base := acpMCPServers(opts)
+	if len(extra) == 0 {
+		return base
+	}
+	byName := make(map[string]any, len(base)+len(extra))
+	for _, item := range extra {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := m["name"].(string)
+		if name = strings.TrimSpace(name); name == "" {
+			continue
+		}
+		byName[name] = m
+	}
+	for _, item := range base {
+		m, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := m["name"].(string)
+		if name = strings.TrimSpace(name); name == "" {
+			continue
+		}
+		byName[name] = m
+	}
+	if len(byName) == 0 {
+		return []any{}
+	}
+	names := make([]string, 0, len(byName))
+	for name := range byName {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := make([]any, 0, len(names))
+	for _, name := range names {
+		out = append(out, byName[name])
+	}
+	return out
+}
 func acpPromptBlocks(opts RunOptions, includeImages bool) []map[string]any {
 	caps := MediaCapabilities{ImageDelivery: ImageDeliveryNone}
 	if includeImages {
@@ -1640,6 +1685,7 @@ type acpClient struct {
 	sessionOpenTimeout, controlRPCTimeout                                     time.Duration
 	activeReqs                                                                atomic.Int32
 	lastHandshakeMs, lastSessionOpenMs                                        int64
+	extraMCPServers                                                           []any
 }
 
 func (c *acpClient) effectiveSessionOpenTimeout() time.Duration {
@@ -1921,7 +1967,7 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}
-	mcpServers := acpMCPServers(opts)
+	mcpServers := acpMCPServersWithExtra(opts, c.extraMCPServers)
 	wrapOnMsg := func(msg rpcMessage) {
 		if params, ok := parseACPSessionUpdate(msg); ok {
 			switch params.Update.SessionUpdate {
