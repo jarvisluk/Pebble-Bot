@@ -90,7 +90,7 @@ func (s *HTTPServer) handleMeshPeersList(w http.ResponseWriter, _ *http.Request)
 			LastSeenAt:       nowStr,
 			Online:           &onlineTrue,
 			IsSelf:           true,
-			DesktopTarget:    "local",
+			DesktopTarget:    "host:" + selfHostID,
 			Source:           "pebble-mesh",
 			AllowPeerView:    s.peerDesktopViewAllowed(),
 			AllowPeerControl: s.peerDesktopControlAllowed(),

@@ -142,7 +142,7 @@ func (s *HTTPServer) buildMeshPeersView(selfHostID string, hosts []clusterHostVi
 		}
 		view := meshPeerView{ID: id, Name: strings.TrimSpace(h.Name), IsSelf: h.IsSelf, Online: h.Online, OS: h.OS, Arch: h.Arch, Version: h.Version, Commit: h.Commit, InstallKind: h.InstallKind, MinPeerVersion: h.MinPeerVersion, UpdateState: h.UpdateState, SelfBundleSupported: h.SelfBundleSupported, CompatStatus: h.CompatStatus, CompatReason: h.CompatReason, RequiredVersion: h.RequiredVersion, PriorityTier: h.PriorityTier, PriorityWeight: h.PriorityWeight, OnBattery: h.OnBattery, ActiveTaskCount: h.ActiveTaskCount, AllowPeerView: h.AllowPeerView, AllowPeerControl: h.AllowPeerControl, AllowPeerIntranet: h.AllowPeerIntranet, SourceKind: "host", CanRemove: !h.IsSelf, Harnesses: append([]string(nil), h.Harnesses...), ActiveBots: h.ActiveBots, LastSyncAt: h.LastSyncAt}
 		if view.Name = cmp.Or(view.Name, id); h.IsSelf {
-			view.DesktopTarget = "local"
+			view.DesktopTarget = "host:" + id
 			view.Workspaces = workspaceCapsToAny(localCap.Workspaces)
 			if view.Permissions = permissionsForCap(localCap); len(view.Harnesses) == 0 {
 				view.Harnesses = localCap.ReadyHarnesses()

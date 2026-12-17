@@ -1848,9 +1848,8 @@ internal fun StageDesktopCanvas(
                     )
                     val canSwitchTarget = allTargets.size > 1 || standalone
                     val currentTargetLabel = remember(target, allTargets) {
-                        allTargets.firstOrNull { it.id == target }?.name?.trim().orEmpty().ifEmpty {
-                            if (target == "local") store.t("localDesktopName") else target
-                        }
+                        allTargets.firstOrNull { it.id == target }?.let { store.desktopTargetDisplayName(it) }
+                            ?: if (target == "local") store.effectiveSelfDeviceName.ifEmpty { target } else target
                     }
                     val displayDropdown: @Composable () -> Unit = {
                         DropdownMenu(
@@ -2361,9 +2360,7 @@ internal fun StageDesktopCanvas(
                                     if (allTargets.size > 1) {
                                         HorizontalDivider(color = p.s2)
                                         allTargets.forEach { tr ->
-                                            val lbl = tr.name?.trim().orEmpty().ifEmpty {
-                                                if (tr.id == "local") store.t("localDesktopName") else tr.id
-                                            }
+                                            val lbl = store.desktopTargetDisplayName(tr)
                                             DropdownMenuItem(
                                                 text = { Text(lbl, color = p.text, fontSize = PebbleFont.body) },
                                                 trailingIcon = {
@@ -2496,9 +2493,7 @@ internal fun StageDesktopCanvas(
                                             containerColor = p.card,
                                         ) {
                                             allTargets.forEach { tr ->
-                                                val lbl = tr.name?.trim().orEmpty().ifEmpty {
-                                                    if (tr.id == "local") store.t("localDesktopName") else tr.id
-                                                }
+                                                val lbl = store.desktopTargetDisplayName(tr)
                                                 DropdownMenuItem(
                                                     text = { Text(lbl, color = p.text, fontSize = PebbleFont.body) },
                                                     trailingIcon = {

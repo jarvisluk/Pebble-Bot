@@ -50,9 +50,12 @@ struct DesktopView: View {
         switch transition.effect { case .none: break; case .enterSystemFullscreen: windowFsCtrl.setSystemFullscreen(true); case .exitSystemFullscreen: windowFsCtrl.setSystemFullscreen(false) }
     }
     private var targets: [DesktopTarget] {
-        var list = hub.desktopTargets.isEmpty
-            ? [DesktopTarget(id: "local", name: hub.t("localDesktopName"), local: true, supported: true)]
-            : hub.desktopTargets
+        var list = hub.desktopTargets
+        if list.isEmpty {
+            let fallbackId = hub.defaultDesktopTargetId
+            let fallbackName = hub.selfDeviceDisplayName
+            list = [DesktopTarget(id: fallbackId, name: fallbackName.isEmpty ? fallbackId : fallbackName, local: hub.isLocalDesktopTarget(fallbackId), supported: true)]
+        }
         if !target.isEmpty, !list.contains(where: { $0.id == target }) { list.append(DesktopTarget(id: target, name: target, local: hub.isLocalDesktopTarget(target), supported: true)) }
         return list
     }

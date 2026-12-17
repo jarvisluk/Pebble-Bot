@@ -1,11 +1,9 @@
 import SwiftUI
 
 private struct QuotaMachineTarget: Identifiable, Hashable {
-    let cacheKey: String
-    let peerId: String // empty = local host
+    let peerId: String
     let name: String
-    let isLocal: Bool
-    var id: String { cacheKey }
+    var id: String { peerId }
 }
 
 private struct QuotaMachineViewData: Identifiable {
@@ -14,7 +12,7 @@ private struct QuotaMachineViewData: Identifiable {
     let liveQuotas: [HarnessQuota]
     let issueQuotas: [HarnessQuota]
     let error: String?
-    var id: String { machine.cacheKey }
+    var id: String { machine.peerId }
     var hasContent: Bool { !liveQuotas.isEmpty || !issueQuotas.isEmpty || (error?.isEmpty == false) }
 }
 
@@ -32,30 +30,31 @@ struct SettingsQuotaTab: View {
     @State private var refreshing = false
 
     private var machines: [QuotaMachineTarget] {
-        let selfId = hub.serverInfo?.hostId ?? ""
-        let localNode = selfId.isEmpty ? nil : hub.nodes.first(where: { $0.id == selfId })
-        let localKey = selfId.isEmpty ? "__local__" : selfId
-        let localName: String = {
-            if let n = localNode?.name, !n.isEmpty { return n }
-            if let pn = byNode[localKey]?.peerName, !pn.isEmpty { return pn }
-            return hub.t("quotaThisDevice")
-        }()
-        var list: [QuotaMachineTarget] = [
-            QuotaMachineTarget(cacheKey: localKey, peerId: "", name: localName, isLocal: true)
-        ]
-        let remotes = hub.nodes
-            .filter { $0.connected == true && (selfId.isEmpty || $0.id != selfId) }
-            .sorted { ($0.name ?? $0.id).localizedCaseInsensitiveCompare($1.name ?? $1.id) == .orderedAscending }
-        for node in remotes {
-            let title = (node.name?.isEmpty == false) ? node.name! : node.id
-            list.append(QuotaMachineTarget(cacheKey: node.id, peerId: node.id, name: title, isLocal: false))
+        var list: [QuotaMachineTarget] = []
+        var seen: Set<String> = []
+        for node in hub.nodes where node.connected == true {
+            guard seen.insert(node.id).inserted else { continue }
+            let rawName = (node.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let fallbackName = (byNode[node.id]?.peerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = !rawName.isEmpty ? rawName : (!fallbackName.isEmpty ? fallbackName : node.id)
+            list.append(QuotaMachineTarget(peerId: node.id, name: title))
         }
-        return list
+        let selfId = (hub.serverInfo?.hostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !selfId.isEmpty && !seen.contains(selfId) {
+            let selfName: String = {
+                if let n = hub.nodes.first(where: { $0.id == selfId })?.name?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty { return n }
+                if let pn = byNode[selfId]?.peerName?.trimmingCharacters(in: .whitespacesAndNewlines), !pn.isEmpty { return pn }
+                let resolved = hub.selfDeviceDisplayName
+                return resolved.isEmpty ? selfId : resolved
+            }()
+            list.append(QuotaMachineTarget(peerId: selfId, name: selfName))
+        }
+        return list.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
     private var machineViews: [QuotaMachineViewData] {
         machines.map { m in
-            let r = byNode[m.cacheKey]
+            let r = byNode[m.peerId]
             let all = r?.quotas ?? []
             let live = all.filter { $0.installed && $0.status == "ok" }
             let issues = all.filter { $0.installed && ($0.status == "needs_login" || $0.status == "error") }
@@ -64,7 +63,7 @@ struct SettingsQuotaTab: View {
                 resp: r,
                 liveQuotas: live,
                 issueQuotas: issues,
-                error: nodeErrors[m.cacheKey]
+                error: nodeErrors[m.peerId]
             )
         }
     }
@@ -78,7 +77,7 @@ struct SettingsQuotaTab: View {
     }
 
     private var nodesSignature: String {
-        machines.map(\.cacheKey).joined(separator: ",")
+        machines.map(\.peerId).joined(separator: ",")
     }
 
     var body: some View {
@@ -160,9 +159,6 @@ struct SettingsQuotaTab: View {
                                     .font(AppFont.font(.cardTitle, weight: .semibold))
                                     .foregroundStyle(p.text)
                                     .lineLimit(1)
-                                if mv.machine.isLocal {
-                                    Tag(text: hub.t("quotaThisDevice"), bg: p.s1, fg: p.text2)
-                                }
                                 Spacer(minLength: 4)
                                 if !mv.liveQuotas.isEmpty {
                                     Tag(text: hub.t("quotaLiveCount", ["count": mv.liveQuotas.count]), bg: p.sage, fg: p.sageInk)
@@ -265,8 +261,8 @@ struct SettingsQuotaTab: View {
 
     private func expandedBinding(for m: QuotaMachineTarget) -> Binding<Bool> {
         Binding(
-            get: { expandedMap[m.cacheKey] ?? m.isLocal },
-            set: { expandedMap[m.cacheKey] = $0 }
+            get: { expandedMap[m.peerId] ?? (machines.first?.peerId == m.peerId) },
+            set: { expandedMap[m.peerId] = $0 }
         )
     }
 
@@ -333,7 +329,7 @@ struct SettingsQuotaTab: View {
     private var formattedUpdatedAt: String? {
         var latestDate: Date?
         for m in machines {
-            if let iso = byNode[m.cacheKey]?.fetchedAt, let dt = parseISO(iso) {
+            if let iso = byNode[m.peerId]?.fetchedAt, let dt = parseISO(iso) {
                 if latestDate == nil || dt > latestDate! {
                     latestDate = dt
                 }
@@ -368,7 +364,7 @@ struct SettingsQuotaTab: View {
     private func loadAll(fresh: Bool) async {
         guard hub.isConnected else { return }
         let targets = machines
-        let hasAnyCached = targets.contains { byNode[$0.cacheKey] != nil }
+        let hasAnyCached = targets.contains { byNode[$0.peerId] != nil }
         if fresh {
             refreshing = true
         } else if !hasAnyCached {
@@ -386,10 +382,10 @@ struct SettingsQuotaTab: View {
             for m in targets {
                 group.addTask {
                     do {
-                        let r = try await hub.loadHarnessQuotas(fresh: fresh, peerId: m.peerId.isEmpty ? nil : m.peerId)
-                        return (m.cacheKey, .success(r))
+                        let r = try await hub.loadHarnessQuotas(fresh: fresh, peerId: m.peerId)
+                        return (m.peerId, .success(r))
                     } catch {
-                        return (m.cacheKey, .failure(error))
+                        return (m.peerId, .failure(error))
                     }
                 }
             }

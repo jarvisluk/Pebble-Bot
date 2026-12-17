@@ -346,20 +346,14 @@ fun BotInfoSheet(
     }
 
     val desktopTargetOptions = remember(store.desktopTargets, botId, editDesktopTarget) {
-        val localEntry = store.desktopTargets.firstOrNull { it.id == "local" }
-        val localLabel = localEntry?.let { store.desktopTargetDisplayName(it) } ?: store.t("localDesktopName")
-        val opts = mutableListOf("" to store.t("deskBindDefault"), "local" to localLabel)
-        val seen = linkedSetOf("", "local")
-        if (localEntry?.virtualSupported == true) {
-            val vid = "virtual:$botId"
-            seen.add(vid)
-            opts.add(vid to store.t("deskBindLocalVirtual"))
-        }
-        store.desktopTargets.filter { it.id != "local" }.forEach { tr ->
-            if (seen.add(tr.id)) { opts.add(tr.id to (tr.name ?: tr.id)) }
+        val opts = mutableListOf("" to store.t("deskBindDefault"))
+        val seen = linkedSetOf("")
+        store.desktopTargets.forEach { tr ->
+            val label = store.desktopTargetDisplayName(tr)
+            if (seen.add(tr.id)) { opts.add(tr.id to label) }
             if (tr.virtual != true && tr.virtualSupported == true) {
-                val rvid = "${tr.id}:virtual:$botId"
-                if (seen.add(rvid)) { opts.add(rvid to store.t("deskBindRemoteVirtual", mapOf("name" to (tr.name ?: tr.id)))) }
+                val rvid = if (tr.id == "local") "virtual:$botId" else "${tr.id}:virtual:$botId"
+                if (seen.add(rvid)) { opts.add(rvid to store.t("deskBindRemoteVirtual", mapOf("name" to label))) }
             }
         }
         if (editDesktopTarget.isNotEmpty() && seen.add(editDesktopTarget)) {

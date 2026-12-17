@@ -455,18 +455,20 @@ export const StageTerminalPane: React.FC<StageTerminalPaneProps> = ({
     e.preventDefault();
   };
 
-  const currentTarget = session?.target || 'local';
+  const currentTarget = session?.target || targets[0]?.id || '';
   const targetOptions: TerminalTarget[] = (() => {
     const base =
       targets.length > 0
         ? targets
-        : [{ id: 'local', name: session?.targetName || t('terminalTargetLocal'), local: true, online: true }];
-    if (base.some((item) => item.id === currentTarget)) {
+        : currentTarget
+          ? [{ id: currentTarget, name: session?.targetName || currentTarget, local: false, online: true }]
+          : [];
+    if (!currentTarget || base.some((item) => item.id === currentTarget)) {
       return base;
     }
     return [
       ...base,
-      { id: currentTarget, name: session?.targetName || currentTarget, local: currentTarget === 'local', online: true },
+      { id: currentTarget, name: session?.targetName || currentTarget, local: false, online: true },
     ];
   })();
   const cwdText = session?.cwd || '';
@@ -492,7 +494,7 @@ export const StageTerminalPane: React.FC<StageTerminalPaneProps> = ({
           >
             {targetOptions.map((item) => (
               <option key={item.id} value={item.id}>
-                {item.local ? `${item.name} (${t('terminalTargetLocal')})` : item.name}
+                {item.name}
               </option>
             ))}
           </select>

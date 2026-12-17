@@ -617,7 +617,7 @@ struct StageTaskView: View {
         }
     }
     private func inspectorSheet(_ t: BotTask) -> some View {
-        let dev = taskDeviceLabel(t.deviceId, nodes: hub.nodes) ?? hub.t("taskDeviceLocal"); let files = diff?.files ?? []; let patch = diff?.patch ?? ""
+        let dev = taskDeviceLabel(t.deviceId, nodes: hub.nodes) ?? hub.selfDeviceDisplayName; let files = diff?.files ?? []; let patch = diff?.patch ?? ""
         let resolvedBranch: String? = {
             if let db = diff?.branch?.trimmingCharacters(in: .whitespacesAndNewlines), !db.isEmpty { return db }
             return t.effectiveWorktreeBranch
@@ -673,7 +673,7 @@ struct StageTaskView: View {
                         }
                         if let host = routing.agentHost { LabeledContent(hub.t("taskRoutingAgentHost"), value: host) }
                         if let target = routing.targetDevice { LabeledContent(hub.t("taskRoutingTargetDevice"), value: target) }
-                    } else { LabeledContent(hub.t("taskDeviceLabel"), value: dev) }
+                    } else if !dev.isEmpty { LabeledContent(hub.t("taskDeviceLabel"), value: dev) }
                     if let h = t.harness, !h.isEmpty { LabeledContent(hub.t("taskHarnessLabel"), value: h) }; if let m = t.model, !m.isEmpty { LabeledContent(hub.t("taskModelLabel"), value: m) }; if let pm = t.permissionMode, !pm.isEmpty { let norm = hub.clampPermissionMode(pm, harnessId: t.harness ?? ""); LabeledContent(hub.t("permMode"), value: hub.t("permMode_\(norm)")) }
                     if let iso = t.isolation, !iso.isEmpty {
                         let isoLabel: String = {

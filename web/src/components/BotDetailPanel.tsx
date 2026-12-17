@@ -258,7 +258,7 @@ const BotDetailPanelInner: React.FC<BotDetailPanelProps> = ({
               <div className="p-desk-card">
                 <div className="p-desk-meta">
                   <span className="p-desk-title">{t('remoteDesktop')}</span>
-                  <span className="p-desk-target">{desktopTarget === 'local' ? t('localDesktopName') : desktopTarget}</span>
+                  <span className="p-desk-target">{desktopTarget === 'local' ? (settings?.node?.name || settings?.onboarding?.deviceName || t('deskBindDefault')) : desktopTarget.replace(/^host:/, '')}</span>
                 </div>
                 <button
                   type="button"

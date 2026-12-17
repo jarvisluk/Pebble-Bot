@@ -150,7 +150,7 @@ export const StageTaskPane: React.FC<StageTaskPaneProps> = ({ taskId, task, bots
 
                 <div className="sec">{t('subBotDetailsBtn')}</div>
                 <dl className="kv stage-task-kv">
-                  {placement ? (<><div><dt>{t('taskRoutingLabel')}</dt><dd title={placement.reason}>{placement.isSplit ? `${placement.summary} · ${placement.modeLabel}` : placement.modeLabel}</dd></div><div><dt>{t('taskRoutingAgentHost')}</dt><dd>{placement.agentHostLabel}</dd></div><div><dt>{t('taskRoutingTargetDevice')}</dt><dd>{placement.targetDeviceLabel}</dd></div></>) : (<div><dt>{t('taskMetaDevice')}</dt><dd>{remoteDevice || t('taskLocalDevice')}</dd></div>)}
+                  {placement ? (<><div><dt>{t('taskRoutingLabel')}</dt><dd title={placement.reason}>{placement.isSplit ? `${placement.summary} · ${placement.modeLabel}` : placement.modeLabel}</dd></div>{placement.agentHostLabel && <div><dt>{t('taskRoutingAgentHost')}</dt><dd>{placement.agentHostLabel}</dd></div>}{placement.targetDeviceLabel && <div><dt>{t('taskRoutingTargetDevice')}</dt><dd>{placement.targetDeviceLabel}</dd></div>}</>) : remoteDevice ? (<div><dt>{t('taskMetaDevice')}</dt><dd>{remoteDevice}</dd></div>) : null}
                   {task.harness && (<div><dt>{t('taskMetaHarness')}</dt><dd>{task.harness}</dd></div>)}
                   {task.model && (<div><dt>{t('taskMetaModel')}</dt><dd>{task.model}</dd></div>)}
                   {task.permissionMode && (() => { const mode = normalizePermissionMode(task.permissionMode); return (<div><dt>{t('taskMetaMode')}</dt><dd>{mode ? t(`permMode_${mode}`) : task.permissionMode}</dd></div>); })()}

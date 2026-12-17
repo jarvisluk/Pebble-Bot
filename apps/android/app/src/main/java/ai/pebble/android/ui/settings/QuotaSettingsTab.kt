@@ -60,10 +60,8 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 private data class QuotaMachineTarget(
-    val cacheKey: String,
     val peerId: String,
     val name: String,
-    val isLocal: Boolean,
 )
 
 private data class QuotaMachineViewData(
@@ -91,45 +89,44 @@ fun QuotaSettingsTab(
     var loading by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
 
-    val selfId = store.serverInfo?.hostId.orEmpty()
-    val machines = remember(store.nodes, selfId, byNode) {
-        val localNode = if (selfId.isNotEmpty()) store.nodes.firstOrNull { it.id == selfId } else null
-        val localKey = selfId.ifEmpty { "__local__" }
-        val localName = localNode?.name?.ifBlank { null }
-            ?: byNode[localKey]?.peerName?.ifBlank { null }
-            ?: store.t("quotaThisDevice")
-        val list = mutableListOf(
-            QuotaMachineTarget(cacheKey = localKey, peerId = "", name = localName, isLocal = true),
-        )
+    val selfId = store.effectiveSelfHostId
+    val machines = remember(store.nodes, store.clusterStatus, store.settings?.node, selfId, byNode) {
+        val byPeer = LinkedHashMap<String, QuotaMachineTarget>()
         store.nodes
-            .filter { it.connected == true && (selfId.isEmpty() || it.id != selfId) }
-            .sortedBy { (it.name?.ifBlank { null } ?: it.id).lowercase(Locale.US) }
+            .filter { it.connected == true && it.id.isNotBlank() }
             .forEach { node ->
-                list.add(
-                    QuotaMachineTarget(
-                        cacheKey = node.id,
-                        peerId = node.id,
-                        name = node.name?.ifBlank { null } ?: node.id,
-                        isLocal = false,
-                    ),
+                byPeer[node.id] = QuotaMachineTarget(
+                    peerId = node.id,
+                    name = node.name?.ifBlank { null }
+                        ?: byNode[node.id]?.peerName?.ifBlank { null }
+                        ?: node.id,
                 )
             }
-        list
+        if (selfId.isNotEmpty() && !byPeer.containsKey(selfId)) {
+            val selfName = store.effectiveSelfDeviceName.ifBlank { null }
+                ?: byNode[selfId]?.peerName?.ifBlank { null }
+                ?: selfId
+            byPeer[selfId] = QuotaMachineTarget(
+                peerId = selfId,
+                name = selfName,
+            )
+        }
+        byPeer.values.sortedBy { it.name.lowercase(Locale.US) }
     }
 
-    val nodesSig = remember(machines) { machines.joinToString(",") { it.cacheKey } }
+    val nodesSig = remember(machines) { machines.joinToString(",") { it.peerId } }
 
     suspend fun loadAll(fresh: Boolean) {
         if (!store.isConnected) return
-        val hasAnyCached = machines.any { byNode.containsKey(it.cacheKey) }
+        val hasAnyCached = machines.any { byNode.containsKey(it.peerId) }
         if (fresh) refreshing = true else if (!hasAnyCached) loading = true
         onError("")
         try {
             val results = coroutineScope {
                 machines.map { m ->
                     async {
-                        m.cacheKey to runCatching {
-                            store.loadHarnessQuotas(fresh = fresh, peerId = m.peerId.ifEmpty { null })
+                        m.peerId to runCatching {
+                            store.loadHarnessQuotas(fresh = fresh, peerId = m.peerId)
                         }
                     }
                 }.awaitAll()
@@ -155,7 +152,7 @@ fun QuotaSettingsTab(
 
     val machineViews = remember(machines, byNode, nodeErrors) {
         machines.map { m ->
-            val r = byNode[m.cacheKey]
+            val r = byNode[m.peerId]
             val all = r?.quotas.orEmpty()
             val live = all.filter { it.installed && it.status == "ok" }
             val issues = all.filter { it.installed && (it.status == "needs_login" || it.status == "error") }
@@ -164,7 +161,7 @@ fun QuotaSettingsTab(
                 resp = r,
                 liveQuotas = live,
                 issueQuotas = issues,
-                error = nodeErrors[m.cacheKey],
+                error = nodeErrors[m.peerId],
             )
         }
     }
@@ -177,7 +174,7 @@ fun QuotaSettingsTab(
         var bestInst: Instant? = null
         var bestRaw: String? = null
         machines.forEach { m ->
-            val ts = byNode[m.cacheKey]?.fetchedAt
+            val ts = byNode[m.peerId]?.fetchedAt
             if (!ts.isNullOrBlank()) {
                 val inst = runCatching { Instant.parse(ts) }.getOrNull()
                 if (inst != null && (bestInst == null || inst.isAfter(bestInst))) {
@@ -254,9 +251,9 @@ fun QuotaSettingsTab(
             }
         }
     } else {
-        visibleMachines.forEach { mv ->
+        visibleMachines.forEachIndexed { idx, mv ->
             if (mv.resp != null || !loading) {
-                val expanded = expandedMap[mv.machine.cacheKey] ?: mv.machine.isLocal
+                val expanded = expandedMap[mv.machine.peerId] ?: (idx == 0)
                 SectionCard {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
@@ -265,7 +262,7 @@ fun QuotaSettingsTab(
                                 .heightIn(min = 48.dp)
                                 .clickable {
                                     expandedMap = expandedMap.toMutableMap().apply {
-                                        put(mv.machine.cacheKey, !expanded)
+                                        put(mv.machine.peerId, !expanded)
                                     }
                                 }
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -291,9 +288,6 @@ fun QuotaSettingsTab(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                if (mv.machine.isLocal) {
-                                    TagPill(text = store.t("quotaThisDevice"), bg = p.s1, fg = p.text2)
-                                }
                             }
                             if (mv.liveQuotas.isNotEmpty()) {
                                 TagPill(

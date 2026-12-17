@@ -98,13 +98,31 @@ func (h *Hub) findRemoteDesktopNode(target string) (node.NodeInfo, bool) {
 	}
 	return node.NodeInfo{}, false
 }
+func (h *Hub) canonicalLocalDesktopTarget() string {
+	return desktop.CanonicalTarget("local", h.HostID())
+}
+func (h *Hub) localDesktopHostName() string {
+	if h != nil {
+		if name := strings.TrimSpace(h.NodeSettings().Name); name != "" {
+			return name
+		}
+	}
+	if hn, err := os.Hostname(); err == nil && strings.TrimSpace(hn) != "" {
+		return strings.TrimSpace(hn)
+	}
+	if id := strings.TrimSpace(h.HostID()); id != "" {
+		return id
+	}
+	return ""
+}
 func (h *Hub) resetActiveDesktopTargetLocked() ActiveDesktopTarget {
 	if h.activeDesktopTimer != nil {
 		h.activeDesktopTimer.Stop()
 		h.activeDesktopTimer = nil
 	}
-	h.activeDesktopTarget, h.activeDesktopExpires = "local", time.Time{}
-	return ActiveDesktopTarget{Target: "local", Temporary: false}
+	target := h.canonicalLocalDesktopTarget()
+	h.activeDesktopTarget, h.activeDesktopExpires = target, time.Time{}
+	return ActiveDesktopTarget{Target: target, Name: h.localDesktopHostName(), Temporary: false}
 }
 func formatVirtualTargetName(hostName, slot string) string {
 	if slot == "" {
@@ -116,17 +134,18 @@ func formatVirtualTargetName(hostName, slot string) string {
 	return hostName + " · Virtual Screen " + slot
 }
 func (h *Hub) ActiveDesktopTarget() ActiveDesktopTarget {
+	selfHostID := h.HostID()
 	h.desktopTargetMu.Lock()
 	cur, exp := strings.TrimSpace(h.activeDesktopTarget), h.activeDesktopExpires
 	spec := desktop.ParseTarget(cur)
-	if spec.IsLocal() && !spec.IsVirtualSlot() {
+	if spec.IsLocalFor(selfHostID) && !spec.IsVirtualSlot() {
 		h.desktopTargetMu.Unlock()
-		return ActiveDesktopTarget{Target: "local", Temporary: false}
+		return ActiveDesktopTarget{Target: h.canonicalLocalDesktopTarget(), Name: h.localDesktopHostName(), Temporary: false}
 	}
-	if spec.IsLocal() && spec.IsVirtualSlot() {
+	if spec.IsLocalFor(selfHostID) && spec.IsVirtualSlot() {
 		if supported := h.localDeskPool != nil && h.localDeskPool.VirtualSupported(); supported {
 			h.desktopTargetMu.Unlock()
-			return ActiveDesktopTarget{Target: spec.Raw, Name: formatVirtualTargetName("local", spec.VirtualSlot), Temporary: false}
+			return ActiveDesktopTarget{Target: desktop.CanonicalTarget(spec.Raw, selfHostID), Name: formatVirtualTargetName(h.localDesktopHostName(), spec.VirtualSlot), Temporary: false}
 		}
 		snap := h.resetActiveDesktopTargetLocked()
 		h.desktopTargetMu.Unlock()
@@ -141,23 +160,23 @@ func (h *Hub) ActiveDesktopTarget() ActiveDesktopTarget {
 		}
 	}
 	h.desktopTargetMu.Lock()
-	changed, snap := h.activeDesktopTarget == cur, ActiveDesktopTarget{Target: "local", Temporary: false}
+	changed, snap := h.activeDesktopTarget == cur, ActiveDesktopTarget{Target: h.canonicalLocalDesktopTarget(), Name: h.localDesktopHostName(), Temporary: false}
 	if changed {
 		snap = h.resetActiveDesktopTargetLocked()
 	} else {
 		curNow := strings.TrimSpace(h.activeDesktopTarget)
-		if specNow := desktop.ParseTarget(curNow); specNow.IsLocal() && specNow.IsVirtualSlot() {
+		if specNow := desktop.ParseTarget(curNow); specNow.IsLocalFor(selfHostID) && specNow.IsVirtualSlot() {
 			if h.localDeskPool != nil && h.localDeskPool.VirtualSupported() {
 				h.desktopTargetMu.Unlock()
-				return ActiveDesktopTarget{Target: specNow.Raw, Name: formatVirtualTargetName("local", specNow.VirtualSlot), Temporary: false}
+				return ActiveDesktopTarget{Target: desktop.CanonicalTarget(specNow.Raw, selfHostID), Name: formatVirtualTargetName(h.localDesktopHostName(), specNow.VirtualSlot), Temporary: false}
 			}
-		} else if !specNow.IsLocal() {
+		} else if !specNow.IsLocalFor(selfHostID) {
 			expNow := h.activeDesktopExpires
 			h.desktopTargetMu.Unlock()
 			if n, ok := h.findRemoteDesktopNode(specNow.NodeID); ok && (!specNow.IsVirtualSlot() || n.HasCapability(protocol.CapNodeVirtualSlots)) {
 				return ActiveDesktopTarget{Target: specNow.Raw, Name: formatVirtualTargetName(n.Name, specNow.VirtualSlot), Temporary: true, ExpiresAt: expNow.UTC().Format(time.RFC3339)}
 			}
-			return ActiveDesktopTarget{Target: "local", Temporary: false}
+			return ActiveDesktopTarget{Target: h.canonicalLocalDesktopTarget(), Name: h.localDesktopHostName(), Temporary: false}
 		}
 	}
 	h.desktopTargetMu.Unlock()
@@ -184,9 +203,10 @@ func (h *Hub) SetActiveDesktopTarget(target string, ttl time.Duration) (ActiveDe
 			h.activeDesktopTimer.Stop()
 			h.activeDesktopTimer = nil
 		}
-		h.activeDesktopTarget, h.activeDesktopExpires = spec.Raw, time.Time{}
+		canonicalSlot := desktop.CanonicalTarget(spec.Raw, selfHostID)
+		h.activeDesktopTarget, h.activeDesktopExpires = canonicalSlot, time.Time{}
 		h.desktopTargetMu.Unlock()
-		snap := ActiveDesktopTarget{Target: spec.Raw, Name: formatVirtualTargetName("local", spec.VirtualSlot), Temporary: false}
+		snap := ActiveDesktopTarget{Target: canonicalSlot, Name: formatVirtualTargetName(h.localDesktopHostName(), spec.VirtualSlot), Temporary: false}
 		h.broadcast(Event{Type: "desktop_target", Payload: snap})
 		return snap, nil
 	}
@@ -225,7 +245,7 @@ func (h *Hub) reconcileActiveDesktopTarget() {
 }
 func (h *Hub) touchActiveDesktopTarget(target string) {
 	spec := desktop.ParseTarget(target)
-	if spec.IsLocal() {
+	if spec.IsLocalFor(h.HostID()) {
 		return
 	}
 	h.desktopTargetMu.Lock()

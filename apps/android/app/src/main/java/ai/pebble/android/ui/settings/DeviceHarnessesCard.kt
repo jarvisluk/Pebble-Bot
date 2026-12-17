@@ -113,7 +113,7 @@ fun DeviceHarnessesCard(store: PebbleStore, peers: List<MeshPeerItem>, selectedS
     SectionCard {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { Unit;
             if (isMultiDevice) {
-                var scopeOpen by remember { mutableStateOf(false) }; val currentLabel = if (effectiveScope == "all") { store.t("engineAllDevicesScope", mapOf("n" to onlineExecPeers.size)) } else { activePeer?.let { peer -> val tags = listOfNotNull(if (peer.isSelf) store.t("meshThisDeviceBadge") else null, if (!peer.online) store.t("offline") else null).joinToString(" · "); if (tags.isEmpty()) peer.name else "${peer.name} ($tags)" } ?: effectiveScope }
+                var scopeOpen by remember { mutableStateOf(false) }; val currentLabel = if (effectiveScope == "all") { store.t("engineAllDevicesScope", mapOf("n" to onlineExecPeers.size)) } else { activePeer?.let { peer -> if (!peer.online) "${peer.name} (${store.t("offline")})" else peer.name } ?: effectiveScope }
                 Box {
                     Row(
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(PebbleDimens.rowShape)
@@ -122,7 +122,7 @@ fun DeviceHarnessesCard(store: PebbleStore, peers: List<MeshPeerItem>, selectedS
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) { Text(store.t("engineTargetDeviceLabel"), color = p.text, fontSize = PebbleFont.body, modifier = Modifier.weight(1f)); Text(text = currentLabel, color = p.text2, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis); Icon(painter = painterResource(PebbleIcons.ExpandMore), contentDescription = null, tint = p.mute, modifier = Modifier.size(16.dp)) }
-                    DropdownMenu(expanded = scopeOpen, onDismissRequest = { scopeOpen = false }) { DropdownMenuItem(text = { Text(store.t("engineAllDevicesScope", mapOf("n" to onlineExecPeers.size)), fontSize = PebbleFont.body) }, onClick = { scopeOpen = false; onScopeChange("all") }); execPeers.forEach { peer -> val tags = listOfNotNull(if (peer.isSelf) store.t("meshThisDeviceBadge") else null, if (!peer.online) store.t("offline") else null).joinToString(" · "); val label = if (tags.isEmpty()) peer.name else "${peer.name} ($tags)"; DropdownMenuItem(text = { Text(label, fontSize = PebbleFont.body) }, onClick = { scopeOpen = false; onScopeChange(peer.id) }) } }
+                    DropdownMenu(expanded = scopeOpen, onDismissRequest = { scopeOpen = false }) { DropdownMenuItem(text = { Text(store.t("engineAllDevicesScope", mapOf("n" to onlineExecPeers.size)), fontSize = PebbleFont.body) }, onClick = { scopeOpen = false; onScopeChange("all") }); execPeers.forEach { peer -> val label = if (!peer.online) "${peer.name} (${store.t("offline")})" else peer.name; DropdownMenuItem(text = { Text(label, fontSize = PebbleFont.body) }, onClick = { scopeOpen = false; onScopeChange(peer.id) }) } }
                 }
                 CardDivider()
             }

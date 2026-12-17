@@ -1,15 +1,17 @@
 package ai.pebble.android.data
 import ai.pebble.android.ui.desktop.StageStateOps
 fun PebbleStore.normalizeDeviceTargetForIntranet(rawTarget: String?): String {
-    val raw = rawTarget?.trim().orEmpty(); if (raw.isEmpty() || raw == "local") return "local"
+    val selfId = effectiveSelfHostId
+    val canonicalSelf = if (selfId.isNotEmpty()) "host:$selfId" else "local"
+    val raw = rawTarget?.trim().orEmpty(); if (raw.isEmpty() || raw == "local") return canonicalSelf
     val base = when {
-        raw.startsWith("local:virtual:") -> return "local"
+        raw.startsWith("local:virtual:") -> return canonicalSelf
         raw.contains(":virtual:") -> raw.substringBefore(":virtual:")
         else -> raw
     }
-    val selfId = effectiveSelfHostId; if (selfId.isNotEmpty() && (base == selfId || base == "host:$selfId")) { return "local" }; if (base.startsWith("host:") || base.startsWith("node:")) { return base }; if (nodes.any { it.id == base }) { return base }; if (clusterStatus?.hosts.orEmpty().any { it.hostId == base }) { return "host:$base" }; return base
+    if (selfId.isNotEmpty() && (base == selfId || base == "host:$selfId")) { return canonicalSelf }; if (base.startsWith("host:") || base.startsWith("node:")) { return base }; if (nodes.any { it.id == base }) { return base }; if (clusterStatus?.hosts.orEmpty().any { it.hostId == base }) { return "host:$base" }; return base
 }
-fun PebbleStore.deviceDisplayNameForIntranet(rawTarget: String?): String { val norm = normalizeDeviceTargetForIntranet(rawTarget); if (norm == "local") { val selfHost = clusterStatus?.hosts.orEmpty().firstOrNull { it.isSelf }; if (selfHost != null && selfHost.name.isNotBlank()) return selfHost.name; return t("localDesktopName") }; if (norm.startsWith("host:")) { val hid = norm.removePrefix("host:"); clusterStatus?.hosts.orEmpty().firstOrNull { it.hostId == hid }?.name?.takeIf { it.isNotBlank() }?.let { return it }; clusterStatus?.peers.orEmpty().firstOrNull { it.id == hid }?.name?.takeIf { it.isNotBlank() }?.let { return it } }; val plainId = norm.removePrefix("node:"); nodes.firstOrNull { it.id == plainId || it.id == norm }?.name?.takeIf { it.isNotBlank() }?.let { return it }; clusterStatus?.peers.orEmpty().firstOrNull { it.id == plainId || it.id == norm }?.name?.takeIf { it.isNotBlank() }?.let { return it }; desktopTargets.firstOrNull { it.id == norm }?.let { return desktopTargetDisplayName(it) }; return norm.removePrefix("host:") }
+fun PebbleStore.deviceDisplayNameForIntranet(rawTarget: String?): String { val norm = normalizeDeviceTargetForIntranet(rawTarget); if (norm == "local") { return effectiveSelfDeviceName.ifEmpty { norm } }; if (norm.startsWith("host:")) { val hid = norm.removePrefix("host:"); clusterStatus?.hosts.orEmpty().firstOrNull { it.hostId == hid }?.name?.takeIf { it.isNotBlank() }?.let { return it }; clusterStatus?.peers.orEmpty().firstOrNull { it.id == hid }?.name?.takeIf { it.isNotBlank() }?.let { return it }; if (hid == effectiveSelfHostId && effectiveSelfDeviceName.isNotBlank()) return effectiveSelfDeviceName }; val plainId = norm.removePrefix("node:"); nodes.firstOrNull { it.id == plainId || it.id == norm }?.name?.takeIf { it.isNotBlank() }?.let { return it }; clusterStatus?.peers.orEmpty().firstOrNull { it.id == plainId || it.id == norm }?.name?.takeIf { it.isNotBlank() }?.let { return it }; desktopTargets.firstOrNull { it.id == norm }?.let { return desktopTargetDisplayName(it) }; return norm.removePrefix("host:") }
 suspend fun PebbleStore.fetchIntranetServices(force: Boolean = false): IntranetServicesResponse =
     api.fetchIntranetServices(force = force)
 suspend fun PebbleStore.createIntranetSession(target: String, port: Int, path: String = "/", url: String? = null): IntranetCreateSessionResponse =

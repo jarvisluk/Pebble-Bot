@@ -211,7 +211,7 @@ struct ChatView: View {
                     bannerRow(label: Label(hub.t("tempDesktopBanner", ["name": hub.activeDesktopTarget.name ?? hub.activeDesktopTarget.target]), systemImage: "desktopcomputer") .font(AppFont.font(.body, weight: .medium)).foregroundStyle(p.text)) {
                         Button(hub.t("desktopShort")) { router.openDesktop(hub.activeDesktopTarget.target, botId: botId) }.buttonStyle(.bordered)
                         Button(hub.t("switchBackLocal")) {
-                            Task { try? await hub.setActiveDesktopTarget("local") }
+                            Task { try? await hub.setActiveDesktopTarget(hub.defaultDesktopTargetId) }
                         }.buttonStyle(.bordered)
                     }
                 }

@@ -50,8 +50,9 @@ func TestActiveDesktopTargetLifecycle(t *testing.T) {
 	h := newTestHubForDesktop(t)
 	cancelFilesOnly := startFakeNodePoll(t, h, "macbook-ro", "MacBook RO", []string{node.PermFiles, node.PermExec})
 	defer cancelFilesOnly()
-	if got := h.ActiveDesktopTarget(); got.Target != "local" || got.Temporary {
-		t.Fatalf("expected default local target, got %+v", got)
+	wantSelfTarget := "host:" + h.HostID()
+	if got := h.ActiveDesktopTarget(); got.Target != wantSelfTarget || got.Temporary {
+		t.Fatalf("expected default self target %s, got %+v", wantSelfTarget, got)
 	}
 	tbFailIf(t, tbDrop1(h.SetActiveDesktopTarget("macbook-ro", time.Minute)) == nil, "expected error switching to node without desktop permission")
 	cancelMB := startFakeNodePoll(t, h, "macbook", "MacBook Pro", []string{node.PermFiles, node.PermExec, node.PermDesktop})
@@ -60,19 +61,19 @@ func TestActiveDesktopTargetLifecycle(t *testing.T) {
 	tbFailIf(t, snap.Target != "macbook" || !snap.Temporary || snap.Name != "MacBook Pro" || snap.ExpiresAt == "", "unexpected active target snapshot: %+v", snap)
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
-		if h.ActiveDesktopTarget().Target == "local" {
+		if h.ActiveDesktopTarget().Target == wantSelfTarget {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	if got := h.ActiveDesktopTarget(); got.Target != "local" || got.Temporary {
-		t.Fatalf("expected fallback to local after TTL, got %+v", got)
+	if got := h.ActiveDesktopTarget(); got.Target != wantSelfTarget || got.Temporary {
+		t.Fatalf("expected fallback to %s after TTL, got %+v", wantSelfTarget, got)
 	}
 	tbMustf(t, tbDrop1(h.SetActiveDesktopTarget("macbook", time.Minute)), "SetActiveDesktopTarget(macbook) error: %v")
 	cancelMB()
 	h.Nodes().Disconnect("macbook")
-	if got := h.ActiveDesktopTarget(); got.Target != "local" || got.Temporary {
-		t.Fatalf("expected fallback to local after disconnect, got %+v", got)
+	if got := h.ActiveDesktopTarget(); got.Target != wantSelfTarget || got.Temporary {
+		t.Fatalf("expected fallback to %s after disconnect, got %+v", wantSelfTarget, got)
 	}
 }
 

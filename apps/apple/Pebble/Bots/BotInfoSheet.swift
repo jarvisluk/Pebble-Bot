@@ -93,26 +93,17 @@ struct BotInfoSheet: View {
             || editInst != (detail?.instructions ?? "")
     }
     private var desktopTargetOptions: [(String, String)] {
-        let localLabel = hub.desktopTargets
-            .first(where: { $0.id == "local" })
-            .map { hub.desktopTargetDisplayName($0) } ?? hub.t("localDesktopName")
-        var opts: [(String, String)] = [("", hub.t("deskBindDefault")), ("local", localLabel)]
-        var seen: Set<String> = ["", "local"]
-        if hub.desktopTargets.first(where: { $0.id == "local" })?.virtualSupported == true {
-            let vid = "virtual:\(botId)"
-            seen.insert(vid)
-            opts.append((vid, hub.t("deskBindLocalVirtual")))
-        }
-        for tr in hub.desktopTargets where tr.id != "local" {
-            if !seen.contains(tr.id) {
-                seen.insert(tr.id)
-                opts.append((tr.id, tr.name ?? tr.id))
+        var opts: [(String, String)] = [("", hub.t("deskBindDefault"))]
+        var seen: Set<String> = [""]
+        for tr in hub.desktopTargets {
+            let nm = hub.desktopTargetDisplayName(tr)
+            if seen.insert(tr.id).inserted {
+                opts.append((tr.id, nm))
             }
-            if tr.virtual != true, tr.virtualSupported == true {
-                let rvid = "\(tr.id):virtual:\(botId)"
-                if !seen.contains(rvid) {
-                    seen.insert(rvid)
-                    opts.append((rvid, hub.t("deskBindRemoteVirtual", ["name": tr.name ?? tr.id])))
+            if tr.virtual != true, tr.virtualSupported == true, !botId.isEmpty {
+                let vid = tr.id == "local" ? "virtual:\(botId)" : "\(tr.id):virtual:\(botId)"
+                if seen.insert(vid).inserted {
+                    opts.append((vid, hub.t("deskBindRemoteVirtual", ["name": nm])))
                 }
             }
         }

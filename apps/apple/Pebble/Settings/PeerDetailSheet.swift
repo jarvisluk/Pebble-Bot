@@ -17,7 +17,6 @@ struct PeerDetailSheet: View {
                 Section {
                     LabeledContent(hub.t("statusLabel")) {
                         HStack(spacing: 6) {
-                            if hub.isThisDevicePeer(peer) { Tag(text: hub.t("meshThisDeviceBadge"), bg: p.s2, fg: p.text) }
                             Tag(text: peer.online ? hub.t("online") : hub.t("offline"), bg: peer.online ? p.sage : p.s1, fg: peer.online ? p.sageInk : p.mute)
                             if peer.onBattery == true { Tag(text: hub.t("meshBatteryBadge"), bg: p.s1, fg: p.mute) }
                         }

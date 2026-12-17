@@ -432,13 +432,14 @@ internal fun StageTerminalView(
         runCatching { store.refreshTerminalTargets() }
     }
 
-    val currentTargetId = session?.target?.takeIf { it.isNotBlank() } ?: "local"
-    val targetOptions = remember(store.terminalTargets, currentTargetId, session?.targetName, store.langRevision) {
+    val currentTargetId = session?.target?.takeIf { it.isNotBlank() } ?: store.effectiveSelfDesktopTarget
+    val targetOptions = remember(store.terminalTargets, currentTargetId, session?.targetName, store.langRevision, store.serverInfo, store.clusterStatus) {
+        val fallbackId = store.effectiveSelfDesktopTarget
         val base = store.terminalTargets.ifEmpty {
             listOf(
                 TerminalTarget(
-                    id = "local",
-                    name = store.t("terminalTargetLocal"),
+                    id = fallbackId,
+                    name = store.effectiveSelfDeviceName.ifEmpty { fallbackId },
                     local = true,
                     kind = "local",
                     online = true,
@@ -451,7 +452,7 @@ internal fun StageTerminalView(
             base + TerminalTarget(
                 id = currentTargetId,
                 name = session?.targetName?.takeIf { it.isNotBlank() } ?: currentTargetId,
-                local = currentTargetId == "local",
+                local = store.isLocalDesktopTarget(currentTargetId),
                 kind = "remote",
                 online = true,
             )
@@ -516,11 +517,7 @@ internal fun StageTerminalView(
                         ) {
                             targetOptions.forEach { item ->
                                 val isCurrent = item.id == currentTargetId
-                                val itemTitle = if (item.local) {
-                                    "${item.displayName} (${store.t("terminalTargetLocal")})"
-                                } else {
-                                    item.displayName
-                                }
+                                val itemTitle = item.displayName
                                 DropdownMenuItem(
                                     text = {
                                         Text(
