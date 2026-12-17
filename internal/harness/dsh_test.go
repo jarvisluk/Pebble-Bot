@@ -682,7 +682,7 @@ func TestDshSessionResumeErrorVsUnsupportedFallback(t *testing.T) {
 		name,
 		resumeErr string
 		wantFallback bool
-	}{{name: "missing session returns failed-to-resume without silent session/new", resumeErr: `{"code":-32000,"message":"session not found"}`, wantFallback: false}, {name: "unsupported -32601 falls back to session/new", resumeErr: `{"code":-32601,"message":"Method not found"}`, wantFallback: true}} {
+	}{{name: "missing session returns failed-to-resume without silent session/new", resumeErr: `{"code":-32000,"message":"session not found"}`, wantFallback: false}, {name: "unsupported -32601 returns failed-to-resume without silent session/new", resumeErr: `{"code":-32601,"message":"Method not found"}`, wantFallback: false}} {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

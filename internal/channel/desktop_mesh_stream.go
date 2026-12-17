@@ -41,6 +41,7 @@ type meshStreamWriter struct {
 	dl           meshStreamDeadliner
 	writeTimeout time.Duration
 	writeMu      sync.Mutex
+	writeBuf     []byte
 	ctrlPending  atomic.Int32
 	ctrlDone     chan struct{}
 	ctrlMu       sync.Mutex
@@ -55,19 +56,30 @@ func newMeshStreamWriter(w io.Writer, writeTimeout time.Duration) *meshStreamWri
 }
 
 func writeMeshVideoFrameRaw(w io.Writer, dl meshStreamDeadliner, timeout time.Duration, kind byte, payload []byte) error {
+	return writeMeshVideoFrameRawBuf(w, dl, timeout, kind, payload, nil)
+}
+
+func writeMeshVideoFrameRawBuf(w io.Writer, dl meshStreamDeadliner, timeout time.Duration, kind byte, payload []byte, scratch *[]byte) error {
 	if dl != nil && timeout > 0 {
 		_ = dl.SetWriteDeadline(time.Now().Add(timeout))
 	}
 	// Coalesce header + payload into a single Write for packets <= 64 KiB so
 	// QUIC emits one STREAM frame instead of splitting the 5-byte header.
 	if len(payload) <= 64<<10 {
-		var stackBuf [4096]byte
 		total := meshVideoStreamHeaderLen + len(payload)
 		var buf []byte
-		if total <= len(stackBuf) {
-			buf = stackBuf[:total]
+		if scratch != nil {
+			if cap(*scratch) < total {
+				*scratch = make([]byte, total)
+			}
+			buf = (*scratch)[:total]
 		} else {
-			buf = make([]byte, total)
+			var stackBuf [4096]byte
+			if total <= len(stackBuf) {
+				buf = stackBuf[:total]
+			} else {
+				buf = make([]byte, total)
+			}
 		}
 		buf[0] = kind
 		binary.BigEndian.PutUint32(buf[1:5], uint32(len(payload)))
@@ -141,7 +153,7 @@ func (mw *meshStreamWriter) writeRawJSON(b []byte) error {
 	}()
 	mw.writeMu.Lock()
 	defer mw.writeMu.Unlock()
-	return writeMeshVideoFrameRaw(mw.w, mw.dl, mw.writeTimeout, meshVideoStreamMsgJSON, b)
+	return writeMeshVideoFrameRawBuf(mw.w, mw.dl, mw.writeTimeout, meshVideoStreamMsgJSON, b, &mw.writeBuf)
 }
 
 func (mw *meshStreamWriter) writeBinary(ctx context.Context, payload []byte) (time.Duration, error) {
@@ -161,7 +173,7 @@ func (mw *meshStreamWriter) writeBinary(ctx context.Context, payload []byte) (ti
 	t0 := time.Now()
 	mw.writeMu.Lock()
 	defer mw.writeMu.Unlock()
-	err := writeMeshVideoFrameRaw(mw.w, mw.dl, mw.writeTimeout, meshVideoStreamMsgBinary, payload)
+	err := writeMeshVideoFrameRawBuf(mw.w, mw.dl, mw.writeTimeout, meshVideoStreamMsgBinary, payload, &mw.writeBuf)
 	return time.Since(t0), err
 }
 
@@ -727,7 +739,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 	var qMu sync.Mutex
 	var ctrlQueue []peerVideoFrame
 	var cfgFrame, keyFrame, stillFrame *peerVideoFrame
-	var deltaQueue []peerVideoFrame
+	deltaQueue := make([]peerVideoFrame, 0, meshVideoStreamMaxDeltas)
 	var needKey, peerDone bool
 	var peerErr error
 	var lastKeyReqAt time.Time
@@ -739,6 +751,31 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 		select {
 		case qNotify <- struct{}{}:
 		default:
+		}
+	}
+	feedbackCh := make(chan []byte, 4)
+	var feedbackWG sync.WaitGroup
+	feedbackWG.Add(1)
+	go func() {
+		defer feedbackWG.Done()
+		for {
+			select {
+			case <-sctx.Done():
+				return
+			case msg := <-feedbackCh:
+				_ = mw.writeRawJSON(msg)
+			}
+		}
+	}()
+	enqueueFeedbackRaw := func(raw []byte) {
+		select {
+		case feedbackCh <- raw:
+		default:
+		}
+	}
+	enqueueFeedbackJSON := func(v any) {
+		if b, err := json.Marshal(v); err == nil {
+			enqueueFeedbackRaw(b)
 		}
 	}
 	allowSyntheticQoS := func(now time.Time) bool {
@@ -760,12 +797,10 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 		lastKeyReqAt = now
 		qMu.Unlock()
 		sendBackpressure := dropped > 0 && now.Sub(streamStartAt) >= 1500*time.Millisecond && allowSyntheticQoS(now)
-		go func() {
-			_ = mw.writeRawJSON([]byte(`{"type":"keyframe"}`))
-			if sendBackpressure {
-				_ = mw.writeJSON(V2VideoClientMsg{Type: "qos_feedback", DecodedFPS: 30, DroppedFrames: 3, QueueDepth: 4})
-			}
-		}()
+		enqueueFeedbackRaw([]byte(`{"type":"keyframe"}`))
+		if sendBackpressure {
+			enqueueFeedbackJSON(V2VideoClientMsg{Type: "qos_feedback", DecodedFPS: 30, DroppedFrames: 3, QueueDepth: 4})
+		}
 	}
 	enqueuePeerMsg := func(kind byte, data []byte) {
 		if kind == meshVideoStreamMsgJSON {
@@ -792,6 +827,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 		switch hdr.MsgType {
 		case V2MsgCodecConfig:
 			cp := f
+			clear(deltaQueue)
 			cfgFrame, deltaQueue = &cp, deltaQueue[:0]
 		case V2MsgStillJPEG:
 			cp := f
@@ -799,12 +835,14 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 		case V2MsgVideoFrame:
 			if hdr.Flags&V2FlagKey != 0 {
 				cp := f
+				clear(deltaQueue)
 				keyFrame, deltaQueue, needKey = &cp, deltaQueue[:0], false
 			} else if !needKey {
 				if len(deltaQueue) < meshVideoStreamMaxDeltas {
 					deltaQueue = append(deltaQueue, f)
 				} else {
 					droppedCount = len(deltaQueue) + 1
+					clear(deltaQueue)
 					deltaQueue, needKey = deltaQueue[:0], true
 				}
 			}
@@ -823,7 +861,9 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 		defer qMu.Unlock()
 		if len(ctrlQueue) > 0 {
 			f := ctrlQueue[0]
-			ctrlQueue = ctrlQueue[1:]
+			copy(ctrlQueue, ctrlQueue[1:])
+			ctrlQueue[len(ctrlQueue)-1] = peerVideoFrame{}
+			ctrlQueue = ctrlQueue[:len(ctrlQueue)-1]
 			return f, true, false, nil
 		}
 		if cfgFrame != nil {
@@ -843,7 +883,9 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 		}
 		if len(deltaQueue) > 0 {
 			f := deltaQueue[0]
-			deltaQueue = deltaQueue[1:]
+			copy(deltaQueue, deltaQueue[1:])
+			deltaQueue[len(deltaQueue)-1] = peerVideoFrame{}
+			deltaQueue = deltaQueue[:len(deltaQueue)-1]
 			return f, true, false, nil
 		}
 		return peerVideoFrame{}, false, peerDone, peerErr
@@ -925,17 +967,13 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 						slowWrites = 0
 						if allowSyntheticQoS(now) {
 							rttMs := float64(wDur.Milliseconds())
-							go func() {
-								_ = mw.writeJSON(V2VideoClientMsg{Type: "qos_feedback", RTTMs: rttMs, DecodedFPS: 15, DroppedFrames: 8, QueueDepth: 6})
-							}()
+							enqueueFeedbackJSON(V2VideoClientMsg{Type: "qos_feedback", RTTMs: rttMs, DecodedFPS: 15, DroppedFrames: 8, QueueDepth: 6})
 						}
 					} else if wDur >= 150*time.Millisecond {
 						slowWrites++
 						if slowWrites >= 3 && allowSyntheticQoS(now) {
 							slowWrites = 0
-							go func() {
-								_ = mw.writeJSON(V2VideoClientMsg{Type: "qos_feedback", DecodedFPS: 30, DroppedFrames: 3, QueueDepth: 4})
-							}()
+							enqueueFeedbackJSON(V2VideoClientMsg{Type: "qos_feedback", DecodedFPS: 30, DroppedFrames: 3, QueueDepth: 4})
 						}
 					} else if wDur <= 60*time.Millisecond {
 						slowWrites = 0
@@ -974,5 +1012,6 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 	_ = conn.CloseNow()
 	<-resCh
 	readerWG.Wait()
+	feedbackWG.Wait()
 	return true
 }

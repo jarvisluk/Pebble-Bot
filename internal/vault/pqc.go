@@ -54,8 +54,11 @@ type HybridEnvelope struct {
 	CiphertextB64      string `json:"ciphertextB64"`
 }
 type HybridKEMPrivate struct {
-	x25519 *ecdh.PrivateKey
-	mlkem  *mlkem.DecapsulationKey1024
+	x25519   *ecdh.PrivateKey
+	mlkem    *mlkem.DecapsulationKey1024
+	pubOnce  sync.Once
+	pubCache HybridKEMPublic
+	fpCache  string
 }
 
 func GenerateHybridKEM() (*HybridKEMPrivate, error) {
@@ -69,11 +72,29 @@ func GenerateHybridKEM() (*HybridKEMPrivate, error) {
 	}
 	return &HybridKEMPrivate{x25519: xPriv, mlkem: pqPriv}, nil
 }
+func (k *HybridKEMPrivate) initPublicCache() {
+	k.pubOnce.Do(func() {
+		k.pubCache = HybridKEMPublic{
+			Suite:        PQCSuiteV1,
+			X25519B64:    base64.StdEncoding.EncodeToString(k.x25519.PublicKey().Bytes()),
+			MLKEM1024B64: base64.StdEncoding.EncodeToString(k.mlkem.EncapsulationKey().Bytes()),
+		}
+		k.fpCache = k.pubCache.Fingerprint()
+	})
+}
 func (k *HybridKEMPrivate) Public() HybridKEMPublic {
 	if k == nil || k.x25519 == nil || k.mlkem == nil {
 		return HybridKEMPublic{}
 	}
-	return HybridKEMPublic{Suite: PQCSuiteV1, X25519B64: base64.StdEncoding.EncodeToString(k.x25519.PublicKey().Bytes()), MLKEM1024B64: base64.StdEncoding.EncodeToString(k.mlkem.EncapsulationKey().Bytes())}
+	k.initPublicCache()
+	return k.pubCache
+}
+func (k *HybridKEMPrivate) Fingerprint() string {
+	if k == nil || k.x25519 == nil || k.mlkem == nil {
+		return ""
+	}
+	k.initPublicCache()
+	return k.fpCache
 }
 func EncapsulateHybrid(pub HybridKEMPublic, contextInfo string, plaintext []byte) (*HybridEnvelope, error) {
 	xPubBytes, err := base64.StdEncoding.DecodeString(strings.TrimSpace(pub.X25519B64))
@@ -136,7 +157,7 @@ func DecapsulateHybrid(priv *HybridKEMPrivate, env *HybridEnvelope, contextInfo 
 	if env == nil || env.Suite != PQCSuiteV1 {
 		return nil, fmt.Errorf("%w: unsupported KEM suite", ErrClusterKeyNeeded)
 	}
-	localFP := priv.Public().Fingerprint()
+	localFP := priv.Fingerprint()
 	if env.RecipientFP != "" && env.RecipientFP != localFP {
 		return nil, ErrClusterKeyNeeded
 	}
@@ -338,6 +359,11 @@ func (kr *Keyring) ActiveKeyID() string {
 	defer kr.mu.RUnlock()
 	return kr.activeKeyID
 }
+func (kr *Keyring) KeyCount() int {
+	kr.mu.RLock()
+	defer kr.mu.RUnlock()
+	return len(kr.keys)
+}
 func (kr *Keyring) KeyIDs() []string {
 	kr.mu.RLock()
 	defer kr.mu.RUnlock()
@@ -358,6 +384,11 @@ func (kr *Keyring) KEMPublic() HybridKEMPublic {
 	kr.mu.RLock()
 	defer kr.mu.RUnlock()
 	return kr.kemPriv.Public()
+}
+func (kr *Keyring) KEMFingerprint() string {
+	kr.mu.RLock()
+	defer kr.mu.RUnlock()
+	return kr.kemPriv.Fingerprint()
 }
 func (kr *Keyring) KEMPrivate() *HybridKEMPrivate {
 	kr.mu.RLock()

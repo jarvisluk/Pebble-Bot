@@ -1,4 +1,4 @@
-import { mountPebbleAvatar } from './pebble-avatar.js'; import { HARNESS_CATALOG, ICONS, SAMPLE_ATTACHMENTS, SLASH_COMMANDS, createInitialState, escapeHtml, getHarnessLogo } from './demo/data.js'; import { renderStandaloneDesktop } from './demo/desktop.js'; import { renderCreateModal, renderDetailPanel, renderSettingsMain, renderStageOverlay } from './demo/panels.js'; import { createDemoMotion } from './demo/motion.js';
+import { mountPebbleAvatar } from './pebble-avatar.js'; import { HARNESS_CATALOG, ICONS, SAMPLE_ATTACHMENTS, SLASH_COMMANDS, createInitialState, escapeHtml, getHarnessLogo } from './demo/data.js'; import { getDesktopConnectMeta, renderStandaloneDesktop } from './demo/desktop.js'; import { renderCreateModal, renderDetailPanel, renderSettingsMain, renderStageOverlay } from './demo/panels.js'; import { createDemoMotion } from './demo/motion.js';
 export function initPebbleDemo(container, hooks) {
   if (!container) return { render() {} };
   const state = createInitialState();
@@ -9,7 +9,68 @@ export function initPebbleDemo(container, hooks) {
   const getActiveBot = () => state.bots.find((b) => b.id === state.activeBotId) || state.bots[0];
   function showToast(msg) { state.toast = msg; if (state.toastTimer) clearTimeout(state.toastTimer); render(); state.toastTimer = setTimeout(() => { state.toast = ''; render(); }, 2200); }
   function nowTime() { const d = new Date(); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; }
-  function openStageTab(tabId) { const wasOpen = state.stageOpen; state.stageOpen = true; state.detailOpen = false; state.standaloneDesktop = null; state.mobileSideOpen = false; state.deskMenuOpen = false; if (!state.stageTabs.some((t) => t.id === tabId)) { const map = { ripple: { id: 'ripple', kind: 'ripple', title: { en: 'Ripple · quic-perf', zh: 'Ripple · quic-perf' }, closable: true }, desktop: { id: 'desktop', kind: 'desktop', title: { en: 'Desktop · Mac mini', zh: '桌面 · Mac mini' }, target: state.desktopTarget, closable: true }, files: { id: 'files', kind: 'files', title: { en: 'Files', zh: '工作区文件' }, closable: true }, new: { id: 'new', kind: 'new', title: { en: 'New Tab', zh: '新建标签页' }, closable: true } }; if (map[tabId]) state.stageTabs.push(map[tabId]); } state.activeStageTabId = tabId; motion.mark(wasOpen ? 'stage-tab' : 'stage-open'); render(); }
+  function clearDesktopConnect() {
+    if (Array.isArray(state.desktopConnectTimers)) {
+      state.desktopConnectTimers.forEach((t) => clearTimeout(t));
+      state.desktopConnectTimers = [];
+    }
+    state.desktopConnectPhase = null;
+    state.desktopFrameRevealing = false;
+  }
+  function updateDesktopConnectDom(phase) {
+    const wrap = container.querySelector('.pb-rd-conn-wrap');
+    if (!wrap) return;
+    const meta = getDesktopConnectMeta(phase, zh());
+    wrap.classList.remove('phase-0', 'phase-1', 'phase-2');
+    wrap.classList.add(`phase-${phase}`);
+    wrap.setAttribute('aria-valuenow', String(meta.pctNum));
+    wrap.setAttribute('aria-label', meta.label);
+    const labelEl = wrap.querySelector('.pb-rd-conn-label');
+    if (labelEl) labelEl.textContent = meta.label;
+    const pctEl = wrap.querySelector('.pb-rd-conn-pct');
+    if (pctEl) pctEl.textContent = meta.pct;
+    wrap.querySelectorAll('.pb-rd-conn-node').forEach((node, idx) => {
+      node.classList.toggle('done', idx < phase);
+      node.classList.toggle('active', idx === phase);
+    });
+  }
+  function startDesktopConnect() {
+    clearDesktopConnect();
+    const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduced) return;
+    state.desktopConnectPhase = 0;
+    state.desktopFrameRevealing = false;
+    state.desktopConnectTimers = [
+      setTimeout(() => {
+        if (state.desktopConnectPhase !== 0) return;
+        state.desktopConnectPhase = 1;
+        updateDesktopConnectDom(1);
+      }, 420),
+      setTimeout(() => {
+        if (state.desktopConnectPhase !== 1) return;
+        state.desktopConnectPhase = 2;
+        updateDesktopConnectDom(2);
+      }, 880),
+      setTimeout(() => {
+        if (state.desktopConnectPhase !== 2) return;
+        state.desktopConnectPhase = null;
+        state.desktopFrameRevealing = true;
+        const overlay = container.querySelector('.pb-rd-conn-overlay');
+        if (overlay) overlay.remove();
+        const frame = container.querySelector('.pb-rd-canvas:not(.compact) .pb-rd-frame');
+        if (frame) {
+          frame.classList.remove('is-connecting');
+          frame.classList.add('is-revealing');
+        }
+      }, 1160),
+      setTimeout(() => {
+        state.desktopFrameRevealing = false;
+        const frame = container.querySelector('.pb-rd-canvas:not(.compact) .pb-rd-frame');
+        if (frame) frame.classList.remove('is-revealing');
+      }, 1540),
+    ];
+  }
+  function openStageTab(tabId) { const wasOpen = state.stageOpen; state.stageOpen = true; state.detailOpen = false; state.standaloneDesktop = null; state.mobileSideOpen = false; state.deskMenuOpen = false; if (!state.stageTabs.some((t) => t.id === tabId)) { const map = { ripple: { id: 'ripple', kind: 'ripple', title: { en: 'Ripple · quic-perf', zh: 'Ripple · quic-perf' }, closable: true }, desktop: { id: 'desktop', kind: 'desktop', title: { en: 'Desktop · Mac mini', zh: '桌面 · Mac mini' }, target: state.desktopTarget, closable: true }, files: { id: 'files', kind: 'files', title: { en: 'Files', zh: '工作区文件' }, closable: true }, new: { id: 'new', kind: 'new', title: { en: 'New Tab', zh: '新建标签页' }, closable: true } }; if (map[tabId]) state.stageTabs.push(map[tabId]); } state.activeStageTabId = tabId; if (tabId === 'desktop') { startDesktopConnect(); } else { clearDesktopConnect(); } motion.mark(wasOpen ? 'stage-tab' : 'stage-open'); render(); }
   function sendDraftMessage(forcedText) {
     const bot = getActiveBot();
     const text = (forcedText !== undefined ? forcedText : state.draft).trim();
@@ -558,10 +619,10 @@ export function initPebbleDemo(container, hooks) {
     const harnessPick = target.getAttribute('data-pick-create-harness');
     if (harnessPick) { state.createHarness = harnessPick; render(); return; }
     const stTarget = target.getAttribute('data-standalone-target');
-    if (stTarget) { state.deskMenuOpen = false; state.mobileSideOpen = false; state.stageOpen = false; state.standaloneDesktop = { mode: 'single', target: stTarget }; motion.mark('standalone-open'); render(); return; }
-    if (target.hasAttribute('data-standalone-grid')) { state.deskMenuOpen = false; state.mobileSideOpen = false; state.stageOpen = false; state.standaloneDesktop = { mode: 'grid' }; motion.mark('standalone-open'); render(); return; }
+    if (stTarget) { state.deskMenuOpen = false; state.mobileSideOpen = false; state.stageOpen = false; state.standaloneDesktop = { mode: 'single', target: stTarget }; startDesktopConnect(); motion.mark('standalone-open'); render(); return; }
+    if (target.hasAttribute('data-standalone-grid')) { clearDesktopConnect(); state.deskMenuOpen = false; state.mobileSideOpen = false; state.stageOpen = false; state.standaloneDesktop = { mode: 'grid' }; motion.mark('standalone-open'); render(); return; }
     const selTab = target.getAttribute('data-select-tab');
-    if (selTab) { state.activeStageTabId = selTab; motion.mark('stage-tab'); render(); return; }
+    if (selTab) { const changed = state.activeStageTabId !== selTab; state.activeStageTabId = selTab; if (selTab === 'desktop' && changed) { startDesktopConnect(); } else if (selTab !== 'desktop') { clearDesktopConnect(); } motion.mark('stage-tab'); render(); return; }
     const closeTabId = target.getAttribute('data-close-tab');
     if (closeTabId) { e.stopPropagation(); state.stageTabs = state.stageTabs.filter((t) => t.id !== closeTabId); if (state.stageTabs.length === 0) { state.stageTabs.push({ id: 'new', kind: 'new', title: { en: 'New Tab', zh: '新建标签页' }, closable: true }); } if (state.activeStageTabId === closeTabId) { state.activeStageTabId = state.stageTabs[0].id; } motion.mark('stage-tab'); render(); return; }
     const openTabId = target.getAttribute('data-open-tab');
@@ -585,11 +646,11 @@ export function initPebbleDemo(container, hooks) {
       case 'open-stage':
       case 'open-stage-ripple': openStageTab('ripple'); break;
       case 'open-stage-desktop': openStageTab('desktop'); break;
-      case 'close-stage': state.stageOpen = false; state.stageBotMenuOpen = false; motion.mark('view-switch'); render(); break;
+      case 'close-stage': clearDesktopConnect(); state.stageOpen = false; state.stageBotMenuOpen = false; motion.mark('view-switch'); render(); break;
       case 'toggle-stage-bot-menu': state.stageBotMenuOpen = !state.stageBotMenuOpen; if (state.stageBotMenuOpen) motion.mark('popover-open'); render(); break;
-      case 'toggle-stage-chat': state.stageChatOpen = !state.stageChatOpen; state.stageBotMenuOpen = false; render(); break;
-      case 'close-standalone': state.standaloneDesktop = null; motion.mark('view-switch'); render(); break;
-      case 'toggle-standalone-mode': state.standaloneDesktop = state.standaloneDesktop?.mode === 'grid' ? { mode: 'single', target: 'mac-mini' } : { mode: 'grid' }; motion.mark('stage-tab'); render(); break;
+      case 'toggle-stage-chat': state.stageChatOpen = !state.stageChatOpen; state.stageBotMenuOpen = false; motion.mark(state.stageChatOpen ? 'stage-chat-open' : 'stage-chat-close'); render(); break;
+      case 'close-standalone': clearDesktopConnect(); state.standaloneDesktop = null; motion.mark('view-switch'); render(); break;
+      case 'toggle-standalone-mode': if (state.standaloneDesktop?.mode === 'grid') { state.standaloneDesktop = { mode: 'single', target: 'mac-mini' }; startDesktopConnect(); } else { clearDesktopConnect(); state.standaloneDesktop = { mode: 'grid' }; } motion.mark('stage-tab'); render(); break;
       case 'toggle-takeover-expand': state.takeoverExpanded = !state.takeoverExpanded; if (state.takeoverExpanded) motion.mark('worklog-toggle'); render(); break;
       case 'resolve-takeover': state.takeoverActive = false; state.desktopYieldMode = true; motion.mark('takeover-resolve'); showToast(zh() ? '已恢复 AI 自动执行' : 'Resumed AI execution'); break;
       case 'toggle-land-ripple': state.rippleLanded = !state.rippleLanded; motion.mark('ripple-land'); showToast(state.rippleLanded ? (zh() ? '已将 2 个 Worktree 合入 main' : 'Landed 2 worktrees onto main') : (zh() ? '已回滚 Ripple 变更' : 'Rolled back ripple changes')); break;
@@ -602,7 +663,7 @@ export function initPebbleDemo(container, hooks) {
       case 'stop-stream': if (state.streamTimer) clearTimeout(state.streamTimer); state.botStreaming = false; showToast(zh() ? '已停止当前回合' : 'Stopped current turn'); break;
       case 'send-queued': { const b = getActiveBot(); if (b.queued) { const txt = pick(b.queued); b.queued = null; sendDraftMessage(txt); } break; }
       case 'cancel-queued': e.stopPropagation(); getActiveBot().queued = null; render(); break;
-      case 'switch-desk-target': { const targets = ['mac-mini', 'mac-studio', 'predator']; const idx = targets.indexOf(state.desktopTarget); state.desktopTarget = targets[(idx + 1) % targets.length]; motion.mark('desk-target'); render(); break; }
+      case 'switch-desk-target': { const targets = ['mac-mini', 'mac-studio', 'predator']; const idx = targets.indexOf(state.desktopTarget); state.desktopTarget = targets[(idx + 1) % targets.length]; startDesktopConnect(); motion.mark('desk-target'); render(); break; }
       case 'toggle-desk-pause': state.desktopPaused = !state.desktopPaused; render(); break;
       case 'toggle-desk-yield': if (state.takeoverActive) { state.takeoverActive = false; state.desktopYieldMode = true; motion.mark('takeover-resolve'); } else { state.desktopYieldMode = !state.desktopYieldMode; } render(); break;
       case 'run-dream': if (state.dreamRunning) break; state.dreamRunning = true; render(); setTimeout(() => { state.dreamRunning = false; state.memoryCount += 1; showToast(zh() ? 'Dream 整合完成 · 新增 1 条长期记忆' : 'Dream complete · +1 durable memory'); }, 650); break;

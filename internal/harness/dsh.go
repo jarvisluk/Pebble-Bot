@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"os/exec"
 	"sort"
 	"strings"
@@ -24,6 +23,7 @@ type DshHarness struct {
 	reloadCh chan struct{}
 	reloadGen    uint64
 	conn         *dshConn
+	conns        map[string]*dshConn
 	models            []string
 	optionDescriptors []ModelOptionDescriptor
 	thoughtConfigID   string
@@ -67,6 +67,7 @@ func (q *dshUpdateQueue) drain() []acpSessionUpdate {
 
 type dshConn struct {
 	proc        *lineProc
+	envKey      string
 	agentCaps   acpAgentCapabilities
 	mu          sync.Mutex
 	seq         int
@@ -88,8 +89,9 @@ type dshSession struct {
 	workspace,
 	model string
 	availableModes map[string]bool
-	appliedMode    string
+	appliedMode       string
 	appliedOptions    map[string]string
+	mcpDigest         string
 	bypassSession     bool
 	needsInstructions bool
 	turnLock          chan struct{}
@@ -203,6 +205,35 @@ func (h *DshHarness) ensureChannelsLocked() (closeCh, reloadCh <-chan struct{}, 
 	}
 	return h.closeCh, h.reloadCh, h.reloadGen
 }
+func (h *DshHarness) collectAllConnsLocked() []*dshConn {
+	seen := make(map[*dshConn]struct{})
+	var out []*dshConn
+	if h.conn != nil {
+		seen[h.conn] = struct{}{}
+		out = append(out, h.conn)
+	}
+	for _, c := range h.conns {
+		if c != nil {
+			if _, ok := seen[c]; !ok {
+				seen[c] = struct{}{}
+				out = append(out, c)
+			}
+		}
+	}
+	return out
+}
+func (h *DshHarness) detachConnLocked(c *dshConn) bool {
+	removed := false
+	if h.conn == c {
+		h.conn = nil
+		removed = true
+	}
+	if h.conns != nil && h.conns[c.envKey] == c {
+		delete(h.conns, c.envKey)
+		removed = true
+	}
+	return removed
+}
 func (h *DshHarness) Close() {
 	h.mu.Lock()
 	if !h.closed {
@@ -210,11 +241,12 @@ func (h *DshHarness) Close() {
 			close(h.closeCh)
 		}
 	}
-	c := h.conn
+	conns := h.collectAllConnsLocked()
 	h.conn = nil
+	h.conns = nil
 	h.sessionToBot = nil
 	h.mu.Unlock()
-	if c != nil {
+	for _, c := range conns {
 		c.proc.kill()
 		c.proc.waitDone(lineProcKillWait)
 	}
@@ -226,38 +258,53 @@ func (h *DshHarness) Reload() {
 		close(h.reloadCh)
 		h.reloadCh = make(chan struct{})
 	}
-	c := h.conn
+	conns := h.collectAllConnsLocked()
 	h.conn = nil
+	h.conns = nil
 	h.models = nil
 	h.sessionToBot = nil
 	h.mu.Unlock()
-	if c != nil {
+	for _, c := range conns {
 		c.proc.kill()
 	}
 }
 func (h *DshHarness) hasOpenSession(sid string) bool {
 	h.mu.Lock()
-	c := h.conn
+	conns := h.collectAllConnsLocked()
 	h.mu.Unlock()
-	if c == nil {
-		return false
+	for _, c := range conns {
+		c.mu.Lock()
+		_, ok := c.open[sid]
+		c.mu.Unlock()
+		if ok {
+			return true
+		}
 	}
-	c.mu.Lock()
-	_, ok := c.open[sid]
-	c.mu.Unlock()
-	return ok
+	return false
 }
 func (h *DshHarness) ensure(ctx context.Context) (*dshConn, error) {
-	c, _, _, err := h.ensureObserved(ctx)
+	c, _, _, err := h.ensureObserved(ctx, RunOptions{})
 	return c, err
 }
-func (h *DshHarness) ensureObserved(ctx context.Context) (*dshConn, poolAcquireInfo, int64, error) {
+func (h *DshHarness) ensureObserved(ctx context.Context, opts RunOptions) (*dshConn, poolAcquireInfo, int64, error) {
+	envKey := computePoolEnvFingerprint(opts, poolDigestBase).Digest
+	lookupConnLocked := func() *dshConn {
+		if h.conns != nil {
+			if c := h.conns[envKey]; c != nil && c.proc.alive() {
+				return c
+			}
+		}
+		if h.conn != nil && h.conn.envKey == envKey && h.conn.proc.alive() {
+			return h.conn
+		}
+		return nil
+	}
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
 		return nil, poolAcquireInfo{}, 0, fmt.Errorf("dsh harness closed")
 	}
-	if c := h.conn; c != nil && c.proc.alive() {
+	if c := lookupConnLocked(); c != nil {
 		h.mu.Unlock()
 		return c, poolAcquireInfo{Reused: true}, 0, nil
 	}
@@ -269,7 +316,7 @@ func (h *DshHarness) ensureObserved(ctx context.Context) (*dshConn, poolAcquireI
 		h.mu.Unlock()
 		return nil, poolAcquireInfo{}, 0, fmt.Errorf("dsh harness closed")
 	}
-	if c := h.conn; c != nil && c.proc.alive() {
+	if c := lookupConnLocked(); c != nil {
 		h.mu.Unlock()
 		return c, poolAcquireInfo{Reused: true}, 0, nil
 	}
@@ -280,12 +327,13 @@ func (h *DshHarness) ensureObserved(ctx context.Context) (*dshConn, poolAcquireI
 	}
 	spawnStart := time.Now()
 	cmd := exec.Command(h.effectiveBinary(), "--profile", "acp")
-	cmd.Env = augmentedEnv(nil)
+	cmd.Env = procEnv(cmd, opts)
 	p, err := startLineProc(cmd)
 	if err != nil {
 		return nil, poolAcquireInfo{}, 0, err
 	}
 	c := newDshConn(p)
+	c.envKey = envKey
 	go h.readLoop(c)
 	initCtx, cancelInit := context.WithCancel(ctx)
 	go func() {
@@ -332,7 +380,13 @@ func (h *DshHarness) ensureObserved(ctx context.Context) (*dshConn, poolAcquireI
 		p.kill()
 		return nil, poolAcquireInfo{}, 0, fmt.Errorf("dsh acp exited during initialize: %s", p.exitDetail())
 	}
-	h.conn = c
+	if h.conns == nil {
+		h.conns = make(map[string]*dshConn)
+	}
+	h.conns[envKey] = c
+	if h.conn == nil || h.conn.envKey == envKey {
+		h.conn = c
+	}
 	h.mu.Unlock()
 	return c, poolAcquireInfo{Reused: false, AcquireSpawnMs: time.Since(spawnStart).Milliseconds()}, handshakeMs, nil
 }
@@ -413,8 +467,7 @@ func (h *DshHarness) readLoop(c *dshConn) {
 	c.pendingCmds = nil
 	c.mu.Unlock()
 	h.mu.Lock()
-	if h.conn == c {
-		h.conn = nil
+	if h.detachConnLocked(c) {
 		for _, sid := range closedSIDs {
 			delete(h.sessionToBot, sid)
 		}
@@ -574,8 +627,13 @@ func (h *DshHarness) openSession(ctx context.Context, c *dshConn, opts RunOption
 	if opts.Ephemeral {
 		sid = ""
 	}
+	mcpDigest := computePoolEnvFingerprint(opts, poolDigestIncludeMCP).Digest
 	c.mu.Lock()
 	s := c.open[sid]
+	if sid != "" && s != nil && s.mcpDigest != mcpDigest {
+		delete(c.open, sid)
+		s = nil
+	}
 	c.mu.Unlock()
 	if sid != "" && s != nil {
 		return sid, s, nil
@@ -594,7 +652,7 @@ func (h *DshHarness) openSession(ctx context.Context, c *dshConn, opts RunOption
 		if !skipResume {
 			if raw, err = c.request(ctx, "session/resume", params); err == nil {
 				loaded = true
-			} else {
+			} else if !(isACPMethodUnsupported(err) && c.agentCaps.LoadSession) {
 				if fallback, retErr := classifyACPResumeErrorFor("dsh", sid, err); !fallback {
 					return "", nil, retErr
 				}
@@ -607,17 +665,14 @@ func (h *DshHarness) openSession(ctx context.Context, c *dshConn, opts RunOption
 				if fallback, retErr := classifyACPResumeErrorFor("dsh", sid, err); !fallback {
 					return "", nil, retErr
 				}
-				log.Printf("[dsh] session/load unsupported for %s (bot %s), starting a new session: %v", sid, opts.Bot.ID, err)
 			}
-		} else if !loaded && err != nil {
-			log.Printf("[dsh] session/resume unsupported for %s (bot %s), starting a new session: %v", sid, opts.Bot.ID, err)
+		} else if !loaded {
+			return "", nil, WrapSessionResumeUnavailable("dsh", sid, "method_unsupported", err)
 		}
-		if loaded {
-			resumed = true
-		} else {
-			delete(params, "sessionId")
-			sid = ""
+		if !loaded {
+			return "", nil, WrapSessionResumeUnavailable("dsh", sid, "method_unsupported", err)
 		}
+		resumed = true
 	}
 	if sid == "" {
 		if raw, err = c.request(ctx, "session/new", params); err != nil {
@@ -638,6 +693,7 @@ func (h *DshHarness) openSession(ctx context.Context, c *dshConn, opts RunOption
 		sid = res.SessionID
 	}
 	s = newDshSession(opts.Bot.Workspace)
+	s.mcpDigest = mcpDigest
 	s.needsInstructions = !resumed
 	if res.Modes != nil {
 		s.appliedMode = strings.TrimSpace(res.Modes.CurrentModeID)
@@ -745,7 +801,7 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 	ctx, opts, cancel := prepareTurnTimeout(ctx, opts)
 	defer cancel()
 	bot := opts.Bot
-	c, acqInfo, handshakeMs, err := h.ensureObserved(ctx)
+	c, acqInfo, handshakeMs, err := h.ensureObserved(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -830,7 +886,13 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 		for _, d := range descs {
 			advertised[d.ID] = true
 		}
-		for k, v := range bot.ModelOptions {
+		optKeys := make([]string, 0, len(bot.ModelOptions))
+		for k := range bot.ModelOptions {
+			optKeys = append(optKeys, k)
+		}
+		sort.Strings(optKeys)
+		for _, k := range optKeys {
+			v := bot.ModelOptions[k]
 			key, val := strings.TrimSpace(k), strings.TrimSpace(v)
 			if key == "" || val == "" {
 				continue
@@ -1030,8 +1092,8 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 			h.mu.Lock()
 			delete(h.sessionToBot, sid)
 			killProc := !otherActive || connClosed || !c.proc.alive()
-			if killProc && h.conn == c {
-				h.conn = nil
+			if killProc {
+				h.detachConnLocked(c)
 			}
 			h.mu.Unlock()
 			if killProc {
@@ -1163,10 +1225,16 @@ func (h *DshHarness) CleanupSession(ctx context.Context, sessionID string) error
 		return nil
 	}
 	h.mu.Lock()
-	c := h.conn
+	conns := h.collectAllConnsLocked()
 	delete(h.sessionToBot, sessionID)
 	h.mu.Unlock()
-	if c != nil {
+	for _, c := range conns {
+		c.mu.Lock()
+		_, hasOpen := c.open[sessionID]
+		c.mu.Unlock()
+		if !hasOpen {
+			continue
+		}
 		if c.agentCaps.SessionClose && c.proc.alive() {
 			if ctx == nil {
 				ctx = context.Background()

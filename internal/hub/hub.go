@@ -417,6 +417,7 @@ type Hub struct {
 	meshTaskTraceCacheMu                                         sync.Mutex
 	meshTaskTraceCache                                           map[meshTaskTraceCacheKey]*meshTaskTraceCacheEntry
 	meshDiagLogSrv                                               *meshDiagLogServer
+	meshProjectRPCSrv                                            *meshProjectRPCServer
 	meshDiagLogCacheMu                                           sync.Mutex
 	meshDiagLogCache                                             map[meshDiagLogCacheKey]*meshDiagLogCacheEntry
 	meshDiagLogCacheGen                                          uint64

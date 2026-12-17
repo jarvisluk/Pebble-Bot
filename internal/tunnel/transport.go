@@ -216,6 +216,13 @@ func ClassifyMeshRemoteAddr(addr net.Addr) TransportClass {
 	}
 	return zzPick(ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || mesh.IsCGNATIP(ip) || mesh.IsLocalSubnetIP(ip), ClassLAN, ClassWANP2P)
 }
+var proxyCopyBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 256*1024)
+		return &b
+	},
+}
+
 func ProxyConns(a, b net.Conn) {
 	if a == nil || b == nil {
 		zzIf(a != nil, func() { _ = a.Close() })
@@ -226,7 +233,9 @@ func ProxyConns(a, b net.Conn) {
 	wg.Add(2)
 	pipe := func(dst, src net.Conn) {
 		defer wg.Done()
-		_, _ = io.Copy(dst, src)
+		bp := proxyCopyBufPool.Get().(*[]byte)
+		_, _ = io.CopyBuffer(dst, src, *bp)
+		proxyCopyBufPool.Put(bp)
 		if cw, ok := dst.(interface{ CloseWrite() error }); ok {
 			_ = cw.CloseWrite()
 		}

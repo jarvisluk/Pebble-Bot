@@ -31,6 +31,13 @@ type StreamControl interface {
 	SetBitrate(kbps int)
 	ForceKeyframe()
 }
+
+// InputActivityWaker is an optional StreamControl extension implemented by
+// damage-driven capture backends (e.g. macOS ScreenCaptureKit) so HID input
+// immediately wakes capture/encoding to full 60fps in <16ms after idle pauses.
+type InputActivityWaker interface {
+	WakeCapture()
+}
 type ffmpegStreamControl struct {
 	bitrateKbps, keyframeRequests atomic.Int32
 	onForceKeyframe               func()

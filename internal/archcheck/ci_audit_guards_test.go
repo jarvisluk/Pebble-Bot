@@ -382,3 +382,33 @@ func TestFlaky(t *testing.T) {
 		t.Fatalf("expected 1 unapproved time.Sleep call, got %v", gotLines)
 	}
 }
+
+func TestPebbleKitDesktopSyncHeaders(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	syncedFiles := []string{
+		"internal/desktop/sck_darwin.h",
+		"internal/desktop/sck_darwin.m",
+		"internal/desktop/sck_darwin.go",
+		"internal/desktop/sck_other.go",
+		"internal/desktop/fallback.go",
+	}
+	var violations []string
+	for _, rel := range syncedFiles {
+		raw, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			violations = append(violations, fmt.Sprintf("%s: read error: %v", rel, err))
+			continue
+		}
+		head := string(raw)
+		if len(head) > 512 {
+			head = head[:512]
+		}
+		if !strings.Contains(head, "GENERATED FROM pebble-kit/desktop/") {
+			violations = append(violations, fmt.Sprintf("%s is missing `// GENERATED FROM pebble-kit/desktop/...` header; edit pebble-kit first and run pebble-kit/scripts/sync-desktop.sh", rel))
+		}
+	}
+	if len(violations) > 0 {
+		t.Fatalf("pebble-kit desktop SSOT sync guard failed:\n%s", strings.Join(violations, "\n"))
+	}
+}

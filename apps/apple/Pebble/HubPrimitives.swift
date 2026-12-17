@@ -166,18 +166,25 @@ private struct HubChatScrollObserverModifier: ViewModifier {
 }
 struct HubScrollEdgeCommand: Equatable { var seq: Int; var edge: Edge; var animated: Bool }
 struct HubScrollPrependAnchor: Equatable { var seq: Int; var prevContentHeight: Double; var prevNormalizedY: Double }
-@available(iOS 18.0, macOS 15.0, *) private final class HubScrollGeoBox { var distanceToBottom: Double = 0; var contentHeight: Double = 0; var containerHeight: Double = 0; var hasContainer = false; var appliedPrependSeq: Int = 0; var isApplyingScroll = false }
+@available(iOS 18.0, macOS 15.0, *) private final class HubScrollGeoBox { var targetY: Double = 0; var distanceToBottom: Double = 0; var contentHeight: Double = 0; var containerHeight: Double = 0; var hasContainer = false; var appliedPrependSeq: Int = 0; var isApplyingScroll = false }
 @available(iOS 18.0, macOS 15.0, *) private struct HubSmoothScrollToBottomModifier: ViewModifier {
     var trigger: Int; var edgeCommand: HubScrollEdgeCommand?; var controller: HubChatScrollController?; var prependAnchor: HubScrollPrependAnchor?
-    var reduceMotion: Bool; @State private var scrollPosition = ScrollPosition(idType: Never.self); @State private var geoBox = HubScrollGeoBox()
+    var reduceMotion: Bool; var bottomId: String; var fallbackProxy: ScrollViewProxy; @State private var scrollPosition = ScrollPosition(idType: Never.self); @State private var geoBox = HubScrollGeoBox()
     private func scrollToEdge(_ edge: Edge, animated: Bool, force: Bool) {
         guard !geoBox.isApplyingScroll else { return }
         if !force, controller?.isUserScrolling == true { return }
         if edge == .bottom, geoBox.hasContainer, !ChatSearchLogic.shouldEmitBottomScroll(distanceToBottom: geoBox.distanceToBottom, force: force) { return }
+        let safeY = geoBox.targetY.isFinite ? max(0, geoBox.targetY) : 0
         geoBox.isApplyingScroll = true
         defer { geoBox.isApplyingScroll = false }
         let perform = {
-            if edge == .top { scrollPosition.scrollTo(edge: .top) } else { scrollPosition.scrollTo(edge: .bottom) }
+            if edge == .top {
+                scrollPosition.scrollTo(point: .zero)
+            } else if geoBox.hasContainer {
+                scrollPosition.scrollTo(point: CGPoint(x: 0, y: safeY))
+            } else {
+                fallbackProxy.scrollTo(bottomId, anchor: .bottom)
+            }
         }
         if !animated || reduceMotion { perform() } else { withAnimation(.smooth(duration: 0.34)) { perform() } }
     }
@@ -201,6 +208,8 @@ struct HubScrollPrependAnchor: Equatable { var seq: Int; var prevContentHeight: 
                 let containerH = rawContainerH.isFinite ? max(0, rawContainerH) : 0
                 let visibleMaxY = Double(geo.visibleRect.maxY).isFinite ? Double(geo.visibleRect.maxY) : 0
                 let bottomInset = Double(geo.contentInsets.bottom).isFinite ? Double(geo.contentInsets.bottom) : 0
+                let targetY = ChatSearchLogic.bottomScrollTargetY(contentSizeHeight: contentH, containerHeight: containerH)
+                geoBox.targetY = targetY.isFinite ? max(0, targetY) : 0
                 geoBox.contentHeight = contentH
                 geoBox.containerHeight = containerH
                 geoBox.distanceToBottom = ChatSearchLogic.distanceToBottom(contentSizeHeight: contentH, visibleRectMaxY: visibleMaxY, bottomInset: bottomInset)
@@ -216,7 +225,7 @@ private struct HubLegacySmoothScrollToBottomModifier: ViewModifier {
     func body(content: Content) -> some View { content.onAppear { controller?.onScrollEdge = { edge, animated, _ in scrollToEdge(edge, animated: animated) } }.onDisappear { controller?.onScrollEdge = nil }.onChange(of: trigger) { _, next in guard next > 0 else { return }; scrollToEdge(.bottom, animated: true) }.onChange(of: edgeCommand) { _, next in guard let next else { return }; scrollToEdge(next.edge, animated: next.animated) } }
 }
 extension View {
-    func hubChatScrollObserver(onPinChanged: @escaping (Bool) -> Void, onContentHeightChanged: @escaping () -> Void, onScrollZoneChanged: ((ChatSearchLogic.ScrollZone) -> Void)? = nil, onUserScrollStart: (() -> Void)? = nil, onUserScrollStateChanged: ((Bool) -> Void)? = nil, onNearTop: ((Double, Double) -> Void)? = nil, isProgrammaticSettling: (() -> Bool)? = nil) -> some View { modifier(HubChatScrollObserverModifier(onPinChanged: onPinChanged, onContentHeightChanged: onContentHeightChanged, onScrollZoneChanged: onScrollZoneChanged, onUserScrollStart: onUserScrollStart, onUserScrollStateChanged: onUserScrollStateChanged, onNearTop: onNearTop, isProgrammaticSettling: isProgrammaticSettling)) }; @ViewBuilder func hubSmoothScrollToBottom(trigger: Int, edgeCommand: HubScrollEdgeCommand? = nil, controller: HubChatScrollController? = nil, prependAnchor: HubScrollPrependAnchor? = nil, reduceMotion: Bool, bottomId: String = "bottom", fallbackProxy: ScrollViewProxy) -> some View { if #available(iOS 18.0, macOS 15.0, *) { modifier(HubSmoothScrollToBottomModifier(trigger: trigger, edgeCommand: edgeCommand, controller: controller, prependAnchor: prependAnchor, reduceMotion: reduceMotion)) } else { modifier(HubLegacySmoothScrollToBottomModifier(trigger: trigger, edgeCommand: edgeCommand, controller: controller, reduceMotion: reduceMotion, bottomId: bottomId, proxy: fallbackProxy)) } }
+    func hubChatScrollObserver(onPinChanged: @escaping (Bool) -> Void, onContentHeightChanged: @escaping () -> Void, onScrollZoneChanged: ((ChatSearchLogic.ScrollZone) -> Void)? = nil, onUserScrollStart: (() -> Void)? = nil, onUserScrollStateChanged: ((Bool) -> Void)? = nil, onNearTop: ((Double, Double) -> Void)? = nil, isProgrammaticSettling: (() -> Bool)? = nil) -> some View { modifier(HubChatScrollObserverModifier(onPinChanged: onPinChanged, onContentHeightChanged: onContentHeightChanged, onScrollZoneChanged: onScrollZoneChanged, onUserScrollStart: onUserScrollStart, onUserScrollStateChanged: onUserScrollStateChanged, onNearTop: onNearTop, isProgrammaticSettling: isProgrammaticSettling)) }; @ViewBuilder func hubSmoothScrollToBottom(trigger: Int, edgeCommand: HubScrollEdgeCommand? = nil, controller: HubChatScrollController? = nil, prependAnchor: HubScrollPrependAnchor? = nil, reduceMotion: Bool, bottomId: String = "bottom", fallbackProxy: ScrollViewProxy) -> some View { if #available(iOS 18.0, macOS 15.0, *) { modifier(HubSmoothScrollToBottomModifier(trigger: trigger, edgeCommand: edgeCommand, controller: controller, prependAnchor: prependAnchor, reduceMotion: reduceMotion, bottomId: bottomId, fallbackProxy: fallbackProxy)) } else { modifier(HubLegacySmoothScrollToBottomModifier(trigger: trigger, edgeCommand: edgeCommand, controller: controller, reduceMotion: reduceMotion, bottomId: bottomId, proxy: fallbackProxy)) } }
     @ViewBuilder func hubSafeAreaBar<Bar: View>(edge: VerticalEdge, fadeColor: Color? = nil, @ViewBuilder content: () -> Bar) -> some View {
         let edgeSet: Edge.Set = edge == .top ? .top : .bottom
         let base = Group {

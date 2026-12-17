@@ -78,6 +78,75 @@ import okhttp3.WebSocketListener
 import org.json.JSONObject
 import org.json.JSONTokener
 
+import java.util.concurrent.atomic.AtomicBoolean
+
+internal const val TERMINAL_COALESCE_WINDOW_MS: Long = 16L
+internal const val TERMINAL_COALESCE_MAX_CHARS: Int = 64 * 1024
+
+internal class TerminalOutputCoalescer(
+    private val flushThresholdChars: Int = TERMINAL_COALESCE_MAX_CHARS,
+) {
+    private val lock = Any()
+    private val chunks = ArrayList<String>(16)
+    private var bufferedChars = 0
+
+    fun enqueue(base64Chunk: String): Boolean {
+        if (base64Chunk.isEmpty()) return false
+        val clean = if (base64Chunk.indexOf('\'') < 0) base64Chunk else base64Chunk.replace("'", "")
+        if (clean.isEmpty()) return false
+        synchronized(lock) {
+            chunks.add(clean)
+            bufferedChars += clean.length
+            return bufferedChars >= flushThresholdChars
+        }
+    }
+
+    fun drainJsBatch(): String? {
+        val batch: List<String>
+        val totalChars: Int
+        synchronized(lock) {
+            if (chunks.isEmpty()) return null
+            batch = ArrayList(chunks)
+            totalChars = bufferedChars
+            chunks.clear()
+            bufferedChars = 0
+        }
+        return buildTerminalWriteBatchJs(batch, totalChars)
+    }
+
+    fun clear() {
+        synchronized(lock) {
+            chunks.clear()
+            bufferedChars = 0
+        }
+    }
+
+    fun pendingChunkCount(): Int = synchronized(lock) { chunks.size }
+    fun pendingChars(): Int = synchronized(lock) { bufferedChars }
+}
+
+internal fun buildTerminalWriteBatchJs(chunks: List<String>, totalCharsHint: Int = 0): String? {
+    if (chunks.isEmpty()) return null
+    if (chunks.size == 1) {
+        val single = chunks[0]
+        val sb = StringBuilder(single.length + 64)
+        sb.append("window.__pebbleTerm && window.__pebbleTerm.writeBase64('")
+        sb.append(single)
+        sb.append("');")
+        return sb.toString()
+    }
+    val est = (if (totalCharsHint > 0) totalCharsHint else chunks.sumOf { it.length }) + chunks.size * 18 + 64
+    val sb = StringBuilder(est)
+    sb.append("window.__pebbleTerm && (function(t){")
+    for (i in 0 until chunks.size) {
+        sb.append("t.writeBase64('")
+        sb.append(chunks[i])
+        sb.append("');")
+    }
+    sb.append("})(window.__pebbleTerm);")
+    return sb.toString()
+}
+
 private class TerminalJsBridge(private val onMessage: (String) -> Unit) {
     @JavascriptInterface
     fun postMessage(raw: String) {
@@ -161,7 +230,8 @@ internal fun StageTerminalView(
     var handingBack by remember(terminalId) { mutableStateOf(false) }
     var reconnectSeq by remember(terminalId) { mutableStateOf(0) }
     var webReady by remember(terminalId) { mutableStateOf(false) }
-    val pendingChunks = remember(terminalId) { mutableListOf<String>() }
+    val outputCoalescer = remember(terminalId) { TerminalOutputCoalescer() }
+    val flushScheduled = remember(terminalId) { AtomicBoolean(false) }
     var lastCols by remember(terminalId) { mutableStateOf(80) }
     var lastRows by remember(terminalId) { mutableStateOf(24) }
     var webViewRef by remember(terminalId) { mutableStateOf<WebView?>(null) }
@@ -171,13 +241,27 @@ internal fun StageTerminalView(
         socketRef?.send(obj.toString())
     }
 
-    fun writeBase64ToWeb(b64: String) {
-        val clean = b64.replace("'", "")
-        mainHandler.post {
-            webViewRef?.evaluateJavascript(
-                "window.__pebbleTerm && window.__pebbleTerm.writeBase64('$clean');",
-                null,
-            )
+    fun flushCoalescedOutputOnMain() {
+        flushScheduled.set(false)
+        if (!webReady) return
+        val wv = webViewRef ?: return
+        val js = outputCoalescer.drainJsBatch() ?: return
+        wv.evaluateJavascript(js, null)
+    }
+
+    val flushOutputRunnable = remember(terminalId) { Runnable { flushCoalescedOutputOnMain() } }
+
+    fun enqueueTerminalOutput(b64: String) {
+        val hitThreshold = outputCoalescer.enqueue(b64)
+        if (hitThreshold) {
+            if (flushScheduled.compareAndSet(false, true)) {
+                mainHandler.post(flushOutputRunnable)
+            } else {
+                mainHandler.removeCallbacks(flushOutputRunnable)
+                mainHandler.post(flushOutputRunnable)
+            }
+        } else if (flushScheduled.compareAndSet(false, true)) {
+            mainHandler.postDelayed(flushOutputRunnable, TERMINAL_COALESCE_WINDOW_MS)
         }
     }
 
@@ -290,13 +374,7 @@ internal fun StageTerminalView(
                         "output" -> {
                             val b64 = obj.optString("data")
                             if (b64.isNotEmpty()) {
-                                mainHandler.post {
-                                    if (webReady) {
-                                        writeBase64ToWeb(b64)
-                                    } else {
-                                        pendingChunks.add(b64)
-                                    }
-                                }
+                                enqueueTerminalOutput(b64)
                             }
                         }
                         "exit" -> {
@@ -317,6 +395,9 @@ internal fun StageTerminalView(
         )
         socketRef = socket
         onDispose {
+            mainHandler.removeCallbacks(flushOutputRunnable)
+            flushScheduled.set(false)
+            outputCoalescer.clear()
             if (socketRef === socket) socketRef = null
             socket.close(1000, "")
             connected = false
@@ -590,10 +671,9 @@ internal fun StageTerminalView(
                                                 lastCols = c
                                                 lastRows = r
                                             }
-                                            if (pendingChunks.isNotEmpty()) {
-                                                val queued = pendingChunks.toList()
-                                                pendingChunks.clear()
-                                                queued.forEach { writeBase64ToWeb(it) }
+                                            if (outputCoalescer.pendingChunkCount() > 0) {
+                                                mainHandler.removeCallbacks(flushOutputRunnable)
+                                                flushCoalescedOutputOnMain()
                                             }
                                             if (connected) {
                                                 sendJson(

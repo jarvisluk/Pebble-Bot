@@ -8,6 +8,7 @@
 
 - **默认完成后直合 `main`**：除非用户明确说明「等我验收」「先别合」或仅要求样例/方案预览，否则所有功能实现与缺陷修复在完成对应范围的自测、静态门禁与视觉自审后，**直接合并入主仓库 `main` 分支**，按 `docs/rules/local-dev-and-release.md` 完成版本递增、按受影响端换包重装与远端节点同步，并推送 `origin/main`（累计可发布提交达阈值时由 GitHub Actions 自动发布 GitHub Release，详见 `docs/rules/release-and-versioning.md`；推送前运行 `make version-plan` 检查本次是否达到自动发版阈值，**若命中阈值触发自动发版（默认第 30 次）或手动触发发版，须顺带追踪本次 GitHub `CI` 与 `Auto Release` 直到通过**）。
 - **最简实现**：只解决当前明确提出的问题，不为假想需求增加抽象、配置或额外依赖；外部工具已具备的通用能力直接复用其原生 CLI，不在项目内重复自建。
+- **跨仓共享能力上游优先（`../pebble-kit` SSOT）**：桌面采集与零 fork 截图回退（`internal/desktop/{sck_darwin.h,sck_darwin.m,sck_darwin.go,sck_other.go,fallback.go}`）、诊断日志（`internal/diaglog/`）与石体动效核心的单一真相源位于 `../pebble-kit`；修改上述能力时**必须先改 `../pebble-kit` 并运行 `../pebble-kit/scripts/sync-{desktop,diaglog,avatar}.sh` 同步**，禁止在 `bot-hub` 直接手改受管副本或另起重复实现（由 `make check-arch` 与 `../pebble-kit/scripts/sync-consumers.sh --test` 门禁守护）。
 - **禁止空壳配置与假状态机**：新增的配置项、协议清单或安全/互斥原语（如 `AutoSync`/`IntervalSec`、`ClusterManifest`、`WaitHumanYield`/`ClaimControl`）必须在同一次改动中接入真实生产执行链路并补齐集成或行为测试，禁止留下未被调用的悬空字段或仅被单测覆盖的空壳状态机。
 - **规范与样例先行**：调整视觉方向前先更新 `DESIGN.md` 再改代码；当需求是「样例 / 方案 / 看看效果」时，仅在临时目录制作独立预览，确认后再修改仓库文件。
 - **按改动面多端一致**：仅当改动影响对外能力、接口协议或客户端 UI/布局/视觉结构时，同步检查并更新仓库内受影响的客户端（`web/`、`apps/apple`、`apps/android`），避免单端遗漏。纯后端、构建脚本或零布局/样式变动的单端底层改动（网络、隧道、存储、性能或编译优化等）不触发跨端同步。

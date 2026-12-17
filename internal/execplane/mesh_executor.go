@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/harness"
 	"bot-hub/internal/mesh"
 	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/binary"
@@ -66,25 +67,51 @@ type meshTurnFrame struct {
 	QuestionResp *harness.QuestionResponse   `cbor:"10,keyasint,omitempty"`
 	Result       *harness.TurnResult         `cbor:"11,keyasint,omitempty"`
 }
+const maxPooledMeshBufBytes = 64 << 10
+
+var meshTurnEncBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 512))
+	},
+}
+
+var meshTurnReadBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 1024)
+		return &b
+	},
+}
+
 type meshTurnFrameWriter struct {
 	mu sync.Mutex
 	w  io.Writer
 }
 
 func (w *meshTurnFrameWriter) WriteFrame(f meshTurnFrame) error {
-	raw, err := meshTurnCBOREnc.Marshal(f)
-	if err != nil {
+	buf := meshTurnEncBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	buf.Write([]byte{0, 0, 0, 0})
+	if err := meshTurnCBOREnc.NewEncoder(buf).Encode(f); err != nil {
+		if buf.Cap() <= maxPooledMeshBufBytes {
+			meshTurnEncBufPool.Put(buf)
+		}
 		return fmt.Errorf("marshal mesh turn frame: %w", err)
 	}
-	if len(raw) > maxMeshTurnFrameBytes {
+	payloadLen := buf.Len() - 4
+	if payloadLen > maxMeshTurnFrameBytes {
+		if buf.Cap() <= maxPooledMeshBufBytes {
+			meshTurnEncBufPool.Put(buf)
+		}
 		return fmt.Errorf("mesh turn frame exceeds %d bytes", maxMeshTurnFrameBytes)
 	}
-	buf := make([]byte, 4+len(raw))
-	binary.BigEndian.PutUint32(buf[:4], uint32(len(raw)))
-	copy(buf[4:], raw)
+	raw := buf.Bytes()
+	binary.BigEndian.PutUint32(raw[:4], uint32(payloadLen))
 	w.mu.Lock()
-	defer w.mu.Unlock()
-	_, err = w.w.Write(buf)
+	_, err := w.w.Write(raw)
+	w.mu.Unlock()
+	if buf.Cap() <= maxPooledMeshBufBytes {
+		meshTurnEncBufPool.Put(buf)
+	}
 	return err
 }
 
@@ -144,12 +171,31 @@ func readMeshTurnFrame(r io.Reader) (meshTurnFrame, error) {
 	if n == 0 || n > maxMeshTurnFrameBytes {
 		return meshTurnFrame{}, fmt.Errorf("invalid mesh turn frame length %d", n)
 	}
-	buf := make([]byte, n)
+	var buf []byte
+	var pooled *[]byte
+	if int(n) <= maxPooledMeshBufBytes {
+		pooled = meshTurnReadBufPool.Get().(*[]byte)
+		if cap(*pooled) < int(n) {
+			*pooled = make([]byte, n)
+		} else {
+			*pooled = (*pooled)[:n]
+		}
+		buf = *pooled
+	} else {
+		buf = make([]byte, n)
+	}
 	if _, err := io.ReadFull(r, buf); err != nil {
+		if pooled != nil {
+			meshTurnReadBufPool.Put(pooled)
+		}
 		return meshTurnFrame{}, err
 	}
 	var f meshTurnFrame
-	if err := meshTurnCBORDec.Unmarshal(buf, &f); err != nil {
+	err := meshTurnCBORDec.Unmarshal(buf, &f)
+	if pooled != nil {
+		meshTurnReadBufPool.Put(pooled)
+	}
+	if err != nil {
 		return meshTurnFrame{}, fmt.Errorf("decode mesh turn frame: %w", err)
 	}
 	return f, nil
@@ -650,10 +696,12 @@ func (e *MeshRemoteExecutor) RunTurn(ctx context.Context, req TurnRequest) (*har
 	buildPartial := func() *harness.TurnResult {
 		return &harness.TurnResult{BotID: req.Bot.ID, SessionID: req.SessionID, Text: strings.TrimSpace(chunkBuf.String()), Tools: append([]string(nil), tools...)}
 	}
+	markedStarted := false
 	markStarted := func() {
-		if taskID == "" {
+		if markedStarted || taskID == "" {
 			return
 		}
+		markedStarted = true
 		e.mu.Lock()
 		e.started[taskID] = true
 		e.mu.Unlock()

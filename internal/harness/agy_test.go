@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -836,10 +837,10 @@ done
 			tbMust(t, os.WriteFile(fakeAgy, []byte(script), 0o755))
 			h := &AgyHarness{binary: fakeAgy, acpSupported: map[string]bool{fakeAgy: true}}
 			defer h.Close()
-			res := tbVal(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "dev", Workspace: ws, PermissionMode: config.PermissionModeAuto}, SessionID: "old-sess", Prompt: "hi"}))(t, "expected -32601 resume to fall back to session/new, got %v")
-			tbFailIf(t, res.SessionID != "agy-new-1" || res.Text != "fallback ok", "unexpected fallback result: %+v", res)
+			res, err := h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "dev", Workspace: ws, PermissionMode: config.PermissionModeAuto}, SessionID: "old-sess", Prompt: "hi"})
+			tbFailIf(t, !errors.Is(err, ErrSessionResumeUnavailable), "expected -32601 resume without LoadSession to return SessionResumeUnavailable, got res=%+v err=%v", res, err)
 			raw, _ := os.ReadFile(logFile)
-			tbFailIf(t, !strings.Contains(string(raw), "RESUME") || !strings.Contains(string(raw), "NEW"), "expected RESUME then NEW, got:\n%s", raw)
+			tbFailIf(t, !strings.Contains(string(raw), "RESUME") || strings.Contains(string(raw), "NEW"), "expected RESUME without silent NEW fallback, got:\n%s", raw)
 		},
 	)
 }

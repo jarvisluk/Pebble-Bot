@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -74,11 +75,40 @@ func (a *addrTelemetry) isMTUClamped(nowNano int64) bool {
 	return until > 0 && nowNano < until
 }
 
+type addrTelemetryKey struct {
+	ap  netip.AddrPort
+	raw string
+}
+
+func makeAddrTelemetryKey(addr net.Addr) addrTelemetryKey {
+	if addr == nil {
+		return addrTelemetryKey{}
+	}
+	if u, ok := addr.(*net.UDPAddr); ok && u != nil {
+		if ip, ok := netip.AddrFromSlice(u.IP); ok {
+			return addrTelemetryKey{ap: netip.AddrPortFrom(ip.Unmap(), uint16(u.Port))}
+		}
+	}
+	return addrTelemetryKey{raw: addr.String()}
+}
+
+func (k addrTelemetryKey) isZero() bool {
+	return !k.ap.IsValid() && k.raw == ""
+}
+
+type cachedAddrTelemetry struct {
+	key   addrTelemetryKey
+	entry *addrTelemetry
+}
+
 // magicPathTracker tracks per-remote-address UDP packet telemetry for
 // MTU/PMTUD blackhole detection and global UDP reachability detection.
 type magicPathTracker struct {
 	mu    sync.RWMutex
-	addrs map[string]*addrTelemetry
+	addrs map[addrTelemetryKey]*addrTelemetry
+
+	lastTx atomic.Pointer[cachedAddrTelemetry]
+	lastRx atomic.Pointer[cachedAddrTelemetry]
 
 	globalUDPRx                atomic.Uint64
 	globalUDPBlockedUntilNano  atomic.Int64
@@ -87,12 +117,12 @@ type magicPathTracker struct {
 
 func newMagicPathTracker() *magicPathTracker {
 	return &magicPathTracker{
-		addrs: make(map[string]*addrTelemetry, 32),
+		addrs: make(map[addrTelemetryKey]*addrTelemetry, 32),
 	}
 }
 
-func (t *magicPathTracker) getOrCreate(key string) *addrTelemetry {
-	if t == nil || key == "" {
+func (t *magicPathTracker) getOrCreate(key addrTelemetryKey) *addrTelemetry {
+	if t == nil || key.isZero() {
 		return nil
 	}
 	t.mu.RLock()
@@ -104,7 +134,9 @@ func (t *magicPathTracker) getOrCreate(key string) *addrTelemetry {
 	t.mu.Lock()
 	if entry = t.addrs[key]; entry == nil {
 		if len(t.addrs) >= pathTrackerMaxEntries {
-			t.addrs = make(map[string]*addrTelemetry, 32)
+			t.addrs = make(map[addrTelemetryKey]*addrTelemetry, 32)
+			t.lastTx.Store(nil)
+			t.lastRx.Store(nil)
 		}
 		entry = &addrTelemetry{}
 		t.addrs[key] = entry
@@ -113,8 +145,8 @@ func (t *magicPathTracker) getOrCreate(key string) *addrTelemetry {
 	return entry
 }
 
-func (t *magicPathTracker) lookup(key string) *addrTelemetry {
-	if t == nil || key == "" {
+func (t *magicPathTracker) lookup(key addrTelemetryKey) *addrTelemetry {
+	if t == nil || key.isZero() {
 		return nil
 	}
 	t.mu.RLock()
@@ -127,7 +159,16 @@ func (t *magicPathTracker) recordTX(addr net.Addr, n int) {
 	if t == nil || addr == nil || n <= 0 {
 		return
 	}
-	entry := t.getOrCreate(addr.String())
+	key := makeAddrTelemetryKey(addr)
+	var entry *addrTelemetry
+	if cached := t.lastTx.Load(); cached != nil && cached.key == key {
+		entry = cached.entry
+	} else {
+		entry = t.getOrCreate(key)
+		if entry != nil {
+			t.lastTx.Store(&cachedAddrTelemetry{key: key, entry: entry})
+		}
+	}
 	if entry == nil {
 		return
 	}
@@ -154,7 +195,16 @@ func (t *magicPathTracker) recordRX(addr net.Addr, n int) {
 	if t.globalUDPBlockedUntilNano.Load() != 0 {
 		t.globalUDPBlockedUntilNano.Store(0)
 	}
-	entry := t.getOrCreate(addr.String())
+	key := makeAddrTelemetryKey(addr)
+	var entry *addrTelemetry
+	if cached := t.lastRx.Load(); cached != nil && cached.key == key {
+		entry = cached.entry
+	} else {
+		entry = t.getOrCreate(key)
+		if entry != nil {
+			t.lastRx.Store(&cachedAddrTelemetry{key: key, entry: entry})
+		}
+	}
 	if entry == nil {
 		return
 	}
@@ -170,7 +220,7 @@ func (t *magicPathTracker) IsMTUClamped(addr net.Addr) bool {
 	if t == nil || addr == nil {
 		return false
 	}
-	entry := t.lookup(addr.String())
+	entry := t.lookup(makeAddrTelemetryKey(addr))
 	if entry == nil {
 		return false
 	}
@@ -185,7 +235,7 @@ func (t *magicPathTracker) MarkMTUClamped(addr net.Addr, ttl time.Duration) {
 	if ttl <= 0 {
 		ttl = mtuClampTTL
 	}
-	entry := t.getOrCreate(addr.String())
+	entry := t.getOrCreate(makeAddrTelemetryKey(addr))
 	if entry == nil {
 		return
 	}
@@ -197,7 +247,7 @@ func (t *magicPathTracker) ClearMTUClamped(addr net.Addr) {
 	if t == nil || addr == nil {
 		return
 	}
-	if entry := t.lookup(addr.String()); entry != nil {
+	if entry := t.lookup(makeAddrTelemetryKey(addr)); entry != nil {
 		entry.mtuClampedUntilNano.Store(0)
 		entry.consecutiveLargeNoRx.Store(0)
 	}
@@ -216,7 +266,7 @@ func (t *magicPathTracker) RecordDirectUDPDialResult(addr net.Addr, err error) {
 	}
 	// If the failed dial sent large packets (>1200B) with no replies, clamp MTU.
 	if addr != nil {
-		if entry := t.lookup(addr.String()); entry != nil {
+		if entry := t.lookup(makeAddrTelemetryKey(addr)); entry != nil {
 			if entry.txLargePackets.Load() > 0 && entry.rxPackets.Load() == 0 {
 				entry.mtuClampedUntilNano.Store(time.Now().UnixNano() + int64(mtuClampTTL))
 			}

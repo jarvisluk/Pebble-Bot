@@ -150,7 +150,7 @@ extension HubStore {
             }
             if msg.role != "user" && !(isAppActive && activeChat == botId) { unread[botId, default: 0] += 1 }
             if msg.role == "assistant" {
-                let botIdx = bots.firstIndex(where: { $0.id == botId }) ?? -1; let botObj = botIdx >= 0 ? bots[botIdx] : nil; let botName = botObj?.displayName ?? botId; let preview = plainPreview(msg.body); let notifBody = preview.isEmpty ? L.t("newMessage") : preview
+                let botIdx = botIndex(for: botId) ?? -1; let botObj = botIdx >= 0 ? bots[botIdx] : nil; let botName = botObj?.displayName ?? botId; let preview = plainPreview(msg.body); let notifBody = preview.isEmpty ? L.t("newMessage") : preview
                 PushManager.shared.postLocalNotification(id: "msg-\(msg.id)", botId: botId, title: botName, body: notifBody, deepLink: "pebble://bot/\(enc(botId))", botName: botName, botAvatar: botObj?.avatar, botColor: botObj?.color, botIndex: botIdx, kind: "bot_message", badgeCount: totalBadgeCount)
             }
         }
@@ -164,7 +164,7 @@ extension HubStore {
         messageEtags.removeValue(forKey: botId); scheduleBotCachePersist(botId)
     }
     private func upsertBot(_ st: BotStatus) {
-        if let i = bots.firstIndex(where: { $0.id == st.id }) {
+        if let i = botIndex(for: st.id) {
             if bots[i] != st { bots[i] = st }
         } else { bots.append(st) }
     }

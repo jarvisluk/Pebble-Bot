@@ -50,7 +50,7 @@
 
 ## 4. 尺寸、间距与圆角
 
-Web 样式按 `tokens.css` → `primitives.css` → `layout.css` → `features.css` 四层组织，组件内禁止静态布局/间距/字号内联 `style`。间距只用 4 的倍数（`4 · 8 · 12 · 16 · 20 · 24`）；不用描边分区，靠 `--page` 与 `--card` 底色差分区；阴影仅用于浮层；层级统一用 `--z-resizer: 5` · `--z-desk: 20` · `--z-shade: 28` · `--z-panel: 30` · `--z-drawer: 32` · `--z-modal: 40` · `--z-toast: 60`。
+Web 样式按 `pebble-motion.css`（同步自 `pebble-kit/sdk/web/pebble-motion.css`）→ `tokens.css` → `primitives.css` → `layout.css` → `features.css` 组织，组件内禁止静态布局/间距/字号内联 `style`。间距只用 4 的倍数（`4 · 8 · 12 · 16 · 20 · 24`）；不用描边分区，靠 `--page` 与 `--card` 底色差分区；阴影仅用于浮层；层级统一用 `--z-resizer: 5` · `--z-desk: 20` · `--z-shade: 28` · `--z-panel: 30` · `--z-drawer: 32` · `--z-modal: 40` · `--z-toast: 60`。
 
 | 间距变量 | 值 | 用途 | 圆角 / 控件 | 尺寸 |
 |---|---|---|---|---|
@@ -113,7 +113,7 @@ Web 样式按 `tokens.css` → `primitives.css` → `layout.css` → `features.c
 
 ## 8. 动效
 
-全端统一 Motion System 语义 Token，Web 声明于 `:root`，Apple 与 Android 原生端分别收敛在 `PebbleMotion.swift` 与 `PebbleMotion.kt`：
+全端统一 Motion System 语义 Token，以 `pebble-kit` 为单一真源：Web 通过 `web/src/styles/pebble-motion.css`（同步自 `pebble-kit/sdk/web/pebble-motion.css`）声明于 `:root`，Apple 与 Android 原生端分别收敛在 `PebbleMotion.swift` 与 `PebbleMotion.kt`：
 
 | Token | 时长 / 曲线 | 用途 |
 |---|---|---|

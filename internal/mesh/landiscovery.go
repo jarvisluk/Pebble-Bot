@@ -448,8 +448,45 @@ type InvitePayload struct {
 	Tailcat     string   `json:"tailcat,omitempty"`
 	Name        string   `json:"name,omitempty"`
 	MeshID      string   `json:"meshId,omitempty"`
+	MeshSize    int      `json:"meshSize,omitempty"`
 	Scheme      string   `json:"scheme,omitempty"`
 	Raw         string   `json:"raw,omitempty"`
+}
+
+// PairingDirection represents the automatic enrollment direction when one device scans another's unified QR code.
+type PairingDirection string
+
+const (
+	PairingDirectionAlreadySameMesh PairingDirection = "same_mesh"
+	PairingDirectionJoinTarget      PairingDirection = "join_target"
+	PairingDirectionPullTarget      PairingDirection = "pull_target"
+	PairingDirectionChoose          PairingDirection = "choose"
+)
+
+// ResolvePairingDirection decides the automatic pairing direction from both sides' cluster identity and peer counts:
+//   - Same non-empty meshID => already in the same mesh.
+//   - Local is standalone (<= 1) => join the scanned target's mesh (covers 1-vs-1 and standalone-joining-mesh).
+//   - Local is in a multi-device mesh (> 1) and target is standalone (<= 1) => pull target into local's mesh.
+//   - Both are in different multi-device meshes (> 1) => prompt the user to choose direction.
+func ResolvePairingDirection(localMeshID string, localMeshSize int, targetMeshID string, targetMeshSize int) PairingDirection {
+	lm := strings.TrimSpace(localMeshID)
+	tm := strings.TrimSpace(targetMeshID)
+	if lm != "" && tm != "" && strings.EqualFold(lm, tm) {
+		return PairingDirectionAlreadySameMesh
+	}
+	if localMeshSize <= 0 {
+		localMeshSize = 1
+	}
+	if targetMeshSize <= 0 {
+		targetMeshSize = 1
+	}
+	if localMeshSize <= 1 {
+		return PairingDirectionJoinTarget
+	}
+	if targetMeshSize <= 1 {
+		return PairingDirectionPullTarget
+	}
+	return PairingDirectionChoose
 }
 
 func ComputeSASCode(inviterPeerID, joinerPeerID, nonce string) string {
@@ -527,6 +564,9 @@ func FormatInviteURI(p InvitePayload) string {
 	if mid := strings.TrimSpace(p.MeshID); mid != "" {
 		q.Set("m", mid)
 	}
+	if p.MeshSize > 0 {
+		q.Set("s", strconv.Itoa(p.MeshSize))
+	}
 	return "pebble://join?" + q.Encode()
 }
 func ParseInviteURI(raw string) (InvitePayload, error) {
@@ -562,7 +602,13 @@ func ParseInviteURI(raw string) (InvitePayload, error) {
 				}
 			}
 		}
-		return InvitePayload{Version: ver, PeerID: peerStr, EnrollToken: strings.TrimSpace(q.Get("t")), Addrs: addrs, Relay: strings.TrimSpace(q.Get("r")), Tailcat: strings.TrimSpace(q.Get("tc")), Name: strings.TrimSpace(q.Get("n")), MeshID: strings.TrimSpace(q.Get("m")), Scheme: "pebble", Raw: s}, nil
+		meshSize := 1
+		if rawSize := strings.TrimSpace(q.Get("s")); rawSize != "" {
+			if n, err := strconv.Atoi(rawSize); err == nil && n > 0 {
+				meshSize = n
+			}
+		}
+		return InvitePayload{Version: ver, PeerID: peerStr, EnrollToken: strings.TrimSpace(q.Get("t")), Addrs: addrs, Relay: strings.TrimSpace(q.Get("r")), Tailcat: strings.TrimSpace(q.Get("tc")), Name: strings.TrimSpace(q.Get("n")), MeshID: strings.TrimSpace(q.Get("m")), MeshSize: meshSize, Scheme: "pebble", Raw: s}, nil
 	}
 	if strings.HasPrefix(lower, "mesh://") {
 		clean, tok := s, ""

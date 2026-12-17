@@ -7,6 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.289] - 2026-12-17
+
+### Features
+- **ui,pi**: keep thinking level always configurable and expand active model on open (`0e85d950`)
+- **site**: reuse canonical pebble-motion.css, showcase 3-node Remote Desktop connect, and cross-link Remote Desktop site (`c5195ea1`)
+- **mesh**: unified QR auto-direction, pull-enroll, multi-client approval/conflict UI, and per-Mesh profile backup/switch (`9ecfd84f`)
+- **desktop**: 4-tier resilient mesh HID routing and compact binary fastpath (`185e48fa`)
+- **quota**: add disk SWR cache, client persistence, and collapsible per-machine view (`1f60c8eb`)
+- **desktop**: add Launch at Login toggle and windowless menu-bar startup (`ad08c247`)
+
+### Bug Fixes
+- **apple**: restore windowed VStack and numeric bottom scroll to prevent iOS blank chat (`6284c66c`)
+- **hub**: harden mesh project RPC slice COW and stream/exec timeouts (`f8699279`)
+- **desktop**: sync zero-fork SCK JPEG from pebble-kit and enforce desktop SSOT guard (`054abb17`)
+- **cli**: scope local external agent vault token fallback to vault/health endpoints (`d36017d6`)
+- **hub**: route cross-node project RPCs over QUIC Mesh (`8c20ad8e`)
+- **harness**: harden Claude, Codex, OpenCode, Pi, ACP, and DSH cache, resume, pool, and token accounting (`86560203`)
+- **apple**: prevent window-drag hijack, add 120Hz drag fastpath & button-bitmask resilience (`17333f9a`)
+- **agy**: preload host MCPs synchronously via ACP and reuse warm process on MCP-only env changes (`5c583460`)
+- **agy,cachewindow**: keep stable pebble MCP name in ACP and harden TTL learner against sporadic misses (`3545a485`)
+- **ui**: standardize empty-state icon sizing across Apple and Android clients (`b6587dce`)
+- **apple**: eagerly materialize Stage sidebar chat and remove conflicting scroll hacks (`2afc59f1`)
+- **ci**: prefer Chrome on Linux in web-layout-audit and stabilize StageNavPerfTest with median sampling (`22e0904f`)
+- **apple**: restore full-width top hairline, native collapsed toolbar spacing, and sidebar chat materialization (`611fe2cf`)
+- **apple**: restore native NavigationSplitView Liquid Glass sidebar and toolbar spacing on macOS Stage (`5f16c84b`)
+- **apple**: align macOS Stage toolbar with elastic sidebar divider and top hairline (`d09bfebe`)
+
+### Performance
+- **desktop**: eliminate 5-10min soak stutter, HID wake lag, QoS drift & mesh GC churn (`7cd6506d`)
+- **syncer,eventlog,project**: eliminate hot-path subprocess, reflection, gzip, and SQLite churn (`eae3116f`)
+- **harness,cachewindow**: eliminate hot-path scans, disk re-reads, regex overhead, and streaming allocs (`a6a60bdc`)
+- **memory,channel**: cache index/status/ngrams, media/file ETag+bytes, RWMutex tickets, zero-copy SSE (`80dad758`)
+- **apple**: instant UI desktop connect prewarm and progressive first paint (`b3fbe09a`)
+- **mesh,channel**: enforce absolute LAN direct routing and sub-10ms desktop route selection (`c54458de`)
+- **desktop**: pre-warm macOS SCK/VT capture, instant Frame-0 blast, and startup RTT grace (`5dd729c8`)
+- **mesh,desktop**: sync pebble-kit RDP extreme-100x optimizations (f6e4651) (`02c10b78`)
+- **state,hub,channel**: optimize hot SQLite queries, live-turn streaming, and peer state cache (`a5d90555`)
+
+### Refactoring
+- **web**: adopt canonical pebble-motion.css SSOT from pebble-kit (`6f8d17da`)
+
+### Maintenance
+- **motion**: sync canonical pebble-motion.css from pebble-kit (`400e60bc`)
+- **web**: stabilize botColor benchmark in webPerfR2 with V8 warmup and median sampling (`85d8d096`)
+- **harness**: annotate bounded SWR poll sleep with archcheck:allow (`82adee60`)
+- bump version (`1876208d`)
+- bump version (`1139c2eb`)
+- bump version (`71b775cd`)
+
 ## [v0.2.272] - 2026-12-17
 
 ### Features

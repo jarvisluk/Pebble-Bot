@@ -81,9 +81,12 @@ func Prepare(ctx context.Context, locker *Locker, req PrepareRequest) (*PrepareR
 		return nil, errors.New("taskId is required")
 	}
 	seg, iso, baseDir := SanitizeSegment(taskID), strings.ToLower(strings.TrimSpace(req.Isolation)), strings.TrimSpace(req.BaseDir)
+	var preResolvedRepoRoot, preResolvedHeadSHA string
 	if iso == "" && req.AutoWorktree && baseDir != "" {
 		if repoRoot, ok := RepoTopLevel(ctx, baseDir); ok {
+			preResolvedRepoRoot = repoRoot
 			if headSHA, herr := RunGit(ctx, repoRoot, nil, "rev-parse", "--verify", "HEAD"); herr == nil && headSHA != "" {
+				preResolvedHeadSHA = headSHA
 				iso = IsolationWorktree
 			}
 		}
@@ -98,18 +101,26 @@ func Prepare(ctx context.Context, locker *Locker, req PrepareRequest) (*PrepareR
 		if strings.TrimSpace(req.StateDir) == "" {
 			return nil, errors.New("stateDir is required for worktree isolation")
 		}
-		repoRoot, ok := RepoTopLevel(ctx, baseDir)
-		if !ok {
-			return nil, fmt.Errorf("isolation %q requires workdir %q to be inside a git repository", IsolationWorktree, baseDir)
+		repoRoot := preResolvedRepoRoot
+		if repoRoot == "" {
+			var ok bool
+			repoRoot, ok = RepoTopLevel(ctx, baseDir)
+			if !ok {
+				return nil, fmt.Errorf("isolation %q requires workdir %q to be inside a git repository", IsolationWorktree, baseDir)
+			}
 		}
 		mainRepo, ok := MainRepoRoot(ctx, repoRoot)
 		zzIf(!ok, func() { mainRepo = repoRoot })
 		res.RepoRoot, res.MainRepo = repoRoot, mainRepo
 		unlockRepo := locker.Lock(mainRepo)
-		headSHA, err := RunGit(ctx, repoRoot, nil, "rev-parse", "--verify", "HEAD")
-		if err != nil || headSHA == "" {
-			unlockRepo()
-			return nil, fmt.Errorf("git repository %q has no HEAD commit for worktree isolation: %w", repoRoot, err)
+		headSHA := preResolvedHeadSHA
+		if headSHA == "" {
+			var err error
+			headSHA, err = RunGit(ctx, repoRoot, nil, "rev-parse", "--verify", "HEAD")
+			if err != nil || headSHA == "" {
+				unlockRepo()
+				return nil, fmt.Errorf("git repository %q has no HEAD commit for worktree isolation: %w", repoRoot, err)
+			}
 		}
 		wtRoot := filepath.Join(req.StateDir, "worktrees")
 		if err := os.MkdirAll(wtRoot, 0o755); err != nil {

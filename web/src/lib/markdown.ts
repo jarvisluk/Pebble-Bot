@@ -24,9 +24,9 @@ function findMatchingParen(src: string, openIdx: number): number { let depth = 0
 function renderAnchorHtml(href: string, innerHtml: string): string | null { const kind = classifyMarkdownHref(href, true); if (kind === 'external') { const safe = escHtml(href); return `<a href="${safe}" target="_blank" rel="noopener noreferrer">${innerHtml}</a>`; } if (kind === 'file') { const safe = escHtml(href); return `<a href="#" class="md-file-link" data-md-href="${safe}" title="${safe}">${innerHtml}</a>`; } return null; } function splitTrailingPunct(url: string): { url: string; trailing: string; } { let u = url; let trailing = ''; while (u.length > 0) { const last = u[u.length - 1]; if (TRAILING_PUNCT_CHARS.includes(last)) { trailing = last + trailing; u = u.slice(0, -1); } else if (last === ')') { const opens = (u.match(/\(/g) || []).length; const closes = (u.match(/\)/g) || []).length; if (closes > opens) { trailing = ')' + trailing; u = u.slice(0, -1); } else { break; } } else { break; } } return { url: u, trailing }; } const BR_TAG_Y_RE = /<br\s*\/?>/iy; const SAFE_INLINE_TAG_Y_RE = /<(sup|sub|u|s|del|b|strong|i|em|code|kbd|mark)>([\s\S]*?)<\/\1>/iy; const SAFE_ANCHOR_TAG_Y_RE = /<a\s+[^>]*href\s*=\s*(?:"([^">]+)"|'([^'>]+)')[^>]*>([\s\S]*?)<\/a>/iy; const AUTO_LINK_Y_RE = /<((?:https?:\/\/|mailto:|file:\/\/)[^>\s]+)>/iy; const FOOTNOTE_REF_Y_RE = /\[\^([^\]]+)\](?!:)/y; const BARE_URL_Y_RE = /https?:\/\/[^\s<]+/y; const RUNNABLE_SHELL_LANGS = new Set(['bash', 'sh', 'zsh', 'shell', 'console', 'fish', 'powershell', 'pwsh', 'cmd']);
 export function isRunnableShellLang(lang: string): boolean { const token = String(lang || '').trim().split(/\s+/)[0]?.toLowerCase() || ''; return RUNNABLE_SHELL_LANGS.has(token); } export interface MarkdownLabels { details?: string; image?: string; run?: string; }
 function inlineMd(src: string, depth = 0, imageLabel = 'Image'): string {
-  if (!src) return ''; if (depth > 8 || !INLINE_MD_SPECIAL_RE.test(src)) return escHtml(src); let out = ''; let plainStart = 0; let i = 0; const n = src.length;
+  if (!src) return ''; if (depth > 8 || !INLINE_MD_SPECIAL_RE.test(src)) return escHtml(src); let out = ''; let plainStart = 0; let i = 0; const n = src.length; let noCloseMask = 0;
   while (i < n) {
-    const ch = src[i]; if (ch === '\\' && i + 1 < n && ESCAPABLE_PUNCT_RE.test(src[i + 1])) { if (i > plainStart) out += escHtml(src.slice(plainStart, i)); out += escHtml(src[i + 1]); i += 2; plainStart = i; continue; } if (ch === '`') { let ticks = 0; while (i + ticks < n && src[i + ticks] === '`') ticks++; const marker = ticks === 1 ? '`' : '`'.repeat(ticks); const end = src.indexOf(marker, i + ticks); if (end !== -1) { if (i > plainStart) out += escHtml(src.slice(plainStart, i)); let content = src.slice(i + ticks, end); if (ticks >= 2 && content.startsWith(' ') && content.endsWith(' ') && content.trim().length > 0) { content = content.slice(1, -1); } out += `<code>${escHtml(content)}</code>`; i = end + ticks; plainStart = i; continue; } }
+    const ch = src[i]; if (ch === '\\' && i + 1 < n && ESCAPABLE_PUNCT_RE.test(src[i + 1])) { if (i > plainStart) out += escHtml(src.slice(plainStart, i)); out += escHtml(src[i + 1]); i += 2; plainStart = i; continue; } if (ch === '`') { let ticks = 0; while (i + ticks < n && src[i + ticks] === '`') ticks++; if (ticks > 1 || (noCloseMask & 128) === 0) { const marker = ticks === 1 ? '`' : '`'.repeat(ticks); const end = src.indexOf(marker, i + ticks); if (end !== -1) { if (i > plainStart) out += escHtml(src.slice(plainStart, i)); let content = src.slice(i + ticks, end); if (ticks >= 2 && content.startsWith(' ') && content.endsWith(' ') && content.trim().length > 0) { content = content.slice(1, -1); } out += `<code>${escHtml(content)}</code>`; i = end + ticks; plainStart = i; continue; } if (ticks === 1) noCloseMask |= 128; } }
     if (ch === '<' && i + 2 < n && isAsciiLetterCode(src.charCodeAt(i + 1))) {
       const c1 = src.charCodeAt(i + 1) | 32; if (c1 === 98) { BR_TAG_Y_RE.lastIndex = i; const brMatch = BR_TAG_Y_RE.exec(src); if (brMatch) { if (i > plainStart) out += escHtml(src.slice(plainStart, i)); out += '<br>'; i += brMatch[0].length; plainStart = i; continue; } } SAFE_INLINE_TAG_Y_RE.lastIndex = i; const safeTagMatch = SAFE_INLINE_TAG_Y_RE.exec(src); if (safeTagMatch) { if (i > plainStart) out += escHtml(src.slice(plainStart, i)); const tag = safeTagMatch[1].toLowerCase(); const inner = safeTagMatch[2]; const matchLen = safeTagMatch[0].length; const renderedInner = (tag === 'code' || tag === 'kbd') ? escHtml(inner) : inlineMd(inner, depth + 1, imageLabel); out += `<${tag}>${renderedInner}</${tag}>`; i += matchLen; plainStart = i; continue; }
       if (c1 === 97) { SAFE_ANCHOR_TAG_Y_RE.lastIndex = i; const anchorMatch = SAFE_ANCHOR_TAG_Y_RE.exec(src); if (anchorMatch) { if (i > plainStart) out += escHtml(src.slice(plainStart, i)); const href = (anchorMatch[1] ?? anchorMatch[2] ?? '').trim(); const inner = anchorMatch[3] ?? ''; const matchLen = anchorMatch[0].length; const renderedInner = inlineMd(inner, depth + 1, imageLabel); const anchorHtml = renderAnchorHtml(href, renderedInner); out += anchorHtml ?? renderedInner; i += matchLen; plainStart = i; continue; } } if (c1 === 104 || c1 === 109 || c1 === 102) { AUTO_LINK_Y_RE.lastIndex = i; const autoMatch = AUTO_LINK_Y_RE.exec(src); if (autoMatch) { const url = autoMatch[1]; const anchorHtml = renderAnchorHtml(url, escHtml(url)); if (anchorHtml) { if (i > plainStart) out += escHtml(src.slice(plainStart, i)); out += anchorHtml; i += autoMatch[0].length; plainStart = i; continue; } } }
@@ -35,10 +35,10 @@ function inlineMd(src: string, depth = 0, imageLabel = 'Image'): string {
     if (ch === '[') { if (i + 1 < n && src[i + 1] === '^') { FOOTNOTE_REF_Y_RE.lastIndex = i; const fnMatch = FOOTNOTE_REF_Y_RE.exec(src); if (fnMatch) { if (i > plainStart) out += escHtml(src.slice(plainStart, i)); out += `<sup class="md-fn-ref">${escHtml(fnMatch[1])}</sup>`; i += fnMatch[0].length; plainStart = i; continue; } } const closeBracket = src.indexOf(']', i + 1); if (closeBracket !== -1 && closeBracket + 1 < n && src[closeBracket + 1] === '(') { const closeParen = findMatchingParen(src, closeBracket + 1); if (closeParen !== -1) { const label = src.slice(i + 1, closeBracket); const url = parseLinkTarget(src.slice(closeBracket + 2, closeParen)); const anchorHtml = renderAnchorHtml(url, inlineMd(label, depth + 1, imageLabel)); if (anchorHtml) { if (i > plainStart) out += escHtml(src.slice(plainStart, i)); out += anchorHtml; i = closeParen + 1; plainStart = i; continue; } } } }
     if (ch === '$' && (i === 0 || src[i - 1] !== '$') && i + 1 < n && src[i + 1] !== '$' && !SPACE_CHAR_RE.test(src[i + 1])) { let end = -1; for (let j = i + 1; j < n; j++) { if (src[j] === '\\' && j + 1 < n) { j++; continue; } if (src[j] === '\n') break; if (src[j] === '$') { if (j > i + 1 && !SPACE_CHAR_RE.test(src[j - 1]) && !(j + 1 < n && DIGIT_RE.test(src[j + 1]))) { end = j; } break; } } if (end !== -1) { const expr = src.slice(i + 1, end); if (!NUMERIC_MATH_RE.test(expr)) { if (i > plainStart) out += escHtml(src.slice(plainStart, i)); out += `<span class="md-math-inline">${renderMathHtml(expr, false)}</span>`; i = end + 1; plainStart = i; continue; } } }
     if (ch === '*' || ch === '_') {
-      const isUnder = ch === '_'; if (i + 3 < n && src[i + 1] === ch && src[i + 2] === ch && !SPACE_CHAR_RE.test(src[i + 3])) { const delim = isUnder ? '___' : '***'; if (!isUnder || !isWordChar(i > 0 ? src[i - 1] : undefined)) { const end = findClosingDelimiter(src, i + 3, delim, isUnder); if (end !== -1) { if (i > plainStart) out += escHtml(src.slice(plainStart, i)); out += `<strong><em>${inlineMd(src.slice(i + 3, end), depth + 1, imageLabel)}</em></strong>`; i = end + 3; plainStart = i; continue; } } } if (i + 2 < n && src[i + 1] === ch && !SPACE_CHAR_RE.test(src[i + 2])) { const delim = isUnder ? '__' : '**'; if (!isUnder || !isWordChar(i > 0 ? src[i - 1] : undefined)) { const end = findClosingDelimiter(src, i + 2, delim, isUnder); if (end !== -1) { if (i > plainStart) out += escHtml(src.slice(plainStart, i)); out += `<strong>${inlineMd(src.slice(i + 2, end), depth + 1, imageLabel)}</strong>`; i = end + 2; plainStart = i; continue; } } }
-      if (i + 1 < n && !SPACE_CHAR_RE.test(src[i + 1]) && src[i + 1] !== ch) { if (!isUnder || !isWordChar(i > 0 ? src[i - 1] : undefined)) { const end = findClosingDelimiter(src, i + 1, ch, isUnder); if (end !== -1) { if (i > plainStart) out += escHtml(src.slice(plainStart, i)); out += `<em>${inlineMd(src.slice(i + 1, end), depth + 1, imageLabel)}</em>`; i = end + 1; plainStart = i; continue; } } }
+      const isUnder = ch === '_'; const bitBase = isUnder ? 3 : 0; if ((noCloseMask & (1 << bitBase)) === 0 && i + 3 < n && src[i + 1] === ch && src[i + 2] === ch && !SPACE_CHAR_RE.test(src[i + 3])) { const delim = isUnder ? '___' : '***'; if (!isUnder || !isWordChar(i > 0 ? src[i - 1] : undefined)) { const end = findClosingDelimiter(src, i + 3, delim, isUnder); if (end !== -1) { if (i > plainStart) out += escHtml(src.slice(plainStart, i)); out += `<strong><em>${inlineMd(src.slice(i + 3, end), depth + 1, imageLabel)}</em></strong>`; i = end + 3; plainStart = i; continue; } noCloseMask |= 1 << bitBase; } } if ((noCloseMask & (2 << bitBase)) === 0 && i + 2 < n && src[i + 1] === ch && !SPACE_CHAR_RE.test(src[i + 2])) { const delim = isUnder ? '__' : '**'; if (!isUnder || !isWordChar(i > 0 ? src[i - 1] : undefined)) { const end = findClosingDelimiter(src, i + 2, delim, isUnder); if (end !== -1) { if (i > plainStart) out += escHtml(src.slice(plainStart, i)); out += `<strong>${inlineMd(src.slice(i + 2, end), depth + 1, imageLabel)}</strong>`; i = end + 2; plainStart = i; continue; } noCloseMask |= 2 << bitBase; } }
+      if ((noCloseMask & (4 << bitBase)) === 0 && i + 1 < n && !SPACE_CHAR_RE.test(src[i + 1]) && src[i + 1] !== ch) { if (!isUnder || !isWordChar(i > 0 ? src[i - 1] : undefined)) { const end = findClosingDelimiter(src, i + 1, ch, isUnder); if (end !== -1) { if (i > plainStart) out += escHtml(src.slice(plainStart, i)); out += `<em>${inlineMd(src.slice(i + 1, end), depth + 1, imageLabel)}</em>`; i = end + 1; plainStart = i; continue; } noCloseMask |= 4 << bitBase; } }
     }
-    if (ch === '~' && i + 2 < n && src[i + 1] === '~' && !SPACE_CHAR_RE.test(src[i + 2])) { const end = findClosingDelimiter(src, i + 2, '~~', false); if (end !== -1) { if (i > plainStart) out += escHtml(src.slice(plainStart, i)); out += `<del>${inlineMd(src.slice(i + 2, end), depth + 1, imageLabel)}</del>`; i = end + 2; plainStart = i; continue; } } if (ch === 'h' && (src.startsWith('https://', i) || src.startsWith('http://', i)) && (i === 0 || URL_PREV_RE.test(src[i - 1]))) { BARE_URL_Y_RE.lastIndex = i; const urlMatch = BARE_URL_Y_RE.exec(src); if (urlMatch) { const { url, trailing } = splitTrailingPunct(urlMatch[0]); if (url.length > 8) { if (i > plainStart) out += escHtml(src.slice(plainStart, i)); const safe = escHtml(url); out += `<a href="${safe}" target="_blank" rel="noopener noreferrer">${safe}</a>${escHtml(trailing)}`; i += urlMatch[0].length; plainStart = i; continue; } } } i++;
+    if (ch === '~' && (noCloseMask & 64) === 0 && i + 2 < n && src[i + 1] === '~' && !SPACE_CHAR_RE.test(src[i + 2])) { const end = findClosingDelimiter(src, i + 2, '~~', false); if (end !== -1) { if (i > plainStart) out += escHtml(src.slice(plainStart, i)); out += `<del>${inlineMd(src.slice(i + 2, end), depth + 1, imageLabel)}</del>`; i = end + 2; plainStart = i; continue; } noCloseMask |= 64; } if (ch === 'h' && (src.startsWith('https://', i) || src.startsWith('http://', i)) && (i === 0 || URL_PREV_RE.test(src[i - 1]))) { BARE_URL_Y_RE.lastIndex = i; const urlMatch = BARE_URL_Y_RE.exec(src); if (urlMatch) { const { url, trailing } = splitTrailingPunct(urlMatch[0]); if (url.length > 8) { if (i > plainStart) out += escHtml(src.slice(plainStart, i)); const safe = escHtml(url); out += `<a href="${safe}" target="_blank" rel="noopener noreferrer">${safe}</a>${escHtml(trailing)}`; i += urlMatch[0].length; plainStart = i; continue; } } } i++;
   }
   if (plainStart === 0) return escHtml(src); if (plainStart < n) out += escHtml(src.slice(plainStart)); return out;
 }
@@ -71,19 +71,24 @@ function renderBlocks(lines: string[], copyLabel: string, labels: Required<Markd
   }
   flushPara(); flushList(); return out;
 }
-const MD_CACHE_MAX = 512; const mdCache = new Map<string, string>(); const STREAM_MD_CACHE_MAX = 16; const STREAM_FENCE_OPEN_RE = /^(`{3,}|~{3,})/; const STREAM_DETAILS_OPEN_RE = /^<details(\s+open)?\s*>/i; const STREAM_DETAILS_CLOSE_RE = /<\/details>/i;
-interface StreamScanState { safeSplit: number; scanOffset: number; fenceChar: string; fenceLen: number; inMath: boolean; inDetails: boolean; }
-interface StreamMdEntry { labelsKey: string; stablePrefix: string; stableHtml: string; lastCharCode: number; lastFullText: string; lastFullHtml: string; scanOffset: number; fenceChar: string; fenceLen: number; inMath: boolean; inDetails: boolean; }
+const MD_CACHE_MAX = 512; const mdCache = new Map<string, string>(); const STREAM_MD_CACHE_MAX = 16; const STREAM_DETAILS_OPEN_RE = /^<details(\s+open)?\s*>/i; const STREAM_DETAILS_CLOSE_RE = /<\/details>/i;
+function renderCodeFenceOpenHtml(lang: string, copyLabel: string, runLabel: string): string {
+  const showRun = Boolean(runLabel) && isRunnableShellLang(lang);
+  const actionsHtml = showRun ? `<div class="code-actions"><button type="button" class="code-run" data-run>${escHtml(runLabel)}</button><button type="button" data-copy>${escHtml(copyLabel)}</button></div>` : `<button type="button" data-copy>${escHtml(copyLabel)}</button>`;
+  return `<div class="code"><div class="code-h"><span>${escHtml(lang || 'code')}</span>${actionsHtml}</div><pre><code>`;
+}
+interface StreamScanState { safeSplit: number; scanOffset: number; fenceChar: string; fenceLen: number; openFenceStart: number; openFenceBodyStart: number; openFenceLang: string; inMath: boolean; inDetails: boolean; }
+interface StreamMdEntry { labelsKey: string; stablePrefix: string; stableHtml: string; lastCharCode: number; lastFullText: string; lastFullHtml: string; scanOffset: number; fenceChar: string; fenceLen: number; openFenceStart: number; openFenceBodyStart: number; openFenceLang: string; openFencePreHtml: string; openFenceEscapedCode: string; openFenceEscapedEnd: number; inMath: boolean; inDetails: boolean; }
 const streamMdCache: StreamMdEntry[] = [];
-function scanSafeMarkdownSplit(normalized: string, startPos: number, initialSafeSplit: number, initFenceChar: string, initFenceLen: number, initInMath: boolean, initInDetails: boolean): StreamScanState {
-  const n = normalized.length; let pos = startPos; let safeSplit = initialSafeSplit; let fenceChar = initFenceChar; let fenceLen = initFenceLen; let inMath = initInMath; let inDetails = initInDetails;
+function scanSafeMarkdownSplit(normalized: string, startPos: number, initialSafeSplit: number, initFenceChar: string, initFenceLen: number, initOpenFenceStart: number, initOpenFenceBodyStart: number, initOpenFenceLang: string, initInMath: boolean, initInDetails: boolean): StreamScanState {
+  const n = normalized.length; let pos = startPos; let safeSplit = initialSafeSplit; let fenceChar = initFenceChar; let fenceLen = initFenceLen; let openFenceStart = initOpenFenceStart; let openFenceBodyStart = initOpenFenceBodyStart; let openFenceLang = initOpenFenceLang; let inMath = initInMath; let inDetails = initInDetails;
   while (pos < n) {
     const nl = normalized.indexOf('\n', pos);
     if (nl === -1) break;
     const trimmed = normalized.slice(pos, nl).trim();
     const nextPos = nl + 1;
     if (fenceLen > 0) {
-      if (isClosingFence(trimmed, fenceChar, fenceLen)) { fenceChar = ''; fenceLen = 0; }
+      if (isClosingFence(trimmed, fenceChar, fenceLen)) { fenceChar = ''; fenceLen = 0; openFenceStart = -1; openFenceBodyStart = -1; openFenceLang = ''; }
     } else if (inMath) {
       if (trimmed.endsWith('$$')) { inMath = false; }
     } else if (inDetails) {
@@ -93,8 +98,8 @@ function scanSafeMarkdownSplit(normalized: string, startPos: number, initialSafe
     } else {
       const ch = trimmed[0];
       if (ch === '`' || ch === '~') {
-        const fm = STREAM_FENCE_OPEN_RE.exec(trimmed);
-        if (fm) { fenceChar = fm[1][0]; fenceLen = fm[1].length; }
+        const fm = BLOCK_FENCE_RE.exec(trimmed);
+        if (fm) { fenceChar = fm[1][0]; fenceLen = fm[1].length; openFenceStart = pos; openFenceBodyStart = nextPos; openFenceLang = fm[2].trim(); }
       } else if (ch === '$' && trimmed.startsWith('$$')) {
         if (!(trimmed.length > 4 && trimmed.endsWith('$$'))) { inMath = true; }
       } else if (ch === '<' && STREAM_DETAILS_OPEN_RE.test(trimmed)) {
@@ -103,7 +108,7 @@ function scanSafeMarkdownSplit(normalized: string, startPos: number, initialSafe
     }
     pos = nextPos;
   }
-  return { safeSplit, scanOffset: pos, fenceChar, fenceLen, inMath, inDetails };
+  return { safeSplit, scanOffset: pos, fenceChar, fenceLen, openFenceStart, openFenceBodyStart, openFenceLang, inMath, inDetails };
 }
 function renderStreamingMarkdownHtml(
   normalized: string, labelsKey: string, copyLabel: string, resolved: Required<MarkdownLabels>
@@ -129,11 +134,11 @@ function renderStreamingMarkdownHtml(
   let baseOffset = 0;
   let baseHtml = '';
   let scan: StreamScanState;
-  if (contIdx !== -1) {
-    const entry = streamMdCache[contIdx];
-    baseOffset = entry.stablePrefix.length;
-    baseHtml = entry.stableHtml;
-    scan = scanSafeMarkdownSplit(normalized, entry.scanOffset, baseOffset, entry.fenceChar, entry.fenceLen, entry.inMath, entry.inDetails);
+  const prevCont = contIdx !== -1 ? streamMdCache[contIdx] : null;
+  if (prevCont) {
+    baseOffset = prevCont.stablePrefix.length;
+    baseHtml = prevCont.stableHtml;
+    scan = scanSafeMarkdownSplit(normalized, prevCont.scanOffset, baseOffset, prevCont.fenceChar, prevCont.fenceLen, prevCont.openFenceStart, prevCont.openFenceBodyStart, prevCont.openFenceLang, prevCont.inMath, prevCont.inDetails);
   } else {
     // 3. Fallback: longest matching stablePrefix
     let matchedLen = 0;
@@ -146,7 +151,7 @@ function renderStreamingMarkdownHtml(
     }
     baseOffset = matchedIdx !== -1 ? matchedLen : 0;
     baseHtml = matchedIdx !== -1 ? streamMdCache[matchedIdx].stableHtml : '';
-    scan = scanSafeMarkdownSplit(normalized, baseOffset, baseOffset, '', 0, false, false);
+    scan = scanSafeMarkdownSplit(normalized, baseOffset, baseOffset, '', 0, -1, -1, '', false, false);
   }
   const nextSplit = scan.safeSplit;
   let stableHtml = baseHtml;
@@ -158,8 +163,53 @@ function renderStreamingMarkdownHtml(
     stablePrefix = normalized.slice(0, nextSplit);
     lastCharCode = normalized.charCodeAt(nextSplit - 1);
   }
-  const tail = nextSplit > 0 ? normalized.slice(nextSplit) : normalized;
-  const tailHtml = tail ? renderBlocks(tail.split('\n'), copyLabel, resolved).join('') : '';
+  let tailHtml = '';
+  let openFencePreHtml = '';
+  let openFenceEscapedCode = '';
+  let openFenceEscapedEnd = -1;
+  if (scan.fenceLen > 0 && scan.openFenceBodyStart >= 0 && scan.openFenceStart >= nextSplit) {
+    // Incremental O(delta) rendering for long unclosed streaming code fences
+    const reuseFence = Boolean(prevCont && prevCont.openFenceBodyStart === scan.openFenceBodyStart && prevCont.openFenceStart === scan.openFenceStart && prevCont.openFencePreHtml);
+    if (reuseFence && prevCont) {
+      openFencePreHtml = prevCont.openFencePreHtml;
+      openFenceEscapedCode = prevCont.openFenceEscapedCode;
+      openFenceEscapedEnd = prevCont.openFenceEscapedEnd;
+    } else {
+      const beforeFenceHtml = scan.openFenceStart > nextSplit ? renderBlocks(normalized.slice(nextSplit, scan.openFenceStart - 1).split('\n'), copyLabel, resolved).join('') : '';
+      openFencePreHtml = beforeFenceHtml + renderCodeFenceOpenHtml(scan.openFenceLang, copyLabel, resolved.run);
+      openFenceEscapedCode = '';
+      openFenceEscapedEnd = scan.openFenceBodyStart;
+    }
+    if (scan.scanOffset > scan.openFenceBodyStart) {
+      const completeEnd = scan.scanOffset - 1;
+      if (openFenceEscapedEnd === scan.openFenceBodyStart) {
+        openFenceEscapedCode = escHtml(normalized.slice(scan.openFenceBodyStart, completeEnd));
+      } else if (completeEnd > openFenceEscapedEnd) {
+        openFenceEscapedCode += escHtml(normalized.slice(openFenceEscapedEnd, completeEnd));
+      }
+      openFenceEscapedEnd = completeEnd;
+      let codeHtml: string;
+      if (scan.scanOffset === normalized.length) {
+        codeHtml = `${openFenceEscapedCode}\n`;
+      } else {
+        const partial = normalized.slice(scan.scanOffset);
+        codeHtml = isClosingFence(partial.trim(), scan.fenceChar, scan.fenceLen) ? openFenceEscapedCode : `${openFenceEscapedCode}\n${escHtml(partial)}`;
+      }
+      tailHtml = `${openFencePreHtml}${codeHtml}</code></pre></div>`;
+    } else {
+      let codeHtml = '';
+      if (scan.scanOffset < normalized.length) {
+        const partial = normalized.slice(scan.openFenceBodyStart);
+        if (!isClosingFence(partial.trim(), scan.fenceChar, scan.fenceLen)) {
+          codeHtml = escHtml(partial);
+        }
+      }
+      tailHtml = `${openFencePreHtml}${codeHtml}</code></pre></div>`;
+    }
+  } else {
+    const tail = nextSplit > 0 ? normalized.slice(nextSplit) : normalized;
+    tailHtml = tail ? renderBlocks(tail.split('\n'), copyLabel, resolved).join('') : '';
+  }
   const fullHtml = `<div class="md">${stableHtml}${tailHtml}</div>`;
   const updated: StreamMdEntry = {
     labelsKey,
@@ -171,6 +221,12 @@ function renderStreamingMarkdownHtml(
     scanOffset: scan.scanOffset,
     fenceChar: scan.fenceChar,
     fenceLen: scan.fenceLen,
+    openFenceStart: scan.openFenceStart,
+    openFenceBodyStart: scan.openFenceBodyStart,
+    openFenceLang: scan.openFenceLang,
+    openFencePreHtml,
+    openFenceEscapedCode,
+    openFenceEscapedEnd,
     inMath: scan.inMath,
     inDetails: scan.inDetails,
   };

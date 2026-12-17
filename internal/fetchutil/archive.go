@@ -3,6 +3,7 @@ package fetchutil
 import (
 	"archive/tar"
 	"archive/zip"
+	"bufio"
 	"compress/gzip"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 const defaultMaxExtractTotalBytes, defaultMaxDecompressedBytes, defaultMaxExtractFiles, minMaxScannedEntries = 1 << 30, 2 << 30, 4096, 65536
@@ -143,13 +145,25 @@ func createSafeFlatSymlink(target, rawLink string, rejectUnsafe bool) error {
 	}
 	return nil
 }
+var tarGzBufReaderPool = sync.Pool{
+	New: func() any {
+		return bufio.NewReaderSize(nil, 256*1024)
+	},
+}
+
 func walkTarGz(archivePath string, opts ExtractOptions, fn func(hdr *tar.Header, r io.Reader, cleaned string) (stop bool, err error)) error {
 	f, err := os.Open(archivePath)
 	if err != nil {
 		return &FileOpError{Op: "open", Err: err}
 	}
 	defer f.Close()
-	gz, err := gzip.NewReader(f)
+	br := tarGzBufReaderPool.Get().(*bufio.Reader)
+	br.Reset(f)
+	defer func() {
+		br.Reset(nil)
+		tarGzBufReaderPool.Put(br)
+	}()
+	gz, err := gzip.NewReader(br)
 	if err != nil {
 		return fmt.Errorf("invalid gzip archive: %w", err)
 	}

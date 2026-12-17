@@ -24,4 +24,10 @@ const AppOverlaysInner: React.FC<AppOverlaysProps> = ({ shadeOpen, panelOpen, pa
     </>
   );
 };
-export const AppOverlays = React.memo(AppOverlaysInner, shallowPropsEqual);
+function areAllOverlaysClosed(p: AppOverlaysProps): boolean {
+  return !p.shadeOpen && !p.panelOpen && !p.collabPeerId && !p.createOpen && !p.confirmOpts && !p.loginOpen && !p.toastMsg;
+}
+export const AppOverlays = React.memo(AppOverlaysInner, (prev, next) => {
+  if (areAllOverlaysClosed(prev) && areAllOverlaysClosed(next)) return true;
+  return shallowPropsEqual(prev, next);
+});

@@ -262,12 +262,12 @@ readLoop:
 			serveCancel()
 			break
 		}
-		line := strings.TrimSpace(string(rawLine))
-		if line == "" {
+		trimmed := bytes.TrimSpace(rawLine)
+		if len(trimmed) == 0 {
 			continue
 		}
 		var req rpcRequest
-		if err := json.Unmarshal([]byte(line), &req); err != nil {
+		if err := json.Unmarshal(trimmed, &req); err != nil {
 			if encErr := writeResp(rpcResponse{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{Code: -32700, Message: "parse error"}}); encErr != nil {
 				recordWriteErr(encErr)
 				break
@@ -1027,14 +1027,29 @@ func isComputerUseTool(name string) bool {
 	}
 	return false
 }
-func (s *Server) visibleTools(ctx context.Context) []map[string]any {
-	all := toolDefinitions()
-	byName := make(map[string]map[string]any, len(all))
-	for _, t := range all {
-		if n, ok := t["name"].(string); ok {
-			byName[n] = t
+var (
+	toolDefsOnce   sync.Once
+	cachedToolDefs []map[string]any
+	cachedToolMap  map[string]map[string]any
+)
+
+func cachedToolDefinitionsByName() map[string]map[string]any {
+	toolDefsOnce.Do(func() {
+		all := toolDefinitions()
+		cachedToolDefs = all
+		byName := make(map[string]map[string]any, len(all))
+		for _, t := range all {
+			if n, ok := t["name"].(string); ok {
+				byName[n] = t
+			}
 		}
-	}
+		cachedToolMap = byName
+	})
+	return cachedToolMap
+}
+
+func (s *Server) visibleTools(ctx context.Context) []map[string]any {
+	byName := cachedToolDefinitionsByName()
 	if s.client.Policy().IsComputerUse() {
 		names := ComputerUseToolNames()
 		out := make([]map[string]any, 0, len(names))

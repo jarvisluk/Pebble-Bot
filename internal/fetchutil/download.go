@@ -132,16 +132,92 @@ func safeDialContextWithLookup(baseDial func(ctx context.Context, network, addr 
 				return nil, fmt.Errorf("resolved %q to %w", host, err)
 			}
 		}
-		var lastErr error
-		for _, ipAddr := range ips {
-			conn, derr := baseDial(ctx, network, net.JoinHostPort(ipAddr.IP.String(), port))
-			if derr == nil {
-				return conn, nil
-			}
-			lastErr = derr
+		if len(ips) == 1 {
+			return baseDial(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
 		}
-		return nil, lastErr
+		return dialHappyEyeballs(ctx, baseDial, network, ips, port)
 	}
+}
+
+const happyEyeballsStagger = 150 * time.Millisecond
+
+func dialHappyEyeballs(ctx context.Context, baseDial func(context.Context, string, string) (net.Conn, error), network string, ips []net.IPAddr, port string) (net.Conn, error) {
+	dialCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	type dialResult struct {
+		conn net.Conn
+		err  error
+	}
+	resCh := make(chan dialResult, len(ips))
+	launch := func(ip net.IP) {
+		addr := net.JoinHostPort(ip.String(), port)
+		go func() {
+			conn, err := baseDial(dialCtx, network, addr)
+			if err == nil && dialCtx.Err() != nil {
+				_ = conn.Close()
+				err = dialCtx.Err()
+				conn = nil
+			}
+			resCh <- dialResult{conn: conn, err: err}
+		}()
+	}
+
+	nextIdx := 0
+	inFlight := 0
+	launch(ips[nextIdx].IP)
+	nextIdx++
+	inFlight++
+
+	timer := time.NewTimer(happyEyeballsStagger)
+	defer timer.Stop()
+
+	var lastErr error
+	for inFlight > 0 {
+		var timerCh <-chan time.Time
+		if nextIdx < len(ips) {
+			timerCh = timer.C
+		}
+		select {
+		case res := <-resCh:
+			inFlight--
+			if res.err == nil && res.conn != nil {
+				cancel()
+				return res.conn, nil
+			}
+			lastErr = res.err
+			if nextIdx < len(ips) {
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				launch(ips[nextIdx].IP)
+				nextIdx++
+				inFlight++
+				if nextIdx < len(ips) {
+					timer.Reset(happyEyeballsStagger)
+				}
+			}
+		case <-timerCh:
+			if nextIdx < len(ips) {
+				launch(ips[nextIdx].IP)
+				nextIdx++
+				inFlight++
+				if nextIdx < len(ips) {
+					timer.Reset(happyEyeballsStagger)
+				}
+			}
+		case <-ctx.Done():
+			cancel()
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, ctx.Err()
+		}
+	}
+	return nil, lastErr
 }
 
 type safeRoundTripper struct {
@@ -172,15 +248,40 @@ func (s *safeRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) 
 	}
 	return s.rt.RoundTrip(req)
 }
+var (
+	safeTransportCacheMu sync.RWMutex
+	safeTransportCache   = make(map[*http.Transport]*safeRoundTripper, 8)
+)
+
+const safeTransportCacheMaxEntries = 64
+
 func WrapSafeTransport(baseRT http.RoundTripper, allowPrivate bool) http.RoundTripper {
 	zzIf(baseRT == nil, func() { baseRT = http.DefaultTransport })
 	if allowPrivate {
 		return baseRT
 	}
+	if srt, ok := baseRT.(*safeRoundTripper); ok && !srt.allowPrivate {
+		return srt
+	}
 	if tr, ok := baseRT.(*http.Transport); ok {
-		cloned := tr.Clone()
-		cloned.DialContext = SafeDialContext(cloned.DialContext)
-		return &safeRoundTripper{rt: cloned, proxyFn: cloned.Proxy, allowPrivate: false}
+		safeTransportCacheMu.RLock()
+		cached := safeTransportCache[tr]
+		safeTransportCacheMu.RUnlock()
+		if cached != nil {
+			return cached
+		}
+		safeTransportCacheMu.Lock()
+		if cached = safeTransportCache[tr]; cached == nil {
+			if len(safeTransportCache) >= safeTransportCacheMaxEntries {
+				safeTransportCache = make(map[*http.Transport]*safeRoundTripper, 8)
+			}
+			cloned := tr.Clone()
+			cloned.DialContext = SafeDialContext(cloned.DialContext)
+			cached = &safeRoundTripper{rt: cloned, proxyFn: cloned.Proxy, allowPrivate: false}
+			safeTransportCache[tr] = cached
+		}
+		safeTransportCacheMu.Unlock()
+		return cached
 	}
 	return &safeRoundTripper{rt: baseRT, allowPrivate: false}
 }
@@ -445,10 +546,12 @@ func WriteFileLimited(destPath string, r io.Reader, maxBytes int64, mode os.File
 	}()
 	var n int64
 	var copyErr error
+	bufPtr := fetchCopyBufPool.Get().(*[]byte)
+	defer fetchCopyBufPool.Put(bufPtr)
 	if maxBytes > 0 {
-		n, copyErr = io.Copy(tmp, io.LimitReader(r, maxBytes+1))
+		n, copyErr = io.CopyBuffer(tmp, io.LimitReader(r, maxBytes+1), *bufPtr)
 	} else {
-		n, copyErr = io.Copy(tmp, r)
+		n, copyErr = io.CopyBuffer(tmp, r, *bufPtr)
 	}
 	if copyErr != nil {
 		return n, copyErr

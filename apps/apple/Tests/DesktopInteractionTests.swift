@@ -310,4 +310,200 @@ final class DesktopInteractionTests: XCTestCase {
         XCTAssertEqual(DesktopTelemetryFormat.rttText(nil, live: true), "—")
         XCTAssertEqual(DesktopTelemetryFormat.rttText(18, live: false), "—")
     }
+
+    func testPointerButtonBitmaskEncoding() {
+        XCTAssertEqual(DesktopPointerButtonMask.bit(for: "left"), 1)
+        XCTAssertEqual(DesktopPointerButtonMask.bit(for: "right"), 2)
+        XCTAssertEqual(DesktopPointerButtonMask.bit(for: "middle"), 4)
+        XCTAssertEqual(DesktopPointerButtonMask.bit(for: "back"), 8)
+        XCTAssertEqual(DesktopPointerButtonMask.bit(for: "forward"), 16)
+        XCTAssertEqual(DesktopPointerButtonMask.bit(for: "unknown"), 0)
+
+        XCTAssertEqual(DesktopPointerButtonMask.bitmask(for: []), 0)
+        XCTAssertEqual(DesktopPointerButtonMask.bitmask(for: ["left"]), 1)
+        XCTAssertEqual(DesktopPointerButtonMask.bitmask(for: ["left", "right"]), 3)
+        XCTAssertEqual(DesktopPointerButtonMask.bitmask(for: ["middle", "back", "forward"]), 28)
+    }
+
+    func testAdaptiveMoveCoalescerUsesFastDragCadenceAndPreservesButtonTransitions() {
+        var coalescer = DesktopAdaptiveMoveCoalescer(hoverInterval: 0.016, dragInterval: 0.008)
+
+        // Hover moves coalesce at 16ms.
+        let h1 = coalescer.enqueue(["kind": "move", "nx": 0.1, "ny": 0.1, "buttons": 0, "buttonsSet": true], now: 1.000)
+        XCTAssertNotNil(h1)
+        XCTAssertNil(coalescer.enqueue(["kind": "move", "nx": 0.2, "ny": 0.1, "buttons": 0, "buttonsSet": true], now: 1.010))
+        XCTAssertEqual(coalescer.flush(now: 1.016)?["nx"] as? Double, 0.2)
+
+        // Button transition (0 -> 1) is never dropped or delayed even within the throttle window.
+        let d1 = coalescer.enqueue(["kind": "move", "nx": 0.25, "ny": 0.2, "buttons": 1, "buttonsSet": true], now: 1.018)
+        XCTAssertNotNil(d1)
+        XCTAssertEqual(d1?["buttons"] as? Int, 1)
+
+        // Drag moves coalesce at 8ms (120Hz), not 16ms.
+        XCTAssertNil(coalescer.enqueue(["kind": "move", "nx": 0.30, "ny": 0.2, "buttons": 1, "buttonsSet": true], now: 1.022))
+        XCTAssertLessThanOrEqual(coalescer.nextFlushDelay(now: 1.022), 0.005)
+        let dFlushed = coalescer.flush(now: 1.026)
+        XCTAssertEqual(dFlushed?["nx"] as? Double, 0.30)
+
+        // Next drag move 8ms later passes immediately.
+        let d2 = coalescer.enqueue(["kind": "move", "nx": 0.40, "ny": 0.2, "buttons": 1, "buttonsSet": true], now: 1.035)
+        XCTAssertNotNil(d2)
+
+        // Release transition (1 -> 0) passes immediately even 1ms later.
+        let r1 = coalescer.enqueue(["kind": "move", "nx": 0.41, "ny": 0.2, "buttons": 0, "buttonsSet": true], now: 1.036)
+        XCTAssertNotNil(r1)
+        XCTAssertEqual(r1?["buttons"] as? Int, 0)
+    }
+
+    @MainActor
+    func testControlClientAvoidsDoubleCoalescingAndPreservesButtonTransitions() {
+        let client = DesktopControlClient()
+        var sent: [[String: Any]] = []
+        client.connected = true
+        client.onSendControlJSONForTesting = { obj in sent.append(obj) }
+
+        // Upstream-coalesced drag moves bypass second throttling and strip internal marker.
+        XCTAssertTrue(client.sendInput([
+            "kind": "move", "nx": 0.1, "ny": 0.1, "buttons": 1, "buttonsSet": true,
+            DesktopControlClient.coalescedMarkerKey: true
+        ]))
+        XCTAssertTrue(client.sendInput([
+            "kind": "move", "nx": 0.2, "ny": 0.2, "buttons": 1, "buttonsSet": true,
+            DesktopControlClient.coalescedMarkerKey: true
+        ]))
+        XCTAssertEqual(sent.count, 2)
+        let ev0 = sent[0]["event"] as? [String: Any]
+        let ev1 = sent[1]["event"] as? [String: Any]
+        XCTAssertNil(ev0?[DesktopControlClient.coalescedMarkerKey])
+        XCTAssertEqual(ev0?["buttons"] as? Int, 1)
+        XCTAssertEqual(ev0?["buttonsSet"] as? Bool, true)
+        XCTAssertEqual(ev1?["nx"] as? Double, 0.2)
+
+        // Direct uncoalesced caller: button transition (1 -> 0) must not be dropped.
+        XCTAssertTrue(client.sendInput(["kind": "move", "nx": 0.25, "ny": 0.25, "buttons": 0, "buttonsSet": true]))
+        XCTAssertEqual(sent.count, 3)
+        let ev2 = sent[2]["event"] as? [String: Any]
+        XCTAssertEqual(ev2?["buttons"] as? Int, 0)
+    }
+
+    @MainActor
+    func testControlClientDropReconnectSendsReleaseAllAndResetsLocalInput() {
+        let client = DesktopControlClient()
+        var sent: [[String: Any]] = []
+        client.connected = true
+        client.onSendControlJSONForTesting = { obj in sent.append(obj) }
+
+        let seqBefore = client.inputResetSeq
+        XCTAssertTrue(client.sendInput(["kind": "down", "button": "left", "nx": 0.3, "ny": 0.3]))
+        XCTAssertEqual(sent.count, 1)
+
+        // Scenario A: WS drops mid-drag -> local inputResetSeq increments, connected becomes false.
+        client.handleTransportDropped()
+        XCTAssertFalse(client.connected)
+        XCTAssertEqual(client.inputResetSeq, seqBefore + 1)
+
+        // Reconnect + hello -> automatically sends release_all so remote buttons never stick.
+        client.connected = true
+        client.applyControlMessage(["type": "hello", "platform": "darwin", "targetState": "live"])
+        XCTAssertEqual(sent.last?["type"] as? String, "release_all")
+    }
+
+    @MainActor
+    func testControlClientSuppressesDragSpamOnOverloadControlHeldAndOffline() {
+        let client = DesktopControlClient()
+        var sent: [[String: Any]] = []
+        client.connected = true
+        client.onSendControlJSONForTesting = { obj in sent.append(obj) }
+
+        // Scenario B1: control_held ack releases local drag state and suppresses subsequent moves.
+        let seq0 = client.inputResetSeq
+        client.applyControlMessage(["type": "input_ack", "id": 1, "ok": false, "code": "control_held", "error": "held"])
+        XCTAssertEqual(client.inputResetSeq, seq0 + 1)
+        XCTAssertFalse(client.sendInput(["kind": "move", "nx": 0.4, "ny": 0.4, "buttons": 1, "buttonsSet": true]))
+        XCTAssertEqual(sent.count, 0)
+
+        // Recovery via ok=true ack allows moves again.
+        client.applyControlMessage(["type": "input_ack", "id": 2, "ok": true])
+        XCTAssertTrue(client.sendInput(["kind": "move", "nx": 0.45, "ny": 0.45, "buttons": 0, "buttonsSet": true]))
+        XCTAssertEqual(sent.count, 1)
+
+        // Scenario B2: input_overloaded backs off moves and resets local held state.
+        let seq1 = client.inputResetSeq
+        client.applyControlMessage(["type": "input_ack", "id": 3, "ok": false, "code": "input_overloaded", "error": "busy"])
+        XCTAssertEqual(client.inputResetSeq, seq1 + 1)
+        XCTAssertFalse(client.sendInput(["kind": "move", "nx": 0.5, "ny": 0.5, "buttons": 1, "buttonsSet": true]))
+        XCTAssertEqual(sent.count, 1)
+
+        // Scenario B3: target_offline suppresses moves and resets local held state.
+        client.applyControlMessage(["type": "input_ack", "id": 4, "ok": true])
+        let seq2 = client.inputResetSeq
+        client.applyControlMessage(["type": "target_state", "state": "offline", "code": "target_offline"])
+        XCTAssertEqual(client.inputResetSeq, seq2 + 1)
+        XCTAssertFalse(client.sendInput(["kind": "move", "nx": 0.6, "ny": 0.6, "buttons": 1, "buttonsSet": true]))
+    }
+
+    #if os(macOS)
+    @MainActor
+    func testMacCanvasPreventsWindowDragAndReleasesHeldButtonsBeforeBlur() {
+        let view = SampleBufferCanvasNSView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+        XCTAssertFalse(view.mouseDownCanMoveWindow)
+
+        var events: [[String: Any]] = []
+        var blurOrder: [String] = []
+        view.mapPoint = { pt, size, _ in
+            DesktopMappedPoint(x: Double(pt.x), y: Double(pt.y), nx: Double(pt.x / size.width), ny: Double(pt.y / size.height))
+        }
+        view.onInput = { ev in
+            events.append(ev)
+            if let k = ev["kind"] as? String { blurOrder.append(k) }
+        }
+        view.onBlur = { blurOrder.append("blur") }
+
+        let downEvent = NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: NSPoint(x: 100, y: 50),
+            modifierFlags: [],
+            timestamp: 1.0,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 1.0
+        )!
+        let dragEvent = NSEvent.mouseEvent(
+            with: .leftMouseDragged,
+            location: NSPoint(x: 140, y: 80),
+            modifierFlags: [],
+            timestamp: 1.02,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 2,
+            clickCount: 1,
+            pressure: 1.0
+        )!
+        view.mouseDown(with: downEvent)
+        view.mouseDragged(with: dragEvent)
+
+        XCTAssertEqual(view.currentHeldButtonsForTesting, ["left"])
+        let moveEvent = events.last
+        XCTAssertEqual(moveEvent?["kind"] as? String, "move")
+        XCTAssertEqual(moveEvent?["buttons"] as? Int, DesktopPointerButtonMask.left)
+        XCTAssertEqual(moveEvent?["buttonsSet"] as? Bool, true)
+
+        // Scenario C: hiding the view mid-drag sends "up" for every held button BEFORE onBlur.
+        blurOrder.removeAll()
+        view.isHidden = true
+        XCTAssertTrue(view.currentHeldButtonsForTesting.isEmpty)
+        XCTAssertEqual(blurOrder, ["up", "blur"])
+
+        // Local-only reset via inputResetSeq clears heldButtons without emitting remote up/blur.
+        view.isHidden = false
+        view.mouseDown(with: downEvent)
+        XCTAssertEqual(view.currentHeldButtonsForTesting, ["left"])
+        blurOrder.removeAll()
+        view.inputResetSeq += 1
+        XCTAssertTrue(view.currentHeldButtonsForTesting.isEmpty)
+        XCTAssertTrue(blurOrder.isEmpty)
+    }
+    #endif
 }

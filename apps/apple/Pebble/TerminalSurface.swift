@@ -19,6 +19,79 @@ enum TerminalPasteOutcome: Equatable {
     case emptyClipboard
 }
 
+struct TerminalOutputBatcher: Sendable {
+    let intervalSec: TimeInterval
+    let maxChunks: Int
+    let maxChars: Int
+    private(set) var pending: [String] = []
+    private(set) var pendingChars: Int = 0
+    private(set) var lastFlushAt: TimeInterval = -1000
+
+    init(intervalSec: TimeInterval = 0.008, maxChunks: Int = 64, maxChars: Int = 65_536) {
+        self.intervalSec = intervalSec
+        self.maxChunks = max(1, maxChunks)
+        self.maxChars = max(1, maxChars)
+    }
+
+    var isEmpty: Bool { pending.isEmpty }
+
+    mutating func reset() {
+        pending.removeAll(keepingCapacity: true)
+        pendingChars = 0
+        lastFlushAt = -1000
+    }
+
+    mutating func enqueue(_ b64: String, now: TimeInterval) -> [String]? {
+        guard !b64.isEmpty else { return nil }
+        if pending.isEmpty && (now - lastFlushAt >= intervalSec) {
+            lastFlushAt = now
+            return [b64]
+        }
+        pending.append(b64)
+        pendingChars += b64.utf8.count
+        if pending.count >= maxChunks || pendingChars >= maxChars {
+            return flush(now: now)
+        }
+        return nil
+    }
+
+    mutating func flush(now: TimeInterval) -> [String]? {
+        guard !pending.isEmpty else { return nil }
+        let out = pending
+        pending.removeAll(keepingCapacity: true)
+        pendingChars = 0
+        lastFlushAt = now
+        return out
+    }
+
+    func nextFlushDelay(now: TimeInterval) -> TimeInterval {
+        max(0.001, intervalSec - (now - lastFlushAt))
+    }
+
+    static func sanitizeBase64(_ b64: String) -> String {
+        b64.contains("'") ? b64.replacingOccurrences(of: "'", with: "") : b64
+    }
+
+    static func buildWriteJS(chunks: [String]) -> String? {
+        guard !chunks.isEmpty else { return nil }
+        if chunks.count == 1 {
+            let escaped = sanitizeBase64(chunks[0])
+            return "window.__pebbleTerm && window.__pebbleTerm.writeBase64('\(escaped)');"
+        }
+        var script = "if(window.__pebbleTerm){var t=window.__pebbleTerm;"
+        var estimatedBytes = script.utf8.count + 4
+        for c in chunks { estimatedBytes += c.utf8.count + 18 }
+        script.reserveCapacity(estimatedBytes)
+        for c in chunks {
+            script.append("t.writeBase64('")
+            script.append(sanitizeBase64(c))
+            script.append("');")
+        }
+        script.append("}")
+        return script
+    }
+}
+
 @MainActor @Observable
 final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
     var connected = false
@@ -33,6 +106,8 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
     @ObservationIgnored private var isWebReady = false
     @ObservationIgnored private var desiredActive = true
     @ObservationIgnored private var pendingChunks: [String] = []
+    @ObservationIgnored private var outputBatcher = TerminalOutputBatcher()
+    @ObservationIgnored private var outputFlushTask: Task<Void, Never>?
     @ObservationIgnored private var lastCols = 80
     @ObservationIgnored private var lastRows = 24
     @ObservationIgnored private var generation = 0
@@ -82,6 +157,9 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
         generation += 1
         receiveLoop?.cancel()
         receiveLoop = nil
+        outputFlushTask?.cancel()
+        outputFlushTask = nil
+        outputBatcher.reset()
         wsTask?.cancel(with: .goingAway, reason: nil)
         wsTask = nil
         wsDelegate = nil
@@ -234,7 +312,7 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
                 if !self.pendingChunks.isEmpty {
                     let queued = self.pendingChunks
                     self.pendingChunks.removeAll()
-                    for b64 in queued { self.writeBase64(b64) }
+                    self.writeBase64Batch(queued)
                 }
                 if self.connected {
                     self.sendJSON(["type": "resize", "cols": self.lastCols, "rows": self.lastRows])
@@ -280,27 +358,29 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
         while !Task.isCancelled {
             do {
                 let message = try await ws.receive()
-                let rawText: String
+                let jsonData: Data
                 switch message {
-                case .string(let s): rawText = s
-                case .data(let d): rawText = String(data: d, encoding: .utf8) ?? ""
+                case .string(let s): jsonData = Data(s.utf8)
+                case .data(let d): jsonData = d
                 @unknown default: continue
                 }
-                guard let obj = try? JSONSerialization.jsonObject(with: Data(rawText.utf8)) as? [String: Any],
+                guard let obj = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
                       let type = obj["type"] as? String else { continue }
                 let b64 = obj["data"] as? String
                 let ec = (obj["exitCode"] as? NSNumber)?.intValue
                 await MainActor.run { [weak self] in
                     guard let self, self.generation == gen else { return }
                     if type == "output", let b64, !b64.isEmpty {
-                        if self.isWebReady { self.writeBase64(b64) } else { self.pendingChunks.append(b64) }
+                        if self.isWebReady { self.enqueueBase64Output(b64, gen: gen) } else { self.pendingChunks.append(b64) }
                     } else if type == "exit" {
+                        self.flushPendingOutput()
                         self.exitCode = ec ?? 0
                     }
                 }
             } catch {
                 await MainActor.run { [weak self] in
                     guard let self, self.generation == gen else { return }
+                    self.flushPendingOutput()
                     self.connected = false
                 }
                 return
@@ -308,9 +388,36 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
         }
     }
 
-    private func writeBase64(_ b64: String) {
-        let escaped = b64.replacingOccurrences(of: "'", with: "")
-        evalJS("window.__pebbleTerm && window.__pebbleTerm.writeBase64('\(escaped)');")
+    private func enqueueBase64Output(_ b64: String, gen: Int) {
+        let now = CFAbsoluteTimeGetCurrent()
+        if let immediate = outputBatcher.enqueue(b64, now: now) {
+            outputFlushTask?.cancel()
+            outputFlushTask = nil
+            writeBase64Batch(immediate)
+            return
+        }
+        guard outputFlushTask == nil else { return }
+        let delayNs = UInt64(outputBatcher.nextFlushDelay(now: now) * 1_000_000_000)
+        outputFlushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: delayNs)
+            guard let self, !Task.isCancelled, self.generation == gen else { return }
+            self.outputFlushTask = nil
+            self.flushPendingOutput()
+        }
+    }
+
+    private func flushPendingOutput() {
+        outputFlushTask?.cancel()
+        outputFlushTask = nil
+        if let batch = outputBatcher.flush(now: CFAbsoluteTimeGetCurrent()) {
+            writeBase64Batch(batch)
+        }
+    }
+
+    private func writeBase64Batch(_ chunks: [String]) {
+        if let script = TerminalOutputBatcher.buildWriteJS(chunks: chunks) {
+            evalJS(script)
+        }
     }
 
     private func evalJS(_ script: String) {

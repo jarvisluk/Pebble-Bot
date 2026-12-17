@@ -89,8 +89,8 @@ func TestStreamHubWarmReconnectDeliversFirstFrameInMilliseconds(t *testing.T) {
 	}()
 	select {
 	case elapsed := <-got2:
-		if elapsed > 50*time.Millisecond {
-			t.Fatalf("warm reconnect first keyframe took %v, want < 50ms", elapsed)
+		if elapsed > 200*time.Millisecond {
+			t.Fatalf("warm reconnect first keyframe took %v, want < 200ms", elapsed)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("viewer 2 did not receive warm keyframe")

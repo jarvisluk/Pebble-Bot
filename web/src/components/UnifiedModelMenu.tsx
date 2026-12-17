@@ -5,10 +5,12 @@ import {
   formatModelDisplayName,
   getModelCatalogIndex,
   pickModelVariant,
+  resolveCatalogForModel,
   resolveHarnessDefaultModel,
   splitModelRoutePrefix,
   type GroupedModel,
   type ModelCatalogRow,
+  type ThinkingLevel,
 } from '../lib/composerModel';
 import { translate } from '../lib/i18n';
 import { HarnessIcon } from './HarnessIcon';
@@ -33,6 +35,7 @@ export interface UnifiedModelMenuProps {
   defaultRowModel?: string;
   loading?: boolean;
   saving?: boolean;
+  preferredThinkingLevel?: string;
   headerOptions?: React.ReactNode;
   onDraftChange?: (harness: string, model: string) => void;
   onConfirm: (harness: string, model: string) => void;
@@ -102,6 +105,7 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
   defaultRowModel,
   loading = false,
   saving = false,
+  preferredThinkingLevel = '',
   headerOptions,
   onDraftChange,
   onConfirm,
@@ -114,12 +118,25 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
   const t = useCallback((k: string, vars?: Record<string, string | number>) => translate(lang, k, vars), [lang]);
   const thinkingSelectId = useId();
   const searchRef = useRef<HTMLInputElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const didAutoScrollRef = useRef(false);
   const mountedRef = useRef(true);
 
-  const [draftHarness, setDraftHarness] = useState(selectedHarness.trim());
+  const resolvedInitialHarness = useMemo(() => {
+    const cleanHarness = selectedHarness.trim();
+    const cleanModel = selectedModel.trim();
+    if (allowFollowParent && !cleanHarness && !cleanModel) return '';
+    if (cleanHarness) return cleanHarness;
+    const resolved = resolveCatalogForModel(cleanModel, '', harnesses, models, modelNames);
+    return resolved.matchedHarnessId || harnesses[0]?.id || '';
+  }, [allowFollowParent, selectedHarness, selectedModel, harnesses, models, modelNames]);
+
+  const [draftHarness, setDraftHarness] = useState(resolvedInitialHarness);
   const [draftModel, setDraftModel] = useState(selectedModel.trim());
   const [query, setQuery] = useState('');
-  const [expandedHarnesses, setExpandedHarnesses] = useState<Set<string>>(() => new Set());
+  const [expandedHarnesses, setExpandedHarnesses] = useState<Set<string>>(() =>
+    resolvedInitialHarness ? new Set([resolvedInitialHarness]) : new Set()
+  );
   const [loadingMap, setLoadingMap] = useState<Record<string, boolean>>({});
   const [visibleLimit, setVisibleLimit] = useState(INITIAL_VISIBLE_ROWS);
 
@@ -147,12 +164,23 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
   );
 
   useEffect(() => {
-    const target = selectedHarness.trim() || harnesses[0]?.id || '';
+    const target = resolvedInitialHarness || harnesses[0]?.id || '';
     if (target && (!models[target] || models[target].length === 0)) {
       void triggerLoadModels(target, false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (didAutoScrollRef.current || !draftModel) return;
+    const bodyEl = bodyRef.current;
+    if (!bodyEl) return;
+    const selectedEl = bodyEl.querySelector<HTMLElement>('.cset-row.sel');
+    if (selectedEl) {
+      didAutoScrollRef.current = true;
+      selectedEl.scrollIntoView({ block: 'nearest' });
+    }
+  }, [draftModel, models, expandedHarnesses]);
 
   const primaryEntry = harnesses[0] || null;
   const trimmedQuery = query.trim();
@@ -219,9 +247,12 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
     return harnesses.some((h) => getModelCatalogIndex(models[h.id], modelNames[h.id]).exactLowerNames.has(lowerQuery));
   }, [trimmedQuery, lowerQuery, harnesses, models, modelNames]);
 
-  const activeThinkingLevelRef = useRef(activeThinkingVariant?.level);
+  const activeThinkingLevelRef = useRef<ThinkingLevel | '' | undefined>(
+    activeThinkingVariant?.level || (preferredThinkingLevel.trim().toLowerCase() as ThinkingLevel | '')
+  );
   const trimmedQueryRef = useRef(trimmedQuery);
-  activeThinkingLevelRef.current = activeThinkingVariant?.level;
+  activeThinkingLevelRef.current =
+    activeThinkingVariant?.level || (preferredThinkingLevel.trim().toLowerCase() as ThinkingLevel | '');
   trimmedQueryRef.current = trimmedQuery;
 
   const handlePickModel = useCallback(
@@ -382,7 +413,7 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
         </button>
       </div>
 
-      <div className="cset-body" onScroll={handleBodyScroll}>
+      <div ref={bodyRef} className="cset-body" onScroll={handleBodyScroll}>
         {(Boolean(thinkingGroup) || Boolean(headerOptions)) && (
           <div className="cset-opt-sec">
             {thinkingGroup && activeThinkingVariant && (

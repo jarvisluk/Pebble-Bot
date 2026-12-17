@@ -321,6 +321,21 @@ func (m *MirroredStepLog) AppendStep(ctx context.Context, record StepRecord) err
 func (m *MirroredStepLog) LoadSteps(ctx context.Context, taskID string) ([]StepRecord, error) {
 	return m.primary.LoadSteps(ctx, taskID)
 }
+func (m *MirroredStepLog) LoadCompletedStep(ctx context.Context, taskID string, stepSeq uint64) (StepResult, bool, error) {
+	if loader, ok := m.primary.(completedStepLoader); ok {
+		return loader.LoadCompletedStep(ctx, taskID, stepSeq)
+	}
+	steps, err := m.primary.LoadSteps(ctx, taskID)
+	if err != nil || len(steps) == 0 {
+		return StepResult{}, false, err
+	}
+	snap, err := Replay(taskID, steps)
+	if err != nil {
+		return StepResult{}, false, err
+	}
+	res, ok := snap.CompletedSteps[stepSeq]
+	return res, ok, nil
+}
 func (m *MirroredStepLog) AcquireLease(ctx context.Context, taskID, ownerPeer string, ttl time.Duration) (Lease, error) {
 	lease, err := m.primary.AcquireLease(ctx, taskID, ownerPeer, ttl)
 	if err != nil {

@@ -252,10 +252,16 @@ fun RootScaffold(store: PebbleStore, router: PebbleRouter) {
         }
         store.lanJoinRequests.firstOrNull()?.let { req ->
             val isInvite = req.source == "invite"
+            val isPull = req.direction == "pull"
+            val targetMesh = req.targetMeshName.trim().ifEmpty { "Pebble" }
             val roleLabel = store.t(if (req.role == "client_only") "meshRoleClientOnly" else "meshRolePeer")
             val sourceLabel = store.t(if (isInvite) "lanApproveSourceInvite" else "lanApproveSourceLan")
             val platformLabel = formatJoinPlatform(req.os, req.arch)
-            val descKey = if (isInvite) "lanApproveInviteDesc" else "lanApproveDesc"
+            val descText = if (isPull) {
+                store.t("lanApprovePullDesc", mapOf("name" to req.name.ifEmpty { "Device" }, "mesh" to targetMesh))
+            } else {
+                store.t(if (isInvite) "lanApproveInviteDesc" else "lanApproveDesc", mapOf("name" to req.name.ifEmpty { "Device" }, "role" to roleLabel))
+            }
             var approveBusy by remember(req.id) { mutableStateOf(false) }
             var approveErr by remember(req.id) { mutableStateOf("") }
             AlertDialog(
@@ -263,10 +269,10 @@ fun RootScaffold(store: PebbleStore, router: PebbleRouter) {
                 containerColor = p.card,
                 titleContentColor = p.text,
                 textContentColor = p.text2,
-                title = { Text(text = store.t("lanApproveTitle"), fontSize = PebbleFont.title, fontWeight = FontWeight.Bold) },
+                title = { Text(text = store.t(if (isPull) "lanApprovePullTitle" else "lanApproveTitle"), fontSize = PebbleFont.title, fontWeight = FontWeight.Bold) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(text = store.t(descKey, mapOf("name" to req.name.ifEmpty { "Device" }, "role" to roleLabel)), fontSize = PebbleFont.body)
+                        Text(text = descText, fontSize = PebbleFont.body)
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf(sourceLabel, platformLabel, roleLabel).filter { it.isNotEmpty() }.forEach { badge ->
                                 Text(
@@ -311,7 +317,7 @@ fun RootScaffold(store: PebbleStore, router: PebbleRouter) {
                             }
                         },
                         colors = ButtonDefaults.textButtonColors(contentColor = p.accent),
-                    ) { Text(store.t("lanApproveAllow"), fontWeight = FontWeight.SemiBold) }
+                    ) { Text(store.t(if (isPull) "lanApprovePullAllow" else "lanApproveAllow"), fontWeight = FontWeight.SemiBold) }
                 },
                 dismissButton = {
                     TextButton(

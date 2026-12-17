@@ -101,18 +101,28 @@ func ParseTailscaleLink(raw string) (string, error) {
 	return net.JoinHostPort(host, strconv.Itoa(int(port))), nil
 }
 
+const tailscaleStatusCacheTTL = 1500 * time.Millisecond
+
+type inflightTailscaleStatus struct {
+	done chan struct{}
+	raw  *ipnstate.Status
+}
+
 type TailscaleNode struct {
-	opts       TailscaleOptions
-	mu         sync.Mutex
-	srv        *tsnet.Server
-	lc         *local.Client
-	state      TailscaleState
-	loginAsked bool
-	notifyCh   chan struct{}
-	ctx        context.Context
-	cancel     context.CancelFunc
-	done       chan struct{}
-	closed     bool
+	opts           TailscaleOptions
+	mu             sync.Mutex
+	srv            *tsnet.Server
+	lc             *local.Client
+	state          TailscaleState
+	statusCacheRaw *ipnstate.Status
+	statusCacheAt  time.Time
+	statusInflight *inflightTailscaleStatus
+	loginAsked     bool
+	notifyCh       chan struct{}
+	ctx            context.Context
+	cancel         context.CancelFunc
+	done           chan struct{}
+	closed         bool
 }
 
 func NewTailscaleNode(opts TailscaleOptions) *TailscaleNode {
@@ -246,6 +256,8 @@ func (n *TailscaleNode) refreshRunningStatus(ctx context.Context, lc *local.Clie
 		return
 	}
 	n.applyStatusLocked(st)
+	n.statusCacheRaw = st
+	n.statusCacheAt = time.Now()
 	n.state.State, n.state.AuthURL, n.state.Error, n.loginAsked = "running", "", "", false
 	n.broadcastLocked()
 }
@@ -339,18 +351,56 @@ func (n *TailscaleNode) Dial(ctx context.Context, addr string) (net.Conn, error)
 func (n *TailscaleNode) Status(ctx context.Context, includePeers bool) TailscaleState {
 	n.mu.Lock()
 	st, lc := n.state, n.lc
-	n.mu.Unlock()
 	if st.State == "running" && lc != nil {
-		sctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		defer cancel()
-		if raw, err := lc.Status(sctx); err == nil && raw != nil {
-			n.mu.Lock()
-			n.applyStatusLocked(raw)
-			st = n.state
+		if n.statusCacheRaw != nil && time.Since(n.statusCacheAt) < tailscaleStatusCacheTTL {
+			raw := n.statusCacheRaw
 			n.mu.Unlock()
 			zzIf(includePeers, func() { st.Peers = buildTailscalePeers(raw) })
+			return st
 		}
+		if inf := n.statusInflight; inf != nil {
+			n.mu.Unlock()
+			select {
+			case <-inf.done:
+				n.mu.Lock()
+				st = n.state
+				raw := inf.raw
+				n.mu.Unlock()
+				if raw != nil {
+					zzIf(includePeers, func() { st.Peers = buildTailscalePeers(raw) })
+				}
+				return st
+			case <-ctx.Done():
+				return st
+			}
+		}
+		inf := &inflightTailscaleStatus{done: make(chan struct{})}
+		n.statusInflight = inf
+		n.mu.Unlock()
+
+		sctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		raw, err := lc.Status(sctx)
+		cancel()
+
+		n.mu.Lock()
+		if err == nil && raw != nil {
+			n.applyStatusLocked(raw)
+			n.statusCacheRaw = raw
+			n.statusCacheAt = time.Now()
+			inf.raw = raw
+		}
+		st = n.state
+		if n.statusInflight == inf {
+			n.statusInflight = nil
+		}
+		close(inf.done)
+		n.mu.Unlock()
+		if inf.raw != nil {
+			zzIf(includePeers, func() { st.Peers = buildTailscalePeers(inf.raw) })
+		}
+		return st
 	}
+	n.mu.Unlock()
 	return st
 }
 func buildTailscalePeers(raw *ipnstate.Status) []TailscalePeer {
@@ -429,6 +479,8 @@ func (n *TailscaleNode) Close() error {
 	n.closed = true
 	cancel, srv, done := n.cancel, n.srv, n.done
 	n.srv, n.lc, n.state.State, n.state.AuthURL = nil, nil, "disabled", ""
+	n.statusCacheRaw = nil
+	n.statusCacheAt = time.Time{}
 	n.broadcastLocked()
 	n.mu.Unlock()
 	zzIf(cancel != nil, func() { cancel() })

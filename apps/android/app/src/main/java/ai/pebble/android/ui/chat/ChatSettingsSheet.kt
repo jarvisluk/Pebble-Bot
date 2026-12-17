@@ -48,8 +48,33 @@ import kotlinx.coroutines.launch
 
 private val THINKING_OPTION_IDS = setOf("effort", "thought_level", "reasoning_effort", "thinking_level", "thinking")
 private val KNOWN_THINKING_LEVELS = setOf("off", "minimal", "low", "medium", "high", "xhigh", "max")
+private val DEFAULT_THINKING_LEVEL_ORDER = listOf("off", "minimal", "low", "medium", "high", "xhigh", "max")
+private val DEFAULT_THINKING_OPTION_DESCRIPTOR = ModelOptionDescriptor(
+    id = "effort",
+    label = "Thinking level",
+    kind = "select",
+    choices = DEFAULT_THINKING_LEVEL_ORDER.map { ModelOptionChoice(value = it) },
+)
 
 private fun isThinkingOptionId(id: String): Boolean = id.trim().lowercase() in THINKING_OPTION_IDS
+
+private fun ensureThinkingOptionDescriptors(descriptors: List<ModelOptionDescriptor>): List<ModelOptionDescriptor> =
+    if (descriptors.any { isThinkingOptionId(it.id) }) descriptors else listOf(DEFAULT_THINKING_OPTION_DESCRIPTOR) + descriptors
+
+private fun preserveThinkingOptionsForHarness(
+    prevOptions: Map<String, String>,
+    nextDescriptors: List<ModelOptionDescriptor>,
+): Map<String, String> {
+    val activeLevel = prevOptions.entries.firstOrNull { (k, v) -> isThinkingOptionId(k) && v.trim().isNotEmpty() }?.value?.trim().orEmpty()
+    if (activeLevel.isEmpty()) return emptyMap()
+    val targetDesc = ensureThinkingOptionDescriptors(nextDescriptors).firstOrNull { isThinkingOptionId(it.id) } ?: DEFAULT_THINKING_OPTION_DESCRIPTOR
+    val choices = targetDesc.choices.orEmpty()
+    if (choices.isNotEmpty()) {
+        val matched = choices.firstOrNull { it.value.equals(activeLevel, ignoreCase = true) } ?: return emptyMap()
+        return mapOf(targetDesc.id to matched.value)
+    }
+    return mapOf(targetDesc.id to activeLevel)
+}
 
 private fun normalizeModelOptions(opts: Map<String, String>?): Map<String, String> =
     opts.orEmpty().entries.mapNotNull { (k, v) ->
@@ -178,8 +203,15 @@ internal fun ChatSettingsSheet(
         draftCatalogIndex.match(effectiveDraftModel)?.takeIf { it.group.hasVariants }
     }
     val draftHarnessInfo = store.settings?.harnesses?.firstOrNull { it.id == draftHarness }
-    val visibleOptionDescriptors = remember(draftHarnessInfo, activeThinkingMatch) {
-        draftHarnessInfo?.modelOptions.orEmpty().filter { !(activeThinkingMatch != null && isThinkingOptionId(it.id)) }
+    val resolvedOptionDescriptors = remember(draftHarnessInfo) {
+        ensureThinkingOptionDescriptors(draftHarnessInfo?.modelOptions.orEmpty())
+    }
+    val visibleOptionDescriptors = remember(resolvedOptionDescriptors, activeThinkingMatch) {
+        resolvedOptionDescriptors.filter { !(activeThinkingMatch != null && isThinkingOptionId(it.id)) }
+    }
+    val activeDraftThinkingLevel = remember(draftModelOptions, resolvedOptionDescriptors) {
+        resolvedOptionDescriptors.firstOrNull { isThinkingOptionId(it.id) }?.let { draftModelOptions[it.id]?.trim()?.takeIf { v -> v.isNotEmpty() } }
+            ?: draftModelOptions.entries.firstOrNull { (k, v) -> isThinkingOptionId(k) && v.trim().isNotEmpty() }?.value?.trim().orEmpty()
     }
     fun optionLabel(opt: ModelOptionDescriptor): String {
         val key = "modelOption_${opt.id}"
@@ -425,12 +457,14 @@ internal fun ChatSettingsSheet(
         externalError = err,
         autoDismiss = false,
         hasExternalChanges = hasChanges,
+        preferredThinkingLevel = activeDraftThinkingLevel,
         doneTestTag = "chatSettings.done",
         searchTestTag = "chatSettings.search",
         onDismiss = onDismiss,
         onDraftChange = { nextH, nextM ->
             if (nextH != draftHarness) {
-                draftModelOptions = emptyMap()
+                val nextDescs = store.settings?.harnesses?.firstOrNull { it.id == nextH }?.modelOptions.orEmpty()
+                draftModelOptions = preserveThinkingOptionsForHarness(draftModelOptions, nextDescs)
                 userTouchedAutoRotate = false
                 draftAutoRotate = resolvedAutoRotateFor(nextH)
             }
@@ -443,7 +477,8 @@ internal fun ChatSettingsSheet(
         },
         onSelectHarnessModel = { finalH, finalM ->
             if (finalH != draftHarness) {
-                draftModelOptions = emptyMap()
+                val nextDescs = store.settings?.harnesses?.firstOrNull { it.id == finalH }?.modelOptions.orEmpty()
+                draftModelOptions = preserveThinkingOptionsForHarness(draftModelOptions, nextDescs)
                 userTouchedAutoRotate = false
                 draftAutoRotate = resolvedAutoRotateFor(finalH)
             }

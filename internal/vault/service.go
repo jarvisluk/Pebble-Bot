@@ -419,7 +419,7 @@ func (s *Service) Status() (VaultStatus, error) {
 	if extEnabled {
 		tokPath = s.agentTokPath
 	}
-	return VaultStatus{Unlocked: true, Suite: PQCSuiteV1, ActiveKeyID: s.keyring.ActiveKeyID(), KeyCount: len(s.keyring.KeyIDs()), KEMPublicFingerprint: s.keyring.KEMPublic().Fingerprint(), TotalItems: len(cache.all), SystemKeyCount: cache.sysCount, SSHKeyCount: cache.sshCount, WebsiteLoginCount: cache.loginCount, PasskeyCount: cache.passkeyCount, ExternalAgentEnabled: extEnabled, ExternalAgentTokenPath: tokPath, SSHAgentSockEnabled: sockRunning, SSHAgentSockPath: sockPath, RecentAudit: audits}, nil
+	return VaultStatus{Unlocked: true, Suite: PQCSuiteV1, ActiveKeyID: s.keyring.ActiveKeyID(), KeyCount: s.keyring.KeyCount(), KEMPublicFingerprint: s.keyring.KEMFingerprint(), TotalItems: len(cache.all), SystemKeyCount: cache.sysCount, SSHKeyCount: cache.sshCount, WebsiteLoginCount: cache.loginCount, PasskeyCount: cache.passkeyCount, ExternalAgentEnabled: extEnabled, ExternalAgentTokenPath: tokPath, SSHAgentSockEnabled: sockRunning, SSHAgentSockPath: sockPath, RecentAudit: audits}, nil
 }
 func (s *Service) ListItems(kindFilter, query, callerBotID string) ([]ItemSummary, error) {
 	cache, err := s.loadRecordCache()

@@ -282,7 +282,362 @@ const (
 	peerMeshDirectUpgradeTimeout  = 100 * time.Millisecond
 	meshDgramStallWarningTimeout  = 2500 * time.Millisecond
 	meshDgramFirstFrameTimeout    = 6 * time.Second
+	defaultMeshHIDDatagramCooldown = 10 * time.Second
 )
+
+type meshHIDTier uint8
+
+const (
+	meshHIDTier1Hybrid       meshHIDTier = 1
+	meshHIDTier2DatagramOnly meshHIDTier = 2
+	meshHIDTier3FullWS       meshHIDTier = 3
+)
+
+func (t meshHIDTier) String() string {
+	switch t {
+	case meshHIDTier1Hybrid:
+		return "tier1_hybrid"
+	case meshHIDTier2DatagramOnly:
+		return "tier2_datagram_only"
+	case meshHIDTier3FullWS:
+		return "tier3_full_ws"
+	default:
+		return "unknown"
+	}
+}
+
+func isMeshHIDMoveKind(kind string) bool {
+	return kind == "move" || kind == "mouse_move" || kind == "mousemove"
+}
+
+func isMeshHIDDownKind(kind string) bool {
+	return kind == "down" || kind == "mouse_down" || kind == "mousedown"
+}
+
+func isMeshHIDUpKind(kind string) bool {
+	return kind == "up" || kind == "mouse_up" || kind == "mouseup"
+}
+
+func unifiedToV2InputEvent(ev desktop.UnifiedInput) *V2InputEvent {
+	return &V2InputEvent{
+		Kind:        ev.Kind,
+		NX:          ev.NX,
+		NY:          ev.NY,
+		X:           ev.X,
+		Y:           ev.Y,
+		FromNX:      ev.FromNX,
+		FromNY:      ev.FromNY,
+		FromX:       ev.FromX,
+		FromY:       ev.FromY,
+		ToNX:        ev.ToNX,
+		ToNY:        ev.ToNY,
+		ToX:         ev.ToX,
+		ToY:         ev.ToY,
+		Button:      ev.Button,
+		Buttons:     ev.Buttons,
+		ButtonsSet:  ev.ButtonsSet,
+		ClickCount:  ev.ClickCount,
+		DX:          ev.DX,
+		DY:          ev.DY,
+		DeltaX:      ev.DeltaX,
+		DeltaY:      ev.DeltaY,
+		ScrollUnit:  ev.ScrollUnit,
+		Relative:    ev.Relative,
+		Gesture:     ev.Gesture,
+		Scale:       ev.Scale,
+		Rotation:    ev.Rotation,
+		Pressure:    ev.Pressure,
+		TiltX:       ev.TiltX,
+		TiltY:       ev.TiltY,
+		PointerType: ev.PointerType,
+		Key:         ev.Key,
+		Code:        ev.Code,
+		Shift:       ev.Shift,
+		Ctrl:        ev.Ctrl,
+		Alt:         ev.Alt,
+		Meta:        ev.Meta,
+		Modifiers:   ev.Modifiers,
+		Text:        ev.Text,
+	}
+}
+
+// meshHIDRouter implements the 4-Tier Resilient HID Transport & Fallback Architecture:
+//   - Tier 1 (Hybrid): Discrete/stateful events + active drag moves over reliable peerCtrlConn;
+//     non-dragging hover moves over compact Binary HID QUIC Datagrams.
+//   - Tier 2 (Datagram-Only Fallback): When peerCtrlConn is unavailable/failed, all events use
+//     Binary HID QUIC Datagrams with dual-send (same seq) for down/up and Buttons bitmask on moves.
+//   - Tier 3 (Full WS Fallback): When QUIC Datagram send fails while peerCtrlConn is alive,
+//     automatically route hover moves over peerCtrlConn with a cooldown before re-probing datagrams.
+//   - Tier 4 (Clean Transport-Switch & Disconnect Safety): Structured telemetry on tier transitions
+//     and clean held-input release across fallback switches and teardown.
+type meshHIDRouter struct {
+	mu              sync.Mutex
+	tier            meshHIDTier
+	peerCtrlAvail   bool
+	peerCtrlUsed    bool
+	heldButtons     uint8
+	dgramTrippedAt  time.Time
+	dgramCooldown   time.Duration
+	nowFn           func() time.Time
+	inputSeq        atomic.Uint32
+	forwardPeerCtrl func(raw []byte) error
+	sendDatagram    func(ctx context.Context, seq uint32, payload []byte) error
+	onFallback      func(from, to, reason string, heldButtons uint8)
+}
+
+func newMeshHIDRouter(
+	peerCtrlAvail bool,
+	forwardPeerCtrl func(raw []byte) error,
+	sendDatagram func(ctx context.Context, seq uint32, payload []byte) error,
+	onFallback func(from, to, reason string, heldButtons uint8),
+) *meshHIDRouter {
+	tier := meshHIDTier2DatagramOnly
+	if peerCtrlAvail && forwardPeerCtrl != nil {
+		tier = meshHIDTier1Hybrid
+	} else {
+		peerCtrlAvail = false
+	}
+	return &meshHIDRouter{
+		tier:            tier,
+		peerCtrlAvail:   peerCtrlAvail,
+		dgramCooldown:   defaultMeshHIDDatagramCooldown,
+		nowFn:           time.Now,
+		forwardPeerCtrl: forwardPeerCtrl,
+		sendDatagram:    sendDatagram,
+		onFallback:      onFallback,
+	}
+}
+
+func (r *meshHIDRouter) now() time.Time {
+	if r != nil && r.nowFn != nil {
+		return r.nowFn()
+	}
+	return time.Now()
+}
+
+func (r *meshHIDRouter) Tier() meshHIDTier {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.tier
+}
+
+func (r *meshHIDRouter) PeerCtrlAvailable() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.peerCtrlAvail
+}
+
+func (r *meshHIDRouter) HeldButtons() uint8 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.heldButtons
+}
+
+func (r *meshHIDRouter) ClearHeldButtons() {
+	r.mu.Lock()
+	r.heldButtons = 0
+	r.mu.Unlock()
+}
+
+func (r *meshHIDRouter) updateHeldButtonsLocked(kind string, ev desktop.UnifiedInput) {
+	switch {
+	case isMeshHIDDownKind(kind):
+		r.heldButtons |= meshMouseButtonBit(ev.Button)
+	case isMeshHIDUpKind(kind):
+		r.heldButtons &^= meshMouseButtonBit(ev.Button)
+	case kind == "blur" || kind == "release_all":
+		r.heldButtons = 0
+	case isMeshHIDMoveKind(kind) && (ev.ButtonsSet || ev.Buttons != 0):
+		r.heldButtons = ev.Buttons & 0x1F
+	}
+}
+
+func (r *meshHIDRouter) tripPeerCtrlDown(reason string) (wasAvail bool, hadHeld bool) {
+	var fromTier, toTier string
+	var held uint8
+	r.mu.Lock()
+	wasAvail = r.peerCtrlAvail
+	hadHeld = r.heldButtons != 0
+	held = r.heldButtons
+	if r.peerCtrlAvail {
+		fromTier = r.tier.String()
+		r.peerCtrlAvail = false
+		r.tier = meshHIDTier2DatagramOnly
+		toTier = r.tier.String()
+	}
+	r.mu.Unlock()
+	if wasAvail && r.onFallback != nil {
+		r.onFallback(fromTier, toTier, reason, held)
+	}
+	return wasAvail, hadHeld
+}
+
+func (r *meshHIDRouter) tripDatagramError(reason string) {
+	var emit bool
+	var fromTier, toTier string
+	var held uint8
+	now := r.now()
+	r.mu.Lock()
+	if r.peerCtrlAvail {
+		r.dgramTrippedAt = now
+		if r.tier != meshHIDTier3FullWS {
+			fromTier = r.tier.String()
+			r.tier = meshHIDTier3FullWS
+			toTier = r.tier.String()
+			held = r.heldButtons
+			emit = true
+		}
+	}
+	r.mu.Unlock()
+	if emit && r.onFallback != nil {
+		r.onFallback(fromTier, toTier, reason, held)
+	}
+}
+
+func (r *meshHIDRouter) recoverDatagramProbe() {
+	var emit bool
+	var fromTier, toTier string
+	var held uint8
+	r.mu.Lock()
+	if r.peerCtrlAvail && r.tier == meshHIDTier3FullWS {
+		fromTier = r.tier.String()
+		r.tier = meshHIDTier1Hybrid
+		toTier = r.tier.String()
+		held = r.heldButtons
+		emit = true
+	}
+	r.mu.Unlock()
+	if emit && r.onFallback != nil {
+		r.onFallback(fromTier, toTier, "datagram_probe_recovered", held)
+	}
+}
+
+// RouteInput routes an incoming V2 control WS "input" message across Tiers 1-3.
+// If handledByPeerCtrl is true, peerCtrlConn forwarded the raw WS message and will emit input_ack.
+// Otherwise the event was handed to enqueueDispatcher (local dispatcher sends over datagram and emits input_ack).
+func (r *meshHIDRouter) RouteInput(raw []byte, ev desktop.UnifiedInput, clearPendingMove func(), enqueueDispatcher func(desktop.UnifiedInput) bool) (handledByPeerCtrl bool, enqueued bool) {
+	kind := strings.ToLower(strings.TrimSpace(ev.Kind))
+	now := r.now()
+
+	r.mu.Lock()
+	isMove := isMeshHIDMoveKind(kind)
+	isDragMove := isMove && (r.heldButtons != 0 || ev.Buttons != 0)
+	isHoverMove := isMove && !isDragMove
+	r.updateHeldButtonsLocked(kind, ev)
+	peerAvail := r.peerCtrlAvail && r.forwardPeerCtrl != nil
+	routeHoverToWS := r.tier == meshHIDTier3FullWS && now.Sub(r.dgramTrippedAt) < r.dgramCooldown
+	usePeerCtrl := peerAvail && (!isHoverMove || routeHoverToWS)
+	r.mu.Unlock()
+
+	if usePeerCtrl {
+		if !isMove && clearPendingMove != nil {
+			clearPendingMove()
+		}
+		if err := r.forwardPeerCtrl(raw); err == nil {
+			r.mu.Lock()
+			r.peerCtrlUsed = true
+			r.mu.Unlock()
+			return true, false
+		}
+		// Tier 1/3 -> Tier 2 fallback on peerCtrlConn write failure.
+		r.tripPeerCtrlDown("peer_ctrl_write_error")
+	}
+
+	if enqueueDispatcher == nil {
+		return false, false
+	}
+	return false, enqueueDispatcher(ev)
+}
+
+// SendDatagramEvent encodes and sends ev over QUIC datagram (binary fastpath with JSON fallback),
+// applying Tier 2 dual-send + Buttons piggybacking and Tier 3 WS fallback on datagram send error.
+func (r *meshHIDRouter) SendDatagramEvent(ctx context.Context, clientID string, ev desktop.UnifiedInput) error {
+	kind := strings.ToLower(strings.TrimSpace(ev.Kind))
+
+	r.mu.Lock()
+	tier := r.tier
+	peerAvail := r.peerCtrlAvail && r.forwardPeerCtrl != nil
+	heldMask := r.heldButtons
+	r.mu.Unlock()
+
+	// On Tier 2 (datagram-only), piggyback tracked Buttons bitmask on every move so receiver
+	// can self-heal lost down/up packets. Never set ButtonsSet on Tier 1 hover moves so an
+	// out-of-order pre-down hover datagram cannot clobber a reliable down sent on peerCtrlConn.
+	if tier == meshHIDTier2DatagramOnly && isMeshHIDMoveKind(kind) && !ev.ButtonsSet && ev.Buttons == 0 {
+		ev.Buttons = heldMask
+		ev.ButtonsSet = true
+	}
+
+	var stackBuf [MeshHIDBinaryMaxFrameLen]byte
+	var payload []byte
+	if n, ok := EncodeMeshHIDBinaryTo(stackBuf[:], clientID, ev); ok {
+		payload = stackBuf[:n]
+	} else {
+		var merr error
+		payload, merr = json.Marshal(MeshDesktopInputEnvelope{ClientID: clientID, Unified: &ev})
+		if merr != nil {
+			return merr
+		}
+	}
+
+	seq := r.inputSeq.Add(1)
+	err := r.sendDatagram(ctx, seq, payload)
+	isDualSend := tier == meshHIDTier2DatagramOnly && (isMeshHIDDownKind(kind) || isMeshHIDUpKind(kind))
+	if err == nil {
+		if tier == meshHIDTier3FullWS {
+			r.recoverDatagramProbe()
+		}
+		if isDualSend && ctx.Err() == nil {
+			_ = r.sendDatagram(ctx, seq, payload)
+		}
+		return nil
+	}
+
+	if isDualSend && ctx.Err() == nil {
+		if err2 := r.sendDatagram(ctx, seq, payload); err2 == nil {
+			return nil
+		}
+	}
+
+	// Tier 3 fallback: datagram send failed while peerCtrlConn is alive -> forward over reliable WS.
+	if peerAvail {
+		r.tripDatagramError("datagram_send_error")
+		raw, merr := json.Marshal(V2ControlClientMsg{Type: "input", Event: unifiedToV2InputEvent(ev)})
+		if merr == nil {
+			if ferr := r.forwardPeerCtrl(raw); ferr == nil {
+				r.mu.Lock()
+				r.peerCtrlUsed = true
+				r.mu.Unlock()
+				return nil
+			}
+			r.tripPeerCtrlDown("peer_ctrl_fallback_write_error")
+		}
+	}
+	return err
+}
+
+// OnPeerCtrlReadError handles unexpected peerCtrlConn disconnect by transitioning to Tier 2
+// and releasing any held buttons across the transport boundary.
+func (r *meshHIDRouter) OnPeerCtrlReadError(enqueueBlur func()) {
+	wasAvail, hadHeld := r.tripPeerCtrlDown("peer_ctrl_read_error")
+	if wasAvail && hadHeld {
+		r.ClearHeldButtons()
+		if enqueueBlur != nil {
+			enqueueBlur()
+		}
+	}
+}
+
+// ReleaseOnTeardown sends a final blur over peerCtrlConn if it was used or buttons remain held.
+func (r *meshHIDRouter) ReleaseOnTeardown() {
+	r.mu.Lock()
+	shouldSend := r.peerCtrlAvail && r.forwardPeerCtrl != nil && (r.heldButtons != 0 || r.peerCtrlUsed)
+	r.heldButtons = 0
+	r.mu.Unlock()
+	if shouldSend {
+		_ = r.forwardPeerCtrl([]byte(`{"type":"blur"}`))
+	}
+}
 
 func (s *HTTPServer) meshDgramStallWarnTimeout() time.Duration {
 	if s != nil && s.v2LocalHooks != nil && s.v2LocalHooks.dgramStallWarnTimeout > 0 {
@@ -757,33 +1112,26 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, c
 		extraHeaders = http.Header{"X-Pebble-Client-Id": []string{id}}
 	}
 	peerCtrlConn, _, peerCtrlCleanup, peerCtrlErr := s.dialPeerWebSocket(mctx, spec.HostID, wsEndpoint, extraHeaders)
+	var peerCtrlMu sync.RWMutex
 	var peerWriteMu sync.Mutex
+	var hidRouter *meshHIDRouter
 	forwardToPeerCtrl := func(raw []byte) error {
-		if peerCtrlConn == nil {
+		peerCtrlMu.RLock()
+		pc := peerCtrlConn
+		peerCtrlMu.RUnlock()
+		if pc == nil {
 			return errors.New("peer control ws unavailable")
 		}
 		peerWriteMu.Lock()
 		defer peerWriteMu.Unlock()
 		wctx, wcancel := context.WithTimeout(mctx, v2ControlWriteTimeout)
 		defer wcancel()
-		return peerCtrlConn.Write(wctx, websocket.MessageText, raw)
+		return pc.Write(wctx, websocket.MessageText, raw)
 	}
 	if peerCtrlErr == nil && peerCtrlConn != nil {
 		peerCtrlConn.SetReadLimit(v2ControlReadLimit)
 		defer peerCtrlCleanup()
 		defer peerCtrlConn.CloseNow()
-		go func() {
-			defer mcancel()
-			for {
-				typ, raw, rerr := peerCtrlConn.Read(mctx)
-				if rerr != nil {
-					return
-				}
-				if werr := writeRawMsg(typ, raw); werr != nil {
-					return
-				}
-			}
-		}()
 	} else {
 		peerCtrlConn = nil
 	}
@@ -814,18 +1162,29 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, c
 		return getClientID()
 	}
 	displaySlot := peerState.MeshDisplaySlot
-	var inputSeq atomic.Uint32
+	hidRouter = newMeshHIDRouter(
+		peerCtrlConn != nil,
+		forwardToPeerCtrl,
+		func(ictx context.Context, seq uint32, payload []byte) error {
+			return mn.SendInputEvent(ictx, remotePeer, displaySlot, seq, payload)
+		},
+		func(from, to, reason string, heldButtons uint8) {
+			s.logDiag("warn", "desktop", "desktop_hid_fallback", map[string]string{
+				"target":      target,
+				"peerId":      remotePeer.String(),
+				"from":        from,
+				"to":          to,
+				"reason":      reason,
+				"heldButtons": strconv.Itoa(int(heldButtons)),
+			})
+		},
+	)
 	dispatcher := newInputDispatcher(mctx, func(ictx context.Context, ev desktop.UnifiedInput) error {
 		cid := getClientID()
 		if err := s.desktopCoord().AllowManualInput(coordTarget, cid); err != nil {
 			return err
 		}
-		payload, merr := json.Marshal(MeshDesktopInputEnvelope{ClientID: cid, Unified: &ev})
-		if merr != nil {
-			return merr
-		}
-		seq := inputSeq.Add(1)
-		return mn.SendInputEvent(ictx, remotePeer, displaySlot, seq, payload)
+		return hidRouter.SendDatagramEvent(ictx, cid, ev)
 	},
 		func(id uint64, isMove bool, err error) {
 			if err != nil {
@@ -839,6 +1198,28 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, c
 		},
 	)
 	defer dispatcher.Close()
+	defer hidRouter.ReleaseOnTeardown()
+	if peerCtrlConn != nil {
+		pc := peerCtrlConn
+		go func() {
+			for {
+				typ, raw, rerr := pc.Read(mctx)
+				if rerr != nil {
+					if mctx.Err() == nil {
+						peerCtrlMu.Lock()
+						peerCtrlConn = nil
+						peerCtrlMu.Unlock()
+						hidRouter.OnPeerCtrlReadError(dispatcher.EnqueueBlur)
+					}
+					return
+				}
+				if werr := writeRawMsg(typ, raw); werr != nil {
+					mcancel()
+					return
+				}
+			}
+		}()
+	}
 	for {
 		_, data, rerr := conn.Read(mctx)
 		if rerr != nil {
@@ -852,9 +1233,12 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, c
 		case "ping":
 			_ = writeJSONMsg(V2PongMsg{Type: "pong", TS: msg.TS})
 		case "blur":
+			hidRouter.ClearHeldButtons()
 			dispatcher.EnqueueBlur()
-			if peerCtrlConn != nil {
-				_ = forwardToPeerCtrl(data)
+			if hidRouter.PeerCtrlAvailable() {
+				if ferr := forwardToPeerCtrl(data); ferr != nil {
+					hidRouter.tripPeerCtrlDown("peer_ctrl_blur_write_error")
+				}
 			}
 		case "input":
 			if msg.Event == nil {
@@ -870,13 +1254,19 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, c
 				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
 				continue
 			}
-			if ev := v2EventToUnified(*msg.Event, metrics); !dispatcher.Enqueue(msg.ID, ev) {
+			ev := v2EventToUnified(*msg.Event, metrics)
+			handledByPeer, enqueued := hidRouter.RouteInput(data, ev, dispatcher.clearPendingMove, func(u desktop.UnifiedInput) bool {
+				return dispatcher.Enqueue(msg.ID, u)
+			})
+			if !handledByPeer && !enqueued {
 				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputOverloaded, Error: V2ErrorMessage(ErrCodeInputOverloaded)})
 			}
 		case "release_all":
+			hidRouter.ClearHeldButtons()
 			dispatcher.EnqueueBlur()
-			if peerCtrlConn != nil {
+			if hidRouter.PeerCtrlAvailable() {
 				if ferr := forwardToPeerCtrl(data); ferr != nil {
+					hidRouter.tripPeerCtrlDown("peer_ctrl_release_all_write_error")
 					_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeTargetOffline, Error: ferr.Error()})
 				}
 				continue
@@ -894,8 +1284,9 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, c
 				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputOverloaded, Error: V2ErrorMessage(ErrCodeInputOverloaded)})
 			}
 		case "type_text":
-			if peerCtrlConn != nil {
+			if hidRouter.PeerCtrlAvailable() {
 				if ferr := forwardToPeerCtrl(data); ferr != nil {
+					hidRouter.tripPeerCtrlDown("peer_ctrl_type_text_write_error")
 					_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeTargetOffline, Error: ferr.Error()})
 				}
 				continue
@@ -917,7 +1308,7 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, c
 				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputOverloaded, Error: V2ErrorMessage(ErrCodeInputOverloaded)})
 			}
 		case "switch_display", "resize_display", "curtain", "session_options", "wake_unlock", "refresh_stream":
-			if peerCtrlConn != nil {
+			if hidRouter.PeerCtrlAvailable() {
 				if ferr := forwardToPeerCtrl(data); ferr != nil {
 					_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeTargetOffline, Error: ferr.Error()})
 				}
@@ -925,7 +1316,7 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, c
 			}
 			_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: protocol.ErrCodeCapabilityUnsupported, Error: strings.TrimSpace(msg.Type) + " requires desktop v2 on peer host"})
 		case "clipboard_get":
-			if peerCtrlConn != nil {
+			if hidRouter.PeerCtrlAvailable() {
 				if ferr := forwardToPeerCtrl(data); ferr != nil {
 					_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: false, Code: ErrCodeTargetOffline, Error: ferr.Error()})
 				}
@@ -938,7 +1329,7 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, c
 			}
 			_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: resp.OK, Text: resp.Text, Code: resp.Code, Error: resp.Error})
 		case "clipboard_set":
-			if peerCtrlConn != nil {
+			if hidRouter.PeerCtrlAvailable() {
 				if ferr := forwardToPeerCtrl(data); ferr != nil {
 					_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: false, Code: ErrCodeTargetOffline, Error: ferr.Error()})
 				}
@@ -951,7 +1342,7 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, c
 			}
 			_ = writeJSONMsg(V2ClipboardDataMsg{Type: "clipboard_data", ID: msg.ID, OK: resp.OK, Code: resp.Code, Error: resp.Error})
 		default:
-			if peerCtrlConn != nil {
+			if hidRouter.PeerCtrlAvailable() {
 				_ = forwardToPeerCtrl(data)
 			}
 		}

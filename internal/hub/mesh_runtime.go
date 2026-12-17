@@ -160,6 +160,36 @@ func (h *Hub) ResolveDeviceMeshPeer(deviceID string) (mesh.PeerID, bool) {
 			}
 		}
 	}
+	h.lanesMu.RLock()
+	var syncPeers []config.SyncPeerConfig
+	if h.cfg != nil && h.cfg.Sync != nil && len(h.cfg.Sync.Peers) > 0 {
+		syncPeers = append([]config.SyncPeerConfig(nil), h.cfg.Sync.Peers...)
+	}
+	h.lanesMu.RUnlock()
+	for _, sp := range syncPeers {
+		if strings.EqualFold(strings.TrimSpace(sp.ID), id) {
+			if parsed, ok := extractMeshURLPeerID(sp.URL); ok && notSelf(parsed) {
+				return parsed, true
+			}
+		}
+	}
+	var peerIDFromName string
+	h.projectsMu.Lock()
+	for _, st := range h.meshPeerWorkspaces {
+		if strings.EqualFold(strings.TrimSpace(st.PeerName), id) {
+			peerIDFromName = strings.ToLower(strings.TrimSpace(st.PeerID))
+			break
+		}
+	}
+	h.projectsMu.Unlock()
+	if peerIDFromName != "" {
+		h.meshMu.Lock()
+		mapped = h.meshDevicePeers[peerIDFromName]
+		h.meshMu.Unlock()
+		if notSelf(mapped) {
+			return mapped, true
+		}
+	}
 	return mesh.ZeroPeerID, false
 }
 func (h *Hub) HasRemoteMeshPeer(deviceID string) bool {
@@ -755,11 +785,14 @@ func (h *Hub) StartMesh() error {
 	taskTraceSrv.AttachToNode(mn)
 	diagLogSrv := newMeshDiagLogServer(h)
 	diagLogSrv.AttachToNode(mn)
+	projectRPCSrv := newMeshProjectRPCServer(h)
+	projectRPCSrv.AttachToNode(mn)
 	var hooks []func(*mesh.Node)
 	h.meshMu.Lock()
 	if h.meshClosed || h.isClosed() || h.meshNode != nil {
 		wasClosed := h.meshClosed || h.isClosed()
 		h.meshMu.Unlock()
+		projectRPCSrv.Close()
 		diagLogSrv.Close()
 		taskTraceSrv.Close()
 		embedSrv.Close()
@@ -777,7 +810,7 @@ func (h *Hub) StartMesh() error {
 		}
 		return nil
 	}
-	h.meshIdentity, h.meshNode, h.meshSync, h.meshSSH, h.meshTurnSrv, h.meshEmbedSrv, h.meshTaskTraceSrv, h.meshDiagLogSrv, h.meshRelay, h.meshErr = id, mn, ms, sshSrv, turnSrv, embedSrv, taskTraceSrv, diagLogSrv, relay, ""
+	h.meshIdentity, h.meshNode, h.meshSync, h.meshSSH, h.meshTurnSrv, h.meshEmbedSrv, h.meshTaskTraceSrv, h.meshDiagLogSrv, h.meshProjectRPCSrv, h.meshRelay, h.meshErr = id, mn, ms, sshSrv, turnSrv, embedSrv, taskTraceSrv, diagLogSrv, projectRPCSrv, relay, ""
 	if len(h.meshReadyHooks) > 0 {
 		hooks = make([]func(*mesh.Node), len(h.meshReadyHooks))
 		copy(hooks, h.meshReadyHooks)
@@ -1040,10 +1073,13 @@ func (h *Hub) closeMesh() {
 		return
 	}
 	h.meshClosed = true
-	ms, sshSrv, turnSrv, embedSrv, taskTraceSrv, diagLogSrv, mn, relay := h.meshSync, h.meshSSH, h.meshTurnSrv, h.meshEmbedSrv, h.meshTaskTraceSrv, h.meshDiagLogSrv, h.meshNode, h.meshRelay
-	h.meshSync, h.meshSSH, h.meshTurnSrv, h.meshEmbedSrv, h.meshTaskTraceSrv, h.meshDiagLogSrv, h.meshNode, h.meshRelay, h.meshDevicePeers, h.meshReadyHooks = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+	ms, sshSrv, turnSrv, embedSrv, taskTraceSrv, diagLogSrv, projectRPCSrv, mn, relay := h.meshSync, h.meshSSH, h.meshTurnSrv, h.meshEmbedSrv, h.meshTaskTraceSrv, h.meshDiagLogSrv, h.meshProjectRPCSrv, h.meshNode, h.meshRelay
+	h.meshSync, h.meshSSH, h.meshTurnSrv, h.meshEmbedSrv, h.meshTaskTraceSrv, h.meshDiagLogSrv, h.meshProjectRPCSrv, h.meshNode, h.meshRelay, h.meshDevicePeers, h.meshReadyHooks = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	h.meshMu.Unlock()
 	h.rebuildMeshTrustSnapshot()
+	if projectRPCSrv != nil {
+		projectRPCSrv.Close()
+	}
 	if diagLogSrv != nil {
 		diagLogSrv.Close()
 	}

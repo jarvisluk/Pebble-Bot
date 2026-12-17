@@ -36,6 +36,14 @@ struct ChatSettingsSheet: View {
 
     private static let thinkingOptionIds: Set<String> = ["effort", "thought_level", "reasoning_effort", "thinking_level", "thinking"]
     private static let knownThinkingLevels: Set<String> = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+    private static let defaultThinkingLevelOrder: [String] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+    private static let defaultThinkingOptionDescriptor = ModelOptionDescriptor(
+        id: "effort",
+        label: "Thinking level",
+        kind: "select",
+        choices: defaultThinkingLevelOrder.map { ModelOptionChoice(value: $0, label: nil) },
+        defaultValue: nil
+    )
 
     private var botIndex: Int { hub.bots.firstIndex { $0.id == botId } ?? -1 }
     private var bot: BotStatus? { botIndex >= 0 ? hub.bots[botIndex] : nil }
@@ -112,10 +120,43 @@ struct ChatSettingsSheet: View {
         return match
     }
 
-    private var visibleOptionDescriptors: [ModelOptionDescriptor] {
+    private var resolvedOptionDescriptors: [ModelOptionDescriptor] {
         let all = hub.harnessInfo(draftHarness)?.modelOptions ?? []
+        if all.contains(where: { isThinkingOption($0.id) }) { return all }
+        return [Self.defaultThinkingOptionDescriptor] + all
+    }
+
+    private var visibleOptionDescriptors: [ModelOptionDescriptor] {
         let hasSuffixThinking = activeThinkingMatch != nil
-        return all.filter { !(hasSuffixThinking && isThinkingOption($0.id)) }
+        return resolvedOptionDescriptors.filter { !(hasSuffixThinking && isThinkingOption($0.id)) }
+    }
+
+    private var activeDraftThinkingLevel: String {
+        for desc in resolvedOptionDescriptors where isThinkingOption(desc.id) {
+            if let v = draftModelOptions[desc.id]?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty { return v }
+        }
+        for (k, v) in draftModelOptions where isThinkingOption(k) {
+            let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return ""
+    }
+
+    private func preservedThinkingOptions(for nextHarness: String, from prevOptions: [String: String]) -> [String: String] {
+        var activeLevel = ""
+        for (k, v) in prevOptions where isThinkingOption(k) {
+            let trimmed = v.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { activeLevel = trimmed; break }
+        }
+        guard !activeLevel.isEmpty else { return [:] }
+        let nextAll = hub.harnessInfo(nextHarness)?.modelOptions ?? []
+        let targetDesc = nextAll.first(where: { isThinkingOption($0.id) }) ?? Self.defaultThinkingOptionDescriptor
+        let choices = targetDesc.choices ?? []
+        if !choices.isEmpty {
+            guard let matched = choices.first(where: { $0.value.caseInsensitiveCompare(activeLevel) == .orderedSame }) else { return [:] }
+            return [targetDesc.id: matched.value]
+        }
+        return [targetDesc.id: activeLevel]
     }
 
     var body: some View {
@@ -135,6 +176,7 @@ struct ChatSettingsSheet: View {
             loading: saving,
             externalError: err,
             autoDismiss: false,
+            preferredThinkingLevel: activeDraftThinkingLevel,
             actionIdentifier: "chatSettings.done",
             searchIdentifier: "chatSettings.search",
             onDraftChange: { nextH, nextM in
@@ -142,7 +184,7 @@ struct ChatSettingsSheet: View {
                 draftHarness = nextH
                 draftModel = nextM
                 if harnessChanged {
-                    draftModelOptions = [:]
+                    draftModelOptions = preservedThinkingOptions(for: nextH, from: draftModelOptions)
                     draftAutoRotate = resolvedAutoRotate(for: nextH)
                 }
                 draftPermMode = hub.clampPermissionMode(draftPermMode, harnessId: nextH)

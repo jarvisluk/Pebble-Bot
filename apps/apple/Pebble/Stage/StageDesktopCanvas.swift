@@ -527,7 +527,7 @@ struct StageDesktopCanvas: View {
             let state = coordinator.fsm.state; let isPolling = (state == .degradedPolling || coordinator.fsm.currentTier.isPolling); let previewImage = hub.desktopStream.cachedPreviewImage(for: target) ?? coordinator.fallbackImage; let hasInstantPreview = streamCtrl.showingCachedPreview || previewImage != nil; let elapsedConnectSec = coordinator.connectDiagnostics?.elapsedSec ?? 0; let showingInstantPreview = (state == .connecting || state == .waitingFirstFrame) && hasInstantPreview && elapsedConnectSec < 2.5; let showCenterOverlay = shouldShowCenterOverlay(for: state, showingInstantPreview: showingInstantPreview); let overlayHasCTA = state.hasActiveOverlayCTA; let isFrameRevealed = (state == .streaming || state == .reconnecting || state == .paused || showingInstantPreview || (state == .degradedPolling && coordinator.fallbackImage != nil))
             ZStack {
                 p.stage
-                HubDesktopStageSurface(controller: streamCtrl, isActive: isActive, readOnly: inputReadOnly, captureShortcuts: captureShortcuts && !inputReadOnly, captureSystemShortcuts: captureSystemShortcuts && !inputReadOnly, suppressStandaloneCommand: shouldSuppressStandaloneCommand && !inputReadOnly, remoteCursorShape: controlClient.remoteCursorShape, gestureMode: gestureMode, relativeMouseMode: relativeMouseMode && !inputReadOnly, onRelativeMouseModeChange: { next in relativeMouseMode = next }, onLoupeChange: { next in loupeState = next }, isFramePolling: isPolling, fallbackImage: coordinator.fallbackImage, previewImage: previewImage, isShowingPreviewOnly: showingInstantPreview, boxSize: geo.size, imageSize: currentImageSize(), viewport: $viewport, pointerMode: pointerMode, virtualCursor: $virtualCursor, mapPoint: { pt, size, clamp in map(pt, in: size, clamp: clamp) }, mapNormalizedPoint: { nx, ny in mapNormalized(nx: nx, ny: ny) }, onInput: { send($0) }, onBlur: { controlClient.sendBlur() }, onFocus: { if autoSyncClipboard && !inputReadOnly { syncLocalClipboardToRemoteIfChanged(force: false) } }, onReadOnlyTap: { if effectiveSelfControl { showViewOnlyAlert = true } }, readOnlyLabel: effectiveSelfControl ? hub.t("deskSelfControlTitle") : (viewOnly ? hub.t("deskViewOnlyBadge") : nil), onTapFeedback: { pt, isRight in showTapRipple(at: pt, isRightClick: isRight) })
+                HubDesktopStageSurface(controller: streamCtrl, isActive: isActive, readOnly: inputReadOnly, captureShortcuts: captureShortcuts && !inputReadOnly, captureSystemShortcuts: captureSystemShortcuts && !inputReadOnly, suppressStandaloneCommand: shouldSuppressStandaloneCommand && !inputReadOnly, remoteCursorShape: controlClient.remoteCursorShape, gestureMode: gestureMode, relativeMouseMode: relativeMouseMode && !inputReadOnly, inputResetSeq: controlClient.inputResetSeq, onRelativeMouseModeChange: { next in relativeMouseMode = next }, onLoupeChange: { next in loupeState = next }, isFramePolling: isPolling, fallbackImage: coordinator.fallbackImage, previewImage: previewImage, isShowingPreviewOnly: showingInstantPreview, boxSize: geo.size, imageSize: currentImageSize(), viewport: $viewport, pointerMode: pointerMode, virtualCursor: $virtualCursor, mapPoint: { pt, size, clamp in map(pt, in: size, clamp: clamp) }, mapNormalizedPoint: { nx, ny in mapNormalized(nx: nx, ny: ny) }, onInput: { send($0) }, onBlur: { controlClient.sendBlur() }, onFocus: { if autoSyncClipboard && !inputReadOnly { syncLocalClipboardToRemoteIfChanged(force: false) } }, onReadOnlyTap: { if effectiveSelfControl { showViewOnlyAlert = true } }, readOnlyLabel: effectiveSelfControl ? hub.t("deskSelfControlTitle") : (viewOnly ? hub.t("deskViewOnlyBadge") : nil), onTapFeedback: { pt, isRight in showTapRipple(at: pt, isRightClick: isRight) })
                     .scaleEffect((isFrameRevealed || reduceMotion) ? 1.0 : 0.975)
                     .opacity(isFrameRevealed ? 1.0 : 0.0)
                     .animation(PebbleMotion.resolved(PebbleMotion.sheet, reduceMotion: reduceMotion), value: isFrameRevealed)
@@ -1437,7 +1437,36 @@ struct StageDesktopCanvas: View {
     private func map(_ loc: CGPoint, in box: CGSize, clamp: Bool = false) -> DesktopMappedPoint? {
         guard box.width > 0, box.height > 0 else { return nil }; let imageW: Double; let imageH: Double; let logicalX: Double; let logicalY: Double; let logicalW: Double; let logicalH: Double; let activeMeta = coordinator.fsm.currentTier.isPolling ? coordinator.fallbackMeta : streamCtrl.meta; if let m = activeMeta, m.imageWidth > 0, m.imageHeight > 0 { imageW = m.imageWidth; imageH = m.imageHeight; if let dm = controlClient.displayMetrics, dm.isValid { logicalX = dm.logicalX; logicalY = dm.logicalY; logicalW = dm.logicalWidth; logicalH = dm.logicalHeight } else { logicalX = m.logicalX; logicalY = m.logicalY; logicalW = m.logicalWidth; logicalH = m.logicalHeight } } else if let dm = controlClient.displayMetrics, dm.isValid { imageW = dm.pixelWidth > 0 ? dm.pixelWidth : dm.logicalWidth; imageH = dm.pixelHeight > 0 ? dm.pixelHeight : dm.logicalHeight; logicalX = dm.logicalX; logicalY = dm.logicalY; logicalW = dm.logicalWidth; logicalH = dm.logicalHeight } else { return nil }; let scale = min(box.width / imageW, box.height / imageH); let dw = imageW * scale; let dh = imageH * scale; var rx = (loc.x - (box.width - dw) / 2) / dw; var ry = (loc.y - (box.height - dh) / 2) / dh; if !(0...1).contains(rx) || !(0...1).contains(ry) { guard clamp else { return nil }; rx = min(max(rx, 0), 1); ry = min(max(ry, 0), 1) }; return DesktopMappedPoint(x: logicalX + rx * logicalW, y: logicalY + ry * logicalH, nx: rx, ny: ry)
     }
-    func send(_ body: [String: Any]) { guard isActive, !inputReadOnly else { return }; let payload = DesktopShortcutMapper.translate(body, clientIsMac: !platformIsTouch, remotePlatform: controlClient.platform, mode: effectiveKeyRemapMode); let clipAction = shortcutAction(for: payload); if clipAction == "paste" { syncLocalClipboardToRemoteIfChanged(force: true) }; if controlClient.sendInput(payload) { if clipAction == "copy" || clipAction == "cut" { scheduleRemoteClipboardPull() }; return }; if streamCtrl.connected && !streamCtrl.isV2Mode { streamCtrl.sendInput(payload); return }; let kind = (payload["kind"] as? String) ?? ""; guard kind != "move", coordinator.fsm.state == .degradedPolling, coordinator.fallbackImage != nil else { return }; var b = payload; b["target"] = target; Task { do { try await hub.sendDesktopInput(b) } catch { if let hubErr = error as? HubError, !hubErr.code.isEmpty { controlClient.recordInputError(code: hubErr.code, message: hubErr.message, ownerName: hubErr.ownerClientName ?? "") }; self.error = errText(error, hub.t("opFailed")) } } }
+    func send(_ body: [String: Any]) {
+        guard isActive, !inputReadOnly else { return }
+        let alreadyCoalesced = (body[DesktopControlClient.coalescedMarkerKey] as? Bool) == true
+        var cleanBody = body
+        cleanBody.removeValue(forKey: DesktopControlClient.coalescedMarkerKey)
+        let payload = DesktopShortcutMapper.translate(cleanBody, clientIsMac: !platformIsTouch, remotePlatform: controlClient.platform, mode: effectiveKeyRemapMode)
+        let clipAction = shortcutAction(for: payload)
+        if clipAction == "paste" { syncLocalClipboardToRemoteIfChanged(force: true) }
+        if controlClient.sendInput(payload, alreadyCoalesced: alreadyCoalesced) {
+            if clipAction == "copy" || clipAction == "cut" { scheduleRemoteClipboardPull() }
+            return
+        }
+        if streamCtrl.connected && !streamCtrl.isV2Mode {
+            streamCtrl.sendInput(payload)
+            return
+        }
+        let kind = (payload["kind"] as? String) ?? ""
+        guard kind != "move", coordinator.fsm.state == .degradedPolling, coordinator.fallbackImage != nil else { return }
+        var b = payload; b["target"] = target
+        Task {
+            do {
+                try await hub.sendDesktopInput(b)
+            } catch {
+                if let hubErr = error as? HubError, !hubErr.code.isEmpty {
+                    controlClient.recordInputError(code: hubErr.code, message: hubErr.message, ownerName: hubErr.ownerClientName ?? "")
+                }
+                self.error = errText(error, hub.t("opFailed"))
+            }
+        }
+    }
     private func sendText() { guard !draft.isEmpty else { return }; let txt = draft; draft = ""; send(["kind": "text", "text": txt]) }; private func pollV1State() async { while !Task.isCancelled && streaming && windowVisible && isActive && !hub.supports("desktop.v2") { if let st = try? await hub.fetchDesktopState(target) { if st.status?.screenRecording == "denied" { coordinator.notifyPermissionDenied(message: hub.t("deskScreenRecordingDenied")); break } }; let ready = (coordinator.fsm.state == .streaming) || (coordinator.fsm.state == .degradedPolling && coordinator.fallbackImage != nil); let interval: UInt64 = ready ? 10_000_000_000 : 2_000_000_000; try? await Task.sleep(nanoseconds: interval) } }
 
     @ViewBuilder private func advancedDesktopMenuContent(boxSize: CGSize) -> some View {

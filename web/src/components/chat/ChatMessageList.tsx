@@ -16,11 +16,12 @@ import type {
 } from '../../types';
 import { translate } from '../../lib/i18n';
 import type { LiveTurnState } from '../../lib/liveTurn';
-import { botColor } from '../../lib/theme';
+import { botColor, parseIsoMs } from '../../lib/theme';
 import { findLiveTurnInsertIndex } from '../../lib/chatTimeline';
 import {
   MAIN_MIN_VIRTUALIZE_COUNT,
   SIDEBAR_MIN_VIRTUALIZE_COUNT,
+  buildPrefixOffsets,
   computeHeightChangeScrollDelta,
   computeJumpScrollTop,
   computeVirtualWindow,
@@ -266,7 +267,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
     for (let i = 0; i < renderEntries.length; i += 1) {
       const entry = renderEntries[i].entry;
       const stampSource = entry.kind === 'collab' ? entry.createdAt : entry.msg.createdAt;
-      const ts = Date.parse(stampSource) || 0;
+      const ts = parseIsoMs(stampSource) || 0;
       flags[i] = !prevTs || ts - prevTs > 300000;
       prevTs = ts;
     }
@@ -302,10 +303,13 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
   const itemHeightsRef = useRef(itemHeights);
   itemHeightsRef.current = itemHeights;
 
+  const prefixOffsets = useMemo(() => buildPrefixOffsets(itemHeights), [itemHeights]);
+
   const virtualWindow = useMemo(
     () =>
       computeVirtualWindow({
         heights: itemHeights,
+        offsets: prefixOffsets,
         scrollTop: scrollState.scrollTop,
         viewportHeight: scrollState.viewportHeight,
         minVirtualizeCount,
@@ -313,7 +317,7 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
         anchorBottom: scrollState.atBottom,
         pinnedIndex,
       }),
-    [itemHeights, scrollState.scrollTop, scrollState.viewportHeight, scrollState.atBottom, minVirtualizeCount, searchQuery, pinnedIndex]
+    [itemHeights, prefixOffsets, scrollState.scrollTop, scrollState.viewportHeight, scrollState.atBottom, minVirtualizeCount, searchQuery, pinnedIndex]
   );
 
   const virtualWindowRef = useRef(virtualWindow);

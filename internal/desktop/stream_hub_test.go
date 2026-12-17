@@ -140,7 +140,7 @@ func TestCoordinatorControlClaimYieldAndNonEmptyResolve(t *testing.T) {
 func TestCoordinatorAllowManualInputAndAutoHeartbeat(t *testing.T) {
 	t.Parallel()
 	coord := NewCoordinator(nil, nil)
-	coord.SetControlLeaseTTL(240 * time.Millisecond)
+	coord.SetControlLeaseTTL(600 * time.Millisecond)
 	if err := coord.AllowManualInput("local", ""); err != nil {
 		t.Fatalf("AllowManualInput without lease (empty client) = %v, want nil", err)
 	}
@@ -159,7 +159,7 @@ func TestCoordinatorAllowManualInputAndAutoHeartbeat(t *testing.T) {
 		t.Fatalf("expected ErrControlHeld(client-a) for empty clientId, got %v", err)
 	}
 	for i := 0; i < 5; i++ {
-		time.Sleep(60 * time.Millisecond)
+		time.Sleep(150 * time.Millisecond)
 		if err := coord.AllowManualInput("local", "client-a"); err != nil {
 			t.Fatalf("AllowManualInput(client-a) refresh #%d failed: %v", i, err)
 		}

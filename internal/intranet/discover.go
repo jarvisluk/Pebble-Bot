@@ -41,11 +41,17 @@ func IsNoisePortOrProcess(port int, proc string) bool {
 	return (port == 5000 || port == 7000) && (clean == "controlcenter" || clean == "airplayxpchelper")
 }
 
+type inflightIntranetScan struct {
+	done chan struct{}
+	res  []DiscoveredService
+}
+
 type Scanner struct {
 	mu          sync.Mutex
 	cached      []DiscoveredService
 	cachedUntil time.Time
 	cacheTTL    time.Duration
+	inflight    *inflightIntranetScan
 	ExcludeFn   func(port int) bool
 }
 
@@ -61,24 +67,52 @@ func (s *Scanner) Invalidate() {
 	s.mu.Unlock()
 }
 func (s *Scanner) Scan(ctx context.Context, force bool) []DiscoveredService {
-	if s == nil {
+	if s == nil || ctx.Err() != nil {
 		return nil
 	}
-	if now := time.Now(); !force {
-		s.mu.Lock()
-		if now.Before(s.cachedUntil) {
-			out := append([]DiscoveredService(nil), s.cached...)
-			s.mu.Unlock()
-			return out
-		}
+	now := time.Now()
+	s.mu.Lock()
+	if !force && now.Before(s.cachedUntil) {
+		out := append([]DiscoveredService(nil), s.cached...)
 		s.mu.Unlock()
+		return out
 	}
+	if !force && s.inflight != nil {
+		inf := s.inflight
+		s.mu.Unlock()
+		select {
+		case <-inf.done:
+			return append([]DiscoveredService(nil), inf.res...)
+		case <-ctx.Done():
+			return nil
+		}
+	}
+	inf := &inflightIntranetScan{done: make(chan struct{})}
+	s.inflight = inf
+	s.mu.Unlock()
+
+	scanCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	out := s.scanOnce(scanCtx)
+
+	s.mu.Lock()
+	inf.res = out
+	s.cached = append([]DiscoveredService(nil), out...)
+	s.cachedUntil = time.Now().Add(s.cacheTTL)
+	if s.inflight == inf {
+		s.inflight = nil
+	}
+	close(inf.done)
+	s.mu.Unlock()
+	if ctx.Err() != nil {
+		return nil
+	}
+	return out
+}
+
+func (s *Scanner) scanOnce(ctx context.Context) []DiscoveredService {
 	raw := listOSListeningPorts(ctx)
 	if len(raw) == 0 {
-		s.mu.Lock()
-		s.cached = nil
-		s.cachedUntil = time.Now().Add(s.cacheTTL)
-		s.mu.Unlock()
 		return nil
 	}
 	byPort := make(map[int]string, len(raw))
@@ -131,12 +165,74 @@ func (s *Scanner) Scan(ctx context.Context, force bool) []DiscoveredService {
 			out = append(out, r.svc)
 		}
 	}
-	s.mu.Lock()
-	s.cached = append([]DiscoveredService(nil), out...)
-	s.cachedUntil = time.Now().Add(s.cacheTTL)
-	s.mu.Unlock()
 	return out
 }
+
+var httpProbeBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 24*1024)
+		return &b
+	},
+}
+
+func containsFoldASCII(haystack []byte, lowerNeedle string) bool {
+	n := len(lowerNeedle)
+	if n == 0 || len(haystack) < n {
+		return false
+	}
+	limit := len(haystack) - n
+	first := lowerNeedle[0]
+	for i := 0; i <= limit; i++ {
+		c := haystack[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != first {
+			continue
+		}
+		match := true
+		for j := 1; j < n; j++ {
+			ch := haystack[i+j]
+			if ch >= 'A' && ch <= 'Z' {
+				ch += 'a' - 'A'
+			}
+			if ch != lowerNeedle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+func httpProbeHeadersAllowEarlyExit(headers []byte) bool {
+	// Early-exit once headers are complete if response has no HTML title to wait for:
+	// e.g. 204/304/3xx redirects, Content-Length: 0, or non-HTML Content-Type.
+	if idx := bytes.IndexByte(headers, '\n'); idx > 0 {
+		statusLine := headers[:idx]
+		if bytes.Contains(statusLine, []byte(" 204 ")) ||
+			bytes.Contains(statusLine, []byte(" 304 ")) ||
+			bytes.Contains(statusLine, []byte(" 301 ")) ||
+			bytes.Contains(statusLine, []byte(" 302 ")) ||
+			bytes.Contains(statusLine, []byte(" 307 ")) ||
+			bytes.Contains(statusLine, []byte(" 308 ")) {
+			return true
+		}
+	}
+	if containsFoldASCII(headers, "content-length: 0\r\n") || containsFoldASCII(headers, "content-length: 0\n") {
+		return true
+	}
+	if containsFoldASCII(headers, "content-type:") {
+		if !containsFoldASCII(headers, "text/html") && !containsFoldASCII(headers, "application/xhtml") {
+			return true
+		}
+	}
+	return false
+}
+
 func ProbeLocalHTTPPort(ctx context.Context, port int) (string, bool) {
 	pctx, cancel := context.WithTimeout(ctx, 220*time.Millisecond)
 	defer cancel()
@@ -150,11 +246,41 @@ func ProbeLocalHTTPPort(ctx context.Context, port int) (string, bool) {
 	if _, err := io.WriteString(conn, req); err != nil {
 		return "", false
 	}
-	buf, _ := io.ReadAll(io.LimitReader(conn, 24*1024))
-	if len(buf) < 8 || !bytes.HasPrefix(buf, []byte("HTTP/1.")) {
+	bp := httpProbeBufPool.Get().(*[]byte)
+	defer httpProbeBufPool.Put(bp)
+	buf := *bp
+	total := 0
+	headerEnd := -1
+	for total < len(buf) {
+		n, rerr := conn.Read(buf[total:])
+		if n > 0 {
+			total += n
+			if total >= 7 && !bytes.HasPrefix(buf[:total], []byte("HTTP/1.")) {
+				return "", false
+			}
+			if headerEnd < 0 {
+				if idx := bytes.Index(buf[:total], []byte("\r\n\r\n")); idx >= 0 {
+					headerEnd = idx + 4
+					if httpProbeHeadersAllowEarlyExit(buf[:headerEnd]) {
+						break
+					}
+				}
+			}
+			if headerEnd >= 0 {
+				body := buf[headerEnd:total]
+				if containsFoldASCII(body, "</title>") || containsFoldASCII(body, "</head>") {
+					break
+				}
+			}
+		}
+		if rerr != nil {
+			break
+		}
+	}
+	if total < 8 || !bytes.HasPrefix(buf[:total], []byte("HTTP/1.")) {
 		return "", false
 	}
-	return ExtractHTMLTitle(buf), true
+	return ExtractHTMLTitle(buf[:total]), true
 }
 func ExtractHTMLTitle(raw []byte) string {
 	m := reHTMLTitle.FindSubmatch(raw)
