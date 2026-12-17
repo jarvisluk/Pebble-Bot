@@ -323,7 +323,7 @@ func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 	}
 	entry := syncer.FileEntry{Path: rel, Size: int64(len(data)), ModTimeUnix: mtimeSec, SHA256: sha, Deleted: deleted, VC: syncer.ParseVectorClock(r.URL.Query().Get("vc")), UpdatedBy: host, UpdatedAt: time.Now().UTC().Format(time.RFC3339)}
 	svc := s.syncService()
-	_, conflict, err := syncer.ApplyRemoteFileEntryVerified(
+	applied, conflict, err := syncer.ApplyRemoteFileEntryVerified(
 		s.hub.Config().ProjectRoot,
 		svc.HostID(),
 		s.hub.Store(),
@@ -340,7 +340,9 @@ func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	svc.InvalidateManifestCache()
+	if applied || conflict != "" {
+		svc.InvalidateManifestCache()
+	}
 	if isSyncedMemoryFile(rel) {
 		_ = s.hub.SyncMemoryFromDisk(r.Context())
 	}

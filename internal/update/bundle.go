@@ -39,8 +39,15 @@ type SelfBundle struct {
 	ModTime  time.Time
 }
 type cachedSelfBundle struct {
-	fingerprint string
-	bundle      SelfBundle
+	fingerprint  string
+	srcPath      string
+	sidecarPath  string
+	srcSize      int64
+	srcMTimeNano int64
+	appMTimeNano int64
+	ver          string
+	commit       string
+	bundle       SelfBundle
 }
 type inflightSelfBundle struct {
 	fingerprint string
@@ -92,12 +99,12 @@ func (m *Manager) PrepareSelfBundle(ctx context.Context, wantOS, wantArch, wantK
 	if err := ctx.Err(); err != nil {
 		return SelfBundle{}, err
 	}
-	target := m.InstallTarget()
+	target := m.cachedInstallTarget()
 	serveKind, ok := CanServeSelfBundleFor(target, runtime.GOOS, runtime.GOARCH, wantOS, wantArch, wantKind)
 	if !ok {
 		return SelfBundle{}, &CheckError{Code: ErrCodeBundleIncompatible, Message: fmt.Sprintf("host cannot serve self-bundle for %s/%s (%s)", strings.TrimSpace(wantOS), strings.TrimSpace(wantArch), strings.TrimSpace(wantKind))}
 	}
-	ver, commit := m.CurrentVersion(), strings.TrimSpace(protocol.BuildCommit)
+	ver, commit := m.currentVersion, strings.TrimSpace(protocol.BuildCommit)
 	if serveKind == InstallKindBinary {
 		return m.prepareSelfBinaryBundle(ctx, target, ver, commit)
 	}
@@ -111,17 +118,33 @@ func (m *Manager) prepareSelfBinaryBundle(ctx context.Context, target InstallTar
 	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 {
 		return SelfBundle{}, &CheckError{Code: ErrCodeBundleIncompatible, Message: fmt.Sprintf("running binary not available at %s", srcPath), Err: err}
 	}
-	fp := fmt.Sprintf("bin|%s|%d|%d|%s|%s", srcPath, info.Size(), info.ModTime().UnixNano(), ver, commit)
+	srcSize := info.Size()
+	srcMTimeNano := info.ModTime().UnixNano()
 
-	// Fast path: concurrent RLock cache hit.
+	// Fast path: concurrent RLock cache hit with zero fmt.Sprintf allocations.
 	m.bundleMu.RLock()
-	if cached, ok := m.bundleCache[InstallKindBinary]; ok && cached.fingerprint == fp {
+	if cached, ok := m.bundleCache[InstallKindBinary]; ok &&
+		cached.srcPath == srcPath &&
+		cached.srcSize == srcSize &&
+		cached.srcMTimeNano == srcMTimeNano &&
+		cached.ver == ver &&
+		cached.commit == commit {
 		m.bundleMu.RUnlock()
 		return cached.bundle, nil
 	}
 	m.bundleMu.RUnlock()
 
-	return m.singleflightSelfBundle(ctx, InstallKindBinary, fp, func() (SelfBundle, error) {
+	fp := fmt.Sprintf("bin|%s|%d|%d|%s|%s", srcPath, srcSize, srcMTimeNano, ver, commit)
+	metaKey := cachedSelfBundle{
+		fingerprint:  fp,
+		srcPath:      srcPath,
+		srcSize:      srcSize,
+		srcMTimeNano: srcMTimeNano,
+		ver:          ver,
+		commit:       commit,
+	}
+
+	return m.singleflightSelfBundle(ctx, InstallKindBinary, metaKey, func() (SelfBundle, error) {
 		var binMetaPath string
 		if strings.TrimSpace(m.statePath) != "" {
 			binMetaPath = filepath.Join(filepath.Dir(m.statePath), "self-bin.meta.json")
@@ -143,6 +166,22 @@ func (m *Manager) prepareSelfBinaryBundle(ctx context.Context, target InstallTar
 }
 
 func (m *Manager) prepareSelfMacOSAppBundle(ctx context.Context, target InstallTarget, ver, commit string) (SelfBundle, error) {
+	// Fast path: check cached entry first so we reuse precomputed sidecarPath without filepath.Join.
+	m.bundleMu.RLock()
+	cached, hasCached := m.bundleCache[InstallKindMacOSApp]
+	m.bundleMu.RUnlock()
+	if hasCached && cached.srcPath == target.Path && cached.ver == ver && cached.commit == commit && cached.sidecarPath != "" {
+		if binInfo, err := os.Stat(cached.sidecarPath); err == nil && binInfo.Mode().IsRegular() &&
+			binInfo.Size() == cached.srcSize && binInfo.ModTime().UnixNano() == cached.srcMTimeNano {
+			if appInfo, err := os.Stat(target.Path); err == nil && appInfo.IsDir() &&
+				appInfo.ModTime().UnixNano() == cached.appMTimeNano {
+				if st, serr := os.Stat(cached.bundle.FilePath); serr == nil && st.Size() == cached.bundle.Meta.Size {
+					return cached.bundle, nil
+				}
+			}
+		}
+	}
+
 	sidecarBin := filepath.Join(target.Path, "Contents", "Resources", "bin", "pebble")
 	binInfo, err := os.Stat(sidecarBin)
 	if err != nil || !binInfo.Mode().IsRegular() {
@@ -152,26 +191,29 @@ func (m *Manager) prepareSelfMacOSAppBundle(ctx context.Context, target InstallT
 	if err != nil || !appInfo.IsDir() {
 		return SelfBundle{}, &CheckError{Code: ErrCodeBundleIncompatible, Message: "running app bundle not found", Err: err}
 	}
-	fp, cacheDir := fmt.Sprintf("app|%s|%d|%d|%d|%s|%s", target.Path, binInfo.Size(), binInfo.ModTime().UnixNano(), appInfo.ModTime().UnixNano(), ver, commit), os.TempDir()
+	binSize := binInfo.Size()
+	binMTimeNano := binInfo.ModTime().UnixNano()
+	appMTimeNano := appInfo.ModTime().UnixNano()
+
+	fp, cacheDir := fmt.Sprintf("app|%s|%d|%d|%d|%s|%s", target.Path, binSize, binMTimeNano, appMTimeNano, ver, commit), os.TempDir()
 	if strings.TrimSpace(m.statePath) != "" {
 		cacheDir = filepath.Dir(m.statePath)
 		_ = os.MkdirAll(cacheDir, 0o755)
 	}
 	zipPath := filepath.Join(cacheDir, "self-app.zip")
 	metaPath := zipPath + ".meta.json"
-
-	// Fast path: concurrent RLock cache hit.
-	m.bundleMu.RLock()
-	if cached, ok := m.bundleCache[InstallKindMacOSApp]; ok && cached.fingerprint == fp {
-		m.bundleMu.RUnlock()
-		if st, serr := os.Stat(cached.bundle.FilePath); serr == nil && st.Size() == cached.bundle.Meta.Size {
-			return cached.bundle, nil
-		}
-	} else {
-		m.bundleMu.RUnlock()
+	metaKey := cachedSelfBundle{
+		fingerprint:  fp,
+		srcPath:      target.Path,
+		sidecarPath:  sidecarBin,
+		srcSize:      binSize,
+		srcMTimeNano: binMTimeNano,
+		appMTimeNano: appMTimeNano,
+		ver:          ver,
+		commit:       commit,
 	}
 
-	return m.singleflightSelfBundle(ctx, InstallKindMacOSApp, fp, func() (SelfBundle, error) {
+	return m.singleflightSelfBundle(ctx, InstallKindMacOSApp, metaKey, func() (SelfBundle, error) {
 		if persisted, ok := readSelfBundleMeta(metaPath, fp); ok {
 			if st, serr := os.Stat(zipPath); serr == nil && st.Mode().IsRegular() && st.Size() == persisted.Size {
 				return SelfBundle{Meta: persisted, FilePath: zipPath, ModTime: st.ModTime()}, nil
@@ -201,7 +243,8 @@ func (m *Manager) prepareSelfMacOSAppBundle(ctx context.Context, target InstallT
 	})
 }
 
-func (m *Manager) singleflightSelfBundle(ctx context.Context, serveKind, fp string, build func() (SelfBundle, error)) (SelfBundle, error) {
+func (m *Manager) singleflightSelfBundle(ctx context.Context, serveKind string, metaKey cachedSelfBundle, build func() (SelfBundle, error)) (SelfBundle, error) {
+	fp := metaKey.fingerprint
 	for {
 		m.bundleMu.Lock()
 		if m.bundleCache == nil {
@@ -240,7 +283,9 @@ func (m *Manager) singleflightSelfBundle(ctx context.Context, serveKind, fp stri
 			b, err := build()
 			m.bundleMu.Lock()
 			if err == nil {
-				m.bundleCache[serveKind] = cachedSelfBundle{fingerprint: fp, bundle: b}
+				entry := metaKey
+				entry.bundle = b
+				m.bundleCache[serveKind] = entry
 			}
 			if m.bundleInflight[serveKind] == call {
 				delete(m.bundleInflight, serveKind)

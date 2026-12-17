@@ -29,6 +29,13 @@ const (
 	minDeflateSize         = 256     // tiny files are faster & often smaller as zip.Store
 )
 
+var zipFlateWriterPool = sync.Pool{
+	New: func() any {
+		fw, _ := flate.NewWriter(io.Discard, flate.BestSpeed)
+		return fw
+	},
+}
+
 var zipCopyBufPool = sync.Pool{
 	New: func() any {
 		buf := make([]byte, 256*1024)
@@ -288,7 +295,11 @@ func packageMacOSAppZipFast(ctx context.Context, appPath, destZip string) (sha25
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			fw, _ := flate.NewWriter(io.Discard, flate.BestSpeed)
+			fw := zipFlateWriterPool.Get().(*flate.Writer)
+			defer func() {
+				fw.Reset(io.Discard)
+				zipFlateWriterPool.Put(fw)
+			}()
 			copyBufPtr := zipCopyBufPool.Get().(*[]byte)
 			defer zipCopyBufPool.Put(copyBufPtr)
 			var chunkBufPtr *[]byte

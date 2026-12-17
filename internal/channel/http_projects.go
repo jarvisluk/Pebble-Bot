@@ -5,6 +5,8 @@ import (
 	"bot-hub/internal/hub"
 	"bot-hub/internal/project"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -96,6 +99,16 @@ func (s *HTTPServer) handleListProjects(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSONWithETag(w, r, map[string]any{"projects": list})
 }
+func isPlainJSONString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c >= 0x80 || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *HTTPServer) handleProjectMirrorDigests(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
@@ -104,7 +117,55 @@ func (s *HTTPServer) handleProjectMirrorDigests(w http.ResponseWriter, r *http.R
 	if !s.requireProjectAdmin(w, r) {
 		return
 	}
-	writeJSONWithETag(w, r, map[string]any{"digests": s.hub.ProjectMirrorDigests()})
+	digests := s.hub.ProjectMirrorDigests()
+	if digests == nil {
+		digests = map[string]string{}
+	}
+	keys := make([]string, 0, len(digests))
+	plain := true
+	totalSize := 13 // `{"digests":{}}`
+	for k, v := range digests {
+		if !isPlainJSONString(k) || !isPlainJSONString(v) {
+			plain = false
+			break
+		}
+		keys = append(keys, k)
+		totalSize += len(k) + len(v) + 6
+	}
+	if !plain {
+		writeJSONWithETag(w, r, map[string]any{"digests": digests})
+		return
+	}
+	slices.Sort(keys)
+	buf := make([]byte, 0, totalSize)
+	buf = append(buf, `{"digests":{`...)
+	for i, k := range keys {
+		if i > 0 {
+			buf = append(buf, ',')
+		}
+		buf = append(buf, '"')
+		buf = append(buf, k...)
+		buf = append(buf, `":"`...)
+		buf = append(buf, digests[k]...)
+		buf = append(buf, '"')
+	}
+	buf = append(buf, `}}`...)
+	sum := sha256.Sum256(buf)
+	var etagBuf [36]byte
+	etagBuf[0], etagBuf[1], etagBuf[2] = 'W', '/', '"'
+	hex.Encode(etagBuf[3:35], sum[:16])
+	etagBuf[35] = '"'
+	etag := string(etagBuf[:])
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "no-cache")
+	if r != nil && etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Length", strconv.Itoa(len(buf)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(buf)
 }
 func (s *HTTPServer) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {

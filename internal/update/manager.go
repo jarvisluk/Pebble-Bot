@@ -134,6 +134,7 @@ type Manager struct {
 	latest                                    *ReleaseInfo
 	latestCh, checked, state, errMsg, errCode string
 	installTarget                             InstallTarget
+	installTargetEnv                          string
 	targetVer, sourcePeer                     string
 	localSource                               bool
 	progress                                  int
@@ -159,11 +160,12 @@ func NewManager(opts Options) *Manager {
 	if strings.TrimSpace(opts.StateDir) != "" {
 		statePath = filepath.Join(opts.StateDir, "update.json")
 	}
+	envTarget := strings.TrimSpace(os.Getenv("PEBBLE_SELF_UPDATE_TARGET"))
 	ver, target := cmp.Or(strings.TrimSpace(opts.CurrentVersion), "0.1.0"), DetectInstallTarget(opts.InstallTargetPath)
 	if target.Supported && target.Kind == InstallKindBinary {
 		CleanupStaleBackup(target.Path)
 	}
-	m := &Manager{statePath: statePath, currentVersion: ver, checker: &Checker{Repo: opts.Repo, ManifestURL: opts.ManifestURL, WebBase: opts.WebBase, APIBase: opts.APIBase, CurrentVersion: ver, AllowPrivateHosts: opts.AllowPrivateHosts}, initialDelay: initDelay, onChange: opts.OnChange, installTargetPath: opts.InstallTargetPath, drainHooks: opts.Drain, onRestart: opts.OnRestart, skipCodesignVerify: opts.SkipCodesignVerify, codesignPolicy: codesignPolicy{BundleID: strings.TrimSpace(opts.ExpectedBundleID), TeamID: strings.TrimSpace(opts.ExpectedTeamID), Requirement: strings.TrimSpace(opts.CodesignRequirement)}, restartGrace: restartGrace, cfg: DefaultConfig(), state: StateIdle, installTarget: target, wakeCh: make(chan struct{}, 1)}
+	m := &Manager{statePath: statePath, currentVersion: ver, checker: &Checker{Repo: opts.Repo, ManifestURL: opts.ManifestURL, WebBase: opts.WebBase, APIBase: opts.APIBase, CurrentVersion: ver, AllowPrivateHosts: opts.AllowPrivateHosts}, initialDelay: initDelay, onChange: opts.OnChange, installTargetPath: opts.InstallTargetPath, drainHooks: opts.Drain, onRestart: opts.OnRestart, skipCodesignVerify: opts.SkipCodesignVerify, codesignPolicy: codesignPolicy{BundleID: strings.TrimSpace(opts.ExpectedBundleID), TeamID: strings.TrimSpace(opts.ExpectedTeamID), Requirement: strings.TrimSpace(opts.CodesignRequirement)}, restartGrace: restartGrace, cfg: DefaultConfig(), state: StateIdle, installTarget: target, installTargetEnv: envTarget, wakeCh: make(chan struct{}, 1)}
 	m.load()
 	return m
 }
@@ -292,11 +294,26 @@ func (m *Manager) CurrentVersion() string {
 	return m.currentVersion
 }
 func (m *Manager) InstallTarget() InstallTarget {
+	envTarget := strings.TrimSpace(os.Getenv("PEBBLE_SELF_UPDATE_TARGET"))
 	target := DetectInstallTarget(m.installTargetPath)
 	m.mu.Lock()
 	m.installTarget = target
+	m.installTargetEnv = envTarget
 	m.mu.Unlock()
 	return target
+}
+
+func (m *Manager) cachedInstallTarget() InstallTarget {
+	m.mu.Lock()
+	cached := m.installTarget
+	cachedEnv := m.installTargetEnv
+	m.mu.Unlock()
+	if cached.Supported {
+		if m.installTargetPath != "" || strings.TrimSpace(os.Getenv("PEBBLE_SELF_UPDATE_TARGET")) == cachedEnv {
+			return cached
+		}
+	}
+	return m.InstallTarget()
 }
 func (m *Manager) UpdateConfig(patch ConfigPatch) (Status, error) {
 	m.mu.Lock()
@@ -477,6 +494,17 @@ func (m *Manager) Start(ctx context.Context) {
 }
 func (m *Manager) Wait() { m.wg.Wait() }
 func (m *Manager) runLoop(ctx context.Context) {
+	if ctx.Err() == nil && strings.TrimSpace(m.statePath) != "" && m.installTarget.Supported {
+		kind := m.installTarget.Kind
+		m.wg.Add(1)
+		go func() {
+			defer m.wg.Done()
+			_, _ = m.PrepareSelfBundle(ctx, runtime.GOOS, runtime.GOARCH, kind)
+			if kind == InstallKindMacOSApp && ctx.Err() == nil {
+				_, _ = m.PrepareSelfBundle(ctx, runtime.GOOS, runtime.GOARCH, InstallKindBinary)
+			}
+		}()
+	}
 	delayTimer := time.NewTimer(m.initialDelay)
 	defer delayTimer.Stop()
 	select {
@@ -484,14 +512,6 @@ func (m *Manager) runLoop(ctx context.Context) {
 		return
 	case <-delayTimer.C:
 	case <-m.wakeCh:
-	}
-	if ctx.Err() == nil && strings.TrimSpace(m.statePath) != "" && m.installTarget.Supported {
-		kind := m.installTarget.Kind
-		m.wg.Add(1)
-		go func() {
-			defer m.wg.Done()
-			_, _ = m.PrepareSelfBundle(ctx, runtime.GOOS, runtime.GOARCH, kind)
-		}()
 	}
 	for {
 		if ctx.Err() != nil {

@@ -34,23 +34,42 @@ type mirrorInspectWaiter struct {
 	err         error
 }
 
+type cachedMirrorRefsDigest struct {
+	mirrorPath string
+	tracker    *refsDigestStatTracker
+	digest     string
+	ok         bool
+}
+
 type MirrorManager struct {
-	mirrorsDir      string
-	mu              sync.Mutex
-	locks           map[string]*sync.Mutex
-	configured      map[string]bool
-	inspectCacheMu  sync.Mutex
-	inspectCache    map[mirrorInspectCacheKey]mirrorInspectCacheEntry
-	inspectInFlight map[mirrorInspectCacheKey]*mirrorInspectWaiter
+	mirrorsDir        string
+	mirrorsDirAbs     string
+	mu                sync.Mutex
+	locks             map[string]*sync.Mutex
+	configured        map[string]bool
+	inspectCacheMu    sync.Mutex
+	inspectCache      map[mirrorInspectCacheKey]mirrorInspectCacheEntry
+	inspectInFlight   map[mirrorInspectCacheKey]*mirrorInspectWaiter
+	refsDigestCacheMu sync.RWMutex
+	refsDigestCache   map[mirrorInspectCacheKey]*cachedMirrorRefsDigest
 }
 
 func NewMirrorManager(mirrorsDir string) *MirrorManager {
+	cleaned := filepath.Clean(strings.TrimSpace(mirrorsDir))
+	var abs string
+	if cleaned != "" && cleaned != "." {
+		if a, err := filepath.Abs(cleaned); err == nil {
+			abs = a
+		}
+	}
 	return &MirrorManager{
-		mirrorsDir:      filepath.Clean(strings.TrimSpace(mirrorsDir)),
+		mirrorsDir:      cleaned,
+		mirrorsDirAbs:   abs,
 		locks:           make(map[string]*sync.Mutex),
 		configured:      make(map[string]bool),
 		inspectCache:    make(map[mirrorInspectCacheKey]mirrorInspectCacheEntry),
 		inspectInFlight: make(map[mirrorInspectCacheKey]*mirrorInspectWaiter),
+		refsDigestCache: make(map[mirrorInspectCacheKey]*cachedMirrorRefsDigest),
 	}
 }
 func (m *MirrorManager) InvalidateInspectCache(projectID string) {
@@ -64,6 +83,14 @@ func (m *MirrorManager) InvalidateInspectCache(projectID string) {
 		}
 	}
 	m.inspectCacheMu.Unlock()
+
+	m.refsDigestCacheMu.Lock()
+	for k := range m.refsDigestCache {
+		if k.projectID == projectID {
+			delete(m.refsDigestCache, k)
+		}
+	}
+	m.refsDigestCacheMu.Unlock()
 }
 func NewMirrorManagerFromStateDir(stateDir string) *MirrorManager {
 	return NewMirrorManager(filepath.Join(strings.TrimSpace(stateDir), "mirrors"))
@@ -87,9 +114,13 @@ func (m *MirrorManager) MirrorPath(projectID string) (string, error) {
 	if strings.TrimSpace(m.mirrorsDir) == "" || m.mirrorsDir == "." {
 		return "", newError(ErrCodeInvalidConfig, "mirrors directory is not configured", nil)
 	}
-	baseAbs, err := filepath.Abs(m.mirrorsDir)
-	if err != nil {
-		return "", err
+	baseAbs := m.mirrorsDirAbs
+	if baseAbs == "" {
+		var err error
+		baseAbs, err = filepath.Abs(m.mirrorsDir)
+		if err != nil {
+			return "", err
+		}
 	}
 	target := filepath.Join(baseAbs, projectID+".git")
 	if rel, err := filepath.Rel(baseAbs, target); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || strings.Contains(rel, string(os.PathSeparator)) {
@@ -166,14 +197,33 @@ func (m *MirrorManager) MirrorRefsDigest(projectID, refNamespace string) (string
 	if err != nil {
 		return "", false
 	}
-	if info, serr := os.Stat(filepath.Join(mirrorPath, "HEAD")); serr != nil || info.IsDir() {
-		return "", false
-	}
 	ns, err := NormalizeRefNamespace(refNamespace)
 	if err != nil {
 		return "", false
 	}
-	return computeRefsDigestFast(mirrorPath, []string{ns, UpstreamRefsPrefix})
+	cacheKey := mirrorInspectCacheKey{projectID: projectID, refNamespace: ns}
+	m.refsDigestCacheMu.RLock()
+	cached := m.refsDigestCache[cacheKey]
+	m.refsDigestCacheMu.RUnlock()
+	if cached != nil && cached.mirrorPath == mirrorPath && cached.tracker.isValid() {
+		return cached.digest, cached.ok
+	}
+	digest, ok, tracker := computeRefsDigestBareTracked(mirrorPath, []string{ns, UpstreamRefsPrefix})
+	if ok && tracker != nil && tracker.trackable {
+		m.refsDigestCacheMu.Lock()
+		if m.refsDigestCache == nil {
+			m.refsDigestCache = make(map[mirrorInspectCacheKey]*cachedMirrorRefsDigest)
+		}
+		zzIf(len(m.refsDigestCache) >= maxMirrorInspectCacheSize, func() { clear(m.refsDigestCache) })
+		m.refsDigestCache[cacheKey] = &cachedMirrorRefsDigest{
+			mirrorPath: mirrorPath,
+			tracker:    tracker,
+			digest:     digest,
+			ok:         ok,
+		}
+		m.refsDigestCacheMu.Unlock()
+	}
+	return digest, ok
 }
 
 type UpstreamFetchResult struct {

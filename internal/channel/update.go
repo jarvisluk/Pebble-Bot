@@ -16,9 +16,18 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+var bundleCopyBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 512*1024)
+		return &buf
+	},
+}
 
 func (s *HTTPServer) updateManager() *update.Manager {
 	s.updaterMu.Lock()
@@ -79,12 +88,6 @@ func (s *HTTPServer) handleUpdateSelfBundle(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, status, payload)
 		return
 	}
-	f, err := os.Open(bundle.FilePath)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to open update bundle", "code": update.ErrCodeApplyFailed})
-		return
-	}
-	defer f.Close()
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set(update.HeaderBundleVersion, bundle.Meta.Version)
@@ -94,6 +97,35 @@ func (s *HTTPServer) handleUpdateSelfBundle(w http.ResponseWriter, r *http.Reque
 	w.Header().Set(update.HeaderBundleSHA256, bundle.Meta.SHA256)
 	w.Header().Set(update.HeaderBundleOS, bundle.Meta.OS)
 	w.Header().Set(update.HeaderBundleArch, bundle.Meta.Arch)
+	if bundle.Meta.SHA256 != "" {
+		etag := `"` + bundle.Meta.SHA256 + `"`
+		w.Header().Set("ETag", etag)
+		if etagMatches(r.Header.Get("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
+	f, err := os.Open(bundle.FilePath)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to open update bundle", "code": update.ErrCodeApplyFailed})
+		return
+	}
+	defer f.Close()
+	if r.Method == http.MethodGet &&
+		bundle.Meta.Size > 0 &&
+		r.Header.Get("Range") == "" &&
+		r.Header.Get("If-Modified-Since") == "" &&
+		r.Header.Get("If-Range") == "" {
+		w.Header().Set("Content-Length", strconv.FormatInt(bundle.Meta.Size, 10))
+		if !bundle.ModTime.IsZero() {
+			w.Header().Set("Last-Modified", bundle.ModTime.UTC().Format(http.TimeFormat))
+		}
+		w.WriteHeader(http.StatusOK)
+		bufPtr := bundleCopyBufPool.Get().(*[]byte)
+		_, _ = io.CopyBuffer(w, io.LimitReader(f, bundle.Meta.Size), *bufPtr)
+		bundleCopyBufPool.Put(bufPtr)
+		return
+	}
 	http.ServeContent(w, r, filepath.Base(bundle.FilePath), bundle.ModTime, f)
 }
 func (s *HTTPServer) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {

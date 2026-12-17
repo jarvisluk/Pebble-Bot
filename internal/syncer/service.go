@@ -97,7 +97,7 @@ type portableExportFlightCall struct {
 
 const (
 	defaultManifestCacheTTL   = 10 * time.Second
-	defaultManifestStaleTTL   = 60 * time.Second
+	defaultManifestStaleTTL   = 5 * time.Minute
 	fileHashCacheMaxEntries   = 16384
 	peerManifestCacheMaxPeers = 64
 	peerPortableCacheMaxPeers = 64
