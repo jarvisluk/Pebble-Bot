@@ -1,6 +1,6 @@
 package ai.pebble.android.data
 import android.content.Context; import android.net.ConnectivityManager; import android.net.NetworkCapabilities; import android.net.Uri; import android.os.Build; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.delay; import kotlinx.serialization.Serializable; import kotlinx.serialization.json.JsonElement; import kotlinx.serialization.json.decodeFromJsonElement; import java.security.SecureRandom; import java.time.Instant; import java.util.UUID
-@Serializable data class MeshInviteRecord(val id: String, val uri: String, val qrUrl: String = "", val qrPath: String = "", val meshLink: String = "", val tailcatLink: String = "", val peerId: String = "", val inviterName: String = "", val createdAt: String = "", val expiresAt: String = "", val maxUses: Int = 1, val usedCount: Int = 0, val revoked: Boolean = false, val channels: List<String> = emptyList()) {
+@Serializable data class MeshInviteRecord(val id: String, val uri: String, val meshId: String = "", val meshSize: Int = 1, val qrUrl: String = "", val qrPath: String = "", val meshLink: String = "", val tailcatLink: String = "", val peerId: String = "", val inviterName: String = "", val createdAt: String = "", val expiresAt: String = "", val maxUses: Int = 1, val usedCount: Int = 0, val revoked: Boolean = false, val channels: List<String> = emptyList()) {
     val effectiveChannels: List<String>
         get() { if (channels.isNotEmpty()) return channels; val out = mutableListOf<String>(); if (uri.contains("&a=") || uri.contains("?a=")) out.add("lan"); if (uri.contains("&tc=") || uri.contains("?tc=")) out.add("tailcat"); if (uri.contains("&r=") || uri.contains("?r=")) out.add("relay"); return out }
     val remainingUses: Int
@@ -10,7 +10,7 @@ import android.content.Context; import android.net.ConnectivityManager; import a
 }
 @Serializable data class MeshInviteUsedEvent(val inviteId: String = "", val deviceName: String = "", val os: String = "", val role: String = "", val usedCount: Int = 0, val maxUses: Int = 1, val remainingUses: Int = 0, val exhausted: Boolean = false, val joinedAt: String = "")
 @Serializable private data class MeshInvitesListResp(val invites: List<MeshInviteRecord> = emptyList())
-@Serializable data class LANJoinRequestView(val id: String, val peerId: String = "", val name: String = "", val os: String = "", val arch: String = "", val role: String = "", val priorityTier: String = "", val remoteAddr: String = "", val sasCode: String = "", val status: String = "pending", val source: String = "", val createdAt: String = "", val expiresAt: String = "")
+@Serializable data class LANJoinRequestView(val id: String, val peerId: String = "", val name: String = "", val os: String = "", val arch: String = "", val role: String = "", val priorityTier: String = "", val remoteAddr: String = "", val sasCode: String = "", val status: String = "pending", val source: String = "", val direction: String = "", val targetMeshId: String = "", val targetMeshName: String = "", val createdAt: String = "", val expiresAt: String = "")
 @Serializable data class LANJoinPending(val id: String, val sasCode: String, val inviterName: String? = null, val status: String = "pending", val targetLink: String? = null)
 @Serializable data class MeshBootstrapPeer(val hostId: String = "", val peerId: String = "", val name: String = "", val priorityTier: String = "", val link: String = "", val online: Boolean = false)
 @Serializable data class MeshJoinBootstrap(val meshId: String = "", val inviterPeerId: String = "", val inviterName: String = "", val meshLink: String = "", val fallbackLinks: List<String> = emptyList(), val token: String = "", val peers: List<MeshBootstrapPeer> = emptyList())
@@ -39,7 +39,17 @@ fun formatJoinPlatform(os: String, arch: String = ""): String {
         else -> cleanArch
     }
 }
-data class ParsedMeshInvite(val peerId: String, val enrollToken: String, val addrs: List<String>, val relay: String, val tailcat: String, val name: String)
+enum class PairingDirection { SAME_MESH, JOIN_TARGET, PULL_TARGET, CHOOSE }
+fun resolvePairingDirection(localMeshID: String, localMeshSize: Int, targetMeshID: String, targetMeshSize: Int): PairingDirection {
+    val localId = localMeshID.trim()
+    val targetId = targetMeshID.trim()
+    if (localId.isNotEmpty() && localId == targetId) return PairingDirection.SAME_MESH
+    if (localMeshSize <= 1) return PairingDirection.JOIN_TARGET
+    if (targetMeshSize <= 1) return PairingDirection.PULL_TARGET
+    return PairingDirection.CHOOSE
+}
+data class MeshPairingContext(val meshId: String, val meshSize: Int, val meshName: String)
+data class ParsedMeshInvite(val peerId: String, val enrollToken: String, val addrs: List<String>, val relay: String, val tailcat: String, val name: String, val meshId: String = "", val meshSize: Int = 1)
 data class MobileLANJoinSession(val pending: LANJoinPending, val nonce: String, val tunnelUrl: String, val matchedLink: String = "", val groupLinks: List<String> = emptyList())
 private val MESH_LINE_BREAK_RE = Regex("[\\r\\n]+")
 private val MESH_SCHEME_PREFIX_RE = Regex("^https?://")
@@ -49,7 +59,8 @@ fun parseMeshInviteUri(raw: String): ParsedMeshInvite? {
         .map { it.trim() }
         .filter { it.isNotEmpty() }
         .distinct()
-    return ParsedMeshInvite(peerId = peerId, enrollToken = enrollToken, addrs = addrs, relay = qp("r", "relay"), tailcat = qp("tc", "tailcat"), name = qp("n", "name"))
+    val meshSize = qp("s", "size").toIntOrNull()?.takeIf { it > 0 } ?: 1
+    return ParsedMeshInvite(peerId = peerId, enrollToken = enrollToken, addrs = addrs, relay = qp("r", "relay"), tailcat = qp("tc", "tailcat"), name = qp("n", "name"), meshId = qp("m", "mesh"), meshSize = meshSize)
 }
 internal fun isOnPureCellular(context: Context): Boolean = runCatching {
     val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
@@ -123,7 +134,7 @@ internal fun buildInviteCandidateLinks(parsed: ParsedMeshInvite, onPureCellular:
 internal fun buildInviteRaceCandidates(parsed: ParsedMeshInvite, onPureCellular: Boolean = false): List<TunnelRaceCandidate> =
     buildInviteCandidateLinks(parsed, onPureCellular = onPureCellular).map { TunnelRaceCandidate(link = it, token = "") }
 private fun randomHexNonce(byteCount: Int = 16): String { val bytes = ByteArray(byteCount); SecureRandom().nextBytes(bytes); return bytes.joinToString("") { "%02x".format(it) } }; private fun PebbleStore.mobileClientPeerId(): String { val existing = prefs.getString("pebble.mobilePeerId", null).orEmpty().trim(); if (existing.isNotEmpty()) return existing; val created = "and-${UUID.randomUUID().toString().lowercase().replace("-", "").take(20)}"; prefs.edit().putString("pebble.mobilePeerId", created).apply(); return created }; private fun mobileClientDeviceName(): String { val model = Build.MODEL.orEmpty().trim(); val manufacturer = Build.MANUFACTURER.orEmpty().trim(); if (model.isEmpty()) return "Android"; if (manufacturer.isNotEmpty() && !model.startsWith(manufacturer, ignoreCase = true)) { return "${manufacturer.replaceFirstChar { it.uppercase() }} $model" }; return model }; suspend fun PebbleStore.listMeshInvites(): List<MeshInviteRecord> { val resp = runCatching { api.call<MeshInvitesListResp>("/api/mesh/invites") }.getOrNull(); return resp?.invites.orEmpty() }
-suspend fun PebbleStore.ensureActiveMeshInvite(requireTailcat: Boolean = false, forceNew: Boolean = false): MeshInviteRecord { if (!forceNew) { val nowMs = System.currentTimeMillis(); val existing = listMeshInvites(); val reusable = existing.firstOrNull { inv -> if (inv.revoked || inv.remainingUses <= 0) return@firstOrNull false; val expMs = inv.expiresAtEpochMs; if (expMs != null && expMs - nowMs < 30_000L) return@firstOrNull false; if (requireTailcat && !inv.effectiveChannels.contains("tailcat")) return@firstOrNull false; true }; if (reusable != null) return reusable }; return createMeshInvite() }; suspend fun PebbleStore.createMeshInvite(ttlSeconds: Int = 120, maxUses: Int = 1): MeshInviteRecord { return api.call<MeshInviteRecord>("/api/mesh/invites", method = "POST", body = mapOf("ttlSeconds" to ttlSeconds, "maxUses" to maxUses)) }; suspend fun PebbleStore.fetchMeshInviteQR(invite: MeshInviteRecord): ByteArray? { val path = invite.qrUrl.ifEmpty { invite.qrPath.ifEmpty { "/api/mesh/invites/${encodeURIComponent(invite.id)}/qr.png" } }; return runCatching { api.rawBytes(path) }.getOrNull() }; suspend fun PebbleStore.refreshLANJoinRequests() { val resp = runCatching { api.call<LANJoinRequestsListResp>("/api/mesh/join-requests") }.getOrNull(); if (resp != null) { lanJoinRequests = resp.requests } }
+suspend fun PebbleStore.ensureActiveMeshInvite(requireTailcat: Boolean = false, forceNew: Boolean = false): MeshInviteRecord { if (!forceNew) { val nowMs = System.currentTimeMillis(); val existing = listMeshInvites(); val reusable = existing.firstOrNull { inv -> if (inv.revoked || inv.remainingUses <= 0) return@firstOrNull false; val expMs = inv.expiresAtEpochMs; if (expMs != null && expMs - nowMs < 30_000L) return@firstOrNull false; if (requireTailcat && !inv.effectiveChannels.contains("tailcat")) return@firstOrNull false; true }; if (reusable != null) return reusable }; return createMeshInvite() }; suspend fun PebbleStore.createMeshInvite(ttlSeconds: Int = 120, maxUses: Int = 1, pullEnroll: Boolean = false): MeshInviteRecord { val body = buildMap<String, Any?> { put("ttlSeconds", ttlSeconds); put("maxUses", maxUses); if (pullEnroll) put("pullEnroll", true) }; return api.call<MeshInviteRecord>("/api/mesh/invites", method = "POST", body = body) }; fun PebbleStore.currentMeshPairingContext(): MeshPairingContext { if (connState != ConnState.CONNECTED || activeServer == null) return MeshPairingContext("", 0, ""); val mid = settings?.onboarding?.meshId?.trim().orEmpty(); val peerItems = clusterStatus?.peers.orEmpty(); val nonClientPeers = peerItems.count { it.isClientDevice != true }; val hostNodeCount = maxOf(nonClientPeers, (clusterStatus?.hosts?.size ?: 0) + (clusterStatus?.nodes?.size ?: 0)); val clientCount = maxOf(peerItems.count { it.isClientDevice == true }, clusterStatus?.mobileClients?.size ?: 0); val connectedMeshCount = (meshStatus?.connectedPeers?.size ?: 0) + 1; val size = maxOf(1, maxOf(hostNodeCount + clientCount, connectedMeshCount)); val name = listOfNotNull(settings?.onboarding?.deviceName, settings?.node?.name, clusterStatus?.hosts?.firstOrNull { it.isSelf }?.name, activeServer?.label).map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: "Pebble"; return MeshPairingContext(meshId = mid, meshSize = size, meshName = name) }; suspend fun PebbleStore.fetchMeshInviteQR(invite: MeshInviteRecord): ByteArray? { val path = invite.qrUrl.ifEmpty { invite.qrPath.ifEmpty { "/api/mesh/invites/${encodeURIComponent(invite.id)}/qr.png" } }; return runCatching { api.rawBytes(path) }.getOrNull() }; suspend fun PebbleStore.refreshLANJoinRequests() { val resp = runCatching { api.call<LANJoinRequestsListResp>("/api/mesh/join-requests") }.getOrNull(); if (resp != null) { lanJoinRequests = resp.requests } }
 fun PebbleStore.ownerAuthErrorText(err: Throwable, fallback: String): String {
     if (err is HubException) {
         when (err.code) {
@@ -140,7 +151,12 @@ suspend fun PebbleStore.approveLANJoinRequest(req: LANJoinRequestView): String? 
     }.fold(
         onSuccess = {
             lanJoinRequests = lanJoinRequests.filterNot { it.id == req.id }
-            showToast(t("lanApproveDone", mapOf("name" to req.name.ifEmpty { "Device" })))
+            if (req.direction == "pull") {
+                val targetMesh = req.targetMeshName.trim().ifEmpty { "Pebble" }
+                showToast(t("lanApprovePullDone", mapOf("mesh" to targetMesh)))
+            } else {
+                showToast(t("lanApproveDone", mapOf("name" to req.name.ifEmpty { "Device" })))
+            }
             null
         },
         onFailure = { err ->
@@ -257,6 +273,109 @@ suspend fun PebbleStore.joinMeshViaInvite(rawInvite: String, label: String = "",
         inlineBootstrap = inlineBootstrap,
         onPhase = onPhase,
     )
+}
+suspend fun PebbleStore.pullHostIntoCurrentMesh(
+    parsed: ParsedMeshInvite,
+    onPhase: ((PairingPhase) -> Unit)? = null,
+    onPending: ((LANJoinPending) -> Unit)? = null,
+) {
+    val onCellular = isOnPureCellular(appContext)
+    val raceCandidates = buildInviteRaceCandidates(parsed, onPureCellular = onCellular)
+    if (raceCandidates.isEmpty()) throw HubException(t("connFailed"))
+    onPhase?.invoke(PairingPhase.CONNECTING)
+    val invite = createMeshInvite(ttlSeconds = 120, maxUses = 1, pullEnroll = true)
+    val ctx = currentMeshPairingContext()
+    val resolvedMeshId = invite.meshId.trim().ifEmpty { ctx.meshId }
+    val resolvedMeshName = ctx.meshName.ifEmpty { "Pebble" }
+    val body = mapOf<String, Any?>(
+        "enrollToken" to parsed.enrollToken,
+        "name" to mobileClientDeviceName(),
+        "os" to "android",
+        "role" to "client_only",
+        "priorityTier" to "client_only",
+        "direction" to "pull",
+        "targetMeshId" to resolvedMeshId,
+        "targetMeshName" to resolvedMeshName,
+        "targetInviteUri" to invite.uri,
+    )
+    val activeAddrLower = activeServer?.address?.lowercase().orEmpty()
+    val needsTunnelRestore = activeAddrLower.startsWith("mesh://") || activeAddrLower.startsWith("tailcat://")
+    try {
+        val tun = try {
+            PebbleTunnel.startRace(
+                candidates = raceCandidates,
+                defaultToken = "",
+                directTimeoutMs = EndpointRacer.DEFAULT_DIRECT_TIMEOUT_MS,
+                staggerMs = EndpointRacer.DEFAULT_LAN_STAGGER_MS.toInt(),
+                directOnly = false,
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Throwable) {
+            val msg = e.message.orEmpty().lowercase()
+            if ((e is HubException && e.status == 401) || msg.contains("invalid_or_expired_invite")) {
+                throw HubException(t("meshInviteInvalidOrExpired"))
+            }
+            throw e
+        }
+        onPhase?.invoke(PairingPhase.VERIFYING)
+        val joinClient = ApiClient(tun.url, "")
+        val resp = try {
+            joinClient.call<MeshJoinResp>("/api/mesh/join", method = "POST", body = body)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Throwable) {
+            val msg = e.message.orEmpty().lowercase()
+            if ((e is HubException && e.status == 401) || msg.contains("invalid_or_expired_invite")) {
+                throw HubException(t("meshInviteInvalidOrExpired"))
+            }
+            throw e
+        }
+        var approved = resp.status == "approved" || (resp.ok && resp.status != "pending")
+        if (!approved && resp.status == "pending") {
+            val reqId = resp.requestId.ifEmpty { resp.id }.trim()
+            val pollNonce = resp.pollNonce.trim()
+            if (reqId.isEmpty() || pollNonce.isEmpty()) throw HubException(t("connFailed"))
+            val pendingHost = resp.inviterName.ifEmpty { parsed.name.ifEmpty { "Pebble" } }
+            onPending?.invoke(
+                LANJoinPending(
+                    id = reqId,
+                    sasCode = resp.sasCode,
+                    inviterName = pendingHost,
+                    status = "pending",
+                    targetLink = tun.matchedLink.ifEmpty { raceCandidates.first().link },
+                )
+            )
+            val deadlineMs = System.currentTimeMillis() + 120_000L
+            while (System.currentTimeMillis() < deadlineMs) {
+                val pollStartedMs = System.currentTimeMillis()
+                val pollResp = joinClient.call<LANJoinPollResp>(
+                    "/api/mesh/join-requests/${encodeURIComponent(reqId)}?wait=1",
+                    headers = mapOf("X-Pebble-Join-Nonce" to pollNonce),
+                )
+                if (pollResp.status == "approved") {
+                    approved = true
+                    break
+                }
+                if (pollResp.status == "rejected" || pollResp.status == "expired") {
+                    throw HubException(t("meshInviteInvalidOrExpired"))
+                }
+                if (System.currentTimeMillis() - pollStartedMs < 500L) {
+                    delay(500L)
+                }
+            }
+        }
+        if (!approved) throw HubException(t("connFailed"))
+        val targetName = parsed.name.ifEmpty { "Pebble" }
+        showToast(t("meshPullDone", mapOf("name" to targetName)))
+        if (!needsTunnelRestore) {
+            runCatching { refreshClusterStatus() }
+        }
+    } finally {
+        if (needsTunnelRestore) {
+            runCatching { reconnect() }
+        }
+    }
 }
 suspend fun PebbleStore.requestMobileLANJoin(group: LANMeshGroup): MobileLANJoinSession {
     val links = group.candidateMeshLinks()

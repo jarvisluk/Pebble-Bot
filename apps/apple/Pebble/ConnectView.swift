@@ -2,7 +2,7 @@ import SwiftUI; private let desktopDownloadURL = URL(string: "https://github.com
 struct ConnectView: View {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.accessibilityReduceMotion) private var reduceMotion; var startScan: Bool; var isGate = false; @State private var scanning = false; @State private var label = ""; @State private var address = ""; @State private var token = ""; @State private var err = ""; @State private var infoHint = ""; @State private var submitting = false; @State private var showFormWhileConnecting = false
     @State private var confirm: ConfirmItem?
-    @State private var pairingFromScan = false; @State private var pairingTask: Task<Void, Never>? = nil; @State private var invitePending: LANJoinPending? = nil
+    @State private var pairingFromScan = false; @State private var pairingTask: Task<Void, Never>? = nil; @State private var invitePending: LANJoinPending? = nil; @State private var pendingChoice: (raw: String, parsed: MeshInviteParsed, localSize: Int)? = nil
     @State private var manualOpen = false; @State private var manualAdvOpen = false; @State private var lanBrowser = LANDiscoveryBrowser(); @State private var lanShowAll = false; @State private var lanPending: (pending: LANJoinPending, nonce: String, tunnelUrl: String, matchedLink: String, groupLinks: [String])? = nil; @State private var lanPollTask: Task<Void, Never>? = nil; private let perms = PermissionsManager.shared; private var isFreshOnboarding: Bool { isGate && hub.servers.isEmpty && hub.activeServer == nil }; private var showFreshHero: Bool { isFreshOnboarding && !manualOpen }; private var isConnectingGate: Bool { isGate && hub.activeServer != nil && hub.connState == .connecting && hub.bots.isEmpty && !showFormWhileConnecting && !submitting }
     var body: some View {
         ZStack {
@@ -20,8 +20,36 @@ struct ConnectView: View {
                 }
             }
         }.animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: showFreshHero).animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: isConnectingGate).confirmAlert($confirm)
+        .confirmationDialog(
+            hub.t("meshPairChooseTitle"),
+            isPresented: Binding(get: { pendingChoice != nil }, set: { if !$0 { pendingChoice = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let choice = pendingChoice {
+                let targetName = choice.parsed.name.isEmpty ? "Pebble" : choice.parsed.name
+                Button(hub.t("meshPairJoinTarget", ["target": targetName, "n": choice.parsed.meshSize])) {
+                    pendingChoice = nil
+                    connect(address: choice.raw, token: token, fromScan: true)
+                }
+                Button(hub.t("meshPairPullTarget", ["target": targetName, "m": choice.localSize])) {
+                    pendingChoice = nil
+                    startPullHost(parsed: choice.parsed, fromScan: true)
+                }
+                Button(hub.t("cancel"), role: .cancel) {
+                    pendingChoice = nil
+                }
+            }
+        } message: {
+            Text(hub.t("meshPairChooseDesc"))
+        }
         .onAppear {
             if let s = hub.activeServer, hub.connState == .unauthorized || hub.connState == .error { if label.isEmpty { label = s.label }; if address.isEmpty { address = s.address } }
+            if hub.connState == .connected {
+                Task {
+                    if hub.clusterStatus == nil { _ = try? await hub.fetchClusterStatus() }
+                    if hub.settings == nil { try? await hub.loadSettings() }
+                }
+            }
             if platformSupportsQRScanner {
                 prewarmQRScannerCamera()
                 if startScan { scanning = true }
@@ -225,7 +253,54 @@ struct ConnectView: View {
         }
     }
     private func cancelLANJoin() { lanPollTask?.cancel(); lanPollTask = nil; lanPending = nil }
-    private func onScanned(_ raw: String) { let s = raw.trimmingCharacters(in: .whitespacesAndNewlines); guard isValidPairingQR(s) else { err = hub.t("invalidQr"); return }; triggerScanSuccessHaptic(); err = ""; infoHint = ""; let norm = normalizeAddress(s); address = norm.cleanAddress; if !norm.token.isEmpty { token = norm.token }; withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { scanning = false; pairingFromScan = true; submitting = true }; connect(address: s, token: norm.token.isEmpty ? token : norm.token, fromScan: true) }; private func pastePairingLink() { err = ""; let raw = readClipboardString().trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "[\\r\\n]+", with: "", options: .regularExpression); guard !raw.isEmpty else { infoHint = hub.t("clipboardEmpty"); return }; infoHint = ""; address = raw }; private func submit() { err = ""; guard !address.trimmingCharacters(in: .whitespaces).isEmpty else { err = hub.t("enterAddrOrScan"); return }; connect(address: address, token: token, fromScan: false) }
+    private func onScanned(_ raw: String) {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidPairingQR(s) else { err = hub.t("invalidQr"); return }
+        triggerScanSuccessHaptic(); err = ""; infoHint = ""
+        let norm = normalizeAddress(s); address = norm.cleanAddress
+        if !norm.token.isEmpty { token = norm.token }
+        if let parsed = parseMeshInviteURI(s) {
+            let ctx = hub.currentMeshPairingContext()
+            let dir = resolvePairingDirection(localMeshID: ctx.meshId, localMeshSize: ctx.meshSize, targetMeshID: parsed.meshId, targetMeshSize: parsed.meshSize)
+            switch dir {
+            case .sameMesh:
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { scanning = false }
+                infoHint = hub.t("meshPairSameMesh")
+                return
+            case .joinTarget:
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { scanning = false; pairingFromScan = true; submitting = true }
+                connect(address: s, token: norm.token.isEmpty ? token : norm.token, fromScan: true)
+                return
+            case .pullTarget:
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { scanning = false; pairingFromScan = true; submitting = true }
+                startPullHost(parsed: parsed, fromScan: true)
+                return
+            case .choose:
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { scanning = false }
+                pendingChoice = (raw: s, parsed: parsed, localSize: ctx.meshSize)
+                return
+            }
+        }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { scanning = false; pairingFromScan = true; submitting = true }
+        connect(address: s, token: norm.token.isEmpty ? token : norm.token, fromScan: true)
+    }
+    private func startPullHost(parsed: MeshInviteParsed, fromScan: Bool = false) {
+        pairingTask?.cancel(); invitePending = nil; pairingFromScan = fromScan; submitting = true; err = ""; infoHint = ""
+        pairingTask = Task {
+            do {
+                try await hub.pullHostIntoCurrentMesh(parsed: parsed, onPending: { pending in
+                    Task { @MainActor in invitePending = pending }
+                })
+                submitting = false; pairingFromScan = false; pairingTask = nil; invitePending = nil
+                if !isGate { router.sheet = nil }
+            } catch {
+                if Task.isCancelled || isCancellationError(error) { return }
+                submitting = false; pairingFromScan = false; pairingTask = nil; invitePending = nil
+                err = errText(error, hub.t("connFailed"))
+            }
+        }
+    }
+    private func pastePairingLink() { err = ""; let raw = readClipboardString().trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "[\\r\\n]+", with: "", options: .regularExpression); guard !raw.isEmpty else { infoHint = hub.t("clipboardEmpty"); return }; infoHint = ""; address = raw }; private func submit() { err = ""; guard !address.trimmingCharacters(in: .whitespaces).isEmpty else { err = hub.t("enterAddrOrScan"); return }; connect(address: address, token: token, fromScan: false) }
     private func cancelPairing() { pairingTask?.cancel(); pairingTask = nil; invitePending = nil; withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { submitting = false; pairingFromScan = false }; err = ""; Task { await Tunnel.stop() } }
     private func connect(address: String, token: String, fromScan: Bool = false) { pairingTask?.cancel(); invitePending = nil; pairingFromScan = fromScan; submitting = true; let norm = normalizeAddress(address); pairingTask = Task { do { if norm.isInvite { try await hub.joinMeshViaInvite(rawInvite: address, label: label, onPending: { pending in Task { @MainActor in invitePending = pending } }) } else { try await hub.addAndConnectServer(label: label, address: address, token: token, standbyAddress: "", standbyToken: "") } } catch { if Task.isCancelled || isCancellationError(error) { return }; submitting = false; pairingFromScan = false; pairingTask = nil; invitePending = nil; err = errText(error, hub.t("connFailed")) } } }; private var downloadDesktopButton: some View { Button { openExternalURL(desktopDownloadURL) } label: { Text(hub.t("downloadDesktop")).frame(minHeight: platformMinHitTarget).padding(.horizontal, 8).contentShape(Rectangle()) } }; private var sendToComputerLink: some View { ShareLink(item: desktopDownloadURL) { Text(hub.t("sendToComputer")).frame(minHeight: platformMinHitTarget).padding(.horizontal, 8).contentShape(Rectangle()) } }
 }

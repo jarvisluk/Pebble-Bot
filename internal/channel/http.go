@@ -592,6 +592,8 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("POST /api/mesh/join-requests/{id}/reject", s.handleMeshJoinRequestReject)
 	mux.HandleFunc("POST /api/mesh/join", s.handleMeshJoin)
 	mux.HandleFunc("POST /api/mesh/leave", s.handleMeshLeave)
+	mux.HandleFunc("GET /api/mesh/profiles", s.handleMeshProfilesList)
+	mux.HandleFunc("POST /api/mesh/profiles/{meshId}/switch", s.handleMeshProfileSwitch)
 	mux.HandleFunc("GET /api/nodes", s.handleNodes)
 	mux.HandleFunc("PATCH /api/nodes/{id}", s.handlePatchNode)
 	mux.HandleFunc("GET /api/local-node", s.handleLocalNodeStub)

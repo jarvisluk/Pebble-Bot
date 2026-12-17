@@ -44,10 +44,14 @@ export const LanJoinApprovalModal: React.FC<LanJoinApprovalModalProps> = ({ requ
   if (!request || typeof document === 'undefined') return null;
 
   const isInvite = request.source === 'invite';
+  const isPull = request.direction === 'pull';
+  const targetMesh = (request.targetMeshName || '').trim() || 'Pebble';
   const roleLabel = request.role === 'client_only' ? t('meshRoleClientOnly') : t('meshRolePeer');
   const sourceLabel = isInvite ? t('lanApproveSourceInvite') : t('lanApproveSourceLan');
   const platformLabel = formatPlatform(request.os, request.arch);
-  const descKey = isInvite ? 'lanApproveInviteDesc' : 'lanApproveDesc';
+  const descText = isPull
+    ? t('lanApprovePullDesc', { name: request.name, mesh: targetMesh })
+    : t(isInvite ? 'lanApproveInviteDesc' : 'lanApproveDesc', { name: request.name, role: roleLabel });
 
   const mapApproveError = (e: unknown): string => {
     if (e instanceof APIError) {
@@ -68,7 +72,11 @@ export const LanJoinApprovalModal: React.FC<LanJoinApprovalModalProps> = ({ requ
     try {
       await api(`/api/mesh/join-requests/${encodeURIComponent(request.id)}/${action}`, { method: 'POST' });
       onResolved(request.id);
-      onToast(action === 'approve' ? t('lanApproveDone', { name: request.name }) : t('lanRejectDone', { name: request.name }));
+      onToast(
+        action === 'approve'
+          ? (isPull ? t('lanApprovePullDone', { mesh: targetMesh }) : t('lanApproveDone', { name: request.name }))
+          : t('lanRejectDone', { name: request.name }),
+      );
     } catch (e) {
       const msg = mapApproveError(e);
       if (msg) setErr(msg);
@@ -81,8 +89,8 @@ export const LanJoinApprovalModal: React.FC<LanJoinApprovalModalProps> = ({ requ
     <div id="lanJoinApproveDlg" className="dlg-wrap open" role="dialog" aria-modal="true" aria-labelledby="lanJoinApproveTitle">
       <div className="dlg">
         <div className="dlg-h dlg-h-col">
-          <h3 id="lanJoinApproveTitle">{t('lanApproveTitle')}</h3>
-          <p>{t(descKey, { name: request.name, role: roleLabel })}</p>
+          <h3 id="lanJoinApproveTitle">{t(isPull ? 'lanApprovePullTitle' : 'lanApproveTitle')}</h3>
+          <p>{descText}</p>
         </div>
         <div className="dlg-b">
           <div className="lan-approve-meta">
@@ -102,7 +110,7 @@ export const LanJoinApprovalModal: React.FC<LanJoinApprovalModalProps> = ({ requ
             {t('lanApproveReject')}
           </button>
           <button type="button" className="btn go" disabled={busy} onClick={() => void act('approve')}>
-            {t('lanApproveAllow')}
+            {t(isPull ? 'lanApprovePullAllow' : 'lanApproveAllow')}
           </button>
         </div>
       </div>
