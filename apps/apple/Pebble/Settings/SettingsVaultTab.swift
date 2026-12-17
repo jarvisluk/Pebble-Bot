@@ -187,7 +187,7 @@ struct SettingsVaultTab: View {
                 }
             }
             if let note = rev.secret.note, !note.isEmpty { Text(note).font(AppFont.font(.caption)).foregroundStyle(p.text2) }
-        }.padding(10).frame(maxWidth: .infinity, alignment: .leading).background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }.padding(.top, 6).frame(maxWidth: .infinity, alignment: .leading)
     }
     private func secretLine(label: String, value: String, copyTitle: String, emphasize: Bool = false) -> some View {
         HStack(alignment: .center, spacing: 8) {

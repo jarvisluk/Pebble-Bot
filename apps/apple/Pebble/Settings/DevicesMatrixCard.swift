@@ -125,7 +125,7 @@ struct DevicesMatrixCard: View {
             Text(hub.t("meshSummaryStrip", ["online": "\(onlineCount)", "total": "\(peers.count)", "status": statusLabel])).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text)
             Spacer(minLength: 4)
             if let pid = meshInfo?.peerId, !pid.isEmpty { Text(String(pid.prefix(12))).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.mute) }
-        }.padding(.horizontal, 10).padding(.vertical, 8).background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }.padding(.vertical, 2)
     }
     @ViewBuilder private func stateNoteView(_ st: ClusterStatus, peers: [MeshPeerItem]) -> some View {
         let unresolvedCount = conflicts.filter { $0.status != "resolved" }.count; let incompatibleCount = peers.filter { $0.compatStatus == "incompatible" }.count
@@ -152,13 +152,13 @@ struct DevicesMatrixCard: View {
                         .controlSize(platformControlSize)
                     }
                 }
-            }.padding(10).background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }.padding(.vertical, 2)
         }
     }
     @ViewBuilder private func autoScheduleGroup(_ st: ClusterStatus, autoPeers: [MeshPeerItem]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(hub.t("meshAutoScheduleGroup")).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.mute)
-            if autoPeers.isEmpty { Text(hub.t("noRemoteNodes")).font(AppFont.font(.secondary)).foregroundStyle(p.mute).padding(12).frame(maxWidth: .infinity).overlay(RoundedRectangle(cornerRadius: 12, style: .continuous) .stroke(p.s2, style: StrokeStyle(lineWidth: 1, dash: [4, 4]))) } else {
+            if autoPeers.isEmpty { Text(hub.t("noRemoteNodes")).font(AppFont.font(.secondary)).foregroundStyle(p.mute).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading) } else {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(Array(autoPeers.enumerated()), id: \.element.id) { idx, peer in autoPeerRow(st, peer: peer, rank: idx + 1, total: autoPeers.count) }
                 }

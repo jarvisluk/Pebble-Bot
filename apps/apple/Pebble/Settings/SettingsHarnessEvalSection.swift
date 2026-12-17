@@ -5,9 +5,7 @@ extension SettingsContextTab {
         Section {
             HubSegmentedPicker(selection: $evalDays, options: [(7, hub.t("harnessEvalDays7")), (30, hub.t("harnessEvalDays30")), (90, hub.t("harnessEvalDays90"))]).onChange(of: evalDays) { _, nextDays in refreshContextStats(days: nextDays) }
             if evals.isEmpty { Text(hub.t("harnessEvalEmpty")).font(AppFont.font(.secondary)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true).padding(.vertical, 4) } else {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(evals) { ev in harnessEvalRow(ev) }
-                }.padding(.vertical, 2)
+                ForEach(evals) { ev in harnessEvalRow(ev) }
             }
         } header: { Text(hub.t("harnessEvalTitle")) } footer: {
             let desc = hub.t("harnessEvalDesc", ["days": displayDays])
@@ -40,7 +38,7 @@ extension SettingsContextTab {
                         if ev.p90FirstTurnTokens > 0 && ev.p90FirstTurnTokens != ev.avgFirstTurnTokens { Text(hub.t("harnessEvalP90", ["tokens": formatCompactTokens(ev.p90FirstTurnTokens)])).font(AppFont.font(.caption)).foregroundStyle(p.mute) }
                         if ev.estBasePromptTokens > 0 { Text(hub.t("harnessEvalBase", ["tokens": formatCompactTokens(ev.estBasePromptTokens)])).font(AppFont.font(.caption)).foregroundStyle(p.mute) }
                     }
-                }.padding(.horizontal, 10).padding(.vertical, 9).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).background(p.float, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }.padding(.vertical, 4).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 4) {
                         Text(hub.t("harnessEvalCacheLabel")).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1)
@@ -61,7 +59,7 @@ extension SettingsContextTab {
                         if hasPassive { Text(hub.t("harnessEvalPassiveObs", ["n": ev.passiveEvalCount, "rate": formatHitRatePercent(ev.passiveHitRate)])).font(AppFont.font(.caption)).foregroundStyle(p.mute) }
                         if ev.totalCacheReadTokens > 0 || ev.totalCacheWriteTokens > 0 { Text(hub.t("harnessEvalReadWrite", ["read": formatCompactTokens(Int(min(ev.totalCacheReadTokens, Int64(Int.max)))), "write": formatCompactTokens(Int(min(ev.totalCacheWriteTokens, Int64(Int.max))))])).font(AppFont.font(.caption)).foregroundStyle(p.mute) }
                     }
-                }.padding(.horizontal, 10).padding(.vertical, 9).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).background(p.float, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }.padding(.vertical, 4).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
             if showHeavyHint || showLowCacheHint {
                 VStack(alignment: .leading, spacing: 3) {
@@ -69,6 +67,6 @@ extension SettingsContextTab {
                     if showLowCacheHint { Text(hub.t("harnessEvalHintLowCache")).font(AppFont.font(.caption)).foregroundStyle(p.text2).fixedSize(horizontal: false, vertical: true) }
                 }.padding(.top, 2)
             }
-        }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }.padding(.vertical, 2).frame(maxWidth: .infinity, alignment: .leading)
     }
 }

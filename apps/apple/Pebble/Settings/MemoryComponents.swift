@@ -74,7 +74,7 @@ struct MemoryIndexEditorBlock: View {
                         ),
                         prompt: Text(hub.t("memIndexPh")),
                         axis: .vertical
-                    ).lineLimit(5...18).monoInput().labelsHidden().padding(.horizontal, 10).padding(.vertical, 8).background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    ).lineLimit(5...18).monoInput().labelsHidden().padding(.vertical, 4)
                     if nearOrOverCap { Text(hub.t("memIndexLimitHint")).font(AppFont.font(.caption)).foregroundStyle(p.busyInk).fixedSize(horizontal: false, vertical: true) }
                     if let path = doc?.path, !path.isEmpty { Text(path).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }
                     FlowLayout(spacing: 8) {
@@ -102,9 +102,9 @@ struct MemoryEditorFormFields: View {
         let kindOptions = MemoryKindConstants.all.map { ($0, localizedMemoryKind($0, hub: hub)) }
         VStack(alignment: .leading, spacing: 10) {
             if let daily { Toggle(hub.t("memDailyLabel"), isOn: daily).tint(toggleTint ?? p.sageInk) }
-            if !isDaily { HubMenuPicker(title: hub.t("memType"), selection: $kind, options: kindOptions); HubFormField(label: hub.t("memTitleLabel")) { TextField(hub.t("memTitleLabel"), text: $title, prompt: Text(hub.t("memTitlePh"))).padding(.horizontal, 10).padding(.vertical, 7).frame(minHeight: platformIsTouch ? platformMinHitTarget : 0).background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous)) } }
-            HubFormField(label: hub.t("memContentLabel")) { TextField(hub.t("memContentLabel"), text: $text, prompt: Text(contentPlaceholder), axis: .vertical).lineLimit(2...8).padding(.horizontal, 10).padding(.vertical, 7).frame(minHeight: platformIsTouch ? platformMinHitTarget : 0).background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous)) }
-            if !isDaily { if let why { HubFormField(label: hub.t("memWhyLabel")) { TextField(hub.t("memWhyLabel"), text: why, prompt: Text(hub.t("memWhyPh")), axis: .vertical).lineLimit(1...4).padding(.horizontal, 10).padding(.vertical, 7).frame(minHeight: platformIsTouch ? platformMinHitTarget : 0).background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous)) } }; if let tags { HubFormField(label: hub.t("tagsPh")) { TextField(hub.t("tagsPh"), text: tags, prompt: Text(hub.t("tagsPh"))).padding(.horizontal, 10).padding(.vertical, 7).frame(minHeight: platformIsTouch ? platformMinHitTarget : 0).background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous)) } }; Toggle(hub.t("memPinLabel"), isOn: $pin).tint(toggleTint ?? p.sageInk) }
+            if !isDaily { HubMenuPicker(title: hub.t("memType"), selection: $kind, options: kindOptions); HubFormField(label: hub.t("memTitleLabel")) { TextField(hub.t("memTitleLabel"), text: $title, prompt: Text(hub.t("memTitlePh"))) } }
+            HubFormField(label: hub.t("memContentLabel")) { TextField(hub.t("memContentLabel"), text: $text, prompt: Text(contentPlaceholder), axis: .vertical).lineLimit(2...8) }
+            if !isDaily { if let why { HubFormField(label: hub.t("memWhyLabel")) { TextField(hub.t("memWhyLabel"), text: why, prompt: Text(hub.t("memWhyPh")), axis: .vertical).lineLimit(1...4) } }; if let tags { HubFormField(label: hub.t("tagsPh")) { TextField(hub.t("tagsPh"), text: tags, prompt: Text(hub.t("tagsPh"))) } }; Toggle(hub.t("memPinLabel"), isOn: $pin).tint(toggleTint ?? p.sageInk) }
         }
     }
 }

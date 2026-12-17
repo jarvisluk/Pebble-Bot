@@ -1044,9 +1044,6 @@ struct HarnessModelFieldRow: View {
                 .help(hub.t("clear"))
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .popover(isPresented: $showPicker) {
             ModelPickerSheet(
                 title: title,
@@ -1136,9 +1133,6 @@ struct ModelFieldRow: View {
                     .help(hub.t("clear"))
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .popover(isPresented: $showPicker) {
             ModelPickerSheet(title: title, harnesses: pickerHarnesses, initialHarness: harness, currentModel: text, allowDefault: allowDefault, defaultModelRaw: sheetDefaultRaw, accentColor: accentColor, onError: onError, onSelect: { text = $0 })
                 .environment(\.palette, p)
@@ -1197,9 +1191,6 @@ struct GlobalModelFieldRow: View {
                     .help(hub.t("clear"))
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .popover(isPresented: $showPicker) {
             ModelPickerSheet(title: title, harnesses: targets, initialHarness: resolved.matchedHarnessId ?? defaultHarness, currentModel: text, allowDefault: allowDefault, defaultModelRaw: "", accentColor: accentColor, onError: onError, onSelect: { text = $0 })
                 .environment(\.palette, p)

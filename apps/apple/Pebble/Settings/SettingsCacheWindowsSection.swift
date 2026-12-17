@@ -88,7 +88,7 @@ extension SettingsContextTab {
                     onError: { error = $0 }
                 )
             }
-            HubFormField(label: hub.t("cacheProbeProvider")) { TextField(hub.t("cacheProbeProvider"), text: $probeProvider, prompt: Text(hub.t("cacheProbeProviderPh"))).monoInput().frame(minHeight: platformMinHitTarget).padding(.horizontal, 10).padding(.vertical, 6).background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous)) }
+            HubFormField(label: hub.t("cacheProbeProvider")) { TextField(hub.t("cacheProbeProvider"), text: $probeProvider, prompt: Text(hub.t("cacheProbeProviderPh"))).monoInput() }
             HStack {
                 Spacer(minLength: 8)
                 Button { startCacheProbe(key: "cache:probe", harness: trimmedHarness, provider: probeProvider.trimmingCharacters(in: .whitespacesAndNewlines), model: trimmedModel) } label: {

@@ -50,7 +50,7 @@ struct ClusterJoinSheet: View {
                     let placeholderId = (item.suggestedRenameId?.isEmpty == false)
                         ? item.suggestedRenameId!
                         : "\(item.botId)-local"
-                    HubFormField(label: hub.t("clusterJoinRenameIdLabel")) { TextField(hub.t("clusterJoinRenameIdLabel"), text: botRenameBinding(for: item), prompt: Text(hub.t("clusterJoinRenameIdPh", ["id": placeholderId]))).monoInput().padding(.horizontal, 10).padding(.vertical, 6).background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous)) }
+                    HubFormField(label: hub.t("clusterJoinRenameIdLabel")) { TextField(hub.t("clusterJoinRenameIdLabel"), text: botRenameBinding(for: item), prompt: Text(hub.t("clusterJoinRenameIdPh", ["id": placeholderId]))).monoInput() }
                 }
             }
         }
@@ -65,7 +65,7 @@ struct ClusterJoinSheet: View {
                     let placeholderId = (item.suggestedRenameId?.isEmpty == false)
                         ? item.suggestedRenameId!
                         : "\(item.projectId)-local"
-                    HubFormField(label: hub.t("clusterJoinRenameIdLabel")) { TextField(hub.t("clusterJoinRenameIdLabel"), text: projectRenameBinding(for: item), prompt: Text(hub.t("clusterJoinRenameIdPh", ["id": placeholderId]))).monoInput().padding(.horizontal, 10).padding(.vertical, 6).background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous)) }
+                    HubFormField(label: hub.t("clusterJoinRenameIdLabel")) { TextField(hub.t("clusterJoinRenameIdLabel"), text: projectRenameBinding(for: item), prompt: Text(hub.t("clusterJoinRenameIdPh", ["id": placeholderId]))).monoInput() }
                 }
             }
         }
