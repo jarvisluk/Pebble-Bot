@@ -68,6 +68,41 @@ object DesktopAudioProtocol {
         )
     }
 
+    fun parseHeader(raw: ByteString): DesktopAudioFrameHeader? {
+        val totalLen = raw.size
+        if (totalLen < HEADER_SIZE) return null
+        val ver = raw[0].toInt() and 0xFF
+        if (ver != VERSION) return null
+        val codec = raw[1].toInt() and 0xFF
+        if (codec != CODEC_PCM16) return null
+        val channels = raw[2].toInt() and 0xFF
+        if (channels !in 1..2) return null
+        val sampleRate = ((raw[4].toInt() and 0xFF) shl 24) or
+            ((raw[5].toInt() and 0xFF) shl 16) or
+            ((raw[6].toInt() and 0xFF) shl 8) or
+            (raw[7].toInt() and 0xFF)
+        if (sampleRate < 8_000 || sampleRate > 192_000) return null
+        val ptsUs = ((raw[8].toLong() and 0xFFL) shl 56) or
+            ((raw[9].toLong() and 0xFFL) shl 48) or
+            ((raw[10].toLong() and 0xFFL) shl 40) or
+            ((raw[11].toLong() and 0xFFL) shl 32) or
+            ((raw[12].toLong() and 0xFFL) shl 24) or
+            ((raw[13].toLong() and 0xFFL) shl 16) or
+            ((raw[14].toLong() and 0xFFL) shl 8) or
+            (raw[15].toLong() and 0xFFL)
+        val payloadLen = totalLen - HEADER_SIZE
+        if (payloadLen <= 0 || payloadLen % (2 * channels) != 0) return null
+        return DesktopAudioFrameHeader(
+            ver = ver,
+            codec = codec,
+            channels = channels,
+            sampleRate = sampleRate,
+            ptsUs = ptsUs,
+            payloadOffset = HEADER_SIZE,
+            payloadLength = payloadLen,
+        )
+    }
+
     fun makeAudioWsUrl(baseURL: String, target: String): String? {
         val trimmed = baseURL.trim().trimEnd('/')
         if (trimmed.isEmpty()) return null
@@ -163,9 +198,8 @@ class DesktopAudioClient {
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                 if (connGen != myGen) return
-                val raw = bytes.toByteArray()
-                val header = DesktopAudioProtocol.parseHeader(raw) ?: return
-                playPcmFrame(myGen, header, raw)
+                val header = DesktopAudioProtocol.parseHeader(bytes) ?: return
+                playPcmFrame(myGen, header, bytes)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -197,7 +231,7 @@ class DesktopAudioClient {
         }
     }
 
-    private fun playPcmFrame(myGen: Long, header: DesktopAudioFrameHeader, raw: ByteArray) {
+    private fun playPcmFrame(myGen: Long, header: DesktopAudioFrameHeader, raw: ByteString) {
         val track = synchronized(lock) {
             if (connGen != myGen) return
             if (audioTrack == null || trackSampleRate != header.sampleRate || trackChannels != header.channels) {
@@ -212,7 +246,10 @@ class DesktopAudioClient {
             if (track.playState != AudioTrack.PLAYSTATE_PLAYING) {
                 track.play()
             }
-            track.write(raw, header.payloadOffset, header.payloadLength, AudioTrack.WRITE_NON_BLOCKING)
+            val buf = raw.asByteBuffer()
+            buf.position(header.payloadOffset)
+            buf.limit(header.payloadOffset + header.payloadLength)
+            track.write(buf, header.payloadLength, AudioTrack.WRITE_NON_BLOCKING)
         }
     }
 

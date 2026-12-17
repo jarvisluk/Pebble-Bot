@@ -33,21 +33,191 @@ private val genericFirstLineRe = Regex(
 )
 private val sentenceEndRe = Regex("(?:\\?\\s+|!\\s+|\\.\\s+(?=[A-Z\\u4E00-\\u9FFF])|[。？！])") // i18n:allow-cjk
 private val jsonMessageFallbackRe = Regex(""""message"\s*:\s*"((?:[^"\\]|\\.)+)"""")
-private val collapseWsRe = Regex("""\s+""")
-private fun extractJsonErrorMessage(text: String): String? { val start = text.indexOf('{'); val end = text.lastIndexOf('}'); if (start < 0 || end <= start) return null; val slice = text.substring(start, end + 1); val parsedObj = runCatching { HubJson.parseToJsonElement(slice) as? JsonObject }.getOrNull(); if (parsedObj != null) { val errElem = parsedObj["error"]; if (errElem is JsonObject) { val msg = (errElem["message"] as? JsonPrimitive)?.contentOrNull?.trim(); if (!msg.isNullOrEmpty()) return msg }; if (errElem is JsonPrimitive && errElem.isString) { val msg = errElem.content.trim(); if (msg.isNotEmpty()) return msg }; for (key in listOf("message", "detail", "error_description")) { val v = (parsedObj[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim(); if (!v.isNullOrEmpty()) return v } }; val fallback = jsonMessageFallbackRe.find(slice)?.groupValues?.getOrNull(1); if (!fallback.isNullOrEmpty()) { val unescaped = fallback.replace("\\\"", "\"").replace("\\n", " ").trim(); if (unescaped.length >= 4) return unescaped }; return null }
-private fun shortenSingleLine(text: String): Pair<String, Boolean> { val normalized = collapseWsRe.replace(text, " ").trim(); if (normalized.length <= SUMMARY_MAX) { return normalized to false }; val windowText = normalized.substring(0, (SUMMARY_MAX + 2).coerceAtMost(normalized.length)); for (m in sentenceEndRe.findAll(windowText)) { val punctEnd = m.range.first + m.value.trimEnd().length; if (punctEnd in 24..SUMMARY_MAX) { return normalized.substring(0, punctEnd).trim() to true } }; val semiIdx = normalized.indexOf("; "); if (semiIdx in 32..SUMMARY_MAX) { return "${normalized.substring(0, semiIdx).trim()}…" to true }; val spaceIdx = normalized.lastIndexOf(' ', SUMMARY_MAX); if (spaceIdx >= 120) { return "${normalized.substring(0, spaceIdx).trim()}…" to true }; return "${normalized.substring(0, SUMMARY_MAX).trim()}…" to true }
+private val JSON_ERROR_KEYS = arrayOf("message", "detail", "error_description")
+private fun collapseWhitespaceFast(text: String): String {
+    val len = text.length
+    var start = 0
+    var end = len
+    while (start < end && text[start].isWhitespace()) start += 1
+    while (end > start && text[end - 1].isWhitespace()) end -= 1
+    if (start >= end) return ""
+    var needsCollapse = false
+    var prevWs = false
+    for (i in start until end) {
+        val ch = text[i]
+        if (ch.isWhitespace()) {
+            if (prevWs || ch != ' ') { needsCollapse = true; break }
+            prevWs = true
+        } else {
+            prevWs = false
+        }
+    }
+    if (!needsCollapse) return if (start == 0 && end == len) text else text.substring(start, end)
+    val sb = StringBuilder(end - start)
+    prevWs = false
+    for (i in start until end) {
+        val ch = text[i]
+        if (ch.isWhitespace()) {
+            if (!prevWs) sb.append(' ')
+            prevWs = true
+        } else {
+            sb.append(ch)
+            prevWs = false
+        }
+    }
+    return sb.toString()
+}
+private fun hasHttp4xxOr5xxDigits(s: String): Boolean {
+    val limit = s.length - 2
+    var i = 0
+    while (i < limit) {
+        val ch = s[i]
+        if ((ch == '4' || ch == '5') && s[i + 1] in '0'..'9' && s[i + 2] in '0'..'9') {
+            return true
+        }
+        i += 1
+    }
+    return false
+}
+private fun extractJsonErrorMessage(text: String): String? {
+    val start = text.indexOf('{')
+    if (start < 0) return null
+    val end = text.lastIndexOf('}')
+    if (end <= start) return null
+    val slice = text.substring(start, end + 1)
+    val parsedObj = runCatching { HubJson.parseToJsonElement(slice) as? JsonObject }.getOrNull()
+    if (parsedObj != null) {
+        val errElem = parsedObj["error"]
+        if (errElem is JsonObject) {
+            val msg = (errElem["message"] as? JsonPrimitive)?.contentOrNull?.trim()
+            if (!msg.isNullOrEmpty()) return msg
+        }
+        if (errElem is JsonPrimitive && errElem.isString) {
+            val msg = errElem.content.trim()
+            if (msg.isNotEmpty()) return msg
+        }
+        for (key in JSON_ERROR_KEYS) {
+            val v = (parsedObj[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
+            if (!v.isNullOrEmpty()) return v
+        }
+    }
+    val fallback = jsonMessageFallbackRe.find(slice)?.groupValues?.getOrNull(1)
+    if (!fallback.isNullOrEmpty()) {
+        val unescaped = fallback.replace("\\\"", "\"").replace("\\n", " ").trim()
+        if (unescaped.length >= 4) return unescaped
+    }
+    return null
+}
+private fun shortenSingleLine(text: String): Pair<String, Boolean> {
+    val normalized = collapseWhitespaceFast(text)
+    if (normalized.length <= SUMMARY_MAX) { return normalized to false }
+    val windowText = normalized.substring(0, (SUMMARY_MAX + 2).coerceAtMost(normalized.length))
+    for (m in sentenceEndRe.findAll(windowText)) {
+        val punctEnd = m.range.first + m.value.trimEnd().length
+        if (punctEnd in 24..SUMMARY_MAX) { return normalized.substring(0, punctEnd).trim() to true }
+    }
+    val semiIdx = normalized.indexOf("; ")
+    if (semiIdx in 32..SUMMARY_MAX) { return "${normalized.substring(0, semiIdx).trim()}…" to true }
+    val spaceIdx = normalized.lastIndexOf(' ', SUMMARY_MAX)
+    if (spaceIdx >= 120) { return "${normalized.substring(0, spaceIdx).trim()}…" to true }
+    return "${normalized.substring(0, SUMMARY_MAX).trim()}…" to true
+}
 fun parseChatError(input: String): ParsedChatError {
-    val raw = input.trim(); if (raw.isEmpty()) { return ParsedChatError(source = null, code = null, summary = "", raw = "", hasDetails = false) }; var rest = raw; var strippedContext = false; val enExec = enExecPrefixRe.find(rest)
-    if (enExec != null) { if (enExec.groupValues.getOrNull(1).orEmpty().isNotEmpty()) { strippedContext = true }; rest = rest.substring(enExec.range.last + 1).trim() } else { val zhExec = zhExecPrefixRe.find(rest); if (zhExec != null) { if (zhExec.groupValues.getOrNull(1).orEmpty().isNotEmpty()) { strippedContext = true }; rest = rest.substring(zhExec.range.last + 1).trim() } }
-    var source: String? = null; val harnessMatch = harnessPrefixRe.find(rest)
-    if (harnessMatch != null) { source = harnessMatch.groupValues[1].lowercase(); rest = rest.substring(harnessMatch.range.last + 1).trim() }
-    var code: String? = null; var hadTrailingSubcode = false; val trailingHttp = trailingHttpRe.find(rest)
-    if (trailingHttp != null) { code = collapseWsRe.replace(trailingHttp.groupValues[1], " ").uppercase(); if (trailingHttp.groupValues.getOrNull(2).orEmpty().trim().isNotEmpty()) { hadTrailingSubcode = true }; val stripped = rest.substring(0, trailingHttp.range.first).trim(); if (stripped.isNotEmpty()) { rest = stripped } } else { val inline = inlineHttpRe.find(rest) ?: phraseHttpRe.find(rest); if (inline != null) { code = "HTTP ${inline.groupValues[1]}" } }
-    var candidate = rest; var transformed = false; val jsonMsg = extractJsonErrorMessage(candidate)
+    val raw = input.trim()
+    if (raw.isEmpty()) { return ParsedChatError(source = null, code = null, summary = "", raw = "", hasDetails = false) }
+    var rest = raw
+    var strippedContext = false
+    if (rest.length >= 17 && rest.regionMatches(0, "execution failed", 0, 16, ignoreCase = true)) {
+        val enExec = enExecPrefixRe.find(rest)
+        if (enExec != null) {
+            if (enExec.groupValues.getOrNull(1).orEmpty().isNotEmpty()) { strippedContext = true }
+            rest = rest.substring(enExec.range.last + 1).trim()
+        }
+    } else if (rest.length >= 5 && rest.startsWith("执行失败")) { // i18n:allow-cjk
+        val zhExec = zhExecPrefixRe.find(rest)
+        if (zhExec != null) {
+            if (zhExec.groupValues.getOrNull(1).orEmpty().isNotEmpty()) { strippedContext = true }
+            rest = rest.substring(zhExec.range.last + 1).trim()
+        }
+    }
+    var source: String? = null
+    if (rest.indexOf('"') >= 0 && rest.indexOf(':') > 0) {
+        val harnessMatch = harnessPrefixRe.find(rest)
+        if (harnessMatch != null) {
+            source = harnessMatch.groupValues[1].lowercase()
+            rest = rest.substring(harnessMatch.range.last + 1).trim()
+        }
+    }
+    var code: String? = null
+    var hadTrailingSubcode = false
+    val trailingHttp = if (rest.endsWith(')') && rest.indexOf('(') >= 0) trailingHttpRe.find(rest) else null
+    if (trailingHttp != null) {
+        code = collapseWhitespaceFast(trailingHttp.groupValues[1]).uppercase()
+        if (trailingHttp.groupValues.getOrNull(2).orEmpty().trim().isNotEmpty()) { hadTrailingSubcode = true }
+        val stripped = rest.substring(0, trailingHttp.range.first).trim()
+        if (stripped.isNotEmpty()) { rest = stripped }
+    } else if (hasHttp4xxOr5xxDigits(rest)) {
+        val inline = inlineHttpRe.find(rest) ?: phraseHttpRe.find(rest)
+        if (inline != null) { code = "HTTP ${inline.groupValues[1]}" }
+    }
+    var candidate = rest
+    var transformed = false
+    val jsonMsg = extractJsonErrorMessage(candidate)
     if (jsonMsg != null) { candidate = jsonMsg; transformed = true }
-    val lines = candidate.lines().map { it.trim() }.filter { it.isNotEmpty() }
-    if (lines.size > 1) { transformed = true; candidate = if (genericFirstLineRe.matches(lines[0])) { lines.drop(1).firstOrNull { !it.startsWith("at ") } ?: lines[1] } else { lines[0] } } else if (lines.size == 1) { candidate = lines[0] }
-    val (shortened, truncated) = shortenSingleLine(candidate); if (truncated) { transformed = true }; val summary = shortened.ifEmpty { raw }; val hasDetails = transformed || raw.contains('\n') || strippedContext || hadTrailingSubcode; return ParsedChatError(source = source, code = code, summary = summary, raw = raw, hasDetails = hasDetails)
+    if (candidate.indexOf('\n') < 0 && candidate.indexOf('\r') < 0) {
+        val trimmed = candidate.trim()
+        if (trimmed.isNotEmpty()) candidate = trimmed
+    } else {
+        var firstLine: String? = null
+        var secondLine: String? = null
+        var firstNonStackLine: String? = null
+        var nonEmptyCount = 0
+        val n = candidate.length
+        var lineStart = 0
+        var idx = 0
+        while (idx <= n) {
+            val isBreak = idx == n || candidate[idx] == '\n' || candidate[idx] == '\r'
+            if (isBreak) {
+                var ls = lineStart
+                var le = idx
+                while (ls < le && candidate[ls].isWhitespace()) ls += 1
+                while (le > ls && candidate[le - 1].isWhitespace()) le -= 1
+                if (ls < le) {
+                    val line = candidate.substring(ls, le)
+                    nonEmptyCount += 1
+                    if (nonEmptyCount == 1) {
+                        firstLine = line
+                    } else {
+                        if (nonEmptyCount == 2) secondLine = line
+                        if (firstNonStackLine == null && !line.startsWith("at ")) {
+                            firstNonStackLine = line
+                            break
+                        }
+                    }
+                }
+                if (idx < n && candidate[idx] == '\r' && idx + 1 < n && candidate[idx + 1] == '\n') {
+                    idx += 1
+                }
+                lineStart = idx + 1
+            }
+            idx += 1
+        }
+        if (nonEmptyCount > 1 && firstLine != null) {
+            transformed = true
+            candidate = if (genericFirstLineRe.matches(firstLine)) {
+                firstNonStackLine ?: secondLine ?: firstLine
+            } else {
+                firstLine
+            }
+        } else if (nonEmptyCount == 1 && firstLine != null) {
+            candidate = firstLine
+        }
+    }
+    val (shortened, truncated) = shortenSingleLine(candidate)
+    if (truncated) { transformed = true }
+    val summary = shortened.ifEmpty { raw }
+    val hasDetails = transformed || raw.indexOf('\n') >= 0 || strippedContext || hadTrailingSubcode
+    return ParsedChatError(source = source, code = code, summary = summary, raw = raw, hasDetails = hasDetails)
 }
 @Composable fun ChatErrorCard(store: PebbleStore, text: String, modifier: Modifier = Modifier, inSidebar: Boolean = false, taskId: String? = null, onOpenTask: (() -> Unit)? = null) { val p = LocalPalette.current; val context = LocalContext.current; val parsed = remember(text) { parseChatError(text) }; var showDetail by remember(text) { mutableStateOf(false) }; var copied by remember(text) { mutableStateOf(false) }
     LaunchedEffect(copied) { if (copied) { delay(1500); copied = false } }

@@ -6,7 +6,28 @@ private val latexSymbols = mapOf(
     "leftarrow" to "←", "leftrightarrow" to "↔", "Rightarrow" to "⇒", "Leftarrow" to "⇐", "Leftrightarrow" to "⇔", "mapsto" to "↦", "uparrow" to "↑", "downarrow" to "↓", "Uparrow" to "⇑", "Downarrow" to "⇓", "land" to "∧", "wedge" to "∧", "lor" to "∨", "vee" to "∨", "lnot" to "¬", "neg" to "¬", "therefore" to "∴", "because" to "∵", "implies" to "⟹", "iff" to "⟺", "dots" to "…", "ldots" to "…", "cdots" to "⋯", "vdots" to "⋮", "ddots" to "⋱", "angle" to "∠", "triangle" to "△", "perp" to "⊥", "parallel" to "∥", "mid" to "∣", "degree" to "°", "circ" to "∘", "prime" to "′", "aleph" to "ℵ", "hbar" to "ℏ", "ell" to "ℓ", "Re" to "ℜ", "Im" to "ℑ", "wp" to "℘", "top" to "⊤", "bot" to "⊥", "models" to "⊨", "vdash" to "⊢", "langle" to "⟨", "rangle" to "⟩", "lfloor" to "⌊", "rfloor" to "⌋", "lceil" to "⌈", "rceil" to "⌉", "quad" to "  ", "qquad" to "    ", "," to " ", ";" to " ", ":" to " ", "!" to "", "%" to "%", "$" to "$", "&" to "&", "#" to "#", "_" to "_", "{" to "{", "}" to "}"
 )
 private data class MathCacheKey(val colorValue: ULong, val baseSizeSp: Float, val displayMode: Boolean, val bgValue: ULong, val expr: String)
-private val latexAccents = mapOf("hat" to "\u0302", "widehat" to "\u0302", "bar" to "\u0304", "overline" to "\u0304", "vec" to "\u20D7", "tilde" to "\u0303", "widetilde" to "\u0303", "dot" to "\u0307", "ddot" to "\u0308"); private val latexRomanFuncs = setOf("sin", "cos", "tan", "cot", "sec", "csc", "log", "ln", "exp", "lim", "max", "min", "sup", "inf", "arg", "det", "dim", "mod"); private val latexOpsChars = setOf(' ', '+', '-', '*', '/', '=', '<', '>'); private val latexSizingCmds = setOf("left", "right", "big", "Big", "bigg", "Bigg"); private val latexTextCmds = setOf("text", "mathrm", "operatorname", "textrm", "mathbb", "mathcal"); private val latexBoldCmds = setOf("mathbf", "boldsymbol", "textbf"); private const val MATH_CACHE_MAX = 256; private val mathAnnotatedCache = object : LinkedHashMap<MathCacheKey, AnnotatedString>(MATH_CACHE_MAX, 0.75f, true) { override fun removeEldestEntry(eldest: MutableMap.MutableEntry<MathCacheKey, AnnotatedString>?): Boolean = size > MATH_CACHE_MAX }
+private val latexAccents = mapOf("hat" to "\u0302", "widehat" to "\u0302", "bar" to "\u0304", "overline" to "\u0304", "vec" to "\u20D7", "tilde" to "\u0303", "widetilde" to "\u0303", "dot" to "\u0307", "ddot" to "\u0308")
+private val latexRomanFuncs = setOf("sin", "cos", "tan", "cot", "sec", "csc", "log", "ln", "exp", "lim", "max", "min", "sup", "inf", "arg", "det", "dim", "mod")
+private val latexSizingCmds = setOf("left", "right", "big", "Big", "bigg", "Bigg")
+private val latexTextCmds = setOf("text", "mathrm", "operatorname", "textrm", "mathbb", "mathcal")
+private val latexBoldCmds = setOf("mathbf", "boldsymbol", "textbf")
+private val MATH_BOLD_SPAN = SpanStyle(fontWeight = FontWeight.Bold)
+private val MATH_SUP_SPAN = SpanStyle(baselineShift = BaselineShift(0.35f))
+private val MATH_SUB_SPAN = SpanStyle(baselineShift = BaselineShift(-0.22f))
+private val MATH_DEG_SPAN = SpanStyle(baselineShift = BaselineShift(0.3f))
+private fun isLatexOpChar(ch: Char): Boolean = when (ch) {
+    ' ', '+', '-', '*', '/', '=', '<', '>' -> true
+    else -> false
+}
+private fun hasLatexOpChar(s: String): Boolean {
+    if (s.length <= 1) return false
+    for (i in 0 until s.length) {
+        if (isLatexOpChar(s[i])) return true
+    }
+    return false
+}
+private const val MATH_CACHE_MAX = 256
+private val mathAnnotatedCache = object : LinkedHashMap<MathCacheKey, AnnotatedString>(MATH_CACHE_MAX, 0.75f, true) { override fun removeEldestEntry(eldest: MutableMap.MutableEntry<MathCacheKey, AnnotatedString>?): Boolean = size > MATH_CACHE_MAX }
 internal fun readLatexArg(src: String, pos: Int): Pair<String, Int> {
     var p = pos; while (p < src.length && (src[p] == ' ' || src[p] == '\t')) p += 1; if (p >= src.length) return "" to p; if (src[p] != '{') { if (src[p] == '\\') { var end = p + 1; while (end < src.length && src[end] in 'A'..'Z' || (end < src.length && src[end] in 'a'..'z')) { end += 1 }; if (end == p + 1 && end < src.length) end += 1; return src.substring(p, end) to end }; return src[p].toString() to (p + 1) }; var depth = 0; val start = p + 1; var i = p
     while (i < src.length) {
@@ -19,30 +40,161 @@ internal fun readLatexArg(src: String, pos: Int): Pair<String, Int> {
 }
 internal fun renderMathAnnotated(expr: String, baseColor: Color, baseSizeSp: Float = PebbleFont.body.value, displayMode: Boolean = false, bgColor: Color? = null, depth: Int = 0, useCache: Boolean = true): AnnotatedString {
     val baseBg = bgColor ?: Color.Unspecified
-    if (expr.isEmpty()) return AnnotatedString(""); if (depth > 8) { return AnnotatedString(expr, listOf(AnnotatedString.Range(SpanStyle(color = baseColor, background = baseBg), 0, expr.length))) }
+    if (expr.isEmpty()) return AnnotatedString("")
+    if (depth > 8) { return AnnotatedString(expr, listOf(AnnotatedString.Range(SpanStyle(color = baseColor, background = baseBg), 0, expr.length))) }
     val cacheKey = if (useCache && depth == 0) MathCacheKey(baseColor.value, baseSizeSp, displayMode, bgColor?.value ?: 0UL, expr) else null
     if (cacheKey != null) { synchronized(mathAnnotatedCache) { mathAnnotatedCache[cacheKey]?.let { return it } } }
-    val opStyle = SpanStyle(fontFamily = FontFamily.Serif, fontSize = baseSizeSp.sp, color = baseColor, background = baseBg)
-    val italicStyle = SpanStyle(fontFamily = FontFamily.Serif, fontSize = baseSizeSp.sp, fontWeight = FontWeight.Normal, fontStyle = FontStyle.Italic, color = baseColor, background = baseBg)
     val built = buildAnnotatedString {
-        val n = expr.length; var i = 0; val buf = StringBuilder()
-        fun flush() { if (buf.isEmpty()) return; withStyle(italicStyle) { append(buf.toString()) }; buf.clear() }
-        while (i < n) {
-            val ch = expr[i]
-            if (ch == '\\') {
-                if (i + 1 < n && expr[i + 1] == '\\') { buf.append(if (displayMode) '\n' else ' '); i += 2; continue }; if (i + 1 < n && !(expr[i + 1] in 'a'..'z' || expr[i + 1] in 'A'..'Z')) { val sym = expr[i + 1].toString(); buf.append(latexSymbols[sym] ?: sym); i += 2; continue }; var end = i + 1; while (end < n && (expr[end] in 'a'..'z' || expr[end] in 'A'..'Z')) end += 1; val cmd = expr.substring(i + 1, end); i = end; if (cmd in latexSizingCmds) continue; if (cmd == "frac" || cmd == "dfrac" || cmd == "tfrac") { val (a1, next1) = readLatexArg(expr, i); val (a2, next2) = readLatexArg(expr, next1); i = next2; flush(); val subSize = maxOf(11f, baseSizeSp * 0.85f); val numA = renderMathAnnotated(a1, baseColor, subSize, bgColor = bgColor, depth = depth + 1, useCache = false); val denA = renderMathAnnotated(a2, baseColor, subSize, bgColor = bgColor, depth = depth + 1, useCache = false); val numParen = numA.text.length > 1 && numA.text.any { it in latexOpsChars }; val denParen = denA.text.length > 1 && denA.text.any { it in latexOpsChars }; if (numParen) withStyle(opStyle) { append("(") }; append(numA); if (numParen) withStyle(opStyle) { append(")") }; withStyle(opStyle) { append("/") }; if (denParen) withStyle(opStyle) { append("(") }; append(denA); if (denParen) withStyle(opStyle) { append(")") }; continue }
-                if (cmd == "sqrt") { var deg: String? = null; if (i < n && expr[i] == '[') { val closeIdx = expr.indexOf(']', i + 1); if (closeIdx >= 0) { deg = expr.substring(i + 1, closeIdx); i = closeIdx + 1 } }; val (arg, next) = readLatexArg(expr, i); i = next; flush(); if (deg != null) { val degA = renderMathAnnotated(deg, baseColor, maxOf(10f, baseSizeSp * 0.7f), bgColor = bgColor, depth = depth + 1, useCache = false); withStyle(SpanStyle(baselineShift = BaselineShift(0.3f))) { append(degA) } }; withStyle(opStyle) { append("√(") }; append(renderMathAnnotated(arg, baseColor, baseSizeSp, bgColor = bgColor, depth = depth + 1, useCache = false)); withStyle(opStyle) { append(")") }; continue }; if (cmd in latexTextCmds) { val (arg, next) = readLatexArg(expr, i); i = next; flush(); withStyle(opStyle) { append(arg) }; continue }; if (cmd in latexBoldCmds) { val (arg, next) = readLatexArg(expr, i); i = next; flush(); val inner = renderMathAnnotated(arg, baseColor, baseSizeSp, bgColor = bgColor, depth = depth + 1, useCache = false); withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(inner) }; continue }; val accent = latexAccents[cmd]
-                if (accent != null) { val (arg, next) = readLatexArg(expr, i); i = next; flush(); append(renderMathAnnotated(arg, baseColor, baseSizeSp, bgColor = bgColor, depth = depth + 1, useCache = false)); withStyle(opStyle) { append(accent) }; continue }; if (cmd in latexRomanFuncs) { flush(); withStyle(opStyle) { append(cmd) }; continue }
-                buf.append(latexSymbols[cmd] ?: cmd); continue
-            }
-            if (ch == '^' || ch == '_') { val (arg, next) = readLatexArg(expr, i + 1); i = next; flush(); val subSize = maxOf(10f, baseSizeSp * 0.72f); val shift = if (ch == '^') BaselineShift(0.35f) else BaselineShift(-0.22f); val sub = renderMathAnnotated(arg, baseColor, subSize, bgColor = bgColor, depth = depth + 1, useCache = false); withStyle(SpanStyle(baselineShift = shift)) { append(sub) }; continue }; if (ch == '{') { val (arg, next) = readLatexArg(expr, i); i = next; flush(); append(renderMathAnnotated(arg, baseColor, baseSizeSp, bgColor = bgColor, depth = depth + 1, useCache = false)); continue }; if (ch == '}') { i += 1; continue }; if (ch == '\n') { buf.append(if (displayMode) '\n' else ' '); i += 1; continue }; buf.append(ch); i += 1
-        }
-        flush()
+        appendMathAnnotated(expr, baseColor, baseSizeSp, displayMode, bgColor, depth)
     }
     if (cacheKey != null) { synchronized(mathAnnotatedCache) { mathAnnotatedCache[cacheKey] = built } }
     return built
 }
-private sealed interface MathSeg {
+private fun AnnotatedString.Builder.appendMathAnnotated(
+    expr: String,
+    baseColor: Color,
+    baseSizeSp: Float,
+    displayMode: Boolean,
+    bgColor: Color?,
+    depth: Int,
+) {
+    if (expr.isEmpty()) return
+    val baseBg = bgColor ?: Color.Unspecified
+    if (depth > 8) {
+        withStyle(SpanStyle(color = baseColor, background = baseBg)) { append(expr) }
+        return
+    }
+    val opStyle = SpanStyle(fontFamily = FontFamily.Serif, fontSize = baseSizeSp.sp, color = baseColor, background = baseBg)
+    val italicStyle = SpanStyle(fontFamily = FontFamily.Serif, fontSize = baseSizeSp.sp, fontWeight = FontWeight.Normal, fontStyle = FontStyle.Italic, color = baseColor, background = baseBg)
+    val n = expr.length
+    var i = 0
+    val buf = StringBuilder()
+    fun flush() {
+        if (buf.isEmpty()) return
+        withStyle(italicStyle) { append(buf) }
+        buf.setLength(0)
+    }
+    while (i < n) {
+        val ch = expr[i]
+        if (ch == '\\') {
+            if (i + 1 < n) {
+                val nextCh = expr[i + 1]
+                if (nextCh == '\\') {
+                    buf.append(if (displayMode) '\n' else ' ')
+                    i += 2
+                    continue
+                }
+                if (!(nextCh in 'a'..'z' || nextCh in 'A'..'Z')) {
+                    when (nextCh) {
+                        ',', ';', ':' -> buf.append(' ')
+                        '!' -> Unit
+                        else -> buf.append(nextCh)
+                    }
+                    i += 2
+                    continue
+                }
+            }
+            var end = i + 1
+            while (end < n && (expr[end] in 'a'..'z' || expr[end] in 'A'..'Z')) end += 1
+            val cmd = expr.substring(i + 1, end)
+            i = end
+            if (cmd in latexSizingCmds) continue
+            if (cmd == "frac" || cmd == "dfrac" || cmd == "tfrac") {
+                val (a1, next1) = readLatexArg(expr, i)
+                val (a2, next2) = readLatexArg(expr, next1)
+                i = next2
+                flush()
+                val subSize = maxOf(11f, baseSizeSp * 0.85f)
+                val numA = renderMathAnnotated(a1, baseColor, subSize, bgColor = bgColor, depth = depth + 1, useCache = false)
+                val denA = renderMathAnnotated(a2, baseColor, subSize, bgColor = bgColor, depth = depth + 1, useCache = false)
+                val numParen = hasLatexOpChar(numA.text)
+                val denParen = hasLatexOpChar(denA.text)
+                if (numParen) withStyle(opStyle) { append('(') }
+                append(numA)
+                if (numParen) withStyle(opStyle) { append(')') }
+                withStyle(opStyle) { append('/') }
+                if (denParen) withStyle(opStyle) { append('(') }
+                append(denA)
+                if (denParen) withStyle(opStyle) { append(')') }
+                continue
+            }
+            if (cmd == "sqrt") {
+                var deg: String? = null
+                if (i < n && expr[i] == '[') {
+                    val closeIdx = expr.indexOf(']', i + 1)
+                    if (closeIdx >= 0) { deg = expr.substring(i + 1, closeIdx); i = closeIdx + 1 }
+                }
+                val (arg, next) = readLatexArg(expr, i)
+                i = next
+                flush()
+                if (deg != null) {
+                    withStyle(MATH_DEG_SPAN) {
+                        appendMathAnnotated(deg, baseColor, maxOf(10f, baseSizeSp * 0.7f), false, bgColor, depth + 1)
+                    }
+                }
+                withStyle(opStyle) { append("√(") }
+                appendMathAnnotated(arg, baseColor, baseSizeSp, false, bgColor, depth + 1)
+                withStyle(opStyle) { append(')') }
+                continue
+            }
+            if (cmd in latexTextCmds) {
+                val (arg, next) = readLatexArg(expr, i)
+                i = next
+                flush()
+                withStyle(opStyle) { append(arg) }
+                continue
+            }
+            if (cmd in latexBoldCmds) {
+                val (arg, next) = readLatexArg(expr, i)
+                i = next
+                flush()
+                withStyle(MATH_BOLD_SPAN) {
+                    appendMathAnnotated(arg, baseColor, baseSizeSp, false, bgColor, depth + 1)
+                }
+                continue
+            }
+            val accent = latexAccents[cmd]
+            if (accent != null) {
+                val (arg, next) = readLatexArg(expr, i)
+                i = next
+                flush()
+                appendMathAnnotated(arg, baseColor, baseSizeSp, false, bgColor, depth + 1)
+                withStyle(opStyle) { append(accent) }
+                continue
+            }
+            if (cmd in latexRomanFuncs) {
+                flush()
+                withStyle(opStyle) { append(cmd) }
+                continue
+            }
+            buf.append(latexSymbols[cmd] ?: cmd)
+            continue
+        }
+        if (ch == '^' || ch == '_') {
+            val (arg, next) = readLatexArg(expr, i + 1)
+            i = next
+            flush()
+            val subSize = maxOf(10f, baseSizeSp * 0.72f)
+            withStyle(if (ch == '^') MATH_SUP_SPAN else MATH_SUB_SPAN) {
+                appendMathAnnotated(arg, baseColor, subSize, false, bgColor, depth + 1)
+            }
+            continue
+        }
+        if (ch == '{') {
+            val (arg, next) = readLatexArg(expr, i)
+            i = next
+            flush()
+            appendMathAnnotated(arg, baseColor, baseSizeSp, false, bgColor, depth + 1)
+            continue
+        }
+        if (ch == '}') { i += 1; continue }
+        if (ch == '\n') { buf.append(if (displayMode) '\n' else ' '); i += 1; continue }
+        buf.append(ch)
+        i += 1
+    }
+    flush()
+}
+internal sealed interface MathSeg {
     data class TextSeg(val s: String) : MathSeg
     data class FracSeg(val num: String, val den: String) : MathSeg
 }
@@ -56,4 +208,34 @@ private sealed interface MathSeg {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) { lines.forEach { line -> val segs = remember(line) { splitTopLevelFracs(line) }; Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) { segs.forEach { seg -> when (seg) { is MathSeg.TextSeg -> { val rendered = remember(seg.s, color) { renderMathAnnotated(seg.s, color, PebbleFont.body.value, displayMode = true) }; Text(text = rendered) }; is MathSeg.FracSeg -> { val numRendered = remember(seg.num, color) { renderMathAnnotated(seg.num, color, PebbleFont.secondary.value) }; val denRendered = remember(seg.den, color) { renderMathAnnotated(seg.den, color, PebbleFont.secondary.value) }; Column(modifier = Modifier.width(IntrinsicSize.Max), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) { Text(text = numRendered, modifier = Modifier.padding(horizontal = 4.dp)); Box(modifier = Modifier .fillMaxWidth() .height(1.dp) .background(color.copy(alpha = 0.75f))); Text(text = denRendered, modifier = Modifier.padding(horizontal = 4.dp)) } } } } } } }
     }
 }
-private fun splitTopLevelFracs(s: String): List<MathSeg> { val segs = mutableListOf<MathSeg>(); val cur = StringBuilder(); var i = 0; while (i < s.length) { if (s[i] == '\\') { var end = i + 1; while (end < s.length && (s[end] in 'a'..'z' || s[end] in 'A'..'Z')) end += 1; val cmd = s.substring(i + 1, end); if (cmd == "frac" || cmd == "dfrac" || cmd == "tfrac") { if (cur.isNotEmpty()) { segs.add(MathSeg.TextSeg(cur.toString())); cur.clear() }; val (num, next1) = readLatexArg(s, end); val (den, next2) = readLatexArg(s, next1); segs.add(MathSeg.FracSeg(num, den)); i = next2; continue } }; cur.append(s[i]); i += 1 }; if (cur.isNotEmpty()) segs.add(MathSeg.TextSeg(cur.toString())); return segs }
+internal fun splitTopLevelFracs(s: String): List<MathSeg> {
+    val n = s.length
+    if (n == 0) return emptyList()
+    if (s.indexOf("frac") < 0) return listOf(MathSeg.TextSeg(s))
+    val segs = ArrayList<MathSeg>(4)
+    var textStart = 0
+    var i = 0
+    while (i < n) {
+        if (s[i] == '\\') {
+            var end = i + 1
+            while (end < n && (s[end] in 'a'..'z' || s[end] in 'A'..'Z')) end += 1
+            val cmdLen = end - (i + 1)
+            val isFrac = (cmdLen == 4 && s.regionMatches(i + 1, "frac", 0, 4)) ||
+                (cmdLen == 5 && (s.regionMatches(i + 1, "dfrac", 0, 5) || s.regionMatches(i + 1, "tfrac", 0, 5)))
+            if (isFrac) {
+                if (i > textStart) { segs.add(MathSeg.TextSeg(s.substring(textStart, i))) }
+                val (num, next1) = readLatexArg(s, end)
+                val (den, next2) = readLatexArg(s, next1)
+                segs.add(MathSeg.FracSeg(num, den))
+                i = next2
+                textStart = i
+                continue
+            }
+            i = end
+            continue
+        }
+        i += 1
+    }
+    if (textStart < n) segs.add(MathSeg.TextSeg(if (textStart == 0) s else s.substring(textStart, n)))
+    return segs
+}

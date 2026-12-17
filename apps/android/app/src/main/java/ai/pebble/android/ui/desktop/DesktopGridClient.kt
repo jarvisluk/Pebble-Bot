@@ -50,8 +50,94 @@ internal fun buildGridSubscribePayload(targets: List<String>, maxFps: Int, maxDi
         appendJsonQuoted(this, targets[i])
     }
     append("],\"maxFps\":").append(maxFps).append(",\"maxDim\":").append(maxDim).append('}')
-}; internal fun parseGridTextMessage(text: String): GridServerEvent? = runCatching { val obj = HubJson.parseToJsonElement(text).jsonObject; when (obj["type"]?.asDisplayString()?.lowercase()) { "subscribed" -> { val targets = obj["targets"]?.asStringList() ?: return null; val version = obj["version"]?.asDisplayString()?.toLongOrNull() ?: 0L; val maxDim = obj["maxDim"]?.asDisplayString()?.toIntOrNull() ?: 0; val maxFps = obj["maxFps"]?.asDisplayString()?.toDoubleOrNull() ?: 0.0; GridServerEvent.Subscribed(targets = targets, version = version, maxDim = maxDim, maxFps = maxFps) }; "target_state" -> { val target = obj["target"]?.asDisplayString()?.takeIf { it.isNotEmpty() } ?: return null; val state = obj["state"]?.asDisplayString()?.takeIf { it.isNotEmpty() } ?: return null; val idx = obj["idx"]?.asDisplayString()?.toIntOrNull(); GridServerEvent.TargetState(target = target, state = state, idx = idx) }; "pong" -> { val ts = obj["ts"]?.jsonPrimitive?.longOrNull ?: 0L; GridServerEvent.Pong(ts = ts) } else -> null } }.getOrNull()
+}; internal fun tryParseHotGridTextMessage(text: String): GridServerEvent? {
+    val len = text.length
+    if (len < 15 || text.indexOf('\\') >= 0) return null
+    var i = 0
+    while (i < len && text[i] <= ' ') i++
+    if (i >= len || text[i] != '{') return null
+    i++
+    var typeStr: String? = null
+    var tsVal = 0L
+    var targetStr: String? = null
+    var stateStr: String? = null
+    var idxVal: Int? = null
+    while (i < len) {
+        while (i < len && (text[i] <= ' ' || text[i] == ',')) i++
+        if (i >= len) return null
+        if (text[i] == '}') {
+            return when {
+                typeStr.equals("pong", ignoreCase = true) -> GridServerEvent.Pong(ts = tsVal)
+                typeStr.equals("target_state", ignoreCase = true) -> {
+                    val t = targetStr?.takeIf { it.isNotEmpty() } ?: return null
+                    val s = stateStr?.takeIf { it.isNotEmpty() } ?: return null
+                    GridServerEvent.TargetState(target = t, state = s, idx = idxVal)
+                }
+                else -> null
+            }
+        }
+        if (text[i] != '"') return null
+        val keyStart = i + 1
+        val keyEnd = text.indexOf('"', keyStart)
+        if (keyEnd < 0) return null
+        i = keyEnd + 1
+        while (i < len && text[i] <= ' ') i++
+        if (i >= len || text[i] != ':') return null
+        i++
+        while (i < len && text[i] <= ' ') i++
+        if (i >= len) return null
+        val keyLen = keyEnd - keyStart
+        val vCh = text[i]
+        if (vCh == '"') {
+            val valStart = i + 1
+            val valEnd = text.indexOf('"', valStart)
+            if (valEnd < 0) return null
+            i = valEnd + 1
+            when {
+                keyLen == 4 && text.regionMatches(keyStart, "type", 0, 4) -> {
+                    typeStr = text.substring(valStart, valEnd)
+                    if (!typeStr.equals("pong", ignoreCase = true) && !typeStr.equals("target_state", ignoreCase = true)) {
+                        return null
+                    }
+                }
+                keyLen == 6 && text.regionMatches(keyStart, "target", 0, 6) -> targetStr = text.substring(valStart, valEnd)
+                keyLen == 5 && text.regionMatches(keyStart, "state", 0, 5) -> stateStr = text.substring(valStart, valEnd)
+                keyLen == 3 && text.regionMatches(keyStart, "idx", 0, 3) -> idxVal = text.substring(valStart, valEnd).toIntOrNull()
+                keyLen == 2 && text.regionMatches(keyStart, "ts", 0, 2) -> tsVal = text.substring(valStart, valEnd).toLongOrNull() ?: 0L
+            }
+        } else if (vCh == '-' || vCh in '0'..'9') {
+            val numStart = i
+            if (vCh == '-') i++
+            if (i >= len || text[i] !in '0'..'9') return null
+            var acc = 0L
+            while (i < len && text[i] in '0'..'9') {
+                acc = acc * 10L + (text[i] - '0')
+                i++
+            }
+            if (i < len && (text[i] == '.' || text[i] == 'e' || text[i] == 'E')) return null
+            val num = if (vCh == '-') -acc else acc
+            when {
+                keyLen == 2 && text.regionMatches(keyStart, "ts", 0, 2) -> tsVal = num
+                keyLen == 3 && text.regionMatches(keyStart, "idx", 0, 3) -> idxVal = num.toInt()
+            }
+        } else if (vCh == 'n' && text.regionMatches(i, "null", 0, 4)) {
+            i += 4
+        } else if (vCh == 't' && text.regionMatches(i, "true", 0, 4)) {
+            i += 4
+        } else if (vCh == 'f' && text.regionMatches(i, "false", 0, 5)) {
+            i += 5
+        } else {
+            return null
+        }
+    }
+    return null
+}
+internal fun parseGridTextMessage(text: String): GridServerEvent? {
+    tryParseHotGridTextMessage(text)?.let { return it }
+    return runCatching { val obj = HubJson.parseToJsonElement(text).jsonObject; when (obj["type"]?.asDisplayString()?.lowercase()) { "subscribed" -> { val targets = obj["targets"]?.asStringList() ?: return null; val version = obj["version"]?.asDisplayString()?.toLongOrNull() ?: 0L; val maxDim = obj["maxDim"]?.asDisplayString()?.toIntOrNull() ?: 0; val maxFps = obj["maxFps"]?.asDisplayString()?.toDoubleOrNull() ?: 0.0; GridServerEvent.Subscribed(targets = targets, version = version, maxDim = maxDim, maxFps = maxFps) }; "target_state" -> { val target = obj["target"]?.asDisplayString()?.takeIf { it.isNotEmpty() } ?: return null; val state = obj["state"]?.asDisplayString()?.takeIf { it.isNotEmpty() } ?: return null; val idx = obj["idx"]?.asDisplayString()?.toIntOrNull(); GridServerEvent.TargetState(target = target, state = state, idx = idx) }; "pong" -> { val ts = obj["ts"]?.jsonPrimitive?.longOrNull ?: 0L; GridServerEvent.Pong(ts = ts) } else -> null } }.getOrNull()
+}
 internal fun parseGridBinaryFrame(raw: ByteArray, subscribedTargets: List<String>): GridBinaryFrame? { if (raw.size <= 7 || raw[0] != WS_GRID_FRAME_JPEG) return null; val idx = raw[1].toInt() and 0xFF; val target = subscribedTargets.getOrNull(idx) ?: return null; val seq = ((raw[2].toLong() and 0xFFL) shl 24) or ((raw[3].toLong() and 0xFFL) shl 16) or ((raw[4].toLong() and 0xFFL) shl 8) or (raw[5].toLong() and 0xFFL); val flags = raw[6].toInt() and 0xFF; return GridBinaryFrame(targetIdx = idx, target = target, seq = seq, flags = flags, jpegOffset = 7, jpegLength = raw.size - 7) }
+internal fun parseGridBinaryFrame(raw: ByteString, subscribedTargets: List<String>): GridBinaryFrame? { if (raw.size <= 7 || raw[0] != WS_GRID_FRAME_JPEG) return null; val idx = raw[1].toInt() and 0xFF; val target = subscribedTargets.getOrNull(idx) ?: return null; val seq = ((raw[2].toLong() and 0xFFL) shl 24) or ((raw[3].toLong() and 0xFFL) shl 16) or ((raw[4].toLong() and 0xFFL) shl 8) or (raw[5].toLong() and 0xFFL); val flags = raw[6].toInt() and 0xFF; return GridBinaryFrame(targetIdx = idx, target = target, seq = seq, flags = flags, jpegOffset = 7, jpegLength = raw.size - 7) }
 class DesktopGridClient {
     var connected by mutableStateOf(false)
         private set
@@ -89,7 +175,7 @@ class DesktopGridClient {
             }
             override fun onMessage(webSocket: WebSocket, text: String) { if (connGen != myGen) return; synchronized(stateLock) { if (connGen != myGen) return; lastActivityMs = SystemClock.elapsedRealtime() }; when (val ev = parseGridTextMessage(text)) { is GridServerEvent.Subscribed -> { synchronized(stateLock) { if (connGen == myGen) { subscribedTargets = ev.targets; sawSubscribed = true } } }; is GridServerEvent.TargetState -> { mainHandler.post { if (connGen != myGen) return@post; _targetStates[ev.target] = ev.state } }; is GridServerEvent.Pong -> { synchronized(stateLock) { if (connGen == myGen) { sawAppPong = true } } }; null -> Unit } }
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                if (connGen != myGen) return; synchronized(stateLock) { if (connGen != myGen) return; lastActivityMs = SystemClock.elapsedRealtime() }; val raw = bytes.toByteArray(); val targetsSnapshot = synchronized(stateLock) { subscribedTargets }; val frame = parseGridBinaryFrame(raw, targetsSnapshot) ?: return
+                if (connGen != myGen) return; synchronized(stateLock) { if (connGen != myGen) return; lastActivityMs = SystemClock.elapsedRealtime() }; val targetsSnapshot = synchronized(stateLock) { subscribedTargets }; val frame = parseGridBinaryFrame(bytes, targetsSnapshot) ?: return; val raw = bytes.toByteArray()
                 if (frameCoalescer.enqueue(myGen, frame, raw)) {
                     runCatching {
                         exec.execute {

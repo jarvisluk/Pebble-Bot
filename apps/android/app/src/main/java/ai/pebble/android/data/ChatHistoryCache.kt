@@ -1,5 +1,5 @@
 package ai.pebble.android.data
-import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.async; import kotlinx.coroutines.awaitAll; import kotlinx.coroutines.coroutineScope; import kotlinx.coroutines.withContext; import kotlinx.serialization.Serializable; import kotlinx.serialization.encodeToString; import java.io.File; import java.security.MessageDigest; import java.util.concurrent.ConcurrentHashMap; internal const val MAX_CACHED_CHAT_MESSAGES = 200; private const val MAX_CACHED_CHAT_FILE_BYTES = 10L * 1024L * 1024L; private const val BOT_SNAPSHOT_FILE_NAME = "_bots.json"; private const val MAX_CACHED_SCOPES = 24; private const val MAX_IN_MEMORY_FINGERPRINTS = 256; private const val MAX_SHA256_CACHE_ENTRIES = 1024; private val HEX_CHARS = "0123456789abcdef".toCharArray(); private val sha256Cache = ConcurrentHashMap<String, String>()
+import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.async; import kotlinx.coroutines.awaitAll; import kotlinx.coroutines.coroutineScope; import kotlinx.coroutines.withContext; import kotlinx.serialization.ExperimentalSerializationApi; import kotlinx.serialization.Serializable; import kotlinx.serialization.json.decodeFromStream; import kotlinx.serialization.json.encodeToStream; import java.io.BufferedInputStream; import java.io.BufferedOutputStream; import java.io.File; import java.security.MessageDigest; import java.util.concurrent.ConcurrentHashMap; internal const val MAX_CACHED_CHAT_MESSAGES = 200; private const val MAX_CACHED_CHAT_FILE_BYTES = 10L * 1024L * 1024L; private const val BOT_SNAPSHOT_FILE_NAME = "_bots.json"; private const val MAX_CACHED_SCOPES = 24; private const val MAX_IN_MEMORY_FINGERPRINTS = 256; private const val MAX_SHA256_CACHE_ENTRIES = 1024; private val HEX_CHARS = "0123456789abcdef".toCharArray(); private val sha256Cache = ConcurrentHashMap<String, String>()
 @Serializable internal data class CachedBotHistory(val version: Int = 1, val scope: String, val botId: String, val etag: String = "", val updatedAt: Long = 0L, val messages: List<ChatMessage> = emptyList())
 @Serializable internal data class CachedBotSnapshot(val version: Int = 1, val scope: String, val updatedAt: Long = 0L, val bots: List<BotStatus> = emptyList(), val last: Map<String, ChatMessage> = emptyMap())
 internal fun sanitizeCachedBots(bots: List<BotStatus>): List<BotStatus> = bots.map { it.copy(busy = false, compacting = false, queued = 0, liveTurn = null) }; internal fun shouldShowConnectionGate(hasActiveServer: Boolean, connState: ConnState): Boolean = !hasActiveServer || connState == ConnState.UNAUTHORIZED
@@ -29,6 +29,7 @@ internal class ChatHistoryCache(private val baseDir: File) {
     private fun snapshotFile(scope: String): File = File(scopeDir(scope), BOT_SNAPSHOT_FILE_NAME)
     private fun botFile(scope: String, botId: String): File = File(scopeDir(scope), "${sha256Hex(botId)}.json")
     suspend fun readBotSnapshot(scope: String): CachedBotSnapshot? = withContext(Dispatchers.IO) { readBotSnapshotSync(scope) }
+    @OptIn(ExperimentalSerializationApi::class)
     fun readBotSnapshotSync(scope: String): CachedBotSnapshot? {
         if (scope.isEmpty()) return null
         val file = snapshotFile(scope)
@@ -42,8 +43,9 @@ internal class ChatHistoryCache(private val baseDir: File) {
                 lastWrittenSnapshot.remove(scope)
                 return@runCatching null
             }
-            val raw = file.readText(Charsets.UTF_8)
-            val snap = HubJson.decodeFromString<CachedBotSnapshot>(raw)
+            val snap = BufferedInputStream(file.inputStream(), 16 * 1024).use { stream ->
+                HubJson.decodeFromStream<CachedBotSnapshot>(stream)
+            }
             if (snap.version != 1 || snap.scope != scope) {
                 file.delete()
                 lastWrittenSnapshot.remove(scope)
@@ -59,6 +61,7 @@ internal class ChatHistoryCache(private val baseDir: File) {
             null
         }
     }
+    @OptIn(ExperimentalSerializationApi::class)
     suspend fun writeBotSnapshot(scope: String, bots: List<BotStatus>, last: Map<String, ChatMessage>) = withContext(Dispatchers.IO) {
         if (scope.isEmpty()) return@withContext
         runCatching {
@@ -74,11 +77,16 @@ internal class ChatHistoryCache(private val baseDir: File) {
             if (!dir.exists()) dir.mkdirs()
             val dest = snapshotFile(scope)
             val snap = CachedBotSnapshot(version = 1, scope = scope, updatedAt = System.currentTimeMillis(), bots = cleanBots, last = cleanLast)
-            val encoded = HubJson.encodeToString(snap)
             val tmp = File(dir, ".${dest.name}.${System.nanoTime()}.tmp")
             try {
-                tmp.writeText(encoded, Charsets.UTF_8)
-                if (!tmp.renameTo(dest)) { dest.writeText(encoded, Charsets.UTF_8) }
+                BufferedOutputStream(tmp.outputStream(), 16 * 1024).use { stream ->
+                    HubJson.encodeToStream(snap, stream)
+                }
+                if (!tmp.renameTo(dest)) {
+                    BufferedOutputStream(dest.outputStream(), 16 * 1024).use { stream ->
+                        HubJson.encodeToStream(snap, stream)
+                    }
+                }
             } finally {
                 if (tmp.exists()) tmp.delete()
             }
@@ -107,7 +115,8 @@ internal class ChatHistoryCache(private val baseDir: File) {
         }
         out
     }
-    private fun readBotSync(scope: String, botId: String): CachedBotHistory? {
+    @OptIn(ExperimentalSerializationApi::class)
+    internal fun readBotSync(scope: String, botId: String): CachedBotHistory? {
         if (scope.isEmpty() || botId.isEmpty()) return null
         val file = botFile(scope, botId)
         val key = BotWriteKey(scope, botId)
@@ -121,8 +130,9 @@ internal class ChatHistoryCache(private val baseDir: File) {
                 lastWrittenBot.remove(key)
                 return@runCatching null
             }
-            val raw = file.readText(Charsets.UTF_8)
-            val entry = HubJson.decodeFromString<CachedBotHistory>(raw)
+            val entry = BufferedInputStream(file.inputStream(), 16 * 1024).use { stream ->
+                HubJson.decodeFromStream<CachedBotHistory>(stream)
+            }
             if (entry.version != 1 || entry.scope != scope || entry.botId != botId) {
                 file.delete()
                 lastWrittenBot.remove(key)
@@ -138,6 +148,7 @@ internal class ChatHistoryCache(private val baseDir: File) {
             null
         }
     }
+    @OptIn(ExperimentalSerializationApi::class)
     suspend fun writeBot(scope: String, botId: String, messages: List<ChatMessage>, etag: String) = withContext(Dispatchers.IO) {
         if (scope.isEmpty() || botId.isEmpty()) return@withContext
         runCatching {
@@ -149,11 +160,16 @@ internal class ChatHistoryCache(private val baseDir: File) {
             if (!dir.exists()) dir.mkdirs()
             val dest = botFile(scope, botId)
             val entry = CachedBotHistory(version = 1, scope = scope, botId = botId, etag = etag, updatedAt = System.currentTimeMillis(), messages = prepared)
-            val encoded = HubJson.encodeToString(entry)
             val tmp = File(dir, ".${dest.name}.${System.nanoTime()}.tmp")
             try {
-                tmp.writeText(encoded, Charsets.UTF_8)
-                if (!tmp.renameTo(dest)) { dest.writeText(encoded, Charsets.UTF_8) }
+                BufferedOutputStream(tmp.outputStream(), 16 * 1024).use { stream ->
+                    HubJson.encodeToStream(entry, stream)
+                }
+                if (!tmp.renameTo(dest)) {
+                    BufferedOutputStream(dest.outputStream(), 16 * 1024).use { stream ->
+                        HubJson.encodeToStream(entry, stream)
+                    }
+                }
             } finally {
                 if (tmp.exists()) tmp.delete()
             }
