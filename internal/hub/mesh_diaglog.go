@@ -2,7 +2,7 @@ package hub
 
 import (
 	"bot-hub/internal/diaglog"
-	"bot-hub/internal/mesh"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"context"
 	"encoding/binary"
 	"encoding/json"

@@ -1,7 +1,7 @@
 package vault
 
 import (
-	"bot-hub/internal/mesh"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"context"
 	"crypto/mldsa"
 	"golang.org/x/crypto/ssh/agent"

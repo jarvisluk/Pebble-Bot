@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"bot-hub/internal/cluster"
-	"bot-hub/internal/mesh"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/protocol"
 )
 

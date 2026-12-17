@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"bot-hub/internal/mesh"
+	"github.com/jarvisluk/pebble-kit/mesh"
 )
 
 func TestVerifySignedKEMPublicAndAcceptKeyGrantRejectSignatureStripping(t *testing.T) {

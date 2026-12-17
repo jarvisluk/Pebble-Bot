@@ -2,7 +2,7 @@ package channel
 
 import (
 	"bot-hub/internal/desktop"
-	"bot-hub/internal/mesh"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"context"
 	"encoding/json"
 	"errors"

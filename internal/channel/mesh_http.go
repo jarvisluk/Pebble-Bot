@@ -1,7 +1,7 @@
 package channel
 
 import (
-	"bot-hub/internal/mesh"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/tunnel"
 	"context"
 	"crypto/ed25519"

@@ -5,7 +5,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/eventlog"
 	"bot-hub/internal/execplane"
-	"bot-hub/internal/mesh"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
 	"context"

@@ -4,7 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/diaglog"
 	"bot-hub/internal/harness"
-	"bot-hub/internal/mesh"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/state"
 	"context"
 	"errors"

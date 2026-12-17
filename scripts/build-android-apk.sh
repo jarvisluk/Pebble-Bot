@@ -114,7 +114,7 @@ apk_stat_fingerprint() {
       | xargs -0 stat "${STAT_FMT[@]}" 2>/dev/null
     local -a go_dirs=()
     local d abi
-    for d in cmd/libbothub internal/tunnel internal/mesh; do
+    for d in cmd/libbothub internal/tunnel ../pebble-kit/mesh; do
       [ -d "$d" ] && go_dirs+=("$d")
     done
     if [ "${#go_dirs[@]}" -gt 0 ]; then

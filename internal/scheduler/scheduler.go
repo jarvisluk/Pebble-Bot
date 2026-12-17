@@ -3,7 +3,7 @@ package scheduler
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/hub"
-	"bot-hub/internal/mesh"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/state"
 	"bot-hub/internal/tunnel"
 	"bytes"

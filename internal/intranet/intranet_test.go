@@ -2,7 +2,7 @@ package intranet
 
 import (
 	"bot-hub/internal/config"
-	"bot-hub/internal/mesh"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"context"
 	"errors"
 	"fmt"

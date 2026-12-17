@@ -67,7 +67,7 @@ compute_hash() {
     printf '%s\n%s\n%s\n%s\n' "${GO_VERSION:-$(go version)}" "$PREBUILT" "$GO_TAGS" "$extra_salt"
     local -a src_dirs=()
     local d
-    for d in cmd/libbothub internal/tunnel internal/mesh; do
+    for d in cmd/libbothub internal/tunnel ../pebble-kit/mesh; do
       [ -d "$d" ] && src_dirs+=("$d")
     done
     if [ "${#src_dirs[@]}" -gt 0 ]; then
@@ -96,7 +96,7 @@ stat_fingerprint() {
     printf '%s\n%s\n%s\n%s\n' "$GO_VERSION" "$PREBUILT" "$GO_TAGS" "$ABIS_NORM"
     local -a src_dirs=()
     local d abi
-    for d in cmd/libbothub internal/tunnel internal/mesh; do
+    for d in cmd/libbothub internal/tunnel ../pebble-kit/mesh; do
       [ -d "$d" ] && src_dirs+=("$d")
     done
     if [ "${#src_dirs[@]}" -gt 0 ]; then

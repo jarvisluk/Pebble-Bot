@@ -1,7 +1,7 @@
 package eventlog
 
 import (
-	"bot-hub/internal/mesh"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"bytes"
 	"context"
 	"errors"

@@ -3,7 +3,7 @@ package desktophost
 import (
 	"bot-hub/internal/harness"
 	"bot-hub/internal/memory"
-	"bot-hub/internal/mesh"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/tunnel"
 	"bot-hub/internal/update"
