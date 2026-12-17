@@ -25,6 +25,36 @@ import androidx.compose.runtime.Immutable; import kotlinx.serialization.Serializ
     val isEmpty: Boolean
         get() = if (isSearching) searchResults.isEmpty() else pinned.isEmpty() && recentUnpinned.isEmpty() && manualItems.isEmpty()
 }
+internal fun containsIgnoreCaseAsciiFast(haystack: String?, needleLower: String): Boolean {
+    if (haystack == null) return false
+    val nLen = needleLower.length
+    if (nLen == 0) return true
+    val hLen = haystack.length
+    if (hLen < nLen) return false
+    val f0 = needleLower[0]
+    if (f0.code >= 128) return haystack.contains(needleLower, ignoreCase = true)
+    val f0Upper = if (f0 in 'a'..'z') (f0.code - 32).toChar() else f0
+    val limit = hLen - nLen
+    var i = 0
+    while (i <= limit) {
+        val c = haystack[i]
+        if (c == f0 || c == f0Upper) {
+            var j = 1
+            while (j < nLen) {
+                val hc = haystack[i + j]
+                val nc = needleLower[j]
+                if (hc != nc) {
+                    if (nc.code >= 128) return haystack.contains(needleLower, ignoreCase = true)
+                    if (hc !in 'A'..'Z' || (hc.code or 32) != nc.code) break
+                }
+                j++
+            }
+            if (j == nLen) return true
+        }
+        i++
+    }
+    return false
+}
 data class BotListLayoutState(val pinnedIds: List<String> = emptyList(), val groups: List<BotGroup> = emptyList(), val entries: List<BotManualEntry> = emptyList()) {
     fun groupIdFor(botId: String): String? = groups.firstOrNull { botId in it.botIds }?.id
     fun flattenedManualBotIds(): List<String> { val out = mutableListOf<String>(); val seen = HashSet<String>(); val groupMap = groups.associateBy { it.id }; for (entry in entries) { if (entry.isGroup) { groupMap[entry.id]?.botIds?.forEach { bid -> if (seen.add(bid)) out.add(bid) } } else if (seen.add(entry.id)) { out.add(entry.id) } }; for (g in groups) { for (bid in g.botIds) { if (seen.add(bid)) out.add(bid) } }; return out }; fun togglePin(botId: String): BotListLayoutState { val next = pinnedIds.toMutableList(); if (botId in next) next.remove(botId) else next.add(0, botId); return copy(pinnedIds = next.distinct()) }; fun reorderPinned(draggedId: String, targetId: String, validBotIds: List<String>): BotListLayoutState { if (draggedId == targetId) return this; val validSet = validBotIds.toSet(); val next = pinnedIds.filter { it in validSet }.distinct().toMutableList(); val from = next.indexOf(draggedId); val to = next.indexOf(targetId); if (from < 0 || to < 0 || from == to) return this; val item = next.removeAt(from); next.add(to, item); return copy(pinnedIds = next) }
@@ -43,22 +73,111 @@ data class BotListLayoutState(val pinnedIds: List<String> = emptyList(), val gro
     }
     fun reorderManualGroup(draggedGroupId: String, targetEntry: BotManualEntry, allBotIds: List<String>): BotListLayoutState { if (targetEntry == BotManualEntry.group(draggedGroupId)) return this; val base = materializeEntries(allBotIds); val nextEntries = base.entries.toMutableList(); val from = nextEntries.indexOf(BotManualEntry.group(draggedGroupId)); val to = nextEntries.indexOf(targetEntry); if (from < 0 || to < 0 || from == to) return this; val item = nextEntries.removeAt(from); nextEntries.add(to, item); return base.copy(entries = nextEntries) }
     fun resolve(bots: List<BotStatus>, lastTimestamps: Map<String, String>, sortMode: BotSortMode, query: String): ResolvedBotList {
-        val q = query.trim().lowercase(); val indexed = bots.mapIndexed { idx, bot -> ResolvedBotItem(idx, bot) }; val byId = indexed.associateBy { it.id }; val pinnedRank = pinnedIds.withIndex().associate { (i, id) -> id to i }
+        val q = query.trim().lowercase()
+        val indexed = List(bots.size) { idx -> ResolvedBotItem(idx, bots[idx]) }
         if (q.isNotEmpty()) {
-            val matched = indexed.filter { (_, b) ->
-                b.displayName.lowercase().contains(q) ||
-                    b.trimmedTag.lowercase().contains(q) || b.id.lowercase().contains(q) || b.description.orEmpty().lowercase().contains(q)
+            val matched = ArrayList<ResolvedBotItem>(bots.size)
+            for (item in indexed) {
+                val b = item.bot
+                if (containsIgnoreCaseAsciiFast(b.displayName, q) ||
+                    containsIgnoreCaseAsciiFast(b.trimmedTag, q) ||
+                    containsIgnoreCaseAsciiFast(b.id, q) ||
+                    containsIgnoreCaseAsciiFast(b.description, q)
+                ) {
+                    matched.add(item)
+                }
             }
-            val flatOrder = flattenedManualBotIds().withIndex().associate { (i, id) -> id to i }; val sorted = matched.sortedWith { a, b -> val ap = pinnedRank[a.id]; val bp = pinnedRank[b.id]; if (ap != null && bp != null) return@sortedWith ap.compareTo(bp); if (ap != null) return@sortedWith -1; if (bp != null) return@sortedWith 1; when (sortMode) { BotSortMode.RECENT -> { val ta = lastTimestamps[a.id].orEmpty(); val tb = lastTimestamps[b.id].orEmpty(); if (ta != tb) return@sortedWith tb.compareTo(ta); a.rawIndex.compareTo(b.rawIndex) }; BotSortMode.MANUAL -> { val ma = flatOrder[a.id]; val mb = flatOrder[b.id]; if (ma != null && mb != null) return@sortedWith ma.compareTo(mb); if (ma != null) return@sortedWith -1; if (mb != null) return@sortedWith 1; a.rawIndex.compareTo(b.rawIndex) } } }; return ResolvedBotList(searchResults = sorted, isSearching = true)
+            if (matched.size <= 1) return ResolvedBotList(searchResults = matched, isSearching = true)
+            val pinnedRank = if (pinnedIds.isEmpty()) emptyMap() else HashMap<String, Int>(pinnedIds.size * 2).apply {
+                for (i in pinnedIds.indices) { putIfAbsent(pinnedIds[i], i) }
+            }
+            val flatOrder = if (sortMode == BotSortMode.MANUAL) {
+                val flat = flattenedManualBotIds()
+                HashMap<String, Int>(flat.size * 2).apply { for (i in flat.indices) { putIfAbsent(flat[i], i) } }
+            } else {
+                emptyMap()
+            }
+            matched.sortWith { a, b ->
+                val ap = pinnedRank[a.id]; val bp = pinnedRank[b.id]
+                if (ap != null && bp != null) return@sortWith ap.compareTo(bp)
+                if (ap != null) return@sortWith -1
+                if (bp != null) return@sortWith 1
+                when (sortMode) {
+                    BotSortMode.RECENT -> {
+                        val ta = lastTimestamps[a.id].orEmpty(); val tb = lastTimestamps[b.id].orEmpty()
+                        if (ta != tb) return@sortWith tb.compareTo(ta)
+                        a.rawIndex.compareTo(b.rawIndex)
+                    }
+                    BotSortMode.MANUAL -> {
+                        val ma = flatOrder[a.id]; val mb = flatOrder[b.id]
+                        if (ma != null && mb != null) return@sortWith ma.compareTo(mb)
+                        if (ma != null) return@sortWith -1
+                        if (mb != null) return@sortWith 1
+                        a.rawIndex.compareTo(b.rawIndex)
+                    }
+                }
+            }
+            return ResolvedBotList(searchResults = matched, isSearching = true)
         }
-        val pinned = pinnedIds.mapNotNull { byId[it] }; val pinnedSet = pinned.map { it.id }.toSet()
+        if (pinnedIds.isEmpty() && sortMode == BotSortMode.RECENT) {
+            val unpinned = indexed.sortedWith { a, b ->
+                val ta = lastTimestamps[a.id].orEmpty(); val tb = lastTimestamps[b.id].orEmpty()
+                if (ta != tb) return@sortedWith tb.compareTo(ta)
+                a.rawIndex.compareTo(b.rawIndex)
+            }
+            return ResolvedBotList(pinned = emptyList(), recentUnpinned = unpinned)
+        }
+        val byId = HashMap<String, ResolvedBotItem>(indexed.size * 2).apply { for (item in indexed) put(item.id, item) }
+        val pinned = ArrayList<ResolvedBotItem>(pinnedIds.size)
+        val pinnedSet = HashSet<String>(pinnedIds.size * 2)
+        for (pid in pinnedIds) {
+            val item = byId[pid] ?: continue
+            pinned.add(item)
+            pinnedSet.add(item.id)
+        }
         if (sortMode == BotSortMode.RECENT) {
-            val unpinned = indexed
-                .filter { it.id !in pinnedSet }
-                .sortedWith { a, b -> val ta = lastTimestamps[a.id].orEmpty(); val tb = lastTimestamps[b.id].orEmpty(); if (ta != tb) return@sortedWith tb.compareTo(ta); a.rawIndex.compareTo(b.rawIndex) }
+            val unpinned = ArrayList<ResolvedBotItem>(indexed.size)
+            for (item in indexed) { if (item.id !in pinnedSet) unpinned.add(item) }
+            unpinned.sortWith { a, b ->
+                val ta = lastTimestamps[a.id].orEmpty(); val tb = lastTimestamps[b.id].orEmpty()
+                if (ta != tb) return@sortWith tb.compareTo(ta)
+                a.rawIndex.compareTo(b.rawIndex)
+            }
             return ResolvedBotList(pinned = pinned, recentUnpinned = unpinned)
         }
-        val groupMap = groups.associateBy { it.id }; val groupedBotSet = groups.flatMap { it.botIds }.toSet(); val emittedGroups = HashSet<String>(); val emittedBots = HashSet<String>(); val manualItems = mutableListOf<ResolvedManualItem>(); for (entry in entries) { if (entry.isGroup) { val g = groupMap[entry.id] ?: continue; if (!emittedGroups.add(g.id)) continue; val members = g.botIds.mapNotNull { bid -> if (bid in pinnedSet || !emittedBots.add(bid)) null else byId[bid] }; manualItems.add(ResolvedManualItem.GroupEntry(g, members)) } else { val bid = entry.id; if (bid in pinnedSet || bid in groupedBotSet) continue; val item = byId[bid] ?: continue; if (emittedBots.add(bid)) { manualItems.add(ResolvedManualItem.BotEntry(item)) } } }; for (g in groups) { if (!emittedGroups.add(g.id)) continue; val members = g.botIds.mapNotNull { bid -> if (bid in pinnedSet || !emittedBots.add(bid)) null else byId[bid] }; manualItems.add(ResolvedManualItem.GroupEntry(g, members)) }; for (item in indexed) { if (item.id !in pinnedSet && emittedBots.add(item.id)) { manualItems.add(ResolvedManualItem.BotEntry(item)) } }; return ResolvedBotList(pinned = pinned, manualItems = manualItems)
+        val groupMap = HashMap<String, BotGroup>(groups.size * 2).apply { for (g in groups) put(g.id, g) }
+        val groupedBotSet = HashSet<String>().apply { for (g in groups) addAll(g.botIds) }
+        val emittedGroups = HashSet<String>(groups.size * 2)
+        val emittedBots = HashSet<String>(indexed.size * 2)
+        val manualItems = ArrayList<ResolvedManualItem>(entries.size + groups.size)
+        for (entry in entries) {
+            if (entry.isGroup) {
+                val g = groupMap[entry.id] ?: continue
+                if (!emittedGroups.add(g.id)) continue
+                val members = ArrayList<ResolvedBotItem>(g.botIds.size)
+                for (bid in g.botIds) {
+                    if (bid !in pinnedSet && emittedBots.add(bid)) { byId[bid]?.let { members.add(it) } }
+                }
+                manualItems.add(ResolvedManualItem.GroupEntry(g, members))
+            } else {
+                val bid = entry.id
+                if (bid in pinnedSet || bid in groupedBotSet) continue
+                val item = byId[bid] ?: continue
+                if (emittedBots.add(bid)) { manualItems.add(ResolvedManualItem.BotEntry(item)) }
+            }
+        }
+        for (g in groups) {
+            if (!emittedGroups.add(g.id)) continue
+            val members = ArrayList<ResolvedBotItem>(g.botIds.size)
+            for (bid in g.botIds) {
+                if (bid !in pinnedSet && emittedBots.add(bid)) { byId[bid]?.let { members.add(it) } }
+            }
+            manualItems.add(ResolvedManualItem.GroupEntry(g, members))
+        }
+        for (item in indexed) {
+            if (item.id !in pinnedSet && emittedBots.add(item.id)) { manualItems.add(ResolvedManualItem.BotEntry(item)) }
+        }
+        return ResolvedBotList(pinned = pinned, manualItems = manualItems)
     }
     private fun materializeEntries(allBotIds: List<String>): BotListLayoutState { val validBotSet = allBotIds.toSet(); val validGroupIds = groups.map { it.id }.toSet(); val groupedBotSet = groups.flatMap { it.botIds }.toSet(); val next = mutableListOf<BotManualEntry>(); val seen = HashSet<BotManualEntry>(); for (e in entries) { if (e.isGroup) { if (e.id in validGroupIds && seen.add(e)) next.add(e) } else { if (e.id in validBotSet && e.id !in groupedBotSet && seen.add(e)) next.add(e) } }; for (g in groups) { val e = BotManualEntry.group(g.id); if (seen.add(e)) next.add(e) }; for (bid in allBotIds) { val e = BotManualEntry.bot(bid); if (bid !in groupedBotSet && seen.add(e)) next.add(e) }; return copy(entries = next) }
 }

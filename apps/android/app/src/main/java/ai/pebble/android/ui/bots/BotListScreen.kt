@@ -47,10 +47,13 @@ fun BotListScreen(store: PebbleStore, selectedBotId: String?, compact: Boolean, 
             modifier = modifier.fillMaxWidth(),
         )
     }
-    fun openQuickDesktop() { val dest = resolveQuickDesktopDestination(takeovers = store.takeovers, targets = store.desktopTargets, activeDesktopTarget = store.activeDesktopTarget.target); if (dest.gridMode) { onOpenStandaloneDesktopGrid() } else { onOpenStandaloneDesktop(dest.target) } }; val sortedDesktopTargets by remember(store.desktopTargets, store.takeovers) { derivedStateOf { val takeoverTargets = store.takeovers.map { it.target?.trim().orEmpty().ifEmpty { "local" } }.toSet(); store.desktopTargets.sortedByDescending { it.id in takeoverTargets } } }
+    fun openQuickDesktop() { val dest = resolveQuickDesktopDestination(takeovers = store.takeovers, targets = store.desktopTargets, activeDesktopTarget = store.activeDesktopTarget.target); if (dest.gridMode) { onOpenStandaloneDesktopGrid() } else { onOpenStandaloneDesktop(dest.target) } }
+    val takeoverTargetIds by remember(store) { derivedStateOf { store.takeovers.mapTo(HashSet()) { it.target?.trim().orEmpty().ifEmpty { "local" } } } }
+    val sortedDesktopTargets by remember(store) { derivedStateOf { store.desktopTargets.sortedByDescending { it.id in takeoverTargetIds } } }
+    val pinnedIdSet by remember(store) { derivedStateOf { store.botListLayout.pinnedIds.toHashSet() } }
     @Composable fun DesktopTargetsDropdownMenu(expanded: Boolean, onDismiss: () -> Unit) {
-        if (!expanded) return; val takeoverTargets = store.takeovers.map { it.target?.trim().orEmpty().ifEmpty { "local" } }.toSet()
-        DropdownMenu(expanded = true, onDismissRequest = onDismiss, containerColor = p.card) { sortedDesktopTargets.forEach { tr -> val label = store.desktopTargetDisplayName(tr); DropdownMenuItem(text = { Text(text = label, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis) }, leadingIcon = { BadgedBox(badge = { if (tr.id in takeoverTargets) { Badge(containerColor = p.busy) } }) { Icon(painter = painterResource(PebbleIcons.DesktopWindows), contentDescription = null, tint = p.text2, modifier = Modifier.size(scaledIconDp(18.dp))) } }, onClick = { onDismiss(); onOpenStandaloneDesktop(tr.id) }) }; HorizontalDivider(color = p.s2); DropdownMenuItem(text = { Text(store.t("stageAllScreens"), color = p.text) }, leadingIcon = { Icon(painter = painterResource(PebbleIcons.Devices), contentDescription = null, tint = p.text2, modifier = Modifier.size(scaledIconDp(18.dp))) }, onClick = { onDismiss(); onOpenStandaloneDesktopGrid() }) }
+        if (!expanded) return
+        DropdownMenu(expanded = true, onDismissRequest = onDismiss, containerColor = p.card) { sortedDesktopTargets.forEach { tr -> val label = store.desktopTargetDisplayName(tr); DropdownMenuItem(text = { Text(text = label, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis) }, leadingIcon = { BadgedBox(badge = { if (tr.id in takeoverTargetIds) { Badge(containerColor = p.busy) } }) { Icon(painter = painterResource(PebbleIcons.DesktopWindows), contentDescription = null, tint = p.text2, modifier = Modifier.size(scaledIconDp(18.dp))) } }, onClick = { onDismiss(); onOpenStandaloneDesktop(tr.id) }) }; HorizontalDivider(color = p.s2); DropdownMenuItem(text = { Text(store.t("stageAllScreens"), color = p.text) }, leadingIcon = { Icon(painter = painterResource(PebbleIcons.Devices), contentDescription = null, tint = p.text2, modifier = Modifier.size(scaledIconDp(18.dp))) }, onClick = { onDismiss(); onOpenStandaloneDesktopGrid() }) }
     }
     @Composable fun DesktopShortcutIconButton(tint: Color, tag: String) {
         Box {
@@ -112,7 +115,7 @@ fun BotListScreen(store: PebbleStore, selectedBotId: String?, compact: Boolean, 
                     Column(modifier = Modifier .fillMaxWidth() .padding(horizontal = 24.dp, vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) { Icon(painter = painterResource(if (query.isEmpty()) PebbleIcons.Chat else PebbleIcons.Search), contentDescription = null, tint = p.mute, modifier = Modifier.size(scaledIconDp(44.dp))); Text(text = emptyText, color = p.mute, fontSize = PebbleFont.body) }
                 }
             }
-        } else if (resolved.isSearching) { resolved.searchResults.forEach { entry -> emitBotRow(itemKey = "search_${entry.id}", entry = entry, pinned = entry.id in store.botListLayout.pinnedIds, draggable = false) } } else {
+        } else if (resolved.isSearching) { resolved.searchResults.forEach { entry -> emitBotRow(itemKey = "search_${entry.id}", entry = entry, pinned = entry.id in pinnedIdSet, draggable = false) } } else {
             val canReorderPinned = resolved.pinned.size > 1
             resolved.pinned.forEach { entry -> emitBotRow(itemKey = "pinned_${entry.id}", entry = entry, pinned = true, draggable = canReorderPinned) }
             if (resolved.showPinnedDivider) { item(key = "pinned_divider", contentType = "pinned_divider") { BotListPinnedDivider(modifier = Modifier.animateItem(placementSpec = BotListPlacementSpring)) } }
@@ -182,21 +185,21 @@ private fun BotListRow(store: PebbleStore, bot: BotStatus, index: Int, selected:
         else -> p.mute
     }
     val lastMsgPreview = remember(lastMsg, store.langRevision) { lastMsg?.let { formatLastMessagePreview(it) { key -> store.t(key) } }.orEmpty() }; val shortTime = remember(lastMsg?.createdAt, store.langRevision) { formatShortTime(lastMsg?.createdAt) }
-    val mainWorkPreview = when {
-        bot.compacting -> store.t("ctxCompactingStatus")
-        activeTool.isNotEmpty() -> store.t("callingTool", mapOf("tool" to activeTool))
-        else -> store.t("processing")
-    }
-    val subStatusLabel = when {
-        subSummary.blockedCount > 0 -> store.t("subBotBlockedCount", mapOf("n" to subSummary.blockedCount))
-        subSummary.runningCount > 0 -> store.t("subBotRunningCount", mapOf("n" to subSummary.runningCount))
-        else -> ""
-    }
     val preview = when {
-        hasTakeover -> store.t("takeoverWaitingBadge"); hasSecret -> store.t("secretWaitingBadge"); hasApproval -> store.t("approvalWaitingBadge"); hasQuestion -> store.t("questionWaitingBadge")
-        subSummary.blockedCount > 0 -> subStatusLabel
-        mainWorking -> if (subSummary.runningCount > 0) "$mainWorkPreview · $subStatusLabel" else mainWorkPreview
-        subSummary.runningCount > 0 -> subStatusLabel
+        hasTakeover -> store.t("takeoverWaitingBadge")
+        hasSecret -> store.t("secretWaitingBadge")
+        hasApproval -> store.t("approvalWaitingBadge")
+        hasQuestion -> store.t("questionWaitingBadge")
+        subSummary.blockedCount > 0 -> store.t("subBotBlockedCount", mapOf("n" to subSummary.blockedCount))
+        mainWorking -> {
+            val mainWorkPreview = when {
+                bot.compacting -> store.t("ctxCompactingStatus")
+                activeTool.isNotEmpty() -> store.t("callingTool", mapOf("tool" to activeTool))
+                else -> store.t("processing")
+            }
+            if (subSummary.runningCount > 0) "$mainWorkPreview · ${store.t("subBotRunningCount", mapOf("n" to subSummary.runningCount))}" else mainWorkPreview
+        }
+        subSummary.runningCount > 0 -> store.t("subBotRunningCount", mapOf("n" to subSummary.runningCount))
         bot.routineErrorCount > 0 -> store.t("rtBannerErrors", mapOf("n" to bot.routineErrorCount))
         lastMsg != null -> lastMsgPreview
         else -> bot.description.orEmpty()

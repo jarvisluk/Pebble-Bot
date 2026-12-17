@@ -4,32 +4,101 @@ import androidx.compose.foundation.layout.Arrangement; import androidx.compose.f
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.RoutineItem; import ai.pebble.android.data.errText; import ai.pebble.android.data.formatShortTime; import ai.pebble.android.ui.bots.RoutineEditorSheet; import ai.pebble.android.ui.bots.RoutineRunsHistorySheet; import ai.pebble.android.ui.bots.formatRoutineTargetDeviceLabel; import ai.pebble.android.ui.bots.formatRoutineTrigger; import ai.pebble.android.ui.nav.PebbleRouter; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.ConfirmItem; import ai.pebble.android.ui.theme.LoadingContent; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.StatusIndicator; import ai.pebble.android.ui.theme.copyToClipboard; import ai.pebble.android.ui.theme.pebbleFieldColors; import kotlinx.coroutines.launch
-private enum class RoutineStatusFilter { ALL, ENABLED, ERROR, DISABLED }
+import androidx.compose.ui.draw.clip; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.RoutineItem; import ai.pebble.android.data.containsIgnoreCaseAsciiFast; import ai.pebble.android.data.errText; import ai.pebble.android.data.formatShortTime; import ai.pebble.android.ui.bots.RoutineEditorSheet; import ai.pebble.android.ui.bots.RoutineRunsHistorySheet; import ai.pebble.android.ui.bots.formatRoutineTargetDeviceLabel; import ai.pebble.android.ui.bots.formatRoutineTrigger; import ai.pebble.android.ui.nav.PebbleRouter; import ai.pebble.android.ui.theme.BotAvatar; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.ConfirmItem; import ai.pebble.android.ui.theme.LoadingContent; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.StatusIndicator; import ai.pebble.android.ui.theme.copyToClipboard; import ai.pebble.android.ui.theme.pebbleFieldColors; import kotlinx.coroutines.launch
+internal enum class RoutineStatusFilter { ALL, ENABLED, ERROR, DISABLED }
 private data class RoutineEditTarget(val botId: String, val routine: RoutineItem?, val allowBotSelection: Boolean)
 private data class RoutineHistoryTarget(val botId: String, val routine: RoutineItem)
-private data class BotRoutineEntry(val botId: String, val botName: String, val routine: RoutineItem)
-private data class BotRoutineGroup(val botId: String, val botName: String, val botIndex: Int, val avatar: String?, val color: String?, val items: List<RoutineItem>)
-private fun isRoutineFailing(rt: RoutineItem): Boolean { return rt.enabled != false && rt.isErrorActive }
+internal data class BotRoutineEntry(val botId: String, val botName: String, val routine: RoutineItem)
+internal data class BotRoutineGroup(val botId: String, val botName: String, val botIndex: Int, val avatar: String?, val color: String?, val items: List<RoutineItem>)
+internal fun isRoutineFailing(rt: RoutineItem): Boolean = rt.enabled != false && rt.isErrorActive
+internal fun collectRoutineEntries(bots: List<BotStatus>, routines: Map<String, List<RoutineItem>>): List<BotRoutineEntry> = buildList {
+    val seenBots = HashSet<String>(bots.size * 2)
+    for (bot in bots) {
+        seenBots.add(bot.id)
+        for (rt in routines[bot.id].orEmpty()) { add(BotRoutineEntry(botId = bot.id, botName = bot.displayName, routine = rt)) }
+    }
+    var hasExtra = false
+    for (bid in routines.keys) { if (bid !in seenBots) { hasExtra = true; break } }
+    if (hasExtra) {
+        for ((bid, list) in routines.entries.sortedBy { it.key }) {
+            if (bid in seenBots) continue
+            for (rt in list) { val bn = rt.botName?.trim().orEmpty().ifEmpty { bid }; add(BotRoutineEntry(botId = bid, botName = bn, routine = rt)) }
+        }
+    }
+}
+internal fun filterAndGroupRoutines(
+    allEntries: List<BotRoutineEntry>,
+    bots: List<BotStatus>,
+    botFilter: String,
+    statusFilter: RoutineStatusFilter,
+    query: String,
+    targetDeviceLabel: (String?) -> String? = { it },
+    harnessLabel: (String?) -> String = { it.orEmpty() },
+): List<BotRoutineGroup> {
+    val q = query.trim().lowercase()
+    val hasQ = q.isNotEmpty()
+    val byBot = LinkedHashMap<String, MutableList<RoutineItem>>()
+    val fallbackNames = HashMap<String, String>()
+    for (entry in allEntries) {
+        if (botFilter.isNotEmpty() && entry.botId != botFilter) continue
+        val rt = entry.routine
+        val statusOk = when (statusFilter) {
+            RoutineStatusFilter.ALL -> true
+            RoutineStatusFilter.ENABLED -> rt.enabled == true
+            RoutineStatusFilter.DISABLED -> rt.enabled != true
+            RoutineStatusFilter.ERROR -> isRoutineFailing(rt)
+        }
+        if (!statusOk) continue
+        if (hasQ) {
+            val matched = containsIgnoreCaseAsciiFast(rt.name, q) ||
+                containsIgnoreCaseAsciiFast(rt.id, q) ||
+                containsIgnoreCaseAsciiFast(entry.botId, q) ||
+                containsIgnoreCaseAsciiFast(entry.botName, q) ||
+                containsIgnoreCaseAsciiFast(rt.prompt, q) ||
+                containsIgnoreCaseAsciiFast(rt.cron, q) ||
+                containsIgnoreCaseAsciiFast(rt.dailyAt, q) ||
+                containsIgnoreCaseAsciiFast(rt.watchCommand, q) ||
+                containsIgnoreCaseAsciiFast(rt.targetDevice, q) ||
+                containsIgnoreCaseAsciiFast(rt.harness, q) ||
+                containsIgnoreCaseAsciiFast(rt.model, q) ||
+                containsIgnoreCaseAsciiFast(rt.lastRun?.error, q) ||
+                containsIgnoreCaseAsciiFast(targetDeviceLabel(rt.targetDevice), q) ||
+                containsIgnoreCaseAsciiFast(harnessLabel(rt.harness), q)
+            if (!matched) continue
+        }
+        byBot.getOrPut(entry.botId) { mutableListOf() }.add(rt)
+        fallbackNames[entry.botId] = entry.botName
+    }
+    if (byBot.isEmpty()) return emptyList()
+    return buildList(byBot.size) {
+        bots.forEachIndexed { idx, bot ->
+            val items = byBot.remove(bot.id)
+            if (!items.isNullOrEmpty()) { add(BotRoutineGroup(botId = bot.id, botName = bot.displayName, botIndex = idx, avatar = bot.avatar, color = bot.color, items = items)) }
+        }
+        if (byBot.isNotEmpty()) {
+            for ((bid, items) in byBot.entries.sortedBy { it.key }) {
+                if (items.isEmpty()) continue
+                add(BotRoutineGroup(botId = bid, botName = fallbackNames[bid] ?: bid, botIndex = size, avatar = null, color = null, items = items))
+            }
+        }
+    }
+}
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class) @Composable
 fun RoutinesSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String) -> Unit, onSaved: (String) -> Unit, onConfirm: (ConfirmItem) -> Unit) { val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(false) }; var statusFilter by remember { mutableStateOf(RoutineStatusFilter.ALL) }; var botFilter by remember { mutableStateOf("") }; var botFilterMenuOpen by remember { mutableStateOf(false) }; var query by remember { mutableStateOf("") }; var editTarget by remember { mutableStateOf<RoutineEditTarget?>(null) }; var historyTarget by remember { mutableStateOf<RoutineHistoryTarget?>(null) }
-    val allEntries = buildList { val seenBots = HashSet<String>(); for (bot in store.bots) { seenBots.add(bot.id); for (rt in store.routines[bot.id].orEmpty()) { add(BotRoutineEntry(botId = bot.id, botName = bot.displayName, routine = rt)) } }; for ((bid, list) in store.routines.entries.sortedBy { it.key }) { if (bid in seenBots) continue; for (rt in list) { val bn = rt.botName?.trim().orEmpty().ifEmpty { bid }; add(BotRoutineEntry(botId = bid, botName = bn, routine = rt)) } } }
-    val totalCount = allEntries.size; val errorCount = allEntries.count { isRoutineFailing(it.routine) }; val q = query.trim().lowercase()
-    val filteredEntries = allEntries.filter { entry -> val rt = entry.routine; if (botFilter.isNotEmpty() && entry.botId != botFilter) return@filter false
-        when (statusFilter) {
-            RoutineStatusFilter.ALL -> Unit; RoutineStatusFilter.ENABLED -> if (rt.enabled != true) return@filter false; RoutineStatusFilter.DISABLED -> if (rt.enabled == true) return@filter false; RoutineStatusFilter.ERROR -> if (!isRoutineFailing(rt)) return@filter false
-        }
-        if (q.isNotEmpty()) { val hay = listOf(rt.name.orEmpty(), rt.id, entry.botId, entry.botName, rt.prompt.orEmpty(), rt.cron.orEmpty(), rt.dailyAt.orEmpty(), rt.watchCommand.orEmpty(), rt.targetDevice.orEmpty(), formatRoutineTargetDeviceLabel(rt.targetDevice, store).orEmpty(), rt.harness.orEmpty(), harnessDisplayLabel(rt.harness, store), rt.model.orEmpty(), rt.lastRun?.error.orEmpty()).joinToString(" ").lowercase(); if (!hay.contains(q)) return@filter false }
-        true
-    }
-    val grouped = buildList {
-        val byBot = LinkedHashMap<String, MutableList<RoutineItem>>(); val fallbackNames = HashMap<String, String>()
-        for (entry in filteredEntries) { byBot.getOrPut(entry.botId) { mutableListOf() }.add(entry.routine); fallbackNames[entry.botId] = entry.botName }
-        store.bots.forEachIndexed { idx, bot -> val items = byBot.remove(bot.id)
-            if (!items.isNullOrEmpty()) { add(BotRoutineGroup(botId = bot.id, botName = bot.displayName, botIndex = idx, avatar = bot.avatar, color = bot.color, items = items)) }
-        }
-        for ((bid, items) in byBot.entries.sortedBy { it.key }) { if (items.isEmpty()) continue; add(BotRoutineGroup(botId = bid, botName = fallbackNames[bid] ?: bid, botIndex = size, avatar = null, color = null, items = items)) }
+    val allEntries = remember(store.bots, store.routines) { collectRoutineEntries(store.bots, store.routines) }
+    val totalCount = allEntries.size
+    val errorCount = remember(allEntries) { allEntries.count { isRoutineFailing(it.routine) } }
+    val grouped = remember(allEntries, store.bots, botFilter, statusFilter, query, store.langRevision) {
+        filterAndGroupRoutines(
+            allEntries = allEntries,
+            bots = store.bots,
+            botFilter = botFilter,
+            statusFilter = statusFilter,
+            query = query,
+            targetDeviceLabel = { formatRoutineTargetDeviceLabel(it, store) },
+            harnessLabel = { harnessDisplayLabel(it, store) },
+        )
     }
     suspend fun reloadAll(silent: Boolean) { if (!store.isConnected) return; if (!silent) loading = true; try { store.fetchAllRoutines(); onError("") } catch (e: Throwable) { onError(errText(e, store.t("connFailed"))) } finally { if (!silent) loading = false } }
     LaunchedEffect(store.isConnected, store.activeServerId, store.authToken, store.bots.size) { if (!store.isConnected) return@LaunchedEffect; if (store.settings == null) { runCatching { store.loadSettings() } }; if (store.clusterStatus == null) { runCatching { store.refreshClusterStatus() } }; reloadAll(silent = totalCount > 0) }

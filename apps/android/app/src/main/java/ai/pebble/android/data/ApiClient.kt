@@ -8,7 +8,56 @@ class HubException(override val message: String, val unauthorized: Boolean = fal
 internal data class ParsedHubError(val message: String? = null, val code: String = "", val conflicts: List<String> = emptyList(), val files: List<String> = emptyList(), val branch: String? = null, val ownerClientId: String = "", val ownerClientName: String = "")
 internal fun parseHubErrorDetails(bytes: ByteArray): ParsedHubError = runCatching { val obj = HubJson.parseToJsonElement(String(bytes, Charsets.UTF_8)).jsonObject; val msg = obj["error"]?.asDisplayString()?.takeIf { it.isNotBlank() }; val code = obj["code"]?.asDisplayString()?.trim().orEmpty(); val conflicts = obj["conflicts"]?.asStringList()?.filter { it.isNotBlank() }.orEmpty(); val files = obj["files"]?.asStringList()?.filter { it.isNotBlank() }.orEmpty(); val branch = obj["branch"]?.asDisplayString()?.trim()?.takeIf { it.isNotEmpty() }; val ownerClientId = obj["ownerClientId"]?.asDisplayString()?.trim().orEmpty(); val ownerClientName = obj["ownerClientName"]?.asDisplayString()?.trim().orEmpty(); ParsedHubError(message = msg, code = code, conflicts = conflicts, files = files, branch = branch, ownerClientId = ownerClientId, ownerClientName = ownerClientName) }.getOrDefault(ParsedHubError())
 fun errText(error: Throwable, fallback: String): String { if (error is HubException) { if (error.isKey) return L.t(error.message); return error.message.ifEmpty { fallback } }; return when (error) { is SocketTimeoutException -> L.t("netTimeout"); is UnknownHostException, is ConnectException -> L.t("netUnreachable"); is IOException -> { val msg = error.message.orEmpty(); if (msg.contains("timed out", ignoreCase = true)) L.t("netTimeout") else fallback } else -> fallback } }
-fun encodeURIComponent(s: String): String = URLEncoder.encode(s, "UTF-8").replace("+", "%20").replace("%21", "!").replace("%27", "'").replace("%28", "(").replace("%29", ")").replace("%7E", "~")
+private val HEX_UPPER = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F')
+private val HEX_LOWER = charArrayOf('0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f')
+private fun isUriComponentUnescaped(ch: Char): Boolean =
+    (ch in 'A'..'Z') || (ch in 'a'..'z') || (ch in '0'..'9') ||
+        ch == '-' || ch == '_' || ch == '.' || ch == '!' || ch == '~' || ch == '*' || ch == '\'' || ch == '(' || ch == ')'
+fun encodeURIComponent(s: String): String {
+    val len = s.length
+    if (len == 0) return ""
+    var firstEscape = -1
+    for (i in 0 until len) {
+        if (!isUriComponentUnescaped(s[i])) {
+            firstEscape = i
+            break
+        }
+    }
+    if (firstEscape < 0) return s
+    val sb = StringBuilder(len + 16)
+    if (firstEscape > 0) sb.append(s, 0, firstEscape)
+    var i = firstEscape
+    while (i < len) {
+        val ch = s[i]
+        if (isUriComponentUnescaped(ch)) {
+            sb.append(ch)
+            i += 1
+        } else if (ch.code < 0x80) {
+            val b = ch.code
+            sb.append('%').append(HEX_UPPER[b ushr 4]).append(HEX_UPPER[b and 0x0F])
+            i += 1
+        } else {
+            val cp = Character.codePointAt(s, i)
+            val charCount = Character.charCount(cp)
+            val bytes = s.substring(i, i + charCount).toByteArray(Charsets.UTF_8)
+            for (raw in bytes) {
+                val b = raw.toInt() and 0xFF
+                sb.append('%').append(HEX_UPPER[b ushr 4]).append(HEX_UPPER[b and 0x0F])
+            }
+            i += charCount
+        }
+    }
+    return sb.toString()
+}
+internal fun bytesToHexLower(bytes: ByteArray): String {
+    val chars = CharArray(bytes.size * 2)
+    for (i in bytes.indices) {
+        val v = bytes[i].toInt() and 0xFF
+        chars[i * 2] = HEX_LOWER[v ushr 4]
+        chars[i * 2 + 1] = HEX_LOWER[v and 0x0F]
+    }
+    return String(chars)
+}
 private val LINE_BREAK_RE = Regex("[\\r\\n]+")
 private val HTTP_PROTO_RE = Regex("^https?://", RegexOption.IGNORE_CASE)
 private val SAFE_FILENAME_RE = Regex("[^a-zA-Z0-9._-]")
@@ -58,7 +107,7 @@ internal object CleartextHostPolicyInterceptor : Interceptor {
 object SharedHttp {
     private val sharedDispatcher = Dispatcher().apply { maxRequests = 64; maxRequestsPerHost = 32 }
     private val sharedPool = ConnectionPool(16, 60, TimeUnit.SECONDS)
-    private fun baseBuilder(): OkHttpClient.Builder = OkHttpClient.Builder().dispatcher(sharedDispatcher).connectionPool(sharedPool).addInterceptor(CleartextHostPolicyInterceptor).addNetworkInterceptor(CleartextHostPolicyInterceptor); val apiClient: OkHttpClient = baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).writeTimeout(45, TimeUnit.SECONDS).build(); val fastClient: OkHttpClient = apiClient.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS).writeTimeout(4, TimeUnit.SECONDS).build(); val lanProbeClient: OkHttpClient = apiClient.newBuilder().connectTimeout(1200, TimeUnit.MILLISECONDS).readTimeout(2500, TimeUnit.MILLISECONDS).writeTimeout(2500, TimeUnit.MILLISECONDS).retryOnConnectionFailure(false).build(); val longApiClient: OkHttpClient = apiClient.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).build(); val framePollClient: OkHttpClient = apiClient.newBuilder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).writeTimeout(10, TimeUnit.SECONDS).build(); val sseClient: OkHttpClient = baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).writeTimeout(15, TimeUnit.SECONDS).build(); val wsClient: OkHttpClient = baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).pingInterval(15, TimeUnit.SECONDS).build()
+    private fun baseBuilder(): OkHttpClient.Builder = OkHttpClient.Builder().dispatcher(sharedDispatcher).connectionPool(sharedPool).addInterceptor(CleartextHostPolicyInterceptor).addNetworkInterceptor(CleartextHostPolicyInterceptor); val apiClient: OkHttpClient = baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).writeTimeout(45, TimeUnit.SECONDS).build(); val uploadClient: OkHttpClient = apiClient.newBuilder().writeTimeout(60, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build(); val fastClient: OkHttpClient = apiClient.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS).writeTimeout(4, TimeUnit.SECONDS).build(); val lanProbeClient: OkHttpClient = apiClient.newBuilder().connectTimeout(1200, TimeUnit.MILLISECONDS).readTimeout(2500, TimeUnit.MILLISECONDS).writeTimeout(2500, TimeUnit.MILLISECONDS).retryOnConnectionFailure(false).build(); val longApiClient: OkHttpClient = apiClient.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).build(); val framePollClient: OkHttpClient = apiClient.newBuilder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).writeTimeout(10, TimeUnit.SECONDS).build(); val sseClient: OkHttpClient = baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).writeTimeout(15, TimeUnit.SECONDS).build(); val wsClient: OkHttpClient = baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).pingInterval(15, TimeUnit.SECONDS).build()
 }
 internal fun sanitizeTempFileName(raw: String?, fallback: String = "file"): String {
     val base = raw.orEmpty().substringAfterLast('/').substringAfterLast('\\').replace('\u0000', '_').trim()
@@ -206,7 +255,7 @@ class ApiClient(val base: String, val token: String) {
         val afterParam = if (afterId.isNotEmpty() && etag.isNotEmpty()) "&afterId=${encodeURIComponent(afterId)}" else ""
         val path = "/api/bots/${encodeURIComponent(botId)}/messages?limit=$limit$afterParam"; val target = resolveRequestTarget(path); val builder = attachClientHeaders(Request.Builder().url(target.url)); if (token.isNotEmpty() && target.attachAuth) { builder.header("Authorization", "Bearer $token") }; if (etag.isNotEmpty()) { builder.header("If-None-Match", etag) }; val request = builder.get().build()
         try {
-            SharedHttp.apiClient.newCall(request).execute().use { resp ->
+            SharedHttp.apiClient.newCall(request).awaitResponse().use { resp ->
                 val code = resp.code
                 if (code == 401) { throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401) }
                 val responseEtag = resp.header("ETag").orEmpty()
@@ -230,17 +279,17 @@ class ApiClient(val base: String, val token: String) {
     }
     suspend fun deleteStagedAttachment(botId: String, attachmentId: String) { if (botId.isEmpty() || attachmentId.isEmpty()) return; runCatching { call<OkResp>("/api/bots/${encodeURIComponent(botId)}/attachments/${encodeURIComponent(attachmentId)}", method = "DELETE") } }
     suspend fun uploadAttachmentSmart(botId: String, bytes: ByteArray, filename: String, mimeType: String, onProgress: ((Int) -> Unit)? = null): InboundAttachmentResponse = withContext(Dispatchers.IO) {
-        val sha256Hex = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        val sha256Hex = bytesToHexLower(java.security.MessageDigest.getInstance("SHA-256").digest(bytes))
         if (bytes.isNotEmpty()) { val hit = runCatching { call<AttachmentHashCheckResponse>("/api/bots/${encodeURIComponent(botId)}/attachments/check", method = "POST", body = mapOf("sha256" to sha256Hex, "filename" to filename, "size" to bytes.size)) }.getOrNull(); if (hit?.hit == true && hit.attachment != null) { onProgress?.invoke(100); return@withContext hit.attachment } }
         val chunkThreshold = 8 * 1024 * 1024; if (bytes.size > chunkThreshold) { return@withContext uploadAttachmentChunked(botId = botId, bytes = bytes, filename = filename, sha256Hex = sha256Hex, onProgress = onProgress) }; val res = uploadAttachment("/api/bots/${encodeURIComponent(botId)}/attachments", bytes, filename, mimeType); onProgress?.invoke(100)
         res
     }
     private suspend fun uploadAttachmentChunked(botId: String, bytes: ByteArray, filename: String, sha256Hex: String, onProgress: ((Int) -> Unit)?): InboundAttachmentResponse {
-        val base = "/api/bots/${encodeURIComponent(botId)}/attachments/uploads"; val initSess = call<ChunkedUploadSessionResponse>(base, method = "POST", body = mapOf("filename" to filename, "size" to bytes.size, "sha256" to sha256Hex)); val uploadId = initSess.uploadId; val chunkSize = (initSess.chunkSize ?: (4 * 1024 * 1024)).coerceAtLeast(256 * 1024); var offset = 0; val uploadClient = SharedHttp.apiClient.newBuilder().writeTimeout(60, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
+        val base = "/api/bots/${encodeURIComponent(botId)}/attachments/uploads"; val initSess = call<ChunkedUploadSessionResponse>(base, method = "POST", body = mapOf("filename" to filename, "size" to bytes.size, "sha256" to sha256Hex)); val uploadId = initSess.uploadId; val chunkSize = (initSess.chunkSize ?: (4 * 1024 * 1024)).coerceAtLeast(256 * 1024); var offset = 0; val uploadClient = SharedHttp.uploadClient
         try {
             while (offset < bytes.size) {
                 kotlinx.coroutines.currentCoroutineContext().ensureActive(); val end = minOf(bytes.size, offset + chunkSize); val slice = bytes.copyOfRange(offset, end); val target = resolveRequestTarget("$base/${encodeURIComponent(uploadId)}?offset=$offset", requireSameOrigin = true); val reqBuilder = attachClientHeaders(Request.Builder() .url(target.url) .put(slice.toRequestBody("application/octet-stream".toMediaType()))); if (token.isNotEmpty() && target.attachAuth) { reqBuilder.header("Authorization", "Bearer $token") }
-                uploadClient.newCall(reqBuilder.build()).execute().use { resp -> val code = resp.code; val respBytes = resp.body?.bytes() ?: ByteArray(0); if (code == 401) { throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401) }; if (code !in 200..299) { val details = parseHubErrorDetails(respBytes); throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code) } }
+                uploadClient.newCall(reqBuilder.build()).awaitResponse().use { resp -> val code = resp.code; val respBytes = resp.body?.bytes() ?: ByteArray(0); if (code == 401) { throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401) }; if (code !in 200..299) { val details = parseHubErrorDetails(respBytes); throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code) } }
                 offset = end; onProgress?.invoke(((offset.toLong() * 100L) / bytes.size.toLong()).toInt().coerceAtMost(99))
             }
             val done = call<InboundAttachmentResponse>("$base/${encodeURIComponent(uploadId)}/complete", method = "POST", body = emptyMap<String, Any>()); onProgress?.invoke(100)
@@ -248,8 +297,8 @@ class ApiClient(val base: String, val token: String) {
         } catch (e: kotlinx.coroutines.CancellationException) { runCatching { call<OkResp>("$base/${encodeURIComponent(uploadId)}", method = "DELETE") }; throw e }
     }
     suspend fun uploadAttachment(path: String, bytes: ByteArray, filename: String, mimeType: String): InboundAttachmentResponse = withContext(Dispatchers.IO) {
-        val target = resolveRequestTarget(path, requireSameOrigin = true); val safeName = filename.replace("\"", "_"); val fileBody = bytes.toRequestBody(mimeType.toMediaType()); val multipart = MultipartBody.Builder().setType(MultipartBody.FORM).addFormDataPart("file", safeName, fileBody).build(); val builder = attachClientHeaders(Request.Builder() .url(target.url) .post(multipart)); if (token.isNotEmpty() && target.attachAuth) { builder.header("Authorization", "Bearer $token") }; val uploadClient = SharedHttp.apiClient.newBuilder().writeTimeout(60, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
-        uploadClient.newCall(builder.build()).execute().use { resp -> val code = resp.code; val respBytes = resp.body?.bytes() ?: ByteArray(0); if (code == 401) { throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401) }; if (code !in 200..299) { val details = parseHubErrorDetails(respBytes); throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code, conflicts = details.conflicts, files = details.files, branch = details.branch) }; HubJson.decodeFromString(String(respBytes, Charsets.UTF_8)) }
+        val target = resolveRequestTarget(path, requireSameOrigin = true); val safeName = filename.replace("\"", "_"); val fileBody = bytes.toRequestBody(mimeType.toMediaType()); val multipart = MultipartBody.Builder().setType(MultipartBody.FORM).addFormDataPart("file", safeName, fileBody).build(); val builder = attachClientHeaders(Request.Builder() .url(target.url) .post(multipart)); if (token.isNotEmpty() && target.attachAuth) { builder.header("Authorization", "Bearer $token") }
+        SharedHttp.uploadClient.newCall(builder.build()).awaitResponse().use { resp -> val code = resp.code; val respBytes = resp.body?.bytes() ?: ByteArray(0); if (code == 401) { throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401) }; if (code !in 200..299) { val details = parseHubErrorDetails(respBytes); throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code, conflicts = details.conflicts, files = details.files, branch = details.branch) }; HubJson.decodeFromString(String(respBytes, Charsets.UTF_8)) }
     }
     suspend fun listWorkspaceFiles(botId: String, path: String = "", showHidden: Boolean = false): WorkspaceListResult { val params = mutableListOf<String>(); if (path.isNotEmpty()) params.add("path=${encodeURIComponent(path)}"); if (showHidden) params.add("showHidden=1"); val qs = if (params.isEmpty()) "" else "?" + params.joinToString("&"); return call("/api/bots/${encodeURIComponent(botId)}/files$qs") }
     suspend fun readWorkspaceFile(botId: String, path: String): WorkspaceFileContent = call("/api/bots/${encodeURIComponent(botId)}/files/content?path=${encodeURIComponent(path)}"); suspend fun issueWorkspaceFileTicket(botId: String, path: String): WorkspaceFileTicketResp = call("/api/bots/${encodeURIComponent(botId)}/files/ticket", method = "POST", body = mapOf("path" to path))
@@ -546,7 +595,7 @@ class EventStream {
         while (isStillActive()) {
             val rawLine = source.readUtf8Line() ?: break; val line = rawLine.removeSuffix("\r")
             when {
-                line.isEmpty() -> { if (event == "ready") { onReady() } else if (dataLines.isNotEmpty()) { val rawJson = dataLines.joinToString("\n"); val obj = runCatching { HubJson.parseToJsonElement(rawJson).jsonObject }.getOrNull(); if (obj != null) { val payload = (obj["payload"] as? JsonObject) ?: obj; val payloadSeq = obj["seq"]?.asDisplayString()?.toLongOrNull(); val payloadEpoch = if (event == "resync_required") payload["epoch"]?.asDisplayString() else null; val payloadLatestSeq = if (event == "resync_required") payload["latestSeq"]?.asDisplayString()?.toLongOrNull() else null; val needsResync = cursor.observe(event = event, eventId = eventId, payloadSeq = payloadSeq, payloadEpoch = payloadEpoch, payloadLatestSeq = payloadLatestSeq); onEvent(event, payload); if (needsResync) { onResyncNeeded() } } }; event = "message"; eventId = ""; dataLines.clear() }
+                line.isEmpty() -> { if (event == "ready") { onReady() } else if (dataLines.isNotEmpty()) { val rawJson = if (dataLines.size == 1) dataLines[0] else dataLines.joinToString("\n"); val obj = runCatching { HubJson.parseToJsonElement(rawJson).jsonObject }.getOrNull(); if (obj != null) { val payload = (obj["payload"] as? JsonObject) ?: obj; val payloadSeq = obj["seq"]?.asDisplayString()?.toLongOrNull(); val payloadEpoch = if (event == "resync_required") payload["epoch"]?.asDisplayString() else null; val payloadLatestSeq = if (event == "resync_required") payload["latestSeq"]?.asDisplayString()?.toLongOrNull() else null; val needsResync = cursor.observe(event = event, eventId = eventId, payloadSeq = payloadSeq, payloadEpoch = payloadEpoch, payloadLatestSeq = payloadLatestSeq); onEvent(event, payload); if (needsResync) { onResyncNeeded() } } }; event = "message"; eventId = ""; dataLines.clear() }
                 line.startsWith(":") -> Unit
                 line.startsWith("id:") -> { val raw = line.substring(3).trim(); if (raw.isNotEmpty()) eventId = raw }
                 line.startsWith("event:") -> { event = line.substring(6).trim() }; line.startsWith("data:") -> { dataLines.add(line.substring(5).trimStart()) }
