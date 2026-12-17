@@ -47,6 +47,52 @@ func detectLinuxNativeDisplay() (bool, string) {
 			return true, "x11"
 		}
 	}
+	return detectLinuxNativeDisplayFromSockets("/tmp/.X11-unix", linuxRuntimeDir())
+}
+func linuxRuntimeDir() string {
+	if runtimeDir := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); runtimeDir != "" {
+		return runtimeDir
+	}
+	return fmt.Sprintf("/run/user/%d", os.Getuid())
+}
+func detectLinuxNativeDisplayFromSockets(x11Dir, runtimeDir string) (bool, string) {
+	if x11Dir != "" {
+		if entries, err := os.ReadDir(x11Dir); err == nil {
+			for _, entry := range entries {
+				name := entry.Name()
+				if !strings.HasPrefix(name, "X") {
+					continue
+				}
+				n, err := strconv.Atoi(strings.TrimPrefix(name, "X"))
+				if err != nil || n < 0 || n > 7 {
+					continue
+				}
+				disp := fmt.Sprintf(":%d", n)
+				reservedDisplayMu.Lock()
+				isReserved := reservedDisplays[disp]
+				reservedDisplayMu.Unlock()
+				if isReserved {
+					continue
+				}
+				if info, err := os.Stat(filepath.Join(x11Dir, name)); err == nil && (info.Mode()&os.ModeSocket != 0) {
+					return true, "x11"
+				}
+			}
+		}
+	}
+	if runtimeDir != "" {
+		if entries, err := os.ReadDir(runtimeDir); err == nil {
+			for _, entry := range entries {
+				name := entry.Name()
+				if !strings.HasPrefix(name, "wayland-") || strings.HasSuffix(name, ".lock") {
+					continue
+				}
+				if info, err := os.Stat(filepath.Join(runtimeDir, name)); err == nil && (info.Mode()&os.ModeSocket != 0) {
+					return true, "wayland"
+				}
+			}
+		}
+	}
 	return false, "none"
 }
 func x11SocketExists(disp string) bool {
@@ -350,7 +396,8 @@ var linuxWakeMu sync.Mutex
 var linuxLastWake time.Time
 
 func wakeLinuxNativeDisplay() {
-	if strings.TrimSpace(os.Getenv("DISPLAY")) == "" {
+	display, _, effExtra := resolveLinuxX11Env(nil)
+	if display == "" || !x11SocketExists(display) {
 		return
 	}
 	xset, err := exec.LookPath("xset")
@@ -368,5 +415,7 @@ func wakeLinuxNativeDisplay() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_ = exec.CommandContext(ctx, xset, "dpms", "force", "on").Run()
+	cmd := exec.CommandContext(ctx, xset, "dpms", "force", "on")
+	cmd.Env = mergeEnv(os.Environ(), effExtra)
+	_ = cmd.Run()
 }
