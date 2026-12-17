@@ -148,7 +148,12 @@ struct DesktopView: View {
                         }
                     } else {
                         NavigationSplitView(columnVisibility: $columnVisibility) {
-                            sidebarChatView(closable: false).frame(maxWidth: .infinity, maxHeight: .infinity).navigationSplitViewColumnWidth(min: 300, ideal: 340, max: 440).navigationTitle("").inlineNavTitle().hubRemoveSidebarToggle()
+                            sidebarChatView(closable: false)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .safeAreaInset(edge: .top, spacing: 0) {
+                                    if !desktopFullscreen && showInlineToolbarTabs { Rectangle().fill(p.s2).frame(height: 1) }
+                                }
+                                .navigationSplitViewColumnWidth(min: 300, ideal: 340, max: 440).navigationTitle("").inlineNavTitle().hubRemoveSidebarToggle()
                                 .toolbar { sidebarStageToolbar }
                         } detail: {
                             NavigationStack {

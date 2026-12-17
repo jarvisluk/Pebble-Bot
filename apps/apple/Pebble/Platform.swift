@@ -916,20 +916,6 @@ struct HubSidebarStageToolbar<Back: View, Switcher: View, Toggle: View>: Toolbar
         }
     }
 }
-#if os(macOS)
-@available(macOS 26.0, *)
-private struct MacToolbarGlassCircleButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 14, weight: .medium))
-            .foregroundStyle(.primary)
-            .frame(width: 36, height: 36)
-            .contentShape(Circle())
-            .glassEffect(.regular.interactive(), in: Circle())
-            .opacity(configuration.isPressed ? 0.72 : 1)
-    }
-}
-#endif
 struct HubSplitLeadingToolbar<First: View, Second: View, Third: View>: ToolbarContent {
     var capsuleSlot: Int = 2
     @ViewBuilder var first: () -> First
@@ -949,44 +935,12 @@ struct HubSplitLeadingToolbar<First: View, Second: View, Third: View>: ToolbarCo
             ToolbarItem(placement: .topBarLeading) { third() }
         }
         #elseif os(macOS)
-        if #available(macOS 26.0, *) {
-            ToolbarItem(placement: .navigation) {
-                first().buttonStyle(MacToolbarGlassCircleButtonStyle())
-            }.sharedBackgroundVisibility(.hidden)
-            ToolbarSpacer(.fixed, placement: .navigation)
-            ToolbarItem(placement: .navigation) {
-                if capsuleSlot == 2 && Third.self != EmptyView.self {
-                    second()
-                        .menuStyle(.borderlessButton)
-                        .padding(.horizontal, 8)
-                        .frame(minWidth: 45, minHeight: 36)
-                        .contentShape(Capsule())
-                        .glassEffect(.regular.interactive(), in: Capsule())
-                } else {
-                    second().buttonStyle(MacToolbarGlassCircleButtonStyle())
-                }
-            }.sharedBackgroundVisibility(.hidden)
-            if Third.self != EmptyView.self {
-                ToolbarSpacer(.fixed, placement: .navigation)
-                ToolbarItem(placement: .navigation) {
-                    if capsuleSlot == 3 {
-                        third()
-                            .menuStyle(.borderlessButton)
-                            .padding(.horizontal, 8)
-                            .frame(minWidth: 45, minHeight: 36)
-                            .contentShape(Capsule())
-                            .glassEffect(.regular.interactive(), in: Capsule())
-                    } else {
-                        third().buttonStyle(MacToolbarGlassCircleButtonStyle())
-                    }
-                }.sharedBackgroundVisibility(.hidden)
-            }
-        } else {
-            ToolbarItem(placement: .navigation) { first() }
-            ToolbarItem(placement: .navigation) { second() }
-            if Third.self != EmptyView.self {
-                ToolbarItem(placement: .navigation) { third() }
-            }
+        ToolbarItem(placement: .navigation) { first() }
+        if #available(macOS 26.0, *) { ToolbarSpacer(.fixed, placement: .navigation) }
+        ToolbarItem(placement: .navigation) { second() }
+        if Third.self != EmptyView.self {
+            if #available(macOS 26.0, *) { ToolbarSpacer(.fixed, placement: .navigation) }
+            ToolbarItem(placement: .navigation) { third() }
         }
         #endif
     }
