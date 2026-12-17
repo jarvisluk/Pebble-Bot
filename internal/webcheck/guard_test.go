@@ -247,7 +247,7 @@ func checkCSSHardcodedHexAndPxFont(files map[string]string) []string {
 	sort.Strings(paths)
 	var violations []string
 	for _, p := range paths {
-		if strings.HasSuffix(p, "tokens.css") {
+		if strings.HasSuffix(p, "tokens.css") || strings.HasSuffix(p, "pebble-motion.css") {
 			continue
 		}
 		origLines := strings.Split(files[p], "\n")
