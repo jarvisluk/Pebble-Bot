@@ -7,6 +7,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.294] - 2026-12-17
+
+### Bug Fixes
+- **ci**: isolate darwin+cgo desktop R8 screenshot tests and relax R7 liveTurn CI speedup floor (`13fc3e8a`)
+- **ci**: remove stale Hub.HostID cache, skip unix-only update prewarm test on Windows, and harden R5-R7 perf benchmark thresholds (`abd25857`)
+- **channel**: use pebble-kit/mesh import in peer_harnesses.go after merge (`49e81584`)
+- **project**: support multi-root repositories during project attach (`febd72c0`)
+- **hub**: preserve runtime session and prompt cache across thinking-level switches (`29c33684`)
+- **sync**: sync bot harness, model, and modelOptions across mesh peers (`b4e9799d`)
+
+### Performance
+- **web**: round-9 markdown linear scans, streaming memo stability, and hot-path optimizations (`9043f285`)
+- **android**: round-9 hot-path optimizations across store, formatters, markdown, and desktop (`9e66f7dd`)
+- **apple**: Round-9 UTF-8 streaming, SSE diffing, Markdown & UI hot-path optimizations (`f68da988`)
+- **bot-hub**: optimize project mirrors, worktree, mcp, tunnel, intranet, and vault (`5e032e20`)
+- **runtime-engine**: eliminate hot-path allocs across harness, memory, eventlog, durable, execplane, and runnerd (`de2e47f4`)
+- **hub,syncer,cluster,update**: R9 hot-path pooling, lock-free cache, typed turn events, and fast safe-join (`6cdacd01`)
+- **web**: stabilize StageShell/App memos, eliminate O(N^2) markdown/hubSync paths, cache toolSummary, and stop VaultTab/SSE churn (`8cfaadb7`)
+- **android**: Round 8 hot-path, Compose, HTTP, Markdown, and SSE optimizations (`38a02be5`)
+- **apple**: optimize R8 desktop/terminal hot paths, i18n/clock formatting, and SwiftUI filter/lookup scans (`3f65607c`)
+- **channel,api,protocol,cachewindow**: r8 portable cache, frame fast-path, middleware & alloc optimizations (`fe16044b`)
+- **desktop,desktophost,browser,terminal,push**: zero-fork macOS native frame capture and hot-path alloc reductions (R8) (`b1f0cddf`)
+- **r8**: cache sync_files & portable meta, offload RO SQLite queries, and eliminate hot-path regex/allocs in state, config, runtimeenv, and node (`ff945fcd`)
+- **web**: compile i18n templates, eliminate O(N^2) markdown/liveTurn paths, cache theme formatters, and stabilize App/stage memos (`ba7902f7`)
+- **android**: round-7 store indexing, SSE burst coalescing, direct control JSON, single-pass timeline, and formatter/Compose hot-path optimizations (`190f841a`)
+- **apple**: optimize R7 SSE chunk framing, JSON codec pooling, zero-regex helpers, Palette cache, and O(1) store lookups (`59971018`)
+- **core**: optimize hot paths in hub, scheduler, mcp, eventlog, memory, and harness (`29d5ff5b`)
+- **r7**: optimize worktree git batching, durable stores, vault search/crypto, intranet, runnerd, and fetchutil (`7fa46ac3`)
+- **r7**: eliminate live slow HTTP spikes on self-bundle, sync manifest, and mirror digests (`696d0fe4`)
+- **web**: optimize R6 terminal batching, desktop audio/grid, task/sidebar sorting, and vault search (`89421e33`)
+- **android**: round 6 hot-path optimizations across markdown, api, workspace, settings & bot list (`bb404163`)
+- **apple**: zero-regex markdown parsing, O(N) inline delimiter guard, O(1) bot lookups & formatter/symbol caches (`786921ce`)
+- **r6**: optimize state caches, node WS/lookup, pebbleapi, protocol, config, push, and browser hot paths (`dd4469c0`)
+- **desktop,terminal**: eliminate frame cache bypass, CGo display churn, and O(N) PTY/ANSI bottlenecks (`6f5363de`)
+- **web**: optimize R5 streaming markdown, virtual scroll, Intl caching, and SSE re-renders (`71eaa59e`)
+- **android**: optimize markdown block parsing, terminal/grid coalescing, V1/V2 video hot paths, and Compose state churn (`5b15944e`)
+- **apple**: eliminate per-frame desktop copies, coalesce terminal IPC, cache quota formatters & O(1) bot lookups (`de755bb0`)
+- **runtime-core**: optimize hot paths across runtimeenv, worktree, durable, execplane, runnerd, mcp, vault, scheduler (`f4b54356`)
+- **update,net**: parallelize self-bundle zip, add singleflight/prewarm, and eliminate network hot-path allocs (`08230dac`)
+
+### Refactoring
+- Wave 2 deduplication onto pebble-kit (owner_auth, speedtest, Android multicast lock) (`8f43e341`)
+- **mesh**: remove local-device badges and unify peer routing across backend, Web, Apple, and Android (`d9ab5519`)
+- **mesh**: replace duplicated internal/mesh with github.com/jarvisluk/pebble-kit/mesh (`26f68ec1`)
+- **kit**: adopt pebble-kit diaglog, secretstore, pairing, wailskit and WCAG AA tokens (`49f622b8`)
+
+### Maintenance
+- **web**: replace locale/SIMD-sensitive R6/R7 microbenchmark speedup floors with non-regression bounds (`68554ef3`)
+- **dedup**: adopt pebble-kit checkkit/paths and sync diaglog & stage-chrome drift (`79ca0818`)
+- **update**: skip unix-only PrepareSelfBundle test and benchmark on Windows (`6ec92997`)
+- checkout private pebble-kit with PEBBLE_KIT_DEPLOY_KEY (`0676c41f`)
+- **ci**: fix Windows double-close panic and stabilize Web/Android/Go perf tests (`f9cc75a1`)
+
 ## [v0.2.289] - 2026-12-17
 
 ### Features
