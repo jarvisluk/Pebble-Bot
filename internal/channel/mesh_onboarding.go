@@ -114,6 +114,7 @@ type lanJoinRequestView struct {
 	PriorityTier string `json:"priorityTier,omitempty"`
 	SASCode      string `json:"sasCode"`
 	Status       string `json:"status"`
+	Source       string `json:"source,omitempty"`
 	CreatedAt    string `json:"createdAt"`
 	ExpiresAt    string `json:"expiresAt"`
 }
@@ -697,7 +698,11 @@ func (s *HTTPServer) handleMeshDeviceDelete(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "revoked": true})
 }
 func toLANJoinRequestView(rec *lanJoinRequestRecord) lanJoinRequestView {
-	return lanJoinRequestView{ID: rec.ID, PeerID: rec.PeerID, Name: rec.Name, OS: rec.OS, Arch: rec.Arch, Role: rec.Role, PriorityTier: rec.PriorityTier, SASCode: rec.SASCode, Status: rec.Status, CreatedAt: rec.CreatedAt.UTC().Format(time.RFC3339), ExpiresAt: rec.ExpiresAt.UTC().Format(time.RFC3339)}
+	src := "lan"
+	if strings.HasPrefix(rec.SourceAddr, "invite:") {
+		src = "invite"
+	}
+	return lanJoinRequestView{ID: rec.ID, PeerID: rec.PeerID, Name: rec.Name, OS: rec.OS, Arch: rec.Arch, Role: rec.Role, PriorityTier: rec.PriorityTier, SASCode: rec.SASCode, Status: rec.Status, Source: src, CreatedAt: rec.CreatedAt.UTC().Format(time.RFC3339), ExpiresAt: rec.ExpiresAt.UTC().Format(time.RFC3339)}
 }
 func (s *HTTPServer) handleMeshInvitesCreate(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {

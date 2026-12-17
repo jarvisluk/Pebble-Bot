@@ -59,7 +59,7 @@ struct MacSetupView: View {
     }
     private func pendingLanCard(_ pending: LANJoinPending) -> some View {
         VStack(spacing: 14) {
-            Text(hub.t("lanJoinWaitTitle")).font(AppFont.font(.cardTitle, weight: .semibold)).foregroundStyle(p.text); Text(hub.t("lanJoinWaitDesc", ["host": pending.inviterName ?? "Pebble"])).font(AppFont.font(.secondary)).foregroundStyle(p.text2).multilineTextAlignment(.center); VStack(spacing: 4) { Text(hub.t("lanJoinCodeLabel")).font(AppFont.font(.caption)).foregroundStyle(p.mute); Text(pending.sasCode).font(AppFont.font(.hero, weight: .bold, design: .monospaced)).foregroundStyle(p.text) }.frame(maxWidth: .infinity).padding(16).background(p.s1, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            Text(hub.t("lanJoinWaitTitle")).font(AppFont.font(.cardTitle, weight: .semibold)).foregroundStyle(p.text); Text(hub.t("lanJoinWaitDesc", ["host": pending.inviterName ?? "Pebble"])).font(AppFont.font(.secondary)).foregroundStyle(p.text2).multilineTextAlignment(.center); VStack(spacing: 4) { Text(hub.t("lanJoinCodeLabel")).font(AppFont.font(.caption)).foregroundStyle(p.mute); Text(formatSASCode(pending.sasCode)).font(AppFont.font(.hero, weight: .bold, design: .monospaced)).foregroundStyle(p.text).tracking(4) }.frame(maxWidth: .infinity).padding(16).background(p.s1, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             Button(hub.t("lanJoinCancelBtn")) { Task { await host.cancelLANJoin() } }
             .buttonStyle(.bordered).controlSize(platformControlSize)
         }.padding(18).background(p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
