@@ -145,7 +145,8 @@ type meshOnboardingState struct {
 	lanAdvClosed     bool
 	browseFn         func(ctx context.Context, timeout time.Duration, excludePeerID string) ([]mesh.LANDiscoveredPeer, error)
 	joinByInviteFn   func(ctx context.Context, rawLink string, opts tunnel.MeshJoinClientOptions) (tunnel.MeshBootstrapResult, error)
-	meshProfilesMu   sync.Mutex
+	profileStoreOnce sync.Once
+	profileStore     *mesh.ProfileStore
 	lanPeersMu       sync.Mutex
 	lanPeersGen      uint64
 	lanPeersExclude  string
