@@ -29,11 +29,167 @@ public enum PebbleConnectPhase: Int, Equatable, Sendable {
     }
 }
 
+/// A single timestamped milestone step recorded during a Remote Desktop connection attempt.
+public struct PebbleConnectStep: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let elapsedMs: Int
+    public let label: String
+    public let detail: String
+    public let isWarning: Bool
+
+    public init(
+        id: String = UUID().uuidString,
+        elapsedMs: Int,
+        label: String,
+        detail: String = "",
+        isWarning: Bool = false
+    ) {
+        self.id = id
+        self.elapsedMs = elapsedMs
+        self.label = label
+        self.detail = detail
+        self.isWarning = isWarning
+    }
+
+    public var formattedElapsed: String {
+        if elapsedMs < 1_000 {
+            return "+\(max(0, elapsedMs))ms"
+        }
+        return String(format: "+%.1fs", Double(elapsedMs) / 1000.0)
+    }
+}
+
+/// Live connection telemetry and milestone history displayed on the Remote Desktop progress overlay.
+public struct PebbleConnectDiagnostics: Equatable, Sendable {
+    public let traceId: String
+    public let target: String
+    public let route: String
+    public let tier: String
+    public let substatus: String
+    public let elapsedSec: Double
+    public let wsOpen: Bool
+    public let videoReady: Bool
+    public let codecConfigReady: Bool
+    public let binaryPackets: Int
+    public let keyFrames: Int
+    public let droppedNonKey: Int
+    public let formatDescNilDrops: Int
+    public let layerNilDrops: Int
+    public let keyframeRequestsSent: Int
+    public let lastServerStage: String
+    public let stallHint: String
+    public let steps: [PebbleConnectStep]
+
+    public init(
+        traceId: String = "",
+        target: String = "",
+        route: String = "",
+        tier: String = "",
+        substatus: String = "",
+        elapsedSec: Double = 0,
+        wsOpen: Bool = false,
+        videoReady: Bool = false,
+        codecConfigReady: Bool = false,
+        binaryPackets: Int = 0,
+        keyFrames: Int = 0,
+        droppedNonKey: Int = 0,
+        formatDescNilDrops: Int = 0,
+        layerNilDrops: Int = 0,
+        keyframeRequestsSent: Int = 0,
+        lastServerStage: String = "",
+        stallHint: String = "",
+        steps: [PebbleConnectStep] = []
+    ) {
+        self.traceId = traceId
+        self.target = target
+        self.route = route
+        self.tier = tier
+        self.substatus = substatus
+        self.elapsedSec = elapsedSec
+        self.wsOpen = wsOpen
+        self.videoReady = videoReady
+        self.codecConfigReady = codecConfigReady
+        self.binaryPackets = binaryPackets
+        self.keyFrames = keyFrames
+        self.droppedNonKey = droppedNonKey
+        self.formatDescNilDrops = formatDescNilDrops
+        self.layerNilDrops = layerNilDrops
+        self.keyframeRequestsSent = keyframeRequestsSent
+        self.lastServerStage = lastServerStage
+        self.stallHint = stallHint
+        self.steps = steps
+    }
+
+    public var isStalled: Bool { elapsedSec >= 2.5 }
+
+    public var formattedElapsed: String {
+        if elapsedSec < 10 {
+            return String(format: "%.1fs", max(0, elapsedSec))
+        }
+        return "\(Int(elapsedSec.rounded()))s"
+    }
+
+    public var routeDisplay: String {
+        let clean = route.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch clean {
+        case "lan-direct", "lan": return "LAN"
+        case "relay": return "Relay"
+        case "local": return "Local"
+        case "ws": return "WS"
+        default: return clean.isEmpty ? "WS" : clean.uppercased()
+        }
+    }
+
+    public var tierDisplay: String {
+        let clean = tier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch clean {
+        case "v2-hevc": return "HEVC V2"
+        case "v2-h264": return "H.264 V2"
+        case "v2-jpeg": return "JPEG V2"
+        case "v1-hevc": return "HEVC V1"
+        case "v1-h264": return "H.264 V1"
+        case "degraded-polling": return "Compat"
+        default: return clean.isEmpty ? "Stream" : clean.uppercased()
+        }
+    }
+
+    public var compactMetadataLine: String {
+        let elapsedShort = "\(max(0, Int(elapsedSec.rounded(.down))))s"
+        let parts = [routeDisplay, tierDisplay, elapsedShort].filter { !$0.isEmpty }
+        if !substatus.isEmpty && elapsedSec >= 0.8 {
+            return "\(parts.joined(separator: " · ")) · \(substatus)"
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    public var diagnosticSummaryText: String {
+        var lines: [String] = []
+        lines.append("Pebble Remote Desktop Connect Diagnostics")
+        if !traceId.isEmpty { lines.append("traceId: \(traceId)") }
+        if !target.isEmpty { lines.append("target: \(target)") }
+        lines.append("route: \(routeDisplay) | tier: \(tierDisplay) | elapsed: \(formattedElapsed)")
+        if !substatus.isEmpty { lines.append("substatus: \(substatus)") }
+        if !lastServerStage.isEmpty { lines.append("lastServerStage: \(lastServerStage)") }
+        lines.append("wsOpen=\(wsOpen) videoReady=\(videoReady) codecConfig=\(codecConfigReady) pkts=\(binaryPackets) kf=\(keyFrames) kfReq=\(keyframeRequestsSent)")
+        lines.append("drops: nonKey=\(droppedNonKey) fmtNil=\(formatDescNilDrops) layerNil=\(layerNilDrops)")
+        if !stallHint.isEmpty { lines.append("hint: \(stallHint)") }
+        if !steps.isEmpty {
+            lines.append("steps:")
+            for step in steps.suffix(12) {
+                let suffix = step.detail.isEmpty ? "" : " (\(step.detail))"
+                lines.append("  \(step.formattedElapsed) \(step.label)\(suffix)")
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
 /// Unified 3-node continuous Remote Desktop connection progress indicator for dark `--stage` canvases.
 ///
 /// Replaces plain text loading states with a quiet 4pt progress track, 3 milestone nodes
-/// (handshake -> decode -> first frame), a subtle sheen while advancing, and a crisp green
-/// lock state as the first frame reveals.
+/// (handshake -> decode -> first frame), a subtle sheen while advancing, a crisp green
+/// lock state as the first frame reveals, and an expandable diagnostic card when stalled
+/// or toggled by the user.
 public struct PebbleConnectProgressView: View {
     public let phase: PebbleConnectPhase
     public let label: String
@@ -41,9 +197,15 @@ public struct PebbleConnectProgressView: View {
     public let inkColor: Color
     public let muteColor: Color
     public let readyColor: Color
+    public let diagnostics: PebbleConnectDiagnostics?
+    public let onRetry: (() -> Void)?
+    public let onCompatMode: (() -> Void)?
+    public let onCopyDiagnostics: (() -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var sheenOffset: CGFloat = -1.0
+    @State private var userToggledDetails: Bool? = nil
+    @State private var copiedFeedback: Bool = false
 
     public init(
         phase: PebbleConnectPhase,
@@ -51,7 +213,11 @@ public struct PebbleConnectProgressView: View {
         accentColor: Color = Color(red: 0.353, green: 0.557, blue: 0.784), // #5A8EC8
         inkColor: Color = Color(red: 0.953, green: 0.945, blue: 0.933),    // #f3f1ee
         muteColor: Color = Color(red: 0.651, green: 0.627, blue: 0.604),   // #a6a09a
-        readyColor: Color = Color(red: 0.188, green: 0.820, blue: 0.345)   // #30d158
+        readyColor: Color = Color(red: 0.188, green: 0.820, blue: 0.345),  // #30d158
+        diagnostics: PebbleConnectDiagnostics? = nil,
+        onRetry: (() -> Void)? = nil,
+        onCompatMode: (() -> Void)? = nil,
+        onCopyDiagnostics: (() -> Void)? = nil
     ) {
         self.phase = phase
         self.label = label
@@ -59,75 +225,257 @@ public struct PebbleConnectProgressView: View {
         self.inkColor = inkColor
         self.muteColor = muteColor
         self.readyColor = readyColor
+        self.diagnostics = diagnostics
+        self.onRetry = onRetry
+        self.onCompatMode = onCompatMode
+        self.onCopyDiagnostics = onCopyDiagnostics
     }
 
     private var fillColor: Color {
         phase == .ready ? readyColor : accentColor
     }
 
+    private var isDetailsExpanded: Bool {
+        guard let diagnostics else { return false }
+        if let userToggledDetails {
+            return userToggledDetails
+        }
+        return diagnostics.isStalled
+    }
+
     public var body: some View {
         VStack(spacing: 10) {
-            GeometryReader { geo in
-                let width = max(geo.size.width, 1)
-                let fillWidth = max(12, width * phase.progress)
+            VStack(spacing: 10) {
+                GeometryReader { geo in
+                    let width = max(geo.size.width, 1)
+                    let fillWidth = max(12, width * phase.progress)
 
-                ZStack(alignment: .leading) {
-                    // Track
-                    Capsule()
-                        .fill(inkColor.opacity(0.14))
-                        .frame(height: 4)
+                    ZStack(alignment: .leading) {
+                        // Track
+                        Capsule()
+                            .fill(inkColor.opacity(0.14))
+                            .frame(height: 4)
 
-                    // Animated progress fill + subtle moving sheen
-                    Capsule()
-                        .fill(fillColor)
-                        .frame(width: fillWidth, height: 4)
-                        .overlay {
-                            if !reduceMotion && phase != .ready {
-                                LinearGradient(
-                                    colors: [.clear, Color.white.opacity(0.45), .clear],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                                .frame(width: max(28, fillWidth * 0.45))
-                                .offset(x: sheenOffset * fillWidth)
-                                .animation(.easeInOut(duration: 1.15).repeatForever(autoreverses: false), value: sheenOffset)
+                        // Animated progress fill + subtle moving sheen
+                        Capsule()
+                            .fill(fillColor)
+                            .frame(width: fillWidth, height: 4)
+                            .overlay {
+                                if !reduceMotion && phase != .ready {
+                                    LinearGradient(
+                                        colors: [.clear, Color.white.opacity(0.45), .clear],
+                                        startPoint: .leading,
+                                        endPoint: .trailing
+                                    )
+                                    .frame(width: max(28, fillWidth * 0.45))
+                                    .offset(x: sheenOffset * fillWidth)
+                                    .animation(.easeInOut(duration: 1.15).repeatForever(autoreverses: false), value: sheenOffset)
+                                }
                             }
-                        }
-                        .clipShape(Capsule())
-                        .animation(PebbleMotion.resolved(PebbleMotion.sheet, reduceMotion: reduceMotion), value: phase)
+                            .clipShape(Capsule())
+                            .animation(PebbleMotion.resolved(PebbleMotion.sheet, reduceMotion: reduceMotion), value: phase)
 
-                    // 3 milestone nodes
-                    HStack {
-                        ForEach(0..<3, id: \.self) { idx in
-                            nodeCircle(index: idx)
-                            if idx < 2 {
-                                Spacer(minLength: 0)
+                        // 3 milestone nodes
+                        HStack {
+                            ForEach(0..<3, id: \.self) { idx in
+                                nodeCircle(index: idx)
+                                if idx < 2 {
+                                    Spacer(minLength: 0)
+                                }
                             }
                         }
                     }
+                    .frame(maxHeight: .infinity)
                 }
-                .frame(maxHeight: .infinity)
-            }
-            .frame(height: 16)
+                .frame(height: 16)
 
-            HStack(spacing: 8) {
-                Text(label)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(inkColor)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: 8)
-                Text(phase.percentText)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(muteColor)
-                    .pebbleNumericTransition()
+                HStack(spacing: 8) {
+                    Text(label)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(inkColor)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 8)
+                    Text(phase.percentText)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(muteColor)
+                        .pebbleNumericTransition()
+                }
+
+                if let diagnostics {
+                    HStack(spacing: 6) {
+                        Text(diagnostics.compactMetadataLine)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(muteColor)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 4)
+                        Button {
+                            PebbleMotion.withMotion(PebbleMotion.panel, reduceMotion: reduceMotion) {
+                                userToggledDetails = !isDetailsExpanded
+                            }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text("Details")
+                                    .font(.caption2.weight(.medium))
+                                Image(systemName: isDetailsExpanded ? "chevron.up" : "chevron.down")
+                                    .font(.caption2.weight(.semibold))
+                                    .accessibilityHidden(true)
+                            }
+                            .foregroundStyle(muteColor)
+                            .frame(minHeight: platformMinHitTarget)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel(isDetailsExpanded ? "Hide connection details" : "Show connection details")
+                        .help(isDetailsExpanded ? "Hide connection details" : "Show connection details")
+                    }
+                }
+            }
+            .frame(maxWidth: isDetailsExpanded ? 360 : 260)
+
+            if let diagnostics, isDetailsExpanded {
+                diagnosticCard(diagnostics)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
-        .frame(maxWidth: 240)
+        .animation(PebbleMotion.resolved(PebbleMotion.panel, reduceMotion: reduceMotion), value: isDetailsExpanded)
         .onAppear {
             guard !reduceMotion else { return }
             sheenOffset = 1.4
         }
+        .onChange(of: diagnostics?.traceId) { _, _ in
+            userToggledDetails = nil
+            copiedFeedback = false
+        }
+    }
+
+    @ViewBuilder
+    private func diagnosticCard(_ diag: PebbleConnectDiagnostics) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(diag.substatus.isEmpty ? label : diag.substatus)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(inkColor)
+                    .lineLimit(2)
+                Spacer(minLength: 6)
+                if !diag.traceId.isEmpty {
+                    Text(diag.traceId)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(muteColor)
+                        .lineLimit(1)
+                }
+            }
+
+            // Telemetry chips
+            FlowLayout(spacing: 6) {
+                telemetryChip(title: "Route", value: diag.routeDisplay)
+                telemetryChip(title: "Tier", value: diag.tierDisplay)
+                telemetryChip(
+                    title: "Stream",
+                    value: "Cfg \(diag.codecConfigReady ? "OK" : "–") · Pkts \(diag.binaryPackets) · KF \(diag.keyFrames)"
+                )
+                telemetryChip(title: "Elapsed", value: diag.formattedElapsed)
+            }
+
+            // Last 5 timestamped milestone steps
+            let recentSteps = Array(diag.steps.suffix(5))
+            if !recentSteps.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(recentSteps) { step in
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(step.formattedElapsed)
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(muteColor)
+                                .frame(width: 48, alignment: .trailing)
+                            Text(step.label)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(step.isWarning ? accentColor : inkColor)
+                                .lineLimit(1)
+                            if !step.detail.isEmpty {
+                                Text(step.detail)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(muteColor)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
+                .padding(.top, 2)
+            }
+
+            if !diag.stallHint.isEmpty {
+                Text(diag.stallHint)
+                    .font(.caption2)
+                    .foregroundStyle(muteColor)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if onRetry != nil || onCompatMode != nil || onCopyDiagnostics != nil {
+                FlowLayout(spacing: 8) {
+                    if let onRetry {
+                        Button("Retry") {
+                            onRetry()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(platformControlSize)
+                        .tint(inkColor)
+                        .foregroundStyle(Color.black)
+                    }
+                    if let onCompatMode {
+                        Button("Compat") {
+                            onCompatMode()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .tint(inkColor)
+                    }
+                    if let onCopyDiagnostics {
+                        Button(copiedFeedback ? "Copied" : "Copy Log") {
+                            onCopyDiagnostics()
+                            copiedFeedback = true
+                            Task {
+                                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                                copiedFeedback = false
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                        .tint(inkColor)
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: 360, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.black.opacity(0.55))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(inkColor.opacity(0.14), lineWidth: 0.75)
+        )
+    }
+
+    private func telemetryChip(title: String, value: String) -> some View {
+        HStack(spacing: 4) {
+            Text(title)
+                .font(.caption2)
+                .foregroundStyle(muteColor)
+            Text(value)
+                .font(.caption2.weight(.semibold).monospacedDigit())
+                .foregroundStyle(inkColor)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(inkColor.opacity(0.08))
+        )
     }
 
     @ViewBuilder
