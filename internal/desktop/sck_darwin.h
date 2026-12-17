@@ -1,3 +1,6 @@
+// GENERATED FROM pebble-kit/desktop/sck_darwin.h
+// DO NOT EDIT DIRECTLY — edit pebble-kit/desktop/sck_darwin.h and run pebble-kit/scripts/sync-desktop.sh.
+
 #ifndef BH_SCK_DARWIN_H
 #define BH_SCK_DARWIN_H
 
@@ -14,6 +17,7 @@ void bh_sck_wake(void *ctx);
 void bh_sck_stop(void *ctx);
 void bh_sck_prewarm(void);
 int bh_sck_has_cached_displays(void);
+void *bh_sck_capture_active_jpeg(int maxDim, int quality, int *outLen, int *outW, int *outH);
 
 #ifdef __cplusplus
 }

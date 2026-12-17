@@ -1,11 +1,16 @@
 //go:build darwin && cgo
 
+// GENERATED FROM pebble-kit/desktop/sck_darwin.m
+// DO NOT EDIT DIRECTLY — edit pebble-kit/desktop/sck_darwin.m and run pebble-kit/scripts/sync-desktop.sh.
+
 #import <Foundation/Foundation.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <VideoToolbox/VideoToolbox.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <CoreImage/CoreImage.h>
+#import <ImageIO/ImageIO.h>
 #include <os/lock.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -21,8 +26,12 @@ static os_unfair_lock gBHDisplayCacheLock = OS_UNFAIR_LOCK_INIT;
 static NSArray<SCDisplay *> *gBHCachedDisplays = nil;
 static double gBHCachedDisplaysAt = 0.0;
 static BOOL gBHDisplayReconfigRegistered = NO;
-static const double kBHDisplayCacheTTLSec = 600.0;
 static atomic_bool gBHPrewarmInFlight = ATOMIC_VAR_INIT(false);
+static const double kBHDisplayCacheTTLSec = 600.0;
+
+@class BHScreenCapturer;
+static os_unfair_lock gBHActiveCapturerLock = OS_UNFAIR_LOCK_INIT;
+static __weak BHScreenCapturer *gBHActiveCapturer = nil;
 
 static void bh_invalidate_display_cache(void) {
     os_unfair_lock_lock(&gBHDisplayCacheLock);
@@ -103,6 +112,36 @@ static inline double bh_host_now_sec(void) {
 @property (nonatomic, strong) NSData *lastConfigBlob;
 - (void)encodePixelBuffer:(CVPixelBufferRef)pixelBuffer pts:(CMTime)pts forceKey:(BOOL)forceKey idleHeartbeat:(BOOL)idleHeartbeat;
 @end
+static void bh_set_last_pixel_buffer(BHScreenCapturer *cap, CVPixelBufferRef pb, BOOL retainNew) {
+    if (!cap) return;
+    CVPixelBufferRef oldPB = NULL;
+    os_unfair_lock_lock(&gBHActiveCapturerLock);
+    if (cap->_lastPixelBuffer != pb) {
+        oldPB = cap->_lastPixelBuffer;
+        if (pb) {
+            cap->_lastPixelBuffer = retainNew ? CVPixelBufferRetain(pb) : pb;
+        } else {
+            cap->_lastPixelBuffer = NULL;
+        }
+    } else if (!retainNew && pb) {
+        // Caller transferred ownership of the same buffer pointer; balance the extra retain.
+        oldPB = pb;
+    }
+    os_unfair_lock_unlock(&gBHActiveCapturerLock);
+    if (oldPB) {
+        CVPixelBufferRelease(oldPB);
+    }
+}
+static CVPixelBufferRef bh_copy_active_pixel_buffer(void) {
+    CVPixelBufferRef pb = NULL;
+    os_unfair_lock_lock(&gBHActiveCapturerLock);
+    BHScreenCapturer *cap = gBHActiveCapturer;
+    if (cap && !atomic_load(&cap->_stopped) && cap->_lastPixelBuffer) {
+        pb = CVPixelBufferRetain(cap->_lastPixelBuffer);
+    }
+    os_unfair_lock_unlock(&gBHActiveCapturerLock);
+    return pb;
+}
 static inline BOOL bh_enter_cb(BHScreenCapturer *cap, uintptr_t *outHandle) {
     if (!cap || atomic_load(&cap->_tearingDown)) {
         return NO;
@@ -431,12 +470,7 @@ static CVPixelBufferRef bh_pixel_buffer_from_cgimage(CGImageRef img, int width, 
         return;
     }
     CVPixelBufferRef pb = (CVPixelBufferRef)imageBuffer;
-    if (_lastPixelBuffer != pb) {
-        if (_lastPixelBuffer) {
-            CVPixelBufferRelease(_lastPixelBuffer);
-        }
-        _lastPixelBuffer = CVPixelBufferRetain(pb);
-    }
+    bh_set_last_pixel_buffer(self, pb, YES);
     _receivedAnyFrame = YES;
     _frameGen++;
     uint64_t gen = _frameGen;
@@ -487,10 +521,24 @@ static void bh_apply_vt_bitrate(VTCompressionSessionRef session, int bitrateKbps
     if (limitBytes) CFRelease(limitBytes);
     if (limitSec) CFRelease(limitSec);
 }
+static BOOL bh_is_tcc_denied_error(NSError *err) {
+    if (!err) return NO;
+    if ((int)err.code == -3801) return YES;
+    NSString *desc = err.localizedDescription.lowercaseString ?: @"";
+    return [desc containsString:@"declined"] ||
+           [desc containsString:@"permission"] ||
+           [desc containsString:@"tcc"] ||
+           [desc containsString:@"screen_recording_denied"];
+}
 static void bh_sck_teardown(BHScreenCapturer *cap) {
     if (!cap) return;
     atomic_store(&cap->_stopped, true);
     atomic_store(&cap->_tearingDown, true);
+    os_unfair_lock_lock(&gBHActiveCapturerLock);
+    if (gBHActiveCapturer == cap) {
+        gBHActiveCapturer = nil;
+    }
+    os_unfair_lock_unlock(&gBHActiveCapturerLock);
     if (@available(macOS 12.3, *)) {
         SCStream *stream = cap.stream;
         if (stream) {
@@ -501,7 +549,7 @@ static void bh_sck_teardown(BHScreenCapturer *cap) {
                 (void)error;
                 dispatch_semaphore_signal(sem);
             }];
-            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC));
+            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 2000 * NSEC_PER_MSEC));
             cap.stream = nil;
         }
     }
@@ -527,21 +575,19 @@ static void bh_sck_teardown(BHScreenCapturer *cap) {
     for (int i = 0; i < 2000 && atomic_load(&cap->_activeCallbacks) > 0; i++) {
         usleep(1000);
     }
-    if (cap->_lastPixelBuffer) {
-        CVPixelBufferRelease(cap->_lastPixelBuffer);
-        cap->_lastPixelBuffer = NULL;
-    }
+    bh_set_last_pixel_buffer(cap, NULL, NO);
     cap.contentFilter = nil;
     cap.streamConfig = nil;
     cap.lastConfigBlob = nil;
     atomic_store(&cap->_goHandle, 0);
 }
 void *bh_sck_start(uintptr_t handle, uint32_t displayID, int width, int height, int fps, int bitrateKbps, int isHEVC, char **errOut) {
+    if (!CGPreflightScreenCaptureAccess()) {
+        bh_invalidate_display_cache();
+        bh_set_err(errOut, @"screen_recording_denied: macOS Screen Recording permission is denied");
+        return NULL;
+    }
     if (@available(macOS 12.3, *)) {
-        if (!CGPreflightScreenCaptureAccess()) {
-            bh_set_err(errOut, @"screen_recording_denied: macOS Screen Recording permission is required");
-            return NULL;
-        }
         // Use cached SCDisplay list when fresh (30s TTL, invalidated on display
         // reconfig) to skip the 50-150ms WindowServer enumeration IPC; otherwise
         // kick off enumeration immediately so it overlaps VTCompressionSession setup.
@@ -678,7 +724,11 @@ void *bh_sck_start(uintptr_t handle, uint32_t displayID, int width, int height, 
             }
             if (scErr || !content || content.displays.count == 0) {
                 bh_sck_teardown(cap);
-                bh_set_err(errOut, scErr ? scErr.localizedDescription : @"no capturable display found");
+                if (!CGPreflightScreenCaptureAccess() || bh_is_tcc_denied_error(scErr)) {
+                    bh_set_err(errOut, scErr ? [NSString stringWithFormat:@"screen_recording_denied: %@", scErr.localizedDescription] : @"screen_recording_denied: macOS Screen Recording permission is denied");
+                } else {
+                    bh_set_err(errOut, scErr ? scErr.localizedDescription : @"no capturable display found");
+                }
                 return NULL;
             }
             displays = content.displays;
@@ -736,10 +786,7 @@ void *bh_sck_start(uintptr_t handle, uint32_t displayID, int width, int height, 
                     CVPixelBufferRetain(pb);
                     dispatch_async(strongCap.sampleQueue, ^{
                         if (!atomic_load(&strongCap->_stopped) && !strongCap->_receivedAnyFrame && strongCap.vtSession) {
-                            if (strongCap->_lastPixelBuffer) {
-                                CVPixelBufferRelease(strongCap->_lastPixelBuffer);
-                            }
-                            strongCap->_lastPixelBuffer = pb;
+                            bh_set_last_pixel_buffer(strongCap, pb, NO);
                             strongCap->_receivedAnyFrame = YES;
                             [strongCap encodePixelBuffer:pb pts:kCMTimeInvalid forceKey:YES idleHeartbeat:YES];
                         } else {
@@ -759,10 +806,7 @@ void *bh_sck_start(uintptr_t handle, uint32_t displayID, int width, int height, 
                         if (!atomic_load(&strongCap->_stopped) && !strongCap->_receivedAnyFrame && strongCap.vtSession) {
                             CVPixelBufferRef fallbackPB = bh_pixel_buffer_from_cgimage(sampleImage, strongCap.targetWidth, strongCap.targetHeight);
                             if (fallbackPB) {
-                                if (strongCap->_lastPixelBuffer) {
-                                    CVPixelBufferRelease(strongCap->_lastPixelBuffer);
-                                }
-                                strongCap->_lastPixelBuffer = fallbackPB;
+                                bh_set_last_pixel_buffer(strongCap, fallbackPB, NO);
                                 strongCap->_receivedAnyFrame = YES;
                                 [strongCap encodePixelBuffer:fallbackPB pts:kCMTimeInvalid forceKey:YES idleHeartbeat:YES];
                             }
@@ -780,24 +824,17 @@ void *bh_sck_start(uintptr_t handle, uint32_t displayID, int width, int height, 
         }];
         dispatch_time_t startWait = dispatch_semaphore_wait(startSem, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC));
         if (startWait != 0 || startErr != nil) {
-            BOOL permDenied = !CGPreflightScreenCaptureAccess();
-            if (!permDenied && startErr != nil) {
-                NSString *low = startErr.localizedDescription.lowercaseString ?: @"";
-                if ([low containsString:@"declined"] || [low containsString:@"permission"] || [low containsString:@"tcc"] || [low containsString:@"not permitted"]) {
-                    permDenied = YES;
+            BOOL tccDenied = !CGPreflightScreenCaptureAccess() || bh_is_tcc_denied_error(startErr);
+            if (usedCachedDisplays) {
+                bh_invalidate_display_cache();
+                if (!tccDenied) {
+                    bh_sck_teardown(cap);
+                    return bh_sck_start(handle, displayID, width, height, fps, bitrateKbps, isHEVC, errOut);
                 }
             }
-            if (usedCachedDisplays && !permDenied) {
-                bh_invalidate_display_cache();
-                bh_sck_teardown(cap);
-                return bh_sck_start(handle, displayID, width, height, fps, bitrateKbps, isHEVC, errOut);
-            }
-            if (permDenied) {
-                bh_invalidate_display_cache();
-            }
             bh_sck_teardown(cap);
-            if (permDenied) {
-                bh_set_err(errOut, startErr ? [NSString stringWithFormat:@"screen_recording_denied: %@", startErr.localizedDescription] : @"screen_recording_denied: macOS Screen Recording permission is required");
+            if (tccDenied) {
+                bh_set_err(errOut, startErr ? [NSString stringWithFormat:@"screen_recording_denied: %@", startErr.localizedDescription] : @"screen_recording_denied: macOS Screen Recording permission is denied");
             } else {
                 bh_set_err(errOut, startErr ? startErr.localizedDescription : @"SCStream startCapture timeout");
             }
@@ -820,6 +857,9 @@ void *bh_sck_start(uintptr_t handle, uint32_t displayID, int width, int height, 
                 }
             });
         }
+        os_unfair_lock_lock(&gBHActiveCapturerLock);
+        gBHActiveCapturer = cap;
+        os_unfair_lock_unlock(&gBHActiveCapturerLock);
         return (void *)CFBridgingRetain(cap);
     } else {
         bh_set_err(errOut, @"macOS 12.3+ is required for ScreenCaptureKit");
@@ -892,8 +932,6 @@ void bh_sck_wake(void *ctx) {
             if (frameInterval > 0.016) {
                 frameInterval = 0.016;
             }
-            // If we already emitted a fresh frame within one frame interval (<16ms),
-            // capture is already running at full FPS — no synthetic wake frame needed.
             if (strongCap->_lastEncodeSec > 0.0 && (now - strongCap->_lastEncodeSec) < frameInterval) {
                 return;
             }
@@ -901,8 +939,6 @@ void bh_sck_wake(void *ctx) {
                 return;
             }
             strongCap->_lastWakeSec = now;
-            // Emit an immediate non-idle frame so VideoToolbox rate-control and the
-            // remote viewer wake back to 60fps in <16ms on HID mouse/scroll/key activity.
             [strongCap encodePixelBuffer:strongCap->_lastPixelBuffer pts:kCMTimeInvalid forceKey:NO idleHeartbeat:NO];
         }
     });
@@ -968,8 +1004,6 @@ void bh_sck_prewarm(void) {
                         }
                         dispatch_semaphore_signal(sem);
                     }];
-                    // Warm VideoToolbox hardware encoder XPC in parallel with
-                    // SCShareableContent enumeration so both cold IPC paths finish together.
                     bh_prewarm_vt_codec(kCMVideoCodecType_HEVC);
                     bh_prewarm_vt_codec(kCMVideoCodecType_H264);
                     dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 2000 * NSEC_PER_MSEC));
@@ -980,5 +1014,83 @@ void bh_sck_prewarm(void) {
             }
             atomic_store(&gBHPrewarmInFlight, false);
         });
+    }
+}
+void *bh_sck_capture_active_jpeg(int maxDim, int quality, int *outLen, int *outW, int *outH) {
+    if (outLen) *outLen = 0;
+    if (outW) *outW = 0;
+    if (outH) *outH = 0;
+    CVPixelBufferRef pb = bh_copy_active_pixel_buffer();
+    if (!pb) {
+        return NULL;
+    }
+    @autoreleasepool {
+        CIImage *ci = [CIImage imageWithCVPixelBuffer:pb];
+        if (!ci) {
+            CVPixelBufferRelease(pb);
+            return NULL;
+        }
+        CGRect extent = ci.extent;
+        if (extent.size.width <= 0 || extent.size.height <= 0) {
+            CVPixelBufferRelease(pb);
+            return NULL;
+        }
+        if (maxDim > 0) {
+            CGFloat longest = fmax(extent.size.width, extent.size.height);
+            if (longest > (CGFloat)maxDim) {
+                CGFloat scale = (CGFloat)maxDim / longest;
+                ci = [ci imageByApplyingTransform:CGAffineTransformMakeScale(scale, scale)];
+                extent = ci.extent;
+            }
+        }
+        static CIContext *sSharedCIContext = nil;
+        static dispatch_once_t onceToken;
+        dispatch_once(&onceToken, ^{
+            sSharedCIContext = [CIContext contextWithOptions:@{kCIContextUseSoftwareRenderer: @NO}];
+        });
+        CGImageRef cgImg = [sSharedCIContext createCGImage:ci fromRect:extent];
+        CVPixelBufferRelease(pb);
+        if (!cgImg) {
+            return NULL;
+        }
+        int imgW = (int)CGImageGetWidth(cgImg);
+        int imgH = (int)CGImageGetHeight(cgImg);
+        CFMutableDataRef data = CFDataCreateMutable(kCFAllocatorDefault, 0);
+        if (!data) {
+            CGImageRelease(cgImg);
+            return NULL;
+        }
+        CGImageDestinationRef dest = CGImageDestinationCreateWithData(data, CFSTR("public.jpeg"), 1, NULL);
+        if (!dest) {
+            CFRelease(data);
+            CGImageRelease(cgImg);
+            return NULL;
+        }
+        double q = (quality > 0 && quality <= 100) ? ((double)quality / 100.0) : 0.75;
+        NSDictionary *props = @{(__bridge NSString *)kCGImageDestinationLossyCompressionQuality: @(q)};
+        CGImageDestinationAddImage(dest, cgImg, (__bridge CFDictionaryRef)props);
+        BOOL finalized = CGImageDestinationFinalize(dest);
+        CFRelease(dest);
+        CGImageRelease(cgImg);
+        if (!finalized) {
+            CFRelease(data);
+            return NULL;
+        }
+        CFIndex n = CFDataGetLength(data);
+        if (n <= 0) {
+            CFRelease(data);
+            return NULL;
+        }
+        void *buf = malloc((size_t)n);
+        if (!buf) {
+            CFRelease(data);
+            return NULL;
+        }
+        memcpy(buf, CFDataGetBytePtr(data), (size_t)n);
+        CFRelease(data);
+        if (outLen) *outLen = (int)n;
+        if (outW) *outW = imgW;
+        if (outH) *outH = imgH;
+        return buf;
     }
 }

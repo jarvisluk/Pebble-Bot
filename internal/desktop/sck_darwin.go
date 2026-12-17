@@ -1,10 +1,13 @@
 //go:build darwin && cgo
 
+// GENERATED FROM pebble-kit/desktop/sck_darwin.go
+// DO NOT EDIT DIRECTLY — edit pebble-kit/desktop/sck_darwin.go and run pebble-kit/scripts/sync-desktop.sh.
+
 package desktop
 
 /*
 #cgo CFLAGS: -fobjc-arc -x objective-c
-#cgo LDFLAGS: -framework ScreenCaptureKit -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework Foundation
+#cgo LDFLAGS: -framework ScreenCaptureKit -framework VideoToolbox -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework CoreImage -framework ImageIO -framework Foundation
 #include <stdlib.h>
 #include "sck_darwin.h"
 */
@@ -41,13 +44,14 @@ type sckSession struct {
 }
 
 var (
-	sckStartFn         = cgoSCKStart
-	sckStartDisplayFn  func(handle cgo.Handle, displayID uint32, w, h, fps, bitrateKbps, isHEVC int) (unsafe.Pointer, error)
-	sckSetBitrateFn    = cgoSCKSetBitrate
-	sckForceKeyframeFn = cgoSCKForceKeyframe
-	sckWakeFn          = cgoSCKWake
-	sckStopFn          = cgoSCKStop
-	sckPrewarmFn       = cgoSCKPrewarm
+	sckStartFn                = cgoSCKStart
+	sckStartDisplayFn         func(handle cgo.Handle, displayID uint32, w, h, fps, bitrateKbps, isHEVC int) (unsafe.Pointer, error)
+	sckSetBitrateFn           = cgoSCKSetBitrate
+	sckForceKeyframeFn        = cgoSCKForceKeyframe
+	sckWakeFn                 = cgoSCKWake
+	sckStopFn                 = cgoSCKStop
+	sckPrewarmFn              = cgoSCKPrewarm
+	captureActiveNativeJPEGFn = cgoSCKCaptureActiveJPEG
 )
 
 func cgoSCKStart(handle cgo.Handle, w, h, fps, bitrateKbps, isHEVC int) (unsafe.Pointer, error) {
@@ -61,6 +65,9 @@ func cgoSCKStartDisplay(handle cgo.Handle, displayID uint32, w, h, fps, bitrateK
 		if errPtr != nil {
 			msg = C.GoString(errPtr)
 			C.free(unsafe.Pointer(errPtr))
+		}
+		if IsScreenRecordingDeniedError(errors.New(msg)) {
+			return nil, fmt.Errorf("%w: %s", ErrScreenRecordingDenied, msg)
 		}
 		return nil, errors.New(msg)
 	}
@@ -85,6 +92,34 @@ func prewarmNativeCapture() {
 	if fn := sckPrewarmFn; fn != nil {
 		fn()
 	}
+}
+func PrewarmNativeCapture() {
+	prewarmNativeCapture()
+}
+func HasCachedNativeDisplays() bool {
+	return C.bh_sck_has_cached_displays() != 0
+}
+func cgoSCKCaptureActiveJPEG(maxDim, quality int) ([]byte, int, int, bool) {
+	var outLen, outW, outH C.int
+	ptr := C.bh_sck_capture_active_jpeg(C.int(maxDim), C.int(quality), &outLen, &outW, &outH)
+	if ptr == nil || outLen <= 0 {
+		if ptr != nil {
+			C.free(ptr)
+		}
+		return nil, 0, 0, false
+	}
+	defer C.free(ptr)
+	return C.GoBytes(ptr, outLen), int(outW), int(outH), true
+}
+
+// CaptureActiveNativeJPEG encodes a JPEG directly in memory from the active
+// ScreenCaptureKit session's latest CVPixelBuffer, avoiding /usr/sbin/screencapture
+// subprocess forks that flash macOS's menu bar screen-recording indicator.
+func CaptureActiveNativeJPEG(maxDim, quality int) ([]byte, int, int, bool) {
+	if fn := captureActiveNativeJPEGFn; fn != nil {
+		return fn(maxDim, quality)
+	}
+	return nil, 0, 0, false
 }
 func parseSCKParamSetsBlob(blob []byte) [][]byte {
 	if len(blob) < 1 {
@@ -200,6 +235,7 @@ func (s *sckSession) deliverError(msg string, errCode int) {
 }
 func classifySCKError(msg string, errCode int) error {
 	if lower := strings.ToLower(strings.TrimSpace(msg)); errCode == -3801 ||
+		strings.Contains(lower, "screen_recording_denied") ||
 		strings.Contains(lower, "declined") ||
 		strings.Contains(lower, "permission") ||
 		strings.Contains(lower, "tcc") {

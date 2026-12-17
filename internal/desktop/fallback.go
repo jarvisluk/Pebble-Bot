@@ -1,3 +1,6 @@
+// GENERATED FROM pebble-kit/desktop/fallback.go
+// DO NOT EDIT DIRECTLY — edit pebble-kit/desktop/fallback.go and run pebble-kit/scripts/sync-desktop.sh.
+
 package desktop
 
 import (
@@ -24,9 +27,10 @@ type displayBounds struct {
 }
 
 var macBoundsCache struct {
-	mu      sync.Mutex
-	bounds  displayBounds
-	fetched time.Time
+	mu       sync.Mutex
+	bounds   displayBounds
+	fetched  time.Time
+	failedAt time.Time
 }
 
 func fallbackBounds(ctx context.Context) displayBounds {
@@ -35,28 +39,39 @@ func fallbackBounds(ctx context.Context) displayBounds {
 		if _, _, b, ok := mainDisplayMetrics(ctx); ok && b.Width > 0 && b.Height > 0 {
 			return b
 		}
+		// On darwin+cgo, mainDisplayMetrics already queried CGDisplayBounds directly;
+		// never shell out to /usr/bin/osascript if CoreGraphics returned no active display.
+		if nativeCaptureAvailable() {
+			return displayBounds{Width: 1440, Height: 900}
+		}
 		macBoundsCache.mu.Lock()
 		if time.Since(macBoundsCache.fetched) < 5*time.Second && macBoundsCache.bounds.Width > 0 {
 			b := macBoundsCache.bounds
 			macBoundsCache.mu.Unlock()
 			return b
 		}
-		macBoundsCache.mu.Unlock()
-		if nativeCaptureAvailable() {
+		if time.Since(macBoundsCache.failedAt) < 5*time.Second {
+			macBoundsCache.mu.Unlock()
 			return displayBounds{Width: 1440, Height: 900}
 		}
+		macBoundsCache.mu.Unlock()
 		script := `ObjC.import('CoreGraphics');
 var b = $.CGDisplayBounds($.CGMainDisplayID());
 JSON.stringify({x: b.origin.x, y: b.origin.y, width: b.size.width, height: b.size.height});`
-		if out, err := exec.CommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", script).Output(); err == nil {
+		osCtx, osCancel := context.WithTimeout(ctx, 400*time.Millisecond)
+		defer osCancel()
+		if out, err := exec.CommandContext(osCtx, "/usr/bin/osascript", "-l", "JavaScript", "-e", script).Output(); err == nil {
 			var b displayBounds
 			if json.Unmarshal(bytes.TrimSpace(out), &b) == nil && b.Width > 0 {
 				macBoundsCache.mu.Lock()
-				macBoundsCache.bounds, macBoundsCache.fetched = b, time.Now()
+				macBoundsCache.bounds, macBoundsCache.fetched, macBoundsCache.failedAt = b, time.Now(), time.Time{}
 				macBoundsCache.mu.Unlock()
 				return b
 			}
 		}
+		macBoundsCache.mu.Lock()
+		macBoundsCache.failedAt = time.Now()
+		macBoundsCache.mu.Unlock()
 		return displayBounds{Width: 1440, Height: 900}
 	case "windows":
 		ps := `try { Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public static class Dpi { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); }'; [void][Dpi]::SetProcessDPIAware() } catch {}; Add-Type -AssemblyName System.Windows.Forms; $b=[System.Windows.Forms.SystemInformation]::VirtualScreen; @{x=$b.Left;y=$b.Top;width=$b.Width;height=$b.Height} | ConvertTo-Json -Compress`
@@ -75,6 +90,11 @@ func captureFallbackFrame(ctx context.Context, extraEnv []string, windowID strin
 	if runtime.GOOS == "linux" {
 		return captureLinuxFallbackFrame(ctx, extraEnv, windowID, maxDim, quality)
 	}
+	if runtime.GOOS == "darwin" {
+		if granted, supported := screenRecordingGrantedFn(); supported && !granted {
+			return nil, ErrScreenRecordingDenied
+		}
+	}
 	zzSet(maxDim <= 0, &maxDim, 1440)
 	zzSet(quality <= 0, &quality, 75)
 	tmpDir, err := os.MkdirTemp("", "bothub-frame-*")
@@ -84,16 +104,38 @@ func captureFallbackFrame(ctx context.Context, extraEnv []string, windowID strin
 	defer os.RemoveAll(tmpDir)
 	switch runtime.GOOS {
 	case "darwin":
-		if granted, supported := screenRecordingGrantedFn(); supported && !granted {
-			return nil, fmt.Errorf("%w: macOS Screen Recording permission is required", ErrScreenRecordingDenied)
-		}
-		rawPath, args, wid := filepath.Join(tmpDir, "raw.jpg"), []string{"-x", "-t", "jpg"}, strings.TrimPrefix(strings.TrimSpace(windowID), "w-")
 		var bounds displayBounds
 		if _, _, b, ok := mainDisplayMetricsWithEnv(ctx, extraEnv); ok && b.Width > 0 && b.Height > 0 {
 			bounds = b
 		} else {
 			bounds = fallbackBounds(ctx)
 		}
+		wid := strings.TrimPrefix(strings.TrimSpace(windowID), "w-")
+		// Fast zero-fork path: if an active ScreenCaptureKit session already holds
+		// a live GPU CVPixelBuffer, encode JPEG in memory instead of spawning
+		// /usr/sbin/screencapture + /usr/bin/sips (which takes 500ms+ and flashes
+		// the macOS menu bar screen-recording indicator on every frame).
+		if wid == "" && virtualDisplayIDFromEnv(extraEnv) == 0 {
+			if data, imgW, imgH, ok := CaptureActiveNativeJPEG(maxDim, quality); ok && len(data) > 0 {
+				if imgW <= 0 || imgH <= 0 {
+					if cfg, decErr := jpeg.DecodeConfig(bytes.NewReader(data)); decErr == nil {
+						imgW, imgH = cfg.Width, cfg.Height
+					}
+				}
+				return &FrameResult{
+					JPEGBase64:    base64.StdEncoding.EncodeToString(data),
+					ImageWidth:    imgW,
+					ImageHeight:   imgH,
+					LogicalX:      bounds.X,
+					LogicalY:      bounds.Y,
+					LogicalWidth:  bounds.Width,
+					LogicalHeight: bounds.Height,
+					Backend:       "sck-active-jpeg",
+					Timestamp:     time.Now().UnixMilli(),
+				}, nil
+			}
+		}
+		rawPath, args := filepath.Join(tmpDir, "raw.jpg"), []string{"-x", "-t", "jpg"}
 		if n, err := strconv.Atoi(wid); err == nil && n > 0 {
 			args = append(args, "-l", strconv.Itoa(n))
 		} else if virtualDisplayIDFromEnv(extraEnv) != 0 && bounds.Width > 0 && bounds.Height > 0 {
@@ -101,21 +143,23 @@ func captureFallbackFrame(ctx context.Context, extraEnv []string, windowID strin
 		}
 		args = append(args, rawPath)
 		scCtx, scCancel := context.WithTimeout(ctx, 2*time.Second)
-		out, err := exec.CommandContext(scCtx, "/usr/sbin/screencapture", args...).CombinedOutput()
-		scErr := scCtx.Err()
-		scCancel()
-		if err != nil {
+		defer scCancel()
+		if out, err := exec.CommandContext(scCtx, "/usr/sbin/screencapture", args...).CombinedOutput(); err != nil {
 			msg := strings.TrimSpace(string(out))
 			if msg == "" {
 				msg = err.Error()
+			}
+			timedOut := errors.Is(scCtx.Err(), context.DeadlineExceeded) || strings.Contains(strings.ToLower(msg), "signal: killed")
+			if timedOut {
+				if granted, supported := screenRecordingGrantedFn(); supported && granted {
+					return nil, fmt.Errorf("%w: screencapture timed out (%s)", ErrCaptureStalled, msg)
+				}
 			}
 			if IsScreenRecordingDeniedError(errors.New(msg)) {
 				return nil, fmt.Errorf("%w: %s", ErrScreenRecordingDenied, msg)
 			}
 			if granted, supported := screenRecordingGrantedFn(); supported && !granted {
 				return nil, fmt.Errorf("%w: %s", ErrScreenRecordingDenied, msg)
-			} else if supported && granted && (errors.Is(scErr, context.DeadlineExceeded) || strings.Contains(strings.ToLower(msg), "signal: killed")) {
-				return nil, fmt.Errorf("screencapture timed out: %s", msg)
 			}
 			return nil, classifyScreencaptureError(msg)
 		}
@@ -832,8 +876,12 @@ func macOSMediaKeyType(keyName, webCode string) (int, bool) {
 	return 0, false
 }
 func classifyScreencaptureError(msg string) error {
-	if low := strings.ToLower(msg); strings.Contains(low, "could not create image") || strings.Contains(low, "permission") || strings.Contains(low, "not permitted") {
+	low := strings.ToLower(msg)
+	if strings.Contains(low, "signal: killed") || strings.Contains(low, "deadline exceeded") || strings.Contains(low, "timed out") {
+		return fmt.Errorf("%w: screencapture timed out: %s", ErrCaptureStalled, msg)
+	}
+	if strings.Contains(low, "could not create image") || strings.Contains(low, "permission") || strings.Contains(low, "not permitted") {
 		return fmt.Errorf("%w: %s", ErrScreenRecordingDenied, msg)
 	}
-	return fmt.Errorf("screencapture failed (check Screen Recording permission): %s", msg)
+	return fmt.Errorf("screencapture failed: %s", msg)
 }
