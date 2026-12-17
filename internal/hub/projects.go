@@ -1617,31 +1617,37 @@ func (h *Hub) CheckoutProject(ctx context.Context, id string, req ProjectCheckou
 			expanded = filepath.Join(h.cfg.ProjectRoot, expanded)
 		}
 		expanded = filepath.Clean(expanded)
-		relayURL, relayCred, err := h.localRelayURLForProject(ctx, proj)
-		if err != nil {
-			return nil, err
-		}
 		localNodeID := h.localProjectNodeID()
-		res, err := project.CheckoutProject(ctx, project.CheckoutOptions{TargetDir: expanded, UpstreamURL: upstreamURL, UpstreamCredEnv: upstreamCred, AllowUpstream: req.AllowUpstream, RelayURL: relayURL, RemoteName: project.DefaultRemoteName, RefNamespace: proj.Relay.EffectiveRefNamespace(), SelfNodeID: localNodeID, RelayCredEnv: relayCred, FromRef: strings.TrimSpace(req.FromRef), Branch: strings.TrimSpace(req.Branch), ExpectedRoot: proj.RootCommit})
+		var res *project.CheckoutResult
+		relayURL, relayCred, err := h.localRelayURLForProject(ctx, proj)
 		if err != nil {
 			meshRes, meshErr := h.tryCheckoutProjectFromMeshPeer(ctx, proj, expanded)
 			if meshErr != nil {
 				return nil, err
 			}
 			res = meshRes
-		} else if res != nil && strings.TrimSpace(res.HeadSHA) == "" && strings.TrimSpace(res.RootCommit) == "" && len(h.meshGitSyncCandidates(ctx, proj.ID)) > 0 {
-			tmpDir := filepath.Join(filepath.Dir(expanded), "."+filepath.Base(expanded)+".mesh-tmp")
-			_ = os.RemoveAll(tmpDir)
-			if meshRes, meshErr := h.tryCheckoutProjectFromMeshPeer(ctx, proj, tmpDir); meshErr == nil {
-				_ = os.RemoveAll(expanded)
-				if rerr := os.Rename(tmpDir, expanded); rerr == nil {
-					meshRes.TargetDir = expanded
-					res = meshRes
+		} else {
+			res, err = project.CheckoutProject(ctx, project.CheckoutOptions{TargetDir: expanded, UpstreamURL: upstreamURL, UpstreamCredEnv: upstreamCred, AllowUpstream: req.AllowUpstream, RelayURL: relayURL, RemoteName: project.DefaultRemoteName, RefNamespace: proj.Relay.EffectiveRefNamespace(), SelfNodeID: localNodeID, RelayCredEnv: relayCred, FromRef: strings.TrimSpace(req.FromRef), Branch: strings.TrimSpace(req.Branch), ExpectedRoot: proj.RootCommit})
+			if err != nil {
+				meshRes, meshErr := h.tryCheckoutProjectFromMeshPeer(ctx, proj, expanded)
+				if meshErr != nil {
+					return nil, err
+				}
+				res = meshRes
+			} else if res != nil && strings.TrimSpace(res.HeadSHA) == "" && strings.TrimSpace(res.RootCommit) == "" && len(h.meshGitSyncCandidates(ctx, proj.ID)) > 0 {
+				tmpDir := filepath.Join(filepath.Dir(expanded), "."+filepath.Base(expanded)+".mesh-tmp")
+				_ = os.RemoveAll(tmpDir)
+				if meshRes, meshErr := h.tryCheckoutProjectFromMeshPeer(ctx, proj, tmpDir); meshErr == nil {
+					_ = os.RemoveAll(expanded)
+					if rerr := os.Rename(tmpDir, expanded); rerr == nil {
+						meshRes.TargetDir = expanded
+						res = meshRes
+					} else {
+						_ = os.RemoveAll(tmpDir)
+					}
 				} else {
 					_ = os.RemoveAll(tmpDir)
 				}
-			} else {
-				_ = os.RemoveAll(tmpDir)
 			}
 		}
 		var wsID string
@@ -3068,28 +3074,62 @@ func (h *Hub) resolveProjectForMount(deviceID, workspaceID, workdir string) (pro
 	}
 	return project.ProjectConfig{}, "", false
 }
+var (
+	handoffFlushPushTimeout  = 7 * time.Second
+	handoffFlushFetchTimeout = 8 * time.Second
+)
+
+type taskProjectHandoffRequest struct {
+	ProjectID    string
+	FromRef      string
+	Branch       string
+	DeviceID     string
+	WorkspaceID  string
+	Workdir      string
+	IncludeDirty bool
+}
+
+type taskProjectHandoffResult struct {
+	WorkspaceID      string
+	Workdir          string
+	ResolvedFromRef  string
+	DivergenceNotice string
+	FlushedPeers     []string
+}
+
 func (h *Hub) prepareTaskProjectContext(ctx context.Context, projectID, fromRef, deviceID, workspaceID, workdir string) (resolvedWSID, resolvedWorkdir string, err error) {
-	pid := strings.TrimSpace(projectID)
-	resolvedWSID, resolvedWorkdir = strings.TrimSpace(workspaceID), strings.TrimSpace(workdir)
+	res, err := h.prepareTaskProjectHandoff(ctx, taskProjectHandoffRequest{
+		ProjectID:   projectID,
+		FromRef:     fromRef,
+		DeviceID:    deviceID,
+		WorkspaceID: workspaceID,
+		Workdir:     workdir,
+	})
+	if err != nil {
+		return "", "", err
+	}
+	return res.WorkspaceID, res.Workdir, nil
+}
+
+func (h *Hub) prepareTaskProjectHandoff(ctx context.Context, req taskProjectHandoffRequest) (*taskProjectHandoffResult, error) {
+	pid := strings.TrimSpace(req.ProjectID)
+	resolvedWSID, resolvedWorkdir := strings.TrimSpace(req.WorkspaceID), strings.TrimSpace(req.Workdir)
 	if pid == "" {
-		return resolvedWSID, resolvedWorkdir, nil
+		return &taskProjectHandoffResult{WorkspaceID: resolvedWSID, Workdir: resolvedWorkdir}, nil
 	}
 	proj, ok := h.findProjectConfig(pid)
 	if !ok {
-		return "", "", fmt.Errorf("project %q not found: %w", pid, ErrProjectNotFound)
+		return nil, fmt.Errorf("project %q not found: %w", pid, ErrProjectNotFound)
 	}
-	ref := strings.TrimSpace(fromRef)
+	ref := strings.TrimSpace(req.FromRef)
 	if ref != "" {
 		if err := project.ValidateRefName(ref); err != nil {
-			return "", "", err
+			return nil, err
 		}
 	}
-	if srcNode := extractSourceNodeFromRef(ref, proj.Relay.EffectiveRefNamespace(), h.knownProjectNodes(proj.ID)); srcNode != "" {
-		pushCtx, pushCancel := context.WithTimeout(ctx, 20*time.Second)
-		h.bestEffortPushNodeForProject(pushCtx, proj, srcNode)
-		pushCancel()
-	}
-	if h.isLocalNodeTarget(deviceID) {
+	isLocalTarget := h.isLocalNodeTarget(req.DeviceID)
+	var targetRemoteNode node.NodeInfo
+	if isLocalTarget {
 		var matched *config.NodeWorkspaceConfig
 		for _, ws := range h.snapshotLocalWorkspaces() {
 			if strings.TrimSpace(ws.ProjectID) != proj.ID {
@@ -3103,50 +3143,592 @@ func (h *Hub) prepareTaskProjectContext(ctx context.Context, projectID, fromRef,
 			break
 		}
 		if matched == nil && resolvedWorkdir == "" {
-			return "", "", fmt.Errorf("project %q is not mounted on local host", proj.ID)
+			return nil, fmt.Errorf("project %q is not mounted on local host", proj.ID)
 		}
 		if matched != nil {
 			resolvedWorkdir, resolvedWSID = cmp.Or(resolvedWorkdir, matched.Path), cmp.Or(resolvedWSID, matched.ID)
 		}
+	} else {
+		if h.nodes == nil {
+			return nil, fmt.Errorf("node %q is offline: %w", req.DeviceID, ErrNodeOffline)
+		}
+		info, found := h.nodes.Get(strings.TrimSpace(req.DeviceID))
+		if !found || !info.Connected {
+			return nil, fmt.Errorf("node %q is offline: %w", req.DeviceID, ErrNodeOffline)
+		}
+		targetRemoteNode = info
+		var matchedWS *node.NodeWorkspace
+		for i := range info.Workspaces {
+			ws := info.Workspaces[i]
+			if strings.TrimSpace(ws.ProjectID) != proj.ID {
+				continue
+			}
+			if resolvedWSID != "" && ws.ID != resolvedWSID {
+				continue
+			}
+			cp := ws
+			matchedWS = &cp
+			break
+		}
+		if matchedWS == nil && resolvedWorkdir == "" {
+			return nil, fmt.Errorf("project %q is not mounted on node %q", proj.ID, req.DeviceID)
+		}
+		if matchedWS != nil {
+			resolvedWSID, resolvedWorkdir = cmp.Or(resolvedWSID, matchedWS.ID), cmp.Or(resolvedWorkdir, matchedWS.Path)
+		}
+	}
+
+	explicitSrcNode := extractSourceNodeFromRef(ref, proj.Relay.EffectiveRefNamespace(), h.knownProjectNodes(proj.ID))
+	flushedPeers := h.handoffFlushOtherPeersForProject(ctx, proj, req.DeviceID, explicitSrcNode, req.IncludeDirty)
+
+	if isLocalTarget {
 		if resolvedWorkdir != "" {
 			if relayURL, credEnv, rErr := h.localRelayURLForProject(ctx, proj); rErr == nil {
-				fctx, fcancel := context.WithTimeout(ctx, 30*time.Second)
-				_, _ = project.FetchNodeRefs(fctx, project.FetchOptions{Dir: resolvedWorkdir, SelfNodeID: h.localProjectNodeID(), RemoteName: project.DefaultRemoteName, RemoteURL: relayURL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: credEnv})
+				fctx, fcancel := context.WithTimeout(ctx, handoffFlushFetchTimeout)
+				fres, ferr := project.FetchNodeRefs(fctx, project.FetchOptions{
+					Dir:          resolvedWorkdir,
+					SelfNodeID:   h.localProjectNodeID(),
+					RemoteName:   project.DefaultRemoteName,
+					RemoteURL:    relayURL,
+					RefNamespace: proj.Relay.EffectiveRefNamespace(),
+					CredEnvVar:   credEnv,
+				})
 				fcancel()
+				if ferr != nil {
+					log.Printf("[projects] handoff fetch skipped project=%s node=%s err=%s", proj.ID, h.localProjectNodeID(), compactLogError(ferr))
+				} else if fres != nil && fres.Deferred {
+					log.Printf("[projects] handoff fetch deferred project=%s node=%s busyOp=%s", proj.ID, h.localProjectNodeID(), fres.BusyOp)
+				}
 			}
 		}
-		return resolvedWSID, resolvedWorkdir, nil
+	} else {
+		fctx, fcancel := context.WithTimeout(ctx, handoffFlushFetchTimeout)
+		rpcRes, _, ferr := h.nodes.Call(fctx, targetRemoteNode.ID, "project_sync", node.ProjectSyncArgs{
+			ProjectID:    proj.ID,
+			WorkspaceID:  resolvedWSID,
+			Path:         resolvedWorkdir,
+			Direction:    "fetch",
+			RemoteName:   project.DefaultRemoteName,
+			RelayMode:    proj.Relay.EffectiveMode(),
+			RelayURL:     proj.Relay.URL,
+			RefNamespace: proj.Relay.EffectiveRefNamespace(),
+			CredEnvVar:   proj.Relay.CredEnvVar,
+			ExpectedRoot: proj.RootCommit,
+		}, handoffFlushFetchTimeout)
+		fcancel()
+		if ferr != nil {
+			log.Printf("[projects] handoff fetch skipped project=%s node=%s err=%s", proj.ID, targetRemoteNode.ID, compactLogError(ferr))
+		} else if rpcRes == nil || !rpcRes.OK {
+			log.Printf("[projects] handoff fetch deferred project=%s node=%s err=%v", proj.ID, targetRemoteNode.ID, parseNodeRPCError(rpcRes, "remote fetch failed"))
+		}
+	}
+
+	res := &taskProjectHandoffResult{
+		WorkspaceID:  resolvedWSID,
+		Workdir:      resolvedWorkdir,
+		FlushedPeers: flushedPeers,
+	}
+	if ref == "" {
+		res.ResolvedFromRef, res.DivergenceNotice = h.resolveTaskAutoAlignRef(ctx, proj, req.DeviceID, resolvedWorkdir, req.Branch, req.IncludeDirty)
+	}
+	return res, nil
+}
+
+type handoffPeerCandidate struct {
+	nodeID   string
+	isLocal  bool
+	explicit bool
+	freshAt  time.Time
+}
+
+func (h *Hub) handoffFlushOtherPeersForProject(ctx context.Context, proj project.ProjectConfig, targetDeviceID, explicitSrcNode string, includeDirty bool) []string {
+	if h == nil {
+		return nil
+	}
+	localID := h.localProjectNodeID()
+	targetIsLocal := h.isLocalNodeTarget(targetDeviceID)
+	targetCanon := strings.TrimSpace(targetDeviceID)
+	if targetIsLocal {
+		targetCanon = localID
+	}
+	freshness := h.peerProjectFreshness(ctx, proj.ID)
+
+	var cands []handoffPeerCandidate
+	seen := make(map[string]bool)
+	addCand := func(nodeID string, isLocal bool) {
+		key := strings.ToLower(strings.TrimSpace(nodeID))
+		if key == "" || seen[key] {
+			return
+		}
+		if isLocal && targetIsLocal {
+			return
+		}
+		if !isLocal && strings.EqualFold(strings.TrimSpace(nodeID), targetCanon) {
+			return
+		}
+		seen[key] = true
+		cands = append(cands, handoffPeerCandidate{
+			nodeID:   strings.TrimSpace(nodeID),
+			isLocal:  isLocal,
+			explicit: explicitSrcNode != "" && (strings.EqualFold(nodeID, explicitSrcNode) || (isLocal && h.isLocalNodeTarget(explicitSrcNode))),
+			freshAt:  freshness[key],
+		})
+	}
+
+	if !targetIsLocal {
+		for _, ws := range h.snapshotLocalWorkspaces() {
+			if strings.TrimSpace(ws.ProjectID) != proj.ID {
+				continue
+			}
+			if ws.IsSyncEnabled() || (explicitSrcNode != "" && h.isLocalNodeTarget(explicitSrcNode)) {
+				addCand(localID, true)
+				break
+			}
+		}
+	}
+	if h.nodes != nil {
+		for _, n := range h.nodes.List() {
+			if !n.Connected || n.Reconnecting {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(n.ID), targetCanon) {
+				continue
+			}
+			for _, ws := range n.Workspaces {
+				if strings.TrimSpace(ws.ProjectID) != proj.ID {
+					continue
+				}
+				if ws.IsSyncEnabled() || (explicitSrcNode != "" && strings.EqualFold(n.ID, explicitSrcNode)) {
+					addCand(n.ID, false)
+					break
+				}
+			}
+		}
+	}
+	if len(cands) == 0 {
+		return nil
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].explicit != cands[j].explicit {
+			return cands[i].explicit
+		}
+		if !cands[i].freshAt.Equal(cands[j].freshAt) {
+			return cands[i].freshAt.After(cands[j].freshAt)
+		}
+		return strings.ToLower(cands[i].nodeID) < strings.ToLower(cands[j].nodeID)
+	})
+
+	pushCtx, cancel := context.WithTimeout(ctx, handoffFlushPushTimeout)
+	defer cancel()
+
+	var mu sync.Mutex
+	var flushed []string
+	var wg sync.WaitGroup
+	for _, cand := range cands {
+		wg.Add(1)
+		go func(c handoffPeerCandidate) {
+			defer wg.Done()
+			if h.handoffPushSinglePeer(pushCtx, proj, c.nodeID, c.isLocal, includeDirty) {
+				mu.Lock()
+				flushed = append(flushed, c.nodeID)
+				mu.Unlock()
+			}
+		}(cand)
+	}
+	wg.Wait()
+	if len(flushed) > 0 {
+		sort.Strings(flushed)
+		h.invalidateMirrorDigest(proj.ID)
+		if h.mirrors != nil {
+			h.mirrors.InvalidateInspectCache(proj.ID)
+		}
+	}
+	return flushed
+}
+
+func (h *Hub) handoffPushSinglePeer(ctx context.Context, proj project.ProjectConfig, nodeID string, isLocal, includeDirty bool) bool {
+	if isLocal {
+		localID := h.localProjectNodeID()
+		relayURL, credEnv, err := h.localRelayURLForProject(ctx, proj)
+		if err != nil {
+			log.Printf("[projects] handoff flush push skipped project=%s node=%s err=%s", proj.ID, localID, compactLogError(err))
+			return false
+		}
+		pushedAny := false
+		for _, ws := range h.snapshotLocalWorkspaces() {
+			if strings.TrimSpace(ws.ProjectID) != proj.ID {
+				continue
+			}
+			sw := proj.Sync.ShadowWIP
+			if ws.ShadowWIP != nil {
+				sw = *ws.ShadowWIP
+			}
+			if includeDirty {
+				sw = true
+			}
+			pres, perr := project.PushNodeRefs(ctx, project.PushOptions{
+				Dir:          ws.Path,
+				NodeID:       localID,
+				RemoteName:   project.DefaultRemoteName,
+				RemoteURL:    relayURL,
+				RefNamespace: proj.Relay.EffectiveRefNamespace(),
+				CredEnvVar:   credEnv,
+				ShadowWIP:    sw,
+				ExpectedRoot: proj.RootCommit,
+			})
+			if perr != nil {
+				log.Printf("[projects] handoff flush push skipped project=%s node=%s err=%s", proj.ID, localID, compactLogError(perr))
+				continue
+			}
+			if pres != nil && pres.Deferred {
+				log.Printf("[projects] handoff flush push deferred project=%s node=%s busyOp=%s", proj.ID, localID, pres.BusyOp)
+				continue
+			}
+			if pres != nil && pres.Pushed {
+				h.recordLocalMountDigest(proj.ID, localID, ws.Path, pres.RefsDigest)
+				h.recordMountSync(proj.ID, localID, ws.Path, "", false, nil)
+				h.notifyAfterPush(proj, localID, pres.PushedRefs)
+				pushedAny = true
+			}
+		}
+		return pushedAny
 	}
 	if h.nodes == nil {
-		return "", "", fmt.Errorf("node %q is offline: %w", deviceID, ErrNodeOffline)
+		return false
 	}
-	info, found := h.nodes.Get(strings.TrimSpace(deviceID))
-	if !found || !info.Connected {
-		return "", "", fmt.Errorf("node %q is offline: %w", deviceID, ErrNodeOffline)
+	info, ok := h.nodes.Get(strings.TrimSpace(nodeID))
+	if !ok || !info.Connected || info.Reconnecting {
+		return false
 	}
-	var matchedWS *node.NodeWorkspace
-	for i := range info.Workspaces {
-		ws := info.Workspaces[i]
+	pushedAny := false
+	for _, ws := range info.Workspaces {
 		if strings.TrimSpace(ws.ProjectID) != proj.ID {
 			continue
 		}
-		if resolvedWSID != "" && ws.ID != resolvedWSID {
+		sw := proj.Sync.ShadowWIP
+		if ws.ShadowWIP != nil {
+			sw = *ws.ShadowWIP
+		}
+		if includeDirty {
+			sw = true
+		}
+		rpcRes, _, err := h.nodes.Call(ctx, info.ID, "project_sync", node.ProjectSyncArgs{
+			ProjectID:    proj.ID,
+			WorkspaceID:  ws.ID,
+			Direction:    "push",
+			RemoteName:   project.DefaultRemoteName,
+			RelayMode:    proj.Relay.EffectiveMode(),
+			RelayURL:     proj.Relay.URL,
+			RefNamespace: proj.Relay.EffectiveRefNamespace(),
+			CredEnvVar:   proj.Relay.CredEnvVar,
+			ShadowWIP:    &sw,
+			ExpectedRoot: proj.RootCommit,
+		}, handoffFlushPushTimeout)
+		if err != nil {
+			log.Printf("[projects] handoff flush push skipped project=%s node=%s err=%s", proj.ID, info.ID, compactLogError(err))
 			continue
 		}
-		cp := ws
-		matchedWS = &cp
-		break
+		if rpcRes == nil || !rpcRes.OK {
+			log.Printf("[projects] handoff flush push deferred project=%s node=%s err=%v", proj.ID, info.ID, parseNodeRPCError(rpcRes, "remote push failed"))
+			continue
+		}
+		var pushOut struct {
+			Pushed   bool   `json:"pushed"`
+			Deferred bool   `json:"deferred"`
+			BusyOp   string `json:"busyOp"`
+		}
+		if strings.TrimSpace(rpcRes.Output) != "" && json.Unmarshal([]byte(rpcRes.Output), &pushOut) == nil {
+			if pushOut.Deferred {
+				log.Printf("[projects] handoff flush push deferred project=%s node=%s busyOp=%s", proj.ID, info.ID, pushOut.BusyOp)
+				continue
+			}
+			if pushOut.Pushed {
+				pushedAny = true
+			}
+		} else {
+			pushedAny = true
+		}
 	}
-	if matchedWS == nil && resolvedWorkdir == "" {
-		return "", "", fmt.Errorf("project %q is not mounted on node %q", proj.ID, deviceID)
+	return pushedAny
+}
+
+type branchPeerTip struct {
+	nodeID      string
+	fullRef     string
+	sha         string
+	shortSHA    string
+	committedAt string
+}
+
+func shortGitSHA(sha string) string {
+	s := strings.TrimSpace(sha)
+	if len(s) > 7 {
+		return s[:7]
 	}
-	if matchedWS != nil {
-		resolvedWSID, resolvedWorkdir = cmp.Or(resolvedWSID, matchedWS.ID), cmp.Or(resolvedWorkdir, matchedWS.Path)
+	return s
+}
+
+func isGitAncestor(ctx context.Context, dir, ancestorSHA, descendantSHA string) bool {
+	a, d := strings.TrimSpace(ancestorSHA), strings.TrimSpace(descendantSHA)
+	if a == "" || d == "" {
+		return false
 	}
-	fctx, fcancel := context.WithTimeout(ctx, 30*time.Second)
-	_, _, _ = h.nodes.Call(fctx, info.ID, "project_sync", node.ProjectSyncArgs{ProjectID: proj.ID, WorkspaceID: resolvedWSID, Path: resolvedWorkdir, Direction: "fetch", RemoteName: project.DefaultRemoteName, RelayMode: proj.Relay.EffectiveMode(), RelayURL: proj.Relay.URL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: proj.Relay.CredEnvVar, ExpectedRoot: proj.RootCommit}, 30*time.Second)
-	fcancel()
-	return resolvedWSID, resolvedWorkdir, nil
+	if strings.EqualFold(a, d) {
+		return true
+	}
+	_, err := runGit(ctx, dir, []string{"GIT_OPTIONAL_LOCKS=0"}, "merge-base", "--is-ancestor", a, d)
+	return err == nil
+}
+
+func hasGitCommit(ctx context.Context, dir, sha string) bool {
+	s := strings.TrimSpace(sha)
+	if dir == "" || s == "" {
+		return false
+	}
+	_, err := runGit(ctx, dir, []string{"GIT_OPTIONAL_LOCKS=0"}, "rev-parse", "--verify", s+"^{commit}")
+	return err == nil
+}
+
+func formatBranchDivergenceNotice(projectID, branch string, tips []branchPeerTip) string {
+	if len(tips) == 0 {
+		return ""
+	}
+	sorted := append([]branchPeerTip(nil), tips...)
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].nodeID != sorted[j].nodeID {
+			return strings.ToLower(sorted[i].nodeID) < strings.ToLower(sorted[j].nodeID)
+		}
+		return sorted[i].fullRef < sorted[j].fullRef
+	})
+	var b strings.Builder
+	fmt.Fprintf(&b, "[Mesh Sync Divergence Notice]\nProject %q branch %q has diverged across mesh peers; auto-alignment was skipped to avoid silently picking or overwriting a branch tip.\nDiverged peer refs:\n", projectID, branch)
+	for _, tip := range sorted {
+		refLabel := strings.TrimSpace(tip.fullRef)
+		if refLabel == "" {
+			refLabel = tip.nodeID + "/" + branch
+		}
+		fmt.Fprintf(&b, "- %s: %s (%s)\n", tip.nodeID, refLabel, cmp.Or(tip.shortSHA, shortGitSHA(tip.sha)))
+	}
+	b.WriteString("Specify fromRef explicitly (for example <nodeId>/" + branch + ") or reconcile the diverged branches before syncing.")
+	return b.String()
+}
+
+func (h *Hub) buildProjectMirrorDivergenceNotice(ctx context.Context, proj project.ProjectConfig) string {
+	if h == nil || h.mirrors == nil {
+		return ""
+	}
+	st, err := h.inspectProjectMirror(ctx, proj)
+	if err != nil || st == nil || !st.Exists || len(st.Comparisons) == 0 {
+		return ""
+	}
+	var notices []string
+	for _, comp := range st.Comparisons {
+		if !comp.Diverged {
+			continue
+		}
+		tips := make([]branchPeerTip, 0, len(comp.Nodes))
+		for _, n := range comp.Nodes {
+			if strings.TrimSpace(n.SHA) == "" {
+				continue
+			}
+			tips = append(tips, branchPeerTip{
+				nodeID:      n.NodeID,
+				fullRef:     n.FullRef,
+				sha:         n.SHA,
+				shortSHA:    cmp.Or(n.ShortSHA, shortGitSHA(n.SHA)),
+				committedAt: n.CommittedAt,
+			})
+		}
+		if len(tips) >= 2 {
+			notices = append(notices, formatBranchDivergenceNotice(proj.ID, comp.Branch, tips))
+		}
+	}
+	return strings.Join(notices, "\n\n")
+}
+
+func (h *Hub) resolveTaskAutoAlignRef(ctx context.Context, proj project.ProjectConfig, deviceID, resolvedWorkdir, requestedBranch string, includeDirty bool) (resolvedFromRef, divergenceNotice string) {
+	if h == nil || h.mirrors == nil {
+		return "", ""
+	}
+	mirrorStatus, err := h.inspectProjectMirror(ctx, proj)
+	if err != nil || mirrorStatus == nil || !mirrorStatus.Exists || len(mirrorStatus.Comparisons) == 0 {
+		return "", ""
+	}
+	mirrorPath, err := h.mirrors.MirrorPath(proj.ID)
+	if err != nil {
+		return "", ""
+	}
+
+	isLocal := h.isLocalNodeTarget(deviceID)
+	targetNodeID := strings.TrimSpace(deviceID)
+	if isLocal {
+		targetNodeID = h.localProjectNodeID()
+	}
+
+	var targetCurrentBranch string
+	var targetLocalDirty bool
+	if isLocal && resolvedWorkdir != "" {
+		if b, dirty, isGit := project.FastProbeBranchAndDirty(ctx, resolvedWorkdir); isGit {
+			targetCurrentBranch, targetLocalDirty = strings.TrimSpace(b), dirty
+		}
+	}
+
+	findComp := func(branchName string) *project.BranchComparison {
+		want := strings.TrimSpace(branchName)
+		if want == "" {
+			return nil
+		}
+		for i := range mirrorStatus.Comparisons {
+			if mirrorStatus.Comparisons[i].Branch == want {
+				return &mirrorStatus.Comparisons[i]
+			}
+		}
+		return nil
+	}
+	var comp *project.BranchComparison
+	for _, candidateBranch := range []string{requestedBranch, targetCurrentBranch, proj.DefaultBranch, mirrorStatus.DefaultBranch} {
+		if c := findComp(candidateBranch); c != nil {
+			comp = c
+			break
+		}
+	}
+	if comp == nil {
+		return "", ""
+	}
+
+	var targetSHA string
+	if isLocal && resolvedWorkdir != "" {
+		if sha, rerr := runGit(ctx, resolvedWorkdir, []string{"GIT_OPTIONAL_LOCKS=0"}, "rev-parse", "--verify", "refs/heads/"+comp.Branch+"^{commit}"); rerr == nil && strings.TrimSpace(sha) != "" {
+			targetSHA = strings.TrimSpace(sha)
+		} else if sha, herr := runGit(ctx, resolvedWorkdir, []string{"GIT_OPTIONAL_LOCKS=0"}, "rev-parse", "--verify", "HEAD^{commit}"); herr == nil && strings.TrimSpace(sha) != "" {
+			targetSHA = strings.TrimSpace(sha)
+		}
+	} else {
+		for _, n := range comp.Nodes {
+			if strings.EqualFold(strings.TrimSpace(n.NodeID), targetNodeID) {
+				targetSHA = strings.TrimSpace(n.SHA)
+				break
+			}
+		}
+	}
+
+	tips := make([]branchPeerTip, 0, len(comp.Nodes)+1)
+	replacedTarget := false
+	for _, n := range comp.Nodes {
+		sha := strings.TrimSpace(n.SHA)
+		if sha == "" {
+			continue
+		}
+		if isLocal && targetSHA != "" && strings.EqualFold(strings.TrimSpace(n.NodeID), targetNodeID) {
+			tips = append(tips, branchPeerTip{
+				nodeID:      targetNodeID,
+				fullRef:     cmp.Or(n.FullRef, "refs/heads/"+comp.Branch),
+				sha:         targetSHA,
+				shortSHA:    shortGitSHA(targetSHA),
+				committedAt: n.CommittedAt,
+			})
+			replacedTarget = true
+			continue
+		}
+		tips = append(tips, branchPeerTip{
+			nodeID:      n.NodeID,
+			fullRef:     n.FullRef,
+			sha:         sha,
+			shortSHA:    cmp.Or(n.ShortSHA, shortGitSHA(sha)),
+			committedAt: n.CommittedAt,
+		})
+	}
+	if isLocal && targetSHA != "" && !replacedTarget {
+		tips = append(tips, branchPeerTip{
+			nodeID:   targetNodeID,
+			fullRef:  "refs/heads/" + comp.Branch,
+			sha:      targetSHA,
+			shortSHA: shortGitSHA(targetSHA),
+		})
+	}
+
+	ancestorCheck := func(ancSHA, descSHA string) (isAnc bool, known bool) {
+		if strings.EqualFold(ancSHA, descSHA) {
+			return true, true
+		}
+		if isLocal && resolvedWorkdir != "" && hasGitCommit(ctx, resolvedWorkdir, ancSHA) && hasGitCommit(ctx, resolvedWorkdir, descSHA) {
+			return isGitAncestor(ctx, resolvedWorkdir, ancSHA, descSHA), true
+		}
+		if hasGitCommit(ctx, mirrorPath, ancSHA) && hasGitCommit(ctx, mirrorPath, descSHA) {
+			return isGitAncestor(ctx, mirrorPath, ancSHA, descSHA), true
+		}
+		return false, false
+	}
+
+	diverged := comp.Diverged
+	if !diverged && len(tips) > 1 {
+	pairCheck:
+		for i := 0; i < len(tips); i++ {
+			for j := i + 1; j < len(tips); j++ {
+				if strings.EqualFold(tips[i].sha, tips[j].sha) {
+					continue
+				}
+				iAncJ, okIJ := ancestorCheck(tips[i].sha, tips[j].sha)
+				jAncI, okJI := ancestorCheck(tips[j].sha, tips[i].sha)
+				if okIJ && okJI && !iAncJ && !jAncI {
+					diverged = true
+					break pairCheck
+				}
+			}
+		}
+	}
+	if diverged {
+		return "", formatBranchDivergenceNotice(proj.ID, comp.Branch, tips)
+	}
+
+	if includeDirty && targetLocalDirty {
+		return "", ""
+	}
+	if targetSHA == "" {
+		return "", ""
+	}
+
+	var best *branchPeerTip
+	for i := range tips {
+		cand := tips[i]
+		if strings.EqualFold(strings.TrimSpace(cand.nodeID), targetNodeID) {
+			continue
+		}
+		if strings.EqualFold(cand.sha, targetSHA) {
+			continue
+		}
+		ahead, ok := ancestorCheck(targetSHA, cand.sha)
+		if !ok || !ahead {
+			continue
+		}
+		if best == nil {
+			cp := cand
+			best = &cp
+			continue
+		}
+		if strings.EqualFold(best.sha, cand.sha) {
+			if parseSyncTimestamp(cand.committedAt).After(parseSyncTimestamp(best.committedAt)) ||
+				(parseSyncTimestamp(cand.committedAt).Equal(parseSyncTimestamp(best.committedAt)) && strings.ToLower(cand.nodeID) < strings.ToLower(best.nodeID)) {
+				cp := cand
+				best = &cp
+			}
+			continue
+		}
+		if candAhead, cok := ancestorCheck(best.sha, cand.sha); cok && candAhead {
+			cp := cand
+			best = &cp
+		}
+	}
+	if best == nil || strings.TrimSpace(best.fullRef) == "" {
+		return "", ""
+	}
+	if isLocal && resolvedWorkdir != "" {
+		if _, rerr := resolveTaskFromRef(ctx, resolvedWorkdir, best.fullRef, proj.Relay.EffectiveRefNamespace()); rerr != nil {
+			log.Printf("[projects] auto-align ref %q not yet resolvable in %q: %v", best.fullRef, resolvedWorkdir, rerr)
+			return "", ""
+		}
+	}
+	return best.fullRef, ""
 }
 func (h *Hub) knownProjectNodes(projectID string) map[string]bool {
 	out, localID := make(map[string]bool), h.localProjectNodeID()

@@ -6,6 +6,8 @@ import (
 	"bot-hub/internal/project"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -86,7 +88,12 @@ func (h *Hub) GetProjectContext(ctx context.Context, req ProjectContextRequest) 
 			if err := project.ValidateRefName(ref); err != nil {
 				return nil, err
 			}
-			return h.collectMirrorProjectContext(ctx, proj, nodeID, ref, maxChars)
+			pctx, err := h.collectMirrorProjectContext(ctx, proj, nodeID, ref, maxChars)
+			if err != nil {
+				return nil, err
+			}
+			h.appendProjectDivergenceNotice(ctx, proj, pctx)
+			return pctx, nil
 		}
 		findLocalMount := func() *config.NodeWorkspaceConfig {
 			for _, ws := range h.snapshotLocalWorkspaces() {
@@ -104,26 +111,39 @@ func (h *Hub) GetProjectContext(ctx context.Context, req ProjectContextRequest) 
 		if nodeID != "" {
 			if h.isLocalNodeTarget(nodeID) {
 				if ws := findLocalMount(); ws != nil {
-					return h.collectLocalDirContext(ctx, ws.Path, proj.ID, ws.ID, maxChars)
+					pctx, err := h.collectLocalDirContext(ctx, ws.Path, proj.ID, ws.ID, maxChars)
+					if err != nil {
+						return nil, err
+					}
+					h.appendProjectDivergenceNotice(ctx, proj, pctx)
+					return pctx, nil
 				}
 				if rawPath != "" {
 					dir, err := h.resolveAdHocLocalContextPath(ctx, rawPath)
 					if err != nil {
 						return nil, err
 					}
-					return h.collectLocalDirContext(ctx, dir, proj.ID, wsID, maxChars)
+					pctx, err := h.collectLocalDirContext(ctx, dir, proj.ID, wsID, maxChars)
+					if err != nil {
+						return nil, err
+					}
+					h.appendProjectDivergenceNotice(ctx, proj, pctx)
+					return pctx, nil
 				}
 				if pctx, merr := h.collectMirrorProjectContext(ctx, proj, h.localProjectNodeID(), "", maxChars); merr == nil {
+					h.appendProjectDivergenceNotice(ctx, proj, pctx)
 					return pctx, nil
 				}
 				return nil, fmt.Errorf("project %q is not mounted on local host", proj.ID)
 			}
 			pctx, rpcErr := h.callNodeProjectContext(ctx, nodeID, node.ProjectContextArgs{ProjectID: proj.ID, WorkspaceID: wsID, Path: rawPath, MaxChars: maxChars})
 			if rpcErr == nil {
+				h.appendProjectDivergenceNotice(ctx, proj, pctx)
 				return pctx, nil
 			}
 			if rawPath == "" {
 				if mpctx, merr := h.collectMirrorProjectContext(ctx, proj, nodeID, "", maxChars); merr == nil {
+					h.appendProjectDivergenceNotice(ctx, proj, mpctx)
 					return mpctx, nil
 				}
 			}
@@ -131,6 +151,7 @@ func (h *Hub) GetProjectContext(ctx context.Context, req ProjectContextRequest) 
 		}
 		if ws := findLocalMount(); ws != nil {
 			if pctx, lerr := h.collectLocalDirContext(ctx, ws.Path, proj.ID, ws.ID, maxChars); lerr == nil {
+				h.appendProjectDivergenceNotice(ctx, proj, pctx)
 				return pctx, nil
 			}
 		}
@@ -157,11 +178,13 @@ func (h *Hub) GetProjectContext(ctx context.Context, req ProjectContextRequest) 
 			sort.Slice(cands, func(i, j int) bool { return cands[i].nodeID < cands[j].nodeID })
 			for _, c := range cands {
 				if pctx, err := h.callNodeProjectContext(ctx, c.nodeID, node.ProjectContextArgs{ProjectID: proj.ID, WorkspaceID: c.wsID, MaxChars: maxChars}); err == nil {
+					h.appendProjectDivergenceNotice(ctx, proj, pctx)
 					return pctx, nil
 				}
 			}
 		}
 		if mpctx, merr := h.collectMirrorProjectContext(ctx, proj, "", "", maxChars); merr == nil {
+			h.appendProjectDivergenceNotice(ctx, proj, mpctx)
 			return mpctx, nil
 		}
 		return nil, fmt.Errorf("project %q has no accessible local mount, online node mount, or mirror snapshot", proj.ID)
@@ -252,4 +275,22 @@ func (h *Hub) resolveProjectAutoDevice(projectID, preferredNodeID string) (strin
 		return "", fmt.Errorf("project %q is not mounted locally and is mounted on multiple online nodes (%s); specify --device or bind %s@<nodeId>", pid, strings.Join(onlineNodes, ", "), pid)
 	}
 	return "", nil
+}
+
+func (h *Hub) appendProjectDivergenceNotice(ctx context.Context, proj project.ProjectConfig, pctx *project.ProjectContext) {
+	if h == nil || pctx == nil {
+		return
+	}
+	notice := h.buildProjectMirrorDivergenceNotice(ctx, proj)
+	if notice == "" {
+		return
+	}
+	pctx.Instructions = append(pctx.Instructions, project.ContextInstruction{
+		Path:    ".pebble/mesh-divergence-notice.md",
+		Kind:    project.ContextKindRule,
+		Content: notice,
+		Bytes:   len(notice),
+	})
+	sum := sha256.Sum256([]byte(pctx.Digest + "\n" + notice))
+	pctx.Digest = hex.EncodeToString(sum[:])
 }
