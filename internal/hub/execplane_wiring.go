@@ -707,7 +707,7 @@ func buildSplitPlacementInstructions(rec taskPlacementRecord) string {
 	targetID := cmp.Or(strings.TrimSpace(rec.TargetDeviceID), d.HandsPeerID)
 	switch d.Mode {
 	case execplane.ModeSplitRemoteShell:
-		lines := []string{"# Pebble Brain-Hands Split Execution (Pinned Remote Shell)", fmt.Sprintf("- Placement mode: `%s` (Brain peer: `%s`, Hands target peer: `%s`).", d.Mode, d.BrainPeerID, targetID), fmt.Sprintf("- Target peer `%s` does not host your CLI harness/auth locally; zero-proxy policy keeps your Brain on `%s`.", targetID, d.BrainPeerID), fmt.Sprintf("- NEVER edit files on your own Brain host disk for this task. Pin all command execution and file operations to target device `%s` (e.g. `node_exec`, `node_file_read`, `node_file_write`, or remote shell targeting `%s`).", targetID, targetID)}
+		lines := []string{"# Pebble Brain-Hands Split Execution (Pinned Remote Shell)", fmt.Sprintf("- Placement mode: `%s` (Brain peer: `%s`, Hands target peer: `%s`).", d.Mode, d.BrainPeerID, targetID), fmt.Sprintf("- Target peer `%s` does not host your CLI harness/auth locally; zero-proxy policy keeps your Brain on `%s`.", targetID, d.BrainPeerID), fmt.Sprintf("- Keep all command execution and file edits pinned to target device `%s` (via `node_exec`, `node_file_read`, `node_file_write`, or a remote shell targeting `%s`) rather than the Brain host disk.", targetID, targetID)}
 		if rec.TargetWorkspaceID != "" {
 			lines = append(lines, fmt.Sprintf("- Target workspaceId on `%s`: `%s`.", targetID, rec.TargetWorkspaceID))
 		}

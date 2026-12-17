@@ -2616,7 +2616,7 @@ Use Pebble Vault whenever a command, SSH session, deployment, or browser task ne
   %s vault sudo -- <command> [args...]
 - Check out ephemeral 0600 login/OTP files for browser automation:
   %s vault checkout --url <https://...>
-- If a credential is missing, stale, or not yet stored, request it interactively from the user instead of giving up:
+- If a credential is missing, stale, or not yet stored, request it interactively from the user:
   %s vault checkout --url <https://...> --force-prompt
   %s secret request --title <name> --kind <kind>
 `, pebbleBin, pebbleBin, pebbleBin, pebbleBin, pebbleBin, pebbleBin, pebbleBin)
