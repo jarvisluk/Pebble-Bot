@@ -43,6 +43,7 @@ var (
 	sckSetBitrateFn    = cgoSCKSetBitrate
 	sckForceKeyframeFn = cgoSCKForceKeyframe
 	sckStopFn          = cgoSCKStop
+	sckPrewarmFn       = cgoSCKPrewarm
 )
 
 func cgoSCKStart(handle cgo.Handle, w, h, fps, bitrateKbps, isHEVC int) (unsafe.Pointer, error) {
@@ -69,6 +70,14 @@ func cgoSCKForceKeyframe(ptr unsafe.Pointer) {
 }
 func cgoSCKStop(ptr unsafe.Pointer) {
 	C.bh_sck_stop(ptr)
+}
+func cgoSCKPrewarm() {
+	C.bh_sck_prewarm()
+}
+func prewarmNativeCapture() {
+	if fn := sckPrewarmFn; fn != nil {
+		fn()
+	}
 }
 func parseSCKParamSetsBlob(blob []byte) [][]byte {
 	if len(blob) < 1 {

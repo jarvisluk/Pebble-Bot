@@ -21,7 +21,8 @@ static os_unfair_lock gBHDisplayCacheLock = OS_UNFAIR_LOCK_INIT;
 static NSArray<SCDisplay *> *gBHCachedDisplays = nil;
 static double gBHCachedDisplaysAt = 0.0;
 static BOOL gBHDisplayReconfigRegistered = NO;
-static const double kBHDisplayCacheTTLSec = 30.0;
+static const double kBHDisplayCacheTTLSec = 600.0;
+static atomic_bool gBHPrewarmInFlight = ATOMIC_VAR_INIT(false);
 
 static void bh_invalidate_display_cache(void) {
     os_unfair_lock_lock(&gBHDisplayCacheLock);
@@ -872,4 +873,74 @@ void bh_sck_stop(void *ctx) {
     if (!ctx) return;
     BHScreenCapturer *cap = (BHScreenCapturer *)CFBridgingRelease(ctx);
     bh_sck_teardown(cap);
+}
+int bh_sck_has_cached_displays(void) {
+    if (@available(macOS 12.3, *)) {
+        NSArray<SCDisplay *> *cached = bh_cached_displays_copy(bh_host_now_sec());
+        return cached.count > 0 ? 1 : 0;
+    }
+    return 0;
+}
+static void bh_prewarm_vt_codec(CMVideoCodecType codecType) {
+    NSDictionary *encSpec = @{
+        (__bridge NSString *)kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: @YES,
+        (__bridge NSString *)kVTVideoEncoderSpecification_EnableLowLatencyRateControl: @YES,
+    };
+    VTCompressionSessionRef vt = NULL;
+    OSStatus st = VTCompressionSessionCreate(
+        kCFAllocatorDefault,
+        640,
+        360,
+        codecType,
+        (__bridge CFDictionaryRef)encSpec,
+        NULL,
+        NULL,
+        NULL,
+        NULL,
+        &vt
+    );
+    if (st != noErr || !vt) {
+        return;
+    }
+    VTSessionSetProperty(vt, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
+    VTSessionSetProperty(vt, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
+    VTCompressionSessionPrepareToEncodeFrames(vt);
+    VTCompressionSessionInvalidate(vt);
+    CFRelease(vt);
+}
+void bh_sck_prewarm(void) {
+    if (@available(macOS 12.3, *)) {
+        if (!CGPreflightScreenCaptureAccess()) {
+            return;
+        }
+        bool expected = false;
+        if (!atomic_compare_exchange_strong(&gBHPrewarmInFlight, &expected, true)) {
+            return;
+        }
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            @autoreleasepool {
+                double nowSec = bh_host_now_sec();
+                if (!bh_cached_displays_copy(nowSec)) {
+                    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+                    [SCShareableContent getShareableContentExcludingDesktopWindows:NO
+                                                              onScreenWindowsOnly:YES
+                                                                completionHandler:^(SCShareableContent *shareableContent, NSError *error) {
+                        if (!error && shareableContent && shareableContent.displays.count > 0) {
+                            bh_store_cached_displays(shareableContent.displays, bh_host_now_sec());
+                        }
+                        dispatch_semaphore_signal(sem);
+                    }];
+                    // Warm VideoToolbox hardware encoder XPC in parallel with
+                    // SCShareableContent enumeration so both cold IPC paths finish together.
+                    bh_prewarm_vt_codec(kCMVideoCodecType_HEVC);
+                    bh_prewarm_vt_codec(kCMVideoCodecType_H264);
+                    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 2000 * NSEC_PER_MSEC));
+                } else {
+                    bh_prewarm_vt_codec(kCMVideoCodecType_HEVC);
+                    bh_prewarm_vt_codec(kCMVideoCodecType_H264);
+                }
+            }
+            atomic_store(&gBHPrewarmInFlight, false);
+        });
+    }
 }

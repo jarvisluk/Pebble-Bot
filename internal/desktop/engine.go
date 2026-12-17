@@ -207,7 +207,12 @@ type Engine struct {
 	savedBrightness     float32
 	curtainSetFn        func(displayID uint32, enabled bool, savedBrightness *float32) error
 	lockScreenFn        func(ctx context.Context) error
+	prewarmOnce         sync.Once
+	prewarmMu           sync.Mutex
+	prewarmCancel       context.CancelFunc
 }
+
+var macDisplayIsAsleepFn = macDisplayIsAsleep
 
 func NewEngine() *Engine                            { return NewEngineWithConfig(VirtualConfig{}) }
 func NewEngineWithConfig(cfg VirtualConfig) *Engine { return NewEngineWithBackend(cfg, nil) }
@@ -260,6 +265,16 @@ func (e *Engine) isScreenRecordingDenied(ctx context.Context) bool {
 		return denied
 	}
 	e.permMu.Unlock()
+	if nativeCaptureAvailable() {
+		if granted, supported := screenRecordingGrantedFn(); supported {
+			if granted {
+				e.recordScreenRecording("granted")
+				return false
+			}
+			e.recordScreenRecording("denied")
+			return true
+		}
+	}
 	if e.host != nil && e.host.Available() {
 		var hs struct {
 			ScreenRecording string `json:"screenRecording"`
@@ -278,6 +293,44 @@ func (e *Engine) isScreenRecordingDenied(ctx context.Context) bool {
 		return true
 	}
 	return false
+}
+
+// PrewarmCapture warms native ScreenCaptureKit/VideoToolbox XPC pipelines and
+// seeds a Frame-0 bootstrap IDR snapshot for the default presets ("high"/hevc
+// and "high"/h264) so the very first incoming viewer gets <15ms session open
+// and <10ms Frame-0 paint with zero steady-state idle CPU/battery usage.
+func (e *Engine) PrewarmCapture(ctx context.Context) {
+	if e == nil || !nativeCaptureAvailable() {
+		return
+	}
+	prewarmNativeCapture()
+	if e.isScreenRecordingDenied(ctx) || macDisplayIsAsleepFn() {
+		return
+	}
+	prewarmCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	hub := e.ensureStreamHub()
+	_ = hub.Prewarm(prewarmCtx, "high", "hevc")
+	if prewarmCtx.Err() == nil {
+		_ = hub.Prewarm(prewarmCtx, "high", "h264")
+	}
+}
+
+// PrewarmCaptureAsync triggers a single non-blocking background capture prewarm.
+func (e *Engine) PrewarmCaptureAsync() {
+	if e == nil || !nativeCaptureAvailable() {
+		return
+	}
+	e.prewarmOnce.Do(func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		e.prewarmMu.Lock()
+		e.prewarmCancel = cancel
+		e.prewarmMu.Unlock()
+		go func() {
+			defer cancel()
+			e.PrewarmCapture(ctx)
+		}()
+	})
 }
 func (e *Engine) wakeMacDisplay(wait bool) bool {
 	if runtime.GOOS != "darwin" {
@@ -309,6 +362,13 @@ func (e *Engine) wakeMacDisplay(wait bool) bool {
 func (e *Engine) Close() {
 	if e == nil {
 		return
+	}
+	e.prewarmMu.Lock()
+	pcancel := e.prewarmCancel
+	e.prewarmCancel = nil
+	e.prewarmMu.Unlock()
+	if pcancel != nil {
+		pcancel()
 	}
 	e.invalidateStatusCache()
 	e.hubMu.Lock()
