@@ -493,13 +493,13 @@ func UpdateRawNoSync(cfg *HubConfig, fn func(raw *HubConfig) error) error {
 	return updateRawWithSync(cfg, fn, false)
 }
 
-// SyncFile fsyncs an existing config file to durable storage.
+// SyncFile fsyncs an existing config file to durable storage without holding
+// persistFileMu during the blocking kernel fsync, so concurrent atomic
+// tmpfile+rename writers are never stalled by disk flushes.
 func SyncFile(path string) error {
 	if strings.TrimSpace(path) == "" {
 		return nil
 	}
-	persistFileMu.Lock()
-	defer persistFileMu.Unlock()
 	f, err := os.OpenFile(path, os.O_RDONLY, 0)
 	if err != nil {
 		return err
@@ -545,21 +545,25 @@ func writeConfigLockedWithSync(cfg *HubConfig, target string, toSave HubConfig, 
 	}
 	raw = append(raw, '\n')
 	dir := filepath.Dir(target)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
+	if target != cfg.ConfigPath {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return "", err
+		}
 	}
 	tmpFile, err := os.CreateTemp(dir, ".bots-*.tmp")
 	if err != nil {
-		return "", err
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return "", err
+		}
+		tmpFile, err = os.CreateTemp(dir, ".bots-*.tmp")
+		if err != nil {
+			return "", err
+		}
 	}
 	tmp := tmpFile.Name()
 	cleanup := func() {
 		_ = tmpFile.Close()
 		_ = os.Remove(tmp)
-	}
-	if err := tmpFile.Chmod(0o600); err != nil {
-		cleanup()
-		return "", err
 	}
 	if _, err := tmpFile.Write(raw); err != nil {
 		cleanup()
