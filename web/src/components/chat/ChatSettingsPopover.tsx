@@ -2,12 +2,15 @@ import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 
 import type { BotStatus, HarnessInfo, ModelOptionDescriptor, PermissionMode, ResolvedLang, SettingsData } from '../../types';
 import {
   clampPermissionMode,
+  ensureThinkingOptionDescriptors,
   formatThinkingLevelLabel,
   getModelCatalogIndex,
   harnessSupportsNativeSandbox,
   isThinkingOptionId,
   modelOptionsEqual,
   normalizeModelOptionsMap,
+  preserveThinkingOptionForHarness,
+  resolveActiveThinkingOption,
   resolveExplicitBotModel,
   resolveHarnessAutoRotate,
   resolveHarnessDefaultModel,
@@ -150,7 +153,7 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
     [draftHarness, effectiveHarnesses]
   );
   const draftOptionDescriptors = useMemo(
-    () => resolveHarnessModelOptions(draftHarness, effectiveHarnesses),
+    () => ensureThinkingOptionDescriptors(resolveHarnessModelOptions(draftHarness, effectiveHarnesses)),
     [draftHarness, effectiveHarnesses]
   );
   const draftHarnessLabel = useMemo(
@@ -175,7 +178,7 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
       if (!harnessSupportsNativeSandbox(nextHarness, effectiveHarnesses)) {
         setDraftWorkspaceSandbox(false);
       }
-      setDraftModelOptions({});
+      setDraftModelOptions((prev) => preserveThinkingOptionForHarness(prev, nextHarness, effectiveHarnesses));
       setDraftAutoRotate(resolveHarnessAutoRotate(nextHarness, settings?.sessionContext));
     },
     [draftHarness, effectiveHarnesses, settings?.sessionContext]
@@ -391,6 +394,7 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
         unifiedHarnessMode
         allowDefault
         saving={saving}
+        preferredThinkingLevel={resolveActiveThinkingOption(draftModelOptions, draftOptionDescriptors)}
         headerOptions={extraOptions}
         onDraftChange={handleDraftChange}
         onConfirm={(h, m) => void handleConfirm(h, m)}

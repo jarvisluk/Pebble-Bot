@@ -33,6 +33,7 @@ fun ModelPickerSheet(
     externalError: String = "",
     autoDismiss: Boolean = true,
     hasExternalChanges: Boolean = false,
+    preferredThinkingLevel: String = "",
     doneTestTag: String = "modelPicker.done",
     searchTestTag: String = "modelPicker.search",
     onDismiss: () -> Unit,
@@ -85,7 +86,7 @@ fun ModelPickerSheet(
     }
     var draftHarness by remember { mutableStateOf(startHarness) }
     var draftModel by remember { mutableStateOf(initialTrimmed) }
-    var expandedHarnesses by remember { mutableStateOf(emptySet<String>()) }
+    var expandedHarnesses by remember { mutableStateOf(if (startHarness.isNotEmpty()) setOf(startHarness) else emptySet()) }
     var searchQuery by remember { mutableStateOf("") }
     var loadingHarnesses by remember { mutableStateOf(setOf<String>()) }
     var err by remember { mutableStateOf("") }
@@ -221,7 +222,7 @@ fun ModelPickerSheet(
                     getModelCatalogIndex(store.models[h.id], store.modelNames[h.id]).matchesExact(lowerQuery)
                 }
             }
-            val preferredLevel = activeThinkingMatch?.variant?.level
+            val preferredLevel = activeThinkingMatch?.variant?.level ?: preferredThinkingLevel.ifEmpty { null }
 
             LazyColumn(
                 state = listState,

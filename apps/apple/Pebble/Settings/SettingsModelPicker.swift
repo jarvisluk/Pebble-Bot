@@ -170,6 +170,7 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
     var loading: Bool = false
     var externalError: String = ""
     var autoDismiss: Bool = true
+    var preferredThinkingLevel: String = ""
     var actionIdentifier: String = "modelPicker.done"
     var searchIdentifier: String = "modelPicker.search"
     var onError: ((String) -> Void)? = nil
@@ -296,7 +297,7 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
     private var listBody: some View {
         let list = orderedHarnesses
         let thinkingMatch = activeThinkingMatch
-        let preferredLevel = thinkingMatch?.variant.level
+        let preferredLevel = thinkingMatch?.variant.level ?? (preferredThinkingLevel.isEmpty ? nil : preferredThinkingLevel)
         let combinedErr = externalError.isEmpty ? err : externalError
         let hasCustomHeader = HeaderOptions.self != EmptyView.self
         let inAnyCatalog = !draftModel.isEmpty && list.contains { hub.cachedModelCatalogIndex(for: $0.id).match(draftModel) != nil }
@@ -832,7 +833,7 @@ struct ModelPickerSheet<HeaderOptions: View>: View {
         }
         draftModel = cleanModel
         draftHarness = targetHarness
-        expandedHarnesses = []
+        expandedHarnesses = targetHarness.isEmpty ? [] : [targetHarness]
         searchQuery = ""
         err = ""
         onDraftChange?(draftHarness, draftModel)

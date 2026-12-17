@@ -82,4 +82,31 @@ export function normalizeModelOptionsMap(opts?: Record<string, string> | null): 
 export function modelOptionsEqual(a?: Record<string, string> | null, b?: Record<string, string> | null): boolean { const na = normalizeModelOptionsMap(a); const nb = normalizeModelOptionsMap(b); const keysA = Object.keys(na); const keysB = Object.keys(nb); if (keysA.length !== keysB.length) return false; return keysA.every((k) => na[k] === nb[k]); }
 export function resolveActiveThinkingOption(modelOptions?: Record<string, string> | null, descriptors?: readonly ModelOptionDescriptor[]): string { if (!modelOptions) return ''; if (descriptors) { for (const d of descriptors) { if (isThinkingOptionId(d.id)) { const v = (modelOptions[d.id] || '').trim(); if (v) return v; } } } for (const [k, v] of Object.entries(modelOptions)) { if (isThinkingOptionId(k) && v && v.trim()) return v.trim(); } return ''; }
 export function formatThinkingLevelLabel(level: string, t: (key: string) => string): string { const low = level.trim().toLowerCase(); if (!low) return ''; if (low in THINKING_LEVEL_RANK) return t(`thinkingLevel_${low}`); return level.trim(); }
+export const DEFAULT_THINKING_OPTION_DESCRIPTOR: ModelOptionDescriptor = {
+  id: 'effort',
+  kind: 'select',
+  label: 'Thinking level',
+  choices: THINKING_LEVEL_ORDER.map((value) => ({ value })),
+};
+export function ensureThinkingOptionDescriptors(descriptors?: readonly ModelOptionDescriptor[] | null): ModelOptionDescriptor[] {
+  const list = descriptors ? [...descriptors] : [];
+  if (list.some((d) => isThinkingOptionId(d.id))) return list;
+  return [DEFAULT_THINKING_OPTION_DESCRIPTOR, ...list];
+}
+export function preserveThinkingOptionForHarness(
+  prevOptions: Record<string, string> | null | undefined,
+  nextHarnessId?: string,
+  harnesses?: HarnessInfo[]
+): Record<string, string> {
+  const activeLevel = resolveActiveThinkingOption(prevOptions);
+  if (!activeLevel) return {};
+  const nextDescriptors = ensureThinkingOptionDescriptors(resolveHarnessModelOptions(nextHarnessId, harnesses));
+  const targetDesc = nextDescriptors.find((d) => isThinkingOptionId(d.id)) ?? DEFAULT_THINKING_OPTION_DESCRIPTOR;
+  const choices = targetDesc.choices || [];
+  if (choices.length > 0 && !choices.some((c) => c.value.toLowerCase() === activeLevel.toLowerCase())) {
+    return {};
+  }
+  const matchedChoice = choices.find((c) => c.value.toLowerCase() === activeLevel.toLowerCase());
+  return { [targetDesc.id]: matchedChoice ? matchedChoice.value : activeLevel };
+}
 export function resolveHarnessAutoRotate(harnessId: string, sessionContext?: SessionContextConfig | null): boolean { const h = harnessId.trim(); if (h && sessionContext?.harnessAutoRotate && typeof sessionContext.harnessAutoRotate[h] === 'boolean') { return sessionContext.harnessAutoRotate[h]; } return sessionContext?.autoRotate === true; }

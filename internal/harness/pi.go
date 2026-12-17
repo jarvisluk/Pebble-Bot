@@ -141,6 +141,23 @@ func (h *PiHarness) Label() string { return "Pi" }
 func (h *PiHarness) PermissionCapabilities() PermissionCapabilities {
 	return PermissionCapabilities{Modes: []string{config.PermissionModeAuto, config.PermissionModeAsk, config.PermissionModePlan}, InteractiveApproval: true, SupportsAllowAlways: true}
 }
+func (h *PiHarness) ModelOptionDescriptors() []ModelOptionDescriptor {
+	return []ModelOptionDescriptor{
+		{
+			ID:    ModelOptionIDEffort,
+			Kind:  ModelOptionKindSelect,
+			Label: "Thinking level",
+			Options: []OptionChoice{
+				{Value: "off", Label: "Off"},
+				{Value: "minimal", Label: "Minimal"},
+				{Value: "low", Label: "Low"},
+				{Value: "medium", Label: "Medium"},
+				{Value: "high", Label: "High"},
+				{Value: "xhigh", Label: "Extra High"},
+			},
+		},
+	}
+}
 func (h *PiHarness) SupportsCompact() bool { return true }
 func (h *PiHarness) SupportsSteer() bool   { return true }
 func (h *PiHarness) MediaCapabilities() MediaCapabilities {
