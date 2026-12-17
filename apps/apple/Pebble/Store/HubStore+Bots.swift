@@ -30,7 +30,7 @@ extension HubStore {
     }
     var canPersistChatCache: Bool { !ephemeralPrefs && ephemeralServer == nil }; func cancelPersistTask(for botId: String) { persistCacheTasks.removeValue(forKey: botId)?.cancel() }
     func cancelAllPersistTasks() {
-        for (_, task) in persistCacheTasks { task.cancel() }; persistCacheTasks.removeAll(); persistBotSnapshotTask?.cancel(); persistBotSnapshotTask = nil
+        for (_, task) in persistCacheTasks { task.cancel() }; persistCacheTasks.removeAll(); persistBotSnapshotTask?.cancel(); persistBotSnapshotTask = nil; chatCacheHydrationTask?.cancel(); chatCacheHydrationTask = nil
     }
     func persistBotSnapshotImmediate() {
         guard canPersistChatCache, let scope = activeCacheScope, !scope.isEmpty else { return }; persistBotSnapshotTask?.cancel(); persistBotSnapshotTask = nil; let cache = chatCache; let snapshotBots = bots; let snapshotLast = last; Task { await cache.writeBotSnapshot(scope: scope, bots: snapshotBots, last: snapshotLast) }
@@ -42,9 +42,9 @@ extension HubStore {
         }
     }
     func prehydrateCachedScope(_ scope: String) {
-        guard canPersistChatCache, !scope.isEmpty else { return }; activeCacheScope = scope; guard let snap = chatCache.readBotSnapshotSync(scope: scope) else { return }; let cachedBots = sanitizeCachedBots(snap.bots); bots = cachedBots; last = snap.last; let seq = connSeq
-        Task { [weak self] in
-            guard let self else { return }; await self.hydrateChatCache(scope: scope, bots: cachedBots, seq: seq)
+        guard canPersistChatCache, !scope.isEmpty else { return }; activeCacheScope = scope; guard let snap = chatCache.readBotSnapshotSync(scope: scope) else { return }; let cachedBots = sanitizeCachedBots(snap.bots); bots = cachedBots; last = snap.last
+        if let activeBot = activeChat, !activeBot.isEmpty, cachedBots.contains(where: { $0.id == activeBot }) {
+            Task { [weak self] in await self?.ensureBotHydratedFromCache(activeBot) }
         }
     }
     func invalidateSyncedMessages(clearEtags: Bool = false) {
@@ -142,12 +142,28 @@ extension HubStore {
             self.persistCacheTasks.removeValue(forKey: botId); let etag = self.messageEtags[botId] ?? ""; await self.chatCache.writeBot(scope: scope, botId: botId, messages: latest, etag: etag)
         }
     }
-    func hydrateChatCache(scope: String?, bots list: [BotStatus], seq: Int) async {
-        guard canPersistChatCache, let scope, !scope.isEmpty else { return }; let botIds = list.map(\.id); let entries = await chatCache.readScope(scope, botIds: botIds); guard seq == connSeq, activeCacheScope == scope else { return }
-        for b in list {
-            if hydratedMessageBots.contains(b.id) { continue }; guard let entry = entries[b.id] else { continue }; let inMem = msgs[b.id] ?? []; let (merged, dirty) = mergeCachedWithInMemory(cached: entry.messages, inMemory: inMem); hydratedMessageBots.insert(b.id); if !dirty && !entry.etag.isEmpty { messageEtags[b.id] = entry.etag } else { messageEtags.removeValue(forKey: b.id) }; if msgs[b.id] != merged { msgs[b.id] = merged }; prewarmRecentMarkdown(for: b.id, limit: 8); if last[b.id] == nil, let prev = pickLastPreviewMessage(from: merged) { last[b.id] = prev }; if dirty { persistBotCacheImmediate(botId: b.id, messages: merged, etag: "") }
+    func scheduleBackgroundChatCacheHydration(scope: String?, bots list: [BotStatus], seq: Int) {
+        chatCacheHydrationTask?.cancel()
+        chatCacheHydrationTask = nil
+        guard canPersistChatCache, let scope, !scope.isEmpty else { return }
+        chatCacheHydrationTask = Task(priority: .utility) { [weak self] in
+            guard let self else { return }
+            await self.hydrateChatCache(scope: scope, bots: list, seq: seq)
         }
-        let validIds = Set(botIds); let cache = chatCache; Task { await cache.pruneScope(scope, validBotIds: validIds) }
+    }
+    func hydrateChatCache(scope: String?, bots list: [BotStatus], seq: Int) async {
+        guard canPersistChatCache, let scope, !scope.isEmpty else { return }
+        let botIds = list.map(\.id)
+        let pendingIds = botIds.filter { !hydratedMessageBots.contains($0) && !syncedMessageBots.contains($0) }
+        if !pendingIds.isEmpty {
+            let entries = await chatCache.readScope(scope, botIds: pendingIds)
+            guard !Task.isCancelled, seq == connSeq, activeCacheScope == scope else { return }
+            for b in list {
+                if hydratedMessageBots.contains(b.id) { continue }; guard let entry = entries[b.id] else { continue }; let inMem = msgs[b.id] ?? []; let (merged, dirty) = mergeCachedWithInMemory(cached: entry.messages, inMemory: inMem); hydratedMessageBots.insert(b.id); if !dirty && !entry.etag.isEmpty { messageEtags[b.id] = entry.etag } else { messageEtags.removeValue(forKey: b.id) }; if msgs[b.id] != merged { msgs[b.id] = merged }; prewarmRecentMarkdown(for: b.id, limit: 8); if last[b.id] == nil, let prev = pickLastPreviewMessage(from: merged) { last[b.id] = prev }; if dirty { persistBotCacheImmediate(botId: b.id, messages: merged, etag: "") }
+            }
+        }
+        guard !Task.isCancelled, seq == connSeq, activeCacheScope == scope else { return }
+        let validIds = Set(botIds); let cache = chatCache; Task.detached(priority: .utility) { await cache.pruneScope(scope, validBotIds: validIds) }
     }
     func ensureBotHydratedFromCache(_ botId: String) async {
         guard canPersistChatCache,

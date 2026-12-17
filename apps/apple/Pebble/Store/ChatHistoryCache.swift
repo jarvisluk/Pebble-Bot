@@ -90,41 +90,66 @@ actor ChatHistoryCache {
         } catch {}
     }
     private func ensureDirectory(_ url: URL) throws { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }
-    func readBot(scope: String, botId: String) -> CachedBotHistory? {
-        guard !scope.isEmpty, !botId.isEmpty else { return nil }
-        let url = fileURL(scope: scope, botId: botId)
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            lastWrittenBot.removeValue(forKey: botCacheKey(scope: scope, botId: botId))
-            return nil
-        }
+    private nonisolated static func readBotFile(url: URL, scope: String, botId: String, decoder: JSONDecoder = JSONDecoder()) -> CachedBotHistory? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         do {
             let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
-            if let size = attrs[.size] as? Int, size > maxCachedChatFileBytes {
-                try? FileManager.default.removeItem(at: url)
-                lastWrittenBot.removeValue(forKey: botCacheKey(scope: scope, botId: botId))
-                return nil
-            }
+            if let size = attrs[.size] as? Int, size > maxCachedChatFileBytes { try? FileManager.default.removeItem(at: url); return nil }
             let data = try Data(contentsOf: url)
             let entry = try decoder.decode(CachedBotHistory.self, from: data)
-            guard entry.version == 1, entry.scope == scope, entry.botId == botId else {
-                try? FileManager.default.removeItem(at: url)
-                lastWrittenBot.removeValue(forKey: botCacheKey(scope: scope, botId: botId))
-                return nil
-            }
-            knownScopes.insert(scope)
-            recordBotFingerprint(BotWriteFingerprint(etag: entry.etag, messages: entry.messages), forKey: botCacheKey(scope: scope, botId: botId))
+            guard entry.version == 1, entry.scope == scope, entry.botId == botId else { try? FileManager.default.removeItem(at: url); return nil }
             return entry
         } catch {
             try? FileManager.default.removeItem(at: url)
-            lastWrittenBot.removeValue(forKey: botCacheKey(scope: scope, botId: botId))
             return nil
         }
     }
-    func readScope(_ scope: String, botIds: [String]) -> [String: CachedBotHistory] {
+    func readBot(scope: String, botId: String) -> CachedBotHistory? {
+        guard !scope.isEmpty, !botId.isEmpty else { return nil }
+        let key = botCacheKey(scope: scope, botId: botId)
+        guard let entry = Self.readBotFile(url: fileURL(scope: scope, botId: botId), scope: scope, botId: botId, decoder: decoder) else {
+            lastWrittenBot.removeValue(forKey: key)
+            return nil
+        }
+        knownScopes.insert(scope)
+        recordBotFingerprint(BotWriteFingerprint(etag: entry.etag, messages: entry.messages), forKey: key)
+        return entry
+    }
+    func readScope(_ scope: String, botIds: [String]) async -> [String: CachedBotHistory] {
         guard !scope.isEmpty, !botIds.isEmpty else { return [:] }
+        if botIds.count == 1 {
+            let bid = botIds[0]
+            if let entry = readBot(scope: scope, botId: bid) { return [bid: entry] }
+            return [:]
+        }
+        let targets: [(botId: String, url: URL)] = botIds.compactMap { bid in
+            guard !bid.isEmpty else { return nil }
+            return (bid, fileURL(scope: scope, botId: bid))
+        }
+        guard !targets.isEmpty else { return [:] }
+        let results = await withTaskGroup(of: (String, CachedBotHistory?).self, returning: [(String, CachedBotHistory?)].self) { group in
+            for target in targets {
+                group.addTask {
+                    (target.botId, Self.readBotFile(url: target.url, scope: scope, botId: target.botId))
+                }
+            }
+            var pairs: [(String, CachedBotHistory?)] = []
+            pairs.reserveCapacity(targets.count)
+            for await pair in group { pairs.append(pair) }
+            return pairs
+        }
         var out: [String: CachedBotHistory] = [:]
-        out.reserveCapacity(botIds.count)
-        for bid in botIds { if let entry = readBot(scope: scope, botId: bid) { out[bid] = entry } }
+        out.reserveCapacity(results.count)
+        for (bid, entry) in results {
+            let key = botCacheKey(scope: scope, botId: bid)
+            if let entry {
+                knownScopes.insert(scope)
+                recordBotFingerprint(BotWriteFingerprint(etag: entry.etag, messages: entry.messages), forKey: key)
+                out[bid] = entry
+            } else {
+                lastWrittenBot.removeValue(forKey: key)
+            }
+        }
         return out
     }
     func writeBot(scope: String, botId: String, messages: [ChatMessage], etag: String) {

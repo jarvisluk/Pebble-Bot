@@ -7,37 +7,71 @@ final class DesktopHostManager {
     @ObservationIgnored private var stderrHandle: FileHandle?
     @ObservationIgnored private var controlURL = ""; @ObservationIgnored private var controlToken = ""
     @ObservationIgnored private var sseTask: Task<Void, Never>?
-    @ObservationIgnored private var starting = false; @ObservationIgnored private var terminatingForUpdate = false; @ObservationIgnored private var reloadingDaemon = false; private init() { if !Self.hasCustomDataDirEnv { let saved = UserDefaults.standard.string(forKey: "pebble.mac.lastMode") ?? ""; lastConfiguredMode = saved == "local" ? "local" : "" } }
+    @ObservationIgnored private var starting = false; @ObservationIgnored private var terminatingForUpdate = false; @ObservationIgnored private var reloadingDaemon = false; @ObservationIgnored private var launchGeneration: UInt64 = 0; @ObservationIgnored private var readyWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]; private init() { if !Self.hasCustomDataDirEnv { let saved = UserDefaults.standard.string(forKey: "pebble.mac.lastMode") ?? ""; lastConfiguredMode = saved == "local" ? "local" : "" } }
+    private func resolveReadyWaiters(_ isReady: Bool) {
+        guard !readyWaiters.isEmpty else { return }
+        let pending = readyWaiters.values
+        readyWaiters.removeAll(keepingCapacity: false)
+        for cont in pending { cont.resume(returning: isReady) }
+    }
     private func updateLastConfiguredMode(_ mode: String) {
         let trimmed = mode.trimmingCharacters(in: .whitespacesAndNewlines); let normalized = trimmed == "local" ? "local" : ""; if lastConfiguredMode != normalized { lastConfiguredMode = normalized }; guard !Self.hasCustomDataDirEnv else { return }; if normalized.isEmpty { UserDefaults.standard.removeObject(forKey: "pebble.mac.lastMode"); UserDefaults.standard.removeObject(forKey: "pebble.mac.lastCacheScope") } else { UserDefaults.standard.set(normalized, forKey: "pebble.mac.lastMode") }
     }
-    private func applySnapshot(_ snap: DesktopHostSnapshot) { snapshot = snap; hasReceivedStatus = true; updateLastConfiguredMode(snap.mode); PlatformDesktopIdentityStore.shared.update(hostId: snap.hostId ?? "", nodeId: "") }
+    private func applySnapshot(_ snap: DesktopHostSnapshot) { if snapshot != snap { snapshot = snap }; if !hasReceivedStatus { hasReceivedStatus = true }; updateLastConfiguredMode(snap.mode); PlatformDesktopIdentityStore.shared.update(hostId: snap.hostId ?? "", nodeId: "") }
     func startDaemonIfNeeded() {
-        guard process == nil, !starting else { return }; starting = true; daemonError = ""; guard let binPath = resolveBinaryPath() else { starting = false; daemonError = L.t("macDaemonNotFound"); return }; let proc = Process(); proc.executableURL = URL(fileURLWithPath: binPath); proc.arguments = ["host-daemon"]; proc.environment = ProcessInfo.processInfo.environment; let outPipe = Pipe(); let inPipe = Pipe(); let logHandle = Self.openDaemonLogHandle(); proc.standardOutput = outPipe; proc.standardInput = inPipe; proc.standardError = logHandle ?? FileHandle.standardError
-        proc.terminationHandler = { [weak self] p in
-            Task { @MainActor in
-                guard let self else { return }; let wasRunning = self.process === p; if wasRunning { self.process = nil; self.stdinPipe = nil; try? self.stderrHandle?.close(); self.stderrHandle = nil; self.sseTask?.cancel(); self.sseTask = nil; self.ready = false; self.hasReceivedStatus = false; self.starting = false; self.daemonProtocol = 0; if p.terminationStatus != 0 && !self.terminatingForUpdate && !self.reloadingDaemon { self.daemonError = L.t("macDaemonExited", ["code": p.terminationStatus]) } }
+        guard process == nil, !starting else { return }; starting = true; daemonError = ""; launchGeneration &+= 1; let gen = launchGeneration; let env = ProcessInfo.processInfo.environment; let resourceURL = Bundle.main.resourceURL
+        Task.detached(priority: .userInitiated) { [weak self] in
+            guard let binPath = Self.resolveBinaryPath(env: env, resourceURL: resourceURL) else {
+                await MainActor.run { [weak self] in
+                    guard let self, self.launchGeneration == gen else { return }
+                    self.starting = false; self.daemonError = L.t("macDaemonNotFound"); self.resolveReadyWaiters(false)
+                }
+                return
             }
-        }
-        do { try proc.run() } catch { try? logHandle?.close(); starting = false; daemonError = error.localizedDescription; return }; process = proc; stdinPipe = inPipe; stderrHandle = logHandle; let handle = outPipe.fileHandleForReading
-        Task.detached { [weak self] in
+            let proc = Process(); proc.executableURL = URL(fileURLWithPath: binPath); proc.arguments = ["host-daemon"]; proc.environment = env; let outPipe = Pipe(); let inPipe = Pipe(); let logHandle = Self.openDaemonLogHandle(); proc.standardOutput = outPipe; proc.standardInput = inPipe; proc.standardError = logHandle ?? FileHandle.standardError
+            proc.terminationHandler = { [weak self] p in
+                Task { @MainActor in
+                    guard let self else { return }; let wasRunning = self.process === p; if wasRunning { self.process = nil; self.stdinPipe = nil; try? self.stderrHandle?.close(); self.stderrHandle = nil; self.sseTask?.cancel(); self.sseTask = nil; self.ready = false; self.hasReceivedStatus = false; self.starting = false; self.daemonProtocol = 0; self.resolveReadyWaiters(false); if p.terminationStatus != 0 && !self.terminatingForUpdate && !self.reloadingDaemon { self.daemonError = L.t("macDaemonExited", ["code": p.terminationStatus]) } }
+                }
+            }
+            do { try proc.run() } catch {
+                try? logHandle?.close()
+                let msg = error.localizedDescription
+                await MainActor.run { [weak self] in
+                    guard let self, self.launchGeneration == gen else { return }
+                    self.starting = false; self.daemonError = msg; self.resolveReadyWaiters(false)
+                }
+                return
+            }
+            let accepted = await MainActor.run { [weak self] () -> Bool in
+                guard let self, self.launchGeneration == gen else { return false }
+                self.process = proc; self.stdinPipe = inPipe; self.stderrHandle = logHandle
+                return true
+            }
+            guard accepted else {
+                try? inPipe.fileHandleForWriting.close()
+                if proc.isRunning { proc.terminate() }
+                try? logHandle?.close()
+                return
+            }
+            let handle = outPipe.fileHandleForReading
             var buf = Data()
             while true {
                 let chunk = handle.availableData; if chunk.isEmpty { break }; buf.append(chunk)
                 if let nl = buf.firstIndex(of: 0x0A) {
-                    let lineData = buf[..<nl]; if let hs = try? JSONDecoder().decode(DaemonHandshake.self, from: lineData) { await MainActor.run { [weak self] in self?.onHandshake(hs) }; break }; buf.removeSubrange(...nl)
+                    let lineData = buf[..<nl]; if let hs = try? JSONDecoder().decode(DaemonHandshake.self, from: lineData) { await MainActor.run { [weak self] in guard let self, self.launchGeneration == gen else { return }; self.onHandshake(hs) }; break }; buf.removeSubrange(...nl)
                 }
             }
         }
     }
-    private func onHandshake(_ hs: DaemonHandshake) { controlURL = hs.url; controlToken = hs.token; snapshot.dataDir = hs.dataDir; daemonProtocol = hs.protocolVersion ?? 1; ready = true; starting = false; startEventStream(); Task { [weak self] in await self?.refreshStatus() } }
+    private func onHandshake(_ hs: DaemonHandshake) { controlURL = hs.url; controlToken = hs.token; snapshot.dataDir = hs.dataDir; daemonProtocol = hs.protocolVersion ?? 1; ready = true; starting = false; resolveReadyWaiters(true); startEventStream(); Task { [weak self] in await self?.refreshStatus() } }
     private func startEventStream() {
         sseTask?.cancel(); let base = controlURL; let token = controlToken
         sseTask = Task.detached { [weak self] in
             var retryMs = 150
             while !Task.isCancelled {
                 do {
-                    guard let url = URL(string: base + "/control/events") else { return }; var req = URLRequest(url: url); req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization"); req.setValue("text/event-stream", forHTTPHeaderField: "Accept"); req.timeoutInterval = 70; let (bytes, resp) = try await hubAPISession.bytes(for: req); guard (resp as? HTTPURLResponse)?.statusCode == 200 else { try? await Task.sleep(for: .milliseconds(retryMs)); retryMs = min(600, retryMs * 2); continue }; retryMs = 150; var buf: [UInt8] = []; var eventName = ""; var dataLines: [String] = []
+                    guard let url = URL(string: base + "/control/events") else { return }; var req = URLRequest(url: url); req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization"); req.setValue("text/event-stream", forHTTPHeaderField: "Accept"); req.timeoutInterval = 70; let (bytes, resp) = try await hubEventSession.bytes(for: req); guard (resp as? HTTPURLResponse)?.statusCode == 200 else { try? await Task.sleep(for: .milliseconds(retryMs)); retryMs = min(600, retryMs * 2); continue }; retryMs = 150; var buf: [UInt8] = []; var eventName = ""; var dataLines: [String] = []
                     for try await byte in bytes {
                         if Task.isCancelled { break }; if byte != 10 { buf.append(byte); continue }; var line = String(decoding: buf, as: UTF8.self); buf.removeAll(keepingCapacity: true); if line.hasSuffix("\r") { line.removeLast() }
                         if line.isEmpty {
@@ -55,10 +89,10 @@ final class DesktopHostManager {
         case "status": if let snap = try? JSONDecoder().decode(DesktopHostSnapshot.self, from: raw) { applySnapshot(snap) }; case "open_url": if let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any], let str = obj["url"] as? String, let url = validatedExternalWebURL(str) { openExternalURL(url) }; case "update_restart": terminatingForUpdate = true; NSApplication.shared.terminate(nil); default: break
         }
     }
-    private func resolveBinaryPath() -> String? {
-        let env = ProcessInfo.processInfo.environment; for key in ["PEBBLE_DAEMON_BIN", "BOT_HUB_DAEMON_BIN"] { if let custom = env[key], !custom.isEmpty, FileManager.default.isExecutableFile(atPath: custom) { return custom } }
+    private nonisolated static func resolveBinaryPath(env: [String: String], resourceURL: URL?) -> String? {
+        for key in ["PEBBLE_DAEMON_BIN", "BOT_HUB_DAEMON_BIN"] { if let custom = env[key], !custom.isEmpty, FileManager.default.isExecutableFile(atPath: custom) { return custom } }
         for rel in ["bin/pebble", "bin/bot-hub"] {
-            if let bundled = Bundle.main.resourceURL?.appendingPathComponent(rel).path, FileManager.default.isExecutableFile(atPath: bundled) { return bundled }
+            if let bundled = resourceURL?.appendingPathComponent(rel).path, FileManager.default.isExecutableFile(atPath: bundled) { return bundled }
         }
         for cand in ["/opt/homebrew/bin/pebble", "/usr/local/bin/pebble", "/opt/homebrew/bin/bot-hub", "/usr/local/bin/bot-hub"] { if FileManager.default.isExecutableFile(atPath: cand) { return cand } }; return nil
     }
@@ -92,8 +126,31 @@ final class DesktopHostManager {
     }
     func openDataDir() { let dir = snapshot.dataDir; guard !dir.isEmpty else { return }; NSWorkspace.shared.open(URL(fileURLWithPath: dir, isDirectory: true)) }; func fetchHostPermissionsResponse() async -> DesktopPermissionsResp? { guard let data = try? await controlRequest("/control/permissions") else { return nil }; return try? JSONDecoder().decode(DesktopPermissionsResp.self, from: data) }; func fetchHostPermissions() async -> [DesktopPermissionItem] { await fetchHostPermissionsResponse()?.items ?? [] }; func requestHostPermission(_ permissionId: String, openSettings: Bool, reset: Bool = false) async -> DesktopPermissionRequestResp? { var body: [String: Any] = ["permission": permissionId, "openSettings": openSettings]; if reset { body["reset"] = true }; guard let data = try? await controlRequest("/control/permissions/request", method: "POST", body: body) else { return nil }; return try? JSONDecoder().decode(DesktopPermissionRequestResp.self, from: data) }
     func waitUntilReady(maxWaitMs: Int = 2000) async -> Bool {
-        if ready { return true }; if process == nil && !starting { startDaemonIfNeeded() }; var elapsed = 0; while !ready && elapsed < maxWaitMs { if Task.isCancelled { return ready }; try? await Task.sleep(for: .milliseconds(15)); elapsed += 15 }; return ready
+        if ready { return true }
+        if process == nil && !starting { startDaemonIfNeeded() }
+        if ready { return true }
+        let waiterId = UUID()
+        let timeoutMs = max(1, maxWaitMs)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+                if self.ready || Task.isCancelled {
+                    cont.resume(returning: self.ready)
+                    return
+                }
+                self.readyWaiters[waiterId] = cont
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(timeoutMs))
+                    guard let self, let pending = self.readyWaiters.removeValue(forKey: waiterId) else { return }
+                    pending.resume(returning: self.ready)
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let self, let pending = self.readyWaiters.removeValue(forKey: waiterId) else { return }
+                pending.resume(returning: self.ready)
+            }
+        }
     }
-    func reloadDaemonForPermissions() async -> Bool { guard !reloadingDaemon else { return ready }; reloadingDaemon = true; defer { reloadingDaemon = false }; daemonError = ""; stopDaemon(); try? await Task.sleep(for: .milliseconds(20)); startDaemonIfNeeded(); let ok = await waitUntilReady(maxWaitMs: 3000); if ok { await refreshStatus() }; return ok }; func shutdown() { stopDaemon() }; func stopDaemon() { sseTask?.cancel(); sseTask = nil; try? stdinPipe?.fileHandleForWriting.close(); stdinPipe = nil; if let p = process, p.isRunning { p.terminate() }; process = nil; try? stderrHandle?.close(); stderrHandle = nil; ready = false; hasReceivedStatus = false; starting = false }; private static func openDaemonLogHandle() -> FileHandle? { guard let base = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first else { return nil }; let dir = base.appendingPathComponent("Logs/Pebble", isDirectory: true); try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true); let logURL = dir.appendingPathComponent("host-daemon.log"); if !FileManager.default.fileExists(atPath: logURL.path) { FileManager.default.createFile(atPath: logURL.path, contents: nil) }; if let fh = try? FileHandle(forWritingTo: logURL) { fh.seekToEndOfFile(); return fh }; return nil }
+    func reloadDaemonForPermissions() async -> Bool { guard !reloadingDaemon else { return ready }; reloadingDaemon = true; defer { reloadingDaemon = false }; daemonError = ""; stopDaemon(); try? await Task.sleep(for: .milliseconds(20)); startDaemonIfNeeded(); let ok = await waitUntilReady(maxWaitMs: 3000); if ok { await refreshStatus() }; return ok }; func shutdown() { stopDaemon() }; func stopDaemon() { launchGeneration &+= 1; sseTask?.cancel(); sseTask = nil; try? stdinPipe?.fileHandleForWriting.close(); stdinPipe = nil; if let p = process, p.isRunning { p.terminate() }; process = nil; try? stderrHandle?.close(); stderrHandle = nil; ready = false; hasReceivedStatus = false; starting = false; resolveReadyWaiters(false) }; private nonisolated static func openDaemonLogHandle() -> FileHandle? { guard let base = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first else { return nil }; let dir = base.appendingPathComponent("Logs/Pebble", isDirectory: true); try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true); let logURL = dir.appendingPathComponent("host-daemon.log"); if !FileManager.default.fileExists(atPath: logURL.path) { FileManager.default.createFile(atPath: logURL.path, contents: nil) }; if let fh = try? FileHandle(forWritingTo: logURL) { fh.seekToEndOfFile(); return fh }; return nil }
 }
 #endif

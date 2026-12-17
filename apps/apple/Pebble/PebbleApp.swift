@@ -116,10 +116,16 @@ private struct MacWindowRootView: View {
         .onOpenURL { url in handleMacDeepLink(url) }.onChange(of: host.ready) { _, ready in
             syncManagedHostState()
             if ready && !isRegressionMode {
-                Task { await PermissionsManager.shared.refresh() }
+                if showSetup || hub.isConnected {
+                    Task(priority: .utility) { await PermissionsManager.shared.refresh() }
+                }
                 if let pending = pendingJoinInvite {
                     pendingJoinInvite = nil; Task { await host.joinMesh(link: pending.link, token: pending.token) }
                 }
+            }
+        }.onChange(of: hub.isConnected) { _, connected in
+            if connected && host.ready && !isRegressionMode {
+                Task(priority: .utility) { await PermissionsManager.shared.refresh() }
             }
         }.onChange(of: host.hasReceivedStatus) { _, _ in syncManagedHostState() }.onChange(of: host.daemonError) { _, _ in syncManagedHostState() }.onChange(of: host.snapshot) { _, _ in syncManagedHostState() }.onChange(of: showSetup) { _, isSetup in
             if isSetup { showMacUnbox = false; showMacPermsUnbox = false }
