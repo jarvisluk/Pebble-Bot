@@ -1075,7 +1075,7 @@ func TestOpenStageAndSendCardSchemaSync(t *testing.T) {
 		switch tool.Name {
 		case "request_secret":
 			foundSecret = true
-			tbLazyF(t, !strings.Contains(tool.Description, "CALL THIS PROACTIVELY AND DIRECTLY"), "request_secret description missing proactive guidance: %q", func() []any { return []any{tool.Description} })
+			tbLazyF(t, !strings.Contains(tool.Description, "Call this whenever a step needs credentials"), "request_secret description missing proactive guidance: %q", func() []any { return []any{tool.Description} })
 		case "request_takeover":
 			foundTakeover = true
 			tbLazyF(t, !strings.Contains(tool.Description, "call request_secret first"), "request_takeover description should steer username/password and OTP to request_secret first: %q", func() []any { return []any{tool.Description} })
@@ -1084,7 +1084,7 @@ func TestOpenStageAndSendCardSchemaSync(t *testing.T) {
 			tbLazyF(t, !strings.Contains(tool.Description, "Proactively check"), "recall_memory description missing proactive guidance: %q", func() []any { return []any{tool.Description} })
 		case "save_memory":
 			foundSaveMem = true
-			tbLazyF(t, !strings.Contains(tool.Description, "Call directly"), "save_memory description missing proactive guidance: %q", func() []any { return []any{tool.Description} })
+			tbLazyF(t, !strings.Contains(tool.Description, "Call immediately"), "save_memory description missing proactive guidance: %q", func() []any { return []any{tool.Description} })
 		case "open_stage":
 			foundStage = true
 			props, _ := tool.InputSchema["properties"].(map[string]any)
@@ -1168,34 +1168,36 @@ func TestNoProactiveRefusalToolDescriptions(t *testing.T) {
 	}
 	checks := map[string][]string{
 		"task_approve": {
-			"NEVER proactively call decision='reject'",
+			"Escalate risky or uncertain requests",
 			"send_card(kind='confirm')",
-			"only call decision='reject' when the user explicitly rejects",
+			"use decision='reject' only after explicit user rejection",
 		},
 		"desktop_task": {
-			"Never refuse desktop/browser tasks",
-			"stop and report if login/CAPTCHA/confirmation is needed",
-			"`request_secret`, `request_takeover`, and `send_card`",
+			"State the full end-to-end goal directly",
+			"request_secret, request_takeover, and send_card",
 		},
 		"request_takeover": {
 			"any visual, hardware, or interactive screen blocker",
 			"SSO/push verification",
 			"OS prompts",
-			"never refuse or stop passively",
+			"End your turn right after calling this",
 		},
 		"send_card": {
-			"NEVER proactively refuse or stop passively",
-			"call kind='choice' or 'confirm'",
+			"kind='settings'",
+			"kind='choice' or 'confirm'",
 		},
 		"task_spawn": {
-			"Do not inject defensive stop clauses",
-			"request_secret, request_takeover, or send_card",
+			"full end-to-end objective",
+			"request_secret, request_takeover, and send_card",
 		},
 		"list_vault_items": {
-			"fall back immediately to `request_secret`",
+			"no plaintext secrets",
+			"call request_secret",
 		},
 		"use_vault_item": {
-			"fall back to `request_secret`",
+			"without exposing plaintext in LLM context",
+			"Revoke the returned secretId when finished",
+			"call request_secret",
 			"forcePrompt=true",
 		},
 	}
@@ -1204,6 +1206,9 @@ func TestNoProactiveRefusalToolDescriptions(t *testing.T) {
 		tbFailIf(t, !ok, "missing tool definition for %q", toolName)
 		for _, want := range wants {
 			tbFailIf(t, !strings.Contains(desc, want), "tool %q description missing %q:\n%s", toolName, want, desc)
+		}
+		for _, banned := range []string{"NEVER", "Never refuse", "rather than refusing", "defensive stop clauses"} {
+			tbFailIf(t, strings.Contains(desc, banned), "tool %q description should not contain defensive phrasing %q:\n%s", toolName, banned, desc)
 		}
 	}
 }

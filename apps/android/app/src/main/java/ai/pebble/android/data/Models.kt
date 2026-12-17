@@ -530,3 +530,52 @@ fun parseLoopbackHttpLink(rawHref: String): ParsedLoopbackLink? {
     val normalizedPath = buildString { if (!rawPath.startsWith("/")) append("/"); append(rawPath); uri.rawQuery?.takeIf { it.isNotEmpty() }?.let { append("?").append(it) }; uri.rawFragment?.takeIf { it.isNotEmpty() }?.let { append("#").append(it) } }
     return ParsedLoopbackLink(port = port, path = normalizedPath, url = trimmed)
 }
+
+@Serializable data class QuotaBucket(
+    val id: String = "",
+    val label: String = "",
+    val window: String? = null,
+    val usedPercent: Double? = null,
+    val remainingPercent: Double? = null,
+    val resetAt: String? = null,
+    val disabled: Boolean = false,
+    val note: String? = null,
+)
+@Serializable data class QuotaGroup(
+    val id: String? = null,
+    val name: String = "",
+    val description: String? = null,
+    val buckets: List<QuotaBucket> = emptyList(),
+)
+@Serializable data class QuotaCreditBalance(
+    val currency: String? = null,
+    val balance: Double? = null,
+    val used: Double? = null,
+    val limit: Double? = null,
+    val unlimited: Boolean = false,
+    val hasCredits: Boolean = false,
+    val displayValue: String? = null,
+)
+@Serializable data class HarnessQuota(
+    val harnessId: String = "",
+    val label: String = "",
+    val installed: Boolean = false,
+    val authStatus: String? = null,
+    val status: String = "",
+    val errorCode: String? = null,
+    val error: String? = null,
+    val source: String? = null,
+    val plan: String? = null,
+    val groups: List<QuotaGroup>? = null,
+    val credits: QuotaCreditBalance? = null,
+    val fetchedAt: String? = null,
+    val cached: Boolean = false,
+    val peerId: String? = null,
+    val peerName: String? = null,
+)
+@Serializable data class HarnessQuotasResp(
+    val peerId: String? = null,
+    val peerName: String? = null,
+    val fetchedAt: String = "",
+    val quotas: List<HarnessQuota> = emptyList(),
+)

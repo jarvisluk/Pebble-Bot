@@ -8,7 +8,7 @@ import ai.pebble.android.ui.theme.BotAvatar
 import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.TagPill; import kotlinx.coroutines.launch
 enum class SettingsGroup(val titleKey: String, val tabs: List<SettingsTab>) {
     APP("settingsGroupApp", listOf(SettingsTab.GENERAL)),
-    AGENT("settingsGroupAgent", listOf(SettingsTab.MODELS, SettingsTab.CONTEXT, SettingsTab.MEMORY)),
+    AGENT("settingsGroupAgent", listOf(SettingsTab.MODELS, SettingsTab.QUOTA, SettingsTab.CONTEXT, SettingsTab.MEMORY)),
     WORKSPACE("settingsGroupWorkspace", listOf(SettingsTab.PROJECTS, SettingsTab.VAULT, SettingsTab.ROUTINES, SettingsTab.DESKTOP, SettingsTab.REMOTE)),
 }
 enum class ContextSubTab(val key: String) {
@@ -35,6 +35,7 @@ enum class VaultSubTab(val key: String) {
 enum class SettingsTab(val titleKey: String, @DrawableRes val icon: Int) {
     GENERAL("tabGeneral", PebbleIcons.Settings),
     MODELS("tabModels", PebbleIcons.Memory),
+    QUOTA("tabQuota", PebbleIcons.Speed),
     CONTEXT("tabContext", PebbleIcons.Tune),
     MEMORY("tabMemory", PebbleIcons.Psychology),
     ROUTINES("tabRoutines", PebbleIcons.Schedule),
@@ -174,7 +175,7 @@ fun SettingsDetailScreen(store: PebbleStore, router: PebbleRouter, tab: Settings
                 if (error.isNotEmpty()) { Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) { StatusTextBanner(error, error = true) } }; if (saved.isNotEmpty()) { Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) { StatusTextBanner(saved, error = false) } }
                 key(tab) {
                     when (tab) {
-                        SettingsTab.GENERAL -> GeneralSettingsTab(store = store); SettingsTab.MODELS -> ModelsSettingsTab(store = store, router = router, onOpenCreateBot = onOpenCreateBot, onError = { error = it }, onSaved = { saved = it }); SettingsTab.CONTEXT -> ContextSettingsTab(store = store, router = router, saving = saving, onSavingChange = { saving = it }, onError = { error = it }, onSaved = { saved = it }, onConfirm = { confirm = it }); SettingsTab.MEMORY -> MemorySettingsTab(store = store, router = router, onError = { error = it }, onSaved = { saved = it }, onConfirm = { confirm = it }); SettingsTab.ROUTINES -> RoutinesSettingsTab(store = store, router = router, onError = { error = it }, onSaved = { saved = it }, onConfirm = { confirm = it }); SettingsTab.DESKTOP -> DesktopSettingsTab(store = store, router = router, onOpenDesktop = { onOpenDesktop(it, null) }, onError = { error = it }, onSaved = { saved = it }); SettingsTab.PROJECTS -> ProjectsSettingsTab(store = store, onError = { error = it }, onSaved = { saved = it }); SettingsTab.VAULT -> VaultSettingsTab(store = store, router = router, onError = { error = it }, onSaved = { saved = it }, onConfirm = { confirm = it })
+                        SettingsTab.GENERAL -> GeneralSettingsTab(store = store); SettingsTab.MODELS -> ModelsSettingsTab(store = store, router = router, onOpenCreateBot = onOpenCreateBot, onError = { error = it }, onSaved = { saved = it }); SettingsTab.QUOTA -> QuotaSettingsTab(store = store, router = router, onError = { error = it }); SettingsTab.CONTEXT -> ContextSettingsTab(store = store, router = router, saving = saving, onSavingChange = { saving = it }, onError = { error = it }, onSaved = { saved = it }, onConfirm = { confirm = it }); SettingsTab.MEMORY -> MemorySettingsTab(store = store, router = router, onError = { error = it }, onSaved = { saved = it }, onConfirm = { confirm = it }); SettingsTab.ROUTINES -> RoutinesSettingsTab(store = store, router = router, onError = { error = it }, onSaved = { saved = it }, onConfirm = { confirm = it }); SettingsTab.DESKTOP -> DesktopSettingsTab(store = store, router = router, onOpenDesktop = { onOpenDesktop(it, null) }, onError = { error = it }, onSaved = { saved = it }); SettingsTab.PROJECTS -> ProjectsSettingsTab(store = store, onError = { error = it }, onSaved = { saved = it }); SettingsTab.VAULT -> VaultSettingsTab(store = store, router = router, onError = { error = it }, onSaved = { saved = it }, onConfirm = { confirm = it })
                         SettingsTab.REMOTE -> NetworkSettingsTab(store = store, onOpenConnect = onOpenConnect, onOpenDesktop = onOpenDesktop, onOpenBrowser = { svc -> val bid = router.selectedBotId ?: store.bots.firstOrNull()?.id; router.openStage(botId = bid, tab = ai.pebble.android.ui.desktop.StageStateOps.browserTab(target = svc.target, port = svc.port, deviceName = svc.deviceName, title = svc.title, path = "/", botId = bid, defaultTitle = store.t("stageBrowserTab")), replaceNew = false) }, onError = { error = it }, onSaved = { saved = it }, onConfirm = { confirm = it })
                     }
                 }

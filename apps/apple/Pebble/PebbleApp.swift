@@ -189,7 +189,7 @@ enum SettingsGroup: String, CaseIterable, Identifiable {
     var tabs: [SettingsTab] {
         switch self {
         case .app: return [.general]
-        case .agent: return [.models, .context, .memory]
+        case .agent: return [.models, .quota, .context, .memory]
         case .workspace: return [.projects, .vault, .routines, .desktop, .remote]
         }
     }
@@ -212,6 +212,7 @@ enum VaultSubTab: String, CaseIterable, Identifiable, Hashable {
 enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     case general
     case models
+    case quota
     case context
     case memory
     case routines
@@ -223,7 +224,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
     var group: SettingsGroup {
         switch self {
         case .general: return .app
-        case .models, .context, .memory: return .agent
+        case .models, .quota, .context, .memory: return .agent
         case .projects, .vault, .routines, .desktop, .remote: return .workspace
         }
     }
@@ -231,6 +232,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .general: return "tabGeneral"
         case .models: return "tabModels"
+        case .quota: return "tabQuota"
         case .context: return "tabContext"
         case .memory: return "tabMemory"
         case .routines: return "tabRoutines"
@@ -244,6 +246,7 @@ enum SettingsTab: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .general: return "gearshape"
         case .models: return "cpu"
+        case .quota: return "gauge.with.dots.needle.67percent"
         case .context: return "square.stack.3d.up"
         case .memory: return "brain"
         case .routines: return "clock.arrow.2.circlepath"
