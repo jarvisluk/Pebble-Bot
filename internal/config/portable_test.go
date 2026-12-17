@@ -43,7 +43,7 @@ func TestExportAndApplyPortablePreservesLocalRuntime(t *testing.T) {
 	changed, added, updated, err := ApplyPortable(localCfg, bundle)
 	tbMust(t, err)
 	tbFailIf(t, !changed || len(added) != 1 || added[0] != "researcher" || len(updated) != 1 || updated[0] != "assistant", "unexpected apply result: changed=%v added=%v updated=%v", changed, added, updated)
-	tbFailIf(t, localCfg.Bots[0].Harness != "claude" || localCfg.Bots[0].Model != "opus", "local harness/model overwritten: %+v", localCfg.Bots[0])
+	tbFailIf(t, localCfg.Bots[0].Harness != "opencode" || localCfg.Bots[0].Model != "anthropic/claude-sonnet-4-5", "synced harness/model mismatch: %+v", localCfg.Bots[0])
 	tbFailIf(t, localCfg.Bots[0].Name != "Mac mini Assistant" || len(localCfg.Bots[0].Schedules) != 2, "portable fields not updated: %+v", localCfg.Bots[0])
 	if s0 := localCfg.Bots[0].Schedules[0]; s0.Timezone != "Asia/Shanghai" || s0.WatchCommand != "df -h" || s0.WatchTimeoutSec != 20 || s0.Harness != "codex" || s0.Model != "gpt-5" {
 		t.Fatalf("portable schedule fields lost: %+v", s0)
@@ -51,7 +51,7 @@ func TestExportAndApplyPortablePreservesLocalRuntime(t *testing.T) {
 	if s1 := localCfg.Bots[0].Schedules[1]; s1.RunAt != "2026-12-13T02:30:00+08:00" || s1.Timezone != "Asia/Shanghai" {
 		t.Fatalf("portable schedule runAt fields lost: %+v", s1)
 	}
-	tbFailIf(t, localCfg.Bots[1].Harness != "claude" || localCfg.Bots[1].Model != "sonnet", "new bot should inherit local defaults, got harness=%q model=%q", localCfg.Bots[1].Harness, localCfg.Bots[1].Model)
+	tbFailIf(t, localCfg.Bots[1].Harness != "dsh" || localCfg.Bots[1].Model != "deepseek-chat", "new bot should sync remote harness/model, got harness=%q model=%q", localCfg.Bots[1].Harness, localCfg.Bots[1].Model)
 	diskBytes := tbVal(os.ReadFile(cfgPath))(t)
 	disk := string(diskBytes)
 	tbFailIf(t, !strings.Contains(disk, "${BOT_HUB_API_TOKEN}") || !strings.Contains(disk, "${MY_SECRET}"), "env var references were expanded on disk:\n%s", disk)
@@ -421,6 +421,9 @@ func TestPortableBotDigestIncludesProjectTargetAndBotSyncFields(t *testing.T) {
 		name string
 		mod  func(*BotConfig)
 	}{
+		{"Harness", func(b *BotConfig) { b.Harness = "claude" }},
+		{"Model", func(b *BotConfig) { b.Model = "gemini-4-neon-high" }},
+		{"ModelOptions", func(b *BotConfig) { b.ModelOptions = map[string]string{"effort": "high"} }},
 		{"ProjectTarget", func(b *BotConfig) { b.ProjectTarget = "proj-1" }},
 		{"PermissionMode", func(b *BotConfig) { b.PermissionMode = PermissionModeAsk }},
 		{"AutoApprove", func(b *BotConfig) { b.AutoApprove = boolPtr(false) }},
@@ -447,6 +450,9 @@ func TestPortableBotDigestIncludesProjectTargetAndBotSyncFields(t *testing.T) {
 		Bots: []BotConfig{{
 			ID:                    "ops",
 			Name:                  "Ops",
+			Harness:               "agy",
+			Model:                 "gemini-4-neon-high",
+			ModelOptions:          map[string]string{"effort": "high", "fastMode": "true"},
 			ProjectTarget:         "proj-alpha",
 			PermissionMode:        PermissionModeAsk,
 			AutoApprove:           boolPtr(false),
@@ -468,7 +474,55 @@ func TestPortableBotDigestIncludesProjectTargetAndBotSyncFields(t *testing.T) {
 	reloaded, _, err := Load(dir, cfgPath)
 	tbMust(t, err)
 	b := reloaded.Bots[0]
-	if b.ProjectTarget != "proj-alpha" || b.PermissionMode != PermissionModeAsk || b.AutoApprove == nil || *b.AutoApprove || b.TimeoutSec != 600 || b.TimeoutInherited || b.BrowserMode != "attach" || b.CoordinatorCanApprove == nil || !*b.CoordinatorCanApprove || b.SessionContext == nil || b.SessionContext.MinRotateTokens != 42000 {
+	if b.Harness != "agy" || b.Model != "gemini-4-neon-high" || b.ModelOptions["effort"] != "high" || b.ModelOptions["fastMode"] != "true" || b.ProjectTarget != "proj-alpha" || b.PermissionMode != PermissionModeAsk || b.AutoApprove == nil || *b.AutoApprove || b.TimeoutSec != 600 || b.TimeoutInherited || b.BrowserMode != "attach" || b.CoordinatorCanApprove == nil || !*b.CoordinatorCanApprove || b.SessionContext == nil || b.SessionContext.MinRotateTokens != 42000 {
 		t.Fatalf("reloaded bot fields mismatch: %+v", b)
+	}
+}
+
+func TestPortableBotSyncsThinkingLevelAndLegacyPeerCompat(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "bots.json")
+	tbMust(t, os.WriteFile(cfgPath, []byte(`{"defaultHarness":"agy","defaultModel":"gemini-4-neon-medium","bots":[{"id":"pebble","name":"Pebble","workspace":"./workspaces/pebble","harness":"agy","model":"gemini-4-neon-medium","modelOptions":{"effort":"medium"}}]}`), 0o600))
+	localCfg, _, err := Load(dir, cfgPath)
+	tbMust(t, err)
+
+	// 1. Legacy peer omits harness/model/modelOptions (nil pointers) -> must NOT wipe local values.
+	legacyBundle := PortableBundle{Version: 1, SourceHost: "legacy-peer", Bots: []PortableBotConfig{{ID: "pebble", Name: "Pebble"}}}
+	resLegacy, err := ApplyPortableWithOptions(localCfg, legacyBundle, PortableApplyOptions{})
+	tbMust(t, err)
+	if resLegacy.Changed {
+		t.Fatalf("expected legacy bundle without model fields to be no-op, got %+v", resLegacy)
+	}
+	if localCfg.Bots[0].Harness != "agy" || localCfg.Bots[0].Model != "gemini-4-neon-medium" || localCfg.Bots[0].ModelOptions["effort"] != "medium" {
+		t.Fatalf("legacy bundle mutated local model/options: %+v", localCfg.Bots[0])
+	}
+
+	// 2. New peer changes both suffix-based model (medium -> high) and modelOptions (effort=high).
+	remoteHigh := ExportPortable(&HubConfig{Bots: []BotConfig{{ID: "pebble", Name: "Pebble", Harness: "agy", Model: "gemini-4-neon-high", ModelOptions: map[string]string{"effort": "high"}}}}, "macbook")
+	resHigh, err := ApplyPortableWithOptions(localCfg, remoteHigh, PortableApplyOptions{})
+	tbMust(t, err)
+	if !resHigh.Changed || localCfg.Bots[0].Model != "gemini-4-neon-high" || localCfg.Bots[0].ModelOptions["effort"] != "high" {
+		t.Fatalf("expected high thinking level synced, got res=%+v bot=%+v", resHigh, localCfg.Bots[0])
+	}
+
+	// 3. New peer clears modelOptions ({}) and resets model to inherited ("") -> must clear on both memory and raw disk config.
+	remoteClear := ExportPortable(&HubConfig{Bots: []BotConfig{{ID: "pebble", Name: "Pebble", Harness: "agy", Model: "gemini-4-neon-medium", ModelInherited: true, ModelOptions: nil}}}, "macbook")
+	resClear, err := ApplyPortableWithOptions(localCfg, remoteClear, PortableApplyOptions{})
+	tbMust(t, err)
+	if !resClear.Changed || !localCfg.Bots[0].ModelInherited || len(localCfg.Bots[0].ModelOptions) != 0 {
+		t.Fatalf("expected cleared modelOptions and inherited model, got res=%+v bot=%+v", resClear, localCfg.Bots[0])
+	}
+	rawDisk := HubConfig{}
+	tbMust(t, json.Unmarshal(tbVal(os.ReadFile(cfgPath))(t), &rawDisk))
+	if rawDisk.Bots[0].Model != "" || len(rawDisk.Bots[0].ModelOptions) != 0 {
+		t.Fatalf("expected disk bots.json to store empty inherited model and cleared modelOptions, got %+v", rawDisk.Bots[0])
+	}
+
+	// 4. ApplyPortableToRawConfig must also keep inherited model as "" on raw disk config.
+	rawOnly := &HubConfig{DefaultHarness: "agy", DefaultModel: "gemini-4-neon-medium", Bots: []BotConfig{{ID: "pebble", Name: "Pebble", Harness: "agy", Model: "gemini-4-neon-high", ModelOptions: map[string]string{"effort": "high"}}}}
+	tbMust(t, ApplyPortableToRawConfig(rawOnly, remoteClear, PortableApplyOptions{}))
+	if rawOnly.Bots[0].Model != "" || len(rawOnly.Bots[0].ModelOptions) != 0 {
+		t.Fatalf("ApplyPortableToRawConfig should persist inherited model as empty string and clear modelOptions, got %+v", rawOnly.Bots[0])
 	}
 }

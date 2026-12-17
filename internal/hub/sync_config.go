@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -66,6 +67,7 @@ func cloneBotsSlice(bots []config.BotConfig) []config.BotConfig {
 			v := *b.AutoApprove
 			cp.AutoApprove = &v
 		}
+		cp.ModelOptions = config.CloneModelOptions(b.ModelOptions)
 		cp.AllowedProjects = config.CloneAllowedProjects(b.AllowedProjects)
 		cp.EnvRefs = config.CloneEnvRefs(b.EnvRefs)
 		cp.RequiresBins = config.CloneStringSlice(b.RequiresBins)
@@ -605,6 +607,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		cancelWarmLanes                  []laneWarmCancel
 		schedulesChangedBots             []string
 		permChangedBots                  []string
+		modelChangedBots                 []string
 		addedSnaps, updatedSnaps         []botLaneSnapshot
 		updatedSet                       map[string]bool
 		cfgByID                          map[string]config.BotConfig
@@ -662,6 +665,19 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 						}
 						if prevBot.PermissionMode != b.PermissionMode || !boolPtrEqualHub(prevBot.AutoApprove, b.AutoApprove) {
 							permChangedBots = append(permChangedBots, b.ID)
+						}
+						harnessSwitched := strings.TrimSpace(prevBot.Harness) != strings.TrimSpace(b.Harness)
+						modelSwitched := strings.TrimSpace(prevBot.Model) != strings.TrimSpace(b.Model)
+						optsSwitched := !maps.Equal(prevBot.ModelOptions, b.ModelOptions)
+						if harnessSwitched || modelSwitched || optsSwitched {
+							lane.sessionGen.Add(1)
+						}
+						if harnessSwitched {
+							cancelWarmLanes = append(cancelWarmLanes, laneWarmCancel{lane: lane, reason: "harness_changed"})
+							modelChangedBots = append(modelChangedBots, b.ID)
+						} else if modelSwitched {
+							cancelWarmLanes = append(cancelWarmLanes, laneWarmCancel{lane: lane, reason: "model_changed"})
+							modelChangedBots = append(modelChangedBots, b.ID)
 						}
 					}
 				}
@@ -867,6 +883,11 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 	for _, id := range permChangedBots {
 		h.CancelApprovalsByBot(id)
 		h.clearSessionAllow(id)
+	}
+	if h.store != nil {
+		for _, id := range modelChangedBots {
+			_ = h.store.InvalidateActiveSessionModelContext(id)
+		}
 	}
 	if res.Changed && (pinnedChanged || primaryChanged || sessionCtxChanged || defPermChanged || defRunSendChanged || coordApproveChanged || memChanged || bgModelChanged) {
 		h.broadcast(Event{Type: "settings_changed"})

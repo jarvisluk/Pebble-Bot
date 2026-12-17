@@ -295,3 +295,63 @@ func TestBotAndRoutineCRUDUpdatesMetaBeforeFastSync(t *testing.T) {
 		}
 	}
 }
+
+func TestApplyPortableBundleSyncsBotModelAndThinkingOptions(t *testing.T) {
+	t.Parallel()
+	h, cfgPath := newMeshSyncTestHub(t, `{"defaultHarness":"fake","defaultModel":"gemini-4-neon-medium","bots":[{"id":"pebble","name":"Pebble","harness":"fake","model":"gemini-4-neon-medium","modelOptions":{"effort":"medium"}}]}`)
+	subID, evCh := h.Subscribe()
+	defer h.Unsubscribe(subID)
+
+	futureTS := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	hStr := "fake"
+	mStr := "gemini-4-neon-high"
+	opts := map[string]string{"effort": "high"}
+	bundle := config.PortableBundle{
+		Version:    1,
+		SourceHost: "macbook",
+		Bots: []config.PortableBotConfig{{
+			ID:           "pebble",
+			Name:         "Pebble",
+			Harness:      &hStr,
+			Model:        &mStr,
+			ModelOptions: &opts,
+			UpdatedAt:    futureTS,
+		}},
+	}
+	res, _, err := h.ApplyPortableBundleWithOptions(bundle, config.PortableApplyOptions{})
+	tbMust(t, err)
+	if !res.Changed || len(res.Updated) != 1 || res.Updated[0] != "pebble" {
+		t.Fatalf("expected pebble updated, got %+v", res)
+	}
+
+	sts, err := h.Status("pebble")
+	tbMust(t, err)
+	if len(sts) != 1 || sts[0].Model != "gemini-4-neon-high" || sts[0].ModelOptions["effort"] != "high" {
+		t.Fatalf("expected synced model and thinking effort in BotStatus, got %+v", sts)
+	}
+
+	var gotSSE *BotStatus
+	timeout := time.After(2 * time.Second)
+	for gotSSE == nil {
+		select {
+		case ev := <-evCh:
+			if ev.Type == "bot_status" && ev.BotID == "pebble" {
+				if st, ok := ev.Payload.(BotStatus); ok {
+					gotSSE = &st
+				}
+			}
+		case <-timeout:
+			t.Fatal("timed out waiting for bot_status SSE after portable model sync")
+		}
+	}
+	if gotSSE.Model != "gemini-4-neon-high" || gotSSE.ModelOptions["effort"] != "high" {
+		t.Fatalf("SSE bot_status did not carry synced model/options: %+v", gotSSE)
+	}
+
+	h.Close()
+	reloaded, _, err := config.Load(filepath.Dir(filepath.Dir(cfgPath)), cfgPath)
+	tbMust(t, err)
+	if len(reloaded.Bots) != 1 || reloaded.Bots[0].Model != "gemini-4-neon-high" || reloaded.Bots[0].ModelOptions["effort"] != "high" {
+		t.Fatalf("expected synced model and thinking effort persisted to bots.json, got %+v", reloaded.Bots)
+	}
+}
