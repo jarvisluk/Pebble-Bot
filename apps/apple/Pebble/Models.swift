@@ -890,3 +890,58 @@ func parseLoopbackHttpLink(_ rawHref: String) -> ParsedLoopbackLink? {
     if let f = comps.percentEncodedFragment, !f.isEmpty { path += "#" + f }
     let httpPrefix = "http" + "://"; return ParsedLoopbackLink(port: port, path: path, url: "\(httpPrefix)localhost:\(port)\(path)")
 }
+
+struct QuotaBucket: Codable, Identifiable, Hashable {
+    var id: String
+    var label: String
+    var window: String? = nil
+    var usedPercent: Double? = nil
+    var remainingPercent: Double? = nil
+    var resetAt: String? = nil
+    var disabled: Bool? = nil
+    var note: String? = nil
+}
+
+struct QuotaGroup: Codable, Identifiable, Hashable {
+    var id: String? = nil
+    var name: String
+    var description: String? = nil
+    var buckets: [QuotaBucket]
+    var stableId: String { id ?? name }
+}
+
+struct QuotaCreditBalance: Codable, Hashable {
+    var currency: String? = nil
+    var balance: Double? = nil
+    var used: Double? = nil
+    var limit: Double? = nil
+    var unlimited: Bool? = nil
+    var hasCredits: Bool? = nil
+    var displayValue: String? = nil
+}
+
+struct HarnessQuota: Codable, Identifiable, Hashable {
+    var harnessId: String
+    var label: String
+    var installed: Bool
+    var authStatus: String? = nil
+    var status: String
+    var errorCode: String? = nil
+    var error: String? = nil
+    var source: String? = nil
+    var plan: String? = nil
+    var groups: [QuotaGroup]? = nil
+    var credits: QuotaCreditBalance? = nil
+    var fetchedAt: String? = nil
+    var cached: Bool? = nil
+    var peerId: String? = nil
+    var peerName: String? = nil
+    var id: String { harnessId }
+}
+
+struct HarnessQuotasResp: Codable, Hashable {
+    var peerId: String? = nil
+    var peerName: String? = nil
+    var fetchedAt: String
+    var quotas: [HarnessQuota]
+}
