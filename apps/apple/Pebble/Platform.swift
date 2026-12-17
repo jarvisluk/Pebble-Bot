@@ -343,11 +343,7 @@ var platformStageWideUsesInlineToolbarTabs: Bool {
     #endif
 }
 var platformStageWideUsesElasticSplit: Bool {
-    #if os(macOS)
-    return true
-    #else
     return false
-    #endif
 }
 var platformStageExpandedHeaderHeight: CGFloat {
     #if os(macOS)
@@ -627,89 +623,6 @@ private struct MacToolbarItemWidthSync: NSViewRepresentable {
     var targetWidth: CGFloat
     func makeNSView(context: Context) -> MacToolbarItemWidthSyncView { let v = MacToolbarItemWidthSyncView(); v.targetWidth = targetWidth; return v }
     func updateNSView(_ nsView: MacToolbarItemWidthSyncView, context: Context) { nsView.targetWidth = targetWidth }
-}
-private final class MacStageSidebarToolbarSpacerView: NSView {
-    var sidebarWidth: CGFloat = 0 { didSet { if abs(oldValue - sidebarWidth) > 0.5 || trackedItemView == nil { applyOrSchedule() } } }
-    private weak var trackedItemView: NSView?
-    private var widthConstraint: NSLayoutConstraint?
-    private var pendingSync = false
-    private var resizeObserver: NSObjectProtocol?
-    override var intrinsicContentSize: NSSize { NSSize(width: widthConstraint?.constant ?? 0, height: 1) }
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if let obs = resizeObserver { NotificationCenter.default.removeObserver(obs); resizeObserver = nil }
-        if let window {
-            resizeObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in
-                self?.scheduleSync()
-            }
-            scheduleSync()
-        } else {
-            detachConstraint()
-        }
-    }
-    deinit {
-        if let obs = resizeObserver { NotificationCenter.default.removeObserver(obs) }
-        widthConstraint?.isActive = false
-    }
-    private func detachConstraint() {
-        widthConstraint?.isActive = false; widthConstraint = nil; trackedItemView = nil
-    }
-    private func applyOrSchedule() {
-        if trackedItemView != nil, window != nil {
-            applySync()
-        } else {
-            scheduleSync()
-        }
-    }
-    func scheduleSync() {
-        guard !pendingSync else { return }; pendingSync = true
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }; self.pendingSync = false; self.applySync()
-        }
-    }
-    private func applySync() {
-        guard let window, let items = window.toolbar?.items else { return }
-        guard let idx = items.firstIndex(where: { item in
-            guard let v = item.view else { return false }
-            return self.isDescendant(of: v)
-        }), let itemView = items[idx].view else { return }
-        let itemMinX = itemView.convert(itemView.bounds, to: nil).minX
-        guard itemMinX > 1 else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in self?.scheduleSync() }
-            return
-        }
-        let prevMaxX: CGFloat = (idx > 0 ? items[idx - 1].view : nil).map { $0.convert($0.bounds, to: nil).maxX } ?? (itemMinX - 8)
-        let interItemGap: CGFloat = max(4, min(16, itemMinX - prevMaxX))
-        let nextToggleWidth: CGFloat = (idx + 1 < items.count ? items[idx + 1].view?.frame.width : nil).flatMap { $0 > 1 ? $0 : nil } ?? 36
-        let trailingInset: CGFloat = 12
-        let targetWidth: CGFloat = sidebarWidth > 1
-            ? max(0, (sidebarWidth - trailingInset - nextToggleWidth) - interItemGap - itemMinX)
-            : 0
-        var changed = false
-        if trackedItemView !== itemView {
-            widthConstraint?.isActive = false
-            let c = itemView.widthAnchor.constraint(equalToConstant: targetWidth)
-            c.priority = .defaultHigh
-            c.isActive = true
-            widthConstraint = c
-            trackedItemView = itemView
-            changed = true
-        } else if let c = widthConstraint, abs(c.constant - targetWidth) > 0.5 {
-            c.constant = targetWidth
-            changed = true
-        }
-        guard changed else { return }
-        invalidateIntrinsicContentSize()
-        itemView.invalidateIntrinsicContentSize()
-        itemView.needsLayout = true
-        itemView.superview?.needsLayout = true
-        itemView.superview?.superview?.needsLayout = true
-    }
-}
-private struct MacStageSidebarToolbarSpacer: NSViewRepresentable {
-    var sidebarWidth: CGFloat
-    func makeNSView(context: Context) -> MacStageSidebarToolbarSpacerView { let v = MacStageSidebarToolbarSpacerView(); v.sidebarWidth = sidebarWidth; return v }
-    func updateNSView(_ nsView: MacStageSidebarToolbarSpacerView, context: Context) { nsView.sidebarWidth = sidebarWidth }
 }
 private struct MacSeamlessWindowToolbarModifier: ViewModifier {
     func body(content: Content) -> some View {
@@ -1019,13 +932,12 @@ private struct MacToolbarGlassCircleButtonStyle: ButtonStyle {
 #endif
 struct HubSplitLeadingToolbar<First: View, Second: View, Third: View>: ToolbarContent {
     var capsuleSlot: Int = 2
-    var sidebarWidth: CGFloat = 0
     @ViewBuilder var first: () -> First
     @ViewBuilder var second: () -> Second
     @ViewBuilder var third: () -> Third
-    init(capsuleSlot: Int = 2, sidebarWidth: CGFloat = 0, @ViewBuilder first: @escaping () -> First, @ViewBuilder second: @escaping () -> Second, @ViewBuilder third: @escaping () -> Third) { self.capsuleSlot = capsuleSlot; self.sidebarWidth = sidebarWidth; self.first = first; self.second = second; self.third = third }
-    init(sidebarWidth: CGFloat = 0, @ViewBuilder first: @escaping () -> First, @ViewBuilder second: @escaping () -> Second) where Third == EmptyView {
-        self.capsuleSlot = 0; self.sidebarWidth = sidebarWidth; self.first = first; self.second = second; self.third = { EmptyView() }
+    init(capsuleSlot: Int = 2, @ViewBuilder first: @escaping () -> First, @ViewBuilder second: @escaping () -> Second, @ViewBuilder third: @escaping () -> Third) { self.capsuleSlot = capsuleSlot; self.first = first; self.second = second; self.third = third }
+    init(@ViewBuilder first: @escaping () -> First, @ViewBuilder second: @escaping () -> Second) where Third == EmptyView {
+        self.capsuleSlot = 0; self.first = first; self.second = second; self.third = { EmptyView() }
     }
     var body: some ToolbarContent {
         #if os(iOS)
@@ -1041,13 +953,7 @@ struct HubSplitLeadingToolbar<First: View, Second: View, Third: View>: ToolbarCo
             ToolbarItem(placement: .navigation) {
                 first().buttonStyle(MacToolbarGlassCircleButtonStyle())
             }.sharedBackgroundVisibility(.hidden)
-            if Third.self == EmptyView.self && sidebarWidth > 1 {
-                ToolbarItem(placement: .navigation) {
-                    MacStageSidebarToolbarSpacer(sidebarWidth: sidebarWidth)
-                        .frame(height: 1)
-                        .allowsHitTesting(false)
-                }.sharedBackgroundVisibility(.hidden)
-            }
+            ToolbarSpacer(.fixed, placement: .navigation)
             ToolbarItem(placement: .navigation) {
                 if capsuleSlot == 2 && Third.self != EmptyView.self {
                     second()
@@ -1061,13 +967,7 @@ struct HubSplitLeadingToolbar<First: View, Second: View, Third: View>: ToolbarCo
                 }
             }.sharedBackgroundVisibility(.hidden)
             if Third.self != EmptyView.self {
-                if sidebarWidth > 1 {
-                    ToolbarItem(placement: .navigation) {
-                        MacStageSidebarToolbarSpacer(sidebarWidth: sidebarWidth)
-                            .frame(height: 1)
-                            .allowsHitTesting(false)
-                    }.sharedBackgroundVisibility(.hidden)
-                }
+                ToolbarSpacer(.fixed, placement: .navigation)
                 ToolbarItem(placement: .navigation) {
                     if capsuleSlot == 3 {
                         third()
@@ -1083,22 +983,8 @@ struct HubSplitLeadingToolbar<First: View, Second: View, Third: View>: ToolbarCo
             }
         } else {
             ToolbarItem(placement: .navigation) { first() }
-            if Third.self == EmptyView.self && sidebarWidth > 1 {
-                ToolbarItem(placement: .navigation) {
-                    MacStageSidebarToolbarSpacer(sidebarWidth: sidebarWidth)
-                        .frame(height: 1)
-                        .allowsHitTesting(false)
-                }
-            }
             ToolbarItem(placement: .navigation) { second() }
             if Third.self != EmptyView.self {
-                if sidebarWidth > 1 {
-                    ToolbarItem(placement: .navigation) {
-                        MacStageSidebarToolbarSpacer(sidebarWidth: sidebarWidth)
-                            .frame(height: 1)
-                            .allowsHitTesting(false)
-                    }
-                }
                 ToolbarItem(placement: .navigation) { third() }
             }
         }
