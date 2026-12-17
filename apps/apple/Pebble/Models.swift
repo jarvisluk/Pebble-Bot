@@ -486,6 +486,7 @@ struct SecretProviderMatch: Codable, Identifiable, Hashable {
 struct PendingSecretRequest: Codable, Identifiable, Hashable {
     var id: String; var botId: String; var botName: String?; var taskId: String?; var taskAlias: String?; var taskTitle: String?; var rippleId: String?; var nodeId: String?; var nodeName: String?; var label: String; var reason: String?; var preset: String?; var delivery: String; var url: String?; var host: String?; var placeholder: String?; var multiline: Bool?; var fields: [SecretFieldSpec]?; var canTakeover: Bool?
     var providerMatches: [SecretProviderMatch]?
+    var vaultSave: String? = nil
     var defaultSaveToVault: Bool? = nil
     var ttlSec: Int?; var timeoutSec: Int?; var expiresAt: String?; var createdAt: String?
 }

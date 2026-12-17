@@ -157,6 +157,8 @@ type Store struct {
 	meshCleanupMu                                 sync.Mutex
 	pushDevicesDirty                              atomic.Bool
 	clusterManifestDirty                          atomic.Bool
+	vaultAuditWrites                              atomic.Uint64
+	vaultRecVer                                   atomic.Uint64
 }
 
 func NewStore(filePath string) (*Store, error) {

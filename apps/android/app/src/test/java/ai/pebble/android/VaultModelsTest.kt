@@ -60,14 +60,15 @@ class VaultModelsTest {
               "botId": "coder",
               "label": "GitHub Login",
               "delivery": "file",
-              "defaultSaveToVault": true,
+              "vaultSave": "default_off",
+              "defaultSaveToVault": false,
               "providerMatches": [
                 {"provider": "vault", "itemId": "vlt_1", "title": "GitHub", "username": "jarvis"}
               ]
             }
             """.trimIndent(),
         )
-        assertEquals(true, secReq.defaultSaveToVault); assertEquals("vault", secReq.providerMatches?.firstOrNull()?.provider)
+        assertEquals("default_off", secReq.vaultSave); assertEquals(false, secReq.defaultSaveToVault); assertEquals("vault", secReq.providerMatches?.firstOrNull()?.provider)
     }
 
     @Test fun decodesPasskeyOtpVariantsRecoveryCodesAndCxfImportPreview() {
