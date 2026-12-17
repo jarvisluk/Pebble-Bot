@@ -7,6 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.258] - 2026-12-17
+
+### Features
+- **mesh**: detect same-machine Pebble Remote Desktop mesh for one-click join (`5f85f712`)
+- **compaction**: cross-harness reversible compaction with 100x hot-path optimization (`5c1ebc90`)
+- **desktop**: add speedtest debug endpoint and end-to-end remote desktop perf telemetry (`0efd243f`)
+- **mesh**: implement Windows mDNS multicast socket primitives and exclude Clash meta TUN (`d2868c0c`)
+- **vault**: add ssh-config sync and in-memory env run/export CLI (`8b7c2dc2`)
+- **desktop**: add Windows frameless native chrome and embedded .syso icon resources (`ee060f2b`)
+- **ui**: upgrade host pairing approval modal, owner-auth errors, and client pending-SAS UX (`596b72ae`)
+
+### Bug Fixes
+- **ci**: sync i18n, CSS token, Node 22 test flag, MCP docs, and Linux stat (`8da43968`)
+- **build**: satisfy test_build_cache invariants (2GiB CAS, ZGC+ZUncommit 4G heap, extractable tunnel compute_hash) (`5f812778`)
+- **apple-release**: pass bytes to COMPILATION_CACHE_LIMIT_SIZE in archive-ios.sh (`b1408a7c`)
+- **terminal**: support copy/paste and fix Stage Terminal tab UX across Apple, Web, and Android (`7267bc7f`)
+- **icons,update**: add macOS squircle + Android adaptive foreground/monochrome, fix Mesh peer auto-follow & stale manifest fallback (`6645a6b4`)
+- **mesh**: prevent self-discovery on LAN across Go, Apple, and Android (`81b5a429`)
+- **ci**: resolve Auto Release asset name collision and merge-parent tag check (`47c5a603`)
+- **desktop**: detect native Linux X11/Wayland sockets when DISPLAY is unset on boot (`c3b11649`)
+- **windows**: detect WebView2 shell and send wails:runtime:ready for caption controls (`5f4268f0`)
+- **chat**: suppress intermediate trace notifications and bubbles across all clients (`e3c486e7`)
+- **mesh**: sync Bonjour dedup from pebble-kit@5286ef5 (`33a70e61`)
+
+### Performance
+- **storage**: 4-track log & chat storage optimization (async diaglog, O(1) history index, hardlink blobs, client cache dedup) (`2aeb2adb`)
+- **mesh**: sync pebble-kit 1-alloc/4-alloc LAN discovery and IPv4-first dedup (`70aa4971`)
+- **desktop**: eliminate remote desktop close stall and make all desktop controls 0ms instant across Apple, Android, and Web (`bc827a3b`)
+- **apple-build**: fix 2KB CAS limit bug, add fast stat-fingerprint warm no-op, preserve worktree intermediates, and optimize signing (`73ee697a`)
+- **web**: cache React Compiler transforms, scope Babel, and speed up build/test (`8dbc7814`)
+- **build**: add L1 stat fastpath, parallel cache hashing, APFS clone bootstrap, and Go build parallelism (`b97e23ea`)
+- **lan**: filter remote-desktop mDNS, harden cross-client dedup, and optimize parser (`50f8bcd2`)
+- **rust,ci**: optimize Rust build profiles and CI/Release caching & parallelism (`827b1461`)
+- **chat**: optimize all in-chat interactive cards, approvals, questions, secrets, and stage updates (`43bb5e2f`)
+- **vault,memory,state**: 100x+ hot-path optimization and clean code trimming (`3c40f838`)
+- **mesh**: lock-free peer trust & token auth snapshots, long-poll approval, coalesced config persistence, and sharded rate limiter (`ea0ce0f2`)
+
+### Documentation
+- **site**: align branding to Private Mesh Multi-Agent Orchestrator (`206674fc`)
+
+### Maintenance
+- **android**: optimize Gradle, Kotlin daemon GC, shared build cache, and fast-stat warm paths (`a349bffa`)
+- remove stray local bot-hub-desktop binary (`9a473c5a`)
+- **vault**: harden ssh-agent, env export, pqc v3, and path checks (`900ced5c`)
+- bump version to 0.2.254 (build 256) (`47545d1d`)
+- bump version to 0.2.253 (build 255) (`21c49c7d`)
+- bump version after vault ssh-config sync and env CLI (`8663145b`)
+- **release**: switch Apple release runners from macos-26 to xcode-27 (`b6a9295b`)
+- bump version to 0.2.251 (build 253) (`75ca1a8f`)
+- **mesh**: enforce paired-peer allowlist, per-device tokens, and host OS owner auth (`f6ef1618`)
+
 ## [v0.2.249] - 2026-12-17
 
 ### Features
