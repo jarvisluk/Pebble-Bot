@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -527,52 +528,121 @@ func claudeConfigDir(envMaps ...map[string]string) string {
 	}
 	return ""
 }
-func readClaudeSettingsEnv(path string) map[string]string {
+type claudeProviderFields struct {
+	bedrock, vertex, foundry, baseURL          string
+	hasBedrock, hasVertex, hasFoundry, hasBase bool
+}
+
+func (f *claudeProviderFields) applyMap(m map[string]string) {
+	if len(m) == 0 {
+		return
+	}
+	if v, ok := m["CLAUDE_CODE_USE_BEDROCK"]; ok {
+		f.bedrock, f.hasBedrock = v, true
+	}
+	if v, ok := m["CLAUDE_CODE_USE_VERTEX"]; ok {
+		f.vertex, f.hasVertex = v, true
+	}
+	if v, ok := m["CLAUDE_CODE_USE_FOUNDRY"]; ok {
+		f.foundry, f.hasFoundry = v, true
+	}
+	if v, ok := m["ANTHROPIC_BASE_URL"]; ok {
+		f.baseURL, f.hasBase = v, true
+	}
+}
+
+func (f *claudeProviderFields) applyFields(src claudeProviderFields) {
+	if src.hasBedrock {
+		f.bedrock, f.hasBedrock = src.bedrock, true
+	}
+	if src.hasVertex {
+		f.vertex, f.hasVertex = src.vertex, true
+	}
+	if src.hasFoundry {
+		f.foundry, f.hasFoundry = src.foundry, true
+	}
+	if src.hasBase {
+		f.baseURL, f.hasBase = src.baseURL, true
+	}
+}
+
+type claudeSettingsCacheEntry struct {
+	modTimeNano int64
+	size        int64
+	fields      claudeProviderFields
+}
+
+type codexConfigCacheEntry struct {
+	modTimeNano int64
+	size        int64
+	provider    string
+}
+
+var (
+	claudeSettingsCacheMu sync.RWMutex
+	claudeSettingsCache   = make(map[string]claudeSettingsCacheEntry)
+
+	codexConfigCacheMu sync.RWMutex
+	codexConfigCache   = make(map[string]codexConfigCacheEntry)
+)
+
+func readClaudeSettingsProvider(path string) claudeProviderFields {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		return claudeProviderFields{}
+	}
+	mtime, size := info.ModTime().UnixNano(), info.Size()
+	claudeSettingsCacheMu.RLock()
+	if ent, ok := claudeSettingsCache[path]; ok && ent.modTimeNano == mtime && ent.size == size {
+		claudeSettingsCacheMu.RUnlock()
+		return ent.fields
+	}
+	claudeSettingsCacheMu.RUnlock()
+
 	raw, err := os.ReadFile(path)
 	if err != nil || len(raw) == 0 {
-		return nil
+		return claudeProviderFields{}
 	}
 	var doc struct {
 		Env map[string]string `json:"env"`
 	}
-	if json.Unmarshal(raw, &doc) != nil || len(doc.Env) == 0 {
-		return nil
+	var fields claudeProviderFields
+	if json.Unmarshal(raw, &doc) == nil && len(doc.Env) > 0 {
+		fields.applyMap(doc.Env)
 	}
-	return doc.Env
+	claudeSettingsCacheMu.Lock()
+	claudeSettingsCache[path] = claudeSettingsCacheEntry{modTimeNano: mtime, size: size, fields: fields}
+	claudeSettingsCacheMu.Unlock()
+	return fields
 }
 func claudeProviderFromEnv(envMaps ...map[string]string) string {
 	return claudeProviderFromEnvWithWorkspace("", envMaps...)
 }
 func claudeProviderFromEnvWithWorkspace(workspace string, envMaps ...map[string]string) string {
-	merged := make(map[string]string)
-	mergeLayer := func(layer map[string]string) {
-		for k, v := range layer {
-			merged[k] = v
-		}
-	}
+	var merged claudeProviderFields
 	// Merge from lowest to highest precedence so explicit overrides (including "0" or "")
 	// in higher-precedence layers shadow lower-precedence settings files.
 	if cfgDir := claudeConfigDir(envMaps...); cfgDir != "" {
-		mergeLayer(readClaudeSettingsEnv(filepath.Join(cfgDir, "settings.json")))
-		mergeLayer(readClaudeSettingsEnv(filepath.Join(cfgDir, "settings.local.json")))
+		merged.applyFields(readClaudeSettingsProvider(filepath.Join(cfgDir, "settings.json")))
+		merged.applyFields(readClaudeSettingsProvider(filepath.Join(cfgDir, "settings.local.json")))
 	}
 	if ws := strings.TrimSpace(workspace); ws != "" {
-		mergeLayer(readClaudeSettingsEnv(filepath.Join(ws, ".claude", "settings.json")))
-		mergeLayer(readClaudeSettingsEnv(filepath.Join(ws, ".claude", "settings.local.json")))
+		merged.applyFields(readClaudeSettingsProvider(filepath.Join(ws, ".claude", "settings.json")))
+		merged.applyFields(readClaudeSettingsProvider(filepath.Join(ws, ".claude", "settings.local.json")))
 	}
 	for i := len(envMaps) - 1; i >= 0; i-- {
-		mergeLayer(envMaps[i])
+		merged.applyMap(envMaps[i])
 	}
-	if isTruthyEnv(merged["CLAUDE_CODE_USE_BEDROCK"]) {
+	if isTruthyEnv(merged.bedrock) {
 		return "bedrock"
 	}
-	if isTruthyEnv(merged["CLAUDE_CODE_USE_VERTEX"]) {
+	if isTruthyEnv(merged.vertex) {
 		return "vertex"
 	}
-	if isTruthyEnv(merged["CLAUDE_CODE_USE_FOUNDRY"]) {
+	if isTruthyEnv(merged.foundry) {
 		return "foundry"
 	}
-	if raw := strings.TrimSpace(merged["ANTHROPIC_BASE_URL"]); raw != "" {
+	if raw := strings.TrimSpace(merged.baseURL); raw != "" {
 		return providerFromURLValue(raw, "anthropic", "anthropic.com")
 	}
 	return "anthropic"
@@ -589,15 +659,36 @@ func codexConfigDir(envMaps ...map[string]string) string {
 	}
 	return ""
 }
+func readCodexConfigProvider(path string) string {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		return ""
+	}
+	mtime, size := info.ModTime().UnixNano(), info.Size()
+	codexConfigCacheMu.RLock()
+	if ent, ok := codexConfigCache[path]; ok && ent.modTimeNano == mtime && ent.size == size {
+		codexConfigCacheMu.RUnlock()
+		return ent.provider
+	}
+	codexConfigCacheMu.RUnlock()
+
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) == 0 {
+		return ""
+	}
+	prov := parseCodexConfigProvider(string(raw))
+	codexConfigCacheMu.Lock()
+	codexConfigCache[path] = codexConfigCacheEntry{modTimeNano: mtime, size: size, provider: prov}
+	codexConfigCacheMu.Unlock()
+	return prov
+}
 func codexProviderFromEnv(envMaps ...map[string]string) string {
 	if raw := lookupEnvMaps("OPENAI_BASE_URL", envMaps...); raw != "" {
 		return providerFromURLValue(raw, "openai", "openai.com")
 	}
 	if cfgDir := codexConfigDir(envMaps...); cfgDir != "" {
-		if raw, err := os.ReadFile(filepath.Join(cfgDir, "config.toml")); err == nil {
-			if prov := parseCodexConfigProvider(string(raw)); prov != "" {
-				return prov
-			}
+		if prov := readCodexConfigProvider(filepath.Join(cfgDir, "config.toml")); prov != "" {
+			return prov
 		}
 	}
 	return "openai"

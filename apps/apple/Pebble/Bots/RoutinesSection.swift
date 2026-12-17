@@ -136,7 +136,7 @@ struct RoutineRunsSheet: View {
                         }.padding(.horizontal, 14).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading).background(p.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                     if !err.isEmpty { StatusText(text: err) }
-                    if loading && runs.isEmpty { ProgressView().frame(maxWidth: .infinity, alignment: .center).padding(.vertical, 24) } else if runs.isEmpty { ContentUnavailableView(hub.t("rtRunsEmpty"), systemImage: "clock").frame(maxWidth: .infinity).padding(16).background(p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous)) } else { ForEach(runs) { run in runCard(run) } }
+                    if loading && runs.isEmpty { ProgressView().frame(maxWidth: .infinity, alignment: .center).padding(.vertical, 24) } else if runs.isEmpty { HubEmptyState(hub.t("rtRunsEmpty"), systemImage: "clock", iconSize: .medium).frame(maxWidth: .infinity).padding(16).background(p.card, in: RoundedRectangle(cornerRadius: 16, style: .continuous)) } else { ForEach(runs) { run in runCard(run) } }
                 }.padding(16)
             }.background(p.page.ignoresSafeArea())
         }.task(id: "\(botId)-\(routine.id)") { await reload() }

@@ -18,13 +18,13 @@ struct WorkspaceFilesView: View {
         VStack(spacing: 0) {
             if !dirPath.isEmpty { inlineBreadcrumbs }
             if listLoading && listResult == nil { Spacer(); ProgressView(); Spacer() } else if !listErr.isEmpty && listResult == nil {
-                ContentUnavailableView { Label(hub.t("workspaceFiles"), systemImage: "exclamationmark.triangle") } description: { Text(listErr) } actions: {
+                HubEmptyState(hub.t("workspaceFiles"), systemImage: "exclamationmark.triangle", description: listErr) {
                     Button(hub.t("retry")) {
                         Task { await loadDir(dirPath) }
                     }.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground()
                     .controlSize(platformControlSize)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let entries = listResult?.entries, entries.isEmpty, dirPath.isEmpty { ContentUnavailableView(hub.t("emptyFolder"), systemImage: "folder").frame(maxWidth: .infinity, maxHeight: .infinity) } else {
+            } else if let entries = listResult?.entries, entries.isEmpty, dirPath.isEmpty { HubEmptyState(hub.t("emptyFolder"), systemImage: "folder").frame(maxWidth: .infinity, maxHeight: .infinity) } else {
                 let entries = listResult?.entries ?? []
                 ScrollView {
                     if entries.isEmpty && !dirPath.isEmpty {

@@ -9,6 +9,17 @@ private final class DesktopNetworkPathMonitor: @unchecked Sendable {
     }
     var isCellular: Bool { lock.lock(); let v = cellular; lock.unlock(); return v }
 }
+@MainActor private enum DesktopPreviewPrefetchRegistry {
+    private static var inflight: Set<String> = []
+    static func tryBegin(_ target: String) -> Bool {
+        guard !inflight.contains(target) else { return false }
+        inflight.insert(target)
+        return true
+    }
+    static func finish(_ target: String) {
+        inflight.remove(target)
+    }
+}
 extension HubStore {
     var isCellularNetwork: Bool { DesktopNetworkPathMonitor.shared.isCellular }
     func refreshNodes() async throws {
@@ -90,6 +101,71 @@ extension HubStore {
     }
     func fetchDesktopFrame(_ target: String, viewOnly: Bool = false) async throws -> DesktopFrame {
         let vo = viewOnly ? "&viewOnly=1" : ""; return try await callAPI("/api/desktop/frame?target=\(enc(target))&windowId=&maxDim=1280&quality=72\(vo)", timeout: TimeInterval(DesktopSessionTiming.framePollTimeoutMs) / 1000.0)
+    }
+    func fetchDesktopPreviewFrame(_ target: String, viewOnly: Bool = false) async throws -> DesktopFrame {
+        let vo = viewOnly ? "&viewOnly=1" : ""; return try await callAPI("/api/desktop/frame?target=\(enc(target))&windowId=&maxDim=640&quality=45\(vo)", timeout: 2.0)
+    }
+    func prewarmDesktopSession(target: String, preset: String? = nil) {
+        guard !baseURL.isEmpty else { return }
+        let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        let dest = trimmed.isEmpty ? "local" : trimmed
+        H264StreamController.prewarmMediaPipeline()
+        desktopStream.loadDiskPreviewIfNeeded(for: dest)
+        let caps = DesktopSessionCapabilities(
+            supportsV2: supports("desktop.v2"),
+            supportsV2HEVC: supports("desktop.v2_hevc"),
+            supportsV1H264: supports("desktop.ws_h264"),
+            supportsV1HEVC: supports("desktop.ws_hevc"),
+            isLocalTarget: isLocalDesktopTarget(dest),
+            clientHWHEVC: platformSupportsHardwareHEVC,
+            supportsV2RemoteVideo: supports("desktop.v2_remote_video")
+        )
+        let firstTier = caps.buildTierLadder().first ?? .degradedPolling
+        let rawPreset = (preset ?? UserDefaults.standard.string(forKey: "pebble.desktop.qualityPreset") ?? "auto")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let effPreset = rawPreset.isEmpty ? "auto" : rawPreset
+        let viewOnly = isSelfControlDesktopTarget(dest)
+        if !firstTier.isPolling {
+            desktopStream.prewarm(
+                hub: self,
+                target: dest,
+                codec: firstTier.codecQuery,
+                preset: effPreset,
+                isV2: firstTier.isV2,
+                viewOnly: viewOnly,
+                tier: firstTier.rawValue
+            )
+        }
+        if supports("desktop.v2"), let ctrlReq = makeDesktopV2ControlWSRequest(target: dest) {
+            desktopStream.controlClient.viewOnly = viewOnly
+            desktopStream.controlClient.connect(request: ctrlReq, target: dest)
+        }
+        if !desktopStream.hasCachedPreview(for: dest) {
+            prefetchDesktopPreviewIfMissing(target: dest, viewOnly: viewOnly)
+        }
+    }
+    func prefetchDesktopPreviewIfMissing(target: String, viewOnly: Bool? = nil) {
+        guard !baseURL.isEmpty else { return }
+        let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        let dest = trimmed.isEmpty ? "local" : trimmed
+        guard !desktopStream.hasCachedPreview(for: dest) else { return }
+        guard DesktopPreviewPrefetchRegistry.tryBegin(dest) else { return }
+        let vo = viewOnly ?? isSelfControlDesktopTarget(dest)
+        Task(priority: .userInitiated) { [weak self] in
+            defer { Task { @MainActor in DesktopPreviewPrefetchRegistry.finish(dest) } }
+            guard let self, !self.desktopStream.hasCachedPreview(for: dest) else { return }
+            guard let fr = try? await self.fetchDesktopPreviewFrame(dest, viewOnly: vo),
+                  !fr.jpegBase64.isEmpty else { return }
+            let decoded: (PlatformImage, Data)? = await Task.detached(priority: .userInitiated) {
+                guard let data = Data(base64Encoded: fr.jpegBase64),
+                      let img = decodePlatformImageSync(from: data) else { return nil }
+                return (img, data)
+            }.value
+            if let (img, data) = decoded {
+                self.desktopStream.cachePreviewImage(target: dest, image: img, jpegData: data)
+            }
+        }
     }
     func makeDesktopWSRequest(target: String, preset: String? = nil, codec: String = "hevc", viewOnly: Bool = false, traceId: String? = nil) -> URLRequest? {
         guard !baseURL.isEmpty, var comps = URLComponents(string: baseURL) else { return nil }; comps.scheme = (comps.scheme?.lowercased() == "https") ? "wss" : "ws"; comps.path = "/api/desktop/stream/ws"; var q = [URLQueryItem(name: "target", value: target), URLQueryItem(name: "codec", value: codec.isEmpty ? "hevc" : codec)]; if let preset, !preset.isEmpty { q.append(URLQueryItem(name: "preset", value: preset)) }; if viewOnly { q.append(URLQueryItem(name: "viewOnly", value: "1")) }; if let traceId, !traceId.isEmpty { q.append(URLQueryItem(name: "trace_id", value: traceId)) }; comps.queryItems = q; guard let url = comps.url else { return nil }; var req = URLRequest(url: url); APIClient.attachClientHeaders(&req); if !authToken.isEmpty { req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization") }; return req

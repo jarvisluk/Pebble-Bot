@@ -403,7 +403,7 @@ struct DesktopView: View {
                         router.closeStageTab(botId: resolvedBotId, tabId: closingId, newTabTitle: hub.t("stageNewTab"))
                     }
                 ).id("file:\(resolvedBotId):\(activeTab.id)")
-            } else if activeTab.kind == .task { let tid = activeTab.taskId ?? (activeTab.id.hasPrefix("task:") ? String(activeTab.id.dropFirst(5)) : activeTab.id); StageTaskView(botId: resolvedBotId, taskId: tid, inWideStage: false).hubMarkdownFileLinks(botId: resolvedBotId).id("task:\(resolvedBotId):\(tid)") } else if activeTab.kind == .ripple { let rid = activeTab.rippleId ?? (activeTab.id.hasPrefix("ripple:") ? String(activeTab.id.dropFirst(7)) : activeTab.id); StageRippleView(botId: resolvedBotId, rippleId: rid, inWideStage: false).hubMarkdownFileLinks(botId: resolvedBotId).id("ripple:\(resolvedBotId):\(rid)") } else if activeTab.kind != .desktop && activeTab.kind != .terminal && activeTab.kind != .browser { ContentUnavailableView(activeTab.title, systemImage: StageStateOps.symbolName(for: activeTab.kind, rawKind: activeTab.rawKind), description: Text(hub.t("stagePlaceholderDesc", ["kind": activeTab.rawKind]))).frame(maxWidth: .infinity, maxHeight: .infinity).background(p.page) }
+            } else if activeTab.kind == .task { let tid = activeTab.taskId ?? (activeTab.id.hasPrefix("task:") ? String(activeTab.id.dropFirst(5)) : activeTab.id); StageTaskView(botId: resolvedBotId, taskId: tid, inWideStage: false).hubMarkdownFileLinks(botId: resolvedBotId).id("task:\(resolvedBotId):\(tid)") } else if activeTab.kind == .ripple { let rid = activeTab.rippleId ?? (activeTab.id.hasPrefix("ripple:") ? String(activeTab.id.dropFirst(7)) : activeTab.id); StageRippleView(botId: resolvedBotId, rippleId: rid, inWideStage: false).hubMarkdownFileLinks(botId: resolvedBotId).id("ripple:\(resolvedBotId):\(rid)") } else if activeTab.kind != .desktop && activeTab.kind != .terminal && activeTab.kind != .browser { HubEmptyState(activeTab.title, systemImage: StageStateOps.symbolName(for: activeTab.kind, rawKind: activeTab.rawKind), description: hub.t("stagePlaceholderDesc", ["kind": activeTab.rawKind])).frame(maxWidth: .infinity, maxHeight: .infinity).background(p.page) }
         }
         }
     }
@@ -509,7 +509,7 @@ struct DesktopView: View {
                 onClose: closable ? {
                     if isWide { setChatSidebar(false) } else { showChatSheet = false }
                 } : nil
-            ) { ContentUnavailableView(hub.t("noBotsYet"), systemImage: "bubble.left.and.bubble.right") }
+            ) { HubEmptyState(hub.t("noBotsYet"), systemImage: "bubble.left.and.bubble.right") }
         }
     }
 }

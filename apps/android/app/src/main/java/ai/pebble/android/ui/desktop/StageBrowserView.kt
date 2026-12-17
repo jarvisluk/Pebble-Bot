@@ -73,7 +73,7 @@ import ai.pebble.android.data.createIntranetSession; import ai.pebble.android.da
             if (!reachable) {
                 Box(modifier = Modifier .fillMaxSize() .background(p.card) .padding(24.dp), contentAlignment = Alignment.Center) { Unit;
                     Column(modifier = Modifier.widthIn(max = 420.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) { Unit;
-                        Icon(painter = painterResource(PebbleIcons.Public), contentDescription = null, tint = p.mute, modifier = Modifier.size(34.dp))
+                        Icon(painter = painterResource(PebbleIcons.Public), contentDescription = null, tint = p.mute, modifier = Modifier.size(44.dp))
                         when (errCode) {
                             "intranet_disabled" -> { Text(text = store.t("stageBrowserDisabledTitle", mapOf("device" to deviceName)), color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center); Text(text = store.t("stageBrowserDisabledDesc", mapOf("device" to deviceName)), color = p.text2, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center) }
                             "peer_offline" -> { Text(text = store.t("stageBrowserOfflineTitle", mapOf("device" to deviceName)), color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center); Text(text = store.t("stageBrowserWaitingDesc"), color = p.text2, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center) } else -> {

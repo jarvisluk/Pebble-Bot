@@ -127,10 +127,13 @@ type HTTPServer struct {
 	liveSyncDebounceOverride                            time.Duration
 	liveSyncHeartbeatOverride                           time.Duration
 	liveSyncReapOverride                                time.Duration
-	meshReplayMu, mediaTicketsMu                        sync.Mutex
+	meshReplayMu                                        sync.Mutex
+	mediaTicketsMu                                      sync.RWMutex
 	mediaTickets                                        map[string]mediaTicket
-	fileTicketsMu                                       sync.Mutex
+	fileTicketsMu                                       sync.RWMutex
 	fileTickets                                         map[string]fileTicket
+	mediaServeCache                                     mediaServeCache
+	wsFileContentCache                                  wsFileContentCache
 	baseMu                                              sync.Mutex
 	baseCtx                                             context.Context
 	baseCancel                                          context.CancelFunc
@@ -1170,11 +1173,23 @@ func writeSSEBytes(w http.ResponseWriter, guard *sseDeadlineGuard, data []byte) 
 	_, err := w.Write(data)
 	return err
 }
+type sseReadyFrameCacheEntry struct {
+	epoch string
+	wire  []byte
+}
+
+var sseReadyFrameCache atomic.Pointer[sseReadyFrameCacheEntry]
+
 func formatSSEReadyFrame(epoch string) []byte {
 	if epoch == "" {
 		return sseReadyFrame
 	}
-	return []byte(": epoch=" + epoch + "\nevent: ready\ndata: {}\n\n")
+	if cached := sseReadyFrameCache.Load(); cached != nil && cached.epoch == epoch {
+		return cached.wire
+	}
+	wire := []byte(": epoch=" + epoch + "\nevent: ready\ndata: {}\n\n")
+	sseReadyFrameCache.Store(&sseReadyFrameCacheEntry{epoch: epoch, wire: wire})
+	return wire
 }
 func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 	if !s.enforceClientProtocol(w, r) {
@@ -1308,11 +1323,12 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 				}
 				return
 			}
+			var singleWire []byte
 			batchBuf = batchBuf[:0]
 			written := 0
 			if len(frame.Wire) > 0 {
-				batchBuf = append(batchBuf, frame.Wire...)
-				written++
+				singleWire = frame.Wire
+				written = 1
 			}
 			channelClosed := false
 			for written < sseMaxFlushBatch {
@@ -1335,6 +1351,15 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 					if len(nextFrame.Wire) == 0 {
 						continue
 					}
+					if written == 0 {
+						singleWire = nextFrame.Wire
+						written = 1
+						continue
+					}
+					if written == 1 {
+						batchBuf = append(batchBuf, singleWire...)
+						singleWire = nil
+					}
 					batchBuf = append(batchBuf, nextFrame.Wire...)
 					written++
 				default:
@@ -1342,8 +1367,12 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		flushBatch:
-			if len(batchBuf) > 0 {
-				if err := writeSSEBytes(w, guard, batchBuf); err != nil {
+			if written > 0 {
+				out := batchBuf
+				if written == 1 {
+					out = singleWire
+				}
+				if err := writeSSEBytes(w, guard, out); err != nil {
 					return
 				}
 				if err := rc.Flush(); err != nil {

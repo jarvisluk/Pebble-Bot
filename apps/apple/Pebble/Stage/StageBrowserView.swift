@@ -76,7 +76,7 @@ struct StageBrowserView: View {
     }
     @ViewBuilder private var waitingOrDisabledState: some View {
         VStack(spacing: 14) {
-            Image(systemName: "globe").font(.system(size: 32)).foregroundStyle(p.mute).accessibilityHidden(true)
+            HubEmptyIcon("globe").foregroundStyle(p.mute)
             if errCode == "intranet_disabled" { Text(hub.t("stageBrowserDisabledTitle", ["device": deviceName])).font(AppFont.font(.cardTitle, weight: .bold)).foregroundStyle(p.text).multilineTextAlignment(.center); Text(hub.t("stageBrowserDisabledDesc", ["device": deviceName])).font(AppFont.font(.secondary)).foregroundStyle(p.text2).multilineTextAlignment(.center) } else if errCode == "peer_offline" { Text(hub.t("stageBrowserOfflineTitle", ["device": deviceName])).font(AppFont.font(.cardTitle, weight: .bold)).foregroundStyle(p.text).multilineTextAlignment(.center); Text(hub.t("stageBrowserWaitingDesc")).font(AppFont.font(.secondary)).foregroundStyle(p.text2).multilineTextAlignment(.center) } else {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(platformInlineProgressControlSize)

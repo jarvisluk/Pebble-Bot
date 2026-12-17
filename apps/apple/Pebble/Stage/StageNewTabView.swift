@@ -156,7 +156,7 @@ struct StageNewTabView: View {
                 Text("\(totalSubBotItems)").font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text2).padding(.horizontal, 8).padding(.vertical, 3).background(inWideStage ? p.s1 : p.card, in: Capsule())
             }
         }
-        if orderedRipples.isEmpty && orderedTasks.isEmpty { ContentUnavailableView(hub.t("stageSubBotsEmpty"), systemImage: "square.stack.3d.up").frame(maxWidth: .infinity).padding(.vertical, 32) } else {
+        if orderedRipples.isEmpty && orderedTasks.isEmpty { HubEmptyState(hub.t("stageSubBotsEmpty"), systemImage: "square.stack.3d.up").frame(maxWidth: .infinity).padding(.vertical, 32) } else {
             if !orderedRipples.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {

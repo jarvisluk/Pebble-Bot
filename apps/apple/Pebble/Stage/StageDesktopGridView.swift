@@ -8,7 +8,7 @@ struct StageDesktopGridView: View {
     var body: some View {
         let pageBg = inWideStage ? p.card : p.page; let showSelfToggle = hasSelfScreens && hasNonSelfScreens; let showLayoutPicker = !compact && (filteringSelf ? screens.filter { !$0.selfControl }.count : screens.count) > 2
         let baseGrid = Group {
-            if visibleScreens.isEmpty { ContentUnavailableView(hub.t("stageScreenEmpty"), systemImage: "rectangle.on.rectangle.slash").frame(maxWidth: .infinity, maxHeight: .infinity) } else {
+            if visibleScreens.isEmpty { HubEmptyState(hub.t("stageScreenEmpty"), systemImage: "rectangle.on.rectangle.slash").frame(maxWidth: .infinity, maxHeight: .infinity) } else {
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 10) {
                         ForEach(visibleScreens) { sc in screenTile(sc) }
@@ -71,7 +71,13 @@ struct StageDesktopGridView: View {
             return ""
         }()
         ZStack {
-            Button { onOpenScreen(sc.id, sc.name, takeover?.botId) } label: {
+            Button {
+                if let img = client.images[sc.id] {
+                    hub.desktopStream.cachePreviewImage(target: sc.id, image: img)
+                }
+                hub.prewarmDesktopSession(target: sc.id)
+                onOpenScreen(sc.id, sc.name, takeover?.botId)
+            } label: {
                 ZStack(alignment: .bottom) {
                     p.stage
                     if let img = client.images[sc.id] { Image(platform: img).resizable().aspectRatio(contentMode: .fit).frame(maxWidth: .infinity, maxHeight: .infinity) }

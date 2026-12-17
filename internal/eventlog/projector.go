@@ -252,11 +252,256 @@ func loadEntityTx(ctx context.Context, tx *sql.Tx, entityType, entityID string) 
 	}
 	return st, true, nil
 }
+type entityKey struct {
+	entityType string
+	entityID   string
+}
+
+type cachedEntityState struct {
+	state  EntityState
+	exists bool
+	inDB   bool
+	dirty  bool
+}
+
+type batchProjector struct {
+	tx           *sql.Tx
+	assumeEmpty  bool
+	cache        map[entityKey]*cachedEntityState
+	order        []entityKey
+	selectStmt   *sql.Stmt
+	insertStmt   *sql.Stmt
+	updateStmt   *sql.Stmt
+	conflictStmt *sql.Stmt
+}
+
+func newBatchProjector(tx *sql.Tx, assumeEmpty bool) *batchProjector {
+	return &batchProjector{
+		tx:          tx,
+		assumeEmpty: assumeEmpty,
+		cache:       make(map[entityKey]*cachedEntityState, 32),
+	}
+}
+
+func (bp *batchProjector) Close() {
+	if bp.selectStmt != nil {
+		_ = bp.selectStmt.Close()
+		bp.selectStmt = nil
+	}
+	if bp.insertStmt != nil {
+		_ = bp.insertStmt.Close()
+		bp.insertStmt = nil
+	}
+	if bp.updateStmt != nil {
+		_ = bp.updateStmt.Close()
+		bp.updateStmt = nil
+	}
+	if bp.conflictStmt != nil {
+		_ = bp.conflictStmt.Close()
+		bp.conflictStmt = nil
+	}
+}
+
+func (bp *batchProjector) getOrLoad(ctx context.Context, key entityKey) (*cachedEntityState, error) {
+	if ent, ok := bp.cache[key]; ok {
+		return ent, nil
+	}
+	ent := &cachedEntityState{}
+	if !bp.assumeEmpty {
+		if bp.selectStmt == nil {
+			st, err := bp.tx.PrepareContext(ctx, `
+				SELECT entity_type, entity_id, hlc_ms, hlc_seq, author_peer,
+				       event_id, origin_host, root_commit, deleted, data
+				FROM lww_entities
+				WHERE entity_type = ? AND entity_id = ?
+			`)
+			if err != nil {
+				return nil, err
+			}
+			bp.selectStmt = st
+		}
+		st, err := scanEntityRow(bp.selectStmt.QueryRowContext(ctx, key.entityType, key.entityID))
+		if err == nil {
+			ent.state = st
+			ent.exists = true
+			ent.inDB = true
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+	}
+	bp.cache[key] = ent
+	bp.order = append(bp.order, key)
+	return ent, nil
+}
+
+func (bp *batchProjector) project(ctx context.Context, ev Event) error {
+	entityType, ok := projectedEntityType(ev.Kind)
+	if !ok {
+		return nil
+	}
+	payload, err := DecodeEntityPayload(ev.Payload)
+	if err != nil {
+		payload = EntityPayload{Data: ev.Payload}
+	}
+	entityID := payload.EntityID
+	if entityID == "" {
+		entityID = deriveEntityID(entityType, ev.StreamID)
+	}
+	if entityID == "" {
+		return nil
+	}
+	if strings.HasSuffix(ev.Kind, ".deleted") || strings.HasSuffix(ev.Kind, ".tombstone") {
+		payload.Deleted = true
+	}
+	inRoot := strings.ToLower(strings.TrimSpace(payload.RootCommit))
+	inOrigin := strings.TrimSpace(payload.OriginHost)
+	inData := payload.Data
+	if inData == nil {
+		inData = []byte{}
+	}
+	key := entityKey{entityType: entityType, entityID: entityID}
+	ent, err := bp.getOrLoad(ctx, key)
+	if err != nil {
+		return err
+	}
+	if !ent.exists {
+		ent.state = EntityState{
+			EntityType: entityType,
+			EntityID:   entityID,
+			HLC:        ev.HLC,
+			AuthorPeer: ev.AuthorPeer,
+			EventID:    ev.ID,
+			OriginHost: inOrigin,
+			RootCommit: inRoot,
+			Deleted:    payload.Deleted,
+			Data:       inData,
+		}
+		ent.exists = true
+		ent.dirty = true
+		return nil
+	}
+	cur := ent.state
+	if entityType == EntityTypeProject && cur.RootCommit != "" && inRoot != "" && !strings.EqualFold(cur.RootCommit, inRoot) {
+		if bp.conflictStmt == nil {
+			st, err := bp.tx.PrepareContext(ctx, `
+				INSERT OR IGNORE INTO project_conflicts(
+					conflict_id, project_id, existing_root, incoming_root,
+					existing_event_id, incoming_event_id, existing_author, incoming_author,
+					existing_origin, incoming_origin, incoming_hlc_ms, incoming_hlc_seq,
+					incoming_data, resolved, created_ms
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+			`)
+			if err != nil {
+				return err
+			}
+			bp.conflictStmt = st
+		}
+		conflictID := deterministicProjectConflictID(entityID, cur.RootCommit, inRoot, ev.ID)
+		_, err := bp.conflictStmt.ExecContext(
+			ctx,
+			conflictID, entityID, cur.RootCommit, inRoot,
+			cur.EventID[:], ev.ID[:], cur.AuthorPeer[:], ev.AuthorPeer[:],
+			cur.OriginHost, inOrigin, ev.HLC.PhysicalMs, ev.HLC.Logical,
+			inData, time.Now().UTC().UnixMilli(),
+		)
+		return err
+	}
+	cmp := ev.HLC.Compare(cur.HLC)
+	if cmp < 0 {
+		if entityType == EntityTypeProject && cur.RootCommit == "" && inRoot != "" {
+			ent.state.RootCommit = inRoot
+			ent.dirty = true
+		}
+		return nil
+	}
+	if cmp == 0 {
+		if !(payload.Deleted && !cur.Deleted) {
+			return nil
+		}
+	}
+	nextRoot := inRoot
+	if entityType == EntityTypeProject && nextRoot == "" && cur.RootCommit != "" {
+		nextRoot = cur.RootCommit
+	}
+	ent.state = EntityState{
+		EntityType: entityType,
+		EntityID:   entityID,
+		HLC:        ev.HLC,
+		AuthorPeer: ev.AuthorPeer,
+		EventID:    ev.ID,
+		OriginHost: inOrigin,
+		RootCommit: nextRoot,
+		Deleted:    payload.Deleted,
+		Data:       inData,
+	}
+	ent.dirty = true
+	return nil
+}
+
+func (bp *batchProjector) flush(ctx context.Context) error {
+	for _, key := range bp.order {
+		ent := bp.cache[key]
+		if ent == nil || !ent.dirty || !ent.exists {
+			continue
+		}
+		st := ent.state
+		delInt := zzPick(st.Deleted, 1, 0)
+		data := st.Data
+		if data == nil {
+			data = []byte{}
+		}
+		if !ent.inDB {
+			if bp.insertStmt == nil {
+				stmt, err := bp.tx.PrepareContext(ctx, `
+					INSERT INTO lww_entities(
+						entity_type, entity_id, hlc_ms, hlc_seq, author_peer,
+						event_id, origin_host, root_commit, deleted, data
+					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				`)
+				if err != nil {
+					return err
+				}
+				bp.insertStmt = stmt
+			}
+			if _, err := bp.insertStmt.ExecContext(
+				ctx,
+				st.EntityType, st.EntityID, st.HLC.PhysicalMs, st.HLC.Logical, st.AuthorPeer[:],
+				st.EventID[:], st.OriginHost, st.RootCommit, delInt, data,
+			); err != nil {
+				return err
+			}
+			ent.inDB = true
+		} else {
+			if bp.updateStmt == nil {
+				stmt, err := bp.tx.PrepareContext(ctx, `
+					UPDATE lww_entities
+					SET hlc_ms = ?, hlc_seq = ?, author_peer = ?, event_id = ?,
+					    origin_host = ?, root_commit = ?, deleted = ?, data = ?
+					WHERE entity_type = ? AND entity_id = ?
+				`)
+				if err != nil {
+					return err
+				}
+				bp.updateStmt = stmt
+			}
+			if _, err := bp.updateStmt.ExecContext(
+				ctx,
+				st.HLC.PhysicalMs, st.HLC.Logical, st.AuthorPeer[:], st.EventID[:],
+				st.OriginHost, st.RootCommit, delInt, data, st.EntityType, st.EntityID,
+			); err != nil {
+				return err
+			}
+		}
+		ent.dirty = false
+	}
+	return nil
+}
+
 func (l *Log) GetEntity(ctx context.Context, entityType, entityID string) (EntityState, bool, error) {
 	if err := l.ensureOpen(); err != nil {
 		return EntityState{}, false, err
 	}
-	row := l.db.QueryRowContext(
+	row := l.reader().QueryRowContext(
 		ctx,
 		`
 		SELECT entity_type, entity_id, hlc_ms, hlc_seq, author_peer,
@@ -287,7 +532,7 @@ func (l *Log) ListEntities(ctx context.Context, entityType string, includeDelete
 	`
 	zzIf(!includeDeleted, func() { query += ` AND deleted = 0` })
 	query += ` ORDER BY entity_id ASC`
-	rows, err := l.db.QueryContext(ctx, query, strings.TrimSpace(entityType))
+	rows, err := l.reader().QueryContext(ctx, query, strings.TrimSpace(entityType))
 	if err != nil {
 		return nil, err
 	}
@@ -315,7 +560,7 @@ func (l *Log) ListProjectConflicts(ctx context.Context, includeResolved bool) ([
 	`
 	zzIf(!includeResolved, func() { query += ` WHERE resolved = 0` })
 	query += ` ORDER BY project_id ASC, conflict_id ASC`
-	rows, err := l.db.QueryContext(ctx, query)
+	rows, err := l.reader().QueryContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -402,10 +647,15 @@ func (l *Log) RebuildProjections(ctx context.Context) error {
 		return err
 	}
 	_ = rows.Close()
+	bp := newBatchProjector(tx, true)
+	defer bp.Close()
 	for _, ev := range all {
-		if err := projectEventTx(ctx, tx, ev); err != nil {
+		if err := bp.project(ctx, ev); err != nil {
 			return err
 		}
+	}
+	if err := bp.flush(ctx); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

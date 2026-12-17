@@ -48,28 +48,106 @@ func (s *Store) indexPathAndLimit(scope, botID, projectID string) (absPath, relP
 		return absPath, relPath, BotIndexMaxLines, BotIndexMaxBytes, nil
 	}
 }
+const indexCacheMaxItems = 64
+
+type indexCacheKey struct {
+	scope, botID, projectID string
+}
+
+type indexCacheEntry struct {
+	vecGen    uint64
+	diskSnap  *diskSyncSnapshot
+	absPath   string
+	mtimeNano int64
+	size      int64
+	exists    bool
+	doc       IndexDoc
+}
+
 func (s *Store) ReadIndex(ctx context.Context, scope, botID string) (*IndexDoc, error) {
 	return s.ReadIndexFor(ctx, scope, botID, "")
 }
 func (s *Store) ReadIndexFor(ctx context.Context, scope, botID, projectID string) (*IndexDoc, error) {
 	_ = ctx
-	_, relPath, maxLines, _, err := s.indexPathAndLimit(scope, botID, projectID)
+	normScope, err := NormalizeScopeWithProject(scope, botID, projectID)
 	if err != nil {
 		return nil, err
 	}
-	safeAbs, safeRel, err := s.resolveSafeReadPath(relPath, scope, botID, projectID)
+	if normScope == ScopeAll {
+		return nil, fmt.Errorf("%w: index scope must be global, bot, or project", ErrInvalidScope)
+	}
+	trimBot, trimProj := strings.TrimSpace(botID), strings.TrimSpace(projectID)
+	cacheKey := indexCacheKey{scope: normScope, botID: trimBot, projectID: trimProj}
+	diskSnap := s.diskCache.Load()
+	diskClean := diskSnap != nil && diskSnap.isClean()
+
+	s.vecCacheMu.RLock()
+	gen := s.vecCacheGen
+	entry, hasEntry := s.indexCache[cacheKey]
+	s.vecCacheMu.RUnlock()
+
+	if hasEntry && entry.vecGen == gen {
+		if diskClean && entry.diskSnap == diskSnap {
+			doc := entry.doc
+			return &doc, nil
+		}
+		if entry.exists && entry.absPath != "" {
+			if info, serr := os.Lstat(entry.absPath); serr == nil && !info.IsDir() && info.Mode()&os.ModeSymlink == 0 && info.ModTime().UnixNano() == entry.mtimeNano && info.Size() == entry.size {
+				doc := entry.doc
+				return &doc, nil
+			}
+		}
+	}
+
+	_, relPath, maxLines, _, err := s.indexPathAndLimit(normScope, trimBot, trimProj)
 	if err != nil {
 		return nil, err
+	}
+	safeAbs, safeRel, err := s.resolveSafeReadPath(relPath, normScope, trimBot, trimProj)
+	if err != nil {
+		return nil, err
+	}
+	var doc IndexDoc
+	var mtimeNano, fileSize int64
+	exists := false
+	if info, serr := os.Lstat(safeAbs); serr == nil && !info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
+		mtimeNano = info.ModTime().UnixNano()
+		fileSize = info.Size()
+		exists = true
 	}
 	raw, err := os.ReadFile(safeAbs)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return &IndexDoc{Path: safeRel, Content: "", Lines: 0, MaxLines: maxLines}, nil
+			doc = IndexDoc{Path: safeRel, Content: "", Lines: 0, MaxLines: maxLines}
+			exists = false
+		} else {
+			return nil, err
 		}
-		return nil, err
+	} else {
+		content := strings.ReplaceAll(string(raw), "\r\n", "\n")
+		doc = IndexDoc{Path: safeRel, Content: content, Lines: countNonEmptyOrLines(content), MaxLines: maxLines}
 	}
-	content := strings.ReplaceAll(string(raw), "\r\n", "\n")
-	return &IndexDoc{Path: safeRel, Content: content, Lines: countNonEmptyOrLines(content), MaxLines: maxLines}, nil
+	s.vecCacheMu.Lock()
+	if s.vecCacheGen == gen {
+		if s.indexCache == nil || len(s.indexCache) >= indexCacheMaxItems {
+			s.indexCache = make(map[indexCacheKey]indexCacheEntry, 8)
+		}
+		var snapRef *diskSyncSnapshot
+		if diskClean && s.diskCache.Load() == diskSnap {
+			snapRef = diskSnap
+		}
+		s.indexCache[cacheKey] = indexCacheEntry{
+			vecGen:    gen,
+			diskSnap:  snapRef,
+			absPath:   safeAbs,
+			mtimeNano: mtimeNano,
+			size:      fileSize,
+			exists:    exists,
+			doc:       doc,
+		}
+	}
+	s.vecCacheMu.Unlock()
+	return &doc, nil
 }
 func (s *Store) WriteIndex(ctx context.Context, scope, botID, content string) (*IndexDoc, error) {
 	return s.WriteIndexFor(ctx, scope, botID, "", content)
@@ -95,15 +173,11 @@ func (s *Store) WriteIndexFor(ctx context.Context, scope, botID, projectID, cont
 }
 func (s *Store) Get(ctx context.Context, opts GetOpts) (*GetResult, error) {
 	if id := strings.TrimSpace(opts.ID); id != "" {
-		absPath, relPath, fm, body, err := s.loadItemByID(ctx, id)
+		_, relPath, fm, body, raw, err := s.loadItemByIDWithRaw(ctx, id)
 		if err != nil {
 			return nil, err
 		}
-		raw, err := os.ReadFile(absPath)
-		if err != nil {
-			return nil, err
-		}
-		content, startL, endL, totalL, trunc := sliceLines(string(raw), opts.StartLine, opts.EndLine)
+		content, startL, endL, totalL, trunc := sliceLines(raw, opts.StartLine, opts.EndLine)
 		it := itemFromFrontmatter(fm, relPath, body, OriginMemory)
 		s.recordAccess(ctx, []string{fm.ID})
 		return &GetResult{Item: &it, Path: relPath, Content: content, StartLine: startL, EndLine: endL, TotalLines: totalL, Truncated: trunc}, nil
@@ -142,19 +216,29 @@ func (s *Store) Status(ctx context.Context) (*StatusSummary, error) {
 	if err := s.ensureSynced(ctx); err != nil {
 		return nil, err
 	}
-	counts, err := s.queryCounts(ctx, SearchOpts{Scope: ScopeAll})
+	metaSnap, err := s.getOrLoadMetaCache(ctx)
 	if err != nil {
 		return nil, err
 	}
-	docCount, chunkCount := 0, 0
-	if rdb := s.readerDB(); rdb != nil {
+	var counts Counts
+	var docCount, chunkCount int
+	var dreams []DreamRecord
+	if metaSnap != nil {
+		counts = countsFromMetaCache(metaSnap, SearchOpts{Scope: ScopeAll})
+		docCount, chunkCount = metaSnap.totalDocs, metaSnap.totalChunks
+		if len(metaSnap.recentDreams) > 0 {
+			dreams = make([]DreamRecord, len(metaSnap.recentDreams))
+			copy(dreams, metaSnap.recentDreams)
+		}
+	} else if rdb := s.readerDB(); rdb != nil {
 		docCount = fmtDocCountQuery(rdb, ctx, "memory_docs")
 		chunkCount = fmtDocCountQuery(rdb, ctx, "memory_chunks")
+		dreams = s.listRecentDreams(ctx, 10)
 	}
 	magpie := s.DetectMagpieMemory(ctx)
 	var magpiePtr *MagpieStatus
 	zzIf(magpie.Installed || magpie.HasLegacyItems, func() { magpiePtr = &magpie })
-	semantic, dreams := s.semanticStatus(ctx), s.listRecentDreams(ctx, 10)
+	semantic := s.semanticStatus(ctx)
 	cfg, _ := s.runtimeConfig()
 	return &StatusSummary{Backend: BackendPebble, Config: cfg.summary(), DocCount: docCount, ChunkCount: chunkCount, Counts: counts, Semantic: semantic, Magpie: magpiePtr, RecentDreams: dreams}, nil
 }
@@ -168,33 +252,48 @@ func (s *Store) IsDismissed(ctx context.Context, scope, botID, title, text strin
 	return err == nil
 }
 func (s *Store) loadItemByID(ctx context.Context, id string) (absPath, relPath string, fm Frontmatter, body string, err error) {
+	absPath, relPath, fm, body, _, err = s.loadItemByIDWithRaw(ctx, id)
+	return
+}
+func (s *Store) loadItemByIDWithRaw(ctx context.Context, id string) (absPath, relPath string, fm Frontmatter, body, rawStr string, err error) {
 	if syncErr := s.ensureSynced(ctx); syncErr != nil {
-		return "", "", Frontmatter{}, "", syncErr
+		return "", "", Frontmatter{}, "", "", syncErr
 	}
-	if rdb := s.readerDB(); rdb != nil {
-		var p string
-		if qErr := rdb.QueryRowContext(ctx, `SELECT path FROM memory_docs WHERE doc_id = ? LIMIT 1`, id).Scan(&p); qErr == nil && p != "" {
-			safeAbs, safeRel, safeErr := s.resolveSafeReadPath(p, "", "", "")
-			if safeErr != nil {
-				return "", "", Frontmatter{}, "", safeErr
-			}
-			relPath, absPath = safeRel, safeAbs
+	var p string
+	s.vecCacheMu.RLock()
+	if sc := s.searchCache; sc != nil {
+		if dIdx, ok := sc.docIdxByID[id]; ok {
+			p = sc.docs[dIdx].item.Path
 		}
 	}
+	s.vecCacheMu.RUnlock()
+	if p == "" {
+		if rdb := s.readerDB(); rdb != nil {
+			_ = rdb.QueryRowContext(ctx, `SELECT path FROM memory_docs WHERE doc_id = ? LIMIT 1`, id).Scan(&p)
+		}
+	}
+	if p != "" {
+		safeAbs, safeRel, safeErr := s.resolveSafeReadPath(p, "", "", "")
+		if safeErr != nil {
+			return "", "", Frontmatter{}, "", "", safeErr
+		}
+		relPath, absPath = safeRel, safeAbs
+	}
 	if absPath == "" {
-		return "", "", Frontmatter{}, "", fmt.Errorf("%w: %s", ErrNotFound, id)
+		return "", "", Frontmatter{}, "", "", fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
 	raw, readErr := os.ReadFile(absPath)
 	if readErr != nil {
 		if os.IsNotExist(readErr) {
-			return "", "", Frontmatter{}, "", fmt.Errorf("%w: %s", ErrNotFound, id)
+			return "", "", Frontmatter{}, "", "", fmt.Errorf("%w: %s", ErrNotFound, id)
 		}
-		return "", "", Frontmatter{}, "", readErr
+		return "", "", Frontmatter{}, "", "", readErr
 	}
-	fm, body, _ = ParseMarkdownItem(string(raw))
+	rawStr = string(raw)
+	fm, body, _ = ParseMarkdownItem(rawStr)
 	fm.ID = id
 	fm.Scope, fm.BotID, fm.ProjectID = ownerFromRelPath(relPath)
-	return absPath, relPath, fm, body, nil
+	return absPath, relPath, fm, body, rawStr, nil
 }
 func ownerFromRelPath(relPath string) (scope, botID, projectID string) {
 	cleaned := filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(relPath), "./"))

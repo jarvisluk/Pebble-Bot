@@ -1095,12 +1095,42 @@ func parseACPSessionUpdate(msg rpcMessage) (acpSessionUpdateParams, bool) {
 	return params, true
 }
 func (u acpSessionUpdate) toolDisplayName() string {
-	for _, raw := range []string{u.Title, u.ToolName, u.Kind} {
-		if fields := strings.Fields(raw); len(fields) > 0 {
-			return strings.Join(fields, " ")
+	if s := compactWhitespaceField(u.Title); s != "" {
+		return s
+	}
+	if s := compactWhitespaceField(u.ToolName); s != "" {
+		return s
+	}
+	return compactWhitespaceField(u.Kind)
+}
+func compactWhitespaceField(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	// Fast path: already compact single-spaced ASCII without tabs/newlines/double-spaces.
+	needsCollapse := false
+	prevSpace := false
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if c >= 0x80 || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' {
+			needsCollapse = true
+			break
+		}
+		if c == ' ' {
+			if prevSpace {
+				needsCollapse = true
+				break
+			}
+			prevSpace = true
+		} else {
+			prevSpace = false
 		}
 	}
-	return ""
+	if !needsCollapse {
+		return trimmed
+	}
+	return strings.Join(strings.Fields(trimmed), " ")
 }
 func buildACPPlanProgress(entries []acpPlanEntry) (PlanProgress, bool) {
 	if len(entries) == 0 {
@@ -1128,31 +1158,47 @@ func buildACPPlanProgress(entries []acpPlanEntry) (PlanProgress, bool) {
 	return PlanProgress{Done: done, Total: len(entries), Current: current}, true
 }
 func extractACPChunkText(raw json.RawMessage) string {
-	if len(raw) == 0 {
+	// Skip leading ASCII whitespace to dispatch directly on '{' vs '[' without a failed unmarshal.
+	i := 0
+	for i < len(raw) && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\r' || raw[i] == '\n') {
+		i++
+	}
+	if i >= len(raw) {
 		return ""
 	}
-	var single struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if json.Unmarshal(raw, &single) == nil && single.Text != "" {
-		if single.Type == "" || single.Type == "text" {
-			return single.Text
+	trimmed := raw[i:]
+	switch trimmed[0] {
+	case '{':
+		var single struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
 		}
-		return ""
-	}
-	var list []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if json.Unmarshal(raw, &list) == nil {
-		var sb strings.Builder
-		for _, item := range list {
-			if item.Text != "" && (item.Type == "" || item.Type == "text") {
-				sb.WriteString(item.Text)
+		if json.Unmarshal(trimmed, &single) == nil && single.Text != "" {
+			if single.Type == "" || single.Type == "text" {
+				return single.Text
 			}
 		}
-		return sb.String()
+		return ""
+	case '[':
+		var list []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(trimmed, &list) == nil {
+			if len(list) == 1 {
+				if list[0].Text != "" && (list[0].Type == "" || list[0].Type == "text") {
+					return list[0].Text
+				}
+				return ""
+			}
+			var sb strings.Builder
+			for _, item := range list {
+				if item.Text != "" && (item.Type == "" || item.Type == "text") {
+					sb.WriteString(item.Text)
+				}
+			}
+			return sb.String()
+		}
 	}
 	return ""
 }

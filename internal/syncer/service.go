@@ -896,37 +896,23 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 			}
 			dlWG.Wait()
 		}
-		s.fileSyncMu.Lock()
+		batchItems := make([]RemoteFileApplyItem, 0, len(fetched))
 		for _, item := range fetched {
 			if item.err != nil {
-				s.fileSyncMu.Unlock()
 				fileErr = fmt.Errorf("apply %s: %w", item.entry.Path, item.err)
 				return
 			}
-			data := item.data
-			applied, conflict, err := ApplyRemoteFileEntry(
-				s.cfg.ProjectRoot,
-				hostID,
-				store,
-				item.entry,
-				func() ([]byte, error) { return data, nil },
-			)
-			if err != nil {
-				if errors.Is(err, ErrLocalFileExceedsMaxSyncSize) {
-					continue
-				}
-				s.fileSyncMu.Unlock()
-				fileErr = fmt.Errorf("apply %s: %w", item.entry.Path, err)
-				return
-			}
-			if applied || conflict != "" {
-				synced++
-			}
-			if conflict != "" {
-				conflicts = append(conflicts, conflict)
-			}
+			batchItems = append(batchItems, RemoteFileApplyItem{
+				Entry: item.entry,
+				Data:  item.data,
+			})
 		}
+		s.fileSyncMu.Lock()
+		synced, conflicts, fileErr = ApplyRemoteFileEntriesBatch(s.cfg.ProjectRoot, hostID, store, batchItems)
 		s.fileSyncMu.Unlock()
+		if fileErr != nil {
+			return
+		}
 		if synced > 0 {
 			s.InvalidateManifestCache()
 		}
@@ -1612,19 +1598,33 @@ func (s *Syncer) recordPeerFileOversizedSkip(base, relPath, sha256 string, delet
 		expiresAt: now.Add(peerOversizedSkipTTL),
 	}
 }
+var syncerGzipWriterPool = sync.Pool{
+	New: func() any {
+		gz, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return gz
+	},
+}
+
 func maybeGzipBytes(raw []byte) ([]byte, bool) {
 	if len(raw) < syncerGzipMinBodyBytes {
 		return raw, false
 	}
 	var buf bytes.Buffer
-	gz, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
-	if err != nil {
-		return raw, false
+	buf.Grow(len(raw) / 2)
+	gz, _ := syncerGzipWriterPool.Get().(*gzip.Writer)
+	if gz == nil {
+		var err error
+		gz, err = gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+		if err != nil {
+			return raw, false
+		}
+	} else {
+		gz.Reset(&buf)
 	}
-	if _, err := gz.Write(raw); err != nil {
-		return raw, false
-	}
-	if err := gz.Close(); err != nil {
+	_, wErr := gz.Write(raw)
+	cErr := gz.Close()
+	syncerGzipWriterPool.Put(gz)
+	if wErr != nil || cErr != nil {
 		return raw, false
 	}
 	if buf.Len() == 0 || buf.Len() >= len(raw) {

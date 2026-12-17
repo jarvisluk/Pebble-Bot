@@ -4,7 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -18,28 +18,79 @@ func BuildProbePrompt(nonce string) string {
 	zzIf(strings.TrimSpace(nonce) == "", func() { nonce = "default-nonce" })
 	var b strings.Builder
 	b.Grow(15000)
-	fmt.Fprintf(&b, "Prompt Cache Calibration Reference\n")
-	fmt.Fprintf(&b, "Nonce: %s\n", nonce)
-	fmt.Fprintf(&b, "Instruction: %s\n\n", probeInstruction)
-	fmt.Fprintf(&b, "Reference Manifest (read-only calibration payload):\n")
+	b.WriteString("Prompt Cache Calibration Reference\nNonce: ")
+	b.WriteString(nonce)
+	b.WriteString("\nInstruction: ")
+	b.WriteString(probeInstruction)
+	b.WriteString("\n\nReference Manifest (read-only calibration payload):\n")
+
+	// Reuse one SHA-256 hasher, input buffer, hex buffer, and integer scratch buffer across all 78 records.
+	h := sha256.New()
+	inBuf := make([]byte, len(nonce)+1+9)
+	copy(inBuf, nonce)
+	inBuf[len(nonce)] = 0
+	idxOff := len(nonce) + 1
+	var sum [32]byte
+	var hexBuf [16]byte
+	var numBuf [24]byte
+
 	for i := 0; i < probeRecordCount; i++ {
-		h1 := deriveBlock(nonce, i, 0)
-		svc, region, state, topic, secondary, altTopic := probeServices[int(h1[0])%len(probeServices)], probeRegions[int(h1[1])%len(probeRegions)], probeStates[int(h1[2])%len(probeStates)], probeTopics[int(h1[3])%len(probeTopics)], probeServices[int(h1[4])%len(probeServices)], probeTopics[int(h1[5])%len(probeTopics)]
-		epoch, latencyMs, shardID, bytesCount, sig := binary.BigEndian.Uint32(h1[6:10])%900000, 10+(binary.BigEndian.Uint16(h1[10:12])%4800), binary.BigEndian.Uint16(h1[12:14])%4096, 4096+(binary.BigEndian.Uint32(h1[14:18])%9500000), hex.EncodeToString(h1[18:26])
-		fmt.Fprintf(&b, "[rec-%03d] service=%s.%s peer=%s region=%s state=%s topic=%s/%s shard=%04d epoch=%06d latency_ms=%d bytes=%d digest=%s\n", i, svc, topic, secondary, region, state, topic, altTopic, shardID, epoch, latencyMs, bytesCount, sig)
+		binary.BigEndian.PutUint64(inBuf[idxOff:idxOff+8], uint64(i))
+		inBuf[idxOff+8] = 0
+		h.Reset()
+		_, _ = h.Write(inBuf)
+		h.Sum(sum[:0])
+
+		svc := probeServices[int(sum[0])%len(probeServices)]
+		region := probeRegions[int(sum[1])%len(probeRegions)]
+		state := probeStates[int(sum[2])%len(probeStates)]
+		topic := probeTopics[int(sum[3])%len(probeTopics)]
+		secondary := probeServices[int(sum[4])%len(probeServices)]
+		altTopic := probeTopics[int(sum[5])%len(probeTopics)]
+		epoch := binary.BigEndian.Uint32(sum[6:10]) % 900000
+		latencyMs := 10 + (binary.BigEndian.Uint16(sum[10:12]) % 4800)
+		shardID := binary.BigEndian.Uint16(sum[12:14]) % 4096
+		bytesCount := 4096 + (binary.BigEndian.Uint32(sum[14:18]) % 9500000)
+		hex.Encode(hexBuf[:], sum[18:26])
+
+		b.WriteString("[rec-")
+		writeZeroPaddedUint(&b, uint64(i), 3, numBuf[:0])
+		b.WriteString("] service=")
+		b.WriteString(svc)
+		b.WriteByte('.')
+		b.WriteString(topic)
+		b.WriteString(" peer=")
+		b.WriteString(secondary)
+		b.WriteString(" region=")
+		b.WriteString(region)
+		b.WriteString(" state=")
+		b.WriteString(state)
+		b.WriteString(" topic=")
+		b.WriteString(topic)
+		b.WriteByte('/')
+		b.WriteString(altTopic)
+		b.WriteString(" shard=")
+		writeZeroPaddedUint(&b, uint64(shardID), 4, numBuf[:0])
+		b.WriteString(" epoch=")
+		writeZeroPaddedUint(&b, uint64(epoch), 6, numBuf[:0])
+		b.WriteString(" latency_ms=")
+		b.Write(strconv.AppendUint(numBuf[:0], uint64(latencyMs), 10))
+		b.WriteString(" bytes=")
+		b.Write(strconv.AppendUint(numBuf[:0], uint64(bytesCount), 10))
+		b.WriteString(" digest=")
+		b.Write(hexBuf[:])
+		b.WriteByte('\n')
 	}
-	fmt.Fprintf(&b, "\n%s\n", probeInstruction)
+	b.WriteByte('\n')
+	b.WriteString(probeInstruction)
+	b.WriteByte('\n')
 	return b.String()
 }
-func deriveBlock(nonce string, idx int, salt byte) [32]byte {
-	var buf [12]byte
-	binary.BigEndian.PutUint64(buf[0:8], uint64(idx))
-	buf[8] = salt
-	h := sha256.New()
-	h.Write([]byte(nonce))
-	h.Write([]byte{0})
-	h.Write(buf[:9])
-	var out [32]byte
-	h.Sum(out[:0])
-	return out
+
+func writeZeroPaddedUint(b *strings.Builder, v uint64, width int, scratch []byte) {
+	digits := strconv.AppendUint(scratch[:0], v, 10)
+	for pad := width - len(digits); pad > 0; pad-- {
+		b.WriteByte('0')
+	}
+	b.Write(digits)
 }

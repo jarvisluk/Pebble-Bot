@@ -116,12 +116,17 @@ func isClaudeModelToken(model string) bool {
 	if strings.HasPrefix(m, "claude") || strings.Contains(m, ".claude") || strings.Contains(m, "/claude") || strings.Contains(m, ":claude") {
 		return true
 	}
-	for _, alias := range []string{"sonnet", "opus", "haiku"} {
-		if m == alias || strings.HasPrefix(m, alias+"-") || strings.HasPrefix(m, alias+"[") || strings.HasPrefix(m, alias+":") {
-			return true
-		}
+	return hasClaudeAliasToken(m, "sonnet") || hasClaudeAliasToken(m, "opus") || hasClaudeAliasToken(m, "haiku")
+}
+func hasClaudeAliasToken(m, alias string) bool {
+	if !strings.HasPrefix(m, alias) {
+		return false
 	}
-	return false
+	if len(m) == len(alias) {
+		return true
+	}
+	c := m[len(alias)]
+	return c == '-' || c == '[' || c == ':'
 }
 func lookupImplicitProviderPrior(h, resolvedProvider, m string) PriorSpec {
 	switch resolvedProvider {

@@ -1,6 +1,7 @@
 package project
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -8,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -211,6 +214,145 @@ func (s *fsContextSource) listFiles(_ context.Context, relDir string, maxDepth i
 
 type mirrorContextSource struct {
 	mirrorPath, ref string
+
+	treeLoaded bool
+	files      map[string]string
+	paths      []string
+
+	batchCmd    *exec.Cmd
+	batchIn     io.WriteCloser
+	batchOut    *bufio.Reader
+	batchFailed bool
+}
+
+func (s *mirrorContextSource) close() {
+	if s.batchIn != nil {
+		_ = s.batchIn.Close()
+		s.batchIn = nil
+	}
+	if s.batchCmd != nil {
+		_ = s.batchCmd.Wait()
+		s.batchCmd = nil
+	}
+	s.batchOut = nil
+}
+
+func (s *mirrorContextSource) ensureTree(ctx context.Context) {
+	if s.treeLoaded {
+		return
+	}
+	s.treeLoaded = true
+	raw, _, err := runGitRaw(ctx, s.mirrorPath, []string{"GIT_OPTIONAL_LOCKS=0"}, 8*1024*1024, "ls-tree", "-r", "-z", s.ref)
+	if err != nil || len(raw) == 0 {
+		return
+	}
+	s.files = make(map[string]string, 64)
+	for len(raw) > 0 {
+		var entry []byte
+		if nul := bytes.IndexByte(raw, 0); nul >= 0 {
+			entry = raw[:nul]
+			raw = raw[nul+1:]
+		} else {
+			entry = raw
+			raw = nil
+		}
+		if len(entry) == 0 {
+			continue
+		}
+		tab := bytes.IndexByte(entry, '\t')
+		if tab <= 0 || tab+1 >= len(entry) {
+			continue
+		}
+		meta := string(entry[:tab])
+		p := string(entry[tab+1:])
+		// meta format: "<mode> <type> <oid>"
+		fields := strings.Fields(meta)
+		if len(fields) < 3 || fields[1] != "blob" {
+			continue
+		}
+		s.files[p] = fields[2]
+		s.paths = append(s.paths, p)
+	}
+	sort.Strings(s.paths)
+}
+
+func (s *mirrorContextSource) readBlobBatch(ctx context.Context, oid string, maxBytes int) ([]byte, bool, bool) {
+	if s.batchFailed {
+		return nil, false, false
+	}
+	if s.batchCmd == nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		cmd := exec.CommandContext(ctx, "git", buildSafeGitArgs(s.mirrorPath, "cat-file", "--batch")...)
+		cmd.Env = mergeGitEnv([]string{"GIT_OPTIONAL_LOCKS=0"})
+		stdin, err := cmd.StdinPipe()
+		if err != nil {
+			s.batchFailed = true
+			return nil, false, false
+		}
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			_ = stdin.Close()
+			s.batchFailed = true
+			return nil, false, false
+		}
+		if err := cmd.Start(); err != nil {
+			_ = stdin.Close()
+			s.batchFailed = true
+			return nil, false, false
+		}
+		s.batchCmd = cmd
+		s.batchIn = stdin
+		s.batchOut = bufio.NewReaderSize(stdout, 32*1024)
+	}
+	if _, err := io.WriteString(s.batchIn, oid+"\n"); err != nil {
+		s.close()
+		s.batchFailed = true
+		return nil, false, false
+	}
+	hdrLine, err := s.batchOut.ReadString('\n')
+	if err != nil {
+		s.close()
+		s.batchFailed = true
+		return nil, false, false
+	}
+	hdr := strings.TrimRight(hdrLine, "\r\n")
+	parts := strings.Fields(hdr)
+	if len(parts) < 3 || parts[1] == "missing" {
+		return nil, false, false
+	}
+	size, err := strconv.ParseInt(parts[2], 10, 64)
+	if err != nil || size < 0 {
+		s.close()
+		s.batchFailed = true
+		return nil, false, false
+	}
+	toRead := size
+	truncated := false
+	if maxBytes > 0 && toRead > int64(maxBytes) {
+		toRead = int64(maxBytes)
+		truncated = true
+	}
+	buf := make([]byte, toRead)
+	if _, err := io.ReadFull(s.batchOut, buf); err != nil {
+		s.close()
+		s.batchFailed = true
+		return nil, false, false
+	}
+	// Drain any remaining bytes beyond maxBytes plus the trailing newline.
+	drain := (size - toRead) + 1
+	if drain > 0 {
+		if _, err := io.CopyN(io.Discard, s.batchOut, drain); err != nil {
+			s.close()
+			s.batchFailed = true
+			return nil, false, false
+		}
+	}
+	if isBinaryContextBytes(buf) {
+		return nil, false, false
+	}
+	return buf, truncated, true
 }
 
 func (s *mirrorContextSource) readFile(ctx context.Context, rel string, maxBytes int) ([]byte, bool, bool) {
@@ -220,6 +362,24 @@ func (s *mirrorContextSource) readFile(ctx context.Context, rel string, maxBytes
 	}
 	if maxBytes <= 0 {
 		maxBytes = maxContextSingleFileBytes
+	}
+	s.ensureTree(ctx)
+	if len(s.files) > 0 {
+		oid, exists := s.files[norm]
+		if !exists {
+			return nil, false, false
+		}
+		if raw, truncated, ok := s.readBlobBatch(ctx, oid, maxBytes); ok {
+			return raw, truncated, true
+		}
+		if s.batchFailed {
+			raw, truncated, err := runGitRaw(ctx, s.mirrorPath, []string{"GIT_OPTIONAL_LOCKS=0"}, maxBytes, "cat-file", "-p", oid)
+			if err != nil || isBinaryContextBytes(raw) {
+				return nil, false, false
+			}
+			return raw, truncated, true
+		}
+		return nil, false, false
 	}
 	raw, truncated, err := runGitRaw(ctx, s.mirrorPath, []string{"GIT_OPTIONAL_LOCKS=0"}, maxBytes, "cat-file", "-p", s.ref+":"+norm)
 	if err != nil || isBinaryContextBytes(raw) {
@@ -232,16 +392,15 @@ func (s *mirrorContextSource) listFiles(ctx context.Context, relDir string, maxD
 	if !ok {
 		return nil
 	}
-	outStr, err := runGitReadOnly(ctx, s.mirrorPath, "ls-tree", "-r", "--name-only", s.ref, "--", norm)
-	if err != nil || strings.TrimSpace(outStr) == "" {
-		return nil
-	}
+	s.ensureTree(ctx)
 	prefix := norm + "/"
 	var out []string
-	for _, line := range strings.Split(outStr, "\n") {
-		p := strings.TrimSpace(line)
-		if p == "" || !strings.HasPrefix(p, prefix) {
-			continue
+	// Binary search the sorted paths slice for the prefix range.
+	start := sort.SearchStrings(s.paths, prefix)
+	for i := start; i < len(s.paths); i++ {
+		p := s.paths[i]
+		if !strings.HasPrefix(p, prefix) {
+			break
 		}
 		tail := strings.TrimPrefix(p, prefix)
 		if depth := strings.Count(tail, "/"); depth > maxDepth {
@@ -261,7 +420,6 @@ func (s *mirrorContextSource) listFiles(ctx context.Context, relDir string, maxD
 			break
 		}
 	}
-	sort.Strings(out)
 	return out
 }
 func isBinaryContextBytes(b []byte) bool {
@@ -284,7 +442,21 @@ func CollectProjectContext(ctx context.Context, dir string, opts ContextOptions)
 	}
 	res := collectProjectContextFromSource(ctx, src, opts)
 	res.RootPath, res.Source = src.rootReal, ContextSourceLocal
-	if probe, perr := ProbeRepo(ctx, src.rootReal); perr == nil && probe != nil && probe.IsGit {
+	if _, _, _, insideWT, ok := resolveWorktreeFast(src.rootReal); ok {
+		if insideWT {
+			branch, dirty, isGit := FastProbeBranchAndDirty(ctx, src.rootReal)
+			if isGit {
+				res.CurrentBranch, res.Dirty = branch, dirty
+				if branch != "" {
+					if latest, lerr := ResolveLatestBranchRef(ctx, src.rootReal, branch, opts.NodeID, false); lerr == nil && latest != nil && latest.Relation != RefRelationNoRemote {
+						res.SyncRelation = latest.Relation
+						res.DivergedPeers = latest.DivergedPeers
+					}
+					res.WIPPeers = collectRemoteWIPPeers(ctx, src.rootReal, branch, opts.NodeID)
+				}
+			}
+		}
+	} else if probe, perr := ProbeRepo(ctx, src.rootReal); perr == nil && probe != nil && probe.IsGit {
 		res.CurrentBranch, res.Dirty = probe.CurrentBranch, probe.Dirty
 		if probe.CurrentBranch != "" {
 			if latest, lerr := ResolveLatestBranchRef(ctx, src.rootReal, probe.CurrentBranch, opts.NodeID, false); lerr == nil && latest != nil && latest.Relation != RefRelationNoRemote {
@@ -322,6 +494,7 @@ func (m *MirrorManager) CollectProjectContextFromMirror(ctx context.Context, pro
 		}
 	}
 	src := &mirrorContextSource{mirrorPath: mirrorPath, ref: resolvedRef}
+	defer src.close()
 	if opts.ProjectID == "" {
 		opts.ProjectID = projectID
 	}

@@ -6,6 +6,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"time"
 )
 
 type searchCandidate struct {
@@ -15,12 +16,17 @@ type searchCandidate struct {
 	docType, kind          string
 	pin                    bool
 	createdAt, updatedAt   string
+	recencyTime            time.Time
+	hasRecencyTime         bool
 	lexScore, vecScore     float64
+	rrfScore               float64
 	bestChunkID, bestChunk string
 	vec                    []float32
 	vecNorm                float64
-	ngrams                 map[string]struct{}
+	ngramHashes            []uint64
+	hasNgramHashes         bool
 	accessCount            int
+	cacheDocIdx            int32
 	finalScore             float64
 }
 
@@ -58,6 +64,13 @@ func (s *Store) Search(ctx context.Context, opts SearchOpts) (*ListResponse, err
 	}
 	ranked := s.rankAndRerank(ctx, candidates, vecActive, opts.Limit)
 	s.hydrateRankedCandidates(ctx, ranked)
+	var lowerQueryTokens []string
+	if rawToks := extractSearchTokens(query); len(rawToks) > 0 {
+		lowerQueryTokens = make([]string, len(rawToks))
+		for i, t := range rawToks {
+			lowerQueryTokens[i] = strings.ToLower(t)
+		}
+	}
 	hitIDs, items := make([]string, 0, len(ranked)), make([]Item, 0, len(ranked))
 	for _, c := range ranked {
 		if !c.hydrated {
@@ -65,7 +78,7 @@ func (s *Store) Search(ctx context.Context, opts SearchOpts) (*ListResponse, err
 		}
 		it := c.item
 		it.Score = math.Round(c.finalScore*10000) / 10000
-		if it.Snippet = buildSnippet(firstNonEmpty(c.bestChunk, it.Text), query, 240); opts.Compact {
+		if it.Snippet = buildSnippetWithLowerTokens(firstNonEmpty(c.bestChunk, it.Text), lowerQueryTokens, 240); opts.Compact {
 			it.Text = ""
 		}
 		items, hitIDs = append(items, it), append(hitIDs, it.ID)
@@ -123,32 +136,56 @@ func (s *Store) browseDocs(ctx context.Context, opts SearchOpts) ([]Item, error)
 	return out, rows.Err()
 }
 func (s *Store) retrieveCandidates(ctx context.Context, opts SearchOpts, query string) (map[string]*searchCandidate, bool, string) {
-	where, baseArgs := buildDocFilterSQL("d", opts)
-	filterClause, cands := strings.Join(where, " AND "), make(map[string]*searchCandidate, 64)
-	upsert := func(docID, docType, kind string, pin bool, createdAt, updatedAt, chunkID string, lexScore float64) {
-		if cur, ok := cands[docID]; ok {
-			if lexScore > cur.lexScore {
-				if cur.lexScore = lexScore; chunkID != "" {
-					cur.bestChunkID = chunkID
-				}
-			}
-			return
-		}
-		cands[docID] = &searchCandidate{docID: docID, docType: docType, kind: kind, pin: pin, createdAt: createdAt, updatedAt: updatedAt, lexScore: lexScore, bestChunkID: chunkID}
-	}
+	cands := make(map[string]*searchCandidate, 64)
 	if snap, err := s.getOrLoadSearchCache(ctx); err == nil && snap != nil {
+		upsertCached := func(docIdx int32, doc *cachedDocMeta, chunkID string, lexScore float64) {
+			if cur, ok := cands[doc.docID]; ok {
+				if lexScore > cur.lexScore {
+					if cur.lexScore = lexScore; chunkID != "" {
+						cur.bestChunkID = chunkID
+					}
+				}
+				return
+			}
+			cands[doc.docID] = &searchCandidate{
+				docID:          doc.docID,
+				docType:        doc.docType,
+				kind:           doc.kind,
+				pin:            doc.pin,
+				createdAt:      doc.createdAt,
+				updatedAt:      doc.updatedAt,
+				recencyTime:    doc.recencyTime,
+				hasRecencyTime: doc.hasRecencyTime,
+				lexScore:       lexScore,
+				bestChunkID:    chunkID,
+				cacheDocIdx:    docIdx,
+			}
+		}
 		matcher := newDocFilterMatcher(opts)
-		uniHits := snap.searchUni(query, true, &matcher, 60, upsert)
+		uniHits := snap.searchUni(query, true, &matcher, 60, upsertCached)
 		if uniHits == 0 {
-			uniHits = snap.searchUni(query, false, &matcher, 60, upsert)
+			uniHits = snap.searchUni(query, false, &matcher, 60, upsertCached)
 		}
 		if triThreshold := max(opts.Limit*2, 20); queryNeedsTrigram(query) || uniHits < triThreshold {
-			snap.searchTri(query, &matcher, 60, upsert)
+			snap.searchTri(query, &matcher, 60, upsertCached)
 		}
 		if hasShortToken(query) || len(cands) == 0 {
-			snap.searchLike(query, &matcher, 60, upsert)
+			snap.searchLike(query, &matcher, 60, upsertCached)
 		}
 	} else {
+		where, baseArgs := buildDocFilterSQL("d", opts)
+		filterClause := strings.Join(where, " AND ")
+		upsert := func(docID, docType, kind string, pin bool, createdAt, updatedAt, chunkID string, lexScore float64) {
+			if cur, ok := cands[docID]; ok {
+				if lexScore > cur.lexScore {
+					if cur.lexScore = lexScore; chunkID != "" {
+						cur.bestChunkID = chunkID
+					}
+				}
+				return
+			}
+			cands[docID] = &searchCandidate{docID: docID, docType: docType, kind: kind, pin: pin, createdAt: createdAt, updatedAt: updatedAt, lexScore: lexScore, bestChunkID: chunkID, cacheDocIdx: -1}
+		}
 		uniHits := 0
 		if ftsAnd := buildFTSMatchQuery(query, "AND"); ftsAnd != "" {
 			uniHits = s.runFTSSearch(ctx, "memory_fts_uni", ftsAnd, filterClause, baseArgs, 60, upsert)
@@ -457,7 +494,7 @@ func (s *Store) runVectorScan(ctx context.Context, model string, queryVec []floa
 		}
 		slab := make([]searchCandidate, len(vecOnly))
 		for i, h := range vecOnly {
-			slab[i] = searchCandidate{docID: h.doc.docID, docType: h.doc.docType, kind: h.doc.kind, pin: h.doc.pin, createdAt: h.doc.createdAt, updatedAt: h.doc.updatedAt, vecScore: h.sim, bestChunkID: h.chunkID, vec: h.vec, vecNorm: h.norm}
+			slab[i] = searchCandidate{docID: h.doc.docID, docType: h.doc.docType, kind: h.doc.kind, pin: h.doc.pin, createdAt: h.doc.createdAt, updatedAt: h.doc.updatedAt, recencyTime: h.doc.recencyTime, hasRecencyTime: h.doc.hasRecencyTime, vecScore: h.sim, bestChunkID: h.chunkID, vec: h.vec, vecNorm: h.norm, cacheDocIdx: -1}
 			cands[h.doc.docID] = &slab[i]
 		}
 	}

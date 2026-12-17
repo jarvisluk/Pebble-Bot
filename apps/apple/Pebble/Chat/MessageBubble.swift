@@ -436,7 +436,7 @@ struct MediaPreviewSheet: View {
             ZStack {
                 Color.black.ignoresSafeArea()
                 if let image { Image(platform: image).resizable().scaledToFit().padding().accessibilityLabel(media.name ?? hub.t("imageAltFallback")) } else if loadError {
-                    ContentUnavailableView { Label(media.name ?? hub.t("imageAltFallback"), systemImage: "photo") } description: { Text(hub.t("opFailed")) } actions: {
+                    HubEmptyState(media.name ?? hub.t("imageAltFallback"), systemImage: "photo", description: hub.t("opFailed")) {
                         Button(hub.t("retry")) { retrySeq += 1 }.buttonStyle(.borderedProminent).tint(.white).foregroundStyle(.black)
                         .controlSize(platformControlSize)
                     }

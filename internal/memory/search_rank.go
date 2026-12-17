@@ -14,13 +14,28 @@ func (s *Store) rankAndRerank(ctx context.Context, cands map[string]*searchCandi
 	if len(cands) == 0 {
 		return nil
 	}
-	statsMap := s.loadAccessCounts(ctx, cands)
-	var lexList, vecList []*searchCandidate
+	s.vecCacheMu.RLock()
+	snap := s.searchCache
+	s.vecCacheMu.RUnlock()
+	if snap != nil {
+		snap.fillAccessCounts(cands)
+	} else {
+		statsMap := s.loadAccessCounts(ctx, cands)
+		for _, c := range cands {
+			c.accessCount = statsMap[c.docID]
+		}
+	}
+	lexList := make([]*searchCandidate, 0, len(cands))
+	var vecList []*searchCandidate
+	if vecActive {
+		vecList = make([]*searchCandidate, 0, len(cands))
+	}
 	for _, c := range cands {
-		if c.accessCount = statsMap[c.docID]; c.lexScore > 0 {
+		c.rrfScore = 0
+		if c.lexScore > 0 {
 			lexList = append(lexList, c)
 		}
-		if c.vecScore > 0 {
+		if vecActive && c.vecScore > 0 {
 			vecList = append(vecList, c)
 		}
 	}
@@ -30,32 +45,31 @@ func (s *Store) rankAndRerank(ctx context.Context, cands map[string]*searchCandi
 		}
 		return lexList[i].updatedAt > lexList[j].updatedAt
 	})
-	sort.Slice(vecList, func(i, j int) bool {
-		if vecList[i].vecScore != vecList[j].vecScore {
-			return vecList[i].vecScore > vecList[j].vecScore
-		}
-		return vecList[i].updatedAt > vecList[j].updatedAt
-	})
 	const rrfK = 60.0
-	rrf := make(map[string]float64, len(cands))
 	for i, c := range lexList {
-		rrf[c.docID] += 1.0 / (rrfK + float64(i+1))
+		c.rrfScore += 1.0 / (rrfK + float64(i+1))
 	}
-	if vecActive {
+	if vecActive && len(vecList) > 0 {
+		sort.Slice(vecList, func(i, j int) bool {
+			if vecList[i].vecScore != vecList[j].vecScore {
+				return vecList[i].vecScore > vecList[j].vecScore
+			}
+			return vecList[i].updatedAt > vecList[j].updatedAt
+		})
 		for i, c := range vecList {
-			rrf[c.docID] += 1.0 / (rrfK + float64(i+1))
+			c.rrfScore += 1.0 / (rrfK + float64(i+1))
 		}
 	}
 	now, pool := s.now().UTC(), make([]*searchCandidate, 0, len(cands))
 	for _, c := range cands {
-		base := rrf[c.docID]
+		base := c.rrfScore
 		if !vecActive && c.lexScore > 0 {
 			base *= 1.0 + 0.25*math.Log1p(c.lexScore)
 		}
 		if vecActive && c.vecScore > 0 {
 			base *= 1.0 + 0.15*c.vecScore
 		}
-		recency, pinBoost := recencyFactorFields(c.pin, c.kind, c.updatedAt, c.createdAt, now), 1.0
+		recency, pinBoost := recencyFactorCandidate(c, now), 1.0
 		zzSet(c.pin, &pinBoost, 1.20)
 		freqBoost := math.Min(1.40, 1.0+0.08*math.Log1p(float64(c.accessCount)))
 		c.finalScore = base * recency * pinBoost * freqBoost
@@ -280,10 +294,16 @@ func (s *Store) findSimilarScoped(ctx context.Context, scope, botID, projectID, 
 	return out, nil
 }
 func (s *Store) queryCounts(ctx context.Context, opts SearchOpts) (Counts, error) {
-	var c Counts
 	snap, err := s.getOrLoadMetaCache(ctx)
 	if err != nil || snap == nil {
-		return c, err
+		return Counts{}, err
+	}
+	return countsFromMetaCache(snap, opts), nil
+}
+func countsFromMetaCache(snap *metaCacheSnapshot, opts SearchOpts) Counts {
+	var c Counts
+	if snap == nil {
+		return c
 	}
 	excluded := toStringSet(opts.ExcludedBotIDs, false)
 	var allowedProj map[string]struct{}
@@ -355,7 +375,7 @@ func (s *Store) queryCounts(ctx context.Context, opts SearchOpts) (Counts, error
 			}
 		}
 	}
-	return c, nil
+	return c
 }
 func buildDocFilterSQL(alias string, opts SearchOpts) ([]string, []any) {
 	var where []string
@@ -472,6 +492,25 @@ func (s *Store) hydrateTextForLexicalMMR(ctx context.Context, pool []*searchCand
 	snap := s.searchCache
 	s.vecCacheMu.RUnlock()
 	if snap != nil {
+		allCached := true
+		for _, c := range pool {
+			if c.hasNgramHashes {
+				continue
+			}
+			if c.cacheDocIdx >= 0 {
+				c.ngramHashes = snap.getDocNgramHashes(c.cacheDocIdx)
+				c.hasNgramHashes = true
+			} else if dIdx, ok := snap.docIdxByID[c.docID]; ok {
+				c.cacheDocIdx = dIdx
+				c.ngramHashes = snap.getDocNgramHashes(dIdx)
+				c.hasNgramHashes = true
+			} else {
+				allCached = false
+			}
+		}
+		if allCached {
+			return
+		}
 		snap.hydrateCandidates(pool)
 		return
 	}
@@ -502,6 +541,30 @@ func (s *Store) hydrateTextForLexicalMMR(ctx context.Context, pool []*searchCand
 		}
 	}
 }
+func parseRecencyTime(updatedAt, createdAt string) (time.Time, bool) {
+	raw := firstNonEmpty(updatedAt, createdAt)
+	if raw == "" {
+		return time.Time{}, false
+	}
+	ts, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return ts, true
+}
+func recencyFactorCandidate(c *searchCandidate, now time.Time) float64 {
+	if IsRecencyExempt(c.pin, c.kind) {
+		return 1.0
+	}
+	if c.hasRecencyTime {
+		ageDays := now.Sub(c.recencyTime).Hours() / 24.0
+		if ageDays <= 0 {
+			return 1.0
+		}
+		return 0.5 + 0.5*math.Exp(-ageDays/90.0)
+	}
+	return recencyFactorFields(c.pin, c.kind, c.updatedAt, c.createdAt, now)
+}
 func recencyFactorFields(pin bool, kind, updatedAt, createdAt string, now time.Time) float64 {
 	if IsRecencyExempt(pin, kind) {
 		return 1.0
@@ -523,11 +586,13 @@ func candidateSimilarity(a, b *searchCandidate) float64 {
 		}
 		return math.Max(0, CosineSimilarity(a.vec, b.vec))
 	}
-	if a.ngrams == nil {
-		a.ngrams = textNgrams(a.item.Title + " " + a.item.Text)
+	if !a.hasNgramHashes {
+		a.ngramHashes = textNgramHashes(a.item.Title + " " + a.item.Text)
+		a.hasNgramHashes = true
 	}
-	if b.ngrams == nil {
-		b.ngrams = textNgrams(b.item.Title + " " + b.item.Text)
+	if !b.hasNgramHashes {
+		b.ngramHashes = textNgramHashes(b.item.Title + " " + b.item.Text)
+		b.hasNgramHashes = true
 	}
-	return jaccardSets(a.ngrams, b.ngrams)
+	return jaccardHashes(a.ngramHashes, b.ngramHashes)
 }

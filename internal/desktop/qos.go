@@ -161,6 +161,7 @@ const (
 	qosHealthyWriteMax     = 50 * time.Millisecond
 	qosIdleThreshold       = 5 * time.Second
 	qosIdleResumeGrace     = 1500 * time.Millisecond
+	qosStartupRTTGrace     = 1500 * time.Millisecond
 	qosMinRTTDecayWindow   = 60 * time.Second
 	qosEWMAAlpha           = 0.25
 	qosEWMACongestedMs     = 80.0
@@ -194,7 +195,7 @@ type QoSController struct {
 	windowFrames                                                                                              int
 	recentWindowFrames                                                                                        int
 	recentActualKbps                                                                                          int
-	lastActiveWriteAt, idleResumeUntil                                                                        time.Time
+	lastActiveWriteAt, idleResumeUntil, startupGraceUntil                                                     time.Time
 	ewmaHighSince, healthySince, atFloorSince, lastBackoffAt, lastRampAt, lastPresetChangeAt, lastClientBadAt time.Time
 }
 
@@ -230,7 +231,7 @@ func (c *QoSController) applyProfileLocked(requestedPreset string, maxViewportDi
 		_, initKbps, ceilKbps := PresetBitrateBoundsForTransport(resolved, c.transport)
 		c.curPreset, c.maxPreset, c.curBitrateKbps, c.maxCeilingKbps = resolved, resolved, initKbps, ceilKbps
 	}
-	c.ewmaInit, c.ewmaWriteMs, c.consecutiveSlow, c.ewmaHighSince, c.atFloorSince, c.healthySince, c.lastRampAt, c.lastPresetChangeAt, c.idleResumeUntil = false, 0, 0, time.Time{}, time.Time{}, now, now, now, time.Time{}
+	c.ewmaInit, c.ewmaWriteMs, c.consecutiveSlow, c.ewmaHighSince, c.atFloorSince, c.healthySince, c.lastRampAt, c.lastPresetChangeAt, c.idleResumeUntil, c.startupGraceUntil = false, 0, 0, time.Time{}, time.Time{}, now, now, now, time.Time{}, now.Add(qosStartupRTTGrace)
 }
 func (c *QoSController) tierBoundsLocked() (floorKbps, initKbps, ceilKbps int) {
 	floorKbps, initKbps, ceilKbps = PresetBitrateBoundsForTransport(c.curPreset, c.transport)
@@ -306,6 +307,9 @@ func (c *QoSController) OnFrameWriteEx(writeDur time.Duration, isKey bool, frame
 	if c.framesWritten == 1 {
 		if c.healthySince.IsZero() {
 			c.healthySince = now
+		}
+		if c.startupGraceUntil.Before(now.Add(qosStartupRTTGrace)) {
+			c.startupGraceUntil = now.Add(qosStartupRTTGrace)
 		}
 		if motionFrame {
 			c.lastActiveWriteAt = now
@@ -428,6 +432,21 @@ func (c *QoSController) OnClientFeedback(fb QoSFeedback) QoSAction {
 			dropRatio = 1.0
 		}
 	}
+	congestedRTT, healthyRTT, inflationThreshold, minCongestedRTT := 350.0, 180.0, 120.0, 180.0
+	if c.transport == TransportLAN {
+		congestedRTT, healthyRTT, inflationThreshold, minCongestedRTT = 200.0, 80.0, 60.0, 80.0
+	}
+	// Ignore pure RTT spikes during the initial session startup grace window
+	// (when cold handshake / first-IDR serialization latency inflates the first
+	// ping RTT) without suppressing real packet loss, queue buildup, or BWE caps,
+	// and without letting the startup spike pollute minRTTMs/lastRTTMs.
+	inStartupGrace := !c.startupGraceUntil.IsZero() && now.Before(c.startupGraceUntil)
+	if inStartupGrace && fb.RTTMs > congestedRTT &&
+		dropRatio <= 0.05 && fb.QueueDepth < 4 &&
+		fb.LossRate < ExtremeLossThreshold && fb.QueueDelayMs < ExtremeQueueDelayMs &&
+		(fb.AvailableKbps <= 0 || fb.AvailableKbps >= c.curBitrateKbps) {
+		return QoSAction{}
+	}
 	if fb.RTTMs > 0 {
 		if c.lastRTTMs > 0 {
 			grad := fb.RTTMs - c.lastRTTMs
@@ -474,10 +493,6 @@ func (c *QoSController) OnClientFeedback(fb QoSFeedback) QoSAction {
 			act.QueueDepth = fb.QueueDepth
 			return act
 		}
-	}
-	congestedRTT, healthyRTT, inflationThreshold, minCongestedRTT := 350.0, 180.0, 120.0, 180.0
-	if c.transport == TransportLAN {
-		congestedRTT, healthyRTT, inflationThreshold, minCongestedRTT = 200.0, 80.0, 60.0, 80.0
 	}
 	rttInflation := 0.0
 	if fb.RTTMs > 0 && c.minRTTMs > 0 && fb.RTTMs > c.minRTTMs {

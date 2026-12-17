@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/runtimeenv"
 	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -1036,13 +1037,14 @@ func (h *OpenCodeHarness) eventLoop(ctx context.Context, srv *ocServer, ready ch
 		if err == nil && resp.StatusCode == http.StatusOK {
 			sc := bufio.NewScanner(resp.Body)
 			sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+			dataPrefix := []byte("data:")
 			for sc.Scan() {
-				line := sc.Text()
-				if !strings.HasPrefix(line, "data:") {
+				line := sc.Bytes()
+				if !bytes.HasPrefix(line, dataPrefix) {
 					continue
 				}
 				var evt ocEvent
-				if json.Unmarshal([]byte(strings.TrimSpace(line[5:])), &evt) != nil {
+				if json.Unmarshal(bytes.TrimSpace(line[5:]), &evt) != nil {
 					continue
 				}
 				if evt.Type == "server.connected" {

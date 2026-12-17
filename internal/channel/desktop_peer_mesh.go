@@ -279,7 +279,7 @@ func (s *HTTPServer) handlePeerDesktopMeshClipboard(w http.ResponseWriter, r *ht
 }
 const (
 	peerMeshDirectUpgradeCooldown = 30 * time.Second
-	peerMeshDirectUpgradeTimeout  = 300 * time.Millisecond
+	peerMeshDirectUpgradeTimeout  = 100 * time.Millisecond
 	meshDgramStallWarningTimeout  = 2500 * time.Millisecond
 	meshDgramFirstFrameTimeout    = 6 * time.Second
 )
@@ -315,6 +315,8 @@ func classifyMeshPeerRoute(addr net.Addr, node *mesh.Node, peer mesh.PeerID) (ro
 	switch tunnel.ClassifyMeshRemoteAddr(addr) {
 	case tunnel.ClassLoopback, tunnel.ClassLAN:
 		return "lan-direct", peerAddr
+	case tunnel.ClassWANP2P:
+		return "wan-direct", peerAddr
 	default:
 		return "relay", peerAddr
 	}
@@ -329,7 +331,7 @@ func hasMeshPeerLANCandidate(mn *mesh.Node, remotePeer mesh.PeerID) bool {
 		if err != nil || udpAddr == nil || udpAddr.IP == nil {
 			continue
 		}
-		if mesh.IsPrivateOrLoopbackIP(udpAddr.IP) {
+		if mesh.IsLANIP(udpAddr.IP) {
 			return true
 		}
 	}
@@ -341,11 +343,10 @@ func (s *HTTPServer) maybeUpgradePeerToDirectLANSync(ctx context.Context, mn *me
 		return
 	}
 	curAddr := mn.PeerRemoteAddr(remotePeer)
-	if curAddr == nil {
-		return
-	}
-	if cls := tunnel.ClassifyMeshRemoteAddr(curAddr); cls == tunnel.ClassLAN || cls == tunnel.ClassLoopback {
-		return
+	if curAddr != nil {
+		if cls := tunnel.ClassifyMeshRemoteAddr(curAddr); cls == tunnel.ClassLAN || cls == tunnel.ClassLoopback {
+			return
+		}
 	}
 	if !hasMeshPeerLANCandidate(mn, remotePeer) {
 		return

@@ -5,8 +5,8 @@ struct ChatSearchResultsList: View {
         Group {
             if hits.isEmpty {
                 switch phase {
-                case .failed: ContentUnavailableView(hub.t("chatSearchFailed"), systemImage: "exclamationmark.triangle")
-                case .done: ContentUnavailableView(hub.t("chatSearchNoResults"), systemImage: "magnifyingglass")
+                case .failed: HubEmptyState(hub.t("chatSearchFailed"), systemImage: "exclamationmark.triangle")
+                case .done: HubEmptyState(hub.t("chatSearchNoResults"), systemImage: "magnifyingglass")
                 case .idle, .loading:
                     ProgressView().controlSize(platformProgressControlSize).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }

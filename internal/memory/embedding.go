@@ -363,6 +363,8 @@ type cachedDocMeta struct {
 	docID, docType, scope, botID, projectID, kind, status string
 	pin                                                   bool
 	createdAt, updatedAt                                  string
+	recencyTime                                           time.Time
+	hasRecencyTime                                        bool
 	tags                                                  []string
 	chunkStart, chunkEnd                                  int
 }
@@ -383,8 +385,10 @@ type countBucket struct {
 }
 type metaCacheSnapshot struct {
 	buckets                    []countBucket
+	totalDocs                  int
 	totalChunks, embeddedTotal int
 	embeddedByMod              map[string]int
+	recentDreams               []DreamRecord
 }
 
 func (s *Store) invalidateVecCache() {
@@ -397,6 +401,7 @@ func (s *Store) invalidateVecCache() {
 	s.sessionVecGen++
 	s.sessionVecCache, s.searchCache, s.searchCacheOverflow = nil, nil, false
 	s.snapshotCache = nil
+	s.indexCache = nil
 	s.vecCacheMu.Unlock()
 	if stats := s.searchCacheStats(); stats != nil {
 		stats.invalidations.Add(1)
@@ -440,9 +445,17 @@ func (s *Store) loadMetaCacheFromDB(ctx context.Context) (*metaCacheSnapshot, er
 		return nil, err
 	}
 	var buckets []countBucket
+	totalDocs := 0
+	hasDreams := false
 	for rows.Next() {
 		var b countBucket
-		zzIf(rows.Scan(&b.docType, &b.scope, &b.botID, &b.projectID, &b.status, &b.count) == nil, func() { buckets = append(buckets, b) })
+		if rows.Scan(&b.docType, &b.scope, &b.botID, &b.projectID, &b.status, &b.count) == nil {
+			buckets = append(buckets, b)
+			totalDocs += b.count
+			if b.docType == DocTypeDream && b.count > 0 {
+				hasDreams = true
+			}
+		}
 	}
 	rowsErr := rows.Err()
 	if _ = rows.Close(); rowsErr != nil {
@@ -460,7 +473,11 @@ func (s *Store) loadMetaCacheFromDB(ctx context.Context) (*metaCacheSnapshot, er
 		}
 		_ = embRows.Close()
 	}
-	return &metaCacheSnapshot{buckets: buckets, totalChunks: totalChunks, embeddedTotal: embeddedTotal, embeddedByMod: embeddedByMod}, nil
+	var recentDreams []DreamRecord
+	if hasDreams {
+		recentDreams = s.listRecentDreams(ctx, 10)
+	}
+	return &metaCacheSnapshot{buckets: buckets, totalDocs: totalDocs, totalChunks: totalChunks, embeddedTotal: embeddedTotal, embeddedByMod: embeddedByMod, recentDreams: recentDreams}, nil
 }
 func (s *Store) getOrLoadVecCache(ctx context.Context, model string) (*vecCacheSnapshot, error) {
 	if model = strings.TrimSpace(model); s == nil || s.readerDB() == nil || model == "" {
@@ -530,7 +547,8 @@ func (s *Store) loadVecCacheFromDB(ctx context.Context, model string) (*vecCache
 					}
 				}
 			}
-			docs = append(docs, cachedDocMeta{docID: docID, docType: docType, scope: scope, botID: botID, projectID: projectID, kind: kind, status: status, pin: pinInt != 0, createdAt: createdAt, updatedAt: updatedAt, tags: normTags, chunkStart: chunkIdx, chunkEnd: chunkIdx + 1})
+			recTime, hasRecTime := parseRecencyTime(updatedAt, createdAt)
+			docs = append(docs, cachedDocMeta{docID: docID, docType: docType, scope: scope, botID: botID, projectID: projectID, kind: kind, status: status, pin: pinInt != 0, createdAt: createdAt, updatedAt: updatedAt, recencyTime: recTime, hasRecencyTime: hasRecTime, tags: normTags, chunkStart: chunkIdx, chunkEnd: chunkIdx + 1})
 		} else {
 			docs[len(docs)-1].chunkEnd = chunkIdx + 1
 		}

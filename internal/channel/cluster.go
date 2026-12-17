@@ -311,12 +311,12 @@ func (s *HTTPServer) onLANDiscoveredPeer(discovered mesh.LANDiscoveredPeer) {
 	s.fleetObsMu.Lock()
 	obs := s.fleetPeerObs[peerCfg.ID]
 	s.fleetObsMu.Unlock()
-	needsDirectUpgrade := curRemote != nil && !aliveDirectLAN
+	needsDirectWarmOrUpgrade := !aliveDirectLAN && len(discovered.Addrs) > 0
 	if !obs.Online || (addrChanged && !aliveDirectLANStillValid) {
 		s.peerPool().evictMeshPeer(pid)
 		s.wakeFleetHeartbeat()
 	}
-	if needsDirectUpgrade {
+	if needsDirectWarmOrUpgrade {
 		go func(nodeRef *mesh.Node, targetPeer mesh.PeerID) {
 			uctx, ucancel := context.WithTimeout(s.serverBaseContext(), 2*time.Second)
 			defer ucancel()

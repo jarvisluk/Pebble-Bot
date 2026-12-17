@@ -2,6 +2,7 @@ package channel
 
 import (
 	"bot-hub/internal/desktop"
+	"bot-hub/internal/mesh"
 	"bot-hub/internal/node"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/tunnel"
@@ -108,7 +109,7 @@ func classifyDirectSocketTransport(r *http.Request) desktop.TransportClass {
 	if ip4 := ip.To4(); ip4 != nil && ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127 {
 		return desktop.TransportTailscale
 	}
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() {
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || mesh.IsLocalSubnetIP(ip) {
 		return desktop.TransportLAN
 	}
 	return desktop.TransportWAN
