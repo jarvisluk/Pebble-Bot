@@ -68,44 +68,246 @@ object MarkdownParser {
         if (nextSplit >= cleaned.length) return stableBlocks; val tail = cleaned.substring(nextSplit); if (tail.isEmpty()) return stableBlocks; val tailBlocks = parseUncached(tail, useCache = false); if (stableBlocks.isEmpty()) return tailBlocks; return ArrayList<MarkdownBlock>(stableBlocks.size + tailBlocks.size).apply { addAll(stableBlocks); addAll(tailBlocks) }
     }
     private fun parseUncached(cleaned: String, useCache: Boolean): List<MarkdownBlock> {
-        val out = ArrayList<MarkdownBlock>(8); val lines = cleaned.split('\n'); var i = 0; val para = ArrayList<String>(4); val list = ArrayList<MarkdownListItem>(4); fun flushPara() { if (para.isNotEmpty()) { out.add(MarkdownBlock.Para(if (para.size == 1) para[0] else para.joinToString("\n"))); para.clear() } }; fun flushList() { if (list.isNotEmpty()) { out.add(MarkdownBlock.ListBlock(list.toList())); list.clear() } }
-        while (i < lines.size) {
-            val line = lines[i]; val t = line.trim()
-            if (t.isEmpty()) { flushPara(); flushList(); i += 1; continue }
-            val c0 = t[0]
-            if (c0 == '`' || c0 == '~') {
-                val fence = matchFenceStart(t)
-                if (fence != null) { flushPara(); flushList(); val body = ArrayList<String>(8); i += 1; while (i < lines.size) { val ct = lines[i].trim(); if (isFenceClose(ct, fence.first, fence.second)) { i += 1; break }; body.add(lines[i]); i += 1 }; out.add(MarkdownBlock.Code(fence.third, body.joinToString("\n"))); continue }
+        val n = cleaned.length
+        if (n == 0) return emptyList()
+        val out = ArrayList<MarkdownBlock>(8)
+        var paraStart = -1
+        var paraEnd = -1
+        val list = ArrayList<MarkdownListItem>(4)
+        fun flushPara() {
+            if (paraStart >= 0) {
+                out.add(MarkdownBlock.Para(cleaned.substring(paraStart, paraEnd)))
+                paraStart = -1
+                paraEnd = -1
             }
-            if ((c0 == '$' && t.length >= 2 && t[1] == '$') || (c0 == '\\' && t.length >= 2 && t[1] == '[')) {
-                val closeDelim = if (c0 == '$') "$$" else "\\]"; flushPara(); flushList(); if (t.length > 4 && t.endsWith(closeDelim)) { val inner = t.substring(2, t.length - 2).trim(); out.add(MarkdownBlock.Math(inner)); i += 1; continue }; val exprLines = ArrayList<String>(4); val firstRest = t.substring(2).trim(); if (firstRest.isNotEmpty()) exprLines.add(firstRest); i += 1; while (i < lines.size) { val ct = lines[i].trim(); if (ct.endsWith(closeDelim)) { val tail = ct.substring(0, ct.length - 2).trim(); if (tail.isNotEmpty()) exprLines.add(tail); i += 1; break }; exprLines.add(lines[i]); i += 1 }; out.add(MarkdownBlock.Math(exprLines.joinToString("\n").trim())); continue
+        }
+        fun flushList() {
+            if (list.isNotEmpty()) {
+                out.add(MarkdownBlock.ListBlock(list.toList()))
+                list.clear()
+            }
+        }
+        fun trimStartIdx(s: Int, e: Int): Int {
+            var p = s
+            while (p < e && cleaned[p] <= ' ') p++
+            return p
+        }
+        fun trimEndIdx(s: Int, e: Int): Int {
+            var p = e
+            while (p > s && cleaned[p - 1] <= ' ') p--
+            return p
+        }
+        fun isFenceCloseRange(ts: Int, te: Int, ch: Char, minLen: Int): Boolean {
+            if (te - ts < minLen) return false
+            for (k in ts until te) { if (cleaned[k] != ch) return false }
+            return true
+        }
+        fun nextLineEnd(start: Int): Int {
+            val nl = cleaned.indexOf('\n', start)
+            return if (nl < 0) n else nl
+        }
+        var pos = 0
+        while (pos < n) {
+            val lineEnd = nextLineEnd(pos)
+            val nextPos = if (lineEnd < n) lineEnd + 1 else n
+            val ts = trimStartIdx(pos, lineEnd)
+            val te = trimEndIdx(ts, lineEnd)
+            if (ts == te) {
+                flushPara(); flushList(); pos = nextPos; continue
+            }
+            val c0 = cleaned[ts]
+            if (c0 == '`' || c0 == '~') {
+                val t = cleaned.substring(ts, te)
+                val fence = matchFenceStart(t)
+                if (fence != null) {
+                    flushPara(); flushList()
+                    val bodyStart = nextPos
+                    var bodyEnd = bodyStart
+                    var hasBodyLine = false
+                    var closed = false
+                    var cur = nextPos
+                    while (cur < n) {
+                        val ce = nextLineEnd(cur)
+                        val cNext = if (ce < n) ce + 1 else n
+                        val cts = trimStartIdx(cur, ce)
+                        val cte = trimEndIdx(cts, ce)
+                        if (isFenceCloseRange(cts, cte, fence.first, fence.second)) {
+                            cur = cNext
+                            closed = true
+                            break
+                        }
+                        bodyEnd = ce
+                        hasBodyLine = true
+                        cur = cNext
+                    }
+                    if (!closed && hasBodyLine && cleaned[n - 1] == '\n') {
+                        bodyEnd = n
+                    }
+                    val codeBody = if (hasBodyLine) cleaned.substring(bodyStart, bodyEnd) else ""
+                    out.add(MarkdownBlock.Code(fence.third, codeBody))
+                    pos = cur
+                    continue
+                }
+            }
+            if ((c0 == '$' && te - ts >= 2 && cleaned[ts + 1] == '$') || (c0 == '\\' && te - ts >= 2 && cleaned[ts + 1] == '[')) {
+                val t = cleaned.substring(ts, te)
+                val closeDelim = if (c0 == '$') "$$" else "\\]"
+                flushPara(); flushList()
+                if (t.length > 4 && t.endsWith(closeDelim)) {
+                    val inner = t.substring(2, t.length - 2).trim()
+                    out.add(MarkdownBlock.Math(inner))
+                    pos = nextPos
+                    continue
+                }
+                val exprLines = ArrayList<String>(4)
+                val firstRest = t.substring(2).trim()
+                if (firstRest.isNotEmpty()) exprLines.add(firstRest)
+                var cur = nextPos
+                while (cur < n) {
+                    val ce = nextLineEnd(cur)
+                    val cNext = if (ce < n) ce + 1 else n
+                    val ct = cleaned.substring(trimStartIdx(cur, ce), trimEndIdx(cur, ce))
+                    if (ct.endsWith(closeDelim)) {
+                        val tail = ct.substring(0, ct.length - 2).trim()
+                        if (tail.isNotEmpty()) exprLines.add(tail)
+                        cur = cNext
+                        break
+                    }
+                    exprLines.add(cleaned.substring(cur, ce))
+                    cur = cNext
+                }
+                out.add(MarkdownBlock.Math(exprLines.joinToString("\n").trim()))
+                pos = cur
+                continue
             }
             if (c0 == '<') {
+                val t = cleaned.substring(ts, te)
                 val dm = detailsOpenRegex.find(t)
                 if (dm != null) {
-                    var endIdx: Int? = null; for (k in i until lines.size) { if (lines[k].contains("</details>", ignoreCase = true)) { endIdx = k; break } }; if (endIdx != null) { flushPara(); flushList(); val isOpen = dm.value.contains("open", ignoreCase = true); val collected = ArrayList<String>(endIdx - i + 1); val afterOpen = t.substring(dm.range.last + 1); if (afterOpen.isNotEmpty()) collected.add(afterOpen); for (k in (i + 1)..endIdx) collected.add(lines[k]); var rawBlock = collected.joinToString("\n"); val closeMatches = detailsCloseRegex.findAll(rawBlock).toList(); if (closeMatches.isNotEmpty()) { rawBlock = rawBlock.substring(0, closeMatches.last().range.first) }; rawBlock = rawBlock.trim(); var summary = L.t("mdDetails"); var bodyText = rawBlock; val sm = summaryRegex.find(rawBlock); if (sm != null) { val inner = sm.groupValues[1].trim(); if (inner.isNotEmpty()) summary = inner; bodyText = (rawBlock.substring(0, sm.range.first) + rawBlock.substring(sm.range.last + 1)).trim() }; val innerBlocks = if (bodyText.isEmpty()) emptyList() else parse(bodyText, useCache = useCache); out.add(MarkdownBlock.Details(summary, isOpen, innerBlocks)); i = endIdx + 1; continue }
+                    var closeLineEnd = -1
+                    var closeNextPos = -1
+                    var scan = pos
+                    while (scan < n) {
+                        val se = nextLineEnd(scan)
+                        val sNext = if (se < n) se + 1 else n
+                        if (cleaned.substring(scan, se).contains("</details>", ignoreCase = true)) {
+                            closeLineEnd = se
+                            closeNextPos = sNext
+                            break
+                        }
+                        scan = sNext
+                    }
+                    if (closeLineEnd >= 0) {
+                        flushPara(); flushList()
+                        val isOpen = dm.value.contains("open", ignoreCase = true)
+                        val afterOpen = t.substring(dm.range.last + 1)
+                        var rawBlock = if (closeLineEnd == lineEnd) {
+                            afterOpen
+                        } else if (afterOpen.isNotEmpty()) {
+                            afterOpen + "\n" + cleaned.substring(nextPos, closeLineEnd)
+                        } else {
+                            cleaned.substring(nextPos, closeLineEnd)
+                        }
+                        val closeMatches = detailsCloseRegex.findAll(rawBlock).toList()
+                        if (closeMatches.isNotEmpty()) { rawBlock = rawBlock.substring(0, closeMatches.last().range.first) }
+                        rawBlock = rawBlock.trim()
+                        var summary = L.t("mdDetails")
+                        var bodyText = rawBlock
+                        val sm = summaryRegex.find(rawBlock)
+                        if (sm != null) {
+                            val inner = sm.groupValues[1].trim()
+                            if (inner.isNotEmpty()) summary = inner
+                            bodyText = (rawBlock.substring(0, sm.range.first) + rawBlock.substring(sm.range.last + 1)).trim()
+                        }
+                        val innerBlocks = if (bodyText.isEmpty()) emptyList() else parse(bodyText, useCache = useCache)
+                        out.add(MarkdownBlock.Details(summary, isOpen, innerBlocks))
+                        pos = closeNextPos
+                        continue
+                    }
                 }
             }
             if (c0 == '#') {
-                val heading = parseHeadingLine(t)
-                if (heading != null) { flushPara(); flushList(); out.add(heading); i += 1; continue }
+                val heading = parseHeadingLine(cleaned.substring(ts, te))
+                if (heading != null) { flushPara(); flushList(); out.add(heading); pos = nextPos; continue }
             }
-            if (isRuleLine(t, c0)) { flushPara(); flushList(); out.add(MarkdownBlock.Rule); i += 1; continue }
-            if (t.indexOf('|') >= 0 && i + 1 < lines.size) { val aligns = parseTableAlignments(lines[i + 1]); if (aligns != null) { val headers = splitTableCells(line); if (headers.isNotEmpty()) { flushPara(); flushList(); val rows = ArrayList<List<String>>(4); i += 2; while (i < lines.size) { val rt = lines[i].trim(); if (rt.isEmpty() || rt.indexOf('|') < 0 || parseTableAlignments(lines[i]) != null) break; rows.add(splitTableCells(lines[i])); i += 1 }; out.add(MarkdownBlock.Table(headers, aligns, rows)); continue } } }
-            if (c0 == '>') { flushPara(); flushList(); var baseLevel = 0; val qLines = ArrayList<String>(4); while (i < lines.size && lines[i].trim().startsWith(">")) { var lt = lines[i].trim(); var lvl = 0; while (lt.startsWith(">")) { lvl += 1; lt = lt.substring(1).trim() }; baseLevel = maxOf(baseLevel, lvl); qLines.add(lt); i += 1 }; out.add(MarkdownBlock.Quote(baseLevel, if (qLines.size == 1) qLines[0] else qLines.joinToString("\n"))); continue }
+            if (c0 == '-' || c0 == '*' || c0 == '_' || c0 == '<') {
+                if (isRuleLine(cleaned.substring(ts, te), c0)) { flushPara(); flushList(); out.add(MarkdownBlock.Rule); pos = nextPos; continue }
+            }
+            var hasPipeInLine = false
+            for (k in ts until te) { if (cleaned[k] == '|') { hasPipeInLine = true; break } }
+            if (hasPipeInLine && nextPos < n) {
+                val alignEnd = nextLineEnd(nextPos)
+                val alignNext = if (alignEnd < n) alignEnd + 1 else n
+                val alignLine = cleaned.substring(nextPos, alignEnd)
+                val aligns = parseTableAlignments(alignLine)
+                if (aligns != null) {
+                    val headers = splitTableCells(cleaned.substring(pos, lineEnd))
+                    if (headers.isNotEmpty()) {
+                        flushPara(); flushList()
+                        val rows = ArrayList<List<String>>(4)
+                        var cur = alignNext
+                        while (cur < n) {
+                            val re = nextLineEnd(cur)
+                            val rNext = if (re < n) re + 1 else n
+                            val rts = trimStartIdx(cur, re)
+                            val rte = trimEndIdx(rts, re)
+                            if (rts == rte) break
+                            var rPipe = false
+                            for (k in rts until rte) { if (cleaned[k] == '|') { rPipe = true; break } }
+                            if (!rPipe) break
+                            val rLine = cleaned.substring(cur, re)
+                            if (parseTableAlignments(rLine) != null) break
+                            rows.add(splitTableCells(rLine))
+                            cur = rNext
+                        }
+                        out.add(MarkdownBlock.Table(headers, aligns, rows))
+                        pos = cur
+                        continue
+                    }
+                }
+            }
+            if (c0 == '>') {
+                flushPara(); flushList()
+                var baseLevel = 0
+                val qLines = ArrayList<String>(4)
+                var cur = pos
+                while (cur < n) {
+                    val qe = nextLineEnd(cur)
+                    val qNext = if (qe < n) qe + 1 else n
+                    val qts = trimStartIdx(cur, qe)
+                    val qte = trimEndIdx(qts, qe)
+                    if (qts >= qte || cleaned[qts] != '>') break
+                    var lvl = 0
+                    var pIdx = qts
+                    while (pIdx < qte && cleaned[pIdx] == '>') {
+                        lvl += 1
+                        pIdx += 1
+                        while (pIdx < qte && cleaned[pIdx] <= ' ') pIdx += 1
+                    }
+                    baseLevel = maxOf(baseLevel, lvl)
+                    qLines.add(cleaned.substring(pIdx, qte))
+                    cur = qNext
+                }
+                out.add(MarkdownBlock.Quote(baseLevel, if (qLines.size == 1) qLines[0] else qLines.joinToString("\n")))
+                pos = cur
+                continue
+            }
             if (c0 == '-' || c0 == '*' || c0 == '+' || (c0 in '0'..'9')) {
-                val listItem = parseListLine(line)
-                if (listItem != null) { flushPara(); list.add(listItem); i += 1; continue }
+                val listItem = parseListLine(cleaned.substring(pos, lineEnd))
+                if (listItem != null) { flushPara(); list.add(listItem); pos = nextPos; continue }
             }
             if (c0 == '[') {
-                val fn = parseFootnoteDef(t)
-                if (fn != null) { flushPara(); flushList(); out.add(MarkdownBlock.Footnote(fn.first, fn.second)); i += 1; continue }
+                val fn = parseFootnoteDef(cleaned.substring(ts, te))
+                if (fn != null) { flushPara(); flushList(); out.add(MarkdownBlock.Footnote(fn.first, fn.second)); pos = nextPos; continue }
             }
             if (c0 == '!') {
-                val img = parseStandaloneImage(t)
-                if (img != null) { flushPara(); flushList(); out.add(MarkdownBlock.ImageBlock(img.first, img.second)); i += 1; continue }
+                val img = parseStandaloneImage(cleaned.substring(ts, te))
+                if (img != null) { flushPara(); flushList(); out.add(MarkdownBlock.ImageBlock(img.first, img.second)); pos = nextPos; continue }
             }
-            flushList(); para.add(line); i += 1
+            flushList()
+            if (paraStart < 0) paraStart = pos
+            paraEnd = lineEnd
+            pos = nextPos
         }
         flushPara(); flushList(); return out
     }
@@ -140,7 +342,49 @@ object MarkdownParser {
         for (k in start until end) { if (c[k] != '-') return false }
         return true
     }
-    private fun matchFenceStart(t: String): Triple<Char, Int, String>? { val first = t.firstOrNull() ?: return null; if (first != '`' && first != '~') return null; var len = 0; for (c in t) { if (c == first) len += 1 else break }; if (len < 3) return null; return Triple(first, len, t.substring(len).trim()) }; private fun isFenceClose(t: String, ch: Char, minLen: Int): Boolean { if (t.length < minLen) return false; for (k in 0 until t.length) { if (t[k] != ch) return false }; return true }; private fun splitTableCells(line: String): List<String> { var s = line.trim(); if (s.startsWith("|")) s = s.substring(1); if (s.endsWith("|") && !s.endsWith("\\|")) s = s.substring(0, s.length - 1); val cells = ArrayList<String>(4); val cur = StringBuilder(); var i = 0; while (i < s.length) { if (s[i] == '\\' && i + 1 < s.length && s[i + 1] == '|') { cur.append('|'); i += 2; continue }; if (s[i] == '|') { cells.add(cur.toString().trim()); cur.setLength(0) } else { cur.append(s[i]) }; i += 1 }; cells.add(cur.toString().trim()); return cells }
+    private fun matchFenceStart(t: String): Triple<Char, Int, String>? { val first = t.firstOrNull() ?: return null; if (first != '`' && first != '~') return null; var len = 0; for (c in t) { if (c == first) len += 1 else break }; if (len < 3) return null; return Triple(first, len, t.substring(len).trim()) }
+    private fun splitTableCells(line: String): List<String> {
+        val len = line.length
+        var start = 0
+        while (start < len && line[start] <= ' ') start++
+        var end = len
+        while (end > start && line[end - 1] <= ' ') end--
+        if (start < end && line[start] == '|') start++
+        if (end > start && line[end - 1] == '|' && !(end - 2 >= start && line[end - 2] == '\\')) end--
+        val cells = ArrayList<String>(4)
+        var hasEscapedPipe = false
+        for (k in start until end - 1) {
+            if (line[k] == '\\' && line[k + 1] == '|') { hasEscapedPipe = true; break }
+        }
+        if (!hasEscapedPipe) {
+            var segStart = start
+            var i = start
+            while (i < end) {
+                if (line[i] == '|') {
+                    var cs = segStart; var ce = i
+                    while (cs < ce && line[cs] <= ' ') cs++
+                    while (ce > cs && line[ce - 1] <= ' ') ce--
+                    cells.add(line.substring(cs, ce))
+                    segStart = i + 1
+                }
+                i++
+            }
+            var cs = segStart; var ce = end
+            while (cs < ce && line[cs] <= ' ') cs++
+            while (ce > cs && line[ce - 1] <= ' ') ce--
+            cells.add(line.substring(cs, ce))
+            return cells
+        }
+        val cur = StringBuilder()
+        var i = start
+        while (i < end) {
+            if (line[i] == '\\' && i + 1 < end && line[i + 1] == '|') { cur.append('|'); i += 2; continue }
+            if (line[i] == '|') { cells.add(cur.toString().trim()); cur.setLength(0) } else { cur.append(line[i]) }
+            i += 1
+        }
+        cells.add(cur.toString().trim())
+        return cells
+    }
     private fun parseTableAlignments(line: String): List<TableAlign>? {
         var hasPipe = false
         var hasDash = false

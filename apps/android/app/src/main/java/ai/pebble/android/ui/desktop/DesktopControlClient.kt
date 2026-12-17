@@ -233,7 +233,148 @@ internal fun parseControlPermissionsObj(obj: JsonObject?): DesktopControlPermiss
     )
 }
 
-fun parseControlTextMessage(text: String): DesktopControlMessage? = runCatching {
+private fun skipJsonWs(s: String, from: Int, end: Int): Int {
+    var i = from
+    while (i < end) {
+        val c = s[i]
+        if (c != ' ' && c != '\t' && c != '\n' && c != '\r') break
+        i++
+    }
+    return i
+}
+
+internal fun tryParseHotControlMessage(text: String): DesktopControlMessage? {
+    val n = text.length
+    if (n < 14 || text.indexOf('\\') >= 0) return null
+    var i = skipJsonWs(text, 0, n)
+    if (i >= n || text[i] != '{') return null
+    var end = n
+    while (end > i && (text[end - 1] == ' ' || text[end - 1] == '\t' || text[end - 1] == '\n' || text[end - 1] == '\r')) end--
+    if (end <= i + 1 || text[end - 1] != '}') return null
+    val limit = end - 1
+    i++
+    var typeStr: String? = null
+    var idVal = 0L
+    var okVal = false
+    var tsVal = 0L
+    var codeVal = ""
+    var errorVal = ""
+    var ownerClientNameVal = ""
+    var editableVal: Boolean? = null
+    var shapeVal: String? = null
+    var cursorVal: String? = null
+    while (true) {
+        i = skipJsonWs(text, i, limit)
+        if (i >= limit) break
+        if (text[i] != '"') return null
+        val keyStart = i + 1
+        val keyEnd = text.indexOf('"', keyStart)
+        if (keyEnd < 0 || keyEnd >= limit) return null
+        i = skipJsonWs(text, keyEnd + 1, limit)
+        if (i >= limit || text[i] != ':') return null
+        i = skipJsonWs(text, i + 1, limit)
+        if (i >= limit) return null
+        val keyLen = keyEnd - keyStart
+        val vc = text[i]
+        var strVal: String? = null
+        var boolVal: Boolean? = null
+        var longVal: Long? = null
+        when {
+            vc == '"' -> {
+                val vs = i + 1
+                val ve = text.indexOf('"', vs)
+                if (ve < 0 || ve >= limit) return null
+                strVal = text.substring(vs, ve)
+                i = ve + 1
+            }
+            vc == 't' && i + 4 <= limit && text.regionMatches(i, "true", 0, 4) -> {
+                boolVal = true; i += 4
+            }
+            vc == 'f' && i + 5 <= limit && text.regionMatches(i, "false", 0, 5) -> {
+                boolVal = false; i += 5
+            }
+            vc == 'n' && i + 4 <= limit && text.regionMatches(i, "null", 0, 4) -> {
+                i += 4
+            }
+            vc == '-' || (vc in '0'..'9') -> {
+                val neg = vc == '-'
+                if (neg) i++
+                if (i >= limit || text[i] !in '0'..'9') return null
+                var acc = 0L
+                while (i < limit) {
+                    val d = text[i]
+                    if (d in '0'..'9') {
+                        acc = acc * 10L + (d - '0')
+                        i++
+                    } else if (d == '.' || d == 'e' || d == 'E') {
+                        return null
+                    } else {
+                        break
+                    }
+                }
+                longVal = if (neg) -acc else acc
+            }
+            else -> return null
+        }
+        when (keyLen) {
+            2 -> when {
+                text.regionMatches(keyStart, "id", 0, 2) -> if (longVal != null) idVal = longVal
+                text.regionMatches(keyStart, "ok", 0, 2) -> if (boolVal != null) okVal = boolVal
+                text.regionMatches(keyStart, "ts", 0, 2) -> if (longVal != null) tsVal = longVal
+            }
+            4 -> when {
+                text.regionMatches(keyStart, "type", 0, 4) -> {
+                    val t = strVal ?: return null
+                    val low = t.lowercase()
+                    if (low != "input_ack" && low != "pong" && low != "cursor_shape") return null
+                    typeStr = low
+                }
+                text.regionMatches(keyStart, "code", 0, 4) -> {
+                    codeVal = strVal ?: boolVal?.toString() ?: longVal?.toString() ?: ""
+                }
+            }
+            5 -> when {
+                text.regionMatches(keyStart, "error", 0, 5) -> {
+                    errorVal = strVal ?: boolVal?.toString() ?: longVal?.toString() ?: ""
+                }
+                text.regionMatches(keyStart, "shape", 0, 5) -> {
+                    shapeVal = strVal ?: boolVal?.toString() ?: longVal?.toString()
+                }
+            }
+            6 -> if (text.regionMatches(keyStart, "cursor", 0, 6)) {
+                cursorVal = strVal ?: boolVal?.toString() ?: longVal?.toString()
+            }
+            8 -> if (text.regionMatches(keyStart, "editable", 0, 8)) {
+                editableVal = boolVal
+            }
+            15 -> if (text.regionMatches(keyStart, "ownerClientName", 0, 15)) {
+                ownerClientNameVal = strVal ?: boolVal?.toString() ?: longVal?.toString() ?: ""
+            }
+        }
+        i = skipJsonWs(text, i, limit)
+        if (i >= limit) break
+        if (text[i] != ',') return null
+        i++
+    }
+    return when (typeStr) {
+        "input_ack" -> DesktopControlMessage.InputAck(
+            id = idVal,
+            ok = okVal,
+            code = codeVal,
+            error = errorVal,
+            ownerClientName = ownerClientNameVal,
+            editable = editableVal,
+        )
+        "pong" -> DesktopControlMessage.Pong(ts = tsVal)
+        "cursor_shape" -> DesktopControlMessage.CursorShape(
+            shape = (shapeVal ?: cursorVal ?: "default").trim().lowercase().ifEmpty { "default" },
+        )
+        else -> null
+    }
+}
+
+fun parseControlTextMessage(text: String): DesktopControlMessage? =
+    tryParseHotControlMessage(text) ?: runCatching {
     val obj = HubJson.parseToJsonElement(text).jsonObject
     when (obj["type"]?.asDisplayString()?.lowercase()) {
         "hello" -> {

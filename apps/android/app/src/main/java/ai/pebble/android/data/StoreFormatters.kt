@@ -3,10 +3,18 @@ import ai.pebble.android.i18n.L; import java.time.Duration; import java.time.Ins
 enum class ConnState { IDLE, CONNECTING, CONNECTED, UNAUTHORIZED, ERROR }
 enum class BotSortMode(val raw: String) { RECENT("recent"), MANUAL("manual") }
 fun resolveDefaultModel(g: String, h: String, defaultHarness: String = ""): String { if (g.isEmpty()) return ""; val hh = h.trim(); if (g.contains("/")) { return if (hh.isEmpty() || hh == "opencode" || hh == "pi") g else "" }; val dh = defaultHarness.trim(); if (dh.isNotEmpty() && hh.isNotEmpty() && dh != hh) return ""; return g }
-private val modelDateSuffixRegex = Regex("-\\d{8}$")
+private fun stripModelDateSuffix(s: String): String {
+    val n = s.length
+    if (n < 9 || s[n - 9] != '-') return s
+    for (i in (n - 8) until n) {
+        val c = s[i]
+        if (c < '0' || c > '9') return s
+    }
+    return s.substring(0, n - 9)
+}
 fun resolveHarnessDefaultModel(harness: String, settings: SettingsData?): String { val h = harness.trim(); val perHarness = if (h.isNotEmpty()) settings?.defaultModels?.get(h).orEmpty().trim() else ""; if (perHarness.isNotEmpty()) return perHarness; val global = resolveDefaultModel(settings?.defaultModel.orEmpty().trim(), h, settings?.defaultHarness.orEmpty().trim()); if (global.isNotEmpty()) return global; val harnessInfo = if (h.isNotEmpty()) settings?.harnesses?.firstOrNull { it.id == h } else null; return harnessInfo?.defaultModel.orEmpty().trim() }
 fun resolveEffectiveBotModel(bot: BotStatus?, settings: SettingsData?): String { val explicit = if (bot?.modelInherited == true) "" else bot?.model.orEmpty().trim(); if (explicit.isNotEmpty()) return explicit; val inherited = bot?.model.orEmpty().trim(); if (inherited.isNotEmpty()) return inherited; val harness = bot?.harness.orEmpty().trim().ifEmpty { settings?.defaultHarness.orEmpty().trim() }; return resolveHarnessDefaultModel(harness, settings) }
-fun formatCompactModelName(rawModel: String, fallback: String): String { val trimmed = rawModel.trim(); if (trimmed.isEmpty()) return fallback; val slashIdx = trimmed.lastIndexOf('/'); val withoutProvider = if (slashIdx >= 0) { trimmed.substring(slashIdx + 1).trim().ifEmpty { trimmed } } else { trimmed }; val stripped = withoutProvider.replace(modelDateSuffixRegex, "").trim(); return stripped.ifEmpty { fallback } }
+fun formatCompactModelName(rawModel: String, fallback: String): String { val trimmed = rawModel.trim(); if (trimmed.isEmpty()) return fallback; val slashIdx = trimmed.lastIndexOf('/'); val withoutProvider = if (slashIdx >= 0) { trimmed.substring(slashIdx + 1).trim().ifEmpty { trimmed } } else { trimmed }; val stripped = stripModelDateSuffix(withoutProvider).trim(); return stripped.ifEmpty { fallback } }
 val THINKING_LEVEL_ORDER = listOf("off", "minimal", "low", "medium", "high", "xhigh", "max"); private val THINKING_LEVEL_SET = THINKING_LEVEL_ORDER.toSet(); private val THINKING_LEVEL_DEFAULT_PREFERENCE = listOf("high", "medium", "low", "xhigh", "max", "minimal", "off")
 data class ModelVariant(val level: String, val modelId: String)
 data class GroupedModel(val id: String, val hasVariants: Boolean, val variants: List<ModelVariant>, val defaultModelId: String)
@@ -101,8 +109,19 @@ fun resolveCatalogForModel(rawModel: String?, harness: String?, harnesses: List<
 private val parenThinkingRegex = Regex("\\s*\\((?:off|minimal|low|medium|high|xhigh|extra|max)\\)\\s*$", RegexOption.IGNORE_CASE); private val sizeTokenRegex = Regex("^\\d+(?:\\.\\d+)?[bkmt]$", RegexOption.IGNORE_CASE); private val versionPrefixTokenRegex = Regex("^[vmrk]\\d+(?:\\.\\d+)*$", RegexOption.IGNORE_CASE); private val shortIntTokenRegex = Regex("^\\d{1,2}$"); private val modelBrandTokens = mapOf("gpt" to "GPT", "oss" to "OSS", "glm" to "GLM", "deepseek" to "DeepSeek", "minimax" to "MiniMax", "chatgpt" to "ChatGPT", "openai" to "OpenAI", "ai" to "AI", "it" to "IT", "vl" to "VL", "o1" to "o1", "o3" to "o3", "o4" to "o4", "xhigh" to "Extra")
 fun stripParenthesizedThinkingLevel(label: String): String { val s = label.trim(); val stripped = s.replace(parenThinkingRegex, "").trim(); return stripped.ifEmpty { s } }
 fun splitModelRoutePrefix(rawModel: String?): Pair<String, String> { val s = rawModel.orEmpty().trim(); val slashIdx = s.lastIndexOf('/'); if (slashIdx <= 0 || slashIdx >= s.length - 1) return "" to s; return s.substring(0, slashIdx).trim() to s.substring(slashIdx + 1).trim() }
+private const val HUMANIZE_CACHE_MAX = 256
+private val humanizeModelSlugCache = object : LinkedHashMap<String, String>(HUMANIZE_CACHE_MAX, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > HUMANIZE_CACHE_MAX
+}
 fun humanizeModelSlug(rawModel: String?): String {
-    val (_, tail) = splitModelRoutePrefix(rawModel); if (tail.isEmpty()) return ""; var core = tail.replace(modelDateSuffixRegex, "").trim(); var ctxSuffix = ""; val atIdx = core.indexOf('@')
+    if (rawModel.isNullOrEmpty()) return ""
+    synchronized(humanizeModelSlugCache) { humanizeModelSlugCache[rawModel]?.let { return it } }
+    val computed = humanizeModelSlugUncached(rawModel)
+    synchronized(humanizeModelSlugCache) { humanizeModelSlugCache[rawModel] = computed }
+    return computed
+}
+internal fun humanizeModelSlugUncached(rawModel: String?): String {
+    val (_, tail) = splitModelRoutePrefix(rawModel); if (tail.isEmpty()) return ""; var core = stripModelDateSuffix(tail).trim(); var ctxSuffix = ""; val atIdx = core.indexOf('@')
     if (atIdx > 0 && atIdx < core.length - 1) { ctxSuffix = core.substring(atIdx + 1).trim(); core = core.substring(0, atIdx).trim() }
     val rawTokens = core.split('-', '_').filter { it.isNotEmpty() }; if (rawTokens.isEmpty()) return tail
     fun formatToken(tok: String): String { val low = tok.lowercase(Locale.ROOT); modelBrandTokens[low]?.let { return it }; if (sizeTokenRegex.matches(tok)) return tok.uppercase(Locale.ROOT); if (versionPrefixTokenRegex.matches(tok)) { return tok.substring(0, 1).uppercase(Locale.ROOT) + tok.substring(1) }; if (tok.any { it.isUpperCase() }) return tok; return tok.substring(0, 1).uppercase(Locale.ROOT) + tok.substring(1) }
@@ -114,7 +133,77 @@ fun humanizeModelSlug(rawModel: String?): String {
 fun formatModelDisplayName(rawModel: String?, displayNames: Map<String, String>? = null, stripThinking: Boolean = false): String { val trimmed = rawModel.orEmpty().trim(); if (trimmed.isEmpty()) return ""; val direct = displayNames?.get(trimmed)?.trim(); if (!direct.isNullOrEmpty()) { return if (stripThinking) stripParenthesizedThinkingLevel(direct) else direct }; return humanizeModelSlug(trimmed) }
 fun resolveGroupDisplayName(group: GroupedModel, displayNames: Map<String, String>? = null): String { if (displayNames != null) { val direct = displayNames[group.id]?.trim(); if (!direct.isNullOrEmpty()) { return if (group.hasVariants) stripParenthesizedThinkingLevel(direct) else direct }; if (group.hasVariants) { val defName = displayNames[group.defaultModelId]?.trim(); if (!defName.isNullOrEmpty()) return stripParenthesizedThinkingLevel(defName); for (v in group.variants) { val vn = displayNames[v.modelId]?.trim(); if (!vn.isNullOrEmpty()) return stripParenthesizedThinkingLevel(vn) } } }; return humanizeModelSlug(group.id) }
 private const val FORMAT_CACHE_MAX = 256; private const val INSTANT_CACHE_MAX = 512; private val isoInstantCache = object : LinkedHashMap<String, Instant>(INSTANT_CACHE_MAX, 0.75f, true) { override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Instant>?): Boolean = size > INSTANT_CACHE_MAX }; private val clockTimeCache = object : LinkedHashMap<String, String>(FORMAT_CACHE_MAX, 0.75f, true) { override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > FORMAT_CACHE_MAX }; private val shortTimeCache = object : LinkedHashMap<String, String>(FORMAT_CACHE_MAX, 0.75f, true) { override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > FORMAT_CACHE_MAX }; private val stampTimeCache = object : LinkedHashMap<String, String>(FORMAT_CACHE_MAX, 0.75f, true) { override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > FORMAT_CACHE_MAX }; private val plainPreviewCache = object : LinkedHashMap<String, String>(FORMAT_CACHE_MAX, 0.75f, true) { override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > FORMAT_CACHE_MAX }
-fun parseIsoInstant(s: String?): Instant? { if (s.isNullOrBlank()) return null; synchronized(isoInstantCache) { isoInstantCache[s]?.let { return it } }; val parsed = runCatching { Instant.parse(s) }.getOrNull() ?: return null; synchronized(isoInstantCache) { isoInstantCache[s] = parsed }; return parsed }
+private var shortTimeLang = ""; private var shortTimeZoneId = ""; private var shortTimeEpochDay = Long.MIN_VALUE
+private var stampTimeLang = ""; private var stampTimeZoneId = ""; private var stampTimeEpochDay = Long.MIN_VALUE
+private var clockTimeLang = ""; private var clockTimeZoneId = ""
+private fun asciiDigit(c: Char): Int = if (c in '0'..'9') c - '0' else -1
+private fun parse2Digits(s: String, idx: Int): Int {
+    val d0 = asciiDigit(s[idx]); val d1 = asciiDigit(s[idx + 1])
+    return if (d0 < 0 || d1 < 0) -1 else d0 * 10 + d1
+}
+private fun parse4Digits(s: String, idx: Int): Int {
+    val d0 = asciiDigit(s[idx]); val d1 = asciiDigit(s[idx + 1]); val d2 = asciiDigit(s[idx + 2]); val d3 = asciiDigit(s[idx + 3])
+    return if (d0 < 0 || d1 < 0 || d2 < 0 || d3 < 0) -1 else d0 * 1000 + d1 * 100 + d2 * 10 + d3
+}
+private fun daysInIsoMonth(year: Int, month: Int): Int = when (month) {
+    1, 3, 5, 7, 8, 10, 12 -> 31
+    4, 6, 9, 11 -> 30
+    2 -> if ((year % 4 == 0 && year % 100 != 0) || year % 400 == 0) 29 else 28
+    else -> 0
+}
+internal fun parseIsoInstantFast(s: String): Instant? {
+    val len = s.length
+    if (len < 20) return null
+    if (s[4] != '-' || s[7] != '-' || (s[10] != 'T' && s[10] != 't') || s[13] != ':' || s[16] != ':') return null
+    val year = parse4Digits(s, 0); if (year < 0) return null
+    val month = parse2Digits(s, 5); if (month !in 1..12) return null
+    val day = parse2Digits(s, 8); if (day < 1 || day > daysInIsoMonth(year, month)) return null
+    val hour = parse2Digits(s, 11); if (hour !in 0..23) return null
+    val minute = parse2Digits(s, 14); if (minute !in 0..59) return null
+    val second = parse2Digits(s, 17); if (second !in 0..59) return null
+    var idx = 19
+    var nano = 0
+    if (idx < len && s[idx] == '.') {
+        idx += 1
+        var digits = 0
+        var mul = 100_000_000
+        while (idx < len) {
+            val d = asciiDigit(s[idx])
+            if (d < 0) break
+            if (digits >= 9) return null
+            nano += d * mul
+            mul /= 10
+            digits += 1
+            idx += 1
+        }
+        if (digits == 0) return null
+    }
+    if (idx >= len) return null
+    val tzChar = s[idx]
+    val offsetSec: Int
+    if ((tzChar == 'Z' || tzChar == 'z') && idx + 1 == len) {
+        offsetSec = 0
+    } else if ((tzChar == '+' || tzChar == '-') && idx + 6 == len && s[idx + 3] == ':') {
+        val offH = parse2Digits(s, idx + 1)
+        val offM = parse2Digits(s, idx + 4)
+        if (offH !in 0..18 || offM !in 0..59) return null
+        val mag = offH * 3600 + offM * 60
+        if (mag > 18 * 3600) return null
+        offsetSec = if (tzChar == '-') -mag else mag
+    } else {
+        return null
+    }
+    val y = if (month <= 2) year - 1 else year
+    val era = if (y >= 0) y / 400 else (y - 399) / 400
+    val yoe = y - era * 400
+    val mp = if (month > 2) month - 3 else month + 9
+    val doy = (153 * mp + 2) / 5 + day - 1
+    val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    val epochDay = era.toLong() * 146097L + doe.toLong() - 719468L
+    val epochSec = epochDay * 86400L + hour * 3600L + minute * 60L + second - offsetSec
+    return Instant.ofEpochSecond(epochSec, nano.toLong())
+}
+fun parseIsoInstant(s: String?): Instant? { if (s.isNullOrBlank()) return null; synchronized(isoInstantCache) { isoInstantCache[s]?.let { return it } }; val parsed = parseIsoInstantFast(s) ?: runCatching { Instant.parse(s) }.getOrNull() ?: return null; synchronized(isoInstantCache) { isoInstantCache[s] = parsed }; return parsed }
 private val hhmmEnFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US); private val hhmmZhFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.CHINA); private val previewCodeRegex = Regex("```[\\s\\S]*?```"); private val previewLinkRegex = Regex("\\[([^\\]]+)\\]\\((?:<[^>\\n]+>|[^)\\s]+(?:\\s+\"[^\"]*\")?)\\)"); private val previewMdRegex = Regex("[#>*`_\\[\\]]"); private val previewWsRegex = Regex("\\s+")
 private fun formatHhMm(instant: Instant, zone: ZoneId = ZoneId.systemDefault()): String { val zdt = instant.atZone(zone); val fmt = if (L.lang == "en") hhmmEnFormatter else hhmmZhFormatter; return fmt.format(zdt) }
 private data class CachedDayClock(val sampleWallMs: Long, val zone: ZoneId, val today: LocalDate, val epochDay: Long)
@@ -130,30 +219,66 @@ private fun currentDayClock(): CachedDayClock {
     return CachedDayClock(nowMs, zone, today, today.toEpochDay()).also { cachedDayClock = it }
 }
 fun formatShortTime(iso: String?): String {
-    if (iso.isNullOrBlank()) return ""; val clk = currentDayClock(); val zone = clk.zone; val today = clk.today; val key = "${L.lang}|${zone.id}|${clk.epochDay}|$iso"
-    synchronized(shortTimeCache) { shortTimeCache[key]?.let { return it } }
+    if (iso.isNullOrBlank()) return ""; val clk = currentDayClock(); val zone = clk.zone; val today = clk.today; val lang = L.lang; val zoneId = zone.id; val epochDay = clk.epochDay
+    synchronized(shortTimeCache) {
+        if (shortTimeLang != lang || shortTimeZoneId != zoneId || shortTimeEpochDay != epochDay) {
+            shortTimeCache.clear(); shortTimeLang = lang; shortTimeZoneId = zoneId; shortTimeEpochDay = epochDay
+        } else {
+            shortTimeCache[iso]?.let { return it }
+        }
+    }
     val inst = parseIsoInstant(iso) ?: return ""; val date = inst.atZone(zone).toLocalDate()
     val out = when {
         date == today -> formatHhMm(inst, zone)
         date == today.minusDays(1) -> L.t("yesterday")
         else -> "${date.monthValue}/${date.dayOfMonth}"
     }
-    synchronized(shortTimeCache) { shortTimeCache[key] = out }
+    synchronized(shortTimeCache) {
+        if (shortTimeLang == lang && shortTimeZoneId == zoneId && shortTimeEpochDay == epochDay) {
+            shortTimeCache[iso] = out
+        }
+    }
     return out
 }
 fun formatStamp(iso: String?): String {
-    if (iso.isNullOrBlank()) return ""; val clk = currentDayClock(); val zone = clk.zone; val today = clk.today; val key = "${L.lang}|${zone.id}|${clk.epochDay}|$iso"
-    synchronized(stampTimeCache) { stampTimeCache[key]?.let { return it } }
+    if (iso.isNullOrBlank()) return ""; val clk = currentDayClock(); val zone = clk.zone; val today = clk.today; val lang = L.lang; val zoneId = zone.id; val epochDay = clk.epochDay
+    synchronized(stampTimeCache) {
+        if (stampTimeLang != lang || stampTimeZoneId != zoneId || stampTimeEpochDay != epochDay) {
+            stampTimeCache.clear(); stampTimeLang = lang; stampTimeZoneId = zoneId; stampTimeEpochDay = epochDay
+        } else {
+            stampTimeCache[iso]?.let { return it }
+        }
+    }
     val inst = parseIsoInstant(iso) ?: return ""; val date = inst.atZone(zone).toLocalDate(); val t = formatHhMm(inst, zone)
     val out = when {
         date == today -> "${L.t("today")} $t"; date == today.minusDays(1) -> "${L.t("yesterday")} $t"
-        L.lang == "en" -> "${date.monthValue}/${date.dayOfMonth} $t"
+        lang == "en" -> "${date.monthValue}/${date.dayOfMonth} $t"
         else -> "${date.monthValue}月${date.dayOfMonth}日 $t" // i18n:allow-cjk
     }
-    synchronized(stampTimeCache) { stampTimeCache[key] = out }
+    synchronized(stampTimeCache) {
+        if (stampTimeLang == lang && stampTimeZoneId == zoneId && stampTimeEpochDay == epochDay) {
+            stampTimeCache[iso] = out
+        }
+    }
     return out
 }
-fun formatClockTime(iso: String?): String { if (iso.isNullOrBlank()) return ""; val zone = ZoneId.systemDefault(); val key = "${L.lang}|${zone.id}|$iso"; synchronized(clockTimeCache) { clockTimeCache[key]?.let { return it } }; val inst = parseIsoInstant(iso) ?: return ""; val out = formatHhMm(inst, zone); synchronized(clockTimeCache) { clockTimeCache[key] = out }; return out }
+fun formatClockTime(iso: String?): String {
+    if (iso.isNullOrBlank()) return ""; val zone = ZoneId.systemDefault(); val lang = L.lang; val zoneId = zone.id
+    synchronized(clockTimeCache) {
+        if (clockTimeLang != lang || clockTimeZoneId != zoneId) {
+            clockTimeCache.clear(); clockTimeLang = lang; clockTimeZoneId = zoneId
+        } else {
+            clockTimeCache[iso]?.let { return it }
+        }
+    }
+    val inst = parseIsoInstant(iso) ?: return ""; val out = formatHhMm(inst, zone)
+    synchronized(clockTimeCache) {
+        if (clockTimeLang == lang && clockTimeZoneId == zoneId) {
+            clockTimeCache[iso] = out
+        }
+    }
+    return out
+}
 private fun isPreviewMdChar(c: Char): Boolean = c == '#' || c == '>' || c == '*' || c == '`' || c == '_' || c == '[' || c == ']'
 private fun isRegexWhitespace(c: Char): Boolean = c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000B' || c == '\u000C'
 private fun stripMdAndCollapseWhitespace(s: String): String {

@@ -14,9 +14,77 @@ object DesktopV2Protocol {
         if (offset < 0 || length < 4 || offset + length > raw.size) return null; val end = offset + length; var pos = offset; val codecStrLen = u8(raw, pos); pos += 1; if (pos + codecStrLen > end) return null; val codecStr = String(raw, pos, codecStrLen, Charsets.UTF_8); pos += codecStrLen; if (pos + 2 > end) return null; val descLen = u16be(raw, pos); pos += 2; if (pos + descLen > end) return null; val description = if (descLen > 0) raw.copyOfRange(pos, pos + descLen) else ByteArray(0); pos += descLen; if (pos + 1 > end) return null; val psCount = u8(raw, pos); pos += 1; val paramSets = ArrayList<DesktopV2ParamSet>(psCount); for (i in 0 until psCount) { if (pos + 3 > end) return null; val nalType = u8(raw, pos); val nalLen = u16be(raw, pos + 1); pos += 3; if (nalLen == 0 || pos + nalLen > end) return null; val nalData = raw.copyOfRange(pos, pos + nalLen); pos += nalLen; paramSets.add(DesktopV2ParamSet(nalType = nalType, data = nalData)) }; if (pos != end) return null; return DesktopV2CodecConfig(codecStr = codecStr, description = description, paramSets = paramSets)
     }
     fun validateLengthPrefixedNalus(buf: ByteArray, offset: Int = 0, length: Int = buf.size - offset): Int { if (offset < 0 || length <= 4 || offset + length > buf.size) return -1; val end = offset + length; var pos = offset; var count = 0; while (pos < end) { if (pos + 4 > end) return -1; val nalLen = u32be(buf, pos); if (nalLen <= 0L || pos.toLong() + 4L + nalLen > end.toLong()) return -1; pos += 4 + nalLen.toInt(); count += 1 }; return if (count > 0 && pos == end) count else -1 }; fun convertLengthPrefixedToAnnexBInPlace(buf: ByteArray, offset: Int = 0, length: Int = buf.size - offset): Int { val count = validateLengthPrefixedNalus(buf, offset, length); if (count <= 0) return -1; val end = offset + length; var pos = offset; while (pos < end) { val nalLen = u32be(buf, pos).toInt(); buf[pos] = 0x00; buf[pos + 1] = 0x00; buf[pos + 2] = 0x00; buf[pos + 3] = 0x01; pos += 4 + nalLen }; return count }
-    fun writeLengthPrefixedAsAnnexB(src: ByteArray, offset: Int, length: Int, dst: ByteBuffer): Int { if (offset < 0 || length <= 4 || offset + length > src.size || dst.remaining() < length) return -1; val startPos = dst.position(); val end = offset + length; var pos = offset; var count = 0; while (pos < end) { if (pos + 4 > end) { dst.position(startPos); return -1 }; val nalLen = u32be(src, pos); if (nalLen <= 0L || pos.toLong() + 4L + nalLen > end.toLong()) { dst.position(startPos); return -1 }; val lenInt = nalLen.toInt(); dst.put(0x00.toByte()); dst.put(0x00.toByte()); dst.put(0x00.toByte()); dst.put(0x01.toByte()); dst.put(src, pos + 4, lenInt); pos += 4 + lenInt; count += 1 }; if (count <= 0 || pos != end) { dst.position(startPos); return -1 }; return length }
+    private val ANNEX_B_START_CODE = byteArrayOf(0x00, 0x00, 0x00, 0x01)
+    fun writeLengthPrefixedAsAnnexB(src: ByteArray, offset: Int, length: Int, dst: ByteBuffer): Int {
+        if (offset < 0 || length <= 4 || offset + length > src.size || dst.remaining() < length) return -1
+        val startPos = dst.position()
+        val end = offset + length
+        var pos = offset
+        var count = 0
+        while (pos < end) {
+            if (pos + 4 > end) { dst.position(startPos); return -1 }
+            val nalLen = u32be(src, pos)
+            if (nalLen <= 0L || pos.toLong() + 4L + nalLen > end.toLong()) { dst.position(startPos); return -1 }
+            val lenInt = nalLen.toInt()
+            dst.put(ANNEX_B_START_CODE)
+            dst.put(src, pos + 4, lenInt)
+            pos += 4 + lenInt
+            count += 1
+        }
+        if (count <= 0 || pos != end) { dst.position(startPos); return -1 }
+        return length
+    }
     fun buildMediaCodecCsd(config: DesktopV2CodecConfig, isHevc: Boolean): Pair<ByteArray, ByteArray?>? {
-        val startCode = byteArrayOf(0x00, 0x00, 0x00, 0x01); if (isHevc) { val vps = config.paramSets.filter { it.nalType == 32 }; val sps = config.paramSets.filter { it.nalType == 33 }; val pps = config.paramSets.filter { it.nalType == 34 }; if (vps.isEmpty() || sps.isEmpty() || pps.isEmpty()) return null; val ordered = vps + sps + pps; val total = ordered.sumOf { 4 + it.data.size }; val csd0 = ByteArray(total); var pos = 0; for (ps in ordered) { System.arraycopy(startCode, 0, csd0, pos, 4); pos += 4; System.arraycopy(ps.data, 0, csd0, pos, ps.data.size); pos += ps.data.size }; return csd0 to null } else { val sps = config.paramSets.filter { it.nalType == 7 }; val pps = config.paramSets.filter { it.nalType == 8 }; if (sps.isEmpty() || pps.isEmpty()) return null; val csd0 = ByteArray(sps.sumOf { 4 + it.data.size }); var pos = 0; for (ps in sps) { System.arraycopy(startCode, 0, csd0, pos, 4); pos += 4; System.arraycopy(ps.data, 0, csd0, pos, ps.data.size); pos += ps.data.size }; val csd1 = ByteArray(pps.sumOf { 4 + it.data.size }); pos = 0; for (ps in pps) { System.arraycopy(startCode, 0, csd1, pos, 4); pos += 4; System.arraycopy(ps.data, 0, csd1, pos, ps.data.size); pos += ps.data.size }; return csd0 to csd1 }
+        val paramSets = config.paramSets
+        if (isHevc) {
+            var vpsCount = 0; var spsCount = 0; var ppsCount = 0; var total = 0
+            for (i in paramSets.indices) {
+                val ps = paramSets[i]
+                when (ps.nalType) {
+                    32 -> { vpsCount++; total += 4 + ps.data.size }
+                    33 -> { spsCount++; total += 4 + ps.data.size }
+                    34 -> { ppsCount++; total += 4 + ps.data.size }
+                }
+            }
+            if (vpsCount == 0 || spsCount == 0 || ppsCount == 0) return null
+            val csd0 = ByteArray(total)
+            var pos = 0
+            fun writeType(targetType: Int) {
+                for (i in paramSets.indices) {
+                    val ps = paramSets[i]
+                    if (ps.nalType == targetType) {
+                        System.arraycopy(ANNEX_B_START_CODE, 0, csd0, pos, 4); pos += 4
+                        System.arraycopy(ps.data, 0, csd0, pos, ps.data.size); pos += ps.data.size
+                    }
+                }
+            }
+            writeType(32); writeType(33); writeType(34)
+            return csd0 to null
+        } else {
+            var spsTotal = 0; var ppsTotal = 0
+            for (i in paramSets.indices) {
+                val ps = paramSets[i]
+                when (ps.nalType) {
+                    7 -> spsTotal += 4 + ps.data.size
+                    8 -> ppsTotal += 4 + ps.data.size
+                }
+            }
+            if (spsTotal == 0 || ppsTotal == 0) return null
+            val csd0 = ByteArray(spsTotal)
+            val csd1 = ByteArray(ppsTotal)
+            var pos0 = 0; var pos1 = 0
+            for (i in paramSets.indices) {
+                val ps = paramSets[i]
+                if (ps.nalType == 7) {
+                    System.arraycopy(ANNEX_B_START_CODE, 0, csd0, pos0, 4); pos0 += 4
+                    System.arraycopy(ps.data, 0, csd0, pos0, ps.data.size); pos0 += ps.data.size
+                } else if (ps.nalType == 8) {
+                    System.arraycopy(ANNEX_B_START_CODE, 0, csd1, pos1, 4); pos1 += 4
+                    System.arraycopy(ps.data, 0, csd1, pos1, ps.data.size); pos1 += ps.data.size
+                }
+            }
+            return csd0 to csd1
+        }
     }
     fun isNodeDesktopTarget(target: String): Boolean = target.trim().startsWith("node:", ignoreCase = true)
     fun buildFallbackLadder(supportsV2: Boolean, supportsV2Hevc: Boolean, supportsV1H264: Boolean, supportsV1Hevc: Boolean, isLocalTarget: Boolean, clientHwHevc: Boolean, supportsV2RemoteVideo: Boolean = false): List<DesktopTransportTier> { if (supportsV2) { if (!isLocalTarget && !supportsV2RemoteVideo) { return listOf(DesktopTransportTier.V2_JPEG, DesktopTransportTier.DEGRADED_POLLING) }; val list = ArrayList<DesktopTransportTier>(4); if (supportsV2Hevc && clientHwHevc) { list.add(DesktopTransportTier.V2_HEVC) }; list.add(DesktopTransportTier.V2_H264); list.add(DesktopTransportTier.V2_JPEG); list.add(DesktopTransportTier.DEGRADED_POLLING); return list }; if (!isLocalTarget || !supportsV1H264) { return listOf(DesktopTransportTier.DEGRADED_POLLING) }; val list = ArrayList<DesktopTransportTier>(3); if (supportsV1Hevc && clientHwHevc) { list.add(DesktopTransportTier.V1_HEVC) }; list.add(DesktopTransportTier.V1_H264); list.add(DesktopTransportTier.DEGRADED_POLLING); return list }

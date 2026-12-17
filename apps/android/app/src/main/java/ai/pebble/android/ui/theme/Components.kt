@@ -35,7 +35,32 @@ fun readClipboardText(context: Context): String { val cm = context.getSystemServ
 @OptIn(ExperimentalMaterial3Api::class) @Composable
 fun pebbleTopAppBarColors(containerColor: Color? = null, scrolledContainerColor: Color? = null): TopAppBarColors { val p = LocalPalette.current; val base = containerColor ?: p.page; val scrolled = scrolledContainerColor ?: if (base == p.card) p.s1 else p.card; return TopAppBarDefaults.topAppBarColors(containerColor = base, scrolledContainerColor = scrolled, titleContentColor = p.text) }
 @Composable fun BotTagBadge(tag: String, modifier: Modifier = Modifier, onSelected: Boolean = false) { val clean = tag.trim(); if (clean.isEmpty()) return; val p = LocalPalette.current; Box(modifier = modifier .clip(CircleShape) .background(if (onSelected) p.card else p.s1) .padding(horizontal = 6.dp, vertical = 2.dp) .widthIn(max = 112.dp)) { Text(text = clean, color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
-fun clampBotTagInput(raw: String): String { val single = raw.replace(Regex("[\\r\\n\\t]+"), " "); return if (single.length <= 16) single else single.take(16) }
+fun clampBotTagInput(raw: String): String {
+    val n = raw.length
+    var needsReplace = false
+    for (i in 0 until n) {
+        val c = raw[i]
+        if (c == '\r' || c == '\n' || c == '\t') { needsReplace = true; break }
+    }
+    if (!needsReplace) return if (n <= 16) raw else raw.substring(0, 16)
+    val sb = StringBuilder(minOf(n, 16))
+    var inCtrl = false
+    for (i in 0 until n) {
+        val c = raw[i]
+        if (c == '\r' || c == '\n' || c == '\t') {
+            if (!inCtrl) {
+                sb.append(' ')
+                inCtrl = true
+                if (sb.length >= 16) break
+            }
+        } else {
+            sb.append(c)
+            inCtrl = false
+            if (sb.length >= 16) break
+        }
+    }
+    return sb.toString()
+}
 @Composable fun ScrollEdgeDivider(visible: Boolean, modifier: Modifier = Modifier) { val p = LocalPalette.current; val alphaState = animateFloatAsState(targetValue = if (visible) 1f else 0f, label = "scroll_edge_divider"); HorizontalDivider(modifier = modifier.graphicsLayer { alpha = alphaState.value }, thickness = 0.5.dp, color = p.s2) }
 fun Modifier.bottomFadeScrim(color: Color, fadeHeight: Dp = 32.dp): Modifier = drawBehind { val h = size.height; if (h <= 0f) return@drawBehind; val fadeEnd = (fadeHeight.toPx() / h).coerceIn(0.05f, 1f); drawRect(brush = Brush.verticalGradient(colorStops = arrayOf(0f to Color.Transparent, fadeEnd to color, 1f to color))) }
 @Composable fun pebbleFieldColors() = LocalPalette.current.let { p -> OutlinedTextFieldDefaults.colors(focusedContainerColor = p.s1, unfocusedContainerColor = p.s1, disabledContainerColor = p.s1, focusedBorderColor = p.accent, unfocusedBorderColor = Color.Transparent, focusedTextColor = p.text, unfocusedTextColor = p.text, focusedPlaceholderColor = p.mute, unfocusedPlaceholderColor = p.mute, cursorColor = p.accent) }; private const val PEBBLE_CANDIDATE_COUNT = 7

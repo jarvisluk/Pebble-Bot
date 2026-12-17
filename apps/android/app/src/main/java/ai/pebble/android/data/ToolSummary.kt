@@ -8,7 +8,18 @@ internal enum class ToolSummaryCategory {
     OTHER,
 }
 private val SUMMARY_READ_TOOLS = setOf("read", "read_file", "view_file", "view_file_outline", "view_code_item", "cat", "ls", "list_dir", "list_directory", "read_memory", "recall_session", "recall_memory", "node_file", "read_terminal", "command_status", "get_file", "fetch", "web_fetch", "read_resource"); private val SUMMARY_EDIT_TOOLS = setOf("edit", "edit_file", "write", "write_file", "write_to_file", "multi_edit", "replace_file_content", "multi_replace_file_content", "notebook_edit", "file_change", "apply_patch", "save_memory", "patch", "create_file", "delete_file"); private val SUMMARY_RUN_TOOLS = setOf("run_command", "bash", "shell", "shell_command", "exec", "exec_command", "terminal", "node_exec", "run_in_terminal", "send_command_input", "command"); private val SUMMARY_SEARCH_TOOLS = setOf("grep", "grep_search", "search", "search_web", "web_search", "search_history", "find", "find_by_name", "glob", "ripgrep", "rg", "fd", "list_resources")
+private const val TOOL_CATEGORY_CACHE_MAX = 256
+private val toolCategoryCache = object : LinkedHashMap<String, ToolSummaryCategory>(TOOL_CATEGORY_CACHE_MAX, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ToolSummaryCategory>?): Boolean = size > TOOL_CATEGORY_CACHE_MAX
+}
 internal fun classifyToolName(raw: String): ToolSummaryCategory {
+    if (raw.isEmpty()) return ToolSummaryCategory.OTHER
+    synchronized(toolCategoryCache) { toolCategoryCache[raw]?.let { return it } }
+    val cat = classifyToolNameUncached(raw)
+    synchronized(toolCategoryCache) { toolCategoryCache[raw] = cat }
+    return cat
+}
+internal fun classifyToolNameUncached(raw: String): ToolSummaryCategory {
     var s = raw.trim().lowercase(Locale.ROOT); val mulIdx = s.lastIndexOf('\u00d7'); if (mulIdx >= 0) { s = s.substring(0, mulIdx).trim() }; val dunderIdx = s.lastIndexOf("__"); if (dunderIdx >= 0) { s = s.substring(dunderIdx + 2) }; val sepIdx = maxOf(s.lastIndexOf('/'), s.lastIndexOf(':'), s.lastIndexOf('.')); if (sepIdx >= 0) { s = s.substring(sepIdx + 1) }; s = s.replace('-', '_').replace(' ', '_'); if (s.isEmpty()) return ToolSummaryCategory.OTHER
     return when {
         s in SUMMARY_READ_TOOLS -> ToolSummaryCategory.READ; s in SUMMARY_EDIT_TOOLS -> ToolSummaryCategory.EDIT; s in SUMMARY_RUN_TOOLS -> ToolSummaryCategory.RUN; s in SUMMARY_SEARCH_TOOLS -> ToolSummaryCategory.SEARCH; s.contains("read") || s.contains("view_file") || s.contains("list_dir") -> ToolSummaryCategory.READ; s.contains("edit") || s.contains("write") || s.contains("patch") -> ToolSummaryCategory.EDIT; s.contains("bash") || s.contains("shell") || s.contains("exec") || s.contains("command") -> ToolSummaryCategory.RUN
@@ -16,7 +27,49 @@ internal fun classifyToolName(raw: String): ToolSummaryCategory {
         else -> ToolSummaryCategory.OTHER
     }
 }
-private val TOOL_WHITESPACE_RE = Regex("\\s+"); internal fun normalizeToolLabel(raw: String): String = raw.trim().replace(TOOL_WHITESPACE_RE, " "); internal fun aggregateToolChips(steps: List<LiveTurnStep>, fallbackTools: List<String>? = null): List<String> { if (steps.isNotEmpty()) { val order = ArrayList<String>(); val counts = HashMap<String, Int>(); for (step in steps) { val name = normalizeToolLabel(step.tool); if (name.isEmpty()) continue; if (!counts.containsKey(name)) order.add(name); counts[name] = (counts[name] ?: 0) + 1 }; return order.map { name -> val n = counts[name] ?: 1; if (n > 1) "$name \u00d7$n" else name } }; return fallbackTools.orEmpty().map { normalizeToolLabel(it) }.filter { it.isNotEmpty() } }
+private fun isRegexAsciiWs(c: Char): Boolean = c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000B' || c == '\u000C'
+internal fun normalizeToolLabel(raw: String): String {
+    val n = raw.length
+    if (n == 0) return ""
+    var start = 0
+    while (start < n && raw[start] <= ' ') start++
+    if (start == n) return ""
+    var end = n
+    while (end > start && raw[end - 1] <= ' ') end--
+    var needsCollapse = false
+    var prevSpace = false
+    for (i in start until end) {
+        val c = raw[i]
+        if (c == ' ') {
+            if (prevSpace) { needsCollapse = true; break }
+            prevSpace = true
+        } else if (isRegexAsciiWs(c)) {
+            needsCollapse = true
+            break
+        } else {
+            prevSpace = false
+        }
+    }
+    if (!needsCollapse) {
+        return if (start == 0 && end == n) raw else raw.substring(start, end)
+    }
+    val sb = StringBuilder(end - start)
+    var inWs = false
+    for (i in start until end) {
+        val c = raw[i]
+        if (isRegexAsciiWs(c)) {
+            if (!inWs) {
+                sb.append(' ')
+                inWs = true
+            }
+        } else {
+            sb.append(c)
+            inWs = false
+        }
+    }
+    return sb.toString()
+}
+internal fun aggregateToolChips(steps: List<LiveTurnStep>, fallbackTools: List<String>? = null): List<String> { if (steps.isNotEmpty()) { val order = ArrayList<String>(); val counts = HashMap<String, Int>(); for (step in steps) { val name = normalizeToolLabel(step.tool); if (name.isEmpty()) continue; if (!counts.containsKey(name)) order.add(name); counts[name] = (counts[name] ?: 0) + 1 }; return order.map { name -> val n = counts[name] ?: 1; if (n > 1) "$name \u00d7$n" else name } }; return fallbackTools.orEmpty().map { normalizeToolLabel(it) }.filter { it.isNotEmpty() } }
 internal fun formatToolSummary(tools: List<String>?, t: (String, Map<String, Any>) -> String): String {
     if (tools.isNullOrEmpty()) return ""; var readCount = 0; var editCount = 0; var runCount = 0; var searchCount = 0; var otherCount = 0; for (raw in tools) { val trimmed = raw.trim(); if (trimmed.isEmpty()) continue; val idx = trimmed.lastIndexOf('\u00d7'); val name: String; val count: Int; if (idx >= 0) { val parsed = trimmed.substring(idx + 1).trim().toIntOrNull(); name = trimmed.substring(0, idx).trim(); count = if (parsed != null && parsed > 0) parsed else 1 } else { name = trimmed; count = 1 }; if (name.isEmpty()) continue; when (classifyToolName(name)) { ToolSummaryCategory.READ -> readCount += count; ToolSummaryCategory.EDIT -> editCount += count; ToolSummaryCategory.RUN -> runCount += count; ToolSummaryCategory.SEARCH -> searchCount += count; ToolSummaryCategory.OTHER -> otherCount += count } }
     val parts = buildList { if (readCount > 0) { add(if (readCount == 1) t("toolSummaryReadOne", emptyMap()) else t("toolSummaryRead", mapOf("count" to readCount))) }; if (editCount > 0) { add(if (editCount == 1) t("toolSummaryEditOne", emptyMap()) else t("toolSummaryEdit", mapOf("count" to editCount))) }; if (runCount > 0) { add(if (runCount == 1) t("toolSummaryRunOne", emptyMap()) else t("toolSummaryRun", mapOf("count" to runCount))) }; if (searchCount > 0) { add(if (searchCount == 1) t("toolSummarySearchOne", emptyMap()) else t("toolSummarySearch", mapOf("count" to searchCount))) }; if (otherCount > 0) { add(if (otherCount == 1) t("toolSummaryOtherOne", emptyMap()) else t("toolSummaryOther", mapOf("count" to otherCount))) } }; if (parts.isEmpty()) return ""; val joined = parts.joinToString(t("toolSummaryListSep", emptyMap())); return joined.replaceFirstChar { ch -> if (ch.isLowerCase()) ch.titlecase(Locale.ROOT) else ch.toString() }
