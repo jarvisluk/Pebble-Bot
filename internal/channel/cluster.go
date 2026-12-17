@@ -4,13 +4,16 @@ import (
 	"bot-hub/internal/cluster"
 	"bot-hub/internal/config"
 	"bot-hub/internal/execplane"
+	"bot-hub/internal/hub"
 	"bot-hub/internal/mesh"
+	"bot-hub/internal/node"
 	"bot-hub/internal/project"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
 	"bot-hub/internal/syncer"
 	"bot-hub/internal/tunnel"
 	"bot-hub/internal/update"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -711,6 +714,7 @@ func (s *HTTPServer) evaluateFleetOwnership(ctx context.Context) {
 	s.fleetObsMu.Lock()
 	s.fleetPeerObs = nextObs
 	s.fleetObsMu.Unlock()
+	rt.StatusCache().BumpVersion()
 	rt.Evaluate(selfHostID, selfPriority, obsSlice, now, fleetFailoverGrace)
 	for _, rp := range recoveredPeers {
 		s.triggerPeerReconnectSync(rp)
@@ -787,116 +791,294 @@ func canPeerServeNative(obs cluster.PeerObservation, wantOS, wantArch, wantKind 
 	_, ok := update.CanServeSelfBundleFor(peerTarget, obs.OS, obs.Arch, wantOS, wantArch, wantKind)
 	return ok
 }
-func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request) {
-	selfHostID := s.selfHostID()
-	hostDisplay, _ := os.Hostname()
-	if hostDisplay = strings.TrimSpace(hostDisplay); hostDisplay == "" {
-		hostDisplay = selfHostID
+const (
+	clusterStatusSlowTimeout       = 1500 * time.Millisecond
+	clusterStatusWorkspaceTimeout  = 800 * time.Millisecond
+	clusterStatusMaxClientVariants = 16
+)
+
+var (
+	cachedOSHostnameOnce sync.Once
+	cachedOSHostnameVal  string
+)
+
+func cachedHostDisplay(fallback string) string {
+	cachedOSHostnameOnce.Do(func() {
+		if h, err := os.Hostname(); err == nil {
+			cachedOSHostnameVal = strings.TrimSpace(h)
+		}
+	})
+	if cachedOSHostnameVal != "" {
+		return cachedOSHostnameVal
 	}
-	rt := s.fleetRuntime()
-	roleState, activeHostID, lastMergeSummary, lastMergedAt := rt.Snapshot()
-	if activeHostID == "" {
-		activeHostID = selfHostID
+	return fallback
+}
+
+type fnv64a uint64
+
+const (
+	fnvOffset64 fnv64a = 14695981039346656037
+	fnvPrime64  fnv64a = 1099511628211
+)
+
+func (h *fnv64a) writeByte(b byte) {
+	*h ^= fnv64a(b)
+	*h *= fnvPrime64
+}
+func (h *fnv64a) writeString(s string) {
+	for i := 0; i < len(s); i++ {
+		*h ^= fnv64a(s[i])
+		*h *= fnvPrime64
 	}
-	selfPriority := 10
+	h.writeByte(0xff)
+}
+func (h *fnv64a) writeUint64(v uint64) {
+	for i := 0; i < 8; i++ {
+		*h ^= fnv64a(byte(v))
+		*h *= fnvPrime64
+		v >>= 8
+	}
+}
+func (h *fnv64a) writeInt(v int) {
+	h.writeUint64(uint64(v))
+}
+func (h *fnv64a) writeBool(v bool) {
+	if v {
+		h.writeByte(1)
+	} else {
+		h.writeByte(0)
+	}
+}
+func (h *fnv64a) writeBoolPtr(v *bool) {
+	if v == nil {
+		h.writeByte(2)
+		return
+	}
+	h.writeBool(*v)
+}
+
+type clusterStatusFastState struct {
+	selfHostID         string
+	hostDisplay        string
+	roleState          cluster.RoleState
+	activeHostID       string
+	lastMergeSummary   string
+	lastMergedAt       string
+	selfPriority       int
+	selfVersion        string
+	updStatus          update.Status
+	selfPriorityTier   string
+	selfPriorityWeight int
+	allowPeerView      bool
+	allowPeerControl   bool
+	allowPeerIntranet  bool
+	configuredPeers    []config.SyncPeerConfig
+	peerObsSnap        map[string]cluster.PeerObservation
+	nodesList          []node.NodeInfo
+	schedSnap          hub.MeshDeviceSchedule
+	stateHash          uint64
+	topoHash           uint64
+}
+
+type clusterSlowSnapshot struct {
+	localCap        execplane.PeerCapability
+	capsByPeerID    map[string]execplane.PeerCapability
+	extraMeshCaps   []execplane.PeerCapability
+	localWorkspaces []cluster.PeerWorkspace
+	botsByDevice    map[string][]clusterBotBadge
+	mobiles         []clusterMobileView
+	conflicts       []state.SyncConflict
+	mesh            hub.MeshStatus
+	lastSync        *syncer.SyncSummary
+	lastSyncAt      string
+}
+
+type clusterStatusResponse struct {
+	SelfHostID           string               `json:"selfHostId"`
+	ActiveHostID         string               `json:"activeHostId"`
+	RoleState            cluster.RoleState    `json:"roleState"`
+	Version              string               `json:"version"`
+	MinPeerVersion       string               `json:"minPeerVersion"`
+	MinNodeVersion       string               `json:"minNodeVersion"`
+	MinClientVersion     string               `json:"minClientVersion"`
+	Offline              bool                 `json:"offline"`
+	Hosts                []clusterHostView    `json:"hosts"`
+	Nodes                []clusterNodeView    `json:"nodes"`
+	Peers                []meshPeerView       `json:"peers"`
+	DeviceOrder          []string             `json:"deviceOrder"`
+	OnDemandDevices      []string             `json:"onDemandDevices"`
+	DeviceOrderUpdatedAt string               `json:"deviceOrderUpdatedAt"`
+	MobileClients        []clusterMobileView  `json:"mobileClients"`
+	Conflicts            []state.SyncConflict `json:"conflicts"`
+	LastSync             *syncer.SyncSummary  `json:"lastSync"`
+	LastMergeSummary     string               `json:"lastMergeSummary"`
+	LastMergedAt         string               `json:"lastMergedAt"`
+	Mesh                 hub.MeshStatus       `json:"mesh"`
+}
+
+func (s *HTTPServer) collectClusterStatusFastState(rt *cluster.FleetRuntime) clusterStatusFastState {
+	var f clusterStatusFastState
+	f.selfHostID = s.selfHostID()
+	f.hostDisplay = cachedHostDisplay(f.selfHostID)
+	f.roleState, f.activeHostID, f.lastMergeSummary, f.lastMergedAt = rt.Snapshot()
+	if f.activeHostID == "" {
+		f.activeHostID = f.selfHostID
+	}
+	f.selfPriority = 10
 	if s.hub != nil {
-		selfPriority, _, _, _ = s.hub.ClusterSyncSnapshot()
+		f.selfPriority, _, _, _ = s.hub.ClusterSyncSnapshot()
+		ns := s.hub.NodeSettings()
+		f.selfPriorityTier = ns.PriorityTier
+		f.selfPriorityWeight = ns.PriorityWeight
+		f.schedSnap = s.hub.MeshDeviceScheduleSnapshot()
 	}
-	botsByDevice := make(map[string][]clusterBotBadge)
+	f.updStatus = s.updateManager().Status()
+	f.selfVersion = f.updStatus.CurrentVersion
+	if f.selfVersion == "" {
+		f.selfVersion = protocol.AppVersion
+	}
+	f.allowPeerView = s.peerDesktopViewAllowed()
+	f.allowPeerControl = s.peerDesktopControlAllowed()
+	f.allowPeerIntranet = s.peerIntranetAllowed()
+	f.configuredPeers = s.configuredPeerHosts()
+	f.nodesList = s.nodes().List()
+
+	// Hash topology (configured peers + nodes + live mesh connections) so any
+	// join/leave/connect/disconnect triggers an immediate store/mesh refresh.
+	th := fnvOffset64
+	th.writeInt(len(f.configuredPeers))
+	for _, p := range f.configuredPeers {
+		if p.ID == "" || p.ID == f.selfHostID {
+			continue
+		}
+		th.writeString(p.ID)
+		th.writeString(p.Label)
+		th.writeInt(p.Priority)
+	}
+	th.writeInt(len(f.nodesList))
+	for _, n := range f.nodesList {
+		th.writeString(n.ID)
+		th.writeBool(n.Connected)
+		th.writeString(n.Name)
+		th.writeString(n.Version)
+		th.writeString(n.PriorityTier)
+		th.writeInt(n.PriorityWeight)
+		th.writeBool(n.OnBattery)
+		th.writeInt(n.ActiveTaskCount)
+		th.writeInt(n.RTTMs)
+		th.writeString(n.MaxPermissionMode)
+		th.writeInt(len(n.Workspaces))
+		th.writeInt(len(n.Permissions))
+	}
 	if s.hub != nil {
-		if bots, err := s.hub.Status(""); err == nil {
-			for _, b := range bots {
-				if !b.Busy {
-					continue
+		if mn := s.hub.MeshNode(); mn != nil {
+			connPeers := mn.ConnectedPeers()
+			th.writeInt(len(connPeers))
+			if len(connPeers) > 0 {
+				ids := make([]string, len(connPeers))
+				for i, pid := range connPeers {
+					ids[i] = pid.String()
 				}
-				target := strings.TrimSpace(b.DesktopTarget)
-				if target == "" || target == "local" {
-					target = selfHostID
+				sort.Strings(ids)
+				for _, id := range ids {
+					th.writeString(id)
 				}
-				botsByDevice[target] = append(botsByDevice[target], clusterBotBadge{ID: b.ID, Name: b.Name, Avatar: b.Avatar, Color: b.Color})
 			}
 		}
 	}
-	syncSt := syncer.SyncStatus{}
-	if s.hub != nil && s.hub.Config() != nil {
-		syncSt = s.syncService().Status()
-	}
-	lastSyncAt := ""
-	if syncSt.LastSync != nil {
-		lastSyncAt = syncSt.LastSync.CompletedAt
-	}
-	updStatus := s.updateManager().Status()
-	selfVersion := updStatus.CurrentVersion
-	if selfVersion == "" {
-		selfVersion = protocol.AppVersion
-	}
-	var selfNodeSettings struct {
-		PriorityTier   string
-		PriorityWeight int
-	}
-	if s.hub != nil {
-		ns := s.hub.NodeSettings()
-		selfNodeSettings.PriorityTier = ns.PriorityTier
-		selfNodeSettings.PriorityWeight = ns.PriorityWeight
-	}
-	localCap, capsByPeerID, extraMeshCaps := s.collectPeerCapsForStatus(r.Context())
-	hosts := []clusterHostView{{HostID: selfHostID, Name: hostDisplay, OS: runtime.GOOS, Arch: runtime.GOARCH, Version: selfVersion, Commit: protocol.BuildCommit, InstallKind: updStatus.InstallKind, MinPeerVersion: protocol.MinPeerVersion, UpdateState: updStatus.State, SelfBundleSupported: updStatus.SelfUpdateSupported, CompatStatus: protocol.CompatCompatible, Priority: selfPriority, IsSelf: true, RoleState: roleState, Online: true, LastSyncAt: lastSyncAt, AllowPeerView: s.peerDesktopViewAllowed(), AllowPeerControl: s.peerDesktopControlAllowed(), AllowPeerIntranet: s.peerIntranetAllowed(), PriorityTier: selfNodeSettings.PriorityTier, PriorityWeight: selfNodeSettings.PriorityWeight, OnBattery: localCap.OnBattery, ActiveTaskCount: localCap.ActiveTasks, Harnesses: localCap.ReadyHarnesses(), InstalledBins: append([]string(nil), localCap.InstalledBins...), Workspaces: s.hub.SnapshotLocalProjectWorkspaces(r.Context()), ActiveBots: botsByDevice[selfHostID]}}
+	f.topoHash = uint64(th)
+
+	// Hash full fast state (topology + role/settings/schedule/peer observations).
+	sh := fnvOffset64
+	sh.writeUint64(f.topoHash)
+	sh.writeUint64(rt.StatusCache().Version())
+	sh.writeString(f.selfHostID)
+	sh.writeString(f.hostDisplay)
+	sh.writeString(string(f.roleState))
+	sh.writeString(f.activeHostID)
+	sh.writeString(f.lastMergeSummary)
+	sh.writeString(f.lastMergedAt)
+	sh.writeInt(f.selfPriority)
+	sh.writeString(f.selfVersion)
+	sh.writeString(f.updStatus.InstallKind)
+	sh.writeString(f.updStatus.State)
+	sh.writeBool(f.updStatus.SelfUpdateSupported)
+	sh.writeString(f.selfPriorityTier)
+	sh.writeInt(f.selfPriorityWeight)
+	sh.writeBool(f.allowPeerView)
+	sh.writeBool(f.allowPeerControl)
+	sh.writeBool(f.allowPeerIntranet)
 	s.fleetObsMu.Lock()
-	peerObsSnap := make(map[string]cluster.PeerObservation, len(s.fleetPeerObs))
-	for k, v := range s.fleetPeerObs {
-		peerObsSnap[k] = v
+	for _, p := range f.configuredPeers {
+		if p.ID == "" || p.ID == f.selfHostID {
+			continue
+		}
+		obs := s.fleetPeerObs[p.ID]
+		sh.writeString(p.ID)
+		sh.writeBool(obs.Online)
+		sh.writeString(string(obs.RoleState))
+		sh.writeString(obs.Version)
+		sh.writeString(obs.Commit)
+		sh.writeString(obs.OS)
+		sh.writeString(obs.Arch)
+		sh.writeString(obs.InstallKind)
+		sh.writeString(obs.MinPeerVersion)
+		sh.writeString(obs.UpdateState)
+		sh.writeBool(obs.SelfBundleSupported)
+		sh.writeString(obs.CompatStatus)
+		sh.writeString(obs.CompatReason)
+		sh.writeString(obs.RequiredVersion)
+		sh.writeBoolPtr(obs.AllowPeerView)
+		sh.writeBoolPtr(obs.AllowPeerControl)
+		sh.writeBoolPtr(obs.AllowPeerIntranet)
+		sh.writeString(obs.PriorityTier)
+		sh.writeInt(obs.PriorityWeight)
+		sh.writeBool(obs.OnBattery)
+		sh.writeInt(obs.ActiveTaskCount)
+		sh.writeUint64(uint64(obs.LastSeenAt.UnixNano()))
+		sh.writeInt(len(obs.Harnesses))
+		sh.writeInt(len(obs.InstalledBins))
+		sh.writeInt(len(obs.Workspaces))
 	}
 	s.fleetObsMu.Unlock()
-	peerIDs := make(map[string]bool)
-	for _, p := range s.configuredPeerHosts() {
-		if p.ID == "" || p.ID == selfHostID {
-			continue
-		}
-		peerIDs[p.ID] = true
-		label := strings.TrimSpace(p.Label)
-		if label == "" {
-			label = p.ID
-		}
-		pState := cluster.RoleStandby
-		if activeHostID == p.ID {
-			pState = cluster.RoleActive
-		}
-		obs := peerObsSnap[p.ID]
-		peerAllowView := true
-		if obs.AllowPeerView != nil {
-			peerAllowView = *obs.AllowPeerView
-		}
-		peerAllowControl := peerAllowView
-		if obs.AllowPeerControl != nil {
-			peerAllowControl = *obs.AllowPeerControl
-		}
-		peerAllowIntranet := true
-		if obs.AllowPeerIntranet != nil {
-			peerAllowIntranet = *obs.AllowPeerIntranet
-		}
-		hosts = append(hosts, clusterHostView{HostID: p.ID, Name: label, OS: obs.OS, Arch: obs.Arch, Version: obs.Version, Commit: obs.Commit, InstallKind: obs.InstallKind, MinPeerVersion: obs.MinPeerVersion, UpdateState: obs.UpdateState, SelfBundleSupported: obs.SelfBundleSupported, CompatStatus: obs.CompatStatus, CompatReason: obs.CompatReason, RequiredVersion: obs.RequiredVersion, Priority: p.Priority, IsSelf: false, RoleState: pState, Online: obs.Online, LastSyncAt: lastSyncAt, AllowPeerView: peerAllowView, AllowPeerControl: peerAllowControl, AllowPeerIntranet: peerAllowIntranet, PriorityTier: obs.PriorityTier, PriorityWeight: obs.PriorityWeight, OnBattery: obs.OnBattery, ActiveTaskCount: obs.ActiveTaskCount, Harnesses: append([]string(nil), obs.Harnesses...), InstalledBins: append([]string(nil), obs.InstalledBins...), Workspaces: append([]cluster.PeerWorkspace(nil), obs.Workspaces...), ActiveBots: botsByDevice["host:"+p.ID]})
+	sh.writeString(f.schedSnap.UpdatedAt)
+	sh.writeInt(len(f.schedSnap.DeviceOrder))
+	for _, id := range f.schedSnap.DeviceOrder {
+		sh.writeString(id)
 	}
-	sort.Slice(hosts, func(i, j int) bool {
-		if hosts[i].Priority != hosts[j].Priority {
-			return hosts[i].Priority < hosts[j].Priority
-		}
-		return hosts[i].HostID < hosts[j].HostID
-	})
-	for i := range hosts {
-		hosts[i].Rank = i + 1
+	sh.writeInt(len(f.schedSnap.OnDemandDevices))
+	for _, id := range f.schedSnap.OnDemandDevices {
+		sh.writeString(id)
 	}
-	nodesOut := make([]clusterNodeView, 0)
-	for _, n := range s.nodes().List() {
-		if peerIDs[n.ID] {
-			continue
-		}
-		wsList := make([]any, 0, len(n.Workspaces))
-		for _, ws := range n.Workspaces {
-			wsList = append(wsList, ws)
-		}
-		nodesOut = append(nodesOut, clusterNodeView{ID: n.ID, Name: n.Name, OS: n.OS, Arch: n.Arch, Version: n.Version, InstallKind: n.InstallKind, SelfUpdateSupported: n.SelfUpdateSupported, UpdateState: n.UpdateState, CompatStatus: n.CompatStatus, CompatReason: n.CompatReason, RequiredVersion: n.RequiredVersion, Online: n.Connected, PriorityTier: n.PriorityTier, PriorityWeight: n.PriorityWeight, ActiveTaskCount: n.ActiveTaskCount, OnBattery: n.OnBattery, RTTMs: n.RTTMs, Permissions: n.Permissions, Workspaces: wsList, MaxPermissionMode: n.MaxPermissionMode, ActiveBots: botsByDevice[n.ID]})
+	f.stateHash = uint64(sh)
+	return f
+}
+
+func (s *HTTPServer) collectClusterBotsByDevice(selfHostID string) map[string][]clusterBotBadge {
+	botsByDevice := make(map[string][]clusterBotBadge)
+	if s.hub == nil {
+		return botsByDevice
 	}
+	if bots, err := s.hub.Status(""); err == nil {
+		for _, b := range bots {
+			if !b.Busy {
+				continue
+			}
+			target := strings.TrimSpace(b.DesktopTarget)
+			if target == "" || target == "local" {
+				target = selfHostID
+			}
+			botsByDevice[target] = append(botsByDevice[target], clusterBotBadge{ID: b.ID, Name: b.Name, Avatar: b.Avatar, Color: b.Color})
+		}
+	}
+	return botsByDevice
+}
+
+func (s *HTTPServer) collectClusterStoreAndMesh(activeHostID string) ([]clusterMobileView, []state.SyncConflict, hub.MeshStatus, *syncer.SyncSummary, string) {
 	mobiles := make([]clusterMobileView, 0)
+	var conflicts []state.SyncConflict
+	var lastSync *syncer.SyncSummary
+	lastSyncAt := ""
 	if s.hub != nil && s.hub.Store() != nil {
 		if devs, err := s.hub.Store().ListPushDevices(); err == nil {
 			for _, d := range devs {
@@ -912,16 +1094,242 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 				mobiles = append(mobiles, clusterMobileView{DeviceID: d.DeviceID, Name: name, Platform: d.Platform, ConnectedHost: activeHostID, LastSeenAt: d.UpdatedAt})
 			}
 		}
-	}
-	var conflicts []state.SyncConflict
-	if s.hub != nil && s.hub.Store() != nil {
 		conflicts, _ = s.hub.Store().ListSyncConflicts(false)
+	}
+	if s.hub != nil && s.hub.Config() != nil {
+		if st := s.syncService().Status(); st.LastSync != nil {
+			lastSync = st.LastSync
+			lastSyncAt = st.LastSync.CompletedAt
+		}
 	}
 	if conflicts == nil {
 		conflicts = []state.SyncConflict{}
 	}
-	meshPeers, schedSnap := s.buildMeshPeersView(selfHostID, hosts, nodesOut, localCap, capsByPeerID, extraMeshCaps, botsByDevice)
-	s.annotateMeshPeersClientDevice(r, meshPeers)
+	return mobiles, conflicts, s.meshStatus(), lastSync, lastSyncAt
+}
+
+func (s *HTTPServer) collectClusterSlowSnapshot(baseCtx context.Context, selfHostID, activeHostID string, prev *clusterSlowSnapshot) *clusterSlowSnapshot {
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(baseCtx, clusterStatusSlowTimeout)
+	defer cancel()
+
+	snap := &clusterSlowSnapshot{}
+	var wg sync.WaitGroup
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		snap.localCap, snap.capsByPeerID, snap.extraMeshCaps = s.collectPeerCapsForStatus(ctx)
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if s.hub == nil {
+			return
+		}
+		wsCtx, wsCancel := context.WithTimeout(ctx, clusterStatusWorkspaceTimeout)
+		defer wsCancel()
+		ws := s.hub.SnapshotLocalProjectWorkspaces(wsCtx)
+		if wsCtx.Err() != nil && len(ws) == 0 && prev != nil && len(prev.localWorkspaces) > 0 {
+			snap.localWorkspaces = prev.localWorkspaces
+			return
+		}
+		snap.localWorkspaces = ws
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		snap.botsByDevice = s.collectClusterBotsByDevice(selfHostID)
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		snap.mobiles, snap.conflicts, snap.mesh, snap.lastSync, snap.lastSyncAt = s.collectClusterStoreAndMesh(activeHostID)
+	}()
+
+	wg.Wait()
+	return snap
+}
+
+func (s *HTTPServer) collectClusterStorePart(selfHostID, activeHostID string, prev *clusterSlowSnapshot) *clusterSlowSnapshot {
+	snap := &clusterSlowSnapshot{}
+	if prev != nil {
+		snap.localCap = prev.localCap
+		snap.capsByPeerID = prev.capsByPeerID
+		snap.extraMeshCaps = prev.extraMeshCaps
+		snap.localWorkspaces = prev.localWorkspaces
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		snap.botsByDevice = s.collectClusterBotsByDevice(selfHostID)
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		snap.mobiles, snap.conflicts, snap.mesh, snap.lastSync, snap.lastSyncAt = s.collectClusterStoreAndMesh(activeHostID)
+	}()
+	wg.Wait()
+	return snap
+}
+
+func (s *HTTPServer) assembleClusterStatusResponse(f *clusterStatusFastState, slow *clusterSlowSnapshot) *clusterStatusResponse {
+	if slow == nil {
+		slow = &clusterSlowSnapshot{
+			capsByPeerID: map[string]execplane.PeerCapability{},
+			botsByDevice: map[string][]clusterBotBadge{},
+			mobiles:      []clusterMobileView{},
+			conflicts:    []state.SyncConflict{},
+			mesh:         s.meshStatus(),
+		}
+	}
+	hosts := make([]clusterHostView, 0, 1+len(f.configuredPeers))
+	hosts = append(hosts, clusterHostView{
+		HostID:              f.selfHostID,
+		Name:                f.hostDisplay,
+		OS:                  runtime.GOOS,
+		Arch:                runtime.GOARCH,
+		Version:             f.selfVersion,
+		Commit:              protocol.BuildCommit,
+		InstallKind:         f.updStatus.InstallKind,
+		MinPeerVersion:      protocol.MinPeerVersion,
+		UpdateState:         f.updStatus.State,
+		SelfBundleSupported: f.updStatus.SelfUpdateSupported,
+		CompatStatus:        protocol.CompatCompatible,
+		Priority:            f.selfPriority,
+		IsSelf:              true,
+		RoleState:           f.roleState,
+		Online:              true,
+		LastSyncAt:          slow.lastSyncAt,
+		AllowPeerView:       f.allowPeerView,
+		AllowPeerControl:    f.allowPeerControl,
+		AllowPeerIntranet:   f.allowPeerIntranet,
+		PriorityTier:        f.selfPriorityTier,
+		PriorityWeight:      f.selfPriorityWeight,
+		OnBattery:           slow.localCap.OnBattery,
+		ActiveTaskCount:     slow.localCap.ActiveTasks,
+		Harnesses:           slow.localCap.ReadyHarnesses(),
+		InstalledBins:       append([]string(nil), slow.localCap.InstalledBins...),
+		Workspaces:          slow.localWorkspaces,
+		ActiveBots:          slow.botsByDevice[f.selfHostID],
+	})
+	peerIDs := make(map[string]bool, len(f.configuredPeers))
+	for _, p := range f.configuredPeers {
+		if p.ID == "" || p.ID == f.selfHostID {
+			continue
+		}
+		peerIDs[p.ID] = true
+		label := strings.TrimSpace(p.Label)
+		if label == "" {
+			label = p.ID
+		}
+		pState := cluster.RoleStandby
+		if f.activeHostID == p.ID {
+			pState = cluster.RoleActive
+		}
+		obs := f.peerObsSnap[p.ID]
+		peerAllowView := true
+		if obs.AllowPeerView != nil {
+			peerAllowView = *obs.AllowPeerView
+		}
+		peerAllowControl := peerAllowView
+		if obs.AllowPeerControl != nil {
+			peerAllowControl = *obs.AllowPeerControl
+		}
+		peerAllowIntranet := true
+		if obs.AllowPeerIntranet != nil {
+			peerAllowIntranet = *obs.AllowPeerIntranet
+		}
+		hosts = append(hosts, clusterHostView{
+			HostID:              p.ID,
+			Name:                label,
+			OS:                  obs.OS,
+			Arch:                obs.Arch,
+			Version:             obs.Version,
+			Commit:              obs.Commit,
+			InstallKind:         obs.InstallKind,
+			MinPeerVersion:      obs.MinPeerVersion,
+			UpdateState:         obs.UpdateState,
+			SelfBundleSupported: obs.SelfBundleSupported,
+			CompatStatus:        obs.CompatStatus,
+			CompatReason:        obs.CompatReason,
+			RequiredVersion:     obs.RequiredVersion,
+			Priority:            p.Priority,
+			IsSelf:              false,
+			RoleState:           pState,
+			Online:              obs.Online,
+			LastSyncAt:          slow.lastSyncAt,
+			AllowPeerView:       peerAllowView,
+			AllowPeerControl:    peerAllowControl,
+			AllowPeerIntranet:   peerAllowIntranet,
+			PriorityTier:        obs.PriorityTier,
+			PriorityWeight:      obs.PriorityWeight,
+			OnBattery:           obs.OnBattery,
+			ActiveTaskCount:     obs.ActiveTaskCount,
+			Harnesses:           append([]string(nil), obs.Harnesses...),
+			InstalledBins:       append([]string(nil), obs.InstalledBins...),
+			Workspaces:          append([]cluster.PeerWorkspace(nil), obs.Workspaces...),
+			ActiveBots:          slow.botsByDevice["host:"+p.ID],
+		})
+	}
+	sort.Slice(hosts, func(i, j int) bool {
+		if hosts[i].Priority != hosts[j].Priority {
+			return hosts[i].Priority < hosts[j].Priority
+		}
+		return hosts[i].HostID < hosts[j].HostID
+	})
+	for i := range hosts {
+		hosts[i].Rank = i + 1
+	}
+	nodesOut := make([]clusterNodeView, 0, len(f.nodesList))
+	for _, n := range f.nodesList {
+		if peerIDs[n.ID] {
+			continue
+		}
+		wsList := make([]any, 0, len(n.Workspaces))
+		for _, ws := range n.Workspaces {
+			wsList = append(wsList, ws)
+		}
+		nodesOut = append(nodesOut, clusterNodeView{
+			ID:                  n.ID,
+			Name:                n.Name,
+			OS:                  n.OS,
+			Arch:                n.Arch,
+			Version:             n.Version,
+			InstallKind:         n.InstallKind,
+			SelfUpdateSupported: n.SelfUpdateSupported,
+			UpdateState:         n.UpdateState,
+			CompatStatus:        n.CompatStatus,
+			CompatReason:        n.CompatReason,
+			RequiredVersion:     n.RequiredVersion,
+			Online:              n.Connected,
+			PriorityTier:        n.PriorityTier,
+			PriorityWeight:      n.PriorityWeight,
+			ActiveTaskCount:     n.ActiveTaskCount,
+			OnBattery:           n.OnBattery,
+			RTTMs:               n.RTTMs,
+			Permissions:         n.Permissions,
+			Workspaces:          wsList,
+			MaxPermissionMode:   n.MaxPermissionMode,
+			ActiveBots:          slow.botsByDevice[n.ID],
+		})
+	}
+	mobiles := make([]clusterMobileView, len(slow.mobiles))
+	for i, m := range slow.mobiles {
+		m.ConnectedHost = f.activeHostID
+		mobiles[i] = m
+	}
+	conflicts := slow.conflicts
+	if conflicts == nil {
+		conflicts = []state.SyncConflict{}
+	}
+	meshPeers, schedSnap := s.buildMeshPeersView(f.selfHostID, hosts, nodesOut, slow.localCap, slow.capsByPeerID, slow.extraMeshCaps, slow.botsByDevice)
 	deviceOrder := schedSnap.DeviceOrder
 	if deviceOrder == nil {
 		deviceOrder = []string{}
@@ -930,7 +1338,144 @@ func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request)
 	if onDemandDevices == nil {
 		onDemandDevices = []string{}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"selfHostId": selfHostID, "activeHostId": activeHostID, "roleState": roleState, "version": selfVersion, "minPeerVersion": protocol.MinPeerVersion, "minNodeVersion": protocol.MinNodeVersion, "minClientVersion": protocol.MinClientVersion, "offline": roleState == cluster.RoleOfflineLocal, "hosts": hosts, "nodes": nodesOut, "peers": meshPeers, "deviceOrder": deviceOrder, "onDemandDevices": onDemandDevices, "deviceOrderUpdatedAt": schedSnap.UpdatedAt, "mobileClients": mobiles, "conflicts": conflicts, "lastSync": syncSt.LastSync, "lastMergeSummary": lastMergeSummary, "lastMergedAt": lastMergedAt, "mesh": s.meshStatus()})
+	return &clusterStatusResponse{
+		SelfHostID:           f.selfHostID,
+		ActiveHostID:         f.activeHostID,
+		RoleState:            f.roleState,
+		Version:              f.selfVersion,
+		MinPeerVersion:       protocol.MinPeerVersion,
+		MinNodeVersion:       protocol.MinNodeVersion,
+		MinClientVersion:     protocol.MinClientVersion,
+		Offline:              f.roleState == cluster.RoleOfflineLocal,
+		Hosts:                hosts,
+		Nodes:                nodesOut,
+		Peers:                meshPeers,
+		DeviceOrder:          deviceOrder,
+		OnDemandDevices:      onDemandDevices,
+		DeviceOrderUpdatedAt: schedSnap.UpdatedAt,
+		MobileClients:        mobiles,
+		Conflicts:            conflicts,
+		LastSync:             slow.lastSync,
+		LastMergeSummary:     f.lastMergeSummary,
+		LastMergedAt:         f.lastMergedAt,
+		Mesh:                 slow.mesh,
+	}
+}
+
+func (s *HTTPServer) clusterStatusClientKey(r *http.Request) string {
+	if r == nil {
+		return "nil"
+	}
+	nonMobile := isNonMobileClient(r)
+	sameHost := s.isSameHostInteractiveClient(r)
+	clientHostID := strings.ToLower(strings.TrimSpace(r.Header.Get(headerClientHostID)))
+	clientNodeID := strings.ToLower(strings.TrimSpace(r.Header.Get(headerClientNodeID)))
+	var b strings.Builder
+	b.Grow(4 + len(clientHostID) + len(clientNodeID))
+	if nonMobile {
+		b.WriteByte('1')
+	} else {
+		b.WriteByte('0')
+	}
+	if sameHost {
+		b.WriteByte('1')
+	} else {
+		b.WriteByte('0')
+	}
+	b.WriteByte('|')
+	b.WriteString(clientHostID)
+	b.WriteByte('|')
+	b.WriteString(clientNodeID)
+	return b.String()
+}
+
+func (s *HTTPServer) encodeClusterStatusForClient(base *clusterStatusResponse, r *http.Request) []byte {
+	resp := *base
+	if len(base.Peers) > 0 {
+		resp.Peers = append([]meshPeerView(nil), base.Peers...)
+		s.annotateMeshPeersClientDevice(r, resp.Peers)
+	}
+	var buf bytes.Buffer
+	_ = json.NewEncoder(&buf).Encode(&resp)
+	return buf.Bytes()
+}
+
+func writePreencodedJSON(w http.ResponseWriter, status int, raw []byte) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write(raw)
+}
+
+func (s *HTTPServer) handleClusterStatus(w http.ResponseWriter, r *http.Request) {
+	rt := s.fleetRuntime()
+	cache := rt.StatusCache()
+	fast := s.collectClusterStatusFastState(rt)
+	clientKey := s.clusterStatusClientKey(r)
+	storeGen := cache.StoreVersion()
+	baseCtx := s.serverBaseContext()
+
+	fullRefresh := func(prev any) any {
+		var prevSnap *clusterSlowSnapshot
+		if prev != nil {
+			prevSnap, _ = prev.(*clusterSlowSnapshot)
+		}
+		return s.collectClusterSlowSnapshot(baseCtx, fast.selfHostID, fast.activeHostID, prevSnap)
+	}
+
+	// Lock-free fast path: stateHash, storeGen, and topoHash all match the cached rendered snapshot.
+	if rendered := cache.LoadRendered(); rendered != nil &&
+		rendered.StateHash == fast.stateHash &&
+		rendered.SlowStoreGen == storeGen &&
+		rendered.SlowTopoHash == fast.topoHash {
+		if time.Since(rendered.SlowUpdatedAt) >= cache.FreshTTL() {
+			cache.TriggerAsyncFullRefresh(baseCtx, fast.topoHash, fullRefresh)
+		}
+		if raw, ok := rendered.GetEncoded(clientKey); ok {
+			writePreencodedJSON(w, http.StatusOK, raw)
+			return
+		}
+		if base, ok := rendered.BasePayload.(*clusterStatusResponse); ok && base != nil {
+			raw := s.encodeClusterStatusForClient(base, r)
+			rendered.PutEncoded(clientKey, raw, clusterStatusMaxClientVariants)
+			writePreencodedJSON(w, http.StatusOK, raw)
+			return
+		}
+	}
+
+	storeRefresh := func(prev any) any {
+		var prevSnap *clusterSlowSnapshot
+		if prev != nil {
+			prevSnap, _ = prev.(*clusterSlowSnapshot)
+		}
+		return s.collectClusterStorePart(fast.selfHostID, fast.activeHostID, prevSnap)
+	}
+
+	slowAny, slowUpdatedAt, gotStoreGen, gotTopoHash := cache.GetOrRefreshSlow(
+		r.Context(),
+		baseCtx,
+		storeGen,
+		fast.topoHash,
+		fullRefresh,
+		storeRefresh,
+	)
+	s.fleetObsMu.Lock()
+	fast.peerObsSnap = make(map[string]cluster.PeerObservation, len(s.fleetPeerObs))
+	for k, v := range s.fleetPeerObs {
+		fast.peerObsSnap[k] = v
+	}
+	s.fleetObsMu.Unlock()
+	var slowSnap *clusterSlowSnapshot
+	if slowAny != nil {
+		slowSnap, _ = slowAny.(*clusterSlowSnapshot)
+	}
+	base := s.assembleClusterStatusResponse(&fast, slowSnap)
+	raw := s.encodeClusterStatusForClient(base, r)
+	if slowSnap != nil && gotStoreGen == cache.StoreVersion() {
+		rendered := cluster.NewRenderedStatusCache(fast.stateHash, slowUpdatedAt, gotStoreGen, gotTopoHash, base)
+		rendered.PutEncoded(clientKey, raw, clusterStatusMaxClientVariants)
+		cache.StoreRendered(rendered)
+	}
+	writePreencodedJSON(w, http.StatusOK, raw)
 }
 func (s *HTTPServer) handleClusterHostsReorder(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil || s.hub.Config() == nil {
@@ -950,6 +1495,7 @@ func (s *HTTPServer) handleClusterHostsReorder(w http.ResponseWriter, r *http.Re
 		return
 	}
 	_, _ = s.syncClusterManifest("", nil, "")
+	s.fleetRuntime().InvalidateStatus()
 	s.hub.BroadcastEvent("cluster_status", "", map[string]any{"selfHostId": selfHostID, "reordered": body.HostIDs})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -981,6 +1527,7 @@ func (s *HTTPServer) handleClusterHostsRemove(w http.ResponseWriter, r *http.Req
 		return
 	}
 	_, _ = s.syncClusterManifest("", nil, targetID)
+	s.fleetRuntime().InvalidateStatus()
 	s.hub.BroadcastEvent("cluster_status", "", map[string]any{"removedHostId": targetID})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "removedHostId": targetID})
 }
@@ -1028,6 +1575,7 @@ func (s *HTTPServer) handleSyncConflictResolve(w http.ResponseWriter, r *http.Re
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	s.fleetRuntime().InvalidateStatus()
 	s.hub.BroadcastEvent("sync_conflict_resolved", "", resolved)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "conflict": resolved})
 }
@@ -1831,6 +2379,7 @@ func (s *HTTPServer) handleClusterJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.ensureAutoSyncLoop()
+	s.fleetRuntime().InvalidateStatus()
 	s.hub.BroadcastEvent("cluster_status", "", map[string]any{"joinedHostId": remoteHostID, "clusterId": manifest.ClusterID, "epoch": manifest.Epoch})
 	totalMsgs := pullSum.MessagesSynced + pushSum.MessagesSynced
 	totalFiles := pullSum.FilesSynced + pushSum.FilesSynced
