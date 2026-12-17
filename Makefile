@@ -1,11 +1,26 @@
-.PHONY: worktree-bootstrap ensure-web-deps clean-caches install-gc-agent web build desktop verify-wails app app-fast app-ui app-wails deploy-mac-mini deploy-predator serve chat status vet test test-fast check-i18n check-native check-web check-ui check-arch test-web e2e-remote ios-tunnel ios-sim android-tunnel android-native android-native-debug android-fast regress-sandbox regress-ui regress-collage regress-parallels provision-linux-vm version version-check version-sync version-plan bump release-prepare release-cli release-macos release-windows release-android release-ios release-ios-ipa release-checksums
+.PHONY: worktree-bootstrap ensure-web-deps clean-caches install-gc-agent web _web-slow build _build-slow desktop _desktop-slow verify-wails app app-fast app-ui app-wails deploy-mac-mini deploy-predator serve chat status vet test test-fast check-i18n check-native check-web check-ui check-arch test-web e2e-remote ios-tunnel ios-sim android-tunnel android-native android-native-debug android-fast regress-sandbox regress-ui regress-collage regress-parallels provision-linux-vm version version-check version-sync version-plan bump release-prepare release-cli release-macos release-windows release-android release-ios release-ios-ipa release-checksums
 
-VERSION ?= $(shell sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' version.json 2>/dev/null | head -n 1)
-GIT_COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
-BUILD_DATE ?= $(shell TZ=UTC0 git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)
+_USER_VERSION_OVR := $(if $(filter undefined,$(origin VERSION)),,v=$(VERSION))
+_USER_COMMIT_OVR := $(if $(filter undefined,$(origin GIT_COMMIT)),,c=$(GIT_COMMIT))
+_USER_DATE_OVR := $(if $(filter undefined,$(origin BUILD_DATE)),,d=$(BUILD_DATE))
+_USER_TAGS_OVR := $(if $(filter undefined,$(origin GO_TAGS)),,t=$(GO_TAGS))
+_USER_LDFLAGS_OVR := $(if $(filter undefined,$(origin GO_LDFLAGS)),,l=$(GO_LDFLAGS))
+_PEBBLE_GO_OVR_SIG := $(_USER_VERSION_OVR)|$(_USER_COMMIT_OVR)|$(_USER_DATE_OVR)|$(_USER_TAGS_OVR)|$(_USER_LDFLAGS_OVR)
+
+ifeq ($(origin VERSION), undefined)
+VERSION = $(eval VERSION := $(shell sed -n 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' version.json 2>/dev/null | head -n 1))$(VERSION)
+endif
+ifeq ($(origin GIT_COMMIT), undefined)
+GIT_COMMIT = $(eval GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown))$(GIT_COMMIT)
+endif
+ifeq ($(origin BUILD_DATE), undefined)
+BUILD_DATE = $(eval BUILD_DATE := $(shell TZ=UTC0 git show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ HEAD 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ))$(BUILD_DATE)
+endif
 VERSION_LDFLAGS = -X bot-hub/internal/protocol.AppVersion=$(VERSION) -X bot-hub/internal/protocol.BuildCommit=$(GIT_COMMIT) -X bot-hub/internal/protocol.BuildDate=$(BUILD_DATE) -X bot-hub/internal/protocol.EmbeddedVersionStamp=PEBBLE_META_V1:$(VERSION):$(GIT_COMMIT):END
 GO_LDFLAGS ?= -s -w $(VERSION_LDFLAGS)
-GO_TAGS ?= $(shell grep -v '^\#' scripts/go-build-tags.txt | grep -v '^$$' | paste -sd, -)
+ifeq ($(origin GO_TAGS), undefined)
+GO_TAGS = $(eval GO_TAGS := $(shell grep -v '^\#' scripts/go-build-tags.txt | grep -v '^$$' | paste -sd, -))$(GO_TAGS)
+endif
 GO_TAG_FLAGS = $(if $(strip $(GO_TAGS)),-tags="$(GO_TAGS)")
 APP_CONFIG ?= Release
 UNIVERSAL ?= 0
@@ -20,8 +35,36 @@ AGENT_DESKTOP_VERSION ?= 1.0.2
 AGENT_BROWSER_VERSION ?= 0.41.0
 VERIFY_HELPER_VERSIONS ?= 0
 FORCE_REBUILD ?= 0
-PEBBLE_GO_JOBS ?= 6
+ifeq ($(origin PEBBLE_GO_JOBS), undefined)
+PEBBLE_GO_JOBS = $(eval PEBBLE_GO_JOBS := $(shell n=$$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 8); if [ "$$n" -gt 12 ]; then echo 12; elif [ "$$n" -lt 2 ]; then echo 2; else echo "$$n"; fi))$(PEBBLE_GO_JOBS)
+endif
+PEBBLE_GO_NICE ?=
 AUTO_RELEASE_THRESHOLD ?= 30
+
+define _PEBBLE_L1_HELPERS
+_l1_stat3() { stat -f '%z:%m:%i' "$$1" "$$2" "$$3" 2>/dev/null || stat -c '%s:%Y:%i' "$$1" "$$2" "$$3" 2>/dev/null || true; }; \
+_l1_git_head() { \
+	gd=".git"; \
+	if [ -f .git ]; then \
+		read -r _p gd < .git || return 1; \
+		[ "$$_p" = "gitdir:" ] || return 1; \
+	fi; \
+	[ -f "$$gd/HEAD" ] && [ -f "$$gd/index" ] || return 1; \
+	read -r _h1 _h2 < "$$gd/HEAD" || return 1; \
+	if [ "$$_h1" = "ref:" ]; then \
+		cgd="$$gd"; \
+		if [ -f "$$gd/commondir" ]; then \
+			read -r _cd < "$$gd/commondir" || return 1; \
+			case "$$_cd" in /*) cgd="$$_cd" ;; *) cgd="$$gd/$$_cd" ;; esac; \
+		fi; \
+		if [ -f "$$gd/$$_h2" ]; then read -r _GIT_HEAD < "$$gd/$$_h2" || return 1; \
+		elif [ -f "$$cgd/$$_h2" ]; then read -r _GIT_HEAD < "$$cgd/$$_h2" || return 1; \
+		else return 1; fi; \
+	else _GIT_HEAD="$$_h1"; fi; \
+	_GIT_IDX_PATH="$$gd/index"; \
+	[ -n "$$_GIT_HEAD" ]; \
+}
+endef
 
 worktree-bootstrap:
 	./scripts/worktree-bootstrap.sh $(BOOTSTRAP_ARGS)
@@ -66,43 +109,124 @@ ensure-web-deps:
 
 web:
 	@set -e; \
+	$(_PEBBLE_L1_HELPERS); \
+	l1_file="build/.stamps/web-dist.stamp.l1"; \
+	node_bin="$$(command -v node 2>/dev/null || true)"; \
+	if [ "$(FORCE_REBUILD)" != "1" ] && [ "$${PEBBLE_NO_BUILD_CACHE:-0}" != "1" ] && [ "$${PEBBLE_DISABLE_L1_FASTPATH:-0}" != "1" ] && [ -f "$$l1_file" ] && [ -f internal/web/dist/index.html ] && _l1_git_head; then \
+		. "$$l1_file"; \
+		_s="$$(_l1_stat3 "$$node_bin" internal/web/dist/index.html "$$_GIT_IDX_PATH")"; \
+		set -- $$_s; \
+		if [ "$$2" = "$$L1_OUT_STAT" ] && [ "$$node_bin:$$1" = "$$L1_ENV_SIG" ] && [ "$$_GIT_HEAD" = "$$L1_GIT_HEAD" ] && [ "$$3" = "$$L1_GIT_INDEX_STAT" ]; then \
+			if [ -z "$$(find web \( -name node_modules -o -name dist -o -name .vite \) -prune -o -newer "$$l1_file" -print -quit 2>/dev/null)" ]; then \
+				echo "web-dist: up-to-date (l1:$$L1_KEY_SHORT)"; \
+				exit 0; \
+			fi; \
+		fi; \
+	fi; \
+	_ns="$$(stat -f '%z:%m:%i' "$$node_bin" 2>/dev/null || stat -c '%s:%Y:%i' "$$node_bin" 2>/dev/null || true)"; \
+	$(MAKE) --no-print-directory _web-slow _WEB_L1_ENV_SIG="$$node_bin:$$_ns"
+
+_web-slow:
+	@set -e; \
 	node_ver=$$(node -v 2>/dev/null || true); \
 	key_file="build/.stamps/web-dist.key"; \
-	if FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py fetch --namespace web-dist --git-path web --salt "node=$$node_ver" --output internal/web/dist --stamp build/.stamps/web-dist.stamp --sentinel index.html --key-out "$$key_file"; then \
+	if FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py fetch --namespace web-dist --git-path web --salt "node=$$node_ver" --output internal/web/dist --stamp build/.stamps/web-dist.stamp --sentinel index.html --key-out "$$key_file" --l1-env-sig "$(_WEB_L1_ENV_SIG)"; then \
 		exit 0; \
 	fi; \
 	$(MAKE) ensure-web-deps; \
 	(cd web && npm run build); \
 	key=$$(cat "$$key_file" 2>/dev/null || true); \
-	FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py store --namespace web-dist $${key:+--key "$$key"} --git-path web --salt "node=$$node_ver" --output internal/web/dist --stamp build/.stamps/web-dist.stamp --sentinel index.html --max-entries 3
+	FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py store --namespace web-dist $${key:+--key "$$key"} --git-path web --salt "node=$$node_ver" --output internal/web/dist --stamp build/.stamps/web-dist.stamp --sentinel index.html --max-entries 3 --l1-env-sig "$(_WEB_L1_ENV_SIG)"
 
 BIN ?= bin/pebble
+_BIN_SLUG = $(subst /,_,$(BIN))
 
 build:
 	@set -e; \
+	$(_PEBBLE_L1_HELPERS); \
+	l1_file="build/.stamps/go-pebble-$(_BIN_SLUG).stamp.l1"; \
+	go_bin="$$(command -v go 2>/dev/null || true)"; \
+	if [ "$(FORCE_REBUILD)" != "1" ] && [ "$${PEBBLE_NO_BUILD_CACHE:-0}" != "1" ] && [ "$${PEBBLE_DISABLE_L1_FASTPATH:-0}" != "1" ] && [ -f "$$l1_file" ] && [ -f "$(BIN)" ] && _l1_git_head; then \
+		. "$$l1_file"; \
+		_s="$$(_l1_stat3 "$$go_bin" "$(BIN)" "$$_GIT_IDX_PATH")"; \
+		set -- $$_s; \
+		env_sig="$$go_bin:$$1:$${GOOS:-}|$${GOARCH:-}|$${CGO_ENABLED:-}|$${CGO_CFLAGS:-}|$${CGO_LDFLAGS:-}|$(_PEBBLE_GO_OVR_SIG)"; \
+		if [ "$$2" = "$$L1_OUT_STAT" ] && [ "$$env_sig" = "$$L1_ENV_SIG" ] && [ "$$_GIT_HEAD" = "$$L1_GIT_HEAD" ] && [ "$$3" = "$$L1_GIT_INDEX_STAT" ]; then \
+			if [ -z "$$(find cmd/pebble internal go.mod go.sum scripts/go-build-tags.txt version.json internal/web/dist -newer "$$l1_file" -print -quit 2>/dev/null)" ]; then \
+				if [ "$(BIN)" = "bin/pebble" ] && [ ! -L bin/bot-hub ]; then ln -sf pebble bin/bot-hub; fi; \
+				echo "go-pebble: up-to-date (l1:$$L1_KEY_SHORT)"; \
+				exit 0; \
+			fi; \
+		fi; \
+	fi; \
+	_gs="$$(stat -f '%z:%m:%i' "$$go_bin" 2>/dev/null || stat -c '%s:%Y:%i' "$$go_bin" 2>/dev/null || true)"; \
+	$(MAKE) --no-print-directory _build-slow BIN="$(BIN)" _BUILD_L1_ENV_SIG="$$go_bin:$$_gs:$${GOOS:-}|$${GOARCH:-}|$${CGO_ENABLED:-}|$${CGO_CFLAGS:-}|$${CGO_LDFLAGS:-}|$(_PEBBLE_GO_OVR_SIG)"
+
+_build-slow:
+	@set -e; \
 	mkdir -p "$(dir $(BIN))"; \
 	go_meta=$$(go env GOVERSION GOOS GOARCH CGO_ENABLED | tr '\n' '|'); \
-	slug="$$(printf '%s' '$(BIN)' | tr '/ ' '__')"; \
-	stamp="build/.stamps/go-pebble-$${slug}.stamp"; \
-	key_file="build/.stamps/go-pebble-$${slug}.key"; \
+	stamp="build/.stamps/go-pebble-$(_BIN_SLUG).stamp"; \
+	key_file="build/.stamps/go-pebble-$(_BIN_SLUG).key"; \
 	if ! FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py fetch --namespace go-pebble \
 		--git-path cmd/pebble --git-path internal --git-path go.mod --git-path go.sum --git-path scripts/go-build-tags.txt \
 		--extra-path internal/web/dist \
 		--salt "go=$$go_meta" --salt "cgo_flags=$${CGO_CFLAGS:-}|$${CGO_LDFLAGS:-}" --salt "tags=$(GO_TAGS)" --salt "ldflags=$(GO_LDFLAGS)" \
-		--output "$(BIN)" --stamp "$$stamp" --executable --key-out "$$key_file"; then \
-		nice -n 10 go build -p "$(PEBBLE_GO_JOBS)" -trimpath $(GO_TAG_FLAGS) -ldflags="$(GO_LDFLAGS)" -o "$(BIN)" ./cmd/pebble; \
+		--output "$(BIN)" --stamp "$$stamp" --executable --key-out "$$key_file" --l1-env-sig "$(_BUILD_L1_ENV_SIG)"; then \
+		$(PEBBLE_GO_NICE) go build -p "$(PEBBLE_GO_JOBS)" -trimpath $(GO_TAG_FLAGS) -ldflags="$(GO_LDFLAGS)" -o "$(BIN)" ./cmd/pebble; \
 		key=$$(cat "$$key_file" 2>/dev/null || true); \
 		FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py store --namespace go-pebble \
 			$${key:+--key "$$key"} \
 			--git-path cmd/pebble --git-path internal --git-path go.mod --git-path go.sum --git-path scripts/go-build-tags.txt \
 			--extra-path internal/web/dist \
 			--salt "go=$$go_meta" --salt "cgo_flags=$${CGO_CFLAGS:-}|$${CGO_LDFLAGS:-}" --salt "tags=$(GO_TAGS)" --salt "ldflags=$(GO_LDFLAGS)" \
-			--output "$(BIN)" --stamp "$$stamp" --max-entries 3; \
+			--output "$(BIN)" --stamp "$$stamp" --max-entries 3 --l1-env-sig "$(_BUILD_L1_ENV_SIG)"; \
 	fi; \
 	if [ "$(BIN)" = "bin/pebble" ]; then ln -sf pebble bin/bot-hub; fi
 
+DESKTOP_BIN ?= bin/bot-hub-desktop
+_DESKTOP_BIN_SLUG = $(subst /,_,$(DESKTOP_BIN))
+
 desktop:
-	go build -trimpath $(GO_TAG_FLAGS) -ldflags="$(GO_LDFLAGS)" -o bin/bot-hub-desktop ./cmd/bot-hub-desktop
+	@set -e; \
+	$(_PEBBLE_L1_HELPERS); \
+	l1_file="build/.stamps/go-desktop-$(_DESKTOP_BIN_SLUG).stamp.l1"; \
+	go_bin="$$(command -v go 2>/dev/null || true)"; \
+	if [ "$(FORCE_REBUILD)" != "1" ] && [ "$${PEBBLE_NO_BUILD_CACHE:-0}" != "1" ] && [ "$${PEBBLE_DISABLE_L1_FASTPATH:-0}" != "1" ] && [ -f "$$l1_file" ] && [ -f "$(DESKTOP_BIN)" ] && _l1_git_head; then \
+		. "$$l1_file"; \
+		_s="$$(_l1_stat3 "$$go_bin" "$(DESKTOP_BIN)" "$$_GIT_IDX_PATH")"; \
+		set -- $$_s; \
+		env_sig="$$go_bin:$$1:$${GOOS:-}|$${GOARCH:-}|$${CGO_ENABLED:-}|$${CGO_CFLAGS:-}|$${CGO_LDFLAGS:-}|$(_PEBBLE_GO_OVR_SIG)"; \
+		if [ "$$2" = "$$L1_OUT_STAT" ] && [ "$$env_sig" = "$$L1_ENV_SIG" ] && [ "$$_GIT_HEAD" = "$$L1_GIT_HEAD" ] && [ "$$3" = "$$L1_GIT_INDEX_STAT" ]; then \
+			if [ -z "$$(find cmd/bot-hub-desktop internal go.mod go.sum scripts/go-build-tags.txt version.json internal/web/dist -newer "$$l1_file" -print -quit 2>/dev/null)" ]; then \
+				echo "go-desktop: up-to-date (l1:$$L1_KEY_SHORT)"; \
+				exit 0; \
+			fi; \
+		fi; \
+	fi; \
+	_gs="$$(stat -f '%z:%m:%i' "$$go_bin" 2>/dev/null || stat -c '%s:%Y:%i' "$$go_bin" 2>/dev/null || true)"; \
+	$(MAKE) --no-print-directory _desktop-slow DESKTOP_BIN="$(DESKTOP_BIN)" _DESKTOP_L1_ENV_SIG="$$go_bin:$$_gs:$${GOOS:-}|$${GOARCH:-}|$${CGO_ENABLED:-}|$${CGO_CFLAGS:-}|$${CGO_LDFLAGS:-}|$(_PEBBLE_GO_OVR_SIG)"
+
+_desktop-slow:
+	@set -e; \
+	mkdir -p "$(dir $(DESKTOP_BIN))"; \
+	go_meta=$$(go env GOVERSION GOOS GOARCH CGO_ENABLED | tr '\n' '|'); \
+	stamp="build/.stamps/go-desktop-$(_DESKTOP_BIN_SLUG).stamp"; \
+	key_file="build/.stamps/go-desktop-$(_DESKTOP_BIN_SLUG).key"; \
+	if ! FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py fetch --namespace go-desktop \
+		--git-path cmd/bot-hub-desktop --git-path internal --git-path go.mod --git-path go.sum --git-path scripts/go-build-tags.txt \
+		--extra-path internal/web/dist \
+		--salt "go=$$go_meta" --salt "cgo_flags=$${CGO_CFLAGS:-}|$${CGO_LDFLAGS:-}" --salt "tags=$(GO_TAGS)" --salt "ldflags=$(GO_LDFLAGS)" \
+		--output "$(DESKTOP_BIN)" --stamp "$$stamp" --executable --key-out "$$key_file" --l1-env-sig "$(_DESKTOP_L1_ENV_SIG)"; then \
+		$(PEBBLE_GO_NICE) go build -p "$(PEBBLE_GO_JOBS)" -trimpath $(GO_TAG_FLAGS) -ldflags="$(GO_LDFLAGS)" -o "$(DESKTOP_BIN)" ./cmd/bot-hub-desktop; \
+		key=$$(cat "$$key_file" 2>/dev/null || true); \
+		FORCE_REBUILD="$(FORCE_REBUILD)" python3 scripts/build-cache.py store --namespace go-desktop \
+			$${key:+--key "$$key"} \
+			--git-path cmd/bot-hub-desktop --git-path internal --git-path go.mod --git-path go.sum --git-path scripts/go-build-tags.txt \
+			--extra-path internal/web/dist \
+			--salt "go=$$go_meta" --salt "cgo_flags=$${CGO_CFLAGS:-}|$${CGO_LDFLAGS:-}" --salt "tags=$(GO_TAGS)" --salt "ldflags=$(GO_LDFLAGS)" \
+			--output "$(DESKTOP_BIN)" --stamp "$$stamp" --max-entries 3 --l1-env-sig "$(_DESKTOP_L1_ENV_SIG)"; \
+	fi
 
 verify-wails:
 	@if [ -x ./scripts/verify-wails.sh ]; then \
@@ -226,10 +350,10 @@ test:
 	if [ "$$(uname -s)" = "Linux" ] && { ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists gtk4 webkitgtk-6.0 x11 2>/dev/null; }; then \
 		tags="$${tags:+$${tags},}purego"; \
 	fi; \
-	go test $${tags:+-tags="$$tags"} ./...
+	go test -p "$(PEBBLE_GO_JOBS)" $${tags:+-tags="$$tags"} ./...
 
 test-fast:
-	go test $(GO_TAG_FLAGS) ./internal/... ./cmd/pebble ./cmd/libbothub
+	go test -p "$(PEBBLE_GO_JOBS)" $(GO_TAG_FLAGS) ./internal/... ./cmd/pebble ./cmd/libbothub
 
 check-i18n:
 	go test -v ./internal/i18ncheck
@@ -240,7 +364,8 @@ check-native:
 check-web:
 	go test -v ./internal/webcheck
 
-check-ui: check-native check-web check-i18n
+check-ui:
+	go test -p "$(PEBBLE_GO_JOBS)" -v ./internal/nativecheck ./internal/webcheck ./internal/i18ncheck
 
 check-arch:
 	go test -v ./internal/archcheck

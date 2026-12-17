@@ -8,20 +8,32 @@ def _file_disk_bytes(st: os.stat_result) -> int:
     if blocks is not None and blocks > 0: return blocks * 512
     return st.st_size
 def dir_size_bytes(path: Path) -> int:
-    if not path.exists() and not path.is_symlink(): return 0
-    if path.is_symlink(): return 0
-    if path.is_file():
-        try:
-            return _file_disk_bytes(path.stat())
-        except OSError: return 0
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return 0
+    if os.path.islink(path):
+        return 0
+    if not os.path.isdir(path):
+        return _file_disk_bytes(st)
     total = 0
-    for dirpath, _, filenames in os.walk(path):
-        for fn in filenames:
-            fp = Path(dirpath) / fn
-            if fp.is_symlink(): continue
-            try:
-                total += _file_disk_bytes(fp.stat())
-            except OSError: pass
+    stack = [os.fspath(path)]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        else:
+                            total += _file_disk_bytes(entry.stat(follow_symlinks=False))
+                    except OSError:
+                        pass
+        except OSError:
+            pass
     return total
 def format_bytes(num: int) -> str:
     val = float(num)
@@ -46,18 +58,18 @@ def worktree_has_active_process(wt_path: Path, cmds: list[str]) -> bool:
 def latest_mtime_within(paths: list[Path]) -> float:
     latest = 0.0
     for p in paths:
-        if not p.exists(): continue
         try:
-            st = p.stat()
+            st = os.stat(p)
             if st.st_mtime > latest: latest = st.st_mtime
         except OSError: continue
-        if p.is_dir():
+        if os.path.isdir(p):
             try:
-                for child in p.iterdir():
-                    try:
-                        cst = child.stat()
-                        if cst.st_mtime > latest: latest = cst.st_mtime
-                    except OSError: pass
+                with os.scandir(p) as it:
+                    for entry in it:
+                        try:
+                            cst = entry.stat()
+                            if cst.st_mtime > latest: latest = cst.st_mtime
+                        except OSError: pass
             except OSError: pass
     return latest
 def remove_path(path: Path, dry_run: bool) -> int:
