@@ -369,6 +369,8 @@ type Hub struct {
 	cacheExploreCounts                                           map[string]int
 	nowFunc                                                      atomic.Pointer[func() time.Time]
 	afterFunc                                                    atomic.Pointer[func(d time.Duration, cb func()) hubTimer]
+	idleCompactGraceOverride                                     atomic.Int64
+	expandedFileCache                                            expandedBlockFileCache
 	turnRetryBackoff                                             atomic.Pointer[func(retryIdx int) time.Duration]
 	execPlaneMu                                                  sync.Mutex
 	execPlane                                                    *hubExecPlaneState

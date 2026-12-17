@@ -25,6 +25,7 @@ type SendOptions struct {
 	OnText            func(chunk string)
 	OnToolUse         func(toolName string)
 	autoCompact       bool
+	pebbleCompact     bool
 	displayText       string
 	steered           bool
 }
@@ -33,7 +34,7 @@ func isInternalSystemWakeupSource(opts SendOptions) bool {
 	if opts.FromBotID != "" {
 		return false
 	}
-	if opts.autoCompact {
+	if opts.autoCompact || opts.pebbleCompact {
 		return true
 	}
 	src := strings.TrimSpace(opts.Source)
@@ -740,6 +741,17 @@ func (h *Hub) HandleInput(ctx context.Context, botID, rawInput string, opts Send
 	if res, handled, err := h.handleInstantInput(botID, input, opts); handled {
 		return res, err
 	}
+	if harness.IsCompactCommand(input) {
+		if bot, ok := h.GetBot(botID); ok {
+			h.lanesMu.RLock()
+			sc := bot.EffectiveSessionContext(h.cfg)
+			h.lanesMu.RUnlock()
+			if h.shouldInterceptSlashCompact(bot, sc) {
+				focus := strings.TrimSpace(strings.TrimPrefix(input, "/compact"))
+				return h.RunPebbleCompact(ctx, botID, focus)
+			}
+		}
+	}
 	if m := rippleCmdRe.FindStringSubmatch(input); len(m) == 2 && strings.TrimSpace(m[1]) != "" {
 		goal := strings.TrimSpace(m[1])
 		r, err := h.CreateRipple(ctx, RippleCreateRequest{BotID: botID, Goal: goal})
@@ -789,6 +801,24 @@ func (h *Hub) HandleInputAsyncWithReceipt(botID, rawInput string, opts SendOptio
 	input := strings.TrimSpace(rawInput)
 	if res, handled, err := h.handleInstantInput(botID, input, opts); handled {
 		return res, SendReceipt{}, false, err
+	}
+	if harness.IsCompactCommand(input) {
+		if bot, ok := h.GetBot(botID); ok {
+			h.lanesMu.RLock()
+			sc := bot.EffectiveSessionContext(h.cfg)
+			h.lanesMu.RUnlock()
+			if h.shouldInterceptSlashCompact(bot, sc) {
+				focus := strings.TrimSpace(strings.TrimPrefix(input, "/compact"))
+				enqueued, err := h.EnqueuePebbleCompactAsync(botID, focus)
+				if err != nil {
+					return nil, SendReceipt{}, false, err
+				}
+				if !enqueued {
+					return &harness.TurnResult{BotID: botID, Text: "No active session to compact (or compaction already queued)."}, SendReceipt{}, false, nil
+				}
+				return nil, SendReceipt{AppliedMode: AppliedDeliveryQueued}, true, nil
+			}
+		}
 	}
 	dispatchAsk := func(targetID, forwarded string) error {
 		if err := h.validateMessageBotTarget(botID, targetID, opts.Hop); err != nil {

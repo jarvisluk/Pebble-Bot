@@ -1,0 +1,1949 @@
+package hub
+
+import (
+	"bot-hub/internal/cachewindow"
+	"bot-hub/internal/config"
+	"bot-hub/internal/harness"
+	"bot-hub/internal/state"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	CompactionGateNone        = "none"
+	CompactionGateSoftNudge   = "soft_nudge"
+	CompactionGateHardCompact = "hard_compact"
+
+	maxCompactedBlocksPromptRunes = 8000
+	defaultExpandInlineMaxChars   = 8000
+	t1DistillTriggerCount         = 5
+	t1DistillFoldCount            = 3
+	expandedBlockFileCacheCap     = 64
+	formattedBlockCacheCap        = 256
+)
+
+type expandedBlockFileKey struct {
+	workspace string
+	blockID   string
+}
+
+type expandedBlockFileEntry struct {
+	filePath         string
+	totalMessages    int
+	returnedMessages int
+	lineIndex        []ExpandedMessageIndex
+	size             int64
+	modTimeUnixNano  int64
+}
+
+type expandedBlockFileCache struct {
+	mu      sync.RWMutex
+	entries map[expandedBlockFileKey]expandedBlockFileEntry
+}
+
+func (c *expandedBlockFileCache) get(key expandedBlockFileKey) (expandedBlockFileEntry, bool) {
+	c.mu.RLock()
+	ent, ok := c.entries[key]
+	c.mu.RUnlock()
+	return ent, ok
+}
+
+func (c *expandedBlockFileCache) put(key expandedBlockFileKey, ent expandedBlockFileEntry) {
+	c.mu.Lock()
+	if c.entries == nil {
+		c.entries = make(map[expandedBlockFileKey]expandedBlockFileEntry, 16)
+	} else if len(c.entries) >= expandedBlockFileCacheCap {
+		if _, exists := c.entries[key]; !exists {
+			// Bounded eviction: clear half or reset map to keep O(1) memory bound.
+			c.entries = make(map[expandedBlockFileKey]expandedBlockFileEntry, 16)
+		}
+	}
+	c.entries[key] = ent
+	c.mu.Unlock()
+}
+
+type formattedBlockCacheKey struct {
+	id           string
+	supersededBy string
+	sessionID    string
+	topic        string
+	createdAt    string
+	tier         int
+	msgCount     int
+	summaryLen   int
+	keyFilesLen  int
+	openTasksLen int
+	contentHash  uint64
+}
+
+type formattedBlockCacheEntry struct {
+	text  string
+	runes int
+}
+
+type formattedBlocksResultEntry struct {
+	maxRunes int
+	keys     []formattedBlockCacheKey
+	result   string
+}
+
+var formattedBlockCache struct {
+	mu      sync.RWMutex
+	entries map[formattedBlockCacheKey]formattedBlockCacheEntry
+}
+
+const formattedBlocksResultCacheCap = 64
+
+var formattedBlocksResultCache struct {
+	mu      sync.RWMutex
+	entries map[uint64]formattedBlocksResultEntry
+}
+
+func mixStringFNV1a(h uint64, s string) uint64 {
+	const prime64 = 1099511628211
+	h ^= uint64(len(s))
+	h *= prime64
+	i := 0
+	n := len(s)
+	if n >= 32 {
+		h2 := h ^ 0x9e3779b97f4a7c15
+		h3 := h ^ 0xbf58476d1ce4e5b9
+		h4 := h ^ 0x94d049bb133111eb
+		for ; i+32 <= n; i += 32 {
+			chunk := s[i : i+32]
+			_ = chunk[31]
+			w1 := uint64(chunk[0]) | uint64(chunk[1])<<8 | uint64(chunk[2])<<16 | uint64(chunk[3])<<24 |
+				uint64(chunk[4])<<32 | uint64(chunk[5])<<40 | uint64(chunk[6])<<48 | uint64(chunk[7])<<56
+			w2 := uint64(chunk[8]) | uint64(chunk[9])<<8 | uint64(chunk[10])<<16 | uint64(chunk[11])<<24 |
+				uint64(chunk[12])<<32 | uint64(chunk[13])<<40 | uint64(chunk[14])<<48 | uint64(chunk[15])<<56
+			w3 := uint64(chunk[16]) | uint64(chunk[17])<<8 | uint64(chunk[18])<<16 | uint64(chunk[19])<<24 |
+				uint64(chunk[20])<<32 | uint64(chunk[21])<<40 | uint64(chunk[22])<<48 | uint64(chunk[23])<<56
+			w4 := uint64(chunk[24]) | uint64(chunk[25])<<8 | uint64(chunk[26])<<16 | uint64(chunk[27])<<24 |
+				uint64(chunk[28])<<32 | uint64(chunk[29])<<40 | uint64(chunk[30])<<48 | uint64(chunk[31])<<56
+			h = (h ^ w1) * prime64
+			h2 = (h2 ^ w2) * prime64
+			h3 = (h3 ^ w3) * prime64
+			h4 = (h4 ^ w4) * prime64
+		}
+		h = (h ^ h2) * prime64
+		h3 = (h3 ^ h4) * prime64
+		h = (h ^ h3) * prime64
+	}
+	for ; i+8 <= n; i += 8 {
+		chunk := s[i : i+8]
+		_ = chunk[7]
+		w := uint64(chunk[0]) | uint64(chunk[1])<<8 | uint64(chunk[2])<<16 | uint64(chunk[3])<<24 |
+			uint64(chunk[4])<<32 | uint64(chunk[5])<<40 | uint64(chunk[6])<<48 | uint64(chunk[7])<<56
+		h = (h ^ w) * prime64
+	}
+	for ; i < n; i++ {
+		h = (h ^ uint64(s[i])) * prime64
+	}
+	return h
+}
+
+func hashCompactionBlockContent(b *state.CompactionBlock) uint64 {
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	h := mixStringFNV1a(offset64, b.Summary)
+	h ^= uint64(len(b.KeyFiles))
+	h *= prime64
+	for _, kf := range b.KeyFiles {
+		h = mixStringFNV1a(h, kf)
+	}
+	h ^= uint64(len(b.OpenTasks))
+	h *= prime64
+	for _, ot := range b.OpenTasks {
+		h = mixStringFNV1a(h, ot)
+	}
+	return h
+}
+
+func makeFormattedBlockCacheKey(b *state.CompactionBlock) formattedBlockCacheKey {
+	return formattedBlockCacheKey{
+		id:           b.ID,
+		supersededBy: b.SupersededBy,
+		sessionID:    b.SessionID,
+		topic:        b.Topic,
+		createdAt:    b.CreatedAt,
+		tier:         b.Tier,
+		msgCount:     b.MsgCount,
+		summaryLen:   len(b.Summary),
+		keyFilesLen:  len(b.KeyFiles),
+		openTasksLen: len(b.OpenTasks),
+		contentHash:  hashCompactionBlockContent(b),
+	}
+}
+
+func hashFormattedBlocksRequest(blocks []state.CompactionBlock, maxRunes int) (uint64, bool) {
+	return hashFormattedBlocksRequestWithKeys(blocks, maxRunes, nil)
+}
+
+func hashFormattedBlocksRequestWithKeys(blocks []state.CompactionBlock, maxRunes int, outKeys []formattedBlockCacheKey) (uint64, bool) {
+	const (
+		offset64 = 14695981039346656037
+		prime64  = 1099511628211
+	)
+	h := uint64(offset64)
+	mixUint := func(v uint64) {
+		h ^= v
+		h *= prime64
+	}
+	mixUint(uint64(maxRunes))
+	mixUint(uint64(len(blocks)))
+	for i := range blocks {
+		b := &blocks[i]
+		if b.ID == "" {
+			return 0, false
+		}
+		key := makeFormattedBlockCacheKey(b)
+		if i < len(outKeys) {
+			outKeys[i] = key
+		}
+		h = mixStringFNV1a(h, b.ID)
+		if b.SupersededBy != "" {
+			h = mixStringFNV1a(h, b.SupersededBy)
+		}
+		if b.CreatedAt != "" {
+			h = mixStringFNV1a(h, b.CreatedAt)
+		}
+		mixUint(key.contentHash)
+		mixUint(uint64(len(b.Summary)))
+		mixUint(uint64(b.Tier)<<32 | uint64(b.MsgCount))
+	}
+	return h, true
+}
+
+func isValidCompactionBlockID(id string) bool {
+	if len(id) == 0 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+const pebbleCompactionSystemDoctrine = `Compacted history blocks (<pebble_compacted_block>) are concise summaries of archived turns, not verbatim transcripts.
+When exact code lines, stack traces, config values, or verbatim prior messages are needed, NEVER guess from a summary.
+Call search_history to locate the block or message, then expand_compacted_block(blockId="...", mode="file") (or recall_session) to read the exact source.`
+
+const pebbleSoftNudgePromptSuffix = `[System Note: Context has accumulated substantial history in this session.
+If this task milestone is wrapping up, you may call checkpoint_session(defer=true, topic="...", summary="...") alongside your final reply so the next turn starts cleanly.]`
+
+var (
+	validCompactionBlockIDRe = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+	pebbleCompactTagRe       = regexp.MustCompile(`(?s)<pebble_compact_summary>\s*(.*?)\s*</pebble_compact_summary>`)
+)
+
+// CompactionGateResult holds the dual-gate evaluation state and token metrics.
+type CompactionGateResult struct {
+	State                 string `json:"state"`
+	ContextTokens         int    `json:"contextTokens"`
+	EstimatedFromMessages bool   `json:"estimatedFromMessages,omitempty"`
+	LastCompactAfter      int    `json:"lastCompactAfter"`
+	GrowthTokens          int    `json:"growthTokens"`
+	MinGrowthTokens       int    `json:"minGrowthTokens"`
+	ContextWindowTokens   int    `json:"contextWindowTokens"`
+	SoftCompactTokens     int    `json:"softCompactTokens"`
+	HardCompactTokens     int    `json:"hardCompactTokens"`
+}
+
+// CheckpointSessionInput is the Hub API input for checkpointing a bot session.
+type CheckpointSessionInput struct {
+	Topic     string   `json:"topic"`
+	Summary   string   `json:"summary"`
+	KeyFiles  []string `json:"keyFiles,omitempty"`
+	OpenTasks []string `json:"openTasks,omitempty"`
+	Defer     bool     `json:"defer"`
+}
+
+// CheckpointSessionResult is returned by (*Hub).CheckpointSession.
+type CheckpointSessionResult struct {
+	Block        state.CompactionBlock `json:"block"`
+	Deferred     bool                  `json:"deferred"`
+	Rotated      bool                  `json:"rotated"`
+	NewSessionID string                `json:"newSessionId,omitempty"`
+}
+
+// ContextStatusResult is returned by (*Hub).GetContextStatus.
+type ContextStatusResult struct {
+	BotID                 string                  `json:"botId"`
+	SessionID             string                  `json:"sessionId"`
+	Harness               string                  `json:"harness"`
+	CompactionMode        string                  `json:"compactionMode"`
+	ContextTokens         int                     `json:"contextTokens"`
+	EstimatedGrowthTokens int                     `json:"estimatedGrowthTokens"`
+	ContextWindowTokens   int                     `json:"contextWindowTokens"`
+	SoftThresholdTokens   int                     `json:"softThresholdTokens"`
+	HardThresholdTokens   int                     `json:"hardThresholdTokens"`
+	GateState             string                  `json:"gateState"`
+	ActiveBlocks          []state.CompactionBlock `json:"activeBlocks"`
+}
+
+// ExpandedMessageIndex describes the 1-based line range of a message inside an expanded markdown file.
+type ExpandedMessageIndex struct {
+	Index     int    `json:"index"`
+	MessageID string `json:"messageId"`
+	Role      string `json:"role"`
+	CreatedAt string `json:"createdAt"`
+	StartLine int    `json:"startLine"`
+	EndLine   int    `json:"endLine"`
+}
+
+// ExpandCompactedBlockResult is returned by (*Hub).ExpandCompactedBlock.
+type ExpandCompactedBlockResult struct {
+	Block            state.CompactionBlock  `json:"block"`
+	Mode             string                 `json:"mode"`
+	FilePath         string                 `json:"filePath,omitempty"`
+	TotalMessages    int                    `json:"totalMessages"`
+	ReturnedMessages int                    `json:"returnedMessages"`
+	LineIndex        []ExpandedMessageIndex `json:"lineIndex,omitempty"`
+	Messages         []state.ChatMessage    `json:"messages,omitempty"`
+	Truncated        bool                   `json:"truncated,omitempty"`
+}
+
+type pebbleCompactSummaryPayload struct {
+	Topic     string   `json:"topic"`
+	Summary   string   `json:"summary"`
+	KeyFiles  []string `json:"key_files,omitempty"`
+	KeyFilesC []string `json:"keyFiles,omitempty"`
+	OpenTasks []string `json:"open_tasks,omitempty"`
+	OpenTaskC []string `json:"openTasks,omitempty"`
+}
+
+type parsedCompactionSummary struct {
+	Topic     string
+	Summary   string
+	KeyFiles  []string
+	OpenTasks []string
+}
+
+type idleCompactSpec struct {
+	botID         string
+	sessionID     string
+	harness       string
+	model         string
+	turnCount     int
+	contextTokens int
+	sessionGen    uint64
+}
+
+func isPebbleCompactSource(opts SendOptions) bool { return opts.pebbleCompact }
+
+func isSyntheticCompactSource(opts SendOptions) bool { return opts.autoCompact || opts.pebbleCompact }
+
+func (h *Hub) setIdleCompactGraceDuration(d time.Duration) {
+	if h == nil {
+		return
+	}
+	h.idleCompactGraceOverride.Store(int64(d))
+}
+
+func (h *Hub) effectiveIdleCompactGrace(sc *config.SessionContextConfig) time.Duration {
+	if h != nil {
+		if ov := h.idleCompactGraceOverride.Load(); ov > 0 {
+			return time.Duration(ov)
+		}
+	}
+	sec := sc.EffectiveIdleCompactGraceSec()
+	if sec <= 0 {
+		return 0
+	}
+	return time.Duration(sec) * time.Second
+}
+
+// effectiveCompactionMode resolves the bot's effective compaction mode ("auto", "pebble_rollover", or "native").
+func (h *Hub) effectiveCompactionMode(bot config.BotConfig, sc *config.SessionContextConfig) string {
+	_ = bot
+	return sc.EffectiveCompactionMode()
+}
+
+func (h *Hub) shouldSuppressNativeAutoCompact(sc *config.SessionContextConfig) bool {
+	return sc.EffectiveCompactionMode() == config.CompactionModePebbleRollover
+}
+
+func (h *Hub) shouldInterceptSlashCompact(bot config.BotConfig, sc *config.SessionContextConfig) bool {
+	if sc.EffectiveCompactionMode() == config.CompactionModePebbleRollover {
+		return true
+	}
+	if h.HarnessSupportsCompact(bot.Harness) {
+		return false
+	}
+	if h.store == nil {
+		return false
+	}
+	sess, ok := h.store.Get(bot.ID)
+	return ok && sess.ID != "" && sess.Status == "active" && sess.TurnCount > 0
+}
+
+// EvaluateCompactionGate evaluates the dual-gate (growth + soft/hard threshold) for a session.
+func (h *Hub) EvaluateCompactionGate(botID, harnessName string, sess state.SessionRecord, cfg config.SessionContextConfig) CompactionGateResult {
+	var lane *botLane
+	if h != nil && botID != "" && sess.ID != "" {
+		h.lanesMu.RLock()
+		lane = h.lanes[botID]
+		h.lanesMu.RUnlock()
+	}
+	return h.evaluateCompactionGateWithLane(lane, harnessName, sess, &cfg)
+}
+
+func (h *Hub) evaluateCompactionGateWithLane(lane *botLane, harnessName string, sess state.SessionRecord, cfg *config.SessionContextConfig) CompactionGateResult {
+	windowTokens := effectiveContextWindowTokens(cfg, sess.LastContextWindowTokens)
+	minGrowth := cfg.EffectiveMinCompactGrowthTokens()
+	softPct := cfg.EffectiveSoftCompactThresholdPct()
+	hardPct := cfg.EffectiveAutoCompactThresholdPct()
+	softTokens := windowTokens * softPct / 100
+	hardTokens := windowTokens * hardPct / 100
+
+	contextTokens := sess.LastContextTokens
+	lastCompactAfter := 0
+	estimated := false
+
+	if lane != nil && sess.ID != "" {
+		lane.compactMu.Lock()
+		if lane.lastCompactSessionID == sess.ID && lane.lastCompactHarness == harnessName && lane.lastCompactAfterTokens > 0 {
+			lastCompactAfter = lane.lastCompactAfterTokens
+		}
+		lane.compactMu.Unlock()
+	}
+
+	// Only consult harness binding when token/window telemetry is missing on the session record
+	// or when a prior turn may have recorded a persisted compact baseline not yet in lane memory.
+	needBinding := contextTokens <= 0 || sess.LastContextWindowTokens <= 0 || (lastCompactAfter == 0 && sess.TurnCount > 0)
+	if needBinding && h != nil && h.store != nil && sess.ID != "" && harnessName != "" {
+		if binding, ok, err := h.store.GetHarnessBinding(state.HarnessBindingOwnerSession, sess.ID, harnessName); err == nil && ok {
+			if contextTokens <= 0 && binding.LastContextTokens > 0 {
+				contextTokens = binding.LastContextTokens
+			}
+			if binding.LastCompactAfterTokens > lastCompactAfter {
+				lastCompactAfter = binding.LastCompactAfterTokens
+			}
+			if sess.LastContextWindowTokens <= 0 && binding.LastContextWindowTokens > 0 {
+				windowTokens = effectiveContextWindowTokens(cfg, binding.LastContextWindowTokens)
+				softTokens = windowTokens * softPct / 100
+				hardTokens = windowTokens * hardPct / 100
+			}
+		}
+	}
+
+	if contextTokens <= 0 && h != nil && h.store != nil && sess.ID != "" {
+		if msgs, err := h.store.SessionContextMessagesAfterSeq(sess.ID, 0, ""); err == nil && len(msgs) > 0 {
+			totalChars := 0
+			for i := range msgs {
+				totalChars += len(msgs[i].Text)
+			}
+			if totalChars > 0 {
+				contextTokens = totalChars / 4
+				if contextTokens < 1 {
+					contextTokens = 1
+				}
+				estimated = true
+			}
+		}
+	}
+
+	growth := contextTokens - lastCompactAfter
+	if growth < 0 {
+		growth = 0
+	}
+
+	gateState := CompactionGateNone
+	if growth >= minGrowth {
+		if hardTokens > 0 && contextTokens >= hardTokens {
+			gateState = CompactionGateHardCompact
+		} else if softTokens > 0 && contextTokens >= softTokens {
+			gateState = CompactionGateSoftNudge
+		}
+	}
+
+	return CompactionGateResult{
+		State:                 gateState,
+		ContextTokens:         contextTokens,
+		EstimatedFromMessages: estimated,
+		LastCompactAfter:      lastCompactAfter,
+		GrowthTokens:          growth,
+		MinGrowthTokens:       minGrowth,
+		ContextWindowTokens:   windowTokens,
+		SoftCompactTokens:     softTokens,
+		HardCompactTokens:     hardTokens,
+	}
+}
+
+func (l *botLane) cancelIdleCompactTimer() (string, bool) {
+	if l == nil {
+		return "", false
+	}
+	l.idleCompactMu.Lock()
+	l.idleCompactSeq++
+	t := l.idleCompactTimer
+	sessID := l.idleCompactSessionID
+	l.idleCompactTimer = nil
+	l.idleCompactSessionID = ""
+	l.idleCompactMu.Unlock()
+	if t != nil {
+		t.Stop()
+		return sessID, true
+	}
+	return "", false
+}
+
+func (h *Hub) cancelIdleCompactTimer(lane *botLane, reason string) bool {
+	if lane == nil {
+		return false
+	}
+	sessID, cancelled := lane.cancelIdleCompactTimer()
+	if cancelled && h != nil {
+		h.logCacheDiag("info", "idle_compact_cancelled", map[string]string{
+			"bot":     lane.bot.ID,
+			"session": sessID,
+			"reason":  reason,
+		})
+	}
+	return cancelled
+}
+
+func (h *Hub) resolveTTLForIdleGate(bot config.BotConfig, sc *config.SessionContextConfig, sess state.SessionRecord, target cachewindow.Target, sessionTTL int) cachewindow.ResolvedTTL {
+	var prof cachewindow.Profile
+	if h != nil && h.store != nil {
+		if sp, found, err := h.store.GetCacheWindowProfile(target.Key()); err == nil && found {
+			prof = stateProfileToCacheWindow(sp)
+		}
+	}
+	return cachewindow.ResolveTTL(cachewindow.ResolveTTLInput{
+		Target:             target,
+		Profile:            prof,
+		SessionCacheTTLSec: sessionTTL,
+		ManualTTLSec:       sc.EffectiveManualTTLForHarness(bot.Harness),
+		FallbackTTLSec:     sc.EffectiveFallbackTTLSec(),
+	})
+}
+
+func (h *Hub) maybeHandlePostTurnUniversalCompact(lane *botLane, bot config.BotConfig, sc *config.SessionContextConfig, sess state.SessionRecord, target cachewindow.Target, sessionTTL int, sessionGen uint64, doRotate, isSlashCmd, isCompactTurn bool) bool {
+	if h == nil || lane == nil || doRotate || isSlashCmd || isCompactTurn || sess.ID == "" || h.isHubClosed() || h.IsDraining() {
+		return false
+	}
+	mode := h.effectiveCompactionMode(bot, sc)
+	if mode == config.CompactionModeNative {
+		return false
+	}
+	gate := h.EvaluateCompactionGate(bot.ID, bot.Harness, sess, *sc)
+	if gate.State == CompactionGateNone {
+		return false
+	}
+	// Hard threshold under pebble_rollover: enqueue synthetic compaction immediately post-turn.
+	if gate.State == CompactionGateHardCompact && mode == config.CompactionModePebbleRollover {
+		return h.enqueuePebbleCompactJob(lane, sess.ID, bot.Harness, gate.ContextTokens, false, sess.TurnCount, "")
+	}
+	// Soft threshold (or hard threshold for harnesses without native /compact):
+	// arm idle grace timer when TTL is unknown/non-deterministic OR compaction mode is pebble_rollover.
+	eligibleGate := gate.State == CompactionGateSoftNudge || (gate.State == CompactionGateHardCompact && !h.HarnessSupportsCompact(bot.Harness))
+	if !eligibleGate {
+		return false
+	}
+	resolvedTTL := h.resolveTTLForIdleGate(bot, sc, sess, target, sessionTTL)
+	unknownTTL := !isPreExpiryWarmEligibleTarget(target, resolvedTTL) || resolvedTTL.Source == "" || resolvedTTL.Source == cachewindow.TTLSourceFallback
+	if mode != config.CompactionModePebbleRollover && !unknownTTL {
+		return false
+	}
+	return h.maybeArmIdleCompactTimer(lane, bot, sc, sess.ID, sess.TurnCount, gate.ContextTokens, sessionGen)
+}
+
+func (h *Hub) maybeArmIdleCompactTimer(lane *botLane, bot config.BotConfig, sc *config.SessionContextConfig, sessionID string, turnNum, contextTokens int, sessionGen uint64) bool {
+	if h == nil || lane == nil || sessionID == "" || h.isHubClosed() || h.IsDraining() {
+		return false
+	}
+	grace := h.effectiveIdleCompactGrace(sc)
+	if grace <= 0 {
+		return false
+	}
+	if lane.queued.Load() > 0 || lane.compacting.Load() || lane.autoCompactQueued.Load() {
+		return false
+	}
+	lane.enqueueMu.Lock()
+	stopping := lane.stopping
+	lane.enqueueMu.Unlock()
+	if stopping || lane.sessionGen.Load() != sessionGen {
+		return false
+	}
+	spec := idleCompactSpec{
+		botID:         bot.ID,
+		sessionID:     sessionID,
+		harness:       bot.Harness,
+		model:         bot.Model,
+		turnCount:     turnNum,
+		contextTokens: contextTokens,
+		sessionGen:    sessionGen,
+	}
+	lane.idleCompactMu.Lock()
+	lane.idleCompactSeq++
+	seq := lane.idleCompactSeq
+	prev := lane.idleCompactTimer
+	lane.idleCompactTimer = nil
+	lane.idleCompactSessionID = ""
+	lane.idleCompactMu.Unlock()
+	if prev != nil {
+		prev.Stop()
+	}
+	timer := h.startTimer(grace, func() {
+		h.fireIdleCompactTimer(lane, spec, seq)
+	})
+	lane.idleCompactMu.Lock()
+	if lane.idleCompactSeq == seq && !h.isHubClosed() && lane.sessionGen.Load() == sessionGen {
+		lane.idleCompactTimer = timer
+		lane.idleCompactSessionID = sessionID
+		lane.idleCompactMu.Unlock()
+		h.logCacheDiag("info", "idle_compact_armed", map[string]string{
+			"bot":            bot.ID,
+			"session":        sessionID,
+			"harness":        bot.Harness,
+			"grace_ms":       strconv.FormatInt(grace.Milliseconds(), 10),
+			"context_tokens": strconv.Itoa(contextTokens),
+		})
+		return true
+	}
+	lane.idleCompactMu.Unlock()
+	if timer != nil {
+		timer.Stop()
+	}
+	return false
+}
+
+func (h *Hub) fireIdleCompactTimer(lane *botLane, spec idleCompactSpec, seq uint64) {
+	if h == nil || lane == nil {
+		return
+	}
+	lane.idleCompactMu.Lock()
+	if lane.idleCompactSeq != seq {
+		lane.idleCompactMu.Unlock()
+		return
+	}
+	lane.idleCompactSeq++
+	lane.idleCompactTimer = nil
+	lane.idleCompactSessionID = ""
+	lane.idleCompactMu.Unlock()
+
+	if h.isHubClosed() || h.IsDraining() {
+		return
+	}
+	if lane.busy.Load() || lane.compacting.Load() || lane.queued.Load() > 0 || lane.queuedUser.Load() > 0 || lane.autoCompactQueued.Load() {
+		return
+	}
+	if lane.sessionGen.Load() != spec.sessionGen {
+		return
+	}
+	if h.hasActiveBotSubtasks(spec.botID) {
+		return
+	}
+	h.lanesMu.RLock()
+	curLane := h.lanes[spec.botID]
+	var bot config.BotConfig
+	var sc *config.SessionContextConfig
+	if curLane == lane {
+		bot = lane.bot
+		sc = bot.EffectiveSessionContext(h.cfg)
+	}
+	h.lanesMu.RUnlock()
+	if curLane != lane || bot.Harness != spec.harness || strings.TrimSpace(bot.Model) != strings.TrimSpace(spec.model) {
+		return
+	}
+	if h.effectiveCompactionMode(bot, sc) == config.CompactionModeNative || h.store == nil {
+		return
+	}
+	sess, ok := h.store.Get(bot.ID)
+	if !ok || sess.ID != spec.sessionID || sess.Status != "active" || sess.TurnCount != spec.turnCount {
+		return
+	}
+	gate := h.EvaluateCompactionGate(bot.ID, bot.Harness, sess, *sc)
+	if gate.State == CompactionGateNone {
+		return
+	}
+	if h.enqueuePebbleCompactJob(lane, sess.ID, bot.Harness, gate.ContextTokens, true, sess.TurnCount, "") {
+		h.logCacheDiag("info", "idle_compact_fired", map[string]string{
+			"bot":           bot.ID,
+			"session":       sess.ID,
+			"harness":       bot.Harness,
+			"before_tokens": strconv.Itoa(gate.ContextTokens),
+		})
+	}
+}
+
+func (h *Hub) enqueuePebbleCompactJob(lane *botLane, sessionID, harnessKind string, beforeTokens int, requireIdle bool, expectedTurnCount int, focus string) bool {
+	_, ok := h.enqueuePebbleCompactJobWithResp(context.Background(), lane, sessionID, harnessKind, beforeTokens, requireIdle, expectedTurnCount, focus)
+	return ok
+}
+
+func (h *Hub) enqueuePebbleCompactJobWithResp(ctx context.Context, lane *botLane, sessionID, harnessKind string, beforeTokens int, requireIdle bool, expectedTurnCount int, focus string) (chan turnResponse, bool) {
+	if lane == nil || sessionID == "" || harnessKind == "" {
+		return nil, false
+	}
+	if !lane.autoCompactQueued.CompareAndSwap(false, true) {
+		return nil, false
+	}
+	baseCtx := ctx
+	if baseCtx == nil {
+		baseCtx = h.bgCtx
+	}
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	now := h.now()
+	respCh := make(chan turnResponse, 1)
+	job := turnJob{
+		ctx:                     baseCtx,
+		prompt:                  buildPebbleCompactSyntheticPrompt(focus),
+		opts:                    SendOptions{Source: "pebble_compact", pebbleCompact: true},
+		queuedSessionID:         sessionID,
+		queuedHarness:           harnessKind,
+		autoCompactBeforeTokens: beforeTokens,
+		autoCompactExpectedTurn: expectedTurnCount,
+		respCh:                  respCh,
+	}
+	lane.enqueueMu.Lock()
+	if lane.stopping {
+		lane.enqueueMu.Unlock()
+		lane.autoCompactQueued.Store(false)
+		return nil, false
+	}
+	lane.queueMu.Lock()
+	if requireIdle && (lane.busy.Load() || lane.compacting.Load() || len(lane.pendingJobs) > 0 || lane.queued.Load() > 0 || lane.queuedUser.Load() > 0) {
+		lane.queueMu.Unlock()
+		lane.enqueueMu.Unlock()
+		lane.autoCompactQueued.Store(false)
+		return nil, false
+	}
+	lane.nextMemSeq++
+	lane.pushQueuedLocked(&queuedBotJob{
+		id:           -lane.nextMemSeq,
+		priority:     state.DeliveryPriorityMaintenance,
+		mode:         state.DeliveryModeQueue,
+		createdAt:    now.UTC().Format(time.RFC3339Nano),
+		msgPersisted: true,
+		job:          job,
+	})
+	lane.queueMu.Unlock()
+	lane.enqueueMu.Unlock()
+	lane.signalWake()
+	return respCh, true
+}
+
+func buildPebbleCompactSyntheticPrompt(focus string) string {
+	var b strings.Builder
+	b.WriteString("[Pebble Internal Compaction Request — do not address the user directly]\n")
+	b.WriteString("Produce a structured compaction summary of the current session so Pebble can safely roll over to a fresh session without losing critical context.\n")
+	b.WriteString("Keep verbatim: file paths, symbol/function names, confirmed architectural decisions, exact error messages, and open tasks.\n")
+	b.WriteString("Drop: verbose command logs, raw tool dumps, and already-consumed exploratory reads.\n")
+	if trimmed := strings.TrimSpace(focus); trimmed != "" {
+		b.WriteString("Additional focus requested by user: ")
+		b.WriteString(trimmed)
+		b.WriteString("\n")
+	}
+	b.WriteString("Respond ONLY with a single <pebble_compact_summary> block containing valid JSON:\n")
+	b.WriteString("<pebble_compact_summary>\n")
+	b.WriteString(`{"topic":"concise topic title","summary":"structured factual summary","key_files":["path/to/file.go"],"open_tasks":["remaining task"]}`)
+	b.WriteString("\n</pebble_compact_summary>")
+	return b.String()
+}
+
+func parsePebbleCompactOutput(raw string) parsedCompactionSummary {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return parsedCompactionSummary{
+			Topic:   "Session checkpoint",
+			Summary: "Session compacted into an archived block.",
+		}
+	}
+	candidate := trimmed
+	if m := pebbleCompactTagRe.FindStringSubmatch(trimmed); len(m) == 2 {
+		candidate = strings.TrimSpace(m[1])
+	}
+	// Strip markdown json fences if present.
+	candidate = strings.TrimPrefix(candidate, "```json")
+	candidate = strings.TrimPrefix(candidate, "```")
+	candidate = strings.TrimSuffix(candidate, "```")
+	candidate = strings.TrimSpace(candidate)
+
+	if start := strings.Index(candidate, "{"); start >= 0 {
+		if end := strings.LastIndex(candidate, "}"); end > start {
+			jsonSlice := candidate[start : end+1]
+			var payload pebbleCompactSummaryPayload
+			if err := json.Unmarshal([]byte(jsonSlice), &payload); err == nil {
+				summary := strings.TrimSpace(payload.Summary)
+				topic := strings.TrimSpace(payload.Topic)
+				keyFiles := mergeDedupStrings(payload.KeyFiles, payload.KeyFilesC)
+				openTasks := mergeDedupStrings(payload.OpenTasks, payload.OpenTaskC)
+				if summary != "" || topic != "" {
+					if topic == "" {
+						topic = deriveTopicFromText(summary)
+					}
+					if summary == "" {
+						summary = topic
+					}
+					return parsedCompactionSummary{
+						Topic:     topic,
+						Summary:   summary,
+						KeyFiles:  keyFiles,
+						OpenTasks: openTasks,
+					}
+				}
+			}
+		}
+	}
+
+	// Resilient plain-markdown fallback.
+	return parsedCompactionSummary{
+		Topic:   deriveTopicFromText(trimmed),
+		Summary: trimmed,
+	}
+}
+
+func deriveTopicFromText(text string) string {
+	for _, line := range strings.Split(text, "\n") {
+		clean := strings.TrimSpace(strings.TrimLeft(line, "#*- "))
+		if clean != "" {
+			return truncateRunes(clean, 80)
+		}
+	}
+	return "Session checkpoint"
+}
+
+func mergeDedupStrings(slices ...[]string) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, sl := range slices {
+		for _, item := range sl {
+			s := strings.TrimSpace(item)
+			if s == "" {
+				continue
+			}
+			if _, ok := seen[s]; ok {
+				continue
+			}
+			seen[s] = struct{}{}
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func buildDeterministicCompactionSummary(msgs []state.ChatMessage) parsedCompactionSummary {
+	if len(msgs) == 0 {
+		return parsedCompactionSummary{
+			Topic:   "Session checkpoint",
+			Summary: "Archived session compacted with deterministic fallback (no user/assistant messages recorded).",
+		}
+	}
+	topic := "Session checkpoint"
+	for _, m := range msgs {
+		if m.Role == "user" && strings.TrimSpace(m.Text) != "" {
+			topic = deriveTopicFromText(m.Text)
+			break
+		}
+	}
+	var lines []string
+	lines = append(lines, fmt.Sprintf("Deterministic compaction summary covering %d messages:", len(msgs)))
+	start := 0
+	if len(msgs) > 6 {
+		lines = append(lines, fmt.Sprintf("- Initial request: %s", truncateRunes(strings.TrimSpace(msgs[0].Text), 240)))
+		start = len(msgs) - 5
+	}
+	for i := start; i < len(msgs); i++ {
+		m := msgs[i]
+		txt := strings.TrimSpace(m.Text)
+		if txt == "" {
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("- [%s] %s", m.Role, truncateRunes(txt, 240)))
+	}
+	return parsedCompactionSummary{
+		Topic:   topic,
+		Summary: strings.Join(lines, "\n"),
+	}
+}
+
+func (h *Hub) fallbackPebbleCompactionSummary(ctx context.Context, bot config.BotConfig, sess state.SessionRecord) parsedCompactionSummary {
+	var msgs []state.ChatMessage
+	if h.store != nil && sess.ID != "" {
+		msgs, _ = h.store.SessionContextMessagesAfterSeq(sess.ID, 0, "")
+	}
+	if h.BackgroundModelConfigured() && len(msgs) > 0 {
+		var transcript strings.Builder
+		for _, m := range msgs {
+			txt := strings.TrimSpace(m.Text)
+			if txt == "" {
+				continue
+			}
+			fmt.Fprintf(&transcript, "[%s] %s\n", m.Role, truncateRunes(txt, 800))
+			if transcript.Len() > 16000 {
+				break
+			}
+		}
+		bgCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		defer cancel()
+		res, err := h.RunBackgroundTask(bgCtx, BackgroundRunOptions{
+			Kind:         BgTaskSessionFlush,
+			BotID:        bot.ID,
+			SystemPrompt: "Summarize the session into a single <pebble_compact_summary> JSON block with topic, summary, key_files, and open_tasks.",
+			Prompt:       buildPebbleCompactSyntheticPrompt("") + "\n\nSession transcript:\n" + transcript.String(),
+			TimeoutSec:   45,
+		})
+		if err == nil && res != nil && strings.TrimSpace(res.Text) != "" {
+			return parsePebbleCompactOutput(res.Text)
+		}
+	}
+	return buildDeterministicCompactionSummary(msgs)
+}
+
+func formatCompactionHandoffNote(block state.CompactionBlock) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Compacted block %s (topic: %s)\n", block.ID, block.Topic)
+	b.WriteString(strings.TrimSpace(block.Summary))
+	if len(block.KeyFiles) > 0 {
+		b.WriteString("\nKey files: ")
+		b.WriteString(strings.Join(block.KeyFiles, ", "))
+	}
+	if len(block.OpenTasks) > 0 {
+		b.WriteString("\nOpen tasks:\n")
+		for _, t := range block.OpenTasks {
+			b.WriteString("- ")
+			b.WriteString(t)
+			b.WriteString("\n")
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func (h *Hub) maybeDistillCompactionBlocks(botID string) {
+	if h == nil || h.store == nil || strings.TrimSpace(botID) == "" {
+		return
+	}
+	active, err := h.store.ListCompactionBlocks(botID, true, 100)
+	if err != nil || len(active) <= t1DistillTriggerCount {
+		return
+	}
+	var t1 []state.CompactionBlock
+	for _, b := range active {
+		if b.Tier == 1 && b.SupersededBy == "" {
+			t1 = append(t1, b)
+		}
+	}
+	if len(t1) <= t1DistillTriggerCount {
+		return
+	}
+	// ListCompactionBlocks returns newest-first; sort oldest-first so we fold the oldest 3.
+	sort.SliceStable(t1, func(i, j int) bool {
+		if t1[i].CreatedAt != t1[j].CreatedAt {
+			return t1[i].CreatedAt < t1[j].CreatedAt
+		}
+		return t1[i].ID < t1[j].ID
+	})
+	oldest := t1[:t1DistillFoldCount]
+	childIDs := make([]string, 0, len(oldest))
+	var topics, summaryParts []string
+	var keyFilesList, openTasksList [][]string
+	totalMsgs, totalBefore := 0, 0
+	for _, b := range oldest {
+		childIDs = append(childIDs, b.ID)
+		if b.Topic != "" {
+			topics = append(topics, b.Topic)
+		}
+		summaryParts = append(summaryParts, fmt.Sprintf("- [%s | %s]: %s", b.ID, b.Topic, truncateRunes(strings.TrimSpace(b.Summary), 400)))
+		keyFilesList = append(keyFilesList, b.KeyFiles)
+		openTasksList = append(openTasksList, b.OpenTasks)
+		totalMsgs += b.MsgCount
+		totalBefore += b.TokenBefore
+	}
+	distilledTopic := "Distilled: " + strings.Join(topics, " / ")
+	distilledTopic = truncateRunes(distilledTopic, 120)
+	distilledSummary := strings.Join(summaryParts, "\n")
+	t2 := state.CompactionBlock{
+		BotID:         botID,
+		SessionID:     oldest[len(oldest)-1].SessionID,
+		Tier:          2,
+		Topic:         distilledTopic,
+		Summary:       distilledSummary,
+		KeyFiles:      mergeDedupStrings(keyFilesList...),
+		OpenTasks:     mergeDedupStrings(openTasksList...),
+		FromMsgID:     oldest[0].FromMsgID,
+		ToMsgID:       oldest[len(oldest)-1].ToMsgID,
+		MsgCount:      totalMsgs,
+		TokenBefore:   totalBefore,
+		TokenAfter:    estimateTextTokens(distilledSummary) + 48,
+		ChildBlockIDs: childIDs,
+		CreatedAt:     h.now().UTC().Format(state.FixedWidthUTCFormat),
+	}
+	created, err := h.store.CreateCompactionBlock(t2)
+	if err != nil {
+		log.Printf("hub: failed to create T2 distilled compaction block for bot %s: %v", botID, err)
+		return
+	}
+	if err := h.store.SupersedeCompactionBlocks(childIDs, created.ID); err != nil {
+		log.Printf("hub: failed to supersede T1 blocks %v with %s: %v", childIDs, created.ID, err)
+	}
+}
+
+func (h *Hub) persistCompactionBlockForSession(botID string, sess state.SessionRecord, parsed parsedCompactionSummary, beforeTokens int) (state.CompactionBlock, error) {
+	var fromMsgID, toMsgID string
+	msgCount := 0
+	if h.store != nil && sess.ID != "" {
+		if msgs, err := h.store.SessionContextMessagesAfterSeq(sess.ID, 0, ""); err == nil && len(msgs) > 0 {
+			fromMsgID = msgs[0].ID
+			toMsgID = msgs[len(msgs)-1].ID
+			msgCount = len(msgs)
+		}
+	}
+	tokenAfter := estimateTextTokens(parsed.Summary) + 64
+	block := state.CompactionBlock{
+		BotID:       botID,
+		SessionID:   sess.ID,
+		Tier:        1,
+		Topic:       parsed.Topic,
+		Summary:     parsed.Summary,
+		KeyFiles:    parsed.KeyFiles,
+		OpenTasks:   parsed.OpenTasks,
+		FromMsgID:   fromMsgID,
+		ToMsgID:     toMsgID,
+		MsgCount:    msgCount,
+		TokenBefore: beforeTokens,
+		TokenAfter:  tokenAfter,
+		CreatedAt:   h.now().UTC().Format(state.FixedWidthUTCFormat),
+	}
+	created, err := h.store.CreateCompactionBlock(block)
+	if err != nil {
+		return state.CompactionBlock{}, err
+	}
+	h.maybeDistillCompactionBlocks(botID)
+	return created, nil
+}
+
+func (h *Hub) finalizePebbleCompaction(lane *botLane, bot config.BotConfig, sess state.SessionRecord, target cachewindow.Target, model string, beforeTokens int, parsed parsedCompactionSummary, warmHit *bool) (state.CompactionBlock, error) {
+	if h == nil || h.store == nil {
+		return state.CompactionBlock{}, errors.New("store is not initialized")
+	}
+	block, err := h.persistCompactionBlockForSession(bot.ID, sess, parsed, beforeTokens)
+	if err != nil {
+		return state.CompactionBlock{}, err
+	}
+	handoffNote := formatCompactionHandoffNote(block)
+	now := h.now().UTC()
+	nowStr := now.Format(time.RFC3339Nano)
+	saved := beforeTokens - block.TokenAfter
+	if saved < 0 {
+		saved = 0
+	}
+	rec := state.ContextRotationRecord{
+		ID:                           state.NewContextRotationID(),
+		BotID:                        bot.ID,
+		OldSessionID:                 sess.ID,
+		NewSessionID:                 "",
+		Harness:                      target.Harness,
+		Provider:                     target.Provider,
+		Model:                        model,
+		Reason:                       "pebble_compact",
+		PrevContextTokens:            beforeTokens,
+		ActualFirstTurnContextTokens: block.TokenAfter,
+		SavedTokens:                  saved,
+		WarmHit:                      warmHit,
+		CreatedAt:                    nowStr,
+		CompletedAt:                  nowStr,
+	}
+	recCopy := rec
+	dividerMsg := h.appendMessage(state.ChatMessage{
+		BotID:     bot.ID,
+		SessionID: sess.ID,
+		Turn:      sess.TurnCount,
+		Role:      "context_rotation",
+		From:      "system",
+		Text:      "",
+		Rotation:  &recCopy,
+	})
+	rec.DividerMsgUID = dividerMsg.ID
+	if _, err := h.store.InsertContextRotation(rec); err != nil {
+		log.Printf("hub: failed to insert pebble_compact rotation for bot %s session %s: %v", bot.ID, sess.ID, err)
+	}
+	if _, _, err := h.store.ArchiveSessionByID(sess.ID, "compacted", "", handoffNote); err != nil {
+		log.Printf("hub: failed to archive compacted session %s for bot %s: %v", sess.ID, bot.ID, err)
+	}
+	if lane != nil {
+		h.cancelPreExpiryWarmTimer(lane, "pebble_compacted")
+		h.cancelIdleCompactTimer(lane, "pebble_compacted")
+		lane.sessionGen.Add(1)
+		lane.clearInjectedProjectContext()
+		lane.compactMu.Lock()
+		lane.lastCompactSessionID = sess.ID
+		lane.lastCompactHarness = bot.Harness
+		lane.lastCompactTurn = sess.TurnCount
+		lane.lastCompactAt = now
+		lane.lastCompactAfterTokens = block.TokenAfter
+		lane.compactFailures = 0
+		lane.compactLowGain = false
+		lane.compactMu.Unlock()
+	}
+	h.clearSessionAllow(bot.ID)
+	h.InvalidateBotStatusCache(bot.ID)
+	if lane != nil {
+		h.emitStatus(lane)
+	}
+	return block, nil
+}
+
+// RunPebbleCompact synchronously runs a pebble_compact synthetic compaction turn for botID (used by /compact interception).
+func (h *Hub) RunPebbleCompact(ctx context.Context, botID, focus string) (*harness.TurnResult, error) {
+	if h == nil || h.store == nil {
+		return nil, errors.New("hub store not initialized")
+	}
+	h.lanesMu.RLock()
+	lane, ok := h.lanes[botID]
+	var bot config.BotConfig
+	var sc *config.SessionContextConfig
+	if ok {
+		bot = lane.bot
+		sc = bot.EffectiveSessionContext(h.cfg)
+	}
+	h.lanesMu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
+	}
+	sess, hasSess := h.store.Get(botID)
+	if !hasSess || sess.ID == "" || sess.Status != "active" {
+		return &harness.TurnResult{BotID: botID, Text: "No active session to compact."}, nil
+	}
+	h.cancelIdleCompactTimer(lane, "manual_compact")
+	h.cancelPreExpiryWarmTimer(lane, "manual_compact")
+	gate := h.EvaluateCompactionGate(bot.ID, bot.Harness, sess, *sc)
+	respCh, enqueued := h.enqueuePebbleCompactJobWithResp(ctx, lane, sess.ID, bot.Harness, gate.ContextTokens, false, sess.TurnCount, focus)
+	if !enqueued {
+		return &harness.TurnResult{BotID: botID, SessionID: sess.ID, Text: "Compaction is already in progress."}, nil
+	}
+	select {
+	case resp := <-respCh:
+		if resp.err != nil {
+			return nil, resp.err
+		}
+		if resp.res != nil {
+			return resp.res, nil
+		}
+		return &harness.TurnResult{BotID: botID, SessionID: sess.ID, Text: "Session compacted."}, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// EnqueuePebbleCompactAsync enqueues a pebble_compact synthetic compaction turn asynchronously.
+func (h *Hub) EnqueuePebbleCompactAsync(botID, focus string) (bool, error) {
+	if h == nil || h.store == nil {
+		return false, errors.New("hub store not initialized")
+	}
+	h.lanesMu.RLock()
+	lane, ok := h.lanes[botID]
+	var bot config.BotConfig
+	var sc *config.SessionContextConfig
+	if ok {
+		bot = lane.bot
+		sc = bot.EffectiveSessionContext(h.cfg)
+	}
+	h.lanesMu.RUnlock()
+	if !ok {
+		return false, fmt.Errorf("bot %q not found: %w", botID, ErrBotNotFound)
+	}
+	sess, hasSess := h.store.Get(botID)
+	if !hasSess || sess.ID == "" || sess.Status != "active" {
+		return false, nil
+	}
+	h.cancelIdleCompactTimer(lane, "manual_compact")
+	h.cancelPreExpiryWarmTimer(lane, "manual_compact")
+	gate := h.EvaluateCompactionGate(bot.ID, bot.Harness, sess, *sc)
+	return h.enqueuePebbleCompactJob(lane, sess.ID, bot.Harness, gate.ContextTokens, false, sess.TurnCount, focus), nil
+}
+
+// FormatCompactedBlocks formats active compaction blocks into structured <pebble_compacted_block> XML tags
+// bounded by maxRunes (defaulting to 8000 runes). Newest blocks are prioritized if the budget is exceeded,
+// and selected blocks are emitted chronologically (oldest to newest).
+func FormatCompactedBlocks(blocks []state.CompactionBlock, maxRunes int) string {
+	n := len(blocks)
+	if n == 0 {
+		return ""
+	}
+	if maxRunes <= 0 {
+		maxRunes = maxCompactedBlocksPromptRunes
+	}
+
+	// L1 whole-slice cache: zero-alloc fast path for repeated prompt rehydration of unchanged blocks.
+	var keyStack [16]formattedBlockCacheKey
+	var keys []formattedBlockCacheKey
+	if n <= len(keyStack) {
+		keys = keyStack[:n]
+	} else {
+		keys = make([]formattedBlockCacheKey, n)
+	}
+	reqHash, cacheable := hashFormattedBlocksRequestWithKeys(blocks, maxRunes, keys)
+	if cacheable {
+		formattedBlocksResultCache.mu.RLock()
+		ent, ok := formattedBlocksResultCache.entries[reqHash]
+		formattedBlocksResultCache.mu.RUnlock()
+		if ok && ent.maxRunes == maxRunes && len(ent.keys) == n {
+			match := true
+			for i := 0; i < n; i++ {
+				if ent.keys[i] != keys[i] {
+					match = false
+					break
+				}
+			}
+			if match {
+				return ent.result
+			}
+		}
+	}
+
+	const hintLine = `[Compacted history above is reversible. Use expand_compacted_block(blockId="...") or search_history to inspect exact verbatim messages/code.]`
+	const hintRunes = len(hintLine) + 2 // hintLine is pure ASCII
+	budget := maxRunes - hintRunes
+	if budget < 200 {
+		budget = 200
+	}
+
+	// Detect existing sort order in O(n) to avoid copying/sorting the common already-ordered cases.
+	isDesc := true
+	isAsc := true
+	for i := 1; i < n; i++ {
+		a, b := &blocks[i-1], &blocks[i]
+		var cmp int
+		if a.CreatedAt != b.CreatedAt {
+			if a.CreatedAt > b.CreatedAt {
+				cmp = 1
+			} else {
+				cmp = -1
+			}
+		} else if a.ID != b.ID {
+			if a.ID > b.ID {
+				cmp = 1
+			} else {
+				cmp = -1
+			}
+		}
+		if cmp < 0 {
+			isDesc = false
+		} else if cmp > 0 {
+			isAsc = false
+		}
+		if !isDesc && !isAsc {
+			break
+		}
+	}
+
+	var idxStack [16]int
+	var order []int
+	if !isDesc && !isAsc {
+		if n <= len(idxStack) {
+			order = idxStack[:n]
+		} else {
+			order = make([]int, n)
+		}
+		for i := range order {
+			order[i] = i
+		}
+		sort.SliceStable(order, func(i, j int) bool {
+			ai, aj := &blocks[order[i]], &blocks[order[j]]
+			if ai.CreatedAt != aj.CreatedAt {
+				return ai.CreatedAt > aj.CreatedAt
+			}
+			return ai.ID > aj.ID
+		})
+	}
+
+	var selStack [16]string
+	var selected []string
+	if n <= len(selStack) {
+		selected = selStack[:0]
+	} else {
+		selected = make([]string, 0, n)
+	}
+
+	usedRunes := 0
+	totalBytes := len(hintLine)
+
+	// Hold a single RLock across the loop for the common warm-cache path; drop only on miss.
+	formattedBlockCache.mu.RLock()
+	rlocked := true
+	for step := 0; step < n; step++ {
+		var bi int
+		if isDesc {
+			bi = step
+		} else if isAsc {
+			bi = n - 1 - step
+		} else {
+			bi = order[step]
+		}
+		b := &blocks[bi]
+
+		var entry formattedBlockCacheEntry
+		var hit bool
+		var key formattedBlockCacheKey
+		if b.ID != "" {
+			if cacheable {
+				key = keys[bi]
+			} else {
+				key = makeFormattedBlockCacheKey(b)
+			}
+			if !rlocked {
+				formattedBlockCache.mu.RLock()
+				rlocked = true
+			}
+			entry, hit = formattedBlockCache.entries[key]
+		}
+		if !hit {
+			if rlocked {
+				formattedBlockCache.mu.RUnlock()
+				rlocked = false
+			}
+			rendered := formatSingleCompactedBlock(*b)
+			entry = formattedBlockCacheEntry{
+				text:  rendered,
+				runes: utf8.RuneCountInString(rendered),
+			}
+			if b.ID != "" {
+				formattedBlockCache.mu.Lock()
+				if formattedBlockCache.entries == nil || len(formattedBlockCache.entries) >= formattedBlockCacheCap {
+					if _, exists := formattedBlockCache.entries[key]; !exists {
+						formattedBlockCache.entries = make(map[formattedBlockCacheKey]formattedBlockCacheEntry, 32)
+					}
+				}
+				formattedBlockCache.entries[key] = entry
+				formattedBlockCache.mu.Unlock()
+			}
+		}
+
+		if usedRunes+entry.runes > budget {
+			if len(selected) == 0 {
+				trimmed := truncateRunes(entry.text, budget)
+				selected = append(selected, trimmed)
+				totalBytes += len(trimmed) + 2
+			}
+			break
+		}
+		selected = append(selected, entry.text)
+		usedRunes += entry.runes + 2
+		totalBytes += len(entry.text) + 2
+	}
+	if rlocked {
+		formattedBlockCache.mu.RUnlock()
+	}
+
+	if len(selected) == 0 {
+		return ""
+	}
+	var out strings.Builder
+	out.Grow(totalBytes)
+	// Emit oldest-to-newest chronologically (reverse of selected).
+	for i := len(selected) - 1; i >= 0; i-- {
+		out.WriteString(selected[i])
+		out.WriteString("\n\n")
+	}
+	out.WriteString(hintLine)
+	res := out.String()
+	if cacheable {
+		storedKeys := make([]formattedBlockCacheKey, n)
+		copy(storedKeys, keys)
+		formattedBlocksResultCache.mu.Lock()
+		if formattedBlocksResultCache.entries == nil || len(formattedBlocksResultCache.entries) >= formattedBlocksResultCacheCap {
+			if _, exists := formattedBlocksResultCache.entries[reqHash]; !exists {
+				formattedBlocksResultCache.entries = make(map[uint64]formattedBlocksResultEntry, 16)
+			}
+		}
+		formattedBlocksResultCache.entries[reqHash] = formattedBlocksResultEntry{
+			maxRunes: maxRunes,
+			keys:     storedKeys,
+			result:   res,
+		}
+		formattedBlocksResultCache.mu.Unlock()
+	}
+	return res
+}
+
+func formatSingleCompactedBlock(b state.CompactionBlock) string {
+	topicTrimmed := strings.TrimSpace(b.Topic)
+	summaryTrimmed := strings.TrimSpace(b.Summary)
+	est := 96 + len(b.ID) + len(b.SessionID) + len(topicTrimmed) + len(summaryTrimmed)
+	for _, kf := range b.KeyFiles {
+		est += len(kf) + 2
+	}
+	for _, ot := range b.OpenTasks {
+		est += len(ot) + 2
+	}
+	if len(b.KeyFiles) > 0 {
+		est += 12
+	}
+	if len(b.OpenTasks) > 0 {
+		est += 13
+	}
+
+	var out strings.Builder
+	out.Grow(est)
+	var numBuf [24]byte
+
+	out.WriteString(`<pebble_compacted_block id="`)
+	out.WriteString(b.ID)
+	out.WriteString(`" tier="`)
+	out.Write(strconv.AppendInt(numBuf[:0], int64(b.Tier), 10))
+	out.WriteString(`" session="`)
+	out.WriteString(b.SessionID)
+	out.WriteString(`" msgs="`)
+	out.Write(strconv.AppendInt(numBuf[:0], int64(b.MsgCount), 10))
+	out.WriteString(`" topic="`)
+	if strings.IndexByte(topicTrimmed, '"') >= 0 {
+		for i := 0; i < len(topicTrimmed); i++ {
+			if topicTrimmed[i] == '"' {
+				out.WriteByte('\'')
+			} else {
+				out.WriteByte(topicTrimmed[i])
+			}
+		}
+	} else {
+		out.WriteString(topicTrimmed)
+	}
+	out.WriteString("\">\n")
+	out.WriteString(summaryTrimmed)
+	if len(b.KeyFiles) > 0 {
+		out.WriteString("\nKey files: ")
+		for i, kf := range b.KeyFiles {
+			if i > 0 {
+				out.WriteString(", ")
+			}
+			out.WriteString(kf)
+		}
+	}
+	if len(b.OpenTasks) > 0 {
+		out.WriteString("\nOpen tasks: ")
+		for i, ot := range b.OpenTasks {
+			if i > 0 {
+				out.WriteString("; ")
+			}
+			out.WriteString(ot)
+		}
+	}
+	out.WriteString("\n</pebble_compacted_block>")
+	return out.String()
+}
+
+func (h *Hub) buildMainTurnSystemPromptAppend(bot config.BotConfig, platPath string, isSlashCmd, isAutoCompact, isPebbleCompact bool) string {
+	if isSlashCmd || isAutoCompact || isPebbleCompact {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(bot.Harness)) {
+	case "opencode":
+		// Preserve OpenCode server pooling (non-empty SystemPromptAppend triggers isolated server mode).
+		return ""
+	case "claude", "agy":
+		return pebbleCompactionSystemDoctrine
+	default:
+		// Codex and ACP harnesses use SystemPromptAppend instead of PlatformInstructionsPath when non-empty;
+		// combine PEBBLE.md with the 3-line doctrine so platform instructions are never lost.
+		if platPath != "" {
+			if raw, err := os.ReadFile(platPath); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
+				return strings.TrimSpace(string(raw)) + "\n\n" + pebbleCompactionSystemDoctrine
+			}
+		}
+		return pebbleCompactionSystemDoctrine
+	}
+}
+
+// CheckpointSession creates a reversible compaction block for targetBotID and rotates (or defers rotation) with status "compacted".
+func (h *Hub) CheckpointSession(callerBotID, targetBotID string, in CheckpointSessionInput) (*CheckpointSessionResult, error) {
+	if h == nil || h.store == nil {
+		return nil, errors.New("store is not initialized")
+	}
+	callerBotID = strings.TrimSpace(callerBotID)
+	targetBotID = strings.TrimSpace(targetBotID)
+	if targetBotID == "" {
+		targetBotID = callerBotID
+	}
+	if targetBotID == "" {
+		return nil, errors.New("target bot ID is required")
+	}
+	if h.isPrivateFor(targetBotID, callerBotID) {
+		return nil, fmt.Errorf("%w: bot %q sessions are private", ErrForbidden, targetBotID)
+	}
+	h.lanesMu.RLock()
+	lane, ok := h.lanes[targetBotID]
+	var bot config.BotConfig
+	var sc *config.SessionContextConfig
+	if ok {
+		bot = lane.bot
+		sc = bot.EffectiveSessionContext(h.cfg)
+	}
+	h.lanesMu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("bot %q not found: %w", targetBotID, ErrBotNotFound)
+	}
+	topic := strings.TrimSpace(in.Topic)
+	summary := strings.TrimSpace(in.Summary)
+	if topic == "" {
+		return nil, errors.New("topic is required")
+	}
+	if summary == "" {
+		return nil, errors.New("summary is required")
+	}
+
+	sess, hasSess := h.store.Get(targetBotID)
+	if !hasSess || sess.ID == "" {
+		var err error
+		sess, err = h.store.EnsureActiveSession(bot.ID, bot.Harness, bot.Model)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	gate := h.EvaluateCompactionGate(bot.ID, bot.Harness, sess, *sc)
+	parsed := parsedCompactionSummary{
+		Topic:     topic,
+		Summary:   summary,
+		KeyFiles:  mergeDedupStrings(in.KeyFiles),
+		OpenTasks: mergeDedupStrings(in.OpenTasks),
+	}
+	block, err := h.persistCompactionBlockForSession(bot.ID, sess, parsed, gate.ContextTokens)
+	if err != nil {
+		return nil, err
+	}
+	handoffNote := formatCompactionHandoffNote(block)
+
+	if in.Defer && lane.busy.Load() {
+		lane.rotateMu.Lock()
+		lane.pendingRotate = true
+		lane.pendingHandoff = handoffNote
+		lane.pendingRotateStatus = "compacted"
+		lane.rotateMu.Unlock()
+		return &CheckpointSessionResult{
+			Block:    block,
+			Deferred: true,
+			Rotated:  false,
+		}, nil
+	}
+
+	h.cancelPreExpiryWarmTimer(lane, "session_compacted")
+	h.cancelIdleCompactTimer(lane, "session_compacted")
+	lane.sessionGen.Add(1)
+	lane.rotateMu.Lock()
+	lane.pendingRotate, lane.pendingHandoff, lane.pendingRotateStatus = false, "", ""
+	lane.rotateMu.Unlock()
+	lane.clearInjectedProjectContext()
+	h.CancelApprovalsByBot(targetBotID)
+	h.clearSessionAllow(targetBotID)
+
+	prev, existed, err := h.store.ArchiveActive(targetBotID, "compacted", "", handoffNote)
+	if err != nil {
+		return nil, err
+	}
+	nowStr := h.now().UTC().Format(time.RFC3339Nano)
+	saved := gate.ContextTokens - block.TokenAfter
+	if saved < 0 {
+		saved = 0
+	}
+	if existed {
+		target := cachewindow.NormalizeTarget(bot.Harness, prev.Provider, prev.Model, bot.Model)
+		rotRec := state.ContextRotationRecord{
+			ID:                           state.NewContextRotationID(),
+			BotID:                        bot.ID,
+			OldSessionID:                 prev.ID,
+			NewSessionID:                 "",
+			Harness:                      target.Harness,
+			Provider:                     target.Provider,
+			Model:                        bot.Model,
+			Reason:                       "checkpoint_session",
+			PrevContextTokens:            gate.ContextTokens,
+			ActualFirstTurnContextTokens: block.TokenAfter,
+			SavedTokens:                  saved,
+			CreatedAt:                    nowStr,
+			CompletedAt:                  nowStr,
+		}
+		rotCopy := rotRec
+		dividerMsg := h.appendMessage(state.ChatMessage{
+			BotID:     bot.ID,
+			SessionID: prev.ID,
+			Turn:      prev.TurnCount,
+			Role:      "context_rotation",
+			From:      "system",
+			Text:      "",
+			Rotation:  &rotCopy,
+		})
+		rotRec.DividerMsgUID = dividerMsg.ID
+		_, _ = h.store.InsertContextRotation(rotRec)
+	}
+	h.InvalidateBotStatusCache(targetBotID)
+	_ = h.store.DismissPendingReceipts(targetBotID)
+	h.emitStatus(lane)
+
+	return &CheckpointSessionResult{
+		Block:    block,
+		Deferred: false,
+		Rotated:  existed,
+	}, nil
+}
+
+// GetContextStatus returns the current compaction gate evaluation, token metrics, and active compaction blocks for targetBotID.
+func (h *Hub) GetContextStatus(callerBotID, targetBotID string) (*ContextStatusResult, error) {
+	if h == nil || h.store == nil {
+		return nil, errors.New("store is not initialized")
+	}
+	callerBotID = strings.TrimSpace(callerBotID)
+	targetBotID = strings.TrimSpace(targetBotID)
+	if targetBotID == "" {
+		targetBotID = callerBotID
+	}
+	if targetBotID == "" {
+		return nil, errors.New("target bot ID is required")
+	}
+	h.lanesMu.RLock()
+	lane, ok := h.lanes[targetBotID]
+	var bot config.BotConfig
+	var sc *config.SessionContextConfig
+	var isPrivate bool
+	if ok {
+		bot = lane.bot
+		isPrivate = callerBotID != "" && targetBotID != callerBotID && bot.PrivateSessions
+		if !isPrivate {
+			sc = bot.EffectiveSessionContext(h.cfg)
+		}
+	}
+	h.lanesMu.RUnlock()
+	if isPrivate {
+		return nil, fmt.Errorf("%w: bot %q sessions are private", ErrForbidden, targetBotID)
+	}
+	if !ok {
+		return nil, fmt.Errorf("bot %q not found: %w", targetBotID, ErrBotNotFound)
+	}
+	sess, _ := h.store.Get(targetBotID)
+	gate := h.evaluateCompactionGateWithLane(lane, bot.Harness, sess, sc)
+	blocks, err := h.store.ListCompactionBlocks(bot.ID, true, 50)
+	if err != nil {
+		return nil, err
+	}
+	if blocks == nil {
+		blocks = []state.CompactionBlock{}
+	}
+	return &ContextStatusResult{
+		BotID:                 bot.ID,
+		SessionID:             sess.ID,
+		Harness:               bot.Harness,
+		CompactionMode:        h.effectiveCompactionMode(bot, sc),
+		ContextTokens:         gate.ContextTokens,
+		EstimatedGrowthTokens: gate.GrowthTokens,
+		ContextWindowTokens:   gate.ContextWindowTokens,
+		SoftThresholdTokens:   gate.SoftCompactTokens,
+		HardThresholdTokens:   gate.HardCompactTokens,
+		GateState:             gate.State,
+		ActiveBlocks:          blocks,
+	}, nil
+}
+
+// ListCompactionBlocks lists compaction blocks for targetBotID with privacy validation.
+func (h *Hub) ListCompactionBlocks(callerBotID, targetBotID string, activeOnly bool, limit int) ([]state.CompactionBlock, error) {
+	if h == nil || h.store == nil {
+		return []state.CompactionBlock{}, nil
+	}
+	callerBotID = strings.TrimSpace(callerBotID)
+	targetBotID = strings.TrimSpace(targetBotID)
+	if targetBotID == "" {
+		targetBotID = callerBotID
+	}
+	if targetBotID == "" {
+		return nil, errors.New("target bot ID is required")
+	}
+	if h.isPrivateFor(targetBotID, callerBotID) {
+		return nil, fmt.Errorf("%w: bot %q sessions are private", ErrForbidden, targetBotID)
+	}
+	if _, ok := h.GetBot(targetBotID); !ok {
+		return nil, fmt.Errorf("bot %q not found: %w", targetBotID, ErrBotNotFound)
+	}
+	blocks, err := h.store.ListCompactionBlocks(targetBotID, activeOnly, limit)
+	if err != nil {
+		return nil, err
+	}
+	if blocks == nil {
+		blocks = []state.CompactionBlock{}
+	}
+	return blocks, nil
+}
+
+// ExpandCompactedBlock expands a compacted block either to a materialized markdown file in
+// <botWorkspace>/.pebble/expanded/<blockID>.md (default mode="file") or inline messages (mode="inline").
+func (h *Hub) ExpandCompactedBlock(callerBotID, targetBotID, blockID, mode string, offset, limit, maxChars int) (*ExpandCompactedBlockResult, error) {
+	if h == nil || h.store == nil {
+		return nil, errors.New("store is not initialized")
+	}
+	blockID = strings.TrimSpace(blockID)
+	if !isValidCompactionBlockID(blockID) {
+		return nil, fmt.Errorf("invalid blockId %q: must match ^[a-zA-Z0-9_-]+$", blockID)
+	}
+	callerBotID = strings.TrimSpace(callerBotID)
+	targetBotID = strings.TrimSpace(targetBotID)
+	if targetBotID == "" {
+		targetBotID = callerBotID
+	}
+
+	block, ok := h.store.GetCompactionBlock(blockID)
+	if !ok {
+		return nil, fmt.Errorf("compaction block %q not found: %w", blockID, sql.ErrNoRows)
+	}
+	if targetBotID != "" && block.BotID != targetBotID {
+		return nil, fmt.Errorf("%w: compaction block %q does not belong to bot %q", ErrForbidden, blockID, targetBotID)
+	}
+	if h.isPrivateFor(block.BotID, callerBotID) {
+		return nil, fmt.Errorf("%w: bot %q sessions are private", ErrForbidden, block.BotID)
+	}
+
+	var normMode string
+	switch mode {
+	case "", "file":
+		normMode = "file"
+	case "inline":
+		normMode = "inline"
+	default:
+		normMode = strings.ToLower(strings.TrimSpace(mode))
+		if normMode == "" {
+			normMode = "file"
+		} else if normMode != "file" && normMode != "inline" {
+			return nil, fmt.Errorf("invalid expand mode %q: must be 'file' or 'inline'", mode)
+		}
+	}
+
+	if normMode == "inline" {
+		_, msgs, total, err := h.store.GetCompactionBlockMessages(blockID, offset, limit)
+		if err != nil {
+			return nil, err
+		}
+		if maxChars <= 0 {
+			maxChars = defaultExpandInlineMaxChars
+		}
+		outMsgs := make([]state.ChatMessage, 0, len(msgs))
+		usedChars := 0
+		truncated := false
+		for i, m := range msgs {
+			rLen := utf8.RuneCountInString(m.Text)
+			if i > 0 && usedChars+rLen > maxChars {
+				truncated = true
+				break
+			}
+			if rLen > maxChars {
+				m.Text = truncateRunes(m.Text, maxChars)
+				truncated = true
+			}
+			outMsgs = append(outMsgs, m)
+			usedChars += utf8.RuneCountInString(m.Text)
+			if truncated {
+				break
+			}
+		}
+		if !truncated && offset+len(outMsgs) < total {
+			truncated = true
+		}
+		return &ExpandCompactedBlockResult{
+			Block:            block,
+			Mode:             "inline",
+			TotalMessages:    total,
+			ReturnedMessages: len(outMsgs),
+			Messages:         outMsgs,
+			Truncated:        truncated,
+		}, nil
+	}
+
+	// Default mode="file": resolve bot workspace first so full-block cache hits skip SQLite message queries and disk rewrites.
+	h.lanesMu.RLock()
+	lane, botOK := h.lanes[block.BotID]
+	var rawWorkspace string
+	if botOK {
+		rawWorkspace = lane.bot.Workspace
+	}
+	h.lanesMu.RUnlock()
+	if !botOK {
+		return nil, fmt.Errorf("bot %q not found: %w", block.BotID, ErrBotNotFound)
+	}
+	ws := strings.TrimSpace(rawWorkspace)
+	if ws == "" {
+		return nil, fmt.Errorf("bot %q has no workspace configured", block.BotID)
+	}
+
+	fullBlock := offset == 0 && limit == 0
+	cacheKey := expandedBlockFileKey{workspace: ws, blockID: blockID}
+	if fullBlock {
+		if ent, hit := h.expandedFileCache.get(cacheKey); hit {
+			if st, statErr := os.Stat(ent.filePath); statErr == nil && !st.IsDir() && st.Size() == ent.size && st.ModTime().UnixNano() == ent.modTimeUnixNano {
+				return &ExpandCompactedBlockResult{
+					Block:            block,
+					Mode:             "file",
+					FilePath:         ent.filePath,
+					TotalMessages:    ent.totalMessages,
+					ReturnedMessages: ent.returnedMessages,
+					LineIndex:        slices.Clone(ent.lineIndex),
+				}, nil
+			}
+		}
+	}
+
+	_, msgs, total, err := h.store.GetCompactionBlockMessages(blockID, offset, limit)
+	if err != nil {
+		return nil, err
+	}
+
+	expandedDir := filepath.Join(ws, ".pebble", "expanded")
+	if err := os.MkdirAll(expandedDir, 0o755); err != nil {
+		return nil, fmt.Errorf("create expanded directory: %w", err)
+	}
+	absDir, err := filepath.Abs(expandedDir)
+	if err != nil {
+		return nil, err
+	}
+	if realDir, rErr := filepath.EvalSymlinks(absDir); rErr == nil {
+		absDir = realDir
+	}
+	fileName := blockID + ".md"
+	if !fullBlock {
+		fileName = fmt.Sprintf("%s_o%d_l%d.md", blockID, offset, limit)
+	}
+	targetPath := filepath.Join(absDir, fileName)
+	absTarget, err := filepath.Abs(targetPath)
+	if err != nil {
+		return nil, err
+	}
+	rel, err := filepath.Rel(absDir, absTarget)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || strings.ContainsAny(rel, `/\`) {
+		return nil, fmt.Errorf("%w: resolved path escapes expanded directory", ErrForbidden)
+	}
+
+	data, lineIndex := renderExpandedBlockMarkdown(block, msgs, offset)
+	if err := writeExpandedFileAtomic(absDir, absTarget, data, 0o644); err != nil {
+		return nil, fmt.Errorf("write expanded block file: %w", err)
+	}
+	if fullBlock {
+		var modUnix int64
+		if st, statErr := os.Stat(absTarget); statErr == nil {
+			modUnix = st.ModTime().UnixNano()
+		}
+		h.expandedFileCache.put(cacheKey, expandedBlockFileEntry{
+			filePath:         absTarget,
+			totalMessages:    total,
+			returnedMessages: len(msgs),
+			lineIndex:        slices.Clone(lineIndex),
+			size:             int64(len(data)),
+			modTimeUnixNano:  modUnix,
+		})
+	}
+	return &ExpandCompactedBlockResult{
+		Block:            block,
+		Mode:             "file",
+		FilePath:         absTarget,
+		TotalMessages:    total,
+		ReturnedMessages: len(msgs),
+		LineIndex:        lineIndex,
+	}, nil
+}
+
+func renderExpandedBlockMarkdown(block state.CompactionBlock, msgs []state.ChatMessage, offset int) ([]byte, []ExpandedMessageIndex) {
+	estSize := 160 + len(block.ID) + len(block.BotID) + len(block.SessionID) + len(block.Topic)
+	for i := range msgs {
+		estSize += 80 + len(msgs[i].Role) + len(msgs[i].ID) + len(msgs[i].CreatedAt) + len(msgs[i].Text)
+	}
+	buf := make([]byte, 0, estSize)
+	curLine := 1
+
+	buf = append(buf, "# Compacted Block: "...)
+	buf = append(buf, block.ID...)
+	buf = append(buf, '\n')
+	curLine += strings.Count(block.ID, "\n") + 1
+
+	buf = append(buf, "- Bot: "...)
+	buf = append(buf, block.BotID...)
+	buf = append(buf, " | Session: "...)
+	buf = append(buf, block.SessionID...)
+	buf = append(buf, " | Tier: "...)
+	buf = strconv.AppendInt(buf, int64(block.Tier), 10)
+	buf = append(buf, " | Topic: "...)
+	buf = append(buf, block.Topic...)
+	buf = append(buf, "\n\n"...)
+	curLine += strings.Count(block.BotID, "\n") + strings.Count(block.SessionID, "\n") + strings.Count(block.Topic, "\n") + 2
+
+	lineIndex := make([]ExpandedMessageIndex, len(msgs))
+	for i := range msgs {
+		m := &msgs[i]
+		startLine := curLine
+		idx := offset + i + 1
+		buf = append(buf, "## ["...)
+		buf = strconv.AppendInt(buf, int64(idx), 10)
+		buf = append(buf, "] "...)
+		buf = append(buf, m.Role...)
+		buf = append(buf, " (id="...)
+		buf = append(buf, m.ID...)
+		buf = append(buf, ", turn="...)
+		buf = strconv.AppendInt(buf, int64(m.Turn), 10)
+		buf = append(buf, ", at="...)
+		buf = append(buf, m.CreatedAt...)
+		buf = append(buf, ")\n"...)
+		curLine += strings.Count(m.Role, "\n") + strings.Count(m.ID, "\n") + strings.Count(m.CreatedAt, "\n") + 1
+
+		if m.Text != "" {
+			buf = append(buf, m.Text...)
+			buf = append(buf, '\n')
+			curLine += strings.Count(m.Text, "\n") + 1
+		}
+		endLine := curLine - 1
+		lineIndex[i] = ExpandedMessageIndex{
+			Index:     idx,
+			MessageID: m.ID,
+			Role:      m.Role,
+			CreatedAt: m.CreatedAt,
+			StartLine: startLine,
+			EndLine:   endLine,
+		}
+		buf = append(buf, '\n')
+		curLine++
+	}
+	return buf, lineIndex
+}
+
+func writeExpandedFileAtomic(dir, targetPath string, data []byte, mode os.FileMode) error {
+	f, err := os.CreateTemp(dir, ".expand-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Chmod(mode); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}

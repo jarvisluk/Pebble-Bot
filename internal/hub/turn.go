@@ -104,6 +104,7 @@ type botLane struct {
 	rotateMu                                                                                                                         sync.Mutex
 	pendingRotate                                                                                                                    bool
 	pendingHandoff                                                                                                                   string
+	pendingRotateStatus                                                                                                              string
 	compactMu                                                                                                                        sync.Mutex
 	lastCompactSessionID, lastCompactHarness                                                                                         string
 	lastCompactTurn                                                                                                                  int
@@ -117,6 +118,10 @@ type botLane struct {
 	preExpiryTimer                                                                                                                   hubTimer
 	preExpirySessionID                                                                                                               string
 	preExpirySeq                                                                                                                     uint64
+	idleCompactMu                                                                                                                    sync.Mutex
+	idleCompactTimer                                                                                                                 hubTimer
+	idleCompactSessionID                                                                                                             string
+	idleCompactSeq                                                                                                                   uint64
 	cancelMu                                                                                                                         sync.Mutex
 	cancel                                                                                                                           context.CancelCauseFunc
 	activePauseGroup                                                                                                                 *harness.TurnTimeoutPauseGroup
@@ -283,6 +288,7 @@ func (h *Hub) cancelPreExpiryWarmTimer(lane *botLane, reason string) bool {
 }
 func (l *botLane) beginStop(cause error) {
 	_, _ = l.cancelPreExpiryWarmTimer()
+	_, _ = l.cancelIdleCompactTimer()
 	l.enqueueMu.Lock()
 	l.stopping = true
 	l.stopOnce.Do(func() { close(l.stopCh) })
@@ -334,13 +340,13 @@ func (h *Hub) drainQueuedLaneJobsWithErr(lane *botLane, drainErr error) {
 	lane.queueMu.Unlock()
 	for _, qJob := range rem {
 		job := qJob.job
-		if !isAutoCompactSource(job.opts) && lane.slots != nil {
+		if !isSyntheticCompactSource(job.opts) && lane.slots != nil {
 			select {
 			case <-lane.slots:
 			default:
 			}
 		}
-		if isAutoCompactSource(job.opts) {
+		if isSyntheticCompactSource(job.opts) {
 			lane.autoCompactQueued.Store(false)
 		}
 		if qJob.persisted && h.store != nil && !errors.Is(drainErr, ErrHubClosed) {
@@ -378,17 +384,18 @@ func (h *Hub) runLane(lane *botLane) {
 			}
 		}
 		job := qJob.job
-		if !isAutoCompactSource(job.opts) && lane.slots != nil {
+		isSynthCompact := isSyntheticCompactSource(job.opts)
+		if !isSynthCompact && lane.slots != nil {
 			select {
 			case <-lane.slots:
 			default:
 			}
 		}
-		isAutoCompact := isAutoCompactSource(job.opts)
-		if isAutoCompact {
+		if isSynthCompact {
 			lane.autoCompactQueued.Store(false)
 		} else {
 			h.cancelPreExpiryWarmTimer(lane, "new_user_turn")
+			h.cancelIdleCompactTimer(lane, "new_user_turn")
 		}
 		baseCtx := job.ctx
 		if baseCtx == nil {
@@ -414,7 +421,7 @@ func (h *Hub) runLane(lane *botLane) {
 		if qJob.persisted && h.store != nil {
 			_, _, _ = h.store.ClaimDeliveryByID(state.DeliveryTargetBot, bot.ID, qJob.id, 1)
 		}
-		if !qJob.msgPersisted && !isAutoCompact {
+		if !qJob.msgPersisted && !isSynthCompact {
 			userMsg, sessID, internalWakeup := h.persistUserMessageForTurn(bot.ID, bot, job.prompt, qJob.media, job.opts, "", 0)
 			if job.queuedSessionID == "" {
 				job.queuedSessionID = sessID
@@ -425,7 +432,7 @@ func (h *Hub) runLane(lane *botLane) {
 			qJob.msgPersisted = true
 		}
 		lane.stopRequested.Store(false)
-		if isAutoCompact {
+		if isSynthCompact {
 			lane.compacting.Store(true)
 		}
 		h.ClearRemoteLiveBot(bot.ID)
@@ -441,11 +448,11 @@ func (h *Hub) runLane(lane *botLane) {
 		lane.cancelMu.Unlock()
 		cancel(nil)
 		lane.busy.Store(false)
-		if isAutoCompact {
+		if isSynthCompact {
 			lane.compacting.Store(false)
 		}
 		if qJob.persisted && h.store != nil {
-			if detachedOrRecoverable := errors.Is(err, runnerd.ErrRunDetached) || (errors.Is(context.Cause(ctx), errTurnHubShutdown) && h.shouldAutoRecoverShutdown(isAutoCompact, isSlashPrompt(job.prompt), job.recoveryCount)); detachedOrRecoverable {
+			if detachedOrRecoverable := errors.Is(err, runnerd.ErrRunDetached) || (errors.Is(context.Cause(ctx), errTurnHubShutdown) && h.shouldAutoRecoverShutdown(isSynthCompact, isSlashPrompt(job.prompt), job.recoveryCount)); detachedOrRecoverable {
 				_ = h.store.AckDeliveryByID(qJob.id)
 			} else if errors.Is(context.Cause(ctx), errTurnHubShutdown) {
 				_ = h.store.ReleaseDeliveryByID(qJob.id)
@@ -497,10 +504,19 @@ func (h *Hub) buildTurnPromptForSessionWithMetrics(ctx context.Context, bot conf
 			h.lanesMu.RUnlock()
 			recentLimit := sc.EffectiveRecentMessages()
 			prev, hasPrev := h.store.LatestArchivedSession(bot.ID)
-			allowRecentSeed := !hasPrev || prev.Status == "cache_rotated" || prev.Status == "harness_changed" || prev.Status == "model_switched"
+			allowRecentSeed := !hasPrev || prev.Status == "cache_rotated" || prev.Status == "harness_changed" || prev.Status == "model_switched" || prev.Status == "compacted"
 			var recentMsgs []state.ChatMessage
 			if recentLimit > 0 && allowRecentSeed {
 				recentMsgs = h.loadRecentSeedMessages(bot.ID, recentLimit, excludeMsgID)
+			}
+			if activeBlocks, bErr := h.store.ListCompactionBlocks(bot.ID, true, 16); bErr == nil && len(activeBlocks) > 0 {
+				if formattedBlocks := FormatCompactedBlocks(activeBlocks, maxCompactedBlocksPromptRunes); formattedBlocks != "" {
+					prefixParts = append(prefixParts, formattedBlocks)
+					harnessNorm := strings.ToLower(strings.TrimSpace(bot.Harness))
+					if harnessNorm == "opencode" || harnessNorm == "dsh" {
+						prefixParts = append(prefixParts, pebbleCompactionSystemDoctrine)
+					}
+				}
 			}
 			if hasPrev {
 				details := []string{fmt.Sprintf("%d turns", prev.TurnCount), "status=" + prev.Status}
@@ -514,7 +530,7 @@ func (h *Hub) buildTurnPromptForSessionWithMetrics(ctx context.Context, bot conf
 					}
 					var anchorFirst *state.ChatMessage
 					totalBefore := 0
-					if prev.Status == "cache_rotated" || prev.Status == "harness_changed" || prev.Status == "model_switched" {
+					if prev.Status == "cache_rotated" || prev.Status == "harness_changed" || prev.Status == "model_switched" || prev.Status == "compacted" {
 						if firstMsg, ok, fErr := h.store.FirstSessionUserMessage(prev.ID, excludeMsgID); fErr == nil && ok {
 							anchorFirst = &firstMsg
 						}
@@ -529,7 +545,7 @@ func (h *Hub) buildTurnPromptForSessionWithMetrics(ctx context.Context, bot conf
 						prefixParts = append(prefixParts, handoffBlock)
 					}
 				}
-				if prev.Status == "cache_rotated" || prev.Status == "harness_changed" || prev.Status == "model_switched" {
+				if prev.Status == "cache_rotated" || prev.Status == "harness_changed" || prev.Status == "model_switched" || prev.Status == "compacted" {
 					var since time.Time
 					if t, ok := parseTimestamp(prev.CreatedAt); ok {
 						since = t
@@ -1561,10 +1577,20 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		}
 		mcpEnv["PEBBLE_COORDINATOR_CAN_APPROVE"] = "1"
 	}
-	isAutoCompact, fatalSessionRetried, transientRetries, maxTotalAttempts := isAutoCompactSource(opts), false, 0, maxTransientTurnRetries+2
+	isAutoCompact, isPebbleCompact := isAutoCompactSource(opts), isPebbleCompactSource(opts)
+	isSynthCompact := isAutoCompact || isPebbleCompact
+	if isPebbleCompact {
+		if queuedHarness != "" && bot.Harness != queuedHarness {
+			return nil, fmt.Errorf("pebble-compact skipped: harness switched from %s to %s", queuedHarness, bot.Harness)
+		}
+		if h.store == nil {
+			return &harness.TurnResult{BotID: bot.ID}, nil
+		}
+	}
+	fatalSessionRetried, transientRetries, maxTotalAttempts := false, 0, maxTransientTurnRetries+2
 	var retryColdReason state.ColdReason
 	for attempt := 0; attempt < maxTotalAttempts; attempt++ {
-		gen, isSlashCmd := lane.sessionGen.Load(), strings.HasPrefix(strings.TrimSpace(prompt), "/")
+		gen, isSlashCmd := lane.sessionGen.Load(), !isPebbleCompact && strings.HasPrefix(strings.TrimSpace(prompt), "/")
 		var sess state.SessionRecord
 		if h.store != nil {
 			var sErr error
@@ -1573,6 +1599,14 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				return nil, sErr
 			}
 			h.onActiveSessionEnsured(bot.ID, sess, bot.Harness, bot.Model)
+			if isPebbleCompact {
+				if sess.ID == "" || (queuedSessionID != "" && sess.ID != queuedSessionID) {
+					return &harness.TurnResult{BotID: bot.ID, SessionID: sess.ID}, nil
+				}
+				if rec.autoCompactExpectedTurn > 0 && sess.TurnCount > rec.autoCompactExpectedTurn {
+					return &harness.TurnResult{BotID: bot.ID, SessionID: sess.ID}, nil
+				}
+			}
 			if isAutoCompact {
 				autoCompactRuntimeID := strings.TrimSpace(sess.RuntimeSessionID)
 				if autoCompactRuntimeID == "" && sess.ID != "" && bot.Harness != "" {
@@ -1641,7 +1675,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		}
 		var pendingReceipts []state.RoutineRun
 		var pendingTasks []state.BotTask
-		if h.store != nil && !isAutoCompact {
+		if h.store != nil && !isSynthCompact {
 			dbT0 := h.now()
 			pendingReceipts, _ = h.store.ListPendingReceipts(bot.ID, 5)
 			pendingTasks, _ = h.store.ListPendingTaskReceipts(bot.ID, 5)
@@ -1773,8 +1807,15 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		modelSwitch := evaluateModelSwitch(bot.Harness, prevExecutedTarget, hasPrevExecuted && sess.TurnCount > 0 && effectiveRuntimeSessionID != "", bot.Model, prevContextTokensForSwitch, sc, bot.Env)
 		effCtxWindow := effectiveContextWindowTokens(sc, prevContextWindowForSwitch)
 		compactThresholdPct := sc.EffectiveAutoCompactThresholdPct()
-		compactRunOpts := harness.RunOptions{Bot: bot, ContextWindowTokens: effCtxWindow, AutoCompactThresholdPct: compactThresholdPct}
-		if !modelSwitch.ModelChanged && attempt == 0 && !isSlashCmd && h.store != nil && sess.TurnCount >= 1 && effectiveRuntimeSessionID != "" {
+		runAutoCompactThresholdPct := compactThresholdPct
+		if h.shouldSuppressNativeAutoCompact(sc) {
+			runAutoCompactThresholdPct = 0
+			if strings.EqualFold(bot.Harness, "claude") {
+				extraEnv["DISABLE_AUTO_COMPACT"] = "1"
+			}
+		}
+		compactRunOpts := harness.RunOptions{Bot: bot, ContextWindowTokens: effCtxWindow, AutoCompactThresholdPct: runAutoCompactThresholdPct}
+		if !modelSwitch.ModelChanged && attempt == 0 && !isSlashCmd && !isSynthCompact && h.store != nil && sess.TurnCount >= 1 && effectiveRuntimeSessionID != "" {
 			curCtx := sess.LastContextTokens
 			if curCtx == 0 && hasBinding {
 				curCtx = binding.LastContextTokens
@@ -1876,7 +1917,20 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		if isAutoCompact && effectiveRuntimeSessionID == "" {
 			return &harness.TurnResult{BotID: bot.ID}, nil
 		}
-		if h.store != nil && isSlashCmd && !isAutoCompact && sess.ID != "" {
+		if isPebbleCompact && effectiveRuntimeSessionID == "" {
+			parsed := h.fallbackPebbleCompactionSummary(ctx, bot, sess)
+			target := cachewindow.NormalizeTarget(bot.Harness, sess.Provider, sess.Model, bot.Model)
+			modelName := strings.TrimSpace(sess.Model)
+			if modelName == "" {
+				modelName = bot.Model
+			}
+			block, fErr := h.finalizePebbleCompaction(lane, bot, sess, target, modelName, autoCompactBeforeTokens, parsed, nil)
+			if fErr != nil {
+				return nil, fErr
+			}
+			return &harness.TurnResult{BotID: bot.ID, SessionID: sess.ID, Text: fmt.Sprintf("Session compacted into block %s (%s).", block.ID, block.Topic)}, nil
+		}
+		if h.store != nil && isSlashCmd && !isSynthCompact && sess.ID != "" {
 			if hasBinding && effectiveRuntimeSessionID != "" {
 				if unseen, qErr := h.store.SessionContextMessagesAfterSeq(sess.ID, binding.LastSyncedSeq, userMsgID); qErr == nil && len(unseen) > 0 {
 					deferHandoffSync = true
@@ -1885,7 +1939,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				deferHandoffSync = true
 			}
 		}
-		if h.store != nil && !isSlashCmd && !isAutoCompact && sess.ID != "" {
+		if h.store != nil && !isSlashCmd && !isSynthCompact && sess.ID != "" {
 			if effectiveRuntimeSessionID != "" && sess.TurnCount > 0 && modelSwitch.ForceFreshRuntime {
 				hasUnseenDelta := false
 				if hasBinding {
@@ -1951,7 +2005,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		}
 		isFreshSession := sess.TurnCount == 0 && effectiveRuntimeSessionID == ""
 		var memSnapshot string
-		if (isFreshSession || handoffKind == handoffSeed) && !isSlashCmd && !isAutoCompact {
+		if (isFreshSession || handoffKind == handoffSeed) && !isSlashCmd && !isSynthCompact {
 			if hasPrebuiltMemSnapshot {
 				memSnapshot = prebuiltMemSnapshot
 			} else {
@@ -1969,10 +2023,10 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		if strings.TrimSpace(rec.overridePrompt) != "" {
 			promptForModel = rec.overridePrompt
 		}
-		if !isSlashCmd && !isAutoCompact && opts.ReplyTo != nil {
+		if !isSlashCmd && !isSynthCompact && opts.ReplyTo != nil {
 			promptForModel = h.formatPromptWithReplyTo(bot.ID, promptForModel, opts.ReplyTo)
 		}
-		if !isSlashCmd && !isAutoCompact {
+		if !isSlashCmd && !isSynthCompact {
 			if len(pendingReceipts) > 0 {
 				buildMetrics.receipts = true
 			}
@@ -1981,16 +2035,20 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 		}
 		var effectivePrompt string
-		switch handoffKind {
-		case handoffDelta:
-			effectivePrompt = h.buildDeltaHandoffPrompt(bot, sess.ID, promptForModel, deltaMsgs, sc.EffectiveSeedMaxChars(), workspaceNote, pendingReceipts, pendingTasks)
-		case handoffSeed:
-			effectivePrompt = h.buildCrossHarnessSeedPrompt(bot, sess.ID, promptForModel, anchorFirst, seedMsgs, totalBefore, sc.EffectiveSeedMaxChars(), workspaceNote, platPath, pendingReceipts, pendingTasks, memSnapshot, isModelSwitchHandoff)
-		default:
-			effectivePrompt = h.buildTurnPromptForSessionWithMetrics(ctx, bot, promptForModel, isFreshSession, userMsgID, platPath, pendingReceipts, pendingTasks, memSnapshot, &buildMetrics)
+		if isPebbleCompact {
+			effectivePrompt = promptForModel
+		} else {
+			switch handoffKind {
+			case handoffDelta:
+				effectivePrompt = h.buildDeltaHandoffPrompt(bot, sess.ID, promptForModel, deltaMsgs, sc.EffectiveSeedMaxChars(), workspaceNote, pendingReceipts, pendingTasks)
+			case handoffSeed:
+				effectivePrompt = h.buildCrossHarnessSeedPrompt(bot, sess.ID, promptForModel, anchorFirst, seedMsgs, totalBefore, sc.EffectiveSeedMaxChars(), workspaceNote, platPath, pendingReceipts, pendingTasks, memSnapshot, isModelSwitchHandoff)
+			default:
+				effectivePrompt = h.buildTurnPromptForSessionWithMetrics(ctx, bot, promptForModel, isFreshSession, userMsgID, platPath, pendingReceipts, pendingTasks, memSnapshot, &buildMetrics)
+			}
 		}
 		var terminalCursors map[string]int64
-		if !isSlashCmd && !isAutoCompact && !strings.HasPrefix(strings.TrimSpace(opts.Source), "terminal:") {
+		if !isSlashCmd && !isSynthCompact && !strings.HasPrefix(strings.TrimSpace(opts.Source), "terminal:") {
 			var termBlock string
 			termBlock, terminalCursors = h.peekTerminalContext(bot.ID, "")
 			if termBlock != "" {
@@ -1998,7 +2056,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				effectivePrompt = termBlock + "\n\n" + effectivePrompt
 			}
 		}
-		if !isFreshSession && handoffKind != handoffSeed && !isSlashCmd && !isAutoCompact && effectiveRuntimeSessionID != "" {
+		if !isFreshSession && handoffKind != handoffSeed && !isSlashCmd && !isSynthCompact && effectiveRuntimeSessionID != "" {
 			projDeltaNeeded := false
 			if h.store != nil && hasBinding && strings.TrimSpace(binding.InjectedProjectsDigest) != "" {
 				projDeltaNeeded = strings.TrimSpace(binding.InjectedProjectsDigest) != projectsContextDigest(currentProjCtx)
@@ -2022,7 +2080,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			projCtxDigest  string
 			projCtxCleared bool
 		)
-		if !isSlashCmd && !isAutoCompact {
+		if !isSlashCmd && !isSynthCompact {
 			curTarget, _, _, _ := effectiveBotProjectTargetForSession(bot, lane, sess.ID)
 			lane.projCtxMu.Lock()
 			prevSessID, prevHarness, prevTarget, prevDigest := lane.lastProjSessID, lane.lastProjHarness, lane.lastProjTarget, lane.lastProjDigest
@@ -2054,6 +2112,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				note := fmt.Sprintf("[Focused Project cleared — no longer bound to %s]", prevTarget)
 				effectivePrompt, projCtxCleared = note+"\n\n"+effectivePrompt, true
 				buildMetrics.focusedProjectCleared = true
+			}
+		}
+		if !isSlashCmd && !isSynthCompact && !isFreshSession && h.store != nil && sess.ID != "" && sc.EffectiveCompactionMode() != config.CompactionModeNative {
+			if softGate := h.EvaluateCompactionGate(bot.ID, bot.Harness, sess, *sc); softGate.State == CompactionGateSoftNudge {
+				effectivePrompt = effectivePrompt + "\n\n" + pebbleSoftNudgePromptSuffix
 			}
 		}
 		var toolMu sync.Mutex
@@ -2089,20 +2152,20 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		lane.turnMu.Lock()
 		lane.activeSessionID, lane.activeTurn, lane.turnLastMsgID, lane.turnSentTexts = sess.ID, turnNum, "", nil
 		lane.turnMu.Unlock()
-		if liveStart := h.now(); !isAutoCompact && isUserDirectSource(opts) {
+		if liveStart := h.now(); !isSynthCompact && isUserDirectSource(opts) {
 			h.startLiveTurn(lane, sess.ID, turnNum, liveStart)
 			h.emitStatus(lane)
 		}
-		steerAllowed := !isAutoCompact && !isSlashPrompt(prompt) && harness.SupportsSteer(runner)
+		steerAllowed := !isSynthCompact && !isSlashPrompt(prompt) && harness.SupportsSteer(runner)
 		lane.clearPendingReads()
-		if !isAutoCompact && userMsgID != "" && opts.FromBotID == "" && !isInternalSystemWakeupSource(opts) {
+		if !isSynthCompact && userMsgID != "" && opts.FromBotID == "" && !isInternalSystemWakeupSource(opts) {
 			lane.addPendingInitialRead(userMsgID)
 		}
 		steerCh := lane.steer.begin(steerAllowed, sess.ID, turnNum)
 		attT0 := h.now()
 		turnAttachments, readOnlyPaths := h.MaterializeAttachmentsForBot(bot.ID, attachments)
 		attachDur += h.now().Sub(attT0)
-		attachMode, runID, trackInFlight := rec.attachRunID != "", "", !isAutoCompact && !isSlashCmd && h.store != nil
+		attachMode, runID, trackInFlight := rec.attachRunID != "", "", !isSynthCompact && !isSlashCmd && h.store != nil
 		var progressTracker *inFlightProgressTracker
 		if attachMode {
 			runID = rec.attachRunID
@@ -2130,7 +2193,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			progressTracker = newInFlightProgressTracker(h.store, runID)
 		}
 		runBot := bot
-		if !isAutoCompact {
+		if !isSynthCompact {
 			runBot.TimeoutSec = effectiveBotTurnTimeoutSec(runBot.TimeoutSec)
 		}
 		harnessStart := h.now()
@@ -2231,8 +2294,9 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 			h.LogDiag(lvl, "perf", fmt.Sprintf("turn_perf %s (%dms)", status, totalMs), fields)
 		}
+		sysPromptAppend := h.buildMainTurnSystemPromptAppend(bot, platPath, isSlashCmd, isAutoCompact, isPebbleCompact)
 		runOpts := harness.RunOptions{
-			Bot: runBot, Prompt: effectivePrompt, Attachments: turnAttachments, SessionID: effectiveRuntimeSessionID, WorkspaceSandbox: bot.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: bot.EffectivePermissionMode(), PlatformInstructionsPath: platPath, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, ContextWindowTokens: effCtxWindow, AutoCompactThresholdPct: compactThresholdPct, SteerCh: steerCh,
+			Bot: runBot, Prompt: effectivePrompt, Attachments: turnAttachments, SessionID: effectiveRuntimeSessionID, WorkspaceSandbox: bot.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: bot.EffectivePermissionMode(), PlatformInstructionsPath: platPath, SystemPromptAppend: sysPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, ContextWindowTokens: effCtxWindow, AutoCompactThresholdPct: runAutoCompactThresholdPct, SteerCh: steerCh,
 			OnText: func(chunk string) {
 				if chunk != "" {
 					markFirstToken()
@@ -2328,6 +2392,34 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 				if trackInFlight || usedRunnerd {
 					h.clearInFlightRun(runID, usedRunnerd)
 				}
+			}
+			if isPebbleCompact {
+				clearCurrentInFlight()
+				if !errors.Is(ctx.Err(), context.Canceled) && gen == lane.sessionGen.Load() {
+					classified := harness.ClassifyError(err, "")
+					if classifySessionError(err) == sessionErrContextOverflow || classified.Kind == harness.ErrorKindRuntime {
+						parsed := h.fallbackPebbleCompactionSummary(ctx, bot, sess)
+						target := cachewindow.NormalizeTarget(bot.Harness, sess.Provider, sess.Model, bot.Model)
+						modelName := strings.TrimSpace(sess.Model)
+						if modelName == "" {
+							modelName = bot.Model
+						}
+						if block, fErr := h.finalizePebbleCompaction(lane, bot, sess, target, modelName, autoCompactBeforeTokens, parsed, nil); fErr == nil {
+							return &harness.TurnResult{BotID: bot.ID, SessionID: sess.ID, Text: fmt.Sprintf("Session compacted into block %s (%s).", block.ID, block.Topic)}, nil
+						}
+					}
+					h.recordAutoCompactFailure(lane, sess.ID, bot.Harness, sess.TurnCount)
+					h.LogDiag("warn", "turn", fmt.Sprintf("Pebble compaction failed: %v", err), map[string]string{
+						"botId":     bot.ID,
+						"sessionId": sess.ID,
+						"harness":   bot.Harness,
+						"err":       err.Error(),
+					})
+					if res != nil && strings.TrimSpace(res.Text) != "" {
+						h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: sess.TurnCount, Tools: tools, From: "bot:" + bot.ID, Text: res.Text})
+					}
+				}
+				return nil, err
 			}
 			if isAutoCompact {
 				clearCurrentInFlight()
@@ -2599,11 +2691,11 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			return nil, err
 		}
 		genChanged := gen != lane.sessionGen.Load()
-		if isAutoCompact && genChanged {
+		if isSynthCompact && genChanged {
 			h.InvalidateBotStatusCache(bot.ID)
 			return res, nil
 		}
-		isCompactTurn, target := isAutoCompact || harness.IsCompactCommand(prompt), cachewindow.NormalizeTarget(bot.Harness, res.Provider, res.Model, bot.Model)
+		isCompactTurn, target := isSynthCompact || harness.IsCompactCommand(prompt), cachewindow.NormalizeTarget(bot.Harness, res.Provider, res.Model, bot.Model)
 		actualContextTokens := res.Usage.ContextTokens()
 		if isCompactTurn {
 			if res.Usage.ContextUsedTokens > 0 {
@@ -2675,6 +2767,33 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					turnUpd.ClearContextTokens, turnUpd.ClearCacheTouchAt = true, true
 				}
 			}
+		}
+		if isPebbleCompact {
+			res.Tools = tools
+			if strings.TrimSpace(res.Text) != "" {
+				h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: sess.TurnCount, From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, ColdReason: state.ColdReasonAutoCompacted})
+			}
+			if usedRunnerd {
+				h.ackRunnerRun(runID)
+			}
+			var compactWarmHit *bool
+			if compactTelemetry := firstCacheRead > 0 || firstCacheWrite > 0 || (firstTotal > 0 && harnessSupportsCacheTelemetry(bot.Harness)); firstExact && compactTelemetry && firstTotal > 0 {
+				hit := firstCacheRead >= cachewindow.MinClassifyCacheRead
+				compactWarmHit = &hit
+			}
+			parsed := parsePebbleCompactOutput(res.Text)
+			block, fErr := h.finalizePebbleCompaction(lane, bot, sess, target, modelToSave, autoCompactBeforeTokens, parsed, compactWarmHit)
+			if fErr != nil {
+				return nil, fErr
+			}
+			return &harness.TurnResult{
+				BotID:      bot.ID,
+				SessionID:  sess.ID,
+				Text:       fmt.Sprintf("Session compacted into block %s (%s).", block.ID, block.Topic),
+				Tools:      tools,
+				Usage:      res.Usage,
+				DurationMs: res.DurationMs,
+			}, nil
 		}
 		if isAutoCompact {
 			res.Tools = tools
@@ -2996,9 +3115,12 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 		}
 		lane.rotateMu.Lock()
-		doRotate, handoff := lane.pendingRotate, lane.pendingHandoff
-		lane.pendingRotate, lane.pendingHandoff = false, ""
+		doRotate, handoff, rotateStatus := lane.pendingRotate, lane.pendingHandoff, lane.pendingRotateStatus
+		lane.pendingRotate, lane.pendingHandoff, lane.pendingRotateStatus = false, "", ""
 		lane.rotateMu.Unlock()
+		if rotateStatus == "" {
+			rotateStatus = "reset"
+		}
 		willArchive := doRotate && h.store != nil && gen == lane.sessionGen.Load()
 		boundRuntimeID := strings.TrimSpace(res.SessionID)
 		if boundRuntimeID == "" {
@@ -3091,7 +3213,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 			if willArchive {
 				commitIn.ArchiveAfterTurn = true
-				commitIn.ArchiveStatus = "reset"
+				commitIn.ArchiveStatus = rotateStatus
 				commitIn.ArchiveHandoffNote = handoff
 			}
 			if trackInFlight {
@@ -3197,6 +3319,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		}
 		if willArchive {
 			h.cancelPreExpiryWarmTimer(lane, "session_rotated")
+			h.cancelIdleCompactTimer(lane, "session_rotated")
 			if commitRes.ArchivedSession != nil {
 				h.clearSessionAllow(bot.ID)
 				h.appendMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "system", From: "system", Text: fmt.Sprintf("Session archived (%s). The next turn will start a new session.", sess.ID)})
@@ -3209,14 +3332,28 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			if reportedWindow <= 0 {
 				reportedWindow = sess.LastContextWindowTokens
 			}
+			sessionTTLForWarm := bindingCacheTTLSec
+			if sessionTTLForWarm <= 0 && !targetChanged && sessionMatchesTargetForTTL(sess, bot.Harness, target) {
+				sessionTTLForWarm = sess.LastCacheTTLSec
+			}
+			postSess := sess
+			if commitRes.Session != nil {
+				postSess = *commitRes.Session
+			} else {
+				postSess.TurnCount = turnNum
+				if actualContextTokens > 0 {
+					postSess.LastContextTokens = actualContextTokens
+				}
+				if reportedWindow > 0 {
+					postSess.LastContextWindowTokens = reportedWindow
+				}
+			}
 			if isSlashCmd && !isCompactTurn && !doRotate {
 				h.rearmPreExpiryWarmForSession(lane, bot, sess.ID, gen)
 			} else if !h.maybeEnqueueAutoCompact(lane, bot, sc, sess.ID, boundRuntimeID, turnNum, actualContextTokens, reportedWindow, doRotate, isSlashCmd) {
-				sessionTTLForWarm := bindingCacheTTLSec
-				if sessionTTLForWarm <= 0 && !targetChanged && sessionMatchesTargetForTTL(sess, bot.Harness, target) {
-					sessionTTLForWarm = sess.LastCacheTTLSec
+				if !h.maybeHandlePostTurnUniversalCompact(lane, bot, sc, postSess, target, sessionTTLForWarm, gen, doRotate, isSlashCmd, isCompactTurn) {
+					h.maybeArmPreExpiryWarmCompact(lane, bot, sc, sess.ID, boundRuntimeID, target, turnNum, actualContextTokens, bindingCacheTouchAt, sessionTTLForWarm, gen, doRotate, isSlashCmd, isCompactTurn)
 				}
-				h.maybeArmPreExpiryWarmCompact(lane, bot, sc, sess.ID, boundRuntimeID, target, turnNum, actualContextTokens, bindingCacheTouchAt, sessionTTLForWarm, gen, doRotate, isSlashCmd, isCompactTurn)
 			}
 		}
 		rotateDecision := "none"
