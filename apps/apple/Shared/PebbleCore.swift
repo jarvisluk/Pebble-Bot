@@ -1,42 +1,69 @@
-import CoreGraphics; import Foundation; let pebbleLegacySeeds: [String: String] = ["pebble-1": "pebble-v6", "pebble-2": "pebble-v1", "pebble-3": "pebble-v30", "pebble-4": "pebble-v11", "pebble-5": "pebble-v21", "pebble-6": "pebble-v17", "pebble-7": "pebble-v15"]; private let pebbleLegacyAliases: [String: String] = ["squircle": "pebble-1", "cat": "pebble-2", "bear": "pebble-3", "cloud": "pebble-4", "ghost": "pebble-5", "star": "pebble-6", "sprout": "pebble-7"]; private let pebbleTokenChars = Array("abcdefghijklmnopqrstuvwxyz0123456789")
+// GENERATED FROM pebble-kit/sdk/apple/PebbleDesktopKit/Sources/PebbleDesktopKit/PebbleCore.swift
+// DO NOT EDIT DIRECTLY — run pebble-kit/scripts/sync-avatar.sh to update.
+
+import CoreGraphics
+import Foundation
+
+public let pebbleLegacySeeds: [String: String] = ["pebble-1": "pebble-v6", "pebble-2": "pebble-v1", "pebble-3": "pebble-v30", "pebble-4": "pebble-v11", "pebble-5": "pebble-v21", "pebble-6": "pebble-v17", "pebble-7": "pebble-v15"]
+private let pebbleLegacyAliases: [String: String] = ["squircle": "pebble-1", "cat": "pebble-2", "bear": "pebble-3", "cloud": "pebble-4", "ghost": "pebble-5", "star": "pebble-6", "sprout": "pebble-7"]
+private let pebbleTokenChars = Array("abcdefghijklmnopqrstuvwxyz0123456789")
+
 private func isCustomPebbleAvatar(_ s: String) -> Bool {
     guard s.hasPrefix("pebble:") else { return false }; let token = s.unicodeScalars.dropFirst(7); guard token.count >= 4, token.count <= 24 else { return false }; return token.allSatisfy { ("a"..."z").contains($0) || ("0"..."9").contains($0) }
 }
-func normalizePebbleAvatar(_ avatar: String?) -> String {
+public func normalizePebbleAvatar(_ avatar: String?) -> String {
     let s = (avatar ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); if s.isEmpty || s == "blob" { return "" }; if let alias = pebbleLegacyAliases[s] { return alias }; if pebbleLegacySeeds[s] != nil || isCustomPebbleAvatar(s) { return s }; return ""
 }
-func resolvePebbleSeed(id: String, avatar: String?) -> String {
+public func resolvePebbleSeed(id: String, avatar: String?) -> String {
     let kind = normalizePebbleAvatar(avatar); if kind.isEmpty { return id.isEmpty ? "?" : id }; return pebbleLegacySeeds[kind] ?? kind
 }
-func randomPebbleAvatar() -> String {
+public func randomPebbleAvatar() -> String {
     var token = ""; for _ in 0..<8 { token.append(pebbleTokenChars.randomElement() ?? "a") }; return "pebble:" + token
 }
-func pebbleHash(_ s: String) -> UInt32 {
+public func pebbleHash(_ s: String) -> UInt32 {
     var h: UInt32 = 2166136261; for c in s.unicodeScalars { h = (h ^ c.value) &* 16777619 }; return h
 }
-struct PebbleRandom {
+public struct PebbleRandom: Sendable {
     private var a: UInt32
-    init(seed: UInt32) { a = seed }
-    mutating func next() -> Double {
+    public init(seed: UInt32) { a = seed }
+    public mutating func next() -> Double {
         a = a &+ 0x6d2b79f5; var t = a; t = (t ^ (t >> 15)) &* (t | 1); t ^= t &+ ((t ^ (t >> 7)) &* (t | 61)); return Double(t ^ (t >> 14)) / 4294967296.0
     }
 }
-enum PebbleShape {
-    static func radius(_ n: Int) -> Double {
+public enum PebbleShape {
+    public static func radius(_ n: Int) -> Double {
         switch n {
         case 4: 49
         case 5: 46
         default: 45
         }
     }
-    static let radialJitter = 0.7; static let angleJitter = 0.45; static let maxAspect = 1.25; static let area = 4223.0; static let curveSteps = 16
+    public static let radialJitter = 0.7; public static let angleJitter = 0.45; public static let maxAspect = 1.25; public static let area = 4223.0; public static let curveSteps = 16
 }
-struct PebblePoint: Equatable, Sendable { var x: Double; var y: Double }
-struct PebbleCorner: Equatable, Sendable { var ax: Double; var ay: Double; var vx: Double; var vy: Double; var bx: Double; var by: Double }
-struct PebbleEye: Equatable, Sendable { var x: Double; var y: Double; var width: Double; var height: Double; var rx: Double; var cx: Double; var cy: Double; var lean: Double }
-struct PebbleGaze: Equatable, Sendable { var k: Double = 0; var gx: Double = 0; var gy: Double = 0; var eye: Double = 1 }
-struct PebbleParams: Sendable { var n: Int; var outline: [PebblePoint]; var corner: Double; var tilt: Double; var side: Double; var breath: Double; var blinkEvery: Double; var blinkOff: Double; var lookEvery: Double; var lookOff: Double; var lookSeed: UInt32; var bob: Double }
-struct PebbleFrame: Sendable { var corners: [PebbleCorner]; var bodyRotDeg: Double; var eyes: [PebbleEye] }
+public struct PebblePoint: Equatable, Sendable {
+    public var x: Double; public var y: Double
+    public init(x: Double, y: Double) { self.x = x; self.y = y }
+}
+public struct PebbleCorner: Equatable, Sendable {
+    public var ax: Double; public var ay: Double; public var vx: Double; public var vy: Double; public var bx: Double; public var by: Double
+    public init(ax: Double, ay: Double, vx: Double, vy: Double, bx: Double, by: Double) { self.ax = ax; self.ay = ay; self.vx = vx; self.vy = vy; self.bx = bx; self.by = by }
+}
+public struct PebbleEye: Equatable, Sendable {
+    public var x: Double; public var y: Double; public var width: Double; public var height: Double; public var rx: Double; public var cx: Double; public var cy: Double; public var lean: Double
+    public init(x: Double, y: Double, width: Double, height: Double, rx: Double, cx: Double, cy: Double, lean: Double) { self.x = x; self.y = y; self.width = width; self.height = height; self.rx = rx; self.cx = cx; self.cy = cy; self.lean = lean }
+}
+public struct PebbleGaze: Equatable, Sendable {
+    public var k: Double; public var gx: Double; public var gy: Double; public var eye: Double
+    public init(k: Double = 0, gx: Double = 0, gy: Double = 0, eye: Double = 1) { self.k = k; self.gx = gx; self.gy = gy; self.eye = eye }
+}
+public struct PebbleParams: Sendable {
+    public var n: Int; public var outline: [PebblePoint]; public var corner: Double; public var tilt: Double; public var side: Double; public var breath: Double; public var blinkEvery: Double; public var blinkOff: Double; public var lookEvery: Double; public var lookOff: Double; public var lookSeed: UInt32; public var bob: Double
+    public init(n: Int, outline: [PebblePoint], corner: Double, tilt: Double, side: Double, breath: Double, blinkEvery: Double, blinkOff: Double, lookEvery: Double, lookOff: Double, lookSeed: UInt32, bob: Double) { self.n = n; self.outline = outline; self.corner = corner; self.tilt = tilt; self.side = side; self.breath = breath; self.blinkEvery = blinkEvery; self.blinkOff = blinkOff; self.lookEvery = lookEvery; self.lookOff = lookOff; self.lookSeed = lookSeed; self.bob = bob }
+}
+public struct PebbleFrame: Sendable {
+    public var corners: [PebbleCorner]; public var bodyRotDeg: Double; public var eyes: [PebbleEye]
+    public init(corners: [PebbleCorner], bodyRotDeg: Double, eyes: [PebbleEye]) { self.corners = corners; self.bodyRotDeg = bodyRotDeg; self.eyes = eyes }
+}
 private func pebbleLerp(_ a: Double, _ b: Double, _ t: Double) -> Double { a + (b - a) * t }
 private func pickSides(_ q: Double) -> Int {
     if q < 0.6 { return 4 }; if q < 0.85 { return 5 }; return 6
@@ -80,13 +107,13 @@ private let pebbleParamsCache: NSCache<NSString, PebbleParamsBox> = {
     let c = NSCache<NSString, PebbleParamsBox>(); c.countLimit = 256
     return c
 }()
-func pebbleParams(_ id: String) -> PebbleParams {
+public func pebbleParams(_ id: String) -> PebbleParams {
     let key = id.isEmpty ? "?" : id; if let cached = pebbleParamsCache.object(forKey: key as NSString) { return cached.value }; var r = PebbleRandom(seed: pebbleHash(key)); let n = pickSides(r.next()); var verts: [(s: Double, d: Double)] = []; verts.reserveCapacity(n); for _ in 0..<n { let s = 0.86 + r.next() * 0.24; let d = (r.next() - 0.5) * 0.35; _ = r.next(); verts.append((s, d)) }
     _ = r.next(); let sign: Double = r.next() < 0.5 ? -1 : 1; let tilt = (sign * pebbleLerp(6, 12, r.next())) / 57.3; _ = r.next(); let rot0 = Double.pi / 2 - Double.pi / Double(n); let sx = pebbleLerp(0.92, 1.1, r.next()); let corner = smoothCorner(n, pebbleLerp(0.34, 0.45, r.next())); let outline = baseOutline(n, verts, rot0, sx, corner); let breath = 0.5 + r.next() * 0.4; let blinkEvery = 2.8 + r.next() * 3.5; let blinkOff = r.next() * 10; let lookEvery = 2.2 + r.next() * 3; let lookOff = r.next() * 10; let bob = r.next() * 6.28; let built = PebbleParams(n: n, outline: outline, corner: corner, tilt: tilt, side: -sign, breath: breath, blinkEvery: blinkEvery, blinkOff: blinkOff, lookEvery: lookEvery, lookOff: lookOff, lookSeed: pebbleHash(key + "#l"), bob: bob); pebbleParamsCache.setObject(PebbleParamsBox(built), forKey: key as NSString); return built
 }
-enum PebbleMood: String, CaseIterable, Sendable { case think, read, write, run, reply, wait }
+public enum PebbleMood: String, CaseIterable, Sendable { case think, read, write, run, reply, wait }
 private let pebbleMoodToolWords: [(PebbleMood, [String])] = [(.write, ["edit", "write", "patch", "replace", "insert", "create", "apply", "notebook", "rename", "move", "delete", "remove"]), (.run, ["bash", "shell", "exec", "command", "terminal", "run", "process", "script", "test", "build", "install"]), (.read, ["read", "view", "cat", "open", "grep", "search", "find", "glob", "list", "ls", "fetch", "web", "browse", "get", "query", "lookup", "inspect", "scan"])]
-func pebbleMoodFor(tool: String?, interimKind: String?, waiting: Bool) -> PebbleMood {
+public func pebbleMoodFor(tool: String?, interimKind: String?, waiting: Bool) -> PebbleMood {
     if waiting { return .wait }; if interimKind == "prose" { return .reply }; let name = (tool ?? "").lowercased(); if name.isEmpty { return .think }; for (mood, words) in pebbleMoodToolWords where words.contains(where: { name.contains($0) }) { return mood }; return .run
 }
 private func pebbleClamp(_ v: Double, _ lo: Double, _ hi: Double) -> Double { max(lo, min(hi, v)) }
@@ -151,7 +178,7 @@ private func applySoftDeform(_ px: Double, _ py: Double, _ pose: PebblePose?) ->
     }
 }
 private func lookTarget(_ p: PebbleParams, _ i: Int) -> (Double, Double) { var q = PebbleRandom(seed: p.lookSeed ^ (UInt32(truncatingIfNeeded: i &+ 1) &* 2654435761)); let r1 = q.next(); let r2 = q.next(); let r3 = q.next(); return (p.side * (3 + r1 * 6) - (r2 < 0.2 ? p.side * 8 : 0), -2 + r3 * 4) }
-func pebbleFrame(_ p: PebbleParams, t: Double, busy: Bool, gaze g: PebbleGaze = PebbleGaze(), subBot: Bool = false, mood: PebbleMood? = nil) -> PebbleFrame {
+public func pebbleFrame(_ p: PebbleParams, t: Double, busy: Bool, gaze g: PebbleGaze = PebbleGaze(), subBot: Bool = false, mood: PebbleMood? = nil) -> PebbleFrame {
     let activeMood = mood ?? (busy ? .think : nil)
     let pose = activeMood.map { moodPose(p, t, $0) }
     let subScale = subBot ? 0.84 : 1.0
@@ -184,13 +211,13 @@ func pebbleFrame(_ p: PebbleParams, t: Double, busy: Bool, gaze g: PebbleGaze = 
     func mkEye(_ cx: Double, _ cy: Double, _ h: Double) -> PebbleEye { PebbleEye(x: cx - w, y: cy - h, width: w * 2, height: h * 2, rx: min(w, h), cx: cx, cy: cy, lean: lean) }
     return PebbleFrame(corners: cornersOf(v, c), bodyRotDeg: p.tilt * 57.3 + (pose?.rot ?? sin(t * 0.6 + p.bob) * 1.5), eyes: [mkEye(ex - gap / 2, ey + (pose?.eyeLDy ?? 0.0) * subScale, hL), mkEye(ex + gap / 2, ey + (pose?.eyeRDy ?? 0.0) * subScale, hR)])
 }
-func pebblePath(_ corners: [PebbleCorner], transform: CGAffineTransform = .identity) -> CGPath {
+public func pebblePath(_ corners: [PebbleCorner], transform: CGAffineTransform = .identity) -> CGPath {
     let path = CGMutablePath()
     for (i, q) in corners.enumerated() {
         let a = CGPoint(x: q.ax, y: q.ay); if i == 0 { path.move(to: a, transform: transform) } else { path.addLine(to: a, transform: transform) }; path.addQuadCurve(to: CGPoint(x: q.bx, y: q.by), control: CGPoint(x: q.vx, y: q.vy), transform: transform)
     }
     path.closeSubpath(); return path
 }
-func pebbleEyePath(_ eye: PebbleEye, transform: CGAffineTransform = .identity) -> CGPath {
+public func pebbleEyePath(_ eye: PebbleEye, transform: CGAffineTransform = .identity) -> CGPath {
     let rad = eye.lean * Double.pi / 180; var t = CGAffineTransform(translationX: eye.cx, y: eye.cy).rotated(by: rad).concatenating(transform); let rect = CGRect(x: -eye.width / 2, y: -eye.height / 2, width: eye.width, height: eye.height); let r = min(eye.rx, eye.width / 2, eye.height / 2); return CGPath(roundedRect: rect, cornerWidth: r, cornerHeight: r, transform: &t)
 }

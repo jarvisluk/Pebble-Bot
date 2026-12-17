@@ -1,3 +1,6 @@
+// GENERATED FROM pebble-kit/sdk/android/pebble-desktop-ui/src/main/java/ai/pebble/desktop/ui/PebbleCore.kt
+// DO NOT EDIT DIRECTLY — run pebble-kit/scripts/sync-avatar.sh to update.
+
 package ai.pebble.android.ui.theme
 import kotlin.math.PI; import kotlin.math.abs; import kotlin.math.cos; import kotlin.math.exp; import kotlin.math.floor; import kotlin.math.max; import kotlin.math.min; import kotlin.math.pow; import kotlin.math.sin; import kotlin.math.sqrt; import kotlin.random.Random; val PebbleLegacySeeds: Map<String, String> = mapOf("pebble-1" to "pebble-v6", "pebble-2" to "pebble-v1", "pebble-3" to "pebble-v30", "pebble-4" to "pebble-v11", "pebble-5" to "pebble-v21", "pebble-6" to "pebble-v17", "pebble-7" to "pebble-v15"); private val pebbleLegacyAliases = mapOf("squircle" to "pebble-1", "cat" to "pebble-2", "bear" to "pebble-3", "cloud" to "pebble-4", "ghost" to "pebble-5", "star" to "pebble-6", "sprout" to "pebble-7"); private val pebbleCustomAvatar = Regex("^pebble:[a-z0-9]{4,24}$"); private const val PEBBLE_TOKEN_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789"
 fun normalizePebbleAvatar(avatar: String?): String { val s = avatar.orEmpty().trim().lowercase(); if (s.isEmpty() || s == "blob") return ""; pebbleLegacyAliases[s]?.let { return it }; if (s in PebbleLegacySeeds || pebbleCustomAvatar.matches(s)) return s; return "" }
