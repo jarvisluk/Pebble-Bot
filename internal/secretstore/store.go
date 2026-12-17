@@ -25,13 +25,14 @@ type trackedRef struct {
 	expiresAt              time.Time
 }
 type Store struct {
-	dir     string
-	mu      sync.Mutex
-	closed  bool
-	byID    map[string][]trackedFile
-	refs    map[string]trackedRef
-	stopCh  chan struct{}
-	closeWG sync.WaitGroup
+	dir          string
+	mu           sync.Mutex
+	closed       bool
+	byID         map[string][]trackedFile
+	refs         map[string]trackedRef
+	refsBySecret map[string][]string
+	stopCh       chan struct{}
+	closeWG      sync.WaitGroup
 }
 
 func New(dir string) (*Store, error) {
@@ -41,7 +42,7 @@ func New(dir string) (*Store, error) {
 	if err := ensurePrivateDir(dir); err != nil {
 		return nil, err
 	}
-	s := &Store{dir: dir, byID: make(map[string][]trackedFile), refs: make(map[string]trackedRef), stopCh: make(chan struct{})}
+	s := &Store{dir: dir, byID: make(map[string][]trackedFile), refs: make(map[string]trackedRef), refsBySecret: make(map[string][]string), stopCh: make(chan struct{})}
 	s.sweepOrphansOnStart()
 	s.closeWG.Add(1)
 	go s.sweepLoop()
@@ -77,29 +78,39 @@ func randomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 func writePrivateAtomic(dir, value string) (string, error) {
-	if err := ensurePrivateDir(dir); err != nil {
-		return "", err
-	}
 	name := "s_" + randomHex(16)
 	finalPath := filepath.Join(dir, name)
 	partialPath := finalPath + ".partial"
 	f, err := os.OpenFile(partialPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		return "", fmt.Errorf("create secret file: %w", err)
+		if !os.IsNotExist(err) {
+			return "", fmt.Errorf("create secret file: %w", err)
+		}
+		if dErr := ensurePrivateDir(dir); dErr != nil {
+			return "", dErr
+		}
+		f, err = os.OpenFile(partialPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err != nil {
+			return "", fmt.Errorf("create secret file: %w", err)
+		}
 	}
 	_, wErr := f.WriteString(value)
+	var chErr error
+	if wErr == nil {
+		chErr = f.Chmod(0o600)
+	}
 	cErr := f.Close()
 	if wErr != nil {
 		wipeAndRemove(partialPath)
 		return "", fmt.Errorf("write secret file: %w", wErr)
 	}
+	if chErr != nil {
+		wipeAndRemove(partialPath)
+		return "", fmt.Errorf("chmod secret file: %w", chErr)
+	}
 	if cErr != nil {
 		wipeAndRemove(partialPath)
 		return "", fmt.Errorf("close secret file: %w", cErr)
-	}
-	if err := os.Chmod(partialPath, 0o600); err != nil {
-		wipeAndRemove(partialPath)
-		return "", fmt.Errorf("chmod secret file: %w", err)
 	}
 	if err := os.Rename(partialPath, finalPath); err != nil {
 		wipeAndRemove(partialPath)
@@ -204,7 +215,11 @@ func (s *Store) SaveRef(secretID, botID, value string, ttl time.Duration) (strin
 	if s.closed {
 		return "", time.Time{}, ErrStoreClosed
 	}
-	s.refs[ref] = trackedRef{secretID: strings.TrimSpace(secretID), botID: strings.TrimSpace(botID), value: value, expiresAt: expiresAt}
+	sid := strings.TrimSpace(secretID)
+	s.refs[ref] = trackedRef{secretID: sid, botID: strings.TrimSpace(botID), value: value, expiresAt: expiresAt}
+	if sid != "" {
+		s.refsBySecret[sid] = append(s.refsBySecret[sid], ref)
+	}
 	return ref, expiresAt, nil
 }
 func (s *Store) ConsumeRef(ref, botID string) (string, error) {
@@ -239,10 +254,13 @@ func (s *Store) Revoke(secretID string) int {
 	files := s.byID[secretID]
 	delete(s.byID, secretID)
 	removed := len(files)
-	for ref, entry := range s.refs {
-		if entry.secretID == secretID {
-			delete(s.refs, ref)
-			removed++
+	if refs := s.refsBySecret[secretID]; len(refs) > 0 {
+		delete(s.refsBySecret, secretID)
+		for _, ref := range refs {
+			if _, ok := s.refs[ref]; ok {
+				delete(s.refs, ref)
+				removed++
+			}
 		}
 	}
 	s.mu.Unlock()

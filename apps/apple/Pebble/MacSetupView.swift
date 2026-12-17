@@ -75,7 +75,7 @@ struct MacSetupView: View {
                 VStack(spacing: 8) {
                     ForEach(host.lanGroups) { group in
                         HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 2) { HStack(spacing: 6) { Text(group.primaryPeer.name).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text); if group.peers.count > 1 { Tag(text: "\(group.peers.count)", bg: p.s1, fg: p.text2) } }; Text(group.primaryPeer.addrs.first ?? group.primaryPeer.meshLink).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.mute).lineLimit(1).truncationMode(.middle) }; Spacer()
+                            VStack(alignment: .leading, spacing: 2) { Text(group.primaryPeer.displayName).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).lineLimit(1); if group.peers.count > 1 { Text(hub.t("lanPeerCount", ["n": group.peers.count])).font(AppFont.font(.caption)).foregroundStyle(p.text2) } }; Spacer()
                             Button(hub.t("lanJoinBtn")) { localErr = ""; Task { await host.startLANJoin(targetLink: group.primaryPeer.meshLink) } }
                             .buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground(disabled: !host.ready).controlSize(platformControlSize)
                             .disabled(!host.ready)

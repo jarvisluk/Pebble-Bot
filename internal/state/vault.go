@@ -286,7 +286,17 @@ func (s *Store) UpsertVaultRecordsBatch(records []vault.StoredRecord) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.vaultRecVer.Add(1)
+	return nil
+}
+func (s *Store) VaultRecordsVersion() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.vaultRecVer.Load()
 }
 func (s *Store) GetVaultRecord(id string, includeDeleted bool) (vault.StoredRecord, bool, error) {
 	if s == nil || s.reader() == nil {
@@ -310,6 +320,9 @@ func (s *Store) UpsertVaultRecord(r vault.StoredRecord) error {
 		return errors.New("state store unavailable")
 	}
 	_, err := s.db.Exec(vaultUpsertSQL, vaultRecordExecArgs(r)...)
+	if err == nil {
+		s.vaultRecVer.Add(1)
+	}
 	return err
 }
 func (s *Store) TouchVaultUsage(id, actor, usedAt string) error {
@@ -323,6 +336,40 @@ func (s *Store) TouchVaultUsage(id, actor, usedAt string) error {
 	`, NormalizeTimestampUTC(usedAt), strings.TrimSpace(actor), strings.TrimSpace(id))
 	return err
 }
+func (s *Store) RecordVaultUsage(id, actor, usedAt string, entry vault.AuditEntry) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	ts := NormalizeTimestampUTC(usedAt)
+	auditTS := NormalizeTimestampUTC(entry.CreatedAt)
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`
+		UPDATE vault_items
+		SET last_used_at = ?, last_used_by = ?, usage_count = usage_count + 1
+		WHERE id = ?
+	`, ts, strings.TrimSpace(actor), strings.TrimSpace(id)); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if _, err = tx.Exec(`
+		INSERT INTO vault_audit(item_id, item_title, actor_kind, actor_id, caller_cwd, action, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
+	`, entry.ItemID, entry.ItemTitle, entry.ActorKind, entry.ActorID, entry.CallerCwd, entry.Action, auditTS); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if s.vaultAuditWrites.Add(1)%32 == 0 {
+		_, _ = tx.Exec(`
+			DELETE FROM vault_audit WHERE id < (
+				SELECT id FROM vault_audit ORDER BY id DESC LIMIT 1 OFFSET 199
+			)
+		`)
+	}
+	return tx.Commit()
+}
 func (s *Store) AppendVaultAudit(entry vault.AuditEntry) error {
 	if s == nil || s.db == nil {
 		return nil
@@ -332,10 +379,10 @@ func (s *Store) AppendVaultAudit(entry vault.AuditEntry) error {
 		INSERT INTO vault_audit(item_id, item_title, actor_kind, actor_id, caller_cwd, action, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
 	`, entry.ItemID, entry.ItemTitle, entry.ActorKind, entry.ActorID, entry.CallerCwd, entry.Action, ts)
-	if err == nil {
+	if err == nil && s.vaultAuditWrites.Add(1)%32 == 0 {
 		_, _ = s.db.Exec(`
-			DELETE FROM vault_audit WHERE id NOT IN (
-				SELECT id FROM vault_audit ORDER BY created_at DESC, id DESC LIMIT 200
+			DELETE FROM vault_audit WHERE id < (
+				SELECT id FROM vault_audit ORDER BY id DESC LIMIT 1 OFFSET 199
 			)
 		`)
 	}

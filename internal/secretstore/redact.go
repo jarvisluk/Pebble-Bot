@@ -9,6 +9,8 @@ import (
 
 const RedactedPlaceholder = "[REDACTED]"
 
+var redactedPlaceholderBytes = []byte(RedactedPlaceholder)
+
 type RedactWriter struct {
 	dst     io.Writer
 	secrets [][]byte
@@ -55,9 +57,10 @@ func (w *RedactWriter) Write(p []byte) (int, error) {
 		if _, err := w.dst.Write(emit); err != nil {
 			return 0, err
 		}
-		rem := make([]byte, keep)
-		copy(rem, w.pending[len(w.pending)-keep:])
-		w.pending = rem
+		if keep > 0 {
+			copy(w.pending, w.pending[len(w.pending)-keep:])
+		}
+		w.pending = w.pending[:keep]
 	}
 	return len(p), nil
 }
@@ -71,9 +74,9 @@ func (w *RedactWriter) Flush() error {
 	return err
 }
 func redactAll(data []byte, secrets [][]byte) []byte {
-	out, repl := data, []byte(RedactedPlaceholder)
+	out := data
 	for _, sec := range secrets {
-		zzIf(len(sec) > 0 && bytes.Contains(out, sec), func() { out = bytes.ReplaceAll(out, sec, repl) })
+		zzIf(len(sec) > 0 && bytes.Contains(out, sec), func() { out = bytes.ReplaceAll(out, sec, redactedPlaceholderBytes) })
 	}
 	return out
 }

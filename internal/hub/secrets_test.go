@@ -313,7 +313,7 @@ func TestHubSecretVaultToggleAndSaveStatus(t *testing.T) {
 		return PendingSecretRequest{}
 	}
 
-	// 1. Toggle ON -> saved to Vault
+	// 1. Default auto (default_on) + toggle ON -> saved to Vault
 	trueVal, falseVal := true, false
 	done1, err1 := make(chan SecretRequestResult, 1), make(chan error, 1)
 	go func() {
@@ -322,29 +322,51 @@ func TestHubSecretVaultToggleAndSaveStatus(t *testing.T) {
 		err1 <- err
 	}()
 	p1 := waitPending("Vercel API Token")
+	tbFailIf(t, p1.VaultSave != VaultSavePolicyDefaultOn || !p1.DefaultSaveToVault, "expected vaultSave=default_on, got %+v", p1)
 	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), p1.ID, SecretRespondParams{Action: "submit", Value: "tok_saved_123", SaveToVault: &trueVal})), "RespondSecret save=true: %v")
 	r1 := <-done1
 	tbMustf(t, <-err1, "RequestSecret save=true err: %v")
-	tbFailIf(t, r1.SaveToVault == nil || !*r1.SaveToVault, "expected saveToVault=true, got %+v", r1)
-	tbFailIf(t, r1.SavedToVault == nil || !*r1.SavedToVault, "expected savedToVault=true, got %+v", r1)
-	tbFailIf(t, r1.VaultSaveStatus != VaultSaveStatusSaved || r1.VaultItemID == "" || r1.VaultSaveError != "", "expected vaultSaveStatus=saved with vaultItemId, got %+v", r1)
+	if r1.Vault == nil {
+		t.Fatalf("expected vault outcome, got %+v", r1)
+	}
+	tbFailIf(t, r1.Vault.Policy != VaultSavePolicyDefaultOn || r1.Vault.Toggle == nil || !*r1.Vault.Toggle, "expected policy=default_on toggle=true, got %+v", r1.Vault)
+	tbFailIf(t, r1.Vault.Outcome != VaultOutcomeSaved || r1.Vault.ItemID == "" || r1.VaultItemID != r1.Vault.ItemID || r1.Vault.Error != "", "expected outcome=saved with itemId, got %+v", r1.Vault)
 
-	// 2. Toggle OFF -> not_requested
+	// 2. Policy default_off + user leaves toggle untouched (nil) -> not_saved
 	done2, err2 := make(chan SecretRequestResult, 1), make(chan error, 1)
 	go func() {
-		res, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{Label: "Ephemeral Token", Preset: SecretPresetAPIToken})
+		res, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{Label: "Ephemeral Token", Preset: SecretPresetAPIToken, VaultSave: VaultSavePolicyDefaultOff})
 		done2 <- res
 		err2 <- err
 	}()
 	p2 := waitPending("Ephemeral Token")
-	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), p2.ID, SecretRespondParams{Action: "submit", Value: "tok_temp_456", SaveToVault: &falseVal})), "RespondSecret save=false: %v")
+	tbFailIf(t, p2.VaultSave != VaultSavePolicyDefaultOff || p2.DefaultSaveToVault, "expected vaultSave=default_off, got %+v", p2)
+	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), p2.ID, SecretRespondParams{Action: "submit", Value: "tok_temp_456"})), "RespondSecret default_off: %v")
 	r2 := <-done2
-	tbMustf(t, <-err2, "RequestSecret save=false err: %v")
-	tbFailIf(t, r2.SaveToVault == nil || *r2.SaveToVault, "expected saveToVault=false, got %+v", r2)
-	tbFailIf(t, r2.SavedToVault == nil || *r2.SavedToVault, "expected savedToVault=false, got %+v", r2)
-	tbFailIf(t, r2.VaultSaveStatus != VaultSaveStatusNotRequested || r2.VaultItemID != "", "expected vaultSaveStatus=not_requested without vaultItemId, got %+v", r2)
+	tbMustf(t, <-err2, "RequestSecret default_off err: %v")
+	if r2.Vault == nil {
+		t.Fatalf("expected vault outcome, got %+v", r2)
+	}
+	tbFailIf(t, r2.Vault.Policy != VaultSavePolicyDefaultOff || r2.Vault.Toggle == nil || *r2.Vault.Toggle, "expected policy=default_off toggle=false, got %+v", r2.Vault)
+	tbFailIf(t, r2.Vault.Outcome != VaultOutcomeNotSaved || r2.Vault.ItemID != "" || r2.VaultItemID != "", "expected outcome=not_saved without itemId, got %+v", r2.Vault)
 
-	// 3. OTP with explicit saveToVault=true -> skipped with reason
+	// 2b. Policy default_off + user explicitly turns toggle ON -> saved
+	done2b, err2b := make(chan SecretRequestResult, 1), make(chan error, 1)
+	go func() {
+		res, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{Label: "OptIn Token", Preset: SecretPresetAPIToken, VaultSave: VaultSavePolicyDefaultOff})
+		done2b <- res
+		err2b <- err
+	}()
+	p2b := waitPending("OptIn Token")
+	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), p2b.ID, SecretRespondParams{Action: "submit", Value: "tok_optin_789", SaveToVault: &trueVal})), "RespondSecret default_off opt-in: %v")
+	r2b := <-done2b
+	tbMustf(t, <-err2b, "RequestSecret default_off opt-in err: %v")
+	if r2b.Vault == nil {
+		t.Fatalf("expected vault outcome, got %+v", r2b)
+	}
+	tbFailIf(t, r2b.Vault.Policy != VaultSavePolicyDefaultOff || r2b.Vault.Toggle == nil || !*r2b.Vault.Toggle || r2b.Vault.Outcome != VaultOutcomeSaved || r2b.Vault.ItemID == "", "expected default_off opt-in saved, got %+v", r2b.Vault)
+
+	// 3. Policy off (or OTP) cannot be saved even if saveToVault=true is passed
 	done3, err3 := make(chan SecretRequestResult, 1), make(chan error, 1)
 	go func() {
 		res, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{Label: "Login OTP", Preset: SecretPresetOTP})
@@ -352,21 +374,30 @@ func TestHubSecretVaultToggleAndSaveStatus(t *testing.T) {
 		err3 <- err
 	}()
 	p3 := waitPending("Login OTP")
+	tbFailIf(t, p3.VaultSave != VaultSavePolicyOff, "expected vaultSave=off for otp, got %+v", p3)
 	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), p3.ID, SecretRespondParams{Action: "submit", Value: "123456", SaveToVault: &trueVal})), "RespondSecret otp: %v")
 	r3 := <-done3
 	tbMustf(t, <-err3, "RequestSecret otp err: %v")
-	tbFailIf(t, r3.SaveToVault == nil || !*r3.SaveToVault, "expected saveToVault=true on otp override, got %+v", r3)
-	tbFailIf(t, r3.SavedToVault == nil || *r3.SavedToVault, "expected savedToVault=false on otp, got %+v", r3)
-	tbFailIf(t, r3.VaultSaveStatus != VaultSaveStatusSkipped || r3.VaultSaveError == "", "expected vaultSaveStatus=skipped with error reason, got %+v", r3)
+	if r3.Vault == nil {
+		t.Fatalf("expected vault outcome, got %+v", r3)
+	}
+	tbFailIf(t, r3.Vault.Policy != VaultSavePolicyOff || r3.Vault.Toggle == nil || *r3.Vault.Toggle || r3.Vault.Outcome != VaultOutcomeNotSaved, "expected policy=off toggle=false outcome=not_saved, got %+v", r3.Vault)
 
-	// 4. Direct value escape hatch -> saveToVault=false, savedToVault=false, not_requested
+	// 3b. Invalid vaultSave policy is rejected
+	if _, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{Label: "Bad Policy", VaultSave: "force_on"}); err == nil {
+		t.Fatalf("expected invalid vaultSave error")
+	}
+
+	// 4. Direct value escape hatch -> policy=off, toggle=false, outcome=not_saved
 	r4, err4 := h.RequestSecret(context.Background(), "ops", SecretRequestParams{Label: "Chat Pasted", Value: "raw_secret_789"})
 	tbMustf(t, err4, "RequestSecret value escape hatch err: %v")
-	tbFailIf(t, r4.SaveToVault == nil || *r4.SaveToVault, "expected saveToVault=false for direct value, got %+v", r4)
-	tbFailIf(t, r4.SavedToVault == nil || *r4.SavedToVault, "expected savedToVault=false for direct value, got %+v", r4)
-	tbFailIf(t, r4.VaultSaveStatus != VaultSaveStatusNotRequested, "expected vaultSaveStatus=not_requested for direct value, got %+v", r4)
+	if r4.Vault == nil {
+		t.Fatalf("expected vault outcome, got %+v", r4)
+	}
+	tbFailIf(t, r4.Vault.Policy != VaultSavePolicyOff || r4.Vault.Toggle == nil || *r4.Vault.Toggle || r4.Vault.Outcome != VaultOutcomeNotSaved, "expected not_saved for direct value, got %+v", r4.Vault)
+	_ = falseVal
 
-	// 5. Pick existing Vault item via provider="vault" -> savedToVault=true, vaultSaveStatus=reused
+	// 5. Pick existing Vault item via provider="vault" -> outcome=reused
 	done5, err5 := make(chan SecretRequestResult, 1), make(chan error, 1)
 	go func() {
 		res, err := h.RequestSecret(context.Background(), "ops", SecretRequestParams{Label: "Reuse Vercel", Preset: SecretPresetAPIToken, ForcePrompt: true})
@@ -377,8 +408,10 @@ func TestHubSecretVaultToggleAndSaveStatus(t *testing.T) {
 	tbMustf(t, tbDrop1(h.RespondSecret(context.Background(), p5.ID, SecretRespondParams{Action: "provider", Provider: "vault", ItemID: r1.VaultItemID})), "RespondSecret provider=vault: %v")
 	r5 := <-done5
 	tbMustf(t, <-err5, "RequestSecret provider=vault err: %v")
-	tbFailIf(t, r5.SavedToVault == nil || !*r5.SavedToVault, "expected savedToVault=true on vault provider, got %+v", r5)
-	tbFailIf(t, r5.VaultSaveStatus != VaultSaveStatusReused || r5.VaultItemID != r1.VaultItemID, "expected vaultSaveStatus=reused with matching vaultItemId, got %+v", r5)
+	if r5.Vault == nil {
+		t.Fatalf("expected vault outcome, got %+v", r5)
+	}
+	tbFailIf(t, r5.Vault.Outcome != VaultOutcomeReused || r5.Vault.ItemID != r1.VaultItemID || r5.VaultItemID != r1.VaultItemID, "expected outcome=reused with matching itemId, got %+v", r5.Vault)
 
 	// Verify receipt labels distinguish saved vs not saved
 	msgs, _ := h.Messages("ops", 30)

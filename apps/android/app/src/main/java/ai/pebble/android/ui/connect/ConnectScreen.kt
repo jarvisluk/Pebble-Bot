@@ -45,12 +45,13 @@ fun ConnectScreen(store: PebbleStore, isGate: Boolean, startScan: Boolean = fals
         scope.launch { store.cancelPendingConnect() }
     }
     fun toggleScan() { err = ""; if (scanning) { scanning = false; return }; val hasCamera = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED; if (hasCamera) { scanning = true } else { cameraPermLauncher.launch(Manifest.permission.CAMERA) } }
-    fun startLANJoin(peer: LANDiscoveredPeer) {
+    fun startLANJoin(group: LANMeshGroup) {
+        val peer = group.primaryPeer
         err = ""; infoHint = ""; submitting = true; pairingPhase = PairingPhase.CONNECTING; lanPollJob?.cancel()
-        scope.launch { try { val session = store.requestMobileLANJoin(peer); submitting = false; pairingPhase = PairingPhase.IDLE; lanSession = session; lanPollJob = scope.launch { while (isActive) { delay(1200); val status = runCatching { store.pollMobileLANJoin(session, label = label) }.getOrNull() ?: continue; if (status == "approved") { lanSession = null; return@launch }; if (status == "rejected" || status == "expired") { lanSession = null; err = store.t("lanRejectDone", mapOf("name" to peer.name.ifEmpty { "Pebble" })); return@launch } } } } catch (e: Throwable) { submitting = false; pairingPhase = PairingPhase.IDLE; err = errText(e, store.t("connFailed")) } }
+        scope.launch { try { val session = store.requestMobileLANJoin(group); submitting = false; pairingPhase = PairingPhase.IDLE; lanSession = session; lanPollJob = scope.launch { while (isActive) { delay(350); val status = runCatching { store.pollMobileLANJoin(session, label = label) }.getOrNull() ?: continue; if (status == "approved") { lanSession = null; return@launch }; if (status == "rejected" || status == "expired") { lanSession = null; err = store.t("lanRejectDone", mapOf("name" to peer.displayName.ifEmpty { "Pebble" })); return@launch } } } } catch (e: Throwable) { submitting = false; pairingPhase = PairingPhase.IDLE; err = errText(e, store.t("connFailed")) } }
     }
     DisposableEffect(lanBrowser) { lanBrowser.start(); onDispose { lanBrowser.stop(); lanPollJob?.cancel(); lanPollJob = null; connectJob?.cancel(); connectJob = null } }
-    LaunchedEffect(Unit) { val active = store.activeServer; if (active != null && (store.connState == ConnState.UNAUTHORIZED || store.connState == ConnState.ERROR)) { if (label.isEmpty()) label = active.label; if (address.isEmpty()) address = active.address } }
+    LaunchedEffect(Unit) { QrCameraPrewarmer.warmUp(context); val active = store.activeServer; if (active != null && (store.connState == ConnState.UNAUTHORIZED || store.connState == ConnState.ERROR)) { if (label.isEmpty()) label = active.label; if (address.isEmpty()) address = active.address } }
     LaunchedEffect(store.connState) { when (store.connState) { ConnState.CONNECTED -> { submitting = false; pairingPhase = PairingPhase.IDLE; connectJob = null; showFormWhileConnecting = false; cancelLANJoin(); if (!store.unboxPermsDone) { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !NotificationHelper.hasNotificationPermission(context)) { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) } else { store.markUnboxPermsDone() } }; if (!isGate) onClose?.invoke() }; ConnState.ERROR, ConnState.UNAUTHORIZED -> { if (submitting) { submitting = false; pairingPhase = PairingPhase.IDLE; connectJob = null; err = store.connError.ifEmpty { store.t("connFailed") } } } else -> Unit } }
     fun connect(addr: String, tok: String, initialPhase: PairingPhase = PairingPhase.CONNECTING) {
         connectJob?.cancel()
@@ -98,21 +99,41 @@ fun ConnectScreen(store: PebbleStore, isGate: Boolean, startScan: Boolean = fals
     }
     if (showFreshHero) {
         BoxWithConstraints(modifier = Modifier .fillMaxSize() .background(p.page) .windowInsetsPadding(WindowInsets.statusBars) .navigationBarsPadding()) { Unit;
-            val minH = maxHeight; val heroScannerHeight = (minH - 210.dp).coerceIn(380.dp, 600.dp)
+            val minH = maxHeight
             Column(modifier = Modifier .fillMaxSize() .verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) { Unit;
-                Column(modifier = Modifier .widthIn(max = if (scanning) 512.dp else 408.dp) .fillMaxWidth() .heightIn(min = minH) .padding(horizontal = if (scanning) 16.dp else 24.dp, vertical = if (scanning) 12.dp else 20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = if (scanning) Arrangement.Center else Arrangement.Top) { Unit;
-                    if (!scanning) { Spacer(Modifier.weight(1f)) } else { Spacer(Modifier.height(4.dp)) }
-                    AnimatedVisibility(visible = !scanning) { Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) { BotAvatar(id = "assistant", size = 104.dp, color = PEBBLE_COLOR_HEX, busy = submitting || lanSession != null, interactive = true); Text(text = "Pebble", color = p.text, fontSize = PebbleFont.hero, fontWeight = FontWeight.Bold); Text(text = store.t("onboardHeroSub"), color = p.text2, fontSize = PebbleFont.body, textAlign = TextAlign.Center) } }
-                    if (!scanning) { Spacer(Modifier.weight(1f)) }; val activeLan = lanSession
-                    if (activeLan != null) { LanPendingCard(store = store, pending = activeLan.pending, onCancel = { cancelLANJoin() }); Spacer(Modifier.height(14.dp)) } else if (submitting) { PairingProgressCard(store = store, phase = pairingPhase, onCancel = { cancelPairing() }); Spacer(Modifier.height(14.dp)) } else { Unit;
-                        if (!scanning && lanBrowser.groups.isNotEmpty()) { LanNearbyHeroCard(store = store, groups = lanBrowser.groups, disabled = submitting, onJoin = { startLANJoin(it) }); Spacer(Modifier.height(14.dp)) }
-                        AnimatedVisibility(visible = scanning) { QrScannerBox(onCode = { onScanned(it) }, onMessage = { err = it }, modifier = Modifier .fillMaxWidth() .height(heroScannerHeight) .padding(bottom = 14.dp)) }
+                Column(modifier = Modifier .widthIn(max = 408.dp) .fillMaxWidth() .heightIn(min = minH) .padding(horizontal = 24.dp, vertical = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) { Unit;
+                    val activeLan = lanSession
+                    if (activeLan != null) {
+                        Spacer(Modifier.weight(1f))
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) { BotAvatar(id = "assistant", size = 104.dp, color = PEBBLE_COLOR_HEX, busy = true, interactive = true); Text(text = "Pebble", color = p.text, fontSize = PebbleFont.hero, fontWeight = FontWeight.Bold); Text(text = store.t("onboardHeroSub"), color = p.text2, fontSize = PebbleFont.body, textAlign = TextAlign.Center) }
+                        Spacer(Modifier.weight(1f))
+                        LanPendingCard(store = store, pending = activeLan.pending, onCancel = { cancelLANJoin() }); Spacer(Modifier.height(14.dp))
+                    } else if (submitting) {
+                        Spacer(Modifier.weight(1f))
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) { BotAvatar(id = "assistant", size = 104.dp, color = PEBBLE_COLOR_HEX, busy = true, interactive = true); Text(text = "Pebble", color = p.text, fontSize = PebbleFont.hero, fontWeight = FontWeight.Bold); Text(text = store.t("onboardHeroSub"), color = p.text2, fontSize = PebbleFont.body, textAlign = TextAlign.Center) }
+                        Spacer(Modifier.weight(1f))
+                        PairingProgressCard(store = store, phase = pairingPhase, onCancel = { cancelPairing() }); Spacer(Modifier.height(14.dp))
+                    } else {
+                        Box(modifier = Modifier.fillMaxWidth().weight(1f).heightIn(min = 280.dp).padding(bottom = 14.dp)) {
+                            if (scanning) {
+                                QrScannerBox(onCode = { onScanned(it) }, onMessage = { err = it }, modifier = Modifier.fillMaxSize())
+                            } else {
+                                Column(modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Spacer(Modifier.weight(1f))
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) { BotAvatar(id = "assistant", size = 104.dp, color = PEBBLE_COLOR_HEX, busy = false, interactive = true); Text(text = "Pebble", color = p.text, fontSize = PebbleFont.hero, fontWeight = FontWeight.Bold); Text(text = store.t("onboardHeroSub"), color = p.text2, fontSize = PebbleFont.body, textAlign = TextAlign.Center) }
+                                    Spacer(Modifier.weight(1f))
+                                    if (lanBrowser.groups.isNotEmpty()) {
+                                        LanNearbyHeroCard(store = store, groups = lanBrowser.groups, disabled = submitting, onJoin = { startLANJoin(it) })
+                                    }
+                                }
+                            }
+                        }
                         Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) { Unit;
                             Button(onClick = { toggleScan() }, modifier = Modifier .fillMaxWidth() .height(48.dp), shape = RoundedCornerShape(14.dp), colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent)) { Unit; Icon(painterResource(PebbleIcons.QrCodeScanner), contentDescription = null, modifier = Modifier.size(18.dp)); Spacer(Modifier.size(8.dp)); Text(text = if (scanning) store.t("collapse") else store.t("scanConnect"), fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold) }
                             Button(onClick = { scanning = false; manualOpen = true }, modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(14.dp), colors = ButtonDefaults.buttonColors(containerColor = p.card, contentColor = p.text)) { Text(text = store.t("manualPairingBtn"), fontSize = PebbleFont.body, fontWeight = FontWeight.Medium) }
                         }
                     }
-                    if (err.isNotEmpty()) { Spacer(Modifier.height(12.dp)); Text(text = err, color = p.danger, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center) } else if (infoHint.isNotEmpty()) { Spacer(Modifier.height(12.dp)); Text(text = infoHint, color = p.sageInk, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center) }; Spacer(Modifier.height(if (scanning) 14.dp else 22.dp))
+                    if (err.isNotEmpty()) { Spacer(Modifier.height(12.dp)); Text(text = err, color = p.danger, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center) } else if (infoHint.isNotEmpty()) { Spacer(Modifier.height(12.dp)); Text(text = infoHint, color = p.sageInk, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center) }; Spacer(Modifier.height(20.dp))
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(store.t("noDesktopYet"), color = p.mute, fontSize = PebbleFont.caption)
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -175,7 +196,7 @@ fun ConnectScreen(store: PebbleStore, isGate: Boolean, startScan: Boolean = fals
                 val activeLan = lanSession
                 if (activeLan != null) { SectionHeader(store.t("lanJoinWaitTitle")); LanPendingCard(store = store, pending = activeLan.pending, onCancel = { cancelLANJoin() }) } else if (lanBrowser.groups.isNotEmpty()) {
                     SectionHeader(store.t("lanDiscoverTitle"))
-                    SectionCard { Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Unit; lanBrowser.groups.forEachIndexed { idx, group -> if (idx > 0) CardDivider(); val peer = group.primaryPeer; Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { Unit; Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Unit; Text(text = peer.name.ifEmpty { peer.peerId }, color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis); Text(text = peer.addrs.firstOrNull() ?: peer.meshLink, color = p.text2, fontSize = PebbleFont.caption, fontFamily = MonoFont, maxLines = 1, overflow = TextOverflow.Ellipsis) }; Button(onClick = { startLANJoin(peer) }, enabled = !submitting, colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent)) { Text(store.t("lanJoinBtn"), fontSize = PebbleFont.secondary) } } } } }
+                    SectionCard { Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Unit; lanBrowser.groups.forEachIndexed { idx, group -> if (idx > 0) CardDivider(); val peer = group.primaryPeer; Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { Unit; Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Unit; Text(text = peer.displayName, color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis); if (group.peers.size > 1) { Text(text = store.t("lanPeerCount", mapOf("n" to group.peers.size)), color = p.text2, fontSize = PebbleFont.caption) } }; Button(onClick = { startLANJoin(group) }, enabled = !submitting, colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent)) { Text(store.t("lanJoinBtn"), fontSize = PebbleFont.secondary) } } } } }
                 }
                 SectionHeader(store.t("scanPairTitle"))
                 SectionCard {
@@ -251,12 +272,12 @@ fun ConnectScreen(store: PebbleStore, isGate: Boolean, startScan: Boolean = fals
         }
     }
 }
-@Composable private fun LanNearbyHeroCard(store: PebbleStore, groups: List<LANMeshGroup>, disabled: Boolean, onJoin: (LANDiscoveredPeer) -> Unit) {
+@Composable private fun LanNearbyHeroCard(store: PebbleStore, groups: List<LANMeshGroup>, disabled: Boolean, onJoin: (LANMeshGroup) -> Unit) {
     val p = LocalPalette.current; var showAll by remember { mutableStateOf(false) }; val visibleGroups = if (showAll) groups else groups.take(3)
     SectionCard {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Unit;
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { Icon(painterResource(PebbleIcons.Hub), contentDescription = null, tint = p.sageInk, modifier = Modifier.size(16.dp)); Text(text = store.t("lanDiscoverTitle"), color = p.text2, fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold) }
-            visibleGroups.forEachIndexed { idx, group -> if (idx > 0) CardDivider(); val peer = group.primaryPeer; Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { Unit; Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Unit; Text(text = peer.name.ifEmpty { peer.peerId }, color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); if (group.peers.size > 1) { Text(text = store.t("lanPeerCount", mapOf("n" to group.peers.size)), color = p.text2, fontSize = PebbleFont.caption) } }; Button(onClick = { onJoin(peer) }, enabled = !disabled, colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent)) { Text(store.t("lanJoinBtn"), fontSize = PebbleFont.secondary) } } }
+            visibleGroups.forEachIndexed { idx, group -> if (idx > 0) CardDivider(); val peer = group.primaryPeer; Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) { Unit; Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) { Unit; Text(text = peer.displayName, color = p.text, fontSize = PebbleFont.body, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis); if (group.peers.size > 1) { Text(text = store.t("lanPeerCount", mapOf("n" to group.peers.size)), color = p.text2, fontSize = PebbleFont.caption) } }; Button(onClick = { onJoin(group) }, enabled = !disabled, colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent)) { Text(store.t("lanJoinBtn"), fontSize = PebbleFont.secondary) } } }
             if (groups.size > 3) { TextButton(onClick = { showAll = !showAll }, modifier = Modifier.fillMaxWidth()) { Unit; Text(text = if (showAll) { store.t("lanDiscoverShowLess") } else { store.t("lanDiscoverShowAll", mapOf("n" to groups.size)) }, color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold) } }
         }
     }

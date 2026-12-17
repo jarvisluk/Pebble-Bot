@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"math"
 	"net/url"
 	"strconv"
 	"strings"
@@ -17,8 +18,6 @@ import (
 )
 
 const steamAlphabet = "23456789BCDFGHJKMNPQRTVWXY"
-
-var totpSecretReplacer = strings.NewReplacer(" ", "", "-", "", "=", "")
 
 type TOTPConfig struct {
 	Type    string
@@ -134,7 +133,7 @@ func ParseTOTPSecret(raw string) (TOTPConfig, error) {
 			}
 		}
 	}
-	cleaned := strings.ToUpper(totpSecretReplacer.Replace(strings.TrimSpace(secretB32)))
+	cleaned := strings.ToUpper(strings.NewReplacer(" ", "", "-", "", "=", "").Replace(strings.TrimSpace(secretB32)))
 	if cleaned == "" {
 		return TOTPConfig{}, errors.New("missing OTP Base32 secret")
 	}
@@ -176,29 +175,21 @@ func formatOTPCode(binCode int, otpType string, digits int) string {
 		if digits <= 0 {
 			digits = 5
 		}
-		var buf [16]byte
-		out := buf[:0]
-		if digits > len(buf) {
-			out = make([]byte, 0, digits)
-		}
+		var out strings.Builder
+		out.Grow(digits)
 		val := binCode
-		const base = len(steamAlphabet)
+		base := len(steamAlphabet)
 		for i := 0; i < digits; i++ {
-			out = append(out, steamAlphabet[val%base])
+			out.WriteByte(steamAlphabet[val%base])
 			val /= base
 		}
-		return string(out)
+		return out.String()
 	}
 	if digits < 6 || digits > 8 {
 		digits = 6
 	}
-	var buf [8]byte
-	val := binCode
-	for i := digits - 1; i >= 0; i-- {
-		buf[i] = byte('0' + val%10)
-		val /= 10
-	}
-	return string(buf[:digits])
+	mod := int(math.Pow10(digits))
+	return fmt.Sprintf("%0*d", digits, binCode%mod)
 }
 
 func GenerateTOTP(rawSecret string, now time.Time) (code string, remainingSec int, err error) {

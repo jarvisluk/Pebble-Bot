@@ -24,11 +24,6 @@ const argonThreads uint8 = 4
 const argonKeyLen uint32 = 32
 const archiveSignDomain = "pebble-vault-archive-v1"
 
-var (
-	dotEnvUnescapeReplacer = strings.NewReplacer(`\n`, "\n", `\r`, "\r", `\t`, "\t", `\"`, `"`, `\\`, `\`)
-	dotEnvEscapeReplacer   = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`)
-)
-
 type ArchiveEntry struct {
 	ID                     string        `json:"id,omitempty"`
 	Kind                   string        `json:"kind"`
@@ -352,6 +347,8 @@ func DetectImportFormat(content, filename string) string {
 	return ImportFormatCSV
 }
 
+type filepathHelper struct{}
+
 func filepath_Base(s string) string {
 	s = strings.ReplaceAll(s, "\\", "/")
 	if idx := strings.LastIndexByte(s, '/'); idx >= 0 {
@@ -386,7 +383,7 @@ func ParseDotEnv(raw string) []EnvPair {
 		if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
 			q := val[0]
 			if val = val[1 : len(val)-1]; q == '"' {
-				val = dotEnvUnescapeReplacer.Replace(val)
+				val = strings.NewReplacer(`\n`, "\n", `\r`, "\r", `\t`, "\t", `\"`, `"`, `\\`, `\`).Replace(val)
 			}
 		} else if hashIdx := strings.Index(val, " #"); hashIdx >= 0 {
 			val = strings.TrimSpace(val[:hashIdx])
@@ -408,7 +405,7 @@ func FormatDotEnv(env map[string]string) string {
 	var b strings.Builder
 	for _, k := range keys {
 		if v := env[k]; strings.ContainsAny(v, " \t\n\r\"'#") {
-			escaped := dotEnvEscapeReplacer.Replace(v)
+			escaped := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`).Replace(v)
 			b.WriteString(k + `="` + escaped + "\"\n")
 		} else {
 			b.WriteString(k + "=" + v + "\n")

@@ -165,6 +165,8 @@ type Store struct {
 	latestStageCache                              versionedCache[string, *StageRef]
 	hostAffinityCache                             versionedCache[string, optVal[BotHostAffinity]]
 	scopedTokenCache                              versionedCache[string, optVal[BotScopedTokenRecord]]
+	vaultAuditWrites                              atomic.Uint64
+	vaultRecVer                                   atomic.Uint64
 }
 
 func NewStore(filePath string) (*Store, error) {
