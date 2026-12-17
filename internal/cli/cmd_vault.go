@@ -242,24 +242,36 @@ func loadVaultEnvIntoProcess(ctx context.Context, c *pebbleapi.Client, items []s
 		}
 		if len(res.Files) > 0 {
 			for k, p := range res.Files {
+				if err := vault.ValidateEnvVarName(k); err != nil {
+					return nil, nil, revokeIDs, err
+				}
 				b, rErr := os.ReadFile(p)
 				if rErr != nil {
 					return nil, nil, revokeIDs, fmt.Errorf("read vault secret file for %s: %w", k, rErr)
 				}
 				v := string(b)
 				zzSet(!keepRaw, &v, strings.TrimRight(v, "\r\n"))
+				if err := vault.ValidateEnvValue(v); err != nil {
+					return nil, nil, revokeIDs, fmt.Errorf("%s: %w", k, err)
+				}
 				if injected = append(injected, k+"="+v); v != "" {
 					redactSecrets = append(redactSecrets, v)
 				}
 			}
 		} else if res.File != "" {
+			keyName := sanitizeEnvVarFlagName(res.Title)
+			if err := vault.ValidateEnvVarName(keyName); err != nil {
+				return nil, nil, revokeIDs, err
+			}
 			b, rErr := os.ReadFile(res.File)
 			if rErr != nil {
 				return nil, nil, revokeIDs, rErr
 			}
 			v := string(b)
 			zzSet(!keepRaw, &v, strings.TrimRight(v, "\r\n"))
-			keyName := sanitizeEnvVarFlagName(res.Title)
+			if err := vault.ValidateEnvValue(v); err != nil {
+				return nil, nil, revokeIDs, fmt.Errorf("%s: %w", keyName, err)
+			}
 			if injected = append(injected, keyName+"="+v); v != "" {
 				redactSecrets = append(redactSecrets, v)
 			}

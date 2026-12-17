@@ -534,6 +534,11 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 			log.Printf("[mesh] startup failed: %v", err)
 		}
 	}
+	if store != nil && !isTempVaultPath(h.stateDir()) {
+		if _, err := h.EnsureVault(); err != nil {
+			log.Printf("[vault] startup init failed: %v", err)
+		}
+	}
 	h.startRippleWatchdog()
 	h.startPendingDeliveryRecovery()
 	h.startWorktreeGC()
