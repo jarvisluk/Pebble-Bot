@@ -25,6 +25,25 @@ func BenchmarkR7HubHostID(b *testing.B) {
 	}
 }
 
+func TestR7HubHostIDReflectsSyncHostIDOverride(t *testing.T) {
+	tmp := t.TempDir()
+	st, err := state.NewStore(filepath.Join(tmp, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	h := &Hub{cfg: &config.HubConfig{}, store: st}
+	if initial := h.HostID(); initial == "" {
+		t.Fatal("expected non-empty initial host id")
+	}
+	if err := st.SetMeta("sync_host_id", "override-mac-mini"); err != nil {
+		t.Fatalf("SetMeta sync_host_id: %v", err)
+	}
+	if got := h.HostID(); got != "override-mac-mini" {
+		t.Fatalf("HostID() = %q, want %q", got, "override-mac-mini")
+	}
+}
+
 func BenchmarkR7ExtractThoughtSummary(b *testing.B) {
 	raw := "## Investigating latency\r\n- Checked **SQLite WAL** lock contention\r\n- Audited __scheduler__ cron parsing\r\n\r\n> Next step: run **go test -bench** on all hot paths\r\n• Verify zero behavioral regressions\r\n"
 	b.ReportAllocs()

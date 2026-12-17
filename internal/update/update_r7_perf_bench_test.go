@@ -79,6 +79,9 @@ func BenchmarkR7PrepareSelfBundleMacOSAppWarm(b *testing.B) {
 }
 
 func BenchmarkR7PrepareSelfBundleBinaryWarm(b *testing.B) {
+	if runtime.GOOS == "windows" {
+		b.Skip("self-bundle packaging is only supported on darwin/linux")
+	}
 	tmp := b.TempDir()
 	binPath := filepath.Join(tmp, "pebble")
 	if err := os.WriteFile(binPath, bytes.Repeat([]byte("BIN"), 1<<20), 0o755); err != nil {
@@ -126,6 +129,9 @@ func BenchmarkR7PrepareSelfBundleMacOSAppCold(b *testing.B) {
 }
 
 func TestR7ManagerStartPrewarmsSelfBundleImmediately(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("self-bundle packaging is only supported on darwin/linux")
+	}
 	tmp := t.TempDir()
 	binPath := filepath.Join(tmp, "pebble")
 	if err := os.WriteFile(binPath, []byte("pebble-binary-payload-for-prewarm"), 0o755); err != nil {

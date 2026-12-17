@@ -328,7 +328,6 @@ type Hub struct {
 	questions                                                    map[string]*pendingQuestionEntry
 	approvalsMu                                                  sync.Mutex
 	approvals                                                    map[string]*pendingApprovalEntry
-	cachedHostID                                                 atomic.Pointer[cachedHostIDEntry]
 	secretsMu                                                    sync.Mutex
 	secrets                                                      map[string]*pendingSecretEntry
 	secretNodes                                                  map[string]string
@@ -1116,11 +1115,6 @@ func (h *Hub) BroadcastEvent(eventType, botID string, payload any) {
 	}
 	h.broadcast(Event{Type: eventType, BotID: botID, Payload: payload})
 }
-type cachedHostIDEntry struct {
-	store *state.Store
-	id    string
-}
-
 var (
 	processHostnameOnce sync.Once
 	processHostnameVal  string
@@ -1136,12 +1130,7 @@ func cachedProcessHostname() string {
 
 func (h *Hub) HostID() string {
 	if h != nil && h.store != nil {
-		if entry := h.cachedHostID.Load(); entry != nil && entry.store == h.store {
-			return entry.id
-		}
-		id := h.store.GetOrCreateHostID(cachedProcessHostname())
-		h.cachedHostID.Store(&cachedHostIDEntry{store: h.store, id: id})
-		return id
+		return h.store.GetOrCreateHostID(cachedProcessHostname())
 	}
 	return cachedProcessHostname()
 }
