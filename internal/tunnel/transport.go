@@ -214,7 +214,7 @@ func ClassifyMeshRemoteAddr(addr net.Addr) TransportClass {
 	if ip.IsLoopback() {
 		return ClassLoopback
 	}
-	return zzPick(ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || mesh.IsCGNATIP(ip), ClassLAN, ClassWANP2P)
+	return zzPick(ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || mesh.IsCGNATIP(ip) || mesh.IsLocalSubnetIP(ip), ClassLAN, ClassWANP2P)
 }
 func ProxyConns(a, b net.Conn) {
 	if a == nil || b == nil {

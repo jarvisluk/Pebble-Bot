@@ -1538,6 +1538,176 @@ func IsPrivateOrLoopbackIP(ip net.IP) bool {
 	}
 	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || IsCGNATIP(ip)
 }
+
+func isBenchmarkTUNIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	ip4 := ip.To4()
+	// RFC 2544 benchmark range 198.18.0.0/15 (commonly used by Mihomo/Clash fake-IP TUN).
+	return ip4 != nil && ip4[0] == 198 && (ip4[1]&0xFE) == 18
+}
+
+var (
+	localSubnetsMu       sync.RWMutex
+	localSubnetsCached   []*net.IPNet
+	localSubnetsCachedAt time.Time
+	localSubnetsOverride []*net.IPNet
+	localSubnetsHasOver  bool
+)
+
+const localSubnetsCacheTTL = 5 * time.Second
+
+func setLocalSubnetsOverrideForTest(nets []*net.IPNet) func() {
+	localSubnetsMu.Lock()
+	prev := localSubnetsOverride
+	prevHas := localSubnetsHasOver
+	localSubnetsOverride = nets
+	localSubnetsHasOver = true
+	localSubnetsMu.Unlock()
+	return func() {
+		localSubnetsMu.Lock()
+		localSubnetsOverride = prev
+		localSubnetsHasOver = prevHas
+		localSubnetsMu.Unlock()
+	}
+}
+
+func localInterfaceSubnets() []*net.IPNet {
+	localSubnetsMu.RLock()
+	if localSubnetsHasOver {
+		out := localSubnetsOverride
+		localSubnetsMu.RUnlock()
+		return out
+	}
+	if time.Since(localSubnetsCachedAt) < localSubnetsCacheTTL && localSubnetsCached != nil {
+		out := localSubnetsCached
+		localSubnetsMu.RUnlock()
+		return out
+	}
+	localSubnetsMu.RUnlock()
+
+	ifAddrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	subnets := make([]*net.IPNet, 0, len(ifAddrs))
+	for _, a := range ifAddrs {
+		ipNet, ok := a.(*net.IPNet)
+		if !ok || ipNet == nil || ipNet.IP == nil || ipNet.Mask == nil {
+			continue
+		}
+		ip := ipNet.IP
+		if ip.IsLoopback() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+			continue
+		}
+		if IsCGNATIP(ip) || isBenchmarkTUNIP(ip) {
+			continue
+		}
+		ones, bits := ipNet.Mask.Size()
+		if bits == 32 && (ones < 8 || ones == 32) {
+			continue
+		}
+		if bits == 128 && (ones < 32 || ones == 128) {
+			continue
+		}
+		subnets = append(subnets, ipNet)
+	}
+	localSubnetsMu.Lock()
+	localSubnetsCached = subnets
+	localSubnetsCachedAt = time.Now()
+	localSubnetsMu.Unlock()
+	return subnets
+}
+
+// IsLocalSubnetIP reports whether ip falls within any active local network
+// interface subnet on this host (covering both RFC1918 IPv4 LANs and same-LAN
+// global unicast IPv6 /64 prefixes such as ISP SLAAC prefixes).
+func IsLocalSubnetIP(ip net.IP) bool {
+	if ip == nil || ip.IsUnspecified() || ip.IsMulticast() || IsCGNATIP(ip) || isBenchmarkTUNIP(ip) {
+		return false
+	}
+	for _, subnet := range localInterfaceSubnets() {
+		if subnet != nil && subnet.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsLANIP reports whether ip is reachable on the local network: loopback,
+// RFC1918 private, link-local, CGNAT, or within any active local interface
+// subnet (including same-LAN global unicast IPv6 /64).
+func IsLANIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	return IsPrivateOrLoopbackIP(ip) || IsLocalSubnetIP(ip)
+}
+
+// lanAddrTier ranks an IP for direct dial priority (lower is higher priority):
+//
+//	0: same-subnet IPv4 or IPv4 loopback
+//	1: RFC1918 private IPv4
+//	2: same-subnet IPv6, IPv6 loopback, ULA, or link-local
+//	3: CGNAT (Tailscale) or IPv4 link-local
+//	4: other public IPv4
+//	5: other public IPv6
+//	6: unparsed / non-IP
+func lanAddrTier(ip net.IP) int {
+	if ip == nil {
+		return 6
+	}
+	if v4 := ip.To4(); v4 != nil {
+		switch {
+		case v4.IsLoopback() || IsLocalSubnetIP(v4):
+			return 0
+		case v4.IsPrivate():
+			return 1
+		case IsCGNATIP(v4) || v4.IsLinkLocalUnicast():
+			return 3
+		default:
+			return 4
+		}
+	}
+	switch {
+	case ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || IsLocalSubnetIP(ip):
+		return 2
+	default:
+		return 5
+	}
+}
+
+func parseAddrIPForTier(raw string) net.IP {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil
+	}
+	if h, _, err := net.SplitHostPort(s); err == nil {
+		s = h
+	}
+	s = strings.Trim(s, "[]")
+	if idx := strings.IndexByte(s, '%'); idx >= 0 {
+		s = s[:idx]
+	}
+	return net.ParseIP(s)
+}
+
+// SortPeerAddrsLANFirst returns a copy of addrs stably ordered with same-subnet
+// and RFC1918 IPv4 LAN endpoints first, followed by same-subnet/ULA/link-local
+// IPv6, then CGNAT, then public WAN endpoints.
+func SortPeerAddrsLANFirst(addrs []string) []string {
+	if len(addrs) <= 1 {
+		return append([]string(nil), addrs...)
+	}
+	out := append([]string(nil), addrs...)
+	slices.SortStableFunc(out, func(a, b string) int {
+		ta := lanAddrTier(parseAddrIPForTier(a))
+		tb := lanAddrTier(parseAddrIPForTier(b))
+		return cmp.Compare(ta, tb)
+	})
+	return out
+}
 func sanitizeDNSLabel(raw string) string {
 	var b strings.Builder
 	for _, r := range strings.TrimSpace(raw) {

@@ -2,6 +2,7 @@ package mesh
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/mldsa"
 	"crypto/tls"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -671,7 +673,7 @@ func isDirectUDPAddr(addr net.Addr) bool {
 }
 func isDirectLANUDPAddr(addr net.Addr) bool {
 	ua, ok := addr.(*net.UDPAddr)
-	return ok && ua != nil && ua.IP != nil && IsPrivateOrLoopbackIP(ua.IP)
+	return ok && ua != nil && ua.IP != nil && IsLANIP(ua.IP)
 }
 func isIndirectMeshAddr(addr net.Addr) bool {
 	if addr == nil {
@@ -733,7 +735,7 @@ func (n *Node) DialPeerDirect(ctx context.Context, peer PeerID) (*quic.Conn, err
 	return conn, nil
 }
 func (n *Node) UpgradePeerToDirectLAN(ctx context.Context, peer PeerID) bool {
-	if n == nil || peer.IsZero() || n.checkPeerAccess(peer) != nil || n.isDirectThrottled(peer) {
+	if n == nil || peer.IsZero() || n.checkPeerAccess(peer) != nil {
 		return false
 	}
 	n.mu.RLock()
@@ -760,20 +762,21 @@ func (n *Node) UpgradePeerToDirectLAN(ctx context.Context, peer PeerID) bool {
 		baseCtx = n.ctx
 	}
 	curIsIndirect := cur == nil || cur.Context().Err() != nil || isIndirectMeshAddr(cur.RemoteAddr())
-	privateAddrs := make([]*net.UDPAddr, 0, len(addrs))
+	throttled := n.isDirectThrottled(peer)
+	lanAddrs := make([]*net.UDPAddr, 0, len(addrs))
 	publicAddrs := make([]*net.UDPAddr, 0, len(addrs))
-	for _, rawAddr := range addrs {
+	for _, rawAddr := range SortPeerAddrsLANFirst(addrs) {
 		udpAddr, rerr := net.ResolveUDPAddr("udp", rawAddr)
 		if rerr != nil || udpAddr == nil || udpAddr.IP == nil {
 			continue
 		}
-		if IsPrivateOrLoopbackIP(udpAddr.IP) {
-			privateAddrs = append(privateAddrs, udpAddr)
-		} else if curIsIndirect {
+		if IsLANIP(udpAddr.IP) {
+			lanAddrs = append(lanAddrs, udpAddr)
+		} else if curIsIndirect && !throttled {
 			publicAddrs = append(publicAddrs, udpAddr)
 		}
 	}
-	candidates := append(privateAddrs, publicAddrs...)
+	candidates := append(lanAddrs, publicAddrs...)
 	if len(candidates) == 0 {
 		return false
 	}
@@ -783,6 +786,7 @@ func (n *Node) UpgradePeerToDirectLAN(ctx context.Context, peer PeerID) bool {
 	if derr != nil || conn == nil {
 		return false
 	}
+	n.clearDirectThrottled(peer)
 	n.recordPeerPath(peer, false)
 	n.registerConn(peer, conn)
 	return true
@@ -790,6 +794,8 @@ func (n *Node) UpgradePeerToDirectLAN(ctx context.Context, peer PeerID) bool {
 
 const (
 	directDialStagger           = 20 * time.Millisecond
+	directLANHeadStart          = 25 * time.Millisecond
+	lanIPv6Stagger              = 15 * time.Millisecond
 	fallbackDelayLAN            = 120 * time.Millisecond
 	fallbackDelayWAN            = 100 * time.Millisecond
 	fallbackDelayRecentIndirect = 15 * time.Millisecond
@@ -826,43 +832,103 @@ func (n *Node) raceDirectUDPAddrs(ctx context.Context, peer PeerID, udpAddrs []*
 		_, conn, err := n.dialAndAttest(ctx, udpAddrs[0], clientTLS, &peer)
 		return conn, err
 	}
+	ordered := append([]*net.UDPAddr(nil), udpAddrs...)
+	slices.SortStableFunc(ordered, func(a, b *net.UDPAddr) int {
+		var ipa, ipb net.IP
+		if a != nil {
+			ipa = a.IP
+		}
+		if b != nil {
+			ipb = b.IP
+		}
+		return cmp.Compare(lanAddrTier(ipa), lanAddrTier(ipb))
+	})
+	hasLANIPv4 := false
+	hasLAN := false
+	for _, u := range ordered {
+		if u == nil || u.IP == nil {
+			continue
+		}
+		tier := lanAddrTier(u.IP)
+		if tier <= 1 {
+			hasLANIPv4 = true
+			hasLAN = true
+		} else if tier <= 2 {
+			hasLAN = true
+		}
+	}
 	raceCtx, raceCancel := context.WithCancel(ctx)
-	defer raceCancel()
 	type raceRes struct {
 		conn *quic.Conn
 		err  error
 	}
-	resCh := make(chan raceRes, len(udpAddrs))
-	for _, addr := range udpAddrs {
+	resCh := make(chan raceRes, len(ordered))
+	for _, addr := range ordered {
 		u := addr
-		go func() {
+		tier := 6
+		if u != nil {
+			tier = lanAddrTier(u.IP)
+		}
+		var stagger time.Duration
+		if hasLANIPv4 && tier == 2 {
+			stagger = lanIPv6Stagger
+		} else if hasLAN && tier >= 3 {
+			stagger = directLANHeadStart
+		}
+		go func(delay time.Duration) {
+			if delay > 0 {
+				t := time.NewTimer(delay)
+				select {
+				case <-t.C:
+				case <-raceCtx.Done():
+					t.Stop()
+					resCh <- raceRes{err: raceCtx.Err()}
+					return
+				}
+			}
 			_, conn, err := n.dialAndAttest(raceCtx, u, clientTLS, &peer)
+			if err == nil && conn != nil && raceCtx.Err() != nil {
+				_ = conn.CloseWithError(errCodeNodeClosing, "superseded by faster direct path")
+				resCh <- raceRes{err: raceCtx.Err()}
+				return
+			}
 			resCh <- raceRes{conn: conn, err: err}
-		}()
+		}(stagger)
 	}
-	var winner *quic.Conn
 	var lastErr error
-	for i := 0; i < len(udpAddrs); i++ {
+	for i := 0; i < len(ordered); i++ {
 		res := <-resCh
 		if res.err == nil && res.conn != nil {
-			if winner == nil {
-				winner = res.conn
-				raceCancel()
-			} else {
-				_ = res.conn.CloseWithError(errCodeNodeClosing, "superseded by faster direct path")
+			raceCancel()
+			if rem := len(ordered) - i - 1; rem > 0 {
+				go func(remaining int) {
+					for j := 0; j < remaining; j++ {
+						extra := <-resCh
+						if extra.conn != nil {
+							_ = extra.conn.CloseWithError(errCodeNodeClosing, "superseded by faster direct path")
+						}
+					}
+				}(rem)
 			}
-			continue
+			return res.conn, nil
 		}
-		if winner == nil {
-			lastErr = res.err
-			if isFatalSecurityDialErr(res.err) {
-				raceCancel()
+		lastErr = res.err
+		if isFatalSecurityDialErr(res.err) {
+			raceCancel()
+			if rem := len(ordered) - i - 1; rem > 0 {
+				go func(remaining int) {
+					for j := 0; j < remaining; j++ {
+						extra := <-resCh
+						if extra.conn != nil {
+							_ = extra.conn.CloseWithError(errCodeNodeClosing, "superseded by faster direct path")
+						}
+					}
+				}(rem)
 			}
+			return nil, lastErr
 		}
 	}
-	if winner != nil {
-		return winner, nil
-	}
+	raceCancel()
 	return nil, lastErr
 }
 func (n *Node) PreferPeerAddr(peer PeerID, addrs ...string) {
@@ -1234,24 +1300,32 @@ func (n *Node) dialPeerFresh(ctx context.Context, peer PeerID, addrs []string, u
 	directRaws := make([]string, 0, len(addrs))
 	allDirectLAN := len(addrs) > 0
 	hasLANTarget := false
+	hasLANIPv4Target := false
 	directThrottled := hasFallback && n.isDirectThrottled(peer)
 	var resolveErr error
-	if !directThrottled {
-		for _, rawAddr := range addrs {
-			udpAddr, rerr := net.ResolveUDPAddr("udp", rawAddr)
-			if rerr != nil {
-				resolveErr = rerr
-				continue
-			}
-			if udpAddr != nil && udpAddr.IP != nil && IsPrivateOrLoopbackIP(udpAddr.IP) {
-				hasLANTarget = true
-			} else {
-				allDirectLAN = false
-			}
-			directTargets = append(directTargets, udpAddr)
-			directRaws = append(directRaws, rawAddr)
+	for _, rawAddr := range SortPeerAddrsLANFirst(addrs) {
+		udpAddr, rerr := net.ResolveUDPAddr("udp", rawAddr)
+		if rerr != nil {
+			resolveErr = rerr
+			continue
 		}
-	} else {
+		isLAN := udpAddr != nil && udpAddr.IP != nil && IsLANIP(udpAddr.IP)
+		if directThrottled && !isLAN {
+			allDirectLAN = false
+			continue
+		}
+		if isLAN {
+			hasLANTarget = true
+			if lanAddrTier(udpAddr.IP) <= 1 {
+				hasLANIPv4Target = true
+			}
+		} else {
+			allDirectLAN = false
+		}
+		directTargets = append(directTargets, udpAddr)
+		directRaws = append(directRaws, rawAddr)
+	}
+	if len(directTargets) == 0 {
 		allDirectLAN = false
 	}
 
@@ -1281,7 +1355,11 @@ func (n *Node) dialPeerFresh(ctx context.Context, peer PeerID, addrs []string, u
 		pubIdx := 0
 		for i, udpAddr := range directTargets {
 			target, rawAddr := udpAddr, directRaws[i]
-			isLAN := target != nil && target.IP != nil && IsPrivateOrLoopbackIP(target.IP)
+			tier := 6
+			if target != nil {
+				tier = lanAddrTier(target.IP)
+			}
+			isLAN := target != nil && target.IP != nil && IsLANIP(target.IP)
 			myPubIdx := 0
 			if !isLAN {
 				myPubIdx = pubIdx
@@ -1289,8 +1367,17 @@ func (n *Node) dialPeerFresh(ctx context.Context, peer PeerID, addrs []string, u
 			}
 			go func() {
 				defer directRem.Done()
-				if !isLAN && myPubIdx > 0 {
-					stagger := time.Duration(myPubIdx) * directDialStagger
+				var stagger time.Duration
+				if hasLANIPv4Target && tier == 2 {
+					stagger = lanIPv6Stagger
+				} else if !isLAN {
+					if hasLANTarget {
+						stagger = directLANHeadStart + time.Duration(myPubIdx)*directDialStagger
+					} else if myPubIdx > 0 {
+						stagger = time.Duration(myPubIdx) * directDialStagger
+					}
+				}
+				if stagger > 0 {
 					if n.directDialTimeout > 0 && stagger > n.directDialTimeout/2 {
 						stagger = n.directDialTimeout / 2
 					}
@@ -1343,15 +1430,17 @@ func (n *Node) dialPeerFresh(ctx context.Context, peer PeerID, addrs []string, u
 		udpBlocked := n.magic.PathTracker().IsUDPGloballyBlocked()
 		recentIndirect := n.recentIndirectPath(peer)
 		fallbackReady := make(chan struct{})
-		if len(directTargets) == 0 || udpBlocked || directThrottled {
+		if len(directTargets) == 0 || (udpBlocked && !hasLANTarget) || (directThrottled && !hasLANTarget) {
 			close(fallbackReady)
 		} else {
 			go func() {
 				delay := fallbackDelayLAN
-				if recentIndirect {
-					delay = fallbackDelayRecentIndirect
-				} else if !hasLANTarget {
-					delay = fallbackDelayWAN
+				if !hasLANTarget {
+					if recentIndirect {
+						delay = fallbackDelayRecentIndirect
+					} else {
+						delay = fallbackDelayWAN
+					}
 				}
 				if n.directDialTimeout > 0 && delay > n.directDialTimeout/2 {
 					delay = n.directDialTimeout / 2
@@ -1502,6 +1591,7 @@ func (n *Node) dialPeerFresh(ctx context.Context, peer PeerID, addrs []string, u
 			raceCancel()
 			if out.directAddr != "" {
 				n.AddPeer(peer, out.directAddr)
+				n.clearDirectThrottled(peer)
 				n.recordPeerPath(peer, false)
 			} else {
 				n.recordPeerPath(peer, true)
@@ -1576,7 +1666,7 @@ func (n *Node) registerConn(peer PeerID, conn *quic.Conn) {
 		return
 	}
 	existing := n.conns[peer]
-	keepExisting := existing != nil && existing != conn && existing.Context().Err() == nil && isDirectLANUDPAddr(existing.RemoteAddr()) && isIndirectMeshAddr(conn.RemoteAddr()) && !n.shouldPreferIncomingRelay(peer, existing, conn)
+	keepExisting := existing != nil && existing != conn && existing.Context().Err() == nil && isDirectLANUDPAddr(existing.RemoteAddr()) && !isDirectLANUDPAddr(conn.RemoteAddr()) && (!isIndirectMeshAddr(conn.RemoteAddr()) || !n.shouldPreferIncomingRelay(peer, existing, conn))
 	if !keepExisting {
 		n.conns[peer] = conn
 	}
@@ -1736,7 +1826,7 @@ func (n *Node) handleInboundPQCStream(peer PeerID, conn *quic.Conn, st *quic.Str
 		return
 	}
 	existing := n.conns[peer]
-	keepExisting := existing != nil && existing != conn && existing.Context().Err() == nil && isDirectLANUDPAddr(existing.RemoteAddr()) && isIndirectMeshAddr(conn.RemoteAddr()) && !n.shouldPreferIncomingRelay(peer, existing, conn)
+	keepExisting := existing != nil && existing != conn && existing.Context().Err() == nil && isDirectLANUDPAddr(existing.RemoteAddr()) && !isDirectLANUDPAddr(conn.RemoteAddr()) && (!isIndirectMeshAddr(conn.RemoteAddr()) || !n.shouldPreferIncomingRelay(peer, existing, conn))
 	if !keepExisting {
 		n.conns[peer] = conn
 	}
@@ -2007,10 +2097,7 @@ func (n *Node) isWSSRelayConn(conn *quic.Conn, peer PeerID) bool {
 }
 
 func (n *Node) shouldPreferIncomingRelay(peer PeerID, existing, incoming *quic.Conn) bool {
-	if n.isWSSRelayConn(incoming, peer) {
-		return true
-	}
-	if existing == nil {
+	if existing == nil || existing.Context().Err() != nil {
 		return true
 	}
 	st := existing.ConnectionStats()
@@ -2018,6 +2105,9 @@ func (n *Node) shouldPreferIncomingRelay(peer PeerID, existing, incoming *quic.C
 		return true
 	}
 	if st.PacketsSent >= 16 && float64(st.PacketsLost)/float64(st.PacketsSent) >= 0.05 {
+		return true
+	}
+	if n.isWSSRelayConn(incoming, peer) && !isDirectLANUDPAddr(existing.RemoteAddr()) {
 		return true
 	}
 	return false
