@@ -29,17 +29,10 @@ type ProjectContextRequest struct {
 }
 
 func (h *Hub) callNodeProjectContext(ctx context.Context, nodeID string, args node.ProjectContextArgs) (*project.ProjectContext, error) {
-	if h == nil || h.nodes == nil {
+	if h == nil {
 		return nil, fmt.Errorf("node %q is offline: %w", nodeID, ErrNodeOffline)
 	}
-	info, ok := h.nodes.Get(nodeID)
-	if !ok || !info.Connected || info.Reconnecting {
-		return nil, fmt.Errorf("node %q is offline: %w", nodeID, ErrNodeOffline)
-	}
-	if !slices.Contains(info.Permissions, node.PermFiles) {
-		return nil, fmt.Errorf("node %q does not have %q permission enabled", nodeID, node.PermLabel(node.PermFiles))
-	}
-	rpcRes, _, err := h.nodes.Call(ctx, nodeID, "project_context", args, 10*time.Second)
+	rpcRes, err := h.callRemoteProjectRPC(ctx, nodeID, "project_context", args, 10*time.Second)
 	if err != nil {
 		return nil, err
 	}
@@ -155,11 +148,12 @@ func (h *Hub) GetProjectContext(ctx context.Context, req ProjectContextRequest) 
 				return pctx, nil
 			}
 		}
+		type remoteCand struct {
+			nodeID, wsID string
+		}
+		var cands []remoteCand
+		seenRemote := make(map[string]bool)
 		if h.nodes != nil {
-			type remoteCand struct {
-				nodeID, wsID string
-			}
-			var cands []remoteCand
 			for _, n := range h.nodes.List() {
 				if !n.Connected || n.Reconnecting || !slices.Contains(n.Permissions, node.PermFiles) {
 					continue
@@ -172,15 +166,35 @@ func (h *Hub) GetProjectContext(ctx context.Context, req ProjectContextRequest) 
 						continue
 					}
 					cands = append(cands, remoteCand{nodeID: n.ID, wsID: ws.ID})
+					seenRemote[strings.ToLower(strings.TrimSpace(n.ID))] = true
 					break
 				}
 			}
-			sort.Slice(cands, func(i, j int) bool { return cands[i].nodeID < cands[j].nodeID })
-			for _, c := range cands {
-				if pctx, err := h.callNodeProjectContext(ctx, c.nodeID, node.ProjectContextArgs{ProjectID: proj.ID, WorkspaceID: c.wsID, MaxChars: maxChars}); err == nil {
-					h.appendProjectDivergenceNotice(ctx, proj, pctx)
-					return pctx, nil
+		}
+		for _, peer := range h.snapshotMeshPeerWorkspaces() {
+			if seenRemote[strings.ToLower(strings.TrimSpace(peer.PeerID))] {
+				continue
+			}
+			if !peer.Online && !h.isRemoteProjectNodeOnline(peer.PeerID) {
+				continue
+			}
+			for _, ws := range peer.Workspaces {
+				if strings.TrimSpace(ws.ProjectID) != proj.ID {
+					continue
 				}
+				if wsID != "" && ws.ID != wsID {
+					continue
+				}
+				cands = append(cands, remoteCand{nodeID: peer.PeerID, wsID: ws.ID})
+				seenRemote[strings.ToLower(strings.TrimSpace(peer.PeerID))] = true
+				break
+			}
+		}
+		sort.Slice(cands, func(i, j int) bool { return cands[i].nodeID < cands[j].nodeID })
+		for _, c := range cands {
+			if pctx, err := h.callNodeProjectContext(ctx, c.nodeID, node.ProjectContextArgs{ProjectID: proj.ID, WorkspaceID: c.wsID, MaxChars: maxChars}); err == nil {
+				h.appendProjectDivergenceNotice(ctx, proj, pctx)
+				return pctx, nil
 			}
 		}
 		if mpctx, merr := h.collectMirrorProjectContext(ctx, proj, "", "", maxChars); merr == nil {
@@ -252,17 +266,33 @@ func (h *Hub) resolveProjectAutoDevice(projectID, preferredNodeID string) (strin
 			return "local", nil
 		}
 	}
-	if h.nodes == nil {
-		return "", nil
-	}
 	var onlineNodes []string
-	for _, n := range h.nodes.List() {
-		if !n.Connected || n.Reconnecting || !slices.Contains(n.Permissions, node.PermAgent) {
+	seenNodes := make(map[string]bool)
+	if h.nodes != nil {
+		for _, n := range h.nodes.List() {
+			if !n.Connected || n.Reconnecting || !slices.Contains(n.Permissions, node.PermAgent) {
+				continue
+			}
+			for _, ws := range n.Workspaces {
+				if strings.TrimSpace(ws.ProjectID) == pid {
+					onlineNodes = append(onlineNodes, n.ID)
+					seenNodes[strings.ToLower(strings.TrimSpace(n.ID))] = true
+					break
+				}
+			}
+		}
+	}
+	for _, peer := range h.snapshotMeshPeerWorkspaces() {
+		if seenNodes[strings.ToLower(strings.TrimSpace(peer.PeerID))] {
 			continue
 		}
-		for _, ws := range n.Workspaces {
+		if !peer.Online && !h.isRemoteProjectNodeOnline(peer.PeerID) {
+			continue
+		}
+		for _, ws := range peer.Workspaces {
 			if strings.TrimSpace(ws.ProjectID) == pid {
-				onlineNodes = append(onlineNodes, n.ID)
+				onlineNodes = append(onlineNodes, peer.PeerID)
+				seenNodes[strings.ToLower(strings.TrimSpace(peer.PeerID))] = true
 				break
 			}
 		}
