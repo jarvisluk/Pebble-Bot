@@ -1,0 +1,70 @@
+package channel
+
+import (
+	"bot-hub/internal/harness"
+	"context"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+)
+
+type harnessQuotasResponse struct {
+	PeerID    string                 `json:"peerId,omitempty"`
+	PeerName  string                 `json:"peerName,omitempty"`
+	FetchedAt string                 `json:"fetchedAt"`
+	Quotas    []harness.HarnessQuota `json:"quotas"`
+}
+
+func (s *HTTPServer) handleHarnessQuotas(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	fresh := q.Get("fresh") == "1" || strings.EqualFold(q.Get("fresh"), "true")
+	harnessKind := strings.TrimSpace(q.Get("harness"))
+
+	peerID, isRemote, ok := s.resolveRemotePeerID(w, r)
+	if !ok {
+		return
+	}
+	if isRemote {
+		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+		defer cancel()
+		vals := url.Values{}
+		if fresh {
+			vals.Set("fresh", "1")
+		}
+		if harnessKind != "" {
+			vals.Set("harness", harnessKind)
+		}
+		ep := "/api/harnesses/quota"
+		if enc := vals.Encode(); enc != "" {
+			ep += "?" + enc
+		}
+		var resp harnessQuotasResponse
+		if err := s.callPeerJSON(ctx, peerID, http.MethodGet, ep, nil, &resp); err != nil {
+			writePeerProxyError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	quotas := s.hub.HarnessQuotas(ctx, harnessKind, fresh)
+	selfID := strings.TrimSpace(s.selfHostID())
+	selfName := strings.TrimSpace(s.hub.NodeSettings().Name)
+	for i := range quotas {
+		if quotas[i].PeerID == "" {
+			quotas[i].PeerID = selfID
+		}
+		if quotas[i].PeerName == "" {
+			quotas[i].PeerName = selfName
+		}
+	}
+	writeJSON(w, http.StatusOK, harnessQuotasResponse{
+		PeerID:    selfID,
+		PeerName:  selfName,
+		FetchedAt: time.Now().UTC().Format(time.RFC3339),
+		Quotas:    quotas,
+	})
+}

@@ -22,3 +22,13 @@ extension HubStore {
     func refreshUpdateStatus() async { guard !baseURL.isEmpty, supports("update.check") else { return }; do { let st: UpdateStatus = try await callAPI("/api/update"); updateStatus = st } catch let e as HubError where e.isUnsupportedCapability { markUnsupported("update.check") } catch {} }; func checkForUpdates() async { guard !baseURL.isEmpty else { return }; updateChecking = true; defer { updateChecking = false }; do { let st: UpdateStatus = try await callAPI("/api/update/check", method: "POST", body: [:]); updateStatus = st } catch let e as HubError where e.isUnsupportedCapability { markUnsupported("update.check") } catch {} }; func saveUpdateConfig(autoCheck: Bool? = nil, autoFollowPeers: Bool? = nil, interval: String? = nil, channel: String? = nil) async { guard !baseURL.isEmpty else { return }; var body: [String: Any] = [:]; if let autoCheck { body["autoCheck"] = autoCheck }; if let autoFollowPeers { body["autoFollowPeers"] = autoFollowPeers }; if let interval { body["interval"] = interval }; if let channel { body["channel"] = channel }; guard !body.isEmpty else { return }; do { let st: UpdateStatus = try await callAPI("/api/update/config", method: "PATCH", body: body); updateStatus = st } catch let e as HubError where e.isUnsupportedCapability { markUnsupported("update.check") } catch {} }
     func applyUpdate(fromPeer: String? = nil) async { guard !baseURL.isEmpty else { return }; var body: [String: Any] = [:]; if let fromPeer, !fromPeer.isEmpty { body["fromPeer"] = fromPeer }; do { let st: UpdateStatus = try await callAPI("/api/update/apply", method: "POST", body: body); updateStatus = st } catch let e as HubError { if e.code != "self_update_unsupported" && e.isUnsupportedCapability { markUnsupported("update.apply"); return }; if var cur = updateStatus { cur.state = "error"; cur.error = e.message; cur.errorCode = e.code.isEmpty ? "apply_failed" : e.code; updateStatus = cur } } catch {} }; func cancelUpdate() async { guard !baseURL.isEmpty else { return }; do { let st: UpdateStatus = try await callAPI("/api/update/cancel", method: "POST", body: [:]); updateStatus = st } catch {} }
 }
+
+extension HubStore {
+    func loadHarnessQuotas(fresh: Bool = false, peerId: String? = nil) async throws -> HarnessQuotasResp {
+        var params: [String] = []
+        if fresh { params.append("fresh=1") }
+        if let peerId, !peerId.isEmpty { params.append("peerId=\(enc(peerId))") }
+        let suffix = params.isEmpty ? "" : "?\(params.joined(separator: "&"))"
+        return try await callAPI("/api/harnesses/quota\(suffix)")
+    }
+}
