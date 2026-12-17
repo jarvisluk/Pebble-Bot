@@ -16,6 +16,8 @@ export function createDemoMotion(container) {
       case 'settings-tab': addAnim('.pb-set-hd h1', 'pb-anim-fade'); addAnim('.pb-set-inner', 'pb-anim-view'); break;
       case 'stage-open': addAnim('.pb-stage-shell', 'pb-anim-stage'); break;
       case 'stage-tab': addAnim('.pb-stage-body > *', 'pb-anim-tab'); break;
+      case 'stage-chat-open': addAnim('.pb-stage-chat-side', 'pb-anim-stage-side-in'); break;
+      case 'stage-chat-close': addAnim('.pb-stage-chat-side', 'pb-anim-stage-side-out'); break;
       case 'standalone-open': addAnim('.pb-standalone-desk', 'pb-anim-stage'); break;
       case 'panel-open': addAnim('.pb-shade', 'pb-anim-shade'); addAnim('.pb-panel', 'pb-anim-drawer'); break;
       case 'modal-open': addAnim('.pb-shade', 'pb-anim-shade'); addAnim('.pb-modal', 'pb-anim-modal'); break;

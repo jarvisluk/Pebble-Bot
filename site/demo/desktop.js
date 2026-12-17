@@ -113,46 +113,86 @@ export function renderDesktopCanvas(ctx, targetId, compact = false) {
     `;
   }
   const cursorLabel = isWarn ? isZh ? '你 · 接管中' : 'You · Takeover' : isZh ? 'Pebble · HID' : 'Pebble · HID';
+  const isConnecting = !compact && state.desktopConnectPhase !== null && state.desktopConnectPhase !== undefined;
+  const connectPhase = isConnecting ? state.desktopConnectPhase : 2;
+  const connectMeta = getDesktopConnectMeta(connectPhase, isZh);
+  const frameCls = `pb-rd-frame ${wallClass}${isConnecting ? ' is-connecting' : ''}${!compact && state.desktopFrameRevealing ? ' is-revealing' : ''}`;
   return `
-    <div class="pb-rd-canvas ${wallClass}${compact ? ' compact' : ''}${state.desktopPaused && !compact ? ' is-paused' : ''}">
-      <div class="pb-rd-menubar">
-        <div class="pb-rd-mb-left">
-          <strong>${osBrand}</strong>
-          <span class="pb-rd-mb-app">${appName}</span>
-          ${!compact ? '<span class="pb-rd-mb-dim">File</span><span class="pb-rd-mb-dim">Edit</span><span class="pb-rd-mb-dim">Window</span>' : ''}
-        </div>
-        <div class="pb-rd-mb-right">
-          <span class="pb-rd-mb-stat"><span class="pb-rd-live-dot${isWarn ? ' warn' : ''}"></span>${statText}</span>
-          ${!compact ? '<span>09:42</span>' : ''}
-        </div>
-      </div>
-      <div class="pb-rd-stage">
-        ${windowsHtml}
-        ${
-          !compact
-            ? `
-          <div class="pb-rd-cursor">
-            <svg viewBox="0 0 18 18" fill="none">
-              <path d="M3 2l12 6.5-5.3 1.5L7.6 15 3 2z" fill="#ffffff" stroke="#111111" stroke-width="1.3" stroke-linejoin="round"/>
-            </svg>
-            <span class="pb-rd-cursor-tag${isWarn ? ' warn' : ''}">${cursorLabel}</span>
+    <div class="pb-rd-canvas${compact ? ' compact' : ''}${state.desktopPaused && !compact ? ' is-paused' : ''}">
+      <div class="${frameCls}">
+        <div class="pb-rd-menubar">
+          <div class="pb-rd-mb-left">
+            <strong>${osBrand}</strong>
+            <span class="pb-rd-mb-app">${appName}</span>
+            ${!compact ? '<span class="pb-rd-mb-dim">File</span><span class="pb-rd-mb-dim">Edit</span><span class="pb-rd-mb-dim">Window</span>' : ''}
           </div>
-        `
-            : ''
-        }
-      </div>
-      <div class="pb-rd-dock" aria-hidden="true">
-        <span class="pb-rd-dock-ico active" style="background:linear-gradient(135deg,#4f9cf9,#2563eb)">F</span>
-        <span class="pb-rd-dock-ico active" style="background:linear-gradient(135deg,#34d399,#059669)">C</span>
-        <span class="pb-rd-dock-ico active" style="background:linear-gradient(135deg,#27272a,#09090b)">&gt;_</span>
-        <span class="pb-rd-dock-ico" style="background:linear-gradient(135deg,#818cf8,#4f46e5)">{ }</span>
-        <span class="pb-rd-dock-ico active" style="background:#7aaa98">●</span>
+          <div class="pb-rd-mb-right">
+            <span class="pb-rd-mb-stat"><span class="pb-rd-live-dot${isWarn ? ' warn' : ''}"></span>${statText}</span>
+            ${!compact ? '<span>09:42</span>' : ''}
+          </div>
+        </div>
+        <div class="pb-rd-stage">
+          ${windowsHtml}
+          ${
+            !compact
+              ? `
+            <div class="pb-rd-cursor">
+              <svg viewBox="0 0 18 18" fill="none">
+                <path d="M3 2l12 6.5-5.3 1.5L7.6 15 3 2z" fill="#ffffff" stroke="#111111" stroke-width="1.3" stroke-linejoin="round"/>
+              </svg>
+              <span class="pb-rd-cursor-tag${isWarn ? ' warn' : ''}">${cursorLabel}</span>
+            </div>
+          `
+              : ''
+          }
+        </div>
+        <div class="pb-rd-dock" aria-hidden="true">
+          <span class="pb-rd-dock-ico active" style="background:linear-gradient(135deg,#4f9cf9,#2563eb)">F</span>
+          <span class="pb-rd-dock-ico active" style="background:linear-gradient(135deg,#34d399,#059669)">C</span>
+          <span class="pb-rd-dock-ico active" style="background:linear-gradient(135deg,#27272a,#09090b)">&gt;_</span>
+          <span class="pb-rd-dock-ico" style="background:linear-gradient(135deg,#818cf8,#4f46e5)">{ }</span>
+          <span class="pb-rd-dock-ico active" style="background:#7aaa98">●</span>
+        </div>
       </div>
       ${
-        !compact && state.desktopPaused ? `<div class="pb-rd-paused-veil"><button type="button" class="pb-rd-paused-pill" data-action="toggle-desk-pause">${isZh ? '画面已暂停 · 点击继续' : 'Stream Paused · Tap to Resume'}</button></div>` : ''
+        isConnecting
+          ? `
+        <div class="pb-rd-conn-overlay">
+          <div class="pb-rd-conn-card">
+            <div class="pb-rd-conn-wrap phase-${connectPhase}" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${connectMeta.pctNum}" aria-label="${connectMeta.label}">
+              <div class="pb-rd-conn-track-wrap">
+                <div class="pb-rd-conn-track">
+                  <div class="pb-rd-conn-fill"></div>
+                </div>
+                <div class="pb-rd-conn-nodes" aria-hidden="true">
+                  ${[0, 1, 2].map((idx) => `<span class="pb-rd-conn-node${idx < connectPhase ? ' done' : idx === connectPhase ? ' active' : ''}"></span>`).join('')}
+                </div>
+              </div>
+              <div class="pb-rd-conn-meta">
+                <div class="pb-rd-conn-label">${connectMeta.label}</div>
+                <span class="pb-rd-conn-pct">${connectMeta.pct}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      `
+          : ''
+      }
+      ${
+        !compact && state.desktopPaused && !isConnecting ? `<div class="pb-rd-paused-veil"><button type="button" class="pb-rd-paused-pill" data-action="toggle-desk-pause">${isZh ? '画面已暂停 · 点击继续' : 'Stream Paused · Tap to Resume'}</button></div>` : ''
       }
     </div>
   `;
+}
+
+export function getDesktopConnectMeta(phase, isZh) {
+  if (phase === 2) {
+    return { label: isZh ? '首帧已就绪' : 'First frame ready', pct: '100%', pctNum: 100 };
+  }
+  if (phase === 1) {
+    return { label: isZh ? '等待首帧画面…' : 'Waiting for first frame…', pct: '78%', pctNum: 78 };
+  }
+  return { label: isZh ? '正在通过 QUIC 连接…' : 'Connecting via QUIC…', pct: '34%', pctNum: 34 };
 }
 export function renderStandaloneDesktop(ctx) {
   const { state, zh } = ctx; if (!state.standaloneDesktop) return ''; const isZh = zh(); const isGrid = state.standaloneDesktop.mode === 'grid'; const screens = [ { id: 'mac-studio', name: 'Mac Studio' }, { id: 'mac-mini', name: 'Mac mini', takeover: state.takeoverActive }, { id: 'predator', name: 'predator (Linux GPU)' }];

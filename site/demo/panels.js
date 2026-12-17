@@ -212,7 +212,7 @@ export function renderStageOverlay(ctx) {
   }
   return `
     <div class="pb-stage-shell${state.stageChatOpen ? ' chat-open' : ''}">
-      ${state.stageChatOpen ? `<aside class="pb-stage-chat-side">${renderChatColumn(true)}</aside>` : ''}
+      <aside class="pb-stage-chat-side${state.stageChatOpen ? '' : ' is-collapsed'}" aria-hidden="${!state.stageChatOpen}">${renderChatColumn(true)}</aside>
       <div class="pb-stage-main">
         <header class="pb-stage-topbar">
           ${
