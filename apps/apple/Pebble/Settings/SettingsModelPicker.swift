@@ -1016,7 +1016,7 @@ struct HarnessModelFieldRow: View {
                         .foregroundStyle(p.text2)
                         .accessibilityHidden(true)
                 }
-                .frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: platformIsTouch ? 24 : platformMinHitTarget, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1040,6 +1040,7 @@ struct HarnessModelFieldRow: View {
                         .hubTouchTarget()
                 }
                 .buttonStyle(.plain)
+                .padding(.vertical, platformIsTouch ? -8 : 0)
                 .accessibilityLabel(hub.t("clear"))
                 .help(hub.t("clear"))
             }
@@ -1120,7 +1121,7 @@ struct ModelFieldRow: View {
                     }
                     Spacer(minLength: 4)
                     Image(systemName: "chevron.up.chevron.down").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).accessibilityHidden(true)
-                }.frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading).contentShape(Rectangle())
+                }.frame(maxWidth: .infinity, minHeight: platformIsTouch ? 24 : platformMinHitTarget, alignment: .leading).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help(trimmedCurrent.isEmpty ? defaultPlaceholderText : trimmedCurrent)
@@ -1129,6 +1130,7 @@ struct ModelFieldRow: View {
             if !trimmedCurrent.isEmpty {
                 Button { text = "" } label: { Image(systemName: "xmark.circle.fill").font(AppFont.font(.secondary)).foregroundStyle(p.mute).hubTouchTarget() }
                     .buttonStyle(.plain)
+                    .padding(.vertical, platformIsTouch ? -8 : 0)
                     .accessibilityLabel(hub.t("clear"))
                     .help(hub.t("clear"))
             }
@@ -1178,7 +1180,7 @@ struct GlobalModelFieldRow: View {
                     }
                     Spacer(minLength: 4)
                     Image(systemName: "chevron.up.chevron.down").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2).accessibilityHidden(true)
-                }.frame(maxWidth: .infinity, minHeight: platformMinHitTarget, alignment: .leading).contentShape(Rectangle())
+                }.frame(maxWidth: .infinity, minHeight: platformIsTouch ? 24 : platformMinHitTarget, alignment: .leading).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help(trimmedCurrent.isEmpty ? placeholder : trimmedCurrent)
@@ -1187,6 +1189,7 @@ struct GlobalModelFieldRow: View {
             if !trimmedCurrent.isEmpty {
                 Button { text = "" } label: { Image(systemName: "xmark.circle.fill").font(AppFont.font(.secondary)).foregroundStyle(p.mute).hubTouchTarget() }
                     .buttonStyle(.plain)
+                    .padding(.vertical, platformIsTouch ? -8 : 0)
                     .accessibilityLabel(hub.t("clear"))
                     .help(hub.t("clear"))
             }

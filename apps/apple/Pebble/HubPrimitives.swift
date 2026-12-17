@@ -36,7 +36,7 @@ struct HubSegmentedPicker<Selection: Hashable>: View {
 struct HubMenuPicker<Selection: Hashable>: View {
     @Environment(\.palette) private var p; var title: String; @Binding var selection: Selection; var options: [(Selection, String)]; var fallbackLabel: String? = nil; var disabled: Bool = false; private var currentLabel: String { options.first(where: { $0.0 == selection })?.1 ?? fallbackLabel ?? "" }
     var body: some View {
-        if disabled || options.isEmpty { LabeledContent { Text(currentLabel).foregroundStyle(p.mute).lineLimit(1).truncationMode(.middle) } label: { Text(title).lineLimit(2).multilineTextAlignment(.leading) }.frame(minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .leading) } else {
+        if disabled || options.isEmpty { LabeledContent { Text(currentLabel).foregroundStyle(p.mute).lineLimit(1).truncationMode(.middle) } label: { Text(title).lineLimit(2).multilineTextAlignment(.leading) }.frame(minHeight: platformIsTouch ? 24 : 0, alignment: .leading) } else {
             LabeledContent {
                 Menu {
                     ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
@@ -48,7 +48,7 @@ struct HubMenuPicker<Selection: Hashable>: View {
                     HStack(alignment: .center, spacing: 4) {
                         Text(currentLabel).foregroundStyle(p.text2).lineLimit(1).truncationMode(.middle)
                         Image(systemName: "chevron.up.chevron.down").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute)
-                    }.frame(minHeight: platformIsTouch ? platformMinHitTarget : 0, alignment: .trailing).contentShape(Rectangle())
+                    }.frame(minHeight: platformIsTouch ? 24 : 0, alignment: .trailing).contentShape(Rectangle())
                 }.hubBorderlessMenu().menuIndicator(.hidden).accessibilityLabel(title).help(title).accessibilityValue(currentLabel)
             } label: { Text(title).lineLimit(2).multilineTextAlignment(.leading) }
         }
