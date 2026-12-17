@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -77,6 +78,10 @@ func runCommand(ctx context.Context, args []string, cwd string, stdout, stderr i
 	if err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintf(stderr, "error: %v\n", err)
+			var httpErr *pebbleapi.HTTPStatusError
+			if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusUnauthorized {
+				fmt.Fprintln(stderr, "hint: authenticate with PEBBLE_API_TOKEN, --token, or --config <bots.json>")
+			}
 		}
 		return 1
 	}
