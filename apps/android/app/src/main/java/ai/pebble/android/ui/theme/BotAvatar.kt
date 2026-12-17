@@ -12,71 +12,20 @@ private fun DrawScope.drawPebble(params: PebbleParams, bodyPath: Path, color: Co
     }
     if (fx != null) { translate(left = 0f, top = (fx.dy * k).toFloat()) { scale(scaleX = fx.sx.toFloat(), scaleY = fx.sy.toFloat(), pivot = Offset(50f * k, 90f * k)) { drawBodyAndEyes() } } } else { drawBodyAndEyes() }
 }
-private fun DrawScope.drawWorkRing(color: Color, busyColor: Color, t: Double, mood: String, busy: Boolean, subBot: Boolean, subBotBusyCount: Int, subBotWaiting: Boolean, reduceMotion: Boolean) {
-    val activeMood = mood.ifEmpty { if (busy) "think" else "" }
-    val showMainRing = !subBot && (busy || mood == "wait")
-    val showSubOnlyRing = !subBot && !showMainRing && subBotBusyCount > 0
-    val showSubSelfRing = subBot && (busy || mood.isNotEmpty())
-    if (!showMainRing && !showSubOnlyRing && !showSubSelfRing) return
+private fun DrawScope.drawWaitDot(busyColor: Color, bgColor: Color, t: Double, mood: String, subBot: Boolean, subBotBusyCount: Int, reduceMotion: Boolean) {
+    if (subBot || mood != "wait" || subBotBusyCount > 0) return
     val k = min(size.width, size.height) / 100f
-    val cx = 50f * k; val cy = 50f * k
-    val baseR = (if (showSubSelfRing) 48f else 53f) * k
-    val lw = 5.5f * k
-    val ringColor = if (activeMood == "wait" || (showSubOnlyRing && subBotWaiting)) busyColor else color
-    val stroke = Stroke(width = lw, cap = StrokeCap.Round)
-    fun strokeArc(r: Float, startDeg: Float, sweepDeg: Float, alpha: Float) {
-        drawArc(color = ringColor.copy(alpha = alpha), startAngle = startDeg - 90f, sweepAngle = sweepDeg, useCenter = false, topLeft = Offset(cx - r, cy - r), size = Size(r * 2f, r * 2f), style = stroke)
-    }
-    if (showSubOnlyRing) {
-        if (subBotWaiting) {
-            val ph = if (reduceMotion) 0.12 else (t / 1.9) % 1.0
-            val hop = if (ph < 0.2) sin((ph / 0.2) * PI) else if (ph >= 0.24 && ph < 0.44) sin(((ph - 0.24) / 0.2) * PI) * 0.72 else 0.0
-            drawCircle(color = ringColor.copy(alpha = (0.38 + 0.57 * hop).toFloat()), radius = baseR * (1f + 0.04f * hop.toFloat()), center = Offset(cx, cy), style = stroke)
-        } else {
-            val rot = if (reduceMotion) 0f else ((t * (360.0 / 4.2)) % 360.0).toFloat()
-            val dashStroke = Stroke(width = lw, cap = StrokeCap.Round, pathEffect = PathEffect.dashPathEffect(floatArrayOf(16f * k, 14f * k), 0f))
-            rotate(degrees = rot, pivot = Offset(cx, cy)) { drawCircle(color = ringColor.copy(alpha = 0.74f), radius = baseR, center = Offset(cx, cy), style = dashStroke) }
-        }
-        return
-    }
-    when (activeMood.ifEmpty { "think" }) {
-        "think" -> {
-            val deg = if (reduceMotion) 0f else ((t * (360.0 / 2.8)) % 360.0).toFloat()
-            strokeArc(baseR, deg, 74f, 0.68f); strokeArc(baseR, deg + 180f, 74f, 0.68f)
-        }
-        "read" -> {
-            drawCircle(color = ringColor.copy(alpha = 0.16f), radius = baseR, center = Offset(cx, cy), style = stroke)
-            val deg = if (reduceMotion) 0f else ((t * (360.0 / 1.55)) % 360.0).toFloat()
-            strokeArc(baseR, deg, 96f, 0.88f)
-        }
-        "write" -> {
-            val deg = if (reduceMotion) 0f else ((t * (360.0 / 1.9)) % 360.0).toFloat()
-            val op = if (reduceMotion) 0.84f else (0.56 + 0.34 * abs(sin(t * 3.3))).toFloat()
-            strokeArc(baseR, deg, 58f, op); strokeArc(baseR, deg + 180f, 58f, op)
-        }
-        "run" -> {
-            val deg = if (reduceMotion) 0f else ((t * (360.0 / 1.15)) % 360.0).toFloat()
-            strokeArc(baseR, deg, 52f, 0.92f); strokeArc(baseR, deg + 120f, 52f, 0.92f); strokeArc(baseR, deg + 240f, 52f, 0.92f)
-        }
-        "reply" -> {
-            val ph = if (reduceMotion) 0.3 else (t / 1.5) % 1.0
-            drawCircle(color = ringColor.copy(alpha = (0.72 * (1.0 - ph)).toFloat()), radius = baseR * (0.94f + 0.19f * ph.toFloat()), center = Offset(cx, cy), style = stroke)
-        }
-        "wait" -> {
-            val ph = if (reduceMotion) 0.12 else (t / 1.9) % 1.0
-            val hop = if (ph < 0.2) sin((ph / 0.2) * PI) else if (ph >= 0.24 && ph < 0.44) sin(((ph - 0.24) / 0.2) * PI) * 0.72 else 0.0
-            drawCircle(color = ringColor.copy(alpha = (0.38 + 0.57 * hop).toFloat()), radius = baseR * (1f + 0.04f * hop.toFloat()), center = Offset(cx, cy), style = stroke)
-        }
-        else -> {
-            val deg = if (reduceMotion) 0f else ((t * (360.0 / 2.8)) % 360.0).toFloat()
-            strokeArc(baseR, deg, 74f, 0.68f); strokeArc(baseR, deg + 180f, 74f, 0.68f)
-        }
-    }
+    val u = if (reduceMotion) 0.5 else (t % 2.3) / 2.3
+    val pop = if (!reduceMotion && u < 0.38) (1.0 + 0.2 * abs(sin(u * PI * 5.0))).toFloat() else 1f
+    val r = 7f * k * pop
+    val center = Offset(87f * k, 14f * k)
+    drawCircle(color = bgColor, radius = r + 1.75f * k, center = center)
+    drawCircle(color = busyColor, radius = r, center = center)
 }
 @Composable fun BotAvatar(id: String, size: Dp, modifier: Modifier = Modifier, index: Int = -1, avatar: String? = null, color: String? = null, busy: Boolean = false, showBusyDot: Boolean = true, subBot: Boolean = false, interactive: Boolean = false, mood: String = "", subBotBusyCount: Int = 0, subBotWaiting: Boolean = false) { if (!busy && !interactive && !subBot && mood.isEmpty() && subBotBusyCount == 0) { val sizePx = with(LocalDensity.current) { size.roundToPx().coerceIn(24, 256) }; val bitmap = remember(id, index, avatar, color, sizePx) { renderBotAvatarImageBitmap(id = id, index = index, avatar = avatar, colorHex = color, sizePx = sizePx) }; Image(bitmap = bitmap, contentDescription = null, modifier = modifier.size(size)); return }; AnimatedBotAvatar(id = id, size = size, modifier = modifier, index = index, avatar = avatar, color = color, busy = busy, showBusyDot = showBusyDot, subBot = subBot, interactive = interactive, mood = mood, subBotBusyCount = subBotBusyCount, subBotWaiting = subBotWaiting) }
 @Composable private fun AnimatedBotAvatar(id: String, size: Dp, modifier: Modifier, index: Int, avatar: String?, color: String?, busy: Boolean, showBusyDot: Boolean, subBot: Boolean, interactive: Boolean, mood: String, subBotBusyCount: Int, subBotWaiting: Boolean) {
     val p = LocalPalette.current; val isStarted = LocalIsLifecycleStarted.current; val reduceMotion = LocalReduceMotion.current; val blobColor = remember(id, index, color) { colorFromHex(botColorHex(id, index, color)) }; val seed = remember(id, avatar) { resolvePebbleSeed(id, avatar) }; val params = remember(seed) { pebbleParams(seed) }; val bodyPath = remember { Path() }; var startNanos by remember { mutableLongStateOf(0L) }; val elapsedSecState = remember { mutableDoubleStateOf(0.0) }; var pressDown by remember { mutableStateOf(false) }; var pressActive by remember { mutableStateOf(false) }; var pressT0 by remember { mutableDoubleStateOf(0.0) }; var pressT1 by remember { mutableDoubleStateOf(0.0) }; val moving = busy || mood.isNotEmpty() || subBotBusyCount > 0; val shouldAnimate = isStarted && (pressActive || (moving && !reduceMotion))
-    LaunchedEffect(shouldAnimate, pressActive) { if (!shouldAnimate) { elapsedSecState.doubleValue = 0.0; startNanos = 0L; return@LaunchedEffect }; var lastTickNanos = 0L; val minIntervalNs = if (pressActive) 16_000_000L else 50_000_000L; while (true) { withFrameNanos { frameNanos -> if (startNanos == 0L) startNanos = frameNanos; if (frameNanos - lastTickNanos >= minIntervalNs) { lastTickNanos = frameNanos; elapsedSecState.doubleValue = (frameNanos - startNanos) / 1_000_000_000.0 } } } }
+    LaunchedEffect(shouldAnimate, pressActive) { if (!shouldAnimate) { elapsedSecState.doubleValue = 0.0; startNanos = 0L; return@LaunchedEffect }; var lastTickNanos = 0L; val minIntervalNs = 16_000_000L; while (true) { withFrameNanos { frameNanos -> if (startNanos == 0L) startNanos = frameNanos; if (frameNanos - lastTickNanos >= minIntervalNs) { lastTickNanos = frameNanos; elapsedSecState.doubleValue = (frameNanos - startNanos) / 1_000_000_000.0 } } } }
     LaunchedEffect(pressDown, pressActive) { if (!pressDown && pressActive) { delay(1500); if (!pressDown) pressActive = false } }
     val tapModifier = if (interactive) {
         Modifier.pointerInput(Unit) {
@@ -86,7 +35,7 @@ private fun DrawScope.drawWorkRing(color: Color, busyColor: Color, t: Double, mo
         }
     } else { Modifier }
     Box(modifier = modifier .size(size) .then(tapModifier)) {
-        Canvas(modifier = Modifier.matchParentSize()) { val t = elapsedSecState.doubleValue; val fx: PebblePressFX? = if (pressActive) { val d = if (pressDown) min(1.0, max(0.0, (t - pressT0) / 0.08)) else 0.0; val r = if (pressDown) 0.0 else max(0.0, t - pressT1); if (!pressDown && r > 1.4) { null } else { val b = if (pressDown) 0.0 else exp(-5.0 * r) * sin(r * 22.0); val hop = if (!pressDown && r < 0.32) sin((r / 0.32) * PI) else 0.0; val eye = if (pressDown) 0.0 else if (r < 0.14) r / 0.14 else 1.0; PebblePressFX(sx = 1.0 + 0.08 * d - 0.07 * b, sy = 1.0 - 0.10 * d + 0.09 * b, dy = -5.0 * hop, eye = eye) } } else null; drawWorkRing(color = blobColor, busyColor = p.busy, t = t, mood = mood, busy = busy, subBot = subBot, subBotBusyCount = subBotBusyCount, subBotWaiting = subBotWaiting, reduceMotion = reduceMotion || !isStarted); drawPebble(params = params, bodyPath = bodyPath, color = blobColor, eye = p.eye, t = t, busy = busy, fx = fx, subBot = subBot, mood = mood) }
+        Canvas(modifier = Modifier.matchParentSize()) { val t = elapsedSecState.doubleValue; val fx: PebblePressFX? = if (pressActive) { val d = if (pressDown) min(1.0, max(0.0, (t - pressT0) / 0.08)) else 0.0; val r = if (pressDown) 0.0 else max(0.0, t - pressT1); if (!pressDown && r > 1.4) { null } else { val b = if (pressDown) 0.0 else exp(-5.0 * r) * sin(r * 22.0); val hop = if (!pressDown && r < 0.32) sin((r / 0.32) * PI) else 0.0; val eye = if (pressDown) 0.0 else if (r < 0.14) r / 0.14 else 1.0; PebblePressFX(sx = 1.0 + 0.08 * d - 0.07 * b, sy = 1.0 - 0.10 * d + 0.09 * b, dy = -5.0 * hop, eye = eye) } } else null; drawPebble(params = params, bodyPath = bodyPath, color = blobColor, eye = p.eye, t = t, busy = busy, fx = fx, subBot = subBot, mood = mood); if (showBusyDot) drawWaitDot(busyColor = p.busy, bgColor = p.page, t = t, mood = mood, subBot = subBot, subBotBusyCount = subBotBusyCount, reduceMotion = reduceMotion || !isStarted) }
         if (!subBot && subBotBusyCount > 0) {
             val satSize = max(16f, size.value * 0.48f).dp
             val satColor = if (subBotWaiting) p.busy else blobColor
@@ -97,12 +46,13 @@ private fun DrawScope.drawWorkRing(color: Color, busyColor: Color, t: Double, mo
                     .graphicsLayer {
                         val t = elapsedSecState.doubleValue
                         val dy = if (!isStarted || reduceMotion) 0f else if (subBotWaiting) {
-                            val ph = (t / 1.9) % 1.0
-                            val hop = if (ph < 0.2) sin((ph / 0.2) * PI) else if (ph >= 0.24 && ph < 0.44) sin(((ph - 0.24) / 0.2) * PI) * 0.72 else 0.0
-                            (-3.2 * hop).toFloat()
+                            val u = (t % 2.3) / 2.3
+                            val hop = if (u >= 0.08 && u < 0.24) sin(((u - 0.08) / 0.16) * PI) else if (u >= 0.24 && u < 0.38) sin(((u - 0.24) / 0.14) * PI) * 0.72 else 0.0
+                            (-3.4 * hop).toFloat()
                         } else {
-                            (-2.2 * (0.5 - 0.5 * cos(t * PI / 0.75))).toFloat()
+                            (-2.5 * sin(t * 2.4)).toFloat()
                         }
+                        rotationZ = if (!isStarted || reduceMotion || subBotWaiting) 0f else (sin(t * 1.6) * 4.0).toFloat()
                         translationX = 3.dp.toPx()
                         translationY = (3f + dy).dp.toPx()
                     },
@@ -118,7 +68,7 @@ private fun DrawScope.drawWorkRing(color: Color, busyColor: Color, t: Double, mo
                 drawCircle(color = satColor, radius = 1.7f * s, center = Offset(13.2f * s, 20.5f * s))
                 drawCircle(color = satColor, radius = 1.7f * s, center = Offset(19.2f * s, 20.5f * s))
             }
-        } else if ((busy || mood == "wait") && showBusyDot && !subBot) { val dotSize = max(9f, (size.value * 0.24f)).dp; val dotAlphaState = if (isStarted && !reduceMotion) { val inf = rememberInfiniteTransition(label = "busyDot"); inf.animateFloat(initialValue = 1f, targetValue = 0.55f, animationSpec = infiniteRepeatable(animation = tween(600), repeatMode = RepeatMode.Reverse), label = "busyPulse") } else { null }; Box(modifier = Modifier .align(Alignment.BottomEnd) .size(dotSize) .graphicsLayer { alpha = dotAlphaState?.value ?: 1f } .background(p.busy, CircleShape) .border(2.dp, p.page, CircleShape)) }
+        }
     }
 }
 private val botAvatarBitmapCache = LruCache<String, Bitmap>(64); private val botAvatarImageBitmapCache = LruCache<String, ImageBitmap>(64)

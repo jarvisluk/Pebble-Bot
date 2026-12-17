@@ -8,7 +8,7 @@ extension HubStore {
         let raw = map?[key] ?? []
         return raw.filter { $0.lowercased().hasPrefix("mesh://") }
     }
-    private func saveMeshEntryHints(_ links: [String]?, fallbackDirect: String?, for profile: ServerProfile) {
+    func saveMeshEntryHints(_ links: [String]?, fallbackDirect: String?, for profile: ServerProfile) {
         guard !ephemeralPrefs else { return }
         let key = profileDirectHintKey(profile)
         guard !key.isEmpty else { return }

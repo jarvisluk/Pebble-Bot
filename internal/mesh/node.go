@@ -237,6 +237,10 @@ type dialCall struct {
 }
 type Node struct {
 	id                             *Identity
+	peerIDStr                      string
+	pqPubKeyFP                     string
+	defaultLink                    string
+	staticListenAddrs              []string
 	magic                          *MagicConn
 	transport                      *quic.Transport
 	listener                       *quic.Listener
@@ -306,7 +310,7 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 		sessionCache = id.clientSessionCache()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	n := &Node{id: id, magic: magic, quicCfg: qcfg, clientSessionCache: sessionCache, alpn: append([]string(nil), alpn...), manifest: cfg.Manifest, isRevokedHook: cfg.IsRevoked, onSlowStreamOpen: cfg.OnSlowStreamOpen, dialTimeout: dialTimeout, directDialTimeout: directTimeout, ctx: ctx, cancel: cancel, peerAddrs: make(map[PeerID][]string), peerUnderlays: make(map[PeerID][]peerUnderlayRef), peerRelayHints: make(map[PeerID]string), underlayDialers: make(map[string]UnderlayDialer), lastPathIndirect: make(map[PeerID]time.Time), peerPQKeys: make(map[PeerID]*mldsa.PublicKey), connSecurity: make(map[PeerID]ConnSecurityInfo), conns: make(map[PeerID]*quic.Conn), allConns: make(map[*quic.Conn]struct{}), connPQC: make(map[*quic.Conn]*connPQCState), dialing: make(map[PeerID]*dialCall), handlers: make(map[StreamKind]StreamHandler), dgramHandler: make(map[DatagramKind]DatagramHandler)}
+	n := &Node{id: id, peerIDStr: id.PeerID.String(), pqPubKeyFP: id.PQPublicKeyFingerprint(), magic: magic, quicCfg: qcfg, clientSessionCache: sessionCache, alpn: append([]string(nil), alpn...), manifest: cfg.Manifest, isRevokedHook: cfg.IsRevoked, onSlowStreamOpen: cfg.OnSlowStreamOpen, dialTimeout: dialTimeout, directDialTimeout: directTimeout, ctx: ctx, cancel: cancel, peerAddrs: make(map[PeerID][]string), peerUnderlays: make(map[PeerID][]peerUnderlayRef), peerRelayHints: make(map[PeerID]string), underlayDialers: make(map[string]UnderlayDialer), lastPathIndirect: make(map[PeerID]time.Time), peerPQKeys: make(map[PeerID]*mldsa.PublicKey), connSecurity: make(map[PeerID]ConnSecurityInfo), conns: make(map[PeerID]*quic.Conn), allConns: make(map[*quic.Conn]struct{}), connPQC: make(map[*quic.Conn]*connPQCState), dialing: make(map[PeerID]*dialCall), handlers: make(map[StreamKind]StreamHandler), dgramHandler: make(map[DatagramKind]DatagramHandler)}
 	n.handlers[StreamControlRPC] = defaultControlPingHandler
 	serverTLS, err := ServerTLSConfig(TLSOptions{Identity: id, IsRevoked: n.isPeerRevoked, ALPN: n.alpn})
 	if err != nil {
@@ -331,20 +335,43 @@ func NewNode(cfg NodeConfig) (*Node, error) {
 		return nil, fmt.Errorf("listen mesh quic: %w", err)
 	}
 	n.transport, n.listener = tr, ln
+	if la := n.LocalAddr(); la != nil {
+		if raw := strings.TrimSpace(la.String()); raw != "" {
+			if r := n.magic.Relay(); r == nil {
+				n.defaultLink = FormatPeerLinkWithOptions(n.id.PeerID, raw, PeerLinkOptions{})
+			}
+			if host, port, perr := net.SplitHostPort(raw); perr == nil && port != "" {
+				h := strings.Trim(strings.TrimSpace(host), "[]")
+				ip := net.ParseIP(h)
+				if h != "" && h != "0.0.0.0" && h != "::" && (ip == nil || !ip.IsUnspecified()) {
+					n.staticListenAddrs = []string{raw}
+				}
+			} else {
+				n.staticListenAddrs = []string{raw}
+			}
+		}
+	}
 	n.wg.Add(1)
 	go n.acceptConnsLoop()
 	return n, nil
 }
-func (n *Node) Identity() *Identity   { return n.id }
-func (n *Node) PeerID() PeerID        { return n.id.PeerID }
-func (n *Node) LocalAddr() net.Addr   { return n.magic.LocalAddr() }
+func (n *Node) Identity() *Identity            { return n.id }
+func (n *Node) PeerID() PeerID                 { return n.id.PeerID }
+func (n *Node) PeerIDString() string           { return n.peerIDStr }
+func (n *Node) PQPublicKeyFingerprint() string { return n.pqPubKeyFP }
+func (n *Node) StaticListenAddrs() []string    { return n.staticListenAddrs }
+func (n *Node) LocalAddr() net.Addr            { return n.magic.LocalAddr() }
 func (n *Node) MagicConn() *MagicConn { return n.magic }
 func (n *Node) Link() string {
 	relayURL := ""
 	if r := n.magic.Relay(); r != nil {
 		relayURL = strings.TrimSpace(r.URL())
 	}
-	return FormatPeerLinkWithOptions(n.id.PeerID, n.LocalAddr().String(), PeerLinkOptions{Relay: relayURL, TailcatAddr: n.AdvertisedTailcatAddr()})
+	tcAddr := n.AdvertisedTailcatAddr()
+	if relayURL == "" && tcAddr == "" && n.defaultLink != "" {
+		return n.defaultLink
+	}
+	return FormatPeerLinkWithOptions(n.id.PeerID, n.LocalAddr().String(), PeerLinkOptions{Relay: relayURL, TailcatAddr: tcAddr})
 }
 func (n *Node) SetAdvertisedTailcatAddr(addr string) {
 	n.mu.Lock()
@@ -847,6 +874,70 @@ func (n *Node) DisconnectPeer(peer PeerID) {
 	if conn != nil {
 		_ = conn.CloseWithError(errCodeNodeClosing, "peer disconnected")
 	}
+}
+func (n *Node) ClearPeers() []PeerID {
+	if n == nil {
+		return nil
+	}
+	n.mu.Lock()
+	if len(n.conns) == 0 && len(n.peerAddrs) == 0 && len(n.peerUnderlays) == 0 &&
+		len(n.peerRelayHints) == 0 && len(n.lastPathIndirect) == 0 &&
+		len(n.peerPQKeys) == 0 && len(n.connSecurity) == 0 {
+		n.mu.Unlock()
+		return nil
+	}
+	seen := make(map[PeerID]struct{}, len(n.conns)+len(n.peerAddrs))
+	var conns []*quic.Conn
+	if len(n.conns) > 0 {
+		conns = make([]*quic.Conn, 0, len(n.conns))
+	}
+	for p, c := range n.conns {
+		seen[p] = struct{}{}
+		if c != nil {
+			conns = append(conns, c)
+		}
+	}
+	for p := range n.peerAddrs {
+		seen[p] = struct{}{}
+	}
+	for p := range n.peerUnderlays {
+		seen[p] = struct{}{}
+	}
+	for p := range n.peerRelayHints {
+		seen[p] = struct{}{}
+	}
+	for p := range n.peerPQKeys {
+		seen[p] = struct{}{}
+	}
+	clear(n.conns)
+	clear(n.peerAddrs)
+	clear(n.peerUnderlays)
+	clear(n.peerRelayHints)
+	clear(n.lastPathIndirect)
+	clear(n.peerPQKeys)
+	clear(n.connSecurity)
+	n.mu.Unlock()
+	if len(conns) == 1 {
+		c := conns[0]
+		go func() {
+			_ = c.CloseWithError(errCodeNodeClosing, "left mesh network")
+		}()
+	} else if len(conns) > 1 {
+		for _, c := range conns {
+			conn := c
+			go func() {
+				_ = conn.CloseWithError(errCodeNodeClosing, "left mesh network")
+			}()
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]PeerID, 0, len(seen))
+	for p := range seen {
+		out = append(out, p)
+	}
+	return out
 }
 func (n *Node) SetPeerRelayHint(peer PeerID, relaySpec string) {
 	if n == nil || peer.IsZero() {

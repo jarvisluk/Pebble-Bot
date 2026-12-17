@@ -24,15 +24,20 @@ func (s *Store) GetOrCreateHostID(fallback string) string {
 	if s == nil || s.db == nil {
 		return sanitizeSyncHost(fallback)
 	}
+	if cached, ok := s.hostIDCache.Load().(string); ok && cached != "" {
+		return cached
+	}
 	s.hostIDMu.Lock()
 	defer s.hostIDMu.Unlock()
 	if s.hostID != "" {
+		s.hostIDCache.Store(s.hostID)
 		return s.hostID
 	}
 	var cur string
 	if err := s.db.QueryRow(`SELECT value FROM meta WHERE key = 'sync_host_id'`).Scan(&cur); err == nil {
 		if cur = strings.TrimSpace(cur); cur != "" {
 			s.hostID = cur
+			s.hostIDCache.Store(cur)
 			return cur
 		}
 	}
@@ -41,6 +46,7 @@ func (s *Store) GetOrCreateHostID(fallback string) string {
 	id := sanitizeSyncHost(fallback) + "-" + hex.EncodeToString(b)
 	if err := s.setMetaLocked("sync_host_id", id); err == nil {
 		s.hostID = id
+		s.hostIDCache.Store(id)
 	}
 	return id
 }

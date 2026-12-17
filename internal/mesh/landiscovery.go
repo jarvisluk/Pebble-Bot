@@ -12,6 +12,7 @@ import (
 	"golang.org/x/crypto/blake2b"
 	"net"
 	"net/url"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,27 +21,211 @@ import (
 	"time"
 )
 
-const MDNSServiceType, MDNSMulticastIP4, MDNSPort, mdnsDefaultTTL, sasDomainSep = "_pebble._tcp.local.", "224.0.0.251", 5353, 120, "pebble-lan-sas-v1"
+const (
+	MDNSServiceType              = "_pebble._tcp.local."
+	MDNSRemoteDesktopServiceType = "_pebble-remote._tcp.local."
+	MDNSDesktopLegacyServiceType = "_pebble-desktop._tcp.local."
+	MDNSMulticastIP4             = "224.0.0.251"
+	MDNSPort                     = 5353
+	mdnsDefaultTTL               = 120
+	sasDomainSep                 = "pebble-lan-sas-v1"
+)
 const dnsTypeA, dnsTypePTR, dnsTypeTXT, dnsTypeAAAA, dnsTypeSRV, dnsTypeANY, dnsClassIN uint16 = 1, 12, 16, 28, 33, 255, 1
 
+var knownMDNSServiceTypes = []string{
+	MDNSServiceType,
+	MDNSRemoteDesktopServiceType,
+	MDNSDesktopLegacyServiceType,
+}
+
 type LANServiceInfo struct {
-	PeerID, MeshID, HostID, Name, PriorityTier string
-	MeshPort, HTTPPort                         int
-	Version                                    string
-	IPs                                        []net.IP
+	PeerID, MeshID, HostID, Name, Hostname, PriorityTier string
+	OS, Arch, Service, ServiceType                       string
+	ExtraServiceTypes                                    []string
+	MeshPort, HTTPPort, MeshPeers                        int
+	Version                                              string
+	IPs                                                  []net.IP
+	DisableNativeBonjour                                 bool
 }
 type LANDiscoveredPeer struct {
 	PeerID       string   `json:"peerId"`
 	MeshID       string   `json:"meshId,omitempty"`
 	HostID       string   `json:"hostId,omitempty"`
 	Name         string   `json:"name"`
+	Hostname     string   `json:"hostname,omitempty"`
+	OS           string   `json:"os,omitempty"`
+	Arch         string   `json:"arch,omitempty"`
+	Service      string   `json:"service,omitempty"`
+	ServiceType  string   `json:"serviceType,omitempty"`
 	PriorityTier string   `json:"priorityTier,omitempty"`
 	MeshPort     int      `json:"meshPort"`
 	HTTPPort     int      `json:"httpPort,omitempty"`
+	MeshPeers    int      `json:"meshPeers,omitempty"`
 	Version      string   `json:"version,omitempty"`
 	Addrs        []string `json:"addrs"`
 	MeshLink     string   `json:"meshLink"`
 	LastSeenAt   string   `json:"lastSeenAt,omitempty"`
+}
+
+// CleanDisplayHostname strips trailing ".local" / ".local." and whitespace for clean UI display.
+func CleanDisplayHostname(raw string) string {
+	s := strings.TrimSpace(raw)
+	for {
+		lower := strings.ToLower(s)
+		if strings.HasSuffix(lower, ".local.") {
+			s = strings.TrimSpace(s[:len(s)-len(".local.")])
+			continue
+		}
+		if strings.HasSuffix(lower, ".local") {
+			s = strings.TrimSpace(s[:len(s)-len(".local")])
+			continue
+		}
+		break
+	}
+	return s
+}
+
+func normalizeMDNSServiceType(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return MDNSServiceType
+	}
+	s = strings.TrimSuffix(s, ".")
+	if !strings.HasSuffix(strings.ToLower(s), ".local") {
+		s += ".local"
+	}
+	return s + "."
+}
+
+func mdnsRegType(serviceType string) string {
+	s := strings.TrimSuffix(normalizeMDNSServiceType(serviceType), ".")
+	if strings.HasSuffix(strings.ToLower(s), ".local") {
+		s = s[:len(s)-len(".local")]
+	}
+	return s
+}
+
+func sanitizeMDNSInstanceName(raw string) string {
+	s := CleanDisplayHostname(raw)
+	var b strings.Builder
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f || r == '.' {
+			continue
+		}
+		b.WriteRune(r)
+		if b.Len() >= 60 {
+			break
+		}
+	}
+	out := strings.TrimSpace(b.String())
+	if out == "" {
+		return "Pebble"
+	}
+	return out
+}
+
+func resolveServicePort(info LANServiceInfo, serviceType string) uint16 {
+	svc := strings.ToLower(normalizeMDNSServiceType(serviceType))
+	if svc == MDNSRemoteDesktopServiceType || svc == MDNSDesktopLegacyServiceType {
+		if info.HTTPPort > 0 && info.HTTPPort <= 65535 {
+			return uint16(info.HTTPPort)
+		}
+		if info.MeshPort > 0 && info.MeshPort <= 65535 {
+			return uint16(info.MeshPort)
+		}
+		return 0
+	}
+	if info.HTTPPort > 0 && info.HTTPPort <= 65535 {
+		return uint16(info.HTTPPort)
+	}
+	if info.MeshPort > 0 && info.MeshPort <= 65535 {
+		return uint16(info.MeshPort)
+	}
+	return 0
+}
+
+func buildMDNSTXTMap(info LANServiceInfo, serviceType string, srvPort uint16) map[string]string {
+	displayName := CleanDisplayHostname(info.Name)
+	if displayName == "" {
+		displayName = CleanDisplayHostname(info.Hostname)
+	}
+	if displayName == "" {
+		displayName = "Pebble"
+	}
+	hostname := CleanDisplayHostname(info.Hostname)
+	if hostname == "" {
+		hostname = displayName
+	}
+	osName := strings.TrimSpace(info.OS)
+	if osName == "" {
+		osName = runtime.GOOS
+	}
+	archName := strings.TrimSpace(info.Arch)
+	if archName == "" {
+		archName = runtime.GOARCH
+	}
+	svcKind := strings.TrimSpace(info.Service)
+	if svcKind == "" {
+		svcLower := strings.ToLower(normalizeMDNSServiceType(serviceType))
+		if svcLower == MDNSRemoteDesktopServiceType || svcLower == MDNSDesktopLegacyServiceType {
+			svcKind = "pebble-remote-desktop"
+		} else {
+			svcKind = "pebble"
+		}
+	}
+	txtMap := map[string]string{
+		"v":        "1",
+		"peer":     strings.TrimSpace(info.PeerID),
+		"name":     displayName,
+		"hostname": hostname,
+		"os":       osName,
+		"arch":     archName,
+		"service":  svcKind,
+	}
+	if srvPort > 0 {
+		txtMap["port"] = strconv.Itoa(int(srvPort))
+	}
+	if info.MeshPort > 0 && info.MeshPort <= 65535 {
+		txtMap["mport"] = strconv.Itoa(info.MeshPort)
+	}
+	if info.HTTPPort > 0 && info.HTTPPort <= 65535 {
+		txtMap["hport"] = strconv.Itoa(info.HTTPPort)
+	}
+	if s := strings.TrimSpace(info.MeshID); s != "" {
+		txtMap["mesh"] = s
+	}
+	if s := strings.TrimSpace(info.HostID); s != "" {
+		txtMap["host"] = s
+	}
+	if s := strings.TrimSpace(info.PriorityTier); s != "" {
+		txtMap["tier"] = s
+	}
+	if s := strings.TrimSpace(info.Version); s != "" {
+		txtMap["ver"] = s
+	}
+	if info.MeshPeers > 0 {
+		txtMap["mesh_peers"] = strconv.Itoa(info.MeshPeers)
+	}
+	return txtMap
+}
+
+func (info LANServiceInfo) allServiceTypes() []string {
+	primary := normalizeMDNSServiceType(info.ServiceType)
+	out := []string{primary}
+	seen := map[string]struct{}{strings.ToLower(primary): {}}
+	for _, raw := range info.ExtraServiceTypes {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		st := normalizeMDNSServiceType(raw)
+		low := strings.ToLower(st)
+		if _, ok := seen[low]; ok {
+			continue
+		}
+		seen[low] = struct{}{}
+		out = append(out, st)
+	}
+	return out
 }
 type LANMeshGroup struct {
 	MeshID      string              `json:"meshId"`
@@ -614,12 +799,18 @@ func buildMDNSQueryPacket(serviceType string, unicastResponse bool) ([]byte, err
 	return buf.Bytes(), nil
 }
 func BuildMDNSResponsePacket(info LANServiceInfo, ttl uint32) ([]byte, error) {
+	return BuildMDNSResponsePacketForService(info, info.ServiceType, ttl)
+}
+
+func BuildMDNSResponsePacketForService(info LANServiceInfo, serviceType string, ttl uint32) ([]byte, error) {
 	peerID := strings.TrimSpace(info.PeerID)
 	if peerID == "" {
 		return nil, errors.New("peer id is required for mdns announcement")
 	}
-	if info.MeshPort <= 0 || info.MeshPort > 65535 {
-		return nil, errors.New("valid mesh port is required for mdns announcement")
+	svcType := normalizeMDNSServiceType(serviceType)
+	port := resolveServicePort(info, svcType)
+	if port == 0 {
+		return nil, errors.New("valid mesh or http port is required for mdns announcement")
 	}
 	ips := info.IPs
 	if len(ips) == 0 {
@@ -635,40 +826,25 @@ func BuildMDNSResponsePacket(info LANServiceInfo, ttl uint32) ([]byte, error) {
 	if len(shortID) > 10 {
 		shortID = shortID[:10]
 	}
-	labelBase := sanitizeDNSLabel(info.Name)
-	instanceLabel := labelBase + "-" + shortID
+	instanceLabel := sanitizeMDNSInstanceName(info.Name)
+	if instanceLabel == "Pebble" && strings.TrimSpace(info.Hostname) != "" {
+		instanceLabel = sanitizeMDNSInstanceName(info.Hostname)
+	}
+	if instanceLabel == "Pebble" {
+		instanceLabel = "Pebble-" + sanitizeDNSLabel(shortID)
+	}
 	if len(instanceLabel) > 63 {
 		instanceLabel = instanceLabel[:63]
 	}
-	instanceName, hostTarget, txtMap := instanceLabel+"."+MDNSServiceType, "pebble-"+sanitizeDNSLabel(shortID)+".local.", map[string]string{"v": "1", "peer": peerID, "name": strings.TrimSpace(info.Name), "mport": strconv.Itoa(info.MeshPort)}
-	if txtMap["name"] == "" {
-		txtMap["name"] = "Pebble"
-	}
-	if s := strings.TrimSpace(info.MeshID); s != "" {
-		txtMap["mesh"] = s
-	}
-	if s := strings.TrimSpace(info.HostID); s != "" {
-		txtMap["host"] = s
-	}
-	if s := strings.TrimSpace(info.PriorityTier); s != "" {
-		txtMap["tier"] = s
-	}
-	if info.HTTPPort > 0 && info.HTTPPort <= 65535 {
-		txtMap["hport"] = strconv.Itoa(info.HTTPPort)
-	}
-	if s := strings.TrimSpace(info.Version); s != "" {
-		txtMap["ver"] = s
-	}
+	instanceName := instanceLabel + "." + svcType
+	hostTarget := "pebble-" + sanitizeDNSLabel(shortID) + ".local."
+	txtMap := buildMDNSTXTMap(info, svcType, port)
 	var ptrRData bytes.Buffer
 	if err := encodeDNSName(&ptrRData, instanceName); err != nil {
 		return nil, err
 	}
 	var srvRData bytes.Buffer
 	var srvHdr [6]byte
-	port := uint16(info.HTTPPort)
-	if port == 0 {
-		port = uint16(info.MeshPort)
-	}
 	binary.BigEndian.PutUint16(srvHdr[4:6], port)
 	srvRData.Write(srvHdr[:])
 	if err := encodeDNSName(&srvRData, hostTarget); err != nil {
@@ -680,7 +856,7 @@ func BuildMDNSResponsePacket(info LANServiceInfo, ttl uint32) ([]byte, error) {
 	binary.BigEndian.PutUint16(hdr[2:4], 0x8400)
 	binary.BigEndian.PutUint16(hdr[6:8], anCount)
 	buf.Write(hdr[:])
-	if err := writeDNSRR(&buf, MDNSServiceType, dnsTypePTR, dnsClassIN, ttl, ptrRData.Bytes()); err != nil {
+	if err := writeDNSRR(&buf, svcType, dnsTypePTR, dnsClassIN, ttl, ptrRData.Bytes()); err != nil {
 		return nil, err
 	}
 	if err := writeDNSRR(&buf, instanceName, dnsTypeSRV, dnsClassIN|0x8000, ttl, srvRData.Bytes()); err != nil {
@@ -701,15 +877,21 @@ func isMDNSQueryForPebble(pkt []byte) bool {
 	return matched
 }
 func parseMDNSQueryForPebble(pkt []byte) (matched bool, wantsUnicast bool, txID uint16) {
+	return parseMDNSQueryForServices(pkt, knownMDNSServiceTypes)
+}
+
+func parseMDNSQueryForServices(pkt []byte, serviceTypes []string) (matched bool, wantsUnicast bool, txID uint16) {
 	if len(pkt) < 12 {
 		return false, false, 0
 	}
 	if flags := binary.BigEndian.Uint16(pkt[2:4]); flags&0x8000 != 0 {
 		return false, false, 0
 	}
+	if len(serviceTypes) == 0 {
+		serviceTypes = knownMDNSServiceTypes
+	}
 	txID = binary.BigEndian.Uint16(pkt[0:2])
-	qdCount, offset, svcLower := int(binary.BigEndian.Uint16(pkt[4:6])), 12, strings.ToLower(MDNSServiceType)
-	instSuffix := "." + svcLower
+	qdCount, offset := int(binary.BigEndian.Uint16(pkt[4:6])), 12
 	for i := 0; i < qdCount; i++ {
 		name, next, err := decodeDNSName(pkt, offset)
 		if err != nil || next+4 > len(pkt) {
@@ -718,13 +900,20 @@ func parseMDNSQueryForPebble(pkt []byte) (matched bool, wantsUnicast bool, txID 
 		qtype, qclass := binary.BigEndian.Uint16(pkt[next:next+2]), binary.BigEndian.Uint16(pkt[next+2:next+4])
 		offset = next + 4
 		lower, hit := strings.ToLower(name), false
-		switch {
-		case lower == svcLower && (qtype == dnsTypePTR || qtype == dnsTypeANY):
+		if strings.HasPrefix(lower, "pebble-") && strings.HasSuffix(lower, ".local.") && (qtype == dnsTypeA || qtype == dnsTypeANY) {
 			hit = true
-		case strings.HasSuffix(lower, instSuffix) && (qtype == dnsTypeSRV || qtype == dnsTypeTXT || qtype == dnsTypeANY):
-			hit = true
-		case strings.HasPrefix(lower, "pebble-") && strings.HasSuffix(lower, ".local.") && (qtype == dnsTypeA || qtype == dnsTypeANY):
-			hit = true
+		} else {
+			for _, st := range serviceTypes {
+				svcLower := strings.ToLower(normalizeMDNSServiceType(st))
+				if lower == svcLower && (qtype == dnsTypePTR || qtype == dnsTypeANY) {
+					hit = true
+					break
+				}
+				if strings.HasSuffix(lower, "."+svcLower) && (qtype == dnsTypeSRV || qtype == dnsTypeTXT || qtype == dnsTypeANY) {
+					hit = true
+					break
+				}
+			}
 		}
 		if hit {
 			matched = true
@@ -768,7 +957,14 @@ func ParseMDNSResponsePacket(pkt []byte, srcIP net.IP) ([]LANDiscoveredPeer, boo
 		lowerName := strings.ToLower(name)
 		switch rrType {
 		case dnsTypePTR:
-			if strings.EqualFold(name, MDNSServiceType) {
+			isKnownSvc := false
+			for _, st := range knownMDNSServiceTypes {
+				if strings.EqualFold(name, st) {
+					isKnownSvc = true
+					break
+				}
+			}
+			if isKnownSvc {
 				if target, _, perr := decodeDNSName(pkt, rdataStart); perr == nil {
 					ptrs[strings.ToLower(target)] = ttl
 				}
@@ -803,8 +999,11 @@ func ParseMDNSResponsePacket(pkt []byte, srcIP net.IP) ([]LANDiscoveredPeer, boo
 		candidates[inst] = struct{}{}
 	}
 	for inst := range txts {
-		if strings.HasSuffix(inst, "."+strings.ToLower(MDNSServiceType)) {
-			candidates[inst] = struct{}{}
+		for _, st := range knownMDNSServiceTypes {
+			if strings.HasSuffix(inst, "."+strings.ToLower(st)) {
+				candidates[inst] = struct{}{}
+				break
+			}
 		}
 	}
 	if len(candidates) == 0 {
@@ -821,15 +1020,37 @@ func ParseMDNSResponsePacket(pkt []byte, srcIP net.IP) ([]LANDiscoveredPeer, boo
 			continue
 		}
 		peerID := strings.TrimSpace(kv["peer"])
-		pid, err := ParsePeerID(peerID)
-		if err != nil {
+		if peerID == "" {
+			continue
+		}
+		pid, pidErr := ParsePeerID(peerID)
+		detectedSvcType := MDNSServiceType
+		for _, st := range knownMDNSServiceTypes {
+			if strings.HasSuffix(inst, "."+strings.ToLower(st)) {
+				detectedSvcType = st
+				break
+			}
+		}
+		isRemoteDesktopSvc := detectedSvcType == MDNSRemoteDesktopServiceType || detectedSvcType == MDNSDesktopLegacyServiceType
+		if pidErr != nil && !isRemoteDesktopSvc {
 			continue
 		}
 		meshPort, _ := strconv.Atoi(strings.TrimSpace(kv["mport"]))
 		httpPort, _ := strconv.Atoi(strings.TrimSpace(kv["hport"]))
+		txtPort, _ := strconv.Atoi(strings.TrimSpace(kv["port"]))
+		meshPeers, _ := strconv.Atoi(strings.TrimSpace(kv["mesh_peers"]))
 		srv := srvs[inst]
-		zzSet(meshPort <= 0 && srv.port > 0, &meshPort, srv.port)
-		if meshPort <= 0 || meshPort > 65535 {
+		if isRemoteDesktopSvc {
+			zzSet(httpPort <= 0 && txtPort > 0, &httpPort, txtPort)
+			zzSet(httpPort <= 0 && srv.port > 0, &httpPort, srv.port)
+		} else {
+			zzSet(meshPort <= 0 && srv.port > 0, &meshPort, srv.port)
+		}
+		connectPort := meshPort
+		if connectPort <= 0 {
+			connectPort = httpPort
+		}
+		if connectPort <= 0 || connectPort > 65535 {
 			continue
 		}
 		var ips []net.IP
@@ -846,7 +1067,7 @@ func ParseMDNSResponsePacket(pkt []byte, srcIP net.IP) ([]LANDiscoveredPeer, boo
 		var addrs []string
 		seenAddr := make(map[string]struct{})
 		for _, ip := range ips {
-			addr := net.JoinHostPort(ip.String(), strconv.Itoa(meshPort))
+			addr := net.JoinHostPort(ip.String(), strconv.Itoa(connectPort))
 			if _, ok := seenAddr[addr]; ok {
 				continue
 			}
@@ -855,11 +1076,41 @@ func ParseMDNSResponsePacket(pkt []byte, srcIP net.IP) ([]LANDiscoveredPeer, boo
 		if len(addrs) == 0 {
 			continue
 		}
+		canonicalPeerID := peerID
+		meshLink := ""
+		if pidErr == nil {
+			canonicalPeerID = pid.String()
+			if meshPort > 0 {
+				meshLink = FormatPeerLink(pid, addrs[0])
+			}
+		}
 		name := strings.TrimSpace(kv["name"])
 		if name == "" {
-			name = pid.ShortString()
+			if pidErr == nil {
+				name = pid.ShortString()
+			} else {
+				name = canonicalPeerID
+			}
 		}
-		out = append(out, LANDiscoveredPeer{PeerID: pid.String(), MeshID: strings.TrimSpace(kv["mesh"]), HostID: strings.TrimSpace(kv["host"]), Name: name, PriorityTier: strings.TrimSpace(kv["tier"]), MeshPort: meshPort, HTTPPort: httpPort, Version: strings.TrimSpace(kv["ver"]), Addrs: addrs, MeshLink: FormatPeerLink(pid, addrs[0]), LastSeenAt: nowStr})
+		out = append(out, LANDiscoveredPeer{
+			PeerID:       canonicalPeerID,
+			MeshID:       strings.TrimSpace(kv["mesh"]),
+			HostID:       strings.TrimSpace(kv["host"]),
+			Name:         name,
+			Hostname:     strings.TrimSpace(kv["hostname"]),
+			OS:           strings.TrimSpace(kv["os"]),
+			Arch:         strings.TrimSpace(kv["arch"]),
+			Service:      strings.TrimSpace(kv["service"]),
+			ServiceType:  detectedSvcType,
+			PriorityTier: strings.TrimSpace(kv["tier"]),
+			MeshPort:     meshPort,
+			HTTPPort:     httpPort,
+			MeshPeers:    meshPeers,
+			Version:      strings.TrimSpace(kv["ver"]),
+			Addrs:        addrs,
+			MeshLink:     meshLink,
+			LastSeenAt:   nowStr,
+		})
 	}
 	return out, len(out) > 0
 }
@@ -890,6 +1141,7 @@ type LANDiscoveryAdvertiser struct {
 	mu     sync.Mutex
 	conn   *net.UDPConn
 	mcast  *net.UDPAddr
+	native *nativeBonjourRegistrar
 	cancel context.CancelFunc
 	done   chan struct{}
 	closed bool
@@ -908,7 +1160,15 @@ func StartLANDiscoveryAdvertiserWithObserver(infoFn func() (LANServiceInfo, bool
 	}
 	mcast := &net.UDPAddr{IP: net.ParseIP(MDNSMulticastIP4), Port: MDNSPort}
 	ctx, cancel := context.WithCancel(context.Background())
-	adv := &LANDiscoveryAdvertiser{infoFn: infoFn, onPeer: onPeer, conn: conn, mcast: mcast, cancel: cancel, done: make(chan struct{})}
+	adv := &LANDiscoveryAdvertiser{
+		infoFn: infoFn,
+		onPeer: onPeer,
+		conn:   conn,
+		mcast:  mcast,
+		native: newNativeBonjourRegistrar(),
+		cancel: cancel,
+		done:   make(chan struct{}),
+	}
 	go adv.loop(ctx)
 	return adv, nil
 }
@@ -917,11 +1177,16 @@ func (a *LANDiscoveryAdvertiser) announce(ttl uint32) {
 	if !ok {
 		return
 	}
-	pkt, err := BuildMDNSResponsePacket(info, ttl)
-	if err != nil {
-		return
+	if ttl > 0 && a.native != nil {
+		a.native.Sync(info)
 	}
-	writeMDNSMulticast(a.conn, pkt, a.mcast)
+	for _, svcType := range info.allServiceTypes() {
+		pkt, err := BuildMDNSResponsePacketForService(info, svcType, ttl)
+		if err != nil {
+			continue
+		}
+		writeMDNSMulticast(a.conn, pkt, a.mcast)
+	}
 }
 func (a *LANDiscoveryAdvertiser) replyUnicast(dst *net.UDPAddr, txID uint16) {
 	if dst == nil {
@@ -931,22 +1196,40 @@ func (a *LANDiscoveryAdvertiser) replyUnicast(dst *net.UDPAddr, txID uint16) {
 	if !ok {
 		return
 	}
-	pkt, err := BuildMDNSResponsePacket(info, mdnsDefaultTTL)
-	if err != nil || len(pkt) < 12 {
-		return
+	for _, svcType := range info.allServiceTypes() {
+		pkt, err := BuildMDNSResponsePacketForService(info, svcType, mdnsDefaultTTL)
+		if err != nil || len(pkt) < 12 {
+			continue
+		}
+		if dst.Port != MDNSPort && txID != 0 {
+			binary.BigEndian.PutUint16(pkt[0:2], txID)
+		}
+		_, _ = a.conn.WriteToUDP(pkt, dst)
 	}
-	if dst.Port != MDNSPort && txID != 0 {
-		binary.BigEndian.PutUint16(pkt[0:2], txID)
+}
+func lanIPsFingerprint(ips []net.IP) string {
+	if len(ips) == 0 {
+		return ""
 	}
-	_, _ = a.conn.WriteToUDP(pkt, dst)
+	parts := make([]string, 0, len(ips))
+	for _, ip := range ips {
+		if ip4 := ip.To4(); ip4 != nil {
+			parts = append(parts, ip4.String())
+		}
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, ",")
 }
 func (a *LANDiscoveryAdvertiser) loop(ctx context.Context) {
 	defer close(a.done)
 	a.announce(mdnsDefaultTTL)
-	ticker := time.NewTicker(45 * time.Second)
-	defer ticker.Stop()
+	lastIPFP := lanIPsFingerprint(CollectLANIPv4s())
+	announceTicker := time.NewTicker(30 * time.Second)
+	defer announceTicker.Stop()
+	ifaceTicker := time.NewTicker(5 * time.Second)
+	defer ifaceTicker.Stop()
 	go func() {
-		for _, delay := range []time.Duration{300 * time.Millisecond, 700 * time.Millisecond} {
+		for _, delay := range []time.Duration{100 * time.Millisecond, 300 * time.Millisecond} {
 			t := time.NewTimer(delay)
 			select {
 			case <-ctx.Done():
@@ -960,7 +1243,14 @@ func (a *LANDiscoveryAdvertiser) loop(ctx context.Context) {
 			select {
 			case <-ctx.Done():
 				return
-			case <-ticker.C:
+			case <-ifaceTicker.C:
+				curFP := lanIPsFingerprint(CollectLANIPv4s())
+				if curFP != lastIPFP {
+					lastIPFP = curFP
+					joinMDNSGroup(a.conn)
+					a.announce(mdnsDefaultTTL)
+				}
+			case <-announceTicker.C:
 				a.announce(mdnsDefaultTTL)
 			}
 		}
@@ -979,7 +1269,11 @@ func (a *LANDiscoveryAdvertiser) loop(ctx context.Context) {
 			return
 		}
 		if n > 0 {
-			if matched, wantsUnicast, txID := parseMDNSQueryForPebble(buf[:n]); matched {
+			var svcs []string
+			if info, okInfo := a.infoFn(); okInfo {
+				svcs = info.allServiceTypes()
+			}
+			if matched, wantsUnicast, txID := parseMDNSQueryForServices(buf[:n], svcs); matched {
 				a.announce(mdnsDefaultTTL)
 				if src != nil && (wantsUnicast || src.Port != MDNSPort) {
 					a.replyUnicast(src, txID)
@@ -1016,6 +1310,9 @@ func (a *LANDiscoveryAdvertiser) Close() error {
 	}
 	a.closed = true
 	a.mu.Unlock()
+	if a.native != nil {
+		a.native.Close()
+	}
 	a.announce(0)
 	a.cancel()
 	err := a.conn.Close()

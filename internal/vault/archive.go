@@ -14,9 +14,7 @@ import (
 	"fmt"
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/chacha20poly1305"
-	"io"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -27,25 +25,39 @@ const argonKeyLen uint32 = 32
 const archiveSignDomain = "pebble-vault-archive-v1"
 
 type ArchiveEntry struct {
-	ID             string        `json:"id,omitempty"`
-	Kind           string        `json:"kind"`
-	Subkind        string        `json:"subkind,omitempty"`
-	Title          string        `json:"title"`
-	URL            string        `json:"url,omitempty"`
-	Hosts          []string      `json:"hosts,omitempty"`
-	Username       string        `json:"username,omitempty"`
-	SSHPublicKey   string        `json:"sshPublicKey,omitempty"`
-	SSHFingerprint string        `json:"sshFingerprint,omitempty"`
-	SSHAlgorithm   string        `json:"sshAlgorithm,omitempty"`
-	SSHHost        string        `json:"sshHost,omitempty"`
-	SSHPort        int           `json:"sshPort,omitempty"`
-	TargetNodeID   string        `json:"targetNodeId,omitempty"`
-	Tags           []string      `json:"tags,omitempty"`
-	AutoApprove    bool          `json:"autoApprove"`
-	AllowedBots    []string      `json:"allowedBots,omitempty"`
-	Secret         SecretPayload `json:"secret"`
-	CreatedAt      string        `json:"createdAt,omitempty"`
-	UpdatedAt      string        `json:"updatedAt,omitempty"`
+	ID                     string        `json:"id,omitempty"`
+	Kind                   string        `json:"kind"`
+	Subkind                string        `json:"subkind,omitempty"`
+	Title                  string        `json:"title"`
+	URL                    string        `json:"url,omitempty"`
+	Hosts                  []string      `json:"hosts,omitempty"`
+	Username               string        `json:"username,omitempty"`
+	SSHPublicKey           string        `json:"sshPublicKey,omitempty"`
+	SSHFingerprint         string        `json:"sshFingerprint,omitempty"`
+	SSHAlgorithm           string        `json:"sshAlgorithm,omitempty"`
+	SSHHost                string        `json:"sshHost,omitempty"`
+	SSHPort                int           `json:"sshPort,omitempty"`
+	TargetNodeID           string        `json:"targetNodeId,omitempty"`
+	Tags                   []string      `json:"tags,omitempty"`
+	AutoApprove            bool          `json:"autoApprove"`
+	AllowedBots            []string      `json:"allowedBots,omitempty"`
+	PasskeyRPID            string        `json:"passkeyRpId,omitempty"`
+	PasskeyRPName          string        `json:"passkeyRpName,omitempty"`
+	PasskeyCredentialID    string        `json:"passkeyCredentialId,omitempty"`
+	PasskeyUserHandle      string        `json:"passkeyUserHandle,omitempty"`
+	PasskeyUserDisplayName string        `json:"passkeyUserDisplayName,omitempty"`
+	PasskeyAlgorithm       int           `json:"passkeyAlgorithm,omitempty"`
+	PasskeySignCount       uint32        `json:"passkeySignCount,omitempty"`
+	PasskeyTransports      []string      `json:"passkeyTransports,omitempty"`
+	PasskeyBackupEligible  bool          `json:"passkeyBackupEligible,omitempty"`
+	PasskeyBackupState     bool          `json:"passkeyBackupState,omitempty"`
+	OTPType                string        `json:"otpType,omitempty"`
+	OTPCounter             uint64        `json:"otpCounter,omitempty"`
+	HasRecoveryCodes       bool          `json:"hasRecoveryCodes,omitempty"`
+	ExternalSource         string        `json:"externalSource,omitempty"`
+	Secret                 SecretPayload `json:"secret"`
+	CreatedAt              string        `json:"createdAt,omitempty"`
+	UpdatedAt              string        `json:"updatedAt,omitempty"`
 }
 type ArchivePayload struct {
 	ExportedAt string         `json:"exportedAt"`
@@ -88,6 +100,7 @@ type ExportResult struct {
 }
 type ImportRequest struct {
 	Format        string   `json:"format,omitempty"`
+	Source        string   `json:"source,omitempty"`
 	Content       string   `json:"content"`
 	Filename      string   `json:"filename,omitempty"`
 	Passphrase    string   `json:"passphrase,omitempty"`
@@ -97,16 +110,20 @@ type ImportRequest struct {
 	DotEnvMode    string   `json:"dotEnvMode,omitempty"`
 	SelectedKeys  []string `json:"selectedKeys,omitempty"`
 	OnConflict    string   `json:"onConflict,omitempty"`
+	AutoApprove   *bool    `json:"autoApprove,omitempty"`
 	DryRun        bool     `json:"dryRun,omitempty"`
 }
 type ImportPreviewItem struct {
-	Title      string   `json:"title"`
-	Kind       string   `json:"kind"`
-	Subkind    string   `json:"subkind,omitempty"`
-	Subtitle   string   `json:"subtitle,omitempty"`
-	EnvKeys    []string `json:"envKeys,omitempty"`
-	Conflict   bool     `json:"conflict"`
-	ExistingID string   `json:"existingId,omitempty"`
+	Title          string   `json:"title"`
+	Kind           string   `json:"kind"`
+	Subkind        string   `json:"subkind,omitempty"`
+	Subtitle       string   `json:"subtitle,omitempty"`
+	EnvKeys        []string `json:"envKeys,omitempty"`
+	Conflict       bool     `json:"conflict"`
+	ExistingID     string   `json:"existingId,omitempty"`
+	MatchStatus    string   `json:"matchStatus,omitempty"`
+	ConflictReason string   `json:"conflictReason,omitempty"`
+	MergedFields   []string `json:"mergedFields,omitempty"`
 }
 type ImportResult struct {
 	DetectedFormat string              `json:"detectedFormat"`
@@ -116,6 +133,8 @@ type ImportResult struct {
 	Updated        int                 `json:"updated"`
 	Skipped        int                 `json:"skipped"`
 	Conflicts      int                 `json:"conflicts"`
+	Identical      int                 `json:"identical"`
+	Enriched       int                 `json:"enriched"`
 	AvailableKeys  []string            `json:"availableKeys,omitempty"`
 	Preview        []ImportPreviewItem `json:"preview"`
 }
@@ -303,6 +322,9 @@ func DetectImportFormat(content, filename string) string {
 	if strings.HasSuffix(lowerName, ".pebble-vault") || (strings.HasPrefix(trimmed, "{") && strings.Contains(trimmed, ArchiveMagicV1)) {
 		return ImportFormatVault
 	}
+	if strings.HasSuffix(lowerName, ".cxf") || strings.HasSuffix(lowerName, ".cxf.json") || isCXFJSON(trimmed) {
+		return ImportFormatCXF
+	}
 	if strings.Contains(trimmed, "-----BEGIN ") && strings.Contains(trimmed, "PRIVATE KEY-----") {
 		return ImportFormatSSHKey
 	}
@@ -408,57 +430,8 @@ func isValidEnvKey(k string) bool {
 	return true
 }
 func ParseLoginCSV(raw string) ([]ArchiveEntry, error) {
-	cleaned := strings.TrimPrefix(raw, "\xef\xbb\xbf")
-	r := csv.NewReader(strings.NewReader(cleaned))
-	r.FieldsPerRecord, r.LazyQuotes = -1, true
-	header, err := r.Read()
-	if err != nil {
-		return nil, fmt.Errorf("read CSV header: %w", err)
-	}
-	colIdx := make(map[string]int, len(header))
-	for i, h := range header {
-		norm := strings.ToLower(strings.TrimSpace(h))
-		colIdx[norm] = i
-	}
-	pickCol := func(row []string, candidates ...string) string {
-		for _, c := range candidates {
-			if idx, ok := colIdx[c]; ok && idx >= 0 && idx < len(row) {
-				if v := strings.TrimSpace(row[idx]); v != "" {
-					return v
-				}
-			}
-		}
-		return ""
-	}
-	var out []ArchiveEntry
-	for {
-		row, rErr := r.Read()
-		if errors.Is(rErr, io.EOF) {
-			break
-		}
-		if rErr != nil {
-			continue
-		}
-		rawURL, user, pass, title, note, totp := pickCol(row, "url", "login_uri", "website", "origin", "urls"), pickCol(row, "username", "login_username", "user", "email", "account"), pickCol(row, "password", "login_password", "secret"), pickCol(row, "name", "title", "service"), pickCol(row, "note", "notes", "comment", "extra"), pickCol(row, "totp", "login_totp", "otp", "otpauth")
-		if pass == "" && user == "" && rawURL == "" {
-			continue
-		}
-		hosts := NormalizeHosts(rawURL, nil)
-		if title == "" {
-			if len(hosts) > 0 {
-				title = hosts[0]
-			} else if user != "" {
-				title = user
-			} else {
-				title = "Imported Login " + strconv.Itoa(len(out)+1)
-			}
-		}
-		out = append(out, ArchiveEntry{Kind: KindWebsiteLogin, Title: title, URL: rawURL, Hosts: hosts, Username: user, AutoApprove: true, Secret: SecretPayload{Password: pass, TOTPSecret: totp, Note: note}})
-	}
-	if len(out) == 0 {
-		return nil, errors.New("no valid login rows found in CSV")
-	}
-	return out, nil
+	items, _, err := ParseLoginCSVWithSource(raw, "", "")
+	return items, err
 }
 func ExportLoginCSV(entries []ArchiveEntry) (string, error) {
 	var buf bytes.Buffer

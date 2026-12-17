@@ -169,6 +169,7 @@ struct APIClient {
     func previewClusterJoin(_ request: ClusterJoinPreviewRequest) async throws -> ClusterJoinPreviewResponse { try await callEncodable("/api/cluster/join/preview", method: "POST", body: request, timeout: 45) }
     func executeClusterJoin(_ request: ClusterJoinRequest) async throws -> ClusterJoinResponse { try await callEncodable("/api/cluster/join", method: "POST", body: request, timeout: 120) }
     func fetchMeshStatus() async throws -> MeshStatus { try await call("/api/mesh/status") }
+    func leaveMeshNetwork() async throws -> MeshLeaveResponse { try await call("/api/mesh/leave", method: "POST", body: [:]) }
     func patchNodePriority(id: String, priorityTier: String?, priorityWeight: Int? = nil) async throws -> Data { var body: [String: Any] = [:]; if let priorityTier { body["priorityTier"] = NodePriorityTiers.normalize(priorityTier) }; if let priorityWeight { body["priorityWeight"] = priorityWeight }; return try await raw("/api/nodes/\(enc(id))", method: "PATCH", body: body) }
     func listTerminalTargets() async throws -> [TerminalTarget] { let res: TerminalTargetsResponse = try await call("/api/terminals/targets"); return res.targets ?? [] }
     func listTerminals(botId: String) async throws -> [TerminalSession] { let res: TerminalListResponse = try await call("/api/bots/\(enc(botId))/terminals"); return res.terminals ?? [] }

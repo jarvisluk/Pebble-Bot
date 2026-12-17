@@ -9,92 +9,139 @@ import (
 	"strings"
 )
 
-const KindSystemKey, KindSSHKey, KindWebsiteLogin, SubkindOSPassword, SubkindAPIEnv, PQCSuiteV1, ArchiveMagicV1, ExportFormatVault, ExportFormatCSV, ExportFormatSSHPub, ExportFormatSSHKey, ExportFormatDotEnv = "system_key", "ssh_key", "website_login", "os_password", "api_env", "pqc-v1", "PEBBLE_VAULT_V1", "pebble_vault", "csv", "ssh_pub", "ssh_key", "dotenv"
-const ExportModeClusterKEM, ExportModePassphrase, ExportModePlain, ImportFormatAuto, ImportFormatVault, ImportFormatCSV, ImportFormatDotEnv, ImportFormatSSHKey, ConflictSkip, ConflictOverwrite, ConflictDuplicate, DotEnvModeGroup = "cluster_kem", "passphrase", "plain", "auto", "pebble_vault", "csv", "dotenv", "ssh_key", "skip", "overwrite", "duplicate", "group"
+const KindSystemKey, KindSSHKey, KindWebsiteLogin, KindPasskey, SubkindOSPassword, SubkindAPIEnv, PQCSuiteV1, ArchiveMagicV1, ExportFormatVault, ExportFormatCSV, ExportFormatCXF, ExportFormatSSHPub, ExportFormatSSHKey, ExportFormatDotEnv = "system_key", "ssh_key", "website_login", "passkey", "os_password", "api_env", "pqc-v1", "PEBBLE_VAULT_V1", "pebble_vault", "csv", "cxf", "ssh_pub", "ssh_key", "dotenv"
+const ExportModeClusterKEM, ExportModePassphrase, ExportModePlain, ImportFormatAuto, ImportFormatVault, ImportFormatCSV, ImportFormatCXF, ImportFormatDotEnv, ImportFormatSSHKey, ConflictMerge, ConflictSkip, ConflictOverwrite, ConflictDuplicate, DotEnvModeGroup = "cluster_kem", "passphrase", "plain", "auto", "pebble_vault", "csv", "cxf", "dotenv", "ssh_key", "merge", "skip", "overwrite", "duplicate", "group"
 const DotEnvModeSplit, ExternalAgentTokenPrefix = "split", "pbl_vag_"
 
-var ErrItemNotFound, ErrKeyNotFound, ErrDecryptFailed, ErrInvalidKind, ErrInvalidInput, ErrPassphraseNeeded, ErrClusterKeyNeeded, ErrInvalidArchive, ErrInvalidSignature, ErrExternalDisabled, ErrPermissionDenied = errors.New("vault item not found"), errors.New("vault encryption key not found in keyring"), errors.New("vault item decryption failed"), errors.New("invalid vault item kind"), errors.New("invalid vault item input"), errors.New("passphrase is required to decrypt this archive"), errors.New("archive is locked to another cluster post-quantum key"), errors.New("invalid or corrupted vault archive"), errors.New("invalid post-quantum hybrid signature"), errors.New("external agent vault access is disabled"), errors.New("vault permission denied")
+const (
+	OTPTypeTOTP  = "totp"
+	OTPTypeHOTP  = "hotp"
+	OTPTypeSteam = "steam"
+
+	COSEAlgES256 = -7
+	COSEAlgEdDSA = -8
+	COSEAlgRS256 = -257
+)
+
+var ErrItemNotFound, ErrKeyNotFound, ErrDecryptFailed, ErrInvalidKind, ErrInvalidInput, ErrPassphraseNeeded, ErrClusterKeyNeeded, ErrInvalidArchive, ErrInvalidSignature, ErrExternalDisabled, ErrPermissionDenied, ErrOTPNotConfigured, ErrPasskeyNotFound, ErrAutoApproveDenied = errors.New("vault item not found"), errors.New("vault encryption key not found in keyring"), errors.New("vault item decryption failed"), errors.New("invalid vault item kind"), errors.New("invalid vault item input"), errors.New("passphrase is required to decrypt this archive"), errors.New("archive is locked to another cluster post-quantum key"), errors.New("invalid or corrupted vault archive"), errors.New("invalid post-quantum hybrid signature"), errors.New("external agent vault access is disabled"), errors.New("vault permission denied"), errors.New("OTP is not configured for this vault item"), errors.New("matching passkey not found"), errors.New("vault item requires owner approval")
 
 type SecretPayload struct {
-	Password     string            `json:"password,omitempty"`
-	Env          map[string]string `json:"env,omitempty"`
-	PrivateKey   string            `json:"privateKey,omitempty"`
-	Passphrase   string            `json:"passphrase,omitempty"`
-	TOTPSecret   string            `json:"totpSecret,omitempty"`
-	CustomFields map[string]string `json:"customFields,omitempty"`
-	Note         string            `json:"note,omitempty"`
+	Password          string            `json:"password,omitempty"`
+	Env               map[string]string `json:"env,omitempty"`
+	PrivateKey        string            `json:"privateKey,omitempty"`
+	Passphrase        string            `json:"passphrase,omitempty"`
+	TOTPSecret        string            `json:"totpSecret,omitempty"`
+	CustomFields      map[string]string `json:"customFields,omitempty"`
+	Note              string            `json:"note,omitempty"`
+	PasskeyPrivateKey string            `json:"passkeyPrivateKey,omitempty"`
+	RecoveryCodes     []string          `json:"recoveryCodes,omitempty"`
+	OTPType           string            `json:"otpType,omitempty"`
+	OTPCounter        uint64            `json:"otpCounter,omitempty"`
+	OTPAlgorithm      string            `json:"otpAlgorithm,omitempty"`
+	OTPDigits         int               `json:"otpDigits,omitempty"`
+	OTPPeriod         int               `json:"otpPeriod,omitempty"`
 }
 type ItemSummary struct {
-	ID             string   `json:"id"`
-	Kind           string   `json:"kind"`
-	Subkind        string   `json:"subkind,omitempty"`
-	Title          string   `json:"title"`
-	Subtitle       string   `json:"subtitle,omitempty"`
-	URL            string   `json:"url,omitempty"`
-	Hosts          []string `json:"hosts,omitempty"`
-	Username       string   `json:"username,omitempty"`
-	EnvKeys        []string `json:"envKeys,omitempty"`
-	SSHPublicKey   string   `json:"sshPublicKey,omitempty"`
-	SSHFingerprint string   `json:"sshFingerprint,omitempty"`
-	SSHAlgorithm   string   `json:"sshAlgorithm,omitempty"`
-	SSHHost        string   `json:"sshHost,omitempty"`
-	SSHPort        int      `json:"sshPort,omitempty"`
-	TargetNodeID   string   `json:"targetNodeId,omitempty"`
-	Tags           []string `json:"tags,omitempty"`
-	AutoApprove    bool     `json:"autoApprove"`
-	AllowedBots    []string `json:"allowedBots,omitempty"`
-	HasTOTP        bool     `json:"hasTotp"`
-	HasNote        bool     `json:"hasNote"`
-	KeyID          string   `json:"keyId"`
-	PQProtected    bool     `json:"pqProtected"`
-	OriginHost     string   `json:"originHost,omitempty"`
-	OriginPeerID   string   `json:"originPeerId,omitempty"`
-	LastUsedAt     string   `json:"lastUsedAt,omitempty"`
-	LastUsedBy     string   `json:"lastUsedBy,omitempty"`
-	UsageCount     int      `json:"usageCount"`
-	CreatedAt      string   `json:"createdAt"`
-	UpdatedAt      string   `json:"updatedAt"`
+	ID                     string   `json:"id"`
+	Kind                   string   `json:"kind"`
+	Subkind                string   `json:"subkind,omitempty"`
+	Title                  string   `json:"title"`
+	Subtitle               string   `json:"subtitle,omitempty"`
+	URL                    string   `json:"url,omitempty"`
+	Hosts                  []string `json:"hosts,omitempty"`
+	Username               string   `json:"username,omitempty"`
+	EnvKeys                []string `json:"envKeys,omitempty"`
+	SSHPublicKey           string   `json:"sshPublicKey,omitempty"`
+	SSHFingerprint         string   `json:"sshFingerprint,omitempty"`
+	SSHAlgorithm           string   `json:"sshAlgorithm,omitempty"`
+	SSHHost                string   `json:"sshHost,omitempty"`
+	SSHPort                int      `json:"sshPort,omitempty"`
+	TargetNodeID           string   `json:"targetNodeId,omitempty"`
+	Tags                   []string `json:"tags,omitempty"`
+	AutoApprove            bool     `json:"autoApprove"`
+	AllowedBots            []string `json:"allowedBots,omitempty"`
+	HasTOTP                bool     `json:"hasTotp"`
+	HasNote                bool     `json:"hasNote"`
+	PasskeyRPID            string   `json:"passkeyRpId,omitempty"`
+	PasskeyRPName          string   `json:"passkeyRpName,omitempty"`
+	PasskeyCredentialID    string   `json:"passkeyCredentialId,omitempty"`
+	PasskeyUserHandle      string   `json:"passkeyUserHandle,omitempty"`
+	PasskeyUserDisplayName string   `json:"passkeyUserDisplayName,omitempty"`
+	PasskeyAlgorithm       int      `json:"passkeyAlgorithm,omitempty"`
+	PasskeySignCount       uint32   `json:"passkeySignCount,omitempty"`
+	PasskeyTransports      []string `json:"passkeyTransports,omitempty"`
+	PasskeyBackupEligible  bool     `json:"passkeyBackupEligible,omitempty"`
+	PasskeyBackupState     bool     `json:"passkeyBackupState,omitempty"`
+	OTPType                string   `json:"otpType,omitempty"`
+	OTPCounter             uint64   `json:"otpCounter,omitempty"`
+	HasRecoveryCodes       bool     `json:"hasRecoveryCodes,omitempty"`
+	ExternalSource         string   `json:"externalSource,omitempty"`
+	KeyID                  string   `json:"keyId"`
+	PQProtected            bool     `json:"pqProtected"`
+	OriginHost             string   `json:"originHost,omitempty"`
+	OriginPeerID           string   `json:"originPeerId,omitempty"`
+	LastUsedAt             string   `json:"lastUsedAt,omitempty"`
+	LastUsedBy             string   `json:"lastUsedBy,omitempty"`
+	UsageCount             int      `json:"usageCount"`
+	CreatedAt              string   `json:"createdAt"`
+	UpdatedAt              string   `json:"updatedAt"`
 }
 type RevealedItem struct {
 	Item             ItemSummary   `json:"item"`
 	Secret           SecretPayload `json:"secret"`
 	TOTPCode         string        `json:"totpCode,omitempty"`
+	TOTPNextCode     string        `json:"totpNextCode,omitempty"`
 	TOTPRemainingSec int           `json:"totpRemainingSec,omitempty"`
+	OTPType          string        `json:"otpType,omitempty"`
 }
 type StoredRecord struct {
-	ID             string   `json:"id"`
-	Kind           string   `json:"kind"`
-	Subkind        string   `json:"subkind,omitempty"`
-	Title          string   `json:"title"`
-	Subtitle       string   `json:"subtitle,omitempty"`
-	URL            string   `json:"url,omitempty"`
-	Hosts          []string `json:"hosts,omitempty"`
-	Username       string   `json:"username,omitempty"`
-	EnvKeys        []string `json:"envKeys,omitempty"`
-	SSHPublicKey   string   `json:"sshPublicKey,omitempty"`
-	SSHFingerprint string   `json:"sshFingerprint,omitempty"`
-	SSHAlgorithm   string   `json:"sshAlgorithm,omitempty"`
-	SSHHost        string   `json:"sshHost,omitempty"`
-	SSHPort        int      `json:"sshPort,omitempty"`
-	TargetNodeID   string   `json:"targetNodeId,omitempty"`
-	Tags           []string `json:"tags,omitempty"`
-	AutoApprove    bool     `json:"autoApprove"`
-	AllowedBots    []string `json:"allowedBots,omitempty"`
-	HasTOTP        bool     `json:"hasTotp"`
-	HasNote        bool     `json:"hasNote"`
-	KeyID          string   `json:"keyId"`
-	SaltHex        string   `json:"saltHex"`
-	NonceHex       string   `json:"nonceHex"`
-	CiphertextB64  string   `json:"ciphertextB64"`
-	OriginHost     string   `json:"originHost,omitempty"`
-	OriginPeerID   string   `json:"originPeerId,omitempty"`
-	PQSigJSON      string   `json:"pqSigJson,omitempty"`
-	LastUsedAt     string   `json:"lastUsedAt,omitempty"`
-	LastUsedBy     string   `json:"lastUsedBy,omitempty"`
-	UsageCount     int      `json:"usageCount"`
-	CreatedAt      string   `json:"createdAt"`
-	UpdatedAt      string   `json:"updatedAt"`
-	DeletedAt      string   `json:"deletedAt,omitempty"`
+	ID                     string   `json:"id"`
+	Kind                   string   `json:"kind"`
+	Subkind                string   `json:"subkind,omitempty"`
+	Title                  string   `json:"title"`
+	Subtitle               string   `json:"subtitle,omitempty"`
+	URL                    string   `json:"url,omitempty"`
+	Hosts                  []string `json:"hosts,omitempty"`
+	Username               string   `json:"username,omitempty"`
+	EnvKeys                []string `json:"envKeys,omitempty"`
+	SSHPublicKey           string   `json:"sshPublicKey,omitempty"`
+	SSHFingerprint         string   `json:"sshFingerprint,omitempty"`
+	SSHAlgorithm           string   `json:"sshAlgorithm,omitempty"`
+	SSHHost                string   `json:"sshHost,omitempty"`
+	SSHPort                int      `json:"sshPort,omitempty"`
+	TargetNodeID           string   `json:"targetNodeId,omitempty"`
+	Tags                   []string `json:"tags,omitempty"`
+	AutoApprove            bool     `json:"autoApprove"`
+	AllowedBots            []string `json:"allowedBots,omitempty"`
+	HasTOTP                bool     `json:"hasTotp"`
+	HasNote                bool     `json:"hasNote"`
+	PasskeyRPID            string   `json:"passkeyRpId,omitempty"`
+	PasskeyRPName          string   `json:"passkeyRpName,omitempty"`
+	PasskeyCredentialID    string   `json:"passkeyCredentialId,omitempty"`
+	PasskeyUserHandle      string   `json:"passkeyUserHandle,omitempty"`
+	PasskeyUserDisplayName string   `json:"passkeyUserDisplayName,omitempty"`
+	PasskeyAlgorithm       int      `json:"passkeyAlgorithm,omitempty"`
+	PasskeySignCount       uint32   `json:"passkeySignCount,omitempty"`
+	PasskeyTransports      []string `json:"passkeyTransports,omitempty"`
+	PasskeyBackupEligible  bool     `json:"passkeyBackupEligible,omitempty"`
+	PasskeyBackupState     bool     `json:"passkeyBackupState,omitempty"`
+	OTPType                string   `json:"otpType,omitempty"`
+	OTPCounter             uint64   `json:"otpCounter,omitempty"`
+	HasRecoveryCodes       bool     `json:"hasRecoveryCodes,omitempty"`
+	ExternalSource         string   `json:"externalSource,omitempty"`
+	KeyID                  string   `json:"keyId"`
+	SaltHex                string   `json:"saltHex"`
+	NonceHex               string   `json:"nonceHex"`
+	CiphertextB64          string   `json:"ciphertextB64"`
+	OriginHost             string   `json:"originHost,omitempty"`
+	OriginPeerID           string   `json:"originPeerId,omitempty"`
+	PQSigJSON              string   `json:"pqSigJson,omitempty"`
+	LastUsedAt             string   `json:"lastUsedAt,omitempty"`
+	LastUsedBy             string   `json:"lastUsedBy,omitempty"`
+	UsageCount             int      `json:"usageCount"`
+	CreatedAt              string   `json:"createdAt"`
+	UpdatedAt              string   `json:"updatedAt"`
+	DeletedAt              string   `json:"deletedAt,omitempty"`
 }
 
 func (r StoredRecord) Summary() ItemSummary {
@@ -106,31 +153,94 @@ func (r StoredRecord) Summary() ItemSummary {
 	zzSet(tags == nil, &tags, []string{})
 	allowed := r.AllowedBots
 	zzSet(allowed == nil, &allowed, []string{})
-	return ItemSummary{ID: r.ID, Kind: r.Kind, Subkind: r.Subkind, Title: r.Title, Subtitle: r.Subtitle, URL: r.URL, Hosts: hosts, Username: r.Username, EnvKeys: envKeys, SSHPublicKey: r.SSHPublicKey, SSHFingerprint: r.SSHFingerprint, SSHAlgorithm: r.SSHAlgorithm, SSHHost: r.SSHHost, SSHPort: r.SSHPort, TargetNodeID: r.TargetNodeID, Tags: tags, AutoApprove: r.AutoApprove, AllowedBots: allowed, HasTOTP: r.HasTOTP, HasNote: r.HasNote, KeyID: r.KeyID, PQProtected: true, OriginHost: r.OriginHost, OriginPeerID: r.OriginPeerID, LastUsedAt: r.LastUsedAt, LastUsedBy: r.LastUsedBy, UsageCount: r.UsageCount, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
+	return ItemSummary{
+		ID:                     r.ID,
+		Kind:                   r.Kind,
+		Subkind:                r.Subkind,
+		Title:                  r.Title,
+		Subtitle:               r.Subtitle,
+		URL:                    r.URL,
+		Hosts:                  hosts,
+		Username:               r.Username,
+		EnvKeys:                envKeys,
+		SSHPublicKey:           r.SSHPublicKey,
+		SSHFingerprint:         r.SSHFingerprint,
+		SSHAlgorithm:           r.SSHAlgorithm,
+		SSHHost:                r.SSHHost,
+		SSHPort:                r.SSHPort,
+		TargetNodeID:           r.TargetNodeID,
+		Tags:                   tags,
+		AutoApprove:            r.AutoApprove,
+		AllowedBots:            allowed,
+		HasTOTP:                r.HasTOTP,
+		HasNote:                r.HasNote,
+		PasskeyRPID:            r.PasskeyRPID,
+		PasskeyRPName:          r.PasskeyRPName,
+		PasskeyCredentialID:    r.PasskeyCredentialID,
+		PasskeyUserHandle:      r.PasskeyUserHandle,
+		PasskeyUserDisplayName: r.PasskeyUserDisplayName,
+		PasskeyAlgorithm:       r.PasskeyAlgorithm,
+		PasskeySignCount:       r.PasskeySignCount,
+		PasskeyTransports:      r.PasskeyTransports,
+		PasskeyBackupEligible:  r.PasskeyBackupEligible,
+		PasskeyBackupState:     r.PasskeyBackupState,
+		OTPType:                r.OTPType,
+		OTPCounter:             r.OTPCounter,
+		HasRecoveryCodes:       r.HasRecoveryCodes,
+		ExternalSource:         r.ExternalSource,
+		KeyID:                  r.KeyID,
+		PQProtected:            true,
+		OriginHost:             r.OriginHost,
+		OriginPeerID:           r.OriginPeerID,
+		LastUsedAt:             r.LastUsedAt,
+		LastUsedBy:             r.LastUsedBy,
+		UsageCount:             r.UsageCount,
+		CreatedAt:              r.CreatedAt,
+		UpdatedAt:              r.UpdatedAt,
+	}
 }
 
 type UpsertInput struct {
-	ID           string            `json:"id,omitempty"`
-	Kind         string            `json:"kind"`
-	Subkind      string            `json:"subkind,omitempty"`
-	Title        string            `json:"title"`
-	URL          string            `json:"url,omitempty"`
-	Hosts        []string          `json:"hosts,omitempty"`
-	Username     string            `json:"username,omitempty"`
-	Password     *string           `json:"password,omitempty"`
-	Env          map[string]string `json:"env,omitempty"`
-	GenerateSSH  bool              `json:"generateSsh,omitempty"`
-	PrivateKey   *string           `json:"privateKey,omitempty"`
-	Passphrase   *string           `json:"passphrase,omitempty"`
-	SSHHost      string            `json:"sshHost,omitempty"`
-	SSHPort      int               `json:"sshPort,omitempty"`
-	TOTPSecret   *string           `json:"totpSecret,omitempty"`
-	CustomFields map[string]string `json:"customFields,omitempty"`
-	Note         *string           `json:"note,omitempty"`
-	TargetNodeID string            `json:"targetNodeId,omitempty"`
-	Tags         []string          `json:"tags,omitempty"`
-	AutoApprove  *bool             `json:"autoApprove,omitempty"`
-	AllowedBots  []string          `json:"allowedBots,omitempty"`
+	ID                     string            `json:"id,omitempty"`
+	Kind                   string            `json:"kind"`
+	Subkind                string            `json:"subkind,omitempty"`
+	Title                  string            `json:"title"`
+	URL                    string            `json:"url,omitempty"`
+	Hosts                  []string          `json:"hosts,omitempty"`
+	Username               string            `json:"username,omitempty"`
+	Password               *string           `json:"password,omitempty"`
+	Env                    map[string]string `json:"env,omitempty"`
+	GenerateSSH            bool              `json:"generateSsh,omitempty"`
+	PrivateKey             *string           `json:"privateKey,omitempty"`
+	Passphrase             *string           `json:"passphrase,omitempty"`
+	SSHHost                string            `json:"sshHost,omitempty"`
+	SSHPort                int               `json:"sshPort,omitempty"`
+	TOTPSecret             *string           `json:"totpSecret,omitempty"`
+	OTPType                string            `json:"otpType,omitempty"`
+	OTPCounter             *uint64           `json:"otpCounter,omitempty"`
+	OTPAlgorithm           string            `json:"otpAlgorithm,omitempty"`
+	OTPDigits              int               `json:"otpDigits,omitempty"`
+	OTPPeriod              int               `json:"otpPeriod,omitempty"`
+	RecoveryCodes          []string          `json:"recoveryCodes,omitempty"`
+	GeneratePasskey        bool              `json:"generatePasskey,omitempty"`
+	PasskeyRPID            string            `json:"passkeyRpId,omitempty"`
+	PasskeyRPName          string            `json:"passkeyRpName,omitempty"`
+	PasskeyCredentialID    string            `json:"passkeyCredentialId,omitempty"`
+	PasskeyUserHandle      string            `json:"passkeyUserHandle,omitempty"`
+	PasskeyUserDisplayName string            `json:"passkeyUserDisplayName,omitempty"`
+	PasskeyAlgorithm       int               `json:"passkeyAlgorithm,omitempty"`
+	PasskeySignCount       uint32            `json:"passkeySignCount,omitempty"`
+	PasskeyTransports      []string          `json:"passkeyTransports,omitempty"`
+	PasskeyBackupEligible  *bool             `json:"passkeyBackupEligible,omitempty"`
+	PasskeyBackupState     *bool             `json:"passkeyBackupState,omitempty"`
+	PasskeyPrivateKey      *string           `json:"passkeyPrivateKey,omitempty"`
+	ExternalSource         string            `json:"externalSource,omitempty"`
+	CustomFields           map[string]string `json:"customFields,omitempty"`
+	Note                   *string           `json:"note,omitempty"`
+	TargetNodeID           string            `json:"targetNodeId,omitempty"`
+	Tags                   []string          `json:"tags,omitempty"`
+	AutoApprove            *bool             `json:"autoApprove,omitempty"`
+	AllowedBots            []string          `json:"allowedBots,omitempty"`
 }
 type AuditEntry struct {
 	ID        int64  `json:"id"`
@@ -152,6 +262,7 @@ type VaultStatus struct {
 	SystemKeyCount         int          `json:"systemKeyCount"`
 	SSHKeyCount            int          `json:"sshKeyCount"`
 	WebsiteLoginCount      int          `json:"websiteLoginCount"`
+	PasskeyCount           int          `json:"passkeyCount"`
 	ExternalAgentEnabled   bool         `json:"externalAgentEnabled"`
 	ExternalAgentTokenPath string       `json:"externalAgentTokenPath,omitempty"`
 	SSHAgentSockEnabled    bool         `json:"sshAgentSockEnabled"`
@@ -233,6 +344,15 @@ func NaturalDedupKey(kind, subkind string, hosts []string, username string, envK
 			return "sys_env1:" + node + "|" + strings.ToUpper(strings.TrimSpace(envKeys[0]))
 		}
 		return "sys_envg:" + node + "|" + strings.ToLower(strings.TrimSpace(title)) + "|" + strings.Join(envKeys, ",")
+	case KindPasskey:
+		primaryHost := ""
+		if len(hosts) > 0 {
+			primaryHost = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(hosts[0])), "www.")
+		}
+		if fp := strings.TrimSpace(sshFingerprint); fp != "" {
+			return "passkey:" + primaryHost + "|" + fp
+		}
+		return "passkey:" + primaryHost + "|" + strings.ToLower(strings.TrimSpace(username))
 	default:
 		return kind + ":" + strings.ToLower(strings.TrimSpace(title))
 	}

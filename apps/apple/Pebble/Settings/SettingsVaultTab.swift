@@ -1,20 +1,20 @@
-import SwiftUI; import UniformTypeIdentifiers; private enum VaultFilterKind: String, CaseIterable, Hashable { case all; case system_key; case ssh_key; case website_login }; private enum VaultFormCategory: String, CaseIterable, Hashable { case website_login; case ssh_key; case api_env; case os_password }
+import SwiftUI; import UniformTypeIdentifiers; private enum VaultFilterKind: String, CaseIterable, Hashable { case all; case system_key; case ssh_key; case website_login; case passkey }; private enum VaultFormCategory: String, CaseIterable, Hashable { case website_login; case passkey; case ssh_key; case api_env; case os_password }
 private enum VaultSheetRoute: Identifiable {
     case create(VaultFormCategory); case edit(VaultItemSummary); case importItems; case exportItems; var id: String { switch self { case let .create(cat): return "create-\(cat.rawValue)"; case let .edit(item): return "edit-\(item.id)"; case .importItems: return "import"; case .exportItems: return "export" } }
 }
 private struct VaultTextExportDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.plainText, .json, .commaSeparatedText, .data] }; var text: String; init(text: String) { self.text = text }; init(configuration: ReadConfiguration) throws { if let data = configuration.file.regularFileContents, let decoded = String(data: data, encoding: .utf8) { self.text = decoded } else { self.text = "" } }; func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: Data(text.utf8)) }
 }
-private func parseVaultEnvLines(_ text: String) -> [String: String] { var out: [String: String] = [:]; for rawLine in text.components(separatedBy: .newlines) { var line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines); if line.isEmpty || line.hasPrefix("#") { continue }; if line.hasPrefix("export ") { line = String(line.dropFirst(7)).trimmingCharacters(in: .whitespaces) }; guard let eqIdx = line.firstIndex(of: "="), eqIdx > line.startIndex else { continue }; let key = String(line[..<eqIdx]).trimmingCharacters(in: .whitespaces); var val = String(line[line.index(after: eqIdx)...]).trimmingCharacters(in: .whitespaces); if val.count >= 2, (val.hasPrefix("\"") && val.hasSuffix("\"")) || (val.hasPrefix("'") && val.hasSuffix("'")) { val = String(val.dropFirst().dropLast()) }; if !key.isEmpty { out[key] = val } }; return out }; private func formatVaultEnvLines(_ env: [String: String]?) -> String { guard let env, !env.isEmpty else { return "" }; return env.keys.sorted().map { "\($0)=\(env[$0] ?? "")" }.joined(separator: "\n") }
+private func parseVaultEnvLines(_ text: String) -> [String: String] { var out: [String: String] = [:]; for rawLine in text.components(separatedBy: .newlines) { var line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines); if line.isEmpty || line.hasPrefix("#") { continue }; if line.hasPrefix("export ") { line = String(line.dropFirst(7)).trimmingCharacters(in: .whitespaces) }; guard let eqIdx = line.firstIndex(of: "="), eqIdx > line.startIndex else { continue }; let key = String(line[..<eqIdx]).trimmingCharacters(in: .whitespaces); var val = String(line[line.index(after: eqIdx)...]).trimmingCharacters(in: .whitespaces); if val.count >= 2, (val.hasPrefix("\"") && val.hasSuffix("\"")) || (val.hasPrefix("'") && val.hasSuffix("'")) { val = String(val.dropFirst().dropLast()) }; if !key.isEmpty { out[key] = val } }; return out }; private func formatVaultEnvLines(_ env: [String: String]?) -> String { guard let env, !env.isEmpty else { return "" }; return env.keys.sorted().map { "\($0)=\(env[$0] ?? "")" }.joined(separator: "\n") }; private func parseRecoveryCodes(_ text: String) -> [String] { text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty } }
 struct SettingsVaultTab: View {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Binding var error: String; @Binding var saved: String
     @Binding var confirm: ConfirmItem?
-    @State private var filter: VaultFilterKind = .all; @State private var query: String = ""; @State private var activeSheet: VaultSheetRoute? = nil; @State private var revealedMap: [String: VaultRevealedItem] = [:]; @State private var revealingId: String? = nil; @State private var installingAgent = false; @State private var agentInstallInfo: VaultInstallAgentResult? = nil; @State private var exportDoc: VaultTextExportDocument? = nil; @State private var exportFilename: String = "backup.pebble-vault"; @State private var showExporter = false
+    @State private var filter: VaultFilterKind = .all; @State private var query: String = ""; @State private var activeSheet: VaultSheetRoute? = nil; @State private var revealedMap: [String: VaultRevealedItem] = [:]; @State private var revealingId: String? = nil; @State private var installingAgent = false; @State private var agentInstallInfo: VaultInstallAgentResult? = nil; @State private var exportDoc: VaultTextExportDocument? = nil; @State private var exportFilename: String = "backup.pebble-vault"; @State private var exportContentType: UTType = .plainText; @State private var showExporter = false
     private var filteredItems: [VaultItemSummary] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return hub.vaultItems.filter { it in
             if filter != .all && it.kind != filter.rawValue { return false }; guard !q.isEmpty else { return true }
-            let hay = [it.title, it.subtitle ?? "", it.username ?? "", it.url ?? "", it.sshHost ?? "", it.targetNodeId ?? "", it.sshFingerprint ?? "", (it.hosts ?? []).joined(separator: " "), (it.envKeys ?? []).joined(separator: " ")]
+            let hay = [it.title, it.subtitle ?? "", it.username ?? "", it.url ?? "", it.sshHost ?? "", it.targetNodeId ?? "", it.sshFingerprint ?? "", it.passkeyRpId ?? "", it.passkeyRpName ?? "", it.passkeyUserDisplayName ?? "", it.externalSource ?? "", (it.hosts ?? []).joined(separator: " "), (it.envKeys ?? []).joined(separator: " ")]
             .joined(separator: " ").lowercased()
             return hay.contains(q)
         }
@@ -32,7 +32,7 @@ struct SettingsVaultTab: View {
             while !Task.isCancelled && hasRevealedTotp { try? await Task.sleep(for: .seconds(5)); if Task.isCancelled { break }; let totpIds = revealedMap.values.filter(\.item.hasTotp).map(\.item.id); for id in totpIds { if let fresh = try? await hub.revealVaultItem(id: id), revealedMap[id] != nil { revealedMap[id] = fresh } } }
         }
         .sheet(item: $activeSheet) { route in sheetView(for: route) }
-        .fileExporter(isPresented: $showExporter, document: exportDoc, contentType: .plainText, defaultFilename: exportFilename) { result in
+        .fileExporter(isPresented: $showExporter, document: exportDoc, contentType: exportContentType, defaultFilename: exportFilename) { result in
             if case .success = result { error = ""; saved = hub.t("vaultExportedToast") } else if case let .failure(err) = result { error = err.localizedDescription }
         }
     }
@@ -41,7 +41,7 @@ struct SettingsVaultTab: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) { Text(hub.t("vaultTitle")).font(AppFont.font(.cardTitle, weight: .semibold)).foregroundStyle(p.text); Spacer(); Text(hub.t("vaultCount", ["n": hub.vaultItems.count])).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute) }
                 FlowLayout(spacing: 8) {
-                    Button { let defaultCat: VaultFormCategory = switch filter { case .ssh_key: .ssh_key; case .system_key: .api_env; case .all, .website_login: .website_login }; activeSheet = .create(defaultCat) } label: { Label(hub.t("vaultAdd"), systemImage: "plus").hubProminentForeground() }.buttonStyle(.borderedProminent).tint(p.accent)
+                    Button { let defaultCat: VaultFormCategory = switch filter { case .ssh_key: .ssh_key; case .system_key: .api_env; case .passkey: .passkey; case .all, .website_login: .website_login }; activeSheet = .create(defaultCat) } label: { Label(hub.t("vaultAdd"), systemImage: "plus").hubProminentForeground() }.buttonStyle(.borderedProminent).tint(p.accent)
                     .controlSize(platformControlSize)
                     Button { activeSheet = .importItems } label: { Label(hub.t("vaultImport"), systemImage: "square.and.arrow.down") }.buttonStyle(.bordered)
                     .controlSize(platformControlSize)
@@ -52,7 +52,7 @@ struct SettingsVaultTab: View {
                     .controlSize(platformControlSize)
                     .disabled(hub.vaultLoading)
                 }
-                HubSegmentedPicker(selection: $filter, options: [(.all, hub.t("vaultFilterAll")), (.system_key, hub.t("vaultFilterSystem")), (.ssh_key, hub.t("vaultFilterSsh")), (.website_login, hub.t("vaultFilterLogin"))])
+                HubSegmentedPicker(selection: $filter, options: [(.all, hub.t("vaultFilterAll")), (.system_key, hub.t("vaultFilterSystem")), (.ssh_key, hub.t("vaultFilterSsh")), (.website_login, hub.t("vaultFilterLogin")), (.passkey, hub.t("vaultFilterPasskey"))])
                 HubSearchBar(text: $query, placeholder: hub.t("vaultSearchPh"))
             }.padding(.vertical, 2)
         } footer: { Text(hub.t("vaultDesc")) }
@@ -100,9 +100,41 @@ struct SettingsVaultTab: View {
             }
         } header: { Text(hub.t("vaultExternalTitle")).font(AppFont.sectionHeader) } footer: { Text(hub.t("vaultExternalDesc")) }
     }
-    private func categoryLabel(for item: VaultItemSummary) -> String { switch item.kind { case "ssh_key": return hub.t("vaultKindSshKey"); case "website_login": return hub.t("vaultKindWebsiteLogin"); default: return item.subkind == "os_password" ? hub.t("vaultKindOsPassword") : hub.t("vaultKindApiEnv") } }; private func categoryIcon(for item: VaultItemSummary) -> String { switch item.kind { case "ssh_key": return "terminal"; case "website_login": return "globe"; default: return item.subkind == "os_password" ? "desktopcomputer" : "slider.horizontal.3" } }
+    private func categoryLabel(for item: VaultItemSummary) -> String { switch item.kind { case "ssh_key": return hub.t("vaultKindSshKey"); case "website_login": return hub.t("vaultKindWebsiteLogin"); case "passkey": return hub.t("vaultKindPasskey"); default: return item.subkind == "os_password" ? hub.t("vaultKindOsPassword") : hub.t("vaultKindApiEnv") } }; private func categoryIcon(for item: VaultItemSummary) -> String { switch item.kind { case "ssh_key": return "terminal"; case "website_login": return "globe"; case "passkey": return "person.badge.key"; default: return item.subkind == "os_password" ? "desktopcomputer" : "slider.horizontal.3" } }
+    private func externalSourceLabel(_ raw: String?) -> String? {
+        guard let src = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !src.isEmpty else { return nil }
+        switch src {
+        case "icloud": return hub.t("vaultImportSourceIcloud")
+        case "chrome": return hub.t("vaultImportSourceChrome")
+        case "edge": return hub.t("vaultImportSourceEdge")
+        case "1password": return hub.t("vaultImportSource1Password")
+        case "bitwarden": return hub.t("vaultImportSourceBitwarden")
+        default: return src
+        }
+    }
+    private func otpBadgeLabel(for item: VaultItemSummary) -> String? {
+        guard item.hasTotp else { return nil }
+        switch (item.otpType ?? "").lowercased() {
+        case "hotp": return hub.t("vaultBadgeOtpHotp")
+        case "steam": return hub.t("vaultBadgeOtpSteam")
+        default: return hub.t("vaultBadgeTotp")
+        }
+    }
     private func vaultItemRow(_ item: VaultItemSummary) -> some View {
-        let revealed = revealedMap[item.id]; var metaParts: [String] = [categoryLabel(for: item)]; if item.hasTotp { metaParts.append(hub.t("vaultBadgeTotp")) }; if let sub = item.subtitle, !sub.isEmpty { metaParts.append(sub) }; if let node = item.targetNodeId, !node.isEmpty { metaParts.append(node) }; if let actor = item.lastUsedBy, !actor.isEmpty { metaParts.append(hub.t("vaultLastUsed", ["actor": actor])) }
+        let revealed = revealedMap[item.id]
+        var metaParts: [String] = [categoryLabel(for: item)]
+        if item.kind == "passkey" {
+            if let rp = item.passkeyRpId, !rp.isEmpty { metaParts.append(rp) }
+            if let user = item.username, !user.isEmpty { metaParts.append(user) }
+            if let sc = item.passkeySignCount { metaParts.append(hub.t("vaultPasskeySignCount", ["count": Int(sc)])) }
+        } else {
+            if let otpBadge = otpBadgeLabel(for: item) { metaParts.append(otpBadge) }
+            if item.hasRecoveryCodes == true { metaParts.append(hub.t("vaultBadgeRecovery")) }
+            if let sub = item.subtitle, !sub.isEmpty { metaParts.append(sub) }
+        }
+        if let srcLabel = externalSourceLabel(item.externalSource) { metaParts.append(srcLabel) }
+        if let node = item.targetNodeId, !node.isEmpty { metaParts.append(node) }
+        if let actor = item.lastUsedBy, !actor.isEmpty { metaParts.append(hub.t("vaultLastUsed", ["actor": actor])) }
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 8) { Image(systemName: categoryIcon(for: item)).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text2).padding(.top, 2).accessibilityHidden(true); VStack(alignment: .leading, spacing: 3) { HStack(alignment: .firstTextBaseline, spacing: 8) { Text(item.title).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).lineLimit(1); Spacer(minLength: 4); StatusIndicator(text: item.autoApprove ? hub.t("vaultBadgeAuto") : hub.t("vaultBadgeConfirm"), color: item.autoApprove ? p.sageInk : p.mute, showDot: item.autoApprove) }; Text(metaParts.joined(separator: " · ")).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(2) } }
             FlowLayout(spacing: 6) {
@@ -122,8 +154,30 @@ struct SettingsVaultTab: View {
         }.padding(.vertical, 4)
     }
     private func revealedDetailBox(_ rev: VaultRevealedItem) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let code = rev.totpCode, !code.isEmpty { secretLine(label: hub.t("vaultTotpLive", ["seconds": rev.totpRemainingSec ?? 0]), value: code, copyTitle: hub.t("vaultCopyTotp"), emphasize: true) }; if let pw = rev.secret.password, !pw.isEmpty { secretLine(label: hub.t("vaultFieldPassword"), value: pw, copyTitle: hub.t("copy")) }; if let env = rev.secret.env, !env.isEmpty { ForEach(env.keys.sorted(), id: \.self) { k in secretLine(label: k, value: env[k] ?? "", copyTitle: hub.t("copy")) } }; if let pub = rev.item.sshPublicKey, !pub.isEmpty { secretLine(label: hub.t("vaultPublicKey"), value: pub, copyTitle: hub.t("copy")) }
+        let activeOtpType = (rev.otpType ?? rev.item.otpType ?? "totp").lowercased()
+        let otpLabel: String = switch activeOtpType {
+        case "hotp": hub.t("vaultOtpHotpLabel")
+        case "steam": hub.t("vaultOtpSteamLive", ["seconds": rev.totpRemainingSec ?? 0])
+        default: hub.t("vaultTotpLive", ["seconds": rev.totpRemainingSec ?? 0])
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            if let code = rev.totpCode, !code.isEmpty { secretLine(label: otpLabel, value: code, copyTitle: hub.t("vaultCopyTotp"), emphasize: true) }
+            if let pw = rev.secret.password, !pw.isEmpty { secretLine(label: hub.t("vaultFieldPassword"), value: pw, copyTitle: hub.t("copy")) }
+            if let codes = rev.secret.recoveryCodes, !codes.isEmpty { secretLine(label: hub.t("vaultFieldRecoveryCodes"), value: codes.joined(separator: "\n"), copyTitle: hub.t("copy")) }
+            if rev.item.kind == "passkey" {
+                if let rpId = rev.item.passkeyRpId, !rpId.isEmpty { secretLine(label: hub.t("vaultFieldPasskeyRpId"), value: rpId, copyTitle: hub.t("copy")) }
+                if let credId = rev.item.passkeyCredentialId, !credId.isEmpty { secretLine(label: hub.t("vaultPasskeyCredId"), value: credId, copyTitle: hub.t("copy")) }
+                if let pkPriv = rev.secret.passkeyPrivateKey, !pkPriv.isEmpty {
+                    let preview = pkPriv.components(separatedBy: .newlines).prefix(2).joined(separator: " ") + "…"
+                    HStack(alignment: .center, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) { Text(hub.t("vaultFieldPasskeyPrivateKey")).font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute); Text(preview).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.text).lineLimit(1) }; Spacer(minLength: 4)
+                        Button(hub.t("copy")) { copyValue(pkPriv) }.buttonStyle(.bordered)
+                        .controlSize(platformControlSize)
+                    }
+                }
+            }
+            if let env = rev.secret.env, !env.isEmpty { ForEach(env.keys.sorted(), id: \.self) { k in secretLine(label: k, value: env[k] ?? "", copyTitle: hub.t("copy")) } }
+            if let pub = rev.item.sshPublicKey, !pub.isEmpty { secretLine(label: hub.t("vaultPublicKey"), value: pub, copyTitle: hub.t("copy")) }
             if let priv = rev.secret.privateKey, !priv.isEmpty {
                 let preview = priv.components(separatedBy: .newlines).prefix(2).joined(separator: " ") + "…"
                 HStack(alignment: .center, spacing: 8) {
@@ -185,6 +239,7 @@ struct SettingsVaultTab: View {
                 onExported: { res in
                     activeSheet = nil
                     exportFilename = res.filename.isEmpty ? "backup.pebble-vault" : res.filename
+                    exportContentType = res.format == "cxf" ? .json : .plainText
                     exportDoc = VaultTextExportDocument(text: res.content)
                     showExporter = true
                 },
@@ -198,12 +253,16 @@ struct SettingsVaultTab: View {
 private struct VaultEditorSheet: View {
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var initialCategory: VaultFormCategory
     var editingItem: VaultItemSummary?
-    var onSaved: (VaultItemSummary) -> Void; var onClose: () -> Void; @State private var category: VaultFormCategory = .website_login; @State private var title = ""; @State private var url = ""; @State private var username = ""; @State private var password = ""; @State private var totpSecret = ""; @State private var envText = ""; @State private var sshGenerate = true; @State private var privateKey = ""; @State private var passphrase = ""; @State private var sshHost = ""; @State private var sshPort = "22"; @State private var targetNodeId = ""; @State private var note = ""; @State private var autoApprove = true; @State private var saving = false; @State private var formError = ""; private var nodeOptions: [(String, String)] { var opts: [(String, String)] = [("", hub.t("vaultAllNodes"))]; var seen = Set<String>(); if let selfHost = hub.serverInfo?.hostId, !selfHost.isEmpty { seen.insert(selfHost); opts.append((selfHost, selfHost)) }; for node in hub.nodes where !seen.contains(node.id) { seen.insert(node.id); let label = (node.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines); opts.append((node.id, label.isEmpty ? node.id : label)) }; return opts }
+    var onSaved: (VaultItemSummary) -> Void; var onClose: () -> Void
+    @State private var category: VaultFormCategory = .website_login; @State private var title = ""; @State private var url = ""; @State private var username = ""; @State private var password = ""; @State private var totpSecret = ""; @State private var otpType = "totp"; @State private var recoveryCodesText = ""
+    @State private var passkeyRpId = ""; @State private var passkeyRpName = ""; @State private var passkeyAlgorithm = -7; @State private var generatePasskey = true; @State private var passkeyPrivateKey = ""
+    @State private var envText = ""; @State private var sshGenerate = true; @State private var privateKey = ""; @State private var passphrase = ""; @State private var sshHost = ""; @State private var sshPort = "22"; @State private var targetNodeId = ""; @State private var note = ""; @State private var autoApprove = true; @State private var saving = false; @State private var formError = ""
+    private var nodeOptions: [(String, String)] { var opts: [(String, String)] = [("", hub.t("vaultAllNodes"))]; var seen = Set<String>(); if let selfHost = hub.serverInfo?.hostId, !selfHost.isEmpty { seen.insert(selfHost); opts.append((selfHost, selfHost)) }; for node in hub.nodes where !seen.contains(node.id) { seen.insert(node.id); let label = (node.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines); opts.append((node.id, label.isEmpty ? node.id : label)) }; return opts }
     var body: some View {
         HubSheetScaffold(title: editingItem != nil ? hub.t("vaultEdit") : hub.t("vaultAdd"), closeTitle: hub.t("cancel"), onClose: onClose, actionTitle: saving ? hub.t("saving") : hub.t("save"), actionDisabled: saving, loading: saving, onAction: { Task { await save() } }) {
             Form {
                 if !formError.isEmpty { Section { StatusText(text: formError) } }
-                if editingItem == nil { Section { HubMenuPicker(title: hub.t("vaultKindLabel"), selection: $category, options: [(.website_login, hub.t("vaultKindWebsiteLogin")), (.ssh_key, hub.t("vaultKindSshKey")), (.api_env, hub.t("vaultKindApiEnv")), (.os_password, hub.t("vaultKindOsPassword"))]) } }
+                if editingItem == nil { Section { HubMenuPicker(title: hub.t("vaultKindLabel"), selection: $category, options: [(.website_login, hub.t("vaultKindWebsiteLogin")), (.passkey, hub.t("vaultKindPasskey")), (.ssh_key, hub.t("vaultKindSshKey")), (.api_env, hub.t("vaultKindApiEnv")), (.os_password, hub.t("vaultKindOsPassword"))]) } }
                 Section {
                     HubFormField(label: hub.t("vaultFieldTitle")) { TextField(hub.t("vaultFieldTitlePh"), text: $title) }
                     if category == .website_login {
@@ -213,6 +272,21 @@ private struct VaultEditorSheet: View {
                         HubFormField(label: hub.t("vaultFieldUsername")) { TextField("", text: $username).noAutocap().autocorrectionDisabled() }
                         HubFormField(label: hub.t("vaultFieldPassword")) { SecureField(editingItem != nil ? hub.t("vaultFieldPasswordKeepPh") : "", text: $password) }
                         HubFormField(label: hub.t("vaultFieldTotp")) { TextField(hub.t("vaultFieldTotpPh"), text: $totpSecret).monoInput() }
+                        HubMenuPicker(title: hub.t("vaultFieldOtpType"), selection: $otpType, options: [("totp", hub.t("vaultOtpTypeTotp")), ("hotp", hub.t("vaultOtpTypeHotp")), ("steam", hub.t("vaultOtpTypeSteam"))])
+                        HubFormField(label: hub.t("vaultFieldRecoveryCodes")) { TextEditor(text: $recoveryCodesText).monoInput().frame(minHeight: 72) }
+                    }
+                    if category == .passkey {
+                        HubFormField(label: hub.t("vaultFieldPasskeyRpId")) { TextField("github.com", text: $passkeyRpId).noAutocap().autocorrectionDisabled() }
+                        HubFormField(label: hub.t("vaultFieldPasskeyRpName")) { TextField("GitHub", text: $passkeyRpName) }
+                        HubFormField(label: hub.t("vaultFieldUsername")) { TextField("", text: $username).noAutocap().autocorrectionDisabled() }
+                        HubMenuPicker(title: hub.t("vaultFieldPasskeyAlgorithm"), selection: $passkeyAlgorithm, options: [(-7, "ES256 (P-256)"), (-8, "EdDSA (Ed25519)")])
+                        if editingItem == nil {
+                            Toggle(hub.t("vaultFieldPasskeyGenerate"), isOn: $generatePasskey).tint(p.sageInk)
+                                .controlSize(platformSwitchControlSize)
+                        }
+                        if editingItem != nil || !generatePasskey {
+                            HubFormField(label: hub.t("vaultFieldPasskeyPrivateKey")) { TextEditor(text: $passkeyPrivateKey).monoInput().frame(minHeight: 96) }
+                        }
                     }
                     if category == .os_password { HubMenuPicker(title: hub.t("vaultFieldTargetNode"), selection: $targetNodeId, options: nodeOptions); HubFormField(label: hub.t("vaultFieldUsername")) { TextField("", text: $username).noAutocap().autocorrectionDisabled() }; HubFormField(label: hub.t("vaultFieldPassword")) { SecureField(editingItem != nil ? hub.t("vaultFieldPasswordKeepPh") : "", text: $password) } }
                     if category == .api_env { HubMenuPicker(title: hub.t("vaultFieldTargetNode"), selection: $targetNodeId, options: nodeOptions); HubFormField(label: hub.t("vaultFieldEnvText")) { TextEditor(text: $envText).monoInput().frame(minHeight: 96) } }
@@ -226,14 +300,69 @@ private struct VaultEditorSheet: View {
             }.hubForm()
         }.task { await populateInitial() }
     }
-    private func populateInitial() async { guard let item = editingItem else { category = initialCategory; return }; switch item.kind { case "ssh_key": category = .ssh_key; case "website_login": category = .website_login; default: category = item.subkind == "os_password" ? .os_password : .api_env }; title = item.title; url = item.url ?? ""; username = item.username ?? ""; sshGenerate = false; sshHost = item.sshHost ?? ""; sshPort = String(item.sshPort ?? 22); targetNodeId = item.targetNodeId ?? ""; autoApprove = item.autoApprove; if let rev = try? await hub.revealVaultItem(id: item.id) { password = rev.secret.password ?? ""; totpSecret = rev.secret.totpSecret ?? ""; envText = formatVaultEnvLines(rev.secret.env); privateKey = rev.secret.privateKey ?? ""; passphrase = rev.secret.passphrase ?? ""; note = rev.secret.note ?? "" } }
+    private func populateInitial() async {
+        guard let item = editingItem else { category = initialCategory; return }
+        switch item.kind {
+        case "ssh_key": category = .ssh_key
+        case "website_login": category = .website_login
+        case "passkey": category = .passkey
+        default: category = item.subkind == "os_password" ? .os_password : .api_env
+        }
+        title = item.title; url = item.url ?? ""; username = item.username ?? ""; sshGenerate = false; sshHost = item.sshHost ?? ""; sshPort = String(item.sshPort ?? 22); targetNodeId = item.targetNodeId ?? ""; autoApprove = item.autoApprove
+        passkeyRpId = item.passkeyRpId ?? ""; passkeyRpName = item.passkeyRpName ?? ""; passkeyAlgorithm = item.passkeyAlgorithm ?? -7; generatePasskey = false
+        if let ot = item.otpType, !ot.isEmpty { otpType = ot }
+        if let rev = try? await hub.revealVaultItem(id: item.id) {
+            password = rev.secret.password ?? ""; totpSecret = rev.secret.totpSecret ?? ""; envText = formatVaultEnvLines(rev.secret.env); privateKey = rev.secret.privateKey ?? ""; passphrase = rev.secret.passphrase ?? ""; note = rev.secret.note ?? ""
+            passkeyPrivateKey = rev.secret.passkeyPrivateKey ?? ""
+            recoveryCodesText = (rev.secret.recoveryCodes ?? []).joined(separator: "\n")
+            if let ot = rev.secret.otpType, !ot.isEmpty { otpType = ot }
+        }
+    }
     private func save() async {
-        guard !saving else { return }; formError = ""; saving = true; defer { saving = false }; let kind: String = switch category { case .website_login: "website_login"; case .ssh_key: "ssh_key"; case .api_env, .os_password: "system_key" }; let subkind: String? = switch category { case .api_env, .os_password: category.rawValue; default: nil }; var input = VaultUpsertInput(kind: kind, subkind: subkind, title: title.trimmingCharacters(in: .whitespacesAndNewlines), note: note, targetNodeId: targetNodeId.trimmingCharacters(in: .whitespacesAndNewlines), autoApprove: autoApprove)
-        switch category { case .website_login: input.url = url.trimmingCharacters(in: .whitespacesAndNewlines); input.username = username.trimmingCharacters(in: .whitespacesAndNewlines); if editingItem == nil || !password.isEmpty { input.password = password }; input.totpSecret = totpSecret.trimmingCharacters(in: .whitespacesAndNewlines); case .os_password: input.username = username.trimmingCharacters(in: .whitespacesAndNewlines); if editingItem == nil || !password.isEmpty { input.password = password }; case .api_env: input.env = parseVaultEnvLines(envText); case .ssh_key: input.username = username.trimmingCharacters(in: .whitespacesAndNewlines); input.sshHost = sshHost.trimmingCharacters(in: .whitespacesAndNewlines); input.sshPort = Int(sshPort) ?? 22; if editingItem == nil && sshGenerate { input.generateSsh = true } else { let trimmedKey = privateKey.trimmingCharacters(in: .whitespacesAndNewlines); if !trimmedKey.isEmpty { input.privateKey = privateKey }; input.passphrase = passphrase } }; do { let savedItem: VaultItemSummary; if let existing = editingItem { savedItem = try await hub.updateVaultItem(id: existing.id, input) } else { savedItem = try await hub.createVaultItem(input) }; onSaved(savedItem) } catch { formError = error.localizedDescription }
+        guard !saving else { return }; formError = ""; saving = true; defer { saving = false }
+        let kind: String = switch category { case .website_login: "website_login"; case .passkey: "passkey"; case .ssh_key: "ssh_key"; case .api_env, .os_password: "system_key" }
+        let subkind: String? = switch category { case .api_env, .os_password: category.rawValue; default: nil }
+        var input = VaultUpsertInput(kind: kind, subkind: subkind, title: title.trimmingCharacters(in: .whitespacesAndNewlines), note: note, targetNodeId: targetNodeId.trimmingCharacters(in: .whitespacesAndNewlines), autoApprove: autoApprove)
+        switch category {
+        case .website_login:
+            input.url = url.trimmingCharacters(in: .whitespacesAndNewlines)
+            input.username = username.trimmingCharacters(in: .whitespacesAndNewlines)
+            if editingItem == nil || !password.isEmpty { input.password = password }
+            input.totpSecret = totpSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+            input.otpType = otpType
+            let codes = parseRecoveryCodes(recoveryCodesText)
+            if !codes.isEmpty || editingItem != nil { input.recoveryCodes = codes }
+        case .passkey:
+            input.passkeyRpId = passkeyRpId.trimmingCharacters(in: .whitespacesAndNewlines)
+            input.passkeyRpName = passkeyRpName.trimmingCharacters(in: .whitespacesAndNewlines)
+            input.username = username.trimmingCharacters(in: .whitespacesAndNewlines)
+            input.passkeyAlgorithm = passkeyAlgorithm
+            if editingItem == nil && generatePasskey {
+                input.generatePasskey = true
+            } else {
+                let trimmedPk = passkeyPrivateKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedPk.isEmpty { input.passkeyPrivateKey = passkeyPrivateKey }
+            }
+        case .os_password:
+            input.username = username.trimmingCharacters(in: .whitespacesAndNewlines)
+            if editingItem == nil || !password.isEmpty { input.password = password }
+        case .api_env:
+            input.env = parseVaultEnvLines(envText)
+        case .ssh_key:
+            input.username = username.trimmingCharacters(in: .whitespacesAndNewlines)
+            input.sshHost = sshHost.trimmingCharacters(in: .whitespacesAndNewlines)
+            input.sshPort = Int(sshPort) ?? 22
+            if editingItem == nil && sshGenerate { input.generateSsh = true } else { let trimmedKey = privateKey.trimmingCharacters(in: .whitespacesAndNewlines); if !trimmedKey.isEmpty { input.privateKey = privateKey }; input.passphrase = passphrase }
+        }
+        do { let savedItem: VaultItemSummary; if let existing = editingItem { savedItem = try await hub.updateVaultItem(id: existing.id, input) } else { savedItem = try await hub.createVaultItem(input) }; onSaved(savedItem) } catch { formError = error.localizedDescription }
     }
 }
 private struct VaultImportSheet: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var onImported: (VaultImportResult) -> Void; var onClose: () -> Void; @State private var content = ""; @State private var filename = ""; @State private var passphrase = ""; @State private var dotEnvMode = "split"; @State private var groupTitle = ""; @State private var onConflict = "skip"; @State private var preview: VaultImportResult? = nil; @State private var busy = false; @State private var formError = ""; @State private var showFileImporter = false; private var actionTitle: String { if let preview { return hub.t("vaultApplyImportBtn", ["count": preview.total]) }; return hub.t("vaultPreviewBtn") }
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var onImported: (VaultImportResult) -> Void; var onClose: () -> Void
+    @State private var content = ""; @State private var filename = ""; @State private var passphrase = ""
+    @State private var format = "auto"; @State private var source = "auto"; @State private var dotEnvMode = "split"; @State private var groupTitle = ""; @State private var onConflict = "merge"; @State private var requireBotConfirm = true
+    @State private var preview: VaultImportResult? = nil; @State private var busy = false; @State private var formError = ""; @State private var showFileImporter = false
+    private var actionTitle: String { if let preview { return hub.t("vaultApplyImportBtn", ["count": preview.total]) }; return hub.t("vaultPreviewBtn") }
     var body: some View {
         HubSheetScaffold(
             title: hub.t("vaultImportTitle"),
@@ -258,18 +387,106 @@ private struct VaultImportSheet: View {
                     }
                 }
                 Section {
-                    HubMenuPicker(title: hub.t("vaultDotEnvModeLabel"), selection: $dotEnvMode, options: [("split", hub.t("vaultDotEnvSplit")), ("group", hub.t("vaultDotEnvGroup"))]).onChange(of: dotEnvMode) { _, _ in preview = nil }
-                    if dotEnvMode == "group" { HubFormField(label: hub.t("vaultFieldTitle")) { TextField("Project .env", text: $groupTitle) } }
-                    HubMenuPicker(title: hub.t("vaultConflictLabel"), selection: $onConflict, options: [("skip", hub.t("vaultConflictSkip")), ("overwrite", hub.t("vaultConflictOverwrite"))])
+                    HubMenuPicker(title: hub.t("vaultImportFormatLabel"), selection: $format, options: [
+                        ("auto", hub.t("vaultImportFormatAuto")),
+                        ("cxf", hub.t("vaultImportFormatCxf")),
+                        ("csv", hub.t("vaultImportFormatCsv")),
+                        ("pebble_vault", hub.t("vaultImportFormatVault")),
+                        ("dotenv", hub.t("vaultImportFormatDotEnv")),
+                        ("ssh_key", hub.t("vaultImportFormatSshKey"))
+                    ]).onChange(of: format) { _, _ in preview = nil }
+                    HubMenuPicker(title: hub.t("vaultImportSourceLabel"), selection: $source, options: [
+                        ("auto", hub.t("vaultImportSourceAuto")),
+                        ("icloud", hub.t("vaultImportSourceIcloud")),
+                        ("chrome", hub.t("vaultImportSourceChrome")),
+                        ("edge", hub.t("vaultImportSourceEdge")),
+                        ("1password", hub.t("vaultImportSource1Password")),
+                        ("bitwarden", hub.t("vaultImportSourceBitwarden"))
+                    ]).onChange(of: source) { _, _ in preview = nil }
+                    if format == "auto" || format == "dotenv" {
+                        HubMenuPicker(title: hub.t("vaultDotEnvModeLabel"), selection: $dotEnvMode, options: [("split", hub.t("vaultDotEnvSplit")), ("group", hub.t("vaultDotEnvGroup"))]).onChange(of: dotEnvMode) { _, _ in preview = nil }
+                        if dotEnvMode == "group" { HubFormField(label: hub.t("vaultFieldTitle")) { TextField("Project .env", text: $groupTitle) } }
+                    }
+                    HubMenuPicker(title: hub.t("vaultConflictLabel"), selection: $onConflict, options: [
+                        ("merge", hub.t("vaultConflictMerge")),
+                        ("skip", hub.t("vaultConflictSkip")),
+                        ("overwrite", hub.t("vaultConflictOverwrite")),
+                        ("duplicate", hub.t("vaultConflictDuplicate"))
+                    ]).onChange(of: onConflict) { _, _ in preview = nil }
+                    Toggle(hub.t("vaultImportRequireConfirm"), isOn: $requireBotConfirm).tint(p.sageInk)
+                        .controlSize(platformSwitchControlSize)
                 }
-                if let preview { Section { Text(hub.t("vaultImportSummary", ["format": preview.detectedFormat, "total": preview.total, "conflicts": preview.conflicts])).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text) } }
+                if let preview {
+                    Section {
+                        Text(hub.t("vaultImportSummaryRich", [
+                            "format": preview.detectedFormat,
+                            "total": preview.total,
+                            "identical": preview.identical ?? 0,
+                            "enriched": preview.enriched ?? 0,
+                            "conflicts": preview.conflicts
+                        ])).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text)
+                        if let items = preview.preview, !items.isEmpty {
+                            ForEach(Array(items.prefix(50).enumerated()), id: \.offset) { _, row in
+                                previewRow(row)
+                            }
+                        }
+                    }
+                }
             }.hubForm()
-        }.fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.data, .plainText, .commaSeparatedText, .item]) { result in
+        }.fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.json, .data, .plainText, .commaSeparatedText, .item]) { result in
             guard case let .success(url) = result else { return }; let scoped = url.startAccessingSecurityScopedResource(); defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             if let text = try? String(contentsOf: url, encoding: .utf8) { filename = url.lastPathComponent; content = text; preview = nil; formError = "" }
         }
     }
-    private func runImport(dryRun: Bool) async { guard !busy, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }; busy = true; formError = ""; defer { busy = false }; let req = VaultImportRequest(content: content, filename: filename.isEmpty ? nil : filename, passphrase: passphrase.isEmpty ? nil : passphrase, keyPassphrase: passphrase.isEmpty ? nil : passphrase, title: groupTitle.isEmpty ? nil : groupTitle, dotEnvMode: dotEnvMode, onConflict: onConflict, dryRun: dryRun); do { let res = try await hub.importVaultItems(req); if dryRun { preview = res } else { onImported(res) } } catch { formError = error.localizedDescription } }
+    private func previewRow(_ row: VaultImportPreviewItem) -> some View {
+        let status = (row.matchStatus ?? (row.conflict ? "conflict" : "new")).lowercased()
+        let badgeText: String
+        let badgeColor: Color
+        switch status {
+        case "identical":
+            badgeText = hub.t("vaultMatchIdentical"); badgeColor = p.mute
+        case "enrichable":
+            badgeText = hub.t("vaultMatchEnriched"); badgeColor = p.sageInk
+        case "conflict":
+            badgeText = hub.t("vaultMatchConflict"); badgeColor = p.busyInk
+        default:
+            badgeText = hub.t("vaultMatchNew"); badgeColor = p.accent
+        }
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(row.title).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text).lineLimit(1)
+                Spacer(minLength: 4)
+                StatusIndicator(text: badgeText, color: badgeColor, showDot: status != "identical")
+            }
+            if let sub = row.subtitle, !sub.isEmpty {
+                Text(sub).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(1)
+            }
+            if let merged = row.mergedFields, !merged.isEmpty {
+                Text(hub.t("vaultMergedFields", ["fields": merged.joined(separator: ", ")])).font(AppFont.font(.caption)).foregroundStyle(p.sageInk).lineLimit(2)
+            }
+            if let reason = row.conflictReason, !reason.isEmpty {
+                Text(reason).font(AppFont.font(.caption)).foregroundStyle(p.busyInk).lineLimit(2)
+            }
+        }.padding(.vertical, 2)
+    }
+    private func runImport(dryRun: Bool) async {
+        guard !busy, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        busy = true; formError = ""; defer { busy = false }
+        let req = VaultImportRequest(
+            format: format == "auto" ? nil : format,
+            source: source == "auto" ? nil : source,
+            content: content,
+            filename: filename.isEmpty ? nil : filename,
+            passphrase: passphrase.isEmpty ? nil : passphrase,
+            keyPassphrase: passphrase.isEmpty ? nil : passphrase,
+            title: groupTitle.isEmpty ? nil : groupTitle,
+            dotEnvMode: dotEnvMode,
+            onConflict: onConflict,
+            autoApprove: !requireBotConfirm,
+            dryRun: dryRun
+        )
+        do { let res = try await hub.importVaultItems(req); if dryRun { preview = res } else { onImported(res) } } catch { formError = error.localizedDescription }
+    }
 }
 private struct VaultExportSheet: View {
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var onExported: (VaultExportResult) -> Void; var onClose: () -> Void; @State private var format = "pebble_vault"; @State private var mode = "cluster_kem"; @State private var passphrase = ""; @State private var busy = false; @State private var formError = ""; private var actionDisabled: Bool { busy || (format == "pebble_vault" && mode == "passphrase" && passphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
@@ -278,7 +495,7 @@ private struct VaultExportSheet: View {
             Form {
                 if !formError.isEmpty { Section { StatusText(text: formError) } }
                 Section {
-                    HubMenuPicker(title: hub.t("vaultExportFormatLabel"), selection: $format, options: [("pebble_vault", hub.t("vaultExportFormatVault")), ("csv", hub.t("vaultExportFormatCsv")), ("dotenv", hub.t("vaultExportFormatDotEnv"))])
+                    HubMenuPicker(title: hub.t("vaultExportFormatLabel"), selection: $format, options: [("pebble_vault", hub.t("vaultExportFormatVault")), ("cxf", hub.t("vaultExportFormatCxf")), ("csv", hub.t("vaultExportFormatCsv")), ("dotenv", hub.t("vaultExportFormatDotEnv"))])
                     if format == "pebble_vault" { HubMenuPicker(title: hub.t("vaultExportModeLabel"), selection: $mode, options: [("cluster_kem", hub.t("vaultExportModeCluster")), ("passphrase", hub.t("vaultExportModePassphrase")), ("plain", hub.t("vaultExportModePlain"))]); if mode == "passphrase" { HubFormField(label: hub.t("vaultExportPassphrasePh")) { SecureField(hub.t("vaultExportPassphrasePh"), text: $passphrase) } } }
                 } footer: {
                     if format == "pebble_vault" && mode == "plain" { Text(hub.t("vaultExportPlainWarn")).foregroundStyle(p.busyInk) }

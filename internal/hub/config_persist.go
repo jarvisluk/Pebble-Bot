@@ -203,6 +203,59 @@ func (f *configPersistFlusher) updateRawSync(cfg *config.HubConfig, fn func(raw 
 	})
 }
 
+// updateRawNoSync drains any pending async config mutations and applies fn
+// atomically via tmpfile + rename without blocking on fsync (~30-50us on APFS),
+// making changes immediately visible to on-disk readers while scheduling a
+// coalesced background fsync (and guaranteed shutdown flush) for crash durability.
+func (f *configPersistFlusher) updateRawNoSync(cfg *config.HubConfig, fn func(raw *config.HubConfig) error) error {
+	if cfg == nil || cfg.ConfigPath == "" {
+		return nil
+	}
+	if f == nil {
+		return config.UpdateRaw(cfg, fn)
+	}
+	f.execMu.Lock()
+	defer f.execMu.Unlock()
+	f.mu.Lock()
+	ops := f.ops
+	f.ops = nil
+	closed := f.closed
+	if !closed {
+		f.cfgPath = cfg.ConfigPath
+		f.projectRoot = cfg.ProjectRoot
+		f.needsFsync = true
+		if f.timer == nil {
+			delay := f.coalesceDelay
+			if delay <= 0 {
+				delay = defaultConfigPersistCoalesceDelay
+			}
+			f.timer = time.AfterFunc(delay, func() {
+				_ = f.flush()
+			})
+		}
+	} else if f.timer != nil {
+		f.timer.Stop()
+		f.timer = nil
+	}
+	f.mu.Unlock()
+
+	applyAll := func(raw *config.HubConfig) error {
+		for _, op := range ops {
+			if err := op.fn(raw); err != nil {
+				return err
+			}
+		}
+		if fn != nil {
+			return fn(raw)
+		}
+		return nil
+	}
+	if closed {
+		return config.UpdateRaw(cfg, applyAll)
+	}
+	return config.UpdateRawNoSync(cfg, applyAll)
+}
+
 // validateConfigFileWritable performs a fast ~2us stat check on cfgPath to
 // fail fast when the config path is missing or replaced with a directory.
 func validateConfigFileWritable(cfgPath string) error {

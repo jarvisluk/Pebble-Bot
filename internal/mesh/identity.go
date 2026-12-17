@@ -598,6 +598,16 @@ func (m *ClusterManifest) RevokedPeers() []PeerID {
 	m.mu.RUnlock()
 	return out
 }
+func (m *ClusterManifest) Clear() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	if len(m.revoked) > 0 {
+		clear(m.revoked)
+	}
+	m.mu.Unlock()
+}
 
 type TLSOptions struct {
 	Identity           *Identity

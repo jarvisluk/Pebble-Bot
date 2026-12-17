@@ -34,6 +34,7 @@ type SecretRequest struct {
 	Values          map[string]string  `json:"values,omitempty"`
 	ClientRequestID string             `json:"clientRequestId,omitempty"`
 	AllowTakeover   *bool              `json:"allowTakeover,omitempty"`
+	VaultSave       string             `json:"vaultSave,omitempty"`
 	VaultItemID     string             `json:"vaultItemId,omitempty"`
 	ForcePrompt     bool               `json:"forcePrompt,omitempty"`
 }

@@ -812,8 +812,14 @@ func (h *Hub) setMeshStartError(err error) {
 		"err": err.Error(),
 	})
 }
+var (
+	emptyMeshStringSlice = []string{}
+	meshKEXName          = mesh.CurveIDName(tls.X25519MLKEM768)
+	meshIdentityAuthName = "Ed25519+" + strings.ToUpper(mesh.PQSignatureAlgorithm)
+)
+
 func (h *Hub) MeshStatus() MeshStatus {
-	st := MeshStatus{ListenAddrs: []string{}, ConnectedPeers: []string{}}
+	st := MeshStatus{ListenAddrs: emptyMeshStringSlice, ConnectedPeers: emptyMeshStringSlice}
 	if h == nil {
 		return st
 	}
@@ -828,37 +834,41 @@ func (h *Hub) MeshStatus() MeshStatus {
 	mn, meshErr := h.meshNode, h.meshErr
 	h.meshMu.Unlock()
 	if evLog := h.EventLog(); evLog != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		if count, err := evLog.CountEvents(ctx); err == nil {
+		if count, err := evLog.CountEvents(context.Background()); err == nil {
 			st.EventLogCount = count
 		}
-		cancel()
 	}
 	if mn == nil {
 		st.Error = meshErr
 		return st
 	}
 	st.Enabled = true
-	st.PeerID = mn.PeerID().String()
+	st.PeerID = mn.PeerIDString()
 	st.Link = mn.Link()
 	st.TailcatAddr = mn.AdvertisedTailcatAddr()
-	st.Security = &MeshSecurityStatus{KEX: mesh.CurveIDName(tls.X25519MLKEM768), PostQuantumKEX: true, IdentityAuth: "Ed25519+" + strings.ToUpper(mesh.PQSignatureAlgorithm), PQPubKeyFingerprint: mn.Identity().PQPublicKeyFingerprint()}
-	if la := mn.LocalAddr(); la != nil && strings.TrimSpace(la.String()) != "" {
-		raw := strings.TrimSpace(la.String())
-		if host, port, err := net.SplitHostPort(raw); err == nil && port != "" {
-			h := strings.Trim(strings.TrimSpace(host), "[]")
-			ip := net.ParseIP(h)
-			if h == "" || h == "0.0.0.0" || h == "::" || (ip != nil && ip.IsUnspecified()) {
-				for _, lanIP := range mesh.CollectLANIPv4s() {
-					st.ListenAddrs = append(st.ListenAddrs, net.JoinHostPort(lanIP.String(), port))
-				}
-				for _, pubV6 := range mesh.CollectPublicIPv6s() {
-					st.ListenAddrs = append(st.ListenAddrs, net.JoinHostPort(pubV6.String(), port))
+	st.Security = &MeshSecurityStatus{KEX: meshKEXName, PostQuantumKEX: true, IdentityAuth: meshIdentityAuthName, PQPubKeyFingerprint: mn.PQPublicKeyFingerprint()}
+	if staticAddrs := mn.StaticListenAddrs(); len(staticAddrs) > 0 {
+		st.ListenAddrs = staticAddrs
+	} else if la := mn.LocalAddr(); la != nil {
+		if raw := strings.TrimSpace(la.String()); raw != "" {
+			var addrs []string
+			if host, port, err := net.SplitHostPort(raw); err == nil && port != "" {
+				h := strings.Trim(strings.TrimSpace(host), "[]")
+				ip := net.ParseIP(h)
+				if h == "" || h == "0.0.0.0" || h == "::" || (ip != nil && ip.IsUnspecified()) {
+					for _, lanIP := range mesh.CollectLANIPv4s() {
+						addrs = append(addrs, net.JoinHostPort(lanIP.String(), port))
+					}
+					for _, pubV6 := range mesh.CollectPublicIPv6s() {
+						addrs = append(addrs, net.JoinHostPort(pubV6.String(), port))
+					}
 				}
 			}
-		}
-		if len(st.ListenAddrs) == 0 {
-			st.ListenAddrs = []string{raw}
+			if len(addrs) == 0 {
+				st.ListenAddrs = []string{raw}
+			} else {
+				st.ListenAddrs = addrs
+			}
 		}
 	}
 	if peers := mn.ConnectedPeers(); len(peers) > 0 {
@@ -869,6 +879,156 @@ func (h *Hub) MeshStatus() MeshStatus {
 		sort.Strings(st.ConnectedPeers)
 	}
 	return st
+}
+
+type MeshLeaveResult struct {
+	DisconnectedPeers    int `json:"disconnectedPeers"`
+	RemovedSyncPeers     int `json:"removedSyncPeers"`
+	RemovedNodes         int `json:"removedNodes"`
+	RemovedMobileClients int `json:"removedMobileClients"`
+}
+
+func (h *Hub) LeaveMeshNetwork() (MeshLeaveResult, error) {
+	var res MeshLeaveResult
+	if h == nil {
+		return res, errors.New("hub is nil")
+	}
+	h.meshMu.Lock()
+	mn := h.meshNode
+	manifest := h.meshManifest
+	if len(h.meshDevicePeers) > 0 {
+		h.meshDevicePeers = nil
+	}
+	h.meshMu.Unlock()
+	if manifest != nil {
+		manifest.Clear()
+	}
+	if mn != nil {
+		cleared := mn.ClearPeers()
+		res.DisconnectedPeers = len(cleared)
+	}
+	if h.nodes != nil {
+		removedNodes := h.nodes.ClearAll()
+		res.RemovedNodes = len(removedNodes)
+	}
+	var syncDirty, meshDirty bool
+	h.lanesMu.Lock()
+	if h.cfg != nil {
+		if sc := h.cfg.Sync; sc != nil {
+			res.RemovedSyncPeers = len(sc.Peers)
+			if res.RemovedSyncPeers == 0 && strings.TrimSpace(sc.PeerURL) != "" {
+				res.RemovedSyncPeers = 1
+			}
+			syncDirty = len(sc.Peers) > 0 ||
+				strings.TrimSpace(sc.PeerURL) != "" ||
+				strings.TrimSpace(sc.PeerToken) != "" ||
+				strings.TrimSpace(sc.ClusterName) != "" ||
+				strings.TrimSpace(sc.Role) != "" ||
+				sc.Priority != 0
+		}
+		if mc := h.cfg.Mesh; mc != nil {
+			meshDirty = len(mc.DeviceOrder) > 0 ||
+				len(mc.OnDemandDevices) > 0 ||
+				strings.TrimSpace(mc.DeviceOrderUpdatedAt) != ""
+		}
+		if syncDirty || meshDirty {
+			var prevSync *config.SyncConfig
+			var prevMesh *config.MeshConfig
+			if syncDirty {
+				prevSync = cloneSyncConfig(h.cfg.Sync)
+				h.cfg.Sync.Peers = nil
+				h.cfg.Sync.PeerURL = ""
+				h.cfg.Sync.PeerToken = ""
+				h.cfg.Sync.ClusterName = ""
+				h.cfg.Sync.Role = ""
+				h.cfg.Sync.Priority = 0
+			}
+			if meshDirty {
+				prevMesh = config.CloneMeshConfig(h.cfg.Mesh)
+				h.cfg.Mesh.DeviceOrder = nil
+				h.cfg.Mesh.OnDemandDevices = nil
+				h.cfg.Mesh.DeviceOrderUpdatedAt = ""
+			}
+			if strings.TrimSpace(h.cfg.ConfigPath) != "" {
+				err := h.cfgPersist.updateRawNoSync(h.cfg, func(raw *config.HubConfig) error {
+					if syncDirty {
+						if raw.Sync == nil {
+							raw.Sync = &config.SyncConfig{}
+						}
+						raw.Sync.Peers = nil
+						raw.Sync.PeerURL = ""
+						raw.Sync.PeerToken = ""
+						raw.Sync.ClusterName = ""
+						raw.Sync.Role = ""
+						raw.Sync.Priority = 0
+					}
+					if meshDirty {
+						if raw.Mesh == nil {
+							raw.Mesh = &config.MeshConfig{}
+						}
+						raw.Mesh.DeviceOrder = nil
+						raw.Mesh.OnDemandDevices = nil
+						raw.Mesh.DeviceOrderUpdatedAt = ""
+					}
+					return nil
+				})
+				if errors.Is(err, os.ErrNotExist) {
+					_, err = config.SaveLocal(h.cfg)
+				}
+				if err != nil {
+					if syncDirty {
+						h.cfg.Sync = prevSync
+					}
+					if meshDirty {
+						h.cfg.Mesh = prevMesh
+					}
+					h.lanesMu.Unlock()
+					return res, fmt.Errorf("save mesh/sync config: %w", err)
+				}
+			}
+		}
+	}
+	h.lanesMu.Unlock()
+	var clearedMeta bool
+	evLog := h.EventLog()
+	alreadyChanged := meshDirty || syncDirty || res.DisconnectedPeers > 0 || res.RemovedNodes > 0
+	var evDone chan struct{}
+	if alreadyChanged && evLog != nil {
+		evDone = make(chan struct{})
+		go func() {
+			defer close(evDone)
+			emptySched := MeshDeviceSchedule{
+				DeviceOrder:     emptyMeshStringSlice,
+				OnDemandDevices: emptyMeshStringSlice,
+				UpdatedAt:       time.Now().UTC().Format(time.RFC3339Nano),
+			}
+			if payload, err := json.Marshal(emptySched); err == nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+				_, _ = evLog.AppendLocal(ctx, meshDeviceScheduleStreamID, meshDeviceScheduleEventKind, payload)
+				cancel()
+			}
+		}()
+	}
+	if h.store != nil {
+		removedPush, didClearMeta, _ := h.store.ClearMeshNetworkState(hubClusterManifestMetaKey, "cluster_manifest_v1")
+		res.RemovedMobileClients = removedPush
+		clearedMeta = didClearMeta
+	}
+	if evDone != nil {
+		<-evDone
+	} else if (res.RemovedMobileClients > 0 || clearedMeta) && evLog != nil {
+		emptySched := MeshDeviceSchedule{
+			DeviceOrder:     emptyMeshStringSlice,
+			OnDemandDevices: emptyMeshStringSlice,
+			UpdatedAt:       time.Now().UTC().Format(time.RFC3339Nano),
+		}
+		if payload, err := json.Marshal(emptySched); err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_, _ = evLog.AppendLocal(ctx, meshDeviceScheduleStreamID, meshDeviceScheduleEventKind, payload)
+			cancel()
+		}
+	}
+	return res, nil
 }
 func (h *Hub) closeMesh() {
 	if h == nil {

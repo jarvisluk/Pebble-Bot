@@ -210,3 +210,228 @@ func TestSyncPeerVaultIsolatesMeshCursorsAndGrantsOnPush(t *testing.T) {
 	rev3, err3 := svc3.RevealItem(created.ID)
 	tbFailIf(t, err3 != nil || rev3.Secret.Env["SILICONFLOW_API_KEY"] != "sk-sf-multi-peer-999", "peer3 missed pushed vault env due to shared mesh.local cursor: err=%v rev=%+v", err3, rev3)
 }
+
+func TestVaultHTTPPasskeyAssertOTPMergeAndCheckoutUpgrade(t *testing.T) {
+	t.Parallel()
+	h, _, mux, _ := newVaultTestServer(t)
+	doReq := func(method, path, tok, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "http://127.0.0.1"+path, bytes.NewBufferString(body))
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w
+	}
+
+	botToken := h.IssueScopedToken(hub.ScopedTokenClaims{BotID: "ops"})
+	svc, err := h.EnsureVault()
+	tbMust(t, err)
+	extTokBytes, err := os.ReadFile(svc.ExternalAgentTokenPath())
+	tbMust(t, err)
+	extToken := strings.TrimSpace(string(extTokBytes))
+
+	// 1. Create a Passkey (autoApprove=true) and a restricted Passkey (autoApprove=false)
+	wPK := doReq(http.MethodPost, "/api/vault/items", "admin-tok", `{
+		"kind":"passkey",
+		"title":"GitHub Passkey",
+		"username":"alice",
+		"passkeyRpId":"github.com",
+		"generatePasskey":true,
+		"autoApprove":true
+	}`)
+	if wPK.Code != http.StatusCreated {
+		t.Fatalf("create passkey failed: %d %s", wPK.Code, wPK.Body.String())
+	}
+	var pkCreated struct {
+		Item vault.ItemSummary `json:"item"`
+	}
+	tbMust(t, json.Unmarshal(wPK.Body.Bytes(), &pkCreated))
+	if pkCreated.Item.Kind != vault.KindPasskey || pkCreated.Item.PasskeyRPID != "github.com" || pkCreated.Item.PasskeyCredentialID == "" {
+		t.Fatalf("unexpected passkey summary: %+v", pkCreated.Item)
+	}
+
+	wPKDeny := doReq(http.MethodPost, "/api/vault/items", "admin-tok", `{
+		"kind":"passkey",
+		"title":"Bank Passkey",
+		"username":"alice",
+		"passkeyRpId":"bank.example.com",
+		"generatePasskey":true,
+		"autoApprove":false
+	}`)
+	if wPKDeny.Code != http.StatusCreated {
+		t.Fatalf("create restricted passkey failed: %d %s", wPKDeny.Code, wPKDeny.Body.String())
+	}
+	var pkDeny struct {
+		Item vault.ItemSummary `json:"item"`
+	}
+	tbMust(t, json.Unmarshal(wPKDeny.Body.Bytes(), &pkDeny))
+
+	// 2. Scoped bot and external agent can assert autoApprove passkey, signCount increments, zero private key leak
+	wAssert1 := doReq(http.MethodPost, "/api/vault/passkey/assert", botToken, `{
+		"rpId":"github.com",
+		"origin":"https://github.com",
+		"challenge":"Y2hhbGxlbmdlMQ"
+	}`)
+	if wAssert1.Code != http.StatusOK {
+		t.Fatalf("scoped passkey assert failed: %d %s", wAssert1.Code, wAssert1.Body.String())
+	}
+	if strings.Contains(wAssert1.Body.String(), "PRIVATE KEY") || strings.Contains(wAssert1.Body.String(), "passkeyPrivateKey") {
+		t.Fatalf("passkey assert leaked private key: %s", wAssert1.Body.String())
+	}
+	var assert1 vault.PasskeyAssertResponse
+	tbMust(t, json.Unmarshal(wAssert1.Body.Bytes(), &assert1))
+	if assert1.SignCount != 1 || assert1.Signature == "" || assert1.AuthenticatorData == "" || assert1.ClientDataJSON == "" {
+		t.Fatalf("unexpected passkey assertion 1: %+v", assert1)
+	}
+
+	wAssert2 := doReq(http.MethodPost, "/api/vault/passkey/assert", extToken, `{
+		"itemId":"`+pkCreated.Item.ID+`",
+		"origin":"https://github.com",
+		"challenge":"Y2hhbGxlbmdlMg"
+	}`)
+	if wAssert2.Code != http.StatusOK {
+		t.Fatalf("external passkey assert failed: %d %s", wAssert2.Code, wAssert2.Body.String())
+	}
+	var assert2 vault.PasskeyAssertResponse
+	tbMust(t, json.Unmarshal(wAssert2.Body.Bytes(), &assert2))
+	if assert2.SignCount != 2 {
+		t.Fatalf("expected signCount=2, got %d", assert2.SignCount)
+	}
+
+	// Policy check: autoApprove=false returns 403 for scoped/external, 200 for admin
+	for _, tok := range []string{botToken, extToken} {
+		wForb := doReq(http.MethodPost, "/api/vault/passkey/assert", tok, `{
+			"itemId":"`+pkDeny.Item.ID+`",
+			"origin":"https://bank.example.com",
+			"challenge":"Y2hhbGxlbmdlMw"
+		}`)
+		if wForb.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for autoApprove=false passkey assert, got %d %s", wForb.Code, wForb.Body.String())
+		}
+		// Reveal & export still 403
+		if wRev := doReq(http.MethodPost, "/api/vault/items/"+pkCreated.Item.ID+"/reveal", tok, `{}`); wRev.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 on passkey reveal, got %d", wRev.Code)
+		}
+		if wExp := doReq(http.MethodPost, "/api/vault/export", tok, `{"format":"cxf"}`); wExp.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 on cxf export, got %d", wExp.Code)
+		}
+	}
+	wAdminAssert := doReq(http.MethodPost, "/api/vault/passkey/assert", "admin-tok", `{
+		"itemId":"`+pkDeny.Item.ID+`",
+		"origin":"https://bank.example.com",
+		"challenge":"Y2hhbGxlbmdlMw"
+	}`)
+	if wAdminAssert.Code != http.StatusOK {
+		t.Fatalf("expected admin passkey assert 200, got %d %s", wAdminAssert.Code, wAdminAssert.Body.String())
+	}
+
+	// 3. Create TOTP login (with recovery codes) and HOTP login, test /api/vault/otp and /api/vault/checkout
+	wLogin := doReq(http.MethodPost, "/api/vault/items", "admin-tok", `{
+		"kind":"website_login",
+		"title":"GitHub Login",
+		"url":"https://github.com/login",
+		"username":"alice",
+		"password":"gh_password_123",
+		"totpSecret":"JBSWY3DPEHPK3PXP",
+		"recoveryCodes":["REC-111","REC-222","REC-333"]
+	}`)
+	if wLogin.Code != http.StatusCreated {
+		t.Fatalf("create totp login failed: %d %s", wLogin.Code, wLogin.Body.String())
+	}
+
+	wOTP := doReq(http.MethodPost, "/api/vault/otp", botToken, `{"domain":"github.com","username":"alice"}`)
+	if wOTP.Code != http.StatusOK {
+		t.Fatalf("scoped TOTP request failed: %d %s", wOTP.Code, wOTP.Body.String())
+	}
+	var otpRes vault.OTPResult
+	tbMust(t, json.Unmarshal(wOTP.Body.Bytes(), &otpRes))
+	if otpRes.OTPType != vault.OTPTypeTOTP || len(otpRes.Code) != 6 || len(otpRes.NextCode) != 6 || otpRes.RecoveryCodesCount != 3 {
+		t.Fatalf("unexpected TOTP response: %+v", otpRes)
+	}
+
+	// Checkout upgrade: returns live OTP, matching passkeys, and recoveryCodesCount
+	wChk := doReq(http.MethodPost, "/api/vault/checkout", botToken, `{"url":"https://github.com/login"}`)
+	if wChk.Code != http.StatusOK {
+		t.Fatalf("checkout failed: %d %s", wChk.Code, wChk.Body.String())
+	}
+	var chkRes hub.VaultCheckoutResult
+	tbMust(t, json.Unmarshal(wChk.Body.Bytes(), &chkRes))
+	if chkRes.OTP == nil || len(chkRes.OTP.Code) != 6 || len(chkRes.OTP.NextCode) != 6 || chkRes.RecoveryCodesCount != 3 || len(chkRes.Passkeys) != 1 || chkRes.Passkeys[0].RPID != "github.com" {
+		t.Fatalf("expected upgraded checkout with OTP, passkeys, and recoveryCodesCount, got %+v", chkRes)
+	}
+
+	// HOTP counter increment
+	wHOTPCreate := doReq(http.MethodPost, "/api/vault/items", "admin-tok", `{
+		"kind":"website_login",
+		"title":"Corp VPN",
+		"url":"https://vpn.example.com",
+		"username":"alice",
+		"password":"vpn_password",
+		"totpSecret":"otpauth://hotp/CorpVPN:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&counter=0"
+	}`)
+	if wHOTPCreate.Code != http.StatusCreated {
+		t.Fatalf("create hotp login failed: %d %s", wHOTPCreate.Code, wHOTPCreate.Body.String())
+	}
+	wHOTP1 := doReq(http.MethodPost, "/api/vault/otp", extToken, `{"domain":"vpn.example.com","advanceCounter":true}`)
+	if wHOTP1.Code != http.StatusOK {
+		t.Fatalf("hotp 1 failed: %d %s", wHOTP1.Code, wHOTP1.Body.String())
+	}
+	var hotp1 vault.OTPResult
+	tbMust(t, json.Unmarshal(wHOTP1.Body.Bytes(), &hotp1))
+	if hotp1.OTPType != vault.OTPTypeHOTP || hotp1.Code != "755224" || hotp1.Counter != 0 {
+		t.Fatalf("unexpected hotp 1: %+v", hotp1)
+	}
+	wHOTP2 := doReq(http.MethodPost, "/api/vault/otp", extToken, `{"domain":"vpn.example.com","advanceCounter":true}`)
+	if wHOTP2.Code != http.StatusOK {
+		t.Fatalf("hotp 2 failed: %d %s", wHOTP2.Code, wHOTP2.Body.String())
+	}
+	var hotp2 vault.OTPResult
+	tbMust(t, json.Unmarshal(wHOTP2.Body.Bytes(), &hotp2))
+	if hotp2.Code != "287082" || hotp2.Counter != 1 {
+		t.Fatalf("expected hotp counter incremented to 1 (code 287082), got %+v", hotp2)
+	}
+
+	// 4. Multi-source CSV import with smart merge via HTTP
+	chromeCSV := "name,url,username,password,note\nStripe,https://dashboard.stripe.com,ops@example.com,stripe_pass_1,\nNotion,https://notion.so,ops@example.com,notion_pass_1,\n"
+	wImp1 := doReq(http.MethodPost, "/api/vault/import", "admin-tok", `{"format":"csv","source":"chrome","onConflict":"merge","content":`+strconvQuote(chromeCSV)+`}`)
+	if wImp1.Code != http.StatusOK {
+		t.Fatalf("chrome import failed: %d %s", wImp1.Code, wImp1.Body.String())
+	}
+
+	// iCloud CSV: Stripe is enrichable (adds OTPAuth + Notes), Notion has conflicting password, Linear is new with confirm-by-default (autoApprove=false)
+	icloudCSV := "Title,URL,Username,Password,Notes,OTPAuth\nStripe,https://dashboard.stripe.com,ops@example.com,stripe_pass_1,Billing account,otpauth://totp/Stripe?secret=JBSWY3DPEHPK3PXP\nNotion,https://notion.so,ops@example.com,notion_pass_DIFFERENT,,\nLinear,https://linear.app,ops@example.com,linear_pass_1,,\n"
+	wImp2 := doReq(http.MethodPost, "/api/vault/import", "admin-tok", `{"format":"csv","source":"icloud","onConflict":"merge","autoApprove":false,"content":`+strconvQuote(icloudCSV)+`}`)
+	if wImp2.Code != http.StatusOK {
+		t.Fatalf("icloud merge import failed: %d %s", wImp2.Code, wImp2.Body.String())
+	}
+	var imp2 vault.ImportResult
+	tbMust(t, json.Unmarshal(wImp2.Body.Bytes(), &imp2))
+	if imp2.Enriched != 1 || imp2.Updated != 1 || imp2.Conflicts != 1 || imp2.Added != 1 || imp2.Skipped != 1 {
+		t.Fatalf("unexpected merge import result: %+v", imp2)
+	}
+	if len(imp2.Preview) != 3 || imp2.Preview[0].MatchStatus != "enrichable" || imp2.Preview[1].MatchStatus != "conflict" || imp2.Preview[2].MatchStatus != "new" {
+		t.Fatalf("unexpected merge preview: %+v", imp2.Preview)
+	}
+
+	// Verify audit log recorded both passkey_assert and otp
+	audits, err := h.Store().ListVaultAudit(20)
+	tbMust(t, err)
+	var sawPKAudit, sawOTPAudit bool
+	for _, a := range audits {
+		if a.Action == "passkey_assert" {
+			sawPKAudit = true
+		}
+		if a.Action == "otp" {
+			sawOTPAudit = true
+		}
+	}
+	if !sawPKAudit || !sawOTPAudit {
+		t.Fatalf("expected vault_audit entries for passkey_assert and otp, got %+v", audits)
+	}
+}
+
+func strconvQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}

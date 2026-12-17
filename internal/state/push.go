@@ -102,7 +102,12 @@ func (s *Store) UpsertPushDevice(d PushDevice) error {
 	); err != nil {
 		return err
 	}
-	return tx.Commit()
+	s.pushDevicesDirty.Store(true)
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.pushDevicesDirty.Store(true)
+	return nil
 }
 func (s *Store) GetPushDevice(deviceID string) (PushDevice, bool, error) {
 	if s == nil || s.reader() == nil {
@@ -171,14 +176,145 @@ func (s *Store) SetPushActivityToken(deviceID, activityKey, token string) error 
 	`, string(raw), now, id); err != nil {
 		return err
 	}
-	return tx.Commit()
+	s.pushDevicesDirty.Store(true)
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.pushDevicesDirty.Store(true)
+	return nil
 }
+func (s *Store) UpsertPushDevicesBatch(devices []PushDevice) error {
+	if s == nil || s.db == nil || len(devices) == 0 {
+		return nil
+	}
+	now := formatFixedUTC(time.Now())
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(`
+		INSERT INTO push_devices(
+			device_id, platform, env, bundle_id, push_token,
+			live_activity_start_token, activity_tokens_json, enabled, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(device_id) DO UPDATE SET
+			platform = excluded.platform,
+			env = excluded.env,
+			bundle_id = excluded.bundle_id,
+			push_token = excluded.push_token,
+			live_activity_start_token = excluded.live_activity_start_token,
+			activity_tokens_json = excluded.activity_tokens_json,
+			enabled = excluded.enabled,
+			updated_at = excluded.updated_at
+	`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, d := range devices {
+		id := strings.TrimSpace(d.DeviceID)
+		if id == "" {
+			continue
+		}
+		platform := cmp.Or(strings.ToLower(strings.TrimSpace(d.Platform)), "ios")
+		env := strings.ToLower(strings.TrimSpace(d.Env))
+		if env != "sandbox" {
+			env = "production"
+		}
+		tokensJSON := "{}"
+		if len(d.ActivityTokens) > 0 {
+			if raw, merr := json.Marshal(d.ActivityTokens); merr == nil {
+				tokensJSON = string(raw)
+			}
+		}
+		enabledInt := zzPick(d.Enabled, 1, 0)
+		if _, err := stmt.Exec(id, platform, env, strings.TrimSpace(d.BundleID), strings.TrimSpace(d.PushToken), strings.TrimSpace(d.LiveActivityStartToken), tokensJSON, enabledInt, now); err != nil {
+			return err
+		}
+	}
+	s.pushDevicesDirty.Store(true)
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.pushDevicesDirty.Store(true)
+	return nil
+}
+
 func (s *Store) DeletePushDevice(deviceID string) error {
 	if s == nil || s.db == nil {
 		return nil
 	}
 	_, err := s.db.Exec(`DELETE FROM push_devices WHERE device_id = ?`, strings.TrimSpace(deviceID))
 	return err
+}
+
+// ClearMeshNetworkState atomically deletes all paired push devices and clears
+// the specified cluster manifest meta keys in a single SQLite transaction.
+// When already clean (tracked via atomic dirty flags), it returns immediately
+// with zero SQLite I/O.
+func (s *Store) ClearMeshNetworkState(metaKeys ...string) (removedPush int, clearedMeta bool, err error) {
+	if s == nil || s.db == nil {
+		return 0, false, nil
+	}
+	if !s.pushDevicesDirty.Load() && !s.clusterManifestDirty.Load() {
+		return 0, false, nil
+	}
+	s.meshCleanupMu.Lock()
+	defer s.meshCleanupMu.Unlock()
+
+	needPush := s.pushDevicesDirty.Swap(false)
+	needMeta := len(metaKeys) > 0 && s.clusterManifestDirty.Swap(false)
+	if !needPush && !needMeta {
+		return 0, false, nil
+	}
+	restoreDirty := func() {
+		if needPush {
+			s.pushDevicesDirty.Store(true)
+		}
+		if needMeta {
+			s.clusterManifestDirty.Store(true)
+		}
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		restoreDirty()
+		return 0, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if needPush {
+		res, execErr := tx.Exec(`DELETE FROM push_devices`)
+		if execErr != nil {
+			restoreDirty()
+			return 0, false, execErr
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			removedPush = int(n)
+		}
+	}
+	if needMeta {
+		for _, k := range metaKeys {
+			k = strings.TrimSpace(k)
+			if k == "" {
+				continue
+			}
+			res, execErr := tx.Exec(`UPDATE meta SET value = '' WHERE key = ? AND value != ''`, k)
+			if execErr != nil {
+				restoreDirty()
+				return 0, false, execErr
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				clearedMeta = true
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		restoreDirty()
+		return 0, false, err
+	}
+	return removedPush, clearedMeta, nil
 }
 func (s *Store) ListPushDevices() ([]PushDevice, error) {
 	if s == nil || s.reader() == nil {

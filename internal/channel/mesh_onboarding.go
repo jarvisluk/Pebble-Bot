@@ -1,7 +1,9 @@
 package channel
 
 import (
+	"bot-hub/internal/cluster"
 	"bot-hub/internal/config"
+	"bot-hub/internal/hub"
 	"bot-hub/internal/mesh"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/tunnel"
@@ -15,7 +17,9 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"rsc.io/qr"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -161,11 +165,62 @@ func (s *HTTPServer) localMeshPort() int {
 }
 func (s *HTTPServer) localDeviceDisplayName() string {
 	if s != nil && s.hub != nil {
-		if name := strings.TrimSpace(s.hub.NodeSettings().Name); name != "" {
+		if name := mesh.CleanDisplayHostname(s.hub.NodeSettings().Name); name != "" {
 			return name
 		}
 	}
+	if h, err := os.Hostname(); err == nil {
+		if clean := mesh.CleanDisplayHostname(h); clean != "" {
+			return clean
+		}
+	}
 	return strings.TrimSpace(s.selfHostID())
+}
+
+func isLoopbackBindHost(host string) bool {
+	h := strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
+	if h == "" || h == "localhost" || h == "127.0.0.1" || h == "::1" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
+}
+
+func (s *HTTPServer) cachedMeshPeerCount() int {
+	if s == nil {
+		return 0
+	}
+	seen := make(map[string]struct{})
+	if selfID := strings.TrimSpace(s.selfHostID()); selfID != "" {
+		seen[selfID] = struct{}{}
+	}
+	for _, p := range s.configuredPeerHosts() {
+		if id := strings.TrimSpace(p.ID); id != "" {
+			seen[id] = struct{}{}
+		}
+	}
+	s.fleetObsMu.Lock()
+	for id := range s.fleetPeerObs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			seen[trimmed] = struct{}{}
+		}
+	}
+	s.fleetObsMu.Unlock()
+	if s.hub != nil {
+		if mn := s.hub.MeshNode(); mn != nil {
+			for _, pid := range mn.ConnectedPeers() {
+				if trimmed := strings.TrimSpace(pid.String()); trimmed != "" {
+					seen["peer:"+trimmed] = struct{}{}
+				}
+			}
+		}
+	}
+	if len(seen) == 0 {
+		return 1
+	}
+	return len(seen)
 }
 func (s *HTTPServer) collectLocalAdvertisableMeshAddrs() []string {
 	port := s.localMeshPort()
@@ -265,9 +320,31 @@ func (s *HTTPServer) attachLANDiscoveryAdvertiser(mn *mesh.Node) {
 		}
 		ns := s.hub.NodeSettings()
 		s.cfgMu.RLock()
+		hhost := s.cfg.Host
 		hport := s.cfg.Port
 		s.cfgMu.RUnlock()
-		return mesh.LANServiceInfo{PeerID: curNode.PeerID().String(), MeshID: s.meshFingerprint(), HostID: s.selfHostID(), Name: s.localDeviceDisplayName(), PriorityTier: ns.PriorityTier, MeshPort: mport, HTTPPort: hport, Version: protocol.AppVersion}, true
+		// Only advertise HTTPPort on LAN when the HTTP server is actually bound
+		// to a non-loopback address; otherwise clients would try to dial an unreachable LAN port.
+		advertisedHTTPPort := 0
+		if !isLoopbackBindHost(hhost) && hport > 0 {
+			advertisedHTTPPort = hport
+		}
+		displayName := s.localDeviceDisplayName()
+		return mesh.LANServiceInfo{
+			PeerID:       curNode.PeerID().String(),
+			MeshID:       s.meshFingerprint(),
+			HostID:       s.selfHostID(),
+			Name:         displayName,
+			Hostname:     displayName,
+			OS:           runtime.GOOS,
+			Arch:         runtime.GOARCH,
+			Service:      "pebble",
+			PriorityTier: ns.PriorityTier,
+			MeshPort:     mport,
+			HTTPPort:     advertisedHTTPPort,
+			MeshPeers:    s.cachedMeshPeerCount(),
+			Version:      protocol.AppVersion,
+		}, true
 	}, s.onLANDiscoveredPeer)
 	if err != nil {
 		return
@@ -1279,4 +1356,108 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+type meshLeaveResponse struct {
+	OK                   bool           `json:"ok"`
+	RoleState            string         `json:"roleState"`
+	DisconnectedPeers    int            `json:"disconnectedPeers"`
+	RemovedSyncPeers     int            `json:"removedSyncPeers"`
+	RemovedNodes         int            `json:"removedNodes"`
+	RemovedMobileClients int            `json:"removedMobileClients"`
+	RevokedInvites       int            `json:"revokedInvites"`
+	ClearedJoinRequests  int            `json:"clearedJoinRequests"`
+	Mesh                 hub.MeshStatus `json:"mesh"`
+}
+
+type meshLeaveClusterEvent struct {
+	SelfHostID  string `json:"selfHostId"`
+	LeftNetwork bool   `json:"leftNetwork"`
+	RoleState   string `json:"roleState"`
+}
+
+type meshLeftEvent struct {
+	SelfHostID string `json:"selfHostId"`
+}
+
+func (s *HTTPServer) cachedSelfHostID() string {
+	if s.hub != nil {
+		if st := s.hub.Store(); st != nil {
+			if id := st.HostID(); id != "" {
+				return id
+			}
+		}
+	}
+	return s.selfHostID()
+}
+
+func (s *HTTPServer) handleMeshLeave(w http.ResponseWriter, r *http.Request) {
+	if authPrincipalFromRequest(r).Kind != principalAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "admin authorization required", "code": "admin_required"})
+		return
+	}
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	s.meshOnboard.mu.Lock()
+	revokedInvites := len(s.meshOnboard.invites)
+	clearedJoinReqs := len(s.meshOnboard.joinReqs)
+	if revokedInvites > 0 {
+		s.meshOnboard.invites = nil
+	}
+	if clearedJoinReqs > 0 {
+		s.meshOnboard.joinReqs = nil
+	}
+	if len(s.meshOnboard.rateByIP) > 0 {
+		s.meshOnboard.rateByIP = nil
+	}
+	s.meshOnboard.mu.Unlock()
+	leaveRes, err := s.hub.LeaveMeshNetwork()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	selfHostID := s.cachedSelfHostID()
+	clearedObs := false
+	s.fleetObsMu.Lock()
+	if len(s.fleetPeerObs) > 0 {
+		s.fleetPeerObs = nil
+		clearedObs = true
+	}
+	s.fleetObsMu.Unlock()
+	fr := s.fleetRuntime()
+	if curState, curActive, _, _ := fr.Snapshot(); curState != cluster.RoleStandalone || curActive != selfHostID {
+		fr.SetState(cluster.RoleStandalone, selfHostID)
+	}
+	clearedManifest := false
+	s.clusterMu.Lock()
+	if s.manifestState != nil {
+		s.manifestState = nil
+		clearedManifest = true
+	}
+	s.clusterMu.Unlock()
+	if revokedInvites > 0 || clearedJoinReqs > 0 ||
+		leaveRes.DisconnectedPeers > 0 || leaveRes.RemovedSyncPeers > 0 ||
+		leaveRes.RemovedNodes > 0 || leaveRes.RemovedMobileClients > 0 ||
+		clearedObs || clearedManifest {
+		s.hub.BroadcastEvent("cluster_status", "", meshLeaveClusterEvent{
+			SelfHostID:  selfHostID,
+			LeftNetwork: true,
+			RoleState:   string(cluster.RoleStandalone),
+		})
+		s.hub.BroadcastEvent("mesh_left", "", meshLeftEvent{
+			SelfHostID: selfHostID,
+		})
+	}
+	writeJSON(w, http.StatusOK, meshLeaveResponse{
+		OK:                   true,
+		RoleState:            string(cluster.RoleStandalone),
+		DisconnectedPeers:    leaveRes.DisconnectedPeers,
+		RemovedSyncPeers:     leaveRes.RemovedSyncPeers,
+		RemovedNodes:         leaveRes.RemovedNodes,
+		RemovedMobileClients: leaveRes.RemovedMobileClients,
+		RevokedInvites:       revokedInvites,
+		ClearedJoinRequests:  clearedJoinReqs,
+		Mesh:                 s.meshStatus(),
+	})
 }

@@ -38,8 +38,8 @@ private sealed interface RaceOutcome<out T> {
 }
 
 object EndpointRacer {
-    const val DEFAULT_LAN_STAGGER_MS: Long = 150L
-    const val DEFAULT_DIRECT_TIMEOUT_MS: Int = 1200
+    const val DEFAULT_LAN_STAGGER_MS: Long = 100L
+    const val DEFAULT_DIRECT_TIMEOUT_MS: Int = 900
 
     fun isAbortImmediatelyError(error: Throwable): Boolean {
         val hub = error as? HubException

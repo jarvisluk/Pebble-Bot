@@ -97,7 +97,7 @@ extension HubStore {
     func joinMeshViaInvite(rawInvite: String, label: String = "") async throws {
         guard let parsed = parseMeshInviteURI(rawInvite) else { throw HubError(message: t("invalidQr")) }; let candidates = parsed.candidateMeshLinks; guard !candidates.isEmpty else { throw HubError(message: t("connFailed")) }; let devName = mobileClientDeviceName(); let bodyObj: [String: Any] = ["enrollToken": parsed.enrollToken, "name": devName, "os": "ios", "role": "client_only", "priorityTier": "client_only", "includeBootstrap": true]
         let raceCandidates = candidates.map { (link: $0, token: "") }
-        let tun = try await Tunnel.startRace(candidates: raceCandidates, defaultToken: "", directTimeoutMs: 1200, staggerMs: 200, directOnly: false)
+        let tun = try await Tunnel.startRace(candidates: raceCandidates, defaultToken: "", directTimeoutMs: 900, staggerMs: 120, directOnly: false)
         try Task.checkCancellation()
         let usedCand = tun.matchedLink.isEmpty ? candidates[0] : tun.matchedLink
         let joinAPI = APIClient(base: tun.url, token: "")
@@ -186,20 +186,83 @@ extension HubStore {
             appBootstrap = try? c.decodeIfPresent(BootstrapResp.self, forKey: .appBootstrap)
         }
     }
-    func requestMobileLANJoin(peer: LANDiscoveredPeer) async throws -> (pending: LANJoinPending, nonce: String, tunnelUrl: String) { let tun = try await Tunnel.start(link: peer.meshLink, token: ""); let joinAPI = APIClient(base: tun.url, token: ""); let nonce = randomHexNonce(16); let bodyObj: [String: Any] = ["name": mobileClientDeviceName(), "os": "ios", "role": "client_only", "priorityTier": "client_only", "nonce": nonce]; var pending: LANJoinPending = try await joinAPI.call("/api/mesh/join-requests", method: "POST", body: bodyObj); pending.targetLink = peer.meshLink; return (pending, nonce, tun.url) }
-    func pollMobileLANJoin(pending: LANJoinPending, nonce: String, tunnelUrl: String, label: String = "") async throws -> String {
+    func requestMobileLANJoin(group: LANMeshGroup) async throws -> (pending: LANJoinPending, nonce: String, tunnelUrl: String, matchedLink: String, groupLinks: [String]) {
+        let links = group.candidateMeshLinks()
+        let raceCandidates = links.map { (link: $0, token: "") }
+        guard !raceCandidates.isEmpty else { throw HubError(message: t("connFailed")) }
+        let tun = try await Tunnel.startRace(candidates: raceCandidates, defaultToken: "", directTimeoutMs: 800, staggerMs: 100, directOnly: true)
+        let matchedLink = tun.matchedLink.isEmpty ? links[0] : tun.matchedLink
+        let joinAPI = APIClient(base: tun.url, token: "")
+        let nonce = randomHexNonce(16)
+        let bodyObj: [String: Any] = ["name": mobileClientDeviceName(), "os": "ios", "role": "client_only", "priorityTier": "client_only", "nonce": nonce]
+        var pending: LANJoinPending = try await joinAPI.call("/api/mesh/join-requests", method: "POST", body: bodyObj)
+        pending.targetLink = matchedLink
+        return (pending, nonce, tun.url, matchedLink, links)
+    }
+    func requestMobileLANJoin(peer: LANDiscoveredPeer) async throws -> (pending: LANJoinPending, nonce: String, tunnelUrl: String) {
+        let grp = LANMeshGroup(meshId: peer.meshId ?? "peer:\(peer.peerId)", primaryPeer: peer, peers: [peer])
+        let res = try await requestMobileLANJoin(group: grp)
+        return (res.pending, res.nonce, res.tunnelUrl)
+    }
+    func pollMobileLANJoin(pending: LANJoinPending, nonce: String, tunnelUrl: String, matchedLink: String = "", extraFallbackLinks: [String] = [], label: String = "") async throws -> String {
         let joinAPI = APIClient(base: tunnelUrl, token: "")
         struct PollResp: Codable {
-    var id: String; var status: String; var sasCode: String?; var bootstrap: MeshJoinBootstrap?
+            var id: String; var status: String; var sasCode: String?; var bootstrap: MeshJoinBootstrap?
         }
         let resp: PollResp = try await joinAPI.call("/api/mesh/join-requests/\(pending.id)?wait=1", headers: ["X-Pebble-Join-Nonce": nonce], timeout: 30)
         if resp.status == "approved", let bs = resp.bootstrap {
-            let primaryAddr = bs.meshLink.isEmpty ? (pending.targetLink ?? "") : bs.meshLink; let hostLabel = label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let primaryAddr = bs.meshLink.isEmpty ? (pending.targetLink ?? matchedLink) : bs.meshLink
+            let rawHostLabel = label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? (bs.inviterName?.isEmpty == false ? bs.inviterName! : (pending.inviterName ?? "Pebble"))
                 : label
-            try await saveJoinedBootstrapServer(label: hostLabel, primaryAddress: primaryAddr, token: bs.token ?? "", bootstrap: bs)
+            let hostLabel = cleanDiscoveredHostName(rawHostLabel)
+            let reuseMatch = matchedLink.isEmpty ? (pending.targetLink ?? primaryAddr) : matchedLink
+            try await saveJoinedBootstrapServer(
+                label: hostLabel,
+                primaryAddress: primaryAddr,
+                token: bs.token ?? "",
+                bootstrap: bs,
+                extraFallbackLinks: extraFallbackLinks,
+                reusedTunnel: (url: tunnelUrl, matchedLink: reuseMatch)
+            )
         }
         return resp.status
     }
-    private func saveJoinedBootstrapServer(label: String, primaryAddress: String, token: String, bootstrap: MeshJoinBootstrap, reusedTunnel: (url: String, matchedLink: String)? = nil, inlineBootstrap: BootstrapResp? = nil) async throws { var fallbacks: [FallbackHost] = []; for fb in bootstrap.fallbackLinks ?? [] { let clean = fb.trimmingCharacters(in: .whitespacesAndNewlines); if !clean.isEmpty && clean != primaryAddress && !fallbacks.contains(where: { $0.address == clean }) { fallbacks.append(FallbackHost(address: clean, token: token.isEmpty ? nil : token)) } }; try await addAndConnectServer(label: label, address: primaryAddress, token: token, standbyAddress: "", standbyToken: "", reusedTunnel: reusedTunnel, inlineBootstrap: inlineBootstrap); if !fallbacks.isEmpty, let activeId = activeServerId, let idx = servers.firstIndex(where: { $0.id == activeId }) { servers[idx].fallbackHosts = fallbacks; persistServers() } }
+    private func saveJoinedBootstrapServer(label: String, primaryAddress: String, token: String, bootstrap: MeshJoinBootstrap, extraFallbackLinks: [String] = [], reusedTunnel: (url: String, matchedLink: String)? = nil, inlineBootstrap: BootstrapResp? = nil) async throws {
+        var allLinks: [String] = []
+        var seenLinks = Set<String>()
+        func addLink(_ raw: String?) {
+            let clean = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty && seenLinks.insert(clean).inserted { allLinks.append(clean) }
+        }
+        addLink(primaryAddress)
+        for fb in bootstrap.fallbackLinks ?? [] { addLink(fb) }
+        for peer in bootstrap.peers ?? [] { addLink(peer.link) }
+        for extra in extraFallbackLinks { addLink(extra) }
+
+        let fallbacks = allLinks.filter { $0 != primaryAddress }.map {
+            FallbackHost(address: $0, token: token.isEmpty ? nil : token)
+        }
+        let sbAddr = fallbacks.first?.address ?? ""
+        let sbTok = fallbacks.first?.token ?? ""
+        try await addAndConnectServer(
+            label: cleanDiscoveredHostName(label),
+            address: primaryAddress,
+            token: token,
+            standbyAddress: sbAddr,
+            standbyToken: sbTok,
+            reusedTunnel: reusedTunnel,
+            inlineBootstrap: inlineBootstrap
+        )
+        if let activeId = activeServerId, let idx = servers.firstIndex(where: { $0.id == activeId }) {
+            if !fallbacks.isEmpty {
+                servers[idx].fallbackHosts = fallbacks
+                persistServers()
+            }
+            let meshLinks = allLinks.filter { $0.lowercased().hasPrefix("mesh://") }
+            if !meshLinks.isEmpty {
+                saveMeshEntryHints(meshLinks, fallbackDirect: primaryAddress, for: servers[idx])
+            }
+        }
+    }
 }

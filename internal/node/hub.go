@@ -781,6 +781,101 @@ drained:
 		r.notify()
 	}
 }
+func (r *Registry) ClearAll() []string {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	if len(r.nodes) == 0 && len(r.tokenNode) == 0 {
+		r.mu.Unlock()
+		return nil
+	}
+	type pendingFail struct {
+		nodeID string
+		callID string
+		ch     chan Result
+	}
+	type lostNodeTasks struct {
+		nodeID string
+		tasks  []*agentTaskEntry
+	}
+	ids := make([]string, 0, len(r.nodes))
+	var sockets []*wsConn
+	var waiters []pendingFail
+	var lostByNode []lostNodeTasks
+	offlineHook := r.hooks.OnNodeOffline
+
+	for id, e := range r.nodes {
+		ids = append(ids, id)
+		if e.offlineTimer != nil {
+			e.offlineTimer.Stop()
+			e.offlineTimer = nil
+		}
+		if e.graceTimer != nil {
+			e.graceTimer.Stop()
+			e.graceTimer = nil
+		}
+		e.connected, e.inGrace, e.reportedActiveTasks = false, false, 0
+		if e.ws != nil {
+			sockets = append(sockets, e.ws)
+			e.ws = nil
+		}
+		for {
+			select {
+			case cmd := <-e.cmdCh:
+				if ch, ok := r.pending[cmd.CallID]; ok {
+					waiters = append(waiters, pendingFail{nodeID: id, callID: cmd.CallID, ch: ch})
+					delete(r.pending, cmd.CallID)
+					delete(r.pendingNode, cmd.CallID)
+				}
+			default:
+				goto drainedNode
+			}
+		}
+	drainedNode:
+		if len(r.agentTasks) > 0 {
+			if lost, _ := r.failNodeTasksLocked(e); len(lost) > 0 {
+				lostByNode = append(lostByNode, lostNodeTasks{nodeID: id, tasks: lost})
+			}
+		} else if len(e.activeTasks) > 0 {
+			clear(e.activeTasks)
+		}
+	}
+	if len(r.pendingNode) > 0 {
+		for callID, nid := range r.pendingNode {
+			if _, removing := r.nodes[nid]; !removing {
+				continue
+			}
+			if ch, ok := r.pending[callID]; ok {
+				waiters = append(waiters, pendingFail{nodeID: nid, callID: callID, ch: ch})
+				delete(r.pending, callID)
+			}
+			delete(r.pendingNode, callID)
+		}
+	}
+	removed := len(r.nodes)
+	clear(r.nodes)
+	clear(r.tokenNode)
+	r.mu.Unlock()
+
+	for _, ws := range sockets {
+		w := ws
+		go w.closeNormal("node disconnected")
+	}
+	for _, w := range waiters {
+		select {
+		case w.ch <- Result{CallID: w.callID, NodeID: w.nodeID, OK: false, Error: "remote device node disconnected"}:
+		default:
+		}
+	}
+	for _, entry := range lostByNode {
+		r.notifyLostTasks(entry.nodeID, entry.tasks, offlineHook, "remote device node disconnected")
+	}
+	if removed > 0 {
+		r.notify()
+	}
+	return ids
+}
 func (r *Registry) failNodeTasksLocked(e *nodeEntry) ([]*agentTaskEntry, func(string, []string)) {
 	nodeID := e.info.ID
 	var lost []*agentTaskEntry
