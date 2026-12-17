@@ -2,9 +2,11 @@ package project
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -198,6 +200,47 @@ func computeRefsDigestBareTracked(mirrorPath string, prefixes []string) (digest 
 	return d, ok, tr
 }
 
+const maxTrackedLooseRefFiles = 2048
+
+func readSmallFileTrimmed(p string) (string, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return "", err
+	}
+	var stackBuf [128]byte
+	n, rerr := f.Read(stackBuf[:])
+	if rerr != nil && rerr != io.EOF {
+		_ = f.Close()
+		return "", rerr
+	}
+	if n == len(stackBuf) {
+		rest, rerr2 := io.ReadAll(f)
+		_ = f.Close()
+		if rerr2 != nil {
+			return "", rerr2
+		}
+		full := make([]byte, n+len(rest))
+		copy(full, stackBuf[:n])
+		copy(full[n:], rest)
+		return strings.TrimSpace(string(full)), nil
+	}
+	_ = f.Close()
+	return string(bytes.TrimSpace(stackBuf[:n])), nil
+}
+
+func matchesAnyPrefixBytes(refName []byte, normPrefixes []string) bool {
+	for _, p := range normPrefixes {
+		if len(refName) == len(p) {
+			if string(refName) == p {
+				return true
+			}
+		} else if len(refName) > len(p) && refName[len(p)] == '/' && string(refName[:len(p)]) == p {
+			return true
+		}
+	}
+	return false
+}
+
 func computeRefsDigestCommonDir(commonDir string, prefixes []string, trackStats bool) (digest string, ok bool, tracker *refsDigestStatTracker) {
 	if _, err := os.Stat(filepath.Join(commonDir, "reftable")); err == nil {
 		return "", false, nil
@@ -209,14 +252,6 @@ func computeRefsDigestCommonDir(commonDir string, prefixes []string, trackStats 
 	}
 	if len(normPrefixes) == 0 {
 		return "", true, nil
-	}
-	matchesPrefix := func(refName string) bool {
-		for _, p := range normPrefixes {
-			if refName == p || (len(refName) > len(p) && refName[len(p)] == '/' && strings.HasPrefix(refName, p)) {
-				return true
-			}
-		}
-		return false
 	}
 	if trackStats {
 		tracker = &refsDigestStatTracker{
@@ -241,15 +276,18 @@ func computeRefsDigestCommonDir(commonDir string, prefixes []string, trackStats 
 		sc := bufio.NewScanner(f)
 		sc.Buffer((*bufPtr)[:0], 1024*1024)
 		for sc.Scan() {
-			line := sc.Text()
-			if line == "" || line[0] == '#' || line[0] == '^' {
+			line := sc.Bytes()
+			if len(line) == 0 || line[0] == '#' || line[0] == '^' {
 				continue
 			}
-			oid, refName, hasSpace := strings.Cut(line, " ")
-			if !hasSpace || oid == "" || refName == "" {
+			sp := bytes.IndexByte(line, ' ')
+			if sp <= 0 || sp+1 >= len(line) {
 				continue
 			}
-			zzIf(matchesPrefix(refName), func() { allRefs[refName] = oid })
+			refNameBytes := line[sp+1:]
+			if matchesAnyPrefixBytes(refNameBytes, normPrefixes) {
+				allRefs[string(refNameBytes)] = string(line[:sp])
+			}
 		}
 		scanErr := sc.Err()
 		packedRefsBufPool.Put(bufPtr)
@@ -260,7 +298,7 @@ func computeRefsDigestCommonDir(commonDir string, prefixes []string, trackStats 
 	} else if !os.IsNotExist(err) && tracker != nil {
 		tracker.trackable = false
 	}
-	symRefs := make(map[string]string)
+	var symRefs map[string]string
 	for _, prefix := range normPrefixes {
 		root := filepath.Join(commonDir, filepath.FromSlash(prefix))
 		rootInfo, err := os.Stat(root)
@@ -276,6 +314,7 @@ func computeRefsDigestCommonDir(commonDir string, prefixes []string, trackStats 
 		if tracker != nil && rootInfo.IsDir() {
 			tracker.dirChecks = append(tracker.dirChecks, refsDirCheck{path: root, exists: true, mtimeNano: rootInfo.ModTime().UnixNano()})
 		}
+		rootPrefixLen := len(root)
 		if walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				if os.IsNotExist(err) {
@@ -296,13 +335,24 @@ func computeRefsDigestCommonDir(commonDir string, prefixes []string, trackStats 
 			if name := d.Name(); strings.HasSuffix(name, ".lock") {
 				return nil
 			}
-			rel, rerr := filepath.Rel(commonDir, p)
-			if rerr != nil {
-				return rerr
+			var refName string
+			if len(p) > rootPrefixLen+1 && p[:rootPrefixLen] == root && p[rootPrefixLen] == os.PathSeparator {
+				tail := p[rootPrefixLen+1:]
+				if os.PathSeparator != '/' {
+					tail = filepath.ToSlash(tail)
+				}
+				refName = prefix + "/" + tail
+			} else if p == root {
+				refName = prefix
+			} else {
+				rel, rerr := filepath.Rel(commonDir, p)
+				if rerr != nil {
+					return rerr
+				}
+				refName = filepath.ToSlash(rel)
 			}
-			refName := filepath.ToSlash(rel)
 			if tracker != nil && tracker.trackable {
-				if len(tracker.fileChecks) >= 512 {
+				if len(tracker.fileChecks) >= maxTrackedLooseRefFiles {
 					tracker.trackable = false
 				} else if fi, ierr := d.Info(); ierr == nil {
 					tracker.fileChecks = append(tracker.fileChecks, refsFileCheck{path: p, info: fi, mtimeNano: fi.ModTime().UnixNano(), size: fi.Size()})
@@ -310,22 +360,23 @@ func computeRefsDigestCommonDir(commonDir string, prefixes []string, trackStats 
 					tracker.trackable = false
 				}
 			}
-			raw, rerr := os.ReadFile(p)
+			val, rerr := readSmallFileTrimmed(p)
 			if rerr != nil {
 				if os.IsNotExist(rerr) {
 					return nil
 				}
 				return rerr
 			}
-			val := strings.TrimSpace(string(raw))
 			if val == "" {
 				return nil
 			}
 			if strings.HasPrefix(val, "ref:") {
 				target := strings.TrimSpace(strings.TrimPrefix(val, "ref:"))
-				zzIf(target != "", func() { symRefs[refName] = target })
-				if tracker != nil {
-					tracker.trackable = false
+				if target != "" {
+					if symRefs == nil {
+						symRefs = make(map[string]string, 2)
+					}
+					symRefs[refName] = target
 				}
 				return nil
 			}
@@ -337,7 +388,7 @@ func computeRefsDigestCommonDir(commonDir string, prefixes []string, trackStats 
 	}
 	if len(symRefs) > 0 {
 		for refName, target := range symRefs {
-			oid, resolved := resolveLooseOrPackedRef(commonDir, allRefs, target, 5)
+			oid, resolved := resolveLooseOrPackedRefTracked(commonDir, allRefs, target, 5, tracker)
 			if !resolved {
 				return "", false, nil
 			}
@@ -376,17 +427,28 @@ func computeRefsDigestCommonDir(commonDir string, prefixes []string, trackStats 
 	h.Sum(sum[:0])
 	return hex.EncodeToString(sum[:]), true, tracker
 }
-func resolveLooseOrPackedRef(commonDir string, known map[string]string, refName string, depth int) (string, bool) {
+func resolveLooseOrPackedRefTracked(commonDir string, known map[string]string, refName string, depth int, tracker *refsDigestStatTracker) (string, bool) {
 	if depth <= 0 || refName == "" {
 		return "", false
 	}
 	if oid, ok := known[refName]; ok && oid != "" {
 		return oid, true
 	}
-	if raw, err := os.ReadFile(filepath.Join(commonDir, filepath.FromSlash(refName))); err == nil {
-		val := strings.TrimSpace(string(raw))
+	targetPath := filepath.Join(commonDir, filepath.FromSlash(refName))
+	if tracker != nil && tracker.trackable {
+		if fi, serr := os.Stat(targetPath); serr == nil && !fi.IsDir() {
+			if len(tracker.fileChecks) >= maxTrackedLooseRefFiles {
+				tracker.trackable = false
+			} else {
+				tracker.fileChecks = append(tracker.fileChecks, refsFileCheck{path: targetPath, info: fi, mtimeNano: fi.ModTime().UnixNano(), size: fi.Size()})
+			}
+		} else {
+			tracker.trackable = false
+		}
+	}
+	if val, err := readSmallFileTrimmed(targetPath); err == nil {
 		if strings.HasPrefix(val, "ref:") {
-			return resolveLooseOrPackedRef(commonDir, known, strings.TrimSpace(strings.TrimPrefix(val, "ref:")), depth-1)
+			return resolveLooseOrPackedRefTracked(commonDir, known, strings.TrimSpace(strings.TrimPrefix(val, "ref:")), depth-1, tracker)
 		}
 		if val != "" {
 			return val, true

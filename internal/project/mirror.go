@@ -34,6 +34,12 @@ type mirrorInspectWaiter struct {
 	err         error
 }
 
+type mirrorRefsDigestKey struct {
+	projectID    string
+	refNamespace string
+	includeHeads bool
+}
+
 type cachedMirrorRefsDigest struct {
 	mirrorPath string
 	tracker    *refsDigestStatTracker
@@ -51,7 +57,7 @@ type MirrorManager struct {
 	inspectCache      map[mirrorInspectCacheKey]mirrorInspectCacheEntry
 	inspectInFlight   map[mirrorInspectCacheKey]*mirrorInspectWaiter
 	refsDigestCacheMu sync.RWMutex
-	refsDigestCache   map[mirrorInspectCacheKey]*cachedMirrorRefsDigest
+	refsDigestCache   map[mirrorRefsDigestKey]*cachedMirrorRefsDigest
 }
 
 func NewMirrorManager(mirrorsDir string) *MirrorManager {
@@ -69,7 +75,7 @@ func NewMirrorManager(mirrorsDir string) *MirrorManager {
 		configured:      make(map[string]bool),
 		inspectCache:    make(map[mirrorInspectCacheKey]mirrorInspectCacheEntry),
 		inspectInFlight: make(map[mirrorInspectCacheKey]*mirrorInspectWaiter),
-		refsDigestCache: make(map[mirrorInspectCacheKey]*cachedMirrorRefsDigest),
+		refsDigestCache: make(map[mirrorRefsDigestKey]*cachedMirrorRefsDigest),
 	}
 }
 func (m *MirrorManager) InvalidateInspectCache(projectID string) {
@@ -192,27 +198,25 @@ func (m *MirrorManager) DeleteMirror(projectID string) error {
 	}
 	return nil
 }
-func (m *MirrorManager) MirrorRefsDigest(projectID, refNamespace string) (string, bool) {
-	mirrorPath, err := m.MirrorPath(projectID)
-	if err != nil {
-		return "", false
-	}
-	ns, err := NormalizeRefNamespace(refNamespace)
-	if err != nil {
-		return "", false
-	}
-	cacheKey := mirrorInspectCacheKey{projectID: projectID, refNamespace: ns}
+func (m *MirrorManager) mirrorRefsDigestTracked(projectID, mirrorPath, ns string, includeHeads bool) (string, bool) {
+	cacheKey := mirrorRefsDigestKey{projectID: projectID, refNamespace: ns, includeHeads: includeHeads}
 	m.refsDigestCacheMu.RLock()
 	cached := m.refsDigestCache[cacheKey]
 	m.refsDigestCacheMu.RUnlock()
 	if cached != nil && cached.mirrorPath == mirrorPath && cached.tracker.isValid() {
 		return cached.digest, cached.ok
 	}
-	digest, ok, tracker := computeRefsDigestBareTracked(mirrorPath, []string{ns, UpstreamRefsPrefix})
+	var prefixes []string
+	if includeHeads {
+		prefixes = []string{ns, UpstreamRefsPrefix, "refs/heads"}
+	} else {
+		prefixes = []string{ns, UpstreamRefsPrefix}
+	}
+	digest, ok, tracker := computeRefsDigestBareTracked(mirrorPath, prefixes)
 	if ok && tracker != nil && tracker.trackable {
 		m.refsDigestCacheMu.Lock()
 		if m.refsDigestCache == nil {
-			m.refsDigestCache = make(map[mirrorInspectCacheKey]*cachedMirrorRefsDigest)
+			m.refsDigestCache = make(map[mirrorRefsDigestKey]*cachedMirrorRefsDigest)
 		}
 		zzIf(len(m.refsDigestCache) >= maxMirrorInspectCacheSize, func() { clear(m.refsDigestCache) })
 		m.refsDigestCache[cacheKey] = &cachedMirrorRefsDigest{
@@ -224,6 +228,17 @@ func (m *MirrorManager) MirrorRefsDigest(projectID, refNamespace string) (string
 		m.refsDigestCacheMu.Unlock()
 	}
 	return digest, ok
+}
+func (m *MirrorManager) MirrorRefsDigest(projectID, refNamespace string) (string, bool) {
+	mirrorPath, err := m.MirrorPath(projectID)
+	if err != nil {
+		return "", false
+	}
+	ns, err := NormalizeRefNamespace(refNamespace)
+	if err != nil {
+		return "", false
+	}
+	return m.mirrorRefsDigestTracked(projectID, mirrorPath, ns, false)
 }
 
 type UpstreamFetchResult struct {
@@ -399,11 +414,44 @@ func guessDefaultBranch(branches []string) string {
 	}
 	return ""
 }
+type mirrorRootCommitCacheKey struct {
+	mirrorPath string
+	targetSHA  string
+}
+
+const maxMirrorRootCommitCacheSize = 512
+
+var (
+	mirrorRootCommitCacheMu sync.RWMutex
+	mirrorRootCommitCache   = make(map[mirrorRootCommitCacheKey]string)
+)
+
 func detectMirrorRootCommit(ctx context.Context, mirrorPath, defaultBranch string) string {
 	candidates := make([]string, 0, 4)
 	zzIf(defaultBranch != "", func() { candidates = append(candidates, "refs/upstream/heads/"+defaultBranch) })
 	candidates = append(candidates, "refs/upstream/heads/main", "refs/upstream/heads/master")
 	for _, ref := range candidates {
+		if targetSHA, ok := resolveRefSHAFast(mirrorPath, ref); ok && targetSHA != "" {
+			ck := mirrorRootCommitCacheKey{mirrorPath: mirrorPath, targetSHA: targetSHA}
+			mirrorRootCommitCacheMu.RLock()
+			cached, hit := mirrorRootCommitCache[ck]
+			mirrorRootCommitCacheMu.RUnlock()
+			if hit {
+				return cached
+			}
+			if sha, err := runGitReadOnly(ctx, mirrorPath, "rev-list", "--max-parents=0", "--first-parent", targetSHA, "--"); err == nil {
+				if root := lastNonEmptyLine(sha); root != "" {
+					mirrorRootCommitCacheMu.Lock()
+					if len(mirrorRootCommitCache) >= maxMirrorRootCommitCacheSize {
+						clear(mirrorRootCommitCache)
+					}
+					mirrorRootCommitCache[ck] = root
+					mirrorRootCommitCacheMu.Unlock()
+					return root
+				}
+			}
+			continue
+		}
 		if sha, err := runGitReadOnly(ctx, mirrorPath, "rev-list", "--max-parents=0", "--first-parent", ref, "--"); err == nil {
 			if root := lastNonEmptyLine(sha); root != "" {
 				return root
@@ -565,14 +613,14 @@ func cloneMirrorStatus(src *MirrorStatus) *MirrorStatus {
 	}
 	return &cp
 }
-func computeMirrorInspectFingerprint(mirrorPath, ns string) (string, bool) {
-	refsDigest, ok := computeRefsDigestFast(mirrorPath, []string{ns, UpstreamRefsPrefix, "refs/heads"})
+func (m *MirrorManager) computeMirrorInspectFingerprint(projectID, mirrorPath, ns string) (string, bool) {
+	refsDigest, ok := m.mirrorRefsDigestTracked(projectID, mirrorPath, ns, true)
 	if !ok {
 		return "", false
 	}
 	var upHeadRaw string
-	if raw, err := os.ReadFile(filepath.Join(mirrorPath, "refs", "upstream", "HEAD")); err == nil {
-		upHeadRaw = strings.TrimSpace(string(raw))
+	if raw, err := readSmallFileTrimmed(filepath.Join(mirrorPath, "refs", "upstream", "HEAD")); err == nil {
+		upHeadRaw = raw
 	}
 	var cfgMTime, cfgSize int64
 	if fi, err := os.Stat(filepath.Join(mirrorPath, "config")); err == nil {
@@ -580,8 +628,8 @@ func computeMirrorInspectFingerprint(mirrorPath, ns string) (string, bool) {
 		cfgSize = fi.Size()
 	}
 	var headRaw string
-	if raw, err := os.ReadFile(filepath.Join(mirrorPath, "HEAD")); err == nil {
-		headRaw = strings.TrimSpace(string(raw))
+	if raw, err := readSmallFileTrimmed(filepath.Join(mirrorPath, "HEAD")); err == nil {
+		headRaw = raw
 	}
 	return fmt.Sprintf("%s\x00%s\x00%s\x00%d:%d\x00%s", ns, refsDigest, upHeadRaw, cfgMTime, cfgSize, headRaw), true
 }
@@ -602,7 +650,7 @@ func (m *MirrorManager) InspectMirrorWithNamespace(ctx context.Context, projectI
 		return &MirrorStatus{ProjectID: projectID, Nodes: []NodeMirrorState{}}, nil
 	}
 	cacheKey := mirrorInspectCacheKey{projectID: projectID, refNamespace: ns}
-	fp, fpOK := computeMirrorInspectFingerprint(mirrorPath, ns)
+	fp, fpOK := m.computeMirrorInspectFingerprint(projectID, mirrorPath, ns)
 	var wait *mirrorInspectWaiter
 	if fpOK {
 		m.inspectCacheMu.Lock()
@@ -705,10 +753,21 @@ func inspectMirrorUncached(ctx context.Context, mirrorPath, projectID, ns string
 			}
 		}
 	}
-	upURL, _ := runGitReadOnly(ctx, mirrorPath, "config", "--get", "remote."+UpstreamRemoteName+".url")
+	var upURL string
+	if rawURL, found, ok := readRemoteURLFromCommonDir(mirrorPath, UpstreamRemoteName); ok {
+		if found {
+			upURL = rawURL
+		}
+	} else {
+		upURL, _ = runGitReadOnly(ctx, mirrorPath, "config", "--get", "remote."+UpstreamRemoteName+".url")
+	}
 	if upURL = SanitizeURL(strings.TrimSpace(upURL)); upURL != "" || len(upBranches) > 0 || len(upTags) > 0 {
 		upDefault := ""
-		if sym, err := runGitReadOnly(ctx, mirrorPath, "symbolic-ref", "-q", "refs/upstream/HEAD"); err == nil {
+		if !hasReftable(mirrorPath) {
+			if _, sym, found := resolveRefValueFast(mirrorPath, "refs/upstream/HEAD"); found && sym != "" {
+				upDefault = strings.TrimPrefix(sym, "refs/upstream/heads/")
+			}
+		} else if sym, err := runGitReadOnly(ctx, mirrorPath, "symbolic-ref", "-q", "refs/upstream/HEAD"); err == nil {
 			upDefault = strings.TrimPrefix(strings.TrimSpace(sym), "refs/upstream/heads/")
 		}
 		if upDefault == "" {
@@ -842,8 +901,16 @@ func computeBranchComparisons(ctx context.Context, mirrorPath string, upstream *
 		}
 		if len(tips) > 1 {
 			for i := 0; i < len(tips); i++ {
+				ni := comp.Nodes[i]
 				for j := i + 1; j < len(tips); j++ {
 					if tips[i].ref.SHA == tips[j].ref.SHA {
+						continue
+					}
+					nj := comp.Nodes[j]
+					// If one tip is strictly ahead of baseline and the other is strictly behind (or equal to) baseline,
+					// they lie on a linear ancestor chain through baseline and cannot be diverged.
+					if (ni.Ahead > 0 && ni.Behind == 0 && nj.Ahead == 0) ||
+						(nj.Ahead > 0 && nj.Behind == 0 && ni.Ahead == 0) {
 						continue
 					}
 					if left, right := revListLeftRightCount(ctx, mirrorPath, tips[i].ref.SHA, tips[j].ref.SHA); left > 0 && right > 0 {
@@ -866,7 +933,45 @@ func computeBranchComparisons(ctx context.Context, mirrorPath string, upstream *
 	}
 	return out
 }
+type revListCountCacheKey struct {
+	dir  string
+	shaA string
+	shaB string
+}
+
+type revListCountCacheVal struct {
+	leftOnly  int
+	rightOnly int
+}
+
+const maxRevListCountCacheSize = 2048
+
+var (
+	revListCountCacheMu sync.RWMutex
+	revListCountCache   = make(map[revListCountCacheKey]revListCountCacheVal)
+)
+
 func revListLeftRightCount(ctx context.Context, dir, leftRef, rightRef string) (leftOnly, rightOnly int) {
+	cacheable := isHexSHA(leftRef) && isHexSHA(rightRef)
+	var ck revListCountCacheKey
+	swapped := false
+	if cacheable {
+		if leftRef <= rightRef {
+			ck = revListCountCacheKey{dir: dir, shaA: leftRef, shaB: rightRef}
+		} else {
+			ck = revListCountCacheKey{dir: dir, shaA: rightRef, shaB: leftRef}
+			swapped = true
+		}
+		revListCountCacheMu.RLock()
+		val, ok := revListCountCache[ck]
+		revListCountCacheMu.RUnlock()
+		if ok {
+			if swapped {
+				return val.rightOnly, val.leftOnly
+			}
+			return val.leftOnly, val.rightOnly
+		}
+	}
 	out, err := runGitReadOnly(ctx, dir, "rev-list", "--left-right", "--count", leftRef+"..."+rightRef, "--")
 	if err != nil {
 		return 0, 0
@@ -877,6 +982,18 @@ func revListLeftRightCount(ctx context.Context, dir, leftRef, rightRef string) (
 	}
 	leftOnly, _ = strconv.Atoi(fields[0])
 	rightOnly, _ = strconv.Atoi(fields[1])
+	if cacheable {
+		val := revListCountCacheVal{leftOnly: leftOnly, rightOnly: rightOnly}
+		if swapped {
+			val = revListCountCacheVal{leftOnly: rightOnly, rightOnly: leftOnly}
+		}
+		revListCountCacheMu.Lock()
+		if len(revListCountCache) >= maxRevListCountCacheSize {
+			clear(revListCountCache)
+		}
+		revListCountCache[ck] = val
+		revListCountCacheMu.Unlock()
+	}
 	return leftOnly, rightOnly
 }
 
@@ -955,23 +1072,53 @@ func (m *MirrorManager) DiffRefs(ctx context.Context, projectID, fromRef, toRef 
 		return nil, newError(ErrCodeMirrorNotFound, fmt.Sprintf("mirror for project %q does not exist", projectID), ErrMirrorNotFound)
 	}
 	zzIf(maxBytes <= 0, func() { maxBytes = DefaultMaxDiffBytes })
-	if _, err := runGitReadOnly(ctx, mirrorPath, "rev-parse", "--verify", fromRef+"^{tree}"); err != nil {
-		return nil, newError(ErrCodeInvalidRef, fmt.Sprintf("fromRef %q not found in project %q", fromRef, projectID), err)
+	var fromErr, toErr error
+	var verifyWG sync.WaitGroup
+	verifyWG.Add(2)
+	go func() {
+		defer verifyWG.Done()
+		_, fromErr = runGitReadOnly(ctx, mirrorPath, "rev-parse", "--verify", fromRef+"^{tree}")
+	}()
+	go func() {
+		defer verifyWG.Done()
+		_, toErr = runGitReadOnly(ctx, mirrorPath, "rev-parse", "--verify", toRef+"^{tree}")
+	}()
+	verifyWG.Wait()
+	if fromErr != nil {
+		return nil, newError(ErrCodeInvalidRef, fmt.Sprintf("fromRef %q not found in project %q", fromRef, projectID), fromErr)
 	}
-	if _, err := runGitReadOnly(ctx, mirrorPath, "rev-parse", "--verify", toRef+"^{tree}"); err != nil {
-		return nil, newError(ErrCodeInvalidRef, fmt.Sprintf("toRef %q not found in project %q", toRef, projectID), err)
+	if toErr != nil {
+		return nil, newError(ErrCodeInvalidRef, fmt.Sprintf("toRef %q not found in project %q", toRef, projectID), toErr)
 	}
-	statusOut, err := runGitReadOnly(ctx, mirrorPath, "diff", "--no-ext-diff", "--no-textconv", "--name-status", "--no-renames", fromRef, toRef, "--")
-	if err != nil {
-		return nil, err
+	var (
+		statusOut, numOut string
+		patchRaw          []byte
+		truncated         bool
+		statusErr, numErr, patchErr error
+	)
+	var diffWG sync.WaitGroup
+	diffWG.Add(3)
+	go func() {
+		defer diffWG.Done()
+		statusOut, statusErr = runGitReadOnly(ctx, mirrorPath, "diff", "--no-ext-diff", "--no-textconv", "--name-status", "--no-renames", fromRef, toRef, "--")
+	}()
+	go func() {
+		defer diffWG.Done()
+		numOut, numErr = runGitReadOnly(ctx, mirrorPath, "diff", "--no-ext-diff", "--no-textconv", "--numstat", "--no-renames", fromRef, toRef, "--")
+	}()
+	go func() {
+		defer diffWG.Done()
+		patchRaw, truncated, patchErr = runGitRaw(ctx, mirrorPath, []string{"GIT_OPTIONAL_LOCKS=0"}, maxBytes, "diff", "--no-ext-diff", "--no-textconv", "--no-color", fromRef, toRef, "--")
+	}()
+	diffWG.Wait()
+	if statusErr != nil {
+		return nil, statusErr
 	}
-	numOut, err := runGitReadOnly(ctx, mirrorPath, "diff", "--no-ext-diff", "--no-textconv", "--numstat", "--no-renames", fromRef, toRef, "--")
-	if err != nil {
-		return nil, err
+	if numErr != nil {
+		return nil, numErr
 	}
-	patchRaw, truncated, err := runGitRaw(ctx, mirrorPath, []string{"GIT_OPTIONAL_LOCKS=0"}, maxBytes, "diff", "--no-ext-diff", "--no-textconv", "--no-color", fromRef, toRef, "--")
-	if err != nil {
-		return nil, err
+	if patchErr != nil {
+		return nil, patchErr
 	}
 	statusByPath := make(map[string]string)
 	for _, line := range strings.Split(statusOut, "\n") {

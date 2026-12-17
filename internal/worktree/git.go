@@ -397,6 +397,55 @@ func gitCacheStore(mu *sync.Mutex, cache map[string]gitRootCacheEntry, key, root
 	mu.Unlock()
 }
 
+func resolveGitDirFast(dir string) (topLevel, gitDir, commonDir string, ok bool) {
+	cur := EvalCleanPath(dir)
+	if cur == "" {
+		return "", "", "", false
+	}
+	for {
+		dotGit := filepath.Join(cur, ".git")
+		info, err := os.Stat(dotGit)
+		if err == nil {
+			if info.IsDir() {
+				if _, herr := os.Stat(filepath.Join(dotGit, "HEAD")); herr == nil {
+					return cur, dotGit, dotGit, true
+				}
+			} else if info.Mode().IsRegular() && info.Size() <= 4096 {
+				raw, rerr := os.ReadFile(dotGit)
+				if rerr == nil {
+					line := strings.TrimSpace(string(raw))
+					if strings.HasPrefix(line, "gitdir:") {
+						target := strings.TrimSpace(strings.TrimPrefix(line, "gitdir:"))
+						if target != "" {
+							if !filepath.IsAbs(target) {
+								target = filepath.Join(cur, target)
+							}
+							resolvedGitDir := EvalCleanPath(target)
+							if _, herr := os.Stat(filepath.Join(resolvedGitDir, "HEAD")); herr == nil {
+								resolvedCommon := resolvedGitDir
+								if cdRaw, cdErr := os.ReadFile(filepath.Join(resolvedGitDir, "commondir")); cdErr == nil {
+									if cdLine := strings.TrimSpace(string(cdRaw)); cdLine != "" {
+										if !filepath.IsAbs(cdLine) {
+											cdLine = filepath.Join(resolvedGitDir, cdLine)
+										}
+										resolvedCommon = EvalCleanPath(cdLine)
+									}
+								}
+								return cur, resolvedGitDir, resolvedCommon, true
+							}
+						}
+					}
+				}
+			}
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", "", "", false
+		}
+		cur = parent
+	}
+}
+
 func RepoTopLevel(ctx context.Context, dir string) (string, bool) {
 	if strings.TrimSpace(dir) == "" {
 		return "", false
@@ -407,6 +456,15 @@ func RepoTopLevel(ctx context.Context, dir string) (string, bool) {
 	key := EvalCleanPath(dir)
 	if cached, ok := gitCacheLookup(&gitTopLevelMu, gitTopLevelCache, key); ok {
 		return cached, true
+	}
+	if top, _, commonDir, ok := resolveGitDirFast(key); ok {
+		gitCacheStore(&gitTopLevelMu, gitTopLevelCache, key, top, filepath.Join(top, ".git"))
+		mainRoot := commonDir
+		if filepath.Base(commonDir) == ".git" {
+			mainRoot = filepath.Dir(commonDir)
+		}
+		gitCacheStore(&gitMainRootMu, gitMainRootCache, key, mainRoot, commonDir)
+		return top, true
 	}
 	gitTopLevelMu.Lock()
 	if call, ok := gitTopLevelInFlight[key]; ok {
@@ -442,6 +500,15 @@ func MainRepoRoot(ctx context.Context, dir string) (string, bool) {
 	key := EvalCleanPath(dir)
 	if cached, ok := gitCacheLookup(&gitMainRootMu, gitMainRootCache, key); ok {
 		return cached, true
+	}
+	if top, _, commonDir, ok := resolveGitDirFast(key); ok {
+		root := commonDir
+		if filepath.Base(commonDir) == ".git" {
+			root = filepath.Dir(commonDir)
+		}
+		gitCacheStore(&gitMainRootMu, gitMainRootCache, key, root, commonDir)
+		gitCacheStore(&gitTopLevelMu, gitTopLevelCache, key, top, filepath.Join(top, ".git"))
+		return root, true
 	}
 	gitMainRootMu.Lock()
 	if call, ok := gitMainRootInFlight[key]; ok {

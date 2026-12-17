@@ -17,6 +17,8 @@ import (
 
 const ActionDial, ActionDiscover, ErrCodeIntranetDisabled, ErrCodePortBlocked, ErrCodePortUnreachable, ErrCodePortInUse, ErrCodeInvalidPort, ErrCodePeerRevoked, ErrCodePeerUntrusted, ErrCodePeerOffline, streamHandshakeTimeout, localDialTimeout = "dial", "discover", "peer_intranet_disabled", "intranet_port_blocked", "intranet_port_unreachable", "port_in_use", "invalid_port", "device_revoked", "peer_untrusted", "peer_offline", 5 * time.Second, 2500 * time.Millisecond
 
+var handshakeReaderPool = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 4096) }}
+
 type IntranetError struct {
 	Code, Message string
 }
@@ -151,7 +153,12 @@ func (s *MeshServer) HandleStream(ctx context.Context, peer mesh.PeerID, stream 
 	if d, ok := stream.(interface{ SetReadDeadline(time.Time) error }); ok {
 		_ = d.SetReadDeadline(time.Now().Add(streamHandshakeTimeout))
 	}
-	br := bufio.NewReaderSize(io.LimitReader(stream, 4096), 4096)
+	br := handshakeReaderPool.Get().(*bufio.Reader)
+	br.Reset(io.LimitReader(stream, 4096))
+	defer func() {
+		br.Reset(nil)
+		handshakeReaderPool.Put(br)
+	}()
 	line, err := br.ReadBytes('\n')
 	if err != nil {
 		return

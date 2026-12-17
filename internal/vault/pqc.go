@@ -512,10 +512,33 @@ func (kr *Keyring) DecryptPayload(rec StoredRecord) (SecretPayload, error) {
 	if !decodeHexString(nonceBuf[:], nonceStr) {
 		return SecretPayload{}, ErrDecryptFailed
 	}
-	sealed, err := base64.StdEncoding.DecodeString(strings.TrimSpace(rec.CiphertextB64))
+	ctStr := strings.TrimSpace(rec.CiphertextB64)
+	maxDecLen := base64.StdEncoding.DecodedLen(len(ctStr))
+	needCap := maxDecLen + len(ctStr)
+	bufPtr := vaultScratchPool.Get().(*[]byte)
+	buf := *bufPtr
+	if cap(buf) < needCap {
+		buf = make([]byte, needCap)
+	} else {
+		buf = buf[:needCap]
+	}
+	var plain []byte
+	defer func() {
+		if len(plain) > 0 {
+			clear(plain)
+		}
+		if cap(buf) <= 64*1024 {
+			*bufPtr = buf[:0]
+			vaultScratchPool.Put(bufPtr)
+		}
+	}()
+	srcB64 := buf[maxDecLen : maxDecLen+len(ctStr)]
+	copy(srcB64, ctStr)
+	nDec, err := base64.StdEncoding.Decode(buf[:maxDecLen], srcB64)
 	if err != nil {
 		return SecretPayload{}, ErrDecryptFailed
 	}
+	sealed := buf[:nDec]
 	cacheKey := aeadCacheKey{id: rec.ID, keyID: rec.KeyID, saltHex: saltStr}
 	kr.aeadMu.RLock()
 	aead := kr.aeadCache[cacheKey]
@@ -549,7 +572,7 @@ func (kr *Keyring) DecryptPayload(rec StoredRecord) (SecretPayload, error) {
 	}
 	var aadBuf [192]byte
 	aad := appendRecordAAD(aadBuf[:0], rec.ID, rec.Kind, rec.Subkind, rec.KeyID)
-	plain, err := aead.Open(sealed[:0], nonceBuf[:], sealed, aad)
+	plain, err = aead.Open(sealed[:0], nonceBuf[:], sealed, aad)
 	if err != nil {
 		return SecretPayload{}, ErrDecryptFailed
 	}
@@ -667,69 +690,85 @@ func (kr *Keyring) AcceptKeyGrant(g VaultKeyGrant, senderPQPub *mldsa.PublicKey)
 func grantTranscript(g VaultKeyGrant) []byte {
 	return []byte(g.KeyID + "|" + g.FromPeerID + "|" + g.ToPeerID + "|" + g.Envelope.RecipientFP + "|" + g.Envelope.CiphertextB64)
 }
-func writeLenPrefixedStr(h interface{ Write([]byte) (int, error) }, s string) {
-	var lenBuf [4]byte
-	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(s)))
-	_, _ = h.Write(lenBuf[:])
-	_, _ = h.Write([]byte(s))
+var vaultScratchPool = sync.Pool{New: func() any { b := make([]byte, 0, 1024); return &b }}
+
+func appendLenPrefixedStr(dst []byte, s string) []byte {
+	dst = binary.BigEndian.AppendUint32(dst, uint32(len(s)))
+	return append(dst, s...)
 }
-func writeLenPrefixedSlice(h interface{ Write([]byte) (int, error) }, items []string) {
-	var lenBuf [4]byte
-	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(items)))
-	_, _ = h.Write(lenBuf[:])
+func appendLenPrefixedSlice(dst []byte, items []string) []byte {
+	dst = binary.BigEndian.AppendUint32(dst, uint32(len(items)))
 	for _, item := range items {
-		writeLenPrefixedStr(h, item)
+		dst = appendLenPrefixedStr(dst, item)
 	}
+	return dst
+}
+func recordTranscriptV2Sum(r StoredRecord) [sha512.Size]byte {
+	bufPtr := vaultScratchPool.Get().(*[]byte)
+	buf := (*bufPtr)[:0]
+	buf = append(buf, r.CiphertextB64...)
+	ctHash := sha512.Sum512(buf)
+	buf = buf[:0]
+	buf = append(buf, r.ID...)
+	buf = append(buf, '|')
+	buf = append(buf, r.Kind...)
+	buf = append(buf, '|')
+	buf = append(buf, r.Subkind...)
+	buf = append(buf, '|')
+	buf = append(buf, r.KeyID...)
+	buf = append(buf, '|')
+	buf = append(buf, r.SaltHex...)
+	buf = append(buf, '|')
+	buf = append(buf, r.NonceHex...)
+	buf = append(buf, '|')
+	buf = append(buf, ctHash[:]...)
+	buf = append(buf, '|')
+	buf = append(buf, r.UpdatedAt...)
+	buf = append(buf, '|')
+	buf = append(buf, r.DeletedAt...)
+	buf = append(buf, '|')
+	buf = append(buf, r.OriginHost...)
+	buf = append(buf, '|')
+	buf = append(buf, r.OriginPeerID...)
+	buf = append(buf, '|')
+	buf = appendLenPrefixedStr(buf, r.Title)
+	buf = appendLenPrefixedStr(buf, r.URL)
+	buf = appendLenPrefixedSlice(buf, r.Hosts)
+	buf = appendLenPrefixedSlice(buf, r.EnvKeys)
+	buf = appendLenPrefixedSlice(buf, r.AllowedBots)
+	buf = appendLenPrefixedStr(buf, r.TargetNodeID)
+	if r.AutoApprove {
+		buf = append(buf, 1)
+	} else {
+		buf = append(buf, 0)
+	}
+	sum := sha512.Sum512(buf)
+	if cap(buf) <= 64*1024 {
+		*bufPtr = buf[:0]
+		vaultScratchPool.Put(bufPtr)
+	}
+	return sum
 }
 func recordTranscriptV2(r StoredRecord) []byte {
-	ctHash, h := sha512.Sum512([]byte(r.CiphertextB64)), sha512.New()
-	_, _ = h.Write([]byte(r.ID))
-	_, _ = h.Write([]byte{'|'})
-	_, _ = h.Write([]byte(r.Kind))
-	_, _ = h.Write([]byte{'|'})
-	_, _ = h.Write([]byte(r.Subkind))
-	_, _ = h.Write([]byte{'|'})
-	_, _ = h.Write([]byte(r.KeyID))
-	_, _ = h.Write([]byte{'|'})
-	_, _ = h.Write([]byte(r.SaltHex))
-	_, _ = h.Write([]byte{'|'})
-	_, _ = h.Write([]byte(r.NonceHex))
-	_, _ = h.Write([]byte{'|'})
-	_, _ = h.Write(ctHash[:])
-	_, _ = h.Write([]byte{'|'})
-	_, _ = h.Write([]byte(r.UpdatedAt))
-	_, _ = h.Write([]byte{'|'})
-	_, _ = h.Write([]byte(r.DeletedAt))
-	_, _ = h.Write([]byte{'|'})
-	_, _ = h.Write([]byte(r.OriginHost))
-	_, _ = h.Write([]byte{'|'})
-	_, _ = h.Write([]byte(r.OriginPeerID))
-	_, _ = h.Write([]byte{'|'})
-	writeLenPrefixedStr(h, r.Title)
-	writeLenPrefixedStr(h, r.URL)
-	writeLenPrefixedSlice(h, r.Hosts)
-	writeLenPrefixedSlice(h, r.EnvKeys)
-	writeLenPrefixedSlice(h, r.AllowedBots)
-	writeLenPrefixedStr(h, r.TargetNodeID)
-	if r.AutoApprove {
-		_, _ = h.Write([]byte{1})
-	} else {
-		_, _ = h.Write([]byte{0})
-	}
-	return h.Sum(nil)
+	sum := recordTranscriptV2Sum(r)
+	return sum[:]
 }
 func recordTranscriptV3(r StoredRecord) []byte {
-	v2 := recordTranscriptV2(r)
-	h := sha512.New()
-	_, _ = h.Write(v2)
-	writeLenPrefixedStr(h, r.SSHHost)
-	var portBuf [4]byte
-	binary.BigEndian.PutUint32(portBuf[:], uint32(r.SSHPort))
-	_, _ = h.Write(portBuf[:])
-	writeLenPrefixedStr(h, r.Username)
-	writeLenPrefixedStr(h, r.SSHPublicKey)
-	writeLenPrefixedSlice(h, r.Tags)
-	return h.Sum(nil)
+	v2 := recordTranscriptV2Sum(r)
+	bufPtr := vaultScratchPool.Get().(*[]byte)
+	buf := (*bufPtr)[:0]
+	buf = append(buf, v2[:]...)
+	buf = appendLenPrefixedStr(buf, r.SSHHost)
+	buf = binary.BigEndian.AppendUint32(buf, uint32(r.SSHPort))
+	buf = appendLenPrefixedStr(buf, r.Username)
+	buf = appendLenPrefixedStr(buf, r.SSHPublicKey)
+	buf = appendLenPrefixedSlice(buf, r.Tags)
+	sum := sha512.Sum512(buf)
+	if cap(buf) <= 64*1024 {
+		*bufPtr = buf[:0]
+		vaultScratchPool.Put(bufPtr)
+	}
+	return sum[:]
 }
 func recordTranscript(r StoredRecord) []byte {
 	return recordTranscriptV3(r)

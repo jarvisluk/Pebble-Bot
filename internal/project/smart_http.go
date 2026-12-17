@@ -12,13 +12,16 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
-	"strconv"
 	"strings"
+	"sync"
 )
 
 const maxReceivePackHeaderBytes, maxReceivePackStatusBytes, maxUploadPackBodyBytes, maxPktLineLen = 4 << 20, 1 << 20, 16 << 20, 65520
 
-var validGitProtocolRe = regexp.MustCompile(`^version=[012](:version=[012])*$`)
+var (
+	validGitProtocolRe   = regexp.MustCompile(`^version=[012](:version=[012])*$`)
+	smartHTTPCopyBufPool = sync.Pool{New: func() any { b := make([]byte, 32*1024); return &b }}
+)
 
 type SmartHTTPAuth struct {
 	AuthorizedNodeID, RefNamespace string
@@ -306,7 +309,9 @@ func (h *SmartHTTPHandler) handleUploadPack(w http.ResponseWriter, r *http.Reque
 	w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, stdoutPipe)
+	bufPtr := smartHTTPCopyBufPool.Get().(*[]byte)
+	_, _ = io.CopyBuffer(w, stdoutPipe, *bufPtr)
+	smartHTTPCopyBufPool.Put(bufPtr)
 	_ = cmd.Wait()
 }
 func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Request, projectID, mirrorPath string, auth SmartHTTPAuth) {
@@ -366,7 +371,9 @@ func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Requ
 	}
 	copyErrCh := make(chan error, 1)
 	go func() {
-		_, cErr := io.Copy(stdinPipe, io.MultiReader(bytes.NewReader(rawHeader), bodyReader))
+		bufPtr := smartHTTPCopyBufPool.Get().(*[]byte)
+		_, cErr := io.CopyBuffer(stdinPipe, io.MultiReader(bytes.NewReader(rawHeader), bodyReader), *bufPtr)
+		smartHTTPCopyBufPool.Put(bufPtr)
 		if _ = stdinPipe.Close(); errors.Is(cErr, ErrPayloadTooLarge) || rawLim.exceeded || (decompLim != nil && decompLim.exceeded) {
 			cancel()
 			copyErrCh <- ErrPayloadTooLarge
@@ -384,7 +391,7 @@ func (h *SmartHTTPHandler) handleReceivePack(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	stdoutWriter.mu.Lock()
-	stdoutBytes := append([]byte(nil), stdoutWriter.buf.Bytes()...)
+	stdoutBytes := stdoutWriter.buf.Bytes()
 	stdoutWriter.mu.Unlock()
 	if waitErr != nil && len(stdoutBytes) == 0 {
 		msg := strings.TrimSpace(stderrBuf.String())
@@ -420,10 +427,20 @@ func parseStrictPktLineLen(lenBuf [4]byte) (int, bool) {
 	}
 	return val, true
 }
+func toLowerASCIIIfNeeded(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'A' && s[i] <= 'Z' {
+			return strings.ToLower(s)
+		}
+	}
+	return s
+}
+
 func parseReceivePackCommands(r io.Reader, maxHeaderBytes int) ([]RefUpdate, []byte, error) {
 	var raw bytes.Buffer
 	var updates []RefUpdate
 	var lenBuf [4]byte
+	var payloadScratch [512]byte
 	for {
 		if _, err := io.ReadFull(r, lenBuf[:]); err != nil {
 			if errors.Is(err, ErrPayloadTooLarge) {
@@ -438,7 +455,7 @@ func parseReceivePackCommands(r io.Reader, maxHeaderBytes int) ([]RefUpdate, []b
 			return nil, nil, newError(ErrCodePayloadTooLarge, "receive-pack command header exceeds limit", ErrPayloadTooLarge)
 		}
 		raw.Write(lenBuf[:])
-		if string(lenBuf[:]) == "0000" {
+		if lenBuf == [4]byte{'0', '0', '0', '0'} {
 			return updates, raw.Bytes(), nil
 		}
 		pktLen, ok := parseStrictPktLineLen(lenBuf)
@@ -449,7 +466,12 @@ func parseReceivePackCommands(r io.Reader, maxHeaderBytes int) ([]RefUpdate, []b
 		if raw.Len()+payloadLen > maxHeaderBytes {
 			return nil, nil, newError(ErrCodePayloadTooLarge, "receive-pack command header exceeds limit", ErrPayloadTooLarge)
 		}
-		payload := make([]byte, payloadLen)
+		var payload []byte
+		if payloadLen <= len(payloadScratch) {
+			payload = payloadScratch[:payloadLen]
+		} else {
+			payload = make([]byte, payloadLen)
+		}
 		if _, err := io.ReadFull(r, payload); err != nil {
 			if errors.Is(err, ErrPayloadTooLarge) {
 				return nil, nil, ErrPayloadTooLarge
@@ -457,21 +479,31 @@ func parseReceivePackCommands(r io.Reader, maxHeaderBytes int) ([]RefUpdate, []b
 			return nil, nil, newError(ErrCodeInvalidGitRequest, "truncated receive-pack pkt-line payload", err)
 		}
 		raw.Write(payload)
-		line := strings.TrimSuffix(string(payload), "\n")
-		var cmdPart string
+		if len(payload) > 0 && payload[len(payload)-1] == '\n' {
+			payload = payload[:len(payload)-1]
+		}
+		var cmdBytes []byte
 		if len(updates) == 0 {
-			cmdPart, _, _ = strings.Cut(line, "\x00")
+			if nulIdx := bytes.IndexByte(payload, 0); nulIdx >= 0 {
+				cmdBytes = payload[:nulIdx]
+			} else {
+				cmdBytes = payload
+			}
 		} else {
-			if strings.ContainsRune(line, '\x00') {
+			if bytes.IndexByte(payload, 0) >= 0 {
 				return nil, nil, newError(ErrCodeInvalidGitRequest, "unexpected NUL byte in subsequent receive-pack command", nil)
 			}
-			cmdPart = line
+			cmdBytes = payload
 		}
-		fields := strings.Split(cmdPart, " ")
-		if len(fields) != 3 {
+		cmdStr := string(cmdBytes)
+		oldSHA, rest1, ok1 := strings.Cut(cmdStr, " ")
+		if !ok1 {
 			return nil, nil, newError(ErrCodeInvalidGitRequest, "malformed receive-pack ref update command", nil)
 		}
-		oldSHA, newSHA, refName := fields[0], fields[1], fields[2]
+		newSHA, refName, ok2 := strings.Cut(rest1, " ")
+		if !ok2 || strings.IndexByte(refName, ' ') >= 0 {
+			return nil, nil, newError(ErrCodeInvalidGitRequest, "malformed receive-pack ref update command", nil)
+		}
 		if err := ValidateRootCommit(oldSHA); err != nil {
 			return nil, nil, newError(ErrCodeInvalidGitRequest, "invalid old object id in receive-pack command", err)
 		}
@@ -481,7 +513,7 @@ func parseReceivePackCommands(r io.Reader, maxHeaderBytes int) ([]RefUpdate, []b
 		if err := ValidateRefName(refName); err != nil {
 			return nil, nil, newError(ErrCodeInvalidRef, fmt.Sprintf("invalid ref name %q in push", refName), err)
 		}
-		updates = append(updates, RefUpdate{OldSHA: strings.ToLower(oldSHA), NewSHA: strings.ToLower(newSHA), Ref: refName})
+		updates = append(updates, RefUpdate{OldSHA: toLowerASCIIIfNeeded(oldSHA), NewSHA: toLowerASCIIIfNeeded(newSHA), Ref: refName})
 	}
 }
 func validateRefUpdateAuth(ref string, auth SmartHTTPAuth) error {
@@ -533,83 +565,109 @@ func extractConfirmedRefUpdates(requested []RefUpdate, rawResp []byte) []RefUpda
 	if len(rawResp) == 0 {
 		return requested
 	}
-	lines := collectStatusPktLines(rawResp)
-	if len(lines) == 0 {
-		return requested
-	}
-	sawReport, unpackOK, okRefs := false, false, make(map[string]bool, len(requested))
-	for _, line := range lines {
-		trimmed := strings.TrimSuffix(line, "\n")
+	sawAny, sawReport, unpackOK := false, false, false
+	okRefs := make(map[string]bool, len(requested))
+	processLine := func(line []byte) {
+		sawAny = true
+		if len(line) > 0 && line[len(line)-1] == '\n' {
+			line = line[:len(line)-1]
+		}
 		switch {
-		case trimmed == "unpack ok":
+		case string(line) == "unpack ok":
 			sawReport, unpackOK = true, true
-		case strings.HasPrefix(trimmed, "unpack "):
+		case bytes.HasPrefix(line, []byte("unpack ")):
 			sawReport, unpackOK = true, false
-		case strings.HasPrefix(trimmed, "ok "):
-			sawReport, okRefs[strings.TrimPrefix(trimmed, "ok ")] = true, true
-		case strings.HasPrefix(trimmed, "ng "):
+		case bytes.HasPrefix(line, []byte("ok ")):
+			sawReport = true
+			okRefs[string(line[3:])] = true
+		case bytes.HasPrefix(line, []byte("ng ")):
 			sawReport = true
 		}
 	}
-	if !sawReport {
+	forEachStatusPktLine(rawResp, processLine)
+	if !sawAny || !sawReport {
 		return requested
 	}
 	if !unpackOK {
 		return nil
 	}
-	var confirmed []RefUpdate
+	confirmed := make([]RefUpdate, 0, len(requested))
 	for _, u := range requested {
-		zzIf(okRefs[u.Ref], func() { confirmed = append(confirmed, u) })
+		if okRefs[u.Ref] {
+			confirmed = append(confirmed, u)
+		}
 	}
 	return confirmed
 }
-func collectStatusPktLines(raw []byte) []string {
-	var sideband1 bytes.Buffer
-	var direct []string
+func forEachStatusPktLine(raw []byte, fn func([]byte)) {
+	var sideband1 []byte
+	var direct [][]byte
 	pos := 0
 	for pos+4 <= len(raw) {
-		hexLen := string(raw[pos : pos+4])
+		n, ok := parseStrictPktLineLen([4]byte(raw[pos : pos+4]))
 		pos += 4
-		if hexLen == "0000" || hexLen == "0001" || hexLen == "0002" {
-			continue
-		}
-		n, err := strconv.ParseInt(hexLen, 16, 32)
-		if err != nil || n < 4 || pos+int(n)-4 > len(raw) {
+		if !ok {
 			break
 		}
-		payload := raw[pos : pos+int(n)-4]
-		pos += int(n) - 4
+		if n <= 2 {
+			continue
+		}
+		if n < 4 || pos+n-4 > len(raw) {
+			break
+		}
+		payload := raw[pos : pos+n-4]
+		pos += n - 4
 		if len(payload) == 0 {
 			continue
 		}
 		switch payload[0] {
 		case 1:
-			sideband1.Write(payload[1:])
+			if sideband1 == nil {
+				sideband1 = make([]byte, 0, len(raw))
+			}
+			sideband1 = append(sideband1, payload[1:]...)
 		case 2, 3:
 		default:
-			direct = append(direct, string(payload))
+			direct = append(direct, payload)
 		}
 	}
-	if sideband1.Len() > 0 {
-		return parsePlainPktLines(sideband1.Bytes())
+	if len(sideband1) > 0 {
+		forEachPlainPktLine(sideband1, fn)
+		return
 	}
-	return direct
+	for _, line := range direct {
+		fn(line)
+	}
+}
+func forEachPlainPktLine(raw []byte, fn func([]byte)) {
+	pos := 0
+	for pos+4 <= len(raw) {
+		n, ok := parseStrictPktLineLen([4]byte(raw[pos : pos+4]))
+		pos += 4
+		if !ok {
+			break
+		}
+		if n <= 2 {
+			continue
+		}
+		if n < 4 || pos+n-4 > len(raw) {
+			break
+		}
+		fn(raw[pos : pos+n-4])
+		pos += n - 4
+	}
+}
+func collectStatusPktLines(raw []byte) []string {
+	var out []string
+	forEachStatusPktLine(raw, func(line []byte) {
+		out = append(out, string(line))
+	})
+	return out
 }
 func parsePlainPktLines(raw []byte) []string {
 	var out []string
-	pos := 0
-	for pos+4 <= len(raw) {
-		hexLen := string(raw[pos : pos+4])
-		pos += 4
-		if hexLen == "0000" || hexLen == "0001" || hexLen == "0002" {
-			continue
-		}
-		n, err := strconv.ParseInt(hexLen, 16, 32)
-		if err != nil || n < 4 || pos+int(n)-4 > len(raw) {
-			break
-		}
-		out = append(out, string(raw[pos:pos+int(n)-4]))
-		pos += int(n) - 4
-	}
+	forEachPlainPktLine(raw, func(line []byte) {
+		out = append(out, string(line))
+	})
 	return out
 }

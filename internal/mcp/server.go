@@ -80,6 +80,29 @@ type rpcError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
 }
+type mcpEmptyObject struct{}
+type mcpServerInfo struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+type mcpCapabilities struct {
+	Tools mcpEmptyObject `json:"tools"`
+}
+type mcpInitializeResult struct {
+	ProtocolVersion string          `json:"protocolVersion"`
+	Capabilities    mcpCapabilities `json:"capabilities"`
+	ServerInfo      mcpServerInfo   `json:"serverInfo"`
+}
+type mcpTextContent struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+type mcpToolCallResult struct {
+	Content [1]mcpTextContent `json:"content"`
+	IsError bool              `json:"isError"`
+}
+
+var mcpRespBufPool = sync.Pool{New: func() any { return bytes.NewBuffer(make([]byte, 0, 512)) }}
 
 func readRPCFrame(br *bufio.Reader, maxBytes int) ([]byte, error) {
 	zzSet(maxBytes <= 0, &maxBytes, defaultMaxRPCFrameBytes)
@@ -197,14 +220,18 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 		serveCancel()
 	}
 	writeResp := func(resp rpcResponse) error {
-		b, err := json.Marshal(resp)
-		if err != nil {
-			return err
+		buf := mcpRespBufPool.Get().(*bytes.Buffer)
+		buf.Reset()
+		err := json.NewEncoder(buf).Encode(resp)
+		if err == nil {
+			writeMu.Lock()
+			_, err = w.Write(buf.Bytes())
+			writeMu.Unlock()
 		}
-		b = append(b, '\n')
-		writeMu.Lock()
-		_, err = w.Write(b)
-		writeMu.Unlock()
+		if buf.Cap() <= 64*1024 {
+			buf.Reset()
+			mcpRespBufPool.Put(buf)
+		}
 		return err
 	}
 	type inFlightReq struct {
@@ -372,9 +399,9 @@ func (s *Server) handle(ctx context.Context, req rpcRequest) (resp rpcResponse) 
 	case "initialize":
 		ver := strings.TrimSpace(protocol.AppVersion)
 		ver = cmp.Or(ver, "0.1.0")
-		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{"protocolVersion": "2024-11-05", "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]any{"name": config.MCPServerName, "version": ver}}}
+		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: mcpInitializeResult{ProtocolVersion: "2024-11-05", Capabilities: mcpCapabilities{}, ServerInfo: mcpServerInfo{Name: config.MCPServerName, Version: ver}}}
 	case "ping":
-		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}
+		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: mcpEmptyObject{}}
 	case "tools/list":
 		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: s.visibleToolsJSON(ctx)}
 	case "tools/call":
@@ -386,7 +413,7 @@ func (s *Server) handle(ctx context.Context, req rpcRequest) (resp rpcResponse) 
 			return rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32602, Message: "invalid tools/call params"}}
 		}
 		text, isErr := s.callTool(ctx, params.Name, params.Arguments)
-		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{"content": []map[string]any{{"type": "text", "text": text}}, "isError": isErr}}
+		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: mcpToolCallResult{Content: [1]mcpTextContent{{Type: "text", Text: text}}, IsError: isErr}}
 	default:
 		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Error: &rpcError{Code: -32601, Message: fmt.Sprintf("method %q not found", req.Method)}}
 	}

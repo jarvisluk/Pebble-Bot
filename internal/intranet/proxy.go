@@ -26,6 +26,24 @@ type DialTargetFunc func(ctx context.Context, target string, port int) (net.Conn
 
 const sessionCookieName, sessionTicketParam, hubAuthCookieName, sessionIdleTTL = "__pebble_intranet_tok", "__pebble_ticket", "bot_hub_token", 20 * time.Minute
 
+type proxyBufPool struct{ pool sync.Pool }
+
+func (p *proxyBufPool) Get() []byte {
+	if v := p.pool.Get(); v != nil {
+		return *(v.(*[]byte))
+	}
+	return make([]byte, 32*1024)
+}
+
+func (p *proxyBufPool) Put(b []byte) {
+	if cap(b) >= 32*1024 && cap(b) <= 64*1024 {
+		b = b[:cap(b)]
+		p.pool.Put(&b)
+	}
+}
+
+var sharedProxyBufferPool = &proxyBufPool{}
+
 type BrowserSession struct {
 	ID         string `json:"id"`
 	Target     string `json:"target"`
@@ -169,7 +187,7 @@ func (m *SessionManager) OpenOrReuse(target, deviceName string, remotePort int, 
 	remotePortStr := strconv.Itoa(remotePort)
 	tokenBytes := []byte(sess.token)
 	rp := &httputil.ReverseProxy{
-		Transport: tr, FlushInterval: -1,
+		Transport: tr, FlushInterval: -1, BufferPool: sharedProxyBufferPool,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme, pr.Out.URL.Host, pr.Out.Host = "http", upstreamHost, upstreamHost
 			stripInternalCookies(pr.Out)

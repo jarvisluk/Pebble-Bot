@@ -50,7 +50,9 @@ type AdaptiveTransport struct {
 	directConnect   DirectMeshConnectFunc
 	onDirectUpgrade func()
 
-	h2cState atomic.Int32
+	h2cState        atomic.Int32
+	directUpgraded  atomic.Bool
+	directRawHeader atomic.Pointer[string]
 
 	mu            sync.Mutex
 	closed        bool
@@ -144,9 +146,7 @@ func NewAdaptiveTransport(baseDial func(context.Context) (net.Conn, error), opts
 }
 
 func (t *AdaptiveTransport) IsDirectUpgraded() bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.directDial != nil
+	return t.directUpgraded.Load()
 }
 
 func (t *AdaptiveTransport) IsH2CEnabled() bool {
@@ -161,7 +161,13 @@ func isUpgradeHTTPRequest(req *http.Request) bool {
 		return true
 	}
 	for _, v := range req.Header.Values("Connection") {
-		for _, tok := range strings.Split(v, ",") {
+		for rem := v; rem != ""; {
+			var tok string
+			if idx := strings.IndexByte(rem, ','); idx >= 0 {
+				tok, rem = rem[:idx], rem[idx+1:]
+			} else {
+				tok, rem = rem, ""
+			}
 			if strings.EqualFold(strings.TrimSpace(tok), "upgrade") {
 				return true
 			}
@@ -235,6 +241,8 @@ func (t *AdaptiveTransport) demoteDirect(failedLink string) {
 		t.directDial = nil
 		t.directClose = nil
 		t.directLink = ""
+		t.directUpgraded.Store(false)
+		t.directRawHeader.Store(nil)
 		if failedLink != "" {
 			t.lastFailLink = failedLink
 			t.lastFailUntil = time.Now().Add(t.upgradeCooldown)
@@ -250,13 +258,24 @@ func (t *AdaptiveTransport) maybeUpgradeDirectMesh(rawHeader string) {
 	if !t.allowDirect {
 		return
 	}
+	if t.directUpgraded.Load() {
+		if prev := t.directRawHeader.Load(); prev != nil && *prev == rawHeader {
+			return
+		}
+	}
 	directLink := sanitizeDirectMeshLink(rawHeader)
 	if directLink == "" {
 		return
 	}
 	now := time.Now()
 	t.mu.Lock()
-	if t.closed || t.directLink == directLink || t.probingLink == directLink {
+	if t.closed || t.probingLink == directLink {
+		t.mu.Unlock()
+		return
+	}
+	if t.directLink == directLink {
+		hdr := rawHeader
+		t.directRawHeader.Store(&hdr)
 		t.mu.Unlock()
 		return
 	}
@@ -297,6 +316,9 @@ func (t *AdaptiveTransport) maybeUpgradeDirectMesh(rawHeader string) {
 		t.directDial = dialFn
 		t.directClose = closeFn
 		t.directLink = directLink
+		t.directUpgraded.Store(true)
+		hdr := rawHeader
+		t.directRawHeader.Store(&hdr)
 		t.lastFailLink = ""
 		t.lastFailUntil = time.Time{}
 		t.mu.Unlock()
@@ -391,6 +413,8 @@ func (t *AdaptiveTransport) Close() error {
 	t.directDial = nil
 	t.directClose = nil
 	t.directLink = ""
+	t.directUpgraded.Store(false)
+	t.directRawHeader.Store(nil)
 	t.mu.Unlock()
 	t.h1Tr.CloseIdleConnections()
 	t.h2Tr.CloseIdleConnections()

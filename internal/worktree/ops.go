@@ -445,9 +445,14 @@ func prepareIntentToAddIndex(ctx context.Context, repoDir string) (tmpDir, idxPa
 	}
 	idxPath = filepath.Join(tmpDir, "index")
 	copied := false
-	if relIdx, gerr := RunGit(ctx, repoDir, nil, "rev-parse", "--git-path", "index"); gerr == nil && strings.TrimSpace(relIdx) != "" {
-		srcIdx := strings.TrimSpace(relIdx)
+	srcIdx := ""
+	if _, gitDir, _, ok := resolveGitDirFast(repoDir); ok && gitDir != "" {
+		srcIdx = filepath.Join(gitDir, "index")
+	} else if relIdx, gerr := RunGit(ctx, repoDir, nil, "rev-parse", "--git-path", "index"); gerr == nil && strings.TrimSpace(relIdx) != "" {
+		srcIdx = strings.TrimSpace(relIdx)
 		zzIf(!filepath.IsAbs(srcIdx), func() { srcIdx = filepath.Join(repoDir, srcIdx) })
+	}
+	if srcIdx != "" {
 		if raw, rerr := os.ReadFile(srcIdx); rerr == nil {
 			if werr := os.WriteFile(idxPath, raw, 0o600); werr == nil {
 				copied = true
