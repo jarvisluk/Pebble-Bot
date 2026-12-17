@@ -155,8 +155,20 @@ class PebbleStore(context: Context) {
     fun dismissUpdateBanner() { val ver = updateStatus?.latest?.version.orEmpty(); if (ver.isEmpty()) return; dismissedUpdateVersion = ver; if (!isEphemeralSession) { prefs.edit().putString("pebble.dismissedUpdate", ver).apply() } }
     val effectiveSelfHostId: String
         get() = serverInfo?.hostId?.trim()?.takeIf { it.isNotEmpty() } ?: clusterStatus?.selfHostId?.trim()?.takeIf { it.isNotEmpty() } ?: clusterStatus?.activeHostId?.trim()?.takeIf { it.isNotEmpty() } ?: ""
+    val effectiveSelfDeviceName: String
+        get() {
+            val sid = effectiveSelfHostId
+            return nodes.firstOrNull { sid.isNotEmpty() && it.id == sid }?.name?.trim()?.takeIf { it.isNotEmpty() }
+                ?: clusterStatus?.hosts.orEmpty().firstOrNull { it.isSelf || (sid.isNotEmpty() && it.hostId == sid) }?.name?.trim()?.takeIf { it.isNotEmpty() }
+                ?: clusterStatus?.peers.orEmpty().firstOrNull { it.isSelf || (sid.isNotEmpty() && it.id == sid) }?.name?.trim()?.takeIf { it.isNotEmpty() }
+                ?: settings?.node?.name?.trim()?.takeIf { it.isNotEmpty() }
+                ?: activeServer?.label?.trim()?.takeIf { it.isNotEmpty() }
+                ?: sid
+        }
+    val effectiveSelfDesktopTarget: String
+        get() = effectiveSelfHostId.takeIf { it.isNotEmpty() }?.let { "host:$it" } ?: "local"
     fun isLocalDesktopTarget(target: String): Boolean = Companion.isLocalDesktopTarget(target = target, selfHostId = effectiveSelfHostId, targets = desktopTargets)
-    fun desktopTargetDisplayName(target: DesktopTarget): String { val raw = target.name?.trim().orEmpty(); if (raw.isNotEmpty() && raw != "This Device") { return raw }; return if (target.id == "local") t("localDesktopName") else target.id }
+    fun desktopTargetDisplayName(target: DesktopTarget): String { val raw = target.name?.trim().orEmpty(); if (raw.isNotEmpty() && raw != "This Device") { return raw }; return if (target.id == "local") effectiveSelfDeviceName.ifEmpty { target.id } else target.id }
     companion object {
         internal val DEFAULT_ACTIVE_CHAT_OWNER = Any(); fun isSemVerNewer(candidate: String, current: String): Boolean = isSemVerNewerImpl(candidate, current)
         fun supportsCapability(cap: String, serverInfo: ServerInfo?, unsupportedCaps: Set<String> = emptySet()): Boolean { if (cap in unsupportedCaps) return false; if (serverInfo != null) { return serverInfo.capabilities?.contains(cap) == true }; if (cap == "desktop.v2" || cap.startsWith("desktop.v2_")) { return false }; return true }

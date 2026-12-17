@@ -254,7 +254,19 @@ struct MemorySemanticStatus: Codable, Hashable {
         return (model ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             == modelId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
-    func installedDeviceLabels(forModel modelId: String, localReady: Bool, thisDeviceLabel: String) -> [String] { var out: [String] = []; if localReady && !thisDeviceLabel.isEmpty { out.append(thisDeviceLabel) }; for peer in remotePeers(forModel: modelId) { let label = (peer.name.isEmpty ? peer.peerId : peer.name).trimmingCharacters(in: .whitespacesAndNewlines); if !label.isEmpty && !out.contains(label) { out.append(label) } }; return out }
+    func installedDeviceLabels(forModel modelId: String, localReady: Bool, thisDeviceLabel: String) -> [String] {
+        let want = modelId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var out: [String] = []
+        for peer in (meshPeers ?? []) {
+            let hasModel = (peer.models ?? []).contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == want }
+            guard hasModel else { continue }
+            let label = (peer.name.isEmpty ? peer.peerId : peer.name).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !label.isEmpty && !out.contains(label) { out.append(label) }
+        }
+        let fallback = thisDeviceLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if localReady && !fallback.isEmpty && !out.contains(fallback) { out.insert(fallback, at: 0) }
+        return out
+    }
 }
 struct MemoryList: Codable { var backend: String?; var installed: Bool?; var available: Bool?; var error: String?; var magpie: MemoryMagpieStatus?; var semantic: MemorySemanticStatus?; var counts: MemoryCounts?; var items: [MemoryItem]? }
 struct MemoryIndexDoc: Codable, Hashable { var ok: Bool?; var path: String?; var content: String?; var lines: Int?; var maxLines: Int? }

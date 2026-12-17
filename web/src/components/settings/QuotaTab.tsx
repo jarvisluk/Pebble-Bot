@@ -7,6 +7,7 @@ import { formatClockTimeWithSeconds24, formatShortMonthDayTime24 } from '../../l
 interface QuotaTabProps {
   active: boolean;
   selfHostId?: string;
+  selfDeviceName?: string;
   nodes: NodeInfo[];
   lang: ResolvedLang;
   onToast: (msg: string) => void;
@@ -14,10 +15,8 @@ interface QuotaTabProps {
 }
 
 interface QuotaMachineTarget {
-  cacheKey: string;
-  peerId: string; // empty string = local host
+  peerId: string;
   name: string;
-  isLocal: boolean;
 }
 
 const QUOTA_CACHE_STORAGE_KEY = 'pebble.quotaCache.v1';
@@ -95,7 +94,7 @@ function bucketTone(b: QuotaBucket): 'disabled' | 'low' | 'warn' | 'ok' {
   return 'ok';
 }
 
-export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, nodes, lang, onToast, onOpenModels }) => {
+export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, selfDeviceName, nodes, lang, onToast, onOpenModels }) => {
   const t = useCallback((k: string, vars?: Record<string, string | number>) => translate(lang, k, vars), [lang]);
   const [byNode, setByNode] = useState<Record<string, HarnessQuotasResponse>>(() => ({ ...readQuotaCache() }));
   const [nodeErrors, setNodeErrors] = useState<Record<string, string>>({});
@@ -104,28 +103,29 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, nodes, l
   const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
 
   const machines = useMemo<QuotaMachineTarget[]>(() => {
-    const localNode = selfHostId ? nodes.find((n) => n.id === selfHostId) : undefined;
-    const localKey = selfHostId || '__local__';
-    const localName = localNode?.name || byNode[localKey]?.peerName || t('quotaThisDevice');
-    const list: QuotaMachineTarget[] = [
-      { cacheKey: localKey, peerId: '', name: localName, isLocal: true },
-    ];
-    const remotes = nodes
-      .filter((n) => n.connected && (!selfHostId || n.id !== selfHostId))
-      .sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id));
-    for (const n of remotes) {
-      list.push({
-        cacheKey: n.id,
+    const byId = new Map<string, QuotaMachineTarget>();
+    for (const n of nodes) {
+      if (!n.connected || !n.id) continue;
+      const key = n.id.toLowerCase();
+      if (byId.has(key)) continue;
+      byId.set(key, {
         peerId: n.id,
-        name: n.name || n.id,
-        isLocal: false,
+        name: n.name || byNode[n.id]?.peerName || n.id,
       });
     }
-    return list;
-  }, [nodes, selfHostId, byNode, t]);
+    if (selfHostId && !byId.has(selfHostId.toLowerCase())) {
+      const selfNode = nodes.find((n) => n.id.toLowerCase() === selfHostId.toLowerCase());
+      byId.set(selfHostId.toLowerCase(), {
+        peerId: selfHostId,
+        name: selfNode?.name || selfDeviceName || byNode[selfHostId]?.peerName || selfHostId,
+      });
+    }
+    return Array.from(byId.values()).sort((a, b) => (a.name || a.peerId).localeCompare(b.name || b.peerId));
+  }, [nodes, selfHostId, selfDeviceName, byNode]);
 
   const loadAll = useCallback(async (fresh = false) => {
-    const hasAnyCached = machines.some((m) => Boolean(readQuotaCache()[m.cacheKey]));
+    if (machines.length === 0) return;
+    const hasAnyCached = machines.some((m) => Boolean(readQuotaCache()[m.peerId]));
     if (fresh) {
       setRefreshing(true);
     } else if (!hasAnyCached) {
@@ -136,9 +136,8 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, nodes, l
         machines.map(async (m) => {
           const params = new URLSearchParams();
           if (fresh) params.set('fresh', '1');
-          if (m.peerId) params.set('peerId', m.peerId);
-          const qs = params.toString();
-          const resp = await api<HarnessQuotasResponse>(`/api/harnesses/quota${qs ? `?${qs}` : ''}`);
+          params.set('peerId', m.peerId);
+          const resp = await api<HarnessQuotasResponse>(`/api/harnesses/quota?${params.toString()}`);
           return { machine: m, resp };
         }),
       );
@@ -149,11 +148,11 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, nodes, l
         const res = results[i];
         const m = machines[i];
         if (res.status === 'fulfilled') {
-          nextCache[m.cacheKey] = res.value.resp;
+          nextCache[m.peerId] = res.value.resp;
         } else {
           const msg = res.reason instanceof Error ? res.reason.message : String(res.reason);
           if (msg !== 'unauthorized') {
-            nextErrors[m.cacheKey] = msg;
+            nextErrors[m.peerId] = msg;
             if (!firstErr) firstErr = msg;
           }
         }
@@ -179,7 +178,7 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, nodes, l
     let best = '';
     let bestMs = 0;
     for (const m of machines) {
-      const ts = byNode[m.cacheKey]?.fetchedAt;
+      const ts = byNode[m.peerId]?.fetchedAt;
       if (!ts) continue;
       const ms = Date.parse(ts);
       if (!Number.isNaN(ms) && ms > bestMs) {
@@ -199,11 +198,11 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, nodes, l
 
   const machineViews = useMemo(() => {
     return machines.map((m) => {
-      const resp = byNode[m.cacheKey];
+      const resp = byNode[m.peerId];
       const quotas = resp?.quotas || [];
       const liveQuotas = quotas.filter((q) => q.installed && q.status === 'ok');
       const issueQuotas = quotas.filter((q) => q.installed && (q.status === 'needs_login' || q.status === 'error'));
-      const err = nodeErrors[m.cacheKey] || '';
+      const err = nodeErrors[m.peerId] || '';
       return {
         machine: m,
         resp,
@@ -223,19 +222,21 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, nodes, l
     return !loading && machineViews.length > 0 && machineViews.every((mv) => Boolean(mv.resp) && !mv.hasContent);
   }, [loading, machineViews]);
 
+  const firstPeerId = visibleMachines[0]?.machine.peerId || machines[0]?.peerId || '';
+
   const isExpanded = useCallback((m: QuotaMachineTarget): boolean => {
-    if (Object.prototype.hasOwnProperty.call(expandedMap, m.cacheKey)) {
-      return Boolean(expandedMap[m.cacheKey]);
+    if (Object.prototype.hasOwnProperty.call(expandedMap, m.peerId)) {
+      return Boolean(expandedMap[m.peerId]);
     }
-    return m.isLocal;
-  }, [expandedMap]);
+    return m.peerId === firstPeerId;
+  }, [expandedMap, firstPeerId]);
 
   const toggleMachine = useCallback((m: QuotaMachineTarget) => {
     setExpandedMap((prev) => {
-      const cur = Object.prototype.hasOwnProperty.call(prev, m.cacheKey) ? Boolean(prev[m.cacheKey]) : m.isLocal;
-      return { ...prev, [m.cacheKey]: !cur };
+      const cur = Object.prototype.hasOwnProperty.call(prev, m.peerId) ? Boolean(prev[m.peerId]) : m.peerId === firstPeerId;
+      return { ...prev, [m.peerId]: !cur };
     });
-  }, []);
+  }, [firstPeerId]);
 
   const statusMeta = (q: HarnessQuota): { label: string; cls: string } => {
     switch (q.status) {
@@ -298,7 +299,7 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, nodes, l
         if (!mv.resp && loading) return null;
         const expanded = isExpanded(mv.machine);
         return (
-          <div key={mv.machine.cacheKey} className="set-group quota-machine-group">
+          <div key={mv.machine.peerId} className="set-group quota-machine-group">
             <div className="set-card quota-machine-card">
               <button
                 type="button"
@@ -313,7 +314,6 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, nodes, l
                 </span>
                 <span className="quota-machine-title">
                   <span className="quota-machine-name">{mv.machine.name}</span>
-                  {mv.machine.isLocal && <span className="quota-plan-badge">{t('quotaThisDevice')}</span>}
                 </span>
                 <span className="quota-machine-badges">
                   {mv.liveQuotas.length > 0 && (

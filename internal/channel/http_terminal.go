@@ -48,13 +48,13 @@ type TerminalTarget struct {
 }
 
 func (s *HTTPServer) handleTerminalTargets(w http.ResponseWriter, r *http.Request) {
-	selfHostID, localHostName := s.selfHostID(), "This Device"
-	if hn := cachedOSHostName(); hn != "" {
-		localHostName = hn
-	} else if selfHostID != "" && selfHostID != "pebble" {
-		localHostName = selfHostID
+	selfHostID := strings.TrimSpace(s.selfHostID())
+	localHostName := cmp.Or(s.localDeviceDisplayName(), selfHostID)
+	selfTargetID, selfKind := "local", "local"
+	if selfHostID != "" {
+		selfTargetID, selfKind = "host:"+selfHostID, "host"
 	}
-	targets, seen := []TerminalTarget{{ID: "local", Name: localHostName, Local: true, HostID: selfHostID, OS: runtime.GOOS, Arch: runtime.GOARCH, Online: true, Kind: "local"}}, map[string]bool{"local": true}
+	targets, seen := []TerminalTarget{{ID: selfTargetID, Name: localHostName, Local: true, HostID: selfHostID, OS: runtime.GOOS, Arch: runtime.GOARCH, Online: true, Kind: selfKind}}, map[string]bool{"local": true, strings.ToLower(selfTargetID): true}
 	if selfHostID != "" {
 		seen[strings.ToLower(selfHostID)], seen["host:"+strings.ToLower(selfHostID)] = true, true
 	}
@@ -240,7 +240,7 @@ func (s *HTTPServer) openPeerTerminal(ctx context.Context, botID string, req hub
 		return nil, fmt.Errorf("connect to peer %s: %w", peer.ID, err)
 	}
 	defer cleanup()
-	forwardBody := map[string]any{"target": "local"}
+	forwardBody := map[string]any{"target": "host:" + peer.ID}
 	if tid := strings.TrimSpace(req.TaskID); tid != "" {
 		forwardBody["taskId"] = tid
 	}

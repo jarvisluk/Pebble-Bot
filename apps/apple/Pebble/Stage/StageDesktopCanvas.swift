@@ -294,7 +294,8 @@ struct StageDesktopCanvas: View {
         if let found = allTargets.first(where: { $0.id == target }) {
             return hub.desktopTargetDisplayName(found)
         }
-        return target == "local" ? hub.t("localDesktopName") : target
+        if target == "local", !hub.selfDeviceDisplayName.isEmpty { return hub.selfDeviceDisplayName }
+        return target.hasPrefix("host:") ? String(target.dropFirst(5)) : target
     }
     var body: some View {
         let canvas = VStack(spacing: 0) {
@@ -303,8 +304,9 @@ struct StageDesktopCanvas: View {
                     if hub.activeDesktopTarget.temporary {
                         let tempLabel = Text(hub.t("tempDesktopBanner", ["name": hub.activeDesktopTarget.name ?? hub.activeDesktopTarget.target])).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.stageText)
                         let switchBtn = Button(hub.t("switchBackLocal")) {
-                            feedbackCount += 1; target = "local"
-                            Task { try? await hub.setActiveDesktopTarget("local") }
+                            let defTarget = hub.defaultDesktopTargetId
+                            feedbackCount += 1; target = defTarget
+                            Task { try? await hub.setActiveDesktopTarget(defTarget) }
                         }.buttonStyle(.bordered)
                         .controlSize(platformControlSize)
                         .tint(p.stageText)

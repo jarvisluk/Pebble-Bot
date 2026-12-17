@@ -100,6 +100,11 @@ func (h *Hub) isLocalTerminalTarget(raw string) bool {
 			return true
 		}
 	}
+	if nodeID := strings.TrimSpace(h.NodeSettings().ID); nodeID != "" {
+		if strings.EqualFold(t, nodeID) || strings.EqualFold(t, "host:"+nodeID) {
+			return true
+		}
+	}
 	if mn := h.MeshNode(); mn != nil {
 		if parsed, err := mesh.ParsePeerID(t); err == nil && parsed == mn.PeerID() {
 			return true
@@ -108,13 +113,18 @@ func (h *Hub) isLocalTerminalTarget(raw string) bool {
 	return false
 }
 func (h *Hub) localTerminalHostName() string {
+	if h != nil {
+		if name := strings.TrimSpace(h.NodeSettings().Name); name != "" {
+			return name
+		}
+	}
 	if hn, err := os.Hostname(); err == nil && strings.TrimSpace(hn) != "" {
 		return strings.TrimSpace(hn)
 	}
-	if id := strings.TrimSpace(h.HostID()); id != "" && id != "pebble" {
+	if id := strings.TrimSpace(h.HostID()); id != "" {
 		return id
 	}
-	return "local"
+	return ""
 }
 
 type meshSSHBackend struct {
@@ -187,7 +197,11 @@ func (h *Hub) CreateTerminal(botID string, req CreateTerminalRequest) (terminal.
 		if err != nil {
 			return terminal.SessionInfo{}, err
 		}
-		sess, err := h.Terminals().Create(terminal.CreateOptions{BotID: botID, TaskID: strings.TrimSpace(req.TaskID), Title: strings.TrimSpace(req.Title), Target: "local", TargetName: h.localTerminalHostName(), Cwd: cwd, Cols: req.Cols, Rows: req.Rows, InitialCommand: req.InitialCommand})
+		canonicalTarget := "local"
+		if selfID := strings.TrimSpace(h.HostID()); selfID != "" {
+			canonicalTarget = "host:" + selfID
+		}
+		sess, err := h.Terminals().Create(terminal.CreateOptions{BotID: botID, TaskID: strings.TrimSpace(req.TaskID), Title: strings.TrimSpace(req.Title), Target: canonicalTarget, TargetName: h.localTerminalHostName(), Cwd: cwd, Cols: req.Cols, Rows: req.Rows, InitialCommand: req.InitialCommand})
 		if err != nil {
 			return terminal.SessionInfo{}, err
 		}

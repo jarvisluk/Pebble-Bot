@@ -200,7 +200,8 @@ func TestTerminalTargetsAndPeerRemoteTerminal(t *testing.T) {
 	if len(targetsPayload.Targets) < 2 {
 		t.Fatalf("expected at least 2 terminal targets, got %+v", targetsPayload.Targets)
 	}
-	tbFailIf(t, targetsPayload.Targets[0].ID != "local" || !targetsPayload.Targets[0].Local, "expected first target to be local, got %+v", targetsPayload.Targets[0])
+	wantSelfTarget := "host:" + localSrv.selfHostID()
+	tbFailIf(t, targetsPayload.Targets[0].ID != wantSelfTarget || !targetsPayload.Targets[0].Local || targetsPayload.Targets[0].Name == "This Device", "expected first target to be %s, got %+v", wantSelfTarget, targetsPayload.Targets[0])
 	tbFailIf(t, targetsPayload.Targets[1].ID != "host:mac-mini" || targetsPayload.Targets[1].Name != "Mac mini", "expected second target host:mac-mini, got %+v", targetsPayload.Targets[1])
 	createResp := doReq(http.MethodPost, "/api/bots/slate/terminals", `{"target":"host:mac-mini","command":"echo REMOTE_PEER_TERM_OK"}`)
 	tbFailIf(t, createResp.StatusCode != http.StatusOK, "POST remote terminal status = %d", createResp.StatusCode)

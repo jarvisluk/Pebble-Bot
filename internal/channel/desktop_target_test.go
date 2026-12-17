@@ -50,7 +50,8 @@ func TestDesktopTargetHTTP(t *testing.T) {
 		ActiveTarget hub.ActiveDesktopTarget `json:"activeTarget"`
 	}
 	tbMust(t, json.Unmarshal(rec.Body.Bytes(), &targetsResp))
-	tbFailIf(t, targetsResp.ActiveTarget.Target != "local" || targetsResp.ActiveTarget.Temporary, "expected initial local target, got %+v", targetsResp.ActiveTarget)
+	wantSelfTarget := "host:" + s.selfHostID()
+	tbFailIf(t, targetsResp.ActiveTarget.Target != wantSelfTarget || targetsResp.ActiveTarget.Temporary, "expected initial self target %s, got %+v", wantSelfTarget, targetsResp.ActiveTarget)
 	rec, req = httptest.NewRecorder(), httptest.NewRequest(http.MethodPut, "/api/desktop/target", strings.NewReader(`{"target":"macbook","ttlMinutes":15}`))
 	s.handleDesktopTargetSet(rec, req)
 	tbLazyF(t, rec.Code != http.StatusOK, "PUT /api/desktop/target status=%d body=%s", func() []any { return []any{rec.Code, rec.Body.String()} })
@@ -63,7 +64,7 @@ func TestDesktopTargetHTTP(t *testing.T) {
 	s.handleDesktopTargetSet(rec, req)
 	tbLazyF(t, rec.Code != http.StatusOK, "PUT /api/desktop/target local status=%d body=%s", func() []any { return []any{rec.Code, rec.Body.String()} })
 	tbMust(t, json.Unmarshal(rec.Body.Bytes(), &setResp))
-	tbFailIf(t, setResp.ActiveTarget.Target != "local" || setResp.ActiveTarget.Temporary, "expected local target, got %+v", setResp.ActiveTarget)
+	tbFailIf(t, setResp.ActiveTarget.Target != wantSelfTarget || setResp.ActiveTarget.Temporary, "expected canonical self target %s, got %+v", wantSelfTarget, setResp.ActiveTarget)
 }
 func TestBotBindingHTTPAndNodeExecForwarding(t *testing.T) {
 	t.Parallel()

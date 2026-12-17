@@ -153,9 +153,9 @@ func (s *HTTPServer) handlePatchNode(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ns := s.hub.NodeSettings()
-		id := ns.ID
-		id = cmp.Or(id, "local")
-		writeJSON(w, http.StatusOK, map[string]any{"id": id, "name": ns.Name, "isLocal": true, "priorityTier": ns.PriorityTier, "priorityWeight": ns.PriorityWeight})
+		id := cmp.Or(strings.TrimSpace(ns.ID), strings.TrimSpace(s.selfHostID()))
+		name := cmp.Or(strings.TrimSpace(ns.Name), s.localDeviceDisplayName(), id)
+		writeJSON(w, http.StatusOK, map[string]any{"id": id, "name": name, "isSelf": true, "priorityTier": ns.PriorityTier, "priorityWeight": ns.PriorityWeight})
 		return
 	}
 	updated, err := s.nodes().SetPriority(nodeID, req.PriorityTier, req.PriorityWeight)

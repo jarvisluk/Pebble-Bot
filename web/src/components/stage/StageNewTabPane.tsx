@@ -56,7 +56,7 @@ export const StageNewTabPane: React.FC<StageNewTabPaneProps> = ({
     (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars),
     [lang]
   );
-  const [showingSubBots, setShowingSubBots] = useState(false); const [browserLauncherOpen, setBrowserLauncherOpen] = useState(false); const [services, setServices] = useState<IntranetServiceItem[]>([]); const [selfHostId, setSelfHostId] = useState<string>(''); const [selfDeviceName, setSelfDeviceName] = useState<string>(''); const [loadingServices, setLoadingServices] = useState(false); const [targetIn, setTargetIn] = useState<string>('local'); const [portIn, setPortIn] = useState<string>(''); const [pathIn, setPathIn] = useState<string>('');
+  const [showingSubBots, setShowingSubBots] = useState(false); const [browserLauncherOpen, setBrowserLauncherOpen] = useState(false); const [services, setServices] = useState<IntranetServiceItem[]>([]); const [selfHostId, setSelfHostId] = useState<string>(''); const [selfDeviceName, setSelfDeviceName] = useState<string>(''); const [loadingServices, setLoadingServices] = useState(false); const [targetIn, setTargetIn] = useState<string>(''); const [portIn, setPortIn] = useState<string>(''); const [pathIn, setPathIn] = useState<string>('');
   const loadServices = useCallback(async (force = false) => {
     setLoadingServices(true);
     try {
@@ -71,10 +71,15 @@ export const StageNewTabPane: React.FC<StageNewTabPaneProps> = ({
     if (!onOpenBrowser) return; void loadServices(false);
   }, [onOpenBrowser, loadServices]);
   const browserDevices = useMemo(() => {
-    const out: Array<{ target: string; label: string; }> = []; const seen = new Set<string>(); const selfTarget = selfHostId ? `host:${selfHostId}` : 'local'; seen.add(selfTarget); seen.add('local');
-    out.push({
-      target: selfTarget, label: selfDeviceName || t('localDesktopName')
-    });
+    const out: Array<{ target: string; label: string; }> = []; const seen = new Set<string>();
+    if (selfHostId) {
+      const selfTarget = `host:${selfHostId}`;
+      seen.add(selfTarget);
+      seen.add('local');
+      out.push({
+        target: selfTarget, label: selfDeviceName || selfHostId
+      });
+    }
     for (const svc of services) {
       if (seen.has(svc.target)) continue; seen.add(svc.target); out.push({ target: svc.target, label: svc.deviceName || svc.target });
     }
@@ -82,7 +87,7 @@ export const StageNewTabPane: React.FC<StageNewTabPaneProps> = ({
       if (!n.connected) continue; const cand = n.id.startsWith('host:') ? n.id : `host:${n.id}`; if (seen.has(cand) || seen.has(n.id)) continue; seen.add(cand); out.push({ target: cand, label: n.name || n.id });
     }
     return out;
-  }, [selfHostId, selfDeviceName, services, nodes, t]);
+  }, [selfHostId, selfDeviceName, services, nodes]);
   useEffect(() => {
     if (browserDevices.length > 0 && !browserDevices.some((d) => d.target === targetIn)) {
       setTargetIn(browserDevices[0].target);
@@ -376,9 +381,9 @@ export const StageNewTabPane: React.FC<StageNewTabPaneProps> = ({
                       ? placement.isSplit
                         ? [placement.summary, placement.modeLabel, task.harness, statusLbl]
                         : [
-                          placement.mode === 'remote_same_peer' ? placement.targetDeviceLabel : '', placement.modeLabel, task.harness, statusLbl
+                          placement.targetDeviceLabel || remoteName, placement.modeLabel, task.harness, statusLbl
                         ]
-                      : [remoteName || t('taskLocalDevice'), task.harness, statusLbl];
+                      : [remoteName, task.harness, statusLbl];
                     return (
                       <button
                         key={task.id} type="button" className="stage-launcher-row stage-launcher-task" onClick={() => onOpenTask(task)}

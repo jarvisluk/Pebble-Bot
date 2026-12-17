@@ -110,7 +110,7 @@ export const StageBrowserPane: React.FC<StageBrowserPaneProps> = ({
   const deviceName =
     sessionState?.deviceName ||
     services.find((s) => s.target === target)?.deviceName ||
-    (target === 'local' ? t('localDesktopName') : target.replace(/^host:/, ''));
+    (target === 'local' ? '' : target.replace(/^host:/, ''));
   const isSelf = sessionState?.isSelf ?? target === 'local'; const reachable = Boolean(sessionState?.reachable && sessionState?.session?.url);
   const activeForward = useMemo(() => {
     const normTarget = sessionState?.target || target;

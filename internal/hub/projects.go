@@ -245,6 +245,11 @@ func (h *Hub) localProjectNodeID() string {
 			return id
 		}
 	}
+	if h != nil {
+		if hostID := strings.TrimSpace(h.HostID()); hostID != "" && project.ValidateNodeID(hostID) == nil {
+			return hostID
+		}
+	}
 	return "local"
 }
 func (h *Hub) localProjectNodeName() string {
@@ -262,7 +267,12 @@ func (h *Hub) localProjectNodeName() string {
 	if host, err := os.Hostname(); err == nil && strings.TrimSpace(host) != "" {
 		return strings.TrimSpace(host)
 	}
-	return "This Device"
+	if h != nil {
+		if hostID := strings.TrimSpace(h.HostID()); hostID != "" {
+			return hostID
+		}
+	}
+	return h.localProjectNodeID()
 }
 func (h *Hub) isLocalNodeTarget(nodeID string) bool {
 	id := strings.TrimSpace(nodeID)

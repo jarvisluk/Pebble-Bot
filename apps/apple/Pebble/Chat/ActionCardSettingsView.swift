@@ -176,10 +176,18 @@ struct ActionCardSettingsView: View {
         }
     }
     private func desktopTargetOptions(botId: String, current: String) -> [(String, String)] {
-        var seen: Set<String> = ["", "local"]
-        let localLabel = hub.desktopTargets
-            .first(where: { $0.id == "local" }).map { hub.desktopTargetDisplayName($0) } ?? hub.t("localDesktopName")
-        var opts: [(String, String)] = [("", hub.t("deskBindDefault")), ("local", localLabel)]; if let local = hub.desktopTargets.first(where: { $0.id == "local" }), local.virtualSupported == true, !botId.isEmpty { let vId = "virtual:\(botId)"; seen.insert(vId); opts.append((vId, hub.t("deskBindLocalVirtual"))) }; for tr in hub.desktopTargets where tr.id != "local" { let nm = (tr.name?.isEmpty == false ? tr.name! : tr.id); if seen.insert(tr.id).inserted { opts.append((tr.id, nm)) }; if tr.virtual != true, tr.virtualSupported == true, !botId.isEmpty { let rvId = "\(tr.id):virtual:\(botId)"; if seen.insert(rvId).inserted { opts.append((rvId, hub.t("deskBindRemoteVirtual", ["name": nm]))) } } }; if !current.isEmpty && !seen.contains(current) { opts.append((current, current)) }; return opts
+        var seen: Set<String> = [""]
+        var opts: [(String, String)] = [("", hub.t("deskBindDefault"))]
+        for tr in hub.desktopTargets {
+            let nm = hub.desktopTargetDisplayName(tr)
+            if seen.insert(tr.id).inserted { opts.append((tr.id, nm)) }
+            if tr.virtual != true, tr.virtualSupported == true, !botId.isEmpty {
+                let vId = tr.id == "local" ? "virtual:\(botId)" : "\(tr.id):virtual:\(botId)"
+                if seen.insert(vId).inserted { opts.append((vId, hub.t("deskBindRemoteVirtual", ["name": nm]))) }
+            }
+        }
+        if !current.isEmpty && !seen.contains(current) { opts.append((current, current)) }
+        return opts
     }
     private func projectTargetOptions(current: String) -> [(String, String)] { var seen: Set<String> = [""]; var opts: [(String, String)] = [("", hub.t("botProjectTargetNone"))]; for proj in hub.projects { let pid = proj.id; let pname = (proj.config.name?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? pid; if seen.insert(pid).inserted { opts.append((pid, pname)) }; for m in proj.mountList { let val = "\(pid)@\(m.nodeId)"; if seen.insert(val).inserted { let nodeLabel = (m.nodeName?.isEmpty == false ? m.nodeName! : m.nodeId); opts.append((val, "\(pname) @ \(nodeLabel)")) } } }; if !current.isEmpty && !seen.contains(current) { opts.append((current, current)) }; return opts }; private func mergedChipOptions(base: [(id: String, label: String)], selected: [String]) -> [(id: String, label: String)] { var out = base; var seen = Set(base.map(\.id)); for id in selected where seen.insert(id).inserted { out.append((id, id)) }; return out }
 }

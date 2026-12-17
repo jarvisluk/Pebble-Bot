@@ -51,7 +51,7 @@ export const DeviceHarnessesCard: React.FC<DeviceHarnessesCardProps> = ({ active
       <div className="set-group-hd"><h2>{t('enginesTitle')}</h2><button type="button" id="sEnginesRecheck" className="mp" disabled={rechecking || remoteOffline} onClick={() => void recheckEnvironment()}>{rechecking ? t('loading') : t('enginesRecheck')}</button></div>
 
       <section id="sEnginesCard" className="set-card">
-        {isMultiDevice && (<div className="fld"><label htmlFor="sHarnessTargetScope">{t('engineTargetDeviceLabel')}</label><select id="sHarnessTargetScope" value={effectiveScope} onChange={(e) => onScopeChange(e.target.value)}><option value="all">{t('engineAllDevicesScope', { n: onlineExecPeers.length })}</option>{execPeers.map((peer) => { const tags = [peer.isSelf ? t('meshThisDeviceBadge') : '', peer.online ? '' : t('offline')] .filter(Boolean) .join(' · '); return (<option key={peer.id} value={peer.id}>{tags ? `${peer.name} (${tags})` : peer.name}</option>); })}</select></div>)}
+        {isMultiDevice && (<div className="fld"><label htmlFor="sHarnessTargetScope">{t('engineTargetDeviceLabel')}</label><select id="sHarnessTargetScope" value={effectiveScope} onChange={(e) => onScopeChange(e.target.value)}><option value="all">{t('engineAllDevicesScope', { n: onlineExecPeers.length })}</option>{execPeers.map((peer) => (<option key={peer.id} value={peer.id}>{peer.online ? peer.name : `${peer.name} (${t('offline')})`}</option>))}</select></div>)}
 
         {remoteOffline && <div className="set-card-desc">{t('engineDeviceOfflineHint')}</div>}
         {!remoteOffline && remoteUnsupported && (<div className="set-card-desc">{t('engineDeviceUnsupportedHint')}</div>)}

@@ -207,14 +207,10 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 	if localSt != nil {
 		backend = localSt.Backend
 	}
-	localVirtualSupported, localHostName := pool.VirtualSupported(), "This Device"
-	if hn := cachedOSHostName(); hn != "" {
-		localHostName = hn
-	} else if selfHostID != "" && selfHostID != "pebble" {
-		localHostName = selfHostID
-	}
+	localVirtualSupported := pool.VirtualSupported()
+	localHostName := cmp.Or(s.localDeviceDisplayName(), selfHostID)
 	localAllowView, localAllowControl := s.peerDesktopViewAllowed(), s.peerDesktopControlAllowed()
-	localEntry, localSelfControl := map[string]any{"id": "local", "canonicalId": localCanonical, "name": localHostName, "local": true, "isSelf": true, "hostId": selfHostID, "os": runtime.GOOS, "arch": runtime.GOARCH, "supported": localSt == nil || localSt.Supported, "backend": backend, "virtualSupported": localVirtualSupported, "allowPeerView": localAllowView, "allowPeerControl": localAllowControl, "screen": coord.ScreenState("local")}, s.isSelfControlTarget(r, "local")
+	localEntry, localSelfControl := map[string]any{"id": localCanonical, "canonicalId": localCanonical, "name": localHostName, "local": true, "isSelf": true, "hostId": selfHostID, "os": runtime.GOOS, "arch": runtime.GOARCH, "supported": localSt == nil || localSt.Supported, "backend": backend, "virtualSupported": localVirtualSupported, "allowPeerView": localAllowView, "allowPeerControl": localAllowControl, "screen": coord.ScreenState("local")}, s.isSelfControlTarget(r, localCanonical)
 	if localSt != nil {
 		if localSt.Virtual {
 			localEntry["virtual"], localSelfControl = true, false
@@ -264,7 +260,7 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 			targets, localVirtualList = append(targets, entry), append(localVirtualList, entry)
 		}
 	}
-	machines := []map[string]any{{"machineId": localCanonical, "kind": "host", "hostId": selfHostID, "priority": localPriority, "roleState": "active", "name": localHostName, "os": runtime.GOOS, "arch": runtime.GOARCH, "online": true, "powerState": localPower, "capabilities": localCaps, "primaryTargetId": "local", "canonicalId": localCanonical, "isSelf": true, "allowPeerView": localAllowView, "allowPeerControl": localAllowControl, "boundBotIds": boundByCanonical[localCanonical], "screen": coord.ScreenState("local"), "virtualScreens": localVirtualList}}
+	machines := []map[string]any{{"machineId": localCanonical, "kind": "host", "hostId": selfHostID, "priority": localPriority, "roleState": "active", "name": localHostName, "os": runtime.GOOS, "arch": runtime.GOARCH, "online": true, "powerState": localPower, "capabilities": localCaps, "primaryTargetId": localCanonical, "canonicalId": localCanonical, "isSelf": true, "allowPeerView": localAllowView, "allowPeerControl": localAllowControl, "boundBotIds": boundByCanonical[localCanonical], "screen": coord.ScreenState("local"), "virtualScreens": localVirtualList}}
 	machines[0]["selfControl"] = localSelfControl
 	s.fleetObsMu.Lock()
 	peerObsSnap := make(map[string]cluster.PeerObservation, len(s.fleetPeerObs))
@@ -368,7 +364,7 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 			}
 		}
 	}
-	activeTarget := hub.ActiveDesktopTarget{Target: "local", Temporary: false}
+	activeTarget := hub.ActiveDesktopTarget{Target: localCanonical, Name: localHostName, Temporary: false}
 	if s.hub != nil {
 		activeTarget = s.hub.ActiveDesktopTarget()
 	}

@@ -102,7 +102,7 @@ func (h *Hub) ExecPlane() *execplane.Registry {
 	if st.registry != nil {
 		return st.registry
 	}
-	localName := "local"
+	localName := ""
 	h.lanesMu.RLock()
 	if h.cfg != nil && h.cfg.Node != nil {
 		if n := strings.TrimSpace(h.cfg.Node.Name); n != "" {
@@ -112,6 +112,13 @@ func (h *Hub) ExecPlane() *execplane.Registry {
 		}
 	}
 	h.lanesMu.RUnlock()
+	if localName == "" {
+		if hn, err := os.Hostname(); err == nil && strings.TrimSpace(hn) != "" {
+			localName = strings.TrimSpace(hn)
+		} else {
+			localName = strings.TrimSpace(h.HostID())
+		}
+	}
 	localExec := execplane.NewLocalExecutor(execplane.LocalExecutorConfig{PeerID: "local", Name: localName, Harnesses: h.registry, InspectFn: func(ctx context.Context) execplane.PeerCapability { return h.inspectLocalPeerCapability(ctx) }})
 	reg := execplane.NewRegistry(localExec, execplane.NewRouter())
 	reg.SetDynamicRemoteProvider(func(_ context.Context) []execplane.Executor {
@@ -271,8 +278,6 @@ func (h *Hub) inspectLocalPeerCapability(ctx context.Context) execplane.PeerCapa
 			name = strings.TrimSpace(hn)
 		} else if host := strings.TrimSpace(h.HostID()); host != "" {
 			name = host
-		} else {
-			name = "local"
 		}
 	}
 	st := h.execPlaneState()
@@ -670,6 +675,13 @@ func (h *Hub) BuildTaskPlacementView(taskID string) *state.TaskPlacementView {
 	agentIsLocal, targetIsLocal := d.BrainIsLocal || agentID == "" || strings.EqualFold(agentID, "local"), d.HandsIsLocal || targetID == "" || strings.EqualFold(targetID, "local")
 	if targetID != "" && !strings.EqualFold(targetID, "local") && strings.TrimSpace(rec.TargetDeviceID) != "" {
 		targetIsLocal = h.isLocalNodeTarget(targetID)
+	}
+	selfID := strings.TrimSpace(h.HostID())
+	if agentIsLocal && (agentID == "" || strings.EqualFold(agentID, "local")) && selfID != "" {
+		agentID = selfID
+	}
+	if targetIsLocal && (targetID == "" || strings.EqualFold(targetID, "local")) && selfID != "" {
+		targetID = selfID
 	}
 	return &state.TaskPlacementView{Mode: string(d.Mode), AgentHostID: agentID, AgentHostName: h.resolvePlacementPeerDisplayName(agentID, d.BrainPeerName, agentIsLocal), TargetDeviceID: targetID, TargetDeviceName: h.resolvePlacementPeerDisplayName(targetID, d.HandsPeerName, targetIsLocal), Reason: sanitizeTaskPlacementReason(d.Reason)}
 }

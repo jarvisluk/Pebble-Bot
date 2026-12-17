@@ -530,30 +530,22 @@ const BotInfoViewInner: React.FC<BotInfoViewProps> = ({
   }
 
   // Desktop target options
-  const seenDeskOpts = new Set<string>(['', 'local']);
-  const localEntry = desktopTargets.find((tr) => tr.id === 'local');
-  const localRawName = (localEntry?.name || '').trim();
-  const localLabel = localRawName && localRawName !== 'This Device' ? localRawName : t('localDesktopName');
+  const seenDeskOpts = new Set<string>(['']);
   const screenOpts: Array<{ value: string; label: string }> = [
     { value: '', label: t('deskBindDefault') },
-    { value: 'local', label: localLabel },
   ];
-  if (detail && localEntry?.virtualSupported) {
-    const vId = `virtual:${detail.id}`;
-    seenDeskOpts.add(vId);
-    screenOpts.push({ value: vId, label: t('deskBindLocalVirtual') });
-  }
   for (const tr of desktopTargets) {
-    if (tr.id === 'local') continue;
+    const rawName = (tr.name || '').trim();
+    const label = rawName && rawName !== 'This Device' ? rawName : tr.hostId || tr.id.replace(/^host:/, '');
     if (!seenDeskOpts.has(tr.id)) {
       seenDeskOpts.add(tr.id);
-      screenOpts.push({ value: tr.id, label: tr.name || tr.id });
+      screenOpts.push({ value: tr.id, label });
     }
     if (detail && !tr.virtual && tr.virtualSupported) {
-      const rvId = `${tr.id}:virtual:${detail.id}`;
+      const rvId = tr.id === 'local' ? `virtual:${detail.id}` : `${tr.id}:virtual:${detail.id}`;
       if (!seenDeskOpts.has(rvId)) {
         seenDeskOpts.add(rvId);
-        screenOpts.push({ value: rvId, label: t('deskBindRemoteVirtual', { name: tr.name || tr.id }) });
+        screenOpts.push({ value: rvId, label: t('deskBindRemoteVirtual', { name: label }) });
       }
     }
   }

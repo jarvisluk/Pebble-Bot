@@ -99,16 +99,20 @@ func (s *HTTPServer) isLocalIntranetPortBlocked(port int) bool {
 }
 func (s *HTTPServer) normalizeIntranetTarget(raw string) (canonical string, hostID string, isSelf bool) {
 	trimmed, selfID := strings.TrimSpace(raw), strings.TrimSpace(s.selfHostID())
+	selfCanonical := "local"
+	if selfID != "" {
+		selfCanonical = "host:" + selfID
+	}
 	if trimmed == "" || strings.EqualFold(trimmed, "local") {
-		return "local", selfID, true
+		return selfCanonical, selfID, true
 	}
 	spec := desktop.ParseTarget(trimmed)
 	if spec.IsLocalFor(selfID) || (spec.Kind == desktop.TargetKindNode && selfID != "" && strings.EqualFold(spec.NodeID, selfID)) {
-		return "local", selfID, true
+		return selfCanonical, selfID, true
 	}
 	if spec.Kind == desktop.TargetKindHost && spec.HostID != "" {
 		if selfID != "" && strings.EqualFold(spec.HostID, selfID) {
-			return "local", selfID, true
+			return selfCanonical, selfID, true
 		}
 		return "host:" + spec.HostID, spec.HostID, false
 	}
@@ -123,27 +127,19 @@ func (s *HTTPServer) normalizeIntranetTarget(raw string) (canonical string, host
 	if strings.HasPrefix(strings.ToLower(trimmed), "host:") {
 		hid := strings.TrimSpace(trimmed[len("host:"):])
 		if selfID != "" && strings.EqualFold(hid, selfID) {
-			return "local", selfID, true
+			return selfCanonical, selfID, true
 		}
 		return "host:" + hid, hid, false
 	}
 	if selfID != "" && strings.EqualFold(trimmed, selfID) {
-		return "local", selfID, true
+		return selfCanonical, selfID, true
 	}
 	return "host:" + trimmed, trimmed, false
 }
 func (s *HTTPServer) resolveIntranetDeviceName(target string) string {
 	canonical, hostID, isSelf := s.normalizeIntranetTarget(target)
 	if isSelf {
-		if s.hub != nil {
-			if name := strings.TrimSpace(s.hub.NodeSettings().Name); name != "" {
-				return name
-			}
-		}
-		if hn := cachedOSHostName(); hn != "" {
-			return hn
-		}
-		return "This Device"
+		return cmp.Or(s.localDeviceDisplayName(), hostID, canonical)
 	}
 	for _, peer := range s.configuredPeerHosts() {
 		if strings.EqualFold(peer.ID, hostID) {

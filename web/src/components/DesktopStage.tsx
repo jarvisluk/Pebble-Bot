@@ -1347,9 +1347,7 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
                     const baseLabel =
                       rawName && rawName !== 'This Device'
                         ? rawName
-                        : tr.id === 'local'
-                          ? t('localDesktopName')
-                          : tr.id;
+                        : tr.hostId || tr.id.replace(/^host:/, '');
                     const isSelfOpt = isSelfControlDesktopTarget(tr.id, { selfHostId, clientSameHost, targets });
                     return (
                       <option key={tr.id} value={tr.id}>

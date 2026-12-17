@@ -17,18 +17,20 @@ struct StageTerminalView: View {
         return raw.isEmpty ? "local" : raw
     }
     private var targetOptions: [TerminalTarget] {
+        let fallbackName = (session?.targetName?.isEmpty == false ? session!.targetName! : hub.selfDeviceDisplayName)
         let base: [TerminalTarget] = hub.terminalTargets.isEmpty
-            ? [TerminalTarget(id: "local", name: session?.targetName ?? hub.t("terminalTargetLocal"), local: true, hostId: nil, os: nil, arch: nil, online: true, kind: "local")]
+            ? [TerminalTarget(id: currentTargetId, name: fallbackName.isEmpty ? currentTargetId : fallbackName, local: currentTargetId == "local", hostId: hub.serverInfo?.hostId, os: nil, arch: nil, online: true, kind: nil)]
             : hub.terminalTargets
         if base.contains(where: { $0.id == currentTargetId }) { return base }
-        return base + [TerminalTarget(id: currentTargetId, name: session?.targetName ?? currentTargetId, local: currentTargetId == "local", hostId: nil, os: nil, arch: nil, online: true, kind: nil)]
+        return base + [TerminalTarget(id: currentTargetId, name: fallbackName.isEmpty ? currentTargetId : fallbackName, local: currentTargetId == "local", hostId: nil, os: nil, arch: nil, online: true, kind: nil)]
     }
     private var currentTargetLabel: String {
         if let matched = targetOptions.first(where: { $0.id == currentTargetId }) {
-            return matched.local == true ? "\(matched.name) (\(hub.t("terminalTargetLocal")))" : matched.name
+            return matched.name
         }
         if let name = session?.targetName, !name.isEmpty { return name }
-        return currentTargetId == "local" ? hub.t("terminalTargetLocal") : currentTargetId
+        if currentTargetId == "local", !hub.selfDeviceDisplayName.isEmpty { return hub.selfDeviceDisplayName }
+        return currentTargetId.hasPrefix("host:") ? String(currentTargetId.dropFirst(5)) : currentTargetId
     }
     private var cwdText: String { (session?.cwd ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
     private var isLive: Bool { controller.connected && controller.exitCode == nil }
@@ -43,7 +45,7 @@ struct StageTerminalView: View {
                             Button {
                                 if item.id != currentTargetId { onSelectTarget?(item.id) }
                             } label: {
-                                let label = item.local == true ? "\(item.name) (\(hub.t("terminalTargetLocal")))" : item.name
+                                let label = item.name
                                 if item.id == currentTargetId { Label(label, systemImage: "checkmark") } else { Text(label) }
                             }
                         }

@@ -607,8 +607,13 @@ func (s *HTTPServer) localClipboardSet(ctx context.Context, eng *desktop.Engine,
 	return writeLocalClipboardText(cctx, env, text)
 }
 func (s *HTTPServer) localClipboardGetPNG(ctx context.Context, eng *desktop.Engine, slot string) ([]byte, error) {
-	if hooks := s.v2LocalHooks; hooks != nil && hooks.clipboardGetPNG != nil {
-		return hooks.clipboardGetPNG(ctx, slot)
+	if hooks := s.v2LocalHooks; hooks != nil {
+		if hooks.clipboardGetPNG != nil {
+			return hooks.clipboardGetPNG(ctx, slot)
+		}
+		if hooks.clipboardGet != nil {
+			return nil, nil
+		}
 	}
 	data, supported, err := desktop.NativeClipboardGetPNG(v2MaxClipboardImageBytes)
 	if !supported {
@@ -617,8 +622,13 @@ func (s *HTTPServer) localClipboardGetPNG(ctx context.Context, eng *desktop.Engi
 	return data, err
 }
 func (s *HTTPServer) localClipboardSetPNG(ctx context.Context, eng *desktop.Engine, slot string, pngData []byte) error {
-	if hooks := s.v2LocalHooks; hooks != nil && hooks.clipboardSetPNG != nil {
-		return hooks.clipboardSetPNG(ctx, slot, pngData)
+	if hooks := s.v2LocalHooks; hooks != nil {
+		if hooks.clipboardSetPNG != nil {
+			return hooks.clipboardSetPNG(ctx, slot, pngData)
+		}
+		if hooks.clipboardSet != nil {
+			return errors.New("image clipboard is not supported on this platform")
+		}
 	}
 	supported, err := desktop.NativeClipboardSetPNG(pngData)
 	if !supported {

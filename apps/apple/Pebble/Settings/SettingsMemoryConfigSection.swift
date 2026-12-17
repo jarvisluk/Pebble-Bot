@@ -1,6 +1,25 @@
 import SwiftUI
 extension SettingsMemoryTab {
-    private var semanticBadgeText: String { guard let sem = effectiveSemantic else { return hub.t("memSemanticOff") }; if sem.isWaitingForProvider { return hub.t("memSemanticWaiting") }; guard sem.isEffectiveReady else { return hub.t("memSemanticOff") }; if (sem.provider ?? "").lowercased() == "local" { if let peer = sem.routePeerName, !peer.isEmpty, sem.routeIsLocal != true { return hub.t("memSemanticOnPeer", ["peer": peer]) }; if sem.routeIsLocal == true { return hub.t("memSemanticOnLocal") } }; return hub.t("memSemanticOn") }
+    private var currentMeshNodeName: String {
+        if let localPeer = effectiveSemantic?.meshPeers?.first(where: { $0.isLocal == true }),
+           !localPeer.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return localPeer.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let selfName = hub.selfDeviceDisplayName
+        if !selfName.isEmpty { return selfName }
+        return (effectiveSemantic?.routePeerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    private var semanticBadgeText: String {
+        guard let sem = effectiveSemantic else { return hub.t("memSemanticOff") }
+        if sem.isWaitingForProvider { return hub.t("memSemanticWaiting") }
+        guard sem.isEffectiveReady else { return hub.t("memSemanticOff") }
+        if (sem.provider ?? "").lowercased() == "local" {
+            let peer = (sem.routePeerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedPeer = !peer.isEmpty ? peer : currentMeshNodeName
+            if !resolvedPeer.isEmpty { return hub.t("memSemanticOnPeer", ["peer": resolvedPeer]) }
+        }
+        return hub.t("memSemanticOn")
+    }
     var settingsMaintenanceSection: some View {
         let semActive = effectiveSemantic?.isEffectiveReady == true; let semWaiting = effectiveSemantic?.isWaitingForProvider == true
         return Section {
@@ -78,14 +97,14 @@ extension SettingsMemoryTab {
         }
     }
     @ViewBuilder private func localEmbedModelCard(_ model: LocalEmbedModelInfo, status: LocalEmbedStatus) -> some View {
-        let inst = status.install; let isInstallingThis = inst?.active == true && inst?.modelId == model.id; let anyInstalling = inst?.active == true; let isInstalled = model.installed == true; let isLocalReady = isInstalled && status.runtimeInstalled == true; let remotePeers = effectiveSemantic?.remotePeers(forModel: model.id) ?? []; let hasAnyProvider = isLocalReady || !remotePeers.isEmpty; let isSelected = (effectiveSemantic?.isBuiltinModelSelected(model.id) == true) || (model.active == true); let semanticReady = effectiveSemantic?.isEffectiveReady == true; let routePeer = effectiveSemantic?.routePeerName ?? remotePeers.first?.name ?? ""; let installedLabels = effectiveSemantic?.installedDeviceLabels(forModel: model.id, localReady: isLocalReady, thisDeviceLabel: hub.t("memEmbedThisDevice")) ?? (isLocalReady ? [hub.t("memEmbedThisDevice")] : []); let canInstall = (status.supported == true) || (status.runtimeInstalled == true); let meta = formatModelMeta(model); let installKey = "embed:install:\(model.id)"; let useKey = "embed:use:\(model.id)"; let uninstallKey = "embed:uninstall:\(model.id)"
+        let inst = status.install; let isInstallingThis = inst?.active == true && inst?.modelId == model.id; let anyInstalling = inst?.active == true; let isInstalled = model.installed == true; let isLocalReady = isInstalled && status.runtimeInstalled == true; let remotePeers = effectiveSemantic?.remotePeers(forModel: model.id) ?? []; let hasAnyProvider = isLocalReady || !remotePeers.isEmpty; let isSelected = (effectiveSemantic?.isBuiltinModelSelected(model.id) == true) || (model.active == true); let semanticReady = effectiveSemantic?.isEffectiveReady == true; let routePeer = (effectiveSemantic?.routePeerName ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let activePeerName = !routePeer.isEmpty ? routePeer : (!currentMeshNodeName.isEmpty ? currentMeshNodeName : (remotePeers.first?.name ?? "")); let selfLabel = currentMeshNodeName; let installedLabels = effectiveSemantic?.installedDeviceLabels(forModel: model.id, localReady: isLocalReady, thisDeviceLabel: selfLabel) ?? (isLocalReady && !selfLabel.isEmpty ? [selfLabel] : []); let canInstall = (status.supported == true) || (status.runtimeInstalled == true); let meta = formatModelMeta(model); let installKey = "embed:install:\(model.id)"; let useKey = "embed:use:\(model.id)"; let uninstallKey = "embed:uninstall:\(model.id)"
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(model.displayName).font(AppFont.font(.secondary, weight: .semibold)).foregroundStyle(p.text).fixedSize(horizontal: false, vertical: true)
                 if model.recommended == true || isSelected || !installedLabels.isEmpty {
                     FlowLayout(spacing: 6) {
                         if model.recommended == true { Tag(text: hub.t("memLocalRecommended"), bg: p.s2, fg: p.text2) }
-                        if isSelected { if semanticReady { if effectiveSemantic?.routeIsLocal != true && !routePeer.isEmpty { Tag(text: hub.t("memEmbedActivePeer", ["peer": routePeer]), bg: p.sage, fg: p.sageInk) } else { Tag(text: hub.t("memEmbedActiveLocal"), bg: p.sage, fg: p.sageInk) } } else { Tag(text: hub.t("memEmbedActiveWaiting"), bg: p.busy.opacity(0.16), fg: p.busyInk) } }
+                        if isSelected { if semanticReady { if !activePeerName.isEmpty { Tag(text: hub.t("memEmbedActivePeer", ["peer": activePeerName]), bg: p.sage, fg: p.sageInk) } else { Tag(text: hub.t("memSemanticOn"), bg: p.sage, fg: p.sageInk) } } else { Tag(text: hub.t("memEmbedActiveWaiting"), bg: p.busy.opacity(0.16), fg: p.busyInk) } }
                         if !installedLabels.isEmpty { Tag(text: hub.t("memEmbedInstalledOn", ["devices": installedLabels.joined(separator: ", ")]), bg: p.s2, fg: p.text2) }
                     }
                 }

@@ -4,7 +4,49 @@ enum ProjectSheetRoute: Identifiable {
 }
 @MainActor enum ProjectUI {
     static func statusColors(_ status: String, palette p: Palette) -> (bg: Color, fg: Color) { switch status { case "synced": return (p.sage, p.sageInk); case "ahead", "behind": return (p.lilac, p.lilacInk); case "diverged", "error": return (p.pink, p.pinkInk); case "busy", "deferred": return (p.s1, p.busyInk); default: return (p.s2, p.mute) } }; static func statusLabel(_ status: String, hub: HubStore) -> String { let key = "projectStatus_\(status)"; let resolved = hub.t(key); return resolved == key ? status : resolved }; static func deltaText(ahead: Int, behind: Int, hub: HubStore) -> String { if ahead > 0 && behind > 0 { return hub.t("projectAheadBehind", ["ahead": ahead, "behind": behind]) }; if ahead > 0 { return hub.t("projectAheadOnly", ["ahead": ahead]) }; if behind > 0 { return hub.t("projectBehindOnly", ["behind": behind]) }; return "0" }
-    static func nodePickerOptions(hub: HubStore) -> [(String, String)] { var opts: [(String, String)] = [("local", hub.t("projectLocalHostOption"))]; for node in hub.nodes { let base = (node.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? node.id : node.name!; let online = node.connected ?? false; let label = online ? base : "\(base) (\(hub.t("offline")))"; opts.append((node.id, label)) }; return opts }; static func nodeDisplayName(_ nodeId: String, hub: HubStore) -> String { if nodeId == "local" { return hub.t("projectLocalHostOption") }; if let node = hub.nodes.first(where: { $0.id == nodeId }) { let name = (node.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !name.isEmpty { return name } }; return nodeId }
+    static func nodePickerOptions(hub: HubStore) -> [(String, String)] {
+        var opts: [(String, String)] = []
+        var seen: Set<String> = []
+        let selfId = (hub.serverInfo?.hostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let sortedNodes = hub.nodes.sorted { a, b in
+            let ao = a.connected ?? false; let bo = b.connected ?? false
+            if ao != bo { return ao }
+            let an = (a.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let bn = (b.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return (an.isEmpty ? a.id : an).localizedCaseInsensitiveCompare(bn.isEmpty ? b.id : bn) == .orderedAscending
+        }
+        for node in sortedNodes {
+            guard seen.insert(node.id).inserted else { continue }
+            let raw = (node.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let base = raw.isEmpty ? node.id : raw
+            let online = node.connected ?? false
+            let label = online ? base : "\(base) (\(hub.t("offline")))"
+            opts.append((node.id, label))
+        }
+        if !selfId.isEmpty && !seen.contains(selfId) {
+            let selfName = hub.selfDeviceDisplayName
+            opts.insert((selfId, selfName.isEmpty ? selfId : selfName), at: 0)
+        }
+        return opts
+    }
+    static func defaultTargetNodeId(hub: HubStore) -> String {
+        let opts = nodePickerOptions(hub: hub)
+        if let first = opts.first?.0, !first.isEmpty { return first }
+        let selfId = (hub.serverInfo?.hostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return selfId.isEmpty ? "local" : selfId
+    }
+    static func nodeDisplayName(_ nodeId: String, hub: HubStore) -> String {
+        let clean = nodeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if clean == "local" {
+            let selfName = hub.selfDeviceDisplayName
+            if !selfName.isEmpty { return selfName }
+        }
+        if let node = hub.nodes.first(where: { $0.id == clean }) {
+            let name = (node.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty { return name }
+        }
+        return clean
+    }
     static func syncFeedback(_ resp: ProjectSyncResponse, upstreamOnly: Bool, hub: HubStore) -> (saved: String, error: String) { let nodeResults = resp.nodes ?? []; let failed = nodeResults.filter { !$0.ok }; if !failed.isEmpty { let summary = hub.t("projectSyncPartialToast", ["failed": failed.count]); if let first = failed.first { let code = (first.code ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let detail: String; if !code.isEmpty, L.hasKey("projectErr_\(code)") { detail = hub.t("projectErr_\(code)") } else { detail = (first.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }; if !detail.isEmpty { return ("", "\(summary): \(detail)") } }; return ("", summary) }; for res in nodeResults { if res.push?.deferred == true { let op = (res.push?.busyOp ?? "").isEmpty ? "git" : res.push!.busyOp!; return (hub.t("projectSyncDeferredToast", ["op": op]), "") }; if res.fetch?.deferred == true { let op = (res.fetch?.busyOp ?? "").isEmpty ? "git" : res.fetch!.busyOp!; return (hub.t("projectSyncDeferredToast", ["op": op]), "") } }; if upstreamOnly { return (hub.t("projectUpstreamFetchedToast"), "") }; return (hub.t("projectSyncedToast"), "") }
 }
 struct SettingsProjectsTab: View {

@@ -2,6 +2,7 @@ package channel
 
 import (
 	"bot-hub/internal/harness"
+	"cmp"
 	"context"
 	"net/http"
 	"net/url"
@@ -44,6 +45,16 @@ func (s *HTTPServer) handleHarnessQuotas(w http.ResponseWriter, r *http.Request)
 			writePeerProxyError(w, err)
 			return
 		}
+		resp.PeerID = cmp.Or(strings.TrimSpace(resp.PeerID), peerID)
+		resp.PeerName = cmp.Or(strings.TrimSpace(resp.PeerName), s.resolvePeerDisplayName(peerID), resp.PeerID)
+		for i := range resp.Quotas {
+			if strings.TrimSpace(resp.Quotas[i].PeerID) == "" {
+				resp.Quotas[i].PeerID = resp.PeerID
+			}
+			if strings.TrimSpace(resp.Quotas[i].PeerName) == "" {
+				resp.Quotas[i].PeerName = resp.PeerName
+			}
+		}
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}
@@ -52,12 +63,12 @@ func (s *HTTPServer) handleHarnessQuotas(w http.ResponseWriter, r *http.Request)
 	defer cancel()
 	quotas := s.hub.HarnessQuotas(ctx, harnessKind, fresh)
 	selfID := strings.TrimSpace(s.selfHostID())
-	selfName := strings.TrimSpace(s.hub.NodeSettings().Name)
+	selfName := cmp.Or(s.localDeviceDisplayName(), selfID)
 	for i := range quotas {
-		if quotas[i].PeerID == "" {
+		if strings.TrimSpace(quotas[i].PeerID) == "" {
 			quotas[i].PeerID = selfID
 		}
-		if quotas[i].PeerName == "" {
+		if strings.TrimSpace(quotas[i].PeerName) == "" {
 			quotas[i].PeerName = selfName
 		}
 	}

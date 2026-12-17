@@ -143,7 +143,31 @@ final class HubStore {
     static func isLocalDesktopTarget(_ target: String, selfHostId: String = "", clusterActiveHostId: String = "") -> Bool { DesktopTargetResolver.isLocal(target: target, selfHostId: selfHostId, clusterActiveHostId: clusterActiveHostId) }
     func isLocalDesktopTarget(_ target: String) -> Bool { let descriptors = desktopTargets.map { DesktopTargetDescriptor(id: $0.id, canonicalId: $0.canonicalId, local: $0.local, virtual: $0.virtual, selfControl: $0.selfControl) }; return DesktopTargetResolver.isLocal(target: target, targets: descriptors, selfHostId: serverInfo?.hostId ?? "", clusterActiveHostId: clusterActiveHostId) }
     var effectiveClientSameHost: Bool? { desktopClientSameHost ?? serverInfo?.clientSameHost }
-    func desktopTargetDisplayName(_ target: DesktopTarget) -> String { let raw = (target.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !raw.isEmpty && raw != "This Device" { return raw }; return target.id == "local" ? t("localDesktopName") : target.id }
+    var selfDeviceDisplayName: String {
+        let selfId = (serverInfo?.hostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !selfId.isEmpty {
+            if let n = nodes.first(where: { $0.id == selfId })?.name?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty { return n }
+            if let h = clusterStatus?.hosts.first(where: { $0.hostId == selfId })?.name.trimmingCharacters(in: .whitespacesAndNewlines), !h.isEmpty { return h }
+            if let p = clusterStatus?.peers?.first(where: { $0.id == selfId })?.name.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty { return p }
+        }
+        if let n = settings?.node?.name?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty { return n }
+        return selfId
+    }
+    var defaultDesktopTargetId: String {
+        let selfId = (serverInfo?.hostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if let matched = desktopTargets.first(where: { $0.isSelf == true || $0.local == true }) { return matched.id }
+        if !selfId.isEmpty { return "host:\(selfId)" }
+        return desktopTargets.first?.id ?? "local"
+    }
+    func desktopTargetDisplayName(_ target: DesktopTarget) -> String {
+        let raw = (target.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !raw.isEmpty && raw != "This Device" { return raw }
+        if target.id == "local" || target.local == true || target.isSelf == true {
+            let selfName = selfDeviceDisplayName
+            if !selfName.isEmpty { return selfName }
+        }
+        return target.id.hasPrefix("host:") ? String(target.id.dropFirst(5)) : target.id
+    }
     func isThisDevicePeer(_ peer: MeshPeerItem) -> Bool { if let explicit = peer.isClientDevice { return explicit }; guard platformCanHostLocalDesktop else { return false }; let ident = PlatformDesktopIdentityStore.shared.snapshot(); if !ident.hostId.isEmpty, peer.id.caseInsensitiveCompare(ident.hostId) == .orderedSame { return true }; if !ident.nodeId.isEmpty, peer.id.caseInsensitiveCompare(ident.nodeId) == .orderedSame { return true }; if peer.isSelf { return effectiveClientSameHost ?? (managedMode ? !managedIsRemote : DesktopTargetResolver.isLoopbackURL(baseURL)) }; return false }
     func isSelfControlDesktopTarget(_ target: String) -> Bool { let descriptors = desktopTargets.map { DesktopTargetDescriptor(id: $0.id, canonicalId: $0.canonicalId, local: $0.local, virtual: $0.virtual, selfControl: $0.selfControl) }; let ident = PlatformDesktopIdentityStore.shared.snapshot(); return DesktopTargetResolver.isSelfControl(target: target, targets: descriptors, selfHostId: serverInfo?.hostId ?? "", clusterActiveHostId: clusterActiveHostId, canHostLocalDesktop: platformCanHostLocalDesktop, clientSameHost: effectiveClientSameHost, managedLocal: managedMode && !managedIsRemote, managedRemote: managedMode && managedIsRemote, baseURL: baseURL, localClientHostId: ident.hostId, localClientNodeId: ident.nodeId) }
     init(autoConnect: Bool = true, managedMode: Bool = false, ephemeralPrefs: Bool = false, initialThemePref: String? = nil, initialLangPref: String? = nil) {

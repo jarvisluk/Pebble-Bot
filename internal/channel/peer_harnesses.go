@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/execplane"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/mesh"
 	"bot-hub/internal/protocol"
 	"bytes"
 	"cmp"
@@ -46,13 +47,66 @@ func isPeerForwardedRequest(r *http.Request) bool {
 	v := strings.TrimSpace(r.Header.Get(headerPeerForwarded))
 	return v != "" && v != "0" && !strings.EqualFold(v, "false")
 }
-func (s *HTTPServer) isSelfPeerTarget(raw string) bool {
+func normalizePeerTargetID(raw string) string {
 	trimmed := strings.TrimSpace(raw)
+	lower := strings.ToLower(trimmed)
+	switch {
+	case strings.HasPrefix(lower, "host:"):
+		return strings.TrimSpace(trimmed[len("host:"):])
+	case strings.HasPrefix(lower, "peer:"):
+		return strings.TrimSpace(trimmed[len("peer:"):])
+	default:
+		return trimmed
+	}
+}
+func (s *HTTPServer) isSelfPeerTarget(raw string) bool {
+	trimmed := normalizePeerTargetID(raw)
 	if trimmed == "" || strings.EqualFold(trimmed, "local") {
 		return true
 	}
 	selfID := strings.TrimSpace(s.selfHostID())
-	return selfID != "" && strings.EqualFold(trimmed, selfID)
+	if selfID != "" && strings.EqualFold(trimmed, selfID) {
+		return true
+	}
+	if s.hub != nil {
+		if nodeID := strings.TrimSpace(s.hub.NodeSettings().ID); nodeID != "" && strings.EqualFold(trimmed, nodeID) {
+			return true
+		}
+		if mn := s.hub.MeshNode(); mn != nil {
+			if parsed, err := mesh.ParsePeerID(trimmed); err == nil && parsed == mn.PeerID() {
+				return true
+			}
+		}
+	}
+	return false
+}
+func (s *HTTPServer) resolvePeerDisplayName(peerID string) string {
+	cleanID := normalizePeerTargetID(peerID)
+	if s.isSelfPeerTarget(cleanID) {
+		return cmp.Or(s.localDeviceDisplayName(), strings.TrimSpace(s.selfHostID()))
+	}
+	for _, peer := range s.configuredPeerHosts() {
+		if strings.EqualFold(strings.TrimSpace(peer.ID), cleanID) {
+			return cmp.Or(strings.TrimSpace(peer.Label), strings.TrimSpace(peer.ID))
+		}
+	}
+	if s.nodes() != nil {
+		if info, ok := s.nodes().Get(cleanID); ok {
+			if name := strings.TrimSpace(info.Name); name != "" {
+				return name
+			}
+		}
+	}
+	if s.hub != nil {
+		for _, c := range s.hub.PeerCapabilities(context.Background()) {
+			if strings.EqualFold(strings.TrimSpace(c.PeerID), cleanID) {
+				if dn := strings.TrimSpace(c.DisplayName()); dn != "" {
+					return dn
+				}
+			}
+		}
+	}
+	return cleanID
 }
 func (s *HTTPServer) callPeerJSON(ctx context.Context, hostID, method, endpointPath string, body, out any) error {
 	peer, ok := s.findPeerHost(hostID)
@@ -122,11 +176,13 @@ func (s *HTTPServer) resolveRemotePeerID(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "peer forwarding loop prevented", "code": "peer_forward_loop"})
 		return "", true, false
 	}
-	if _, ok := s.findPeerHost(rawPeerID); !ok {
+	cleanPeerID := normalizePeerTargetID(rawPeerID)
+	peer, ok := s.findPeerHost(cleanPeerID)
+	if !ok {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "remote harness management is not supported on this device", "code": "peer_install_unsupported"})
 		return "", true, false
 	}
-	return rawPeerID, true, true
+	return cmp.Or(strings.TrimSpace(peer.ID), cleanPeerID), true, true
 }
 func (s *HTTPServer) enrichHarnessesWithMesh(ctx context.Context, harnesses []hub.HarnessInfo) []hub.HarnessInfo {
 	if len(harnesses) == 0 {

@@ -108,8 +108,9 @@ func TestSelfControlGuardAcrossDesktopEndpoints(t *testing.T) {
 	tbFailIf(t, resp.StatusCode != http.StatusOK || targetsResp["clientSameHost"] != true, "/api/desktop/targets same-host = %d %+v", resp.StatusCode, targetsResp)
 	rawTargets, _ := targetsResp["targets"].([]any)
 	foundLocalSelf := false
+	wantSelfTarget := "host:" + selfHostID
 	for _, item := range rawTargets {
-		if m, _ := item.(map[string]any); m["id"] == "local" && m["selfControl"] == true {
+		if m, _ := item.(map[string]any); m["id"] == wantSelfTarget && m["selfControl"] == true {
 			foundLocalSelf = true
 		}
 	}
@@ -173,7 +174,7 @@ func TestSelfControlGuardAcrossDesktopEndpoints(t *testing.T) {
 	rawOtherTargets, _ := otherTargets["targets"].([]any)
 	foundLocalExplicitFalse := false
 	for _, item := range rawOtherTargets {
-		if m, _ := item.(map[string]any); m["id"] == "local" {
+		if m, _ := item.(map[string]any); m["id"] == wantSelfTarget {
 			if sc, ok := m["selfControl"].(bool); ok && !sc {
 				foundLocalExplicitFalse = true
 			}
