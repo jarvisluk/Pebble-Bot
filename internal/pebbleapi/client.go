@@ -160,16 +160,32 @@ func (e *HTTPStatusError) Error() string {
 	}
 	return base
 }
-func (c *Client) token() string {
+func isExternalAgentTokenEndpoint(method, reqPath string) bool {
+	cleanPath, _, _ := strings.Cut(reqPath, "?")
+	cleanPath = strings.TrimRight(cleanPath, "/")
+	switch cleanPath {
+	case "/api/vault/items", "/api/health", "/api/status":
+		return method == http.MethodGet
+	case "/api/vault/checkout", "/api/vault/passkey/assert", "/api/vault/otp":
+		return method == http.MethodPost
+	}
+	if strings.HasPrefix(cleanPath, "/api/secrets/") && method == http.MethodDelete {
+		seg := strings.TrimPrefix(cleanPath, "/api/secrets/")
+		return seg != "" && !strings.Contains(seg, "/") && seg != "." && seg != ".."
+	}
+	return false
+}
+func (c *Client) tokenForRequest(method, reqPath string) string {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.cachedToken == "" && c.configPath != "" && c.selfBotID == "" && !c.policy.ScopedToken && !c.policy.IsComputerUse() {
 		c.cachedToken = config.ReadAPIToken(c.configPath)
 	}
-	if c.cachedToken == "" && c.selfBotID == "" && !c.policy.ScopedToken && !c.policy.IsComputerUse() {
-		c.cachedToken = readLocalExternalAgentToken()
+	tok := c.cachedToken
+	c.mu.Unlock()
+	if tok == "" && c.selfBotID == "" && !c.policy.ScopedToken && !c.policy.IsComputerUse() && isExternalAgentTokenEndpoint(method, reqPath) {
+		return readLocalExternalAgentToken()
 	}
-	return c.cachedToken
+	return tok
 }
 func isLongRunningEndpoint(method, path string) bool {
 	cleanPath, rawQuery, _ := strings.Cut(path, "?")
@@ -275,7 +291,7 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 		b, err := io.ReadAll(resp.Body)
 		return resp.StatusCode, b, err
 	}
-	tok := c.token()
+	tok := c.tokenForRequest(method, path)
 	code, b, err := doOnce(tok)
 	if err != nil && c.shouldRetryDialOnRestart() && isDialConnectError(err) {
 		for _, delay := range dialRetryBackoffs {
