@@ -1,6 +1,7 @@
 package mesh
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/mldsa"
 	"crypto/rand"
@@ -12,8 +13,31 @@ import (
 	"fmt"
 	"github.com/fxamacker/cbor/v2"
 	"io"
+	"sync"
 	"time"
 )
+
+var (
+	pqPubBytesCache sync.Map // map[*mldsa.PublicKey][]byte
+	pqcReadBufPool  = sync.Pool{
+		New: func() any {
+			b := make([]byte, pqcAuthMaxMessageBytes)
+			return &b
+		},
+	}
+)
+
+func cachedPQPubBytes(pub *mldsa.PublicKey) []byte {
+	if pub == nil {
+		return nil
+	}
+	if v, ok := pqPubBytesCache.Load(pub); ok {
+		return v.([]byte)
+	}
+	b := pub.Bytes()
+	pqPubBytesCache.Store(pub, b)
+	return b
+}
 
 const PQSignatureAlgorithm, pqcKeySeedDomain, pqcEKMLabel, pqcAttestDomain, pqcHybridSigDomain, pqcAuthMaxMessageBytes, pqcAuthTimeout = "ml-dsa-65", "pebble-mesh-mldsa65-seed-v1:", "EXPORTER-pebble-mesh-pqc-auth-v1", "pebble-mesh-pqc-attest-v1:", "pebble-mesh-hybrid-sig-v1:", 16 * 1024, 12 * time.Second
 
@@ -74,7 +98,20 @@ type HybridSignature struct {
 	MLDSA65 []byte `cbor:"2,keyasint" json:"mldsa65"`
 }
 
-func hybridSigTranscript(domain string, msg []byte) []byte {
+func hybridSigTranscriptSum(domain string, msg []byte) [32]byte {
+	const stackLimit = 256
+	total := len(pqcHybridSigDomain) + 4 + len(domain) + 4 + len(msg)
+	if total <= stackLimit {
+		var buf [stackLimit]byte
+		off := copy(buf[:], pqcHybridSigDomain)
+		binary.BigEndian.PutUint32(buf[off:off+4], uint32(len(domain)))
+		off += 4
+		off += copy(buf[off:], domain)
+		binary.BigEndian.PutUint32(buf[off:off+4], uint32(len(msg)))
+		off += 4
+		off += copy(buf[off:], msg)
+		return sha256.Sum256(buf[:off])
+	}
 	h := sha256.New()
 	_, _ = h.Write([]byte(pqcHybridSigDomain))
 	var lenBuf [4]byte
@@ -84,7 +121,9 @@ func hybridSigTranscript(domain string, msg []byte) []byte {
 	binary.BigEndian.PutUint32(lenBuf[:], uint32(len(msg)))
 	_, _ = h.Write(lenBuf[:])
 	_, _ = h.Write(msg)
-	return h.Sum(nil)
+	var sum [32]byte
+	h.Sum(sum[:0])
+	return sum
 }
 func (id *Identity) PQPublicKeyFingerprint() string {
 	if id == nil {
@@ -96,9 +135,9 @@ func (id *Identity) SignHybrid(domain string, msg []byte) (HybridSignature, erro
 	if id == nil || len(id.PrivateKey) != ed25519.PrivateKeySize || id.PQPrivateKey == nil {
 		return HybridSignature{}, errors.New("incomplete hybrid mesh identity")
 	}
-	transcript := hybridSigTranscript(domain, msg)
-	edSig := ed25519.Sign(id.PrivateKey, transcript)
-	pqSig, err := id.PQPrivateKey.Sign(rand.Reader, transcript, nil)
+	transcript := hybridSigTranscriptSum(domain, msg)
+	edSig := ed25519.Sign(id.PrivateKey, transcript[:])
+	pqSig, err := id.PQPrivateKey.Sign(rand.Reader, transcript[:], nil)
 	if err != nil {
 		return HybridSignature{}, fmt.Errorf("sign ML-DSA-65 hybrid payload: %w", err)
 	}
@@ -111,11 +150,11 @@ func VerifyHybrid(peer PeerID, pqPub *mldsa.PublicKey, domain string, msg []byte
 	if pqPub == nil {
 		return fmt.Errorf("%w: missing ML-DSA-65 public key", ErrPQCAuthFailed)
 	}
-	transcript := hybridSigTranscript(domain, msg)
-	if len(sig.Ed25519) != ed25519.SignatureSize || !ed25519.Verify(peer.PublicKey(), transcript, sig.Ed25519) {
+	transcript := hybridSigTranscriptSum(domain, msg)
+	if len(sig.Ed25519) != ed25519.SignatureSize || !ed25519.Verify(ed25519.PublicKey(peer[:]), transcript[:], sig.Ed25519) {
 		return fmt.Errorf("%w: invalid Ed25519 signature", ErrPQCAuthFailed)
 	}
-	if err := mldsa.Verify(pqPub, transcript, sig.MLDSA65, nil); err != nil {
+	if err := mldsa.Verify(pqPub, transcript[:], sig.MLDSA65, nil); err != nil {
 		return fmt.Errorf("%w: invalid ML-DSA-65 signature: %v", ErrPQCAuthFailed, err)
 	}
 	return nil
@@ -154,7 +193,7 @@ func buildPQCAttestMessage(id *Identity, role string, ekm []byte, remotePeer Pee
 	if len(ekm) == 0 || id.PeerID.IsZero() || remotePeer.IsZero() {
 		return pqcAttestMessage{}, fmt.Errorf("%w: invalid attestation binding context", ErrPQCAuthFailed)
 	}
-	pubBytes := id.PQPublicKey.Bytes()
+	pubBytes := cachedPQPubBytes(id.PQPublicKey)
 	digest := pqcAttestTranscript(role, ekm, id.PeerID, remotePeer, pubBytes)
 	sig, err := id.PQPrivateKey.Sign(rand.Reader, digest, nil)
 	if err != nil {
@@ -163,15 +202,24 @@ func buildPQCAttestMessage(id *Identity, role string, ekm []byte, remotePeer Pee
 	return pqcAttestMessage{Alg: PQSignatureAlgorithm, PQPubKey: pubBytes, Signature: sig}, nil
 }
 func verifyPQCAttestMessage(msg pqcAttestMessage, role string, ekm []byte, signerPeer, localPeer PeerID) (*mldsa.PublicKey, error) {
+	return verifyPQCAttestMessageWithPinned(msg, role, ekm, signerPeer, localPeer, nil)
+}
+func verifyPQCAttestMessageWithPinned(msg pqcAttestMessage, role string, ekm []byte, signerPeer, localPeer PeerID, pinned *mldsa.PublicKey) (*mldsa.PublicKey, error) {
 	if msg.Alg != PQSignatureAlgorithm {
 		return nil, fmt.Errorf("%w: unsupported algorithm %q", ErrPQCAuthFailed, msg.Alg)
 	}
 	if len(ekm) == 0 || signerPeer.IsZero() || localPeer.IsZero() {
 		return nil, fmt.Errorf("%w: invalid verification binding context", ErrPQCAuthFailed)
 	}
-	pub, err := mldsa.NewPublicKey(mldsa.MLDSA65(), msg.PQPubKey)
-	if err != nil {
-		return nil, fmt.Errorf("%w: invalid ML-DSA-65 public key: %v", ErrPQCAuthFailed, err)
+	var pub *mldsa.PublicKey
+	if pinned != nil && bytes.Equal(cachedPQPubBytes(pinned), msg.PQPubKey) {
+		pub = pinned
+	} else {
+		var err error
+		pub, err = mldsa.NewPublicKey(mldsa.MLDSA65(), msg.PQPubKey)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid ML-DSA-65 public key: %v", ErrPQCAuthFailed, err)
+		}
 	}
 	digest := pqcAttestTranscript(role, ekm, signerPeer, localPeer, msg.PQPubKey)
 	if err := mldsa.Verify(pub, digest, msg.Signature, nil); err != nil {
@@ -219,7 +267,9 @@ func readPQCAttestMessage(r io.Reader) (pqcAttestMessage, error) {
 	if n == 0 || n > pqcAuthMaxMessageBytes {
 		return pqcAttestMessage{}, fmt.Errorf("%w: attestation length %d out of bounds", ErrPQCAuthFailed, n)
 	}
-	raw := make([]byte, n)
+	pooled := pqcReadBufPool.Get().(*[]byte)
+	defer pqcReadBufPool.Put(pooled)
+	raw := (*pooled)[:n]
 	if _, err := io.ReadFull(r, raw); err != nil {
 		return pqcAttestMessage{}, fmt.Errorf("%w: read attestation body: %v", ErrPQCAuthFailed, err)
 	}

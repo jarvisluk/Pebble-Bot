@@ -15,10 +15,27 @@ const DatagramVideoNALU, DatagramInputEvent, DatagramVideoPLI, DatagramVideoFEC 
 const DatagramFlagKeyframe uint8 = 1 << 0
 const DatagramHeaderSize, MaxDatagramPayload, MaxDatagramSize, defaultMaxPendingFrames, defaultFrameTimeout, defaultMaxFrameBytes = 12, 1180, DatagramHeaderSize + MaxDatagramPayload, 32, 150 * time.Millisecond, 4 * 1024 * 1024
 const (
-	fecMinFragments   = 4
-	fecGroupSizeIDR   = 6
-	fecGroupSizeDelta = 8
+	fecMinFragments         = 4
+	fecGroupSizeIDR         = 6
+	fecGroupSizeDelta       = 8
+	fecGroupSizeIDRMedLoss  = 4
+	fecGroupSizeDeltaMed    = 5
+	fecGroupSizeIDRHighLoss = 2
+	fecGroupSizeDeltaHigh   = 3
 )
+
+// xorBytes XORs src into dst (len(dst) must be >= len(src)) 8 bytes at a time.
+func xorBytes(dst, src []byte) {
+	n := len(src)
+	i := 0
+	for ; i+8 <= n; i += 8 {
+		v := binary.LittleEndian.Uint64(dst[i:i+8]) ^ binary.LittleEndian.Uint64(src[i:i+8])
+		binary.LittleEndian.PutUint64(dst[i:i+8], v)
+	}
+	for ; i < n; i++ {
+		dst[i] ^= src[i]
+	}
+}
 
 var ErrInvalidDatagram, ErrDatagramTooLarge = errors.New("invalid mesh datagram"), errors.New("mesh datagram payload exceeds maximum size")
 
@@ -168,15 +185,67 @@ func FragmentDatagram(kind DatagramKind, frameID uint32, flags uint8, displaySlo
 // XOR parity DatagramVideoFEC (0x13) packet per group of K fragments
 // (K=6 for keyframes, K=8 for P-frames).
 func EncodeVideoNALUWithFEC(frameID uint32, flags uint8, displaySlot uint16, payload []byte, maxPayload int) ([][]byte, error) {
+	return EncodeVideoNALUWithAdaptiveFEC(frameID, flags, displaySlot, payload, maxPayload, 0)
+}
+
+// AdaptiveFECGroupSize selects the XOR parity group size K for a video frame
+// given the current observed packet loss rate (0.0-1.0).
+func AdaptiveFECGroupSize(keyframe bool, lossRate float64) int {
+	switch {
+	case lossRate >= 0.04:
+		if keyframe {
+			return fecGroupSizeIDRHighLoss
+		}
+		return fecGroupSizeDeltaHigh
+	case lossRate >= 0.01:
+		if keyframe {
+			return fecGroupSizeIDRMedLoss
+		}
+		return fecGroupSizeDeltaMed
+	default:
+		if keyframe {
+			return fecGroupSizeIDR
+		}
+		return fecGroupSizeDelta
+	}
+}
+
+// EncodeVideoNALUWithAdaptiveFEC fragments a video NALU and interleaves XOR
+// parity packets whose group size adapts to the observed network packet loss
+// rate, using a single contiguous parity slab and 64-bit word-wise XOR.
+func EncodeVideoNALUWithAdaptiveFEC(frameID uint32, flags uint8, displaySlot uint16, payload []byte, maxPayload int, lossRate float64) ([][]byte, error) {
 	dataPkts, err := FragmentDatagram(DatagramVideoNALU, frameID, flags, displaySlot, payload, maxPayload)
-	if err != nil || len(dataPkts) < fecMinFragments {
+	if err != nil {
 		return dataPkts, err
 	}
-	groupSize := fecGroupSizeDelta
-	if flags&DatagramFlagKeyframe != 0 {
-		groupSize = fecGroupSizeIDR
+	minFrags := fecMinFragments
+	if lossRate >= 0.04 {
+		minFrags = 2
 	}
+	if len(dataPkts) < minFrags {
+		return dataPkts, nil
+	}
+	groupSize := AdaptiveFECGroupSize(flags&DatagramFlagKeyframe != 0, lossRate)
 	numGroups := (len(dataPkts) + groupSize - 1) / groupSize
+
+	// Pre-compute total parity slab size for a single contiguous allocation.
+	totalParityBytes := 0
+	for start := 0; start < len(dataPkts); start += groupSize {
+		end := start + groupSize
+		if end > len(dataPkts) {
+			end = len(dataPkts)
+		}
+		maxLen := 0
+		for i := start; i < end; i++ {
+			if l := len(dataPkts[i]) - DatagramHeaderSize; l > maxLen {
+				maxLen = l
+			}
+		}
+		totalParityBytes += DatagramHeaderSize + maxLen
+	}
+	paritySlab := make([]byte, totalParityBytes)
+	slabOff := 0
+
 	out := make([][]byte, 0, len(dataPkts)+numGroups)
 	for start := 0; start < len(dataPkts); start += groupSize {
 		end := start + groupSize
@@ -193,7 +262,8 @@ func EncodeVideoNALUWithFEC(frameID uint32, flags uint8, displaySlot uint16, pay
 			}
 			xorLen ^= uint16(len(p))
 		}
-		parity := make([]byte, DatagramHeaderSize+maxLen)
+		parity := paritySlab[slabOff : slabOff+DatagramHeaderSize+maxLen]
+		slabOff += DatagramHeaderSize + maxLen
 		parity[0] = byte(DatagramVideoFEC)
 		parity[1] = flags
 		binary.BigEndian.PutUint32(parity[2:6], frameID)
@@ -202,10 +272,7 @@ func EncodeVideoNALUWithFEC(frameID uint32, flags uint8, displaySlot uint16, pay
 		binary.BigEndian.PutUint16(parity[10:12], xorLen)
 		xorDst := parity[DatagramHeaderSize:]
 		for i := start; i < end; i++ {
-			p := dataPkts[i][DatagramHeaderSize:]
-			for j, b := range p {
-				xorDst[j] ^= b
-			}
+			xorBytes(xorDst, dataPkts[i][DatagramHeaderSize:])
 		}
 		out = append(out, parity)
 	}
@@ -547,9 +614,7 @@ func (r *DatagramReassembler) tryFECRecoveryLocked(pf *pendingFrame) {
 			if n > int(recLen) {
 				n = int(recLen)
 			}
-			for j := 0; j < n; j++ {
-				rec[j] ^= f[j]
-			}
+			xorBytes(rec, f[:n])
 		}
 		pf.frags[missingIdx] = rec
 		pf.totalBytes += len(rec)
