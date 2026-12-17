@@ -213,7 +213,22 @@ func (d *desktop) serveSetup(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/api/desktop" && r.Method == http.MethodGet:
 		setSetupSecurityHeaders(w, false)
 		snap := d.host.Snapshot()
-		desktophost.WriteJSON(w, map[string]any{"mode": snap.Mode, "status": snap.Status, "statusState": snap.StatusState, "statusError": snap.StatusError, "dataDir": snap.DataDir, "deviceName": snap.DeviceName, "priorityTier": snap.PriorityTier, "legacyRemoteLink": snap.LegacyRemoteLink, "pendingLanJoin": snap.PendingLANJoin})
+		desktophost.WriteJSON(w, map[string]any{"mode": snap.Mode, "status": snap.Status, "statusState": snap.StatusState, "statusError": snap.StatusError, "dataDir": snap.DataDir, "deviceName": snap.DeviceName, "priorityTier": snap.PriorityTier, "legacyRemoteLink": snap.LegacyRemoteLink, "pendingLanJoin": snap.PendingLANJoin, "localSiblingMesh": snap.LocalSiblingMesh})
+	case r.URL.Path == "/api/desktop/link-local-sibling" && r.Method == http.MethodPost:
+		setSetupSecurityHeaders(w, false)
+		var req struct {
+			DeviceName   string `json:"deviceName"`
+			PriorityTier string `json:"priorityTier"`
+		}
+		if r.Body != nil {
+			_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&req)
+		}
+		if err := d.host.StartLinkLocalSibling(req.DeviceName, req.PriorityTier); err != nil {
+			w.WriteHeader(http.StatusNotFound)
+			desktophost.WriteJSON(w, map[string]any{"error": err.Error()})
+			return
+		}
+		desktophost.WriteJSON(w, map[string]any{"ok": true})
 	case r.URL.Path == "/api/desktop/start" && r.Method == http.MethodPost:
 		setSetupSecurityHeaders(w, false)
 		var req struct {

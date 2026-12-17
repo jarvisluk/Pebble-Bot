@@ -41,6 +41,7 @@ type Snapshot struct {
 	PriorityTier     string                 `json:"priorityTier,omitempty"`
 	LegacyRemoteLink string                 `json:"legacyRemoteLink,omitempty"`
 	PendingLANJoin   *tunnel.LANJoinPending `json:"pendingLanJoin,omitempty"`
+	LocalSiblingMesh *LocalSiblingMesh      `json:"localSiblingMesh,omitempty"`
 	DaemonProtocol   int                    `json:"daemonProtocol,omitempty"`
 }
 type Hooks struct {
@@ -91,7 +92,11 @@ func (h *Host) Snapshot() Snapshot {
 	h.lanJoinMu.Unlock()
 	devName := strings.TrimSpace(p.DeviceName)
 	zzIf(devName == "", func() { devName, _ = os.Hostname() })
-	return Snapshot{Mode: p.Mode, DataDir: h.dir, ActiveURL: activeURL, ActiveToken: activeToken, Status: status, StatusState: statusState, StatusError: statusError, HostID: readLocalHostID(h.dir), DeviceName: devName, PriorityTier: protocol.EffectivePriorityTier(p.PriorityTier), LegacyRemoteLink: strings.TrimSpace(p.LegacyRemoteLink), PendingLANJoin: pendingCopy, DaemonProtocol: protocol.CurrentProtocol}
+	var localSibling *LocalSiblingMesh
+	if strings.TrimSpace(p.Mode) == "" {
+		localSibling = DetectLocalSiblingMesh("", h.dir)
+	}
+	return Snapshot{Mode: p.Mode, DataDir: h.dir, ActiveURL: activeURL, ActiveToken: activeToken, Status: status, StatusState: statusState, StatusError: statusError, HostID: readLocalHostID(h.dir), DeviceName: devName, PriorityTier: protocol.EffectivePriorityTier(p.PriorityTier), LegacyRemoteLink: strings.TrimSpace(p.LegacyRemoteLink), PendingLANJoin: pendingCopy, LocalSiblingMesh: localSibling, DaemonProtocol: protocol.CurrentProtocol}
 }
 func (h *Host) notify() { zzIf(h.hooks.OnChange != nil, func() { h.hooks.OnChange(h.Snapshot()) }) }
 func (h *Host) Load() {

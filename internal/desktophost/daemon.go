@@ -166,6 +166,27 @@ func (s *controlServer) handler() http.Handler {
 		go s.host.StartCreateMesh(req.DeviceName, req.PriorityTier)
 		WriteJSON(w, map[string]any{"ok": true})
 	})
+	mux.HandleFunc("/control/link-local-sibling", func(w http.ResponseWriter, r *http.Request) {
+		if !s.authorize(w, r) {
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			DeviceName   string `json:"deviceName"`
+			PriorityTier string `json:"priorityTier"`
+		}
+		if r.Body != nil {
+			_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10)).Decode(&req)
+		}
+		if err := s.host.StartLinkLocalSibling(req.DeviceName, req.PriorityTier); err != nil {
+			writeControlJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
+			return
+		}
+		WriteJSON(w, map[string]any{"ok": true})
+	})
 	mux.HandleFunc("/control/join", func(w http.ResponseWriter, r *http.Request) {
 		if !s.authorize(w, r) {
 			return
