@@ -3,8 +3,8 @@ import android.content.Context; import bothub.tunnel.BothubTunnelModule; import 
 data class TunnelEndpoint(val url: String, val token: String, val matchedLink: String = "")
 object PebbleTunnel {
     suspend fun start(link: String, token: String): TunnelEndpoint = withContext(Dispatchers.IO) { val raw = BothubTunnelModule.nativeStartTunnel(link, token); val parsed = runCatching { HubJson.decodeFromString<TunnelStartResp>(raw) }.getOrNull(); val err = parsed?.error; if (!err.isNullOrBlank()) { throw HubException(err) }; val url = parsed?.url; if (url.isNullOrBlank()) { throw HubException("connFailed", isKey = true) }; TunnelEndpoint(url = url, token = parsed.token.orEmpty(), matchedLink = parsed.matchedLink.orEmpty()) }
-    suspend fun startRace(candidates: List<TunnelRaceCandidate>, defaultToken: String, directTimeoutMs: Int = 1500, staggerMs: Int = 500, directOnly: Boolean = false): TunnelEndpoint = withContext(Dispatchers.IO) {
-        val spec = HubJson.encodeToString(TunnelRaceSpec(candidates = candidates, directTimeoutMs = directTimeoutMs, staggerMs = staggerMs, directOnly = directOnly))
+    suspend fun startRace(candidates: List<TunnelRaceCandidate>, defaultToken: String, directTimeoutMs: Int = 1000, staggerMs: Int = 150, directOnly: Boolean = false, probePath: String = ""): TunnelEndpoint = withContext(Dispatchers.IO) {
+        val spec = HubJson.encodeToString(TunnelRaceSpec(candidates = candidates, directTimeoutMs = directTimeoutMs, staggerMs = staggerMs, directOnly = directOnly, probePath = probePath))
         start(spec, defaultToken)
     }
     suspend fun stop() = withContext(Dispatchers.IO) { runCatching { BothubTunnelModule.nativeStopTunnel() } }

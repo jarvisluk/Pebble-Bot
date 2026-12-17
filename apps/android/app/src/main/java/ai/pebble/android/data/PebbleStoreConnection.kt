@@ -210,10 +210,11 @@ internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile, onPh
     val primaryNorm = normalizeAddress(profile.address)
     val raceCandidates = buildRaceCandidates(profile, candidates)
     val isTunnelPrimary = primaryNorm.isMesh || primaryNorm.isTailcat || primaryNorm.isTailscale
+    var raceTriedDirectHint = false
     if (isTunnelPrimary && (raceCandidates.size > 1 || hasDualPathMeshLink(primaryNorm.cleanAddress))) {
         if (tryConnectRace(profile, raceCandidates, directOnly = false, seq = seq, onPhase = onPhase)) return
         if (seq != connSeq) return
-        clearMeshEntryHints(profile)
+        raceTriedDirectHint = true
     } else if (!isTunnelPrimary && (candidates.isNotEmpty() || raceCandidates.isNotEmpty())) {
         val mixedCandidates = mutableListOf<RaceCandidate<RacedEndpointWinner>>()
         val primaryIsLan = isPrivateLANHTTPAddress(primaryNorm.cleanAddress)
@@ -257,8 +258,9 @@ internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile, onPh
                             candidates = raceCandidates,
                             defaultToken = profile.token,
                             directTimeoutMs = EndpointRacer.DEFAULT_DIRECT_TIMEOUT_MS,
-                            staggerMs = EndpointRacer.DEFAULT_LAN_STAGGER_MS.toInt(),
+                            staggerMs = 120,
                             directOnly = false,
+                            probePath = "/api/health",
                         )
                         val tok = r.token.ifEmpty { profile.token }
                         val client = ApiClient(r.url, tok)
@@ -293,13 +295,12 @@ internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile, onPh
                     handleConnectError(raceErr)
                     return
                 }
-                clearMeshEntryHints(profile)
                 handleConnectError(raceErr)
                 return
             }
         }
     }
-    try { connectEndpoint(profile, profile.address, profile.token, isStandby = false, hasFallback = candidates.isNotEmpty(), seq = seq, onPhase = onPhase) } catch (ce: CancellationException) {
+    try { connectEndpoint(profile, profile.address, profile.token, isStandby = false, hasFallback = candidates.isNotEmpty(), skipDirectHint = raceTriedDirectHint, seq = seq, onPhase = onPhase) } catch (ce: CancellationException) {
         throw ce
     } catch (err: Throwable) {
         if (seq != connSeq) return
@@ -307,10 +308,10 @@ internal suspend fun PebbleStore.connectProfileImpl(profile: ServerProfile, onPh
         if (!isTunnelPrimary && raceCandidates.size > 1) {
             if (tryConnectRace(profile, raceCandidates, directOnly = false, seq = seq, onPhase = onPhase)) return
             if (seq != connSeq) return
-            clearMeshEntryHints(profile)
+            raceTriedDirectHint = true
         }
         var lastErr = err
-        for ((idx, item) in candidates.withIndex()) { val (addr, tok) = item; try { connectEndpoint(profile, addr, tok, isStandby = true, hasFallback = idx + 1 < candidates.size, seq = seq, onPhase = onPhase); return } catch (ce: CancellationException) { throw ce } catch (e2: Throwable) { if (seq != connSeq) return; lastErr = e2; if ((e2 as? HubException)?.unauthorized == true) break } }
+        for ((idx, item) in candidates.withIndex()) { val (addr, tok) = item; try { connectEndpoint(profile, addr, tok, isStandby = true, hasFallback = idx + 1 < candidates.size, skipDirectHint = raceTriedDirectHint, seq = seq, onPhase = onPhase); return } catch (ce: CancellationException) { throw ce } catch (e2: Throwable) { if (seq != connSeq) return; lastErr = e2; if ((e2 as? HubException)?.unauthorized == true) break } }
         handleConnectError(lastErr)
     }
 }
@@ -323,8 +324,9 @@ private suspend fun PebbleStore.tryConnectRace(profile: ServerProfile, candidate
             candidates = candidates,
             defaultToken = profile.token,
             directTimeoutMs = EndpointRacer.DEFAULT_DIRECT_TIMEOUT_MS,
-            staggerMs = EndpointRacer.DEFAULT_LAN_STAGGER_MS.toInt(),
+            staggerMs = 120,
             directOnly = directOnly,
+            probePath = "/api/health",
         )
         if (seq != connSeq) return true
         onPhase?.invoke(PairingPhase.LOADING_WORKSPACE)
@@ -440,14 +442,14 @@ private fun PebbleStore.applyBootstrapSecondary(boot: BootstrapResp, validIds: S
     syncBackgroundService()
     return activeHandled
 }
-private suspend fun PebbleStore.connectEndpoint(profile: ServerProfile, rawAddress: String, rawToken: String, isStandby: Boolean, hasFallback: Boolean = false, seq: Int, onPhase: ((PairingPhase) -> Unit)? = null) {
+private suspend fun PebbleStore.connectEndpoint(profile: ServerProfile, rawAddress: String, rawToken: String, isStandby: Boolean, hasFallback: Boolean = false, skipDirectHint: Boolean = false, seq: Int, onPhase: ((PairingPhase) -> Unit)? = null) {
     val connectStartedAtMs = SystemClock.elapsedRealtime()
     val norm = normalizeAddress(rawAddress); var tok = rawToken.ifEmpty { norm.token }; var url = norm.cleanAddress
     val nextScope = if (isEphemeralSession || profile.id == EPHEMERAL_SERVER_ID) null else "profile:${profile.id}"
     try {
         var fetchedPair: Pair<BotsResp, BootstrapResp?>? = null
         val profileHintKey = profileDirectHintKey(profile)
-        val cachedDirect = directMeshHint(norm.cleanAddress) ?: if (!isStandby) directMeshHint(profileHintKey) else null
+        val cachedDirect = if (skipDirectHint) null else (directMeshHint(norm.cleanAddress) ?: if (!isStandby) directMeshHint(profileHintKey) else null)
         if (cachedDirect != null &&
             cachedDirect != norm.cleanAddress &&
             (norm.isTailcat || norm.isTailscale || norm.isMesh || isPrivateLANHTTPAddress(norm.cleanAddress))) {

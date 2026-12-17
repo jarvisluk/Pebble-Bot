@@ -30,13 +30,25 @@ extension HubStore {
         map[key] = cleaned
         UserDefaults.standard.set(map, forKey: Self.meshEntryHintsKey)
     }
-    private func clearMeshEntryHints(for profile: ServerProfile) {
+    private func promoteMeshEntryHint(_ matchedLink: String, for profile: ServerProfile) {
         guard !ephemeralPrefs else { return }
+        let clean = matchedLink.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.lowercased().hasPrefix("mesh://") else { return }
         let key = profileDirectHintKey(profile)
-        guard !key.isEmpty,
-              var map = UserDefaults.standard.dictionary(forKey: Self.meshEntryHintsKey) as? [String: [String]],
-              map.removeValue(forKey: key) != nil else { return }
+        guard !key.isEmpty else { return }
+        var map = (UserDefaults.standard.dictionary(forKey: Self.meshEntryHintsKey) as? [String: [String]]) ?? [:]
+        var cur = map[key] ?? []
+        cur.removeAll { $0 == clean }
+        cur.insert(clean, at: 0)
+        if cur.count > 8 { cur = Array(cur.prefix(8)) }
+        if map[key] == cur { return }
+        map[key] = cur
         UserDefaults.standard.set(map, forKey: Self.meshEntryHintsKey)
+    }
+    private func hasDualPathMeshLink(_ cleanAddress: String) -> Bool {
+        let lower = cleanAddress.lowercased()
+        guard lower.hasPrefix("mesh://") else { return false }
+        return lower.contains("tailcat=") || lower.contains("relay=") || lower.contains("addr=")
     }
     private func buildRaceCandidates(profile: ServerProfile, fallbackCandidates: [(String, String)], includeDirectHint: Bool = true) -> [(link: String, token: String)] {
         var out: [(link: String, token: String)] = []
@@ -142,16 +154,17 @@ extension HubStore {
         }
         var candidates: [(String, String)] = []; let sbAddr = (profile.standbyAddress ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !sbAddr.isEmpty { candidates.append((sbAddr, profile.standbyToken ?? "")) }
         for fb in (profile.fallbackHosts ?? []) { let addr = fb.address.trimmingCharacters(in: .whitespacesAndNewlines); if !addr.isEmpty && addr != sbAddr { candidates.append((addr, fb.token ?? "")) } }
+        var raceTriedDirectHint = false
         #if os(iOS)
         let primaryNorm = normalizeAddress(profile.address)
         let raceCandidates = buildRaceCandidates(profile: profile, fallbackCandidates: candidates)
         let isTunnelPrimary = primaryNorm.isMesh || primaryNorm.isTailcat || primaryNorm.isTailscale
-        if isTunnelPrimary && raceCandidates.count > 1 {
+        if isTunnelPrimary && (raceCandidates.count > 1 || hasDualPathMeshLink(primaryNorm.cleanAddress)) {
             if await tryConnectRace(profile: profile, candidates: raceCandidates, directOnly: false, seq: seq) {
                 return
             }
             guard seq == connSeq else { return }
-            clearMeshEntryHints(for: profile)
+            raceTriedDirectHint = true
         } else if isPrivateLANHTTPAddress(primaryNorm.cleanAddress) {
             let meshOnly = raceCandidates.filter { $0.link.lowercased().hasPrefix("mesh://") }
             if !meshOnly.isEmpty {
@@ -159,10 +172,11 @@ extension HubStore {
                     return
                 }
                 guard seq == connSeq else { return }
+                raceTriedDirectHint = true
             }
         }
         #endif
-        do { try await connectEndpoint(profile: profile, rawAddress: profile.address, rawToken: profile.token, isStandby: false, hasFallback: !candidates.isEmpty, seq: seq) } catch {
+        do { try await connectEndpoint(profile: profile, rawAddress: profile.address, rawToken: profile.token, isStandby: false, hasFallback: !candidates.isEmpty, skipDirectHint: raceTriedDirectHint, seq: seq) } catch {
             guard seq == connSeq else { return }; if (error as? HubError)?.unauthorized == true { handleConnectError(error); return }
             #if os(iOS)
             if !isTunnelPrimary && raceCandidates.count > 1 {
@@ -170,20 +184,20 @@ extension HubStore {
                     return
                 }
                 guard seq == connSeq else { return }
-                clearMeshEntryHints(for: profile)
             }
             #endif
             var lastErr: Error = error
-            for (idx, item) in candidates.enumerated() { do { try await connectEndpoint(profile: profile, rawAddress: item.0, rawToken: item.1, isStandby: true, hasFallback: idx + 1 < candidates.count, seq: seq); return } catch { guard seq == connSeq else { return }; lastErr = error; if (error as? HubError)?.unauthorized == true { break } } }
+            for (idx, item) in candidates.enumerated() { do { try await connectEndpoint(profile: profile, rawAddress: item.0, rawToken: item.1, isStandby: true, hasFallback: idx + 1 < candidates.count, skipDirectHint: raceTriedDirectHint, seq: seq); return } catch { guard seq == connSeq else { return }; lastErr = error; if (error as? HubError)?.unauthorized == true { break } } }
             handleConnectError(lastErr)
         }
     }
     #if os(iOS)
     private func tryConnectRace(profile: ServerProfile, candidates: [(link: String, token: String)], directOnly: Bool, seq: Int) async -> Bool {
         guard !candidates.isEmpty else { return false }
+        let connectStartedAt = CFAbsoluteTimeGetCurrent()
         let nextScope: String? = (ephemeralPrefs || ephemeralServer != nil) ? nil : "profile:\(profile.id)"
         do {
-            let r = try await Tunnel.startRace(candidates: candidates, defaultToken: profile.token, directTimeoutMs: 1200, staggerMs: 250, directOnly: directOnly)
+            let r = try await Tunnel.startRace(candidates: candidates, defaultToken: profile.token, directTimeoutMs: 900, staggerMs: 120, directOnly: directOnly, probePath: "/api/health")
             guard seq == connSeq else { return true }
             let tok = r.token.isEmpty ? profile.token : r.token
             let client = APIClient(base: r.url, token: tok)
@@ -194,7 +208,10 @@ extension HubStore {
                 saveDirectMeshHint(learnedDirect, for: profile, endpointAddress: matchedNorm.cleanAddress, isPrimaryOrStandby: true)
             }
             saveMeshEntryHints(boot?.meshEntryLinks, fallbackDirect: boot?.directMeshLink, for: profile)
-            await finishConnectedProfile(profile: profile, norm: matchedNorm, url: r.url, tok: tok, isStandby: false, data: data, boot: boot, nextScope: nextScope, seq: seq)
+            if !r.matchedLink.isEmpty {
+                promoteMeshEntryHint(r.matchedLink, for: profile)
+            }
+            await finishConnectedProfile(profile: profile, norm: matchedNorm, url: r.url, tok: tok, isStandby: false, data: data, boot: boot, nextScope: nextScope, seq: seq, connectStartedAt: connectStartedAt)
             return true
         } catch {
             return false
@@ -294,7 +311,7 @@ extension HubStore {
         }
         return false
     }
-    private func connectEndpoint(profile: ServerProfile, rawAddress: String, rawToken: String, isStandby: Bool, hasFallback: Bool = false, seq: Int) async throws {
+    private func connectEndpoint(profile: ServerProfile, rawAddress: String, rawToken: String, isStandby: Bool, hasFallback: Bool = false, skipDirectHint: Bool = false, seq: Int) async throws {
         let connectStartedAt = CFAbsoluteTimeGetCurrent()
         let norm = normalizeAddress(rawAddress); var tok = rawToken.isEmpty ? norm.token : rawToken; var url = norm.cleanAddress
         let nextScope: String? = (ephemeralPrefs || ephemeralServer != nil) ? nil : "profile:\(profile.id)"
@@ -302,12 +319,12 @@ extension HubStore {
             var fetchedPair: (BotsResp, BootstrapResp?)? = nil
             #if os(iOS)
             let profileHintKey = profileDirectHintKey(profile)
-            let cachedDirect = directMeshHint(for: norm.cleanAddress) ?? (!isStandby ? directMeshHint(for: profileHintKey) : nil)
+            let cachedDirect = skipDirectHint ? nil : (directMeshHint(for: norm.cleanAddress) ?? (!isStandby ? directMeshHint(for: profileHintKey) : nil))
             if let cachedDirect,
                cachedDirect != norm.cleanAddress,
                (norm.isTailcat || norm.isTailscale || norm.isMesh || isPrivateLANHTTPAddress(norm.cleanAddress)) {
                 do {
-                    let fastLink = appendDirectTimeout(cachedDirect, ms: 1500)
+                    let fastLink = appendDirectTimeout(cachedDirect, ms: 900)
                     let r = try await Tunnel.start(link: fastLink, token: tok)
                     guard seq == connSeq else { return }
                     let fastTok = tok.isEmpty && !r.token.isEmpty ? r.token : tok
