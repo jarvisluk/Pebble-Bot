@@ -23,8 +23,10 @@ import (
 )
 
 const (
-	maxMeshProjectRPCFrameBytes  = 8 << 20
-	defaultMeshProjectRPCTimeout = 30 * time.Second
+	maxMeshProjectRPCFrameBytes        = 8 << 20
+	defaultMeshProjectRPCTimeout       = 30 * time.Second
+	meshProjectRPCFrameIOTimeout       = 15 * time.Second
+	meshProjectRPCMaxServerExecTimeout = 3 * time.Minute
 )
 
 // MeshProjectRPCRequest carries a cross-node project RPC invocation over
@@ -150,34 +152,49 @@ func (s *meshProjectRPCServer) authorizePeer(peer mesh.PeerID) error {
 
 func (s *meshProjectRPCServer) handleStream(ctx context.Context, peer mesh.PeerID, stream io.ReadWriteCloser) {
 	defer func() { _ = stream.Close() }()
+	writeResp := func(res node.Result) {
+		if wd, ok := stream.(interface{ SetWriteDeadline(time.Time) error }); ok {
+			_ = wd.SetWriteDeadline(time.Now().Add(meshProjectRPCFrameIOTimeout))
+		}
+		_ = writeMeshProjectRPCFrame(stream, res)
+	}
 	if err := s.authorizePeer(peer); err != nil {
-		_ = writeMeshProjectRPCFrame(stream, node.Result{OK: false, Error: err.Error()})
+		writeResp(node.Result{OK: false, Error: err.Error()})
 		return
+	}
+	rd, hasRD := stream.(interface{ SetReadDeadline(time.Time) error })
+	if hasRD {
+		_ = rd.SetReadDeadline(time.Now().Add(meshProjectRPCFrameIOTimeout))
 	}
 	var req MeshProjectRPCRequest
 	if err := readMeshProjectRPCFrame(stream, &req); err != nil {
-		_ = writeMeshProjectRPCFrame(stream, node.Result{OK: false, Error: err.Error()})
+		writeResp(node.Result{OK: false, Error: err.Error()})
 		return
+	}
+	if hasRD {
+		_ = rd.SetReadDeadline(time.Time{})
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	execCtx, cancel := context.WithTimeout(ctx, meshProjectRPCMaxServerExecTimeout)
+	defer cancel()
 	var res node.Result
 	switch strings.TrimSpace(req.Action) {
 	case "project_probe":
-		res = s.rpcProjectProbe(ctx, req.Args)
+		res = s.rpcProjectProbe(execCtx, req.Args)
 	case "project_context":
-		res = s.rpcProjectContext(ctx, req.Args)
+		res = s.rpcProjectContext(execCtx, req.Args)
 	case "project_attach":
-		res = s.rpcProjectAttach(ctx, req.Args)
+		res = s.rpcProjectAttach(execCtx, req.Args)
 	case "project_sync":
-		res = s.rpcProjectSync(ctx, req.Args)
+		res = s.rpcProjectSync(execCtx, req.Args)
 	case "project_checkout":
-		res = s.rpcProjectCheckout(ctx, req.Args)
+		res = s.rpcProjectCheckout(execCtx, req.Args)
 	default:
 		res = node.Result{OK: false, Error: fmt.Sprintf("unsupported mesh project rpc action %q", req.Action)}
 	}
-	_ = writeMeshProjectRPCFrame(stream, res)
+	writeResp(res)
 }
 
 func (s *meshProjectRPCServer) resolveLocalDir(projectID, workspaceID, rawPath string) (string, *config.NodeWorkspaceConfig, error) {
@@ -667,11 +684,8 @@ func CallMeshProjectRPC(ctx context.Context, n *mesh.Node, peer mesh.PeerID, act
 	if callCtx == nil {
 		callCtx = context.Background()
 	}
-	var cancel context.CancelFunc
-	if _, hasDeadline := callCtx.Deadline(); !hasDeadline {
-		callCtx, cancel = context.WithTimeout(callCtx, timeout)
-		defer cancel()
-	}
+	callCtx, cancel := context.WithTimeout(callCtx, timeout)
+	defer cancel()
 	var rawArgs json.RawMessage
 	if args != nil {
 		b, err := json.Marshal(args)
@@ -911,18 +925,20 @@ func (h *Hub) upsertMeshPeerAttachedWorkspace(targetNodeID string, ws cluster.Pe
 	} else {
 		st.Online = true
 	}
+	next := append([]cluster.PeerWorkspace(nil), st.Workspaces...)
 	updated := false
 	cleanPath := filepath.Clean(strings.TrimSpace(ws.Path))
-	for i := range st.Workspaces {
-		if (ws.ID != "" && st.Workspaces[i].ID == ws.ID) ||
-			(cleanPath != "" && cleanPath != "." && filepath.Clean(strings.TrimSpace(st.Workspaces[i].Path)) == cleanPath) {
-			st.Workspaces[i] = ws
+	for i := range next {
+		if (ws.ID != "" && next[i].ID == ws.ID) ||
+			(cleanPath != "" && cleanPath != "." && filepath.Clean(strings.TrimSpace(next[i].Path)) == cleanPath) {
+			next[i] = ws
 			updated = true
 			break
 		}
 	}
 	if !updated {
-		st.Workspaces = append(st.Workspaces, ws)
+		next = append(next, ws)
 	}
+	st.Workspaces = next
 	h.meshPeerWorkspaces[key] = st
 }

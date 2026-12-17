@@ -495,8 +495,8 @@ func (h *Hub) meshPeerHasProjectMount(peerID, projectID string) bool {
 		return false
 	}
 	h.projectsMu.Lock()
+	defer h.projectsMu.Unlock()
 	st, ok := h.meshPeerWorkspaces[key]
-	h.projectsMu.Unlock()
 	if !ok {
 		return false
 	}
