@@ -152,20 +152,31 @@ jobs:
     needs: [prepare, build-web]
     if: needs.prepare.outputs.already_published != 'true'
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: bot-hub
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.tag }}
+          path: bot-hub
+
+      - uses: actions/checkout@v7
+        with:
+          repository: jarvisluk/pebble-kit
+          path: pebble-kit
+          ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
       - uses: actions/download-artifact@v8
         with:
           name: web-dist
-          path: internal/web/dist
+          path: bot-hub/internal/web/dist
 
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version-file: bot-hub/go.mod
           cache: true
+          cache-dependency-path: bot-hub/go.sum
 
       - name: Build Linux and Windows CLI archives
         env:
@@ -176,32 +187,43 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: release-cli-linux
-          path: dist/release/${{ needs.prepare.outputs.version }}/*
+          path: bot-hub/dist/release/${{ needs.prepare.outputs.version }}/*
 
   build-macos:
     needs: [prepare, build-web]
     if: needs.prepare.outputs.already_published != 'true'
     runs-on: xcode-27
+    defaults:
+      run:
+        working-directory: bot-hub
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.tag }}
+          path: bot-hub
+
+      - uses: actions/checkout@v7
+        with:
+          repository: jarvisluk/pebble-kit
+          path: pebble-kit
+          ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
       - uses: actions/download-artifact@v8
         with:
           name: web-dist
-          path: internal/web/dist
+          path: bot-hub/internal/web/dist
 
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: web/package-lock.json
+          cache-dependency-path: bot-hub/web/package-lock.json
 
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version-file: bot-hub/go.mod
           cache: true
+          cache-dependency-path: bot-hub/go.sum
 
       - name: Cache Xcode build and SwiftPM caches
         uses: actions/cache@v4
@@ -209,15 +231,15 @@ jobs:
           path: |
             ~/Library/Caches/Pebble
             ~/Library/Caches/org.swift.swiftpm
-            build/apple-mac/SourcePackages
-          key: xcode-macos-${{ runner.os }}-${{ hashFiles('apps/apple/Pebble.xcodeproj/project.pbxproj', 'apps/apple/**/project.yml') }}
+            bot-hub/build/apple-mac/SourcePackages
+          key: xcode-macos-${{ runner.os }}-${{ hashFiles('bot-hub/apps/apple/Pebble.xcodeproj/project.pbxproj', 'bot-hub/apps/apple/**/project.yml') }}
           restore-keys: |
             xcode-macos-${{ runner.os }}-
 
       - name: Install pinned bundled desktop tools
         run: |
           set -euo pipefail
-          cd "$GITHUB_WORKSPACE"
+          cd "$GITHUB_WORKSPACE/bot-hub"
           TOOLS_PREFIX="$RUNNER_TEMP/bundled-tools"
           TOOLS_BIN="$TOOLS_PREFIX/verified-bin"
           rm -rf "$TOOLS_PREFIX"
@@ -388,26 +410,37 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: release-macos
-          path: dist/release/${{ needs.prepare.outputs.version }}/*
+          path: bot-hub/dist/release/${{ needs.prepare.outputs.version }}/*
 
   build-windows:
     needs: [prepare, build-web]
     if: needs.prepare.outputs.already_published != 'true'
     runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: bot-hub
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.tag }}
+          path: bot-hub
+
+      - uses: actions/checkout@v7
+        with:
+          repository: jarvisluk/pebble-kit
+          path: pebble-kit
+          ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
       - uses: actions/download-artifact@v8
         with:
           name: web-dist
-          path: internal/web/dist
+          path: bot-hub/internal/web/dist
 
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version-file: bot-hub/go.mod
           cache: true
+          cache-dependency-path: bot-hub/go.sum
 
       - name: Package Pebble Windows desktop archives (.zip)
         shell: bash
@@ -418,21 +451,32 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: release-windows
-          path: dist/release/${{ needs.prepare.outputs.version }}/*
+          path: bot-hub/dist/release/${{ needs.prepare.outputs.version }}/*
 
   build-android:
     needs: prepare
     if: needs.prepare.outputs.already_published != 'true'
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: bot-hub
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.tag }}
+          path: bot-hub
+
+      - uses: actions/checkout@v7
+        with:
+          repository: jarvisluk/pebble-kit
+          path: pebble-kit
+          ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version-file: bot-hub/go.mod
           cache: true
+          cache-dependency-path: bot-hub/go.sum
 
       - uses: actions/setup-java@v6
         with:
@@ -528,22 +572,33 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: release-android
-          path: dist/release/${{ needs.prepare.outputs.version }}/*
+          path: bot-hub/dist/release/${{ needs.prepare.outputs.version }}/*
 
   build-ios:
     needs: prepare
     if: needs.prepare.outputs.already_published != 'true'
     runs-on: xcode-27
     timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: bot-hub
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.prepare.outputs.tag }}
+          path: bot-hub
+
+      - uses: actions/checkout@v7
+        with:
+          repository: jarvisluk/pebble-kit
+          path: pebble-kit
+          ssh-key: ${{ secrets.PEBBLE_KIT_DEPLOY_KEY }}
 
       - uses: actions/setup-go@v7
         with:
-          go-version-file: go.mod
+          go-version-file: bot-hub/go.mod
           cache: true
+          cache-dependency-path: bot-hub/go.sum
 
       - name: Cache Xcode build and SwiftPM caches
         uses: actions/cache@v4
@@ -552,7 +607,7 @@ jobs:
             ~/Library/Caches/Pebble
             ~/Library/Caches/org.swift.swiftpm
             ~/Library/Developer/Xcode/DerivedData/*/SourcePackages
-          key: xcode-ios-${{ runner.os }}-${{ hashFiles('apps/apple/Pebble.xcodeproj/project.pbxproj', 'apps/apple/**/project.yml') }}
+          key: xcode-ios-${{ runner.os }}-${{ hashFiles('bot-hub/apps/apple/Pebble.xcodeproj/project.pbxproj', 'bot-hub/apps/apple/**/project.yml') }}
           restore-keys: |
             xcode-ios-${{ runner.os }}-
 
@@ -600,7 +655,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: release-ios
-          path: dist/release/${{ needs.prepare.outputs.version }}/*
+          path: bot-hub/dist/release/${{ needs.prepare.outputs.version }}/*
 
   publish:
     needs: [prepare, build-cli-linux, build-macos, build-windows, build-android, build-ios]
