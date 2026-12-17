@@ -463,7 +463,7 @@ func TestQuotaDiskPersistenceAndStaleWhileRevalidate(t *testing.T) {
 		if q3.Status == "ok" && *q3.Groups[0].Buckets[0].RemainingPercent == 50 {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond) // archcheck:allow bounded polling for background SWR cache swap
 	}
 	t.Fatalf("expected refreshed 50%% quota in cache after background SWR")
 }
