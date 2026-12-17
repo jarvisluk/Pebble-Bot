@@ -347,9 +347,9 @@ func procEnv(cmd *exec.Cmd, opts RunOptions) []string {
 	return env
 }
 func augmentedEnv(extra map[string]string) []string {
-	env, pathVal, extraPaths := os.Environ(), os.Getenv("PATH"), defaultExtraBinDirs()
-	if len(extraPaths) > 0 {
-		if joined := strings.Join(extraPaths, string(os.PathListSeparator)); pathVal != "" {
+	env, pathVal := os.Environ(), os.Getenv("PATH")
+	if _, joined := defaultExtraBinDirsCached(); joined != "" {
+		if pathVal != "" {
 			pathVal = pathVal + string(os.PathListSeparator) + joined
 		} else {
 			pathVal = joined

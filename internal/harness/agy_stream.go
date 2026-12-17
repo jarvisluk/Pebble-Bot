@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -116,6 +117,8 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 	applyPoolAcquireInfo(partial, opts.SessionID, acqInfo)
 	timing := newTurnTimingTracker(started)
 	var textTracker stepTextTracker
+	var lastStepIdx int
+	var lastStepID string
 	seenToolSteps, sawTool, resumedWithoutBaseline, steerCh := make(map[int]bool), false, strings.TrimSpace(opts.SessionID) != "" && p.prevInput == 0 && p.prevOutput == 0 && p.prevCacheRead == 0 && p.prevCacheWrite == 0, opts.SteerCh
 	for {
 		select {
@@ -159,7 +162,13 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 					if su.TextDelta != "" {
 						timing.markFirstEvent()
 						stepID := ""
-						zzIf(su.StepIndex > 0, func() { stepID = fmt.Sprintf("step-%d", su.StepIndex) })
+						if su.StepIndex > 0 {
+							if su.StepIndex != lastStepIdx {
+								lastStepIdx = su.StepIndex
+								lastStepID = "step-" + strconv.Itoa(su.StepIndex)
+							}
+							stepID = lastStepID
+						}
 						zzIf(textTracker.appendChunk(stepID, su.TextDelta) && opts.OnTextBreak != nil, func() { opts.OnTextBreak() })
 						zzIf(opts.OnText != nil, func() { opts.OnText(su.TextDelta) })
 					}
@@ -168,7 +177,7 @@ func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOpti
 					textTracker.markBoundary()
 					if su.ToolName != "" && !seenToolSteps[su.StepIndex] {
 						seenToolSteps[su.StepIndex] = true
-						timing.onToolStart(fmt.Sprintf("step-%d", su.StepIndex))
+						timing.onToolStart("step-" + strconv.Itoa(su.StepIndex))
 						zzIf(opts.OnToolUse != nil, func() { opts.OnToolUse(su.ToolName) })
 					}
 				}

@@ -293,22 +293,45 @@ func normalizeAnthropicMinorVersion(s string) string {
 	if !strings.HasPrefix(s, "claude-") {
 		return s
 	}
-	parts := strings.Split(s, "-")
-	// Expect at least ["claude", family, major, minor, ...] where major and minor are 1-2 digits.
-	if len(parts) >= 4 && len(parts[2]) >= 1 && len(parts[2]) <= 2 && len(parts[3]) >= 1 && len(parts[3]) <= 2 && isAllDigits(parts[2]) && isAllDigits(parts[3]) {
-		merged := parts[0] + "-" + parts[1] + "-" + parts[2] + "." + parts[3]
-		if len(parts) > 4 {
-			merged += "-" + strings.Join(parts[4:], "-")
-		}
-		return merged
+	// Layout: "claude-" + family + "-" + major + "-" + minor (+ optional "-" + rest)
+	rest := s[len("claude-"):]
+	h1 := strings.IndexByte(rest, '-')
+	if h1 < 0 {
+		return s
 	}
-	return s
+	afterFam := rest[h1+1:]
+	h2 := strings.IndexByte(afterFam, '-')
+	if h2 < 1 || h2 > 2 {
+		return s
+	}
+	major := afterFam[:h2]
+	if !isAllDigits(major) {
+		return s
+	}
+	afterMaj := afterFam[h2+1:]
+	h3 := strings.IndexByte(afterMaj, '-')
+	minor := afterMaj
+	if h3 >= 0 {
+		minor = afterMaj[:h3]
+	}
+	if len(minor) < 1 || len(minor) > 2 || !isAllDigits(minor) {
+		return s
+	}
+	// Replace only the single '-' between major and minor with '.'.
+	dashPos := len("claude-") + h1 + 1 + h2
+	buf := make([]byte, len(s))
+	copy(buf, s)
+	buf[dashPos] = '.'
+	return string(buf)
 }
 
 // LookupModelPricing resolves the built-in 2026-12 API pricing for a model ID.
 // It normalizes provider prefixes and effort/date suffixes, checking exact IDs
 // first and then the longest canonical prefix on a token boundary.
 func LookupModelPricing(model string) (ModelPricing, bool) {
+	if p, ok := modelPricingTable[model]; ok {
+		return p, true
+	}
 	norm := normalizePricingModelID(model)
 	if norm == "" {
 		return ModelPricing{}, false

@@ -1,7 +1,9 @@
 package cachewindow
 
 import (
+	"cmp"
 	"math"
+	"slices"
 	"sort"
 	"time"
 )
@@ -85,8 +87,12 @@ func ClassifyHit(prevContextTokens, totalInputTokens, cacheReadTokens, cacheWrit
 }
 
 type weightedObs struct {
-	obs    Observation
-	weight float64
+	idleSec    int
+	weight     float64
+	prefixMiss float64
+	obsIdx     int32
+	hit        bool
+	isProbe    bool
 }
 
 func RecomputeProfileForTarget(target Target, obs []Observation, now time.Time) Profile {
@@ -116,14 +122,21 @@ func RecomputeProfile(obs []Observation, now time.Time) Profile {
 	var totalWeight float64
 	var hasProbe bool
 	var lastProbedAt, lastObservedAt time.Time
-	for _, o := range obs {
+	for idx, o := range obs {
 		if o.IdleSec < 0 {
 			continue
 		}
 		w := observationWeight(o, now)
-		items = append(items, weightedObs{obs: o, weight: w})
+		isProbe := o.Source == SourceProbe
+		items = append(items, weightedObs{
+			idleSec: o.IdleSec,
+			weight:  w,
+			obsIdx:  int32(idx),
+			hit:     o.Hit,
+			isProbe: isProbe,
+		})
 		totalWeight += w
-		if o.Source == SourceProbe {
+		if isProbe {
 			if hasProbe = true; o.ObservedAt.After(lastProbedAt) {
 				lastProbedAt = o.ObservedAt
 			}
@@ -135,15 +148,26 @@ func RecomputeProfile(obs []Observation, now time.Time) Profile {
 	if len(items) == 0 {
 		return Profile{Status: StatusUnknown}
 	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].obs.IdleSec != items[j].obs.IdleSec {
-			return items[i].obs.IdleSec < items[j].obs.IdleSec
+	// Fast check: skip sort if already sorted by (idleSec, observedAt).
+	alreadySorted := true
+	for i := 1; i < len(items); i++ {
+		if items[i-1].idleSec > items[i].idleSec ||
+			(items[i-1].idleSec == items[i].idleSec && obs[items[i].obsIdx].ObservedAt.Before(obs[items[i-1].obsIdx].ObservedAt)) {
+			alreadySorted = false
+			break
 		}
-		return items[i].obs.ObservedAt.Before(items[j].obs.ObservedAt)
-	})
+	}
+	if !alreadySorted {
+		slices.SortFunc(items, func(a, b weightedObs) int {
+			if c := cmp.Compare(a.idleSec, b.idleSec); c != 0 {
+				return c
+			}
+			return obs[a.obsIdx].ObservedAt.Compare(obs[b.obsIdx].ObservedAt)
+		})
+	}
 	lowerBound := computeLowerBound(items)
-	upperBound := computeUpperBound(items, lowerBound)
-	if lowerBound == 0 && isUnsupportedObservations(items, now) {
+	upperBound := computeUpperBound(items, obs, lowerBound)
+	if lowerBound == 0 && isUnsupportedObservations(items, obs, now) {
 		return Profile{Status: StatusUnsupported, SampleCount: len(items), LastProbedAt: lastProbedAt, LastObservedAt: lastObservedAt}
 	}
 	estimatedTTL := computeEstimatedTTL(items, lowerBound, upperBound)
@@ -151,33 +175,39 @@ func RecomputeProfile(obs []Observation, now time.Time) Profile {
 	zzSet(hasProbe && lowerBound > 0, &status, StatusProbed)
 	return Profile{Status: status, LowerBoundSec: lowerBound, UpperBoundSec: upperBound, EstimatedTTLSec: estimatedTTL, Confidence: confidence, SampleCount: len(items), LastProbedAt: lastProbedAt, LastObservedAt: lastObservedAt}
 }
-func isUnsupportedObservations(items []weightedObs, now time.Time) bool {
+func isUnsupportedObservations(items []weightedObs, obs []Observation, now time.Time) bool {
 	var hasProbeSmokeMiss bool
 	var shortMissWeight float64
 	var latestProbeSmoke, latestShortMiss, latestHit time.Time
 	var hasSessionTags bool
-	var missSessions = make(map[string]struct{})
+	var missSessions map[string]struct{}
 	for _, it := range items {
-		if it.obs.Hit {
-			if it.obs.ObservedAt.After(latestHit) {
-				latestHit = it.obs.ObservedAt
+		o := &obs[it.obsIdx]
+		if it.hit {
+			if o.ObservedAt.After(latestHit) {
+				latestHit = o.ObservedAt
 			}
 			continue
 		}
-		if it.obs.IdleSec <= unsupportedShortIdleSec {
-			if !now.IsZero() && !it.obs.ObservedAt.IsZero() && now.Sub(it.obs.ObservedAt) > unsupportedExpiry {
+		if it.idleSec <= unsupportedShortIdleSec {
+			if !now.IsZero() && !o.ObservedAt.IsZero() && now.Sub(o.ObservedAt) > unsupportedExpiry {
 				continue
 			}
 			shortMissWeight += it.weight
-			if it.obs.ObservedAt.After(latestShortMiss) {
-				latestShortMiss = it.obs.ObservedAt
+			if o.ObservedAt.After(latestShortMiss) {
+				latestShortMiss = o.ObservedAt
 			}
-			if it.obs.Source == SourceProbe && it.weight >= minSupportWeight {
-				if hasProbeSmokeMiss = true; it.obs.ObservedAt.After(latestProbeSmoke) {
-					latestProbeSmoke = it.obs.ObservedAt
+			if it.isProbe && it.weight >= minSupportWeight {
+				if hasProbeSmokeMiss = true; o.ObservedAt.After(latestProbeSmoke) {
+					latestProbeSmoke = o.ObservedAt
 				}
-			} else if sid := cleanToken(it.obs.SessionID); sid != "" {
-				hasSessionTags, missSessions[sid] = true, struct{}{}
+			} else if o.SessionID != "" {
+				if sid := cleanToken(o.SessionID); sid != "" {
+					if missSessions == nil {
+						missSessions = make(map[string]struct{}, 4)
+					}
+					hasSessionTags, missSessions[sid] = true, struct{}{}
+				}
 			}
 		}
 	}
@@ -204,60 +234,84 @@ func observationWeight(o Observation, now time.Time) float64 {
 	if age <= 0 {
 		return base
 	}
-	return base * math.Pow(0.5, age.Hours()/halfLife.Hours())
+	return base * math.Exp2(-float64(age)/float64(halfLife))
 }
 func computeLowerBound(items []weightedObs) int {
-	var hitTimes []int
 	var maxHitWeight float64
-	for _, it := range items {
-		if it.obs.Hit && it.obs.IdleSec > 0 {
-			hitTimes = append(hitTimes, it.obs.IdleSec)
-			zzSet(it.weight > maxHitWeight, &maxHitWeight, it.weight)
+	var hasHit bool
+	var cumMiss float64
+	for i := range items {
+		it := &items[i]
+		if it.hit {
+			if it.idleSec > 0 {
+				hasHit = true
+				if it.weight > maxHitWeight {
+					maxHitWeight = it.weight
+				}
+			}
+		} else {
+			cumMiss += it.weight
 		}
+		it.prefixMiss = cumMiss
 	}
-	if len(hitTimes) == 0 || maxHitWeight <= 0 {
+	if !hasHit || maxHitWeight <= 0 {
 		return 0
 	}
 	minReq := minSupportWeight
 	zzSet(maxHitWeight < minReq, &minReq, maxHitWeight*0.5)
-	best, seen := 0, -1
-	for i := len(hitTimes) - 1; i >= 0; i-- {
-		t := hitTimes[i]
-		if t == seen {
-			continue
-		}
-		seen = t
-		var hitAtOrAbove, missAtOrBelow float64
-		for _, it := range items {
-			if it.obs.Hit && it.obs.IdleSec >= t {
-				hitAtOrAbove += it.weight
-			} else if !it.obs.Hit && it.obs.IdleSec <= t {
-				missAtOrBelow += it.weight
+	var hitAtOrAbove float64
+	for i := len(items) - 1; i >= 0; {
+		t := items[i].idleSec
+		groupEnd := i
+		groupHasHit := false
+		for i >= 0 && items[i].idleSec == t {
+			if items[i].hit {
+				hitAtOrAbove += items[i].weight
+				groupHasHit = true
 			}
+			i--
 		}
-		if hitAtOrAbove >= minReq && hitAtOrAbove*hitAsymmetry >= missAtOrBelow {
-			best = t
+		if t <= 0 {
 			break
 		}
+		if groupHasHit && hitAtOrAbove >= minReq && hitAtOrAbove*hitAsymmetry >= items[groupEnd].prefixMiss {
+			return t
+		}
 	}
-	return best
+	return 0
 }
-func computeUpperBound(items []weightedObs, lowerBound int) int {
-	var missTimes []int
+func computeUpperBound(items []weightedObs, obs []Observation, lowerBound int) int {
+	start := sort.Search(len(items), func(i int) bool {
+		return items[i].idleSec > lowerBound
+	})
+	if start >= len(items) {
+		return 0
+	}
+	firstMissTime, hasMiss := 0, false
 	var totalMissAbove float64
-	hasProbeMissAbove, hasTaggedPassiveAbove, passiveSessionsAbove := false, false, make(map[string]struct{})
-	for _, it := range items {
-		if !it.obs.Hit && it.obs.IdleSec > lowerBound {
-			missTimes = append(missTimes, it.obs.IdleSec)
-			totalMissAbove += it.weight
-			if it.obs.Source == SourceProbe {
-				hasProbeMissAbove = true
-			} else if sid := cleanToken(it.obs.SessionID); sid != "" {
+	hasProbeMissAbove, hasTaggedPassiveAbove := false, false
+	var passiveSessionsAbove map[string]struct{}
+	for i := start; i < len(items); i++ {
+		it := items[i]
+		if it.hit {
+			continue
+		}
+		if !hasMiss {
+			firstMissTime, hasMiss = it.idleSec, true
+		}
+		totalMissAbove += it.weight
+		if it.isProbe {
+			hasProbeMissAbove = true
+		} else if sidRaw := obs[it.obsIdx].SessionID; sidRaw != "" {
+			if sid := cleanToken(sidRaw); sid != "" {
+				if passiveSessionsAbove == nil {
+					passiveSessionsAbove = make(map[string]struct{}, 4)
+				}
 				hasTaggedPassiveAbove, passiveSessionsAbove[sid] = true, struct{}{}
 			}
 		}
 	}
-	if len(missTimes) == 0 || totalMissAbove <= 0 {
+	if !hasMiss || totalMissAbove <= 0 {
 		return 0
 	}
 	if !hasProbeMissAbove && hasTaggedPassiveAbove && len(passiveSessionsAbove) < upperBoundMinSessions {
@@ -266,23 +320,32 @@ func computeUpperBound(items []weightedObs, lowerBound int) int {
 	minReq := minSupportWeight
 	zzSet(totalMissAbove < minReq, &minReq, totalMissAbove*0.5)
 	var cumWeight float64
-	seenSessions := make(map[string]struct{})
-	for _, it := range items {
-		if it.obs.Hit || it.obs.IdleSec <= lowerBound {
+	needSessionCheck := !hasProbeMissAbove && hasTaggedPassiveAbove
+	var seenSessions map[string]struct{}
+	if needSessionCheck {
+		seenSessions = make(map[string]struct{}, len(passiveSessionsAbove))
+	}
+	for i := start; i < len(items); i++ {
+		it := items[i]
+		if it.hit {
 			continue
 		}
 		cumWeight += it.weight
-		if sid := cleanToken(it.obs.SessionID); sid != "" && it.obs.Source != SourceProbe {
-			seenSessions[sid] = struct{}{}
+		if needSessionCheck && !it.isProbe {
+			if sidRaw := obs[it.obsIdx].SessionID; sidRaw != "" {
+				if sid := cleanToken(sidRaw); sid != "" {
+					seenSessions[sid] = struct{}{}
+				}
+			}
 		}
 		if cumWeight >= minReq {
-			if !hasProbeMissAbove && hasTaggedPassiveAbove && len(seenSessions) < upperBoundMinSessions {
+			if needSessionCheck && len(seenSessions) < upperBoundMinSessions {
 				continue
 			}
-			return it.obs.IdleSec
+			return it.idleSec
 		}
 	}
-	return missTimes[0]
+	return firstMissTime
 }
 func computeEstimatedTTL(items []weightedObs, lowerBound, upperBound int) int {
 	switch {
@@ -294,23 +357,52 @@ func computeEstimatedTTL(items []weightedObs, lowerBound, upperBound int) int {
 		return 0
 	}
 }
+type logisticBucket struct {
+	t      float64
+	hitWK  float64
+	missWK float64
+}
+
 func fitLogisticMidpoint(items []weightedObs, lowerBound, upperBound int) int {
 	lo, hi := float64(lowerBound), float64(upperBound)
 	span, mid := hi-lo, (lo+hi)/2.0
 	k := 4.0 / math.Max(span, 30.0)
 	reg := 0.05 * k / math.Max(span, 30.0)
+	var stackBuckets [64]logisticBucket
+	var buckets []logisticBucket
+	if len(items) <= len(stackBuckets) {
+		buckets = stackBuckets[:0]
+	} else {
+		buckets = make([]logisticBucket, 0, len(items))
+	}
+	for _, it := range items {
+		if !it.hit && it.idleSec <= lowerBound {
+			continue
+		}
+		t := float64(it.idleSec)
+		wk := it.weight * k
+		if n := len(buckets); n > 0 && buckets[n-1].t == t {
+			if it.hit {
+				buckets[n-1].hitWK += wk
+			} else {
+				buckets[n-1].missWK += wk
+			}
+			continue
+		}
+		var b logisticBucket
+		b.t = t
+		if it.hit {
+			b.hitWK = wk
+		} else {
+			b.missWK = wk
+		}
+		buckets = append(buckets, b)
+	}
 	grad := func(T float64) float64 {
 		g := reg * (T - mid)
-		for _, it := range items {
-			if !it.obs.Hit && it.obs.IdleSec <= lowerBound {
-				continue
-			}
-			w, t := it.weight, float64(it.obs.IdleSec)
-			if p := sigmoid(-k * (t - T)); it.obs.Hit {
-				g -= w * k * (1.0 - p)
-			} else {
-				g += w * k * p
-			}
+		for _, bk := range buckets {
+			p := sigmoid(-k * (bk.t - T))
+			g += bk.missWK*p - bk.hitWK*(1.0-p)
 		}
 		return g
 	}
@@ -322,6 +414,9 @@ func fitLogisticMidpoint(items []weightedObs, lowerBound, upperBound int) int {
 	}
 	a, b := lo, hi
 	for i := 0; i < 40; i++ {
+		if math.Round(a) == math.Round(b) {
+			break
+		}
 		if m := (a + b) / 2.0; grad(m) < 0 {
 			a = m
 		} else {
