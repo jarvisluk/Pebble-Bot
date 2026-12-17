@@ -99,31 +99,24 @@ func MCPCommand(cfg *HubConfig, botID string) []string {
 	return cmd
 }
 func HasDesktopModel(configPath string) bool {
-	if configPath == "" {
-		return false
-	}
-	raw, err := os.ReadFile(configPath)
-	if err != nil {
-		return false
-	}
-	var doc struct {
-		DesktopModel string `json:"desktopModel"`
-	}
-	if json.Unmarshal(raw, &doc) != nil {
+	doc, ok := readCachedRawTokenDoc(configPath)
+	if !ok {
 		return false
 	}
 	if ContainsEnvRef(doc.DesktopModel) {
 		loadDotEnv(filepath.Dir(filepath.Dir(configPath)))
+		return strings.TrimSpace(expandEnv(doc.DesktopModel)) != ""
 	}
-	return strings.TrimSpace(expandEnv(doc.DesktopModel)) != ""
+	return strings.TrimSpace(doc.DesktopModel) != ""
 }
 func EnsureOpenCodeMCPConfig(bot *BotConfig, cfg *HubConfig, scopedToken string) error {
 	if bot == nil || cfg == nil || strings.TrimSpace(bot.Workspace) == "" {
 		return nil
 	}
 	ocPath, doc := filepath.Join(bot.Workspace, "opencode.json"), map[string]any{"$schema": "https://opencode.ai/config.json"}
-	if raw, err := os.ReadFile(ocPath); err == nil && len(raw) > 0 {
-		_ = json.Unmarshal(raw, &doc)
+	prevRaw, prevErr := os.ReadFile(ocPath)
+	if prevErr == nil && len(prevRaw) > 0 {
+		_ = json.Unmarshal(prevRaw, &doc)
 	}
 	mcpMap, _ := doc["mcp"].(map[string]any)
 	zzSet(mcpMap == nil, &mcpMap, map[string]any{})
@@ -164,7 +157,7 @@ func EnsureOpenCodeMCPConfig(bot *BotConfig, cfg *HubConfig, scopedToken string)
 		return err
 	}
 	out = append(out, '\n')
-	if cur, err := os.ReadFile(ocPath); err == nil && string(cur) == string(out) {
+	if prevErr == nil && string(prevRaw) == string(out) {
 		if info, serr := os.Stat(ocPath); serr == nil && info.Mode().Perm() != 0o600 {
 			return os.Chmod(ocPath, 0o600)
 		}

@@ -454,14 +454,12 @@ func (s *Store) ListBotTasks(botID string, filter TaskListFilter) ([]BotTask, er
 	zzIf(limit <= 0, func() { limit = 50 })
 	limit = min(limit, 200)
 	b, k, st, rid := strings.TrimSpace(botID), strings.TrimSpace(filter.Kind), strings.TrimSpace(filter.Status), strings.TrimSpace(filter.RippleID)
-	ver, key := s.taskVer.Load(), taskListCacheKey{botID: b, kind: k, status: st, rippleID: rid, limit: limit}
-	if ver > 0 {
-		s.taskCacheMu.RLock()
-		ent, ok := s.taskListCache[key]
-		s.taskCacheMu.RUnlock()
-		if ok && ent.ver == ver {
-			return cloneBotTasks(ent.tasks), nil
-		}
+	ver, key := s.taskVer.Load()+1, taskListCacheKey{botID: b, kind: k, status: st, rippleID: rid, limit: limit}
+	s.taskCacheMu.RLock()
+	ent, ok := s.taskListCache[key]
+	s.taskCacheMu.RUnlock()
+	if ok && ent.ver == ver {
+		return cloneBotTasks(ent.tasks), nil
 	}
 	var where []string
 	var args []any
@@ -489,11 +487,13 @@ func (s *Store) ListBotTasks(botID string, filter TaskListFilter) ([]BotTask, er
 	if err != nil {
 		return nil, err
 	}
-	if ver > 0 && s.taskVer.Load() == ver {
+	if s.taskVer.Load()+1 == ver {
 		cached := cloneBotTasks(out)
 		s.taskCacheMu.Lock()
-		zzIf(s.taskListCache == nil || len(s.taskListCache) >= 64, func() { s.taskListCache = make(map[taskListCacheKey]taskListCacheEntry, 16) })
-		s.taskListCache[key] = taskListCacheEntry{ver: ver, tasks: cached}
+		if s.taskVer.Load()+1 == ver {
+			zzIf(s.taskListCache == nil || len(s.taskListCache) >= 64, func() { s.taskListCache = make(map[taskListCacheKey]taskListCacheEntry, 16) })
+			s.taskListCache[key] = taskListCacheEntry{ver: ver, tasks: cached}
+		}
 		s.taskCacheMu.Unlock()
 	}
 	return out, nil

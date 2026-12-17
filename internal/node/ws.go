@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -229,10 +230,11 @@ type AgentQuestionResponse struct {
 	Error     string                   `json:"error,omitempty"`
 }
 type wsConn struct {
-	conn      *websocket.Conn
-	writeMu   sync.Mutex
-	readyCh   chan struct{}
-	readyOnce sync.Once
+	conn              *websocket.Conn
+	writeMu           sync.Mutex
+	readyCh           chan struct{}
+	readyOnce         sync.Once
+	lastTouchUnixNano atomic.Int64
 }
 
 func newWSConn(c *websocket.Conn) *wsConn {
@@ -246,6 +248,14 @@ func newServerWSConn(c *websocket.Conn) *wsConn {
 func (w *wsConn) markReady() {
 	zzIf(w.readyCh != nil, func() { w.readyOnce.Do(func() { close(w.readyCh) }) })
 }
+type wsWireFrame struct {
+	Type    string `json:"type"`
+	Payload any    `json:"payload,omitempty"`
+}
+
+func marshalWSFrame(frameType string, payload any) ([]byte, error) {
+	return json.Marshal(wsWireFrame{Type: frameType, Payload: payload})
+}
 func encodeWSFrame(frameType string, payload any) (WSFrame, error) {
 	var raw json.RawMessage
 	if payload != nil {
@@ -257,23 +267,26 @@ func encodeWSFrame(frameType string, payload any) (WSFrame, error) {
 	}
 	return WSFrame{Type: frameType, Payload: raw}, nil
 }
-func (w *wsConn) writeRawFrameImmediate(ctx context.Context, frame WSFrame) error {
-	b, err := json.Marshal(frame)
-	if err != nil {
-		return err
-	}
+func (w *wsConn) writeBytesImmediate(ctx context.Context, b []byte) error {
 	w.writeMu.Lock()
 	defer w.writeMu.Unlock()
 	wctx, cancel := context.WithTimeout(ctx, wsWriteTimeout)
 	defer cancel()
 	return w.conn.Write(wctx, websocket.MessageText, b)
 }
-func (w *wsConn) writeFrameImmediate(ctx context.Context, frameType string, payload any) error {
-	frame, err := encodeWSFrame(frameType, payload)
+func (w *wsConn) writeRawFrameImmediate(ctx context.Context, frame WSFrame) error {
+	b, err := json.Marshal(frame)
 	if err != nil {
 		return err
 	}
-	return w.writeRawFrameImmediate(ctx, frame)
+	return w.writeBytesImmediate(ctx, b)
+}
+func (w *wsConn) writeFrameImmediate(ctx context.Context, frameType string, payload any) error {
+	b, err := marshalWSFrame(frameType, payload)
+	if err != nil {
+		return err
+	}
+	return w.writeBytesImmediate(ctx, b)
 }
 func (w *wsConn) writeRawFrame(ctx context.Context, frame WSFrame) error {
 	if w.readyCh != nil {
@@ -286,11 +299,14 @@ func (w *wsConn) writeRawFrame(ctx context.Context, frame WSFrame) error {
 	return w.writeRawFrameImmediate(ctx, frame)
 }
 func (w *wsConn) writeFrame(ctx context.Context, frameType string, payload any) error {
-	frame, err := encodeWSFrame(frameType, payload)
-	if err != nil {
-		return err
+	if w.readyCh != nil {
+		select {
+		case <-w.readyCh:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
-	return w.writeRawFrame(ctx, frame)
+	return w.writeFrameImmediate(ctx, frameType, payload)
 }
 func (w *wsConn) readFrame(ctx context.Context) (WSFrame, error) {
 	_, data, err := w.conn.Read(ctx)
@@ -711,10 +727,23 @@ func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAu
 	pendingPrompts := r.takePendingPromptFramesLocked(id)
 	return id, prevWS, snapshotInfoLocked(e, now), orphaned, pendingPrompts, r.hooks, changed, nil
 }
+const wsTouchThrottleInterval = 500 * time.Millisecond
+
 func (r *Registry) touchWSNode(nodeID string, wsc *wsConn) {
+	now := time.Now()
+	nowNano := now.UnixNano()
+	if wsc != nil {
+		prev := wsc.lastTouchUnixNano.Load()
+		if prev > 0 && nowNano-prev < int64(wsTouchThrottleInterval) {
+			return
+		}
+		if !wsc.lastTouchUnixNano.CompareAndSwap(prev, nowNano) {
+			return
+		}
+	}
 	r.mu.Lock()
 	if e, ok := r.nodes[nodeID]; ok && e.ws == wsc {
-		e.lastSeen = time.Now()
+		e.lastSeen = now
 	}
 	r.mu.Unlock()
 }

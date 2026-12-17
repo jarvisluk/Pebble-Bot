@@ -31,13 +31,18 @@ func ParseSemVer(raw string) (SemVer, bool) {
 			return SemVer{}, false
 		}
 	}
-	parts := strings.Split(core, ".")
-	if len(parts) != 3 {
+	d1 := strings.IndexByte(core, '.')
+	if d1 <= 0 {
 		return SemVer{}, false
 	}
-	maj, ok1 := parseSemVerUint(parts[0])
-	min, ok2 := parseSemVerUint(parts[1])
-	pat, ok3 := parseSemVerUint(parts[2])
+	rest := core[d1+1:]
+	d2 := strings.IndexByte(rest, '.')
+	if d2 <= 0 || strings.IndexByte(rest[d2+1:], '.') >= 0 {
+		return SemVer{}, false
+	}
+	maj, ok1 := parseSemVerUint(core[:d1])
+	min, ok2 := parseSemVerUint(rest[:d2])
+	pat, ok3 := parseSemVerUint(rest[d2+1:])
 	if !ok1 || !ok2 || !ok3 {
 		return SemVer{}, false
 	}
@@ -50,9 +55,7 @@ func ParseSemVer(raw string) (SemVer, bool) {
 			}
 		}
 	}
-	norm := strconv.Itoa(maj) + "." + strconv.Itoa(min) + "." + strconv.Itoa(pat)
-	zzIf(preStr != "", func() { norm += "-" + preStr })
-	return SemVer{Major: maj, Minor: min, Patch: pat, Prerelease: pre, Normalized: norm}, true
+	return SemVer{Major: maj, Minor: min, Patch: pat, Prerelease: pre, Normalized: s}, true
 }
 func parseSemVerUint(s string) (int, bool) {
 	if s == "" || (len(s) > 1 && s[0] == '0') {

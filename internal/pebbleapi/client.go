@@ -52,7 +52,7 @@ func NewClientFromWorkspace(explicit Options, cwd string) *Client {
 	return newClientResolved(ResolveOptions(explicit, cwd), explicit.CoordinatorCanApprove != nil)
 }
 func newBaseTransport(responseHeaderTimeout time.Duration) *http.Transport {
-	return &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: defaultDialTimeout, KeepAlive: defaultDialKeepAlive}).DialContext, ForceAttemptHTTP2: true, MaxIdleConns: 100, IdleConnTimeout: defaultIdleConnTimeout, TLSHandshakeTimeout: defaultTLSHandshakeTimeout, ExpectContinueTimeout: defaultExpectContinue, ResponseHeaderTimeout: responseHeaderTimeout}
+	return &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: defaultDialTimeout, KeepAlive: defaultDialKeepAlive}).DialContext, ForceAttemptHTTP2: true, MaxIdleConns: 100, MaxIdleConnsPerHost: 32, IdleConnTimeout: defaultIdleConnTimeout, TLSHandshakeTimeout: defaultTLSHandshakeTimeout, ExpectContinueTimeout: defaultExpectContinue, ResponseHeaderTimeout: responseHeaderTimeout}
 }
 func newClientResolved(resolved Options, explicitCoordApprove bool) *Client {
 	canApprove := false
@@ -189,7 +189,7 @@ func (c *Client) tokenForRequest(method, reqPath string) string {
 }
 func isLongRunningEndpoint(method, path string) bool {
 	cleanPath, rawQuery, _ := strings.Cut(path, "?")
-	if cleanPath = strings.TrimRight(cleanPath, "/"); rawQuery != "" {
+	if cleanPath = strings.TrimRight(cleanPath, "/"); rawQuery != "" && strings.Contains(rawQuery, "wait") {
 		if q, err := url.ParseQuery(rawQuery); err == nil {
 			if w := strings.TrimSpace(q.Get("wait")); w != "" && w != "0" && !strings.EqualFold(w, "false") {
 				return true

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"sort"
@@ -122,14 +123,45 @@ func NormalizeProtocol(v int) int {
 	}
 	return v
 }
+func queryParamValue(rawQuery, key string) string {
+	for rawQuery != "" {
+		var part string
+		part, rawQuery, _ = strings.Cut(rawQuery, "&")
+		if part == "" {
+			continue
+		}
+		k, v, hasEq := strings.Cut(part, "=")
+		if k != key {
+			if strings.ContainsAny(k, "%+") {
+				if uk, err := url.QueryUnescape(k); err == nil && uk == key {
+					k = key
+				} else {
+					continue
+				}
+			} else {
+				continue
+			}
+		}
+		if !hasEq || v == "" {
+			return ""
+		}
+		if strings.ContainsAny(v, "%+") {
+			if uv, err := url.QueryUnescape(v); err == nil {
+				return uv
+			}
+		}
+		return v
+	}
+	return ""
+}
 func ParseClientMeta(r *http.Request) ClientMeta {
 	meta := ClientMeta{ProtocolVersion: 1}
 	if r == nil {
 		return meta
 	}
 	rawProto := strings.TrimSpace(r.Header.Get(HeaderProtocol))
-	if rawProto == "" && r.URL != nil {
-		rawProto = strings.TrimSpace(r.URL.Query().Get("proto"))
+	if rawProto == "" && r.URL != nil && r.URL.RawQuery != "" {
+		rawProto = strings.TrimSpace(queryParamValue(r.URL.RawQuery, "proto"))
 	}
 	if rawProto != "" {
 		if n, err := strconv.Atoi(rawProto); err == nil {
@@ -199,26 +231,53 @@ type ServerCapabilitiesOptions struct {
 	HEVCSupported    bool
 }
 
+var (
+	serverCapsTable  [8][]string
+	daemonCapsCached = NormalizeCapabilities([]string{CapDaemonFailover, CapDaemonLocalNode, CapDaemonTailscale})
+)
+
+func init() {
+	base := []string{CapBotBrowserIsolation, CapBotDesktopBinding, CapClusterAutoUpdate, CapClusterFleet, CapDesktopControlV2, CapDesktopDirectoryV2, CapDesktopFramePolling, CapDesktopGridWS, CapDesktopPermissions, CapDesktopRemoteWSVideo, CapDesktopWSH264, CapExecPlane, CapProjects, CapVault, CapQuestions, CapRoutines, CapStageFiles, CapStageTabs, CapStageTerminal, CapSyncV2, CapUpdateApply, CapUpdateCheck, CapDebugLogs}
+	for mask := 0; mask < 8; mask++ {
+		caps := make([]string, len(base), len(base)+5)
+		copy(caps, base)
+		virtual := mask&1 != 0
+		hevc := mask&2 != 0
+		dv2 := mask&4 != 0
+		if virtual {
+			caps = append(caps, CapDesktopVirtualSlots)
+		}
+		if hevc {
+			caps = append(caps, CapDesktopWSHEVC)
+		}
+		if dv2 {
+			caps = append(caps, CapDesktopV2, CapDesktopV2RemoteVideo)
+			if hevc {
+				caps = append(caps, CapDesktopV2HEVC)
+			}
+		}
+		serverCapsTable[mask] = NormalizeCapabilities(caps)
+	}
+}
+
 func ServerCapabilitiesWithOptions(opts ServerCapabilitiesOptions) []string {
-	caps := []string{CapBotBrowserIsolation, CapBotDesktopBinding, CapClusterAutoUpdate, CapClusterFleet, CapDesktopControlV2, CapDesktopDirectoryV2, CapDesktopFramePolling, CapDesktopGridWS, CapDesktopPermissions, CapDesktopRemoteWSVideo, CapDesktopWSH264, CapExecPlane, CapProjects, CapVault, CapQuestions, CapRoutines, CapStageFiles, CapStageTabs, CapStageTerminal, CapSyncV2, CapUpdateApply, CapUpdateCheck, CapDebugLogs}
+	mask := 0
 	if opts.VirtualSupported {
-		caps = append(caps, CapDesktopVirtualSlots)
+		mask |= 1
 	}
 	if opts.HEVCSupported {
-		caps = append(caps, CapDesktopWSHEVC)
+		mask |= 2
 	}
 	if DesktopV2Enabled() {
-		if caps = append(caps, CapDesktopV2, CapDesktopV2RemoteVideo); opts.HEVCSupported {
-			caps = append(caps, CapDesktopV2HEVC)
-		}
+		mask |= 4
 	}
-	return NormalizeCapabilities(caps)
+	return slices.Clone(serverCapsTable[mask])
 }
 func ServerCapabilities(virtualSupported bool) []string {
 	return ServerCapabilitiesWithOptions(ServerCapabilitiesOptions{VirtualSupported: virtualSupported, HEVCSupported: HostSupportsDesktopWSHEVC()})
 }
 func DaemonCapabilities() []string {
-	return NormalizeCapabilities([]string{CapDaemonFailover, CapDaemonLocalNode, CapDaemonTailscale})
+	return slices.Clone(daemonCapsCached)
 }
 func BuildServerInfoWithOptions(opts ServerCapabilitiesOptions) ServerInfo {
 	return ServerInfo{ProtocolVersion: CurrentProtocol, MinClientProtocol: MinClientProtocol, MinNodeProtocol: MinNodeProtocol, MinPeerVersion: MinPeerVersion, MinNodeVersion: MinNodeVersion, MinClientVersion: MinClientVersion, Version: AppVersion, Commit: BuildCommit, Capabilities: ServerCapabilitiesWithOptions(opts)}

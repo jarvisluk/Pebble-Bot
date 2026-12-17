@@ -191,72 +191,139 @@ func latexToPlainSlice(r []rune, depth int, b *strings.Builder, maxOut int) {
 		i++
 	}
 }
+func hasPreviewMarkdownMeta(s string) bool {
+	underscores := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\n', '\r', '`', '*', '$', '~', '<', '>', '[', ']', '!', '\\', '|', '#', '-':
+			return true
+		case '_':
+			underscores++
+			if underscores >= 2 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func stripMarkdownForPreview(s string) string {
 	if s == "" {
 		return ""
 	}
 	s = truncateUTF8Bytes(s, maxPreviewInputBytes)
-	s = strings.ReplaceAll(s, "\r\n", "\n")
-	s = mdFenceRe.ReplaceAllString(s, " [Code] ")
-	s = mdMathBlockRe.ReplaceAllStringFunc(s, func(m string) string {
-		inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(m, "$$"), "$$"))
-		if inner == "" {
-			return " [Formula] "
-		}
-		return " " + latexToPlain(inner) + " "
-	})
-	lines := strings.Split(s, "\n")
-	kept := make([]string, 0, len(lines))
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		if mdTableSepRe.MatchString(trimmed) || mdRuleRe.MatchString(trimmed) {
-			continue
-		}
-		line = mdFootnoteDefRe.ReplaceAllString(line, "[$1] ")
-		line = mdQuoteRe.ReplaceAllString(line, "")
-		line = mdHeadingRe.ReplaceAllString(line, "")
-		line = mdTaskRe.ReplaceAllString(line, "")
-		if line = mdListRe.ReplaceAllString(line, ""); strings.HasPrefix(strings.TrimSpace(line), "|") && strings.HasSuffix(strings.TrimSpace(line), "|") {
-			line = strings.ReplaceAll(line, `\|`, "¦")
-			cells := strings.Split(strings.Trim(strings.TrimSpace(line), "|"), "|")
-			cleaned := make([]string, 0, len(cells))
-			for _, c := range cells {
-				c = strings.TrimSpace(strings.ReplaceAll(c, "¦", "|"))
-				zzIf(c != "", func() { cleaned = append(cleaned, c) })
-			}
-			line = strings.Join(cleaned, " · ")
-		}
-		kept = append(kept, line)
+	if !hasPreviewMarkdownMeta(s) {
+		return s
 	}
-	s = strings.Join(kept, " ")
-	s = mdBrRe.ReplaceAllString(s, " ")
-	s = mdSafeBlockTag.ReplaceAllString(s, " ")
-	s = mdSafeInlineTag.ReplaceAllString(s, "")
-	s = mdImageRe.ReplaceAllStringFunc(s, func(m string) string {
-		if sub := mdImageRe.FindStringSubmatch(m); len(sub) > 1 && strings.TrimSpace(sub[1]) != "" {
-			return "[Image: " + strings.TrimSpace(sub[1]) + "]"
+	if strings.IndexByte(s, '\r') >= 0 {
+		s = strings.ReplaceAll(s, "\r\n", "\n")
+	}
+	if strings.Contains(s, "```") || strings.Contains(s, "~~~") {
+		s = mdFenceRe.ReplaceAllString(s, " [Code] ")
+	}
+	if strings.Contains(s, "$$") {
+		s = mdMathBlockRe.ReplaceAllStringFunc(s, func(m string) string {
+			inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(m, "$$"), "$$"))
+			if inner == "" {
+				return " [Formula] "
+			}
+			return " " + latexToPlain(inner) + " "
+		})
+	}
+	if strings.IndexByte(s, '\n') >= 0 || strings.ContainsAny(s, "#>-*|+[") {
+		lines := strings.Split(s, "\n")
+		kept := make([]string, 0, len(lines))
+		for _, line := range lines {
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" {
+				continue
+			}
+			if (strings.IndexByte(trimmed, '|') >= 0 && mdTableSepRe.MatchString(trimmed)) ||
+				((trimmed[0] == '-' || trimmed[0] == '*' || trimmed[0] == '_') && mdRuleRe.MatchString(trimmed)) {
+				continue
+			}
+			if strings.Contains(line, "[^") {
+				line = mdFootnoteDefRe.ReplaceAllString(line, "[$1] ")
+			}
+			if strings.IndexByte(line, '>') >= 0 {
+				line = mdQuoteRe.ReplaceAllString(line, "")
+			}
+			if strings.IndexByte(line, '#') >= 0 {
+				line = mdHeadingRe.ReplaceAllString(line, "")
+			}
+			if strings.IndexByte(line, '[') >= 0 {
+				line = mdTaskRe.ReplaceAllString(line, "")
+			}
+			if strings.ContainsAny(line, "-*+0123456789") {
+				line = mdListRe.ReplaceAllString(line, "")
+			}
+			if strings.IndexByte(line, '|') >= 0 {
+				if trimmedLine := strings.TrimSpace(line); strings.HasPrefix(trimmedLine, "|") && strings.HasSuffix(trimmedLine, "|") {
+					line = strings.ReplaceAll(line, `\|`, "¦")
+					cells := strings.Split(strings.Trim(strings.TrimSpace(line), "|"), "|")
+					cleaned := make([]string, 0, len(cells))
+					for _, c := range cells {
+						c = strings.TrimSpace(strings.ReplaceAll(c, "¦", "|"))
+						zzIf(c != "", func() { cleaned = append(cleaned, c) })
+					}
+					line = strings.Join(cleaned, " · ")
+				}
+			}
+			kept = append(kept, line)
 		}
-		return "[Image]"
-	})
-	s = mdLinkRe.ReplaceAllString(s, "$1")
-	s = mdAutoLinkRe.ReplaceAllString(s, "$1")
-	s = mdFootnoteRefRe.ReplaceAllString(s, "[$1]")
-	s = mdInlineCodeRe.ReplaceAllString(s, "$1")
-	s = mdBoldItalicRe.ReplaceAllString(s, "$1$2")
-	s = mdBoldRe.ReplaceAllString(s, "$1$2")
-	s = mdStrikeRe.ReplaceAllString(s, "$1")
-	s = mdItalicStarRe.ReplaceAllString(s, "$1")
-	s = mdItalicUnderRe.ReplaceAllString(s, "$1$2$3")
-	s = mdInlineMathRe.ReplaceAllStringFunc(s, func(m string) string {
-		if len(m) <= 2 {
-			return m
+		s = strings.Join(kept, " ")
+	}
+	if strings.IndexByte(s, '<') >= 0 {
+		s = mdBrRe.ReplaceAllString(s, " ")
+		s = mdSafeBlockTag.ReplaceAllString(s, " ")
+		s = mdSafeInlineTag.ReplaceAllString(s, "")
+		if strings.IndexByte(s, '<') >= 0 {
+			s = mdAutoLinkRe.ReplaceAllString(s, "$1")
 		}
-		return latexToPlain(m[1 : len(m)-1])
-	})
-	s = mdEscapeRe.ReplaceAllString(s, "$1")
+	}
+	if strings.IndexByte(s, '[') >= 0 {
+		if strings.Contains(s, "![") {
+			s = mdImageRe.ReplaceAllStringFunc(s, func(m string) string {
+				if sub := mdImageRe.FindStringSubmatch(m); len(sub) > 1 && strings.TrimSpace(sub[1]) != "" {
+					return "[Image: " + strings.TrimSpace(sub[1]) + "]"
+				}
+				return "[Image]"
+			})
+		}
+		if strings.IndexByte(s, '(') >= 0 {
+			s = mdLinkRe.ReplaceAllString(s, "$1")
+		}
+		if strings.Contains(s, "[^") {
+			s = mdFootnoteRefRe.ReplaceAllString(s, "[$1]")
+		}
+	}
+	if strings.IndexByte(s, '`') >= 0 {
+		s = mdInlineCodeRe.ReplaceAllString(s, "$1")
+	}
+	if strings.Contains(s, "**") || strings.Contains(s, "__") {
+		s = mdBoldItalicRe.ReplaceAllString(s, "$1$2")
+		s = mdBoldRe.ReplaceAllString(s, "$1$2")
+	}
+	if strings.Contains(s, "~~") {
+		s = mdStrikeRe.ReplaceAllString(s, "$1")
+	}
+	if strings.Count(s, "*") >= 2 {
+		s = mdItalicStarRe.ReplaceAllString(s, "$1")
+	}
+	if strings.Count(s, "_") >= 2 {
+		s = mdItalicUnderRe.ReplaceAllString(s, "$1$2$3")
+	}
+	if strings.IndexByte(s, '$') >= 0 {
+		s = mdInlineMathRe.ReplaceAllStringFunc(s, func(m string) string {
+			if len(m) <= 2 {
+				return m
+			}
+			return latexToPlain(m[1 : len(m)-1])
+		})
+	}
+	if strings.IndexByte(s, '\\') >= 0 {
+		s = mdEscapeRe.ReplaceAllString(s, "$1")
+	}
 	return s
 }
 func compactPreview(s string, maxRunes int) string {

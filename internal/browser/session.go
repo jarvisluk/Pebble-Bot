@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -128,9 +129,26 @@ func sessionStoreDir(stateDir string) string {
 	}
 	return filepath.Join(os.TempDir(), "pebble-browser", "sessions")
 }
+func isSafeSessionName(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
 func sessionFilePath(stateDir, session string) string {
-	safe := safeSessionNameRe.ReplaceAllString(strings.TrimSpace(session), "_")
-	safe = cmp.Or(safe, "default")
+	trimmed := strings.TrimSpace(session)
+	var safe string
+	if trimmed == "" {
+		safe = "default"
+	} else if isSafeSessionName(trimmed) {
+		safe = trimmed
+	} else {
+		safe = cmp.Or(safeSessionNameRe.ReplaceAllString(trimmed, "_"), "default")
+	}
 	return filepath.Join(sessionStoreDir(stateDir), safe+".json")
 }
 func LoadSessionState(stateDir, session string) (*SessionState, error) {
@@ -261,11 +279,20 @@ func ReapStaleSessions(stateDir string, maxIdle time.Duration) int {
 }
 
 func reapStaleSessionsAt(stateDir string, maxIdle time.Duration, now time.Time, cleanOrphanProfiles bool) int {
+	reaped, _, _ := reapAndCollectSessionsAt(stateDir, maxIdle, now, cleanOrphanProfiles, false)
+	return reaped
+}
+
+func reapAndCollectSessionsAt(stateDir string, maxIdle time.Duration, now time.Time, cleanOrphanProfiles, collectAlive bool) (int, []*SessionState, error) {
 	dir := sessionStoreDir(stateDir)
 	entries, err := os.ReadDir(dir)
 	activeProfileDirs := make(map[string]struct{})
+	var alive []*SessionState
 	reaped := 0
 	if err == nil {
+		if collectAlive && len(entries) > 0 {
+			alive = make([]*SessionState, 0, len(entries))
+		}
 		for _, e := range entries {
 			if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
 				continue
@@ -282,6 +309,10 @@ func reapStaleSessionsAt(stateDir string, maxIdle time.Duration, now time.Time, 
 			if !st.Owned {
 				if strings.TrimSpace(st.UserDataDir) != "" {
 					activeProfileDirs[filepath.Clean(st.UserDataDir)] = struct{}{}
+				}
+				if collectAlive && st.Session != "" {
+					cp := st
+					alive = append(alive, &cp)
 				}
 				continue
 			}
@@ -307,6 +338,10 @@ func reapStaleSessionsAt(stateDir string, maxIdle time.Duration, now time.Time, 
 			if strings.TrimSpace(st.UserDataDir) != "" {
 				activeProfileDirs[filepath.Clean(st.UserDataDir)] = struct{}{}
 			}
+			if collectAlive && st.Session != "" {
+				cp := st
+				alive = append(alive, &cp)
+			}
 		}
 	}
 	if cleanOrphanProfiles {
@@ -316,7 +351,7 @@ func reapStaleSessionsAt(stateDir string, maxIdle time.Duration, now time.Time, 
 		}
 		reapOrphanProfileDirs(os.TempDir(), activeProfileDirs, profileMaxAge, now)
 	}
-	return reaped
+	return reaped, alive, err
 }
 
 func reapOrphanProfileDirs(tempRoot string, activeDirs map[string]struct{}, maxAge time.Duration, now time.Time) int {
@@ -401,22 +436,54 @@ func runIdleWatchdog(ctx context.Context, sessionFile string, pid int, userDataD
 	}
 }
 
+type sessionActivityMeta struct {
+	PID       int   `json:"pid"`
+	UpdatedAt int64 `json:"updatedAt"`
+}
+
+type cachedSessionActivity struct {
+	mtimeNano int64
+	size      int64
+	pid       int
+	updatedAt int64
+	valid     bool
+}
+
+var (
+	sessionActivityCacheMu sync.RWMutex
+	sessionActivityCache   = make(map[string]cachedSessionActivity, 16)
+)
+
 func sessionFileActivityForPID(sessionFile string, pid int) (time.Time, bool) {
 	info, err := os.Stat(sessionFile)
 	if err != nil {
 		return time.Time{}, false
 	}
-	raw, err := os.ReadFile(sessionFile)
-	if err != nil {
-		return time.Time{}, false
+	mtimeNano, size := info.ModTime().UnixNano(), info.Size()
+	sessionActivityCacheMu.RLock()
+	ent, ok := sessionActivityCache[sessionFile]
+	sessionActivityCacheMu.RUnlock()
+	if !ok || ent.mtimeNano != mtimeNano || ent.size != size {
+		raw, rerr := os.ReadFile(sessionFile)
+		if rerr != nil {
+			return time.Time{}, false
+		}
+		var meta sessionActivityMeta
+		valid := json.Unmarshal(raw, &meta) == nil
+		ent = cachedSessionActivity{mtimeNano: mtimeNano, size: size, pid: meta.PID, updatedAt: meta.UpdatedAt, valid: valid}
+		sessionActivityCacheMu.Lock()
+		if len(sessionActivityCache) >= 64 {
+			sessionActivityCache = make(map[string]cachedSessionActivity, 16)
+		}
+		sessionActivityCache[sessionFile] = ent
+		sessionActivityCacheMu.Unlock()
 	}
-	var st SessionState
-	if json.Unmarshal(raw, &st) != nil || st.PID != pid {
+	if !ent.valid || ent.pid != pid {
 		return time.Time{}, false
 	}
 	latest := info.ModTime()
-	if st.UpdatedAt > 0 {
-		if ts := time.UnixMilli(st.UpdatedAt); ts.After(latest) {
+	if ent.updatedAt > 0 {
+		if ts := time.UnixMilli(ent.updatedAt); ts.After(latest) {
 			latest = ts
 		}
 	}
@@ -424,28 +491,12 @@ func sessionFileActivityForPID(sessionFile string, pid int) (time.Time, bool) {
 }
 
 func ListSessions(stateDir string) ([]*SessionState, error) {
-	ReapStaleSessions(stateDir, ResolveIdleTimeout())
-	dir := sessionStoreDir(stateDir)
-	entries, err := os.ReadDir(dir)
+	_, out, err := reapAndCollectSessionsAt(stateDir, ResolveIdleTimeout(), time.Now(), strings.TrimSpace(stateDir) == "", true)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
 		return nil, err
-	}
-	var out []*SessionState
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
-		if err != nil {
-			continue
-		}
-		var st SessionState
-		if json.Unmarshal(raw, &st) == nil && st.Session != "" {
-			out = append(out, &st)
-		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Session < out[j].Session })
 	return out, nil

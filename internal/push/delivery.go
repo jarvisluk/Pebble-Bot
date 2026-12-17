@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -233,18 +234,46 @@ func (m *Manager) pushAlert(alert APSAlert, level, collapseID, deepLink, botID, 
 		prof := m.resolveBotProfile(cleanBotID, "")
 		payload.APS.ThreadID, payload.BotID, payload.BotName, payload.BotAvatar, payload.BotColor = "bot-"+cleanBotID, cleanBotID, prof.Name, prof.Avatar, prof.Color
 	}
+	eligible := make([]state.PushDevice, 0, len(devices))
 	for _, d := range devices {
-		if parentCtx.Err() != nil {
-			return
-		}
 		if !d.Enabled || d.PushToken == "" || !senderSupportsPlatform(m.sender, d.Platform) {
 			continue
+		}
+		eligible = append(eligible, d)
+	}
+	sendOne := func(d state.PushDevice) {
+		if parentCtx.Err() != nil {
+			return
 		}
 		ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
 		err := m.sender.Send(ctx, SendRequest{Platform: d.Platform, Env: d.Env, BundleID: d.BundleID, PushType: PushTypeAlert, Token: d.PushToken, Priority: 10, CollapseID: collapseID, Payload: payload})
 		cancel()
 		zzIf(errors.Is(err, ErrInvalidToken) && parentCtx.Err() == nil, func() { _ = m.store.ClearInvalidPushToken(d.DeviceID, "push", "", d.PushToken) })
 	}
+	if len(eligible) <= 1 {
+		for _, d := range eligible {
+			sendOne(d)
+		}
+		return
+	}
+	const maxPushConcurrency = 8
+	sem := make(chan struct{}, min(len(eligible), maxPushConcurrency))
+	var wg sync.WaitGroup
+	for _, d := range eligible {
+		if parentCtx.Err() != nil {
+			break
+		}
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(dev state.PushDevice) {
+			defer func() {
+				<-sem
+				wg.Done()
+			}()
+			sendOne(dev)
+		}(d)
+	}
+	wg.Wait()
 }
 func (m *Manager) pushDesktopActivity(activityKey, target, botID, event string, stateVal LiveActivityContentState) {
 	m.pushLiveActivity(activityKey, LiveActivityAttributes{Kind: "desktop", BotID: botID, Target: target}, event, stateVal)
@@ -272,10 +301,15 @@ func (m *Manager) pushLiveActivity(activityKey string, attrs LiveActivityAttribu
 		return
 	}
 	nowUnix := m.now().Unix()
+	type laJob struct {
+		device      state.PushDevice
+		sendEvent   string
+		token       string
+		tokenField  string
+		dismissDate int64
+	}
+	jobs := make([]laJob, 0, len(devices))
 	for _, d := range devices {
-		if parentCtx.Err() != nil {
-			return
-		}
 		if !d.Enabled || d.Platform != "ios" || !senderSupportsPlatform(m.sender, d.Platform) {
 			continue
 		}
@@ -291,15 +325,48 @@ func (m *Manager) pushLiveActivity(activityKey string, attrs LiveActivityAttribu
 		}
 		dismissDate := int64(0)
 		zzIf(sendEvent == "end", func() { dismissDate = nowUnix + dismissAfterSeconds })
-		if err := m.sendSingleLiveActivity(parentCtx, d, sendEvent, token, tokenField, activityKey, attrs, stateVal, nowUnix, dismissDate); errors.Is(err, ErrInvalidToken) && tokenField == "activity" && event == "start" && strings.TrimSpace(d.LiveActivityStartToken) != "" && parentCtx.Err() == nil {
-			_ = m.sendSingleLiveActivity(parentCtx, d, "start", d.LiveActivityStartToken, "start", activityKey, attrs, stateVal, nowUnix, 0)
-		}
-		zzIf(sendEvent == "end" && tokenField == "activity" && parentCtx.Err() == nil, func() { _ = m.store.ClearInvalidPushToken(d.DeviceID, "activity", activityKey, token) })
+		jobs = append(jobs, laJob{device: d, sendEvent: sendEvent, token: token, tokenField: tokenField, dismissDate: dismissDate})
 	}
+	runJob := func(j laJob) {
+		if parentCtx.Err() != nil {
+			return
+		}
+		if err := m.sendSingleLiveActivity(parentCtx, j.device, j.sendEvent, j.token, j.tokenField, activityKey, attrs, stateVal, nowUnix, j.dismissDate); errors.Is(err, ErrInvalidToken) && j.tokenField == "activity" && event == "start" && strings.TrimSpace(j.device.LiveActivityStartToken) != "" && parentCtx.Err() == nil {
+			_ = m.sendSingleLiveActivity(parentCtx, j.device, "start", j.device.LiveActivityStartToken, "start", activityKey, attrs, stateVal, nowUnix, 0)
+		}
+		zzIf(j.sendEvent == "end" && j.tokenField == "activity" && parentCtx.Err() == nil, func() { _ = m.store.ClearInvalidPushToken(j.device.DeviceID, "activity", activityKey, j.token) })
+	}
+	if len(jobs) <= 1 {
+		for _, j := range jobs {
+			runJob(j)
+		}
+		return
+	}
+	const maxLAConcurrency = 8
+	sem := make(chan struct{}, min(len(jobs), maxLAConcurrency))
+	var wg sync.WaitGroup
+	for _, j := range jobs {
+		if parentCtx.Err() != nil {
+			break
+		}
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(job laJob) {
+			defer func() {
+				<-sem
+				wg.Done()
+			}()
+			runJob(job)
+		}(j)
+	}
+	wg.Wait()
 }
 func decodePayload(v, dst any) bool {
 	if v == nil {
 		return false
+	}
+	if raw, ok := v.(json.RawMessage); ok {
+		return len(raw) > 0 && json.Unmarshal(raw, dst) == nil
 	}
 	b, err := json.Marshal(v)
 	if err != nil {

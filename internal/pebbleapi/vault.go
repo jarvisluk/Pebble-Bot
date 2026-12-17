@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 )
 
 type VaultCheckoutRequest struct {
@@ -107,17 +108,47 @@ func (c *Client) ExportVault(ctx context.Context, body any) ([]byte, error) {
 func (c *Client) InstallExternalVaultAgent(ctx context.Context, homeDir, pebbleBin string) ([]byte, error) {
 	return c.DoJSON(ctx, http.MethodPost, "/api/vault/install-agent", map[string]any{"homeDir": strings.TrimSpace(homeDir), "pebbleBin": strings.TrimSpace(pebbleBin)})
 }
-func readLocalExternalAgentToken() string {
-	if envPath := strings.TrimSpace(os.Getenv("PEBBLE_AGENT_VAULT_TOKEN_FILE")); envPath != "" {
-		if raw, err := os.ReadFile(envPath); err == nil {
-			if tok := strings.TrimSpace(string(raw)); tok != "" {
-				return tok
-			}
-		}
-	}
-	raw, err := os.ReadFile(paths.AgentVaultTokenPath())
+type cachedTokenFile struct {
+	path      string
+	mtimeNano int64
+	size      int64
+	token     string
+}
+
+var (
+	extAgentTokenCacheMu sync.RWMutex
+	extAgentTokenCache   cachedTokenFile
+)
+
+func readCachedTokenFile(path string) string {
+	info, err := os.Stat(path)
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(string(raw))
+	mtimeNano, size := info.ModTime().UnixNano(), info.Size()
+	extAgentTokenCacheMu.RLock()
+	if extAgentTokenCache.path == path && extAgentTokenCache.mtimeNano == mtimeNano && extAgentTokenCache.size == size {
+		tok := extAgentTokenCache.token
+		extAgentTokenCacheMu.RUnlock()
+		return tok
+	}
+	extAgentTokenCacheMu.RUnlock()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	tok := strings.TrimSpace(string(raw))
+	extAgentTokenCacheMu.Lock()
+	extAgentTokenCache = cachedTokenFile{path: path, mtimeNano: mtimeNano, size: size, token: tok}
+	extAgentTokenCacheMu.Unlock()
+	return tok
+}
+
+func readLocalExternalAgentToken() string {
+	if envPath := strings.TrimSpace(os.Getenv("PEBBLE_AGENT_VAULT_TOKEN_FILE")); envPath != "" {
+		if tok := readCachedTokenFile(envPath); tok != "" {
+			return tok
+		}
+	}
+	return readCachedTokenFile(paths.AgentVaultTokenPath())
 }

@@ -545,25 +545,25 @@ func (r *Registry) ResolveConnected(target string) (NodeInfo, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := time.Now()
-	if e, ok := r.nodes[id]; ok {
-		if info := snapshotInfoLocked(e, now); info.Connected {
-			return info, true
-		}
+	if e, ok := r.nodes[id]; ok && isConnectedLocked(e, now) {
+		return snapshotInfoLocked(e, now), true
 	}
-	var matched NodeInfo
+	var matched *nodeEntry
 	matches := 0
 	for _, e := range r.nodes {
-		info := snapshotInfoLocked(e, now)
-		if !info.Connected {
+		if !isConnectedLocked(e, now) {
 			continue
 		}
-		if strings.EqualFold(strings.TrimSpace(info.ID), id) || strings.EqualFold(strings.TrimSpace(info.Name), id) {
-			matched = info
+		if strings.EqualFold(strings.TrimSpace(e.info.ID), id) || strings.EqualFold(strings.TrimSpace(e.info.Name), id) {
+			matched = e
 			matches++
+			if matches > 1 {
+				return NodeInfo{}, false
+			}
 		}
 	}
 	if matches == 1 {
-		return matched, true
+		return snapshotInfoLocked(matched, now), true
 	}
 	return NodeInfo{}, false
 }

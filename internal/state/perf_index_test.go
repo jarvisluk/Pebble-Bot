@@ -179,3 +179,73 @@ func BenchmarkListMessagesIndexed(b *testing.B) {
 		tbFailIf(b, err != nil || len(msgs) != 200, "ListMessages failed: len=%d err=%v", len(msgs), err)
 	}
 }
+
+func TestR6IndexesAndColdStartCaches(t *testing.T) {
+	t.Parallel()
+	dbPath := filepath.Join(t.TempDir(), "hub.db")
+	st, err := NewStore(dbPath)
+	tbMust(t, err)
+	tbMust(t, tbDrop1(st.AppendMessage(ChatMessage{BotID: "alpha", SessionID: "s1", Turn: 1, Role: "user", Text: "hello"})))
+	tbMust(t, tbDrop1(st.CreateBotTask(BotTask{ID: "t1", BotID: "alpha", Kind: "worker", RippleID: "rip1", Alias: "m1", Status: "running"})))
+	tbMust(t, tbDrop1(st.RecordRoutineRun(RoutineRun{ID: "rr1", BotID: "alpha", RoutineID: "r1", Status: "ok", SlotKey: "slot-1", StartedAt: "2026-12-18T00:00:00.000000000Z", FinishedAt: "2026-12-18T00:00:01.000000000Z"})))
+	tbMust(t, tbDrop1(st.EnqueueAgentDelivery(AgentDelivery{TargetKind: DeliveryTargetTask, TargetID: "t1", Source: "web", Priority: 10, PayloadJSON: `{"text":"hi"}`})))
+	_ = st.Close()
+
+	st2, err := NewStore(dbPath)
+	tbMust(t, err)
+	defer st2.Close()
+
+	explain := func(name, query string, args ...any) string {
+		t.Helper()
+		rows, qErr := st2.reader().Query("EXPLAIN QUERY PLAN "+query, args...)
+		tbFailIf(t, qErr != nil, "%s explain: %v", name, qErr)
+		defer rows.Close()
+		var lines []string
+		for rows.Next() {
+			var id, parent, notused int
+			var detail string
+			tbMust(t, rows.Scan(&id, &parent, &notused, &detail))
+			lines = append(lines, detail)
+		}
+		return strings.Join(lines, " | ")
+	}
+
+	planSlot := explain("HasCompletedRoutineSlotKey", `SELECT 1 FROM routine_runs WHERE slot_key = ? AND status IN ('ok', 'silent') LIMIT 1`, "slot-1")
+	tbFailIf(t, !strings.Contains(planSlot, "idx_routine_runs_slot_key"), "expected idx_routine_runs_slot_key, got: %s", planSlot)
+
+	planRipple := explain("ListRippleMembers", `SELECT `+botTaskSelectCols+` FROM bot_tasks WHERE ripple_id = ? ORDER BY created_at ASC`, "rip1")
+	tbFailIf(t, !strings.Contains(planRipple, "idx_bot_tasks_ripple"), "expected idx_bot_tasks_ripple, got: %s", planRipple)
+	tbFailIf(t, strings.Contains(strings.ToUpper(planRipple), "USE TEMP B-TREE FOR ORDER BY"), "ListRippleMembers used TEMP B-TREE: %s", planRipple)
+
+	planDeliv := explain("ListPendingDeliveries", `SELECT `+agentDeliverySelectCols+` FROM agent_deliveries WHERE target_kind = ? AND target_id = ? AND status = 'pending' ORDER BY priority ASC, id ASC LIMIT ?`, DeliveryTargetTask, "t1", 10)
+	tbFailIf(t, !strings.Contains(planDeliv, "idx_agent_deliveries_target_prio"), "expected idx_agent_deliveries_target_prio, got: %s", planDeliv)
+	tbFailIf(t, strings.Contains(strings.ToUpper(planDeliv), "USE TEMP B-TREE FOR ORDER BY"), "ListPendingDeliveries used TEMP B-TREE: %s", planDeliv)
+
+	// Cold-start cache should populate even when BotMessageVersion / taskVer start at 0,
+	// and invalidate immediately on subsequent writes.
+	msgs1, err := st2.ListMessages("alpha", 50)
+	tbMust(t, err)
+	tbFailIf(t, len(msgs1) != 1, "expected 1 cold-start message, got %d", len(msgs1))
+	st2.msgCacheMu.RLock()
+	_, msgCached := st2.msgListCache[msgListCacheKey{botID: "alpha", limit: 50}]
+	st2.msgCacheMu.RUnlock()
+	tbFailIf(t, !msgCached, "expected cold-start ListMessages to populate msgListCache")
+
+	tbMust(t, tbDrop1(st2.AppendMessage(ChatMessage{BotID: "alpha", SessionID: "s1", Turn: 2, Role: "assistant", Text: "world"})))
+	msgs2, err := st2.ListMessages("alpha", 50)
+	tbMust(t, err)
+	tbFailIf(t, len(msgs2) != 2, "expected cache invalidation after AppendMessage, got %d", len(msgs2))
+
+	tasks1, err := st2.ListBotTasks("alpha", TaskListFilter{Limit: 50})
+	tbMust(t, err)
+	tbFailIf(t, len(tasks1) != 1, "expected 1 cold-start task, got %d", len(tasks1))
+	st2.taskCacheMu.RLock()
+	_, taskCached := st2.taskListCache[taskListCacheKey{botID: "alpha", limit: 50}]
+	st2.taskCacheMu.RUnlock()
+	tbFailIf(t, !taskCached, "expected cold-start ListBotTasks to populate taskListCache")
+
+	tbMust(t, tbDrop1(st2.CreateBotTask(BotTask{ID: "t2", BotID: "alpha", Kind: "worker", Status: "queued"})))
+	tasks2, err := st2.ListBotTasks("alpha", TaskListFilter{Limit: 50})
+	tbMust(t, err)
+	tbFailIf(t, len(tasks2) != 2, "expected cache invalidation after CreateBotTask, got %d", len(tasks2))
+}

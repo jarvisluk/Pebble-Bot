@@ -15,8 +15,13 @@ var pebbleSetupSkillMD string
 //go:embed skills/pebble-ripple/SKILL.md
 var pebbleRippleSkillMD string
 
-func PebbleSetupSkillText() string  { return strings.ReplaceAll(pebbleSetupSkillMD, "\r\n", "\n") }
-func PebbleRippleSkillText() string { return strings.ReplaceAll(pebbleRippleSkillMD, "\r\n", "\n") }
+var (
+	pebbleSetupSkillText  = strings.ReplaceAll(pebbleSetupSkillMD, "\r\n", "\n")
+	pebbleRippleSkillText = strings.ReplaceAll(pebbleRippleSkillMD, "\r\n", "\n")
+)
+
+func PebbleSetupSkillText() string  { return pebbleSetupSkillText }
+func PebbleRippleSkillText() string { return pebbleRippleSkillText }
 func writeSkillFileIfChanged(target, content string) error {
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err

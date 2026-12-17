@@ -1150,15 +1150,14 @@ func (s *Store) ListMessages(botID string, limit int) ([]ChatMessage, error) {
 	if limit <= 0 {
 		limit = 200
 	}
-	_, ver := s.BotMessageVersion(botID)
+	_, rawVer := s.BotMessageVersion(botID)
+	ver := rawVer + 1
 	key := msgListCacheKey{botID: botID, limit: limit}
-	if ver > 0 {
-		s.msgCacheMu.RLock()
-		ent, ok := s.msgListCache[key]
-		s.msgCacheMu.RUnlock()
-		if ok && ent.ver == ver {
-			return cloneChatMessages(ent.msgs), nil
-		}
+	s.msgCacheMu.RLock()
+	ent, ok := s.msgListCache[key]
+	s.msgCacheMu.RUnlock()
+	if ok && ent.ver == ver {
+		return cloneChatMessages(ent.msgs), nil
 	}
 	rows, err := s.reader().Query(
 		`
@@ -1186,16 +1185,17 @@ func (s *Store) ListMessages(botID string, limit int) ([]ChatMessage, error) {
 		return nil, err
 	}
 	reverseChatMessages(out)
-	if out = reorderRotationDividers(out); ver > 0 {
-		if _, verAfter := s.BotMessageVersion(botID); verAfter == ver {
-			cached := cloneChatMessages(out)
-			s.msgCacheMu.Lock()
+	out = reorderRotationDividers(out)
+	if _, verAfter := s.BotMessageVersion(botID); verAfter+1 == ver {
+		cached := cloneChatMessages(out)
+		s.msgCacheMu.Lock()
+		if _, verLock := s.BotMessageVersion(botID); verLock+1 == ver {
 			if s.msgListCache == nil || len(s.msgListCache) >= 64 {
 				s.msgListCache = make(map[msgListCacheKey]msgListCacheEntry, 16)
 			}
 			s.msgListCache[key] = msgListCacheEntry{ver: ver, msgs: cached}
-			s.msgCacheMu.Unlock()
 		}
+		s.msgCacheMu.Unlock()
 	}
 	return out, nil
 }

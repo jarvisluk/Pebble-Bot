@@ -338,7 +338,8 @@ func absFrom(root, p string) string {
 }
 
 type rawTokenDoc struct {
-	HTTP struct {
+	DesktopModel string `json:"desktopModel"`
+	HTTP         struct {
 		APIToken  string `json:"apiToken"`
 		Tailscale *struct {
 			AuthKey string `json:"authKey"`
@@ -354,16 +355,51 @@ type rawTokenDoc struct {
 	} `json:"backgroundModel"`
 }
 
-func readRawAPIToken(configPath string) string {
+type cachedRawTokenDoc struct {
+	mtimeNano int64
+	size      int64
+	doc       rawTokenDoc
+	valid     bool
+}
+
+var (
+	rawTokenDocCacheMu sync.RWMutex
+	rawTokenDocCache   = make(map[string]cachedRawTokenDoc, 8)
+)
+
+func readCachedRawTokenDoc(configPath string) (rawTokenDoc, bool) {
 	if configPath == "" {
-		return ""
+		return rawTokenDoc{}, false
+	}
+	info, err := os.Stat(configPath)
+	if err != nil {
+		return rawTokenDoc{}, false
+	}
+	mtimeNano, size := info.ModTime().UnixNano(), info.Size()
+	rawTokenDocCacheMu.RLock()
+	ent, ok := rawTokenDocCache[configPath]
+	rawTokenDocCacheMu.RUnlock()
+	if ok && ent.mtimeNano == mtimeNano && ent.size == size {
+		return ent.doc, ent.valid
 	}
 	raw, err := os.ReadFile(configPath)
 	if err != nil {
-		return ""
+		return rawTokenDoc{}, false
 	}
 	var doc rawTokenDoc
-	if json.Unmarshal(raw, &doc) != nil {
+	valid := json.Unmarshal(raw, &doc) == nil
+	rawTokenDocCacheMu.Lock()
+	if len(rawTokenDocCache) >= 32 {
+		rawTokenDocCache = make(map[string]cachedRawTokenDoc, 8)
+	}
+	rawTokenDocCache[configPath] = cachedRawTokenDoc{mtimeNano: mtimeNano, size: size, doc: doc, valid: valid}
+	rawTokenDocCacheMu.Unlock()
+	return doc, valid
+}
+
+func readRawAPIToken(configPath string) string {
+	doc, ok := readCachedRawTokenDoc(configPath)
+	if !ok {
 		return ""
 	}
 	return strings.TrimSpace(doc.HTTP.APIToken)
@@ -375,15 +411,8 @@ func RawAPITokenEnvRef(configPath string) string {
 	return ""
 }
 func RawTailscaleAuthKeyEnvRef(configPath string) string {
-	if configPath == "" {
-		return ""
-	}
-	raw, err := os.ReadFile(configPath)
-	if err != nil {
-		return ""
-	}
-	var doc rawTokenDoc
-	if json.Unmarshal(raw, &doc) != nil || doc.HTTP.Tailscale == nil {
+	doc, ok := readCachedRawTokenDoc(configPath)
+	if !ok || doc.HTTP.Tailscale == nil {
 		return ""
 	}
 	if ak := strings.TrimSpace(doc.HTTP.Tailscale.AuthKey); envRefRe.MatchString(ak) {
@@ -392,15 +421,8 @@ func RawTailscaleAuthKeyEnvRef(configPath string) string {
 	return ""
 }
 func RawMemoryEmbedAPIKeyEnvRef(configPath string) string {
-	if configPath == "" {
-		return ""
-	}
-	raw, err := os.ReadFile(configPath)
-	if err != nil {
-		return ""
-	}
-	var doc rawTokenDoc
-	if json.Unmarshal(raw, &doc) != nil || doc.Memory == nil || doc.Memory.Embedding == nil {
+	doc, ok := readCachedRawTokenDoc(configPath)
+	if !ok || doc.Memory == nil || doc.Memory.Embedding == nil {
 		return ""
 	}
 	if key := strings.TrimSpace(doc.Memory.Embedding.APIKey); envRefRe.MatchString(key) {
@@ -409,15 +431,8 @@ func RawMemoryEmbedAPIKeyEnvRef(configPath string) string {
 	return ""
 }
 func RawBackgroundModelAPIKeyEnvRef(configPath string) string {
-	if configPath == "" {
-		return ""
-	}
-	raw, err := os.ReadFile(configPath)
-	if err != nil {
-		return ""
-	}
-	var doc rawTokenDoc
-	if json.Unmarshal(raw, &doc) != nil || doc.BackgroundModel == nil {
+	doc, ok := readCachedRawTokenDoc(configPath)
+	if !ok || doc.BackgroundModel == nil {
 		return ""
 	}
 	if key := strings.TrimSpace(doc.BackgroundModel.APIKey); envRefRe.MatchString(key) {
@@ -430,8 +445,11 @@ func ReadAPIToken(configPath string) string {
 	if tok == "" {
 		return ""
 	}
-	loadDotEnv(filepath.Dir(filepath.Dir(configPath)))
-	return strings.TrimSpace(expandEnv(tok))
+	if ContainsEnvRef(tok) {
+		loadDotEnv(filepath.Dir(filepath.Dir(configPath)))
+		return strings.TrimSpace(expandEnv(tok))
+	}
+	return tok
 }
 func SaveLocal(cfg *HubConfig) (string, error) {
 	persistFileMu.Lock()
