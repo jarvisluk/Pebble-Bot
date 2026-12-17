@@ -4,7 +4,7 @@ import (
 	"bot-hub/internal/execplane"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/hub"
-	"bot-hub/internal/mesh"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/protocol"
 	"bytes"
 	"cmp"
