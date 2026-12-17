@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   buildDesktopAudioWsUrl,
-  deinterleavePcm16ToFloat32,
+  deinterleavePcm16Into,
   parseDesktopAudioFrame,
 } from './desktopAudio';
 
@@ -10,10 +10,12 @@ export {
   DESKTOP_AUDIO_HEADER_SIZE,
   DESKTOP_AUDIO_VERSION,
   buildDesktopAudioWsUrl,
+  deinterleavePcm16Into,
   deinterleavePcm16ToFloat32,
   encodeDesktopAudioFrame,
   parseDesktopAudioFrame,
   type DesktopAudioFrame,
+  type ParseDesktopAudioFrameOptions,
 } from './desktopAudio';
 
 export interface UseDesktopAudioOpts {
@@ -161,7 +163,7 @@ export function useDesktopAudio(opts: UseDesktopAudioOpts): DesktopAudioHandle {
     ws.onmessage = (ev) => {
       if (disposed || wsRef.current !== ws) return;
       if (!(ev.data instanceof ArrayBuffer)) return;
-      const frame = parseDesktopAudioFrame(ev.data);
+      const frame = parseDesktopAudioFrame(ev.data, { zeroCopy: true });
       if (!frame || frame.frameCount <= 0) return;
       const audioCtx = ctxRef.current;
       if (!audioCtx || audioCtx.state === 'closed') return;
@@ -170,9 +172,16 @@ export function useDesktopAudio(opts: UseDesktopAudioOpts): DesktopAudioHandle {
       }
       try {
         const buf = audioCtx.createBuffer(frame.channels, frame.frameCount, frame.sampleRate);
-        const channelArrays = deinterleavePcm16ToFloat32(frame.samples, frame.channels);
-        for (let ch = 0; ch < frame.channels; ch++) {
-          buf.copyToChannel(channelArrays[ch], ch);
+        if (frame.channels === 2) {
+          deinterleavePcm16Into(frame.samples, 2, [buf.getChannelData(0), buf.getChannelData(1)]);
+        } else if (frame.channels === 1) {
+          deinterleavePcm16Into(frame.samples, 1, [buf.getChannelData(0)]);
+        } else {
+          const targets = new Array<Float32Array>(frame.channels);
+          for (let ch = 0; ch < frame.channels; ch += 1) {
+            targets[ch] = buf.getChannelData(ch);
+          }
+          deinterleavePcm16Into(frame.samples, frame.channels, targets);
         }
         const now = audioCtx.currentTime;
         let startAt = nextPlayTimeRef.current;

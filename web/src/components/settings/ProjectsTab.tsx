@@ -13,8 +13,32 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({ active, projectRefresh
     },
     [fallbackSelfLabel, nodeNameById]
   );
+  const activeDetailDerived = useMemo(() => {
+    if (!activeProject) return null;
+    const { rows: matrixRows, hasDiverged } = buildMatrixRows(activeProject);
+    const mounts = activeProject.mounts || [];
+    const mountNameByNode = new Map<string, string>();
+    let hasOfflineMount = false;
+    for (let i = 0; i < mounts.length; i += 1) {
+      const m = mounts[i];
+      if (!m.online) hasOfflineMount = true;
+      if (m.nodeName && !mountNameByNode.has(m.nodeId)) {
+        mountNameByNode.set(m.nodeId, m.nodeName);
+      }
+    }
+    const wipItems: Array<{ nodeId: string; nodeLabel: string; ref: NonNullable<NonNullable<ProjectStatus['nodes']>[number]['wipRefs']>[number] }> = [];
+    for (const n of activeProject.mirror?.nodes || []) {
+      const wips = n.wipRefs;
+      if (!wips || wips.length === 0) continue;
+      const nodeLabel = mountNameByNode.get(n.nodeId) || nodeNameById.get(n.nodeId) || n.nodeId;
+      for (let j = 0; j < wips.length; j += 1) {
+        wipItems.push({ nodeId: n.nodeId, nodeLabel, ref: wips[j] });
+      }
+    }
+    return { matrixRows, hasDiverged, hasOfflineMount, wipItems };
+  }, [activeProject, buildMatrixRows, nodeNameById]);
   const renderDetailView = (proj: ProjectSummary) => {
-    const cfg = proj.config; const mounts = proj.mounts || []; const mirror = proj.mirror || null; const displayName = cfg.name || cfg.id; const relayMode = effectiveRelayMode(cfg.relay?.mode); const hasUpstream = Boolean(cfg.upstream?.url); const overallStatus = deriveProjectOverallStatus(proj); const branchCount = countProjectBranches(mirror); const tagCount = countProjectTags(mirror); const rootCommit = cfg.rootCommit || mirror?.rootCommit || ''; const defaultBranch = cfg.defaultBranch || mirror?.defaultBranch || ''; const isSyncing = syncingId === cfg.id || syncingAll; const isFetchingUp = fetchingUpstreamId === cfg.id; const { rows: matrixRows, hasDiverged } = buildMatrixRows(proj); const hasOfflineMount = mounts.some((m) => !m.online); const wipItems = (mirror?.nodes || []).flatMap((n) => (n.wipRefs || []).map((w) => ({ nodeId: n.nodeId, nodeLabel: mounts.find((m) => m.nodeId === n.nodeId)?.nodeName || nodeNameById.get(n.nodeId) || n.nodeId, ref: w })));
+    const cfg = proj.config; const mounts = proj.mounts || []; const mirror = proj.mirror || null; const displayName = cfg.name || cfg.id; const relayMode = effectiveRelayMode(cfg.relay?.mode); const hasUpstream = Boolean(cfg.upstream?.url); const overallStatus = deriveProjectOverallStatus(proj); const branchCount = countProjectBranches(mirror); const tagCount = countProjectTags(mirror); const rootCommit = cfg.rootCommit || mirror?.rootCommit || ''; const defaultBranch = cfg.defaultBranch || mirror?.defaultBranch || ''; const isSyncing = syncingId === cfg.id || syncingAll; const isFetchingUp = fetchingUpstreamId === cfg.id; const matrixRows = activeDetailDerived?.matrixRows ?? []; const hasDiverged = activeDetailDerived?.hasDiverged ?? false; const hasOfflineMount = activeDetailDerived?.hasOfflineMount ?? false; const wipItems = activeDetailDerived?.wipItems ?? [];
     const upstreamUpdatedText = mirror?.upstream?.updatedAt ? t('projectUpstreamLastFetched', { time: formatProjectTime(mirror.upstream.updatedAt, lang) }) : t('projectUpstreamNeverFetched'); const syncInterval = cfg.sync?.intervalSec && cfg.sync.intervalSec > 0 ? cfg.sync.intervalSec : 60; const autoFFMode = effectiveAutoFastForward(cfg.sync?.autoFastForward); const syncSummaryParts = [cfg.sync?.autoPush !== false ? t('projectAutoPushToggle') : null, cfg.sync?.autoFetch !== false ? t('projectAutoFetchToggle') : null, `${syncInterval}s`, t(`projectAutoFF_${autoFFMode}`), cfg.sync?.shadowWip ? t('projectBadgeWip') : null].filter(Boolean);
     return (
       <>

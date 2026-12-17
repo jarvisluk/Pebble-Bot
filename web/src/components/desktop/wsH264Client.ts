@@ -88,7 +88,7 @@ export function drawJpegBase64ToDesktopCanvas(
           canvas.width = w;
           canvas.height = h;
         }
-        const ctx = canvas.getContext('2d');
+        const ctx = get2dCtx(canvas);
         ctx?.drawImage(img, 0, 0, canvas.width, canvas.height);
       }
       resolve({ width: w, height: h });

@@ -8,7 +8,28 @@ export const MOUSE_BUTTON_PRIORITY: readonly DesktopMouseButton[] = ['left', 'ri
 export const POINTER_BUTTON_MASK: Readonly<Record<DesktopMouseButton, number>> = { left: 1, right: 2, middle: 4, back: 8, forward: 16 };
 export function mapPointerButton(button: number): DesktopMouseButton { switch (button) { case 1: return 'middle'; case 2: return 'right'; case 3: return 'back'; case 4: return 'forward'; default: return 'left'; } }
 export function buttonsFromBitmask(buttonsMask: number): DesktopMouseButton[] { const out: DesktopMouseButton[] = []; if (!Number.isFinite(buttonsMask) || buttonsMask <= 0) return out; for (const btn of MOUSE_BUTTON_PRIORITY) { if ((buttonsMask & POINTER_BUTTON_MASK[btn]) !== 0) out.push(btn); } return out; }
-export function reconcileMouseButtons(held: ReadonlySet<DesktopMouseButton>, buttonsMask: number): { newlyPressed: DesktopMouseButton[]; newlyReleased: DesktopMouseButton[]; } { const active = new Set(buttonsFromBitmask(buttonsMask)); const newlyPressed: DesktopMouseButton[] = []; const newlyReleased: DesktopMouseButton[] = []; for (const btn of MOUSE_BUTTON_PRIORITY) { const isDown = active.has(btn); const wasDown = held.has(btn); if (isDown && !wasDown) newlyPressed.push(btn); else if (!isDown && wasDown) newlyReleased.push(btn); } return { newlyPressed, newlyReleased }; }
+const EMPTY_MOUSE_BUTTONS: DesktopMouseButton[] = Object.freeze([]) as unknown as DesktopMouseButton[];
+const EMPTY_RECONCILE_RESULT: { newlyPressed: DesktopMouseButton[]; newlyReleased: DesktopMouseButton[]; } = Object.freeze({ newlyPressed: EMPTY_MOUSE_BUTTONS, newlyReleased: EMPTY_MOUSE_BUTTONS });
+export function reconcileMouseButtons(held: ReadonlySet<DesktopMouseButton>, buttonsMask: number): { newlyPressed: DesktopMouseButton[]; newlyReleased: DesktopMouseButton[]; } {
+  const mask = Number.isFinite(buttonsMask) && buttonsMask > 0 ? buttonsMask : 0;
+  if (held.size === 0 && mask === 0) return EMPTY_RECONCILE_RESULT;
+  let newlyPressed: DesktopMouseButton[] | null = null;
+  let newlyReleased: DesktopMouseButton[] | null = null;
+  for (let i = 0; i < MOUSE_BUTTON_PRIORITY.length; i += 1) {
+    const btn = MOUSE_BUTTON_PRIORITY[i];
+    const isDown = (mask & POINTER_BUTTON_MASK[btn]) !== 0;
+    const wasDown = held.has(btn);
+    if (isDown && !wasDown) {
+      if (!newlyPressed) newlyPressed = [btn];
+      else newlyPressed.push(btn);
+    } else if (!isDown && wasDown) {
+      if (!newlyReleased) newlyReleased = [btn];
+      else newlyReleased.push(btn);
+    }
+  }
+  if (!newlyPressed && !newlyReleased) return EMPTY_RECONCILE_RESULT;
+  return { newlyPressed: newlyPressed ?? EMPTY_MOUSE_BUTTONS, newlyReleased: newlyReleased ?? EMPTY_MOUSE_BUTTONS };
+}
 export function getActiveDragButton(held: ReadonlySet<DesktopMouseButton>): DesktopMouseButton | undefined { for (const btn of MOUSE_BUTTON_PRIORITY) { if (held.has(btn)) return btn; } return undefined; }
 export interface ClickChainMeta { at: number; x: number; y: number; button: DesktopMouseButton; count: number; }
 export function computeNextClickCount(prev: ClickChainMeta, next: { at: number; x: number; y: number; button: DesktopMouseButton; }): { count: number; meta: ClickChainMeta; } { const closeInTime = next.at - prev.at <= CLICK_CHAIN_MAX_MS; const closeInSpace = Math.abs(next.x - prev.x) <= CLICK_CHAIN_MAX_DIST_PX && Math.abs(next.y - prev.y) <= CLICK_CHAIN_MAX_DIST_PX; const count = closeInTime && closeInSpace && prev.button === next.button ? Math.min(3, prev.count + 1) : 1; return { count, meta: { at: next.at, x: next.x, y: next.y, button: next.button, count } }; }

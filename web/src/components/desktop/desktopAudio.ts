@@ -16,6 +16,15 @@ export interface DesktopAudioFrame {
   frameCount: number;
 }
 
+export interface ParseDesktopAudioFrameOptions {
+  /**
+   * When true, returns a zero-copy Int16Array view over the input buffer on
+   * little-endian hosts whenever the payload offset is 2-byte aligned.
+   * Only enable when the caller will not mutate or reuse the input buffer.
+   */
+  zeroCopy?: boolean;
+}
+
 export function buildDesktopAudioWsUrl(
   target: string,
   loc?: { protocol: string; host: string },
@@ -28,7 +37,10 @@ export function buildDesktopAudioWsUrl(
   return `${wsProto}//${host}/api/desktop/v2/audio/ws?${params.toString()}`;
 }
 
-export function parseDesktopAudioFrame(input: ArrayBuffer | Uint8Array): DesktopAudioFrame | null {
+export function parseDesktopAudioFrame(
+  input: ArrayBuffer | Uint8Array,
+  opts?: ParseDesktopAudioFrameOptions
+): DesktopAudioFrame | null {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
   const byteLen = bytes.byteLength;
   if (byteLen < DESKTOP_AUDIO_HEADER_SIZE) return null;
@@ -49,8 +61,13 @@ export function parseDesktopAudioFrame(input: ArrayBuffer | Uint8Array): Desktop
   const totalInt16 = payloadBytes >> 1;
   const frameCount = Math.floor(totalInt16 / channels);
   const alignedSamples = frameCount * channels;
-  const samples = new Int16Array(alignedSamples);
-  if (alignedSamples > 0) {
+  let samples: Int16Array;
+  if (alignedSamples === 0) {
+    samples = new Int16Array(0);
+  } else if (opts?.zeroCopy && IS_LITTLE_ENDIAN && ((bytes.byteOffset + DESKTOP_AUDIO_HEADER_SIZE) & 1) === 0) {
+    samples = new Int16Array(bytes.buffer, bytes.byteOffset + DESKTOP_AUDIO_HEADER_SIZE, alignedSamples);
+  } else {
+    samples = new Int16Array(alignedSamples);
     const alignedBytes = alignedSamples * 2;
     if (IS_LITTLE_ENDIAN) {
       new Uint8Array(samples.buffer).set(
@@ -132,33 +149,54 @@ export function encodeDesktopAudioFrame(opts: {
   return out;
 }
 
-export function deinterleavePcm16ToFloat32(samples: Int16Array, channels: number): Float32Array<ArrayBuffer>[] {
+/**
+ * Deinterleaves PCM16 samples directly into caller-provided Float32Array channel
+ * buffers (such as AudioBuffer.getChannelData(ch)), avoiding per-packet temporary
+ * allocations and extra copyToChannel() passes. Returns the number of frames written.
+ */
+export function deinterleavePcm16Into(
+  samples: Int16Array,
+  channels: number,
+  targets: readonly Float32Array[]
+): number {
   const safeChannels = Math.max(1, Math.trunc(channels));
-  const frames = Math.floor(samples.length / safeChannels);
+  let frames = Math.floor(samples.length / safeChannels);
+  if (frames <= 0 || targets.length < safeChannels) return 0;
+  for (let ch = 0; ch < safeChannels; ch += 1) {
+    if (targets[ch].length < frames) frames = targets[ch].length;
+  }
+  if (frames <= 0) return 0;
   if (safeChannels === 2) {
-    const ch0 = new Float32Array(frames);
-    const ch1 = new Float32Array(frames);
+    const ch0 = targets[0];
+    const ch1 = targets[1];
     for (let f = 0, s = 0; f < frames; f += 1, s += 2) {
       ch0[f] = samples[s] * INV_32768;
       ch1[f] = samples[s + 1] * INV_32768;
     }
-    return [ch0, ch1];
+    return frames;
   }
   if (safeChannels === 1) {
-    const ch0 = new Float32Array(frames);
+    const ch0 = targets[0];
     for (let f = 0; f < frames; f += 1) {
       ch0[f] = samples[f] * INV_32768;
     }
-    return [ch0];
+    return frames;
   }
+  for (let f = 0, base = 0; f < frames; f += 1, base += safeChannels) {
+    for (let ch = 0; ch < safeChannels; ch += 1) {
+      targets[ch][f] = samples[base + ch] * INV_32768;
+    }
+  }
+  return frames;
+}
+
+export function deinterleavePcm16ToFloat32(samples: Int16Array, channels: number): Float32Array<ArrayBuffer>[] {
+  const safeChannels = Math.max(1, Math.trunc(channels));
+  const frames = Math.floor(samples.length / safeChannels);
   const out: Float32Array<ArrayBuffer>[] = new Array(safeChannels);
   for (let ch = 0; ch < safeChannels; ch += 1) {
     out[ch] = new Float32Array(frames);
   }
-  for (let f = 0, base = 0; f < frames; f += 1, base += safeChannels) {
-    for (let ch = 0; ch < safeChannels; ch += 1) {
-      out[ch][f] = samples[base + ch] * INV_32768;
-    }
-  }
+  deinterleavePcm16Into(samples, safeChannels, out);
   return out;
 }

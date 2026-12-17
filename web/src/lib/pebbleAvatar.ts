@@ -22,8 +22,47 @@ function drawEntry(a: LiveEntry, t: number): void {
   applyEye(a.eyeL, f.eyes[0]); applyEye(a.eyeR, f.eyes[1]);
 }
 function hasAnyActiveAnimation(reduce: boolean): boolean { if (press.size > 0) return true; if (reduce) return false; for (const a of live) { if (!a.visible || !a.el.isConnected) continue; if (moving(a) || a.hovered || a.g.k > 0) return true; } return false; }
+const visibleEntriesScratch: LiveEntry[] = [];
+const hitSetScratch = new Set<LiveEntry>();
 function tick(now: number): void {
-  if (live.size === 0 || isDocumentHidden()) { rafId = 0; return; } const dt = lastNow ? Math.min(0.05, (now - lastNow) / 1000) : 0.016; lastNow = now; const reduce = isReducedMotion(); const visibleEntries: LiveEntry[] = []; let anyBusy = false; for (const a of live) { if (a.visible && a.el.isConnected) { visibleEntries.push(a); if (moving(a)) anyBusy = true; } else if (a.g.k !== 0 || a.hovered) { a.g.k = 0; a.hovered = false; } } const hitSet = new Set<LiveEntry>(); const gazing = !reduce && updateGaze(dt, visibleEntries, hitSet); const hasHighRate = gazing || press.size > 0; if (!reduce) { clock += dt; const drawBusyThisFrame = anyBusy && (hasHighRate || now - lastBusyDrawNow >= 16); if (drawBusyThisFrame) lastBusyDrawNow = now; for (const a of visibleEntries) { const isGazingEntry = a.g.k > 0 || hitSet.has(a); const isPressedEntry = press.has(a.key); if (isPressedEntry || isGazingEntry || (moving(a) && drawBusyThisFrame)) { drawEntry(a, clock); } } } else if (press.size > 0) { for (const a of visibleEntries) { if (press.has(a.key)) drawEntry(a, 0); } }
+  if (live.size === 0 || isDocumentHidden()) { rafId = 0; return; }
+  const dt = lastNow ? Math.min(0.05, (now - lastNow) / 1000) : 0.016;
+  lastNow = now;
+  const reduce = isReducedMotion();
+  visibleEntriesScratch.length = 0;
+  hitSetScratch.clear();
+  let anyBusy = false;
+  for (const a of live) {
+    if (a.visible && a.el.isConnected) {
+      visibleEntriesScratch.push(a);
+      if (moving(a)) anyBusy = true;
+    } else if (a.g.k !== 0 || a.hovered) {
+      a.g.k = 0;
+      a.hovered = false;
+    }
+  }
+  const gazing = !reduce && updateGaze(dt, visibleEntriesScratch, hitSetScratch);
+  const hasHighRate = gazing || press.size > 0;
+  if (!reduce) {
+    clock += dt;
+    const drawBusyThisFrame = anyBusy && (hasHighRate || now - lastBusyDrawNow >= 16);
+    if (drawBusyThisFrame) lastBusyDrawNow = now;
+    for (let i = 0; i < visibleEntriesScratch.length; i += 1) {
+      const a = visibleEntriesScratch[i];
+      const isGazingEntry = a.g.k > 0 || hitSetScratch.has(a);
+      const isPressedEntry = press.has(a.key);
+      if (isPressedEntry || isGazingEntry || (moving(a) && drawBusyThisFrame)) {
+        drawEntry(a, clock);
+      }
+    }
+  } else if (press.size > 0) {
+    for (let i = 0; i < visibleEntriesScratch.length; i += 1) {
+      const a = visibleEntriesScratch[i];
+      if (press.has(a.key)) drawEntry(a, 0);
+    }
+  }
+  visibleEntriesScratch.length = 0;
+  hitSetScratch.clear();
   if (gazing || hasAnyActiveAnimation(reduce)) { rafId = requestAnimationFrame(tick); } else { rafId = 0; }
 }
 function ensureTick(): void { if (rafId !== 0 || live.size === 0 || typeof requestAnimationFrame === 'undefined' || isDocumentHidden()) return; const reduce = isReducedMotion(); if (!hasAnyActiveAnimation(reduce)) return; lastNow = performance.now(); rafId = requestAnimationFrame(tick); } let seqCounter = 0; export interface PebbleAvatarRegistration { el: HTMLDivElement; fxGroup: SVGGElement; bodyGroup: SVGGElement; pathEl: SVGPathElement; eyeL: SVGRectElement; eyeR: SVGRectElement; params: PebbleParams; color: string; busy: boolean; subBot: boolean; mood?: PebbleMood; }

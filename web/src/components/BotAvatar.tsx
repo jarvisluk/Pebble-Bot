@@ -1,4 +1,20 @@
-import React, { useEffect, useMemo, useRef } from 'react'; import type { BotStatus } from '../types'; import { botColor } from '../lib/theme'; import { pebbleFrame, pebbleParams, registerPebbleAvatar, resolvePebbleSeed } from '../lib/pebbleAvatar'; import type { PebbleMood } from '../lib/pebbleAvatar'; const EMPTY_BOTS: BotStatus[] = []; interface BotAvatarProps { id: string; bots?: BotStatus[]; avatar?: string; color?: string; className?: string; busy?: boolean; subBot?: boolean; parentBotId?: string; mood?: PebbleMood; subBotBusyCount?: number; subBotWaiting?: boolean; } function resolveAvatarMeta(props: BotAvatarProps): { seed: string; color: string; } { const list = props.bots ?? EMPTY_BOTS; const found = list.find((b) => b.id === props.id); const rawAvatar = props.avatar !== undefined ? props.avatar : found?.avatar; const seed = resolvePebbleSeed(props.id, rawAvatar); const colorTarget = props.subBot && props.parentBotId ? props.parentBotId : props.id; const color = botColor(colorTarget, list, props.color); return { seed, color }; }
+import React, { useEffect, useMemo, useRef } from 'react'; import type { BotStatus } from '../types'; import { botColor } from '../lib/theme'; import { pebbleFrame, pebbleParams, registerPebbleAvatar, resolvePebbleSeed } from '../lib/pebbleAvatar'; import type { PebbleMood } from '../lib/pebbleAvatar'; const EMPTY_BOTS: BotStatus[] = []; interface BotAvatarProps { id: string; bots?: BotStatus[]; avatar?: string; color?: string; className?: string; busy?: boolean; subBot?: boolean; parentBotId?: string; mood?: PebbleMood; subBotBusyCount?: number; subBotWaiting?: boolean; }
+const BOT_LOOKUP_CACHE = new WeakMap<BotStatus[], { len: number; byId: Map<string, BotStatus> }>();
+function findBotByIdCached(list: BotStatus[], id: string): BotStatus | undefined {
+  if (list.length === 0) return undefined;
+  let cached = BOT_LOOKUP_CACHE.get(list);
+  if (!cached || cached.len !== list.length) {
+    const byId = new Map<string, BotStatus>();
+    for (let i = 0; i < list.length; i += 1) {
+      const b = list[i];
+      if (b && b.id && !byId.has(b.id)) byId.set(b.id, b);
+    }
+    cached = { len: list.length, byId };
+    BOT_LOOKUP_CACHE.set(list, cached);
+  }
+  return cached.byId.get(id);
+}
+function resolveAvatarMeta(props: BotAvatarProps): { seed: string; color: string; } { const list = props.bots ?? EMPTY_BOTS; const rawAvatar = props.avatar !== undefined ? props.avatar : findBotByIdCached(list, props.id)?.avatar; const seed = resolvePebbleSeed(props.id, rawAvatar); const colorTarget = props.subBot && props.parentBotId ? props.parentBotId : props.id; const color = botColor(colorTarget, list, props.color); return { seed, color }; }
 const BotAvatarInner: React.FC<BotAvatarProps> = ({ id, bots = EMPTY_BOTS, avatar, color: overrideColor, className = '', busy = false, subBot = false, parentBotId, mood = '', subBotBusyCount = 0, subBotWaiting = false }) => {
   const { seed, color } = resolveAvatarMeta({ id, bots, avatar, color: overrideColor, subBot, parentBotId }); const wrapRef = useRef<HTMLDivElement>(null); const fxRef = useRef<SVGGElement>(null); const bodyRef = useRef<SVGGElement>(null); const pathRef = useRef<SVGPathElement>(null); const eyeLRef = useRef<SVGRectElement>(null); const eyeRRef = useRef<SVGRectElement>(null); const handleRef = useRef<ReturnType<typeof registerPebbleAvatar> | null>(null); const params = pebbleParams(seed); const initialFrame = useMemo(() => pebbleFrame(params, 0, false, undefined, subBot, mood), [params, subBot, mood]);
   useEffect(() => { const el = wrapRef.current; const fxGroup = fxRef.current; const bodyGroup = bodyRef.current; const pathEl = pathRef.current; const eyeL = eyeLRef.current; const eyeR = eyeRRef.current; if (!el || !fxGroup || !bodyGroup || !pathEl || !eyeL || !eyeR) return; const handle = registerPebbleAvatar({ el, fxGroup, bodyGroup, pathEl, eyeL, eyeR, params, color, busy, subBot, mood }); handleRef.current = handle; return () => { handle.destroy(); handleRef.current = null; }; }, [seed]); useEffect(() => { if (!handleRef.current) return; handleRef.current.update(params, color, busy, subBot, mood); }, [params, color, busy, subBot, mood]); const eyeFill = subBot ? color : 'var(--eye)'; const eyeOpacity = subBot ? (busy ? 1 : 0.9) : undefined;
