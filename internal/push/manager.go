@@ -832,7 +832,7 @@ func (m *Manager) handleMessage(botID string, payload any) {
 	if !decodePayload(payload, &msg) {
 		return
 	}
-	if botID = cmp.Or(botID, msg.BotID); botID == "" || (!strings.EqualFold(msg.Role, "assistant") && !strings.EqualFold(msg.Role, "agent_reply")) {
+	if botID = cmp.Or(botID, msg.BotID); botID == "" || !strings.EqualFold(msg.Role, "assistant") {
 		return
 	}
 	now, preview := m.now(), compactPreview(msg.Text, 120)

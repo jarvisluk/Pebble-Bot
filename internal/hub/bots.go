@@ -307,7 +307,7 @@ func hasSameAttemptAssistantMsg(msgs []state.ChatMessage, target state.ChatMessa
 func pickLastPreviewMessage(msgs []state.ChatMessage) (state.ChatMessage, bool) {
 	for i := len(msgs) - 1; i >= 0; i-- {
 		m := msgs[i]
-		if m.Role == "context_rotation" || m.Role == "system" || m.Role == "internal" {
+		if m.Role == "context_rotation" || m.Role == "system" || m.Role == "internal" || m.Role == "agent_reply" {
 			continue
 		}
 		if m.Role == "agent_reply" && hasSameAttemptAssistantMsg(msgs, m, i-1) {
@@ -322,7 +322,7 @@ func (h *Hub) onSessionMessageAppended(saved state.ChatMessage) {
 	if h == nil || saved.BotID == "" {
 		return
 	}
-	updatesSessionTitle, updatesPreview := saved.SessionID != "" && (saved.Role == "user" || (saved.Role == "bot_in" && saved.To == "")) && strings.TrimSpace(saved.Text) != "", saved.Role != "system" && saved.Role != "context_rotation" && saved.Role != "internal"
+	updatesSessionTitle, updatesPreview := saved.SessionID != "" && (saved.Role == "user" || (saved.Role == "bot_in" && saved.To == "")) && strings.TrimSpace(saved.Text) != "", saved.Role != "system" && saved.Role != "context_rotation" && saved.Role != "internal" && saved.Role != "agent_reply"
 	if !updatesSessionTitle && !updatesPreview {
 		return
 	}

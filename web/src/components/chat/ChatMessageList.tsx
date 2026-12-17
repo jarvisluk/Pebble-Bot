@@ -235,9 +235,11 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
       const entry = timelineItems[i];
       if (
         entry.kind === 'msg' &&
-        entry.msg.role === 'context_rotation' &&
-        !showContextStats &&
-        entry.msg.rotation?.reason !== 'auto_compact'
+        (entry.msg.role === 'agent_reply' ||
+          entry.msg.role === 'internal' ||
+          (entry.msg.role === 'context_rotation' &&
+            !showContextStats &&
+            entry.msg.rotation?.reason !== 'auto_compact'))
       ) {
         continue;
       }

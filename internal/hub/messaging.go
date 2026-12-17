@@ -227,9 +227,11 @@ func (h *Hub) appendMessage(msg state.ChatMessage) state.ChatMessage {
 	if err != nil {
 		return msg
 	}
-	h.broadcast(Event{Type: "message", BotID: saved.BotID, Payload: saved})
-	if saved.Role != "internal" && strings.EqualFold(strings.TrimSpace(saved.OriginHost), strings.TrimSpace(h.HostID())) {
-		h.notifyLocalSyncChange("messages", saved.ID)
+	if saved.Role != "internal" {
+		h.broadcast(Event{Type: "message", BotID: saved.BotID, Payload: saved})
+		if strings.EqualFold(strings.TrimSpace(saved.OriginHost), strings.TrimSpace(h.HostID())) {
+			h.notifyLocalSyncChange("messages", saved.ID)
+		}
 	}
 	return saved
 }

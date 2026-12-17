@@ -158,14 +158,16 @@ func TestManagerMessageAgentReplyAndRoutineTaskReceipts(t *testing.T) {
 	mgr.botNames["alpha"] = "Alpha"
 	mgr.botRuns["alpha"] = &botRunState{BotID: "alpha", BotName: "Alpha", StartedAt: time.Now().Add(-10 * time.Second), Busy: true}
 	mgr.mu.Unlock()
-	mgr.processEvent(rawEvent{Type: "message", BotID: "alpha", Payload: map[string]any{"botId": "alpha", "role": "agent_reply", "from": "bot:alpha", "text": "Task finished cleanly"}})
-	tbLazyF(t, len(sender.list()) != 1, "expected 1 alert for long agent_reply, got %d", func() []any { return []any{len(sender.list())} })
+	mgr.processEvent(rawEvent{Type: "message", BotID: "alpha", Payload: map[string]any{"botId": "alpha", "role": "agent_reply", "from": "bot:alpha", "text": "Intermediate trace"}})
+	tbLazyF(t, len(sender.list()) != 0, "expected 0 alerts for agent_reply intermediate trace, got %d", func() []any { return []any{len(sender.list())} })
+	mgr.processEvent(rawEvent{Type: "message", BotID: "alpha", Payload: map[string]any{"botId": "alpha", "role": "assistant", "from": "bot:alpha", "text": "Task finished cleanly"}})
+	tbLazyF(t, len(sender.list()) != 1, "expected 1 alert for long assistant reply, got %d", func() []any { return []any{len(sender.list())} })
 	mgr.mu.Lock()
 	delete(mgr.botRuns, "alpha")
 	mgr.mu.Unlock()
 	for i, tc := range []struct {
 		role, from, text string
-	}{{"assistant", "routine:Morning Brief", "Daily summary"}, {"assistant", "task:Build PR", "Build succeeded"}, {"agent_reply", "schedule:nightly", "Nightly report"}, {"assistant", "webhook:github", "Webhook handled"}} {
+	}{{"assistant", "routine:Morning Brief", "Daily summary"}, {"assistant", "task:Build PR", "Build succeeded"}, {"assistant", "schedule:nightly", "Nightly report"}, {"assistant", "webhook:github", "Webhook handled"}} {
 		before := len(sender.list())
 		mgr.processEvent(rawEvent{Type: "message", BotID: "alpha", Payload: map[string]any{"botId": "alpha", "role": tc.role, "from": tc.from, "text": tc.text}})
 		tbLazyF(t, len(sender.list()) != before+1, "case %d (%s/%s): expected alert sent, got %d total", func() []any { return []any{i, tc.role, tc.from, len(sender.list())} })

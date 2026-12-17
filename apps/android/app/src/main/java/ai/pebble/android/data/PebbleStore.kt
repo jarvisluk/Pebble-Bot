@@ -229,21 +229,19 @@ class PebbleStore(context: Context) {
         if (msg.id.isNotEmpty() && !isSyntheticLocalMessage(msg)) { liveMessageIds.getOrPut(botId) { HashSet() }.add(msg.id) }
         msgs[botId] = next
         if (!isSyntheticLocalMessage(msg)) { messageEtags.remove(botId); scheduleBotCachePersist(botId) }
-        if (msg.role != "system" && msg.role != "context_rotation") {
-            val suppressed = shouldSuppressAgentReplyPreview(incoming = msg, currentLast = last[botId], history = list); val curLastTs = last[botId]?.createdAt.orEmpty(); val existingLastIsNewer = curLastTs.isNotEmpty() && inTs.isNotEmpty() && curLastTs > inTs
-            if (!suppressed) {
-                if (!existingLastIsNewer) { last[botId] = msg; if (!isSyntheticLocalMessage(msg)) { scheduleBotSnapshotPersist() } }
-                if (activeChat != botId) { unread[botId] = (unread[botId] ?: 0) + 1 }
-                if (msg.role == "assistant" || msg.role == "agent_reply") {
-                    val from = msg.from.orEmpty().trim().lowercase()
-                    val isAutomatedReceipt = from.startsWith("routine:") ||
-                        from.startsWith("task:") ||
-                        from.startsWith("schedule") ||
-                        from.startsWith("webhook")
-                    val shouldNotify = (!inForeground || activeChat != botId) &&
-                        (isAutomatedReceipt || botId !in activeBusyBots)
-                    if (shouldNotify) { val botIdx = bots.indexOfFirst { it.id == botId }; val botObj = bots.getOrNull(botIdx); val botName = botObj?.displayName ?: botId; val preview = plainPreview(msg.body); val body = if (msg.role == "agent_reply") { val label = L.t("agentReplyLabel"); if (preview.isEmpty()) label else "$label: $preview" } else { preview.ifEmpty { L.t("newMessage") } }; NotificationHelper.showBotMessageAlert(context = appContext, id = msg.id.ifEmpty { "$botId:${System.currentTimeMillis()}" }, botId = botId, title = botName, body = body, botName = botName, botAvatar = botObj?.avatar, botColor = botObj?.color, botIndex = botIdx) }
-                }
+        if (msg.role != "system" && msg.role != "context_rotation" && msg.role != "agent_reply" && msg.role != "internal") {
+            val curLastTs = last[botId]?.createdAt.orEmpty(); val existingLastIsNewer = curLastTs.isNotEmpty() && inTs.isNotEmpty() && curLastTs > inTs
+            if (!existingLastIsNewer) { last[botId] = msg; if (!isSyntheticLocalMessage(msg)) { scheduleBotSnapshotPersist() } }
+            if (activeChat != botId) { unread[botId] = (unread[botId] ?: 0) + 1 }
+            if (msg.role == "assistant") {
+                val from = msg.from.orEmpty().trim().lowercase()
+                val isAutomatedReceipt = from.startsWith("routine:") ||
+                    from.startsWith("task:") ||
+                    from.startsWith("schedule") ||
+                    from.startsWith("webhook")
+                val shouldNotify = (!inForeground || activeChat != botId) &&
+                    (isAutomatedReceipt || botId !in activeBusyBots)
+                if (shouldNotify) { val botIdx = bots.indexOfFirst { it.id == botId }; val botObj = bots.getOrNull(botIdx); val botName = botObj?.displayName ?: botId; val preview = plainPreview(msg.body); val body = preview.ifEmpty { L.t("newMessage") }; NotificationHelper.showBotMessageAlert(context = appContext, id = msg.id.ifEmpty { "$botId:${System.currentTimeMillis()}" }, botId = botId, title = botName, body = body, botName = botName, botAvatar = botObj?.avatar, botColor = botObj?.color, botIndex = botIdx) }
             }
         }
     }
