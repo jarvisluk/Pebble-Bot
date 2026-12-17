@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
-WEB_ONLY=0; WARM_XCODE=0
+WEB_ONLY=0; WARM_XCODE=0; WARM_RUST=0; WARM_ANDROID=0
 usage() {
   cat <<'EOF'
-Usage: scripts/worktree-bootstrap.sh [--web-only] [--warm-xcode]
+Usage: scripts/worktree-bootstrap.sh [--web-only] [--warm-xcode] [--warm-rust] [--warm-android] [--warm-all]
 
-Bootstrap a git worktree from the main worktree without mutating it:
+Bootstrap a git worktree from the main worktree without mutating it (using APFS zero-copy clonefile on macOS):
   - Clone web/node_modules when package-lock.json and installed .package-lock.json match
-  - Copy apps/apple/Config/Signing.local.xcconfig when present
-  - Copy apps/android/local.properties when present
+  - Copy/clone apps/apple/Config/Signing.local.xcconfig when present
+  - Copy/clone apps/android/local.properties when present
   - With --warm-xcode, clone build/apple-mac (stripping stale pebble binary) and build/apple-ios-sim
+  - With --warm-rust, clone rust/target when rust/Cargo.lock matches main worktree
+  - With --warm-android, clone apps/android/.gradle when present
+  - With --warm-all, enable --warm-xcode, --warm-rust, and --warm-android
 EOF
 }
 while [ $# -gt 0 ]; do
@@ -20,6 +23,20 @@ while [ $# -gt 0 ]; do
       ;;
     --warm-xcode)
       WARM_XCODE=1
+      shift
+      ;;
+    --warm-rust)
+      WARM_RUST=1
+      shift
+      ;;
+    --warm-android)
+      WARM_ANDROID=1
+      shift
+      ;;
+    --warm-all)
+      WARM_XCODE=1
+      WARM_RUST=1
+      WARM_ANDROID=1
       shift
       ;;
     -h|--help)
@@ -233,6 +250,25 @@ clean_apple_mac_build() {
   local dir="$1"
   rm -f "$dir/pebble"
 }
+clean_rust_target() {
+  local dir="$1"
+  rm -f "$dir/.cargo-lock" "$dir/.rustc_info.json"
+}
+clean_android_gradle() {
+  local dir="$1"
+  find "$dir" -name "*.lock" -delete 2>/dev/null || true
+}
+clone_file_fast() {
+  local src="$1" dst="$2"
+  mkdir -p "$(dirname "$dst")"
+  if [ "$OS_NAME" = "Darwin" ]; then
+    cp -cp "$src" "$dst" 2>/dev/null || cp -p "$src" "$dst"
+  elif [ "$OS_NAME" = "Linux" ]; then
+    cp -a --reflink=auto "$src" "$dst" 2>/dev/null || cp -p "$src" "$dst"
+  else
+    cp -p "$src" "$dst"
+  fi
+}
 if [ -d "$ROOT/web/node_modules" ] || [ -L "$ROOT/web/node_modules" ]; then
   echo "worktree-bootstrap: web/node_modules already present, skipped."
 elif [ ! -d "$MAIN_ROOT/web/node_modules" ]; then
@@ -258,9 +294,8 @@ for LOCAL_REL in "apps/apple/Config/Signing.local.xcconfig" "apps/android/local.
   if [ -f "$ROOT/$LOCAL_REL" ] || [ -L "$ROOT/$LOCAL_REL" ]; then
     echo "worktree-bootstrap: $LOCAL_REL already present, skipped."
   elif [ -f "$MAIN_ROOT/$LOCAL_REL" ]; then
-    mkdir -p "$(dirname "$ROOT/$LOCAL_REL")"
-    cp -p "$MAIN_ROOT/$LOCAL_REL" "$ROOT/$LOCAL_REL"
-    echo "worktree-bootstrap: $LOCAL_REL copied from main worktree."
+    clone_file_fast "$MAIN_ROOT/$LOCAL_REL" "$ROOT/$LOCAL_REL"
+    echo "worktree-bootstrap: $LOCAL_REL cloned from main worktree."
   else
     echo "worktree-bootstrap: $LOCAL_REL not found in main worktree, skipped."
   fi
@@ -283,6 +318,34 @@ if [ "$WARM_XCODE" = "1" ]; then
       echo "worktree-bootstrap: $rel not found in main worktree, skipped."
     fi
   done
+fi
+if [ "$WARM_RUST" = "1" ]; then
+  if [ -d "$ROOT/rust/target" ] || [ -L "$ROOT/rust/target" ]; then
+    echo "worktree-bootstrap: rust/target already present, skipped."
+  elif [ ! -d "$MAIN_ROOT/rust/target" ]; then
+    echo "worktree-bootstrap: main worktree has no rust/target, skipped."
+  elif [ -f "$ROOT/rust/Cargo.lock" ] && [ -f "$MAIN_ROOT/rust/Cargo.lock" ] && ! cmp -s "$ROOT/rust/Cargo.lock" "$MAIN_ROOT/rust/Cargo.lock"; then
+    echo "worktree-bootstrap: rust/Cargo.lock differs from main worktree, skipped."
+  else
+    if clone_tree "$MAIN_ROOT/rust/target" "$ROOT/rust/target" clean_rust_target; then
+      echo "worktree-bootstrap: rust/target cloned from main worktree ($CLONE_METHOD)."
+    else
+      echo "worktree-bootstrap: rust/target already present, skipped."
+    fi
+  fi
+fi
+if [ "$WARM_ANDROID" = "1" ]; then
+  if [ -d "$ROOT/apps/android/.gradle" ] || [ -L "$ROOT/apps/android/.gradle" ]; then
+    echo "worktree-bootstrap: apps/android/.gradle already present, skipped."
+  elif [ -d "$MAIN_ROOT/apps/android/.gradle" ]; then
+    if clone_tree "$MAIN_ROOT/apps/android/.gradle" "$ROOT/apps/android/.gradle" clean_android_gradle; then
+      echo "worktree-bootstrap: apps/android/.gradle cloned from main worktree ($CLONE_METHOD)."
+    else
+      echo "worktree-bootstrap: apps/android/.gradle already present, skipped."
+    fi
+  else
+    echo "worktree-bootstrap: apps/android/.gradle not found in main worktree, skipped."
+  fi
 fi
 if [ "${PEBBLE_DISABLE_AUTO_GC:-0}" != "1" ] && [ -f "$ROOT/scripts/build-gc.py" ] && command -v python3 >/dev/null 2>&1; then
   (nohup nice -n 15 python3 "$ROOT/scripts/build-gc.py" --root "$MAIN_ROOT" --auto-throttle-hours 24 >/dev/null 2>&1 </dev/null &)
