@@ -18,7 +18,7 @@ extension MarkdownText {
     static func parse(_ src: String, useCache: Bool = true) -> [Block] {
         let cacheKey: NSString? = useCache ? (src as NSString) : nil
         if let cacheKey, let cached = parsedCache.object(forKey: cacheKey) { return cached.blocks }
-        let normalized = src.contains("\r\n") ? src.replacingOccurrences(of: "\r\n", with: "\n") : src
+        let normalized = src.utf8.contains(0x0D) && src.contains("\r\n") ? src.replacingOccurrences(of: "\r\n", with: "\n") : src
         if !useCache { return parseStreaming(normalized) }
         let out = parseNormalized(normalized, useCache: true)
         if let cacheKey { parsedCache.setObject(ParsedBlocksBox(out), forKey: cacheKey) }
@@ -62,11 +62,14 @@ extension MarkdownText {
         return s[start..<stop]
     }
     private static func findSafeStreamingSplitIndex(in normalized: String, from start: String.Index) -> String.Index {
-        var pos = start; var safeSplit = start; var fenceChar: Character = "\0"; var fenceLen = 0; var inMath = false; var inDetails = false; let end = normalized.endIndex
+        let utf8 = normalized.utf8
+        var pos = start; var safeSplit = start; var fenceChar: Character = "\0"; var fenceLen = 0; var inMath = false; var inDetails = false; let end = utf8.endIndex
         while pos < end {
-            guard let nl = normalized[pos..<end].firstIndex(of: "\n") else { break }
+            var nl = pos
+            while nl < end && utf8[nl] != 0x0A { nl = utf8.index(after: nl) }
+            guard nl < end else { break }
             let trimmed = trimHorizontalSpaces(normalized[pos..<nl])
-            let nextPos = normalized.index(after: nl)
+            let nextPos = utf8.index(after: nl)
             if fenceLen > 0 {
                 if isFenceClose(trimmed, char: fenceChar, minLen: fenceLen) { fenceLen = 0 }
             } else if inMath {
@@ -114,7 +117,7 @@ extension MarkdownText {
     }
     private static func parseNormalized(_ normalized: String, useCache: Bool) -> [Block] {
         var out: [Block] = []
-        let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false)
+        let lines = fastSplitLines(normalized)
         var i = 0
         var para: [Substring] = []
         var list: [ListItem] = []

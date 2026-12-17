@@ -117,14 +117,14 @@ extension MarkdownText {
         }
         let chars = Array(src); let n = chars.count; var i = 0; var plainBuf = ""
         // Bitmask of delimiter kinds already proven to have no closing match in the remainder of `chars`:
-        // bit 0: ***, bit 1: ___, bit 2: **, bit 3: __, bit 4: ~~, bit 5: *, bit 6: _
+        // bit 0: ***, bit 1: ___, bit 2: **, bit 3: __, bit 4: ~~, bit 5: *, bit 6: _, bit 7: single `
         var exhaustedDelims: UInt8 = 0
         func flushPlain() { if !plainBuf.isEmpty { var a = AttributedString(plainBuf); a.foregroundColor = baseColor; result.append(a); plainBuf = "" } }
         func appendStyled(_ sub: String, bold: Bool = false, italic: Bool = false, strike: Bool = false, underline: Bool = false) { var inner = buildInlineAttributed(sub, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: colorTag, useCache: useCache); for run in inner.runs { if bold { inner[run.range].inlinePresentationIntent = (inner[run.range].inlinePresentationIntent ?? []).union(.stronglyEmphasized) }; if italic { inner[run.range].inlinePresentationIntent = (inner[run.range].inlinePresentationIntent ?? []).union(.emphasized) }; if strike { inner[run.range].strikethroughStyle = .single; inner[run.range].foregroundColor = palette.text2 }; if underline { inner[run.range].underlineStyle = .single } }; result.append(inner) }
         while i < n {
             let ch = chars[i]
             if ch == "\\", i + 1 < n, inlineEscapableChars.contains(chars[i + 1]) { plainBuf.append(chars[i + 1]); i += 2; continue }
-            if ch == "`" { var ticks = 0; while i + ticks < n, chars[i + ticks] == "`" { ticks += 1 }; if let end = findCharRun(chars, from: i + ticks, char: "`", count: ticks) { flushPlain(); var content = String(chars[(i + ticks)..<end]); if ticks >= 2, content.hasPrefix(" "), content.hasSuffix(" "), !content.trimmingCharacters(in: .whitespaces).isEmpty { content = String(content.dropFirst().dropLast()) }; var codeAttr = AttributedString(content); codeAttr.font = AppFont.font(.secondary, design: .monospaced); codeAttr.inlinePresentationIntent = .code; codeAttr.backgroundColor = palette.text.opacity(palette.dark ? 0.08 : 0.06); codeAttr.foregroundColor = baseColor; result.append(codeAttr); i = end + ticks; continue } }
+            if ch == "`" { var ticks = 0; while i + ticks < n, chars[i + ticks] == "`" { ticks += 1 }; if ticks == 1 && (exhaustedDelims & 128) != 0 { plainBuf.append("`"); i += 1; continue }; if let end = findCharRun(chars, from: i + ticks, char: "`", count: ticks) { flushPlain(); var content = String(chars[(i + ticks)..<end]); if ticks >= 2, content.hasPrefix(" "), content.hasSuffix(" "), !content.trimmingCharacters(in: .whitespaces).isEmpty { content = String(content.dropFirst().dropLast()) }; var codeAttr = AttributedString(content); codeAttr.font = AppFont.font(.secondary, design: .monospaced); codeAttr.inlinePresentationIntent = .code; codeAttr.backgroundColor = palette.text.opacity(palette.dark ? 0.08 : 0.06); codeAttr.foregroundColor = baseColor; result.append(codeAttr); i = end + ticks; continue } else if ticks == 1 { exhaustedDelims |= 128 } }
             if ch == "<", i + 1 < n, isASCIILetter(chars[i + 1]) {
                 let searchLimit = min(n, i + 512); var gtIdx: Int? = nil
                 var j = i + 2
@@ -209,5 +209,30 @@ extension MarkdownText {
         return nil
     }
     private static func findClosingDelim(_ chars: [Character], from: Int, delim: Character, count: Int, checkWord: Bool) -> Int? { var i = from; while i <= chars.count - count { if chars[i] == "\\", i + 1 < chars.count { i += 2; continue }; if chars[i] == "`" { var ticks = 0; while i + ticks < chars.count, chars[i + ticks] == "`" { ticks += 1 }; if let end = findCharRun(chars, from: i + ticks, char: "`", count: ticks) { i = end + ticks; continue } }; var ok = true; for k in 0..<count { if chars[i + k] != delim { ok = false; break } }; if ok { let prev: Character? = i > 0 ? chars[i - 1] : nil; if let prev, !prev.isWhitespace { let next: Character? = (i + count < chars.count) ? chars[i + count] : nil; if !checkWord || !isWordChar(next) { return i } } }; i += 1 }; return nil }
-    private static func splitTrailingPunct(_ url: String) -> (String, String) { var u = url; var trailing = ""; while let last = u.last { if bareURLTrailingPunct.contains(last) { trailing = String(last) + trailing; u.removeLast() } else if last == ")" { let opens = u.filter { $0 == "(" }.count; let closes = u.filter { $0 == ")" }.count; if closes > opens { trailing = ")" + trailing; u.removeLast() } else { break } } else { break } }; return (u, trailing) }
+    private static func splitTrailingPunct(_ url: String) -> (String, String) {
+        var u = url
+        var trailing = ""
+        while let last = u.last {
+            if bareURLTrailingPunct.contains(last) {
+                trailing = String(last) + trailing
+                u.removeLast()
+            } else if last == ")" {
+                var opens = 0
+                var closes = 0
+                for b in u.utf8 {
+                    if b == 0x28 /* ( */ { opens &+= 1 }
+                    else if b == 0x29 /* ) */ { closes &+= 1 }
+                }
+                if closes > opens {
+                    trailing = ")" + trailing
+                    u.removeLast()
+                } else {
+                    break
+                }
+            } else {
+                break
+            }
+        }
+        return (u, trailing)
+    }
 }

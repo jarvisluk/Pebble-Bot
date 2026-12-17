@@ -20,11 +20,43 @@ struct HubAttentionSnapshot { let revision: UInt64; let takeoverBotIds: Set<Stri
 struct HubBotListCacheKey: Equatable { let botsRevision: UInt64; let lastRevision: UInt64; let layout: BotListLayoutState; let sortMode: BotSortMode; let query: String }
 struct HubBotPreviewCacheKey: Hashable { let messageId: String; let role: String; let bodyCount: Int; let mediaCount: Int; let lang: String }
 final class HubDerivedCacheStore {
-    var timelines: [String: HubTimelineSnapshot] = [:]; var botListCache: (key: HubBotListCacheKey, value: ResolvedBotList)? = nil; var botIndexCache: (revision: UInt64, indexById: [String: Int])? = nil; var nodeIndexCache: (revision: UInt64, byId: [String: NodeInfo])? = nil; var desktopTargetIndexCache: (revision: UInt64, byId: [String: DesktopTarget])? = nil; var taskIndexCacheByBot: [String: (revision: UInt64, byId: [String: BotTask])] = [:]; var rippleIndexCacheByBot: [String: (revision: UInt64, byId: [String: Ripple])] = [:]; var attentionCache: HubAttentionSnapshot? = nil; var rowPreviews: [HubBotPreviewCacheKey: String] = [:]; var activeChatOwners: [(owner: ObjectIdentifier, botId: String)] = []; var commandsByBot: [String: (fetchedAt: ContinuousClock.Instant, items: [SlashCommandItem])] = [:]; var commandTasksByBot: [String: (UUID, Task<[SlashCommandItem], Error>)] = [:]; var tasksFetchedAtByBot: [String: ContinuousClock.Instant] = [:]
+    var timelines: [String: HubTimelineSnapshot] = [:]; var botListCache: (key: HubBotListCacheKey, value: ResolvedBotList)? = nil; var botIndexCache: (revision: UInt64, indexById: [String: Int])? = nil; var nodeIndexCache: (revision: UInt64, byId: [String: NodeInfo])? = nil; var desktopTargetIndexCache: (revision: UInt64, byId: [String: DesktopTarget])? = nil; var desktopTargetDescriptorsCache: (revision: UInt64, descriptors: [DesktopTargetDescriptor])? = nil; var taskIndexCacheByBot: [String: (revision: UInt64, byId: [String: BotTask])] = [:]; var rippleIndexCacheByBot: [String: (revision: UInt64, byId: [String: Ripple])] = [:]; var attentionCache: HubAttentionSnapshot? = nil; var rowPreviews: [HubBotPreviewCacheKey: String] = [:]; var activeChatOwners: [(owner: ObjectIdentifier, botId: String)] = []; var commandsByBot: [String: (fetchedAt: ContinuousClock.Instant, items: [SlashCommandItem])] = [:]; var commandTasksByBot: [String: (UUID, Task<[SlashCommandItem], Error>)] = [:]; var tasksFetchedAtByBot: [String: ContinuousClock.Instant] = [:]
     var taskFetchTasksByBot: [String: (UUID, Task<[BotTask], Error>)] = [:]; var ripplesFetchedAtByBot: [String: ContinuousClock.Instant] = [:]; var rippleFetchTasksByBot: [String: (UUID, Task<[Ripple], Error>)] = [:]; var desktopTargetsFetchedAt: ContinuousClock.Instant? = nil; var desktopTargetsTask: (UUID, Task<[DesktopTarget], Error>)? = nil
-    func resetAll() { timelines.removeAll(keepingCapacity: true); botListCache = nil; botIndexCache = nil; nodeIndexCache = nil; desktopTargetIndexCache = nil; taskIndexCacheByBot.removeAll(keepingCapacity: true); rippleIndexCacheByBot.removeAll(keepingCapacity: true); attentionCache = nil; rowPreviews.removeAll(keepingCapacity: true); commandsByBot.removeAll(keepingCapacity: true); for (_, pair) in commandTasksByBot { pair.1.cancel() }; commandTasksByBot.removeAll(keepingCapacity: true); tasksFetchedAtByBot.removeAll(keepingCapacity: true); for (_, pair) in taskFetchTasksByBot { pair.1.cancel() }; taskFetchTasksByBot.removeAll(keepingCapacity: true); ripplesFetchedAtByBot.removeAll(keepingCapacity: true); for (_, pair) in rippleFetchTasksByBot { pair.1.cancel() }; rippleFetchTasksByBot.removeAll(keepingCapacity: true); desktopTargetsFetchedAt = nil; desktopTargetsTask?.1.cancel(); desktopTargetsTask = nil }
+    func resetAll() { timelines.removeAll(keepingCapacity: true); botListCache = nil; botIndexCache = nil; nodeIndexCache = nil; desktopTargetIndexCache = nil; desktopTargetDescriptorsCache = nil; taskIndexCacheByBot.removeAll(keepingCapacity: true); rippleIndexCacheByBot.removeAll(keepingCapacity: true); attentionCache = nil; rowPreviews.removeAll(keepingCapacity: true); commandsByBot.removeAll(keepingCapacity: true); for (_, pair) in commandTasksByBot { pair.1.cancel() }; commandTasksByBot.removeAll(keepingCapacity: true); tasksFetchedAtByBot.removeAll(keepingCapacity: true); for (_, pair) in taskFetchTasksByBot { pair.1.cancel() }; taskFetchTasksByBot.removeAll(keepingCapacity: true); ripplesFetchedAtByBot.removeAll(keepingCapacity: true); for (_, pair) in rippleFetchTasksByBot { pair.1.cancel() }; rippleFetchTasksByBot.removeAll(keepingCapacity: true); desktopTargetsFetchedAt = nil; desktopTargetsTask?.1.cancel(); desktopTargetsTask = nil }
     func removeBot(_ botId: String) { timelines.removeValue(forKey: botId); botListCache = nil; taskIndexCacheByBot.removeValue(forKey: botId); rippleIndexCacheByBot.removeValue(forKey: botId); commandsByBot.removeValue(forKey: botId); commandTasksByBot.removeValue(forKey: botId)?.1.cancel(); tasksFetchedAtByBot.removeValue(forKey: botId); taskFetchTasksByBot.removeValue(forKey: botId)?.1.cancel(); ripplesFetchedAtByBot.removeValue(forKey: botId); rippleFetchTasksByBot.removeValue(forKey: botId)?.1.cancel() }
-    static func buildRows(from entries: [CachedTimelineEntry]) -> [CachedTimelineRow] { guard !entries.isEmpty else { return [] }; var out: [CachedTimelineRow] = []; out.reserveCapacity(entries.count); var prevEndMs: Int64? = nil; var prevHasPrev = false; var prevSide: CachedTimelineMessageSide = .neutral; for entry in entries { let curStartMs = fastEpochMs(entry.createdAt); let stampVisible: Bool; if !prevHasPrev { stampVisible = true } else if let curStartMs, let prevEndMs { stampVisible = (curStartMs - prevEndMs) > 300_000 } else { stampVisible = false }; let curSide = entry.side; let switchedSide = !stampVisible && prevHasPrev && prevSide != .neutral && curSide != .neutral && prevSide != curSide; let stampText = stampVisible ? fastFormatStamp(entry.createdAt) : ""; out.append(CachedTimelineRow(entry: entry, stampVisible: stampVisible, stampText: stampText, switchedSide: switchedSide)); prevHasPrev = true; prevEndMs = fastEpochMs(entry.endCreatedAt); prevSide = curSide }; return out }
+    static func buildRows(from entries: [CachedTimelineEntry]) -> [CachedTimelineRow] {
+        guard !entries.isEmpty else { return [] }
+        var out: [CachedTimelineRow] = []
+        out.reserveCapacity(entries.count)
+        var prevEndMs: Int64? = nil
+        var prevHasPrev = false
+        var prevSide: CachedTimelineMessageSide = .neutral
+        for entry in entries {
+            let startTs = entry.createdAt
+            let curStartMs = fastEpochMs(startTs)
+            let stampVisible: Bool
+            if !prevHasPrev {
+                stampVisible = true
+            } else if let curStartMs, let prevEndMs {
+                stampVisible = (curStartMs - prevEndMs) > 300_000
+            } else {
+                stampVisible = false
+            }
+            let curSide = entry.side
+            let switchedSide = !stampVisible && prevHasPrev && prevSide != .neutral && curSide != .neutral && prevSide != curSide
+            let stampText = stampVisible ? fastFormatStamp(startTs) : ""
+            out.append(CachedTimelineRow(entry: entry, stampVisible: stampVisible, stampText: stampText, switchedSide: switchedSide))
+            prevHasPrev = true
+            if case .message = entry {
+                prevEndMs = curStartMs
+            } else {
+                let endTs = entry.endCreatedAt
+                prevEndMs = (endTs == startTs) ? curStartMs : fastEpochMs(endTs)
+            }
+            prevSide = curSide
+        }
+        return out
+    }
 }
 private let fastTimeCacheLock = NSLock(); private var fastShortTimeCacheBucket: Int64 = -1; private var fastShortTimeCacheLang: String = ""; private var fastShortTimeCache: [String: String] = [:]; private var fastStampCacheBucket: Int64 = -1; private var fastStampCacheLang: String = ""; private var fastStampCache: [String: String] = [:]; private let fastTimeCacheLimit = 2048
 func fastEpochMs(_ iso: String?) -> Int64? {
@@ -74,6 +106,16 @@ extension HubStore {
         for t in desktopTargets where map[t.id] == nil { map[t.id] = t }
         derivedCache.desktopTargetIndexCache = (revision: desktopTargetsRevision, byId: map)
         return map[id]
+    }
+    func cachedDesktopTargetDescriptors() -> [DesktopTargetDescriptor] {
+        if let hit = derivedCache.desktopTargetDescriptorsCache, hit.revision == desktopTargetsRevision {
+            return hit.descriptors
+        }
+        let descriptors = desktopTargets.map {
+            DesktopTargetDescriptor(id: $0.id, canonicalId: $0.canonicalId, local: $0.local, virtual: $0.virtual, selfControl: $0.selfControl)
+        }
+        derivedCache.desktopTargetDescriptorsCache = (revision: desktopTargetsRevision, descriptors: descriptors)
+        return descriptors
     }
     func task(for taskId: String, botId: String) -> BotTask? {
         guard !taskId.isEmpty else { return nil }

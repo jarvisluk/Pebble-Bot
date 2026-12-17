@@ -127,14 +127,23 @@ struct MessageBubble: View {
                 for m in allMedia { if m.isImage { imgs.append(m) } else { files.append(m) } }
                 return (imgs, files)
             }()
-            let hasBody = !msg.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let showBubble = hasBody || !userFiles.isEmpty || msg.replyTo != nil; let linkIdx = hub.botIndex(for: botId) ?? 0; let linkBot = hub.bot(for: botId); let linkColor = p.botCollab(botId, linkIdx, custom: linkBot?.color).ink; let actions = makeActionCallbacks(hasBody: hasBody)
+            let hasBody = !msg.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let showBubble = hasBody || !userFiles.isEmpty || msg.replyTo != nil; let actions = makeActionCallbacks(hasBody: hasBody)
             VStack(alignment: .trailing, spacing: 6) {
                 if !userImages.isEmpty { ChatBubbleRowLayout(alignment: .trailing, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: true), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) { UserImageThumbStrip(images: userImages, alignment: .trailing, inSidebar: inSidebar, onPreviewMedia: onPreviewMedia) } }
                 if showBubble {
                     ChatBubbleSurface(alignment: .trailing, inSidebar: inSidebar, fill: soft, cornerRadius: radius, hPad: hPad, vPad: vPad) {
                         VStack(alignment: .leading, spacing: 6) {
                             if let reply = msg.replyTo { MessageReplyReferenceCard(reply: reply, botName: resolvedBotName, accentColor: resolvedAccentColor, onUserBubble: true, onJump: onJumpToMessage) }
-                            if hasBody { if !userImages.isEmpty { UserMessageInlineText(text: msg.body, images: userImages, linkColor: linkColor, onPreviewMedia: onPreviewMedia) } else { HubSelectablePlainText(text: msg.body) } }
+                            if hasBody {
+                                if !userImages.isEmpty {
+                                    let linkIdx = hub.botIndex(for: botId) ?? 0
+                                    let linkBot = hub.bot(for: botId)
+                                    let linkColor = p.botCollab(botId, linkIdx, custom: linkBot?.color).ink
+                                    UserMessageInlineText(text: msg.body, images: userImages, linkColor: linkColor, onPreviewMedia: onPreviewMedia)
+                                } else {
+                                    HubSelectablePlainText(text: msg.body)
+                                }
+                            }
                             if !userFiles.isEmpty { MessageMediaGrid(media: userFiles, hideImages: true, onPreviewMedia: onPreviewMedia) }
                         }.environment(\.messageActionCallbacks, actions)
                     }.hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText)

@@ -78,7 +78,7 @@ extension HubStore {
                     steps.sort { $0.seq < $1.seq }
                 }
                 if steps.count > 200 { steps = Array(steps.suffix(200)) }; merged.steps = steps.isEmpty ? nil : steps; let curToolTotal = cur.toolCount ?? countToolCalls(cur.tools); let inToolTotal = incoming.toolCount ?? countToolCalls(incoming.tools); let bestCount = max(curToolTotal, inToolTotal, steps.count); merged.toolCount = bestCount > 0 ? bestCount : nil; if countToolCalls(incoming.tools) >= countToolCalls(cur.tools), let inTools = incoming.tools, !inTools.isEmpty { merged.tools = inTools } else if merged.tools == nil, let inTools = incoming.tools, !inTools.isEmpty { merged.tools = inTools }; if let latestStepTool = steps.last?.tool, !latestStepTool.isEmpty { merged.lastTool = latestStepTool } else if let lt = incoming.lastTool, !lt.isEmpty { merged.lastTool = lt }; let curText = cur.text ?? ""; let inText = incoming.text ?? ""
-                if inText.isEmpty { merged.text = curText.isEmpty ? nil : curText } else if curText.isEmpty || inText.count >= curText.count { merged.text = inText } else { merged.text = curText }; mergeInterimState(into: &merged, from: incoming); setLiveTurn(botId, merged)
+                if inText.isEmpty { merged.text = curText.isEmpty ? nil : curText } else if curText.isEmpty || isTextLongerOrEqual(inText, than: curText) { merged.text = inText } else { merged.text = curText }; mergeInterimState(into: &merged, from: incoming); setLiveTurn(botId, merged)
                 return
             } else { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: botId, turnId: cur.turnId)); if (incoming.lastTool ?? "").isEmpty { setBotTool(botId, nil) } }
         }
@@ -97,29 +97,42 @@ extension HubStore {
             target.segmentSeq = inSeq; if !inKind.isEmpty { target.interimKind = inKind }; target.interimOrder = (incoming.interimOrder ?? 0) > 0 ? incoming.interimOrder : nil
             if !inInterim.isEmpty { target.interimText = inInterim } else if (target.interimKind ?? "") == "prose", !deltaChunk.isEmpty {
                 let startTrimmed = String(deltaChunk.drop(while: { $0.isWhitespace }))
-                target.interimText = startTrimmed.count > maxLiveChars ? String(startTrimmed.prefix(maxLiveChars)) : startTrimmed
+                target.interimText = startTrimmed.utf8.count <= maxLiveChars ? startTrimmed : (startTrimmed.count > maxLiveChars ? String(startTrimmed.prefix(maxLiveChars)) : startTrimmed)
             } else { target.interimText = "" }
         } else if inSeq == curSeq, inSeq > 0 {
             if !inKind.isEmpty && (target.interimKind ?? "").isEmpty { target.interimKind = inKind }
             if (target.interimOrder ?? 0) <= 0, let inOrder = incoming.interimOrder, inOrder > 0 { target.interimOrder = inOrder }
             let curInterim = target.interimText ?? ""
-            if inInterim.count >= curInterim.count && inInterim != curInterim { target.interimText = inInterim } else if inKind == "thought" && !inInterim.isEmpty && inInterim != curInterim { target.interimText = inInterim } else if (target.interimKind ?? "") == "prose" && inInterim.isEmpty && !deltaChunk.isEmpty {
-                if curInterim.count < maxLiveChars { let rem = maxLiveChars - curInterim.count; target.interimText = curInterim + (deltaChunk.count > rem ? String(deltaChunk.prefix(rem)) : deltaChunk) }
+            if inInterim != curInterim && isTextLongerOrEqual(inInterim, than: curInterim) { target.interimText = inInterim } else if inKind == "thought" && !inInterim.isEmpty && inInterim != curInterim { target.interimText = inInterim } else if (target.interimKind ?? "") == "prose" && inInterim.isEmpty && !deltaChunk.isEmpty {
+                target.interimText = fastBoundedAppend(curInterim, chunk: deltaChunk, maxChars: maxLiveChars)
             }
         } else if curSeq == 0, (!inInterim.isEmpty || !deltaChunk.isEmpty) {
             target.segmentSeq = inSeq > 0 ? inSeq : 1; target.interimKind = inKind.isEmpty ? "prose" : inKind
             if let inOrder = incoming.interimOrder, inOrder > 0 { target.interimOrder = inOrder }
             if !inInterim.isEmpty { target.interimText = inInterim } else {
-                let startTrimmed = String(deltaChunk.drop(while: { $0.isWhitespace })); target.interimText = startTrimmed.count > maxLiveChars ? String(startTrimmed.prefix(maxLiveChars)) : startTrimmed
+                let startTrimmed = String(deltaChunk.drop(while: { $0.isWhitespace }))
+                target.interimText = startTrimmed.utf8.count <= maxLiveChars ? startTrimmed : (startTrimmed.count > maxLiveChars ? String(startTrimmed.prefix(maxLiveChars)) : startTrimmed)
             }
         }
         if let inSegments = incoming.segments, !inSegments.isEmpty {
-            var bySeq: [Int: LiveTurnSegment] = [:]; for seg in target.segments ?? [] { bySeq[seg.seq] = seg }
+            var existing = target.segments ?? []
+            var bySeqIdx: [Int: Int] = [:]
+            bySeqIdx.reserveCapacity(existing.count + inSegments.count)
+            for (i, seg) in existing.enumerated() { bySeqIdx[seg.seq] = i }
+            var needsSort = false
             for var seg in inSegments where !seg.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                if (seg.order ?? 0) <= 0, let existingOrder = bySeq[seg.seq]?.order, existingOrder > 0 { seg.order = existingOrder }
-                bySeq[seg.seq] = seg
+                if let idx = bySeqIdx[seg.seq] {
+                    if (seg.order ?? 0) <= 0, let existingOrder = existing[idx].order, existingOrder > 0 { seg.order = existingOrder }
+                    existing[idx] = seg
+                } else {
+                    if let lastSeq = existing.last?.seq, seg.seq < lastSeq { needsSort = true }
+                    bySeqIdx[seg.seq] = existing.count
+                    existing.append(seg)
+                }
             }
-            var mergedSegs = bySeq.values.sorted { $0.seq < $1.seq }; if mergedSegs.count > 40 { mergedSegs = Array(mergedSegs.suffix(40)) }; target.segments = mergedSegs.isEmpty ? nil : mergedSegs
+            if needsSort { existing.sort { $0.seq < $1.seq } }
+            if existing.count > 40 { existing = Array(existing.suffix(40)) }
+            target.segments = existing.isEmpty ? nil : existing
         }
         if let inPlan = incoming.plan, inPlan.total > 0 { target.plan = inPlan }
     }
@@ -131,12 +144,12 @@ extension HubStore {
         }
         if msg.role == "context_rotation", let sid = msg.sessionId, !sid.isEmpty, (msg.turn ?? 0) == 0,
            let insertAt = list.firstIndex(where: { $0.sessionId == sid && $0.role != "context_rotation" }) { list.insert(msg, at: insertAt) } else if let tail = list.last,
-                  let inD = parseISO(msg.createdAt),
-                  let tailD = parseISO(tail.createdAt),
-                  inD < tailD {
+                  let inMs = fastEpochMs(msg.createdAt),
+                  let tailMs = fastEpochMs(tail.createdAt),
+                  inMs < tailMs {
             var idx = list.count
             while idx > 0 {
-                if let prevD = parseISO(list[idx - 1].createdAt), prevD <= inD { break }; idx -= 1
+                if let prevMs = fastEpochMs(list[idx - 1].createdAt), prevMs <= inMs { break }; idx -= 1
             }
             list.insert(msg, at: idx)
         } else { list.append(msg) }
@@ -145,9 +158,9 @@ extension HubStore {
         if msg.role != "system" && msg.role != "context_rotation" && msg.role != "agent_reply" && msg.role != "internal" {
             let existingLastIsNewer: Bool = {
                 guard let cur = last[botId],
-                      let curD = parseISO(cur.createdAt),
-                      let inD = parseISO(msg.createdAt) else { return false }
-                return curD > inD
+                      let curMs = fastEpochMs(cur.createdAt),
+                      let inMs = fastEpochMs(msg.createdAt) else { return false }
+                return curMs > inMs
             }()
             if !existingLastIsNewer {
                 last[botId] = msg; if !isSyntheticLocalMessage(msg) { scheduleBotSnapshotPersist() }
@@ -256,7 +269,7 @@ extension HubStore {
            (cur.turnId == turnId || turnId.isEmpty || cur.turnId.isEmpty) {
             if !turnId.isEmpty && cur.turnId.isEmpty { cur.turnId = turnId }; if (cur.startedAt ?? 0) <= 0, let startedAt, startedAt > 0 { cur.startedAt = startedAt }; if (cur.sessionId ?? "").isEmpty, let sessionId, !sessionId.isEmpty { cur.sessionId = sessionId }; if (cur.turn ?? 0) <= 0, let turnNum, turnNum > 0 { cur.turn = turnNum }
             if !chunk.isEmpty {
-                let existing = cur.text ?? ""; if existing.count < maxLiveChars { let rem = maxLiveChars - existing.count; cur.text = existing + (chunk.count > rem ? String(chunk.prefix(rem)) : chunk) }
+                cur.text = fastBoundedAppend(cur.text ?? "", chunk: chunk, maxChars: maxLiveChars)
             }
             let fallbackInterim = !hasInterim && !chunk.isEmpty
                 ? (cur.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -264,7 +277,7 @@ extension HubStore {
             let fallbackKind = !hasInterim && !chunk.isEmpty ? "prose" : interimKind; mergeInterimState(into: &cur, from: LiveTurn(turnId: turnId, segmentSeq: segSeq, interimKind: fallbackKind, interimText: fallbackInterim, interimOrder: interimOrder, segments: segments), deltaChunk: chunk)
             setLiveTurn(bid, cur)
         } else {
-            if let old = liveTurns[bid] { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: bid, turnId: old.turnId)) }; let trimmedChunk = chunk.count > maxLiveChars ? String(chunk.prefix(maxLiveChars)) : chunk
+            if let old = liveTurns[bid] { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: bid, turnId: old.turnId)) }; let trimmedChunk = chunk.utf8.count <= maxLiveChars ? chunk : (chunk.count > maxLiveChars ? String(chunk.prefix(maxLiveChars)) : chunk)
             let effectiveInterim = (interimText ?? "").isEmpty
                 ? trimmedChunk.trimmingCharacters(in: .whitespacesAndNewlines)
                 : (interimText ?? "")
@@ -272,7 +285,7 @@ extension HubStore {
         }
     }
     private func appendBoundedTaskStream(_ taskId: String, chunk: String) {
-        let maxTaskStreamChars = 64 * 1024; let combined = (taskStreamText[taskId] ?? "") + chunk; if combined.count > maxTaskStreamChars { setTaskStreamText(taskId, String(combined.suffix(maxTaskStreamChars))) } else { setTaskStreamText(taskId, combined) }
+        let maxTaskStreamChars = 64 * 1024; setTaskStreamText(taskId, fastBoundedSuffixAppend(taskStreamText[taskId] ?? "", chunk: chunk, maxChars: maxTaskStreamChars))
     }
     private func flushPendingTaskChunks(for taskId: String) {
         guard let chunk = pendingTaskChunks.removeValue(forKey: taskId), !chunk.isEmpty else { return }; appendBoundedTaskStream(taskId, chunk: chunk); if pendingTaskChunks.isEmpty { taskChunkFlushTask?.cancel(); taskChunkFlushTask = nil }
@@ -373,7 +386,7 @@ extension HubStore {
         case let .botCreated(st): if botIndex(for: st.id) == nil { bots.append(st) }
         case let .botDeleted(bid): removeBotState(bid)
         case .botTrashUpdated: Task { [weak self] in _ = try? await self?.loadTrashedBots() }
-        case let .nodesChanged(list): nodes = list
+        case let .nodesChanged(list): if nodes != list { nodes = list }
         case let .meshJoinRequest(req):
             lanJoinRequests.removeAll { $0.id == req.id }
             lanJoinRequests.append(req)
@@ -399,39 +412,45 @@ extension HubStore {
                     guard let self, self.connSeq == seq else { return }; await self.refreshVault(quiet: true)
                 }
             }
-        case let .desktopTarget(at): activeDesktopTarget = at
+        case let .desktopTarget(at): if activeDesktopTarget != at { activeDesktopTarget = at }
         case let .stageOpen(ev): pendingStageOpen = ev
         case let .takeover(list):
-            let oldIDs = Set(takeovers.map(\.id))
-            takeovers = list
-            #if os(macOS)
-            for item in list where !oldIDs.contains(item.id) {
-                let botIdx = item.botId.flatMap { botIndex(for: $0) } ?? -1; let botObj = botIdx >= 0 ? bots[botIdx] : nil; let botName = item.botName ?? botObj?.displayName ?? item.botId ?? "Pebble"; let reason = (item.reason ?? "").isEmpty ? L.t("remoteDesktop") : (item.reason ?? ""); let tgt = (item.target ?? "").isEmpty ? "local" : (item.target ?? "local"); let bid = (item.botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                let deepLink = bid.isEmpty
-                    ? "pebble://desktop?target=\(enc(tgt))"
-                    : "pebble://desktop?target=\(enc(tgt))&bot=\(enc(bid))"
-                PushManager.shared.postLocalNotification(id: "takeover-\(item.id)", botId: item.botId, title: botName, body: reason, deepLink: deepLink, botName: botName, botAvatar: botObj?.avatar, botColor: botObj?.color, botIndex: botIdx, kind: "takeover", badgeCount: totalBadgeCount)
+            if takeovers != list {
+                let oldIDs = Set(takeovers.map(\.id))
+                takeovers = list
+                #if os(macOS)
+                for item in list where !oldIDs.contains(item.id) {
+                    let botIdx = item.botId.flatMap { botIndex(for: $0) } ?? -1; let botObj = botIdx >= 0 ? bots[botIdx] : nil; let botName = item.botName ?? botObj?.displayName ?? item.botId ?? "Pebble"; let reason = (item.reason ?? "").isEmpty ? L.t("remoteDesktop") : (item.reason ?? ""); let tgt = (item.target ?? "").isEmpty ? "local" : (item.target ?? "local"); let bid = (item.botId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let deepLink = bid.isEmpty
+                        ? "pebble://desktop?target=\(enc(tgt))"
+                        : "pebble://desktop?target=\(enc(tgt))&bot=\(enc(bid))"
+                    PushManager.shared.postLocalNotification(id: "takeover-\(item.id)", botId: item.botId, title: botName, body: reason, deepLink: deepLink, botName: botName, botAvatar: botObj?.avatar, botColor: botObj?.color, botIndex: botIdx, kind: "takeover", badgeCount: totalBadgeCount)
+                }
+                #endif
+                LiveActivityManager.shared.handleTakeovers(list)
             }
-            #endif
-            LiveActivityManager.shared.handleTakeovers(list)
-        case let .questions(list): questions = list
+        case let .questions(list): if questions != list { questions = list }
         case let .secretRequests(list):
-            let oldIDs = Set(secrets.map(\.id))
-            secrets = list
-            #if os(macOS)
-            for item in list where !oldIDs.contains(item.id) {
-                let botIdx = botIndex(for: item.botId) ?? -1; let botObj = botIdx >= 0 ? bots[botIdx] : nil; let botName = item.botName ?? botObj?.displayName ?? item.botId; PushManager.shared.postLocalNotification(id: "secret-\(item.id)", botId: item.botId, title: "\(botName) · \(L.t("secretWaitingBadge"))", body: L.t("taskWaitingSecretHint"), deepLink: "pebble://bot/\(enc(item.botId))", botName: botName, botAvatar: botObj?.avatar, botColor: botObj?.color, botIndex: botIdx, kind: "secret", badgeCount: totalBadgeCount)
+            if secrets != list {
+                let oldIDs = Set(secrets.map(\.id))
+                secrets = list
+                #if os(macOS)
+                for item in list where !oldIDs.contains(item.id) {
+                    let botIdx = botIndex(for: item.botId) ?? -1; let botObj = botIdx >= 0 ? bots[botIdx] : nil; let botName = item.botName ?? botObj?.displayName ?? item.botId; PushManager.shared.postLocalNotification(id: "secret-\(item.id)", botId: item.botId, title: "\(botName) · \(L.t("secretWaitingBadge"))", body: L.t("taskWaitingSecretHint"), deepLink: "pebble://bot/\(enc(item.botId))", botName: botName, botAvatar: botObj?.avatar, botColor: botObj?.color, botIndex: botIdx, kind: "secret", badgeCount: totalBadgeCount)
+                }
+                #endif
             }
-            #endif
         case let .approvals(list):
-            let oldIDs = Set(approvals.map(\.id))
-            approvals = list
-            #if os(macOS)
-            for item in list where !oldIDs.contains(item.id) {
-                let botIdx = botIndex(for: item.botId) ?? -1; let botObj = botIdx >= 0 ? bots[botIdx] : nil; let botName = item.botName ?? botObj?.displayName ?? item.botId; let label = item.toolName.isEmpty ? (item.title ?? L.t("approvalTitle")) : item.toolName; let summary = (item.summary ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let body = summary.isEmpty ? label : "\(label): \(summary)"; PushManager.shared.postLocalNotification(id: "approval-\(item.id)", botId: item.botId, title: "\(botName) · \(L.t("approvalWaitingBadge"))", body: body, deepLink: "pebble://bot/\(enc(item.botId))", subtitle: L.t("approvalWaitingBadge"), botName: botName, botAvatar: botObj?.avatar, botColor: botObj?.color, botIndex: botIdx, kind: "approval", badgeCount: totalBadgeCount)
+            if approvals != list {
+                let oldIDs = Set(approvals.map(\.id))
+                approvals = list
+                #if os(macOS)
+                for item in list where !oldIDs.contains(item.id) {
+                    let botIdx = botIndex(for: item.botId) ?? -1; let botObj = botIdx >= 0 ? bots[botIdx] : nil; let botName = item.botName ?? botObj?.displayName ?? item.botId; let label = item.toolName.isEmpty ? (item.title ?? L.t("approvalTitle")) : item.toolName; let summary = (item.summary ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let body = summary.isEmpty ? label : "\(label): \(summary)"; PushManager.shared.postLocalNotification(id: "approval-\(item.id)", botId: item.botId, title: "\(botName) · \(L.t("approvalWaitingBadge"))", body: body, deepLink: "pebble://bot/\(enc(item.botId))", subtitle: L.t("approvalWaitingBadge"), botName: botName, botAvatar: botObj?.avatar, botColor: botObj?.color, botIndex: botIdx, kind: "approval", badgeCount: totalBadgeCount)
+                }
+                #endif
+                LiveActivityManager.shared.handleApprovals(list, bots: bots)
             }
-            #endif
-            LiveActivityManager.shared.handleApprovals(list, bots: bots)
         case let .routineUpdated(bid): reloadBotRoutines(bid)
         case let .routineRun(bid, run):
             if let run, run.status == "error", !bid.isEmpty {
@@ -513,8 +532,8 @@ extension HubStore {
                 ripplePosts[post.rippleId] = list
             }
             rippleEventSeq[post.rippleId, default: 0] += 1
-        case let .updateStatus(st): updateStatus = st
-        case let .localEmbedStatus(st): localEmbedStatus = st
+        case let .updateStatus(st): if updateStatus != st { updateStatus = st }
+        case let .localEmbedStatus(st): if localEmbedStatus != st { localEmbedStatus = st }
         case .settingsChanged:
             let seq = connSeq
             Task { [weak self] in

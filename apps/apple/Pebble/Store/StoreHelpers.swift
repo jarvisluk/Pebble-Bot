@@ -556,9 +556,166 @@ func plainPreviewUncached(_ s: String) -> String {
     }
     return out
 }
+func fastBoundedAppend(_ existing: String, chunk: String, maxChars: Int) -> String {
+    guard !chunk.isEmpty else { return existing }
+    guard maxChars > 0 else { return "" }
+    if existing.utf8.count &+ chunk.utf8.count <= maxChars {
+        return existing + chunk
+    }
+    let existingCount = existing.count
+    guard existingCount < maxChars else { return existing }
+    let rem = maxChars - existingCount
+    if chunk.utf8.count <= rem { return existing + chunk }
+    return existing + (chunk.count > rem ? String(chunk.prefix(rem)) : chunk)
+}
+
+func fastBoundedSuffixAppend(_ existing: String, chunk: String, maxChars: Int) -> String {
+    guard !chunk.isEmpty else { return existing }
+    guard maxChars > 0 else { return "" }
+    if existing.utf8.count &+ chunk.utf8.count <= maxChars {
+        return existing + chunk
+    }
+    let combined = existing + chunk
+    return combined.count > maxChars ? String(combined.suffix(maxChars)) : combined
+}
+
+func isTextLongerOrEqual(_ lhs: String, than rhs: String) -> Bool {
+    if rhs.isEmpty { return true }
+    if lhs.isEmpty { return false }
+    let lLen = lhs.utf8.count
+    let rLen = rhs.utf8.count
+    if lLen >= rLen {
+        let prefixMatched: Bool? = lhs.utf8.withContiguousStorageIfAvailable { lBuf in
+            rhs.utf8.withContiguousStorageIfAvailable { rBuf in
+                guard let lBase = lBuf.baseAddress, let rBase = rBuf.baseAddress else { return false }
+                guard memcmp(lBase, rBase, rLen) == 0 else { return false }
+                if lLen == rLen { return true }
+                let nextByte = lBuf[rLen]
+                return nextByte < 0x80 && nextByte != 0x0A
+            }
+        } ?? nil
+        if prefixMatched == true { return true }
+    }
+    return lhs.count >= rhs.count
+}
+
+func fastSplitLines(_ s: String) -> [Substring] {
+    var out: [Substring] = []
+    let utf8 = s.utf8
+    let end = utf8.endIndex
+    var lineStart = utf8.startIndex
+    var idx = lineStart
+    while idx < end {
+        if utf8[idx] == 0x0A {
+            out.append(s[lineStart..<idx])
+            idx = utf8.index(after: idx)
+            lineStart = idx
+        } else {
+            idx = utf8.index(after: idx)
+        }
+    }
+    out.append(s[lineStart..<end])
+    return out
+}
+
+func fastLowercasedPathExtension(_ name: String) -> String {
+    let utf8 = name.utf8
+    guard !utf8.isEmpty else { return "" }
+    var dotIdx: String.Index? = nil
+    var idx = utf8.endIndex
+    while idx > utf8.startIndex {
+        idx = utf8.index(before: idx)
+        let b = utf8[idx]
+        if b == 0x2F /* / */ { break }
+        if b == 0x2E /* . */ {
+            // Leading dot (e.g. ".gitignore") or trailing dot ("foo.") has no extension, matching NSString.pathExtension.
+            if idx == utf8.startIndex || utf8[utf8.index(before: idx)] == 0x2F { return "" }
+            let afterDot = utf8.index(after: idx)
+            if afterDot == utf8.endIndex { return "" }
+            dotIdx = afterDot
+            break
+        }
+    }
+    guard let extStart = dotIdx else { return "" }
+    var bytes: [UInt8] = []
+    var cur = extStart
+    var allASCII = true
+    while cur < utf8.endIndex {
+        let b = utf8[cur]
+        if b >= 0x80 { allASCII = false; break }
+        bytes.append(asciiLower(b))
+        cur = utf8.index(after: cur)
+    }
+    if allASCII { return String(decoding: bytes, as: UTF8.self) }
+    return String(name[extStart...]).lowercased()
+}
+
+enum UnifiedDiffLineKind: Equatable {
+    case addition
+    case deletion
+    case hunk
+    case context
+}
+
+struct ParsedDiffLine: Identifiable, Equatable {
+    let id: Int
+    let text: String
+    let kind: UnifiedDiffLineKind
+}
+
+func parseUnifiedDiffLines(_ patch: String) -> [ParsedDiffLine] {
+    guard !patch.isEmpty else { return [] }
+    let utf8 = patch.utf8
+    let end = utf8.endIndex
+    var out: [ParsedDiffLine] = []
+    out.reserveCapacity(max(16, utf8.count / 48))
+    var lineStart = utf8.startIndex
+    var idx = lineStart
+    var lineNo = 0
+    @inline(__always)
+    func appendLine(_ start: String.Index, _ stop: String.Index) {
+        let slice = patch[start..<stop]
+        let u = slice.utf8
+        let kind: UnifiedDiffLineKind
+        if let first = u.first {
+            if first == 0x2B /* + */ {
+                let isHeader = u.count >= 3
+                    && u[u.index(after: u.startIndex)] == 0x2B
+                    && u[u.index(u.startIndex, offsetBy: 2)] == 0x2B
+                kind = isHeader ? .context : .addition
+            } else if first == 0x2D /* - */ {
+                let isHeader = u.count >= 3
+                    && u[u.index(after: u.startIndex)] == 0x2D
+                    && u[u.index(u.startIndex, offsetBy: 2)] == 0x2D
+                kind = isHeader ? .context : .deletion
+            } else if first == 0x40 /* @ */ {
+                let isHunk = u.count >= 2 && u[u.index(after: u.startIndex)] == 0x40
+                kind = isHunk ? .hunk : .context
+            } else {
+                kind = .context
+            }
+        } else {
+            kind = .context
+        }
+        out.append(ParsedDiffLine(id: lineNo, text: slice.isEmpty ? " " : String(slice), kind: kind))
+        lineNo &+= 1
+    }
+    while idx < end {
+        if utf8[idx] == 0x0A {
+            appendLine(lineStart, idx)
+            idx = utf8.index(after: idx)
+            lineStart = idx
+        } else {
+            idx = utf8.index(after: idx)
+        }
+    }
+    appendLine(lineStart, end)
+    return out
+}
+
 func plainPreview(_ s: String) -> String {
     if s.isEmpty { return "" }
-    let cacheKey: NSString? = s.count <= 4096 ? ("\(L.lang)|\(s)" as NSString) : nil
+    let cacheKey: NSString? = s.utf8.count <= 12_288 ? ("\(L.lang)|\(s)" as NSString) : nil
     if let cacheKey, let cached = plainPreviewCache.object(forKey: cacheKey) { return cached as String }
     let trimmed = plainPreviewUncached(s)
     if let cacheKey { plainPreviewCache.setObject(trimmed as NSString, forKey: cacheKey) }
@@ -570,8 +727,88 @@ enum ToolSummaryCategory { case read, edit, run, search, other }
 private let summaryReadTools: Set<String> = ["read", "read_file", "view_file", "view_file_outline", "view_code_item", "cat", "ls", "list_dir", "list_directory", "read_memory", "recall_session", "recall_memory", "node_file", "read_terminal", "command_status", "get_file", "fetch", "web_fetch", "read_resource"]; private let summaryEditTools: Set<String> = ["edit", "edit_file", "write", "write_file", "write_to_file", "multi_edit", "replace_file_content", "multi_replace_file_content", "notebook_edit", "file_change", "apply_patch", "save_memory", "patch", "create_file", "delete_file"]; private let summaryRunTools: Set<String> = ["run_command", "bash", "shell", "shell_command", "exec", "exec_command", "terminal", "node_exec", "run_in_terminal", "send_command_input", "command"]
 private let summarySearchTools: Set<String> = ["grep", "grep_search", "search", "search_web", "web_search", "search_history", "find", "find_by_name", "glob", "ripgrep", "rg", "fd", "list_resources"]
 func classifyToolName(_ raw: String) -> ToolSummaryCategory {
-    var s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); if let mul = s.lastIndex(of: "\u{00d7}") { s = String(s[..<mul]).trimmingCharacters(in: .whitespacesAndNewlines) }; if let range = s.range(of: "__", options: .backwards) { s = String(s[range.upperBound...]) }; if let sep = s.lastIndex(where: { $0 == "/" || $0 == ":" || $0 == "." }) { s = String(s[s.index(after: sep)...]) }; s = s.replacingOccurrences(of: "-", with: "_").replacingOccurrences(of: " ", with: "_"); if s.isEmpty { return .other }; if summaryReadTools.contains(s) { return .read }; if summaryEditTools.contains(s) { return .edit }; if summaryRunTools.contains(s) { return .run }; if summarySearchTools.contains(s) { return .search }; if s.contains("read") || s.contains("view_file") || s.contains("list_dir") { return .read }; if s.contains("edit") || s.contains("write") || s.contains("patch") { return .edit }
-    if s.contains("bash") || s.contains("shell") || s.contains("exec") || s.contains("command") { return .run }; if s.contains("grep") || s.contains("search") || s.contains("glob") || s.contains("find") { return .search }; return .other
+    let utf8 = raw.utf8
+    guard !utf8.isEmpty else { return .other }
+    @inline(__always)
+    func isASCIIWS(_ b: UInt8) -> Bool { b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D }
+    var start = utf8.startIndex
+    var end = utf8.endIndex
+    while start < end && isASCIIWS(utf8[start]) { start = utf8.index(after: start) }
+    while end > start && isASCIIWS(utf8[utf8.index(before: end)]) { end = utf8.index(before: end) }
+    guard start < end else { return .other }
+
+    // Strip trailing "×N" (UTF-8: 0xC3 0x97) if present.
+    var scan = end
+    while scan > start {
+        let prev = utf8.index(before: scan)
+        if utf8[prev] == 0x97, prev > start {
+            let prev2 = utf8.index(before: prev)
+            if utf8[prev2] == 0xC3 {
+                end = prev2
+                while end > start && isASCIIWS(utf8[utf8.index(before: end)]) { end = utf8.index(before: end) }
+                break
+            }
+        }
+        scan = prev
+    }
+    guard start < end else { return .other }
+
+    // Take slice after last "__", then after last '/', ':', or '.'.
+    var segStart = start
+    var cur = start
+    while cur < end {
+        let next = utf8.index(after: cur)
+        if utf8[cur] == 0x5F /* _ */, next < end, utf8[next] == 0x5F {
+            segStart = utf8.index(after: next)
+            cur = segStart
+            continue
+        }
+        cur = next
+    }
+    var sepStart = segStart
+    cur = segStart
+    while cur < end {
+        let b = utf8[cur]
+        if b == 0x2F /* / */ || b == 0x3A /* : */ || b == 0x2E /* . */ {
+            sepStart = utf8.index(after: cur)
+        }
+        cur = utf8.index(after: cur)
+    }
+    guard sepStart < end else { return .other }
+
+    // Normalize ASCII lower + ('-' | ' ') -> '_' in a single byte buffer.
+    var buf: [UInt8] = []
+    buf.reserveCapacity(utf8.distance(from: sepStart, to: end))
+    var allASCII = true
+    cur = sepStart
+    while cur < end {
+        let b = utf8[cur]
+        if b >= 0x80 { allASCII = false; break }
+        if b == 0x2D /* - */ || b == 0x20 /* ' ' */ {
+            buf.append(0x5F)
+        } else {
+            buf.append(asciiLower(b))
+        }
+        cur = utf8.index(after: cur)
+    }
+    let s: String
+    if allASCII {
+        s = String(decoding: buf, as: UTF8.self)
+    } else {
+        s = String(raw[sepStart..<end]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            .replacingOccurrences(of: "-", with: "_")
+            .replacingOccurrences(of: " ", with: "_")
+    }
+    if s.isEmpty { return .other }
+    if summaryReadTools.contains(s) { return .read }
+    if summaryEditTools.contains(s) { return .edit }
+    if summaryRunTools.contains(s) { return .run }
+    if summarySearchTools.contains(s) { return .search }
+    if s.contains("read") || s.contains("view_file") || s.contains("list_dir") { return .read }
+    if s.contains("edit") || s.contains("write") || s.contains("patch") { return .edit }
+    if s.contains("bash") || s.contains("shell") || s.contains("exec") || s.contains("command") { return .run }
+    if s.contains("grep") || s.contains("search") || s.contains("glob") || s.contains("find") { return .search }
+    return .other
 }
 func normalizeToolLabel(_ raw: String) -> String {
     guard !raw.isEmpty else { return "" }

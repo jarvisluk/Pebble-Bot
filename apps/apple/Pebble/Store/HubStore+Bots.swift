@@ -6,16 +6,16 @@ extension HubStore {
             guard let m = b.lastMessage else { continue }; if last[b.id] == m { continue }
             let existingIsNewer: Bool = {
                 guard let cur = last[b.id],
-                      let curD = parseISO(cur.createdAt),
-                      let inD = parseISO(m.createdAt) else { return false }
-                return curD > inD
+                      let curMs = fastEpochMs(cur.createdAt),
+                      let inMs = fastEpochMs(m.createdAt) else { return false }
+                return curMs > inMs
             }()
             if !existingIsNewer { last[b.id] = m; changed = true }
         }
         if changed { scheduleBotSnapshotPersist() }
     }
     func refreshBots() async throws {
-        guard !baseURL.isEmpty else { return }; let seq = connSeq; let d: BotsResp = try await callAPI("/api/bots"); guard seq == connSeq else { return }; serverInfo = d.server; let list = d.bots ?? []; bots = list; applyBotPreviews(from: list); syncLiveTurns(from: list); scheduleBotSnapshotPersist()
+        guard !baseURL.isEmpty else { return }; let seq = connSeq; let d: BotsResp = try await callAPI("/api/bots"); guard seq == connSeq else { return }; if serverInfo != d.server { serverInfo = d.server }; let list = d.bots ?? []; if bots != list { bots = list }; applyBotPreviews(from: list); syncLiveTurns(from: list); scheduleBotSnapshotPersist()
         Task { [weak self] in
             guard let self, self.connSeq == seq else { return }; _ = try? await self.loadSettings()
         }
