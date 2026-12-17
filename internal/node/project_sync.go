@@ -31,8 +31,13 @@ type nodeProjectRelayMeta struct {
 	AutoPush, AutoFetch                           *bool
 	IntervalSec                                   int
 	ShadowWIP                                     *bool
+	ShadowWIPUntracked                            *bool
 	AutoFastForward, ExpectedRoot                 string
 	wipPollInterval                               time.Duration
+}
+
+func (m nodeProjectRelayMeta) isShadowWIPUntracked() bool {
+	return m.ShadowWIPUntracked == nil || *m.ShadowWIPUntracked
 }
 
 func (m nodeProjectRelayMeta) effectiveMode() string {
@@ -126,8 +131,9 @@ type ProjectSyncArgs struct {
 	RelayURL        string `json:"relayUrl,omitempty"`
 	RefNamespace    string `json:"refNamespace,omitempty"`
 	CredEnvVar      string `json:"credEnvVar,omitempty"`
-	ShadowWIP       *bool  `json:"shadowWip,omitempty"`
-	AutoFastForward string `json:"autoFastForward,omitempty"`
+	ShadowWIP          *bool  `json:"shadowWip,omitempty"`
+	ShadowWIPUntracked *bool  `json:"shadowWipUntracked,omitempty"`
+	AutoFastForward    string `json:"autoFastForward,omitempty"`
 	ExpectedRoot    string `json:"expectedRoot,omitempty"`
 }
 type ProjectSyncResponse struct {
@@ -515,6 +521,9 @@ func (a *Agent) rpcProjectSync(ctx context.Context, raw json.RawMessage) Result 
 		if args.ShadowWIP != nil {
 			m.ShadowWIP = cloneBoolPtr(args.ShadowWIP)
 		}
+		if args.ShadowWIPUntracked != nil {
+			m.ShadowWIPUntracked = cloneBoolPtr(args.ShadowWIPUntracked)
+		}
 	})
 	remoteURL, bearerToken, effectiveCred, err := a.projectRelayURLAndAuth(projectID, relayMode, relayURL, credEnv)
 	if err != nil {
@@ -542,9 +551,13 @@ func (a *Agent) rpcProjectSync(ctx context.Context, raw json.RawMessage) Result 
 		meta := a.relayMetaFor(projectID)
 		autoFF = meta.effectiveAutoFastForward()
 	}
+	includeUntracked := shadowWIP && a.relayMetaFor(projectID).isShadowWIPUntracked()
+	if args.ShadowWIPUntracked != nil {
+		includeUntracked = shadowWIP && *args.ShadowWIPUntracked
+	}
 	var resp ProjectSyncResponse
 	if direction == "push" || direction == "both" {
-		pushRes, perr := project.PushNodeRefs(ctx, project.PushOptions{Dir: dir, NodeID: a.nodeID, RemoteName: remoteName, RemoteURL: remoteURL, RefNamespace: refNS, BearerToken: bearerToken, CredEnvVar: effectiveCred, ShadowWIP: shadowWIP, IncludeUntracked: shadowWIP, ExpectedRoot: strings.TrimSpace(args.ExpectedRoot)})
+		pushRes, perr := project.PushNodeRefs(ctx, project.PushOptions{Dir: dir, NodeID: a.nodeID, RemoteName: remoteName, RemoteURL: remoteURL, RefNamespace: refNS, BearerToken: bearerToken, CredEnvVar: effectiveCred, ShadowWIP: shadowWIP, IncludeUntracked: includeUntracked, ExpectedRoot: strings.TrimSpace(args.ExpectedRoot)})
 		if perr != nil {
 			return projectErrorResult(perr)
 		}
@@ -844,6 +857,9 @@ func (a *Agent) handleProjectSyncNotify(notify ProjectSyncNotifyPayload) {
 		if notify.ShadowWIP != nil {
 			m.ShadowWIP = cloneBoolPtr(notify.ShadowWIP)
 		}
+		if notify.ShadowWIPUntracked != nil {
+			m.ShadowWIPUntracked = cloneBoolPtr(notify.ShadowWIPUntracked)
+		}
 		if strings.TrimSpace(notify.AutoFastForward) != "" {
 			m.AutoFastForward = strings.ToLower(strings.TrimSpace(notify.AutoFastForward))
 		}
@@ -1061,7 +1077,7 @@ func (a *Agent) projectSyncTick(ctx context.Context) {
 			continue
 		}
 		pctx, pcancel := context.WithTimeout(ctx, 60*time.Second)
-		pres, perr := project.PushNodeRefs(pctx, project.PushOptions{Dir: ws.Path, NodeID: a.nodeID, RemoteName: project.DefaultRemoteName, RemoteURL: remoteURL, RefNamespace: refNS, BearerToken: bearerToken, CredEnvVar: credEnv, ShadowWIP: shadowWIP, IncludeUntracked: shadowWIP, ExpectedRoot: expectedRoot})
+		pres, perr := project.PushNodeRefs(pctx, project.PushOptions{Dir: ws.Path, NodeID: a.nodeID, RemoteName: project.DefaultRemoteName, RemoteURL: remoteURL, RefNamespace: refNS, BearerToken: bearerToken, CredEnvVar: credEnv, ShadowWIP: shadowWIP, IncludeUntracked: shadowWIP && meta.isShadowWIPUntracked(), ExpectedRoot: expectedRoot})
 		pcancel()
 		if perr != nil || pres == nil {
 			continue

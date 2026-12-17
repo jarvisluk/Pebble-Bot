@@ -1102,6 +1102,7 @@ func (h *Hub) UpdateProject(ctx context.Context, id string, req ProjectUpdateReq
 		h.lanesMu.Unlock()
 		return nil, err
 	}
+	updated.BackupPeers = updated.NormalizedBackupPeers()
 	updated.Relay.Mode = updated.Relay.EffectiveMode()
 	updated.Relay.RefNamespace = updated.Relay.EffectiveRefNamespace()
 	updated.Sync.AutoFastForward = updated.Sync.EffectiveAutoFastForward()
@@ -1111,6 +1112,7 @@ func (h *Hub) UpdateProject(ctx context.Context, id string, req ProjectUpdateReq
 			if raw.Projects[i].ID == pid {
 				cp := config.CloneProjectConfig(raw.Projects[i])
 				applyPatch(&cp, true)
+				cp.BackupPeers = cp.NormalizedBackupPeers()
 				cp.Relay.Mode = cp.Relay.EffectiveMode()
 				cp.Relay.RefNamespace = cp.Relay.EffectiveRefNamespace()
 				cp.Sync.AutoFastForward = cp.Sync.EffectiveAutoFastForward()
@@ -1867,8 +1869,8 @@ func (h *Hub) SyncProject(ctx context.Context, id string, req ProjectSyncRequest
 					}
 				}
 			} else {
-				sw := t.shadowWIP
-				if rpcRes, _, err := h.nodes.Call(ctx, t.nodeID, "project_sync", node.ProjectSyncArgs{ProjectID: proj.ID, WorkspaceID: t.wsID, Direction: "push", RemoteName: project.DefaultRemoteName, RelayMode: proj.Relay.EffectiveMode(), RelayURL: proj.Relay.URL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: proj.Relay.CredEnvVar, ShadowWIP: &sw, ExpectedRoot: proj.RootCommit}, 90*time.Second); err != nil {
+				sw, swUntracked := t.shadowWIP, proj.Sync.IsShadowWIPUntracked()
+				if rpcRes, _, err := h.nodes.Call(ctx, t.nodeID, "project_sync", node.ProjectSyncArgs{ProjectID: proj.ID, WorkspaceID: t.wsID, Direction: "push", RemoteName: project.DefaultRemoteName, RelayMode: proj.Relay.EffectiveMode(), RelayURL: proj.Relay.URL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: proj.Relay.CredEnvVar, ShadowWIP: &sw, ShadowWIPUntracked: &swUntracked, ExpectedRoot: proj.RootCommit}, 90*time.Second); err != nil {
 					resultByIdx[i].OK, resultByIdx[i].Error = false, err.Error()
 					h.recordMountSync(proj.ID, t.nodeID, t.path, "", false, err)
 				} else if !rpcRes.OK {
@@ -2101,8 +2103,8 @@ func (h *Hub) schedulePeerMirrorPush(projectID, refNS, sourceNodeID string) {
 	}
 }
 func (h *Hub) buildNotifyPayload(proj project.ProjectConfig, source, sourceNodeID string, updatedRefs []string) node.ProjectSyncNotifyPayload {
-	sw := proj.Sync.ShadowWIP
-	return node.ProjectSyncNotifyPayload{ProjectID: proj.ID, SourceNodeID: sourceNodeID, Source: source, RefNamespace: proj.Relay.EffectiveRefNamespace(), RelayMode: proj.Relay.EffectiveMode(), RelayURL: proj.Relay.URL, CredEnvVar: proj.Relay.CredEnvVar, AutoPush: cloneBoolPtrHub(proj.Sync.AutoPush), AutoFetch: cloneBoolPtrHub(proj.Sync.AutoFetch), IntervalSec: proj.Sync.EffectiveIntervalSec(), ShadowWIP: &sw, AutoFastForward: proj.Sync.EffectiveAutoFastForward(), ExpectedRoot: proj.RootCommit, UpdatedRefs: append([]string(nil), updatedRefs...), Timestamp: time.Now().Unix()}
+	sw, swUntracked := proj.Sync.ShadowWIP, proj.Sync.IsShadowWIPUntracked()
+	return node.ProjectSyncNotifyPayload{ProjectID: proj.ID, SourceNodeID: sourceNodeID, Source: source, RefNamespace: proj.Relay.EffectiveRefNamespace(), RelayMode: proj.Relay.EffectiveMode(), RelayURL: proj.Relay.URL, CredEnvVar: proj.Relay.CredEnvVar, AutoPush: cloneBoolPtrHub(proj.Sync.AutoPush), AutoFetch: cloneBoolPtrHub(proj.Sync.AutoFetch), IntervalSec: proj.Sync.EffectiveIntervalSec(), ShadowWIP: &sw, ShadowWIPUntracked: &swUntracked, AutoFastForward: proj.Sync.EffectiveAutoFastForward(), ExpectedRoot: proj.RootCommit, UpdatedRefs: append([]string(nil), updatedRefs...), Timestamp: time.Now().Unix()}
 }
 func (h *Hub) broadcastProjectPolicyToNodes(ctx context.Context, proj project.ProjectConfig, source, excludeNodeID string, updatedRefs []string) {
 	if h.nodes == nil {
@@ -3427,17 +3429,19 @@ func (h *Hub) handoffPushSinglePeer(ctx context.Context, proj project.ProjectCon
 		if includeDirty {
 			sw = true
 		}
+		swUntracked := proj.Sync.IsShadowWIPUntracked()
 		rpcRes, _, err := h.nodes.Call(ctx, info.ID, "project_sync", node.ProjectSyncArgs{
-			ProjectID:    proj.ID,
-			WorkspaceID:  ws.ID,
-			Direction:    "push",
-			RemoteName:   project.DefaultRemoteName,
-			RelayMode:    proj.Relay.EffectiveMode(),
-			RelayURL:     proj.Relay.URL,
-			RefNamespace: proj.Relay.EffectiveRefNamespace(),
-			CredEnvVar:   proj.Relay.CredEnvVar,
-			ShadowWIP:    &sw,
-			ExpectedRoot: proj.RootCommit,
+			ProjectID:          proj.ID,
+			WorkspaceID:        ws.ID,
+			Direction:          "push",
+			RemoteName:         project.DefaultRemoteName,
+			RelayMode:          proj.Relay.EffectiveMode(),
+			RelayURL:           proj.Relay.URL,
+			RefNamespace:       proj.Relay.EffectiveRefNamespace(),
+			CredEnvVar:         proj.Relay.CredEnvVar,
+			ShadowWIP:          &sw,
+			ShadowWIPUntracked: &swUntracked,
+			ExpectedRoot:       proj.RootCommit,
 		}, handoffFlushPushTimeout)
 		if err != nil {
 			log.Printf("[projects] handoff flush push skipped project=%s node=%s err=%s", proj.ID, info.ID, compactLogError(err))
@@ -3824,7 +3828,8 @@ func (h *Hub) bestEffortPushNodeForProject(ctx context.Context, proj project.Pro
 		if ws.ShadowWIP != nil {
 			sw = *ws.ShadowWIP
 		}
-		_, _, _ = h.nodes.Call(ctx, info.ID, "project_sync", node.ProjectSyncArgs{ProjectID: proj.ID, WorkspaceID: ws.ID, Direction: "push", RemoteName: project.DefaultRemoteName, RelayMode: proj.Relay.EffectiveMode(), RelayURL: proj.Relay.URL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: proj.Relay.CredEnvVar, ShadowWIP: &sw, ExpectedRoot: proj.RootCommit}, 20*time.Second)
+		swUntracked := proj.Sync.IsShadowWIPUntracked()
+		_, _, _ = h.nodes.Call(ctx, info.ID, "project_sync", node.ProjectSyncArgs{ProjectID: proj.ID, WorkspaceID: ws.ID, Direction: "push", RemoteName: project.DefaultRemoteName, RelayMode: proj.Relay.EffectiveMode(), RelayURL: proj.Relay.URL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: proj.Relay.CredEnvVar, ShadowWIP: &sw, ShadowWIPUntracked: &swUntracked, ExpectedRoot: proj.RootCommit}, 20*time.Second)
 	}
 }
 func (h *Hub) triggerBestEffortProjectPush(projectID, deviceID, workspaceID, workdir string) {

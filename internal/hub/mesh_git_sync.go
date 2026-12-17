@@ -86,7 +86,7 @@ func (h *Hub) meshGitSyncCandidates(ctx context.Context, projectID string) []exe
 	peers := h.buildExecPlanePeers(ctx, "")
 	freshness := h.peerProjectFreshness(ctx, pid)
 	backupPeerSet := make(map[string]bool)
-	if proj, ok := h.findProject(pid); ok {
+	if proj, ok := h.findProjectConfig(pid); ok {
 		for _, bp := range proj.NormalizedBackupPeers() {
 			backupPeerSet[strings.ToLower(bp)] = true
 		}
