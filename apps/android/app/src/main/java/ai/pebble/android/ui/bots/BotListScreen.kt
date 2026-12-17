@@ -109,7 +109,7 @@ fun BotListScreen(store: PebbleStore, selectedBotId: String?, compact: Boolean, 
                         store.connState == ConnState.ERROR -> store.connError.ifEmpty { store.t("connFailed") }
                         else -> store.t("noBotsYet")
                     }
-                    Column(modifier = Modifier .fillMaxWidth() .padding(horizontal = 24.dp, vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) { Icon(painter = painterResource(if (query.isEmpty()) PebbleIcons.Chat else PebbleIcons.Search), contentDescription = null, tint = p.mute, modifier = Modifier.size(scaledIconDp(28.dp))); Text(text = emptyText, color = p.mute, fontSize = PebbleFont.body) }
+                    Column(modifier = Modifier .fillMaxWidth() .padding(horizontal = 24.dp, vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) { Icon(painter = painterResource(if (query.isEmpty()) PebbleIcons.Chat else PebbleIcons.Search), contentDescription = null, tint = p.mute, modifier = Modifier.size(scaledIconDp(44.dp))); Text(text = emptyText, color = p.mute, fontSize = PebbleFont.body) }
                 }
             }
         } else if (resolved.isSearching) { resolved.searchResults.forEach { entry -> emitBotRow(itemKey = "search_${entry.id}", entry = entry, pinned = entry.id in store.botListLayout.pinnedIds, draggable = false) } } else {

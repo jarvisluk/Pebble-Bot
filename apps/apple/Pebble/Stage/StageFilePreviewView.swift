@@ -58,7 +58,7 @@ struct StageFilePreviewView: View {
             }.padding(.horizontal, 16).padding(.vertical, 12).overlay(alignment: .bottom) { Rectangle().fill(p.s2).frame(height: 0.5) }
             if !toastMsg.isEmpty { StatusText(text: toastMsg, error: false).padding(.horizontal, 16).padding(.vertical, 8) }
             if loading { Spacer(); ProgressView(); Spacer() } else if !err.isEmpty {
-                ContentUnavailableView { Label(hub.t("workspaceFiles"), systemImage: "exclamationmark.triangle") } description: { Text(err) } actions: {
+                HubEmptyState(hub.t("workspaceFiles"), systemImage: "exclamationmark.triangle", description: err) {
                     Button(hub.t("retry")) {
                         Task { await loadFile() }
                     }
@@ -74,7 +74,7 @@ struct StageFilePreviewView: View {
                             }
                         } else if doc.kind == "markdown" { MarkdownText(text: doc.content ?? "").hubMarkdownFileLinks(botId: botId, currentFilePath: doc.path.isEmpty ? filePath : doc.path) } else if doc.kind == "text" { Text(doc.content ?? "").font(AppFont.font(.secondary, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) } else {
                             VStack(spacing: 12) {
-                                Image(systemName: "doc.zipper").font(AppFont.font(.hero)).foregroundStyle(.secondary)
+                                HubEmptyIcon("doc.zipper").foregroundStyle(.secondary)
                                 Text(doc.name).font(AppFont.font(.title, weight: .bold))
                                 Text("\(doc.mimeType) · \(formatByteSize(doc.size))").font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(.secondary)
                                 Text(hub.t("binaryFileHint")).font(AppFont.font(.secondary)).foregroundStyle(.secondary).multilineTextAlignment(.center)

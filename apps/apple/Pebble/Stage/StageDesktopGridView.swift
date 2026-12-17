@@ -8,7 +8,7 @@ struct StageDesktopGridView: View {
     var body: some View {
         let pageBg = inWideStage ? p.card : p.page; let showSelfToggle = hasSelfScreens && hasNonSelfScreens; let showLayoutPicker = !compact && (filteringSelf ? screens.filter { !$0.selfControl }.count : screens.count) > 2
         let baseGrid = Group {
-            if visibleScreens.isEmpty { ContentUnavailableView(hub.t("stageScreenEmpty"), systemImage: "rectangle.on.rectangle.slash").frame(maxWidth: .infinity, maxHeight: .infinity) } else {
+            if visibleScreens.isEmpty { HubEmptyState(hub.t("stageScreenEmpty"), systemImage: "rectangle.on.rectangle.slash").frame(maxWidth: .infinity, maxHeight: .infinity) } else {
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 10) {
                         ForEach(visibleScreens) { sc in screenTile(sc) }

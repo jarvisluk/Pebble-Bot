@@ -95,7 +95,7 @@ struct BotListView: View {
                 }
             }
         }
-        if res.isEmpty && (!query.isEmpty || (!showConnectionBanner && hub.connState != .connecting)) { ContentUnavailableView(emptyListHint, systemImage: query.isEmpty ? "bubble.left.and.bubble.right" : "magnifyingglass").frame(maxWidth: .infinity, minHeight: 240).listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden) }
+        if res.isEmpty && (!query.isEmpty || (!showConnectionBanner && hub.connState != .connecting)) { HubEmptyState(emptyListHint, systemImage: query.isEmpty ? "bubble.left.and.bubble.right" : "magnifyingglass", iconSize: .medium).frame(maxWidth: .infinity, minHeight: 240).listRowInsets(EdgeInsets(top: 12, leading: 12, bottom: 12, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden) }
     }
     @ViewBuilder private func compactBotRow(_ item: ResolvedBotItem, pinned: Bool, draggablePayload: BotDragPayload?, dropTarget: BotDropTargetKind?) -> some View {
         let bot = item.bot; let isUnread = (hub.unread[bot.id] ?? 0) > 0
@@ -231,7 +231,7 @@ struct BotListView: View {
                 }
             }
         }
-        if res.isEmpty && (!query.isEmpty || (!showConnectionBanner && hub.connState != .connecting)) { ContentUnavailableView(emptyListHint, systemImage: query.isEmpty ? "bubble.left.and.bubble.right" : "magnifyingglass").frame(maxWidth: .infinity, minHeight: 200) }
+        if res.isEmpty && (!query.isEmpty || (!showConnectionBanner && hub.connState != .connecting)) { HubEmptyState(emptyListHint, systemImage: query.isEmpty ? "bubble.left.and.bubble.right" : "magnifyingglass", iconSize: .medium).frame(maxWidth: .infinity, minHeight: 200) }
     }
     @ViewBuilder private func botContextMenu(_ bot: BotStatus, pinned: Bool) -> some View {
         let isUnread = (hub.unread[bot.id] ?? 0) > 0; let currentGroupId = layout.groupId(for: bot.id)

@@ -957,7 +957,7 @@ struct RootView: View {
                                         }
                                         return hub.t("connectHost")
                                     }()
-                                    ContentUnavailableView(detailHint, systemImage: "bubble.left.and.bubble.right").frame(maxWidth: .infinity, maxHeight: .infinity).background(palette.page.ignoresSafeArea()).hubDismissKeyboardOnTap().navigationTitle("").inlineNavTitle()
+                                    HubEmptyState(detailHint, systemImage: "bubble.left.and.bubble.right").frame(maxWidth: .infinity, maxHeight: .infinity).background(palette.page.ignoresSafeArea()).hubDismissKeyboardOnTap().navigationTitle("").inlineNavTitle()
                                 }
                             }
                         }.frame(minWidth: 0, minHeight: 0)

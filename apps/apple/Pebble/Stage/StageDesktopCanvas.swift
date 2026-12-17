@@ -648,7 +648,7 @@ struct StageDesktopCanvas: View {
             }.padding(20).background(p.stagePill.opacity(0.88), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         case .blockedPermission:
             VStack(spacing: 12) {
-                Image(systemName: "lock.shield").font(AppFont.font(.hero)).foregroundStyle(p.stageText).accessibilityHidden(true)
+                HubEmptyIcon("lock.shield").foregroundStyle(p.stageText)
                 Text(hub.t("deskScreenRecordingDenied")).font(AppFont.font(.body)).foregroundStyle(p.stageText).multilineTextAlignment(.center).frame(maxWidth: 420)
                 if !platformSupportsAppRelaunch { Text(hub.t("deskRestartToApplyPerm")).font(AppFont.font(.secondary)).foregroundStyle(p.stageMute).multilineTextAlignment(.center) }
                 FlowLayout(spacing: 8) {
@@ -677,7 +677,7 @@ struct StageDesktopCanvas: View {
         case .error:
             let errMessage = localizedErrorText(); let canSwitchCompat = !DesktopV2ErrorMapper.isTerminalTargetError(coordinator.fsm.lastErrorCode) && coordinator.fsm.currentTier != .degradedPolling; let isAsleep = coordinator.lastTargetState == "frozen" || coordinator.lastTargetState == "stopped"
             VStack(spacing: 12) {
-                Image(systemName: "exclamationmark.triangle").font(AppFont.font(.hero)).foregroundStyle(p.stageMute).accessibilityHidden(true)
+                HubEmptyIcon("exclamationmark.triangle").foregroundStyle(p.stageMute)
                 Text(errMessage).font(AppFont.font(.body)).foregroundStyle(p.stageText).multilineTextAlignment(.center).frame(maxWidth: 420)
                 FlowLayout(spacing: 8) {
                     Button(hub.t("retry")) {

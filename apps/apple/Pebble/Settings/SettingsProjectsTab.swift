@@ -50,7 +50,7 @@ struct SettingsProjectsTab: View {
             }
         } else if hub.projects.isEmpty {
             Section {
-                ContentUnavailableView { Label(hub.t("projectEmptyTitle"), systemImage: "arrow.triangle.branch") } description: { Text(hub.t("projectEmptyDesc")) } actions: {
+                HubEmptyState(hub.t("projectEmptyTitle"), systemImage: "arrow.triangle.branch", description: hub.t("projectEmptyDesc"), iconSize: .medium) {
                     Button { activeSheet = .add } label: { Label(hub.t("projectAdd"), systemImage: "plus") }.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground()
                     .controlSize(platformControlSize)
                 }.padding(.vertical, 8)

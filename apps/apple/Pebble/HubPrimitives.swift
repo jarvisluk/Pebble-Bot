@@ -325,4 +325,76 @@ private struct HubProminentForegroundModifier: ViewModifier {
 }
 extension View {
     func hubProminentForeground(disabled: Bool = false, activeForeground: Color? = nil) -> some View { modifier(HubProminentForegroundModifier(disabled: disabled, activeForeground: activeForeground)) }
+    /// Resets inherited root `.font(...)` so SwiftUI's native `ContentUnavailableView`
+    /// renders its system symbol (~44–48pt) and `.title2` title scale on both macOS and iOS.
+    func hubEmptyStateStyle() -> some View { font(nil) }
+}
+struct HubEmptyIcon: View {
+    enum Size {
+        case regular
+        case medium
+        case compact
+        var basePointSize: CGFloat {
+            switch self {
+            case .regular: return 52
+            case .medium: return 44
+            case .compact: return 34
+            }
+        }
+        var maxPointSize: CGFloat {
+            switch self {
+            case .regular: return 64
+            case .medium: return 56
+            case .compact: return 44
+            }
+        }
+    }
+    var systemName: String
+    var size: Size = .regular
+    @ScaledMetric private var scaledSize: CGFloat
+    init(_ systemName: String, size: Size = .regular) {
+        self.systemName = systemName
+        self.size = size
+        self._scaledSize = ScaledMetric(wrappedValue: size.basePointSize, relativeTo: .largeTitle)
+    }
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: min(scaledSize, size.maxPointSize), weight: .regular)) // nativecheck:allow — @ScaledMetric empty-state symbol size
+            .accessibilityHidden(true)
+    }
+}
+struct HubEmptyState<Actions: View>: View {
+    var title: String
+    var systemImage: String
+    var description: String? = nil
+    var iconSize: HubEmptyIcon.Size = .regular
+    @ViewBuilder var actions: () -> Actions
+    init(_ title: String, systemImage: String, description: String? = nil, iconSize: HubEmptyIcon.Size = .regular, @ViewBuilder actions: @escaping () -> Actions) {
+        self.title = title
+        self.systemImage = systemImage
+        self.description = description
+        self.iconSize = iconSize
+        self.actions = actions
+    }
+    var body: some View {
+        ContentUnavailableView {
+            Label {
+                Text(title)
+            } icon: {
+                HubEmptyIcon(systemImage, size: iconSize)
+            }
+        } description: {
+            if let description, !description.isEmpty {
+                Text(description)
+            }
+        } actions: {
+            actions()
+        }
+        .hubEmptyStateStyle()
+    }
+}
+extension HubEmptyState where Actions == EmptyView {
+    init(_ title: String, systemImage: String, description: String? = nil, iconSize: HubEmptyIcon.Size = .regular) {
+        self.init(title, systemImage: systemImage, description: description, iconSize: iconSize) { EmptyView() }
+    }
 }

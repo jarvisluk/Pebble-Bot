@@ -1632,7 +1632,7 @@ internal fun StageDesktopCanvas(
                                     painter = painterResource(PebbleIcons.Warning),
                                     contentDescription = null,
                                     tint = p.busy,
-                                    modifier = Modifier.size(30.dp),
+                                    modifier = Modifier.size(44.dp),
                                 )
                                 Text(
                                     text = DesktopV2Protocol.resolveErrorMessage(
@@ -1697,7 +1697,7 @@ internal fun StageDesktopCanvas(
                                     painter = painterResource(PebbleIcons.Warning),
                                     contentDescription = null,
                                     tint = p.danger,
-                                    modifier = Modifier.size(30.dp),
+                                    modifier = Modifier.size(44.dp),
                                 )
                                 Text(
                                     text = DesktopV2Protocol.resolveErrorMessage(errorCode, errorMessage, store::t),
@@ -2950,7 +2950,7 @@ internal fun StageExtensionPane(store: PebbleStore, tab: StageTab, inWideStage: 
                     painter = painterResource(StageStateOps.iconFor(tab.kind)),
                     contentDescription = null,
                     tint = p.mute,
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(44.dp),
                 )
                 Text(
                     text = tab.title,
