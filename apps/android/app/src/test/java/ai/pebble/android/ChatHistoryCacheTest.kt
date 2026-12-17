@@ -18,4 +18,65 @@ class ChatHistoryCacheTest {
         } finally { tmpDir.deleteRecursively() }
     }
     @Test fun shouldShowConnectionGateSkipsConnectingAndErrorWhenConfigured() { assertTrue(shouldShowConnectionGate(hasActiveServer = false, connState = ConnState.IDLE)); assertFalse(shouldShowConnectionGate(hasActiveServer = true, connState = ConnState.CONNECTING)); assertFalse(shouldShowConnectionGate(hasActiveServer = true, connState = ConnState.ERROR)); assertFalse(shouldShowConnectionGate(hasActiveServer = true, connState = ConnState.CONNECTED)); assertTrue(shouldShowConnectionGate(hasActiveServer = true, connState = ConnState.UNAUTHORIZED)) }
+
+    @Test fun writeBotAndSnapshotDeduplicateIdenticalWritesAndInvalidateOnDeletePruneRemove() = runBlocking {
+        val tmpDir = Files.createTempDirectory("pebble-chat-cache-dedup-test").toFile()
+        try {
+            val cache = ChatHistoryCache(tmpDir)
+            val msgs = listOf(msg("d1"), msg("d2"))
+            cache.writeBot("s-dedup", "alpha", msgs, "\"e1\"")
+            val first = cache.readBot("s-dedup", "alpha")
+            assertNotNull(first)
+            val firstUpdatedAt = first!!.updatedAt
+            Thread.sleep(10L)
+
+            // Identical write (plus synthetic message) skips disk rewrite
+            cache.writeBot("s-dedup", "alpha", msgs + msg("cmd_9", role = "system", from = "command"), "\"e1\"")
+            val afterNoOp = cache.readBot("s-dedup", "alpha")
+            assertEquals(firstUpdatedAt, afterNoOp?.updatedAt)
+
+            // Changed etag rewrites disk file
+            cache.writeBot("s-dedup", "alpha", msgs, "\"e2\"")
+            val afterEtag = cache.readBot("s-dedup", "alpha")
+            assertEquals("\"e2\"", afterEtag?.etag)
+            assertTrue((afterEtag?.updatedAt ?: 0L) > firstUpdatedAt)
+
+            // Changed message rewrites disk file
+            val editedMsgs = listOf(msg("d1"), msg("d2", text = "edited"))
+            cache.writeBot("s-dedup", "alpha", editedMsgs, "\"e2\"")
+            val afterEdit = cache.readBot("s-dedup", "alpha")
+            assertEquals("edited", afterEdit?.messages?.lastOrNull()?.text)
+
+            // deleteBot invalidates dedup cache
+            cache.deleteBot("s-dedup", "alpha")
+            assertNull(cache.readBot("s-dedup", "alpha"))
+            cache.writeBot("s-dedup", "alpha", editedMsgs, "\"e2\"")
+            assertNotNull(cache.readBot("s-dedup", "alpha"))
+
+            // pruneScope invalidates removed bot
+            cache.writeBot("s-dedup", "beta", listOf(msg("b1")), "\"eb1\"")
+            cache.pruneScope("s-dedup", setOf("alpha"))
+            assertNull(cache.readBot("s-dedup", "beta"))
+            cache.writeBot("s-dedup", "beta", listOf(msg("b1")), "\"eb1\"")
+            assertNotNull(cache.readBot("s-dedup", "beta"))
+
+            // writeBotSnapshot dedup + removeScope invalidation
+            val busyBot = BotStatus(id = "alpha", name = "Alpha", busy = true, compacting = false, queued = 1)
+            cache.writeBotSnapshot("s-dedup", listOf(busyBot), mapOf("alpha" to msg("d2")))
+            val snap1 = cache.readBotSnapshotSync("s-dedup")
+            assertNotNull(snap1)
+            val snap1UpdatedAt = snap1!!.updatedAt
+            Thread.sleep(10L)
+            cache.writeBotSnapshot("s-dedup", listOf(busyBot.copy(busy = false, queued = 0)), mapOf("alpha" to msg("d2")))
+            val snap2 = cache.readBotSnapshotSync("s-dedup")
+            assertEquals(snap1UpdatedAt, snap2?.updatedAt)
+
+            cache.removeScope("s-dedup")
+            assertNull(cache.readBotSnapshotSync("s-dedup"))
+            cache.writeBotSnapshot("s-dedup", listOf(busyBot), mapOf("alpha" to msg("d2")))
+            assertNotNull(cache.readBotSnapshotSync("s-dedup"))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }

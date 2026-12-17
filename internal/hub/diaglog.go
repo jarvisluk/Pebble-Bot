@@ -7,7 +7,22 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 )
+
+var (
+	diagHostnameOnce sync.Once
+	diagHostnameVal  string
+)
+
+func cachedHostname() string {
+	diagHostnameOnce.Do(func() {
+		if hn, err := os.Hostname(); err == nil {
+			diagHostnameVal = strings.TrimSpace(hn)
+		}
+	})
+	return diagHostnameVal
+}
 
 func (h *Hub) DiagLogs() *diaglog.Store {
 	if h == nil {
@@ -20,9 +35,9 @@ func (h *Hub) LogDiag(level, category, msg string, fields map[string]string) {
 		return
 	}
 	hostID := h.HostID()
-	hostName := hostID
-	if hn, err := os.Hostname(); err == nil && strings.TrimSpace(hn) != "" {
-		hostName = strings.TrimSpace(hn)
+	hostName := cachedHostname()
+	if hostName == "" {
+		hostName = hostID
 	}
 	h.diagLogs.Append(diaglog.Entry{Level: level, Source: "hub", SourceID: hostID, SourceName: hostName, Category: category, Message: msg, Fields: fields})
 }

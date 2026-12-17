@@ -545,6 +545,9 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 	h.startPendingDeliveryRecovery()
 	h.startWorktreeGC()
 	h.startAttachmentGCLoop()
+	if store != nil {
+		store.StartMaintenanceLoop(h.bgCtx, time.Hour)
+	}
 	h.startBotTrashGCLoop()
 	h.startProjectSyncLoops()
 	return h
@@ -733,6 +736,9 @@ func (h *Hub) Close() {
 	h.closeDurable()
 	if h.store != nil {
 		_ = h.store.Close()
+	}
+	if h.diagLogs != nil {
+		_ = h.diagLogs.Close()
 	}
 }
 func (h *Hub) Config() *config.HubConfig { return h.cfg }

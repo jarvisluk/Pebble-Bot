@@ -23,6 +23,58 @@ enum ChatHistoryCacheTests {
         expectEqual(resolveMessageDeltaAfterId(etag: "\"e1\"", isHydrated: false, hasSyncGap: false, messages: deltaMsgs), "", "delta afterId empty when not hydrated")
         expectEqual(resolveMessageDeltaAfterId(etag: "\"e1\"", isHydrated: true, hasSyncGap: true, messages: deltaMsgs), "", "delta afterId empty when sync gap flagged")
         expectEqual(resolveMessageDeltaAfterId(etag: "\"e1\"", isHydrated: true, hasSyncGap: false, messages: [msg("cmd_1", role: "system", from: "command")]), "", "delta afterId empty for synthetic-only messages")
+
+        // Dedup & invalidation verification
+        let dedupDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pebble-chat-cache-dedup-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dedupDir) }
+        let dedupCache = ChatHistoryCache(baseDirectory: dedupDir)
+        let dedupMsgs = [msg("d1"), msg("d2")]
+        await dedupCache.writeBot(scope: "s-dedup", botId: "alpha", messages: dedupMsgs, etag: "\"e1\"")
+        let firstRead = await dedupCache.readBot(scope: "s-dedup", botId: "alpha")
+        expect(firstRead != nil, "dedup initial write persisted")
+        let firstUpdatedAt = firstRead?.updatedAt ?? 0
+        try? await Task.sleep(nanoseconds: 10_000_000)
+        // Identical write (plus synthetic message) must skip disk rewrite
+        await dedupCache.writeBot(scope: "s-dedup", botId: "alpha", messages: dedupMsgs + [msg("cmd_9", role: "system", from: "command")], etag: "\"e1\"")
+        let afterNoOp = await dedupCache.readBot(scope: "s-dedup", botId: "alpha")
+        expectEqual(afterNoOp?.updatedAt, firstUpdatedAt, "identical writeBot skips redundant disk write")
+        // Changed etag must rewrite
+        await dedupCache.writeBot(scope: "s-dedup", botId: "alpha", messages: dedupMsgs, etag: "\"e2\"")
+        let afterEtag = await dedupCache.readBot(scope: "s-dedup", botId: "alpha")
+        expectEqual(afterEtag?.etag, "\"e2\"", "changed etag persists")
+        expect((afterEtag?.updatedAt ?? 0) > firstUpdatedAt, "changed etag rewrites disk file")
+        // Changed message must rewrite
+        let updatedMsgs = [msg("d1"), msg("d2", text: "edited")]
+        await dedupCache.writeBot(scope: "s-dedup", botId: "alpha", messages: updatedMsgs, etag: "\"e2\"")
+        let afterMsgChange = await dedupCache.readBot(scope: "s-dedup", botId: "alpha")
+        expectEqual(afterMsgChange?.messages.last?.text, "edited", "modified message persists")
+        // deleteBot invalidates dedup cache so identical rewrite succeeds
+        await dedupCache.deleteBot(scope: "s-dedup", botId: "alpha")
+        expect(await dedupCache.readBot(scope: "s-dedup", botId: "alpha") == nil, "deleteBot removes file")
+        await dedupCache.writeBot(scope: "s-dedup", botId: "alpha", messages: updatedMsgs, etag: "\"e2\"")
+        expect(await dedupCache.readBot(scope: "s-dedup", botId: "alpha") != nil, "writeBot after deleteBot persists again")
+        // pruneScope invalidates removed bot
+        await dedupCache.writeBot(scope: "s-dedup", botId: "beta", messages: [msg("b1")], etag: "\"eb1\"")
+        await dedupCache.pruneScope("s-dedup", validBotIds: Set(["alpha"]))
+        expect(await dedupCache.readBot(scope: "s-dedup", botId: "beta") == nil, "pruneScope removes beta")
+        await dedupCache.writeBot(scope: "s-dedup", botId: "beta", messages: [msg("b1")], etag: "\"eb1\"")
+        expect(await dedupCache.readBot(scope: "s-dedup", botId: "beta") != nil, "writeBot after pruneScope persists again")
+        // writeBotSnapshot dedup + removeScope invalidation
+        let snapBot = BotStatus(id: "alpha", name: "Alpha", busy: true, compacting: false, queued: 1, liveTurn: nil)
+        await dedupCache.writeBotSnapshot(scope: "s-dedup", bots: [snapBot], last: ["alpha": msg("d2")])
+        let snap1 = dedupCache.readBotSnapshotSync(scope: "s-dedup")
+        expect(snap1 != nil, "initial snapshot persisted")
+        let snap1UpdatedAt = snap1?.updatedAt ?? 0
+        try? await Task.sleep(nanoseconds: 10_000_000)
+        await dedupCache.writeBotSnapshot(scope: "s-dedup", bots: [BotStatus(id: "alpha", name: "Alpha", busy: false, compacting: false, queued: 0, liveTurn: nil)], last: ["alpha": msg("d2")])
+        let snap2 = dedupCache.readBotSnapshotSync(scope: "s-dedup")
+        expectEqual(snap2?.updatedAt, snap1UpdatedAt, "identical writeBotSnapshot skips redundant disk write")
+        await dedupCache.removeScope("s-dedup")
+        expect(dedupCache.readBotSnapshotSync(scope: "s-dedup") == nil, "removeScope wipes snapshot")
+        await dedupCache.writeBotSnapshot(scope: "s-dedup", bots: [snapBot], last: ["alpha": msg("d2")])
+        expect(dedupCache.readBotSnapshotSync(scope: "s-dedup") != nil, "writeBotSnapshot after removeScope persists again")
+
         print("ChatHistoryCacheTests: \(passed) passed, \(failed) failed"); if failed > 0 { exit(1) }
     }
 }

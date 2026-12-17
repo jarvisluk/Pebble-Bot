@@ -8,11 +8,72 @@ func resolveMessageDeltaAfterId(etag: String, isHydrated: Bool, hasSyncGap: Bool
     return messages.last { !$0.id.isEmpty && !isSyntheticLocalMessage($0) }?.id ?? ""
 }
 func resolveManagedCacheScope(serverInfo: ServerInfo?, baseURL: String, isRemote: Bool) -> String { let hostId = (serverInfo?.hostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !hostId.isEmpty { return "managed:\(hostId)" }; let clean = baseURL.trimmingCharacters(in: .whitespacesAndNewlines); return isRemote ? "managed:remote:\(clean)" : "managed:local:\(clean)" }; private func sha256Hex(_ input: String) -> String { let digest = SHA256.hash(data: Data(input.utf8)); return digest.map { String(format: "%02x", $0) }.joined() }
+private let maxCachedChatScopes = 24
+private let maxInMemoryCacheFingerprints = 256
 actor ChatHistoryCache {
-    private let baseDirectory: URL; private let encoder: JSONEncoder; private let decoder: JSONDecoder; init(baseDirectory: URL? = nil) { if let baseDirectory { self.baseDirectory = baseDirectory } else { let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory; self.baseDirectory = caches.appendingPathComponent("PebbleChatCache", isDirectory: true) }; self.encoder = JSONEncoder(); self.decoder = JSONDecoder() }
-    private func scopeDir(for scope: String) -> URL { baseDirectory.appendingPathComponent(sha256Hex(scope), isDirectory: true) }; private nonisolated func snapshotURL(scope: String) -> URL { baseDirectory.appendingPathComponent(sha256Hex(scope), isDirectory: true).appendingPathComponent(botSnapshotFileName, isDirectory: false) }; private func fileURL(scope: String, botId: String) -> URL { scopeDir(for: scope).appendingPathComponent("\(sha256Hex(botId)).json", isDirectory: false) }; nonisolated func readBotSnapshotSync(scope: String) -> CachedBotSnapshot? { guard !scope.isEmpty else { return nil }; let url = snapshotURL(scope: scope); guard FileManager.default.fileExists(atPath: url.path) else { return nil }; do { let attrs = try FileManager.default.attributesOfItem(atPath: url.path); if let size = attrs[.size] as? Int, size > maxCachedChatFileBytes { try? FileManager.default.removeItem(at: url); return nil }; let data = try Data(contentsOf: url); let snap = try JSONDecoder().decode(CachedBotSnapshot.self, from: data); guard snap.version == 1, snap.scope == scope else { try? FileManager.default.removeItem(at: url); return nil }; return snap } catch { try? FileManager.default.removeItem(at: url); return nil } }
+    private struct BotWriteFingerprint: Equatable {
+        let etag: String
+        let messages: [ChatMessage]
+    }
+    private struct SnapshotWriteFingerprint: Equatable {
+        let bots: [BotStatus]
+        let last: [String: ChatMessage]
+    }
+    private let baseDirectory: URL
+    private let encoder: JSONEncoder
+    private let decoder: JSONDecoder
+    private var lastWrittenBot: [String: BotWriteFingerprint] = [:]
+    private var lastWrittenSnapshot: [String: SnapshotWriteFingerprint] = [:]
+    private var knownScopes: Set<String> = []
+    init(baseDirectory: URL? = nil) {
+        if let baseDirectory {
+            self.baseDirectory = baseDirectory
+        } else {
+            let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory
+            self.baseDirectory = caches.appendingPathComponent("PebbleChatCache", isDirectory: true)
+        }
+        self.encoder = JSONEncoder()
+        self.decoder = JSONDecoder()
+    }
+    private func botCacheKey(scope: String, botId: String) -> String { "\(scope)::\(botId)" }
+    private func recordBotFingerprint(_ fp: BotWriteFingerprint, forKey key: String) {
+        if lastWrittenBot.count >= maxInMemoryCacheFingerprints && lastWrittenBot[key] == nil,
+           let victim = lastWrittenBot.keys.first {
+            lastWrittenBot.removeValue(forKey: victim)
+        }
+        lastWrittenBot[key] = fp
+    }
+    private func scopeDir(for scope: String) -> URL { baseDirectory.appendingPathComponent(sha256Hex(scope), isDirectory: true) }
+    private nonisolated func snapshotURL(scope: String) -> URL { baseDirectory.appendingPathComponent(sha256Hex(scope), isDirectory: true).appendingPathComponent(botSnapshotFileName, isDirectory: false) }
+    private func fileURL(scope: String, botId: String) -> URL { scopeDir(for: scope).appendingPathComponent("\(sha256Hex(botId)).json", isDirectory: false) }
+    nonisolated func readBotSnapshotSync(scope: String) -> CachedBotSnapshot? {
+        guard !scope.isEmpty else { return nil }
+        let url = snapshotURL(scope: scope)
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        do {
+            let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+            if let size = attrs[.size] as? Int, size > maxCachedChatFileBytes { try? FileManager.default.removeItem(at: url); return nil }
+            let data = try Data(contentsOf: url)
+            let snap = try JSONDecoder().decode(CachedBotSnapshot.self, from: data)
+            guard snap.version == 1, snap.scope == scope else { try? FileManager.default.removeItem(at: url); return nil }
+            return snap
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            return nil
+        }
+    }
     func writeBotSnapshot(scope: String, bots: [BotStatus], last: [String: ChatMessage]) {
-        guard !scope.isEmpty else { return }; let dir = scopeDir(for: scope); let url = snapshotURL(scope: scope); let validIds = Set(bots.map(\.id)); var cleanLast: [String: ChatMessage] = [:]; cleanLast.reserveCapacity(last.count); for (k, v) in last where validIds.contains(k) && !isSyntheticLocalMessage(v) { cleanLast[k] = v }; let snap = CachedBotSnapshot(version: 1, scope: scope, updatedAt: Date().timeIntervalSince1970, bots: sanitizeCachedBots(bots), last: cleanLast)
+        guard !scope.isEmpty else { return }
+        let validIds = Set(bots.map(\.id))
+        var cleanLast: [String: ChatMessage] = [:]
+        cleanLast.reserveCapacity(last.count)
+        for (k, v) in last where validIds.contains(k) && !isSyntheticLocalMessage(v) { cleanLast[k] = v }
+        let cleanBots = sanitizeCachedBots(bots)
+        let fp = SnapshotWriteFingerprint(bots: cleanBots, last: cleanLast)
+        if lastWrittenSnapshot[scope] == fp { return }
+        let dir = scopeDir(for: scope)
+        let url = snapshotURL(scope: scope)
+        let snap = CachedBotSnapshot(version: 1, scope: scope, updatedAt: Date().timeIntervalSince1970, bots: cleanBots, last: cleanLast)
         do {
             try ensureDirectory(dir)
             let data = try encoder.encode(snap)
@@ -22,11 +83,59 @@ actor ChatHistoryCache {
             try data.write(to: url, options: [.atomic])
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             #endif
+            lastWrittenSnapshot[scope] = fp
+            if knownScopes.insert(scope).inserted {
+                enforceScopeCap(keepingDirName: dir.lastPathComponent)
+            }
         } catch {}
     }
-    private func ensureDirectory(_ url: URL) throws { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }; func readBot(scope: String, botId: String) -> CachedBotHistory? { guard !scope.isEmpty, !botId.isEmpty else { return nil }; let url = fileURL(scope: scope, botId: botId); guard FileManager.default.fileExists(atPath: url.path) else { return nil }; do { let attrs = try FileManager.default.attributesOfItem(atPath: url.path); if let size = attrs[.size] as? Int, size > maxCachedChatFileBytes { try? FileManager.default.removeItem(at: url); return nil }; let data = try Data(contentsOf: url); let entry = try decoder.decode(CachedBotHistory.self, from: data); guard entry.version == 1, entry.scope == scope, entry.botId == botId else { try? FileManager.default.removeItem(at: url); return nil }; return entry } catch { try? FileManager.default.removeItem(at: url); return nil } }; func readScope(_ scope: String, botIds: [String]) -> [String: CachedBotHistory] { guard !scope.isEmpty, !botIds.isEmpty else { return [:] }; var out: [String: CachedBotHistory] = [:]; out.reserveCapacity(botIds.count); for bid in botIds { if let entry = readBot(scope: scope, botId: bid) { out[bid] = entry } }; return out }
+    private func ensureDirectory(_ url: URL) throws { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }
+    func readBot(scope: String, botId: String) -> CachedBotHistory? {
+        guard !scope.isEmpty, !botId.isEmpty else { return nil }
+        let url = fileURL(scope: scope, botId: botId)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            lastWrittenBot.removeValue(forKey: botCacheKey(scope: scope, botId: botId))
+            return nil
+        }
+        do {
+            let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+            if let size = attrs[.size] as? Int, size > maxCachedChatFileBytes {
+                try? FileManager.default.removeItem(at: url)
+                lastWrittenBot.removeValue(forKey: botCacheKey(scope: scope, botId: botId))
+                return nil
+            }
+            let data = try Data(contentsOf: url)
+            let entry = try decoder.decode(CachedBotHistory.self, from: data)
+            guard entry.version == 1, entry.scope == scope, entry.botId == botId else {
+                try? FileManager.default.removeItem(at: url)
+                lastWrittenBot.removeValue(forKey: botCacheKey(scope: scope, botId: botId))
+                return nil
+            }
+            knownScopes.insert(scope)
+            recordBotFingerprint(BotWriteFingerprint(etag: entry.etag, messages: entry.messages), forKey: botCacheKey(scope: scope, botId: botId))
+            return entry
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            lastWrittenBot.removeValue(forKey: botCacheKey(scope: scope, botId: botId))
+            return nil
+        }
+    }
+    func readScope(_ scope: String, botIds: [String]) -> [String: CachedBotHistory] {
+        guard !scope.isEmpty, !botIds.isEmpty else { return [:] }
+        var out: [String: CachedBotHistory] = [:]
+        out.reserveCapacity(botIds.count)
+        for bid in botIds { if let entry = readBot(scope: scope, botId: bid) { out[bid] = entry } }
+        return out
+    }
     func writeBot(scope: String, botId: String, messages: [ChatMessage], etag: String) {
-        guard !scope.isEmpty, !botId.isEmpty else { return }; let dir = scopeDir(for: scope); let url = fileURL(scope: scope, botId: botId); let entry = CachedBotHistory(version: 1, scope: scope, botId: botId, etag: etag, updatedAt: Date().timeIntervalSince1970, messages: prepareMessagesForCache(messages))
+        guard !scope.isEmpty, !botId.isEmpty else { return }
+        let prepared = prepareMessagesForCache(messages)
+        let key = botCacheKey(scope: scope, botId: botId)
+        let fp = BotWriteFingerprint(etag: etag, messages: prepared)
+        if lastWrittenBot[key] == fp { return }
+        let dir = scopeDir(for: scope)
+        let url = fileURL(scope: scope, botId: botId)
+        let entry = CachedBotHistory(version: 1, scope: scope, botId: botId, etag: etag, updatedAt: Date().timeIntervalSince1970, messages: prepared)
         do {
             try ensureDirectory(dir)
             let data = try encoder.encode(entry)
@@ -36,7 +145,56 @@ actor ChatHistoryCache {
             try data.write(to: url, options: [.atomic])
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
             #endif
+            recordBotFingerprint(fp, forKey: key)
+            if knownScopes.insert(scope).inserted {
+                enforceScopeCap(keepingDirName: dir.lastPathComponent)
+            }
         } catch {}
     }
-    func deleteBot(scope: String, botId: String) { guard !scope.isEmpty, !botId.isEmpty else { return }; let url = fileURL(scope: scope, botId: botId); try? FileManager.default.removeItem(at: url) }; func pruneScope(_ scope: String, validBotIds: Set<String>) { guard !scope.isEmpty else { return }; let dir = scopeDir(for: scope); guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }; var validNames = Set(validBotIds.map { "\(sha256Hex($0)).json" }); validNames.insert(botSnapshotFileName); for file in files { if !validNames.contains(file.lastPathComponent) { try? FileManager.default.removeItem(at: file) } } }; func removeScope(_ scope: String) { guard !scope.isEmpty else { return }; let dir = scopeDir(for: scope); try? FileManager.default.removeItem(at: dir) }
+    func deleteBot(scope: String, botId: String) {
+        guard !scope.isEmpty, !botId.isEmpty else { return }
+        lastWrittenBot.removeValue(forKey: botCacheKey(scope: scope, botId: botId))
+        let url = fileURL(scope: scope, botId: botId)
+        try? FileManager.default.removeItem(at: url)
+    }
+    func pruneScope(_ scope: String, validBotIds: Set<String>) {
+        guard !scope.isEmpty else { return }
+        let prefix = "\(scope)::"
+        for key in Array(lastWrittenBot.keys) where key.hasPrefix(prefix) {
+            let bid = String(key.dropFirst(prefix.count))
+            if !validBotIds.contains(bid) { lastWrittenBot.removeValue(forKey: key) }
+        }
+        let dir = scopeDir(for: scope)
+        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
+        var validNames = Set(validBotIds.map { "\(sha256Hex($0)).json" })
+        validNames.insert(botSnapshotFileName)
+        for file in files { if !validNames.contains(file.lastPathComponent) { try? FileManager.default.removeItem(at: file) } }
+    }
+    func removeScope(_ scope: String) {
+        guard !scope.isEmpty else { return }
+        let prefix = "\(scope)::"
+        for key in Array(lastWrittenBot.keys) where key.hasPrefix(prefix) {
+            lastWrittenBot.removeValue(forKey: key)
+        }
+        lastWrittenSnapshot.removeValue(forKey: scope)
+        knownScopes.remove(scope)
+        let dir = scopeDir(for: scope)
+        try? FileManager.default.removeItem(at: dir)
+    }
+    private func enforceScopeCap(keepingDirName: String) {
+        guard let entries = try? FileManager.default.contentsOfDirectory(at: baseDirectory, includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey], options: [.skipsHiddenFiles]) else { return }
+        let dirs = entries.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+        guard dirs.count > maxCachedChatScopes else { return }
+        let sorted = dirs.sorted { lhs, rhs in
+            let lDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let rDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return lDate < rDate
+        }
+        var remaining = dirs.count
+        for dir in sorted where remaining > maxCachedChatScopes {
+            if dir.lastPathComponent == keepingDirName { continue }
+            try? FileManager.default.removeItem(at: dir)
+            remaining -= 1
+        }
+    }
 }

@@ -197,13 +197,8 @@ func (h *Hub) putFileIntoEventLogBlob(ctx context.Context, filePath, mimeType st
 	if evLog == nil {
 		return ""
 	}
-	f, err := os.Open(filePath)
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
 	zzIf(ctx == nil, func() { ctx = context.Background() })
-	ref, err := evLog.PutBlob(ctx, mimeType, f)
+	ref, err := evLog.PutBlobFromFile(ctx, mimeType, filePath)
 	if err != nil {
 		return ""
 	}
@@ -555,6 +550,9 @@ func (h *Hub) startAttachmentGCLoop() {
 				return
 			case now := <-ticker.C:
 				h.RunAttachmentGC(now.UTC())
+				if evLog := h.EventLog(); evLog != nil {
+					_, _ = evLog.RunMaintenance(h.bgCtx)
+				}
 			}
 		}
 	}()

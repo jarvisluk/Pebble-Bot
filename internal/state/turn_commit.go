@@ -84,7 +84,6 @@ func (s *Store) CommitTurnOutcome(in TurnOutcomeCommit) (TurnOutcomeResult, erro
 	var appendedEntries []appendedEntry
 	rewroteBots := make(map[string]struct{})
 	appendedBots := make(map[string]struct{})
-	needInvalidateHistoryIdx := false
 
 	if uid := strings.TrimSpace(in.UpdateTurnMetaID); uid != "" && in.UpdateTurnMeta != nil {
 		msg, updated, err := updateMessageTurnMetaTx(tx, uid, *in.UpdateTurnMeta)
@@ -93,7 +92,6 @@ func (s *Store) CommitTurnOutcome(in TurnOutcomeCommit) (TurnOutcomeResult, erro
 		}
 		if updated {
 			out.UpdatedMessage = &msg
-			needInvalidateHistoryIdx = true
 			if msg.BotID != "" {
 				rewroteBots[msg.BotID] = struct{}{}
 				if botID == "" {
@@ -231,12 +229,11 @@ func (s *Store) CommitTurnOutcome(in TurnOutcomeCommit) (TurnOutcomeResult, erro
 	}
 
 	// Post-commit cache and index maintenance.
-	if needInvalidateHistoryIdx {
-		s.invalidateHistoryIndex()
-	} else {
-		for _, ent := range appendedEntries {
-			s.appendToHistoryIndex(ent.rowID, ent.msg)
-		}
+	if out.UpdatedMessage != nil {
+		s.updateHistoryIndexTools(out.UpdatedMessage.ID, out.UpdatedMessage.Tools)
+	}
+	for _, ent := range appendedEntries {
+		s.appendToHistoryIndex(ent.rowID, ent.msg)
 	}
 	for b := range rewroteBots {
 		s.bumpBotMessageVersion(b)

@@ -29,6 +29,8 @@ var (
 	ErrBlobHashMismatch = errors.New("blob integrity hash mismatch")
 	ErrBlobTooLarge     = errors.New("blob exceeds maximum allowed size")
 	ErrInvalidBlobHash  = errors.New("invalid blob hash")
+	// osLink is overridden in tests to exercise the cross-device copy fallback.
+	osLink = os.Link
 )
 
 type BlobRef struct {
@@ -65,6 +67,133 @@ func (l *Log) PutBlob(ctx context.Context, mime string, r io.Reader) (BlobRef, e
 		return BlobRef{}, errors.New("blob reader is nil")
 	}
 	return l.putBlobVerified(ctx, mime, r, nil, -1)
+}
+
+// PutBlobFromFile stores the file at srcPath into the content-addressed blob
+// store using a zero-copy hardlink when possible (same filesystem), avoiding
+// 2x disk usage and write amplification. If the blob already exists on disk
+// and in SQLite, it returns immediately with zero extra disk writes. If hard
+// linking fails (e.g. EXDEV cross-device), it falls back cleanly to atomic
+// temp-file copy + rename.
+func (l *Log) PutBlobFromFile(ctx context.Context, mimeType, srcPath string) (BlobRef, error) {
+	if err := l.ensureOpen(); err != nil {
+		return BlobRef{}, err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return BlobRef{}, err
+	}
+	srcPath = strings.TrimSpace(srcPath)
+	if srcPath == "" {
+		return BlobRef{}, errors.New("blob source path is empty")
+	}
+	mimeType = strings.TrimSpace(mimeType)
+	f, err := os.Open(srcPath)
+	if err != nil {
+		return BlobRef{}, fmt.Errorf("open blob source: %w", err)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return BlobRef{}, fmt.Errorf("stat blob source: %w", err)
+	}
+	if info.IsDir() || !info.Mode().IsRegular() {
+		_ = f.Close()
+		return BlobRef{}, fmt.Errorf("blob source is not a regular file: %s", srcPath)
+	}
+	if l.maxBlobSize > 0 && info.Size() > l.maxBlobSize {
+		_ = f.Close()
+		return BlobRef{}, fmt.Errorf("%w: limit %d bytes", ErrBlobTooLarge, l.maxBlobSize)
+	}
+	if l.blobDir == "" {
+		defer f.Close()
+		return l.putBlobVerified(ctx, mimeType, f, nil, -1)
+	}
+
+	hasher, err := blake2b.New256(nil)
+	if err != nil {
+		_ = f.Close()
+		return BlobRef{}, fmt.Errorf("init blake2b hasher: %w", err)
+	}
+	bufPtr := blobCopyBufPool.Get().(*[]byte)
+	buf := *bufPtr
+	var written int64
+	for {
+		if err := ctx.Err(); err != nil {
+			blobCopyBufPool.Put(bufPtr)
+			_ = f.Close()
+			return BlobRef{}, err
+		}
+		n, rerr := f.Read(buf)
+		if n > 0 {
+			written += int64(n)
+			if l.maxBlobSize > 0 && written > l.maxBlobSize {
+				blobCopyBufPool.Put(bufPtr)
+				_ = f.Close()
+				return BlobRef{}, fmt.Errorf("%w: limit %d bytes", ErrBlobTooLarge, l.maxBlobSize)
+			}
+			_, _ = hasher.Write(buf[:n])
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			blobCopyBufPool.Put(bufPtr)
+			_ = f.Close()
+			return BlobRef{}, fmt.Errorf("read blob source: %w", rerr)
+		}
+	}
+	blobCopyBufPool.Put(bufPtr)
+	if err := f.Close(); err != nil {
+		return BlobRef{}, fmt.Errorf("close blob source: %w", err)
+	}
+
+	var hash [32]byte
+	copy(hash[:], hasher.Sum(nil))
+	targetPath := l.BlobPath(hash)
+
+	// Fast path: if the blob file already exists on disk with matching size,
+	// skip linking/copying completely. If DB metadata is already present (and
+	// mime does not need backfilling), return immediately with zero writes.
+	if st, statErr := os.Stat(targetPath); statErr == nil && !st.IsDir() && st.Size() == written {
+		if existing, ok, metaErr := l.getBlobMeta(ctx, hash); metaErr == nil && ok && (existing.Mime != "" || mimeType == "") {
+			return existing, nil
+		}
+		return l.upsertBlobMeta(ctx, hash, mimeType, written)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
+		return BlobRef{}, fmt.Errorf("create blob shard dir: %w", err)
+	}
+	if linkErr := osLink(srcPath, targetPath); linkErr == nil || os.IsExist(linkErr) {
+		return l.upsertBlobMeta(ctx, hash, mimeType, written)
+	}
+
+	// Fallback when hardlink fails (e.g. EXDEV cross-device or unsupported FS):
+	// stream into temp file + atomic rename with hash/size verification.
+	f2, err := os.Open(srcPath)
+	if err != nil {
+		return BlobRef{}, fmt.Errorf("reopen blob source for fallback copy: %w", err)
+	}
+	defer f2.Close()
+	return l.putBlobVerified(ctx, mimeType, f2, &hash, written)
+}
+
+func (l *Log) upsertBlobMeta(ctx context.Context, hash [32]byte, mime string, size int64) (BlobRef, error) {
+	nowMs := time.Now().UTC().UnixMilli()
+	ref := BlobRef{Hash: hash}
+	if err := l.db.QueryRowContext(ctx, `
+		INSERT INTO blobs(hash, mime, size, created_ms)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(hash) DO UPDATE SET
+			mime = CASE WHEN blobs.mime = '' THEN excluded.mime ELSE blobs.mime END
+		RETURNING mime, size, created_ms
+	`, hash[:], mime, size, nowMs).Scan(&ref.Mime, &ref.Size, &ref.CreatedMs); err != nil {
+		return BlobRef{}, fmt.Errorf("record blob metadata: %w", err)
+	}
+	return ref, nil
 }
 func (l *Log) putBlobVerified(ctx context.Context, mime string, r io.Reader, expectedHash *[32]byte, expectedSize int64) (BlobRef, error) {
 	if err := ctx.Err(); err != nil {
