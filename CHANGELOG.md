@@ -7,6 +7,69 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.249] - 2026-12-17
+
+### Features
+- **discovery,mesh**: fix macOS LAN mDNS, loopback HTTP advertisement, and /api/info + /api/mesh/peers compat (`ea07b8bb`)
+- **secrets**: return real-time vault toggle and save status to bots (`779ae37e`)
+- **avatar**: redesign working-state motion as living soft-stone across web, apple, and android (`c46f4a44`)
+- **mesh**: add Leave Network across backend, Web, Apple, and Android (`073c0025`)
+- **vault**: upgrade Pebble into primary vault with Passkey, full OTP, multi-source dedup merge, Bot MCP/CLI, MV3 extension, Apple CXP/AutoFill, and multi-client UI (`5439ac47`)
+- **seo**: optimize technical SEO, bilingual /zh/ route, GEO llms.txt, CWV, and docs cross-links (`0726cb03`)
+- **web**: make fullscreen remote desktop toolbar responsive on mobile (`c02d3bca`)
+- **desktop**: bidirectional fallback to local pebble-remote-desktop with hop guard (`c2c02d87`)
+- **bot-info**: split routines & memory tabs and surface latest routine status (`887b7bc1`)
+- **mobile**: unify compact BotInfo as section list -> native push detail across iOS and Android (`fab33037`)
+- **desktop**: peer proxy parity, view-only, smart Cmd/Ctrl remap, type_text, release_all, refresh_stream, telemetry HUD, and mobile key bar (`ce82082a`)
+- **desktop**: complete all 12 advanced remote desktop interactions across backend, Web, Apple, and Android (`9a77ab33`)
+
+### Bug Fixes
+- **native**: sanitize LAN hostnames, fix QR scan layout shift, and speed up mesh discovery (`40afaf1c`)
+- **desktop**: guard cold snapshot writes with stream generation and relax flaky test timers (`4ca8bd2e`)
+- **apple**: split SSEEventDecoder.decode into @inline(never) frames to prevent iOS Debug worker thread stack overflow (`c70e6b6b`)
+- **mesh-sync**: complete portable config LWW sync, hub CRUD ordering, and hot-apply SSE (`566957e0`)
+- **ios**: restore native top 5-tab strip with iOS 26 Liquid Glass pill in compact BotInfoSheet (`0cb2d973`)
+- **clients**: align SSE sync listeners, memory status refresh, and field-level settings patches (`de5a8675`)
+- **apple**: native iOS BotInfoSheet hierarchy, swipe-back transitions, and edge-semantic chat scroll (`c472e914`)
+- **ios**: preserve botInfoReturnTarget when popping to BotInfo in compactPath (`a1ecba08`)
+- **hub,state**: harden cold-start telemetry, reattach metadata, and pre-expiry warm timers (`1876501d`)
+- **cachewindow,harness**: harden implicit TTL noise filter and warm pool stability (`7a458ab6`)
+- **harness,ci**: wait for exitDetail on early Claude stdin EPIPE and use clobbering release asset uploads (`fcca9059`)
+- **apple**: isolate NavigationStack per detail mode to prevent blank chat after returning from BotInfo or Settings (`c98c3d3b`)
+- **hub,config,cli**: harden pre-expiry warm compact, cache TTL clearing, and settings surface (`01e677fb`)
+- **clients**: preserve bot sessionContext fields, sync Android autoRotate draft, and unify context settings UI (`c400880a`)
+- **cachewindow,harness**: harden provider detection, priors, and TTL resolution (`fd08ac13`)
+
+### Performance
+- **mesh**: optimize leave-network teardown and idempotent fast-path (`96a2ad2a`)
+- **desktop**: lock-free permission cache, pooled fallback proxy, and raw JPEG SWR frame cache (`7366e57d`)
+- **mesh-sync**: leading-edge 0ms dispatch, async coalesced config persist, settings-only delta, and deterministic LWW tie-breaker (`532e7dfb`)
+
+### Refactoring
+- **vault**: add vaultSave policy enum, nested vault status, and 100x+ vault hot-path optimizations (`6ccb1e5b`)
+- **stage**: adopt shared PebbleStageChromeLayout across Apple and Android fullscreen desktop (`83b270e6`)
+- **desktop**: native fullscreen top bar and responsive compact bottom pill on iOS and Android (`fa7970bc`)
+
+### Documentation
+- **rules**: reference shared Pebble ecosystem baseline in pebble-kit (`753710fd`)
+
+### Maintenance
+- bump version to 0.2.249 (build 251) (`9e31033c`)
+- **avatar**: sync canonical PebbleCore from pebble-kit (`d9826e53`)
+- bump version to 0.2.244 (build 246) (`e2c61bbb`)
+- bump version for fullscreen remote desktop native refactor (`179ef4fd`)
+- bump version to 0.2.242 (build 244) (`2a788e4b`)
+- **channel**: seed bootstrap sub-handler cache in tests to fix cold settings flake (`a4c0fd61`)
+- bump version to 0.2.241 (build 243) (`a43738e7`)
+- docs,android: codify cross-platform isomorphism rules and align Android botInfoReturnTarget (`71dd1eab`)
+- bump version to 0.2.240 (build 242) (`55567a0c`)
+- bump version (`97cb5c20`)
+- bump version (`971026fa`)
+- bump version (`a871f0a5`)
+- **hub**: align probe provider expectation with hostname normalization (`c074f54f`)
+- bump version (`65946f94`)
+- bump version to 0.2.235 (build 237, tag v0.2.235) (`4a5e9015`)
+
 ## [v0.2.234] - 2026-12-16
 
 ### Features
