@@ -82,12 +82,12 @@ function findBrowser(preferred) {
     if (fs.existsSync(c)) return c;
   }
   const pathNames = [
-    'microsoft-edge',
-    'microsoft-edge-stable',
     'google-chrome',
     'google-chrome-stable',
     'chromium',
     'chromium-browser',
+    'microsoft-edge',
+    'microsoft-edge-stable',
   ];
   for (const name of pathNames) {
     try {
@@ -598,10 +598,15 @@ async function launchBrowser(browserBin) {
     `--user-data-dir=${userDataDir}`,
     'about:blank',
   ];
-  const proc = spawn(browserBin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  const browserEnv = { ...process.env };
+  delete browserEnv.DBUS_SESSION_BUS_ADDRESS;
+  const proc = spawn(browserBin, args, { stdio: ['ignore', 'pipe', 'pipe'], env: browserEnv });
   const debugUrl = await new Promise((resolve, reject) => {
     let stderr = '';
-    const timer = setTimeout(() => reject(new Error(`Timed out launching browser. stderr:\n${stderr}`)), 30000);
+    const timer = setTimeout(() => {
+      try { proc.kill('SIGKILL'); } catch {}
+      reject(new Error(`Timed out launching browser (${browserBin}). stderr:\n${stderr}`));
+    }, 30000);
     proc.stderr.on('data', (chunk) => {
       stderr += chunk.toString();
       const m = stderr.match(/DevTools listening on (ws:\/\/[^\s]+)/);
