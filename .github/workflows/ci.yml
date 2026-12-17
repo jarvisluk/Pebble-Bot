@@ -26,6 +26,8 @@ jobs:
       web: ${{ steps.filter.outputs.web }}
       scripts: ${{ steps.filter.outputs.scripts }}
       wails: ${{ steps.filter.outputs.wails }}
+      rust: ${{ steps.filter.outputs.rust }}
+      guards: ${{ steps.filter.outputs.guards }}
     steps:
       - uses: actions/checkout@v7
       - uses: dorny/paths-filter@v3
@@ -69,6 +71,18 @@ jobs:
               - 'Makefile'
               - 'scripts/go-build-tags.txt'
               - '.github/workflows/ci.yml'
+            rust:
+              - 'rust/**'
+              - '.github/workflows/ci.yml'
+            guards:
+              - 'cmd/**'
+              - 'internal/**'
+              - 'web/**'
+              - 'i18n/**'
+              - 'apps/**'
+              - 'go.mod'
+              - 'go.sum'
+              - '.github/workflows/ci.yml'
 
   verify-web:
     needs: changes
@@ -89,12 +103,22 @@ jobs:
           cache-dependency-path: web/package-lock.json
 
       - name: Build Web UI and run unit tests
-        run: cd web && npm ci && npm run build && npm test
+        run: |
+          set -euo pipefail
+          cd web
+          npm ci
+          npm run build &
+          build_pid=$!
+          npm test &
+          test_pid=$!
+          wait "$build_pid"
+          wait "$test_pid"
 
       - name: Setup Go
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: true
 
       - name: Verify embedded Web UI assets in Go
         env:
@@ -103,6 +127,43 @@ jobs:
           GO_TAGS=$(grep -v '^#' scripts/go-build-tags.txt | grep -v '^$' | paste -sd, -)
           go test -count=1 -tags="$GO_TAGS" ./internal/web
           go test -count=1 -tags="$GO_TAGS" -run 'TestWebDistFSDefaultAndOverride|TestPublicFaviconUnauthenticatedOnLoginPage|TestWebUICSPAndScopedDesktopViewerAllowed' ./internal/channel
+
+  verify-guards:
+    needs: changes
+    if: needs.changes.outputs.guards == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run architecture, i18n, native, and web static guards
+        run: go test -count=1 ./internal/archcheck ./internal/i18ncheck ./internal/nativecheck ./internal/webcheck
+
+  verify-rust:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Cache Rust toolchain build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+
+      - name: Check and test Rust workspace
+        working-directory: rust
+        run: |
+          set -euo pipefail
+          cargo check --workspace --all-targets
+          cargo test --workspace
 
   verify-scripts:
     needs: changes
@@ -197,7 +258,7 @@ jobs:
           go test -race -timeout=8m -parallel=6 -count=1 -tags="$GO_TAGS" "${RACE_PKGS[@]}"
           # Test remaining non-race packages once without re-running already-tested packages
           ALL_PKGS=$(go list -tags="$GO_TAGS" ./internal/... ./cmd/pebble ./cmd/libbothub)
-          COVERED_PKGS=$(go list -tags="$GO_TAGS" ./internal/channel/... ./internal/hub/... "${RACE_PKGS[@]}")
+          COVERED_PKGS=$(go list -tags="$GO_TAGS" ./internal/channel/... ./internal/hub/... ./internal/archcheck ./internal/i18ncheck ./internal/nativecheck ./internal/webcheck "${RACE_PKGS[@]}")
           REMAINING_PKGS=$(comm -23 <(printf '%s\n' "$ALL_PKGS" | sort -u) <(printf '%s\n' "$COVERED_PKGS" | sort -u))
           if [ -n "$REMAINING_PKGS" ]; then
             echo "$REMAINING_PKGS" | xargs go test -timeout=8m -count=1 -tags="$GO_TAGS"
@@ -215,6 +276,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: true
 
       - name: Cache cross-compile Go build
         uses: actions/cache@v4
@@ -234,14 +296,27 @@ jobs:
           GO_TAGS=$(grep -v '^#' scripts/go-build-tags.txt | grep -v '^$' | paste -sd, -)
           TMP_DIR=$(mktemp -d)
           trap 'rm -rf "$TMP_DIR"' EXIT
-          for arch in amd64 arm64; do
-            CGO_ENABLED=0 GOOS=windows GOARCH="$arch" go build -trimpath -tags="$GO_TAGS" -o "$TMP_DIR/pebble-windows-$arch.exe" ./cmd/pebble
-            CGO_ENABLED=0 GOOS=windows GOARCH="$arch" go build -trimpath -tags="$GO_TAGS" -o "$TMP_DIR/bot-hub-desktop-windows-$arch.exe" ./cmd/bot-hub-desktop
-            CGO_ENABLED=0 GOOS=windows GOARCH="$arch" go vet -tags="$GO_TAGS" ./internal/... ./cmd/pebble ./cmd/bot-hub-desktop
-          done
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go test -tags="$GO_TAGS" -exec=true ./internal/... ./cmd/pebble ./cmd/bot-hub-desktop
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -tags="$GO_TAGS" -o "$TMP_DIR/pebble-linux-arm64" ./cmd/pebble
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -tags="$GO_TAGS,purego" -o "$TMP_DIR/bot-hub-desktop-linux-arm64" ./cmd/bot-hub-desktop
+          (
+            CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -tags="$GO_TAGS" -o "$TMP_DIR/pebble-windows-amd64.exe" ./cmd/pebble
+            CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -tags="$GO_TAGS" -o "$TMP_DIR/bot-hub-desktop-windows-amd64.exe" ./cmd/bot-hub-desktop
+            CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet -tags="$GO_TAGS" ./internal/... ./cmd/pebble ./cmd/bot-hub-desktop
+            CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go test -tags="$GO_TAGS" -exec=true ./internal/... ./cmd/pebble ./cmd/bot-hub-desktop
+          ) &
+          p_win_amd64=$!
+          (
+            CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -tags="$GO_TAGS" -o "$TMP_DIR/pebble-windows-arm64.exe" ./cmd/pebble
+            CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go build -trimpath -tags="$GO_TAGS" -o "$TMP_DIR/bot-hub-desktop-windows-arm64.exe" ./cmd/bot-hub-desktop
+            CGO_ENABLED=0 GOOS=windows GOARCH=arm64 go vet -tags="$GO_TAGS" ./internal/... ./cmd/pebble ./cmd/bot-hub-desktop
+          ) &
+          p_win_arm64=$!
+          (
+            CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -tags="$GO_TAGS" -o "$TMP_DIR/pebble-linux-arm64" ./cmd/pebble
+            CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -tags="$GO_TAGS,purego" -o "$TMP_DIR/bot-hub-desktop-linux-arm64" ./cmd/bot-hub-desktop
+          ) &
+          p_linux_arm64=$!
+          wait "$p_win_amd64"
+          wait "$p_win_arm64"
+          wait "$p_linux_arm64"
 
   verify-wails:
     needs: changes
@@ -262,6 +337,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: true
 
       - name: Build Web UI
         run: cd web && npm ci && npm run build
@@ -283,6 +359,7 @@ jobs:
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: true
 
       - name: Build and test Windows binaries and core packages
         shell: pwsh
