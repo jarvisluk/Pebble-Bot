@@ -69,8 +69,9 @@ type claudeEvent struct {
 	Subtype         string   `json:"subtype"`
 	SessionID       string   `json:"session_id"`
 	Model           string   `json:"model"`
-	ParentToolUseID string   `json:"parent_tool_use_id"`
-	IsSidechain     bool     `json:"isSidechain"`
+	ParentToolUseID string          `json:"parent_tool_use_id"`
+	IsSidechain     bool            `json:"isSidechain"`
+	RateLimitInfo   json.RawMessage `json:"rate_limit_info"`
 	SlashCommands   []string `json:"slash_commands"`
 	Skills          []string `json:"skills"`
 	RequestID       string   `json:"request_id"`
@@ -863,6 +864,8 @@ func (h *ClaudeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResu
 						_ = p.send(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": reqID, "response": map[string]any{"behavior": "deny", "message": reason}}})
 					}
 				}()
+			case "rate_limit_event":
+				recordClaudeRateLimitEvent(evt.RateLimitInfo)
 			case "system":
 				if evt.Subtype == "init" {
 					if m := strings.TrimSpace(evt.Model); m != "" {

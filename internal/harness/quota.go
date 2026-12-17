@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -71,15 +70,19 @@ type HarnessQuota struct {
 }
 
 const (
-	quotaCacheTTL     = 60 * time.Second
-	quotaErrCacheTTL  = 15 * time.Second
-	quotaProbeTimeout = 15 * time.Second
+	quotaCacheTTL           = 180 * time.Second
+	quotaMinRefreshInterval = 30 * time.Second
+	quotaErrCacheTTL        = 60 * time.Second
+	quotaRateLimitBackoff   = 5 * time.Minute
+	quotaCircuitBreakTTL    = 15 * time.Minute
+	quotaProbeTimeout       = 15 * time.Second
 )
 
 type quotaCacheEntry struct {
-	quota   HarnessQuota
-	fetched time.Time
-	ttl     time.Duration
+	quota         HarnessQuota
+	fetched       time.Time
+	ttl           time.Duration
+	circuitBroken bool
 }
 
 type quotaInflightCall struct {
@@ -88,21 +91,26 @@ type quotaInflightCall struct {
 }
 
 var (
-	quotaCacheMu     sync.Mutex
-	quotaCache       = make(map[string]quotaCacheEntry)
-	quotaInflight    = make(map[string]*quotaInflightCall)
-	quotaExecFunc    = defaultQuotaExec
-	quotaHTTPClient  = &http.Client{Timeout: 10 * time.Second}
-	quotaCodexRPCFn  = defaultQueryCodexRateLimits
-	quotaClaudeTokFn = defaultReadClaudeOAuthToken
-	claudeUsageURL   = "https://api.anthropic.com/api/oauth/usage"
-	deepseekBalURL   = "https://api.deepseek.com/user/balance"
+	quotaCacheMu        sync.Mutex
+	quotaCache          = make(map[string]quotaCacheEntry)
+	quotaInflight       = make(map[string]*quotaInflightCall)
+	claudePassiveMu     sync.RWMutex
+	claudePassiveQuota  *HarnessQuota
+	quotaExecFunc       = defaultQuotaExec
+	quotaHTTPClient     = &http.Client{Timeout: 10 * time.Second}
+	quotaCodexRPCFn     = defaultQueryCodexRateLimits
+	deepseekBalURL      = "https://api.deepseek.com/user/balance"
+	xaiManagementBase   = "https://management-api.x.ai"
+	quotaNowFunc        = time.Now
 )
 
 func InvalidateQuotaCache() {
 	quotaCacheMu.Lock()
 	clear(quotaCache)
 	quotaCacheMu.Unlock()
+	claudePassiveMu.Lock()
+	claudePassiveQuota = nil
+	claudePassiveMu.Unlock()
 }
 
 func defaultQuotaExec(ctx context.Context, bin string, args ...string) (int, []byte, []byte, error) {
@@ -146,15 +154,24 @@ func QueryAllHarnessQuotas(ctx context.Context, reg *Registry, forceRefresh bool
 	return results
 }
 
-// QueryHarnessQuota returns the quota snapshot for a single harness with TTL caching and single-flight coalescing.
+// QueryHarnessQuota returns the quota snapshot for a single harness with TTL caching,
+// a minimum refresh cooldown floor, and single-flight coalescing.
 func QueryHarnessQuota(ctx context.Context, kind, label string, forceRefresh bool) HarnessQuota {
 	kind = strings.TrimSpace(kind)
 	if label == "" {
 		label = kind
 	}
-	if !forceRefresh {
-		quotaCacheMu.Lock()
-		if ent, ok := quotaCache[kind]; ok && time.Since(ent.fetched) < ent.ttl {
+	now := quotaNowFunc()
+
+	quotaCacheMu.Lock()
+	if ent, ok := quotaCache[kind]; ok {
+		age := now.Sub(ent.fetched)
+		withinTTL := age < ent.ttl
+		// Enforce a hard cooldown floor even on forceRefresh (?fresh=1), and respect circuit-breakers
+		// (e.g. HTTP 403 / account restriction) so rapid refresh clicks cannot trigger abuse protections.
+		mustServeCache := (!forceRefresh && withinTTL) ||
+			(forceRefresh && withinTTL && (age < quotaMinRefreshInterval || ent.circuitBroken))
+		if mustServeCache {
 			q := ent.quota
 			q.Cached = true
 			if q.Label == "" {
@@ -163,32 +180,28 @@ func QueryHarnessQuota(ctx context.Context, kind, label string, forceRefresh boo
 			quotaCacheMu.Unlock()
 			return q
 		}
-		if call, ok := quotaInflight[kind]; ok {
-			quotaCacheMu.Unlock()
-			select {
-			case <-call.done:
-				q := call.quota
-				q.Cached = true
-				return q
-			case <-ctx.Done():
-				return HarnessQuota{
-					HarnessID: kind,
-					Label:     label,
-					Status:    "error",
-					ErrorCode: "timeout",
-					Error:     "Quota query timed out",
-					FetchedAt: time.Now().UTC().Format(time.RFC3339),
-				}
+	}
+	if call, ok := quotaInflight[kind]; ok {
+		quotaCacheMu.Unlock()
+		select {
+		case <-call.done:
+			q := call.quota
+			q.Cached = true
+			return q
+		case <-ctx.Done():
+			return HarnessQuota{
+				HarnessID: kind,
+				Label:     label,
+				Status:    "error",
+				ErrorCode: "timeout",
+				Error:     "Quota query timed out",
+				FetchedAt: quotaNowFunc().UTC().Format(time.RFC3339),
 			}
 		}
-		call := &quotaInflightCall{done: make(chan struct{})}
-		quotaInflight[kind] = call
-		quotaCacheMu.Unlock()
-		return finishQuotaInflight(ctx, kind, label, call)
 	}
-
-	quotaCacheMu.Lock()
-	delete(quotaCache, kind)
+	if forceRefresh {
+		delete(quotaCache, kind)
+	}
 	call := &quotaInflightCall{done: make(chan struct{})}
 	quotaInflight[kind] = call
 	quotaCacheMu.Unlock()
@@ -200,18 +213,32 @@ func finishQuotaInflight(ctx context.Context, kind, label string, call *quotaInf
 	defer cancel()
 	q := queryHarnessQuotaLive(probeCtx, kind, label)
 	if q.FetchedAt == "" {
-		q.FetchedAt = time.Now().UTC().Format(time.RFC3339)
+		q.FetchedAt = quotaNowFunc().UTC().Format(time.RFC3339)
 	}
 	ttl := quotaCacheTTL
+	circuitBroken := false
 	if q.Status == "error" {
-		ttl = quotaErrCacheTTL
+		switch q.ErrorCode {
+		case "account_restricted":
+			ttl = quotaCircuitBreakTTL
+			circuitBroken = true
+		case "rate_limited":
+			ttl = quotaRateLimitBackoff
+		default:
+			ttl = quotaErrCacheTTL
+		}
 	}
 	call.quota = q
 	quotaCacheMu.Lock()
 	if quotaInflight[kind] == call {
 		delete(quotaInflight, kind)
 	}
-	quotaCache[kind] = quotaCacheEntry{quota: q, fetched: time.Now(), ttl: ttl}
+	quotaCache[kind] = quotaCacheEntry{
+		quota:         q,
+		fetched:       quotaNowFunc(),
+		ttl:           ttl,
+		circuitBroken: circuitBroken,
+	}
 	close(call.done)
 	quotaCacheMu.Unlock()
 	return q
@@ -242,7 +269,7 @@ func queryHarnessQuotaLive(ctx context.Context, kind, label string) HarnessQuota
 	case "claude":
 		return queryClaudeQuota(ctx, base)
 	case "grok":
-		return queryGrokQuota(ctx, binPath, base)
+		return queryGrokQuota(ctx, base)
 	case "dsh":
 		return queryDshQuota(ctx, base)
 	case "pi":
@@ -312,6 +339,32 @@ func isAuthErrorText(s string) bool {
 		strings.Contains(low, "authentication required")
 }
 
+func isAccountRestrictedText(s string) bool {
+	low := strings.ToLower(s)
+	return strings.Contains(low, "403") ||
+		strings.Contains(low, "disabled in this account") ||
+		strings.Contains(low, "terms of service") ||
+		strings.Contains(low, "account suspended") ||
+		strings.Contains(low, "not eligible") ||
+		strings.Contains(low, "appeal")
+}
+
+func isRateLimitErrorText(s string) bool {
+	low := strings.ToLower(s)
+	return strings.Contains(low, "429") ||
+		strings.Contains(low, "rate limit") ||
+		strings.Contains(low, "too many requests") ||
+		strings.Contains(low, "resource_exhausted")
+}
+
+func isAgyAPIKeyUnsupportedText(code int, s string) bool {
+	low := strings.ToLower(s)
+	if strings.Contains(low, "gemini api key") || strings.Contains(low, "ai studio") {
+		return true
+	}
+	return code == 2 && strings.TrimSpace(os.Getenv("GEMINI_API_KEY")) != ""
+}
+
 // --- Antigravity CLI (agy) ---
 
 type agyUsageResponse struct {
@@ -349,6 +402,23 @@ func queryAgyQuota(ctx context.Context, binPath string, base HarnessQuota) Harne
 			base.Error = "agy usage timed out"
 			return base
 		}
+		if isAgyAPIKeyUnsupportedText(code, combined) {
+			base.Status = "api_key"
+			base.ErrorCode = "api_key_metered"
+			return base
+		}
+		if isAccountRestrictedText(combined) {
+			base.Status = "error"
+			base.ErrorCode = "account_restricted"
+			base.Error = quotaErrorSummary(combined, 240)
+			return base
+		}
+		if isRateLimitErrorText(combined) {
+			base.Status = "error"
+			base.ErrorCode = "rate_limited"
+			base.Error = quotaErrorSummary(combined, 180)
+			return base
+		}
 		if isAuthErrorText(combined) {
 			base.Status = "needs_login"
 			base.ErrorCode = "needs_login"
@@ -364,6 +434,17 @@ func queryAgyQuota(ctx context.Context, binPath string, base HarnessQuota) Harne
 	}
 	rawJSON := extractJSONObject(stdout)
 	if len(rawJSON) == 0 {
+		if isAgyAPIKeyUnsupportedText(code, combined) {
+			base.Status = "api_key"
+			base.ErrorCode = "api_key_metered"
+			return base
+		}
+		if isAccountRestrictedText(combined) {
+			base.Status = "error"
+			base.ErrorCode = "account_restricted"
+			base.Error = quotaErrorSummary(combined, 240)
+			return base
+		}
 		if isAuthErrorText(combined) {
 			base.Status = "needs_login"
 			base.ErrorCode = "needs_login"
@@ -383,6 +464,18 @@ func queryAgyQuota(ctx context.Context, binPath string, base HarnessQuota) Harne
 		return base
 	}
 	if strings.EqualFold(parsed.Status, "ERROR") || parsed.Error != "" {
+		if isAccountRestrictedText(parsed.Error) {
+			base.Status = "error"
+			base.ErrorCode = "account_restricted"
+			base.Error = quotaErrorSummary(parsed.Error, 240)
+			return base
+		}
+		if isRateLimitErrorText(parsed.Error) {
+			base.Status = "error"
+			base.ErrorCode = "rate_limited"
+			base.Error = quotaErrorSummary(parsed.Error, 180)
+			return base
+		}
 		if isAuthErrorText(parsed.Error) {
 			base.Status = "needs_login"
 			base.ErrorCode = "needs_login"
@@ -685,252 +778,266 @@ func queryCodexQuota(ctx context.Context, binPath string, base HarnessQuota) Har
 	return base
 }
 
-// --- Anthropic Claude Code (OAuth usage API) ---
+// --- Anthropic Claude Code (passive official stream-json rate_limit_event only) ---
+// Per Anthropic's Claude Code Legal & Compliance policy, third-party tools must NEVER read
+// local Claude OAuth credentials or call api.anthropic.com/api/oauth/usage directly.
+// Pebble only captures official rate_limit_event payloads emitted passively by the unmodified
+// `claude -p --output-format stream-json` CLI during normal sessions.
 
-type claudeOAuthCreds struct {
-	ClaudeAiOauth struct {
-		AccessToken      string `json:"accessToken"`
-		SubscriptionType string `json:"subscriptionType"`
-		RateLimitTier    string `json:"rateLimitTier"`
-	} `json:"claudeAiOauth"`
-}
-
-func defaultReadClaudeOAuthToken(ctx context.Context) (token, plan string, ok bool) {
-	if cfgDir := claudeConfigDir(); cfgDir != "" {
-		if data, err := os.ReadFile(filepath.Join(cfgDir, ".credentials.json")); err == nil && len(data) > 0 {
-			var creds claudeOAuthCreds
-			if json.Unmarshal(data, &creds) == nil && strings.TrimSpace(creds.ClaudeAiOauth.AccessToken) != "" {
-				return strings.TrimSpace(creds.ClaudeAiOauth.AccessToken), strings.TrimSpace(creds.ClaudeAiOauth.SubscriptionType), true
-			}
-		}
-	}
-	if runtime.GOOS == "darwin" {
-		cctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(cctx, "security", "find-generic-password", "-s", "Claude Code-credentials", "-w")
-		out, err := cmd.Output()
-		if err == nil && len(out) > 0 {
-			var creds claudeOAuthCreds
-			if json.Unmarshal(out, &creds) == nil && strings.TrimSpace(creds.ClaudeAiOauth.AccessToken) != "" {
-				return strings.TrimSpace(creds.ClaudeAiOauth.AccessToken), strings.TrimSpace(creds.ClaudeAiOauth.SubscriptionType), true
-			}
-		}
-	}
-	return "", "", false
-}
-
-type claudeUsageWindow struct {
+type claudePassiveWindow struct {
 	Utilization *float64 `json:"utilization"`
-	ResetsAt    string   `json:"resets_at"`
+	UsedPercent *float64 `json:"used_percentage"`
+	ResetsAt    any      `json:"resets_at"`
+	ResetsAtCC  any      `json:"resetsAt"`
 }
 
-type claudeOAuthUsageResp struct {
-	FiveHour           *claudeUsageWindow `json:"five_hour"`
-	SevenDay           *claudeUsageWindow `json:"seven_day"`
-	SevenDaySonnet     *claudeUsageWindow `json:"seven_day_sonnet"`
-	SevenDayOpus       *claudeUsageWindow `json:"seven_day_opus"`
-	SevenDayOAuthApps  *claudeUsageWindow `json:"seven_day_oauth_apps"`
-	ExtraUsage         *struct {
-		IsEnabled    bool     `json:"is_enabled"`
-		MonthlyLimit *float64 `json:"monthly_limit"`
-		UsedCredits  *float64 `json:"used_credits"`
-		Utilization  *float64 `json:"utilization"`
-	} `json:"extra_usage"`
-}
-
-func fetchAnthropicOAuthQuota(ctx context.Context, token, plan string, base HarnessQuota) HarnessQuota {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, claudeUsageURL, nil)
-	if err != nil {
-		base.Status = "error"
-		base.ErrorCode = "fetch_failed"
-		base.Error = err.Error()
-		return base
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("anthropic-beta", "oauth-2025-04-20")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "claude-code/1.0")
-
-	resp, err := quotaHTTPClient.Do(req)
-	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			base.Status = "error"
-			base.ErrorCode = "timeout"
-			base.Error = "Claude usage request timed out"
-			return base
+func parsePassiveResetTime(v any) string {
+	switch t := v.(type) {
+	case string:
+		return strings.TrimSpace(t)
+	case float64:
+		if t > 1e12 {
+			return time.UnixMilli(int64(t)).UTC().Format(time.RFC3339)
 		}
-		base.Status = "error"
-		base.ErrorCode = "fetch_failed"
-		base.Error = quotaErrorSummary(err.Error(), 180)
-		return base
+		if t > 0 {
+			return time.Unix(int64(t), 0).UTC().Format(time.RFC3339)
+		}
+	case json.Number:
+		if n, err := t.Int64(); err == nil && n > 0 {
+			if n > 1e12 {
+				return time.UnixMilli(n).UTC().Format(time.RFC3339)
+			}
+			return time.Unix(n, 0).UTC().Format(time.RFC3339)
+		}
 	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		base.Status = "needs_login"
-		base.ErrorCode = "needs_login"
-		base.AuthStatus = "needs_login"
-		return base
+	return ""
+}
+
+func passiveWindowPercent(w *claudePassiveWindow) (float64, bool) {
+	if w == nil {
+		return 0, false
 	}
-	if resp.StatusCode >= 400 {
-		base.Status = "error"
-		base.ErrorCode = "fetch_failed"
-		base.Error = fmt.Sprintf("Anthropic usage API returned HTTP %d", resp.StatusCode)
-		return base
+	var raw float64
+	switch {
+	case w.UsedPercent != nil:
+		raw = *w.UsedPercent
+	case w.Utilization != nil:
+		raw = *w.Utilization
+		if raw >= 0 && raw <= 1.0 {
+			raw *= 100.0
+		}
+	default:
+		return 0, false
 	}
-	var parsed claudeOAuthUsageResp
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		base.Status = "error"
-		base.ErrorCode = "fetch_failed"
-		base.Error = "Failed to parse Anthropic usage response"
-		return base
+	return raw, true
+}
+
+func recordClaudeRateLimitEvent(raw json.RawMessage) {
+	if len(raw) == 0 {
+		return
+	}
+	var info struct {
+		RateLimitType  string               `json:"rateLimitType"`
+		Utilization    *float64             `json:"utilization"`
+		ResetsAt       any                  `json:"resetsAt"`
+		UnifiedWindows map[string]*claudePassiveWindow `json:"unifiedWindows"`
+		FiveHour       *claudePassiveWindow `json:"five_hour"`
+		SevenDay       *claudePassiveWindow `json:"seven_day"`
+	}
+	if json.Unmarshal(raw, &info) != nil {
+		return
 	}
 
-	addWindow := func(buckets *[]QuotaBucket, id, label, win string, w *claudeUsageWindow) {
-		if w == nil || w.Utilization == nil {
+	var buckets []QuotaBucket
+	addWin := func(id, label, win string, w *claudePassiveWindow) {
+		used, ok := passiveWindowPercent(w)
+		if !ok {
 			return
 		}
-		used := *w.Utilization
-		rem := 100.0 - used
-		*buckets = append(*buckets, QuotaBucket{
+		resetAt := parsePassiveResetTime(w.ResetsAt)
+		if resetAt == "" {
+			resetAt = parsePassiveResetTime(w.ResetsAtCC)
+		}
+		buckets = append(buckets, QuotaBucket{
 			ID:               id,
 			Label:            label,
 			Window:           win,
 			UsedPercent:      ptrFloat(used),
-			RemainingPercent: ptrFloat(rem),
-			ResetAt:          strings.TrimSpace(w.ResetsAt),
+			RemainingPercent: ptrFloat(100.0 - used),
+			ResetAt:          resetAt,
 		})
 	}
 
-	var buckets []QuotaBucket
-	addWindow(&buckets, "five_hour", "5-Hour Limit", "5h", parsed.FiveHour)
-	addWindow(&buckets, "seven_day", "Weekly Limit", "weekly", parsed.SevenDay)
-	addWindow(&buckets, "seven_day_sonnet", "Weekly Sonnet", "weekly", parsed.SevenDaySonnet)
-	addWindow(&buckets, "seven_day_opus", "Weekly Opus", "weekly", parsed.SevenDayOpus)
-	addWindow(&buckets, "seven_day_oauth_apps", "Weekly OAuth Apps", "weekly", parsed.SevenDayOAuthApps)
+	if len(info.UnifiedWindows) > 0 {
+		addWin("five_hour", "5-Hour Limit", "5h", info.UnifiedWindows["five_hour"])
+		addWin("seven_day", "Weekly Limit", "weekly", info.UnifiedWindows["seven_day"])
+		addWin("seven_day_sonnet", "Weekly Sonnet", "weekly", info.UnifiedWindows["seven_day_sonnet"])
+		addWin("seven_day_opus", "Weekly Opus", "weekly", info.UnifiedWindows["seven_day_opus"])
+	} else {
+		addWin("five_hour", "5-Hour Limit", "5h", info.FiveHour)
+		addWin("seven_day", "Weekly Limit", "weekly", info.SevenDay)
+	}
+	if len(buckets) == 0 && info.Utilization != nil {
+		used := *info.Utilization
+		if used >= 0 && used <= 1.0 {
+			used *= 100.0
+		}
+		winKey, label := "window", "Usage Limit"
+		switch strings.ToLower(strings.TrimSpace(info.RateLimitType)) {
+		case "five_hour":
+			winKey, label = "5h", "5-Hour Limit"
+		case "seven_day":
+			winKey, label = "weekly", "Weekly Limit"
+		}
+		buckets = append(buckets, QuotaBucket{
+			ID:               cmpOr(strings.TrimSpace(info.RateLimitType), "claude-window"),
+			Label:            label,
+			Window:           winKey,
+			UsedPercent:      ptrFloat(used),
+			RemainingPercent: ptrFloat(100.0 - used),
+			ResetAt:          parsePassiveResetTime(info.ResetsAt),
+		})
+	}
+	if len(buckets) == 0 {
+		return
+	}
 
-	if len(buckets) > 0 {
-		base.Groups = []QuotaGroup{{
+	snap := HarnessQuota{
+		HarnessID:  "claude",
+		Label:      "Claude Code",
+		Installed:  true,
+		AuthStatus: "ready",
+		Status:     "ok",
+		Source:     "claude_stream_passive",
+		Groups: []QuotaGroup{{
 			ID:      "claude",
 			Name:    "Claude",
 			Buckets: buckets,
-		}}
+		}},
+		FetchedAt: quotaNowFunc().UTC().Format(time.RFC3339),
 	}
-	if parsed.ExtraUsage != nil && parsed.ExtraUsage.IsEnabled {
-		cb := &QuotaCreditBalance{
-			Currency:   "USD",
-			HasCredits: true,
-		}
-		if parsed.ExtraUsage.UsedCredits != nil {
-			cb.Used = ptrRawFloat(*parsed.ExtraUsage.UsedCredits / 100.0)
-		}
-		if parsed.ExtraUsage.MonthlyLimit != nil {
-			cb.Limit = ptrRawFloat(*parsed.ExtraUsage.MonthlyLimit / 100.0)
-		}
-		base.Credits = cb
-	}
-	if plan != "" {
-		base.Plan = plan
-	}
-	base.Status = "ok"
-	base.AuthStatus = "ready"
-	return base
+	claudePassiveMu.Lock()
+	claudePassiveQuota = &snap
+	claudePassiveMu.Unlock()
+	quotaCacheMu.Lock()
+	delete(quotaCache, "claude")
+	quotaCacheMu.Unlock()
 }
 
-func queryClaudeQuota(ctx context.Context, base HarnessQuota) HarnessQuota {
-	base.Source = "claude_oauth"
-	if token, plan, ok := quotaClaudeTokFn(ctx); ok && token != "" {
-		return fetchAnthropicOAuthQuota(ctx, token, plan, base)
+func cmpOr(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+func queryClaudeQuota(_ context.Context, base HarnessQuota) HarnessQuota {
+	claudePassiveMu.RLock()
+	var snap *HarnessQuota
+	if claudePassiveQuota != nil {
+		cp := *claudePassiveQuota
+		snap = &cp
+	}
+	claudePassiveMu.RUnlock()
+	if snap != nil {
+		snap.Label = base.Label
+		snap.Installed = base.Installed
+		return *snap
 	}
 	if strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")) != "" {
 		base.Status = "api_key"
 		base.ErrorCode = "api_key_metered"
 		return base
 	}
-	base.Status = "needs_login"
-	base.ErrorCode = "needs_login"
-	base.AuthStatus = "needs_login"
+	if base.AuthStatus == "needs_login" {
+		base.Status = "needs_login"
+		base.ErrorCode = "needs_login"
+		return base
+	}
+	base.Status = "unsupported"
+	base.ErrorCode = "quota_unsupported"
 	return base
 }
 
-// --- xAI Grok CLI (grok usage --json) ---
+// --- xAI Grok CLI (official xAI Management API when configured; SuperGrok is interactive /usage only) ---
 
-func queryGrokQuota(ctx context.Context, binPath string, base HarnessQuota) HarnessQuota {
-	base.Source = "grok_cli"
-	if strings.TrimSpace(os.Getenv("XAI_API_KEY")) != "" && base.AuthStatus == "ready" {
-		// Check if user only has API key (no ~/.grok/auth.json)
-		home, _ := os.UserHomeDir()
-		if home == "" || !nonEmptyFile(filepath.Join(home, ".grok", "auth.json")) {
-			base.Status = "api_key"
-			base.ErrorCode = "api_key_metered"
+func queryGrokQuota(ctx context.Context, base HarnessQuota) HarnessQuota {
+	mgmtKey := strings.TrimSpace(os.Getenv("XAI_MANAGEMENT_KEY"))
+	teamID := strings.TrimSpace(os.Getenv("XAI_TEAM_ID"))
+	if mgmtKey != "" && teamID != "" {
+		base.Source = "xai_management_api"
+		endpoint := strings.TrimRight(xaiManagementBase, "/") + "/v1/billing/teams/" + teamID + "/prepaid/balance"
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			base.Status = "error"
+			base.ErrorCode = "fetch_failed"
+			base.Error = err.Error()
 			return base
 		}
-	}
-	code, stdout, stderr, err := quotaExecFunc(ctx, binPath, "usage", "--json")
-	combined := strings.TrimSpace(string(stdout) + "\n" + string(stderr))
-	if err != nil || code != 0 {
-		low := strings.ToLower(combined)
-		if strings.Contains(low, "run /usage inside grok") || strings.Contains(low, "can't show your plan's usage here yet") {
-			base.Status = "unsupported"
-			base.ErrorCode = "quota_unsupported"
-			base.Error = quotaErrorSummary(combined, 180)
+		req.Header.Set("Authorization", "Bearer "+mgmtKey)
+		req.Header.Set("Accept", "application/json")
+		resp, err := quotaHTTPClient.Do(req)
+		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				base.Status = "error"
+				base.ErrorCode = "timeout"
+				base.Error = "xAI billing request timed out"
+				return base
+			}
+			base.Status = "error"
+			base.ErrorCode = "fetch_failed"
+			base.Error = quotaErrorSummary(err.Error(), 180)
 			return base
 		}
-		if isAuthErrorText(combined) || base.AuthStatus == "needs_login" {
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 			base.Status = "needs_login"
 			base.ErrorCode = "needs_login"
 			base.AuthStatus = "needs_login"
 			return base
 		}
-		if errors.Is(err, context.DeadlineExceeded) {
+		if resp.StatusCode >= 400 {
 			base.Status = "error"
-			base.ErrorCode = "timeout"
-			base.Error = "grok usage timed out"
+			base.ErrorCode = "fetch_failed"
+			base.Error = fmt.Sprintf("xAI Management API returned HTTP %d", resp.StatusCode)
 			return base
 		}
-		base.Status = "error"
-		base.ErrorCode = "fetch_failed"
-		base.Error = quotaErrorSummary(combined, 180)
-		return base
-	}
-	rawJSON := extractJSONObject(stdout)
-	if len(rawJSON) == 0 {
+		var parsed map[string]any
+		if json.Unmarshal(body, &parsed) != nil {
+			base.Status = "error"
+			base.ErrorCode = "fetch_failed"
+			base.Error = "Failed to parse xAI billing response"
+			return base
+		}
+		if total, ok := parsed["total"].(map[string]any); ok {
+			if rawVal, ok := total["val"].(string); ok && strings.TrimSpace(rawVal) != "" {
+				if cents, perr := strconv.ParseFloat(strings.TrimSpace(rawVal), 64); perr == nil {
+					usd := cents / 100.0
+					base.Credits = &QuotaCreditBalance{
+						Currency:     "USD",
+						Balance:      ptrRawFloat(usd),
+						HasCredits:   usd > 0,
+						DisplayValue: fmt.Sprintf("$%.2f", usd),
+					}
+					base.Status = "ok"
+					base.AuthStatus = "ready"
+					return base
+				}
+			}
+		}
 		base.Status = "unsupported"
 		base.ErrorCode = "quota_unsupported"
 		return base
 	}
-	var raw map[string]any
-	if json.Unmarshal(rawJSON, &raw) != nil {
-		base.Status = "error"
-		base.ErrorCode = "fetch_failed"
-		base.Error = "Failed to parse grok usage JSON"
+	if strings.TrimSpace(os.Getenv("XAI_API_KEY")) != "" {
+		base.Status = "api_key"
+		base.ErrorCode = "api_key_metered"
 		return base
 	}
-	if plan, ok := raw["plan"].(string); ok && strings.TrimSpace(plan) != "" {
-		base.Plan = strings.TrimSpace(plan)
-	}
-	var buckets []QuotaBucket
-	if pct, ok := toFloat(raw["usedPercent"]); ok {
-		buckets = append(buckets, QuotaBucket{
-			ID:               "grok-plan",
-			Label:            "Plan Usage",
-			UsedPercent:      ptrFloat(pct),
-			RemainingPercent: ptrFloat(100.0 - pct),
-			ResetAt:          stringField(raw, "resetAt", "resetsAt", "reset_time"),
-		})
-	} else if rem, ok := toFloat(raw["remainingPercent"]); ok {
-		buckets = append(buckets, QuotaBucket{
-			ID:               "grok-plan",
-			Label:            "Plan Usage",
-			UsedPercent:      ptrFloat(100.0 - rem),
-			RemainingPercent: ptrFloat(rem),
-			ResetAt:          stringField(raw, "resetAt", "resetsAt", "reset_time"),
-		})
-	}
-	if len(buckets) > 0 {
-		base.Groups = []QuotaGroup{{ID: "grok", Name: "Grok", Buckets: buckets}}
-		base.Status = "ok"
-		base.AuthStatus = "ready"
+	if base.AuthStatus == "needs_login" {
+		base.Status = "needs_login"
+		base.ErrorCode = "needs_login"
 		return base
 	}
 	base.Status = "unsupported"
@@ -1019,32 +1126,9 @@ func queryDshQuota(ctx context.Context, base HarnessQuota) HarnessQuota {
 }
 
 // --- Pi Coding Agent (pi) ---
+// Pi has no official unified quota CLI or API; never inspect ~/.pi/agent/auth.json for OAuth tokens.
 
-func queryPiQuota(ctx context.Context, base HarnessQuota) HarnessQuota {
-	agentDir := strings.TrimSpace(os.Getenv("PI_CODING_AGENT_DIR"))
-	if agentDir == "" {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			agentDir = filepath.Join(home, ".pi", "agent")
-		}
-	}
-	if agentDir != "" {
-		if data, err := os.ReadFile(filepath.Join(agentDir, "auth.json")); err == nil && len(data) > 0 {
-			var authMap map[string]map[string]any
-			if json.Unmarshal(data, &authMap) == nil {
-				if anth, ok := authMap["anthropic"]; ok {
-					if tok := stringField(anth, "access", "accessToken", "access_token"); tok != "" && stringField(anth, "type") == "oauth" {
-						base.Source = "claude_oauth"
-						return fetchAnthropicOAuthQuota(ctx, tok, "", base)
-					}
-				}
-				if len(authMap) > 0 {
-					base.Status = "api_key"
-					base.ErrorCode = "api_key_metered"
-					return base
-				}
-			}
-		}
-	}
+func queryPiQuota(_ context.Context, base HarnessQuota) HarnessQuota {
 	base.Status = "unsupported"
 	base.ErrorCode = "quota_unsupported"
 	return base
