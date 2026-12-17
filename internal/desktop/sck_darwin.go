@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 )
 
@@ -34,7 +35,9 @@ type sckSession struct {
 	codecDesc    []byte
 	setBitrateFn func(unsafe.Pointer, int)
 	forceKeyframeFn,
+	wakeFn,
 	stopFn func(unsafe.Pointer)
+	lastWakeNs atomic.Int64
 }
 
 var (
@@ -42,6 +45,7 @@ var (
 	sckStartDisplayFn  func(handle cgo.Handle, displayID uint32, w, h, fps, bitrateKbps, isHEVC int) (unsafe.Pointer, error)
 	sckSetBitrateFn    = cgoSCKSetBitrate
 	sckForceKeyframeFn = cgoSCKForceKeyframe
+	sckWakeFn          = cgoSCKWake
 	sckStopFn          = cgoSCKStop
 	sckPrewarmFn       = cgoSCKPrewarm
 )
@@ -67,6 +71,9 @@ func cgoSCKSetBitrate(ptr unsafe.Pointer, kbps int) {
 }
 func cgoSCKForceKeyframe(ptr unsafe.Pointer) {
 	C.bh_sck_force_keyframe(ptr)
+}
+func cgoSCKWake(ptr unsafe.Pointer) {
+	C.bh_sck_wake(ptr)
 }
 func cgoSCKStop(ptr unsafe.Pointer) {
 	C.bh_sck_stop(ptr)
@@ -269,6 +276,29 @@ func (s *sckSession) ForceKeyframe() {
 	}
 	fn(s.ptr)
 }
+func (s *sckSession) WakeCapture() {
+	if s.closed.Load() {
+		return
+	}
+	nowNs := time.Now().UnixNano()
+	prevNs := s.lastWakeNs.Load()
+	if prevNs > 0 && nowNs-prevNs < int64(16*time.Millisecond) {
+		return
+	}
+	if !s.lastWakeNs.CompareAndSwap(prevNs, nowNs) {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed.Load() || s.ptr == nil {
+		return
+	}
+	fn := s.wakeFn
+	if fn == nil {
+		fn = cgoSCKWake
+	}
+	fn(s.ptr)
+}
 func (s *sckSession) stop() {
 	s.closed.Store(true)
 	s.cbMu.Lock()
@@ -294,7 +324,7 @@ func startNativeVideoStream(
 	onReady func(StreamControl),
 	onChunk func(H264Chunk) error,
 ) error {
-	sess := &sckSession{onChunk: onChunk, errCh: make(chan error, 1), skipAnnexB: lazyAnnexBFromContext(ctx), setBitrateFn: sckSetBitrateFn, forceKeyframeFn: sckForceKeyframeFn, stopFn: sckStopFn}
+	sess := &sckSession{onChunk: onChunk, errCh: make(chan error, 1), skipAnnexB: lazyAnnexBFromContext(ctx), setBitrateFn: sckSetBitrateFn, forceKeyframeFn: sckForceKeyframeFn, wakeFn: sckWakeFn, stopFn: sckStopFn}
 	handle := cgo.NewHandle(sess)
 	defer handle.Delete()
 	isHEVC := 0

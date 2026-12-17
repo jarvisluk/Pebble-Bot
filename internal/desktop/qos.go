@@ -153,16 +153,18 @@ const (
 	qosEWMAHoldDuration    = 1500 * time.Millisecond
 	qosFloorStepDownHold   = 4 * time.Second
 	qosSevereStepDownHold  = 2 * time.Second
-	qosRampInterval        = 2 * time.Second
-	qosPresetUpHoldLAN     = 2 * time.Second
-	qosPresetUpHoldWAN     = 3500 * time.Millisecond
-	qosSlowWriteThreshold  = 100 * time.Millisecond
-	qosCatastrophicWrite   = 800 * time.Millisecond
-	qosHealthyWriteMax     = 50 * time.Millisecond
-	qosIdleThreshold       = 5 * time.Second
-	qosIdleResumeGrace     = 1500 * time.Millisecond
-	qosStartupRTTGrace     = 1500 * time.Millisecond
-	qosMinRTTDecayWindow   = 60 * time.Second
+	qosRampInterval            = 2 * time.Second
+	qosLANRecoveryRampInterval = 1 * time.Second
+	qosPresetUpHoldLAN         = 2 * time.Second
+	qosPresetUpHoldWAN         = 3500 * time.Millisecond
+	qosSlowWriteThreshold      = 100 * time.Millisecond
+	qosCatastrophicWrite       = 800 * time.Millisecond
+	qosHealthyWriteMax         = 50 * time.Millisecond
+	qosIdleThreshold           = 5 * time.Second
+	qosIdleResumeGrace         = 1500 * time.Millisecond
+	qosStartupRTTGrace         = 1500 * time.Millisecond
+	qosMinRTTBucketWindow      = 30 * time.Second
+	qosMinRTTDecayWindow       = 60 * time.Second
 	qosEWMAAlpha           = 0.25
 	qosEWMACongestedMs     = 80.0
 	qosEWMAHealthyMs       = 35.0
@@ -186,6 +188,9 @@ type QoSController struct {
 	consecutiveSlow                                                                                           int
 	minRTTMs                                                                                                  float64
 	minRTTAt                                                                                                  time.Time
+	minRTTBucketStart                                                                                         time.Time
+	curMinRTTMs                                                                                               float64
+	prevMinRTTMs                                                                                              float64
 	lastRTTMs                                                                                                 float64
 	rttGradientMs                                                                                             float64
 	extremeEnabled                                                                                            bool
@@ -249,6 +254,11 @@ func (c *QoSController) CurrentBitrateKbps() int {
 	defer c.mu.Unlock()
 	return c.curBitrateKbps
 }
+func (c *QoSController) MinRTTMs() float64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.minRTTMs
+}
 func (c *QoSController) Transport() TransportClass {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -280,6 +290,33 @@ func (c *QoSController) SetProfile(requestedPreset string, maxViewportDim int) Q
 		Reason:          "profile",
 		PrevPreset:      prevPreset,
 		PrevBitrateKbps: prevBitrate,
+	}
+}
+// OnInputActivity wakes QoS state immediately when HID mouse/scroll/key input
+// arrives after an idle pause, clearing stale write EWMA and arming a brief
+// resume grace window so the burst of 60fps wake frames is never misread as
+// congestion.
+func (c *QoSController) OnInputActivity() QoSAction {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	wasIdle := !c.lastActiveWriteAt.IsZero() && now.Sub(c.lastActiveWriteAt) >= qosIdleThreshold
+	c.lastActiveWriteAt = now
+	if !wasIdle {
+		return QoSAction{}
+	}
+	c.ewmaInit, c.ewmaWriteMs, c.consecutiveSlow, c.ewmaHighSince = false, 0, 0, time.Time{}
+	c.idleResumeUntil = now.Add(qosIdleResumeGrace)
+	if c.healthySince.IsZero() {
+		c.healthySince = now
+	}
+	return QoSAction{
+		NewPreset:       c.curPreset,
+		NewBitrateKbps:  c.curBitrateKbps,
+		PrevPreset:      c.curPreset,
+		PrevBitrateKbps: c.curBitrateKbps,
+		Reason:          "hid_input_wake",
+		IdleResume:      true,
 	}
 }
 func (c *QoSController) OnFrameWrite(writeDur time.Duration, isKey bool, frameBytes int) QoSAction {
@@ -406,6 +443,42 @@ func (c *QoSController) isBelowInitialAutoPresetLocked() (string, int, bool) {
 	initPreset, initKbps, _, _ := InitialAutoProfile(c.transport, c.maxViewportDim)
 	return initPreset, initKbps, PresetRank(c.curPreset) < PresetRank(initPreset)
 }
+func (c *QoSController) isBelowInitialAutoBitrateLocked() (int, bool) {
+	if !c.autoMode {
+		return 0, false
+	}
+	initPreset, initKbps, _, _ := InitialAutoProfile(c.transport, c.maxViewportDim)
+	return initKbps, c.curPreset == initPreset && initKbps > 0 && c.curBitrateKbps < initKbps
+}
+func (c *QoSController) updateMinRTTLocked(now time.Time, rttMs float64) {
+	if rttMs <= 0 {
+		return
+	}
+	if c.minRTTBucketStart.IsZero() {
+		c.minRTTBucketStart = now
+		c.curMinRTTMs = rttMs
+		c.prevMinRTTMs = 0
+	} else if elapsed := now.Sub(c.minRTTBucketStart); elapsed >= 2*qosMinRTTBucketWindow {
+		c.minRTTBucketStart = now
+		c.prevMinRTTMs = 0
+		c.curMinRTTMs = rttMs
+	} else if elapsed >= qosMinRTTBucketWindow {
+		c.minRTTBucketStart = now
+		c.prevMinRTTMs = c.curMinRTTMs
+		c.curMinRTTMs = rttMs
+	} else if c.curMinRTTMs <= 0 || rttMs < c.curMinRTTMs {
+		c.curMinRTTMs = rttMs
+	}
+	switch {
+	case c.prevMinRTTMs > 0 && c.curMinRTTMs > 0:
+		c.minRTTMs = min(c.prevMinRTTMs, c.curMinRTTMs)
+	case c.curMinRTTMs > 0:
+		c.minRTTMs = c.curMinRTTMs
+	default:
+		c.minRTTMs = c.prevMinRTTMs
+	}
+	c.minRTTAt = now
+}
 func (c *QoSController) hasSufficientLoadToRampLocked(now time.Time) bool {
 	if c.framesWritten == 0 {
 		return true
@@ -453,11 +526,7 @@ func (c *QoSController) OnClientFeedback(fb QoSFeedback) QoSAction {
 			c.rttGradientMs = 0.5*c.rttGradientMs + 0.5*grad
 		}
 		c.lastRTTMs = fb.RTTMs
-		if c.minRTTMs <= 0 || fb.RTTMs < c.minRTTMs || now.Sub(c.minRTTAt) >= qosMinRTTDecayWindow {
-			c.minRTTMs, c.minRTTAt = fb.RTTMs, now
-		} else if fb.RTTMs < c.minRTTMs*1.15 {
-			c.minRTTAt = now
-		}
+		c.updateMinRTTLocked(now, fb.RTTMs)
 	}
 	if c.isExtremeFeedbackLocked(fb, c.rttGradientMs) || (fb.DecodedFPS <= 5 && (dropRatio >= 0.50 || fb.RTTMs >= 400.0)) {
 		prevPreset, prevBitrate := c.curPreset, c.curBitrateKbps
@@ -514,7 +583,8 @@ func (c *QoSController) OnClientFeedback(fb QoSFeedback) QoSAction {
 		return act
 	}
 	_, _, recoveringPreset := c.isBelowInitialAutoPresetLocked()
-	hasActiveContent := fb.DecodedFPS >= 5 && (recoveringPreset || c.hasSufficientLoadToRampLocked(now))
+	_, recoveringBitrate := c.isBelowInitialAutoBitrateLocked()
+	hasActiveContent := fb.DecodedFPS >= 5 && (recoveringPreset || recoveringBitrate || c.hasSufficientLoadToRampLocked(now))
 	rttHealthy := fb.RTTMs <= 0 || fb.RTTMs < healthyRTT || (c.minRTTMs > 0 && rttInflation < 45.0 && fb.RTTMs < 280.0)
 	if healthy := hasActiveContent && fb.DroppedFrames == 0 && fb.QueueDepth <= 1 && rttHealthy; healthy {
 		c.atFloorSince = time.Time{}
@@ -668,16 +738,34 @@ func (c *QoSController) maybeRampUpLocked(now time.Time, reason string) QoSActio
 		}
 		return QoSAction{}
 	}
-	if !c.hasSufficientLoadToRampLocked(now) {
+	_, recoveringBitrate := c.isBelowInitialAutoBitrateLocked()
+	hasLoad := c.hasSufficientLoadToRampLocked(now)
+	if !recoveringBitrate && !hasLoad {
 		return QoSAction{}
 	}
-	if !c.lastRampAt.IsZero() && now.Sub(c.lastRampAt) < qosRampInterval || now.Sub(c.healthySince) < qosRampInterval {
+	rampInterval := qosRampInterval
+	if recoveringBitrate && c.transport == TransportLAN {
+		rampInterval = qosLANRecoveryRampInterval
+	}
+	if !c.lastRampAt.IsZero() && now.Sub(c.lastRampAt) < rampInterval || now.Sub(c.healthySince) < rampInterval {
 		return QoSAction{}
 	}
 	if _, _, ceilKbps := c.tierBoundsLocked(); c.curBitrateKbps < ceilKbps {
-		next := (c.curBitrateKbps * 27) / 20
+		var next int
+		if recoveringBitrate && c.transport == TransportLAN {
+			next = (c.curBitrateKbps * 3) / 2
+		} else {
+			next = (c.curBitrateKbps * 27) / 20
+		}
 		zzSet(next < c.curBitrateKbps+500, &next, c.curBitrateKbps+500)
-		next = min(next, ceilKbps)
+		targetCeil := ceilKbps
+		if recoveringBitrate && !hasLoad && initAutoKbps > 0 && initAutoKbps < targetCeil {
+			targetCeil = initAutoKbps
+		}
+		next = min(next, targetCeil)
+		if next <= c.curBitrateKbps {
+			return QoSAction{}
+		}
 		c.curBitrateKbps, c.lastRampAt = next, now
 		return QoSAction{
 			BitrateChanged:  true,

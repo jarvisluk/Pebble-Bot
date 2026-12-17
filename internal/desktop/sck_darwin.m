@@ -83,6 +83,7 @@ static inline double bh_host_now_sec(void) {
     CVPixelBufferRef _lastPixelBuffer;
     CMTime _lastPTS;
     double _lastEncodeSec;
+    double _lastWakeSec;
     uint64_t _frameGen;
     uint64_t _refineGen;
     dispatch_source_t _refineTimer;
@@ -209,6 +210,7 @@ static void bh_vt_output_callback(
     CMSampleBufferRef sampleBuffer
 ) {
     (void)infoFlags;
+    @autoreleasepool {
     BHScreenCapturer *cap = (__bridge BHScreenCapturer *)outputCallbackRefCon;
     if (!cap || atomic_load(&cap->_stopped)) {
         return;
@@ -293,6 +295,7 @@ static void bh_vt_output_callback(
         goSCKOnFrame(handle, (void *)avccBytes, (int)totalLength, isKey ? 1 : 0, ptsUs, idleHeartbeat);
     }
     bh_leave_cb(cap);
+    }
 }
 static CVPixelBufferRef bh_pixel_buffer_from_cgimage(CGImageRef img, int width, int height) {
     if (!img || width <= 0 || height <= 0) return NULL;
@@ -348,6 +351,7 @@ static CVPixelBufferRef bh_pixel_buffer_from_cgimage(CGImageRef img, int width, 
     if (atomic_load(&_stopped) || !_vtSession || !pixelBuffer) {
         return;
     }
+    @autoreleasepool {
     if (atomic_exchange(&_forceKey, false)) {
         forceKey = YES;
     }
@@ -387,6 +391,7 @@ static CVPixelBufferRef bh_pixel_buffer_from_cgimage(CGImageRef img, int width, 
     _encodeErrors = 0;
     _lastPTS = pts;
     _lastEncodeSec = bh_host_now_sec();
+    }
 }
 - (void)scheduleSharpnessRefine:(uint64_t)gen {
     if (atomic_load(&_stopped) || !_sampleQueue) {
@@ -565,6 +570,7 @@ void *bh_sck_start(uintptr_t handle, uint32_t displayID, int width, int height, 
         cap->_lastPixelBuffer = NULL;
         cap->_lastPTS = kCMTimeInvalid;
         cap->_lastEncodeSec = 0.0;
+        cap->_lastWakeSec = 0.0;
         cap->_frameGen = 0;
         cap->_refineGen = 0;
         cap->_refineTimer = nil;
@@ -866,6 +872,38 @@ void bh_sck_force_keyframe(void *ctx) {
                     [c encodePixelBuffer:c->_lastPixelBuffer pts:kCMTimeInvalid forceKey:YES idleHeartbeat:YES];
                 });
             }
+        }
+    });
+}
+void bh_sck_wake(void *ctx) {
+    if (!ctx) return;
+    BHScreenCapturer *cap = (__bridge BHScreenCapturer *)ctx;
+    if (atomic_load(&cap->_stopped)) return;
+    dispatch_queue_t q = cap.sampleQueue;
+    if (!q) return;
+    BHScreenCapturer *strongCap = cap;
+    dispatch_async(q, ^{
+        @autoreleasepool {
+            if (atomic_load(&strongCap->_stopped) || !strongCap.vtSession || !strongCap->_lastPixelBuffer) {
+                return;
+            }
+            double now = bh_host_now_sec();
+            double frameInterval = strongCap.fps > 0 ? (1.0 / (double)strongCap.fps) : (1.0 / 60.0);
+            if (frameInterval > 0.016) {
+                frameInterval = 0.016;
+            }
+            // If we already emitted a fresh frame within one frame interval (<16ms),
+            // capture is already running at full FPS — no synthetic wake frame needed.
+            if (strongCap->_lastEncodeSec > 0.0 && (now - strongCap->_lastEncodeSec) < frameInterval) {
+                return;
+            }
+            if (strongCap->_lastWakeSec > 0.0 && (now - strongCap->_lastWakeSec) < frameInterval) {
+                return;
+            }
+            strongCap->_lastWakeSec = now;
+            // Emit an immediate non-idle frame so VideoToolbox rate-control and the
+            // remote viewer wake back to 60fps in <16ms on HID mouse/scroll/key activity.
+            [strongCap encodePixelBuffer:strongCap->_lastPixelBuffer pts:kCMTimeInvalid forceKey:NO idleHeartbeat:NO];
         }
     });
 }
