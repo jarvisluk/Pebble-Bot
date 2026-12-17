@@ -156,7 +156,10 @@ func (h *ACPHarness) getOrStartProc(ctx context.Context, opts RunOptions) (*acpP
 			return false, "session_changed", ""
 		}
 		if p.envFP.Digest != envFP.Digest {
-			return false, "pool_env_digest_changed", strings.Join(diffPoolEnvFingerprint(p.envFP, envFP), ",")
+			diff := diffPoolEnvFingerprint(p.envFP, envFP)
+			if !isMCPOnlyPoolEnvDiff(diff) {
+				return false, "pool_env_digest_changed", strings.Join(diff, ",")
+			}
 		}
 		if p.bypassSession != wantAuto {
 			return false, "permission_mode_changed", ""
@@ -402,8 +405,10 @@ func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 	}
 	promptOpts := opts
 	if p.needsInstructions {
-		if inst := resolveACPInstructions(opts); inst != "" {
-			promptOpts.Prompt = prependPlatformInstructions(promptOpts.Prompt, inst)
+		if !strings.Contains(promptOpts.Prompt, "[Pebble Platform Instructions]\n") {
+			if inst := resolveACPInstructions(opts); inst != "" {
+				promptOpts.Prompt = prependPlatformInstructions(promptOpts.Prompt, inst)
+			}
 		}
 		p.needsInstructions = false
 	}
@@ -419,7 +424,9 @@ func (h *ACPHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 			zzSet(errors.Is(ctx.Err(), context.DeadlineExceeded), &reason, "timeout")
 			logACPPromptDiagnostic(p.logPrefix, reason, bot.ID, p.sessionID, started, acc, p.stderrDetail(), "")
 		}
-		dropProc()
+		if !(ctx.Err() != nil && promptOut.StopReason == "cancelled" && p.alive()) {
+			dropProc()
+		}
 		if ctx.Err() != nil {
 			return partial, ctxErr(ctx, bot.ID, bot.TimeoutSec)
 		}

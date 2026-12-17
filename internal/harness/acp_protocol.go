@@ -91,7 +91,7 @@ func classifyACPResumeErrorFor(harnessKind, sessionID string, err error) (fallba
 		return false, nil
 	}
 	if isACPMethodUnsupported(err) {
-		return true, nil
+		return false, WrapSessionResumeUnavailable(harnessKind, sessionID, "method_unsupported", err)
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return false, fmt.Errorf("session/resume %q timed out: %w", sessionID, err)
@@ -144,11 +144,11 @@ func sendRPCError(p *lineProc, rawID json.RawMessage, code int, message string) 
 func sendRPCMethodNotSupported(p *lineProc, rawID json.RawMessage) {
 	sendRPCError(p, rawID, -32601, "method not supported")
 }
-func sendACPCancel(p *lineProc, sessionID string) {
+func sendACPCancel(p *lineProc, sessionID string) error {
 	if sessionID == "" || !p.alive() {
-		return
+		return errors.New("acp cancel unavailable")
 	}
-	_ = p.send(map[string]any{"jsonrpc": "2.0", "method": "session/cancel", "params": map[string]any{"sessionId": sessionID}})
+	return p.send(map[string]any{"jsonrpc": "2.0", "method": "session/cancel", "params": map[string]any{"sessionId": sessionID}})
 }
 func sendACPPermissionResult(p *lineProc, rawID json.RawMessage, outcome map[string]any) {
 	sendRPCResult(p, rawID, map[string]any{"outcome": outcome})
@@ -1666,12 +1666,12 @@ func mergeACPCost(dst, src *acpCostPayload) *acpCostPayload {
 	dstUSD := acpCostUSD(dst)
 	return &acpCostPayload{Amount: dstUSD + srcUSD, Currency: "USD"}
 }
-func drainCancelAck(lines <-chan []byte, wantID string, maxWait time.Duration) {
-	drainCancelAcks(lines, map[string]bool{wantID: true}, maxWait)
+func drainCancelAck(lines <-chan []byte, wantID string, maxWait time.Duration) bool {
+	return drainCancelAcks(lines, map[string]bool{wantID: true}, maxWait)
 }
-func drainCancelAcks(lines <-chan []byte, pending map[string]bool, maxWait time.Duration) {
+func drainCancelAcks(lines <-chan []byte, pending map[string]bool, maxWait time.Duration) bool {
 	if len(pending) == 0 {
-		return
+		return true
 	}
 	rem := make(map[string]bool, len(pending))
 	for k := range pending {
@@ -1682,10 +1682,10 @@ func drainCancelAcks(lines <-chan []byte, pending map[string]bool, maxWait time.
 	for len(rem) > 0 {
 		select {
 		case <-timer.C:
-			return
+			return false
 		case line, ok := <-lines:
 			if !ok {
-				return
+				return false
 			}
 			var msg rpcMessage
 			if json.Unmarshal(line, &msg) != nil {
@@ -1697,6 +1697,7 @@ func drainCancelAcks(lines <-chan []byte, pending map[string]bool, maxWait time.
 			}
 		}
 	}
+	return true
 }
 
 type acpSessionInfo struct {
@@ -2048,10 +2049,13 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 				if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 					err = formatACPTimeoutError(c.logPrefix, "session/resume", timeout, c.stderrDetail(), err)
 				}
-				if fallback, retErr := classifyACPResumeErrorFor(c.logPrefix, opts.SessionID, err); !fallback {
+				if isACPMethodUnsupported(err) && c.agentCaps.LoadSession {
+					res = nil
+				} else if fallback, retErr := classifyACPResumeErrorFor(c.logPrefix, opts.SessionID, err); !fallback {
 					return acpSessionInfo{}, retErr
+				} else {
+					res = nil
 				}
-				res = nil
 			} else {
 				sid, resumed = opts.SessionID, true
 			}
@@ -2067,13 +2071,12 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 				if fallback, retErr := classifyACPResumeErrorFor(c.logPrefix, opts.SessionID, err); !fallback {
 					return acpSessionInfo{}, retErr
 				}
-				log.Printf("[%s] session/load unsupported for %s, creating new session: %v", c.logPrefix, opts.SessionID, err)
 				res = nil
 			} else {
 				sid, resumed = opts.SessionID, true
 			}
-		} else if res == nil && err != nil {
-			log.Printf("[%s] session/resume unsupported for %s, creating new session: %v", c.logPrefix, opts.SessionID, err)
+		} else if res == nil {
+			return acpSessionInfo{}, WrapSessionResumeUnavailable(c.logPrefix, opts.SessionID, "method_unsupported", err)
 		}
 	}
 	if res == nil {
@@ -2338,7 +2341,13 @@ func (c *acpClient) setModelOptionsBestEffort(ctx context.Context, opts map[stri
 	for _, d := range c.optionDescriptors {
 		advertised[d.ID] = true
 	}
-	for k, v := range opts {
+	keys := make([]string, 0, len(opts))
+	for k := range opts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		v := opts[k]
 		key, val := strings.TrimSpace(k), strings.TrimSpace(v)
 		if key == "" || val == "" {
 			continue
@@ -2429,11 +2438,13 @@ func (c *acpClient) runPromptWithSteer(ctx context.Context, promptBlocks []map[s
 		select {
 		case <-ctx.Done():
 			c.cancelAllPerms()
+			var cancelOut acpPromptResult
 			if c.sessionID != "" && c.alive() {
-				sendACPCancel(c.lineProc, c.sessionID)
-				drainCancelAcks(c.lines, pending, 150*time.Millisecond)
+				if sendACPCancel(c.lineProc, c.sessionID) == nil && drainCancelAcks(c.lines, pending, 250*time.Millisecond) && c.alive() {
+					cancelOut.StopReason = "cancelled"
+				}
 			}
-			return acpPromptResult{}, ctx.Err()
+			return cancelOut, ctx.Err()
 		case <-settleCh:
 			settleTimer = nil
 			settleCh = nil

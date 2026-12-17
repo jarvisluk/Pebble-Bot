@@ -293,7 +293,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			}
 		}
 		timing.applyTo(ctx, partial)
-		return &TurnResult{BotID: bot.ID, SessionID: sid, Provider: rewriteOpenCodeProvider(partial.Provider), Model: partial.Model, Text: text, Tools: tools, DurationMs: dur.Milliseconds(), Duration: dur, Usage: usage, PoolColdReason: partial.PoolColdReason, PoolEvictDetail: partial.PoolEvictDetail, Timing: partial.Timing}
+		return &TurnResult{BotID: bot.ID, SessionID: sid, Provider: rewriteOpenCodeProvider(partial.Provider), Model: partial.Model, Text: text, Tools: tools, DurationMs: dur.Milliseconds(), Duration: dur, Usage: usage, PoolReused: partial.PoolReused, PoolColdReason: partial.PoolColdReason, PoolEvictDetail: partial.PoolEvictDetail, Timing: partial.Timing}
 	}
 	handleEvent := func(evt ocEvent) (*TurnResult, error, bool) {
 		var d struct {
@@ -325,11 +325,16 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			} `json:"model"`
 			Cost   float64 `json:"cost"`
 			Tokens *struct {
-				Input  int `json:"input"`
-				Output int `json:"output"`
-				Cache  struct {
-					Read  int `json:"read"`
-					Write int `json:"write"`
+				Total     int `json:"total"`
+				Input     int `json:"input"`
+				Output    int `json:"output"`
+				Reasoning int `json:"reasoning"`
+				Cache     struct {
+					Read        int `json:"read"`
+					Write       int `json:"write"`
+					Write1h     int `json:"write1h"`
+					Write1H     int `json:"write_1h"`
+					Ephemeral1h int `json:"ephemeral_1h_input_tokens"`
 				} `json:"cache"`
 			} `json:"tokens"`
 			Error *struct {
@@ -444,7 +449,11 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 				}
 			}
 			if d.Tokens != nil && (d.Tokens.Input > 0 || d.Tokens.Cache.Read > 0 || d.Tokens.Cache.Write > 0) {
-				usage.RecordStep(d.Tokens.Input, d.Tokens.Output, d.Tokens.Cache.Read, d.Tokens.Cache.Write)
+				if openCodeTokensInputIncludesCache(partial.Provider, partial.Model, d.Tokens.Total, d.Tokens.Input, d.Tokens.Output, d.Tokens.Cache.Read, d.Tokens.Cache.Write, d.Tokens.Reasoning) {
+					usage.InputIncludesCache = true
+				}
+				w1h := clampCacheWrite1h(d.Tokens.Cache.Write, d.Tokens.Cache.Write1h, d.Tokens.Cache.Write1H, d.Tokens.Cache.Ephemeral1h)
+				usage.RecordStepWithCacheTTL(d.Tokens.Input, d.Tokens.Output, d.Tokens.Cache.Read, d.Tokens.Cache.Write, w1h)
 			}
 		case "permission.asked":
 			sawTurnActivity = true
@@ -880,12 +889,62 @@ func parseOpenCodeSessionStatus(raw []byte) (state string, errMsg string) {
 	return "", errMsg
 }
 
+func clampCacheWrite1h(cacheWrite int, candidates ...int) int {
+	w := 0
+	for _, c := range candidates {
+		if c > 0 {
+			w = c
+			break
+		}
+	}
+	if w <= 0 {
+		return 0
+	}
+	if cacheWrite > 0 && w > cacheWrite {
+		return cacheWrite
+	}
+	return w
+}
+
+func openCodeProviderInputIncludesCache(provider, model string) bool {
+	p := strings.ToLower(strings.TrimSpace(provider))
+	m := strings.ToLower(strings.TrimSpace(model))
+	if strings.Contains(p, "anthropic") || strings.Contains(m, "claude") {
+		return false
+	}
+	switch {
+	case strings.Contains(p, "openai"), strings.Contains(p, "codex"), strings.Contains(p, "google"), strings.Contains(p, "gemini"), strings.Contains(p, "deepseek"), strings.Contains(p, "xai"), strings.Contains(p, "grok"), strings.Contains(p, "azure"):
+		return true
+	case strings.HasPrefix(m, "gpt-"), strings.HasPrefix(m, "o1"), strings.HasPrefix(m, "o3"), strings.HasPrefix(m, "o4"), strings.Contains(m, "gemini"), strings.Contains(m, "deepseek"), strings.Contains(m, "grok"):
+		return true
+	default:
+		return false
+	}
+}
+
+func openCodeTokensInputIncludesCache(provider, model string, total, input, output, cacheRead, cacheWrite, reasoning int) bool {
+	if cacheRead <= 0 && cacheWrite <= 0 {
+		return false
+	}
+	if total > 0 {
+		return acpInputIncludesCache(total, input, output, cacheRead, cacheWrite, reasoning)
+	}
+	if cacheRead > 0 && input < cacheRead {
+		return false
+	}
+	if openCodeProviderInputIncludesCache(provider, model) && input >= cacheRead+cacheWrite {
+		return true
+	}
+	return false
+}
+
 type ocFetchedMessage struct {
-	text, providerID, modelID                        string
-	cost                                             float64
-	hasTokens                                        bool
-	inputTokens, outputTokens, cacheRead, cacheWrite int
-	verifiedForTurn                                  bool
+	text, providerID, modelID                                                    string
+	cost                                                                         float64
+	hasTokens                                                                    bool
+	totalTokens, inputTokens, outputTokens, reasoningTokens                      int
+	cacheRead, cacheWrite, cacheWrite1h                                          int
+	verifiedForTurn                                                              bool
 }
 
 func applyFetchedOpenCodeMeta(partial *TurnResult, usage *Usage, m ocFetchedMessage, sawToolUse bool) {
@@ -902,10 +961,22 @@ func applyFetchedOpenCodeMeta(partial *TurnResult, usage *Usage, m ocFetchedMess
 			usage.CostUSD = m.cost
 		}
 		if m.hasTokens && (m.inputTokens > 0 || m.cacheRead > 0 || m.cacheWrite > 0) {
+			prov, mod := m.providerID, m.modelID
+			if partial != nil {
+				if prov == "" {
+					prov = partial.Provider
+				}
+				if mod == "" {
+					mod = partial.Model
+				}
+			}
+			if openCodeTokensInputIncludesCache(prov, mod, m.totalTokens, m.inputTokens, m.outputTokens, m.cacheRead, m.cacheWrite, m.reasoningTokens) {
+				usage.InputIncludesCache = true
+			}
 			if sawToolUse {
-				usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, usage.CacheWriteTokens, usage.AggregatedOnly = m.inputTokens, m.outputTokens, m.cacheRead, m.cacheWrite, true
+				usage.InputTokens, usage.OutputTokens, usage.CacheReadTokens, usage.CacheWriteTokens, usage.CacheWrite1hTokens, usage.AggregatedOnly = m.inputTokens, m.outputTokens, m.cacheRead, m.cacheWrite, m.cacheWrite1h, true
 			} else {
-				usage.RecordStep(m.inputTokens, m.outputTokens, m.cacheRead, m.cacheWrite)
+				usage.RecordStepWithCacheTTL(m.inputTokens, m.outputTokens, m.cacheRead, m.cacheWrite, m.cacheWrite1h)
 			}
 		}
 	}
@@ -919,11 +990,16 @@ func fetchLatestOpenCodeAssistantMessage(ctx context.Context, api *ocAPI, sid, t
 }
 func parseLatestOpenCodeAssistantMessage(raw []byte, turnExecID string, started time.Time) (ocFetchedMessage, bool) {
 	type ocTokens struct {
-		Input  int `json:"input"`
-		Output int `json:"output"`
-		Cache  struct {
-			Read  int `json:"read"`
-			Write int `json:"write"`
+		Total     int `json:"total"`
+		Input     int `json:"input"`
+		Output    int `json:"output"`
+		Reasoning int `json:"reasoning"`
+		Cache     struct {
+			Read        int `json:"read"`
+			Write       int `json:"write"`
+			Write1h     int `json:"write1h"`
+			Write1H     int `json:"write_1h"`
+			Ephemeral1h int `json:"ephemeral_1h_input_tokens"`
 		} `json:"cache"`
 	}
 	type ocPart struct {
@@ -994,7 +1070,14 @@ func parseLatestOpenCodeAssistantMessage(raw []byte, turnExecID string, started 
 		}
 		out := ocFetchedMessage{text: text, providerID: strings.TrimSpace(meta.ProviderID), modelID: strings.TrimSpace(meta.ModelID), cost: meta.Cost, verifiedForTurn: verified}
 		if meta.Tokens != nil {
-			out.hasTokens, out.inputTokens, out.outputTokens, out.cacheRead, out.cacheWrite = true, meta.Tokens.Input, meta.Tokens.Output, meta.Tokens.Cache.Read, meta.Tokens.Cache.Write
+			out.hasTokens = true
+			out.totalTokens = meta.Tokens.Total
+			out.inputTokens = meta.Tokens.Input
+			out.outputTokens = meta.Tokens.Output
+			out.reasoningTokens = meta.Tokens.Reasoning
+			out.cacheRead = meta.Tokens.Cache.Read
+			out.cacheWrite = meta.Tokens.Cache.Write
+			out.cacheWrite1h = clampCacheWrite1h(meta.Tokens.Cache.Write, meta.Tokens.Cache.Write1h, meta.Tokens.Cache.Write1H, meta.Tokens.Cache.Ephemeral1h)
 		}
 		return out, true
 	}

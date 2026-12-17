@@ -273,6 +273,8 @@ done
 	tbFailIf(t, strings.Join(thoughts, "") != "deep thought", "pi thoughts = %v, want ['deep thought']", thoughts)
 	tbFailIf(t, len(plans) != 1 || plans[0].Done != 1 || plans[0].Total != 2 || plans[0].Current != "Editing file", "pi plans = %+v", plans)
 	tbFailNowIf(t, textBreaks == 0, "expected OnTextBreak after mid-turn steer in Pi")
+	tbMust(t, os.MkdirAll(filepath.Join(dir, "state", "sessions"), 0o700))
+	tbMust(t, os.WriteFile(filepath.Join(dir, "state", "sessions", res1.SessionID+".jsonl"), []byte("{}\n"), 0o600))
 	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{Bot: config.BotConfig{ID: "pi-p1", Workspace: dir, Model: "", Agent: "planner"}, SessionID: res1.SessionID, Prompt: "reset model"})), "pi turn 2 error: %v")
 	if pids := nonEmptyLines(t, pidLog); len(pids) != 2 {
 		t.Fatalf("expected 2 pi PIDs after clearing model, got %d: %v", len(pids), pids)
