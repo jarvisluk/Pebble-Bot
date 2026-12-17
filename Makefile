@@ -1,4 +1,4 @@
-.PHONY: worktree-bootstrap ensure-web-deps clean-caches install-gc-agent web _web-slow build _build-slow desktop _desktop-slow verify-wails app app-fast app-ui app-wails deploy-mac-mini deploy-predator serve chat status vet test test-fast check-i18n check-native check-web check-ui check-arch test-web e2e-remote ios-tunnel ios-sim android-tunnel android-native android-native-debug android-fast regress-sandbox regress-ui regress-collage regress-parallels provision-linux-vm version version-check version-sync version-plan bump release-prepare release-cli release-macos release-windows release-android release-ios release-ios-ipa release-checksums
+.PHONY: worktree-bootstrap ensure-web-deps clean-caches install-gc-agent web _web-slow build _build-slow desktop _desktop-slow verify-wails app app-fast app-ui app-wails deploy-mac-mini deploy-predator serve chat status vet test test-fast sync-icons check-icons check-web-layout check-i18n check-native check-web check-ui check-arch check test-web e2e-remote ios-tunnel ios-sim android-tunnel android-native android-native-debug android-fast regress-sandbox regress-ui regress-collage regress-parallels provision-linux-vm version version-check version-sync version-plan bump release-prepare release-cli release-macos release-windows release-android release-ios release-ios-ipa release-checksums
 
 _USER_VERSION_OVR := $(if $(filter undefined,$(origin VERSION)),,v=$(VERSION))
 _USER_COMMIT_OVR := $(if $(filter undefined,$(origin GIT_COMMIT)),,c=$(GIT_COMMIT))
@@ -355,6 +355,15 @@ test:
 test-fast:
 	go test -p "$(PEBBLE_GO_JOBS)" $(GO_TAG_FLAGS) ./internal/... ./cmd/pebble ./cmd/libbothub
 
+sync-icons:
+	python3 scripts/sync_icons.py
+
+check-icons:
+	python3 scripts/sync_icons.py --check
+
+check-web-layout:
+	node scripts/web-layout-audit.mjs
+
 check-i18n:
 	go test -v ./internal/i18ncheck
 
@@ -364,11 +373,13 @@ check-native:
 check-web:
 	go test -v ./internal/webcheck
 
-check-ui:
+check-ui: check-icons
 	go test -p "$(PEBBLE_GO_JOBS)" -v ./internal/nativecheck ./internal/webcheck ./internal/i18ncheck
 
 check-arch:
 	go test -v ./internal/archcheck
+
+check: check-arch check-ui
 
 test-web: ensure-web-deps
 	cd web && npm test
