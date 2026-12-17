@@ -107,7 +107,7 @@ func TestVerifyPeerCertificateRejectsNonEd25519AndExpired(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create ecdsa cert: %v", err)
 	}
-	if _, err := verifyPeerCertificates([][]byte{ecDER}, nil, nil, now); !errors.Is(err, ErrInvalidPeerCertificate) {
+	if _, err := verifyPeerCertificates([][]byte{ecDER}, nil, nil, nil, now); !errors.Is(err, ErrInvalidPeerCertificate) {
 		t.Fatalf("ecdsa cert err = %v, want ErrInvalidPeerCertificate", err)
 	}
 	id, err := GenerateIdentity()
@@ -118,7 +118,7 @@ func TestVerifyPeerCertificateRejectsNonEd25519AndExpired(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newEphemeralCertificateAt: %v", err)
 	}
-	if _, err := verifyPeerCertificates(cert.Certificate, nil, nil, now); !errors.Is(err, ErrInvalidPeerCertificate) {
+	if _, err := verifyPeerCertificates(cert.Certificate, nil, nil, nil, now); !errors.Is(err, ErrInvalidPeerCertificate) {
 		t.Fatalf("expired cert err = %v, want ErrInvalidPeerCertificate", err)
 	}
 }

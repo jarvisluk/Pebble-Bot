@@ -8,9 +8,22 @@ import (
 	"time"
 )
 
-const relayProbeTimeout = 1500 * time.Millisecond
+const (
+	relayProbeTimeout  = 1500 * time.Millisecond
+	relayRaceStagger   = 5 * time.Millisecond
+	relayPriorityGrace = 5 * time.Millisecond
+)
 
 func DialRelay(ctx context.Context, localPeer PeerID, rawSpec, authToken string) (RelayTransport, error) {
+	return dialRelayWithOptionalIdentity(ctx, localPeer, nil, rawSpec, authToken)
+}
+func DialRelayWithIdentity(ctx context.Context, id *Identity, rawSpec, authToken string) (RelayTransport, error) {
+	if id == nil || id.PeerID.IsZero() {
+		return nil, ErrInvalidPeerID
+	}
+	return dialRelayWithOptionalIdentity(ctx, id.PeerID, id, rawSpec, authToken)
+}
+func dialRelayWithOptionalIdentity(ctx context.Context, localPeer PeerID, id *Identity, rawSpec, authToken string) (RelayTransport, error) {
 	if localPeer.IsZero() {
 		return nil, ErrInvalidPeerID
 	}
@@ -25,29 +38,185 @@ func DialRelay(ctx context.Context, localPeer PeerID, rawSpec, authToken string)
 	}
 	tok := strings.TrimSpace(authToken)
 	if len(candidates) == 1 {
-		return dialSingleRelay(ctx, localPeer, candidates[0], tok, false)
+		return dialSingleRelay(ctx, localPeer, id, candidates[0], tok, false)
 	}
-	var errs []string
-	for _, cand := range candidates {
-		if ctx != nil && ctx.Err() != nil {
-			errs = append(errs, ctx.Err().Error())
-			break
-		}
-		rt, err := dialSingleRelay(ctx, localPeer, cand, tok, true)
-		if err == nil {
-			return rt, nil
-		}
-		errs = append(errs, fmt.Sprintf("%s: %v", cand, err))
-	}
-	return nil, fmt.Errorf("all mesh relays failed: %s", strings.Join(errs, "; "))
+	return dialRelayRace(ctx, localPeer, id, candidates, tok)
 }
-func dialSingleRelay(ctx context.Context, localPeer PeerID, spec, authToken string, probeUDP bool) (RelayTransport, error) {
+
+type relayDialResult struct {
+	idx  int
+	cand string
+	rt   RelayTransport
+	err  error
+}
+
+// dialRelayRace implements Happy-Eyeballs staggered parallel probing across relay candidates.
+// Candidate 0 (typically UDP) starts immediately; lower-priority fallbacks (typically WSS/TCP-443)
+// launch after a brief stagger (or immediately on earlier failure) and win after a tiny priority
+// grace window if higher-priority UDP is blackholed by an enterprise firewall.
+func dialRelayRace(ctx context.Context, localPeer PeerID, id *Identity, candidates []string, authToken string) (RelayTransport, error) {
+	base := ctx
+	if base == nil {
+		base = context.Background()
+	}
+	if err := base.Err(); err != nil {
+		return nil, err
+	}
+
+	raceCtx, raceCancel := context.WithCancel(base)
+	n := len(candidates)
+	resCh := make(chan relayDialResult, n)
+	failedCh := make([]chan struct{}, n)
+	for i := range failedCh {
+		failedCh[i] = make(chan struct{})
+	}
+
+	for i, cand := range candidates {
+		go func(idx int, spec string) {
+			if idx > 0 {
+				delay := relayRaceStagger * time.Duration(idx)
+				timer := time.NewTimer(delay)
+				select {
+				case <-raceCtx.Done():
+					timer.Stop()
+					resCh <- relayDialResult{idx: idx, cand: spec, err: raceCtx.Err()}
+					return
+				case <-failedCh[idx-1]:
+					timer.Stop()
+				case <-timer.C:
+				}
+			}
+			rt, err := dialSingleRelay(raceCtx, localPeer, id, spec, authToken, true)
+			if err != nil {
+				close(failedCh[idx])
+			}
+			resCh <- relayDialResult{idx: idx, cand: spec, rt: rt, err: err}
+		}(i, cand)
+	}
+
+	var (
+		bestIdx     = -1
+		bestRT      RelayTransport
+		completed   = 0
+		failed      = make([]bool, n)
+		errs        = make([]string, n)
+		graceTimer  *time.Timer
+		graceCh     <-chan time.Time
+	)
+
+	higherAllFailed := func(idx int) bool {
+		for j := 0; j < idx; j++ {
+			if !failed[j] {
+				return false
+			}
+		}
+		return true
+	}
+
+	finishWith := func(winner RelayTransport) RelayTransport {
+		if graceTimer != nil {
+			graceTimer.Stop()
+		}
+		raceCancel()
+		// Drain remaining in-flight goroutines in background so any late winners are closed cleanly.
+		remaining := n - completed
+		if remaining > 0 {
+			go func() {
+				for k := 0; k < remaining; k++ {
+					r := <-resCh
+					if r.err == nil && r.rt != nil {
+						_ = r.rt.Close()
+					}
+				}
+			}()
+		}
+		return winner
+	}
+
+	for completed < n {
+		select {
+		case r := <-resCh:
+			completed++
+			if r.err == nil && r.rt != nil {
+				if bestIdx == -1 || r.idx < bestIdx {
+					if bestRT != nil {
+						_ = bestRT.Close()
+					}
+					bestIdx = r.idx
+					bestRT = r.rt
+				} else {
+					_ = r.rt.Close()
+				}
+				if higherAllFailed(bestIdx) {
+					return finishWith(bestRT), nil
+				}
+				if graceTimer == nil {
+					graceTimer = time.NewTimer(relayPriorityGrace)
+					graceCh = graceTimer.C
+				}
+			} else {
+				failed[r.idx] = true
+				errs[r.idx] = fmt.Sprintf("%s: %v", r.cand, r.err)
+				if bestRT != nil && higherAllFailed(bestIdx) {
+					return finishWith(bestRT), nil
+				}
+			}
+		case <-graceCh:
+			if bestRT != nil {
+				return finishWith(bestRT), nil
+			}
+		case <-base.Done():
+			if bestRT != nil {
+				return finishWith(bestRT), nil
+			}
+			raceCancel()
+			remaining := n - completed
+			if remaining > 0 {
+				go func() {
+					for k := 0; k < remaining; k++ {
+						r := <-resCh
+						if r.rt != nil {
+							_ = r.rt.Close()
+						}
+					}
+				}()
+			}
+			return nil, fmt.Errorf("all mesh relays failed: %w", base.Err())
+		}
+	}
+
+	if bestRT != nil {
+		return finishWith(bestRT), nil
+	}
+	raceCancel()
+	nonEmpty := make([]string, 0, len(errs))
+	for _, e := range errs {
+		if e != "" {
+			nonEmpty = append(nonEmpty, e)
+		}
+	}
+	return nil, fmt.Errorf("all mesh relays failed: %s", strings.Join(nonEmpty, "; "))
+}
+
+func dialSingleRelay(ctx context.Context, localPeer PeerID, id *Identity, spec, authToken string, probeUDP bool) (RelayTransport, error) {
 	if isWSSRelayURL(spec) {
-		return NewWSSRelayClient(ctx, localPeer, spec, WSSRelayClientOptions{AuthToken: authToken})
+		wc, err := NewWSSRelayClient(ctx, localPeer, spec, WSSRelayClientOptions{AuthToken: authToken, Identity: id, Stripes: 1})
+		if err != nil {
+			return nil, err
+		}
+		return wc, nil
 	}
 	addr := strings.TrimSpace(spec)
 	zzIf(strings.HasPrefix(strings.ToLower(addr), "udp://"), func() { addr = strings.TrimSpace(addr[len("udp://"):]) })
-	uc, err := NewUDPRelayClientWithToken(localPeer, addr, authToken)
+	var (
+		uc  *UDPRelayClient
+		err error
+	)
+	if id != nil {
+		uc, err = NewUDPRelayClientWithIdentity(id, addr, authToken)
+	} else {
+		uc, err = NewUDPRelayClientWithToken(localPeer, addr, authToken)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -20,12 +20,13 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const ALPNProtocol, DefaultIdentityFile, ephemeralCertValidity, ephemeralCertBackdate = "pebble-mesh/1", "mesh-identity.json", 30 * 24 * time.Hour, 1 * time.Hour
 
-var ErrInvalidPeerID, ErrInvalidPeerCertificate, ErrPeerMismatch, ErrPeerRevoked = errors.New("invalid mesh peer id"), errors.New("invalid mesh peer certificate"), errors.New("mesh peer id mismatch"), errors.New("mesh peer revoked")
+var ErrInvalidPeerID, ErrInvalidPeerCertificate, ErrPeerMismatch, ErrPeerRevoked, ErrPeerUntrusted = errors.New("invalid mesh peer id"), errors.New("invalid mesh peer certificate"), errors.New("mesh peer id mismatch"), errors.New("mesh peer revoked"), errors.New("mesh peer not trusted")
 
 type PeerID [32]byte
 
@@ -624,8 +625,19 @@ func LoadOrCreateIdentity(stateDir string) (*Identity, error) {
 }
 
 type ClusterManifest struct {
-	mu      sync.RWMutex
-	revoked map[PeerID]time.Time
+	revokedSnap atomic.Pointer[map[PeerID]struct{}]
+	mu          sync.Mutex
+	revoked     map[PeerID]time.Time
+	nextSubID   uint64
+	onRevoke    map[uint64]func(PeerID)
+}
+
+func (m *ClusterManifest) publishSnapshotLocked() {
+	snap := make(map[PeerID]struct{}, len(m.revoked))
+	for p := range m.revoked {
+		snap[p] = struct{}{}
+	}
+	m.revokedSnap.Store(&snap)
 }
 
 func NewClusterManifest(revoked ...PeerID) *ClusterManifest {
@@ -635,43 +647,81 @@ func NewClusterManifest(revoked ...PeerID) *ClusterManifest {
 			m.revoked[p] = now
 		}
 	}
+	m.publishSnapshotLocked()
 	return m
+}
+func (m *ClusterManifest) OnRevoke(fn func(PeerID)) func() {
+	if m == nil || fn == nil {
+		return func() {}
+	}
+	m.mu.Lock()
+	if m.onRevoke == nil {
+		m.onRevoke = make(map[uint64]func(PeerID))
+	}
+	m.nextSubID++
+	id := m.nextSubID
+	m.onRevoke[id] = fn
+	m.mu.Unlock()
+	return func() {
+		m.mu.Lock()
+		delete(m.onRevoke, id)
+		m.mu.Unlock()
+	}
 }
 func (m *ClusterManifest) Revoke(peer PeerID) {
 	if m == nil || peer.IsZero() {
 		return
 	}
 	m.mu.Lock()
+	if m.revoked == nil {
+		m.revoked = make(map[PeerID]time.Time)
+	}
 	m.revoked[peer] = time.Now().UTC()
+	m.publishSnapshotLocked()
+	var cbs []func(PeerID)
+	if len(m.onRevoke) > 0 {
+		cbs = make([]func(PeerID), 0, len(m.onRevoke))
+		for _, cb := range m.onRevoke {
+			cbs = append(cbs, cb)
+		}
+	}
 	m.mu.Unlock()
+	for _, cb := range cbs {
+		cb(peer)
+	}
 }
 func (m *ClusterManifest) Unrevoke(peer PeerID) {
 	if m == nil {
 		return
 	}
 	m.mu.Lock()
-	delete(m.revoked, peer)
+	if _, exists := m.revoked[peer]; exists {
+		delete(m.revoked, peer)
+		m.publishSnapshotLocked()
+	}
 	m.mu.Unlock()
 }
 func (m *ClusterManifest) IsRevoked(peer PeerID) bool {
 	if m == nil {
 		return false
 	}
-	m.mu.RLock()
-	_, ok := m.revoked[peer]
-	m.mu.RUnlock()
+	snap := m.revokedSnap.Load()
+	if snap == nil {
+		return false
+	}
+	_, ok := (*snap)[peer]
 	return ok
 }
 func (m *ClusterManifest) RevokedPeers() []PeerID {
 	if m == nil {
 		return nil
 	}
-	m.mu.RLock()
+	m.mu.Lock()
 	out := make([]PeerID, 0, len(m.revoked))
 	for p := range m.revoked {
 		out = append(out, p)
 	}
-	m.mu.RUnlock()
+	m.mu.Unlock()
 	return out
 }
 func (m *ClusterManifest) Clear() {
@@ -681,6 +731,7 @@ func (m *ClusterManifest) Clear() {
 	m.mu.Lock()
 	if len(m.revoked) > 0 {
 		clear(m.revoked)
+		m.publishSnapshotLocked()
 	}
 	m.mu.Unlock()
 }
@@ -689,6 +740,7 @@ type TLSOptions struct {
 	Identity           *Identity
 	ExpectedPeer       *PeerID
 	IsRevoked          func(PeerID) bool
+	IsTrustedPeer      func(PeerID) bool
 	ALPN               []string
 	Now                func() time.Time
 	ClientSessionCache tls.ClientSessionCache
@@ -729,7 +781,7 @@ func ServerTLSConfig(opts TLSOptions) (*tls.Config, error) {
 	}
 	alpn := opts.ALPN
 	zzSet(len(alpn) == 0, &alpn, []string{ALPNProtocol})
-	expected, isRevoked, id := copyPeerPtr(opts.ExpectedPeer), opts.IsRevoked, opts.Identity
+	expected, isRevoked, isTrusted, id := copyPeerPtr(opts.ExpectedPeer), opts.IsRevoked, opts.IsTrustedPeer, opts.Identity
 	var certMu sync.Mutex
 	cachedCert := initialCert
 	return &tls.Config{
@@ -750,11 +802,11 @@ func ServerTLSConfig(opts TLSOptions) (*tls.Config, error) {
 		},
 		NextProtos: append([]string(nil), alpn...), ClientAuth: tls.RequireAnyClientCert,
 		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-			_, err := verifyPeerCertificates(rawCerts, expected, isRevoked, nowFn().UTC())
+			_, err := verifyPeerCertificates(rawCerts, expected, isRevoked, isTrusted, nowFn().UTC())
 			return err
 		},
 		VerifyConnection: func(cs tls.ConnectionState) error {
-			return verifyPeerConnectionState(cs, expected, isRevoked, nowFn().UTC())
+			return verifyPeerConnectionState(cs, expected, isRevoked, isTrusted, nowFn().UTC())
 		},
 	}, nil
 }
@@ -773,7 +825,7 @@ func ClientTLSConfig(opts TLSOptions) (*tls.Config, error) {
 	}
 	alpn := opts.ALPN
 	zzSet(len(alpn) == 0, &alpn, []string{ALPNProtocol})
-	expected, isRevoked, serverName := copyPeerPtr(opts.ExpectedPeer), opts.IsRevoked, "pebble.mesh"
+	expected, isRevoked, isTrusted, serverName := copyPeerPtr(opts.ExpectedPeer), opts.IsRevoked, opts.IsTrustedPeer, "pebble.mesh"
 	var sessionCache tls.ClientSessionCache
 	if expected != nil && !expected.IsZero() {
 		serverName = expected.String() + ".pebble.mesh"
@@ -782,15 +834,15 @@ func ClientTLSConfig(opts TLSOptions) (*tls.Config, error) {
 	return &tls.Config{
 		MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, CurvePreferences: append([]tls.CurveID(nil), PostQuantumCurvePreferences...), Certificates: []tls.Certificate{cert}, NextProtos: append([]string(nil), alpn...), ServerName: serverName, InsecureSkipVerify: true, ClientSessionCache: sessionCache,
 		VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
-			_, err := verifyPeerCertificates(rawCerts, expected, isRevoked, nowFn().UTC())
+			_, err := verifyPeerCertificates(rawCerts, expected, isRevoked, isTrusted, nowFn().UTC())
 			return err
 		},
 		VerifyConnection: func(cs tls.ConnectionState) error {
-			return verifyPeerConnectionState(cs, expected, isRevoked, nowFn().UTC())
+			return verifyPeerConnectionState(cs, expected, isRevoked, isTrusted, nowFn().UTC())
 		},
 	}, nil
 }
-func verifyPeerConnectionState(cs tls.ConnectionState, expected *PeerID, isRevoked func(PeerID) bool, now time.Time) error {
+func verifyPeerConnectionState(cs tls.ConnectionState, expected *PeerID, isRevoked, isTrusted func(PeerID) bool, now time.Time) error {
 	if len(cs.PeerCertificates) != 1 {
 		return fmt.Errorf("%w: expected exactly 1 peer certificate, got %d", ErrInvalidPeerCertificate, len(cs.PeerCertificates))
 	}
@@ -808,9 +860,12 @@ func verifyPeerConnectionState(cs tls.ConnectionState, expected *PeerID, isRevok
 	if isRevoked != nil && isRevoked(peerID) {
 		return fmt.Errorf("%w: %s", ErrPeerRevoked, peerID.ShortString())
 	}
+	if isTrusted != nil && !isTrusted(peerID) {
+		return fmt.Errorf("%w: %s", ErrPeerUntrusted, peerID.ShortString())
+	}
 	return VerifyPostQuantumTLSState(cs)
 }
-func verifyPeerCertificates(rawCerts [][]byte, expected *PeerID, isRevoked func(PeerID) bool, now time.Time) (PeerID, error) {
+func verifyPeerCertificates(rawCerts [][]byte, expected *PeerID, isRevoked, isTrusted func(PeerID) bool, now time.Time) (PeerID, error) {
 	if len(rawCerts) != 1 {
 		return ZeroPeerID, fmt.Errorf("%w: expected exactly 1 peer certificate, got %d", ErrInvalidPeerCertificate, len(rawCerts))
 	}
@@ -837,6 +892,9 @@ func verifyPeerCertificates(rawCerts [][]byte, expected *PeerID, isRevoked func(
 	}
 	if isRevoked != nil && isRevoked(peerID) {
 		return ZeroPeerID, fmt.Errorf("%w: %s", ErrPeerRevoked, peerID.ShortString())
+	}
+	if isTrusted != nil && !isTrusted(peerID) {
+		return ZeroPeerID, fmt.Errorf("%w: %s", ErrPeerUntrusted, peerID.ShortString())
 	}
 	return peerID, nil
 }
