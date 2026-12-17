@@ -78,8 +78,8 @@ class ApiClient(val base: String, val token: String) {
         if (lower.startsWith("http://") || lower.startsWith("https://")) { val targetHttp = trimmedPath.toHttpUrlOrNull() ?: throw HubException(L.t("enterValidAddr")); val sameOrigin = isSameOrigin(baseHttp, targetHttp); if (requireSameOrigin && !sameOrigin) { throw HubException("Cross-origin URL rejected", status = 403, code = "cross_origin_rejected") }; return ResolvedRequestTarget(url = targetHttp.toString(), attachAuth = sameOrigin) }
         if (trimmedPath.startsWith("//") || trimmedPath.contains("://")) { throw HubException(L.t("enterValidAddr")) }; val rel = if (trimmedPath.startsWith("/")) trimmedPath else "/$trimmedPath"; val full = "$trimmedBase$rel"; val targetHttp = full.toHttpUrlOrNull() ?: throw HubException(L.t("enterValidAddr")); val sameOrigin = isSameOrigin(baseHttp, targetHttp); if (!sameOrigin) { throw HubException("Cross-origin URL rejected", status = 403, code = "cross_origin_rejected") }; return ResolvedRequestTarget(url = full, attachAuth = true)
     }
-    internal fun buildRequest(path: String, method: String = "GET", body: Map<String, Any?>? = null, requireSameOrigin: Boolean = false): Request {
-        val target = resolveRequestTarget(path, requireSameOrigin = requireSameOrigin); val builder = attachClientHeaders(Request.Builder().url(target.url)); if (token.isNotEmpty() && target.attachAuth) { builder.header("Authorization", "Bearer $token") }
+    internal fun buildRequest(path: String, method: String = "GET", body: Map<String, Any?>? = null, headers: Map<String, String> = emptyMap(), requireSameOrigin: Boolean = false): Request {
+        val target = resolveRequestTarget(path, requireSameOrigin = requireSameOrigin); val builder = attachClientHeaders(Request.Builder().url(target.url)); headers.forEach { (k, v) -> builder.header(k, v) }; if (token.isNotEmpty() && target.attachAuth) { builder.header("Authorization", "Bearer $token") }
         val reqBody = if (body != null) { val jsonText = mapToJsonObject(body).toString(); jsonText.toRequestBody("application/json; charset=utf-8".toMediaType()) } else if (method == "POST" || method == "PUT" || method == "PATCH") { "{}".toRequestBody("application/json; charset=utf-8".toMediaType()) } else { null }
         when (method) {
             "GET" -> builder.get()
@@ -114,9 +114,9 @@ class ApiClient(val base: String, val token: String) {
             }
         })
     }
-    suspend fun rawBytes(path: String, method: String = "GET", body: Map<String, Any?>? = null, longTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false, lanProbeTimeout: Boolean = false, requireSameOrigin: Boolean = false): ByteArray =
+    suspend fun rawBytes(path: String, method: String = "GET", body: Map<String, Any?>? = null, headers: Map<String, String> = emptyMap(), longTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false, lanProbeTimeout: Boolean = false, requireSameOrigin: Boolean = false): ByteArray =
         withContext(Dispatchers.IO) {
-            val request = buildRequest(path, method = method, body = body, requireSameOrigin = requireSameOrigin)
+            val request = buildRequest(path, method = method, body = body, headers = headers, requireSameOrigin = requireSameOrigin)
             val httpClient = when {
                 lanProbeTimeout -> SharedHttp.lanProbeClient
                 fastTimeout -> SharedHttp.fastClient
@@ -145,8 +145,8 @@ class ApiClient(val base: String, val token: String) {
                 throw e
             }
         }
-    suspend fun rawText(path: String, method: String = "GET", body: Map<String, Any?>? = null, longTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false, lanProbeTimeout: Boolean = false): String = withContext(Dispatchers.IO) { String(rawBytes(path, method, body, longTimeout = longTimeout, framePollTimeout = framePollTimeout, fastTimeout = fastTimeout, lanProbeTimeout = lanProbeTimeout), Charsets.UTF_8) }
-    suspend inline fun <reified T> call(path: String, method: String = "GET", body: Map<String, Any?>? = null, longTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false, lanProbeTimeout: Boolean = false): T = withContext(Dispatchers.IO) { val text = rawText(path, method, body, longTimeout = longTimeout, framePollTimeout = framePollTimeout, fastTimeout = fastTimeout, lanProbeTimeout = lanProbeTimeout).ifBlank { "{}" }; HubJson.decodeFromString(text) }
+    suspend fun rawText(path: String, method: String = "GET", body: Map<String, Any?>? = null, headers: Map<String, String> = emptyMap(), longTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false, lanProbeTimeout: Boolean = false): String = withContext(Dispatchers.IO) { String(rawBytes(path, method, body, headers = headers, longTimeout = longTimeout, framePollTimeout = framePollTimeout, fastTimeout = fastTimeout, lanProbeTimeout = lanProbeTimeout), Charsets.UTF_8) }
+    suspend inline fun <reified T> call(path: String, method: String = "GET", body: Map<String, Any?>? = null, headers: Map<String, String> = emptyMap(), longTimeout: Boolean = false, framePollTimeout: Boolean = false, fastTimeout: Boolean = false, lanProbeTimeout: Boolean = false): T = withContext(Dispatchers.IO) { val text = rawText(path, method, body, headers = headers, longTimeout = longTimeout, framePollTimeout = framePollTimeout, fastTimeout = fastTimeout, lanProbeTimeout = lanProbeTimeout).ifBlank { "{}" }; HubJson.decodeFromString(text) }
     sealed class MessagesFetchResult {
         data class NotModified(val etag: String) : MessagesFetchResult()
         data class Modified(val messages: List<ChatMessage>, val etag: String, val delta: Boolean = false) : MessagesFetchResult()

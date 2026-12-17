@@ -37,7 +37,30 @@ private func isPrivateLANHostPort(_ addr: String) -> Bool {
 struct MeshInviteRecord: Identifiable, Codable, Equatable {
     var id: String; var uri: String; var meshLink: String? = nil; var tailcatLink: String? = nil; var channels: [String]? = nil; var qrUrl: String; var createdAt: String? = nil; var expiresAt: String? = nil; var maxUses: Int? = nil; var usedCount: Int? = nil; var effectiveChannels: [String] { if let channels, !channels.isEmpty { return channels }; var out: [String] = []; if uri.contains("a=") { out.append("lan") }; if uri.contains("tc=") { out.append("tailcat") }; if uri.contains("r=") { out.append("relay") }; return out }; var remainingUses: Int { max(0, (maxUses ?? 1) - (usedCount ?? 0)) }; var expiresAtDate: Date? { guard let raw = expiresAt, !raw.isEmpty else { return nil }; let f1 = ISO8601DateFormatter(); f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; if let d = f1.date(from: raw) { return d }; let f2 = ISO8601DateFormatter(); f2.formatOptions = [.withInternetDateTime]; return f2.date(from: raw) }
 }
-struct MeshInviteUsedEvent: Codable, Equatable, Sendable { var inviteId: String; var deviceName: String; var os: String? = nil; var role: String? = nil; var usedCount: Int; var maxUses: Int; var remainingUses: Int; var exhausted: Bool; var joinedAt: String? = nil }; struct LANJoinRequestView: Identifiable, Codable, Equatable { var id: String; var peerId: String; var name: String; var os: String? = nil; var arch: String? = nil; var role: String; var priorityTier: String? = nil; var sasCode: String; var status: String; var createdAt: String? = nil; var expiresAt: String? = nil }; struct LANJoinPending: Codable, Equatable { var id: String; var status: String; var sasCode: String; var expiresAt: String? = nil; var inviterPeerId: String? = nil; var inviterName: String? = nil; var meshId: String? = nil; var targetLink: String? = nil }; struct MeshBootstrapPeer: Codable, Equatable { var hostId: String? = nil; var peerId: String? = nil; var name: String; var priorityTier: String? = nil; var link: String? = nil; var online: Bool? = nil }; struct MeshJoinBootstrap: Codable, Equatable { var meshId: String? = nil; var remoteHostId: String? = nil; var inviterPeerId: String? = nil; var inviterName: String? = nil; var meshLink: String; var fallbackLinks: [String]? = nil; var token: String? = nil; var role: String? = nil; var peers: [MeshBootstrapPeer]? = nil }
+struct MeshInviteUsedEvent: Codable, Equatable, Sendable { var inviteId: String; var deviceName: String; var os: String? = nil; var role: String? = nil; var usedCount: Int; var maxUses: Int; var remainingUses: Int; var exhausted: Bool; var joinedAt: String? = nil }; struct LANJoinRequestView: Identifiable, Codable, Equatable { var id: String; var peerId: String; var name: String; var os: String? = nil; var arch: String? = nil; var role: String; var priorityTier: String? = nil; var sasCode: String; var status: String; var source: String? = nil; var createdAt: String? = nil; var expiresAt: String? = nil }; struct LANJoinPending: Codable, Equatable { var id: String; var status: String; var sasCode: String; var expiresAt: String? = nil; var inviterPeerId: String? = nil; var inviterName: String? = nil; var meshId: String? = nil; var targetLink: String? = nil }; struct MeshBootstrapPeer: Codable, Equatable { var hostId: String? = nil; var peerId: String? = nil; var name: String; var priorityTier: String? = nil; var link: String? = nil; var online: Bool? = nil }; struct MeshJoinBootstrap: Codable, Equatable { var meshId: String? = nil; var remoteHostId: String? = nil; var inviterPeerId: String? = nil; var inviterName: String? = nil; var meshLink: String; var fallbackLinks: [String]? = nil; var token: String? = nil; var role: String? = nil; var peers: [MeshBootstrapPeer]? = nil }
+func formatSASCode(_ raw: String) -> String {
+    let digits = raw.filter { !$0.isWhitespace }
+    if digits.count == 6 {
+        let idx = digits.index(digits.startIndex, offsetBy: 3)
+        return "\(digits[..<idx]) \(digits[idx...])"
+    }
+    return raw
+}
+func formatJoinPlatform(os: String?, arch: String?) -> String {
+    let rawOS = (os ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let osLabel: String
+    switch rawOS.lowercased() {
+    case "ios": osLabel = "iOS"
+    case "darwin", "macos": osLabel = "macOS"
+    case "android": osLabel = "Android"
+    case "windows": osLabel = "Windows"
+    case "linux": osLabel = "Linux"
+    default: osLabel = rawOS
+    }
+    let cleanArch = (arch ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if !osLabel.isEmpty && !cleanArch.isEmpty { return "\(osLabel) · \(cleanArch)" }
+    return !osLabel.isEmpty ? osLabel : cleanArch
+}
 struct MeshInviteParsed {
     var peerId: String; var enrollToken: String; var addrs: [String]; var relay: String; var tailcat: String; var name: String; var meshId: String
     func raceCandidateLinks(cellularOnly: Bool = CellularPathState.shared.isCellularOnly) -> [String] {
@@ -91,10 +114,35 @@ func mobileClientDeviceName() -> String {
 }
 func randomHexNonce(_ byteCount: Int = 16) -> String { var bytes = [UInt8](repeating: 0, count: byteCount); _ = SecRandomCopyBytes(kSecRandomDefault, byteCount, &bytes); return bytes.map { String(format: "%02x", $0) }.joined() }
 extension HubStore {
-    func listMeshInvites() async -> [MeshInviteRecord] { struct ListResp: Codable { var invites: [MeshInviteRecord]? }; let resp: ListResp? = try? await api.call("/api/mesh/invites"); return resp?.invites ?? [] }; func createMeshInvite(ttlSeconds: Int = 600, maxUses: Int = 3) async throws -> MeshInviteRecord { try await api.call("/api/mesh/invites", method: "POST", body: ["ttlSeconds": ttlSeconds, "maxUses": maxUses]) }; func ensureActiveMeshInvite(requireTailcat: Bool) async throws -> MeshInviteRecord { let now = Date(); let existing = await listMeshInvites(); if let reusable = existing.first(where: { inv in guard inv.remainingUses > 0 else { return false }; if let exp = inv.expiresAtDate, exp.timeIntervalSince(now) < 45 { return false }; if requireTailcat && !inv.effectiveChannels.contains("tailcat") { return false }; return true }) { return reusable }; return try await createMeshInvite() }; func fetchMeshInviteQRData(_ invite: MeshInviteRecord) async -> Data? { try? await api.raw(invite.qrUrl) }
-    func refreshLANJoinRequests() async { struct ListResp: Codable { var requests: [LANJoinRequestView]? }; if let resp: ListResp = try? await api.call("/api/mesh/join-requests") { lanJoinRequests = resp.requests ?? [] } }; func approveLANJoinRequest(_ req: LANJoinRequestView) async { do { let _: OkResp = try await api.call("/api/mesh/join-requests/\(req.id)/approve", method: "POST", body: [:]); lanJoinRequests.removeAll { $0.id == req.id }; showToast(t("lanApproveDone", ["name": req.name])) } catch { showToast(errText(error, t("opFailed"))) } }; func rejectLANJoinRequest(_ req: LANJoinRequestView) async { do { let _: OkResp = try await api.call("/api/mesh/join-requests/\(req.id)/reject", method: "POST", body: [:]); lanJoinRequests.removeAll { $0.id == req.id }; showToast(t("lanRejectDone", ["name": req.name])) } catch { showToast(errText(error, t("opFailed"))) } }
+    func listMeshInvites() async -> [MeshInviteRecord] { struct ListResp: Codable { var invites: [MeshInviteRecord]? }; let resp: ListResp? = try? await api.call("/api/mesh/invites"); return resp?.invites ?? [] }; func createMeshInvite(ttlSeconds: Int = 120, maxUses: Int = 1) async throws -> MeshInviteRecord { try await api.call("/api/mesh/invites", method: "POST", body: ["ttlSeconds": ttlSeconds, "maxUses": maxUses]) }; func ensureActiveMeshInvite(requireTailcat: Bool) async throws -> MeshInviteRecord { let now = Date(); let existing = await listMeshInvites(); if let reusable = existing.first(where: { inv in guard inv.remainingUses > 0 else { return false }; if let exp = inv.expiresAtDate, exp.timeIntervalSince(now) < 30 { return false }; if requireTailcat && !inv.effectiveChannels.contains("tailcat") { return false }; return true }) { return reusable }; return try await createMeshInvite() }; func fetchMeshInviteQRData(_ invite: MeshInviteRecord) async -> Data? { try? await api.raw(invite.qrUrl) }
+    func ownerAuthErrorText(_ error: Error, fallback: String) -> String {
+        if let hubErr = error as? HubError {
+            switch hubErr.code {
+            case "owner_auth_cancelled": return t("ownerAuthCancelled")
+            case "owner_auth_failed": return t("ownerAuthFailed")
+            case "owner_auth_unavailable": return t("ownerAuthUnavailable")
+            default: break
+            }
+        }
+        return errText(error, fallback)
+    }
+    func refreshLANJoinRequests() async { struct ListResp: Codable { var requests: [LANJoinRequestView]? }; if let resp: ListResp = try? await api.call("/api/mesh/join-requests") { lanJoinRequests = resp.requests ?? [] } }
+    @discardableResult
+    func approveLANJoinRequest(_ req: LANJoinRequestView) async -> String? {
+        do {
+            let _: OkResp = try await api.call("/api/mesh/join-requests/\(req.id)/approve", method: "POST", body: [:])
+            lanJoinRequests.removeAll { $0.id == req.id }
+            showToast(t("lanApproveDone", ["name": req.name]))
+            return nil
+        } catch {
+            let msg = ownerAuthErrorText(error, fallback: t("opFailed"))
+            showToast(msg)
+            return msg
+        }
+    }
+    func rejectLANJoinRequest(_ req: LANJoinRequestView) async { do { let _: OkResp = try await api.call("/api/mesh/join-requests/\(req.id)/reject", method: "POST", body: [:]); lanJoinRequests.removeAll { $0.id == req.id }; showToast(t("lanRejectDone", ["name": req.name])) } catch { showToast(errText(error, t("opFailed"))) } }
     func completeLocalOnboarding(deviceName: String, priorityTier: String, defaultHarness: String? = nil, defaultModel: String? = nil) async throws { var body: [String: Any] = ["onboardingCompleted": true, "localSetupCompleted": true]; var nodePatch: [String: Any] = [:]; let cleanName = deviceName.trimmingCharacters(in: .whitespacesAndNewlines); if !cleanName.isEmpty { nodePatch["name"] = cleanName }; let cleanTier = priorityTier.trimmingCharacters(in: .whitespacesAndNewlines); if !cleanTier.isEmpty { nodePatch["priorityTier"] = cleanTier }; if !nodePatch.isEmpty { body["node"] = nodePatch }; if let dh = defaultHarness, !dh.isEmpty { body["defaultHarness"] = dh }; if let dm = defaultModel { body["defaultModel"] = dm }; let updated: SettingsData = try await api.call("/api/settings", method: "PUT", body: body); settings = updated }
-    func joinMeshViaInvite(rawInvite: String, label: String = "") async throws {
+    func joinMeshViaInvite(rawInvite: String, label: String = "", onPending: ((LANJoinPending) -> Void)? = nil) async throws {
         guard let parsed = parseMeshInviteURI(rawInvite) else { throw HubError(message: t("invalidQr")) }; let candidates = parsed.candidateMeshLinks; guard !candidates.isEmpty else { throw HubError(message: t("connFailed")) }; let devName = mobileClientDeviceName(); let bodyObj: [String: Any] = ["enrollToken": parsed.enrollToken, "name": devName, "os": "ios", "role": "client_only", "priorityTier": "client_only", "includeBootstrap": true]
         let raceCandidates = candidates.map { (link: $0, token: "") }
         let tun = try await Tunnel.startRace(candidates: raceCandidates, defaultToken: "", directTimeoutMs: 900, staggerMs: 120, directOnly: false)
@@ -111,23 +159,84 @@ extension HubStore {
             throw error
         }
         try Task.checkCancellation()
-        var bs = resp.bootstrap; let usedTailcatFallback = usedCand.lowercased().hasPrefix("tailcat://"); let primaryAddr: String
+        var resolvedBootstrap = resp.bootstrap
+        var resolvedAppBootstrap = resp.appBootstrap
+        if resolvedBootstrap == nil && resp.status == "pending" {
+            let reqId = (resp.requestId ?? resp.id ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let pollNonce = (resp.pollNonce ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !reqId.isEmpty && !pollNonce.isEmpty else { throw HubError(message: t("connFailed")) }
+            let pendingHost = (resp.inviterName?.isEmpty == false ? resp.inviterName! : (parsed.name.isEmpty ? "Pebble" : parsed.name))
+            onPending?(LANJoinPending(id: reqId, status: "pending", sasCode: resp.sasCode ?? "", expiresAt: resp.expiresAt, inviterName: pendingHost, targetLink: usedCand))
+            let deadline = Date().addingTimeInterval(120)
+            while Date() < deadline {
+                try Task.checkCancellation()
+                let pollStarted = Date()
+                let pollResp: MeshJoinPollEnvelope = try await joinAPI.call(
+                    "/api/mesh/join-requests/\(reqId)?wait=1",
+                    headers: ["X-Pebble-Join-Nonce": pollNonce],
+                    timeout: 30
+                )
+                if pollResp.status == "approved", let polledBs = pollResp.bootstrap {
+                    resolvedBootstrap = polledBs
+                    resolvedAppBootstrap = pollResp.appBootstrap ?? resolvedAppBootstrap
+                    break
+                }
+                if pollResp.status == "rejected" || pollResp.status == "expired" {
+                    throw HubError(message: t("meshInviteInvalidOrExpired"))
+                }
+                if Date().timeIntervalSince(pollStarted) < 0.5 {
+                    try await Task.sleep(nanoseconds: 500_000_000)
+                }
+            }
+        }
+        guard var bs = resolvedBootstrap else { throw HubError(message: t("connFailed")) }
+        let usedTailcatFallback = usedCand.lowercased().hasPrefix("tailcat://"); let primaryAddr: String
         if usedTailcatFallback { primaryAddr = usedCand; if !bs.meshLink.isEmpty { var fb = bs.fallbackLinks ?? []; if !fb.contains(bs.meshLink) { fb.insert(bs.meshLink, at: 0) }; bs.fallbackLinks = fb } } else { primaryAddr = bs.meshLink.isEmpty ? usedCand : bs.meshLink }
         let tok = bs.token ?? ""
         let hostLabel = label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? (bs.inviterName?.isEmpty == false ? bs.inviterName! : (parsed.name.isEmpty ? "Pebble" : parsed.name))
             : label
-        try await saveJoinedBootstrapServer(label: hostLabel, primaryAddress: primaryAddr, token: tok, bootstrap: bs, reusedTunnel: (url: tun.url, matchedLink: usedCand), inlineBootstrap: resp.appBootstrap)
+        try await saveJoinedBootstrapServer(label: hostLabel, primaryAddress: primaryAddr, token: tok, bootstrap: bs, reusedTunnel: (url: tun.url, matchedLink: usedCand), inlineBootstrap: resolvedAppBootstrap)
+    }
+    private struct MeshJoinPollEnvelope: Decodable {
+        var id: String?
+        var status: String
+        var sasCode: String?
+        var bootstrap: MeshJoinBootstrap?
+        var appBootstrap: BootstrapResp?
+        private enum CodingKeys: String, CodingKey { case id, status, sasCode, bootstrap, appBootstrap }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decodeIfPresent(String.self, forKey: .id)
+            status = (try? c.decode(String.self, forKey: .status)) ?? ""
+            sasCode = try c.decodeIfPresent(String.self, forKey: .sasCode)
+            bootstrap = try c.decodeIfPresent(MeshJoinBootstrap.self, forKey: .bootstrap)
+            appBootstrap = try? c.decodeIfPresent(BootstrapResp.self, forKey: .appBootstrap)
+        }
     }
     private struct MeshJoinRespEnvelope: Decodable {
         var ok: Bool?
-        var bootstrap: MeshJoinBootstrap
+        var status: String?
+        var requestId: String?
+        var id: String?
+        var sasCode: String?
+        var pollNonce: String?
+        var expiresAt: String?
+        var inviterName: String?
+        var bootstrap: MeshJoinBootstrap?
         var appBootstrap: BootstrapResp?
-        private enum CodingKeys: String, CodingKey { case ok, bootstrap, appBootstrap }
+        private enum CodingKeys: String, CodingKey { case ok, status, requestId, id, sasCode, pollNonce, expiresAt, inviterName, bootstrap, appBootstrap }
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             ok = try c.decodeIfPresent(Bool.self, forKey: .ok)
-            bootstrap = try c.decode(MeshJoinBootstrap.self, forKey: .bootstrap)
+            status = try c.decodeIfPresent(String.self, forKey: .status)
+            requestId = try c.decodeIfPresent(String.self, forKey: .requestId)
+            id = try c.decodeIfPresent(String.self, forKey: .id)
+            sasCode = try c.decodeIfPresent(String.self, forKey: .sasCode)
+            pollNonce = try c.decodeIfPresent(String.self, forKey: .pollNonce)
+            expiresAt = try c.decodeIfPresent(String.self, forKey: .expiresAt)
+            inviterName = try c.decodeIfPresent(String.self, forKey: .inviterName)
+            bootstrap = try c.decodeIfPresent(MeshJoinBootstrap.self, forKey: .bootstrap)
             appBootstrap = try? c.decodeIfPresent(BootstrapResp.self, forKey: .appBootstrap)
         }
     }
@@ -154,8 +263,7 @@ extension HubStore {
         struct PollResp: Codable {
             var id: String; var status: String; var sasCode: String?; var bootstrap: MeshJoinBootstrap?
         }
-        let encodedNonce = nonce.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? nonce
-        let resp: PollResp = try await joinAPI.call("/api/mesh/join-requests/\(pending.id)?nonce=\(encodedNonce)")
+        let resp: PollResp = try await joinAPI.call("/api/mesh/join-requests/\(pending.id)?wait=1", headers: ["X-Pebble-Join-Nonce": nonce], timeout: 30)
         if resp.status == "approved", let bs = resp.bootstrap {
             let primaryAddr = bs.meshLink.isEmpty ? (pending.targetLink ?? matchedLink) : bs.meshLink
             let rawHostLabel = label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

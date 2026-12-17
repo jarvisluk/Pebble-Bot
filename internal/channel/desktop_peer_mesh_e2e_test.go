@@ -88,9 +88,10 @@ func TestPeerDesktopV2VideoOverQUICDatagramE2E(t *testing.T) {
 		},
 	}
 	meshURLB := peerLoopbackMeshURL(t, hubB)
-	_, srvA, tsA := newDesktopMeshE2EServer(t, tok, true, func(cfg *config.HubConfig) {
+	hubA, srvA, tsA := newDesktopMeshE2EServer(t, tok, true, func(cfg *config.HubConfig) {
 		cfg.Sync.Peers = []config.SyncPeerConfig{{ID: "hostB", Label: "Host B", URL: meshURLB, Token: tok}}
 	})
+	hubB.RegisterDeviceMeshPeer("hostA", hubA.MeshNode().PeerID(), hubA.MeshNode().LocalAddr().String())
 	tbFailNowIf(t, srvA.DesktopMeshBridge() == nil, "expected srvA DesktopMeshBridge")
 	wsURL, hdr := "ws"+strings.TrimPrefix(tsA.URL, "http")+"/api/desktop/v2/video/ws?target=host:hostB&codec=h264", http.Header{"Authorization": []string{"Bearer " + tok}, "Origin": []string{tsA.URL}}
 	conn, _ := tbVal2(websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: hdr}))(t, "dial peer video ws: %v")
@@ -169,9 +170,10 @@ func TestPeerDesktopV2VideoOverQUICStream4KThroughputAndDatagramFallback(t *test
 		},
 	}
 	meshURLB := peerLoopbackMeshURL(t, hubB)
-	_, _, tsA := newDesktopMeshE2EServer(t, tok, true, func(cfg *config.HubConfig) {
+	hubA, _, tsA := newDesktopMeshE2EServer(t, tok, true, func(cfg *config.HubConfig) {
 		cfg.Sync.Peers = []config.SyncPeerConfig{{ID: "hostB", Label: "Host B", URL: meshURLB, Token: tok}}
 	})
+	hubB.RegisterDeviceMeshPeer("hostA", hubA.MeshNode().PeerID(), hubA.MeshNode().LocalAddr().String())
 	wsURL, hdr := "ws"+strings.TrimPrefix(tsA.URL, "http")+"/api/desktop/v2/video/ws?target=host:hostB&codec=h264&preset=auto", http.Header{"Authorization": []string{"Bearer " + tok}, "Origin": []string{tsA.URL}}
 	conn, _ := tbVal2(websocket.Dial(ctx, wsURL, &websocket.DialOptions{HTTPHeader: hdr}))(t, "dial 4k peer video ws: %v")
 	conn.SetReadLimit(16 << 20)
@@ -263,6 +265,7 @@ func TestPeerDesktopV2ControlOverQUICDatagramAndFocusLeaseE2E(t *testing.T) {
 		cfg.Sync.Peers = []config.SyncPeerConfig{{ID: "hostB", Label: "Host B", URL: meshURLB, Token: tok}}
 	})
 	hubA.RegisterDeviceMeshPeer("hostB", hubB.MeshNode().PeerID(), hubB.MeshNode().LocalAddr().String())
+	hubB.RegisterDeviceMeshPeer("hostA", hubA.MeshNode().PeerID(), hubA.MeshNode().LocalAddr().String())
 	if _, perr := hubA.MeshNode().Ping(ctx, hubB.MeshNode().PeerID()); perr != nil {
 		t.Fatalf("mesh ping failed: %v", perr)
 	}

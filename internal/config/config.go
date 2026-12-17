@@ -393,13 +393,17 @@ func (b BotConfig) EffectivePermissionMode() string {
 func (b BotConfig) ShouldAutoApprove() bool { return b.EffectivePermissionMode() == PermissionModeAuto }
 
 type DeviceTokenConfig struct {
-	ID        string   `json:"id"`
-	NodeID    string   `json:"nodeId,omitempty"`
-	Name      string   `json:"name,omitempty"`
-	Token     string   `json:"token,omitempty"`
-	TokenHash string   `json:"tokenHash,omitempty"`
-	Scopes    []string `json:"scopes,omitempty"`
-	Revoked   bool     `json:"revoked,omitempty"`
+	ID         string   `json:"id"`
+	NodeID     string   `json:"nodeId,omitempty"`
+	PeerID     string   `json:"peerId,omitempty"`
+	Name       string   `json:"name,omitempty"`
+	DeviceName string   `json:"deviceName,omitempty"`
+	Platform   string   `json:"platform,omitempty"`
+	Token      string   `json:"token,omitempty"`
+	TokenHash  string   `json:"tokenHash,omitempty"`
+	Scopes     []string `json:"scopes,omitempty"`
+	CreatedAt  string   `json:"createdAt,omitempty"`
+	Revoked    bool     `json:"revoked,omitempty"`
 }
 type NodeWorkspaceConfig struct {
 	ID              string `json:"id"`

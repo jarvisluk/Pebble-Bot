@@ -192,6 +192,12 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 	if b == nil || b.srv == nil || peer.IsZero() || stream == nil {
 		return
 	}
+	if !b.isPeerTrusted(peer) {
+		mw := newMeshStreamWriter(stream, b.srv.v2VideoWriteDeadline())
+		_ = mw.writeJSON(NewV2ErrorMsg("peer_untrusted", "mesh peer is not paired or trusted"))
+		_ = stream.Close()
+		return
+	}
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()

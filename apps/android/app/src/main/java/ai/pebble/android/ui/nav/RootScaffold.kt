@@ -2,7 +2,7 @@ package ai.pebble.android.ui.nav
 import androidx.activity.compose.BackHandler; import androidx.compose.animation.AnimatedVisibility; import androidx.compose.animation.core.FastOutSlowInEasing; import androidx.compose.animation.core.animateFloatAsState; import androidx.compose.animation.core.tween; import androidx.compose.animation.expandHorizontally; import androidx.compose.animation.fadeIn; import androidx.compose.animation.fadeOut; import androidx.compose.animation.scaleIn; import androidx.compose.animation.scaleOut; import androidx.compose.animation.shrinkHorizontally; import androidx.compose.animation.slideInHorizontally; import androidx.compose.animation.slideInVertically; import androidx.compose.animation.slideOutHorizontally; import androidx.compose.animation.slideOutVertically; import androidx.compose.foundation.background; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxHeight; import androidx.compose.foundation.layout.fillMaxSize; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.width; import androidx.compose.material3.AlertDialog; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.CompositionLocalProvider; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.SideEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import ai.pebble.android.data.StageRef; import ai.pebble.android.data.StageTab; import ai.pebble.android.ui.desktop.BotStageState; import ai.pebble.android.ui.desktop.DesktopStreamHub; import ai.pebble.android.ui.desktop.StageStateOps; import androidx.compose.ui.Alignment; import androidx.compose.ui.ExperimentalComposeUiApi; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.drawWithContent; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.graphicsLayer; import androidx.compose.ui.input.pointer.PointerEventPass; import androidx.compose.ui.input.pointer.pointerInput; import androidx.compose.ui.platform.LocalConfiguration; import androidx.compose.ui.semantics.clearAndSetSemantics; import androidx.compose.ui.semantics.hideFromAccessibility; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.semantics.testTagsAsResourceId; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.TakeoverRequest; import ai.pebble.android.data.BotTask; import ai.pebble.android.data.ConnState; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.approveLANJoinRequest; import ai.pebble.android.data.rejectLANJoinRequest; import ai.pebble.android.data.Ripple; import ai.pebble.android.data.StageKind; import ai.pebble.android.data.StageOpenEvent; import ai.pebble.android.data.normalizeAddress; import ai.pebble.android.data.shouldShowConnectionGate; import ai.pebble.android.data.stripLinkFragment; import ai.pebble.android.ui.bots.BotDetailScreen; import ai.pebble.android.ui.bots.BotInfoSheet; import ai.pebble.android.ui.bots.BotListScreen; import ai.pebble.android.ui.bots.CreateBotSheet; import ai.pebble.android.ui.chat.ChatScreen; import ai.pebble.android.ui.connect.ConnectScreen; import ai.pebble.android.ui.desktop.DesktopScreen; import ai.pebble.android.ui.settings.ContextSubTab; import ai.pebble.android.ui.settings.MemorySubTab; import ai.pebble.android.ui.settings.VaultSubTab; import ai.pebble.android.ui.settings.SettingsDetailScreen; import ai.pebble.android.ui.settings.SettingsSidebar; import ai.pebble.android.ui.settings.SettingsTab; import ai.pebble.android.ui.theme.LocalIsLifecycleStarted; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleFont
+import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.ui.draw.clip; import androidx.compose.ui.unit.sp; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.TakeoverRequest; import ai.pebble.android.data.BotTask; import ai.pebble.android.data.ConnState; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.approveLANJoinRequest; import ai.pebble.android.data.formatJoinPlatform; import ai.pebble.android.data.formatSasCode; import ai.pebble.android.data.rejectLANJoinRequest; import ai.pebble.android.data.Ripple; import ai.pebble.android.data.StageKind; import ai.pebble.android.data.StageOpenEvent; import ai.pebble.android.data.normalizeAddress; import ai.pebble.android.data.shouldShowConnectionGate; import ai.pebble.android.data.stripLinkFragment; import ai.pebble.android.ui.bots.BotDetailScreen; import ai.pebble.android.ui.bots.BotInfoSheet; import ai.pebble.android.ui.bots.BotListScreen; import ai.pebble.android.ui.bots.CreateBotSheet; import ai.pebble.android.ui.chat.ChatScreen; import ai.pebble.android.ui.connect.ConnectScreen; import ai.pebble.android.ui.desktop.DesktopScreen; import ai.pebble.android.ui.settings.ContextSubTab; import ai.pebble.android.ui.settings.MemorySubTab; import ai.pebble.android.ui.settings.VaultSubTab; import ai.pebble.android.ui.settings.SettingsDetailScreen; import ai.pebble.android.ui.settings.SettingsSidebar; import ai.pebble.android.ui.settings.SettingsTab; import ai.pebble.android.ui.theme.LocalIsLifecycleStarted; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleFont
 import androidx.compose.ui.res.painterResource; import ai.pebble.android.ui.theme.PebbleIcons; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch
 sealed interface SheetRoute {
     data class Connect(val scan: Boolean = false) : SheetRoute
@@ -250,19 +250,81 @@ fun RootScaffold(store: PebbleStore, router: PebbleRouter) {
                 dismissButton = { TextButton(onClick = { router.dismissPendingInterrupt() }) { Text(store.t("cancel"), color = p.text2) } },
             )
         }
-        store.lanJoinRequests.firstOrNull()?.let { req -> val roleLabel = store.t(if (req.role == "client_only") "meshRoleClientOnly" else "meshRolePeer")
+        store.lanJoinRequests.firstOrNull()?.let { req ->
+            val isInvite = req.source == "invite"
+            val roleLabel = store.t(if (req.role == "client_only") "meshRoleClientOnly" else "meshRolePeer")
+            val sourceLabel = store.t(if (isInvite) "lanApproveSourceInvite" else "lanApproveSourceLan")
+            val platformLabel = formatJoinPlatform(req.os, req.arch)
+            val descKey = if (isInvite) "lanApproveInviteDesc" else "lanApproveDesc"
+            var approveBusy by remember(req.id) { mutableStateOf(false) }
+            var approveErr by remember(req.id) { mutableStateOf("") }
             AlertDialog(
-                onDismissRequest = { store.scope.launch { store.rejectLANJoinRequest(req) } },
+                onDismissRequest = { if (!approveBusy) store.scope.launch { store.rejectLANJoinRequest(req) } },
                 containerColor = p.card,
                 titleContentColor = p.text,
                 textContentColor = p.text2,
                 title = { Text(text = store.t("lanApproveTitle"), fontSize = PebbleFont.title, fontWeight = FontWeight.Bold) },
-                text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { Text(text = store.t("lanApproveDesc", mapOf("name" to req.name.ifEmpty { "Device" }, "role" to roleLabel)), fontSize = PebbleFont.body); Text(text = "${store.t("lanJoinCodeLabel")}: ${req.sasCode}", color = p.text, fontSize = PebbleFont.title, fontWeight = FontWeight.Bold) } },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(text = store.t(descKey, mapOf("name" to req.name.ifEmpty { "Device" }, "role" to roleLabel)), fontSize = PebbleFont.body)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(sourceLabel, platformLabel, roleLabel).filter { it.isNotEmpty() }.forEach { badge ->
+                                Text(
+                                    text = badge,
+                                    color = p.text2,
+                                    fontSize = PebbleFont.caption,
+                                    modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(p.s1).padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                        }
+                        Column(
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.s1).padding(vertical = 12.dp, horizontal = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(text = store.t("lanJoinCodeLabel"), color = p.text2, fontSize = PebbleFont.caption)
+                            Text(
+                                text = formatSasCode(req.sasCode),
+                                color = p.text,
+                                fontSize = PebbleFont.hero,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = MonoFont,
+                                letterSpacing = 4.sp,
+                            )
+                        }
+                        Text(text = store.t("lanApproveOwnerAuthHint"), color = p.text2, fontSize = PebbleFont.caption)
+                        if (approveErr.isNotEmpty()) {
+                            Text(text = approveErr, color = p.danger, fontSize = PebbleFont.caption)
+                        }
+                    }
+                },
                 confirmButton = {
-                    TextButton(onClick = { store.scope.launch { store.approveLANJoinRequest(req) } }, colors = ButtonDefaults.textButtonColors(contentColor = p.accent)) { Text(store.t("lanApproveAllow"), fontWeight = FontWeight.SemiBold) }
+                    TextButton(
+                        enabled = !approveBusy,
+                        onClick = {
+                            approveBusy = true
+                            approveErr = ""
+                            store.scope.launch {
+                                val failure = store.approveLANJoinRequest(req)
+                                if (failure != null) approveErr = failure
+                                approveBusy = false
+                            }
+                        },
+                        colors = ButtonDefaults.textButtonColors(contentColor = p.accent),
+                    ) { Text(store.t("lanApproveAllow"), fontWeight = FontWeight.SemiBold) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { store.scope.launch { store.rejectLANJoinRequest(req) } }, colors = ButtonDefaults.textButtonColors(contentColor = p.danger)) { Text(store.t("lanApproveReject")) }
+                    TextButton(
+                        enabled = !approveBusy,
+                        onClick = {
+                            approveBusy = true
+                            store.scope.launch {
+                                store.rejectLANJoinRequest(req)
+                                approveBusy = false
+                            }
+                        },
+                        colors = ButtonDefaults.textButtonColors(contentColor = p.danger),
+                    ) { Text(store.t("lanApproveReject")) }
                 },
             )
         }

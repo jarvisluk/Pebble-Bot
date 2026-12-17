@@ -50,6 +50,12 @@ type HTTPServer struct {
 	hub                                                 *hub.Hub
 	cfgMu                                               sync.RWMutex
 	cfg                                                 config.HTTPConfig
+	authIdx                                             atomic.Pointer[authTokenIndex]
+	hasDynamicTokens                                    atomic.Bool
+	dynamicTokens                                       sync.Map // [32]byte -> deviceTokenEntry
+	dynamicTrustedPeers                                 sync.Map // mesh.PeerID -> struct{}
+	peerMeshTrustSnap                                   atomic.Pointer[map[mesh.PeerID]struct{}]
+	manifestTrustSnap                                   atomic.Pointer[httpManifestTrustSnapshot]
 	srv                                                 *http.Server
 	schedMu                                             sync.RWMutex
 	sched                                               RoutineScheduler
@@ -162,6 +168,10 @@ type HTTPServer struct {
 	meshEntryLinksVal                                   []string
 	meshEntryLinksExp                                   time.Time
 	bootstrapCache                                      bootstrapSubCache
+	ownerAuthMu                                         sync.RWMutex
+	ownerAuthVerifier                                   OwnerAuthVerifier
+	loginLimiter                                        *ipRateLimiter
+	meshJoinLimiter                                     *ipRateLimiter
 }
 type botMsgHTTPCacheKey struct {
 	botID string
@@ -285,7 +295,8 @@ func (s *HTTPServer) notifyTokenChanged(token string) {
 }
 func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	baseCtx, baseCancel := context.WithCancel(context.Background())
-	s := &HTTPServer{hub: h, cfg: cfg, bundleSem: make(chan struct{}, 3), baseCtx: baseCtx, baseCancel: baseCancel, sseReset: make(chan struct{}), startedAt: time.Now().UTC()}
+	s := &HTTPServer{hub: h, cfg: cfg, bundleSem: make(chan struct{}, 3), baseCtx: baseCtx, baseCancel: baseCancel, sseReset: make(chan struct{}), startedAt: time.Now().UTC(), loginLimiter: newIPRateLimiter(10, 6*time.Second), meshJoinLimiter: newIPRateLimiter(10, 6*time.Second)}
+	s.rebuildAuthTokenIndexLocked()
 	if h != nil {
 		h.SetUpdateConfigHook(func(patch update.ConfigPatch) error {
 			_, err := s.updateManager().UpdateConfig(patch)
@@ -542,6 +553,8 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/mesh/peers", s.handleMeshPeersList)
 	mux.HandleFunc("GET /api/mesh/status", s.handleMeshStatus)
 	mux.HandleFunc("POST /api/mesh/sync", s.handleMeshSync)
+	mux.HandleFunc("GET /api/mesh/devices", s.handleMeshDevicesList)
+	mux.HandleFunc("DELETE /api/mesh/devices/{id}", s.handleMeshDeviceDelete)
 	mux.HandleFunc("POST /api/mesh/devices/order", s.handleMeshDevicesOrder)
 	mux.HandleFunc("POST /api/mesh/devices/{id}/schedule", s.handleMeshDeviceSchedule)
 	mux.HandleFunc("POST /api/mesh/invites", s.handleMeshInvitesCreate)
@@ -627,6 +640,7 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 		h.SetOnMeshEventSync(s.onPassiveMeshEventSync)
 		h.SyncPortableMetaSnapshot()
 		h.SetMeshRevocationChecker(s.isMeshPeerRevoked)
+		h.SetMeshTrustedChecker(s.isMeshPeerTrustedLocal)
 		h.OnMeshReady(s.attachDesktopMeshBridge)
 		h.OnMeshReady(s.attachIntranetMeshServer)
 		h.OnMeshReady(s.attachMeshHTTPServer)
@@ -991,7 +1005,7 @@ func (s *HTTPServer) guard(next http.Handler) http.Handler {
 			return
 		}
 		tunneled := viaTailcat(r) || viaTailscale(r) || tunnel.ViaTunnel(r)
-		if s.cfg.IsLoopback() && !tunneled {
+		if isLoopbackHost(s.cfg.Host) && !tunneled {
 			host := r.Host
 			if h, _, err := net.SplitHostPort(host); err == nil {
 				host = h
@@ -1039,12 +1053,21 @@ func (s *HTTPServer) guard(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
+func isLoopbackHost(host string) bool {
+	switch host {
+	case "", "127.0.0.1", "localhost", "::1":
+		return true
+	}
+	return false
+}
 func (s *HTTPServer) hasAuthConfigured() bool {
-	s.cfgMu.RLock()
-	defer s.cfgMu.RUnlock()
-	return s.cfg.APIToken != "" || len(s.cfg.DeviceTokens) > 0
+	return s.loadAuthTokenIndex().hasAuth
 }
 func (s *HTTPServer) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if s.loginLimiter != nil && !s.loginLimiter.Allow(extractRemoteIP(r), time.Now()) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "too many login attempts, please retry later", "code": "rate_limited"})
+		return
+	}
 	var req struct {
 		Token string `json:"token"`
 	}

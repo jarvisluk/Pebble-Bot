@@ -224,6 +224,7 @@ func (s *HTTPServer) handleSetTailcat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.cfg.APIToken = token
+	s.rebuildAuthTokenIndexLocked()
 	s.cfgMu.Unlock()
 	if token != prevToken {
 		if s.hub != nil {

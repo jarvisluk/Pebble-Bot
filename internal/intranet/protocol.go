@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-const ActionDial, ActionDiscover, ErrCodeIntranetDisabled, ErrCodePortBlocked, ErrCodePortUnreachable, ErrCodePortInUse, ErrCodeInvalidPort, ErrCodePeerRevoked, ErrCodePeerOffline, streamHandshakeTimeout, localDialTimeout = "dial", "discover", "peer_intranet_disabled", "intranet_port_blocked", "intranet_port_unreachable", "port_in_use", "invalid_port", "device_revoked", "peer_offline", 5 * time.Second, 2500 * time.Millisecond
+const ActionDial, ActionDiscover, ErrCodeIntranetDisabled, ErrCodePortBlocked, ErrCodePortUnreachable, ErrCodePortInUse, ErrCodeInvalidPort, ErrCodePeerRevoked, ErrCodePeerUntrusted, ErrCodePeerOffline, streamHandshakeTimeout, localDialTimeout = "dial", "discover", "peer_intranet_disabled", "intranet_port_blocked", "intranet_port_unreachable", "port_in_use", "invalid_port", "device_revoked", "peer_untrusted", "peer_offline", 5 * time.Second, 2500 * time.Millisecond
 
 type IntranetError struct {
 	Code, Message string
@@ -69,10 +69,11 @@ func DialLocalLoopback(ctx context.Context, port int) (net.Conn, error) {
 }
 
 type MeshServerOptions struct {
-	AllowAccess  func() bool
-	IsRevoked    func(mesh.PeerID) bool
-	IsPortDenied func(port int) bool
-	Discover     func(ctx context.Context) []DiscoveredService
+	AllowAccess   func() bool
+	IsRevoked     func(mesh.PeerID) bool
+	IsPeerTrusted func(mesh.PeerID) bool
+	IsPortDenied  func(port int) bool
+	Discover      func(ctx context.Context) []DiscoveredService
 }
 type MeshServer struct {
 	opts    MeshServerOptions
@@ -137,6 +138,10 @@ func (s *MeshServer) HandleStream(ctx context.Context, peer mesh.PeerID, stream 
 	defer func() { _ = stream.Close() }()
 	if s.opts.IsRevoked != nil && s.opts.IsRevoked(peer) {
 		_ = writeStreamResp(stream, StreamResponse{OK: false, Code: ErrCodePeerRevoked, Error: "mesh peer is revoked"})
+		return
+	}
+	if s.opts.IsPeerTrusted != nil && !s.opts.IsPeerTrusted(peer) {
+		_ = writeStreamResp(stream, StreamResponse{OK: false, Code: ErrCodePeerUntrusted, Error: "mesh peer is not paired or trusted"})
 		return
 	}
 	if s.opts.AllowAccess != nil && !s.opts.AllowAccess() {

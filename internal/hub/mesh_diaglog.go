@@ -162,6 +162,10 @@ func (s *meshDiagLogServer) handleStream(_ context.Context, peer mesh.PeerID, st
 		_ = writeMeshDiagLogFrame(stream, MeshDiagLogResponse{OK: false, Error: "mesh peer is revoked"})
 		return
 	}
+	if !s.hub.isMeshPeerTrusted(peer) {
+		_ = writeMeshDiagLogFrame(stream, MeshDiagLogResponse{OK: false, Error: "mesh peer is not paired or trusted"})
+		return
+	}
 	var req MeshDiagLogRequest
 	if err := readMeshDiagLogFrame(stream, &req); err != nil {
 		_ = writeMeshDiagLogFrame(stream, MeshDiagLogResponse{OK: false, Error: err.Error()})

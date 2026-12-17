@@ -108,6 +108,9 @@ func (h *Hub) authorizeMeshEmbedding(peer mesh.PeerID, _ execplane.MeshEmbedRequ
 	if h.isMeshPeerRevoked(peer) {
 		return fmt.Errorf("%w: mesh peer %s is revoked", ErrMeshPolicyDenied, peer.ShortString())
 	}
+	if !h.isMeshPeerTrusted(peer) {
+		return fmt.Errorf("%w: mesh peer %s is not paired or trusted", ErrMeshPolicyDenied, peer.ShortString())
+	}
 	if tier, _, _ := h.localMeshNodePermissions(); tier == protocol.PeerPriorityClientOnly {
 		return fmt.Errorf("%w: local device is client_only and does not serve mesh embeddings", ErrMeshPolicyDenied)
 	}

@@ -12,7 +12,7 @@ import (
 	"sync"
 )
 
-var ErrGitPackUnauthorized, ErrGitPackInvalidPolicy, ErrGitPackPathEscape = errors.New("git snapshot stream unauthorized"), errors.New("invalid git snapshot policy"), errors.New("git snapshot path escapes allowed workspace root")
+var ErrGitPackUnauthorized, ErrGitPackInvalidPolicy, ErrGitPackPathEscape, ErrPeerUntrusted = errors.New("git snapshot stream unauthorized"), errors.New("invalid git snapshot policy"), errors.New("git snapshot path escapes allowed workspace root"), errors.New("mesh peer is not paired or trusted")
 
 type GitPackAuthReq struct {
 	Workspace  string `cbor:"1,keyasint,omitempty"`
@@ -35,6 +35,9 @@ type MeshSyncOption func(*MeshSync)
 func WithGitPackAuthorizer(fn GitPackAuthorizer) MeshSyncOption {
 	return func(m *MeshSync) { m.gitAuth = fn }
 }
+func WithPeerAuthorizer(fn func(mesh.PeerID) bool) MeshSyncOption {
+	return func(m *MeshSync) { m.peerAuth = fn }
+}
 func WithSyncErrorHandler(fn func(kind mesh.StreamKind, peer mesh.PeerID, err error)) MeshSyncOption {
 	return func(m *MeshSync) { m.onErr = fn }
 }
@@ -47,6 +50,7 @@ type MeshSync struct {
 	log         *Log
 	mu          sync.RWMutex
 	gitAuth     GitPackAuthorizer
+	peerAuth    func(mesh.PeerID) bool
 	onErr       func(kind mesh.StreamKind, peer mesh.PeerID, err error)
 	onEventSync func(peer mesh.PeerID, stats ReconcileStats)
 	closed      bool
@@ -100,6 +104,7 @@ func (m *MeshSync) Close() {
 	m.closed = true
 	hadGit := m.gitAuth != nil
 	m.gitAuth = nil
+	m.peerAuth = nil
 	m.mu.Unlock()
 	if m.node != nil {
 		if m.log != nil {
@@ -133,8 +138,21 @@ func (m *MeshSync) reportEventSync(peer mesh.PeerID, stats ReconcileStats) {
 		fn(peer, stats)
 	}
 }
+func (m *MeshSync) isPeerAllowed(peer mesh.PeerID) bool {
+	m.mu.RLock()
+	fn := m.peerAuth
+	m.mu.RUnlock()
+	return fn == nil || fn(peer)
+}
 func (m *MeshSync) handleEventSyncStream(ctx context.Context, peer mesh.PeerID, stream io.ReadWriteCloser) {
 	if m.log == nil {
+		return
+	}
+	if !m.isPeerAllowed(peer) {
+		m.reportErr(mesh.StreamEventSync, peer, ErrPeerUntrusted)
+		if stream != nil {
+			_ = stream.Close()
+		}
 		return
 	}
 	stats, err := m.log.Reconcile(ctx, stream, [32]byte(peer))
@@ -145,6 +163,13 @@ func (m *MeshSync) handleEventSyncStream(ctx context.Context, peer mesh.PeerID, 
 }
 func (m *MeshSync) handleBlobCASStream(ctx context.Context, peer mesh.PeerID, stream io.ReadWriteCloser) {
 	if m.log == nil {
+		return
+	}
+	if !m.isPeerAllowed(peer) {
+		m.reportErr(mesh.StreamBlobCAS, peer, ErrPeerUntrusted)
+		if stream != nil {
+			_ = stream.Close()
+		}
 		return
 	}
 	err := m.log.ServeBlobStream(ctx, stream)

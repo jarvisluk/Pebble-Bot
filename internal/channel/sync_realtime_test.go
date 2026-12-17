@@ -169,8 +169,8 @@ func TestPassiveMeshEventSyncReplaysAndBroadcastsMessages(t *testing.T) {
 	tbMustf(t, hubA.StartMesh(), "hubA.StartMesh: %v")
 	tbMustf(t, hubB.StartMesh(), "hubB.StartMesh: %v")
 	mnA, mnB := hubA.MeshNode(), hubB.MeshNode()
-	mnA.AddPeer(mnB.PeerID(), mnB.LocalAddr().String())
-	mnB.AddPeer(mnA.PeerID(), mnA.LocalAddr().String())
+	hubA.RegisterDeviceMeshPeer("mesh-b", mnB.PeerID(), mnB.LocalAddr().String())
+	hubB.RegisterDeviceMeshPeer("mesh-a", mnA.PeerID(), mnA.LocalAddr().String())
 	subID, evCh := hubB.Subscribe()
 	defer hubB.Unsubscribe(subID)
 	msg := state.ChatMessage{ID: "msg-mesh-passive-1", BotID: "alpha", Role: "assistant", From: "alpha", Text: "hello over quic mesh", OriginHost: hubA.HostID(), CreatedAt: time.Now().UTC().Format(state.FixedWidthUTCFormat)}

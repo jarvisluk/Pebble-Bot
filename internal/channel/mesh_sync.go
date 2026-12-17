@@ -213,6 +213,13 @@ func (s *HTTPServer) recordDiscoveredPeerMesh(p config.SyncPeerConfig, rawPeerID
 		s.peerMeshEndpoints = make(map[string]peerMeshEndpoint)
 	}
 	s.peerMeshEndpoints[key] = peerMeshEndpoint{PeerID: pid, Addrs: addrs, TailcatAddr: tailcatAddr, Link: strings.TrimSpace(meshLink), UpdatedAt: time.Now().UTC()}
+	pm := make(map[mesh.PeerID]struct{}, len(s.peerMeshEndpoints))
+	for _, ep := range s.peerMeshEndpoints {
+		if !ep.PeerID.IsZero() {
+			pm[ep.PeerID] = struct{}{}
+		}
+	}
+	s.peerMeshTrustSnap.Store(&pm)
 	s.peerMeshMu.Unlock()
 }
 func mergeDiscoveredMeshPeerURL(rawURL string, pid mesh.PeerID, addrs []string, discoveredTailcat string) string {

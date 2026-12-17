@@ -133,7 +133,7 @@ func TestDesktopMeshBridgeQoSFeedbackEndpoint(t *testing.T) {
 	hostNode := h.MeshNode()
 	_, hostPort := tbVal2(net.SplitHostPort(hostNode.LocalAddr().String()))(t)
 	viewerNode.AddPeer(hostNode.PeerID(), net.JoinHostPort("127.0.0.1", hostPort))
-	hostNode.AddPeer(viewerNode.PeerID(), viewerNode.LocalAddr().String())
+	h.RegisterDeviceMeshPeer("viewer", viewerNode.PeerID(), viewerNode.LocalAddr().String())
 
 	// Establish connection by pinging host.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

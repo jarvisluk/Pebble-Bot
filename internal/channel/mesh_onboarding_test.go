@@ -32,6 +32,7 @@ func newMeshOnboardingTestServer(t *testing.T, apiToken string) (*HTTPServer, *h
 	tbMustf(t, h.StartMesh(), "start mesh: %v")
 	t.Cleanup(func() { h.Close() })
 	srv := NewHTTPServer(h, cfg.HTTP)
+	srv.SetOwnerAuthVerifier(func(context.Context, string) error { return nil })
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -73,18 +74,46 @@ func TestMeshInviteCreateQRAndSingleUseJoin(t *testing.T) {
 	joinerID := tbVal(mesh.GenerateIdentity())(t, "gen joiner: %v")
 	joinPayload, _ := json.Marshal(map[string]any{"enrollToken": parsed.EnrollToken, "peerId": joinerID.PeerID.String(), "name": "New MacBook", "os": "darwin", "role": "peer"})
 	joinRec := doReq(http.MethodPost, "/api/mesh/join", "", string(joinPayload))
-	if joinRec.Code != http.StatusOK {
-		t.Fatalf("expected 200 on first invite use, got %d %s", joinRec.Code, joinRec.Body.String())
+	if joinRec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 pending approval on first invite use, got %d %s", joinRec.Code, joinRec.Body.String())
 	}
-	var joinResp struct {
-		OK        bool              `json:"ok"`
-		Bootstrap meshJoinBootstrap `json:"bootstrap"`
+	var pendingResp struct {
+		Status    string             `json:"status"`
+		ID        string             `json:"id"`
+		RequestID string             `json:"requestId"`
+		SASCode   string             `json:"sasCode"`
+		PollNonce string             `json:"pollNonce"`
+		Bootstrap *meshJoinBootstrap `json:"bootstrap"`
 	}
-	tbMustf(t, json.Unmarshal(joinRec.Body.Bytes(), &joinResp), "decode join resp: %v")
-	tbFailIf(t, !joinResp.OK || joinResp.Bootstrap.Token != "secret-admin-tok" || joinResp.Bootstrap.MeshLink == "" || joinResp.Bootstrap.MeshID == "", "unexpected bootstrap payload: %+v", joinResp)
+	tbMustf(t, json.Unmarshal(joinRec.Body.Bytes(), &pendingResp), "decode pending join resp: %v")
+	tbFailIf(t, pendingResp.Status != "pending" || pendingResp.RequestID == "" || pendingResp.SASCode == "" || pendingResp.PollNonce == "" || pendingResp.Bootstrap != nil, "unexpected pending join payload: %+v", pendingResp)
 	if reuseRec := doReq(http.MethodPost, "/api/mesh/join", "", string(joinPayload)); reuseRec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 on exhausted invite, got %d %s", reuseRec.Code, reuseRec.Body.String())
 	}
+	// Host owner auth rejection must block approval.
+	srv.SetOwnerAuthVerifier(func(context.Context, string) error { return ErrOwnerAuthCancelled })
+	denyApprove := doReq(http.MethodPost, "/api/mesh/join-requests/"+pendingResp.RequestID+"/approve", "secret-admin-tok", "")
+	tbFailIf(t, denyApprove.Code != http.StatusForbidden, "expected 403 when owner auth cancelled, got %d %s", denyApprove.Code, denyApprove.Body.String())
+	// Approve with verified host owner auth -> releases unique per-device token (NOT global APIToken).
+	srv.SetOwnerAuthVerifier(func(context.Context, string) error { return nil })
+	okApprove := doReq(http.MethodPost, "/api/mesh/join-requests/"+pendingResp.RequestID+"/approve", "secret-admin-tok", "")
+	if okApprove.Code != http.StatusOK {
+		t.Fatalf("expected 200 on approve, got %d %s", okApprove.Code, okApprove.Body.String())
+	}
+	pollReq := httptest.NewRequest(http.MethodGet, "/api/mesh/join-requests/"+pendingResp.RequestID, nil)
+	pollReq.Host = "127.0.0.1:3789"
+	pollReq.Header.Set("X-Pebble-Join-Nonce", pendingResp.PollNonce)
+	pollRec := httptest.NewRecorder()
+	handler.ServeHTTP(pollRec, pollReq)
+	if pollRec.Code != http.StatusOK {
+		t.Fatalf("poll approved invite join failed: %d %s", pollRec.Code, pollRec.Body.String())
+	}
+	var approvedResp struct {
+		Status    string             `json:"status"`
+		Bootstrap *meshJoinBootstrap `json:"bootstrap"`
+	}
+	tbMustf(t, json.Unmarshal(pollRec.Body.Bytes(), &approvedResp), "decode poll resp: %v")
+	tbFailIf(t, approvedResp.Status != "approved" || approvedResp.Bootstrap == nil || !strings.HasPrefix(approvedResp.Bootstrap.Token, "pbd_") || approvedResp.Bootstrap.Token == "secret-admin-tok" || approvedResp.Bootstrap.MeshLink == "" || approvedResp.Bootstrap.MeshID == "", "unexpected approved bootstrap payload: %+v", approvedResp)
 }
 func TestLANJoinRequestZeroTrustSASApproveAndReplayGuard(t *testing.T) {
 	srv, h := newMeshOnboardingTestServer(t, "lan-secret-tok")
@@ -148,7 +177,7 @@ func TestLANJoinRequestZeroTrustSASApproveAndReplayGuard(t *testing.T) {
 		Bootstrap *meshJoinBootstrap `json:"bootstrap"`
 	}
 	tbMustf(t, json.Unmarshal(poll1Rec.Body.Bytes(), &p1), "decode poll1: %v")
-	tbFailIf(t, p1.Status != "approved" || p1.Bootstrap == nil || p1.Bootstrap.Token != "lan-secret-tok", "unexpected first poll bootstrap: %+v", p1)
+	tbFailIf(t, p1.Status != "approved" || p1.Bootstrap == nil || !strings.HasPrefix(p1.Bootstrap.Token, "pbd_") || p1.Bootstrap.Token == "lan-secret-tok", "unexpected first poll bootstrap: %+v", p1)
 	poll2 := httptest.NewRequest(http.MethodGet, "/api/mesh/join-requests/"+created.ID, nil)
 	poll2.Host = "127.0.0.1:3789"
 	poll2.Header.Set("X-Pebble-Join-Nonce", "nonce-abcdef123456")
@@ -243,7 +272,7 @@ func TestMeshJoinAcceptsAdminBearerTokenForLegacyMigration(t *testing.T) {
 		Bootstrap meshJoinBootstrap `json:"bootstrap"`
 	}
 	tbMustf(t, json.Unmarshal(okRec.Body.Bytes(), &resp), "decode join resp: %v")
-	tbFailIf(t, !resp.OK || resp.Bootstrap.Token != "secret-admin-tok" || resp.Bootstrap.MeshLink == "", "unexpected bearer join bootstrap: %+v", resp)
+	tbFailIf(t, !resp.OK || !strings.HasPrefix(resp.Bootstrap.Token, "pbd_") || resp.Bootstrap.Token == "secret-admin-tok" || resp.Bootstrap.MeshLink == "", "unexpected bearer join bootstrap: %+v", resp)
 }
 func TestMeshInviteIncludesTailcatAddrFallbackFromReadyLink(t *testing.T) {
 	srv, _ := newMeshOnboardingTestServer(t, "secret-admin-tok")
@@ -282,7 +311,7 @@ func TestMeshInviteIncludesTailcatAddrFallbackFromReadyLink(t *testing.T) {
 	joinReq.Host = "127.0.0.1:3789"
 	joinRec := httptest.NewRecorder()
 	srv.srv.Handler.ServeHTTP(joinRec, joinReq)
-	if joinRec.Code != http.StatusOK {
+	if joinRec.Code != http.StatusAccepted {
 		t.Fatalf("join via invite status=%d body=%s", joinRec.Code, joinRec.Body.String())
 	}
 	gotInviteUsed, deadline := false, time.After(500*time.Millisecond)
@@ -350,11 +379,36 @@ func TestMeshJoinIncludeBootstrapReturnsBothPayloads(t *testing.T) {
 	joinReq.Host = "127.0.0.1:3789"
 	joinRec := httptest.NewRecorder()
 	handler.ServeHTTP(joinRec, joinReq)
-	if joinRec.Code != http.StatusOK {
-		t.Fatalf("join with includeBootstrap failed: %d %s", joinRec.Code, joinRec.Body.String())
+	if joinRec.Code != http.StatusAccepted {
+		t.Fatalf("join with includeBootstrap expected 202 pending, got %d %s", joinRec.Code, joinRec.Body.String())
+	}
+	if strings.Contains(joinRec.Body.String(), "appBootstrap") {
+		t.Fatalf("pending join response must not leak appBootstrap before approval: %s", joinRec.Body.String())
+	}
+	var pend struct {
+		RequestID string `json:"requestId"`
+		PollNonce string `json:"pollNonce"`
+	}
+	tbMustf(t, json.Unmarshal(joinRec.Body.Bytes(), &pend), "decode pending resp: %v")
+	appReq := httptest.NewRequest(http.MethodPost, "/api/mesh/join-requests/"+pend.RequestID+"/approve", nil)
+	appReq.Host = "127.0.0.1:3789"
+	appReq.Header.Set("Authorization", "Bearer secret-inline-tok")
+	appRec := httptest.NewRecorder()
+	handler.ServeHTTP(appRec, appReq)
+	if appRec.Code != http.StatusOK {
+		t.Fatalf("approve pending join failed: %d %s", appRec.Code, appRec.Body.String())
+	}
+	pollReq := httptest.NewRequest(http.MethodGet, "/api/mesh/join-requests/"+pend.RequestID, nil)
+	pollReq.Host = "127.0.0.1:3789"
+	pollReq.Header.Set("X-Pebble-Join-Nonce", pend.PollNonce)
+	pollRec := httptest.NewRecorder()
+	handler.ServeHTTP(pollRec, pollReq)
+	if pollRec.Code != http.StatusOK {
+		t.Fatalf("poll approved join failed: %d %s", pollRec.Code, pollRec.Body.String())
 	}
 	var resp struct {
 		OK           bool              `json:"ok"`
+		Status       string            `json:"status"`
 		Bootstrap    meshJoinBootstrap `json:"bootstrap"`
 		AppBootstrap *struct {
 			Bots                []map[string]any `json:"bots"`
@@ -362,12 +416,12 @@ func TestMeshJoinIncludeBootstrapReturnsBothPayloads(t *testing.T) {
 			Server              map[string]any   `json:"server"`
 		} `json:"appBootstrap"`
 	}
-	tbMustf(t, json.Unmarshal(joinRec.Body.Bytes(), &resp), "decode join resp: %v")
-	if !resp.OK || resp.Bootstrap.Token != "secret-inline-tok" || resp.Bootstrap.MeshLink == "" {
+	tbMustf(t, json.Unmarshal(pollRec.Body.Bytes(), &resp), "decode poll resp: %v")
+	if resp.Status != "approved" || !strings.HasPrefix(resp.Bootstrap.Token, "pbd_") || resp.Bootstrap.Token == "secret-inline-tok" || resp.Bootstrap.MeshLink == "" {
 		t.Fatalf("unexpected mesh bootstrap: %+v", resp.Bootstrap)
 	}
 	if resp.AppBootstrap == nil || !resp.AppBootstrap.BotPreviewsIncluded || resp.AppBootstrap.Server == nil {
-		t.Fatalf("expected populated appBootstrap in join response, got %+v", resp.AppBootstrap)
+		t.Fatalf("expected populated appBootstrap in approved poll response, got %+v", resp.AppBootstrap)
 	}
 
 	// Also verify query param ?includeBootstrap=1 with admin bearer token.

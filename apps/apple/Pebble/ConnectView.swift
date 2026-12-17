@@ -2,7 +2,7 @@ import SwiftUI; private let desktopDownloadURL = URL(string: "https://github.com
 struct ConnectView: View {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.accessibilityReduceMotion) private var reduceMotion; var startScan: Bool; var isGate = false; @State private var scanning = false; @State private var label = ""; @State private var address = ""; @State private var token = ""; @State private var err = ""; @State private var infoHint = ""; @State private var submitting = false; @State private var showFormWhileConnecting = false
     @State private var confirm: ConfirmItem?
-    @State private var pairingFromScan = false; @State private var pairingTask: Task<Void, Never>? = nil
+    @State private var pairingFromScan = false; @State private var pairingTask: Task<Void, Never>? = nil; @State private var invitePending: LANJoinPending? = nil
     @State private var manualOpen = false; @State private var manualAdvOpen = false; @State private var lanBrowser = LANDiscoveryBrowser(); @State private var lanShowAll = false; @State private var lanPending: (pending: LANJoinPending, nonce: String, tunnelUrl: String, matchedLink: String, groupLinks: [String])? = nil; @State private var lanPollTask: Task<Void, Never>? = nil; private let perms = PermissionsManager.shared; private var isFreshOnboarding: Bool { isGate && hub.servers.isEmpty && hub.activeServer == nil }; private var showFreshHero: Bool { isFreshOnboarding && !manualOpen }; private var isConnectingGate: Bool { isGate && hub.activeServer != nil && hub.connState == .connecting && hub.bots.isEmpty && !showFormWhileConnecting && !submitting }
     var body: some View {
         ZStack {
@@ -37,14 +37,14 @@ struct ConnectView: View {
             pairingTask = nil
         }.onChange(of: hub.connState) { _, st in
             if st == .connected {
-                submitting = false; pairingFromScan = false; pairingTask = nil; showFormWhileConnecting = false
+                submitting = false; pairingFromScan = false; pairingTask = nil; invitePending = nil; showFormWhileConnecting = false
                 cancelLANJoin()
                 if !perms.unboxDone { perms.markUnboxDone(); Task { await PushManager.shared.requestPermissionAndRegister() } }
                 if !isGate { router.sheet = nil }
                 return
             }
             guard submitting else { return }
-            if st == .error || st == .unauthorized { submitting = false; pairingFromScan = false; pairingTask = nil; err = hub.connError.isEmpty ? hub.t("connFailed") : hub.connError }
+            if st == .error || st == .unauthorized { submitting = false; pairingFromScan = false; pairingTask = nil; invitePending = nil; err = hub.connError.isEmpty ? hub.t("connFailed") : hub.connError }
         }
     }
     private var connectingGateContent: some View {
@@ -74,7 +74,12 @@ struct ConnectView: View {
                         Spacer(minLength: 24)
                         freshHeroHeader
                         Spacer(minLength: 20)
-                        lanPendingCard(pending.pending).padding(.bottom, 16)
+                        lanPendingCard(pending.pending, onCancel: cancelLANJoin).padding(.bottom, 16)
+                    } else if let pending = invitePending {
+                        Spacer(minLength: 24)
+                        freshHeroHeader
+                        Spacer(minLength: 20)
+                        lanPendingCard(pending, onCancel: cancelPairing).padding(.bottom, 16)
                     } else if submitting {
                         Spacer(minLength: 24)
                         freshHeroHeader
@@ -150,12 +155,12 @@ struct ConnectView: View {
                 .padding(.top, 2)
         }.padding(18).frame(maxWidth: .infinity).background(p.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
-    private func lanPendingCard(_ pending: LANJoinPending) -> some View {
+    private func lanPendingCard(_ pending: LANJoinPending, onCancel: @escaping () -> Void) -> some View {
         VStack(spacing: 12) {
-            Text(hub.t("lanJoinWaitTitle")).font(AppFont.font(.cardTitle, weight: .bold)).foregroundStyle(p.text); Text(hub.t("lanJoinWaitDesc", ["host": pending.inviterName?.isEmpty == false ? pending.inviterName! : "Pebble"])).font(AppFont.font(.secondary)).foregroundStyle(p.text2).multilineTextAlignment(.center); VStack(spacing: 4) { Text(hub.t("lanJoinCodeLabel")).font(AppFont.font(.caption)).foregroundStyle(p.text2); Text(pending.sasCode).font(AppFont.font(.hero, weight: .bold, design: .monospaced)).foregroundStyle(p.text).tracking(4) }.padding(.vertical, 12).padding(.horizontal, 20).frame(maxWidth: .infinity).background(p.s1, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            Text(hub.t("lanJoinWaitTitle")).font(AppFont.font(.cardTitle, weight: .bold)).foregroundStyle(p.text); Text(hub.t("lanJoinWaitDesc", ["host": pending.inviterName?.isEmpty == false ? pending.inviterName! : "Pebble"])).font(AppFont.font(.secondary)).foregroundStyle(p.text2).multilineTextAlignment(.center); VStack(spacing: 4) { Text(hub.t("lanJoinCodeLabel")).font(AppFont.font(.caption)).foregroundStyle(p.text2); Text(formatSASCode(pending.sasCode)).font(AppFont.font(.hero, weight: .bold, design: .monospaced)).foregroundStyle(p.text).tracking(4) }.padding(.vertical, 12).padding(.horizontal, 20).frame(maxWidth: .infinity).background(p.s1, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             ProgressView()
                 .controlSize(platformInlineProgressControlSize)
-            Button(hub.t("lanJoinCancelBtn")) { cancelLANJoin() }.buttonStyle(.bordered)
+            Button(hub.t("lanJoinCancelBtn")) { onCancel() }.buttonStyle(.bordered)
             .controlSize(platformControlSize)
         }.padding(16).frame(maxWidth: .infinity).background(p.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
@@ -163,8 +168,8 @@ struct ConnectView: View {
         let norm = normalizeAddress(address)
         return Form {
             if isGate && hub.activeServer != nil && (hub.connState == .unauthorized || hub.connState == .error) { Section(hub.connState == .unauthorized ? hub.t("tokenRequired") : hub.t("cantConnectHost")) { Text(hub.connState == .error && !hub.connError.isEmpty ? hub.connError : hub.t("onboardDesc")).foregroundStyle(p.text2); Button(hub.t("retry")) { err = ""; showFormWhileConnecting = false; Task { await hub.reconnect() } } } }
-            if submitting { Section { pairingStatusCard.listRowInsets(EdgeInsets()).listRowBackground(Color.clear) } }
-            if let pending = lanPending { Section(hub.t("lanJoinWaitTitle")) { lanPendingCard(pending.pending).listRowInsets(EdgeInsets()).listRowBackground(Color.clear) } } else if !lanBrowser.groups.isEmpty {
+            if let pending = invitePending { Section(hub.t("lanJoinWaitTitle")) { lanPendingCard(pending, onCancel: cancelPairing).listRowInsets(EdgeInsets()).listRowBackground(Color.clear) } } else if submitting { Section { pairingStatusCard.listRowInsets(EdgeInsets()).listRowBackground(Color.clear) } }
+            if let pending = lanPending { Section(hub.t("lanJoinWaitTitle")) { lanPendingCard(pending.pending, onCancel: cancelLANJoin).listRowInsets(EdgeInsets()).listRowBackground(Color.clear) } } else if !lanBrowser.groups.isEmpty {
                 Section(hub.t("lanDiscoverTitle")) {
                     ForEach(lanBrowser.groups) { group in
                         let peer = group.primaryPeer
@@ -221,6 +226,6 @@ struct ConnectView: View {
     }
     private func cancelLANJoin() { lanPollTask?.cancel(); lanPollTask = nil; lanPending = nil }
     private func onScanned(_ raw: String) { let s = raw.trimmingCharacters(in: .whitespacesAndNewlines); guard isValidPairingQR(s) else { err = hub.t("invalidQr"); return }; triggerScanSuccessHaptic(); err = ""; infoHint = ""; let norm = normalizeAddress(s); address = norm.cleanAddress; if !norm.token.isEmpty { token = norm.token }; withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { scanning = false; pairingFromScan = true; submitting = true }; connect(address: s, token: norm.token.isEmpty ? token : norm.token, fromScan: true) }; private func pastePairingLink() { err = ""; let raw = readClipboardString().trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "[\\r\\n]+", with: "", options: .regularExpression); guard !raw.isEmpty else { infoHint = hub.t("clipboardEmpty"); return }; infoHint = ""; address = raw }; private func submit() { err = ""; guard !address.trimmingCharacters(in: .whitespaces).isEmpty else { err = hub.t("enterAddrOrScan"); return }; connect(address: address, token: token, fromScan: false) }
-    private func cancelPairing() { pairingTask?.cancel(); pairingTask = nil; withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { submitting = false; pairingFromScan = false }; err = ""; Task { await Tunnel.stop() } }
-    private func connect(address: String, token: String, fromScan: Bool = false) { pairingTask?.cancel(); pairingFromScan = fromScan; submitting = true; let norm = normalizeAddress(address); pairingTask = Task { do { if norm.isInvite { try await hub.joinMeshViaInvite(rawInvite: address, label: label) } else { try await hub.addAndConnectServer(label: label, address: address, token: token, standbyAddress: "", standbyToken: "") } } catch { if Task.isCancelled || isCancellationError(error) { return }; submitting = false; pairingFromScan = false; pairingTask = nil; err = errText(error, hub.t("connFailed")) } } }; private var downloadDesktopButton: some View { Button { openExternalURL(desktopDownloadURL) } label: { Text(hub.t("downloadDesktop")).frame(minHeight: platformMinHitTarget).padding(.horizontal, 8).contentShape(Rectangle()) } }; private var sendToComputerLink: some View { ShareLink(item: desktopDownloadURL) { Text(hub.t("sendToComputer")).frame(minHeight: platformMinHitTarget).padding(.horizontal, 8).contentShape(Rectangle()) } }
+    private func cancelPairing() { pairingTask?.cancel(); pairingTask = nil; invitePending = nil; withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { submitting = false; pairingFromScan = false }; err = ""; Task { await Tunnel.stop() } }
+    private func connect(address: String, token: String, fromScan: Bool = false) { pairingTask?.cancel(); invitePending = nil; pairingFromScan = fromScan; submitting = true; let norm = normalizeAddress(address); pairingTask = Task { do { if norm.isInvite { try await hub.joinMeshViaInvite(rawInvite: address, label: label, onPending: { pending in Task { @MainActor in invitePending = pending } }) } else { try await hub.addAndConnectServer(label: label, address: address, token: token, standbyAddress: "", standbyToken: "") } } catch { if Task.isCancelled || isCancellationError(error) { return }; submitting = false; pairingFromScan = false; pairingTask = nil; invitePending = nil; err = errText(error, hub.t("connFailed")) } } }; private var downloadDesktopButton: some View { Button { openExternalURL(desktopDownloadURL) } label: { Text(hub.t("downloadDesktop")).frame(minHeight: platformMinHitTarget).padding(.horizontal, 8).contentShape(Rectangle()) } }; private var sendToComputerLink: some View { ShareLink(item: desktopDownloadURL) { Text(hub.t("sendToComputer")).frame(minHeight: platformMinHitTarget).padding(.horizontal, 8).contentShape(Rectangle()) } }
 }

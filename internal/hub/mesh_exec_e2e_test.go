@@ -61,7 +61,7 @@ func TestHubMeshAgentTurnE2E(t *testing.T) {
 	tbFailNowIf(t, hubA.MeshNode() == nil, "expected hubA MeshNode to be active")
 	tbLazyF(t, len(hubA.Nodes().List()) != 0, "expected 0 legacy WS nodes before test, got %d", func() []any { return []any{len(hubA.Nodes().List())} })
 	hubA.RegisterDeviceMeshPeer("hub-b", hubB.MeshNode().PeerID(), hubB.MeshNode().LocalAddr().String())
-	hubB.MeshNode().AddPeer(hubA.MeshNode().PeerID(), hubA.MeshNode().LocalAddr().String())
+	hubB.RegisterDeviceMeshPeer("hub-a", hubA.MeshNode().PeerID(), hubA.MeshNode().LocalAddr().String())
 	task, err := hubA.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Title: "mesh turn approval", Prompt: "run remote mesh task", DeviceID: "hub-b", Harness: "claude", PermissionMode: config.PermissionModeAsk})
 	tbFailIf(t, err != nil, "SpawnTask over QUIC StreamAgentTurn failed: %v", err)
 	approveDeadline, approved := time.Now().Add(8*time.Second), false
@@ -121,7 +121,7 @@ func TestHubMeshRemoteShellE2E(t *testing.T) {
 		cfg.Mesh, cfg.Node = &config.MeshConfig{Enabled: &enabled, ListenAddr: "127.0.0.1:0"}, &config.NodeConfig{ID: "hub-a", Name: "Hub A"}
 	})
 	hubA.RegisterDeviceMeshPeer("hub-b", hubB.MeshNode().PeerID(), hubB.MeshNode().LocalAddr().String())
-	hubB.MeshNode().AddPeer(hubA.MeshNode().PeerID(), hubA.MeshNode().LocalAddr().String())
+	hubB.RegisterDeviceMeshPeer("hub-a", hubA.MeshNode().PeerID(), hubA.MeshNode().LocalAddr().String())
 	res, err := hubA.RunRemoteShell(ctx, "hub-b", execplane.ShellRequest{Command: "cat marker.txt && printf '|%s' \"$PWD\"", Cwd: "ws-b"})
 	tbFailIf(t, err != nil, "RunRemoteShell over QUIC StreamSSH failed: %v", err)
 	tbFailIf(t, !res.OK || res.ExitCode != 0 || res.Output != "hello-from-ssh|"+realWSB, "unexpected RunRemoteShell result: %+v", res)
@@ -190,7 +190,7 @@ func TestHubMeshSplitGitSyncE2E(t *testing.T) {
 		return []execplane.HarnessCap{{Kind: "claude", Label: "Claude", Installed: true, AuthStatus: "ready"}}
 	})
 	hubA.RegisterDeviceMeshPeer("hub-b", hubB.MeshNode().PeerID(), hubB.MeshNode().LocalAddr().String())
-	hubB.MeshNode().AddPeer(hubA.MeshNode().PeerID(), hubA.MeshNode().LocalAddr().String())
+	hubB.RegisterDeviceMeshPeer("hub-a", hubA.MeshNode().PeerID(), hubA.MeshNode().LocalAddr().String())
 	hubA.SetDeviceMeshCapability("hub-b", execplane.PeerCapability{PeerID: "hub-b", Name: "Hands MacBook", Online: true, HasAgent: false, HasShell: true, Workspaces: []execplane.WorkspaceCap{{ID: "ws-split", Name: "Split Repo", ProjectID: "proj-split", Path: realRepoB, IsGit: true, SyncEnabled: true}}})
 	task := tbVal(hubA.SpawnTask(ctx, TaskSpawnRequest{BotID: "ops", Title: "split git snapshot", Prompt: "review dirty changes", DeviceID: "hub-b", ProjectID: "proj-split", WorkspaceID: "ws-split"}))(t, "SpawnTask ModeSplitGitSync failed: %v")
 	doneTask := tbVal(hubA.WaitTask(ctx, task.ID))(t, "WaitTask failed: %v")

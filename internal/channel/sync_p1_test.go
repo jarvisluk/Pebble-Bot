@@ -229,7 +229,8 @@ func TestClusterManifestIdentityJoinPreviewAndBidirectionalJoin(t *testing.T) {
 	if msgsBookOnA, _ := hubA.Store().ListMessages("assistant-book", 10); len(msgsBookOnA) != 1 || msgsBookOnA[0].Text != "Local MacBook note" {
 		t.Fatalf("bidirectional join push did not propagate assistant-book messages to Host A: %+v", msgsBookOnA)
 	}
-	if rmRec := doAdminJSON(t, srvB.srv.Handler, http.MethodPost, "/api/cluster/hosts/remove", "tok-b", `{"hostId":"mac-mini","confirmLocalAuth":true}`); rmRec.Code != http.StatusOK {
+	srvB.SetOwnerAuthVerifier(func(context.Context, string) error { return nil })
+	if rmRec := doAdminJSON(t, srvB.srv.Handler, http.MethodPost, "/api/cluster/hosts/remove", "tok-b", `{"hostId":"mac-mini"}`); rmRec.Code != http.StatusOK {
 		t.Fatalf("remove host = %d: %s", rmRec.Code, rmRec.Body.String())
 	}
 	m2Rec := doAdminJSON(t, srvB.srv.Handler, http.MethodGet, "/api/cluster/manifest", "tok-b", "")

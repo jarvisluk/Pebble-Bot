@@ -115,6 +115,10 @@ func (s *meshTaskTraceServer) handleStream(_ context.Context, peer mesh.PeerID, 
 		_ = writeMeshTaskTraceFrame(stream, MeshTaskTraceResponse{OK: false, Error: "mesh peer is revoked"})
 		return
 	}
+	if !s.hub.isMeshPeerTrusted(peer) {
+		_ = writeMeshTaskTraceFrame(stream, MeshTaskTraceResponse{OK: false, Error: "mesh peer is not paired or trusted"})
+		return
+	}
 	var req MeshTaskTraceRequest
 	if err := readMeshTaskTraceFrame(stream, &req); err != nil {
 		_ = writeMeshTaskTraceFrame(stream, MeshTaskTraceResponse{OK: false, Error: err.Error()})

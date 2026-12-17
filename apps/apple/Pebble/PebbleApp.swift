@@ -1201,30 +1201,120 @@ private struct DeepLinkConfirmationAlertsModifier: ViewModifier {
         Task { _ = try? await hub.interruptBot(pending.botId) }
     }
 }
-private struct LANJoinApprovalAlertModifier: ViewModifier {
-    @Environment(HubStore.self) private var hub; private var activeRequest: LANJoinRequestView? { hub.lanJoinRequests.first }
-    func body(content: Content) -> some View {
-        content.alert(
-            hub.t("lanApproveTitle"),
-            isPresented: Binding(
-                get: { activeRequest != nil },
-                set: { presented in
-                    if !presented, let req = activeRequest {
-                        Task { await hub.rejectLANJoinRequest(req) }
+private struct LANJoinApprovalSheetView: View {
+    @Environment(HubStore.self) private var hub
+    @Environment(\.palette) private var p
+    let request: LANJoinRequestView
+    @State private var busy = false
+    @State private var err = ""
+
+    var body: some View {
+        let isInvite = request.source == "invite"
+        let roleLabel = hub.t(request.role == "client_only" ? "meshRoleClientOnly" : "meshRolePeer")
+        let sourceLabel = hub.t(isInvite ? "lanApproveSourceInvite" : "lanApproveSourceLan")
+        let platformLabel = formatJoinPlatform(os: request.os, arch: request.arch)
+        let descKey = isInvite ? "lanApproveInviteDesc" : "lanApproveDesc"
+
+        HubSheetScaffold(
+            title: hub.t("lanApproveTitle"),
+            closeTitle: hub.t("lanApproveReject"),
+            onClose: {
+                guard !busy else { return }
+                busy = true
+                Task {
+                    await hub.rejectLANJoinRequest(request)
+                    busy = false
+                }
+            },
+            enableCancelShortcut: !busy,
+            actionTitle: hub.t("lanApproveAllow"),
+            loading: busy,
+            onAction: {
+                guard !busy else { return }
+                busy = true
+                err = ""
+                Task {
+                    if let failure = await hub.approveLANJoinRequest(request) {
+                        err = failure
+                    }
+                    busy = false
+                }
+            }
+        ) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(hub.t(descKey, ["name": request.name, "role": roleLabel]))
+                        .font(AppFont.font(.body))
+                        .foregroundStyle(p.text2)
+
+                    HStack(spacing: 8) {
+                        approvalMetaPill(sourceLabel)
+                        if !platformLabel.isEmpty {
+                            approvalMetaPill(platformLabel)
+                        }
+                        approvalMetaPill(roleLabel)
+                    }
+
+                    VStack(spacing: 6) {
+                        Text(hub.t("lanJoinCodeLabel"))
+                            .font(AppFont.font(.caption))
+                            .foregroundStyle(p.text2)
+                        Text(formatSASCode(request.sasCode))
+                            .font(AppFont.font(.hero, weight: .bold, design: .monospaced))
+                            .foregroundStyle(p.text)
+                            .tracking(4)
+                    }
+                    .padding(.vertical, 16)
+                    .padding(.horizontal, 20)
+                    .frame(maxWidth: .infinity)
+                    .background(p.s1, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                    Text(hub.t("lanApproveOwnerAuthHint"))
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.text2)
+
+                    if !err.isEmpty {
+                        StatusText(text: err)
                     }
                 }
-            ),
-            presenting: activeRequest
-        ) { req in
-            Button(hub.t("lanApproveReject"), role: .destructive) {
-                Task { await hub.rejectLANJoinRequest(req) }
+                .padding(18)
             }
-            Button(hub.t("lanApproveAllow")) {
-                Task { await hub.approveLANJoinRequest(req) }
+            .background(p.page)
+        }
+        .interactiveDismissDisabled(busy)
+        .onChange(of: request.id) { _, _ in
+            err = ""
+            busy = false
+        }
+    }
+
+    private func approvalMetaPill(_ text: String) -> some View {
+        Text(text)
+            .font(AppFont.font(.caption, weight: .medium))
+            .foregroundStyle(p.text2)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(p.s1, in: Capsule())
+    }
+}
+private struct LANJoinApprovalAlertModifier: ViewModifier {
+    @Environment(HubStore.self) private var hub
+    private var activeRequest: LANJoinRequestView? { hub.lanJoinRequests.first }
+    private var sheetBinding: Binding<LANJoinRequestView?> {
+        Binding(
+            get: { activeRequest },
+            set: { next in
+                if next == nil, let req = activeRequest {
+                    Task { await hub.rejectLANJoinRequest(req) }
+                }
             }
-        } message: { req in
-            let roleLabel = hub.t(req.role == "client_only" ? "meshRoleClientOnly" : "meshRolePeer")
-            Text("\(hub.t("lanApproveDesc", ["name": req.name, "role": roleLabel]))\n\n\(hub.t("lanJoinCodeLabel")): \(req.sasCode)")
+        )
+    }
+    func body(content: Content) -> some View {
+        content.sheet(item: sheetBinding) { req in
+            LANJoinApprovalSheetView(request: req)
+                .hubSheetFrame(width: 440, height: 360)
+                .presentationDetents([.medium])
         }
     }
 }

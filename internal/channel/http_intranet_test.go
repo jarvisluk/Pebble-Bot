@@ -57,7 +57,7 @@ func TestIntranetCrossPeerWSConnectAndForwards(t *testing.T) {
 	tbMust(t, hubA.StartMesh())
 	tbMust(t, hubB.StartMesh())
 	hubA.RegisterDeviceMeshPeer("mac-mini", hubB.MeshNode().PeerID(), hubB.MeshNode().LocalAddr().String())
-	hubB.MeshNode().AddPeer(hubA.MeshNode().PeerID(), hubA.MeshNode().LocalAddr().String())
+	hubB.RegisterDeviceMeshPeer("macbook", hubA.MeshNode().PeerID(), hubA.MeshNode().LocalAddr().String())
 	stageURL := (&url.URL{Scheme: "http", Host: net.JoinHostPort("localhost", strconv.Itoa(upstreamPort)), Path: "/app"}).String()
 	stageOut := tbVal(hubA.OpenBotStage("dev", hub.StageOpenPayload{Kind: "browser", Title: "Mini Studio", URL: stageURL}))(t, "OpenBotStage browser: %v")
 	tbFailIf(t, stageOut.Target != "host:mac-mini", "expected browser stage target resolved to bot's projectTarget host:mac-mini, got %q", stageOut.Target)

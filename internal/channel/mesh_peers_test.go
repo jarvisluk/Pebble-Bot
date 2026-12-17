@@ -236,7 +236,8 @@ func TestMeshPeersOfflineStabilityVisibilityAndRemove(t *testing.T) {
 	tbFailIf(t, !slices.Equal(st2.OnDemandDevices, []string{"nas-box", "offline-od"}), "expected omitted offline-od preserved in onDemandDevices, got %v", st2.OnDemandDevices)
 
 	// 4. Explicitly removing a host prunes it from deviceOrder so it does not linger as an offline ghost.
-	recRemove := doReq(http.MethodPost, "/api/cluster/hosts/remove", `{"hostId":"ghost-node","confirmLocalAuth":true}`)
+	srv.SetOwnerAuthVerifier(func(context.Context, string) error { return nil })
+	recRemove := doReq(http.MethodPost, "/api/cluster/hosts/remove", `{"hostId":"ghost-node"}`)
 	tbLazyF(t, recRemove.Code != http.StatusOK, "POST /api/cluster/hosts/remove = %d %s", func() []any { return []any{recRemove.Code, recRemove.Body.String()} })
 	st3 := fetchStatus()
 	tbFailIf(t, slices.Contains(st3.DeviceOrder, "ghost-node"), "removed host must be pruned from deviceOrder, got %v", st3.DeviceOrder)
