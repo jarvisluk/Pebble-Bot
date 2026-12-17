@@ -9,8 +9,8 @@ func resolveMessageDeltaAfterId(etag: String, isHydrated: Bool, hasSyncGap: Bool
 }
 private let hexLowerDigits: [UInt8] = [0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66]
 func resolveManagedCacheScope(serverInfo: ServerInfo?, baseURL: String, isRemote: Bool) -> String { let hostId = (serverInfo?.hostId ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !hostId.isEmpty { return "managed:\(hostId)" }; let clean = baseURL.trimmingCharacters(in: .whitespacesAndNewlines); return isRemote ? "managed:remote:\(clean)" : "managed:local:\(clean)" }
-func sha256Hex(_ input: String) -> String {
-    let digest = SHA256.hash(data: Data(input.utf8))
+func sha256Hex(_ data: Data) -> String {
+    let digest = SHA256.hash(data: data)
     var out = [UInt8](repeating: 0, count: 64)
     var i = 0
     for byte in digest {
@@ -19,6 +19,9 @@ func sha256Hex(_ input: String) -> String {
         i &+= 2
     }
     return String(decoding: out, as: UTF8.self)
+}
+func sha256Hex(_ input: String) -> String {
+    sha256Hex(Data(input.utf8))
 }
 private let maxCachedChatScopes = 24
 private let maxInMemoryCacheFingerprints = 256
@@ -66,7 +69,7 @@ actor ChatHistoryCache {
             let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
             if let size = attrs[.size] as? Int, size > maxCachedChatFileBytes { try? FileManager.default.removeItem(at: url); return nil }
             let data = try Data(contentsOf: url)
-            let snap = try JSONDecoder().decode(CachedBotSnapshot.self, from: data)
+            let snap = try SharedJSONCodec.decode(CachedBotSnapshot.self, from: data)
             guard snap.version == 1, snap.scope == scope else { try? FileManager.default.removeItem(at: url); return nil }
             return snap
         } catch {
@@ -102,13 +105,18 @@ actor ChatHistoryCache {
         } catch {}
     }
     private func ensureDirectory(_ url: URL) throws { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }
-    private nonisolated static func readBotFile(url: URL, scope: String, botId: String, decoder: JSONDecoder = JSONDecoder()) -> CachedBotHistory? {
+    private nonisolated static func readBotFile(url: URL, scope: String, botId: String, decoder: JSONDecoder? = nil) -> CachedBotHistory? {
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         do {
             let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
             if let size = attrs[.size] as? Int, size > maxCachedChatFileBytes { try? FileManager.default.removeItem(at: url); return nil }
             let data = try Data(contentsOf: url)
-            let entry = try decoder.decode(CachedBotHistory.self, from: data)
+            let entry: CachedBotHistory
+            if let decoder {
+                entry = try decoder.decode(CachedBotHistory.self, from: data)
+            } else {
+                entry = try SharedJSONCodec.decode(CachedBotHistory.self, from: data)
+            }
             guard entry.version == 1, entry.scope == scope, entry.botId == botId else { try? FileManager.default.removeItem(at: url); return nil }
             return entry
         } catch {

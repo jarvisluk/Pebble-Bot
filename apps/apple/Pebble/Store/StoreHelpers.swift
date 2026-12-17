@@ -442,7 +442,88 @@ func formatStamp(_ iso: String?) -> String {
     guard let d = parseISO(iso) else { return "" }; let cal = Calendar.current; let t = hhmm(d); if cal.isDateInToday(d) { return "\(L.t("today")) \(t)" }; if cal.isDateInYesterday(d) { return "\(L.t("yesterday")) \(t)" }; let c = cal.dateComponents([.month, .day], from: d)
     return L.lang == "en" ? "\(c.month ?? 0)/\(c.day ?? 0) \(t)" : "\(c.month ?? 0)月\(c.day ?? 0)日 \(t)" // i18n:allow-cjk
 }
-private let plainPreviewCache: NSCache<NSString, NSString> = { let c = NSCache<NSString, NSString>(); c.countLimit = 256; return c }()
+private final class PreviewCacheKey: NSObject {
+    let lang: String
+    let text: String
+    private let cachedHash: Int
+    init(lang: String, text: String) {
+        self.lang = lang
+        self.text = text
+        var h = Hasher()
+        h.combine(lang)
+        let utf8 = text.utf8
+        let n = utf8.count
+        h.combine(n)
+        let hashed = utf8.withContiguousStorageIfAvailable { buf -> Bool in
+            if n <= 64 {
+                h.combine(bytes: UnsafeRawBufferPointer(buf))
+            } else {
+                h.combine(bytes: UnsafeRawBufferPointer(start: buf.baseAddress, count: 32))
+                h.combine(bytes: UnsafeRawBufferPointer(start: buf.baseAddress?.advanced(by: n - 32), count: 32))
+            }
+            return true
+        } ?? false
+        if !hashed {
+            if n <= 64 {
+                h.combine(text)
+            } else {
+                for b in utf8.prefix(32) { h.combine(b) }
+                for b in utf8.suffix(32) { h.combine(b) }
+            }
+        }
+        self.cachedHash = h.finalize()
+    }
+    override var hash: Int { cachedHash }
+    override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? PreviewCacheKey else { return false }
+        return self === other || (cachedHash == other.cachedHash && lang == other.lang && text == other.text)
+    }
+}
+private let plainPreviewCache: NSCache<PreviewCacheKey, NSString> = { let c = NSCache<PreviewCacheKey, NSString>(); c.countLimit = 256; return c }()
+@inline(__always)
+func fastTrimWhitespace(_ s: String) -> String {
+    let utf8 = s.utf8
+    guard !utf8.isEmpty else { return s }
+    @inline(__always)
+    func isASCIIWS(_ b: UInt8) -> Bool { b == 0x20 || (b >= 0x09 && b <= 0x0D) }
+    var start = utf8.startIndex
+    var end = utf8.endIndex
+    let first = utf8[start]
+    let last = utf8[utf8.index(before: end)]
+    let firstIsWS: Bool
+    if first < 0x80 {
+        firstIsWS = isASCIIWS(first)
+    } else {
+        firstIsWS = s.unicodeScalars[start].properties.isWhitespace
+    }
+    let lastIsWS: Bool
+    if last < 0x80 {
+        lastIsWS = isASCIIWS(last)
+    } else {
+        lastIsWS = s.unicodeScalars[s.unicodeScalars.index(before: end)].properties.isWhitespace
+    }
+    if !firstIsWS && !lastIsWS { return s }
+    while start < end {
+        let b = utf8[start]
+        if b < 0x80 {
+            if isASCIIWS(b) { start = utf8.index(after: start) } else { break }
+        } else {
+            return s.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+    if start == end { return "" }
+    while end > start {
+        let prev = utf8.index(before: end)
+        let b = utf8[prev]
+        if b < 0x80 {
+            if isASCIIWS(b) { end = prev } else { break }
+        } else {
+            return s.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+    if start == utf8.startIndex && end == utf8.endIndex { return s }
+    return String(s[start..<end])
+}
 @inline(__always)
 private func isPreviewStrippedScalar(_ sc: UnicodeScalar) -> Bool {
     switch sc.value {
@@ -513,14 +594,107 @@ private func matchPreviewMarkdownLink(in s: String, from start: String.Index) ->
     guard closeParen < end, s[closeParen] == ")" else { return nil }
     return (s[labelStart..<labelEnd], s.index(after: closeParen))
 }
+@inline(__always)
+private func isPreviewStrippedASCII(_ b: UInt8) -> Bool {
+    b == 0x23 || b == 0x3E || b == 0x2A || b == 0x60 || b == 0x5F || b == 0x5B || b == 0x5D
+}
+@inline(__always)
+private func isPreviewASCIIWS(_ b: UInt8) -> Bool {
+    b == 0x20 || (b >= 0x09 && b <= 0x0D)
+}
+private func scanPreviewSpecials(_ s: String) -> (hasFence: Bool, hasLink: Bool) {
+    func scan(_ buf: UnsafeBufferPointer<UInt8>) -> (Bool, Bool) {
+        let n = buf.count
+        var hasFence = false
+        var hasLink = false
+        var i = 0
+        while i < n {
+            let b = buf[i]
+            if b == 0x60 && !hasFence && i + 2 < n && buf[i + 1] == 0x60 && buf[i + 2] == 0x60 {
+                hasFence = true
+                if hasLink { return (true, true) }
+            } else if b == 0x5D && !hasLink && i + 1 < n && buf[i + 1] == 0x28 {
+                hasLink = true
+                if hasFence { return (true, true) }
+            }
+            i &+= 1
+        }
+        return (hasFence, hasLink)
+    }
+    if let res = s.utf8.withContiguousStorageIfAvailable(scan) { return res }
+    return Array(s.utf8).withUnsafeBufferPointer(scan)
+}
+private func plainPreviewFastNoSpecials(_ s: String) -> String? {
+    s.utf8.withContiguousStorageIfAvailable { buf -> String in
+        let n = buf.count
+        var out: [UInt8] = []
+        out.reserveCapacity(min(n, 512))
+        var pendingSpace = false
+        var i = 0
+        while i < n {
+            let b = buf[i]
+            if b < 0x80 {
+                if isPreviewStrippedASCII(b) { i &+= 1; continue }
+                if isPreviewASCIIWS(b) {
+                    if !out.isEmpty { pendingSpace = true }
+                    i &+= 1
+                    continue
+                }
+                if pendingSpace {
+                    out.append(0x20)
+                    pendingSpace = false
+                }
+                out.append(b)
+                i &+= 1
+            } else {
+                // Determine UTF-8 sequence length
+                let seqLen: Int
+                if b < 0xE0 { seqLen = 2 }
+                else if b < 0xF0 { seqLen = 3 }
+                else { seqLen = 4 }
+                let endIdx = min(i &+ seqLen, n)
+                // Only C2, E1, E2, E3 can start a Unicode whitespace scalar (U+0085, U+00A0, U+1680, U+2000..202F, U+205F, U+3000)
+                var isWS = false
+                if b == 0xC2 || b == 0xE1 || b == 0xE2 || b == 0xE3 {
+                    var cp: UInt32 = 0
+                    if seqLen == 2 && endIdx == i &+ 2 {
+                        cp = (UInt32(b & 0x1F) << 6) | UInt32(buf[i &+ 1] & 0x3F)
+                    } else if seqLen == 3 && endIdx == i &+ 3 {
+                        cp = (UInt32(b & 0x0F) << 12) | (UInt32(buf[i &+ 1] & 0x3F) << 6) | UInt32(buf[i &+ 2] & 0x3F)
+                    }
+                    if let sc = UnicodeScalar(cp), sc.properties.isWhitespace {
+                        isWS = true
+                    }
+                }
+                if isWS {
+                    if !out.isEmpty { pendingSpace = true }
+                } else {
+                    if pendingSpace {
+                        out.append(0x20)
+                        pendingSpace = false
+                    }
+                    var k = i
+                    while k < endIdx {
+                        out.append(buf[k])
+                        k &+= 1
+                    }
+                }
+                i = endIdx
+            }
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+}
 func plainPreviewUncached(_ s: String) -> String {
     guard !s.isEmpty else { return "" }
+    let (hasFence, hasLink) = scanPreviewSpecials(s)
+    if !hasFence && !hasLink, let fast = plainPreviewFastNoSpecials(s) {
+        return fast
+    }
     var out = ""
     out.reserveCapacity(min(s.utf8.count, 512))
     var pendingSpace = false
     let end = s.endIndex
-    let hasFence = s.contains("```")
-    let hasLink = s.contains("](")
     var i = s.startIndex
     while i < end {
         let ch = s[i]
@@ -713,16 +887,96 @@ func parseUnifiedDiffLines(_ patch: String) -> [ParsedDiffLine] {
     return out
 }
 
+private let clockTimeCacheLock = NSLock()
+private var clockTimeCacheLang: String = ""
+private var clockTimeCacheTZ: String = ""
+private var clockTimeCache: [String: String] = [:]
+private let clockTimeCacheLimit = 2048
+
 func plainPreview(_ s: String) -> String {
     if s.isEmpty { return "" }
-    let cacheKey: NSString? = s.utf8.count <= 12_288 ? ("\(L.lang)|\(s)" as NSString) : nil
+    let cacheKey: PreviewCacheKey? = s.utf8.count <= 12_288 ? PreviewCacheKey(lang: L.lang, text: s) : nil
     if let cacheKey, let cached = plainPreviewCache.object(forKey: cacheKey) { return cached as String }
     let trimmed = plainPreviewUncached(s)
     if let cacheKey { plainPreviewCache.setObject(trimmed as NSString, forKey: cacheKey) }
     return trimmed
 }
-func formatClockTime(_ iso: String?) -> String { guard let d = parseISO(iso) else { return "" }; return hhmm(d) }
-func countToolCalls(_ tools: [String]?) -> Int { guard let tools, !tools.isEmpty else { return 0 }; var total = 0; for item in tools { if let idx = item.lastIndex(of: "\u{00d7}"), let n = Int(item[item.index(after: idx)...].trimmingCharacters(in: .whitespaces)), n > 0 { total += n } else { total += 1 } }; return total }
+func formatClockTime(_ iso: String?) -> String {
+    guard let iso, !iso.isEmpty else { return "" }
+    let lang = L.lang
+    let tz = TimeZone.current.identifier
+    clockTimeCacheLock.lock()
+    if clockTimeCacheLang == lang && clockTimeCacheTZ == tz {
+        if let hit = clockTimeCache[iso] {
+            clockTimeCacheLock.unlock()
+            return hit
+        }
+    } else {
+        clockTimeCacheLang = lang
+        clockTimeCacheTZ = tz
+        clockTimeCache.removeAll(keepingCapacity: true)
+    }
+    clockTimeCacheLock.unlock()
+    guard let d = parseISO(iso) else { return "" }
+    let computed = hhmm(d)
+    clockTimeCacheLock.lock()
+    if clockTimeCacheLang == lang && clockTimeCacheTZ == tz {
+        if clockTimeCache.count >= clockTimeCacheLimit { clockTimeCache.removeAll(keepingCapacity: true) }
+        clockTimeCache[iso] = computed
+    }
+    clockTimeCacheLock.unlock()
+    return computed
+}
+@inline(__always)
+private func parseToolCountSuffix(_ item: String) -> (nameEnd: String.Index, count: Int)? {
+    let utf8 = item.utf8
+    guard utf8.count >= 3 else { return nil }
+    var idx = utf8.endIndex
+    while idx > utf8.startIndex {
+        let prev = utf8.index(before: idx)
+        if utf8[prev] == 0x97, prev > utf8.startIndex {
+            let prev2 = utf8.index(before: prev)
+            if utf8[prev2] == 0xC3 {
+                // Parse optional ASCII spaces + positive integer after ×
+                var p = idx
+                let end = utf8.endIndex
+                while p < end && (utf8[p] == 0x20 || utf8[p] == 0x09) { p = utf8.index(after: p) }
+                var val = 0
+                var digits = 0
+                while p < end {
+                    let b = utf8[p]
+                    if b >= 0x30 && b <= 0x39 {
+                        val = val &* 10 &+ Int(b &- 0x30)
+                        digits &+= 1
+                        if digits > 9 { return nil }
+                        p = utf8.index(after: p)
+                    } else {
+                        break
+                    }
+                }
+                while p < end && (utf8[p] == 0x20 || utf8[p] == 0x09) { p = utf8.index(after: p) }
+                if digits > 0 && p == end && val > 0 {
+                    return (prev2, val)
+                }
+                return nil
+            }
+        }
+        idx = prev
+    }
+    return nil
+}
+func countToolCalls(_ tools: [String]?) -> Int {
+    guard let tools, !tools.isEmpty else { return 0 }
+    var total = 0
+    for item in tools {
+        if let parsed = parseToolCountSuffix(item) {
+            total &+= parsed.count
+        } else {
+            total &+= 1
+        }
+    }
+    return total
+}
 enum ToolSummaryCategory { case read, edit, run, search, other }
 private let summaryReadTools: Set<String> = ["read", "read_file", "view_file", "view_file_outline", "view_code_item", "cat", "ls", "list_dir", "list_directory", "read_memory", "recall_session", "recall_memory", "node_file", "read_terminal", "command_status", "get_file", "fetch", "web_fetch", "read_resource"]; private let summaryEditTools: Set<String> = ["edit", "edit_file", "write", "write_file", "write_to_file", "multi_edit", "replace_file_content", "multi_replace_file_content", "notebook_edit", "file_change", "apply_patch", "save_memory", "patch", "create_file", "delete_file"]; private let summaryRunTools: Set<String> = ["run_command", "bash", "shell", "shell_command", "exec", "exec_command", "terminal", "node_exec", "run_in_terminal", "send_command_input", "command"]
 private let summarySearchTools: Set<String> = ["grep", "grep_search", "search", "search_web", "web_search", "search_history", "find", "find_by_name", "glob", "ripgrep", "rg", "fd", "list_resources"]
@@ -848,14 +1102,42 @@ func normalizeToolLabel(_ raw: String) -> String {
     }
     return out
 }
-func aggregateToolChips(steps: [LiveTurnStep], fallbackTools: [String]? = nil) -> [String] { if !steps.isEmpty { var order: [String] = []; var counts: [String: Int] = [:]; for step in steps { let name = normalizeToolLabel(step.tool ?? ""); guard !name.isEmpty else { continue }; if counts[name] == nil { order.append(name) }; counts[name, default: 0] += 1 }; return order.map { name in let n = counts[name] ?? 1; return n > 1 ? "\(name) \u{00d7}\(n)" : name } }; return (fallbackTools ?? []).map { normalizeToolLabel($0) }.filter { !$0.isEmpty } }
+func aggregateToolChips(steps: [LiveTurnStep], fallbackTools: [String]? = nil) -> [String] {
+    if !steps.isEmpty {
+        var order: [String] = []
+        order.reserveCapacity(min(steps.count, 16))
+        var counts: [String: Int] = [:]
+        counts.reserveCapacity(min(steps.count, 16))
+        for step in steps {
+            let name = normalizeToolLabel(step.tool ?? "")
+            guard !name.isEmpty else { continue }
+            if counts[name] == nil { order.append(name) }
+            counts[name, default: 0] &+= 1
+        }
+        return order.map { name in
+            let n = counts[name] ?? 1
+            return n > 1 ? "\(name) \u{00d7}\(n)" : name
+        }
+    }
+    guard let fallbackTools, !fallbackTools.isEmpty else { return [] }
+    var out: [String] = []
+    out.reserveCapacity(fallbackTools.count)
+    for raw in fallbackTools {
+        let name = normalizeToolLabel(raw)
+        if !name.isEmpty { out.append(name) }
+    }
+    return out
+}
 func formatToolSummary(_ tools: [String]?, t: (String, [String: String]) -> String) -> String {
     guard let tools, !tools.isEmpty else { return "" }; var readCount = 0; var editCount = 0; var runCount = 0; var searchCount = 0; var otherCount = 0
     for item in tools {
-        let trimmed = item.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty else { continue }; let name: String; let count: Int
-        if let idx = trimmed.lastIndex(of: "\u{00d7}"),
-           let n = Int(trimmed[trimmed.index(after: idx)...].trimmingCharacters(in: .whitespaces)),
-           n > 0 { name = String(trimmed[..<idx]).trimmingCharacters(in: .whitespaces); count = n } else { name = trimmed; count = 1 }
+        let trimmed = fastTrimWhitespace(item); guard !trimmed.isEmpty else { continue }; let name: String; let count: Int
+        if let parsed = parseToolCountSuffix(trimmed) {
+            name = fastTrimWhitespace(String(trimmed[..<parsed.nameEnd]))
+            count = parsed.count
+        } else {
+            name = trimmed; count = 1
+        }
         guard !name.isEmpty else { continue }
         switch classifyToolName(name) { case .read: readCount += count; case .edit: editCount += count; case .run: runCount += count; case .search: searchCount += count; case .other: otherCount += count }
     }
@@ -954,35 +1236,36 @@ private enum RawLiveTimelineEntry {
     }
 }
 func buildLiveTimeline(for live: LiveTurn) -> [LiveTimelineItem] {
-    var raw: [RawLiveTimelineEntry] = []
     let archivedSegments = live.sortedSegments
-    var archivedSeqs = Set<Int>()
+    let steps = live.sortedSteps
+    var raw: [RawLiveTimelineEntry] = []
+    raw.reserveCapacity(archivedSegments.count + steps.count + 1)
+    var archivedSeqs = Set<Int>(minimumCapacity: archivedSegments.count)
     for seg in archivedSegments {
-        let trimmed = seg.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = fastTrimWhitespace(seg.text)
         guard !trimmed.isEmpty else { continue }
         archivedSeqs.insert(seg.seq)
-        let normKind = seg.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "thought" ? "thought" : "prose"
+        let normKind = fastTrimWhitespace(seg.kind).caseInsensitiveCompare("thought") == .orderedSame ? "thought" : "prose"
         raw.append(.segment(seg: LiveTurnSegment(seq: seg.seq, kind: normKind, text: trimmed, createdAt: seg.createdAt, order: seg.order), isStreaming: false, isTailFallback: false))
     }
-    let steps = live.sortedSteps
     for step in steps {
         let toolName = normalizeToolLabel(step.tool ?? "")
         guard !toolName.isEmpty else { continue }
         raw.append(.step(LiveTurnStep(seq: step.seq, kind: step.kind, tool: toolName, createdAt: step.createdAt, order: step.order)))
     }
-    let trimmedInterim = (live.interimText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    let fallbackText = trimmedInterim.isEmpty && archivedSegments.isEmpty ? (live.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) : ""
+    let trimmedInterim = fastTrimWhitespace(live.interimText ?? "")
+    let fallbackText = trimmedInterim.isEmpty && archivedSegments.isEmpty ? fastTrimWhitespace(live.text ?? "") : ""
     let activeText = trimmedInterim.isEmpty ? fallbackText : trimmedInterim
     var hasActiveStreaming = false
     if !activeText.isEmpty {
-        let rawKind = (live.interimKind ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let activeKind = rawKind == "thought" ? "thought" : "prose"
+        let rawKind = fastTrimWhitespace(live.interimKind ?? "")
+        let activeKind = rawKind.caseInsensitiveCompare("thought") == .orderedSame ? "thought" : "prose"
         let activeSeq = live.segmentSeq ?? ((archivedSegments.last?.seq ?? 0) + 1)
         let dupBySeq = (live.segmentSeq ?? 0) > 0 && archivedSeqs.contains(activeSeq)
         let dupByLast: Bool = {
             guard let last = archivedSegments.last else { return false }
-            let lastKind = last.kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "thought" ? "thought" : "prose"
-            return lastKind == activeKind && last.text.trimmingCharacters(in: .whitespacesAndNewlines) == activeText
+            let lastKind = fastTrimWhitespace(last.kind).caseInsensitiveCompare("thought") == .orderedSame ? "thought" : "prose"
+            return lastKind == activeKind && fastTrimWhitespace(last.text) == activeText
         }()
         if !dupBySeq && !dupByLast {
             let activeOrder = (live.interimOrder ?? 0) > 0 ? live.interimOrder : nil
@@ -999,15 +1282,30 @@ func buildLiveTimeline(for live: LiveTurn) -> [LiveTimelineItem] {
         return a.kindPriority < b.kindPriority
     }
     var items: [LiveTimelineItem] = []
+    items.reserveCapacity(archivedSegments.count + 4)
     var pendingTools: [LiveTurnStep] = []
     func flushTools(isTail: Bool) {
         guard !pendingTools.isEmpty else { return }
-        let chips = aggregateToolChips(steps: pendingTools)
-        guard !chips.isEmpty else { pendingTools.removeAll(); return }
+        // Steps in pendingTools already have non-empty normalized tool labels.
+        var order: [String] = []
+        order.reserveCapacity(min(pendingTools.count, 16))
+        var counts: [String: Int] = [:]
+        counts.reserveCapacity(min(pendingTools.count, 16))
+        for step in pendingTools {
+            let name = step.tool ?? ""
+            guard !name.isEmpty else { continue }
+            if counts[name] == nil { order.append(name) }
+            counts[name, default: 0] &+= 1
+        }
+        guard !order.isEmpty else { pendingTools.removeAll(keepingCapacity: true); return }
+        let chips = order.map { name -> String in
+            let n = counts[name] ?? 1
+            return n > 1 ? "\(name) \u{00d7}\(n)" : name
+        }
         let firstSeq = pendingTools.first?.seq ?? items.count
-        let latestTool = normalizeToolLabel(pendingTools.last?.tool ?? "")
+        let latestTool = pendingTools.last?.tool ?? ""
         items.append(.toolBurst(id: "tools-\(firstSeq)", chips: chips, stepCount: pendingTools.count, latestTool: latestTool, isActive: isTail && !hasActiveStreaming))
-        pendingTools.removeAll()
+        pendingTools.removeAll(keepingCapacity: true)
     }
     for entry in raw {
         switch entry {

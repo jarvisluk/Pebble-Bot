@@ -1964,17 +1964,35 @@ final class DesktopStreamHub {
         return nil
     }
 }
-private func parseAnnexBNALURanges(_ data: Data) -> [Range<Data.Index>] {
-    var out: [Range<Data.Index>] = []; let base = data.startIndex
+func parseAnnexBNALURanges(_ data: Data) -> [Range<Data.Index>] {
+    var out: [Range<Data.Index>] = []
+    let base = data.startIndex
     data.withUnsafeBytes { raw in
-        guard let ptr = raw.bindMemory(to: UInt8.self).baseAddress else { return }; let n = raw.count; var i = 0; var naluStart = -1
-        while i < n {
-            var scLen = 0; if i + 3 < n && ptr[i] == 0 && ptr[i + 1] == 0 && ptr[i + 2] == 0 && ptr[i + 3] == 1 { scLen = 4 } else if i + 2 < n && ptr[i] == 0 && ptr[i + 1] == 0 && ptr[i + 2] == 1 { scLen = 3 }
-            if scLen > 0 {
-                if naluStart >= 0 && i > naluStart { out.append((base + naluStart)..<(base + i)) }; i += scLen; naluStart = i
-            } else { i += 1 }
+        guard let ptr = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+        let n = raw.count
+        guard n >= 3 else { return }
+        var searchFrom = 2
+        var scanFloor = 0
+        var naluStart = -1
+        while searchFrom < n {
+            guard let hit = memchr(ptr + searchFrom, 0x01, n - searchFrom) else { break }
+            let pos = ptr.distance(to: UnsafePointer(hit.assumingMemoryBound(to: UInt8.self)))
+            if pos >= scanFloor &+ 2 && ptr[pos &- 1] == 0 && ptr[pos &- 2] == 0 {
+                let scStart = (pos >= scanFloor &+ 3 && ptr[pos &- 3] == 0) ? (pos &- 3) : (pos &- 2)
+                if naluStart >= 0 && scStart > naluStart {
+                    out.append((base &+ naluStart)..<(base &+ scStart))
+                }
+                let nextStart = pos &+ 1
+                naluStart = nextStart
+                scanFloor = nextStart
+                searchFrom = nextStart &+ 2
+            } else {
+                searchFrom = pos &+ 1
+            }
         }
-        if naluStart >= 0 && n > naluStart { out.append((base + naluStart)..<(base + n)) }
+        if naluStart >= 0 && n > naluStart {
+            out.append((base &+ naluStart)..<(base &+ n))
+        }
     }
     return out
 }

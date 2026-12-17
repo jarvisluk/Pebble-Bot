@@ -77,8 +77,10 @@ final class HubWebSocketTaskDelegate: NSObject, URLSessionWebSocketDelegate, @un
     func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) { let reasonStr = reason.flatMap { String(data: $0, encoding: .utf8) }; onCloseHandler?(closeCode, reasonStr) }
 }
 struct APIClient {
-    var base: String; var token: String; private static var appVersion: String { (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.0" }
-    static func attachClientHeaders(_ req: inout URLRequest) { req.setValue("\(ClientProtocol.current)", forHTTPHeaderField: "X-Pebble-Protocol"); req.setValue("apple", forHTTPHeaderField: "X-Pebble-Client"); req.setValue(appVersion, forHTTPHeaderField: "X-Pebble-Version"); req.setValue(platformDesktopClientName, forHTTPHeaderField: "X-Pebble-Client-Platform"); if platformCanHostLocalDesktop { let ident = PlatformDesktopIdentityStore.shared.snapshot(); if !ident.hostId.isEmpty { req.setValue(ident.hostId, forHTTPHeaderField: "X-Pebble-Client-Host-Id") }; if !ident.nodeId.isEmpty { req.setValue(ident.nodeId, forHTTPHeaderField: "X-Pebble-Client-Node-Id") } } }
+    var base: String; var token: String
+    private static let appVersion: String = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.0"
+    private static let protocolHeaderValue: String = "\(ClientProtocol.current)"
+    static func attachClientHeaders(_ req: inout URLRequest) { req.setValue(protocolHeaderValue, forHTTPHeaderField: "X-Pebble-Protocol"); req.setValue("apple", forHTTPHeaderField: "X-Pebble-Client"); req.setValue(appVersion, forHTTPHeaderField: "X-Pebble-Version"); req.setValue(platformDesktopClientName, forHTTPHeaderField: "X-Pebble-Client-Platform"); if platformCanHostLocalDesktop { let ident = PlatformDesktopIdentityStore.shared.snapshot(); if !ident.hostId.isEmpty { req.setValue(ident.hostId, forHTTPHeaderField: "X-Pebble-Client-Host-Id") }; if !ident.nodeId.isEmpty { req.setValue(ident.nodeId, forHTTPHeaderField: "X-Pebble-Client-Node-Id") } } }
     func resolveRequestTarget(_ path: String, requireSameOrigin: Bool = false) throws -> ResolvedAPIRequestTarget { switch resolveAPIRequestTarget(base: base, path: path, requireSameOrigin: requireSameOrigin) { case .success(let target): return target; case .failure(.crossOriginRejected): throw HubError(message: "Cross-origin URL rejected", status: 403, code: "cross_origin_rejected"); case .failure(.invalidAddress): throw HubError(message: L.t("enterValidAddr")) } }
     func buildRequest(_ path: String, method: String = "GET", body: [String: Any]? = nil, headers: [String: String]? = nil, timeout: TimeInterval = 45, requireSameOrigin: Bool = false) throws -> URLRequest { let target = try resolveRequestTarget(path, requireSameOrigin: requireSameOrigin); var req = URLRequest(url: target.url); req.httpMethod = method; req.timeoutInterval = timeout; Self.attachClientHeaders(&req); if let headers { for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) } }; if let body { req.setValue("application/json", forHTTPHeaderField: "Content-Type"); req.httpBody = try JSONSerialization.data(withJSONObject: body) }; if !token.isEmpty && target.attachAuth { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }; return req }
     func raw(_ path: String, method: String = "GET", body: [String: Any]? = nil, headers: [String: String]? = nil, timeout: TimeInterval = 45, requireSameOrigin: Bool = false) async throws -> Data { let req = try buildRequest(path, method: method, body: body, headers: headers, timeout: timeout, requireSameOrigin: requireSameOrigin); let (data, resp) = try await hubAPISession.data(for: req); let code = (resp as? HTTPURLResponse)?.statusCode ?? 0; if code == 401 { throw HubError(message: L.t("invalidTokenErr"), unauthorized: true, status: 401) }; if !(200..<300).contains(code) { throw HubError.fromHTTPResponse(status: code, data: data) }; return data }
@@ -131,7 +133,7 @@ struct APIClient {
     }
     func deleteStagedAttachment(botId: String, attachmentId: String) async { guard !botId.isEmpty, !attachmentId.isEmpty else { return }; let _: OkResp? = try? await call("/api/bots/\(enc(botId))/attachments/\(enc(attachmentId))", method: "DELETE", timeout: 15) }
     func uploadAttachmentSmart(botId: String, data: Data, filename: String, mimeType: String, onProgress: (@Sendable (Double) -> Void)? = nil) async throws -> InboundAttachmentResponse {
-        let sha256Hex = await Task.detached(priority: .userInitiated) { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }.value
+        let sha256Hex = await Task.detached(priority: .userInitiated) { sha256Hex(data) }.value
         if !data.isEmpty { let checkBody: [String: Any] = ["sha256": sha256Hex, "filename": filename, "size": data.count]; if let chk: AttachmentHashCheckResponse = try? await call("/api/bots/\(enc(botId))/attachments/check", method: "POST", body: checkBody, timeout: 15), chk.hit, let hitAtt = chk.attachment { onProgress?(100); return hitAtt } }
         try Task.checkCancellation(); let chunkThreshold = 8 * 1024 * 1024; if data.count > chunkThreshold { return try await uploadAttachmentChunked(botId: botId, data: data, filename: filename, sha256Hex: sha256Hex, onProgress: onProgress) }; let res = try await uploadAttachment("/api/bots/\(enc(botId))/attachments", data: data, filename: filename, mimeType: mimeType); onProgress?(100); return res
     }
@@ -326,13 +328,14 @@ final class EventStream {
                             case let .chunk(chunk):
                                 self?.touchActivity()
                                 pending.removeAll(keepingCapacity: true)
+                                var cursorDirty = false
                                 parser.feed(chunk) { evName, evId, rawData, hasData in
                                     if evName == "ready" {
                                         pending.append(.ready)
                                     } else if hasData {
                                         if let frame = SSEEventDecoder.decode(event: evName, rawData: rawData, decoder: decoder) {
                                             let needsResync = localCursor.observe(event: evName, eventId: evId, payloadSeq: frame.seq, payloadEpoch: frame.epoch, payloadLatestSeq: frame.latestSeq)
-                                            self?.persistCursor(localCursor, for: base)
+                                            cursorDirty = true
                                             if case .ignored = frame.event {
                                                 if needsResync { pending.append(.resyncOnly) }
                                             } else {
@@ -340,11 +343,12 @@ final class EventStream {
                                             }
                                         } else if !evId.isEmpty {
                                             let needsResync = localCursor.observe(event: evName, eventId: evId, payloadSeq: nil)
-                                            self?.persistCursor(localCursor, for: base)
+                                            cursorDirty = true
                                             if needsResync { pending.append(.resyncOnly) }
                                         }
                                     }
                                 }
+                                if cursorDirty { self?.persistCursor(localCursor, for: base) }
                                 for action in pending {
                                     if Task.isCancelled { break }
                                     switch action {
@@ -436,7 +440,19 @@ enum SecureStore {
     static func read(_ key: String) -> Data? { let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: key, kSecReturnData as String: true]; var out: AnyObject?; return SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess ? out as? Data : nil }
     static func write(_ key: String, _ data: Data?) { let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: key]; SecItemDelete(q as CFDictionary); guard let data else { return }; var add = q; add[kSecValueData as String] = data; add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock; SecItemAdd(add as CFDictionary, nil) }
     #else
-    private static func fileURL(_ key: String) -> URL? { guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }; let pebbleDir = base.appendingPathComponent("pebble", isDirectory: true); let legacyDir = base.appendingPathComponent("bot-hub", isDirectory: true); var isDir: ObjCBool = false; let dir: URL; if FileManager.default.fileExists(atPath: pebbleDir.path, isDirectory: &isDir), isDir.boolValue { dir = pebbleDir } else if FileManager.default.fileExists(atPath: legacyDir.path, isDirectory: &isDir), isDir.boolValue { dir = legacyDir } else { dir = pebbleDir }; try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]); try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path); let safeKey = key.replacingOccurrences(of: "[^a-zA-Z0-9._-]", with: "_", options: .regularExpression); return dir.appendingPathComponent("apple-\(safeKey).json") }
+    private static func sanitizeKey(_ key: String) -> String {
+        var out = [UInt8]()
+        out.reserveCapacity(key.utf8.count)
+        for b in key.utf8 {
+            if (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || b == 0x2E || b == 0x5F || b == 0x2D {
+                out.append(b)
+            } else {
+                out.append(0x5F)
+            }
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+    private static func fileURL(_ key: String) -> URL? { guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }; let pebbleDir = base.appendingPathComponent("pebble", isDirectory: true); let legacyDir = base.appendingPathComponent("bot-hub", isDirectory: true); var isDir: ObjCBool = false; let dir: URL; if FileManager.default.fileExists(atPath: pebbleDir.path, isDirectory: &isDir), isDir.boolValue { dir = pebbleDir } else if FileManager.default.fileExists(atPath: legacyDir.path, isDirectory: &isDir), isDir.boolValue { dir = legacyDir } else { dir = pebbleDir }; try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]); try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path); let safeKey = sanitizeKey(key); return dir.appendingPathComponent("apple-\(safeKey).json") }
     static func read(_ key: String) -> Data? { guard let url = fileURL(key) else { return nil }; return try? Data(contentsOf: url) }
     private static func writeAtomicPrivate(_ data: Data, to url: URL) throws {
         let dir = url.deletingLastPathComponent(); let tmpName = ".\(url.lastPathComponent).\(UUID().uuidString).tmp"; let tmpURL = dir.appendingPathComponent(tmpName); let fd = open(tmpURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600)); guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }; var succeeded = false

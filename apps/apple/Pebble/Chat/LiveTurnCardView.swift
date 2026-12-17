@@ -285,13 +285,16 @@ struct LiveTurnCardView: View {
                 .monospacedDigit()
                 .foregroundStyle(p.text2)
                 .fixedSize()
-            if let cur = plan.current?.trimmingCharacters(in: .whitespacesAndNewlines), !cur.isEmpty {
-                Text("·").font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize()
-                Text(cur)
-                    .font(AppFont.font(.caption))
-                    .foregroundStyle(p.mute)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+            if let rawCur = plan.current {
+                let cur = fastTrimWhitespace(rawCur)
+                if !cur.isEmpty {
+                    Text("·").font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize()
+                    Text(cur)
+                        .font(AppFont.font(.caption))
+                        .foregroundStyle(p.mute)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
             }
         }
     }

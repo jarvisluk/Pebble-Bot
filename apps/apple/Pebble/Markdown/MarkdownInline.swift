@@ -3,14 +3,77 @@ private final class InlineAttrBox {
     let attr: AttributedString
     init(_ attr: AttributedString) { self.attr = attr }
 }
-private let inlineCache: NSCache<NSString, InlineAttrBox> = { let c = NSCache<NSString, InlineAttrBox>(); c.countLimit = 4096; return c }()
+private final class InlineCacheKey: NSObject {
+    let lang: String
+    let isDark: Bool
+    let mathSize: Int
+    let colorTag: UInt8
+    let colorDesc: String
+    let src: String
+    private let cachedHash: Int
+
+    init(lang: String, isDark: Bool, mathSize: Int, colorTag: UInt8, colorDesc: String, src: String) {
+        self.lang = lang
+        self.isDark = isDark
+        self.mathSize = mathSize
+        self.colorTag = colorTag
+        self.colorDesc = colorDesc
+        self.src = src
+        var h = Hasher()
+        h.combine(lang)
+        h.combine(isDark)
+        h.combine(mathSize)
+        h.combine(colorTag)
+        if colorTag == 0 { h.combine(colorDesc) }
+        // O(1) bounded prefix/suffix UTF-8 sample hash (matches NSString.hash O(1) cost without bridging/copying);
+        // isEqual still verifies full `src == other.src` for collision safety.
+        let utf8 = src.utf8
+        let n = utf8.count
+        h.combine(n)
+        let hashed = utf8.withContiguousStorageIfAvailable { buf -> Bool in
+            if n <= 64 {
+                h.combine(bytes: UnsafeRawBufferPointer(buf))
+            } else {
+                h.combine(bytes: UnsafeRawBufferPointer(start: buf.baseAddress, count: 32))
+                h.combine(bytes: UnsafeRawBufferPointer(start: buf.baseAddress?.advanced(by: n - 32), count: 32))
+            }
+            return true
+        } ?? false
+        if !hashed {
+            if n <= 64 {
+                h.combine(src)
+            } else {
+                for b in utf8.prefix(32) { h.combine(b) }
+                for b in utf8.suffix(32) { h.combine(b) }
+            }
+        }
+        self.cachedHash = h.finalize()
+    }
+
+    override var hash: Int { cachedHash }
+    override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? InlineCacheKey else { return false }
+        if self === other { return true }
+        return cachedHash == other.cachedHash
+            && isDark == other.isDark
+            && mathSize == other.mathSize
+            && colorTag == other.colorTag
+            && lang == other.lang
+            && (colorTag != 0 || colorDesc == other.colorDesc)
+            && src == other.src
+    }
+}
+private let inlineCache: NSCache<InlineCacheKey, InlineAttrBox> = { let c = NSCache<InlineCacheKey, InlineAttrBox>(); c.countLimit = 4096; return c }()
 private let rxSafeAnchor = MarkdownText.compileRegex("^<a\\s+[^>]*href\\s*=\\s*(?:\"([^\">]+)\"|'([^'>]+)')[^>]*>([\\s\\S]*?)</a>", options: [.caseInsensitive])
 private let safeInlineTags = Set(["sup", "sub", "u", "s", "del", "b", "strong", "i", "em", "code", "kbd", "mark"])
 private let bareURLPrecedingChars: Set<Character> = Set("([:：，。、；！？（「『【《") // i18n:allow-cjk
 private let inlineEscapableChars: Set<Character> = Set("\\`*_{}[]()#+-.!|>~$")
 private let bareURLTrailingPunct: Set<Character> = Set(".,;:!?。，；：！？、）】」』》\"'") // i18n:allow-cjk
 extension MarkdownText {
-    static func hasCachedInline(_ src: String, palette: Palette, colorTag: UInt8 = 1, mathBaseSize: CGFloat = AppFont.body) -> Bool { let key = "\(L.lang)|\(palette.dark ? 1 : 0)|\(Int(mathBaseSize.rounded()))|\(colorTag)|\(src)" as NSString; return inlineCache.object(forKey: key) != nil }
+    static func hasCachedInline(_ src: String, palette: Palette, colorTag: UInt8 = 1, mathBaseSize: CGFloat = AppFont.body) -> Bool {
+        let key = InlineCacheKey(lang: L.lang, isDark: palette.dark, mathSize: Int(mathBaseSize.rounded()), colorTag: colorTag, colorDesc: "", src: src)
+        return inlineCache.object(forKey: key) != nil
+    }
     private static func isWordChar(_ ch: Character?) -> Bool { guard let ch else { return false }; return ch.isLetter || ch.isNumber || ch == "_" }
     private static func isASCIILetter(_ ch: Character) -> Bool { guard let v = ch.asciiValue else { return false }; return (v >= 65 && v <= 90) || (v >= 97 && v <= 122) }
     private static func asciiLower(_ ch: Character) -> UInt8? { guard let v = ch.asciiValue else { return nil }; if v >= 65 && v <= 90 { return v + 32 }; return v }
@@ -106,8 +169,19 @@ extension MarkdownText {
         var result = AttributedString()
         if src.isEmpty { return result }
         if depth > 8 { var plain = AttributedString(src); plain.foregroundColor = baseColor; return plain }
-        let cacheKey: NSString?
-        if useCache && depth == 0 { if colorTag != 0 { cacheKey = "\(L.lang)|\(palette.dark ? 1 : 0)|\(Int(mathBaseSize.rounded()))|\(colorTag)|\(src)" as NSString } else { cacheKey = "\(L.lang)|\(palette.dark ? 1 : 0)|\(Int(mathBaseSize.rounded()))|\(baseColor.description)|\(src)" as NSString } } else { cacheKey = nil }
+        let cacheKey: InlineCacheKey?
+        if useCache && depth == 0 {
+            cacheKey = InlineCacheKey(
+                lang: L.lang,
+                isDark: palette.dark,
+                mathSize: Int(mathBaseSize.rounded()),
+                colorTag: colorTag,
+                colorDesc: colorTag == 0 ? baseColor.description : "",
+                src: src
+            )
+        } else {
+            cacheKey = nil
+        }
         if let cacheKey, let cached = inlineCache.object(forKey: cacheKey) { return cached.attr }
         if hasNoInlineSyntax(src) {
             var plain = AttributedString(src)
@@ -115,22 +189,35 @@ extension MarkdownText {
             if let cacheKey { inlineCache.setObject(InlineAttrBox(plain), forKey: cacheKey) }
             return plain
         }
-        let chars = Array(src); let n = chars.count; var i = 0; var plainBuf = ""
+        let chars = Array(src); let n = chars.count; var i = 0; var plainBuf = ""; var plainRunStart = -1
         // Bitmask of delimiter kinds already proven to have no closing match in the remainder of `chars`:
         // bit 0: ***, bit 1: ___, bit 2: **, bit 3: __, bit 4: ~~, bit 5: *, bit 6: _, bit 7: single `
         var exhaustedDelims: UInt8 = 0
-        func flushPlain() { if !plainBuf.isEmpty { var a = AttributedString(plainBuf); a.foregroundColor = baseColor; result.append(a); plainBuf = "" } }
+        // Index up to which no closing ']' exists on the current line (avoids O(N^2) rescan on unclosed '[' runs).
+        var noCloseBracketBefore = -1
+        func commitPlainRun(upTo limit: Int) {
+            if plainRunStart >= 0 {
+                if limit > plainRunStart {
+                    plainBuf.append(contentsOf: chars[plainRunStart..<limit])
+                }
+                plainRunStart = -1
+            }
+        }
+        func flushPlain(upTo limit: Int? = nil) {
+            if let limit { commitPlainRun(upTo: limit) } else { commitPlainRun(upTo: i) }
+            if !plainBuf.isEmpty { var a = AttributedString(plainBuf); a.foregroundColor = baseColor; result.append(a); plainBuf.removeAll(keepingCapacity: true) }
+        }
         func appendStyled(_ sub: String, bold: Bool = false, italic: Bool = false, strike: Bool = false, underline: Bool = false) { var inner = buildInlineAttributed(sub, palette: palette, baseColor: baseColor, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: colorTag, useCache: useCache); for run in inner.runs { if bold { inner[run.range].inlinePresentationIntent = (inner[run.range].inlinePresentationIntent ?? []).union(.stronglyEmphasized) }; if italic { inner[run.range].inlinePresentationIntent = (inner[run.range].inlinePresentationIntent ?? []).union(.emphasized) }; if strike { inner[run.range].strikethroughStyle = .single; inner[run.range].foregroundColor = palette.text2 }; if underline { inner[run.range].underlineStyle = .single } }; result.append(inner) }
         while i < n {
             let ch = chars[i]
-            if ch == "\\", i + 1 < n, inlineEscapableChars.contains(chars[i + 1]) { plainBuf.append(chars[i + 1]); i += 2; continue }
-            if ch == "`" { var ticks = 0; while i + ticks < n, chars[i + ticks] == "`" { ticks += 1 }; if ticks == 1 && (exhaustedDelims & 128) != 0 { plainBuf.append("`"); i += 1; continue }; if let end = findCharRun(chars, from: i + ticks, char: "`", count: ticks) { flushPlain(); var content = String(chars[(i + ticks)..<end]); if ticks >= 2, content.hasPrefix(" "), content.hasSuffix(" "), !content.trimmingCharacters(in: .whitespaces).isEmpty { content = String(content.dropFirst().dropLast()) }; var codeAttr = AttributedString(content); codeAttr.font = AppFont.font(.secondary, design: .monospaced); codeAttr.inlinePresentationIntent = .code; codeAttr.backgroundColor = palette.text.opacity(palette.dark ? 0.08 : 0.06); codeAttr.foregroundColor = baseColor; result.append(codeAttr); i = end + ticks; continue } else if ticks == 1 { exhaustedDelims |= 128 } }
+            if ch == "\\", i + 1 < n, inlineEscapableChars.contains(chars[i + 1]) { commitPlainRun(upTo: i); plainBuf.append(chars[i + 1]); i += 2; continue }
+            if ch == "`" { var ticks = 0; while i + ticks < n, chars[i + ticks] == "`" { ticks += 1 }; if ticks == 1 && (exhaustedDelims & 128) != 0 { if plainRunStart < 0 { plainRunStart = i }; i += 1; continue }; if let end = findCharRun(chars, from: i + ticks, char: "`", count: ticks) { flushPlain(); var content = String(chars[(i + ticks)..<end]); if ticks >= 2, content.hasPrefix(" "), content.hasSuffix(" "), !content.trimmingCharacters(in: .whitespaces).isEmpty { content = String(content.dropFirst().dropLast()) }; var codeAttr = AttributedString(content); codeAttr.font = AppFont.font(.secondary, design: .monospaced); codeAttr.inlinePresentationIntent = .code; codeAttr.backgroundColor = palette.text.opacity(palette.dark ? 0.08 : 0.06); codeAttr.foregroundColor = baseColor; result.append(codeAttr); i = end + ticks; continue } else if ticks == 1 { exhaustedDelims |= 128 } }
             if ch == "<", i + 1 < n, isASCIILetter(chars[i + 1]) {
                 let searchLimit = min(n, i + 512); var gtIdx: Int? = nil
                 var j = i + 2
                 while j < searchLimit { if chars[j] == ">" { gtIdx = j; break }; j += 1 }
                 if let gtIdx {
-                    if isBrTag(chars, start: i, gtIdx: gtIdx) { plainBuf.append("\n"); i = gtIdx + 1; continue }
+                    if isBrTag(chars, start: i, gtIdx: gtIdx) { commitPlainRun(upTo: i); plainBuf.append("\n"); i = gtIdx + 1; continue }
                     if let urlStr = extractAutolink(chars, start: i, gtIdx: gtIdx), let url = resolvedLinkURL(urlStr) { flushPlain(); var linkAttr = AttributedString(urlStr); linkAttr.link = url; linkAttr.foregroundColor = palette.accent; linkAttr.underlineStyle = .single; result.append(linkAttr); i = gtIdx + 1; continue }
                     var tagEnd = i + 1
                     while tagEnd < gtIdx, isASCIILetter(chars[tagEnd]) { tagEnd += 1 }
@@ -163,15 +250,27 @@ extension MarkdownText {
                 }
             }
             if ch == "!", i + 1 < n, chars[i + 1] == "[" {
-                if let closeB = findSingleChar(chars, from: i + 2, target: "]"),
-                   closeB + 1 < n, chars[closeB + 1] == "(",
-                   let closeP = findMatchingParen(chars, openIdx: closeB + 1) { let alt = String(chars[(i + 2)..<closeB]).trimmingCharacters(in: .whitespaces); let rawTarget = String(chars[(closeB + 2)..<closeP]).trimmingCharacters(in: .whitespaces); let urlStr = rawTarget.components(separatedBy: .whitespaces).first ?? ""; flushPlain(); let label = alt.isEmpty ? L.t("mdImageFallback") : L.t("mdImageFallbackAlt", ["alt": alt]); var imgAttr = AttributedString(label); if let url = URL(string: urlStr), urlStr.lowercased().hasPrefix("http://") || urlStr.lowercased().hasPrefix("https://") { imgAttr.link = url; imgAttr.foregroundColor = palette.accent; imgAttr.underlineStyle = .single } else { imgAttr.foregroundColor = palette.text2; imgAttr.backgroundColor = palette.s1 }; result.append(imgAttr); i = closeP + 1; continue }
+                if i + 2 >= noCloseBracketBefore {
+                    let scan = findSingleCharWithLineStop(chars, from: i + 2, target: "]")
+                    if let closeB = scan.found {
+                        if closeB + 1 < n, chars[closeB + 1] == "(",
+                           let closeP = findMatchingParen(chars, openIdx: closeB + 1) { let alt = String(chars[(i + 2)..<closeB]).trimmingCharacters(in: .whitespaces); let rawTarget = String(chars[(closeB + 2)..<closeP]).trimmingCharacters(in: .whitespaces); let urlStr = rawTarget.components(separatedBy: .whitespaces).first ?? ""; flushPlain(); let label = alt.isEmpty ? L.t("mdImageFallback") : L.t("mdImageFallbackAlt", ["alt": alt]); var imgAttr = AttributedString(label); if let url = URL(string: urlStr), urlStr.lowercased().hasPrefix("http://") || urlStr.lowercased().hasPrefix("https://") { imgAttr.link = url; imgAttr.foregroundColor = palette.accent; imgAttr.underlineStyle = .single } else { imgAttr.foregroundColor = palette.text2; imgAttr.backgroundColor = palette.s1 }; result.append(imgAttr); i = closeP + 1; continue }
+                    } else {
+                        noCloseBracketBefore = scan.stoppedAt
+                    }
+                }
             }
             if ch == "[", i + 1 < n, chars[i + 1] == "^" { let searchLimit = min(n, i + 128); var closeIdx: Int? = nil; var j = i + 2; while j < searchLimit { if chars[j] == "\n" { break }; if chars[j] == "]" { if j > i + 2 && !(j + 1 < n && chars[j + 1] == ":") { closeIdx = j }; break }; j += 1 }; if let closeIdx { let id = String(chars[(i + 2)..<closeIdx]); flushPlain(); var fnAttr = AttributedString("[\(id)]"); let fnScale = max(1.0, mathBaseSize / AppFont.body); fnAttr.font = AppFont.font(.caption, weight: .semibold); fnAttr.foregroundColor = palette.text2; fnAttr.baselineOffset = 4 * fnScale; result.append(fnAttr); i = closeIdx + 1; continue } }
             if ch == "[" {
-                if let closeB = findSingleChar(chars, from: i + 1, target: "]"),
-                   closeB + 1 < n, chars[closeB + 1] == "(",
-                   let closeP = findMatchingParen(chars, openIdx: closeB + 1) { let label = String(chars[(i + 1)..<closeB]); let rawTarget = String(chars[(closeB + 2)..<closeP]); let urlStr = WorkspaceLinkResolver.parseLinkTarget(rawTarget); if let url = resolvedLinkURL(urlStr) { flushPlain(); var linkAttr = buildInlineAttributed(label, palette: palette, baseColor: palette.accent, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: 3, useCache: useCache); for run in linkAttr.runs { linkAttr[run.range].link = url; linkAttr[run.range].foregroundColor = palette.accent; linkAttr[run.range].underlineStyle = .single }; result.append(linkAttr); i = closeP + 1; continue } }
+                if i + 1 >= noCloseBracketBefore {
+                    let scan = findSingleCharWithLineStop(chars, from: i + 1, target: "]")
+                    if let closeB = scan.found {
+                        if closeB + 1 < n, chars[closeB + 1] == "(",
+                           let closeP = findMatchingParen(chars, openIdx: closeB + 1) { let label = String(chars[(i + 1)..<closeB]); let rawTarget = String(chars[(closeB + 2)..<closeP]); let urlStr = WorkspaceLinkResolver.parseLinkTarget(rawTarget); if let url = resolvedLinkURL(urlStr) { flushPlain(); var linkAttr = buildInlineAttributed(label, palette: palette, baseColor: palette.accent, mathBaseSize: mathBaseSize, depth: depth + 1, colorTag: 3, useCache: useCache); for run in linkAttr.runs { linkAttr[run.range].link = url; linkAttr[run.range].foregroundColor = palette.accent; linkAttr[run.range].underlineStyle = .single }; result.append(linkAttr); i = closeP + 1; continue } }
+                    } else {
+                        noCloseBracketBefore = scan.stoppedAt
+                    }
+                }
             }
             if ch == "$", (i == 0 || chars[i - 1] != "$"), i + 1 < n, chars[i + 1] != "$", !chars[i + 1].isWhitespace { var end: Int? = nil; var j = i + 1; while j < n { if chars[j] == "\\", j + 1 < n { j += 2; continue }; if chars[j] == "\n" { break }; if chars[j] == "$" { if j > i + 1, !chars[j - 1].isWhitespace, !(j + 1 < n && chars[j + 1].isNumber) { end = j }; break }; j += 1 }; if let end, !isNumericOnly(chars, start: i + 1, end: end) { let expr = String(chars[(i + 1)..<end]); flushPlain(); var padL = AttributedString(" "); padL.backgroundColor = palette.s1; result.append(padL); var mathAttr = renderMathAttributed(expr, baseColor: baseColor, baseSize: mathBaseSize); for run in mathAttr.runs { mathAttr[run.range].backgroundColor = palette.s1 }; result.append(mathAttr); var padR = AttributedString(" "); padR.backgroundColor = palette.s1; result.append(padR); i = end + 1; continue } }
             if i + 2 < n, ((chars[i] == "*" && chars[i + 1] == "*" && chars[i + 2] == "*") || (chars[i] == "_" && chars[i + 1] == "_" && chars[i + 2] == "_")),
@@ -187,15 +286,25 @@ extension MarkdownText {
                chars[i + 3] == "p",
                ((chars[i + 4] == ":" && chars[i + 5] == "/" && chars[i + 6] == "/") || (chars[i + 4] == "s" && chars[i + 5] == ":" && chars[i + 6] == "/" && chars[i + 7] == "/")),
                (i == 0 || chars[i - 1].isWhitespace || bareURLPrecedingChars.contains(chars[i - 1])) { var end = i; while end < n, !chars[end].isWhitespace, chars[end] != "<" { end += 1 }; let rawUrl = String(chars[i..<end]); let (cleanUrl, trailing) = splitTrailingPunct(rawUrl); if cleanUrl.count > 8, let url = WorkspaceLinkResolver.makeExternalURL(cleanUrl) { flushPlain(); var linkAttr = AttributedString(cleanUrl); linkAttr.link = url; linkAttr.foregroundColor = palette.accent; linkAttr.underlineStyle = .single; result.append(linkAttr); plainBuf.append(trailing); i = end; continue } }
-            plainBuf.append(ch)
+            if plainRunStart < 0 { plainRunStart = i }
             i += 1
         }
-        flushPlain()
+        flushPlain(upTo: n)
         if let cacheKey { inlineCache.setObject(InlineAttrBox(result), forKey: cacheKey) }
         return result
     }
     private static func findCharRun(_ chars: [Character], from: Int, char: Character, count: Int) -> Int? { var i = from; while i <= chars.count - count { var ok = true; for k in 0..<count { if chars[i + k] != char { ok = false; break } }; if ok { return i }; i += 1 }; return nil }
-    private static func findSingleChar(_ chars: [Character], from: Int, target: Character) -> Int? { var i = from; while i < chars.count { if chars[i] == "\\", i + 1 < chars.count { i += 2; continue }; if chars[i] == "\n" { return nil }; if chars[i] == target { return i }; i += 1 }; return nil }
+    private static func findSingleCharWithLineStop(_ chars: [Character], from: Int, target: Character) -> (found: Int?, stoppedAt: Int) {
+        var i = from
+        let n = chars.count
+        while i < n {
+            if chars[i] == "\\", i + 1 < n { i += 2; continue }
+            if chars[i] == "\n" { return (nil, i + 1) }
+            if chars[i] == target { return (i, i) }
+            i += 1
+        }
+        return (nil, n)
+    }
     private static func findMatchingParen(_ chars: [Character], openIdx: Int) -> Int? {
         var depth = 0
         var i = openIdx

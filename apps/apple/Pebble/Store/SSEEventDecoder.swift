@@ -395,9 +395,11 @@ struct SSEFrameParser {
             let count = rawBuf.count
             var start = 0
             while start < count {
-                var nl = start
-                while nl < count && base[nl] != 0x0A {
-                    nl &+= 1
+                let nl: Int
+                if let hit = memchr(base + start, 0x0A, count - start) {
+                    nl = base.distance(to: UnsafePointer(hit.assumingMemoryBound(to: UInt8.self)))
+                } else {
+                    nl = count
                 }
                 if nl < count {
                     if lineBuf.isEmpty {

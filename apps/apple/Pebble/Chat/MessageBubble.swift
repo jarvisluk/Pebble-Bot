@@ -115,7 +115,7 @@ struct MessageBubble: View {
         return hub.bot(for: botId)?.displayName ?? botId
     }
     private var resolvedAccentColor: Color { accentColor ?? p.accent }
-    private func makeActionCallbacks(copyable: Bool = true, hasBody: Bool? = nil) -> MessageActionCallbacks? { let canReply = onReply != nil; let nonEmpty = hasBody ?? !msg.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let canCopy = copyable && nonEmpty; let canSelect = onSelectText != nil && nonEmpty; guard canReply || canCopy || canSelect else { return nil }; return MessageActionCallbacks(messageId: msg.id, onReply: canReply ? { onReply?(msg, nil) } : nil, onQuoteSelection: canReply ? { sel in onReply?(msg, sel) } : nil, onCopy: canCopy ? { copyToClipboard(msg.body) } : nil, onSelectText: canSelect ? { onSelectText?(msg) } : nil) }
+    private func makeActionCallbacks(copyable: Bool = true, hasBody: Bool? = nil) -> MessageActionCallbacks? { let canReply = onReply != nil; let nonEmpty = hasBody ?? !fastTrimWhitespace(msg.body).isEmpty; let canCopy = copyable && nonEmpty; let canSelect = onSelectText != nil && nonEmpty; guard canReply || canCopy || canSelect else { return nil }; return MessageActionCallbacks(messageId: msg.id, onReply: canReply ? { onReply?(msg, nil) } : nil, onQuoteSelection: canReply ? { sel in onReply?(msg, sel) } : nil, onCopy: canCopy ? { copyToClipboard(msg.body) } : nil, onSelectText: canSelect ? { onSelectText?(msg) } : nil) }
     var body: some View {
         let hPad: CGFloat = inSidebar ? 12 : (compact ? 14 : 16); let vPad: CGFloat = inSidebar ? 9 : 10; let radius: CGFloat = 20
         switch msg.role {
@@ -127,7 +127,7 @@ struct MessageBubble: View {
                 for m in allMedia { if m.isImage { imgs.append(m) } else { files.append(m) } }
                 return (imgs, files)
             }()
-            let hasBody = !msg.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let showBubble = hasBody || !userFiles.isEmpty || msg.replyTo != nil; let actions = makeActionCallbacks(hasBody: hasBody)
+            let hasBody = !fastTrimWhitespace(msg.body).isEmpty; let showBubble = hasBody || !userFiles.isEmpty || msg.replyTo != nil; let actions = makeActionCallbacks(hasBody: hasBody)
             VStack(alignment: .trailing, spacing: 6) {
                 if !userImages.isEmpty { ChatBubbleRowLayout(alignment: .trailing, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: true), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) { UserImageThumbStrip(images: userImages, alignment: .trailing, inSidebar: inSidebar, onPreviewMedia: onPreviewMedia) } }
                 if showBubble {
@@ -148,7 +148,7 @@ struct MessageBubble: View {
                         }.environment(\.messageActionCallbacks, actions)
                     }.hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText)
                 }
-                let isRead = !(msg.botReadAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let readLabelKey = isRead ? "queueSteerRead" : (msg.steered == true ? "queueSteerUnread" : "msgBotUnread")
+                let isRead = !fastTrimWhitespace(msg.botReadAt ?? "").isEmpty; let readLabelKey = isRead ? "queueSteerRead" : (msg.steered == true ? "queueSteerUnread" : "msgBotUnread")
                 HStack(spacing: 3) {
                     if isRead { Image(systemName: "checkmark").font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.mute).accessibilityHidden(true) }
                     Text(hub.t(readLabelKey)).font(AppFont.font(.caption)).foregroundStyle(p.mute)
