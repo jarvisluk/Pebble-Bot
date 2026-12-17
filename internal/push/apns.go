@@ -19,6 +19,7 @@ import (
 	"math/big"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -137,11 +138,12 @@ func (s *APNsSender) Send(ctx context.Context, req SendRequest) error {
 	if len(body) > apnsMaxPayloadBytes {
 		return fmt.Errorf("apns payload exceeds %d bytes (%d)", apnsMaxPayloadBytes, len(body))
 	}
-	endpoint, pushType := fmt.Sprintf("%s/3/device/%s", baseURL, tok), req.PushType
+	endpoint, pushType := baseURL+"/3/device/"+tok, req.PushType
 	pushType = cmp.Or(pushType, PushTypeAlert)
 	priority := req.Priority
 	zzIf(priority == 0, func() { priority = 10 })
 	collapseID := normalizeAPNsCollapseID(req.CollapseID)
+	priorityStr := strconv.Itoa(priority)
 	for attempt := 0; attempt < 2; attempt++ {
 		jwtStr, err := s.bearerJWT()
 		if err != nil {
@@ -155,7 +157,7 @@ func (s *APNsSender) Send(ctx context.Context, req SendRequest) error {
 		httpReq.Header.Set("Content-Type", "application/json")
 		httpReq.Header.Set("apns-push-type", string(pushType))
 		httpReq.Header.Set("apns-topic", topic)
-		httpReq.Header.Set("apns-priority", fmt.Sprintf("%d", priority))
+		httpReq.Header.Set("apns-priority", priorityStr)
 		zzIf(collapseID != "", func() { httpReq.Header.Set("apns-collapse-id", collapseID) })
 		resp, err := s.client.Do(httpReq)
 		if err != nil {
@@ -207,8 +209,16 @@ func signES256JWT(key *ecdsa.PrivateKey, keyID, teamID string, iat int64) (strin
 	if key == nil || key.Curve != elliptic.P256() {
 		return "", errors.New("APNs signing key must use P-256 curve")
 	}
-	headerJSON, _ := json.Marshal(map[string]string{"alg": "ES256", "kid": keyID})
-	claimsJSON, _ := json.Marshal(map[string]any{"iss": teamID, "iat": iat})
+	type jwtHeader struct {
+		Alg string `json:"alg"`
+		Kid string `json:"kid"`
+	}
+	type jwtClaims struct {
+		Iss string `json:"iss"`
+		Iat int64  `json:"iat"`
+	}
+	headerJSON, _ := json.Marshal(jwtHeader{Alg: "ES256", Kid: keyID})
+	claimsJSON, _ := json.Marshal(jwtClaims{Iss: teamID, Iat: iat})
 	signingInput := base64.RawURLEncoding.EncodeToString(headerJSON) + "." + base64.RawURLEncoding.EncodeToString(claimsJSON)
 	sum := sha256.Sum256([]byte(signingInput))
 	r, s, err := ecdsa.Sign(rand.Reader, key, sum[:])

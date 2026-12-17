@@ -96,9 +96,57 @@ func stripANSISequences(raw string) string {
 	return b.String()
 }
 
+func isAlreadyCleanANSI(s string) bool {
+	n := len(s)
+	if n == 0 {
+		return true
+	}
+	// Reject leading/trailing blank lines or trailing whitespace on final line.
+	if s[0] == '\n' || s[n-1] == '\n' || s[n-1] == ' ' || s[n-1] == '\t' {
+		return false
+	}
+	consecutiveBlank := 0
+	lineStart := true
+	lineHasContent := false
+	for i := 0; i < n; i++ {
+		c := s[i]
+		if c == '\n' {
+			if !lineHasContent {
+				consecutiveBlank++
+				if consecutiveBlank >= 2 {
+					return false
+				}
+			} else {
+				if i > 0 && (s[i-1] == ' ' || s[i-1] == '\t') {
+					return false
+				}
+				consecutiveBlank = 0
+			}
+			lineStart = true
+			lineHasContent = false
+			continue
+		}
+		if c < 0x20 && c != '\t' { // catches \x1b, \r, \b, and all control chars
+			return false
+		}
+		if c == 0x7f {
+			return false
+		}
+		if c != ' ' && c != '\t' {
+			lineHasContent = true
+		}
+		lineStart = false
+	}
+	_ = lineStart
+	return lineHasContent
+}
+
 func StripANSI(raw string) string {
 	if raw == "" {
 		return ""
+	}
+	if isAlreadyCleanANSI(raw) {
+		return raw
 	}
 	s := stripANSISequences(raw)
 	var out strings.Builder
@@ -180,23 +228,31 @@ func applyBackspaces(line string) string {
 }
 
 func stripControlChars(line string) string {
-	hasCtrl := false
+	firstCtrl := -1
 	for i := 0; i < len(line); i++ {
 		c := line[i]
 		if c < 0x20 && c != '\t' {
-			hasCtrl = true
+			firstCtrl = i
 			break
 		}
 	}
-	if !hasCtrl {
+	if firstCtrl < 0 {
 		return line
 	}
 	var b strings.Builder
 	b.Grow(len(line))
-	for _, r := range line {
-		if r == '\t' || r >= 0x20 {
-			b.WriteRune(r)
+	segStart := 0
+	for i := firstCtrl; i < len(line); i++ {
+		c := line[i]
+		if c < 0x20 && c != '\t' {
+			if i > segStart {
+				b.WriteString(line[segStart:i])
+			}
+			segStart = i + 1
 		}
+	}
+	if segStart < len(line) {
+		b.WriteString(line[segStart:])
 	}
 	return b.String()
 }
@@ -243,7 +299,7 @@ func RedactSecrets(text string) string {
 	if containsASCIIFold(s, "bearer") {
 		s = bearerTokenRe.ReplaceAllString(s, "${1}[REDACTED]")
 	}
-	if strings.IndexByte(s, '=') >= 0 {
+	if strings.IndexByte(s, '=') >= 0 && (containsASCIIFold(s, "token") || containsASCIIFold(s, "key") || containsASCIIFold(s, "pass")) {
 		s = envSecretRe.ReplaceAllString(s, "${1}[REDACTED]")
 	}
 	return s

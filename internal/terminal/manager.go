@@ -215,7 +215,7 @@ func (m *Manager) Create(opts CreateOptions) (*Session, error) {
 		}
 	}
 	sess := &Session{
-		id: id, botID: botID, taskID: strings.TrimSpace(opts.TaskID), title: title, target: target, targetName: targetName, cwd: cwd, shell: shellPath, status: StatusRunning, cols: cols, rows: rows, createdAt: now, lastActivityAt: now, backend: backend, replay: newByteRing(defaultReplayCapBytes), transcript: newByteRing(defaultTranscriptCapBytes), subs: make(map[uint64]chan []byte), doneCh: make(chan struct{}),
+		id: id, botID: botID, taskID: strings.TrimSpace(opts.TaskID), title: title, target: target, targetName: targetName, cwd: cwd, shell: shellPath, status: StatusRunning, cols: cols, rows: rows, createdAt: now, createdAtStr: now.Format(time.RFC3339), lastActivityAt: now, backend: backend, replay: newByteRing(defaultReplayCapBytes), transcript: newByteRing(defaultTranscriptCapBytes), subs: make(map[uint64]chan []byte), doneCh: make(chan struct{}),
 		onExit: func(s *Session) {
 			info := s.Info()
 			m.emit("terminal_updated", info.BotID, info)
@@ -254,18 +254,32 @@ func (m *Manager) evictExcessLocked(botID string) []*Session {
 	if len(owned) < m.maxPerBot {
 		return nil
 	}
-	sort.Slice(owned, func(i, j int) bool {
-		ii := owned[i].Info()
-		if ij := owned[j].Info(); (ii.Status == StatusExited) != (ij.Status == StatusExited) {
-			return ii.Status == StatusExited
+	type evictCandidate struct {
+		sess         *Session
+		exited       bool
+		lastActivity time.Time
+	}
+	cands := make([]evictCandidate, len(owned))
+	for i, s := range owned {
+		s.mu.Lock()
+		cands[i] = evictCandidate{
+			sess:         s,
+			exited:       s.status == StatusExited,
+			lastActivity: s.lastActivityAt,
 		}
-		return owned[i].lastActivityTime().Before(owned[j].lastActivityTime())
+		s.mu.Unlock()
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].exited != cands[j].exited {
+			return cands[i].exited
+		}
+		return cands[i].lastActivity.Before(cands[j].lastActivity)
 	})
-	drop := len(owned) - m.maxPerBot + 1
+	drop := len(cands) - m.maxPerBot + 1
 	out := make([]*Session, 0, drop)
 	for i := 0; i < drop; i++ {
-		delete(m.sessions, owned[i].id)
-		out = append(out, owned[i])
+		delete(m.sessions, cands[i].sess.id)
+		out = append(out, cands[i].sess)
 	}
 	return out
 }
@@ -518,12 +532,15 @@ func (r *byteRing) sliceString(startOffset int64) string {
 type Session struct {
 	id, botID, taskID, target, targetName, cwd, shell string
 	createdAt                                         time.Time
+	createdAtStr                                      string
 	backend                                           Backend
 	mu                                                sync.Mutex
 	title, status                                     string
 	exitCode                                          *int
 	cols, rows                                        uint16
 	lastActivityAt                                    time.Time
+	lastActivityStr                                   string
+	lastActivityStrUnix                               int64
 	closed                                            bool
 	replay, transcript                                byteRing
 	transcriptBase, transcriptEnd, lastSyncedSeq      int64
@@ -563,7 +580,17 @@ func (s *Session) Info() SessionInfo {
 		v := *s.exitCode
 		ec = &v
 	}
-	return SessionInfo{ID: s.id, BotID: s.botID, TaskID: s.taskID, Title: s.title, Target: s.target, TargetName: s.targetName, Cwd: s.cwd, Shell: s.shell, Status: s.status, ExitCode: ec, Cols: s.cols, Rows: s.rows, CreatedAt: s.createdAt.Format(time.RFC3339), LastActivityAt: s.lastActivityAt.Format(time.RFC3339)}
+	createdStr := s.createdAtStr
+	if createdStr == "" {
+		createdStr = s.createdAt.Format(time.RFC3339)
+		s.createdAtStr = createdStr
+	}
+	lastUnix := s.lastActivityAt.Unix()
+	if s.lastActivityStr == "" || s.lastActivityStrUnix != lastUnix {
+		s.lastActivityStr = s.lastActivityAt.Format(time.RFC3339)
+		s.lastActivityStrUnix = lastUnix
+	}
+	return SessionInfo{ID: s.id, BotID: s.botID, TaskID: s.taskID, Title: s.title, Target: s.target, TargetName: s.targetName, Cwd: s.cwd, Shell: s.shell, Status: s.status, ExitCode: ec, Cols: s.cols, Rows: s.rows, CreatedAt: createdStr, LastActivityAt: s.lastActivityStr}
 }
 func (s *Session) WriteInput(data []byte) error {
 	if len(data) == 0 {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -123,6 +124,17 @@ func Snapshot(ctx context.Context, opts Options, sopts SnapshotOptions) (*Snapsh
 	_ = SaveSessionState(opts.StateDir, st)
 	return &SnapshotResult{Session: st.Session, TargetID: st.TargetID, URL: curURL, Title: title, Tree: tree, RefCount: len(refs), Refs: refs}, nil
 }
+const axIndentSpaces = "            " // 6 levels * 2 spaces
+
+func asciiLowerFast(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'A' && s[i] <= 'Z' {
+			return strings.ToLower(s)
+		}
+	}
+	return s
+}
+
 func formatAXTree(nodes []axNode, title, curURL string, sopts SnapshotOptions) (string, map[string]RefEntry) {
 	maxNodes := sopts.MaxNodes
 	zzSet(maxNodes <= 0, &maxNodes, 250)
@@ -131,9 +143,19 @@ func formatAXTree(nodes []axNode, title, curURL string, sopts SnapshotOptions) (
 		n := &nodes[i]
 		byID[n.NodeID] = n
 	}
-	refs := make(map[string]RefEntry)
-	var lines []string
-	lines = append(lines, fmt.Sprintf("Page: %s (%s)", title, curURL))
+	refsCap := len(nodes)
+	if refsCap > maxNodes {
+		refsCap = maxNodes
+	}
+	refs := make(map[string]RefEntry, refsCap)
+	var b strings.Builder
+	b.Grow(len(title) + len(curURL) + 16 + refsCap*48)
+	b.WriteString("Page: ")
+	b.WriteString(title)
+	b.WriteString(" (")
+	b.WriteString(curURL)
+	b.WriteByte(')')
+	var scratch [64]byte
 	refSeq, emitted := 0, 0
 	var walk func(nodeID string, depth int)
 	if walk = func(nodeID string, depth int) {
@@ -144,34 +166,49 @@ func formatAXTree(nodes []axNode, title, curURL string, sopts SnapshotOptions) (
 		if n == nil {
 			return
 		}
-		role, name, val := strings.ToLower(axValString(n.Role)), axValString(n.Name), axValString(n.Value)
-		isInteractive, isStructural, nextDepth := !n.Ignored && interactiveAXRoles[role] && n.BackendDOMNodeID > 0, !n.Ignored && !sopts.InteractiveOnly && (structuralAXRoles[role] || (role == "statictext" && !sopts.Compact && name != "")), depth
-		if isInteractive {
-			refSeq++
-			ref := fmt.Sprintf("@e%d", refSeq)
-			refs[ref] = RefEntry{Ref: ref, BackendDOMNodeID: n.BackendDOMNodeID, Role: role, Name: name, Value: val}
-			indent := ""
-			if !sopts.Compact && depth > 0 {
-				indent = strings.Repeat("  ", minInt(depth, 6))
+		nextDepth := depth
+		if !n.Ignored {
+			role := asciiLowerFast(axValString(n.Role))
+			isInteractive := interactiveAXRoles[role] && n.BackendDOMNodeID > 0
+			if isInteractive {
+				name, val := axValString(n.Name), axValString(n.Value)
+				refSeq++
+				refBuf := append(scratch[:0], '@', 'e')
+				refBuf = strconv.AppendInt(refBuf, int64(refSeq), 10)
+				ref := string(refBuf)
+				refs[ref] = RefEntry{Ref: ref, BackendDOMNodeID: n.BackendDOMNodeID, Role: role, Name: name, Value: val}
+				b.WriteByte('\n')
+				if !sopts.Compact && depth > 0 {
+					b.WriteString(axIndentSpaces[:minInt(depth, 6)*2])
+				}
+				b.WriteString(ref)
+				b.WriteString(" [")
+				b.WriteString(role)
+				b.WriteByte(']')
+				if name != "" {
+					b.WriteByte(' ')
+					b.Write(strconv.AppendQuote(scratch[:0], truncateStr(name, 120)))
+				}
+				if val != "" && val != name {
+					b.WriteString(" value=")
+					b.Write(strconv.AppendQuote(scratch[:0], truncateStr(val, 80)))
+				}
+				emitted++
+				nextDepth = depth + 1
+			} else if !sopts.InteractiveOnly && (structuralAXRoles[role] || (role == "statictext" && !sopts.Compact)) {
+				if name := axValString(n.Name); name != "" {
+					b.WriteByte('\n')
+					if !sopts.Compact && depth > 0 {
+						b.WriteString(axIndentSpaces[:minInt(depth, 6)*2])
+					}
+					b.WriteByte('[')
+					b.WriteString(role)
+					b.WriteString("] ")
+					b.Write(strconv.AppendQuote(scratch[:0], truncateStr(name, 120)))
+					emitted++
+					nextDepth = depth + 1
+				}
 			}
-			line := fmt.Sprintf("%s%s [%s]", indent, ref, role)
-			if name != "" {
-				line += fmt.Sprintf(" %q", truncateStr(name, 120))
-			}
-			if val != "" && val != name {
-				line += fmt.Sprintf(" value=%q", truncateStr(val, 80))
-			}
-			lines = append(lines, line)
-			emitted++
-			nextDepth = depth + 1
-		} else if isStructural && name != "" {
-			indent := ""
-			if !sopts.Compact && depth > 0 {
-				indent = strings.Repeat("  ", minInt(depth, 6))
-			}
-			lines = append(lines, fmt.Sprintf("%s[%s] %q", indent, role, truncateStr(name, 120)))
-			emitted++
-			nextDepth = depth + 1
 		}
 		for _, cid := range n.ChildIDs {
 			if emitted >= maxNodes {
@@ -182,7 +219,7 @@ func formatAXTree(nodes []axNode, title, curURL string, sopts SnapshotOptions) (
 	}; len(nodes) > 0 {
 		walk(nodes[0].NodeID, 0)
 	}
-	return strings.Join(lines, "\n"), refs
+	return b.String(), refs
 }
 func resolveNodeObjectID(ctx context.Context, cli *CDPClient, st *SessionState, target string) (objectID string, backendNodeID int64, err error) {
 	t := strings.TrimSpace(target)

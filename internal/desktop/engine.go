@@ -813,13 +813,19 @@ func (e *Engine) captureFrameUncached(ctx context.Context, windowID string, maxD
 			return &FrameResult{JPEGBase64: raw.DataBase64, ImageWidth: raw.Width, ImageHeight: raw.Height, LogicalX: raw.LogicalOriginX, LogicalY: raw.LogicalOriginY, LogicalWidth: raw.LogicalWidth, LogicalHeight: raw.LogicalHeight, Backend: "bot-host/" + raw.Backend, Timestamp: time.Now().UnixMilli()}, nil
 		}
 	}
+	if fr, handled, err := captureNativeMacFrame(ctx, e.Env(), e.activeNativeDisplayID(), windowID, maxDim, quality); handled {
+		return fr, err
+	}
 	return captureFallbackFrame(ctx, e.Env(), windowID, maxDim, quality)
 }
 func (e *Engine) DisplayMetrics(ctx context.Context) DisplayMetrics {
 	if e != nil && e.displayMetricsFn != nil {
 		return e.displayMetricsFn(ctx)
 	}
-	displays := e.ListDisplays(ctx)
+	var displays []DisplayInfo
+	if e != nil {
+		displays = e.listDisplaysRaw(ctx)
+	}
 	activeID := e.ActiveDisplayID()
 	if len(displays) > 0 {
 		resolvedID, active, marked := resolveActiveDisplay(displays, activeID)

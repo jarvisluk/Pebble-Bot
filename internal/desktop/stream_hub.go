@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
-	"hash/fnv"
 	"math"
 	"strconv"
 	"strings"
@@ -107,21 +106,32 @@ func (e *Engine) FrameIfAwake(ctx context.Context, maxDim, quality int) (*FrameR
 	}
 	return fr, FrameHash(fr.JPEGBase64), PowerRunning, nil
 }
+const (
+	fnvOffset64 uint64 = 14695981039346656037
+	fnvPrime64  uint64 = 1099511628211
+)
+
 func FrameHash(b64 string) string {
 	if b64 == "" {
 		return ""
 	}
-	h := fnv.New64a()
-	_, _ = h.Write([]byte(b64))
-	return strconv.FormatUint(h.Sum64(), 16)
+	h := fnvOffset64
+	for i := 0; i < len(b64); i++ {
+		h ^= uint64(b64[i])
+		h *= fnvPrime64
+	}
+	return strconv.FormatUint(h, 16)
 }
 func FrameBytesHash(data []byte) string {
 	if len(data) == 0 {
 		return ""
 	}
-	h := fnv.New64a()
-	_, _ = h.Write(data)
-	return strconv.FormatUint(h.Sum64(), 16)
+	h := fnvOffset64
+	for _, b := range data {
+		h ^= uint64(b)
+		h *= fnvPrime64
+	}
+	return strconv.FormatUint(h, 16)
 }
 func DecodeFrameBytes(fr *FrameResult) ([]byte, error) {
 	if fr == nil || fr.JPEGBase64 == "" {

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -98,12 +99,25 @@ func (c *CDPClient) readLoop() {
 		}
 		if msg.Method != "" {
 			c.mu.Lock()
-			subs := append([]chan json.RawMessage(nil), c.eventSub[msg.Method]...)
-			c.mu.Unlock()
-			for _, ch := range subs {
+			list := c.eventSub[msg.Method]
+			switch len(list) {
+			case 0:
+				c.mu.Unlock()
+			case 1:
+				ch := list[0]
+				c.mu.Unlock()
 				select {
 				case ch <- msg.Params:
 				default:
+				}
+			default:
+				subs := append([]chan json.RawMessage(nil), list...)
+				c.mu.Unlock()
+				for _, ch := range subs {
+					select {
+					case ch <- msg.Params:
+					default:
+					}
 				}
 			}
 		}
@@ -207,7 +221,7 @@ func (c *CDPClient) Call(ctx context.Context, method string, params any, out any
 var cdpHTTPClient = &http.Client{Timeout: 5 * time.Second}
 
 func loopbackHTTPBase(port int) string {
-	return (&url.URL{Scheme: "http", Host: net.JoinHostPort(loopbackIP, fmt.Sprintf("%d", port))}).String()
+	return "http://" + loopbackIP + ":" + strconv.Itoa(port)
 }
 func cdpHTTPBase(endpoint string) string {
 	ep := strings.TrimSpace(endpoint)

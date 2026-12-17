@@ -37,22 +37,29 @@ type sseEvent struct {
 	name, data string
 }
 type controlServer struct {
-	host    *Host
-	secret  string
-	mu      sync.Mutex
-	clients map[*sseClient]struct{}
+	host        *Host
+	secret      string
+	secretBytes []byte
+	mu          sync.RWMutex
+	clients     map[*sseClient]struct{}
 }
 
 func newControlServer(host *Host, secret string) *controlServer {
-	return &controlServer{host: host, secret: secret, clients: make(map[*sseClient]struct{})}
+	return &controlServer{host: host, secret: secret, secretBytes: []byte(secret), clients: make(map[*sseClient]struct{})}
 }
 func (s *controlServer) broadcast(name string, payload any) {
+	s.mu.RLock()
+	if len(s.clients) == 0 {
+		s.mu.RUnlock()
+		return
+	}
+	s.mu.RUnlock()
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return
 	}
 	ev := sseEvent{name: name, data: string(raw)}
-	s.mu.Lock()
+	s.mu.RLock()
 	for c := range s.clients {
 		select {
 		case c.ch <- ev:
@@ -67,7 +74,7 @@ func (s *controlServer) broadcast(name string, payload any) {
 			}
 		}
 	}
-	s.mu.Unlock()
+	s.mu.RUnlock()
 }
 func (s *controlServer) addClient() *sseClient {
 	c := &sseClient{ch: make(chan sseEvent, 32)}
@@ -86,7 +93,7 @@ func (s *controlServer) authorize(w http.ResponseWriter, r *http.Request) bool {
 		http.Error(w, `{"error":"forbidden host"}`, http.StatusForbidden)
 		return false
 	}
-	if got := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")); got == "" || subtle.ConstantTimeCompare([]byte(got), []byte(s.secret)) != 1 {
+	if got := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")); got == "" || subtle.ConstantTimeCompare([]byte(got), s.secretBytes) != 1 {
 		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 		return false
 	}

@@ -61,7 +61,8 @@ type Host struct {
 	lanJoinCancel                                            context.CancelFunc
 	lanJoinPending                                           *tunnel.LANJoinPending
 	saveMu, mu                                               sync.Mutex
-	hostIDMu                                                 sync.Mutex
+	hostIDMu                                                 sync.RWMutex
+	hostIDPath                                               string
 	cachedHostID                                             string
 	cachedHostIDMod                                          time.Time
 	cachedHostIDSize                                         int64
@@ -76,33 +77,66 @@ type Host struct {
 	pollLANJoinFn                                            func(ctx context.Context, pending tunnel.LANJoinPending, id *mesh.Identity) (tunnel.LANJoinPollResult, error)
 }
 
-func New(dir string, hooks Hooks) *Host { return &Host{dir: dir, hooks: hooks} }
-func (h *Host) Dir() string             { return h.dir }
+var (
+	cachedOSHostnameOnce sync.Once
+	cachedOSHostnameVal  string
+)
+
+func cachedOSHostname() string {
+	cachedOSHostnameOnce.Do(func() {
+		if hn, err := os.Hostname(); err == nil {
+			cachedOSHostnameVal = strings.TrimSpace(hn)
+		}
+	})
+	return cachedOSHostnameVal
+}
+
+func New(dir string, hooks Hooks) *Host {
+	trimmed := strings.TrimSpace(dir)
+	var idPath string
+	if trimmed != "" {
+		idPath = filepath.Join(trimmed, "state", "cluster-identity.json")
+	}
+	return &Host{dir: dir, hostIDPath: idPath, hooks: hooks}
+}
+func (h *Host) Dir() string { return h.dir }
 func (h *Host) Prefs() Prefs {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.prefs
 }
 func (h *Host) localHostID() string {
-	if h == nil || strings.TrimSpace(h.dir) == "" {
+	if h == nil {
 		return ""
 	}
-	path := filepath.Join(strings.TrimSpace(h.dir), "state", "cluster-identity.json")
+	path := h.hostIDPath
+	if path == "" {
+		trimmed := strings.TrimSpace(h.dir)
+		if trimmed == "" {
+			return ""
+		}
+		path = filepath.Join(trimmed, "state", "cluster-identity.json")
+	}
 	info, err := os.Stat(path)
 	if err != nil {
-		h.hostIDMu.Lock()
-		h.cachedHostID = ""
-		h.cachedHostIDValid = false
-		h.hostIDMu.Unlock()
+		h.hostIDMu.RLock()
+		valid := h.cachedHostIDValid
+		h.hostIDMu.RUnlock()
+		if valid {
+			h.hostIDMu.Lock()
+			h.cachedHostID = ""
+			h.cachedHostIDValid = false
+			h.hostIDMu.Unlock()
+		}
 		return ""
 	}
-	h.hostIDMu.Lock()
+	h.hostIDMu.RLock()
 	if h.cachedHostIDValid && info.ModTime().Equal(h.cachedHostIDMod) && info.Size() == h.cachedHostIDSize {
 		id := h.cachedHostID
-		h.hostIDMu.Unlock()
+		h.hostIDMu.RUnlock()
 		return id
 	}
-	h.hostIDMu.Unlock()
+	h.hostIDMu.RUnlock()
 
 	id := readLocalHostID(h.dir)
 	h.hostIDMu.Lock()
@@ -126,7 +160,7 @@ func (h *Host) Snapshot() Snapshot {
 	}
 	h.lanJoinMu.Unlock()
 	devName := strings.TrimSpace(p.DeviceName)
-	zzIf(devName == "", func() { devName, _ = os.Hostname() })
+	zzIf(devName == "", func() { devName = cachedOSHostname() })
 	var localSibling *LocalSiblingMesh
 	if strings.TrimSpace(p.Mode) == "" {
 		localSibling = DetectLocalSiblingMesh("", h.dir)

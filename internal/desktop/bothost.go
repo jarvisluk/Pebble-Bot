@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -103,6 +104,7 @@ func botHostAssetName() string {
 
 type botHostClient struct {
 	mu      sync.Mutex
+	writeMu sync.Mutex
 	cmd     *exec.Cmd
 	stdin   io.WriteCloser
 	done    chan struct{}
@@ -175,12 +177,12 @@ func (c *botHostClient) readLoop(cmd *exec.Cmd, stdout io.Reader, done chan stru
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 0, 64*1024), 32*1024*1024)
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 {
 			continue
 		}
 		var resp rpcResponse
-		if json.Unmarshal([]byte(line), &resp) != nil || resp.ID == 0 {
+		if json.Unmarshal(line, &resp) != nil || resp.ID == 0 {
 			continue
 		}
 		c.mu.Lock()
@@ -219,25 +221,27 @@ func (c *botHostClient) Request(ctx context.Context, method string, params, out 
 		return err
 	}
 	id, ch := c.nextID.Add(1), make(chan rpcResponse, 1)
+	payload, err := json.Marshal(rpcRequest{ID: id, Method: method, Params: params})
+	if err != nil {
+		return err
+	}
+	payload = append(payload, '\n')
 	c.mu.Lock()
 	if c.closed || c.stdin != stdin {
 		c.mu.Unlock()
 		return errors.New("bot-host disconnected")
 	}
 	c.pending[id] = ch
-	payload, err := json.Marshal(rpcRequest{ID: id, Method: method, Params: params})
-	if err != nil {
-		delete(c.pending, id)
-		c.mu.Unlock()
-		return err
-	}
-	payload = append(payload, '\n')
-	if _, werr := stdin.Write(payload); werr != nil {
+	c.mu.Unlock()
+	c.writeMu.Lock()
+	_, werr := stdin.Write(payload)
+	c.writeMu.Unlock()
+	if werr != nil {
+		c.mu.Lock()
 		delete(c.pending, id)
 		c.mu.Unlock()
 		return werr
 	}
-	c.mu.Unlock()
 	select {
 	case resp := <-ch:
 		if resp.Error != nil {

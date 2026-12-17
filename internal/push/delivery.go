@@ -17,12 +17,38 @@ import (
 const alertDedupWindow = 30 * time.Second
 
 func buildAlertDedupKey(kind, collapseID, botID, target string, alert APSAlert) string {
-	h := sha256.New()
-	for _, part := range []string{strings.TrimSpace(kind), strings.TrimSpace(collapseID), strings.TrimSpace(botID), strings.TrimSpace(target), strings.TrimSpace(alert.Title), strings.TrimSpace(alert.Subtitle), strings.TrimSpace(alert.Body)} {
-		h.Write([]byte(part))
-		h.Write([]byte{0})
+	parts := [7]string{
+		strings.TrimSpace(kind),
+		strings.TrimSpace(collapseID),
+		strings.TrimSpace(botID),
+		strings.TrimSpace(target),
+		strings.TrimSpace(alert.Title),
+		strings.TrimSpace(alert.Subtitle),
+		strings.TrimSpace(alert.Body),
 	}
-	return hex.EncodeToString(h.Sum(nil)[:12])
+	total := 7
+	for _, p := range parts {
+		total += len(p)
+	}
+	var sum [sha256.Size]byte
+	if total <= 512 {
+		var stackBuf [512]byte
+		buf := stackBuf[:0]
+		for _, p := range parts {
+			buf = append(buf, p...)
+			buf = append(buf, 0)
+		}
+		sum = sha256.Sum256(buf)
+	} else {
+		h := sha256.New()
+		var zero [1]byte
+		for _, p := range parts {
+			_, _ = h.Write([]byte(p))
+			_, _ = h.Write(zero[:])
+		}
+		h.Sum(sum[:0])
+	}
+	return hex.EncodeToString(sum[:12])
 }
 func (m *Manager) handleTakeover(payload any) {
 	var p struct {

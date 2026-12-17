@@ -19,8 +19,14 @@ var botPaletteColors = []string{"#d9774b", "#e0a23a", "#7fa14a", "#7aaa98", "#5b
 
 func fnv1aUTF16(s string) uint32 {
 	var h uint32 = 2166136261
-	for _, u := range utf16.Encode([]rune(s)) {
-		h = (h ^ uint32(u)) * 16777619
+	for _, r := range s {
+		if r <= 0xFFFF {
+			h = (h ^ uint32(r)) * 16777619
+		} else {
+			r1, r2 := utf16.EncodeRune(r)
+			h = (h ^ uint32(r1)) * 16777619
+			h = (h ^ uint32(r2)) * 16777619
+		}
 	}
 	return h
 }

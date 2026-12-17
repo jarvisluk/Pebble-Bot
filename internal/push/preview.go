@@ -3,6 +3,7 @@ package push
 import (
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -58,7 +59,7 @@ func wrapMathArgIfComplex(s string) string {
 	if s = strings.TrimSpace(s); s == "" {
 		return ""
 	}
-	if len([]rune(s)) == 1 || !strings.ContainsAny(s, " \t+-*/=<>") {
+	if utf8.RuneCountInString(s) == 1 || !strings.ContainsAny(s, " \t+-*/=<>") {
 		return s
 	}
 	return "(" + s + ")"
@@ -156,7 +157,7 @@ func latexToPlainSlice(r []rune, depth int, b *strings.Builder, maxOut int) {
 				rem := maxOut - b.Len()
 				plainArg := latexSubToString(r[s1:e1], depth+1, rem)
 				writeBoundedRune(b, '√', maxOut)
-				if len([]rune(plainArg)) <= 1 {
+				if utf8.RuneCountInString(plainArg) <= 1 {
 					writeBoundedString(b, plainArg, maxOut)
 				} else {
 					writeBoundedRune(b, '(', maxOut)
@@ -326,21 +327,95 @@ func stripMarkdownForPreview(s string) string {
 	}
 	return s
 }
+func normalizePreviewWhitespace(s string) string {
+	n := len(s)
+	if n == 0 {
+		return ""
+	}
+	// Fast check: no leading/trailing space, no non-' ' whitespace, no consecutive spaces.
+	needsNorm := false
+	prevSpace := true // rejects leading space
+	for i := 0; i < n; i++ {
+		c := s[i]
+		if c >= utf8.RuneSelf {
+			r, sz := utf8.DecodeRuneInString(s[i:])
+			if unicode.IsSpace(r) {
+				needsNorm = true
+				break
+			}
+			prevSpace = false
+			i += sz - 1
+			continue
+		}
+		if c == ' ' {
+			if prevSpace {
+				needsNorm = true
+				break
+			}
+			prevSpace = true
+		} else if c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' {
+			needsNorm = true
+			break
+		} else {
+			prevSpace = false
+		}
+	}
+	if !needsNorm && !prevSpace {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(n)
+	inSpace := true
+	for i := 0; i < n; {
+		c := s[i]
+		if c < utf8.RuneSelf {
+			if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' {
+				inSpace = true
+				i++
+				continue
+			}
+			if inSpace && b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			inSpace = false
+			b.WriteByte(c)
+			i++
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if unicode.IsSpace(r) {
+			inSpace = true
+		} else {
+			if inSpace && b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			inSpace = false
+			b.WriteString(s[i : i+sz])
+		}
+		i += sz
+	}
+	return b.String()
+}
+
 func compactPreview(s string, maxRunes int) string {
 	if maxRunes <= 0 || s == "" {
 		return ""
 	}
 	s = truncateUTF8Bytes(s, maxPreviewInputBytes)
 	s = stripMarkdownForPreview(s)
-	if s = strings.Join(strings.Fields(s), " "); s == "" {
+	if s = normalizePreviewWhitespace(s); s == "" {
 		return ""
 	}
-	r := []rune(s)
-	if len(r) <= maxRunes {
+	if len(s) <= maxRunes || utf8.RuneCountInString(s) <= maxRunes {
 		return s
 	}
 	if maxRunes == 1 {
 		return "…"
 	}
-	return string(r[:maxRunes-1]) + "…"
+	cut := 0
+	for count := 0; count < maxRunes-1 && cut < len(s); count++ {
+		_, sz := utf8.DecodeRuneInString(s[cut:])
+		cut += sz
+	}
+	return s[:cut] + "…"
 }
