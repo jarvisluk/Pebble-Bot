@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"maps"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -21,6 +22,9 @@ type PortableBotConfig struct {
 	Description           string                `json:"description,omitempty"`
 	Avatar                string                `json:"avatar,omitempty"`
 	Color                 string                `json:"color,omitempty"`
+	Harness               *string               `json:"harness,omitempty"`
+	Model                 *string               `json:"model,omitempty"`
+	ModelOptions          *map[string]string    `json:"modelOptions,omitempty"`
 	PrivateSessions       bool                  `json:"privateSessions,omitempty"`
 	WorkspaceSandbox      bool                  `json:"workspaceSandbox,omitempty"`
 	ProjectTarget         string                `json:"projectTarget,omitempty"`
@@ -309,6 +313,68 @@ func ExportPortableSessionContext(s *SessionContextConfig) *SessionContextConfig
 	}
 	return out
 }
+func portableStrPtr(v string) *string { return &v }
+func portableBotHarness(b BotConfig) string {
+	if b.HarnessInherited {
+		return ""
+	}
+	h := strings.TrimSpace(b.Harness)
+	if ContainsEnvRef(h) {
+		return ""
+	}
+	return h
+}
+func portableBotModel(b BotConfig) string {
+	if b.ModelInherited {
+		return ""
+	}
+	m := strings.TrimSpace(b.Model)
+	if ContainsEnvRef(m) {
+		return ""
+	}
+	return m
+}
+func SanitizePortableModelOptions(in map[string]string) map[string]string {
+	cloned := CloneModelOptions(in)
+	if len(cloned) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(cloned))
+	for k, v := range cloned {
+		if ValidateModelOptions(map[string]string{k: v}) != nil {
+			continue
+		}
+		out[k] = v
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+func exportPortableModelOptions(in map[string]string) *map[string]string {
+	sanitized := SanitizePortableModelOptions(in)
+	if sanitized == nil {
+		empty := map[string]string{}
+		return &empty
+	}
+	return &sanitized
+}
+func mergePortableModelOptions(local, remote map[string]string) map[string]string {
+	if len(local) == 0 && len(remote) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(local)+len(remote))
+	for k, v := range remote {
+		out[k] = v
+	}
+	for k, v := range local {
+		out[k] = v
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
 func ExportPortableBotSnapshot(b BotConfig) PortableBotConfig {
 	projTarget, ptErr := NormalizeProjectTarget(b.ProjectTarget)
 	zzSet(ptErr != nil, &projTarget, "")
@@ -319,6 +385,9 @@ func ExportPortableBotSnapshot(b BotConfig) PortableBotConfig {
 		Description:           b.Description,
 		Avatar:                b.Avatar,
 		Color:                 b.Color,
+		Harness:               portableStrPtr(portableBotHarness(b)),
+		Model:                 portableStrPtr(portableBotModel(b)),
+		ModelOptions:          exportPortableModelOptions(b.ModelOptions),
 		PrivateSessions:       b.PrivateSessions,
 		WorkspaceSandbox:      b.WorkspaceSandbox,
 		ProjectTarget:         projTarget,
@@ -1061,6 +1130,50 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 			cur := cfg.Bots[idx]
 			mergedScheds, curAllowed, curEnvRefs, curBins, curSetupCmd, nextName := mergeSchedulesWithTombstones(cur.Schedules, pb.Schedules, pb.DeletedSchedules, localMeta, pb.UpdatedAt, forceRemote), SanitizePortableAllowedProjects(cur.AllowedProjects), SanitizePortableEnvRefs(cur.EnvRefs), SanitizePortableBins(cur.RequiresBins), strings.TrimSpace(cur.SetupCommand), name
 			curPermMode, curTimeoutSec, curBrowserMode, curSessionCtx := sanitizePortablePermissionMode(cur.PermissionMode), portableBotTimeoutSec(cur), sanitizePortableBrowserMode(cur.BrowserMode), ExportPortableSessionContext(cur.SessionContext)
+			curRawHarness, curRawModel, curModelOpts := portableBotHarness(cur), portableBotModel(cur), SanitizePortableModelOptions(cur.ModelOptions)
+			curHarnessWasInherited := cur.HarnessInherited || strings.TrimSpace(cur.Harness) == ""
+			curModelWasInherited := cur.ModelInherited || strings.TrimSpace(cur.Model) == ""
+			nextHarness, nextHarnessInherited := cur.Harness, cur.HarnessInherited
+			if pb.Harness != nil {
+				if rh := strings.TrimSpace(*pb.Harness); !ContainsEnvRef(rh) {
+					if !mergeMode || curRawHarness == "" {
+						if rh == "" {
+							if !curHarnessWasInherited {
+								nextHarness, nextHarnessInherited = defHarness, true
+							}
+						} else {
+							nextHarness, nextHarnessInherited = rh, false
+						}
+					}
+				}
+			}
+			nextModel, nextModelInherited := cur.Model, cur.ModelInherited
+			if pb.Model != nil {
+				if rm := strings.TrimSpace(*pb.Model); !ContainsEnvRef(rm) && !ContainsEnvRef(cur.Model) {
+					if !mergeMode || curRawModel == "" {
+						if rm == "" {
+							if !curModelWasInherited || nextHarness != cur.Harness {
+								nextModel, nextModelInherited = cfg.DefaultModelFor(nextHarness), true
+							}
+						} else {
+							nextModel, nextModelInherited = rm, false
+						}
+					}
+				}
+			} else if nextHarness != cur.Harness && curModelWasInherited {
+				nextModel = cfg.DefaultModelFor(nextHarness)
+			}
+			nextModelOpts := curModelOpts
+			if pb.ModelOptions != nil {
+				remOpts := SanitizePortableModelOptions(*pb.ModelOptions)
+				if mergeMode {
+					nextModelOpts = mergePortableModelOptions(curModelOpts, remOpts)
+				} else {
+					nextModelOpts = remOpts
+				}
+			}
+			nextRawHarness := portableBotHarness(BotConfig{Harness: nextHarness, HarnessInherited: nextHarnessInherited})
+			nextRawModel := portableBotModel(BotConfig{Model: nextModel, ModelInherited: nextModelInherited})
 			nextTag, _ := NormalizeBotTag(pb.Tag)
 			nextDesc, nextAvatar, nextColor, nextPrivate, nextWorkspaceSandbox, nextProjTarget, nextAllowed, nextEnvRefs, nextBins, nextSetupCmd := pb.Description, pb.Avatar, pb.Color, pb.PrivateSessions, pb.WorkspaceSandbox, projTarget, remoteAllowed, remoteEnvRefs, remoteBins, remoteSetupCmd
 			nextAutoApprove, nextPermMode, nextTimeoutSec, nextBrowserMode, nextCoordApprove, nextSessionCtx := remoteAutoApprove, remotePermMode, remoteTimeoutSec, remoteBrowserMode, remoteCoordApprove, remoteSessionCtx
@@ -1089,8 +1202,12 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 					nextSessionCtx = curSessionCtx
 				}
 			}
-			if cur.Name != nextName || cur.Tag != nextTag || cur.Description != nextDesc || cur.Avatar != nextAvatar || cur.Color != nextColor || cur.PrivateSessions != nextPrivate || cur.WorkspaceSandbox != nextWorkspaceSandbox || cur.ProjectTarget != nextProjTarget || !slices.Equal(curAllowed, nextAllowed) || !slices.Equal(curEnvRefs, nextEnvRefs) || !slices.Equal(curBins, nextBins) || curSetupCmd != nextSetupCmd || !boolPtrEqual(cur.AutoApprove, nextAutoApprove) || curPermMode != nextPermMode || curTimeoutSec != nextTimeoutSec || curBrowserMode != nextBrowserMode || !boolPtrEqual(cur.CoordinatorCanApprove, nextCoordApprove) || !reflect.DeepEqual(curSessionCtx, nextSessionCtx) || !reflect.DeepEqual(cur.Schedules, mergedScheds) {
+			runtimeChanged := curRawHarness != nextRawHarness || cur.Harness != nextHarness || cur.HarnessInherited != nextHarnessInherited || curRawModel != nextRawModel || cur.Model != nextModel || cur.ModelInherited != nextModelInherited || !maps.Equal(curModelOpts, nextModelOpts)
+			if runtimeChanged || cur.Name != nextName || cur.Tag != nextTag || cur.Description != nextDesc || cur.Avatar != nextAvatar || cur.Color != nextColor || cur.PrivateSessions != nextPrivate || cur.WorkspaceSandbox != nextWorkspaceSandbox || cur.ProjectTarget != nextProjTarget || !slices.Equal(curAllowed, nextAllowed) || !slices.Equal(curEnvRefs, nextEnvRefs) || !slices.Equal(curBins, nextBins) || curSetupCmd != nextSetupCmd || !boolPtrEqual(cur.AutoApprove, nextAutoApprove) || curPermMode != nextPermMode || curTimeoutSec != nextTimeoutSec || curBrowserMode != nextBrowserMode || !boolPtrEqual(cur.CoordinatorCanApprove, nextCoordApprove) || !reflect.DeepEqual(curSessionCtx, nextSessionCtx) || !reflect.DeepEqual(cur.Schedules, mergedScheds) {
 				cur.Name, cur.Tag, cur.Description, cur.Avatar, cur.Color, cur.PrivateSessions, cur.WorkspaceSandbox, cur.ProjectTarget = nextName, nextTag, nextDesc, nextAvatar, nextColor, nextPrivate, nextWorkspaceSandbox, nextProjTarget
+				cur.Harness, cur.HarnessInherited = nextHarness, nextHarnessInherited
+				cur.Model, cur.ModelInherited = nextModel, nextModelInherited
+				cur.ModelOptions = CloneModelOptions(nextModelOpts)
 				cur.AllowedProjects = CloneAllowedProjects(nextAllowed)
 				cur.EnvRefs = CloneEnvRefs(nextEnvRefs)
 				cur.RequiresBins = CloneStringSlice(nextBins)
@@ -1120,13 +1237,28 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 		}
 		scheds, ws := mergeSchedulesWithTombstones(nil, pb.Schedules, pb.DeletedSchedules, localMeta, pb.UpdatedAt, forceRemote), "./workspaces/"+id
 		zzSet(cfg.ProjectRoot != "", &ws, filepath.Join(cfg.ProjectRoot, "workspaces", id))
-		defModel := cfg.DefaultModelFor(defHarness)
+		nbHarness, nbHarnessInherited := defHarness, true
+		if pb.Harness != nil {
+			if rh := strings.TrimSpace(*pb.Harness); rh != "" && !ContainsEnvRef(rh) {
+				nbHarness, nbHarnessInherited = rh, false
+			}
+		}
+		nbModel, nbModelInherited := cfg.DefaultModelFor(nbHarness), true
+		if pb.Model != nil {
+			if rm := strings.TrimSpace(*pb.Model); rm != "" && !ContainsEnvRef(rm) {
+				nbModel, nbModelInherited = rm, false
+			}
+		}
+		var nbModelOpts map[string]string
+		if pb.ModelOptions != nil {
+			nbModelOpts = SanitizePortableModelOptions(*pb.ModelOptions)
+		}
 		nbTag, _ := NormalizeBotTag(pb.Tag)
 		nbTimeout, nbTimeoutInherited := remoteTimeoutSec, remoteTimeoutSec <= 0
 		if nbTimeoutInherited {
 			nbTimeout = DefaultBotTimeoutSec
 		}
-		nb := BotConfig{ID: id, Name: name, Tag: nbTag, Description: pb.Description, Avatar: pb.Avatar, Color: pb.Color, Workspace: ws, Harness: defHarness, HarnessInherited: true, Model: defModel, ModelInherited: true, PrivateSessions: pb.PrivateSessions, WorkspaceSandbox: pb.WorkspaceSandbox, ProjectTarget: projTarget, AllowedProjects: CloneAllowedProjects(remoteAllowed), EnvRefs: CloneEnvRefs(remoteEnvRefs), RequiresBins: CloneStringSlice(remoteBins), SetupCommand: remoteSetupCmd, AutoApprove: cloneBoolPtr(remoteAutoApprove), PermissionMode: remotePermMode, TimeoutSec: nbTimeout, TimeoutInherited: nbTimeoutInherited, BrowserMode: remoteBrowserMode, CoordinatorCanApprove: cloneBoolPtr(remoteCoordApprove), SessionContext: ExportPortableSessionContext(remoteSessionCtx), Schedules: scheds}
+		nb := BotConfig{ID: id, Name: name, Tag: nbTag, Description: pb.Description, Avatar: pb.Avatar, Color: pb.Color, Workspace: ws, Harness: nbHarness, HarnessInherited: nbHarnessInherited, Model: nbModel, ModelInherited: nbModelInherited, ModelOptions: nbModelOpts, PrivateSessions: pb.PrivateSessions, WorkspaceSandbox: pb.WorkspaceSandbox, ProjectTarget: projTarget, AllowedProjects: CloneAllowedProjects(remoteAllowed), EnvRefs: CloneEnvRefs(remoteEnvRefs), RequiresBins: CloneStringSlice(remoteBins), SetupCommand: remoteSetupCmd, AutoApprove: cloneBoolPtr(remoteAutoApprove), PermissionMode: remotePermMode, TimeoutSec: nbTimeout, TimeoutInherited: nbTimeoutInherited, BrowserMode: remoteBrowserMode, CoordinatorCanApprove: cloneBoolPtr(remoteCoordApprove), SessionContext: ExportPortableSessionContext(remoteSessionCtx), Schedules: scheds}
 		byID[id] = len(cfg.Bots)
 		cfg.Bots = append(cfg.Bots, nb)
 		resolvedBots[id] = nb
@@ -1258,6 +1390,15 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 				if idx, ok := rawIdx[id]; ok {
 					cur := raw.Bots[idx]
 					cur.Name, cur.Tag, cur.Description, cur.Avatar, cur.Color, cur.PrivateSessions, cur.WorkspaceSandbox, cur.ProjectTarget = resolved.Name, resolved.Tag, resolved.Description, resolved.Avatar, resolved.Color, resolved.PrivateSessions, resolved.WorkspaceSandbox, resolved.ProjectTarget
+					if appliedPB.Harness != nil {
+						cur.Harness = portableBotHarness(resolved)
+					}
+					if appliedPB.Model != nil && !ContainsEnvRef(cur.Model) {
+						cur.Model = portableBotModel(resolved)
+					}
+					if appliedPB.ModelOptions != nil {
+						cur.ModelOptions = CloneModelOptions(resolved.ModelOptions)
+					}
 					cur.AllowedProjects = CloneAllowedProjects(resolved.AllowedProjects)
 					cur.EnvRefs = CloneEnvRefs(resolved.EnvRefs)
 					cur.RequiresBins = CloneStringSlice(resolved.RequiresBins)
@@ -1272,7 +1413,7 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 					raw.Bots[idx] = cur
 				} else {
 					rawIdx[id] = len(raw.Bots)
-					raw.Bots = append(raw.Bots, BotConfig{ID: id, Name: resolved.Name, Tag: resolved.Tag, Description: resolved.Description, Avatar: resolved.Avatar, Color: resolved.Color, Workspace: "./workspaces/" + id, PrivateSessions: resolved.PrivateSessions, WorkspaceSandbox: resolved.WorkspaceSandbox, ProjectTarget: resolved.ProjectTarget, AllowedProjects: CloneAllowedProjects(resolved.AllowedProjects), EnvRefs: CloneEnvRefs(resolved.EnvRefs), RequiresBins: CloneStringSlice(resolved.RequiresBins), SetupCommand: strings.TrimSpace(resolved.SetupCommand), AutoApprove: cloneBoolPtr(resolved.AutoApprove), PermissionMode: resolved.PermissionMode, TimeoutSec: portableBotTimeoutSec(resolved), BrowserMode: resolved.BrowserMode, CoordinatorCanApprove: cloneBoolPtr(resolved.CoordinatorCanApprove), SessionContext: ExportPortableSessionContext(resolved.SessionContext), Schedules: mergeSchedulesWithTombstones(nil, appliedPB.Schedules, appliedPB.DeletedSchedules, localMeta, appliedPB.UpdatedAt, forceRemote)})
+					raw.Bots = append(raw.Bots, BotConfig{ID: id, Name: resolved.Name, Tag: resolved.Tag, Description: resolved.Description, Avatar: resolved.Avatar, Color: resolved.Color, Workspace: "./workspaces/" + id, Harness: portableBotHarness(resolved), Model: portableBotModel(resolved), ModelOptions: CloneModelOptions(resolved.ModelOptions), PrivateSessions: resolved.PrivateSessions, WorkspaceSandbox: resolved.WorkspaceSandbox, ProjectTarget: resolved.ProjectTarget, AllowedProjects: CloneAllowedProjects(resolved.AllowedProjects), EnvRefs: CloneEnvRefs(resolved.EnvRefs), RequiresBins: CloneStringSlice(resolved.RequiresBins), SetupCommand: strings.TrimSpace(resolved.SetupCommand), AutoApprove: cloneBoolPtr(resolved.AutoApprove), PermissionMode: resolved.PermissionMode, TimeoutSec: portableBotTimeoutSec(resolved), BrowserMode: resolved.BrowserMode, CoordinatorCanApprove: cloneBoolPtr(resolved.CoordinatorCanApprove), SessionContext: ExportPortableSessionContext(resolved.SessionContext), Schedules: mergeSchedulesWithTombstones(nil, appliedPB.Schedules, appliedPB.DeletedSchedules, localMeta, appliedPB.UpdatedAt, forceRemote)})
 				}
 			}
 		}
@@ -1289,8 +1430,34 @@ func ApplyPortableToRawConfig(raw *HubConfig, bundle PortableBundle, opts Portab
 		return nil
 	}
 	opts.SkipDiskPersist = true
-	_, err := ApplyPortableWithOptions(raw, bundle, opts)
-	return err
+	res, err := ApplyPortableWithOptions(raw, bundle, opts)
+	if err != nil {
+		return err
+	}
+	if len(res.Added) > 0 || len(res.Updated) > 0 {
+		touched := make(map[string]bool, len(res.Added)+len(res.Updated))
+		for _, id := range res.Added {
+			touched[id] = true
+		}
+		for _, id := range res.Updated {
+			touched[id] = true
+		}
+		for i := range raw.Bots {
+			if !touched[raw.Bots[i].ID] {
+				continue
+			}
+			if raw.Bots[i].HarnessInherited {
+				raw.Bots[i].Harness = ""
+			}
+			if raw.Bots[i].ModelInherited && !ContainsEnvRef(raw.Bots[i].Model) {
+				raw.Bots[i].Model = ""
+			}
+			if raw.Bots[i].TimeoutInherited {
+				raw.Bots[i].TimeoutSec = 0
+			}
+		}
+	}
+	return nil
 }
 func mergeSchedules(local, remote []ScheduleConfig, deletedIDs []string) []ScheduleConfig {
 	return mergeSchedulesWithTombstones(local, remote, deletedIDs, PortableBotMeta{}, "", false)

@@ -77,7 +77,7 @@ func TestPeerPullAndPushSync(t *testing.T) {
 	summary, err := standbySvc.PullFromPeer(context.Background(), srv.Client(), srv.URL, "")
 	tbMust(t, err)
 	tbFailIf(t, summary.FilesSynced != 2 || summary.PortableBots != 1, "unexpected sync summary: %+v", summary)
-	tbLazyF(t, len(standbyCfg.Bots) != 1 || standbyCfg.Bots[0].Harness != "claude" || standbyCfg.Bots[0].Model != "sonnet", "expected standby bot to inherit local harness/model, got %+v", func() []any { return []any{standbyCfg.Bots} })
+	tbLazyF(t, len(standbyCfg.Bots) != 1 || standbyCfg.Bots[0].Harness != "opencode" || standbyCfg.Bots[0].Model != "m1", "expected standby bot to sync remote harness/model, got %+v", func() []any { return []any{standbyCfg.Bots} })
 	tbMustf(t, tbDrop1(os.Stat(filepath.Join(standbyDir, "workspaces", "assistant", "AGENTS.md"))), "expected AGENTS.md synced: %v")
 	if _, err := os.Stat(filepath.Join(standbyDir, "workspaces", "assistant", "opencode.json")); !os.IsNotExist(err) {
 		t.Fatalf("opencode.json should not be synced")

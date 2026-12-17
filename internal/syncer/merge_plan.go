@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"sort"
@@ -140,6 +141,25 @@ func diffPortableBot(local config.BotConfig, remote config.PortableBotConfig) []
 	zzIf(strings.TrimSpace(local.Avatar) != strings.TrimSpace(remote.Avatar), func() { diffs = append(diffs, "avatar") })
 	zzIf(strings.TrimSpace(local.Color) != strings.TrimSpace(remote.Color), func() { diffs = append(diffs, "color") })
 	zzIf(local.PrivateSessions != remote.PrivateSessions, func() { diffs = append(diffs, "privateSessions") })
+	if remote.Harness != nil {
+		localHarness := ""
+		if !local.HarnessInherited {
+			localHarness = strings.TrimSpace(local.Harness)
+		}
+		zzIf(localHarness != strings.TrimSpace(*remote.Harness), func() { diffs = append(diffs, "harness") })
+	}
+	if remote.Model != nil {
+		localModel := ""
+		if !local.ModelInherited {
+			localModel = strings.TrimSpace(local.Model)
+		}
+		zzIf(localModel != strings.TrimSpace(*remote.Model), func() { diffs = append(diffs, "model") })
+	}
+	if remote.ModelOptions != nil {
+		localOpts := config.SanitizePortableModelOptions(local.ModelOptions)
+		remoteOpts := config.SanitizePortableModelOptions(*remote.ModelOptions)
+		zzIf(!maps.Equal(localOpts, remoteOpts), func() { diffs = append(diffs, "modelOptions") })
+	}
 	localAllowed, remoteAllowed := config.SanitizePortableAllowedProjects(local.AllowedProjects), config.SanitizePortableAllowedProjects(remote.AllowedProjects)
 	zzIf(!slices.Equal(localAllowed, remoteAllowed), func() { diffs = append(diffs, "allowedProjects") })
 	localScheds, remoteScheds := config.SanitizePortableSchedules(local.Schedules), config.SanitizePortableSchedules(remote.Schedules)
