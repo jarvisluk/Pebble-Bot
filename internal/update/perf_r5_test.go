@@ -154,6 +154,9 @@ func TestPackageMacOSAppZipFast_ParallelDeflateAndDitto(t *testing.T) {
 }
 
 func TestPrepareSelfBundle_SingleflightAndContextCancel(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix-only self-update test")
+	}
 	tmp := t.TempDir()
 	binPath := filepath.Join(tmp, "pebble")
 	payload := bytes.Repeat([]byte("pebble-self-bundle-binary-content-"), 8192)
@@ -205,6 +208,9 @@ func TestPrepareSelfBundle_SingleflightAndContextCancel(t *testing.T) {
 }
 
 func BenchmarkPrepareSelfBundle_WarmCache(b *testing.B) {
+	if runtime.GOOS == "windows" {
+		b.Skip("unix-only self-update benchmark")
+	}
 	tmp := b.TempDir()
 	binPath := filepath.Join(tmp, "pebble")
 	if err := os.WriteFile(binPath, bytes.Repeat([]byte("bench-pebble-bin"), 4096), 0o755); err != nil {
