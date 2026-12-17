@@ -65,9 +65,9 @@ struct SecretRequestCardView: View {
         }
     }
     private func taskOriginHeader(taskId: String) -> some View {
-        let liveTask = (hub.tasks[request.botId] ?? []).first(where: { $0.id == taskId })
+        let liveTask = hub.task(for: taskId, botId: request.botId)
         return HStack(spacing: 6) {
-            BotAvatar(id: liveTask.map(subBotAvatarSeed) ?? "\(request.botId):\(taskId)", size: 18, color: parentBotColorHex(request.botId, bots: hub.bots), busy: false, subBot: true); Text(taskOriginLabel).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text2).lineLimit(1); Spacer(minLength: 4)
+            BotAvatar(id: liveTask.map(subBotAvatarSeed) ?? "\(request.botId):\(taskId)", size: 18, color: parentBotColorHex(request.botId, hub: hub), busy: false, subBot: true); Text(taskOriginLabel).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text2).lineLimit(1); Spacer(minLength: 4)
             Button { if let liveTask { router.openTask(botId: request.botId, task: liveTask) } else { router.openStage(botId: request.botId, ref: StageRef(kind: "task", title: taskOriginLabel, taskId: taskId)) } } label: { HStack(spacing: 3) { Text(hub.t("secretViewTask")); Image(systemName: "arrow.up.right") }.font(AppFont.font(.caption, weight: .medium)) }.buttonStyle(.borderless).foregroundStyle(p.mute)
             .controlSize(platformControlSize)
         }.padding(.bottom, 6).overlay(alignment: .bottom) { Rectangle().fill(p.s2).frame(height: 1) }

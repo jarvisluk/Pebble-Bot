@@ -1,15 +1,96 @@
 import Foundation
 enum L {
     static var lang = L.systemLang; static let systemLang: String = (Bundle.main.preferredLocalizations.first ?? "en").lowercased().hasPrefix("zh") ? "zh-CN" : "en"
-    static func t(_ key: String, _ vars: [String: Any] = [:]) -> String { var s = (lang == "en" ? enStrings[key] : zhStrings[key]) ?? zhStrings[key] ?? key; if !vars.isEmpty { s = resolvePlurals(s, vars: vars); for (k, v) in vars { s = s.replacingOccurrences(of: "{\(k)}", with: "\(v)") } }; return s }
+    static func t(_ key: String, _ vars: [String: Any] = [:]) -> String {
+        let s = (lang == "en" ? enStrings[key] : zhStrings[key]) ?? zhStrings[key] ?? key
+        guard !vars.isEmpty else { return s }
+        return interpolate(s, vars: vars)
+    }
+    static func interpolate(_ template: String, vars: [String: Any]) -> String {
+        guard !vars.isEmpty, template.utf8.contains(0x7B) else { return template }
+        var out = ""
+        out.reserveCapacity(template.utf8.count + 16)
+        var cursor = template.startIndex
+        while cursor < template.endIndex {
+            guard let open = template[cursor...].firstIndex(of: "{") else {
+                out.append(contentsOf: template[cursor...])
+                break
+            }
+            if open > cursor { out.append(contentsOf: template[cursor..<open]) }
+            let afterOpen = template.index(after: open)
+            guard afterOpen < template.endIndex,
+                  let close = template[afterOpen...].firstIndex(of: "}") else {
+                out.append(contentsOf: template[open...])
+                break
+            }
+            let inner = template[afterOpen..<close]
+            if let pipe1 = inner.firstIndex(of: "|") {
+                let afterPipe1 = inner.index(after: pipe1)
+                if let pipe2 = inner[afterPipe1...].firstIndex(of: "|"),
+                   inner[inner.index(after: pipe2)...].firstIndex(of: "|") == nil {
+                    let varName = String(inner[..<pipe1])
+                    if let raw = vars[varName] {
+                        let isOne = numericCount(raw) == 1
+                        out.append(contentsOf: isOne ? inner[afterPipe1..<pipe2] : inner[inner.index(after: pipe2)...])
+                        cursor = template.index(after: close)
+                        continue
+                    }
+                }
+            } else if let raw = vars[String(inner)] {
+                if let str = raw as? String { out.append(str) }
+                else if let n = raw as? Int { out.append(String(n)) }
+                else if let n64 = raw as? Int64 { out.append(String(n64)) }
+                else { out.append("\(raw)") }
+                cursor = template.index(after: close)
+                continue
+            }
+            if inner.utf8.contains(0x7B) {
+                out.append("{")
+                cursor = afterOpen
+            } else {
+                out.append(contentsOf: template[open...close])
+                cursor = template.index(after: close)
+            }
+        }
+        return out
+    }
     static func hasKey(_ key: String) -> Bool { lang == "en" ? (enStrings[key] != nil || zhStrings[key] != nil) : (zhStrings[key] != nil || enStrings[key] != nil) }
     static func resolvePlurals(_ text: String, vars: [String: Any]) -> String {
-        guard text.contains("|") else { return text }; var result = ""
-        var i = text.startIndex
-        while i < text.endIndex {
-            if text[i] == "{",
-               let close = text[i...].firstIndex(of: "}") { let inner = text[text.index(after: i)..<close]; let parts = inner.split(separator: "|", omittingEmptySubsequences: false); if parts.count == 3 { let varName = String(parts[0]); if let raw = vars[varName] { let isOne = numericCount(raw) == 1; result.append(contentsOf: isOne ? parts[1] : parts[2]); i = text.index(after: close); continue } } }
-            result.append(text[i]); i = text.index(after: i)
+        guard text.utf8.contains(0x7C), text.utf8.contains(0x7B) else { return text }
+        var result = ""
+        result.reserveCapacity(text.utf8.count)
+        var cursor = text.startIndex
+        while cursor < text.endIndex {
+            guard let open = text[cursor...].firstIndex(of: "{") else {
+                result.append(contentsOf: text[cursor...])
+                break
+            }
+            if open > cursor { result.append(contentsOf: text[cursor..<open]) }
+            let afterOpen = text.index(after: open)
+            guard afterOpen < text.endIndex,
+                  let close = text[afterOpen...].firstIndex(of: "}") else {
+                result.append(contentsOf: text[open...])
+                break
+            }
+            let inner = text[afterOpen..<close]
+            if let pipe1 = inner.firstIndex(of: "|") {
+                let afterPipe1 = inner.index(after: pipe1)
+                if let pipe2 = inner[afterPipe1...].firstIndex(of: "|"),
+                   inner[inner.index(after: pipe2)...].firstIndex(of: "|") == nil,
+                   let raw = vars[String(inner[..<pipe1])] {
+                    let isOne = numericCount(raw) == 1
+                    result.append(contentsOf: isOne ? inner[afterPipe1..<pipe2] : inner[inner.index(after: pipe2)...])
+                    cursor = text.index(after: close)
+                    continue
+                }
+            }
+            if inner.utf8.contains(0x7B) {
+                result.append("{")
+                cursor = afterOpen
+            } else {
+                result.append(contentsOf: text[open...close])
+                cursor = text.index(after: close)
+            }
         }
         return result
     }
@@ -21,6 +102,71 @@ func shouldShowMacSetup(isRegressionMode: Bool, ephemeralPrefs: Bool, hasReceive
 func resolveDefaultModel(_ g: String, _ h: String, defaultHarness: String = "") -> String { if g.isEmpty { return "" }; let hh = h.trimmingCharacters(in: .whitespacesAndNewlines); if g.contains("/") { return hh.isEmpty || hh == "opencode" || hh == "pi" ? g : "" }; let dh = defaultHarness.trimmingCharacters(in: .whitespacesAndNewlines); if !dh.isEmpty && !hh.isEmpty && dh != hh { return "" }; return g }
 @inline(__always)
 private func isASCIIDigit(_ b: UInt8) -> Bool { b >= 0x30 && b <= 0x39 }
+
+@inline(__always)
+private func asciiLower(_ b: UInt8) -> UInt8 {
+    (b >= 0x41 && b <= 0x5A) ? (b &+ 0x20) : b
+}
+
+/// Zero-allocation case-insensitive substring check. Uses a direct UTF-8 byte scan
+/// for ASCII queries and falls back to `localizedCaseInsensitiveContains` for non-ASCII.
+func fastCaseInsensitiveContains(_ haystack: String, lowerNeedle: String) -> Bool {
+    guard !lowerNeedle.isEmpty else { return true }
+    guard !haystack.isEmpty else { return false }
+    var needleIsASCII = true
+    for b in lowerNeedle.utf8 {
+        if b >= 0x80 { needleIsASCII = false; break }
+    }
+    if !needleIsASCII {
+        return haystack.localizedCaseInsensitiveContains(lowerNeedle)
+    }
+    let hUtf8 = haystack.utf8
+    let nUtf8 = lowerNeedle.utf8
+    let nLen = nUtf8.count
+    let hLen = hUtf8.count
+    guard hLen >= nLen else { return false }
+    let firstNeedle = asciiLower(nUtf8[nUtf8.startIndex])
+    if nLen == 1 {
+        for b in hUtf8 {
+            if asciiLower(b) == firstNeedle { return true }
+        }
+        return false
+    }
+    let limit = hLen - nLen
+    let fastHit: Bool? = haystack.utf8.withContiguousStorageIfAvailable { hBuf in
+        lowerNeedle.utf8.withContiguousStorageIfAvailable { nBuf in
+            for i in 0...limit {
+                if asciiLower(hBuf[i]) != firstNeedle { continue }
+                var j = 1
+                while j < nLen && asciiLower(hBuf[i &+ j]) == asciiLower(nBuf[j]) {
+                    j &+= 1
+                }
+                if j == nLen { return true }
+            }
+            return false
+        }
+    } ?? nil
+    if let fastHit { return fastHit }
+    var hIdx = hUtf8.startIndex
+    for _ in 0...limit {
+        if asciiLower(hUtf8[hIdx]) == firstNeedle {
+            var hi = hUtf8.index(after: hIdx)
+            var ni = nUtf8.index(after: nUtf8.startIndex)
+            var matched = true
+            while ni < nUtf8.endIndex {
+                if asciiLower(hUtf8[hi]) != asciiLower(nUtf8[ni]) {
+                    matched = false
+                    break
+                }
+                hi = hUtf8.index(after: hi)
+                ni = nUtf8.index(after: ni)
+            }
+            if matched { return true }
+        }
+        hIdx = hUtf8.index(after: hIdx)
+    }
+    return false
+}
 
 private func stripTrailingDateSuffix(_ s: String) -> String {
     let utf8 = s.utf8
@@ -243,8 +389,6 @@ func resolveGroupDisplayName(_ group: GroupedModel, displayNames: [String: Strin
 private let isoLock = NSLock(); private var isoParseCache: [String: Date] = [:]; private let isoParseCacheLimit = 2048
 private let isoFracFormatter: ISO8601DateFormatter = { let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f }()
 private let isoPlainFormatter: ISO8601DateFormatter = { let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime]; return f }()
-private let hhmmEnFormatter: DateFormatter = { let f = DateFormatter(); f.locale = Locale(identifier: "en_US"); f.dateFormat = "h:mm a"; return f }()
-private let hhmmZhFormatter: DateFormatter = { let f = DateFormatter(); f.locale = Locale(identifier: "zh_CN"); f.dateFormat = "HH:mm"; return f }()
 private let byteCountLock = NSLock()
 private let sharedFileByteCountFormatter: ByteCountFormatter = {
     let f = ByteCountFormatter()
@@ -272,7 +416,26 @@ func parseISO(_ s: String?) -> Date? { guard let s, !s.isEmpty else { return nil
 func formatISO(_ d: Date) -> String { isoLock.lock(); defer { isoLock.unlock() }; return isoFracFormatter.string(from: d) }
 func epochMsFromAny(_ raw: Any?) -> Int64? { if raw is Bool { return nil }; if let n = raw as? NSNumber { let d = n.doubleValue; guard d.isFinite, d > 0 else { return nil }; return Int64(d.rounded()) }; if let s = raw as? String { let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty else { return nil }; if let i = Int64(trimmed) { return i > 0 ? i : nil }; if let d = parseISO(trimmed) { let ms = Int64((d.timeIntervalSince1970 * 1000.0).rounded()); return ms > 0 ? ms : nil } }; return nil }
 func isoStringFromAnyTimestamp(_ raw: Any?) -> String? { if let s = raw as? String { let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty else { return nil }; if let ms = Int64(trimmed), ms > 0 { return formatISO(Date(timeIntervalSince1970: Double(ms) / 1000.0)) }; return trimmed }; if let ms = epochMsFromAny(raw), ms > 0 { return formatISO(Date(timeIntervalSince1970: Double(ms) / 1000.0)) }; return nil }
-private func hhmm(_ d: Date) -> String { isoLock.lock(); defer { isoLock.unlock() }; let f = L.lang == "en" ? hhmmEnFormatter : hhmmZhFormatter; return f.string(from: d) }
+@inline(__always)
+private func formatHHMMFromEpochSec(_ epochSec: Int64, isEn: Bool, tzOffsetSec: Int) -> String {
+    let localSec = epochSec + Int64(tzOffsetSec)
+    let secOfDay = ((localSec % 86_400) + 86_400) % 86_400
+    let hour = Int(secOfDay / 3600)
+    let minute = Int((secOfDay % 3600) / 60)
+    let m10 = minute / 10
+    let m1 = minute % 10
+    if isEn {
+        let h12 = hour % 12 == 0 ? 12 : hour % 12
+        return hour < 12 ? "\(h12):\(m10)\(m1) AM" : "\(h12):\(m10)\(m1) PM"
+    }
+    let h10 = hour / 10
+    let h1 = hour % 10
+    return "\(h10)\(h1):\(m10)\(m1)"
+}
+private func hhmm(_ d: Date) -> String {
+    let sec = Int64(floor(d.timeIntervalSince1970))
+    return formatHHMMFromEpochSec(sec, isEn: L.lang == "en", tzOffsetSec: TimeZone.current.secondsFromGMT(for: d))
+}
 func formatShortTime(_ date: Date?) -> String { guard let d = date else { return "" }; let cal = Calendar.current; if cal.isDateInToday(d) { return hhmm(d) }; if cal.isDateInYesterday(d) { return L.t("yesterday") }; let c = cal.dateComponents([.month, .day], from: d); return "\(c.month ?? 0)/\(c.day ?? 0)" }
 func formatShortTime(_ iso: String?) -> String { formatShortTime(parseISO(iso)) }
 func formatStamp(_ iso: String?) -> String {

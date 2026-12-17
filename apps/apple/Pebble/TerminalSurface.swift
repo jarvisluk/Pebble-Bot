@@ -69,7 +69,7 @@ struct TerminalOutputBatcher: Sendable {
     }
 
     static func sanitizeBase64(_ b64: String) -> String {
-        b64.contains("'") ? b64.replacingOccurrences(of: "'", with: "") : b64
+        b64.utf8.contains(0x27) ? b64.replacingOccurrences(of: "'", with: "") : b64
     }
 
     static func buildWriteJS(chunks: [String]) -> String? {
@@ -347,10 +347,79 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
         }
     }
 
+    static func encodeTerminalJSON(_ obj: [String: Any]) -> String? {
+        if let type = obj["type"] as? String {
+            if type == "resize", obj.count == 3, let cols = obj["cols"] as? Int, let rows = obj["rows"] as? Int {
+                return "{\"type\":\"resize\",\"cols\":\(cols),\"rows\":\(rows)}"
+            }
+            if type == "input", obj.count == 2, let data = obj["data"] as? String {
+                var out = "{\"type\":\"input\",\"data\":\""
+                out.reserveCapacity(out.utf8.count + data.utf8.count + 8)
+                var needsEscape = false
+                for b in data.utf8 {
+                    if b == 0x22 || b == 0x5C || b < 0x20 { needsEscape = true; break }
+                }
+                if !needsEscape {
+                    out.append(data)
+                } else {
+                    for sc in data.unicodeScalars {
+                        switch sc.value {
+                        case 0x22: out.append("\\\"")
+                        case 0x5C: out.append("\\\\")
+                        case 0x08: out.append("\\b")
+                        case 0x0C: out.append("\\f")
+                        case 0x0A: out.append("\\n")
+                        case 0x0D: out.append("\\r")
+                        case 0x09: out.append("\\t")
+                        case 0x00..<0x20:
+                            let hex = String(sc.value, radix: 16, uppercase: false)
+                            out.append("\\u")
+                            if hex.count < 4 { out.append(String(repeating: "0", count: 4 - hex.count)) }
+                            out.append(hex)
+                        default:
+                            out.unicodeScalars.append(sc)
+                        }
+                    }
+                }
+                out.append("\"}")
+                return out
+            }
+        }
+        guard let data = try? JSONSerialization.data(withJSONObject: obj),
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        return text
+    }
+
+    nonisolated static func parseServerFrame(_ text: String) -> (type: String, data: String?, exitCode: Int?)? {
+        let prefix = "{\"type\":\"output\",\"data\":\""
+        if text.hasPrefix(prefix), text.hasSuffix("\"}") {
+            let start = text.index(text.startIndex, offsetBy: prefix.count)
+            let end = text.index(text.endIndex, offsetBy: -2)
+            if start <= end {
+                let slice = text[start..<end]
+                var clean = true
+                for b in slice.utf8 {
+                    if b == 0x22 || b == 0x5C { clean = false; break }
+                }
+                if clean {
+                    return ("output", String(slice), nil)
+                }
+            }
+        }
+        return parseServerFrameData(Data(text.utf8))
+    }
+
+    nonisolated static func parseServerFrameData(_ jsonData: Data) -> (type: String, data: String?, exitCode: Int?)? {
+        guard let obj = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
+              let type = obj["type"] as? String else { return nil }
+        let b64 = obj["data"] as? String
+        let ec = (obj["exitCode"] as? NSNumber)?.intValue
+        return (type, b64, ec)
+    }
+
     private func sendJSON(_ obj: [String: Any]) {
         guard let ws = wsTask,
-              let data = try? JSONSerialization.data(withJSONObject: obj),
-              let text = String(data: data, encoding: .utf8) else { return }
+              let text = Self.encodeTerminalJSON(obj) else { return }
         ws.send(.string(text)) { _ in }
     }
 
@@ -358,16 +427,16 @@ final class TerminalSurfaceController: NSObject, WKScriptMessageHandler {
         while !Task.isCancelled {
             do {
                 let message = try await ws.receive()
-                let jsonData: Data
+                let parsed: (type: String, data: String?, exitCode: Int?)?
                 switch message {
-                case .string(let s): jsonData = Data(s.utf8)
-                case .data(let d): jsonData = d
+                case .string(let s): parsed = Self.parseServerFrame(s)
+                case .data(let d): parsed = Self.parseServerFrameData(d)
                 @unknown default: continue
                 }
-                guard let obj = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
-                      let type = obj["type"] as? String else { continue }
-                let b64 = obj["data"] as? String
-                let ec = (obj["exitCode"] as? NSNumber)?.intValue
+                guard let parsed else { continue }
+                let type = parsed.type
+                let b64 = parsed.data
+                let ec = parsed.exitCode
                 await MainActor.run { [weak self] in
                     guard let self, self.generation == gen else { return }
                     if type == "output", let b64, !b64.isEmpty {

@@ -115,19 +115,26 @@ struct MessageBubble: View {
         return hub.bot(for: botId)?.displayName ?? botId
     }
     private var resolvedAccentColor: Color { accentColor ?? p.accent }
-    private func makeActionCallbacks(copyable: Bool = true) -> MessageActionCallbacks? { let canReply = onReply != nil; let canCopy = copyable && !msg.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let canSelect = onSelectText != nil && !msg.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; guard canReply || canCopy || canSelect else { return nil }; return MessageActionCallbacks(messageId: msg.id, onReply: canReply ? { onReply?(msg, nil) } : nil, onQuoteSelection: canReply ? { sel in onReply?(msg, sel) } : nil, onCopy: canCopy ? { copyToClipboard(msg.body) } : nil, onSelectText: canSelect ? { onSelectText?(msg) } : nil) }
+    private func makeActionCallbacks(copyable: Bool = true, hasBody: Bool? = nil) -> MessageActionCallbacks? { let canReply = onReply != nil; let nonEmpty = hasBody ?? !msg.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let canCopy = copyable && nonEmpty; let canSelect = onSelectText != nil && nonEmpty; guard canReply || canCopy || canSelect else { return nil }; return MessageActionCallbacks(messageId: msg.id, onReply: canReply ? { onReply?(msg, nil) } : nil, onQuoteSelection: canReply ? { sel in onReply?(msg, sel) } : nil, onCopy: canCopy ? { copyToClipboard(msg.body) } : nil, onSelectText: canSelect ? { onSelectText?(msg) } : nil) }
     var body: some View {
         let hPad: CGFloat = inSidebar ? 12 : (compact ? 14 : 16); let vPad: CGFloat = inSidebar ? 9 : 10; let radius: CGFloat = 20
         switch msg.role {
         case "user":
-            let allMedia = msg.media ?? []; let userImages = allMedia.filter(\.isImage); let userFiles = allMedia.filter { !$0.isImage }; let trimmedBody = msg.body.trimmingCharacters(in: .whitespacesAndNewlines); let showBubble = !trimmedBody.isEmpty || !userFiles.isEmpty || msg.replyTo != nil; let linkIdx = hub.botIndex(for: botId) ?? 0; let linkBot = hub.bot(for: botId); let linkColor = p.botCollab(botId, linkIdx, custom: linkBot?.color).ink; let actions = makeActionCallbacks()
+            let (userImages, userFiles): ([MessageMedia], [MessageMedia]) = {
+                guard let allMedia = msg.media, !allMedia.isEmpty else { return ([], []) }
+                var imgs: [MessageMedia] = []; var files: [MessageMedia] = []
+                imgs.reserveCapacity(allMedia.count)
+                for m in allMedia { if m.isImage { imgs.append(m) } else { files.append(m) } }
+                return (imgs, files)
+            }()
+            let hasBody = !msg.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let showBubble = hasBody || !userFiles.isEmpty || msg.replyTo != nil; let linkIdx = hub.botIndex(for: botId) ?? 0; let linkBot = hub.bot(for: botId); let linkColor = p.botCollab(botId, linkIdx, custom: linkBot?.color).ink; let actions = makeActionCallbacks(hasBody: hasBody)
             VStack(alignment: .trailing, spacing: 6) {
                 if !userImages.isEmpty { ChatBubbleRowLayout(alignment: .trailing, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: true), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) { UserImageThumbStrip(images: userImages, alignment: .trailing, inSidebar: inSidebar, onPreviewMedia: onPreviewMedia) } }
                 if showBubble {
                     ChatBubbleSurface(alignment: .trailing, inSidebar: inSidebar, fill: soft, cornerRadius: radius, hPad: hPad, vPad: vPad) {
                         VStack(alignment: .leading, spacing: 6) {
                             if let reply = msg.replyTo { MessageReplyReferenceCard(reply: reply, botName: resolvedBotName, accentColor: resolvedAccentColor, onUserBubble: true, onJump: onJumpToMessage) }
-                            if !trimmedBody.isEmpty { if !userImages.isEmpty { UserMessageInlineText(text: msg.body, images: userImages, linkColor: linkColor, onPreviewMedia: onPreviewMedia) } else { HubSelectablePlainText(text: msg.body) } }
+                            if hasBody { if !userImages.isEmpty { UserMessageInlineText(text: msg.body, images: userImages, linkColor: linkColor, onPreviewMedia: onPreviewMedia) } else { HubSelectablePlainText(text: msg.body) } }
                             if !userFiles.isEmpty { MessageMediaGrid(media: userFiles, hideImages: true, onPreviewMedia: onPreviewMedia) }
                         }.environment(\.messageActionCallbacks, actions)
                     }.hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText)
@@ -159,7 +166,7 @@ struct MessageBubble: View {
                                 if let liveTask { router.openTask(botId: targetBotId, task: liveTask) } else { router.openStage(botId: targetBotId, ref: ref) }
                             } label: {
                                 HStack(spacing: 6) {
-                                    BotAvatar(id: liveTask.map(subBotAvatarSeed) ?? "\(targetBotId):\(tid)", size: 16, color: parentBotColorHex(targetBotId, bots: hub.bots), busy: isSubBotRunning(statusRaw), subBot: true)
+                                    BotAvatar(id: liveTask.map(subBotAvatarSeed) ?? "\(targetBotId):\(tid)", size: 16, color: parentBotColorHex(targetBotId, hub: hub), busy: isSubBotRunning(statusRaw), subBot: true)
                                     Text(label).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(p.text).lineLimit(1).truncationMode(.tail)
                                     Text(taskStatusText(statusRaw, hub: hub)).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(vis.fg).padding(.horizontal, 6).padding(.vertical, 2).background(vis.bg, in: Capsule()).lineLimit(1).fixedSize(horizontal: true, vertical: false)
                                     Spacer(minLength: 4)
@@ -307,16 +314,23 @@ struct UserImageThumbStrip: View {
 struct UserMessageInlineText: View {
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var text: String; var images: [MessageMedia]; var linkColor: Color; var onPreviewMedia: ((MessageMedia) -> Void)? = nil
     private var attributedContent: AttributedString {
-        if images.isEmpty && !text.contains("[") {
+        let hasBracket = text.utf8.contains(0x5B)
+        if images.isEmpty && !hasBracket {
             var plain = AttributedString(text)
             plain.foregroundColor = p.text
             return plain
         }
-        let ns = text as NSString; let matches = inlineImageTokenRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)); var result = AttributedString(); var referenced: Set<Int> = []; var cursor = 0
+        var result = AttributedString()
+        var referenced: Set<Int> = []
         func appendPlain(_ s: String) { guard !s.isEmpty else { return }; var seg = AttributedString(s); seg.foregroundColor = p.text; result += seg }
         func appendLink(_ index: Int) { var seg = AttributedString(hub.t("inlineImageRef", ["n": index])); seg.link = URL(string: "pebble-img://\(index)"); seg.foregroundColor = linkColor; seg.underlineStyle = .single; seg.font = AppFont.font(.body, weight: .medium); result += seg }
-        for m in matches { let numStr = ns.substring(with: m.range(at: 1)); guard let idx = Int(numStr), idx >= 1, idx <= images.count else { continue }; if m.range.location > cursor { appendPlain(ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))) }; appendLink(idx); referenced.insert(idx); cursor = m.range.location + m.range.length }
-        if cursor < ns.length { appendPlain(ns.substring(from: cursor)) }
+        if hasBracket {
+            let ns = text as NSString; let matches = inlineImageTokenRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)); var cursor = 0
+            for m in matches { let numStr = ns.substring(with: m.range(at: 1)); guard let idx = Int(numStr), idx >= 1, idx <= images.count else { continue }; if m.range.location > cursor { appendPlain(ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))) }; appendLink(idx); referenced.insert(idx); cursor = m.range.location + m.range.length }
+            if cursor < ns.length { appendPlain(ns.substring(from: cursor)) }
+        } else {
+            appendPlain(text)
+        }
         if !images.isEmpty { let unreferenced = (1...images.count).filter { !referenced.contains($0) }; if !unreferenced.isEmpty && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { if !text.hasSuffix(" ") && !text.hasSuffix("\n") { appendPlain(" ") }; for (pos, idx) in unreferenced.enumerated() { if pos > 0 { appendPlain(" ") }; appendLink(idx) } } }
         return result
     }

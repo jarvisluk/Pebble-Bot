@@ -21,21 +21,41 @@ struct SettingsRoutinesTab: View {
         let totalCount: Int
         let errorCount: Int
         let groups: [BotRoutineGroup]
+        let deviceNamesByLowerId: [String: String]
     }
     private func isFailing(_ rt: RoutineItem) -> Bool { rt.enabled != false && rt.isErrorActive }
+    private func matchesRoutineQuery(_ entry: BotRoutineEntry, lowerQuery q: String) -> Bool {
+        let rt = entry.routine
+        if let v = rt.name, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
+        if fastCaseInsensitiveContains(rt.id, lowerNeedle: q) { return true }
+        if fastCaseInsensitiveContains(entry.botId, lowerNeedle: q) { return true }
+        if fastCaseInsensitiveContains(entry.botName, lowerNeedle: q) { return true }
+        if let v = rt.prompt, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
+        if let v = rt.cron, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
+        if let v = rt.dailyAt, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
+        if let v = rt.watchCommand, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
+        if let v = rt.harness, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
+        if fastCaseInsensitiveContains(harnessDisplayLabel(rt.harness, from: hub), lowerNeedle: q) { return true }
+        if let v = rt.model, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
+        if let v = rt.lastRun?.error, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
+        return false
+    }
     private func buildSnapshot() -> RoutineSnapshot {
         var allEntries: [BotRoutineEntry] = []
         var seenBots = Set<String>()
+        seenBots.reserveCapacity(hub.bots.count)
         for bot in hub.bots {
             seenBots.insert(bot.id)
             for rt in hub.routines[bot.id] ?? [] {
                 allEntries.append(BotRoutineEntry(botId: bot.id, botName: bot.displayName, routine: rt))
             }
         }
-        for (bid, list) in hub.routines.sorted(by: { $0.key < $1.key }) where !seenBots.contains(bid) {
-            for rt in list {
-                let name = (rt.botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                allEntries.append(BotRoutineEntry(botId: bid, botName: name.isEmpty ? bid : name, routine: rt))
+        if seenBots.count < hub.routines.count {
+            for (bid, list) in hub.routines.sorted(by: { $0.key < $1.key }) where !seenBots.contains(bid) {
+                for rt in list {
+                    let name = (rt.botName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    allEntries.append(BotRoutineEntry(botId: bid, botName: name.isEmpty ? bid : name, routine: rt))
+                }
             }
         }
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -52,27 +72,37 @@ struct SettingsRoutinesTab: View {
             case .disabled: if rt.enabled == true { continue }
             case .error: if !isFailing(rt) { continue }
             }
-            if !q.isEmpty {
-                let hay = [rt.name ?? "", rt.id, entry.botId, entry.botName, rt.prompt ?? "", rt.cron ?? "", rt.dailyAt ?? "", rt.watchCommand ?? "", rt.harness ?? "", harnessDisplayLabel(rt.harness, from: hub), rt.model ?? "", rt.lastRun?.error ?? ""].joined(separator: " ").lowercased()
-                if !hay.contains(q) { continue }
-            }
+            if !q.isEmpty && !matchesRoutineQuery(entry, lowerQuery: q) { continue }
             map[entry.botId, default: []].append(rt)
             fallbackName[entry.botId] = entry.botName
         }
         var groups: [BotRoutineGroup] = []
+        groups.reserveCapacity(map.count)
         for (idx, bot) in hub.bots.enumerated() {
             guard let items = map.removeValue(forKey: bot.id), !items.isEmpty else { continue }
             groups.append(BotRoutineGroup(botId: bot.id, botName: bot.displayName, botIndex: idx, avatar: bot.avatar, color: bot.color, items: items))
         }
-        for (bid, items) in map.sorted(by: { $0.key < $1.key }) where !items.isEmpty {
-            groups.append(BotRoutineGroup(botId: bid, botName: fallbackName[bid] ?? bid, botIndex: groups.count, avatar: nil, color: nil, items: items))
+        if !map.isEmpty {
+            for (bid, items) in map.sorted(by: { $0.key < $1.key }) where !items.isEmpty {
+                groups.append(BotRoutineGroup(botId: bid, botName: fallbackName[bid] ?? bid, botIndex: groups.count, avatar: nil, color: nil, items: items))
+            }
         }
-        return RoutineSnapshot(totalCount: allEntries.count, errorCount: errorCount, groups: groups)
+        var deviceNames: [String: String] = [:]
+        if let cluster = hub.clusterStatus {
+            for host in cluster.hosts where !host.name.isEmpty {
+                let key = host.hostId.lowercased()
+                if deviceNames[key] == nil { deviceNames[key] = host.name }
+            }
+            for peer in cluster.peers ?? [] where !peer.name.isEmpty {
+                deviceNames[peer.id.lowercased()] = peer.name
+            }
+        }
+        return RoutineSnapshot(totalCount: allEntries.count, errorCount: errorCount, groups: groups, deviceNamesByLowerId: deviceNames)
     }
     var body: some View {
         let snap = buildSnapshot()
         Group {
-            if !hub.isConnected { Section { Text(hub.t("notConnectedHost")).foregroundStyle(p.mute) } } else { overviewSection(totalCount: snap.totalCount, errorCount: snap.errorCount); contentSections(totalCount: snap.totalCount, groups: snap.groups) }
+            if !hub.isConnected { Section { Text(hub.t("notConnectedHost")).foregroundStyle(p.mute) } } else { overviewSection(totalCount: snap.totalCount, errorCount: snap.errorCount); contentSections(totalCount: snap.totalCount, groups: snap.groups, deviceNames: snap.deviceNamesByLowerId) }
         }
         .task(id: "\(hub.isConnected)|\(hub.activeServerId ?? "")|\(hub.authToken)|\(hub.bots.count)") {
             guard hub.isConnected else { return }
@@ -115,7 +145,7 @@ struct SettingsRoutinesTab: View {
             }.padding(.vertical, 2)
         }
     }
-    @ViewBuilder private func contentSections(totalCount: Int, groups: [BotRoutineGroup]) -> some View {
+    @ViewBuilder private func contentSections(totalCount: Int, groups: [BotRoutineGroup], deviceNames: [String: String]) -> some View {
         if loading && totalCount == 0 {
             Section {
                 HStack(spacing: 8) {
@@ -126,7 +156,7 @@ struct SettingsRoutinesTab: View {
         } else if hub.bots.isEmpty { Section { Text(hub.t("rtNoBots")).font(AppFont.font(.secondary)).foregroundStyle(.secondary) } } else if groups.isEmpty { Section { Text(hub.t(totalCount == 0 ? "rtEmpty" : "rtEmptyFiltered")).font(AppFont.font(.secondary)).foregroundStyle(.secondary) } } else {
             ForEach(groups) { group in
                 Section {
-                    ForEach(group.items) { rt in routineRow(botId: group.botId, rt: rt) }
+                    ForEach(group.items) { rt in routineRow(botId: group.botId, rt: rt, deviceNames: deviceNames) }
                 } header: {
                     HStack(spacing: 8) {
                         BotAvatar(id: group.botId, size: 28, index: group.botIndex, avatar: group.avatar, color: group.color)
@@ -148,15 +178,13 @@ struct SettingsRoutinesTab: View {
             }
         }
     }
-    private func targetDeviceDisplay(_ raw: String?) -> String {
+    private func targetDeviceDisplay(_ raw: String?, deviceNames: [String: String]) -> String {
         let id = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !id.isEmpty else { return "" }
-        if let peer = hub.clusterStatus?.peers?.first(where: { $0.id.caseInsensitiveCompare(id) == .orderedSame }), !peer.name.isEmpty { return peer.name }
-        if let host = hub.clusterStatus?.hosts.first(where: { $0.hostId.caseInsensitiveCompare(id) == .orderedSame }), !host.name.isEmpty { return host.name }
-        return id
+        return deviceNames[id.lowercased()] ?? id
     }
     private func statusText(_ s: String?) -> String { switch s { case "ok": return hub.t("rtStatusOk"); case "silent": return hub.t("rtStatusSilent"); case "error": return hub.t("rtStatusError"); default: return "" } }
-    private func routineRow(botId: String, rt: RoutineItem) -> some View {
+    private func routineRow(botId: String, rt: RoutineItem, deviceNames: [String: String]) -> some View {
         let dailyAt = (rt.dailyAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let cronExpr = (rt.cron ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let runAt = (rt.runAt ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let hasWatch = !(rt.watchCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let trig = [(rt.everyMinutes ?? 0) > 0 ? hub.t("rtEveryShort", ["n": rt.everyMinutes!]) : "", dailyAt.isEmpty ? "" : hub.t("rtDailyShort", ["time": dailyAt]), cronExpr.isEmpty ? "" : "Cron \(cronExpr)", runAt.isEmpty ? "" : hub.t("rtRunAtShort", ["time": runAt]), rt.webhookTrigger == true ? hub.t("rtWebhookTag") : ""].filter { !$0.isEmpty }.joined(separator: " · "); let running = rt.running ?? false; let nextStamp = (rt.enabled ?? false) ? formatShortTime(rt.nextRunAt) : ""; let lastRunStamp = nextStamp.isEmpty ? formatShortTime(rt.lastRun?.finishedAt ?? rt.lastRun?.startedAt) : ""; let timingText = !nextStamp.isEmpty
             ? hub.t("rtNextAt", ["time": nextStamp])
             : (!lastRunStamp.isEmpty ? hub.t("rtLastRun", ["time": lastRunStamp]) : "")
@@ -168,7 +196,7 @@ struct SettingsRoutinesTab: View {
             let wk = (rt.workloadKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return wk.isEmpty ? "" : "#\(wk)"
         }()
-        let meta = [trig, workloadLabel, targetDeviceDisplay(rt.targetDevice), envLabel, timingText].filter { !$0.isEmpty }.joined(separator: " · "); let watchExit = rt.watchState?.lastExitCode ?? 0; let watchFailText = (hasWatch && watchExit != 0)
+        let meta = [trig, workloadLabel, targetDeviceDisplay(rt.targetDevice, deviceNames: deviceNames), envLabel, timingText].filter { !$0.isEmpty }.joined(separator: " · "); let watchExit = rt.watchState?.lastExitCode ?? 0; let watchFailText = (hasWatch && watchExit != 0)
             ? "\(hub.t("rtWatchTag")) · \(hub.t("rtWatchFailed", ["code": watchExit]))"
             : ""
         let rawErr = (rt.lastRun?.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let lastErr = rawErr.isEmpty ? watchFailText : rawErr; let isActiveErr = !running && rt.isErrorActive; let isAckedErr = !running && rt.isErrorAcked; let statusDisplay: (text: String, color: Color, showDot: Bool)? = { if running { return (hub.t("rtStatusRunning"), p.sageInk, true) }; if isActiveErr { return (hub.t("rtStatusError"), p.danger, true) }; if isAckedErr { return (hub.t("rtErrorAcked"), p.mute, false) }; if rt.enabled != true { return (hub.t("rtDisabled"), p.mute, false) }; if rt.lastRun?.status == "ok" { return (hub.t("rtStatusOk"), p.sageInk, true) }; if rt.lastRun?.status == "silent" { return (hub.t("rtStatusSilent"), p.mute, false) }; return nil }(); let openLatestTask: (() -> Void)? = rt.latestTaskId.map { tid in { router.leaveSettings(); router.openTask(botId: botId, taskId: tid, title: rt.name ?? rt.id) } }

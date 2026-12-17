@@ -139,7 +139,7 @@ final class DesktopControlClient {
     @ObservationIgnored private var moveCoalescer = DesktopAdaptiveMoveCoalescer(hoverInterval: 0.016, dragInterval: 0.008)
     @ObservationIgnored private var needsReleaseAllOnReconnect: Bool = false
     @ObservationIgnored private var moveSuppressedByError: Bool = false
-    @ObservationIgnored private var moveBackoffUntil: Date = .distantPast
+    @ObservationIgnored private var moveBackoffUntil: TimeInterval = 0
     @ObservationIgnored private static let inputOverloadBackoffSec: TimeInterval = 0.25
     @ObservationIgnored private static let blockingInputErrorCodes: Set<String> = ["input_overloaded", "control_held", "target_offline", "input_disabled", "accessibility_denied"]
     @ObservationIgnored var onSendControlJSONForTesting: (([String: Any]) -> Void)?; var isRunningForTarget: String { activeTarget }
@@ -148,7 +148,7 @@ final class DesktopControlClient {
         if activeTarget == target, activeRequest?.url == request.url, activeRequest?.value(forHTTPHeaderField: "Authorization") == request.value(forHTTPHeaderField: "Authorization"), (task != nil || reconnectTask != nil) { return }; disconnect(); activeRequest = request; activeTarget = target; reconnectAttempt = 0; openSocket(request: request)
     }
     func disconnect() {
-        generation += 1; isSoftPaused = false; activeRequest = nil; activeTarget = ""; reconnectAttempt = 0; connectedSince = nil; lastPingSentAtMs = 0; pendingInputSentAt.removeAll(); needsReleaseAllOnReconnect = false; moveSuppressedByError = false; moveBackoffUntil = .distantPast; cancelActiveSocketAndTimers(); if connected { connected = false }; canonicalTarget = ""; platform = ""; targetState = ""; targetStateCode = ""; targetStateError = ""; displayMetrics = nil; inputEnabled = true; selfControl = false; rttMs = nil; permissions = DesktopPermissionsState(); screenState = nil; accessibilityDenied = false; screenRecordingDenied = false; lastInputErrorCode = ""; lastInputErrorMessage = ""; lastInputErrorOwnerName = ""; lastAckEditable = false; displays = []; activeDisplayId = ""; remoteCursorShape = .default; curtainEnabled = false; lockOnDisconnect = false; lastClipboardMime = "text/plain"; lastClipboardImageBase64 = ""
+        generation += 1; isSoftPaused = false; activeRequest = nil; activeTarget = ""; reconnectAttempt = 0; connectedSince = nil; lastPingSentAtMs = 0; pendingInputSentAt.removeAll(); needsReleaseAllOnReconnect = false; moveSuppressedByError = false; moveBackoffUntil = 0; cancelActiveSocketAndTimers(); if connected { connected = false }; canonicalTarget = ""; platform = ""; targetState = ""; targetStateCode = ""; targetStateError = ""; displayMetrics = nil; inputEnabled = true; selfControl = false; rttMs = nil; permissions = DesktopPermissionsState(); screenState = nil; accessibilityDenied = false; screenRecordingDenied = false; lastInputErrorCode = ""; lastInputErrorMessage = ""; lastInputErrorOwnerName = ""; lastAckEditable = false; displays = []; activeDisplayId = ""; remoteCursorShape = .default; curtainEnabled = false; lockOnDisconnect = false; lastClipboardMime = "text/plain"; lastClipboardImageBase64 = ""
     }
     func setSoftPaused(_ paused: Bool) {
         if paused {
@@ -193,7 +193,7 @@ final class DesktopControlClient {
     }
     private func handleBlockingInputError(code: String) {
         if code == "input_overloaded" {
-            moveBackoffUntil = Date().addingTimeInterval(Self.inputOverloadBackoffSec)
+            moveBackoffUntil = CACurrentMediaTime() + Self.inputOverloadBackoffSec
             triggerLocalInputReset()
         } else if Self.blockingInputErrorCodes.contains(code) {
             moveSuppressedByError = true
@@ -222,12 +222,12 @@ final class DesktopControlClient {
         let event = Self.normalizeV2Event(rawEvent)
         let kind = (event["kind"] as? String) ?? ""
         if kind == "move" {
-            if moveSuppressedByError || Date() < moveBackoffUntil {
+            let now = CACurrentMediaTime()
+            if moveSuppressedByError || now < moveBackoffUntil {
                 moveFlushTask?.cancel(); moveFlushTask = nil
                 moveCoalescer.clearPending()
                 return false
             }
-            let now = CACurrentMediaTime()
             if upstreamCoalesced {
                 moveFlushTask?.cancel(); moveFlushTask = nil
                 moveCoalescer.recordSent(buttons: DesktopPointerButtonMask.extractButtons(from: event), now: now)
@@ -396,15 +396,102 @@ final class DesktopControlClient {
     private func scheduleMoveFlush(now: TimeInterval = CACurrentMediaTime()) {
         guard moveFlushTask == nil else { return }; let waitSec = moveCoalescer.nextFlushDelay(now: now); let gen = generation
         moveFlushTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(waitSec * 1_000_000_000)); guard let self, !Task.isCancelled, self.generation == gen else { return }; self.moveFlushTask = nil; guard self.canSendControl, !self.moveSuppressedByError, Date() >= self.moveBackoffUntil, let move = self.moveCoalescer.flush(now: CACurrentMediaTime()) else { self.moveCoalescer.clearPending(); return }; self.sendControlJSON(["type": "input", "id": 0, "event": move])
+            try? await Task.sleep(nanoseconds: UInt64(waitSec * 1_000_000_000)); guard let self, !Task.isCancelled, self.generation == gen else { return }; self.moveFlushTask = nil; let now = CACurrentMediaTime(); guard self.canSendControl, !self.moveSuppressedByError, now >= self.moveBackoffUntil, let move = self.moveCoalescer.flush(now: now) else { self.moveCoalescer.clearPending(); return }; self.sendControlJSON(["type": "input", "id": 0, "event": move])
         }
+    }
+    static func encodeControlJSON(_ obj: [String: Any]) -> String? {
+        var out = ""
+        out.reserveCapacity(192)
+        if appendJSONObject(obj, to: &out, depth: 0) {
+            return out
+        }
+        guard JSONSerialization.isValidJSONObject(obj),
+              let data = try? JSONSerialization.data(withJSONObject: obj),
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        return text
+    }
+    private static func appendJSONEscapedString(_ s: String, to out: inout String) {
+        out.append("\"")
+        var needsEscape = false
+        for b in s.utf8 {
+            if b == 0x22 || b == 0x5C || b < 0x20 { needsEscape = true; break }
+        }
+        if !needsEscape {
+            out.append(s)
+            out.append("\"")
+            return
+        }
+        for sc in s.unicodeScalars {
+            switch sc.value {
+            case 0x22: out.append("\\\"")
+            case 0x5C: out.append("\\\\")
+            case 0x08: out.append("\\b")
+            case 0x0C: out.append("\\f")
+            case 0x0A: out.append("\\n")
+            case 0x0D: out.append("\\r")
+            case 0x09: out.append("\\t")
+            case 0x00..<0x20:
+                let hex = String(sc.value, radix: 16, uppercase: false)
+                out.append("\\u")
+                if hex.count < 4 { out.append(String(repeating: "0", count: 4 - hex.count)) }
+                out.append(hex)
+            default:
+                out.unicodeScalars.append(sc)
+            }
+        }
+        out.append("\"")
+    }
+    private static func appendJSONValue(_ val: Any, to out: inout String, depth: Int) -> Bool {
+        switch val {
+        case let s as String:
+            appendJSONEscapedString(s, to: &out)
+            return true
+        case let b as Bool:
+            out.append(b ? "true" : "false")
+            return true
+        case let i as Int:
+            out.append(String(i))
+            return true
+        case let i64 as Int64:
+            out.append(String(i64))
+            return true
+        case let d as Double:
+            guard d.isFinite else { return false }
+            out.append(String(d))
+            return true
+        case let f as Float:
+            guard f.isFinite else { return false }
+            out.append(String(f))
+            return true
+        case let dict as [String: Any]:
+            guard depth < 3 else { return false }
+            return appendJSONObject(dict, to: &out, depth: depth + 1)
+        case is NSNull:
+            out.append("null")
+            return true
+        default:
+            return false
+        }
+    }
+    private static func appendJSONObject(_ dict: [String: Any], to out: inout String, depth: Int) -> Bool {
+        out.append("{")
+        var first = true
+        for (k, v) in dict {
+            if !first { out.append(",") }
+            first = false
+            appendJSONEscapedString(k, to: &out)
+            out.append(":")
+            if !appendJSONValue(v, to: &out, depth: depth) { return false }
+        }
+        out.append("}")
+        return true
     }
     private func sendControlJSON(_ obj: [String: Any], over wsOverride: URLSessionWebSocketTask? = nil) {
         if let hook = onSendControlJSONForTesting {
             hook(obj)
             return
         }
-        guard let ws = wsOverride ?? task, JSONSerialization.isValidJSONObject(obj), let data = try? JSONSerialization.data(withJSONObject: obj), let text = String(data: data, encoding: .utf8) else { return }; ws.send(.string(text)) { _ in }
+        guard let ws = wsOverride ?? task, let text = Self.encodeControlJSON(obj) else { return }; ws.send(.string(text)) { _ in }
     }
     private func handleParsedMessage(_ obj: [String: Any], gen: Int) {
         guard gen == generation else { return }
@@ -416,26 +503,30 @@ final class DesktopControlClient {
         switch type {
         case "hello":
             moveSuppressedByError = false
-            moveBackoffUntil = .distantPast
+            moveBackoffUntil = 0
             ClientDiagnosticsLogger.shared.log("info", category: "desktop", "control ws hello", fields: ["target": activeTarget, "targetState": (obj["targetState"] as? String) ?? "", "platform": (obj["platform"] as? String) ?? ""])
-            if let ct = obj["canonicalTarget"] as? String, !ct.isEmpty { canonicalTarget = ct }
-            if let plat = obj["platform"] as? String { platform = plat }
+            if let ct = obj["canonicalTarget"] as? String, !ct.isEmpty, canonicalTarget != ct { canonicalTarget = ct }
+            if let plat = obj["platform"] as? String, platform != plat { platform = plat }
             if let ts = obj["targetState"] as? String, !ts.isEmpty { applyTargetState(state: ts, code: "", error: "") }
             if let metricsObj = obj["displayMetrics"] as? [String: Any] { applyDisplayMetrics(metricsObj) }
-            if let enabled = obj["inputEnabled"] as? Bool { inputEnabled = enabled }
-            if let sc = obj["selfControl"] as? Bool { selfControl = sc }
+            if let enabled = obj["inputEnabled"] as? Bool, inputEnabled != enabled { inputEnabled = enabled }
+            if let sc = obj["selfControl"] as? Bool, selfControl != sc { selfControl = sc }
             if let permsObj = obj["permissions"] as? [String: Any] { applyPermissions(permsObj) }
-            if let screenObj = obj["screen"] as? [String: Any], let decoded: ScreenState = decodeAny(screenObj) { screenState = decoded }
+            if let screenObj = obj["screen"] as? [String: Any], let decoded: ScreenState = decodeAny(screenObj), screenState != decoded { screenState = decoded }
             applyDisplays(from: obj)
-            if let shape = obj["cursorShape"] as? String { remoteCursorShape = DesktopCursorShape.parse(shape) }
+            if let shape = obj["cursorShape"] as? String {
+                let parsedShape = DesktopCursorShape.parse(shape)
+                if remoteCursorShape != parsedShape { remoteCursorShape = parsedShape }
+            }
             let screenObjForCurtain = obj["screen"] as? [String: Any]
             if let curtain = (obj["curtainActive"] as? Bool)
                 ?? (screenObjForCurtain?["curtainActive"] as? Bool)
                 ?? (obj["curtainEnabled"] as? Bool)
-                ?? (obj["curtain"] as? Bool) {
+                ?? (obj["curtain"] as? Bool),
+               curtainEnabled != curtain {
                 curtainEnabled = curtain
             }
-            if let lock = obj["lockOnDisconnect"] as? Bool { lockOnDisconnect = lock }
+            if let lock = obj["lockOnDisconnect"] as? Bool, lockOnDisconnect != lock { lockOnDisconnect = lock }
             flushReconnectReleaseAllIfNeeded()
         case "display_metrics":
             applyDisplayMetrics(obj)
@@ -444,11 +535,12 @@ final class DesktopControlClient {
             applyDisplays(from: obj)
         case "cursor_shape":
             let rawShape = (obj["shape"] as? String) ?? (obj["cursor"] as? String)
-            remoteCursorShape = DesktopCursorShape.parse(rawShape)
+            let parsedShape = DesktopCursorShape.parse(rawShape)
+            if remoteCursorShape != parsedShape { remoteCursorShape = parsedShape }
         case "curtain", "curtain_state":
-            if let enabled = (obj["curtainActive"] as? Bool) ?? (obj["enabled"] as? Bool) ?? (obj["curtain"] as? Bool) { curtainEnabled = enabled }
+            if let enabled = (obj["curtainActive"] as? Bool) ?? (obj["enabled"] as? Bool) ?? (obj["curtain"] as? Bool), curtainEnabled != enabled { curtainEnabled = enabled }
         case "session_options":
-            if let lock = obj["lockOnDisconnect"] as? Bool { lockOnDisconnect = lock }
+            if let lock = obj["lockOnDisconnect"] as? Bool, lockOnDisconnect != lock { lockOnDisconnect = lock }
         case "permissions":
             applyPermissions(obj)
         case "input_ack":
@@ -463,7 +555,7 @@ final class DesktopControlClient {
             }
             if ok {
                 moveSuppressedByError = false
-                moveBackoffUntil = .distantPast
+                moveBackoffUntil = 0
                 if accessibilityDenied { accessibilityDenied = false }; if !lastInputErrorCode.isEmpty || !lastInputErrorMessage.isEmpty || !lastInputErrorOwnerName.isEmpty { lastInputErrorCode = ""; lastInputErrorMessage = ""; lastInputErrorOwnerName = "" }; if let editable = obj["editable"] as? Bool { lastAckEditable = editable; lastAckEditableSeq += 1 }
             } else {
                 let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; let owner = (obj["ownerClientName"] as? String) ?? ""; if code == "accessibility_denied" && !accessibilityDenied { accessibilityDenied = true }; if code == "input_disabled" && inputEnabled { inputEnabled = false }; recordInputError(code: code, message: msg, ownerName: owner)
@@ -508,34 +600,56 @@ final class DesktopControlClient {
     private func applyDisplays(from obj: [String: Any]) {
         if let rawList = obj["displays"] {
             let parsed = DesktopDisplayInfo.parseList(from: rawList)
-            if !parsed.isEmpty || (rawList as? [Any])?.isEmpty == true {
+            if (!parsed.isEmpty || (rawList as? [Any])?.isEmpty == true), displays != parsed {
                 displays = parsed
             }
         }
         if let active = obj["activeDisplayId"] as? String {
-            activeDisplayId = active
+            if activeDisplayId != active { activeDisplayId = active }
         } else if let activeNum = obj["activeDisplayId"] as? NSNumber {
-            activeDisplayId = activeNum.stringValue
+            let next = activeNum.stringValue
+            if activeDisplayId != next { activeDisplayId = next }
         } else if activeDisplayId.isEmpty, let primary = displays.first(where: { $0.isPrimary }) ?? displays.first {
             activeDisplayId = primary.id
         }
     }
     private func applyDisplayMetrics(_ obj: [String: Any]) {
-        let m = DesktopDisplayMetrics(logicalX: (obj["logicalX"] as? NSNumber)?.doubleValue ?? displayMetrics?.logicalX ?? 0, logicalY: (obj["logicalY"] as? NSNumber)?.doubleValue ?? displayMetrics?.logicalY ?? 0, logicalWidth: (obj["logicalWidth"] as? NSNumber)?.doubleValue ?? displayMetrics?.logicalWidth ?? 0, logicalHeight: (obj["logicalHeight"] as? NSNumber)?.doubleValue ?? displayMetrics?.logicalHeight ?? 0, pixelWidth: (obj["pixelWidth"] as? NSNumber)?.doubleValue ?? displayMetrics?.pixelWidth ?? 0, pixelHeight: (obj["pixelHeight"] as? NSNumber)?.doubleValue ?? displayMetrics?.pixelHeight ?? 0); if m.isValid { displayMetrics = m }
+        let m = DesktopDisplayMetrics(logicalX: (obj["logicalX"] as? NSNumber)?.doubleValue ?? displayMetrics?.logicalX ?? 0, logicalY: (obj["logicalY"] as? NSNumber)?.doubleValue ?? displayMetrics?.logicalY ?? 0, logicalWidth: (obj["logicalWidth"] as? NSNumber)?.doubleValue ?? displayMetrics?.logicalWidth ?? 0, logicalHeight: (obj["logicalHeight"] as? NSNumber)?.doubleValue ?? displayMetrics?.logicalHeight ?? 0, pixelWidth: (obj["pixelWidth"] as? NSNumber)?.doubleValue ?? displayMetrics?.pixelWidth ?? 0, pixelHeight: (obj["pixelHeight"] as? NSNumber)?.doubleValue ?? displayMetrics?.pixelHeight ?? 0); if m.isValid, displayMetrics != m { displayMetrics = m }
     }
     private func applyPermissions(_ obj: [String: Any]) {
-        let sr = (obj["screenRecording"] as? String) ?? permissions.screenRecording; let ax = (obj["accessibility"] as? String) ?? permissions.accessibility; permissions = DesktopPermissionsState(screenRecording: sr, accessibility: ax); screenRecordingDenied = (sr == "denied"); if ax == "denied" { accessibilityDenied = true } else if ax == "granted" { accessibilityDenied = false }
+        let sr = (obj["screenRecording"] as? String) ?? permissions.screenRecording; let ax = (obj["accessibility"] as? String) ?? permissions.accessibility
+        let nextPerms = DesktopPermissionsState(screenRecording: sr, accessibility: ax)
+        if permissions != nextPerms { permissions = nextPerms }
+        let nextSRDenied = (sr == "denied")
+        if screenRecordingDenied != nextSRDenied { screenRecordingDenied = nextSRDenied }
+        if ax == "denied" { if !accessibilityDenied { accessibilityDenied = true } } else if ax == "granted" { if accessibilityDenied { accessibilityDenied = false } }
     }
     private func applyTargetState(state: String, code: String, error: String) {
-        targetState = state; targetStateCode = code; targetStateError = error; targetStateSeq += 1; if state == "permission_denied" || code == "screen_recording_denied" { screenRecordingDenied = true } else if state == "live" { moveSuppressedByError = false; moveBackoffUntil = .distantPast; if screenRecordingDenied && permissions.screenRecording != "denied" { screenRecordingDenied = false } } else if state == "offline" { handleBlockingInputError(code: "target_offline") }
+        if targetState != state { targetState = state }; if targetStateCode != code { targetStateCode = code }; if targetStateError != error { targetStateError = error }; targetStateSeq += 1; if state == "permission_denied" || code == "screen_recording_denied" { if !screenRecordingDenied { screenRecordingDenied = true } } else if state == "live" { moveSuppressedByError = false; moveBackoffUntil = 0; if screenRecordingDenied && permissions.screenRecording != "denied" { screenRecordingDenied = false } } else if state == "offline" { handleBlockingInputError(code: "target_offline") }
     }
-    private static func normalizeV2Event(_ raw: [String: Any]) -> [String: Any] {
-        var ev = raw
-        ev.removeValue(forKey: coalescedMarkerKey)
-        if let kind = ev["kind"] as? String {
-            switch kind { case "scroll": ev["kind"] = "wheel"; case "type": ev["kind"] = "text"; default: break }
+    static func normalizeV2Event(_ raw: [String: Any]) -> [String: Any] {
+        let kind = raw["kind"] as? String
+        let needsKindMap = (kind == "scroll" || kind == "type")
+        let hasCoalesced = raw[coalescedMarkerKey] != nil
+        let hasDeltaX = raw["deltaX"] != nil
+        let hasDeltaY = raw["deltaY"] != nil
+        if !needsKindMap && !hasCoalesced && !hasDeltaX && !hasDeltaY {
+            return raw
         }
-        if ev["dx"] == nil, let dx = ev["deltaX"] { ev["dx"] = dx }; ev.removeValue(forKey: "deltaX"); if ev["dy"] == nil, let dy = ev["deltaY"] { ev["dy"] = dy }; ev.removeValue(forKey: "deltaY"); return ev
+        var ev = raw
+        if hasCoalesced { ev.removeValue(forKey: coalescedMarkerKey) }
+        if needsKindMap {
+            ev["kind"] = (kind == "scroll") ? "wheel" : "text"
+        }
+        if hasDeltaX {
+            if ev["dx"] == nil, let dx = ev["deltaX"] { ev["dx"] = dx }
+            ev.removeValue(forKey: "deltaX")
+        }
+        if hasDeltaY {
+            if ev["dy"] == nil, let dy = ev["deltaY"] { ev["dy"] = dy }
+            ev.removeValue(forKey: "deltaY")
+        }
+        return ev
     }
 }
 struct DesktopRemoteFileItem: Identifiable, Equatable, Decodable, Sendable {

@@ -27,14 +27,35 @@ enum DesktopV2ParseError: Error, Equatable, Sendable {
 struct DesktopV2FrameHeader: Equatable, Sendable {
     var ver: UInt8 = DesktopV2Wire.version; var msgType: DesktopV2MsgType; var codec: DesktopV2Codec; var flags: DesktopV2Flags; var streamEpoch: UInt16; var reserved: UInt16 = 0; var ptsUs: UInt64; var seq: UInt32; var payloadLen: UInt32; var width: UInt16; var height: UInt16; var logicalW: UInt16; var logicalH: UInt16; var logicalX: Int16; var logicalY: Int16
     static func parse(_ data: Data) throws -> DesktopV2FrameHeader {
-        guard data.count >= DesktopV2Wire.headerSize else { throw DesktopV2ParseError.truncatedHeader(actual: data.count) }; let base = data.startIndex; let ver = data[base]; guard ver == DesktopV2Wire.version else { throw DesktopV2ParseError.unsupportedVersion(ver) }; guard let msgType = DesktopV2MsgType(rawValue: data[base + 1]) else { throw DesktopV2ParseError.unknownMsgType(data[base + 1]) }; guard let codec = DesktopV2Codec(rawValue: data[base + 2]) else { throw DesktopV2ParseError.unknownCodec(data[base + 2]) }
-        switch msgType {
-        case .codecConfig, .videoFrame:
-            guard codec == .h264 || codec == .hevc else { throw DesktopV2ParseError.codecMismatch(msgType: msgType, codec: codec) }
-        case .stillJPEG:
-            guard codec == .jpeg else { throw DesktopV2ParseError.codecMismatch(msgType: msgType, codec: codec) }
+        guard data.count >= DesktopV2Wire.headerSize else { throw DesktopV2ParseError.truncatedHeader(actual: data.count) }
+        return try data.withUnsafeBytes { raw in
+            let ver = raw.load(fromByteOffset: 0, as: UInt8.self)
+            guard ver == DesktopV2Wire.version else { throw DesktopV2ParseError.unsupportedVersion(ver) }
+            let rawMsgType = raw.load(fromByteOffset: 1, as: UInt8.self)
+            guard let msgType = DesktopV2MsgType(rawValue: rawMsgType) else { throw DesktopV2ParseError.unknownMsgType(rawMsgType) }
+            let rawCodec = raw.load(fromByteOffset: 2, as: UInt8.self)
+            guard let codec = DesktopV2Codec(rawValue: rawCodec) else { throw DesktopV2ParseError.unknownCodec(rawCodec) }
+            switch msgType {
+            case .codecConfig, .videoFrame:
+                guard codec == .h264 || codec == .hevc else { throw DesktopV2ParseError.codecMismatch(msgType: msgType, codec: codec) }
+            case .stillJPEG:
+                guard codec == .jpeg else { throw DesktopV2ParseError.codecMismatch(msgType: msgType, codec: codec) }
+            }
+            let flags = DesktopV2Flags(rawValue: raw.load(fromByteOffset: 3, as: UInt8.self))
+            let streamEpoch = raw.loadUnaligned(fromByteOffset: 4, as: UInt16.self).bigEndian
+            let reserved = raw.loadUnaligned(fromByteOffset: 6, as: UInt16.self).bigEndian
+            let ptsUs = raw.loadUnaligned(fromByteOffset: 8, as: UInt64.self).bigEndian
+            let seq = raw.loadUnaligned(fromByteOffset: 16, as: UInt32.self).bigEndian
+            let payloadLen = raw.loadUnaligned(fromByteOffset: 20, as: UInt32.self).bigEndian
+            let width = raw.loadUnaligned(fromByteOffset: 24, as: UInt16.self).bigEndian
+            let height = raw.loadUnaligned(fromByteOffset: 26, as: UInt16.self).bigEndian
+            guard width > 0 && height > 0 else { throw DesktopV2ParseError.invalidDimensions }
+            let logicalW = raw.loadUnaligned(fromByteOffset: 28, as: UInt16.self).bigEndian
+            let logicalH = raw.loadUnaligned(fromByteOffset: 30, as: UInt16.self).bigEndian
+            let logicalX = Int16(bitPattern: raw.loadUnaligned(fromByteOffset: 32, as: UInt16.self).bigEndian)
+            let logicalY = Int16(bitPattern: raw.loadUnaligned(fromByteOffset: 34, as: UInt16.self).bigEndian)
+            return DesktopV2FrameHeader(ver: ver, msgType: msgType, codec: codec, flags: flags, streamEpoch: streamEpoch, reserved: reserved, ptsUs: ptsUs, seq: seq, payloadLen: payloadLen, width: width, height: height, logicalW: logicalW, logicalH: logicalH, logicalX: logicalX, logicalY: logicalY)
         }
-        let flags = DesktopV2Flags(rawValue: data[base + 3]); let streamEpoch = readUInt16BE(data, at: base + 4); let reserved = readUInt16BE(data, at: base + 6); let ptsUs = readUInt64BE(data, at: base + 8); let seq = readUInt32BE(data, at: base + 16); let payloadLen = readUInt32BE(data, at: base + 20); let width = readUInt16BE(data, at: base + 24); let height = readUInt16BE(data, at: base + 26); guard width > 0 && height > 0 else { throw DesktopV2ParseError.invalidDimensions }; let logicalW = readUInt16BE(data, at: base + 28); let logicalH = readUInt16BE(data, at: base + 30); let logicalX = Int16(bitPattern: readUInt16BE(data, at: base + 32)); let logicalY = Int16(bitPattern: readUInt16BE(data, at: base + 34)); return DesktopV2FrameHeader(ver: ver, msgType: msgType, codec: codec, flags: flags, streamEpoch: streamEpoch, reserved: reserved, ptsUs: ptsUs, seq: seq, payloadLen: payloadLen, width: width, height: height, logicalW: logicalW, logicalH: logicalH, logicalX: logicalX, logicalY: logicalY)
     }
     func encode() -> Data {
         var out = Data(capacity: DesktopV2Wire.headerSize); out.append(ver); out.append(msgType.rawValue); out.append(codec.rawValue); out.append(flags.rawValue); appendUInt16BE(&out, streamEpoch); appendUInt16BE(&out, 0); appendUInt64BE(&out, ptsUs); appendUInt32BE(&out, seq); appendUInt32BE(&out, payloadLen); appendUInt16BE(&out, width); appendUInt16BE(&out, height); appendUInt16BE(&out, logicalW); appendUInt16BE(&out, logicalH); appendUInt16BE(&out, UInt16(bitPattern: logicalX)); appendUInt16BE(&out, UInt16(bitPattern: logicalY)); return out
@@ -71,11 +92,21 @@ struct DesktopV2CodecConfig: Equatable, Sendable {
         return out
     }
     static func validateAVCCAccessUnit(_ payload: Data) -> Bool {
-        let end = payload.endIndex; var cursor = payload.startIndex; var count = 0
-        while cursor < end {
-            guard cursor + 4 <= end else { return false }; let nalLen = Int(readUInt32BE(payload, at: cursor)); cursor += 4; guard nalLen > 0, cursor + nalLen <= end else { return false }; cursor += nalLen; count += 1
+        let len = payload.count
+        guard len >= 5 else { return false }
+        return payload.withUnsafeBytes { raw in
+            var cursor = 0
+            var count = 0
+            while cursor < len {
+                guard cursor + 4 <= len else { return false }
+                let nalLen = Int(raw.loadUnaligned(fromByteOffset: cursor, as: UInt32.self).bigEndian)
+                cursor += 4
+                guard nalLen > 0, cursor + nalLen <= len else { return false }
+                cursor += nalLen
+                count += 1
+            }
+            return count > 0
         }
-        return count > 0
     }
 }
 enum DesktopV2ErrorMapper {
@@ -579,38 +610,39 @@ struct DesktopV2AudioHeader: Equatable, Sendable {
         guard data.count >= Self.headerSize else {
             throw DesktopV2AudioParseError.truncatedHeader(actual: data.count)
         }
-        let base = data.startIndex
-        let ver = data[base]
-        guard ver == Self.version else {
-            throw DesktopV2AudioParseError.unsupportedVersion(ver)
+        let header: DesktopV2AudioHeader = try data.withUnsafeBytes { raw in
+            let ver = raw.load(fromByteOffset: 0, as: UInt8.self)
+            guard ver == Self.version else {
+                throw DesktopV2AudioParseError.unsupportedVersion(ver)
+            }
+            let codec = raw.load(fromByteOffset: 1, as: UInt8.self)
+            guard codec == Self.codecPCMInt16LE else {
+                throw DesktopV2AudioParseError.unsupportedCodec(codec)
+            }
+            let channels = raw.load(fromByteOffset: 2, as: UInt8.self)
+            guard channels >= 1 && channels <= 8 else {
+                throw DesktopV2AudioParseError.invalidChannels(channels)
+            }
+            let reserved = raw.load(fromByteOffset: 3, as: UInt8.self)
+            let sampleRate = raw.loadUnaligned(fromByteOffset: 4, as: UInt32.self).bigEndian
+            guard sampleRate >= 8_000 && sampleRate <= 192_000 else {
+                throw DesktopV2AudioParseError.invalidSampleRate(sampleRate)
+            }
+            let ptsUs = raw.loadUnaligned(fromByteOffset: 8, as: UInt64.self).bigEndian
+            return DesktopV2AudioHeader(
+                ver: ver,
+                codec: codec,
+                channels: channels,
+                reserved: reserved,
+                sampleRate: sampleRate,
+                ptsUs: ptsUs
+            )
         }
-        let codec = data[base + 1]
-        guard codec == Self.codecPCMInt16LE else {
-            throw DesktopV2AudioParseError.unsupportedCodec(codec)
-        }
-        let channels = data[base + 2]
-        guard channels >= 1 && channels <= 8 else {
-            throw DesktopV2AudioParseError.invalidChannels(channels)
-        }
-        let reserved = data[base + 3]
-        let sampleRate = readUInt32BE(data, at: base + 4)
-        guard sampleRate >= 8_000 && sampleRate <= 192_000 else {
-            throw DesktopV2AudioParseError.invalidSampleRate(sampleRate)
-        }
-        let ptsUs = readUInt64BE(data, at: base + 8)
-        let payload = data[(base + Self.headerSize)..<data.endIndex]
-        let frameBytes = Int(channels) * 2
+        let payload = data[(data.startIndex + Self.headerSize)..<data.endIndex]
+        let frameBytes = Int(header.channels) * 2
         if !payload.isEmpty && (payload.count % frameBytes != 0) {
             throw DesktopV2AudioParseError.misalignedPCMPayload(bytes: payload.count)
         }
-        let header = DesktopV2AudioHeader(
-            ver: ver,
-            codec: codec,
-            channels: channels,
-            reserved: reserved,
-            sampleRate: sampleRate,
-            ptsUs: ptsUs
-        )
         return (header, payload)
     }
 

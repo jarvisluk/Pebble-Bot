@@ -10,13 +10,28 @@ struct SettingsVaultTab: View {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @Binding var error: String; @Binding var saved: String
     @Binding var confirm: ConfirmItem?
     @State private var filter: VaultFilterKind = .all; @State private var query: String = ""; @State private var activeSheet: VaultSheetRoute? = nil; @State private var revealedMap: [String: VaultRevealedItem] = [:]; @State private var revealingId: String? = nil; @State private var installingAgent = false; @State private var agentInstallInfo: VaultInstallAgentResult? = nil; @State private var exportDoc: VaultTextExportDocument? = nil; @State private var exportFilename: String = "backup.pebble-vault"; @State private var exportContentType: UTType = .plainText; @State private var showExporter = false
+    private static func matchesVaultQuery(_ it: VaultItemSummary, lowerQuery q: String) -> Bool {
+        if fastCaseInsensitiveContains(it.title, lowerNeedle: q) { return true }
+        if let v = it.subtitle, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
+        if let v = it.username, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
+        if let v = it.url, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
+        if let v = it.sshHost, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
+        if let v = it.targetNodeId, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
+        if let v = it.sshFingerprint, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
+        if let v = it.passkeyRpId, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
+        if let v = it.passkeyRpName, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
+        if let v = it.passkeyUserDisplayName, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
+        if let v = it.externalSource, fastCaseInsensitiveContains(v, lowerNeedle: q) { return true }
+        if let hosts = it.hosts { for h in hosts where fastCaseInsensitiveContains(h, lowerNeedle: q) { return true } }
+        if let envKeys = it.envKeys { for k in envKeys where fastCaseInsensitiveContains(k, lowerNeedle: q) { return true } }
+        return false
+    }
     private var filteredItems: [VaultItemSummary] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return hub.vaultItems.filter { it in
-            if filter != .all && it.kind != filter.rawValue { return false }; guard !q.isEmpty else { return true }
-            let hay = [it.title, it.subtitle ?? "", it.username ?? "", it.url ?? "", it.sshHost ?? "", it.targetNodeId ?? "", it.sshFingerprint ?? "", it.passkeyRpId ?? "", it.passkeyRpName ?? "", it.passkeyUserDisplayName ?? "", it.externalSource ?? "", (it.hosts ?? []).joined(separator: " "), (it.envKeys ?? []).joined(separator: " ")]
-            .joined(separator: " ").lowercased()
-            return hay.contains(q)
+            if filter != .all && it.kind != filter.rawValue { return false }
+            guard !q.isEmpty else { return true }
+            return Self.matchesVaultQuery(it, lowerQuery: q)
         }
     }
     private var hasRevealedTotp: Bool { revealedMap.values.contains { $0.item.hasTotp } }

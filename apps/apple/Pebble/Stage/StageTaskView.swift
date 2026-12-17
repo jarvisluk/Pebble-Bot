@@ -36,7 +36,7 @@ struct StageTaskView: View {
     private var avatarSeed: String {
         if let t = task { return subBotAvatarSeed(t) }; return taskId
     }
-    private var parentColorHex: String { parentBotColorHex(botId, bots: hub.bots) }
+    private var parentColorHex: String { parentBotColorHex(botId, hub: hub) }
     private var subPal: (accent: Color, text: Color, soft: Color) {
         let idx = hub.botIndex(for: botId) ?? -1; let custom = hub.bot(for: botId)?.color; return p.bot(botId, idx, custom: custom)
     }

@@ -653,7 +653,7 @@ final class SampleBufferCanvasNSView: NSView {
             ev["buttonsSet"] = true
         }
         if let modifiers {
-            for (k, v) in modifierDictionary(modifiers) { ev[k] = v }
+            appendModifiers(modifiers, to: &ev)
         }
         if let event, event.subtype == .tabletPoint {
             let meta = DesktopStylusMetadata.fromMacTablet(pressure: event.pressure, tiltX: event.tilt.x, tiltY: event.tilt.y)
@@ -765,7 +765,7 @@ final class SampleBufferCanvasNSView: NSView {
         let dy = Double(event.deltaY)
         guard dx != 0 || dy != 0 else { return }
         var payload: [String: Any] = ["kind": "move", "relative": true, "dx": dx, "dy": dy, "buttons": DesktopPointerButtonMask.bitmask(for: heldButtons), "buttonsSet": true]
-        for (k, v) in modifierDictionary(event.modifierFlags) { payload[k] = v }
+        appendModifiers(event.modifierFlags, to: &payload)
         onInput?(payload)
     }
     private func handleMouseDragged(event: NSEvent, button: String) {
@@ -864,7 +864,7 @@ final class SampleBufferCanvasNSView: NSView {
         }
         guard let delta else { return }
         var payload: [String: Any] = ["kind": "wheel", "dx": delta.dx, "dy": delta.dy]
-        for (k, v) in modifierDictionary(event.modifierFlags) { payload[k] = v }
+        appendModifiers(event.modifierFlags, to: &payload)
         let pt = mapped(event, clamp: true)
         if let pt {
             lastMappedPoint = pt
@@ -907,17 +907,24 @@ final class SampleBufferCanvasNSView: NSView {
     override func doCommand(by selector: Selector) {
     }
     override func keyUp(with event: NSEvent) {
-        guard isInputActive, !isHidden else { return }; guard let held = heldKeyCodes.removeValue(forKey: event.keyCode) else { return }; let mods = modifierDictionary(event.modifierFlags); var payload: [String: Any] = ["kind": "keyup", "key": held.key, "code": held.code]; for (k, v) in mods { payload[k] = v }; onInput?(payload)
+        guard isInputActive, !isHidden else { return }; guard let held = heldKeyCodes.removeValue(forKey: event.keyCode) else { return }; var payload: [String: Any] = ["kind": "keyup", "key": held.key, "code": held.code]; appendModifiers(event.modifierFlags, to: &payload); onInput?(payload)
     }
     private func forwardKeyDown(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags; let hasCommand = flags.contains(.command); let hasCtrl = flags.contains(.control); let hasAlt = flags.contains(.option); let hasShift = flags.contains(.shift); let atomic = hasCommand || hasAlt
         if let special = Self.specialKeyMapping(keyCode: event.keyCode) {
-            var payload: [String: Any] = ["kind": atomic ? "key" : "keydown", "key": special.key, "code": special.code]; if !atomic { heldKeyCodes[event.keyCode] = special }; for (k, v) in modifierDictionary(flags) { payload[k] = v }; onInput?(payload); return true
+            var payload: [String: Any] = ["kind": atomic ? "key" : "keydown", "key": special.key, "code": special.code]; if !atomic { heldKeyCodes[event.keyCode] = special }; appendModifiers(flags, to: &payload); onInput?(payload); return true
         }
         if hasCommand || hasCtrl || hasAlt {
             let physical = Self.physicalKeyMapping(keyCode: event.keyCode); let keyChar = (event.charactersIgnoringModifiers ?? event.characters ?? "").trimmingCharacters(in: .controlCharacters); let mappedKey = physical?.key ?? (keyChar.isEmpty ? Self.fallbackKeyName(keyCode: event.keyCode) : keyChar); guard !mappedKey.isEmpty else { return false }; let code = physical?.code ?? Self.domCode(forKeyCode: event.keyCode, char: mappedKey); var payload: [String: Any] = ["kind": atomic ? "key" : "keydown", "key": mappedKey, "code": code]; if !atomic { heldKeyCodes[event.keyCode] = (mappedKey, code) }; if hasShift { payload["shift"] = true }; if hasCtrl { payload["ctrl"] = true }; if hasAlt { payload["alt"] = true }; if hasCommand { payload["meta"] = true }; onInput?(payload); return true
         }
         if let chars = event.characters, !chars.isEmpty { onInput?(["kind": "text", "text": chars]); return true }; return false
+    }
+    @inline(__always)
+    private func appendModifiers(_ flags: NSEvent.ModifierFlags, to payload: inout [String: Any]) {
+        if flags.contains(.shift) { payload["shift"] = true }
+        if flags.contains(.control) { payload["ctrl"] = true }
+        if flags.contains(.option) { payload["alt"] = true }
+        if flags.contains(.command) { payload["meta"] = true }
     }
     private func modifierDictionary(_ flags: NSEvent.ModifierFlags) -> [String: Bool] {
         var out: [String: Bool] = [:]; if flags.contains(.shift) { out["shift"] = true }; if flags.contains(.control) { out["ctrl"] = true }; if flags.contains(.option) { out["alt"] = true }; if flags.contains(.command) { out["meta"] = true }; return out
