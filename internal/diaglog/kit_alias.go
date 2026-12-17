@@ -1,0 +1,51 @@
+package diaglog
+
+import kit "github.com/jarvisluk/pebble-kit/diaglog"
+
+const (
+	DefaultCapacity         = kit.DefaultCapacity
+	DefaultMaxFileBytes     = kit.DefaultMaxFileBytes
+	MaxMessageBytes         = kit.MaxMessageBytes
+	MaxFieldsPerEntry       = kit.MaxFieldsPerEntry
+	MaxFieldKeyBytes        = kit.MaxFieldKeyBytes
+	MaxFieldValBytes        = kit.MaxFieldValBytes
+	MaxBatchEntries         = kit.MaxBatchEntries
+	DefaultMaxPostBodyBytes = kit.DefaultMaxPostBodyBytes
+
+	LevelDebug = kit.LevelDebug
+	LevelInfo  = kit.LevelInfo
+	LevelWarn  = kit.LevelWarn
+	LevelError = kit.LevelError
+
+	CategoryPerf      = kit.CategoryPerf
+	CategoryDesktop   = kit.CategoryDesktop
+	CategorySpeedtest = kit.CategorySpeedtest
+	CategoryMesh      = kit.CategoryMesh
+)
+
+type (
+	Entry             = kit.Entry
+	SourceSummary     = kit.SourceSummary
+	QueryFilter       = kit.QueryFilter
+	QueryResult       = kit.QueryResult
+	Store             = kit.Store
+	MeshQueryRequest  = kit.MeshQueryRequest
+	MeshQueryResponse = kit.MeshQueryResponse
+	MeshQueryResult   = kit.MeshQueryResult
+	MeshClearResult   = kit.MeshClearResult
+	MeshHooks         = kit.MeshHooks
+	HTTPHandlerConfig = kit.HTTPHandlerConfig
+	HTTPHandler       = kit.HTTPHandler
+	TelemetryFunc     = kit.TelemetryFunc
+)
+
+var (
+	NewStore          = kit.NewStore
+	NormalizeLevel    = kit.NormalizeLevel
+	NormalizeSource   = kit.NormalizeSource
+	NewHTTPHandler    = kit.NewHTTPHandler
+	CloneEntryWithHub = kit.CloneEntryWithHub
+	DedupeEntries     = kit.DedupeEntries
+	MergeSources      = kit.MergeSources
+	Emit              = kit.Emit
+)
