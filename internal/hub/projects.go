@@ -575,7 +575,8 @@ func (h *Hub) buildProjectMounts(ctx context.Context, proj project.ProjectConfig
 				}
 				lastSync, lastErr, branch, dirty := h.getMountRuntime(proj.ID, n.ID, ws.Path)
 				branch = cmp.Or(branch, ws.DefaultBranch)
-				mounts = append(mounts, ProjectMountView{NodeID: n.ID, NodeName: n.Name, Online: n.Connected, WorkspaceID: ws.ID, Path: ws.Path, CurrentBranch: branch, Dirty: dirty, SyncEnabled: ws.IsSyncEnabled(), AutoFastForward: ws.AutoFastForward, ShadowWIP: cloneBoolPtrHub(ws.ShadowWIP), LastSyncAt: lastSync, LastError: lastErr})
+				online := n.Connected || h.isRemoteProjectNodeOnline(n.ID)
+				mounts = append(mounts, ProjectMountView{NodeID: n.ID, NodeName: n.Name, Online: online, WorkspaceID: ws.ID, Path: ws.Path, CurrentBranch: branch, Dirty: dirty, SyncEnabled: ws.IsSyncEnabled(), AutoFastForward: ws.AutoFastForward, ShadowWIP: cloneBoolPtrHub(ws.ShadowWIP), LastSyncAt: lastSync, LastError: lastErr})
 			}
 		}
 	}
@@ -714,14 +715,10 @@ func (h *Hub) probeMountTarget(ctx context.Context, nodeID, workspaceID, rawPath
 		return p, existingProjectID, nil
 	}
 	targetNodeID := strings.TrimSpace(nodeID)
-	if h.nodes == nil {
+	if !h.isRemoteProjectNodeOnline(targetNodeID) {
 		return nil, "", fmt.Errorf("node %q is offline: %w", targetNodeID, ErrNodeOffline)
 	}
-	info, found := h.nodes.Get(targetNodeID)
-	if !found || !info.Connected {
-		return nil, "", fmt.Errorf("node %q is offline: %w", targetNodeID, ErrNodeOffline)
-	}
-	res, _, callErr := h.nodes.Call(ctx, targetNodeID, "project_probe", node.ProjectProbeArgs{WorkspaceID: wsID, Path: dir}, 30*time.Second)
+	res, callErr := h.callRemoteProjectRPC(ctx, targetNodeID, "project_probe", node.ProjectProbeArgs{WorkspaceID: wsID, Path: dir}, 30*time.Second)
 	if callErr != nil {
 		return nil, "", callErr
 	}
@@ -735,11 +732,12 @@ func (h *Hub) probeMountTarget(ctx context.Context, nodeID, workspaceID, rawPath
 	if !p.IsGit {
 		return nil, "", &project.Error{Code: project.ErrCodeNotGitRepo, Message: fmt.Sprintf("%q is not a git repository", dir), Err: project.ErrNotGitRepo}
 	}
-	var matchedWS *node.NodeWorkspace
+	remoteWorkspaces := h.findRemoteNodeWorkspaces(targetNodeID)
+	var matchedWS *remoteNodeWorkspace
 	if wsID != "" {
-		for i := range info.Workspaces {
-			if info.Workspaces[i].ID == wsID {
-				cp := info.Workspaces[i]
+		for i := range remoteWorkspaces {
+			if remoteWorkspaces[i].ID == wsID {
+				cp := remoteWorkspaces[i]
 				matchedWS = &cp
 				break
 			}
@@ -747,9 +745,9 @@ func (h *Hub) probeMountTarget(ctx context.Context, nodeID, workspaceID, rawPath
 	}
 	if mainRoot := project.MainWorktreeRoot(&p); mainRoot != "" {
 		mainClean := filepath.Clean(mainRoot)
-		for i := range info.Workspaces {
-			if filepath.Clean(info.Workspaces[i].Path) == mainClean {
-				cp := info.Workspaces[i]
+		for i := range remoteWorkspaces {
+			if filepath.Clean(remoteWorkspaces[i].Path) == mainClean {
+				cp := remoteWorkspaces[i]
 				matchedWS = &cp
 				break
 			}
@@ -757,9 +755,9 @@ func (h *Hub) probeMountTarget(ctx context.Context, nodeID, workspaceID, rawPath
 	}
 	if matchedWS == nil && p.RepoRoot != "" {
 		repoClean := filepath.Clean(p.RepoRoot)
-		for i := range info.Workspaces {
-			if filepath.Clean(info.Workspaces[i].Path) == repoClean {
-				cp := info.Workspaces[i]
+		for i := range remoteWorkspaces {
+			if filepath.Clean(remoteWorkspaces[i].Path) == repoClean {
+				cp := remoteWorkspaces[i]
 				matchedWS = &cp
 				break
 			}
@@ -1549,10 +1547,7 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 		}
 	} else {
 		targetNodeID := strings.TrimSpace(req.NodeID)
-		if h.nodes == nil {
-			return nil, fmt.Errorf("node %q is offline: %w", targetNodeID, ErrNodeOffline)
-		}
-		if info, found := h.nodes.Get(targetNodeID); !found || !info.Connected {
+		if !h.isRemoteProjectNodeOnline(targetNodeID) {
 			return nil, fmt.Errorf("node %q is offline: %w", targetNodeID, ErrNodeOffline)
 		}
 		if proj.Relay.EffectiveMode() == project.RelayModeHubMirror && h.mirrors != nil {
@@ -1562,7 +1557,7 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 			h.invalidateMirrorDigest(proj.ID)
 		}
 		rpcArgs := node.ProjectAttachArgs{ProjectID: proj.ID, WorkspaceID: strings.TrimSpace(req.WorkspaceID), Path: strings.TrimSpace(req.Path), RemoteName: project.DefaultRemoteName, RelayMode: proj.Relay.EffectiveMode(), RelayURL: proj.Relay.URL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: proj.Relay.CredEnvVar, ExpectedRoot: proj.RootCommit, SyncEnabled: req.SyncEnabled, AutoFastForward: strings.ToLower(strings.TrimSpace(req.AutoFastForward)), ShadowWIP: req.ShadowWIP}
-		res, _, err := h.nodes.Call(ctx, targetNodeID, "project_attach", rpcArgs, 60*time.Second)
+		res, err := h.callRemoteProjectRPC(ctx, targetNodeID, "project_attach", rpcArgs, 60*time.Second)
 		if err != nil {
 			return nil, err
 		}
@@ -1580,15 +1575,30 @@ func (h *Hub) AttachProject(ctx context.Context, id string, req ProjectAttachReq
 		if updated, ok := h.findProjectConfig(proj.ID); ok {
 			proj = updated
 		}
+		wsPath, branch, defaultBranch, dirty := strings.TrimSpace(req.Path), "", proj.DefaultBranch, false
+		if attachResp.Probe != nil {
+			wsPath = cmp.Or(strings.TrimSpace(attachResp.Probe.RepoRoot), wsPath)
+			branch = strings.TrimSpace(attachResp.Probe.CurrentBranch)
+			defaultBranch = cmp.Or(strings.TrimSpace(attachResp.Probe.DefaultBranch), defaultBranch)
+			dirty = attachResp.Probe.Dirty
+		}
+		h.upsertMeshPeerAttachedWorkspace(targetNodeID, cluster.PeerWorkspace{
+			ID:              attachResp.WorkspaceID,
+			Name:            filepath.Base(wsPath),
+			Path:            wsPath,
+			ProjectID:       proj.ID,
+			DefaultBranch:   defaultBranch,
+			CurrentBranch:   branch,
+			Dirty:           dirty,
+			SyncEnabled:     cloneBoolPtrHub(req.SyncEnabled),
+			AutoFastForward: strings.ToLower(strings.TrimSpace(req.AutoFastForward)),
+			ShadowWIP:       cloneBoolPtrHub(req.ShadowWIP),
+		})
 		shadowWIP := proj.Sync.ShadowWIP
 		if req.ShadowWIP != nil {
 			shadowWIP = *req.ShadowWIP
 		}
-		syncRes, _, syncErr := h.nodes.Call(ctx, targetNodeID, "project_sync", node.ProjectSyncArgs{ProjectID: proj.ID, WorkspaceID: attachResp.WorkspaceID, Direction: "push", RemoteName: project.DefaultRemoteName, RelayMode: proj.Relay.EffectiveMode(), RelayURL: proj.Relay.URL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: proj.Relay.CredEnvVar, ShadowWIP: &shadowWIP, ExpectedRoot: proj.RootCommit}, 90*time.Second)
-		wsPath, branch, dirty := "", "", false
-		if attachResp.Probe != nil {
-			wsPath, branch, dirty = attachResp.Probe.RepoRoot, attachResp.Probe.CurrentBranch, attachResp.Probe.Dirty
-		}
+		syncRes, syncErr := h.callRemoteProjectRPC(ctx, targetNodeID, "project_sync", node.ProjectSyncArgs{ProjectID: proj.ID, WorkspaceID: attachResp.WorkspaceID, Direction: "push", RemoteName: project.DefaultRemoteName, RelayMode: proj.Relay.EffectiveMode(), RelayURL: proj.Relay.URL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: proj.Relay.CredEnvVar, ShadowWIP: &shadowWIP, ExpectedRoot: proj.RootCommit}, 90*time.Second)
 		if syncErr != nil {
 			h.recordMountSync(proj.ID, targetNodeID, wsPath, branch, dirty, syncErr)
 		} else if syncRes != nil && !syncRes.OK {
@@ -1684,10 +1694,7 @@ func (h *Hub) CheckoutProject(ctx context.Context, id string, req ProjectCheckou
 		return &ProjectCheckoutResponse{CheckoutResult: *res, WorkspaceID: wsID, NodeID: localNodeID}, nil
 	}
 	targetNodeID := strings.TrimSpace(req.NodeID)
-	if h.nodes == nil {
-		return nil, fmt.Errorf("node %q is offline: %w", targetNodeID, ErrNodeOffline)
-	}
-	if info, found := h.nodes.Get(targetNodeID); !found || !info.Connected {
+	if !h.isRemoteProjectNodeOnline(targetNodeID) {
 		return nil, fmt.Errorf("node %q is offline: %w", targetNodeID, ErrNodeOffline)
 	}
 	if proj.Relay.EffectiveMode() == project.RelayModeHubMirror && h.mirrors != nil {
@@ -1696,7 +1703,7 @@ func (h *Hub) CheckoutProject(ctx context.Context, id string, req ProjectCheckou
 		}
 		h.invalidateMirrorDigest(proj.ID)
 	}
-	rpcRes, _, err := h.nodes.Call(ctx, targetNodeID, "project_checkout", node.ProjectCheckoutArgs{ProjectID: proj.ID, TargetDir: targetDir, WorkspaceName: strings.TrimSpace(req.WorkspaceName), UpstreamURL: upstreamURL, UpstreamCredEnv: upstreamCred, AllowUpstream: req.AllowUpstream, RelayMode: proj.Relay.EffectiveMode(), RelayURL: proj.Relay.URL, RefNamespace: proj.Relay.EffectiveRefNamespace(), RelayCredEnv: proj.Relay.CredEnvVar, FromRef: strings.TrimSpace(req.FromRef), Branch: strings.TrimSpace(req.Branch), ExpectedRoot: proj.RootCommit, RegisterWorkspace: req.RegisterWorkspace}, 2*time.Minute)
+	rpcRes, err := h.callRemoteProjectRPC(ctx, targetNodeID, "project_checkout", node.ProjectCheckoutArgs{ProjectID: proj.ID, TargetDir: targetDir, WorkspaceName: strings.TrimSpace(req.WorkspaceName), UpstreamURL: upstreamURL, UpstreamCredEnv: upstreamCred, AllowUpstream: req.AllowUpstream, RelayMode: proj.Relay.EffectiveMode(), RelayURL: proj.Relay.URL, RefNamespace: proj.Relay.EffectiveRefNamespace(), RelayCredEnv: proj.Relay.CredEnvVar, FromRef: strings.TrimSpace(req.FromRef), Branch: strings.TrimSpace(req.Branch), ExpectedRoot: proj.RootCommit, RegisterWorkspace: req.RegisterWorkspace}, 2*time.Minute)
 	if err != nil {
 		return nil, err
 	}
@@ -1709,6 +1716,17 @@ func (h *Hub) CheckoutProject(ctx context.Context, id string, req ProjectCheckou
 	}
 	if out.Checkout == nil {
 		return nil, errors.New("empty checkout response from remote node")
+	}
+	if req.RegisterWorkspace == nil || *req.RegisterWorkspace {
+		wsName := cmp.Or(strings.TrimSpace(req.WorkspaceName), filepath.Base(out.Checkout.TargetDir))
+		h.upsertMeshPeerAttachedWorkspace(targetNodeID, cluster.PeerWorkspace{
+			ID:            out.WorkspaceID,
+			Name:          wsName,
+			Path:          out.Checkout.TargetDir,
+			ProjectID:     proj.ID,
+			DefaultBranch: out.Checkout.CurrentBranch,
+			CurrentBranch: out.Checkout.CurrentBranch,
+		})
 	}
 	h.broadcast(Event{Type: "projects_changed", Payload: map[string]any{"projectId": proj.ID, "action": "checked_out"}})
 	return &ProjectCheckoutResponse{CheckoutResult: *out.Checkout, WorkspaceID: out.WorkspaceID, NodeID: targetNodeID}, nil
@@ -1798,19 +1816,37 @@ func (h *Hub) SyncProject(ctx context.Context, id string, req ProjectSyncRequest
 		}
 		targets, matchedFilter[localNodeID] = append(targets, syncTarget{isLocal: true, nodeID: localNodeID, wsID: ws.ID, path: ws.Path, autoFF: autoFF, shadowWIP: sw}), true
 	}
+	seenRemoteNodes := make(map[string]bool)
+	matchFilterKey := func(id, name string) (string, bool) {
+		if !hasFilter {
+			return id, true
+		}
+		if filterNodes[id] {
+			return id, true
+		}
+		for fid := range filterNodes {
+			if strings.EqualFold(fid, id) || (name != "" && strings.EqualFold(fid, name)) {
+				return fid, true
+			}
+		}
+		return "", false
+	}
 	if h.nodes != nil {
 		for _, n := range h.nodes.List() {
+			seenRemoteNodes[strings.ToLower(strings.TrimSpace(n.ID))] = true
 			for _, ws := range n.Workspaces {
 				if strings.TrimSpace(ws.ProjectID) != proj.ID {
 					continue
 				}
-				if hasFilter && !filterNodes[n.ID] {
+				fKey, matched := matchFilterKey(n.ID, n.Name)
+				if !matched {
 					continue
 				}
-				if !hasFilter && (!n.Connected || !ws.IsSyncEnabled()) {
+				online := n.Connected || h.isRemoteProjectNodeOnline(n.ID)
+				if !hasFilter && (!online || !ws.IsSyncEnabled()) {
 					continue
 				}
-				if matchedFilter[n.ID] = true; !n.Connected {
+				if matchedFilter[fKey] = true; !online {
 					resp.Nodes = append(resp.Nodes, ProjectNodeSyncResult{NodeID: n.ID, OK: false, Error: ErrNodeOffline.Error()})
 					continue
 				}
@@ -1827,6 +1863,42 @@ func (h *Hub) SyncProject(ctx context.Context, id string, req ProjectSyncRequest
 				}
 				targets = append(targets, syncTarget{isLocal: false, nodeID: n.ID, wsID: ws.ID, path: ws.Path, autoFF: autoFF, shadowWIP: sw})
 			}
+		}
+	}
+	for _, peer := range h.snapshotMeshPeerWorkspaces() {
+		if seenRemoteNodes[strings.ToLower(strings.TrimSpace(peer.PeerID))] {
+			continue
+		}
+		seenRemoteNodes[strings.ToLower(strings.TrimSpace(peer.PeerID))] = true
+		for _, ws := range peer.Workspaces {
+			if strings.TrimSpace(ws.ProjectID) != proj.ID {
+				continue
+			}
+			fKey, matched := matchFilterKey(peer.PeerID, peer.PeerName)
+			if !matched {
+				continue
+			}
+			online := peer.Online || h.isRemoteProjectNodeOnline(peer.PeerID)
+			syncEnabled := ws.SyncEnabled == nil || *ws.SyncEnabled
+			if !hasFilter && (!online || !syncEnabled) {
+				continue
+			}
+			if matchedFilter[fKey] = true; !online {
+				resp.Nodes = append(resp.Nodes, ProjectNodeSyncResult{NodeID: peer.PeerID, OK: false, Error: ErrNodeOffline.Error()})
+				continue
+			}
+			autoFF := strings.ToLower(strings.TrimSpace(req.AutoFastForward))
+			if autoFF == "" {
+				autoFF = strings.ToLower(strings.TrimSpace(ws.AutoFastForward))
+			}
+			if autoFF == "" {
+				autoFF = proj.Sync.EffectiveAutoFastForward()
+			}
+			sw := proj.Sync.ShadowWIP
+			if ws.ShadowWIP != nil {
+				sw = *ws.ShadowWIP
+			}
+			targets = append(targets, syncTarget{isLocal: false, nodeID: peer.PeerID, wsID: ws.ID, path: ws.Path, autoFF: autoFF, shadowWIP: sw})
 		}
 	}
 	if hasFilter {
@@ -1870,7 +1942,7 @@ func (h *Hub) SyncProject(ctx context.Context, id string, req ProjectSyncRequest
 				}
 			} else {
 				sw, swUntracked := t.shadowWIP, proj.Sync.IsShadowWIPUntracked()
-				if rpcRes, _, err := h.nodes.Call(ctx, t.nodeID, "project_sync", node.ProjectSyncArgs{ProjectID: proj.ID, WorkspaceID: t.wsID, Direction: "push", RemoteName: project.DefaultRemoteName, RelayMode: proj.Relay.EffectiveMode(), RelayURL: proj.Relay.URL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: proj.Relay.CredEnvVar, ShadowWIP: &sw, ShadowWIPUntracked: &swUntracked, ExpectedRoot: proj.RootCommit}, 90*time.Second); err != nil {
+				if rpcRes, err := h.callRemoteProjectRPC(ctx, t.nodeID, "project_sync", node.ProjectSyncArgs{ProjectID: proj.ID, WorkspaceID: t.wsID, Direction: "push", RemoteName: project.DefaultRemoteName, RelayMode: proj.Relay.EffectiveMode(), RelayURL: proj.Relay.URL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: proj.Relay.CredEnvVar, ShadowWIP: &sw, ShadowWIPUntracked: &swUntracked, ExpectedRoot: proj.RootCommit}, 90*time.Second); err != nil {
 					resultByIdx[i].OK, resultByIdx[i].Error = false, err.Error()
 					h.recordMountSync(proj.ID, t.nodeID, t.path, "", false, err)
 				} else if !rpcRes.OK {
@@ -1903,7 +1975,7 @@ func (h *Hub) SyncProject(ctx context.Context, id string, req ProjectSyncRequest
 					}
 				}
 			} else {
-				if rpcRes, _, err := h.nodes.Call(ctx, t.nodeID, "project_sync", node.ProjectSyncArgs{ProjectID: proj.ID, WorkspaceID: t.wsID, Direction: "fetch", RemoteName: project.DefaultRemoteName, RelayMode: proj.Relay.EffectiveMode(), RelayURL: proj.Relay.URL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: proj.Relay.CredEnvVar, AutoFastForward: t.autoFF, ExpectedRoot: proj.RootCommit}, 90*time.Second); err != nil {
+				if rpcRes, err := h.callRemoteProjectRPC(ctx, t.nodeID, "project_sync", node.ProjectSyncArgs{ProjectID: proj.ID, WorkspaceID: t.wsID, Direction: "fetch", RemoteName: project.DefaultRemoteName, RelayMode: proj.Relay.EffectiveMode(), RelayURL: proj.Relay.URL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: proj.Relay.CredEnvVar, AutoFastForward: t.autoFF, ExpectedRoot: proj.RootCommit}, 90*time.Second); err != nil {
 					if resultByIdx[i].OK = false; resultByIdx[i].Error != "" {
 						resultByIdx[i].Error += "; " + err.Error()
 					} else {
@@ -3074,17 +3146,13 @@ func (h *Hub) resolveProjectForMount(deviceID, workspaceID, workdir string) (pro
 		}
 		return project.ProjectConfig{}, "", false
 	}
-	if h.nodes != nil {
-		if info, ok := h.nodes.Get(strings.TrimSpace(deviceID)); ok {
-			for _, ws := range info.Workspaces {
-				if strings.TrimSpace(ws.ProjectID) == "" {
-					continue
-				}
-				if matched := (wsID != "" && ws.ID == wsID) || (cleanDir != "" && filepath.Clean(ws.Path) == filepath.Clean(workdir)); matched {
-					if proj, ok := h.findProjectConfig(ws.ProjectID); ok {
-						return proj, ws.Path, true
-					}
-				}
+	for _, ws := range h.findRemoteNodeWorkspaces(deviceID) {
+		if strings.TrimSpace(ws.ProjectID) == "" {
+			continue
+		}
+		if matched := (wsID != "" && ws.ID == wsID) || (cleanDir != "" && filepath.Clean(ws.Path) == filepath.Clean(workdir)); matched {
+			if proj, ok := h.findProjectConfig(ws.ProjectID); ok {
+				return proj, ws.Path, true
 			}
 		}
 	}
@@ -3144,7 +3212,7 @@ func (h *Hub) prepareTaskProjectHandoff(ctx context.Context, req taskProjectHand
 		}
 	}
 	isLocalTarget := h.isLocalNodeTarget(req.DeviceID)
-	var targetRemoteNode node.NodeInfo
+	targetRemoteNodeID := strings.TrimSpace(req.DeviceID)
 	if isLocalTarget {
 		var matched *config.NodeWorkspaceConfig
 		for _, ws := range h.snapshotLocalWorkspaces() {
@@ -3165,17 +3233,13 @@ func (h *Hub) prepareTaskProjectHandoff(ctx context.Context, req taskProjectHand
 			resolvedWorkdir, resolvedWSID = cmp.Or(resolvedWorkdir, matched.Path), cmp.Or(resolvedWSID, matched.ID)
 		}
 	} else {
-		if h.nodes == nil {
+		if !h.isRemoteProjectNodeOnline(targetRemoteNodeID) {
 			return nil, fmt.Errorf("node %q is offline: %w", req.DeviceID, ErrNodeOffline)
 		}
-		info, found := h.nodes.Get(strings.TrimSpace(req.DeviceID))
-		if !found || !info.Connected {
-			return nil, fmt.Errorf("node %q is offline: %w", req.DeviceID, ErrNodeOffline)
-		}
-		targetRemoteNode = info
-		var matchedWS *node.NodeWorkspace
-		for i := range info.Workspaces {
-			ws := info.Workspaces[i]
+		remoteWorkspaces := h.findRemoteNodeWorkspaces(targetRemoteNodeID)
+		var matchedWS *remoteNodeWorkspace
+		for i := range remoteWorkspaces {
+			ws := remoteWorkspaces[i]
 			if strings.TrimSpace(ws.ProjectID) != proj.ID {
 				continue
 			}
@@ -3219,7 +3283,7 @@ func (h *Hub) prepareTaskProjectHandoff(ctx context.Context, req taskProjectHand
 		}
 	} else {
 		fctx, fcancel := context.WithTimeout(ctx, handoffFlushFetchTimeout)
-		rpcRes, _, ferr := h.nodes.Call(fctx, targetRemoteNode.ID, "project_sync", node.ProjectSyncArgs{
+		rpcRes, ferr := h.callRemoteProjectRPC(fctx, targetRemoteNodeID, "project_sync", node.ProjectSyncArgs{
 			ProjectID:    proj.ID,
 			WorkspaceID:  resolvedWSID,
 			Path:         resolvedWorkdir,
@@ -3233,9 +3297,9 @@ func (h *Hub) prepareTaskProjectHandoff(ctx context.Context, req taskProjectHand
 		}, handoffFlushFetchTimeout)
 		fcancel()
 		if ferr != nil {
-			log.Printf("[projects] handoff fetch skipped project=%s node=%s err=%s", proj.ID, targetRemoteNode.ID, compactLogError(ferr))
+			log.Printf("[projects] handoff fetch skipped project=%s node=%s err=%s", proj.ID, targetRemoteNodeID, compactLogError(ferr))
 		} else if rpcRes == nil || !rpcRes.OK {
-			log.Printf("[projects] handoff fetch deferred project=%s node=%s err=%v", proj.ID, targetRemoteNode.ID, parseNodeRPCError(rpcRes, "remote fetch failed"))
+			log.Printf("[projects] handoff fetch deferred project=%s node=%s err=%v", proj.ID, targetRemoteNodeID, parseNodeRPCError(rpcRes, "remote fetch failed"))
 		}
 	}
 
@@ -3318,6 +3382,24 @@ func (h *Hub) handoffFlushOtherPeersForProject(ctx context.Context, proj project
 					addCand(n.ID, false)
 					break
 				}
+			}
+		}
+	}
+	for _, peer := range h.snapshotMeshPeerWorkspaces() {
+		if !peer.Online && !h.isRemoteProjectNodeOnline(peer.PeerID) {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(peer.PeerID), targetCanon) {
+			continue
+		}
+		for _, ws := range peer.Workspaces {
+			if strings.TrimSpace(ws.ProjectID) != proj.ID {
+				continue
+			}
+			syncEnabled := ws.SyncEnabled == nil || *ws.SyncEnabled
+			if syncEnabled || (explicitSrcNode != "" && strings.EqualFold(peer.PeerID, explicitSrcNode)) {
+				addCand(peer.PeerID, false)
+				break
 			}
 		}
 	}
@@ -3410,15 +3492,12 @@ func (h *Hub) handoffPushSinglePeer(ctx context.Context, proj project.ProjectCon
 		}
 		return pushedAny
 	}
-	if h.nodes == nil {
-		return false
-	}
-	info, ok := h.nodes.Get(strings.TrimSpace(nodeID))
-	if !ok || !info.Connected || info.Reconnecting {
+	targetID := strings.TrimSpace(nodeID)
+	if !h.isRemoteProjectNodeOnline(targetID) {
 		return false
 	}
 	pushedAny := false
-	for _, ws := range info.Workspaces {
+	for _, ws := range h.findRemoteNodeWorkspaces(targetID) {
 		if strings.TrimSpace(ws.ProjectID) != proj.ID {
 			continue
 		}
@@ -3430,7 +3509,7 @@ func (h *Hub) handoffPushSinglePeer(ctx context.Context, proj project.ProjectCon
 			sw = true
 		}
 		swUntracked := proj.Sync.IsShadowWIPUntracked()
-		rpcRes, _, err := h.nodes.Call(ctx, info.ID, "project_sync", node.ProjectSyncArgs{
+		rpcRes, err := h.callRemoteProjectRPC(ctx, targetID, "project_sync", node.ProjectSyncArgs{
 			ProjectID:          proj.ID,
 			WorkspaceID:        ws.ID,
 			Direction:          "push",
@@ -3444,11 +3523,11 @@ func (h *Hub) handoffPushSinglePeer(ctx context.Context, proj project.ProjectCon
 			ExpectedRoot:       proj.RootCommit,
 		}, handoffFlushPushTimeout)
 		if err != nil {
-			log.Printf("[projects] handoff flush push skipped project=%s node=%s err=%s", proj.ID, info.ID, compactLogError(err))
+			log.Printf("[projects] handoff flush push skipped project=%s node=%s err=%s", proj.ID, targetID, compactLogError(err))
 			continue
 		}
 		if rpcRes == nil || !rpcRes.OK {
-			log.Printf("[projects] handoff flush push deferred project=%s node=%s err=%v", proj.ID, info.ID, parseNodeRPCError(rpcRes, "remote push failed"))
+			log.Printf("[projects] handoff flush push deferred project=%s node=%s err=%v", proj.ID, targetID, parseNodeRPCError(rpcRes, "remote push failed"))
 			continue
 		}
 		var pushOut struct {
@@ -3458,7 +3537,7 @@ func (h *Hub) handoffPushSinglePeer(ctx context.Context, proj project.ProjectCon
 		}
 		if strings.TrimSpace(rpcRes.Output) != "" && json.Unmarshal([]byte(rpcRes.Output), &pushOut) == nil {
 			if pushOut.Deferred {
-				log.Printf("[projects] handoff flush push deferred project=%s node=%s busyOp=%s", proj.ID, info.ID, pushOut.BusyOp)
+				log.Printf("[projects] handoff flush push deferred project=%s node=%s busyOp=%s", proj.ID, targetID, pushOut.BusyOp)
 				continue
 			}
 			if pushOut.Pushed {
@@ -3767,6 +3846,14 @@ func (h *Hub) knownProjectNodes(projectID string) map[string]bool {
 			}
 		}
 	}
+	for _, peer := range h.snapshotMeshPeerWorkspaces() {
+		for _, ws := range peer.Workspaces {
+			if strings.TrimSpace(ws.ProjectID) == projectID {
+				out[peer.PeerID] = true
+				break
+			}
+		}
+	}
 	return out
 }
 func extractSourceNodeFromRef(fromRef, refNamespace string, knownNodes map[string]bool) string {
@@ -3813,14 +3900,11 @@ func (h *Hub) bestEffortPushNodeForProject(ctx context.Context, proj project.Pro
 		}
 		return
 	}
-	if h.nodes == nil {
+	targetID := strings.TrimSpace(nodeID)
+	if !h.isRemoteProjectNodeOnline(targetID) {
 		return
 	}
-	info, ok := h.nodes.Get(strings.TrimSpace(nodeID))
-	if !ok || !info.Connected {
-		return
-	}
-	for _, ws := range info.Workspaces {
+	for _, ws := range h.findRemoteNodeWorkspaces(targetID) {
 		if strings.TrimSpace(ws.ProjectID) != proj.ID {
 			continue
 		}
@@ -3829,7 +3913,7 @@ func (h *Hub) bestEffortPushNodeForProject(ctx context.Context, proj project.Pro
 			sw = *ws.ShadowWIP
 		}
 		swUntracked := proj.Sync.IsShadowWIPUntracked()
-		_, _, _ = h.nodes.Call(ctx, info.ID, "project_sync", node.ProjectSyncArgs{ProjectID: proj.ID, WorkspaceID: ws.ID, Direction: "push", RemoteName: project.DefaultRemoteName, RelayMode: proj.Relay.EffectiveMode(), RelayURL: proj.Relay.URL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: proj.Relay.CredEnvVar, ShadowWIP: &sw, ShadowWIPUntracked: &swUntracked, ExpectedRoot: proj.RootCommit}, 20*time.Second)
+		_, _ = h.callRemoteProjectRPC(ctx, targetID, "project_sync", node.ProjectSyncArgs{ProjectID: proj.ID, WorkspaceID: ws.ID, Direction: "push", RemoteName: project.DefaultRemoteName, RelayMode: proj.Relay.EffectiveMode(), RelayURL: proj.Relay.URL, RefNamespace: proj.Relay.EffectiveRefNamespace(), CredEnvVar: proj.Relay.CredEnvVar, ShadowWIP: &sw, ShadowWIPUntracked: &swUntracked, ExpectedRoot: proj.RootCommit}, 20*time.Second)
 	}
 }
 func (h *Hub) triggerBestEffortProjectPush(projectID, deviceID, workspaceID, workdir string) {
@@ -3989,14 +4073,17 @@ func (h *Hub) BuildBotProjectsContext(botID string) string {
 	}
 	localID, localWorkspaces := h.localProjectNodeID(), h.snapshotLocalWorkspaces()
 	var onlineNodes []node.NodeInfo
+	seenOnlineNodes := make(map[string]bool)
 	if h.nodes != nil {
 		for _, n := range h.nodes.List() {
 			if n.Connected {
 				onlineNodes = append(onlineNodes, n)
+				seenOnlineNodes[strings.ToLower(strings.TrimSpace(n.ID))] = true
 			}
 		}
 		sort.Slice(onlineNodes, func(i, j int) bool { return onlineNodes[i].ID < onlineNodes[j].ID })
 	}
+	meshPeers := h.snapshotMeshPeerWorkspaces()
 	lines := make([]string, 0, len(accessible)*2+2)
 	lines = append(lines, "## Projects")
 	for _, proj := range accessible {
@@ -4029,6 +4116,20 @@ func (h *Hub) BuildBotProjectsContext(botID string) string {
 					continue
 				}
 				mounts = append(mounts, mountSummary{isLocal: false, nodeID: n.ID, workspaceID: ws.ID, path: ws.Path})
+			}
+		}
+		for _, peer := range meshPeers {
+			if seenOnlineNodes[strings.ToLower(strings.TrimSpace(peer.PeerID))] {
+				continue
+			}
+			if !peer.Online && !h.isRemoteProjectNodeOnline(peer.PeerID) {
+				continue
+			}
+			for _, ws := range peer.Workspaces {
+				if strings.TrimSpace(ws.ProjectID) != proj.ID {
+					continue
+				}
+				mounts = append(mounts, mountSummary{isLocal: false, nodeID: peer.PeerID, workspaceID: ws.ID, path: ws.Path})
 			}
 		}
 		sort.Slice(mounts, func(i, j int) bool {

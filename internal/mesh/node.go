@@ -21,7 +21,7 @@ import (
 
 type StreamKind byte
 
-const StreamControlRPC, StreamEventSync, StreamAgentTurn, StreamBlobCAS, StreamGitPack, StreamSSH, StreamPTY, StreamHTTP, StreamPQCAuth, StreamEmbedding, StreamPortProxy, StreamTaskTrace, StreamDesktopVideo, StreamDiagLog StreamKind = 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E
+const StreamControlRPC, StreamEventSync, StreamAgentTurn, StreamBlobCAS, StreamGitPack, StreamSSH, StreamPTY, StreamHTTP, StreamPQCAuth, StreamEmbedding, StreamPortProxy, StreamTaskTrace, StreamDesktopVideo, StreamDiagLog, StreamProjectRPC StreamKind = 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F
 const streamHeaderReadTimeout = 5 * time.Second
 const maxPendingPrePQCStreams = 8
 const errCodeNodeClosing, errCodePQCAuthFailed, errCodePeerRevoked quic.ApplicationErrorCode = 0x00, 0x401, 0x403
@@ -60,11 +60,13 @@ func (k StreamKind) String() string {
 		return "desktop_video"
 	case StreamDiagLog:
 		return "diag_log"
+	case StreamProjectRPC:
+		return "project_rpc"
 	default:
 		return fmt.Sprintf("unknown(0x%02x)", byte(k))
 	}
 }
-func (k StreamKind) IsValid() bool { return k >= StreamControlRPC && k <= StreamDiagLog }
+func (k StreamKind) IsValid() bool { return k >= StreamControlRPC && k <= StreamProjectRPC }
 
 type StreamHandler func(ctx context.Context, peer PeerID, stream io.ReadWriteCloser)
 type DatagramHandler func(peer PeerID, hdr DatagramHeader, payload []byte)
