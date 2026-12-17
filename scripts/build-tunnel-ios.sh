@@ -17,6 +17,26 @@ else
   echo "ERROR: neither shasum nor sha256sum is available" >&2
   exit 1
 fi
+compute_hash() {
+  (
+    cd "$ROOT"
+    printf '%s\n%s\n%s\n%s\nIOS_UNIVERSAL_SIM=%s\n' "${GO_VERSION:-$(go version)}" "$IOS_SDK" "$SIM_SDK" "$GO_TAGS" "$IOS_UNIVERSAL_SIM"
+    local -a src_dirs=()
+    local d
+    for d in cmd/libbothub internal/tunnel internal/mesh; do
+      [ -d "$d" ] && src_dirs+=("$d")
+    done
+    if [ "${#src_dirs[@]}" -gt 0 ]; then
+      find "${src_dirs[@]}" -type f -name '*.go' -print0 \
+        | LC_ALL=C sort -z \
+        | xargs -0 "${SHA256_CMD[@]}"
+    fi
+    "${SHA256_CMD[@]}" go.mod go.sum scripts/build-tunnel-ios.sh
+    if [ -f "$TAGS_FILE" ]; then
+      "${SHA256_CMD[@]}" scripts/go-build-tags.txt
+    fi
+  ) | "${SHA256_CMD[@]}" | awk '{print $1}'
+}
 
 HASH_FILE="$OUT_BASE/.build-hash"
 FAST_STAMP="$OUT_BASE/.fast-fp"
@@ -51,26 +71,6 @@ fi
 IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 SIM_SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
 GO_VERSION="$(go version)"
-compute_hash() {
-  (
-    cd "$ROOT"
-    printf '%s\n%s\n%s\n%s\nIOS_UNIVERSAL_SIM=%s\n' "$GO_VERSION" "$IOS_SDK" "$SIM_SDK" "$GO_TAGS" "$IOS_UNIVERSAL_SIM"
-    local -a src_dirs=()
-    local d
-    for d in cmd/libbothub internal/tunnel internal/mesh; do
-      [ -d "$d" ] && src_dirs+=("$d")
-    done
-    if [ "${#src_dirs[@]}" -gt 0 ]; then
-      find "${src_dirs[@]}" -type f -name '*.go' -print0 \
-        | LC_ALL=C sort -z \
-        | xargs -0 "${SHA256_CMD[@]}"
-    fi
-    "${SHA256_CMD[@]}" go.mod go.sum scripts/build-tunnel-ios.sh
-    if [ -f "$TAGS_FILE" ]; then
-      "${SHA256_CMD[@]}" scripts/go-build-tags.txt
-    fi
-  ) | "${SHA256_CMD[@]}" | awk '{print $1}'
-}
 copy_tree() {
   local src="$1" dst="$2"
   # Native APFS zero-copy clone first (avoids python3 startup overhead).

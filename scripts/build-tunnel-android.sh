@@ -60,6 +60,30 @@ else
   echo "ERROR: neither shasum nor sha256sum is available" >&2
   exit 1
 fi
+compute_hash() {
+  local extra_salt="${1:-${ABIS_NORM:-}}"
+  (
+    cd "$ROOT"
+    printf '%s\n%s\n%s\n%s\n' "${GO_VERSION:-$(go version)}" "$PREBUILT" "$GO_TAGS" "$extra_salt"
+    local -a src_dirs=()
+    local d
+    for d in cmd/libbothub internal/tunnel internal/mesh; do
+      [ -d "$d" ] && src_dirs+=("$d")
+    done
+    if [ "${#src_dirs[@]}" -gt 0 ]; then
+      find "${src_dirs[@]}" -type f -name '*.go' -print0 \
+        | LC_ALL=C sort -z \
+        | xargs -0 "${SHA256_CMD[@]}"
+    fi
+    "${SHA256_CMD[@]}" go.mod go.sum scripts/build-tunnel-android.sh
+    if [ -f "$TAGS_FILE" ]; then
+      "${SHA256_CMD[@]}" scripts/go-build-tags.txt
+    fi
+  ) | "${SHA256_CMD[@]}" | awk '{print $1}'
+}
+compute_base_hash() {
+  compute_hash "__base__"
+}
 if [ "$HOST_OS" = "darwin" ]; then
   STAT_FMT=(-f '%m:%z:%N')
 else
@@ -110,26 +134,6 @@ if [ "${FORCE_TUNNEL_REBUILD:-0}" != "1" ] && [ -f "$STAT_STAMP" ] && have_all_s
     exit 0
   fi
 fi
-compute_base_hash() {
-  (
-    cd "$ROOT"
-    printf '%s\n%s\n%s\n__base__\n' "$GO_VERSION" "$PREBUILT" "$GO_TAGS"
-    local -a src_dirs=()
-    local d
-    for d in cmd/libbothub internal/tunnel internal/mesh; do
-      [ -d "$d" ] && src_dirs+=("$d")
-    done
-    if [ "${#src_dirs[@]}" -gt 0 ]; then
-      find "${src_dirs[@]}" -type f -name '*.go' -print0 \
-        | LC_ALL=C sort -z \
-        | xargs -0 "${SHA256_CMD[@]}"
-    fi
-    "${SHA256_CMD[@]}" go.mod go.sum scripts/build-tunnel-android.sh
-    if [ -f "$TAGS_FILE" ]; then
-      "${SHA256_CMD[@]}" scripts/go-build-tags.txt
-    fi
-  ) | "${SHA256_CMD[@]}" | awk '{print $1}'
-}
 copy_tree() {
   local src="$1" dst="$2"
   if [ -x "$ROOT/scripts/build-cache.py" ] && python3 "$ROOT/scripts/build-cache.py" clone "$src" "$dst" 2>/dev/null; then
