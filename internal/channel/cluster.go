@@ -2320,6 +2320,9 @@ func (s *HTTPServer) handleClusterJoin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	if applyRes.Changed {
+		s.invalidatePortableExportCache()
+	}
 	if err := syncer.RebuildWorkspaceGlue(cfgSnap); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return

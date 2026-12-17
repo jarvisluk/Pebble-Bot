@@ -72,15 +72,106 @@ func (f *cachedDesktopFrame) rawBytes() ([]byte, error) {
 	return f.rawJPEG, f.rawErr
 }
 
+var unsafeJSONASCIITable = func() [256]byte {
+	var t [256]byte
+	for i := 0; i < 0x20; i++ {
+		t[i] = 1
+	}
+	for i := 0x7f; i < 256; i++ {
+		t[i] = 1
+	}
+	t['"'] = 1
+	t['\\'] = 1
+	t['<'] = 1
+	t['>'] = 1
+	t['&'] = 1
+	return t
+}()
+
+func isSafeJSONASCII(s string) bool {
+	i := 0
+	for ; i+8 <= len(s); i += 8 {
+		if (unsafeJSONASCIITable[s[i]] |
+			unsafeJSONASCIITable[s[i+1]] |
+			unsafeJSONASCIITable[s[i+2]] |
+			unsafeJSONASCIITable[s[i+3]] |
+			unsafeJSONASCIITable[s[i+4]] |
+			unsafeJSONASCIITable[s[i+5]] |
+			unsafeJSONASCIITable[s[i+6]] |
+			unsafeJSONASCIITable[s[i+7]]) != 0 {
+			return false
+		}
+	}
+	for ; i < len(s); i++ {
+		if unsafeJSONASCIITable[s[i]] != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func marshalFrameResultJSON(res desktop.FrameResult, rawJPEG []byte) ([]byte, error) {
+	if math.IsNaN(res.LogicalX) || math.IsInf(res.LogicalX, 0) ||
+		math.IsNaN(res.LogicalY) || math.IsInf(res.LogicalY, 0) ||
+		math.IsNaN(res.LogicalWidth) || math.IsInf(res.LogicalWidth, 0) ||
+		math.IsNaN(res.LogicalHeight) || math.IsInf(res.LogicalHeight, 0) ||
+		!isSafeJSONASCII(res.Backend) ||
+		(res.JPEGBase64 != "" && !isSafeJSONASCII(res.JPEGBase64)) {
+		if res.JPEGBase64 == "" && len(rawJPEG) > 0 {
+			res.JPEGBase64 = base64.StdEncoding.EncodeToString(rawJPEG)
+		}
+		return json.Marshal(res)
+	}
+	b64Len := len(res.JPEGBase64)
+	encodeRaw := b64Len == 0 && len(rawJPEG) > 0
+	if encodeRaw {
+		b64Len = base64.StdEncoding.EncodedLen(len(rawJPEG))
+	}
+	buf := make([]byte, 0, b64Len+len(res.Backend)+200)
+	buf = append(buf, `{"jpegBase64":"`...)
+	if encodeRaw {
+		start := len(buf)
+		buf = buf[:start+b64Len]
+		base64.StdEncoding.Encode(buf[start:], rawJPEG)
+	} else {
+		buf = append(buf, res.JPEGBase64...)
+	}
+	buf = append(buf, `","imageWidth":`...)
+	buf = strconv.AppendInt(buf, int64(res.ImageWidth), 10)
+	buf = append(buf, `,"imageHeight":`...)
+	buf = strconv.AppendInt(buf, int64(res.ImageHeight), 10)
+	buf = append(buf, `,"logicalX":`...)
+	buf = strconv.AppendFloat(buf, res.LogicalX, 'g', -1, 64)
+	buf = append(buf, `,"logicalY":`...)
+	buf = strconv.AppendFloat(buf, res.LogicalY, 'g', -1, 64)
+	buf = append(buf, `,"logicalWidth":`...)
+	buf = strconv.AppendFloat(buf, res.LogicalWidth, 'g', -1, 64)
+	buf = append(buf, `,"logicalHeight":`...)
+	buf = strconv.AppendFloat(buf, res.LogicalHeight, 'g', -1, 64)
+	buf = append(buf, `,"backend":"`...)
+	buf = append(buf, res.Backend...)
+	buf = append(buf, `","timestamp":`...)
+	buf = strconv.AppendInt(buf, res.Timestamp, 10)
+	buf = append(buf, '}')
+	return buf, nil
+}
+
 func (f *cachedDesktopFrame) jsonPayload() ([]byte, error) {
 	f.jsonOnce.Do(func() {
-		res := f.result
-		if res.JPEGBase64 == "" && len(f.rawJPEG) > 0 {
-			res.JPEGBase64 = base64.StdEncoding.EncodeToString(f.rawJPEG)
-		}
-		f.jsonBytes, f.jsonErr = json.Marshal(res)
+		f.jsonBytes, f.jsonErr = marshalFrameResultJSON(f.result, f.rawJPEG)
 	})
 	return f.jsonBytes, f.jsonErr
+}
+
+func formatFrameETag(prefix string, capturedAt int64, bodyLen int) string {
+	var buf [48]byte
+	b := append(buf[:0], `W/"`...)
+	b = append(b, prefix...)
+	b = strconv.AppendInt(b, capturedAt, 16)
+	b = append(b, '-')
+	b = strconv.AppendInt(b, int64(bodyLen), 16)
+	b = append(b, '"')
+	return string(b)
 }
 
 type desktopFrameCache struct {
@@ -89,17 +180,17 @@ type desktopFrameCache struct {
 	sf      singleflightGroup[desktopFrameCacheKey, *cachedDesktopFrame]
 }
 
-var serverFrameCaches sync.Map // map[*HTTPServer]*desktopFrameCache
-
 func (s *HTTPServer) frameCache() *desktopFrameCache {
-	if v, ok := serverFrameCaches.Load(s); ok {
-		return v.(*desktopFrameCache)
+	if fc := s.frameCachePtr.Load(); fc != nil {
+		return fc
 	}
 	fc := &desktopFrameCache{
 		entries: make(map[desktopFrameCacheKey]*cachedDesktopFrame, 8),
 	}
-	actual, _ := serverFrameCaches.LoadOrStore(s, fc)
-	return actual.(*desktopFrameCache)
+	if s.frameCachePtr.CompareAndSwap(nil, fc) {
+		return fc
+	}
+	return s.frameCachePtr.Load()
 }
 
 func (c *desktopFrameCache) put(key desktopFrameCacheKey, entry *cachedDesktopFrame) {
@@ -173,14 +264,50 @@ func (c *desktopFrameCache) getOrFetch(
 	return fresh, err
 }
 
+// queryParamFast extracts the first value for key from a URL RawQuery string
+// without allocating a url.Values map on the common ASCII path.
+func queryParamFast(rawQuery, key string) string {
+	for rawQuery != "" {
+		var part string
+		part, rawQuery, _ = strings.Cut(rawQuery, "&")
+		if part == "" {
+			continue
+		}
+		k, v, hasEq := strings.Cut(part, "=")
+		if k != key {
+			if strings.ContainsAny(k, "%+") {
+				if uk, err := url.QueryUnescape(k); err == nil && uk == key {
+					k = key
+				} else {
+					continue
+				}
+			} else {
+				continue
+			}
+		}
+		if !hasEq || v == "" {
+			return ""
+		}
+		if strings.ContainsAny(v, "%+") {
+			if uv, err := url.QueryUnescape(v); err == nil {
+				return uv
+			}
+		}
+		return v
+	}
+	return ""
+}
+
 func wantsRawJPEG(r *http.Request) bool {
 	if r == nil {
 		return false
 	}
-	if raw := strings.TrimSpace(r.URL.Query().Get("raw")); raw == "1" || strings.EqualFold(raw, "true") {
-		return true
+	if r.URL != nil && r.URL.RawQuery != "" {
+		if raw := strings.TrimSpace(queryParamFast(r.URL.RawQuery, "raw")); raw == "1" || strings.EqualFold(raw, "true") {
+			return true
+		}
 	}
-	return strings.Contains(strings.ToLower(r.Header.Get("Accept")), "image/jpeg")
+	return containsASCIIFold(r.Header.Get("Accept"), "image/jpeg")
 }
 
 func writeDesktopFrameResponse(w http.ResponseWriter, r *http.Request, frame *cachedDesktopFrame) {
@@ -191,6 +318,15 @@ func writeDesktopFrameResponse(w http.ResponseWriter, r *http.Request, frame *ca
 			return
 		}
 		h := w.Header()
+		if frame.capturedAt > 0 {
+			etag := formatFrameETag("dfr-", frame.capturedAt, len(raw))
+			h.Set("ETag", etag)
+			if r != nil && etagMatches(r.Header.Get("If-None-Match"), etag) {
+				h.Set("Cache-Control", "no-store")
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
+		}
 		h.Set("Content-Type", "image/jpeg")
 		h.Set("Cache-Control", "no-store")
 		h.Set("Content-Length", strconv.Itoa(len(raw)))
@@ -210,6 +346,15 @@ func writeDesktopFrameResponse(w http.ResponseWriter, r *http.Request, frame *ca
 		return
 	}
 	h := w.Header()
+	if frame.capturedAt > 0 {
+		etag := formatFrameETag("dfj-", frame.capturedAt, len(payload))
+		h.Set("ETag", etag)
+		if r != nil && etagMatches(r.Header.Get("If-None-Match"), etag) {
+			h.Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
 	h.Set("Content-Type", "application/json")
 	h.Set("Cache-Control", "no-store")
 	h.Set("Content-Length", strconv.Itoa(len(payload)))
@@ -219,9 +364,10 @@ func writeDesktopFrameResponse(w http.ResponseWriter, r *http.Request, frame *ca
 
 func (s *HTTPServer) handleDesktopFrame(w http.ResponseWriter, r *http.Request) {
 	target := s.resolveDesktopTarget(r, "")
-	spec, winID := desktop.ParseTarget(target), strings.TrimSpace(r.URL.Query().Get("windowId"))
-	maxDim, _ := strconv.Atoi(r.URL.Query().Get("maxDim"))
-	quality, _ := strconv.Atoi(r.URL.Query().Get("quality"))
+	rawQ := r.URL.RawQuery
+	spec, winID := desktop.ParseTarget(target), strings.TrimSpace(queryParamFast(rawQ, "windowId"))
+	maxDim, _ := strconv.Atoi(queryParamFast(rawQ, "maxDim"))
+	quality, _ := strconv.Atoi(queryParamFast(rawQ, "quality"))
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
 	selfHostID := s.selfHostID()

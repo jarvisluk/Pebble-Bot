@@ -6,8 +6,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -565,21 +565,42 @@ func compactBootstrapTasks(tasks []state.BotTask) []state.BotTask {
 	return out
 }
 
+func formatWeakSHA256ETag(sum [32]byte) string {
+	var buf [36]byte // W/" + 32 hex chars + "
+	buf[0], buf[1], buf[2] = 'W', '/', '"'
+	hex.Encode(buf[3:35], sum[:16])
+	buf[35] = '"'
+	return string(buf[:])
+}
+
 func writeJSONWithETag(w http.ResponseWriter, r *http.Request, v any) {
-	body, err := json.Marshal(v)
-	if err != nil {
+	buf := jsonBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer func() {
+		if buf.Cap() <= maxPooledJSONBufCap {
+			buf.Reset()
+			jsonBufPool.Put(buf)
+		}
+	}()
+	if err := json.NewEncoder(buf).Encode(v); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	sum := sha256.Sum256(body)
-	etag := fmt.Sprintf("W/\"%x\"", sum[:16])
-	w.Header().Set("ETag", etag)
-	w.Header().Set("Cache-Control", "no-cache")
+	body := buf.Bytes()
+	// Trim trailing newline added by json.Encoder to match json.Marshal byte-for-byte.
+	if len(body) > 0 && body[len(body)-1] == '\n' {
+		body = body[:len(body)-1]
+	}
+	etag := formatWeakSHA256ETag(sha256.Sum256(body))
+	h := w.Header()
+	h.Set("ETag", etag)
+	h.Set("Cache-Control", "no-cache")
 	if r != nil && etagMatches(r.Header.Get("If-None-Match"), etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
+	h.Set("Content-Type", "application/json")
+	h.Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(body)
 }

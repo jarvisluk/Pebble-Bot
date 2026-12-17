@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -95,19 +96,17 @@ type weightedObs struct {
 	isProbe    bool
 }
 
+var weightedObsSlicePool = sync.Pool{
+	New: func() any {
+		s := make([]weightedObs, 0, 256)
+		return &s
+	},
+}
+
 func RecomputeProfileForTarget(target Target, obs []Observation, now time.Time) Profile {
 	prior := LookupPrior(target)
-	filtered := obs
-	if floor := implicitShortMissFloorSec(prior); floor > 0 && len(obs) > 0 {
-		filtered = make([]Observation, 0, len(obs))
-		for _, o := range obs {
-			if o.Source == SourcePassive && !o.Hit && o.IdleSec >= 0 && o.IdleSec < floor {
-				continue
-			}
-			filtered = append(filtered, o)
-		}
-	}
-	p := RecomputeProfile(filtered, now)
+	floor := implicitShortMissFloorSec(prior)
+	p := recomputeProfileInternal(obs, now, floor)
 	if p.LowerBoundSec > 0 && p.UpperBoundSec == 0 && prior.Known && prior.TTLSec > p.EstimatedTTLSec {
 		p.EstimatedTTLSec = prior.TTLSec
 	}
@@ -116,21 +115,46 @@ func RecomputeProfileForTarget(target Target, obs []Observation, now time.Time) 
 	return p
 }
 func RecomputeProfile(obs []Observation, now time.Time) Profile {
+	return recomputeProfileInternal(obs, now, 0)
+}
+func recomputeProfileInternal(obs []Observation, now time.Time, shortMissFloorSec int) Profile {
 	if len(obs) == 0 {
 		return Profile{Status: StatusUnknown}
 	}
 	if now.IsZero() {
 		now = time.Now()
 	}
-	items := make([]weightedObs, 0, len(obs))
+	var stackItems [64]weightedObs
+	var pooledPtr *[]weightedObs
+	var items []weightedObs
+	if len(obs) <= len(stackItems) {
+		items = stackItems[:0]
+	} else {
+		pooledPtr = weightedObsSlicePool.Get().(*[]weightedObs)
+		buf := (*pooledPtr)[:0]
+		if cap(buf) < len(obs) {
+			buf = make([]weightedObs, 0, len(obs))
+		}
+		items = buf
+		defer func() {
+			if cap(items) <= 8192 {
+				*pooledPtr = items[:0]
+				weightedObsSlicePool.Put(pooledPtr)
+			}
+		}()
+	}
 	var totalWeight float64
 	var hasProbe bool
 	var lastProbedAt, lastObservedAt time.Time
-	for idx, o := range obs {
+	for idx := range obs {
+		o := &obs[idx]
 		if o.IdleSec < 0 {
 			continue
 		}
-		w := observationWeight(o, now)
+		if shortMissFloorSec > 0 && !o.Hit && o.IdleSec < shortMissFloorSec && o.Source == SourcePassive {
+			continue
+		}
+		w := observationWeight(*o, now)
 		isProbe := o.Source == SourceProbe
 		items = append(items, weightedObs{
 			idleSec: o.IdleSec,

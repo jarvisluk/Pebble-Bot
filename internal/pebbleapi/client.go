@@ -43,6 +43,7 @@ type Client struct {
 	taskID, taskKind, projectID, deviceID, rippleID, rippleAlias string
 	mu                                                           sync.Mutex
 	cachedToken                                                  string
+	cachedAuthHeader                                             string
 }
 
 func NewClient(opts Options) *Client {
@@ -63,7 +64,11 @@ func newClientResolved(resolved Options, explicitCoordApprove bool) *Client {
 	if resolved.Hop != nil {
 		hop = *resolved.Hop
 	}
-	return &Client{hubURL: resolved.HubURL, selfBotID: resolved.BotID, configPath: resolved.ConfigPath, httpClient: &http.Client{Timeout: defaultCRUDHTTPTimeout, Transport: newBaseTransport(defaultCRUDHeaderTimeout)}, longHTTPClient: &http.Client{Timeout: 0, Transport: newBaseTransport(0)}, policy: Policy{Role: resolved.Role, CoordinatorCanApprove: canApprove, SelfBotID: resolved.BotID, ScopedToken: strings.HasPrefix(strings.TrimSpace(resolved.Token), ScopedTokenPrefix) || strings.TrimSpace(resolved.TaskID) != ""}, explicitCoordApprove: explicitCoordApprove, hop: hop, taskID: resolved.TaskID, taskKind: resolved.TaskKind, projectID: resolved.ProjectID, deviceID: resolved.DeviceID, rippleID: resolved.RippleID, rippleAlias: resolved.RippleAlias, cachedToken: resolved.Token}
+	authHdr := ""
+	if resolved.Token != "" {
+		authHdr = "Bearer " + resolved.Token
+	}
+	return &Client{hubURL: resolved.HubURL, selfBotID: resolved.BotID, configPath: resolved.ConfigPath, httpClient: &http.Client{Timeout: defaultCRUDHTTPTimeout, Transport: newBaseTransport(defaultCRUDHeaderTimeout)}, longHTTPClient: &http.Client{Timeout: 0, Transport: newBaseTransport(0)}, policy: Policy{Role: resolved.Role, CoordinatorCanApprove: canApprove, SelfBotID: resolved.BotID, ScopedToken: strings.HasPrefix(strings.TrimSpace(resolved.Token), ScopedTokenPrefix) || strings.TrimSpace(resolved.TaskID) != ""}, explicitCoordApprove: explicitCoordApprove, hop: hop, taskID: resolved.TaskID, taskKind: resolved.TaskKind, projectID: resolved.ProjectID, deviceID: resolved.DeviceID, rippleID: resolved.RippleID, rippleAlias: resolved.RippleAlias, cachedToken: resolved.Token, cachedAuthHeader: authHdr}
 }
 func (c *Client) HubURL() string     { return c.hubURL }
 func (c *Client) SelfBotID() string  { return c.selfBotID }
@@ -175,25 +180,68 @@ func isExternalAgentTokenEndpoint(method, reqPath string) bool {
 	}
 	return false
 }
-func (c *Client) tokenForRequest(method, reqPath string) string {
+func (c *Client) tokenAndAuthHeaderForRequest(method, reqPath string) (string, string) {
 	c.mu.Lock()
 	if c.cachedToken == "" && c.configPath != "" && c.selfBotID == "" && !c.policy.ScopedToken && !c.policy.IsComputerUse() {
 		c.cachedToken = config.ReadAPIToken(c.configPath)
+		if c.cachedToken != "" {
+			c.cachedAuthHeader = "Bearer " + c.cachedToken
+		}
 	}
-	tok := c.cachedToken
+	tok, authHdr := c.cachedToken, c.cachedAuthHeader
 	c.mu.Unlock()
 	if tok == "" && c.selfBotID == "" && !c.policy.ScopedToken && !c.policy.IsComputerUse() && isExternalAgentTokenEndpoint(method, reqPath) {
-		return readLocalExternalAgentToken()
+		ext := readLocalExternalAgentToken()
+		if ext != "" {
+			return ext, "Bearer " + ext
+		}
+		return "", ""
 	}
+	return tok, authHdr
+}
+
+func (c *Client) tokenForRequest(method, reqPath string) string {
+	tok, _ := c.tokenAndAuthHeaderForRequest(method, reqPath)
 	return tok
 }
+
+func queryParamRaw(rawQuery, key string) string {
+	for rawQuery != "" {
+		var part string
+		part, rawQuery, _ = strings.Cut(rawQuery, "&")
+		if part == "" {
+			continue
+		}
+		k, v, hasEq := strings.Cut(part, "=")
+		if k != key {
+			if strings.ContainsAny(k, "%+") {
+				if uk, err := url.QueryUnescape(k); err == nil && uk == key {
+					k = key
+				} else {
+					continue
+				}
+			} else {
+				continue
+			}
+		}
+		if !hasEq || v == "" {
+			return ""
+		}
+		if strings.ContainsAny(v, "%+") {
+			if uv, err := url.QueryUnescape(v); err == nil {
+				return uv
+			}
+		}
+		return v
+	}
+	return ""
+}
+
 func isLongRunningEndpoint(method, path string) bool {
 	cleanPath, rawQuery, _ := strings.Cut(path, "?")
 	if cleanPath = strings.TrimRight(cleanPath, "/"); rawQuery != "" && strings.Contains(rawQuery, "wait") {
-		if q, err := url.ParseQuery(rawQuery); err == nil {
-			if w := strings.TrimSpace(q.Get("wait")); w != "" && w != "0" && !strings.EqualFold(w, "false") {
-				return true
-			}
+		if w := strings.TrimSpace(queryParamRaw(rawQuery, "wait")); w != "" && w != "0" && !strings.EqualFold(w, "false") {
+			return true
 		}
 	}
 	switch {
@@ -256,43 +304,82 @@ func (c *Client) clientForRequest(method, path string) *http.Client {
 	}
 	return c.httpClient
 }
+var apiReqBufPool = sync.Pool{
+	New: func() any { return bytes.NewBuffer(make([]byte, 0, 1024)) },
+}
+
+func readResponseBodySized(r io.Reader, contentLength int64) ([]byte, error) {
+	if contentLength == 0 {
+		return []byte{}, nil
+	}
+	if contentLength > 0 && contentLength <= 16<<20 {
+		buf := make([]byte, contentLength)
+		n, err := io.ReadFull(r, buf)
+		if err == nil {
+			return buf, nil
+		}
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return buf[:n], nil
+		}
+		return buf[:n], err
+	}
+	return io.ReadAll(r)
+}
+
 func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) ([]byte, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	var rawBody []byte
+	var reqBuf *bytes.Buffer
 	if payload != nil {
-		var err error
-		if rawBody, err = json.Marshal(payload); err != nil {
+		reqBuf = apiReqBufPool.Get().(*bytes.Buffer)
+		reqBuf.Reset()
+		if err := json.NewEncoder(reqBuf).Encode(payload); err != nil {
+			if reqBuf.Cap() <= 256<<10 {
+				reqBuf.Reset()
+				apiReqBufPool.Put(reqBuf)
+			}
 			return nil, err
 		}
+		rawBody = reqBuf.Bytes()
+		if len(rawBody) > 0 && rawBody[len(rawBody)-1] == '\n' {
+			rawBody = rawBody[:len(rawBody)-1]
+		}
+		defer func() {
+			if reqBuf.Cap() <= 256<<10 {
+				reqBuf.Reset()
+				apiReqBufPool.Put(reqBuf)
+			}
+		}()
 	}
 	hc := c.clientForRequest(method, path)
-	doOnce := func(tok string) (int, []byte, error) {
+	fullURL := c.hubURL + path
+	doOnce := func(authHdr string) (int, []byte, error) {
 		var bodyReader io.Reader
 		if rawBody != nil {
 			bodyReader = bytes.NewReader(rawBody)
 		}
-		req, err := http.NewRequestWithContext(ctx, method, c.hubURL+path, bodyReader)
+		req, err := http.NewRequestWithContext(ctx, method, fullURL, bodyReader)
 		if err != nil {
 			return 0, nil, err
 		}
 		if rawBody != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}
-		if tok != "" {
-			req.Header.Set("Authorization", "Bearer "+tok)
+		if authHdr != "" {
+			req.Header.Set("Authorization", authHdr)
 		}
 		resp, err := hc.Do(req)
 		if err != nil {
 			return 0, nil, fmt.Errorf("pebble API unreachable at %s (is `pebble serve` running?): %w", c.hubURL, err)
 		}
 		defer resp.Body.Close()
-		b, err := io.ReadAll(resp.Body)
+		b, err := readResponseBodySized(resp.Body, resp.ContentLength)
 		return resp.StatusCode, b, err
 	}
-	tok := c.tokenForRequest(method, path)
-	code, b, err := doOnce(tok)
+	tok, authHdr := c.tokenAndAuthHeaderForRequest(method, path)
+	code, b, err := doOnce(authHdr)
 	if err != nil && c.shouldRetryDialOnRestart() && isDialConnectError(err) {
 		for _, delay := range dialRetryBackoffs {
 			if ctx.Err() != nil {
@@ -307,7 +394,7 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 			if ctx.Err() != nil {
 				break
 			}
-			if code, b, err = doOnce(tok); err == nil || !isDialConnectError(err) {
+			if code, b, err = doOnce(authHdr); err == nil || !isDialConnectError(err) {
 				break
 			}
 		}
@@ -317,10 +404,12 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 	}
 	if code == http.StatusUnauthorized && c.configPath != "" && tok != "" && !strings.HasPrefix(strings.TrimSpace(tok), ScopedTokenPrefix) && !c.policy.IsComputerUse() {
 		if fresh := config.ReadAPIToken(c.configPath); fresh != "" && fresh != tok {
+			freshHdr := "Bearer " + fresh
 			c.mu.Lock()
 			c.cachedToken = fresh
+			c.cachedAuthHeader = freshHdr
 			c.mu.Unlock()
-			if code, b, err = doOnce(fresh); err != nil {
+			if code, b, err = doOnce(freshHdr); err != nil {
 				return nil, err
 			}
 		}

@@ -102,6 +102,8 @@ func (s *HTTPServer) scheduleFastPeerSync(kind, msgID string) {
 	}
 	if kind == "files" {
 		s.syncService().InvalidateManifestCache()
+	} else if kind == "portable" || kind == "settings" {
+		s.invalidatePortableExportCache()
 	}
 	if enabled, _ := s.hub.SyncAutoConfig(); !enabled || len(s.configuredPeerHosts()) == 0 {
 		return
@@ -296,17 +298,19 @@ func (s *HTTPServer) runFastPeerSyncBatch(ctx context.Context, doPortable, doSet
 		portableKind string
 	)
 	if !doFiles && (doPortable || doSettingsOnly) {
-		var bundle config.PortableBundle
 		if doPortable {
-			bundle = s.hub.ExportPortableBundle(svc.HostID())
 			portableKind = "full"
+			if entry, err := s.getOrBuildPortableExport(); err == nil && entry != nil {
+				portableHash = entry.snap.Bundle.ContentHash
+				portableRaw = entry.snap.JSONBytes
+			}
 		} else {
-			bundle = s.hub.ExportPortableSettingsBundle(svc.HostID())
+			bundle := s.hub.ExportPortableSettingsBundle(svc.HostID())
 			portableKind = "settings"
-		}
-		portableHash = bundle.ContentHash
-		if raw, err := json.Marshal(bundle); err == nil {
-			portableRaw = raw
+			portableHash = bundle.ContentHash
+			if raw, err := json.Marshal(bundle); err == nil {
+				portableRaw = raw
+			}
 		}
 	}
 

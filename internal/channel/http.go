@@ -75,6 +75,8 @@ type HTTPServer struct {
 	fallbackEngine                                      *desktop.EnginePool
 	syncOnce                                            sync.Once
 	syncSvc                                             *syncer.Syncer
+	portableCache                                       portableExportCache
+	frameCachePtr                                       atomic.Pointer[desktopFrameCache]
 	gitHandlerOnce                                      sync.Once
 	gitHandler                                          *project.SmartHTTPHandler
 	fleetOnce                                           sync.Once
@@ -976,18 +978,27 @@ func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return nil, nil, fmt.Errorf("response writer does not support hijacking")
 }
 
+var statusRecorderPool = sync.Pool{
+	New: func() any { return &statusRecorder{} },
+}
+
+var streamingAPIPathSubs = [...]string{
+	"/events", "/stream", "/video", "/audio", "/terminal", "/pty", "/ws",
+	"/desktop/v2", "/desktop/control", "/desktop/screen", "/debug/speedtest",
+}
+
 func isStreamingAPIPath(r *http.Request) bool {
 	if r == nil {
 		return true
 	}
-	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") || strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream") {
+	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") || containsASCIIFold(r.Header.Get("Accept"), "text/event-stream") {
 		return true
 	}
 	p := r.URL.Path
 	if !strings.HasPrefix(p, "/api/") {
 		return true
 	}
-	for _, sub := range []string{"/events", "/stream", "/video", "/audio", "/terminal", "/pty", "/ws", "/desktop/v2", "/desktop/control", "/desktop/screen", "/debug/speedtest"} {
+	for _, sub := range streamingAPIPathSubs {
 		if strings.Contains(p, sub) {
 			return true
 		}
@@ -1002,13 +1013,18 @@ func (s *HTTPServer) recordSlowAPI(next http.Handler) http.Handler {
 			return
 		}
 		start := time.Now()
-		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		rec := statusRecorderPool.Get().(*statusRecorder)
+		rec.ResponseWriter = w
+		rec.status = http.StatusOK
 		next.ServeHTTP(rec, r)
+		status := rec.status
+		rec.ResponseWriter = nil
+		statusRecorderPool.Put(rec)
 		if dur := time.Since(start); dur >= slowHTTPAPIThreshold {
 			s.logDiag("warn", "perf", fmt.Sprintf("slow_http_api %s %s (%dms)", r.Method, r.URL.Path, dur.Milliseconds()), map[string]string{
 				"method":     r.Method,
 				"path":       r.URL.Path,
-				"status":     strconv.Itoa(rec.status),
+				"status":     strconv.Itoa(status),
 				"durationMs": strconv.FormatInt(dur.Milliseconds(), 10),
 			})
 		}
@@ -1058,7 +1074,7 @@ func (s *HTTPServer) guard(next http.Handler) http.Handler {
 			r = r.WithContext(withAuthPrincipal(r.Context(), principal))
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
-			w.Header().Set(protocol.HeaderProtocol, strconv.Itoa(protocol.CurrentProtocol))
+			w.Header().Set(protocol.HeaderProtocol, currentProtocolHeaderVal)
 			w.Header().Set(protocol.HeaderVersion, protocol.AppVersion)
 			w.Header().Set("X-Pebble-H2C", "1")
 			w.Header().Set("X-Pebble-Accept-Gzip", "1")

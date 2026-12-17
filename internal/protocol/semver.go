@@ -2,7 +2,7 @@ package protocol
 
 import (
 	"fmt"
-	"strconv"
+	"math"
 	"strings"
 )
 
@@ -58,16 +58,24 @@ func ParseSemVer(raw string) (SemVer, bool) {
 	return SemVer{Major: maj, Minor: min, Patch: pat, Prerelease: pre, Normalized: s}, true
 }
 func parseSemVerUint(s string) (int, bool) {
-	if s == "" || (len(s) > 1 && s[0] == '0') {
+	n := len(s)
+	if n == 0 || (n > 1 && s[0] == '0') {
 		return 0, false
 	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
+	const maxDiv10 = math.MaxInt / 10
+	val := 0
+	for i := 0; i < n; i++ {
+		c := s[i]
+		if c < '0' || c > '9' {
 			return 0, false
 		}
+		d := int(c - '0')
+		if val > maxDiv10 || (val == maxDiv10 && d > math.MaxInt%10) {
+			return 0, false
+		}
+		val = val*10 + d
 	}
-	n, err := strconv.Atoi(s)
-	return n, err == nil && n >= 0
+	return val, true
 }
 func isValidSemVerPreID(id string) bool {
 	if id == "" {

@@ -192,6 +192,23 @@ func NormalizeCapabilities(in []string) []string {
 	if len(in) == 0 {
 		return nil
 	}
+	// Fast path: already trimmed, non-empty, strictly sorted and unique.
+	alreadyClean := true
+	prev := ""
+	for i, raw := range in {
+		if raw == "" || raw[0] <= ' ' || raw[len(raw)-1] <= ' ' {
+			alreadyClean = false
+			break
+		}
+		if i > 0 && raw <= prev {
+			alreadyClean = false
+			break
+		}
+		prev = raw
+	}
+	if alreadyClean {
+		return slices.Clone(in)
+	}
 	seen := make(map[string]struct{}, len(in))
 	out := make([]string, 0, len(in))
 	for _, raw := range in {

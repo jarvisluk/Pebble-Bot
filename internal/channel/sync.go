@@ -7,12 +7,12 @@ import (
 	"bot-hub/internal/syncer"
 	"bot-hub/internal/tunnel"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"hash/fnv"
 	"io"
 	"net/http"
 	"net/url"
@@ -53,7 +53,13 @@ func (s *HTTPServer) syncService() *syncer.Syncer {
 			store = s.hub.Store()
 		}
 		if s.syncSvc = syncer.NewWithStore(cfg, store); s.hub != nil {
-			s.syncSvc.SetApplyPortableFunc(s.hub.ApplyPortableBundle)
+			s.syncSvc.SetApplyPortableFunc(func(bundle config.PortableBundle) (bool, []string, []string, *config.HubConfig, error) {
+				changed, added, updated, cfgSnap, err := s.hub.ApplyPortableBundle(bundle)
+				if err == nil && changed {
+					s.invalidatePortableExportCache()
+				}
+				return changed, added, updated, cfgSnap, err
+			})
 			s.syncSvc.SetExportPortableFunc(s.hub.ExportPortableBundle)
 		}
 	})
@@ -72,11 +78,326 @@ func (s *HTTPServer) handleSyncStatus(w http.ResponseWriter, _ *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, syncStatusWithMesh{SyncStatus: s.syncService().Status(), MeshSync: s.meshSyncSnapshot()})
 }
+const (
+	portableExportFreshTTL = 5 * time.Second
+	portableExportStaleTTL = 30 * time.Second
+	maxPortablePostBytes   = 4 << 20
+	maxPooledPortableBuf   = 512 << 10
+)
+
+var (
+	portableUnchangedJSON = []byte("{\"ok\":true,\"changed\":false}\n")
+	portablePostBufPool   = sync.Pool{
+		New: func() any { return bytes.NewBuffer(make([]byte, 0, 8192)) },
+	}
+)
+
+type portableExportCacheEntry struct {
+	snap       syncer.PortableExportSnapshot
+	freshUntil time.Time
+	staleUntil time.Time
+
+	gzipOnce  sync.Once
+	gzipBytes []byte
+	gzipOK    bool
+}
+
+func (e *portableExportCacheEntry) gzipPayload() ([]byte, bool) {
+	if e == nil || len(e.snap.JSONBytes) < gzipMinBytes {
+		return nil, false
+	}
+	e.gzipOnce.Do(func() {
+		var buf bytes.Buffer
+		buf.Grow(len(e.snap.JSONBytes) / 3)
+		gz := gzipWriterPool.Get().(*gzip.Writer)
+		gz.Reset(&buf)
+		_, wErr := gz.Write(e.snap.JSONBytes)
+		cErr := gz.Close()
+		gz.Reset(io.Discard)
+		gzipWriterPool.Put(gz)
+		if wErr == nil && cErr == nil && buf.Len() > 0 && buf.Len() < len(e.snap.JSONBytes) {
+			e.gzipBytes = buf.Bytes()
+			e.gzipOK = true
+		}
+	})
+	return e.gzipBytes, e.gzipOK
+}
+
+type portableExportFlight struct {
+	done  chan struct{}
+	entry *portableExportCacheEntry
+	err   error
+}
+
+type portableExportCache struct {
+	mu           sync.RWMutex
+	gen          uint64
+	entry        *portableExportCacheEntry
+	flight       *portableExportFlight
+	bgRefreshing bool
+}
+
+func (s *HTTPServer) invalidatePortableExportCache() {
+	if s == nil {
+		return
+	}
+	s.portableCache.mu.Lock()
+	s.portableCache.gen++
+	s.portableCache.entry = nil
+	s.portableCache.mu.Unlock()
+}
+
+func (s *HTTPServer) refreshPortableExportAsync(startGen uint64) {
+	s.bgWG.Add(1)
+	go func() {
+		defer s.bgWG.Done()
+		svc := s.syncService()
+		snap, err := svc.ExportPortableCoalesced(s.hub.ExportPortableBundle)
+		now := time.Now()
+		s.portableCache.mu.Lock()
+		s.portableCache.bgRefreshing = false
+		if err == nil && s.portableCache.gen == startGen {
+			s.portableCache.entry = &portableExportCacheEntry{
+				snap:       snap,
+				freshUntil: now.Add(portableExportFreshTTL),
+				staleUntil: now.Add(portableExportFreshTTL + portableExportStaleTTL),
+			}
+		}
+		s.portableCache.mu.Unlock()
+	}()
+}
+
+func (s *HTTPServer) getOrBuildPortableExport() (*portableExportCacheEntry, error) {
+	now := time.Now()
+	s.portableCache.mu.RLock()
+	entry := s.portableCache.entry
+	if entry != nil && now.Before(entry.freshUntil) {
+		s.portableCache.mu.RUnlock()
+		return entry, nil
+	}
+	if entry != nil && now.Before(entry.staleUntil) {
+		needBg := !s.portableCache.bgRefreshing
+		gen := s.portableCache.gen
+		s.portableCache.mu.RUnlock()
+		if needBg {
+			s.portableCache.mu.Lock()
+			if !s.portableCache.bgRefreshing && s.portableCache.gen == gen {
+				s.portableCache.bgRefreshing = true
+				s.portableCache.mu.Unlock()
+				s.refreshPortableExportAsync(gen)
+			} else {
+				s.portableCache.mu.Unlock()
+			}
+		}
+		return entry, nil
+	}
+	s.portableCache.mu.RUnlock()
+
+	s.portableCache.mu.Lock()
+	if s.portableCache.entry != nil && now.Before(s.portableCache.entry.freshUntil) {
+		ent := s.portableCache.entry
+		s.portableCache.mu.Unlock()
+		return ent, nil
+	}
+	if fl := s.portableCache.flight; fl != nil {
+		s.portableCache.mu.Unlock()
+		<-fl.done
+		return fl.entry, fl.err
+	}
+	startGen := s.portableCache.gen
+	fl := &portableExportFlight{done: make(chan struct{})}
+	s.portableCache.flight = fl
+	s.portableCache.mu.Unlock()
+
+	svc := s.syncService()
+	snap, err := svc.ExportPortableCoalesced(s.hub.ExportPortableBundle)
+	var built *portableExportCacheEntry
+	if err == nil {
+		doneAt := time.Now()
+		built = &portableExportCacheEntry{
+			snap:       snap,
+			freshUntil: doneAt.Add(portableExportFreshTTL),
+			staleUntil: doneAt.Add(portableExportFreshTTL + portableExportStaleTTL),
+		}
+	}
+	fl.entry, fl.err = built, err
+
+	s.portableCache.mu.Lock()
+	if s.portableCache.flight == fl {
+		s.portableCache.flight = nil
+	}
+	if err == nil && s.portableCache.gen == startGen {
+		s.portableCache.entry = built
+	}
+	s.portableCache.mu.Unlock()
+	close(fl.done)
+	return built, err
+}
+
+const (
+	portableFNVOffset64 uint64 = 14695981039346656037
+	portableFNVPrime64  uint64 = 1099511628211
+)
+
+func fnv64aBytes(b []byte) uint64 {
+	h := portableFNVOffset64
+	for _, c := range b {
+		h ^= uint64(c)
+		h *= portableFNVPrime64
+	}
+	return h
+}
+
 func portableContentHashSum(contentHash string) uint64 {
-	h := fnv.New64a()
-	_, _ = io.WriteString(h, "portable-ch:")
-	_, _ = io.WriteString(h, contentHash)
-	return h.Sum64()
+	h := portableFNVOffset64
+	const prefix = "portable-ch:"
+	for i := 0; i < len(prefix); i++ {
+		h ^= uint64(prefix[i])
+		h *= portableFNVPrime64
+	}
+	for i := 0; i < len(contentHash); i++ {
+		h ^= uint64(contentHash[i])
+		h *= portableFNVPrime64
+	}
+	return h
+}
+
+// extractTopLevelJSONStringField extracts a top-level string field from a JSON
+// object without unmarshaling the full document.
+func extractTopLevelJSONStringField(raw []byte, targetKey string) (string, bool) {
+	n := len(raw)
+	i := 0
+	for i < n && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\n' || raw[i] == '\r') {
+		i++
+	}
+	if i >= n || raw[i] != '{' {
+		return "", false
+	}
+	i++
+	depth := 1
+	for i < n && depth > 0 {
+		for i < n && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\n' || raw[i] == '\r' || raw[i] == ',') {
+			i++
+		}
+		if i >= n {
+			return "", false
+		}
+		c := raw[i]
+		if c == '}' {
+			depth--
+			i++
+			continue
+		}
+		if depth != 1 || c != '"' {
+			return "", false
+		}
+		// Parse top-level key string.
+		keyStart := i + 1
+		i++
+		keyEscaped := false
+		for i < n {
+			if raw[i] == '\\' {
+				keyEscaped = true
+				i += 2
+				continue
+			}
+			if raw[i] == '"' {
+				break
+			}
+			i++
+		}
+		if i >= n {
+			return "", false
+		}
+		keyEnd := i
+		i++ // closing '"'
+		keyMatch := !keyEscaped && keyEnd-keyStart == len(targetKey) && string(raw[keyStart:keyEnd]) == targetKey
+
+		for i < n && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\n' || raw[i] == '\r') {
+			i++
+		}
+		if i >= n || raw[i] != ':' {
+			return "", false
+		}
+		i++
+		for i < n && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\n' || raw[i] == '\r') {
+			i++
+		}
+		if i >= n {
+			return "", false
+		}
+		vc := raw[i]
+		if vc == '"' {
+			valStart := i + 1
+			i++
+			valEscaped := false
+			for i < n {
+				if raw[i] == '\\' {
+					valEscaped = true
+					i += 2
+					continue
+				}
+				if raw[i] == '"' {
+					break
+				}
+				i++
+			}
+			if i >= n {
+				return "", false
+			}
+			valEnd := i
+			i++ // closing '"'
+			if keyMatch {
+				if !valEscaped {
+					return string(raw[valStart:valEnd]), true
+				}
+				var decoded string
+				if err := json.Unmarshal(raw[valStart-1:valEnd+1], &decoded); err == nil {
+					return decoded, true
+				}
+				return "", false
+			}
+			continue
+		}
+		if keyMatch {
+			return "", false
+		}
+		// Skip non-string value (object, array, number, bool, null).
+		if vc == '{' || vc == '[' {
+			subDepth := 1
+			i++
+			for i < n && subDepth > 0 {
+				switch raw[i] {
+				case '"':
+					i++
+					for i < n {
+						if raw[i] == '\\' {
+							i += 2
+							continue
+						}
+						if raw[i] == '"' {
+							i++
+							break
+						}
+						i++
+					}
+				case '{', '[':
+					subDepth++
+					i++
+				case '}', ']':
+					subDepth--
+					i++
+				default:
+					i++
+				}
+			}
+		} else {
+			for i < n && raw[i] != ',' && raw[i] != '}' && raw[i] != ' ' && raw[i] != '\t' && raw[i] != '\n' && raw[i] != '\r' {
+				i++
+			}
+		}
+	}
+	return "", false
 }
 
 func (s *HTTPServer) handleSyncPortableGet(w http.ResponseWriter, r *http.Request) {
@@ -87,22 +408,34 @@ func (s *HTTPServer) handleSyncPortableGet(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
 	}
-	svc := s.syncService()
-	snap, err := svc.ExportPortableCoalesced(s.hub.ExportPortableBundle)
+	entry, err := s.getOrBuildPortableExport()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+	snap := entry.snap
+	h := w.Header()
 	if snap.ETag != "" {
-		w.Header().Set("ETag", snap.ETag)
-		w.Header().Set("Cache-Control", "no-cache")
+		h.Set("ETag", snap.ETag)
+		h.Set("Cache-Control", "no-cache")
 		if etagMatches(r.Header.Get("If-None-Match"), snap.ETag) {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Content-Length", strconv.Itoa(len(snap.JSONBytes)))
+	if acceptsGzip(r.Header.Get("Accept-Encoding")) {
+		if gz, ok := entry.gzipPayload(); ok {
+			addVaryAcceptEncoding(h)
+			h.Set("Content-Type", "application/json")
+			h.Set("Content-Encoding", "gzip")
+			h.Set("Content-Length", strconv.Itoa(len(gz)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(gz)
+			return
+		}
+	}
+	h.Set("Content-Type", "application/json")
+	h.Set("Content-Length", strconv.Itoa(len(snap.JSONBytes)))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(snap.JSONBytes)
 }
@@ -114,36 +447,72 @@ func (s *HTTPServer) handleSyncPortablePost(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
 		return
 	}
-	rawBody, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20))
-	if err != nil {
+	buf := portablePostBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer func() {
+		if buf.Cap() <= maxPooledPortableBuf {
+			buf.Reset()
+			portablePostBufPool.Put(buf)
+		}
+	}()
+	if r.ContentLength > 0 && r.ContentLength <= maxPortablePostBytes {
+		buf.Grow(int(r.ContentLength))
+	}
+	if _, err := buf.ReadFrom(http.MaxBytesReader(w, r.Body, maxPortablePostBytes)); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid portable bundle body"})
 		return
 	}
-	h64 := fnv.New64a()
-	_, _ = h64.Write(rawBody)
-	payloadHash := h64.Sum64()
+	rawBody := buf.Bytes()
+	payloadHash := fnv64aBytes(rawBody)
 	if s.hub.IsUnchangedPortablePayloadHash(payloadHash) {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "changed": false})
+		h := w.Header()
+		h.Set("Content-Type", "application/json; charset=utf-8")
+		h.Set("Content-Length", strconv.Itoa(len(portableUnchangedJSON)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(portableUnchangedJSON)
 		return
+	}
+	var contentHashSum uint64
+	if rawCH, ok := extractTopLevelJSONStringField(rawBody, "contentHash"); ok {
+		if ch := strings.TrimSpace(rawCH); ch != "" {
+			contentHashSum = portableContentHashSum(ch)
+			if s.hub.IsUnchangedPortablePayloadHash(contentHashSum) && json.Valid(rawBody) {
+				s.hub.RecordAppliedPortablePayloadHash(payloadHash)
+				h := w.Header()
+				h.Set("Content-Type", "application/json; charset=utf-8")
+				h.Set("Content-Length", strconv.Itoa(len(portableUnchangedJSON)))
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(portableUnchangedJSON)
+				return
+			}
+		}
 	}
 	var bundle config.PortableBundle
 	if err := json.Unmarshal(rawBody, &bundle); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid portable bundle json"})
 		return
 	}
-	var contentHashSum uint64
-	if ch := strings.TrimSpace(bundle.ContentHash); ch != "" {
-		contentHashSum = portableContentHashSum(ch)
-		if s.hub.IsUnchangedPortablePayloadHash(contentHashSum) {
-			s.hub.RecordAppliedPortablePayloadHash(payloadHash)
-			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "changed": false})
-			return
+	if contentHashSum == 0 {
+		if ch := strings.TrimSpace(bundle.ContentHash); ch != "" {
+			contentHashSum = portableContentHashSum(ch)
+			if s.hub.IsUnchangedPortablePayloadHash(contentHashSum) {
+				s.hub.RecordAppliedPortablePayloadHash(payloadHash)
+				h := w.Header()
+				h.Set("Content-Type", "application/json; charset=utf-8")
+				h.Set("Content-Length", strconv.Itoa(len(portableUnchangedJSON)))
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(portableUnchangedJSON)
+				return
+			}
 		}
 	}
 	res, cfgSnap, err := s.hub.ApplyPortableBundleWithOptions(bundle, config.PortableApplyOptions{})
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
+	}
+	if res.Changed {
+		s.invalidatePortableExportCache()
 	}
 	s.hub.RecordAppliedPortablePayloadHash(payloadHash)
 	if contentHashSum != 0 {

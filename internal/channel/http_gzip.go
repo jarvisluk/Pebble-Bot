@@ -85,16 +85,53 @@ func acceptsGzip(header string) bool {
 	}
 	return false
 }
+// containsASCIIFold reports whether s contains lowercase ASCII needle
+// using case-insensitive ASCII matching without allocating.
+func containsASCIIFold(s, needle string) bool {
+	n := len(needle)
+	if n == 0 {
+		return true
+	}
+	if len(s) < n {
+		return false
+	}
+	first := needle[0]
+	for i := 0; i <= len(s)-n; i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != first {
+			continue
+		}
+		match := true
+		for j := 1; j < n; j++ {
+			cj := s[i+j]
+			if cj >= 'A' && cj <= 'Z' {
+				cj += 'a' - 'A'
+			}
+			if cj != needle[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
 func shouldSkipGzipRequest(r *http.Request) bool {
 	if r.Method == http.MethodHead || !acceptsGzip(r.Header.Get("Accept-Encoding")) || r.Header.Get("Upgrade") != "" {
 		return true
 	}
-	if conn := r.Header.Get("Connection"); conn != "" && strings.Contains(strings.ToLower(conn), "upgrade") {
+	if conn := r.Header.Get("Connection"); conn != "" && containsASCIIFold(conn, "upgrade") {
 		return true
 	}
 	p := r.URL.Path
 	if p == "/api/sync/file" {
-		return isAlreadyCompressedPath(r.URL.Query().Get("path"))
+		return isAlreadyCompressedPath(queryParamFast(r.URL.RawQuery, "path"))
 	}
 	switch {
 	case p == "/api/events", p == "/api/update/self-bundle", p == "/api/tailcat/qr.png", p == "/api/tailscale/qr.png", p == "/api/nodes/ws", strings.HasPrefix(p, "/api/media/"), strings.HasPrefix(p, "/api/desktop/"), strings.HasPrefix(p, "/api/peer/desktop/"), strings.HasPrefix(p, "/api/nodes/desktop/"), strings.HasPrefix(p, "/api/git/"), strings.HasPrefix(p, "/dav/"), strings.HasSuffix(p, "/files/raw"), strings.HasSuffix(p, "/ws"):
@@ -106,10 +143,37 @@ func isCompressibleContentType(ct string) bool {
 	if ct == "" {
 		return false
 	}
-	mediaType, _, err := mime.ParseMediaType(ct)
-	if err != nil {
-		mediaType, _, _ = strings.Cut(ct, ";")
-		mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+	// Fast path for common exact headers without mime.ParseMediaType map allocation.
+	switch ct {
+	case "application/json", "application/json; charset=utf-8",
+		"text/plain", "text/plain; charset=utf-8",
+		"text/html", "text/html; charset=utf-8",
+		"text/css", "text/css; charset=utf-8",
+		"application/javascript", "application/javascript; charset=utf-8",
+		"image/svg+xml":
+		return true
+	case "text/event-stream", "application/octet-stream", "image/jpeg", "image/png", "image/webp":
+		return false
+	}
+	mediaType, _, _ := strings.Cut(ct, ";")
+	mediaType = strings.TrimSpace(mediaType)
+	if mediaType == "" {
+		return false
+	}
+	// Avoid strings.ToLower allocation when already lowercase ASCII.
+	needsLower := false
+	for i := 0; i < len(mediaType); i++ {
+		if mediaType[i] >= 'A' && mediaType[i] <= 'Z' {
+			needsLower = true
+			break
+		}
+	}
+	if needsLower {
+		var err error
+		if mediaType, _, err = mime.ParseMediaType(ct); err != nil {
+			mediaType, _, _ = strings.Cut(ct, ";")
+			mediaType = strings.ToLower(strings.TrimSpace(mediaType))
+		}
 	}
 	if mediaType == "text/event-stream" {
 		return false

@@ -1456,9 +1456,10 @@ func (s *HTTPServer) handlePeerDesktopFrame(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "peer screen viewing is disabled on this host", "code": "peer_view_disabled"})
 		return
 	}
-	slot, winID := strings.TrimSpace(r.URL.Query().Get("slot")), strings.TrimSpace(r.URL.Query().Get("windowId"))
-	maxDim, _ := strconv.Atoi(r.URL.Query().Get("maxDim"))
-	quality, _ := strconv.Atoi(r.URL.Query().Get("quality"))
+	rawQ := r.URL.RawQuery
+	slot, winID := strings.TrimSpace(queryParamFast(rawQ, "slot")), strings.TrimSpace(queryParamFast(rawQ, "windowId"))
+	maxDim, _ := strconv.Atoi(queryParamFast(rawQ, "maxDim"))
+	quality, _ := strconv.Atoi(queryParamFast(rawQ, "quality"))
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	eng, err := s.localDeskPool().ForSlot(slot)
