@@ -25,12 +25,12 @@ func newNativeBonjourRegistrar() *nativeBonjourRegistrar {
 	return &nativeBonjourRegistrar{}
 }
 
-func (r *nativeBonjourRegistrar) Sync(info LANServiceInfo) {
+func (r *nativeBonjourRegistrar) Sync(info LANServiceInfo) bool {
 	if r == nil || info.DisableNativeBonjour || len(info.IPs) > 0 {
-		return
+		return false
 	}
 	if _, err := exec.LookPath("/usr/bin/dns-sd"); err != nil {
-		return
+		return false
 	}
 
 	type regSpec struct {
@@ -77,8 +77,11 @@ func (r *nativeBonjourRegistrar) Sync(info LANServiceInfo) {
 	newSig := strings.Join(sigParts, "")
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closed || newSig == r.sig {
-		return
+	if r.closed {
+		return false
+	}
+	if newSig == r.sig {
+		return len(r.cmds) > 0
 	}
 	r.stopLocked()
 	r.sig = newSig
@@ -88,6 +91,7 @@ func (r *nativeBonjourRegistrar) Sync(info LANServiceInfo) {
 			r.cmds = append(r.cmds, cmd)
 		}
 	}
+	return len(r.cmds) > 0
 }
 
 func (r *nativeBonjourRegistrar) stopLocked() {

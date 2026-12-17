@@ -1177,8 +1177,8 @@ func (a *LANDiscoveryAdvertiser) announce(ttl uint32) {
 	if !ok {
 		return
 	}
-	if ttl > 0 && a.native != nil {
-		a.native.Sync(info)
+	if ttl > 0 && a.native != nil && a.native.Sync(info) {
+		return
 	}
 	for _, svcType := range info.allServiceTypes() {
 		pkt, err := BuildMDNSResponsePacketForService(info, svcType, ttl)
