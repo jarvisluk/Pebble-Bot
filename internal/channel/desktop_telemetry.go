@@ -2,12 +2,18 @@ package channel
 
 import (
 	"bot-hub/internal/desktop"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
+
+const headerDesktopTraceID = "X-Pebble-Trace-ID"
 
 const (
 	desktopSessionOpenSlowMs        = 1500
@@ -226,4 +232,137 @@ func (s *HTTPServer) logDesktopAudioPerf(event, target, status string, durationM
 		fields["err"] = strings.TrimSpace(errStr)
 	}
 	s.logDiag(level, "perf", fmt.Sprintf("desktop_audio_perf %s %s (%dms)", event, status, durationMs), fields)
+}
+
+func generateDesktopTraceID() string {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		now := uint32(time.Now().UnixNano())
+		b[0], b[1], b[2], b[3] = byte(now>>24), byte(now>>16), byte(now>>8), byte(now)
+	}
+	return "ds_" + hex.EncodeToString(b[:])
+}
+
+func sanitizeDesktopTraceID(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if len(s) > 64 {
+		s = s[:64]
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+func resolveDesktopTraceID(r *http.Request) string {
+	if r != nil {
+		if r.URL != nil {
+			if id := sanitizeDesktopTraceID(r.URL.Query().Get("trace_id")); id != "" {
+				return id
+			}
+		}
+		if id := sanitizeDesktopTraceID(r.Header.Get(headerDesktopTraceID)); id != "" {
+			return id
+		}
+	}
+	return generateDesktopTraceID()
+}
+
+type desktopConnectTrace struct {
+	traceID   string
+	target    string
+	transport desktop.TransportClass
+	startedAt time.Time
+}
+
+func newDesktopConnectTrace(traceID, target string, transport desktop.TransportClass) *desktopConnectTrace {
+	id := sanitizeDesktopTraceID(traceID)
+	if id == "" {
+		id = generateDesktopTraceID()
+	}
+	return &desktopConnectTrace{
+		traceID:   id,
+		target:    target,
+		transport: transport,
+		startedAt: time.Now(),
+	}
+}
+
+func (t *desktopConnectTrace) elapsedMs() int64 {
+	if t == nil || t.startedAt.IsZero() {
+		return 0
+	}
+	ms := time.Since(t.startedAt).Milliseconds()
+	if ms < 0 {
+		return 0
+	}
+	return ms
+}
+
+type connectStageOpts struct {
+	Detail    string
+	Transport string
+	Route     string
+	PeerAddr  string
+	Attempt   int
+	Warning   string
+	ErrorCode string
+}
+
+func (t *desktopConnectTrace) stageMsg(stage string, opts connectStageOpts) V2ConnectStageMsg {
+	var traceID, transport string
+	var elapsedMs int64
+	if t != nil {
+		traceID = t.traceID
+		transport = string(t.transport)
+		elapsedMs = t.elapsedMs()
+	}
+	if opts.Transport != "" {
+		transport = opts.Transport
+	}
+	return V2ConnectStageMsg{
+		Type:      "connect_stage",
+		TraceID:   traceID,
+		Stage:     stage,
+		Detail:    opts.Detail,
+		Transport: transport,
+		Route:     opts.Route,
+		PeerAddr:  opts.PeerAddr,
+		ElapsedMs: elapsedMs,
+		Attempt:   opts.Attempt,
+		Warning:   opts.Warning,
+		ErrorCode: opts.ErrorCode,
+	}
+}
+
+func (t *desktopConnectTrace) emitStage(ctx context.Context, pw *priorityWSWriter, stage string, opts connectStageOpts) error {
+	if pw == nil {
+		return nil
+	}
+	return pw.writeJSON(ctx, t.stageMsg(stage, opts))
+}
+
+func (s *HTTPServer) logDesktopConnectEvent(level, event, traceID string, fields map[string]string) {
+	if s == nil {
+		return
+	}
+	out := make(map[string]string, len(fields)+2)
+	for k, v := range fields {
+		if strings.TrimSpace(v) != "" {
+			out[k] = v
+		}
+	}
+	out["event"] = event
+	if id := sanitizeDesktopTraceID(traceID); id != "" {
+		out["traceId"] = id
+	}
+	s.logDiag(level, "desktop", event, out)
 }

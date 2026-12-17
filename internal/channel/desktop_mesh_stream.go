@@ -13,6 +13,7 @@ import (
 	"github.com/coder/websocket"
 	"io"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,7 +27,7 @@ const (
 	meshVideoStreamHeaderLen       = 5
 	meshVideoStreamMaxJSON         = 64 << 10
 	meshVideoStreamMaxBinary       = 16 << 20
-	meshVideoStreamHandshakeWindow = 2500 * time.Millisecond
+	meshVideoStreamHandshakeWindow = 4000 * time.Millisecond
 	meshVideoStreamMaxDeltas       = 6
 )
 
@@ -588,8 +589,12 @@ func (b *DesktopMeshBridge) handleInboundVideoStream(connCtx context.Context, pe
 	}
 }
 
-func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Context, conn *websocket.Conn, bridge *DesktopMeshBridge, mn *mesh.Node, remotePeer mesh.PeerID, spec desktop.TargetSpec, rawCodec, reqPreset string, reqMaxW, reqMaxH int, transportClass desktop.TransportClass) bool {
+func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Context, conn *websocket.Conn, bridge *DesktopMeshBridge, mn *mesh.Node, remotePeer mesh.PeerID, spec desktop.TargetSpec, rawCodec, reqPreset string, reqMaxW, reqMaxH int, transportClass desktop.TransportClass, trace *desktopConnectTrace) bool {
+	if trace == nil {
+		trace = newDesktopConnectTrace("", spec.Raw, transportClass)
+	}
 	writeTimeout := s.v2VideoWriteDeadline()
+	stageWriter := newPriorityWSWriter(conn, writeTimeout)
 	startReq := peerDesktopMeshStartReq{
 		PeerID:         mn.PeerID().String(),
 		Slot:           spec.VirtualSlot,
@@ -598,17 +603,37 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 		MaxW:           reqMaxW,
 		MaxH:           reqMaxH,
 		TransportClass: string(transportClass),
+		TraceID:        trace.traceID,
 	}
 	var stream io.ReadWriteCloser
 	var mw *meshStreamWriter
 	var reader *bufio.Reader
 	var firstKind byte
 	var firstData []byte
+	var streamRoute, streamPeerAddr string
 	for attempt := 0; attempt < 2; attempt++ {
+		attemptNum := attempt + 1
+		route, peerAddr := classifyMeshPeerRoute(nil, mn, remotePeer)
+		_ = trace.emitStage(parentCtx, stageWriter, V2ConnectStageMeshDialing, connectStageOpts{
+			Detail:   "opening QUIC video stream",
+			Route:    route,
+			PeerAddr: peerAddr,
+			Attempt:  attemptNum,
+		})
 		openCtx, openCancel := context.WithTimeout(parentCtx, 1500*time.Millisecond)
 		st, err := mn.OpenStream(openCtx, remotePeer, mesh.StreamDesktopVideo)
 		openCancel()
 		if err != nil {
+			s.logDesktopConnectEvent("warn", "desktop_quic_stream_open", trace.traceID, map[string]string{
+				"target":    trace.target,
+				"peerId":    remotePeer.String(),
+				"attempt":   strconv.Itoa(attemptNum),
+				"route":     route,
+				"peerAddr":  peerAddr,
+				"status":    "error",
+				"elapsedMs": strconv.FormatInt(trace.elapsedMs(), 10),
+				"err":       err.Error(),
+			})
 			if attempt == 0 && parentCtx.Err() == nil {
 				mn.DisconnectPeer(remotePeer)
 				s.peerPool().evictMeshPeer(remotePeer)
@@ -616,9 +641,39 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 			}
 			return false
 		}
+		var stRemote net.Addr
+		if nc, ok := st.(net.Conn); ok && nc != nil {
+			stRemote = nc.RemoteAddr()
+		}
+		route, peerAddr = classifyMeshPeerRoute(stRemote, mn, remotePeer)
+		s.logDesktopConnectEvent("info", "desktop_quic_stream_open", trace.traceID, map[string]string{
+			"target":    trace.target,
+			"peerId":    remotePeer.String(),
+			"attempt":   strconv.Itoa(attemptNum),
+			"route":     route,
+			"peerAddr":  peerAddr,
+			"status":    "ok",
+			"elapsedMs": strconv.FormatInt(trace.elapsedMs(), 10),
+		})
+		_ = trace.emitStage(parentCtx, stageWriter, V2ConnectStageMeshStreamHandshake, connectStageOpts{
+			Detail:   "negotiating host video stream handshake",
+			Route:    route,
+			PeerAddr: peerAddr,
+			Attempt:  attemptNum,
+		})
 		writer := newMeshStreamWriter(st, writeTimeout)
 		if err := writer.writeJSON(startReq); err != nil {
 			_ = st.Close()
+			s.logDesktopConnectEvent("warn", "desktop_quic_stream_handshake", trace.traceID, map[string]string{
+				"target":    trace.target,
+				"peerId":    remotePeer.String(),
+				"attempt":   strconv.Itoa(attemptNum),
+				"route":     route,
+				"peerAddr":  peerAddr,
+				"status":    "error",
+				"elapsedMs": strconv.FormatInt(trace.elapsedMs(), 10),
+				"err":       err.Error(),
+			})
 			if attempt == 0 && parentCtx.Err() == nil {
 				mn.DisconnectPeer(remotePeer)
 				s.peerPool().evictMeshPeer(remotePeer)
@@ -631,6 +686,16 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 		fk, fd, err := readMeshVideoFrameRaw(r, dl, meshVideoStreamHandshakeWindow)
 		if err != nil {
 			_ = st.Close()
+			s.logDesktopConnectEvent("warn", "desktop_quic_stream_handshake", trace.traceID, map[string]string{
+				"target":    trace.target,
+				"peerId":    remotePeer.String(),
+				"attempt":   strconv.Itoa(attemptNum),
+				"route":     route,
+				"peerAddr":  peerAddr,
+				"status":    "error",
+				"elapsedMs": strconv.FormatInt(trace.elapsedMs(), 10),
+				"err":       err.Error(),
+			})
 			if attempt == 0 && parentCtx.Err() == nil {
 				mn.DisconnectPeer(remotePeer)
 				s.peerPool().evictMeshPeer(remotePeer)
@@ -638,7 +703,16 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 			}
 			return false
 		}
-		stream, mw, reader, firstKind, firstData = st, writer, r, fk, fd
+		s.logDesktopConnectEvent("info", "desktop_quic_stream_handshake", trace.traceID, map[string]string{
+			"target":    trace.target,
+			"peerId":    remotePeer.String(),
+			"attempt":   strconv.Itoa(attemptNum),
+			"route":     route,
+			"peerAddr":  peerAddr,
+			"status":    "ok",
+			"elapsedMs": strconv.FormatInt(trace.elapsedMs(), 10),
+		})
+		stream, mw, reader, firstKind, firstData, streamRoute, streamPeerAddr = st, writer, r, fk, fd, route, peerAddr
 		break
 	}
 	if stream == nil {
@@ -800,6 +874,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 
 	go func() {
 		var slowWrites int
+		var firstFrameProxied bool
 		for {
 			for {
 				f, ok, done, perr := popNext()
@@ -810,6 +885,22 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 					}
 					break
 				}
+				isFirstVideoFrame := false
+				if !firstFrameProxied && f.typ == websocket.MessageBinary {
+					if hdr, herr := DecodeV2FrameHeader(f.data); herr == nil && (hdr.MsgType == V2MsgVideoFrame || hdr.MsgType == V2MsgStillJPEG) {
+						isFirstVideoFrame = true
+						firstFrameProxied = true
+						if stageBytes, merr := json.Marshal(trace.stageMsg(V2ConnectStageFirstFrameProxied, connectStageOpts{
+							Detail:   "first QUIC stream video frame proxied",
+							Route:    streamRoute,
+							PeerAddr: streamPeerAddr,
+						})); merr == nil {
+							swctx, swcancel := context.WithTimeout(sctx, writeTimeout)
+							_ = conn.Write(swctx, websocket.MessageText, stageBytes)
+							swcancel()
+						}
+					}
+				}
 				wStart := time.Now()
 				wctx, wcancel := context.WithTimeout(sctx, writeTimeout)
 				werr := conn.Write(wctx, f.typ, f.data)
@@ -817,6 +908,15 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 				if werr != nil {
 					resCh <- pumpResult{err: werr}
 					return
+				}
+				if isFirstVideoFrame {
+					s.logDesktopConnectEvent("info", "desktop_first_frame_proxied", trace.traceID, map[string]string{
+						"target":    trace.target,
+						"backend":   "mesh/quic-stream",
+						"route":     streamRoute,
+						"peerAddr":  streamPeerAddr,
+						"elapsedMs": strconv.FormatInt(trace.elapsedMs(), 10),
+					})
 				}
 				if f.typ == websocket.MessageBinary {
 					wDur := time.Since(wStart)

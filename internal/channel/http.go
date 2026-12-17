@@ -149,6 +149,7 @@ type HTTPServer struct {
 	peerMeshMu                                          sync.Mutex
 	peerMeshEndpoints                                   map[string]peerMeshEndpoint
 	peerMeshUpgradeAt                                   map[mesh.PeerID]time.Time
+	peerMeshUpgrading                                   map[mesh.PeerID]chan struct{}
 	activeMeshSync                                      map[mesh.PeerID]int
 	lastMeshSync                                        *MeshSyncSnapshot
 	meshOnboard                                         meshOnboardingState

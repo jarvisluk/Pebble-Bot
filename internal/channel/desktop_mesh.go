@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -47,6 +48,7 @@ type meshVideoStreamSession struct {
 	key              meshPeerSlotKey
 	slotName, preset string
 	sessionID        string
+	traceID          string
 	cancel           context.CancelFunc
 	release          func()
 	ctrlMu           sync.Mutex
@@ -278,17 +280,18 @@ type MeshVideoStreamOptions struct {
 	MaxW, MaxH     int
 	TransportClass desktop.TransportClass
 	SessionID      string
+	TraceID        string
 }
 
 func (b *DesktopMeshBridge) StartVideoStream(peer mesh.PeerID, displaySlot uint16, rawCodec, rawPreset string, opts ...MeshVideoStreamOptions) error {
 	var opt MeshVideoStreamOptions
 	zzIf(len(opts) > 0, func() { opt = opts[0] })
-	return b.startVideoStreamWithSession(peer, displaySlot, rawCodec, rawPreset, opt.MaxW, opt.MaxH, opt.TransportClass, strings.TrimSpace(opt.SessionID))
+	return b.startVideoStreamWithSession(peer, displaySlot, rawCodec, rawPreset, opt.MaxW, opt.MaxH, opt.TransportClass, strings.TrimSpace(opt.SessionID), strings.TrimSpace(opt.TraceID))
 }
 func (b *DesktopMeshBridge) StartVideoStreamWithOptions(peer mesh.PeerID, displaySlot uint16, rawCodec, rawPreset string, maxW, maxH int, transportClass desktop.TransportClass) error {
-	return b.startVideoStreamWithSession(peer, displaySlot, rawCodec, rawPreset, maxW, maxH, transportClass, "")
+	return b.startVideoStreamWithSession(peer, displaySlot, rawCodec, rawPreset, maxW, maxH, transportClass, "", "")
 }
-func (b *DesktopMeshBridge) startVideoStreamWithSession(peer mesh.PeerID, displaySlot uint16, rawCodec, rawPreset string, maxW, maxH int, transportClass desktop.TransportClass, sessionID string) error {
+func (b *DesktopMeshBridge) startVideoStreamWithSession(peer mesh.PeerID, displaySlot uint16, rawCodec, rawPreset string, maxW, maxH int, transportClass desktop.TransportClass, sessionID, traceID string) error {
 	if b == nil || b.node == nil || b.srv == nil {
 		return errors.New("desktop mesh bridge unavailable")
 	}
@@ -349,7 +352,7 @@ func (b *DesktopMeshBridge) startVideoStreamWithSession(peer mesh.PeerID, displa
 	reqCodec := b.srv.resolveRequestedV2VideoCodec(rawCodec)
 	zzIf(reqCodec == "jpeg", func() { reqCodec = "h264" })
 	sctx, scancel := context.WithCancel(b.ctx)
-	sess := &meshVideoStreamSession{key: key, slotName: slot, preset: preset, sessionID: sessionID, cancel: scancel, release: releaseViewer, qos: qos}
+	sess := &meshVideoStreamSession{key: key, slotName: slot, preset: preset, sessionID: sessionID, traceID: traceID, cancel: scancel, release: releaseViewer, qos: qos}
 	sess.lastActive.Store(time.Now().UnixNano())
 	b.mu.Lock()
 	if b.closed {
@@ -371,6 +374,16 @@ func (b *DesktopMeshBridge) startVideoStreamWithSession(peer mesh.PeerID, displa
 	b.videoStreams[key] = sess
 	b.wg.Add(1)
 	b.mu.Unlock()
+	b.srv.logDesktopConnectEvent("info", "desktop_mesh_dgram_start", traceID, map[string]string{
+		"role":        "host",
+		"peerId":      peer.String(),
+		"sessionId":   sessionID,
+		"displaySlot": strconv.Itoa(int(displaySlot)),
+		"slot":        slot,
+		"codec":       reqCodec,
+		"preset":      preset,
+		"transport":   string(transportClass),
+	})
 	go func() {
 		defer b.wg.Done()
 		defer func() {
@@ -432,7 +445,7 @@ func (b *DesktopMeshBridge) startVideoStreamWithSession(peer mesh.PeerID, displa
 			sess.reconfigure.Store(false)
 			sess.setSubCancel(subCancel)
 			var reconfigure bool
-			_ = subscribeV2(subCtx, curPreset, func(meta desktop.H264Meta) error {
+			subErr := subscribeV2(subCtx, curPreset, func(meta desktop.H264Meta) error {
 				qos.SetSourceMaxDim(max(meta.Width, meta.Height))
 				metaMu.Lock()
 				lastMeta = meta
@@ -503,6 +516,17 @@ func (b *DesktopMeshBridge) startVideoStreamWithSession(peer mesh.PeerID, displa
 			sess.setSubCancel(nil)
 			subCancel()
 			if !reconfigure && !sess.reconfigure.Load() {
+				if subErr != nil && sctx.Err() == nil {
+					b.srv.logDesktopConnectEvent("error", "desktop_mesh_dgram_sub_err", sess.traceID, map[string]string{
+						"sessionId":   sess.sessionID,
+						"peerId":      peer.String(),
+						"displaySlot": strconv.Itoa(int(displaySlot)),
+						"slot":        slot,
+						"preset":      curPreset,
+						"err":         subErr.Error(),
+					})
+					scancel()
+				}
 				break
 			}
 		}

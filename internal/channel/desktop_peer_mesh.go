@@ -32,6 +32,7 @@ type peerDesktopMeshStartReq struct {
 	MaxH           int    `json:"maxH,omitempty"`
 	TransportClass string `json:"transportClass,omitempty"`
 	SessionID      string `json:"sessionId,omitempty"`
+	TraceID        string `json:"traceId,omitempty"`
 }
 type peerDesktopMeshStartResp struct {
 	OK               bool               `json:"ok"`
@@ -139,7 +140,7 @@ func (s *HTTPServer) handlePeerDesktopMeshStart(w http.ResponseWriter, r *http.R
 	if sessionID == "" {
 		sessionID = strconv.FormatUint(bridge.nextSessionGen.Add(1), 10)
 	}
-	if err := bridge.StartVideoStream(viewerPeer, displaySlot, req.Codec, req.Preset, MeshVideoStreamOptions{MaxW: req.MaxW, MaxH: req.MaxH, TransportClass: transportClass, SessionID: sessionID}); err != nil {
+	if err := bridge.StartVideoStream(viewerPeer, displaySlot, req.Codec, req.Preset, MeshVideoStreamOptions{MaxW: req.MaxW, MaxH: req.MaxH, TransportClass: transportClass, SessionID: sessionID, TraceID: strings.TrimSpace(req.TraceID)}); err != nil {
 		code, status := mapDesktopErrorCode(err), http.StatusBadRequest
 		if code == ErrCodePeerViewDisabled {
 			status = http.StatusForbidden
@@ -279,7 +280,45 @@ func (s *HTTPServer) handlePeerDesktopMeshClipboard(w http.ResponseWriter, r *ht
 const (
 	peerMeshDirectUpgradeCooldown = 30 * time.Second
 	peerMeshDirectUpgradeTimeout  = 300 * time.Millisecond
+	meshDgramStallWarningTimeout  = 2500 * time.Millisecond
+	meshDgramFirstFrameTimeout    = 6 * time.Second
 )
+
+func (s *HTTPServer) meshDgramStallWarnTimeout() time.Duration {
+	if s != nil && s.v2LocalHooks != nil && s.v2LocalHooks.dgramStallWarnTimeout > 0 {
+		return s.v2LocalHooks.dgramStallWarnTimeout
+	}
+	return meshDgramStallWarningTimeout
+}
+
+func (s *HTTPServer) meshDgramFirstFrameTimeout() time.Duration {
+	if s != nil && s.v2LocalHooks != nil && s.v2LocalHooks.dgramFirstFrameTimeout > 0 {
+		return s.v2LocalHooks.dgramFirstFrameTimeout
+	}
+	return meshDgramFirstFrameTimeout
+}
+
+func classifyMeshPeerRoute(addr net.Addr, node *mesh.Node, peer mesh.PeerID) (route, peerAddr string) {
+	if mpa, ok := addr.(mesh.MeshPeerAddr); ok {
+		addr = mpa.Underlying
+	}
+	if addr == nil && node != nil && !peer.IsZero() {
+		addr = node.PeerRemoteAddr(peer)
+		if mpa, ok := addr.(mesh.MeshPeerAddr); ok {
+			addr = mpa.Underlying
+		}
+	}
+	if addr == nil {
+		return "relay", ""
+	}
+	peerAddr = strings.TrimSpace(addr.String())
+	switch tunnel.ClassifyMeshRemoteAddr(addr) {
+	case tunnel.ClassLoopback, tunnel.ClassLAN:
+		return "lan-direct", peerAddr
+	default:
+		return "relay", peerAddr
+	}
+}
 
 func hasMeshPeerLANCandidate(mn *mesh.Node, remotePeer mesh.PeerID) bool {
 	if mn == nil || remotePeer.IsZero() {
@@ -313,6 +352,16 @@ func (s *HTTPServer) maybeUpgradePeerToDirectLANSync(ctx context.Context, mn *me
 	}
 	now := time.Now()
 	s.peerMeshMu.Lock()
+	if s.peerMeshUpgrading != nil {
+		if inFlight, ok := s.peerMeshUpgrading[remotePeer]; ok {
+			s.peerMeshMu.Unlock()
+			select {
+			case <-inFlight:
+			case <-ctx.Done():
+			}
+			return
+		}
+	}
 	if s.peerMeshUpgradeAt == nil {
 		s.peerMeshUpgradeAt = make(map[mesh.PeerID]time.Time)
 	}
@@ -321,7 +370,19 @@ func (s *HTTPServer) maybeUpgradePeerToDirectLANSync(ctx context.Context, mn *me
 		return
 	}
 	s.peerMeshUpgradeAt[remotePeer] = now
+	if s.peerMeshUpgrading == nil {
+		s.peerMeshUpgrading = make(map[mesh.PeerID]chan struct{})
+	}
+	doneCh := make(chan struct{})
+	s.peerMeshUpgrading[remotePeer] = doneCh
 	s.peerMeshMu.Unlock()
+
+	defer func() {
+		s.peerMeshMu.Lock()
+		delete(s.peerMeshUpgrading, remotePeer)
+		s.peerMeshMu.Unlock()
+		close(doneCh)
+	}()
 
 	uctx, ucancel := context.WithTimeout(ctx, peerMeshDirectUpgradeTimeout)
 	_ = mn.UpgradePeerToDirectLAN(uctx, remotePeer)
@@ -346,24 +407,52 @@ func (s *HTTPServer) resolvePeerDesktopMeshTarget(ctx context.Context, hostID st
 	if !ok || remotePeer.IsZero() || remotePeer == mn.PeerID() || s.hub.IsMeshPeerRevoked(remotePeer) {
 		return nil, nil, config.SyncPeerConfig{}, mesh.ZeroPeerID, false
 	}
-	go func() {
-		upCtx, upCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer upCancel()
-		s.maybeUpgradePeerToDirectLANSync(upCtx, mn, remotePeer)
-	}()
+	upCtx, upCancel := context.WithTimeout(ctx, peerMeshDirectUpgradeTimeout+100*time.Millisecond)
+	s.maybeUpgradePeerToDirectLANSync(upCtx, mn, remotePeer)
+	upCancel()
 	return bridge, mn, p, remotePeer, true
 }
-func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Context, conn *websocket.Conn, target string, spec desktop.TargetSpec, rawCodec, reqPreset string, reqMaxW, reqMaxH int, transportClass desktop.TransportClass) bool {
+func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Context, conn *websocket.Conn, target string, spec desktop.TargetSpec, rawCodec, reqPreset string, reqMaxW, reqMaxH int, transportClass desktop.TransportClass, trace *desktopConnectTrace) bool {
 	if strings.EqualFold(strings.TrimSpace(rawCodec), "jpeg") {
 		return false
 	}
+	if trace == nil {
+		trace = newDesktopConnectTrace("", target, transportClass)
+	}
+	pw := newPriorityWSWriter(conn, s.v2VideoWriteDeadline())
+	_ = trace.emitStage(parentCtx, pw, V2ConnectStageMeshResolving, connectStageOpts{Detail: "resolving mesh peer route"})
 	bridge, mn, _, remotePeer, ok := s.resolvePeerDesktopMeshTarget(parentCtx, spec.HostID)
 	if !ok {
 		return false
 	}
-	if s.tryServePeerDesktopV2VideoOverStream(parentCtx, conn, bridge, mn, remotePeer, spec, rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass) {
+	route, peerAddr := classifyMeshPeerRoute(nil, mn, remotePeer)
+	s.logDesktopConnectEvent("info", "desktop_mesh_route_select", trace.traceID, map[string]string{
+		"target":    target,
+		"peerId":    remotePeer.String(),
+		"route":     route,
+		"peerAddr":  peerAddr,
+		"transport": string(transportClass),
+		"elapsedMs": strconv.FormatInt(trace.elapsedMs(), 10),
+	})
+	if s.tryServePeerDesktopV2VideoOverStream(parentCtx, conn, bridge, mn, remotePeer, spec, rawCodec, reqPreset, reqMaxW, reqMaxH, transportClass, trace) {
 		return true
 	}
+	route, peerAddr = classifyMeshPeerRoute(nil, mn, remotePeer)
+	s.logDesktopConnectEvent("warn", "desktop_mesh_fallback", trace.traceID, map[string]string{
+		"target":    target,
+		"peerId":    remotePeer.String(),
+		"from":      "quic-stream",
+		"to":        "quic-datagram",
+		"reason":    "stream_unavailable",
+		"route":     route,
+		"peerAddr":  peerAddr,
+		"elapsedMs": strconv.FormatInt(trace.elapsedMs(), 10),
+	})
+	_ = trace.emitStage(parentCtx, pw, V2ConnectStageMeshFallbackDatagram, connectStageOpts{
+		Detail:   "QUIC stream unavailable; falling back to datagram mode",
+		Route:    route,
+		PeerAddr: peerAddr,
+	})
 	preSlot := uint16(0)
 	if spec.VirtualSlot != "" {
 		var stResp struct {
@@ -377,16 +466,21 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 	framesCh, unsub := bridge.SubscribeVideoFrames(remotePeer, preSlot)
 	var startResp peerDesktopMeshStartResp
 	startCtx, startCancel := context.WithTimeout(parentCtx, 5*time.Second)
-	startErr := s.callPeerDesktopJSON(startCtx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/start", peerDesktopMeshStartReq{PeerID: mn.PeerID().String(), Slot: spec.VirtualSlot, Codec: rawCodec, Preset: reqPreset, MaxW: reqMaxW, MaxH: reqMaxH, TransportClass: string(transportClass)}, &startResp)
+	startErr := s.callPeerDesktopJSON(startCtx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/start", peerDesktopMeshStartReq{PeerID: mn.PeerID().String(), Slot: spec.VirtualSlot, Codec: rawCodec, Preset: reqPreset, MaxW: reqMaxW, MaxH: reqMaxH, TransportClass: string(transportClass), TraceID: trace.traceID}, &startResp)
 	startCancel()
 	if startErr != nil {
 		unsub()
 		var pe *peerHTTPError
 		if errors.As(startErr, &pe) && (pe.Status == http.StatusForbidden || pe.Code == ErrCodePeerViewDisabled) {
-			pw, code := newPriorityWSWriter(conn, s.v2VideoWriteDeadline()), pe.Code
-			code = cmp.Or(code, ErrCodePeerViewDisabled)
+			code := cmp.Or(pe.Code, ErrCodePeerViewDisabled)
 			_ = pw.writeJSON(parentCtx, V2TargetStateMsg{Type: "target_state", Target: target, State: "permission_denied", Code: code, Error: v2ErrorDetail(code, startErr)})
 			_ = pw.writeJSON(parentCtx, NewV2ErrorMsg(code, pe.Msg))
+			_ = trace.emitStage(parentCtx, pw, V2ConnectStageFatalError, connectStageOpts{
+				Detail:    v2ErrorDetail(code, startErr),
+				Route:     route,
+				PeerAddr:  peerAddr,
+				ErrorCode: code,
+			})
 			_ = conn.Close(websocket.StatusPolicyViolation, code)
 			return true
 		}
@@ -404,9 +498,77 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 		_ = s.callPeerDesktopJSON(stopCtx, spec.HostID, http.MethodPost, "/api/peer/desktop/mesh/stop", peerDesktopMeshStopReq{PeerID: mn.PeerID().String(), Slot: spec.VirtualSlot, DisplaySlot: displaySlot, SessionID: sessionID}, nil)
 		stopCancel()
 	}()
+	s.logDesktopConnectEvent("info", "desktop_mesh_dgram_start", trace.traceID, map[string]string{
+		"role":        "viewer",
+		"target":      target,
+		"peerId":      remotePeer.String(),
+		"sessionId":   sessionID,
+		"displaySlot": strconv.Itoa(int(displaySlot)),
+		"route":       route,
+		"peerAddr":    peerAddr,
+		"elapsedMs":   strconv.FormatInt(trace.elapsedMs(), 10),
+	})
+	_ = trace.emitStage(parentCtx, pw, V2ConnectStageCaptureStarting, connectStageOpts{
+		Detail:   "waiting for first datagram video frame",
+		Route:    route,
+		PeerAddr: peerAddr,
+	})
+	pliCtx, pliCancel := context.WithTimeout(parentCtx, time.Second)
+	_ = mn.SendVideoPLI(pliCtx, remotePeer, displaySlot, 0)
+	pliCancel()
+
+	stallWarnDur := s.meshDgramStallWarnTimeout()
+	firstFrameTimeoutDur := s.meshDgramFirstFrameTimeout()
+	stallTimer := time.NewTimer(stallWarnDur)
+	timeoutTimer := time.NewTimer(firstFrameTimeoutDur)
+	defer stallTimer.Stop()
+	defer timeoutTimer.Stop()
+	var firstFrame mesh.ReassembledFrame
+	gotFirstFrame := false
+	for !gotFirstFrame {
+		select {
+		case <-parentCtx.Done():
+			return true
+		case <-bridge.Done():
+			return false
+		case <-stallTimer.C:
+			_ = trace.emitStage(parentCtx, pw, V2ConnectStageStallWarning, connectStageOpts{
+				Detail:   "waiting for first datagram video frame",
+				Route:    route,
+				PeerAddr: peerAddr,
+				Warning:  "no video frame received within 2.5s; requesting keyframe",
+			})
+			rpliCtx, rpliCancel := context.WithTimeout(parentCtx, time.Second)
+			_ = mn.SendVideoPLI(rpliCtx, remotePeer, displaySlot, 0)
+			rpliCancel()
+		case <-timeoutTimer.C:
+			s.logDesktopConnectEvent("warn", "desktop_mesh_first_frame_timeout", trace.traceID, map[string]string{
+				"target":      target,
+				"peerId":      remotePeer.String(),
+				"sessionId":   sessionID,
+				"displaySlot": strconv.Itoa(int(displaySlot)),
+				"route":       route,
+				"peerAddr":    peerAddr,
+				"elapsedMs":   strconv.FormatInt(trace.elapsedMs(), 10),
+			})
+			return false
+		case fr, ok := <-framesCh:
+			if !ok {
+				return false
+			}
+			if len(fr.Payload) == 0 {
+				continue
+			}
+			firstFrame = fr
+			gotFirstFrame = true
+		}
+	}
+	stallTimer.Stop()
+	timeoutTimer.Stop()
+
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
-	pw, codec := newPriorityWSWriter(conn, s.v2VideoWriteDeadline()), strings.ToLower(strings.TrimSpace(startResp.Codec))
+	codec := strings.ToLower(strings.TrimSpace(startResp.Codec))
 	if codec == "" {
 		codec = s.resolveRequestedV2VideoCodec(rawCodec)
 		zzSet(codec == "jpeg", &codec, "h264")
@@ -421,9 +583,21 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 	if err := pw.writeJSON(ctx, V2VideoReadyMsg{Type: "video_ready", StreamEpoch: 1, Codec: codec, Preset: preset, FPS: presetCfg.FPS, BitrateKbps: initBitrate, Backend: "mesh/quic-datagram", TransportClass: string(transportClass)}); err != nil {
 		return true
 	}
-	pliCtx, pliCancel := context.WithTimeout(ctx, time.Second)
-	_ = mn.SendVideoPLI(pliCtx, remotePeer, displaySlot, 0)
-	pliCancel()
+	_ = trace.emitStage(ctx, pw, V2ConnectStageFirstFrameProxied, connectStageOpts{
+		Detail:   "first datagram video frame proxied",
+		Route:    route,
+		PeerAddr: peerAddr,
+	})
+	if _, werr := pw.writeBinary(ctx, firstFrame.Payload); werr != nil {
+		return true
+	}
+	s.logDesktopConnectEvent("info", "desktop_first_frame_proxied", trace.traceID, map[string]string{
+		"target":    target,
+		"backend":   "mesh/quic-datagram",
+		"route":     route,
+		"peerAddr":  peerAddr,
+		"elapsedMs": strconv.FormatInt(trace.elapsedMs(), 10),
+	})
 	var paused atomic.Bool
 	qosCh := make(chan V2VideoClientMsg, 1)
 	var lastReasmDropped uint64
