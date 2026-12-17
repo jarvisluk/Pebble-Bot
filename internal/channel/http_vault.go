@@ -23,15 +23,25 @@ func requireVaultOwnerPrincipal(w http.ResponseWriter, r *http.Request) bool {
 	}
 	return true
 }
-func (s *HTTPServer) ensureVaultWithMirror() (*vault.Service, error) {
+var mirroredVaultTokenPaths sync.Map
+
+func (s *HTTPServer) ensureVault() (*vault.Service, error) {
 	if s == nil || s.hub == nil {
 		return nil, errors.New("hub unavailable")
 	}
-	svc, err := s.hub.EnsureVault()
+	return s.hub.EnsureVault()
+}
+
+func (s *HTTPServer) ensureVaultWithMirror() (*vault.Service, error) {
+	svc, err := s.ensureVault()
 	if err != nil {
 		return nil, err
 	}
-	hub.MirrorExternalAgentTokenToHome(svc.ExternalAgentTokenPath())
+	if tokPath := svc.ExternalAgentTokenPath(); tokPath != "" {
+		if _, loaded := mirroredVaultTokenPaths.LoadOrStore(tokPath, struct{}{}); !loaded {
+			hub.MirrorExternalAgentTokenToHome(tokPath)
+		}
+	}
 	return svc, nil
 }
 func (s *HTTPServer) handleVaultStatus(w http.ResponseWriter, r *http.Request) {
@@ -421,7 +431,7 @@ func (s *HTTPServer) handleSyncVaultGet(w http.ResponseWriter, r *http.Request) 
 	if !requireVaultOwnerPrincipal(w, r) {
 		return
 	}
-	svc, err := s.ensureVaultWithMirror()
+	svc, err := s.ensureVault()
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
 		return
@@ -447,7 +457,7 @@ func (s *HTTPServer) handleSyncVaultPost(w http.ResponseWriter, r *http.Request)
 	if !requireVaultOwnerPrincipal(w, r) {
 		return
 	}
-	svc, err := s.ensureVaultWithMirror()
+	svc, err := s.ensureVault()
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
 		return

@@ -54,13 +54,20 @@ type ApplyPortableFunc func(bundle config.PortableBundle) (changed bool, added [
 type ExportPortableFunc func(sourceHost string) config.PortableBundle
 type manifestFlightCall struct {
 	done chan struct{}
-	m    *Manifest
+	snap *ManifestSnapshot
 	err  error
 }
 
 type manifestCacheEntry struct {
-	m         *Manifest
-	expiresAt time.Time
+	snap       *ManifestSnapshot
+	expiresAt  time.Time
+	staleUntil time.Time
+}
+
+type fileHashCacheEntry struct {
+	size      int64
+	mtimeUnix int64
+	sha256    string
 }
 
 type peerManifestCacheEntry struct {
@@ -68,9 +75,32 @@ type peerManifestCacheEntry struct {
 	manifest Manifest
 }
 
+type peerPortableCacheEntry struct {
+	etag   string
+	bundle config.PortableBundle
+}
+
+// PortableExportSnapshot holds a coalesced portable bundle export and its
+// pre-marshaled JSON bytes / weak ETag for concurrent GET /api/sync/portable
+// callers.
+type PortableExportSnapshot struct {
+	Bundle    config.PortableBundle
+	ETag      string
+	JSONBytes []byte
+}
+
+type portableExportFlightCall struct {
+	done chan struct{}
+	snap PortableExportSnapshot
+	err  error
+}
+
 const (
-	defaultManifestCacheTTL   = 2500 * time.Millisecond
+	defaultManifestCacheTTL   = 10 * time.Second
+	defaultManifestStaleTTL   = 60 * time.Second
+	fileHashCacheMaxEntries   = 16384
 	peerManifestCacheMaxPeers = 64
+	peerPortableCacheMaxPeers = 64
 )
 
 type peerOversizedSkipKey struct {
@@ -104,10 +134,16 @@ type Syncer struct {
 	peerGzipOK        map[string]bool
 	peerOversizedSkip map[peerOversizedSkipKey]peerOversizedSkipEntry
 	peerManifestCache map[string]peerManifestCacheEntry
+	peerPortableCache map[string]peerPortableCacheEntry
+	manifestMu        sync.RWMutex
 	manifestFlight    map[string]*manifestFlightCall
 	manifestCache     map[string]manifestCacheEntry
 	manifestCacheGen  uint64
 	manifestCacheTTL  time.Duration
+	manifestStaleTTL  time.Duration
+	fileHashCache     map[string]fileHashCacheEntry
+	portableFlightMu  sync.Mutex
+	portableFlight    *portableExportFlightCall
 	fileSyncMu        sync.Mutex
 	glueSyncedOnce    bool
 	applyPortableFn   ApplyPortableFunc
@@ -195,23 +231,184 @@ func (s *Syncer) HostID() string {
 	return s.hostID
 }
 
-// InvalidateManifestCache drops any short-lived cached manifest snapshots so
-// subsequent /api/sync/manifest calls immediately reflect local sync writes.
+// InvalidateManifestCache drops any short-lived cached manifest snapshots and
+// in-memory file hash entries so subsequent /api/sync/manifest and
+// /api/sync/file calls immediately reflect local sync writes.
 func (s *Syncer) InvalidateManifestCache() {
 	if s == nil {
 		return
 	}
-	s.mu.Lock()
+	s.manifestMu.Lock()
 	s.manifestCache = nil
+	s.fileHashCache = nil
 	s.manifestCacheGen++
-	s.mu.Unlock()
+	s.manifestMu.Unlock()
 }
 
-// BuildManifestCoalesced deduplicates concurrent in-flight manifest builds and
-// serves a short-lived micro-cache (default 2.5s, invalidated immediately on
-// local sync writes) so multiple peers polling seconds apart do not re-walk
-// thousands of workspace files back-to-back.
-func (s *Syncer) BuildManifestCoalesced(projectRoot string, store *state.Store, includeMedia bool) (*Manifest, error) {
+func (s *Syncer) manifestTTLsLocked() (freshTTL, staleTTL time.Duration) {
+	if s.manifestCacheTTL > 0 {
+		return s.manifestCacheTTL, s.manifestStaleTTL
+	}
+	return defaultManifestCacheTTL, defaultManifestStaleTTL
+}
+
+func (s *Syncer) seedFileHashCacheLocked(m *Manifest) {
+	if m == nil || len(m.Files) == 0 {
+		return
+	}
+	if s.fileHashCache == nil || len(s.fileHashCache)+len(m.Files) > fileHashCacheMaxEntries {
+		capHint := len(m.Files)
+		if capHint > fileHashCacheMaxEntries {
+			capHint = fileHashCacheMaxEntries
+		}
+		s.fileHashCache = make(map[string]fileHashCacheEntry, capHint)
+	}
+	for i := range m.Files {
+		f := &m.Files[i]
+		if f.Deleted || f.SHA256 == "" {
+			continue
+		}
+		if len(s.fileHashCache) >= fileHashCacheMaxEntries {
+			break
+		}
+		s.fileHashCache[f.Path] = fileHashCacheEntry{
+			size:      f.Size,
+			mtimeUnix: f.ModTimeUnix,
+			sha256:    f.SHA256,
+		}
+	}
+}
+
+func (s *Syncer) lookupFileHash(rel string, size, mtimeUnix int64) (string, bool) {
+	s.manifestMu.RLock()
+	ent, ok := s.fileHashCache[rel]
+	s.manifestMu.RUnlock()
+	if ok && ent.size == size && ent.mtimeUnix == mtimeUnix && ent.sha256 != "" {
+		return ent.sha256, true
+	}
+	return "", false
+}
+
+func (s *Syncer) storeFileHash(rel string, size, mtimeUnix int64, sha string) {
+	if rel == "" || sha == "" {
+		return
+	}
+	s.manifestMu.Lock()
+	if s.fileHashCache == nil || len(s.fileHashCache) >= fileHashCacheMaxEntries {
+		s.fileHashCache = make(map[string]fileHashCacheEntry, 256)
+	}
+	s.fileHashCache[rel] = fileHashCacheEntry{
+		size:      size,
+		mtimeUnix: mtimeUnix,
+		sha256:    sha,
+	}
+	s.manifestMu.Unlock()
+}
+
+// OpenSyncedFile opens a syncable file for streaming, checking Syncer's
+// in-memory (size, mtime) -> SHA256 cache before querying SQLite or hashing
+// the file on disk.
+func (s *Syncer) OpenSyncedFile(projectRoot, relPath string, store *state.Store) (io.ReadCloser, FileEntry, error) {
+	if s == nil {
+		return OpenSyncedFileWithStore(projectRoot, relPath, store)
+	}
+	return openSyncedFileWithLookup(projectRoot, relPath, store, s.lookupFileHash, s.storeFileHash)
+}
+
+// ExportPortableCoalesced deduplicates concurrent GET /api/sync/portable
+// exports and JSON marshaling across simultaneous peer polls without caching
+// across sequential requests (preserving immediate freshness after mutations).
+func (s *Syncer) ExportPortableCoalesced(exportFn func(hostID string) config.PortableBundle) (PortableExportSnapshot, error) {
+	if s == nil || exportFn == nil {
+		return PortableExportSnapshot{}, errors.New("portable export unavailable")
+	}
+	s.portableFlightMu.Lock()
+	if inFlight := s.portableFlight; inFlight != nil {
+		s.portableFlightMu.Unlock()
+		<-inFlight.done
+		return inFlight.snap, inFlight.err
+	}
+	call := &portableExportFlightCall{done: make(chan struct{})}
+	s.portableFlight = call
+	s.portableFlightMu.Unlock()
+
+	hostID := s.HostID()
+	bundle := exportFn(hostID)
+	raw, err := json.Marshal(bundle)
+	var etag string
+	if ch := strings.TrimSpace(bundle.ContentHash); ch != "" {
+		etag = `W/"` + ch + `"`
+	}
+	call.snap = PortableExportSnapshot{
+		Bundle:    bundle,
+		ETag:      etag,
+		JSONBytes: raw,
+	}
+	call.err = err
+
+	s.portableFlightMu.Lock()
+	if s.portableFlight == call {
+		s.portableFlight = nil
+	}
+	s.portableFlightMu.Unlock()
+	close(call.done)
+	return call.snap, call.err
+}
+
+func (s *Syncer) triggerManifestRefreshAsync(key, projectRoot string, store *state.Store, includeMedia bool) {
+	hostID := s.HostID()
+	s.manifestMu.Lock()
+	if s.manifestFlight == nil {
+		s.manifestFlight = make(map[string]*manifestFlightCall)
+	}
+	if _, ok := s.manifestFlight[key]; ok {
+		s.manifestMu.Unlock()
+		return
+	}
+	startGen := s.manifestCacheGen
+	freshTTL, staleTTL := s.manifestTTLsLocked()
+	call := &manifestFlightCall{done: make(chan struct{})}
+	s.manifestFlight[key] = call
+	s.manifestMu.Unlock()
+
+	go func() {
+		m, err := BuildManifestWithStore(projectRoot, hostID, store, includeMedia)
+		var snap *ManifestSnapshot
+		if err == nil && m != nil {
+			snap = NewManifestSnapshot(m)
+		}
+		call.snap, call.err = snap, err
+
+		s.manifestMu.Lock()
+		delete(s.manifestFlight, key)
+		if err == nil && snap != nil && s.manifestCacheGen == startGen {
+			if s.manifestCache == nil {
+				s.manifestCache = make(map[string]manifestCacheEntry)
+			}
+			now := time.Now()
+			var staleUntil time.Time
+			if staleTTL > 0 {
+				staleUntil = now.Add(freshTTL + staleTTL)
+			}
+			s.manifestCache[key] = manifestCacheEntry{
+				snap:       snap,
+				expiresAt:  now.Add(freshTTL),
+				staleUntil: staleUntil,
+			}
+			s.seedFileHashCacheLocked(snap.Manifest)
+		}
+		s.manifestMu.Unlock()
+		close(call.done)
+	}()
+}
+
+// BuildManifestSnapshotCoalesced deduplicates concurrent in-flight manifest
+// builds, caches precomputed ETags and serialized JSON/gzip bytes, and serves
+// stale-while-revalidate snapshots during steady-state polling so /api/sync/manifest
+// (both 200 and 304) completes in microseconds without blocking on disk walks.
+// Any local sync write calls InvalidateManifestCache(), forcing an immediate
+// synchronous rebuild on the next request.
+func (s *Syncer) BuildManifestSnapshotCoalesced(projectRoot string, store *state.Store, includeMedia bool) (*ManifestSnapshot, error) {
 	key := projectRoot
 	if includeMedia {
 		key += "|media=1"
@@ -219,52 +416,173 @@ func (s *Syncer) BuildManifestCoalesced(projectRoot string, store *state.Store, 
 		key += "|media=0"
 	}
 	now := time.Now()
-	s.mu.Lock()
-	hostID := s.hostID
-	ttl := s.manifestCacheTTL
-	if ttl <= 0 {
-		ttl = defaultManifestCacheTTL
+
+	// Lock-free-for-readers fast path under RLock.
+	s.manifestMu.RLock()
+	if cached, ok := s.manifestCache[key]; ok && cached.snap != nil {
+		if now.Before(cached.expiresAt) {
+			s.manifestMu.RUnlock()
+			return cached.snap, nil
+		}
+		if !cached.staleUntil.IsZero() && now.Before(cached.staleUntil) {
+			s.manifestMu.RUnlock()
+			s.triggerManifestRefreshAsync(key, projectRoot, store, includeMedia)
+			return cached.snap, nil
+		}
 	}
-	if cached, ok := s.manifestCache[key]; ok && cached.m != nil && now.Before(cached.expiresAt) {
-		s.mu.Unlock()
-		return cached.m, nil
+	s.manifestMu.RUnlock()
+
+	hostID := s.HostID()
+	s.manifestMu.Lock()
+	freshTTL, staleTTL := s.manifestTTLsLocked()
+	if cached, ok := s.manifestCache[key]; ok && cached.snap != nil {
+		if now.Before(cached.expiresAt) {
+			s.manifestMu.Unlock()
+			return cached.snap, nil
+		}
+		if !cached.staleUntil.IsZero() && now.Before(cached.staleUntil) {
+			s.manifestMu.Unlock()
+			s.triggerManifestRefreshAsync(key, projectRoot, store, includeMedia)
+			return cached.snap, nil
+		}
 	}
 	if !includeMedia {
-		if mediaCached, ok := s.manifestCache[projectRoot+"|media=1"]; ok && mediaCached.m != nil && now.Before(mediaCached.expiresAt) {
-			derived := filterManifestExcludeMedia(mediaCached.m)
-			s.mu.Unlock()
-			return derived, nil
+		mediaKey := projectRoot + "|media=1"
+		if mediaCached, ok := s.manifestCache[mediaKey]; ok && mediaCached.snap != nil {
+			fresh := now.Before(mediaCached.expiresAt)
+			staleOK := !fresh && !mediaCached.staleUntil.IsZero() && now.Before(mediaCached.staleUntil)
+			if fresh || staleOK {
+				derived := NewManifestSnapshot(filterManifestExcludeMedia(mediaCached.snap.Manifest))
+				if s.manifestCache == nil {
+					s.manifestCache = make(map[string]manifestCacheEntry)
+				}
+				s.manifestCache[key] = manifestCacheEntry{
+					snap:       derived,
+					expiresAt:  mediaCached.expiresAt,
+					staleUntil: mediaCached.staleUntil,
+				}
+				s.manifestMu.Unlock()
+				if staleOK {
+					s.triggerManifestRefreshAsync(mediaKey, projectRoot, store, true)
+				}
+				return derived, nil
+			}
 		}
 	}
 	if s.manifestFlight == nil {
 		s.manifestFlight = make(map[string]*manifestFlightCall)
 	}
 	if inFlight, ok := s.manifestFlight[key]; ok {
-		s.mu.Unlock()
+		s.manifestMu.Unlock()
 		<-inFlight.done
-		return inFlight.m, inFlight.err
+		return inFlight.snap, inFlight.err
 	}
 	startGen := s.manifestCacheGen
 	call := &manifestFlightCall{done: make(chan struct{})}
 	s.manifestFlight[key] = call
-	s.mu.Unlock()
+	s.manifestMu.Unlock()
 
-	call.m, call.err = BuildManifestWithStore(projectRoot, hostID, store, includeMedia)
+	m, err := BuildManifestWithStore(projectRoot, hostID, store, includeMedia)
+	var snap *ManifestSnapshot
+	if err == nil && m != nil {
+		snap = NewManifestSnapshot(m)
+	}
+	call.snap, call.err = snap, err
 
-	s.mu.Lock()
+	s.manifestMu.Lock()
 	delete(s.manifestFlight, key)
-	if call.err == nil && call.m != nil && s.manifestCacheGen == startGen {
+	if err == nil && snap != nil && s.manifestCacheGen == startGen {
 		if s.manifestCache == nil {
 			s.manifestCache = make(map[string]manifestCacheEntry)
 		}
-		s.manifestCache[key] = manifestCacheEntry{
-			m:         call.m,
-			expiresAt: time.Now().Add(ttl),
+		doneAt := time.Now()
+		var staleUntil time.Time
+		if staleTTL > 0 {
+			staleUntil = doneAt.Add(freshTTL + staleTTL)
 		}
+		s.manifestCache[key] = manifestCacheEntry{
+			snap:       snap,
+			expiresAt:  doneAt.Add(freshTTL),
+			staleUntil: staleUntil,
+		}
+		s.seedFileHashCacheLocked(snap.Manifest)
 	}
-	s.mu.Unlock()
+	s.manifestMu.Unlock()
 	close(call.done)
-	return call.m, call.err
+	return call.snap, call.err
+}
+
+// buildManifestFreshCoalesced runs a fresh BuildManifestWithStore (coalescing
+// concurrent in-flight builds) and refreshes the warm manifestCache and
+// fileHashCache so PushToPeer/PullFromPeer immediately see direct disk writes
+// while keeping /api/sync/manifest and /api/sync/file hot.
+func (s *Syncer) buildManifestFreshCoalesced(projectRoot string, store *state.Store, includeMedia bool) (*Manifest, error) {
+	key := projectRoot
+	if includeMedia {
+		key += "|media=1"
+	} else {
+		key += "|media=0"
+	}
+	hostID := s.HostID()
+	s.manifestMu.Lock()
+	freshTTL, staleTTL := s.manifestTTLsLocked()
+	if s.manifestFlight == nil {
+		s.manifestFlight = make(map[string]*manifestFlightCall)
+	}
+	if inFlight, ok := s.manifestFlight[key]; ok {
+		s.manifestMu.Unlock()
+		<-inFlight.done
+		if inFlight.err != nil || inFlight.snap == nil {
+			return nil, inFlight.err
+		}
+		return inFlight.snap.Manifest, nil
+	}
+	startGen := s.manifestCacheGen
+	call := &manifestFlightCall{done: make(chan struct{})}
+	s.manifestFlight[key] = call
+	s.manifestMu.Unlock()
+
+	m, err := BuildManifestWithStore(projectRoot, hostID, store, includeMedia)
+	var snap *ManifestSnapshot
+	if err == nil && m != nil {
+		snap = NewManifestSnapshot(m)
+	}
+	call.snap, call.err = snap, err
+
+	s.manifestMu.Lock()
+	delete(s.manifestFlight, key)
+	if err == nil && snap != nil && s.manifestCacheGen == startGen {
+		if s.manifestCache == nil {
+			s.manifestCache = make(map[string]manifestCacheEntry)
+		}
+		doneAt := time.Now()
+		var staleUntil time.Time
+		if staleTTL > 0 {
+			staleUntil = doneAt.Add(freshTTL + staleTTL)
+		}
+		s.manifestCache[key] = manifestCacheEntry{
+			snap:       snap,
+			expiresAt:  doneAt.Add(freshTTL),
+			staleUntil: staleUntil,
+		}
+		s.seedFileHashCacheLocked(snap.Manifest)
+	}
+	s.manifestMu.Unlock()
+	close(call.done)
+	if err != nil || snap == nil {
+		return nil, err
+	}
+	return snap.Manifest, nil
+}
+
+// BuildManifestCoalesced deduplicates concurrent in-flight manifest builds and
+// serves cached manifest snapshots (invalidated immediately on local sync writes).
+func (s *Syncer) BuildManifestCoalesced(projectRoot string, store *state.Store, includeMedia bool) (*Manifest, error) {
+	snap, err := s.BuildManifestSnapshotCoalesced(projectRoot, store, includeMedia)
+	if err != nil || snap == nil {
+		return nil, err
+	}
+	return snap.Manifest, nil
 }
 
 func filterManifestExcludeMedia(src *Manifest) *Manifest {
@@ -339,6 +657,69 @@ func (s *Syncer) fetchPeerManifest(ctx context.Context, cli *http.Client, base, 
 	}
 	return m, nil
 }
+
+func (s *Syncer) fetchPeerPortable(ctx context.Context, cli *http.Client, base, token string) (config.PortableBundle, bool, error) {
+	targetURL := base + "/api/sync/portable"
+	s.mu.Lock()
+	cached, hasCached := s.peerPortableCache[base]
+	s.mu.Unlock()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return config.PortableBundle{}, false, err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if hasCached && cached.etag != "" {
+		req.Header.Set("If-None-Match", cached.etag)
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return config.PortableBundle{}, false, err
+	}
+	defer resp.Body.Close()
+	s.recordPeerGzip(base, resp)
+
+	if resp.StatusCode == http.StatusNotModified && hasCached {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		if etag := strings.TrimSpace(resp.Header.Get("ETag")); etag != "" && etag != cached.etag {
+			s.mu.Lock()
+			if s.peerPortableCache == nil {
+				s.peerPortableCache = make(map[string]peerPortableCacheEntry)
+			}
+			cached.etag = etag
+			s.peerPortableCache[base] = cached
+			s.mu.Unlock()
+		}
+		return cached.bundle, true, nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxJSONResponseBytes+1))
+	if err != nil {
+		return config.PortableBundle{}, false, err
+	}
+	if len(raw) > maxJSONResponseBytes {
+		return config.PortableBundle{}, false, fmt.Errorf("%w (%d bytes)", errJSONResponseTooLarge, maxJSONResponseBytes)
+	}
+	if resp.StatusCode >= 400 {
+		return config.PortableBundle{}, false, fmt.Errorf("http %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var bundle config.PortableBundle
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &bundle); err != nil {
+			return config.PortableBundle{}, false, err
+		}
+	}
+	if etag := strings.TrimSpace(resp.Header.Get("ETag")); etag != "" {
+		s.mu.Lock()
+		if s.peerPortableCache == nil || len(s.peerPortableCache) >= peerPortableCacheMaxPeers {
+			s.peerPortableCache = make(map[string]peerPortableCacheEntry)
+		}
+		s.peerPortableCache[base] = peerPortableCacheEntry{etag: etag, bundle: bundle}
+		s.mu.Unlock()
+	}
+	return bundle, false, nil
+}
 func (s *Syncer) Status() SyncStatus {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -388,7 +769,7 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 		fetchWG.Add(1)
 		go func() {
 			defer fetchWG.Done()
-			portableErr = s.doPeerJSON(ctx, cli, base, http.MethodGet, base+"/api/sync/portable", tok, nil, &bundle)
+			bundle, _, portableErr = s.fetchPeerPortable(ctx, cli, base, tok)
 		}()
 	}
 	fetchWG.Add(1)
@@ -442,9 +823,7 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 	phaseWG.Add(2)
 	go func() {
 		defer phaseWG.Done()
-		s.fileSyncMu.Lock()
-		defer s.fileSyncMu.Unlock()
-		localManifest, err := BuildManifestWithStore(s.cfg.ProjectRoot, hostID, store, true)
+		localManifest, err := s.buildManifestFreshCoalesced(s.cfg.ProjectRoot, store, true)
 		if err != nil {
 			fileErr = err
 			return
@@ -517,8 +896,10 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 			}
 			dlWG.Wait()
 		}
+		s.fileSyncMu.Lock()
 		for _, item := range fetched {
 			if item.err != nil {
+				s.fileSyncMu.Unlock()
 				fileErr = fmt.Errorf("apply %s: %w", item.entry.Path, item.err)
 				return
 			}
@@ -534,16 +915,20 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 				if errors.Is(err, ErrLocalFileExceedsMaxSyncSize) {
 					continue
 				}
+				s.fileSyncMu.Unlock()
 				fileErr = fmt.Errorf("apply %s: %w", item.entry.Path, err)
 				return
 			}
 			if applied || conflict != "" {
 				synced++
-				s.InvalidateManifestCache()
 			}
 			if conflict != "" {
 				conflicts = append(conflicts, conflict)
 			}
+		}
+		s.fileSyncMu.Unlock()
+		if synced > 0 {
+			s.InvalidateManifestCache()
 		}
 	}()
 	go func() {
@@ -694,9 +1079,7 @@ func (s *Syncer) PushToPeer(ctx context.Context, client *http.Client, peerBaseUR
 	}()
 	go func() {
 		defer prepWG.Done()
-		s.fileSyncMu.Lock()
-		localManifest, localErr = BuildManifestWithStore(s.cfg.ProjectRoot, hostID, store, true)
-		s.fileSyncMu.Unlock()
+		localManifest, localErr = s.buildManifestFreshCoalesced(s.cfg.ProjectRoot, store, true)
 	}()
 	prepWG.Wait()
 	if portableErr != nil {
