@@ -24,9 +24,10 @@ import (
 )
 
 const (
-	parallelFlateMinSize   = 4 << 20 // 4 MiB threshold for multi-core chunked DEFLATE
-	parallelFlateChunkSize = 4 << 20 // 4 MiB per independent sync-flushed DEFLATE block
+	parallelFlateMinSize   = 1 << 20 // 1 MiB threshold for multi-core chunked DEFLATE
+	parallelFlateChunkSize = 1 << 20 // 1 MiB per independent sync-flushed DEFLATE block
 	minDeflateSize         = 256     // tiny files are faster & often smaller as zip.Store
+	maxPooledCompBufCap    = 2 << 20 // cap pooled compressed output buffers at 2 MiB
 )
 
 var zipFlateWriterPool = sync.Pool{
@@ -50,6 +51,29 @@ var zipChunkBufPool = sync.Pool{
 	},
 }
 
+var zipCompBufPool = sync.Pool{
+	New: func() any {
+		return new(bytes.Buffer)
+	},
+}
+
+func getZipCompBuf(est int) *bytes.Buffer {
+	b := zipCompBufPool.Get().(*bytes.Buffer)
+	b.Reset()
+	if est > 0 && b.Cap() < est {
+		b.Grow(est)
+	}
+	return b
+}
+
+func putZipCompBuf(b *bytes.Buffer) {
+	if b == nil || b.Cap() > maxPooledCompBufCap {
+		return
+	}
+	b.Reset()
+	zipCompBufPool.Put(b)
+}
+
 type zipPackEntry struct {
 	absPath string
 	zipName string
@@ -65,7 +89,9 @@ type zipCompressedResult struct {
 	entry     zipPackEntry
 	header    zip.FileHeader
 	data      []byte
+	buf       *bytes.Buffer
 	chunks    [][]byte
+	chunkBufs []*bytes.Buffer
 	rawMethod uint16
 	err       error
 }
@@ -135,7 +161,7 @@ func crc32CombineIEEE(crc1, crc2 uint32, len2 int64) uint32 {
 // pass (no second disk read, no slow single-threaded ditto -c -k).
 func packageMacOSAppZipFast(ctx context.Context, appPath, destZip string) (sha256Hex string, size int64, err error) {
 	parentDir := filepath.Dir(filepath.Clean(appPath))
-	var entries []zipPackEntry
+	entries := make([]zipPackEntry, 0, 128)
 	err = filepath.WalkDir(appPath, func(p string, d fs.DirEntry, werr error) error {
 		if werr != nil {
 			return werr
@@ -207,10 +233,10 @@ func packageMacOSAppZipFast(ctx context.Context, appPath, destZip string) (sha25
 		file     *os.File
 	}
 	type chunkOut struct {
-		data []byte
-		crc  uint32
-		n    int64
-		err  error
+		buf *bytes.Buffer
+		crc uint32
+		n   int64
+		err error
 	}
 	type smallWork struct {
 		idx   int
@@ -227,6 +253,26 @@ func packageMacOSAppZipFast(ctx context.Context, appPath, destZip string) (sha25
 	defer func() {
 		for _, f := range openFiles {
 			_ = f.Close()
+		}
+		for i := range results {
+			if results[i].buf != nil {
+				putZipCompBuf(results[i].buf)
+				results[i].buf = nil
+			}
+			for ci, cb := range results[i].chunkBufs {
+				if cb != nil {
+					putZipCompBuf(cb)
+					results[i].chunkBufs[ci] = nil
+				}
+			}
+		}
+		for _, outs := range largeOuts {
+			for i := range outs {
+				if outs[i].buf != nil {
+					putZipCompBuf(outs[i].buf)
+					outs[i].buf = nil
+				}
+			}
 		}
 	}()
 
@@ -329,10 +375,10 @@ func packageMacOSAppZipFast(ctx context.Context, appPath, destZip string) (sha25
 					}
 					raw = raw[:n]
 					crc := crc32.ChecksumIEEE(raw)
-					var compBuf bytes.Buffer
-					compBuf.Grow(n/2 + 64)
-					fw.Reset(&compBuf)
+					compBuf := getZipCompBuf(n/2 + 64)
+					fw.Reset(compBuf)
 					if _, werr := fw.Write(raw); werr != nil {
+						putZipCompBuf(compBuf)
 						largeOuts[task.chunk.entryIdx][task.chunk.chunkIdx] = chunkOut{err: werr}
 						continue
 					}
@@ -343,13 +389,14 @@ func packageMacOSAppZipFast(ctx context.Context, appPath, destZip string) (sha25
 						ferr = fw.Flush()
 					}
 					if ferr != nil {
+						putZipCompBuf(compBuf)
 						largeOuts[task.chunk.entryIdx][task.chunk.chunkIdx] = chunkOut{err: ferr}
 						continue
 					}
 					largeOuts[task.chunk.entryIdx][task.chunk.chunkIdx] = chunkOut{
-						data: compBuf.Bytes(),
-						crc:  crc,
-						n:    int64(n),
+						buf: compBuf,
+						crc: crc,
+						n:   int64(n),
 					}
 				} else {
 					results[task.small.idx] = compressZipFileEntry(task.small.entry, fw, *copyBufPtr)
@@ -363,12 +410,14 @@ func packageMacOSAppZipFast(ctx context.Context, appPath, destZip string) (sha25
 	for entryIdx, outs := range largeOuts {
 		e := entries[entryIdx]
 		chunks := make([][]byte, len(outs))
+		chunkBufs := make([]*bytes.Buffer, len(outs))
 		var (
 			combinedCRC uint32
 			totalUncomp int64
 			totalComp   uint64
 		)
-		for ci, o := range outs {
+		for ci := range outs {
+			o := &outs[ci]
 			if o.err != nil {
 				return "", 0, o.err
 			}
@@ -378,8 +427,11 @@ func packageMacOSAppZipFast(ctx context.Context, appPath, destZip string) (sha25
 				combinedCRC = crc32CombineIEEE(combinedCRC, o.crc, o.n)
 			}
 			totalUncomp += o.n
-			totalComp += uint64(len(o.data))
-			chunks[ci] = o.data
+			data := o.buf.Bytes()
+			totalComp += uint64(len(data))
+			chunks[ci] = data
+			chunkBufs[ci] = o.buf
+			o.buf = nil
 		}
 		hdr := zip.FileHeader{
 			Name:               e.zipName,
@@ -393,6 +445,7 @@ func packageMacOSAppZipFast(ctx context.Context, appPath, destZip string) (sha25
 			entry:     e,
 			header:    hdr,
 			chunks:    chunks,
+			chunkBufs: chunkBufs,
 			rawMethod: zip.Deflate,
 		}
 	}
@@ -455,13 +508,24 @@ func packageMacOSAppZipFast(ctx context.Context, appPath, destZip string) (sha25
 					return "", 0, err
 				}
 				r.chunks[ci] = nil
+				if ci < len(r.chunkBufs) && r.chunkBufs[ci] != nil {
+					putZipCompBuf(r.chunkBufs[ci])
+					r.chunkBufs[ci] = nil
+				}
 			}
 			results[i].chunks = nil
+			results[i].chunkBufs = nil
 		} else {
-			if _, err := w.Write(r.data); err != nil {
-				return "", 0, err
+			if len(r.data) > 0 {
+				if _, err := w.Write(r.data); err != nil {
+					return "", 0, err
+				}
 			}
 			results[i].data = nil // release memory immediately
+			if results[i].buf != nil {
+				putZipCompBuf(results[i].buf)
+				results[i].buf = nil
+			}
 		}
 	}
 
@@ -479,6 +543,18 @@ func packageMacOSAppZipFast(ctx context.Context, appPath, destZip string) (sha25
 }
 
 func compressZipFileEntry(e zipPackEntry, fw *flate.Writer, copyBuf []byte) zipCompressedResult {
+	if e.size == 0 {
+		hdr := zip.FileHeader{
+			Name:   e.zipName,
+			Method: zip.Store,
+		}
+		hdr.SetMode(e.mode)
+		return zipCompressedResult{
+			entry:     e,
+			header:    hdr,
+			rawMethod: zip.Store,
+		}
+	}
 	if e.size <= minDeflateSize || isIncompressibleExt(e.zipName) {
 		raw, err := os.ReadFile(e.absPath)
 		if err != nil {
@@ -506,16 +582,87 @@ func compressZipFileEntry(e zipPackEntry, fw *flate.Writer, copyBuf []byte) zipC
 	}
 	defer f.Close()
 
-	var compBuf bytes.Buffer
-	// Pre-size reasonably (typical binaries compress to ~35-50%).
-	if e.size > 0 {
-		est := int(e.size / 2)
-		if est < 512 {
-			est = 512
+	// Fast path for small compressible files fitting in copyBuf (<= 256 KiB):
+	// single read, zero crc32.NewIEEE() heap alloc, and automatic zip.Store
+	// fallback if DEFLATE expands the payload.
+	if e.size <= int64(len(copyBuf)) {
+		total := 0
+		for total < len(copyBuf) {
+			n, rerr := f.Read(copyBuf[total:])
+			total += n
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			if rerr != nil {
+				return zipCompressedResult{entry: e, err: rerr}
+			}
 		}
-		compBuf.Grow(est)
+		// Only take single-shot path if we reached EOF within copyBuf.
+		var extra [1]byte
+		en, eerr := f.Read(extra[:])
+		if en == 0 && errors.Is(eerr, io.EOF) {
+			raw := copyBuf[:total]
+			sum := crc32.ChecksumIEEE(raw)
+			est := total/2 + 64
+			if est < 512 {
+				est = 512
+			}
+			compBuf := getZipCompBuf(est)
+			fw.Reset(compBuf)
+			if _, werr := fw.Write(raw); werr != nil {
+				putZipCompBuf(compBuf)
+				return zipCompressedResult{entry: e, err: werr}
+			}
+			if cerr := fw.Close(); cerr != nil {
+				putZipCompBuf(compBuf)
+				return zipCompressedResult{entry: e, err: cerr}
+			}
+			if compBuf.Len() >= total {
+				putZipCompBuf(compBuf)
+				stored := make([]byte, total)
+				copy(stored, raw)
+				hdr := zip.FileHeader{
+					Name:               e.zipName,
+					Method:             zip.Store,
+					CRC32:              sum,
+					CompressedSize64:   uint64(total),
+					UncompressedSize64: uint64(total),
+				}
+				hdr.SetMode(e.mode)
+				return zipCompressedResult{
+					entry:     e,
+					header:    hdr,
+					data:      stored,
+					rawMethod: zip.Store,
+				}
+			}
+			hdr := zip.FileHeader{
+				Name:               e.zipName,
+				Method:             zip.Deflate,
+				CRC32:              sum,
+				CompressedSize64:   uint64(compBuf.Len()),
+				UncompressedSize64: uint64(total),
+			}
+			hdr.SetMode(e.mode)
+			return zipCompressedResult{
+				entry:     e,
+				header:    hdr,
+				data:      compBuf.Bytes(),
+				buf:       compBuf,
+				rawMethod: zip.Deflate,
+			}
+		}
+		if _, serr := f.Seek(0, io.SeekStart); serr != nil {
+			return zipCompressedResult{entry: e, err: serr}
+		}
 	}
-	fw.Reset(&compBuf)
+
+	est := int(e.size / 2)
+	if est < 512 {
+		est = 512
+	}
+	compBuf := getZipCompBuf(est)
+	fw.Reset(compBuf)
 	crc := crc32.NewIEEE()
 	var total int64
 	for {
@@ -524,6 +671,7 @@ func compressZipFileEntry(e zipPackEntry, fw *flate.Writer, copyBuf []byte) zipC
 			total += int64(n)
 			_, _ = crc.Write(copyBuf[:n])
 			if _, werr := fw.Write(copyBuf[:n]); werr != nil {
+				putZipCompBuf(compBuf)
 				return zipCompressedResult{entry: e, err: werr}
 			}
 		}
@@ -531,10 +679,12 @@ func compressZipFileEntry(e zipPackEntry, fw *flate.Writer, copyBuf []byte) zipC
 			break
 		}
 		if rerr != nil {
+			putZipCompBuf(compBuf)
 			return zipCompressedResult{entry: e, err: rerr}
 		}
 	}
 	if err := fw.Close(); err != nil {
+		putZipCompBuf(compBuf)
 		return zipCompressedResult{entry: e, err: err}
 	}
 	hdr := zip.FileHeader{
@@ -549,6 +699,7 @@ func compressZipFileEntry(e zipPackEntry, fw *flate.Writer, copyBuf []byte) zipC
 		entry:     e,
 		header:    hdr,
 		data:      compBuf.Bytes(),
+		buf:       compBuf,
 		rawMethod: zip.Deflate,
 	}
 }

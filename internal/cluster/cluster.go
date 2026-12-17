@@ -328,7 +328,8 @@ func EvaluateOwnership(selfHostID string, selfPriority int, peers []PeerObservat
 		return OwnershipDecision{State: RoleStandby, ActiveHostID: bestHigherOnline, Reason: "higher_priority_online"}
 	}
 	bestGraceHost, bestGracePrio := "", 0
-	for _, p := range peers {
+	for i := range peers {
+		p := &peers[i]
 		if !p.Online && higherPriorityThan(p.Priority, p.HostID, selfPriority, selfHostID) && !p.LastSeenAt.IsZero() && now.Sub(p.LastSeenAt) < failoverGrace {
 			if bestGraceHost == "" || higherPriorityThan(p.Priority, p.HostID, bestGracePrio, bestGraceHost) {
 				bestGraceHost, bestGracePrio = p.HostID, p.Priority

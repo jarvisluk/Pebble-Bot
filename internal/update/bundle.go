@@ -68,8 +68,17 @@ var hashCopyBufPool = sync.Pool{
 }
 
 func CanServeSelfBundleFor(target InstallTarget, hostOS, hostArch, wantOS, wantArch, wantKind string) (string, bool) {
-	if !target.Supported || strings.TrimSpace(target.Path) == "" {
+	if !target.Supported || target.Path == "" || strings.TrimSpace(target.Path) == "" {
 		return "", false
+	}
+	if (wantOS == "" || wantOS == hostOS) && (wantArch == "" || wantArch == hostArch) {
+		if wantKind == "" || wantKind == target.Kind {
+			if target.Kind == InstallKindBinary || target.Kind == InstallKindMacOSApp {
+				return target.Kind, true
+			}
+		} else if target.Kind == InstallKindMacOSApp && wantKind == InstallKindBinary {
+			return InstallKindBinary, true
+		}
 	}
 	osReq := strings.ToLower(strings.TrimSpace(wantOS))
 	osReq = cmp.Or(osReq, hostOS)

@@ -186,6 +186,8 @@ type botStatusStats struct {
 	hasSession                       bool
 	session                          state.SessionRecord
 	archivedCount, routineErrorCount int
+	harnessKind, botModel            string
+	target                           cachewindow.Target
 	profileKey                       string
 	profileFound                     bool
 	profile                          cachewindow.Profile
@@ -267,10 +269,14 @@ func (h *Hub) updateCachedBotSession(botID string, rec state.SessionRecord, harn
 	if h == nil || botID == "" {
 		return
 	}
-	wantKey := cachewindow.NormalizeTarget(harnessKind, rec.Provider, rec.Model, botModel).Key()
+	target := cachewindow.NormalizeTarget(harnessKind, rec.Provider, rec.Model, botModel)
+	wantKey := target.Key()
 	h.botStatsMu.Lock()
 	if cached, ok := h.botStats[botID]; ok && cached.hasSession && cached.session.ID == rec.ID && cached.profileKey == wantKey {
 		cached.session = rec
+		cached.harnessKind = harnessKind
+		cached.botModel = botModel
+		cached.target = target
 		if h.botStats[botID] = cached; h.botStatsGen == nil {
 			h.botStatsGen = make(map[string]uint64)
 		}
@@ -390,7 +396,7 @@ func (h *Hub) loadBotStatusStats(botID, harnessKind, botModel string, enabledRou
 		cached, ok := h.botStats[botID]
 		h.botStatsMu.RUnlock()
 		if ok {
-			if !cached.hasSession {
+			if !cached.hasSession || (cached.harnessKind == harnessKind && cached.botModel == botModel) {
 				h.botStatsCounters.hits.Add(1)
 				return cached
 			}
@@ -401,7 +407,7 @@ func (h *Hub) loadBotStatusStats(botID, harnessKind, botModel string, enabledRou
 		}
 		h.botStatsMu.Lock()
 		if cached, ok = h.botStats[botID]; ok {
-			if !cached.hasSession || cached.profileKey == cachewindow.NormalizeTarget(harnessKind, cached.session.Provider, cached.session.Model, botModel).Key() {
+			if !cached.hasSession || (cached.harnessKind == harnessKind && cached.botModel == botModel) || cached.profileKey == cachewindow.NormalizeTarget(harnessKind, cached.session.Provider, cached.session.Model, botModel).Key() {
 				h.botStatsMu.Unlock()
 				h.botStatsCounters.hits.Add(1)
 				return cached
@@ -432,8 +438,9 @@ func (h *Hub) loadBotStatusStats(botID, harnessKind, botModel string, enabledRou
 			}()
 			if rec, found := h.store.Get(botID); found {
 				stats.hasSession, stats.session = true, rec
-				target := cachewindow.NormalizeTarget(harnessKind, rec.Provider, rec.Model, botModel)
-				stats.profileKey = target.Key()
+				stats.harnessKind, stats.botModel = harnessKind, botModel
+				stats.target = cachewindow.NormalizeTarget(harnessKind, rec.Provider, rec.Model, botModel)
+				stats.profileKey = stats.target.Key()
 				if sp, pFound, err := h.store.GetCacheWindowProfile(stats.profileKey); err == nil && pFound {
 					stats.profileFound = true
 					stats.profile = stateProfileToCacheWindow(sp)
@@ -511,7 +518,10 @@ func (h *Hub) buildBotStatusWithActiveCount(snap botLaneSnapshot, activeTaskCoun
 			if stats.profileFound {
 				prof = stats.profile
 			}
-			target := cachewindow.NormalizeTarget(snap.bot.Harness, recCopy.Provider, recCopy.Model, snap.bot.Model)
+			target := stats.target
+			if stats.harnessKind != snap.bot.Harness || stats.botModel != snap.bot.Model {
+				target = cachewindow.NormalizeTarget(snap.bot.Harness, recCopy.Provider, recCopy.Model, snap.bot.Model)
+			}
 			resolved := cachewindow.ResolveTTL(cachewindow.ResolveTTLInput{Target: target, Profile: prof, SessionCacheTTLSec: recCopy.LastCacheTTLSec, ManualTTLSec: snap.effectiveSC.EffectiveManualTTLForHarness(snap.bot.Harness), FallbackTTLSec: snap.effectiveSC.EffectiveFallbackTTLSec()})
 			recCopy.EffectiveTTLSec, recCopy.EffectiveTTLSource = resolved.TTLSec, resolved.Source
 			recCopy.ContextWindowTokens = effectiveContextWindowTokens(snap.effectiveSC, recCopy.LastContextWindowTokens)

@@ -78,21 +78,29 @@ func (r *RenderedStatusCache) EncodedCount() int {
 	return n
 }
 
+type slowStatusSnap struct {
+	val       any
+	updatedAt time.Time
+	storeGen  uint64
+	topoHash  uint64
+}
+
 // StatusCache coordinates lock-free rendered JSON caching, singleflight cold-start
 // and invalidation refreshes, and stale-while-revalidate background refreshes for
 // GET /api/cluster/status. Its zero value is ready to use.
 type StatusCache struct {
-	version  atomic.Uint64
-	storeGen atomic.Uint64
-	rendered atomic.Pointer[RenderedStatusCache]
+	version        atomic.Uint64
+	storeGen       atomic.Uint64
+	rendered       atomic.Pointer[RenderedStatusCache]
+	slowSnap       atomic.Pointer[slowStatusSnap]
+	freshTTLNs     atomic.Int64
+	fullRefreshing atomic.Bool
 
 	mu              sync.Mutex
-	freshTTL        time.Duration
 	slowVal         any
 	slowUpdatedAt   time.Time
 	slowStoreGen    uint64
 	slowTopoHash    uint64
-	fullRefreshing  bool
 	fullDone        chan struct{}
 	storeRefreshing bool
 	storeDone       chan struct{}
@@ -126,20 +134,15 @@ func (c *StatusCache) InvalidateStore() {
 
 // SetFreshTTL overrides the stale-while-revalidate fresh window (for tests).
 func (c *StatusCache) SetFreshTTL(d time.Duration) {
-	c.mu.Lock()
-	c.freshTTL = d
-	c.mu.Unlock()
+	c.freshTTLNs.Store(int64(d))
 }
 
 // FreshTTL returns the active stale-while-revalidate fresh window.
 func (c *StatusCache) FreshTTL() time.Duration {
-	c.mu.Lock()
-	d := c.freshTTL
-	c.mu.Unlock()
-	if d <= 0 {
-		return DefaultStatusFreshTTL
+	if d := time.Duration(c.freshTTLNs.Load()); d > 0 {
+		return d
 	}
-	return d
+	return DefaultStatusFreshTTL
 }
 
 // LoadRendered returns the current lock-free rendered status cache, or nil.
@@ -159,14 +162,14 @@ func (c *StatusCache) TriggerAsyncFullRefresh(baseCtx context.Context, topoHash 
 		return
 	}
 	c.mu.Lock()
-	if c.fullRefreshing {
+	if c.fullRefreshing.Load() {
 		c.mu.Unlock()
 		return
 	}
 	prev := c.slowVal
 	startStoreGen := c.storeGen.Load()
 	done := make(chan struct{})
-	c.fullRefreshing = true
+	c.fullRefreshing.Store(true)
 	c.fullDone = done
 	c.mu.Unlock()
 
@@ -176,13 +179,20 @@ func (c *StatusCache) TriggerAsyncFullRefresh(baseCtx context.Context, topoHash 
 			c.mu.Lock()
 			// Only commit if no newer store invalidation superseded this refresh.
 			if next != nil && c.storeGen.Load() == startStoreGen {
+				now := time.Now()
 				c.slowVal = next
-				c.slowUpdatedAt = time.Now()
+				c.slowUpdatedAt = now
 				c.slowStoreGen = startStoreGen
 				c.slowTopoHash = topoHash
+				c.slowSnap.Store(&slowStatusSnap{
+					val:       next,
+					updatedAt: now,
+					storeGen:  startStoreGen,
+					topoHash:  topoHash,
+				})
 				c.rendered.Store(nil)
 			}
-			c.fullRefreshing = false
+			c.fullRefreshing.Store(false)
 			c.fullDone = nil
 			close(done)
 			c.mu.Unlock()
@@ -195,7 +205,7 @@ func (c *StatusCache) TriggerAsyncFullRefresh(baseCtx context.Context, topoHash 
 //   - Singleflight synchronous full refresh on cold start (no cached value yet).
 //   - Singleflight synchronous lightweight store refresh when storeGen or topoHash changed,
 //     plus a non-blocking background full refresh.
-//   - Immediate stale-while-revalidate return when warm, kicking off at most one
+//   - Immediate lock-free stale-while-revalidate return when warm, kicking off at most one
 //     background full refresh when older than FreshTTL.
 func (c *StatusCache) GetOrRefreshSlow(
 	reqCtx context.Context,
@@ -205,16 +215,20 @@ func (c *StatusCache) GetOrRefreshSlow(
 	fullFn func(prev any) any,
 	storeFn func(prev any) any,
 ) (val any, updatedAt time.Time, gotStoreGen uint64, gotTopoHash uint64) {
+	// Lock-free warm fast path.
+	if snap := c.slowSnap.Load(); snap != nil && snap.storeGen == storeGen && snap.topoHash == topoHash {
+		if !c.fullRefreshing.Load() && time.Since(snap.updatedAt) >= c.FreshTTL() {
+			c.TriggerAsyncFullRefresh(baseCtx, topoHash, fullFn)
+		}
+		return snap.val, snap.updatedAt, snap.storeGen, snap.topoHash
+	}
 	for {
 		c.mu.Lock()
-		freshTTL := c.freshTTL
-		if freshTTL <= 0 {
-			freshTTL = DefaultStatusFreshTTL
-		}
+		freshTTL := c.FreshTTL()
 
 		// Case 1: Cold start — no slow snapshot yet.
 		if c.slowVal == nil {
-			if c.fullRefreshing {
+			if c.fullRefreshing.Load() {
 				done := c.fullDone
 				c.mu.Unlock()
 				select {
@@ -226,7 +240,7 @@ func (c *StatusCache) GetOrRefreshSlow(
 			}
 			startStoreGen := c.storeGen.Load()
 			done := make(chan struct{})
-			c.fullRefreshing = true
+			c.fullRefreshing.Store(true)
 			c.fullDone = done
 			c.mu.Unlock()
 
@@ -235,13 +249,20 @@ func (c *StatusCache) GetOrRefreshSlow(
 				defer func() {
 					c.mu.Lock()
 					if next != nil {
+						now := time.Now()
 						c.slowVal = next
-						c.slowUpdatedAt = time.Now()
+						c.slowUpdatedAt = now
 						c.slowStoreGen = startStoreGen
 						c.slowTopoHash = topoHash
+						c.slowSnap.Store(&slowStatusSnap{
+							val:       next,
+							updatedAt: now,
+							storeGen:  startStoreGen,
+							topoHash:  topoHash,
+						})
 						c.rendered.Store(nil)
 					}
-					c.fullRefreshing = false
+					c.fullRefreshing.Store(false)
 					c.fullDone = nil
 					close(done)
 					c.mu.Unlock()
@@ -286,6 +307,12 @@ func (c *StatusCache) GetOrRefreshSlow(
 						c.slowVal = next
 						c.slowStoreGen = storeGen
 						c.slowTopoHash = topoHash
+						c.slowSnap.Store(&slowStatusSnap{
+							val:       next,
+							updatedAt: c.slowUpdatedAt,
+							storeGen:  storeGen,
+							topoHash:  topoHash,
+						})
 						c.rendered.Store(nil)
 					}
 					c.storeRefreshing = false
@@ -307,7 +334,7 @@ func (c *StatusCache) GetOrRefreshSlow(
 
 		// Case 3: Warm hit — return immediately and trigger async SWR if stale.
 		val, updatedAt, gotStoreGen, gotTopoHash = c.slowVal, c.slowUpdatedAt, c.slowStoreGen, c.slowTopoHash
-		needsRefresh := !c.fullRefreshing && time.Since(updatedAt) >= freshTTL
+		needsRefresh := !c.fullRefreshing.Load() && time.Since(updatedAt) >= freshTTL
 		c.mu.Unlock()
 
 		if needsRefresh {

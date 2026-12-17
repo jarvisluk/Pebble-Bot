@@ -58,6 +58,11 @@ type manifestFlightCall struct {
 	err  error
 }
 
+type manifestCacheKey struct {
+	projectRoot  string
+	includeMedia bool
+}
+
 type manifestCacheEntry struct {
 	snap       *ManifestSnapshot
 	expiresAt  time.Time
@@ -136,8 +141,8 @@ type Syncer struct {
 	peerManifestCache map[string]peerManifestCacheEntry
 	peerPortableCache map[string]peerPortableCacheEntry
 	manifestMu        sync.RWMutex
-	manifestFlight    map[string]*manifestFlightCall
-	manifestCache     map[string]manifestCacheEntry
+	manifestFlight    map[manifestCacheKey]*manifestFlightCall
+	manifestCache     map[manifestCacheKey]manifestCacheEntry
 	manifestCacheGen  uint64
 	manifestCacheTTL  time.Duration
 	manifestStaleTTL  time.Duration
@@ -355,11 +360,11 @@ func (s *Syncer) ExportPortableCoalesced(exportFn func(hostID string) config.Por
 	return call.snap, call.err
 }
 
-func (s *Syncer) triggerManifestRefreshAsync(key, projectRoot string, store *state.Store, includeMedia bool) {
+func (s *Syncer) triggerManifestRefreshAsync(key manifestCacheKey, projectRoot string, store *state.Store, includeMedia bool) {
 	hostID := s.HostID()
 	s.manifestMu.Lock()
 	if s.manifestFlight == nil {
-		s.manifestFlight = make(map[string]*manifestFlightCall)
+		s.manifestFlight = make(map[manifestCacheKey]*manifestFlightCall)
 	}
 	if _, ok := s.manifestFlight[key]; ok {
 		s.manifestMu.Unlock()
@@ -383,7 +388,7 @@ func (s *Syncer) triggerManifestRefreshAsync(key, projectRoot string, store *sta
 		delete(s.manifestFlight, key)
 		if err == nil && snap != nil && s.manifestCacheGen == startGen {
 			if s.manifestCache == nil {
-				s.manifestCache = make(map[string]manifestCacheEntry)
+				s.manifestCache = make(map[manifestCacheKey]manifestCacheEntry)
 			}
 			now := time.Now()
 			var staleUntil time.Time
@@ -409,12 +414,7 @@ func (s *Syncer) triggerManifestRefreshAsync(key, projectRoot string, store *sta
 // Any local sync write calls InvalidateManifestCache(), forcing an immediate
 // synchronous rebuild on the next request.
 func (s *Syncer) BuildManifestSnapshotCoalesced(projectRoot string, store *state.Store, includeMedia bool) (*ManifestSnapshot, error) {
-	key := projectRoot
-	if includeMedia {
-		key += "|media=1"
-	} else {
-		key += "|media=0"
-	}
+	key := manifestCacheKey{projectRoot: projectRoot, includeMedia: includeMedia}
 	now := time.Now()
 
 	// Lock-free-for-readers fast path under RLock.
@@ -447,14 +447,14 @@ func (s *Syncer) BuildManifestSnapshotCoalesced(projectRoot string, store *state
 		}
 	}
 	if !includeMedia {
-		mediaKey := projectRoot + "|media=1"
+		mediaKey := manifestCacheKey{projectRoot: projectRoot, includeMedia: true}
 		if mediaCached, ok := s.manifestCache[mediaKey]; ok && mediaCached.snap != nil {
 			fresh := now.Before(mediaCached.expiresAt)
 			staleOK := !fresh && !mediaCached.staleUntil.IsZero() && now.Before(mediaCached.staleUntil)
 			if fresh || staleOK {
 				derived := NewManifestSnapshot(filterManifestExcludeMedia(mediaCached.snap.Manifest))
 				if s.manifestCache == nil {
-					s.manifestCache = make(map[string]manifestCacheEntry)
+					s.manifestCache = make(map[manifestCacheKey]manifestCacheEntry)
 				}
 				s.manifestCache[key] = manifestCacheEntry{
 					snap:       derived,
@@ -470,7 +470,7 @@ func (s *Syncer) BuildManifestSnapshotCoalesced(projectRoot string, store *state
 		}
 	}
 	if s.manifestFlight == nil {
-		s.manifestFlight = make(map[string]*manifestFlightCall)
+		s.manifestFlight = make(map[manifestCacheKey]*manifestFlightCall)
 	}
 	if inFlight, ok := s.manifestFlight[key]; ok {
 		s.manifestMu.Unlock()
@@ -493,7 +493,7 @@ func (s *Syncer) BuildManifestSnapshotCoalesced(projectRoot string, store *state
 	delete(s.manifestFlight, key)
 	if err == nil && snap != nil && s.manifestCacheGen == startGen {
 		if s.manifestCache == nil {
-			s.manifestCache = make(map[string]manifestCacheEntry)
+			s.manifestCache = make(map[manifestCacheKey]manifestCacheEntry)
 		}
 		doneAt := time.Now()
 		var staleUntil time.Time
@@ -517,17 +517,12 @@ func (s *Syncer) BuildManifestSnapshotCoalesced(projectRoot string, store *state
 // fileHashCache so PushToPeer/PullFromPeer immediately see direct disk writes
 // while keeping /api/sync/manifest and /api/sync/file hot.
 func (s *Syncer) buildManifestFreshCoalesced(projectRoot string, store *state.Store, includeMedia bool) (*Manifest, error) {
-	key := projectRoot
-	if includeMedia {
-		key += "|media=1"
-	} else {
-		key += "|media=0"
-	}
+	key := manifestCacheKey{projectRoot: projectRoot, includeMedia: includeMedia}
 	hostID := s.HostID()
 	s.manifestMu.Lock()
 	freshTTL, staleTTL := s.manifestTTLsLocked()
 	if s.manifestFlight == nil {
-		s.manifestFlight = make(map[string]*manifestFlightCall)
+		s.manifestFlight = make(map[manifestCacheKey]*manifestFlightCall)
 	}
 	if inFlight, ok := s.manifestFlight[key]; ok {
 		s.manifestMu.Unlock()
@@ -553,7 +548,7 @@ func (s *Syncer) buildManifestFreshCoalesced(projectRoot string, store *state.St
 	delete(s.manifestFlight, key)
 	if err == nil && snap != nil && s.manifestCacheGen == startGen {
 		if s.manifestCache == nil {
-			s.manifestCache = make(map[string]manifestCacheEntry)
+			s.manifestCache = make(map[manifestCacheKey]manifestCacheEntry)
 		}
 		doneAt := time.Now()
 		var staleUntil time.Time

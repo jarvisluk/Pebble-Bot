@@ -350,16 +350,11 @@ func shouldSkipSyncDir(root, rel, name string) bool {
 }
 
 func BuildManifest(projectRoot, hostID string, includeMedia bool) (*Manifest, error) {
-	m, _, err := buildManifestWithCacheTracked(projectRoot, hostID, includeMedia, nil, true)
+	m, _, err := buildManifestWithCacheTracked(projectRoot, hostID, includeMedia, nil, nil, true)
 	return m, err
 }
 
-func buildManifestWithCache(projectRoot, hostID string, includeMedia bool, cached map[string]state.SyncFileRecord, sortFiles bool) (*Manifest, error) {
-	m, _, err := buildManifestWithCacheTracked(projectRoot, hostID, includeMedia, cached, sortFiles)
-	return m, err
-}
-
-func buildManifestWithCacheTracked(projectRoot, hostID string, includeMedia bool, cached map[string]state.SyncFileRecord, sortFiles bool) (*Manifest, *manifestWalkMeta, error) {
+func buildManifestWithCacheTracked(projectRoot, hostID string, includeMedia bool, tracked []state.SyncFileRecord, trackedIdx map[string]int, sortFiles bool) (*Manifest, *manifestWalkMeta, error) {
 	if strings.TrimSpace(projectRoot) == "" {
 		return nil, nil, errors.New("projectRoot is required")
 	}
@@ -409,9 +404,12 @@ func buildManifestWithCacheTracked(projectRoot, hostID string, includeMedia bool
 		}
 		mtimeUnix := fi.ModTime().Unix()
 		var sum string
-		if cached != nil {
-			if rec, ok := cached[rel]; ok && !rec.Deleted && rec.SHA256 != "" && fi.Size() == rec.Size && mtimeUnix == rec.MTimeUnix {
-				sum = rec.SHA256
+		if trackedIdx != nil {
+			if tidx, ok := trackedIdx[rel]; ok {
+				rec := &tracked[tidx]
+				if !rec.Deleted && rec.SHA256 != "" && fi.Size() == rec.Size && mtimeUnix == rec.MTimeUnix {
+					sum = rec.SHA256
+				}
 			}
 		}
 		idx := len(*dstFiles)
@@ -637,16 +635,16 @@ func BuildManifestWithStore(projectRoot, hostID string, store *state.Store, incl
 	if err != nil {
 		return nil, err
 	}
-	trackedMap := make(map[string]state.SyncFileRecord, len(tracked))
-	for _, rec := range tracked {
-		trackedMap[rec.Path] = rec
+	trackedIdx := make(map[string]int, len(tracked))
+	for i := range tracked {
+		trackedIdx[tracked[i].Path] = i
 	}
-	m, walkMeta, err := buildManifestWithCacheTracked(projectRoot, hostID, includeMedia, trackedMap, false)
+	m, walkMeta, err := buildManifestWithCacheTracked(projectRoot, hostID, includeMedia, tracked, trackedIdx, false)
 	if err != nil {
 		return nil, err
 	}
 	nowStr := time.Now().UTC().Format(time.RFC3339)
-	diskSet := make(map[string]struct{}, len(m.Files))
+	seen := make([]bool, len(tracked))
 	vcCache := make(map[string]VectorClock, 16)
 	parseVCCached := func(raw string) VectorClock {
 		if raw == "" || raw == "{}" {
@@ -665,8 +663,12 @@ func BuildManifestWithStore(projectRoot, hostID string, store *state.Store, incl
 	var toUpsert []state.SyncFileRecord
 	for i := range m.Files {
 		f := &m.Files[i]
-		diskSet[f.Path] = struct{}{}
-		rec, exists := trackedMap[f.Path]
+		tidx, exists := trackedIdx[f.Path]
+		var rec state.SyncFileRecord
+		if exists {
+			seen[tidx] = true
+			rec = tracked[tidx]
+		}
 		vc := parseVCCached(rec.VCJSON)
 		if !exists || rec.Deleted || rec.SHA256 != f.SHA256 {
 			if vc == nil {
@@ -688,10 +690,11 @@ func BuildManifestWithStore(projectRoot, hostID string, store *state.Store, incl
 		f.UpdatedAt = rec.UpdatedAt
 	}
 	mediaPrefix := config.DefaultMediaRelDir + "/"
-	for _, rec := range tracked {
-		if _, onDisk := diskSet[rec.Path]; onDisk {
+	for i := range tracked {
+		if seen[i] {
 			continue
 		}
+		rec := tracked[i]
 		if !includeMedia && strings.HasPrefix(rec.Path, mediaPrefix) {
 			continue
 		}
@@ -755,18 +758,17 @@ func CheckLocalFileOversized(projectRoot, relPath string) error {
 	if !ShouldSyncPath(relPath) {
 		return fmt.Errorf("path %q is not syncable", relPath)
 	}
-	abs, err := safeJoin(projectRoot, relPath)
+	_, fi, statErr, err := safeJoinStat(projectRoot, relPath, nil)
 	if err != nil {
 		return err
 	}
-	fi, statErr := os.Lstat(abs)
 	if statErr != nil {
 		if errors.Is(statErr, os.ErrNotExist) {
 			return nil
 		}
 		return statErr
 	}
-	if fi.Mode()&os.ModeSymlink == 0 && fi.Mode().IsRegular() && fi.Size() > MaxSyncFileSize {
+	if fi != nil && fi.Mode()&os.ModeSymlink == 0 && fi.Mode().IsRegular() && fi.Size() > MaxSyncFileSize {
 		return fmt.Errorf("%w: %q (%d bytes)", ErrLocalFileExceedsMaxSyncSize, relPath, MaxSyncFileSize)
 	}
 	return nil
@@ -779,11 +781,12 @@ type RemoteFileApplyItem struct {
 }
 
 type applyRemoteBatchState struct {
-	trackedMap  map[string]state.SyncFileRecord
-	toUpsert    []state.SyncFileRecord
-	toConflicts []state.SyncConflict
-	ensuredDirs map[string]bool
-	nowStr      string
+	trackedMap   map[string]state.SyncFileRecord
+	toUpsert     []state.SyncFileRecord
+	toConflicts  []state.SyncConflict
+	ensuredDirs  map[string]bool
+	verifiedDirs map[string]bool
+	nowStr       string
 }
 
 func (b *applyRemoteBatchState) getSyncFile(p string) (state.SyncFileRecord, bool) {
@@ -830,10 +833,11 @@ func ApplyRemoteFileEntriesBatch(
 			trackedMap[rec.Path] = rec
 		}
 		batch = &applyRemoteBatchState{
-			trackedMap:  trackedMap,
-			toUpsert:    make([]state.SyncFileRecord, 0, len(items)),
-			ensuredDirs: make(map[string]bool, 16),
-			nowStr:      time.Now().UTC().Format(time.RFC3339),
+			trackedMap:   trackedMap,
+			toUpsert:     make([]state.SyncFileRecord, 0, len(items)),
+			ensuredDirs:  make(map[string]bool, 16),
+			verifiedDirs: make(map[string]bool, 16),
+			nowStr:       time.Now().UTC().Format(time.RFC3339),
 		}
 		defer func() {
 			if len(batch.toUpsert) > 0 {
@@ -892,12 +896,16 @@ func applyRemoteFileEntryWithBatch(
 	if !ShouldSyncPath(remote.Path) {
 		return false, "", fmt.Errorf("path %q is not syncable", remote.Path)
 	}
-	abs, err := safeJoin(projectRoot, remote.Path)
+	var verifiedDirs map[string]bool
+	if batch != nil {
+		verifiedDirs = batch.verifiedDirs
+	}
+	abs, fi, statErr, err := safeJoinStat(projectRoot, remote.Path, verifiedDirs)
 	if err != nil {
 		return false, "", err
 	}
 	if store == nil {
-		if fi, statErr := os.Lstat(abs); statErr == nil && fi.Mode()&os.ModeSymlink == 0 && fi.Mode().IsRegular() && fi.Size() > MaxSyncFileSize {
+		if statErr == nil && fi != nil && fi.Mode()&os.ModeSymlink == 0 && fi.Mode().IsRegular() && fi.Size() > MaxSyncFileSize {
 			return false, "", fmt.Errorf("%w: %q (%d bytes)", ErrLocalFileExceedsMaxSyncSize, remote.Path, MaxSyncFileSize)
 		}
 		if remote.Deleted {
@@ -956,7 +964,7 @@ func applyRemoteFileEntryWithBatch(
 	if len(remoteVC) == 0 {
 		remoteVC.Increment(remote.UpdatedBy)
 	}
-	if fi, statErr := os.Lstat(abs); statErr == nil {
+	if statErr == nil && fi != nil {
 		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
 			return false, "", fmt.Errorf("local path %q is not a regular file", remote.Path)
 		}
@@ -1132,13 +1140,12 @@ func ReadSyncedFile(projectRoot, relPath string) ([]byte, FileEntry, error) {
 	if !ShouldSyncPath(relPath) {
 		return nil, FileEntry{}, fmt.Errorf("path %q is not syncable", relPath)
 	}
-	abs, err := safeJoin(projectRoot, relPath)
+	abs, fi, statErr, err := safeJoinStat(projectRoot, relPath, nil)
 	if err != nil {
 		return nil, FileEntry{}, err
 	}
-	fi, err := os.Lstat(abs)
-	if err != nil {
-		return nil, FileEntry{}, err
+	if statErr != nil {
+		return nil, FileEntry{}, statErr
 	}
 	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
 		return nil, FileEntry{}, errors.New("only regular files can be synced")
@@ -1151,7 +1158,7 @@ func ReadSyncedFile(projectRoot, relPath string) ([]byte, FileEntry, error) {
 		return nil, FileEntry{}, err
 	}
 	sum := sha256.Sum256(data)
-	return data, FileEntry{Path: path.Clean(strings.ReplaceAll(relPath, "\\", "/")), Size: fi.Size(), ModTimeUnix: fi.ModTime().Unix(), SHA256: hex.EncodeToString(sum[:])}, nil
+	return data, FileEntry{Path: cleanSyncRelPath(relPath), Size: fi.Size(), ModTimeUnix: fi.ModTime().Unix(), SHA256: hex.EncodeToString(sum[:])}, nil
 }
 
 // OpenSyncedFileWithStore opens a syncable file for streaming without loading
@@ -1170,13 +1177,13 @@ func openSyncedFileWithLookup(
 	if !ShouldSyncPath(relPath) {
 		return nil, FileEntry{}, fmt.Errorf("path %q is not syncable", relPath)
 	}
-	abs, err := safeJoin(projectRoot, relPath)
+	cleanRel := cleanSyncRelPath(relPath)
+	abs, fi, statErr, err := rejectSymlinkComponentsStat(projectRoot, cleanRel, nil)
 	if err != nil {
 		return nil, FileEntry{}, err
 	}
-	fi, err := os.Lstat(abs)
-	if err != nil {
-		return nil, FileEntry{}, err
+	if statErr != nil {
+		return nil, FileEntry{}, statErr
 	}
 	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
 		return nil, FileEntry{}, errors.New("only regular files can be synced")
@@ -1184,7 +1191,6 @@ func openSyncedFileWithLookup(
 	if fi.Size() > MaxSyncFileSize {
 		return nil, FileEntry{}, fmt.Errorf("file exceeds max sync size (%d bytes)", MaxSyncFileSize)
 	}
-	cleanRel := path.Clean(strings.ReplaceAll(relPath, "\\", "/"))
 	mtimeUnix := fi.ModTime().Unix()
 	var cachedSHA string
 	if memLookup != nil {
@@ -1247,13 +1253,12 @@ func readSyncedFileForPush(projectRoot string, entry FileEntry) ([]byte, FileEnt
 	if !ShouldSyncPath(entry.Path) {
 		return nil, entry, fmt.Errorf("path %q is not syncable", entry.Path)
 	}
-	abs, err := safeJoin(projectRoot, entry.Path)
+	abs, fi, statErr, err := safeJoinStat(projectRoot, entry.Path, nil)
 	if err != nil {
 		return nil, entry, err
 	}
-	fi, err := os.Lstat(abs)
-	if err != nil {
-		return nil, entry, err
+	if statErr != nil {
+		return nil, entry, statErr
 	}
 	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
 		return nil, entry, errors.New("only regular files can be synced")
@@ -1383,73 +1388,123 @@ func fileSHA256(absPath string) (string, error) {
 
 var errForbiddenPath = errors.New("forbidden path")
 
+func cleanSyncRelPath(relPath string) string {
+	p := strings.TrimSpace(relPath)
+	if strings.IndexByte(p, '\\') >= 0 {
+		p = strings.ReplaceAll(p, "\\", "/")
+	}
+	if p != "" && !strings.Contains(p, "//") && !strings.Contains(p, "/.") && p[0] != '.' && p[len(p)-1] != '/' {
+		return p
+	}
+	return path.Clean(p)
+}
+
 func rejectSymlinkComponents(root, cleanRel string) (string, error) {
-	absRoot, err := filepath.Abs(root)
-	if err != nil {
-		return "", err
-	}
-	absTarget := absRoot
-	if cleanRel != "" {
-		absTarget = filepath.Join(absRoot, filepath.FromSlash(cleanRel))
-	}
-	if absTarget != absRoot && !strings.HasPrefix(absTarget, absRoot+string(filepath.Separator)) {
-		return "", fmt.Errorf("%w: path escapes root: %q", errForbiddenPath, cleanRel)
+	absTarget, _, _, err := rejectSymlinkComponentsStat(root, cleanRel, nil)
+	return absTarget, err
+}
+
+func rejectSymlinkComponentsStat(root, cleanRel string, verifiedDirs map[string]bool) (string, os.FileInfo, error, error) {
+	var absRoot string
+	if filepath.IsAbs(root) {
+		absRoot = filepath.Clean(root)
+	} else {
+		var err error
+		absRoot, err = filepath.Abs(root)
+		if err != nil {
+			return "", nil, nil, err
+		}
 	}
 	if cleanRel == "" {
-		return absRoot, nil
+		return absRoot, nil, nil, nil
 	}
-	resolvedRoot := absRoot
-	rootExists := false
-	if _, lerr := os.Lstat(absRoot); lerr == nil {
-		rootExists = true
-		rr, rerr := filepath.EvalSymlinks(absRoot)
-		if rerr != nil {
-			return "", fmt.Errorf("%w: %v", errForbiddenPath, rerr)
-		}
-		resolvedRoot = rr
-	} else if !os.IsNotExist(lerr) {
-		return "", lerr
+	relOS := cleanRel
+	if filepath.Separator != '/' {
+		relOS = filepath.FromSlash(cleanRel)
 	}
+	const sepStr = string(filepath.Separator)
+	absTarget := absRoot + sepStr + relOS
+	if absRoot == sepStr {
+		absTarget = sepStr + relOS
+	}
+	// Walk every path component strictly below absRoot via os.Lstat, rejecting
+	// any empty/dot/dotdot segment or symlink. Because no component below absRoot
+	// can traverse upward or follow a symlink, absTarget is guaranteed to remain
+	// inside absRoot without expensive full-path EvalSymlinks walks.
 	cur := absRoot
-	deepestExisting := absRoot
-	for _, seg := range strings.Split(cleanRel, "/") {
-		if seg == "" || seg == "." || seg == ".." {
-			return "", fmt.Errorf("%w: invalid relative path %q", errForbiddenPath, cleanRel)
+	rest := cleanRel
+	for {
+		slash := strings.IndexByte(rest, '/')
+		var seg string
+		isLast := slash < 0
+		if isLast {
+			seg = rest
+		} else {
+			seg = rest[:slash]
 		}
-		cur = filepath.Join(cur, seg)
-		fi, err := os.Lstat(cur)
-		if err != nil {
-			if os.IsNotExist(err) {
-				break
+		if seg == "" || seg == "." || seg == ".." {
+			return "", nil, nil, fmt.Errorf("%w: invalid relative path %q", errForbiddenPath, cleanRel)
+		}
+		if cur == sepStr {
+			cur = sepStr + seg
+		} else {
+			cur = cur + sepStr + seg
+		}
+		if !isLast && verifiedDirs != nil && verifiedDirs[cur] {
+			rest = rest[slash+1:]
+			continue
+		}
+		fi, lerr := os.Lstat(cur)
+		if lerr != nil {
+			if os.IsNotExist(lerr) {
+				// Validate remaining segments syntactically even when prefix doesn't exist yet.
+				if !isLast {
+					rem := rest[slash+1:]
+					for {
+						s := strings.IndexByte(rem, '/')
+						var tailSeg string
+						if s < 0 {
+							tailSeg = rem
+						} else {
+							tailSeg = rem[:s]
+						}
+						if tailSeg == "" || tailSeg == "." || tailSeg == ".." {
+							return "", nil, nil, fmt.Errorf("%w: invalid relative path %q", errForbiddenPath, cleanRel)
+						}
+						if s < 0 {
+							break
+						}
+						rem = rem[s+1:]
+					}
+				}
+				return absTarget, nil, lerr, nil
 			}
-			return "", err
+			return "", nil, nil, lerr
 		}
 		if fi.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("%w: symlink path rejected: %q", errForbiddenPath, cleanRel)
+			return "", nil, nil, fmt.Errorf("%w: symlink path rejected: %q", errForbiddenPath, cleanRel)
 		}
-		deepestExisting = cur
+		if isLast {
+			return absTarget, fi, nil, nil
+		}
+		if verifiedDirs != nil && fi.IsDir() {
+			verifiedDirs[cur] = true
+		}
+		rest = rest[slash+1:]
 	}
-	if rootExists || deepestExisting != absRoot {
-		resolvedExisting := resolvedRoot
-		if deepestExisting != absRoot {
-			var rerr error
-			resolvedExisting, rerr = filepath.EvalSymlinks(deepestExisting)
-			if rerr != nil {
-				return "", fmt.Errorf("%w: %v", errForbiddenPath, rerr)
-			}
-		}
-		if resolvedExisting != resolvedRoot && !strings.HasPrefix(resolvedExisting, resolvedRoot+string(filepath.Separator)) {
-			return "", fmt.Errorf("%w: path escapes root: %q", errForbiddenPath, cleanRel)
-		}
-	}
-	return absTarget, nil
 }
+
 func safeJoin(root, relPath string) (string, error) {
-	clean := path.Clean(strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/"))
+	abs, _, _, err := safeJoinStat(root, relPath, nil)
+	return abs, err
+}
+
+func safeJoinStat(root, relPath string, verifiedDirs map[string]bool) (string, os.FileInfo, error, error) {
+	clean := cleanSyncRelPath(relPath)
 	if clean == "" || clean == "." || strings.HasPrefix(clean, "/") || strings.HasPrefix(clean, "..") {
-		return "", fmt.Errorf("invalid relative path %q", relPath)
+		return "", nil, nil, fmt.Errorf("invalid relative path %q", relPath)
 	}
-	return rejectSymlinkComponents(root, clean)
+	return rejectSymlinkComponentsStat(root, clean, verifiedDirs)
 }
 func atomicWriteFile(absPath string, data []byte, perm os.FileMode, modTime time.Time) error {
 	dir := filepath.Dir(absPath)

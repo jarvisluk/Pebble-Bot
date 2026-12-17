@@ -97,7 +97,7 @@ func BenchmarkR7BuildManifestSnapshotCoalescedIdle90s(b *testing.B) {
 	if _, err := svc.BuildManifestSnapshotCoalesced(root, store, true); err != nil {
 		b.Fatalf("warm manifest: %v", err)
 	}
-	key := root + "|media=1"
+	key := manifestCacheKey{projectRoot: root, includeMedia: true}
 	freshTTL, staleTTL := svc.manifestTTLsLocked()
 	b.ReportAllocs()
 	b.ResetTimer()

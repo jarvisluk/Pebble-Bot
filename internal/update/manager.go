@@ -499,9 +499,13 @@ func (m *Manager) runLoop(ctx context.Context) {
 		m.wg.Add(1)
 		go func() {
 			defer m.wg.Done()
-			_, _ = m.PrepareSelfBundle(ctx, runtime.GOOS, runtime.GOARCH, kind)
+			// Prewarm fast binary metadata first on macOS app hosts so binary peers
+			// never wait behind .app zip packaging.
 			if kind == InstallKindMacOSApp && ctx.Err() == nil {
 				_, _ = m.PrepareSelfBundle(ctx, runtime.GOOS, runtime.GOARCH, InstallKindBinary)
+			}
+			if ctx.Err() == nil {
+				_, _ = m.PrepareSelfBundle(ctx, runtime.GOOS, runtime.GOARCH, kind)
 			}
 		}()
 	}

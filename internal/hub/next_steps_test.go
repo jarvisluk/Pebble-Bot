@@ -139,7 +139,10 @@ func TestLiveAppendTextNextStepFenceHoldback(t *testing.T) {
 		select {
 		case evt := <-ch:
 			if evt.Type == "turn_chunk" {
-				if payload, ok := evt.Payload.(map[string]any); ok {
+				switch payload := evt.Payload.(type) {
+				case liveTurnChunkPayload:
+					streamed.WriteString(payload.Chunk)
+				case map[string]any:
 					if c, ok := payload["chunk"].(string); ok {
 						streamed.WriteString(c)
 					}

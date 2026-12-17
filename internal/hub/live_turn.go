@@ -3,6 +3,7 @@ package hub
 import (
 	"bot-hub/internal/state"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -50,6 +51,7 @@ type LiveTurnStatus struct {
 	nextOrder                                                                        int64
 	toolOrder                                                                        []string
 	toolCounts                                                                       map[string]int
+	toolIndex                                                                        map[string]int
 	needNewline, proseSealed, thoughtSealed, sawTool, hasStreamedProse, thoughtDirty, proseDirty bool
 	textBuf, activeProseBuf, activeProseFullBuf, activeThoughtBuf                    strings.Builder
 	activeProse, activeProseFull, lastSubstantiveProseFull                           string
@@ -598,6 +600,54 @@ func (h *Hub) liveAppendThought(lane *botLane, chunk string) {
 		h.broadcast(*preEvt)
 	}
 }
+type liveTurnChunkPayload struct {
+	BotID        string            `json:"botId"`
+	TurnID       string            `json:"turnId"`
+	SessionID    string            `json:"sessionId"`
+	Turn         int               `json:"turn"`
+	Chunk        string            `json:"chunk"`
+	StartedAt    int64             `json:"startedAt"`
+	SegmentSeq   int64             `json:"segmentSeq,omitempty"`
+	InterimOrder int64             `json:"interimOrder,omitempty"`
+	InterimKind  string            `json:"interimKind,omitempty"`
+	InterimText  string            `json:"interimText,omitempty"`
+	Segments     []LiveTurnSegment `json:"segments,omitempty"`
+}
+
+type liveTurnPlanPayload struct {
+	BotID     string        `json:"botId"`
+	TurnID    string        `json:"turnId"`
+	SessionID string        `json:"sessionId"`
+	Turn      int           `json:"turn"`
+	StartedAt int64         `json:"startedAt"`
+	Plan      *LiveTurnPlan `json:"plan"`
+}
+
+type liveToolUseMinimalPayload struct {
+	BotID string `json:"botId"`
+	Tool  string `json:"tool"`
+}
+
+type liveToolUseDetailPayload struct {
+	BotID        string            `json:"botId"`
+	Tool         string            `json:"tool"`
+	TurnID       string            `json:"turnId"`
+	SessionID    string            `json:"sessionId"`
+	Turn         int               `json:"turn"`
+	Seq          int64             `json:"seq,omitempty"`
+	CreatedAt    int64             `json:"createdAt,omitempty"`
+	Order        int64             `json:"order,omitempty"`
+	StartedAt    int64             `json:"startedAt"`
+	Tools        []string          `json:"tools"`
+	ToolCount    int               `json:"toolCount"`
+	SegmentSeq   int64             `json:"segmentSeq,omitempty"`
+	InterimOrder int64             `json:"interimOrder,omitempty"`
+	InterimKind  string            `json:"interimKind,omitempty"`
+	InterimText  string            `json:"interimText,omitempty"`
+	Segments     []LiveTurnSegment `json:"segments,omitempty"`
+	Plan         *LiveTurnPlan     `json:"plan,omitempty"`
+}
+
 func (h *Hub) emitLivePlan(lane *botLane, done, total int, current string) {
 	if lane == nil || total <= 0 {
 		return
@@ -614,7 +664,7 @@ func (h *Hub) emitLivePlan(lane *botLane, done, total int, current string) {
 		return
 	}
 	lt.Plan = plan
-	evt := Event{Type: "turn_plan", BotID: lane.bot.ID, Payload: map[string]any{"botId": lane.bot.ID, "turnId": lt.TurnID, "sessionId": lt.SessionID, "turn": lt.Turn, "startedAt": lt.StartedAt, "plan": plan}}
+	evt := Event{Type: "turn_plan", BotID: lane.bot.ID, Payload: liveTurnPlanPayload{BotID: lane.bot.ID, TurnID: lt.TurnID, SessionID: lt.SessionID, Turn: lt.Turn, StartedAt: lt.StartedAt, Plan: plan}}
 	lane.liveMu.Unlock()
 	h.broadcast(evt)
 }
@@ -654,21 +704,16 @@ func (h *Hub) takeLiveChunkEventLocked(lane *botLane) *Event {
 	if chunkLen == 0 && lt.InterimText == "" && len(lt.pendingSegments) == 0 {
 		return nil
 	}
-	payload := make(map[string]any, 11)
-	payload["botId"] = lane.bot.ID
-	payload["turnId"] = lt.TurnID
-	payload["sessionId"] = lt.SessionID
-	payload["turn"] = lt.Turn
-	payload["chunk"] = chunkStr
-	payload["startedAt"] = lt.StartedAt
-	if lt.SegmentSeq > 0 {
-		payload["segmentSeq"] = lt.SegmentSeq
-	}
-	if lt.InterimOrder > 0 {
-		payload["interimOrder"] = lt.InterimOrder
-	}
-	if lt.InterimKind != "" {
-		payload["interimKind"] = lt.InterimKind
+	payload := liveTurnChunkPayload{
+		BotID:        lane.bot.ID,
+		TurnID:       lt.TurnID,
+		SessionID:    lt.SessionID,
+		Turn:         lt.Turn,
+		Chunk:        chunkStr,
+		StartedAt:    lt.StartedAt,
+		SegmentSeq:   lt.SegmentSeq,
+		InterimOrder: lt.InterimOrder,
+		InterimKind:  lt.InterimKind,
 	}
 	segOrKindChanged := lt.SegmentSeq != lt.lastSentInterimSeq || lt.InterimKind != lt.lastSentInterimKind
 	interimChanged, includeInterimText := segOrKindChanged || lt.InterimText != lt.lastSentInterimText, false
@@ -676,7 +721,7 @@ func (h *Hub) takeLiveChunkEventLocked(lane *botLane) *Event {
 		zzSet(lt.InterimKind == "thought" || segOrKindChanged || chunkLen == 0, &includeInterimText, true)
 	}
 	if includeInterimText {
-		payload["interimText"] = lt.InterimText
+		payload.InterimText = lt.InterimText
 	}
 	if interimChanged {
 		lt.lastSentInterimSeq = lt.SegmentSeq
@@ -684,9 +729,9 @@ func (h *Hub) takeLiveChunkEventLocked(lane *botLane) *Event {
 		lt.lastSentInterimText = lt.InterimText
 	}
 	if len(lt.pendingSegments) > 0 {
-		payload["segments"], lt.pendingSegments = append([]LiveTurnSegment(nil), lt.pendingSegments...), nil
+		payload.Segments, lt.pendingSegments = append([]LiveTurnSegment(nil), lt.pendingSegments...), nil
 	}
-	if chunkLen == 0 && !includeInterimText && payload["segments"] == nil {
+	if chunkLen == 0 && !includeInterimText && len(payload.Segments) == 0 {
 		return nil
 	}
 	return &Event{Type: "turn_chunk", BotID: lane.bot.ID, Payload: payload}
@@ -698,7 +743,7 @@ func (h *Hub) emitLiveToolStep(lane *botLane, botID, tool string) {
 	}
 	lane.liveMu.Lock()
 	preEvt := h.takeLiveChunkEventLocked(lane)
-	var toolPayload map[string]any
+	var toolPayload any
 	if tool != "" && lane.live != nil {
 		lt := lane.live
 		lt.syncThoughtLocked()
@@ -713,22 +758,30 @@ func (h *Hub) emitLiveToolStep(lane *botLane, botID, tool string) {
 			lt.Steps = append(lt.Steps, step)
 		}
 		if lt.toolCounts == nil {
-			lt.toolCounts = make(map[string]int)
+			lt.toolCounts = make(map[string]int, 4)
+			lt.toolIndex = make(map[string]int, 4)
 		}
-		if lt.toolCounts[tool] == 0 {
+		if idx, seen := lt.toolIndex[tool]; !seen {
+			lt.toolIndex[tool] = len(lt.toolOrder)
 			lt.toolOrder = append(lt.toolOrder, tool)
+			lt.toolCounts[tool] = 1
+			lt.Tools = append(lt.Tools, tool)
+		} else {
+			cnt := lt.toolCounts[tool] + 1
+			lt.toolCounts[tool] = cnt
+			lt.Tools[idx] = tool + "×" + strconv.Itoa(cnt)
 		}
-		lt.toolCounts[tool]++
 		lt.ToolCount++
 		lt.LastTool = tool
-		lt.Tools = formatToolCounts(lt.toolOrder, lt.toolCounts)
 		if lt.sawTool = true; lt.textBuf.Len() > 0 || lt.Text != "" {
 			lt.needNewline = true
 		}
-		if strings.TrimSpace(lt.activeProseBuf.String()) != "" {
+		if !lt.proseSealed && strings.TrimSpace(lt.activeProseBuf.String()) != "" {
 			lt.proseSealed = true
 		}
-		zzSet(lt.InterimKind == "thought" && strings.TrimSpace(lt.InterimText) != "", &lt.thoughtSealed, true)
+		if !lt.thoughtSealed && lt.InterimKind == "thought" && strings.TrimSpace(lt.InterimText) != "" {
+			lt.thoughtSealed = true
+		}
 		var deltaSegments []LiveTurnSegment
 		if len(lt.pendingSegments) > 0 {
 			deltaSegments, lt.pendingSegments = append([]LiveTurnSegment(nil), lt.pendingSegments...), nil
@@ -745,40 +798,37 @@ func (h *Hub) emitLiveToolStep(lane *botLane, botID, tool string) {
 	}
 	h.broadcast(toolEvt)
 }
-func liveToolUsePayload(botID, tool string, lt *LiveTurnStatus, deltaSegments []LiveTurnSegment) map[string]any {
+func liveToolUsePayload(botID, tool string, lt *LiveTurnStatus, deltaSegments []LiveTurnSegment) any {
 	if lt == nil {
-		return map[string]any{"botId": botID, "tool": tool}
+		return liveToolUseMinimalPayload{BotID: botID, Tool: tool}
 	}
-	payload := make(map[string]any, 16)
-	payload["botId"] = botID
-	payload["tool"] = tool
-	payload["turnId"], payload["sessionId"], payload["turn"] = lt.TurnID, lt.SessionID, lt.Turn
+	payload := liveToolUseDetailPayload{
+		BotID:        botID,
+		Tool:         tool,
+		TurnID:       lt.TurnID,
+		SessionID:    lt.SessionID,
+		Turn:         lt.Turn,
+		StartedAt:    lt.StartedAt,
+		Tools:        append([]string(nil), lt.Tools...),
+		ToolCount:    lt.ToolCount,
+		SegmentSeq:   lt.SegmentSeq,
+		InterimOrder: lt.InterimOrder,
+		InterimKind:  lt.InterimKind,
+		Segments:     deltaSegments,
+	}
 	if n := len(lt.Steps); n > 0 {
 		lastStep := lt.Steps[n-1]
-		payload["seq"], payload["createdAt"] = lastStep.Seq, lastStep.CreatedAt
+		payload.Seq, payload.CreatedAt = lastStep.Seq, lastStep.CreatedAt
 		if lastStep.Order > 0 {
-			payload["order"] = lastStep.Order
+			payload.Order = lastStep.Order
 		}
 	}
-	payload["startedAt"], payload["tools"], payload["toolCount"] = lt.StartedAt, append([]string(nil), lt.Tools...), lt.ToolCount
-	if lt.SegmentSeq > 0 {
-		payload["segmentSeq"] = lt.SegmentSeq
-	}
-	if lt.InterimOrder > 0 {
-		payload["interimOrder"] = lt.InterimOrder
-	}
-	if lt.InterimKind != "" {
-		payload["interimKind"] = lt.InterimKind
-	}
 	if lt.InterimText != "" && (lt.InterimKind == "thought" || len(lt.InterimText) <= liveInterimMaxBytes) {
-		payload["interimText"] = lt.InterimText
-	}
-	if len(deltaSegments) > 0 {
-		payload["segments"] = deltaSegments
+		payload.InterimText = lt.InterimText
 	}
 	if lt.Plan != nil {
 		p := *lt.Plan
-		payload["plan"] = &p
+		payload.Plan = &p
 	}
 	return payload
 }
