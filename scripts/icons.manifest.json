@@ -1,6 +1,6 @@
 {
   "generators": {
-    "scripts/generate-icons.swift": "8c82ce49ef960aa8d667cb8e147340bf2597c3f4c26708f01d8956fe8e2e9b22",
+    "scripts/generate-icons.swift": "052c2bcc74b5ace951903ee17018f2693804ff60de2b2e61d8908ca11af2640e",
     "scripts/generate-win-syso.py": "12de5f131063d9104974f900d157f208d5259160d7d248aab9d5a3f368013b28"
   },
   "harness_sources": {
@@ -24,17 +24,17 @@
       "width": 1024
     },
     "apps/android/app/src/main/res/drawable-nodpi/ic_launcher_foreground_img.png": {
-      "bytes": 188100,
+      "bytes": 122455,
       "has_alpha": true,
       "height": 1024,
-      "sha256": "e256e2e8f650a67c2be40facda447bfc1923f55565c6a0a52ff97c85ecb18e06",
+      "sha256": "825af4f5910fa04ee4c6694a0ad16fabf7d74aebfbaca6bf121489cfd332b830",
       "width": 1024
     },
     "apps/android/app/src/main/res/drawable-nodpi/ic_launcher_monochrome_img.png": {
-      "bytes": 34101,
+      "bytes": 29708,
       "has_alpha": true,
       "height": 1024,
-      "sha256": "4e9544b52b854a8b617d643f7c3292583dc7c7524ac6c15f1c392b06044fc425",
+      "sha256": "a9989c24b7a304098aa1245577d5ec2bd9eb50fcbef9355a53b2287c9c6ad5f3",
       "width": 1024
     },
     "apps/apple/Pebble/Assets.xcassets/AppIcon.appiconset/icon-dark.png": {

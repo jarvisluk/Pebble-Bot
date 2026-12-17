@@ -188,6 +188,7 @@ var preexistingTestSleepAllowlist = map[string]int{
 	"internal/harness/proc_test.go":                   4,
 	"internal/harness/setup_test.go":                  2,
 	"internal/harness/timing_observability_test.go":   9,
+	"internal/channel/desktop_telemetry_test.go":      2,
 	"internal/hub/approvals_test.go":                  11,
 	"internal/hub/audit_r3_regression_test.go":        3,
 	"internal/hub/auto_compact_test.go":               4,

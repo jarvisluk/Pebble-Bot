@@ -417,13 +417,6 @@ try savePNG(favicon64, to: "\(siteDir)/favicon.png")
 try savePNG(renderFullBleedIcon(size: 48, variant: .light), to: "\(siteDir)/favicon-48.png")
 try savePNG(renderFullBleedIcon(size: 192, variant: .light), to: "\(siteDir)/favicon-192.png")
 
-if FileManager.default.fileExists(atPath: siteDir) {
-    try savePNG(renderFullBleedIcon(size: 180, variant: .light), to: "\(siteDir)/apple-touch-icon.png")
-    try savePNG(renderFullBleedIcon(size: 192, variant: .light), to: "\(siteDir)/favicon-192.png")
-    try savePNG(renderFullBleedIcon(size: 48, variant: .light), to: "\(siteDir)/favicon-48.png")
-    try savePNG(renderFullBleedIcon(size: 64, variant: .light), to: "\(siteDir)/favicon.png")
-}
-
 let pathD = PebbleSpec.bodySVGPathD()
 let eyeCxL = PebbleSpec.eyeEx - PebbleSpec.eyeGap / 2.0
 let eyeCxR = PebbleSpec.eyeEx + PebbleSpec.eyeGap / 2.0
