@@ -2,6 +2,7 @@ import type React from 'react';
 import type { DesktopFrame } from '../../types';
 import { withProtocolQuery } from '../../lib/api';
 import { diagLogger } from '../../lib/diagnosticsLogger';
+import { decodeBase64Bytes } from '../../lib/terminalWriteBatcher';
 import {
   DESKTOP_V2_HEADER_SIZE,
   DesktopV2Flag,
@@ -56,15 +57,6 @@ export function releaseDesktopCanvasWorker(canvas: HTMLCanvasElement | null): vo
   desktopCanvasWorkerRegistry.release(canvas);
 }
 
-function decodeBase64ToBytes(b64: string): Uint8Array {
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i += 1) {
-    out[i] = bin.charCodeAt(i);
-  }
-  return out;
-}
-
 export function drawJpegBase64ToDesktopCanvas(
   canvas: HTMLCanvasElement | null,
   jpegBase64: string,
@@ -76,7 +68,7 @@ export function drawJpegBase64ToDesktopCanvas(
   }
   const existingHost = desktopCanvasWorkerRegistry.getExisting(canvas);
   if (canvas && existingHost && existingHost.transferred && existingHost.state === 'ready') {
-    const bytes = decodeBase64ToBytes(jpegBase64);
+    const bytes = decodeBase64Bytes(jpegBase64);
     const buf = bytes.buffer as ArrayBuffer;
     return existingHost.drawJpegBuffer(buf).then((res) => ({
       width: res.width || fallbackW || 1280,

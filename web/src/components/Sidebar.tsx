@@ -5,7 +5,22 @@ interface SidebarProps {
 }
 const EMPTY_DESKTOP_TARGETS: DesktopTarget[] = [];
 const SidebarInner: React.FC<SidebarProps> = ({ open, view, chatViewState, settingsViewState, viewDir, viewAnim, settingsTab, bots, activeBotId, lastMessages, unread, toolUse, liveTurns, tasksMap, taskToolMap, takeovers, approvals, questions, secrets, filter, lang, deskOpen = false, desktopTargets = EMPTY_DESKTOP_TARGETS, selfHostId = '', clientSameHost, connecting = false, connError = '', onRetryConnect, compatNotice, updateNotice, filterInputRef, onFilterChange, onDismissCompatNotice, onDismissUpdateNotice, onSelectBot, onOpenCreate, onCollapse, onOpenDesktop, onOpenStandaloneDesktop, onOpenStandaloneDesktopGrid, onToggleSettings, onOpenRoutines, onBackToChat, settingsBackLabel, onSwitchSettingsTab, onOpenBotSettings, serverPinnedBots, serverPinnedBotsUpdatedAt, settingsLoaded, pinnedSyncInFlight, onSyncPinnedBots }) => {
-  const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars); const safeUpdateUrl = safeHttpsUrl(updateNotice?.url); const totalRoutineErrors = bots.reduce((sum, b) => sum + (b.routineErrorCount || 0), 0); const [deskMenuOpen, setDeskMenuOpen] = useState(false); const deskMenuWrapRef = useRef<HTMLDivElement | null>(null); useEffect(() => { if (!deskMenuOpen) return; const onPointerDown = (e: PointerEvent) => { if (!deskMenuWrapRef.current?.contains(e.target as Node)) { setDeskMenuOpen(false); } }; const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setDeskMenuOpen(false); } }; document.addEventListener('pointerdown', onPointerDown); document.addEventListener('keydown', onKeyDown); return () => { document.removeEventListener('pointerdown', onPointerDown); document.removeEventListener('keydown', onKeyDown); }; }, [deskMenuOpen]); const takeoverTargetSet = useMemo(() => { const s = new Set<string>(); for (const item of takeovers) { s.add((item.target || '').trim() || 'local'); } return s; }, [takeovers]); const sortedDesktopTargets = useMemo(() => { return [...desktopTargets].sort((a, b) => { const aTake = takeoverTargetSet.has(a.id) ? 1 : 0; const bTake = takeoverTargetSet.has(b.id) ? 1 : 0; if (aTake !== bTake) return bTake - aTake; const aSelf = isSelfControlDesktopTarget(a.id, { selfHostId, clientSameHost, targets: desktopTargets }) ? 1 : 0; const bSelf = isSelfControlDesktopTarget(b.id, { selfHostId, clientSameHost, targets: desktopTargets }) ? 1 : 0; return aSelf - bSelf; }); }, [clientSameHost, desktopTargets, selfHostId, takeoverTargetSet]);
+  const t = (k: string, vars?: Record<string, string | number>) => translate(lang, k, vars); const safeUpdateUrl = safeHttpsUrl(updateNotice?.url); const totalRoutineErrors = bots.reduce((sum, b) => sum + (b.routineErrorCount || 0), 0); const [deskMenuOpen, setDeskMenuOpen] = useState(false); const deskMenuWrapRef = useRef<HTMLDivElement | null>(null); useEffect(() => { if (!deskMenuOpen) return; const onPointerDown = (e: PointerEvent) => { if (!deskMenuWrapRef.current?.contains(e.target as Node)) { setDeskMenuOpen(false); } }; const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setDeskMenuOpen(false); } }; document.addEventListener('pointerdown', onPointerDown); document.addEventListener('keydown', onKeyDown); return () => { document.removeEventListener('pointerdown', onPointerDown); document.removeEventListener('keydown', onKeyDown); }; }, [deskMenuOpen]); const takeoverTargetSet = useMemo(() => { const s = new Set<string>(); for (const item of takeovers) { s.add((item.target || '').trim() || 'local'); } return s; }, [takeovers]); const selfControlTargetSet = useMemo(() => { const s = new Set<string>(); const ctx = { selfHostId, clientSameHost, targets: desktopTargets }; for (const tr of desktopTargets) { if (isSelfControlDesktopTarget(tr.id, ctx)) s.add(tr.id); } return s; }, [clientSameHost, desktopTargets, selfHostId]); const sortedDesktopTargets = useMemo(() => { return [...desktopTargets].sort((a, b) => { const aTake = takeoverTargetSet.has(a.id) ? 1 : 0; const bTake = takeoverTargetSet.has(b.id) ? 1 : 0; if (aTake !== bTake) return bTake - aTake; const aSelf = selfControlTargetSet.has(a.id) ? 1 : 0; const bSelf = selfControlTargetSet.has(b.id) ? 1 : 0; return aSelf - bSelf; }); }, [desktopTargets, selfControlTargetSet, takeoverTargetSet]);
+  const settingsBotItems = useMemo(() => {
+    if (!onOpenBotSettings || bots.length === 0) return null;
+    return bots.map((b) => (
+      <button
+        key={b.id}
+        type="button"
+        className="snav-item snav-bot-item"
+        data-sbot={b.id}
+        onClick={() => onOpenBotSettings(b.id)}
+      >
+        <BotAvatar id={b.id} bots={bots} />
+        <span className="snav-bot-name">{b.name}</span>
+      </button>
+    ));
+  }, [bots, onOpenBotSettings]);
   const [showDelayedConnecting, setShowDelayedConnecting] = useState(false);
   useEffect(() => {
     if (!connecting || connError) { setShowDelayedConnecting(false); return; }
@@ -48,21 +63,10 @@ const SidebarInner: React.FC<SidebarProps> = ({ open, view, chatViewState, setti
           <button type="button" className={`snav-item${settingsTab === 'routines' ? ' on' : ''}`} role="tab" aria-selected={settingsTab === 'routines'} data-stab="routines" onClick={() => onSwitchSettingsTab('routines')}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></svg><span>{t('tabRoutines')}</span>{totalRoutineErrors > 0 && <span className="mp bad snav-badge">{totalRoutineErrors}</span>}</button>
           <button type="button" className={`snav-item${settingsTab === 'desktop' ? ' on' : ''}`} role="tab" aria-selected={settingsTab === 'desktop'} data-stab="desktop" onClick={() => onSwitchSettingsTab('desktop')}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="4" width="20" height="14" rx="2.5" /><path d="M8 21h8M12 18v3" /></svg><span>{t('tabDesktop')}</span></button>
           <button type="button" className={`snav-item${settingsTab === 'remote' ? ' on' : ''}`} role="tab" aria-selected={settingsTab === 'remote'} data-stab="remote" onClick={() => onSwitchSettingsTab('remote')}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9" /><path d="M3.6 9h16.8M3.6 15h16.8" /><path d="M12 3a14.5 14.5 0 0 0 0 18 14.5 14.5 0 0 0 0-18z" /></svg><span>{t('tabRemote')}</span></button>
-          {onOpenBotSettings && bots.length > 0 && (
+          {settingsBotItems && (
             <>
               <div className="snav-group">{t('settingsGroupBots')}</div>
-              {bots.map((b) => (
-                <button
-                  key={b.id}
-                  type="button"
-                  className="snav-item snav-bot-item"
-                  data-sbot={b.id}
-                  onClick={() => onOpenBotSettings(b.id)}
-                >
-                  <BotAvatar id={b.id} bots={bots} />
-                  <span className="snav-bot-name">{b.name}</span>
-                </button>
-              ))}
+              {settingsBotItems}
             </>
           )}
         </nav>
@@ -74,7 +78,7 @@ const SidebarInner: React.FC<SidebarProps> = ({ open, view, chatViewState, setti
           <button type="button" id="openDesktopBtn" className={`side-ft-btn primary${deskOpen || deskMenuOpen ? ' active' : ''}`} aria-label={t('remoteDesktop')} title={t('remoteDesktopTitle')} aria-haspopup={sortedDesktopTargets.length > 1 ? 'menu' : undefined} aria-expanded={sortedDesktopTargets.length > 1 ? deskMenuOpen : undefined} disabled={connecting || Boolean(connError)} onClick={() => { if (sortedDesktopTargets.length > 1 && onOpenStandaloneDesktop && onOpenStandaloneDesktopGrid) { setDeskMenuOpen((v) => !v); } else { onOpenDesktop(); } }}><span className="side-ft-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="4" width="20" height="14" rx="2.5" /><path d="M8 21h8M12 18v3" /></svg><span className="desk-dot" hidden={takeovers.length === 0} /></span><span className="side-ft-lbl">{t('remoteDesktop')}</span></button>
           {deskMenuOpen && sortedDesktopTargets.length > 1 && (
             <div className="side-ft-menu" role="menu" aria-label={t('remoteDesktop')}>
-              {sortedDesktopTargets.map((tr) => { const rawName = (tr.name || '').trim(); const baseLabel = rawName && rawName !== 'This Device' ? rawName : tr.hostId || tr.id.replace(/^host:/, ''); const isSelf = isSelfControlDesktopTarget(tr.id, { selfHostId, clientSameHost, targets: desktopTargets }); const label = isSelf ? `${baseLabel} (${t('deskSelfControlTag')})` : baseLabel; const hasTakeover = takeoverTargetSet.has(tr.id); return (<button key={tr.id} type="button" role="menuitem" className="side-ft-menu-item" onClick={() => { setDeskMenuOpen(false); onOpenStandaloneDesktop?.(tr.id); }}><span className="side-ft-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="4" width="20" height="14" rx="2.5" /><path d="M8 21h8M12 18v3" /></svg>{hasTakeover && <span className="desk-dot" />}</span><span className="side-ft-lbl">{label}</span></button>); })}
+              {sortedDesktopTargets.map((tr) => { const rawName = (tr.name || '').trim(); const baseLabel = rawName && rawName !== 'This Device' ? rawName : tr.hostId || tr.id.replace(/^host:/, ''); const isSelf = selfControlTargetSet.has(tr.id); const label = isSelf ? `${baseLabel} (${t('deskSelfControlTag')})` : baseLabel; const hasTakeover = takeoverTargetSet.has(tr.id); return (<button key={tr.id} type="button" role="menuitem" className="side-ft-menu-item" onClick={() => { setDeskMenuOpen(false); onOpenStandaloneDesktop?.(tr.id); }}><span className="side-ft-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="4" width="20" height="14" rx="2.5" /><path d="M8 21h8M12 18v3" /></svg>{hasTakeover && <span className="desk-dot" />}</span><span className="side-ft-lbl">{label}</span></button>); })}
               <div className="side-ft-menu-sep" role="separator" />
               <button type="button" role="menuitem" className="side-ft-menu-item" onClick={() => { setDeskMenuOpen(false); onOpenStandaloneDesktopGrid?.(); }}><span className="side-ft-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="7.5" height="7.5" rx="1.8" /><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.8" /><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.8" /><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.8" /></svg></span><span className="side-ft-lbl">{t('stageAllScreens')}</span></button>
             </div>

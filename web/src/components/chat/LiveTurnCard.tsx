@@ -128,6 +128,17 @@ interface LiveToolBurstItemProps {
   lang: ResolvedLang;
 }
 
+const EMPTY_DRAWER_HISTORY: LiveTurnState['segments'] = [];
+
+function sameToolBurstSteps(a: LiveTurnToolStep[], b: LiveTurnToolStep[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 const LiveToolBurstItem: React.FC<LiveToolBurstItemProps> = React.memo(({ steps, lang }) => {
   const [showAll, setShowAll] = useState(false);
   const chips = useMemo(() => aggregateToolChips(steps), [steps]);
@@ -161,7 +172,7 @@ const LiveToolBurstItem: React.FC<LiveToolBurstItemProps> = React.memo(({ steps,
       </div>
     </div>
   );
-});
+}, (prev, next) => prev.lang === next.lang && sameToolBurstSteps(prev.steps, next.steps));
 
 interface LiveProseItemProps {
   seq: number;
@@ -236,6 +247,7 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
   const mood = pebbleMoodFor(liveTurn.lastTool, liveTurn.interimKind, waiting);
 
   const drawerHistory = useMemo(() => {
+    if (!expanded || timeline.length > 0) return EMPTY_DRAWER_HISTORY;
     const items = [...liveTurn.segments];
     const active = liveTurn.interimText.trim();
     if (
@@ -251,7 +263,7 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
       });
     }
     return items;
-  }, [liveTurn.segments, liveTurn.interimText, liveTurn.interimKind, liveTurn.segmentSeq, liveTurn.startedAt]);
+  }, [expanded, timeline.length, liveTurn.segments, liveTurn.interimText, liveTurn.interimKind, liveTurn.segmentSeq, liveTurn.startedAt]);
 
   const hasRawText = Boolean(liveTurn.text && liveTurn.text.trim());
   const showRawTextHtml = expanded && drawerHistory.length === 0 && hasRawText;
@@ -380,7 +392,7 @@ const LiveTurnCardInner: React.FC<LiveTurnCardProps> = ({
                   text={item.text}
                   isActive={item.isActive}
                   lang={lang}
-                  shimmerLabel={shimmerLabel}
+                  shimmerLabel={item.isActive ? shimmerLabel : ''}
                   htmlCache={proseHtmlCacheRef.current}
                 />
               );

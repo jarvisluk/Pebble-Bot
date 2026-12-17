@@ -30,6 +30,53 @@ export function appendBoundedTaskChunk(prev: Record<string, string>, taskId: str
   next[taskId] = bounded;
   return next;
 }
+export const MAX_TASK_LIVE_EVENTS = 200;
+export function appendBoundedTaskLiveEvent(
+  prev: Record<string, BotTaskEvent[]>,
+  taskId: string,
+  ev: BotTaskEvent,
+  maxEvents = MAX_TASK_LIVE_EVENTS,
+  maxEntries = MAX_TASK_CHUNK_ENTRIES
+): Record<string, BotTaskEvent[]> {
+  if (!taskId) return prev;
+  const list = prev[taskId];
+  if (list && list.length > 0) {
+    const last = list[list.length - 1];
+    if (last.seq === ev.seq) return prev;
+    if (ev.seq < last.seq) {
+      for (let i = list.length - 2; i >= 0; i -= 1) {
+        if (list[i].seq === ev.seq) return prev;
+      }
+    }
+  }
+  let bounded: BotTaskEvent[];
+  if (!list || list.length === 0) {
+    bounded = [ev];
+  } else if (list.length < maxEvents) {
+    bounded = list.slice();
+    bounded.push(ev);
+  } else {
+    bounded = list.slice(list.length - maxEvents + 1);
+    bounded.push(ev);
+  }
+  if (list !== undefined) {
+    return { ...prev, [taskId]: bounded };
+  }
+  const existingKeys = Object.keys(prev);
+  if (existingKeys.length < maxEntries) {
+    return { ...prev, [taskId]: bounded };
+  }
+  const next: Record<string, BotTaskEvent[]> = {};
+  const keepCount = Math.max(0, maxEntries - 1);
+  const startIdx = Math.max(0, existingKeys.length - keepCount);
+  for (let i = startIdx; i < existingKeys.length; i += 1) {
+    const k = existingKeys[i];
+    if (k === taskId) continue;
+    next[k] = prev[k];
+  }
+  next[taskId] = bounded;
+  return next;
+}
 const sortedTaskEventArrays = new WeakSet<BotTaskEvent[]>();
 function bsearchTaskEventSeq(arr: BotTaskEvent[], seq: number): number {
   let lo = 0;

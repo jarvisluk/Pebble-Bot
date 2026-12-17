@@ -32,7 +32,7 @@ import { ApprovalCard } from '../ApprovalCard';
 import { BotAvatar } from '../BotAvatar';
 import { QuestionCard } from '../QuestionCard';
 import { SecretRequestCard } from '../SecretRequestCard';
-import { isSubBotLive } from '../../lib/tasks';
+import { isSubBotLive, isSubBotRunning } from '../../lib/tasks';
 import { LiveTurnCard } from './LiveTurnCard';
 import { MessageContextMenu, type MessageContextMenuState } from './MessageReplyUi';
 import { CollabRow, MessageRow } from './MessageRow';
@@ -341,7 +341,8 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
         const el = entry.target as HTMLElement;
         const meta = elMetaRef.current.get(el);
         if (!meta) continue;
-        const measured = Math.round(el.getBoundingClientRect().height);
+        const boxH = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect?.height ?? 0;
+        const measured = Math.round(boxH > 0 ? boxH : el.getBoundingClientRect().height);
         if (measured <= 0) continue;
         const prev = cache.get(meta.key) ?? heights[meta.idx] ?? measured;
         if (Math.abs(measured - prev) >= 1) {
@@ -871,6 +872,9 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                 isStageRow &&
                 ((m.stage!.kind === 'task' && Boolean(m.stage!.taskId)) ||
                   (m.stage!.kind === 'ripple' && Boolean(m.stage!.rippleId)));
+              const isRippleStageRow = isSubStageRow && m.stage!.kind === 'ripple';
+              const stageTask = isSubStageRow && m.stage?.taskId ? taskById.get(m.stage.taskId) : undefined;
+              const needsLiveTaskTools = isRippleStageRow || (isSubStageRow && Boolean(stageTask && isSubBotRunning(stageTask.status)));
               const hasStageTask = Boolean(
                 m.role === 'assistant' && m.stage?.kind === 'task' && m.stage.taskId && stageTaskIds.has(m.stage.taskId)
               );
@@ -903,10 +907,10 @@ const ChatMessageListInner: React.FC<ChatMessageListProps> = ({
                       onJumpToMessage={onJumpToMessage}
                       onOpenStageRef={onOpenStageRef}
                       bots={isSubStageRow ? bots : undefined}
-                      stageTask={isSubStageRow && m.stage?.taskId ? taskById.get(m.stage.taskId) : undefined}
+                      stageTask={stageTask}
                       stageRipple={isSubStageRow && m.stage?.rippleId ? rippleById.get(m.stage.rippleId) : undefined}
-                      tasks={isSubStageRow ? tasks : undefined}
-                      taskToolMap={isSubStageRow ? taskToolMap : undefined}
+                      tasks={isRippleStageRow ? tasks : undefined}
+                      taskToolMap={needsLiveTaskTools ? taskToolMap : undefined}
                       onInspectTask={isSubStageRow ? onInspectTask : undefined}
                       onInspectRipple={isSubStageRow ? onInspectRipple : undefined}
                       onCloseRipple={isSubStageRow ? onCloseRipple : undefined}
