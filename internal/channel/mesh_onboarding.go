@@ -13,7 +13,9 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"rsc.io/qr"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -145,11 +147,62 @@ func (s *HTTPServer) localMeshPort() int {
 }
 func (s *HTTPServer) localDeviceDisplayName() string {
 	if s != nil && s.hub != nil {
-		if name := strings.TrimSpace(s.hub.NodeSettings().Name); name != "" {
+		if name := mesh.CleanDisplayHostname(s.hub.NodeSettings().Name); name != "" {
 			return name
 		}
 	}
+	if h, err := os.Hostname(); err == nil {
+		if clean := mesh.CleanDisplayHostname(h); clean != "" {
+			return clean
+		}
+	}
 	return strings.TrimSpace(s.selfHostID())
+}
+
+func isLoopbackBindHost(host string) bool {
+	h := strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]"))
+	if h == "" || h == "localhost" || h == "127.0.0.1" || h == "::1" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
+}
+
+func (s *HTTPServer) cachedMeshPeerCount() int {
+	if s == nil {
+		return 0
+	}
+	seen := make(map[string]struct{})
+	if selfID := strings.TrimSpace(s.selfHostID()); selfID != "" {
+		seen[selfID] = struct{}{}
+	}
+	for _, p := range s.configuredPeerHosts() {
+		if id := strings.TrimSpace(p.ID); id != "" {
+			seen[id] = struct{}{}
+		}
+	}
+	s.fleetObsMu.Lock()
+	for id := range s.fleetPeerObs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			seen[trimmed] = struct{}{}
+		}
+	}
+	s.fleetObsMu.Unlock()
+	if s.hub != nil {
+		if mn := s.hub.MeshNode(); mn != nil {
+			for _, pid := range mn.ConnectedPeers() {
+				if trimmed := strings.TrimSpace(pid.String()); trimmed != "" {
+					seen["peer:"+trimmed] = struct{}{}
+				}
+			}
+		}
+	}
+	if len(seen) == 0 {
+		return 1
+	}
+	return len(seen)
 }
 func (s *HTTPServer) collectLocalAdvertisableMeshAddrs() []string {
 	port := s.localMeshPort()
@@ -249,9 +302,31 @@ func (s *HTTPServer) attachLANDiscoveryAdvertiser(mn *mesh.Node) {
 		}
 		ns := s.hub.NodeSettings()
 		s.cfgMu.RLock()
+		hhost := s.cfg.Host
 		hport := s.cfg.Port
 		s.cfgMu.RUnlock()
-		return mesh.LANServiceInfo{PeerID: curNode.PeerID().String(), MeshID: s.meshFingerprint(), HostID: s.selfHostID(), Name: s.localDeviceDisplayName(), PriorityTier: ns.PriorityTier, MeshPort: mport, HTTPPort: hport, Version: protocol.AppVersion}, true
+		// Only advertise HTTPPort on LAN when the HTTP server is actually bound
+		// to a non-loopback address; otherwise clients would try to dial an unreachable LAN port.
+		advertisedHTTPPort := 0
+		if !isLoopbackBindHost(hhost) && hport > 0 {
+			advertisedHTTPPort = hport
+		}
+		displayName := s.localDeviceDisplayName()
+		return mesh.LANServiceInfo{
+			PeerID:       curNode.PeerID().String(),
+			MeshID:       s.meshFingerprint(),
+			HostID:       s.selfHostID(),
+			Name:         displayName,
+			Hostname:     displayName,
+			OS:           runtime.GOOS,
+			Arch:         runtime.GOARCH,
+			Service:      "pebble",
+			PriorityTier: ns.PriorityTier,
+			MeshPort:     mport,
+			HTTPPort:     advertisedHTTPPort,
+			MeshPeers:    s.cachedMeshPeerCount(),
+			Version:      protocol.AppVersion,
+		}, true
 	}, s.onLANDiscoveredPeer)
 	if err != nil {
 		return
