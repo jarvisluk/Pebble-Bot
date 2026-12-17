@@ -1,6 +1,84 @@
+import Darwin
 import Foundation
 import Network
 import Observation
+
+private func localInterfaceIPAddresses() -> Set<String> {
+    var ips: Set<String> = ["127.0.0.1", "::1", "localhost"]
+    var ifaddrPtr: UnsafeMutablePointer<ifaddrs>?
+    guard getifaddrs(&ifaddrPtr) == 0, let firstAddr = ifaddrPtr else {
+        return ips
+    }
+    defer { freeifaddrs(ifaddrPtr) }
+
+    var ptr: UnsafeMutablePointer<ifaddrs>? = firstAddr
+    while let current = ptr {
+        defer { ptr = current.pointee.ifa_next }
+        guard let sa = current.pointee.ifa_addr else { continue }
+        let family = Int32(sa.pointee.sa_family)
+        if family == AF_INET {
+            var sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+            var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            if inet_ntop(AF_INET, &sin.sin_addr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
+                let ip = String(cString: buf)
+                if ip != "0.0.0.0" { ips.insert(ip) }
+            }
+        } else if family == AF_INET6 {
+            var sin6 = sa.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee }
+            var buf = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+            if inet_ntop(AF_INET6, &sin6.sin6_addr, &buf, socklen_t(INET6_ADDRSTRLEN)) != nil {
+                let ip = String(cString: buf).lowercased()
+                if ip != "::" { ips.insert(ip) }
+            }
+        }
+    }
+    return ips
+}
+
+private func localSelfHostNames() -> Set<String> {
+    var names: Set<String> = ["localhost"]
+    let raw = ProcessInfo.processInfo.hostName
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+        .trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        .lowercased()
+    if !raw.isEmpty {
+        names.insert(raw)
+        if raw.hasSuffix(".local") {
+            let base = String(raw.dropLast(6))
+            if !base.isEmpty { names.insert(base) }
+        } else {
+            names.insert("\(raw).local")
+        }
+    }
+    return names
+}
+
+private func extractHostFromAddrEntry(_ raw: String) -> String {
+    var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !value.isEmpty else { return "" }
+    if value.hasPrefix("[") {
+        if let close = value.firstIndex(of: "]") {
+            value = String(value[value.index(after: value.startIndex)..<close])
+        }
+    } else if value.filter({ $0 == ":" }).count == 1, let colon = value.firstIndex(of: ":") {
+        value = String(value[..<colon])
+    }
+    if let pct = value.firstIndex(of: "%") {
+        value = String(value[..<pct])
+    }
+    return value.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+}
+
+private func isLocalSelfHost(_ raw: String, localIPs: Set<String>, localHosts: Set<String>) -> Bool {
+    let host = extractHostFromAddrEntry(raw)
+    guard !host.isEmpty else { return false }
+    if localIPs.contains(host) || localHosts.contains(host) { return true }
+    return host.hasPrefix("127.") || host == "::1" || host == "localhost" || host.hasSuffix(".localhost")
+}
+
+private func isLocalSelfPeerAddrs(_ addrs: [String], localIPs: Set<String> = localInterfaceIPAddresses(), localHosts: Set<String> = localSelfHostNames()) -> Bool {
+    return addrs.contains { isLocalSelfHost($0, localIPs: localIPs, localHosts: localHosts) }
+}
 
 func cleanDiscoveredHostName(_ raw: String) -> String {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -157,10 +235,13 @@ final class LANDiscoveryBrowser {
         guard let data = UserDefaults.standard.data(forKey: Self.cacheKey),
               let payload = try? JSONDecoder().decode(CachedLANDiscoveryPayload.self, from: data) else { return }
         guard Date().timeIntervalSince1970 - payload.savedAt <= Self.cacheTTLSeconds else { return }
+        let localIPs = localInterfaceIPAddresses()
+        let localHosts = localSelfHostNames()
         var loadedAny = false
         for var peer in payload.peers {
             let key = peer.peerId.lowercased()
             guard !key.isEmpty, key != excludePeerId, !peer.addrs.isEmpty else { continue }
+            guard !isLocalSelfPeerAddrs(peer.addrs, localIPs: localIPs, localHosts: localHosts) else { continue }
             peer.name = cleanDiscoveredHostName(peer.name)
             discoveredByPeer[key] = peer
             loadedAny = true
@@ -278,6 +359,7 @@ final class LANDiscoveryBrowser {
     private func ingest(peer: LANDiscoveredPeer, isLive: Bool) {
         let key = peer.peerId.lowercased()
         guard !key.isEmpty, key != excludePeerId else { return }
+        guard !isLocalSelfPeerAddrs(peer.addrs) else { return }
         discoveredByPeer[key] = peer
         if isLive {
             livePeerIds.insert(key)
@@ -357,6 +439,10 @@ private final class ServiceResolverDelegate: NSObject, NetServiceDelegate {
             }
         }
         guard let firstAddr = addrs.first else { return }
+        let localIPs = localInterfaceIPAddresses()
+        let localHosts = localSelfHostNames()
+        if isLocalSelfPeerAddrs(addrs, localIPs: localIPs, localHosts: localHosts) { return }
+        if let hn = sender.hostName, !hn.isEmpty, isLocalSelfHost(hn, localIPs: localIPs, localHosts: localHosts) { return }
         let name = resolvedDiscoveredHostName(txt: txt, fallback: sender.name)
         let peer = LANDiscoveredPeer(
             peerId: peerId,

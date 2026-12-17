@@ -14,6 +14,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import java.net.Inet4Address
 import java.net.InetAddress
+import java.net.NetworkInterface
 import java.util.ArrayDeque
 import java.util.concurrent.Executors
 
@@ -207,10 +208,12 @@ class LanDiscoveryBrowser(private val context: Context) {
         val raw = cachePrefs.getString(CACHE_KEY, null) ?: return
         val payload = runCatching { HubJson.decodeFromString<CachedLanDiscoveryPayload>(raw) }.getOrNull() ?: return
         if (System.currentTimeMillis() - payload.savedAtMs > CACHE_TTL_MS) return
+        val localIPs = localInterfaceIPAddresses()
         var loaded = false
         for (peer in payload.peers) {
             val key = peer.peerId.lowercase()
             if (key.isEmpty() || peer.addrs.isEmpty()) continue
+            if (isLocalSelfPeerAddrs(peer.addrs, localIPs)) continue
             discoveredByPeer[key] = peer.copy(name = cleanDiscoveredHostName(peer.name))
             loaded = true
         }
@@ -321,6 +324,7 @@ class LanDiscoveryBrowser(private val context: Context) {
             .distinct()
         if (ipv4s.isEmpty()) return
         val addrs = ipv4s.map { "$it:$meshPort" }
+        if (isLocalSelfPeerAddrs(addrs)) return
         val name = resolvedDiscoveredHostName(txtMap, info.serviceName.orEmpty().ifEmpty { peerId.take(12) })
         val peer = LANDiscoveredPeer(
             peerId = peerId,
@@ -359,6 +363,38 @@ private fun isPrivateLanIPv4(ip: String): Boolean {
     if (parts[0] == 172 && parts[1] in 16..31) return true
     if (parts[0] == 192 && parts[1] == 168) return true
     return false
+}
+
+private fun localInterfaceIPAddresses(): Set<String> {
+    val ips = hashSetOf("127.0.0.1", "::1", "localhost")
+    runCatching {
+        val ifaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
+        while (ifaces.hasMoreElements()) {
+            val iface = ifaces.nextElement()
+            val addrs = iface.inetAddresses
+            while (addrs.hasMoreElements()) {
+                val addr = addrs.nextElement()
+                if (addr.isAnyLocalAddress || addr.isMulticastAddress) continue
+                val raw = addr.hostAddress?.substringBefore('%')?.trim()?.lowercase().orEmpty()
+                if (raw.isNotEmpty() && raw != "0.0.0.0" && raw != "::") {
+                    ips.add(raw)
+                }
+            }
+        }
+    }
+    return ips
+}
+
+internal fun isLocalSelfPeerAddrs(addrs: List<String>, localIPs: Set<String> = localInterfaceIPAddresses()): Boolean {
+    return addrs.any { entry ->
+        val raw = entry.trim()
+        val host = when {
+            raw.startsWith("[") -> raw.substringAfter("[").substringBefore("]")
+            raw.count { it == ':' } == 1 -> raw.substringBefore(":")
+            else -> raw
+        }.substringBefore('%').trim().lowercase()
+        host.isNotEmpty() && (host in localIPs || host.startsWith("127.") || host == "::1" || host == "localhost")
+    }
 }
 
 private fun tierRank(tier: String): Int = when (tier.lowercase()) {

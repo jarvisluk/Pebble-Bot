@@ -851,6 +851,7 @@ func (s *HTTPServer) handleMeshLANPeers(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusOK, map[string]any{"peers": []mesh.LANDiscoveredPeer{}, "groups": []mesh.LANMeshGroup{}, "error": err.Error()})
 		return
 	}
+	peers = mesh.FilterOutLocalPeers(peers)
 	writeJSON(w, http.StatusOK, map[string]any{"peers": peers, "groups": mesh.GroupLANPeersByMesh(peers)})
 }
 func (s *HTTPServer) handleMeshJoinRequestCreate(w http.ResponseWriter, r *http.Request) {

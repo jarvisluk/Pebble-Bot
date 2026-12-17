@@ -171,6 +171,7 @@ func (h *Host) DiscoverLANPeers(ctx context.Context, timeout time.Duration) LAND
 	if err != nil {
 		return LANDiscoveryResponse{Peers: []mesh.LANDiscoveredPeer{}, Groups: []mesh.LANMeshGroup{}}
 	}
+	peers = mesh.FilterOutLocalPeers(peers)
 	return LANDiscoveryResponse{Peers: peers, Groups: mesh.GroupLANPeersByMesh(peers)}
 }
 func (h *Host) resolveDeviceIdentityForJoin(deviceName, priorityTier string) (*mesh.Identity, string, string, error) {

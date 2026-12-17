@@ -162,3 +162,41 @@ func TestMDNSQueryParseQUAndLiveBrowseRoundTrip(t *testing.T) {
 	}
 	tbLazyF(t, !found, "expected BrowseLANPeers to discover live advertiser %s, got %+v", func() []any { return []any{id.PeerID.String(), peers} })
 }
+
+func TestFilterOutLocalPeers(t *testing.T) {
+	localIPs := map[string]struct{}{
+		"127.0.0.1":     {},
+		"::1":           {},
+		"192.168.31.86": {},
+	}
+	peers := []LANDiscoveredPeer{
+		{
+			PeerID:   "self-pebble",
+			Name:     "Mac-Mini",
+			Addrs:    []string{"192.168.31.86:4242"},
+			MeshLink: "mesh://self-pebble@192.168.31.86:4242",
+		},
+		{
+			PeerID:   "self-desktop",
+			Name:     "Mac-Mini",
+			Addrs:    []string{"192.168.31.86:7890"},
+			MeshLink: "mesh://self-desktop@192.168.31.86:7890",
+		},
+		{
+			PeerID:   "self-loopback",
+			Name:     "Loopback",
+			Addrs:    []string{"127.0.0.1:4242"},
+			MeshLink: "mesh://self-loopback@127.0.0.1:4242",
+		},
+		{
+			PeerID:   "remote-predator",
+			Name:     "predator",
+			Addrs:    []string{"192.168.31.99:4242"},
+			MeshLink: "mesh://remote-predator@192.168.31.99:4242",
+		},
+	}
+	got := filterOutLocalPeersWithSet(peers, localIPs)
+	if len(got) != 1 || got[0].PeerID != "remote-predator" {
+		t.Fatalf("expected only remote-predator, got %+v", got)
+	}
+}

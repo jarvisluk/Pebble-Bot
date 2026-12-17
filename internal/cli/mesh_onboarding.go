@@ -134,6 +134,7 @@ func runJoinCmd(ctx context.Context, args []string, cwd string, stdout, stderr i
 		if berr != nil {
 			return fmt.Errorf("lan discovery failed: %w", berr)
 		}
+		peers = mesh.FilterOutLocalPeers(peers)
 		groups := mesh.GroupLANPeersByMesh(peers)
 		if len(groups) == 0 {
 			return errors.New("no Pebble mesh discovered on local network")
@@ -252,6 +253,7 @@ func runMeshDiscover(ctx context.Context, args []string, cwd string, stdout, std
 	if err != nil {
 		return err
 	}
+	peers = mesh.FilterOutLocalPeers(peers)
 	if groups := mesh.GroupLANPeersByMesh(peers); *jsonOut {
 		return json.NewEncoder(stdout).Encode(map[string]any{"peers": peers, "groups": groups})
 	}
