@@ -305,6 +305,10 @@ html, body {
   box-sizing: border-box;
 }
 .xterm { height: 100%; }
+.xterm .xterm-viewport {
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+}
 </style>
 </head>
 <body>
@@ -355,24 +359,79 @@ html, body {
     emit({ type: 'input', data: data });
   });
 
-  function syncSize() {
+  term.onSelectionChange(function() {
+    emit({ type: 'selection', hasSelection: term.hasSelection() });
+  });
+
+  term.attachCustomKeyEventHandler(function(e) {
+    if (e.type !== 'keydown') return true;
+    var key = (e.key || '').toLowerCase();
+    var isCmd = e.metaKey && !e.ctrlKey && !e.altKey;
+    var isCtrlShift = e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey;
+    if ((isCmd || isCtrlShift) && key === 'c') {
+      var sel = term.getSelection() || '';
+      if (sel) emit({ type: 'copy', data: sel });
+      e.preventDefault();
+      return false;
+    }
+    if ((isCmd || isCtrlShift) && key === 'v') {
+      emit({ type: 'pasteRequest' });
+      e.preventDefault();
+      return false;
+    }
+    if (isCmd && key === 'a') {
+      term.selectAll();
+      e.preventDefault();
+      return false;
+    }
+    if (isCmd && key === 'k') {
+      emit({ type: 'clearRequest' });
+      e.preventDefault();
+      return false;
+    }
+    return true;
+  });
+
+  host.addEventListener('copy', function(e) {
+    var sel = term.getSelection() || '';
+    if (sel) {
+      emit({ type: 'copy', data: sel });
+      if (e.clipboardData) {
+        e.clipboardData.setData('text/plain', sel);
+        e.preventDefault();
+      }
+    }
+  });
+
+  var lastCols = 0;
+  var lastRows = 0;
+  function syncSize(force) {
     if (!host.clientWidth || !host.clientHeight) return;
     try {
       fit.fit();
-      emit({ type: 'resize', cols: term.cols, rows: term.rows });
+      if (force || term.cols !== lastCols || term.rows !== lastRows) {
+        lastCols = term.cols;
+        lastRows = term.rows;
+        emit({ type: 'resize', cols: term.cols, rows: term.rows });
+      }
     } catch (e) {}
   }
 
   if (typeof ResizeObserver !== 'undefined') {
-    new ResizeObserver(syncSize).observe(host);
+    new ResizeObserver(function() { syncSize(false); }).observe(host);
   } else {
-    window.addEventListener('resize', syncSize);
+    window.addEventListener('resize', function() { syncSize(false); });
   }
 
   window.__pebbleTerm = {
     writeBase64: function(b64) {
       if (!b64) return;
       term.write(decodeBase64(b64));
+    },
+    paste: function(text) {
+      if (!text) return;
+      term.paste(String(text));
+      term.focus();
     },
     clear: function() { term.clear(); },
     focus: function() { term.focus(); },
@@ -401,8 +460,32 @@ html, body {
         ta.disabled = false;
       }
     },
-    fit: function() { syncSize(); },
+    fit: function() {
+      syncSize(true);
+      requestAnimationFrame(function() { syncSize(true); });
+    },
+    hasSelection: function() { return term.hasSelection(); },
     getSelection: function() { return term.getSelection() || ''; },
+    selectAll: function() { term.selectAll(); },
+    clearSelection: function() { term.clearSelection(); },
+    scrollToBottom: function() { term.scrollToBottom(); },
+    getVisibleText: function() {
+      try {
+        var buf = term.buffer && term.buffer.active;
+        if (!buf) return '';
+        var start = buf.viewportY || 0;
+        var end = Math.min(buf.length, start + term.rows);
+        var lines = [];
+        for (var i = start; i < end; i++) {
+          var line = buf.getLine(i);
+          if (line) lines.push(line.translateToString(true));
+        }
+        while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+        return lines.join('\n');
+      } catch (e) {
+        return '';
+      }
+    },
     setTheme: function(bg, fg, cursor, selection) {
       document.documentElement.style.background = bg;
       document.body.style.background = bg;
@@ -415,7 +498,7 @@ html, body {
     }
   };
 
-  requestAnimationFrame(syncSize);
+  requestAnimationFrame(function() { syncSize(true); });
   emit({ type: 'ready', cols: term.cols, rows: term.rows });
 })();
 </script>

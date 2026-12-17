@@ -100,6 +100,8 @@
     /* On OS X this is required in order for the scroll bar to appear fully opaque */
     background-color: #000;
     overflow-y: scroll;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
     cursor: default;
     position: absolute;
     right: 0;
@@ -332,6 +334,16 @@ html, body {
     return arr;
   }
 
+  function decodeBase64Utf8(b64) {
+    var bytes = decodeBase64(b64);
+    if (typeof TextDecoder !== 'undefined') {
+      return new TextDecoder('utf-8').decode(bytes);
+    }
+    var out = '';
+    for (var i = 0; i < bytes.length; i++) out += String.fromCharCode(bytes[i]);
+    try { return decodeURIComponent(escape(out)); } catch (e) { return out; }
+  }
+
   var host = document.getElementById('term');
   var term = new Terminal({
     cursorBlink: true,
@@ -351,28 +363,100 @@ html, body {
   term.open(host);
   try { fit.fit(); } catch (e) {}
 
+  term.attachCustomKeyEventHandler(function(ev) {
+    var mod = ev.ctrlKey || ev.metaKey;
+    var key = (ev.key || '').toLowerCase();
+    var code = ev.code || '';
+    // Paste: Ctrl+V, Ctrl+Shift+V, Cmd+V
+    if (mod && !ev.altKey && (key === 'v' || code === 'KeyV')) {
+      if (ev.type === 'keydown') {
+        ev.preventDefault();
+        emit({ type: 'pasteRequest' });
+      }
+      return false;
+    }
+    // Copy: Ctrl+Shift+C, Cmd+C, or Ctrl+C when text is selected
+    if (mod && !ev.altKey && (key === 'c' || code === 'KeyC')) {
+      if (ev.shiftKey || ev.metaKey || term.hasSelection()) {
+        if (ev.type === 'keydown') {
+          ev.preventDefault();
+          var sel = term.getSelection();
+          if (sel) emit({ type: 'copy', data: sel });
+        }
+        return false;
+      }
+      return true;
+    }
+    // Select All: Ctrl+Shift+A or Cmd+A
+    if (((ev.ctrlKey && ev.shiftKey) || (ev.metaKey && !ev.ctrlKey)) && !ev.altKey && (key === 'a' || code === 'KeyA')) {
+      if (ev.type === 'keydown') {
+        ev.preventDefault();
+        term.selectAll();
+      }
+      return false;
+    }
+    return true;
+  });
+
   term.onData(function(data) {
     emit({ type: 'input', data: data });
   });
+
+  function getVisibleText() {
+    try {
+      var buf = term.buffer && term.buffer.active;
+      if (!buf) return '';
+      var start = buf.viewportY || 0;
+      var lines = [];
+      for (var i = 0; i < term.rows; i++) {
+        var line = buf.getLine(start + i);
+        lines.push(line ? line.translateToString(true) : '');
+      }
+      while (lines.length > 0 && lines[lines.length - 1] === '') {
+        lines.pop();
+      }
+      return lines.join('\n');
+    } catch (e) {
+      return '';
+    }
+  }
 
   function syncSize() {
     if (!host.clientWidth || !host.clientHeight) return;
     try {
       fit.fit();
-      emit({ type: 'resize', cols: term.cols, rows: term.rows });
+      if (term.cols > 0 && term.rows > 0) {
+        emit({ type: 'resize', cols: term.cols, rows: term.rows });
+      }
     } catch (e) {}
   }
 
   if (typeof ResizeObserver !== 'undefined') {
     new ResizeObserver(syncSize).observe(host);
-  } else {
-    window.addEventListener('resize', syncSize);
+  }
+  window.addEventListener('resize', syncSize);
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', syncSize);
   }
 
   window.__pebbleTerm = {
     writeBase64: function(b64) {
       if (!b64) return;
       term.write(decodeBase64(b64));
+    },
+    pasteBase64: function(b64) {
+      if (!b64) return;
+      var text = decodeBase64Utf8(b64);
+      if (!text) return;
+      term.paste(text);
+      term.scrollToBottom();
+      term.focus();
+    },
+    paste: function(text) {
+      if (!text) return;
+      term.paste(String(text));
+      term.scrollToBottom();
+      term.focus();
     },
     clear: function() { term.clear(); },
     focus: function() { term.focus(); },
@@ -397,12 +481,25 @@ html, body {
         if (document.activeElement && typeof document.activeElement.blur === 'function') {
           document.activeElement.blur();
         }
-      } else if (ta) {
-        ta.disabled = false;
+      } else {
+        if (ta) {
+          ta.disabled = false;
+        }
+        requestAnimationFrame(syncSize);
       }
     },
     fit: function() { syncSize(); },
+    scrollToBottom: function() { term.scrollToBottom(); },
+    hasSelection: function() { return !!term.hasSelection(); },
     getSelection: function() { return term.getSelection() || ''; },
+    getCopyText: function() {
+      if (term.hasSelection()) {
+        return term.getSelection() || '';
+      }
+      return getVisibleText();
+    },
+    selectAll: function() { term.selectAll(); },
+    clearSelection: function() { term.clearSelection(); },
     setTheme: function(bg, fg, cursor, selection) {
       document.documentElement.style.background = bg;
       document.body.style.background = bg;
