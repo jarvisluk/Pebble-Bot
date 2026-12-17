@@ -545,6 +545,98 @@ func (h *Hub) MeshStatus() MeshStatus {
 	}
 	return st
 }
+
+type MeshLeaveResult struct {
+	DisconnectedPeers    int `json:"disconnectedPeers"`
+	RemovedSyncPeers     int `json:"removedSyncPeers"`
+	RemovedNodes         int `json:"removedNodes"`
+	RemovedMobileClients int `json:"removedMobileClients"`
+}
+
+func (h *Hub) LeaveMeshNetwork() (MeshLeaveResult, error) {
+	var res MeshLeaveResult
+	if h == nil {
+		return res, errors.New("hub is nil")
+	}
+	h.meshMu.Lock()
+	mn := h.meshNode
+	h.meshDevicePeers = nil
+	h.meshManifest = mesh.NewClusterManifest()
+	h.meshMu.Unlock()
+	if mn != nil {
+		cleared := mn.ClearPeers()
+		res.DisconnectedPeers = len(cleared)
+	}
+	if h.nodes != nil {
+		removedNodes := h.nodes.ClearAll()
+		res.RemovedNodes = len(removedNodes)
+	}
+	h.lanesMu.Lock()
+	if h.cfg != nil {
+		if h.cfg.Sync != nil {
+			res.RemovedSyncPeers = len(h.cfg.Sync.Peers)
+			if res.RemovedSyncPeers == 0 && strings.TrimSpace(h.cfg.Sync.PeerURL) != "" {
+				res.RemovedSyncPeers = 1
+			}
+			prevSync := cloneSyncConfig(h.cfg.Sync)
+			clearSync := func(sc *config.SyncConfig) {
+				sc.Peers = nil
+				sc.PeerURL = ""
+				sc.PeerToken = ""
+				sc.ClusterName = ""
+				sc.Role = ""
+				sc.Priority = 0
+			}
+			clearSync(h.cfg.Sync)
+			if err := h.persistSyncConfigLocked(h.cfg, clearSync); err != nil {
+				h.cfg.Sync = prevSync
+				h.lanesMu.Unlock()
+				return res, fmt.Errorf("save sync config: %w", err)
+			}
+		}
+		if h.cfg.Mesh != nil && (len(h.cfg.Mesh.DeviceOrder) > 0 || len(h.cfg.Mesh.OnDemandDevices) > 0 || strings.TrimSpace(h.cfg.Mesh.DeviceOrderUpdatedAt) != "") {
+			prevMesh := config.CloneMeshConfig(h.cfg.Mesh)
+			clearMesh := func(mc *config.MeshConfig) {
+				mc.DeviceOrder = nil
+				mc.OnDemandDevices = nil
+				mc.DeviceOrderUpdatedAt = ""
+			}
+			clearMesh(h.cfg.Mesh)
+			if err := persistMeshConfigLocked(h.cfg, clearMesh); err != nil {
+				h.cfg.Mesh = prevMesh
+				h.lanesMu.Unlock()
+				return res, fmt.Errorf("save mesh config: %w", err)
+			}
+		}
+	}
+	h.lanesMu.Unlock()
+	if h.store != nil {
+		_ = h.store.SetMetaBatch(map[string]string{
+			hubClusterManifestMetaKey: "",
+			"cluster_manifest_v1":     "",
+		})
+		if devs, err := h.store.ListPushDevices(); err == nil {
+			for _, d := range devs {
+				if err := h.store.DeletePushDevice(d.DeviceID); err == nil {
+					res.RemovedMobileClients++
+				}
+			}
+		}
+	}
+	if evLog := h.EventLog(); evLog != nil {
+		emptySched := MeshDeviceSchedule{
+			DeviceOrder:     []string{},
+			OnDemandDevices: []string{},
+			UpdatedAt:       time.Now().UTC().Format(time.RFC3339Nano),
+		}
+		if payload, err := json.Marshal(emptySched); err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_, _ = evLog.AppendLocal(ctx, meshDeviceScheduleStreamID, meshDeviceScheduleEventKind, payload)
+			cancel()
+		}
+	}
+	return res, nil
+}
 func (h *Hub) closeMesh() {
 	if h == nil {
 		return
