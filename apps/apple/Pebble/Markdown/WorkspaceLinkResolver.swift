@@ -1,8 +1,44 @@
 import SwiftUI; enum MarkdownHrefKind: Equatable { case external; case file; case unsafe }; enum ResolvedWorkspaceLink: Equatable { case file(String); case files(String); case unmappedFile(String) }
 enum WorkspaceLinkResolver {
     static let internalScheme = "pebble-link"
+    private static let externalURLAllowedChars: CharacterSet = {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.insert(charactersIn: ":/?#[]@!$&'()*+,;=%")
+        return allowed
+    }()
+    private static func hasASCIIPrefixCI(_ s: String, _ lowerBytes: [UInt8]) -> Bool {
+        let utf8 = s.utf8
+        guard utf8.count >= lowerBytes.count else { return false }
+        var idx = utf8.startIndex
+        for target in lowerBytes {
+            var b = utf8[idx]
+            if b >= 65 && b <= 90 { b &+= 32 }
+            if b != target { return false }
+            idx = utf8.index(after: idx)
+        }
+        return true
+    }
     static func classifyHref(_ rawUrl: String, allowMailto: Bool = true) -> MarkdownHrefKind {
-        let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty else { return .unsafe }; let lower = trimmed.lowercased(); if lower.hasPrefix("http://") || lower.hasPrefix("https://") { return .external }; if allowMailto && lower.hasPrefix("mailto:") { return .external }; if lower.hasPrefix("file://") { return .file }; if trimmed.hasPrefix("#") || trimmed.hasPrefix("//") { return .unsafe }; if trimmed.unicodeScalars.contains(where: { $0.value < 0x20 }) { return .unsafe }; let delimSet = CharacterSet(charactersIn: "/?#"); let head: String; if let r = trimmed.rangeOfCharacter(from: delimSet) { head = String(trimmed[..<r.lowerBound]) } else { head = trimmed }; if head.contains(":") { return .unsafe }; return .file
+        let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .unsafe }
+        if hasASCIIPrefixCI(trimmed, [104, 116, 116, 112, 58, 47, 47]) || hasASCIIPrefixCI(trimmed, [104, 116, 116, 112, 115, 58, 47, 47]) { return .external }
+        if allowMailto && hasASCIIPrefixCI(trimmed, [109, 97, 105, 108, 116, 111, 58]) { return .external }
+        if hasASCIIPrefixCI(trimmed, [102, 105, 108, 101, 58, 47, 47]) { return .file }
+        let utf8 = trimmed.utf8
+        let first = utf8[utf8.startIndex]
+        if first == 0x23 /* # */ { return .unsafe }
+        if first == 0x2F /* / */, utf8.count >= 2, utf8[utf8.index(after: utf8.startIndex)] == 0x2F { return .unsafe }
+        var seenDelim = false
+        var colonBeforeDelim = false
+        for b in utf8 {
+            if b < 0x20 { return .unsafe }
+            if !seenDelim {
+                if b == 0x2F || b == 0x3F || b == 0x23 { seenDelim = true }
+                else if b == 0x3A /* : */ { colonBeforeDelim = true }
+            }
+        }
+        if colonBeforeDelim { return .unsafe }
+        return .file
     }
     static func parseLinkTarget(_ rawInsideParens: String) -> String {
         let trimmed = rawInsideParens.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty else { return "" }; if trimmed.hasPrefix("<"), let endAngle = trimmed.firstIndex(of: ">"), endAngle > trimmed.index(after: trimmed.startIndex) { return String(trimmed[trimmed.index(after: trimmed.startIndex)..<endAngle]).trimmingCharacters(in: .whitespacesAndNewlines) }; let withoutTitle = stripOptionalTitle(trimmed); if withoutTitle.lowercased().hasPrefix("file://") { return withoutTitle }; if let ws = withoutTitle.firstIndex(where: { $0.isWhitespace }) { return String(withoutTitle[..<ws]) }; return withoutTitle
@@ -12,7 +48,7 @@ enum WorkspaceLinkResolver {
         if #available(iOS 17.0, macOS 14.0, *) {
             if let encoded = URL(string: trimmed, encodingInvalidCharacters: true) { return encoded }
         }
-        var allowed = CharacterSet.urlQueryAllowed; allowed.insert(charactersIn: ":/?#[]@!$&'()*+,;=%"); if let escaped = trimmed.addingPercentEncoding(withAllowedCharacters: allowed) { return URL(string: escaped) }; return nil
+        if let escaped = trimmed.addingPercentEncoding(withAllowedCharacters: Self.externalURLAllowedChars) { return URL(string: escaped) }; return nil
     }
     static func makeInternalFileURL(_ rawHref: String) -> URL? { var comps = URLComponents(); comps.scheme = internalScheme; comps.host = "open"; comps.queryItems = [URLQueryItem(name: "href", value: rawHref)]; return comps.url }
     static func extractInternalFileHref(_ url: URL) -> String? {
@@ -125,7 +161,7 @@ private struct HubMarkdownFileLinksModifier: ViewModifier {
         let prompt = hub.pendingIntranetPick
         content
             .environment(\.markdownFileLinkHandler) { rawHref in
-                let targetBotId = botId.isEmpty ? (router.selected ?? "") : botId; let botWorkspace = hub.bots.first(where: { $0.id == targetBotId })?.workspace; guard let resolved = WorkspaceLinkResolver.resolve(rawHref, botId: targetBotId, botWorkspace: botWorkspace, currentFilePath: currentFilePath) else { return }
+                let targetBotId = botId.isEmpty ? (router.selected ?? "") : botId; let botWorkspace = hub.bot(for: targetBotId)?.workspace; guard let resolved = WorkspaceLinkResolver.resolve(rawHref, botId: targetBotId, botWorkspace: botWorkspace, currentFilePath: currentFilePath) else { return }
                 switch resolved {
                 case let .file(relPath): guard !targetBotId.isEmpty else { return }; let tab = StageStateOps.fileTab(path: relPath); router.openStage(botId: targetBotId, tab: tab, replaceNew: false); case let .files(relPath): guard !targetBotId.isEmpty else { return }; let base = StageStateOps.basename(of: relPath); let title = base.isEmpty ? hub.t("stageFilesTab") : base; let tab = StageStateOps.filesTab(title: title, path: relPath); router.openStage(botId: targetBotId, tab: tab, replaceNew: false); case let .unmappedFile(path): copyToClipboard(path); hub.showToast(hub.t("filePathCopied"))
                 }

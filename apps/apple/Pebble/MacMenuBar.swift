@@ -213,12 +213,22 @@ private enum MacMenuBarAvatarCache {
     private weak var host: DesktopHostManager?
     private weak var router: Router?
     private var openMainWindow: (() -> Void)?; private var statusItem: NSStatusItem?
-    private let menu = NSMenu(); private var actions: [Int: () -> Void] = [:]; private var nextTag = 1; private var observing = false; private override init() { super.init(); menu.delegate = self; menu.autoenablesItems = false }
+    private let menu = NSMenu(); private var actions: [Int: () -> Void] = [:]; private var nextTag = 1; private var observing = false
+    private var lastShownStatus: Bool?
+    private var lastAttentionCount: Int?
+    private lazy var cachedMenuBarIcon: NSImage? = {
+        guard let icon = NSImage(named: "MenuBarIcon") else { return nil }
+        icon.isTemplate = true
+        return icon
+    }()
+    private let menuSymbolConfig = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+    private var symbolImageCache: [String: NSImage] = [:]
+    private override init() { super.init(); menu.delegate = self; menu.autoenablesItems = false }
     func configure(hub: HubStore, host: DesktopHostManager, router: Router, openMainWindow: @escaping () -> Void) {
         self.hub = hub; self.host = host; self.router = router; self.openMainWindow = openMainWindow; updateStatusItem(); if !observing { observing = true; startObserving() }
     }
     func teardown() {
-        observing = false; if let item = statusItem { NSStatusBar.system.removeStatusItem(item); statusItem = nil }; actions.removeAll()
+        observing = false; if let item = statusItem { NSStatusBar.system.removeStatusItem(item); statusItem = nil }; lastShownStatus = nil; lastAttentionCount = nil; actions.removeAll()
     }
     func ensureStatusItemForBackgroundLaunch() {
         if statusItem == nil {
@@ -246,16 +256,25 @@ private enum MacMenuBarAvatarCache {
     private func updateStatusItem() {
         guard let hub else { return }
         let shouldShow = hub.showMenuBarIcon || MacLaunchAtLoginManager.shared.isWindowlessSession
+        let attentionCount = shouldShow ? (hub.takeovers.count + hub.approvals.count + hub.questions.count + hub.secrets.count) : 0
+        if lastShownStatus == shouldShow && (!shouldShow || (statusItem != nil && lastAttentionCount == attentionCount)) {
+            return
+        }
+        lastShownStatus = shouldShow
         if !shouldShow {
+            lastAttentionCount = nil
             if let item = statusItem { NSStatusBar.system.removeStatusItem(item); statusItem = nil }; return
         }
-        if statusItem == nil { let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength); item.menu = menu; statusItem = item }; guard let button = statusItem?.button else { return }; let attentionCount = hub.takeovers.count + hub.approvals.count + hub.questions.count + hub.secrets.count; if let icon = NSImage(named: "MenuBarIcon") { icon.isTemplate = true; button.image = icon }; button.imagePosition = attentionCount > 0 ? .imageLeading : .imageOnly; button.title = attentionCount > 0 ? " \(attentionCount)" : ""; button.setAccessibilityLabel(attentionCount > 0 ? "Pebble (\(attentionCount))" : "Pebble")
+        lastAttentionCount = attentionCount
+        if statusItem == nil { let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength); item.menu = menu; statusItem = item }; guard let button = statusItem?.button else { return }; if let icon = cachedMenuBarIcon, button.image !== icon { button.image = icon }; button.imagePosition = attentionCount > 0 ? .imageLeading : .imageOnly; button.title = attentionCount > 0 ? " \(attentionCount)" : ""; button.setAccessibilityLabel(attentionCount > 0 ? "Pebble (\(attentionCount))" : "Pebble")
     }
     private func symbolImage(_ name: String) -> NSImage? {
-        let cfg = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
-        let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-            .withSymbolConfiguration(cfg)
-        img?.isTemplate = true; return img
+        if let cached = symbolImageCache[name] { return cached }
+        guard let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(menuSymbolConfig) else { return nil }
+        img.isTemplate = true
+        symbolImageCache[name] = img
+        return img
     }
     private func applyAlwaysVisibleImage(_ image: NSImage?, to item: NSMenuItem) {
         item.image = image; guard image != nil else { return }; let sel = NSSelectorFromString("setPreferredImageVisibility:"); if item.responds(to: sel) { item.setValue(NSNumber(value: 1), forKey: "preferredImageVisibility") }

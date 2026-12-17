@@ -454,12 +454,14 @@ public actor CredentialExchangeBridge {
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
 
+    private static let slashCharSet = CharacterSet(charactersIn: "/")
+
     public init(
         hubBaseURL: String,
         bearerToken: String,
         session: URLSession = .shared
     ) throws {
-        let normalized = hubBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let normalized = hubBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: Self.slashCharSet)
         guard let url = URL(string: normalized), url.scheme != nil else {
             throw CredentialExchangeBridgeError.invalidHubBaseURL(hubBaseURL)
         }
@@ -546,7 +548,7 @@ public actor CredentialExchangeBridge {
         body: Body,
         as responseType: Resp.Type
     ) async throws -> Resp {
-        let endpoint = hubBaseURL.appendingPathComponent(path.trimmingCharacters(in: CharacterSet(charactersIn: "/")))
+        let endpoint = hubBaseURL.appendingPathComponent(path.trimmingCharacters(in: Self.slashCharSet))
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
         request.timeoutInterval = 60

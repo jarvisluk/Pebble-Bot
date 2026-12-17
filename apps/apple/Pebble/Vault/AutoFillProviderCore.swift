@@ -175,12 +175,14 @@ public actor AutoFillProviderCore {
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
+    private static let slashCharSet = CharacterSet(charactersIn: "/")
+
     public init(
         hubBaseURL: String,
         bearerToken: String,
         session: URLSession = .shared
     ) throws {
-        let normalized = hubBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let normalized = hubBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: Self.slashCharSet)
         guard let url = URL(string: normalized), url.scheme != nil else {
             throw AutoFillProviderError.invalidHubBaseURL(hubBaseURL)
         }
@@ -324,7 +326,7 @@ public actor AutoFillProviderCore {
     // MARK: Helpers
 
     private func sendRequest(path: String, method: String, bodyData: Data?) async throws -> Data {
-        let endpoint = hubBaseURL.appendingPathComponent(path.trimmingCharacters(in: CharacterSet(charactersIn: "/")))
+        let endpoint = hubBaseURL.appendingPathComponent(path.trimmingCharacters(in: Self.slashCharSet))
         var request = URLRequest(url: endpoint)
         request.httpMethod = method
         request.timeoutInterval = 30

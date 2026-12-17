@@ -112,7 +112,7 @@ struct MessageBubble: View {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var msg: ChatMessage; var soft: Color; var showCollabHeader: Bool = true; var bubbleColor: Color? = nil; var botId: String = ""; var botName: String = ""; var accentColor: Color? = nil; var inSidebar: Bool = false; var hasLaterTurn: Bool = false; var isBotBusy: Bool = false; var suppressedTaskFooterIds: Set<String> = []; var onPreviewMedia: ((MessageMedia) -> Void)? = nil; var onReply: ((ChatMessage, String?) -> Void)? = nil; var onSelectText: ((ChatMessage) -> Void)? = nil; var onJumpToMessage: ((String) -> Void)? = nil
     private var resolvedBotName: String {
         if !botName.isEmpty { return botName }
-        return hub.bots.first { $0.id == botId }?.displayName ?? botId
+        return hub.bot(for: botId)?.displayName ?? botId
     }
     private var resolvedAccentColor: Color { accentColor ?? p.accent }
     private func makeActionCallbacks(copyable: Bool = true) -> MessageActionCallbacks? { let canReply = onReply != nil; let canCopy = copyable && !msg.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; let canSelect = onSelectText != nil && !msg.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty; guard canReply || canCopy || canSelect else { return nil }; return MessageActionCallbacks(messageId: msg.id, onReply: canReply ? { onReply?(msg, nil) } : nil, onQuoteSelection: canReply ? { sel in onReply?(msg, sel) } : nil, onCopy: canCopy ? { copyToClipboard(msg.body) } : nil, onSelectText: canSelect ? { onSelectText?(msg) } : nil) }
@@ -120,7 +120,7 @@ struct MessageBubble: View {
         let hPad: CGFloat = inSidebar ? 12 : (compact ? 14 : 16); let vPad: CGFloat = inSidebar ? 9 : 10; let radius: CGFloat = 20
         switch msg.role {
         case "user":
-            let allMedia = msg.media ?? []; let userImages = allMedia.filter(\.isImage); let userFiles = allMedia.filter { !$0.isImage }; let trimmedBody = msg.body.trimmingCharacters(in: .whitespacesAndNewlines); let showBubble = !trimmedBody.isEmpty || !userFiles.isEmpty || msg.replyTo != nil; let linkIdx = max(0, hub.bots.firstIndex { $0.id == botId } ?? 0); let linkBot = hub.bots.first { $0.id == botId }; let linkColor = p.botCollab(botId, linkIdx, custom: linkBot?.color).ink; let actions = makeActionCallbacks()
+            let allMedia = msg.media ?? []; let userImages = allMedia.filter(\.isImage); let userFiles = allMedia.filter { !$0.isImage }; let trimmedBody = msg.body.trimmingCharacters(in: .whitespacesAndNewlines); let showBubble = !trimmedBody.isEmpty || !userFiles.isEmpty || msg.replyTo != nil; let linkIdx = hub.botIndex(for: botId) ?? 0; let linkBot = hub.bot(for: botId); let linkColor = p.botCollab(botId, linkIdx, custom: linkBot?.color).ink; let actions = makeActionCallbacks()
             VStack(alignment: .trailing, spacing: 6) {
                 if !userImages.isEmpty { ChatBubbleRowLayout(alignment: .trailing, maxWidthFraction: ChatThreadMetrics.bubbleMaxWidthFraction(inSidebar: inSidebar, compact: compact, isUser: true), maxBubbleWidth: ChatThreadMetrics.bubbleMaxWidthCap(inSidebar: inSidebar)) { UserImageThumbStrip(images: userImages, alignment: .trailing, inSidebar: inSidebar, onPreviewMedia: onPreviewMedia) } }
                 if showBubble {
@@ -183,10 +183,10 @@ struct MessageBubble: View {
             let actions = makeActionCallbacks()
             AgentReplyBubble(msg: msg, botId: botId, inSidebar: inSidebar, onPreviewMedia: onPreviewMedia).environment(\.messageActionCallbacks, actions).hubMessageBubbleContextMenu(onReply: actions?.onReply, onCopy: actions?.onCopy, onSelectText: actions?.onSelectText).accessibilityIdentifier("chat.message.agent_reply")
         case "bot_out", "bot_in":
-            let isOut = msg.role == "bot_out"; let rawPeer = (isOut ? msg.to : msg.from) ?? ""; let peerId = rawPeer.hasPrefix("bot:") ? String(rawPeer.dropFirst(4)) : rawPeer; let senderId = (isOut && !botId.isEmpty) ? botId : peerId; let senderIdx = max(0, hub.bots.firstIndex { $0.id == senderId } ?? 0); let senderObj = hub.bots.first { $0.id == senderId }; let senderCollab = p.botCollab(senderId, senderIdx, custom: senderObj?.color)
+            let isOut = msg.role == "bot_out"; let rawPeer = (isOut ? msg.to : msg.from) ?? ""; let peerId = rawPeer.hasPrefix("bot:") ? String(rawPeer.dropFirst(4)) : rawPeer; let senderId = (isOut && !botId.isEmpty) ? botId : peerId; let senderIdx = hub.botIndex(for: senderId) ?? 0; let senderObj = hub.bot(for: senderId); let senderCollab = p.botCollab(senderId, senderIdx, custom: senderObj?.color)
             ChatBubbleSurface(alignment: isOut ? .trailing : .leading, inSidebar: inSidebar, fill: bubbleColor ?? senderCollab.bg, cornerRadius: radius, hPad: hPad, vPad: vPad) {
                 VStack(alignment: .leading, spacing: 6) {
-                    if showCollabHeader { let peerDisplay = hub.bots.first { $0.id == peerId }?.displayName ?? peerId; Text(isOut ? hub.t("delegateTo", ["peer": peerDisplay]) : hub.t("fromPeer", ["peer": peerDisplay])).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(senderCollab.ink) }
+                    if showCollabHeader { let peerDisplay = hub.bot(for: peerId)?.displayName ?? peerId; Text(isOut ? hub.t("delegateTo", ["peer": peerDisplay]) : hub.t("fromPeer", ["peer": peerDisplay])).font(AppFont.font(.caption, weight: .semibold)).foregroundStyle(senderCollab.ink) }
                     if !msg.body.isEmpty { MarkdownText(text: msg.body).environment(\.markdownMessageContext, MarkdownMessageContext(role: msg.role, originHost: msg.originHost)) }
                     mediaGrid
                 }
@@ -371,7 +371,7 @@ struct FileAttachmentRow: View {
     @State private var shareItem: SharedFileURL?
     @State private var errMsg = ""; private var displayName: String { let n = (file.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return n.isEmpty ? file.id : n }
     private var sizeLabel: String {
-        guard let bytes = file.size, bytes > 0 else { return "" }; return ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+        guard let bytes = file.size, bytes > 0 else { return "" }; return fastFormatByteCount(Int64(bytes))
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {

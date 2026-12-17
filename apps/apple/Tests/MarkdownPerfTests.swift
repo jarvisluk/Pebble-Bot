@@ -7,7 +7,7 @@ struct IntranetDevicePickPrompt {
 }
 @Observable
 final class HubStore {
-    var bots: [BotStatus] = []; var pendingIntranetPick: IntranetDevicePickPrompt? = nil; func t(_ key: String, _ vars: [String: Any] = [:]) -> String { L.t(key, vars) }; func showToast(_ msg: String) {}; func routeLoopbackLink(_ loopback: ParsedLoopbackLink, botId: String, taskId: String?, messageRole: String?, originHost: String?, router: Router) {}
+    var bots: [BotStatus] = []; var pendingIntranetPick: IntranetDevicePickPrompt? = nil; func bot(for id: String) -> BotStatus? { bots.first { $0.id == id } }; func t(_ key: String, _ vars: [String: Any] = [:]) -> String { L.t(key, vars) }; func showToast(_ msg: String) {}; func routeLoopbackLink(_ loopback: ParsedLoopbackLink, botId: String, taskId: String?, messageRole: String?, originHost: String?, router: Router) {}
 }
 @Observable
 final class Router {

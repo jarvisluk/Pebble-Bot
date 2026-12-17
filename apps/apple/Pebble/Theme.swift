@@ -32,11 +32,24 @@ let pebbleColor = "#7aaa98"
 let botColors = ["#d9774b", "#e0a23a", "#7fa14a", pebbleColor, "#5b8bb5", "#9a7bc0", "#c4605e"]
 
 func normalizeBotHex(_ s: String?) -> String? {
-    let clean = (s ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    guard clean.count == 7, clean.hasPrefix("#") else { return nil }
-    let hexDigits = CharacterSet(charactersIn: "0123456789abcdef")
-    guard clean.dropFirst().unicodeScalars.allSatisfy({ hexDigits.contains($0) }) else { return nil }
-    return clean
+    guard let raw = s, !raw.isEmpty else { return nil }
+    let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let utf8 = clean.utf8
+    guard utf8.count == 7, utf8[utf8.startIndex] == 0x23 /* # */ else { return nil }
+    var hasUpper = false
+    var idx = utf8.index(after: utf8.startIndex)
+    while idx < utf8.endIndex {
+        let b = utf8[idx]
+        if (b >= 0x30 && b <= 0x39) || (b >= 0x61 && b <= 0x66) {
+            // 0-9, a-f
+        } else if b >= 0x41 && b <= 0x46 {
+            hasUpper = true
+        } else {
+            return nil
+        }
+        idx = utf8.index(after: idx)
+    }
+    return hasUpper ? clean.lowercased() : clean
 }
 
 func colorToHex(_ c: Color) -> String? {

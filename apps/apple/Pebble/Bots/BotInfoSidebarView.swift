@@ -43,8 +43,8 @@ struct BotInfoSidebarView: View {
     var botId: String
     var compact = false
 
-    private var botIndex: Int { hub.bots.firstIndex { $0.id == botId } ?? 0 }
-    private var bot: BotStatus? { hub.bots.first { $0.id == botId } }
+    private var botIndex: Int { hub.botIndex(for: botId) ?? 0 }
+    private var bot: BotStatus? { hub.bot(for: botId) }
     private var routines: [RoutineItem] { hub.routines[botId] ?? [] }
     private var featuredRoutine: RoutineItem? {
         if let running = routines.first(where: { $0.running == true }) { return running }

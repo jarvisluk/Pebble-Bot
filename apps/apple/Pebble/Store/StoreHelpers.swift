@@ -165,6 +165,29 @@ private let isoFracFormatter: ISO8601DateFormatter = { let f = ISO8601DateFormat
 private let isoPlainFormatter: ISO8601DateFormatter = { let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime]; return f }()
 private let hhmmEnFormatter: DateFormatter = { let f = DateFormatter(); f.locale = Locale(identifier: "en_US"); f.dateFormat = "h:mm a"; return f }()
 private let hhmmZhFormatter: DateFormatter = { let f = DateFormatter(); f.locale = Locale(identifier: "zh_CN"); f.dateFormat = "HH:mm"; return f }()
+private let byteCountLock = NSLock()
+private let sharedFileByteCountFormatter: ByteCountFormatter = {
+    let f = ByteCountFormatter()
+    f.countStyle = .file
+    return f
+}()
+private var byteCountCacheLocale: String = ""
+private var byteCountCache: [Int64: String] = [:]
+func fastFormatByteCount(_ bytes: Int64) -> String {
+    let localeId = Locale.current.identifier
+    byteCountLock.lock()
+    defer { byteCountLock.unlock() }
+    if byteCountCacheLocale != localeId {
+        byteCountCacheLocale = localeId
+        byteCountCache.removeAll(keepingCapacity: true)
+    } else if let hit = byteCountCache[bytes] {
+        return hit
+    }
+    let formatted = sharedFileByteCountFormatter.string(fromByteCount: bytes)
+    if byteCountCache.count >= 512 { byteCountCache.removeAll(keepingCapacity: true) }
+    byteCountCache[bytes] = formatted
+    return formatted
+}
 func parseISO(_ s: String?) -> Date? { guard let s, !s.isEmpty else { return nil }; if let ms = parseFastRFC3339EpochMs(s) { return Date(timeIntervalSince1970: Double(ms) / 1000.0) }; isoLock.lock(); defer { isoLock.unlock() }; if let cached = isoParseCache[s] { return cached }; let parsed = isoFracFormatter.date(from: s) ?? isoPlainFormatter.date(from: s); if let parsed { if isoParseCache.count >= isoParseCacheLimit { isoParseCache.removeAll(keepingCapacity: true) }; isoParseCache[s] = parsed }; return parsed }
 func formatISO(_ d: Date) -> String { isoLock.lock(); defer { isoLock.unlock() }; return isoFracFormatter.string(from: d) }
 func epochMsFromAny(_ raw: Any?) -> Int64? { if raw is Bool { return nil }; if let n = raw as? NSNumber { let d = n.doubleValue; guard d.isFinite, d > 0 else { return nil }; return Int64(d.rounded()) }; if let s = raw as? String { let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty else { return nil }; if let i = Int64(trimmed) { return i > 0 ? i : nil }; if let d = parseISO(trimmed) { let ms = Int64((d.timeIntervalSince1970 * 1000.0).rounded()); return ms > 0 ? ms : nil } }; return nil }

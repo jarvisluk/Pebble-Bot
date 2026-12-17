@@ -31,8 +31,8 @@ struct NextStepCardView: View {
     }
 
     private var botColorMeta: (accent: Color, text: Color, soft: Color, ink: Color) {
-        let idx = max(0, hub.bots.firstIndex { $0.id == botId } ?? 0)
-        let botObj = hub.bots.first { $0.id == botId }
+        let idx = hub.botIndex(for: botId) ?? 0
+        let botObj = hub.bot(for: botId)
         let pal = p.bot(botId, idx, custom: botObj?.color)
         let collab = p.botCollab(botId, idx, custom: botObj?.color)
         return (pal.accent, pal.text, pal.soft, collab.ink)

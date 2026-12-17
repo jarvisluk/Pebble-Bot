@@ -7,7 +7,7 @@ struct SettingsSidebarView: View {
 
     private var backLabel: String {
         if let ret = router.settingsReturnToBotInfo,
-           let bot = hub.bots.first(where: { $0.id == ret.botId }) {
+           let bot = hub.bot(for: ret.botId) {
             return bot.displayName
         }
         return hub.t("backToChat")

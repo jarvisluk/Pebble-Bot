@@ -48,15 +48,27 @@ struct BotListView: View {
             Button(hub.t("create")) { commitCreateGroup() }
         }.alert(hub.t("botGroupRename"), isPresented: Binding(get: { renameGroupId != nil }, set: { if !$0 { renameGroupId = nil; groupNameDraft = "" } })) { TextField(hub.t("botGroupNamePh"), text: $groupNameDraft); Button(hub.t("cancel"), role: .cancel) { renameGroupId = nil; groupNameDraft = "" }; Button(hub.t("save")) { commitRenameGroup() } }
     }
-    private var sortedDesktopTargets: [DesktopTarget] { let takeoverTargets = hub.cachedAttentionSnapshot().takeoverTargetIds; var selfIds: Set<String> = []; selfIds.reserveCapacity(hub.desktopTargets.count); for tr in hub.desktopTargets where hub.isSelfControlDesktopTarget(tr.id) { selfIds.insert(tr.id) }; return hub.desktopTargets.sorted { a, b in let aTake = takeoverTargets.contains(a.id); let bTake = takeoverTargets.contains(b.id); if aTake != bTake { return aTake }; let aSelf = selfIds.contains(a.id); let bSelf = selfIds.contains(b.id); if aSelf != bSelf { return !aSelf }; return false } }
+    private func sortedDesktopTargetsWithMeta() -> (targets: [DesktopTarget], takeoverTargets: Set<String>, selfIds: Set<String>) {
+        let takeoverTargets = hub.cachedAttentionSnapshot().takeoverTargetIds
+        var selfIds = Set<String>(minimumCapacity: hub.desktopTargets.count)
+        for tr in hub.desktopTargets where hub.isSelfControlDesktopTarget(tr.id) { selfIds.insert(tr.id) }
+        let sorted = hub.desktopTargets.sorted { a, b in
+            let aTake = takeoverTargets.contains(a.id); let bTake = takeoverTargets.contains(b.id)
+            if aTake != bTake { return aTake }
+            let aSelf = selfIds.contains(a.id); let bSelf = selfIds.contains(b.id)
+            if aSelf != bSelf { return !aSelf }
+            return false
+        }
+        return (sorted, takeoverTargets, selfIds)
+    }
     @ViewBuilder private var desktopTargetMenuItems: some View {
-        let takeoverTargets = hub.cachedAttentionSnapshot().takeoverTargetIds; let targets = sortedDesktopTargets; let selfIds = Set(targets.compactMap { hub.isSelfControlDesktopTarget($0.id) ? $0.id : nil })
-        ForEach(targets) { tr in
+        let meta = sortedDesktopTargetsWithMeta()
+        ForEach(meta.targets) { tr in
             let base = hub.desktopTargetDisplayName(tr)
-            let label = selfIds.contains(tr.id)
+            let label = meta.selfIds.contains(tr.id)
                 ? "\(base) (\(hub.t("deskSelfControlTag")))"
                 : base
-            Button { router.openStandaloneDesktop(target: tr.id) } label: { Label(label, systemImage: takeoverTargets.contains(tr.id) ? "exclamationmark.circle.fill" : "display") }
+            Button { router.openStandaloneDesktop(target: tr.id) } label: { Label(label, systemImage: meta.takeoverTargets.contains(tr.id) ? "exclamationmark.circle.fill" : "display") }
         }
         Divider()
         Button { router.openStandaloneDesktopGrid() } label: { Label(hub.t("stageAllScreens"), systemImage: "square.grid.2x2") }
@@ -85,7 +97,7 @@ struct BotListView: View {
         }.listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 8, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden)
         statusBannerRows(isCompactList: true, includeTakeover: true)
         let res = resolved
-        if res.isSearching { ForEach(res.searchResults) { item in compactBotRow(item, pinned: layout.pinnedIds.contains(item.id), draggablePayload: nil, dropTarget: nil) } } else {
+        if res.isSearching { let pinnedSet = Set(layout.pinnedIds); ForEach(res.searchResults) { item in compactBotRow(item, pinned: pinnedSet.contains(item.id), draggablePayload: nil, dropTarget: nil) } } else {
             let canReorderPinned = res.pinned.count > 1
             ForEach(res.pinned) { item in compactBotRow(item, pinned: true, draggablePayload: canReorderPinned ? .pinned(item.id) : nil, dropTarget: canReorderPinned ? .pinned(item.id) : nil) }
             if res.showPinnedDivider { BotListPinnedDivider().listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)).listRowBackground(Color.clear).listRowSeparator(.hidden) }
@@ -114,8 +126,8 @@ struct BotListView: View {
         BotGroupHeaderRow(
             group: group,
             memberCount: members.count,
-            hasAttention: groupHasAttention(members),
-            hasUnread: groupHasUnread(members),
+            hasAttention: group.collapsed && groupHasAttention(members),
+            hasUnread: group.collapsed && groupHasUnread(members),
             isDropTarget: dragCoordinator.dropTargetGroupId == group.id,
             isDragging: dragCoordinator.draggingItem == payload,
             toggleAccessibilityLabel: hub.t(group.collapsed ? "botGroupExpand" : "botGroupCollapse"),
@@ -195,8 +207,9 @@ struct BotListView: View {
         let res = resolved
         statusBannerRows(isCompactList: false, includeTakeover: false)
         if res.isSearching {
+            let pinnedSet = Set(layout.pinnedIds)
             ForEach(res.searchResults) { item in
-                let pinned = layout.pinnedIds.contains(item.id); let active = !compact && router.selected == item.id
+                let pinned = pinnedSet.contains(item.id); let active = !compact && router.selected == item.id
                 botRowItem(idx: item.rawIndex, bot: item.bot, pinned: pinned, active: active)
             }
         } else {
@@ -350,7 +363,7 @@ struct BotRow: View {
             if attn.approvalBotIds.contains(bot.id) { return (hub.t("approvalWaitingBadge"), p.busyInk) }
             if attn.questionBotIds.contains(bot.id) { return (hub.t("questionWaitingBadge"), p.busyInk) }
             if subBotWaiting {
-                if subSummary.blockedCount == 1, let first = botTasks.first(where: { isSubBotBlocked($0.status) }) {
+                if subSummary.blockedCount == 1, let first = subSummary.firstBlocked {
                     return ("\(subBotLabel(first)) · \(hub.t("subBotBlockedCount", ["n": "1"]))", p.busyInk)
                 }
                 return (hub.t("subBotBlockedCount", ["n": "\(subSummary.blockedCount)"]), p.busyInk)
@@ -361,7 +374,7 @@ struct BotRow: View {
                 return (full, p.busyInk)
             }
             if subSummary.runningCount > 0 {
-                if subSummary.runningCount == 1, let first = botTasks.first(where: { isSubBotRunning($0.status) }) {
+                if subSummary.runningCount == 1, let first = subSummary.firstRunning {
                     let subTool = hub.taskLiveChannel(first.id).activeTool
                     return (subTool.isEmpty ? "\(subBotLabel(first)) · \(hub.t("processing"))" : "\(subBotLabel(first)) · \(subTool)", p.busyInk)
                 }

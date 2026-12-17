@@ -1,12 +1,42 @@
 import SwiftUI
 enum MemoryKindConstants {
     static let all = ["fact", "preference", "rule", "decision", "reference", "profile", "procedure", "episode"]
+    private static let tagSeparatorSet = CharacterSet(charactersIn: ",，") // i18n:allow-cjk
     static func parseTags(_ raw: String) -> [String] {
-        raw.components(separatedBy: CharacterSet(charactersIn: ",，")) // i18n:allow-cjk
+        raw.components(separatedBy: tagSeparatorSet)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
     }
-    static func rtrim(_ s: String) -> String { s.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression) }
+    static func rtrim(_ s: String) -> String {
+        var end = s.endIndex
+        while end > s.startIndex {
+            let prev = s.index(before: end)
+            if s[prev].isWhitespace {
+                end = prev
+            } else {
+                break
+            }
+        }
+        return end == s.endIndex ? s : String(s[..<end])
+    }
+    static func lineCount(_ text: String) -> Int {
+        guard !text.isEmpty else { return 0 }
+        var end = text.endIndex
+        if text.utf8.last == 0x0A {
+            end = text.utf8.index(before: end)
+            if end > text.utf8.startIndex, text.utf8[text.utf8.index(before: end)] == 0x0D {
+                end = text.utf8.index(before: end)
+            }
+        }
+        guard end > text.startIndex else { return 0 }
+        var count = 1
+        var idx = text.startIndex
+        while idx < end {
+            if text[idx].isNewline { count += 1 }
+            idx = text.index(after: idx)
+        }
+        return count
+    }
 }
 struct MemoryChipButton: View {
     @Environment(\.palette) private var p; var title: String; var systemImage: String? = nil; var bg: Color? = nil; var fg: Color? = nil; var prominent: Bool = false; var disabled = false; var action: () -> Void
@@ -57,7 +87,7 @@ struct MemoryStatusFilterBar: View {
 struct MemoryIndexEditorBlock: View {
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p
     var title: String; var doc: MemoryIndexDoc?
-    @Binding var draft: String; @Binding var touched: Bool; @Binding var expanded: Bool; var loading: Bool; var saving: Bool; var defaultMaxLines: Int = 100; var onReload: () -> Void; var onSave: () -> Void; private var maxLines: Int { let m = doc?.maxLines ?? defaultMaxLines; return m > 0 ? m : defaultMaxLines }; private var currentLines: Int { if !touched, let serverLines = doc?.lines { return serverLines }; if draft.isEmpty { return 0 }; let stripped = draft.replacingOccurrences(of: "\\r?\\n$", with: "", options: .regularExpression); if stripped.isEmpty { return 0 }; return stripped.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).count }; private var isDirty: Bool { touched && MemoryKindConstants.rtrim(draft) != MemoryKindConstants.rtrim(doc?.content ?? "") }; private var nearOrOverCap: Bool { currentLines >= maxLines }
+    @Binding var draft: String; @Binding var touched: Bool; @Binding var expanded: Bool; var loading: Bool; var saving: Bool; var defaultMaxLines: Int = 100; var onReload: () -> Void; var onSave: () -> Void; private var maxLines: Int { let m = doc?.maxLines ?? defaultMaxLines; return m > 0 ? m : defaultMaxLines }; private var currentLines: Int { if !touched, let serverLines = doc?.lines { return serverLines }; return MemoryKindConstants.lineCount(draft) }; private var isDirty: Bool { touched && MemoryKindConstants.rtrim(draft) != MemoryKindConstants.rtrim(doc?.content ?? "") }; private var nearOrOverCap: Bool { currentLines >= maxLines }
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
             VStack(alignment: .leading, spacing: 10) {

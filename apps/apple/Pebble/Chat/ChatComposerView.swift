@@ -34,7 +34,7 @@ struct ChatComposerView: View {
     }
     private var showResume: Bool { !isBusy && effectiveQueueHeld && input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pendingAttachments.isEmpty && (effectiveQueuedCount > 0 || !effectiveQueuedItems.isEmpty) }
     private var currentBot: BotStatus? {
-        hub.bots.first(where: { $0.id == botId })
+        hub.bot(for: botId)
     }
     private var effectiveHarnessId: String {
         let ovHarness = (runtimeOverride?.harness ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

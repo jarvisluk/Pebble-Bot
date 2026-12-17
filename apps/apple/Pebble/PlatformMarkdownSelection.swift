@@ -126,7 +126,21 @@ private struct MacMarkdownAttrCacheKey: Hashable {
     }
     return buildMacMarkdownAttributedString(blocks: blocks, palette: palette, fg: fg, fgTag: fgTag, dynamicTypeSize: dynamicTypeSize, useCache: useCache)
 }
-private func applyTraits(_ traits: NSFontTraitMask, to font: NSFont) -> NSFont { let converted = NSFontManager.shared.convert(font, toHaveTrait: traits); return converted }
+private struct FontTraitCacheKey: Hashable { let fontName: String; let sizeBits: UInt64; let traitMask: UInt }
+private let fontTraitCacheLock = NSLock()
+private var fontTraitCache: [FontTraitCacheKey: NSFont] = [:]
+private func applyTraits(_ traits: NSFontTraitMask, to font: NSFont) -> NSFont {
+    let key = FontTraitCacheKey(fontName: font.fontName, sizeBits: Double(font.pointSize).bitPattern, traitMask: traits.rawValue)
+    fontTraitCacheLock.lock()
+    if let hit = fontTraitCache[key] { fontTraitCacheLock.unlock(); return hit }
+    fontTraitCacheLock.unlock()
+    let converted = NSFontManager.shared.convert(font, toHaveTrait: traits)
+    fontTraitCacheLock.lock()
+    if fontTraitCache.count >= 128 { fontTraitCache.removeAll(keepingCapacity: true) }
+    fontTraitCache[key] = converted
+    fontTraitCacheLock.unlock()
+    return converted
+}
 private func convertSwiftAttributedString(_ attr: AttributedString, baseFont: NSFont, baseColor: NSColor, paragraphStyle: NSParagraphStyle, strikethroughOverride: Bool = false) -> NSMutableAttributedString {
     let out = NSMutableAttributedString()
     for run in attr.runs {
@@ -287,10 +301,16 @@ internal final class HubSelectableNSTextView: NSTextView {
         lm.ensureLayout(for: tc)
         let fullRange = NSRange(location: 0, length: storage.length); let origin = textContainerOrigin; let maxContainerWidth = tc.containerSize.width; let nsString = storage.string as NSString; let totalGlyphs = lm.numberOfGlyphs
         let isNewline: (unichar) -> Bool = { code in
-            guard let scalar = UnicodeScalar(code) else { return false }; return CharacterSet.newlines.contains(scalar)
+            if code == 0x0A || code == 0x0D { return true }
+            if code < 0x80 { return false }
+            guard let scalar = UnicodeScalar(code) else { return false }
+            return CharacterSet.newlines.contains(scalar)
         }
         let isWhitespace: (unichar) -> Bool = { code in
-            guard let scalar = UnicodeScalar(code) else { return false }; return CharacterSet.whitespaces.contains(scalar)
+            if code == 0x20 || code == 0x09 { return true }
+            if code < 0x80 { return false }
+            guard let scalar = UnicodeScalar(code) else { return false }
+            return CharacterSet.whitespaces.contains(scalar)
         }
         var segments: [(rect: NSRect, color: NSColor)] = []
         storage.enumerateAttribute(pebbleInlineBackgroundColorAttrKey, in: fullRange, options: []) { value, range, _ in

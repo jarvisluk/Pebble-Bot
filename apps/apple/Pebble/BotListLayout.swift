@@ -36,16 +36,19 @@ struct ResolvedBotList: Equatable {
     }
 }
 struct BotListLayoutState: Equatable {
-    static let pinnedDefaultsKey = "bothub_pinned_bots"; static let legacyManualOrderDefaultsKey = "bothub_manual_order"; static let groupsDefaultsKey = "bothub_bot_groups"; static let entriesDefaultsKey = "bothub_bot_manual_entries"; var pinnedIds: [String]; var groups: [BotGroup]; var entries: [BotManualEntry]; init(pinnedIds: [String] = [], groups: [BotGroup] = [], entries: [BotManualEntry] = []) { self.pinnedIds = Self.dedupe(pinnedIds); self.groups = groups; self.entries = entries }
+    static let pinnedDefaultsKey = "bothub_pinned_bots"; static let legacyManualOrderDefaultsKey = "bothub_manual_order"; static let groupsDefaultsKey = "bothub_bot_groups"; static let entriesDefaultsKey = "bothub_bot_manual_entries"
+    private static let jsonDecoder = JSONDecoder()
+    private static let jsonEncoder = JSONEncoder()
+    var pinnedIds: [String]; var groups: [BotGroup]; var entries: [BotManualEntry]; init(pinnedIds: [String] = [], groups: [BotGroup] = [], entries: [BotManualEntry] = []) { self.pinnedIds = Self.dedupe(pinnedIds); self.groups = groups; self.entries = entries }
     static func load(from defaults: UserDefaults = .standard) -> BotListLayoutState {
-        let pinned = defaults.stringArray(forKey: pinnedDefaultsKey) ?? []; var groups: [BotGroup] = []; if let data = defaults.data(forKey: groupsDefaultsKey), let decoded = try? JSONDecoder().decode([BotGroup].self, from: data) { groups = decoded }; var entries: [BotManualEntry] = []
-        if let data = defaults.data(forKey: entriesDefaultsKey), let decoded = try? JSONDecoder().decode([BotManualEntry].self, from: data) { entries = decoded } else {
+        let pinned = defaults.stringArray(forKey: pinnedDefaultsKey) ?? []; var groups: [BotGroup] = []; if let data = defaults.data(forKey: groupsDefaultsKey), let decoded = try? Self.jsonDecoder.decode([BotGroup].self, from: data) { groups = decoded }; var entries: [BotManualEntry] = []
+        if let data = defaults.data(forKey: entriesDefaultsKey), let decoded = try? Self.jsonDecoder.decode([BotManualEntry].self, from: data) { entries = decoded } else {
             let legacy = defaults.stringArray(forKey: legacyManualOrderDefaultsKey) ?? []; entries = legacy.map { .bot($0) }
         }
         return BotListLayoutState(pinnedIds: pinned, groups: groups, entries: entries)
     }
     func save(to defaults: UserDefaults = .standard) {
-        defaults.set(pinnedIds, forKey: Self.pinnedDefaultsKey); if let gData = try? JSONEncoder().encode(groups) { defaults.set(gData, forKey: Self.groupsDefaultsKey) }; if let eData = try? JSONEncoder().encode(entries) { defaults.set(eData, forKey: Self.entriesDefaultsKey) }; defaults.set(flattenedManualBotIds(), forKey: Self.legacyManualOrderDefaultsKey)
+        defaults.set(pinnedIds, forKey: Self.pinnedDefaultsKey); if let gData = try? Self.jsonEncoder.encode(groups) { defaults.set(gData, forKey: Self.groupsDefaultsKey) }; if let eData = try? Self.jsonEncoder.encode(entries) { defaults.set(eData, forKey: Self.entriesDefaultsKey) }; defaults.set(flattenedManualBotIds(), forKey: Self.legacyManualOrderDefaultsKey)
     }
     func groupId(for botId: String) -> String? {
         groups.first(where: { $0.botIds.contains(botId) })?.id
@@ -137,19 +140,93 @@ struct BotListLayoutState: Equatable {
     @discardableResult mutating func reorderManualGroup(draggedGroupId: String, targetEntry: BotManualEntry, allBotIds: [String]) -> Bool {
         if case .group(let tid) = targetEntry, tid == draggedGroupId { return false }; materializeEntries(allBotIds: allBotIds); guard let from = entries.firstIndex(of: .group(draggedGroupId)), let to = entries.firstIndex(of: targetEntry), from != to else { return false }; let item = entries.remove(at: from); entries.insert(item, at: to); return true
     }
+    private static func containsCaseInsensitive(_ haystack: String, lowerNeedle: String, needleBytes: [UInt8], needleIsASCII: Bool) -> Bool {
+        guard !haystack.isEmpty else { return false }
+        if !needleIsASCII {
+            return haystack.lowercased().contains(lowerNeedle)
+        }
+        let m = needleBytes.count
+        guard m > 0 else { return true }
+        let first = needleBytes[0]
+        func scan(_ buf: UnsafeBufferPointer<UInt8>) -> Bool {
+            let n = buf.count
+            guard n >= m else { return false }
+            let limit = n - m
+            var i = 0
+            while i <= limit {
+                var b = buf[i]
+                if b >= 65 && b <= 90 { b &+= 32 }
+                if b == first {
+                    var k = 1
+                    while k < m {
+                        var hb = buf[i + k]
+                        if hb >= 65 && hb <= 90 { hb &+= 32 }
+                        if hb != needleBytes[k] { break }
+                        k += 1
+                    }
+                    if k == m { return true }
+                }
+                i += 1
+            }
+            return false
+        }
+        if let res = haystack.utf8.withContiguousStorageIfAvailable(scan) { return res }
+        return Array(haystack.utf8).withUnsafeBufferPointer(scan)
+    }
     func resolve(bots: [BotStatus], lastTimestamps: [String: String], sortMode: BotSortMode, query: String) -> ResolvedBotList {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); let indexed = bots.enumerated().map { ResolvedBotItem(rawIndex: $0.offset, bot: $0.element) }; let byId = Dictionary(uniqueKeysWithValues: indexed.map { ($0.id, $0) }); let pinnedRank = Dictionary(uniqueKeysWithValues: pinnedIds.enumerated().map { ($0.element, $0.offset) })
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var indexed: [ResolvedBotItem] = []
+        indexed.reserveCapacity(bots.count)
         if !q.isEmpty {
-            let matched = indexed.filter { item in let b = item.bot; return b.displayName.lowercased().contains(q) || b.trimmedTag.lowercased().contains(q) || b.id.lowercased().contains(q) || (b.description ?? "").lowercased().contains(q) }; let flatOrder = Dictionary(uniqueKeysWithValues: flattenedManualBotIds().enumerated().map { ($0.element, $0.offset) })
+            let needleBytes = Array(q.utf8)
+            let needleIsASCII = needleBytes.allSatisfy { $0 < 128 }
+            var pinnedRank: [String: Int] = [:]
+            pinnedRank.reserveCapacity(pinnedIds.count)
+            for (i, pid) in pinnedIds.enumerated() where pinnedRank[pid] == nil { pinnedRank[pid] = i }
+            var matched: [ResolvedBotItem] = []
+            for (idx, b) in bots.enumerated() {
+                if Self.containsCaseInsensitive(b.displayName, lowerNeedle: q, needleBytes: needleBytes, needleIsASCII: needleIsASCII) ||
+                    Self.containsCaseInsensitive(b.trimmedTag, lowerNeedle: q, needleBytes: needleBytes, needleIsASCII: needleIsASCII) ||
+                    Self.containsCaseInsensitive(b.id, lowerNeedle: q, needleBytes: needleBytes, needleIsASCII: needleIsASCII) ||
+                    (b.description.map { Self.containsCaseInsensitive($0, lowerNeedle: q, needleBytes: needleBytes, needleIsASCII: needleIsASCII) } ?? false) {
+                    matched.append(ResolvedBotItem(rawIndex: idx, bot: b))
+                }
+            }
+            let flatOrder: [String: Int]
+            if sortMode == .manual {
+                let flat = flattenedManualBotIds()
+                var map: [String: Int] = [:]
+                map.reserveCapacity(flat.count)
+                for (i, id) in flat.enumerated() where map[id] == nil { map[id] = i }
+                flatOrder = map
+            } else {
+                flatOrder = [:]
+            }
             let sorted = matched.sorted { a, b in
                 let ap = pinnedRank[a.id]; let bp = pinnedRank[b.id]; if let ap, let bp { return ap < bp }; if ap != nil { return true }; if bp != nil { return false }
                 switch sortMode {
-                case .recent: let ta = lastTimestamps[a.id] ?? ""; let tb = lastTimestamps[b.id] ?? ""; if ta != tb { return ta > tb }; return a.rawIndex < b.rawIndex; case .manual: let ma = flatOrder[a.id]; let mb = flatOrder[b.id]; if let ma, let mb { return ma < mb }; if ma != nil { return true }; if mb != nil { return false }; return a.rawIndex < b.rawIndex
+                case .recent: let ta = lastTimestamps[a.id] ?? ""; let tb = lastTimestamps[b.id] ?? ""; if ta != tb { return ta > tb }; return a.rawIndex < b.rawIndex
+                case .manual: let ma = flatOrder[a.id]; let mb = flatOrder[b.id]; if let ma, let mb { return ma < mb }; if ma != nil { return true }; if mb != nil { return false }; return a.rawIndex < b.rawIndex
                 }
             }
             return ResolvedBotList(searchResults: sorted, isSearching: true)
         }
-        let pinned = pinnedIds.compactMap { byId[$0] }; let pinnedSet = Set(pinned.map(\.id))
+        var byId: [String: ResolvedBotItem] = [:]
+        byId.reserveCapacity(bots.count)
+        for (idx, b) in bots.enumerated() {
+            let item = ResolvedBotItem(rawIndex: idx, bot: b)
+            indexed.append(item)
+            if byId[b.id] == nil { byId[b.id] = item }
+        }
+        var pinned: [ResolvedBotItem] = []
+        pinned.reserveCapacity(pinnedIds.count)
+        var pinnedSet = Set<String>(minimumCapacity: pinnedIds.count)
+        for pid in pinnedIds {
+            if let item = byId[pid] {
+                pinned.append(item)
+                pinnedSet.insert(item.id)
+            }
+        }
         if sortMode == .recent {
             let unpinned = indexed
                 .filter { !pinnedSet.contains($0.id) }
@@ -158,7 +235,17 @@ struct BotListLayoutState: Equatable {
                 }
             return ResolvedBotList(pinned: pinned, recentUnpinned: unpinned)
         }
-        let groupMap = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0) }); let groupedBotSet = Set(groups.flatMap(\.botIds)); var emittedGroups = Set<String>(); var emittedBots = Set<String>(); var manualItems: [ResolvedManualItem] = []
+        var groupMap: [String: BotGroup] = [:]
+        groupMap.reserveCapacity(groups.count)
+        var groupedBotSet = Set<String>()
+        for g in groups {
+            groupMap[g.id] = g
+            for bid in g.botIds { groupedBotSet.insert(bid) }
+        }
+        var emittedGroups = Set<String>(minimumCapacity: groups.count)
+        var emittedBots = Set<String>(minimumCapacity: bots.count)
+        var manualItems: [ResolvedManualItem] = []
+        manualItems.reserveCapacity(entries.count)
         for entry in entries {
             switch entry {
             case .group(let gid):

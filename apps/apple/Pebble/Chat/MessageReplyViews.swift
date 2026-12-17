@@ -2,7 +2,7 @@ import SwiftUI
 @MainActor func resolveReplySenderLabel(reply: MessageReplyTo, botName: String, hub: HubStore) -> String { let explicit = (reply.senderName ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !explicit.isEmpty { return explicit }; switch (reply.role ?? "").lowercased() { case "user": return hub.t("msgSenderYou"); case "assistant", "agent_reply": return botName; default: return botName } }
 @MainActor func makeMessageReplyTarget(msg: ChatMessage, botName: String, hub: HubStore, quote: String? = nil) -> MessageReplyTo {
     let trimmedQuote = (quote ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let sender: String
-    switch msg.role { case "user": sender = hub.t("msgSenderYou"); case "assistant", "agent_reply": sender = botName; case "bot_in", "bot_out": let raw = ((msg.role == "bot_out" ? msg.to : msg.from) ?? ""); let peerId = raw.hasPrefix("bot:") ? String(raw.dropFirst(4)) : raw; sender = hub.bots.first { $0.id == peerId }?.displayName ?? (peerId.isEmpty ? botName : peerId); default: sender = botName }
+    switch msg.role { case "user": sender = hub.t("msgSenderYou"); case "assistant", "agent_reply": sender = botName; case "bot_in", "bot_out": let raw = ((msg.role == "bot_out" ? msg.to : msg.from) ?? ""); let peerId = raw.hasPrefix("bot:") ? String(raw.dropFirst(4)) : raw; sender = hub.bot(for: peerId)?.displayName ?? (peerId.isEmpty ? botName : peerId); default: sender = botName }
     let sourceText = trimmedQuote.isEmpty ? msg.body : trimmedQuote
     let singleLine = sourceText
         .components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")

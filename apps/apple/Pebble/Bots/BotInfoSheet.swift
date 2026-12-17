@@ -38,7 +38,7 @@ struct BotInfoSheet: View {
     @State private var alertPendingAction: BotInfoPendingAction? = nil
     @State private var saveFeedback = 0
 
-    private var index: Int { hub.bots.firstIndex { $0.id == botId } ?? -1 }
+    private var index: Int { hub.botIndex(for: botId) ?? -1 }
     private var bot: BotStatus? { index >= 0 ? hub.bots[index] : nil }
     private var active: BotStatus? { detail ?? bot }
     private var canBindDesktop: Bool { hub.supports("bot.desktop_binding") }
