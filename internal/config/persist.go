@@ -579,6 +579,8 @@ func writeConfigLockedWithSync(cfg *HubConfig, target string, toSave HubConfig, 
 		_ = os.Remove(tmp)
 		return "", err
 	}
-	cfg.ConfigPath = target
+	if cfg.ConfigPath != target {
+		cfg.ConfigPath = target
+	}
 	return target, nil
 }

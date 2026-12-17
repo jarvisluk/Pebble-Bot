@@ -188,10 +188,9 @@ func (s *HTTPServer) handleSettingsWithOptions(w http.ResponseWriter, r *http.Re
 	if !completed {
 		hasConversation = s.hub.HasAnyConversation()
 	}
-	localSetupCompleted, hasSyncPeers := s.hub.LocalSetupCompleted(), false
-	if cfg := s.hub.Config(); cfg != nil && cfg.Sync != nil && len(cfg.Sync.Peers) > 0 {
-		hasSyncPeers = true
-	}
+	localSetupCompleted := s.hub.LocalSetupCompleted()
+	_, syncPeers, _, _ := s.hub.ClusterSyncSnapshot()
+	hasSyncPeers := len(syncPeers) > 0
 	meshInitialized := completed || hasConversation || hasSyncPeers
 	hasOtherPrimary := false
 	for _, c := range extraCaps {

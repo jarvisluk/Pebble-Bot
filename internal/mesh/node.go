@@ -848,6 +848,48 @@ func (n *Node) DisconnectPeer(peer PeerID) {
 		_ = conn.CloseWithError(errCodeNodeClosing, "peer disconnected")
 	}
 }
+func (n *Node) ClearPeers() []PeerID {
+	if n == nil {
+		return nil
+	}
+	n.mu.Lock()
+	seen := make(map[PeerID]struct{}, len(n.conns)+len(n.peerAddrs))
+	conns := make([]*quic.Conn, 0, len(n.conns))
+	for p, c := range n.conns {
+		seen[p] = struct{}{}
+		if c != nil {
+			conns = append(conns, c)
+		}
+	}
+	for p := range n.peerAddrs {
+		seen[p] = struct{}{}
+	}
+	for p := range n.peerUnderlays {
+		seen[p] = struct{}{}
+	}
+	for p := range n.peerRelayHints {
+		seen[p] = struct{}{}
+	}
+	for p := range n.peerPQKeys {
+		seen[p] = struct{}{}
+	}
+	clear(n.conns)
+	clear(n.peerAddrs)
+	clear(n.peerUnderlays)
+	clear(n.peerRelayHints)
+	clear(n.lastPathIndirect)
+	clear(n.peerPQKeys)
+	clear(n.connSecurity)
+	n.mu.Unlock()
+	for _, c := range conns {
+		_ = c.CloseWithError(errCodeNodeClosing, "left mesh network")
+	}
+	out := make([]PeerID, 0, len(seen))
+	for p := range seen {
+		out = append(out, p)
+	}
+	return out
+}
 func (n *Node) SetPeerRelayHint(peer PeerID, relaySpec string) {
 	if n == nil || peer.IsZero() {
 		return

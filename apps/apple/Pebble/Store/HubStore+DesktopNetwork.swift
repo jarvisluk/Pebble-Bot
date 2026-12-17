@@ -137,6 +137,18 @@ extension HubStore {
     func removeClusterHost(_ hostId: String, confirmLocalAuth: Bool) async throws {
         _ = try await rawAPI("/api/cluster/hosts/remove", method: "POST", body: ["hostId": hostId, "confirmLocalAuth": confirmLocalAuth])
     }
+    @discardableResult func leaveMeshNetwork() async throws -> MeshLeaveResponse {
+        let res: MeshLeaveResponse = try await performAPI { try await $0.leaveMeshNetwork() }
+        if let m = res.mesh { meshStatus = m }
+        if !managedMode, let sid = activeServerId, !sid.isEmpty {
+            await removeServer(sid)
+        } else {
+            _ = try? await refreshMeshStatus()
+            _ = try? await refreshNodes()
+            _ = try? await loadSettings()
+        }
+        return res
+    }
     func syncClusterNow() async throws {
         _ = try await rawAPI("/api/sync/now", method: "POST", timeout: 120)
     }

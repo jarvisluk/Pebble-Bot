@@ -1,6 +1,7 @@
 package channel
 
 import (
+	"bot-hub/internal/cluster"
 	"bot-hub/internal/mesh"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/tunnel"
@@ -910,4 +911,53 @@ func (s *HTTPServer) handleMeshJoin(w http.ResponseWriter, r *http.Request) {
 			h.BroadcastEvent("mesh_invite_used", "", ev)
 		}()
 	}
+}
+func (s *HTTPServer) handleMeshLeave(w http.ResponseWriter, r *http.Request) {
+	if authPrincipalFromRequest(r).Kind != principalAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "admin authorization required", "code": "admin_required"})
+		return
+	}
+	if s.hub == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "hub unavailable"})
+		return
+	}
+	s.meshOnboard.mu.Lock()
+	revokedInvites := len(s.meshOnboard.invites)
+	clearedJoinReqs := len(s.meshOnboard.joinReqs)
+	s.meshOnboard.invites = nil
+	s.meshOnboard.joinReqs = nil
+	s.meshOnboard.rateByIP = nil
+	s.meshOnboard.mu.Unlock()
+	leaveRes, err := s.hub.LeaveMeshNetwork()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	selfHostID := s.selfHostID()
+	s.fleetObsMu.Lock()
+	s.fleetPeerObs = nil
+	s.fleetObsMu.Unlock()
+	s.fleetRuntime().SetState(cluster.RoleStandalone, selfHostID)
+	s.clusterMu.Lock()
+	s.manifestState = nil
+	s.clusterMu.Unlock()
+	s.hub.BroadcastEvent("cluster_status", "", map[string]any{
+		"selfHostId":  selfHostID,
+		"leftNetwork": true,
+		"roleState":   string(cluster.RoleStandalone),
+	})
+	s.hub.BroadcastEvent("mesh_left", "", map[string]any{
+		"selfHostId": selfHostID,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                   true,
+		"roleState":            string(cluster.RoleStandalone),
+		"disconnectedPeers":    leaveRes.DisconnectedPeers,
+		"removedSyncPeers":     leaveRes.RemovedSyncPeers,
+		"removedNodes":         leaveRes.RemovedNodes,
+		"removedMobileClients": leaveRes.RemovedMobileClients,
+		"revokedInvites":       revokedInvites,
+		"clearedJoinRequests":  clearedJoinReqs,
+		"mesh":                 s.meshStatus(),
+	})
 }

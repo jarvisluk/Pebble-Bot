@@ -766,6 +766,29 @@ drained:
 		r.notify()
 	}
 }
+func (r *Registry) ClearAll() []string {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	ids := make([]string, 0, len(r.nodes))
+	for id := range r.nodes {
+		ids = append(ids, id)
+	}
+	r.mu.Unlock()
+	for _, id := range ids {
+		r.Disconnect(id)
+	}
+	r.mu.Lock()
+	removed := len(r.nodes)
+	clear(r.nodes)
+	clear(r.tokenNode)
+	r.mu.Unlock()
+	if removed > 0 {
+		r.notify()
+	}
+	return ids
+}
 func (r *Registry) failNodeTasksLocked(e *nodeEntry) ([]*agentTaskEntry, func(string, []string)) {
 	nodeID := e.info.ID
 	var lost []*agentTaskEntry

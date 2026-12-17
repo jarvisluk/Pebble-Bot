@@ -27,7 +27,7 @@ fun NetworkSettingsTab(store: PebbleStore, onOpenConnect: () -> Unit, onOpenDesk
             else -> t.error?.takeIf { it.isNotEmpty() } ?: store.t("tailcatErr")
         }
     }
-    if (store.isConnected) { DevicesMatrixCard(store = store, onOpenDesktop = { onOpenDesktop(it, null) }, onError = onError, onSaved = onSaved, onConfirm = onConfirm, onPeersUpdated = { meshPeers = it }, onManageHarnesses = { harnessScope = it }); DeviceHarnessesCard(store = store, peers = meshPeers, selectedScope = harnessScope, onScopeChange = { harnessScope = it }, onOpenDesktop = { onOpenDesktop(it, null) }, onError = onError, onSaved = onSaved); IntranetSettingsSection(store = store, onOpenBrowser = onOpenBrowser, onError = onError, onSaved = onSaved) }; SectionHeader(store.t("currentMobileConn"))
+    if (store.isConnected) { DevicesMatrixCard(store = store, onOpenDesktop = { onOpenDesktop(it, null) }, onError = onError, onSaved = onSaved, onConfirm = onConfirm, onPeersUpdated = { meshPeers = it }, onManageHarnesses = { harnessScope = it }, onMeshLeft = { meshInvite = null; meshInviteQR = null; meshInvitePairedName = "" }); DeviceHarnessesCard(store = store, peers = meshPeers, selectedScope = harnessScope, onScopeChange = { harnessScope = it }, onOpenDesktop = { onOpenDesktop(it, null) }, onError = onError, onSaved = onSaved); IntranetSettingsSection(store = store, onOpenBrowser = onOpenBrowser, onError = onError, onSaved = onSaved) }; SectionHeader(store.t("currentMobileConn"))
     SectionCard {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Unit;
             val active = store.activeServer
