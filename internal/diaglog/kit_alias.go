@@ -10,7 +10,8 @@ const (
 	MaxFieldKeyBytes        = kit.MaxFieldKeyBytes
 	MaxFieldValBytes        = kit.MaxFieldValBytes
 	MaxBatchEntries         = kit.MaxBatchEntries
-	DefaultMaxPostBodyBytes = kit.DefaultMaxPostBodyBytes
+	DefaultMaxPostBodyBytes  = kit.DefaultMaxPostBodyBytes
+	DefaultSpeedtestMaxBytes = kit.DefaultSpeedtestMaxBytes
 
 	LevelDebug = kit.LevelDebug
 	LevelInfo  = kit.LevelInfo
@@ -36,6 +37,8 @@ type (
 	MeshHooks         = kit.MeshHooks
 	HTTPHandlerConfig = kit.HTTPHandlerConfig
 	HTTPHandler       = kit.HTTPHandler
+	SpeedtestConfig   = kit.SpeedtestConfig
+	SpeedtestHandler  = kit.SpeedtestHandler
 	TelemetryFunc     = kit.TelemetryFunc
 )
 
@@ -43,7 +46,8 @@ var (
 	NewStore          = kit.NewStore
 	NormalizeLevel    = kit.NormalizeLevel
 	NormalizeSource   = kit.NormalizeSource
-	NewHTTPHandler    = kit.NewHTTPHandler
+	NewHTTPHandler      = kit.NewHTTPHandler
+	NewSpeedtestHandler = kit.NewSpeedtestHandler
 	CloneEntryWithHub = kit.CloneEntryWithHub
 	DedupeEntries     = kit.DedupeEntries
 	MergeSources      = kit.MergeSources

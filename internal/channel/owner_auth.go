@@ -2,71 +2,22 @@ package channel
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
-	"encoding/hex"
-	"errors"
-	"fmt"
 	"net/http"
-	"os"
 	"strings"
+
+	"github.com/jarvisluk/pebble-kit/pairing"
 )
 
 var (
-	ErrOwnerAuthCancelled   = errors.New("host owner authentication was cancelled")
-	ErrOwnerAuthUnavailable = errors.New("host owner authentication is unavailable")
-	ErrOwnerAuthFailed      = errors.New("host owner authentication failed")
+	ErrOwnerAuthCancelled   = pairing.ErrOwnerAuthCancelled
+	ErrOwnerAuthUnavailable = pairing.ErrOwnerAuthUnavailable
+	ErrOwnerAuthFailed      = pairing.ErrOwnerAuthFailed
 )
-
-const ownerAuthPINHeader = "X-Pebble-Owner-PIN"
 
 type OwnerAuthVerifier func(ctx context.Context, reason string) error
 
-type ownerAuthPINCtxKey struct{}
-
-func withOwnerAuthPIN(ctx context.Context, pin string) context.Context {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	trimmed := strings.TrimSpace(pin)
-	if trimmed == "" {
-		return ctx
-	}
-	return context.WithValue(ctx, ownerAuthPINCtxKey{}, trimmed)
-}
-
-func ownerAuthPINFromContext(ctx context.Context) string {
-	if ctx == nil {
-		return ""
-	}
-	if v, ok := ctx.Value(ownerAuthPINCtxKey{}).(string); ok {
-		return strings.TrimSpace(v)
-	}
-	return ""
-}
-
 func verifyOwnerPIN(pin string) error {
-	expectedHash := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(os.Getenv("PEBBLE_OWNER_PIN_HASH")), "sha256:"))
-	expectedPlain := strings.TrimSpace(os.Getenv("PEBBLE_OWNER_PIN"))
-	if expectedHash == "" && expectedPlain == "" {
-		return ErrOwnerAuthUnavailable
-	}
-	provided := strings.TrimSpace(pin)
-	if provided == "" {
-		return fmt.Errorf("%w: host PIN required", ErrOwnerAuthFailed)
-	}
-	if expectedHash != "" {
-		sum := sha256.Sum256([]byte(provided))
-		gotHash := hex.EncodeToString(sum[:])
-		if subtle.ConstantTimeCompare([]byte(gotHash), []byte(expectedHash)) == 1 {
-			return nil
-		}
-		return fmt.Errorf("%w: invalid host PIN", ErrOwnerAuthFailed)
-	}
-	if subtle.ConstantTimeCompare([]byte(provided), []byte(expectedPlain)) == 1 {
-		return nil
-	}
-	return fmt.Errorf("%w: invalid host PIN", ErrOwnerAuthFailed)
+	return pairing.VerifyEnvPIN(pin, pairing.EnvPINConfig{})
 }
 
 func (s *HTTPServer) SetOwnerAuthVerifier(fn OwnerAuthVerifier) {
@@ -94,17 +45,17 @@ func (s *HTTPServer) verifyHostOwnerAuth(ctx context.Context, reason string) err
 			return fn(ctx, cleanReason)
 		}
 	}
-	return platformVerifyHostOwnerAuth(ctx, cleanReason)
+	_, err := pairing.VerifyOwnerWithEnvPINFallback(
+		ctx,
+		nil,
+		pairing.OwnerAuthRequest{Reason: cleanReason},
+		pairing.EnvPINConfig{},
+	)
+	return err
 }
 
 func writeOwnerAuthError(w http.ResponseWriter, err error) {
-	code := "owner_auth_failed"
-	switch {
-	case errors.Is(err, ErrOwnerAuthCancelled):
-		code = "owner_auth_cancelled"
-	case errors.Is(err, ErrOwnerAuthUnavailable):
-		code = "owner_auth_unavailable"
-	}
+	code := pairing.OwnerAuthErrorCode(err)
 	msg := "host owner authentication failed"
 	if err != nil && strings.TrimSpace(err.Error()) != "" {
 		msg = err.Error()

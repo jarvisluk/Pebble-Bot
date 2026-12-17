@@ -158,6 +158,8 @@ type HTTPServer struct {
 	diagHostName                                        string
 	diagHTTPHandlerOnce                                 sync.Once
 	diagHTTPHandler                                     *diaglog.HTTPHandler
+	speedtestHandlerOnce                                sync.Once
+	speedtestHandler                                    *diaglog.SpeedtestHandler
 	meshBridgeMu                                        sync.Mutex
 	meshBridgeClosed                                    bool
 	meshBridge                                          *DesktopMeshBridge
