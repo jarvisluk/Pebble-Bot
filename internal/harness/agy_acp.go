@@ -121,7 +121,10 @@ func (h *AgyHarness) acpProcFor(ctx context.Context, bin string, opts RunOptions
 			return false, "agent_changed", ""
 		}
 		if p.envFP.Digest != envFP.Digest {
-			return false, "pool_env_digest_changed", strings.Join(diffPoolEnvFingerprint(p.envFP, envFP), ",")
+			diff := diffPoolEnvFingerprint(p.envFP, envFP)
+			if !isMCPOnlyPoolEnvDiff(diff) {
+				return false, "pool_env_digest_changed", strings.Join(diff, ",")
+			}
 		}
 		if opts.SessionID == "" || p.sessionID != opts.SessionID {
 			return false, "session_changed", ""
@@ -137,7 +140,7 @@ func (h *AgyHarness) startACPProc(ctx context.Context, bin string, opts RunOptio
 	}
 	bot := opts.Bot
 	agent := strings.TrimSpace(bot.Agent)
-	if err := writeAgyWorkspaceFiles(bot.Workspace, opts); err != nil {
+	if err := writeAgyACPWorkspaceFiles(bot.Workspace, opts); err != nil {
 		return nil, err
 	}
 	iso, err := prepareAgyGeminiDir(h.stateDir, opts)
@@ -172,6 +175,7 @@ func (h *AgyHarness) startACPProc(ctx context.Context, bin string, opts RunOptio
 		return nil, err
 	}
 	h.setACPSupported(bin, true)
+	ap.extraMCPServers = loadAgyHostACPServers(opts)
 	if _, err := ap.openSession(ctx, bot.Workspace, opts, true, "agy-acp", func(msg rpcMessage) { h.commands.captureNotification(bot.ID, msg) }); err != nil {
 		ap.kill()
 		return nil, err
@@ -299,6 +303,20 @@ func (h *AgyHarness) runACPTurn(ctx context.Context, bin string, opts RunOptions
 			release()
 		} else {
 			h.acpPool.drop(bot.ID, p)
+		}
+	}
+	if acqInfo.Reused {
+		curEnvFP := computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP)
+		if p.envFP.Digest != curEnvFP.Digest {
+			p.extraMCPServers = loadAgyHostACPServers(opts)
+			if _, err := p.openSession(ctx, bot.Workspace, opts, true, "agy-acp", func(msg rpcMessage) { h.commands.captureNotification(bot.ID, msg) }); err != nil {
+				dropProc()
+				if ctx.Err() != nil {
+					return nil, false, ctxErr(ctx, bot.ID, bot.TimeoutSec)
+				}
+				return nil, false, fmt.Errorf("agy refresh session mcp for bot %q: %w", bot.ID, err)
+			}
+			p.envFP = curEnvFP
 		}
 	}
 	p.setTurn(ctx, opts)

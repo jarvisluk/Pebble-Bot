@@ -233,15 +233,12 @@ func prepareAgyGeminiDir(stateDir string, opts RunOptions) (isolatedDirHandle, e
 		for _, name := range []string{"GEMINI.md", "skills", "agents"} {
 			ensureSymlinkOrCopy(filepath.Join(hostCfg, name), filepath.Join(cfgDir, name))
 		}
-		hostMCP := filepath.Join(hostCfg, "mcp_config.json")
-		if _, serr := os.Stat(hostMCP); serr == nil {
-			ensureSymlinkOrCopy(hostMCP, mcpPath)
-		} else {
-			removeSymlinkIfPresent(mcpPath)
-			if _, merr := os.Stat(mcpPath); os.IsNotExist(merr) {
-				_ = writeFileIfChanged(mcpPath, []byte("{\"mcpServers\":{}}\n"), 0o600)
-			}
-		}
+		// Always keep config/mcp_config.json empty so agy acp never asynchronously loads
+		// host profile MCP servers after Turn 1 starts (which changes the tool list between
+		// Turn 1 and Turn 2+ and breaks prompt caching). Non-strict turns pass host MCP
+		// servers synchronously and sorted by name via ACP mcpServers instead.
+		removeSymlinkIfPresent(mcpPath)
+		_ = writeFileIfChanged(mcpPath, []byte("{\"mcpServers\":{}}\n"), 0o600)
 		if !opts.ProbeMode && strings.TrimSpace(opts.SessionID) != "" {
 			migrateLegacyAgySessionLocked(hostGemini, h.dir, appDir, opts.SessionID)
 		}
@@ -658,6 +655,106 @@ func codexMCPConfigArgs(opts RunOptions) ([]string, []string) {
 		args = append(args, "-c", prefix+".env_vars="+tomlStringArray(keys))
 	}
 	return args, keys
+}
+func parseAgyHostACPServers(raw []byte) []any {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	var doc map[string]any
+	if json.Unmarshal(raw, &doc) != nil || doc == nil {
+		return nil
+	}
+	rawMCP, ok := doc["mcpServers"].(map[string]any)
+	if !ok || len(rawMCP) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(rawMCP))
+	for k := range rawMCP {
+		if k == "" || k == config.MCPServerName || k == config.LegacyMCPServerName {
+			continue
+		}
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	toKVList := func(v any) []map[string]string {
+		m, ok := v.(map[string]any)
+		if !ok || len(m) == 0 {
+			return []map[string]string{}
+		}
+		keys := make([]string, 0, len(m))
+		for k := range m {
+			if k != "" {
+				keys = append(keys, k)
+			}
+		}
+		sort.Strings(keys)
+		out := make([]map[string]string, 0, len(keys))
+		for _, k := range keys {
+			if s, ok := m[k].(string); ok {
+				out = append(out, map[string]string{"name": k, "value": s})
+			}
+		}
+		return out
+	}
+	out := make([]any, 0, len(names))
+	for _, name := range names {
+		cfg, ok := rawMCP[name].(map[string]any)
+		if !ok {
+			continue
+		}
+		if disabled, _ := cfg["disabled"].(bool); disabled {
+			continue
+		}
+		if cmd, _ := cfg["command"].(string); strings.TrimSpace(cmd) != "" {
+			args := []string{}
+			if rawArgs, ok := cfg["args"].([]any); ok {
+				args = make([]string, 0, len(rawArgs))
+				for _, a := range rawArgs {
+					if s, ok := a.(string); ok {
+						args = append(args, s)
+					}
+				}
+			}
+			out = append(out, map[string]any{
+				"name":    name,
+				"command": strings.TrimSpace(cmd),
+				"args":    args,
+				"env":     toKVList(cfg["env"]),
+			})
+			continue
+		}
+		serverURL, _ := cfg["serverUrl"].(string)
+		if strings.TrimSpace(serverURL) == "" {
+			serverURL, _ = cfg["url"].(string)
+		}
+		if serverURL = strings.TrimSpace(serverURL); serverURL != "" {
+			srvType := "http"
+			if t, _ := cfg["type"].(string); strings.EqualFold(strings.TrimSpace(t), "sse") {
+				srvType = "sse"
+			}
+			out = append(out, map[string]any{
+				"type":    srvType,
+				"name":    name,
+				"url":     serverURL,
+				"headers": toKVList(cfg["headers"]),
+			})
+		}
+	}
+	return out
+}
+func loadAgyHostACPServers(opts RunOptions) []any {
+	if opts.isTextOnly() || isStrictHarnessIsolation(opts) {
+		return nil
+	}
+	home := hostUserHomeDir()
+	if home == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".gemini", "config", "mcp_config.json"))
+	if err != nil {
+		return nil
+	}
+	return parseAgyHostACPServers(raw)
 }
 func filterQoderSettingsJSON(raw []byte, includeUserMCP bool) []byte {
 	if !includeUserMCP || len(bytes.TrimSpace(raw)) == 0 {

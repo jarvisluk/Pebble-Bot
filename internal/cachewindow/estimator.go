@@ -9,7 +9,7 @@ import (
 )
 
 const SourcePassive, SourceProbe, StatusUnknown, StatusLearning, StatusProbed, StatusUnsupported, MinClassifyContextTokens, MinClassifyMissContextTokens, MinClassifyCacheRead, MinClassifyHitRatio, DefaultFallbackTTLSec, MinEffectiveTTLSec = "passive", "probe", "unknown", "learning", "probed", "unsupported", 2048, 4096, 512, 0.35, 300, 60
-const passiveWeight, probeWeight, passiveHalfLife, probeHalfLife, hitAsymmetry, minSupportWeight, unsupportedShortIdleSec, unsupportedMinMissWeight, unsupportedMinSessions, upperBoundMinSessions, unsupportedExpiry, keepCachedCostFactor = 1.0, 2.0, 14 * 24 * time.Hour, 30 * 24 * time.Hour, 2.5, 0.15, 30, 2.5, 2, 2, 7 * 24 * time.Hour, 0.10
+const passiveWeight, probeWeight, passiveHalfLife, probeHalfLife, hitAsymmetry, contradictedMissWeightFactor, minSupportWeight, unsupportedShortIdleSec, unsupportedMinMissWeight, unsupportedMinSessions, upperBoundMinSessions, unsupportedExpiry, keepCachedCostFactor = 1.0, 2.0, 14 * 24 * time.Hour, 30 * 24 * time.Hour, 2.5, 0.25, 0.15, 30, 2.5, 2, 2, 7 * 24 * time.Hour, 0.10
 const missWriteCostFactor, uncertainRotateProb, confirmedSavingsMultiplier, unsupportedSavingsMult, unlearnedSavingsMultiplier, guardedSavingsMultiplier = 1.25, 0.55, 1.6, 2.0, 2.5, 2.5
 
 type Observation struct {
@@ -96,8 +96,9 @@ type weightedObs struct {
 }
 
 func RecomputeProfileForTarget(target Target, obs []Observation, now time.Time) Profile {
+	prior := LookupPrior(target)
 	filtered := obs
-	if floor := implicitShortMissFloorSec(LookupPrior(target)); floor > 0 && len(obs) > 0 {
+	if floor := implicitShortMissFloorSec(prior); floor > 0 && len(obs) > 0 {
 		filtered = make([]Observation, 0, len(obs))
 		for _, o := range obs {
 			if o.Source == SourcePassive && !o.Hit && o.IdleSec >= 0 && o.IdleSec < floor {
@@ -107,6 +108,9 @@ func RecomputeProfileForTarget(target Target, obs []Observation, now time.Time) 
 		}
 	}
 	p := RecomputeProfile(filtered, now)
+	if p.LowerBoundSec > 0 && p.UpperBoundSec == 0 && prior.Known && prior.TTLSec > p.EstimatedTTLSec {
+		p.EstimatedTTLSec = prior.TTLSec
+	}
 	p.Key = target.Key()
 	p.Harness, p.Provider, p.Model = target.Harness, target.Provider, target.Model
 	return p
@@ -165,7 +169,7 @@ func RecomputeProfile(obs []Observation, now time.Time) Profile {
 			return obs[a.obsIdx].ObservedAt.Compare(obs[b.obsIdx].ObservedAt)
 		})
 	}
-	lowerBound := computeLowerBound(items)
+	lowerBound := computeLowerBound(items, obs)
 	upperBound := computeUpperBound(items, obs, lowerBound)
 	if lowerBound == 0 && isUnsupportedObservations(items, obs, now) {
 		return Profile{Status: StatusUnsupported, SampleCount: len(items), LastProbedAt: lastProbedAt, LastObservedAt: lastObservedAt}
@@ -236,7 +240,7 @@ func observationWeight(o Observation, now time.Time) float64 {
 	}
 	return base * math.Exp2(-float64(age)/float64(halfLife))
 }
-func computeLowerBound(items []weightedObs) int {
+func computeLowerBound(items []weightedObs, obs []Observation) int {
 	var maxHitWeight float64
 	var hasHit bool
 	var cumMiss float64
@@ -260,6 +264,7 @@ func computeLowerBound(items []weightedObs) int {
 	minReq := minSupportWeight
 	zzSet(maxHitWeight < minReq, &minReq, maxHitWeight*0.5)
 	var hitAtOrAbove float64
+	var latestHitAt time.Time
 	for i := len(items) - 1; i >= 0; {
 		t := items[i].idleSec
 		groupEnd := i
@@ -268,13 +273,53 @@ func computeLowerBound(items []weightedObs) int {
 			if items[i].hit {
 				hitAtOrAbove += items[i].weight
 				groupHasHit = true
+				if obsAt := obs[items[i].obsIdx].ObservedAt; obsAt.After(latestHitAt) {
+					latestHitAt = obsAt
+				}
 			}
 			i--
 		}
 		if t <= 0 {
 			break
 		}
-		if groupHasHit && hitAtOrAbove >= minReq && hitAtOrAbove*hitAsymmetry >= items[groupEnd].prefixMiss {
+		if !groupHasHit || hitAtOrAbove < minReq {
+			continue
+		}
+		if hitAtOrAbove*hitAsymmetry >= items[groupEnd].prefixMiss {
+			return t
+		}
+		var missAtOrBelow float64
+		var hasProbeMiss, hasTaggedPassive bool
+		var missSessions map[string]struct{}
+		for j := 0; j <= groupEnd; j++ {
+			it := items[j]
+			if it.hit {
+				continue
+			}
+			mw := it.weight
+			if it.isProbe {
+				hasProbeMiss = true
+			} else {
+				o := &obs[it.obsIdx]
+				if o.SessionID != "" {
+					if sid := cleanToken(o.SessionID); sid != "" {
+						if missSessions == nil {
+							missSessions = make(map[string]struct{}, 4)
+						}
+						hasTaggedPassive = true
+						missSessions[sid] = struct{}{}
+					}
+				}
+				if !latestHitAt.IsZero() && !o.ObservedAt.IsZero() && o.ObservedAt.Before(latestHitAt) {
+					mw *= contradictedMissWeightFactor
+				}
+			}
+			missAtOrBelow += mw
+		}
+		if !hasProbeMiss && hasTaggedPassive && len(missSessions) < upperBoundMinSessions {
+			missAtOrBelow = 0
+		}
+		if hitAtOrAbove*hitAsymmetry >= missAtOrBelow {
 			return t
 		}
 	}
