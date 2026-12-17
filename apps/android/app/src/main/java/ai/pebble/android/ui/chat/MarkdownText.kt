@@ -315,6 +315,7 @@ private fun DetailsBlockView(
         }
     }
 }
+private val TABLE_CARD_SHAPE = RoundedCornerShape(12.dp)
 @Composable
 private fun TableBlockView(
     headers: List<String>,
@@ -324,13 +325,19 @@ private fun TableBlockView(
     useCache: Boolean,
 ) {
     val p = LocalPalette.current
-    val colCount = maxOf(headers.size, aligns.size, rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
-    val allRows = listOf(headers) + rows
+    val (colCount, allRows) = remember(headers, aligns, rows) {
+        val cols = maxOf(headers.size, aligns.size, rows.maxOfOrNull { it.size } ?: 0).coerceAtLeast(1)
+        val combined = ArrayList<List<String>>(rows.size + 1).apply {
+            add(headers)
+            addAll(rows)
+        }
+        cols to combined
+    }
     Box(
         modifier = Modifier
             .horizontalScroll(rememberScrollState())
-            .clip(RoundedCornerShape(12.dp))
-            .border(1.dp, p.s2, RoundedCornerShape(12.dp)),
+            .clip(TABLE_CARD_SHAPE)
+            .border(1.dp, p.s2, TABLE_CARD_SHAPE),
     ) {
         Layout(
             content = {
@@ -486,13 +493,24 @@ private fun MarkdownImageView(alt: String, url: String) {
     }
 }
 val LocalRunCodeBlock = compositionLocalOf<((String) -> Unit)?> { null }
-private val RUNNABLE_SHELL_LANGS = setOf(
-    "bash", "sh", "zsh", "shell", "console", "fish", "powershell", "pwsh", "cmd",
-)
-private val shellLangSplitRegex = Regex("\\s+")
 internal fun isRunnableShellLang(lang: String): Boolean {
-    val token = lang.trim().split(shellLangSplitRegex).firstOrNull().orEmpty().lowercase()
-    return token in RUNNABLE_SHELL_LANGS
+    val n = lang.length
+    var s = 0
+    while (s < n && lang[s].isWhitespace()) s += 1
+    var e = s
+    while (e < n && !lang[e].isWhitespace()) e += 1
+    return when (e - s) {
+        2 -> lang.regionMatches(s, "sh", 0, 2, ignoreCase = true)
+        3 -> lang.regionMatches(s, "zsh", 0, 3, ignoreCase = true) ||
+            lang.regionMatches(s, "cmd", 0, 3, ignoreCase = true)
+        4 -> lang.regionMatches(s, "bash", 0, 4, ignoreCase = true) ||
+            lang.regionMatches(s, "fish", 0, 4, ignoreCase = true) ||
+            lang.regionMatches(s, "pwsh", 0, 4, ignoreCase = true)
+        5 -> lang.regionMatches(s, "shell", 0, 5, ignoreCase = true)
+        7 -> lang.regionMatches(s, "console", 0, 7, ignoreCase = true)
+        10 -> lang.regionMatches(s, "powershell", 0, 10, ignoreCase = true)
+        else -> false
+    }
 }
 @Composable
 fun CodeCard(

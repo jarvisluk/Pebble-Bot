@@ -142,7 +142,19 @@ object MarkdownParser {
     }
     private fun matchFenceStart(t: String): Triple<Char, Int, String>? { val first = t.firstOrNull() ?: return null; if (first != '`' && first != '~') return null; var len = 0; for (c in t) { if (c == first) len += 1 else break }; if (len < 3) return null; return Triple(first, len, t.substring(len).trim()) }; private fun isFenceClose(t: String, ch: Char, minLen: Int): Boolean { if (t.length < minLen) return false; for (k in 0 until t.length) { if (t[k] != ch) return false }; return true }; private fun splitTableCells(line: String): List<String> { var s = line.trim(); if (s.startsWith("|")) s = s.substring(1); if (s.endsWith("|") && !s.endsWith("\\|")) s = s.substring(0, s.length - 1); val cells = ArrayList<String>(4); val cur = StringBuilder(); var i = 0; while (i < s.length) { if (s[i] == '\\' && i + 1 < s.length && s[i + 1] == '|') { cur.append('|'); i += 2; continue }; if (s[i] == '|') { cells.add(cur.toString().trim()); cur.setLength(0) } else { cur.append(s[i]) }; i += 1 }; cells.add(cur.toString().trim()); return cells }
     private fun parseTableAlignments(line: String): List<TableAlign>? {
-        val t = line.trim(); if (t.indexOf('|') < 0) return null; val cells = splitTableCells(t); if (cells.isEmpty()) return null; val aligns = ArrayList<TableAlign>(cells.size)
+        var hasPipe = false
+        var hasDash = false
+        for (k in 0 until line.length) {
+            val ch = line[k]
+            when (ch) {
+                '|' -> hasPipe = true
+                '-' -> hasDash = true
+                ':', ' ', '\t', '\r' -> {}
+                else -> return null
+            }
+        }
+        if (!hasPipe || !hasDash) return null
+        val t = line.trim(); val cells = splitTableCells(t); if (cells.isEmpty()) return null; val aligns = ArrayList<TableAlign>(cells.size)
         for (c in cells) {
             if (!isTableAlignCell(c)) return null
             aligns.add(

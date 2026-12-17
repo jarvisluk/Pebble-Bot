@@ -11,7 +11,7 @@ private val WorkspaceCardFlatShape = RoundedCornerShape(0.dp)
 private val WorkspaceCardTopShape = RoundedCornerShape(topStart = PebbleDimens.cardRadius, topEnd = PebbleDimens.cardRadius)
 private val WorkspaceCardBottomShape = RoundedCornerShape(bottomStart = PebbleDimens.cardRadius, bottomEnd = PebbleDimens.cardRadius)
 @Composable fun WorkspaceFilesView(store: PebbleStore, botId: String, showHidden: Boolean, refreshTrigger: Int, onOpenFile: (String) -> Unit, modifier: Modifier = Modifier, inWideStage: Boolean = false, initialDir: String = "") { Unit;
-    val p = LocalPalette.current; val scope = rememberCoroutineScope(); val botIdx = remember(store.bots, botId) { store.bots.indexOfFirst { it.id == botId }.coerceAtLeast(0) }; val botObj = store.bots.getOrNull(botIdx); val botPal = p.bot(botId, botIdx, botObj?.color); var dirPath by remember(botId, initialDir) { mutableStateOf(initialDir) }; var listResult by remember(botId) { mutableStateOf<WorkspaceListResult?>(null) }; var listLoading by remember(botId) { mutableStateOf(false) }; var listErr by remember(botId) { mutableStateOf("") }; var listSeq by remember(botId) { mutableIntStateOf(0) }; suspend fun loadDir(path: String) { if (botId.isEmpty()) return; listSeq += 1; val seq = listSeq; listLoading = true; listErr = ""; try { val res = store.listWorkspaceFiles(botId, path, showHidden); if (seq != listSeq) return; listResult = res; dirPath = res.path } catch (e: CancellationException) { throw e } catch (e: Throwable) { if (seq != listSeq) return; listErr = errText(e, store.t("opFailed")) }; if (seq == listSeq) listLoading = false }; androidx.activity.compose.BackHandler(enabled = dirPath.isNotEmpty()) { val parent = dirPath.trimEnd('/').substringBeforeLast('/', ""); scope.launch { loadDir(parent) } }; LaunchedEffect(botId, initialDir) { dirPath = initialDir; listResult = null; loadDir(initialDir) }
+    val p = LocalPalette.current; val scope = rememberCoroutineScope(); val botIdx = store.botIndexOf(botId).coerceAtLeast(0); val botObj = store.botById(botId); val botPal = p.bot(botId, botIdx, botObj?.color); var dirPath by remember(botId, initialDir) { mutableStateOf(initialDir) }; var listResult by remember(botId) { mutableStateOf<WorkspaceListResult?>(null) }; var listLoading by remember(botId) { mutableStateOf(false) }; var listErr by remember(botId) { mutableStateOf("") }; var listSeq by remember(botId) { mutableIntStateOf(0) }; suspend fun loadDir(path: String) { if (botId.isEmpty()) return; listSeq += 1; val seq = listSeq; listLoading = true; listErr = ""; try { val res = store.listWorkspaceFiles(botId, path, showHidden); if (seq != listSeq) return; listResult = res; dirPath = res.path } catch (e: CancellationException) { throw e } catch (e: Throwable) { if (seq != listSeq) return; listErr = errText(e, store.t("opFailed")) }; if (seq == listSeq) listLoading = false }; androidx.activity.compose.BackHandler(enabled = dirPath.isNotEmpty()) { val parent = dirPath.trimEnd('/').substringBeforeLast('/', ""); scope.launch { loadDir(parent) } }; LaunchedEffect(botId, initialDir) { dirPath = initialDir; listResult = null; loadDir(initialDir) }
     LaunchedEffect(showHidden, refreshTrigger) { if (listResult != null || listErr.isNotEmpty()) { loadDir(dirPath) } }; Box(modifier = modifier .fillMaxSize() .background(p.page)) { WorkspaceListPanel(store = store, botPal = botPal, dirPath = dirPath, listResult = listResult, listLoading = listLoading, listErr = listErr, selectedPath = null, isSplit = false, inCard = inWideStage, onLoadDir = { scope.launch { loadDir(it) } }, onOpenFile = onOpenFile) }
 }
 @OptIn(ExperimentalMaterial3Api::class) @Composable
@@ -138,7 +138,7 @@ private fun WorkspaceListPanel(store: PebbleStore, botPal: BotAccent, dirPath: S
             loading -> { Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = p.accent) } }; error.isNotEmpty() -> { Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(24.dp)) { Icon(painterResource(PebbleIcons.Warning), contentDescription = null, tint = p.danger, modifier = Modifier.size(44.dp)); Text(error, color = p.text2, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center); Button(onClick = onRetry, colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent)) { Text(store.t("retry")) } } } }
             preview != null -> {
                 Column(modifier = Modifier .fillMaxSize() .verticalScroll(rememberScrollState()) .padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { Unit;
-                    if (preview.truncated == true) { val sizeStr = formatByteSize((preview.content?.toByteArray(Charsets.UTF_8)?.size ?: 0).toLong()); Surface(color = p.s1, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) { Text(text = store.t("fileTruncatedHint", mapOf("size" to sizeStr)), color = p.text2, fontSize = PebbleFont.secondary, modifier = Modifier.padding(10.dp)) } }
+                    if (preview.truncated == true) { val sizeStr = remember(preview.content) { formatByteSize(utf8ByteLength(preview.content)) }; Surface(color = p.s1, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) { Text(text = store.t("fileTruncatedHint", mapOf("size" to sizeStr)), color = p.text2, fontSize = PebbleFont.secondary, modifier = Modifier.padding(10.dp)) } }
                     when {
                         preview.kind == "image" && imageUrl != null -> { SubcomposeAsyncImage(model = imageUrl, contentDescription = preview.name, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 480.dp).clip(RoundedCornerShape(12.dp)), loading = { Box(modifier = Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = p.accent) } }, error = { Text(store.t("downloadFailed"), color = p.pinkInk, fontSize = PebbleFont.secondary) }) }; preview.kind == "markdown" -> { MarkdownText(text = preview.content.orEmpty()) }
                         preview.kind == "text" -> { SelectionContainer { Box(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) { Text(text = preview.content.orEmpty(), fontFamily = MonoFont, fontSize = PebbleFont.secondary, lineHeight = PebbleFont.secondary * 1.4f, color = p.text) } } } else -> { Unit; Column(modifier = Modifier .fillMaxWidth() .padding(vertical = 32.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) { Icon(painterResource(PebbleIcons.FolderZip), contentDescription = null, tint = p.mute, modifier = Modifier.size(40.dp)); Text(preview.name, color = p.text, fontSize = PebbleFont.title, fontWeight = FontWeight.Bold); Text(text = "${preview.mimeType} · ${formatByteSize(preview.size)}", color = p.text2, fontSize = PebbleFont.secondary, fontFamily = MonoFont); Text(text = store.t("binaryFileHint"), color = p.text2, fontSize = PebbleFont.secondary, textAlign = TextAlign.Center); Button(onClick = onShare, colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent)) { Text(store.t("openQuickLook")) } } }
@@ -147,6 +147,30 @@ private fun WorkspaceListPanel(store: PebbleStore, botPal: BotAccent, dirPath: S
             }
         }
     }
+}
+internal fun utf8ByteLength(s: String?): Long {
+    if (s.isNullOrEmpty()) return 0L
+    var bytes = 0L
+    var i = 0
+    val n = s.length
+    while (i < n) {
+        val c = s[i].code
+        when {
+            c < 0x80 -> bytes += 1L
+            c < 0x800 -> bytes += 2L
+            c in 0xD800..0xDBFF -> {
+                if (i + 1 < n && s[i + 1].code in 0xDC00..0xDFFF) {
+                    bytes += 4L
+                    i += 1
+                } else {
+                    bytes += 3L
+                }
+            }
+            else -> bytes += 3L
+        }
+        i += 1
+    }
+    return bytes
 }
 internal fun formatByteSize(bytes: Long): String {
     if (bytes < 1024L) return "$bytes B"

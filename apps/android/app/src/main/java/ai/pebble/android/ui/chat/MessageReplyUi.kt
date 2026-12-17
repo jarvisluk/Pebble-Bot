@@ -13,7 +13,7 @@ internal fun resolveReplySenderLabel(reply: MessageReplyTo, botName: String, sto
 }
 internal fun buildMessageReplyTarget(msg: ChatMessage, botName: String, store: PebbleStore, quote: String? = null): MessageReplyTo {
     val trimmedQuote = quote?.trim().orEmpty()
-    val sender = when (msg.role) { "user" -> store.t("msgSenderYou"); "bot_in", "bot_out" -> { val raw = (if (msg.role == "bot_out") msg.to else msg.from).orEmpty().removePrefix("bot:"); store.bots.firstOrNull { it.id == raw }?.displayName ?: raw.ifEmpty { botName } } else -> botName.ifEmpty { "Bot" } }
+    val sender = when (msg.role) { "user" -> store.t("msgSenderYou"); "bot_in", "bot_out" -> { val raw = (if (msg.role == "bot_out") msg.to else msg.from).orEmpty().removePrefix("bot:"); store.botById(raw)?.displayName ?: raw.ifEmpty { botName } } else -> botName.ifEmpty { "Bot" } }
     val source = trimmedQuote.ifEmpty { msg.body }
     val singleLine = source
         .lineSequence().map { it.trim() }

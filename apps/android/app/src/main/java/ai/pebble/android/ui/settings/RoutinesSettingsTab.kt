@@ -120,7 +120,10 @@ fun RoutinesSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (Stri
         }
     }
     if (!store.isConnected) { SectionCard { Text(text = store.t("notConnectedHost"), color = p.mute, fontSize = PebbleFont.secondary, modifier = Modifier.padding(14.dp)) }; return }
-    val errorTabLabel = if (errorCount > 0) "${store.t("rtFilterError")} ($errorCount)" else store.t("rtFilterError"); val filterTabs = listOf(RoutineStatusFilter.ALL to store.t("rtFilterAll"), RoutineStatusFilter.ENABLED to store.t("rtFilterEnabled"), RoutineStatusFilter.ERROR to errorTabLabel, RoutineStatusFilter.DISABLED to store.t("rtFilterDisabled"))
+    val filterTabs = remember(errorCount, store.langRevision) {
+        val errorTabLabel = if (errorCount > 0) "${store.t("rtFilterError")} ($errorCount)" else store.t("rtFilterError")
+        listOf(RoutineStatusFilter.ALL to store.t("rtFilterAll"), RoutineStatusFilter.ENABLED to store.t("rtFilterEnabled"), RoutineStatusFilter.ERROR to errorTabLabel, RoutineStatusFilter.DISABLED to store.t("rtFilterDisabled"))
+    }
     SectionCard {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Unit;
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Unit; Text(text = store.t("tabRoutines"), color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f)); if (totalCount > 0) { Text(text = store.t("rtCount", mapOf("n" to totalCount)), color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium) } }
@@ -146,7 +149,7 @@ fun RoutinesSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (Stri
                 }
             }
             if (store.bots.isNotEmpty()) {
-                val activeBotLabel = if (botFilter.isEmpty()) { store.t("rtFilterBotAll") } else { store.bots.firstOrNull { it.id == botFilter }?.displayName ?: botFilter }
+                val activeBotLabel = if (botFilter.isEmpty()) { store.t("rtFilterBotAll") } else { store.botById(botFilter)?.displayName ?: botFilter }
                 Box {
                     Row(
                         modifier = Modifier.fillMaxWidth().clip(PebbleDimens.rowShape)

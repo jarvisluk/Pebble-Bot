@@ -70,9 +70,57 @@ fun normalizeAddress(raw: String): NormalizedAddress {
 fun stripLinkFragment(raw: String): String { val trimmed = raw.trim().replace(LINE_BREAK_RE, ""); val hashIdx = trimmed.indexOf('#'); return (if (hashIdx >= 0) trimmed.substring(0, hashIdx) else trimmed).trim() }
 fun maskedPairingLink(baseLink: String): String { val base = stripLinkFragment(baseLink); return if (base.isEmpty()) "" else "$base#token=••••••••" }
 fun buildPairingLink(baseLink: String, token: String): String? { val base = stripLinkFragment(baseLink); val tok = token.trim(); if (base.isEmpty() || tok.isEmpty()) return null; return "$base#token=${encodeURIComponent(tok)}" }
-private fun isValidDnsLabel(label: String): Boolean { if (label.isEmpty() || label.length > 63) return false; if (label.first() == '-' || label.last() == '-') return false; return label.all { ch -> ch in 'a'..'z' || ch in '0'..'9' || ch == '-' } }
-private fun hasAllowedDomainSuffix(host: String, suffixLabels: List<String>): Boolean { val labels = host.split('.'); if (labels.size <= suffixLabels.size) return false; val suffixStart = labels.size - suffixLabels.size; for (i in suffixLabels.indices) { if (labels[suffixStart + i] != suffixLabels[i]) return false }; return labels.all(::isValidDnsLabel) }
-private fun parseIpv4Octets(host: String): IntArray? { val parts = host.split('.'); if (parts.size != 4) return null; val out = IntArray(4); for (i in 0..3) { val seg = parts[i]; if (seg.isEmpty() || seg.length > 3) return null; if (seg.length > 1 && seg[0] == '0') return null; if (!seg.all { it in '0'..'9' }) return null; val v = seg.toIntOrNull() ?: return null; if (v !in 0..255) return null; out[i] = v }; return out }
+private fun isValidDnsLabelRange(host: String, start: Int, end: Int): Boolean {
+    val len = end - start
+    if (len <= 0 || len > 63) return false
+    if (host[start] == '-' || host[end - 1] == '-') return false
+    for (i in start until end) {
+        val ch = host[i]
+        if (ch !in 'a'..'z' && ch !in '0'..'9' && ch != '-') return false
+    }
+    return true
+}
+private fun hasAllowedDomainSuffix(host: String, suffixWithLeadingDot: String): Boolean {
+    if (host.length <= suffixWithLeadingDot.length || !host.endsWith(suffixWithLeadingDot)) return false
+    val prefixEnd = host.length - suffixWithLeadingDot.length
+    var labelStart = 0
+    for (i in 0 until prefixEnd) {
+        if (host[i] == '.') {
+            if (!isValidDnsLabelRange(host, labelStart, i)) return false
+            labelStart = i + 1
+        }
+    }
+    return isValidDnsLabelRange(host, labelStart, prefixEnd)
+}
+private fun parseIpv4Packed(host: String): Long {
+    val n = host.length
+    if (n < 7 || n > 15) return -1L
+    var packed = 0L
+    var partCount = 0
+    var i = 0
+    while (i < n) {
+        if (partCount >= 4) return -1L
+        val segStart = i
+        var valAcc = 0
+        while (i < n && host[i] != '.') {
+            val ch = host[i]
+            if (ch !in '0'..'9') return -1L
+            valAcc = valAcc * 10 + (ch - '0')
+            i += 1
+        }
+        val segLen = i - segStart
+        if (segLen == 0 || segLen > 3) return -1L
+        if (segLen > 1 && host[segStart] == '0') return -1L
+        if (valAcc > 255) return -1L
+        packed = (packed shl 8) or valAcc.toLong()
+        partCount += 1
+        if (i < n) {
+            if (i == n - 1) return -1L // trailing dot
+            i += 1
+        }
+    }
+    return if (partCount == 4) packed else -1L
+}
 private fun isAllowedCleartextIpv4(b0: Int, b1: Int): Boolean =
     b0 == 127 ||
         b0 == 10 ||
@@ -82,15 +130,19 @@ private fun isAllowedCleartextIpv4(b0: Int, b1: Int): Boolean =
         (b0 == 100 && b1 in 64..127)
 private fun parseIpv6Bytes(raw: String): ByteArray? {
     if (!raw.contains(':')) return null; val doubleColonIdx = raw.indexOf("::"); if (doubleColonIdx >= 0 && raw.indexOf("::", doubleColonIdx + 2) >= 0) return null
-    fun parseGroups(segment: String): List<Int>? { if (segment.isEmpty()) return emptyList(); val parts = segment.split(':'); val groups = ArrayList<Int>(parts.size + 1); for (i in parts.indices) { val part = parts[i]; if (part.contains('.')) { if (i != parts.lastIndex) return null; val v4 = parseIpv4Octets(part) ?: return null; groups.add((v4[0] shl 8) or v4[1]); groups.add((v4[2] shl 8) or v4[3]) } else { if (part.isEmpty() || part.length > 4) return null; val value = part.toIntOrNull(16) ?: return null; if (value !in 0..0xFFFF) return null; groups.add(value) } }; return groups }
+    fun parseGroups(segment: String): List<Int>? { if (segment.isEmpty()) return emptyList(); val parts = segment.split(':'); val groups = ArrayList<Int>(parts.size + 1); for (i in parts.indices) { val part = parts[i]; if (part.contains('.')) { if (i != parts.lastIndex) return null; val v4 = parseIpv4Packed(part); if (v4 < 0L) return null; val b0 = ((v4 ushr 24) and 0xFFL).toInt(); val b1 = ((v4 ushr 16) and 0xFFL).toInt(); val b2 = ((v4 ushr 8) and 0xFFL).toInt(); val b3 = (v4 and 0xFFL).toInt(); groups.add((b0 shl 8) or b1); groups.add((b2 shl 8) or b3) } else { if (part.isEmpty() || part.length > 4) return null; val value = part.toIntOrNull(16) ?: return null; if (value !in 0..0xFFFF) return null; groups.add(value) } }; return groups }
     val fullGroups: List<Int> = if (doubleColonIdx >= 0) { val left = parseGroups(raw.substring(0, doubleColonIdx)) ?: return null; val right = parseGroups(raw.substring(doubleColonIdx + 2)) ?: return null; val missing = 8 - (left.size + right.size); if (missing <= 0) return null; ArrayList<Int>(8).apply { addAll(left); repeat(missing) { add(0) }; addAll(right) } } else { val all = parseGroups(raw) ?: return null; if (all.size != 8) return null; all }
     val out = ByteArray(16)
     for (i in 0..7) { val g = fullGroups[i]; out[i * 2] = ((g ushr 8) and 0xFF).toByte(); out[i * 2 + 1] = (g and 0xFF).toByte() }
     return out
 }
-internal fun isCleartextHostAllowed(rawHost: String): Boolean {
-    var host = rawHost.trim().lowercase(); if (host.isEmpty()) return false; if (host.startsWith("[") && host.endsWith("]")) { host = host.substring(1, host.length - 1) }; if (host.contains(':') && host.contains('%')) { host = host.substringBefore('%') }; if (!host.contains(':') && host.endsWith('.') && !host.endsWith("..")) { host = host.dropLast(1) }; if (host.isEmpty()) return false; if (host == "localhost" || hasAllowedDomainSuffix(host, listOf("localhost"))) return true; if (hasAllowedDomainSuffix(host, listOf("local"))) return true; if (hasAllowedDomainSuffix(host, listOf("ts", "net"))) return true
-    parseIpv4Octets(host)?.let { v4 -> return isAllowedCleartextIpv4(v4[0], v4[1]) }
+private const val CLEARTEXT_HOST_CACHE_MAX = 256
+private val cleartextHostCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>(64)
+internal fun computeCleartextHostAllowed(rawHost: String): Boolean {
+    var host = rawHost.trim().lowercase(); if (host.isEmpty()) return false; if (host.startsWith("[") && host.endsWith("]")) { host = host.substring(1, host.length - 1) }; if (host.contains(':') && host.contains('%')) { host = host.substringBefore('%') }; if (!host.contains(':') && host.endsWith('.') && !host.endsWith("..")) { host = host.dropLast(1) }; if (host.isEmpty()) return false
+    if (host == "localhost" || hasAllowedDomainSuffix(host, ".localhost") || hasAllowedDomainSuffix(host, ".local") || hasAllowedDomainSuffix(host, ".ts.net")) return true
+    val v4 = parseIpv4Packed(host)
+    if (v4 >= 0L) return isAllowedCleartextIpv4(((v4 ushr 24) and 0xFFL).toInt(), ((v4 ushr 16) and 0xFFL).toInt())
     if (host.contains(':')) {
         val v6 = parseIpv6Bytes(host) ?: return false; val b0 = v6[0].toInt() and 0xFF; val b1 = v6[1].toInt() and 0xFF; val isLoopback = (0..14).all { v6[it] == 0.toByte() } && v6[15] == 1.toByte(); if (isLoopback) return true; if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return true; if ((b0 and 0xFE) == 0xFC) return true
         val isV4Mapped = (0..9).all { v6[it] == 0.toByte() } &&
@@ -99,6 +151,13 @@ internal fun isCleartextHostAllowed(rawHost: String): Boolean {
         if (isV4Mapped) { return isAllowedCleartextIpv4(v6[12].toInt() and 0xFF, v6[13].toInt() and 0xFF) }; return false
     }
     return false
+}
+internal fun isCleartextHostAllowed(rawHost: String): Boolean {
+    cleartextHostCache[rawHost]?.let { return it }
+    val allowed = computeCleartextHostAllowed(rawHost)
+    if (cleartextHostCache.size >= CLEARTEXT_HOST_CACHE_MAX) cleartextHostCache.clear()
+    cleartextHostCache[rawHost] = allowed
+    return allowed
 }
 internal fun isCleartextUrlAllowed(url: HttpUrl): Boolean = url.isHttps || isCleartextHostAllowed(url.host)
 internal object CleartextHostPolicyInterceptor : Interceptor {
@@ -121,18 +180,36 @@ internal fun sanitizeTempFileName(raw: String?, fallback: String = "file"): Stri
 internal data class ResolvedRequestTarget(val url: String, val attachAuth: Boolean)
 class ApiClient(val base: String, val token: String) {
     companion object {
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val OCTET_STREAM_MEDIA_TYPE = "application/octet-stream".toMediaType()
+        private val EMPTY_JSON_BODY = "{}".toRequestBody(JSON_MEDIA_TYPE)
         fun attachClientHeaders(builder: Request.Builder): Request.Builder = builder
                 .header("X-Pebble-Protocol", CLIENT_PROTOCOL.toString()).header("X-Pebble-Client", "android").header("X-Pebble-Version", BuildConfig.VERSION_NAME)
         internal fun isSameOrigin(a: HttpUrl, b: HttpUrl): Boolean = a.scheme == b.scheme && a.host == b.host && a.port == b.port
     }
+    private val trimmedBase: String = base.trim().trimEnd('/')
+    private val baseHttp: HttpUrl? = if (trimmedBase.isEmpty()) null else trimmedBase.toHttpUrlOrNull()
     internal fun resolveRequestTarget(path: String, requireSameOrigin: Boolean = false): ResolvedRequestTarget {
-        val trimmedBase = base.trim().trimEnd('/'); if (trimmedBase.isEmpty()) throw HubException(L.t("enterValidAddr")); val baseHttp = trimmedBase.toHttpUrlOrNull() ?: throw HubException(L.t("enterValidAddr")); val trimmedPath = path.trim(); if (trimmedPath.isEmpty()) throw HubException(L.t("enterValidAddr")); val lower = trimmedPath.lowercase()
-        if (lower.startsWith("http://") || lower.startsWith("https://")) { val targetHttp = trimmedPath.toHttpUrlOrNull() ?: throw HubException(L.t("enterValidAddr")); val sameOrigin = isSameOrigin(baseHttp, targetHttp); if (requireSameOrigin && !sameOrigin) { throw HubException("Cross-origin URL rejected", status = 403, code = "cross_origin_rejected") }; return ResolvedRequestTarget(url = targetHttp.toString(), attachAuth = sameOrigin) }
-        if (trimmedPath.startsWith("//") || trimmedPath.contains("://")) { throw HubException(L.t("enterValidAddr")) }; val rel = if (trimmedPath.startsWith("/")) trimmedPath else "/$trimmedPath"; val full = "$trimmedBase$rel"; val targetHttp = full.toHttpUrlOrNull() ?: throw HubException(L.t("enterValidAddr")); val sameOrigin = isSameOrigin(baseHttp, targetHttp); if (!sameOrigin) { throw HubException("Cross-origin URL rejected", status = 403, code = "cross_origin_rejected") }; return ResolvedRequestTarget(url = full, attachAuth = true)
+        val baseUrl = baseHttp ?: throw HubException(L.t("enterValidAddr"))
+        val trimmedPath = path.trim()
+        if (trimmedPath.isEmpty()) throw HubException(L.t("enterValidAddr"))
+        if (trimmedPath.startsWith("http://", ignoreCase = true) || trimmedPath.startsWith("https://", ignoreCase = true)) {
+            val targetHttp = trimmedPath.toHttpUrlOrNull() ?: throw HubException(L.t("enterValidAddr"))
+            val sameOrigin = isSameOrigin(baseUrl, targetHttp)
+            if (requireSameOrigin && !sameOrigin) { throw HubException("Cross-origin URL rejected", status = 403, code = "cross_origin_rejected") }
+            return ResolvedRequestTarget(url = targetHttp.toString(), attachAuth = sameOrigin)
+        }
+        if (trimmedPath.startsWith("//") || trimmedPath.contains("://")) { throw HubException(L.t("enterValidAddr")) }
+        val rel = if (trimmedPath.startsWith("/")) trimmedPath else "/$trimmedPath"
+        val full = "$trimmedBase$rel"
+        val targetHttp = full.toHttpUrlOrNull() ?: throw HubException(L.t("enterValidAddr"))
+        val sameOrigin = isSameOrigin(baseUrl, targetHttp)
+        if (!sameOrigin) { throw HubException("Cross-origin URL rejected", status = 403, code = "cross_origin_rejected") }
+        return ResolvedRequestTarget(url = full, attachAuth = true)
     }
     internal fun buildRequest(path: String, method: String = "GET", body: Map<String, Any?>? = null, headers: Map<String, String> = emptyMap(), requireSameOrigin: Boolean = false): Request {
         val target = resolveRequestTarget(path, requireSameOrigin = requireSameOrigin); val builder = attachClientHeaders(Request.Builder().url(target.url)); headers.forEach { (k, v) -> builder.header(k, v) }; if (token.isNotEmpty() && target.attachAuth) { builder.header("Authorization", "Bearer $token") }
-        val reqBody = if (body != null) { val jsonText = mapToJsonObject(body).toString(); jsonText.toRequestBody("application/json; charset=utf-8".toMediaType()) } else if (method == "POST" || method == "PUT" || method == "PATCH") { "{}".toRequestBody("application/json; charset=utf-8".toMediaType()) } else { null }
+        val reqBody = if (body != null) { val jsonText = mapToJsonObject(body).toString(); jsonText.toRequestBody(JSON_MEDIA_TYPE) } else if (method == "POST" || method == "PUT" || method == "PATCH") { EMPTY_JSON_BODY } else { null }
         when (method) {
             "GET" -> builder.get()
             "DELETE" -> builder.delete(reqBody)
@@ -288,7 +365,7 @@ class ApiClient(val base: String, val token: String) {
         val base = "/api/bots/${encodeURIComponent(botId)}/attachments/uploads"; val initSess = call<ChunkedUploadSessionResponse>(base, method = "POST", body = mapOf("filename" to filename, "size" to bytes.size, "sha256" to sha256Hex)); val uploadId = initSess.uploadId; val chunkSize = (initSess.chunkSize ?: (4 * 1024 * 1024)).coerceAtLeast(256 * 1024); var offset = 0; val uploadClient = SharedHttp.uploadClient
         try {
             while (offset < bytes.size) {
-                kotlinx.coroutines.currentCoroutineContext().ensureActive(); val end = minOf(bytes.size, offset + chunkSize); val slice = bytes.copyOfRange(offset, end); val target = resolveRequestTarget("$base/${encodeURIComponent(uploadId)}?offset=$offset", requireSameOrigin = true); val reqBuilder = attachClientHeaders(Request.Builder() .url(target.url) .put(slice.toRequestBody("application/octet-stream".toMediaType()))); if (token.isNotEmpty() && target.attachAuth) { reqBuilder.header("Authorization", "Bearer $token") }
+                kotlinx.coroutines.currentCoroutineContext().ensureActive(); val end = minOf(bytes.size, offset + chunkSize); val target = resolveRequestTarget("$base/${encodeURIComponent(uploadId)}?offset=$offset", requireSameOrigin = true); val reqBuilder = attachClientHeaders(Request.Builder() .url(target.url) .put(bytes.toRequestBody(OCTET_STREAM_MEDIA_TYPE, offset, end - offset))); if (token.isNotEmpty() && target.attachAuth) { reqBuilder.header("Authorization", "Bearer $token") }
                 uploadClient.newCall(reqBuilder.build()).awaitResponse().use { resp -> val code = resp.code; val respBytes = resp.body?.bytes() ?: ByteArray(0); if (code == 401) { throw HubException(L.t("invalidTokenErr"), unauthorized = true, status = 401) }; if (code !in 200..299) { val details = parseHubErrorDetails(respBytes); throw HubException(message = details.message ?: "HTTP $code", status = code, code = details.code) } }
                 offset = end; onProgress?.invoke(((offset.toLong() * 100L) / bytes.size.toLong()).toInt().coerceAtMost(99))
             }

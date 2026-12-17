@@ -2,19 +2,23 @@ package ai.pebble.android.ui.settings
 import ai.pebble.android.data.ClientDiagnosticsLogger; import ai.pebble.android.data.DiagLogEntry; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.clearDebugLogs; import ai.pebble.android.data.fetchDebugLogs; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.TagPill; import ai.pebble.android.ui.theme.copyToClipboard; import androidx.compose.foundation.horizontalScroll; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxHeight; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.lazy.LazyColumn; import androidx.compose.foundation.lazy.items; import androidx.compose.foundation.rememberScrollState; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.FilterChip; import androidx.compose.material3.ModalBottomSheet; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.unit.dp; import kotlinx.coroutines.launch; import java.text.SimpleDateFormat; import java.util.Date; import java.util.Locale
+private val DIAG_TIME_FORMATTER = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+}
+private fun formatDiagTime(ts: Long): String = DIAG_TIME_FORMATTER.get()!!.format(Date(ts))
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class) @Composable
 fun DiagnosticsLogsSheet(store: PebbleStore, onDismiss: () -> Unit) {
     val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); var entries by remember { mutableStateOf<List<DiagLogEntry>>(emptyList()) }; var loading by remember { mutableStateOf(false) }; var uploading by remember { mutableStateOf(false) }; var sourceFilter by remember { mutableStateOf("all") }; var levelFilter by remember { mutableStateOf("all") }; var searchQuery by remember { mutableStateOf("") }; var notice by remember { mutableStateOf("") }; var errorMsg by remember { mutableStateOf("") }
     fun filterLocalEntries(): List<DiagLogEntry> {
-        val q = searchQuery.trim().lowercase()
+        val q = searchQuery.trim()
         return ClientDiagnosticsLogger.localEntries().filter { e ->
             (sourceFilter == "all" || e.source.equals(sourceFilter, ignoreCase = true)) &&
                 (levelFilter == "all" || e.level.equals(levelFilter, ignoreCase = true)) &&
                 (q.isEmpty() ||
-                    e.message.lowercase().contains(q) ||
-                    e.category.lowercase().contains(q) ||
-                    e.source.lowercase().contains(q) ||
-                    e.fields?.values?.any { it.lowercase().contains(q) } == true)
+                    e.message.contains(q, ignoreCase = true) ||
+                    e.category.contains(q, ignoreCase = true) ||
+                    e.source.contains(q, ignoreCase = true) ||
+                    e.fields?.values?.any { it.contains(q, ignoreCase = true) } == true)
         }.takeLast(250)
     }
     val canSyncDebugLogs = store.isConnected && store.supports("debug.logs")
@@ -48,8 +52,7 @@ fun DiagnosticsLogsSheet(store: PebbleStore, onDismiss: () -> Unit) {
                 Button(onClick = { scope.launch { uploading = true; notice = ""; val n = ClientDiagnosticsLogger.flushNow(includeRecentIfEmpty = true); notice = store.t("debugLogsUploaded", mapOf("n" to n)); uploading = false; loadLogs() } }, enabled = canSyncDebugLogs && !uploading, colors = ButtonDefaults.buttonColors(containerColor = p.accent, contentColor = p.onAccent)) { Text(store.t("debugLogsUploadBtn"), fontSize = PebbleFont.secondary) }
                 OutlinedButton(
                     onClick = {
-                        val fmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
-                        val text = entries.joinToString("\n") { e -> val ts = fmt.format(Date(e.ts))
+                        val text = entries.joinToString("\n") { e -> val ts = formatDiagTime(e.ts)
                             val src = formatDiagSource(store, e)
                             val fieldStr = e.fields?.entries?.sortedBy { it.key }
                                 ?.joinToString(" ") { "${it.key}=${it.value}" }
@@ -65,28 +68,33 @@ fun DiagnosticsLogsSheet(store: PebbleStore, onDismiss: () -> Unit) {
             }
             if (notice.isNotEmpty()) { Text(notice, color = p.text2, fontSize = PebbleFont.caption) }; if (errorMsg.isNotEmpty()) { Text(errorMsg, color = p.danger, fontSize = PebbleFont.caption) }; CardDivider()
             if (loading && entries.isEmpty()) { Row(modifier = Modifier.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { CircularProgressIndicator(strokeWidth = 2.dp); Text(store.t("loading"), color = p.mute, fontSize = PebbleFont.secondary) } } else if (entries.isEmpty()) { Text(store.t("debugLogsEmpty"), color = p.mute, fontSize = PebbleFont.secondary) } else { Unit;
-                val fmt = remember { SimpleDateFormat("HH:mm:ss.SSS", Locale.US) }
+                val reversedEntries = remember(entries) { entries.asReversed() }
                 LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) { Unit;
-                    items(entries.asReversed(), key = { "${it.seq}-${it.ts}-${it.category}" }) { entry ->
+                    items(reversedEntries, key = { "${it.seq}-${it.ts}-${it.category}" }, contentType = { "log" }) { entry ->
+                        val tsText = remember(entry.ts) { formatDiagTime(entry.ts) }
+                        val fieldStr = remember(entry.fields) {
+                            entry.fields?.entries?.sortedBy { it.key }
+                                ?.joinToString("  ") { "${it.key}=${it.value}" }
+                                .orEmpty()
+                        }
+                        val isError = entry.level.equals("error", ignoreCase = true)
+                        val isWarn = !isError && entry.level.equals("warn", ignoreCase = true)
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(fmt.format(Date(entry.ts)), color = p.mute, fontSize = PebbleFont.caption, fontFamily = MonoFont); TagPill(text = formatDiagSource(store, entry), bg = p.s2, fg = p.text2)
-                                val lvlBg = when (entry.level.lowercase()) {
-                                    "error" -> p.danger.copy(alpha = 0.16f)
-                                    "warn" -> p.busy.copy(alpha = 0.18f)
+                                Text(tsText, color = p.mute, fontSize = PebbleFont.caption, fontFamily = MonoFont); TagPill(text = formatDiagSource(store, entry), bg = p.s2, fg = p.text2)
+                                val lvlBg = when {
+                                    isError -> p.danger.copy(alpha = 0.16f)
+                                    isWarn -> p.busy.copy(alpha = 0.18f)
                                     else -> p.s2
                                 }
-                                val lvlFg = when (entry.level.lowercase()) {
-                                    "error" -> p.danger
-                                    "warn" -> p.busyInk
+                                val lvlFg = when {
+                                    isError -> p.danger
+                                    isWarn -> p.busyInk
                                     else -> p.text2
                                 }
                                 TagPill(text = entry.level.uppercase(), bg = lvlBg, fg = lvlFg); Text(entry.category, color = p.mute, fontSize = PebbleFont.caption, fontFamily = MonoFont)
                             }
                             Text(entry.message, color = p.text, fontSize = PebbleFont.secondary)
-                            val fieldStr = entry.fields?.entries?.sortedBy { it.key }
-                                ?.joinToString("  ") { "${it.key}=${it.value}" }
-                                .orEmpty()
                             if (fieldStr.isNotEmpty()) { Text(fieldStr, color = p.mute, fontSize = PebbleFont.caption, fontFamily = MonoFont) }; CardDivider()
                         }
                     }

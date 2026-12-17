@@ -8,11 +8,33 @@ import ai.pebble.android.ui.chat.taskDeviceLabel; import ai.pebble.android.ui.ch
 private data class IntranetDeviceChoice(val target: String, val label: String)
 @OptIn(ExperimentalLayoutApi::class) @Composable
 internal fun StageNewTabView(store: PebbleStore, botId: String, canUseFiles: Boolean, canUseTerminal: Boolean = false, inWideStage: Boolean, onOpenTerminal: (() -> Unit)? = null, onOpenFiles: () -> Unit, onOpenAllScreens: () -> Unit, onOpenDesktop: (target: String?, label: String?) -> Unit, onOpenTask: (BotTask) -> Unit, onOpenRipple: (Ripple) -> Unit = {}, onOpenBrowser: ((target: String, port: Int, deviceName: String?, title: String?, path: String) -> Unit)? = null, modifier: Modifier = Modifier) { Unit;
-    val p = LocalPalette.current; val scope = rememberCoroutineScope(); var showingSubBots by remember(botId) { mutableStateOf(false) }; var discoveredServices by remember { mutableStateOf<List<IntranetServiceItem>>(emptyList()) }; var hiddenPorts by remember { mutableStateOf<List<Int>>(emptyList()) }; var loadingServices by remember { mutableStateOf(false) }; var manualTarget by remember { mutableStateOf("local") }; var manualPort by remember { mutableStateOf("") }; var manualPath by remember { mutableStateOf("/") }; var deviceMenuOpen by remember { mutableStateOf(false) }; val bot = remember(botId, store.bots) { store.bots.firstOrNull { it.id == botId } }; val defaultManualTarget = remember(bot?.projectTarget, bot?.desktopTarget, store.activeDesktopTarget.target) { val raw = bot?.projectTarget?.takeIf { it.isNotBlank() } ?: bot?.desktopTarget?.takeIf { it.isNotBlank() } ?: store.activeDesktopTarget.target; store.normalizeDeviceTargetForIntranet(raw) }
+    val p = LocalPalette.current; val scope = rememberCoroutineScope(); var showingSubBots by remember(botId) { mutableStateOf(false) }; var discoveredServices by remember { mutableStateOf<List<IntranetServiceItem>>(emptyList()) }; var hiddenPorts by remember { mutableStateOf<List<Int>>(emptyList()) }; var loadingServices by remember { mutableStateOf(false) }; var manualTarget by remember { mutableStateOf("local") }; var manualPort by remember { mutableStateOf("") }; var manualPath by remember { mutableStateOf("/") }; var deviceMenuOpen by remember { mutableStateOf(false) }; val bot = store.botById(botId); val defaultManualTarget = remember(bot?.projectTarget, bot?.desktopTarget, store.activeDesktopTarget.target) { val raw = bot?.projectTarget?.takeIf { it.isNotBlank() } ?: bot?.desktopTarget?.takeIf { it.isNotBlank() } ?: store.activeDesktopTarget.target; store.normalizeDeviceTargetForIntranet(raw) }
     LaunchedEffect(defaultManualTarget) { manualTarget = defaultManualTarget }
     suspend fun reloadIntranet(force: Boolean) { if (!store.isConnected || onOpenBrowser == null) return; loadingServices = true; runCatching { store.fetchIntranetServices(force = force) }.getOrNull()?.let { res -> discoveredServices = res.services.orEmpty(); hiddenPorts = res.hiddenPorts.orEmpty() }; loadingServices = false }
     LaunchedEffect(store.isConnected, botId) { reloadIntranet(force = false) }
-    val deviceChoices = remember(store.clusterStatus, store.nodes, store.desktopTargets, discoveredServices, store.langRevision) { val out = ArrayList<IntranetDeviceChoice>(); val seen = HashSet<String>(); fun add(rawTarget: String, rawLabel: String?) { val norm = store.normalizeDeviceTargetForIntranet(rawTarget); if (norm.isEmpty() || !seen.add(norm)) return; val lbl = rawLabel?.trim()?.takeIf { it.isNotEmpty() } ?: store.deviceDisplayNameForIntranet(norm); out.add(IntranetDeviceChoice(norm, lbl)) }; store.clusterStatus?.hosts.orEmpty().forEach { h -> add("host:${h.hostId}", h.name) }; store.nodes.forEach { n -> add(n.id, n.name) }; discoveredServices.forEach { s -> add(s.target, s.deviceName) }; if (out.isEmpty()) { add(store.effectiveSelfDesktopTarget, store.effectiveSelfDeviceName) }; out }; val allTasks = store.tasks[botId].orEmpty(); val orderedTasks = allTasks.filter { it.isActive } + allTasks.filter { it.isTerminal }; val allRipples = store.ripples[botId].orEmpty(); val orderedRipples = allRipples.filter { it.isActive } + allRipples.filterNot { it.isActive }; val totalSubBotItems = orderedTasks.size + orderedRipples.size; val activeSubBotItems = orderedTasks.count { it.isActive } + orderedRipples.count { it.isActive }
+    val deviceChoices = remember(store.clusterStatus, store.nodes, store.desktopTargets, discoveredServices, store.langRevision) { val out = ArrayList<IntranetDeviceChoice>(); val seen = HashSet<String>(); fun add(rawTarget: String, rawLabel: String?) { val norm = store.normalizeDeviceTargetForIntranet(rawTarget); if (norm.isEmpty() || !seen.add(norm)) return; val lbl = rawLabel?.trim()?.takeIf { it.isNotEmpty() } ?: store.deviceDisplayNameForIntranet(norm); out.add(IntranetDeviceChoice(norm, lbl)) }; store.clusterStatus?.hosts.orEmpty().forEach { h -> add("host:${h.hostId}", h.name) }; store.nodes.forEach { n -> add(n.id, n.name) }; discoveredServices.forEach { s -> add(s.target, s.deviceName) }; if (out.isEmpty()) { add(store.effectiveSelfDesktopTarget, store.effectiveSelfDeviceName) }; out }
+    val allTasks = store.tasks[botId].orEmpty()
+    val (orderedTasks, activeTasksCount) = remember(allTasks) {
+        val active = ArrayList<BotTask>()
+        val terminal = ArrayList<BotTask>()
+        for (t in allTasks) {
+            if (t.isActive) active.add(t) else if (t.isTerminal) terminal.add(t)
+        }
+        val combined = ArrayList<BotTask>(active.size + terminal.size).apply { addAll(active); addAll(terminal) }
+        combined to active.size
+    }
+    val allRipples = store.ripples[botId].orEmpty()
+    val (orderedRipples, activeRipplesCount) = remember(allRipples) {
+        val active = ArrayList<Ripple>()
+        val inactive = ArrayList<Ripple>()
+        for (r in allRipples) {
+            if (r.isActive) active.add(r) else inactive.add(r)
+        }
+        val combined = ArrayList<Ripple>(active.size + inactive.size).apply { addAll(active); addAll(inactive) }
+        combined to active.size
+    }
+    val totalSubBotItems = orderedTasks.size + orderedRipples.size
+    val activeSubBotItems = activeTasksCount + activeRipplesCount
     val subBotsSummary = when {
         totalSubBotItems == 0 -> store.t("stageSubBotsTabDesc")
         activeSubBotItems > 0 -> store.t("stageSubBotsActiveSummary", mapOf("active" to activeSubBotItems, "total" to totalSubBotItems))

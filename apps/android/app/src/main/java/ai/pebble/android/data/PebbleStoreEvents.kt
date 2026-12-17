@@ -39,7 +39,67 @@ internal fun PebbleStore.startStreamImpl(url: String, tok: String) {
     )
 }
 internal fun PebbleStore.appendTaskToolStep(taskId: String, p: JsonObject) { val current = taskEvents[taskId].orEmpty(); val next = mergeTaskToolEvent(current, taskId, p); if (next !== current) { taskEvents[taskId] = next } }
-private fun recentToolsForTurn(turn: LiveTurn?, fallbackTool: String? = null): List<String> { val out = mutableListOf<String>(); fun append(raw: String?) { val t = raw?.trim().orEmpty(); if (t.isEmpty()) return; val compact = if (t.length > 32) t.take(31) + "…" else t; if (out.lastOrNull() != compact) { out.add(compact); if (out.size > 5) out.removeAt(0) } }; turn?.steps?.sortedBy { it.seq }?.forEach { append(it.tool) }; append(turn?.lastTool); append(fallbackTool); return out }
+internal inline fun <T> insertBySeqOrdered(
+    existing: List<T>?,
+    item: T,
+    replaceOnDuplicate: Boolean,
+    crossinline seqOf: (T) -> Long,
+): List<T> {
+    if (existing.isNullOrEmpty()) return listOf(item)
+    val itemSeq = seqOf(item)
+    val lastSeq = seqOf(existing[existing.size - 1])
+    if (itemSeq > lastSeq) {
+        val out = ArrayList<T>(existing.size + 1)
+        out.addAll(existing)
+        out.add(item)
+        return out
+    }
+    var lo = 0
+    var hi = existing.size - 1
+    while (lo <= hi) {
+        val mid = (lo + hi) ushr 1
+        val midSeq = seqOf(existing[mid])
+        when {
+            midSeq < itemSeq -> lo = mid + 1
+            midSeq > itemSeq -> hi = mid - 1
+            else -> {
+                if (!replaceOnDuplicate) return existing
+                val out = ArrayList<T>(existing.size)
+                out.addAll(existing)
+                out[mid] = item
+                return out
+            }
+        }
+    }
+    val out = ArrayList<T>(existing.size + 1)
+    out.addAll(existing)
+    out.add(lo, item)
+    return out
+}
+private fun recentToolsForTurn(turn: LiveTurn?, fallbackTool: String? = null): List<String> {
+    val out = ArrayList<String>(6)
+    fun append(raw: String?) {
+        val t = raw?.trim().orEmpty()
+        if (t.isEmpty()) return
+        val compact = if (t.length > 32) t.take(31) + "…" else t
+        if (out.isEmpty() || out[out.size - 1] != compact) {
+            out.add(compact)
+            if (out.size > 5) out.removeAt(0)
+        }
+    }
+    val steps = turn?.steps
+    if (!steps.isNullOrEmpty()) {
+        var sorted = true
+        for (i in 1 until steps.size) {
+            if (steps[i].seq < steps[i - 1].seq) { sorted = false; break }
+        }
+        val ordered = if (sorted) steps else steps.sortedBy { it.seq }
+        for (s in ordered) append(s.tool)
+    }
+    append(turn?.lastTool)
+    append(fallbackTool)
+    return out
+}
 internal fun PebbleStore.syncBotActivityNotification(botId: String, preferredCloneTaskId: String? = null, completedSteps: Int = 0, completedSummary: String? = null) {
     if (botId.isBlank()) return; val botIdx = botIndexOf(botId); val bot = bots.getOrNull(botIdx); val botName = bot?.displayName ?: botId
     val plan = cloneActivity.resolveNotificationPlan(
@@ -123,13 +183,14 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
             if (type == "routine_run") { val run = runCatching { HubJson.decodeFromJsonElement<RoutineRun>(p) }.getOrNull(); val bid = p["botId"]?.asDisplayString().orEmpty(); if (run != null && run.status == "error" && bid.isNotEmpty() && (!inForeground || activeChat != bid)) { val botIdx = botIndexOf(bid); val botObj = bots.getOrNull(botIdx); val botName = botObj?.displayName ?: bid; val rtName = (run.routineName ?: run.routineId).orEmpty().trim(); val subtitle = if (rtName.isEmpty()) null else L.t("rtRunErrorTitle", mapOf("name" to rtName)); val title = if (subtitle == null) botName else "$botName · $subtitle"; val errBody = plainPreview(run.error.orEmpty().trim()).ifEmpty { L.t("rtStatusError") }; NotificationHelper.showBotMessageAlert(context = appContext, id = "routine-err-${run.id}", botId = bid, title = title, body = errBody, botName = botName, botAvatar = botObj?.avatar, botColor = botObj?.color, botIndex = botIdx, subtitle = subtitle) } }
             val bid = p["botId"]?.asDisplayString() ?: return
             scope.launch {
-                runCatching { ApiClient(url, tok).call<RoutinesResp>("/api/bots/${encodeURIComponent(bid)}/routines") }
+                val client = if (url == baseURL && tok == authToken) api else ApiClient(url, tok)
+                runCatching { client.call<RoutinesResp>("/api/bots/${encodeURIComponent(bid)}/routines") }
                     .getOrNull()?.routines?.let { list -> if (seq == connSeq) { routines[bid] = list.map { item -> if (item.botId.isNullOrBlank()) item.copy(botId = bid) else item }; syncBotRoutineErrorCount(bid) } }
             }
         }
         "task_created" -> { val task = runCatching { HubJson.decodeFromJsonElement<BotTask>(p) }.getOrNull() ?: return; taskStreamText[task.id] = task.liveText.orEmpty(); upsertBotTask(task); syncBotActivityNotification(task.botId, preferredCloneTaskId = task.id); syncBackgroundService() }
         "task_updated" -> { val task = runCatching { HubJson.decodeFromJsonElement<BotTask>(p) }.getOrNull() ?: return; val prevStatus = tasks[task.botId]?.firstOrNull { it.id == task.id }?.status; val wasRunning = prevStatus == "running"; if (!task.isActive || task.status != "running") { taskTools.remove(task.id); taskStreamText.remove(task.id) } else if (!wasRunning && task.status == "running") { taskStreamText[task.id] = task.liveText.orEmpty() }; upsertBotTask(task); syncBotActivityNotification(task.botId, preferredCloneTaskId = task.id); syncBackgroundService() }
-        "task_event" -> { val ev = runCatching { HubJson.decodeFromJsonElement<BotTaskEvent>(p) }.getOrNull() ?: return; if (ev.taskId.isBlank()) return; val existing = taskEvents[ev.taskId].orEmpty().toMutableList(); val lastSeq = existing.lastOrNull()?.seq; if (lastSeq != null && ev.seq > lastSeq) { existing.add(ev) } else { val idx = existing.indexOfFirst { it.seq == ev.seq }; if (idx >= 0) { existing[idx] = ev } else { existing.add(ev); if (existing.size > 1) existing.sortBy { it.seq } } }; taskEvents[ev.taskId] = existing; if (ev.seq > (taskFetchedSeq[ev.taskId] ?: 0L)) { taskFetchedSeq[ev.taskId] = ev.seq } }
+        "task_event" -> { val ev = runCatching { HubJson.decodeFromJsonElement<BotTaskEvent>(p) }.getOrNull() ?: return; if (ev.taskId.isBlank()) return; taskEvents[ev.taskId] = insertBySeqOrdered(taskEvents[ev.taskId], ev, replaceOnDuplicate = true) { it.seq }; if (ev.seq > (taskFetchedSeq[ev.taskId] ?: 0L)) { taskFetchedSeq[ev.taskId] = ev.seq } }
         "task_completed" -> {
             val task = runCatching { HubJson.decodeFromJsonElement<BotTask>(p) }.getOrNull() ?: return
             upsertBotTask(task); cloneActivity.onTaskCompleted(task); taskTools.remove(task.id); taskStreamText.remove(task.id)
@@ -151,7 +212,7 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
         "turn_plan" -> { val bid = p["botId"]?.asDisplayString() ?: return; applyTurnPlanEvent(bid, p) }
         "task_tool_use" -> { val taskId = p["taskId"]?.asDisplayString() ?: return; val tool = p["tool"]?.asDisplayString().orEmpty(); taskTools[taskId] = tool; taskToolSeq[taskId] = (taskToolSeq[taskId] ?: 0) + 1; appendTaskToolStep(taskId, p); val botId = cloneActivity.onTaskToolUse(taskId = taskId, botIdHint = p["botId"]?.asDisplayString(), tool = tool); if (botId != null) { syncBotActivityNotification(botId, preferredCloneTaskId = taskId); syncBackgroundService() } }
         "ripple_created", "ripple_updated" -> { val ripple = runCatching { HubJson.decodeFromJsonElement<Ripple>(p) }.getOrNull() ?: return; upsertRipple(ripple); rippleEventSeq[ripple.id] = (rippleEventSeq[ripple.id] ?: 0) + 1 }
-        "ripple_post" -> { val post = runCatching { HubJson.decodeFromJsonElement<RipplePost>(p) }.getOrNull() ?: return; val list = ripplePosts[post.rippleId].orEmpty().toMutableList(); val lastSeq = list.lastOrNull()?.seq; if (lastSeq != null && post.seq > lastSeq) { list.add(post); ripplePosts[post.rippleId] = list } else if (list.none { it.seq == post.seq }) { list.add(post); if (list.size > 1) list.sortBy { it.seq }; ripplePosts[post.rippleId] = list }; rippleEventSeq[post.rippleId] = (rippleEventSeq[post.rippleId] ?: 0) + 1 }
+        "ripple_post" -> { val post = runCatching { HubJson.decodeFromJsonElement<RipplePost>(p) }.getOrNull() ?: return; val cur = ripplePosts[post.rippleId]; val next = insertBySeqOrdered(cur, post, replaceOnDuplicate = false) { it.seq }; if (next !== cur) ripplePosts[post.rippleId] = next; rippleEventSeq[post.rippleId] = (rippleEventSeq[post.rippleId] ?: 0) + 1 }
         "cache_probe_updated" -> { val job = runCatching { HubJson.decodeFromJsonElement<CacheProbeJob>(p) }.getOrNull() ?: return; upsertCacheProbeJob(job); if (job.isTerminal) { scope.launch { if (seq == connSeq) { runCatching { loadCacheWindows() } } } } }
         "local_embed_status" -> { val st = runCatching { HubJson.decodeFromJsonElement<LocalEmbedStatus>(p) }.getOrNull() ?: return; localEmbedStatus = st }
         "update_status" -> { val st = runCatching { HubJson.decodeFromJsonElement<UpdateStatus>(p) }.getOrNull() ?: return; updateStatus = st }

@@ -247,10 +247,11 @@ internal fun ProjectHistoryDiffSheet(store: PebbleStore, target: ProjectHistoryT
                                     }
                                 }
                                 if (diff.patch.isNotBlank()) {
+                                    val patchLines = remember(diff.patch) { diff.patch.lineSequence().take(400).toList() }
                                     Box(modifier = Modifier.fillMaxWidth().clip(PebbleDimens.rowShape).background(p.s1).horizontalScroll(rememberScrollState()) .padding(10.dp)) { Unit;
                                         SelectionContainer {
                                             Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                                diff.patch.lineSequence().take(400).forEach { line ->
+                                                patchLines.forEach { line ->
                                                     val lineColor = when {
                                                         line.startsWith("+") && !line.startsWith("+++") -> p.sageInk; line.startsWith("-") && !line.startsWith("---") -> p.danger
                                                         line.startsWith("@@") -> p.lilacInk

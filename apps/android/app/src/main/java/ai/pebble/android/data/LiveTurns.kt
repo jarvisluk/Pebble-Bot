@@ -66,10 +66,31 @@ private fun mergeLiveSegments(
     existing: List<LiveTurnSegment>?,
     incoming: List<LiveTurnSegment>?,
 ): List<LiveTurnSegment>? {
-    val inc = incoming.orEmpty().filter { it.text.isNotBlank() }
+    if (incoming.isNullOrEmpty()) return existing
+    var allNonBlank = true
+    for (i in incoming.indices) {
+        if (incoming[i].text.isBlank()) { allNonBlank = false; break }
+    }
+    val inc = if (allNonBlank) incoming else incoming.filter { it.text.isNotBlank() }
     if (inc.isEmpty()) return existing
-    val cur = existing.orEmpty()
-    if (cur.isEmpty()) return inc.sortedBy { it.seq }.takeLast(MAX_LIVE_SEGMENTS)
+    var incSorted = true
+    for (i in 1 until inc.size) {
+        if (inc[i].seq <= inc[i - 1].seq) { incSorted = false; break }
+    }
+    val cur = existing
+    if (cur.isNullOrEmpty()) {
+        val ordered = if (incSorted) inc else inc.sortedBy { it.seq }
+        return if (ordered.size <= MAX_LIVE_SEGMENTS) ordered else ordered.takeLast(MAX_LIVE_SEGMENTS)
+    }
+    if (incSorted && inc[0].seq > cur[cur.size - 1].seq) {
+        val total = cur.size + inc.size
+        val out = ArrayList<LiveTurnSegment>(minOf(total, MAX_LIVE_SEGMENTS))
+        val skip = (total - MAX_LIVE_SEGMENTS).coerceAtLeast(0)
+        for (i in skip until cur.size) out.add(cur[i])
+        val incStart = (skip - cur.size).coerceAtLeast(0)
+        for (i in incStart until inc.size) out.add(inc[i])
+        return out
+    }
     val bySeq = LinkedHashMap<Long, LiveTurnSegment>(cur.size + inc.size)
     for (seg in cur) bySeq[seg.seq] = seg
     for (seg in inc) {
@@ -149,9 +170,25 @@ private fun mergeInterimFields(
 internal fun liveTurnStepsFromStatus(live: LiveTurn): List<LiveTurnStep> {
     val steps = live.steps
     if (!steps.isNullOrEmpty()) {
-        return steps
-            .filter { it.kind == "tool" || it.kind.isEmpty() }
-            .mapIndexed { i, s -> s.copy(seq = if (s.seq > 0L) s.seq else (i + 1).toLong()) }
+        var alreadyNormalized = true
+        for (i in steps.indices) {
+            val s = steps[i]
+            if ((s.kind != "tool" && s.kind.isNotEmpty()) || s.seq <= 0L) {
+                alreadyNormalized = false
+                break
+            }
+        }
+        if (alreadyNormalized) return steps
+        val out = ArrayList<LiveTurnStep>(steps.size)
+        var seqIdx = 0
+        for (i in steps.indices) {
+            val s = steps[i]
+            if (s.kind == "tool" || s.kind.isEmpty()) {
+                seqIdx += 1
+                out.add(if (s.seq > 0L) s else s.copy(seq = seqIdx.toLong()))
+            }
+        }
+        return out
     }
     val tools = live.tools ?: return emptyList()
     return tools.mapIndexed { i, tool ->
@@ -223,16 +260,38 @@ internal fun mergeLiveTurnStatus(existing: LiveTurn?, incoming: LiveTurn?): Live
     )
 }
 
-private fun mergeLiveSteps(
+internal fun mergeLiveSteps(
     existing: List<LiveTurnStep>,
     incoming: List<LiveTurnStep>,
 ): List<LiveTurnStep> {
     if (incoming.isEmpty()) return existing
     if (existing.isEmpty()) return incoming
+    var existingSortedSeq = existing[0].seq > 0L
+    if (existingSortedSeq) {
+        for (i in 1 until existing.size) {
+            val s = existing[i].seq
+            if (s <= existing[i - 1].seq) { existingSortedSeq = false; break }
+        }
+    }
+    if (existingSortedSeq) {
+        var prevSeq = existing[existing.size - 1].seq
+        var monotonicAppend = true
+        for (i in incoming.indices) {
+            val s = incoming[i].seq
+            if (s <= prevSeq) { monotonicAppend = false; break }
+            prevSeq = s
+        }
+        if (monotonicAppend) {
+            val out = ArrayList<LiveTurnStep>(existing.size + incoming.size)
+            out.addAll(existing)
+            out.addAll(incoming)
+            return out
+        }
+    }
     val bySeq = LinkedHashMap<Long, LiveTurnStep>(existing.size + incoming.size)
-    val unsequenced = mutableListOf<LiveTurnStep>()
+    var unsequenced: ArrayList<LiveTurnStep>? = null
     for (s in existing) {
-        if (s.seq > 0L) bySeq[s.seq] = s else unsequenced.add(s)
+        if (s.seq > 0L) bySeq[s.seq] = s else (unsequenced ?: ArrayList<LiveTurnStep>().also { unsequenced = it }).add(s)
     }
     for (s in incoming) {
         if (s.seq > 0L) {
@@ -243,11 +302,12 @@ private fun mergeLiveSteps(
                 bySeq[s.seq] = prev.copy(order = s.order)
             }
         } else {
-            unsequenced.add(s)
+            (unsequenced ?: ArrayList<LiveTurnStep>().also { unsequenced = it }).add(s)
         }
     }
     val sequenced = bySeq.values.sortedBy { it.seq }
-    return if (unsequenced.isEmpty()) sequenced else sequenced + unsequenced
+    val unseq = unsequenced
+    return if (unseq == null) sequenced else sequenced + unseq
 }
 
 internal fun reduceToolUseEvent(

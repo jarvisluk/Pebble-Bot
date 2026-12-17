@@ -58,7 +58,8 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
         "passkey" -> store.t("vaultKindPasskey")
         else -> if (item.subkind == "os_password") store.t("vaultKindOsPassword") else store.t("vaultKindApiEnv")
     }
-    fun copyValue(text: String) { if (text.isEmpty()) return; copyToClipboard(context, text); onError(""); onSaved(store.t("copied")) }; val subTabs = listOf(VaultSubTab.CREDENTIALS to store.t("vaultSubCredentials"), VaultSubTab.BRIDGE to store.t("vaultSubBridge"))
+    fun copyValue(text: String) { if (text.isEmpty()) return; copyToClipboard(context, text); onError(""); onSaved(store.t("copied")) }
+    val subTabs = remember(store.langRevision) { listOf(VaultSubTab.CREDENTIALS to store.t("vaultSubCredentials"), VaultSubTab.BRIDGE to store.t("vaultSubBridge")) }
     SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) { Unit; subTabs.forEachIndexed { idx, (sub, label) -> SegmentedButton(selected = router.vaultSubTab == sub, onClick = { router.vaultSubTab = sub }, shape = SegmentedButtonDefaults.itemShape(idx, subTabs.size), label = { Text(text = label, fontSize = PebbleFont.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }) } }
     if (router.vaultSubTab == VaultSubTab.BRIDGE) {
         SectionHeader(store.t("vaultExternalTitle"))
@@ -282,10 +283,10 @@ fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String)
         revealed.secret.recoveryCodes?.takeIf { it.isNotEmpty() }?.let { codes -> VaultSecretRow(label = store.t("vaultRecoveryCodesLabel", mapOf("count" to codes.size)), value = codes.joinToString(", "), copyTitle = store.t("copy"), onCopy = { onCopy(codes.joinToString("\n")) }) }
         revealed.item.passkeyRpId?.takeIf { it.isNotBlank() }?.let { rpId -> VaultSecretRow(label = store.t("vaultFieldPasskeyRpId"), value = rpId, copyTitle = store.t("copy"), onCopy = { onCopy(rpId) }) }
         revealed.item.passkeyCredentialId?.takeIf { it.isNotBlank() }?.let { credId -> VaultSecretRow(label = store.t("vaultPasskeyCredentialId"), value = credId, copyTitle = store.t("copy"), onCopy = { onCopy(credId) }) }
-        revealed.secret.passkeyPrivateKey?.takeIf { it.isNotBlank() }?.let { pk -> val preview = pk.lineSequence().take(2).joinToString(" ") + "…"; VaultSecretRow(label = store.t("vaultFieldPasskeyPrivateKey"), value = preview, copyTitle = store.t("copy"), onCopy = { onCopy(pk) }) }
-        revealed.secret.env?.takeIf { it.isNotEmpty() }?.let { env -> env.keys.sorted().forEach { key -> val v = env[key].orEmpty(); VaultSecretRow(label = key, value = v, copyTitle = store.t("copy"), onCopy = { onCopy(v) }) } }
+        revealed.secret.passkeyPrivateKey?.takeIf { it.isNotBlank() }?.let { pk -> val preview = remember(pk) { pk.lineSequence().take(2).joinToString(" ") + "…" }; VaultSecretRow(label = store.t("vaultFieldPasskeyPrivateKey"), value = preview, copyTitle = store.t("copy"), onCopy = { onCopy(pk) }) }
+        revealed.secret.env?.takeIf { it.isNotEmpty() }?.let { env -> val sortedKeys = remember(env) { env.keys.sorted() }; sortedKeys.forEach { key -> val v = env[key].orEmpty(); VaultSecretRow(label = key, value = v, copyTitle = store.t("copy"), onCopy = { onCopy(v) }) } }
         revealed.item.sshPublicKey?.takeIf { it.isNotBlank() }?.let { pub -> VaultSecretRow(label = store.t("vaultPublicKey"), value = pub, copyTitle = store.t("copy"), onCopy = { onCopy(pub) }) }
-        revealed.secret.privateKey?.takeIf { it.isNotBlank() }?.let { priv -> val preview = priv.lineSequence().take(2).joinToString(" ") + "…"; VaultSecretRow(label = store.t("vaultPrivateKey"), value = preview, copyTitle = store.t("copy"), onCopy = { onCopy(priv) }) }
+        revealed.secret.privateKey?.takeIf { it.isNotBlank() }?.let { priv -> val preview = remember(priv) { priv.lineSequence().take(2).joinToString(" ") + "…" }; VaultSecretRow(label = store.t("vaultPrivateKey"), value = preview, copyTitle = store.t("copy"), onCopy = { onCopy(priv) }) }
         revealed.secret.note?.takeIf { it.isNotBlank() }?.let { note -> Text(text = note, color = p.text2, fontSize = PebbleFont.caption) }
     }
 }

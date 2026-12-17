@@ -17,7 +17,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import android
     }
 }
 @Composable private fun DesktopGridTile(store: PebbleStore, client: DesktopGridClient, target: DesktopTarget, takeover: TakeoverRequest?, waking: Boolean, onFocus: () -> Unit, onWake: () -> Unit, modifier: Modifier = Modifier) { Unit;
-    val p = LocalPalette.current; val thumb = client.thumbs[target.id]; val liveState = client.targetStates[target.id]; val shape = RoundedCornerShape(14.dp); val isSleeping = liveState == "frozen" || liveState == "stopped" || target.isSleeping; val isOffline = !target.isOnline || liveState == "offline"; val isPermDenied = liveState == "permission_denied"; val botAccentHex = remember(target.screen?.botId, store.bots) { val bid = target.screen?.botId; if (bid.isNullOrBlank()) null else store.bots.firstOrNull { it.id == bid }?.color }
+    val p = LocalPalette.current; val thumb = client.thumbs[target.id]; val liveState = client.targetStates[target.id]; val shape = RoundedCornerShape(14.dp); val isSleeping = liveState == "frozen" || liveState == "stopped" || target.isSleeping; val isOffline = !target.isOnline || liveState == "offline"; val isPermDenied = liveState == "permission_denied"; val botAccentHex = target.screen?.botId?.takeIf { it.isNotBlank() }?.let { store.botById(it)?.color }
     val dotColor = remember(target, liveState, takeover, botAccentHex, p) {
         when {
             takeover != null -> p.busy; isOffline || isPermDenied -> p.danger; isSleeping -> p.stageMute; !botAccentHex.isNullOrBlank() -> colorFromHex(botAccentHex)

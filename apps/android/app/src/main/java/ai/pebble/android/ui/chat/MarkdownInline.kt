@@ -6,7 +6,13 @@ private val escapableChars = "\\`*_{}[]()#+-.!|>~$".toSet()
 private val trailingUrlPunct = ".,;:!?。，；：！？、）】」』》\"'".toSet() // i18n:allow-cjk
 private data class InlineCacheKey(val lang: String, val dark: Boolean, val colorValue: ULong, val src: String)
 private const val INLINE_CACHE_MAX = 512; private val inlineMarkdownCache = object : LinkedHashMap<InlineCacheKey, AnnotatedString>(INLINE_CACHE_MAX, 0.75f, true) { override fun removeEldestEntry(eldest: MutableMap.MutableEntry<InlineCacheKey, AnnotatedString>?): Boolean = size > INLINE_CACHE_MAX }
-private fun isWordChar(ch: Char?): Boolean = ch != null && (ch.isLetterOrDigit() || ch == '_')
+private val BOLD_SPAN = SpanStyle(fontWeight = FontWeight.Bold)
+private val ITALIC_SPAN = SpanStyle(fontStyle = FontStyle.Italic)
+private val BOLD_ITALIC_SPAN = SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)
+private val UNDERLINE_SPAN = SpanStyle(textDecoration = TextDecoration.Underline)
+private val SUP_SPAN = SpanStyle(fontSize = PebbleFont.caption, baselineShift = BaselineShift(0.35f))
+private val SUB_SPAN = SpanStyle(fontSize = PebbleFont.caption, baselineShift = BaselineShift(-0.22f))
+private fun isWordChar(ch: Char): Boolean = ch.isLetterOrDigit() || ch == '_'
 internal fun hasInlineMarkdownTrigger(src: String): Boolean {
     val n = src.length
     var i = 0
@@ -67,20 +73,46 @@ private fun findMatchingParen(src: String, openIdx: Int, limit: Int): Int? {
 }
 private fun findClosingDelim(src: String, from: Int, limit: Int, delim: Char, count: Int, checkWord: Boolean): Int? {
     var i = from
-    while (i <= limit - count) { if (src[i] == '\\' && i + 1 < limit) { i += 2; continue }; if (src[i] == '`') { var ticks = 0; while (i + ticks < limit && src[i + ticks] == '`') ticks += 1; val end = findCharRun(src, i + ticks, limit, '`', ticks); if (end != null) { i = end + ticks; continue } }; var ok = true; for (k in 0 until count) { if (src[i + k] != delim) { ok = false; break } }; if (ok) { val prev = if (i > 0) src[i - 1] else null; if (prev != null && !prev.isWhitespace()) { val next = if (i + count < limit) src[i + count] else null; if (!checkWord || !isWordChar(next)) return i } }; i += 1 }
+    while (i <= limit - count) {
+        if (src[i] == '\\' && i + 1 < limit) { i += 2; continue }
+        if (src[i] == '`') { var ticks = 0; while (i + ticks < limit && src[i + ticks] == '`') ticks += 1; val end = findCharRun(src, i + ticks, limit, '`', ticks); if (end != null) { i = end + ticks; continue } }
+        var ok = true
+        for (k in 0 until count) { if (src[i + k] != delim) { ok = false; break } }
+        if (ok && i > 0 && !src[i - 1].isWhitespace()) {
+            if (!checkWord || i + count >= limit || !isWordChar(src[i + count])) return i
+        }
+        i += 1
+    }
     return null
 }
-private fun splitTrailingPunct(url: String): Pair<String, String> {
-    var u = url; val trailing = StringBuilder()
-    while (u.isNotEmpty()) {
-        val last = u.last()
-        when {
-            last in trailingUrlPunct -> { trailing.insert(0, last); u = u.dropLast(1) }
-            last == ')' && u.count { it == ')' } > u.count { it == '(' } -> { trailing.insert(0, ')'); u = u.dropLast(1) }
-            else -> break
+internal fun splitTrailingPunct(url: String): Pair<String, String> {
+    var end = url.length
+    var parenBalance = Int.MIN_VALUE
+    while (end > 0) {
+        val last = url[end - 1]
+        if (last in trailingUrlPunct) {
+            end -= 1
+        } else if (last == ')') {
+            if (parenBalance == Int.MIN_VALUE) {
+                var bal = 0
+                for (k in 0 until end) {
+                    val c = url[k]
+                    if (c == ')') bal += 1 else if (c == '(') bal -= 1
+                }
+                parenBalance = bal
+            }
+            if (parenBalance > 0) {
+                end -= 1
+                parenBalance -= 1
+            } else {
+                break
+            }
+        } else {
+            break
         }
     }
-    return u to trailing.toString()
+    if (end == url.length) return url to ""
+    return url.substring(0, end) to url.substring(end)
 }
 internal fun isSafeUrl(url: String): Boolean { return WorkspaceLinkResolver.classifyHref(url, allowMailto = true) != MarkdownHrefKind.UNSAFE }
 internal fun buildInlineMarkdown(src: String, p: PebblePalette, baseColor: Color, depth: Int = 0, useCache: Boolean = true): AnnotatedString {
@@ -129,6 +161,14 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
     var unclosedMask = 0
     val codeBg = p.text.copy(alpha = if (p.dark) 0.08f else 0.06f)
     val mathPadSpan = SpanStyle(background = p.s1)
+    var cachedCodeSpan: SpanStyle? = null
+    fun codeSpan(): SpanStyle = cachedCodeSpan ?: SpanStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary, background = codeBg, color = baseColor).also { cachedCodeSpan = it }
+    var cachedLinkStyles: TextLinkStyles? = null
+    fun linkStyles(): TextLinkStyles = cachedLinkStyles ?: TextLinkStyles(style = SpanStyle(color = p.accent, textDecoration = TextDecoration.Underline)).also { cachedLinkStyles = it }
+    var cachedMediumLinkStyles: TextLinkStyles? = null
+    fun mediumLinkStyles(): TextLinkStyles = cachedMediumLinkStyles ?: TextLinkStyles(style = SpanStyle(color = p.accent, textDecoration = TextDecoration.Underline, fontWeight = FontWeight.Medium)).also { cachedMediumLinkStyles = it }
+    var cachedStrikeSpan: SpanStyle? = null
+    fun strikeSpan(): SpanStyle = cachedStrikeSpan ?: SpanStyle(textDecoration = TextDecoration.LineThrough, color = p.text2).also { cachedStrikeSpan = it }
     fun flushPlain() {
         if (plainBuf.isNotEmpty()) {
             withStyle(baseSpan) { append(plainBuf.toString()) }
@@ -176,7 +216,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                     for (k in cs until ce) { if (!cleaned[k].isWhitespace()) { allBlank = false; break } }
                     if (!allBlank) { cs += 1; ce -= 1 }
                 }
-                withStyle(SpanStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary, background = codeBg, color = baseColor)) {
+                withStyle(codeSpan()) {
                     append('\u2009')
                     append(cleaned, cs, ce)
                     append('\u2009')
@@ -196,7 +236,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                 val inner = anc.groupValues[3]
                 flushPlain()
                 if (isSafeUrl(href)) {
-                    withLink(LinkAnnotation.Url(url = href, styles = TextLinkStyles(style = SpanStyle(color = p.accent, textDecoration = TextDecoration.Underline, fontWeight = FontWeight.Medium)))) {
+                    withLink(LinkAnnotation.Url(url = href, styles = mediumLinkStyles())) {
                         appendInlineMarkdown(inner, 0, inner.length, p, p.accent, depth + 1)
                     }
                 } else {
@@ -212,13 +252,14 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                 if (tag in safeInlineTags) {
                     flushPlain()
                     when (tag) {
-                        "code", "kbd" -> withStyle(SpanStyle(fontFamily = MonoFont, fontSize = PebbleFont.secondary, background = codeBg, color = baseColor)) { append("\u2009$inner\u2009") }
-                        "sup", "sub" -> appendStyledString(inner, SpanStyle(fontSize = PebbleFont.caption, baselineShift = if (tag == "sup") BaselineShift(0.35f) else BaselineShift(-0.22f)))
+                        "code", "kbd" -> withStyle(codeSpan()) { append("\u2009$inner\u2009") }
+                        "sup" -> appendStyledString(inner, SUP_SPAN)
+                        "sub" -> appendStyledString(inner, SUB_SPAN)
                         "mark" -> appendStyledString(inner, SpanStyle(background = p.s2))
-                        "b", "strong" -> appendStyledString(inner, SpanStyle(fontWeight = FontWeight.Bold))
-                        "i", "em" -> appendStyledString(inner, SpanStyle(fontStyle = FontStyle.Italic))
-                        "s", "del" -> appendStyledString(inner, SpanStyle(textDecoration = TextDecoration.LineThrough, color = p.text2))
-                        "u" -> appendStyledString(inner, SpanStyle(textDecoration = TextDecoration.Underline))
+                        "b", "strong" -> appendStyledString(inner, BOLD_SPAN)
+                        "i", "em" -> appendStyledString(inner, ITALIC_SPAN)
+                        "s", "del" -> appendStyledString(inner, strikeSpan())
+                        "u" -> appendStyledString(inner, UNDERLINE_SPAN)
                     }
                     i += tagM.value.length
                     continue
@@ -228,7 +269,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
             if (autoM != null && autoM.range.last < end) {
                 val urlStr = autoM.groupValues[1]
                 flushPlain()
-                withLink(LinkAnnotation.Url(url = urlStr, styles = TextLinkStyles(style = SpanStyle(color = p.accent, textDecoration = TextDecoration.Underline)))) { append(urlStr) }
+                withLink(LinkAnnotation.Url(url = urlStr, styles = linkStyles())) { append(urlStr) }
                 i += autoM.value.length
                 continue
             }
@@ -243,7 +284,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                     flushPlain()
                     val label = if (alt.isEmpty()) L.t("mdImageFallback") else L.t("mdImageFallbackAlt", mapOf("alt" to alt))
                     if (isSafeUrl(urlStr)) {
-                        withLink(LinkAnnotation.Url(url = urlStr, styles = TextLinkStyles(style = SpanStyle(color = p.accent, textDecoration = TextDecoration.Underline)))) { append(label) }
+                        withLink(LinkAnnotation.Url(url = urlStr, styles = linkStyles())) { append(label) }
                     } else {
                         withStyle(SpanStyle(color = p.text2, background = p.s1)) { append(label) }
                     }
@@ -269,7 +310,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                     val urlStr = WorkspaceLinkResolver.parseLinkTarget(cleaned.substring(closeB + 2, closeP))
                     if (isSafeUrl(urlStr)) {
                         flushPlain()
-                        withLink(LinkAnnotation.Url(url = urlStr, styles = TextLinkStyles(style = SpanStyle(color = p.accent, textDecoration = TextDecoration.Underline, fontWeight = FontWeight.Medium)))) {
+                        withLink(LinkAnnotation.Url(url = urlStr, styles = mediumLinkStyles())) {
                             appendInlineMarkdown(cleaned, i + 1, closeB, p, p.accent, depth + 1)
                         }
                         i = closeP + 1
@@ -303,11 +344,11 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
         if (i + 3 < end && ((ch == '*' && cleaned[i + 1] == '*' && cleaned[i + 2] == '*') || (ch == '_' && cleaned[i + 1] == '_' && cleaned[i + 2] == '_')) && !cleaned[i + 3].isWhitespace()) {
             val isUnder = ch == '_'
             val bit = if (isUnder) UNCLOSED_UNDER3 else UNCLOSED_STAR3
-            if ((unclosedMask and bit) == 0 && (!isUnder || !isWordChar(if (i > start) cleaned[i - 1] else null))) {
+            if ((unclosedMask and bit) == 0 && (!isUnder || i <= start || !isWordChar(cleaned[i - 1]))) {
                 val closeEnd = findClosingDelim(cleaned, i + 3, end, ch, 3, isUnder)
                 if (closeEnd != null) {
                     flushPlain()
-                    appendStyledRange(i + 3, closeEnd, SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic))
+                    appendStyledRange(i + 3, closeEnd, BOLD_ITALIC_SPAN)
                     i = closeEnd + 3
                     continue
                 } else {
@@ -318,11 +359,11 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
         if (i + 2 < end && ((ch == '*' && cleaned[i + 1] == '*') || (ch == '_' && cleaned[i + 1] == '_')) && !cleaned[i + 2].isWhitespace()) {
             val isUnder = ch == '_'
             val bit = if (isUnder) UNCLOSED_UNDER2 else UNCLOSED_STAR2
-            if ((unclosedMask and bit) == 0 && (!isUnder || !isWordChar(if (i > start) cleaned[i - 1] else null))) {
+            if ((unclosedMask and bit) == 0 && (!isUnder || i <= start || !isWordChar(cleaned[i - 1]))) {
                 val closeEnd = findClosingDelim(cleaned, i + 2, end, ch, 2, isUnder)
                 if (closeEnd != null) {
                     flushPlain()
-                    appendStyledRange(i + 2, closeEnd, SpanStyle(fontWeight = FontWeight.Bold))
+                    appendStyledRange(i + 2, closeEnd, BOLD_SPAN)
                     i = closeEnd + 2
                     continue
                 } else {
@@ -335,7 +376,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                 val closeEnd = findClosingDelim(cleaned, i + 2, end, '~', 2, false)
                 if (closeEnd != null) {
                     flushPlain()
-                    appendStyledRange(i + 2, closeEnd, SpanStyle(textDecoration = TextDecoration.LineThrough, color = p.text2))
+                    appendStyledRange(i + 2, closeEnd, strikeSpan())
                     i = closeEnd + 2
                     continue
                 } else {
@@ -346,11 +387,11 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
         if ((ch == '*' || ch == '_') && i + 1 < end && !cleaned[i + 1].isWhitespace() && cleaned[i + 1] != ch) {
             val isUnder = ch == '_'
             val bit = if (isUnder) UNCLOSED_UNDER1 else UNCLOSED_STAR1
-            if ((unclosedMask and bit) == 0 && (!isUnder || !isWordChar(if (i > start) cleaned[i - 1] else null))) {
+            if ((unclosedMask and bit) == 0 && (!isUnder || i <= start || !isWordChar(cleaned[i - 1]))) {
                 val closeEnd = findClosingDelim(cleaned, i + 1, end, ch, 1, isUnder)
                 if (closeEnd != null) {
                     flushPlain()
-                    appendStyledRange(i + 1, closeEnd, SpanStyle(fontStyle = FontStyle.Italic))
+                    appendStyledRange(i + 1, closeEnd, ITALIC_SPAN)
                     i = closeEnd + 1
                     continue
                 } else {
@@ -366,7 +407,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                 val (cleanUrl, trailing) = splitTrailingPunct(rawUrl)
                 if (cleanUrl.length > 8) {
                     flushPlain()
-                    withLink(LinkAnnotation.Url(url = cleanUrl, styles = TextLinkStyles(style = SpanStyle(color = p.accent, textDecoration = TextDecoration.Underline)))) { append(cleanUrl) }
+                    withLink(LinkAnnotation.Url(url = cleanUrl, styles = linkStyles())) { append(cleanUrl) }
                     plainBuf.append(trailing)
                     i = urlEnd
                     continue

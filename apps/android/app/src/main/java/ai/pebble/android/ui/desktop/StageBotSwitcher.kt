@@ -17,11 +17,8 @@ import androidx.compose.foundation.layout.Arrangement; import androidx.compose.f
 }
 @Composable internal fun StageBotSwitcher(store: PebbleStore, selectedBotId: String?, onSelectBot: (String) -> Unit, modifier: Modifier = Modifier, avatarOnly: Boolean = false) {
     val p = LocalPalette.current; var expanded by remember { mutableStateOf(false) }
-    val currentIndex = remember(selectedBotId, store.bots) {
-        if (selectedBotId.isNullOrEmpty()) -1
-        else store.bots.indexOfFirst { it.id == selectedBotId }
-    }
-    val currentBot = currentIndex.takeIf { it >= 0 }?.let { store.bots[it] }
+    val currentIndex = if (selectedBotId.isNullOrEmpty()) -1 else store.botIndexOf(selectedBotId)
+    val currentBot = if (selectedBotId.isNullOrEmpty()) null else store.botById(selectedBotId)
     if (currentBot == null) { Text(text = store.t("stageOpenWorkspace"), color = p.text, fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = modifier); return }
     val switchLabel = store.t("deskSwitchBot")
     Box(modifier = modifier) {

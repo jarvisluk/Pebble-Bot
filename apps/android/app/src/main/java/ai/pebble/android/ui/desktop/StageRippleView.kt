@@ -10,10 +10,48 @@ private fun canLandMember(m: BotTask): Boolean =
     m.isolation == "worktree" &&
         !m.worktreePath.isNullOrBlank() &&
         (m.status == "completed" || m.status == "waiting" || m.status == "paused_quota")
-private val rippleCodeFenceRegex = Regex("```[\\s\\S]*?```"); private val rippleMdCharsRegex = Regex("[#>*_`]"); private val rippleWhitespaceRegex = Regex("\\s+"); private fun firstReadableLine(raw: String?, maxLen: Int = 110): String { val cleaned = raw.orEmpty().replace(rippleCodeFenceRegex, " ").replace(rippleMdCharsRegex, " ").replace(rippleWhitespaceRegex, " ").trim(); if (cleaned.isEmpty()) return ""; return if (cleaned.length <= maxLen) cleaned else cleaned.take(maxLen - 1) + "…" }; private fun memberDisplayName(m: BotTask): String { val alias = m.alias.orEmpty().trim(); val title = m.title.orEmpty().trim(); if (title.isNotEmpty() && title != "@$alias" && title != alias) return title; if (alias.isNotEmpty()) return alias; return m.displayTitle }
+internal fun firstReadableLine(raw: String?, maxLen: Int = 110): String {
+    if (raw.isNullOrEmpty() || maxLen <= 0) return ""
+    val n = raw.length
+    val sb = StringBuilder(minOf(maxLen, n))
+    var i = 0
+    var needSpace = false
+    while (i < n) {
+        if (i + 2 < n && raw[i] == '`' && raw[i + 1] == '`' && raw[i + 2] == '`') {
+            val closeIdx = raw.indexOf("```", i + 3)
+            if (closeIdx >= 0) {
+                if (sb.isNotEmpty()) needSpace = true
+                i = closeIdx + 3
+                continue
+            }
+        }
+        val ch = raw[i]
+        if (ch == '#' || ch == '>' || ch == '*' || ch == '_' || ch == '`' || ch.isWhitespace()) {
+            if (sb.isNotEmpty()) needSpace = true
+            i += 1
+            continue
+        }
+        if (needSpace) {
+            if (sb.length >= maxLen) {
+                sb.setCharAt(maxLen - 1, '…')
+                return sb.toString()
+            }
+            sb.append(' ')
+            needSpace = false
+        }
+        if (sb.length >= maxLen) {
+            sb.setCharAt(maxLen - 1, '…')
+            return sb.toString()
+        }
+        sb.append(ch)
+        i += 1
+    }
+    return sb.toString()
+}
+private fun memberDisplayName(m: BotTask): String { val alias = m.alias.orEmpty().trim(); val title = m.title.orEmpty().trim(); if (title.isNotEmpty() && title != "@$alias" && title != alias) return title; if (alias.isNotEmpty()) return alias; return m.displayTitle }
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class) @Composable
 internal fun StageRippleView(store: PebbleStore, botId: String, rippleId: String, inWideStage: Boolean, onOpenTask: (BotTask) -> Unit, modifier: Modifier = Modifier) { Unit;
-    val p = LocalPalette.current; val scope = rememberCoroutineScope(); val botIndex = store.bots.indexOfFirst { it.id == botId }; val bot = if (botIndex >= 0) store.bots[botIndex] else null; val pal = p.bot(botId, botIndex.coerceAtLeast(0), bot?.color); var fallbackRipple by remember(botId, rippleId) { mutableStateOf<Ripple?>(null) }; val draftKey = rippleDraftKey(rippleId); var postDraft by remember(draftKey) { mutableStateOf(store.getChatDraft(draftKey)) }; val draftSyncToken = store.chatDraftSyncToken(draftKey); LaunchedEffect(draftKey, draftSyncToken) { val stored = store.getChatDraft(draftKey); if (postDraft != stored) { postDraft = stored } }
+    val p = LocalPalette.current; val scope = rememberCoroutineScope(); val botIndex = store.botIndexOf(botId); val bot = store.botById(botId); val pal = p.bot(botId, botIndex.coerceAtLeast(0), bot?.color); var fallbackRipple by remember(botId, rippleId) { mutableStateOf<Ripple?>(null) }; val draftKey = rippleDraftKey(rippleId); var postDraft by remember(draftKey) { mutableStateOf(store.getChatDraft(draftKey)) }; val draftSyncToken = store.chatDraftSyncToken(draftKey); LaunchedEffect(draftKey, draftSyncToken) { val stored = store.getChatDraft(draftKey); if (postDraft != stored) { postDraft = stored } }
     var posting by remember(botId, rippleId) { mutableStateOf(false) }; var busyAction by remember(botId, rippleId) { mutableStateOf(false) }; var err by remember(botId, rippleId) { mutableStateOf("") }; var notice by remember(botId, rippleId) { mutableStateOf("") }; var landConflicts by remember(botId, rippleId) { mutableStateOf<List<String>>(emptyList()) }; var landConflictBranch by remember(botId, rippleId) { mutableStateOf<String?>(null) }; var timelineOpen by remember(botId, rippleId) { mutableStateOf(false) }; var moreMenuOpen by remember(botId, rippleId) { mutableStateOf(false) }; var showDetailsDialog by remember(botId, rippleId) { mutableStateOf(false) }; var showCloseDialog by remember(botId, rippleId) { mutableStateOf(false) }; var closeCleanupWorktrees by remember(botId, rippleId) { mutableStateOf(true) }; var landMemberTarget by remember(botId, rippleId) { mutableStateOf<BotTask?>(null) }
     var landMemberRemoveWorktree by remember(botId, rippleId) { mutableStateOf(true) }; var showAddMember by remember(botId, rippleId) { mutableStateOf(false) }; var addAlias by remember(botId, rippleId) { mutableStateOf("") }; var addRole by remember(botId, rippleId) { mutableStateOf("worker") }; var addIsolation by remember(botId, rippleId) { mutableStateOf("worktree") }; var addHarness by remember(botId, rippleId) { mutableStateOf("") }; var addModel by remember(botId, rippleId) { mutableStateOf("") }; var addForkFrom by remember(botId, rippleId) { mutableStateOf("") }; var addBrief by remember(botId, rippleId) { mutableStateOf("") }; var addingMember by remember(botId, rippleId) { mutableStateOf(false) }; var addErr by remember(botId, rippleId) { mutableStateOf("") }; val ripple = store.ripples[botId]?.firstOrNull { it.id == rippleId } ?: fallbackRipple
     val members = remember(store.tasks[botId], ripple?.members, rippleId) { val fromTasks = store.tasks[botId].orEmpty().filter { it.rippleId == rippleId }; val base = if (fromTasks.isNotEmpty()) fromTasks else ripple?.members.orEmpty(); base.sortedBy { it.createdAt.orEmpty() } }; val posts = store.ripplePosts[rippleId].orEmpty(); val live = ripple?.isActive == true; val workers = remember(members) { members.filter { !isReviewerRole(it.role) } }; val reviews = remember(members) { members.filter { isReviewerRole(it.role) } }; val blockedMembers = remember(members) { members.filter { isSubBotBlocked(it.status) } }; val landableMembers = remember(members) { members.filter { canLandMember(it) } }; val completedWorkersCount = remember(workers) { workers.count { it.status == "completed" } }; val runningReviewsCount = remember(reviews) { reviews.count { isSubBotRunning(it.status) } }; val runningAnyCount = remember(members) { members.count { isSubBotRunning(it.status) } }; suspend fun refreshIncremental() { val lastSeq = store.ripplePosts[rippleId]?.lastOrNull()?.seq ?: 0L; runCatching { store.fetchRipplePosts(rippleId, afterSeq = lastSeq, limit = 200) }; runCatching { store.fetchRipple(rippleId) }.onSuccess { updated -> fallbackRipple = updated; updated.members.orEmpty().forEach { store.upsertBotTask(it) } } }
