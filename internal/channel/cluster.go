@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -755,18 +756,25 @@ func (s *HTTPServer) maybeAutoFollowPeerUpdate(
 			continue
 		}
 		nativeMatch := obs.SelfBundleSupported && canPeerServeNative(obs, runtime.GOOS, runtime.GOARCH, selfTarget.Kind)
+		if mgr.IsPeerVersionSkipped(candV.Normalized) {
+			if !nativeMatch || mgr.IsPeerVersionPermanentlyFailed(candV.Normalized) {
+				continue
+			}
+			mgr.ClearPeerFailure(candV.Normalized)
+		}
 		if !foundBest {
 			bestPeer, bestObs, bestNative, foundBest = p, obs, nativeMatch, true
 			continue
 		}
 		bestV, _ := update.ParseVersion(bestObs.Version)
-		if cmp := update.Compare(candV, bestV); cmp > 0 || (cmp == 0 && nativeMatch && !bestNative) {
+		if (nativeMatch && !bestNative) || (nativeMatch == bestNative && update.Compare(candV, bestV) > 0) {
 			bestPeer, bestObs, bestNative = p, obs, nativeMatch
 		}
 	}
 	if !foundBest {
 		return
 	}
+	log.Printf("[update] mesh auto-follow selected peer=%s version=%s native=%v (self=%s)", bestPeer.ID, bestObs.Version, bestNative, selfVer)
 	idleSec := update.DefaultPeerIdleSeconds
 	idleWait := s.peerAutoUpdateIdleOverride
 	if idleWait > 0 {

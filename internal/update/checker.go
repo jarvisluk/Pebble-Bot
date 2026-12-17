@@ -210,6 +210,14 @@ func (c *Checker) Check(ctx context.Context, channel, proxyURL, cachedETag strin
 		info, etag, err := c.checkManifest(mctx, client, repo, ch, manifestURL, wb, cachedETag, cached, true)
 		cancel()
 		if err == nil {
+			if webBase != "" && strings.TrimSpace(c.CurrentVersion) != "" && (info == nil || !IsNewer(info.Version, c.CurrentVersion)) {
+				wctx, wcancel := stageContext(ctx, webStageTimeout)
+				winfo, wetag, werr := c.checkGitHubWeb(wctx, client, repo, ch, webBase, cachedETag, cached, true)
+				wcancel()
+				if werr == nil && winfo != nil && (info == nil || IsNewer(winfo.Version, info.Version)) {
+					return winfo, wetag, nil
+				}
+			}
 			return info, etag, nil
 		}
 		if ctx.Err() != nil {

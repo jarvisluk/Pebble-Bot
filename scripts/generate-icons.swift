@@ -333,11 +333,16 @@ if menubarOnly { print("Generated menu bar / tray icon assets successfully."); e
 let appleIconDir = "\(root)/apps/apple/Pebble/Assets.xcassets/AppIcon.appiconset"
 let androidDrawableDir = "\(root)/apps/android/app/src/main/res/drawable-nodpi"
 let webPublicDir = "\(root)/web/public"
+let siteDir = "\(root)/site"
 let macIconsetDir = "/tmp/pebble-AppIcon.iconset"
 
 try savePNG(renderFullBleedIcon(size: 1024, variant: .light), to: "\(appleIconDir)/icon.png")
 try savePNG(renderFullBleedIcon(size: 1024, variant: .dark), to: "\(appleIconDir)/icon-dark.png")
 try savePNG(renderFullBleedIcon(size: 1024, variant: .tinted), to: "\(appleIconDir)/icon-tinted.png")
+
+for macSize in [16, 32, 64, 128, 256, 512, 1024] {
+    try savePNG(renderMacOSSquircleIcon(size: macSize), to: "\(appleIconDir)/icon-mac-\(macSize).png")
+}
 
 try? FileManager.default.removeItem(atPath: macIconsetDir)
 for (pt, scale, name) in [
@@ -355,6 +360,13 @@ for (pt, scale, name) in [
 
 try savePNG(renderFullBleedIcon(size: 180, variant: .light), to: "\(webPublicDir)/apple-touch-icon.png")
 try savePNG(renderFullBleedIcon(size: 64, variant: .light), to: "\(webPublicDir)/favicon.png")
+
+if FileManager.default.fileExists(atPath: siteDir) {
+    try savePNG(renderFullBleedIcon(size: 180, variant: .light), to: "\(siteDir)/apple-touch-icon.png")
+    try savePNG(renderFullBleedIcon(size: 192, variant: .light), to: "\(siteDir)/favicon-192.png")
+    try savePNG(renderFullBleedIcon(size: 48, variant: .light), to: "\(siteDir)/favicon-48.png")
+    try savePNG(renderFullBleedIcon(size: 64, variant: .light), to: "\(siteDir)/favicon.png")
+}
 
 let pathD = PebbleSpec.bodySVGPathD()
 let eyeCxL = PebbleSpec.eyeEx - PebbleSpec.eyeGap / 2.0
@@ -387,7 +399,12 @@ let svg = """
 """
 try FileManager.default.createDirectory(atPath: webPublicDir, withIntermediateDirectories: true)
 try svg.write(toFile: "\(webPublicDir)/favicon.svg", atomically: true, encoding: .utf8)
+if FileManager.default.fileExists(atPath: siteDir) {
+    try svg.write(toFile: "\(siteDir)/favicon.svg", atomically: true, encoding: .utf8)
+}
 
 try savePNG(renderBackgroundOnly(size: 1024, dark: false), to: "\(androidDrawableDir)/ic_launcher_background_img.png")
+try savePNG(renderFullBleedIcon(size: 1024, variant: .splash, heroFraction: 0.50), to: "\(androidDrawableDir)/ic_launcher_foreground_img.png")
+try savePNG(renderFullBleedIcon(size: 1024, variant: .monochrome, heroFraction: 0.50), to: "\(androidDrawableDir)/ic_launcher_monochrome_img.png")
 
 print("Generated PNG/SVG assets successfully. pathD=\(pathD)")

@@ -31,7 +31,7 @@ type PeerApplyOptions struct {
 
 func isPermanentPeerFailure(code string) bool {
 	switch code {
-	case ErrCodeSelfUpdateUnsupported, ErrCodeNotWritable, ErrCodeVerifyFailed, ErrCodeInvalidLocalArtifact, ErrCodeAssetNotFound:
+	case ErrCodeSelfUpdateUnsupported, ErrCodeNotWritable, ErrCodeVerifyFailed, ErrCodeInvalidLocalArtifact:
 		return true
 	default:
 		return false
@@ -78,6 +78,27 @@ func (m *Manager) recordPeerAutoFailure(ver string, err error) {
 		rec.NextRetryAt = time.Now().Add(peerRetryBackoff(rec.Attempts))
 	}
 	m.peerFailures[ver] = rec
+}
+func (m *Manager) IsPeerVersionSkipped(ver string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.shouldSkipPeerAutoLocked(ver, time.Now())
+}
+func (m *Manager) IsPeerVersionPermanentlyFailed(ver string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.peerFailures == nil {
+		return false
+	}
+	rec, ok := m.peerFailures[ver]
+	return ok && rec.Permanent
+}
+func (m *Manager) ClearPeerFailure(ver string) {
+	m.mu.Lock()
+	if m.peerFailures != nil {
+		delete(m.peerFailures, ver)
+	}
+	m.mu.Unlock()
 }
 func (m *Manager) ClearPeerFailures() {
 	m.mu.Lock()
