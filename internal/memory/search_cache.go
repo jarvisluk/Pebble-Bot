@@ -160,6 +160,52 @@ func tokenizeUnicode61(s string) []string {
 	if s == "" {
 		return nil
 	}
+	// Fast path for pure ASCII strings (common case for English/code/identifiers
+	// and pre-lowercased FTS index payloads). Zero string copies for already-lowercase tokens.
+	isASCII := true
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			isASCII = false
+			break
+		}
+	}
+	if isASCII {
+		var out []string
+		var lowerBuf []byte
+		start := -1
+		hasUpper := false
+		for i := 0; i < len(s); i++ {
+			c := s[i]
+			if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' {
+				if start < 0 {
+					start = i
+					hasUpper = false
+				}
+			} else if c >= 'A' && c <= 'Z' {
+				if start < 0 {
+					start = i
+				}
+				hasUpper = true
+			} else if start >= 0 {
+				if !hasUpper {
+					out = append(out, s[start:i])
+				} else {
+					lowerBuf = appendLowerASCII(lowerBuf[:0], s[start:i])
+					out = append(out, string(lowerBuf))
+				}
+				start = -1
+			}
+		}
+		if start >= 0 {
+			if !hasUpper {
+				out = append(out, s[start:])
+			} else {
+				lowerBuf = appendLowerASCII(lowerBuf[:0], s[start:])
+				out = append(out, string(lowerBuf))
+			}
+		}
+		return out
+	}
 	var out []string
 	var buf []rune
 	for _, r := range s {
@@ -180,6 +226,17 @@ func tokenizeUnicode61(s string) []string {
 		out = append(out, string(buf))
 	}
 	return out
+}
+
+func appendLowerASCII(dst []byte, s string) []byte {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		dst = append(dst, c)
+	}
+	return dst
 }
 func extractTrigrams(s string, dst map[uint64]struct{}) {
 	if len(s) < 3 {

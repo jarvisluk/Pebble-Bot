@@ -107,11 +107,16 @@ func appendCBORHead(dst []byte, major byte, n uint64) []byte {
 	}
 }
 
-func (e Event) CanonicalBytes() ([]byte, error) {
+var canonicalBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 512)
+		return &b
+	},
+}
+
+func (e Event) appendCanonicalBytes(buf []byte) []byte {
 	payload := e.Payload
 	// Fixed 6-entry integer-keyed canonical CBOR map matching canonicalEventBody.
-	est := 64 + len(e.StreamID) + len(e.Kind) + len(payload)
-	buf := make([]byte, 0, est)
 	buf = append(buf, 0xa6) // map(6)
 	// 1: StreamID (text string)
 	buf = append(buf, 0x01)
@@ -138,18 +143,27 @@ func (e Event) CanonicalBytes() ([]byte, error) {
 	buf = append(buf, 0x06)
 	buf = appendCBORHead(buf, 2<<5, uint64(len(payload)))
 	buf = append(buf, payload...)
-	return buf, nil
+	return buf
+}
+
+func (e Event) CanonicalBytes() ([]byte, error) {
+	est := 64 + len(e.StreamID) + len(e.Kind) + len(e.Payload)
+	buf := make([]byte, 0, est)
+	return e.appendCanonicalBytes(buf), nil
 }
 func (e Event) ComputeID() ([32]byte, error) {
-	raw, err := e.CanonicalBytes()
-	if err != nil {
-		return [32]byte{}, err
+	bp := canonicalBufPool.Get().(*[]byte)
+	buf := e.appendCanonicalBytes((*bp)[:0])
+	sum := blake2b.Sum256(buf)
+	if cap(buf) <= 64*1024 {
+		*bp = buf[:0]
+		canonicalBufPool.Put(bp)
 	}
-	return blake2b.Sum256(raw), nil
+	return sum, nil
 }
-func eventSigInput(id [32]byte) []byte {
-	buf := make([]byte, len(eventSigDomain)+len(id))
-	copy(buf, eventSigDomain)
+func eventSigInput(id [32]byte) [len(eventSigDomain) + 32]byte {
+	var buf [len(eventSigDomain) + 32]byte
+	copy(buf[:], eventSigDomain)
 	copy(buf[len(eventSigDomain):], id[:])
 	return buf
 }
@@ -177,7 +191,8 @@ func SignEvent(priv ed25519.PrivateKey, streamID string, hlc HLC, kind string, p
 		return Event{}, fmt.Errorf("compute event id: %w", err)
 	}
 	ev.ID = id
-	ev.Sig = ed25519.Sign(priv, eventSigInput(id))
+	sigIn := eventSigInput(id)
+	ev.Sig = ed25519.Sign(priv, sigIn[:])
 	return ev, nil
 }
 func VerifyEvent(ev Event) error {
@@ -200,7 +215,8 @@ func VerifyEvent(ev Event) error {
 	if len(ev.Sig) != ed25519.SignatureSize {
 		return ErrInvalidSignature
 	}
-	if !ed25519.Verify(ed25519.PublicKey(ev.AuthorPeer[:]), eventSigInput(ev.ID), ev.Sig) {
+	sigIn := eventSigInput(ev.ID)
+	if !ed25519.Verify(ed25519.PublicKey(ev.AuthorPeer[:]), sigIn[:], ev.Sig) {
 		return ErrInvalidSignature
 	}
 	return nil

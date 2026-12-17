@@ -22,15 +22,39 @@ func (idx *idIndex) load(sorted [][32]byte) {
 	idx.fullFP = computeFingerprint16(copied)
 	idx.initialized = true
 }
+func searchIDIndex(ids [][32]byte, target [32]byte) int {
+	lo, hi := 0, len(ids)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if bytes.Compare(ids[mid][:], target[:]) < 0 {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return lo
+}
+
+func searchIDIndexBytes(ids [][32]byte, target []byte) int {
+	lo, hi := 0, len(ids)
+	for lo < hi {
+		mid := int(uint(lo+hi) >> 1)
+		if bytes.Compare(ids[mid][:], target) < 0 {
+			lo = mid + 1
+		} else {
+			hi = mid
+		}
+	}
+	return lo
+}
+
 func (idx *idIndex) add(id [32]byte) {
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
 	if !idx.initialized {
 		return
 	}
-	i := sort.Search(len(idx.ids), func(i int) bool {
-		return bytes.Compare(idx.ids[i][:], id[:]) >= 0
-	})
+	i := searchIDIndex(idx.ids, id)
 	if i < len(idx.ids) && idx.ids[i] == id {
 		return
 	}
@@ -52,9 +76,7 @@ func (idx *idIndex) addBatch(ids [][32]byte) {
 	}
 	if len(ids) == 1 {
 		id := ids[0]
-		i := sort.Search(len(idx.ids), func(i int) bool {
-			return bytes.Compare(idx.ids[i][:], id[:]) >= 0
-		})
+		i := searchIDIndex(idx.ids, id)
 		if i < len(idx.ids) && idx.ids[i] == id {
 			return
 		}
@@ -68,9 +90,7 @@ func (idx *idIndex) addBatch(ids [][32]byte) {
 	}
 	toAdd := make([][32]byte, 0, len(ids))
 	for _, id := range ids {
-		if i := sort.Search(len(idx.ids), func(i int) bool {
-			return bytes.Compare(idx.ids[i][:], id[:]) >= 0
-		}); i < len(idx.ids) && idx.ids[i] == id {
+		if i := searchIDIndex(idx.ids, id); i < len(idx.ids) && idx.ids[i] == id {
 			continue
 		}
 		toAdd = append(toAdd, id)
@@ -110,15 +130,11 @@ func (idx *idIndex) addBatch(ids [][32]byte) {
 func (idx *idIndex) rangeBoundsLocked(lower, upper []byte) (int, int) {
 	lo := 0
 	if len(lower) == 32 {
-		lo = sort.Search(len(idx.ids), func(i int) bool {
-			return bytes.Compare(idx.ids[i][:], lower) >= 0
-		})
+		lo = searchIDIndexBytes(idx.ids, lower)
 	}
 	hi := len(idx.ids)
 	if len(upper) == 32 {
-		hi = sort.Search(len(idx.ids), func(i int) bool {
-			return bytes.Compare(idx.ids[i][:], upper) >= 0
-		})
+		hi = searchIDIndexBytes(idx.ids, upper)
 	}
 	if hi < lo {
 		hi = lo
@@ -152,9 +168,7 @@ func (idx *idIndex) contains(id [32]byte) (bool, bool) {
 	if !idx.initialized {
 		return false, false
 	}
-	i := sort.Search(len(idx.ids), func(i int) bool {
-		return bytes.Compare(idx.ids[i][:], id[:]) >= 0
-	})
+	i := searchIDIndex(idx.ids, id)
 	return i < len(idx.ids) && idx.ids[i] == id, true
 }
 func (idx *idIndex) filterNew(events []Event) ([]Event, bool) {
@@ -163,15 +177,23 @@ func (idx *idIndex) filterNew(events []Event) ([]Event, bool) {
 	if !idx.initialized {
 		return nil, false
 	}
+	if len(events) == 0 {
+		return nil, true
+	}
+	if len(events) == 1 {
+		ev := events[0]
+		if i := searchIDIndex(idx.ids, ev.ID); i < len(idx.ids) && idx.ids[i] == ev.ID {
+			return nil, true
+		}
+		return []Event{ev}, true
+	}
 	out := make([]Event, 0, len(events))
 	seen := make(map[[32]byte]struct{}, len(events))
 	for _, ev := range events {
 		if _, dup := seen[ev.ID]; dup {
 			continue
 		}
-		if i := sort.Search(len(idx.ids), func(i int) bool {
-			return bytes.Compare(idx.ids[i][:], ev.ID[:]) >= 0
-		}); i < len(idx.ids) && idx.ids[i] == ev.ID {
+		if i := searchIDIndex(idx.ids, ev.ID); i < len(idx.ids) && idx.ids[i] == ev.ID {
 			continue
 		}
 		seen[ev.ID] = struct{}{}

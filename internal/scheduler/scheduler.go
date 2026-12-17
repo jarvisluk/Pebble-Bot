@@ -151,7 +151,7 @@ func (s *Scheduler) Sync() {
 			}
 			hasInterval, hasDaily, hasCron := sched.EveryMinutes > 0, parseDailyAt(sched.DailyAt), false
 			if strings.TrimSpace(sched.Cron) != "" {
-				if _, err := config.ParseCron(sched.Cron); err == nil {
+				if _, err := parseCronCached(sched.Cron); err == nil {
 					hasCron = true
 				}
 			}
@@ -352,7 +352,7 @@ func (s *Scheduler) computeNext(botID string, spec config.ScheduleConfig, now ti
 		dailyNext = nextDailyTimeInLocation(now, spec.DailyAt, ranToday, loc)
 	}
 	if strings.TrimSpace(spec.Cron) != "" {
-		if cs, err := config.ParseCron(spec.Cron); err == nil {
+		if cs, err := parseCronCached(spec.Cron); err == nil {
 			cronNext = cs.Next(now.In(loc))
 		}
 	}
@@ -397,7 +397,7 @@ func (s *Scheduler) runJob(ctx context.Context, job *scheduledJob, intervalNext,
 	}
 	var cronSched cron.Schedule
 	if strings.TrimSpace(job.spec.Cron) != "" {
-		if cs, err := config.ParseCron(job.spec.Cron); err == nil {
+		if cs, err := parseCronCached(job.spec.Cron); err == nil {
 			cronSched = cs
 		}
 	}
@@ -506,9 +506,35 @@ func (s *Scheduler) executeWithSlot(ctx context.Context, botID string, sched con
 	return s.executeWithSlotKind(ctx, botID, sched, trigger, webhookPayload, scheduledAt, "")
 }
 var (
+	cronSchedMu        sync.RWMutex
+	cronSchedCache     = make(map[string]cron.Schedule)
 	subMinuteCronMu    sync.RWMutex
 	subMinuteCronCache = make(map[string]bool)
 )
+
+func parseCronCached(expr string) (cron.Schedule, error) {
+	trimmed := strings.TrimSpace(expr)
+	if trimmed == "" {
+		return config.ParseCron(expr)
+	}
+	cronSchedMu.RLock()
+	if cs, ok := cronSchedCache[trimmed]; ok {
+		cronSchedMu.RUnlock()
+		return cs, nil
+	}
+	cronSchedMu.RUnlock()
+	cs, err := config.ParseCron(trimmed)
+	if err != nil {
+		return nil, err
+	}
+	cronSchedMu.Lock()
+	if len(cronSchedCache) >= 256 {
+		clear(cronSchedCache)
+	}
+	cronSchedCache[trimmed] = cs
+	cronSchedMu.Unlock()
+	return cs, nil
+}
 
 func isSubMinuteCron(expr string) bool {
 	expr = strings.TrimSpace(expr)
@@ -522,7 +548,7 @@ func isSubMinuteCron(expr string) bool {
 	}
 	subMinuteCronMu.RUnlock()
 
-	cs, err := config.ParseCron(expr)
+	cs, err := parseCronCached(expr)
 	if err != nil {
 		return false
 	}
@@ -569,13 +595,25 @@ func buildRoutineSlotKey(botID, rid string, sched config.ScheduleConfig, slotAt 
 	if kind == "interval" && sched.EveryMinutes > 0 {
 		slotAt = slotAt.UTC().Truncate(time.Duration(sched.EveryMinutes) * time.Minute)
 	}
-	stamp := slotAt.UTC().Format(tsFmt)
-	switch kind {
-	case "once", "daily", "interval", "cron":
-		return fmt.Sprintf("%s:%s:%s:%s", botID, rid, kind, stamp)
-	default:
-		return fmt.Sprintf("%s:%s:%s", botID, rid, stamp)
+	var tsBuf [24]byte
+	stamp := slotAt.UTC().AppendFormat(tsBuf[:0], tsFmt)
+	hasKind := kind == "once" || kind == "daily" || kind == "interval" || kind == "cron"
+	total := len(botID) + 1 + len(rid) + 1 + len(stamp)
+	if hasKind {
+		total += len(kind) + 1
 	}
+	var b strings.Builder
+	b.Grow(total)
+	b.WriteString(botID)
+	b.WriteByte(':')
+	b.WriteString(rid)
+	if hasKind {
+		b.WriteByte(':')
+		b.WriteString(kind)
+	}
+	b.WriteByte(':')
+	b.Write(stamp)
+	return b.String()
 }
 func isCancelledError(ctx context.Context, err error) bool {
 	if ctx != nil && ctx.Err() != nil {
@@ -1277,24 +1315,44 @@ func isSilentOutput(text string) bool {
 	}
 	return hub.IsNoReplyMarker(trimmed)
 }
-func parseDailyAt(v string) bool {
+func parseDailyAtParts(v string) (int, int, bool) {
 	if len(v) != 5 || v[2] != ':' {
-		return false
+		return 0, 0, false
 	}
-	hh, err1 := strconv.Atoi(v[:2])
-	mm, err2 := strconv.Atoi(v[3:])
-	return err1 == nil && err2 == nil && hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59
+	h1, h2, m1, m2 := v[0], v[1], v[3], v[4]
+	if h1 < '0' || h1 > '9' || h2 < '0' || h2 > '9' || m1 < '0' || m1 > '9' || m2 < '0' || m2 > '9' {
+		return 0, 0, false
+	}
+	hh := int(h1-'0')*10 + int(h2-'0')
+	mm := int(m1-'0')*10 + int(m2-'0')
+	if hh > 23 || mm > 59 {
+		return 0, 0, false
+	}
+	return hh, mm, true
+}
+func parseDailyAt(v string) bool {
+	_, _, ok := parseDailyAtParts(v)
+	return ok
 }
 func nextDailyTime(now time.Time, hhmm string, ranToday bool) time.Time {
 	return nextDailyTimeInLocation(now, hhmm, ranToday, time.Local)
 }
 func nextDailyTimeInLocation(now time.Time, hhmm string, ranToday bool, loc *time.Location) time.Time {
 	zzSet(loc == nil, &loc, time.Local)
-	hh, _ := strconv.Atoi(hhmm[:2])
-	mm, _ := strconv.Atoi(hhmm[3:])
+	hh, mm, valid := parseDailyAtParts(hhmm)
+	if !valid {
+		hh, _ = strconv.Atoi(hhmm[:2])
+		mm, _ = strconv.Atoi(hhmm[3:])
+	}
 	locNow := now.In(loc)
-	if !ranToday && locNow.Format("15:04") == hhmm {
-		return now
+	if !ranToday {
+		if valid {
+			if locNow.Hour() == hh && locNow.Minute() == mm {
+				return now
+			}
+		} else if locNow.Format("15:04") == hhmm {
+			return now
+		}
 	}
 	todayTarget := time.Date(locNow.Year(), locNow.Month(), locNow.Day(), hh, mm, 0, 0, loc)
 	if !ranToday && locNow.Before(todayTarget) {

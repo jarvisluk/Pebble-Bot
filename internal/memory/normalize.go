@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 var memoryProjectIDRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
@@ -174,18 +175,52 @@ func Fingerprint(scope, botID, title, text string) string {
 	return hex.EncodeToString(h[:16])
 }
 func normalizeForFingerprint(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
 	var b strings.Builder
-	prevSpace := false
-	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
-		if unicode.IsLetter(r) || unicode.IsNumber(r) {
-			b.WriteRune(r)
-			prevSpace = false
-		} else if !prevSpace {
-			b.WriteByte(' ')
-			prevSpace = true
+	b.Grow(len(s))
+	hasAny := false
+	pendingSpace := false
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c < 0x80 {
+			if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+				if pendingSpace && hasAny {
+					b.WriteByte(' ')
+				}
+				b.WriteByte(c)
+				hasAny = true
+				pendingSpace = false
+			} else if c >= 'A' && c <= 'Z' {
+				if pendingSpace && hasAny {
+					b.WriteByte(' ')
+				}
+				b.WriteByte(c + ('a' - 'A'))
+				hasAny = true
+				pendingSpace = false
+			} else {
+				pendingSpace = true
+			}
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+		lr := unicode.ToLower(r)
+		if unicode.IsLetter(lr) || unicode.IsNumber(lr) {
+			if pendingSpace && hasAny {
+				b.WriteByte(' ')
+			}
+			b.WriteRune(lr)
+			hasAny = true
+			pendingSpace = false
+		} else {
+			pendingSpace = true
 		}
 	}
-	return strings.TrimSpace(b.String())
+	return b.String()
 }
 func truncateRunes(s string, max int) string {
 	if max <= 0 {

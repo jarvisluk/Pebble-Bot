@@ -89,27 +89,28 @@ func (s *Store) rankAndRerank(ctx context.Context, cands map[string]*searchCandi
 	maxScore := pool[0].finalScore
 	zzSet(maxScore <= 0, &maxScore, 1)
 	selected, used := make([]*searchCandidate, 0, min(limit, len(pool))), make([]bool, len(pool))
+	maxSims := make([]float64, len(pool))
 	selected, used[0] = append(selected, pool[0]), true
+	lastSel := pool[0]
 	for len(selected) < limit && len(selected) < len(pool) {
 		bestIdx, bestVal := -1, -math.MaxFloat64
 		for i, cand := range pool {
 			if used[i] {
 				continue
 			}
-			rel, maxSim := cand.finalScore/maxScore, 0.0
-			for _, sel := range selected {
-				if sim := candidateSimilarity(cand, sel); sim > maxSim {
-					maxSim = sim
-				}
+			if sim := candidateSimilarity(cand, lastSel); sim > maxSims[i] {
+				maxSims[i] = sim
 			}
-			if val := lambda*rel - (1.0-lambda)*maxSim; val > bestVal {
+			rel := cand.finalScore / maxScore
+			if val := lambda*rel - (1.0-lambda)*maxSims[i]; val > bestVal {
 				bestVal, bestIdx = val, i
 			}
 		}
 		if bestIdx < 0 {
 			break
 		}
-		used[bestIdx], selected = true, append(selected, pool[bestIdx])
+		lastSel = pool[bestIdx]
+		used[bestIdx], selected = true, append(selected, lastSel)
 	}
 	return selected
 }

@@ -3,6 +3,7 @@ package harness
 import (
 	"sort"
 	"strings"
+	"sync"
 )
 
 // ModelPricing defines official API token pricing in USD per 1,000,000 tokens.
@@ -325,6 +326,16 @@ func normalizeAnthropicMinorVersion(s string) string {
 	return string(buf)
 }
 
+type cachedPricingLookup struct {
+	pricing ModelPricing
+	ok      bool
+}
+
+var (
+	pricingLookupMu    sync.RWMutex
+	pricingLookupCache = make(map[string]cachedPricingLookup)
+)
+
 // LookupModelPricing resolves the built-in 2026-12 API pricing for a model ID.
 // It normalizes provider prefixes and effort/date suffixes, checking exact IDs
 // first and then the longest canonical prefix on a token boundary.
@@ -332,6 +343,24 @@ func LookupModelPricing(model string) (ModelPricing, bool) {
 	if p, ok := modelPricingTable[model]; ok {
 		return p, true
 	}
+	pricingLookupMu.RLock()
+	if hit, ok := pricingLookupCache[model]; ok {
+		pricingLookupMu.RUnlock()
+		return hit.pricing, hit.ok
+	}
+	pricingLookupMu.RUnlock()
+
+	p, ok := lookupModelPricingUncached(model)
+	pricingLookupMu.Lock()
+	if len(pricingLookupCache) >= 512 {
+		clear(pricingLookupCache)
+	}
+	pricingLookupCache[model] = cachedPricingLookup{pricing: p, ok: ok}
+	pricingLookupMu.Unlock()
+	return p, ok
+}
+
+func lookupModelPricingUncached(model string) (ModelPricing, bool) {
 	norm := normalizePricingModelID(model)
 	if norm == "" {
 		return ModelPricing{}, false

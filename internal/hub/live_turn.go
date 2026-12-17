@@ -381,32 +381,66 @@ func (l *LiveTurnStatus) archiveCurrentInterimLocked(nowMs int64) {
 	}
 }
 func extractThoughtSummary(raw string) string {
-	norm := strings.ReplaceAll(raw, "\r\n", "\n")
-	parts := strings.Split(norm, "\n\n")
-	var paras []string
-	for _, p := range parts {
-		if strings.TrimSpace(p) == "" {
-			continue
-		}
-		lines := strings.Split(p, "\n")
-		var cleaned []string
-		for _, ln := range lines {
-			s := strings.TrimSpace(ln)
-			s = strings.TrimLeft(s, "#>-*• ")
-			s = strings.ReplaceAll(s, "**", "")
-			s = strings.ReplaceAll(s, "__", "")
-			if s = strings.TrimSpace(s); s != "" {
-				cleaned = append(cleaned, s)
-			}
-		}
-		if len(cleaned) > 0 {
-			paras = append(paras, strings.Join(cleaned, "\n"))
-		}
-	}
-	if len(paras) == 0 {
+	if raw == "" {
 		return ""
 	}
-	out := strings.Join(paras, "\n\n")
+	var b strings.Builder
+	b.Grow(min(len(raw), liveInterimMaxBytes+64))
+	hasAny := false
+	paraHasLine := false
+	needParaBreak := false
+	for start := 0; start <= len(raw); {
+		nl := strings.IndexByte(raw[start:], '\n')
+		var line string
+		var next int
+		hasNL := nl >= 0
+		if hasNL {
+			end := start + nl
+			if end > start && raw[end-1] == '\r' {
+				line = raw[start : end-1]
+			} else {
+				line = raw[start:end]
+			}
+			next = end + 1
+		} else {
+			line = raw[start:]
+			next = len(raw) + 1
+		}
+		if len(line) == 0 {
+			if hasNL && paraHasLine {
+				needParaBreak = true
+				paraHasLine = false
+			}
+			start = next
+			continue
+		}
+		s := strings.TrimSpace(line)
+		s = strings.TrimLeft(s, "#>-*• ")
+		if strings.Contains(s, "**") {
+			s = strings.ReplaceAll(s, "**", "")
+		}
+		if strings.Contains(s, "__") {
+			s = strings.ReplaceAll(s, "__", "")
+		}
+		if s = strings.TrimSpace(s); s != "" {
+			if hasAny {
+				if needParaBreak {
+					b.WriteString("\n\n")
+					needParaBreak = false
+				} else if paraHasLine {
+					b.WriteByte('\n')
+				}
+			}
+			b.WriteString(s)
+			hasAny = true
+			paraHasLine = true
+		}
+		start = next
+	}
+	if !hasAny {
+		return ""
+	}
+	out := b.String()
 	if len(out) > liveInterimMaxBytes {
 		out = strings.TrimSpace(truncateUTF8(out, liveInterimMaxBytes))
 	}

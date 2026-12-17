@@ -121,8 +121,23 @@ func readRPCFrame(br *bufio.Reader, maxBytes int) ([]byte, error) {
 }
 func canonicalRPCID(raw json.RawMessage) (string, bool) {
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+	if len(trimmed) == 0 || (len(trimmed) == 4 && trimmed[0] == 'n' && trimmed[1] == 'u' && trimmed[2] == 'l' && trimmed[3] == 'l') {
 		return "", false
+	}
+	if len(trimmed) >= 2 && trimmed[0] == '"' && trimmed[len(trimmed)-1] == '"' {
+		simpleASCII := true
+		for i := 1; i < len(trimmed)-1; i++ {
+			b := trimmed[i]
+			if b < 0x20 || b >= 0x80 || b == '"' || b == '\\' {
+				simpleASCII = false
+				break
+			}
+		}
+		if simpleASCII {
+			return "s:" + string(trimmed[1:len(trimmed)-1]), true
+		}
+	} else if isCompactJSONInt(trimmed) {
+		return "r:" + string(trimmed), true
 	}
 	var s string
 	if json.Unmarshal(trimmed, &s) == nil {
@@ -133,6 +148,31 @@ func canonicalRPCID(raw json.RawMessage) (string, bool) {
 		return "r:" + buf.String(), true
 	}
 	return "r:" + string(trimmed), true
+}
+
+func isCompactJSONInt(b []byte) bool {
+	if len(b) == 0 {
+		return false
+	}
+	i := 0
+	if b[0] == '-' {
+		i = 1
+		if len(b) == 1 {
+			return false
+		}
+	}
+	if b[i] == '0' {
+		return i+1 == len(b)
+	}
+	if b[i] < '1' || b[i] > '9' {
+		return false
+	}
+	for i++; i < len(b); i++ {
+		if b[i] < '0' || b[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error {
 	if err := ctx.Err(); err != nil {
@@ -336,7 +376,7 @@ func (s *Server) handle(ctx context.Context, req rpcRequest) (resp rpcResponse) 
 	case "ping":
 		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{}}
 	case "tools/list":
-		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{"tools": s.visibleTools(ctx)}}
+		return rpcResponse{JSONRPC: "2.0", ID: req.ID, Result: s.visibleToolsJSON(ctx)}
 	case "tools/call":
 		var params struct {
 			Name      string          `json:"name"`
@@ -1028,9 +1068,12 @@ func isComputerUseTool(name string) bool {
 	return false
 }
 var (
-	toolDefsOnce   sync.Once
-	cachedToolDefs []map[string]any
-	cachedToolMap  map[string]map[string]any
+	toolDefsOnce        sync.Once
+	cachedToolDefs      []map[string]any
+	cachedToolMap       map[string]map[string]any
+	cachedToolJSONMap   map[string][]byte
+	visibleToolsJSONMu  sync.RWMutex
+	visibleToolsJSONMap = make(map[uint8]json.RawMessage)
 )
 
 func cachedToolDefinitionsByName() map[string]map[string]any {
@@ -1038,14 +1081,115 @@ func cachedToolDefinitionsByName() map[string]map[string]any {
 		all := toolDefinitions()
 		cachedToolDefs = all
 		byName := make(map[string]map[string]any, len(all))
+		jsonByName := make(map[string][]byte, len(all))
 		for _, t := range all {
 			if n, ok := t["name"].(string); ok {
 				byName[n] = t
+				if raw, err := json.Marshal(t); err == nil {
+					jsonByName[n] = raw
+				}
 			}
 		}
 		cachedToolMap = byName
+		cachedToolJSONMap = jsonByName
 	})
 	return cachedToolMap
+}
+
+func (s *Server) visibleToolsJSON(ctx context.Context) json.RawMessage {
+	_ = cachedToolDefinitionsByName()
+	var key uint8
+	switch {
+	case s.client.Policy().IsComputerUse():
+		key = 1 << 0
+	case s.toolset == ToolsetVault:
+		key = 1 << 1
+	default:
+		isSubBot := s.client.IsSubBotSession()
+		if isSubBot {
+			key |= 1 << 3
+		}
+		if s.toolset == ToolsetFull {
+			key |= 1 << 2
+			hasTaskScope := s.client.TaskID() != ""
+			if hasTaskScope {
+				key |= 1 << 4
+			} else if s.client.LiveCoordinatorCanApprove(ctx) {
+				key |= 1 << 5
+			}
+		} else if s.client.RippleID() != "" {
+			key |= 1 << 6
+		}
+	}
+	visibleToolsJSONMu.RLock()
+	if raw, ok := visibleToolsJSONMap[key]; ok {
+		visibleToolsJSONMu.RUnlock()
+		return raw
+	}
+	visibleToolsJSONMu.RUnlock()
+
+	var names []string
+	switch {
+	case key&(1<<0) != 0:
+		names = ComputerUseToolNames()
+	case key&(1<<1) != 0:
+		names = VaultToolNames()
+	case key&(1<<2) != 0:
+		isSubBot := key&(1<<3) != 0
+		hasTaskScope := key&(1<<4) != 0
+		canApprove := key&(1<<5) != 0
+		base := FullToolNames()
+		names = make([]string, 0, len(base)+1)
+		for _, n := range base {
+			if isSubBot && n == "send_message" {
+				continue
+			}
+			if hasTaskScope && isCoordinatorOnlyTool(n) {
+				continue
+			}
+			names = append(names, n)
+		}
+		if !hasTaskScope && canApprove {
+			names = append(names, "task_approve")
+		}
+	default:
+		isSubBot := key&(1<<3) != 0
+		hasRipple := key&(1<<6) != 0
+		base := CoreToolNames()
+		names = make([]string, 0, len(base)+2)
+		for _, n := range base {
+			if isSubBot && n == "send_message" {
+				continue
+			}
+			names = append(names, n)
+		}
+		if hasRipple {
+			names = append(names, "ripple_post", "ripple_read")
+		}
+	}
+
+	var buf bytes.Buffer
+	buf.Grow(len(names) * 900)
+	buf.WriteString(`{"tools":[`)
+	wrote := false
+	for _, n := range names {
+		raw, ok := cachedToolJSONMap[n]
+		if !ok {
+			continue
+		}
+		if wrote {
+			buf.WriteByte(',')
+		}
+		buf.Write(raw)
+		wrote = true
+	}
+	buf.WriteString(`]}`)
+	out := json.RawMessage(buf.Bytes())
+
+	visibleToolsJSONMu.Lock()
+	visibleToolsJSONMap[key] = out
+	visibleToolsJSONMu.Unlock()
+	return out
 }
 
 func (s *Server) visibleTools(ctx context.Context) []map[string]any {
