@@ -42,7 +42,7 @@ PEBBLE_GO_NICE ?=
 AUTO_RELEASE_THRESHOLD ?= 30
 
 define _PEBBLE_L1_HELPERS
-_l1_stat3() { stat -f '%z:%m:%i' "$$1" "$$2" "$$3" 2>/dev/null || stat -c '%s:%Y:%i' "$$1" "$$2" "$$3" 2>/dev/null || true; }; \
+_l1_stat3() { stat -c '%s:%Y:%i' "$$1" "$$2" "$$3" 2>/dev/null || stat -f '%z:%m:%i' "$$1" "$$2" "$$3" 2>/dev/null || true; }; \
 _l1_git_head() { \
 	gd=".git"; \
 	if [ -f .git ]; then \
@@ -123,7 +123,7 @@ web:
 			fi; \
 		fi; \
 	fi; \
-	_ns="$$(stat -f '%z:%m:%i' "$$node_bin" 2>/dev/null || stat -c '%s:%Y:%i' "$$node_bin" 2>/dev/null || true)"; \
+	_ns="$$(stat -c '%s:%Y:%i' "$$node_bin" 2>/dev/null || stat -f '%z:%m:%i' "$$node_bin" 2>/dev/null || true)"; \
 	$(MAKE) --no-print-directory _web-slow _WEB_L1_ENV_SIG="$$node_bin:$$_ns"
 
 _web-slow:
@@ -159,7 +159,7 @@ build:
 			fi; \
 		fi; \
 	fi; \
-	_gs="$$(stat -f '%z:%m:%i' "$$go_bin" 2>/dev/null || stat -c '%s:%Y:%i' "$$go_bin" 2>/dev/null || true)"; \
+	_gs="$$(stat -c '%s:%Y:%i' "$$go_bin" 2>/dev/null || stat -f '%z:%m:%i' "$$go_bin" 2>/dev/null || true)"; \
 	$(MAKE) --no-print-directory _build-slow BIN="$(BIN)" _BUILD_L1_ENV_SIG="$$go_bin:$$_gs:$${GOOS:-}|$${GOARCH:-}|$${CGO_ENABLED:-}|$${CGO_CFLAGS:-}|$${CGO_LDFLAGS:-}|$(_PEBBLE_GO_OVR_SIG)"
 
 _build-slow:
@@ -204,7 +204,7 @@ desktop:
 			fi; \
 		fi; \
 	fi; \
-	_gs="$$(stat -f '%z:%m:%i' "$$go_bin" 2>/dev/null || stat -c '%s:%Y:%i' "$$go_bin" 2>/dev/null || true)"; \
+	_gs="$$(stat -c '%s:%Y:%i' "$$go_bin" 2>/dev/null || stat -f '%z:%m:%i' "$$go_bin" 2>/dev/null || true)"; \
 	$(MAKE) --no-print-directory _desktop-slow DESKTOP_BIN="$(DESKTOP_BIN)" _DESKTOP_L1_ENV_SIG="$$go_bin:$$_gs:$${GOOS:-}|$${GOARCH:-}|$${CGO_ENABLED:-}|$${CGO_CFLAGS:-}|$${CGO_LDFLAGS:-}|$(_PEBBLE_GO_OVR_SIG)"
 
 _desktop-slow:

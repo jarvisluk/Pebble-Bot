@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -126,4 +127,146 @@ func TestBlobMaxSizeAndMemoryFallback(t *testing.T) {
 	got, _ := io.ReadAll(rc)
 	_ = rc.Close()
 	tbFailIf(t, string(got) != "small-ok", "unexpected in-memory blob content: %q", string(got))
+}
+
+func TestPutBlobFromFileHardlinkAndDedup(t *testing.T) {
+	ctx := context.Background()
+	log := openTestLog(t, newTestKey(t))
+
+	payload := make([]byte, 128*1024+7)
+	tbMustf(t, tbDrop1(rand.Read(payload)), "rand.Read: %v")
+	wantHash := blake2b.Sum256(payload)
+
+	// Place source file on the same filesystem as log.BlobDir().
+	srcDir := filepath.Dir(log.BlobDir())
+	srcPath := filepath.Join(srcDir, "upload_media.bin")
+	if err := os.WriteFile(srcPath, payload, 0o644); err != nil {
+		t.Fatalf("WriteFile src: %v", err)
+	}
+
+	ref, err := log.PutBlobFromFile(ctx, "image/png", srcPath)
+	if err != nil {
+		t.Fatalf("PutBlobFromFile: %v", err)
+	}
+	if ref.Hash != wantHash || ref.Size != int64(len(payload)) || ref.Mime != "image/png" {
+		t.Fatalf("unexpected BlobRef: %+v", ref)
+	}
+
+	srcInfo, err := os.Stat(srcPath)
+	if err != nil {
+		t.Fatalf("stat src: %v", err)
+	}
+	blobPath := log.BlobPath(ref.Hash)
+	blobInfo, err := os.Stat(blobPath)
+	if err != nil {
+		t.Fatalf("stat blob: %v", err)
+	}
+	if !os.SameFile(srcInfo, blobInfo) {
+		t.Fatalf("expected hardlink inode equality (os.SameFile == true) between %s and %s", srcPath, blobPath)
+	}
+
+	// Dedup fast-path: second PutBlobFromFile returns immediately with identical ref.
+	ref2, err := log.PutBlobFromFile(ctx, "image/png", srcPath)
+	if err != nil || ref2.Hash != ref.Hash || ref2.Size != ref.Size || ref2.CreatedMs != ref.CreatedMs {
+		t.Fatalf("dedup PutBlobFromFile: got (%+v, %v), want %+v", ref2, err, ref)
+	}
+
+	// Unlinking source file must leave the hardlinked blob completely intact.
+	if err := os.Remove(srcPath); err != nil {
+		t.Fatalf("remove src: %v", err)
+	}
+	rc, _, err := log.GetBlob(ctx, ref.Hash)
+	if err != nil {
+		t.Fatalf("GetBlob after src unlink: %v", err)
+	}
+	got, err := io.ReadAll(rc)
+	_ = rc.Close()
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("blob bytes mismatch after src unlink: err=%v len=%d", err, len(got))
+	}
+}
+
+func TestPutBlobFromFileCrossDeviceFallback(t *testing.T) {
+	ctx := context.Background()
+	log := openTestLog(t, newTestKey(t))
+
+	origLink := osLink
+	osLink = func(_, _ string) error { return &os.LinkError{Op: "link", Err: syscall.EXDEV} }
+	t.Cleanup(func() { osLink = origLink })
+
+	payload := bytes.Repeat([]byte("cross-device-fallback-data-"), 4096)
+	wantHash := blake2b.Sum256(payload)
+	srcPath := filepath.Join(t.TempDir(), "remote_fs.pdf")
+	if err := os.WriteFile(srcPath, payload, 0o644); err != nil {
+		t.Fatalf("WriteFile src: %v", err)
+	}
+
+	ref, err := log.PutBlobFromFile(ctx, "application/pdf", srcPath)
+	if err != nil {
+		t.Fatalf("PutBlobFromFile EXDEV fallback: %v", err)
+	}
+	if ref.Hash != wantHash || ref.Size != int64(len(payload)) || ref.Mime != "application/pdf" {
+		t.Fatalf("unexpected BlobRef: %+v", ref)
+	}
+
+	srcInfo, err := os.Stat(srcPath)
+	if err != nil {
+		t.Fatalf("stat src: %v", err)
+	}
+	blobInfo, err := os.Stat(log.BlobPath(ref.Hash))
+	if err != nil {
+		t.Fatalf("stat blob: %v", err)
+	}
+	if os.SameFile(srcInfo, blobInfo) {
+		t.Fatalf("expected fallback copy to use a distinct inode when osLink fails with EXDEV")
+	}
+	tmpEntries, _ := os.ReadDir(filepath.Join(log.BlobDir(), ".tmp"))
+	if len(tmpEntries) != 0 {
+		t.Fatalf("expected 0 leftover temp files after fallback copy, got %d", len(tmpEntries))
+	}
+	rc, _, err := log.GetBlob(ctx, ref.Hash)
+	if err != nil {
+		t.Fatalf("GetBlob: %v", err)
+	}
+	got, err := io.ReadAll(rc)
+	_ = rc.Close()
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("fallback blob content mismatch: err=%v", err)
+	}
+}
+
+func TestPutBlobFromFileInMemoryAndMaxSize(t *testing.T) {
+	ctx := context.Background()
+	log, err := Open(":memory:", newTestKey(t), WithMaxBlobSize(16))
+	if err != nil {
+		t.Fatalf("Open memory log: %v", err)
+	}
+	defer log.Close()
+
+	dir := t.TempDir()
+	bigPath := filepath.Join(dir, "big.bin")
+	if err := os.WriteFile(bigPath, bytes.Repeat([]byte("x"), 17), 0o644); err != nil {
+		t.Fatalf("write big: %v", err)
+	}
+	if _, err := log.PutBlobFromFile(ctx, "text/plain", bigPath); !errors.Is(err, ErrBlobTooLarge) {
+		t.Fatalf("expected ErrBlobTooLarge, got %v", err)
+	}
+
+	smallPath := filepath.Join(dir, "small.txt")
+	if err := os.WriteFile(smallPath, []byte("small-file-ok"), 0o644); err != nil {
+		t.Fatalf("write small: %v", err)
+	}
+	ref, err := log.PutBlobFromFile(ctx, "text/plain", smallPath)
+	if err != nil {
+		t.Fatalf("PutBlobFromFile in-memory: %v", err)
+	}
+	rc, _, err := log.GetBlob(ctx, ref.Hash)
+	if err != nil {
+		t.Fatalf("GetBlob: %v", err)
+	}
+	got, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if string(got) != "small-file-ok" {
+		t.Fatalf("got %q, want %q", string(got), "small-file-ok")
+	}
 }

@@ -18,7 +18,9 @@ type indexedHistoryMsg struct {
 }
 type historySearchIndex struct {
 	msgs     []indexedHistoryMsg
+	byUID    map[string]int32
 	postings map[uint64][]int32
+	seen     map[uint64]struct{}
 	unsorted bool
 }
 
@@ -58,7 +60,12 @@ func (s *Store) appendToHistoryIndex(rowID int64, msg ChatMessage) {
 	}
 	s.histIdxMu.Lock()
 	defer s.histIdxMu.Unlock()
-	if s.histIdx == nil || s.histIdxOverflow {
+	if s.histIdxOverflow {
+		return
+	}
+	if s.histIdx == nil {
+		// Bump generation so any in-flight DB load cannot install a stale snapshot.
+		s.histIdxGen++
 		return
 	}
 	if len(s.histIdx.msgs) >= maxHistoryIndexMsgs {
@@ -74,8 +81,59 @@ func (s *Store) appendToHistoryIndex(rowID int64, msg ChatMessage) {
 	var tools []string
 	zzIf(len(msg.Tools) > 0, func() { tools = append([]string(nil), msg.Tools...) })
 	s.histIdx.msgs = append(s.histIdx.msgs, indexedHistoryMsg{id: rowID, msgUID: msg.ID, sessionID: msg.SessionID, botID: msg.BotID, turn: msg.Turn, role: msg.Role, sender: msg.From, recipient: msg.To, text: msg.Text, lowerText: lowerText, tools: tools, createdAt: msg.CreatedAt})
-	seen := make(map[uint64]struct{}, 64)
-	indexHistoryTrigrams(lowerText, idx, s.histIdx.postings, seen)
+	if msg.ID != "" {
+		if s.histIdx.byUID == nil {
+			s.histIdx.byUID = make(map[string]int32, len(s.histIdx.msgs))
+		}
+		s.histIdx.byUID[msg.ID] = idx
+	}
+	if s.histIdx.seen == nil {
+		s.histIdx.seen = make(map[uint64]struct{}, 64)
+	}
+	indexHistoryTrigrams(lowerText, idx, s.histIdx.postings, s.histIdx.seen)
+}
+func (s *Store) updateHistoryIndexTools(msgUID string, tools []string) {
+	if s == nil || msgUID == "" {
+		return
+	}
+	s.histIdxMu.Lock()
+	defer s.histIdxMu.Unlock()
+	if s.histIdxOverflow {
+		return
+	}
+	if s.histIdx == nil {
+		s.histIdxGen++
+		return
+	}
+	pos, ok := s.histIdx.byUID[msgUID]
+	if !ok || int(pos) < 0 || int(pos) >= len(s.histIdx.msgs) {
+		return
+	}
+	if len(tools) > 0 {
+		s.histIdx.msgs[pos].tools = append([]string(nil), tools...)
+	} else {
+		s.histIdx.msgs[pos].tools = nil
+	}
+}
+func (s *Store) updateHistoryIndexSession(msgUID, sessionID string, turn int) {
+	if s == nil || msgUID == "" {
+		return
+	}
+	s.histIdxMu.Lock()
+	defer s.histIdxMu.Unlock()
+	if s.histIdxOverflow {
+		return
+	}
+	if s.histIdx == nil {
+		s.histIdxGen++
+		return
+	}
+	pos, ok := s.histIdx.byUID[msgUID]
+	if !ok || int(pos) < 0 || int(pos) >= len(s.histIdx.msgs) {
+		return
+	}
+	s.histIdx.msgs[pos].sessionID = sessionID
+	s.histIdx.msgs[pos].turn = turn
 }
 func (s *Store) getOrLoadHistoryIndex() (*historySearchIndex, error) {
 	if s == nil || s.reader() == nil {
@@ -132,7 +190,7 @@ func (s *Store) loadHistoryIndexFromDB() (*historySearchIndex, bool, error) {
 		return nil, false, err
 	}
 	defer rows.Close()
-	msgs, postings, seen := make([]indexedHistoryMsg, 0, cnt), make(map[uint64][]int32, min(cnt*16, 262144)), make(map[uint64]struct{}, 128)
+	msgs, byUID, postings, seen := make([]indexedHistoryMsg, 0, cnt), make(map[string]int32, cnt), make(map[uint64][]int32, min(cnt*16, 262144)), make(map[uint64]struct{}, 128)
 	for rows.Next() {
 		var m indexedHistoryMsg
 		var toolsJSON string
@@ -143,12 +201,16 @@ func (s *Store) loadHistoryIndexFromDB() (*historySearchIndex, bool, error) {
 		m.tools = decodeToolsJSON(toolsJSON)
 		idx := int32(len(msgs))
 		msgs = append(msgs, m)
+		if m.msgUID != "" {
+			byUID[m.msgUID] = idx
+		}
 		indexHistoryTrigrams(m.lowerText, idx, postings, seen)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, false, err
 	}
-	return &historySearchIndex{msgs: msgs, postings: postings}, false, nil
+	clear(seen)
+	return &historySearchIndex{msgs: msgs, byUID: byUID, postings: postings, seen: seen}, false, nil
 }
 func seekBack(list []int32, cur *int, target int32) bool {
 	c := *cur
@@ -331,7 +393,11 @@ func (s *Store) searchHistoryInMemory(idx *historySearchIndex, query, botFilter,
 	hits := make([]HistoryHit, 0, len(matched))
 	for _, msgIdx := range matched {
 		m := &idx.msgs[msgIdx]
-		hits = append(hits, HistoryHit{MessageID: m.msgUID, SessionID: m.sessionID, BotID: m.botID, Turn: m.turn, Role: m.role, From: m.sender, To: m.recipient, Excerpt: buildSnippetExcerpt(m.text, query, maxChars), CreatedAt: m.createdAt, Tools: m.tools})
+		var tools []string
+		if len(m.tools) > 0 {
+			tools = append([]string(nil), m.tools...)
+		}
+		hits = append(hits, HistoryHit{MessageID: m.msgUID, SessionID: m.sessionID, BotID: m.botID, Turn: m.turn, Role: m.role, From: m.sender, To: m.recipient, Excerpt: buildSnippetExcerpt(m.text, query, maxChars), CreatedAt: m.createdAt, Tools: tools})
 	}
 	return &HistorySearchResult{Query: query, Total: total, Returned: len(hits), HasMore: hasMore, Hits: hits}
 }

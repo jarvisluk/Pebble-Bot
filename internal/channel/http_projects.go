@@ -104,7 +104,7 @@ func (s *HTTPServer) handleProjectMirrorDigests(w http.ResponseWriter, r *http.R
 	if !s.requireProjectAdmin(w, r) {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"digests": s.hub.ProjectMirrorDigests()})
+	writeJSONWithETag(w, r, map[string]any{"digests": s.hub.ProjectMirrorDigests()})
 }
 func (s *HTTPServer) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {

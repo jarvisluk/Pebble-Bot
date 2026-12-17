@@ -2336,6 +2336,9 @@ func (h *Hub) runBotTask(run *activeTaskRun, task state.BotTask, initialPrompt s
 		if cur, ok := h.taskRuns[task.ID]; ok && cur == run {
 			delete(h.taskRuns, task.ID)
 		}
+		if !req.ManagedDelivery || isFollowUp {
+			delete(h.taskOutboundSent, task.ID)
+		}
 		h.tasksMu.Unlock()
 		if sess := run.takeEphemeralBrowserSession(); sess != "" {
 			terminal := false
@@ -3672,7 +3675,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 		if res != nil && len(res.Tools) > toolCount {
 			toolCount = len(res.Tools)
 		}
-		if err != nil && transientRetries < maxTransientTurnRetries && !h.isClosed() && shouldRetryTransientTurn(turnCtx, err, toolCount, 0) {
+		if err != nil && transientRetries < maxTransientTurnRetries && !h.isClosed() && shouldRetryTransientTurn(turnCtx, err, toolCount, int64(h.TaskOutboundSentCount(task.ID))) {
 			delay, classified := h.retryBackoffDuration(transientRetries), harness.ClassifyError(err, "")
 			log.Printf("[tasks] transient error on task=%s bot=%s (attempt %d/%d, kind=%s): %v; retrying in %s", task.ID, bot.ID, transientRetries+1, maxTransientTurnRetries+1, classified.Kind, err, delay)
 			transientRetries++
@@ -4054,7 +4057,7 @@ func (h *Hub) appendTaskDirectReceipt(task state.BotTask, label string) bool {
 			text = fmt.Sprintf("Task cancelled: %s", label)
 		}
 	}
-	if text == "" {
+	if text == "" || (task.Status == state.TaskStatusCompleted && IsNoReplyMarker(text)) {
 		return false
 	}
 	var sessID string
@@ -4086,7 +4089,7 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 			body := boundWakeOutput(task.Output, task.ID)
 			zzSet(body == "", &body, "(no output)")
 			summary = fmt.Sprintf("[Task completed: %s (id=%s, kind=%s)]\n%s", label, task.ID, task.Kind, body)
-			summary += "\n\n[Coordinator action: review this worker result before replying to the user. If the worker failed or hit a blocker, diagnose and resolve what is within your tools, or surface the blocker with `send_card` (for choices/confirmations/settings), `request_secret` (for credentials/OTP), or `request_takeover` (for visual/hardware steps) instead of replying with a plain-text dead-end question or passive refusal. When replying to the user, translate technical details into plain-language outcomes and next steps; omit raw task IDs, branch names, commit hashes, code symbols, and test commands unless asked (the sub-bot card already holds details), and use inline code sparingly.]"
+			summary += "\n\n[Coordinator action: review this worker result before replying to the user. Because this is a background task wakeup, call `send_message` to deliver your user-visible reply (ordinary text here is stored as internal trace; end with `NO_REPLY` if no further action is needed). If the worker failed or hit a blocker, diagnose and resolve what is within your tools, or surface the blocker with `send_card` (for choices/confirmations/settings), `request_secret` (for credentials/OTP), or `request_takeover` (for visual/hardware steps) instead of replying with a plain-text dead-end question or passive refusal. When replying to the user, translate technical details into plain-language outcomes and next steps; omit raw task IDs, branch names, commit hashes, code symbols, and test commands unless asked (the sub-bot card already holds details), and use inline code sparingly.]"
 		case state.TaskStatusCancelled:
 			summary = fmt.Sprintf("[Task cancelled: %s (id=%s, kind=%s)]", label, task.ID, task.Kind)
 			if reason := strings.TrimSpace(task.Error); reason != "" {
@@ -4095,13 +4098,13 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 			if body := boundWakeOutput(task.Output, task.ID); body != "" {
 				summary += "\nLast output before cancellation:\n" + body
 			}
-			summary += "\n\n[Coordinator action: this background task was cancelled before completing. Acknowledge the cancellation to the user or confirm whether to retry or adjust — do not assume it is still running or completed.]"
+			summary += "\n\n[Coordinator action: this background task was cancelled before completing. Call `send_message` to acknowledge the cancellation to the user or confirm whether to retry or adjust (ordinary text in background wakeups is stored as internal) — do not assume it is still running or completed.]"
 		default:
 			summary = fmt.Sprintf("[Task failed: %s (id=%s, kind=%s)]\nError: %s", label, task.ID, task.Kind, boundWakeOutput(task.Error, task.ID))
 			if body := boundWakeOutput(task.Output, task.ID); body != "" {
 				summary += "\nOutput:\n" + body
 			}
-			summary += "\n\n[Coordinator action: review this worker result before replying to the user. If the worker failed or hit a blocker, diagnose and resolve what is within your tools, or surface the blocker with `send_card` (for choices/confirmations/settings), `request_secret` (for credentials/OTP), or `request_takeover` (for visual/hardware steps) instead of replying with a plain-text dead-end question or passive refusal. When replying to the user, translate technical details into plain-language outcomes and next steps; omit raw task IDs, branch names, commit hashes, code symbols, and test commands unless asked (the sub-bot card already holds details), and use inline code sparingly.]"
+			summary += "\n\n[Coordinator action: review this worker result before replying to the user. Because this is a background task wakeup, call `send_message` to deliver your user-visible reply (ordinary text here is stored as internal trace; end with `NO_REPLY` if no further action is needed). If the worker failed or hit a blocker, diagnose and resolve what is within your tools, or surface the blocker with `send_card` (for choices/confirmations/settings), `request_secret` (for credentials/OTP), or `request_takeover` (for visual/hardware steps) instead of replying with a plain-text dead-end question or passive refusal. When replying to the user, translate technical details into plain-language outcomes and next steps; omit raw task IDs, branch names, commit hashes, code symbols, and test commands unless asked (the sub-bot card already holds details), and use inline code sparingly.]"
 		}
 		if surfacedDirect {
 			summary += "\n\n[Note: this worker's raw result was already surfaced directly to the user in chat while you were busy; avoid repeating it verbatim and only add synthesis or follow-up actions if needed.]"
@@ -4130,7 +4133,7 @@ func (h *Hub) deliverTaskResult(task state.BotTask, hop int) {
 func subtaskPlatformInstructions(task state.BotTask) string {
 	switch {
 	case task.Kind == state.TaskKindRoutine:
-		return strings.Join([]string{"# Pebble Routine Task Guide", "- You are running an isolated background routine (`PEBBLE_TASK_KIND=routine`).", "- Execute the scheduled check concisely and return a factual summary.", "- Call `send_message` only when user notification is genuinely warranted; otherwise end cleanly without calling `send_message`.", "- Use `pebble` CLI or available `pebble` MCP tools (`recall_memory`, `read_memory`, `save_memory`, etc.) when needed."}, "\n")
+		return strings.Join([]string{"# Pebble Routine Task Guide", "- You are running an isolated background routine (`PEBBLE_TASK_KIND=routine`).", "- Execute the scheduled check concisely and return your final user-facing update directly in ordinary text (or ONLY `NO_REPLY` if nothing noteworthy needs reporting); Pebble delivers your final reply automatically according to the routine's delivery policy.", "- Do NOT call `send_message` for ordinary text summaries; reserve `send_message` strictly for attaching local images/files (and if you call `send_message`, end with `NO_REPLY` instead of repeating a summary).", "- Use `pebble` CLI or available `pebble` MCP tools (`recall_memory`, `read_memory`, `save_memory`, etc.) when needed."}, "\n")
 	case task.RippleID != "":
 		return strings.Join([]string{"# Pebble Ripple Member Guide", "- You are an assigned Ripple member (`PEBBLE_RIPPLE_ID` set) operating directly in this workspace/worktree.", "- Reply directly in ordinary text with a clear, evidence-backed summary (changed files, checks/tests, risks). Your final output is automatically recorded and reported to @coordinator (do NOT call `send_message` to message the user directly).", "- Whenever you need an immediate user confirmation, choice, credentials, or manual desktop takeover, call `send_card(kind='confirm'|'choice', ...)` / `request_secret` / `request_takeover` directly so the prompt reaches the user right away without waiting behind @coordinator; after calling `send_card` or `request_takeover`, end this turn so you automatically resume once the user responds.", "- Only call `pebble ripple post` / `ripple_post` if you need to coordinate mid-run or explicitly ping a teammate.", "- Use `pebble task diff` / `pebble` CLI or available `pebble` MCP tools when needed."}, "\n")
 	default:

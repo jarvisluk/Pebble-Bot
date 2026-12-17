@@ -901,26 +901,32 @@ func (e *Engine) StartVideoStream(ctx context.Context, preset string, codec stri
 	var lastErr error
 	for _, cand := range candidates {
 		enc, candCodec, emitted := cand.encoder, cand.codec, 0
-		meta, ctrl, metaSent, ffmpegEnv := H264Meta{Width: w, Height: h, LogicalX: bounds.X, LogicalY: bounds.Y, LogicalWidth: bounds.Width, LogicalHeight: bounds.Height, FPS: cfg.FPS, BitrateKbps: cfg.BitrateKbps, Preset: presetName, Codec: candCodec, Backend: "ffmpeg/" + enc}, newFFmpegStreamControl(cfg.BitrateKbps, nil), false, resolveStreamEnvForOS(e.Env())
+		meta := H264Meta{Width: w, Height: h, LogicalX: bounds.X, LogicalY: bounds.Y, LogicalWidth: bounds.Width, LogicalHeight: bounds.Height, FPS: cfg.FPS, BitrateKbps: cfg.BitrateKbps, Preset: presetName, Codec: candCodec, Backend: "ffmpeg/" + enc}
+		metaSent, ffmpegEnv := false, resolveStreamEnvForOS(e.Env())
 		args := buildFFmpegH264Args(enc, ffmpegEnv, srcW, srcH, w, h, cfg)
-		err := runFFmpegVideo(ctx, ffmpegPath, ffmpegEnv, args, candCodec == "hevc", func(c H264Chunk) error {
-			if !metaSent {
-				metaSent = true
-				recordWorkingFFmpegEncoder(candCodec, enc)
-				if onMeta != nil {
-					if merr := onMeta(meta); merr != nil {
-						return merr
+		err := runFFmpegWithKeyframeRestart(ctx, cfg.BitrateKbps, defaultFFmpegKeyframeRestartCooldown, func(runCtx context.Context, ctrl *ffmpegStreamControl, onKeyframe func()) error {
+			return runFFmpegVideo(runCtx, ffmpegPath, ffmpegEnv, args, candCodec == "hevc", func(c H264Chunk) error {
+				if c.Key && onKeyframe != nil {
+					onKeyframe()
+				}
+				if !metaSent {
+					metaSent = true
+					recordWorkingFFmpegEncoder(candCodec, enc)
+					if onMeta != nil {
+						if merr := onMeta(meta); merr != nil {
+							return merr
+						}
+					}
+					if onReady != nil {
+						onReady(ctrl)
 					}
 				}
-				if onReady != nil {
-					onReady(ctrl)
+				emitted++
+				if onChunk != nil {
+					return onChunk(c)
 				}
-			}
-			emitted++
-			if onChunk != nil {
-				return onChunk(c)
-			}
-			return nil
+				return nil
+			})
 		})
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -934,6 +940,82 @@ func (e *Engine) StartVideoStream(ctx context.Context, preset string, codec stri
 		return lastErr
 	}
 	return errors.New("ffmpeg failed to emit video frames")
+}
+
+const (
+	defaultFFmpegKeyframeRestartCooldown = 1500 * time.Millisecond
+	defaultFFmpegRecentKeyframeGrace     = 250 * time.Millisecond
+)
+
+// runFFmpegWithKeyframeRestart runs an FFmpeg capture loop whose ForceKeyframe
+// requests trigger a rate-limited subprocess restart so reconnecting viewers
+// receive a fresh IDR in ~150-250ms instead of stalling for the full 5s GOP.
+func runFFmpegWithKeyframeRestart(
+	ctx context.Context,
+	initialKbps int,
+	minRestartInterval time.Duration,
+	runOnce func(runCtx context.Context, ctrl *ffmpegStreamControl, onKeyframe func()) error,
+) error {
+	if minRestartInterval <= 0 {
+		minRestartInterval = defaultFFmpegKeyframeRestartCooldown
+	}
+	var (
+		mu             sync.Mutex
+		curCancel      context.CancelFunc
+		restartPending bool
+		lastRestart    time.Time
+		lastKeyframe   time.Time
+	)
+	onKeyframe := func() {
+		mu.Lock()
+		lastKeyframe = time.Now()
+		mu.Unlock()
+	}
+	ctrl := newFFmpegStreamControl(initialKbps, func() {
+		mu.Lock()
+		now := time.Now()
+		if curCancel == nil || restartPending {
+			mu.Unlock()
+			return
+		}
+		if !lastKeyframe.IsZero() && now.Sub(lastKeyframe) < defaultFFmpegRecentKeyframeGrace {
+			mu.Unlock()
+			return
+		}
+		if !lastRestart.IsZero() && now.Sub(lastRestart) < minRestartInterval {
+			mu.Unlock()
+			return
+		}
+		restartPending = true
+		lastRestart = now
+		cancel := curCancel
+		mu.Unlock()
+		cancel()
+	})
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		runCtx, cancel := context.WithCancel(ctx)
+		mu.Lock()
+		curCancel = cancel
+		restartPending = false
+		mu.Unlock()
+
+		err := runOnce(runCtx, ctrl, onKeyframe)
+		cancel()
+
+		mu.Lock()
+		wasRestart := restartPending
+		curCancel = nil
+		restartPending = false
+		mu.Unlock()
+
+		if wasRestart && ctx.Err() == nil {
+			continue
+		}
+		return err
+	}
 }
 func parseWxH(s string) (int, int, bool) {
 	s = strings.TrimSpace(strings.ToLower(s))

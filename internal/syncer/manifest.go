@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -54,12 +56,186 @@ type Manifest struct {
 	Files       []FileEntry `json:"files"`
 }
 
-func ShouldSyncPath(relPath string) bool {
-	p := strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/")
-	if p == "" || strings.HasPrefix(p, "/") || strings.ContainsRune(p, 0) {
+// ManifestSnapshot holds an immutable Manifest alongside its precomputed ETag
+// and lazily-cached JSON / gzipped-JSON response bytes so HTTP handlers can
+// serve 304 Not Modified and 200 OK without re-hashing, re-marshaling, or
+// re-compressing on every request.
+type ManifestSnapshot struct {
+	Manifest *Manifest
+	ETag     string
+
+	jsonOnce  sync.Once
+	jsonBytes []byte
+	jsonErr   error
+
+	gzOnce    sync.Once
+	gzipBytes []byte
+	gzOK      bool
+}
+
+// NewManifestSnapshot wraps m with a precomputed content ETag.
+func NewManifestSnapshot(m *Manifest) *ManifestSnapshot {
+	if m == nil {
+		return &ManifestSnapshot{ETag: ComputeManifestETag(nil)}
+	}
+	return &ManifestSnapshot{
+		Manifest: m,
+		ETag:     ComputeManifestETag(m),
+	}
+}
+
+// JSONBytes returns the cached JSON encoding of the snapshot's manifest.
+// Callers must treat the returned slice as immutable.
+func (ms *ManifestSnapshot) JSONBytes() ([]byte, error) {
+	if ms == nil || ms.Manifest == nil {
+		return nil, errors.New("manifest snapshot is nil")
+	}
+	ms.jsonOnce.Do(func() {
+		ms.jsonBytes, ms.jsonErr = json.Marshal(ms.Manifest)
+	})
+	return ms.jsonBytes, ms.jsonErr
+}
+
+// GzipJSONBytes returns the cached gzip-compressed JSON encoding when
+// compression is worthwhile (body >= 1 KiB and smaller than raw).
+// Callers must treat the returned slice as immutable.
+func (ms *ManifestSnapshot) GzipJSONBytes() ([]byte, bool) {
+	if ms == nil || ms.Manifest == nil {
+		return nil, false
+	}
+	ms.gzOnce.Do(func() {
+		raw, err := ms.JSONBytes()
+		if err != nil || len(raw) < 1024 {
+			return
+		}
+		if gz, ok := maybeGzipBytes(raw); ok {
+			ms.gzipBytes = gz
+			ms.gzOK = true
+		}
+	})
+	return ms.gzipBytes, ms.gzOK
+}
+
+// ComputeManifestETag returns a weak ETag covering the manifest's HostID and
+// file entries (independent of GeneratedAt) using zero-reflection formatting.
+func ComputeManifestETag(m *Manifest) string {
+	h := sha256.New()
+	if m != nil {
+		_, _ = io.WriteString(h, m.HostID)
+		var scratch [512]byte
+		buf := scratch[:0]
+		for i := range m.Files {
+			f := &m.Files[i]
+			buf = buf[:0]
+			buf = append(buf, 0)
+			buf = append(buf, f.Path...)
+			buf = append(buf, '|')
+			buf = append(buf, f.SHA256...)
+			buf = append(buf, '|')
+			buf = strconv.AppendInt(buf, f.Size, 10)
+			buf = append(buf, '|')
+			buf = strconv.AppendInt(buf, f.ModTimeUnix, 10)
+			if f.Deleted {
+				buf = append(buf, "|D"...)
+			}
+			if len(f.VC) > 0 {
+				buf = append(buf, '|')
+				buf = f.VC.appendJSON(buf)
+			}
+			_, _ = h.Write(buf)
+		}
+	}
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	var out [36]byte
+	out[0], out[1], out[2] = 'W', '/', '"'
+	hex.Encode(out[3:35], sum[:16])
+	out[35] = '"'
+	return string(out[:])
+}
+
+var (
+	platformInstructionsLower       = strings.ToLower(config.PlatformInstructionsFilename)
+	legacyPlatformInstructionsLower = strings.ToLower(config.LegacyPlatformInstructionsFilename)
+	setupSkillAgentsSuffix          = "/.agents/skills/" + strings.ToLower(config.PebbleSetupSkillName) + "/skill.md"
+	setupSkillClaudeSuffix          = "/.claude/skills/" + strings.ToLower(config.PebbleSetupSkillName) + "/skill.md"
+)
+
+func isDisallowedSyncSegment(seg string) bool {
+	if len(seg) == 0 {
+		return true
+	}
+	switch len(seg) {
+	case 1:
+		return seg == "."
+	case 2:
+		return seg == ".."
+	case 4:
+		return strings.EqualFold(seg, ".git") || strings.EqualFold(seg, "venv") || strings.EqualFold(seg, ".env")
+	case 5:
+		return strings.EqualFold(seg, ".venv") || (len(seg) >= 5 && strings.EqualFold(seg[:5], ".env."))
+	case 7:
+		return strings.EqualFold(seg, ".pebble") || strings.EqualFold(seg[:5], ".env.")
+	case 9:
+		return strings.EqualFold(seg, ".ds_store") || strings.EqualFold(seg[:5], ".env.")
+	case 11:
+		return strings.EqualFold(seg, "__pycache__") || strings.EqualFold(seg, ".mypy_cache") || strings.EqualFold(seg[:5], ".env.")
+	case 12:
+		return strings.EqualFold(seg, "node_modules") || strings.EqualFold(seg[:5], ".env.")
+	case 13:
+		return strings.EqualFold(seg, ".pytest_cache") || strings.EqualFold(seg[:5], ".env.")
+	default:
+		return len(seg) > 5 && strings.EqualFold(seg[:5], ".env.")
+	}
+}
+
+func hasFoldSuffix(s, suffix string) bool {
+	if len(s) < len(suffix) {
 		return false
 	}
-	clean := path.Clean(p)
+	return strings.EqualFold(s[len(s)-len(suffix):], suffix)
+}
+
+func containsFold(s, sub string) bool {
+	if len(sub) == 0 {
+		return true
+	}
+	if len(s) < len(sub) {
+		return false
+	}
+	firstLo := sub[0]
+	firstHi := firstLo
+	if firstLo >= 'a' && firstLo <= 'z' {
+		firstHi = firstLo - ('a' - 'A')
+	} else if firstLo >= 'A' && firstLo <= 'Z' {
+		firstLo = firstLo + ('a' - 'A')
+	}
+	limit := len(s) - len(sub)
+	for i := 0; i <= limit; i++ {
+		if s[i] == firstLo || s[i] == firstHi {
+			if strings.EqualFold(s[i:i+len(sub)], sub) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func ShouldSyncPath(relPath string) bool {
+	p := strings.TrimSpace(relPath)
+	if p == "" || strings.ContainsRune(p, 0) {
+		return false
+	}
+	if strings.IndexByte(p, '\\') >= 0 {
+		p = strings.ReplaceAll(p, "\\", "/")
+	}
+	if p[0] == '/' {
+		return false
+	}
+	clean := p
+	if strings.Contains(p, "//") || strings.Contains(p, "/.") || p[0] == '.' || p[len(p)-1] == '/' {
+		clean = path.Clean(p)
+	}
 	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.Contains(clean, "/../") {
 		return false
 	}
@@ -71,49 +247,56 @@ func ShouldSyncPath(relPath string) bool {
 	if clean == "workspaces" || clean == config.DefaultMediaRelDir {
 		return false
 	}
-	parts := strings.Split(clean, "/")
-	for i, seg := range parts {
-		if seg == "" || seg == "." || seg == ".." {
+	var seg1, base string
+	segIdx := 0
+	rest := clean
+	for {
+		slash := strings.IndexByte(rest, '/')
+		var seg string
+		if slash < 0 {
+			seg = rest
+		} else {
+			seg = rest[:slash]
+		}
+		if isDisallowedSyncSegment(seg) {
 			return false
 		}
-		lowerSeg := strings.ToLower(seg)
-		if lowerSeg == ".git" || lowerSeg == "node_modules" || lowerSeg == ".pebble" || lowerSeg == ".ds_store" || lowerSeg == ".venv" || lowerSeg == "venv" || lowerSeg == "__pycache__" || lowerSeg == ".mypy_cache" || lowerSeg == ".pytest_cache" {
+		if segIdx == 1 {
+			seg1 = seg
+		} else if isWorkspace && segIdx == 2 && strings.EqualFold(seg, "_shared") && !strings.EqualFold(seg1, "_shared") {
 			return false
 		}
-		if lowerSeg == ".env" || strings.HasPrefix(lowerSeg, ".env.") {
-			return false
+		if slash < 0 {
+			base = seg
+			break
 		}
-		if isWorkspace && i == 2 && lowerSeg == "_shared" && !strings.EqualFold(parts[1], "_shared") {
-			return false
-		}
+		rest = rest[slash+1:]
+		segIdx++
 	}
-	lowerClean := strings.ToLower(clean)
-	base := parts[len(parts)-1]
-	lowerBase := strings.ToLower(base)
-	switch lowerBase {
-	case "opencode.json",
-		strings.ToLower(config.PlatformInstructionsFilename),
-		strings.ToLower(config.LegacyPlatformInstructionsFilename),
-		"claude.md":
+	if strings.EqualFold(base, "opencode.json") ||
+		strings.EqualFold(base, platformInstructionsLower) ||
+		strings.EqualFold(base, legacyPlatformInstructionsLower) ||
+		strings.EqualFold(base, "claude.md") {
 		return false
 	}
-	if strings.HasSuffix(lowerClean, "/.agents/mcp_config.json") ||
-		strings.Contains(lowerClean, "/.agents/mcp_config.json/") ||
-		strings.HasSuffix(lowerClean, "/.pi/mcp.json") ||
-		strings.Contains(lowerClean, "/.pi/mcp.json/") {
+	if hasFoldSuffix(clean, "/.agents/mcp_config.json") ||
+		containsFold(clean, "/.agents/mcp_config.json/") ||
+		hasFoldSuffix(clean, "/.pi/mcp.json") ||
+		containsFold(clean, "/.pi/mcp.json/") {
 		return false
 	}
-	if setupSkillLower := strings.ToLower(config.PebbleSetupSkillName); strings.HasSuffix(lowerClean, "/.agents/skills/"+setupSkillLower+"/skill.md") ||
-		strings.HasSuffix(lowerClean, "/.claude/skills/"+setupSkillLower+"/skill.md") {
+	if hasFoldSuffix(clean, setupSkillAgentsSuffix) || hasFoldSuffix(clean, setupSkillClaudeSuffix) {
 		return false
 	}
-	if strings.Contains(lowerBase, ".conflict-") {
+	if containsFold(base, ".conflict-") {
 		return false
 	}
-	for _, ext := range []string{".db", ".db-wal", ".db-shm", ".pyc", ".pyo"} {
-		if strings.HasSuffix(lowerBase, ext) {
-			return false
-		}
+	if hasFoldSuffix(base, ".db") ||
+		hasFoldSuffix(base, ".db-wal") ||
+		hasFoldSuffix(base, ".db-shm") ||
+		hasFoldSuffix(base, ".pyc") ||
+		hasFoldSuffix(base, ".pyo") {
+		return false
 	}
 	return true
 }
@@ -602,6 +785,15 @@ func ReadSyncedFile(projectRoot, relPath string) ([]byte, FileEntry, error) {
 // large files into memory. When store has a matching (size, mtime) record, its
 // cached SHA256 is reused to avoid re-hashing multi-megabyte files on every GET.
 func OpenSyncedFileWithStore(projectRoot, relPath string, store *state.Store) (io.ReadCloser, FileEntry, error) {
+	return openSyncedFileWithLookup(projectRoot, relPath, store, nil, nil)
+}
+
+func openSyncedFileWithLookup(
+	projectRoot, relPath string,
+	store *state.Store,
+	memLookup func(rel string, size, mtimeUnix int64) (string, bool),
+	memStore func(rel string, size, mtimeUnix int64, sha string),
+) (io.ReadCloser, FileEntry, error) {
 	if !ShouldSyncPath(relPath) {
 		return nil, FileEntry{}, fmt.Errorf("path %q is not syncable", relPath)
 	}
@@ -622,9 +814,17 @@ func OpenSyncedFileWithStore(projectRoot, relPath string, store *state.Store) (i
 	cleanRel := path.Clean(strings.ReplaceAll(relPath, "\\", "/"))
 	mtimeUnix := fi.ModTime().Unix()
 	var cachedSHA string
-	if store != nil {
+	if memLookup != nil {
+		if sha, ok := memLookup(cleanRel, fi.Size(), mtimeUnix); ok && sha != "" {
+			cachedSHA = sha
+		}
+	}
+	if cachedSHA == "" && store != nil {
 		if rec, ok, gErr := store.GetSyncFile(cleanRel); gErr == nil && ok && !rec.Deleted && rec.SHA256 != "" && rec.Size == fi.Size() && rec.MTimeUnix == mtimeUnix {
 			cachedSHA = rec.SHA256
+			if memStore != nil {
+				memStore(cleanRel, fi.Size(), mtimeUnix, cachedSHA)
+			}
 		}
 	}
 	if cachedSHA != "" {
@@ -643,7 +843,11 @@ func OpenSyncedFileWithStore(projectRoot, relPath string, store *state.Store) (i
 			return nil, FileEntry{}, fmt.Errorf("file exceeds max sync size (%d bytes)", MaxSyncFileSize)
 		}
 		sum := sha256.Sum256(data)
-		return io.NopCloser(bytes.NewReader(data)), FileEntry{Path: cleanRel, Size: int64(len(data)), ModTimeUnix: mtimeUnix, SHA256: hex.EncodeToString(sum[:])}, nil
+		shaHex := hex.EncodeToString(sum[:])
+		if memStore != nil {
+			memStore(cleanRel, int64(len(data)), mtimeUnix, shaHex)
+		}
+		return io.NopCloser(bytes.NewReader(data)), FileEntry{Path: cleanRel, Size: int64(len(data)), ModTimeUnix: mtimeUnix, SHA256: shaHex}, nil
 	}
 	f, err := os.Open(abs)
 	if err != nil {
@@ -657,6 +861,9 @@ func OpenSyncedFileWithStore(projectRoot, relPath string, store *state.Store) (i
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		_ = f.Close()
 		return nil, FileEntry{}, err
+	}
+	if memStore != nil {
+		memStore(cleanRel, fi.Size(), mtimeUnix, sum)
 	}
 	return f, FileEntry{Path: cleanRel, Size: fi.Size(), ModTimeUnix: mtimeUnix, SHA256: sum}, nil
 }

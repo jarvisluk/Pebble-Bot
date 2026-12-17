@@ -33,6 +33,7 @@ type AdaptiveTransportOptions struct {
 	DirectUpgradeCooldown  time.Duration
 	MeshNode               func() *mesh.Node
 	DirectMeshConnect      DirectMeshConnectFunc
+	OnDirectUpgrade        func()
 }
 
 type AdaptiveTransport struct {
@@ -47,6 +48,7 @@ type AdaptiveTransport struct {
 	upgradeTimeout  time.Duration
 	upgradeCooldown time.Duration
 	directConnect   DirectMeshConnectFunc
+	onDirectUpgrade func()
 
 	h2cState atomic.Int32
 
@@ -92,6 +94,7 @@ func NewAdaptiveTransport(baseDial func(context.Context) (net.Conn, error), opts
 		upgradeTimeout:  upgradeTimeout,
 		upgradeCooldown: upgradeCooldown,
 		directConnect:   opts.DirectMeshConnect,
+		onDirectUpgrade: opts.OnDirectUpgrade,
 	}
 	if t.directConnect == nil {
 		meshNodeFn := opts.MeshNode
@@ -303,6 +306,9 @@ func (t *AdaptiveTransport) maybeUpgradeDirectMesh(rawHeader string) {
 		t.h1Tr.CloseIdleConnections()
 		t.h2Tr.CloseIdleConnections()
 		log.Printf("[adaptive-transport] upgraded tunnel to direct mesh QUIC")
+		if t.onDirectUpgrade != nil {
+			go t.onDirectUpgrade()
+		}
 	}()
 }
 

@@ -301,7 +301,8 @@ type outboundMessageReq struct {
 
 func (s *HTTPServer) handleOutboundMessage(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
-	if p := authPrincipalFromRequest(r); p.Kind == principalScoped && p.BotID != "" && p.BotID != botID {
+	p := authPrincipalFromRequest(r)
+	if p.Kind == principalScoped && p.BotID != "" && p.BotID != botID {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "scoped bot token cannot send outbound messages as another bot"})
 		return
 	}
@@ -310,10 +311,20 @@ func (s *HTTPServer) handleOutboundMessage(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json body"})
 		return
 	}
-	msg, err := s.hub.SendOutboundMessage(botID, req.Text, req.Images, req.Files...)
+	var (
+		msg state.ChatMessage
+		err error
+	)
+	if p.Kind == principalScoped && strings.TrimSpace(p.TaskID) != "" {
+		msg, err = s.hub.SendOutboundMessageForTask(botID, p.TaskID, req.Text, req.Images, req.Files...)
+	} else if p.Kind == principalScoped && strings.EqualFold(strings.TrimSpace(p.Role), "watch_probe") {
+		msg, err = s.hub.SendOutboundMessageDetached(botID, req.Text, req.Images, req.Files...)
+	} else {
+		msg, err = s.hub.SendOutboundMessage(botID, req.Text, req.Images, req.Files...)
+	}
 	if err != nil {
 		status := http.StatusBadRequest
-		if errors.Is(err, hub.ErrWorkspacePathBlocked) {
+		if errors.Is(err, hub.ErrWorkspacePathBlocked) || errors.Is(err, hub.ErrSubBotOutboundForbidden) {
 			status = http.StatusForbidden
 		} else if strings.Contains(err.Error(), "not found") {
 			status = http.StatusNotFound

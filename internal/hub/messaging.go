@@ -2,10 +2,12 @@ package hub
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/eventlog"
 	"bot-hub/internal/harness"
 	"bot-hub/internal/state"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -245,7 +247,10 @@ type eventLogMirrorJob struct {
 	flushCh     chan struct{}
 }
 
-const maxEventLogMirrorPending = 4096
+const (
+	maxEventLogMirrorPending = 4096
+	maxEventLogMirrorBatch   = 64
+)
 
 func (h *Hub) enqueueEventLogMessage(msg state.ChatMessage, recordMedia bool) {
 	if h == nil {
@@ -317,9 +322,84 @@ func (h *Hub) FlushEventLog(ctx context.Context) error {
 	}
 }
 
+// encodeChatMessageMirrorEvent builds an eventlog.LocalEventInput whose
+// StreamID, Kind, and EntityPayload bytes are 100% identical to
+// state.EventLogBridge.RecordMessage.
+func encodeChatMessageMirrorEvent(bridge *state.EventLogBridge, msg state.ChatMessage) (eventlog.LocalEventInput, bool) {
+	if bridge == nil || strings.TrimSpace(msg.ID) == "" || strings.TrimSpace(msg.BotID) == "" {
+		return eventlog.LocalEventInput{}, false
+	}
+	if strings.TrimSpace(msg.OriginHost) == "" {
+		msg.OriginHost = bridge.OriginHost()
+	}
+	if strings.TrimSpace(msg.CreatedAt) == "" {
+		msg.CreatedAt = time.Now().UTC().Format(state.FixedWidthUTCFormat)
+	} else {
+		msg.CreatedAt = state.NormalizeTimestampUTC(msg.CreatedAt)
+	}
+	msgJSON, err := json.Marshal(msg)
+	if err != nil {
+		return eventlog.LocalEventInput{}, false
+	}
+	payload, err := eventlog.EncodeEntityPayload(eventlog.EntityPayload{
+		EntityID:   msg.ID,
+		OriginHost: msg.OriginHost,
+		Data:       msgJSON,
+	})
+	if err != nil {
+		return eventlog.LocalEventInput{}, false
+	}
+	return eventlog.LocalEventInput{
+		StreamID: state.MessageStreamID(msg.BotID),
+		Kind:     state.EventKindMsgAppended,
+		Payload:  payload,
+	}, true
+}
+
+func flushEventLogMirrorGroup(bridge *state.EventLogBridge, msgs []state.ChatMessage, inputs []eventlog.LocalEventInput, mediaJobs []eventLogMirrorJob) {
+	if bridge == nil {
+		return
+	}
+	timeout := 2 * time.Second
+	if extra := time.Duration(len(msgs)+len(mediaJobs)) * 100 * time.Millisecond; extra > timeout {
+		timeout = extra
+	}
+	if timeout > 10*time.Second {
+		timeout = 10 * time.Second
+	}
+	evCtx, evCancel := context.WithTimeout(context.Background(), timeout)
+	defer evCancel()
+	if len(msgs) == 1 {
+		_, _ = bridge.RecordMessage(evCtx, msgs[0])
+	} else if len(msgs) > 1 {
+		inputs = inputs[:0]
+		for _, m := range msgs {
+			if evIn, ok := encodeChatMessageMirrorEvent(bridge, m); ok {
+				inputs = append(inputs, evIn)
+			}
+		}
+		if len(inputs) > 0 {
+			if evLog := bridge.Log(); evLog != nil {
+				_, _ = evLog.AppendLocalBatch(evCtx, inputs)
+			}
+		}
+	}
+	for _, job := range mediaJobs {
+		for _, m := range job.msg.Media {
+			_, _, _ = bridge.RecordMediaBlob(evCtx, job.mediaDir, m)
+		}
+	}
+}
+
 func (h *Hub) runEventLogMirrorWorker(done chan struct{}) {
 	defer close(done)
-	var batch []eventLogMirrorJob
+	var (
+		batch      []eventLogMirrorJob
+		msgs       []state.ChatMessage
+		inputs     []eventlog.LocalEventInput
+		mediaJobs  []eventLogMirrorJob
+		flushChans []chan struct{}
+	)
 	for {
 		h.eventLogMirrorMu.Lock()
 		for len(h.eventLogMirrorPending) == 0 && !h.eventLogMirrorClosed {
@@ -330,25 +410,65 @@ func (h *Hub) runEventLogMirrorWorker(done chan struct{}) {
 			h.eventLogMirrorMu.Unlock()
 			return
 		}
-		batch = append(batch[:0], h.eventLogMirrorPending...)
-		h.eventLogMirrorPending = h.eventLogMirrorPending[:0]
+		n := len(h.eventLogMirrorPending)
+		if n > maxEventLogMirrorBatch {
+			n = maxEventLogMirrorBatch
+		}
+		batch = append(batch[:0], h.eventLogMirrorPending[:n]...)
+		if n == len(h.eventLogMirrorPending) {
+			clear(h.eventLogMirrorPending)
+			h.eventLogMirrorPending = h.eventLogMirrorPending[:0]
+		} else {
+			rem := copy(h.eventLogMirrorPending, h.eventLogMirrorPending[n:])
+			clear(h.eventLogMirrorPending[rem:])
+			h.eventLogMirrorPending = h.eventLogMirrorPending[:rem]
+		}
 		h.eventLogMirrorMu.Unlock()
+
+		var curBridge *state.EventLogBridge
+		msgs = msgs[:0]
+		mediaJobs = mediaJobs[:0]
+		flushChans = flushChans[:0]
 
 		for _, job := range batch {
 			if job.flushCh != nil {
-				close(job.flushCh)
+				// Commit any accumulated events before releasing the flush barrier
+				// so FlushEventLog guarantees all prior enqueued jobs are durable.
+				if curBridge != nil && (len(msgs) > 0 || len(mediaJobs) > 0) {
+					flushEventLogMirrorGroup(curBridge, msgs, inputs, mediaJobs)
+					msgs = msgs[:0]
+					mediaJobs = mediaJobs[:0]
+					curBridge = nil
+				}
+				flushChans = append(flushChans, job.flushCh)
 				continue
 			}
 			if job.bridge == nil {
 				continue
 			}
-			evCtx, evCancel := context.WithTimeout(context.Background(), 2*time.Second)
-			if _, _ = job.bridge.RecordMessage(evCtx, job.msg); job.recordMedia && len(job.msg.Media) > 0 && job.mediaDir != "" {
-				for _, m := range job.msg.Media {
-					_, _, _ = job.bridge.RecordMediaBlob(evCtx, job.mediaDir, m)
-				}
+			// Release any prior flush barriers before starting work on jobs
+			// enqueued after them, preserving strict barrier ordering.
+			for _, ch := range flushChans {
+				close(ch)
 			}
-			evCancel()
+			flushChans = flushChans[:0]
+
+			if curBridge != nil && job.bridge != curBridge {
+				flushEventLogMirrorGroup(curBridge, msgs, inputs, mediaJobs)
+				msgs = msgs[:0]
+				mediaJobs = mediaJobs[:0]
+			}
+			curBridge = job.bridge
+			msgs = append(msgs, job.msg)
+			if job.recordMedia && len(job.msg.Media) > 0 && job.mediaDir != "" {
+				mediaJobs = append(mediaJobs, job)
+			}
+		}
+		if curBridge != nil && (len(msgs) > 0 || len(mediaJobs) > 0) {
+			flushEventLogMirrorGroup(curBridge, msgs, inputs, mediaJobs)
+		}
+		for _, ch := range flushChans {
+			close(ch)
 		}
 	}
 }
@@ -450,7 +570,74 @@ func (h *Hub) CollabMessages(botID, peerID string, limit int) ([]state.ChatMessa
 	}
 	return h.messages.ListCollab(botID, peerID, limit)
 }
+var ErrSubBotOutboundForbidden = errors.New("send_message is unavailable in sub-bot sessions; reply directly in ordinary text or post updates via ripple_post")
+
+func (h *Hub) taskKindForOutbound(taskID string) (string, bool) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return "", false
+	}
+	h.tasksMu.Lock()
+	run, ok := h.taskRuns[taskID]
+	h.tasksMu.Unlock()
+	if ok && run != nil {
+		return strings.TrimSpace(run.kind), true
+	}
+	if h.store != nil {
+		if t, found, err := h.store.GetBotTask(taskID); err == nil && found {
+			return strings.TrimSpace(t.Kind), true
+		}
+	}
+	return "", false
+}
+func (h *Hub) TaskOutboundSentCount(taskID string) int {
+	taskID = strings.TrimSpace(taskID)
+	if h == nil || taskID == "" {
+		return 0
+	}
+	h.tasksMu.Lock()
+	defer h.tasksMu.Unlock()
+	return h.taskOutboundSent[taskID]
+}
+func (h *Hub) ConsumeTaskOutboundSent(taskID string) int {
+	taskID = strings.TrimSpace(taskID)
+	if h == nil || taskID == "" {
+		return 0
+	}
+	h.tasksMu.Lock()
+	defer h.tasksMu.Unlock()
+	n := h.taskOutboundSent[taskID]
+	delete(h.taskOutboundSent, taskID)
+	return n
+}
 func (h *Hub) SendOutboundMessage(botID, text string, images []OutboundImage, files ...OutboundFile) (state.ChatMessage, error) {
+	return h.sendOutboundMessage(botID, "", text, images, files...)
+}
+func (h *Hub) SendOutboundMessageDetached(botID, text string, images []OutboundImage, files ...OutboundFile) (state.ChatMessage, error) {
+	return h.sendOutboundMessage(botID, "detached", text, images, files...)
+}
+func (h *Hub) SendOutboundMessageForTask(botID, taskID, text string, images []OutboundImage, files ...OutboundFile) (state.ChatMessage, error) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return h.sendOutboundMessage(botID, "", text, images, files...)
+	}
+	kind, ok := h.taskKindForOutbound(taskID)
+	if !ok || !strings.EqualFold(kind, state.TaskKindRoutine) {
+		return state.ChatMessage{}, ErrSubBotOutboundForbidden
+	}
+	msg, err := h.sendOutboundMessage(botID, taskID, text, images, files...)
+	if err != nil {
+		return state.ChatMessage{}, err
+	}
+	h.tasksMu.Lock()
+	if h.taskOutboundSent == nil {
+		h.taskOutboundSent = make(map[string]int)
+	}
+	h.taskOutboundSent[taskID]++
+	h.tasksMu.Unlock()
+	return msg, nil
+}
+func (h *Hub) sendOutboundMessage(botID, taskID, text string, images []OutboundImage, files ...OutboundFile) (state.ChatMessage, error) {
 	h.lanesMu.RLock()
 	lane, ok := h.lanes[botID]
 	laneBot := config.BotConfig{}
@@ -489,15 +676,17 @@ func (h *Hub) SendOutboundMessage(botID, text string, images []OutboundImage, fi
 		}
 	}
 	saved := h.appendMessage(state.ChatMessage{BotID: botID, SessionID: sessID, Turn: turn, Role: "assistant", From: "bot:" + botID, Text: text, Media: media})
-	lane.turnMu.Lock()
-	lane.turnLastMsgID = saved.ID
-	if trimmed := strings.TrimSpace(text); trimmed != "" {
-		lane.turnSentTexts = append(lane.turnSentTexts, trimmed)
-	}
-	lane.turnMu.Unlock()
-	lane.turnSentCount.Add(1)
-	if lane.turnSteeredByUser.Load() {
-		lane.turnSentAfterUserSteer.Add(1)
+	if taskID == "" {
+		lane.turnMu.Lock()
+		lane.turnLastMsgID = saved.ID
+		if trimmed := strings.TrimSpace(text); trimmed != "" {
+			lane.turnSentTexts = append(lane.turnSentTexts, trimmed)
+		}
+		lane.turnMu.Unlock()
+		lane.turnSentCount.Add(1)
+		if lane.turnSteeredByUser.Load() {
+			lane.turnSentAfterUserSteer.Add(1)
+		}
 	}
 	h.markLaneInitialRead(lane)
 	return saved, nil

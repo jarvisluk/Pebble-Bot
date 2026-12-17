@@ -121,6 +121,9 @@ func (c *Client) MessageBot(ctx context.Context, req BotMessageRequest) ([]byte,
 	return c.DoJSON(ctx, http.MethodPost, "/api/bots/"+url.PathEscape(target)+"/message", payload)
 }
 func (c *Client) SendMessage(ctx context.Context, req SendMessageRequest) ([]byte, error) {
+	if c.IsSubBotSession() {
+		return nil, errors.New("send_message is unavailable in sub-bot sessions; reply directly in ordinary text or post updates via ripple_post")
+	}
 	if err := c.Check(CapBotSend, "send_message"); err != nil {
 		return nil, err
 	}

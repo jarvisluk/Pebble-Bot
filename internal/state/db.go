@@ -335,6 +335,7 @@ CREATE TABLE IF NOT EXISTS bot_task_events (
 CREATE INDEX IF NOT EXISTS idx_bot_task_events_task_seq  ON bot_task_events(task_id, seq);
 CREATE INDEX IF NOT EXISTS idx_bot_task_events_nonchunk  ON bot_task_events(task_id, seq) WHERE event_type != 'chunk';
 CREATE INDEX IF NOT EXISTS idx_bot_task_events_placement ON bot_task_events(task_id, seq DESC) WHERE event_type = 'placement';
+CREATE INDEX IF NOT EXISTS idx_bot_task_events_created   ON bot_task_events(created_at);
 CREATE TABLE IF NOT EXISTS ripples (
   id                   TEXT PRIMARY KEY,
   bot_id               TEXT NOT NULL,
@@ -655,7 +656,7 @@ func sqliteDSN(dbPath string) (string, error) {
 	if !strings.HasPrefix(slash, "/") {
 		slash = "/" + slash
 	}
-	u := url.URL{Scheme: "file", Path: slash, RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)"}
+	u := url.URL{Scheme: "file", Path: slash, RawQuery: "_pragma=busy_timeout(5000)&_pragma=auto_vacuum(INCREMENTAL)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=cache_size(-16000)&_pragma=temp_store(MEMORY)&_pragma=wal_autocheckpoint(2000)&_pragma=mmap_size(67108864)"}
 	return u.String(), nil
 }
 func sqliteReadOnlyDSN(dbPath string) (string, error) {
@@ -703,6 +704,18 @@ func openSQLite(dbPath string) (*sql.DB, error) {
 	if err := db.Ping(); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("ping sqlite %s: %w", dbPath, err)
+	}
+	// Enable incremental auto_vacuum on brand-new empty databases before any
+	// tables are created so periodic maintenance can reclaim free pages
+	// incrementally without blocking VACUUM. Existing databases are left untouched.
+	if dbPath != ":memory:" {
+		var objCount int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master`).Scan(&objCount); err == nil && objCount == 0 {
+			var avMode int
+			if err := db.QueryRow(`PRAGMA auto_vacuum`).Scan(&avMode); err == nil && avMode != 2 {
+				_, _ = db.Exec(`PRAGMA auto_vacuum = INCREMENTAL; VACUUM`)
+			}
+		}
 	}
 	if _, err := db.Exec(schemaSQL); err != nil {
 		_ = db.Close()
@@ -1106,6 +1119,7 @@ var schemaMigrations = []struct {
 	{table: "cache_window_observations", cols: []schemaColSpec{{"bot_id", "TEXT NOT NULL DEFAULT ''"}, {"session_id", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_cache_window_obs_bot_created ON cache_window_observations(bot_id, created_at DESC)`}}, {table: "context_rotations", cols: []schemaColSpec{{"ttl_source", "TEXT NOT NULL DEFAULT ''"}, {"warm_hit", "INTEGER NOT NULL DEFAULT -1"}, {"recalled_after", "INTEGER NOT NULL DEFAULT 0"}}},
 	{table: "harness_bindings", cols: []schemaColSpec{{"last_provider", "TEXT NOT NULL DEFAULT ''"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"}, {"host_id", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_target", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_digest", "TEXT NOT NULL DEFAULT ''"}, {"injected_projects_digest", "TEXT NOT NULL DEFAULT ''"}, {"last_cold_reason", "TEXT NOT NULL DEFAULT ''"}, {"last_compact_turn", "INTEGER NOT NULL DEFAULT 0"}, {"last_compact_at", "TEXT NOT NULL DEFAULT ''"}, {"last_compact_after_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"compact_failures", "INTEGER NOT NULL DEFAULT 0"}, {"compact_low_gain", "INTEGER NOT NULL DEFAULT 0"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_harness_bindings_runtime ON harness_bindings(owner_kind, runtime_session_id, updated_at DESC) WHERE runtime_session_id != ''`}}, {table: "memory_docs", cols: []schemaColSpec{{"project_id", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_memory_docs_project ON memory_docs(scope, project_id, status)`}},
 	{table: "agent_deliveries", cols: []schemaColSpec{{"priority", "INTEGER NOT NULL DEFAULT 20"}, {"mode", "TEXT NOT NULL DEFAULT 'queue'"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_agent_deliveries_target_prio ON agent_deliveries(target_kind, target_id, status, priority, id)`}},
+	{table: "bot_task_events", indexes: []string{`CREATE INDEX IF NOT EXISTS idx_bot_task_events_created ON bot_task_events(created_at)`}},
 }
 
 func ensureSchemaMigrations(db *sql.DB) error {

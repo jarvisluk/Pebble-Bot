@@ -58,7 +58,26 @@ extension HubStore {
         for m in orderMessagesForDisplay(list) { if m.role == "agent_reply" || m.role == "internal" { continue }; if m.role == "stage", let ref = m.stage, ref.resolvedKind == .task, let tid = ref.taskId, !tid.isEmpty { stageIds.insert(tid) }; if m.role == "context_rotation" { brokeCollabChain = true; if showCtx || m.rotation?.reason == "auto_compact" { entries.append(.message(m)); entryIdByMsgId[m.id] = m.id }; continue }; if m.role == "bot_out" || m.role == "bot_in" { let rawPeer = (m.role == "bot_out" ? (m.to ?? "") : (m.from ?? "")); let peerId = rawPeer.hasPrefix("bot:") ? String(rawPeer.dropFirst(4)) : rawPeer; var mergedIntoLast = false; if !brokeCollabChain, case let .collab(eid, lastPeer, items, ts) = entries.last, lastPeer == peerId, let prevItem = items.last, (prevItem.sessionId ?? "") == (m.sessionId ?? ""), (prevItem.turn ?? 0) == (m.turn ?? 0) { let withinWindow: Bool = { if let t1 = fastEpochMs(prevItem.createdAt), let t2 = fastEpochMs(m.createdAt) { return abs(t2 - t1) <= 300_000 }; return true }(); if withinWindow { entries[entries.count - 1] = .collab(id: eid, peerId: lastPeer, items: items + [m], createdAt: ts); entryIdByMsgId[m.id] = eid; mergedIntoLast = true } }; if !mergedIntoLast { let cid = "collab_\(m.id)"; entries.append(.collab(id: cid, peerId: peerId, items: [m], createdAt: m.createdAt)); entryIdByMsgId[m.id] = cid }; brokeCollabChain = false } else { entries.append(.message(m)); entryIdByMsgId[m.id] = m.id; brokeCollabChain = false } }
         let rows = HubDerivedCacheStore.buildRows(from: entries); let snap = HubTimelineSnapshot(key: key, entries: entries, rows: rows, stageTaskIds: stageIds, entryIdByMessageId: entryIdByMsgId); derivedCache.timelines[botId] = snap; return snap
     }
-    func prewarmRecentMarkdown(for botId: String, limit: Int = 16) { guard let list = msgs[botId], !list.isEmpty else { return }; var warmed = 0; for m in list.reversed() { if warmed >= limit { break }; guard (m.role == "assistant" || m.role == "user" || m.role == "agent_reply"), !m.body.isEmpty, m.body.utf8.count <= 32_768 else { continue }; if !MarkdownText.hasCachedBlocks(m.body) { _ = MarkdownText.parse(m.body, useCache: true) }; warmed += 1 } }
+    func prewarmRecentMarkdown(for botId: String, limit: Int = 16) {
+        guard let list = msgs[botId], !list.isEmpty else { return }
+        var toWarm: [String] = []
+        toWarm.reserveCapacity(min(limit, list.count))
+        var warmed = 0
+        for m in list.reversed() {
+            if warmed >= limit { break }
+            guard (m.role == "assistant" || m.role == "user" || m.role == "agent_reply"),
+                  !m.body.isEmpty,
+                  m.body.utf8.count <= 32_768 else { continue }
+            if !MarkdownText.hasCachedBlocks(m.body) { toWarm.append(m.body) }
+            warmed += 1
+        }
+        guard !toWarm.isEmpty else { return }
+        Task.detached(priority: .utility) {
+            for body in toWarm {
+                if !MarkdownText.hasCachedBlocks(body) { _ = MarkdownText.parse(body, useCache: true) }
+            }
+        }
+    }
     func shouldCoalesceSubresource(fetchedAt: ContinuousClock.Instant?) -> Bool { guard let fetchedAt else { return false }; return fetchedAt.duration(to: .now) < Self.subresourceCoalesceTTL }
     func shouldCoalesceDesktopTargets() -> Bool { guard let fetchedAt = derivedCache.desktopTargetsFetchedAt else { return false }; return fetchedAt.duration(to: .now) < Self.desktopTargetsCoalesceTTL }
 }

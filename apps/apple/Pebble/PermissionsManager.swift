@@ -42,21 +42,26 @@ final class PermissionsManager {
     private init() {
         #if os(macOS)
         let bundlePath = Bundle.main.bundleURL.path; isTranslocatedOrDMG = bundlePath.hasPrefix("/Volumes/") || bundlePath.contains("/AppTranslocation/")
-        let curProfile = Self.detectCurrentCodeSignProfile()
+        if UserDefaults.standard.bool(forKey: Self.signChangedKey) {
+            signatureChangedDetected = true
+        }
         let prevProfile = UserDefaults.standard.string(forKey: Self.signProfileKey) ?? ""
-        if !curProfile.isEmpty {
-            if !prevProfile.isEmpty && prevProfile != curProfile {
-                signatureChangedDetected = true
-                UserDefaults.standard.set(true, forKey: Self.signChangedKey)
-            } else if UserDefaults.standard.bool(forKey: Self.signChangedKey) {
-                signatureChangedDetected = true
+        Task.detached(priority: .utility) { [weak self] in
+            let curProfile = Self.detectCurrentCodeSignProfile()
+            guard !curProfile.isEmpty else { return }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                if !prevProfile.isEmpty && prevProfile != curProfile {
+                    self.signatureChangedDetected = true
+                    UserDefaults.standard.set(true, forKey: Self.signChangedKey)
+                }
+                UserDefaults.standard.set(curProfile, forKey: Self.signProfileKey)
             }
-            UserDefaults.standard.set(curProfile, forKey: Self.signProfileKey)
         }
         #endif
     }
     #if os(macOS)
-    private static func detectCurrentCodeSignProfile() -> String {
+    private nonisolated static func detectCurrentCodeSignProfile() -> String {
         var code: SecCode?
         guard SecCodeCopySelf([], &code) == errSecSuccess, let selfCode = code else { return "" }
         var staticCode: SecStaticCode?

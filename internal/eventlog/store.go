@@ -512,6 +512,12 @@ func (l *Log) notifySubscribers(ev Event) {
 		}
 	}
 }
+type LocalEventInput struct {
+	StreamID string
+	Kind     string
+	Payload  []byte
+}
+
 func (l *Log) AppendLocal(ctx context.Context, streamID, kind string, payload []byte) (Event, error) {
 	if err := l.ensureOpen(); err != nil {
 		return Event{}, err
@@ -529,6 +535,73 @@ func (l *Log) AppendLocal(ctx context.Context, streamID, kind string, payload []
 		l.notifySubscribers(ev)
 	}
 	return ev, nil
+}
+func (l *Log) AppendLocalBatch(ctx context.Context, items []LocalEventInput) ([]Event, error) {
+	if err := l.ensureOpen(); err != nil {
+		return nil, err
+	}
+	if len(items) == 0 {
+		return nil, nil
+	}
+	signed := make([]Event, len(items))
+	for i, item := range items {
+		hlc := l.clock.Now()
+		ev, err := SignEvent(l.privKey, item.StreamID, hlc, item.Kind, item.Payload)
+		if err != nil {
+			return nil, err
+		}
+		signed[i] = ev
+	}
+	tx, err := l.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin local event batch tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	insStmt, err := tx.PrepareContext(ctx, `
+		INSERT OR IGNORE INTO events(event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("prepare local event insert: %w", err)
+	}
+	defer insStmt.Close()
+	newlyInserted := make([]Event, 0, len(signed))
+	for _, ev := range signed {
+		payload := ev.Payload
+		if payload == nil {
+			payload = []byte{}
+		}
+		res, err := insStmt.ExecContext(ctx, ev.ID[:], ev.StreamID, ev.HLC.PhysicalMs, ev.HLC.Logical, ev.AuthorPeer[:], ev.Kind, payload, ev.Sig)
+		if err != nil {
+			return nil, fmt.Errorf("insert local event: %w", err)
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return nil, fmt.Errorf("local event rows affected: %w", err)
+		}
+		if affected == 0 {
+			continue
+		}
+		if err := projectEventTx(ctx, tx, ev); err != nil {
+			return nil, fmt.Errorf("project local event %s: %w", ev.IDHex(), err)
+		}
+		newlyInserted = append(newlyInserted, ev)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit local event batch tx: %w", err)
+	}
+	if len(newlyInserted) > 0 {
+		l.eventCount.Add(int64(len(newlyInserted)))
+		ids := make([][32]byte, len(newlyInserted))
+		for i := range newlyInserted {
+			ids[i] = newlyInserted[i].ID
+		}
+		l.idIdx.addBatch(ids)
+		for _, ev := range newlyInserted {
+			l.notifySubscribers(ev)
+		}
+	}
+	return signed, nil
 }
 func (l *Log) Append(ctx context.Context, ev Event) (bool, error) {
 	if err := l.ensureOpen(); err != nil {

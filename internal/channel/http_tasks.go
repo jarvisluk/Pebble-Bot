@@ -59,10 +59,18 @@ func (s *HTTPServer) handleSpawnTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.BotID = botID
+	if strings.EqualFold(strings.TrimSpace(req.Kind), state.TaskKindRoutine) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "routine tasks can only be created by the scheduler"})
+		return
+	}
 	ctx := r.Context()
 	if p.Kind == principalScoped {
 		req.CallerBotID = p.BotID
 		if ctx = hub.WithCallerBotID(ctx, p.BotID); p.TaskID != "" {
+			if strings.EqualFold(strings.TrimSpace(req.Delivery), state.TaskDeliveryReceipt) {
+				writeJSON(w, http.StatusForbidden, map[string]any{"error": "sub-bots cannot spawn tasks with direct receipt delivery"})
+				return
+			}
 			if ctx = hub.WithCallerTaskID(ctx, p.TaskID); strings.TrimSpace(req.ParentTaskID) == "" {
 				req.ParentTaskID = p.TaskID
 			}

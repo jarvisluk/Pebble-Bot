@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1079,13 +1080,21 @@ func rewriteMeshPeerURLAddr(rawURL string, peerID mesh.PeerID, newAddr string) (
 	if err != nil {
 		return rawURL, false
 	}
-	newIP := net.ParseIP(strings.Trim(newHost, "[]"))
-	if newIP != nil && newIP.IsUnspecified() {
+	newHostTrimmed := strings.Trim(newHost, "[]")
+	if idx := strings.Index(newHostTrimmed, "%25"); idx >= 0 {
+		newHostTrimmed = newHostTrimmed[:idx] + "%" + newHostTrimmed[idx+3:]
+	}
+	newIP, newIPErr := netip.ParseAddr(newHostTrimmed)
+	if newIPErr == nil && (newIP.IsUnspecified() || newIP.IsLinkLocalUnicast() || newIP.IsLinkLocalMulticast()) {
 		return rawURL, false
 	}
 	if oldHost, _, oerr := net.SplitHostPort(parsed.Addr); oerr == nil {
-		oldIP := net.ParseIP(strings.Trim(oldHost, "[]"))
-		if newIP != nil && newIP.IsLoopback() && (oldIP == nil || !oldIP.IsLoopback()) {
+		oldHostTrimmed := strings.Trim(oldHost, "[]")
+		if idx := strings.Index(oldHostTrimmed, "%25"); idx >= 0 {
+			oldHostTrimmed = oldHostTrimmed[:idx] + "%" + oldHostTrimmed[idx+3:]
+		}
+		oldIP, oldIPErr := netip.ParseAddr(oldHostTrimmed)
+		if newIPErr == nil && newIP.IsLoopback() && (oldIPErr != nil || !oldIP.IsLoopback()) {
 			return rawURL, false
 		}
 	}

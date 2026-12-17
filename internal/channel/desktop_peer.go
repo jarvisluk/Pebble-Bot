@@ -95,6 +95,7 @@ type peerTunnelPoolOptions struct {
 	tailcatConnect                      peerTailcatConnectFunc
 	tailscaleDial                       func(ctx context.Context, addr string) (net.Conn, error)
 	meshNode                            func() *mesh.Node
+	onDirectUpgrade                     func()
 	now                                 func() time.Time
 }
 type peerHTTPTransport interface {
@@ -211,6 +212,7 @@ type peerTunnelPool struct {
 	tailcatConnect                      peerTailcatConnectFunc
 	tailscaleDial                       func(ctx context.Context, addr string) (net.Conn, error)
 	meshNode                            func() *mesh.Node
+	onDirectUpgrade                     func()
 	now                                 func() time.Time
 	mu                                  sync.Mutex
 	closed                              bool
@@ -234,7 +236,7 @@ func newPeerTunnelPool(opts peerTunnelPoolOptions) *peerTunnelPool {
 	zzIf(tailcatConnect == nil, func() { tailcatConnect = tunnel.Connect })
 	nowFn := opts.now
 	zzIf(nowFn == nil, func() { nowFn = time.Now })
-	return &peerTunnelPool{ctx: ctx, cancel: cancel, idleTTL: idleTTL, sweepInterval: sweepInterval, dialTimeout: dialTimeout, tailcatConnect: tailcatConnect, tailscaleDial: opts.tailscaleDial, meshNode: opts.meshNode, now: nowFn, entries: make(map[string]*peerTunnelEntry), inflight: make(map[string]*peerDialCall)}
+	return &peerTunnelPool{ctx: ctx, cancel: cancel, idleTTL: idleTTL, sweepInterval: sweepInterval, dialTimeout: dialTimeout, tailcatConnect: tailcatConnect, tailscaleDial: opts.tailscaleDial, meshNode: opts.meshNode, onDirectUpgrade: opts.onDirectUpgrade, now: nowFn, entries: make(map[string]*peerTunnelEntry), inflight: make(map[string]*peerDialCall)}
 }
 func normalizePeerTarget(peer config.SyncPeerConfig) (key, kind, dialTarget, baseURL, token string, meshPeerID mesh.PeerID, err error) {
 	rawURL := strings.TrimSpace(peer.URL)
@@ -341,7 +343,7 @@ func (p *peerTunnelPool) dialEntry(parentCtx context.Context, kind, key, dialTar
 		if err != nil {
 			return nil, err
 		}
-		tr := tunnel.NewAdaptiveTransport(dial, tunnel.AdaptiveTransportOptions{MaxIdleConnsPerHost: 32, IdleConnTimeout: 40 * time.Second, AllowDirectMeshUpgrade: true, MeshNode: p.meshNode})
+		tr := tunnel.NewAdaptiveTransport(dial, tunnel.AdaptiveTransportOptions{MaxIdleConnsPerHost: 32, IdleConnTimeout: 40 * time.Second, AllowDirectMeshUpgrade: true, MeshNode: p.meshNode, OnDirectUpgrade: p.onDirectUpgrade})
 		origClose := closeFn
 		combinedClose := func() error {
 			err1 := tr.Close()
@@ -360,7 +362,7 @@ func (p *peerTunnelPool) dialEntry(parentCtx context.Context, kind, key, dialTar
 		if err != nil {
 			return nil, err
 		}
-		tr := tunnel.NewAdaptiveTransport(dial, tunnel.AdaptiveTransportOptions{MaxIdleConnsPerHost: 32, IdleConnTimeout: 40 * time.Second, AllowDirectMeshUpgrade: true, MeshNode: p.meshNode})
+		tr := tunnel.NewAdaptiveTransport(dial, tunnel.AdaptiveTransportOptions{MaxIdleConnsPerHost: 32, IdleConnTimeout: 40 * time.Second, AllowDirectMeshUpgrade: true, MeshNode: p.meshNode, OnDirectUpgrade: p.onDirectUpgrade})
 		origClose := closeFn
 		combinedClose := func() error {
 			err1 := tr.Close()
@@ -377,7 +379,7 @@ func (p *peerTunnelPool) dialEntry(parentCtx context.Context, kind, key, dialTar
 	case "tailscale":
 		if p.tailscaleDial != nil {
 			targetAddr, dialFn := dialTarget, p.tailscaleDial
-			tr := tunnel.NewAdaptiveTransport(func(dctx context.Context) (net.Conn, error) { return dialFn(dctx, targetAddr) }, tunnel.AdaptiveTransportOptions{MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second, AllowDirectMeshUpgrade: true, MeshNode: p.meshNode})
+			tr := tunnel.NewAdaptiveTransport(func(dctx context.Context) (net.Conn, error) { return dialFn(dctx, targetAddr) }, tunnel.AdaptiveTransportOptions{MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second, AllowDirectMeshUpgrade: true, MeshNode: p.meshNode, OnDirectUpgrade: p.onDirectUpgrade})
 			return &peerTunnelEntry{key: key, baseURL: baseURL, transport: tr, closeFn: tr.Close, lastUsed: p.now()}, nil
 		}
 		tr := &http.Transport{MaxIdleConns: 64, MaxIdleConnsPerHost: 32, IdleConnTimeout: 90 * time.Second, ReadBufferSize: 256 * 1024, WriteBufferSize: 256 * 1024}
@@ -604,6 +606,9 @@ func (s *HTTPServer) peerPool() *peerTunnelPool {
 				return nil
 			}
 			return s.hub.MeshNode()
+		},
+		onDirectUpgrade: func() {
+			s.scheduleFastPeerSync("eventlog", "")
 		},
 	})
 	serverPeerPools[s] = p

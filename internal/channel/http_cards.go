@@ -28,6 +28,11 @@ func (s *HTTPServer) handleBotCardCreate(w http.ResponseWriter, r *http.Request)
 	}
 	if p.Kind == principalScoped && strings.TrimSpace(p.TaskID) != "" {
 		req.TaskID = strings.TrimSpace(p.TaskID)
+		kind := strings.ToLower(strings.TrimSpace(req.Kind))
+		if len(req.Settings) > 0 || kind == "settings" || kind == "info" {
+			writeJSON(w, http.StatusForbidden, map[string]any{"error": "sub-bots can only send interactive confirm/choice cards"})
+			return
+		}
 	}
 	if isComputerUse {
 		if len(req.Settings) > 0 || strings.EqualFold(strings.TrimSpace(req.Kind), "settings") {

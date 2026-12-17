@@ -3,6 +3,7 @@ package syncer
 import (
 	"cmp"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -95,15 +96,74 @@ func parseSimpleVectorClock(s string, dst VectorClock) bool {
 		i++
 	}
 }
+func isSimpleJSONKey(k string) bool {
+	for i := 0; i < len(k); i++ {
+		c := k[i]
+		if c < 0x20 || c >= 0x80 || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
+			return false
+		}
+	}
+	return true
+}
+
+func (vc VectorClock) appendJSON(dst []byte) []byte {
+	n := len(vc)
+	if n == 0 {
+		return append(dst, '{', '}')
+	}
+	if n == 1 {
+		for k, v := range vc {
+			if !isSimpleJSONKey(k) {
+				if b, err := json.Marshal(vc); err == nil {
+					return append(dst, b...)
+				}
+				return append(dst, '{', '}')
+			}
+			dst = append(dst, '{', '"')
+			dst = append(dst, k...)
+			dst = append(dst, '"', ':')
+			dst = strconv.AppendUint(dst, v, 10)
+			dst = append(dst, '}')
+			return dst
+		}
+	}
+	var stackKeys [8]string
+	var keys []string
+	if n <= len(stackKeys) {
+		keys = stackKeys[:0]
+	} else {
+		keys = make([]string, 0, n)
+	}
+	for k := range vc {
+		if !isSimpleJSONKey(k) {
+			if b, err := json.Marshal(vc); err == nil {
+				return append(dst, b...)
+			}
+			return append(dst, '{', '}')
+		}
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	dst = append(dst, '{')
+	for i, k := range keys {
+		if i > 0 {
+			dst = append(dst, ',')
+		}
+		dst = append(dst, '"')
+		dst = append(dst, k...)
+		dst = append(dst, '"', ':')
+		dst = strconv.AppendUint(dst, vc[k], 10)
+	}
+	dst = append(dst, '}')
+	return dst
+}
+
 func (vc VectorClock) MarshalJSONString() string {
 	if len(vc) == 0 {
 		return "{}"
 	}
-	b, err := json.Marshal(vc)
-	if err != nil {
-		return "{}"
-	}
-	return string(b)
+	var buf [128]byte
+	return string(vc.appendJSON(buf[:0]))
 }
 func (vc VectorClock) Clone() VectorClock {
 	out := make(VectorClock, len(vc))

@@ -72,6 +72,13 @@ func (s *HTTPServer) handleSyncStatus(w http.ResponseWriter, _ *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, syncStatusWithMesh{SyncStatus: s.syncService().Status(), MeshSync: s.meshSyncSnapshot()})
 }
+func portableContentHashSum(contentHash string) uint64 {
+	h := fnv.New64a()
+	_, _ = io.WriteString(h, "portable-ch:")
+	_, _ = io.WriteString(h, contentHash)
+	return h.Sum64()
+}
+
 func (s *HTTPServer) handleSyncPortableGet(w http.ResponseWriter, r *http.Request) {
 	if !s.enforcePeerSyncVersion(w, r) {
 		return
@@ -81,7 +88,23 @@ func (s *HTTPServer) handleSyncPortableGet(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	svc := s.syncService()
-	writeJSON(w, http.StatusOK, s.hub.ExportPortableBundle(svc.HostID()))
+	snap, err := svc.ExportPortableCoalesced(s.hub.ExportPortableBundle)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	if snap.ETag != "" {
+		w.Header().Set("ETag", snap.ETag)
+		w.Header().Set("Cache-Control", "no-cache")
+		if etagMatches(r.Header.Get("If-None-Match"), snap.ETag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Length", strconv.Itoa(len(snap.JSONBytes)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(snap.JSONBytes)
 }
 func (s *HTTPServer) handleSyncPortablePost(w http.ResponseWriter, r *http.Request) {
 	if !s.enforcePeerSyncVersion(w, r) {
@@ -108,12 +131,24 @@ func (s *HTTPServer) handleSyncPortablePost(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid portable bundle json"})
 		return
 	}
+	var contentHashSum uint64
+	if ch := strings.TrimSpace(bundle.ContentHash); ch != "" {
+		contentHashSum = portableContentHashSum(ch)
+		if s.hub.IsUnchangedPortablePayloadHash(contentHashSum) {
+			s.hub.RecordAppliedPortablePayloadHash(payloadHash)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "changed": false})
+			return
+		}
+	}
 	res, cfgSnap, err := s.hub.ApplyPortableBundleWithOptions(bundle, config.PortableApplyOptions{})
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
 	s.hub.RecordAppliedPortablePayloadHash(payloadHash)
+	if contentHashSum != 0 {
+		s.hub.RecordAppliedPortablePayloadHash(contentHashSum)
+	}
 	if res.Changed && (len(res.Added) > 0 || len(res.Updated) > 0 || len(res.Deleted) > 0) {
 		if err := syncer.RebuildWorkspaceGlue(cfgSnap); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -133,27 +168,7 @@ func (s *HTTPServer) handleSyncPortablePost(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, resp)
 }
 func manifestETag(m *syncer.Manifest) string {
-	h := sha256.New()
-	_, _ = io.WriteString(h, m.HostID)
-	for _, f := range m.Files {
-		_, _ = io.WriteString(h, "\x00")
-		_, _ = io.WriteString(h, f.Path)
-		_, _ = io.WriteString(h, "|")
-		_, _ = io.WriteString(h, f.SHA256)
-		_, _ = io.WriteString(h, "|")
-		_, _ = io.WriteString(h, strconv.FormatInt(f.Size, 10))
-		_, _ = io.WriteString(h, "|")
-		_, _ = io.WriteString(h, strconv.FormatInt(f.ModTimeUnix, 10))
-		if f.Deleted {
-			_, _ = io.WriteString(h, "|D")
-		}
-		if len(f.VC) > 0 {
-			_, _ = io.WriteString(h, "|")
-			_, _ = io.WriteString(h, f.VC.MarshalJSONString())
-		}
-	}
-	sum := h.Sum(nil)
-	return "W/\"" + hex.EncodeToString(sum[:16]) + "\""
+	return syncer.ComputeManifestETag(m)
 }
 
 func (s *HTTPServer) handleSyncManifest(w http.ResponseWriter, r *http.Request) {
@@ -166,19 +181,37 @@ func (s *HTTPServer) handleSyncManifest(w http.ResponseWriter, r *http.Request) 
 	}
 	includeMedia := r.URL.Query().Get("media") == "1" || strings.EqualFold(r.URL.Query().Get("media"), "true")
 	svc := s.syncService()
-	m, err := svc.BuildManifestCoalesced(s.hub.Config().ProjectRoot, s.hub.Store(), includeMedia)
+	snap, err := svc.BuildManifestSnapshotCoalesced(s.hub.Config().ProjectRoot, s.hub.Store(), includeMedia)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	etag := manifestETag(m)
-	w.Header().Set("ETag", etag)
+	w.Header().Set("ETag", snap.ETag)
 	w.Header().Set("Cache-Control", "no-cache")
-	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+	if etagMatches(r.Header.Get("If-None-Match"), snap.ETag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	writeJSON(w, http.StatusOK, m)
+	if acceptsGzip(r.Header.Get("Accept-Encoding")) {
+		if gz, ok := snap.GzipJSONBytes(); ok {
+			addVaryAcceptEncoding(w.Header())
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("Content-Length", strconv.Itoa(len(gz)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(gz)
+			return
+		}
+	}
+	raw, err := snap.JSONBytes()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Length", strconv.Itoa(len(raw)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
 }
 func (s *HTTPServer) handleSyncFileGet(w http.ResponseWriter, r *http.Request) {
 	if !s.enforcePeerSyncVersion(w, r) {
@@ -189,7 +222,8 @@ func (s *HTTPServer) handleSyncFileGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rel := strings.TrimSpace(r.URL.Query().Get("path"))
-	rc, entry, err := syncer.OpenSyncedFileWithStore(s.hub.Config().ProjectRoot, rel, s.hub.Store())
+	svc := s.syncService()
+	rc, entry, err := svc.OpenSyncedFile(s.hub.Config().ProjectRoot, rel, s.hub.Store())
 	if err != nil {
 		status := http.StatusNotFound
 		if strings.Contains(err.Error(), "exceeds max sync size") {
@@ -204,6 +238,15 @@ func (s *HTTPServer) handleSyncFileGet(w http.ResponseWriter, r *http.Request) {
 	if entry.Size > syncer.MaxSyncFileSize {
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "file exceeds max sync size"})
 		return
+	}
+	if entry.SHA256 != "" {
+		fileETag := `"` + entry.SHA256 + `"`
+		w.Header().Set("ETag", fileETag)
+		w.Header().Set("Cache-Control", "no-cache")
+		if etagMatches(r.Header.Get("If-None-Match"), fileETag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.FormatInt(entry.Size, 10))
@@ -298,7 +341,18 @@ func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	svc.InvalidateManifestCache()
+	if isSyncedMemoryFile(rel) {
+		_ = s.hub.SyncMemoryFromDisk(r.Context())
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": rel, "conflictPath": conflict})
+}
+
+func isSyncedMemoryFile(rel string) bool {
+	norm := strings.ToLower(strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(rel)), "/"))
+	if !strings.HasSuffix(norm, ".md") && !strings.HasSuffix(norm, ".markdown") {
+		return false
+	}
+	return strings.Contains(norm, "/memory/") || strings.HasPrefix(norm, "memory/")
 }
 func (s *HTTPServer) handleSyncGitCheckpoint(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil || s.hub.Config() == nil {
@@ -576,6 +630,9 @@ func (s *HTTPServer) handleSyncPeer(w http.ResponseWriter, r *http.Request, pull
 	)
 	if pull {
 		summary, err = svc.PullFromPeer(r.Context(), cli, peerURL, peerToken)
+		if err == nil && summary.FilesSynced > 0 {
+			_ = s.hub.SyncMemoryFromDisk(r.Context())
+		}
 	} else {
 		summary, err = svc.PushToPeer(r.Context(), cli, peerURL, peerToken)
 	}

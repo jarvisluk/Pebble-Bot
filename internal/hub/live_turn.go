@@ -174,11 +174,13 @@ func (l *LiveTurnStatus) clone() *LiveTurnStatus {
 	}
 	return &cp
 }
-func isNoReplyMarker(s string) bool {
+func IsNoReplyMarker(s string) bool {
 	clean := strings.TrimSpace(s)
-	clean = strings.Trim(clean, "`*")
-	clean = strings.TrimSpace(clean)
+	clean = strings.Trim(clean, " \t\r\n`*_\"'.。!") // i18n:allow-cjk
 	return strings.EqualFold(clean, "NO_REPLY")
+}
+func isNoReplyMarker(s string) bool {
+	return IsNoReplyMarker(s)
 }
 func (l *LiveTurnStatus) finalizeTurnTexts(fallbackText string) (finalText, processTrace string) {
 	fallback := strings.TrimSpace(fallbackText)

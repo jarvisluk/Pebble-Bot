@@ -338,6 +338,13 @@ func (h *Hub) MemoryForget(ctx context.Context, callerBotID, id string, opts mem
 	}
 	return h.memory.Forget(ctx, id, opts)
 }
+func (h *Hub) SyncMemoryFromDisk(ctx context.Context) error {
+	if h == nil || h.memory == nil {
+		return nil
+	}
+	_, err := h.memory.SyncFromDisk(ctx)
+	return err
+}
 func (h *Hub) MemoryReadIndex(ctx context.Context, callerBotID, scope, botID string) (*memory.IndexDoc, error) {
 	return h.MemoryReadIndexFor(ctx, callerBotID, scope, botID, "")
 }

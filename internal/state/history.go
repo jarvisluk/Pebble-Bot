@@ -45,17 +45,7 @@ func (s *Store) SearchHistory(opts HistorySearchOptions) (*HistorySearchResult, 
 	limit = min(limit, maxHistorySearchLimit)
 	maxChars := opts.MaxChars
 	zzIf(maxChars <= 0, func() { maxChars = defaultHistorySearchMaxChars })
-	baseWhere := []string{"m.role NOT IN ('internal', 'context_rotation')"}
-	var baseArgs []any
 	botFilter := strings.TrimSpace(opts.BotID)
-	zzIf(botFilter != "" && botFilter != "*", func() { baseWhere, baseArgs = append(baseWhere, "m.bot_id = ?"), append(baseArgs, botFilter) })
-	if len(opts.ExcludedBotIDs) > 0 {
-		placeholders := make([]string, len(opts.ExcludedBotIDs))
-		for i, id := range opts.ExcludedBotIDs {
-			placeholders[i], baseArgs = "?", append(baseArgs, id)
-		}
-		baseWhere = append(baseWhere, "m.bot_id NOT IN ("+strings.Join(placeholders, ",")+")")
-	}
 	resolvedSessionID := strings.TrimSpace(opts.SessionID)
 	if resolvedSessionID != "" {
 		if rec, ok := s.GetSessionByID(resolvedSessionID); ok && rec.ID != "" {
@@ -65,6 +55,16 @@ func (s *Store) SearchHistory(opts HistorySearchOptions) (*HistorySearchResult, 
 	after, before := strings.TrimSpace(opts.After), strings.TrimSpace(opts.Before)
 	if idx, idxErr := s.getOrLoadHistoryIndex(); idxErr == nil && idx != nil {
 		return s.searchHistoryInMemory(idx, query, botFilter, resolvedSessionID, after, before, opts.ExcludedBotIDs, limit, maxChars), nil
+	}
+	baseWhere := []string{"m.role NOT IN ('internal', 'context_rotation')"}
+	var baseArgs []any
+	zzIf(botFilter != "" && botFilter != "*", func() { baseWhere, baseArgs = append(baseWhere, "m.bot_id = ?"), append(baseArgs, botFilter) })
+	if len(opts.ExcludedBotIDs) > 0 {
+		placeholders := make([]string, len(opts.ExcludedBotIDs))
+		for i, id := range opts.ExcludedBotIDs {
+			placeholders[i], baseArgs = "?", append(baseArgs, id)
+		}
+		baseWhere = append(baseWhere, "m.bot_id NOT IN ("+strings.Join(placeholders, ",")+")")
 	}
 	if resolvedSessionID != "" {
 		baseWhere, baseArgs = append(baseWhere, "m.session_id = ?"), append(baseArgs, resolvedSessionID)

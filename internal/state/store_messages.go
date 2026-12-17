@@ -277,7 +277,7 @@ func (s *Store) ReassignMessageSession(msgID, sessionID string, turn int) error 
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	s.invalidateHistoryIndex()
+	s.updateHistoryIndexSession(msgID, sessionID, turn)
 	s.bumpBotMessageVersion(botID)
 	s.activeSessionCache.bump()
 	return nil
@@ -336,7 +336,7 @@ func (s *Store) UpdateMessageMeta(msgID string, tools []string, durationMs int64
 		}
 		return ChatMessage{}, false, err
 	}
-	s.invalidateHistoryIndex()
+	s.updateHistoryIndexTools(msg.ID, msg.Tools)
 	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil
 }
@@ -409,7 +409,7 @@ func (s *Store) UpdateMessageTurnMeta(msgID string, meta MessageTurnMeta) (ChatM
 	if err := tx.Commit(); err != nil {
 		return ChatMessage{}, false, err
 	}
-	s.invalidateHistoryIndex()
+	s.updateHistoryIndexTools(msg.ID, msg.Tools)
 	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil
 }
@@ -1023,7 +1023,7 @@ func (s *Store) RecentContextMessagesBefore(botID string, limit int, beforeMsgUI
 		return nil, err
 	}
 	defer rows.Close()
-	out := []ChatMessage{}
+	out := make([]ChatMessage, 0, min(limit, 256))
 	for rows.Next() {
 		m, err := scanMessageRow(rows)
 		if err != nil {
@@ -1181,7 +1181,7 @@ func (s *Store) ListCollabMessages(botID, peerID string, limit int) ([]ChatMessa
 		return nil, err
 	}
 	defer rows.Close()
-	out := []ChatMessage{}
+	out := make([]ChatMessage, 0, min(limit, 256))
 	for rows.Next() {
 		m, err := scanMessageRow(rows)
 		if err != nil {

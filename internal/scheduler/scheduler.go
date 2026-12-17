@@ -70,6 +70,8 @@ type Scheduler struct {
 	firstUnreachableAt                 map[string]time.Time
 	probeInterval                      time.Duration
 	nowFn                              func() time.Time
+	standbyGraceStep                   time.Duration
+	standbyWaitFn                      func(context.Context, time.Duration) bool
 	webhookBackoffs, watchFailBackoffs []time.Duration
 }
 
@@ -321,7 +323,7 @@ func isPureOneShot(spec config.ScheduleConfig) bool {
 func (s *Scheduler) computeNext(botID string, spec config.ScheduleConfig, now time.Time) (intervalNext, dailyNext, cronNext, onceNext, next time.Time) {
 	loc := scheduleLocation(spec.Timezone)
 	if spec.EveryMinutes > 0 {
-		intervalNext = now.Add(time.Duration(spec.EveryMinutes) * time.Minute)
+		intervalNext = nextAlignedInterval(now, spec.EveryMinutes)
 	}
 	if parseDailyAt(spec.DailyAt) {
 		ranToday := s.hub.HasDailyRunOnDateInLocation(botID, spec.EffectiveID(), now.In(loc).Format("2006-01-02"), loc)
@@ -392,7 +394,7 @@ func (s *Scheduler) runJob(ctx context.Context, job *scheduledJob, intervalNext,
 		firedOnce, firedInterval, firedDaily, firedCron := !onceNext.IsZero() && !advanceBase.Before(onceNext), !intervalNext.IsZero() && !advanceBase.Before(intervalNext), !dailyNext.IsZero() && !advanceBase.Before(dailyNext), cronSched != nil && !cronNext.IsZero() && !advanceBase.Before(cronNext)
 		zzSet(firedOnce, &onceNext, time.Time{})
 		if firedInterval {
-			intervalNext = advanceBase.Add(time.Duration(job.spec.EveryMinutes) * time.Minute)
+			intervalNext = nextAlignedInterval(advanceBase, job.spec.EveryMinutes)
 		}
 		if firedDaily {
 			lastDailyDate = advanceBase.In(loc).Format("2006-01-02")
@@ -513,9 +515,19 @@ func inferSlotKind(sched config.ScheduleConfig, slotKind string) string {
 		return ""
 	}
 }
+func nextAlignedInterval(now time.Time, everyMinutes int) time.Time {
+	d := time.Duration(everyMinutes) * time.Minute
+	if d <= 0 {
+		return now
+	}
+	return now.UTC().Truncate(d).Add(d)
+}
 func buildRoutineSlotKey(botID, rid string, sched config.ScheduleConfig, slotAt time.Time, slotKind string) string {
 	kind, tsFmt := inferSlotKind(sched, slotKind), "2006-01-02T15:04"
 	zzSet(kind == "once" || (kind == "cron" && isSubMinuteCron(sched.Cron)), &tsFmt, "2006-01-02T15:04:05")
+	if kind == "interval" && sched.EveryMinutes > 0 {
+		slotAt = slotAt.UTC().Truncate(time.Duration(sched.EveryMinutes) * time.Minute)
+	}
 	stamp := slotAt.UTC().Format(tsFmt)
 	switch kind {
 	case "once", "daily", "interval", "cron":
@@ -636,7 +648,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		return watchOut.skippedRun, nil
 	}
 	log.Printf("[scheduler] firing %s/%s (%s)", botID, rid, trigger)
-	prompt := fmt.Sprintf("[Scheduled Routine: %s]\n"+"You are running inside an isolated, ephemeral routine turn (separate from the main chat session) with your AGENTS.md and memory/.\n"+"- Use recall_session(sessionId=\"active\") if you need recent context from the main chat session.\n"+"- If there is nothing noteworthy to report or no action is needed, reply with ONLY `NO_REPLY`.\n"+"- Otherwise write a concise, actionable update.\n\n%s", sched.Name, sched.Prompt)
+	prompt := fmt.Sprintf("[Scheduled Routine: %s]\n"+"You are running inside an isolated, ephemeral routine turn (separate from the main chat session) with your AGENTS.md and memory/.\n"+"- Use recall_session(sessionId=\"active\") if you need recent context from the main chat session.\n"+"- Your final text reply is delivered automatically; do NOT call `send_message` for text summaries (only for attaching local images/files, then end with ONLY `NO_REPLY`).\n"+"- If there is nothing noteworthy to report or no action is needed, reply with ONLY `NO_REPLY`.\n"+"- Otherwise write a concise, actionable update.\n\n%s", sched.Name, sched.Prompt)
 	if strings.TrimSpace(webhookPayload) != "" {
 		prompt += "\n\n[Webhook Payload]\n" + strings.TrimSpace(webhookPayload)
 	}
@@ -644,6 +656,9 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		prompt += watchOut.promptSuffix
 	}
 	started := s.currentTime()
+	if trigger == "schedule" && slotKey != "" {
+		s.hub.RecordMeshRoutineSlotStarted(botID, rid, slotKey)
+	}
 	task, err := s.hub.SpawnTask(ctx, hub.TaskSpawnRequest{BotID: botID, Kind: state.TaskKindRoutine, Title: sched.Name, Prompt: prompt, Harness: sched.Harness, Model: sched.Model, PermissionMode: sched.PermissionMode, Delivery: taskDelivery, RoutineID: rid, RoutineName: sched.Name, Trigger: trigger, SlotKey: slotKey, EnvRefs: config.CloneEnvRefs(sched.EnvRefs), ManagedDelivery: true})
 	if err != nil {
 		if errors.Is(err, hub.ErrHubDraining) {
@@ -670,6 +685,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	finishedTask, waitErr := s.hub.WaitTask(ctx, task.ID)
 	if waitErr != nil {
 		_, _ = s.hub.CancelTask(task.ID)
+		_ = s.hub.ConsumeTaskOutboundSent(task.ID)
 		finished, recSlotKey := s.currentTime(), slotKey
 		zzSet(isCancelledError(ctx, waitErr) || effectiveSlotKind == "once", &recSlotKey, "")
 		errMsg := waitErr.Error()
@@ -717,6 +733,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		s.hub.BroadcastRoutineRun(run)
 		return &run, errors.New(errText)
 	}
+	outboundSent := s.hub.ConsumeTaskOutboundSent(task.ID)
 	if isSilentOutput(finishedTask.Output) {
 		if watchOut.pendingState != nil && watchOut.pendingState.LastExitCode != 0 {
 			errText := watchOut.probeError
@@ -735,7 +752,11 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 			log.Printf("[scheduler] watch probe error not suppressed by silent reply %s/%s in %dms: %s", botID, rid, run.DurationMs, errText)
 			return &run, errors.New(errText)
 		}
-		run.Status = "silent"
+		if outboundSent > 0 {
+			run.Status = "ok"
+		} else {
+			run.Status = "silent"
+		}
 		saved, recErr := s.hub.RecordRoutineRun(run)
 		zzSet(recErr == nil, &run, saved)
 		s.commitWatchState(watchOut.pendingState)
@@ -745,7 +766,15 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		}
 		s.hub.BroadcastRoutineRun(run)
 		s.hub.TriggerPostExecutionSync(botID)
-		log.Printf("[scheduler] silent %s/%s in %dms", botID, rid, run.DurationMs)
+		if outboundSent > 0 && strings.TrimSpace(sched.WebhookURL) != "" {
+			if werr := postWebhookWithBackoffs(ctx, bot, sched, run, s.effectiveWebhookBackoffs()); werr != nil {
+				log.Printf("[scheduler] webhook post failed %s/%s: %v", botID, rid, werr)
+				webhookRun := run
+				webhookRun.Error = fmt.Sprintf("webhook delivery failed: %v", werr)
+				s.notifyRoutineFailure(botID, rid, sched, webhookRun, trigger)
+			}
+		}
+		log.Printf("[scheduler] %s %s/%s in %dms (outboundSent=%d)", run.Status, botID, rid, run.DurationMs, outboundSent)
 		return &run, nil
 	}
 	run.Status, run.Output = "ok", strings.TrimSpace(finishedTask.Output)
@@ -754,8 +783,8 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		taskStage = hub.TaskStageRef(*finishedTask)
 	}
 	effectiveDelivery := delivery
-	if delivery == config.RoutineDeliveryNotify {
-		msg := fmt.Sprintf("[Routine notification: %s]\n%s", sched.Name, run.Output)
+	if outboundSent == 0 && delivery == config.RoutineDeliveryNotify {
+		msg := fmt.Sprintf("[Routine notification: %s]\n%s\n\n[Coordinator note: this is a background routine notification. Call `send_message` if you want to post a user-visible update; ordinary text here is recorded as internal.]", sched.Name, run.Output)
 		if _, sendErr := s.hub.Send(ctx, botID, msg, hub.SendOptions{Source: "routine:" + sched.Name, Stage: taskStage}); sendErr != nil {
 			log.Printf("[scheduler] main notify failed %s/%s, falling back to receipt: %v", botID, rid, sendErr)
 			effectiveDelivery, run.Delivery, run.InjectedAt = config.RoutineDeliveryReceipt, config.RoutineDeliveryReceipt, ""
@@ -765,7 +794,7 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	}
 	saved, recErr := s.hub.RecordRoutineRun(run)
 	zzSet(recErr == nil, &run, saved)
-	if effectiveDelivery == config.RoutineDeliveryReceipt {
+	if outboundSent == 0 && effectiveDelivery == config.RoutineDeliveryReceipt {
 		s.hub.AppendRoutineReceiptWithStage(botID, sched.Name, run.Output, run.DurationMs, run.CostUSD, run.InputTokens, run.OutputTokens, taskStage)
 	}
 	s.commitWatchState(watchOut.pendingState)
@@ -774,7 +803,11 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 	}
 	s.hub.BroadcastRoutineRun(run)
 	s.hub.TriggerPostExecutionSync(botID)
-	log.Printf("[scheduler] done %s/%s in %dms (delivery=%s)", botID, rid, run.DurationMs, effectiveDelivery)
+	if outboundSent > 0 {
+		log.Printf("[scheduler] done %s/%s in %dms (delivery=%s, suppressed duplicate after %d direct send_message call(s))", botID, rid, run.DurationMs, effectiveDelivery, outboundSent)
+	} else {
+		log.Printf("[scheduler] done %s/%s in %dms (delivery=%s)", botID, rid, run.DurationMs, effectiveDelivery)
+	}
 	webhookFailed := false
 	if strings.TrimSpace(sched.WebhookURL) != "" {
 		if werr := postWebhookWithBackoffs(ctx, bot, sched, run, s.effectiveWebhookBackoffs()); werr != nil {
@@ -992,6 +1025,7 @@ func (s *Scheduler) shouldRunScheduled(ctx context.Context, bot config.BotConfig
 			return false
 		}
 	}
+	pinnedFallback := false
 	if wk := strings.TrimSpace(sched.WorkloadKey); wk != "" {
 		if lease, isLocal, isOnline := s.hub.ResolveWorkloadOwner(ctx, wk); lease != nil {
 			if isLocal {
@@ -1005,6 +1039,7 @@ func (s *Scheduler) shouldRunScheduled(ctx context.Context, bot config.BotConfig
 				log.Printf("[scheduler] yielded %s to active workload %s owner %s", sched.EffectiveID(), wk, lease.OwnerHostID)
 				return false
 			}
+			pinnedFallback = true
 			log.Printf("[scheduler] workload %s owner %s offline for %s; falling back", wk, lease.OwnerHostID, sched.EffectiveID())
 		}
 	}
@@ -1025,6 +1060,7 @@ func (s *Scheduler) shouldRunScheduled(ctx context.Context, bot config.BotConfig
 			log.Printf("[scheduler] skipped %s (target device %s offline, failoverPolicy=%s)", sched.EffectiveID(), canonicalID, sched.EffectiveFailoverPolicy())
 			return false
 		}
+		pinnedFallback = true
 		log.Printf("[scheduler] target device %s offline for %s; falling back via failoverPolicy=auto", canonicalID, sched.EffectiveID())
 	}
 	cfg := s.hub.Config()
@@ -1034,7 +1070,8 @@ func (s *Scheduler) shouldRunScheduled(ctx context.Context, bot config.BotConfig
 	targets := higherPeerTargets(cfg)
 	useMeshLeader := len(targets) == 0 || (s.hub.MeshNode() != nil && hasOnlyMeshTargets(targets))
 	if useMeshLeader {
-		if strings.TrimSpace(sched.TargetDevice) == "" && !s.hub.IsHighestConfiguredScheduleDevice() && sched.EffectiveFailoverPolicy() != config.RoutineFailoverAuto {
+		isAutoTarget := strings.TrimSpace(sched.TargetDevice) == "" || strings.EqualFold(strings.TrimSpace(sched.TargetDevice), "auto")
+		if isAutoTarget && !s.hub.IsHighestConfiguredScheduleDevice() && sched.EffectiveFailoverPolicy() != config.RoutineFailoverAuto {
 			log.Printf("[scheduler] standby skipped %s (failoverPolicy=%s)", sched.EffectiveID(), sched.EffectiveFailoverPolicy())
 			return false
 		}
@@ -1042,6 +1079,39 @@ func (s *Scheduler) shouldRunScheduled(ctx context.Context, bot config.BotConfig
 		if isLeader, leaderID, reason := s.hub.IsMeshScheduleLeaderFor(ctx, hub.ScheduleLeaderOptions{RequiresBins: reqBins}); !isLeader {
 			log.Printf("[scheduler] yielded %s to mesh leader %s (%s)", sched.EffectiveID(), leaderID, reason)
 			return false
+		}
+		higherCount := s.hub.MeshScheduleHigherDeviceCount()
+		if pinnedFallback && higherCount == 0 {
+			higherCount = 1
+		}
+		if higherCount > 0 {
+			if grace := s.effectiveMeshStandbyGrace(cfg, higherCount); grace > 0 {
+				log.Printf("[scheduler] standby waiting %s before taking over %s (higherPeers=%d, slotKey=%s)", grace, sched.EffectiveID(), higherCount, slotKey)
+				if !s.waitStandbyGrace(ctx, grace) {
+					return false
+				}
+				if slotKey != "" && s.hub.HasMeshRoutineSlotKey(slotKey, slotKind == "once") {
+					log.Printf("[scheduler] skipped %s after standby grace (slotKey=%s already claimed)", sched.EffectiveID(), slotKey)
+					return false
+				}
+				if wk := strings.TrimSpace(sched.WorkloadKey); wk != "" {
+					if lease, isLocal, isOnline := s.hub.ResolveWorkloadOwner(ctx, wk); lease != nil && !isLocal && isOnline {
+						log.Printf("[scheduler] yielded %s after standby grace to workload %s owner %s", sched.EffectiveID(), wk, lease.OwnerHostID)
+						return false
+					}
+				}
+				if targetDev := strings.TrimSpace(sched.TargetDevice); targetDev != "" && !strings.EqualFold(targetDev, "auto") {
+					if isLocal, isOnline, canonicalID := s.hub.ResolveRoutineTargetDevice(ctx, targetDev); !isLocal && isOnline {
+						log.Printf("[scheduler] yielded %s after standby grace to target device %s", sched.EffectiveID(), canonicalID)
+						return false
+					}
+				}
+				if isLeader, leaderID, reason := s.hub.IsMeshScheduleLeaderFor(ctx, hub.ScheduleLeaderOptions{RequiresBins: reqBins}); !isLeader {
+					log.Printf("[scheduler] yielded %s after standby grace to mesh leader %s (%s)", sched.EffectiveID(), leaderID, reason)
+					return false
+				}
+				log.Printf("[scheduler] standby taking over %s after %s grace (higherPeers=%d)", sched.EffectiveID(), grace, higherCount)
+			}
 		}
 		return true
 	}
@@ -1062,6 +1132,42 @@ func (s *Scheduler) shouldRunScheduled(ctx context.Context, bot config.BotConfig
 	}
 	log.Printf("[scheduler] host taking over routine %s (higher-priority peers unreachable for %s)", sched.EffectiveID(), minUnreachable.Round(time.Second))
 	return true
+}
+func (s *Scheduler) effectiveMeshStandbyGrace(cfg *config.HubConfig, higherCount int) time.Duration {
+	if higherCount <= 0 {
+		return 0
+	}
+	step := s.standbyGraceStep
+	if step <= 0 {
+		step = 15 * time.Second
+	}
+	grace := time.Duration(higherCount) * step
+	const maxDefaultGrace = 45 * time.Second
+	if s.standbyGraceStep <= 0 && grace > maxDefaultGrace {
+		grace = maxDefaultGrace
+	}
+	if cfg != nil && cfg.Sync != nil && cfg.Sync.FailoverTimeoutSec > 0 {
+		if capDur := cfg.Sync.EffectiveFailoverTimeout(); capDur < grace {
+			grace = capDur
+		}
+	}
+	return grace
+}
+func (s *Scheduler) waitStandbyGrace(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return true
+	}
+	if s.standbyWaitFn != nil {
+		return s.standbyWaitFn(ctx, d)
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 func probeHealthz(ctx context.Context, peerURL string) bool {
 	return probeHealthzWithMesh(ctx, peerURL, nil, nil)
@@ -1128,8 +1234,7 @@ func isSilentOutput(text string) bool {
 	if trimmed == "" {
 		return true
 	}
-	clean := strings.Trim(trimmed, " \t\r\n`\"'.。") // i18n:allow-cjk
-	return strings.EqualFold(clean, "NO_REPLY")
+	return hub.IsNoReplyMarker(trimmed)
 }
 func parseDailyAt(v string) bool {
 	if len(v) != 5 || v[2] != ':' {

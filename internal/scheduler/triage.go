@@ -67,10 +67,10 @@ func buildRoutineTriagePrompt(sched config.ScheduleConfig, run state.RoutineRun,
 		b.WriteString("2. You are in AUTO_HEAL mode: if the root cause is a safe, reversible local operational issue (e.g. stale lock, stopped local service, transient timeout), fix it and verify.\n")
 		b.WriteString("3. Do NOT perform destructive actions, delete user data, modify credentials, or push code changes without user approval.\n")
 		b.WriteString("4. If you fully resolved the issue, include the exact token " + autoHealResolvedMarker + " on its own line in your reply so the routine alert badge is cleared automatically.\n")
-		b.WriteString("5. Report concisely to the user: root cause, evidence, what you fixed (or recommended next step if manual action is required).\n")
+		b.WriteString("5. Return a concise user-facing summary in ordinary text (delivered automatically): root cause, evidence, what you fixed (or recommended next step if manual action is required).\n")
 	} else {
 		b.WriteString("2. You are in read-only TRIAGE mode: investigate only, do NOT mutate files, configs, or services.\n")
-		b.WriteString("3. Report concisely to the user: root cause, key evidence from the trace/logs, and recommended next step.\n")
+		b.WriteString("3. Return a concise user-facing summary in ordinary text (delivered automatically): root cause, key evidence from the trace/logs, and recommended next step.\n")
 	}
 	return b.String()
 }

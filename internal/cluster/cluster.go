@@ -300,6 +300,7 @@ type FleetRuntime struct {
 	activeHostID                   string
 	yieldedUntil                   time.Time
 	lastMergeSummary, lastMergedAt string
+	statusCache                    StatusCache
 }
 
 func NewFleetRuntime(selfHostID string, hasPeers bool) *FleetRuntime {
@@ -323,6 +324,7 @@ func (f *FleetRuntime) SetState(st RoleState, activeHostID string) {
 		f.yieldedUntil = time.Time{}
 	}
 	f.mu.Unlock()
+	f.statusCache.InvalidateStore()
 }
 func (f *FleetRuntime) Yield(duration time.Duration, now time.Time) {
 	zzSet(duration <= 0, &duration, 30*time.Second)
@@ -333,6 +335,7 @@ func (f *FleetRuntime) Yield(duration time.Duration, now time.Time) {
 	f.roleState = RoleHandingBack
 	f.yieldedUntil = now.Add(duration)
 	f.mu.Unlock()
+	f.statusCache.BumpVersion()
 }
 func (f *FleetRuntime) Evaluate(selfHostID string, selfPriority int, peers []PeerObservation, now time.Time, failoverGrace time.Duration) OwnershipDecision {
 	if now.IsZero() {
@@ -340,10 +343,12 @@ func (f *FleetRuntime) Evaluate(selfHostID string, selfPriority int, peers []Pee
 	}
 	decision := EvaluateOwnership(selfHostID, selfPriority, peers, now, failoverGrace)
 	f.mu.Lock()
-	defer f.mu.Unlock()
+	prevState, prevActive := f.roleState, f.activeHostID
 	if f.roleState == RoleHandingBack && !f.yieldedUntil.IsZero() && now.Before(f.yieldedUntil) {
 		if decision.State == RoleActive {
-			return OwnershipDecision{State: RoleHandingBack, ActiveHostID: f.activeHostID, Reason: "yield_window"}
+			activeID := f.activeHostID
+			f.mu.Unlock()
+			return OwnershipDecision{State: RoleHandingBack, ActiveHostID: activeID, Reason: "yield_window"}
 		}
 		f.yieldedUntil = time.Time{}
 	} else if f.roleState == RoleHandingBack && !f.yieldedUntil.IsZero() && !now.Before(f.yieldedUntil) {
@@ -352,6 +357,11 @@ func (f *FleetRuntime) Evaluate(selfHostID string, selfPriority int, peers []Pee
 	if f.roleState = decision.State; decision.ActiveHostID != "" {
 		f.activeHostID = decision.ActiveHostID
 	}
+	changed := f.roleState != prevState || f.activeHostID != prevActive
+	f.mu.Unlock()
+	if changed {
+		f.statusCache.BumpVersion()
+	}
 	return decision
 }
 func (f *FleetRuntime) RecordMerge(summary string) {
@@ -359,4 +369,11 @@ func (f *FleetRuntime) RecordMerge(summary string) {
 	f.lastMergeSummary = summary
 	f.lastMergedAt = time.Now().UTC().Format(time.RFC3339)
 	f.mu.Unlock()
+	f.statusCache.BumpVersion()
+}
+func (f *FleetRuntime) StatusCache() *StatusCache {
+	return &f.statusCache
+}
+func (f *FleetRuntime) InvalidateStatus() {
+	f.statusCache.InvalidateStore()
 }

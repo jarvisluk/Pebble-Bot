@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -116,17 +117,89 @@ type PeerLinkOptions struct {
 	ExtraAddrs         []string
 }
 
+// escapeIPv6ZoneInAddr encodes raw IPv6 zone delimiters inside bracketed host
+// literals using RFC 6874 (%25) so net/url.Parse accepts the resulting mesh:// URL.
+func escapeIPv6ZoneInAddr(addr string) string {
+	openIdx := strings.IndexByte(addr, '[')
+	closeIdx := strings.IndexByte(addr, ']')
+	if openIdx < 0 || closeIdx <= openIdx {
+		return addr
+	}
+	inside := addr[openIdx+1 : closeIdx]
+	pct := strings.IndexByte(inside, '%')
+	if pct < 0 {
+		return addr
+	}
+	if strings.HasPrefix(inside[pct:], "%25") {
+		return addr
+	}
+	return addr[:openIdx+1] + inside[:pct] + "%25" + inside[pct+1:] + addr[closeIdx:]
+}
+
+// escapeIPv6ZoneInMeshURL sanitizes legacy mesh:// URLs containing unescaped
+// IPv6 link-local zone IDs (e.g. [fe80::1%en0]:43237) before url.Parse.
+func escapeIPv6ZoneInMeshURL(raw string) string {
+	schemeSep := strings.Index(raw, "://")
+	if schemeSep < 0 {
+		return raw
+	}
+	authStart := schemeSep + 3
+	authEnd := len(raw)
+	if idx := strings.IndexAny(raw[authStart:], "/?#"); idx >= 0 {
+		authEnd = authStart + idx
+	}
+	authority := raw[authStart:authEnd]
+	escaped := escapeIPv6ZoneInAddr(authority)
+	if escaped == authority {
+		return raw
+	}
+	return raw[:authStart] + escaped + raw[authEnd:]
+}
+
+// isLinkLocalMeshAddr reports whether addr (host:port) points to a link-local IP
+// (including IPv6 fe80::/10 with or without a zone ID).
+func isLinkLocalMeshAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return false
+	}
+	host = strings.Trim(strings.TrimSpace(host), "[]")
+	if idx := strings.Index(host, "%25"); idx >= 0 {
+		host = host[:idx] + "%" + host[idx+3:]
+	}
+	ip, perr := netip.ParseAddr(host)
+	if perr != nil {
+		return false
+	}
+	return ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast()
+}
+
 func FormatPeerLink(peer PeerID, addr string) string {
 	if addr = strings.TrimSpace(addr); addr == "" {
 		return "mesh://" + peer.String()
 	}
-	return "mesh://" + peer.String() + "@" + addr
+	return "mesh://" + peer.String() + "@" + escapeIPv6ZoneInAddr(addr)
 }
 func FormatPeerLinkWithRelay(peer PeerID, addr, relay string) string {
 	return FormatPeerLinkWithOptions(peer, addr, PeerLinkOptions{Relay: relay})
 }
 func FormatPeerLinkWithOptions(peer PeerID, addr string, opts PeerLinkOptions) string {
 	primary := strings.TrimSpace(addr)
+	if primary != "" && isLinkLocalMeshAddr(primary) && len(opts.ExtraAddrs) > 0 {
+		for _, raw := range opts.ExtraAddrs {
+			ea := strings.TrimSpace(raw)
+			if ea == "" {
+				continue
+			}
+			if _, _, err := net.SplitHostPort(ea); err != nil {
+				continue
+			}
+			if !isLinkLocalMeshAddr(ea) {
+				primary = ea
+				break
+			}
+		}
+	}
 	base := FormatPeerLink(peer, primary)
 	var params []string
 	if len(opts.ExtraAddrs) > 0 {
@@ -140,6 +213,9 @@ func FormatPeerLinkWithOptions(peer PeerID, addr string, opts PeerLinkOptions) s
 				continue
 			}
 			if _, _, err := net.SplitHostPort(ea); err != nil {
+				continue
+			}
+			if isLinkLocalMeshAddr(ea) {
 				continue
 			}
 			if _, ok := seen[ea]; ok {
@@ -173,7 +249,7 @@ func ParsePeerTargetFull(raw string) (ParsedPeerTarget, error) {
 		return ParsedPeerTarget{}, errors.New("empty mesh target")
 	}
 	if strings.Contains(s, "://") {
-		u, uerr := url.Parse(s)
+		u, uerr := url.Parse(escapeIPv6ZoneInMeshURL(s))
 		if uerr != nil || !strings.EqualFold(u.Scheme, "mesh") {
 			return ParsedPeerTarget{}, fmt.Errorf("invalid mesh link %q", raw)
 		}

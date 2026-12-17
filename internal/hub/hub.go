@@ -295,6 +295,7 @@ type Hub struct {
 	taskWg                                                       sync.WaitGroup
 	tasksMu                                                      sync.Mutex
 	taskRuns                                                     map[string]*activeTaskRun
+	taskOutboundSent                                             map[string]int
 	taskQueueHeld                                                map[string]bool
 	taskWaiters                                                  map[string][]chan struct{}
 	remoteTasks                                                  map[string]*remoteTaskBridge
@@ -455,7 +456,7 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 	taskBaseCtx, taskBaseCancel := context.WithCancel(context.Background())
 	h := &Hub{
 		cfg: cfg, store: store, messages: messages, memory: memStore, mediaDir: mediaDir, registry: reg, localDeskPool: desktop.NewEnginePool(deskCfg), bgCtx: bgCtx, bgCancel: bgCancel, bgModelSem: make(chan struct{}, 2), dreamActive: make(map[string]bool), lanes: make(map[string]*botLane, len(cfg.Bots)), msgVerEpoch: generateHubEpoch(), msgVers: make(map[string]*atomic.Uint64), order: make([]string, 0, len(cfg.Bots)), pendingReload: make(map[string]bool), activeEphemeral: make(map[string]int), isolatedCancels: make(map[string]map[uint64]context.CancelFunc), activeDesktopTasks: make(map[string]string), subs: make(map[uint64]chan Event),
-		sseSubs: make(map[uint64]*sseSubscription), hubEpoch: generateHubEpoch(), eventRingCap: 2048, taskBaseCtx: taskBaseCtx, taskBaseCancel: taskBaseCancel, runnerClient: opts.RunnerClient, detachCh: make(chan struct{}), disableAutoRecovery: opts.DisableAutoRecovery, projectMounts: make(map[string]*projectMountRuntime), projectUpstreamState: make(map[string]*projectUpstreamSyncState), projectSyncWake: make(chan struct{}, 1), taskRuns: make(map[string]*activeTaskRun), taskQueueHeld: make(map[string]bool), taskWaiters: make(map[string][]chan struct{}), remoteTasks: make(map[string]*remoteTaskBridge), rollingBackTasks: make(map[string]chan struct{}),
+		sseSubs: make(map[uint64]*sseSubscription), hubEpoch: generateHubEpoch(), eventRingCap: 2048, taskBaseCtx: taskBaseCtx, taskBaseCancel: taskBaseCancel, runnerClient: opts.RunnerClient, detachCh: make(chan struct{}), disableAutoRecovery: opts.DisableAutoRecovery, projectMounts: make(map[string]*projectMountRuntime), projectUpstreamState: make(map[string]*projectUpstreamSyncState), projectSyncWake: make(chan struct{}, 1), taskRuns: make(map[string]*activeTaskRun), taskOutboundSent: make(map[string]int), taskQueueHeld: make(map[string]bool), taskWaiters: make(map[string][]chan struct{}), remoteTasks: make(map[string]*remoteTaskBridge), rollingBackTasks: make(map[string]chan struct{}),
 		taskOps: make(map[string]string), taskOpDone: make(map[string]chan struct{}), inFlightWorktreeDirs: make(map[string]int), startupGCDone: make(chan struct{}), repoLocks: make(map[string]*sync.Mutex), rippleStallNotified: make(map[string]int64), hops: make(map[string]int), taskHops: make(map[string]int), botTaskHops: make(map[string]map[string]int), activeSyncCalls: make(map[string]map[string]int), scopedTokens: make(map[[32]byte]ScopedTokenClaims), botScopedTokens: make(map[string]string), questions: make(map[string]*pendingQuestionEntry), approvals: make(map[string]*pendingApprovalEntry),
 		secrets: make(map[string]*pendingSecretEntry), secretNodes: make(map[string]string), resolvingCards: make(map[string]bool), sessionAllow: make(map[string]map[string]bool), inboundAtts: make(map[string]inboundAttEntry), chunkUploads: make(map[string]*ChunkedUploadSession), latestStages: make(map[string]*state.StageRef), stageGen: make(map[string]uint64), botStats: make(map[string]botStatusStats), botStatsGen: make(map[string]uint64), botStatsLoading: make(map[string]chan struct{}), probeJobs: make(map[string]CacheProbeJob), probeRuns: make(map[string]*activeHubProbe), push: push.NewManager(cfg, store),
 		drainNotify: make(chan struct{}, 1), execPlane: newHubExecPlaneState(), durableLeases: make(map[string]durable.Lease), trackedBrowserSessions: make(map[string]struct{}),
@@ -545,6 +546,9 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 	h.startPendingDeliveryRecovery()
 	h.startWorktreeGC()
 	h.startAttachmentGCLoop()
+	if store != nil {
+		store.StartMaintenanceLoop(h.bgCtx, time.Hour)
+	}
 	h.startBotTrashGCLoop()
 	h.startProjectSyncLoops()
 	return h
@@ -733,6 +737,9 @@ func (h *Hub) Close() {
 	h.closeDurable()
 	if h.store != nil {
 		_ = h.store.Close()
+	}
+	if h.diagLogs != nil {
+		_ = h.diagLogs.Close()
 	}
 }
 func (h *Hub) Config() *config.HubConfig { return h.cfg }

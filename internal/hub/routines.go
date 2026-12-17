@@ -680,10 +680,7 @@ func (h *Hub) HasDailyRunOnDateInLocation(botID, routineID, localDate string, lo
 	return h.store.HasDailyRunOnDateInLocation(botID, routineID, localDate, loc)
 }
 func (h *Hub) HasCompletedRoutineSlotKey(slotKey string) bool {
-	if h.store == nil {
-		return false
-	}
-	return h.store.HasCompletedRoutineSlotKey(slotKey)
+	return h.HasMeshRoutineSlotKey(slotKey, true)
 }
 func (h *Hub) GetRoutineWatchState(botID, routineID string) (state.RoutineWatchState, bool) {
 	if h.store == nil {

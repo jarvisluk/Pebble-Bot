@@ -436,3 +436,31 @@ func TestClientWave2StructuredErrorsRipplesTasksAndWorktrees(t *testing.T) {
 	tbFailNowIf(t, tbDrop1(cuClient.PruneWorktrees(ctx, WorktreePruneRequest{})) == nil, "expected computer_use to reject PruneWorktrees")
 	tbFailNowIf(t, tbDrop1(cuClient.RemoveWorktree(ctx, "tsk_1", false)) == nil, "expected computer_use to reject RemoveWorktree")
 }
+
+func TestClientSendMessageRejectsSubBotAllowsRoutine(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"msg_1"}`))
+	}))
+	t.Cleanup(srv.Close)
+	ctx := context.Background()
+
+	worker := NewClient(Options{HubURL: srv.URL, BotID: "ops", TaskID: "tsk_w1", TaskKind: "worker"})
+	if _, err := worker.SendMessage(ctx, SendMessageRequest{Text: "hi"}); err == nil || !strings.Contains(err.Error(), "unavailable in sub-bot sessions") {
+		t.Fatalf("expected worker SendMessage rejection, got err=%v", err)
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("worker SendMessage should not hit HTTP endpoint, calls=%d", calls.Load())
+	}
+
+	routine := NewClient(Options{HubURL: srv.URL, BotID: "ops", TaskID: "tsk_r1", TaskKind: "routine"})
+	if _, err := routine.SendMessage(ctx, SendMessageRequest{Text: "digest"}); err != nil {
+		t.Fatalf("expected routine SendMessage to succeed, got err=%v", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected 1 HTTP call for routine SendMessage, got %d", calls.Load())
+	}
+}
