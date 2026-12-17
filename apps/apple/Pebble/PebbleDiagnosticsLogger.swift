@@ -167,8 +167,9 @@ private final class DiagMetricKitSubscriber: NSObject, MXMetricManagerSubscriber
                     let frames = Self.extractTopFrames(from: crash.callStackTree.jsonRepresentation())
                     if !frames.isEmpty { fields["topFrames"] = frames }
                     let msg = "MetricKit crash: \(crash.terminationReason ?? "signal \(crash.signal?.stringValue ?? "unknown")")"
+                    let capturedFields = fields
                     Task { @MainActor in
-                        ClientDiagnosticsLogger.shared.log("error", category: "crash", msg, fields: fields)
+                        ClientDiagnosticsLogger.shared.log("error", category: "crash", msg, fields: capturedFields)
                     }
                 }
             }
@@ -180,8 +181,9 @@ private final class DiagMetricKitSubscriber: NSObject, MXMetricManagerSubscriber
                     let frames = Self.extractTopFrames(from: hang.callStackTree.jsonRepresentation())
                     if !frames.isEmpty { fields["topFrames"] = frames }
                     let msg = String(format: "MetricKit hang: %.2fs", sec)
+                    let capturedFields = fields
                     Task { @MainActor in
-                        ClientDiagnosticsLogger.shared.log("error", category: "crash", msg, fields: fields)
+                        ClientDiagnosticsLogger.shared.log("error", category: "crash", msg, fields: capturedFields)
                     }
                 }
             }
