@@ -7,7 +7,7 @@ import (
 )
 
 const SourcePassive, SourceProbe, StatusUnknown, StatusLearning, StatusProbed, StatusUnsupported, MinClassifyContextTokens, MinClassifyMissContextTokens, MinClassifyCacheRead, MinClassifyHitRatio, DefaultFallbackTTLSec, MinEffectiveTTLSec = "passive", "probe", "unknown", "learning", "probed", "unsupported", 2048, 4096, 512, 0.35, 300, 60
-const passiveWeight, probeWeight, passiveHalfLife, probeHalfLife, hitAsymmetry, minSupportWeight, unsupportedShortIdleSec, unsupportedMinMissWeight, unsupportedMinSessions, upperBoundMinSessions, unsupportedExpiry, keepCachedCostFactor = 1.0, 2.0, 14 * 24 * time.Hour, 30 * 24 * time.Hour, 2.5, 0.15, 30, 2.5, 2, 2, 7 * 24 * time.Hour, 0.10
+const passiveWeight, probeWeight, passiveHalfLife, probeHalfLife, hitAsymmetry, contradictedMissWeightFactor, minSupportWeight, unsupportedShortIdleSec, unsupportedMinMissWeight, unsupportedMinSessions, upperBoundMinSessions, unsupportedExpiry, keepCachedCostFactor = 1.0, 2.0, 14 * 24 * time.Hour, 30 * 24 * time.Hour, 2.5, 0.25, 0.15, 30, 2.5, 2, 2, 7 * 24 * time.Hour, 0.10
 const missWriteCostFactor, uncertainRotateProb, confirmedSavingsMultiplier, unsupportedSavingsMult, unlearnedSavingsMultiplier, guardedSavingsMultiplier = 1.25, 0.55, 1.6, 2.0, 2.5, 2.5
 
 type Observation struct {
@@ -90,8 +90,9 @@ type weightedObs struct {
 }
 
 func RecomputeProfileForTarget(target Target, obs []Observation, now time.Time) Profile {
+	prior := LookupPrior(target)
 	filtered := obs
-	if floor := implicitShortMissFloorSec(LookupPrior(target)); floor > 0 && len(obs) > 0 {
+	if floor := implicitShortMissFloorSec(prior); floor > 0 && len(obs) > 0 {
 		filtered = make([]Observation, 0, len(obs))
 		for _, o := range obs {
 			if o.Source == SourcePassive && !o.Hit && o.IdleSec >= 0 && o.IdleSec < floor {
@@ -101,6 +102,9 @@ func RecomputeProfileForTarget(target Target, obs []Observation, now time.Time) 
 		}
 	}
 	p := RecomputeProfile(filtered, now)
+	if p.LowerBoundSec > 0 && p.UpperBoundSec == 0 && prior.Known && prior.TTLSec > p.EstimatedTTLSec {
+		p.EstimatedTTLSec = prior.TTLSec
+	}
 	p.Key = target.Key()
 	p.Harness, p.Provider, p.Model = target.Harness, target.Provider, target.Model
 	return p
@@ -228,14 +232,42 @@ func computeLowerBound(items []weightedObs) int {
 		}
 		seen = t
 		var hitAtOrAbove, missAtOrBelow float64
+		var latestHitAt time.Time
 		for _, it := range items {
 			if it.obs.Hit && it.obs.IdleSec >= t {
 				hitAtOrAbove += it.weight
-			} else if !it.obs.Hit && it.obs.IdleSec <= t {
-				missAtOrBelow += it.weight
+				if it.obs.ObservedAt.After(latestHitAt) {
+					latestHitAt = it.obs.ObservedAt
+				}
 			}
 		}
-		if hitAtOrAbove >= minReq && hitAtOrAbove*hitAsymmetry >= missAtOrBelow {
+		if hitAtOrAbove < minReq {
+			continue
+		}
+		var hasProbeMiss, hasTaggedPassive bool
+		missSessions := make(map[string]struct{})
+		for _, it := range items {
+			if it.obs.Hit || it.obs.IdleSec > t {
+				continue
+			}
+			mw := it.weight
+			if it.obs.Source == SourceProbe {
+				hasProbeMiss = true
+			} else {
+				if sid := cleanToken(it.obs.SessionID); sid != "" {
+					hasTaggedPassive = true
+					missSessions[sid] = struct{}{}
+				}
+				if !latestHitAt.IsZero() && !it.obs.ObservedAt.IsZero() && it.obs.ObservedAt.Before(latestHitAt) {
+					mw *= contradictedMissWeightFactor
+				}
+			}
+			missAtOrBelow += mw
+		}
+		if !hasProbeMiss && hasTaggedPassive && len(missSessions) < upperBoundMinSessions {
+			missAtOrBelow = 0
+		}
+		if hitAtOrAbove*hitAsymmetry >= missAtOrBelow {
 			best = t
 			break
 		}

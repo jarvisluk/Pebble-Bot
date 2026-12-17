@@ -137,7 +137,7 @@ func (h *AgyHarness) startACPProc(ctx context.Context, bin string, opts RunOptio
 	}
 	bot := opts.Bot
 	agent := strings.TrimSpace(bot.Agent)
-	if err := writeAgyWorkspaceFiles(bot.Workspace, opts); err != nil {
+	if err := writeAgyACPWorkspaceFiles(bot.Workspace, opts); err != nil {
 		return nil, err
 	}
 	iso, err := prepareAgyGeminiDir(h.stateDir, opts)

@@ -520,3 +520,38 @@ func TestAgyHasRuntimeSession(t *testing.T) {
 	hStream := &AgyHarness{binary: fakeStreamBin, stateDir: stateDir, acpSupported: map[string]bool{fakeStreamBin: false}}
 	tbFailNowIf(t, !hStream.HasRuntimeSession(bot, "missing-sid"), "expected true when agy ACP is known unsupported (legacy stream mode)")
 }
+func TestAgyIsolationStripsPebbleFromHostMCPConfig(t *testing.T) {
+	tmp := t.TempDir()
+	fakeHome := filepath.Join(tmp, "home")
+	hostCfg := filepath.Join(fakeHome, ".gemini", "config")
+	tbMust(t, os.MkdirAll(hostCfg, 0o755))
+	hostMCP := filepath.Join(hostCfg, "mcp_config.json")
+	hostContent := `{"mcpServers":{"host-mcp":{"command":"echo"},"pebble":{"command":"/host/pebble"},"bot-hub":{"command":"/host/old"}}}`
+	tbMust(t, os.WriteFile(hostMCP, []byte(hostContent), 0o600))
+
+	// Pre-create a legacy symlink at stateDir/config/mcp_config.json -> hostMCP
+	// to verify prepareAgyGeminiDir replaces the symlink without mutating hostMCP.
+	stateDir := filepath.Join(tmp, "state", "harnesses", "agy")
+	isoCfg := filepath.Join(stateDir, "config")
+	tbMust(t, os.MkdirAll(isoCfg, 0o755))
+	isoMCP := filepath.Join(isoCfg, "mcp_config.json")
+	tbMust(t, os.Symlink(hostMCP, isoMCP))
+
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("PEBBLE_AGY_GEMINI_DIR", "")
+	t.Setenv("AGY_GEMINI_DIR", "")
+
+	h, err := prepareAgyGeminiDir(stateDir, RunOptions{Bot: config.BotConfig{ID: "forge", Workspace: filepath.Join(tmp, "ws")}})
+	tbMust(t, err)
+	defer h.cleanup()
+
+	fi := tbVal(os.Lstat(isoMCP))(t)
+	tbFailIf(t, fi.Mode()&os.ModeSymlink != 0, "expected isolated mcp_config.json to be a regular filtered file, not a symlink")
+	isoRaw := string(tbVal(os.ReadFile(isoMCP))(t))
+	tbFailIf(t, !strings.Contains(isoRaw, `"host-mcp"`), "expected host-mcp preserved in isolated mcp_config.json: %s", isoRaw)
+	tbFailIf(t, strings.Contains(isoRaw, `"pebble"`) || strings.Contains(isoRaw, `"bot-hub"`), "expected pebble/bot-hub stripped from isolated mcp_config.json: %s", isoRaw)
+
+	// Host file must remain untouched.
+	hostAfter := string(tbVal(os.ReadFile(hostMCP))(t))
+	tbFailIf(t, hostAfter != hostContent, "host mcp_config.json was unexpectedly mutated:\ngot:  %s\nwant: %s", hostAfter, hostContent)
+}

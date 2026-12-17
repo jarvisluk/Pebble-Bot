@@ -234,13 +234,11 @@ func prepareAgyGeminiDir(stateDir string, opts RunOptions) (isolatedDirHandle, e
 			ensureSymlinkOrCopy(filepath.Join(hostCfg, name), filepath.Join(cfgDir, name))
 		}
 		hostMCP := filepath.Join(hostCfg, "mcp_config.json")
-		if _, serr := os.Stat(hostMCP); serr == nil {
-			ensureSymlinkOrCopy(hostMCP, mcpPath)
-		} else {
-			removeSymlinkIfPresent(mcpPath)
-			if _, merr := os.Stat(mcpPath); os.IsNotExist(merr) {
-				_ = writeFileIfChanged(mcpPath, []byte("{\"mcpServers\":{}}\n"), 0o600)
-			}
+		removeSymlinkIfPresent(mcpPath)
+		if raw, merr := os.ReadFile(hostMCP); merr == nil {
+			_ = writeFileIfChanged(mcpPath, filterAgyMCPConfigJSON(raw), 0o600)
+		} else if _, serr := os.Stat(mcpPath); os.IsNotExist(serr) {
+			_ = writeFileIfChanged(mcpPath, []byte("{\"mcpServers\":{}}\n"), 0o600)
 		}
 		if !opts.ProbeMode && strings.TrimSpace(opts.SessionID) != "" {
 			migrateLegacyAgySessionLocked(hostGemini, h.dir, appDir, opts.SessionID)
@@ -658,6 +656,32 @@ func codexMCPConfigArgs(opts RunOptions) ([]string, []string) {
 		args = append(args, "-c", prefix+".env_vars="+tomlStringArray(keys))
 	}
 	return args, keys
+}
+func filterAgyMCPConfigJSON(raw []byte) []byte {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return []byte("{\"mcpServers\":{}}\n")
+	}
+	var doc map[string]any
+	if json.Unmarshal(raw, &doc) != nil || doc == nil {
+		return []byte("{\"mcpServers\":{}}\n")
+	}
+	if rawMCP, ok := doc["mcpServers"].(map[string]any); ok {
+		filtered := make(map[string]any, len(rawMCP))
+		for k, v := range rawMCP {
+			if k == config.MCPServerName || k == config.LegacyMCPServerName {
+				continue
+			}
+			filtered[k] = v
+		}
+		doc["mcpServers"] = filtered
+	} else {
+		doc["mcpServers"] = map[string]any{}
+	}
+	b, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return []byte("{\"mcpServers\":{}}\n")
+	}
+	return append(b, '\n')
 }
 func filterQoderSettingsJSON(raw []byte, includeUserMCP bool) []byte {
 	if !includeUserMCP || len(bytes.TrimSpace(raw)) == 0 {

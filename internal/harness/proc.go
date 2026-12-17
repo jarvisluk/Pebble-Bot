@@ -456,6 +456,56 @@ func upsertMCPConfigWithTimeout(path string, opts RunOptions, timeoutSeconds int
 	}
 	return os.Rename(tmp, path)
 }
+func removeMCPConfigServers(path string, names ...string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	mcpConfigMu.Lock()
+	defer mcpConfigMu.Unlock()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	var doc map[string]any
+	if json.Unmarshal(raw, &doc) != nil || doc == nil {
+		return nil
+	}
+	servers, ok := doc["mcpServers"].(map[string]any)
+	if !ok || len(servers) == 0 {
+		return nil
+	}
+	changed := false
+	for _, name := range names {
+		if _, exists := servers[name]; exists {
+			delete(servers, name)
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	doc["mcpServers"] = servers
+	b, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	want := append(b, '\n')
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, want, 0o600); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, path)
+}
 
 const (
 	defaultProcIdleTTL      = 0
