@@ -162,6 +162,8 @@ func writeFramedCBORWithCompress(w io.Writer, v any, allowCompress bool) error {
 func readFramedCBOR(r io.Reader, dst any) error {
 	return readFramedCBORWithCompress(r, dst, false)
 }
+var reconcileGzipReaderPool sync.Pool
+
 func readFramedCBORWithCompress(r io.Reader, dst any, allowCompress bool) error {
 	var hdr [4]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
@@ -181,12 +183,21 @@ func readFramedCBORWithCompress(r io.Reader, dst any, allowCompress bool) error 
 		return err
 	}
 	if compressed {
-		gz, err := gzip.NewReader(bytes.NewReader(buf))
+		br := bytes.NewReader(buf)
+		var gz *gzip.Reader
+		var err error
+		if pooled := reconcileGzipReaderPool.Get(); pooled != nil {
+			gz = pooled.(*gzip.Reader)
+			err = gz.Reset(br)
+		} else {
+			gz, err = gzip.NewReader(br)
+		}
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrInvalidReconcileFrame, err)
 		}
 		decompressed, rerr := io.ReadAll(io.LimitReader(gz, reconcileMaxFrameBytes+1))
 		cerr := gz.Close()
+		reconcileGzipReaderPool.Put(gz)
 		if rerr != nil {
 			return fmt.Errorf("%w: %v", ErrInvalidReconcileFrame, rerr)
 		}
@@ -224,12 +235,14 @@ func cloneBound(b []byte) []byte {
 	return out
 }
 func computeFingerprint16(ids [][32]byte) [16]byte {
-	var fp [16]byte
+	var lo, hi uint64
 	for i := range ids {
-		for j := 0; j < 16; j++ {
-			fp[j] ^= ids[i][j]
-		}
+		lo ^= binary.LittleEndian.Uint64(ids[i][0:8])
+		hi ^= binary.LittleEndian.Uint64(ids[i][8:16])
 	}
+	var fp [16]byte
+	binary.LittleEndian.PutUint64(fp[0:8], lo)
+	binary.LittleEndian.PutUint64(fp[8:16], hi)
 	return fp
 }
 func (l *Log) listIDsInRange(ctx context.Context, lower, upper []byte) ([][32]byte, error) {
