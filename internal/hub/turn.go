@@ -832,15 +832,126 @@ func isUnexpectedColdReason(r state.ColdReason) bool {
 	}
 }
 const (
-	workspaceGitStatusTimeout = 2 * time.Second
-	workspaceModifiedMaxFiles = 30
-	workspaceWalkMaxDepth     = 4
-	workspaceWalkMaxEntries   = 500
+	workspaceGitStatusTimeout       = 2 * time.Second
+	workspaceModifiedMaxFiles       = 30
+	workspaceWalkMaxDepth           = 4
+	workspaceWalkMaxEntries         = 500
+	workspaceGitStatusCacheTTL      = 3 * time.Second
+	workspaceGitStatusCacheMax      = 128
+	workspaceChangedParallelWorkers = 8
 )
 
 var workspaceMtimeSkipDirs = map[string]bool{".git": true, ".claude": true, ".opencode": true, ".pebble": true, ".venv": true, ".cache": true, "venv": true, "vendor": true, "node_modules": true, "dist": true, "build": true, "target": true, "__pycache__": true}
 
-func gitChangedWorkspaceFiles(ctx context.Context, workspace string) (entries []string, paths []string) {
+type gitWorkspaceStatKey struct {
+	dirMtime   int64
+	dirSize    int64
+	headMtime  int64
+	headSize   int64
+	indexMtime int64
+	indexSize  int64
+}
+
+type gitWorkspaceStatusCacheEntry struct {
+	statKey    gitWorkspaceStatKey
+	entries    []string
+	paths      []string
+	computedAt time.Time
+}
+
+type gitWorkspaceStatusFlight struct {
+	done    chan struct{}
+	entries []string
+	paths   []string
+}
+
+var (
+	wsGitStatusCacheMu      sync.RWMutex
+	wsGitStatusCache        = make(map[string]gitWorkspaceStatusCacheEntry)
+	wsGitStatusFlightMu     sync.Mutex
+	wsGitStatusFlights      = make(map[string]*gitWorkspaceStatusFlight)
+	wsGitStatusCacheTTLTest atomic.Int64 // 0 means use workspaceGitStatusCacheTTL
+)
+
+func effectiveWorkspaceGitStatusCacheTTL() time.Duration {
+	if v := wsGitStatusCacheTTLTest.Load(); v > 0 {
+		return time.Duration(v)
+	}
+	return workspaceGitStatusCacheTTL
+}
+
+func invalidateWorkspaceGitStatusCache(workspace string) {
+	clean := strings.TrimSpace(workspace)
+	wsGitStatusCacheMu.Lock()
+	if clean == "" {
+		clear(wsGitStatusCache)
+	} else {
+		if abs, err := filepath.Abs(clean); err == nil {
+			delete(wsGitStatusCache, abs)
+		}
+		delete(wsGitStatusCache, clean)
+	}
+	wsGitStatusCacheMu.Unlock()
+}
+
+func findGitDirForWorkspace(absDir string) (string, bool) {
+	cur := absDir
+	for {
+		dotGit := filepath.Join(cur, ".git")
+		fi, err := os.Stat(dotGit)
+		if err == nil {
+			if fi.IsDir() {
+				return dotGit, true
+			}
+			raw, rerr := os.ReadFile(dotGit)
+			if rerr != nil {
+				return "", false
+			}
+			line := strings.TrimSpace(string(raw))
+			if !strings.HasPrefix(line, "gitdir:") {
+				return "", false
+			}
+			target := strings.TrimSpace(strings.TrimPrefix(line, "gitdir:"))
+			if target == "" {
+				return "", false
+			}
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(cur, target)
+			}
+			return filepath.Clean(target), true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", false
+		}
+		cur = parent
+	}
+}
+
+func statWorkspaceGitKey(absDir, gitDir string) gitWorkspaceStatKey {
+	var k gitWorkspaceStatKey
+	if fi, err := os.Stat(absDir); err == nil {
+		k.dirMtime, k.dirSize = fi.ModTime().UnixNano(), fi.Size()
+	}
+	if fi, err := os.Stat(filepath.Join(gitDir, "HEAD")); err == nil {
+		k.headMtime, k.headSize = fi.ModTime().UnixNano(), fi.Size()
+	}
+	if fi, err := os.Stat(filepath.Join(gitDir, "index")); err == nil {
+		k.indexMtime, k.indexSize = fi.ModTime().UnixNano(), fi.Size()
+	}
+	return k
+}
+
+func cloneStrings(src []string) []string {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]string, len(src))
+	copy(out, src)
+	return out
+}
+
+func gitChangedWorkspaceFilesUncached(ctx context.Context, workspace string) (entries []string, paths []string) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -873,6 +984,71 @@ func gitChangedWorkspaceFiles(ctx context.Context, workspace string) (entries []
 		entries, paths = append(entries, entry), append(paths, pathPart)
 	}
 	return entries, paths
+}
+
+func gitChangedWorkspaceFiles(ctx context.Context, workspace string) (entries []string, paths []string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	absDir := strings.TrimSpace(workspace)
+	if absDir == "" {
+		return nil, nil
+	}
+	if a, err := filepath.Abs(absDir); err == nil {
+		absDir = a
+	}
+	gitDir, isGit := findGitDirForWorkspace(absDir)
+	if !isGit {
+		return nil, nil
+	}
+	statKey := statWorkspaceGitKey(absDir, gitDir)
+	ttl := effectiveWorkspaceGitStatusCacheTTL()
+	now := time.Now()
+	wsGitStatusCacheMu.RLock()
+	if cached, ok := wsGitStatusCache[absDir]; ok && cached.statKey == statKey && now.Sub(cached.computedAt) < ttl {
+		e, p := cloneStrings(cached.entries), cloneStrings(cached.paths)
+		wsGitStatusCacheMu.RUnlock()
+		return e, p
+	}
+	wsGitStatusCacheMu.RUnlock()
+
+	wsGitStatusFlightMu.Lock()
+	if flight, inFlight := wsGitStatusFlights[absDir]; inFlight {
+		wsGitStatusFlightMu.Unlock()
+		select {
+		case <-flight.done:
+			return cloneStrings(flight.entries), cloneStrings(flight.paths)
+		case <-ctx.Done():
+			return nil, nil
+		}
+	}
+	flight := &gitWorkspaceStatusFlight{done: make(chan struct{})}
+	wsGitStatusFlights[absDir] = flight
+	wsGitStatusFlightMu.Unlock()
+
+	e, p := gitChangedWorkspaceFilesUncached(ctx, absDir)
+	computedAt := time.Now()
+
+	if ctx == nil || ctx.Err() == nil {
+		wsGitStatusCacheMu.Lock()
+		if len(wsGitStatusCache) >= workspaceGitStatusCacheMax {
+			clear(wsGitStatusCache)
+		}
+		wsGitStatusCache[absDir] = gitWorkspaceStatusCacheEntry{
+			statKey:    statKey,
+			entries:    e,
+			paths:      p,
+			computedAt: computedAt,
+		}
+		wsGitStatusCacheMu.Unlock()
+	}
+
+	wsGitStatusFlightMu.Lock()
+	flight.entries, flight.paths = e, p
+	delete(wsGitStatusFlights, absDir)
+	close(flight.done)
+	wsGitStatusFlightMu.Unlock()
+	return cloneStrings(e), cloneStrings(p)
 }
 func mtimeModifiedWorkspaceFiles(workspace string, since time.Time) []string {
 	if since.IsZero() {
@@ -972,30 +1148,26 @@ func workspaceChangedFilesNote(ctx context.Context, workspace string, since time
 	return strings.Join(lines, "\n")
 }
 func (h *Hub) botChangedFilesNote(ctx context.Context, bot config.BotConfig, since time.Time, forResume bool) string {
-	var entries []string
-	seenPaths, seenDirs, workspace := make(map[string]struct{}), make(map[string]struct{}), strings.TrimSpace(bot.Workspace)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	type scanTarget struct {
+		projID string // empty for bot.Workspace
+		dir    string
+	}
+	seenDirs := make(map[string]struct{})
+	workspace := strings.TrimSpace(bot.Workspace)
+	hasBotWS := false
+	var targets []scanTarget
 	if workspace != "" {
+		absWS := workspace
 		if abs, err := filepath.Abs(workspace); err == nil {
-			seenDirs[abs] = struct{}{}
+			absWS = abs
 		}
+		seenDirs[absWS] = struct{}{}
 		if info, err := os.Stat(workspace); err == nil && info.IsDir() {
-			if gitEntries, gitPaths := gitChangedWorkspaceFiles(ctx, workspace); len(gitEntries) > 0 {
-				for i, entry := range gitEntries {
-					entries = append(entries, entry)
-					if i < len(gitPaths) && gitPaths[i] != "" {
-						seenPaths[gitPaths[i]] = struct{}{}
-					}
-				}
-			}
-			if !since.IsZero() {
-				for _, rel := range mtimeModifiedWorkspaceFiles(workspace, since) {
-					if _, dup := seenPaths[rel]; dup {
-						continue
-					}
-					seenPaths[rel] = struct{}{}
-					entries = append(entries, rel)
-				}
-			}
+			hasBotWS = true
+			targets = append(targets, scanTarget{dir: workspace})
 		}
 	}
 	if h != nil {
@@ -1025,11 +1197,80 @@ func (h *Hub) botChangedFilesNote(ctx context.Context, bot config.BotConfig, sin
 			if info, err := os.Stat(absDir); err != nil || !info.IsDir() {
 				continue
 			}
-			if gitEntries, _ := gitChangedWorkspaceFiles(ctx, absDir); len(gitEntries) > 0 {
-				for _, entry := range gitEntries {
-					entries = append(entries, fmt.Sprintf("[project:%s] %s", projID, entry))
-				}
+			targets = append(targets, scanTarget{projID: projID, dir: absDir})
+		}
+	}
+
+	type scanResult struct {
+		entries []string
+		paths   []string
+	}
+	results := make([]scanResult, len(targets))
+	var mtimeFiles []string
+
+	needMtime := hasBotWS && !since.IsZero()
+	if len(targets) == 1 && !needMtime {
+		results[0].entries, results[0].paths = gitChangedWorkspaceFiles(ctx, targets[0].dir)
+	} else if len(targets) > 0 || needMtime {
+		var wg sync.WaitGroup
+		if needMtime {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				mtimeFiles = mtimeModifiedWorkspaceFiles(workspace, since)
+			}()
+		}
+		if len(targets) == 1 {
+			results[0].entries, results[0].paths = gitChangedWorkspaceFiles(ctx, targets[0].dir)
+		} else if len(targets) > 1 {
+			workers := workspaceChangedParallelWorkers
+			if len(targets) < workers {
+				workers = len(targets)
 			}
+			jobs := make(chan int, len(targets))
+			for i := range targets {
+				jobs <- i
+			}
+			close(jobs)
+			for w := 0; w < workers; w++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for idx := range jobs {
+						results[idx].entries, results[idx].paths = gitChangedWorkspaceFiles(ctx, targets[idx].dir)
+					}
+				}()
+			}
+		}
+		wg.Wait()
+	}
+
+	var entries []string
+	seenPaths := make(map[string]struct{})
+	startProjIdx := 0
+	if hasBotWS {
+		startProjIdx = 1
+		for i, entry := range results[0].entries {
+			entries = append(entries, entry)
+			if i < len(results[0].paths) && results[0].paths[i] != "" {
+				seenPaths[results[0].paths[i]] = struct{}{}
+			}
+		}
+		for _, rel := range mtimeFiles {
+			if _, dup := seenPaths[rel]; dup {
+				continue
+			}
+			seenPaths[rel] = struct{}{}
+			entries = append(entries, rel)
+		}
+	}
+	for i := startProjIdx; i < len(targets); i++ {
+		if len(results[i].entries) == 0 {
+			continue
+		}
+		projID := targets[i].projID
+		for _, entry := range results[i].entries {
+			entries = append(entries, fmt.Sprintf("[project:%s] %s", projID, entry))
 		}
 	}
 	if len(entries) == 0 {
