@@ -702,7 +702,8 @@ func (r *Registry) registerWSNode(hello WSHelloPayload, wsc *wsConn, auth NodeAu
 		e.info.EmbeddingWarm != hello.EmbeddingWarm
 	e.reportedActiveTasks = reportedActive
 	e.info = NodeInfo{ID: id, Name: name, OS: hello.OS, Arch: hello.Arch, Hostname: hello.Hostname, HomeDir: hello.HomeDir, PriorityTier: prioTier, PriorityWeight: prioWeight, ActiveTaskCount: reportedActive, OnBattery: hello.OnBattery, Permissions: perms, ProtocolVersion: proto, Capabilities: caps, Version: ver, InstallKind: installKind, SelfUpdateSupported: hello.SelfUpdateSupported, UpdateState: updateState, CompatStatus: compat.Status, CompatReason: compat.Reason, RequiredVersion: compat.RequiredVersion, Harnesses: append([]NodeHarnessInfo(nil), hello.Harnesses...), HarnessesProbed: hello.HarnessesProbed, Workspaces: cloneNodeWorkspaces(hello.Workspaces), MaxPermissionMode: maxPerm, ActiveTaskIDs: append([]string(nil), hello.ActiveTaskIDs...), MeshPeerID: strings.TrimSpace(hello.MeshPeerID), MeshListenAddrs: append([]string(nil), hello.MeshListenAddrs...), EmbeddingModels: append([]string(nil), hello.EmbeddingModels...), EmbeddingWarm: hello.EmbeddingWarm}
-	e.connected, e.lastSeen = true, now
+	e.connected = true
+	e.setLastSeen(now)
 	r.refreshMeshPeerCountLocked()
 	var orphaned []*agentTaskEntry
 	reported := make(map[string]bool, len(hello.ActiveTaskIDs))
@@ -743,7 +744,7 @@ func (r *Registry) touchWSNode(nodeID string, wsc *wsConn) {
 	}
 	r.mu.Lock()
 	if e, ok := r.nodes[nodeID]; ok && e.ws == wsc {
-		e.lastSeen = now
+		e.setLastSeen(now)
 	}
 	r.mu.Unlock()
 }

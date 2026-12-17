@@ -65,41 +65,76 @@ func sanitizeSyncHost(v string) string {
 	res := strings.Trim(b.String(), "-")
 	return cmp.Or(res, "host")
 }
+func (s *Store) loadSyncFilesSnapshot() (syncFilesSnapshot, error) {
+	if snap, ver, hit := s.syncFilesCache.get(struct{}{}); hit {
+		return snap, nil
+	} else {
+		rows, err := s.reader().Query(`
+			SELECT path, sha256, size, mtime_unix, deleted, vc_json, updated_by, updated_at
+			FROM sync_files
+			ORDER BY path ASC
+		`)
+		if err != nil {
+			return syncFilesSnapshot{}, err
+		}
+		defer rows.Close()
+		var list []SyncFileRecord
+		for rows.Next() {
+			var r SyncFileRecord
+			var del int
+			if err := rows.Scan(&r.Path, &r.SHA256, &r.Size, &r.MTimeUnix, &del, &r.VCJSON, &r.UpdatedBy, &r.UpdatedAt); err != nil {
+				return syncFilesSnapshot{}, err
+			}
+			r.Deleted = del != 0
+			list = append(list, r)
+		}
+		if err := rows.Err(); err != nil {
+			return syncFilesSnapshot{}, err
+		}
+		byPath := make(map[string]SyncFileRecord, len(list))
+		for _, r := range list {
+			byPath[r.Path] = r
+		}
+		snap := syncFilesSnapshot{list: list, byPath: byPath}
+		s.syncFilesCache.put(struct{}{}, ver, snap, 2)
+		return snap, nil
+	}
+}
 func (s *Store) ListSyncFiles() ([]SyncFileRecord, error) {
 	if s == nil || s.reader() == nil {
 		return nil, nil
 	}
-	rows, err := s.reader().Query(`
-		SELECT path, sha256, size, mtime_unix, deleted, vc_json, updated_by, updated_at
-		FROM sync_files
-		ORDER BY path ASC
-	`)
+	snap, err := s.loadSyncFilesSnapshot()
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []SyncFileRecord
-	for rows.Next() {
-		var r SyncFileRecord
-		var del int
-		if err := rows.Scan(&r.Path, &r.SHA256, &r.Size, &r.MTimeUnix, &del, &r.VCJSON, &r.UpdatedBy, &r.UpdatedAt); err != nil {
-			return nil, err
-		}
-		r.Deleted = del != 0
-		out = append(out, r)
+	if len(snap.list) == 0 {
+		return nil, nil
 	}
-	return out, rows.Err()
+	out := make([]SyncFileRecord, len(snap.list))
+	copy(out, snap.list)
+	return out, nil
 }
 func (s *Store) GetSyncFile(relPath string) (SyncFileRecord, bool, error) {
 	if s == nil || s.reader() == nil {
 		return SyncFileRecord{}, false, nil
 	}
+	if snap, _, hit := s.syncFilesCache.get(struct{}{}); hit {
+		r, ok := snap.byPath[relPath]
+		return r, ok, nil
+	}
 	var r SyncFileRecord
 	var del int
-	err := s.reader().QueryRow(`
-		SELECT path, sha256, size, mtime_unix, deleted, vc_json, updated_by, updated_at
-		FROM sync_files WHERE path = ?
-	`, relPath).Scan(&r.Path, &r.SHA256, &r.Size, &r.MTimeUnix, &del, &r.VCJSON, &r.UpdatedBy, &r.UpdatedAt)
+	var row *sql.Row
+	if s.stmtGetSyncFile != nil {
+		row = s.stmtGetSyncFile.QueryRow(relPath)
+	} else {
+		row = s.reader().QueryRow(`
+			SELECT path, sha256, size, mtime_unix, deleted, vc_json, updated_by, updated_at
+			FROM sync_files WHERE path = ?
+		`, relPath)
+	}
+	err := row.Scan(&r.Path, &r.SHA256, &r.Size, &r.MTimeUnix, &del, &r.VCJSON, &r.UpdatedBy, &r.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return SyncFileRecord{}, false, nil
 	}
@@ -114,21 +149,29 @@ func (s *Store) UpsertSyncFile(r SyncFileRecord) error {
 		return nil
 	}
 	del, vc := zzPick(r.Deleted, 1, 0), cmp.Or(strings.TrimSpace(r.VCJSON), "{}")
-	_, err := s.db.Exec(
-		`
-		INSERT INTO sync_files(path, sha256, size, mtime_unix, deleted, vc_json, updated_by, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(path) DO UPDATE SET
-			sha256     = excluded.sha256,
-			size       = excluded.size,
-			mtime_unix = excluded.mtime_unix,
-			deleted    = excluded.deleted,
-			vc_json    = excluded.vc_json,
-			updated_by = excluded.updated_by,
-			updated_at = excluded.updated_at
-	`,
-		r.Path, r.SHA256, r.Size, r.MTimeUnix, del, vc, r.UpdatedBy, r.UpdatedAt,
-	)
+	var err error
+	if s.stmtUpsertSyncFile != nil {
+		_, err = s.stmtUpsertSyncFile.Exec(r.Path, r.SHA256, r.Size, r.MTimeUnix, del, vc, r.UpdatedBy, r.UpdatedAt)
+	} else {
+		_, err = s.db.Exec(
+			`
+			INSERT INTO sync_files(path, sha256, size, mtime_unix, deleted, vc_json, updated_by, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(path) DO UPDATE SET
+				sha256     = excluded.sha256,
+				size       = excluded.size,
+				mtime_unix = excluded.mtime_unix,
+				deleted    = excluded.deleted,
+				vc_json    = excluded.vc_json,
+				updated_by = excluded.updated_by,
+				updated_at = excluded.updated_at
+		`,
+			r.Path, r.SHA256, r.Size, r.MTimeUnix, del, vc, r.UpdatedBy, r.UpdatedAt,
+		)
+	}
+	if err == nil {
+		s.syncFilesCache.bump()
+	}
 	return err
 }
 func (s *Store) UpsertSyncFilesBatch(records []SyncFileRecord) error {
@@ -165,7 +208,11 @@ func (s *Store) UpsertSyncFilesBatch(records []SyncFileRecord) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.syncFilesCache.bump()
+	return nil
 }
 func (s *Store) PruneDeletedSyncFiles(olderThan time.Time) (int, error) {
 	if s == nil || s.db == nil {
@@ -179,5 +226,8 @@ func (s *Store) PruneDeletedSyncFiles(olderThan time.Time) (int, error) {
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
+	if n > 0 {
+		s.syncFilesCache.bump()
+	}
 	return int(n), nil
 }

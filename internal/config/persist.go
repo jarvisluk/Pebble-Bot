@@ -15,7 +15,7 @@ import (
 
 var persistFileMu sync.Mutex
 
-func ContainsEnvRef(s string) bool { return envRefRe.MatchString(s) }
+func ContainsEnvRef(s string) bool { return containsEnvRefFast(s) }
 func ExpandEnv(s string) string    { return expandEnv(s) }
 func expandEnv(s string) string {
 	return envRefRe.ReplaceAllStringFunc(s, func(m string) string {
@@ -405,7 +405,7 @@ func readRawAPIToken(configPath string) string {
 	return strings.TrimSpace(doc.HTTP.APIToken)
 }
 func RawAPITokenEnvRef(configPath string) string {
-	if tok := readRawAPIToken(configPath); envRefRe.MatchString(tok) {
+	if tok := readRawAPIToken(configPath); ContainsEnvRef(tok) {
 		return tok
 	}
 	return ""
@@ -415,7 +415,7 @@ func RawTailscaleAuthKeyEnvRef(configPath string) string {
 	if !ok || doc.HTTP.Tailscale == nil {
 		return ""
 	}
-	if ak := strings.TrimSpace(doc.HTTP.Tailscale.AuthKey); envRefRe.MatchString(ak) {
+	if ak := strings.TrimSpace(doc.HTTP.Tailscale.AuthKey); ContainsEnvRef(ak) {
 		return ak
 	}
 	return ""
@@ -425,7 +425,7 @@ func RawMemoryEmbedAPIKeyEnvRef(configPath string) string {
 	if !ok || doc.Memory == nil || doc.Memory.Embedding == nil {
 		return ""
 	}
-	if key := strings.TrimSpace(doc.Memory.Embedding.APIKey); envRefRe.MatchString(key) {
+	if key := strings.TrimSpace(doc.Memory.Embedding.APIKey); ContainsEnvRef(key) {
 		return key
 	}
 	return ""
@@ -435,7 +435,7 @@ func RawBackgroundModelAPIKeyEnvRef(configPath string) string {
 	if !ok || doc.BackgroundModel == nil {
 		return ""
 	}
-	if key := strings.TrimSpace(doc.BackgroundModel.APIKey); envRefRe.MatchString(key) {
+	if key := strings.TrimSpace(doc.BackgroundModel.APIKey); ContainsEnvRef(key) {
 		return key
 	}
 	return ""

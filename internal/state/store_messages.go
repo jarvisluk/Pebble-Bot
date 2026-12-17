@@ -802,7 +802,7 @@ func (s *Store) UpdateTaskStageCard(botID, taskID, subtitle string) (ChatMessage
 	if s.stmtFindTaskStageCard != nil {
 		row = s.stmtFindTaskStageCard.QueryRow(botID, likePattern)
 	} else {
-		row = s.db.QueryRow(`SELECT msg_uid, stage_json FROM messages WHERE bot_id = ? AND role = 'stage' AND stage_json LIKE ? ORDER BY created_at DESC, id DESC LIMIT 1`, botID, likePattern)
+		row = s.reader().QueryRow(`SELECT msg_uid, stage_json FROM messages WHERE bot_id = ? AND role = 'stage' AND stage_json LIKE ? ORDER BY created_at DESC, id DESC LIMIT 1`, botID, likePattern)
 	}
 	err := row.Scan(&msgUID, &stageJSON)
 	if err != nil {

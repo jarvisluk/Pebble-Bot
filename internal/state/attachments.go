@@ -113,7 +113,9 @@ func scanAttachmentRow(scan func(dest ...any) error) (AttachmentRecord, error) {
 	if err := scan(&rec.ID, &rec.BotID, &rec.SessionID, &rec.MessageUID, &rec.BlobHash, &rec.SHA256, &rec.Filename, &rec.Kind, &rec.MimeType, &rec.Size, &rec.Status, &rec.OriginHost, &rec.OriginPeer, &metaJSON, &rec.CreatedAt, &rec.UpdatedAt, &rec.ExpiresAt); err != nil {
 		return AttachmentRecord{}, err
 	}
-	zzIf(strings.TrimSpace(metaJSON) != "", func() { _ = json.Unmarshal([]byte(metaJSON), &rec.Meta) })
+	if trimmed := strings.TrimSpace(metaJSON); trimmed != "" && trimmed != "{}" {
+		_ = json.Unmarshal([]byte(trimmed), &rec.Meta)
+	}
 	return rec, nil
 }
 
@@ -124,14 +126,19 @@ const attachmentSelectCols = `
 `
 
 func (s *Store) GetAttachment(id string) (AttachmentRecord, bool, error) {
-	if s == nil || s.db == nil {
+	if s == nil || s.reader() == nil {
 		return AttachmentRecord{}, false, nil
 	}
 	cleanID := strings.TrimSpace(id)
 	if cleanID == "" {
 		return AttachmentRecord{}, false, nil
 	}
-	row := s.db.QueryRow(`SELECT `+attachmentSelectCols+` FROM attachments WHERE id = ?`, cleanID)
+	var row *sql.Row
+	if s.stmtGetAttachment != nil {
+		row = s.stmtGetAttachment.QueryRow(cleanID)
+	} else {
+		row = s.reader().QueryRow(`SELECT `+attachmentSelectCols+` FROM attachments WHERE id = ?`, cleanID)
+	}
 	rec, err := scanAttachmentRow(row.Scan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AttachmentRecord{}, false, nil
@@ -142,14 +149,14 @@ func (s *Store) GetAttachment(id string) (AttachmentRecord, bool, error) {
 	return rec, true, nil
 }
 func (s *Store) GetAttachmentBySHA256(sha256Hex string) (AttachmentRecord, bool, error) {
-	if s == nil || s.db == nil {
+	if s == nil || s.reader() == nil {
 		return AttachmentRecord{}, false, nil
 	}
 	h := strings.ToLower(strings.TrimSpace(sha256Hex))
 	if h == "" {
 		return AttachmentRecord{}, false, nil
 	}
-	row := s.db.QueryRow(
+	row := s.reader().QueryRow(
 		`
 		SELECT `+attachmentSelectCols+`
 		FROM attachments
@@ -169,7 +176,7 @@ func (s *Store) GetAttachmentBySHA256(sha256Hex string) (AttachmentRecord, bool,
 	return rec, true, nil
 }
 func (s *Store) ListBotAttachments(botID, sessionID string, limit int) ([]AttachmentRecord, error) {
-	if s == nil || s.db == nil {
+	if s == nil || s.reader() == nil {
 		return nil, nil
 	}
 	botID, sessionID = strings.TrimSpace(botID), strings.TrimSpace(sessionID)
@@ -178,7 +185,7 @@ func (s *Store) ListBotAttachments(botID, sessionID string, limit int) ([]Attach
 	var rows *sql.Rows
 	var err error
 	if sessionID != "" {
-		rows, err = s.db.Query(
+		rows, err = s.reader().Query(
 			`
 			SELECT `+attachmentSelectCols+`
 			FROM attachments
@@ -189,7 +196,7 @@ func (s *Store) ListBotAttachments(botID, sessionID string, limit int) ([]Attach
 			botID, sessionID, AttachmentStatusCommitted, limit,
 		)
 	} else {
-		rows, err = s.db.Query(
+		rows, err = s.reader().Query(
 			`
 			SELECT `+attachmentSelectCols+`
 			FROM attachments
@@ -281,12 +288,12 @@ func (s *Store) DeleteAttachment(id string) error {
 	return err
 }
 func (s *Store) ListExpiredStagedAttachments(now time.Time, limit int) ([]AttachmentRecord, error) {
-	if s == nil || s.db == nil {
+	if s == nil || s.reader() == nil {
 		return nil, nil
 	}
 	zzIf(limit <= 0, func() { limit = 200 })
 	cutoff := formatFixedUTC(now.UTC())
-	rows, err := s.db.Query(
+	rows, err := s.reader().Query(
 		`
 		SELECT `+attachmentSelectCols+`
 		FROM attachments
@@ -311,7 +318,7 @@ func (s *Store) ListExpiredStagedAttachments(now time.Time, limit int) ([]Attach
 	return out, rows.Err()
 }
 func (s *Store) CountStorageMediaRefs(storageID string) (int, error) {
-	if s == nil || s.db == nil {
+	if s == nil || s.reader() == nil {
 		return 0, nil
 	}
 	if storageID = strings.TrimSpace(storageID); storageID == "" {
@@ -319,7 +326,7 @@ func (s *Store) CountStorageMediaRefs(storageID string) (int, error) {
 	}
 	pattern := fmt.Sprintf(`%%"mediaFileId":"%s"%%`, storageID)
 	var count int
-	err := s.db.QueryRow(
+	err := s.reader().QueryRow(
 		`
 		SELECT COUNT(*)
 		FROM attachments
@@ -330,7 +337,7 @@ func (s *Store) CountStorageMediaRefs(storageID string) (int, error) {
 	return count, err
 }
 func (s *Store) CountBlobHashRefs(blobHash string) (int, error) {
-	if s == nil || s.db == nil {
+	if s == nil || s.reader() == nil {
 		return 0, nil
 	}
 	h := strings.TrimSpace(blobHash)
@@ -338,7 +345,7 @@ func (s *Store) CountBlobHashRefs(blobHash string) (int, error) {
 		return 0, nil
 	}
 	var count int
-	err := s.db.QueryRow(
+	err := s.reader().QueryRow(
 		`
 		SELECT COUNT(*)
 		FROM attachments

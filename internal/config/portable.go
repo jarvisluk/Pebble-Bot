@@ -335,19 +335,19 @@ func portableBotModel(b BotConfig) string {
 	return m
 }
 func SanitizePortableModelOptions(in map[string]string) map[string]string {
-	cloned := CloneModelOptions(in)
-	if len(cloned) == 0 {
+	if len(in) == 0 {
 		return nil
 	}
-	out := make(map[string]string, len(cloned))
-	for k, v := range cloned {
-		if ValidateModelOptions(map[string]string{k: v}) != nil {
+	var out map[string]string
+	for k, v := range in {
+		nk, nv := strings.TrimSpace(k), strings.TrimSpace(v)
+		if nk == "" || nv == "" || validateModelOptionEntry(nk, nv) != nil {
 			continue
 		}
-		out[k] = v
-	}
-	if len(out) == 0 {
-		return nil
+		if out == nil {
+			out = make(map[string]string, len(in))
+		}
+		out[nk] = nv
 	}
 	return out
 }
@@ -375,7 +375,7 @@ func mergePortableModelOptions(local, remote map[string]string) map[string]strin
 	}
 	return out
 }
-func ExportPortableBotSnapshot(b BotConfig) PortableBotConfig {
+func exportPortableBotSnapshotWithSchedules(b BotConfig, scheds []ScheduleConfig) PortableBotConfig {
 	projTarget, ptErr := NormalizeProjectTarget(b.ProjectTarget)
 	zzSet(ptErr != nil, &projTarget, "")
 	return PortableBotConfig{
@@ -401,8 +401,11 @@ func ExportPortableBotSnapshot(b BotConfig) PortableBotConfig {
 		BrowserMode:           sanitizePortableBrowserMode(b.BrowserMode),
 		CoordinatorCanApprove: cloneBoolPtr(b.CoordinatorCanApprove),
 		SessionContext:        ExportPortableSessionContext(b.SessionContext),
-		Schedules:             SanitizePortableSchedules(b.Schedules),
+		Schedules:             scheds,
 	}
+}
+func ExportPortableBotSnapshot(b BotConfig) PortableBotConfig {
+	return exportPortableBotSnapshotWithSchedules(b, SanitizePortableSchedules(b.Schedules))
 }
 func PortableScheduleDigest(sc ScheduleConfig) string {
 	sc.WebhookSecret, sc.WebhookURL = "", ""
@@ -427,6 +430,59 @@ func PortableProjectDigest(p project.ProjectConfig) string {
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:12])
 }
+func isSameWidthUTCTimestamp(s string) bool {
+	n := len(s)
+	if n != 20 && n != 30 {
+		return false
+	}
+	if s[4] != '-' || s[7] != '-' || s[10] != 'T' || s[13] != ':' || s[16] != ':' || s[n-1] != 'Z' {
+		return false
+	}
+	if n == 30 && s[19] != '.' {
+		return false
+	}
+	for i := 0; i < n-1; i++ {
+		if i == 4 || i == 7 || i == 10 || i == 13 || i == 16 || (n == 30 && i == 19) {
+			continue
+		}
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	month := (s[5]-'0')*10 + (s[6] - '0')
+	day := (s[8]-'0')*10 + (s[9] - '0')
+	hour := (s[11]-'0')*10 + (s[12] - '0')
+	minute := (s[14]-'0')*10 + (s[15] - '0')
+	sec := (s[17]-'0')*10 + (s[18] - '0')
+	return month >= 1 && month <= 12 && day >= 1 && day <= 31 && hour <= 23 && minute <= 59 && sec <= 59
+}
+func comparePortableTimes(a, b string) (int, bool) {
+	sa, sb := strings.TrimSpace(a), strings.TrimSpace(b)
+	if sa == "" || sb == "" {
+		return 0, false
+	}
+	if len(sa) == len(sb) && isSameWidthUTCTimestamp(sa) && isSameWidthUTCTimestamp(sb) {
+		if sa < sb {
+			return -1, true
+		}
+		if sa > sb {
+			return 1, true
+		}
+		return 0, true
+	}
+	ta, aok := parsePortableTime(sa)
+	tb, bok := parsePortableTime(sb)
+	if !aok || !bok {
+		return 0, false
+	}
+	if ta.Before(tb) {
+		return -1, true
+	}
+	if ta.After(tb) {
+		return 1, true
+	}
+	return 0, true
+}
 func parsePortableTime(raw string) (time.Time, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -438,14 +494,12 @@ func parsePortableTime(raw string) (time.Time, bool) {
 	return time.Time{}, false
 }
 func isLocalNewerThanRemote(localUpdatedAt, remoteUpdatedAt string) bool {
-	lt, lok := parsePortableTime(localUpdatedAt)
-	rt, rok := parsePortableTime(remoteUpdatedAt)
-	return lok && rok && lt.After(rt)
+	c, ok := comparePortableTimes(localUpdatedAt, remoteUpdatedAt)
+	return ok && c > 0
 }
 func isRemoteStrictlyNewer(localUpdatedAt, remoteUpdatedAt string) bool {
-	lt, lok := parsePortableTime(localUpdatedAt)
-	rt, rok := parsePortableTime(remoteUpdatedAt)
-	return lok && rok && rt.After(lt)
+	c, ok := comparePortableTimes(remoteUpdatedAt, localUpdatedAt)
+	return ok && c > 0
 }
 
 // isRemoteNewer compares remoteTS vs localTS with a deterministic same-nanosecond
@@ -456,15 +510,14 @@ func isRemoteNewer(remoteTS, localTS, remoteHost, localHost string) bool {
 }
 
 func isRemoteNewerWithTie(remoteTS, localTS, remoteHost, localHost, remoteTie, localTie string) bool {
-	lt, lok := parsePortableTime(localTS)
-	rt, rok := parsePortableTime(remoteTS)
-	if !lok || !rok {
+	c, ok := comparePortableTimes(remoteTS, localTS)
+	if !ok {
 		return false
 	}
-	if rt.After(lt) {
+	if c > 0 {
 		return true
 	}
-	if rt.Equal(lt) {
+	if c == 0 {
 		rh := strings.TrimSpace(remoteHost)
 		lh := strings.TrimSpace(localHost)
 		if rh != "" && lh != "" && rh != lh {
@@ -579,39 +632,42 @@ func ExportPortableWithOptions(cfg *HubConfig, sourceHost string, opts PortableE
 	for _, b := range cfg.Bots {
 		activeBots[b.ID] = true
 		scheds := SanitizePortableSchedules(b.Schedules)
-		activeScheds := make(map[string]bool, len(scheds))
-		for _, sc := range scheds {
-			activeScheds[sc.EffectiveID()] = true
-		}
 		meta := opts.BotMeta[b.ID]
-		updatedAt, updatedBy, delSchedSet := cmp.Or(strings.TrimSpace(meta.UpdatedAt), nowStr), cmp.Or(strings.TrimSpace(meta.UpdatedBy), host), make(map[string]bool)
-		for _, sid := range meta.DeletedSchedules {
-			if sid = strings.TrimSpace(sid); sid != "" && !activeScheds[sid] {
-				delSchedSet[sid] = true
-			}
-		}
-		for sid := range meta.DeletedScheduleAt {
-			if sid = strings.TrimSpace(sid); sid != "" && !activeScheds[sid] {
-				delSchedSet[sid] = true
-			}
-		}
+		updatedAt, updatedBy := cmp.Or(strings.TrimSpace(meta.UpdatedAt), nowStr), cmp.Or(strings.TrimSpace(meta.UpdatedBy), host)
 		var delScheds []string
-		if len(delSchedSet) > 0 {
-			delScheds = make([]string, 0, len(delSchedSet))
-			for sid := range delSchedSet {
-				delScheds = append(delScheds, sid)
+		if len(meta.DeletedSchedules) > 0 || len(meta.DeletedScheduleAt) > 0 {
+			activeScheds := make(map[string]bool, len(scheds))
+			for _, sc := range scheds {
+				activeScheds[sc.EffectiveID()] = true
 			}
-			sort.Strings(delScheds)
+			delSchedSet := make(map[string]bool, len(meta.DeletedSchedules)+len(meta.DeletedScheduleAt))
+			for _, sid := range meta.DeletedSchedules {
+				if sid = strings.TrimSpace(sid); sid != "" && !activeScheds[sid] {
+					delSchedSet[sid] = true
+				}
+			}
+			for sid := range meta.DeletedScheduleAt {
+				if sid = strings.TrimSpace(sid); sid != "" && !activeScheds[sid] {
+					delSchedSet[sid] = true
+				}
+			}
+			if len(delSchedSet) > 0 {
+				delScheds = make([]string, 0, len(delSchedSet))
+				for sid := range delSchedSet {
+					delScheds = append(delScheds, sid)
+				}
+				sort.Strings(delScheds)
+			}
 		}
-		snap := ExportPortableBotSnapshot(b)
+		snap := exportPortableBotSnapshotWithSchedules(b, scheds)
 		snap.ID, snap.Name, snap.Tag, snap.ProjectTarget = b.ID, b.Name, b.Tag, b.ProjectTarget
-		snap.Schedules, snap.DeletedSchedules, snap.UpdatedAt, snap.UpdatedBy = scheds, delScheds, updatedAt, updatedBy
+		snap.DeletedSchedules, snap.UpdatedAt, snap.UpdatedBy = delScheds, updatedAt, updatedBy
 		out.Bots = append(out.Bots, snap)
 	}
 	if len(opts.BotMeta) > 0 {
 		tombstoneIDs := make([]string, 0, len(opts.BotMeta))
 		for id, meta := range opts.BotMeta {
-			if id = strings.TrimSpace(id); id == "" || activeBots[id] || !meta.Deleted || !botIDRe.MatchString(id) {
+			if id = strings.TrimSpace(id); id == "" || activeBots[id] || !meta.Deleted || !isBotIDValid(id) {
 				continue
 			}
 			tombstoneIDs = append(tombstoneIDs, id)

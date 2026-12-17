@@ -631,10 +631,32 @@ func (s *Store) DB() *sql.DB {
 const FixedWidthUTCFormat = "2006-01-02T15:04:05.000000000Z"
 
 func formatFixedUTC(t time.Time) string { return t.UTC().Format(FixedWidthUTCFormat) }
+func isFixedWidthUTC(s string) bool {
+	if len(s) != 30 || s[4] != '-' || s[7] != '-' || s[10] != 'T' || s[13] != ':' || s[16] != ':' || s[19] != '.' || s[29] != 'Z' {
+		return false
+	}
+	for i := 0; i < 29; i++ {
+		if i == 4 || i == 7 || i == 10 || i == 13 || i == 16 || i == 19 {
+			continue
+		}
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	month := (s[5]-'0')*10 + (s[6] - '0')
+	day := (s[8]-'0')*10 + (s[9] - '0')
+	hour := (s[11]-'0')*10 + (s[12] - '0')
+	minute := (s[14]-'0')*10 + (s[15] - '0')
+	sec := (s[17]-'0')*10 + (s[18] - '0')
+	return month >= 1 && month <= 12 && day >= 1 && day <= 31 && hour <= 23 && minute <= 59 && sec <= 59
+}
 func NormalizeTimestampUTC(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return ""
+	}
+	if isFixedWidthUTC(s) {
+		return s
 	}
 	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
 		return formatFixedUTC(t)
@@ -1448,9 +1470,10 @@ func canUseTrigramFTS(query string) bool {
 	}
 	return true
 }
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
 func escapeLike(s string) string {
-	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-	return r.Replace(s)
+	return likeEscaper.Replace(s)
 }
 func decodeJSONSlice[T any](raw string) []T {
 	if raw == "" || raw == "[]" || raw == "null" {

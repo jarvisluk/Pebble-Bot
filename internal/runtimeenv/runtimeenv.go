@@ -98,16 +98,26 @@ type bootstrapStamp struct {
 	CompletedAt string `json:"completedAt"`
 }
 
+type cachedBootstrapStamp struct {
+	size        int64
+	modTimeNano int64
+	stamp       bootstrapStamp
+	valid       bool
+}
+
 type BootstrapManager struct {
-	stateDir string
-	locksMu  sync.Mutex
-	locks    map[string]*sync.Mutex
+	stateDir   string
+	locksMu    sync.Mutex
+	locks      map[string]*sync.Mutex
+	stampMu    sync.RWMutex
+	stampCache map[string]cachedBootstrapStamp
 }
 
 func NewBootstrapManager(stateDir string) *BootstrapManager {
 	return &BootstrapManager{
-		stateDir: strings.TrimSpace(stateDir),
-		locks:    make(map[string]*sync.Mutex),
+		stateDir:   strings.TrimSpace(stateDir),
+		locks:      make(map[string]*sync.Mutex),
+		stampCache: make(map[string]cachedBootstrapStamp),
 	}
 }
 
@@ -305,33 +315,60 @@ type binDetectCall struct {
 }
 
 var (
-	binCacheMu  sync.Mutex
-	binCacheMap = make(map[string]binCacheEntry)
-	binInFlight = make(map[string]*binDetectCall)
+	binCacheMu             sync.Mutex
+	binCacheMap            = make(map[string]binCacheEntry)
+	binInFlight            = make(map[string]*binDetectCall)
+	sortedDefaultProbeBins []string
+	defaultProbeBinsKey    string
 )
 
-func DetectInstalledBins(extraCandidates []string, workdir string) []string {
-	cands := make([]string, 0, len(defaultProbeBins)+len(extraCandidates))
-	seen := make(map[string]struct{}, len(defaultProbeBins)+len(extraCandidates))
+func init() {
+	seen := make(map[string]struct{}, len(defaultProbeBins))
+	sortedDefaultProbeBins = make([]string, 0, len(defaultProbeBins))
 	for _, b := range defaultProbeBins {
 		if _, dup := seen[b]; !dup {
 			seen[b] = struct{}{}
-			cands = append(cands, b)
+			sortedDefaultProbeBins = append(sortedDefaultProbeBins, b)
 		}
 	}
-	for _, b := range extraCandidates {
-		b = strings.TrimSpace(b)
-		if b == "" {
-			continue
-		}
-		if _, dup := seen[b]; !dup {
+	sort.Strings(sortedDefaultProbeBins)
+	defaultProbeBinsKey = strings.Join(sortedDefaultProbeBins, ",")
+}
+
+func DetectInstalledBins(extraCandidates []string, workdir string) []string {
+	var cands []string
+	var candsKey string
+	if len(extraCandidates) == 0 {
+		cands = sortedDefaultProbeBins
+		candsKey = defaultProbeBinsKey
+	} else {
+		cands = make([]string, 0, len(sortedDefaultProbeBins)+len(extraCandidates))
+		seen := make(map[string]struct{}, len(sortedDefaultProbeBins)+len(extraCandidates))
+		for _, b := range sortedDefaultProbeBins {
 			seen[b] = struct{}{}
 			cands = append(cands, b)
 		}
+		added := false
+		for _, b := range extraCandidates {
+			b = strings.TrimSpace(b)
+			if b == "" {
+				continue
+			}
+			if _, dup := seen[b]; !dup {
+				seen[b] = struct{}{}
+				cands = append(cands, b)
+				added = true
+			}
+		}
+		if added {
+			sort.Strings(cands)
+			candsKey = strings.Join(cands, ",")
+		} else {
+			candsKey = defaultProbeBinsKey
+		}
 	}
-	sort.Strings(cands)
 	pathEnv := os.Getenv("PATH")
-	cacheKey := strings.TrimSpace(workdir) + "|" + pathEnv + "|" + strings.Join(cands, ",")
+	cacheKey := strings.TrimSpace(workdir) + "|" + pathEnv + "|" + candsKey
 
 	binCacheMu.Lock()
 	if ent, ok := binCacheMap[cacheKey]; ok && time.Since(ent.at) < binDetectCacheTTL {
@@ -397,12 +434,20 @@ func ResolveAutoSetupCommand(workdir string) string {
 		info, err := os.Stat(filepath.Join(wd, name))
 		return err == nil && !info.IsDir()
 	}
-	_, hasUV := LookPathWithWorkspace("uv", wd)
-	if has("uv.lock") && hasUV {
+	uvChecked := false
+	uvAvail := false
+	hasUV := func() bool {
+		if !uvChecked {
+			uvChecked = true
+			_, uvAvail = LookPathWithWorkspace("uv", wd)
+		}
+		return uvAvail
+	}
+	if has("uv.lock") && hasUV() {
 		return "uv sync --frozen"
 	}
 	if has("pyproject.toml") {
-		if hasUV {
+		if hasUV() {
 			return "uv sync"
 		}
 		if runtime.GOOS == "windows" {
@@ -411,7 +456,7 @@ func ResolveAutoSetupCommand(workdir string) string {
 		return "python3 -m venv .venv && .venv/bin/pip install -q -e ."
 	}
 	if has("requirements.txt") {
-		if hasUV {
+		if hasUV() {
 			return "uv venv .venv && uv pip install --python .venv -r requirements.txt"
 		}
 		if runtime.GOOS == "windows" {
@@ -511,12 +556,35 @@ func (m *BootstrapManager) readStamp(botID, workdir string) (*bootstrapStamp, bo
 	if path == "" {
 		return nil, false
 	}
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return nil, false
+	}
+	size, modNano := info.Size(), info.ModTime().UnixNano()
+	m.stampMu.RLock()
+	if ent, ok := m.stampCache[path]; ok && ent.size == size && ent.modTimeNano == modNano {
+		m.stampMu.RUnlock()
+		if !ent.valid {
+			return nil, false
+		}
+		cp := ent.stamp
+		return &cp, true
+	}
+	m.stampMu.RUnlock()
+
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, false
 	}
 	var st bootstrapStamp
-	if json.Unmarshal(raw, &st) != nil {
+	valid := json.Unmarshal(raw, &st) == nil
+	m.stampMu.Lock()
+	if m.stampCache == nil || len(m.stampCache) >= 128 {
+		m.stampCache = make(map[string]cachedBootstrapStamp, 16)
+	}
+	m.stampCache[path] = cachedBootstrapStamp{size: size, modTimeNano: modNano, stamp: st, valid: valid}
+	m.stampMu.Unlock()
+	if !valid {
 		return nil, false
 	}
 	return &st, true
@@ -538,7 +606,23 @@ func (m *BootstrapManager) writeStamp(st bootstrapStamp) error {
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	if info, serr := os.Stat(path); serr == nil {
+		m.stampMu.Lock()
+		if m.stampCache == nil {
+			m.stampCache = make(map[string]cachedBootstrapStamp, 16)
+		}
+		m.stampCache[path] = cachedBootstrapStamp{
+			size:        info.Size(),
+			modTimeNano: info.ModTime().UnixNano(),
+			stamp:       st,
+			valid:       true,
+		}
+		m.stampMu.Unlock()
+	}
+	return nil
 }
 
 func expectedEnvDirMissing(workdir, effectiveCmd string) bool {

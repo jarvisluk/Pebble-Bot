@@ -195,14 +195,16 @@ func scanInFlightRun(scan func(dest ...any) error) (InFlightRun, error) {
 		return InFlightRun{}, err
 	}
 	r.RunnerDetached = detached != 0
-	zzIf(toolsJSON != "", func() { _ = json.Unmarshal([]byte(toolsJSON), &r.Tools) })
+	if toolsJSON != "" && toolsJSON != "[]" {
+		_ = json.Unmarshal([]byte(toolsJSON), &r.Tools)
+	}
 	return r, nil
 }
 func (s *Store) GetInFlightRun(runID string) (InFlightRun, bool, error) {
-	if s == nil || s.db == nil {
+	if s == nil || s.reader() == nil {
 		return InFlightRun{}, false, nil
 	}
-	row := s.db.QueryRow(
+	row := s.reader().QueryRow(
 		`
 		SELECT run_id, owner_kind, owner_id, bot_id, session_id, runtime_session_id,
 		       harness, model, turn_num, dispatch_seq, user_msg_id, prompt, display_text,
@@ -224,10 +226,10 @@ func (s *Store) GetInFlightRun(runID string) (InFlightRun, bool, error) {
 	return r, true, nil
 }
 func (s *Store) ListRunningInFlightRuns() ([]InFlightRun, error) {
-	if s == nil || s.db == nil {
+	if s == nil || s.reader() == nil {
 		return nil, nil
 	}
-	rows, err := s.db.Query(
+	rows, err := s.reader().Query(
 		`
 		SELECT run_id, owner_kind, owner_id, bot_id, session_id, runtime_session_id,
 		       harness, model, turn_num, dispatch_seq, user_msg_id, prompt, display_text,

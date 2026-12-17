@@ -93,6 +93,36 @@ type pushDevicesSnapshot struct {
 	byID map[string]PushDevice
 }
 
+type syncFilesSnapshot struct {
+	list   []SyncFileRecord
+	byPath map[string]SyncFileRecord
+}
+
+type portableMetaSnapshot struct {
+	raw    string
+	state  PortableMetaState
+	exists bool
+}
+
+func clonePortableMetaState(st PortableMetaState) PortableMetaState {
+	out := PortableMetaState{
+		PrimaryBotID:        st.PrimaryBotID,
+		PrimaryBotUpdatedAt: st.PrimaryBotUpdatedAt,
+		Bots:                make(map[string]PortableBotMeta, len(st.Bots)),
+		Projects:            make(map[string]PortableProjectMeta, len(st.Projects)),
+	}
+	for k, v := range st.Bots {
+		if len(v.Schedules) > 0 {
+			v.Schedules = maps.Clone(v.Schedules)
+		}
+		out.Bots[k] = v
+	}
+	for k, v := range st.Projects {
+		out.Projects[k] = v
+	}
+	return out
+}
+
 func clonePushDevice(d PushDevice) PushDevice {
 	if d.ActivityTokens != nil {
 		d.ActivityTokens = maps.Clone(d.ActivityTokens)

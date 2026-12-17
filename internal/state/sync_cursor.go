@@ -174,6 +174,9 @@ func (s *Store) SetMetaBatch(pairs map[string]string) error {
 		return err
 	}
 	s.metaCache.bump()
+	if _, hasPortable := pairs[portableMetaKey]; hasPortable {
+		s.portableMetaCache.bump()
+	}
 	if markManifest {
 		s.clusterManifestDirty.Store(true)
 	}
@@ -193,6 +196,9 @@ func (s *Store) setMetaLocked(key, value string) error {
 	`, key, value)
 	if err == nil {
 		s.metaCache.bump()
+		if key == portableMetaKey {
+			s.portableMetaCache.bump()
+		}
 	}
 	return err
 }
@@ -520,10 +526,17 @@ func (s *Store) ExportRoutineRunsSince(afterCursor string, limit int) ([]Routine
 		limit = 500
 	}
 	afterTS, afterID, hasID := ParseRoutineRunCursor(afterCursor)
-	var legacyMarker int
-	if hasLegacyRows := s.reader().QueryRow(
-		`SELECT 1 FROM routine_runs WHERE LENGTH(started_at) != 30 LIMIT 1`,
-	).Scan(&legacyMarker) == nil; hasLegacyRows {
+	hasLegacyRows := false
+	if !s.routineRunsNoLegacyTS.Load() {
+		var legacyMarker int
+		hasLegacyRows = s.reader().QueryRow(
+			`SELECT 1 FROM routine_runs WHERE LENGTH(started_at) != 30 LIMIT 1`,
+		).Scan(&legacyMarker) == nil
+		if !hasLegacyRows {
+			s.routineRunsNoLegacyTS.Store(true)
+		}
+	}
+	if hasLegacyRows {
 		rows, err := s.reader().Query(`SELECT ` + routineRunSelectCols + ` FROM routine_runs`)
 		if err != nil {
 			return nil, afterCursor, err

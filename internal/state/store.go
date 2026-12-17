@@ -153,6 +153,9 @@ type Store struct {
 	stmtUpdateMessageNextSteps                    *sql.Stmt
 	stmtUpdateMessageStage                        *sql.Stmt
 	stmtFindTaskStageCard                         *sql.Stmt
+	stmtGetSyncFile                               *sql.Stmt
+	stmtUpsertSyncFile                            *sql.Stmt
+	stmtGetAttachment                             *sql.Stmt
 	stageCardMu                                   sync.RWMutex
 	stageCardCache                                map[stageCardCacheKey]stageCardCacheEntry
 	interactiveMsgMu                              sync.RWMutex
@@ -167,7 +170,10 @@ type Store struct {
 	meshCleanupMu                                 sync.Mutex
 	pushDevicesDirty                              atomic.Bool
 	clusterManifestDirty                          atomic.Bool
+	routineRunsNoLegacyTS                         atomic.Bool
 	metaCache                                     versionedCache[string, string]
+	syncFilesCache                                versionedCache[struct{}, syncFilesSnapshot]
+	portableMetaCache                             versionedCache[struct{}, portableMetaSnapshot]
 	activeSessionCache                            versionedCache[string, optVal[SessionRecord]]
 	archivedCountMu                               sync.RWMutex
 	archivedCountCache                            map[string]versionedCacheEntry[int]
@@ -239,7 +245,21 @@ func NewStore(filePath string) (*Store, error) {
 	s.stmtUpdateMessageCard, _ = db.Prepare(`UPDATE messages SET card_json = ? WHERE msg_uid = ?`)
 	s.stmtUpdateMessageNextSteps, _ = db.Prepare(`UPDATE messages SET next_steps_json = ? WHERE msg_uid = ?`)
 	s.stmtUpdateMessageStage, _ = db.Prepare(`UPDATE messages SET stage_json = ? WHERE msg_uid = ?`)
-	s.stmtFindTaskStageCard, _ = db.Prepare(`SELECT msg_uid, stage_json FROM messages WHERE bot_id = ? AND role = 'stage' AND stage_json LIKE ? ORDER BY created_at DESC, id DESC LIMIT 1`)
+	s.stmtFindTaskStageCard, _ = s.reader().Prepare(`SELECT msg_uid, stage_json FROM messages WHERE bot_id = ? AND role = 'stage' AND stage_json LIKE ? ORDER BY created_at DESC, id DESC LIMIT 1`)
+	s.stmtGetSyncFile, _ = s.reader().Prepare(`SELECT path, sha256, size, mtime_unix, deleted, vc_json, updated_by, updated_at FROM sync_files WHERE path = ?`)
+	s.stmtUpsertSyncFile, _ = db.Prepare(`
+		INSERT INTO sync_files(path, sha256, size, mtime_unix, deleted, vc_json, updated_by, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(path) DO UPDATE SET
+			sha256     = excluded.sha256,
+			size       = excluded.size,
+			mtime_unix = excluded.mtime_unix,
+			deleted    = excluded.deleted,
+			vc_json    = excluded.vc_json,
+			updated_by = excluded.updated_by,
+			updated_at = excluded.updated_at
+	`)
+	s.stmtGetAttachment, _ = s.reader().Prepare(`SELECT ` + attachmentSelectCols + ` FROM attachments WHERE id = ?`)
 	s.stmtInsertCompactionBlock, _ = db.Prepare(`
 		INSERT INTO compaction_blocks (
 			id, bot_id, session_id, tier, topic, summary,
@@ -288,6 +308,9 @@ func (s *Store) Close() error {
 		s.stmtUpdateMessageNextSteps,
 		s.stmtUpdateMessageStage,
 		s.stmtFindTaskStageCard,
+		s.stmtGetSyncFile,
+		s.stmtUpsertSyncFile,
+		s.stmtGetAttachment,
 	} {
 		if stmt != nil {
 			_ = stmt.Close()
@@ -300,6 +323,9 @@ func (s *Store) Close() error {
 	s.stmtUpdateMessageNextSteps = nil
 	s.stmtUpdateMessageStage = nil
 	s.stmtFindTaskStageCard = nil
+	s.stmtGetSyncFile = nil
+	s.stmtUpsertSyncFile = nil
+	s.stmtGetAttachment = nil
 	if s.stmtInsertCompactionBlock != nil {
 		_ = s.stmtInsertCompactionBlock.Close()
 		s.stmtInsertCompactionBlock = nil

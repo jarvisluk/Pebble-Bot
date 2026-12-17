@@ -29,7 +29,16 @@ var validNodeIDRe = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 
 func IsValidNodeID(id string) bool {
 	id = strings.TrimSpace(id)
-	return id != "" && id != "." && id != ".." && validNodeIDRe.MatchString(id)
+	if id == "" || id == "." || id == ".." {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
 }
 func ValidPerms(in []string) []string {
 	has := make(map[string]bool, len(in))
@@ -307,6 +316,8 @@ type nodeEntry struct {
 	info                       NodeInfo
 	ownerTokenID               string
 	lastSeen                   time.Time
+	lastSeenSec                int64
+	lastSeenRFC3339            string
 	activePolls                int
 	connected, inGrace         bool
 	transport                  string
@@ -318,6 +329,20 @@ type nodeEntry struct {
 	priorityOverride           bool
 	reportedPriorityTier       string
 	reportedPriorityWeight     int
+}
+
+func (e *nodeEntry) setLastSeen(t time.Time) {
+	e.lastSeen = t
+	if t.IsZero() {
+		e.lastSeenSec = 0
+		e.lastSeenRFC3339 = ""
+		return
+	}
+	sec := t.Unix()
+	if sec != e.lastSeenSec || e.lastSeenRFC3339 == "" {
+		e.lastSeenSec = sec
+		e.lastSeenRFC3339 = t.UTC().Format(time.RFC3339)
+	}
 }
 type NodeLifecycleHooks struct {
 	OnNodeReconnected   func(nodeID string, info NodeInfo, activeTaskIDs []string)
@@ -351,7 +376,7 @@ type agentTaskEntry struct {
 var _ NodeAgentDispatcher = (*Registry)(nil)
 
 type Registry struct {
-	mu                    sync.Mutex
+	mu                    sync.RWMutex
 	nodes                 map[string]*nodeEntry
 	meshPeerCount         atomic.Int32
 	tokenNode             map[string]string
@@ -394,8 +419,8 @@ func (r *Registry) NodeIDForToken(tokenID string) (string, bool) {
 	if tokID == "" {
 		return "", false
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	id, ok := r.tokenNode[tokID]
 	return id, ok && id != ""
 }
@@ -450,9 +475,9 @@ func (r *Registry) SetUpdateOfferProvider(fn func() NodeUpdateOffer) {
 	r.mu.Unlock()
 }
 func (r *Registry) currentUpdateOffer() NodeUpdateOffer {
-	r.mu.Lock()
+	r.mu.RLock()
 	fn := r.updateOfferFn
-	r.mu.Unlock()
+	r.mu.RUnlock()
 	if fn != nil {
 		return fn()
 	}
@@ -498,7 +523,11 @@ func snapshotInfoLocked(e *nodeEntry, now time.Time) NodeInfo {
 	info.Connected = isConnectedLocked(e, now)
 	info.Reconnecting, info.Transport = e.inGrace, e.transport
 	if !e.lastSeen.IsZero() {
-		info.LastSeenAt = e.lastSeen.UTC().Format(time.RFC3339)
+		if e.lastSeenRFC3339 != "" && e.lastSeen.Unix() == e.lastSeenSec {
+			info.LastSeenAt = e.lastSeenRFC3339
+		} else {
+			info.LastSeenAt = e.lastSeen.UTC().Format(time.RFC3339)
+		}
 	}
 	return info
 }
@@ -515,8 +544,8 @@ func (r *Registry) refreshMeshPeerCountLocked() {
 	r.meshPeerCount.Store(n)
 }
 func (r *Registry) List() []NodeInfo {
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	now, out := time.Now(), make([]NodeInfo, 0, len(r.nodes))
 	for _, e := range r.nodes {
 		out = append(out, snapshotInfoLocked(e, now))
@@ -529,8 +558,8 @@ func (r *Registry) Get(nodeID string) (NodeInfo, bool) {
 	if id == "" {
 		return NodeInfo{}, false
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	e, ok := r.nodes[id]
 	if !ok {
 		return NodeInfo{}, false
@@ -542,8 +571,8 @@ func (r *Registry) ResolveConnected(target string) (NodeInfo, bool) {
 	if id == "" {
 		return NodeInfo{}, false
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	now := time.Now()
 	if e, ok := r.nodes[id]; ok && isConnectedLocked(e, now) {
 		return snapshotInfoLocked(e, now), true
@@ -671,7 +700,8 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 	}
 	e.inGrace, e.transport, e.reportedActiveTasks = false, "poll", reportedActive
 	e.info = NodeInfo{ID: id, Name: name, OS: req.OS, Arch: req.Arch, Hostname: req.Hostname, HomeDir: req.HomeDir, PriorityTier: prioTier, PriorityWeight: prioWeight, ActiveTaskCount: reportedActive, OnBattery: req.OnBattery, Permissions: perms, ProtocolVersion: proto, Capabilities: caps, Version: ver, InstallKind: strings.TrimSpace(req.InstallKind), SelfUpdateSupported: req.SelfUpdateSupported, UpdateState: strings.TrimSpace(req.UpdateState), CompatStatus: compat.Status, CompatReason: compat.Reason, RequiredVersion: compat.RequiredVersion, Harnesses: append([]NodeHarnessInfo(nil), req.Harnesses...), HarnessesProbed: req.HarnessesProbed, Workspaces: cloneNodeWorkspaces(req.Workspaces), MaxPermissionMode: maxPerm, MeshPeerID: strings.TrimSpace(req.MeshPeerID), MeshListenAddrs: append([]string(nil), req.MeshListenAddrs...), EmbeddingModels: append([]string(nil), req.EmbeddingModels...), EmbeddingWarm: req.EmbeddingWarm}
-	e.connected, e.lastSeen = true, now
+	e.connected = true
+	e.setLastSeen(now)
 	e.activePolls++
 	r.refreshMeshPeerCountLocked()
 	cmdCh := e.cmdCh
@@ -682,7 +712,8 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 	defer func() {
 		r.mu.Lock()
 		e.activePolls--
-		if e.lastSeen = time.Now(); e.activePolls <= 0 && e.connected && e.ws == nil && !e.inGrace {
+		e.setLastSeen(time.Now())
+		if e.activePolls <= 0 && e.connected && e.ws == nil && !e.inGrace {
 			if e.offlineTimer != nil {
 				e.offlineTimer.Stop()
 			}

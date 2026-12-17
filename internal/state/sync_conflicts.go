@@ -206,19 +206,27 @@ func (s *Store) LoadPortableMeta() (PortableMetaState, error) {
 	if s == nil || s.reader() == nil {
 		return out, nil
 	}
-	var raw string
-	err := s.reader().QueryRow(`SELECT value FROM meta WHERE key = ?`, portableMetaKey).Scan(&raw)
-	if err == sql.ErrNoRows || strings.TrimSpace(raw) == "" {
+	if snap, ver, hit := s.portableMetaCache.get(struct{}{}); hit {
+		return clonePortableMetaState(snap.state), nil
+	} else {
+		var raw string
+		err := s.reader().QueryRow(`SELECT value FROM meta WHERE key = ?`, portableMetaKey).Scan(&raw)
+		if err == sql.ErrNoRows || strings.TrimSpace(raw) == "" {
+			out.ensureMaps()
+			s.portableMetaCache.put(struct{}{}, ver, portableMetaSnapshot{raw: raw, state: clonePortableMetaState(out), exists: err == nil}, 2)
+			return out, nil
+		}
+		if err != nil {
+			return out, err
+		}
+		if err := json.Unmarshal([]byte(raw), &out); err != nil {
+			empty := PortableMetaState{Bots: make(map[string]PortableBotMeta), Projects: make(map[string]PortableProjectMeta)}
+			return empty, nil
+		}
+		out.ensureMaps()
+		s.portableMetaCache.put(struct{}{}, ver, portableMetaSnapshot{raw: raw, state: clonePortableMetaState(out), exists: true}, 2)
 		return out, nil
 	}
-	if err != nil {
-		return out, err
-	}
-	if err := json.Unmarshal([]byte(raw), &out); err != nil {
-		return PortableMetaState{Bots: make(map[string]PortableBotMeta)}, nil
-	}
-	out.ensureMaps()
-	return out, nil
 }
 func (s *Store) SavePortableMeta(st PortableMetaState) error {
 	if s == nil || s.db == nil {
@@ -229,9 +237,15 @@ func (s *Store) SavePortableMeta(st PortableMetaState) error {
 	if err != nil {
 		return err
 	}
+	rawStr := string(raw)
 	s.portableMetaMu.Lock()
 	defer s.portableMetaMu.Unlock()
-	return s.SetMeta(portableMetaKey, string(raw))
+	if err := s.SetMeta(portableMetaKey, rawStr); err != nil {
+		return err
+	}
+	ver := s.portableMetaCache.ver.Load() + 1
+	s.portableMetaCache.put(struct{}{}, ver, portableMetaSnapshot{raw: rawStr, state: clonePortableMetaState(st), exists: true}, 2)
+	return nil
 }
 func (s *Store) UpdatePortableMeta(fn func(st *PortableMetaState) error) (PortableMetaState, error) {
 	out := PortableMetaState{Bots: make(map[string]PortableBotMeta), Projects: make(map[string]PortableProjectMeta)}
@@ -245,13 +259,24 @@ func (s *Store) UpdatePortableMeta(fn func(st *PortableMetaState) error) (Portab
 	}
 	s.portableMetaMu.Lock()
 	defer s.portableMetaMu.Unlock()
-	var raw string
-	qerr := s.db.QueryRow(`SELECT value FROM meta WHERE key = ?`, portableMetaKey).Scan(&raw)
-	if qerr != nil && qerr != sql.ErrNoRows {
-		return out, qerr
-	}
-	if strings.TrimSpace(raw) != "" {
-		_ = json.Unmarshal([]byte(raw), &out)
+	var (
+		raw         string
+		hasExisting bool
+	)
+	snap, ver, hit := s.portableMetaCache.get(struct{}{})
+	if hit {
+		raw = snap.raw
+		hasExisting = snap.exists
+		out = clonePortableMetaState(snap.state)
+	} else {
+		qerr := s.db.QueryRow(`SELECT value FROM meta WHERE key = ?`, portableMetaKey).Scan(&raw)
+		if qerr != nil && qerr != sql.ErrNoRows {
+			return out, qerr
+		}
+		hasExisting = qerr == nil
+		if strings.TrimSpace(raw) != "" {
+			_ = json.Unmarshal([]byte(raw), &out)
+		}
 	}
 	out.ensureMaps()
 	if fn != nil {
@@ -264,17 +289,24 @@ func (s *Store) UpdatePortableMeta(fn func(st *PortableMetaState) error) (Portab
 	if err != nil {
 		return out, err
 	}
-	if qerr == nil && string(encoded) == raw {
+	encodedStr := string(encoded)
+	if hasExisting && encodedStr == raw {
 		// Unchanged: 0 write transactions, 0 INSERT, 0 COMMIT.
+		if !hit {
+			s.portableMetaCache.put(struct{}{}, ver, portableMetaSnapshot{raw: raw, state: clonePortableMetaState(out), exists: true}, 2)
+		}
 		return out, nil
 	}
 	if _, err := s.db.Exec(`
 		INSERT INTO meta(key, value) VALUES (?, ?)
 		ON CONFLICT(key) DO UPDATE SET value = excluded.value
-	`, portableMetaKey, string(encoded)); err != nil {
+	`, portableMetaKey, encodedStr); err != nil {
 		return out, err
 	}
 	s.metaCache.bump()
+	s.portableMetaCache.bump()
+	nextVer := s.portableMetaCache.ver.Load() + 1
+	s.portableMetaCache.put(struct{}{}, nextVer, portableMetaSnapshot{raw: encodedStr, state: clonePortableMetaState(out), exists: true}, 2)
 	return out, nil
 }
 func (s *Store) RecordBotTombstone(botID, hostID string, at time.Time) error {
@@ -360,5 +392,6 @@ func (s *Store) ReassignBotData(oldBotID, newBotID string) error {
 	s.activeSessionCache.bump()
 	s.bumpTaskVersion()
 	s.routineErrCache.bump()
+	s.syncFilesCache.bump()
 	return nil
 }

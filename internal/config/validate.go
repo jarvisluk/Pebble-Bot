@@ -187,6 +187,93 @@ var generatedBotAvatarRe = regexp.MustCompile(`^pebble:[a-z0-9]{4,24}$`)
 
 const generatedBotAvatarChars = "abcdefghijklmnopqrstuvwxyz0123456789"
 
+func isASCIIAlphaNumDashUnderscore(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func isBotIDValid(s string) bool {
+	return isASCIIAlphaNumDashUnderscore(s)
+}
+
+func isDeskSlotValid(s string) bool {
+	return len(s) >= 1 && len(s) <= 64 && isASCIIAlphaNumDashUnderscore(s)
+}
+
+func isNodeIDValid(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func isBotColorValid(s string) bool {
+	if len(s) != 7 || s[0] != '#' {
+		return false
+	}
+	for i := 1; i < 7; i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isGeneratedBotAvatar(s string) bool {
+	if len(s) < len("pebble:")+4 || len(s) > len("pebble:")+24 || !strings.HasPrefix(s, "pebble:") {
+		return false
+	}
+	for i := len("pebble:"); i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	return true
+}
+
+func containsEnvRefFast(s string) bool {
+	for idx := strings.Index(s, "${"); idx >= 0; {
+		rest := s[idx+2:]
+		end := strings.IndexByte(rest, '}')
+		if end > 0 {
+			valid := true
+			for i := 0; i < end; i++ {
+				c := rest[i]
+				if !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+					valid = false
+					break
+				}
+			}
+			if valid {
+				return true
+			}
+		}
+		next := strings.Index(rest, "${")
+		if next < 0 {
+			return false
+		}
+		s = rest
+		idx = next
+	}
+	return false
+}
+
 func NormalizeBotAvatar(v string) (string, error) {
 	s := strings.ToLower(strings.TrimSpace(v))
 	if s == "" || s == "blob" {
@@ -195,7 +282,7 @@ func NormalizeBotAvatar(v string) (string, error) {
 	if mapped, ok := legacyBotAvatarAliases[s]; ok {
 		return mapped, nil
 	}
-	if generatedBotAvatarRe.MatchString(s) {
+	if isGeneratedBotAvatar(s) {
 		return s, nil
 	}
 	for _, valid := range ValidBotAvatars {
@@ -248,13 +335,13 @@ func NormalizeBotColor(v string) (string, error) {
 	if s == "" {
 		return "", nil
 	}
-	if !botColorRe.MatchString(s) {
+	if !isBotColorValid(s) {
 		return "", fmt.Errorf("invalid bot color %q (expected #rrggbb)", v)
 	}
 	return s, nil
 }
 func ValidateBotID(id string) error {
-	if !botIDRe.MatchString(id) {
+	if !isBotIDValid(id) {
 		return fmt.Errorf("invalid bot id %q (use letters, digits, - or _)", id)
 	}
 	if id == "_shared" || strings.EqualFold(id, "trash") {
@@ -287,29 +374,29 @@ func NormalizeDesktopTarget(v string) (string, error) {
 	lower := strings.ToLower(s)
 	if strings.HasPrefix(lower, "local:virtual:") {
 		slot := strings.TrimSpace(s[len("local:virtual:"):])
-		if !deskSlotRe.MatchString(slot) {
+		if !isDeskSlotValid(slot) {
 			return "", fmt.Errorf("invalid virtual screen slot %q (use 1-64 letters, digits, - or _)", slot)
 		}
 		return "virtual:" + slot, nil
 	}
 	if strings.HasPrefix(lower, "virtual:") {
 		slot := strings.TrimSpace(s[len("virtual:"):])
-		if !deskSlotRe.MatchString(slot) {
+		if !isDeskSlotValid(slot) {
 			return "", fmt.Errorf("invalid virtual screen slot %q (use 1-64 letters, digits, - or _)", slot)
 		}
 		return "virtual:" + slot, nil
 	}
 	if idx := strings.Index(lower, ":virtual:"); idx >= 0 {
 		nodeID, slot := strings.TrimSpace(s[:idx]), strings.TrimSpace(s[idx+len(":virtual:"):])
-		if nodeID == "" || strings.EqualFold(nodeID, "local") || !nodeIDRe.MatchString(nodeID) {
+		if nodeID == "" || strings.EqualFold(nodeID, "local") || !isNodeIDValid(nodeID) {
 			return "", fmt.Errorf("invalid desktop node id %q", nodeID)
 		}
-		if !deskSlotRe.MatchString(slot) {
+		if !isDeskSlotValid(slot) {
 			return "", fmt.Errorf("invalid virtual screen slot %q (use 1-64 letters, digits, - or _)", slot)
 		}
 		return nodeID + ":virtual:" + slot, nil
 	}
-	if strings.Contains(s, ":") || !nodeIDRe.MatchString(s) {
+	if strings.Contains(s, ":") || !isNodeIDValid(s) {
 		return "", fmt.Errorf("invalid desktopTarget %q", v)
 	}
 	return s, nil
@@ -530,24 +617,31 @@ func ValidateSessionContextConfig(sc *SessionContextConfig) error {
 	}
 	return nil
 }
+func validateModelOptionEntry(k, v string) error {
+	nk, nv := strings.TrimSpace(k), strings.TrimSpace(v)
+	if nk == "" || len(nk) > 64 {
+		return fmt.Errorf("modelOptions key %q is invalid", k)
+	}
+	for i := 0; i < len(nk); i++ {
+		c := nk[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') {
+			return fmt.Errorf("modelOptions key %q contains invalid characters", k)
+		}
+	}
+	if len(nv) > 64 {
+		return fmt.Errorf("modelOptions[%q] value is too long", k)
+	}
+	for _, r := range nv {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("modelOptions[%q] value contains control characters", k)
+		}
+	}
+	return nil
+}
 func ValidateModelOptions(opts map[string]string) error {
 	for k, v := range opts {
-		nk, nv := strings.TrimSpace(k), strings.TrimSpace(v)
-		if nk == "" || len(nk) > 64 {
-			return fmt.Errorf("modelOptions key %q is invalid", k)
-		}
-		for _, r := range nk {
-			if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.') {
-				return fmt.Errorf("modelOptions key %q contains invalid characters", k)
-			}
-		}
-		if len(nv) > 64 {
-			return fmt.Errorf("modelOptions[%q] value is too long", k)
-		}
-		for _, r := range nv {
-			if r < 0x20 || r == 0x7f {
-				return fmt.Errorf("modelOptions[%q] value contains control characters", k)
-			}
+		if err := validateModelOptionEntry(k, v); err != nil {
+			return err
 		}
 	}
 	return nil
