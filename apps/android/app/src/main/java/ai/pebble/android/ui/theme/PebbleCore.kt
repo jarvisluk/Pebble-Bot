@@ -1,5 +1,5 @@
 package ai.pebble.android.ui.theme
-import kotlin.math.PI; import kotlin.math.abs; import kotlin.math.cos; import kotlin.math.floor; import kotlin.math.max; import kotlin.math.min; import kotlin.math.sin; import kotlin.math.sqrt; import kotlin.random.Random; val PebbleLegacySeeds: Map<String, String> = mapOf("pebble-1" to "pebble-v6", "pebble-2" to "pebble-v1", "pebble-3" to "pebble-v30", "pebble-4" to "pebble-v11", "pebble-5" to "pebble-v21", "pebble-6" to "pebble-v17", "pebble-7" to "pebble-v15"); private val pebbleLegacyAliases = mapOf("squircle" to "pebble-1", "cat" to "pebble-2", "bear" to "pebble-3", "cloud" to "pebble-4", "ghost" to "pebble-5", "star" to "pebble-6", "sprout" to "pebble-7"); private val pebbleCustomAvatar = Regex("^pebble:[a-z0-9]{4,24}$"); private const val PEBBLE_TOKEN_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789"
+import kotlin.math.PI; import kotlin.math.abs; import kotlin.math.cos; import kotlin.math.exp; import kotlin.math.floor; import kotlin.math.max; import kotlin.math.min; import kotlin.math.pow; import kotlin.math.sin; import kotlin.math.sqrt; import kotlin.random.Random; val PebbleLegacySeeds: Map<String, String> = mapOf("pebble-1" to "pebble-v6", "pebble-2" to "pebble-v1", "pebble-3" to "pebble-v30", "pebble-4" to "pebble-v11", "pebble-5" to "pebble-v21", "pebble-6" to "pebble-v17", "pebble-7" to "pebble-v15"); private val pebbleLegacyAliases = mapOf("squircle" to "pebble-1", "cat" to "pebble-2", "bear" to "pebble-3", "cloud" to "pebble-4", "ghost" to "pebble-5", "star" to "pebble-6", "sprout" to "pebble-7"); private val pebbleCustomAvatar = Regex("^pebble:[a-z0-9]{4,24}$"); private const val PEBBLE_TOKEN_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789"
 fun normalizePebbleAvatar(avatar: String?): String { val s = avatar.orEmpty().trim().lowercase(); if (s.isEmpty() || s == "blob") return ""; pebbleLegacyAliases[s]?.let { return it }; if (s in PebbleLegacySeeds || pebbleCustomAvatar.matches(s)) return s; return "" }
 fun resolvePebbleSeed(id: String, avatar: String?): String { val kind = normalizePebbleAvatar(avatar); if (kind.isEmpty()) return id.ifEmpty { "?" }; return PebbleLegacySeeds[kind] ?: kind }
 fun randomPebbleAvatar(random: () -> Double = { Random.nextDouble() }): String { val n = PEBBLE_TOKEN_CHARS.length; val token = StringBuilder(8); repeat(8) { token.append(PEBBLE_TOKEN_CHARS[floor(random() * n).toInt() % n]) }; return "pebble:$token" }
@@ -65,13 +65,110 @@ fun pebbleParams(id: String): PebbleParams {
 }
 val PebbleMoods: List<String> = listOf("think", "read", "write", "run", "reply", "wait"); private val pebbleMoodToolWords = listOf("write" to listOf("edit", "write", "patch", "replace", "insert", "create", "apply", "notebook", "rename", "move", "delete", "remove"), "run" to listOf("bash", "shell", "exec", "command", "terminal", "run", "process", "script", "test", "build", "install"), "read" to listOf("read", "view", "cat", "open", "grep", "search", "find", "glob", "list", "ls", "fetch", "web", "browse", "get", "query", "lookup", "inspect", "scan"))
 fun pebbleMoodFor(tool: String?, interimKind: String?, waiting: Boolean): String { if (waiting) return "wait"; if (interimKind == "prose") return "reply"; val name = tool.orEmpty().lowercase(); if (name.isEmpty()) return "think"; for ((mood, words) in pebbleMoodToolWords) { if (words.any { name.contains(it) }) return mood }; return "run" }
-private class PebblePose(val lx: Double, val ly: Double, val bob: Double, val rot: Double, val eye: Double, val sx: Double, val sy: Double)
-private fun moodPose(p: PebbleParams, t: Double, mood: String): PebblePose? = when (mood) { "think" -> { val w = sin(t * 1.6); PebblePose(p.side * 6 + sin(t * 0.9) * 1.8, -5.5 + sin(t * 1.2) * 0.8, sin(t * 1.4 + p.bob) * 1.6, sin(t * 0.8) * 6.0, 0.9, 1 + 0.025 * w, 1 - 0.025 * w) }; "read" -> { val ph = (t / 1.5) % 1; val line = floor(t / 1.5) % 3; val lx = if (ph < 0.82) pebbleLerp(-7.5, 7.5, ph / 0.82) else pebbleLerp(7.5, -7.5, (ph - 0.82) / 0.18); PebblePose(lx, 0.8 + line * 1.6, sin(t * 1.6 + p.bob) * 0.9, sin(t * 1.1 + p.bob) * 2.8, 0.94, 1.02, 0.98) }; "write" -> { val b = abs(sin(t * 6.8)); PebblePose(sin(t * 2.8) * 3.2, 4.8, -b * 2.0, sin(t * 6.8) * 3.0, 0.8, 1 + 0.035 * b, 1 - 0.035 * b) }; "run" -> { val b = abs(sin(t * 5.6)); PebblePose(sin(t * 2.6) * 3.8, -1.8, -b * 3.2, sin(t * 5.6) * 4.5, 0.76, 1.02 - 0.04 * b, 0.985 + 0.04 * b) }; "reply" -> { val w = sin(t * 3.6); PebblePose(sin(t * 1.5) * 2.0, w * 1.8 - 0.6, w * 1.5, sin(t * 1.8) * 3.2, 1.02, 1 + 0.025 * w, 1 - 0.025 * w) }; "wait" -> { val ph = (t / 1.9) % 1; val hop = if (ph < 0.2) sin((ph / 0.2) * PI) else if (ph >= 0.24 && ph < 0.44) sin(((ph - 0.24) / 0.2) * PI) * 0.72 else 0.0; PebblePose(0.0, -1.2 - hop * 2.0, -hop * 3.4, sin(t * 0.9 + p.bob) * 2.2, 1.12, 1 - 0.04 * hop, 1 + 0.04 * hop) } else -> null }
+private fun pebbleClamp(v: Double, lo: Double, hi: Double) = max(lo, min(hi, v))
+private fun pebbleSmoothstep(t: Double): Double { val x = pebbleClamp(t, 0.0, 1.0); return x * x * (3.0 - 2.0 * x) }
+private class PebblePose(val tx: Double, val ty: Double, val rot: Double, val sx: Double, val sy: Double, val lx: Double, val ly: Double, val eyeL: Double, val eyeR: Double, val eyeLDy: Double, val eyeRDy: Double, val eyeLeanExtra: Double, val deformKind: Int, val deformA: Double, val deformB: Double)
+private fun moodPose(p: PebbleParams, t: Double, mood: String): PebblePose? = when (mood) {
+    "think" -> {
+        val ph = t * 1.15; val sway = sin(ph); val lift = sin(ph * 0.7 + 0.8)
+        PebblePose(sway * 1.1, -0.9 + lift * 1.4, p.side * (5.2 + sway * 3.2), 1 - 0.035 * lift, 1 + 0.035 * lift, p.side * (6.2 + sway * 1.6), -6.0 + sin(ph * 1.3) * 0.8, 0.82, 0.94, -1.1, 0.7, p.side * -4, 1, ph, lift)
+    }
+    "read" -> {
+        val lineDur = 1.35; val u = (t % lineDur) / lineDur; val lineIdx = floor(t / lineDur).toInt() % 3
+        val scanX: Double; val returnPulse: Double
+        if (u < 0.76) {
+            val pr = u / 0.76; scanX = pebbleLerp(-8.2, 8.2, pr + 0.06 * sin(pr * PI * 2)); returnPulse = 0.0
+        } else {
+            val pr = pebbleSmoothstep((u - 0.76) / 0.24); scanX = pebbleLerp(8.2, -8.2, pr); returnPulse = sin(pr * PI)
+        }
+        val eyeS = (1 - 0.55 * returnPulse) * 0.92
+        PebblePose(scanX * 0.14, 1.0 - returnPulse * 0.8, scanX * 0.36, 1.025, 0.975, scanX, -0.2 + lineIdx * 2.0, eyeS, eyeS, 0.0, 0.0, scanX * 0.45, 2, 0.0, 0.0)
+    }
+    "write" -> {
+        val cyc = 1.55; val u = (t % cyc) / cyc
+        fun tap(start: Double, dur: Double) = if (u < start || u > start + dur) 0.0 else sin(((u - start) / dur) * PI).pow(1.4)
+        val t1 = tap(0.06, 0.17); val t2 = tap(0.27, 0.17); val t3 = tap(0.48, 0.19)
+        val hit = max(t1, max(t2, t3)); val tiltDir = if (t1 > 0) -1.0 else if (t2 > 0) 1.0 else if (t3 > 0) -0.7 else 0.0
+        val eyeS = 0.82 - hit * 0.14
+        PebblePose(tiltDir * hit * 1.2, 1.2 + hit * 1.8, tiltDir * hit * 6.0 + p.side * 2.0, 1 + 0.06 * hit, 1 - 0.06 * hit, pebbleLerp(-4.5, 4.5, pebbleClamp(u / 0.72, 0.0, 1.0)) * (if (u < 0.76) 1.0 else 0.4), 5.2 + hit * 0.9, eyeS, eyeS, 0.0, 0.0, tiltDir * hit * 5, 3, tiltDir * hit, hit)
+    }
+    "run" -> {
+        val cyc = 0.92; val u = (t % cyc) / cyc; val amp = 0.62
+        val dy: Double; val sx: Double; val sy: Double; val rot: Double; val eyeS: Double
+        if (u < 0.18) {
+            val pr = sin((u / 0.18) * PI * 0.5); dy = 2.6 * pr * amp; sx = 1 + 0.08 * pr * amp; sy = 1 - 0.08 * pr * amp; rot = 0.0; eyeS = 0.76
+        } else if (u < 0.62) {
+            val pr = (u - 0.18) / 0.44; val arc = sin(pr * PI); dy = -6.0 * arc * amp + 2.6 * (1 - arc) * (1 - pr); val stretch = sin(pr * PI * 2) * 0.05 * amp; sx = 1 - abs(stretch) - 0.03 * arc; sy = 1 + abs(stretch) + 0.035 * arc; rot = cos(pr * PI) * 5.0 * (if (floor(t / cyc).toInt() % 2 != 0) 1.0 else -1.0); eyeS = 0.82
+        } else {
+            val pr = (u - 0.62) / 0.38; val damp = exp(-5.5 * pr) * sin(pr * PI * 1.4); dy = 2.6 * damp * amp; sx = 1 + 0.085 * damp * amp; sy = 1 - 0.085 * damp * amp; rot = 0.0; eyeS = 0.84
+        }
+        PebblePose(0.0, dy, rot, sx, sy, sin(t * 2.2) * 3.4, -1.6 + dy * 0.25, eyeS, eyeS, 0.0, 0.0, rot * 0.6, 4, dy, 0.0)
+    }
+    "reply" -> {
+        val ph = t * 2.7; val nod = sin(ph); val lift = max(0.0, nod); val eyeS = 1.06 + 0.04 * lift
+        PebblePose(0.0, -nod * 1.6, sin(ph * 0.5) * 3.4, 1 - 0.038 * nod, 1 + 0.038 * nod, sin(ph * 0.45) * 1.8, -1.2 - nod * 1.4, eyeS, eyeS, 0.0, 0.0, 0.0, 5, ph, 0.0)
+    }
+    "wait" -> {
+        val cyc = 2.3; val u = (t % cyc) / cyc
+        var hop = 0.0; var crouch = 0.0; var tilt = 0.0; var eyeOpen = 1.12
+        if (u < 0.08) crouch = sin((u / 0.08) * PI * 0.5)
+        else if (u < 0.24) hop = sin(((u - 0.08) / 0.16) * PI)
+        else if (u < 0.38) hop = sin(((u - 0.24) / 0.14) * PI) * 0.72
+        else if (u < 0.86) { val pr = (u - 0.38) / 0.48; val env = pebbleSmoothstep(pr / 0.18) * (1 - pebbleSmoothstep((pr - 0.82) / 0.18)); tilt = p.side * 9.0 * env; eyeOpen = 1.16 + 0.04 * env }
+        PebblePose(tilt * 0.1, crouch * 1.8 - hop * 3.8, tilt + hop * p.side * 3.2, 1 + crouch * 0.065 - hop * 0.045, 1 - crouch * 0.065 + hop * 0.045, 0.0, -1.6 - hop * 1.5, eyeOpen, eyeOpen, -tilt * 0.08, tilt * 0.08, -tilt * 0.3, 6, tilt, 0.0)
+    }
+    else -> null
+}
+private fun applySoftDeformX(px: Double, py: Double, pose: PebblePose?): Double {
+    if (pose == null) return px
+    return when (pose.deformKind) {
+        1 -> px + sin(pose.deformA + py * 0.05) * 1.3
+        2 -> px * (1 + 0.025 * pebbleClamp(py / 45.0, 0.0, 1.0))
+        3 -> px + pose.deformA * pebbleClamp(-py / 45.0, 0.0, 1.0) * 3.2
+        4 -> px * (1 + 0.07 * pebbleClamp(pose.deformA / 3.5, 0.0, 1.0) * pebbleClamp(py / 45.0, 0.0, 1.0))
+        6 -> px + pose.deformA * 0.14 * pebbleClamp(-py / 45.0, 0.0, 1.0)
+        else -> px
+    }
+}
+private fun applySoftDeformY(px: Double, py: Double, pose: PebblePose?): Double {
+    if (pose == null) return py
+    return when (pose.deformKind) {
+        1 -> py - pebbleClamp(-py / 45.0, 0.0, 1.0) * (1.4 + 0.9 * pose.deformB)
+        2 -> py + pebbleClamp(py / 45.0, 0.0, 1.0) * 1.0
+        3 -> py + pose.deformB * pebbleClamp(-py / 45.0, 0.0, 1.0) * 2.2
+        4 -> py - 1.6 * pebbleClamp(pose.deformA / 3.5, 0.0, 1.0) * pebbleClamp(py / 45.0, 0.0, 1.0)
+        5 -> py + sin(pose.deformA + px * 0.04) * 1.0
+        else -> py
+    }
+}
 private fun lookTarget(p: PebbleParams, i: Int): Pair<Double, Double> { val q = PebbleRandom(p.lookSeed xor ((i + 1).toUInt() * 2654435761u)); val r1 = q.next(); val r2 = q.next(); val r3 = q.next(); return (p.side * (3 + r1 * 6) - (if (r2 < 0.2) p.side * 8 else 0.0)) to (-2 + r3 * 4) }
 private val pebbleNoGaze = PebbleGaze()
 fun pebbleFrame(p: PebbleParams, t: Double, busy: Boolean, gaze: PebbleGaze? = null, subBot: Boolean = false, mood: String = ""): PebbleFrame {
-    val g = gaze ?: pebbleNoGaze; val pose = if (mood.isNotEmpty()) moodPose(p, t, mood) else null; val breathe = 1 + 0.022 * sin(t * p.breath * PI * (if (busy || pose != null) 2.6 else 1.0)); val bobY = pose?.bob ?: (sin(t * (if (busy) 2.2 else 1.2) + p.bob) * (if (busy) 2.0 else 0.6)); val baseScale = (if (subBot) 0.84 else 1.0) * breathe; val scaleX = baseScale * (pose?.sx ?: 1.0); val scaleY = baseScale * (pose?.sy ?: 1.0); val xs = DoubleArray(p.n) { 50 + p.outline[it][0] * scaleX }; val ys = DoubleArray(p.n) { 50 + bobY + p.outline[it][1] * scaleY }; val c = if (subBot) min(0.5, max(0.4, p.corner)) else p.corner; val bp = ((t + p.blinkOff) % p.blinkEvery) / p.blinkEvery; val blink = if (t > 0 && bp > 0.965) max(0.12, abs(cos(((bp - 0.965) / 0.035) * PI))) else 1.0; var lx: Double; var ly: Double
-    if (pose != null) { lx = pose.lx; ly = pose.ly } else if (busy) { lx = sin(t * 4.5) * 7; ly = -1.0 } else { val seg = (t + p.lookOff) / p.lookEvery; val k = floor(seg); val f = seg - k; val a = lookTarget(p, k.toInt()); val b = lookTarget(p, k.toInt() + 1); val e = if (f < 0.85) 0.0 else (1 - cos(((f - 0.85) / 0.15) * PI)) / 2; lx = pebbleLerp(a.first, b.first, e); ly = pebbleLerp(a.second, b.second, e) }
-    lx = pebbleLerp(lx, g.gx, g.k) * (if (subBot) 0.85 else 1.0); ly = pebbleLerp(ly, g.gy, g.k) * (if (subBot) 0.85 else 1.0); val w = if (subBot) 4.4 else 5.0; val h = (if (subBot) 7.6 else 9.5) * max(0.12, blink * g.eye * (pose?.eye ?: 1.0)) * (1 + 0.08 * g.k); val gap = if (subBot) 17.6 else 19.0; val lean = -p.side * (if (subBot) 10.0 else 14.0) * (1 - g.k); val ex = 50 + lx; val ey = (if (subBot) 48.5 else 47.0) + bobY + ly; fun eye(cx: Double) = PebbleEye(cx - w, ey - h, w * 2, h * 2, min(w, h), cx, ey, lean)
-return PebbleFrame(corners = cornersOf(xs, ys, c), bodyRotDeg = p.tilt * 57.3 + (pose?.rot ?: (sin(t * (if (busy) 1.2 else 0.6) + p.bob) * (if (busy) 4.5 else 1.5))), eyes = listOf(eye(ex - gap / 2), eye(ex + gap / 2)))
+    val g = gaze ?: pebbleNoGaze
+    val activeMood = mood.ifEmpty { if (busy) "think" else "" }
+    val pose = if (activeMood.isNotEmpty()) moodPose(p, t, activeMood) else null
+    val subScale = if (subBot) 0.84 else 1.0
+    val breathe = if (pose != null) 1.0 else (1 + 0.018 * sin(t * p.breath * PI))
+    val tx = (pose?.tx ?: 0.0) * subScale
+    val ty = (pose?.ty ?: (sin(t * 1.2 + p.bob) * 0.6)) * subScale
+    val scaleX = subScale * breathe * (pose?.sx ?: 1.0)
+    val scaleY = subScale * breathe * (pose?.sy ?: 1.0)
+    val xs = DoubleArray(p.n) { val px = p.outline[it][0] * scaleX; val py = p.outline[it][1] * scaleY; 50 + tx + applySoftDeformX(px, py, pose) }
+    val ys = DoubleArray(p.n) { val px = p.outline[it][0] * scaleX; val py = p.outline[it][1] * scaleY; 50 + ty + applySoftDeformY(px, py, pose) }
+    val c = if (subBot) min(0.5, max(0.4, p.corner)) else p.corner
+    val bp = ((t + p.blinkOff) % p.blinkEvery) / p.blinkEvery
+    val blink = if (t > 0 && bp > 0.965) max(0.12, abs(cos(((bp - 0.965) / 0.035) * PI))) else 1.0
+    var lx: Double; var ly: Double
+    if (pose != null) { lx = pose.lx; ly = pose.ly }
+    else { val seg = (t + p.lookOff) / p.lookEvery; val k = floor(seg); val f = seg - k; val a = lookTarget(p, k.toInt()); val b = lookTarget(p, k.toInt() + 1); val e = if (f < 0.85) 0.0 else (1 - cos(((f - 0.85) / 0.15) * PI)) / 2; lx = pebbleLerp(a.first, b.first, e); ly = pebbleLerp(a.second, b.second, e) }
+    lx = pebbleLerp(lx, g.gx, g.k) * (if (subBot) 0.85 else 1.0); ly = pebbleLerp(ly, g.gy, g.k) * (if (subBot) 0.85 else 1.0)
+    val w = if (subBot) 4.4 else 5.0
+    val baseH = if (subBot) 7.6 else 9.5
+    val hL = baseH * pebbleClamp(blink * g.eye * (pose?.eyeL ?: 1.0), 0.12, 1.25) * (1 + 0.08 * g.k)
+    val hR = baseH * pebbleClamp(blink * g.eye * (pose?.eyeR ?: 1.0), 0.12, 1.25) * (1 + 0.08 * g.k)
+    val gap = if (subBot) 17.6 else 19.0
+    val lean = (-p.side * (if (subBot) 10.0 else 14.0) + (pose?.eyeLeanExtra ?: 0.0)) * (1 - g.k)
+    val ex = 50 + tx + lx; val ey = (if (subBot) 48.5 else 47.0) + ty + ly
+    fun mkEye(cx: Double, cy: Double, h: Double) = PebbleEye(cx - w, cy - h, w * 2, h * 2, min(w, h), cx, cy, lean)
+    return PebbleFrame(corners = cornersOf(xs, ys, c), bodyRotDeg = p.tilt * 57.3 + (pose?.rot ?: (sin(t * 0.6 + p.bob) * 1.5)), eyes = listOf(mkEye(ex - gap / 2, ey + (pose?.eyeLDy ?: 0.0) * subScale, hL), mkEye(ex + gap / 2, ey + (pose?.eyeRDy ?: 0.0) * subScale, hR)))
 }

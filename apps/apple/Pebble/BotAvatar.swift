@@ -11,77 +11,16 @@ private func drawPebble(in ctx: inout GraphicsContext, size: CGSize, params P: P
     let resolvedEye = subBot ? color.opacity(busy ? 1.0 : 0.90) : eye
     for e in frame.eyes { ctx.fill(Path(pebbleEyePath(e, transform: scale)), with: .color(resolvedEye)) }
 }
-private func drawWorkRing(in ctx: inout GraphicsContext, size: CGSize, color: Color, busyColor: Color, t: Double, mood: PebbleMood?, busy: Bool, subBot: Bool, subBotBusyCount: Int, subBotWaiting: Bool, reduceMotion: Bool) {
-    let activeMood: PebbleMood? = mood ?? (busy ? .think : nil)
-    let showMainRing = !subBot && (busy || mood == .wait)
-    let showSubOnlyRing = !subBot && !showMainRing && subBotBusyCount > 0
-    let showSubSelfRing = subBot && (busy || mood != nil)
-    guard showMainRing || showSubOnlyRing || showSubSelfRing else { return }
+private func drawWaitDot(in ctx: inout GraphicsContext, size: CGSize, busyColor: Color, bgColor: Color, t: Double, mood: PebbleMood?, subBot: Bool, subBotBusyCount: Int, reduceMotion: Bool) {
+    guard !subBot, mood == .wait, subBotBusyCount == 0 else { return }
     let k = min(size.width, size.height) / 100.0
-    let center = CGPoint(x: 50.0 * k, y: 50.0 * k)
-    let baseR: Double = (showSubSelfRing ? 48.0 : 53.0) * k
-    let lw: Double = 5.5 * k
-    let ringColor = (activeMood == .wait || (showSubOnlyRing && subBotWaiting)) ? busyColor : color
-    let strokeStyle = StrokeStyle(lineWidth: lw, lineCap: .round)
-    func strokeArc(r: Double, startDeg: Double, sweepDeg: Double, opacity: Double) {
-        var path = Path()
-        path.addArc(center: center, radius: r, startAngle: .degrees(startDeg - 90), endAngle: .degrees(startDeg + sweepDeg - 90), clockwise: false)
-        ctx.stroke(path, with: .color(ringColor.opacity(opacity)), style: strokeStyle)
-    }
-    if showSubOnlyRing {
-        if subBotWaiting {
-            let ph = reduceMotion ? 0.12 : (t / 1.9).truncatingRemainder(dividingBy: 1.0)
-            let hop: Double = ph < 0.2 ? sin((ph / 0.2) * .pi) : ((ph >= 0.24 && ph < 0.44) ? sin(((ph - 0.24) / 0.2) * .pi) * 0.72 : 0)
-            var circle = Path()
-            circle.addEllipse(in: CGRect(x: center.x - baseR * (1 + 0.04 * hop), y: center.y - baseR * (1 + 0.04 * hop), width: baseR * 2 * (1 + 0.04 * hop), height: baseR * 2 * (1 + 0.04 * hop)))
-            ctx.stroke(circle, with: .color(ringColor.opacity(0.38 + 0.57 * hop)), style: strokeStyle)
-        } else {
-            let rot = reduceMotion ? 0.0 : (t * (360.0 / 4.2)).truncatingRemainder(dividingBy: 360.0)
-            var rCtx = ctx
-            rCtx.translateBy(x: center.x, y: center.y)
-            rCtx.rotate(by: .degrees(rot))
-            rCtx.translateBy(x: -center.x, y: -center.y)
-            var circle = Path()
-            circle.addEllipse(in: CGRect(x: center.x - baseR, y: center.y - baseR, width: baseR * 2, height: baseR * 2))
-            rCtx.stroke(circle, with: .color(ringColor.opacity(0.74)), style: StrokeStyle(lineWidth: lw, lineCap: .round, dash: [16.0 * k, 14.0 * k]))
-        }
-        return
-    }
-    switch activeMood ?? .think {
-    case .think:
-        let deg = reduceMotion ? 0.0 : (t * (360.0 / 2.8)).truncatingRemainder(dividingBy: 360.0)
-        strokeArc(r: baseR, startDeg: deg, sweepDeg: 74, opacity: 0.68)
-        strokeArc(r: baseR, startDeg: deg + 180, sweepDeg: 74, opacity: 0.68)
-    case .read:
-        var track = Path()
-        track.addEllipse(in: CGRect(x: center.x - baseR, y: center.y - baseR, width: baseR * 2, height: baseR * 2))
-        ctx.stroke(track, with: .color(ringColor.opacity(0.16)), style: strokeStyle)
-        let deg = reduceMotion ? 0.0 : (t * (360.0 / 1.55)).truncatingRemainder(dividingBy: 360.0)
-        strokeArc(r: baseR, startDeg: deg, sweepDeg: 96, opacity: 0.88)
-    case .write:
-        let deg = reduceMotion ? 0.0 : (t * (360.0 / 1.9)).truncatingRemainder(dividingBy: 360.0)
-        let op = reduceMotion ? 0.84 : (0.56 + 0.34 * abs(sin(t * 3.3)))
-        strokeArc(r: baseR, startDeg: deg, sweepDeg: 58, opacity: op)
-        strokeArc(r: baseR, startDeg: deg + 180, sweepDeg: 58, opacity: op)
-    case .run:
-        let deg = reduceMotion ? 0.0 : (t * (360.0 / 1.15)).truncatingRemainder(dividingBy: 360.0)
-        strokeArc(r: baseR, startDeg: deg, sweepDeg: 52, opacity: 0.92)
-        strokeArc(r: baseR, startDeg: deg + 120, sweepDeg: 52, opacity: 0.92)
-        strokeArc(r: baseR, startDeg: deg + 240, sweepDeg: 52, opacity: 0.92)
-    case .reply:
-        let ph = reduceMotion ? 0.3 : (t / 1.5).truncatingRemainder(dividingBy: 1.0)
-        let rr = baseR * (0.94 + 0.19 * ph)
-        var circle = Path()
-        circle.addEllipse(in: CGRect(x: center.x - rr, y: center.y - rr, width: rr * 2, height: rr * 2))
-        ctx.stroke(circle, with: .color(ringColor.opacity(0.72 * (1.0 - ph))), style: strokeStyle)
-    case .wait:
-        let ph = reduceMotion ? 0.12 : (t / 1.9).truncatingRemainder(dividingBy: 1.0)
-        let hop: Double = ph < 0.2 ? sin((ph / 0.2) * .pi) : ((ph >= 0.24 && ph < 0.44) ? sin(((ph - 0.24) / 0.2) * .pi) * 0.72 : 0)
-        let rr = baseR * (1.0 + 0.04 * hop)
-        var circle = Path()
-        circle.addEllipse(in: CGRect(x: center.x - rr, y: center.y - rr, width: rr * 2, height: rr * 2))
-        ctx.stroke(circle, with: .color(ringColor.opacity(0.38 + 0.57 * hop)), style: strokeStyle)
-    }
+    let u = reduceMotion ? 0.5 : t.truncatingRemainder(dividingBy: 2.3) / 2.3
+    let pop = (!reduceMotion && u < 0.38) ? (1.0 + 0.2 * abs(sin(u * Double.pi * 5.0))) : 1.0
+    let r = 7.0 * k * pop
+    let cx = 87.0 * k; let cy = 14.0 * k
+    let dot = Path(ellipseIn: CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2))
+    ctx.stroke(dot, with: .color(bgColor), lineWidth: 3.5 * k)
+    ctx.fill(dot, with: .color(busyColor))
 }
 struct BotAvatar: View {
     @Environment(\.palette) private var p; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @Environment(\.hubWindowVisible) private var windowVisible; var id: String; var size: CGFloat; var index: Int = -1; var avatar: String? = nil; var color: String? = nil; var busy = false; var showBusyDot = true; var subBot = false; var mood: PebbleMood? = nil; var subBotBusyCount: Int = 0; var subBotWaiting = false; var interactive = false; var bounceTrigger: Int = 0; @State private var startTime = Date(); @State private var pressDown = false; @State private var pressT0: TimeInterval = 0; @State private var pressT1: TimeInterval = 0; @State private var pressActive = false
@@ -94,12 +33,13 @@ struct BotAvatar: View {
         let dy: CGFloat = {
             guard !reduceMotion, windowVisible else { return 0 }
             if subBotWaiting {
-                let ph = (t / 1.9).truncatingRemainder(dividingBy: 1.0)
-                let hop: Double = ph < 0.2 ? sin((ph / 0.2) * .pi) : ((ph >= 0.24 && ph < 0.44) ? sin(((ph - 0.24) / 0.2) * .pi) * 0.72 : 0)
-                return CGFloat(-3.2 * hop)
+                let u = t.truncatingRemainder(dividingBy: 2.3) / 2.3
+                let hop: Double = (u >= 0.08 && u < 0.24) ? sin(((u - 0.08) / 0.16) * .pi) : ((u >= 0.24 && u < 0.38) ? sin(((u - 0.24) / 0.14) * .pi) * 0.72 : 0)
+                return CGFloat(-3.4 * hop)
             }
-            return CGFloat(-2.2 * (0.5 - 0.5 * cos(t * .pi / 0.75)))
+            return CGFloat(-2.5 * sin(t * 2.4))
         }()
+        let rotDeg: Double = (!reduceMotion && windowVisible && !subBotWaiting) ? sin(t * 1.6) * 4.0 : 0.0
         Canvas { ctx, sz in
             let s = min(sz.width, sz.height) / 36.0
             if subBotBusyCount > 1 {
@@ -118,32 +58,30 @@ struct BotAvatar: View {
             ctx.fill(eyeR, with: .color(satColor))
         }
         .frame(width: satSize, height: satSize)
+        .rotationEffect(.degrees(rotDeg))
         .offset(x: 3, y: 3 + dy)
     }
-    @ViewBuilder private func busyOverlay(blob: Color, t: Double, opacity: Double) -> some View {
+    @ViewBuilder private func busyOverlay(blob: Color, t: Double) -> some View {
         if !subBot && subBotBusyCount > 0 {
             subBotSatellite(color: blob, t: t)
-        } else if (busy || mood == .wait) && showBusyDot && !subBot {
-            let d = max(9, (size * 0.24).rounded())
-            Circle().fill(p.busy).frame(width: d, height: d).overlay(Circle().stroke(p.page, lineWidth: 2)).opacity(opacity)
         }
     }
     var body: some View {
-        let blob = Color(hex: botColorHex(id, index, custom: color)); let seed = resolvePebbleSeed(id: id, avatar: avatar); let params = pebbleParams(seed); let moving = busy || mood != nil || subBotBusyCount > 0; let animating = windowVisible && ((pressActive && !reduceMotion) || (moving && !reduceMotion)); let shouldPulse = (busy || mood == .wait) && windowVisible && !reduceMotion
+        let blob = Color(hex: botColorHex(id, index, custom: color)); let seed = resolvePebbleSeed(id: id, avatar: avatar); let params = pebbleParams(seed); let moving = busy || mood != nil || subBotBusyCount > 0; let animating = windowVisible && ((pressActive && !reduceMotion) || (moving && !reduceMotion))
         Group {
             if animating {
-                TimelineView(.animation(minimumInterval: pressActive ? (1.0 / 60.0) : (1.0 / 20.0), paused: false)) { timeline in
-                    let t = reduceMotion ? 0.0 : max(0.0, timeline.date.timeIntervalSince(startTime)); let fx = pressEffect(at: timeline.date.timeIntervalSinceReferenceDate); let dotOpacity = shouldPulse ? (0.825 + 0.175 * cos(t * .pi / 0.6)) : 1.0
+                TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: false)) { timeline in
+                    let t = reduceMotion ? 0.0 : max(0.0, timeline.date.timeIntervalSince(startTime)); let fx = pressEffect(at: timeline.date.timeIntervalSinceReferenceDate)
                     Canvas { ctx, sz in
-                        drawWorkRing(in: &ctx, size: sz, color: blob, busyColor: p.busy, t: t, mood: mood, busy: busy, subBot: subBot, subBotBusyCount: subBotBusyCount, subBotWaiting: subBotWaiting, reduceMotion: reduceMotion)
                         drawPebble(in: &ctx, size: sz, params: params, color: blob, eye: p.eye, t: t, busy: busy, fx: fx, subBot: subBot, mood: mood)
-                    }.overlay(alignment: .bottomTrailing) { busyOverlay(blob: blob, t: t, opacity: dotOpacity) }
+                        if showBusyDot { drawWaitDot(in: &ctx, size: sz, busyColor: p.busy, bgColor: p.page, t: t, mood: mood, subBot: subBot, subBotBusyCount: subBotBusyCount, reduceMotion: reduceMotion) }
+                    }.overlay(alignment: .bottomTrailing) { busyOverlay(blob: blob, t: t) }
                 }
             } else {
                 Canvas { ctx, sz in
-                    drawWorkRing(in: &ctx, size: sz, color: blob, busyColor: p.busy, t: 0, mood: mood, busy: busy, subBot: subBot, subBotBusyCount: subBotBusyCount, subBotWaiting: subBotWaiting, reduceMotion: true)
                     drawPebble(in: &ctx, size: sz, params: params, color: blob, eye: p.eye, t: 0, busy: busy, fx: nil, subBot: subBot, mood: mood)
-                }.overlay(alignment: .bottomTrailing) { busyOverlay(blob: blob, t: 0, opacity: 1.0) }
+                    if showBusyDot { drawWaitDot(in: &ctx, size: sz, busyColor: p.busy, bgColor: p.page, t: 0, mood: mood, subBot: subBot, subBotBusyCount: subBotBusyCount, reduceMotion: true) }
+                }.overlay(alignment: .bottomTrailing) { busyOverlay(blob: blob, t: 0) }
             }
         }.frame(width: size, height: size).modifier(PebbleInteractivePressModifier(enabled: interactive) { triggerBounce() }).onChange(of: bounceTrigger) { _, _ in triggerBounce() }.onChange(of: windowVisible) { _, vis in
             if !vis { clearTask?.cancel(); pressDown = false; pressActive = false }
