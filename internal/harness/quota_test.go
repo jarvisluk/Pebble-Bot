@@ -242,12 +242,12 @@ func TestQueryClaudePassiveStreamAndFallbacks(t *testing.T) {
 		t.Fatalf("expected unsupported without passive observation, got %+v", qIdle)
 	}
 
-	// API key mode
+	// Even when ANTHROPIC_API_KEY is set or auth is missing, Claude without passive observation reports unsupported cleanly.
 	InvalidateQuotaCache()
 	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-test")
 	qAPI := QueryHarnessQuota(context.Background(), "claude", "Claude Code", true)
-	if qAPI.Status != "api_key" || qAPI.ErrorCode != "api_key_metered" {
-		t.Fatalf("expected api_key fallback, got %+v", qAPI)
+	if qAPI.Status != "unsupported" || qAPI.ErrorCode != "quota_unsupported" {
+		t.Fatalf("expected unsupported without passive observation, got %+v", qAPI)
 	}
 
 	// Passive rate_limit_event from official claude -p --output-format stream-json

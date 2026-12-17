@@ -106,8 +106,10 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, nodes, l
 
   const quotas = data?.quotas || [];
   const liveQuotas = useMemo(() => quotas.filter((q) => q.installed && q.status === 'ok'), [quotas]);
-  const otherInstalled = useMemo(() => quotas.filter((q) => q.installed && q.status !== 'ok'), [quotas]);
-  const notInstalledCount = useMemo(() => quotas.filter((q) => !q.installed).length, [quotas]);
+  const otherInstalled = useMemo(
+    () => quotas.filter((q) => q.installed && (q.status === 'needs_login' || q.status === 'error')),
+    [quotas],
+  );
 
   const updatedText = useMemo(() => {
     if (!data?.fetchedAt) return '';
@@ -282,16 +284,6 @@ export const QuotaTab: React.FC<QuotaTabProps> = ({ active, selfHostId, nodes, l
         </div>
       )}
 
-      {notInstalledCount > 0 && (
-        <div className="quota-footer">
-          <span>{t('quotaNotInstalledCount', { count: notInstalledCount })}</span>
-          {onOpenModels && (
-            <button type="button" className="quota-link-btn" onClick={onOpenModels}>
-              {t('quotaOpenModels')}
-            </button>
-          )}
-        </div>
-      )}
     </div>
   );
 };
