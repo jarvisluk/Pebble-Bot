@@ -243,9 +243,8 @@ func isValidCompactionBlockID(id string) bool {
 	return true
 }
 
-const pebbleCompactionSystemDoctrine = `Compacted history blocks (<pebble_compacted_block>) are concise summaries of archived turns, not verbatim transcripts.
-When exact code lines, stack traces, config values, or verbatim prior messages are needed, NEVER guess from a summary.
-Call search_history to locate the block or message, then expand_compacted_block(blockId="...", mode="file") (or recall_session) to read the exact source.`
+const pebbleCompactionSystemDoctrine = `Compacted blocks (<pebble_compacted_block>) summarize archived turns.
+Whenever you need exact code, stack traces, config values, or verbatim quotes, locate them with search_history and read the source via expand_compacted_block(blockId="...", mode="file") or recall_session.`
 
 const pebbleSoftNudgePromptSuffix = `[System Note: Context has accumulated substantial history in this session.
 If this task milestone is wrapping up, you may call checkpoint_session(defer=true, topic="...", summary="...") alongside your final reply so the next turn starts cleanly.]`

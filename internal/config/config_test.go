@@ -95,7 +95,7 @@ func TestPlatformInstructionsAndOpenCodeSync(t *testing.T) {
 	pebbleMD, err := os.ReadFile(filepath.Join(cfg.SharedDir, PlatformInstructionsFilename))
 	tbFailIf(t, err != nil, "expected _shared/PEBBLE.md: %v", err)
 	if !strings.Contains(string(pebbleMD), "recall_session") || !strings.Contains(string(pebbleMD), "search_history(") || !strings.Contains(string(pebbleMD), "recall_memory") || !strings.Contains(string(pebbleMD), "read_memory") || !strings.Contains(string(pebbleMD), "save_memory") || !strings.Contains(string(pebbleMD), "open_stage") || !strings.Contains(string(pebbleMD), "pebble memory") || !strings.Contains(string(pebbleMD), "External Memory Boundary") || strings.Contains(strings.ToLower(string(pebbleMD)), "magpie") || !strings.Contains(string(pebbleMD), "pebble gui") || !strings.Contains(string(pebbleMD), "pebble browser") ||
-		!strings.Contains(string(pebbleMD), "request_takeover") || !strings.Contains(string(pebbleMD), "Call `request_secret` immediately") || !strings.Contains(string(pebbleMD), "pebble bot") ||
+		!strings.Contains(string(pebbleMD), "request_takeover") || !strings.Contains(string(pebbleMD), "call `request_secret`") || !strings.Contains(string(pebbleMD), "pebble bot") ||
 		!strings.Contains(string(pebbleMD), "pebble stage") || !strings.Contains(string(pebbleMD), "pebble task") ||
 		!strings.Contains(string(pebbleMD), "pebble cache") || !strings.Contains(string(pebbleMD), ".pebble/context.json") ||
 		!strings.Contains(string(pebbleMD), "pebble settings") || !strings.Contains(string(pebbleMD), "pebble-setup") ||
@@ -565,9 +565,9 @@ func TestWorkspaceAntiSelfLimitationAndBalancedCoordinatorGuide(t *testing.T) {
 	tbMustf(t, EnsureWorkspaceWithToken(bot, cfg, "", ""), "EnsureWorkspaceWithToken failed: %v")
 	agentsRaw := tbVal(os.ReadFile(filepath.Join(ws, "AGENTS.md")))(t, "read AGENTS.md: %v")
 	agentsStr := string(agentsRaw)
-	tbFailIf(t, !strings.Contains(agentsStr, "not a capability refusal wall") || !strings.Contains(agentsStr, "cross-domain requests"), "default AGENTS.md missing anti-self-limitation rule:\n%s", agentsStr)
+	tbFailIf(t, !strings.Contains(agentsStr, "use your available tools across domains") || !strings.Contains(agentsStr, "Pebble's interactive tools"), "default AGENTS.md missing cross-domain escalation rule:\n%s", agentsStr)
 	plat := PlatformInstructionsText()
-	tbFailIf(t, !strings.Contains(plat, "pebble task spawn --delivery wake") || !strings.Contains(plat, "pebble ripple") || !strings.Contains(plat, "--role reviewer") || !strings.Contains(plat, "isolated worktrees") || !strings.Contains(plat, "never forward a passive dead-end conclusion") || !strings.Contains(plat, `defaults to `+"`"+`delivery="wake"`+"`"), "PlatformInstructionsText missing tiered coordinator guidance:\n%s", plat)
+	tbFailIf(t, !strings.Contains(plat, "pebble task spawn --delivery wake") || !strings.Contains(plat, "pebble ripple") || !strings.Contains(plat, "--role reviewer") || !strings.Contains(plat, "isolated worktrees") || !strings.Contains(plat, "Resolve blockers or propose concrete options") || !strings.Contains(plat, `defaults to `+"`"+`delivery="wake"`+"`"), "PlatformInstructionsText missing tiered coordinator guidance:\n%s", plat)
 	tbFailIf(t, !strings.Contains(plat, "IM Reply Style") || !strings.Contains(plat, "plain-language outcome") || !strings.Contains(plat, "Omit internal IDs") || !strings.Contains(plat, "sparingly"), "PlatformInstructionsText missing human-readable IM reply style guidance:\n%s", plat)
 }
 func TestBotDefaultTimeoutAndInheritedPersistence(t *testing.T) {

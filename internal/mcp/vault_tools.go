@@ -18,7 +18,7 @@ func vaultToolDefinitions() []map[string]any {
 	return []map[string]any{
 		{
 			"name":        "list_vault_items",
-			"description": "List available credentials stored in Pebble Vault (returns redacted metadata only: itemId, title, kind, subkind, hosts, username, envKeys, sshHost, targetNodeId, passkeyRpId, passkeyCredentialId, otpType, hasRecoveryCodes; never plaintext secrets). If no matching item exists, fall back immediately to `request_secret` rather than refusing or stopping.",
+			"description": "List available credentials stored in Pebble Vault (returns redacted metadata only with no plaintext secrets: itemId, title, kind, subkind, hosts, username, envKeys, sshHost, targetNodeId, passkeyRpId, passkeyCredentialId, otpType, hasRecoveryCodes). If no matching item is found, call request_secret to collect it from the user.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -36,7 +36,7 @@ func vaultToolDefinitions() []map[string]any {
 		},
 		{
 			"name":        "use_vault_item",
-			"description": "Check out an authorized Pebble Vault credential into ephemeral 0600 files (or an ephemeral SSH_AUTH_SOCK for SSH keys) without exposing plaintext in LLM context. Returns live OTP metadata and matching passkey summaries for website logins. Always revoke the returned secretId when finished. If no matching item exists or checkout is unavailable/unauthorized, fall back to `request_secret` (or retry with `forcePrompt=true` if credentials are stale) rather than refusing or stopping.",
+			"description": "Check out an authorized Pebble Vault credential into ephemeral 0600 files (or an ephemeral SSH_AUTH_SOCK for SSH keys) without exposing plaintext in LLM context. Returns live OTP metadata and matching passkey summaries for website logins. Revoke the returned secretId when finished. If no matching item is found or checkout is unavailable, call request_secret (or use forcePrompt=true for stale credentials).",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{

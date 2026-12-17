@@ -116,10 +116,8 @@ func (s *Store) BuildSnapshot(ctx context.Context, opts SnapshotOpts) (string, e
 		sections = append(sections, "## Recent Daily Logs (48h)\n"+truncateSnapshotSection(dailyHeadings, dailyBudget))
 	}
 	var boundarySection string
-	if dedupExternal {
+	if dedupExternal || (opts.PrivateSessions && extMem.Detected) {
 		boundarySection = buildExternalMemoryBoundaryDirective(opts.PrivateSessions)
-	} else if opts.PrivateSessions && extMem.Detected {
-		boundarySection = "## Memory Boundary\n- This bot has `privateSessions=true`: store all memories exclusively in Pebble and never write to external memory tools."
 	}
 	var result string
 	if len(sections) > 0 || boundarySection != "" {
@@ -378,11 +376,10 @@ func extractMarkdownHeadings(raw string) []string {
 	return out
 }
 func buildExternalMemoryBoundaryDirective(privateSessions bool) string {
-	line1, line2 := "- Use Pebble `save_memory`/`recall_memory` as the single source of truth for bot and team memory; treat external harness memory tools as read-only and never double-write.", "- Keep bot-scoped notes in Pebble; private bots must never write to external memory tools."
 	if privateSessions {
-		line2 = "- This bot has `privateSessions=true`: store all memories exclusively in Pebble and never write any note or summary to external memory tools."
+		return "## Memory Boundary\n- This bot has `privateSessions=true`: store all memories and summaries exclusively in Pebble (external memory tools are read-only)."
 	}
-	return "## Memory Boundary\n" + line1 + "\n" + line2
+	return "## Memory Boundary\n- Use Pebble `save_memory`/`recall_memory` as the single source of truth for bot and team memory; treat external harness memory tools as read-only."
 }
 func truncateSnapshotSection(s string, maxRunes int) string {
 	if s = strings.TrimSpace(s); maxRunes <= 0 {

@@ -104,9 +104,8 @@ func BuildDreamPrompt(input DreamPromptInput) string {
 	b.WriteString("- Target scope: " + scope)
 	zzIf(input.BotID != "", func() { b.WriteString(" (botId=" + input.BotID + ")") })
 	b.WriteString(fmt.Sprintf("; keep curated index within %d lines.\n", maxLines))
-	b.WriteString("- Never store plaintext secrets, tokens, API keys, or private keys.\n")
-	b.WriteString("- Never UPDATE, SUPERSEDE, or ARCHIVE items marked pin=true.\n")
-	b.WriteString("- Never re-add facts listed under Dismissed Hints.\n")
+	b.WriteString("- Exclude plaintext secrets, tokens, API keys, and private keys.\n")
+	b.WriteString("- Treat items marked [PINNED] as read-only, and skip facts already listed under Dismissed Hints.\n")
 	b.WriteString("- Avoid memory bloat: prefer UPDATE or SUPERSEDE to merge related facts, ARCHIVE obsolete/completed items, and skip transient one-off chatter.\n")
 	b.WriteString("- Set explicit=true ONLY when the user explicitly asked to remember a fact/preference or directly corrected behavior; otherwise set explicit=false.\n")
 	b.WriteString("- Global inferred memories and global rules enter status=candidate; re-emit a matching ADD when an existing candidate is confirmed again in new sessions to reinforce/promote it.\n")
@@ -127,7 +126,7 @@ func BuildDreamPrompt(input DreamPromptInput) string {
 		b.WriteByte('\n')
 	}
 	if len(input.DismissedHints) > 0 {
-		b.WriteString("## Dismissed Hints (DO NOT re-add)\n")
+		b.WriteString("## Dismissed Hints (Previously Rejected)\n")
 		for _, h := range input.DismissedHints {
 			zzIf(strings.TrimSpace(h) != "", func() { b.WriteString("- " + strings.TrimSpace(h) + "\n") })
 		}
