@@ -101,15 +101,37 @@ func (h *Hub) ResolveRoutineTargetDevice(ctx context.Context, rawTarget string) 
 	return false, false, target
 }
 func (h *Hub) IsHighestConfiguredScheduleDevice() bool {
+	return h.MeshScheduleHigherDeviceCount() == 0
+}
+func (h *Hub) MeshScheduleHigherDeviceCount() int {
 	if h == nil {
-		return true
+		return 0
 	}
 	sched := h.MeshDeviceScheduleSnapshot()
-	if len(sched.DeviceOrder) == 0 {
-		return true
+	if len(sched.DeviceOrder) <= 1 {
+		return 0
 	}
-	selfID := h.selfCanonicalScheduleID()
-	return strings.EqualFold(strings.TrimSpace(sched.DeviceOrder[0]), strings.TrimSpace(selfID))
+	selfID := strings.TrimSpace(h.selfCanonicalScheduleID())
+	onDemand := make(map[string]bool, len(sched.OnDemandDevices))
+	for _, id := range sched.OnDemandDevices {
+		if k := strings.ToLower(strings.TrimSpace(id)); k != "" {
+			onDemand[k] = true
+		}
+	}
+	higher := 0
+	for _, raw := range sched.DeviceOrder {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if strings.EqualFold(id, selfID) {
+			return higher
+		}
+		if !onDemand[strings.ToLower(id)] {
+			higher++
+		}
+	}
+	return 0
 }
 func (h *Hub) IsLocalPeerClientOnly() bool {
 	if h == nil {
@@ -239,6 +261,12 @@ func (h *Hub) recordMeshRoutineSlot(run state.RoutineRun) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_, _ = evLog.AppendLocal(ctx, meshRoutineSlotStreamPrefix+slotKey, meshRoutineSlotEventKind, raw)
+}
+func (h *Hub) RecordMeshRoutineSlotStarted(botID, routineID, slotKey string) {
+	if h == nil || strings.TrimSpace(slotKey) == "" {
+		return
+	}
+	h.recordMeshRoutineSlot(state.RoutineRun{BotID: botID, RoutineID: routineID, SlotKey: slotKey, Status: "running"})
 }
 func (h *Hub) HasMeshRoutineSlotKey(slotKey string, completedOnly bool) bool {
 	if slotKey = strings.TrimSpace(slotKey); h == nil || slotKey == "" {

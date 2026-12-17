@@ -418,3 +418,73 @@ func TestRoutineAutoBootstrapPreflightAndWorkloadAffinity(t *testing.T) {
 	wkSched := config.ScheduleConfig{ID: "audio-digest", Name: "Audio Digest", EveryMinutes: 15, WorkloadKey: "live-audio", Prompt: "Digest"}
 	tbFailIf(t, !sched.shouldRunScheduled(context.Background(), cfg.Bots[0], wkSched, "", "interval"), "expected local workload owner to run scheduled routine even when higher-priority peer exists")
 }
+
+func TestMeshStandbyGracePreventsSplitBrainAndClaimsInFlightSlot(t *testing.T) {
+	t.Parallel()
+	meshEnabled := true
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	tbMust(t, err)
+	reg := harness.NewRegistry()
+	reg.Register(&fakeSchedHarness{})
+	cfg := &config.HubConfig{
+		ProjectRoot: tmp,
+		SharedDir:   filepath.Join(tmp, "workspaces", "_shared"),
+		StateFile:   filepath.Join(tmp, "sessions.json"),
+		Mesh: &config.MeshConfig{
+			Enabled:     &meshEnabled,
+			ListenAddr:  "127.0.0.1:0",
+			DeviceOrder: []string{"predator-a0c1", "mac-mini", "macbook-local"},
+		},
+		Node: &config.NodeConfig{ID: "macbook-local", Name: "MacBook", PriorityTier: config.PeerPriorityPrimary, PriorityWeight: 998},
+		Bots: []config.BotConfig{{ID: "tide", Name: "Tide", Workspace: filepath.Join(tmp, "workspaces", "tide"), Harness: "fake"}},
+	}
+	h := hub.New(cfg, store, nil, reg)
+	defer h.Close()
+	h.SetLocalBatteryHook(func() bool { return false })
+
+	idPred, err := mesh.GenerateIdentity()
+	tbMust(t, err)
+	h.RegisterDeviceMeshPeer("predator-a0c1", idPred.PeerID)
+	h.SetDeviceMeshCapability("predator-a0c1", execplane.PeerCapability{PeerID: "predator-a0c1", Name: "predator", Online: false, PriorityTier: execplane.PriorityPrimary, PriorityWeight: 1000})
+	_, err = h.SetMeshDeviceSchedule([]string{"predator-a0c1", "mac-mini", h.HostID()}, nil)
+	tbMust(t, err)
+
+	s := New(h)
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	s.nowFn = func() time.Time { return now }
+	sched := config.ScheduleConfig{ID: "daily-mail-digest", Name: "Daily Digest", DailyAt: "18:00", Timezone: "Asia/Shanghai", Prompt: "digest", FailoverPolicy: config.RoutineFailoverAuto}
+
+	// Case 1: Higher peer reconnects during the 30s standby grace window -> standby yields cleanly.
+	var waited time.Duration
+	s.standbyWaitFn = func(_ context.Context, d time.Duration) bool {
+		waited = d
+		h.SetDeviceMeshCapability("predator-a0c1", execplane.PeerCapability{PeerID: "predator-a0c1", Name: "predator", Online: true, PriorityTier: execplane.PriorityPrimary, PriorityWeight: 1000})
+		return true
+	}
+	run, err := s.executeWithSlotKind(context.Background(), "tide", sched, "schedule", "", now, "daily")
+	tbFailIf(t, err != nil || run != nil, "expected standby to yield when higher peer reconnects during grace, got run=%+v err=%v", run, err)
+	tbFailIf(t, waited != 30*time.Second, "expected rank-2 standby grace of 30s, got %s", waited)
+
+	// Case 2: Higher peer stays offline, but in-flight running slot claim arrives during grace -> standby skips cleanly.
+	h.SetDeviceMeshCapability("predator-a0c1", execplane.PeerCapability{PeerID: "predator-a0c1", Name: "predator", Online: false, PriorityTier: execplane.PriorityPrimary, PriorityWeight: 1000})
+	slotKey := "tide:daily-mail-digest:daily:2026-12-17T10:00"
+	s.standbyWaitFn = func(_ context.Context, d time.Duration) bool {
+		waited = d
+		h.RecordMeshRoutineSlotStarted("tide", "daily-mail-digest", slotKey)
+		return true
+	}
+	run, err = s.executeWithSlotKind(context.Background(), "tide", sched, "schedule", "", now, "daily")
+	tbFailIf(t, err != nil || run != nil, "expected standby to skip when in-flight slot claim arrives during grace, got run=%+v err=%v", run, err)
+	tbFailIf(t, !h.HasMeshRoutineSlotKey(slotKey, false), "expected running slot claim to be visible in HasMeshRoutineSlotKey")
+
+	// Case 3: Higher peers remain offline AND no slot claim arrives -> standby takes over cleanly.
+	nextDay := now.Add(24 * time.Hour)
+	s.standbyWaitFn = func(_ context.Context, d time.Duration) bool {
+		waited = d
+		return true
+	}
+	run, err = s.executeWithSlotKind(context.Background(), "tide", sched, "schedule", "", nextDay, "daily")
+	tbFailIf(t, err != nil || run == nil || run.Status != "ok", "expected standby takeover when higher peers stay offline after grace, got run=%+v err=%v", run, err)
+	tbFailIf(t, waited != 30*time.Second, "expected 30s grace wait before takeover, got %s", waited)
+}

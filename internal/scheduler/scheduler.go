@@ -70,6 +70,8 @@ type Scheduler struct {
 	firstUnreachableAt                 map[string]time.Time
 	probeInterval                      time.Duration
 	nowFn                              func() time.Time
+	standbyGraceStep                   time.Duration
+	standbyWaitFn                      func(context.Context, time.Duration) bool
 	webhookBackoffs, watchFailBackoffs []time.Duration
 }
 
@@ -644,6 +646,9 @@ func (s *Scheduler) executeReserved(ctx context.Context, botID string, sched con
 		prompt += watchOut.promptSuffix
 	}
 	started := s.currentTime()
+	if trigger == "schedule" && slotKey != "" {
+		s.hub.RecordMeshRoutineSlotStarted(botID, rid, slotKey)
+	}
 	task, err := s.hub.SpawnTask(ctx, hub.TaskSpawnRequest{BotID: botID, Kind: state.TaskKindRoutine, Title: sched.Name, Prompt: prompt, Harness: sched.Harness, Model: sched.Model, PermissionMode: sched.PermissionMode, Delivery: taskDelivery, RoutineID: rid, RoutineName: sched.Name, Trigger: trigger, SlotKey: slotKey, EnvRefs: config.CloneEnvRefs(sched.EnvRefs), ManagedDelivery: true})
 	if err != nil {
 		if errors.Is(err, hub.ErrHubDraining) {
@@ -1052,6 +1057,29 @@ func (s *Scheduler) shouldRunScheduled(ctx context.Context, bot config.BotConfig
 			log.Printf("[scheduler] yielded %s to mesh leader %s (%s)", sched.EffectiveID(), leaderID, reason)
 			return false
 		}
+		if higherCount := s.hub.MeshScheduleHigherDeviceCount(); higherCount > 0 {
+			if grace := s.effectiveMeshStandbyGrace(cfg, higherCount); grace > 0 {
+				log.Printf("[scheduler] standby waiting %s before taking over %s (higherPeers=%d, slotKey=%s)", grace, sched.EffectiveID(), higherCount, slotKey)
+				if !s.waitStandbyGrace(ctx, grace) {
+					return false
+				}
+				if slotKey != "" && s.hub.HasMeshRoutineSlotKey(slotKey, slotKind == "once") {
+					log.Printf("[scheduler] skipped %s after standby grace (slotKey=%s already claimed)", sched.EffectiveID(), slotKey)
+					return false
+				}
+				if targetDev := strings.TrimSpace(sched.TargetDevice); targetDev != "" && !strings.EqualFold(targetDev, "auto") {
+					if isLocal, isOnline, canonicalID := s.hub.ResolveRoutineTargetDevice(ctx, targetDev); !isLocal && isOnline {
+						log.Printf("[scheduler] yielded %s after standby grace to target device %s", sched.EffectiveID(), canonicalID)
+						return false
+					}
+				}
+				if isLeader, leaderID, reason := s.hub.IsMeshScheduleLeaderFor(ctx, hub.ScheduleLeaderOptions{RequiresBins: reqBins}); !isLeader {
+					log.Printf("[scheduler] yielded %s after standby grace to mesh leader %s (%s)", sched.EffectiveID(), leaderID, reason)
+					return false
+				}
+				log.Printf("[scheduler] standby taking over %s after %s grace (higherPeers=%d)", sched.EffectiveID(), grace, higherCount)
+			}
+		}
 		return true
 	}
 	if sched.EffectiveFailoverPolicy() != config.RoutineFailoverAuto {
@@ -1071,6 +1099,42 @@ func (s *Scheduler) shouldRunScheduled(ctx context.Context, bot config.BotConfig
 	}
 	log.Printf("[scheduler] host taking over routine %s (higher-priority peers unreachable for %s)", sched.EffectiveID(), minUnreachable.Round(time.Second))
 	return true
+}
+func (s *Scheduler) effectiveMeshStandbyGrace(cfg *config.HubConfig, higherCount int) time.Duration {
+	if higherCount <= 0 {
+		return 0
+	}
+	step := s.standbyGraceStep
+	if step <= 0 {
+		step = 15 * time.Second
+	}
+	grace := time.Duration(higherCount) * step
+	const maxDefaultGrace = 45 * time.Second
+	if s.standbyGraceStep <= 0 && grace > maxDefaultGrace {
+		grace = maxDefaultGrace
+	}
+	if cfg != nil && cfg.Sync != nil && cfg.Sync.FailoverTimeoutSec > 0 {
+		if capDur := cfg.Sync.EffectiveFailoverTimeout(); capDur < grace {
+			grace = capDur
+		}
+	}
+	return grace
+}
+func (s *Scheduler) waitStandbyGrace(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return true
+	}
+	if s.standbyWaitFn != nil {
+		return s.standbyWaitFn(ctx, d)
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 func probeHealthz(ctx context.Context, peerURL string) bool {
 	return probeHealthzWithMesh(ctx, peerURL, nil, nil)
