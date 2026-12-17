@@ -19,8 +19,123 @@ func isValidPairingQR(_ raw: String) -> Bool {
 }
 #if os(iOS)
 private func selectScannerCamera() -> AVCaptureDevice? { let discovery = AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera, .builtInWideAngleCamera], mediaType: .video, position: .back); return discovery.devices.first ?? AVCaptureDevice.default(for: .video) }
+
+final class QRCameraPrewarmer: @unchecked Sendable {
+    static let shared = QRCameraPrewarmer()
+    let sessionQueue = DispatchQueue(label: "ai.pebble.qrscanner.session", qos: .userInitiated)
+    private let lock = NSLock()
+    private var preparedSession: AVCaptureSession?
+    private var preparedDevice: AVCaptureDevice?
+    private var preparedOutput: AVCaptureMetadataOutput?
+    private var warming = false
+    private var cachedHasCamera: Bool?
+
+    var hasCameraHardwareFast: Bool {
+        lock.lock()
+        let v = cachedHasCamera
+        lock.unlock()
+        if let v { return v }
+        let detected = selectScannerCamera() != nil
+        lock.lock()
+        cachedHasCamera = detected
+        lock.unlock()
+        return detected
+    }
+
+    func warmUpIfAuthorized() {
+        guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { return }
+        lock.lock()
+        if preparedSession != nil || warming {
+            lock.unlock()
+            return
+        }
+        warming = true
+        lock.unlock()
+
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            defer {
+                self.lock.lock()
+                self.warming = false
+                self.lock.unlock()
+            }
+            guard let dev = selectScannerCamera() else {
+                self.lock.lock()
+                self.cachedHasCamera = false
+                self.lock.unlock()
+                return
+            }
+            let session = AVCaptureSession()
+            session.beginConfiguration()
+            if session.canSetSessionPreset(.high) { session.sessionPreset = .high }
+            guard let input = try? AVCaptureDeviceInput(device: dev), session.canAddInput(input) else {
+                session.commitConfiguration()
+                return
+            }
+            session.addInput(input)
+            let out = AVCaptureMetadataOutput()
+            if session.canAddOutput(out) {
+                session.addOutput(out)
+                if out.availableMetadataObjectTypes.contains(.qr) { out.metadataObjectTypes = [.qr] }
+            }
+            session.commitConfiguration()
+            let defaultZoom: CGFloat = {
+                if dev.deviceType == .builtInTripleCamera || dev.deviceType == .builtInDualWideCamera,
+                   let firstSwitch = dev.virtualDeviceSwitchOverVideoZoomFactors.first {
+                    return CGFloat(truncating: firstSwitch)
+                }
+                return 1.0
+            }()
+            if (try? dev.lockForConfiguration()) != nil {
+                if dev.isFocusModeSupported(.continuousAutoFocus) { dev.focusMode = .continuousAutoFocus }
+                if dev.isAutoFocusRangeRestrictionSupported { dev.autoFocusRangeRestriction = .near }
+                if dev.isSmoothAutoFocusSupported { dev.isSmoothAutoFocusEnabled = true }
+                dev.videoZoomFactor = min(max(defaultZoom, dev.minAvailableVideoZoomFactor), dev.activeFormat.videoMaxZoomFactor)
+                dev.unlockForConfiguration()
+            }
+            self.lock.lock()
+            self.cachedHasCamera = true
+            self.preparedSession = session
+            self.preparedDevice = dev
+            self.preparedOutput = out
+            self.lock.unlock()
+        }
+    }
+
+    func claimPrepared() -> (session: AVCaptureSession, device: AVCaptureDevice, output: AVCaptureMetadataOutput)? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let s = preparedSession, let d = preparedDevice, let o = preparedOutput else { return nil }
+        preparedSession = nil
+        preparedDevice = nil
+        preparedOutput = nil
+        return (s, d, o)
+    }
+
+    func coolDown() {
+        lock.lock()
+        let s = preparedSession
+        preparedSession = nil
+        preparedDevice = nil
+        preparedOutput = nil
+        lock.unlock()
+        if let s {
+            sessionQueue.async {
+                if s.isRunning { s.stopRunning() }
+            }
+        }
+    }
+}
+
+func prewarmQRScannerCamera() {
+    QRCameraPrewarmer.shared.warmUpIfAuthorized()
+}
+
+func cooldownQRScannerCamera() {
+    QRCameraPrewarmer.shared.coolDown()
+}
 struct QRScannerBox: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.scenePhase) private var scenePhase; var onCode: (String) -> Void; var onMessage: (String) -> Void; @State private var authStatus: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .video); @State private var hasCameraHardware: Bool = selectScannerCamera() != nil; @State private var hasTorch = false; @State private var torchOn = false; @State private var focusPoint: CGPoint? = nil; @State private var focusHideTask: Task<Void, Never>? = nil; @State private var bottomBarHeight: CGFloat = 88; @State private var showPhotoPicker = false; @State private var selectedPhotoItem: PhotosPickerItem? = nil; @State private var decodingPhoto = false; @State private var didRequestInitialPerm = false; @State private var handledCode = false
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.scenePhase) private var scenePhase; var onCode: (String) -> Void; var onMessage: (String) -> Void; @State private var authStatus: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .video); @State private var hasCameraHardware: Bool = QRCameraPrewarmer.shared.hasCameraHardwareFast; @State private var hasTorch = false; @State private var torchOn = false; @State private var focusPoint: CGPoint? = nil; @State private var focusHideTask: Task<Void, Never>? = nil; @State private var bottomBarHeight: CGFloat = 88; @State private var showPhotoPicker = false; @State private var selectedPhotoItem: PhotosPickerItem? = nil; @State private var decodingPhoto = false; @State private var didRequestInitialPerm = false; @State private var handledCode = false
     var body: some View {
         ZStack {
             if hasCameraHardware && authStatus == .authorized {
@@ -180,8 +295,13 @@ private func decodeQRPayloads(from data: Data?) -> [String] {
 private struct QRCameraPreview: UIViewRepresentable {
     var torchOn: Bool; var onHasTorch: (Bool) -> Void; var onFocusPoint: (CGPoint) -> Void; var onCode: (String) -> Void; var onMessage: (String) -> Void; func makeCoordinator() -> Coordinator { Coordinator(onHasTorch: onHasTorch, onFocusPoint: onFocusPoint, onCode: onCode, onMessage: onMessage) }
     func makeUIView(context: Context) -> PreviewView {
-        let v = PreviewView(); v.backgroundColor = .black; let coordinator = context.coordinator; v.previewLayer.session = coordinator.session; v.previewLayer.videoGravity = .resizeAspectFill; coordinator.previewLayer = v.previewLayer; let pinch = UIPinchGestureRecognizer(target: coordinator, action: #selector(Coordinator.handlePinch(_:))); let tap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleTap(_:))); v.addGestureRecognizer(pinch); v.addGestureRecognizer(tap)
-        if let dev = selectScannerCamera() {
+        let v = PreviewView(); v.backgroundColor = .black; let coordinator = context.coordinator
+        let prepared = QRCameraPrewarmer.shared.claimPrepared()
+        if let prepared {
+            coordinator.session = prepared.session
+        }
+        v.previewLayer.session = coordinator.session; v.previewLayer.videoGravity = .resizeAspectFill; coordinator.previewLayer = v.previewLayer; let pinch = UIPinchGestureRecognizer(target: coordinator, action: #selector(Coordinator.handlePinch(_:))); let tap = UITapGestureRecognizer(target: coordinator, action: #selector(Coordinator.handleTap(_:))); v.addGestureRecognizer(pinch); v.addGestureRecognizer(tap)
+        if let dev = prepared?.device ?? selectScannerCamera() {
             coordinator.device = dev
             let defaultZoom: CGFloat = {
                 if dev.deviceType == .builtInTripleCamera || dev.deviceType == .builtInDualWideCamera, let firstSwitch = dev.virtualDeviceSwitchOverVideoZoomFactors.first { return CGFloat(truncating: firstSwitch) }; return 1.0
@@ -193,16 +313,24 @@ private struct QRCameraPreview: UIViewRepresentable {
                     if let conn = layer?.connection, conn.isVideoRotationAngleSupported(angle) { conn.videoRotationAngle = angle }
                 }
             }
-            coordinator.sessionQueue.async {
-                guard !coordinator.disposed else { return }; let session = coordinator.session; session.beginConfiguration(); if session.canSetSessionPreset(.high) { session.sessionPreset = .high }; if let input = try? AVCaptureDeviceInput(device: dev), session.canAddInput(input) { session.addInput(input) }; let out = AVCaptureMetadataOutput()
-                if session.canAddOutput(out) {
-                    session.addOutput(out); out.setMetadataObjectsDelegate(coordinator, queue: .main); if out.availableMetadataObjectTypes.contains(.qr) { out.metadataObjectTypes = [.qr] }
+            if let preOut = prepared?.output {
+                coordinator.sessionQueue.async {
+                    guard !coordinator.disposed else { return }
+                    preOut.setMetadataObjectsDelegate(coordinator, queue: .main)
+                    if !coordinator.session.isRunning { coordinator.session.startRunning() }
                 }
-                session.commitConfiguration()
-                if (try? dev.lockForConfiguration()) != nil {
-                    if dev.isFocusModeSupported(.continuousAutoFocus) { dev.focusMode = .continuousAutoFocus }; if dev.isAutoFocusRangeRestrictionSupported { dev.autoFocusRangeRestriction = .near }; if dev.isSmoothAutoFocusSupported { dev.isSmoothAutoFocusEnabled = true }; dev.videoZoomFactor = min(max(defaultZoom, dev.minAvailableVideoZoomFactor), dev.activeFormat.videoMaxZoomFactor); dev.unlockForConfiguration()
+            } else {
+                coordinator.sessionQueue.async {
+                    guard !coordinator.disposed else { return }; let session = coordinator.session; session.beginConfiguration(); if session.canSetSessionPreset(.high) { session.sessionPreset = .high }; if let input = try? AVCaptureDeviceInput(device: dev), session.canAddInput(input) { session.addInput(input) }; let out = AVCaptureMetadataOutput()
+                    if session.canAddOutput(out) {
+                        session.addOutput(out); out.setMetadataObjectsDelegate(coordinator, queue: .main); if out.availableMetadataObjectTypes.contains(.qr) { out.metadataObjectTypes = [.qr] }
+                    }
+                    session.commitConfiguration()
+                    if (try? dev.lockForConfiguration()) != nil {
+                        if dev.isFocusModeSupported(.continuousAutoFocus) { dev.focusMode = .continuousAutoFocus }; if dev.isAutoFocusRangeRestrictionSupported { dev.autoFocusRangeRestriction = .near }; if dev.isSmoothAutoFocusSupported { dev.isSmoothAutoFocusEnabled = true }; dev.videoZoomFactor = min(max(defaultZoom, dev.minAvailableVideoZoomFactor), dev.activeFormat.videoMaxZoomFactor); dev.unlockForConfiguration()
+                    }
+                    if !coordinator.disposed && !session.isRunning { session.startRunning() }
                 }
-                if !coordinator.disposed && !session.isRunning { session.startRunning() }
             }
         } else {
             DispatchQueue.main.async { coordinator.onHasTorch(false) }
@@ -225,7 +353,7 @@ private struct QRCameraPreview: UIViewRepresentable {
         override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }; var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
     }
     final class Coordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate {
-        var onHasTorch: (Bool) -> Void; var onFocusPoint: (CGPoint) -> Void; var onCode: (String) -> Void; var onMessage: (String) -> Void; let sessionQueue = DispatchQueue(label: "ai.pebble.qrscanner.session", qos: .userInitiated); let session = AVCaptureSession()
+        var onHasTorch: (Bool) -> Void; var onFocusPoint: (CGPoint) -> Void; var onCode: (String) -> Void; var onMessage: (String) -> Void; let sessionQueue = QRCameraPrewarmer.shared.sessionQueue; var session = AVCaptureSession()
         weak var previewLayer: AVCaptureVideoPreviewLayer?
         var device: AVCaptureDevice?; var rotationCoordinator: AVCaptureDevice.RotationCoordinator?; var rotationObs: NSKeyValueObservation?
         var locked = false; var disposed = false; var lastAppliedTorch = false; var minZoom: CGFloat = 1.0; var maxZoom: CGFloat = 6.0; private var pinchStartZoom: CGFloat = 1.0; private var lastInvalidMessageAt = Date.distantPast; init(onHasTorch: @escaping (Bool) -> Void, onFocusPoint: @escaping (CGPoint) -> Void, onCode: @escaping (String) -> Void, onMessage: @escaping (String) -> Void) { self.onHasTorch = onHasTorch; self.onFocusPoint = onFocusPoint; self.onCode = onCode; self.onMessage = onMessage }
@@ -277,6 +405,8 @@ private struct QRCameraPreview: UIViewRepresentable {
     }
 }
 #else
+func prewarmQRScannerCamera() {}
+func cooldownQRScannerCamera() {}
 struct QRScannerBox: View {
     var onCode: (String) -> Void; var onMessage: (String) -> Void; var body: some View { EmptyView() }
 }

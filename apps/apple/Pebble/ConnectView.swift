@@ -3,7 +3,7 @@ struct ConnectView: View {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router; @Environment(\.palette) private var p; @Environment(\.accessibilityReduceMotion) private var reduceMotion; var startScan: Bool; var isGate = false; @State private var scanning = false; @State private var label = ""; @State private var address = ""; @State private var token = ""; @State private var err = ""; @State private var infoHint = ""; @State private var submitting = false; @State private var showFormWhileConnecting = false
     @State private var confirm: ConfirmItem?
     @State private var pairingFromScan = false; @State private var pairingTask: Task<Void, Never>? = nil
-    @State private var manualOpen = false; @State private var manualAdvOpen = false; @State private var lanBrowser = LANDiscoveryBrowser(); @State private var lanShowAll = false; @State private var lanPending: (pending: LANJoinPending, nonce: String, tunnelUrl: String)? = nil; @State private var lanPollTask: Task<Void, Never>? = nil; private let perms = PermissionsManager.shared; private var isFreshOnboarding: Bool { isGate && hub.servers.isEmpty && hub.activeServer == nil }; private var showFreshHero: Bool { isFreshOnboarding && !manualOpen }; private var isConnectingGate: Bool { isGate && hub.activeServer != nil && hub.connState == .connecting && hub.bots.isEmpty && !showFormWhileConnecting && !submitting }
+    @State private var manualOpen = false; @State private var manualAdvOpen = false; @State private var lanBrowser = LANDiscoveryBrowser(); @State private var lanShowAll = false; @State private var lanPending: (pending: LANJoinPending, nonce: String, tunnelUrl: String, matchedLink: String, groupLinks: [String])? = nil; @State private var lanPollTask: Task<Void, Never>? = nil; private let perms = PermissionsManager.shared; private var isFreshOnboarding: Bool { isGate && hub.servers.isEmpty && hub.activeServer == nil }; private var showFreshHero: Bool { isFreshOnboarding && !manualOpen }; private var isConnectingGate: Bool { isGate && hub.activeServer != nil && hub.connState == .connecting && hub.bots.isEmpty && !showFormWhileConnecting && !submitting }
     var body: some View {
         ZStack {
             if isConnectingGate { connectingGateContent.frame(maxWidth: .infinity, maxHeight: .infinity).background(p.page).transition(.opacity) } else if showFreshHero { freshHeroContent.frame(maxWidth: .infinity, maxHeight: .infinity).background(p.page).transition(reduceMotion ? .opacity : .asymmetric(insertion: .move(edge: .leading).combined(with: .opacity), removal: .move(edge: .leading).combined(with: .opacity))) } else {
@@ -22,10 +22,14 @@ struct ConnectView: View {
         }.animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.88), value: showFreshHero).animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: isConnectingGate).confirmAlert($confirm)
         .onAppear {
             if let s = hub.activeServer, hub.connState == .unauthorized || hub.connState == .error { if label.isEmpty { label = s.label }; if address.isEmpty { address = s.address } }
-            if platformSupportsQRScanner && startScan { scanning = true }
+            if platformSupportsQRScanner {
+                prewarmQRScannerCamera()
+                if startScan { scanning = true }
+            }
             lanBrowser.start()
         }
         .onDisappear {
+            cooldownQRScannerCamera()
             lanBrowser.stop()
             lanPollTask?.cancel()
             lanPollTask = nil
@@ -55,18 +59,53 @@ struct ConnectView: View {
             }
         }
     }
+    private var freshHeroHeader: some View {
+        VStack(spacing: 16) {
+            BotAvatar(id: "assistant", size: 104, color: pebbleColor, busy: submitting || lanPending != nil, interactive: true)
+            Text("Pebble").font(AppFont.font(.hero, weight: .bold)).foregroundStyle(p.text)
+            Text(hub.t("onboardHeroSub")).font(AppFont.font(.body)).foregroundStyle(p.text2).multilineTextAlignment(.center)
+        }
+    }
     private var freshHeroContent: some View {
         GeometryReader { geo in
-            let heroScannerHeight = min(max(geo.size.height - 260, 280), 560)
             ScrollView {
                 VStack(spacing: 0) {
-                    if !scanning { Spacer(minLength: 24); VStack(spacing: 16) { BotAvatar(id: "assistant", size: 104, color: pebbleColor, busy: submitting || lanPending != nil, interactive: true); Text("Pebble").font(AppFont.font(.hero, weight: .bold)).foregroundStyle(p.text); Text(hub.t("onboardHeroSub")).font(AppFont.font(.body)).foregroundStyle(p.text2).multilineTextAlignment(.center) }.transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.92))); Spacer(minLength: 20) } else { Spacer().frame(height: 12) }
-                    if let pending = lanPending { lanPendingCard(pending.pending).padding(.bottom, 16) } else if submitting { pairingStatusCard.padding(.bottom, 16).transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96))) } else {
-                        if !scanning && !lanBrowser.groups.isEmpty { lanNearbyHeroCard.padding(.bottom, 14) }
-                        if platformSupportsQRScanner && scanning { QRScannerBox(onCode: { onScanned($0) }, onMessage: { err = $0 }).frame(height: heroScannerHeight).clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous)).padding(.bottom, 14).transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96))) }
+                    if let pending = lanPending {
+                        Spacer(minLength: 24)
+                        freshHeroHeader
+                        Spacer(minLength: 20)
+                        lanPendingCard(pending.pending).padding(.bottom, 16)
+                    } else if submitting {
+                        Spacer(minLength: 24)
+                        freshHeroHeader
+                        Spacer(minLength: 20)
+                        pairingStatusCard.padding(.bottom, 16).transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.96)))
+                    } else {
+                        ZStack {
+                            if platformSupportsQRScanner && scanning {
+                                QRScannerBox(onCode: { onScanned($0) }, onMessage: { err = $0 })
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                    .padding(.top, 12)
+                                    .padding(.bottom, 14)
+                                    .transition(.opacity)
+                            } else {
+                                VStack(spacing: 0) {
+                                    Spacer(minLength: 24)
+                                    freshHeroHeader
+                                    Spacer(minLength: 20)
+                                    if !lanBrowser.groups.isEmpty {
+                                        lanNearbyHeroCard.padding(.bottom, 14)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .transition(.opacity)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 280, maxHeight: .infinity)
                         VStack(spacing: 10) {
                             if platformSupportsQRScanner {
-                                Button { err = ""; withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.86)) { scanning.toggle() } } label: { HStack(spacing: 8) { Image(systemName: "qrcode.viewfinder").font(AppFont.font(.cardTitle, weight: .semibold)); Text(scanning ? hub.t("collapse") : hub.t("scanConnect")).font(AppFont.font(.body, weight: .semibold)) }.frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).buttonBorderShape(.roundedRectangle(radius: 14))
+                                Button { err = ""; withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { scanning.toggle() } } label: { HStack(spacing: 8) { Image(systemName: "qrcode.viewfinder").font(AppFont.font(.cardTitle, weight: .semibold)); Text(scanning ? hub.t("collapse") : hub.t("scanConnect")).font(AppFont.font(.body, weight: .semibold)) }.frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent).buttonBorderShape(.roundedRectangle(radius: 14))
                                 .controlSize(platformControlSize)
                                 .tint(p.accent).hubProminentForeground()
                             }
@@ -79,8 +118,8 @@ struct ConnectView: View {
                         Text(hub.t("noDesktopYet")).font(AppFont.font(.caption)).foregroundStyle(p.mute)
                         ViewThatFits(in: .horizontal) { HStack(spacing: 4) { downloadDesktopButton; Text("·").foregroundStyle(p.mute).accessibilityHidden(true); sendToComputerLink }; VStack(spacing: 2) { downloadDesktopButton; sendToComputerLink } }.font(AppFont.font(.caption, weight: .medium)).foregroundStyle(p.text2)
                         .buttonStyle(.plain)
-                    }.padding(.top, scanning ? 14 : 24).padding(.bottom, scanning ? 12 : 20)
-                }.padding(.horizontal, scanning ? 16 : 24).frame(maxWidth: scanning ? 512 : 408).frame(maxWidth: .infinity, minHeight: geo.size.height)
+                    }.padding(.top, 20).padding(.bottom, 20)
+                }.padding(.horizontal, 24).frame(maxWidth: 408).frame(maxWidth: .infinity, minHeight: geo.size.height)
             }
         }
     }
@@ -91,8 +130,8 @@ struct ConnectView: View {
             ForEach(visibleGroups) { group in
                 let peer = group.primaryPeer
                 HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) { Text(peer.name.isEmpty ? peer.peerId : peer.name).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).lineLimit(1); if group.peers.count > 1 { Text(hub.t("lanPeerCount", ["n": group.peers.count])).font(AppFont.font(.caption)).foregroundStyle(p.text2) } }; Spacer()
-                    Button(hub.t("lanJoinBtn")) { startLANJoin(peer) }.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground(disabled: submitting)
+                    VStack(alignment: .leading, spacing: 2) { Text(peer.displayName).font(AppFont.font(.body, weight: .semibold)).foregroundStyle(p.text).lineLimit(1); if group.peers.count > 1 { Text(hub.t("lanPeerCount", ["n": group.peers.count])).font(AppFont.font(.caption)).foregroundStyle(p.text2) } }; Spacer()
+                    Button(hub.t("lanJoinBtn")) { startLANJoin(group) }.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground(disabled: submitting)
                     .controlSize(platformControlSize)
                     .disabled(submitting)
                 }
@@ -130,8 +169,8 @@ struct ConnectView: View {
                     ForEach(lanBrowser.groups) { group in
                         let peer = group.primaryPeer
                         HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 2) { Text(peer.name.isEmpty ? peer.peerId : peer.name).foregroundStyle(.primary); Text(peer.addrs.first ?? peer.meshLink).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) }; Spacer()
-                            Button(hub.t("lanJoinBtn")) { startLANJoin(peer) }.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground(disabled: submitting)
+                            VStack(alignment: .leading, spacing: 2) { Text(peer.displayName).foregroundStyle(.primary).lineLimit(1); if group.peers.count > 1 { Text(hub.t("lanPeerCount", ["n": group.peers.count])).font(AppFont.font(.caption)).foregroundStyle(.secondary) } }; Spacer()
+                            Button(hub.t("lanJoinBtn")) { startLANJoin(group) }.buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground(disabled: submitting)
                             .controlSize(platformControlSize)
                             .disabled(submitting)
                         }
@@ -150,7 +189,37 @@ struct ConnectView: View {
             }
         }.hubForm()
     }
-    private func askRemove(_ s: ServerProfile) { confirm = ConfirmItem(title: hub.t("removeBtn"), message: s.label) { await hub.removeServer(s.id) } }; private func startLANJoin(_ peer: LANDiscoveredPeer) { err = ""; infoHint = ""; submitting = true; lanPollTask?.cancel(); Task { do { let req = try await hub.requestMobileLANJoin(peer: peer); submitting = false; lanPending = req; lanPollTask = Task { while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(1200)); if Task.isCancelled { break }; do { let status = try await hub.pollMobileLANJoin(pending: req.pending, nonce: req.nonce, tunnelUrl: req.tunnelUrl, label: label); if status == "approved" { lanPending = nil; return }; if status == "rejected" || status == "expired" { lanPending = nil; err = hub.t("lanRejectDone", ["name": peer.name.isEmpty ? "Pebble" : peer.name]); return } } catch {} } } } catch { submitting = false; err = errText(error, hub.t("connFailed")) } } }; private func cancelLANJoin() { lanPollTask?.cancel(); lanPollTask = nil; lanPending = nil }
+    private func askRemove(_ s: ServerProfile) { confirm = ConfirmItem(title: hub.t("removeBtn"), message: s.label) { await hub.removeServer(s.id) } }
+    private func startLANJoin(_ group: LANMeshGroup) {
+        let peer = group.primaryPeer
+        err = ""; infoHint = ""; submitting = true; lanPollTask?.cancel()
+        Task {
+            do {
+                let req = try await hub.requestMobileLANJoin(group: group)
+                submitting = false
+                lanPending = req
+                lanPollTask = Task {
+                    while !Task.isCancelled {
+                        try? await Task.sleep(for: .milliseconds(350))
+                        if Task.isCancelled { break }
+                        do {
+                            let status = try await hub.pollMobileLANJoin(pending: req.pending, nonce: req.nonce, tunnelUrl: req.tunnelUrl, matchedLink: req.matchedLink, extraFallbackLinks: req.groupLinks, label: label)
+                            if status == "approved" { lanPending = nil; return }
+                            if status == "rejected" || status == "expired" {
+                                lanPending = nil
+                                err = hub.t("lanRejectDone", ["name": peer.displayName.isEmpty ? "Pebble" : peer.displayName])
+                                return
+                            }
+                        } catch {}
+                    }
+                }
+            } catch {
+                submitting = false
+                err = errText(error, hub.t("connFailed"))
+            }
+        }
+    }
+    private func cancelLANJoin() { lanPollTask?.cancel(); lanPollTask = nil; lanPending = nil }
     private func onScanned(_ raw: String) { let s = raw.trimmingCharacters(in: .whitespacesAndNewlines); guard isValidPairingQR(s) else { err = hub.t("invalidQr"); return }; triggerScanSuccessHaptic(); err = ""; infoHint = ""; let norm = normalizeAddress(s); address = norm.cleanAddress; if !norm.token.isEmpty { token = norm.token }; withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { scanning = false; pairingFromScan = true; submitting = true }; connect(address: s, token: norm.token.isEmpty ? token : norm.token, fromScan: true) }; private func pastePairingLink() { err = ""; let raw = readClipboardString().trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "[\\r\\n]+", with: "", options: .regularExpression); guard !raw.isEmpty else { infoHint = hub.t("clipboardEmpty"); return }; infoHint = ""; address = raw }; private func submit() { err = ""; guard !address.trimmingCharacters(in: .whitespaces).isEmpty else { err = hub.t("enterAddrOrScan"); return }; connect(address: address, token: token, fromScan: false) }
     private func cancelPairing() { pairingTask?.cancel(); pairingTask = nil; withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { submitting = false; pairingFromScan = false }; err = ""; Task { await Tunnel.stop() } }
     private func connect(address: String, token: String, fromScan: Bool = false) { pairingTask?.cancel(); pairingFromScan = fromScan; submitting = true; let norm = normalizeAddress(address); pairingTask = Task { do { if norm.isInvite { try await hub.joinMeshViaInvite(rawInvite: address, label: label) } else { try await hub.addAndConnectServer(label: label, address: address, token: token, standbyAddress: "", standbyToken: "") } } catch { if Task.isCancelled || isCancellationError(error) { return }; submitting = false; pairingFromScan = false; pairingTask = nil; err = errText(error, hub.t("connFailed")) } } }; private var downloadDesktopButton: some View { Button { openExternalURL(desktopDownloadURL) } label: { Text(hub.t("downloadDesktop")).frame(minHeight: platformMinHitTarget).padding(.horizontal, 8).contentShape(Rectangle()) } }; private var sendToComputerLink: some View { ShareLink(item: desktopDownloadURL) { Text(hub.t("sendToComputer")).frame(minHeight: platformMinHitTarget).padding(.horizontal, 8).contentShape(Rectangle()) } }
