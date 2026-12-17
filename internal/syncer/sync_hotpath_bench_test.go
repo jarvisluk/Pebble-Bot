@@ -168,7 +168,7 @@ func TestManifestSnapshotStaleWhileRevalidateAndInvalidation(t *testing.T) {
 	// then wait past fresh TTL (still inside stale window).
 	abs2 := filepath.Join(root, "workspaces", "alpha", "two.md")
 	tbMust(t, os.WriteFile(abs2, []byte("two"), 0o644))
-	time.Sleep(35 * time.Millisecond)
+	time.Sleep(35 * time.Millisecond) // archcheck:allow — wait past fresh TTL to enter SWR window
 
 	// SWR returns snap1 immediately and refreshes asynchronously in background.
 	snapStale, err := svc.BuildManifestSnapshotCoalesced(root, st, true)
@@ -187,7 +187,7 @@ func TestManifestSnapshotStaleWhileRevalidateAndInvalidation(t *testing.T) {
 			refreshed = cur
 			break
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond) // archcheck:allow — bounded polling interval
 	}
 	if refreshed == nil {
 		t.Fatalf("expected background SWR refresh to pick up second file")

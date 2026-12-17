@@ -147,6 +147,15 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build Web UI
+        run: |
+          set -euo pipefail
+          cd web
+          npm ci
+          npm run build
 
       - name: Run Web layout audit
         run: node scripts/web-layout-audit.mjs

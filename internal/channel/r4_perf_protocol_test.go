@@ -347,11 +347,11 @@ func TestPublicFaviconUnauthenticatedOnLoginPage(t *testing.T) {
 		rec := doUnauth(http.MethodGet, p)
 		tbFailIf(t, rec.Code != http.StatusOK, "unauth GET %s status = %d, want 200", p, rec.Code)
 	}
+	distDir := t.TempDir()
+	t.Setenv("PEBBLE_WEB_DIST_DIR", distDir)
 	icoMissing := doUnauth(http.MethodGet, "/favicon.ico")
 	tbFailIf(t, icoMissing.Code != http.StatusNotFound, "unauth GET /favicon.ico (absent) status = %d, want 404 (not 401)", icoMissing.Code)
-	distDir := t.TempDir()
 	tbMust(t, os.WriteFile(filepath.Join(distDir, "favicon.ico"), []byte("ICO"), 0o644))
-	t.Setenv("PEBBLE_WEB_DIST_DIR", distDir)
 	if icoPresent := doUnauth(http.MethodGet, "/favicon.ico"); icoPresent.Code != http.StatusOK || icoPresent.Body.String() != "ICO" {
 		t.Fatalf("unauth GET /favicon.ico (present) = (%d, %q), want (200, ICO)", icoPresent.Code, icoPresent.Body.String())
 	}

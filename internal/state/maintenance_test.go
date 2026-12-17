@@ -398,6 +398,6 @@ func TestStorageMaintenanceStartLoopIdempotentAndSafe(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for background maintenance loop to prune expired turn_outbox")
 		}
-		time.Sleep(15 * time.Millisecond)
+		time.Sleep(15 * time.Millisecond) // archcheck:allow — bounded polling interval
 	}
 }

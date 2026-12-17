@@ -267,7 +267,7 @@ func TestClusterStatusSWRNonBlockingAndConcurrentRace(t *testing.T) {
 				rt.RecordMerge(fmt.Sprintf("merge-%d", i))
 			}
 			rt.InvalidateStatus()
-			time.Sleep(5 * time.Millisecond)
+			time.Sleep(5 * time.Millisecond) // archcheck:allow — pace concurrent mutation writer
 		}
 	}()
 
@@ -288,7 +288,7 @@ func TestClusterStatusSlowBackendSingleflightAndSWR(t *testing.T) {
 
 	fullFn := func(prev any) any {
 		n := fullCalls.Add(1)
-		time.Sleep(slowDelay)
+		time.Sleep(slowDelay) // archcheck:allow — simulate slow backend for singleflight/SWR
 		return fmt.Sprintf("full-%d", n)
 	}
 	storeFn := func(prev any) any {
@@ -316,7 +316,7 @@ func TestClusterStatusSlowBackendSingleflightAndSWR(t *testing.T) {
 	_ = coldStart
 
 	// 2. Wait for FreshTTL to expire so next wave triggers SWR background refresh.
-	time.Sleep(25 * time.Millisecond)
+	time.Sleep(25 * time.Millisecond) // archcheck:allow — wait past 15ms FreshTTL to trigger SWR
 
 	// 50 concurrent readers MUST return immediately (< 30ms total, vs 120ms slowDelay) while at most 1 background refresh runs.
 	var swrWG sync.WaitGroup
@@ -347,7 +347,7 @@ func TestClusterStatusSlowBackendSingleflightAndSWR(t *testing.T) {
 	}
 
 	// Wait for the older in-flight fullFn #2 to finish and verify it did not clobber store-1.
-	time.Sleep(slowDelay + 40*time.Millisecond)
+	time.Sleep(slowDelay + 40*time.Millisecond) // archcheck:allow — wait for in-flight slow refresh to settle
 	vLater, _, gotGenLater, _ := cache.GetOrRefreshSlow(context.Background(), context.Background(), newGen, 42, fullFn, storeFn)
 	if gotGenLater != newGen || vLater != "store-1" {
 		t.Fatalf("stale background refresh clobbered invalidated state: got val=%v gen=%d (want store-1, gen %d)", vLater, gotGenLater, newGen)

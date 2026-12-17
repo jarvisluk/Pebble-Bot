@@ -153,7 +153,7 @@ func TestProjectMirrorDigestsCacheAndInvalidation(t *testing.T) {
 		if cur := h.ProjectMirrorDigests(); cur["proj-00"] != d5["proj-00"] {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(10 * time.Millisecond) // archcheck:allow — bounded polling interval
 	}
 	t.Fatalf("expected TTL expiry to pick up out-of-band ref update for proj-00")
 }

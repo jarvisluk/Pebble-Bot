@@ -41,7 +41,7 @@ func TestRunFFmpegWithKeyframeRestart(t *testing.T) {
 
 	// Immediate second ForceKeyframe inside cooldown must NOT trigger a 3rd run.
 	ctrl.ForceKeyframe()
-	time.Sleep(30 * time.Millisecond)
+	time.Sleep(30 * time.Millisecond) // archcheck:allow — verify cooldown suppresses second restart
 	if got := runs.Load(); got != 2 {
 		t.Fatalf("runs = %d during cooldown, want 2", got)
 	}

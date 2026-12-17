@@ -20,7 +20,7 @@ func TestV2ControlHelloImmediatelyReportsPermissionDenied(t *testing.T) {
 			return V2PermissionsState{ScreenRecording: "denied", Accessibility: "granted"}
 		},
 		clipboardGet: func(ctx context.Context, slot string) (string, error) {
-			time.Sleep(150 * time.Millisecond)
+			time.Sleep(150 * time.Millisecond) // archcheck:allow — simulate slow clipboard hook
 			return "slow-clip", nil
 		},
 	}
