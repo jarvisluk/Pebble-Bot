@@ -88,6 +88,9 @@ func (s *Store) Search(ctx context.Context, opts SearchOpts) (*ListResponse, err
 	return &ListResponse{Backend: BackendPebble, Installed: true, Available: true, Semantic: semantic, Counts: counts, Items: items}, nil
 }
 func (s *Store) browseDocs(ctx context.Context, opts SearchOpts) ([]Item, error) {
+	if snap, err := s.getOrLoadSearchCache(ctx); err == nil && snap != nil {
+		return snap.browseDocs(opts), nil
+	}
 	where, args := buildDocFilterSQL("d", opts)
 	sqlStr := `
 		SELECT ` + prefixColumns(docSelectCols, "d.") + `
@@ -265,20 +268,14 @@ type docFilterMatcher struct {
 }
 
 func newDocFilterMatcher(opts SearchOpts) docFilterMatcher {
-	m := docFilterMatcher{includeDaily: opts.IncludeDaily, scope: opts.Scope, botID: opts.BotID, projectID: opts.ProjectID, projectACLRestricted: opts.ProjectACLRestricted}
-	if len(opts.ExcludedBotIDs) > 0 {
-		m.excludedBots = make(map[string]struct{}, len(opts.ExcludedBotIDs))
-		for _, id := range opts.ExcludedBotIDs {
-			m.excludedBots[id] = struct{}{}
-		}
-	}
-	if len(opts.AllowedProjects) > 0 {
-		m.allowedProjects = make(map[string]struct{}, len(opts.AllowedProjects))
-		for _, id := range opts.AllowedProjects {
-			if trimmed := strings.TrimSpace(id); trimmed != "" {
-				m.allowedProjects[trimmed] = struct{}{}
-			}
-		}
+	m := docFilterMatcher{
+		includeDaily:         opts.IncludeDaily,
+		scope:                opts.Scope,
+		botID:                opts.BotID,
+		projectID:            opts.ProjectID,
+		excludedBots:         toStringSet(opts.ExcludedBotIDs, false),
+		projectACLRestricted: opts.ProjectACLRestricted,
+		allowedProjects:      toStringSet(opts.AllowedProjects, true),
 	}
 	if k := strings.TrimSpace(opts.Kind); k != "" {
 		m.kind = NormalizeKind(k)

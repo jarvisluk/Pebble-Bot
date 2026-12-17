@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   ended_at                TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_bot_active ON sessions(bot_id, last_active_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sessions_bot_status_active ON sessions(bot_id, status, last_active_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_runtime    ON sessions(runtime_session_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_sync_watermark ON sessions(MAX(created_at, last_active_at, ended_at) ASC, id ASC);
 CREATE INDEX IF NOT EXISTS idx_sessions_legacy_ts ON sessions(id) WHERE LENGTH(created_at) != 30 OR LENGTH(last_active_at) != 30 OR (ended_at != '' AND LENGTH(ended_at) != 30);
@@ -480,6 +481,7 @@ CREATE TABLE IF NOT EXISTS harness_bindings (
   updated_at                 TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (owner_kind, owner_id, harness)
 );
+CREATE INDEX IF NOT EXISTS idx_harness_bindings_runtime ON harness_bindings(owner_kind, runtime_session_id, updated_at DESC) WHERE runtime_session_id != '';
 CREATE TABLE IF NOT EXISTS session_turn_embeddings (
   msg_uid      TEXT NOT NULL,
   session_id   TEXT NOT NULL,
@@ -1099,9 +1101,9 @@ var schemaMigrations = []struct {
 	{table: "routine_runs", cols: []schemaColSpec{{"slot_key", "TEXT NOT NULL DEFAULT ''"}, {"harness", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_routine_runs_slot_key ON routine_runs(slot_key)`}},
 	{table: "bot_tasks", cols: []schemaColSpec{{"workspace_id", "TEXT NOT NULL DEFAULT ''"}, {"isolation", "TEXT NOT NULL DEFAULT ''"}, {"worktree_branch", "TEXT NOT NULL DEFAULT ''"}, {"worktree_path", "TEXT NOT NULL DEFAULT ''"}, {"checkpoint_ref", "TEXT NOT NULL DEFAULT ''"}, {"base_ref", "TEXT NOT NULL DEFAULT ''"}, {"ripple_id", "TEXT NOT NULL DEFAULT ''"}, {"alias", "TEXT NOT NULL DEFAULT ''"}, {"role", "TEXT NOT NULL DEFAULT ''"}, {"group_name", "TEXT NOT NULL DEFAULT ''"}, {"last_read_seq", "INTEGER NOT NULL DEFAULT 0"}, {"forked_from", "TEXT NOT NULL DEFAULT ''"}, {"dispatch_seq", "INTEGER NOT NULL DEFAULT 0"}, {"reply_to_bot_id", "TEXT NOT NULL DEFAULT ''"}, {"reply_delivery", "TEXT NOT NULL DEFAULT ''"}, {"project_id", "TEXT NOT NULL DEFAULT ''"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_bot_tasks_ripple ON bot_tasks(ripple_id, created_at ASC)`, `CREATE INDEX IF NOT EXISTS idx_bot_tasks_worktree ON bot_tasks(bot_id, status) WHERE worktree_path != '' OR worktree_branch != '' OR checkpoint_ref != ''`}},
 	{table: "ripples", cols: []schemaColSpec{{"workdir", "TEXT NOT NULL DEFAULT ''"}, {"device_id", "TEXT NOT NULL DEFAULT ''"}, {"project_id", "TEXT NOT NULL DEFAULT ''"}, {"workspace_id", "TEXT NOT NULL DEFAULT ''"}, {"repo_root", "TEXT NOT NULL DEFAULT ''"}, {"target_branch", "TEXT NOT NULL DEFAULT ''"}, {"target_worktree_path", "TEXT NOT NULL DEFAULT ''"}, {"setup_cmd", "TEXT NOT NULL DEFAULT ''"}}},
-	{table: "sessions", cols: []schemaColSpec{{"last_cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_touch_at", "TEXT NOT NULL DEFAULT ''"}, {"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"}, {"provider", "TEXT NOT NULL DEFAULT ''"}, {"owner_host", "TEXT NOT NULL DEFAULT ''"}}},
+	{table: "sessions", cols: []schemaColSpec{{"last_cache_read_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_write_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_touch_at", "TEXT NOT NULL DEFAULT ''"}, {"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"}, {"provider", "TEXT NOT NULL DEFAULT ''"}, {"owner_host", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_sessions_bot_status_active ON sessions(bot_id, status, last_active_at DESC)`}},
 	{table: "cache_window_observations", cols: []schemaColSpec{{"bot_id", "TEXT NOT NULL DEFAULT ''"}, {"session_id", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_cache_window_obs_bot_created ON cache_window_observations(bot_id, created_at DESC)`}}, {table: "context_rotations", cols: []schemaColSpec{{"ttl_source", "TEXT NOT NULL DEFAULT ''"}, {"warm_hit", "INTEGER NOT NULL DEFAULT -1"}, {"recalled_after", "INTEGER NOT NULL DEFAULT 0"}}},
-	{table: "harness_bindings", cols: []schemaColSpec{{"last_provider", "TEXT NOT NULL DEFAULT ''"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"}, {"host_id", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_target", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_digest", "TEXT NOT NULL DEFAULT ''"}, {"injected_projects_digest", "TEXT NOT NULL DEFAULT ''"}, {"last_cold_reason", "TEXT NOT NULL DEFAULT ''"}, {"last_compact_turn", "INTEGER NOT NULL DEFAULT 0"}, {"last_compact_at", "TEXT NOT NULL DEFAULT ''"}, {"last_compact_after_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"compact_failures", "INTEGER NOT NULL DEFAULT 0"}, {"compact_low_gain", "INTEGER NOT NULL DEFAULT 0"}}}, {table: "memory_docs", cols: []schemaColSpec{{"project_id", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_memory_docs_project ON memory_docs(scope, project_id, status)`}},
+	{table: "harness_bindings", cols: []schemaColSpec{{"last_provider", "TEXT NOT NULL DEFAULT ''"}, {"last_context_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_context_window_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"last_cache_ttl_sec", "INTEGER NOT NULL DEFAULT 0"}, {"host_id", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_target", "TEXT NOT NULL DEFAULT ''"}, {"injected_project_digest", "TEXT NOT NULL DEFAULT ''"}, {"injected_projects_digest", "TEXT NOT NULL DEFAULT ''"}, {"last_cold_reason", "TEXT NOT NULL DEFAULT ''"}, {"last_compact_turn", "INTEGER NOT NULL DEFAULT 0"}, {"last_compact_at", "TEXT NOT NULL DEFAULT ''"}, {"last_compact_after_tokens", "INTEGER NOT NULL DEFAULT 0"}, {"compact_failures", "INTEGER NOT NULL DEFAULT 0"}, {"compact_low_gain", "INTEGER NOT NULL DEFAULT 0"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_harness_bindings_runtime ON harness_bindings(owner_kind, runtime_session_id, updated_at DESC) WHERE runtime_session_id != ''`}}, {table: "memory_docs", cols: []schemaColSpec{{"project_id", "TEXT NOT NULL DEFAULT ''"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_memory_docs_project ON memory_docs(scope, project_id, status)`}},
 	{table: "agent_deliveries", cols: []schemaColSpec{{"priority", "INTEGER NOT NULL DEFAULT 20"}, {"mode", "TEXT NOT NULL DEFAULT 'queue'"}}, indexes: []string{`CREATE INDEX IF NOT EXISTS idx_agent_deliveries_target_prio ON agent_deliveries(target_kind, target_id, status, priority, id)`}},
 }
 
@@ -1430,6 +1432,26 @@ func escapeLike(s string) string {
 	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 	return r.Replace(s)
 }
+func decodeJSONSlice[T any](raw string) []T {
+	if raw == "" || raw == "[]" || raw == "null" {
+		return nil
+	}
+	var out []T
+	if json.Unmarshal([]byte(raw), &out) != nil || len(out) == 0 {
+		return nil
+	}
+	return out
+}
+func decodeJSONPtr[T any](raw string, valid func(*T) bool) *T {
+	if raw = strings.TrimSpace(raw); raw == "" || raw == "null" || raw == "{}" {
+		return nil
+	}
+	var out T
+	if json.Unmarshal([]byte(raw), &out) != nil || (valid != nil && !valid(&out)) {
+		return nil
+	}
+	return &out
+}
 func decodeToolsJSON(raw string) []string {
 	if raw == "" || raw == "[]" {
 		return nil
@@ -1440,7 +1462,7 @@ func decodeToolsJSON(raw string) []string {
 	}
 	return out
 }
-func scanSessionRow(scanner interface{ Scan(...any) error }) (SessionRecord, error) {
+func scanSessionRow(scanner rowScanner) (SessionRecord, error) {
 	var rec SessionRecord
 	var hubID, runtimeID string
 	if err := scanner.Scan(&hubID, &rec.BotID, &runtimeID, &rec.Harness, &rec.Provider, &rec.Model, &rec.Status, &rec.Title, &rec.LastError, &rec.HandoffNote, &rec.TurnCount, &rec.TotalCostUSD, &rec.LastInputTokens, &rec.LastCacheReadTokens, &rec.LastCacheWriteTokens, &rec.LastContextTokens, &rec.LastContextWindowTokens, &rec.LastCacheTouchAt, &rec.LastCacheTTLSec, &rec.OwnerHost, &rec.CreatedAt, &rec.LastActiveAt, &rec.EndedAt); err != nil {
@@ -1453,7 +1475,7 @@ func scanSessionRow(scanner interface{ Scan(...any) error }) (SessionRecord, err
 func toSummary(rec SessionRecord) SessionSummary {
 	return SessionSummary{SessionID: rec.ID, RuntimeSessionID: rec.RuntimeSessionID, BotID: rec.BotID, Harness: rec.Harness, Provider: rec.Provider, Model: rec.Model, Status: rec.Status, Title: rec.Title, LastError: rec.LastError, HandoffNote: rec.HandoffNote, TurnCount: rec.TurnCount, TotalCostUSD: rec.TotalCostUSD, LastInputTokens: rec.LastInputTokens, LastCacheReadTokens: rec.LastCacheReadTokens, LastCacheWriteTokens: rec.LastCacheWriteTokens, LastContextTokens: rec.LastContextTokens, LastContextWindowTokens: rec.LastContextWindowTokens, LastCacheTouchAt: rec.LastCacheTouchAt, CreatedAt: rec.CreatedAt, LastActiveAt: rec.LastActiveAt, EndedAt: rec.EndedAt}
 }
-func scanMessageRow(scanner interface{ Scan(...any) error }) (ChatMessage, error) {
+func scanMessageRow(scanner rowScanner) (ChatMessage, error) {
 	var m ChatMessage
 	var mediaJSON, stageJSON, cardJSON, nextStepsJSON, toolsJSON string
 	var cacheHitRate float64
@@ -1478,64 +1500,22 @@ func scanMessageRow(scanner interface{ Scan(...any) error }) (ChatMessage, error
 	return m, nil
 }
 func decodeNextStepsJSON(raw string) *NextStepCard {
-	if raw = strings.TrimSpace(raw); raw == "" || raw == "null" || raw == "{}" {
-		return nil
-	}
-	var out NextStepCard
-	if err := json.Unmarshal([]byte(raw), &out); err != nil || len(out.Options) == 0 {
-		return nil
-	}
-	return &out
+	return decodeJSONPtr(raw, func(c *NextStepCard) bool { return len(c.Options) > 0 })
 }
 func decodeReplyToJSON(raw string) *MessageReplyTo {
-	if raw = strings.TrimSpace(raw); raw == "" || raw == "null" || raw == "{}" {
-		return nil
-	}
-	var out MessageReplyTo
-	if err := json.Unmarshal([]byte(raw), &out); err != nil || strings.TrimSpace(out.MessageID) == "" {
-		return nil
-	}
-	return &out
+	return decodeJSONPtr(raw, func(r *MessageReplyTo) bool { return strings.TrimSpace(r.MessageID) != "" })
 }
 func decodeRotationJSON(raw string) *ContextRotationRecord {
-	if raw = strings.TrimSpace(raw); raw == "" || raw == "null" || raw == "{}" {
-		return nil
-	}
-	var out ContextRotationRecord
-	if err := json.Unmarshal([]byte(raw), &out); err != nil {
-		return nil
-	}
-	return &out
+	return decodeJSONPtr[ContextRotationRecord](raw, nil)
 }
 func decodeMediaJSON(raw string) []MessageMedia {
-	if raw == "" || raw == "[]" || raw == "null" {
-		return nil
-	}
-	var out []MessageMedia
-	if err := json.Unmarshal([]byte(raw), &out); err != nil || len(out) == 0 {
-		return nil
-	}
-	return out
+	return decodeJSONSlice[MessageMedia](raw)
 }
 func decodeStageJSON(raw string) *StageRef {
-	if raw = strings.TrimSpace(raw); raw == "" || raw == "null" || raw == "{}" {
-		return nil
-	}
-	var out StageRef
-	if err := json.Unmarshal([]byte(raw), &out); err != nil || strings.TrimSpace(out.Kind) == "" {
-		return nil
-	}
-	return &out
+	return decodeJSONPtr(raw, func(s *StageRef) bool { return strings.TrimSpace(s.Kind) != "" })
 }
 func decodeCardJSON(raw string) *ChatCard {
-	if raw = strings.TrimSpace(raw); raw == "" || raw == "null" || raw == "{}" {
-		return nil
-	}
-	var out ChatCard
-	if err := json.Unmarshal([]byte(raw), &out); err != nil || strings.TrimSpace(out.Title) == "" {
-		return nil
-	}
-	return &out
+	return decodeJSONPtr(raw, func(c *ChatCard) bool { return strings.TrimSpace(c.Title) != "" })
 }
 func (s *Store) UpsertBotLatestStage(botID string, ref StageRef) error {
 	if s == nil || s.db == nil || strings.TrimSpace(botID) == "" {
@@ -1557,27 +1537,45 @@ func (s *Store) UpsertBotLatestStage(botID string, ref StageRef) error {
 	`,
 		botID, string(b), now,
 	)
+	if err == nil {
+		s.latestStageCache.bump()
+	}
 	return err
 }
 func (s *Store) GetBotLatestStage(botID string) (*StageRef, bool) {
 	if s == nil || s.reader() == nil || strings.TrimSpace(botID) == "" {
 		return nil, false
 	}
-	var raw string
-	if err := s.reader().QueryRow(`SELECT stage_json FROM bot_stage_latest WHERE bot_id = ? LIMIT 1`, botID).Scan(&raw); err != nil {
-		return nil, false
+	if cached, ver, hit := s.latestStageCache.get(botID); hit {
+		if cached == nil {
+			return nil, false
+		}
+		return cloneStageRef(cached), true
+	} else {
+		var raw string
+		if err := s.reader().QueryRow(`SELECT stage_json FROM bot_stage_latest WHERE bot_id = ? LIMIT 1`, botID).Scan(&raw); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				s.latestStageCache.put(botID, ver, nil, 64)
+			}
+			return nil, false
+		}
+		ref := decodeStageJSON(raw)
+		if ref == nil {
+			s.latestStageCache.put(botID, ver, nil, 64)
+			return nil, false
+		}
+		s.latestStageCache.put(botID, ver, cloneStageRef(ref), 64)
+		return ref, true
 	}
-	ref := decodeStageJSON(raw)
-	if ref == nil {
-		return nil, false
-	}
-	return ref, true
 }
 func (s *Store) DeleteBotLatestStage(botID string) error {
 	if s == nil || s.db == nil || strings.TrimSpace(botID) == "" {
 		return nil
 	}
 	_, err := s.db.Exec(`DELETE FROM bot_stage_latest WHERE bot_id = ?`, botID)
+	if err == nil {
+		s.latestStageCache.bump()
+	}
 	return err
 }
 func isValidMsgRowID(id string) (int64, bool) {

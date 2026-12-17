@@ -10,7 +10,31 @@ import (
 	"time"
 )
 
-const snapshotOpenTag, snapshotCloseTag = `<pebble_memory_snapshot kind="reference-data">`, `</pebble_memory_snapshot>`
+const (
+	snapshotOpenTag       = `<pebble_memory_snapshot kind="reference-data">`
+	snapshotCloseTag      = `</pebble_memory_snapshot>`
+	snapshotCacheMaxItems = 64
+)
+
+type snapshotCacheKey struct {
+	botID           string
+	projectID       string
+	coexistMode     string
+	extDetected     bool
+	privateSessions bool
+	maxChars        int
+	year            int
+	month           time.Month
+	day             int
+}
+
+type snapshotCacheEntry struct {
+	vecGen       uint64
+	diskSnap     *diskSyncSnapshot
+	cutoffMinNow time.Time
+	cutoffMaxNow time.Time
+	output       string
+}
 
 func (s *Store) BuildSnapshot(ctx context.Context, opts SnapshotOpts) (string, error) {
 	if s == nil {
@@ -33,6 +57,42 @@ func (s *Store) BuildSnapshot(ctx context.Context, opts SnapshotOpts) (string, e
 	}
 	now = now.UTC()
 	botID, projectID, coexistMode, extMem := strings.TrimSpace(opts.BotID), strings.TrimSpace(opts.ProjectID), NormalizeCoexistence(firstNonEmpty(opts.Coexistence, cfg.Coexistence)), s.detectExternalMemoryForHarness(ctx, opts.Harness)
+
+	var cacheKey snapshotCacheKey
+	var diskSnap *diskSyncSnapshot
+	var gen uint64
+	canCache := false
+	if s.db != nil {
+		diskSnap = s.diskCache.Load()
+		if diskSnap != nil && diskSnap.userMDTracked {
+			canCache = true
+			y, m, d := now.Date()
+			cacheKey = snapshotCacheKey{
+				botID:           botID,
+				projectID:       projectID,
+				coexistMode:     coexistMode,
+				extDetected:     extMem.Detected,
+				privateSessions: opts.PrivateSessions,
+				maxChars:        maxChars,
+				year:            y,
+				month:           m,
+				day:             d,
+			}
+			s.vecCacheMu.RLock()
+			gen = s.vecCacheGen
+			if entry, ok := s.snapshotCache[cacheKey]; ok &&
+				entry.vecGen == gen &&
+				entry.diskSnap == diskSnap &&
+				(entry.cutoffMinNow.IsZero() || !now.Before(entry.cutoffMinNow)) &&
+				(entry.cutoffMaxNow.IsZero() || now.Before(entry.cutoffMaxNow)) {
+				out := entry.output
+				s.vecCacheMu.RUnlock()
+				return out, nil
+			}
+			s.vecCacheMu.RUnlock()
+		}
+	}
+
 	dedupExternal, userBudget, globalBudget, botBudget, dailyBudget := coexistMode == CoexistenceAuto && extMem.Detected, max(400, maxChars/5), max(600, maxChars*3/10), max(800, maxChars*3/10), max(400, maxChars/6)
 	var sections []string
 	if userMD := s.readSharedUserMD(); userMD != "" {
@@ -51,7 +111,8 @@ func (s *Store) BuildSnapshot(ctx context.Context, opts SnapshotOpts) (string, e
 			sections = append(sections, fmt.Sprintf("## Bot Memory (%s)\n%s", botID, truncateSnapshotSection(botSummary, botBudget)))
 		}
 	}
-	if dailyHeadings := s.collectRecentDailyHeadings(botID, projectID, now); dailyHeadings != "" {
+	dailyHeadings, cutoffMinNow, cutoffMaxNow := s.collectRecentDailyHeadings(botID, projectID, now)
+	if dailyHeadings != "" {
 		sections = append(sections, "## Recent Daily Logs (48h)\n"+truncateSnapshotSection(dailyHeadings, dailyBudget))
 	}
 	var boundarySection string
@@ -60,29 +121,45 @@ func (s *Store) BuildSnapshot(ctx context.Context, opts SnapshotOpts) (string, e
 	} else if opts.PrivateSessions && extMem.Detected {
 		boundarySection = "## Memory Boundary\n- This bot has `privateSessions=true`: store all memories exclusively in Pebble and never write to external memory tools."
 	}
-	if len(sections) == 0 && boundarySection == "" {
-		return "", nil
+	var result string
+	if len(sections) > 0 || boundarySection != "" {
+		wrapperOverhead, boundaryReserve := len([]rune(snapshotOpenTag))+len([]rune(snapshotCloseTag))+4, 0
+		if boundarySection != "" {
+			boundaryReserve = len([]rune(boundarySection)) + 2
+		}
+		bodyBudget := max(maxChars-wrapperOverhead-boundaryReserve, 0)
+		body := strings.Join(sections, "\n\n")
+		if bodyBudget > 0 && len([]rune(body)) > bodyBudget {
+			body = truncateSnapshotSection(body, bodyBudget)
+		} else if bodyBudget == 0 {
+			body = ""
+		}
+		var parts []string
+		if strings.TrimSpace(body) != "" {
+			parts = append(parts, strings.TrimSpace(body))
+		}
+		if boundarySection != "" {
+			parts = append(parts, boundarySection)
+		}
+		result = snapshotOpenTag + "\n" + strings.Join(parts, "\n\n") + "\n" + snapshotCloseTag
 	}
-	wrapperOverhead, boundaryReserve := len([]rune(snapshotOpenTag))+len([]rune(snapshotCloseTag))+4, 0
-	if boundarySection != "" {
-		boundaryReserve = len([]rune(boundarySection)) + 2
+	if canCache {
+		s.vecCacheMu.Lock()
+		if s.vecCacheGen == gen && s.diskCache.Load() == diskSnap {
+			if s.snapshotCache == nil || len(s.snapshotCache) >= snapshotCacheMaxItems {
+				s.snapshotCache = make(map[snapshotCacheKey]snapshotCacheEntry, 8)
+			}
+			s.snapshotCache[cacheKey] = snapshotCacheEntry{
+				vecGen:       gen,
+				diskSnap:     diskSnap,
+				cutoffMinNow: cutoffMinNow,
+				cutoffMaxNow: cutoffMaxNow,
+				output:       result,
+			}
+		}
+		s.vecCacheMu.Unlock()
 	}
-	bodyBudget := maxChars - wrapperOverhead - boundaryReserve
-	bodyBudget = max(bodyBudget, 0)
-	body := strings.Join(sections, "\n\n")
-	if bodyBudget > 0 && len([]rune(body)) > bodyBudget {
-		body = truncateSnapshotSection(body, bodyBudget)
-	} else if bodyBudget == 0 {
-		body = ""
-	}
-	var parts []string
-	if strings.TrimSpace(body) != "" {
-		parts = append(parts, strings.TrimSpace(body))
-	}
-	if boundarySection != "" {
-		parts = append(parts, boundarySection)
-	}
-	return snapshotOpenTag + "\n" + strings.Join(parts, "\n\n") + "\n" + snapshotCloseTag, nil
+	return result, nil
 }
 func (s *Store) readSharedUserMD() string {
 	safeAbs, _, err := s.resolveSafeReadPath("_shared/USER.md", ScopeGlobal, "", "")
@@ -235,7 +312,7 @@ func pruneEmptyMarkdownSections(lines []string) string {
 	}
 	return strings.TrimSpace(strings.Join(out, "\n"))
 }
-func (s *Store) collectRecentDailyHeadings(botID, projectID string, now time.Time) string {
+func (s *Store) collectRecentDailyHeadings(botID, projectID string, now time.Time) (string, time.Time, time.Time) {
 	dateSet, cutoff := []string{now.Format("2006-01-02"), now.Add(-24 * time.Hour).Format("2006-01-02"), now.Add(-48 * time.Hour).Format("2006-01-02")}, now.Add(-48*time.Hour)
 	type target struct {
 		label, owner, scope, botID, projectID string
@@ -249,6 +326,7 @@ func (s *Store) collectRecentDailyHeadings(botID, projectID string, now time.Tim
 	}
 	targets = append(targets, target{label: "global", owner: "_shared", scope: ScopeGlobal})
 	var blocks []string
+	var cutoffMinNow, cutoffMaxNow time.Time
 	for _, tgt := range targets {
 		sortDates := append([]string(nil), dateSet...)
 		sort.Strings(sortDates)
@@ -263,8 +341,17 @@ func (s *Store) collectRecentDailyHeadings(botID, projectID string, now time.Tim
 			if err != nil || info.IsDir() {
 				continue
 			}
-			if d == dateSet[2] && info.ModTime().UTC().Before(cutoff) {
-				continue
+			if d == dateSet[2] {
+				boundary := info.ModTime().UTC().Add(48 * time.Hour)
+				if info.ModTime().UTC().Before(cutoff) {
+					if cutoffMinNow.IsZero() || boundary.After(cutoffMinNow) {
+						cutoffMinNow = boundary
+					}
+					continue
+				}
+				if cutoffMaxNow.IsZero() || boundary.Before(cutoffMaxNow) {
+					cutoffMaxNow = boundary
+				}
 			}
 			raw, err := os.ReadFile(safeAbs)
 			if err != nil {
@@ -277,7 +364,7 @@ func (s *Store) collectRecentDailyHeadings(botID, projectID string, now time.Tim
 			blocks = append(blocks, fmt.Sprintf("- %s (%s): %s", d, tgt.label, strings.Join(headings, " | ")))
 		}
 	}
-	return strings.Join(blocks, "\n")
+	return strings.Join(blocks, "\n"), cutoffMinNow, cutoffMaxNow
 }
 func extractMarkdownHeadings(raw string) []string {
 	var out []string

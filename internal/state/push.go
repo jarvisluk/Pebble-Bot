@@ -21,6 +21,27 @@ type PushDevice struct {
 	UpdatedAt              string            `json:"updatedAt"`
 }
 
+const pushDeviceSelectCols = `
+	device_id, platform, env, bundle_id, push_token,
+	live_activity_start_token, activity_tokens_json, enabled, updated_at
+`
+
+const pushDeviceUpsertSQL = `
+	INSERT INTO push_devices(
+		device_id, platform, env, bundle_id, push_token,
+		live_activity_start_token, activity_tokens_json, enabled, updated_at
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	ON CONFLICT(device_id) DO UPDATE SET
+		platform = excluded.platform,
+		env = excluded.env,
+		bundle_id = excluded.bundle_id,
+		push_token = excluded.push_token,
+		live_activity_start_token = excluded.live_activity_start_token,
+		activity_tokens_json = excluded.activity_tokens_json,
+		enabled = excluded.enabled,
+		updated_at = excluded.updated_at
+`
+
 func (s *Store) UpsertPushDevice(d PushDevice) error {
 	if s == nil || s.db == nil {
 		return nil
@@ -39,15 +60,7 @@ func (s *Store) UpsertPushDevice(d PushDevice) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	row := tx.QueryRow(
-		`
-		SELECT device_id, platform, env, bundle_id, push_token,
-		       live_activity_start_token, activity_tokens_json, enabled, updated_at
-		FROM push_devices
-		WHERE device_id = ?
-	`,
-		id,
-	)
+	row := tx.QueryRow(`SELECT `+pushDeviceSelectCols+` FROM push_devices WHERE device_id = ?`, id)
 	existing, scanErr := scanPushDevice(row)
 	ok := true
 	if errors.Is(scanErr, sql.ErrNoRows) {
@@ -82,22 +95,7 @@ func (s *Store) UpsertPushDevice(d PushDevice) error {
 		return err
 	}
 	enabledInt := zzPick(d.Enabled, 1, 0)
-	if _, err := tx.Exec(
-		`
-		INSERT INTO push_devices(
-			device_id, platform, env, bundle_id, push_token,
-			live_activity_start_token, activity_tokens_json, enabled, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(device_id) DO UPDATE SET
-			platform = excluded.platform,
-			env = excluded.env,
-			bundle_id = excluded.bundle_id,
-			push_token = excluded.push_token,
-			live_activity_start_token = excluded.live_activity_start_token,
-			activity_tokens_json = excluded.activity_tokens_json,
-			enabled = excluded.enabled,
-			updated_at = excluded.updated_at
-	`,
+	if _, err := tx.Exec(pushDeviceUpsertSQL,
 		id, platform, env, bundleID, pushToken, startToken, string(tokensJSON), enabledInt, now,
 	); err != nil {
 		return err
@@ -107,29 +105,49 @@ func (s *Store) UpsertPushDevice(d PushDevice) error {
 		return err
 	}
 	s.pushDevicesDirty.Store(true)
+	s.pushListCache.bump()
 	return nil
+}
+func (s *Store) loadPushDevicesSnapshot() (pushDevicesSnapshot, error) {
+	if snap, ver, hit := s.pushListCache.get(struct{}{}); hit {
+		return snap, nil
+	} else {
+		rows, err := s.reader().Query(`SELECT ` + pushDeviceSelectCols + ` FROM push_devices ORDER BY updated_at DESC`)
+		if err != nil {
+			return pushDevicesSnapshot{}, err
+		}
+		defer rows.Close()
+		var list []PushDevice
+		byID := make(map[string]PushDevice)
+		for rows.Next() {
+			d, err := scanPushDevice(rows)
+			if err != nil {
+				return pushDevicesSnapshot{}, err
+			}
+			list = append(list, d)
+			byID[d.DeviceID] = d
+		}
+		if err := rows.Err(); err != nil {
+			return pushDevicesSnapshot{}, err
+		}
+		snap = pushDevicesSnapshot{list: list, byID: byID}
+		s.pushListCache.put(struct{}{}, ver, snap, 1)
+		return snap, nil
+	}
 }
 func (s *Store) GetPushDevice(deviceID string) (PushDevice, bool, error) {
 	if s == nil || s.reader() == nil {
 		return PushDevice{}, false, nil
 	}
-	row := s.reader().QueryRow(
-		`
-		SELECT device_id, platform, env, bundle_id, push_token,
-		       live_activity_start_token, activity_tokens_json, enabled, updated_at
-		FROM push_devices
-		WHERE device_id = ?
-	`,
-		strings.TrimSpace(deviceID),
-	)
-	d, err := scanPushDevice(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return PushDevice{}, false, nil
-	}
+	snap, err := s.loadPushDevicesSnapshot()
 	if err != nil {
 		return PushDevice{}, false, err
 	}
-	return d, true, nil
+	d, ok := snap.byID[strings.TrimSpace(deviceID)]
+	if !ok {
+		return PushDevice{}, false, nil
+	}
+	return clonePushDevice(d), true, nil
 }
 func (s *Store) SetPushActivityToken(deviceID, activityKey, token string) error {
 	if s == nil || s.db == nil {
@@ -144,15 +162,7 @@ func (s *Store) SetPushActivityToken(deviceID, activityKey, token string) error 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	row := tx.QueryRow(
-		`
-		SELECT device_id, platform, env, bundle_id, push_token,
-		       live_activity_start_token, activity_tokens_json, enabled, updated_at
-		FROM push_devices
-		WHERE device_id = ?
-	`,
-		id,
-	)
+	row := tx.QueryRow(`SELECT `+pushDeviceSelectCols+` FROM push_devices WHERE device_id = ?`, id)
 	d, err := scanPushDevice(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errors.New("push device not found")
@@ -181,6 +191,7 @@ func (s *Store) SetPushActivityToken(deviceID, activityKey, token string) error 
 		return err
 	}
 	s.pushDevicesDirty.Store(true)
+	s.pushListCache.bump()
 	return nil
 }
 func (s *Store) UpsertPushDevicesBatch(devices []PushDevice) error {
@@ -193,21 +204,7 @@ func (s *Store) UpsertPushDevicesBatch(devices []PushDevice) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	stmt, err := tx.Prepare(`
-		INSERT INTO push_devices(
-			device_id, platform, env, bundle_id, push_token,
-			live_activity_start_token, activity_tokens_json, enabled, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(device_id) DO UPDATE SET
-			platform = excluded.platform,
-			env = excluded.env,
-			bundle_id = excluded.bundle_id,
-			push_token = excluded.push_token,
-			live_activity_start_token = excluded.live_activity_start_token,
-			activity_tokens_json = excluded.activity_tokens_json,
-			enabled = excluded.enabled,
-			updated_at = excluded.updated_at
-	`)
+	stmt, err := tx.Prepare(pushDeviceUpsertSQL)
 	if err != nil {
 		return err
 	}
@@ -238,6 +235,7 @@ func (s *Store) UpsertPushDevicesBatch(devices []PushDevice) error {
 		return err
 	}
 	s.pushDevicesDirty.Store(true)
+	s.pushListCache.bump()
 	return nil
 }
 
@@ -246,6 +244,9 @@ func (s *Store) DeletePushDevice(deviceID string) error {
 		return nil
 	}
 	_, err := s.db.Exec(`DELETE FROM push_devices WHERE device_id = ?`, strings.TrimSpace(deviceID))
+	if err == nil {
+		s.pushListCache.bump()
+	}
 	return err
 }
 
@@ -314,31 +315,23 @@ func (s *Store) ClearMeshNetworkState(metaKeys ...string) (removedPush int, clea
 		restoreDirty()
 		return 0, false, err
 	}
+	if needPush {
+		s.pushListCache.bump()
+	}
+	if needMeta {
+		s.metaCache.bump()
+	}
 	return removedPush, clearedMeta, nil
 }
 func (s *Store) ListPushDevices() ([]PushDevice, error) {
 	if s == nil || s.reader() == nil {
 		return nil, nil
 	}
-	rows, err := s.reader().Query(`
-		SELECT device_id, platform, env, bundle_id, push_token,
-		       live_activity_start_token, activity_tokens_json, enabled, updated_at
-		FROM push_devices
-		ORDER BY updated_at DESC
-	`)
+	snap, err := s.loadPushDevicesSnapshot()
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []PushDevice
-	for rows.Next() {
-		d, err := scanPushDevice(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, d)
-	}
-	return out, rows.Err()
+	return clonePushDevices(snap.list), nil
 }
 func (s *Store) ClearInvalidPushToken(deviceID, field, activityKey string, expectedToken ...string) error {
 	if s == nil || s.db == nil {
@@ -357,18 +350,26 @@ func (s *Store) ClearInvalidPushToken(deviceID, field, activityKey string, expec
 	now := formatFixedUTC(time.Now())
 	switch field {
 	case "push":
+		var err error
 		if hasExpected {
-			_, err := s.db.Exec(`UPDATE push_devices SET push_token = '', updated_at = ? WHERE device_id = ? AND push_token = ?`, now, id, expected)
-			return err
+			_, err = s.db.Exec(`UPDATE push_devices SET push_token = '', updated_at = ? WHERE device_id = ? AND push_token = ?`, now, id, expected)
+		} else {
+			_, err = s.db.Exec(`UPDATE push_devices SET push_token = '', updated_at = ? WHERE device_id = ?`, now, id)
 		}
-		_, err := s.db.Exec(`UPDATE push_devices SET push_token = '', updated_at = ? WHERE device_id = ?`, now, id)
+		if err == nil {
+			s.pushListCache.bump()
+		}
 		return err
 	case "start":
+		var err error
 		if hasExpected {
-			_, err := s.db.Exec(`UPDATE push_devices SET live_activity_start_token = '', updated_at = ? WHERE device_id = ? AND live_activity_start_token = ?`, now, id, expected)
-			return err
+			_, err = s.db.Exec(`UPDATE push_devices SET live_activity_start_token = '', updated_at = ? WHERE device_id = ? AND live_activity_start_token = ?`, now, id, expected)
+		} else {
+			_, err = s.db.Exec(`UPDATE push_devices SET live_activity_start_token = '', updated_at = ? WHERE device_id = ?`, now, id)
 		}
-		_, err := s.db.Exec(`UPDATE push_devices SET live_activity_start_token = '', updated_at = ? WHERE device_id = ?`, now, id)
+		if err == nil {
+			s.pushListCache.bump()
+		}
 		return err
 	case "activity":
 		key := strings.TrimSpace(activityKey)
@@ -383,15 +384,7 @@ func (s *Store) ClearInvalidPushToken(deviceID, field, activityKey string, expec
 			return err
 		}
 		defer func() { _ = tx.Rollback() }()
-		row := tx.QueryRow(
-			`
-			SELECT device_id, platform, env, bundle_id, push_token,
-			       live_activity_start_token, activity_tokens_json, enabled, updated_at
-			FROM push_devices
-			WHERE device_id = ?
-		`,
-			id,
-		)
+		row := tx.QueryRow(`SELECT `+pushDeviceSelectCols+` FROM push_devices WHERE device_id = ?`, id)
 		d, err := scanPushDevice(row)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
@@ -412,14 +405,14 @@ func (s *Store) ClearInvalidPushToken(deviceID, field, activityKey string, expec
 		`, string(raw), now, id); err != nil {
 			return err
 		}
-		return tx.Commit()
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		s.pushListCache.bump()
+		return nil
 	default:
 		return nil
 	}
-}
-
-type rowScanner interface {
-	Scan(dest ...any) error
 }
 
 func scanPushDevice(r rowScanner) (PushDevice, error) {

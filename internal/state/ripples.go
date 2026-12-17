@@ -84,14 +84,14 @@ const rippleSelectCols = `
   max_turns, total_turns, total_cost_usd, stall_timeout_sec, created_at, updated_at, finished_at
 `
 
-func scanRippleRow(scanner interface{ Scan(...any) error }) (Ripple, error) {
+func scanRippleRow(scanner rowScanner) (Ripple, error) {
 	var r Ripple
 	if err := scanner.Scan(&r.ID, &r.BotID, &r.Title, &r.Goal, &r.Status, &r.Workdir, &r.DeviceID, &r.ProjectID, &r.WorkspaceID, &r.RepoRoot, &r.TargetBranch, &r.TargetWorktreePath, &r.SetupCmd, &r.CoordinatorReadSeq, &r.MaxTurns, &r.TotalTurns, &r.TotalCostUSD, &r.StallTimeoutSec, &r.CreatedAt, &r.UpdatedAt, &r.FinishedAt); err != nil {
 		return Ripple{}, err
 	}
 	return r, nil
 }
-func scanRipplePostRow(scanner interface{ Scan(...any) error }) (RipplePost, error) {
+func scanRipplePostRow(scanner rowScanner) (RipplePost, error) {
 	var p RipplePost
 	var mentionsJSON, attJSON string
 	if err := scanner.Scan(&p.Seq, &p.RippleID, &p.BotID, &p.AuthorKind, &p.AuthorID, &p.AuthorAlias, &mentionsJSON, &p.Kind, &p.Body, &attJSON, &p.Hop, &p.CreatedAt); err != nil {
@@ -211,16 +211,7 @@ func (s *Store) ListRipples(botID string, filter RippleListFilter) ([]Ripple, er
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := []Ripple{}
-	for rows.Next() {
-		r, err := scanRippleRow(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return scanAllRows(rows, scanRippleRow, 8)
 }
 func (s *Store) ListRipplesWithTargetWorktree() ([]Ripple, error) {
 	if s == nil || s.reader() == nil {
@@ -235,20 +226,16 @@ func (s *Store) ListRipplesWithTargetWorktree() ([]Ripple, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := []Ripple{}
-	for rows.Next() {
-		r, err := scanRippleRow(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return scanAllRows(rows, scanRippleRow, 8)
 }
 func (s *Store) ListRippleMembers(rippleID string) ([]BotTask, error) {
 	if s == nil || s.reader() == nil {
 		return []BotTask{}, nil
+	}
+	rid := strings.TrimSpace(rippleID)
+	cached, ver, hit := s.rippleMembersCache.get(rid)
+	if hit {
+		return cloneBotTasks(cached), nil
 	}
 	rows, err := s.reader().Query(
 		`
@@ -257,21 +244,17 @@ func (s *Store) ListRippleMembers(rippleID string) ([]BotTask, error) {
 		WHERE ripple_id = ?
 		ORDER BY created_at ASC, rowid ASC
 	`,
-		strings.TrimSpace(rippleID),
+		rid,
 	)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := []BotTask{}
-	for rows.Next() {
-		t, err := scanBotTaskRow(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, t)
+	out, err := scanAllRows(rows, scanBotTaskRow, 8)
+	if err != nil {
+		return nil, err
 	}
-	return out, rows.Err()
+	s.rippleMembersCache.put(rid, ver, cloneBotTasks(out), 128)
+	return out, nil
 }
 func (s *Store) GetRippleMemberByAlias(rippleID, alias string) (BotTask, bool, error) {
 	if s == nil || s.reader() == nil {

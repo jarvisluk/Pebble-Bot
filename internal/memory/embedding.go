@@ -396,6 +396,7 @@ func (s *Store) invalidateVecCache() {
 	s.vecCache, s.metaCache = nil, nil
 	s.sessionVecGen++
 	s.sessionVecCache, s.searchCache, s.searchCacheOverflow = nil, nil, false
+	s.snapshotCache = nil
 	s.vecCacheMu.Unlock()
 	if stats := s.searchCacheStats(); stats != nil {
 		stats.invalidations.Add(1)

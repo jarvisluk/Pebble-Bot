@@ -1,0 +1,173 @@
+package state
+
+import (
+	"database/sql"
+	"maps"
+	"strings"
+	"sync"
+	"sync/atomic"
+)
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+type sqlExecutor interface {
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+type sqlRowQuerier interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+func scanAllRows[T any](rows *sql.Rows, scan func(rowScanner) (T, error), initCap int) ([]T, error) {
+	defer rows.Close()
+	out := make([]T, 0, initCap)
+	for rows.Next() {
+		item, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+type optVal[T any] struct {
+	val T
+	ok  bool
+}
+
+type versionedCacheEntry[V any] struct {
+	ver uint64
+	val V
+}
+
+// versionedCache is a lock-free-invalidated read-through cache.
+// Any writer calls bump() after committing to SQLite; readers capture the
+// generation before querying and only populate the cache if no write raced.
+type versionedCache[K comparable, V any] struct {
+	ver atomic.Uint64
+	mu  sync.RWMutex
+	m   map[K]versionedCacheEntry[V]
+}
+
+func (c *versionedCache[K, V]) bump() {
+	c.ver.Add(1)
+}
+
+func (c *versionedCache[K, V]) get(key K) (V, uint64, bool) {
+	ver := c.ver.Load() + 1
+	c.mu.RLock()
+	ent, ok := c.m[key]
+	c.mu.RUnlock()
+	if ok && ent.ver == ver {
+		return ent.val, ver, true
+	}
+	var zero V
+	return zero, ver, false
+}
+
+func (c *versionedCache[K, V]) put(key K, ver uint64, val V, maxEntries int) {
+	if c.ver.Load()+1 != ver {
+		return
+	}
+	c.mu.Lock()
+	if c.ver.Load()+1 == ver {
+		if c.m == nil || len(c.m) >= maxEntries {
+			c.m = make(map[K]versionedCacheEntry[V], min(maxEntries, 16))
+		}
+		c.m[key] = versionedCacheEntry[V]{ver: ver, val: val}
+	}
+	c.mu.Unlock()
+}
+
+type harnessBindingCacheKey struct {
+	ownerKind string
+	ownerID   string
+	harness   string
+}
+
+type pushDevicesSnapshot struct {
+	list []PushDevice
+	byID map[string]PushDevice
+}
+
+func clonePushDevice(d PushDevice) PushDevice {
+	if d.ActivityTokens != nil {
+		d.ActivityTokens = maps.Clone(d.ActivityTokens)
+	} else {
+		d.ActivityTokens = make(map[string]string)
+	}
+	return d
+}
+
+func clonePushDevices(in []PushDevice) []PushDevice {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]PushDevice, len(in))
+	for i, d := range in {
+		out[i] = clonePushDevice(d)
+	}
+	return out
+}
+
+func cloneAnyValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		cp := make(map[string]any, len(x))
+		for k, val := range x {
+			cp[k] = cloneAnyValue(val)
+		}
+		return cp
+	case []any:
+		cp := make([]any, len(x))
+		for i, val := range x {
+			cp[i] = cloneAnyValue(val)
+		}
+		return cp
+	default:
+		return v
+	}
+}
+
+func cloneStageRef(ref *StageRef) *StageRef {
+	if ref == nil {
+		return nil
+	}
+	cp := *ref
+	if ref.Closable != nil {
+		b := *ref.Closable
+		cp.Closable = &b
+	}
+	if len(ref.Payload) > 0 {
+		p := make(map[string]any, len(ref.Payload))
+		for k, v := range ref.Payload {
+			p[k] = cloneAnyValue(v)
+		}
+		cp.Payload = p
+	}
+	return &cp
+}
+
+func routineErrCacheKey(botID string, routineIDs, watchRoutineIDs []string) string {
+	var b strings.Builder
+	b.Grow(len(botID) + 2 + len(routineIDs)*12 + len(watchRoutineIDs)*12)
+	b.WriteString(botID)
+	b.WriteByte(0)
+	for i, id := range routineIDs {
+		if i > 0 {
+			b.WriteByte(1)
+		}
+		b.WriteString(id)
+	}
+	b.WriteByte(0)
+	for i, id := range watchRoutineIDs {
+		if i > 0 {
+			b.WriteByte(1)
+		}
+		b.WriteString(id)
+	}
+	return b.String()
+}

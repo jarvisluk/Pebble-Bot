@@ -28,6 +28,10 @@ func (s *Store) GetBotHostAffinity(botID string) (BotHostAffinity, bool, error) 
 	if botID == "" {
 		return BotHostAffinity{}, false, nil
 	}
+	cached, ver, hit := s.hostAffinityCache.get(botID)
+	if hit {
+		return cached.val, cached.ok, nil
+	}
 	var rec BotHostAffinity
 	err := s.reader().QueryRow(`
 		SELECT bot_id, host_id, last_run_at, source, updated_at
@@ -35,6 +39,7 @@ func (s *Store) GetBotHostAffinity(botID string) (BotHostAffinity, bool, error) 
 		WHERE bot_id = ?
 	`, botID).Scan(&rec.BotID, &rec.HostID, &rec.LastRunAt, &rec.Source, &rec.UpdatedAt)
 	if err == sql.ErrNoRows {
+		s.hostAffinityCache.put(botID, ver, optVal[BotHostAffinity]{}, 128)
 		return BotHostAffinity{}, false, nil
 	}
 	if err != nil {
@@ -45,6 +50,7 @@ func (s *Store) GetBotHostAffinity(botID string) (BotHostAffinity, bool, error) 
 	rec.LastRunAt = NormalizeTimestampUTC(rec.LastRunAt)
 	rec.Source = strings.TrimSpace(rec.Source)
 	rec.UpdatedAt = NormalizeTimestampUTC(rec.UpdatedAt)
+	s.hostAffinityCache.put(botID, ver, optVal[BotHostAffinity]{val: rec, ok: true}, 128)
 	return rec, true, nil
 }
 
@@ -82,6 +88,9 @@ func (s *Store) UpsertBotHostAffinity(rec BotHostAffinity) (bool, error) {
 		return false, err
 	}
 	affected, _ := res.RowsAffected()
+	if affected > 0 {
+		s.hostAffinityCache.bump()
+	}
 	return affected > 0, nil
 }
 

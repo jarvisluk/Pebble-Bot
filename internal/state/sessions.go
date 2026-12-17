@@ -16,18 +16,26 @@ const sessionSelectCols = `
 `
 
 func (s *Store) Get(botID string) (SessionRecord, bool) {
-	row := s.reader().QueryRow(`
-		SELECT `+sessionSelectCols+`
-		FROM sessions
-		WHERE bot_id = ? AND status = 'active'
-		ORDER BY `+activeSessionOrderSQL+`
-		LIMIT 1
-	`, botID)
-	rec, err := scanSessionRow(row)
-	if err != nil {
-		return SessionRecord{}, false
+	if cached, ver, hit := s.activeSessionCache.get(botID); hit {
+		return cached.val, cached.ok
+	} else {
+		row := s.reader().QueryRow(`
+			SELECT `+sessionSelectCols+`
+			FROM sessions
+			WHERE bot_id = ? AND status = 'active'
+			ORDER BY `+activeSessionOrderSQL+`
+			LIMIT 1
+		`, botID)
+		rec, err := scanSessionRow(row)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				s.activeSessionCache.put(botID, ver, optVal[SessionRecord]{}, 128)
+			}
+			return SessionRecord{}, false
+		}
+		s.activeSessionCache.put(botID, ver, optVal[SessionRecord]{val: rec, ok: true}, 128)
+		return rec, true
 	}
-	return rec, true
 }
 func (s *Store) GetSessionByID(sessionID string) (SessionRecord, bool) {
 	if sessionID = strings.TrimSpace(sessionID); sessionID == "" {
@@ -222,6 +230,7 @@ func (s *Store) SwitchActiveSessionHarness(botID, prevHarness, nextHarness, next
 		if err := tx.Commit(); err != nil {
 			return SessionRecord{}, false, err
 		}
+		s.activeSessionCache.bump()
 		return existing, true, nil
 	}
 	updated, err := switchSessionHarnessTx(tx, existing, prevHarness, nextHarness, nextModel, localHost, now)
@@ -231,6 +240,8 @@ func (s *Store) SwitchActiveSessionHarness(botID, prevHarness, nextHarness, next
 	if err := tx.Commit(); err != nil {
 		return SessionRecord{}, false, err
 	}
+	s.activeSessionCache.bump()
+	s.bindingCache.bump()
 	return updated, true, nil
 }
 func (s *Store) ClearSessionHarnessRuntime(sessionID, harness string) error {
@@ -284,7 +295,12 @@ func (s *Store) ClearSessionHarnessRuntimeWithReason(sessionID, harness string, 
 	`, sessionID, harness); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.activeSessionCache.bump()
+	s.bindingCache.bump()
+	return nil
 }
 func (s *Store) InvalidateActiveSessionModelContext(botID string) error {
 	if s == nil || s.db == nil {
@@ -298,6 +314,9 @@ func (s *Store) InvalidateActiveSessionModelContext(botID string) error {
 		SET last_context_window_tokens = 0, last_cache_touch_at = '', last_cache_ttl_sec = 0
 		WHERE bot_id = ? AND status = 'active'
 	`, botID)
+	if err == nil {
+		s.activeSessionCache.bump()
+	}
 	return err
 }
 func (s *Store) EnsureActiveSession(botID, harness, model string) (SessionRecord, error) {
@@ -328,6 +347,8 @@ func (s *Store) EnsureActiveSession(botID, harness, model string) (SessionRecord
 			if err := tx.Commit(); err != nil {
 				return SessionRecord{}, err
 			}
+			s.activeSessionCache.bump()
+			s.bindingCache.bump()
 			return updated, nil
 		}
 		if (existing.Harness == "" && harness != "") || (existing.TurnCount == 0 && existing.RuntimeSessionID == "" && model != "" && existing.Model != model) {
@@ -343,6 +364,7 @@ func (s *Store) EnsureActiveSession(botID, harness, model string) (SessionRecord
 		if err := tx.Commit(); err != nil {
 			return SessionRecord{}, err
 		}
+		s.activeSessionCache.bump()
 		return existing, nil
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return SessionRecord{}, err
@@ -357,6 +379,7 @@ func (s *Store) EnsureActiveSession(botID, harness, model string) (SessionRecord
 	if err := tx.Commit(); err != nil {
 		return SessionRecord{}, err
 	}
+	s.activeSessionCache.bump()
 	return SessionRecord{ID: hubID, BotID: botID, SessionID: hubID, Harness: harness, Model: model, Status: "active", OwnerHost: localHost, CreatedAt: now, LastActiveAt: now}, nil
 }
 func (s *Store) LatestArchivedSession(botID string) (SessionRecord, bool) {
@@ -413,6 +436,7 @@ func (s *Store) RecordTurn(botID, runtimeSessionID string, costUSD float64) (Ses
 			if err := tx.Commit(); err != nil {
 				return SessionRecord{}, err
 			}
+			s.activeSessionCache.bump()
 			existing.RuntimeSessionID = nextRuntime
 			existing.SessionID = nonEmpty(nextRuntime, existing.ID)
 			existing.LastActiveAt = now
@@ -443,6 +467,7 @@ func (s *Store) RecordTurn(botID, runtimeSessionID string, costUSD float64) (Ses
 	if err := tx.Commit(); err != nil {
 		return SessionRecord{}, err
 	}
+	s.activeSessionCache.bump()
 	return SessionRecord{ID: hubID, BotID: botID, SessionID: nonEmpty(runtimeSessionID, hubID), RuntimeSessionID: runtimeSessionID, Status: "active", OwnerHost: localHost, CreatedAt: now, LastActiveAt: now, LastCacheTouchAt: now, TurnCount: 1, TotalCostUSD: cost}, nil
 }
 func recordTurnDetailTx(tx *sql.Tx, sessionID string, upd TurnRecordUpdate, localHost string) (SessionRecord, error) {
@@ -579,6 +604,7 @@ func (s *Store) RecordTurnDetail(sessionID string, upd TurnRecordUpdate) (Sessio
 	if err := tx.Commit(); err != nil {
 		return SessionRecord{}, err
 	}
+	s.activeSessionCache.bump()
 	return rec, nil
 }
 func (s *Store) ArchiveActive(botID, status, lastError, handoffNote string) (SessionRecord, bool, error) {
@@ -624,6 +650,7 @@ func (s *Store) ArchiveActive(botID, status, lastError, handoffNote string) (Ses
 	if err := tx.Commit(); err != nil {
 		return SessionRecord{}, false, err
 	}
+	s.activeSessionCache.bump()
 	if prev.Status = status; lastError != "" {
 		prev.LastError = lastError
 	}
@@ -680,6 +707,7 @@ func (s *Store) ArchiveSessionByID(sessionID, status, lastError, handoffNote str
 	if err := tx.Commit(); err != nil {
 		return SessionRecord{}, false, err
 	}
+	s.activeSessionCache.bump()
 	return prev, true, nil
 }
 func (s *Store) Reset(botID string) (SessionRecord, bool, error) {
@@ -1099,5 +1127,6 @@ func (s *Store) ImportSessions(rows []SyncSessionRow) (int, error) {
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
+	s.activeSessionCache.bump()
 	return applied, nil
 }

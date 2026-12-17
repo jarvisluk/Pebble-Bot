@@ -164,5 +164,9 @@ func (s *Store) PurgeBotData(botID string) error {
 	s.bumpBotMessageVersion(botID)
 	s.bumpTaskVersion()
 	s.bumpDeliveryVersion()
+	s.activeSessionCache.bump()
+	s.bindingCache.bump()
+	s.routineErrCache.bump()
+	s.latestStageCache.bump()
 	return nil
 }

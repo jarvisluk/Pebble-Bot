@@ -100,18 +100,28 @@ type taskListCacheEntry struct {
 	tasks []BotTask
 }
 
-func (s *Store) bumpTaskVersion() { zzIf(s != nil, func() { s.taskVer.Add(1) }) }
+func (s *Store) bumpTaskVersion() {
+	if s == nil {
+		return
+	}
+	s.taskVer.Add(1)
+	s.taskByIDCache.bump()
+	s.rippleMembersCache.bump()
+}
+func cloneBotTask(t BotTask) BotTask {
+	zzIf(len(t.DependsOn) > 0, func() { t.DependsOn = append([]string(nil), t.DependsOn...) })
+	zzIf(len(t.Tools) > 0, func() { t.Tools = append([]string(nil), t.Tools...) })
+	zzIf(len(t.QueuedItems) > 0, func() { t.QueuedItems = append([]QueuedItem(nil), t.QueuedItems...) })
+	if t.Placement != nil {
+		cp := *t.Placement
+		t.Placement = &cp
+	}
+	return t
+}
 func cloneBotTasks(in []BotTask) []BotTask {
 	out := make([]BotTask, len(in))
 	for i, t := range in {
-		zzIf(len(t.DependsOn) > 0, func() { t.DependsOn = append([]string(nil), t.DependsOn...) })
-		zzIf(len(t.Tools) > 0, func() { t.Tools = append([]string(nil), t.Tools...) })
-		zzIf(len(t.QueuedItems) > 0, func() { t.QueuedItems = append([]QueuedItem(nil), t.QueuedItems...) })
-		if t.Placement != nil {
-			cp := *t.Placement
-			t.Placement = &cp
-		}
-		out[i] = t
+		out[i] = cloneBotTask(t)
 	}
 	return out
 }
@@ -167,7 +177,7 @@ func decodeStringSliceJSON(raw string) []string {
 	}
 	return out
 }
-func scanBotTaskRow(scanner interface{ Scan(...any) error }) (BotTask, error) {
+func scanBotTaskRow(scanner rowScanner) (BotTask, error) {
 	var t BotTask
 	var depsJSON, toolsJSON string
 	if err := scanner.Scan(&t.ID, &t.BotID, &t.Kind, &t.Title, &t.Prompt, &t.Status, &t.DeviceID, &t.Harness, &t.Model, &t.PermissionMode, &t.Workdir, &t.WorkspaceID, &t.ProjectID, &t.Isolation, &t.WorktreeBranch, &t.WorktreePath, &t.CheckpointRef, &t.BaseRef, &t.RippleID, &t.Alias, &t.Role, &t.GroupName, &t.LastReadSeq, &t.ForkedFrom, &t.DispatchSeq, &t.Delivery, &t.ReplyToBotID, &t.ReplyDelivery, &depsJSON, &t.ParentTaskID, &t.RoutineID, &t.RoutineName, &t.Trigger, &t.SlotKey, &t.RuntimeSessionID, &t.Output, &t.Error, &toolsJSON, &t.DurationMs, &t.CostUSD, &t.InputTokens, &t.OutputTokens, &t.LastContextTokens, &t.LastContextWindowTokens, &t.CreatedAt, &t.StartedAt, &t.FinishedAt, &t.InjectedAt); err != nil {
@@ -209,14 +219,24 @@ func (s *Store) GetBotTask(taskID string) (BotTask, bool, error) {
 	if s == nil || s.reader() == nil {
 		return BotTask{}, false, errors.New("state store unavailable")
 	}
-	row := s.reader().QueryRow(`SELECT `+botTaskSelectCols+` FROM bot_tasks WHERE id = ?`, strings.TrimSpace(taskID))
+	id := strings.TrimSpace(taskID)
+	cached, ver, hit := s.taskByIDCache.get(id)
+	if hit {
+		if !cached.ok {
+			return BotTask{}, false, nil
+		}
+		return cloneBotTask(cached.val), true, nil
+	}
+	row := s.reader().QueryRow(`SELECT `+botTaskSelectCols+` FROM bot_tasks WHERE id = ?`, id)
 	t, err := scanBotTaskRow(row)
 	if errors.Is(err, sql.ErrNoRows) {
+		s.taskByIDCache.put(id, ver, optVal[BotTask]{}, 256)
 		return BotTask{}, false, nil
 	}
 	if err != nil {
 		return BotTask{}, false, err
 	}
+	s.taskByIDCache.put(id, ver, optVal[BotTask]{val: cloneBotTask(t), ok: true}, 256)
 	return t, true, nil
 }
 func (s *Store) UpdateBotTask(t BotTask) error {
@@ -333,16 +353,7 @@ func (s *Store) ListBotTasksWithWorktree(botID string) ([]BotTask, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := []BotTask{}
-	for rows.Next() {
-		t, err := scanBotTaskRow(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, t)
-	}
-	return out, rows.Err()
+	return scanAllRows(rows, scanBotTaskRow, 8)
 }
 func (s *Store) ListDistinctKnownRepoDirs(limit int) ([]string, error) {
 	if s == nil || s.reader() == nil {
@@ -474,16 +485,8 @@ func (s *Store) ListBotTasks(botID string, filter TaskListFilter) ([]BotTask, er
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := []BotTask{}
-	for rows.Next() {
-		t, err := scanBotTaskRow(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, t)
-	}
-	if err := rows.Err(); err != nil {
+	out, err := scanAllRows(rows, scanBotTaskRow, min(limit, 32))
+	if err != nil {
 		return nil, err
 	}
 	if ver > 0 && s.taskVer.Load() == ver {
@@ -970,14 +973,5 @@ func (s *Store) ListPendingTaskReceipts(botID string, limit int) ([]BotTask, err
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []BotTask
-	for rows.Next() {
-		t, err := scanBotTaskRow(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, t)
-	}
-	return out, rows.Err()
+	return scanAllRows(rows, scanBotTaskRow, limit)
 }

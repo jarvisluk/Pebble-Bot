@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -225,7 +226,7 @@ func (s *Store) IndexSessionTurns(ctx context.Context, botID, sessionID string, 
 	}
 	order, byKey := make([]string, 0, len(msgs)), make(map[string]*turnDoc, len(msgs))
 	for _, m := range msgs {
-		key := m.sessionID + "#" + itoa(m.turn)
+		key := m.sessionID + "#" + strconv.Itoa(m.turn)
 		zzIf(m.turn <= 0, func() { key = m.sessionID + ":" + m.msgUID })
 		doc, ok := byKey[key]
 		if !ok {
@@ -378,13 +379,7 @@ func scanSessionVecCache(snap *sessionVecCacheSnapshot, qVec []float32, qNorm fl
 	zzIf(botID == "*", func() { botID = "" })
 	sid, exSid, after, before := strings.TrimSpace(opts.SessionID), strings.TrimSpace(opts.ExcludeSessionID), strings.TrimSpace(opts.After), strings.TrimSpace(opts.Before)
 	hasSQLFilters := botID != "" || len(opts.ExcludedBotIDs) > 0 || sid != "" || exSid != "" || after != "" || before != ""
-	var excludedBots map[string]struct{}
-	if len(opts.ExcludedBotIDs) > 0 {
-		excludedBots = make(map[string]struct{}, len(opts.ExcludedBotIDs))
-		for _, id := range opts.ExcludedBotIDs {
-			excludedBots[id] = struct{}{}
-		}
-	}
+	excludedBots := toStringSet(opts.ExcludedBotIDs, false)
 	var hits []SessionVectorHit
 	matched := 0
 	for i := range snap.entries {
@@ -433,14 +428,7 @@ func scanSessionVecCache(snap *sessionVecCacheSnapshot, qVec []float32, qNorm fl
 	if !snap.complete && hasSQLFilters && matched < sessionTurnEmbedScanCap {
 		return nil, false
 	}
-	sort.Slice(hits, func(i, j int) bool {
-		if hits[i].Score != hits[j].Score {
-			return hits[i].Score > hits[j].Score
-		}
-		return hits[i].CreatedAt > hits[j].CreatedAt
-	})
-	zzIf(len(hits) > limit, func() { hits = hits[:limit] })
-	return hits, true
+	return sortAndCapSessionHits(hits, limit), true
 }
 func (s *Store) searchHistoryVectorSQL(ctx context.Context, model string, qVec []float32, qNorm float64, opts SessionVectorSearchOpts, limit int, minScore float64) ([]SessionVectorHit, error) {
 	where, args := []string{"e.model = ?"}, []any{model}
@@ -508,14 +496,19 @@ func (s *Store) searchHistoryVectorSQL(ctx context.Context, model string, qVec [
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	return sortAndCapSessionHits(hits, limit), nil
+}
+func sortAndCapSessionHits(hits []SessionVectorHit, limit int) []SessionVectorHit {
 	sort.Slice(hits, func(i, j int) bool {
 		if hits[i].Score != hits[j].Score {
 			return hits[i].Score > hits[j].Score
 		}
 		return hits[i].CreatedAt > hits[j].CreatedAt
 	})
-	zzIf(len(hits) > limit, func() { hits = hits[:limit] })
-	return hits, nil
+	if len(hits) > limit {
+		hits = hits[:limit]
+	}
+	return hits
 }
 func PreRecallMinScore() float64 { return sessionTurnPreRecallMinSim }
 func trimRunesCompact(s string, maxRunes int) string {
@@ -524,23 +517,4 @@ func trimRunesCompact(s string, maxRunes int) string {
 	}
 	runes := []rune(s)
 	return strings.TrimSpace(string(runes[:maxRunes])) + "..."
-}
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	neg := n < 0
-	zzIf(neg, func() { n = -n })
-	var buf [20]byte
-	i := len(buf)
-	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
-	}
-	if neg {
-		i--
-		buf[i] = '-'
-	}
-	return string(buf[i:])
 }

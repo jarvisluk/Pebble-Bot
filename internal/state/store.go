@@ -2,10 +2,8 @@ package state
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -157,6 +155,16 @@ type Store struct {
 	meshCleanupMu                                 sync.Mutex
 	pushDevicesDirty                              atomic.Bool
 	clusterManifestDirty                          atomic.Bool
+	metaCache                                     versionedCache[string, string]
+	activeSessionCache                            versionedCache[string, optVal[SessionRecord]]
+	bindingCache                                  versionedCache[harnessBindingCacheKey, optVal[HarnessBinding]]
+	pushListCache                                 versionedCache[struct{}, pushDevicesSnapshot]
+	taskByIDCache                                 versionedCache[string, optVal[BotTask]]
+	rippleMembersCache                            versionedCache[string, []BotTask]
+	routineErrCache                               versionedCache[string, int]
+	latestStageCache                              versionedCache[string, *StageRef]
+	hostAffinityCache                             versionedCache[string, optVal[BotHostAffinity]]
+	scopedTokenCache                              versionedCache[string, optVal[BotScopedTokenRecord]]
 	vaultAuditWrites                              atomic.Uint64
 	vaultRecVer                                   atomic.Uint64
 }
@@ -246,5 +254,3 @@ func (s *Store) Close() error {
 	}
 	return errors.Join(readErr, writeErr)
 }
-
-var _, _ = os.ErrNotExist, json.Marshal

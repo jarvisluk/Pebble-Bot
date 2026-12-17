@@ -464,6 +464,7 @@ func (b *EventLogBridge) AppendAndRecordTaskEvent(ctx context.Context, taskID, b
 	if _, err := b.store.db.ExecContext(ctx, `INSERT OR IGNORE INTO meta(key, value) VALUES (?, ?)`, taskEventMetaPrefix+ev.IDHex(), b.originHost); err != nil {
 		return saved, ev, fmt.Errorf("record task event dedup marker: %w", err)
 	}
+	b.store.metaCache.bump()
 	return saved, ev, nil
 }
 func (b *EventLogBridge) ReplayTaskEvents(ctx context.Context, taskID string, afterHLC eventlog.HLC, limit int) (ReplayTaskEventsResult, error) {
@@ -566,6 +567,7 @@ func (b *EventLogBridge) ReplayTaskEventSlice(ctx context.Context, events []even
 	if err := tx.Commit(); err != nil {
 		return res, err
 	}
+	b.store.metaCache.bump()
 	return res, nil
 }
 func marshalTaskEventPayloadWithOrigin(payload any, originHost string) string {
