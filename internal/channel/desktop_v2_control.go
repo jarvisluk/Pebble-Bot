@@ -1373,11 +1373,19 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 				continue
 			}
 			if peerMode && !s.peerDesktopControlAllowed() {
+				if b := s.DesktopMeshBridge(); b != nil {
+					b.inputDenied.Add(1)
+				}
 				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodePeerControlDisabled, Error: V2ErrorMessage(ErrCodePeerControlDisabled)})
 				continue
 			}
 			effectiveClientID := resolveClientID(msg.ClientID)
 			if err := s.desktopCoord().AllowManualInput(coordTarget, effectiveClientID); err != nil {
+				if peerMode {
+					if b := s.DesktopMeshBridge(); b != nil {
+						b.inputDenied.Add(1)
+					}
+				}
 				code := mapDesktopErrorCode(err)
 				code = cmp.Or(code, errCodeControlHeld)
 				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: code, Error: v2ErrorDetail(code, err)})
@@ -1385,7 +1393,16 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 			}
 			ev := v2EventToUnified(*msg.Event, getMetrics())
 			if !dispatcher.Enqueue(msg.ID, ev) {
+				if peerMode {
+					if b := s.DesktopMeshBridge(); b != nil {
+						b.inputDenied.Add(1)
+					}
+				}
 				_ = writeJSONMsg(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputOverloaded, Error: V2ErrorMessage(ErrCodeInputOverloaded)})
+			} else if peerMode {
+				if b := s.DesktopMeshBridge(); b != nil {
+					b.inputHandled.Add(1)
+				}
 			}
 		case "clipboard_get":
 			if peerMode && !s.peerDesktopViewAllowed() {

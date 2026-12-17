@@ -572,6 +572,8 @@ type V2InputEvent struct {
 	ToX         *float64 `json:"toX,omitempty"`
 	ToY         *float64 `json:"toY,omitempty"`
 	Button      string   `json:"button,omitempty"`
+	Buttons     uint8    `json:"buttons,omitempty"`
+	ButtonsSet  bool     `json:"buttonsSet,omitempty"`
 	ClickCount  int      `json:"clickCount,omitempty"`
 	DX          float64  `json:"dx,omitempty"`
 	DY          float64  `json:"dy,omitempty"`
@@ -641,6 +643,8 @@ func (ev V2InputEvent) ToUnifiedInput(m V2DisplayMetrics) desktop.UnifiedInput {
 	out := desktop.UnifiedInput{
 		Kind:        ev.Kind,
 		Button:      ev.Button,
+		Buttons:     ev.Buttons,
+		ButtonsSet:  ev.ButtonsSet,
 		ClickCount:  ev.ClickCount,
 		DX:          ev.DX,
 		DY:          ev.DY,

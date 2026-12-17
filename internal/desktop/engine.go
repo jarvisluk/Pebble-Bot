@@ -78,6 +78,8 @@ type UnifiedInput struct {
 	ToNX        *float64 `json:"toNX,omitempty"`
 	ToNY        *float64 `json:"toNY,omitempty"`
 	Button      string   `json:"button,omitempty"`
+	Buttons     uint8    `json:"buttons,omitempty"`
+	ButtonsSet  bool     `json:"buttonsSet,omitempty"`
 	ClickCount  int      `json:"clickCount,omitempty"`
 	DX          float64  `json:"dx,omitempty"`
 	DY          float64  `json:"dy,omitempty"`
@@ -102,6 +104,27 @@ type UnifiedInput struct {
 	Text        string   `json:"text,omitempty"`
 	WindowID    string   `json:"windowId,omitempty"`
 	App         string   `json:"app,omitempty"`
+}
+
+// SimulatedMouseEvent captures a native mouse event emitted during testing.
+type SimulatedMouseEvent struct {
+	Action      string
+	X, Y        float64
+	Button      int
+	ClickCount  int
+	EventNumber int64
+}
+
+var simulateMacMouseSequenceHook func(ctx context.Context, events []UnifiedInput) ([]SimulatedMouseEvent, error)
+
+// SimulateMacMouseSequenceForTest runs events through the darwin native mouse injector
+// with a mocked CGEvent sink. Returns supported=false on non-darwin platforms.
+func SimulateMacMouseSequenceForTest(ctx context.Context, events []UnifiedInput) ([]SimulatedMouseEvent, bool, error) {
+	if simulateMacMouseSequenceHook == nil {
+		return nil, false, nil
+	}
+	rec, err := simulateMacMouseSequenceHook(ctx, events)
+	return rec, true, err
 }
 
 var ErrScreenRecordingDenied = errors.New("macOS Screen Recording permission is denied; allow Pebble in System Settings -> Privacy & Security -> Screen & System Audio Recording and retry")

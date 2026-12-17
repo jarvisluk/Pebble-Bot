@@ -414,10 +414,55 @@ func injectMacOSNativeInput(ctx context.Context, ev UnifiedInput) error {
 		flags := macModifierFlags(mods)
 		switch kind {
 		case "move":
+			var missingDown, missingUp uint8
+			if ev.ButtonsSet || ev.Buttons != 0 {
+				wantHeld := ev.Buttons & 0x1F
+				curHeld := globalMacInputState.heldButtons
+				if wantHeld != curHeld {
+					missingDown = wantHeld &^ curHeld
+					missingUp = curHeld &^ wantHeld
+					globalMacInputState.heldButtons = wantHeld
+					if missingDown != 0 {
+						globalMacInputState.dragEventNum++
+						if globalMacInputState.dragClickCount < 1 {
+							globalMacInputState.dragClickCount = 1
+						}
+					}
+					if wantHeld == 0 {
+						globalMacInputState.dragClickCount = 0
+					}
+				}
+			}
 			dragBtn, dragging := macActiveDragButton(globalMacInputState.heldButtons)
 			evNum := globalMacInputState.dragEventNum
 			dragClicks := globalMacInputState.dragClickCount
 			globalMacInputState.mu.Unlock()
+			if missingUp != 0 || missingDown != 0 {
+				btnBits := [5]struct {
+					bit  uint8
+					code int
+				}{
+					{1 << 0, macBtnLeft},
+					{1 << 1, macBtnRight},
+					{1 << 2, macBtnMiddle},
+					{1 << 3, macBtnBack},
+					{1 << 4, macBtnForward},
+				}
+				for _, b := range btnBits {
+					if missingUp&b.bit != 0 {
+						if err := postMacMouseEvent(ops, ev, macMouseUp, x, y, b.code, 1, evNum, 0, 0, flags); err != nil {
+							return err
+						}
+					}
+				}
+				for _, b := range btnBits {
+					if missingDown&b.bit != 0 {
+						if err := postMacMouseEvent(ops, ev, macMouseDown, x, y, b.code, 1, evNum, 0, 0, flags); err != nil {
+							return err
+						}
+					}
+				}
+			}
 			if dragging {
 				return postMacMouseEvent(ops, ev, macMouseDrag, x, y, dragBtn, dragClicks, evNum, deltaX, deltaY, flags)
 			}
@@ -835,5 +880,61 @@ func setModField(m *keyModifiers, modName string, val bool) {
 		m.Alt = val
 	case "Meta":
 		m.Meta = val
+	}
+}
+
+func macActionName(action int) string {
+	switch action {
+	case macMouseDown:
+		return "down"
+	case macMouseUp:
+		return "up"
+	case macMouseDrag:
+		return "drag"
+	default:
+		return "move"
+	}
+}
+
+func init() {
+	simulateMacMouseSequenceHook = func(ctx context.Context, events []UnifiedInput) ([]SimulatedMouseEvent, error) {
+		var recorded []SimulatedMouseEvent
+		var recMu sync.Mutex
+		macNativeOpsMu.Lock()
+		orig := macNativeOps
+		macNativeOps = macNativeInputOps{
+			axTrusted: func() bool { return true },
+			postMouse: func(action int, x, y float64, button, clickCount int, eventNumber, _, _ int64, _ uint64) error {
+				recMu.Lock()
+				recorded = append(recorded, SimulatedMouseEvent{
+					Action:      macActionName(action),
+					X:           x,
+					Y:           y,
+					Button:      button,
+					ClickCount:  clickCount,
+					EventNumber: eventNumber,
+				})
+				recMu.Unlock()
+				return nil
+			},
+			postScroll: func(_, _ int32, _ int, _ uint64) error { return nil },
+			postKey:    func(_ uint16, _ bool, _ uint64) error { return nil },
+		}
+		macNativeOpsMu.Unlock()
+		invalidateAccessibilityCache()
+		resetMacInputState()
+		defer func() {
+			macNativeOpsMu.Lock()
+			macNativeOps = orig
+			macNativeOpsMu.Unlock()
+			invalidateAccessibilityCache()
+			resetMacInputState()
+		}()
+		for _, ev := range events {
+			if err := injectMacOSNativeInput(ctx, ev); err != nil {
+				return recorded, err
+			}
+		}
+		return recorded, nil
 	}
 }

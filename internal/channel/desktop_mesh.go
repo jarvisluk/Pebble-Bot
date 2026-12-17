@@ -6,8 +6,10 @@ import (
 	"bot-hub/internal/mesh"
 	"cmp"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -20,6 +22,356 @@ type MeshDesktopInputEnvelope struct {
 	ClientID string                `json:"clientId,omitempty"`
 	Event    *V2InputEvent         `json:"event,omitempty"`
 	Unified  *desktop.UnifiedInput `json:"unified,omitempty"`
+}
+
+const (
+	// MeshHIDBinaryMagic identifies compact binary HID frames on the mesh datagram fastpath.
+	// Distinct from JSON ('{' = 0x7B) so older peers sending JSON remain 100% compatible.
+	MeshHIDBinaryMagic       uint8 = 0xBD
+	MeshHIDBinaryVersion     uint8 = 0x01
+	MeshHIDBinaryHeaderLen         = 28
+	MeshHIDBinaryMaxClientID       = 64
+	MeshHIDBinaryMaxFrameLen       = MeshHIDBinaryHeaderLen + MeshHIDBinaryMaxClientID
+
+	meshHIDKindMove  uint8 = 1
+	meshHIDKindDown  uint8 = 2
+	meshHIDKindUp    uint8 = 3
+	meshHIDKindWheel uint8 = 4
+
+	meshHIDFlagHasXY             uint8 = 1 << 0
+	meshHIDFlagNormalized        uint8 = 1 << 1
+	meshHIDFlagRelative          uint8 = 1 << 2
+	meshHIDFlagButtonsSet        uint8 = 1 << 3
+	meshHIDFlagScrollUnitLine    uint8 = 1 << 4
+	meshHIDFlagDeltaIsWheelDelta uint8 = 1 << 5
+
+	meshHIDBtnNone    uint8 = 0
+	meshHIDBtnLeft    uint8 = 1
+	meshHIDBtnRight   uint8 = 2
+	meshHIDBtnMiddle  uint8 = 3
+	meshHIDBtnBack    uint8 = 4
+	meshHIDBtnForward uint8 = 5
+
+	meshHIDModShift uint8 = 1 << 0
+	meshHIDModCtrl  uint8 = 1 << 1
+	meshHIDModAlt   uint8 = 1 << 2
+	meshHIDModMeta  uint8 = 1 << 3
+)
+
+func IsMeshHIDBinaryFrame(raw []byte) bool {
+	return len(raw) >= MeshHIDBinaryHeaderLen && raw[0] == MeshHIDBinaryMagic
+}
+
+func meshHIDKindCode(kind string) uint8 {
+	switch kind {
+	case "move", "mouse_move", "mousemove":
+		return meshHIDKindMove
+	case "down", "mouse_down", "mousedown":
+		return meshHIDKindDown
+	case "up", "mouse_up", "mouseup":
+		return meshHIDKindUp
+	case "wheel", "scroll":
+		return meshHIDKindWheel
+	}
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "move", "mouse_move", "mousemove":
+		return meshHIDKindMove
+	case "down", "mouse_down", "mousedown":
+		return meshHIDKindDown
+	case "up", "mouse_up", "mouseup":
+		return meshHIDKindUp
+	case "wheel", "scroll":
+		return meshHIDKindWheel
+	default:
+		return 0
+	}
+}
+
+func meshHIDKindName(code uint8) string {
+	switch code {
+	case meshHIDKindMove:
+		return "move"
+	case meshHIDKindDown:
+		return "down"
+	case meshHIDKindUp:
+		return "up"
+	case meshHIDKindWheel:
+		return "wheel"
+	default:
+		return ""
+	}
+}
+
+func meshHIDButtonCode(btn string) (uint8, bool) {
+	switch btn {
+	case "":
+		return meshHIDBtnNone, true
+	case "left":
+		return meshHIDBtnLeft, true
+	case "right":
+		return meshHIDBtnRight, true
+	case "middle":
+		return meshHIDBtnMiddle, true
+	case "back":
+		return meshHIDBtnBack, true
+	case "forward":
+		return meshHIDBtnForward, true
+	}
+	switch strings.ToLower(strings.TrimSpace(btn)) {
+	case "":
+		return meshHIDBtnNone, true
+	case "left", "primary", "0":
+		return meshHIDBtnLeft, true
+	case "right", "secondary", "2":
+		return meshHIDBtnRight, true
+	case "middle", "auxiliary", "1":
+		return meshHIDBtnMiddle, true
+	case "back", "x1", "3":
+		return meshHIDBtnBack, true
+	case "forward", "x2", "4":
+		return meshHIDBtnForward, true
+	default:
+		return 0, false
+	}
+}
+
+func meshHIDButtonName(code uint8) string {
+	switch code {
+	case meshHIDBtnLeft:
+		return "left"
+	case meshHIDBtnRight:
+		return "right"
+	case meshHIDBtnMiddle:
+		return "middle"
+	case meshHIDBtnBack:
+		return "back"
+	case meshHIDBtnForward:
+		return "forward"
+	default:
+		return ""
+	}
+}
+
+func meshMouseButtonBit(btn string) uint8 {
+	code, ok := meshHIDButtonCode(btn)
+	if !ok {
+		return 1 << 0
+	}
+	switch code {
+	case meshHIDBtnRight:
+		return 1 << 1
+	case meshHIDBtnMiddle:
+		return 1 << 2
+	case meshHIDBtnBack:
+		return 1 << 3
+	case meshHIDBtnForward:
+		return 1 << 4
+	default:
+		return 1 << 0
+	}
+}
+
+// EncodeMeshHIDBinaryTo encodes move/down/up/wheel UnifiedInput into dst with zero allocations.
+// Returns (n, true) on success, or (0, false) if the event should fall back to JSON encoding.
+func EncodeMeshHIDBinaryTo(dst []byte, clientID string, ev desktop.UnifiedInput) (int, bool) {
+	kind := meshHIDKindCode(ev.Kind)
+	if kind == 0 {
+		return 0, false
+	}
+	if len(clientID) > MeshHIDBinaryMaxClientID {
+		return 0, false
+	}
+	totalLen := MeshHIDBinaryHeaderLen + len(clientID)
+	if len(dst) < totalLen {
+		return 0, false
+	}
+	if ev.Pressure != 0 || ev.TiltX != 0 || ev.TiltY != 0 || ev.PointerType != "" ||
+		ev.App != "" || ev.WindowID != "" || ev.Key != "" || ev.Code != "" ||
+		ev.Text != "" || ev.Gesture != "" || ev.Scale != 0 || ev.Rotation != 0 ||
+		ev.FromX != nil || ev.FromY != nil || ev.FromNX != nil || ev.FromNY != nil ||
+		ev.ToX != nil || ev.ToY != nil || ev.ToNX != nil || ev.ToNY != nil {
+		return 0, false
+	}
+	if ev.ClickCount < 0 || ev.ClickCount > 255 {
+		return 0, false
+	}
+	btnCode, ok := meshHIDButtonCode(ev.Button)
+	if !ok {
+		return 0, false
+	}
+	var mods uint8
+	if ev.Shift {
+		mods |= meshHIDModShift
+	}
+	if ev.Ctrl {
+		mods |= meshHIDModCtrl
+	}
+	if ev.Alt {
+		mods |= meshHIDModAlt
+	}
+	if ev.Meta {
+		mods |= meshHIDModMeta
+	}
+	for _, m := range ev.Modifiers {
+		switch strings.ToLower(strings.TrimSpace(m)) {
+		case "shift":
+			mods |= meshHIDModShift
+		case "ctrl", "control":
+			mods |= meshHIDModCtrl
+		case "alt", "option":
+			mods |= meshHIDModAlt
+		case "meta", "cmd", "command", "super":
+			mods |= meshHIDModMeta
+		case "":
+		default:
+			return 0, false
+		}
+	}
+	var flags uint8
+	var xVal, yVal float32
+	if ev.X != nil && ev.Y != nil {
+		flags |= meshHIDFlagHasXY
+		xVal, yVal = float32(*ev.X), float32(*ev.Y)
+	} else if ev.X != nil || ev.Y != nil {
+		return 0, false
+	} else if ev.NX != nil && ev.NY != nil {
+		flags |= meshHIDFlagHasXY | meshHIDFlagNormalized
+		xVal, yVal = float32(*ev.NX), float32(*ev.NY)
+	} else if ev.NX != nil || ev.NY != nil {
+		return 0, false
+	}
+	if ev.Relative {
+		flags |= meshHIDFlagRelative
+	}
+	if ev.ButtonsSet || ev.Buttons != 0 {
+		flags |= meshHIDFlagButtonsSet
+	}
+	if ev.ScrollUnit != "" {
+		if strings.EqualFold(ev.ScrollUnit, "line") {
+			flags |= meshHIDFlagScrollUnitLine
+		} else if !strings.EqualFold(ev.ScrollUnit, "pixel") {
+			return 0, false
+		}
+	}
+	var dxVal, dyVal float32
+	hasDXY := ev.DX != 0 || ev.DY != 0
+	hasDeltaXY := ev.DeltaX != 0 || ev.DeltaY != 0
+	if hasDXY && hasDeltaXY {
+		return 0, false
+	}
+	if hasDXY {
+		dxVal, dyVal = float32(ev.DX), float32(ev.DY)
+	} else if hasDeltaXY {
+		flags |= meshHIDFlagDeltaIsWheelDelta
+		dxVal, dyVal = float32(ev.DeltaX), float32(ev.DeltaY)
+	}
+	dst[0] = MeshHIDBinaryMagic
+	dst[1] = MeshHIDBinaryVersion
+	dst[2] = kind
+	dst[3] = flags
+	dst[4] = ev.Buttons & 0x1F
+	dst[5] = btnCode
+	dst[6] = mods
+	dst[7] = uint8(ev.ClickCount)
+	binary.BigEndian.PutUint32(dst[8:12], math.Float32bits(xVal))
+	binary.BigEndian.PutUint32(dst[12:16], math.Float32bits(yVal))
+	binary.BigEndian.PutUint32(dst[16:20], math.Float32bits(dxVal))
+	binary.BigEndian.PutUint32(dst[20:24], math.Float32bits(dyVal))
+	dst[24] = uint8(len(clientID))
+	dst[25] = 0
+	dst[26] = 0
+	dst[27] = 0
+	copy(dst[MeshHIDBinaryHeaderLen:totalLen], clientID)
+	return totalLen, true
+}
+
+// EncodeMeshHIDBinary allocates a compact binary HID frame for move/down/up/wheel events.
+func EncodeMeshHIDBinary(clientID string, ev desktop.UnifiedInput) ([]byte, bool) {
+	if len(clientID) > MeshHIDBinaryMaxClientID {
+		return nil, false
+	}
+	buf := make([]byte, MeshHIDBinaryHeaderLen+len(clientID))
+	n, ok := EncodeMeshHIDBinaryTo(buf, clientID, ev)
+	if !ok {
+		return nil, false
+	}
+	return buf[:n], true
+}
+
+// DecodeMeshHIDBinaryInto decodes a compact binary HID frame directly into out with zero allocations.
+// xBuf and yBuf are caller-provided storage for X/Y or NX/NY pointers.
+func DecodeMeshHIDBinaryInto(raw []byte, out *desktop.UnifiedInput, xBuf, yBuf *float64) ([]byte, bool) {
+	if out == nil || len(raw) < MeshHIDBinaryHeaderLen || raw[0] != MeshHIDBinaryMagic || raw[1] != MeshHIDBinaryVersion {
+		return nil, false
+	}
+	cidLen := int(raw[24])
+	if cidLen > MeshHIDBinaryMaxClientID || len(raw) != MeshHIDBinaryHeaderLen+cidLen {
+		return nil, false
+	}
+	kindName := meshHIDKindName(raw[2])
+	if kindName == "" {
+		return nil, false
+	}
+	flags := raw[3]
+	buttons := raw[4] & 0x1F
+	btnName := meshHIDButtonName(raw[5])
+	mods := raw[6]
+	clickCount := int(raw[7])
+
+	*out = desktop.UnifiedInput{
+		Kind:       kindName,
+		Button:     btnName,
+		Buttons:    buttons,
+		ButtonsSet: flags&meshHIDFlagButtonsSet != 0,
+		ClickCount: clickCount,
+		Relative:   flags&meshHIDFlagRelative != 0,
+		Shift:      mods&meshHIDModShift != 0,
+		Ctrl:       mods&meshHIDModCtrl != 0,
+		Alt:        mods&meshHIDModAlt != 0,
+		Meta:       mods&meshHIDModMeta != 0,
+	}
+	if flags&meshHIDFlagScrollUnitLine != 0 {
+		out.ScrollUnit = "line"
+	}
+	if flags&meshHIDFlagHasXY != 0 {
+		x := float64(math.Float32frombits(binary.BigEndian.Uint32(raw[8:12])))
+		y := float64(math.Float32frombits(binary.BigEndian.Uint32(raw[12:16])))
+		if xBuf != nil && yBuf != nil {
+			*xBuf, *yBuf = x, y
+			if flags&meshHIDFlagNormalized != 0 {
+				out.NX, out.NY = xBuf, yBuf
+			} else {
+				out.X, out.Y = xBuf, yBuf
+			}
+		} else {
+			xp, yp := new(float64), new(float64)
+			*xp, *yp = x, y
+			if flags&meshHIDFlagNormalized != 0 {
+				out.NX, out.NY = xp, yp
+			} else {
+				out.X, out.Y = xp, yp
+			}
+		}
+	}
+	dx := float64(math.Float32frombits(binary.BigEndian.Uint32(raw[16:20])))
+	dy := float64(math.Float32frombits(binary.BigEndian.Uint32(raw[20:24])))
+	if flags&meshHIDFlagDeltaIsWheelDelta != 0 {
+		out.DeltaX, out.DeltaY = dx, dy
+	} else {
+		out.DX, out.DY = dx, dy
+	}
+	return raw[MeshHIDBinaryHeaderLen:], true
+}
+
+// DecodeMeshHIDBinary decodes a compact binary HID frame into clientID and desktop.UnifiedInput.
+func DecodeMeshHIDBinary(raw []byte) (string, desktop.UnifiedInput, bool) {
+	var ev desktop.UnifiedInput
+	var x, y float64
+	cid, ok := DecodeMeshHIDBinaryInto(raw, &ev, &x, &y)
+	if !ok {
+		return "", desktop.UnifiedInput{}, false
+	}
+	return string(cid), ev, true
 }
 type DesktopMeshBridgeStats struct {
 	ActiveVideoStreams int    `json:"activeVideoStreams"`
@@ -89,6 +441,58 @@ func (s *meshVideoStreamSession) forceKeyframe() bool {
 	return true
 }
 
+type meshInputSeqDedup struct {
+	mu     sync.Mutex
+	init   bool
+	maxSeq uint32
+	window uint64
+}
+
+// seen returns true if seq was already observed in the recent sliding window.
+// seq == 0 bypasses deduplication for legacy/unsequenced callers.
+func (d *meshInputSeqDedup) seen(seq uint32) bool {
+	if seq == 0 {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.init {
+		d.init = true
+		d.maxSeq = seq
+		d.window = 1
+		return false
+	}
+	if seq == d.maxSeq {
+		return true
+	}
+	diff := int32(seq - d.maxSeq)
+	if diff > 0 {
+		if diff >= 64 {
+			d.window = 1
+		} else {
+			d.window = (d.window << uint(diff)) | 1
+		}
+		d.maxSeq = seq
+		return false
+	}
+	age := uint32(-diff)
+	if age < 64 {
+		bit := uint64(1) << age
+		if d.window&bit != 0 {
+			return true
+		}
+		d.window |= bit
+		return false
+	}
+	// Large backward jump indicates sender reconnected and restarted sequence numbering.
+	if age >= 1024 {
+		d.maxSeq = seq
+		d.window = 1
+		return false
+	}
+	return true
+}
+
 type meshInputSession struct {
 	dispatcher                 *inputDispatcher
 	eng                        *desktop.Engine
@@ -96,6 +500,7 @@ type meshInputSession struct {
 	clientMu                   sync.RWMutex
 	clientID                   string
 	metrics                    V2DisplayMetrics
+	seqDedup                   meshInputSeqDedup
 }
 
 func (s *meshInputSession) setClientID(id string) {
@@ -834,37 +1239,73 @@ func (b *DesktopMeshBridge) handleInboundInputEvent(peer mesh.PeerID, hdr mesh.D
 		b.inputDenied.Add(1)
 		return
 	}
-	b.mu.Lock()
-	if b.closed {
+	var framePayload []byte
+	if hdr.FragTotal == 1 && hdr.FragIdx == 0 && len(payload) >= MeshHIDBinaryHeaderLen && payload[0] == MeshHIDBinaryMagic {
+		if err := hdr.Validate(); err != nil {
+			return
+		}
+		b.mu.Lock()
+		closed := b.closed
 		b.mu.Unlock()
-		return
-	}
-	reasm := b.inputReasm[peer]
-	if reasm == nil {
-		reasm = mesh.NewDatagramReassembler(mesh.ReassemblerConfig{})
-		b.inputReasm[peer] = reasm
-	}
-	b.mu.Unlock()
-	frame, err := reasm.PushDecoded(hdr, payload)
-	if err != nil || frame == nil || len(frame.Payload) == 0 {
-		return
+		if closed {
+			return
+		}
+		framePayload = payload
+	} else {
+		b.mu.Lock()
+		if b.closed {
+			b.mu.Unlock()
+			return
+		}
+		reasm := b.inputReasm[peer]
+		if reasm == nil {
+			reasm = mesh.NewDatagramReassembler(mesh.ReassemblerConfig{})
+			b.inputReasm[peer] = reasm
+		}
+		b.mu.Unlock()
+		frame, err := reasm.PushDecoded(hdr, payload)
+		if err != nil || frame == nil || len(frame.Payload) == 0 {
+			return
+		}
+		framePayload = frame.Payload
 	}
 	if !b.srv.peerDesktopControlAllowed() {
 		b.inputDenied.Add(1)
 		return
 	}
-	var env MeshDesktopInputEnvelope
-	if err := json.Unmarshal(frame.Payload, &env); err != nil {
-		return
+	var ev desktop.UnifiedInput
+	var clientID string
+	var needResolveV2 bool
+	var v2Ev V2InputEvent
+	if IsMeshHIDBinaryFrame(framePayload) {
+		var xBuf, yBuf float64
+		cidBytes, ok := DecodeMeshHIDBinaryInto(framePayload, &ev, &xBuf, &yBuf)
+		if !ok {
+			return
+		}
+		if len(cidBytes) > 0 {
+			clientID = strings.TrimSpace(string(cidBytes))
+		}
+	} else {
+		var env MeshDesktopInputEnvelope
+		if err := json.Unmarshal(framePayload, &env); err != nil {
+			return
+		}
+		if env.Event == nil && env.Unified == nil {
+			var direct V2InputEvent
+			zzIf(json.Unmarshal(framePayload, &direct) == nil && strings.TrimSpace(direct.Kind) != "", func() { env.Event = &direct })
+		}
+		if env.Event == nil && env.Unified == nil {
+			return
+		}
+		clientID = strings.TrimSpace(env.ClientID)
+		if env.Unified != nil {
+			ev = *env.Unified
+		} else {
+			v2Ev = *env.Event
+			needResolveV2 = true
+		}
 	}
-	if env.Event == nil && env.Unified == nil {
-		var direct V2InputEvent
-		zzIf(json.Unmarshal(frame.Payload, &direct) == nil && strings.TrimSpace(direct.Kind) != "", func() { env.Event = &direct })
-	}
-	if env.Event == nil && env.Unified == nil {
-		return
-	}
-	clientID := strings.TrimSpace(env.ClientID)
 	zzIf(clientID == "", func() { clientID = "mesh:" + peer.ShortString() })
 	slot, ok := b.resolveSlotName(hdr.DisplaySlot)
 	if !ok {
@@ -881,11 +1322,11 @@ func (b *DesktopMeshBridge) handleInboundInputEvent(peer mesh.PeerID, hdr mesh.D
 		b.inputDenied.Add(1)
 		return
 	}
-	var ev desktop.UnifiedInput
-	if env.Unified != nil {
-		ev = *env.Unified
-	} else {
-		ev = v2EventToUnified(*env.Event, sess.metrics)
+	if sess.seqDedup.seen(hdr.FrameID) {
+		return
+	}
+	if needResolveV2 {
+		ev = v2EventToUnified(v2Ev, sess.metrics)
 	}
 	if sess.dispatcher.Enqueue(uint64(hdr.FrameID), ev) {
 		b.inputHandled.Add(1)
