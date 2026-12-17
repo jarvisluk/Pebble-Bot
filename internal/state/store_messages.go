@@ -432,13 +432,9 @@ func (s *Store) UpdateMessageRotation(msgUID string, rec ContextRotationRecord) 
 	if affected == 0 {
 		return ChatMessage{}, false, nil
 	}
-	row := s.db.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, msgUID)
-	msg, err := scanMessageRow(row)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ChatMessage{}, false, nil
-		}
-		return ChatMessage{}, false, err
+	msg, ok, err := s.queryMessageByUID(msgUID)
+	if err != nil || !ok {
+		return ChatMessage{}, ok, err
 	}
 	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil
@@ -508,17 +504,7 @@ func (s *Store) clearInteractiveMsgCache(botID string) {
 	}
 }
 
-func (s *Store) GetMessageByUID(msgUID string) (ChatMessage, bool, error) {
-	msgUID = strings.TrimSpace(msgUID)
-	if s == nil || s.reader() == nil || msgUID == "" {
-		return ChatMessage{}, false, nil
-	}
-	s.interactiveMsgMu.RLock()
-	cached, ok := s.interactiveMsgCache[msgUID]
-	s.interactiveMsgMu.RUnlock()
-	if ok {
-		return cloneInteractiveChatMessage(cached), true, nil
-	}
+func (s *Store) queryMessageByUID(msgUID string) (ChatMessage, bool, error) {
 	var row *sql.Row
 	if s.stmtGetMessageByUID != nil {
 		row = s.stmtGetMessageByUID.QueryRow(msgUID)
@@ -531,6 +517,24 @@ func (s *Store) GetMessageByUID(msgUID string) (ChatMessage, bool, error) {
 			return ChatMessage{}, false, nil
 		}
 		return ChatMessage{}, false, err
+	}
+	return msg, true, nil
+}
+
+func (s *Store) GetMessageByUID(msgUID string) (ChatMessage, bool, error) {
+	msgUID = strings.TrimSpace(msgUID)
+	if s == nil || s.reader() == nil || msgUID == "" {
+		return ChatMessage{}, false, nil
+	}
+	s.interactiveMsgMu.RLock()
+	cached, ok := s.interactiveMsgCache[msgUID]
+	s.interactiveMsgMu.RUnlock()
+	if ok {
+		return cloneInteractiveChatMessage(cached), true, nil
+	}
+	msg, ok, err := s.queryMessageByUID(msgUID)
+	if err != nil || !ok {
+		return ChatMessage{}, ok, err
 	}
 	if msg.Card != nil || msg.NextSteps != nil {
 		s.recordInteractiveMsgCache(msg)
@@ -561,13 +565,20 @@ func (s *Store) UpdateMessageCard(msgUID string, card ChatCard) (ChatMessage, bo
 	if affected == 0 {
 		return ChatMessage{}, false, nil
 	}
-	row := s.db.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, msgUID)
-	msg, err := scanMessageRow(row)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ChatMessage{}, false, nil
-		}
-		return ChatMessage{}, false, err
+	s.interactiveMsgMu.RLock()
+	cached, hit := s.interactiveMsgCache[msgUID]
+	s.interactiveMsgMu.RUnlock()
+	if hit {
+		msg := cloneInteractiveChatMessage(cached)
+		cardCopy := card
+		msg.Card = &cardCopy
+		s.recordInteractiveMsgCache(msg)
+		s.bumpBotMessageVersion(msg.BotID)
+		return msg, true, nil
+	}
+	msg, ok, err := s.queryMessageByUID(msgUID)
+	if err != nil || !ok {
+		return ChatMessage{}, ok, err
 	}
 	s.recordInteractiveMsgCache(msg)
 	s.bumpBotMessageVersion(msg.BotID)
@@ -639,10 +650,27 @@ func (s *Store) UpdateMessageNextSteps(msgUID string, card *NextStepCard) (ChatM
 	if affected == 0 {
 		return ChatMessage{}, sql.ErrNoRows
 	}
-	row := s.db.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, msgUID)
-	msg, err := scanMessageRow(row)
+	s.interactiveMsgMu.RLock()
+	cached, hit := s.interactiveMsgCache[msgUID]
+	s.interactiveMsgMu.RUnlock()
+	if hit {
+		msg := cloneInteractiveChatMessage(cached)
+		if card != nil {
+			cp := *card
+			msg.NextSteps = &cp
+		} else {
+			msg.NextSteps = nil
+		}
+		s.recordInteractiveMsgCache(msg)
+		s.bumpBotMessageVersion(msg.BotID)
+		return msg, nil
+	}
+	msg, ok, err := s.queryMessageByUID(msgUID)
 	if err != nil {
 		return ChatMessage{}, err
+	}
+	if !ok {
+		return ChatMessage{}, sql.ErrNoRows
 	}
 	s.recordInteractiveMsgCache(msg)
 	s.bumpBotMessageVersion(msg.BotID)
@@ -849,13 +877,9 @@ func (s *Store) UpdateTaskStageCard(botID, taskID, subtitle string) (ChatMessage
 	if affected, aerr := res.RowsAffected(); aerr != nil || affected == 0 {
 		return ChatMessage{}, false, aerr
 	}
-	msgRow := s.db.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, msgUID)
-	msg, err := scanMessageRow(msgRow)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ChatMessage{}, false, nil
-		}
-		return ChatMessage{}, false, err
+	msg, ok, err := s.queryMessageByUID(msgUID)
+	if err != nil || !ok {
+		return ChatMessage{}, ok, err
 	}
 	s.recordStageCardCache(msg)
 	s.bumpBotMessageVersion(msg.BotID)
@@ -886,13 +910,20 @@ func (s *Store) MarkMessagesBotRead(msgUIDs []string, readAt string) ([]ChatMess
 	}
 	if len(ids) == 1 {
 		id := ids[0]
-		res, err := s.db.Exec(`UPDATE messages SET bot_read_at = ? WHERE msg_uid = ? AND bot_read_at = ''`, readAt, id)
+		var (
+			res sql.Result
+			err error
+		)
+		if s.stmtMarkMessageBotRead != nil {
+			res, err = s.stmtMarkMessageBotRead.Exec(readAt, id)
+		} else {
+			res, err = s.db.Exec(`UPDATE messages SET bot_read_at = ? WHERE msg_uid = ? AND bot_read_at = ''`, readAt, id)
+		}
 		if err != nil {
 			return nil, err
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
-			row := s.db.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, id)
-			if m, err := scanMessageRow(row); err == nil {
+			if m, ok, qerr := s.queryMessageByUID(id); qerr == nil && ok {
 				s.bumpBotMessageVersion(m.BotID)
 				return []ChatMessage{m}, nil
 			}

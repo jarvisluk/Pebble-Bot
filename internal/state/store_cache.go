@@ -1,6 +1,7 @@
 package state
 
 import (
+	"bot-hub/internal/vault"
 	"database/sql"
 	"maps"
 	"strings"
@@ -102,6 +103,52 @@ type portableMetaSnapshot struct {
 	raw    string
 	state  PortableMetaState
 	exists bool
+}
+
+type cacheWindowProfilesSnapshot struct {
+	list  []CacheWindowProfile
+	byKey map[string]CacheWindowProfile
+}
+
+type vaultRecordsSnapshot struct {
+	all    []vault.StoredRecord
+	active []vault.StoredRecord
+	byID   map[string]vault.StoredRecord
+}
+
+type pendingDelivCacheKey struct {
+	targetKind string
+	targetID   string
+}
+
+func cloneVaultRecord(r vault.StoredRecord) vault.StoredRecord {
+	if len(r.Hosts) > 0 {
+		r.Hosts = append([]string(nil), r.Hosts...)
+	}
+	if len(r.EnvKeys) > 0 {
+		r.EnvKeys = append([]string(nil), r.EnvKeys...)
+	}
+	if len(r.Tags) > 0 {
+		r.Tags = append([]string(nil), r.Tags...)
+	}
+	if len(r.AllowedBots) > 0 {
+		r.AllowedBots = append([]string(nil), r.AllowedBots...)
+	}
+	if len(r.PasskeyTransports) > 0 {
+		r.PasskeyTransports = append([]string(nil), r.PasskeyTransports...)
+	}
+	return r
+}
+
+func cloneVaultRecords(in []vault.StoredRecord) []vault.StoredRecord {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]vault.StoredRecord, len(in))
+	for i := range in {
+		out[i] = cloneVaultRecord(in[i])
+	}
+	return out
 }
 
 func clonePortableMetaState(st PortableMetaState) PortableMetaState {

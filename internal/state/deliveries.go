@@ -183,6 +183,7 @@ func normalizeAgentDelivery(d AgentDelivery) (AgentDelivery, error) {
 func (s *Store) bumpDeliveryVersion() {
 	if s != nil {
 		s.deliveryVer.Add(1)
+		s.pendingDelivCountCache.bump()
 	}
 }
 func (s *Store) EnqueueAgentDelivery(d AgentDelivery) (AgentDelivery, error) {
@@ -373,6 +374,20 @@ func (s *Store) ListPendingDeliveries(targetKind, targetID string, limit int) ([
 	if targetKind == "" || targetID == "" {
 		return []AgentDelivery{}, nil
 	}
+	if targetKind == DeliveryTargetTask {
+		dver := s.deliveryVer.Load()
+		s.delivCacheMu.RLock()
+		knownEmpty := s.taskDelivVer == dver+1 && s.taskDelivCnt == 0
+		s.delivCacheMu.RUnlock()
+		if knownEmpty {
+			return []AgentDelivery{}, nil
+		}
+	}
+	countKey := pendingDelivCacheKey{targetKind: targetKind, targetID: targetID}
+	cachedCnt, countVer, countHit := s.pendingDelivCountCache.get(countKey)
+	if countHit && cachedCnt == 0 {
+		return []AgentDelivery{}, nil
+	}
 	if limit <= 0 {
 		limit = 100
 	}
@@ -399,7 +414,13 @@ func (s *Store) ListPendingDeliveries(targetKind, targetID string, limit int) ([
 		}
 		out = append(out, d)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		s.pendingDelivCountCache.put(countKey, countVer, 0, 256)
+	}
+	return out, nil
 }
 func (s *Store) ListPendingDeliveriesBatch(targetKind string, targetIDs []string, perTargetLimit int) (map[string][]AgentDelivery, error) {
 	out := make(map[string][]AgentDelivery)
@@ -677,16 +698,33 @@ func (s *Store) CountPendingDeliveries(targetKind, targetID string) (int, error)
 	if targetKind == "" || targetID == "" {
 		return 0, nil
 	}
-	var n int
-	err := s.reader().QueryRow(
-		`
-		SELECT COUNT(1)
-		FROM agent_deliveries
-		WHERE target_kind = ? AND target_id = ? AND status = 'pending'
-	`,
-		targetKind, targetID,
-	).Scan(&n)
-	return n, err
+	if targetKind == DeliveryTargetTask {
+		dver := s.deliveryVer.Load()
+		s.delivCacheMu.RLock()
+		knownEmpty := s.taskDelivVer == dver+1 && s.taskDelivCnt == 0
+		s.delivCacheMu.RUnlock()
+		if knownEmpty {
+			return 0, nil
+		}
+	}
+	key := pendingDelivCacheKey{targetKind: targetKind, targetID: targetID}
+	if cached, ver, hit := s.pendingDelivCountCache.get(key); hit {
+		return cached, nil
+	} else {
+		var n int
+		err := s.reader().QueryRow(
+			`
+			SELECT COUNT(1)
+			FROM agent_deliveries
+			WHERE target_kind = ? AND target_id = ? AND status = 'pending'
+		`,
+			targetKind, targetID,
+		).Scan(&n)
+		if err == nil {
+			s.pendingDelivCountCache.put(key, ver, n, 256)
+		}
+		return n, err
+	}
 }
 func (s *Store) AckDeliveryByID(id int64) error {
 	if s == nil || s.db == nil || id <= 0 {
@@ -745,7 +783,7 @@ func (s *Store) ClaimDeliveryByID(targetKind, targetID string, id, dispatchSeq i
 		return AgentDelivery{}, false, nil
 	}
 	s.bumpDeliveryVersion()
-	row := s.db.QueryRow(
+	row := s.reader().QueryRow(
 		`
 		SELECT `+agentDeliverySelectCols+`
 		FROM agent_deliveries

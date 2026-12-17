@@ -750,21 +750,86 @@ func (r *Registry) touchWSNode(nodeID string, wsc *wsConn) {
 }
 func (r *Registry) applyWSHeartbeat(nodeID string, wsc *wsConn, p WSPingPayload, measureRTT bool) bool {
 	now := time.Now()
+	trimmedTier := strings.TrimSpace(p.PriorityTier)
+	hasPriorityUpdate := trimmedTier != "" || p.PriorityWeight > 0
+	rttUpdate := -1
+	if measureRTT && p.Timestamp > 0 {
+		if rtt := int(now.UnixMilli() - p.Timestamp); rtt >= 0 && rtt < 60000 {
+			rttUpdate = rtt
+		}
+	}
+
+	// Fast path: check under RLock if nothing needs mutation so steady-state
+	// heartbeats avoid taking the exclusive write lock.
+	r.mu.RLock()
+	e, ok := r.nodes[nodeID]
+	if !ok || e.ws != wsc {
+		r.mu.RUnlock()
+		return false
+	}
+	needsWrite := false
+	if rttUpdate >= 0 && e.rttMs != rttUpdate {
+		needsWrite = true
+	}
+	if !needsWrite && hasPriorityUpdate {
+		tier := e.reportedPriorityTier
+		if trimmedTier != "" {
+			tier = protocol.EffectivePriorityTier(trimmedTier)
+		} else {
+			tier = protocol.EffectivePriorityTier(tier)
+		}
+		weight := protocol.EffectivePriorityWeight(tier, p.PriorityWeight)
+		if !e.priorityOverride || tier != e.reportedPriorityTier || weight != e.reportedPriorityWeight {
+			if e.reportedPriorityTier != tier || e.reportedPriorityWeight != weight || e.priorityOverride || e.info.PriorityTier != tier || e.info.PriorityWeight != weight {
+				needsWrite = true
+			}
+		}
+	}
+	if !needsWrite && p.ActiveTaskCount != nil {
+		if cnt := max(*p.ActiveTaskCount, 0); e.reportedActiveTasks != cnt {
+			needsWrite = true
+		}
+	}
+	if !needsWrite && p.OnBattery != nil && e.info.OnBattery != *p.OnBattery {
+		needsWrite = true
+	}
+	if !needsWrite {
+		if p.HarnessesProbed != nil && *p.HarnessesProbed {
+			if !e.info.HarnessesProbed || !equalNodeHarnesses(e.info.Harnesses, p.Harnesses) {
+				needsWrite = true
+			}
+		} else if len(p.Harnesses) > 0 && !equalNodeHarnesses(e.info.Harnesses, p.Harnesses) {
+			needsWrite = true
+		}
+	}
+	if !needsWrite {
+		if p.EmbeddingWarm != nil {
+			if e.info.EmbeddingWarm != *p.EmbeddingWarm || !slices.Equal(e.info.EmbeddingModels, p.EmbeddingModels) {
+				needsWrite = true
+			}
+		} else if len(p.EmbeddingModels) > 0 && !slices.Equal(e.info.EmbeddingModels, p.EmbeddingModels) {
+			needsWrite = true
+		}
+	}
+	r.mu.RUnlock()
+	if !needsWrite {
+		return false
+	}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	e, ok := r.nodes[nodeID]
+	e, ok = r.nodes[nodeID]
 	if !ok || e.ws != wsc {
 		return false
 	}
 	changed := false
-	if measureRTT && p.Timestamp > 0 {
-		rtt := int(now.UnixMilli() - p.Timestamp)
-		zzIf(rtt >= 0 && rtt < 60000, func() { e.rttMs = rtt })
+	if rttUpdate >= 0 {
+		e.rttMs = rttUpdate
 	}
-	if strings.TrimSpace(p.PriorityTier) != "" || p.PriorityWeight > 0 {
+	if hasPriorityUpdate {
 		tier := e.reportedPriorityTier
-		if strings.TrimSpace(p.PriorityTier) != "" {
-			tier = protocol.EffectivePriorityTier(p.PriorityTier)
+		if trimmedTier != "" {
+			tier = protocol.EffectivePriorityTier(trimmedTier)
 		} else {
 			tier = protocol.EffectivePriorityTier(tier)
 		}

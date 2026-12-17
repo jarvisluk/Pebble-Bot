@@ -156,6 +156,8 @@ type Store struct {
 	stmtGetSyncFile                               *sql.Stmt
 	stmtUpsertSyncFile                            *sql.Stmt
 	stmtGetAttachment                             *sql.Stmt
+	stmtInsertCacheWindowObs                      *sql.Stmt
+	stmtMarkMessageBotRead                        *sql.Stmt
 	stageCardMu                                   sync.RWMutex
 	stageCardCache                                map[stageCardCacheKey]stageCardCacheEntry
 	interactiveMsgMu                              sync.RWMutex
@@ -185,6 +187,11 @@ type Store struct {
 	latestStageCache                              versionedCache[string, *StageRef]
 	hostAffinityCache                             versionedCache[string, optVal[BotHostAffinity]]
 	scopedTokenCache                              versionedCache[string, optVal[BotScopedTokenRecord]]
+	cacheWindowProfilesCache                      versionedCache[struct{}, cacheWindowProfilesSnapshot]
+	cacheWindowObsMu                              sync.Mutex
+	cacheWindowObsCounts                          map[string]int
+	vaultRecordsCache                             versionedCache[struct{}, vaultRecordsSnapshot]
+	pendingDelivCountCache                        versionedCache[pendingDelivCacheKey, int]
 	vaultAuditWrites                              atomic.Uint64
 	vaultRecVer                                   atomic.Uint64
 }
@@ -260,6 +267,13 @@ func NewStore(filePath string) (*Store, error) {
 			updated_at = excluded.updated_at
 	`)
 	s.stmtGetAttachment, _ = s.reader().Prepare(`SELECT ` + attachmentSelectCols + ` FROM attachments WHERE id = ?`)
+	s.stmtInsertCacheWindowObs, _ = db.Prepare(`
+		INSERT INTO cache_window_observations(
+			profile_key, bot_id, session_id, harness, provider, model, source,
+			idle_sec, hit, context_tokens, cache_read_tokens, cache_write_tokens, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`)
+	s.stmtMarkMessageBotRead, _ = db.Prepare(`UPDATE messages SET bot_read_at = ? WHERE msg_uid = ? AND bot_read_at = ''`)
 	s.stmtInsertCompactionBlock, _ = db.Prepare(`
 		INSERT INTO compaction_blocks (
 			id, bot_id, session_id, tier, topic, summary,
@@ -311,6 +325,8 @@ func (s *Store) Close() error {
 		s.stmtGetSyncFile,
 		s.stmtUpsertSyncFile,
 		s.stmtGetAttachment,
+		s.stmtInsertCacheWindowObs,
+		s.stmtMarkMessageBotRead,
 	} {
 		if stmt != nil {
 			_ = stmt.Close()
@@ -326,6 +342,8 @@ func (s *Store) Close() error {
 	s.stmtGetSyncFile = nil
 	s.stmtUpsertSyncFile = nil
 	s.stmtGetAttachment = nil
+	s.stmtInsertCacheWindowObs = nil
+	s.stmtMarkMessageBotRead = nil
 	if s.stmtInsertCompactionBlock != nil {
 		_ = s.stmtInsertCompactionBlock.Close()
 		s.stmtInsertCompactionBlock = nil

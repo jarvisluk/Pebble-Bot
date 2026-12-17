@@ -507,7 +507,7 @@ func snapshotInfoLocked(e *nodeEntry, now time.Time) NodeInfo {
 		for tid := range e.activeTasks {
 			ids = append(ids, tid)
 		}
-		sort.Strings(ids)
+		slices.Sort(ids)
 		info.ActiveTaskIDs = ids
 	} else {
 		info.ActiveTaskIDs = append([]string(nil), e.info.ActiveTaskIDs...)
@@ -550,7 +550,7 @@ func (r *Registry) List() []NodeInfo {
 	for _, e := range r.nodes {
 		out = append(out, snapshotInfoLocked(e, now))
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	slices.SortFunc(out, func(a, b NodeInfo) int { return cmp.Compare(a.ID, b.ID) })
 	return out
 }
 func (r *Registry) Get(nodeID string) (NodeInfo, bool) {

@@ -202,8 +202,50 @@ func CloneAllowedProjects(in []string) []string {
 	copy(out, in)
 	return out
 }
+func cleanLowerASCII(s string) string {
+	n := len(s)
+	if n == 0 {
+		return ""
+	}
+	if s[0] > ' ' && s[n-1] > ' ' {
+		ok := true
+		for i := 0; i < n; i++ {
+			c := s[i]
+			if c >= 0x80 || (c >= 'A' && c <= 'Z') {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return s
+		}
+	}
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+func cleanUpperASCII(s string) string {
+	n := len(s)
+	if n == 0 {
+		return ""
+	}
+	if s[0] > ' ' && s[n-1] > ' ' {
+		ok := true
+		for i := 0; i < n; i++ {
+			c := s[i]
+			if c >= 0x80 || (c >= 'a' && c <= 'z') {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return s
+		}
+	}
+	return strings.ToUpper(strings.TrimSpace(s))
+}
+
 func IsBlockedVaultEnvKey(key string) bool {
-	u := strings.ToUpper(strings.TrimSpace(key))
+	u := cleanUpperASCII(key)
 	if u == "" {
 		return true
 	}
@@ -1069,26 +1111,74 @@ func (s *SessionContextConfig) Merge(override *SessionContextConfig) *SessionCon
 			v := *s.ShowContextStats
 			out.ShowContextStats = &v
 		}
-		if len(s.HarnessAutoRotate) > 0 {
-			cloned := make(map[string]bool, len(s.HarnessAutoRotate))
-			for k, v := range s.HarnessAutoRotate {
-				if nk := strings.ToLower(strings.TrimSpace(k)); nk != "" {
-					cloned[nk] = v
+		out.HarnessAutoRotate = nil
+		out.HarnessDefaultTTLSec = nil
+	}
+	clearAutoRotate := override != nil && override.ClearHarnessAutoRotate
+	if !clearAutoRotate {
+		baseLen := 0
+		if s != nil {
+			baseLen = len(s.HarnessAutoRotate)
+		}
+		overLen := 0
+		if override != nil {
+			overLen = len(override.HarnessAutoRotate)
+		}
+		if baseLen > 0 || overLen > 0 {
+			merged := make(map[string]bool, baseLen+overLen)
+			if s != nil {
+				for k, v := range s.HarnessAutoRotate {
+					if nk := cleanLowerASCII(k); nk != "" {
+						merged[nk] = v
+					}
 				}
 			}
-			if len(cloned) > 0 {
-				out.HarnessAutoRotate = cloned
+			if override != nil {
+				for k, v := range override.HarnessAutoRotate {
+					if nk := cleanLowerASCII(k); nk != "" {
+						merged[nk] = v
+					}
+				}
+			}
+			if len(merged) > 0 {
+				out.HarnessAutoRotate = merged
 			}
 		}
-		if len(s.HarnessDefaultTTLSec) > 0 {
-			cloned := make(map[string]int, len(s.HarnessDefaultTTLSec))
-			for k, v := range s.HarnessDefaultTTLSec {
-				if nk := strings.ToLower(strings.TrimSpace(k)); nk != "" && v > 0 {
-					cloned[nk] = v
+	}
+	clearDefaultTTL := override != nil && override.ClearHarnessDefaultTTL
+	if !clearDefaultTTL {
+		baseLen := 0
+		if s != nil {
+			baseLen = len(s.HarnessDefaultTTLSec)
+		}
+		overLen := 0
+		if override != nil {
+			overLen = len(override.HarnessDefaultTTLSec)
+		}
+		if baseLen > 0 || overLen > 0 {
+			merged := make(map[string]int, baseLen+overLen)
+			if s != nil {
+				for k, v := range s.HarnessDefaultTTLSec {
+					if nk := cleanLowerASCII(k); nk != "" && v > 0 {
+						merged[nk] = v
+					}
 				}
 			}
-			if len(cloned) > 0 {
-				out.HarnessDefaultTTLSec = cloned
+			if override != nil {
+				for k, v := range override.HarnessDefaultTTLSec {
+					nk := cleanLowerASCII(k)
+					if nk == "" {
+						continue
+					}
+					if v <= 0 {
+						delete(merged, nk)
+					} else {
+						merged[nk] = v
+					}
+				}
+			}
+			if len(merged) > 0 {
+				out.HarnessDefaultTTLSec = merged
 			}
 		}
 	}
@@ -1102,24 +1192,6 @@ func (s *SessionContextConfig) Merge(override *SessionContextConfig) *SessionCon
 			out.PreExpiryWarmCompact = &v
 		}
 		out.PreExpiryWarmHarnesses = nil
-		if override.ClearHarnessAutoRotate {
-			out.HarnessAutoRotate = nil
-		} else if len(override.HarnessAutoRotate) > 0 {
-			next := make(map[string]bool, len(out.HarnessAutoRotate)+len(override.HarnessAutoRotate))
-			for k, v := range out.HarnessAutoRotate {
-				next[k] = v
-			}
-			for k, v := range override.HarnessAutoRotate {
-				if nk := strings.ToLower(strings.TrimSpace(k)); nk != "" {
-					next[nk] = v
-				}
-			}
-			if len(next) == 0 {
-				out.HarnessAutoRotate = nil
-			} else {
-				out.HarnessAutoRotate = next
-			}
-		}
 		out.ClearHarnessAutoRotate = false
 		if override.RecentMessages != nil {
 			v := *override.RecentMessages
@@ -1133,30 +1205,6 @@ func (s *SessionContextConfig) Merge(override *SessionContextConfig) *SessionCon
 		}
 		if override.FallbackTTLSec > 0 {
 			out.FallbackTTLSec = override.FallbackTTLSec
-		}
-		if override.ClearHarnessDefaultTTL {
-			out.HarnessDefaultTTLSec = nil
-		} else if len(override.HarnessDefaultTTLSec) > 0 {
-			next := make(map[string]int, len(out.HarnessDefaultTTLSec)+len(override.HarnessDefaultTTLSec))
-			for k, v := range out.HarnessDefaultTTLSec {
-				next[k] = v
-			}
-			for k, v := range override.HarnessDefaultTTLSec {
-				nk := strings.ToLower(strings.TrimSpace(k))
-				if nk == "" {
-					continue
-				}
-				if v <= 0 {
-					delete(next, nk)
-				} else {
-					next[nk] = v
-				}
-			}
-			if len(next) == 0 {
-				out.HarnessDefaultTTLSec = nil
-			} else {
-				out.HarnessDefaultTTLSec = next
-			}
 		}
 		if out.ClearHarnessDefaultTTL = false; override.ShowContextStats != nil {
 			v := *override.ShowContextStats
@@ -1276,7 +1324,7 @@ type HubConfig struct {
 }
 
 func (b BotConfig) EffectiveBrowserMode() string {
-	switch strings.ToLower(strings.TrimSpace(b.BrowserMode)) {
+	switch cleanLowerASCII(b.BrowserMode) {
 	case "isolated":
 		return "isolated"
 	case "attach":
@@ -1289,7 +1337,7 @@ func (b BotConfig) EffectiveBrowserMode() string {
 const RunningSendModeSteer, RunningSendModeQueue = "steer", "queue"
 
 func NormalizeRunningSendMode(mode string) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(mode)) {
+	switch cleanLowerASCII(mode) {
 	case "", RunningSendModeSteer:
 		return RunningSendModeSteer, nil
 	case RunningSendModeQueue:

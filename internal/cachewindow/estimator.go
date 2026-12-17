@@ -96,9 +96,41 @@ type weightedObs struct {
 	isProbe    bool
 }
 
+// twoSessionSet tracks whether at least two distinct non-empty session IDs
+// have been seen, without allocating a map.
+type twoSessionSet struct {
+	first string
+	count uint8
+}
+
+func (s *twoSessionSet) add(sid string) {
+	if s.count >= 2 || sid == "" {
+		return
+	}
+	if s.count == 0 {
+		s.first = sid
+		s.count = 1
+		return
+	}
+	if sid != s.first {
+		s.count = 2
+	}
+}
+
+func (s *twoSessionSet) atLeastTwo() bool {
+	return s.count >= 2
+}
+
 var weightedObsSlicePool = sync.Pool{
 	New: func() any {
 		s := make([]weightedObs, 0, 256)
+		return &s
+	},
+}
+
+var logisticBucketSlicePool = sync.Pool{
+	New: func() any {
+		s := make([]logisticBucket, 0, 256)
 		return &s
 	},
 }
@@ -124,10 +156,10 @@ func recomputeProfileInternal(obs []Observation, now time.Time, shortMissFloorSe
 	if now.IsZero() {
 		now = time.Now()
 	}
-	var stackItems [64]weightedObs
 	var pooledPtr *[]weightedObs
 	var items []weightedObs
-	if len(obs) <= len(stackItems) {
+	if len(obs) <= 64 {
+		var stackItems [64]weightedObs
 		items = stackItems[:0]
 	} else {
 		pooledPtr = weightedObsSlicePool.Get().(*[]weightedObs)
@@ -208,7 +240,7 @@ func isUnsupportedObservations(items []weightedObs, obs []Observation, now time.
 	var shortMissWeight float64
 	var latestProbeSmoke, latestShortMiss, latestHit time.Time
 	var hasSessionTags bool
-	var missSessions map[string]struct{}
+	var missSessions twoSessionSet
 	for _, it := range items {
 		o := &obs[it.obsIdx]
 		if it.hit {
@@ -231,10 +263,8 @@ func isUnsupportedObservations(items []weightedObs, obs []Observation, now time.
 				}
 			} else if o.SessionID != "" {
 				if sid := cleanToken(o.SessionID); sid != "" {
-					if missSessions == nil {
-						missSessions = make(map[string]struct{}, 4)
-					}
-					hasSessionTags, missSessions[sid] = true, struct{}{}
+					hasSessionTags = true
+					missSessions.add(sid)
 				}
 			}
 		}
@@ -245,7 +275,7 @@ func isUnsupportedObservations(items []weightedObs, obs []Observation, now time.
 	if shortMissWeight < unsupportedMinMissWeight {
 		return false
 	}
-	if hasSessionTags && len(missSessions) < unsupportedMinSessions {
+	if hasSessionTags && !missSessions.atLeastTwo() {
 		return false
 	}
 	return !(!now.IsZero() && !latestShortMiss.IsZero() && now.Sub(latestShortMiss) > unsupportedExpiry)
@@ -314,7 +344,7 @@ func computeLowerBound(items []weightedObs, obs []Observation) int {
 		}
 		var missAtOrBelow float64
 		var hasProbeMiss, hasTaggedPassive bool
-		var missSessions map[string]struct{}
+		var missSessions twoSessionSet
 		for j := 0; j <= groupEnd; j++ {
 			it := items[j]
 			if it.hit {
@@ -327,11 +357,8 @@ func computeLowerBound(items []weightedObs, obs []Observation) int {
 				o := &obs[it.obsIdx]
 				if o.SessionID != "" {
 					if sid := cleanToken(o.SessionID); sid != "" {
-						if missSessions == nil {
-							missSessions = make(map[string]struct{}, 4)
-						}
 						hasTaggedPassive = true
-						missSessions[sid] = struct{}{}
+						missSessions.add(sid)
 					}
 				}
 				if !latestHitAt.IsZero() && !o.ObservedAt.IsZero() && o.ObservedAt.Before(latestHitAt) {
@@ -340,7 +367,7 @@ func computeLowerBound(items []weightedObs, obs []Observation) int {
 			}
 			missAtOrBelow += mw
 		}
-		if !hasProbeMiss && hasTaggedPassive && len(missSessions) < upperBoundMinSessions {
+		if !hasProbeMiss && hasTaggedPassive && !missSessions.atLeastTwo() {
 			missAtOrBelow = 0
 		}
 		if hitAtOrAbove*hitAsymmetry >= missAtOrBelow {
@@ -359,7 +386,7 @@ func computeUpperBound(items []weightedObs, obs []Observation, lowerBound int) i
 	firstMissTime, hasMiss := 0, false
 	var totalMissAbove float64
 	hasProbeMissAbove, hasTaggedPassiveAbove := false, false
-	var passiveSessionsAbove map[string]struct{}
+	var passiveSessionsAbove twoSessionSet
 	for i := start; i < len(items); i++ {
 		it := items[i]
 		if it.hit {
@@ -373,42 +400,37 @@ func computeUpperBound(items []weightedObs, obs []Observation, lowerBound int) i
 			hasProbeMissAbove = true
 		} else if sidRaw := obs[it.obsIdx].SessionID; sidRaw != "" {
 			if sid := cleanToken(sidRaw); sid != "" {
-				if passiveSessionsAbove == nil {
-					passiveSessionsAbove = make(map[string]struct{}, 4)
-				}
-				hasTaggedPassiveAbove, passiveSessionsAbove[sid] = true, struct{}{}
+				hasTaggedPassiveAbove = true
+				passiveSessionsAbove.add(sid)
 			}
 		}
 	}
 	if !hasMiss || totalMissAbove <= 0 {
 		return 0
 	}
-	if !hasProbeMissAbove && hasTaggedPassiveAbove && len(passiveSessionsAbove) < upperBoundMinSessions {
+	if !hasProbeMissAbove && hasTaggedPassiveAbove && !passiveSessionsAbove.atLeastTwo() {
 		return 0
 	}
 	minReq := minSupportWeight
 	zzSet(totalMissAbove < minReq, &minReq, totalMissAbove*0.5)
 	var cumWeight float64
 	needSessionCheck := !hasProbeMissAbove && hasTaggedPassiveAbove
-	var seenSessions map[string]struct{}
-	if needSessionCheck {
-		seenSessions = make(map[string]struct{}, len(passiveSessionsAbove))
-	}
+	var seenSessions twoSessionSet
 	for i := start; i < len(items); i++ {
 		it := items[i]
 		if it.hit {
 			continue
 		}
 		cumWeight += it.weight
-		if needSessionCheck && !it.isProbe {
+		if needSessionCheck && !it.isProbe && !seenSessions.atLeastTwo() {
 			if sidRaw := obs[it.obsIdx].SessionID; sidRaw != "" {
 				if sid := cleanToken(sidRaw); sid != "" {
-					seenSessions[sid] = struct{}{}
+					seenSessions.add(sid)
 				}
 			}
 		}
 		if cumWeight >= minReq {
-			if needSessionCheck && len(seenSessions) < upperBoundMinSessions {
+			if needSessionCheck && !seenSessions.atLeastTwo() {
 				continue
 			}
 			return it.idleSec
@@ -437,12 +459,24 @@ func fitLogisticMidpoint(items []weightedObs, lowerBound, upperBound int) int {
 	span, mid := hi-lo, (lo+hi)/2.0
 	k := 4.0 / math.Max(span, 30.0)
 	reg := 0.05 * k / math.Max(span, 30.0)
-	var stackBuckets [64]logisticBucket
+	var pooledBucketsPtr *[]logisticBucket
 	var buckets []logisticBucket
-	if len(items) <= len(stackBuckets) {
+	if len(items) <= 64 {
+		var stackBuckets [64]logisticBucket
 		buckets = stackBuckets[:0]
 	} else {
-		buckets = make([]logisticBucket, 0, len(items))
+		pooledBucketsPtr = logisticBucketSlicePool.Get().(*[]logisticBucket)
+		buf := (*pooledBucketsPtr)[:0]
+		if cap(buf) < len(items) {
+			buf = make([]logisticBucket, 0, len(items))
+		}
+		buckets = buf
+		defer func() {
+			if cap(buckets) <= 8192 {
+				*pooledBucketsPtr = buckets[:0]
+				logisticBucketSlicePool.Put(pooledBucketsPtr)
+			}
+		}()
 	}
 	for _, it := range items {
 		if !it.hit && it.idleSec <= lowerBound {

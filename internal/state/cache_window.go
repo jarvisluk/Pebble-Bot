@@ -52,38 +52,53 @@ func scanCacheWindowProfile(scanner rowScanner) (CacheWindowProfile, error) {
 	err := scanner.Scan(&p.ProfileKey, &p.Harness, &p.Provider, &p.Model, &p.Status, &p.LowerBoundSec, &p.UpperBoundSec, &p.EstimatedTTLSec, &p.Confidence, &p.SampleCount, &p.LastProbedAt, &p.LastObservedAt, &p.UpdatedAt)
 	return p, err
 }
+func (s *Store) loadCacheWindowProfilesSnapshot() (cacheWindowProfilesSnapshot, error) {
+	if cached, ver, hit := s.cacheWindowProfilesCache.get(struct{}{}); hit {
+		return cached, nil
+	} else {
+		rows, err := s.reader().Query(`
+			SELECT ` + cacheWindowProfileSelectCols + `
+			FROM cache_window_profiles
+			ORDER BY updated_at DESC, profile_key ASC
+		`)
+		if err != nil {
+			return cacheWindowProfilesSnapshot{}, err
+		}
+		list, err := scanAllRows(rows, scanCacheWindowProfile, 8)
+		if err != nil {
+			return cacheWindowProfilesSnapshot{}, err
+		}
+		byKey := make(map[string]CacheWindowProfile, len(list))
+		for _, p := range list {
+			byKey[p.ProfileKey] = p
+		}
+		snap := cacheWindowProfilesSnapshot{list: list, byKey: byKey}
+		s.cacheWindowProfilesCache.put(struct{}{}, ver, snap, 1)
+		return snap, nil
+	}
+}
 func (s *Store) GetCacheWindowProfile(profileKey string) (CacheWindowProfile, bool, error) {
 	if profileKey = strings.TrimSpace(profileKey); profileKey == "" {
 		return CacheWindowProfile{}, false, nil
 	}
-	row := s.reader().QueryRow(
-		`
-		SELECT `+cacheWindowProfileSelectCols+`
-		FROM cache_window_profiles
-		WHERE profile_key = ?
-		LIMIT 1
-	`,
-		profileKey,
-	)
-	p, err := scanCacheWindowProfile(row)
+	snap, err := s.loadCacheWindowProfilesSnapshot()
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return CacheWindowProfile{}, false, nil
-		}
 		return CacheWindowProfile{}, false, err
 	}
-	return p, true, nil
+	p, ok := snap.byKey[profileKey]
+	return p, ok, nil
 }
 func (s *Store) ListCacheWindowProfiles() ([]CacheWindowProfile, error) {
-	rows, err := s.reader().Query(`
-		SELECT ` + cacheWindowProfileSelectCols + `
-		FROM cache_window_profiles
-		ORDER BY updated_at DESC, profile_key ASC
-	`)
+	snap, err := s.loadCacheWindowProfilesSnapshot()
 	if err != nil {
 		return nil, err
 	}
-	return scanAllRows(rows, scanCacheWindowProfile, 8)
+	if len(snap.list) == 0 {
+		return []CacheWindowProfile{}, nil
+	}
+	out := make([]CacheWindowProfile, len(snap.list))
+	copy(out, snap.list)
+	return out, nil
 }
 func (s *Store) UpsertCacheWindowProfile(p CacheWindowProfile) error {
 	if p.ProfileKey = strings.TrimSpace(p.ProfileKey); p.ProfileKey == "" {
@@ -114,6 +129,9 @@ func (s *Store) UpsertCacheWindowProfile(p CacheWindowProfile) error {
 	`,
 		p.ProfileKey, p.Harness, p.Provider, p.Model, p.Status, p.LowerBoundSec, p.UpperBoundSec, p.EstimatedTTLSec, p.Confidence, p.SampleCount, p.LastProbedAt, p.LastObservedAt, p.UpdatedAt,
 	)
+	if err == nil {
+		s.cacheWindowProfilesCache.bump()
+	}
 	return err
 }
 func (s *Store) DeleteCacheWindowProfile(profileKey string) error {
@@ -131,7 +149,14 @@ func (s *Store) DeleteCacheWindowProfile(profileKey string) error {
 	if _, err := tx.Exec(`DELETE FROM cache_window_profiles WHERE profile_key = ?`, profileKey); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.cacheWindowProfilesCache.bump()
+	s.cacheWindowObsMu.Lock()
+	delete(s.cacheWindowObsCounts, profileKey)
+	s.cacheWindowObsMu.Unlock()
+	return nil
 }
 func (s *Store) AppendCacheWindowObservation(obs CacheWindowObservation) (CacheWindowObservation, error) {
 	if obs.ProfileKey = strings.TrimSpace(obs.ProfileKey); obs.ProfileKey == "" {
@@ -140,44 +165,118 @@ func (s *Store) AppendCacheWindowObservation(obs CacheWindowObservation) (CacheW
 	zzIf(strings.TrimSpace(obs.Source) == "", func() { obs.Source = "passive" })
 	zzIf(strings.TrimSpace(obs.CreatedAt) == "", func() { obs.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano) })
 	hitInt := zzPick(obs.Hit, 1, 0)
+	botID, sessionID := strings.TrimSpace(obs.BotID), strings.TrimSpace(obs.SessionID)
+
+	s.cacheWindowObsMu.Lock()
+	curCount, known := s.cacheWindowObsCounts[obs.ProfileKey]
+	s.cacheWindowObsMu.Unlock()
+	if !known {
+		if err := s.reader().QueryRow(`SELECT COUNT(1) FROM cache_window_observations WHERE profile_key = ?`, obs.ProfileKey).Scan(&curCount); err != nil {
+			curCount = MaxCacheWindowObservationsPerProfile
+		}
+		s.cacheWindowObsMu.Lock()
+		if s.cacheWindowObsCounts == nil {
+			s.cacheWindowObsCounts = make(map[string]int, 16)
+		}
+		if existing, ok := s.cacheWindowObsCounts[obs.ProfileKey]; ok {
+			curCount = existing
+		} else {
+			s.cacheWindowObsCounts[obs.ProfileKey] = curCount
+		}
+		s.cacheWindowObsMu.Unlock()
+	}
+
+	s.cacheWindowObsMu.Lock()
+	nextCount := s.cacheWindowObsCounts[obs.ProfileKey] + 1
+	s.cacheWindowObsCounts[obs.ProfileKey] = nextCount
+	s.cacheWindowObsMu.Unlock()
+
+	if nextCount <= MaxCacheWindowObservationsPerProfile {
+		var (
+			res sql.Result
+			err error
+		)
+		if s.stmtInsertCacheWindowObs != nil {
+			res, err = s.stmtInsertCacheWindowObs.Exec(obs.ProfileKey, botID, sessionID, obs.Harness, obs.Provider, obs.Model, obs.Source, obs.IdleSec, hitInt, obs.ContextTokens, obs.CacheReadTokens, obs.CacheWriteTokens, obs.CreatedAt)
+		} else {
+			res, err = s.db.Exec(
+				`
+				INSERT INTO cache_window_observations(
+					profile_key, bot_id, session_id, harness, provider, model, source,
+					idle_sec, hit, context_tokens, cache_read_tokens, cache_write_tokens, created_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			`,
+				obs.ProfileKey, botID, sessionID, obs.Harness, obs.Provider, obs.Model, obs.Source, obs.IdleSec, hitInt, obs.ContextTokens, obs.CacheReadTokens, obs.CacheWriteTokens, obs.CreatedAt,
+			)
+		}
+		if err != nil {
+			return obs, err
+		}
+		if id, idErr := res.LastInsertId(); idErr == nil {
+			obs.ID = id
+		}
+		return obs, nil
+	}
+
 	tx, err := s.db.Begin()
 	if err != nil {
 		return obs, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	res, err := tx.Exec(
-		`
-		INSERT INTO cache_window_observations(
-			profile_key, bot_id, session_id, harness, provider, model, source,
-			idle_sec, hit, context_tokens, cache_read_tokens, cache_write_tokens, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`,
-		obs.ProfileKey, strings.TrimSpace(obs.BotID), strings.TrimSpace(obs.SessionID), obs.Harness, obs.Provider, obs.Model, obs.Source, obs.IdleSec, hitInt, obs.ContextTokens, obs.CacheReadTokens, obs.CacheWriteTokens, obs.CreatedAt,
-	)
+	var res sql.Result
+	if s.stmtInsertCacheWindowObs != nil {
+		res, err = tx.Stmt(s.stmtInsertCacheWindowObs).Exec(obs.ProfileKey, botID, sessionID, obs.Harness, obs.Provider, obs.Model, obs.Source, obs.IdleSec, hitInt, obs.ContextTokens, obs.CacheReadTokens, obs.CacheWriteTokens, obs.CreatedAt)
+	} else {
+		res, err = tx.Exec(
+			`
+			INSERT INTO cache_window_observations(
+				profile_key, bot_id, session_id, harness, provider, model, source,
+				idle_sec, hit, context_tokens, cache_read_tokens, cache_write_tokens, created_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`,
+			obs.ProfileKey, botID, sessionID, obs.Harness, obs.Provider, obs.Model, obs.Source, obs.IdleSec, hitInt, obs.ContextTokens, obs.CacheReadTokens, obs.CacheWriteTokens, obs.CreatedAt,
+		)
+	}
 	if err != nil {
 		return obs, err
 	}
-	if id, err := res.LastInsertId(); err == nil {
+	if id, idErr := res.LastInsertId(); idErr == nil {
 		obs.ID = id
 	}
-	if _, err := tx.Exec(
+	var cutCreatedAt string
+	var cutID int64
+	err = tx.QueryRow(
 		`
-		DELETE FROM cache_window_observations
+		SELECT created_at, id
+		FROM cache_window_observations
 		WHERE profile_key = ?
-		  AND id NOT IN (
-			SELECT id FROM cache_window_observations
-			WHERE profile_key = ?
-			ORDER BY created_at DESC, id DESC
-			LIMIT ?
-		  )
+		ORDER BY created_at DESC, id DESC
+		LIMIT 1 OFFSET ?
 	`,
-		obs.ProfileKey, obs.ProfileKey, MaxCacheWindowObservationsPerProfile,
-	); err != nil {
+		obs.ProfileKey, MaxCacheWindowObservationsPerProfile,
+	).Scan(&cutCreatedAt, &cutID)
+	if err == nil {
+		if _, delErr := tx.Exec(
+			`
+			DELETE FROM cache_window_observations
+			WHERE profile_key = ?
+			  AND (created_at < ? OR (created_at = ? AND id <= ?))
+		`,
+			obs.ProfileKey, cutCreatedAt, cutCreatedAt, cutID,
+		); delErr != nil {
+			return obs, delErr
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
 		return obs, err
 	}
 	if err := tx.Commit(); err != nil {
 		return obs, err
 	}
+	s.cacheWindowObsMu.Lock()
+	if s.cacheWindowObsCounts != nil {
+		s.cacheWindowObsCounts[obs.ProfileKey] = MaxCacheWindowObservationsPerProfile
+	}
+	s.cacheWindowObsMu.Unlock()
 	return obs, nil
 }
 func (s *Store) ListCacheWindowObservations(profileKey string, limit int) ([]CacheWindowObservation, error) {

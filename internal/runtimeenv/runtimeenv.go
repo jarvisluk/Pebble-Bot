@@ -199,16 +199,19 @@ func PrependPathEnv(env []string, dirs []string) []string {
 		}
 	}
 	if curPath != "" {
-		for _, part := range strings.Split(curPath, sep) {
+		for rest := curPath; ; {
+			part, after, found := strings.Cut(rest, sep)
 			part = strings.TrimSpace(part)
-			if part == "" {
-				continue
+			if part != "" {
+				if _, dup := seen[part]; !dup {
+					seen[part] = struct{}{}
+					cleanDirs = append(cleanDirs, part)
+				}
 			}
-			if _, dup := seen[part]; dup {
-				continue
+			if !found {
+				break
 			}
-			seen[part] = struct{}{}
-			cleanDirs = append(cleanDirs, part)
+			rest = after
 		}
 	}
 	nextVal := "PATH=" + strings.Join(cleanDirs, sep)
@@ -217,7 +220,10 @@ func PrependPathEnv(env []string, dirs []string) []string {
 		out[pathIdx] = nextVal
 		return out
 	}
-	return append(append([]string(nil), env...), nextVal)
+	out := make([]string, len(env)+1)
+	copy(out, env)
+	out[len(env)] = nextVal
+	return out
 }
 
 func LookPathWithWorkspace(bin, workdir string) (string, bool) {
@@ -257,13 +263,18 @@ const (
 	maxManifestHashCacheEntries = 256
 )
 
+type lookPathKey struct {
+	pathEnv string
+	name    string
+}
+
 var (
 	lookPathCacheMu sync.RWMutex
-	lookPathCache   = make(map[string]lookPathEntry)
+	lookPathCache   = make(map[lookPathKey]lookPathEntry)
 )
 
 func cachedLookPath(name, pathEnv string) (string, bool) {
-	key := pathEnv + "\x00" + name
+	key := lookPathKey{pathEnv: pathEnv, name: name}
 	now := time.Now()
 	lookPathCacheMu.RLock()
 	if ent, ok := lookPathCache[key]; ok && now.Sub(ent.checkedAt) < binDetectCacheTTL {
@@ -285,7 +296,7 @@ func cachedLookPath(name, pathEnv string) (string, bool) {
 			}
 		}
 		if len(lookPathCache) >= maxLookPathCacheEntries {
-			lookPathCache = make(map[string]lookPathEntry, maxLookPathCacheEntries/2)
+			lookPathCache = make(map[lookPathKey]lookPathEntry, maxLookPathCacheEntries/2)
 		}
 	}
 	lookPathCache[key] = lookPathEntry{path: p, ok: found, checkedAt: now}
@@ -314,10 +325,16 @@ type binDetectCall struct {
 	found []string
 }
 
+type binCacheKey struct {
+	workdir  string
+	pathEnv  string
+	candsKey string
+}
+
 var (
-	binCacheMu             sync.Mutex
-	binCacheMap            = make(map[string]binCacheEntry)
-	binInFlight            = make(map[string]*binDetectCall)
+	binCacheMu             sync.RWMutex
+	binCacheMap            = make(map[binCacheKey]binCacheEntry)
+	binInFlight            = make(map[binCacheKey]*binDetectCall)
 	sortedDefaultProbeBins []string
 	defaultProbeBinsKey    string
 )
@@ -368,7 +385,15 @@ func DetectInstalledBins(extraCandidates []string, workdir string) []string {
 		}
 	}
 	pathEnv := os.Getenv("PATH")
-	cacheKey := strings.TrimSpace(workdir) + "|" + pathEnv + "|" + candsKey
+	cacheKey := binCacheKey{workdir: strings.TrimSpace(workdir), pathEnv: pathEnv, candsKey: candsKey}
+
+	binCacheMu.RLock()
+	if ent, ok := binCacheMap[cacheKey]; ok && time.Since(ent.at) < binDetectCacheTTL {
+		out := append([]string(nil), ent.found...)
+		binCacheMu.RUnlock()
+		return out
+	}
+	binCacheMu.RUnlock()
 
 	binCacheMu.Lock()
 	if ent, ok := binCacheMap[cacheKey]; ok && time.Since(ent.at) < binDetectCacheTTL {
@@ -405,7 +430,7 @@ func DetectInstalledBins(extraCandidates []string, workdir string) []string {
 			}
 		}
 		if len(binCacheMap) >= maxBinCacheEntries {
-			binCacheMap = make(map[string]binCacheEntry, maxBinCacheEntries/2)
+			binCacheMap = make(map[binCacheKey]binCacheEntry, maxBinCacheEntries/2)
 		}
 	}
 	binCacheMap[cacheKey] = binCacheEntry{at: now, found: append([]string(nil), found...)}
@@ -518,8 +543,12 @@ func cachedManifestSHA256Hex(fullPath string) (string, bool) {
 
 func ComputeBootstrapFingerprint(workdir, effectiveCmd string) string {
 	h := sha256.New()
-	_, _ = io.WriteString(h, runtime.GOOS+"/"+runtime.GOARCH+"\n")
-	_, _ = io.WriteString(h, "cmd:"+strings.TrimSpace(effectiveCmd)+"\n")
+	_, _ = io.WriteString(h, runtime.GOOS)
+	_, _ = io.WriteString(h, "/")
+	_, _ = io.WriteString(h, runtime.GOARCH)
+	_, _ = io.WriteString(h, "\ncmd:")
+	_, _ = io.WriteString(h, strings.TrimSpace(effectiveCmd))
+	_, _ = io.WriteString(h, "\n")
 	wd := strings.TrimSpace(workdir)
 	if wd != "" {
 		for _, name := range manifestFiles {
@@ -527,10 +556,14 @@ func ComputeBootstrapFingerprint(workdir, effectiveCmd string) string {
 			if !ok {
 				continue
 			}
-			_, _ = io.WriteString(h, name+":"+sumHex+"\n")
+			_, _ = io.WriteString(h, name)
+			_, _ = io.WriteString(h, ":")
+			_, _ = io.WriteString(h, sumHex)
+			_, _ = io.WriteString(h, "\n")
 		}
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	var sum [sha256.Size]byte
+	return hex.EncodeToString(h.Sum(sum[:0]))
 }
 
 func (m *BootstrapManager) stampPath(botID, workdir string) string {
@@ -795,10 +828,10 @@ func (m *BootstrapManager) Preflight(req PreflightRequest) PreflightResult {
 
 func InvalidateBinDetectCache() {
 	binCacheMu.Lock()
-	binCacheMap = make(map[string]binCacheEntry)
+	binCacheMap = make(map[binCacheKey]binCacheEntry)
 	binCacheMu.Unlock()
 	lookPathCacheMu.Lock()
-	lookPathCache = make(map[string]lookPathEntry)
+	lookPathCache = make(map[lookPathKey]lookPathEntry)
 	lookPathCacheMu.Unlock()
 }
 

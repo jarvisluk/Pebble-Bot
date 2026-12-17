@@ -2,7 +2,6 @@ package state
 
 import (
 	"bot-hub/internal/vault"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -55,6 +54,9 @@ func marshalStringSlice(in []string) string {
 	return string(b)
 }
 func unmarshalStringSlice(raw string) []string {
+	if raw == "" || raw == "[]" {
+		return nil
+	}
 	if raw = strings.TrimSpace(raw); raw == "" || raw == "[]" {
 		return nil
 	}
@@ -217,29 +219,48 @@ func scanVaultRow(scanner interface{ Scan(dest ...any) error }) (vault.StoredRec
 	r.HasRecoveryCodes = hasRecCodes != 0
 	return r, nil
 }
+func (s *Store) loadVaultRecordsSnapshot() (vaultRecordsSnapshot, error) {
+	if cached, ver, hit := s.vaultRecordsCache.get(struct{}{}); hit {
+		return cached, nil
+	} else {
+		rows, err := s.reader().Query(`SELECT ` + vaultColumns + ` FROM vault_items ORDER BY updated_at DESC, id ASC`)
+		if err != nil {
+			return vaultRecordsSnapshot{}, err
+		}
+		defer rows.Close()
+		var all, active []vault.StoredRecord
+		byID := make(map[string]vault.StoredRecord, 16)
+		for rows.Next() {
+			r, sErr := scanVaultRow(rows)
+			if sErr != nil {
+				return vaultRecordsSnapshot{}, sErr
+			}
+			all = append(all, r)
+			if r.DeletedAt == "" {
+				active = append(active, r)
+			}
+			byID[r.ID] = r
+		}
+		if err := rows.Err(); err != nil {
+			return vaultRecordsSnapshot{}, err
+		}
+		snap := vaultRecordsSnapshot{all: all, active: active, byID: byID}
+		s.vaultRecordsCache.put(struct{}{}, ver, snap, 1)
+		return snap, nil
+	}
+}
 func (s *Store) ListVaultRecords(includeDeleted bool) ([]vault.StoredRecord, error) {
 	if s == nil || s.reader() == nil {
 		return nil, nil
 	}
-	query := `SELECT ` + vaultColumns + ` FROM vault_items `
-	if !includeDeleted {
-		query += `WHERE deleted_at = '' `
-	}
-	query += `ORDER BY updated_at DESC, id ASC`
-	rows, err := s.reader().Query(query)
+	snap, err := s.loadVaultRecordsSnapshot()
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []vault.StoredRecord
-	for rows.Next() {
-		r, sErr := scanVaultRow(rows)
-		if sErr != nil {
-			return nil, sErr
-		}
-		out = append(out, r)
+	if includeDeleted {
+		return cloneVaultRecords(snap.all), nil
 	}
-	return out, rows.Err()
+	return cloneVaultRecords(snap.active), nil
 }
 func (s *Store) ListVaultRecordsUpdatedAfter(afterUpdatedAt string) ([]vault.StoredRecord, error) {
 	if s == nil || s.reader() == nil {
@@ -289,6 +310,7 @@ func (s *Store) UpsertVaultRecordsBatch(records []vault.StoredRecord) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	s.vaultRecordsCache.bump()
 	s.vaultRecVer.Add(1)
 	return nil
 }
@@ -302,18 +324,19 @@ func (s *Store) GetVaultRecord(id string, includeDeleted bool) (vault.StoredReco
 	if s == nil || s.reader() == nil {
 		return vault.StoredRecord{}, false, nil
 	}
-	query := `SELECT ` + vaultColumns + ` FROM vault_items WHERE id = ?`
-	if !includeDeleted {
-		query += ` AND deleted_at = ''`
+	key := strings.TrimSpace(id)
+	if key == "" {
+		return vault.StoredRecord{}, false, nil
 	}
-	r, err := scanVaultRow(s.reader().QueryRow(query, strings.TrimSpace(id)))
+	snap, err := s.loadVaultRecordsSnapshot()
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return vault.StoredRecord{}, false, nil
-		}
 		return vault.StoredRecord{}, false, err
 	}
-	return r, true, nil
+	rec, ok := snap.byID[key]
+	if !ok || (!includeDeleted && rec.DeletedAt != "") {
+		return vault.StoredRecord{}, false, nil
+	}
+	return cloneVaultRecord(rec), true, nil
 }
 func (s *Store) UpsertVaultRecord(r vault.StoredRecord) error {
 	if s == nil || s.db == nil {
@@ -321,6 +344,7 @@ func (s *Store) UpsertVaultRecord(r vault.StoredRecord) error {
 	}
 	_, err := s.db.Exec(vaultUpsertSQL, vaultRecordExecArgs(r)...)
 	if err == nil {
+		s.vaultRecordsCache.bump()
 		s.vaultRecVer.Add(1)
 	}
 	return err
@@ -334,6 +358,9 @@ func (s *Store) TouchVaultUsage(id, actor, usedAt string) error {
 		SET last_used_at = ?, last_used_by = ?, usage_count = usage_count + 1
 		WHERE id = ?
 	`, NormalizeTimestampUTC(usedAt), strings.TrimSpace(actor), strings.TrimSpace(id))
+	if err == nil {
+		s.vaultRecordsCache.bump()
+	}
 	return err
 }
 func (s *Store) RecordVaultUsage(id, actor, usedAt string, entry vault.AuditEntry) error {
@@ -368,7 +395,11 @@ func (s *Store) RecordVaultUsage(id, actor, usedAt string, entry vault.AuditEntr
 			)
 		`)
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.vaultRecordsCache.bump()
+	return nil
 }
 func (s *Store) AppendVaultAudit(entry vault.AuditEntry) error {
 	if s == nil || s.db == nil {
