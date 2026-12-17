@@ -738,7 +738,9 @@ class DesktopControlClient {
             moveFlushScheduled = false
             pendingInputSentAt.clear()
         }
-        prevWs?.cancel()
+        if (prevWs != null) {
+            SharedHttp.wsClient.dispatcher.executorService.execute { prevWs.cancel() }
+        }
         activeUrl = ""
         activeToken = ""
         backoffIndex = 0
@@ -796,7 +798,9 @@ class DesktopControlClient {
             moveFlushScheduled = false
             pendingInputSentAt.clear()
         }
-        prevWs?.cancel()
+        if (prevWs != null) {
+            SharedHttp.wsClient.dispatcher.executorService.execute { prevWs.cancel() }
+        }
         activeUrl = url
         activeToken = token
         connected = false

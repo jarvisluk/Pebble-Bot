@@ -98,6 +98,10 @@ export function drawJpegBase64ToDesktopCanvas(
   });
 }
 
+export function getCachedClientHwHevc(): boolean | null {
+  return cachedClientHwHevc;
+}
+
 export async function detectClientHwHevc(): Promise<boolean> {
   if (cachedClientHwHevc !== null) return cachedClientHwHevc;
   if (pendingClientHwHevc) return pendingClientHwHevc;
@@ -107,20 +111,26 @@ export async function detectClientHwHevc(): Promise<boolean> {
   }
   pendingClientHwHevc = (async () => {
     const candidates = ['hvc1.1.6.L120.90', 'hev1.1.6.L120.90', 'hvc1.1.6.L150.90'];
-    for (const codec of candidates) {
-      try {
-        const sup = await VideoDecoder.isConfigSupported({
-          codec,
-          hardwareAcceleration: 'prefer-hardware',
-          optimizeForLatency: true,
-        });
-        if (sup?.supported) {
-          cachedClientHwHevc = true;
-          cachedV1HevcCodecStr = codec;
-          cachedDecoderAccelByCodec.set(codec, 'prefer-hardware');
-          return true;
+    const results = await Promise.all(
+      candidates.map(async (codec) => {
+        try {
+          const sup = await VideoDecoder.isConfigSupported({
+            codec,
+            hardwareAcceleration: 'prefer-hardware',
+            optimizeForLatency: true,
+          });
+          return sup?.supported ? codec : null;
+        } catch {
+          return null;
         }
-      } catch {}
+      })
+    );
+    const matched = results.find((c): c is string => c !== null);
+    if (matched) {
+      cachedClientHwHevc = true;
+      cachedV1HevcCodecStr = matched;
+      cachedDecoderAccelByCodec.set(matched, 'prefer-hardware');
+      return true;
     }
     cachedClientHwHevc = false;
     return false;
