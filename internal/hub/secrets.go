@@ -302,12 +302,14 @@ func (h *Hub) listSecretsLocked(botID string) []PendingSecretRequest {
 		}
 		items = append(items, entry.item)
 	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].CreatedAt != items[j].CreatedAt {
-			return items[i].CreatedAt < items[j].CreatedAt
-		}
-		return items[i].ID < items[j].ID
-	})
+	if len(items) > 1 {
+		sort.Slice(items, func(i, j int) bool {
+			if items[i].CreatedAt != items[j].CreatedAt {
+				return items[i].CreatedAt < items[j].CreatedAt
+			}
+			return items[i].ID < items[j].ID
+		})
+	}
 	return items
 }
 func (h *Hub) ListSecrets(botID string) []PendingSecretRequest {
@@ -709,8 +711,11 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 			if item.BotID == ExternalAgentVirtualBotID {
 				actorKind, actorID = "external_agent", item.BotName
 			}
-			svc.RecordUsage(rec, actorKind, actorID, "", "approved_secret")
-			h.BroadcastVaultUpdated()
+			recCopy := rec
+			h.GoBackground(func() {
+				svc.RecordUsage(recCopy, actorKind, actorID, "", "approved_secret")
+				h.BroadcastVaultUpdated()
+			})
 			status, resolvedLabel = SecretStatusSaved, "Vault · "+rec.Title
 		} else if prov == "onepassword" {
 			mappings := make([]secretstore.FieldMapping, 0, len(item.Fields))
@@ -807,8 +812,8 @@ func (h *Hub) RespondSecret(ctx context.Context, id string, params SecretRespond
 	items := h.listSecretsLocked("")
 	h.secretsMu.Unlock()
 	deliverSecretResult(current, res)
-	h.appendSecretReceiptWithNote(item, status, resolvedLabel, &res)
 	h.broadcastSecrets(items)
+	h.appendSecretReceiptWithNote(item, status, resolvedLabel, &res)
 	return items, nil
 }
 func (h *Hub) RevokeSecret(ctx context.Context, secretID string) (int, error) {

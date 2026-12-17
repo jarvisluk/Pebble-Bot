@@ -1027,7 +1027,7 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 	}
 	permChanged, modelChanged := bot.EffectivePermissionMode() != prevPermMode, !harnessChanged && strings.TrimSpace(bot.Model) != prevModel
 	if h.cfg.ConfigPath != "" {
-		if err := h.cfgPersist.updateRawSync(
+		if err := h.cfgPersist.updateRawFast(
 			h.cfg,
 			func(raw *config.HubConfig) error {
 				for i := range raw.Bots {
@@ -1141,8 +1141,11 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 		h.clearSessionAllow(botID)
 	}
 	h.broadcast(Event{Type: "bot_status", BotID: botID, Payload: st})
-	h.SyncPortableMetaSnapshot()
-	h.notifyLocalSyncChange("portable", "")
+	h.invalidatePortableMetaCache()
+	h.GoBackground(func() {
+		h.SyncPortableMetaSnapshot()
+		h.notifyLocalSyncChange("portable", "")
+	})
 	return &st, nil
 }
 func (h *Hub) DeleteBot(botID string) error {

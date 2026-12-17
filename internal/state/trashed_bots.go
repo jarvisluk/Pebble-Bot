@@ -161,6 +161,8 @@ func (s *Store) PurgeBotData(botID string) error {
 		return err
 	}
 	s.invalidateHistoryIndex()
+	s.clearStageCardCache(botID)
+	s.clearInteractiveMsgCache(botID)
 	s.bumpBotMessageVersion(botID)
 	s.bumpTaskVersion()
 	s.bumpDeliveryVersion()

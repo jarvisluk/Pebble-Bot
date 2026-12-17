@@ -117,6 +117,7 @@ func (h *Hub) rebuildDurableEngineLocked() {
 	} else {
 		h.eventLogBridge = nil
 	}
+	h.eventLogBridgePtr.Store(h.eventLogBridge)
 	h.durableEngine = durable.NewEngine(stepLog, durable.EngineOptions{OwnerPeer: h.durableOwnerPeerIDLocked(), LeaseTTL: durable.DefaultLeaseTTL, HeartbeatInterval: durable.DefaultLeaseTTL / 3})
 }
 func (h *Hub) DurableEngine() *durable.Engine {
@@ -185,9 +186,7 @@ func (h *Hub) EventLogBridge() *state.EventLogBridge {
 	if h == nil {
 		return nil
 	}
-	h.durableMu.Lock()
-	defer h.durableMu.Unlock()
-	return h.eventLogBridge
+	return h.eventLogBridgePtr.Load()
 }
 func (h *Hub) GetDurableTaskSnapshot(ctx context.Context, taskID string) (*durable.TaskSnapshot, error) {
 	eng := h.DurableEngine()
@@ -210,6 +209,7 @@ func (h *Hub) closeDurable() {
 	if h == nil {
 		return
 	}
+	h.closeEventLogMirror()
 	h.durableMu.Lock()
 	if h.durableClosed {
 		h.durableMu.Unlock()
@@ -221,6 +221,7 @@ func (h *Hub) closeDurable() {
 		leases = append(leases, l)
 	}
 	h.durableLeases, h.durableStepLog, h.durableEngine, h.durableStepDB, h.durableEventLog, h.eventLogBridge, h.durableOwnsLog = nil, nil, nil, nil, nil, nil, false
+	h.eventLogBridgePtr.Store(nil)
 	h.durableMu.Unlock()
 	if stepLog != nil && len(leases) > 0 {
 		relCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
