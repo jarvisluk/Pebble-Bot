@@ -291,8 +291,12 @@ func (c *QoSController) maybeExtremeRampUpLocked(now time.Time, fb QoSFeedback) 
 	prevPreset, prevBitrate := c.curPreset, c.curBitrateKbps
 	_, _, ceilKbps := c.tierBoundsLocked()
 
-	// Conservative smooth probe: +15% or +100 kbps (whichever is larger).
-	next := (prevBitrate * 115) / 100
+	// Conservative smooth probe: +15% (+35% on clean low-RTT LAN recovery) or +100 kbps.
+	scalePct := 115
+	if c.transport == TransportLAN && fb.LossRate == 0 && fb.QueueDelayMs < 15 && fb.RTTMs > 0 && fb.RTTMs < 30 {
+		scalePct = 135
+	}
+	next := (prevBitrate * scalePct) / 100
 	if next < prevBitrate+100 {
 		next = prevBitrate + 100
 	}
@@ -319,8 +323,9 @@ func (c *QoSController) maybeExtremeRampUpLocked(now time.Time, fb QoSFeedback) 
 		}
 	}
 
-	// Exit extreme survival mode once bitrate comfortably recovers above 1200 kbps.
-	if next >= 1200 && fb.LossRate == 0 && fb.QueueDelayMs < 15 {
+	// Exit extreme survival mode once bitrate comfortably recovers above 1200 kbps
+	// or reaches the current tier ceiling on a clean link.
+	if (next >= 1200 || next >= ceilKbps) && fb.LossRate == 0 && fb.QueueDelayMs < 15 {
 		c.extremeActive = false
 	}
 

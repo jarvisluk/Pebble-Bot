@@ -175,6 +175,15 @@ func (q *subQueue) signalLocked() {
 	default:
 	}
 }
+func (q *subQueue) clearDeltasLocked() {
+	if len(q.deltas) > 0 {
+		clear(q.deltas)
+		q.deltas = q.deltas[:0]
+	}
+	if len(q.enqueuedAt) > 0 {
+		q.enqueuedAt = q.enqueuedAt[:0]
+	}
+}
 func (q *subQueue) SeedReplay(cfg, idr VideoPacketV2, liveAhead bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -184,8 +193,7 @@ func (q *subQueue) SeedReplay(cfg, idr VideoPacketV2, liveAhead bool) {
 	c, k := cfg, idr
 	q.pendingConfig = &c
 	q.pendingKey = &k
-	q.deltas = q.deltas[:0]
-	q.enqueuedAt = q.enqueuedAt[:0]
+	q.clearDeltasLocked()
 	q.needIDR = liveAhead
 	q.markDiscontinuity = liveAhead
 	q.signalLocked()
@@ -199,8 +207,7 @@ func (q *subQueue) SeedColdReplay(cfg, idr VideoPacketV2) {
 	c, k := cfg, idr
 	q.pendingConfig = &c
 	q.pendingKey = &k
-	q.deltas = q.deltas[:0]
-	q.enqueuedAt = q.enqueuedAt[:0]
+	q.clearDeltasLocked()
 	q.needIDR = true
 	q.markDiscontinuity = false
 	q.signalLocked()
@@ -215,7 +222,8 @@ func (q *subQueue) PushConfig(cfg VideoPacketV2) {
 		q.pendingKey, q.needIDR = nil, true
 	}
 	if len(q.deltas) > 0 && q.deltas[0].Epoch != cfg.Epoch {
-		q.deltas, q.enqueuedAt, q.needIDR = q.deltas[:0], q.enqueuedAt[:0], true
+		q.clearDeltasLocked()
+		q.needIDR = true
 	}
 	c := cfg
 	q.pendingConfig = &c
@@ -228,8 +236,7 @@ func (q *subQueue) PushFrame(pkt VideoPacketV2) (needKeyframe bool) {
 		return false
 	}
 	if pkt.Flags&FlagIDR != 0 {
-		q.deltas = q.deltas[:0]
-		q.enqueuedAt = q.enqueuedAt[:0]
+		q.clearDeltasLocked()
 		if q.markDiscontinuity {
 			pkt.Flags |= FlagDiscontinuity
 			q.markDiscontinuity = false
@@ -244,20 +251,22 @@ func (q *subQueue) PushFrame(pkt VideoPacketV2) (needKeyframe bool) {
 		q.orphanBytesSaved.Add(uint64(len(pkt.Payload)))
 		return false
 	}
-	now := time.Now()
-	if q.maxFrameAge > 0 && len(q.enqueuedAt) > 0 && now.Sub(q.enqueuedAt[0]) > q.maxFrameAge {
-		var saved uint64
-		for i := range q.deltas {
-			saved += uint64(len(q.deltas[i].Payload))
+	var now time.Time
+	if q.maxFrameAge > 0 {
+		now = time.Now()
+		if len(q.enqueuedAt) > 0 && now.Sub(q.enqueuedAt[0]) > q.maxFrameAge {
+			var saved uint64
+			for i := range q.deltas {
+				saved += uint64(len(q.deltas[i].Payload))
+			}
+			saved += uint64(len(pkt.Payload))
+			q.orphanDropped.Add(uint64(len(q.deltas) + 1))
+			q.orphanBytesSaved.Add(saved)
+			q.backpressureDrops.Add(1)
+			q.clearDeltasLocked()
+			q.needIDR, q.markDiscontinuity = true, true
+			return true
 		}
-		saved += uint64(len(pkt.Payload))
-		q.orphanDropped.Add(uint64(len(q.deltas) + 1))
-		q.orphanBytesSaved.Add(saved)
-		q.backpressureDrops.Add(1)
-		q.deltas = q.deltas[:0]
-		q.enqueuedAt = q.enqueuedAt[:0]
-		q.needIDR, q.markDiscontinuity = true, true
-		return true
 	}
 	capLimit := q.maxDeltas
 	if capLimit <= 0 {
@@ -265,7 +274,9 @@ func (q *subQueue) PushFrame(pkt VideoPacketV2) (needKeyframe bool) {
 	}
 	if len(q.deltas) < capLimit {
 		q.deltas = append(q.deltas, pkt)
-		q.enqueuedAt = append(q.enqueuedAt, now)
+		if q.maxFrameAge > 0 {
+			q.enqueuedAt = append(q.enqueuedAt, now)
+		}
 		q.signalLocked()
 		return false
 	}
@@ -277,8 +288,7 @@ func (q *subQueue) PushFrame(pkt VideoPacketV2) (needKeyframe bool) {
 	q.orphanDropped.Add(uint64(len(q.deltas) + 1))
 	q.orphanBytesSaved.Add(saved)
 	q.backpressureDrops.Add(1)
-	q.deltas = q.deltas[:0]
-	q.enqueuedAt = q.enqueuedAt[:0]
+	q.clearDeltasLocked()
 	q.needIDR, q.markDiscontinuity = true, true
 	return true
 }
@@ -298,6 +308,7 @@ func (q *subQueue) Pop() (VideoPacketV2, bool) {
 	if len(q.deltas) > 0 {
 		pkt := q.deltas[0]
 		copy(q.deltas, q.deltas[1:])
+		q.deltas[len(q.deltas)-1] = VideoPacketV2{}
 		q.deltas = q.deltas[:len(q.deltas)-1]
 		if len(q.enqueuedAt) > 0 {
 			copy(q.enqueuedAt, q.enqueuedAt[1:])
@@ -312,8 +323,7 @@ func (q *subQueue) Close() {
 	q.closed = true
 	q.pendingConfig = nil
 	q.pendingKey = nil
-	q.deltas = q.deltas[:0]
-	q.enqueuedAt = q.enqueuedAt[:0]
+	q.clearDeltasLocked()
 	q.signalLocked()
 	q.mu.Unlock()
 }
@@ -343,6 +353,7 @@ func (q *v1SubQueue) SeedReplay(idr H264Chunk, liveAhead bool) {
 	}
 	k := idr
 	q.pendingKey = &k
+	clear(q.deltas)
 	q.deltas = q.deltas[:0]
 	q.needIDR = liveAhead
 	q.signalLocked()
@@ -354,6 +365,7 @@ func (q *v1SubQueue) Push(chunk H264Chunk) (needKeyframe bool) {
 		return false
 	}
 	if chunk.Key {
+		clear(q.deltas)
 		q.deltas = q.deltas[:0]
 		k := chunk
 		q.pendingKey, q.needIDR = &k, false
@@ -368,6 +380,7 @@ func (q *v1SubQueue) Push(chunk H264Chunk) (needKeyframe bool) {
 		q.signalLocked()
 		return false
 	}
+	clear(q.deltas)
 	q.deltas, q.needIDR = q.deltas[:0], true
 	return true
 }
@@ -382,6 +395,7 @@ func (q *v1SubQueue) Pop() (H264Chunk, bool) {
 	if len(q.deltas) > 0 {
 		c := q.deltas[0]
 		copy(q.deltas, q.deltas[1:])
+		q.deltas[len(q.deltas)-1] = H264Chunk{}
 		q.deltas = q.deltas[:len(q.deltas)-1]
 		return c, true
 	}
@@ -391,6 +405,7 @@ func (q *v1SubQueue) Close() {
 	q.mu.Lock()
 	q.closed = true
 	q.pendingKey = nil
+	clear(q.deltas)
 	q.deltas = q.deltas[:0]
 	q.signalLocked()
 	q.mu.Unlock()
@@ -445,6 +460,7 @@ type StreamHubStats struct {
 	OrphanDeltasDropped uint64
 	OrphanBytesSaved    uint64
 	InstantTTFFHits     uint64
+	InputWakes          uint64
 }
 
 type sharedVideoStream struct {
@@ -501,6 +517,8 @@ type StreamHub struct {
 	maxQueueAge              time.Duration
 	keyframeMinInterval      time.Duration
 	instantTTFFHits          atomic.Uint64
+	lastInputWakeNs          atomic.Int64
+	inputWakes               atomic.Uint64
 }
 
 func NewStreamHub(startFn func(ctx context.Context, preset, codec string, onMeta func(H264Meta) error, onReady func(StreamControl), onChunk func(H264Chunk) error) error) *StreamHub {
@@ -569,6 +587,42 @@ func (h *StreamHub) HasCachedKeyframe(preset, codec string) bool {
 	return coldOK
 }
 
+// NotifyInputActivity immediately wakes any active damage-driven capture stream
+// (rate-limited to at most once per 16ms via lock-free atomic debounce) so HID
+// mouse/scroll/key events wake capture/encoding back to full 60fps in <16ms.
+func (h *StreamHub) NotifyInputActivity() {
+	if h == nil {
+		return
+	}
+	nowNs := time.Now().UnixNano()
+	prevNs := h.lastInputWakeNs.Load()
+	if prevNs > 0 && nowNs-prevNs < int64(16*time.Millisecond) {
+		return
+	}
+	if !h.lastInputWakeNs.CompareAndSwap(prevNs, nowNs) {
+		return
+	}
+	h.mu.Lock()
+	if len(h.streams) == 0 {
+		h.mu.Unlock()
+		return
+	}
+	streams := make([]*sharedVideoStream, 0, len(h.streams))
+	for _, st := range h.streams {
+		streams = append(streams, st)
+	}
+	h.mu.Unlock()
+	for _, st := range streams {
+		st.mu.Lock()
+		ctrl := st.ctrl
+		st.mu.Unlock()
+		if waker, ok := ctrl.(InputActivityWaker); ok && waker != nil {
+			h.inputWakes.Add(1)
+			waker.WakeCapture()
+		}
+	}
+}
+
 // Stats returns aggregate backpressure, PLI deduplication, and instant-TTFF counters.
 func (h *StreamHub) Stats() StreamHubStats {
 	if h == nil {
@@ -576,6 +630,7 @@ func (h *StreamHub) Stats() StreamHubStats {
 	}
 	var out StreamHubStats
 	out.InstantTTFFHits = h.instantTTFFHits.Load()
+	out.InputWakes = h.inputWakes.Load()
 	h.mu.Lock()
 	streams := make([]*sharedVideoStream, 0, len(h.streams))
 	for _, st := range h.streams {

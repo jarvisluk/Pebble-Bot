@@ -1000,6 +1000,19 @@ func resolveInputCoordinates(ctx context.Context, ev UnifiedInput, metricsFn fun
 	}
 	return ev
 }
+// NotifyInputActivity wakes any active video stream capture backend on HID
+// activity so idle-throttled capture returns to full 60fps in <16ms.
+func (e *Engine) NotifyInputActivity() {
+	if e == nil {
+		return
+	}
+	e.hubMu.Lock()
+	hub := e.streamHub
+	e.hubMu.Unlock()
+	if hub != nil {
+		hub.NotifyInputActivity()
+	}
+}
 func (e *Engine) SendInput(ctx context.Context, ev UnifiedInput) error {
 	if e != nil && e.streamInputDisabled.Load() {
 		return ErrInputDisabled
@@ -1007,6 +1020,7 @@ func (e *Engine) SendInput(ctx context.Context, ev UnifiedInput) error {
 	if err := e.prepareActive(ctx); err != nil {
 		return err
 	}
+	e.NotifyInputActivity()
 	if ev = resolveInputCoordinates(ctx, ev, e.DisplayMetrics); e.host != nil && e.host.Available() {
 		if events, ok := toBotHostEvents(ev); ok {
 			if ev.App != "" && strings.ToLower(ev.Kind) != "move" {
