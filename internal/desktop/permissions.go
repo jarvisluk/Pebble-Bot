@@ -90,7 +90,6 @@ func RequestSystemPermissionWithOptions(ctx context.Context, opts PermissionRequ
 }
 func RunPermissionProbe(out io.Writer) int { return runPlatformPermissionProbe(out) }
 func (e *Engine) Permissions(ctx context.Context) (*PermissionsResponse, error) {
-	zzIf(e != nil, func() { e.resetPermissionCache() })
 	return ListPermissions(ctx)
 }
 func (e *Engine) RequestPermission(ctx context.Context, id string, openSettings bool) (*PermissionRequestResult, error) {

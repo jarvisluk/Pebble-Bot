@@ -22,9 +22,14 @@ func TestEnginePermissionsListAndUnknownRequest(t *testing.T) {
 	tbFailIf(t, err != nil, "Permissions() error = %v", err)
 	tbFailIf(t, resp == nil || len(resp.Items) == 0, "expected non-empty permissions list, got %+v", resp)
 	eng.permMu.Lock()
+	preserved := eng.srDenied && !eng.srChecked.IsZero()
+	eng.permMu.Unlock()
+	tbFailIf(t, !preserved, "expected Permissions() to preserve cached srDenied/srChecked")
+	eng.resetPermissionCache()
+	eng.permMu.Lock()
 	cleared := !eng.srDenied && eng.srChecked.IsZero()
 	eng.permMu.Unlock()
-	tbFailIf(t, !cleared, "expected Permissions() to clear cached srDenied/srChecked")
+	tbFailIf(t, !cleared, "expected resetPermissionCache() to clear cached srDenied/srChecked")
 	var hasSR bool
 	for _, it := range resp.Items {
 		tbIf(it.ID == "screen_recording", func() { hasSR = true })

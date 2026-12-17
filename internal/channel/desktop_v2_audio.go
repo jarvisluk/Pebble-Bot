@@ -144,10 +144,12 @@ func (s *HTTPServer) serveLocalDesktopV2AudioWS(parentCtx context.Context, conn 
 	}
 
 	var ah *desktop.AudioHub
+	var eng *desktop.Engine
 	if hooks := s.v2LocalHooks; hooks != nil && hooks.audioHub != nil {
 		ah = hooks.audioHub
 	} else {
-		eng, err := s.localDeskPool().ForSlot(slot)
+		var err error
+		eng, err = s.localDeskPool().ForSlot(slot)
 		if err != nil {
 			status = "unavailable"
 			errStr = err.Error()
@@ -157,6 +159,16 @@ func (s *HTTPServer) serveLocalDesktopV2AudioWS(parentCtx context.Context, conn 
 			return
 		}
 		ah = eng.AudioHub()
+	}
+	if eng != nil || (s.v2LocalHooks != nil && s.v2LocalHooks.permissions != nil) {
+		pctx, pcancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		perms := s.localPermissionsV2(pctx, eng, slot)
+		pcancel()
+		if strings.EqualFold(perms.ScreenRecording, "denied") {
+			_ = writeJSONMsg(NewV2ErrorMsg(ErrCodeScreenRecordingDenied, V2ErrorMessage(ErrCodeScreenRecordingDenied)))
+			_ = conn.Close(websocket.StatusGoingAway, ErrCodeScreenRecordingDenied)
+			return
+		}
 	}
 
 	// Read loop handles ping/pong and client disconnect.
@@ -193,13 +205,17 @@ func (s *HTTPServer) serveLocalDesktopV2AudioWS(parentCtx context.Context, conn 
 		return writeBinaryMsg(frame)
 	})
 	if err != nil && ctx.Err() == nil {
+		code := ErrCodeAudioUnavailable
+		if desktop.IsScreenRecordingDeniedError(err) {
+			code = ErrCodeScreenRecordingDenied
+		}
 		status = "error"
 		errStr = err.Error()
 		if !firstFrameLogged {
 			s.logDesktopAudioPerf("start", target, status, time.Since(sessionStart).Milliseconds(), 0, 0, 0, errStr)
 		}
-		_ = writeJSONMsg(NewV2ErrorMsg(ErrCodeAudioUnavailable, err.Error()))
-		_ = conn.Close(websocket.StatusGoingAway, ErrCodeAudioUnavailable)
+		_ = writeJSONMsg(NewV2ErrorMsg(code, err.Error()))
+		_ = conn.Close(websocket.StatusGoingAway, code)
 	}
 }
 

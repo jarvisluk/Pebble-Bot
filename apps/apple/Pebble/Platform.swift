@@ -251,6 +251,7 @@ private struct HubCompactKey: EnvironmentKey { static let defaultValue = false }
 private struct HubWindowVisibleKey: EnvironmentKey { static let defaultValue = true }
 private struct HubDesktopKeepaliveKey: EnvironmentKey { static let defaultValue = true }
 private struct HubDesktopBackgroundPausedKey: EnvironmentKey { static let defaultValue = false }
+private struct HubDesktopStageOccludedKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {
     var hubCompact: Bool {
         get { self[HubCompactKey.self] }
@@ -267,6 +268,10 @@ extension EnvironmentValues {
     var hubDesktopBackgroundPaused: Bool {
         get { self[HubDesktopBackgroundPausedKey.self] }
         set { self[HubDesktopBackgroundPausedKey.self] = newValue }
+    }
+    var hubDesktopStageOccluded: Bool {
+        get { self[HubDesktopStageOccludedKey.self] }
+        set { self[HubDesktopStageOccludedKey.self] = newValue }
     }
 }
 func hubIsCompactSizeClass(horizontalIsCompact: Bool, verticalIsCompact: Bool) -> Bool { horizontalIsCompact }; func hubIsCompactLandscape(compact: Bool, verticalIsCompact: Bool = false, size: CGSize) -> Bool { platformIsTouch && (compact || verticalIsCompact) && size.width > size.height && size.height > 0 }

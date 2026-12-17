@@ -42,6 +42,9 @@ func fallbackBounds(ctx context.Context) displayBounds {
 			return b
 		}
 		macBoundsCache.mu.Unlock()
+		if nativeCaptureAvailable() {
+			return displayBounds{Width: 1440, Height: 900}
+		}
 		script := `ObjC.import('CoreGraphics');
 var b = $.CGDisplayBounds($.CGMainDisplayID());
 JSON.stringify({x: b.origin.x, y: b.origin.y, width: b.size.width, height: b.size.height});`
@@ -81,6 +84,9 @@ func captureFallbackFrame(ctx context.Context, extraEnv []string, windowID strin
 	defer os.RemoveAll(tmpDir)
 	switch runtime.GOOS {
 	case "darwin":
+		if granted, supported := screenRecordingGrantedFn(); supported && !granted {
+			return nil, fmt.Errorf("%w: macOS Screen Recording permission is required", ErrScreenRecordingDenied)
+		}
 		rawPath, args, wid := filepath.Join(tmpDir, "raw.jpg"), []string{"-x", "-t", "jpg"}, strings.TrimPrefix(strings.TrimSpace(windowID), "w-")
 		var bounds displayBounds
 		if _, _, b, ok := mainDisplayMetricsWithEnv(ctx, extraEnv); ok && b.Width > 0 && b.Height > 0 {
@@ -94,7 +100,11 @@ func captureFallbackFrame(ctx context.Context, extraEnv []string, windowID strin
 			args = append(args, "-R", fmt.Sprintf("%d,%d,%d,%d", int(bounds.X), int(bounds.Y), int(bounds.Width), int(bounds.Height)))
 		}
 		args = append(args, rawPath)
-		if out, err := exec.CommandContext(ctx, "/usr/sbin/screencapture", args...).CombinedOutput(); err != nil {
+		scCtx, scCancel := context.WithTimeout(ctx, 2*time.Second)
+		out, err := exec.CommandContext(scCtx, "/usr/sbin/screencapture", args...).CombinedOutput()
+		scErr := scCtx.Err()
+		scCancel()
+		if err != nil {
 			msg := strings.TrimSpace(string(out))
 			if msg == "" {
 				msg = err.Error()
@@ -104,6 +114,8 @@ func captureFallbackFrame(ctx context.Context, extraEnv []string, windowID strin
 			}
 			if granted, supported := screenRecordingGrantedFn(); supported && !granted {
 				return nil, fmt.Errorf("%w: %s", ErrScreenRecordingDenied, msg)
+			} else if supported && granted && (errors.Is(scErr, context.DeadlineExceeded) || strings.Contains(strings.ToLower(msg), "signal: killed")) {
+				return nil, fmt.Errorf("screencapture timed out: %s", msg)
 			}
 			return nil, classifyScreencaptureError(msg)
 		}

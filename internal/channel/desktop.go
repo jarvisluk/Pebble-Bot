@@ -200,7 +200,9 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 	defer cancel()
 	coord, selfHostID := s.desktopCoord(), s.selfHostID()
 	localCanonical, pool := desktop.CanonicalTarget("local", selfHostID), s.localDeskPool()
-	localSt, _ := pool.Default().Status(ctx)
+	stCtx, stCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	localSt, _ := pool.Default().Status(stCtx)
+	stCancel()
 	backend := ""
 	if localSt != nil {
 		backend = localSt.Backend
@@ -485,7 +487,10 @@ func (s *HTTPServer) handleDesktopState(w http.ResponseWriter, r *http.Request) 
 		var eng *desktop.Engine
 		if eng, err = s.localDeskPool().ForSlot(spec.VirtualSlot); err == nil {
 			var lp *desktop.HostStatus
-			if lp, err = eng.Status(ctx); lp != nil {
+			stCtx, stCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+			lp, err = eng.Status(stCtx)
+			stCancel()
+			if lp != nil {
 				st = *lp
 			}
 		}
@@ -544,7 +549,9 @@ func (s *HTTPServer) handleDesktopPermissions(w http.ResponseWriter, r *http.Req
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
-		lp, err := eng.Permissions(ctx)
+		pCtx, pCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		lp, err := eng.Permissions(pCtx)
+		pCancel()
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return

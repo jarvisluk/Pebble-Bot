@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 	"unsafe"
 )
 
@@ -198,6 +199,9 @@ func platformAXCloseApp(_ context.Context, app string) error {
 	return nil
 }
 func platformAXScreenshot(ctx context.Context, app string, windowID uint32, outPath string) (*AXScreenshotResult, error) {
+	if granted, supported := screenRecordingGrantedFn(); supported && !granted {
+		return nil, fmt.Errorf("%w: macOS Screen Recording permission is required", ErrScreenRecordingDenied)
+	}
 	wid := windowID
 	resolvedApp := strings.TrimSpace(app)
 	if wid == 0 && resolvedApp != "" {
@@ -222,7 +226,9 @@ func platformAXScreenshot(ctx context.Context, app string, windowID uint32, outP
 		args = append(args, "-l", strconv.FormatUint(uint64(wid), 10))
 	}
 	args = append(args, abs)
-	cmd := exec.CommandContext(ctx, "screencapture", args...)
+	scCtx, scCancel := context.WithTimeout(ctx, 2*time.Second)
+	defer scCancel()
+	cmd := exec.CommandContext(scCtx, "/usr/sbin/screencapture", args...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		if msg := strings.TrimSpace(string(out)); msg != "" {
 			return nil, fmt.Errorf("screencapture failed: %s", msg)

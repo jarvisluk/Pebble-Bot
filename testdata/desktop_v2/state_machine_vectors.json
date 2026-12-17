@@ -18,14 +18,14 @@
     "degraded-polling"
   ],
   "constants": {
-    "wsConnectTimeoutMs": 5000,
-    "firstFrameWatchdogMs": 4000,
+    "wsConnectTimeoutMs": 2500,
+    "firstFrameWatchdogMs": 3000,
     "pingIntervalMs": 5000,
     "pongTimeoutMs": 15000,
     "reconnectBackoffMs": [500, 1000, 2000, 4000, 8000],
     "reconnectJitterFraction": 0.2,
     "backoffResetStreamingMs": 10000,
-    "framePollTimeoutMs": 10000,
+    "framePollTimeoutMs": 3000,
     "framePollMaxConsecutiveErrors": 2,
     "reconnectTierStepDownFailures": 3,
     "reconnectMaxTotalFailures": 5,

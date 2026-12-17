@@ -608,7 +608,7 @@ final class H264StreamController {
     @ObservationIgnored private var isSoftPaused: Bool = false
     @ObservationIgnored private var generation: Int = 0; @ObservationIgnored private var activeAttemptId: Int = 0; @ObservationIgnored private var callbacks = DesktopStreamCallbacks(); @ObservationIgnored private var hadFirstFrameInCurrentGen = false; @ObservationIgnored private var attemptStartedAt: CFAbsoluteTime = 0; @ObservationIgnored private var epochNeedsFirstFrame = false; @ObservationIgnored private var hadMetaInCurrentGen = false; @ObservationIgnored private var reportedFailureInCurrentGen = false; @ObservationIgnored private let aliveTracker = AtomicTimestamp(); @ObservationIgnored private let byteCounter = AtomicByteCounter(); @ObservationIgnored private let stillCoalescer = LatestStillJPEGCoalescer(); @ObservationIgnored private var stillFrameCount: Int = 0; @ObservationIgnored private var lastRTTMs: Double = 0; @ObservationIgnored private var activeIsCellular: Bool = false; @ObservationIgnored private var activeRequestedPreset: String = "auto"; @ObservationIgnored private var legacyCellularLowApplied: Bool = false; @ObservationIgnored private var activeTransport: String = ""; @ObservationIgnored private var lastActiveDecodeTickAt: CFAbsoluteTime = 0; @ObservationIgnored private var lastDecodeStallLogAt: CFAbsoluteTime = 0; @ObservationIgnored private var totalDecodedFrames: Int = 0; @ObservationIgnored private var decodeStallCount: Int = 0; var isRunning: Bool { task != nil }
     var isAlive: Bool {
-        guard task != nil, error.isEmpty, !screenRecordingDenied else { return false }; let lastAliveAt = aliveTracker.get(); let pongLimitSec = Double(DesktopSessionTiming.pongTimeoutMs) / 1000.0; if wsOpen { return Date().timeIntervalSince(lastAliveAt) < pongLimitSec }; let connectMs = activeIsCellular ? max(DesktopSessionTiming.wsConnectTimeoutMs, 10_000) : DesktopSessionTiming.wsConnectTimeoutMs; let connectLimitSec = Double(connectMs) / 1000.0 + 1.0; return Date().timeIntervalSince(lastAliveAt) < connectLimitSec
+        guard task != nil, error.isEmpty, !screenRecordingDenied else { return false }; let lastAliveAt = aliveTracker.get(); let pongLimitSec = Double(DesktopSessionTiming.pongTimeoutMs) / 1000.0; if wsOpen { return Date().timeIntervalSince(lastAliveAt) < pongLimitSec }; let connectMs = activeIsCellular ? DesktopSessionTiming.wsConnectTimeoutCellularMs : DesktopSessionTiming.wsConnectTimeoutMs; let connectLimitSec = Double(connectMs) / 1000.0 + 1.0; return Date().timeIntervalSince(lastAliveAt) < connectLimitSec
     }
     func attach(layer: AVSampleBufferDisplayLayer, owner: DesktopStreamOwner = .stage) {
         let gen = generation; let attemptId = activeAttemptId
@@ -967,8 +967,16 @@ final class H264StreamController {
             } catch {
                 if !Task.isCancelled {
                     let msg = error.localizedDescription
+                    let httpStatus = (ws.response as? HTTPURLResponse)?.statusCode ?? 0
+                    let derivedCode: String = switch httpStatus {
+                    case 401: "http_401"
+                    case 403: "http_403"
+                    case 502: "http_502"
+                    case 503: "http_503"
+                    default: ""
+                    }
                     await MainActor.run { [weak self] in
-                        guard let self, self.generation == gen, self.task === ws else { return }; self.task = nil; self.taskDelegate = nil; self.heartbeatLoop?.cancel(); self.heartbeatLoop = nil; self.fpsTimer?.cancel(); self.fpsTimer = nil; if self.fps != 0 { self.fps = 0 }; if self.liveBitrateKbps != 0 { self.liveBitrateKbps = 0 }; if self.connected { self.connected = false }; if self.wsOpen { self.wsOpen = false }; if self.error.isEmpty { self.error = msg }; let code = self.lastErrorCode; self.recordPreFrameFailure(code: code); ClientDiagnosticsLogger.shared.log("warn", category: "desktop", "video ws dropped", fields: ["attemptId": "\(attemptId)", "code": code, "error": msg]); self.callbacks.onStreamDropped?(attemptId, code, msg)
+                        guard let self, self.generation == gen, self.task === ws else { return }; let wasOpen = self.wsOpen; self.task = nil; self.taskDelegate = nil; self.heartbeatLoop?.cancel(); self.heartbeatLoop = nil; self.fpsTimer?.cancel(); self.fpsTimer = nil; if self.fps != 0 { self.fps = 0 }; if self.liveBitrateKbps != 0 { self.liveBitrateKbps = 0 }; if self.connected { self.connected = false }; if self.wsOpen { self.wsOpen = false }; if self.error.isEmpty { self.error = msg }; let code = !self.lastErrorCode.isEmpty ? self.lastErrorCode : (!derivedCode.isEmpty ? derivedCode : (wasOpen ? "" : "ws_connect_failed")); self.recordPreFrameFailure(code: code); ClientDiagnosticsLogger.shared.log("warn", category: "desktop", "video ws dropped", fields: ["attemptId": "\(attemptId)", "code": code, "error": msg]); self.callbacks.onStreamDropped?(attemptId, code, msg)
                     }
                 }
                 break
@@ -1013,17 +1021,17 @@ final class H264StreamController {
                     }
                 }
             case "video_qos": var next = meta ?? H264StreamMeta(); if let preset = obj["preset"] as? String, !preset.isEmpty { next.preset = preset }; if let fpsVal = (obj["fps"] as? NSNumber)?.intValue, fpsVal > 0 { next.fps = fpsVal; decoder.updateFPSScale(Int32(fpsVal)) }; if let kbps = (obj["bitrateKbps"] as? NSNumber)?.intValue { next.bitrateKbps = kbps }; if meta != next { meta = next }
-            case "target_state": let state = (obj["state"] as? String) ?? ""; let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; ClientDiagnosticsLogger.shared.log(state == "live" ? "info" : "warn", category: "desktop", "video target_state", fields: ["attemptId": "\(attemptId)", "state": state, "code": code, "error": msg]); if state == "permission_denied" || code == "screen_recording_denied" { screenRecordingDenied = true; lastErrorCode = "screen_recording_denied" }; callbacks.onTargetState?(attemptId, state, code, msg); case "error": let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; let retryable = (obj["retryable"] as? Bool) ?? (code != "screen_recording_denied"); if code == "screen_recording_denied" && !screenRecordingDenied { screenRecordingDenied = true }; if !code.isEmpty { lastErrorCode = code }; if error != msg { error = msg }; if connected { connected = false }; recordPreFrameFailure(code: code); callbacks.onServerError?(attemptId, code, msg, retryable); case "pong": aliveTracker.touch(); if let ts = (obj["ts"] as? NSNumber)?.int64Value, ts > 0 { let nowMs = Int64(Date().timeIntervalSince1970 * 1000); let diff = max(0, min(60_000, nowMs - ts)); lastRTTMs = Double(diff); rttMs = Int(diff) }; default: break
+            case "target_state": let state = (obj["state"] as? String) ?? ""; let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; ClientDiagnosticsLogger.shared.log(state == "live" ? "info" : "warn", category: "desktop", "video target_state", fields: ["attemptId": "\(attemptId)", "state": state, "code": code, "error": msg]); if state == "permission_denied" || code == "screen_recording_denied" { screenRecordingDenied = true; lastErrorCode = "screen_recording_denied"; decoder.stopAndFlush(generation: gen, removeDisplayedImage: true) }; callbacks.onTargetState?(attemptId, state, code, msg); case "error": let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; let retryable = (obj["retryable"] as? Bool) ?? (code != "screen_recording_denied"); if code == "screen_recording_denied" && !screenRecordingDenied { screenRecordingDenied = true; decoder.stopAndFlush(generation: gen, removeDisplayedImage: true) }; if !code.isEmpty { lastErrorCode = code }; if error != msg { error = msg }; if connected { connected = false }; recordPreFrameFailure(code: code); callbacks.onServerError?(attemptId, code, msg, retryable); case "pong": aliveTracker.touch(); if let ts = (obj["ts"] as? NSNumber)?.int64Value, ts > 0 { let nowMs = Int64(Date().timeIntervalSince1970 * 1000); let diff = max(0, min(60_000, nowMs - ts)); lastRTTMs = Double(diff); rttMs = Int(diff) }; default: break
             }
             return
         }
         if type == "meta" {
             let newMeta = H264StreamMeta(imageWidth: (obj["imageWidth"] as? NSNumber)?.doubleValue ?? 0, imageHeight: (obj["imageHeight"] as? NSNumber)?.doubleValue ?? 0, logicalX: (obj["logicalX"] as? NSNumber)?.doubleValue ?? 0, logicalY: (obj["logicalY"] as? NSNumber)?.doubleValue ?? 0, logicalWidth: (obj["logicalWidth"] as? NSNumber)?.doubleValue ?? 1440, logicalHeight: (obj["logicalHeight"] as? NSNumber)?.doubleValue ?? 900, fps: max(1, (obj["fps"] as? NSNumber)?.intValue ?? 60), codec: obj["codec"] as? String ?? "h264", preset: obj["preset"] as? String ?? "", bitrateKbps: (obj["bitrateKbps"] as? NSNumber)?.intValue ?? 0); let isMidStream = hadMetaInCurrentGen || hadFirstFrameInCurrentGen; hadMetaInCurrentGen = true; if meta != newMeta { meta = newMeta }; decoder.updateFPSScale(Int32(newMeta.fps)); if isMidStream { requestKeyframe() } else { decoder.requestKeyframe() }; if !error.isEmpty { error = "" }
         } else if type == "target_state" {
-            let state = (obj["state"] as? String) ?? ""; let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; if state == "permission_denied" || code == "screen_recording_denied" { screenRecordingDenied = true; lastErrorCode = "screen_recording_denied" }
+            let state = (obj["state"] as? String) ?? ""; let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; if state == "permission_denied" || code == "screen_recording_denied" { screenRecordingDenied = true; lastErrorCode = "screen_recording_denied"; decoder.stopAndFlush(generation: gen, removeDisplayedImage: true) }
             callbacks.onTargetState?(attemptId, state, code, msg)
         } else if type == "error" {
-            let code = obj["code"] as? String ?? ""; let msg = obj["error"] as? String ?? ""; if code == "screen_recording_denied" && !screenRecordingDenied { screenRecordingDenied = true }; if !code.isEmpty { lastErrorCode = code }; if error != msg { error = msg }; if connected { connected = false }; recordPreFrameFailure(code: code); callbacks.onServerError?(attemptId, code, msg, code != "screen_recording_denied")
+            let code = obj["code"] as? String ?? ""; let msg = obj["error"] as? String ?? ""; if code == "screen_recording_denied" && !screenRecordingDenied { screenRecordingDenied = true; decoder.stopAndFlush(generation: gen, removeDisplayedImage: true) }; if !code.isEmpty { lastErrorCode = code }; if error != msg { error = msg }; if connected { connected = false }; recordPreFrameFailure(code: code); callbacks.onServerError?(attemptId, code, msg, code != "screen_recording_denied")
         }
     }
 }
@@ -1108,7 +1116,17 @@ private final class H264DecoderWorker: @unchecked Sendable {
     func stopAndFlush(generation: Int, removeDisplayedImage: Bool = true) {
         counterLock.lock(); frameCounter = 0; droppedCounter = 0; pendingFrameCount = 0; fastNeedKeyframe = true; lastKeyframeRequestAt = 0; latestPreviewSnapshot = nil; counterLock.unlock()
         queue.async { [weak self] in
-            guard let self else { return }; self.activeGeneration = generation; self.currentFirstFrameHandler = nil; self.currentNeedKeyframeHandler = nil; self.currentDecodeFailureHandler = nil; self.formatDesc = nil; self.vpsData = nil; self.spsData = nil; self.ppsData = nil; self.cachedV2Codec = nil; self.cachedV2Config = nil; self.cachedV2ConfigEpoch = 0; self.lastV2KeyFrame = nil; self.lastV1KeyPacket = nil; self.pendingReplayOnAttach = false; self.pendingPreviewOnAttach = nil; self.needKeyframe = true; self.reportedConnected = false; if removeDisplayedImage { self.stageLayer?.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil); self.sidebarLayer?.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil) } else { self.stageLayer?.sampleBufferRenderer.flush(); self.sidebarLayer?.sampleBufferRenderer.flush() }
+            guard let self else { return }; self.activeGeneration = generation; self.currentFirstFrameHandler = nil; self.currentNeedKeyframeHandler = nil; self.currentDecodeFailureHandler = nil; self.formatDesc = nil; self.vpsData = nil; self.spsData = nil; self.ppsData = nil; self.cachedV2Codec = nil; self.cachedV2Config = nil; self.cachedV2ConfigEpoch = 0; self.lastV2KeyFrame = nil; self.lastV1KeyPacket = nil; self.pendingReplayOnAttach = false; self.pendingPreviewOnAttach = nil; self.needKeyframe = true; self.reportedConnected = false
+            if removeDisplayedImage {
+                self.installFailureObserverIfNeeded(for: nil)
+                self.stageLayer?.sampleBufferRenderer.stopRequestingMediaData()
+                self.stageLayer?.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+                self.sidebarLayer?.sampleBufferRenderer.stopRequestingMediaData()
+                self.sidebarLayer?.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+            } else {
+                self.stageLayer?.sampleBufferRenderer.flush()
+                self.sidebarLayer?.sampleBufferRenderer.flush()
+            }
         }
     }
     func updateFPSScale(_ fps: Int32) {
@@ -2097,6 +2115,34 @@ func desktopReadClipboardPNGData() -> Data? {
     return nil
     #elseif os(iOS)
     return UIPasteboard.general.image?.pngData()
+    #else
+    return nil
+    #endif
+}
+
+@MainActor
+func desktopReadClipboardPNGBase64Async() async -> (hash: Int, base64: String)? {
+    #if os(macOS)
+    let pb = NSPasteboard.general
+    if let png = pb.data(forType: .png), !png.isEmpty {
+        return await Task.detached(priority: .utility) {
+            (png.hashValue, png.base64EncodedString())
+        }.value
+    }
+    let rawTiff: Data? = pb.data(forType: .tiff) ?? NSImage(pasteboard: pb)?.tiffRepresentation
+    guard let rawTiff, !rawTiff.isEmpty else { return nil }
+    return await Task.detached(priority: .utility) {
+        guard let rep = NSBitmapImageRep(data: rawTiff),
+              let png = rep.representation(using: .png, properties: [:]),
+              !png.isEmpty else { return nil }
+        return (png.hashValue, png.base64EncodedString())
+    }.value
+    #elseif os(iOS)
+    guard let img = UIPasteboard.general.image else { return nil }
+    return await Task.detached(priority: .utility) {
+        guard let png = img.pngData(), !png.isEmpty else { return nil }
+        return (png.hashValue, png.base64EncodedString())
+    }.value
     #else
     return nil
     #endif

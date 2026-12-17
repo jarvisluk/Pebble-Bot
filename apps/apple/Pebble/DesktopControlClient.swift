@@ -185,7 +185,7 @@ final class DesktopControlClient {
                 }
             }
         )
-        ws.delegate = del; taskDelegate = del; task = ws; ws.resume(); let isCellular = request.url?.query?.lowercased().contains("net=cellular") == true; let connectTimeoutMs = isCellular ? max(DesktopSessionTiming.wsConnectTimeoutMs, 10_000) : DesktopSessionTiming.wsConnectTimeoutMs; let connectTimeoutNs = UInt64(connectTimeoutMs) * 1_000_000
+        ws.delegate = del; taskDelegate = del; task = ws; ws.resume(); let isCellular = request.url?.query?.lowercased().contains("net=cellular") == true; let connectTimeoutMs = isCellular ? DesktopSessionTiming.wsConnectTimeoutCellularMs : DesktopSessionTiming.wsConnectTimeoutMs; let connectTimeoutNs = UInt64(connectTimeoutMs) * 1_000_000
         connectTimer = Task { [weak self] in
             try? await Task.sleep(nanoseconds: connectTimeoutNs); guard let self, !Task.isCancelled, self.generation == gen, !self.connected else { return }; self.handleSocketDrop(gen: gen)
         }
@@ -201,14 +201,22 @@ final class DesktopControlClient {
         }
         receiveLoop = Task.detached(priority: .userInitiated) { [weak self, ws] in await self?.runReceive(ws: ws, gen: gen) }
     }
+    private struct ParsedControlJSON: @unchecked Sendable {
+        let object: [String: Any]
+    }
     private nonisolated func runReceive(ws: URLSessionWebSocketTask, gen: Int) async {
         while !Task.isCancelled {
             do {
                 let message = try await ws.receive(); if Task.isCancelled { break }
                 switch message {
                 case .string(let text):
+                    let parsed: ParsedControlJSON? = {
+                        guard let data = text.data(using: .utf8),
+                              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+                        return ParsedControlJSON(object: obj)
+                    }()
                     await MainActor.run { [weak self] in
-                        guard let self, self.generation == gen, self.task === ws else { return }; self.lastAliveAt = Date(); self.handleText(text, gen: gen)
+                        guard let self, self.generation == gen, self.task === ws else { return }; self.lastAliveAt = Date(); if let parsed { self.handleParsedMessage(parsed.object, gen: gen) }
                     }
                 case .data:
                     await MainActor.run { [weak self] in
@@ -243,8 +251,8 @@ final class DesktopControlClient {
         }
         guard let ws = wsOverride ?? task, JSONSerialization.isValidJSONObject(obj), let data = try? JSONSerialization.data(withJSONObject: obj), let text = String(data: data, encoding: .utf8) else { return }; ws.send(.string(text)) { _ in }
     }
-    private func handleText(_ text: String, gen: Int) {
-        guard gen == generation, let data = text.data(using: .utf8), let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+    private func handleParsedMessage(_ obj: [String: Any], gen: Int) {
+        guard gen == generation else { return }
         if !connected { connected = true; connectedSince = Date(); connectTimer?.cancel(); connectTimer = nil }
         applyControlMessage(obj)
     }

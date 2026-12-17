@@ -529,15 +529,6 @@ func (e *Engine) Status(ctx context.Context) (*HostStatus, error) {
 		if err == nil {
 			e.recordScreenRecording(hs.ScreenRecording)
 		}
-		if ((err == nil && len(hs.Displays) == 0 && !strings.EqualFold(hs.ScreenRecording, "denied")) || err != nil) && runtime.GOOS == "darwin" {
-			if e.wakeMacDisplay(true) {
-				var hsRetry hostStatusPayload
-				if rerr := e.host.Request(ctx, "host.status", map[string]any{}, &hsRetry); rerr == nil {
-					hs, err = hsRetry, nil
-					e.recordScreenRecording(hs.ScreenRecording)
-				}
-			}
-		}
 		if err == nil {
 			st.Supported, st.Backend, st.ScreenRecording, st.Accessibility = hs.Supported, "bot-host ("+hs.Backend+")", hs.ScreenRecording, hs.Accessibility
 			for _, d := range hs.Displays {
@@ -551,11 +542,20 @@ func (e *Engine) Status(ctx context.Context) (*HostStatus, error) {
 		}
 	}
 	if runtime.GOOS == "darwin" && (st.ScreenRecording == "" || st.Accessibility == "") {
-		for _, p := range platformPermissions(ctx) {
-			if p.ID == "screen_recording" && st.ScreenRecording == "" && p.Status != "unsupported" {
-				st.ScreenRecording = p.Status
-			} else if p.ID == "accessibility" && st.Accessibility == "" && p.Status != "unsupported" {
-				st.Accessibility = p.Status
+		if sr, ax, ok := nativeFastPermissions(); ok {
+			if st.ScreenRecording == "" && sr != "" && sr != "unsupported" {
+				st.ScreenRecording = sr
+			}
+			if st.Accessibility == "" && ax != "" && ax != "unsupported" {
+				st.Accessibility = ax
+			}
+		} else {
+			for _, p := range platformPermissions(ctx) {
+				if p.ID == "screen_recording" && st.ScreenRecording == "" && p.Status != "unsupported" {
+					st.ScreenRecording = p.Status
+				} else if p.ID == "accessibility" && st.Accessibility == "" && p.Status != "unsupported" {
+					st.Accessibility = p.Status
+				}
 			}
 		}
 	}
