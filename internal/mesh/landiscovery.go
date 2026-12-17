@@ -1436,3 +1436,98 @@ func BrowseLANPeers(ctx context.Context, timeout time.Duration, excludePeerID st
 	})
 	return out, nil
 }
+
+// LocalInterfaceIPs returns a normalized set of all IP addresses currently assigned
+// to this machine's network interfaces (plus standard loopback addresses).
+func LocalInterfaceIPs() map[string]struct{} {
+	ips := map[string]struct{}{
+		"127.0.0.1": {},
+		"::1":       {},
+		"localhost": {},
+	}
+	ifAddrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return ips
+	}
+	for _, a := range ifAddrs {
+		var ip net.IP
+		switch v := a.(type) {
+		case *net.IPNet:
+			ip = v.IP
+		case *net.IPAddr:
+			ip = v.IP
+		}
+		if ip == nil || ip.IsUnspecified() || ip.IsMulticast() {
+			continue
+		}
+		if v4 := ip.To4(); v4 != nil {
+			ips[v4.String()] = struct{}{}
+		} else {
+			ips[strings.ToLower(ip.String())] = struct{}{}
+		}
+	}
+	return ips
+}
+
+func extractAddrHostIP(addr string) string {
+	trimmed := strings.TrimSpace(addr)
+	if trimmed == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(trimmed); err == nil {
+		trimmed = host
+	}
+	trimmed = strings.Trim(trimmed, "[]")
+	if idx := strings.IndexByte(trimmed, '%'); idx >= 0 {
+		trimmed = trimmed[:idx]
+	}
+	if ip := net.ParseIP(trimmed); ip != nil {
+		if v4 := ip.To4(); v4 != nil {
+			return v4.String()
+		}
+		return strings.ToLower(ip.String())
+	}
+	return strings.ToLower(trimmed)
+}
+
+func isLocalAddrEntry(addr string, localIPs map[string]struct{}) bool {
+	host := extractAddrHostIP(addr)
+	if host == "" {
+		return false
+	}
+	if _, ok := localIPs[host]; ok {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return host == "localhost" || strings.HasSuffix(host, ".localhost")
+}
+
+// FilterOutLocalPeers removes any discovered peer that belongs to the local machine
+// (e.g. a co-located Pebble or Pebble Remote Desktop instance advertising on a local
+// interface IP or loopback address).
+func FilterOutLocalPeers(peers []LANDiscoveredPeer) []LANDiscoveredPeer {
+	return filterOutLocalPeersWithSet(peers, LocalInterfaceIPs())
+}
+
+func filterOutLocalPeersWithSet(peers []LANDiscoveredPeer, localIPs map[string]struct{}) []LANDiscoveredPeer {
+	if len(peers) == 0 {
+		return peers
+	}
+	out := make([]LANDiscoveredPeer, 0, len(peers))
+	for _, p := range peers {
+		isSelf := false
+		for _, a := range p.Addrs {
+			if isLocalAddrEntry(a, localIPs) {
+				isSelf = true
+				break
+			}
+		}
+		if isSelf {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
