@@ -394,6 +394,10 @@ type Hub struct {
 	meshManifest                                                 *mesh.ClusterManifest
 	meshRevokedFn                                                func(mesh.PeerID) bool
 	meshTrustedFn                                                func(mesh.PeerID) bool
+	meshRevokedFnPtr                                             atomic.Pointer[func(mesh.PeerID) bool]
+	meshTrustedFnPtr                                             atomic.Pointer[func(mesh.PeerID) bool]
+	meshTrustBuildMu                                             sync.Mutex
+	meshTrustSnap                                                atomic.Pointer[meshTrustSnapshot]
 	meshNode                                                     *mesh.Node
 	meshSync                                                     *eventlog.MeshSync
 	meshSSH                                                      *mesh.SSHServer
@@ -449,6 +453,7 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 		cfgPersist: newConfigPersistFlusher(), appliedPortableHashes: make(map[uint64]struct{}, 16),
 	}
 	h.portableEntitiesDirty.Store(true)
+	h.rebuildMeshTrustSnapshot()
 	h.mirrors = project.NewMirrorManagerFromStateDir(h.stateDir())
 	diagPath := ""
 	if sd := h.stateDir(); sd != "" {

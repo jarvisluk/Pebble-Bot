@@ -275,6 +275,7 @@ func (s *HTTPServer) handleSetTailscale(w http.ResponseWriter, r *http.Request) 
 	}
 	s.cfgMu.Lock()
 	s.cfg.Tailscale, s.cfg.APIToken = &nextTS, token
+	s.rebuildAuthTokenIndexLocked()
 	s.cfgMu.Unlock()
 	if token != prevToken {
 		if s.hub != nil {

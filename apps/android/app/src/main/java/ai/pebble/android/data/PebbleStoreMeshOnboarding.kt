@@ -146,9 +146,9 @@ suspend fun PebbleStore.joinMeshViaInvite(rawInvite: String, label: String = "",
         if (reqId.isEmpty() || pollNonce.isEmpty()) throw HubException(t("connFailed"))
         val deadlineMs = System.currentTimeMillis() + 120_000L
         while (System.currentTimeMillis() < deadlineMs) {
-            delay(1500L)
+            val pollStartedMs = System.currentTimeMillis()
             val pollResp = joinClient.call<LANJoinPollResp>(
-                "/api/mesh/join-requests/${encodeURIComponent(reqId)}",
+                "/api/mesh/join-requests/${encodeURIComponent(reqId)}?wait=1",
                 headers = mapOf("X-Pebble-Join-Nonce" to pollNonce),
             )
             if (pollResp.status == "approved" && pollResp.bootstrap != null) {
@@ -158,6 +158,9 @@ suspend fun PebbleStore.joinMeshViaInvite(rawInvite: String, label: String = "",
             }
             if (pollResp.status == "rejected" || pollResp.status == "expired") {
                 throw HubException(t("meshInviteInvalidOrExpired"))
+            }
+            if (System.currentTimeMillis() - pollStartedMs < 500L) {
+                delay(500L)
             }
         }
     }
@@ -191,7 +194,7 @@ suspend fun PebbleStore.joinMeshViaInvite(rawInvite: String, label: String = "",
         onPhase = onPhase,
     )
 }
-suspend fun PebbleStore.requestMobileLANJoin(peer: LANDiscoveredPeer): MobileLANJoinSession { val tun = PebbleTunnel.start(peer.meshLink, ""); val joinClient = ApiClient(tun.url, ""); val nonce = randomHexNonce(16); val body = mapOf<String, Any?>("name" to mobileClientDeviceName(), "os" to "android", "role" to "client_only", "priorityTier" to "client_only", "nonce" to nonce); val pending = joinClient.call<LANJoinPending>("/api/mesh/join-requests", method = "POST", body = body).copy(targetLink = peer.meshLink); return MobileLANJoinSession(pending = pending, nonce = nonce, tunnelUrl = tun.url) }; suspend fun PebbleStore.pollMobileLANJoin(session: MobileLANJoinSession, label: String = ""): String { val joinClient = ApiClient(session.tunnelUrl, ""); val resp = joinClient.call<LANJoinPollResp>("/api/mesh/join-requests/${encodeURIComponent(session.pending.id)}", headers = mapOf("X-Pebble-Join-Nonce" to session.nonce)); if (resp.status == "approved" && resp.bootstrap != null) { val bs = resp.bootstrap; val primaryAddr = bs.meshLink.ifEmpty { session.pending.targetLink.orEmpty() }; val hostLabel = label.trim().ifEmpty { bs.inviterName.ifEmpty { session.pending.inviterName.orEmpty().ifEmpty { "Pebble" } } }; saveJoinedBootstrapServer(label = hostLabel, primaryAddress = primaryAddr, token = bs.token, bootstrap = bs, existingTunnelUrl = session.tunnelUrl, matchedLink = primaryAddr) }; return resp.status }
+suspend fun PebbleStore.requestMobileLANJoin(peer: LANDiscoveredPeer): MobileLANJoinSession { val tun = PebbleTunnel.start(peer.meshLink, ""); val joinClient = ApiClient(tun.url, ""); val nonce = randomHexNonce(16); val body = mapOf<String, Any?>("name" to mobileClientDeviceName(), "os" to "android", "role" to "client_only", "priorityTier" to "client_only", "nonce" to nonce); val pending = joinClient.call<LANJoinPending>("/api/mesh/join-requests", method = "POST", body = body).copy(targetLink = peer.meshLink); return MobileLANJoinSession(pending = pending, nonce = nonce, tunnelUrl = tun.url) }; suspend fun PebbleStore.pollMobileLANJoin(session: MobileLANJoinSession, label: String = ""): String { val joinClient = ApiClient(session.tunnelUrl, ""); val resp = joinClient.call<LANJoinPollResp>("/api/mesh/join-requests/${encodeURIComponent(session.pending.id)}?wait=1", headers = mapOf("X-Pebble-Join-Nonce" to session.nonce)); if (resp.status == "approved" && resp.bootstrap != null) { val bs = resp.bootstrap; val primaryAddr = bs.meshLink.ifEmpty { session.pending.targetLink.orEmpty() }; val hostLabel = label.trim().ifEmpty { bs.inviterName.ifEmpty { session.pending.inviterName.orEmpty().ifEmpty { "Pebble" } } }; saveJoinedBootstrapServer(label = hostLabel, primaryAddress = primaryAddr, token = bs.token, bootstrap = bs, existingTunnelUrl = session.tunnelUrl, matchedLink = primaryAddr) }; return resp.status }
 private suspend fun PebbleStore.saveJoinedBootstrapServer(
     label: String,
     primaryAddress: String,

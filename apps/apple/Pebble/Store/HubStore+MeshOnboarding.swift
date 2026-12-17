@@ -120,11 +120,11 @@ extension HubStore {
             let deadline = Date().addingTimeInterval(120)
             while Date() < deadline {
                 try Task.checkCancellation()
-                try await Task.sleep(nanoseconds: 1_500_000_000)
+                let pollStarted = Date()
                 let pollResp: MeshJoinPollEnvelope = try await joinAPI.call(
-                    "/api/mesh/join-requests/\(reqId)",
+                    "/api/mesh/join-requests/\(reqId)?wait=1",
                     headers: ["X-Pebble-Join-Nonce": pollNonce],
-                    timeout: 15
+                    timeout: 30
                 )
                 if pollResp.status == "approved", let polledBs = pollResp.bootstrap {
                     resolvedBootstrap = polledBs
@@ -133,6 +133,9 @@ extension HubStore {
                 }
                 if pollResp.status == "rejected" || pollResp.status == "expired" {
                     throw HubError(message: t("meshInviteInvalidOrExpired"))
+                }
+                if Date().timeIntervalSince(pollStarted) < 0.5 {
+                    try await Task.sleep(nanoseconds: 500_000_000)
                 }
             }
         }
@@ -189,7 +192,7 @@ extension HubStore {
         struct PollResp: Codable {
     var id: String; var status: String; var sasCode: String?; var bootstrap: MeshJoinBootstrap?
         }
-        let resp: PollResp = try await joinAPI.call("/api/mesh/join-requests/\(pending.id)", headers: ["X-Pebble-Join-Nonce": nonce])
+        let resp: PollResp = try await joinAPI.call("/api/mesh/join-requests/\(pending.id)?wait=1", headers: ["X-Pebble-Join-Nonce": nonce], timeout: 30)
         if resp.status == "approved", let bs = resp.bootstrap {
             let primaryAddr = bs.meshLink.isEmpty ? (pending.targetLink ?? "") : bs.meshLink; let hostLabel = label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? (bs.inviterName?.isEmpty == false ? bs.inviterName! : (pending.inviterName ?? "Pebble"))

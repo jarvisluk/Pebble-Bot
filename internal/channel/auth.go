@@ -4,6 +4,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/hub"
+	"bot-hub/internal/mesh"
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
 	"bot-hub/internal/vault"
@@ -64,26 +65,198 @@ func extractBearerOrCookieToken(r *http.Request) string {
 	}
 	return got
 }
-func (s *HTTPServer) authenticateRequest(r *http.Request, tunneled bool) (authPrincipal, int, bool) {
-	got := extractBearerOrCookieToken(r)
-	s.cfgMu.RLock()
-	apiTok, deviceTokens := s.cfg.APIToken, append([]config.DeviceTokenConfig(nil), s.cfg.DeviceTokens...)
-	s.cfgMu.RUnlock()
-	hasAuth := apiTok != "" || len(deviceTokens) > 0
-	if got != "" {
-		if apiTok != "" && subtle.ConstantTimeCompare([]byte(got), []byte(apiTok)) == 1 {
-			return authPrincipal{Kind: principalAdmin}, 0, true
+type deviceTokenEntry struct {
+	tokenID  string
+	nodeID   string
+	scopes   []string
+	allowAll bool
+	rawToken string
+}
+
+type authTokenIndex struct {
+	apiToken     string
+	hasAuth      bool
+	byHash       map[[32]byte]deviceTokenEntry
+	trustedPeers map[mesh.PeerID]struct{}
+}
+
+func scopesAllowAll(scopes []string) bool {
+	if len(scopes) == 0 {
+		return true
+	}
+	for _, raw := range scopes {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "*", "all", "api", "hub":
+			return true
 		}
-		if s.hub != nil {
-			if claims, ok := s.hub.LookupScopedToken(got); ok {
-				p := authPrincipal{Kind: principalScoped, BotID: claims.BotID, TaskID: claims.TaskID, DeviceID: claims.DeviceID, Role: claims.Role, CanApprove: claims.CanApprove, CanManageBots: claims.CanManageBots, AllowedProjects: config.CloneAllowedProjects(claims.AllowedProjects)}
-				if !scopedTokenAllowsRequest(p, r.Method, r.URL.Path) {
-					return authPrincipal{}, http.StatusForbidden, false
-				}
-				return p, 0, true
+	}
+	return false
+}
+
+// rebuildAuthTokenIndexLocked constructs an immutable authTokenIndex from s.cfg
+// and publishes it atomically. Caller must hold s.cfgMu.Lock() (or be in NewHTTPServer).
+func (s *HTTPServer) rebuildAuthTokenIndexLocked() *authTokenIndex {
+	byHash := make(map[[32]byte]deviceTokenEntry, len(s.cfg.DeviceTokens))
+	trustedPeers := make(map[mesh.PeerID]struct{}, len(s.cfg.DeviceTokens))
+	for _, dt := range s.cfg.DeviceTokens {
+		if dt.Revoked {
+			continue
+		}
+		if rawPeer := strings.TrimSpace(dt.PeerID); rawPeer != "" {
+			if pid, err := mesh.ParsePeerID(rawPeer); err == nil && !pid.IsZero() {
+				trustedPeers[pid] = struct{}{}
 			}
 		}
+		var sum [32]byte
+		var ok bool
+		if dt.Token != "" {
+			sum = sha256.Sum256([]byte(dt.Token))
+			ok = true
+		} else if hashSpec := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(dt.TokenHash), "sha256:")); len(hashSpec) == 64 {
+			if n, err := hex.Decode(sum[:], []byte(hashSpec)); err == nil && n == 32 {
+				ok = true
+			}
+		}
+		if !ok {
+			continue
+		}
+		tokID := strings.TrimSpace(dt.ID)
+		if tokID == "" {
+			tokID = "dt_" + hex.EncodeToString(sum[:8])
+		}
+		scopesCopy := append([]string(nil), dt.Scopes...)
+		byHash[sum] = deviceTokenEntry{
+			tokenID:  tokID,
+			nodeID:   strings.TrimSpace(dt.NodeID),
+			scopes:   scopesCopy,
+			allowAll: scopesAllowAll(scopesCopy),
+			rawToken: dt.Token,
+		}
+	}
+	idx := &authTokenIndex{
+		apiToken:     s.cfg.APIToken,
+		hasAuth:      s.cfg.APIToken != "" || len(s.cfg.DeviceTokens) > 0,
+		byHash:       byHash,
+		trustedPeers: trustedPeers,
+	}
+	s.authIdx.Store(idx)
+	return idx
+}
+
+func deviceTokenHashKey(dt config.DeviceTokenConfig) ([32]byte, bool) {
+	var sum [32]byte
+	if dt.Token != "" {
+		return sha256.Sum256([]byte(dt.Token)), true
+	}
+	if hashSpec := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(dt.TokenHash), "sha256:")); len(hashSpec) == 64 {
+		if n, err := hex.Decode(sum[:], []byte(hashSpec)); err == nil && n == 32 {
+			return sum, true
+		}
+	}
+	return sum, false
+}
+
+func makeDeviceTokenEntry(dt config.DeviceTokenConfig, sum [32]byte) deviceTokenEntry {
+	tokID := strings.TrimSpace(dt.ID)
+	if tokID == "" {
+		tokID = "dt_" + hex.EncodeToString(sum[:8])
+	}
+	scopesCopy := append([]string(nil), dt.Scopes...)
+	return deviceTokenEntry{
+		tokenID:  tokID,
+		nodeID:   strings.TrimSpace(dt.NodeID),
+		scopes:   scopesCopy,
+		allowAll: scopesAllowAll(scopesCopy),
+		rawToken: dt.Token,
+	}
+}
+
+// addDeviceTokenToIndexLocked publishes a newly minted token in O(1) once the
+// base snapshot exceeds 128 entries, avoiding O(N^2) rebuilds under high churn
+// while keeping hot-path reads lock-free. Caller must hold s.cfgMu.Lock().
+func (s *HTTPServer) addDeviceTokenToIndexLocked(dt config.DeviceTokenConfig, sum [32]byte) {
+	if dt.Revoked {
+		return
+	}
+	if len(s.cfg.DeviceTokens) <= 128 && !s.hasDynamicTokens.Load() {
+		s.rebuildAuthTokenIndexLocked()
+		return
+	}
+	entry := makeDeviceTokenEntry(dt, sum)
+	s.dynamicTokens.Store(sum, entry)
+	if rawPeer := strings.TrimSpace(dt.PeerID); rawPeer != "" {
+		if pid, err := mesh.ParsePeerID(rawPeer); err == nil && !pid.IsZero() {
+			s.dynamicTrustedPeers.Store(pid, struct{}{})
+		}
+	}
+	s.hasDynamicTokens.Store(true)
+	if idx := s.authIdx.Load(); idx == nil || !idx.hasAuth {
+		s.rebuildAuthTokenIndexLocked()
+	}
+}
+
+// revokeDeviceTokenInIndexLocked removes a revoked token from the lock-free
+// lookup structures. Caller must hold s.cfgMu.Lock().
+func (s *HTTPServer) revokeDeviceTokenInIndexLocked(dt config.DeviceTokenConfig) {
+	if s.hasDynamicTokens.Load() {
+		if sum, ok := deviceTokenHashKey(dt); ok {
+			s.dynamicTokens.Delete(sum)
+		}
+		if rawPeer := strings.TrimSpace(dt.PeerID); rawPeer != "" {
+			if pid, err := mesh.ParsePeerID(rawPeer); err == nil && !pid.IsZero() {
+				s.dynamicTrustedPeers.Delete(pid)
+			}
+		}
+		if idx := s.authIdx.Load(); idx != nil {
+			if sum, ok := deviceTokenHashKey(dt); ok {
+				if _, inBase := idx.byHash[sum]; !inBase {
+					return
+				}
+			}
+		}
+	}
+	s.rebuildAuthTokenIndexLocked()
+}
+
+func (s *HTTPServer) loadAuthTokenIndex() *authTokenIndex {
+	if idx := s.authIdx.Load(); idx != nil {
+		return idx
+	}
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	if idx := s.authIdx.Load(); idx != nil {
+		return idx
+	}
+	return s.rebuildAuthTokenIndexLocked()
+}
+
+func sha256StringZeroAlloc(s string) [32]byte {
+	if len(s) <= 128 {
+		var buf [128]byte
+		n := copy(buf[:], s)
+		return sha256.Sum256(buf[:n])
+	}
+	return sha256.Sum256([]byte(s))
+}
+
+func (s *HTTPServer) authenticateRequest(r *http.Request, tunneled bool) (authPrincipal, int, bool) {
+	got := extractBearerOrCookieToken(r)
+	idx := s.loadAuthTokenIndex()
+	hasAuth := idx.hasAuth
+	if got != "" {
+		if idx.apiToken != "" && len(got) == len(idx.apiToken) && subtle.ConstantTimeCompare([]byte(got), []byte(idx.apiToken)) == 1 {
+			return authPrincipal{Kind: principalAdmin}, 0, true
+		}
 		if strings.HasPrefix(got, hub.ScopedTokenPrefix) {
+			if s.hub != nil {
+				if claims, ok := s.hub.LookupScopedToken(got); ok {
+					p := authPrincipal{Kind: principalScoped, BotID: claims.BotID, TaskID: claims.TaskID, DeviceID: claims.DeviceID, Role: claims.Role, CanApprove: claims.CanApprove, CanManageBots: claims.CanManageBots, AllowedProjects: config.CloneAllowedProjects(claims.AllowedProjects)}
+					if !scopedTokenAllowsRequest(p, r.Method, r.URL.Path) {
+						return authPrincipal{}, http.StatusForbidden, false
+					}
+					return p, 0, true
+				}
+			}
 			return authPrincipal{}, http.StatusUnauthorized, false
 		}
 		if strings.HasPrefix(got, vault.ExternalAgentTokenPrefix) {
@@ -97,34 +270,22 @@ func (s *HTTPServer) authenticateRequest(r *http.Request, tunneled bool) (authPr
 			}
 			return authPrincipal{}, http.StatusUnauthorized, false
 		}
-		var gotHashHex string
-		for _, dt := range deviceTokens {
-			if dt.Revoked {
-				continue
-			}
-			matched := false
-			if dt.Token != "" && subtle.ConstantTimeCompare([]byte(got), []byte(dt.Token)) == 1 {
-				matched = true
-			} else if hashSpec := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(dt.TokenHash), "sha256:")); hashSpec != "" {
-				if gotHashHex == "" {
-					sum := sha256.Sum256([]byte(got))
-					gotHashHex = hex.EncodeToString(sum[:])
+		if len(idx.byHash) > 0 || s.hasDynamicTokens.Load() {
+			sum := sha256StringZeroAlloc(got)
+			entry, ok := idx.byHash[sum]
+			if !ok && s.hasDynamicTokens.Load() {
+				if v, loaded := s.dynamicTokens.Load(sum); loaded {
+					entry, ok = v.(deviceTokenEntry)
 				}
-				zzSet(subtle.ConstantTimeCompare([]byte(gotHashHex), []byte(hashSpec)) == 1, &matched, true)
 			}
-			if matched {
-				if !deviceTokenAllowsRequest(dt.Scopes, r.Method, r.URL.Path) {
+			if ok {
+				if entry.rawToken != "" && subtle.ConstantTimeCompare([]byte(got), []byte(entry.rawToken)) != 1 {
 					return authPrincipal{}, http.StatusUnauthorized, false
 				}
-				tokID := strings.TrimSpace(dt.ID)
-				if tokID == "" {
-					if gotHashHex == "" {
-						sum := sha256.Sum256([]byte(got))
-						gotHashHex = hex.EncodeToString(sum[:])
-					}
-					tokID = "dt_" + gotHashHex[:16]
+				if !entry.allowAll && !deviceTokenAllowsRequest(entry.scopes, r.Method, r.URL.Path) {
+					return authPrincipal{}, http.StatusUnauthorized, false
 				}
-				return authPrincipal{Kind: principalDevice, TokenID: tokID, NodeID: strings.TrimSpace(dt.NodeID), Scopes: append([]string(nil), dt.Scopes...)}, 0, true
+				return authPrincipal{Kind: principalDevice, TokenID: entry.tokenID, NodeID: entry.nodeID, Scopes: entry.scopes}, 0, true
 			}
 		}
 		if hasAuth || tunneled {

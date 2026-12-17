@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -352,6 +353,7 @@ var _ NodeAgentDispatcher = (*Registry)(nil)
 type Registry struct {
 	mu                    sync.Mutex
 	nodes                 map[string]*nodeEntry
+	meshPeerCount         atomic.Int32
 	tokenNode             map[string]string
 	pending               map[string]chan Result
 	pendingNode           map[string]string
@@ -499,6 +501,18 @@ func snapshotInfoLocked(e *nodeEntry, now time.Time) NodeInfo {
 		info.LastSeenAt = e.lastSeen.UTC().Format(time.RFC3339)
 	}
 	return info
+}
+func (r *Registry) HasAnyMeshPeer() bool {
+	return r != nil && r.meshPeerCount.Load() > 0
+}
+func (r *Registry) refreshMeshPeerCountLocked() {
+	var n int32
+	for _, e := range r.nodes {
+		if strings.TrimSpace(e.info.MeshPeerID) != "" {
+			n++
+		}
+	}
+	r.meshPeerCount.Store(n)
 }
 func (r *Registry) List() []NodeInfo {
 	r.mu.Lock()
@@ -659,6 +673,7 @@ func (r *Registry) PollWithAuth(ctx context.Context, req PollRequest, wait time.
 	e.info = NodeInfo{ID: id, Name: name, OS: req.OS, Arch: req.Arch, Hostname: req.Hostname, HomeDir: req.HomeDir, PriorityTier: prioTier, PriorityWeight: prioWeight, ActiveTaskCount: reportedActive, OnBattery: req.OnBattery, Permissions: perms, ProtocolVersion: proto, Capabilities: caps, Version: ver, InstallKind: strings.TrimSpace(req.InstallKind), SelfUpdateSupported: req.SelfUpdateSupported, UpdateState: strings.TrimSpace(req.UpdateState), CompatStatus: compat.Status, CompatReason: compat.Reason, RequiredVersion: compat.RequiredVersion, Harnesses: append([]NodeHarnessInfo(nil), req.Harnesses...), HarnessesProbed: req.HarnessesProbed, Workspaces: cloneNodeWorkspaces(req.Workspaces), MaxPermissionMode: maxPerm, MeshPeerID: strings.TrimSpace(req.MeshPeerID), MeshListenAddrs: append([]string(nil), req.MeshListenAddrs...), EmbeddingModels: append([]string(nil), req.EmbeddingModels...), EmbeddingWarm: req.EmbeddingWarm}
 	e.connected, e.lastSeen = true, now
 	e.activePolls++
+	r.refreshMeshPeerCountLocked()
 	cmdCh := e.cmdCh
 	r.mu.Unlock()
 	if changed {

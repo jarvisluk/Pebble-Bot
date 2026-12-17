@@ -5,17 +5,24 @@ import (
 	"time"
 )
 
+const ipRateLimiterShards = 64
+
 type tokenBucket struct {
 	tokens   float64
 	lastTick time.Time
 }
 
-type ipRateLimiter struct {
+type ipRateLimiterShard struct {
 	mu          sync.Mutex
-	ratePerSec  float64
-	burst       float64
 	buckets     map[string]*tokenBucket
 	lastPruneAt time.Time
+	_           [64]byte // pad to avoid false sharing across CPU cache lines
+}
+
+type ipRateLimiter struct {
+	ratePerSec float64
+	burst      float64
+	shards     [ipRateLimiterShards]ipRateLimiterShard
 }
 
 func newIPRateLimiter(burst int, refillInterval time.Duration) *ipRateLimiter {
@@ -24,11 +31,23 @@ func newIPRateLimiter(burst int, refillInterval time.Duration) *ipRateLimiter {
 	if refillInterval > 0 {
 		rps = 1.0 / refillInterval.Seconds()
 	}
-	return &ipRateLimiter{
+	l := &ipRateLimiter{
 		ratePerSec: rps,
 		burst:      b,
-		buckets:    make(map[string]*tokenBucket),
 	}
+	for i := range l.shards {
+		l.shards[i].buckets = make(map[string]*tokenBucket)
+	}
+	return l
+}
+
+func fnv1a32(s string) uint32 {
+	var h uint32 = 2166136261
+	for i := 0; i < len(s); i++ {
+		h ^= uint32(s[i])
+		h *= 16777619
+	}
+	return h
 }
 
 func (l *ipRateLimiter) Allow(key string, now time.Time) bool {
@@ -41,23 +60,24 @@ func (l *ipRateLimiter) Allow(key string, now time.Time) bool {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.buckets == nil {
-		l.buckets = make(map[string]*tokenBucket)
+	sh := &l.shards[fnv1a32(key)&(ipRateLimiterShards-1)]
+	sh.mu.Lock()
+	if sh.buckets == nil {
+		sh.buckets = make(map[string]*tokenBucket)
 	}
-	if l.lastPruneAt.IsZero() || now.Sub(l.lastPruneAt) >= 5*time.Minute {
-		l.lastPruneAt = now
+	if sh.lastPruneAt.IsZero() || now.Sub(sh.lastPruneAt) >= 5*time.Minute {
+		sh.lastPruneAt = now
 		staleCutoff := now.Add(-15 * time.Minute)
-		for k, b := range l.buckets {
+		for k, b := range sh.buckets {
 			if b.lastTick.Before(staleCutoff) {
-				delete(l.buckets, k)
+				delete(sh.buckets, k)
 			}
 		}
 	}
-	b, ok := l.buckets[key]
+	b, ok := sh.buckets[key]
 	if !ok {
-		l.buckets[key] = &tokenBucket{tokens: l.burst - 1, lastTick: now}
+		sh.buckets[key] = &tokenBucket{tokens: l.burst - 1, lastTick: now}
+		sh.mu.Unlock()
 		return true
 	}
 	elapsed := now.Sub(b.lastTick).Seconds()
@@ -66,8 +86,10 @@ func (l *ipRateLimiter) Allow(key string, now time.Time) bool {
 		b.lastTick = now
 	}
 	if b.tokens < 1.0 {
+		sh.mu.Unlock()
 		return false
 	}
 	b.tokens -= 1.0
+	sh.mu.Unlock()
 	return true
 }

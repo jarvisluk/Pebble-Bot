@@ -1248,6 +1248,7 @@ func (s *HTTPServer) syncClusterManifest(adoptClusterID string, extraHost *clust
 		reflect.DeepEqual(cur.RevokedHostIDs, nextRevoked) &&
 		strings.TrimSpace(cur.Signature) != "" {
 		s.manifestState = &cur
+		s.rebuildManifestTrustSnapshotLocked(&cur)
 		return cur, nil
 	}
 	prevHash, err := cur.Hash()
@@ -1268,6 +1269,7 @@ func (s *HTTPServer) persistManifestLocked(m cluster.ClusterManifest) {
 			_ = s.hub.Store().SetMeta(clusterManifestMetaKey, string(raw))
 		}
 	}
+	s.rebuildManifestTrustSnapshotLocked(&cp)
 	if s.hub != nil {
 		for _, rid := range m.RevokedHostIDs {
 			if pid, err := mesh.ParsePeerID(rid); err == nil {
@@ -1282,6 +1284,103 @@ func (s *HTTPServer) persistManifestLocked(m cluster.ClusterManifest) {
 		}
 	}
 }
+type httpManifestTrustSnapshot struct {
+	trusted map[mesh.PeerID]struct{}
+	revoked map[mesh.PeerID]struct{}
+}
+
+func buildHTTPManifestTrustSnapshot(m *cluster.ClusterManifest) *httpManifestTrustSnapshot {
+	snap := &httpManifestTrustSnapshot{}
+	if m == nil {
+		return snap
+	}
+	if len(m.RevokedHostIDs) > 0 {
+		snap.revoked = make(map[mesh.PeerID]struct{}, len(m.RevokedHostIDs))
+	}
+	revokedHostIDs := make(map[string]struct{}, len(m.RevokedHostIDs))
+	for _, raw := range m.RevokedHostIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		revokedHostIDs[id] = struct{}{}
+		if pid, err := mesh.ParsePeerID(id); err == nil && !pid.IsZero() {
+			if snap.revoked == nil {
+				snap.revoked = make(map[mesh.PeerID]struct{})
+			}
+			snap.revoked[pid] = struct{}{}
+		} else if rawKey, err := base64.StdEncoding.DecodeString(id); err == nil && len(rawKey) == len(mesh.ZeroPeerID) {
+			var pid mesh.PeerID
+			copy(pid[:], rawKey)
+			if !pid.IsZero() {
+				if snap.revoked == nil {
+					snap.revoked = make(map[mesh.PeerID]struct{})
+				}
+				snap.revoked[pid] = struct{}{}
+			}
+		}
+	}
+	if len(m.Hosts) > 0 {
+		snap.trusted = make(map[mesh.PeerID]struct{}, len(m.Hosts))
+	}
+	for _, host := range m.Hosts {
+		pk := strings.TrimSpace(host.PubKey)
+		if pk == "" {
+			continue
+		}
+		rawKey, err := base64.StdEncoding.DecodeString(pk)
+		if err != nil || len(rawKey) != len(mesh.ZeroPeerID) {
+			continue
+		}
+		var pid mesh.PeerID
+		copy(pid[:], rawKey)
+		if pid.IsZero() {
+			continue
+		}
+		if _, isRev := revokedHostIDs[strings.TrimSpace(host.HostID)]; isRev {
+			if snap.revoked == nil {
+				snap.revoked = make(map[mesh.PeerID]struct{})
+			}
+			snap.revoked[pid] = struct{}{}
+			continue
+		}
+		if _, isRev := snap.revoked[pid]; !isRev {
+			snap.trusted[pid] = struct{}{}
+		}
+	}
+	return snap
+}
+
+func (s *HTTPServer) rebuildManifestTrustSnapshotLocked(m *cluster.ClusterManifest) *httpManifestTrustSnapshot {
+	snap := buildHTTPManifestTrustSnapshot(m)
+	s.manifestTrustSnap.Store(snap)
+	return snap
+}
+
+func (s *HTTPServer) loadManifestTrustSnapshot() *httpManifestTrustSnapshot {
+	if snap := s.manifestTrustSnap.Load(); snap != nil {
+		return snap
+	}
+	s.clusterMu.Lock()
+	defer s.clusterMu.Unlock()
+	if snap := s.manifestTrustSnap.Load(); snap != nil {
+		return snap
+	}
+	var m *cluster.ClusterManifest
+	if s.manifestState != nil {
+		cp := *s.manifestState
+		m = &cp
+	} else if s.hub != nil && s.hub.Store() != nil {
+		if raw := strings.TrimSpace(s.hub.Store().GetMeta(clusterManifestMetaKey)); raw != "" {
+			var parsed cluster.ClusterManifest
+			if json.Unmarshal([]byte(raw), &parsed) == nil && parsed.ClusterID != "" {
+				m = &parsed
+			}
+		}
+	}
+	return s.rebuildManifestTrustSnapshotLocked(m)
+}
+
 func (s *HTTPServer) isMeshPeerTrustedLocal(peer mesh.PeerID) bool {
 	if s == nil || peer.IsZero() {
 		return false
@@ -1289,50 +1388,29 @@ func (s *HTTPServer) isMeshPeerTrustedLocal(peer mesh.PeerID) bool {
 	if s.isMeshPeerRevoked(peer) {
 		return false
 	}
-	s.cfgMu.RLock()
-	for _, dt := range s.cfg.DeviceTokens {
-		if dt.Revoked {
-			continue
-		}
-		if raw := strings.TrimSpace(dt.PeerID); raw != "" {
-			if parsed, err := mesh.ParsePeerID(raw); err == nil && parsed == peer {
-				s.cfgMu.RUnlock()
-				return true
-			}
-		}
-	}
-	s.cfgMu.RUnlock()
-	if _, ok := s.findConfiguredPeerByMeshID(peer); ok {
-		return true
-	}
-	s.peerMeshMu.Lock()
-	for _, ep := range s.peerMeshEndpoints {
-		if ep.PeerID == peer {
-			s.peerMeshMu.Unlock()
+	if idx := s.loadAuthTokenIndex(); idx != nil {
+		if _, ok := idx.trustedPeers[peer]; ok {
 			return true
 		}
 	}
-	s.peerMeshMu.Unlock()
-	s.clusterMu.Lock()
-	var m cluster.ClusterManifest
-	hasManifest := false
-	if s.manifestState != nil {
-		m = *s.manifestState
-		hasManifest = true
-	} else if s.hub != nil && s.hub.Store() != nil {
-		if raw := strings.TrimSpace(s.hub.Store().GetMeta(clusterManifestMetaKey)); raw != "" {
-			if json.Unmarshal([]byte(raw), &m) == nil && m.ClusterID != "" {
-				hasManifest = true
-			}
+	if s.hasDynamicTokens.Load() {
+		if _, ok := s.dynamicTrustedPeers.Load(peer); ok {
+			return true
 		}
 	}
-	s.clusterMu.Unlock()
-	if hasManifest {
-		peerB64 := base64.StdEncoding.EncodeToString(peer[:])
-		for _, host := range m.Hosts {
-			if strings.TrimSpace(host.PubKey) == peerB64 {
-				return true
-			}
+	if pm := s.peerMeshTrustSnap.Load(); pm != nil {
+		if _, ok := (*pm)[peer]; ok {
+			return true
+		}
+	}
+	if snap := s.loadManifestTrustSnapshot(); snap != nil {
+		if _, ok := snap.trusted[peer]; ok {
+			return true
+		}
+	}
+	if s.hub == nil {
+		if _, ok := s.findConfiguredPeerByMeshID(peer); ok {
+			return true
 		}
 	}
 	return false
@@ -1353,41 +1431,9 @@ func (s *HTTPServer) isMeshPeerRevoked(peer mesh.PeerID) bool {
 	if s == nil || peer.IsZero() {
 		return false
 	}
-	s.clusterMu.Lock()
-	var m cluster.ClusterManifest
-	hasManifest := false
-	if s.manifestState != nil {
-		m = *s.manifestState
-		hasManifest = true
-	} else if s.hub != nil && s.hub.Store() != nil {
-		if raw := strings.TrimSpace(s.hub.Store().GetMeta(clusterManifestMetaKey)); raw != "" {
-			if json.Unmarshal([]byte(raw), &m) == nil && m.ClusterID != "" {
-				hasManifest = true
-			}
-		}
-	}
-	s.clusterMu.Unlock()
-	if !hasManifest || len(m.RevokedHostIDs) == 0 {
-		return false
-	}
-	peerHex := strings.ToLower(peer.String())
-	peerB64 := base64.StdEncoding.EncodeToString(peer[:])
-	revokedSet := make(map[string]struct{}, len(m.RevokedHostIDs))
-	for _, raw := range m.RevokedHostIDs {
-		id := strings.TrimSpace(raw)
-		if id == "" {
-			continue
-		}
-		if strings.EqualFold(id, peerHex) || id == peerB64 {
+	if snap := s.loadManifestTrustSnapshot(); snap != nil {
+		if _, revoked := snap.revoked[peer]; revoked {
 			return true
-		}
-		revokedSet[id] = struct{}{}
-	}
-	for _, host := range m.Hosts {
-		if strings.TrimSpace(host.PubKey) == peerB64 {
-			if _, ok := revokedSet[strings.TrimSpace(host.HostID)]; ok {
-				return true
-			}
 		}
 	}
 	return false

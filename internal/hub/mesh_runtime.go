@@ -110,6 +110,7 @@ func (h *Hub) RegisterDeviceMeshPeer(deviceID string, peer mesh.PeerID, addrs ..
 		h.meshDevicePeers[id] = peer
 	}
 	h.meshMu.Unlock()
+	h.rebuildMeshTrustSnapshot()
 	if mn != nil && len(addrs) > 0 && peer != mn.PeerID() {
 		mn.AddPeer(peer, addrs...)
 	}
@@ -190,6 +191,7 @@ func (h *Hub) RevokeMeshPeer(peer mesh.PeerID) {
 	h.meshManifest.Revoke(peer)
 	mn := h.meshNode
 	h.meshMu.Unlock()
+	h.rebuildMeshTrustSnapshot()
 	if mn != nil {
 		mn.DisconnectPeer(peer)
 	}
@@ -200,6 +202,12 @@ func (h *Hub) SetMeshRevocationChecker(fn func(mesh.PeerID) bool) {
 	}
 	h.meshMu.Lock()
 	h.meshRevokedFn = fn
+	if fn == nil {
+		h.meshRevokedFnPtr.Store(nil)
+	} else {
+		f := fn
+		h.meshRevokedFnPtr.Store(&f)
+	}
 	h.meshMu.Unlock()
 }
 func (h *Hub) SetMeshTrustedChecker(fn func(mesh.PeerID) bool) {
@@ -208,20 +216,34 @@ func (h *Hub) SetMeshTrustedChecker(fn func(mesh.PeerID) bool) {
 	}
 	h.meshMu.Lock()
 	h.meshTrustedFn = fn
+	if fn == nil {
+		h.meshTrustedFnPtr.Store(nil)
+	} else {
+		f := fn
+		h.meshTrustedFnPtr.Store(&f)
+	}
 	h.meshMu.Unlock()
+}
+func (h *Hub) FlushConfig() error {
+	return h.FlushConfigPersist()
 }
 func (h *Hub) UpsertDeviceToken(dt config.DeviceTokenConfig) error {
 	if h == nil {
 		return errors.New("hub is nil")
 	}
 	h.lanesMu.Lock()
-	defer h.lanesMu.Unlock()
 	if h.cfg == nil {
+		h.lanesMu.Unlock()
 		return errors.New("hub config unavailable")
 	}
 	replaced := false
+	targetID := strings.TrimSpace(dt.ID)
+	hadPeerID := false
 	for i := range h.cfg.HTTP.DeviceTokens {
-		if strings.TrimSpace(h.cfg.HTTP.DeviceTokens[i].ID) == strings.TrimSpace(dt.ID) && dt.ID != "" {
+		if strings.TrimSpace(h.cfg.HTTP.DeviceTokens[i].ID) == targetID && targetID != "" {
+			if strings.TrimSpace(h.cfg.HTTP.DeviceTokens[i].PeerID) != "" {
+				hadPeerID = true
+			}
 			h.cfg.HTTP.DeviceTokens[i] = dt
 			replaced = true
 			break
@@ -230,11 +252,36 @@ func (h *Hub) UpsertDeviceToken(dt config.DeviceTokenConfig) error {
 	if !replaced {
 		h.cfg.HTTP.DeviceTokens = append(h.cfg.HTTP.DeviceTokens, dt)
 	}
-	if h.cfg.ProjectRoot != "" {
-		cfgCopy := *h.cfg
-		cfgCopy.HTTP.DeviceTokens = append([]config.DeviceTokenConfig(nil), h.cfg.HTTP.DeviceTokens...)
-		if _, err := config.SaveLocal(&cfgCopy); err != nil {
-			return err
+	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
+	h.lanesMu.Unlock()
+
+	if hadPeerID || strings.TrimSpace(dt.PeerID) != "" {
+		h.rebuildMeshTrustSnapshot()
+	}
+
+	if projectRoot != "" {
+		if cfgPath == "" || strings.HasSuffix(cfgPath, "bots.example.json") {
+			cfgPath = filepath.Join(projectRoot, "config", "bots.json")
+		}
+		if h.cfgPersist != nil {
+			h.cfgPersist.enqueue(cfgPath, projectRoot, "device_tokens", func(raw *config.HubConfig) error {
+				h.lanesMu.RLock()
+				var snap []config.DeviceTokenConfig
+				if h.cfg != nil {
+					snap = append([]config.DeviceTokenConfig(nil), h.cfg.HTTP.DeviceTokens...)
+				}
+				h.lanesMu.RUnlock()
+				raw.HTTP.DeviceTokens = snap
+				return nil
+			})
+		} else {
+			h.lanesMu.RLock()
+			cfgCopy := *h.cfg
+			cfgCopy.HTTP.DeviceTokens = append([]config.DeviceTokenConfig(nil), h.cfg.HTTP.DeviceTokens...)
+			h.lanesMu.RUnlock()
+			if _, err := config.SaveLocal(&cfgCopy); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -248,8 +295,8 @@ func (h *Hub) RevokeDeviceToken(id string) (config.DeviceTokenConfig, bool, erro
 		return config.DeviceTokenConfig{}, false, nil
 	}
 	h.lanesMu.Lock()
-	defer h.lanesMu.Unlock()
 	if h.cfg == nil {
+		h.lanesMu.Unlock()
 		return config.DeviceTokenConfig{}, false, errors.New("hub config unavailable")
 	}
 	idx := -1
@@ -260,15 +307,41 @@ func (h *Hub) RevokeDeviceToken(id string) (config.DeviceTokenConfig, bool, erro
 		}
 	}
 	if idx < 0 {
+		h.lanesMu.Unlock()
 		return config.DeviceTokenConfig{}, false, nil
 	}
 	h.cfg.HTTP.DeviceTokens[idx].Revoked = true
 	revoked := h.cfg.HTTP.DeviceTokens[idx]
-	if h.cfg.ProjectRoot != "" {
-		cfgCopy := *h.cfg
-		cfgCopy.HTTP.DeviceTokens = append([]config.DeviceTokenConfig(nil), h.cfg.HTTP.DeviceTokens...)
-		if _, err := config.SaveLocal(&cfgCopy); err != nil {
-			return revoked, true, err
+	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
+	h.lanesMu.Unlock()
+
+	if strings.TrimSpace(revoked.PeerID) != "" {
+		h.rebuildMeshTrustSnapshot()
+	}
+
+	if projectRoot != "" {
+		if cfgPath == "" || strings.HasSuffix(cfgPath, "bots.example.json") {
+			cfgPath = filepath.Join(projectRoot, "config", "bots.json")
+		}
+		if h.cfgPersist != nil {
+			h.cfgPersist.enqueue(cfgPath, projectRoot, "device_tokens", func(raw *config.HubConfig) error {
+				h.lanesMu.RLock()
+				var snap []config.DeviceTokenConfig
+				if h.cfg != nil {
+					snap = append([]config.DeviceTokenConfig(nil), h.cfg.HTTP.DeviceTokens...)
+				}
+				h.lanesMu.RUnlock()
+				raw.HTTP.DeviceTokens = snap
+				return nil
+			})
+		} else {
+			h.lanesMu.RLock()
+			cfgCopy := *h.cfg
+			cfgCopy.HTTP.DeviceTokens = append([]config.DeviceTokenConfig(nil), h.cfg.HTTP.DeviceTokens...)
+			h.lanesMu.RUnlock()
+			if _, err := config.SaveLocal(&cfgCopy); err != nil {
+				return revoked, true, err
+			}
 		}
 	}
 	return revoked, true, nil
@@ -333,43 +406,62 @@ func extractMeshURLPeerID(rawURL string) (mesh.PeerID, bool) {
 	}
 	return pid, true
 }
-func (h *Hub) isMeshPeerTrusted(peer mesh.PeerID) bool {
-	if h == nil || peer.IsZero() {
-		return false
+type meshTrustSnapshot struct {
+	trusted map[mesh.PeerID]struct{}
+	revoked map[mesh.PeerID]struct{}
+}
+
+func (h *Hub) InvalidateMeshTrustSnapshot() {
+	if h == nil {
+		return
 	}
-	if h.isMeshPeerRevoked(peer) {
-		return false
+	h.rebuildMeshTrustSnapshot()
+}
+
+func (h *Hub) loadMeshTrustSnapshot() *meshTrustSnapshot {
+	if h == nil {
+		return nil
 	}
+	if snap := h.meshTrustSnap.Load(); snap != nil {
+		return snap
+	}
+	return h.rebuildMeshTrustSnapshot()
+}
+
+func (h *Hub) rebuildMeshTrustSnapshot() *meshTrustSnapshot {
+	if h == nil {
+		return nil
+	}
+	h.meshTrustBuildMu.Lock()
+	defer h.meshTrustBuildMu.Unlock()
+	trusted := make(map[mesh.PeerID]struct{}, 16)
+	revoked := make(map[mesh.PeerID]struct{}, 4)
+
 	h.meshMu.Lock()
 	mn := h.meshNode
 	id := h.meshIdentity
-	trustedHook := h.meshTrustedFn
-	inDevicePeers := false
+	manifest := h.meshManifest
 	for _, mapped := range h.meshDevicePeers {
-		if mapped == peer {
-			inDevicePeers = true
-			break
+		if !mapped.IsZero() {
+			trusted[mapped] = struct{}{}
 		}
 	}
 	h.meshMu.Unlock()
-	if mn != nil && peer == mn.PeerID() {
-		return true
+
+	if mn != nil && !mn.PeerID().IsZero() {
+		trusted[mn.PeerID()] = struct{}{}
 	}
-	if id != nil && peer == id.PeerID {
-		return true
+	if id != nil && !id.PeerID.IsZero() {
+		trusted[id.PeerID] = struct{}{}
 	}
-	if inDevicePeers {
-		return true
-	}
-	if h.nodes != nil {
-		for _, info := range h.nodes.List() {
-			if raw := strings.TrimSpace(info.MeshPeerID); raw != "" {
-				if parsed, err := mesh.ParsePeerID(raw); err == nil && parsed == peer {
-					return true
-				}
+	if manifest != nil {
+		for _, rp := range manifest.RevokedPeers() {
+			if !rp.IsZero() {
+				revoked[rp] = struct{}{}
 			}
 		}
 	}
+
 	h.lanesMu.RLock()
 	cfg := h.cfg
 	if cfg != nil {
@@ -378,36 +470,104 @@ func (h *Hub) isMeshPeerTrusted(peer mesh.PeerID) bool {
 				continue
 			}
 			if raw := strings.TrimSpace(dt.PeerID); raw != "" {
-				if parsed, err := mesh.ParsePeerID(raw); err == nil && parsed == peer {
-					h.lanesMu.RUnlock()
-					return true
+				if parsed, err := mesh.ParsePeerID(raw); err == nil && !parsed.IsZero() {
+					trusted[parsed] = struct{}{}
 				}
 			}
 		}
 		if cfg.Sync != nil {
 			for _, sp := range cfg.Sync.Peers {
-				if parsed, ok := extractMeshURLPeerID(sp.URL); ok && parsed == peer {
-					h.lanesMu.RUnlock()
-					return true
+				if parsed, ok := extractMeshURLPeerID(sp.URL); ok && !parsed.IsZero() {
+					trusted[parsed] = struct{}{}
 				}
 			}
 		}
 	}
 	h.lanesMu.RUnlock()
+
 	if h.store != nil {
 		if raw := strings.TrimSpace(h.store.GetMeta(hubClusterManifestMetaKey)); raw != "" {
 			var cm cluster.ClusterManifest
-			if json.Unmarshal([]byte(raw), &cm) == nil && !clusterManifestRevokesPeer(cm, peer) {
-				peerB64 := base64.StdEncoding.EncodeToString(peer[:])
+			if json.Unmarshal([]byte(raw), &cm) == nil {
+				revokedHostIDs := make(map[string]struct{}, len(cm.RevokedHostIDs))
+				for _, rraw := range cm.RevokedHostIDs {
+					rid := strings.TrimSpace(rraw)
+					if rid == "" {
+						continue
+					}
+					revokedHostIDs[rid] = struct{}{}
+					if parsed, err := mesh.ParsePeerID(rid); err == nil && !parsed.IsZero() {
+						revoked[parsed] = struct{}{}
+					} else if rawKey, err := base64.StdEncoding.DecodeString(rid); err == nil && len(rawKey) == len(mesh.ZeroPeerID) {
+						var pid mesh.PeerID
+						copy(pid[:], rawKey)
+						if !pid.IsZero() {
+							revoked[pid] = struct{}{}
+						}
+					}
+				}
 				for _, host := range cm.Hosts {
-					if strings.TrimSpace(host.PubKey) == peerB64 {
-						return true
+					pk := strings.TrimSpace(host.PubKey)
+					if pk == "" {
+						continue
+					}
+					rawKey, err := base64.StdEncoding.DecodeString(pk)
+					if err != nil || len(rawKey) != len(mesh.ZeroPeerID) {
+						continue
+					}
+					var pid mesh.PeerID
+					copy(pid[:], rawKey)
+					if pid.IsZero() {
+						continue
+					}
+					if _, isRev := revokedHostIDs[strings.TrimSpace(host.HostID)]; isRev {
+						revoked[pid] = struct{}{}
+						continue
+					}
+					if _, isRev := revoked[pid]; !isRev {
+						trusted[pid] = struct{}{}
 					}
 				}
 			}
 		}
 	}
-	if trustedHook != nil && trustedHook(peer) {
+
+	for rp := range revoked {
+		delete(trusted, rp)
+	}
+	snap := &meshTrustSnapshot{trusted: trusted, revoked: revoked}
+	h.meshTrustSnap.Store(snap)
+	return snap
+}
+
+func (h *Hub) isMeshPeerTrusted(peer mesh.PeerID) bool {
+	if h == nil || peer.IsZero() {
+		return false
+	}
+	snap := h.loadMeshTrustSnapshot()
+	if snap != nil {
+		if _, revoked := snap.revoked[peer]; revoked {
+			return false
+		}
+	}
+	if fn := h.meshRevokedFnPtr.Load(); fn != nil && (*fn)(peer) {
+		return false
+	}
+	if snap != nil {
+		if _, ok := snap.trusted[peer]; ok {
+			return true
+		}
+	}
+	if h.nodes != nil && h.nodes.HasAnyMeshPeer() {
+		for _, info := range h.nodes.List() {
+			if raw := strings.TrimSpace(info.MeshPeerID); raw != "" {
+				if parsed, err := mesh.ParsePeerID(raw); err == nil && parsed == peer {
+					return true
+				}
+			}
+		}
+	}
+	if fn := h.meshTrustedFnPtr.Load(); fn != nil && (*fn)(peer) {
 		return true
 	}
 	return false
@@ -416,22 +576,13 @@ func (h *Hub) isMeshPeerRevoked(peer mesh.PeerID) bool {
 	if h == nil || peer.IsZero() {
 		return false
 	}
-	h.meshMu.Lock()
-	manifest, hook := h.meshManifest, h.meshRevokedFn
-	h.meshMu.Unlock()
-	if manifest != nil && manifest.IsRevoked(peer) {
-		return true
-	}
-	if hook != nil && hook(peer) {
-		return true
-	}
-	if h.store != nil {
-		if raw := strings.TrimSpace(h.store.GetMeta(hubClusterManifestMetaKey)); raw != "" {
-			var cm cluster.ClusterManifest
-			if json.Unmarshal([]byte(raw), &cm) == nil && clusterManifestRevokesPeer(cm, peer) {
-				return true
-			}
+	if snap := h.loadMeshTrustSnapshot(); snap != nil {
+		if _, revoked := snap.revoked[peer]; revoked {
+			return true
 		}
+	}
+	if fn := h.meshRevokedFnPtr.Load(); fn != nil && (*fn)(peer) {
+		return true
 	}
 	return false
 }
@@ -633,6 +784,7 @@ func (h *Hub) StartMesh() error {
 		h.meshReadyHooks = nil
 	}
 	h.meshMu.Unlock()
+	h.rebuildMeshTrustSnapshot()
 	for _, fn := range hooks {
 		fn(mn)
 	}
@@ -731,6 +883,7 @@ func (h *Hub) closeMesh() {
 	ms, sshSrv, turnSrv, embedSrv, taskTraceSrv, diagLogSrv, mn, relay := h.meshSync, h.meshSSH, h.meshTurnSrv, h.meshEmbedSrv, h.meshTaskTraceSrv, h.meshDiagLogSrv, h.meshNode, h.meshRelay
 	h.meshSync, h.meshSSH, h.meshTurnSrv, h.meshEmbedSrv, h.meshTaskTraceSrv, h.meshDiagLogSrv, h.meshNode, h.meshRelay, h.meshDevicePeers, h.meshReadyHooks = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	h.meshMu.Unlock()
+	h.rebuildMeshTrustSnapshot()
 	if diagLogSrv != nil {
 		diagLogSrv.Close()
 	}
