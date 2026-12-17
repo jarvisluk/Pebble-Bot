@@ -28,12 +28,17 @@ func (h *Hub) EnsureVault() (*vault.Service, error) {
 		return h.vaultSvc, nil
 	}
 	stDir := h.stateDir()
-	var vaultDir string
+	var vaultDir, sshSockPath string
 	if strings.TrimSpace(stDir) != "" {
 		vaultDir = filepath.Join(stDir, "vault")
+		if !isTempVaultPath(stDir) {
+			if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+				sshSockPath = filepath.Join(home, ".pebble", "vault-ssh.sock")
+			}
+		}
 	}
 	svc, err := vault.NewService(vault.ServiceOptions{
-		StateDir: vaultDir, Store: h.store,
+		StateDir: vaultDir, Store: h.store, SSHSocketPath: sshSockPath,
 		IdentityProvider: func() *mesh.Identity {
 			h.meshMu.Lock()
 			defer h.meshMu.Unlock()
@@ -643,12 +648,16 @@ func sanitizeEnvKeyCandidate(raw string) string {
 	}
 	return res
 }
+func isTempVaultPath(p string) bool {
+	tmpDir, cleanPath := filepath.Clean(os.TempDir()), filepath.Clean(p)
+	return strings.HasPrefix(cleanPath, tmpDir+string(os.PathSeparator)) || strings.HasPrefix(cleanPath, "/tmp/") || strings.HasPrefix(cleanPath, "/private/var/folders/")
+}
 func MirrorExternalAgentTokenToHome(tokPath string) {
 	if strings.TrimSpace(tokPath) == "" {
 		return
 	}
-	tmpDir, cleanTok := filepath.Clean(os.TempDir()), filepath.Clean(tokPath)
-	if strings.HasPrefix(cleanTok, tmpDir+string(os.PathSeparator)) || strings.HasPrefix(cleanTok, "/tmp/") || strings.HasPrefix(cleanTok, "/private/var/folders/") {
+	cleanTok := filepath.Clean(tokPath)
+	if isTempVaultPath(cleanTok) {
 		return
 	}
 	raw, err := os.ReadFile(cleanTok)

@@ -33,7 +33,10 @@ func runVaultCmd(ctx context.Context, args []string, cwd string, stdout, stderr 
   pebble vault passkey generate --rp <rpId> --user <username> [--title <title>] [--rp-name <name>] [--display-name <name>] [--alg -7|-8] [--auto-approve=true|false]
   pebble vault passkey assert --rp <rpId> --origin <origin> --challenge <b64url> [--id <itemId>] [--credential-id <id>] [--uv required|preferred|discouraged]
   pebble vault exec --item <id-or-name> [--item <id2> ...] [--raw] -- <cmd> [args...]
+  pebble vault env <list|run|export> [--item <id-or-name> ...] [--tag <tag> ...] [--node <id>] [--shell sh|bash|zsh|fish|powershell] [--unset] [-- <cmd> [args...]]
   pebble vault ssh --item <id-or-name> [--] [ssh-flags-and-target...]
+  pebble vault ssh-config sync [--out <path>] [--ssh-config <path>] [--agent-sock <path>] [--no-include] [--prepend] [--tag <tag>] [--query <text>] [--dry-run]
+  pebble vault config [--ssh-agent-sock=true|false] [--external-agent=true|false]
   pebble vault sudo [--item <id-or-name>] -- <cmd> [args...]
   pebble vault import --file <path> [--format auto|pebble_vault|cxf|csv|dotenv|ssh_key] [--source icloud|chrome|edge|...] [--passphrase <pw>] [--dotenv-mode group|split] [--on-conflict merge|skip|overwrite|duplicate] [--confirm-by-default] [--title <title>] [--dry-run]
   pebble vault export [--out <path>] [--format pebble_vault|cxf|csv|dotenv|ssh_pub|ssh_key] [--mode cluster_kem|passphrase|plain] [--passphrase <pw>] [--item <id>]
@@ -104,8 +107,14 @@ func runVaultCmd(ctx context.Context, args []string, cwd string, stdout, stderr 
 		return runVaultPasskeyCmd(ctx, rest, cwd, stdout, stderr)
 	case "exec":
 		return runVaultExecCmd(ctx, rest, cwd, stdout, stderr)
+	case "env":
+		return runVaultEnvCmd(ctx, rest, cwd, stdout, stderr)
 	case "ssh":
 		return runVaultSSHCmd(ctx, rest, cwd, stdout, stderr)
+	case "ssh-config":
+		return runVaultSSHConfigCmd(ctx, rest, cwd, stdout, stderr)
+	case "config":
+		return runVaultConfigCmd(ctx, rest, cwd, stdout, stderr)
 	case "sudo":
 		return runVaultSudoCmd(ctx, rest, cwd, stdout, stderr)
 	case "import":
