@@ -23,7 +23,34 @@ extension HubStore {
     func applyUpdate(fromPeer: String? = nil) async { guard !baseURL.isEmpty else { return }; var body: [String: Any] = [:]; if let fromPeer, !fromPeer.isEmpty { body["fromPeer"] = fromPeer }; do { let st: UpdateStatus = try await callAPI("/api/update/apply", method: "POST", body: body); updateStatus = st } catch let e as HubError { if e.code != "self_update_unsupported" && e.isUnsupportedCapability { markUnsupported("update.apply"); return }; if var cur = updateStatus { cur.state = "error"; cur.error = e.message; cur.errorCode = e.code.isEmpty ? "apply_failed" : e.code; updateStatus = cur } } catch {} }; func cancelUpdate() async { guard !baseURL.isEmpty else { return }; do { let st: UpdateStatus = try await callAPI("/api/update/cancel", method: "POST", body: [:]); updateStatus = st } catch {} }
 }
 
+private enum QuotaCacheStore {
+    static let defaultsKey = "pebble.quotaCache.v1"
+    nonisolated(unsafe) static var memory: [String: HarnessQuotasResp]?
+}
+
 extension HubStore {
+    func cachedHarnessQuotas() -> [String: HarnessQuotasResp] {
+        if let mem = QuotaCacheStore.memory {
+            return mem
+        }
+        if !ephemeralPrefs,
+           let data = UserDefaults.standard.data(forKey: QuotaCacheStore.defaultsKey),
+           let decoded = try? JSONDecoder().decode([String: HarnessQuotasResp].self, from: data) {
+            QuotaCacheStore.memory = decoded
+            return decoded
+        }
+        QuotaCacheStore.memory = [:]
+        return [:]
+    }
+
+    func saveCachedHarnessQuotas(_ map: [String: HarnessQuotasResp]) {
+        QuotaCacheStore.memory = map
+        guard !ephemeralPrefs else { return }
+        if let encoded = try? JSONEncoder().encode(map) {
+            UserDefaults.standard.set(encoded, forKey: QuotaCacheStore.defaultsKey)
+        }
+    }
+
     func loadHarnessQuotas(fresh: Bool = false, peerId: String? = nil) async throws -> HarnessQuotasResp {
         var params: [String] = []
         if fresh { params.append("fresh=1") }

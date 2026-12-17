@@ -370,3 +370,100 @@ func TestQueryDshBalanceAndSingleflightRace(t *testing.T) {
 		t.Fatalf("expected singleflight to coalesce into 1 HTTP call, got %d", hits.Load())
 	}
 }
+
+func TestQuotaDiskPersistenceAndStaleWhileRevalidate(t *testing.T) {
+	InvalidateQuotaCache()
+	origLook := lookPathFunc
+	origExec := quotaExecFunc
+	origNow := quotaNowFunc
+	origDisk := quotaCacheDiskPathFunc
+	defer func() {
+		lookPathFunc = origLook
+		quotaExecFunc = origExec
+		quotaNowFunc = origNow
+		quotaCacheDiskPathFunc = origDisk
+		InvalidateQuotaCache()
+	}()
+
+	diskFile := t.TempDir() + "/quota-cache.json"
+	quotaCacheDiskPathFunc = func() string { return diskFile }
+
+	now := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
+	var nowMu sync.Mutex
+	quotaNowFunc = func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return now
+	}
+
+	lookPathFunc = func(bin string) (string, error) {
+		if bin == "agy" {
+			return "/usr/local/bin/agy", nil
+		}
+		return "", os.ErrNotExist
+	}
+	var calls atomic.Int32
+	bgDone := make(chan struct{}, 2)
+	quotaExecFunc = func(ctx context.Context, bin string, args ...string) (int, []byte, []byte, error) {
+		n := calls.Add(1)
+		frac := 0.8
+		if n >= 2 {
+			frac = 0.5
+			select {
+			case bgDone <- struct{}{}:
+			default:
+			}
+		}
+		payload, _ := json.Marshal(map[string]any{
+			"status": "SUCCESS",
+			"command": map[string]any{
+				"name": "usage",
+				"data": map[string]any{
+					"groups": []map[string]any{{
+						"name": "Gemini",
+						"buckets": []map[string]any{{
+							"id": "g-5h", "name": "5-Hour", "window": "5h",
+							"remaining_fraction": frac,
+						}},
+					}},
+				},
+			},
+		})
+		return 0, payload, nil, nil
+	}
+
+	// 1. Cold query fetches live and persists to disk.
+	q1 := QueryHarnessQuota(context.Background(), "agy", "Antigravity CLI", false)
+	if q1.Status != "ok" || q1.Cached || calls.Load() != 1 || *q1.Groups[0].Buckets[0].RemainingPercent != 80 {
+		t.Fatalf("unexpected cold quota: %+v calls=%d", q1, calls.Load())
+	}
+
+	// 2. Simulate daemon restart (clear memory cache only) and advance past TTL:
+	//    non-forced query should return stale disk snapshot immediately AND revalidate in background.
+	InvalidateQuotaCache()
+	nowMu.Lock()
+	now = now.Add(quotaCacheTTL + 10*time.Second)
+	nowMu.Unlock()
+
+	q2 := QueryHarnessQuota(context.Background(), "agy", "Antigravity CLI", false)
+	if q2.Status != "ok" || !q2.Cached || *q2.Groups[0].Buckets[0].RemainingPercent != 80 {
+		t.Fatalf("expected immediate stale disk snapshot, got %+v", q2)
+	}
+
+	select {
+	case <-bgDone:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected background SWR refresh to run")
+	}
+
+	// Wait briefly for cache entry to swap after bgDone signal.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		q3 := QueryHarnessQuota(context.Background(), "agy", "Antigravity CLI", false)
+		if q3.Status == "ok" && *q3.Groups[0].Buckets[0].RemainingPercent == 50 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("expected refreshed 50%% quota in cache after background SWR")
+}

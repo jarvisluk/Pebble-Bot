@@ -1,23 +1,24 @@
 package ai.pebble.android.ui.settings
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.ui.res.painterResource
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -30,20 +31,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ai.pebble.android.data.HarnessQuota
 import ai.pebble.android.data.HarnessQuotasResp
 import ai.pebble.android.data.PebbleStore
 import ai.pebble.android.data.QuotaBucket
 import ai.pebble.android.data.QuotaCreditBalance
+import ai.pebble.android.data.cachedHarnessQuotas
 import ai.pebble.android.data.loadHarnessQuotas
+import ai.pebble.android.data.saveCachedHarnessQuotas
 import ai.pebble.android.ui.nav.PebbleRouter
 import ai.pebble.android.ui.theme.CardDivider
 import ai.pebble.android.ui.theme.LocalPalette
 import ai.pebble.android.ui.theme.PebbleFont
+import ai.pebble.android.ui.theme.PebbleIcons
 import ai.pebble.android.ui.theme.SectionCard
-import ai.pebble.android.ui.theme.SectionHeader
 import ai.pebble.android.ui.theme.TagPill
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import java.time.Duration
 import java.time.Instant
@@ -51,6 +58,24 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
+
+private data class QuotaMachineTarget(
+    val cacheKey: String,
+    val peerId: String,
+    val name: String,
+    val isLocal: Boolean,
+)
+
+private data class QuotaMachineViewData(
+    val machine: QuotaMachineTarget,
+    val resp: HarnessQuotasResp?,
+    val liveQuotas: List<HarnessQuota>,
+    val issueQuotas: List<HarnessQuota>,
+    val error: String?,
+) {
+    val hasContent: Boolean
+        get() = liveQuotas.isNotEmpty() || issueQuotas.isNotEmpty() || !error.isNullOrBlank()
+}
 
 @Composable
 fun QuotaSettingsTab(
@@ -60,38 +85,109 @@ fun QuotaSettingsTab(
 ) {
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
-    var selectedPeerId by remember { mutableStateOf("") }
-    var peerMenuExpanded by remember { mutableStateOf(false) }
+    var byNode by remember { mutableStateOf(store.cachedHarnessQuotas()) }
+    var nodeErrors by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var expandedMap by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     var loading by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
-    var resp by remember { mutableStateOf<HarnessQuotasResp?>(null) }
 
     val selfId = store.serverInfo?.hostId.orEmpty()
-    val onlineNodes = remember(store.nodes, selfId) {
-        store.nodes.filter { it.connected == true || (selfId.isNotEmpty() && it.id == selfId) }
+    val machines = remember(store.nodes, selfId, byNode) {
+        val localNode = if (selfId.isNotEmpty()) store.nodes.firstOrNull { it.id == selfId } else null
+        val localKey = selfId.ifEmpty { "__local__" }
+        val localName = localNode?.name?.ifBlank { null }
+            ?: byNode[localKey]?.peerName?.ifBlank { null }
+            ?: store.t("quotaThisDevice")
+        val list = mutableListOf(
+            QuotaMachineTarget(cacheKey = localKey, peerId = "", name = localName, isLocal = true),
+        )
+        store.nodes
+            .filter { it.connected == true && (selfId.isEmpty() || it.id != selfId) }
+            .sortedBy { (it.name?.ifBlank { null } ?: it.id).lowercase(Locale.US) }
+            .forEach { node ->
+                list.add(
+                    QuotaMachineTarget(
+                        cacheKey = node.id,
+                        peerId = node.id,
+                        name = node.name?.ifBlank { null } ?: node.id,
+                        isLocal = false,
+                    ),
+                )
+            }
+        list
     }
 
-    suspend fun load(fresh: Boolean) {
+    val nodesSig = remember(machines) { machines.joinToString(",") { it.cacheKey } }
+
+    suspend fun loadAll(fresh: Boolean) {
         if (!store.isConnected) return
-        if (fresh) refreshing = true else loading = true
+        val hasAnyCached = machines.any { byNode.containsKey(it.cacheKey) }
+        if (fresh) refreshing = true else if (!hasAnyCached) loading = true
         onError("")
         try {
-            resp = store.loadHarnessQuotas(fresh = fresh, peerId = selectedPeerId.ifEmpty { null })
-        } catch (t: Throwable) {
-            onError(t.message ?: t.toString())
+            val results = coroutineScope {
+                machines.map { m ->
+                    async {
+                        m.cacheKey to runCatching {
+                            store.loadHarnessQuotas(fresh = fresh, peerId = m.peerId.ifEmpty { null })
+                        }
+                    }
+                }.awaitAll()
+            }
+            val nextMap = byNode.toMutableMap()
+            val nextErrs = mutableMapOf<String, String>()
+            results.forEach { (key, res) ->
+                res.onSuccess { nextMap[key] = it }
+                    .onFailure { nextErrs[key] = it.message ?: it.toString() }
+            }
+            byNode = nextMap
+            nodeErrors = nextErrs
+            store.saveCachedHarnessQuotas(nextMap)
         } finally {
             loading = false
             refreshing = false
         }
     }
 
-    LaunchedEffect(selectedPeerId, store.isConnected) {
-        if (store.isConnected) load(fresh = false)
+    LaunchedEffect(nodesSig, store.isConnected) {
+        if (store.isConnected) loadAll(fresh = false)
     }
 
-    val quotas = resp?.quotas.orEmpty()
-    val liveQuotas = remember(quotas) { quotas.filter { it.installed && it.status == "ok" } }
-    val otherInstalled = remember(quotas) { quotas.filter { it.installed && (it.status == "needs_login" || it.status == "error") } }
+    val machineViews = remember(machines, byNode, nodeErrors) {
+        machines.map { m ->
+            val r = byNode[m.cacheKey]
+            val all = r?.quotas.orEmpty()
+            val live = all.filter { it.installed && it.status == "ok" }
+            val issues = all.filter { it.installed && (it.status == "needs_login" || it.status == "error") }
+            QuotaMachineViewData(
+                machine = m,
+                resp = r,
+                liveQuotas = live,
+                issueQuotas = issues,
+                error = nodeErrors[m.cacheKey],
+            )
+        }
+    }
+
+    val visibleMachines = remember(machineViews) {
+        machineViews.filter { it.hasContent || it.resp == null }
+    }
+    val allLoadedEmpty = !loading && machineViews.isNotEmpty() && machineViews.all { it.resp != null && !it.hasContent }
+    val latestUpdatedStr = remember(machines, byNode) {
+        var bestInst: Instant? = null
+        var bestRaw: String? = null
+        machines.forEach { m ->
+            val ts = byNode[m.cacheKey]?.fetchedAt
+            if (!ts.isNullOrBlank()) {
+                val inst = runCatching { Instant.parse(ts) }.getOrNull()
+                if (inst != null && (bestInst == null || inst.isAfter(bestInst))) {
+                    bestInst = inst
+                    bestRaw = ts
+                }
+            }
+        }
+        formatUpdatedTime(bestRaw)
+    }
 
     SectionCard {
         Column(
@@ -108,9 +204,8 @@ fun QuotaSettingsTab(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                val updatedStr = remember(resp?.fetchedAt) { formatUpdatedTime(resp?.fetchedAt) }
                 Text(
-                    text = if (updatedStr.isNotEmpty()) store.t("quotaUpdatedAt", mapOf("time" to updatedStr)) else "",
+                    text = if (latestUpdatedStr.isNotEmpty()) store.t("quotaUpdatedAt", mapOf("time" to latestUpdatedStr)) else "",
                     color = p.mute,
                     fontSize = PebbleFont.caption,
                     fontFamily = FontFamily.Monospace,
@@ -118,7 +213,7 @@ fun QuotaSettingsTab(
                 )
                 OutlinedButton(
                     enabled = !loading && !refreshing,
-                    onClick = { scope.launch { load(fresh = true) } },
+                    onClick = { scope.launch { loadAll(fresh = true) } },
                 ) {
                     if (refreshing) {
                         CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = p.accent)
@@ -130,43 +225,10 @@ fun QuotaSettingsTab(
                     )
                 }
             }
-            if (onlineNodes.size > 1) {
-                val currentNodeName = onlineNodes.firstOrNull {
-                    (selectedPeerId.isEmpty() && it.id == selfId) || it.id == selectedPeerId
-                }?.let { it.name?.ifBlank { it.id } ?: it.id } ?: selectedPeerId
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = store.t("quotaDeviceLabel"),
-                        color = p.text,
-                        fontSize = PebbleFont.body,
-                    )
-                    Box {
-                        TextButton(onClick = { peerMenuExpanded = true }) {
-                            Text(text = currentNodeName, color = p.accent, fontSize = PebbleFont.body)
-                        }
-                        DropdownMenu(expanded = peerMenuExpanded, onDismissRequest = { peerMenuExpanded = false }) {
-                            onlineNodes.forEach { node ->
-                                val tag = if (node.id == selfId) "" else node.id
-                                DropdownMenuItem(
-                                    text = { Text(node.name?.ifBlank { node.id } ?: node.id, fontSize = PebbleFont.body) },
-                                    onClick = {
-                                        selectedPeerId = tag
-                                        peerMenuExpanded = false
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 
-    if (loading && resp == null) {
+    if (loading && visibleMachines.all { it.resp == null }) {
         SectionCard {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(20.dp),
@@ -178,7 +240,7 @@ fun QuotaSettingsTab(
                 Text(store.t("quotaLoading"), color = p.mute, fontSize = PebbleFont.body)
             }
         }
-    } else if (resp != null && liveQuotas.isEmpty() && otherInstalled.isEmpty()) {
+    } else if (allLoadedEmpty) {
         SectionCard {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(20.dp),
@@ -191,127 +253,201 @@ fun QuotaSettingsTab(
                 }
             }
         }
-    }
-
-    if (liveQuotas.isNotEmpty()) {
-        SectionHeader(store.t("quotaLiveSection"))
-        liveQuotas.forEach { q ->
-            SectionCard {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
+    } else {
+        visibleMachines.forEach { mv ->
+            if (mv.resp != null || !loading) {
+                val expanded = expandedMap[mv.machine.cacheKey] ?: mv.machine.isLocal
+                SectionCard {
+                    Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable {
+                                    expandedMap = expandedMap.toMutableMap().apply {
+                                        put(mv.machine.cacheKey, !expanded)
+                                    }
+                                }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f),
                         ) {
-                            Text(
-                                text = q.label.ifBlank { q.harnessId },
-                                color = p.text,
-                                fontSize = PebbleFont.cardTitle,
-                                fontWeight = FontWeight.SemiBold,
+                            Icon(
+                                painter = painterResource(if (expanded) PebbleIcons.ExpandLess else PebbleIcons.ExpandMore),
+                                contentDescription = null,
+                                tint = p.mute,
+                                modifier = Modifier.size(20.dp),
                             )
-                            val plan = q.plan.orEmpty().trim()
-                            if (plan.isNotEmpty()) {
-                                TagPill(text = plan.uppercase(Locale.US), bg = p.s1, fg = p.text2)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(
+                                    text = mv.machine.name,
+                                    color = p.text,
+                                    fontSize = PebbleFont.cardTitle,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (mv.machine.isLocal) {
+                                    TagPill(text = store.t("quotaThisDevice"), bg = p.s1, fg = p.text2)
+                                }
+                            }
+                            if (mv.liveQuotas.isNotEmpty()) {
+                                TagPill(
+                                    text = store.t("quotaLiveCount", mapOf("count" to mv.liveQuotas.size)),
+                                    bg = p.sage,
+                                    fg = p.sageInk,
+                                )
+                            }
+                            if (mv.issueQuotas.isNotEmpty()) {
+                                TagPill(
+                                    text = store.t("quotaIssueCount", mapOf("count" to mv.issueQuotas.size)),
+                                    bg = p.s1,
+                                    fg = p.busyInk,
+                                )
+                            }
+                            if (!mv.error.isNullOrBlank()) {
+                                TagPill(text = store.t("quotaStatusError"), bg = p.pink, fg = p.pinkInk)
                             }
                         }
-                        TagPill(text = store.t("quotaStatusReady"), bg = p.sage, fg = p.sageInk)
-                    }
 
-                    val groups = q.groups.orEmpty()
-                    groups.forEachIndexed { idx, group ->
-                        if (idx > 0) CardDivider()
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (groups.size > 1 || !group.description.isNullOrBlank()) {
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = group.name,
-                                        color = p.text,
-                                        fontSize = PebbleFont.body,
-                                        fontWeight = FontWeight.SemiBold,
-                                    )
-                                    if (!group.description.isNullOrBlank()) {
-                                        Text(
-                                            text = group.description,
-                                            color = p.mute,
-                                            fontSize = PebbleFont.caption,
-                                        )
+                        AnimatedVisibility(visible = expanded) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                CardDivider()
+                                Column(
+                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    if (!mv.error.isNullOrBlank()) {
+                                        Text(text = mv.error, color = p.danger, fontSize = PebbleFont.caption)
+                                    }
+                                    if (mv.resp == null && mv.error.isNullOrBlank()) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = p.accent)
+                                            Text(store.t("quotaLoading"), color = p.mute, fontSize = PebbleFont.caption)
+                                        }
+                                    }
+
+                                    mv.liveQuotas.forEachIndexed { engineIdx, q ->
+                                        if (engineIdx > 0) CardDivider()
+                                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    modifier = Modifier.weight(1f),
+                                                ) {
+                                                    Text(
+                                                        text = q.label.ifBlank { q.harnessId },
+                                                        color = p.text,
+                                                        fontSize = PebbleFont.body,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    )
+                                                    val plan = q.plan.orEmpty().trim()
+                                                    if (plan.isNotEmpty()) {
+                                                        TagPill(text = plan.uppercase(Locale.US), bg = p.s1, fg = p.text2)
+                                                    }
+                                                }
+                                                TagPill(text = store.t("quotaStatusReady"), bg = p.sage, fg = p.sageInk)
+                                            }
+
+                                            val groups = q.groups.orEmpty()
+                                            groups.forEachIndexed { idx, group ->
+                                                if (idx > 0) CardDivider()
+                                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    if (groups.size > 1 || !group.description.isNullOrBlank()) {
+                                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                            Text(
+                                                                text = group.name,
+                                                                color = p.text,
+                                                                fontSize = PebbleFont.body,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                            )
+                                                            if (!group.description.isNullOrBlank()) {
+                                                                Text(
+                                                                    text = group.description,
+                                                                    color = p.mute,
+                                                                    fontSize = PebbleFont.caption,
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                    group.buckets.forEach { bucket ->
+                                                        QuotaBucketRow(store = store, bucket = bucket)
+                                                    }
+                                                }
+                                            }
+
+                                            q.credits?.let { credits ->
+                                                CardDivider()
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Text(store.t("quotaCreditsLabel"), color = p.text2, fontSize = PebbleFont.body)
+                                                    Text(
+                                                        text = formatCredits(credits, store),
+                                                        color = p.text,
+                                                        fontSize = PebbleFont.body,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontFamily = FontFamily.Monospace,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (mv.issueQuotas.isNotEmpty()) {
+                                        if (mv.liveQuotas.isNotEmpty()) CardDivider()
+                                        mv.issueQuotas.forEachIndexed { idx, q ->
+                                            if (idx > 0) CardDivider()
+                                            val (label, bg, fg) = when (q.status) {
+                                                "needs_login" -> Triple(store.t("quotaStatusNeedsLogin"), p.s1, p.busyInk)
+                                                "error" -> Triple(store.t("quotaStatusError"), p.pink, p.pinkInk)
+                                                else -> Triple(store.t("quotaStatusUnsupported"), p.s1, p.text2)
+                                            }
+                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                ) {
+                                                    Text(
+                                                        text = q.label.ifBlank { q.harnessId },
+                                                        color = p.text,
+                                                        fontSize = PebbleFont.body,
+                                                        fontWeight = FontWeight.Medium,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                    TagPill(text = label, bg = bg, fg = fg)
+                                                }
+                                                if (q.status == "error" && !q.error.isNullOrBlank()) {
+                                                    Text(text = q.error, color = p.danger, fontSize = PebbleFont.caption)
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
-                            group.buckets.forEach { bucket ->
-                                QuotaBucketRow(store = store, bucket = bucket)
-                            }
-                        }
-                    }
-
-                    q.credits?.let { credits ->
-                        CardDivider()
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(store.t("quotaCreditsLabel"), color = p.text2, fontSize = PebbleFont.body)
-                            Text(
-                                text = formatCredits(credits, store),
-                                color = p.text,
-                                fontSize = PebbleFont.body,
-                                fontWeight = FontWeight.SemiBold,
-                                fontFamily = FontFamily.Monospace,
-                            )
                         }
                     }
                 }
             }
         }
     }
-
-    if (otherInstalled.isNotEmpty()) {
-        SectionHeader(store.t("quotaOtherSection"))
-        SectionCard {
-            otherInstalled.forEachIndexed { idx, q ->
-                if (idx > 0) CardDivider()
-                val (label, bg, fg) = when (q.status) {
-                    "ok" -> Triple(store.t("quotaStatusReady"), p.sage, p.sageInk)
-                    "needs_login" -> Triple(store.t("quotaStatusNeedsLogin"), p.s1, p.busyInk)
-                    "api_key" -> Triple(store.t("quotaStatusApiKey"), p.s1, p.text2)
-                    "error" -> Triple(store.t("quotaStatusError"), p.pink, p.pinkInk)
-                    else -> Triple(store.t("quotaStatusUnsupported"), p.s1, p.text2)
-                }
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = q.label.ifBlank { q.harnessId },
-                            color = p.text,
-                            fontSize = PebbleFont.body,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TagPill(text = label, bg = bg, fg = fg)
-                    }
-                    if (q.status == "error" && !q.error.isNullOrBlank()) {
-                        Text(text = q.error, color = p.danger, fontSize = PebbleFont.caption)
-                    }
-                }
-            }
-        }
-    }
-
 }
 
 @Composable
@@ -378,7 +514,7 @@ private fun formatUpdatedTime(iso: String?): String {
     if (iso.isNullOrBlank()) return ""
     return runCatching {
         val inst = Instant.parse(iso)
-        QUOTA_CLOCK_FMT.format(inst.atZone(ZoneId.systemDefault()))
+        DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneId.systemDefault()).format(inst)
     }.getOrDefault("")
 }
 
@@ -405,10 +541,7 @@ private fun formatResetTime(iso: String?, store: PebbleStore): String {
         } else {
             ""
         }
-        val formatted = QUOTA_RESET_FMT.format(inst.atZone(ZoneId.systemDefault()))
+        val formatted = DateTimeFormatter.ofPattern("MMM d HH:mm").withZone(ZoneId.systemDefault()).format(inst)
         if (rel.isNotEmpty()) "$rel · $formatted" else formatted
     }.getOrDefault("")
 }
-
-private val QUOTA_CLOCK_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
-private val QUOTA_RESET_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d HH:mm")

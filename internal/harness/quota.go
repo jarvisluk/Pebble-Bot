@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"math"
@@ -91,22 +92,124 @@ type quotaInflightCall struct {
 }
 
 var (
-	quotaCacheMu        sync.Mutex
-	quotaCache          = make(map[string]quotaCacheEntry)
-	quotaInflight       = make(map[string]*quotaInflightCall)
-	claudePassiveMu     sync.RWMutex
-	claudePassiveQuota  *HarnessQuota
-	quotaExecFunc       = defaultQuotaExec
-	quotaHTTPClient     = newQuotaHTTPClient()
-	quotaCodexRPCFn     = defaultQueryCodexRateLimits
-	deepseekBalURL      = "https://api.deepseek.com/user/balance"
-	xaiManagementBase   = "https://management-api.x.ai"
-	quotaNowFunc        = time.Now
+	quotaCacheMu           sync.Mutex
+	quotaCache             = make(map[string]quotaCacheEntry)
+	quotaDiskLoaded        bool
+	quotaCacheDiskPathFunc = defaultQuotaCacheDiskPath
+	quotaInflight          = make(map[string]*quotaInflightCall)
+	claudePassiveMu        sync.RWMutex
+	claudePassiveQuota     *HarnessQuota
+	quotaExecFunc          = defaultQuotaExec
+	quotaHTTPClient        = newQuotaHTTPClient()
+	quotaCodexRPCFn        = defaultQueryCodexRateLimits
+	deepseekBalURL         = "https://api.deepseek.com/user/balance"
+	xaiManagementBase      = "https://management-api.x.ai"
+	quotaNowFunc           = time.Now
 )
+
+type quotaDiskEntry struct {
+	Quota         HarnessQuota `json:"quota"`
+	FetchedUnix   int64        `json:"fetchedUnix"`
+	TTLSeconds    int64        `json:"ttlSeconds"`
+	CircuitBroken bool         `json:"circuitBroken,omitempty"`
+}
+
+type quotaDiskFile struct {
+	Version int                       `json:"version"`
+	Entries map[string]quotaDiskEntry `json:"entries"`
+}
+
+func defaultQuotaCacheDiskPath() string {
+	if flag.Lookup("test.v") != nil {
+		return ""
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return ""
+	}
+	return filepath.Join(home, ".pebble", "quota-cache.json")
+}
+
+func ensureQuotaDiskLoadedLocked() {
+	if quotaDiskLoaded {
+		return
+	}
+	quotaDiskLoaded = true
+	path := strings.TrimSpace(quotaCacheDiskPathFunc())
+	if path == "" {
+		return
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) == 0 {
+		return
+	}
+	var disk quotaDiskFile
+	if json.Unmarshal(raw, &disk) != nil || len(disk.Entries) == 0 {
+		return
+	}
+	for k, ent := range disk.Entries {
+		ttl := time.Duration(ent.TTLSeconds) * time.Second
+		if ttl <= 0 {
+			ttl = quotaCacheTTL
+		}
+		fetched := time.Unix(ent.FetchedUnix, 0)
+		quotaCache[k] = quotaCacheEntry{
+			quota:         ent.Quota,
+			fetched:       fetched,
+			ttl:           ttl,
+			circuitBroken: ent.CircuitBroken,
+		}
+		if k == "claude" && ent.Quota.Status == "ok" && ent.Quota.Source == "claude_stream_passive" {
+			cp := ent.Quota
+			claudePassiveMu.Lock()
+			if claudePassiveQuota == nil {
+				claudePassiveQuota = &cp
+			}
+			claudePassiveMu.Unlock()
+		}
+	}
+}
+
+func snapshotQuotaCacheLocked() quotaDiskFile {
+	out := quotaDiskFile{
+		Version: 1,
+		Entries: make(map[string]quotaDiskEntry, len(quotaCache)),
+	}
+	for k, ent := range quotaCache {
+		out.Entries[k] = quotaDiskEntry{
+			Quota:         ent.quota,
+			FetchedUnix:   ent.fetched.Unix(),
+			TTLSeconds:    int64(ent.ttl.Seconds()),
+			CircuitBroken: ent.circuitBroken,
+		}
+	}
+	return out
+}
+
+func writeQuotaDiskFile(path string, file quotaDiskFile) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return
+	}
+	data, err := json.Marshal(file)
+	if err != nil {
+		return
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, path)
+}
 
 func InvalidateQuotaCache() {
 	quotaCacheMu.Lock()
 	clear(quotaCache)
+	quotaDiskLoaded = false
 	quotaCacheMu.Unlock()
 	claudePassiveMu.Lock()
 	claudePassiveQuota = nil
@@ -173,14 +276,29 @@ func QueryHarnessQuota(ctx context.Context, kind, label string, forceRefresh boo
 	now := quotaNowFunc()
 
 	quotaCacheMu.Lock()
+	ensureQuotaDiskLoadedLocked()
 	if ent, ok := quotaCache[kind]; ok {
 		age := now.Sub(ent.fetched)
 		withinTTL := age < ent.ttl
+		if !forceRefresh {
+			q := ent.quota
+			q.Cached = true
+			if q.Label == "" {
+				q.Label = label
+			}
+			// Stale-while-revalidate: serve last snapshot immediately and refresh in background.
+			shouldRevalidate := !withinTTL && (!ent.circuitBroken || age >= quotaCircuitBreakTTL)
+			if shouldRevalidate && quotaInflight[kind] == nil {
+				bgCall := &quotaInflightCall{done: make(chan struct{})}
+				quotaInflight[kind] = bgCall
+				go finishQuotaInflight(context.Background(), kind, label, bgCall)
+			}
+			quotaCacheMu.Unlock()
+			return q
+		}
 		// Enforce a hard cooldown floor even on forceRefresh (?fresh=1), and respect circuit-breakers
 		// (e.g. HTTP 403 / account restriction) so rapid refresh clicks cannot trigger abuse protections.
-		mustServeCache := (!forceRefresh && withinTTL) ||
-			(forceRefresh && withinTTL && (age < quotaMinRefreshInterval || ent.circuitBroken))
-		if mustServeCache {
+		if withinTTL && (age < quotaMinRefreshInterval || ent.circuitBroken) {
 			q := ent.quota
 			q.Cached = true
 			if q.Label == "" {
@@ -207,9 +325,6 @@ func QueryHarnessQuota(ctx context.Context, kind, label string, forceRefresh boo
 				FetchedAt: quotaNowFunc().UTC().Format(time.RFC3339),
 			}
 		}
-	}
-	if forceRefresh {
-		delete(quotaCache, kind)
 	}
 	call := &quotaInflightCall{done: make(chan struct{})}
 	quotaInflight[kind] = call
@@ -248,8 +363,11 @@ func finishQuotaInflight(ctx context.Context, kind, label string, call *quotaInf
 		ttl:           ttl,
 		circuitBroken: circuitBroken,
 	}
+	diskSnap := snapshotQuotaCacheLocked()
+	diskPath := quotaCacheDiskPathFunc()
 	close(call.done)
 	quotaCacheMu.Unlock()
+	writeQuotaDiskFile(diskPath, diskSnap)
 	return q
 }
 

@@ -1,5 +1,5 @@
 package ai.pebble.android.data
-import kotlinx.coroutines.async; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; internal fun PebbleStore.applySettingsFromServer(s: SettingsData) { settings = s; s.mesh?.let { meshStatus = it }; reconcilePinnedBotsFromSettings(s) }; internal fun PebbleStore.reconcilePinnedBotsFromSettings(s: SettingsData) { if (pinnedSyncJob != null || pendingPinnedSync != null) return; val migratedKey = "pebble.pinnedMigrated"; val ts = s.pinnedBotsUpdatedAt; if (!ts.isNullOrEmpty()) { if (!isEphemeralSession) { prefs.edit().putBoolean(migratedKey, true).apply() }; val serverPinned = s.pinnedBots ?: emptyList(); if (botListLayout.pinnedIds != serverPinned) { applyLocalBotListLayout(botListLayout.copy(pinnedIds = serverPinned)) }; return }; if (isEphemeralSession || bots.isEmpty()) return; if (prefs.getBoolean(migratedKey, false)) return; prefs.edit().putBoolean(migratedKey, true).apply(); val validSet = bots.mapTo(HashSet(bots.size)) { it.id }; val seed = botListLayout.pinnedIds.filter { it in validSet }; if (seed.isNotEmpty()) { syncPinnedBotsToServer(seed) } }
+import kotlinx.coroutines.async; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.serialization.encodeToString; internal fun PebbleStore.applySettingsFromServer(s: SettingsData) { settings = s; s.mesh?.let { meshStatus = it }; reconcilePinnedBotsFromSettings(s) }; internal fun PebbleStore.reconcilePinnedBotsFromSettings(s: SettingsData) { if (pinnedSyncJob != null || pendingPinnedSync != null) return; val migratedKey = "pebble.pinnedMigrated"; val ts = s.pinnedBotsUpdatedAt; if (!ts.isNullOrEmpty()) { if (!isEphemeralSession) { prefs.edit().putBoolean(migratedKey, true).apply() }; val serverPinned = s.pinnedBots ?: emptyList(); if (botListLayout.pinnedIds != serverPinned) { applyLocalBotListLayout(botListLayout.copy(pinnedIds = serverPinned)) }; return }; if (isEphemeralSession || bots.isEmpty()) return; if (prefs.getBoolean(migratedKey, false)) return; prefs.edit().putBoolean(migratedKey, true).apply(); val validSet = bots.mapTo(HashSet(bots.size)) { it.id }; val seed = botListLayout.pinnedIds.filter { it in validSet }; if (seed.isNotEmpty()) { syncPinnedBotsToServer(seed) } }
 internal fun PebbleStore.syncPinnedBotsToServer(nextPinned: List<String>) { if (baseURL.isEmpty()) return; pendingPinnedSync = nextPinned; if (pinnedSyncJob != null) return; val seq = connSeq; val token = ++pinnedSyncRunToken; pinnedSyncJob = scope.launch { try { while (true) { val batch = pendingPinnedSync ?: break; pendingPinnedSync = null; if (seq != connSeq || baseURL.isEmpty()) break; val updated = runCatching { api.call<SettingsData>("/api/settings", method = "PATCH", body = mapOf("pinnedBots" to batch)) }.getOrNull(); if (updated != null && seq == connSeq && pendingPinnedSync == null) { settings = updated; updated.mesh?.let { meshStatus = it }; val serverPinned = updated.pinnedBots ?: batch; if (botListLayout.pinnedIds != serverPinned) { applyLocalBotListLayout(botListLayout.copy(pinnedIds = serverPinned)) } } } } finally { if (pinnedSyncRunToken == token) { pinnedSyncJob = null } } } }; internal suspend fun PebbleStore.loadSettingsImpl(fresh: Boolean = false): SettingsData { val s = api.call<SettingsData>(if (fresh) "/api/settings?fresh=1" else "/api/settings"); applySettingsFromServer(s); return s }
 internal suspend fun PebbleStore.loadModelsImpl(harness: String, force: Boolean = false): List<String> { if (harness.isEmpty()) return emptyList(); val cached = models[harness]; if (!force && !cached.isNullOrEmpty()) return cached; if (force) { modelLoadJobs.remove(harness)?.cancel() } else { modelLoadJobs[harness]?.let { return it.await() } }; val job = scope.async { val resp = api.call<ModelsResp>("/api/models?harness=${encodeURIComponent(harness)}"); val names = resp.modelNames; if (!names.isNullOrEmpty()) { modelNames[harness] = names } else if (force) { modelNames.remove(harness) }; resp.models.orEmpty() }; modelLoadJobs[harness] = job; return try { val list = job.await(); if (list.isNotEmpty() || force || models[harness] == null) { models[harness] = list }; models[harness].orEmpty() } finally { if (modelLoadJobs[harness] === job) { modelLoadJobs.remove(harness) } } }; internal fun PebbleStore.resetModelsCacheImpl() { modelLoadJobs.values.forEach { it.cancel() }; modelLoadJobs.clear(); models.clear(); modelNames.clear(); modelsGeneration += 1 }
 internal suspend fun PebbleStore.saveModelsSettingsImpl(changed: Boolean, defaultHarness: String? = null, defaultPermissionMode: String? = null, defaultModel: String? = null, defaultModelsPatch: Map<String, String>? = null, sessionContext: Map<String, Any?>? = null, backgroundModel: Map<String, Any?>? = null, botUpdates: List<Triple<String, String, String>>) {
@@ -31,6 +31,34 @@ internal fun isSemVerNewerImpl(candidate: String, current: String): Boolean {
 }
 internal suspend fun PebbleStore.refreshUpdateStatusImpl() { if (baseURL.isEmpty() || !supports("update.check")) return; try { updateStatus = api.call<UpdateStatus>("/api/update") } catch (err: HubException) { if (err.isUnsupportedCapability) markUnsupported("update.check") } catch (_: Throwable) {} }; internal suspend fun PebbleStore.checkForUpdatesImpl() { if (baseURL.isEmpty()) return; updateChecking = true; try { updateStatus = api.call<UpdateStatus>("/api/update/check", method = "POST", body = emptyMap<String, Any?>()) } catch (err: HubException) { if (err.isUnsupportedCapability) markUnsupported("update.check") } catch (_: Throwable) {} finally { updateChecking = false } }; internal suspend fun PebbleStore.saveUpdateConfigImpl(autoCheck: Boolean? = null, autoFollowPeers: Boolean? = null, interval: String? = null, channel: String? = null) { if (baseURL.isEmpty()) return; val body = mutableMapOf<String, Any?>(); if (autoCheck != null) body["autoCheck"] = autoCheck; if (autoFollowPeers != null) body["autoFollowPeers"] = autoFollowPeers; if (interval != null) body["interval"] = interval; if (channel != null) body["channel"] = channel; if (body.isEmpty()) return; try { updateStatus = api.call<UpdateStatus>("/api/update/config", method = "PATCH", body = body) } catch (err: HubException) { if (err.isUnsupportedCapability) markUnsupported("update.check") } catch (_: Throwable) {} }
 internal suspend fun PebbleStore.applyUpdateImpl(fromPeer: String? = null) { if (baseURL.isEmpty()) return; val body = mutableMapOf<String, Any?>(); if (!fromPeer.isNullOrBlank()) body["fromPeer"] = fromPeer; try { updateStatus = api.call<UpdateStatus>("/api/update/apply", method = "POST", body = body) } catch (err: HubException) { if (err.code != "self_update_unsupported" && err.isUnsupportedCapability) { markUnsupported("update.apply"); return }; val cur = updateStatus; if (cur != null) { updateStatus = cur.copy(state = "error", error = err.message, errorCode = err.code.ifBlank { "apply_failed" }) } } catch (_: Throwable) {} }; internal suspend fun PebbleStore.cancelUpdateImpl() { if (baseURL.isEmpty()) return; try { updateStatus = api.call<UpdateStatus>("/api/update/cancel", method = "POST", body = emptyMap<String, Any?>()) } catch (_: Throwable) {} }
+
+private const val QUOTA_CACHE_PREF_KEY = "pebble.quotaCache.v1"
+private var quotaMemoryCache: Map<String, HarnessQuotasResp>? = null
+
+fun PebbleStore.cachedHarnessQuotas(): Map<String, HarnessQuotasResp> {
+    quotaMemoryCache?.let { return it }
+    if (!isEphemeralSession) {
+        val raw = prefs.getString(QUOTA_CACHE_PREF_KEY, null)
+        if (!raw.isNullOrBlank()) {
+            val decoded = runCatching { HubJson.decodeFromString<Map<String, HarnessQuotasResp>>(raw) }.getOrNull()
+            if (decoded != null) {
+                quotaMemoryCache = decoded
+                return decoded
+            }
+        }
+    }
+    quotaMemoryCache = emptyMap()
+    return emptyMap()
+}
+
+fun PebbleStore.saveCachedHarnessQuotas(map: Map<String, HarnessQuotasResp>) {
+    quotaMemoryCache = map
+    if (isEphemeralSession) return
+    val encoded = runCatching { HubJson.encodeToString(map) }.getOrNull()
+    if (encoded != null) {
+        prefs.edit().putString(QUOTA_CACHE_PREF_KEY, encoded).apply()
+    }
+}
 
 suspend fun PebbleStore.loadHarnessQuotas(fresh: Boolean = false, peerId: String? = null): HarnessQuotasResp {
     val params = mutableListOf<String>()
