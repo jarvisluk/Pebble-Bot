@@ -1540,7 +1540,6 @@ internal fun StageDesktopCanvas(
                         inkColor = p.stageText,
                         muteColor = p.stageMute,
                         readyColor = p.sageInk,
-                        idleNodeColor = p.stagePill,
                     )
                 }
                 when (sessionState) {
