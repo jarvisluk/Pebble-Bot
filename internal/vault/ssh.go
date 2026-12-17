@@ -64,11 +64,56 @@ type SSHAgentServer struct {
 	sockPath string
 	ln       net.Listener
 	keyring  agent.Agent
+	onSign   func(fingerprint string)
+	readOnly bool
 	closeMu  sync.Once
 	wg       sync.WaitGroup
 }
 
+type readOnlyAuditedAgent struct {
+	inner  agent.ExtendedAgent
+	onSign func(fingerprint string)
+}
+
+func (a *readOnlyAuditedAgent) List() ([]*agent.Key, error) {
+	return a.inner.List()
+}
+func (a *readOnlyAuditedAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature, error) {
+	sig, err := a.inner.Sign(key, data)
+	if err == nil && a.onSign != nil && key != nil {
+		a.onSign(ssh.FingerprintSHA256(key))
+	}
+	return sig, err
+}
+func (a *readOnlyAuditedAgent) SignWithFlags(key ssh.PublicKey, data []byte, flags agent.SignatureFlags) (*ssh.Signature, error) {
+	sig, err := a.inner.SignWithFlags(key, data, flags)
+	if err == nil && a.onSign != nil && key != nil {
+		a.onSign(ssh.FingerprintSHA256(key))
+	}
+	return sig, err
+}
+func (a *readOnlyAuditedAgent) Add(agent.AddedKey) error    { return errors.New("pebble vault ssh agent is read-only") }
+func (a *readOnlyAuditedAgent) Remove(ssh.PublicKey) error  { return errors.New("pebble vault ssh agent is read-only") }
+func (a *readOnlyAuditedAgent) RemoveAll() error            { return errors.New("pebble vault ssh agent is read-only") }
+func (a *readOnlyAuditedAgent) Lock([]byte) error           { return errors.New("pebble vault ssh agent is read-only") }
+func (a *readOnlyAuditedAgent) Unlock([]byte) error         { return errors.New("pebble vault ssh agent is read-only") }
+func (a *readOnlyAuditedAgent) Signers() ([]ssh.Signer, error) {
+	return a.inner.Signers()
+}
+func (a *readOnlyAuditedAgent) Extension(string, []byte) ([]byte, error) {
+	return nil, agent.ErrExtensionUnsupported
+}
+
 func StartSSHAgent(sockPath string) (*SSHAgentServer, error) {
+	return startSSHAgent(sockPath, false, nil)
+}
+
+func StartReadOnlySSHAgent(sockPath string, onSign func(fingerprint string)) (*SSHAgentServer, error) {
+	return startSSHAgent(sockPath, true, onSign)
+}
+
+func startSSHAgent(sockPath string, readOnly bool, onSign func(fingerprint string)) (*SSHAgentServer, error) {
+	var bindPath string
 	if strings.TrimSpace(sockPath) == "" {
 		dir, err := os.MkdirTemp("", "pbl-ssh-*")
 		if err != nil {
@@ -76,20 +121,36 @@ func StartSSHAgent(sockPath string) (*SSHAgentServer, error) {
 		}
 		_ = os.Chmod(dir, 0o700)
 		sockPath = filepath.Join(dir, "a.sock")
+		bindPath = sockPath
 	} else {
 		dir := filepath.Dir(sockPath)
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, err
 		}
-		_ = os.Remove(sockPath)
+		if fi, err := os.Lstat(dir); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("refusing to listen in symlink directory %q", dir)
+		}
+		_ = os.Chmod(dir, 0o700)
+		if fi, err := os.Lstat(sockPath); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("refusing to replace symlink socket %q", sockPath)
+		}
+		bindPath = filepath.Join(dir, fmt.Sprintf(".pbl-ssh-%d.sock", os.Getpid()))
+		_ = os.Remove(bindPath)
 	}
-	ln, err := net.Listen("unix", sockPath)
+	ln, err := net.Listen("unix", bindPath)
 	if err != nil {
 		return nil, fmt.Errorf("listen ssh agent socket: %w", err)
 	}
-	_ = os.Chmod(sockPath, 0o600)
+	_ = os.Chmod(bindPath, 0o600)
+	if bindPath != sockPath {
+		if err := os.Rename(bindPath, sockPath); err != nil {
+			_ = ln.Close()
+			_ = os.Remove(bindPath)
+			return nil, fmt.Errorf("publish ssh agent socket: %w", err)
+		}
+	}
 	kr := agent.NewKeyring()
-	srv := &SSHAgentServer{sockPath: sockPath, ln: ln, keyring: kr}
+	srv := &SSHAgentServer{sockPath: sockPath, ln: ln, keyring: kr, onSign: onSign, readOnly: readOnly}
 	srv.wg.Add(1)
 	go srv.acceptLoop()
 	return srv, nil
@@ -135,7 +196,13 @@ func (s *SSHAgentServer) acceptLoop() {
 		go func(c net.Conn) {
 			defer s.wg.Done()
 			defer c.Close()
-			if err := agent.ServeAgent(s.keyring, c); err != nil && !errors.Is(err, io.EOF) {
+			var served agent.Agent = s.keyring
+			if s.readOnly {
+				if ext, ok := s.keyring.(agent.ExtendedAgent); ok {
+					served = &readOnlyAuditedAgent{inner: ext, onSign: s.onSign}
+				}
+			}
+			if err := agent.ServeAgent(served, c); err != nil && !errors.Is(err, io.EOF) {
 				return
 			}
 		}(conn)

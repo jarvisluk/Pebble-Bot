@@ -2233,7 +2233,9 @@ func (s *Service) reconcilePersistentSSHAgent() error {
 	}
 	srv := s.sshSockSrv
 	if srv == nil && s.sshSockPath != "" {
-		started, err := StartSSHAgent(s.sshSockPath)
+		started, err := StartReadOnlySSHAgent(s.sshSockPath, func(fp string) {
+			s.recordSSHAgentSignAudit(fp)
+		})
 		if err != nil {
 			s.mu.Unlock()
 			return err
@@ -2249,6 +2251,7 @@ func (s *Service) reconcilePersistentSSHAgent() error {
 	if err != nil {
 		return err
 	}
+	localHost := strings.TrimSpace(s.originHost())
 	var keys []struct {
 		PrivPEM,
 		Passphrase,
@@ -2256,6 +2259,15 @@ func (s *Service) reconcilePersistentSSHAgent() error {
 	}
 	for _, r := range recs {
 		if r.Kind != KindSSHKey {
+			continue
+		}
+		// Persistent UID-wide SSH agent only loads auto-approved, non-bot-restricted keys
+		// matching this host (or unbound). Confirm-policy & bot-scoped keys stay gated by
+		// ephemeral per-session `pebble vault ssh` checkouts.
+		if !r.AutoApprove || len(r.AllowedBots) > 0 {
+			continue
+		}
+		if r.TargetNodeID != "" && localHost != "" && !strings.EqualFold(r.TargetNodeID, localHost) {
 			continue
 		}
 		sec, dErr := s.keyring.DecryptPayload(r)
@@ -2273,6 +2285,22 @@ func (s *Service) reconcilePersistentSSHAgent() error {
 		})
 	}
 	return srv.ReplaceAllKeys(keys)
+}
+
+func (s *Service) recordSSHAgentSignAudit(fingerprint string) {
+	if s == nil || s.store == nil || strings.TrimSpace(fingerprint) == "" {
+		return
+	}
+	recs, err := s.store.ListVaultRecords(false)
+	if err != nil {
+		return
+	}
+	for _, r := range recs {
+		if r.Kind == KindSSHKey && strings.EqualFold(strings.TrimSpace(r.SSHFingerprint), strings.TrimSpace(fingerprint)) {
+			s.RecordUsage(r, "ssh_agent", "vault-ssh.sock", "", "ssh_agent_sign")
+			return
+		}
+	}
 }
 
 type SyncBundle struct {
@@ -2507,18 +2535,7 @@ func validateRecordTimestamp(updatedAt string, nowUTC time.Time) bool {
 }
 
 func isDangerousEnvKey(key string) bool {
-	upper := strings.ToUpper(strings.TrimSpace(key))
-	if strings.HasPrefix(upper, "LD_") || strings.HasPrefix(upper, "DYLD_") {
-		return true
-	}
-	switch upper {
-	case "PATH", "IFS", "NODE_OPTIONS", "PYTHONPATH", "PYTHONHOME", "RUBYOPT", "PERL5OPT",
-		"BASH_ENV", "ENV", "PROMPT_COMMAND", "SHELLOPTS", "PS4", "GCONV_PATH", "LOCPATH",
-		"HOSTALIASES", "RES_OPTIONS", "TMPDIR":
-		return true
-	default:
-		return false
-	}
+	return ValidateEnvVarName(strings.TrimSpace(key)) != nil
 }
 
 func remoteWinsLWW(local, remote StoredRecord) bool {
