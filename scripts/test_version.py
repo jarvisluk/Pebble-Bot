@@ -84,4 +84,33 @@ class VersionManagerTests(unittest.TestCase):
             (root / "version.json").write_text(json.dumps({"version": "0.3.0", "build": 5, "compat": {"minPeerVersion": "0.4.0", "minNodeVersion": "0.2.0", "minClientVersion": "0.1.0"}}) + "\n", encoding="utf-8")
             with self.assertRaises(ValueError):
                 vm.load_version(root)
+    def test_detect_release_commit_merge_parents(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td); self._make_repo_fixture(root, ver="0.2.248", build=250)
+            subprocess.run(["git", "init", "-b", "main"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Tester"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True)
+            def commit(msg: str, filename: str, content: str | None = None) -> None:
+                (root / filename).write_text(content or msg, encoding="utf-8")
+                subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+                subprocess.run(["git", "commit", "-m", msg], cwd=root, check=True, capture_output=True)
+            commit("feat(core): base", "base.txt")
+            # Branch 1: untagged Release PR merged via merge commit -> MUST detect as release commit
+            subprocess.run(["git", "checkout", "-b", "release-pr/main"], cwd=root, check=True, capture_output=True)
+            vm.save_version(root, "0.2.249", 251); vm.sync_all(root, vm.load_version(root))
+            commit("chore(release): v0.2.249", "CHANGELOG.md", "## [v0.2.249]\n")
+            subprocess.run(["git", "checkout", "main"], cwd=root, check=True, capture_output=True)
+            commit("docs: main readme", "README.md", "hello\n")
+            subprocess.run(["git", "merge", "--no-ff", "release-pr/main", "-m", "Merge pull request #99 from jarvisluk/release-pr/main"], cwd=root, check=True, capture_output=True)
+            det_pr = vm.detect_release_commit(root)
+            self.assertTrue(det_pr["isReleaseCommit"]); self.assertEqual(det_pr["tag"], "v0.2.249"); self.assertTrue(det_pr["needsTag"])
+            # Tag v0.2.249 on release-pr/main tip, then simulate local branch with bumped version merging origin/main (^2 is already-tagged chore(release): v0.2.249)
+            subprocess.run(["git", "tag", "-a", "v0.2.249", "-m", "Release v0.2.249", "release-pr/main"], cwd=root, check=True)
+            subprocess.run(["git", "checkout", "-b", "local-work", "HEAD~1"], cwd=root, check=True, capture_output=True)
+            vm.save_version(root, "0.2.250", 252); vm.sync_all(root, vm.load_version(root))
+            commit("chore(version): bump version after perf audit", "perf.txt")
+            # Merge release-pr/main (already tagged v0.2.249) keeping local version.json 0.2.250
+            subprocess.run(["git", "merge", "--no-ff", "-s", "ours", "release-pr/main", "-m", "Merge remote-tracking branch 'origin/main'"], cwd=root, check=True, capture_output=True)
+            det_merge = vm.detect_release_commit(root)
+            self.assertFalse(det_merge["isReleaseCommit"]); self.assertIsNone(det_merge["tag"]); self.assertFalse(det_merge["needsTag"])
 if __name__ == "__main__": unittest.main()

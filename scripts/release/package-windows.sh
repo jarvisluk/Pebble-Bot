@@ -92,7 +92,10 @@ PY
 }
 
 for arch in $WINDOWS_ARCHES; do
-  pkg_name="Pebble_${VERSION}_windows_${arch}"
+  # Use `_windows_desktop_` so the archive name does not collide case-insensitively
+  # with the CLI archive `pebble_<ver>_windows_<arch>.zip` on GitHub Releases or
+  # case-insensitive filesystems (macOS/Windows).
+  pkg_name="Pebble_${VERSION}_windows_desktop_${arch}"
   stage="$WORK/$pkg_name"
   mkdir -p "$stage"
   echo "Building $pkg_name (CGO_ENABLED=0 GOOS=windows GOARCH=$arch)..."

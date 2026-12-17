@@ -553,6 +553,9 @@ jobs:
     needs: [prepare, build-cli-linux, build-macos, build-windows, build-android, build-ios]
     if: needs.prepare.outputs.already_published != 'true'
     runs-on: ubuntu-latest
+    concurrency:
+      group: release-publish-${{ needs.prepare.outputs.tag }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -626,6 +629,13 @@ jobs:
           while IFS= read -r f; do
             ASSETS+=("$f")
           done < <(find "$DIR" -maxdepth 1 -type f | LC_ALL=C sort)
+
+          DUP_ASSETS="$(printf '%s\n' "${ASSETS[@]}" | xargs -n1 basename | tr '[:upper:]' '[:lower:]' | sort | uniq -d || true)"
+          if [ -n "$DUP_ASSETS" ]; then
+            echo "ERROR: case-insensitive duplicate release asset names detected: $DUP_ASSETS" >&2
+            printf '  %s\n' "${ASSETS[@]}" >&2
+            exit 1
+          fi
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             EDIT_ARGS=("$TAG" "--notes-file" "release-notes/release-notes.md")
