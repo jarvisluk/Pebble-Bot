@@ -24,6 +24,7 @@ struct MacSetupView: View {
                         }.padding(.vertical, 24)
                     } else if let pending = snap.pendingLanJoin { pendingLanCard(pending) } else {
                         VStack(spacing: 12) {
+                            if let sibling = snap.localSiblingMesh { localSiblingCard(sibling) }
                             if let legacy = snap.legacyRemoteLink, !legacy.isEmpty { legacyMigrateCard(legacy) }
                             lanDiscoveryCard
                             createMeshCard
@@ -49,6 +50,15 @@ struct MacSetupView: View {
         .task(id: host.ready) {
             if host.ready { await host.discoverLANPeers() }
         }
+    }
+    private func localSiblingCard(_ sibling: LocalSiblingMeshInfo) -> some View {
+        let meta = [sibling.nodeName, sibling.peerIdShort ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) { Image(systemName: "link.circle").font(AppFont.font(.title, weight: .semibold)).foregroundStyle(p.text); VStack(alignment: .leading, spacing: 2) { Text(hub.t("meshLocalSiblingTitle", ["app": sibling.appName])).font(AppFont.font(.cardTitle, weight: .semibold)).foregroundStyle(p.text); Text(hub.t("meshLocalSiblingDesc")).font(AppFont.font(.secondary)).foregroundStyle(p.text2) }; Spacer() }
+            if !meta.isEmpty { Text(meta).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.mute).lineLimit(1).truncationMode(.middle) }
+            Button { localErr = ""; Task { await host.linkLocalSibling() } } label: { Text(hub.t("meshLocalSiblingBtn")).font(AppFont.font(.body, weight: .semibold)).frame(maxWidth: .infinity) }
+            .buttonStyle(.borderedProminent).tint(p.accent).hubProminentForeground(disabled: !host.ready).controlSize(platformControlSize).disabled(!host.ready)
+        }.padding(16).background(p.card, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
     private func legacyMigrateCard(_ legacyLink: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
