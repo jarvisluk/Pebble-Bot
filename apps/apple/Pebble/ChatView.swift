@@ -366,7 +366,7 @@ struct ChatView: View {
         let hPad = ChatThreadMetrics.horizontalPadding(compact: compact, inSidebar: inDesktopSidebar)
         return ScrollView(.vertical) {
             LazyVStack(alignment: .leading, spacing: 6) {
-                Color.clear.frame(height: 1).id("top")
+                Color.clear.frame(height: inDesktopSidebar ? 8 : 1).id("top")
                 if hasHiddenEarlier {
                     HStack {
                         Spacer(minLength: 0)

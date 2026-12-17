@@ -7,7 +7,7 @@ struct DesktopView: View {
     var initialTarget: String; var initialBotId: String? = nil; var standalone: Bool = false; var initialGridMode: Bool = false; var onClose: (() -> Void)? = nil; @State private var target: String; @State private var chatBotId: String; @State private var standaloneGridMode: Bool; @State private var columnVisibility: NavigationSplitViewVisibility = .all; @State private var savedColumnVisibility: NavigationSplitViewVisibility = .all; @State private var showChatSheet = false; @State private var streaming = true
     @State private var streamMode: StageDesktopCanvas.StreamMode = .wsHEVC; @State private var sessionState: DesktopSessionState = .disconnected; @State private var captureShortcuts = true
     @State private var fallbackImage: PlatformImage?
-    @State private var frameFps = 0; @State private var error = ""; @State private var showText = false; @State private var draft = ""; @State private var pointerMode = DesktopPointerMode.loadPersisted(); @State private var showHiddenFiles = false; @State private var filesRefreshSeq = 0; @State private var viewerClientId = "apple-stage-\(UUID().uuidString.prefix(8))"; @State private var fsState = DesktopFullscreenState(); @State private var windowFsCtrl = PlatformWindowFullscreenController(); @State private var draftFocused = false; @State private var stageSafeSize: CGSize = .zero; @State private var stageSafeInsets: EdgeInsets = EdgeInsets(); @State private var detailPaneWidth: CGFloat = 0; @State private var switchingTerminalTabId: String? = nil; @State private var isClosing = false; private var streamCtrl: H264StreamController { hub.desktopStream.controller }
+    @State private var frameFps = 0; @State private var error = ""; @State private var showText = false; @State private var draft = ""; @State private var pointerMode = DesktopPointerMode.loadPersisted(); @State private var showHiddenFiles = false; @State private var filesRefreshSeq = 0; @State private var viewerClientId = "apple-stage-\(UUID().uuidString.prefix(8))"; @State private var fsState = DesktopFullscreenState(); @State private var windowFsCtrl = PlatformWindowFullscreenController(); @State private var draftFocused = false; @State private var stageSafeSize: CGSize = .zero; @State private var stageSafeInsets: EdgeInsets = EdgeInsets(); @State private var detailPaneWidth: CGFloat = 0; @State private var elasticSidebarWidth: CGFloat = 340; @State private var switchingTerminalTabId: String? = nil; @State private var isClosing = false; private var streamCtrl: H264StreamController { hub.desktopStream.controller }
     init(initialTarget: String, initialBotId: String? = nil, standalone: Bool = false, initialGridMode: Bool = false, onClose: (() -> Void)? = nil) { self.initialTarget = initialTarget; self.initialBotId = initialBotId; self.standalone = standalone; self.initialGridMode = initialGridMode; self.onClose = onClose; _target = State(initialValue: initialTarget.isEmpty ? "local" : initialTarget); _chatBotId = State(initialValue: initialBotId ?? ""); _standaloneGridMode = State(initialValue: initialGridMode) }
     private var isPhoneLandscape: Bool {
         #if os(iOS)
@@ -108,9 +108,18 @@ struct DesktopView: View {
                 } else if isWide {
                     if platformStageWideUsesElasticSplit {
                         NavigationStack {
-                            HubStageSplitContainer(columnVisibility: $columnVisibility, sidebarBackground: p.page, dividerColor: p.s2, accentColor: p.accent) {
-                                sidebarChatView(closable: false)
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            HubStageSplitContainer(columnVisibility: $columnVisibility, sidebarBackground: p.page, dividerColor: p.s2, accentColor: p.accent, onSidebarWidthChange: { next in
+                                if abs(next - elasticSidebarWidth) >= 0.5 { elasticSidebarWidth = next }
+                            }) {
+                                VStack(spacing: 0) {
+                                    sidebarChatView(closable: false)
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                        .clipped()
+                                }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .safeAreaInset(edge: .top, spacing: 0) {
+                                    if !desktopFullscreen && showInlineToolbarTabs { Rectangle().fill(p.s2).frame(height: 1) }
+                                }
                             } detail: {
                                 VStack(spacing: 0) {
                                     if !desktopFullscreen && !showInlineToolbarTabs { if hideWideDetailNavBar { stageTabBarView(inToolbar: false, minBarHeight: platformStageExpandedHeaderHeight, includeTrailingActions: true) } else { stageTabBarView(inToolbar: false) } }
@@ -123,7 +132,7 @@ struct DesktopView: View {
                                     guard showInlineToolbarTabs else { return }
                                     let bucket = (nextWidth / 48).rounded() * 48
                                     let maxStripWidth = CGFloat(max(stageState.tabs.count, 1)) * 216 + 40
-                                    let leadingReserve: CGFloat = hasBotSwitcher ? 184 : 132
+                                    let leadingReserve: CGFloat = isSidebarCollapsed ? (hasBotSwitcher ? 184 : 132) : 16
                                     let trailingReserve: CGFloat = activeTab.kind == .files ? 64 : 24
                                     let prevCap = detailPaneWidth > 0 ? max(160, detailPaneWidth - leadingReserve - trailingReserve) : 0
                                     let nextCap = max(160, bucket - leadingReserve - trailingReserve)
@@ -440,9 +449,10 @@ struct DesktopView: View {
     }
     @ToolbarContentBuilder
     private var detailStageToolbar: some ToolbarContent {
+        let activeSidebarWidth: CGFloat = (platformStageWideUsesElasticSplit && !isSidebarCollapsed) ? elasticSidebarWidth : 0
         if isSidebarCollapsed || platformStageWideUsesElasticSplit {
             if hasBotSwitcher {
-                HubSplitLeadingToolbar {
+                HubSplitLeadingToolbar(sidebarWidth: activeSidebarWidth) {
                     Button { closeStage() } label: { Label(hub.t("backToChat"), systemImage: "chevron.backward").labelStyle(.iconOnly) }.help(hub.t("backToChat")).accessibilityLabel(hub.t("backToChat"))
                 } second: {
                     StageBotSwitcher(selectedBotId: resolvedBotId) { nextId in switchBot(nextId) }
@@ -450,7 +460,7 @@ struct DesktopView: View {
                     Button { setChatSidebar(isSidebarCollapsed) } label: { Label(hub.t("stageToggleSidebar"), systemImage: "sidebar.leading").labelStyle(.iconOnly) }.help(hub.t("stageToggleSidebar")).accessibilityLabel(hub.t("stageToggleSidebar"))
                 }
             } else {
-                HubSplitLeadingToolbar {
+                HubSplitLeadingToolbar(sidebarWidth: activeSidebarWidth) {
                     Button { closeStage() } label: { Label(hub.t("backToChat"), systemImage: "chevron.backward").labelStyle(.iconOnly) }.help(hub.t("backToChat")).accessibilityLabel(hub.t("backToChat"))
                 } second: {
                     Button { setChatSidebar(isSidebarCollapsed) } label: { Label(hub.t("stageToggleSidebar"), systemImage: "sidebar.leading").labelStyle(.iconOnly) }.help(hub.t("stageToggleSidebar")).accessibilityLabel(hub.t("stageToggleSidebar"))
