@@ -341,7 +341,18 @@ func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	svc.InvalidateManifestCache()
+	if isSyncedMemoryFile(rel) {
+		_ = s.hub.SyncMemoryFromDisk(r.Context())
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "path": rel, "conflictPath": conflict})
+}
+
+func isSyncedMemoryFile(rel string) bool {
+	norm := strings.ToLower(strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(rel)), "/"))
+	if !strings.HasSuffix(norm, ".md") && !strings.HasSuffix(norm, ".markdown") {
+		return false
+	}
+	return strings.Contains(norm, "/memory/") || strings.HasPrefix(norm, "memory/")
 }
 func (s *HTTPServer) handleSyncGitCheckpoint(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil || s.hub.Config() == nil {
@@ -619,6 +630,9 @@ func (s *HTTPServer) handleSyncPeer(w http.ResponseWriter, r *http.Request, pull
 	)
 	if pull {
 		summary, err = svc.PullFromPeer(r.Context(), cli, peerURL, peerToken)
+		if err == nil && summary.FilesSynced > 0 {
+			_ = s.hub.SyncMemoryFromDisk(r.Context())
+		}
 	} else {
 		summary, err = svc.PushToPeer(r.Context(), cli, peerURL, peerToken)
 	}
