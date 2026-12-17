@@ -97,7 +97,7 @@ final class PermissionsManager {
             }
         }
         #endif
-        guard liveMonitorTask == nil else { return }; liveMonitorTask = Task { [weak self] in while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(900)); guard !Task.isCancelled, let self else { return }; let shouldPoll = Date() < self.activeBoostUntil || self.guidedAutoChain || self.items.isEmpty || self.items.contains(where: { !$0.optional && $0.status != .granted && $0.status != .requested }); if shouldPoll && !self.requesting && self.busyItemId.isEmpty { await self.refresh(silent: true) } } }
+        guard liveMonitorTask == nil else { return }; liveMonitorTask = Task { [weak self] in while !Task.isCancelled { let fastPoll = self.map { Date() < $0.activeBoostUntil || $0.guidedAutoChain } ?? false; try? await Task.sleep(for: .milliseconds(fastPoll ? 900 : 2_000)); guard !Task.isCancelled, let self else { return }; let shouldPoll = Date() < self.activeBoostUntil || self.guidedAutoChain || self.items.isEmpty || self.items.contains(where: { !$0.optional && $0.status != .granted && $0.status != .requested }); if shouldPoll && !self.requesting && self.busyItemId.isEmpty { await self.refresh(silent: true) } } }
     }; func stopLiveMonitor() {
         liveMonitorTask?.cancel(); liveMonitorTask = nil; followUpTask?.cancel(); followUpTask = nil
         #if os(macOS)

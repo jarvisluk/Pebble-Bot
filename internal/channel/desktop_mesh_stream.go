@@ -26,7 +26,7 @@ const (
 	meshVideoStreamHeaderLen       = 5
 	meshVideoStreamMaxJSON         = 64 << 10
 	meshVideoStreamMaxBinary       = 16 << 20
-	meshVideoStreamHandshakeWindow = 10 * time.Second
+	meshVideoStreamHandshakeWindow = 2500 * time.Millisecond
 	meshVideoStreamMaxDeltas       = 6
 )
 
@@ -556,7 +556,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 	var firstKind byte
 	var firstData []byte
 	for attempt := 0; attempt < 2; attempt++ {
-		openCtx, openCancel := context.WithTimeout(parentCtx, 4*time.Second)
+		openCtx, openCancel := context.WithTimeout(parentCtx, 1500*time.Millisecond)
 		st, err := mn.OpenStream(openCtx, remotePeer, mesh.StreamDesktopVideo)
 		openCancel()
 		if err != nil {

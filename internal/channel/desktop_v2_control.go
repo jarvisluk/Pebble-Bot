@@ -997,13 +997,17 @@ func (s *HTTPServer) serveSelfControlReadOnlyV2ControlWS(ctx context.Context, co
 	spec := desktop.ParseTarget(target)
 	if spec.IsLocalFor(s.selfHostID()) {
 		if eng, err := s.localDeskPool().ForSlot(spec.VirtualSlot); err == nil {
-			sctx, scancel := context.WithTimeout(ctx, 2*time.Second)
+			sctx, scancel := context.WithTimeout(ctx, 500*time.Millisecond)
 			metrics = s.localDisplayMetricsV2(sctx, eng, spec.VirtualSlot)
 			perms = s.localPermissionsV2(sctx, eng, spec.VirtualSlot)
 			scancel()
 		}
 	}
-	hello := V2ControlHelloMsg{Type: "hello", Target: target, CanonicalTarget: canonicalTarget, Platform: runtime.GOOS, TargetState: "live", InputEnabled: false, SelfControl: true, DisplayMetrics: metrics, Permissions: perms, Screen: v2ScreenStateFromCoord(s.desktopCoord().ScreenState(coordTarget), target)}
+	targetState := "live"
+	if strings.EqualFold(perms.ScreenRecording, "denied") {
+		targetState = "permission_denied"
+	}
+	hello := V2ControlHelloMsg{Type: "hello", Target: target, CanonicalTarget: canonicalTarget, Platform: runtime.GOOS, TargetState: targetState, InputEnabled: false, SelfControl: true, DisplayMetrics: metrics, Permissions: perms, Screen: v2ScreenStateFromCoord(s.desktopCoord().ScreenState(coordTarget), target)}
 	if err := writeJSONMsg(hello); err != nil {
 		return
 	}
@@ -1064,12 +1068,14 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 		_ = conn.Close(websocket.StatusUnsupportedData, "unsupported slot")
 		return
 	}
-	initCtx, initCancel := context.WithTimeout(ctx, 2*time.Second)
+	initCtx, initCancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	metrics, perms := s.localDisplayMetricsV2(initCtx, eng, slot), s.localPermissionsV2(initCtx, eng, slot)
 	initCancel()
 	targetState := "live"
 	if vst := eng.VirtualStatus(); vst.Virtual && vst.PowerState != "" && vst.PowerState != desktop.PowerRunning {
 		targetState = string(vst.PowerState)
+	} else if strings.EqualFold(perms.ScreenRecording, "denied") {
+		targetState = "permission_denied"
 	}
 	curtainActive := s.localCurtainActive(eng, slot)
 	inputEnabled, screenState := eng.StreamInputEnabled() && (!peerMode || s.peerDesktopControlAllowed()), v2ScreenStateFromCoord(s.desktopCoord().ScreenState(coordTarget), target)
@@ -1114,7 +1120,7 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 				return
 			case <-ticker.C:
 			}
-			pctx, pcancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+			pctx, pcancel := context.WithTimeout(ctx, 500*time.Millisecond)
 			nextMetrics, nextPerms := s.localDisplayMetricsV2(pctx, eng, slot), s.localPermissionsV2(pctx, eng, slot)
 			pcancel()
 			if !v2DisplayMetricsEqual(nextMetrics, lastMetrics) && (nextMetrics.LogicalWidth > 0 || nextMetrics.PixelWidth > 0) {
@@ -1123,8 +1129,14 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 				_ = writeJSONMsg(v2DisplayMetricsMsgFrom(nextMetrics))
 			}
 			if nextPerms != lastPerms {
+				prevSR := lastPerms.ScreenRecording
 				lastPerms = nextPerms
 				_ = writeJSONMsg(V2PermissionsMsg{Type: "permissions", ScreenRecording: nextPerms.ScreenRecording, Accessibility: nextPerms.Accessibility})
+				if strings.EqualFold(nextPerms.ScreenRecording, "denied") && !strings.EqualFold(prevSR, "denied") {
+					_ = writeJSONMsg(V2TargetStateMsg{Type: "target_state", State: "permission_denied", Code: ErrCodeScreenRecordingDenied, Error: V2ErrorMessage(ErrCodeScreenRecordingDenied)})
+				} else if !strings.EqualFold(nextPerms.ScreenRecording, "denied") && strings.EqualFold(prevSR, "denied") {
+					_ = writeJSONMsg(V2TargetStateMsg{Type: "target_state", State: "live"})
+				}
 			}
 			nextScreen := v2ScreenStateFromCoord(s.desktopCoord().ScreenState(coordTarget), target)
 			nextScreen.CurtainActive = s.localCurtainActive(eng, slot)
@@ -1169,16 +1181,26 @@ func (s *HTTPServer) serveLocalDesktopV2ControlWS(ctx context.Context, conn *web
 				useNativeClipWatch = false
 			}
 		}
-		if seedTxt, serr := s.localClipboardGet(ctx, eng, slot); serr == nil {
-			if len(seedTxt) > v2MaxClipboardBytes {
-				seedTxt = truncateUTF8Bytes(seedTxt, v2MaxClipboardBytes)
-			}
-			lastSyncedClipText = seedTxt
-		}
-		if seedPNG, perr := s.localClipboardGetPNG(ctx, eng, slot); perr == nil && len(seedPNG) > 0 && len(seedPNG) <= v2MaxClipboardImageBytes {
-			lastSyncedClipPNG = append([]byte(nil), seedPNG...)
-		}
 		go func() {
+			seedCtx, seedCancel := context.WithTimeout(ctx, 400*time.Millisecond)
+			if seedTxt, serr := s.localClipboardGet(seedCtx, eng, slot); serr == nil {
+				if len(seedTxt) > v2MaxClipboardBytes {
+					seedTxt = truncateUTF8Bytes(seedTxt, v2MaxClipboardBytes)
+				}
+				clipSyncMu.Lock()
+				if lastSyncedClipText == "" {
+					lastSyncedClipText = seedTxt
+				}
+				clipSyncMu.Unlock()
+			}
+			if seedPNG, perr := s.localClipboardGetPNG(seedCtx, eng, slot); perr == nil && len(seedPNG) > 0 && len(seedPNG) <= v2MaxClipboardImageBytes {
+				clipSyncMu.Lock()
+				if len(lastSyncedClipPNG) == 0 {
+					lastSyncedClipPNG = append([]byte(nil), seedPNG...)
+				}
+				clipSyncMu.Unlock()
+			}
+			seedCancel()
 			interval := zzPick(useNativeClipWatch, v2ClipboardWatchIntervalNative, v2ClipboardWatchIntervalPoll)
 			zzSet(interval <= 0, &interval, 250*time.Millisecond)
 			ticker := time.NewTicker(interval)

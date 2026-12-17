@@ -532,6 +532,10 @@ static void bh_sck_teardown(BHScreenCapturer *cap) {
 }
 void *bh_sck_start(uintptr_t handle, uint32_t displayID, int width, int height, int fps, int bitrateKbps, int isHEVC, char **errOut) {
     if (@available(macOS 12.3, *)) {
+        if (!CGPreflightScreenCaptureAccess()) {
+            bh_set_err(errOut, @"screen_recording_denied: macOS Screen Recording permission is required");
+            return NULL;
+        }
         // Use cached SCDisplay list when fresh (30s TTL, invalidated on display
         // reconfig) to skip the 50-150ms WindowServer enumeration IPC; otherwise
         // kick off enumeration immediately so it overlaps VTCompressionSession setup.
@@ -659,7 +663,7 @@ void *bh_sck_start(uintptr_t handle, uint32_t displayID, int width, int height, 
         NSArray<SCDisplay *> *displays = cachedDisplays;
         BOOL usedCachedDisplays = (displays != nil);
         if (!displays) {
-            dispatch_time_t waitRes = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+            dispatch_time_t waitRes = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC));
             if (waitRes != 0) {
                 bh_sck_teardown(cap);
                 bh_set_err(errOut, @"timed out listing ScreenCaptureKit displays");
@@ -767,15 +771,29 @@ void *bh_sck_start(uintptr_t handle, uint32_t displayID, int width, int height, 
             startErr = error;
             dispatch_semaphore_signal(startSem);
         }];
-        dispatch_time_t startWait = dispatch_semaphore_wait(startSem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC));
+        dispatch_time_t startWait = dispatch_semaphore_wait(startSem, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC));
         if (startWait != 0 || startErr != nil) {
-            if (usedCachedDisplays) {
+            BOOL permDenied = !CGPreflightScreenCaptureAccess();
+            if (!permDenied && startErr != nil) {
+                NSString *low = startErr.localizedDescription.lowercaseString ?: @"";
+                if ([low containsString:@"declined"] || [low containsString:@"permission"] || [low containsString:@"tcc"] || [low containsString:@"not permitted"]) {
+                    permDenied = YES;
+                }
+            }
+            if (usedCachedDisplays && !permDenied) {
                 bh_invalidate_display_cache();
                 bh_sck_teardown(cap);
                 return bh_sck_start(handle, displayID, width, height, fps, bitrateKbps, isHEVC, errOut);
             }
+            if (permDenied) {
+                bh_invalidate_display_cache();
+            }
             bh_sck_teardown(cap);
-            bh_set_err(errOut, startErr ? startErr.localizedDescription : @"SCStream startCapture timeout");
+            if (permDenied) {
+                bh_set_err(errOut, startErr ? [NSString stringWithFormat:@"screen_recording_denied: %@", startErr.localizedDescription] : @"screen_recording_denied: macOS Screen Recording permission is required");
+            } else {
+                bh_set_err(errOut, startErr ? startErr.localizedDescription : @"SCStream startCapture timeout");
+            }
             return NULL;
         }
         if (@available(macOS 14.0, *)) {

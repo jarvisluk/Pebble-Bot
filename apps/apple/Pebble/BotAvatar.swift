@@ -23,7 +23,7 @@ private func drawWaitDot(in ctx: inout GraphicsContext, size: CGSize, busyColor:
     ctx.fill(dot, with: .color(busyColor))
 }
 struct BotAvatar: View {
-    @Environment(\.palette) private var p; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @Environment(\.hubWindowVisible) private var windowVisible; var id: String; var size: CGFloat; var index: Int = -1; var avatar: String? = nil; var color: String? = nil; var busy = false; var showBusyDot = true; var subBot = false; var mood: PebbleMood? = nil; var subBotBusyCount: Int = 0; var subBotWaiting = false; var interactive = false; var bounceTrigger: Int = 0; @State private var startTime = Date(); @State private var pressDown = false; @State private var pressT0: TimeInterval = 0; @State private var pressT1: TimeInterval = 0; @State private var pressActive = false
+    @Environment(\.palette) private var p; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubDesktopStageOccluded) private var desktopStageOccluded; var id: String; var size: CGFloat; var index: Int = -1; var avatar: String? = nil; var color: String? = nil; var busy = false; var showBusyDot = true; var subBot = false; var mood: PebbleMood? = nil; var subBotBusyCount: Int = 0; var subBotWaiting = false; var interactive = false; var bounceTrigger: Int = 0; @State private var startTime = Date(); @State private var pressDown = false; @State private var pressT0: TimeInterval = 0; @State private var pressT1: TimeInterval = 0; @State private var pressActive = false
     @State private var clearTask: Task<Void, Never>?
     private func scheduleStopPress() { clearTask?.cancel(); clearTask = Task { try? await Task.sleep(for: .seconds(1.5)); if !Task.isCancelled && !pressDown { pressActive = false } } }
     private func pressEffect(at now: TimeInterval) -> PebblePressFX? { guard pressActive else { return nil }; let d = pressDown ? min(1.0, max(0.0, (now - pressT0) / 0.08)) : 0.0; let r = pressDown ? 0.0 : max(0.0, now - pressT1); if !pressDown && r > 1.4 { return nil }; let b = pressDown ? 0.0 : exp(-5.0 * r) * sin(r * 22.0); let hop = (!pressDown && r < 0.32) ? sin((r / 0.32) * .pi) : 0.0; let eye = pressDown ? 0.0 : (r < 0.14 ? r / 0.14 : 1.0); return PebblePressFX(sx: 1.0 + 0.08 * d - 0.07 * b, sy: 1.0 - 0.10 * d + 0.09 * b, dy: -5.0 * hop, eye: eye) }
@@ -67,7 +67,7 @@ struct BotAvatar: View {
         }
     }
     var body: some View {
-        let blob = Color(hex: botColorHex(id, index, custom: color)); let seed = resolvePebbleSeed(id: id, avatar: avatar); let params = pebbleParams(seed); let moving = busy || mood != nil || subBotBusyCount > 0; let animating = windowVisible && ((pressActive && !reduceMotion) || (moving && !reduceMotion))
+        let blob = Color(hex: botColorHex(id, index, custom: color)); let seed = resolvePebbleSeed(id: id, avatar: avatar); let params = pebbleParams(seed); let moving = busy || mood != nil || subBotBusyCount > 0; let visible = windowVisible && !desktopStageOccluded; let animating = visible && ((pressActive && !reduceMotion) || (moving && !reduceMotion))
         Group {
             if animating {
                 TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: false)) { timeline in

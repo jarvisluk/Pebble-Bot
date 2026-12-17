@@ -346,7 +346,11 @@ func (s *HTTPServer) resolvePeerDesktopMeshTarget(ctx context.Context, hostID st
 	if !ok || remotePeer.IsZero() || remotePeer == mn.PeerID() || s.hub.IsMeshPeerRevoked(remotePeer) {
 		return nil, nil, config.SyncPeerConfig{}, mesh.ZeroPeerID, false
 	}
-	s.maybeUpgradePeerToDirectLANSync(ctx, mn, remotePeer)
+	go func() {
+		upCtx, upCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer upCancel()
+		s.maybeUpgradePeerToDirectLANSync(upCtx, mn, remotePeer)
+	}()
 	return bridge, mn, p, remotePeer, true
 }
 func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Context, conn *websocket.Conn, target string, spec desktop.TargetSpec, rawCodec, reqPreset string, reqMaxW, reqMaxH int, transportClass desktop.TransportClass) bool {

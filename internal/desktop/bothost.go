@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 type rpcRequest struct {
@@ -30,10 +31,40 @@ type rpcResponse struct {
 	} `json:"error,omitempty"`
 }
 
+var resolveBotHostCache struct {
+	mu      sync.Mutex
+	envVal  string
+	path    string
+	checked time.Time
+}
+
+const resolveBotHostCacheTTL = 30 * time.Second
+
 func ResolveBotHost() string {
-	if p := strings.TrimSpace(os.Getenv("BOT_HOST_BIN")); p != "" {
-		if info, err := os.Stat(p); err == nil && !info.IsDir() {
-			return p
+	envVal := strings.TrimSpace(os.Getenv("BOT_HOST_BIN"))
+	resolveBotHostCache.mu.Lock()
+	if !resolveBotHostCache.checked.IsZero() &&
+		resolveBotHostCache.envVal == envVal &&
+		time.Since(resolveBotHostCache.checked) < resolveBotHostCacheTTL {
+		cached := resolveBotHostCache.path
+		resolveBotHostCache.mu.Unlock()
+		return cached
+	}
+	resolveBotHostCache.mu.Unlock()
+
+	resolved := resolveBotHostUncached(envVal)
+	resolveBotHostCache.mu.Lock()
+	resolveBotHostCache.envVal = envVal
+	resolveBotHostCache.path = resolved
+	resolveBotHostCache.checked = time.Now()
+	resolveBotHostCache.mu.Unlock()
+	return resolved
+}
+
+func resolveBotHostUncached(envVal string) string {
+	if envVal != "" {
+		if info, err := os.Stat(envVal); err == nil && !info.IsDir() {
+			return envVal
 		}
 	}
 	exeName := zzPick(runtime.GOOS == "windows", "bot-host.exe", "bot-host")

@@ -125,6 +125,20 @@ var (
 		mu     sync.Mutex
 		counts map[string]int
 	}
+	macSlowPermCache struct {
+		mu       sync.Mutex
+		checked  time.Time
+		autoCode int
+		fda      string
+		valid    bool
+		inFlight bool
+		doneCh   chan struct{}
+	}
+)
+
+const (
+	macSlowPermCacheTTL    = 5 * time.Second
+	macSlowPermColdTimeout = 300 * time.Millisecond
 )
 
 func invalidatePermissionProbeCache() {
@@ -136,6 +150,10 @@ func invalidatePermissionProbeCache() {
 	macPermRespCache.checked = time.Time{}
 	macPermRespCache.resp = nil
 	macPermRespCache.mu.Unlock()
+	macSlowPermCache.mu.Lock()
+	macSlowPermCache.checked = time.Time{}
+	macSlowPermCache.valid = false
+	macSlowPermCache.mu.Unlock()
 }
 func recordSessionPrompt(id string) int {
 	macPermPromptState.mu.Lock()
@@ -384,6 +402,83 @@ func nativeScreenRecordingGranted() (granted bool, supported bool) {
 	}
 	return false, true
 }
+func nativeFastPermissions() (screenRecording string, accessibility string, supported bool) {
+	inProcSR := C.bhScreenRecordingGranted() == 1
+	inProcAX := C.bhAccessibilityGranted() == 1
+	liveSR := inProcSR || cachedFreshScreenRecordingGranted()
+	sr := "not_determined"
+	if liveSR {
+		sr = "granted"
+	} else if sessionPromptCount("screen_recording") > 0 {
+		sr = "denied"
+	}
+	ax := "not_determined"
+	if inProcAX {
+		ax = "granted"
+	} else if sessionPromptCount("accessibility") > 0 {
+		ax = "denied"
+	}
+	return sr, ax, true
+}
+func cachedSlowMacPermissions(ctx context.Context) (int, string) {
+	macSlowPermCache.mu.Lock()
+	valid := macSlowPermCache.valid
+	fresh := valid && time.Since(macSlowPermCache.checked) < macSlowPermCacheTTL
+	autoCode := macSlowPermCache.autoCode
+	fda := macSlowPermCache.fda
+	if fresh {
+		macSlowPermCache.mu.Unlock()
+		return autoCode, fda
+	}
+	var waitCh chan struct{}
+	if !macSlowPermCache.inFlight {
+		macSlowPermCache.inFlight = true
+		ch := make(chan struct{})
+		macSlowPermCache.doneCh = ch
+		waitCh = ch
+		go func(done chan struct{}) {
+			nextAuto := checkAutomationSystemEventsCode(context.Background())
+			nextFDA := checkFullDiskAccessStatus()
+			macSlowPermCache.mu.Lock()
+			macSlowPermCache.autoCode = nextAuto
+			macSlowPermCache.fda = nextFDA
+			macSlowPermCache.checked = time.Now()
+			macSlowPermCache.valid = true
+			macSlowPermCache.inFlight = false
+			if macSlowPermCache.doneCh == done {
+				macSlowPermCache.doneCh = nil
+			}
+			macSlowPermCache.mu.Unlock()
+			close(done)
+		}(ch)
+	} else {
+		waitCh = macSlowPermCache.doneCh
+	}
+	macSlowPermCache.mu.Unlock()
+	// Stale-while-revalidate: return stale values immediately without blocking.
+	if valid {
+		return autoCode, fda
+	}
+	// Cold cache: wait up to 300ms for initial values, then fall back cleanly.
+	if waitCh != nil {
+		timer := time.NewTimer(macSlowPermColdTimeout)
+		defer timer.Stop()
+		select {
+		case <-waitCh:
+			macSlowPermCache.mu.Lock()
+			if macSlowPermCache.valid {
+				autoCode, fda = macSlowPermCache.autoCode, macSlowPermCache.fda
+			}
+			macSlowPermCache.mu.Unlock()
+			if fda != "" {
+				return autoCode, fda
+			}
+		case <-ctx.Done():
+		case <-timer.C:
+		}
+	}
+	return -1744, "not_determined"
+}
 func platformPermissions(ctx context.Context) []PermissionItem {
 	resp := platformPermissionsResponse(ctx)
 	if resp == nil {
@@ -413,7 +508,7 @@ func platformPermissionsResponse(ctx context.Context) *PermissionsResponse {
 
 	inProcSR := C.bhScreenRecordingGranted() == 1
 	inProcAX := C.bhAccessibilityGranted() == 1
-	autoCode := checkAutomationSystemEventsCode(ctx)
+	autoCode, fda := cachedSlowMacPermissions(ctx)
 	liveSR := inProcSR
 	liveAX := inProcAX
 	srNeedsRestart := false
@@ -443,7 +538,6 @@ func platformPermissionsResponse(ctx context.Context) *PermissionsResponse {
 		ax = "denied"
 	}
 	auto := mapAutomationStatus(autoCode)
-	fda := checkFullDiskAccessStatus()
 	bundle := detectCurrentMacAppBundleInfo()
 	items := []PermissionItem{{ID: "screen_recording", Name: "Screen Recording", Description: "Capture this device's desktop screen for live remote desktop preview.", Status: sr, CanPrompt: !liveSR, CanOpenSettings: true, NeedsRestart: srNeedsRestart}, {ID: "accessibility", Name: "Accessibility", Description: "Control mouse, scroll, keyboard shortcuts, and desktop windows remotely.", Status: ax, CanPrompt: !liveAX, CanOpenSettings: true, NeedsRestart: axNeedsRestart}, {ID: "automation", Name: "Automation (System Events)", Description: "Focus applications, list desktop windows, and run AppleScript automation.", Status: auto, CanPrompt: auto != "granted", CanOpenSettings: true}, {ID: "full_disk_access", Name: "Full Disk Access", Description: "Optional; access protected system directories or sandboxed app data.", Status: fda, CanPrompt: false, CanOpenSettings: true}}
 	resp := &PermissionsResponse{Platform: runtime.GOOS, Items: items, NeedsRestart: srNeedsRestart || axNeedsRestart, Translocated: bundle.Translocated, BundlePath: bundle.BundlePath}

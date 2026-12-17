@@ -86,7 +86,7 @@ func (s *HTTPServer) findPeerHost(hostID string) (config.SyncPeerConfig, bool) {
 	return config.SyncPeerConfig{}, false
 }
 
-const defaultPeerPoolIdleTTL, defaultPeerPoolSweepInterval, defaultPeerPoolDialTimeout = 2 * time.Minute, 30 * time.Second, 30 * time.Second
+const defaultPeerPoolIdleTTL, defaultPeerPoolSweepInterval, defaultPeerPoolDialTimeout = 2 * time.Minute, 30 * time.Second, 4 * time.Second
 
 type peerTailcatConnectFunc func(ctx context.Context, link string) (dial func(context.Context) (net.Conn, error), closeFn func() error, err error)
 type peerTunnelPoolOptions struct {
@@ -668,7 +668,9 @@ func (s *HTTPServer) dialPeerWebSocketConfig(ctx context.Context, peer config.Sy
 	zzIf(peerToken != "" && hdr.Get("Authorization") == "", func() { hdr.Set("Authorization", "Bearer "+peerToken) })
 	zzIf(endpointPath != "" && !strings.HasPrefix(endpointPath, "/"), func() { endpointPath = "/" + endpointPath })
 	wsClient := &http.Client{Transport: entry.transport}
-	conn, resp, err := websocket.Dial(ctx, entry.baseURL+endpointPath, &websocket.DialOptions{HTTPClient: wsClient, HTTPHeader: hdr})
+	dialCtx, dialCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	conn, resp, err := websocket.Dial(dialCtx, entry.baseURL+endpointPath, &websocket.DialOptions{HTTPClient: wsClient, HTTPHeader: hdr})
+	dialCancel()
 	if err != nil {
 		if resp == nil && shouldEvictPeerEntry(entry, err) {
 			pool.evict(entry)
@@ -1145,7 +1147,9 @@ func (s *HTTPServer) handlePeerDesktopState(w http.ResponseWriter, r *http.Reque
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	st, err := eng.Status(ctx)
+	stCtx, stCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	st, err := eng.Status(stCtx)
+	stCancel()
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
@@ -1274,7 +1278,9 @@ func (s *HTTPServer) handlePeerDesktopPermissions(w http.ResponseWriter, r *http
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	lp, err := eng.Permissions(ctx)
+	pCtx, pCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	lp, err := eng.Permissions(pCtx)
+	pCancel()
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return

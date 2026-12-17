@@ -668,7 +668,7 @@ func TestDesktopV2StateMachineGoldenConformance(t *testing.T) {
 	if len(doc.States) != 9 {
 		t.Fatalf("expected 9 canonical states, got %d: %v", len(doc.States), doc.States)
 	}
-	if doc.Constants.WSConnectTimeoutMs != 5000 || doc.Constants.FirstFrameWatchdogMs != 4000 || doc.Constants.PingIntervalMs != 5000 || doc.Constants.PongTimeoutMs != 15000 || doc.Constants.BackoffResetStreamingMs != 10000 || !reflect.DeepEqual(doc.Constants.ReconnectBackoffMs, []int{500, 1000, 2000, 4000, 8000}) {
+	if doc.Constants.WSConnectTimeoutMs != 2500 || doc.Constants.FirstFrameWatchdogMs != 3000 || doc.Constants.PingIntervalMs != 5000 || doc.Constants.PongTimeoutMs != 15000 || doc.Constants.BackoffResetStreamingMs != 10000 || !reflect.DeepEqual(doc.Constants.ReconnectBackoffMs, []int{500, 1000, 2000, 4000, 8000}) {
 		t.Fatalf("unexpected FSM constants: %+v", doc.Constants)
 	}
 	for _, tc := range doc.LocalTargetCases {

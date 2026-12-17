@@ -13,6 +13,9 @@ import (
 
 func invalidatePermissionProbeCache()                              {}
 func nativeScreenRecordingGranted() (granted bool, supported bool) { return false, false }
+func nativeFastPermissions() (screenRecording string, accessibility string, supported bool) {
+	return "", "", false
+}
 func runPlatformPermissionProbe(out io.Writer) int {
 	_ = json.NewEncoder(out).Encode(map[string]any{"screenRecording": false, "accessibility": false, "automation": -1744})
 	return 0

@@ -1,6 +1,7 @@
 //go:build darwin && cgo
 
 #import <Foundation/Foundation.h>
+#import <CoreGraphics/CoreGraphics.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <CoreMedia/CoreMedia.h>
 #import <AudioToolbox/AudioToolbox.h>
@@ -273,6 +274,10 @@ static void bh_audio_teardown(BHAudioCapturer *cap) {
 
 void *bh_audio_start(uintptr_t handle, uint32_t sampleRate, int channels, char **errOut) {
     if (@available(macOS 13.0, *)) {
+        if (!CGPreflightScreenCaptureAccess()) {
+            bh_audio_set_err(errOut, @"screen_recording_denied: macOS Screen Recording permission is required for system audio capture");
+            return NULL;
+        }
         __block SCShareableContent *content = nil;
         __block NSError *scErr = nil;
         dispatch_semaphore_t sem = dispatch_semaphore_create(0);
@@ -283,7 +288,7 @@ void *bh_audio_start(uintptr_t handle, uint32_t sampleRate, int channels, char *
             scErr = error;
             dispatch_semaphore_signal(sem);
         }];
-        if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) != 0) {
+        if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC)) != 0) {
             bh_audio_set_err(errOut, @"timed out listing ScreenCaptureKit displays for audio");
             return NULL;
         }
@@ -333,7 +338,7 @@ void *bh_audio_start(uintptr_t handle, uint32_t sampleRate, int channels, char *
             startErr = error;
             dispatch_semaphore_signal(startSem);
         }];
-        if (dispatch_semaphore_wait(startSem, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) != 0 || startErr != nil) {
+        if (dispatch_semaphore_wait(startSem, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC)) != 0 || startErr != nil) {
             bh_audio_teardown(cap);
             bh_audio_set_err(errOut, startErr ? startErr.localizedDescription : @"SCStream audio startCapture timeout");
             return NULL;

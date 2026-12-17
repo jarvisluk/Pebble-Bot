@@ -904,7 +904,7 @@ struct RootView: View {
                         hub.bots.contains(where: { $0.id == id }) ? id : nil
                     }
                     let showingDetailOverlay = router.inSettings || activeBotInfoId != nil
-                    let workspaceVisible = windowVisible && !showingDetailOverlay
+                    let workspaceVisible = windowVisible && !showingDetailOverlay && router.desktop == nil
                     let sidebarMotion: Animation = reduceMotion ? .easeOut(duration: 0.12) : .easeInOut(duration: 0.16)
                     let canEscapeCloseSettings = showingDetailOverlay
                         && router.sheet == nil
@@ -920,7 +920,8 @@ struct RootView: View {
                             .opacity(router.inSettings ? 0 : 1)
                             .allowsHitTesting(!router.inSettings)
                             .accessibilityHidden(router.inSettings)
-                            .environment(\.hubWindowVisible, windowVisible && !router.inSettings)
+                            .environment(\.hubWindowVisible, windowVisible && !router.inSettings && router.desktop == nil)
+                            .environment(\.hubDesktopStageOccluded, router.desktop != nil)
                             .overlay {
                                 Group {
                                     if router.inSettings {
@@ -1009,7 +1010,7 @@ struct RootView: View {
             try? await Task.sleep(for: .milliseconds(800))
             guard !Task.isCancelled, hub.connState == .connecting else { return }
             showDelayedConnecting = true
-        }.tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.colorScheme, resolvedScheme)
+        }.tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubDesktopStageOccluded, router.desktop != nil).environment(\.colorScheme, resolvedScheme)
         .sheet(item: $r.sheet) { route in SheetHost(route: route).deepLinkConfirmationAlerts(active: DeepLinkRoute.shouldPresentConfirmationOnSheet(macStage: macStage, hasDesktop: router.desktop != nil)).environment(\.palette, palette).environment(\.hubCompact, compact).environment(\.hubWindowVisible, windowVisible).environment(\.hubDesktopKeepalive, desktopKeepalive).environment(\.hubDesktopBackgroundPaused, desktopBackgroundPaused).environment(router).environment(hub).tint(palette.accent).buttonBorderShape(.capsule).font(AppFont.font(.body)).dynamicTypeSize(...DynamicTypeSize.accessibility3).environment(\.colorScheme, resolvedScheme) }.onChange(of: router.selected) { _, id in
             if id == nil { router.detailOpen = false }
         }.onChange(of: router.preferredColumn) { _, col in
