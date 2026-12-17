@@ -19,7 +19,7 @@ final class DesktopControlClient {
     @ObservationIgnored private var activeRequest: URLRequest?
     @ObservationIgnored private var activeTarget: String = ""; @ObservationIgnored private var reconnectAttempt: Int = 0
     @ObservationIgnored private var connectedSince: Date?
-    @ObservationIgnored private var lastAliveAt: Date = Date(); @ObservationIgnored private var lastPingSentAtMs: Int64 = 0; @ObservationIgnored private var nextInputId: Int = 1
+    @ObservationIgnored private var lastAliveAt: Date = Date(); @ObservationIgnored private var lastPingSentAtMs: Int64 = 0; @ObservationIgnored private var nextInputId: Int = 1; @ObservationIgnored private var pendingInputSentAt: [Int: (CFAbsoluteTime, String)] = [:]; @ObservationIgnored private var lastInputRTTLogAt: CFAbsoluteTime = 0
     @ObservationIgnored private var pendingMoveEvent: [String: Any]?
     @ObservationIgnored private var lastMoveSentAt: Date = .distantPast; @ObservationIgnored private let moveCoalesceInterval: TimeInterval = 0.016; @ObservationIgnored var onSendControlJSONForTesting: (([String: Any]) -> Void)?; var isRunningForTarget: String { activeTarget }
     private var canSendControl: Bool { connected && (task != nil || onSendControlJSONForTesting != nil) }
@@ -27,7 +27,7 @@ final class DesktopControlClient {
         if activeTarget == target, activeRequest?.url == request.url, activeRequest?.value(forHTTPHeaderField: "Authorization") == request.value(forHTTPHeaderField: "Authorization"), (task != nil || reconnectTask != nil) { return }; disconnect(); activeRequest = request; activeTarget = target; reconnectAttempt = 0; openSocket(request: request)
     }
     func disconnect() {
-        generation += 1; isSoftPaused = false; activeRequest = nil; activeTarget = ""; reconnectAttempt = 0; connectedSince = nil; lastPingSentAtMs = 0; cancelActiveSocketAndTimers(); if connected { connected = false }; canonicalTarget = ""; platform = ""; targetState = ""; targetStateCode = ""; targetStateError = ""; displayMetrics = nil; inputEnabled = true; selfControl = false; rttMs = nil; permissions = DesktopPermissionsState(); screenState = nil; accessibilityDenied = false; screenRecordingDenied = false; lastInputErrorCode = ""; lastInputErrorMessage = ""; lastInputErrorOwnerName = ""; lastAckEditable = false; displays = []; activeDisplayId = ""; remoteCursorShape = .default; curtainEnabled = false; lockOnDisconnect = false; lastClipboardMime = "text/plain"; lastClipboardImageBase64 = ""
+        generation += 1; isSoftPaused = false; activeRequest = nil; activeTarget = ""; reconnectAttempt = 0; connectedSince = nil; lastPingSentAtMs = 0; pendingInputSentAt.removeAll(); cancelActiveSocketAndTimers(); if connected { connected = false }; canonicalTarget = ""; platform = ""; targetState = ""; targetStateCode = ""; targetStateError = ""; displayMetrics = nil; inputEnabled = true; selfControl = false; rttMs = nil; permissions = DesktopPermissionsState(); screenState = nil; accessibilityDenied = false; screenRecordingDenied = false; lastInputErrorCode = ""; lastInputErrorMessage = ""; lastInputErrorOwnerName = ""; lastAckEditable = false; displays = []; activeDisplayId = ""; remoteCursorShape = .default; curtainEnabled = false; lockOnDisconnect = false; lastClipboardMime = "text/plain"; lastClipboardImageBase64 = ""
     }
     func setSoftPaused(_ paused: Bool) {
         if paused {
@@ -99,7 +99,10 @@ final class DesktopControlClient {
             pendingMoveEvent = nil; moveFlushTask?.cancel(); moveFlushTask = nil
         }
         if kind == "down" { lastMoveSentAt = .distantPast }
-        let id = nextInputId; nextInputId += 1; sendControlJSON(["type": "input", "id": id, "event": event]); return true
+        let id = nextInputId; nextInputId += 1
+        if pendingInputSentAt.count >= 64 { pendingInputSentAt.removeAll(keepingCapacity: true) }
+        pendingInputSentAt[id] = (CFAbsoluteTimeGetCurrent(), kind)
+        sendControlJSON(["type": "input", "id": id, "event": event]); return true
     }
     func sendBlur() {
         pendingMoveEvent = nil; moveFlushTask?.cancel(); moveFlushTask = nil; guard connected, task != nil else { return }; sendControlJSON(["type": "blur"])
@@ -280,6 +283,14 @@ final class DesktopControlClient {
             applyPermissions(obj)
         case "input_ack":
             let ok = (obj["ok"] as? Bool) ?? true
+            if let ackId = (obj["id"] as? NSNumber)?.intValue, let sent = pendingInputSentAt.removeValue(forKey: ackId) {
+                let now = CFAbsoluteTimeGetCurrent()
+                let rttMs = max(0, Int((now - sent.0) * 1000))
+                if rttMs >= 120 && (now - lastInputRTTLogAt) >= 2.0 {
+                    lastInputRTTLogAt = now
+                    ClientDiagnosticsLogger.shared.log("warn", category: "perf", "desktop_input_rtt \(sent.1) (\(rttMs)ms)", fields: ["target": activeTarget, "kind": sent.1, "rttMs": "\(rttMs)", "ok": ok ? "true" : "false"])
+                }
+            }
             if ok {
                 if accessibilityDenied { accessibilityDenied = false }; if !lastInputErrorCode.isEmpty || !lastInputErrorMessage.isEmpty || !lastInputErrorOwnerName.isEmpty { lastInputErrorCode = ""; lastInputErrorMessage = ""; lastInputErrorOwnerName = "" }; if let editable = obj["editable"] as? Bool { lastAckEditable = editable; lastAckEditableSeq += 1 }
             } else {
