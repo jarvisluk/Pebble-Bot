@@ -32,10 +32,12 @@ type ChatCardRespondRequest struct {
 	Values         map[string]any `json:"values,omitempty"`
 }
 type ChatCardRespondResult struct {
-	Message       state.ChatMessage `json:"message"`
-	ResultSummary string            `json:"resultSummary,omitempty"`
-	WokeBot       bool              `json:"wokeBot,omitempty"`
-	WokeTask      bool              `json:"wokeTask,omitempty"`
+	Message         state.ChatMessage `json:"message"`
+	ResultSummary   string            `json:"resultSummary,omitempty"`
+	WokeBot         bool              `json:"wokeBot,omitempty"`
+	WokeTask        bool              `json:"wokeTask,omitempty"`
+	MutatedBots     bool              `json:"mutatedBots,omitempty"`
+	MutatedSettings bool              `json:"mutatedSettings,omitempty"`
 }
 
 func newCardID() string {
@@ -648,9 +650,10 @@ func (h *Hub) RespondChatCard(ctx context.Context, cardID string, req ChatCardRe
 	}
 	var nextStatus, summary string
 	var execErr error
+	var mutatedBots, mutatedSettings bool
 	if matchedAction.Kind == "apply_settings" {
 		var updatedSettings []state.ChatCardSetting
-		if updatedSettings, summary, execErr = h.applyCardSettings(ctx, msg.BotID, card.Settings, req.Values); execErr != nil {
+		if updatedSettings, summary, mutatedBots, mutatedSettings, execErr = h.applyCardSettings(ctx, msg.BotID, card.Settings, req.Values); execErr != nil {
 			nextStatus = state.ChatCardStatusFailed
 		} else {
 			nextStatus, card.Settings = state.ChatCardStatusConfirmed, updatedSettings
@@ -658,18 +661,29 @@ func (h *Hub) RespondChatCard(ctx context.Context, cardID string, req ChatCardRe
 	} else {
 		mergedPayload := mergeCardPayload(matchedAction.Payload, selectedOpt)
 		nextStatus, summary, execErr = h.executeCardAction(ctx, msg.BotID, *matchedAction, selectedOpt, mergedPayload)
+		if execErr == nil {
+			switch matchedAction.Kind {
+			case "update_bot":
+				mutatedBots = true
+			case "update_desktop_worker":
+				mutatedSettings = true
+			case "update_defaults":
+				mutatedBots = true
+				mutatedSettings = true
+			}
+		}
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	card.Status, card.SelectedOption, card.ResolvedActionID, card.ResolvedLabel, card.ResolvedAt = nextStatus, effectiveOptionID, matchedAction.ID, matchedAction.Label, now
 	if execErr != nil {
 		card.ErrorText = execErr.Error()
-		if updated, ok, uerr := h.store.UpdateMessageCard(msg.ID, card); uerr == nil && ok {
+		if updated, ok, uerr := h.store.UpdateMessageCardWithBase(msg, card); uerr == nil && ok {
 			h.broadcast(Event{Type: "message_updated", BotID: msg.BotID, Payload: updated})
 		}
 		return nil, execErr
 	}
 	card.ErrorText, card.ResultSummary = "", summary
-	updated, ok, err := h.store.UpdateMessageCard(msg.ID, card)
+	updated, ok, err := h.store.UpdateMessageCardWithBase(msg, card)
 	if err != nil {
 		return nil, err
 	}
@@ -701,7 +715,14 @@ func (h *Hub) RespondChatCard(ctx context.Context, cardID string, req ChatCardRe
 			wokeTask = true
 		}
 	}
-	return &ChatCardRespondResult{Message: updated, ResultSummary: summary, WokeBot: wokeBot, WokeTask: wokeTask}, nil
+	return &ChatCardRespondResult{
+		Message:         updated,
+		ResultSummary:   summary,
+		WokeBot:         wokeBot,
+		WokeTask:        wokeTask,
+		MutatedBots:     mutatedBots,
+		MutatedSettings: mutatedSettings,
+	}, nil
 }
 
 func buildCardDismissPrompt(card state.ChatCard) string {

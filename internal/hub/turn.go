@@ -1433,11 +1433,7 @@ func (h *Hub) publishCommittedMessages(res state.TurnOutcomeResult) {
 	if res.UpdatedMessage != nil {
 		updated := *res.UpdatedMessage
 		h.InvalidateBotStatusCache(updated.BotID)
-		if bridge := h.EventLogBridge(); bridge != nil {
-			evCtx, evCancel := context.WithTimeout(context.Background(), 2*time.Second)
-			_, _ = bridge.RecordMessage(evCtx, updated)
-			evCancel()
-		}
+		h.enqueueEventLogMessage(updated, false)
 		h.broadcast(Event{Type: "message_updated", BotID: updated.BotID, Payload: updated})
 		h.notifyLocalSyncChange("messages", updated.ID)
 	}
@@ -1447,17 +1443,7 @@ func (h *Hub) publishCommittedMessages(res state.TurnOutcomeResult) {
 			continue
 		}
 		h.onSessionMessageAppended(saved)
-		if bridge := h.EventLogBridge(); bridge != nil {
-			evCtx, evCancel := context.WithTimeout(context.Background(), 2*time.Second)
-			if _, _ = bridge.RecordMessage(evCtx, saved); len(saved.Media) > 0 {
-				if mediaDir := h.MediaDir(); mediaDir != "" {
-					for _, m := range saved.Media {
-						_, _, _ = bridge.RecordMediaBlob(evCtx, mediaDir, m)
-					}
-				}
-			}
-			evCancel()
-		}
+		h.enqueueEventLogMessage(saved, true)
 		h.broadcast(Event{Type: "message", BotID: saved.BotID, Payload: saved})
 		if strings.EqualFold(strings.TrimSpace(saved.OriginHost), localHost) {
 			h.notifyLocalSyncChange("messages", saved.ID)

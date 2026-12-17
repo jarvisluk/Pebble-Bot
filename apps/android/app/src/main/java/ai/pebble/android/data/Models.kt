@@ -263,7 +263,7 @@ data class PendingAttachment(val id: String, val name: String, val isImage: Bool
 @Serializable data class QuestionsResp(val ok: Boolean? = null, val items: List<PendingQuestion>? = null)
 @Serializable data class SecretsResp(val ok: Boolean? = null, val items: List<PendingSecretRequest>? = null)
 @Serializable data class ApprovalsResp(val ok: Boolean? = null, val items: List<PendingApproval>? = null)
-@Serializable data class CardRespondResp(val message: ChatMessage? = null, val resultSummary: String? = null, val wokeBot: Boolean? = null)
+@Serializable data class CardRespondResp(val message: ChatMessage? = null, val resultSummary: String? = null, val wokeBot: Boolean? = null, val mutatedBots: Boolean? = null, val mutatedSettings: Boolean? = null)
 @Serializable data class NextStepSelectResp(val message: ChatMessage? = null, val wokeBot: Boolean = false)
 @Serializable data class RoutinesResp(val routines: List<RoutineItem>? = null)
 @Serializable data class RunsResp(val runs: List<RoutineRun>? = null)

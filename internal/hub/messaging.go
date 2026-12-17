@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -214,17 +215,7 @@ func (h *Hub) appendMessage(msg state.ChatMessage) state.ChatMessage {
 	if h.store != nil {
 		if saved, err = h.store.AppendMessage(msg); err == nil {
 			h.onSessionMessageAppended(saved)
-			if bridge := h.EventLogBridge(); bridge != nil {
-				evCtx, evCancel := context.WithTimeout(context.Background(), 2*time.Second)
-				if _, _ = bridge.RecordMessage(evCtx, saved); len(saved.Media) > 0 {
-					if mediaDir := h.MediaDir(); mediaDir != "" {
-						for _, m := range saved.Media {
-							_, _, _ = bridge.RecordMediaBlob(evCtx, mediaDir, m)
-						}
-					}
-				}
-				evCancel()
-			}
+			h.enqueueEventLogMessage(saved, true)
 		}
 	} else if h.messages != nil {
 		if saved, err = h.messages.Append(msg); err == nil {
@@ -242,6 +233,161 @@ func (h *Hub) appendMessage(msg state.ChatMessage) state.ChatMessage {
 	}
 	return saved
 }
+
+type eventLogMirrorJob struct {
+	bridge      *state.EventLogBridge
+	msg         state.ChatMessage
+	recordMedia bool
+	mediaDir    string
+	flushCh     chan struct{}
+}
+
+const maxEventLogMirrorPending = 4096
+
+func (h *Hub) enqueueEventLogMessage(msg state.ChatMessage, recordMedia bool) {
+	if h == nil {
+		return
+	}
+	bridge := h.EventLogBridge()
+	if bridge == nil {
+		return
+	}
+	var mediaDir string
+	if recordMedia && len(msg.Media) > 0 {
+		mediaDir = h.MediaDir()
+	}
+	h.eventLogMirrorMu.Lock()
+	if h.eventLogMirrorClosed {
+		h.eventLogMirrorMu.Unlock()
+		return
+	}
+	if h.eventLogMirrorCond == nil {
+		h.eventLogMirrorCond = sync.NewCond(&h.eventLogMirrorMu)
+	}
+	if !h.eventLogMirrorRunning {
+		h.eventLogMirrorRunning = true
+		done := make(chan struct{})
+		h.eventLogMirrorDone = done
+		go h.runEventLogMirrorWorker(done)
+	}
+	if len(h.eventLogMirrorPending) >= maxEventLogMirrorPending {
+		for i := range h.eventLogMirrorPending {
+			if h.eventLogMirrorPending[i].flushCh == nil {
+				h.eventLogMirrorPending = append(h.eventLogMirrorPending[:i], h.eventLogMirrorPending[i+1:]...)
+				break
+			}
+		}
+	}
+	h.eventLogMirrorPending = append(h.eventLogMirrorPending, eventLogMirrorJob{
+		bridge:      bridge,
+		msg:         msg,
+		recordMedia: recordMedia,
+		mediaDir:    mediaDir,
+	})
+	h.eventLogMirrorCond.Signal()
+	h.eventLogMirrorMu.Unlock()
+}
+
+// FlushEventLog waits until all EventLog mirror jobs enqueued prior to this
+// call have been written, or until ctx is canceled.
+func (h *Hub) FlushEventLog(ctx context.Context) error {
+	if h == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	h.eventLogMirrorMu.Lock()
+	if !h.eventLogMirrorRunning {
+		h.eventLogMirrorMu.Unlock()
+		return nil
+	}
+	ch := make(chan struct{})
+	h.eventLogMirrorPending = append(h.eventLogMirrorPending, eventLogMirrorJob{flushCh: ch})
+	h.eventLogMirrorCond.Signal()
+	h.eventLogMirrorMu.Unlock()
+	select {
+	case <-ch:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (h *Hub) runEventLogMirrorWorker(done chan struct{}) {
+	defer close(done)
+	var batch []eventLogMirrorJob
+	for {
+		h.eventLogMirrorMu.Lock()
+		for len(h.eventLogMirrorPending) == 0 && !h.eventLogMirrorClosed {
+			h.eventLogMirrorCond.Wait()
+		}
+		if len(h.eventLogMirrorPending) == 0 && h.eventLogMirrorClosed {
+			h.eventLogMirrorRunning = false
+			h.eventLogMirrorMu.Unlock()
+			return
+		}
+		batch = append(batch[:0], h.eventLogMirrorPending...)
+		h.eventLogMirrorPending = h.eventLogMirrorPending[:0]
+		h.eventLogMirrorMu.Unlock()
+
+		for _, job := range batch {
+			if job.flushCh != nil {
+				close(job.flushCh)
+				continue
+			}
+			if job.bridge == nil {
+				continue
+			}
+			evCtx, evCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			if _, _ = job.bridge.RecordMessage(evCtx, job.msg); job.recordMedia && len(job.msg.Media) > 0 && job.mediaDir != "" {
+				for _, m := range job.msg.Media {
+					_, _, _ = job.bridge.RecordMediaBlob(evCtx, job.mediaDir, m)
+				}
+			}
+			evCancel()
+		}
+	}
+}
+
+func (h *Hub) closeEventLogMirror() {
+	if h == nil {
+		return
+	}
+	h.eventLogMirrorMu.Lock()
+	if h.eventLogMirrorClosed {
+		h.eventLogMirrorMu.Unlock()
+		return
+	}
+	h.eventLogMirrorClosed = true
+	const maxShutdownDrain = 64
+	if len(h.eventLogMirrorPending) > maxShutdownDrain {
+		trimmed := make([]eventLogMirrorJob, 0, maxShutdownDrain)
+		for _, job := range h.eventLogMirrorPending {
+			if job.flushCh != nil {
+				close(job.flushCh)
+			}
+		}
+		start := len(h.eventLogMirrorPending) - maxShutdownDrain
+		for _, job := range h.eventLogMirrorPending[start:] {
+			if job.flushCh == nil {
+				trimmed = append(trimmed, job)
+			}
+		}
+		h.eventLogMirrorPending = trimmed
+	}
+	done := h.eventLogMirrorDone
+	if h.eventLogMirrorCond != nil {
+		h.eventLogMirrorCond.Broadcast()
+	}
+	h.eventLogMirrorMu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
 func (h *Hub) updateMessageMeta(msgID string, tools []string, durationMs int64, costUSD float64, inTok, outTok int, cacheToks ...int) {
 	if msgID == "" || h.store == nil {
 		return
@@ -251,11 +397,7 @@ func (h *Hub) updateMessageMeta(msgID string, tools []string, durationMs int64, 
 		return
 	}
 	h.InvalidateBotStatusCache(updated.BotID)
-	if bridge := h.EventLogBridge(); bridge != nil {
-		evCtx, evCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_, _ = bridge.RecordMessage(evCtx, updated)
-		evCancel()
-	}
+	h.enqueueEventLogMessage(updated, false)
 	h.broadcast(Event{Type: "message_updated", BotID: updated.BotID, Payload: updated})
 	h.notifyLocalSyncChange("messages", updated.ID)
 }
@@ -268,11 +410,7 @@ func (h *Hub) updateMessageTurnMeta(msgID string, meta state.MessageTurnMeta) {
 		return
 	}
 	h.InvalidateBotStatusCache(updated.BotID)
-	if bridge := h.EventLogBridge(); bridge != nil {
-		evCtx, evCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_, _ = bridge.RecordMessage(evCtx, updated)
-		evCancel()
-	}
+	h.enqueueEventLogMessage(updated, false)
 	h.broadcast(Event{Type: "message_updated", BotID: updated.BotID, Payload: updated})
 	h.notifyLocalSyncChange("messages", updated.ID)
 }

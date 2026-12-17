@@ -26,6 +26,7 @@ type configPersistFlusher struct {
 	projectRoot   string
 	timer         *time.Timer
 	coalesceDelay time.Duration
+	batchDepth    int
 	needsFsync    bool
 	closed        bool
 }
@@ -78,7 +79,6 @@ func (f *configPersistFlusher) flush() error {
 		return nil
 	}
 	f.execMu.Lock()
-	defer f.execMu.Unlock()
 	f.mu.Lock()
 	if f.timer != nil {
 		f.timer.Stop()
@@ -89,6 +89,7 @@ func (f *configPersistFlusher) flush() error {
 		f.needsFsync = false
 		cfgPath := f.cfgPath
 		f.mu.Unlock()
+		f.execMu.Unlock()
 		if needSync && cfgPath != "" {
 			return config.SyncFile(cfgPath)
 		}
@@ -99,6 +100,7 @@ func (f *configPersistFlusher) flush() error {
 	f.needsFsync = false
 	cfgPath, projectRoot := f.cfgPath, f.projectRoot
 	f.mu.Unlock()
+	defer f.execMu.Unlock()
 
 	if cfgPath == "" {
 		return nil
@@ -254,6 +256,56 @@ func (f *configPersistFlusher) updateRawNoSync(cfg *config.HubConfig, fn func(ra
 		return config.UpdateRaw(cfg, applyAll)
 	}
 	return config.UpdateRawNoSync(cfg, applyAll)
+}
+
+func (f *configPersistFlusher) beginBatch() {
+	if f == nil {
+		return
+	}
+	f.mu.Lock()
+	f.batchDepth++
+	f.mu.Unlock()
+}
+
+func (f *configPersistFlusher) endBatch() error {
+	if f == nil {
+		return nil
+	}
+	f.mu.Lock()
+	if f.batchDepth > 0 {
+		f.batchDepth--
+	}
+	shouldFlush := f.batchDepth == 0 && len(f.ops) > 0
+	f.mu.Unlock()
+	if shouldFlush {
+		return f.flushNoSync()
+	}
+	return nil
+}
+
+// updateRawFast persists a config mutation via atomic tmpfile+rename without
+// blocking on fsync. When called inside a beginBatch/endBatch scope (such as
+// multi-setting card apply), mutations are coalesced into a single disk write
+// at endBatch.
+func (f *configPersistFlusher) updateRawFast(cfg *config.HubConfig, fn func(raw *config.HubConfig) error) error {
+	if cfg == nil || cfg.ConfigPath == "" {
+		return nil
+	}
+	if f == nil {
+		return config.UpdateRawNoSync(cfg, fn)
+	}
+	f.mu.Lock()
+	if f.batchDepth > 0 && !f.closed {
+		f.cfgPath = cfg.ConfigPath
+		f.projectRoot = cfg.ProjectRoot
+		if fn != nil {
+			f.ops = append(f.ops, configPersistOp{fn: fn})
+		}
+		f.mu.Unlock()
+		return nil
+	}
+	f.mu.Unlock()
+	return f.updateRawNoSync(cfg, fn)
 }
 
 // validateConfigFileWritable performs a fast ~2us stat check on cfgPath to

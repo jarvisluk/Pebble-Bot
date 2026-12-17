@@ -384,6 +384,13 @@ type Hub struct {
 	durableStepDB                                                *durable.SQLiteStepStore
 	durableEventLog                                              *eventlog.Log
 	eventLogBridge                                               *state.EventLogBridge
+	eventLogBridgePtr                                            atomic.Pointer[state.EventLogBridge]
+	eventLogMirrorMu                                             sync.Mutex
+	eventLogMirrorCond                                           *sync.Cond
+	eventLogMirrorPending                                        []eventLogMirrorJob
+	eventLogMirrorRunning                                        bool
+	eventLogMirrorClosed                                         bool
+	eventLogMirrorDone                                           chan struct{}
 	durableOwnsLog                                               bool
 	durableStepLog                                               durable.StepLog
 	durableEngine                                                *durable.Engine

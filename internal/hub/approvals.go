@@ -51,7 +51,16 @@ type PendingApproval struct {
 }
 
 func (h *Hub) lookupTaskAttribution(taskID string) (alias, title, rippleID string) {
-	if h == nil || h.store == nil || taskID == "" {
+	if h == nil || taskID == "" {
+		return "", "", ""
+	}
+	h.tasksMu.Lock()
+	run := h.taskRuns[taskID]
+	h.tasksMu.Unlock()
+	if run != nil {
+		return run.alias, run.title, run.rippleID
+	}
+	if h.store == nil {
 		return "", "", ""
 	}
 	task, found, err := h.store.GetBotTask(taskID)
@@ -91,12 +100,14 @@ func (h *Hub) listQuestionsLocked(botID string) []PendingQuestion {
 		}
 		items = append(items, entry.item)
 	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].CreatedAt != items[j].CreatedAt {
-			return items[i].CreatedAt < items[j].CreatedAt
-		}
-		return items[i].ID < items[j].ID
-	})
+	if len(items) > 1 {
+		sort.Slice(items, func(i, j int) bool {
+			if items[i].CreatedAt != items[j].CreatedAt {
+				return items[i].CreatedAt < items[j].CreatedAt
+			}
+			return items[i].ID < items[j].ID
+		})
+	}
 	return items
 }
 func (h *Hub) ListQuestions(botID string) []PendingQuestion {
@@ -118,8 +129,12 @@ func (h *Hub) AskQuestionForTask(ctx context.Context, bot config.BotConfig, task
 	id, fields := newQuestionID(), make([]harness.QuestionField, len(req.Fields))
 	copy(fields, req.Fields)
 	entry := &pendingQuestionEntry{item: PendingQuestion{ID: id, BotID: bot.ID, BotName: bot.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID, DeviceID: deviceID, Title: req.Title, Fields: fields, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}, ch: make(chan harness.QuestionResponse, 1)}
+	var items []PendingQuestion
 	h.questionsMu.Lock()
 	h.questions[id] = entry
+	if taskID == "" {
+		items = h.listQuestionsLocked("")
+	}
 	h.questionsMu.Unlock()
 	if taskID != "" {
 		evPayload := map[string]any{"questionId": id, "title": req.Title, "deviceId": deviceID}
@@ -127,10 +142,10 @@ func (h *Hub) AskQuestionForTask(ctx context.Context, bot config.BotConfig, task
 		zzIf(taskTitle != "", func() { evPayload["taskTitle"] = taskTitle })
 		zzIf(rippleID != "", func() { evPayload["rippleId"] = rippleID })
 		h.setTaskWaitingState(taskID, bot.ID, state.TaskStatusWaitingQuestion, state.TaskEventQuestion, evPayload)
+		h.questionsMu.Lock()
+		items = h.listQuestionsLocked("")
+		h.questionsMu.Unlock()
 	}
-	h.questionsMu.Lock()
-	items := h.listQuestionsLocked("")
-	h.questionsMu.Unlock()
 	h.broadcastQuestions(items)
 	defer func() {
 		h.questionsMu.Lock()
@@ -257,12 +272,14 @@ func (h *Hub) listApprovalsLocked(botID string) []PendingApproval {
 		}
 		items = append(items, entry.item)
 	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].CreatedAt != items[j].CreatedAt {
-			return items[i].CreatedAt < items[j].CreatedAt
-		}
-		return items[i].ID < items[j].ID
-	})
+	if len(items) > 1 {
+		sort.Slice(items, func(i, j int) bool {
+			if items[i].CreatedAt != items[j].CreatedAt {
+				return items[i].CreatedAt < items[j].CreatedAt
+			}
+			return items[i].ID < items[j].ID
+		})
+	}
 	return items
 }
 func (h *Hub) ListApprovals(botID string) []PendingApproval {
@@ -457,8 +474,12 @@ func (h *Hub) RequestApprovalForTask(ctx context.Context, bot config.BotConfig, 
 	kind := req.Kind
 	zzIf(kind == "", func() { kind = harness.ClassifyToolKind(req.ToolName) })
 	entry := &pendingApprovalEntry{item: PendingApproval{ID: id, BotID: bot.ID, BotName: bot.Name, TaskID: taskID, TaskAlias: taskAlias, TaskTitle: taskTitle, RippleID: rippleID, DeviceID: deviceID, ToolName: req.ToolName, Kind: kind, Title: req.Title, Summary: req.Summary, RawInput: harness.SanitizePermissionInput(req.RawInput), Options: opts, Mode: mode, CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}, ch: make(chan harness.PermissionResponse, 1)}
+	var items []PendingApproval
 	h.approvalsMu.Lock()
 	h.approvals[id] = entry
+	if taskID == "" {
+		items = h.listApprovalsLocked("")
+	}
 	h.approvalsMu.Unlock()
 	if taskID != "" {
 		evPayload := map[string]any{"approvalId": id, "toolName": req.ToolName, "kind": kind, "title": req.Title, "summary": req.Summary, "deviceId": deviceID}
@@ -466,10 +487,10 @@ func (h *Hub) RequestApprovalForTask(ctx context.Context, bot config.BotConfig, 
 		zzIf(taskTitle != "", func() { evPayload["taskTitle"] = taskTitle })
 		zzIf(rippleID != "", func() { evPayload["rippleId"] = rippleID })
 		h.setTaskWaitingState(taskID, bot.ID, state.TaskStatusWaitingApproval, state.TaskEventApproval, evPayload)
+		h.approvalsMu.Lock()
+		items = h.listApprovalsLocked("")
+		h.approvalsMu.Unlock()
 	}
-	h.approvalsMu.Lock()
-	items := h.listApprovalsLocked("")
-	h.approvalsMu.Unlock()
 	h.broadcastApprovals(items)
 	defer func() {
 		h.approvalsMu.Lock()

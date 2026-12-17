@@ -98,9 +98,9 @@ func formatSettingValueSummary(val any) string {
 		return fmt.Sprintf("%v", v)
 	}
 }
-func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items []state.ChatCardSetting, overrides map[string]any) ([]state.ChatCardSetting, string, error) {
+func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items []state.ChatCardSetting, overrides map[string]any) (res []state.ChatCardSetting, summary string, mutatedBots bool, mutatedSettings bool, err error) {
 	if len(items) == 0 {
-		return nil, "", fmt.Errorf("card has no settings to apply")
+		return nil, "", false, false, fmt.Errorf("card has no settings to apply")
 	}
 	resolved := make([]state.ChatCardSetting, len(items))
 	copy(resolved, items)
@@ -182,7 +182,7 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 		item := &resolved[i]
 		spec, err := h.resolveCardSettingSpec(item.Key)
 		if err != nil {
-			return nil, "", err
+			return nil, "", false, false, err
 		}
 		rawVal, slot := item.Value, cardSettingSlotKey(*item)
 		if overrides != nil {
@@ -194,7 +194,7 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 		}
 		val, err := h.coerceAndValidateSettingValue(item.Key, spec, rawVal)
 		if err != nil {
-			return nil, "", err
+			return nil, "", false, false, err
 		}
 		item.Applied = val
 		targetBot := strings.TrimSpace(item.Target)
@@ -300,19 +300,19 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 	zzIf(hasDeskModel, func() { nextDeskModel = deskModelVal })
 	if hasDeskHarness && nextDeskHarness != "" {
 		if err := h.ValidateHarnessReady(ctx, nextDeskHarness); err != nil {
-			return nil, "", err
+			return nil, "", false, false, err
 		}
 	}
 	if (hasDeskHarness || hasDeskModel) && nextDeskModel != "" && nextDeskHarness != "" {
 		if err := h.ValidateModelForHarness(ctx, nextDeskHarness, nextDeskModel); err != nil {
-			return nil, "", err
+			return nil, "", false, false, err
 		}
 	}
 	curDefHarness := h.DefaultHarness()
 	nextDefHarness := curDefHarness
 	if hasDefHarness {
 		if err := h.ValidateHarnessReady(ctx, defHarnessVal); err != nil {
-			return nil, "", err
+			return nil, "", false, false, err
 		}
 		nextDefHarness = defHarnessVal
 	}
@@ -321,7 +321,7 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 	if hasDefModel {
 		if nextDefModel = defModelVal; nextDefModel != "" && nextDefHarness != "" {
 			if err := h.ValidateGlobalDefaultModel(ctx, nextDefHarness, nextDefModel); err != nil {
-				return nil, "", err
+				return nil, "", false, false, err
 			}
 		}
 	}
@@ -342,10 +342,10 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 				continue
 			}
 			if err := h.ValidateHarnessReady(ctx, k); err != nil {
-				return nil, "", err
+				return nil, "", false, false, err
 			}
 			if err := h.ValidateModelForHarness(ctx, k, v); err != nil {
-				return nil, "", err
+				return nil, "", false, false, err
 			}
 			nextPerHarness[k] = v
 		}
@@ -354,29 +354,29 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 		upd := botPatches[bid]
 		curBot, ok := h.GetBot(bid)
 		if !ok {
-			return nil, "", fmt.Errorf("bot %q not found: %w", bid, ErrBotNotFound)
+			return nil, "", false, false, fmt.Errorf("bot %q not found: %w", bid, ErrBotNotFound)
 		}
 		if _, err := h.ValidateBotUpdate(ctx, bid, *upd, true); err != nil {
-			return nil, "", err
+			return nil, "", false, false, err
 		}
 		effHarness := curBot.Harness
 		zzIf(upd.Harness != nil && *upd.Harness != "", func() { effHarness = *upd.Harness })
 		if upd.PermissionMode != nil && *upd.PermissionMode != "" {
 			if runner, err := h.registry.Get(effHarness); err == nil {
 				if caps := harness.CapabilitiesOf(runner); !caps.SupportsMode(*upd.PermissionMode) {
-					return nil, "", fmt.Errorf("harness %q does not support permission mode %q", effHarness, *upd.PermissionMode)
+					return nil, "", false, false, fmt.Errorf("harness %q does not support permission mode %q", effHarness, *upd.PermissionMode)
 				}
 			}
 		}
 	}
 	if globalSC != nil {
 		if err := config.ValidateSessionContextConfig(globalSC); err != nil {
-			return nil, "", err
+			return nil, "", false, false, err
 		}
 	}
 	if memPatch != nil {
 		if err := h.ValidateMemoryConfigPatch(*memPatch); err != nil {
-			return nil, "", err
+			return nil, "", false, false, err
 		}
 	}
 	hasRemoteNodePatch := false
@@ -384,12 +384,12 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 		np := nodePatches[nid]
 		if np.tier != nil {
 			if _, err := protocol.NormalizePriorityTier(*np.tier); err != nil {
-				return nil, "", err
+				return nil, "", false, false, err
 			}
 		}
 		if np.weight != nil {
 			if err := protocol.ValidatePriorityWeight(*np.weight); err != nil {
-				return nil, "", err
+				return nil, "", false, false, err
 			}
 		}
 		zzIf(nid != "", func() { hasRemoteNodePatch = true })
@@ -399,7 +399,7 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 		hasHook := h.remoteNodePriorityHook != nil
 		h.cardHooksMu.RUnlock()
 		if !hasHook {
-			return nil, "", fmt.Errorf("remote node priority unavailable")
+			return nil, "", false, false, fmt.Errorf("remote node priority unavailable")
 		}
 	}
 	if updatePatch != nil {
@@ -407,72 +407,98 @@ func (h *Hub) applyCardSettings(ctx context.Context, defaultBotID string, items 
 		hasHook := h.updateConfigHook != nil
 		h.cardHooksMu.RUnlock()
 		if !hasHook {
-			return nil, "", fmt.Errorf("update settings unavailable")
+			return nil, "", false, false, fmt.Errorf("update settings unavailable")
 		}
 	}
+	h.cfgPersist.beginBatch()
+	batchEnded := false
+	defer func() {
+		if !batchEnded {
+			_ = h.cfgPersist.endBatch()
+		}
+	}()
 	if hasDeskHarness || hasDeskModel {
 		if err := h.SetDesktopWorker(nextDeskHarness, nextDeskModel); err != nil {
-			return nil, "", err
+			return nil, "", false, false, err
 		}
+		mutatedSettings = true
 	}
 	if hasDefHarness {
 		if err := h.SetDefaultHarness(nextDefHarness); err != nil {
-			return nil, "", err
+			return nil, "", false, false, err
 		}
+		mutatedSettings = true
+		mutatedBots = true
 	}
 	if hasDefPerm {
 		if err := h.SetDefaultPermissionMode(defPermVal); err != nil {
-			return nil, "", err
+			return nil, "", false, false, err
 		}
+		mutatedSettings = true
+		mutatedBots = true
 	}
 	if hasDefRunningMode {
 		if err := h.SetDefaultRunningSendMode(defRunningModeVal); err != nil {
-			return nil, "", err
+			return nil, "", false, false, err
 		}
+		mutatedSettings = true
+		mutatedBots = true
 	}
 	if hasDefModel || len(defPerHarness) > 0 {
 		if err := h.SetDefaultModels(nextDefModel, nextPerHarness); err != nil {
-			return nil, "", err
+			return nil, "", false, false, err
 		}
+		mutatedSettings = true
+		mutatedBots = true
 	}
 	for _, bid := range botOrder {
 		if _, err := h.UpdateBot(bid, *botPatches[bid]); err != nil {
-			return nil, "", err
+			return nil, "", false, false, err
 		}
+		mutatedBots = true
 	}
 	if globalSC != nil {
 		if err := h.SetSessionContextConfig(globalSC); err != nil {
-			return nil, "", err
+			return nil, "", false, false, err
 		}
+		mutatedSettings = true
 	}
 	if memPatch != nil {
 		if err := h.SetMemoryConfig(*memPatch); err != nil {
-			return nil, "", err
+			return nil, "", false, false, err
 		}
+		mutatedSettings = true
 	}
 	for _, nid := range nodeOrder {
 		if np := nodePatches[nid]; nid == "" {
 			if err := h.SetNodePriority(np.tier, np.weight); err != nil {
-				return nil, "", err
+				return nil, "", false, false, err
 			}
 		} else {
 			if err := h.applyRemoteNodePriority(nid, np.tier, np.weight); err != nil {
-				return nil, "", err
+				return nil, "", false, false, err
 			}
 		}
+		mutatedSettings = true
 	}
 	if hasUserMD {
 		if err := h.SetSharedUserMD(userMDVal); err != nil {
-			return nil, "", err
+			return nil, "", false, false, err
 		}
+		mutatedSettings = true
 	}
 	if updatePatch != nil {
 		if err := h.applyUpdateConfigPatch(*updatePatch); err != nil {
-			return nil, "", err
+			return nil, "", false, false, err
 		}
+		mutatedSettings = true
 	}
-	summary := buildAppliedSettingsSummary(resolved)
-	return resolved, summary, nil
+	batchEnded = true
+	if flushErr := h.cfgPersist.endBatch(); flushErr != nil {
+		return nil, "", false, false, fmt.Errorf("save config: %w", flushErr)
+	}
+	summary = buildAppliedSettingsSummary(resolved)
+	return resolved, summary, mutatedBots, mutatedSettings, nil
 }
 func applyMemorySettingPatch(mp *MemoryConfigPatch, key string, val any) {
 	switch key {

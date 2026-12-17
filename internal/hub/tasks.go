@@ -116,6 +116,7 @@ type taskFollowUp struct {
 }
 type activeTaskRun struct {
 	taskID, botID, kind, deviceID string
+	alias, title, rippleID        string
 	hop                           int
 	cancel                        context.CancelFunc
 	done                          chan struct{}
@@ -965,7 +966,11 @@ func (h *Hub) registerTaskRunLocked(task state.BotTask, hop int, req TaskSpawnRe
 		baseCtx = context.Background()
 	}
 	_, cancel := context.WithCancel(baseCtx)
-	run := &activeTaskRun{taskID: task.ID, botID: task.BotID, kind: task.Kind, deviceID: task.DeviceID, hop: hop, cancel: cancel, done: make(chan struct{}), req: req}
+	run := &activeTaskRun{
+		taskID: task.ID, botID: task.BotID, kind: task.Kind, deviceID: task.DeviceID,
+		alias: strings.TrimSpace(task.Alias), title: strings.TrimSpace(task.Title), rippleID: strings.TrimSpace(task.RippleID),
+		hop: hop, cancel: cancel, done: make(chan struct{}), req: req,
+	}
 	if h.taskRuns == nil {
 		h.taskRuns = make(map[string]*activeTaskRun)
 	}

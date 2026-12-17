@@ -98,6 +98,7 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS idx_messages_session_turn    ON messages(session_id, turn, id);
 CREATE INDEX IF NOT EXISTS idx_messages_bot_id          ON messages(bot_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_bot_created     ON messages(bot_id, created_at DESC, id DESC) WHERE role != 'internal';
+CREATE INDEX IF NOT EXISTS idx_messages_bot_stage       ON messages(bot_id, created_at DESC, id DESC) WHERE role = 'stage';
 CREATE INDEX IF NOT EXISTS idx_messages_session_created ON messages(session_id, created_at DESC, id DESC);
 CREATE TRIGGER IF NOT EXISTS messages_norm_ts_ai AFTER INSERT ON messages
 WHEN LENGTH(new.created_at) != 30 OR SUBSTR(new.created_at, 20, 1) != '.' OR SUBSTR(new.created_at, 30, 1) != 'Z'

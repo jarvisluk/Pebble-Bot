@@ -79,7 +79,7 @@ func (h *Hub) SetNodePriority(tier *string, weight *int) error {
 		nextWeight = 0
 	}
 	if h.cfg.ConfigPath != "" {
-		if err := h.cfgPersist.updateRawSync(
+		if err := h.cfgPersist.updateRawFast(
 			h.cfg,
 			func(raw *config.HubConfig) error {
 				if raw.Node == nil {
@@ -152,7 +152,7 @@ func (h *Hub) SetDefaultHarness(harness string) error {
 	}
 	h.lanesMu.Lock()
 	if h.cfg.ConfigPath != "" {
-		if err := h.cfgPersist.updateRawSync(h.cfg, func(raw *config.HubConfig) error {
+		if err := h.cfgPersist.updateRawFast(h.cfg, func(raw *config.HubConfig) error {
 			raw.DefaultHarness = harness
 			return nil
 		}); err != nil {
@@ -284,7 +284,7 @@ func (h *Hub) SetDefaultModels(defaultModel string, perHarness map[string]string
 	h.lanesMu.Lock()
 	prevDefault, prevModels := h.cfg.DefaultModel, h.cfg.DefaultModels
 	if h.cfg.ConfigPath != "" {
-		if err := h.cfgPersist.updateRawSync(
+		if err := h.cfgPersist.updateRawFast(
 			h.cfg,
 			func(raw *config.HubConfig) error {
 				if !(defaultModel == prevDefault && config.ContainsEnvRef(raw.DefaultModel)) {
@@ -477,7 +477,7 @@ func (h *Hub) SetDesktopWorker(harnessKind, model string) error {
 	h.lanesMu.Lock()
 	defer h.lanesMu.Unlock()
 	if prevExpandedModel := h.cfg.DesktopModel; h.cfg.ConfigPath != "" {
-		if err := h.cfgPersist.updateRawSync(
+		if err := h.cfgPersist.updateRawFast(
 			h.cfg,
 			func(raw *config.HubConfig) error {
 				if raw.DesktopHarness = harnessKind; model == prevExpandedModel && config.ContainsEnvRef(raw.DesktopModel) {

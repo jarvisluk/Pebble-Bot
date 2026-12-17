@@ -218,7 +218,7 @@ func (h *Hub) SelectNextStep(ctx context.Context, msgID, optionID, source string
 	card.SelectedLabel = chosen.Label
 	card.SelectedAt = time.Now().UTC().Format(time.RFC3339)
 
-	updated, err := h.store.UpdateMessageNextSteps(msg.ID, &card)
+	updated, err := h.store.UpdateMessageNextStepsWithBase(msg, &card)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return state.ChatMessage{}, false, ErrNextStepNotFound
@@ -226,11 +226,7 @@ func (h *Hub) SelectNextStep(ctx context.Context, msgID, optionID, source string
 		return state.ChatMessage{}, false, err
 	}
 	h.broadcast(Event{Type: "message_updated", BotID: updated.BotID, Payload: updated})
-	if bridge := h.EventLogBridge(); bridge != nil {
-		evCtx, evCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_, _ = bridge.RecordMessage(evCtx, updated)
-		evCancel()
-	}
+	h.enqueueEventLogMessage(updated, false)
 	h.notifyLocalSyncChange("messages", updated.ID)
 
 	if source == "" {

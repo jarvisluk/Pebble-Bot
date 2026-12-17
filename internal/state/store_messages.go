@@ -238,6 +238,8 @@ func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
 		}
 	}
 	s.appendToHistoryIndex(rowID, msg)
+	s.recordStageCardCache(msg)
+	s.recordInteractiveMsgCache(msg)
 	s.bumpBotMessageAppendVersion(msg.BotID)
 	if summary != "" {
 		s.activeSessionCache.bump()
@@ -441,17 +443,97 @@ func (s *Store) UpdateMessageRotation(msgUID string, rec ContextRotationRecord) 
 	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil
 }
+const maxInteractiveMsgCacheEntries = 2048
+
+func cloneInteractiveChatMessage(msg ChatMessage) ChatMessage {
+	if msg.Card != nil {
+		cp := *msg.Card
+		if len(msg.Card.Fields) > 0 {
+			cp.Fields = append([]ChatCardField(nil), msg.Card.Fields...)
+		}
+		if len(msg.Card.Settings) > 0 {
+			cp.Settings = append([]ChatCardSetting(nil), msg.Card.Settings...)
+		}
+		if len(msg.Card.Options) > 0 {
+			cp.Options = append([]ChatCardOption(nil), msg.Card.Options...)
+		}
+		if len(msg.Card.Actions) > 0 {
+			cp.Actions = append([]ChatCardAction(nil), msg.Card.Actions...)
+		}
+		msg.Card = &cp
+	}
+	if msg.NextSteps != nil {
+		cp := *msg.NextSteps
+		if len(msg.NextSteps.Options) > 0 {
+			cp.Options = append([]NextStepOption(nil), msg.NextSteps.Options...)
+		}
+		msg.NextSteps = &cp
+	}
+	return msg
+}
+
+func (s *Store) recordInteractiveMsgCache(msg ChatMessage) {
+	if s == nil || msg.ID == "" || (msg.Card == nil && msg.NextSteps == nil) {
+		return
+	}
+	cp := cloneInteractiveChatMessage(msg)
+	s.interactiveMsgMu.Lock()
+	if s.interactiveMsgCache == nil {
+		s.interactiveMsgCache = make(map[string]ChatMessage, 64)
+	} else if len(s.interactiveMsgCache) >= maxInteractiveMsgCacheEntries {
+		clear(s.interactiveMsgCache)
+	}
+	s.interactiveMsgCache[msg.ID] = cp
+	s.interactiveMsgMu.Unlock()
+}
+
+func (s *Store) clearInteractiveMsgCache(botID string) {
+	if s == nil {
+		return
+	}
+	botID = strings.TrimSpace(botID)
+	s.interactiveMsgMu.Lock()
+	defer s.interactiveMsgMu.Unlock()
+	if s.interactiveMsgCache == nil {
+		return
+	}
+	if botID == "" {
+		clear(s.interactiveMsgCache)
+		return
+	}
+	for id, m := range s.interactiveMsgCache {
+		if m.BotID == botID {
+			delete(s.interactiveMsgCache, id)
+		}
+	}
+}
+
 func (s *Store) GetMessageByUID(msgUID string) (ChatMessage, bool, error) {
-	if s == nil || s.reader() == nil || strings.TrimSpace(msgUID) == "" {
+	msgUID = strings.TrimSpace(msgUID)
+	if s == nil || s.reader() == nil || msgUID == "" {
 		return ChatMessage{}, false, nil
 	}
-	row := s.reader().QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, msgUID)
+	s.interactiveMsgMu.RLock()
+	cached, ok := s.interactiveMsgCache[msgUID]
+	s.interactiveMsgMu.RUnlock()
+	if ok {
+		return cloneInteractiveChatMessage(cached), true, nil
+	}
+	var row *sql.Row
+	if s.stmtGetMessageByUID != nil {
+		row = s.stmtGetMessageByUID.QueryRow(msgUID)
+	} else {
+		row = s.reader().QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, msgUID)
+	}
 	msg, err := scanMessageRow(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ChatMessage{}, false, nil
 		}
 		return ChatMessage{}, false, err
+	}
+	if msg.Card != nil || msg.NextSteps != nil {
+		s.recordInteractiveMsgCache(msg)
 	}
 	return msg, true, nil
 }
@@ -463,7 +545,12 @@ func (s *Store) UpdateMessageCard(msgUID string, card ChatCard) (ChatMessage, bo
 	if err != nil {
 		return ChatMessage{}, false, err
 	}
-	res, err := s.db.Exec(`UPDATE messages SET card_json = ? WHERE msg_uid = ?`, string(b), msgUID)
+	var res sql.Result
+	if s.stmtUpdateMessageCard != nil {
+		res, err = s.stmtUpdateMessageCard.Exec(string(b), msgUID)
+	} else {
+		res, err = s.db.Exec(`UPDATE messages SET card_json = ? WHERE msg_uid = ?`, string(b), msgUID)
+	}
 	if err != nil {
 		return ChatMessage{}, false, err
 	}
@@ -482,9 +569,45 @@ func (s *Store) UpdateMessageCard(msgUID string, card ChatCard) (ChatMessage, bo
 		}
 		return ChatMessage{}, false, err
 	}
+	s.recordInteractiveMsgCache(msg)
 	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil
 }
+
+// UpdateMessageCardWithBase persists card_json using the already-loaded base
+// message, avoiding a redundant 30-column SELECT and JSON re-unmarshal.
+func (s *Store) UpdateMessageCardWithBase(base ChatMessage, card ChatCard) (ChatMessage, bool, error) {
+	msgUID := strings.TrimSpace(base.ID)
+	if s == nil || s.db == nil || msgUID == "" {
+		return ChatMessage{}, false, nil
+	}
+	b, err := json.Marshal(card)
+	if err != nil {
+		return ChatMessage{}, false, err
+	}
+	var res sql.Result
+	if s.stmtUpdateMessageCard != nil {
+		res, err = s.stmtUpdateMessageCard.Exec(string(b), msgUID)
+	} else {
+		res, err = s.db.Exec(`UPDATE messages SET card_json = ? WHERE msg_uid = ?`, string(b), msgUID)
+	}
+	if err != nil {
+		return ChatMessage{}, false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return ChatMessage{}, false, err
+	}
+	if affected == 0 {
+		return ChatMessage{}, false, nil
+	}
+	cardCopy := card
+	base.Card = &cardCopy
+	s.recordInteractiveMsgCache(base)
+	s.bumpBotMessageVersion(base.BotID)
+	return base, true, nil
+}
+
 func (s *Store) UpdateMessageNextSteps(msgUID string, card *NextStepCard) (ChatMessage, error) {
 	if s == nil || s.db == nil || strings.TrimSpace(msgUID) == "" {
 		return ChatMessage{}, sql.ErrNoRows
@@ -497,7 +620,15 @@ func (s *Store) UpdateMessageNextSteps(msgUID string, card *NextStepCard) (ChatM
 		}
 		nextStepsJSON = string(b)
 	}
-	res, err := s.db.Exec(`UPDATE messages SET next_steps_json = ? WHERE msg_uid = ?`, nextStepsJSON, msgUID)
+	var (
+		res sql.Result
+		err error
+	)
+	if s.stmtUpdateMessageNextSteps != nil {
+		res, err = s.stmtUpdateMessageNextSteps.Exec(nextStepsJSON, msgUID)
+	} else {
+		res, err = s.db.Exec(`UPDATE messages SET next_steps_json = ? WHERE msg_uid = ?`, nextStepsJSON, msgUID)
+	}
 	if err != nil {
 		return ChatMessage{}, err
 	}
@@ -513,19 +644,177 @@ func (s *Store) UpdateMessageNextSteps(msgUID string, card *NextStepCard) (ChatM
 	if err != nil {
 		return ChatMessage{}, err
 	}
+	s.recordInteractiveMsgCache(msg)
 	s.bumpBotMessageVersion(msg.BotID)
 	return msg, nil
 }
+
+// UpdateMessageNextStepsWithBase persists next_steps_json using the already-loaded
+// base message, avoiding a redundant 30-column SELECT and JSON re-unmarshal.
+func (s *Store) UpdateMessageNextStepsWithBase(base ChatMessage, card *NextStepCard) (ChatMessage, error) {
+	msgUID := strings.TrimSpace(base.ID)
+	if s == nil || s.db == nil || msgUID == "" {
+		return ChatMessage{}, sql.ErrNoRows
+	}
+	nextStepsJSON := ""
+	if card != nil {
+		b, err := json.Marshal(card)
+		if err != nil {
+			return ChatMessage{}, err
+		}
+		nextStepsJSON = string(b)
+	}
+	var (
+		res sql.Result
+		err error
+	)
+	if s.stmtUpdateMessageNextSteps != nil {
+		res, err = s.stmtUpdateMessageNextSteps.Exec(nextStepsJSON, msgUID)
+	} else {
+		res, err = s.db.Exec(`UPDATE messages SET next_steps_json = ? WHERE msg_uid = ?`, nextStepsJSON, msgUID)
+	}
+	if err != nil {
+		return ChatMessage{}, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return ChatMessage{}, err
+	}
+	if affected == 0 {
+		return ChatMessage{}, sql.ErrNoRows
+	}
+	if card != nil {
+		cp := *card
+		base.NextSteps = &cp
+	} else {
+		base.NextSteps = nil
+	}
+	s.recordInteractiveMsgCache(base)
+	s.bumpBotMessageVersion(base.BotID)
+	return base, nil
+}
+
+const maxStageCardCacheEntries = 4096
+
+func cloneStageChatMessage(msg ChatMessage) ChatMessage {
+	if msg.Stage != nil {
+		st := *msg.Stage
+		msg.Stage = &st
+	}
+	return msg
+}
+
+func (s *Store) recordStageCardCache(msg ChatMessage) {
+	if s == nil || msg.Role != "stage" || msg.Stage == nil {
+		return
+	}
+	botID := strings.TrimSpace(msg.BotID)
+	taskID := strings.TrimSpace(msg.Stage.TaskID)
+	if botID == "" || taskID == "" {
+		return
+	}
+	key := stageCardCacheKey{botID: botID, taskID: taskID}
+	cp := cloneStageChatMessage(msg)
+	s.stageCardMu.Lock()
+	if s.stageCardCache == nil {
+		s.stageCardCache = make(map[stageCardCacheKey]stageCardCacheEntry, 32)
+	} else if len(s.stageCardCache) >= maxStageCardCacheEntries {
+		clear(s.stageCardCache)
+	}
+	s.stageCardCache[key] = stageCardCacheEntry{msg: cp}
+	s.stageCardMu.Unlock()
+}
+
+func (s *Store) clearStageCardCache(botID string) {
+	if s == nil {
+		return
+	}
+	botID = strings.TrimSpace(botID)
+	s.stageCardMu.Lock()
+	defer s.stageCardMu.Unlock()
+	if s.stageCardCache == nil {
+		return
+	}
+	if botID == "" {
+		clear(s.stageCardCache)
+		return
+	}
+	for k := range s.stageCardCache {
+		if k.botID == botID {
+			delete(s.stageCardCache, k)
+		}
+	}
+}
+
 func (s *Store) UpdateTaskStageCard(botID, taskID, subtitle string) (ChatMessage, bool, error) {
 	botID, taskID, subtitle = strings.TrimSpace(botID), strings.TrimSpace(taskID), strings.TrimSpace(subtitle)
 	if s == nil || s.db == nil || botID == "" || taskID == "" || subtitle == "" {
 		return ChatMessage{}, false, nil
 	}
+	key := stageCardCacheKey{botID: botID, taskID: taskID}
+	s.stageCardMu.RLock()
+	entry, cached := s.stageCardCache[key]
+	s.stageCardMu.RUnlock()
+	if cached {
+		if entry.missing {
+			return ChatMessage{}, false, nil
+		}
+		if entry.msg.Stage != nil && strings.TrimSpace(entry.msg.Stage.Subtitle) == subtitle {
+			return ChatMessage{}, false, nil
+		}
+		if entry.msg.ID != "" && entry.msg.Stage != nil && strings.TrimSpace(entry.msg.Stage.TaskID) == taskID {
+			ref := *entry.msg.Stage
+			ref.Subtitle = subtitle
+			b, err := json.Marshal(ref)
+			if err != nil {
+				return ChatMessage{}, false, err
+			}
+			var res sql.Result
+			if s.stmtUpdateMessageStage != nil {
+				res, err = s.stmtUpdateMessageStage.Exec(string(b), entry.msg.ID)
+			} else {
+				res, err = s.db.Exec(`UPDATE messages SET stage_json = ? WHERE msg_uid = ?`, string(b), entry.msg.ID)
+			}
+			if err != nil {
+				return ChatMessage{}, false, err
+			}
+			if affected, aerr := res.RowsAffected(); aerr != nil || affected == 0 {
+				s.stageCardMu.Lock()
+				delete(s.stageCardCache, key)
+				s.stageCardMu.Unlock()
+				return ChatMessage{}, false, aerr
+			}
+			updated := cloneStageChatMessage(entry.msg)
+			updated.Stage = &ref
+			s.stageCardMu.Lock()
+			if s.stageCardCache != nil {
+				s.stageCardCache[key] = stageCardCacheEntry{msg: cloneStageChatMessage(updated)}
+			}
+			s.stageCardMu.Unlock()
+			s.bumpBotMessageVersion(updated.BotID)
+			return updated, true, nil
+		}
+	}
+
 	likePattern := `%"taskId":"` + taskID + `"%`
 	var msgUID, stageJSON string
-	err := s.db.QueryRow(`SELECT msg_uid, stage_json FROM messages WHERE bot_id = ? AND role = 'stage' AND stage_json LIKE ? ORDER BY created_at DESC, id DESC LIMIT 1`, botID, likePattern).Scan(&msgUID, &stageJSON)
+	var row *sql.Row
+	if s.stmtFindTaskStageCard != nil {
+		row = s.stmtFindTaskStageCard.QueryRow(botID, likePattern)
+	} else {
+		row = s.db.QueryRow(`SELECT msg_uid, stage_json FROM messages WHERE bot_id = ? AND role = 'stage' AND stage_json LIKE ? ORDER BY created_at DESC, id DESC LIMIT 1`, botID, likePattern)
+	}
+	err := row.Scan(&msgUID, &stageJSON)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
+			s.stageCardMu.Lock()
+			if s.stageCardCache == nil {
+				s.stageCardCache = make(map[stageCardCacheKey]stageCardCacheEntry, 32)
+			} else if len(s.stageCardCache) >= maxStageCardCacheEntries {
+				clear(s.stageCardCache)
+			}
+			s.stageCardCache[key] = stageCardCacheEntry{missing: true}
+			s.stageCardMu.Unlock()
 			return ChatMessage{}, false, nil
 		}
 		return ChatMessage{}, false, err
@@ -534,7 +823,13 @@ func (s *Store) UpdateTaskStageCard(botID, taskID, subtitle string) (ChatMessage
 	if err := json.Unmarshal([]byte(stageJSON), &ref); err != nil {
 		return ChatMessage{}, false, nil
 	}
-	if strings.TrimSpace(ref.TaskID) != taskID || strings.TrimSpace(ref.Subtitle) == subtitle {
+	if strings.TrimSpace(ref.TaskID) != taskID {
+		return ChatMessage{}, false, nil
+	}
+	if strings.TrimSpace(ref.Subtitle) == subtitle {
+		if msg, ok, gerr := s.GetMessageByUID(msgUID); gerr == nil && ok {
+			s.recordStageCardCache(msg)
+		}
 		return ChatMessage{}, false, nil
 	}
 	ref.Subtitle = subtitle
@@ -542,21 +837,27 @@ func (s *Store) UpdateTaskStageCard(botID, taskID, subtitle string) (ChatMessage
 	if err != nil {
 		return ChatMessage{}, false, err
 	}
-	res, err := s.db.Exec(`UPDATE messages SET stage_json = ? WHERE msg_uid = ?`, string(b), msgUID)
+	var res sql.Result
+	if s.stmtUpdateMessageStage != nil {
+		res, err = s.stmtUpdateMessageStage.Exec(string(b), msgUID)
+	} else {
+		res, err = s.db.Exec(`UPDATE messages SET stage_json = ? WHERE msg_uid = ?`, string(b), msgUID)
+	}
 	if err != nil {
 		return ChatMessage{}, false, err
 	}
 	if affected, aerr := res.RowsAffected(); aerr != nil || affected == 0 {
 		return ChatMessage{}, false, aerr
 	}
-	row := s.db.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, msgUID)
-	msg, err := scanMessageRow(row)
+	msgRow := s.db.QueryRow(`SELECT `+messageSelectCols+` FROM messages WHERE msg_uid = ? LIMIT 1`, msgUID)
+	msg, err := scanMessageRow(msgRow)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ChatMessage{}, false, nil
 		}
 		return ChatMessage{}, false, err
 	}
+	s.recordStageCardCache(msg)
 	s.bumpBotMessageVersion(msg.BotID)
 	return msg, true, nil
 }

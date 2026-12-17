@@ -147,6 +147,15 @@ type Store struct {
 	taskDelivCnt                                  int64
 	taskDelivVer                                  uint64
 	stmtInsertMessage, stmtTouchSession           *sql.Stmt
+	stmtGetMessageByUID                           *sql.Stmt
+	stmtUpdateMessageCard                         *sql.Stmt
+	stmtUpdateMessageNextSteps                    *sql.Stmt
+	stmtUpdateMessageStage                        *sql.Stmt
+	stmtFindTaskStageCard                         *sql.Stmt
+	stageCardMu                                   sync.RWMutex
+	stageCardCache                                map[stageCardCacheKey]stageCardCacheEntry
+	interactiveMsgMu                              sync.RWMutex
+	interactiveMsgCache                           map[string]ChatMessage
 	histIdxMu                                     sync.RWMutex
 	histIdx                                       *historySearchIndex
 	histIdxOverflow                               bool
@@ -167,6 +176,16 @@ type Store struct {
 	scopedTokenCache                              versionedCache[string, optVal[BotScopedTokenRecord]]
 	vaultAuditWrites                              atomic.Uint64
 	vaultRecVer                                   atomic.Uint64
+}
+
+type stageCardCacheKey struct {
+	botID  string
+	taskID string
+}
+
+type stageCardCacheEntry struct {
+	missing bool
+	msg     ChatMessage
 }
 
 func NewStore(filePath string) (*Store, error) {
@@ -207,6 +226,11 @@ func NewStore(filePath string) (*Store, error) {
 		    last_active_at = ?
 		WHERE id = ?
 	`)
+	s.stmtGetMessageByUID, _ = s.reader().Prepare(`SELECT ` + messageSelectCols + ` FROM messages WHERE msg_uid = ? LIMIT 1`)
+	s.stmtUpdateMessageCard, _ = db.Prepare(`UPDATE messages SET card_json = ? WHERE msg_uid = ?`)
+	s.stmtUpdateMessageNextSteps, _ = db.Prepare(`UPDATE messages SET next_steps_json = ? WHERE msg_uid = ?`)
+	s.stmtUpdateMessageStage, _ = db.Prepare(`UPDATE messages SET stage_json = ? WHERE msg_uid = ?`)
+	s.stmtFindTaskStageCard, _ = db.Prepare(`SELECT msg_uid, stage_json FROM messages WHERE bot_id = ? AND role = 'stage' AND stage_json LIKE ? ORDER BY created_at DESC, id DESC LIMIT 1`)
 	return s, nil
 }
 func (s *Store) reader() *sql.DB {
@@ -237,14 +261,28 @@ func (s *Store) Close() error {
 	}
 	s.closed = true
 	s.invalidateHistoryIndex()
-	if s.stmtInsertMessage != nil {
-		_ = s.stmtInsertMessage.Close()
-		s.stmtInsertMessage = nil
+	s.clearStageCardCache("")
+	s.clearInteractiveMsgCache("")
+	for _, stmt := range []*sql.Stmt{
+		s.stmtInsertMessage,
+		s.stmtTouchSession,
+		s.stmtGetMessageByUID,
+		s.stmtUpdateMessageCard,
+		s.stmtUpdateMessageNextSteps,
+		s.stmtUpdateMessageStage,
+		s.stmtFindTaskStageCard,
+	} {
+		if stmt != nil {
+			_ = stmt.Close()
+		}
 	}
-	if s.stmtTouchSession != nil {
-		_ = s.stmtTouchSession.Close()
-		s.stmtTouchSession = nil
-	}
+	s.stmtInsertMessage = nil
+	s.stmtTouchSession = nil
+	s.stmtGetMessageByUID = nil
+	s.stmtUpdateMessageCard = nil
+	s.stmtUpdateMessageNextSteps = nil
+	s.stmtUpdateMessageStage = nil
+	s.stmtFindTaskStageCard = nil
 	var readErr, writeErr error
 	if s.readDB != nil {
 		readErr = s.readDB.Close()
