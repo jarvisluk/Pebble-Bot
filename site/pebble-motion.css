@@ -1,6 +1,17 @@
 /* GENERATED FROM pebble-kit/sdk/web/pebble-motion.css
  * DO NOT EDIT DIRECTLY — run pebble-kit/scripts/sync-stage-chrome.sh to update. */
 
+/* Canonical Pebble Motion System tokens & keyframes aligned with DESIGN.md §8,
+ * PebbleMotion.swift (Apple), and PebbleMotion.kt (Android).
+ *
+ * Duration & easing semantics:
+ * - --dur-fast    (150ms): micro tactile feedback, copy confirmation, icon swaps
+ * - --dur-view    (220ms): view/tab switch, milestone state change, message reveal
+ * - --dur-panel   (250ms): Stage chrome & sidebar collapse, drawers, detail panels
+ * - --dur-sheet   (340ms): depth transitions, connect progress fill, first-frame reveal
+ * - --dur-ambient (1800ms): ambient shimmer / text sheen (paused when hidden or reduced)
+ */
+
 :root {
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-sheet-in: cubic-bezier(0.16, 1, 0.3, 1);
@@ -19,7 +30,8 @@
   }
 }
 
-html[data-theme="dark"] {
+html[data-theme="dark"],
+:root[data-theme="dark"] {
   --stage-connect: #7CB0E4;
 }
 
@@ -34,10 +46,10 @@ html[data-theme="dark"] {
 
 @keyframes pebble-copy-pop {
   0% {
-    transform: scale(1);
+    transform: scale(0.95);
   }
-  45% {
-    transform: scale(0.94);
+  60% {
+    transform: scale(1.04);
   }
   100% {
     transform: scale(1);
@@ -47,7 +59,7 @@ html[data-theme="dark"] {
 @keyframes pebble-sas-enter {
   from {
     opacity: 0;
-    transform: translateY(6px) scale(0.98);
+    transform: translateY(6px) scale(0.92);
   }
   to {
     opacity: 1;
@@ -57,19 +69,24 @@ html[data-theme="dark"] {
 
 @keyframes pebble-connect-shimmer {
   0% {
-    transform: translateX(-110%);
+    transform: translateX(-120%);
   }
   100% {
-    transform: translateX(260%);
+    transform: translateX(320%);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :root {
-    --dur-fast: 0.01ms;
-    --dur-view: 0.01ms;
-    --dur-panel: 0.01ms;
-    --dur-sheet: 0.01ms;
-    --dur-ambient: 0.01ms;
+  .pebble-motion-fade,
+  .pebble-motion-copy-pop,
+  .pebble-motion-sas-digit,
+  .pebble-motion-shimmer,
+  [data-pebble-motion] {
+    animation: none;
+    transition: none;
+  }
+
+  .pebble-motion-shimmer {
+    opacity: 0;
   }
 }
