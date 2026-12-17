@@ -92,7 +92,7 @@ extension SettingsContextTab {
                 if let sublabel, !sublabel.isEmpty { Text(sublabel).font(AppFont.font(.caption)).monospacedDigit().foregroundStyle(p.mute).lineLimit(1) }
             }
             Text(label).font(AppFont.font(.caption)).foregroundStyle(p.mute).lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1).minimumScaleFactor(0.85)
-        }.padding(.horizontal, 12).padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading).background(p.s1, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }.padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading)
     }
     @ViewBuilder private func recentRotationRow(_ rot: ContextRotationRecord) -> some View {
         let botName = hub.bots.first(where: { $0.id == rot.botId })?.displayName ?? rot.botId; let saved = rot.effectiveSavedTokens; let timeStr = formatShortTime(rot.createdAt)

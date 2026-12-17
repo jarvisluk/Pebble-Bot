@@ -94,7 +94,7 @@ struct ProjectDetailSection: View {
                             .buttonStyle(.bordered).controlSize(platformControlSize).accessibilityLabel(hub.t("projectCopySha"))
                             Text(delta).font(AppFont.font(.caption, design: .monospaced)).foregroundStyle(p.text2); Spacer(); Button { triggerCopy(nodeRow.fullRef, toastKey: "projectRefCopied") } label: { Image(systemName: "doc.on.doc").font(AppFont.font(.caption)).hubTouchTarget() }.buttonStyle(.borderless).accessibilityLabel(hub.t("projectCopyRef")).help(hub.t("projectCopyRef"))
                         }
-                    }.padding(8).background(p.s1, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }.padding(.vertical, 4)
                 } else {
                     HStack(spacing: 10) {
                         Text(ProjectUI.nodeDisplayName(nodeRow.nodeId, hub: hub)).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).frame(minWidth: 100, alignment: .leading).lineLimit(1)

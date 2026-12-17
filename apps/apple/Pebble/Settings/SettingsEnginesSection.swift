@@ -104,7 +104,7 @@ struct DeviceHarnessesSection: View {
                             Text(stateStr).font(AppFont.font(.caption)).foregroundStyle(item.state == "done" || item.state == "already_installed" ? p.sageInk : item.state == "error" ? p.danger : .secondary).lineLimit(2).multilineTextAlignment(.trailing)
                         }
                     }
-                }.padding(8).background(p.s1, in: RoundedRectangle(cornerRadius: 8))
+                }.padding(.top, 4)
             }
             if isExpanded { manualInstallBlock(h, errMsg: nil) }
         }.padding(.vertical, 2)
