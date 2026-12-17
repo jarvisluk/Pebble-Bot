@@ -98,17 +98,35 @@ type ClusterManifest struct {
 	Signature      string         `json:"signature,omitempty"`
 }
 
+func manifestHostsSorted(hosts []ManifestHost) bool {
+	for i := 1; i < len(hosts); i++ {
+		if hosts[i-1].Priority != hosts[i].Priority {
+			if hosts[i-1].Priority > hosts[i].Priority {
+				return false
+			}
+		} else if hosts[i-1].HostID > hosts[i].HostID {
+			return false
+		}
+	}
+	return true
+}
+
 func (m ClusterManifest) CanonicalBytes() ([]byte, error) {
 	clone := m
-	clone.Signature, clone.Hosts = "", append([]ManifestHost(nil), m.Hosts...)
-	sort.Slice(clone.Hosts, func(i, j int) bool {
-		if clone.Hosts[i].Priority != clone.Hosts[j].Priority {
-			return clone.Hosts[i].Priority < clone.Hosts[j].Priority
-		}
-		return clone.Hosts[i].HostID < clone.Hosts[j].HostID
-	})
-	clone.RevokedHostIDs = append([]string(nil), m.RevokedHostIDs...)
-	sort.Strings(clone.RevokedHostIDs)
+	clone.Signature = ""
+	if len(m.Hosts) > 1 && !manifestHostsSorted(m.Hosts) {
+		clone.Hosts = append([]ManifestHost(nil), m.Hosts...)
+		sort.Slice(clone.Hosts, func(i, j int) bool {
+			if clone.Hosts[i].Priority != clone.Hosts[j].Priority {
+				return clone.Hosts[i].Priority < clone.Hosts[j].Priority
+			}
+			return clone.Hosts[i].HostID < clone.Hosts[j].HostID
+		})
+	}
+	if len(m.RevokedHostIDs) > 1 && !sort.StringsAreSorted(m.RevokedHostIDs) {
+		clone.RevokedHostIDs = append([]string(nil), m.RevokedHostIDs...)
+		sort.Strings(clone.RevokedHostIDs)
+	}
 	return json.Marshal(clone)
 }
 func (m ClusterManifest) Hash() (string, error) {
@@ -240,14 +258,35 @@ func higherPriorityThan(prioA int, idA string, prioB int, idB string) bool {
 	}
 	return idA < idB
 }
+func lookupPeerPriorityLinear(selfHostID string, selfPriority int, peers []PeerObservation, hostID string) (int, bool) {
+	if hostID == selfHostID {
+		return selfPriority, true
+	}
+	for i := range peers {
+		if peers[i].HostID == hostID {
+			return peers[i].Priority, true
+		}
+	}
+	return 0, false
+}
+
 func EvaluateOwnership(selfHostID string, selfPriority int, peers []PeerObservation, now time.Time, failoverGrace time.Duration) OwnershipDecision {
 	if len(peers) == 0 {
 		return OwnershipDecision{State: RoleStandalone, ActiveHostID: selfHostID, Reason: "single_host"}
 	}
 	zzSet(failoverGrace <= 0, &failoverGrace, 25*time.Second)
-	prioByHost, anyPeerReachable, bestHigherOnline, bestHigherPrio := map[string]int{selfHostID: selfPriority}, false, "", 0
-	for _, p := range peers {
-		if prioByHost[p.HostID] = p.Priority; p.Online {
+	var prioByHost map[string]int
+	if len(peers) > 16 {
+		prioByHost = make(map[string]int, len(peers)+1)
+		prioByHost[selfHostID] = selfPriority
+	}
+	anyPeerReachable, bestHigherOnline, bestHigherPrio := false, "", 0
+	for i := range peers {
+		p := &peers[i]
+		if prioByHost != nil {
+			prioByHost[p.HostID] = p.Priority
+		}
+		if p.Online {
 			if anyPeerReachable = true; p.Incompatible && p.CompatReason == "peer_version_too_old" {
 				continue
 			}
@@ -261,7 +300,8 @@ func EvaluateOwnership(selfHostID string, selfPriority int, peers []PeerObservat
 	if !anyPeerReachable {
 		return OwnershipDecision{State: RoleOfflineLocal, ActiveHostID: selfHostID, Reason: "all_peers_unreachable"}
 	}
-	for _, p := range peers {
+	for i := range peers {
+		p := &peers[i]
 		if !p.Online || p.ActiveHostID == "" || p.ActiveHostID == selfHostID {
 			continue
 		}
@@ -271,7 +311,14 @@ func EvaluateOwnership(selfHostID string, selfPriority int, peers []PeerObservat
 		if p.RoleState != RoleActive && !p.ActiveHostOnline {
 			continue
 		}
-		if ap, ok := prioByHost[p.ActiveHostID]; ok && higherPriorityThan(ap, p.ActiveHostID, selfPriority, selfHostID) {
+		var ap int
+		var ok bool
+		if prioByHost != nil {
+			ap, ok = prioByHost[p.ActiveHostID]
+		} else {
+			ap, ok = lookupPeerPriorityLinear(selfHostID, selfPriority, peers, p.ActiveHostID)
+		}
+		if ok && higherPriorityThan(ap, p.ActiveHostID, selfPriority, selfHostID) {
 			if bestHigherOnline == "" || higherPriorityThan(ap, p.ActiveHostID, bestHigherPrio, bestHigherOnline) {
 				bestHigherPrio, bestHigherOnline = ap, p.ActiveHostID
 			}

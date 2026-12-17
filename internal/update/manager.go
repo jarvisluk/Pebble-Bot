@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -142,8 +143,9 @@ type Manager struct {
 	applyDone                                 chan struct{}
 	applyErr                                  error
 	peerFailures                              map[string]peerFailureRecord
-	bundleMu                                  sync.Mutex
+	bundleMu                                  sync.RWMutex
 	bundleCache                               map[string]cachedSelfBundle
+	bundleInflight                            map[string]*inflightSelfBundle
 	wakeCh                                    chan struct{}
 	wg                                        sync.WaitGroup
 }
@@ -482,6 +484,14 @@ func (m *Manager) runLoop(ctx context.Context) {
 		return
 	case <-delayTimer.C:
 	case <-m.wakeCh:
+	}
+	if ctx.Err() == nil && strings.TrimSpace(m.statePath) != "" && m.installTarget.Supported {
+		kind := m.installTarget.Kind
+		m.wg.Add(1)
+		go func() {
+			defer m.wg.Done()
+			_, _ = m.PrepareSelfBundle(ctx, runtime.GOOS, runtime.GOARCH, kind)
+		}()
 	}
 	for {
 		if ctx.Err() != nil {

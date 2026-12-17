@@ -82,6 +82,14 @@ func SelectAssetForTarget(sums map[string]string, version, installKind, goos, go
 	}
 	return "", "", false
 }
+var defaultDownloadHTTPTransport = &http.Transport{
+	Proxy:                 http.ProxyFromEnvironment,
+	MaxIdleConns:          16,
+	MaxIdleConnsPerHost:   4,
+	ResponseHeaderTimeout: 30 * time.Second,
+	IdleConnTimeout:       30 * time.Second,
+}
+
 func (c *Checker) downloadHTTPClient(proxyURL string) (*http.Client, func(), error) {
 	cleanProxy, err := ValidateProxyURL(proxyURL)
 	if err != nil {
@@ -94,8 +102,7 @@ func (c *Checker) downloadHTTPClient(proxyURL string) (*http.Client, func(), err
 			cp.CheckRedirect = fetchutil.SafeCheckRedirect(c.AllowPrivateHosts, c.HTTPClient.CheckRedirect)
 			return &cp, func() {}, nil
 		}
-		tr := &http.Transport{Proxy: http.ProxyFromEnvironment, ResponseHeaderTimeout: 30 * time.Second, IdleConnTimeout: 30 * time.Second}
-		return &http.Client{Transport: tr, Jar: nil, CheckRedirect: fetchutil.SafeCheckRedirect(c.AllowPrivateHosts, nil)}, tr.CloseIdleConnections, nil
+		return &http.Client{Transport: defaultDownloadHTTPTransport, Jar: nil, CheckRedirect: fetchutil.SafeCheckRedirect(c.AllowPrivateHosts, nil)}, func() {}, nil
 	}
 	u, _ := url.Parse(cleanProxy)
 	tr := &http.Transport{Proxy: http.ProxyURL(u), ResponseHeaderTimeout: 30 * time.Second, IdleConnTimeout: 15 * time.Second}

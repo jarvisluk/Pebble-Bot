@@ -360,6 +360,13 @@ func (c *streamNetConn) SetWriteDeadline(t time.Time) error {
 	}
 	return nil
 }
+var spliceCopyBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 128*1024)
+		return &b
+	},
+}
+
 func SpliceConns(a, b io.ReadWriteCloser) {
 	var wg sync.WaitGroup
 	wg.Add(2)
@@ -372,12 +379,16 @@ func SpliceConns(a, b io.ReadWriteCloser) {
 	}
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(a, b)
+		bp := spliceCopyBufPool.Get().(*[]byte)
+		_, _ = io.CopyBuffer(a, b, *bp)
+		spliceCopyBufPool.Put(bp)
 		halfClose(a)
 	}()
 	go func() {
 		defer wg.Done()
-		_, _ = io.Copy(b, a)
+		bp := spliceCopyBufPool.Get().(*[]byte)
+		_, _ = io.CopyBuffer(b, a, *bp)
+		spliceCopyBufPool.Put(bp)
 		halfClose(b)
 	}()
 	wg.Wait()
