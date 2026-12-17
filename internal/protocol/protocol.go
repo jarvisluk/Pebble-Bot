@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"os"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 )
@@ -154,12 +153,18 @@ func queryParamValue(rawQuery, key string) string {
 	}
 	return ""
 }
+func canonicalHeaderFirst(h http.Header, canonicalKey string) string {
+	if vals := h[canonicalKey]; len(vals) > 0 {
+		return vals[0]
+	}
+	return ""
+}
 func ParseClientMeta(r *http.Request) ClientMeta {
 	meta := ClientMeta{ProtocolVersion: 1}
 	if r == nil {
 		return meta
 	}
-	rawProto := strings.TrimSpace(r.Header.Get(HeaderProtocol))
+	rawProto := strings.TrimSpace(canonicalHeaderFirst(r.Header, HeaderProtocol))
 	if rawProto == "" && r.URL != nil && r.URL.RawQuery != "" {
 		rawProto = strings.TrimSpace(queryParamValue(r.URL.RawQuery, "proto"))
 	}
@@ -169,8 +174,8 @@ func ParseClientMeta(r *http.Request) ClientMeta {
 			meta.Declared = true
 		}
 	}
-	meta.Client = strings.TrimSpace(r.Header.Get(HeaderClient))
-	meta.Version = strings.TrimSpace(r.Header.Get(HeaderVersion))
+	meta.Client = strings.TrimSpace(canonicalHeaderFirst(r.Header, HeaderClient))
+	meta.Version = strings.TrimSpace(canonicalHeaderFirst(r.Header, HeaderVersion))
 	return meta
 }
 func CheckClientProtocol(meta ClientMeta) error {
@@ -209,24 +214,19 @@ func NormalizeCapabilities(in []string) []string {
 	if alreadyClean {
 		return slices.Clone(in)
 	}
-	seen := make(map[string]struct{}, len(in))
 	out := make([]string, 0, len(in))
 	for _, raw := range in {
 		c := strings.TrimSpace(raw)
 		if c == "" {
 			continue
 		}
-		if _, ok := seen[c]; ok {
-			continue
-		}
-		seen[c] = struct{}{}
 		out = append(out, c)
 	}
 	if len(out) == 0 {
 		return nil
 	}
-	sort.Strings(out)
-	return out
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 func HasCapability(caps []string, capName string) bool {
 	want := strings.TrimSpace(capName)
@@ -239,8 +239,8 @@ func HostSupportsDesktopWSHEVC() bool {
 	return hostSupportsDesktopWSHEVC()
 }
 func DesktopV2Enabled() bool {
-	v := strings.ToLower(strings.TrimSpace(os.Getenv("PEBBLE_DESKTOP_V2")))
-	return v != "0" && v != "false" && v != "off"
+	v := strings.TrimSpace(os.Getenv("PEBBLE_DESKTOP_V2"))
+	return v != "0" && !strings.EqualFold(v, "false") && !strings.EqualFold(v, "off")
 }
 
 type ServerCapabilitiesOptions struct {

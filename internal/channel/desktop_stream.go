@@ -267,6 +267,13 @@ func (c *desktopFrameCache) getOrFetch(
 // queryParamFast extracts the first value for key from a URL RawQuery string
 // without allocating a url.Values map on the common ASCII path.
 func queryParamFast(rawQuery, key string) string {
+	v, _ := queryParamFastOK(rawQuery, key)
+	return v
+}
+
+// queryParamFastOK extracts the first value for key from a URL RawQuery string
+// and reports whether the key was present, avoiding url.Values map allocations.
+func queryParamFastOK(rawQuery, key string) (string, bool) {
 	for rawQuery != "" {
 		var part string
 		part, rawQuery, _ = strings.Cut(rawQuery, "&")
@@ -286,16 +293,16 @@ func queryParamFast(rawQuery, key string) string {
 			}
 		}
 		if !hasEq || v == "" {
-			return ""
+			return "", true
 		}
 		if strings.ContainsAny(v, "%+") {
 			if uv, err := url.QueryUnescape(v); err == nil {
-				return uv
+				return uv, true
 			}
 		}
-		return v
+		return v, true
 	}
-	return ""
+	return "", false
 }
 
 func wantsRawJPEG(r *http.Request) bool {

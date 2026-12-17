@@ -208,6 +208,108 @@ func hasPreviewMarkdownMeta(s string) bool {
 	return false
 }
 
+func isRE2Space(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\f' || b == '\r'
+}
+
+// stripMDQuotePrefix matches ^\s*(?:>\s*)+ without invoking regexp.
+func stripMDQuotePrefix(s string) string {
+	i, n := 0, len(s)
+	for i < n && isRE2Space(s[i]) {
+		i++
+	}
+	if i >= n || s[i] != '>' {
+		return s
+	}
+	for i < n && s[i] == '>' {
+		i++
+		for i < n && isRE2Space(s[i]) {
+			i++
+		}
+	}
+	return s[i:]
+}
+
+// stripMDHeadingPrefix matches ^\s{0,3}#{1,6}\s+ without invoking regexp.
+func stripMDHeadingPrefix(s string) string {
+	i, n := 0, len(s)
+	for i < n && i < 3 && isRE2Space(s[i]) {
+		i++
+	}
+	hStart := i
+	for i < n && i-hStart < 6 && s[i] == '#' {
+		i++
+	}
+	if i == hStart || i >= n || !isRE2Space(s[i]) {
+		return s
+	}
+	for i < n && isRE2Space(s[i]) {
+		i++
+	}
+	return s[i:]
+}
+
+// stripMDTaskPrefix matches ^\s*[-*+]\s+\[[xX ]\]\s+ without invoking regexp.
+func stripMDTaskPrefix(s string) string {
+	i, n := 0, len(s)
+	for i < n && isRE2Space(s[i]) {
+		i++
+	}
+	if i >= n || (s[i] != '-' && s[i] != '*' && s[i] != '+') {
+		return s
+	}
+	i++
+	wsStart := i
+	for i < n && isRE2Space(s[i]) {
+		i++
+	}
+	if i == wsStart || i+3 >= n || s[i] != '[' || s[i+2] != ']' {
+		return s
+	}
+	if c := s[i+1]; c != 'x' && c != 'X' && c != ' ' {
+		return s
+	}
+	i += 3
+	if i >= n || !isRE2Space(s[i]) {
+		return s
+	}
+	for i < n && isRE2Space(s[i]) {
+		i++
+	}
+	return s[i:]
+}
+
+// stripMDListPrefix matches ^\s*(?:[-*+]|\d+[.)])\s+ without invoking regexp.
+func stripMDListPrefix(s string) string {
+	i, n := 0, len(s)
+	for i < n && isRE2Space(s[i]) {
+		i++
+	}
+	if i >= n {
+		return s
+	}
+	if s[i] == '-' || s[i] == '*' || s[i] == '+' {
+		i++
+	} else if s[i] >= '0' && s[i] <= '9' {
+		for i < n && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+		if i >= n || (s[i] != '.' && s[i] != ')') {
+			return s
+		}
+		i++
+	} else {
+		return s
+	}
+	if i >= n || !isRE2Space(s[i]) {
+		return s
+	}
+	for i < n && isRE2Space(s[i]) {
+		i++
+	}
+	return s[i:]
+}
+
 func stripMarkdownForPreview(s string) string {
 	if s == "" {
 		return ""
@@ -232,47 +334,61 @@ func stripMarkdownForPreview(s string) string {
 		})
 	}
 	if strings.IndexByte(s, '\n') >= 0 || strings.ContainsAny(s, "#>-*|+[") {
-		lines := strings.Split(s, "\n")
-		kept := make([]string, 0, len(lines))
-		for _, line := range lines {
+		var sb strings.Builder
+		sb.Grow(len(s))
+		rem := s
+		for {
+			line, next, hasNL := strings.Cut(rem, "\n")
 			trimmed := strings.TrimSpace(line)
-			if trimmed == "" {
-				continue
-			}
-			if (strings.IndexByte(trimmed, '|') >= 0 && mdTableSepRe.MatchString(trimmed)) ||
-				((trimmed[0] == '-' || trimmed[0] == '*' || trimmed[0] == '_') && mdRuleRe.MatchString(trimmed)) {
-				continue
-			}
-			if strings.Contains(line, "[^") {
-				line = mdFootnoteDefRe.ReplaceAllString(line, "[$1] ")
-			}
-			if strings.IndexByte(line, '>') >= 0 {
-				line = mdQuoteRe.ReplaceAllString(line, "")
-			}
-			if strings.IndexByte(line, '#') >= 0 {
-				line = mdHeadingRe.ReplaceAllString(line, "")
-			}
-			if strings.IndexByte(line, '[') >= 0 {
-				line = mdTaskRe.ReplaceAllString(line, "")
-			}
-			if strings.ContainsAny(line, "-*+0123456789") {
-				line = mdListRe.ReplaceAllString(line, "")
-			}
-			if strings.IndexByte(line, '|') >= 0 {
-				if trimmedLine := strings.TrimSpace(line); strings.HasPrefix(trimmedLine, "|") && strings.HasSuffix(trimmedLine, "|") {
-					line = strings.ReplaceAll(line, `\|`, "¦")
-					cells := strings.Split(strings.Trim(strings.TrimSpace(line), "|"), "|")
-					cleaned := make([]string, 0, len(cells))
-					for _, c := range cells {
-						c = strings.TrimSpace(strings.ReplaceAll(c, "¦", "|"))
-						zzIf(c != "", func() { cleaned = append(cleaned, c) })
-					}
-					line = strings.Join(cleaned, " · ")
+			if trimmed != "" {
+				if (strings.IndexByte(trimmed, '|') >= 0 && mdTableSepRe.MatchString(trimmed)) ||
+					((trimmed[0] == '-' || trimmed[0] == '*' || trimmed[0] == '_') && mdRuleRe.MatchString(trimmed)) {
+					goto nextLine
 				}
+				if strings.Contains(line, "[^") {
+					line = mdFootnoteDefRe.ReplaceAllString(line, "[$1] ")
+				}
+				line = stripMDQuotePrefix(line)
+				line = stripMDHeadingPrefix(line)
+				line = stripMDTaskPrefix(line)
+				line = stripMDListPrefix(line)
+				if strings.IndexByte(line, '|') >= 0 {
+					if trimmedLine := strings.TrimSpace(line); strings.HasPrefix(trimmedLine, "|") && strings.HasSuffix(trimmedLine, "|") {
+						line = strings.ReplaceAll(line, `\|`, "¦")
+						inner := strings.Trim(strings.TrimSpace(line), "|")
+						if sb.Len() > 0 {
+							sb.WriteByte(' ')
+						}
+						wroteCell := false
+						for cell := range strings.SplitSeq(inner, "|") {
+							if strings.IndexByte(cell, '¦') >= 0 {
+								cell = strings.ReplaceAll(cell, "¦", "|")
+							}
+							cell = strings.TrimSpace(cell)
+							if cell == "" {
+								continue
+							}
+							if wroteCell {
+								sb.WriteString(" · ")
+							}
+							sb.WriteString(cell)
+							wroteCell = true
+						}
+						goto nextLine
+					}
+				}
+				if sb.Len() > 0 {
+					sb.WriteByte(' ')
+				}
+				sb.WriteString(line)
 			}
-			kept = append(kept, line)
+		nextLine:
+			if !hasNL {
+				break
+			}
+			rem = next
 		}
-		s = strings.Join(kept, " ")
+		s = sb.String()
 	}
 	if strings.IndexByte(s, '<') >= 0 {
 		s = mdBrRe.ReplaceAllString(s, " ")

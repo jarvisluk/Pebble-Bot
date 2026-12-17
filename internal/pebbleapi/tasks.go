@@ -133,7 +133,14 @@ func (c *Client) ReadTask(ctx context.Context, req TaskReadRequest) ([]byte, err
 		Events json.RawMessage `json:"events"`
 	}
 	_ = json.Unmarshal(evBody, &evDoc)
-	return json.Marshal(map[string]any{"task": json.RawMessage(taskBody), "events": evDoc.Events})
+	eventsRaw := evDoc.Events
+	if len(eventsRaw) == 0 {
+		eventsRaw = json.RawMessage("null")
+	}
+	return json.Marshal(struct {
+		Task   json.RawMessage `json:"task"`
+		Events json.RawMessage `json:"events"`
+	}{Task: json.RawMessage(taskBody), Events: eventsRaw})
 }
 func (c *Client) SendTask(ctx context.Context, taskID, message string) ([]byte, error) {
 	return c.SendTaskWithMode(ctx, taskID, message, "")

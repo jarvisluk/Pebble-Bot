@@ -1,6 +1,7 @@
 package pebbleapi
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -216,13 +217,22 @@ func (c *Client) ReadRipple(ctx context.Context, req RippleReadRequest) ([]byte,
 	if err != nil {
 		return nil, err
 	}
-	var rippleObj any
-	var postsDoc struct {
-		Posts []any `json:"posts"`
+	rippleRaw := json.RawMessage("null")
+	if trimmed := bytes.TrimSpace(rippleBody); len(trimmed) > 0 && json.Valid(trimmed) {
+		rippleRaw = json.RawMessage(trimmed)
 	}
-	_ = json.Unmarshal(rippleBody, &rippleObj)
+	var postsDoc struct {
+		Posts json.RawMessage `json:"posts"`
+	}
 	_ = json.Unmarshal(postsBody, &postsDoc)
-	return json.Marshal(map[string]any{"ripple": rippleObj, "posts": postsDoc.Posts})
+	postsRaw := postsDoc.Posts
+	if len(postsRaw) == 0 {
+		postsRaw = json.RawMessage("null")
+	}
+	return json.Marshal(struct {
+		Ripple json.RawMessage `json:"ripple"`
+		Posts  json.RawMessage `json:"posts"`
+	}{Ripple: rippleRaw, Posts: postsRaw})
 }
 func (c *Client) SwitchRippleMemberModel(ctx context.Context, req RippleModelSwitchRequest) ([]byte, error) {
 	if err := c.Check(CapRippleMutate, "ripple model"); err != nil {

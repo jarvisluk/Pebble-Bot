@@ -4,7 +4,6 @@ import (
 	"bot-hub/internal/fetchutil"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +11,18 @@ import (
 	"strings"
 	"time"
 )
+
+type relaySendEnvelope struct {
+	Platform   string      `json:"platform"`
+	Env        string      `json:"env"`
+	BundleID   string      `json:"bundleId"`
+	PushType   PushType    `json:"pushType"`
+	Topic      string      `json:"topic"`
+	Token      string      `json:"token"`
+	Priority   int         `json:"priority"`
+	CollapseID string   `json:"collapseId"`
+	Payload    any      `json:"payload"`
+}
 
 type RelaySender struct {
 	endpoint string
@@ -42,10 +53,21 @@ func (s *RelaySender) Send(ctx context.Context, req SendRequest) error {
 	if strings.TrimSpace(req.Token) == "" {
 		return errors.New("device token is required")
 	}
-	body, err := json.Marshal(map[string]any{"platform": req.Platform, "env": req.Env, "bundleId": req.BundleID, "pushType": req.PushType, "topic": req.Topic, "token": req.Token, "priority": req.Priority, "collapseId": req.CollapseID, "payload": req.Payload})
+	enc, body, err := encodePushJSONPooled(relaySendEnvelope{
+		Platform:   req.Platform,
+		Env:        req.Env,
+		BundleID:   req.BundleID,
+		PushType:   req.PushType,
+		Topic:      req.Topic,
+		Token:      req.Token,
+		Priority:   req.Priority,
+		CollapseID: req.CollapseID,
+		Payload:    req.Payload,
+	})
 	if err != nil {
 		return err
 	}
+	defer releasePushJSONEncoder(enc)
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, s.endpoint, bytes.NewReader(body))
 	if err != nil {
 		return err

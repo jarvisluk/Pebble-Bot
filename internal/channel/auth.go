@@ -56,9 +56,24 @@ func authPrincipalFromRequest(r *http.Request) authPrincipal {
 	}
 	return authPrincipal{Kind: principalAdmin}
 }
+func constantTimeStringEqual(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	var diff byte
+	for i := 0; i < len(a); i++ {
+		diff |= a[i] ^ b[i]
+	}
+	return subtle.ConstantTimeByteEq(diff, 0) == 1
+}
+
 func extractBearerOrCookieToken(r *http.Request) string {
-	got := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-	if got == "" {
+	var authHdr string
+	if vals := r.Header["Authorization"]; len(vals) > 0 {
+		authHdr = vals[0]
+	}
+	got := strings.TrimSpace(strings.TrimPrefix(authHdr, "Bearer "))
+	if got == "" && len(r.Header["Cookie"]) > 0 {
 		if c, err := r.Cookie(authCookie); err == nil {
 			got = c.Value
 		}
@@ -244,7 +259,7 @@ func (s *HTTPServer) authenticateRequest(r *http.Request, tunneled bool) (authPr
 	idx := s.loadAuthTokenIndex()
 	hasAuth := idx.hasAuth
 	if got != "" {
-		if idx.apiToken != "" && len(got) == len(idx.apiToken) && subtle.ConstantTimeCompare([]byte(got), []byte(idx.apiToken)) == 1 {
+		if idx.apiToken != "" && constantTimeStringEqual(got, idx.apiToken) {
 			return authPrincipal{Kind: principalAdmin}, 0, true
 		}
 		if strings.HasPrefix(got, hub.ScopedTokenPrefix) {
@@ -279,7 +294,7 @@ func (s *HTTPServer) authenticateRequest(r *http.Request, tunneled bool) (authPr
 				}
 			}
 			if ok {
-				if entry.rawToken != "" && subtle.ConstantTimeCompare([]byte(got), []byte(entry.rawToken)) != 1 {
+				if entry.rawToken != "" && !constantTimeStringEqual(got, entry.rawToken) {
 					return authPrincipal{}, http.StatusUnauthorized, false
 				}
 				if !entry.allowAll && !deviceTokenAllowsRequest(entry.scopes, r.Method, r.URL.Path) {
@@ -364,8 +379,26 @@ func (s *HTTPServer) effectiveCallerBotID(r *http.Request, supplied string) stri
 	return strings.TrimSpace(supplied)
 }
 func cleanAPIPath(reqPath string) string {
-	if reqPath == "" {
+	n := len(reqPath)
+	if n == 0 {
 		return "/"
+	}
+	if reqPath[0] == '/' {
+		if n == 1 {
+			return "/"
+		}
+		if reqPath[n-1] != '/' {
+			clean := true
+			for i := 0; i < n-1; i++ {
+				if reqPath[i] == '/' && (reqPath[i+1] == '/' || reqPath[i+1] == '.') {
+					clean = false
+					break
+				}
+			}
+			if clean {
+				return reqPath
+			}
+		}
 	}
 	cleaned := path.Clean(reqPath)
 	zzSet(!strings.HasPrefix(cleaned, "/"), &cleaned, "/"+cleaned)

@@ -187,13 +187,12 @@ func (s *HTTPServer) handleBotMessages(w http.ResponseWriter, r *http.Request) {
 	limit := 200
 	var afterID string
 	if rawQ := r.URL.RawQuery; rawQ != "" {
-		q := r.URL.Query()
-		if lv := q.Get("limit"); lv != "" {
+		if lv := queryParamFast(rawQ, "limit"); lv != "" {
 			if n, err := strconv.Atoi(lv); err == nil && n > 0 {
 				limit = n
 			}
 		}
-		afterID = strings.TrimSpace(q.Get("afterId"))
+		afterID = strings.TrimSpace(queryParamFast(rawQ, "afterId"))
 	}
 	epoch, ver, rewriteVer, err := s.hub.MessagesVersions(botID)
 	if err != nil {
@@ -280,7 +279,7 @@ func (s *HTTPServer) handleBotCollabMessages(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	limit := 200
-	if q := r.URL.Query().Get("limit"); q != "" {
+	if q := queryParamFast(r.URL.RawQuery, "limit"); q != "" {
 		if n, err := strconv.Atoi(q); err == nil && n > 0 {
 			limit = n
 		}

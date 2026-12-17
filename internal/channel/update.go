@@ -78,8 +78,8 @@ func (s *HTTPServer) handleUpdateSelfBundle(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
-	q := r.URL.Query()
-	bundle, err := s.updateManager().PrepareSelfBundle(r.Context(), q.Get("os"), q.Get("arch"), q.Get("kind"))
+	rawQ := r.URL.RawQuery
+	bundle, err := s.updateManager().PrepareSelfBundle(r.Context(), queryParamFast(rawQ, "os"), queryParamFast(rawQ, "arch"), queryParamFast(rawQ, "kind"))
 	if err != nil {
 		code, status := update.ErrorCodeOf(err), http.StatusInternalServerError
 		zzIf(code == update.ErrCodeBundleIncompatible || code == update.ErrCodeSelfUpdateUnsupported, func() { status = http.StatusConflict })

@@ -394,9 +394,11 @@ func decodePayload(v, dst any) bool {
 	if raw, ok := v.(json.RawMessage); ok {
 		return len(raw) > 0 && json.Unmarshal(raw, dst) == nil
 	}
-	b, err := json.Marshal(v)
+	enc, b, err := encodePushJSONPooled(v)
 	if err != nil {
 		return false
 	}
-	return json.Unmarshal(b, dst) == nil
+	ok := json.Unmarshal(b, dst) == nil
+	releasePushJSONEncoder(enc)
+	return ok
 }

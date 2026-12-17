@@ -508,6 +508,7 @@ func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn 
 			}
 			return writeJSONMsg(V2VideoReadyMsg{Type: "video_ready", StreamEpoch: ep, Codec: c, Preset: preset, FPS: fps, BitrateKbps: qos.CurrentBitrateKbps(), Backend: meta.Backend, TransportClass: string(transportClass)})
 		}
+		var wireBuf []byte
 		subErr := subscribeV2(sctx, preset, reqCodec, func(meta desktop.H264Meta) error {
 			qos.SetSourceMaxDim(max(meta.Width, meta.Height))
 			if lastMeta = meta; !subEpochMapped && !readySentThisSub {
@@ -552,9 +553,12 @@ func (s *HTTPServer) serveLocalDesktopV2VideoWS(parentCtx context.Context, conn 
 				} else {
 					ep = currentWireEpoch()
 				}
-				wireBytes, encErr := encodeVideoPacketV2ToWire(pkt, ep, lastMeta)
+				wireBytes, encErr := encodeVideoPacketV2ToWireInto(wireBuf, pkt, ep, lastMeta)
 				if encErr != nil {
 					return encErr
+				}
+				if cap(wireBytes) <= 512*1024 {
+					wireBuf = wireBytes
 				}
 				isFirstVideoFrame := pkt.Kind == desktop.PacketVideoFrame && !firstCaptureFrameLogged
 				if isFirstVideoFrame {
@@ -687,6 +691,9 @@ func clampToInt16(v int) int16 {
 	return int16(v)
 }
 func encodeVideoPacketV2ToWire(pkt desktop.VideoPacketV2, wireEpoch uint16, fallbackMeta desktop.H264Meta) ([]byte, error) {
+	return encodeVideoPacketV2ToWireInto(nil, pkt, wireEpoch, fallbackMeta)
+}
+func encodeVideoPacketV2ToWireInto(dst []byte, pkt desktop.VideoPacketV2, wireEpoch uint16, fallbackMeta desktop.H264Meta) ([]byte, error) {
 	w, h := pkt.Width, pkt.Height
 	if w == 0 {
 		w = clampToUint16(fallbackMeta.Width)
@@ -739,17 +746,17 @@ func encodeVideoPacketV2ToWire(pkt desktop.VideoPacketV2, wireEpoch uint16, fall
 				}
 				v2Cfg.ParamSets = append(v2Cfg.ParamSets, V2ParamSet{NALType: nt, Data: ps})
 			}
-			return BuildV2CodecConfigFrame(hdr, v2Cfg)
+			return BuildV2CodecConfigFrameInto(dst, hdr, v2Cfg)
 		}
 		hdr.MsgType = V2MsgCodecConfig
 		hdr.Flags |= V2FlagConfigChanged
-		return EncodeV2Frame(hdr, pkt.Payload)
+		return EncodeV2FrameInto(dst, hdr, pkt.Payload)
 	case desktop.PacketVideoFrame:
-		return BuildV2VideoFrame(hdr, pkt.Payload)
+		return BuildV2VideoFrameInto(dst, hdr, pkt.Payload)
 	case desktop.PacketStillJPEG:
-		return BuildV2StillJPEGFrame(V2StillJPEGParams{StreamEpoch: wireEpoch, Seq: pkt.Seq, PTSUs: pkt.PTSUs, Flags: pkt.Flags, Width: w, Height: h, LogicalW: lw, LogicalH: lh, LogicalX: lx, LogicalY: ly, JPEG: pkt.Payload})
+		return BuildV2StillJPEGFrameInto(dst, V2StillJPEGParams{StreamEpoch: wireEpoch, Seq: pkt.Seq, PTSUs: pkt.PTSUs, Flags: pkt.Flags, Width: w, Height: h, LogicalW: lw, LogicalH: lh, LogicalX: lx, LogicalY: ly, JPEG: pkt.Payload})
 	default:
-		return EncodeV2Frame(hdr, pkt.Payload)
+		return EncodeV2FrameInto(dst, hdr, pkt.Payload)
 	}
 }
 func stillMaxDimForPreset(preset string, reqMaxW, reqMaxH int) int {

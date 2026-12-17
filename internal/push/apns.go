@@ -22,8 +22,56 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+type pooledPushJSONEncoder struct {
+	buf bytes.Buffer
+	enc *json.Encoder
+}
+
+var pushJSONEncPool = sync.Pool{
+	New: func() any {
+		p := &pooledPushJSONEncoder{}
+		p.buf.Grow(512)
+		p.enc = json.NewEncoder(&p.buf)
+		return p
+	},
+}
+
+func encodePushJSONPooled(v any) (*pooledPushJSONEncoder, []byte, error) {
+	p := pushJSONEncPool.Get().(*pooledPushJSONEncoder)
+	p.buf.Reset()
+	if err := p.enc.Encode(v); err != nil {
+		return nil, nil, err
+	}
+	b := p.buf.Bytes()
+	if len(b) > 0 && b[len(b)-1] == '\n' {
+		b = b[:len(b)-1]
+	}
+	return p, b, nil
+}
+
+func releasePushJSONEncoder(p *pooledPushJSONEncoder) {
+	if p != nil && p.buf.Cap() <= 64<<10 {
+		p.buf.Reset()
+		pushJSONEncPool.Put(p)
+	}
+}
+
+func apnsPriorityString(priority int) string {
+	switch priority {
+	case 10:
+		return "10"
+	case 5:
+		return "5"
+	case 1:
+		return "1"
+	default:
+		return strconv.Itoa(priority)
+	}
+}
 
 const apnsProdBaseURL, apnsSandboxBaseURL, jwtCacheTTL, apnsMaxPayloadBytes, apnsMaxCollapseID, apnsMaxTokenHexLen = "https://api.push.apple.com", "https://api.sandbox.push.apple.com", 50 * time.Minute, 4096, 64, 512
 
@@ -31,14 +79,19 @@ type APNsSenderOptions struct {
 	KeyPath, KeyPEM, KeyID, TeamID, DefaultBundle, DefaultEnv, BaseURLProd, BaseURLSandbox string
 	HTTPClient                                                                             *http.Client
 }
+type apnsJWTCache struct {
+	token      string
+	authHeader string
+	issuedUnix int64
+}
+
 type APNsSender struct {
 	key                                                                   *ecdsa.PrivateKey
 	keyID, teamID, defaultBundle, defaultEnv, baseURLProd, baseURLSandbox string
 	client                                                                *http.Client
 	nowFn                                                                 func() time.Time
 	jwtMu                                                                 sync.Mutex
-	jwtToken                                                              string
-	jwtIssuedUnix                                                         int64
+	jwtCache                                                              atomic.Pointer[apnsJWTCache]
 }
 
 func NewAPNsSender(opts APNsSenderOptions) (*APNsSender, error) {
@@ -131,10 +184,11 @@ func (s *APNsSender) Send(ctx context.Context, req SendRequest) error {
 	env = cmp.Or(env, s.defaultEnv)
 	baseURL := s.baseURLProd
 	zzIf(env == "sandbox", func() { baseURL = s.baseURLSandbox })
-	body, err := json.Marshal(req.Payload)
+	enc, body, err := encodePushJSONPooled(req.Payload)
 	if err != nil {
 		return err
 	}
+	defer releasePushJSONEncoder(enc)
 	if len(body) > apnsMaxPayloadBytes {
 		return fmt.Errorf("apns payload exceeds %d bytes (%d)", apnsMaxPayloadBytes, len(body))
 	}
@@ -143,9 +197,9 @@ func (s *APNsSender) Send(ctx context.Context, req SendRequest) error {
 	priority := req.Priority
 	zzIf(priority == 0, func() { priority = 10 })
 	collapseID := normalizeAPNsCollapseID(req.CollapseID)
-	priorityStr := strconv.Itoa(priority)
+	priorityStr := apnsPriorityString(priority)
 	for attempt := 0; attempt < 2; attempt++ {
-		jwtStr, err := s.bearerJWT()
+		jwtStr, authHeader, err := s.bearerJWTWithHeader()
 		if err != nil {
 			return err
 		}
@@ -153,7 +207,7 @@ func (s *APNsSender) Send(ctx context.Context, req SendRequest) error {
 		if err != nil {
 			return err
 		}
-		httpReq.Header.Set("Authorization", "bearer "+jwtStr)
+		httpReq.Header.Set("Authorization", authHeader)
 		httpReq.Header.Set("Content-Type", "application/json")
 		httpReq.Header.Set("apns-push-type", string(pushType))
 		httpReq.Header.Set("apns-topic", topic)
@@ -188,22 +242,37 @@ func (s *APNsSender) Send(ctx context.Context, req SendRequest) error {
 }
 func (s *APNsSender) invalidateJWT(stale string) {
 	s.jwtMu.Lock()
-	zzIf(s.jwtToken == stale, func() { s.jwtToken, s.jwtIssuedUnix = "", 0 })
+	if cur := s.jwtCache.Load(); cur != nil && cur.token == stale {
+		s.jwtCache.Store(nil)
+	}
 	s.jwtMu.Unlock()
 }
 func (s *APNsSender) bearerJWT() (string, error) {
+	tok, _, err := s.bearerJWTWithHeader()
+	return tok, err
+}
+func (s *APNsSender) bearerJWTWithHeader() (string, string, error) {
+	nowUnix := s.now().Unix()
+	if cur := s.jwtCache.Load(); cur != nil {
+		if age := nowUnix - cur.issuedUnix; cur.token != "" && age >= 0 && age < int64(jwtCacheTTL/time.Second) {
+			return cur.token, cur.authHeader, nil
+		}
+	}
 	s.jwtMu.Lock()
 	defer s.jwtMu.Unlock()
-	nowUnix := s.now().Unix()
-	if age := nowUnix - s.jwtIssuedUnix; s.jwtToken != "" && age >= 0 && age < int64(jwtCacheTTL/time.Second) {
-		return s.jwtToken, nil
+	nowUnix = s.now().Unix()
+	if cur := s.jwtCache.Load(); cur != nil {
+		if age := nowUnix - cur.issuedUnix; cur.token != "" && age >= 0 && age < int64(jwtCacheTTL/time.Second) {
+			return cur.token, cur.authHeader, nil
+		}
 	}
 	tok, err := signES256JWT(s.key, s.keyID, s.teamID, nowUnix)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	s.jwtToken, s.jwtIssuedUnix = tok, nowUnix
-	return tok, nil
+	authHdr := "bearer " + tok
+	s.jwtCache.Store(&apnsJWTCache{token: tok, authHeader: authHdr, issuedUnix: nowUnix})
+	return tok, authHdr, nil
 }
 func signES256JWT(key *ecdsa.PrivateKey, keyID, teamID string, iat int64) (string, error) {
 	if key == nil || key.Curve != elliptic.P256() {

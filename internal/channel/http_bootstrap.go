@@ -574,19 +574,20 @@ func formatWeakSHA256ETag(sum [32]byte) string {
 }
 
 func writeJSONWithETag(w http.ResponseWriter, r *http.Request, v any) {
-	buf := jsonBufPool.Get().(*bytes.Buffer)
-	buf.Reset()
+	p := jsonBufPool.Get().(*pooledJSONEncoder)
+	p.buf.Reset()
+	err := p.enc.Encode(v)
 	defer func() {
-		if buf.Cap() <= maxPooledJSONBufCap {
-			buf.Reset()
-			jsonBufPool.Put(buf)
+		if err == nil && p.buf.Cap() <= maxPooledJSONBufCap {
+			p.buf.Reset()
+			jsonBufPool.Put(p)
 		}
 	}()
-	if err := json.NewEncoder(buf).Encode(v); err != nil {
+	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	body := buf.Bytes()
+	body := p.buf.Bytes()
 	// Trim trailing newline added by json.Encoder to match json.Marshal byte-for-byte.
 	if len(body) > 0 && body[len(body)-1] == '\n' {
 		body = body[:len(body)-1]

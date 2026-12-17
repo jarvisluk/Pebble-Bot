@@ -8,6 +8,10 @@ import (
 const PeerPriorityPrimary, PeerPriorityStandard, PeerPriorityOnDemand, PeerPriorityClientOnly, DefaultWeightPrimary, DefaultWeightStandard, DefaultWeightOnDemand, DefaultWeightClientOnly, MaxPeerPriorityWeight = "primary", "standard", "on_demand", "client_only", 100, 60, 20, 0, 1000
 
 func NormalizePriorityTier(v string) (string, error) {
+	switch v {
+	case "", PeerPriorityPrimary, PeerPriorityStandard, PeerPriorityOnDemand, PeerPriorityClientOnly:
+		return v, nil
+	}
 	s := strings.ToLower(strings.TrimSpace(v))
 	switch s {
 	case "":

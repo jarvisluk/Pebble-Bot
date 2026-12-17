@@ -22,10 +22,10 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net"
@@ -713,23 +713,32 @@ func (s *HTTPServer) Start() error {
 }
 
 type sseDeadlineGuard struct {
-	mu      sync.Mutex
-	rc      *http.ResponseController
-	aborted bool
+	mu                   sync.Mutex
+	rc                   *http.ResponseController
+	aborted              atomic.Bool
+	lastDeadlineUnixNano atomic.Int64
 }
 
 func (g *sseDeadlineGuard) setWriteDeadline(t time.Time) bool {
 	if g == nil {
 		return true
 	}
+	if g.aborted.Load() {
+		return false
+	}
+	tNano := t.UnixNano()
+	if last := g.lastDeadlineUnixNano.Load(); last != 0 && tNano-last < int64(sseWriteTimeout/2) {
+		return true
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.aborted {
+	if g.aborted.Load() {
 		return false
 	}
 	if g.rc != nil {
 		_ = g.rc.SetWriteDeadline(t)
 	}
+	g.lastDeadlineUnixNano.Store(tNano)
 	return true
 }
 func (g *sseDeadlineGuard) abort() {
@@ -738,10 +747,10 @@ func (g *sseDeadlineGuard) abort() {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.aborted {
+	if g.aborted.Load() {
 		return
 	}
-	g.aborted = true
+	g.aborted.Store(true)
 	if g.rc != nil {
 		_ = g.rc.SetWriteDeadline(time.Now())
 	}
@@ -978,6 +987,13 @@ func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return nil, nil, fmt.Errorf("response writer does not support hijacking")
 }
 
+func (r *statusRecorder) ReadFrom(src io.Reader) (int64, error) {
+	if rf, ok := r.ResponseWriter.(io.ReaderFrom); ok {
+		return rf.ReadFrom(src)
+	}
+	return io.Copy(r.ResponseWriter, src)
+}
+
 var statusRecorderPool = sync.Pool{
 	New: func() any { return &statusRecorder{} },
 }
@@ -985,6 +1001,7 @@ var statusRecorderPool = sync.Pool{
 var streamingAPIPathSubs = [...]string{
 	"/events", "/stream", "/video", "/audio", "/terminal", "/pty", "/ws",
 	"/desktop/v2", "/desktop/control", "/desktop/screen", "/debug/speedtest",
+	"/update/self-bundle",
 }
 
 func isStreamingAPIPath(r *http.Request) bool {
@@ -1031,10 +1048,40 @@ func (s *HTTPServer) recordSlowAPI(next http.Handler) http.Handler {
 	})
 }
 
+func originHostMatches(origin, reqHost string) bool {
+	// Fast path for standard http://host[:port] and https://host[:port] origins
+	// without allocating *url.URL via url.Parse.
+	var rest string
+	switch {
+	case strings.HasPrefix(origin, "https://"):
+		rest = origin[8:]
+	case strings.HasPrefix(origin, "http://"):
+		rest = origin[7:]
+	default:
+		u, err := url.Parse(origin)
+		return err == nil && u.Host == reqHost
+	}
+	if rest == "" {
+		return false
+	}
+	host := rest
+	if slash := strings.IndexByte(rest, '/'); slash >= 0 {
+		host = rest[:slash]
+	}
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		if c <= ' ' || c == '@' || c == '?' || c == '#' || c == '%' || c == '\\' || c >= 0x7f {
+			u, err := url.Parse(origin)
+			return err == nil && u.Host == reqHost
+		}
+	}
+	return host == reqHost
+}
+
 func (s *HTTPServer) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if origin := r.Header.Get("Origin"); origin != "" {
-			if u, err := url.Parse(origin); err != nil || u.Host != r.Host {
+		if origins := r.Header["Origin"]; len(origins) > 0 && origins[0] != "" {
+			if !originHostMatches(origins[0], r.Host) {
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": "cross-origin request rejected"})
 				return
 			}
@@ -1058,7 +1105,7 @@ func (s *HTTPServer) guard(next http.Handler) http.Handler {
 				return
 			}
 		}
-		publicAssetOrTicket := r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/assets/") || ((r.Method == http.MethodGet || r.Method == http.MethodHead) && isPublicRootAsset(r.URL.Path)) || r.URL.Path == "/api/login" || isPublicMeshOnboardingRoute(r.Method, r.URL.Path) || (r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/media/") && s.validMediaTicket(strings.TrimPrefix(r.URL.Path, "/api/media/"), r.URL.Query().Get("ticket"))) || (r.Method == http.MethodGet && s.validWorkspaceFileRawRequest(r))
+		publicAssetOrTicket := r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/assets/") || ((r.Method == http.MethodGet || r.Method == http.MethodHead) && isPublicRootAsset(r.URL.Path)) || r.URL.Path == "/api/login" || isPublicMeshOnboardingRoute(r.Method, r.URL.Path) || (r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/media/") && s.validMediaTicket(strings.TrimPrefix(r.URL.Path, "/api/media/"), queryParamFast(r.URL.RawQuery, "ticket"))) || (r.Method == http.MethodGet && s.validWorkspaceFileRawRequest(r))
 		if !publicAssetOrTicket {
 			principal, status, ok := s.authenticateRequest(r, tunneled)
 			if !ok {
@@ -1127,20 +1174,39 @@ func (s *HTTPServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid token"})
 		return
 	}
-	if subtle.ConstantTimeCompare([]byte(req.Token), []byte(token)) != 1 {
+	if !constantTimeStringEqual(req.Token, token) {
 		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid token"})
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: authCookie, Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil, MaxAge: 30 * 24 * 3600})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
+
+var (
+	embeddedDistOnce       sync.Once
+	embeddedDistFS         fs.FS
+	embeddedDistFileServer http.Handler
+	embeddedIndexHTML      []byte
+	embeddedIndexErr       error
+)
+
+func getEmbeddedWebDist() (fs.FS, http.Handler, []byte, error) {
+	embeddedDistOnce.Do(func() {
+		embeddedDistFS = web.DistFS()
+		embeddedDistFileServer = http.FileServer(http.FS(embeddedDistFS))
+		embeddedIndexHTML, embeddedIndexErr = fs.ReadFile(embeddedDistFS, "index.html")
+	})
+	return embeddedDistFS, embeddedDistFileServer, embeddedIndexHTML, embeddedIndexErr
+}
+
 func webDistFS() fs.FS {
 	if dir := strings.TrimSpace(os.Getenv("PEBBLE_WEB_DIST_DIR")); dir != "" {
 		if info, err := os.Stat(dir); err == nil && info.IsDir() {
 			return os.DirFS(dir)
 		}
 	}
-	return web.DistFS()
+	dist, _, _, _ := getEmbeddedWebDist()
+	return dist
 }
 
 const webUICSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
@@ -1154,9 +1220,29 @@ func setWebSecurityHeaders(w http.ResponseWriter, includeCSP bool) {
 	}
 }
 func (s *HTTPServer) handleIndex(w http.ResponseWriter, r *http.Request) {
-	dist, clean := webDistFS(), strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+	var dist fs.FS
+	var fileSrv http.Handler
+	var indexData []byte
+	var indexErr error
+	useEmbedded := true
+	if dir := strings.TrimSpace(os.Getenv("PEBBLE_WEB_DIST_DIR")); dir != "" {
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			dist = os.DirFS(dir)
+			useEmbedded = false
+		}
+	}
+	if useEmbedded {
+		dist, fileSrv, indexData, indexErr = getEmbeddedWebDist()
+	}
+	clean := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 	if clean == "" || clean == "." {
-		data, err := fs.ReadFile(dist, "index.html")
+		var data []byte
+		var err error
+		if useEmbedded {
+			data, err = indexData, indexErr
+		} else {
+			data, err = fs.ReadFile(dist, "index.html")
+		}
 		if err != nil {
 			http.Error(w, "web ui not built", http.StatusInternalServerError)
 			return
@@ -1173,7 +1259,10 @@ func (s *HTTPServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(clean, "assets/") {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		}
-		http.FileServer(http.FS(dist)).ServeHTTP(w, r)
+		if fileSrv == nil {
+			fileSrv = http.FileServer(http.FS(dist))
+		}
+		fileSrv.ServeHTTP(w, r)
 		return
 	}
 	http.NotFound(w, r)
@@ -1224,22 +1313,26 @@ func (s *HTTPServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var lastEventID string
-	if r.URL.Query().Has("since") {
-		if rawSince := strings.TrimSpace(r.URL.Query().Get("since")); rawSince == "" {
-			lastEventID = "0"
-		} else {
-			if _, err := hub.ParseSSECursor(rawSince); err != nil {
-				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid since cursor"})
+	if r.URL.RawQuery != "" {
+		if rawSince, hasSince := queryParamFastOK(r.URL.RawQuery, "since"); hasSince {
+			if rawSince = strings.TrimSpace(rawSince); rawSince == "" {
+				lastEventID = "0"
+			} else {
+				if _, err := hub.ParseSSECursor(rawSince); err != nil {
+					writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid since cursor"})
+					return
+				}
+				lastEventID = rawSince
+			}
+		} else if rawLastID := strings.TrimSpace(queryParamFast(r.URL.RawQuery, "lastEventId")); rawLastID != "" {
+			if _, err := hub.ParseSSECursor(rawLastID); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid lastEventId cursor"})
 				return
 			}
-			lastEventID = rawSince
+			lastEventID = rawLastID
+		} else {
+			lastEventID = strings.TrimSpace(r.Header.Get("Last-Event-ID"))
 		}
-	} else if rawLastID := strings.TrimSpace(r.URL.Query().Get("lastEventId")); rawLastID != "" {
-		if _, err := hub.ParseSSECursor(rawLastID); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid lastEventId cursor"})
-			return
-		}
-		lastEventID = rawLastID
 	} else {
 		lastEventID = strings.TrimSpace(r.Header.Get("Last-Event-ID"))
 	}
@@ -1465,21 +1558,31 @@ func queryBool(r *http.Request, name string) bool {
 
 const maxPooledJSONBufCap = 256 << 10
 
-var jsonBufPool = sync.Pool{New: func() any { return bytes.NewBuffer(make([]byte, 0, 2048)) }}
+type pooledJSONEncoder struct {
+	buf bytes.Buffer
+	enc *json.Encoder
+}
+
+var jsonBufPool = sync.Pool{
+	New: func() any {
+		p := &pooledJSONEncoder{}
+		p.buf.Grow(2048)
+		p.enc = json.NewEncoder(&p.buf)
+		return p
+	},
+}
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
-	buf := jsonBufPool.Get().(*bytes.Buffer)
-	buf.Reset()
-	defer func() {
-		if buf.Cap() <= maxPooledJSONBufCap {
-			buf.Reset()
-			jsonBufPool.Put(buf)
-		}
-	}()
-	_ = json.NewEncoder(buf).Encode(payload)
+	p := jsonBufPool.Get().(*pooledJSONEncoder)
+	p.buf.Reset()
+	err := p.enc.Encode(payload)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_, _ = w.Write(buf.Bytes())
+	_, _ = w.Write(p.buf.Bytes())
+	if err == nil && p.buf.Cap() <= maxPooledJSONBufCap {
+		p.buf.Reset()
+		jsonBufPool.Put(p)
+	}
 }
 func writeHubErr(w http.ResponseWriter, err error) {
 	if errors.Is(err, hub.ErrHubDraining) {

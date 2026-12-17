@@ -156,12 +156,23 @@ func DecodeV2FrameHeader(raw []byte) (V2FrameHeader, error) {
 	return h, nil
 }
 func EncodeV2Frame(h V2FrameHeader, payload []byte) ([]byte, error) {
+	return EncodeV2FrameInto(nil, h, payload)
+}
+func EncodeV2FrameInto(dst []byte, h V2FrameHeader, payload []byte) ([]byte, error) {
 	if uint64(len(payload)) > math.MaxUint32 {
 		return nil, fmt.Errorf("%w: payload too large (%d bytes)", ErrV2PayloadLengthMismatch, len(payload))
 	}
-	zzIf(h.Version == 0, func() { h.Version = V2WireVersion })
+	if h.Version == 0 {
+		h.Version = V2WireVersion
+	}
 	h.PayloadLen = uint32(len(payload))
-	buf := make([]byte, V2FrameHeaderLen+len(payload))
+	total := V2FrameHeaderLen + len(payload)
+	var buf []byte
+	if cap(dst) >= total {
+		buf = dst[:total]
+	} else {
+		buf = make([]byte, total)
+	}
 	if err := EncodeV2FrameHeader(buf[:V2FrameHeaderLen], h); err != nil {
 		return nil, err
 	}
@@ -271,13 +282,16 @@ func DecodeV2CodecConfig(payload []byte) (V2CodecConfig, error) {
 	return V2CodecConfig{CodecStr: codecStr, Description: desc, ParamSets: paramSets}, nil
 }
 func BuildV2CodecConfigFrame(h V2FrameHeader, cfg V2CodecConfig) ([]byte, error) {
+	return BuildV2CodecConfigFrameInto(nil, h, cfg)
+}
+func BuildV2CodecConfigFrameInto(dst []byte, h V2FrameHeader, cfg V2CodecConfig) ([]byte, error) {
 	payload, err := EncodeV2CodecConfig(cfg)
 	if err != nil {
 		return nil, err
 	}
 	h.Version, h.MsgType = V2WireVersion, V2MsgCodecConfig
 	h.Flags |= V2FlagConfigChanged
-	return EncodeV2Frame(h, payload)
+	return EncodeV2FrameInto(dst, h, payload)
 }
 func EncodeV2AVCCPayload(nalus [][]byte) ([]byte, error) {
 	if len(nalus) == 0 {
@@ -305,7 +319,7 @@ func ParseV2AVCCPayload(payload []byte) ([][]byte, error) {
 	if len(payload) == 0 {
 		return nil, fmt.Errorf("%w: empty video payload", ErrV2InvalidVideoPayload)
 	}
-	var nalus [][]byte
+	nalus := make([][]byte, 0, 4)
 	off := 0
 	for off < len(payload) {
 		if off+4 > len(payload) {
@@ -346,11 +360,14 @@ func ValidateV2AVCCPayload(payload []byte) error {
 	return nil
 }
 func BuildV2VideoFrame(h V2FrameHeader, avccPayload []byte) ([]byte, error) {
+	return BuildV2VideoFrameInto(nil, h, avccPayload)
+}
+func BuildV2VideoFrameInto(dst []byte, h V2FrameHeader, avccPayload []byte) ([]byte, error) {
 	if err := ValidateV2AVCCPayload(avccPayload); err != nil {
 		return nil, err
 	}
 	h.Version, h.MsgType = V2WireVersion, V2MsgVideoFrame
-	return EncodeV2Frame(h, avccPayload)
+	return EncodeV2FrameInto(dst, h, avccPayload)
 }
 
 type V2StillJPEGParams struct {
@@ -364,15 +381,22 @@ type V2StillJPEGParams struct {
 }
 
 func BuildV2StillJPEGFrame(p V2StillJPEGParams) ([]byte, error) {
+	return BuildV2StillJPEGFrameInto(nil, p)
+}
+func BuildV2StillJPEGFrameInto(dst []byte, p V2StillJPEGParams) ([]byte, error) {
 	if len(p.JPEG) == 0 {
 		return nil, fmt.Errorf("%w: empty JPEG payload", ErrV2PayloadLengthMismatch)
 	}
 	logW := p.LogicalW
-	zzIf(logW == 0, func() { logW = p.Width })
+	if logW == 0 {
+		logW = p.Width
+	}
 	logH := p.LogicalH
-	zzIf(logH == 0, func() { logH = p.Height })
+	if logH == 0 {
+		logH = p.Height
+	}
 	h := V2FrameHeader{Version: V2WireVersion, MsgType: V2MsgStillJPEG, Codec: V2CodecJPEG, Flags: p.Flags, StreamEpoch: p.StreamEpoch, PTSUs: p.PTSUs, Seq: p.Seq, Width: p.Width, Height: p.Height, LogicalW: logW, LogicalH: logH, LogicalX: p.LogicalX, LogicalY: p.LogicalY}
-	return EncodeV2Frame(h, p.JPEG)
+	return EncodeV2FrameInto(dst, h, p.JPEG)
 }
 
 const (

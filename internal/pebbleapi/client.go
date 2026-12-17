@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -34,6 +35,11 @@ func (c *Client) shouldRetryDialOnRestart() bool {
 	return strings.TrimSpace(c.selfBotID) != "" || strings.TrimSpace(c.taskID) != "" || c.policy.ScopedToken
 }
 
+type cachedAuthEntry struct {
+	token      string
+	authHeader string
+}
+
 type Client struct {
 	hubURL, selfBotID, configPath                                string
 	httpClient, longHTTPClient                                   *http.Client
@@ -42,8 +48,7 @@ type Client struct {
 	hop                                                          int
 	taskID, taskKind, projectID, deviceID, rippleID, rippleAlias string
 	mu                                                           sync.Mutex
-	cachedToken                                                  string
-	cachedAuthHeader                                             string
+	cachedAuth                                                   atomic.Pointer[cachedAuthEntry]
 }
 
 func NewClient(opts Options) *Client {
@@ -68,7 +73,11 @@ func newClientResolved(resolved Options, explicitCoordApprove bool) *Client {
 	if resolved.Token != "" {
 		authHdr = "Bearer " + resolved.Token
 	}
-	return &Client{hubURL: resolved.HubURL, selfBotID: resolved.BotID, configPath: resolved.ConfigPath, httpClient: &http.Client{Timeout: defaultCRUDHTTPTimeout, Transport: newBaseTransport(defaultCRUDHeaderTimeout)}, longHTTPClient: &http.Client{Timeout: 0, Transport: newBaseTransport(0)}, policy: Policy{Role: resolved.Role, CoordinatorCanApprove: canApprove, SelfBotID: resolved.BotID, ScopedToken: strings.HasPrefix(strings.TrimSpace(resolved.Token), ScopedTokenPrefix) || strings.TrimSpace(resolved.TaskID) != ""}, explicitCoordApprove: explicitCoordApprove, hop: hop, taskID: resolved.TaskID, taskKind: resolved.TaskKind, projectID: resolved.ProjectID, deviceID: resolved.DeviceID, rippleID: resolved.RippleID, rippleAlias: resolved.RippleAlias, cachedToken: resolved.Token, cachedAuthHeader: authHdr}
+	cli := &Client{hubURL: resolved.HubURL, selfBotID: resolved.BotID, configPath: resolved.ConfigPath, httpClient: &http.Client{Timeout: defaultCRUDHTTPTimeout, Transport: newBaseTransport(defaultCRUDHeaderTimeout)}, longHTTPClient: &http.Client{Timeout: 0, Transport: newBaseTransport(0)}, policy: Policy{Role: resolved.Role, CoordinatorCanApprove: canApprove, SelfBotID: resolved.BotID, ScopedToken: strings.HasPrefix(strings.TrimSpace(resolved.Token), ScopedTokenPrefix) || strings.TrimSpace(resolved.TaskID) != ""}, explicitCoordApprove: explicitCoordApprove, hop: hop, taskID: resolved.TaskID, taskKind: resolved.TaskKind, projectID: resolved.ProjectID, deviceID: resolved.DeviceID, rippleID: resolved.RippleID, rippleAlias: resolved.RippleAlias}
+	if resolved.Token != "" {
+		cli.cachedAuth.Store(&cachedAuthEntry{token: resolved.Token, authHeader: authHdr})
+	}
+	return cli
 }
 func (c *Client) HubURL() string     { return c.hubURL }
 func (c *Client) SelfBotID() string  { return c.selfBotID }
@@ -181,23 +190,31 @@ func isExternalAgentTokenEndpoint(method, reqPath string) bool {
 	return false
 }
 func (c *Client) tokenAndAuthHeaderForRequest(method, reqPath string) (string, string) {
-	c.mu.Lock()
-	if c.cachedToken == "" && c.configPath != "" && c.selfBotID == "" && !c.policy.ScopedToken && !c.policy.IsComputerUse() {
-		c.cachedToken = config.ReadAPIToken(c.configPath)
-		if c.cachedToken != "" {
-			c.cachedAuthHeader = "Bearer " + c.cachedToken
+	if ent := c.cachedAuth.Load(); ent != nil && ent.token != "" {
+		return ent.token, ent.authHeader
+	}
+	if c.configPath != "" && c.selfBotID == "" && !c.policy.ScopedToken && !c.policy.IsComputerUse() {
+		c.mu.Lock()
+		ent := c.cachedAuth.Load()
+		if ent == nil || ent.token == "" {
+			if tok := config.ReadAPIToken(c.configPath); tok != "" {
+				ent = &cachedAuthEntry{token: tok, authHeader: "Bearer " + tok}
+				c.cachedAuth.Store(ent)
+			}
+		}
+		c.mu.Unlock()
+		if ent != nil && ent.token != "" {
+			return ent.token, ent.authHeader
 		}
 	}
-	tok, authHdr := c.cachedToken, c.cachedAuthHeader
-	c.mu.Unlock()
-	if tok == "" && c.selfBotID == "" && !c.policy.ScopedToken && !c.policy.IsComputerUse() && isExternalAgentTokenEndpoint(method, reqPath) {
+	if c.selfBotID == "" && !c.policy.ScopedToken && !c.policy.IsComputerUse() && isExternalAgentTokenEndpoint(method, reqPath) {
 		ext := readLocalExternalAgentToken()
 		if ext != "" {
 			return ext, "Bearer " + ext
 		}
 		return "", ""
 	}
-	return tok, authHdr
+	return "", ""
 }
 
 func (c *Client) tokenForRequest(method, reqPath string) string {
@@ -304,8 +321,22 @@ func (c *Client) clientForRequest(method, path string) *http.Client {
 	}
 	return c.httpClient
 }
+type pooledJSONReqEncoder struct {
+	buf bytes.Buffer
+	enc *json.Encoder
+}
+
 var apiReqBufPool = sync.Pool{
-	New: func() any { return bytes.NewBuffer(make([]byte, 0, 1024)) },
+	New: func() any {
+		p := &pooledJSONReqEncoder{}
+		p.buf.Grow(1024)
+		p.enc = json.NewEncoder(&p.buf)
+		return p
+	},
+}
+
+var apiRespBufPool = sync.Pool{
+	New: func() any { return bytes.NewBuffer(make([]byte, 0, 4096)) },
 }
 
 func readResponseBodySized(r io.Reader, contentLength int64) ([]byte, error) {
@@ -323,7 +354,16 @@ func readResponseBodySized(r io.Reader, contentLength int64) ([]byte, error) {
 		}
 		return buf[:n], err
 	}
-	return io.ReadAll(r)
+	buf := apiRespBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	_, err := buf.ReadFrom(r)
+	out := make([]byte, buf.Len())
+	copy(out, buf.Bytes())
+	if buf.Cap() <= 256<<10 {
+		buf.Reset()
+		apiRespBufPool.Put(buf)
+	}
+	return out, err
 }
 
 func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) ([]byte, error) {
@@ -331,25 +371,22 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 		ctx = context.Background()
 	}
 	var rawBody []byte
-	var reqBuf *bytes.Buffer
+	var reqEnc *pooledJSONReqEncoder
 	if payload != nil {
-		reqBuf = apiReqBufPool.Get().(*bytes.Buffer)
-		reqBuf.Reset()
-		if err := json.NewEncoder(reqBuf).Encode(payload); err != nil {
-			if reqBuf.Cap() <= 256<<10 {
-				reqBuf.Reset()
-				apiReqBufPool.Put(reqBuf)
-			}
+		reqEnc = apiReqBufPool.Get().(*pooledJSONReqEncoder)
+		reqEnc.buf.Reset()
+		if err := reqEnc.enc.Encode(payload); err != nil {
+			// json.Encoder retains sticky error state; do not return it to the pool.
 			return nil, err
 		}
-		rawBody = reqBuf.Bytes()
+		rawBody = reqEnc.buf.Bytes()
 		if len(rawBody) > 0 && rawBody[len(rawBody)-1] == '\n' {
 			rawBody = rawBody[:len(rawBody)-1]
 		}
 		defer func() {
-			if reqBuf.Cap() <= 256<<10 {
-				reqBuf.Reset()
-				apiReqBufPool.Put(reqBuf)
+			if reqEnc.buf.Cap() <= 256<<10 {
+				reqEnc.buf.Reset()
+				apiReqBufPool.Put(reqEnc)
 			}
 		}()
 	}
@@ -406,8 +443,7 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 		if fresh := config.ReadAPIToken(c.configPath); fresh != "" && fresh != tok {
 			freshHdr := "Bearer " + fresh
 			c.mu.Lock()
-			c.cachedToken = fresh
-			c.cachedAuthHeader = freshHdr
+			c.cachedAuth.Store(&cachedAuthEntry{token: fresh, authHeader: freshHdr})
 			c.mu.Unlock()
 			if code, b, err = doOnce(freshHdr); err != nil {
 				return nil, err
@@ -433,17 +469,16 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, payload any) (
 	return b, nil
 }
 func AppendValidateDryRunQuery(path string, validate, dryRun bool) string {
-	q := url.Values{}
-	if validate {
-		q.Set("validate", "1")
+	switch {
+	case validate && dryRun:
+		return path + "?dryRun=1&validate=1"
+	case validate:
+		return path + "?validate=1"
+	case dryRun:
+		return path + "?dryRun=1"
+	default:
+		return path
 	}
-	if dryRun {
-		q.Set("dryRun", "1")
-	}
-	if enc := q.Encode(); enc != "" {
-		return path + "?" + enc
-	}
-	return path
 }
 func PrettyJSON(raw []byte) string {
 	var buf bytes.Buffer

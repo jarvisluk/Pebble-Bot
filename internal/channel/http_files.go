@@ -261,11 +261,11 @@ func sanitizeASCIIName(name string) string {
 }
 func (s *HTTPServer) handleMedia(w http.ResponseWriter, r *http.Request) {
 	mediaID := r.PathValue("id")
-	q := r.URL.Query()
-	download := q.Get("download") == "1"
+	rawQ := r.URL.RawQuery
+	download := queryParamFast(rawQ, "download") == "1"
 	thumbSize := 0
 	isThumb := false
-	if rawThumb := strings.TrimSpace(q.Get("thumb")); rawThumb != "" && !download {
+	if rawThumb := strings.TrimSpace(queryParamFast(rawQ, "thumb")); rawThumb != "" && !download {
 		if n, perr := strconv.Atoi(rawThumb); perr == nil && n > 0 {
 			thumbSize = n
 			isThumb = true
@@ -325,7 +325,7 @@ func (s *HTTPServer) handleMedia(w http.ResponseWriter, r *http.Request) {
 	}
 	dlName := mediaID
 	if download || !isSafeInlineImageMIME(entry.mimeType) {
-		if qName := strings.TrimSpace(q.Get("name")); qName != "" {
+		if qName := strings.TrimSpace(queryParamFast(rawQ, "name")); qName != "" {
 			dlName = path.Base(qName)
 		}
 		asciiName := sanitizeASCIIName(dlName)
@@ -355,7 +355,8 @@ func (s *HTTPServer) validWorkspaceFileRawRequest(r *http.Request) bool {
 	if botID == "" || strings.Contains(botID, "/") {
 		return false
 	}
-	ticket, relPath := r.URL.Query().Get("ticket"), r.URL.Query().Get("path")
+	rawQ := r.URL.RawQuery
+	ticket, relPath := queryParamFast(rawQ, "ticket"), queryParamFast(rawQ, "path")
 	if ticket == "" || relPath == "" {
 		return false
 	}
@@ -386,7 +387,9 @@ func (s *HTTPServer) handleBotFilesList(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot workspace files are private"})
 		return
 	}
-	relPath, showHidden := r.URL.Query().Get("path"), r.URL.Query().Get("showHidden") == "1" || strings.EqualFold(r.URL.Query().Get("showHidden"), "true")
+	rawQ := r.URL.RawQuery
+	rawShowHidden := queryParamFast(rawQ, "showHidden")
+	relPath, showHidden := queryParamFast(rawQ, "path"), rawShowHidden == "1" || strings.EqualFold(rawShowHidden, "true")
 	res, err := s.hub.ListWorkspaceFiles(botID, relPath, showHidden)
 	if err != nil {
 		writeWorkspaceFileErr(w, err)
@@ -400,9 +403,9 @@ func (s *HTTPServer) handleBotFileContent(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot workspace files are private"})
 		return
 	}
-	q := r.URL.Query()
-	relPath, maxBytes := q.Get("path"), 0
-	if rawMax := q.Get("maxBytes"); rawMax != "" {
+	rawQ := r.URL.RawQuery
+	relPath, maxBytes := queryParamFast(rawQ, "path"), 0
+	if rawMax := queryParamFast(rawQ, "maxBytes"); rawMax != "" {
 		if n, err := strconv.Atoi(rawMax); err == nil && n > 0 {
 			maxBytes = n
 		}
@@ -526,8 +529,8 @@ func (s *HTTPServer) handleBotFileRaw(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot workspace files are private"})
 		return
 	}
-	q := r.URL.Query()
-	relPath := q.Get("path")
+	rawQ := r.URL.RawQuery
+	relPath := queryParamFast(rawQ, "path")
 	absPath, cleanRel, _, err := s.hub.ResolveWorkspacePath(botID, relPath)
 	if err != nil {
 		writeWorkspaceFileErr(w, err)
@@ -566,7 +569,7 @@ func (s *HTTPServer) handleBotFileRaw(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("ETag", etag)
 	dlName := path.Base(cleanRel)
-	if q.Get("download") == "1" || !isSafeInlineImageMIME(mimeType) {
+	if queryParamFast(rawQ, "download") == "1" || !isSafeInlineImageMIME(mimeType) {
 		asciiName := sanitizeASCIIName(dlName)
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, asciiName, url.PathEscape(dlName)))
 		w.Header().Set("Content-Security-Policy", "sandbox")

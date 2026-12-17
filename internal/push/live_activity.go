@@ -3,8 +3,7 @@ package push
 import (
 	"cmp"
 	"errors"
-	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 )
@@ -54,14 +53,20 @@ func (m *Manager) buildUnifiedBotActivitySnapshot() (LiveActivityAttributes, Liv
 	if len(rawList) == 0 {
 		return LiveActivityAttributes{}, LiveActivityContentState{}, 0
 	}
-	sort.Slice(rawList, func(i, j int) bool {
-		if rawList[i].InApproval != rawList[j].InApproval {
-			return rawList[i].InApproval
+	slices.SortFunc(rawList, func(a, b rawActiveBot) int {
+		if a.InApproval != b.InApproval {
+			if a.InApproval {
+				return -1
+			}
+			return 1
 		}
-		if !rawList[i].StartedAt.Equal(rawList[j].StartedAt) {
-			return rawList[i].StartedAt.Before(rawList[j].StartedAt)
+		if !a.StartedAt.Equal(b.StartedAt) {
+			if a.StartedAt.Before(b.StartedAt) {
+				return -1
+			}
+			return 1
 		}
-		return rawList[i].BotID < rawList[j].BotID
+		return cmp.Compare(a.BotID, b.BotID)
 	})
 	totalActive, totalSteps, earliestStarted, anyApproval := len(rawList), 0, rawList[0].StartedAt, false
 	for _, r := range rawList {
@@ -85,7 +90,7 @@ func (m *Manager) buildUnifiedBotActivitySnapshot() (LiveActivityAttributes, Liv
 			phase, statusText, summary = "approval", "Approval required", r.ApprovalSummary
 		} else if r.MainBusy {
 			if r.LastTool != "" {
-				statusText = fmt.Sprintf("Running %s", r.LastTool)
+				statusText = "Running " + r.LastTool
 			}
 		} else if r.CloneStatus != "" {
 			statusText = r.CloneStatus
