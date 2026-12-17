@@ -18,8 +18,7 @@ struct SettingsQuotaTab: View {
 
     private var quotas: [HarnessQuota] { resp?.quotas ?? [] }
     private var liveQuotas: [HarnessQuota] { quotas.filter { $0.installed && $0.status == "ok" } }
-    private var otherInstalled: [HarnessQuota] { quotas.filter { $0.installed && $0.status != "ok" } }
-    private var notInstalledCount: Int { quotas.filter { !$0.installed }.count }
+    private var otherInstalled: [HarnessQuota] { quotas.filter { $0.installed && ($0.status == "needs_login" || $0.status == "error") } }
 
     var body: some View {
         Section {
@@ -161,21 +160,6 @@ struct SettingsQuotaTab: View {
             }
         }
 
-        if notInstalledCount > 0 {
-            Section {
-                HStack {
-                    Text(hub.t("quotaNotInstalledCount", ["count": notInstalledCount]))
-                        .font(AppFont.font(.caption))
-                        .foregroundStyle(p.mute)
-                    Spacer(minLength: 4)
-                    Button(hub.t("quotaOpenModels")) {
-                        router.selectSettingsTab(.models)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(platformControlSize)
-                }
-            }
-        }
     }
 
     @ViewBuilder

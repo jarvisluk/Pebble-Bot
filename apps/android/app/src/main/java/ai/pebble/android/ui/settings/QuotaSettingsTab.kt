@@ -91,8 +91,7 @@ fun QuotaSettingsTab(
 
     val quotas = resp?.quotas.orEmpty()
     val liveQuotas = remember(quotas) { quotas.filter { it.installed && it.status == "ok" } }
-    val otherInstalled = remember(quotas) { quotas.filter { it.installed && it.status != "ok" } }
-    val notInstalledCount = remember(quotas) { quotas.count { !it.installed } }
+    val otherInstalled = remember(quotas) { quotas.filter { it.installed && (it.status == "needs_login" || it.status == "error") } }
 
     SectionCard {
         Column(
@@ -313,22 +312,6 @@ fun QuotaSettingsTab(
         }
     }
 
-    if (notInstalledCount > 0) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = store.t("quotaNotInstalledCount", mapOf("count" to notInstalledCount)),
-                color = p.mute,
-                fontSize = PebbleFont.caption,
-            )
-            TextButton(onClick = { router.settingsTab = SettingsTab.MODELS }) {
-                Text(store.t("quotaOpenModels"), color = p.accent, fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold)
-            }
-        }
-    }
 }
 
 @Composable

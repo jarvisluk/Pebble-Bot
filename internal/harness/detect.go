@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -56,7 +57,22 @@ func HarnessInstallMeta(kind string) HarnessInstallInfo {
 func defaultExtraBinDirs() []string {
 	var dirs []string
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		dirs = append(dirs, filepath.Join(home, ".opencode", "bin"), filepath.Join(home, ".local", "bin"), filepath.Join(home, ".npm-global", "bin"), filepath.Join(home, ".qoder", "bin"), filepath.Join(home, ".grok", "bin"))
+		dirs = append(dirs,
+			filepath.Join(home, ".opencode", "bin"),
+			filepath.Join(home, ".local", "bin"),
+			filepath.Join(home, ".npm-global", "bin"),
+			filepath.Join(home, ".qoder", "bin"),
+			filepath.Join(home, ".grok", "bin"),
+			filepath.Join(home, ".volta", "bin"),
+			filepath.Join(home, ".fnm", "current", "bin"),
+			filepath.Join(home, ".asdf", "shims"),
+			filepath.Join(home, ".mise", "shims"),
+			filepath.Join(home, ".bun", "bin"),
+		)
+		if nvmBins, err := filepath.Glob(filepath.Join(home, ".nvm", "versions", "node", "*", "bin")); err == nil && len(nvmBins) > 0 {
+			sort.Sort(sort.Reverse(sort.StringSlice(nvmBins)))
+			dirs = append(dirs, nvmBins...)
+		}
 	}
 	dirs = append(dirs, platformExtraBinDirs()...)
 	return dirs

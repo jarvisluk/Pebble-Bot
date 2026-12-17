@@ -97,7 +97,7 @@ var (
 	claudePassiveMu     sync.RWMutex
 	claudePassiveQuota  *HarnessQuota
 	quotaExecFunc       = defaultQuotaExec
-	quotaHTTPClient     = &http.Client{Timeout: 10 * time.Second}
+	quotaHTTPClient     = newQuotaHTTPClient()
 	quotaCodexRPCFn     = defaultQueryCodexRateLimits
 	deepseekBalURL      = "https://api.deepseek.com/user/balance"
 	xaiManagementBase   = "https://management-api.x.ai"
@@ -113,11 +113,20 @@ func InvalidateQuotaCache() {
 	claudePassiveMu.Unlock()
 }
 
+func newQuotaHTTPClient() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = quotaHTTPProxyFunc
+	return &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: tr,
+	}
+}
+
 func defaultQuotaExec(ctx context.Context, bin string, args ...string) (int, []byte, []byte, error) {
 	cctx, cancel := context.WithTimeout(ctx, quotaProbeTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, bin, args...)
-	cmd.Env = augmentedEnv(nil)
+	cmd.Env = augmentedEnv(quotaProxyEnv())
 	configureContextCommand(cmd)
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
@@ -274,35 +283,7 @@ func queryHarnessQuotaLive(ctx context.Context, kind, label string) HarnessQuota
 		return queryDshQuota(ctx, base)
 	case "pi":
 		return queryPiQuota(ctx, base)
-	case "codebuddy":
-		if strings.TrimSpace(os.Getenv("CODEBUDDY_API_KEY")) != "" {
-			base.Status = "api_key"
-			base.ErrorCode = "api_key_metered"
-			return base
-		}
-		if authStatus == "needs_login" {
-			base.Status = "needs_login"
-			base.ErrorCode = "needs_login"
-			return base
-		}
-		base.Status = "unsupported"
-		base.ErrorCode = "quota_unsupported"
-		return base
-	case "qoder":
-		if strings.TrimSpace(os.Getenv("QODER_API_KEY")) != "" {
-			base.Status = "api_key"
-			base.ErrorCode = "api_key_metered"
-			return base
-		}
-		if authStatus == "needs_login" {
-			base.Status = "needs_login"
-			base.ErrorCode = "needs_login"
-			return base
-		}
-		base.Status = "unsupported"
-		base.ErrorCode = "quota_unsupported"
-		return base
-	case "opencode", "trae":
+	case "codebuddy", "qoder", "opencode", "trae":
 		base.Status = "unsupported"
 		base.ErrorCode = "quota_unsupported"
 		return base
@@ -551,7 +532,7 @@ func defaultQueryCodexRateLimits(ctx context.Context, binPath string) (*codexRat
 	cctx, cancel := context.WithTimeout(ctx, quotaProbeTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, binPath, "app-server")
-	cmd.Env = augmentedEnv(nil)
+	cmd.Env = augmentedEnv(quotaProxyEnv())
 	configureContextCommand(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -944,16 +925,6 @@ func queryClaudeQuota(_ context.Context, base HarnessQuota) HarnessQuota {
 		snap.Installed = base.Installed
 		return *snap
 	}
-	if strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY")) != "" {
-		base.Status = "api_key"
-		base.ErrorCode = "api_key_metered"
-		return base
-	}
-	if base.AuthStatus == "needs_login" {
-		base.Status = "needs_login"
-		base.ErrorCode = "needs_login"
-		return base
-	}
 	base.Status = "unsupported"
 	base.ErrorCode = "quota_unsupported"
 	return base
@@ -1028,16 +999,6 @@ func queryGrokQuota(ctx context.Context, base HarnessQuota) HarnessQuota {
 		}
 		base.Status = "unsupported"
 		base.ErrorCode = "quota_unsupported"
-		return base
-	}
-	if strings.TrimSpace(os.Getenv("XAI_API_KEY")) != "" {
-		base.Status = "api_key"
-		base.ErrorCode = "api_key_metered"
-		return base
-	}
-	if base.AuthStatus == "needs_login" {
-		base.Status = "needs_login"
-		base.ErrorCode = "needs_login"
 		return base
 	}
 	base.Status = "unsupported"
