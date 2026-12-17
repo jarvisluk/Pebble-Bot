@@ -194,6 +194,15 @@ def main() -> None:
     ico_path = assets_dir / "app_icon.ico"
     ico_path.write_bytes(build_ico(frames))
 
+    favicon_frames = [(size, png) for size, png in frames if size <= 64]
+    favicon_ico_bytes = build_ico(favicon_frames)
+    web_favicon_ico = root / "web" / "public" / "favicon.ico"
+    site_favicon_ico = root / "site" / "favicon.ico"
+    web_favicon_ico.parent.mkdir(parents=True, exist_ok=True)
+    site_favicon_ico.parent.mkdir(parents=True, exist_ok=True)
+    web_favicon_ico.write_bytes(favicon_ico_bytes)
+    site_favicon_ico.write_bytes(favicon_ico_bytes)
+
     rsrc_data, reloc_rvas = build_rsrc_section(frames)
     amd64_path = desktop_dir / "rsrc_windows_amd64.syso"
     arm64_path = desktop_dir / "rsrc_windows_arm64.syso"
@@ -201,6 +210,8 @@ def main() -> None:
     arm64_path.write_bytes(build_coff_syso(IMAGE_FILE_MACHINE_ARM64, IMAGE_REL_ARM64_ADDR32NB, rsrc_data, reloc_rvas))
     print(
         f"Generated {ico_path.relative_to(root)} ({ico_path.stat().st_size} bytes), "
+        f"{web_favicon_ico.relative_to(root)} ({web_favicon_ico.stat().st_size} bytes), "
+        f"{site_favicon_ico.relative_to(root)} ({site_favicon_ico.stat().st_size} bytes), "
         f"{amd64_path.relative_to(root)} ({amd64_path.stat().st_size} bytes), "
         f"{arm64_path.relative_to(root)} ({arm64_path.stat().st_size} bytes)"
     )

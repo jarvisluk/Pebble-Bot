@@ -1,12 +1,17 @@
 package i18ncheck
 
 import (
+	"bot-hub/internal/protocol"
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -595,5 +600,220 @@ func TestReferencedI18nKeysExist(t *testing.T) {
 	}
 	if gotKt := extractStaticI18nKeys(`store.t("missingKey"); store.t(if (ok) "yesKey" else "noKey")`, reKotlinTCall); len(gotKt) != 3 {
 		t.Fatalf("expected kotlin extractor to catch 3 keys, got %v", gotKt)
+	}
+}
+
+func TestBackendErrorCodeAndCapabilityConsistency(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+
+	// 1. Verify every Desktop V2 structured error code has valid snake_case naming,
+	//    exists in all client i18n dictionaries, and is mapped across Web/Apple/Android.
+	enApple := readJSONKeys(t, filepath.Join(root, "apps/apple/Pebble/strings-en.json"))
+	enKtRaw, err := os.ReadFile(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/i18n/StringsEn.kt"))
+	if err != nil {
+		t.Fatalf("read StringsEn.kt: %v", err)
+	}
+	enKtBlock, _ := extractBlock(string(enKtRaw), `internal val enStrings: Map<String, String> = mapOf(`, "\n)")
+	enKt := extractRegexKeys(regexp.MustCompile(`"([^"]+)"\s+to\s+"`), enKtBlock)
+
+	enTsRaw, err := os.ReadFile(filepath.Join(root, "web/src/lib/i18n/en.ts"))
+	if err != nil {
+		t.Fatalf("read web/src/lib/i18n/en.ts: %v", err)
+	}
+	enTsBlock, _ := extractBlock(string(enTsRaw), "export const en: Record<string, string> = {", "\n};")
+	enTs := extractRegexKeys(regexp.MustCompile(`(?m)^\s+([A-Za-z0-9_]+):`), enTsBlock)
+
+	webProtoRaw, err := os.ReadFile(filepath.Join(root, "web/src/components/desktop/desktopV2Protocol.ts"))
+	if err != nil {
+		t.Fatalf("read desktopV2Protocol.ts: %v", err)
+	}
+	appleProtoRaw, err := os.ReadFile(filepath.Join(root, "apps/apple/Pebble/DesktopV2Protocol.swift"))
+	if err != nil {
+		t.Fatalf("read DesktopV2Protocol.swift: %v", err)
+	}
+	androidProtoRaw, err := os.ReadFile(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/ui/desktop/DesktopV2Protocol.kt"))
+	if err != nil {
+		t.Fatalf("read DesktopV2Protocol.kt: %v", err)
+	}
+	webProto := string(webProtoRaw)
+	appleProto := string(appleProtoRaw)
+	androidProto := string(androidProtoRaw)
+
+	wirePath := filepath.Join(root, "internal/channel/desktop_v2_wire.go")
+	wireFset := token.NewFileSet()
+	wireFile, err := parser.ParseFile(wireFset, wirePath, nil, 0)
+	if err != nil {
+		t.Fatalf("parse internal/channel/desktop_v2_wire.go: %v", err)
+	}
+	wireConsts := map[string]string{}
+	for _, decl := range wireFile.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for i, name := range vs.Names {
+				if i >= len(vs.Values) {
+					continue
+				}
+				if lit, ok := vs.Values[i].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+					if val, err := strconv.Unquote(lit.Value); err == nil {
+						wireConsts[name.Name] = val
+					}
+				}
+			}
+		}
+	}
+	type v2ErrDesc struct {
+		Code    string
+		I18nKey string
+	}
+	var descriptors []v2ErrDesc
+	ast.Inspect(wireFile, func(n ast.Node) bool {
+		cl, ok := n.(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+		var code, i18nKey string
+		for _, elt := range cl.Elts {
+			kv, ok := elt.(*ast.KeyValueExpr)
+			if !ok {
+				continue
+			}
+			k, ok := kv.Key.(*ast.Ident)
+			if !ok {
+				continue
+			}
+			switch k.Name {
+			case "Code":
+				switch v := kv.Value.(type) {
+				case *ast.Ident:
+					code = wireConsts[v.Name]
+				case *ast.BasicLit:
+					if s, err := strconv.Unquote(v.Value); err == nil {
+						code = s
+					}
+				}
+			case "I18nKey":
+				if lit, ok := kv.Value.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+					if s, err := strconv.Unquote(lit.Value); err == nil {
+						i18nKey = s
+					}
+				}
+			}
+		}
+		if code != "" || i18nKey != "" {
+			descriptors = append(descriptors, v2ErrDesc{Code: code, I18nKey: i18nKey})
+		}
+		return true
+	})
+	if len(descriptors) == 0 {
+		t.Fatal("failed to parse V2ErrorDescriptor entries from internal/channel/desktop_v2_wire.go")
+	}
+
+	reSnakeCode := regexp.MustCompile(`^[a-z][a-z0-9_]+$`)
+	seenCodes := map[string]bool{}
+	var violations []string
+	for _, desc := range descriptors {
+		if !reSnakeCode.MatchString(desc.Code) {
+			violations = append(violations, "invalid V2 error code format: "+desc.Code)
+		}
+		if seenCodes[desc.Code] {
+			violations = append(violations, "duplicate V2 error code: "+desc.Code)
+		}
+		seenCodes[desc.Code] = true
+		if desc.I18nKey == "" {
+			violations = append(violations, "missing I18nKey for V2 error code: "+desc.Code)
+			continue
+		}
+		if !enApple[desc.I18nKey] {
+			violations = append(violations, "Apple i18n missing key "+desc.I18nKey+" for error code "+desc.Code)
+		}
+		if !enKt[desc.I18nKey] {
+			violations = append(violations, "Android i18n missing key "+desc.I18nKey+" for error code "+desc.Code)
+		}
+		if !enTs[desc.I18nKey] {
+			violations = append(violations, "Web i18n missing key "+desc.I18nKey+" for error code "+desc.Code)
+		}
+		if !strings.Contains(webProto, desc.Code) {
+			violations = append(violations, "Web desktopV2Protocol.ts missing error code "+desc.Code)
+		}
+		if !strings.Contains(appleProto, `"`+desc.Code+`"`) {
+			violations = append(violations, "Apple DesktopV2Protocol.swift missing error code "+desc.Code)
+		}
+		if !strings.Contains(androidProto, `"`+desc.Code+`"`) {
+			violations = append(violations, "Android DesktopV2Protocol.kt missing error code "+desc.Code)
+		}
+	}
+
+	// 2. Verify protocol.go capability and ErrCode constants have valid naming and no duplicate values.
+	protoPath := filepath.Join(root, "internal/protocol/protocol.go")
+	fset := token.NewFileSet()
+	protoFile, err := parser.ParseFile(fset, protoPath, nil, 0)
+	if err != nil {
+		t.Fatalf("parse internal/protocol/protocol.go: %v", err)
+	}
+	reCapKey := regexp.MustCompile(`^[a-z][a-z0-9._-]+$`)
+	seenCaps := map[string]string{}
+	seenProtoErrs := map[string]string{}
+	for _, decl := range protoFile.Decls {
+		gd, ok := decl.(*ast.GenDecl)
+		if !ok || gd.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for i, name := range vs.Names {
+				if i >= len(vs.Values) {
+					continue
+				}
+				lit, ok := vs.Values[i].(*ast.BasicLit)
+				if !ok || lit.Kind != token.STRING {
+					continue
+				}
+				val, err := strconv.Unquote(lit.Value)
+				if err != nil {
+					continue
+				}
+				if strings.HasPrefix(name.Name, "Cap") {
+					if !reCapKey.MatchString(val) {
+						violations = append(violations, "invalid capability key "+name.Name+"="+val)
+					}
+					if prev, dup := seenCaps[val]; dup {
+						violations = append(violations, "duplicate capability value "+val+" in "+prev+" and "+name.Name)
+					}
+					seenCaps[val] = name.Name
+				} else if strings.HasPrefix(name.Name, "ErrCode") {
+					if !reSnakeCode.MatchString(val) {
+						violations = append(violations, "invalid protocol ErrCode "+name.Name+"="+val)
+					}
+					if prev, dup := seenProtoErrs[val]; dup {
+						violations = append(violations, "duplicate protocol ErrCode value "+val+" in "+prev+" and "+name.Name)
+					}
+					seenProtoErrs[val] = name.Name
+				}
+			}
+		}
+	}
+	for _, capVal := range protocol.ServerCapabilitiesWithOptions(protocol.ServerCapabilitiesOptions{VirtualSupported: true, HEVCSupported: true}) {
+		if _, ok := seenCaps[capVal]; !ok {
+			violations = append(violations, "ServerCapabilitiesWithOptions returned undocumented capability "+capVal)
+		}
+	}
+	for _, capVal := range protocol.DaemonCapabilities() {
+		if _, ok := seenCaps[capVal]; !ok {
+			violations = append(violations, "DaemonCapabilities returned undocumented capability "+capVal)
+		}
+	}
+	if len(violations) > 0 {
+		t.Fatalf("backend error code / capability consistency violations:\n%s", strings.Join(violations, "\n"))
 	}
 }
