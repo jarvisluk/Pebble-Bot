@@ -6,6 +6,7 @@ import (
 	"bot-hub/internal/execplane"
 	"bot-hub/internal/hub"
 	"github.com/jarvisluk/pebble-kit/mesh"
+	"github.com/jarvisluk/pebble-kit/pairing"
 	"bot-hub/internal/node"
 	"bot-hub/internal/project"
 	"bot-hub/internal/protocol"
@@ -1517,7 +1518,7 @@ func (s *HTTPServer) handleClusterHostsRemove(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "cannot remove the current local host"})
 		return
 	}
-	authCtx := withOwnerAuthPIN(r.Context(), r.Header.Get(ownerAuthPINHeader))
+	authCtx := pairing.WithOwnerPINFromRequest(r.Context(), r)
 	if err := s.verifyHostOwnerAuth(authCtx, fmt.Sprintf("Remove cluster host %s", targetID)); err != nil {
 		writeOwnerAuthError(w, err)
 		return

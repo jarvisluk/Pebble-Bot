@@ -5,6 +5,7 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/hub"
 	"github.com/jarvisluk/pebble-kit/mesh"
+	"github.com/jarvisluk/pebble-kit/pairing"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/tunnel"
 	"cmp"
@@ -687,7 +688,7 @@ func (s *HTTPServer) handleMeshDeviceDelete(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	devLabel := cmp.Or(strings.TrimSpace(target.DeviceName), strings.TrimSpace(target.Name), id)
-	authCtx := withOwnerAuthPIN(r.Context(), r.Header.Get(ownerAuthPINHeader))
+	authCtx := pairing.WithOwnerPINFromRequest(r.Context(), r)
 	if err := s.verifyHostOwnerAuth(authCtx, fmt.Sprintf("Revoke paired device %s", devLabel)); err != nil {
 		writeOwnerAuthError(w, err)
 		return
@@ -1273,7 +1274,7 @@ func (s *HTTPServer) handleMeshJoinRequestApprove(w http.ResponseWriter, r *http
 	recDirection, recTargetMeshName, recTargetInviteURI := rec.Direction, rec.TargetMeshName, rec.TargetInviteURI
 	s.meshOnboard.mu.Unlock()
 
-	authCtx := withOwnerAuthPIN(r.Context(), r.Header.Get(ownerAuthPINHeader))
+	authCtx := pairing.WithOwnerPINFromRequest(r.Context(), r)
 	if err := s.verifyHostOwnerAuth(authCtx, fmt.Sprintf("Approve pairing request for %s (SAS %s)", recName, recSAS)); err != nil {
 		writeOwnerAuthError(w, err)
 		return

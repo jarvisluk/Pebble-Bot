@@ -3,7 +3,6 @@ package ai.pebble.android.data
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
-import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -248,7 +247,7 @@ class LanDiscoveryBrowser(private val context: Context) {
     private val nsdManager: NsdManager? =
         context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
     private val cachePrefs = context.applicationContext.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
-    private var multicastLock: WifiManager.MulticastLock? = null
+    private val multicastLock = LanMulticastLockHelper(context, "pebble-lan-discovery")
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private val discoveredByPeer = linkedMapOf<String, LANDiscoveredPeer>()
     private val livePeerIds = hashSetOf<String>()
@@ -273,13 +272,7 @@ class LanDiscoveryBrowser(private val context: Context) {
         // 0ms instant hydration from last-known LAN peers cache.
         hydrateFromCache()
 
-        runCatching {
-            val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            val lock = wifi?.createMulticastLock("pebble-lan-discovery")
-            lock?.setReferenceCounted(false)
-            lock?.acquire()
-            multicastLock = lock
-        }
+        multicastLock.acquire()
         val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(regType: String) {}
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
@@ -337,8 +330,7 @@ class LanDiscoveryBrowser(private val context: Context) {
             legacyResolveQueue.clear()
             legacyResolveBusy = false
         }
-        runCatching { if (multicastLock?.isHeld == true) multicastLock?.release() }
-        multicastLock = null
+        multicastLock.release()
         scanning = false
     }
 
