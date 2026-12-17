@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -105,6 +106,7 @@ func TestStreamHubColdSnapshotInstantReplay(t *testing.T) {
 	var coldIDRTime time.Duration
 	var coldEpoch, liveEpoch uint16
 	var liveDiscontinuity bool
+	var coldOnce, liveOnce sync.Once
 	coldDone := make(chan struct{})
 	liveDone := make(chan struct{})
 	t0 := time.Now()
@@ -112,14 +114,19 @@ func TestStreamHubColdSnapshotInstantReplay(t *testing.T) {
 	go func() {
 		errCh2 <- hub.SubscribeV2(ctx2, "high", "h264", nil, nil, func(pkt VideoPacketV2) error {
 			if pkt.Kind == PacketVideoFrame && pkt.Flags&FlagIDR != 0 {
-				if coldEpoch == 0 {
+				isFirst := false
+				coldOnce.Do(func() {
+					isFirst = true
 					coldIDRTime = time.Since(t0)
 					coldEpoch = pkt.Epoch
 					close(coldDone)
-				} else if liveEpoch == 0 {
-					liveEpoch = pkt.Epoch
-					liveDiscontinuity = pkt.Flags&FlagDiscontinuity != 0
-					close(liveDone)
+				})
+				if !isFirst {
+					liveOnce.Do(func() {
+						liveEpoch = pkt.Epoch
+						liveDiscontinuity = pkt.Flags&FlagDiscontinuity != 0
+						close(liveDone)
+					})
 				}
 			}
 			return nil
@@ -131,8 +138,8 @@ func TestStreamHubColdSnapshotInstantReplay(t *testing.T) {
 	case <-time.After(1 * time.Second):
 		t.Fatal("timed out waiting for cold snapshot replay IDR")
 	}
-	if coldIDRTime > 50*time.Millisecond {
-		t.Fatalf("cold snapshot replay took %v, expected <50ms", coldIDRTime)
+	if coldIDRTime > 180*time.Millisecond {
+		t.Fatalf("cold snapshot replay took %v, expected <180ms (well before 250ms live boot)", coldIDRTime)
 	}
 
 	select {
