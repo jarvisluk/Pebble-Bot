@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -33,6 +34,42 @@ const (
 	metaSSHAgentSockEnabled  = "vault_ssh_agent_sock_enabled"
 )
 
+type usageOverlayEntry struct {
+	lastUsedAt string
+	lastUsedBy string
+	delta      int
+}
+
+type vaultMetaCache struct {
+	extEnabled bool
+	extToken   string
+	sshEnabled bool
+}
+
+type vaultIndex struct {
+	records          []StoredRecord
+	summaries        []ItemSummary
+	searchBlobs      []string
+	trigrams         map[[3]byte][]int
+	byID             map[string]int
+	byTitleLower     map[string][]int
+	byKind           map[string][]int
+	bySubkind        map[string][]int
+	bySingleEnvLower map[string][]int
+	bySSHHostLower   map[string][]int
+	envByKeyExact    map[string][]int
+	envByKeyLower    map[string][]int
+	passkeyIndices   []int
+	passkeyByCredID  map[string][]int
+	passkeyByRPID    map[string][]int
+	hostIndices      []int
+	totpIndices      []int
+	sysCount         int
+	sshCount         int
+	loginCount       int
+	passkeyCount     int
+}
+
 type Service struct {
 	stateDir    string
 	store       StorageBackend
@@ -48,6 +85,13 @@ type Service struct {
 	signedKEMPeerID string
 	signedKEMCached SignedKEMPublic
 	signedKEMValid  bool
+
+	indexMu         sync.RWMutex
+	indexGen        uint64
+	indexPtr        atomic.Pointer[vaultIndex]
+	usageOverlay    map[string]usageOverlayEntry
+	hasUsageOverlay atomic.Bool
+	metaCache       atomic.Pointer[vaultMetaCache]
 }
 type ServiceOptions struct {
 	StateDir          string
@@ -92,6 +136,227 @@ func (s *Service) Close() {
 	if srv != nil {
 		srv.Close()
 	}
+	s.invalidateIndex()
+	s.invalidateMetaCache()
+	if s.keyring != nil {
+		s.keyring.ClearDecryptCache()
+	}
+}
+
+func (s *Service) loadMetaCache() *vaultMetaCache {
+	if mc := s.metaCache.Load(); mc != nil {
+		return mc
+	}
+	extV := strings.ToLower(strings.TrimSpace(s.store.GetVaultMeta(metaExternalAgentEnabled)))
+	sshV := strings.ToLower(strings.TrimSpace(s.store.GetVaultMeta(metaSSHAgentSockEnabled)))
+	mc := &vaultMetaCache{
+		extEnabled: extV == "" || extV == "1" || extV == "true",
+		extToken:   strings.TrimSpace(s.store.GetVaultMeta(metaExternalAgentToken)),
+		sshEnabled: sshV == "1" || sshV == "true",
+	}
+	s.metaCache.Store(mc)
+	return mc
+}
+
+func (s *Service) invalidateMetaCache() {
+	if s != nil {
+		s.metaCache.Store(nil)
+	}
+}
+
+func (s *Service) invalidateIndex() {
+	if s == nil {
+		return
+	}
+	s.indexMu.Lock()
+	s.indexGen++
+	s.indexPtr.Store(nil)
+	s.usageOverlay = nil
+	s.hasUsageOverlay.Store(false)
+	s.indexMu.Unlock()
+}
+
+func (s *Service) loadIndex() (*vaultIndex, error) {
+	if idx := s.indexPtr.Load(); idx != nil {
+		return idx, nil
+	}
+	s.indexMu.RLock()
+	gen := s.indexGen
+	s.indexMu.RUnlock()
+
+	recs, err := s.store.ListVaultRecords(false)
+	if err != nil {
+		return nil, err
+	}
+	idx := buildVaultIndex(recs)
+
+	s.indexMu.Lock()
+	if s.indexGen == gen {
+		s.indexPtr.Store(idx)
+		s.usageOverlay = nil
+		s.hasUsageOverlay.Store(false)
+	}
+	s.indexMu.Unlock()
+	return idx, nil
+}
+
+func buildSearchBlob(r StoredRecord) string {
+	var b strings.Builder
+	writeField := func(s string) {
+		if s == "" {
+			return
+		}
+		b.WriteString(strings.ToLower(s))
+		b.WriteByte(0)
+	}
+	writeField(r.Title)
+	writeField(r.Subtitle)
+	writeField(r.Username)
+	writeField(r.URL)
+	writeField(r.SSHHost)
+	writeField(r.TargetNodeID)
+	writeField(r.SSHFingerprint)
+	writeField(r.PasskeyRPID)
+	writeField(r.PasskeyRPName)
+	writeField(r.PasskeyCredentialID)
+	writeField(r.PasskeyUserDisplayName)
+	writeField(r.ExternalSource)
+	for _, h := range r.Hosts {
+		writeField(h)
+	}
+	for _, k := range r.EnvKeys {
+		writeField(k)
+	}
+	for _, tag := range r.Tags {
+		writeField(tag)
+	}
+	return b.String()
+}
+
+func buildVaultIndex(recs []StoredRecord) *vaultIndex {
+	n := len(recs)
+	idx := &vaultIndex{
+		records:          recs,
+		summaries:        make([]ItemSummary, n),
+		searchBlobs:      make([]string, n),
+		trigrams:         make(map[[3]byte][]int, n*8),
+		byID:             make(map[string]int, n),
+		byTitleLower:     make(map[string][]int, n),
+		byKind:           make(map[string][]int, 4),
+		bySubkind:        make(map[string][]int, 2),
+		bySingleEnvLower: make(map[string][]int),
+		bySSHHostLower:   make(map[string][]int),
+		envByKeyExact:    make(map[string][]int),
+		envByKeyLower:    make(map[string][]int),
+		passkeyByCredID:  make(map[string][]int),
+		passkeyByRPID:    make(map[string][]int),
+	}
+	for i, r := range recs {
+		idx.summaries[i] = r.Summary()
+		blob := buildSearchBlob(r)
+		idx.searchBlobs[i] = blob
+		for j := 0; j+3 <= len(blob); j++ {
+			b0, b1, b2 := blob[j], blob[j+1], blob[j+2]
+			if b0 == 0 || b1 == 0 || b2 == 0 {
+				continue
+			}
+			tri := [3]byte{b0, b1, b2}
+			list := idx.trigrams[tri]
+			if len(list) == 0 || list[len(list)-1] != i {
+				idx.trigrams[tri] = append(list, i)
+			}
+		}
+		idx.byID[r.ID] = i
+		if tl := strings.ToLower(r.Title); tl != "" {
+			idx.byTitleLower[tl] = append(idx.byTitleLower[tl], i)
+		}
+		idx.byKind[r.Kind] = append(idx.byKind[r.Kind], i)
+		if r.Subkind != "" {
+			idx.bySubkind[r.Subkind] = append(idx.bySubkind[r.Subkind], i)
+		}
+		switch r.Kind {
+		case KindSystemKey:
+			idx.sysCount++
+			if len(r.EnvKeys) == 1 {
+				el := strings.ToLower(r.EnvKeys[0])
+				idx.bySingleEnvLower[el] = append(idx.bySingleEnvLower[el], i)
+			}
+			if r.Subkind == SubkindAPIEnv {
+				for _, ek := range r.EnvKeys {
+					idx.envByKeyExact[ek] = append(idx.envByKeyExact[ek], i)
+					ekl := strings.ToLower(ek)
+					idx.envByKeyLower[ekl] = append(idx.envByKeyLower[ekl], i)
+				}
+			}
+		case KindSSHKey:
+			idx.sshCount++
+		case KindWebsiteLogin:
+			idx.loginCount++
+			idx.hostIndices = append(idx.hostIndices, i)
+		case KindPasskey:
+			idx.passkeyCount++
+			idx.passkeyIndices = append(idx.passkeyIndices, i)
+			idx.hostIndices = append(idx.hostIndices, i)
+			if r.PasskeyCredentialID != "" {
+				idx.passkeyByCredID[r.PasskeyCredentialID] = append(idx.passkeyByCredID[r.PasskeyCredentialID], i)
+			}
+			if r.PasskeyRPID != "" {
+				rpl := strings.ToLower(r.PasskeyRPID)
+				idx.passkeyByRPID[rpl] = append(idx.passkeyByRPID[rpl], i)
+			}
+		}
+		if r.SSHHost != "" {
+			shl := strings.ToLower(r.SSHHost)
+			idx.bySSHHostLower[shl] = append(idx.bySSHHostLower[shl], i)
+		}
+		if r.HasTOTP {
+			idx.totpIndices = append(idx.totpIndices, i)
+		}
+	}
+	return idx
+}
+
+func matchesQueryIndexed(idx *vaultIndex, i int, q string) bool {
+	if strings.IndexByte(q, 0) >= 0 {
+		return matchesQuery(idx.records[i], q)
+	}
+	return strings.Contains(idx.searchBlobs[i], q)
+}
+
+// trigramCandidates returns the shortest trigram posting list for q (len >= 3, no NUL).
+// Returns (list, true) when trigram narrowing applies, or (nil, false) to fall back to full scan.
+func (idx *vaultIndex) trigramCandidates(q string) ([]int, bool) {
+	if len(q) < 3 || strings.IndexByte(q, 0) >= 0 {
+		return nil, false
+	}
+	t1 := [3]byte{q[0], q[1], q[2]}
+	best := idx.trigrams[t1]
+	if len(best) == 0 {
+		return nil, true
+	}
+	if len(q) > 3 {
+		t2 := [3]byte{q[len(q)-3], q[len(q)-2], q[len(q)-1]}
+		if t2 != t1 {
+			l2 := idx.trigrams[t2]
+			if len(l2) < len(best) {
+				best = l2
+				if len(best) == 0 {
+					return nil, true
+				}
+			}
+		}
+		if len(q) >= 6 {
+			mid := len(q)/2 - 1
+			t3 := [3]byte{q[mid], q[mid+1], q[mid+2]}
+			if t3 != t1 && t3 != t2 {
+				l3 := idx.trigrams[t3]
+				if len(l3) < len(best) {
+					best = l3
+				}
+			}
+		}
+	}
+	return best, true
 }
 func (s *Service) Keyring() *Keyring {
 	if s == nil {
@@ -120,38 +385,54 @@ func (s *Service) IsExternalAgentEnabled() bool {
 	if s == nil || s.store == nil {
 		return false
 	}
-	v := strings.ToLower(strings.TrimSpace(s.store.GetVaultMeta(metaExternalAgentEnabled)))
-	return v == "" || v == "1" || v == "true"
+	return s.loadMetaCache().extEnabled
 }
 func (s *Service) IsSSHAgentSockEnabled() bool {
 	if s == nil || s.store == nil {
 		return false
 	}
-	v := strings.ToLower(strings.TrimSpace(s.store.GetVaultMeta(metaSSHAgentSockEnabled)))
-	return v == "1" || v == "true"
+	return s.loadMetaCache().sshEnabled
 }
+func boolMeta(v bool) string {
+	if v {
+		return "1"
+	}
+	return "0"
+}
+
+func fallbackStr(cur, prev string) string {
+	if cur != "" {
+		return cur
+	}
+	return prev
+}
+
+func joinNonEmpty(sep string, parts ...string) string {
+	var nonEmpty []string
+	for _, p := range parts {
+		if p != "" {
+			nonEmpty = append(nonEmpty, p)
+		}
+	}
+	return strings.Join(nonEmpty, sep)
+}
+
 func (s *Service) SetConfig(externalAgentEnabled *bool, sshAgentSockEnabled *bool) (VaultStatus, error) {
 	if s == nil {
 		return VaultStatus{}, ErrInvalidInput
 	}
 	if externalAgentEnabled != nil {
-		val := "0"
-		if *externalAgentEnabled {
-			val = "1"
-		}
-		if err := s.store.SetVaultMeta(metaExternalAgentEnabled, val); err != nil {
+		if err := s.store.SetVaultMeta(metaExternalAgentEnabled, boolMeta(*externalAgentEnabled)); err != nil {
 			return VaultStatus{}, err
 		}
+		s.invalidateMetaCache()
 		_ = s.ensureExternalAgentToken()
 	}
 	if sshAgentSockEnabled != nil {
-		val := "0"
-		if *sshAgentSockEnabled {
-			val = "1"
-		}
-		if err := s.store.SetVaultMeta(metaSSHAgentSockEnabled, val); err != nil {
+		if err := s.store.SetVaultMeta(metaSSHAgentSockEnabled, boolMeta(*sshAgentSockEnabled)); err != nil {
 			return VaultStatus{}, err
 		}
+		s.invalidateMetaCache()
 		if err := s.reconcilePersistentSSHAgent(); err != nil {
 			return VaultStatus{}, err
 		}
@@ -168,7 +449,7 @@ func (s *Service) ensureExternalAgentToken() error {
 		}
 		return nil
 	}
-	tok := strings.TrimSpace(s.store.GetVaultMeta(metaExternalAgentToken))
+	tok := s.loadMetaCache().extToken
 	if !strings.HasPrefix(tok, ExternalAgentTokenPrefix) || len(tok) < len(ExternalAgentTokenPrefix)+32 {
 		var b [24]byte
 		if _, err := rand.Read(b[:]); err != nil {
@@ -178,6 +459,7 @@ func (s *Service) ensureExternalAgentToken() error {
 		if err := s.store.SetVaultMeta(metaExternalAgentToken, tok); err != nil {
 			return err
 		}
+		s.invalidateMetaCache()
 	}
 	if s.agentTokPath != "" {
 		if err := os.MkdirAll(filepath.Dir(s.agentTokPath), 0o700); err == nil {
@@ -188,17 +470,17 @@ func (s *Service) ensureExternalAgentToken() error {
 	return nil
 }
 func (s *Service) VerifyExternalAgentToken(got string) bool {
-	if s == nil || s.store == nil || !s.IsExternalAgentEnabled() {
+	if s == nil || s.store == nil {
+		return false
+	}
+	mc := s.loadMetaCache()
+	if !mc.extEnabled || mc.extToken == "" {
 		return false
 	}
 	if got = strings.TrimSpace(got); !strings.HasPrefix(got, ExternalAgentTokenPrefix) {
 		return false
 	}
-	expected := strings.TrimSpace(s.store.GetVaultMeta(metaExternalAgentToken))
-	if expected == "" {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(got), []byte(expected)) == 1
+	return subtle.ConstantTimeCompare([]byte(got), []byte(mc.extToken)) == 1
 }
 func (s *Service) ExternalAgentTokenPath() string {
 	if s == nil {
@@ -207,22 +489,9 @@ func (s *Service) ExternalAgentTokenPath() string {
 	return s.agentTokPath
 }
 func (s *Service) Status() (VaultStatus, error) {
-	recs, err := s.store.ListVaultRecords(false)
+	idx, err := s.loadIndex()
 	if err != nil {
 		return VaultStatus{}, err
-	}
-	var sysCount, sshCount, loginCount, passkeyCount int
-	for _, r := range recs {
-		switch r.Kind {
-		case KindSystemKey:
-			sysCount++
-		case KindSSHKey:
-			sshCount++
-		case KindWebsiteLogin:
-			loginCount++
-		case KindPasskey:
-			passkeyCount++
-		}
 	}
 	audits, _ := s.store.ListVaultAudit(15)
 	if audits == nil {
@@ -240,28 +509,105 @@ func (s *Service) Status() (VaultStatus, error) {
 	if extEnabled {
 		tokPath = s.agentTokPath
 	}
-	return VaultStatus{Unlocked: true, Suite: PQCSuiteV1, ActiveKeyID: s.keyring.ActiveKeyID(), KeyCount: len(s.keyring.KeyIDs()), KEMPublicFingerprint: s.keyring.KEMPublic().Fingerprint(), TotalItems: len(recs), SystemKeyCount: sysCount, SSHKeyCount: sshCount, WebsiteLoginCount: loginCount, PasskeyCount: passkeyCount, ExternalAgentEnabled: extEnabled, ExternalAgentTokenPath: tokPath, SSHAgentSockEnabled: sockRunning, SSHAgentSockPath: sockPath, RecentAudit: audits}, nil
+	return VaultStatus{
+		Unlocked:               true,
+		Suite:                  PQCSuiteV1,
+		ActiveKeyID:            s.keyring.ActiveKeyID(),
+		KeyCount:               s.keyring.KeyCount(),
+		KEMPublicFingerprint:   s.keyring.KEMPublicFingerprint(),
+		TotalItems:             len(idx.records),
+		SystemKeyCount:         idx.sysCount,
+		SSHKeyCount:            idx.sshCount,
+		WebsiteLoginCount:      idx.loginCount,
+		PasskeyCount:           idx.passkeyCount,
+		ExternalAgentEnabled:   extEnabled,
+		ExternalAgentTokenPath: tokPath,
+		SSHAgentSockEnabled:    sockRunning,
+		SSHAgentSockPath:       sockPath,
+		RecentAudit:            audits,
+	}, nil
 }
 func (s *Service) ListItems(kindFilter, query, callerBotID string) ([]ItemSummary, error) {
-	recs, err := s.store.ListVaultRecords(false)
+	idx, err := s.loadIndex()
 	if err != nil {
 		return nil, err
 	}
 	kf := strings.ToLower(strings.TrimSpace(kindFilter))
 	q := strings.ToLower(strings.TrimSpace(query))
 	botID := strings.TrimSpace(callerBotID)
-	out := make([]ItemSummary, 0, len(recs))
-	for _, r := range recs {
-		if kf != "" && kf != "all" && r.Kind != kf && r.Subkind != kf {
-			continue
+
+	var indices []int
+	useAll := kf == "" || kf == "all"
+	filterByKind := false
+	if !useAll {
+		if ks, ok := idx.byKind[kf]; ok {
+			indices = ks
+		} else if sks, ok := idx.bySubkind[kf]; ok {
+			indices = sks
+		} else {
+			return []ItemSummary{}, nil
+		}
+	}
+	if q != "" {
+		if triCands, ok := idx.trigramCandidates(q); ok {
+			if len(triCands) == 0 {
+				return []ItemSummary{}, nil
+			}
+			if useAll || len(triCands) < len(indices) {
+				filterByKind = !useAll
+				useAll = false
+				indices = triCands
+			}
+		}
+	}
+
+	var overlay map[string]usageOverlayEntry
+	if s.hasUsageOverlay.Load() {
+		s.indexMu.RLock()
+		if len(s.usageOverlay) > 0 {
+			overlay = make(map[string]usageOverlayEntry, len(s.usageOverlay))
+			for k, v := range s.usageOverlay {
+				overlay[k] = v
+			}
+		}
+		s.indexMu.RUnlock()
+	}
+
+	capHint := len(idx.records)
+	if !useAll {
+		capHint = len(indices)
+	}
+	if q != "" && capHint > 4 {
+		capHint = 4
+	}
+	out := make([]ItemSummary, 0, capHint)
+	appendIfMatch := func(i int) {
+		r := idx.records[i]
+		if filterByKind && r.Kind != kf && r.Subkind != kf {
+			return
 		}
 		if botID != "" && !botAllowed(r.AllowedBots, botID) {
-			continue
+			return
 		}
-		if q != "" && !matchesQuery(r, q) {
-			continue
+		if q != "" && !matchesQueryIndexed(idx, i, q) {
+			return
 		}
-		out = append(out, r.Summary())
+		sum := idx.summaries[i]
+		if ov, ok := overlay[r.ID]; ok {
+			sum.LastUsedAt = ov.lastUsedAt
+			sum.LastUsedBy = ov.lastUsedBy
+			sum.UsageCount += ov.delta
+		}
+		out = append(out, sum)
+	}
+	if useAll {
+		for i := range idx.records {
+			appendIfMatch(i)
+		}
+	} else {
+		for _, i := range indices {
+			appendIfMatch(i)
+		}
 	}
 	return out, nil
 }
@@ -277,33 +623,20 @@ func botAllowed(allowed []string, botID string) bool {
 	return false
 }
 func matchesQuery(r StoredRecord, q string) bool {
-	if strings.Contains(strings.ToLower(r.Title), q) ||
-		strings.Contains(strings.ToLower(r.Subtitle), q) ||
-		strings.Contains(strings.ToLower(r.Username), q) ||
-		strings.Contains(strings.ToLower(r.URL), q) ||
-		strings.Contains(strings.ToLower(r.SSHHost), q) ||
-		strings.Contains(strings.ToLower(r.TargetNodeID), q) ||
-		strings.Contains(strings.ToLower(r.SSHFingerprint), q) ||
-		strings.Contains(strings.ToLower(r.PasskeyRPID), q) ||
-		strings.Contains(strings.ToLower(r.PasskeyRPName), q) ||
-		strings.Contains(strings.ToLower(r.PasskeyCredentialID), q) ||
-		strings.Contains(strings.ToLower(r.PasskeyUserDisplayName), q) ||
-		strings.Contains(strings.ToLower(r.ExternalSource), q) {
-		return true
-	}
-	for _, h := range r.Hosts {
-		if strings.Contains(strings.ToLower(h), q) {
+	for _, f := range []string{
+		r.Title, r.Subtitle, r.Username, r.URL, r.SSHHost, r.TargetNodeID,
+		r.SSHFingerprint, r.PasskeyRPID, r.PasskeyRPName, r.PasskeyCredentialID,
+		r.PasskeyUserDisplayName, r.ExternalSource,
+	} {
+		if f != "" && strings.Contains(strings.ToLower(f), q) {
 			return true
 		}
 	}
-	for _, k := range r.EnvKeys {
-		if strings.Contains(strings.ToLower(k), q) {
-			return true
-		}
-	}
-	for _, tag := range r.Tags {
-		if strings.Contains(strings.ToLower(tag), q) {
-			return true
+	for _, list := range [][]string{r.Hosts, r.EnvKeys, r.Tags} {
+		for _, item := range list {
+			if strings.Contains(strings.ToLower(item), q) {
+				return true
+			}
 		}
 	}
 	return false
@@ -395,36 +728,20 @@ func (s *Service) UpsertItem(in UpsertInput) (ItemSummary, error) {
 		externalSource    = strings.ToLower(strings.TrimSpace(in.ExternalSource))
 	)
 	if isUpdate {
-		if rawURL == "" {
-			rawURL = existing.URL
+		rawURL = fallbackStr(rawURL, existing.URL)
+		if in.Username == "" {
+			username = fallbackStr(username, existing.Username)
 		}
-		if username == "" && in.Username == "" {
-			username = existing.Username
-		}
-		if sshHost == "" {
-			sshHost = existing.SSHHost
-		}
+		sshHost = fallbackStr(sshHost, existing.SSHHost)
 		if sshPort == 0 {
 			sshPort = existing.SSHPort
 		}
-		if targetNodeID == "" {
-			targetNodeID = existing.TargetNodeID
-		}
-		if pkRPID == "" {
-			pkRPID = existing.PasskeyRPID
-		}
-		if pkRPName == "" {
-			pkRPName = existing.PasskeyRPName
-		}
-		if pkCredID == "" {
-			pkCredID = existing.PasskeyCredentialID
-		}
-		if pkUserHandle == "" {
-			pkUserHandle = existing.PasskeyUserHandle
-		}
-		if pkUserDisplayName == "" {
-			pkUserDisplayName = existing.PasskeyUserDisplayName
-		}
+		targetNodeID = fallbackStr(targetNodeID, existing.TargetNodeID)
+		pkRPID = fallbackStr(pkRPID, existing.PasskeyRPID)
+		pkRPName = fallbackStr(pkRPName, existing.PasskeyRPName)
+		pkCredID = fallbackStr(pkCredID, existing.PasskeyCredentialID)
+		pkUserHandle = fallbackStr(pkUserHandle, existing.PasskeyUserHandle)
+		pkUserDisplayName = fallbackStr(pkUserDisplayName, existing.PasskeyUserDisplayName)
 		if pkAlg == 0 {
 			pkAlg = existing.PasskeyAlgorithm
 		}
@@ -436,13 +753,9 @@ func (s *Service) UpsertItem(in UpsertInput) (ItemSummary, error) {
 		}
 		pkBackupEligible = existing.PasskeyBackupEligible
 		pkBackupState = existing.PasskeyBackupState
-		if otpType == "" {
-			otpType = existing.OTPType
-		}
+		otpType = fallbackStr(otpType, existing.OTPType)
 		otpCounter = existing.OTPCounter
-		if externalSource == "" {
-			externalSource = existing.ExternalSource
-		}
+		externalSource = fallbackStr(externalSource, existing.ExternalSource)
 	}
 	if in.PasskeyBackupEligible != nil {
 		pkBackupEligible = *in.PasskeyBackupEligible
@@ -472,14 +785,7 @@ func (s *Service) UpsertItem(in UpsertInput) (ItemSummary, error) {
 					title = "System Password"
 				}
 			}
-			parts := make([]string, 0, 2)
-			if username != "" {
-				parts = append(parts, username)
-			}
-			if targetNodeID != "" {
-				parts = append(parts, targetNodeID)
-			}
-			subtitle = strings.Join(parts, " · ")
+			subtitle = joinNonEmpty(" · ", username, targetNodeID)
 		} else {
 			if in.Env != nil {
 				cleanedEnv := make(map[string]string, len(in.Env))
@@ -561,25 +867,23 @@ func (s *Service) UpsertItem(in UpsertInput) (ItemSummary, error) {
 				title = "SSH Key"
 			}
 		}
-		var subParts []string
+		var hostSpec, shortFP string
 		if sshHost != "" {
-			hostSpec := sshHost
+			hostSpec = sshHost
 			if username != "" {
 				hostSpec = username + "@" + hostSpec
 			}
 			if sshPort != 22 && sshPort > 0 {
 				hostSpec = fmt.Sprintf("%s:%d", hostSpec, sshPort)
 			}
-			subParts = append(subParts, hostSpec)
 		}
 		if sshFP != "" {
-			shortFP := sshFP
+			shortFP = sshFP
 			if len(shortFP) > 22 {
 				shortFP = shortFP[:22] + "..."
 			}
-			subParts = append(subParts, shortFP)
 		}
-		subtitle = strings.Join(subParts, " · ")
+		subtitle = joinNonEmpty(" · ", hostSpec, shortFP)
 	case KindWebsiteLogin:
 		if in.Password != nil {
 			payload.Password = *in.Password
@@ -651,14 +955,11 @@ func (s *Service) UpsertItem(in UpsertInput) (ItemSummary, error) {
 				title = "Website Login"
 			}
 		}
-		var subParts []string
+		var primaryHost string
 		if len(hosts) > 0 {
-			subParts = append(subParts, hosts[0])
+			primaryHost = hosts[0]
 		}
-		if username != "" {
-			subParts = append(subParts, username)
-		}
-		subtitle = strings.Join(subParts, " · ")
+		subtitle = joinNonEmpty(" · ", primaryHost, username)
 	case KindPasskey:
 		if pkRPID == "" && rawURL != "" {
 			pkRPID = ExtractHost(rawURL)
@@ -727,16 +1028,7 @@ func (s *Service) UpsertItem(in UpsertInput) (ItemSummary, error) {
 				title = "Passkey"
 			}
 		}
-		var subParts []string
-		if pkRPID != "" {
-			subParts = append(subParts, pkRPID)
-		}
-		if username != "" {
-			subParts = append(subParts, username)
-		} else if pkUserDisplayName != "" {
-			subParts = append(subParts, pkUserDisplayName)
-		}
-		subtitle = strings.Join(subParts, " · ")
+		subtitle = joinNonEmpty(" · ", pkRPID, fallbackStr(username, pkUserDisplayName))
 	}
 	autoApprove := true
 	if isUpdate {
@@ -808,10 +1100,7 @@ func (s *Service) UpsertItem(in UpsertInput) (ItemSummary, error) {
 		CreatedAt:              createdAt,
 		UpdatedAt:              nowStr,
 	}
-	if err := SignRecordHybrid(&rec, s.meshIdentity()); err != nil {
-		return ItemSummary{}, err
-	}
-	if err := s.store.UpsertVaultRecord(rec); err != nil {
+	if err := s.saveSignedRecord(&rec, true); err != nil {
 		return ItemSummary{}, err
 	}
 	if kind == KindSSHKey && s.IsSSHAgentSockEnabled() {
@@ -832,10 +1121,7 @@ func (s *Service) DeleteItem(id string) error {
 	rec.UpdatedAt = nowStr
 	rec.DeletedAt = nowStr
 	rec.OriginHost = s.originHost()
-	if err := SignRecordHybrid(&rec, s.meshIdentity()); err != nil {
-		return err
-	}
-	if err := s.store.UpsertVaultRecord(rec); err != nil {
+	if err := s.saveSignedRecord(&rec, true); err != nil {
 		return err
 	}
 	if rec.Kind == KindSSHKey && s.IsSSHAgentSockEnabled() {
@@ -874,68 +1160,42 @@ func (s *Service) RevealItem(id string) (RevealedItem, error) {
 	}
 	return out, nil
 }
+func (s *Service) resolveWantNode(targetNodeID string) string {
+	wantNode := strings.ToLower(strings.TrimSpace(targetNodeID))
+	if wantNode == "local" {
+		wantNode = strings.ToLower(s.originHost())
+	}
+	return wantNode
+}
+
+func matchesNodeBinding(recNode, wantNode, rawTargetNode string) bool {
+	if recNode == "" {
+		return true
+	}
+	if wantNode == "" {
+		return false
+	}
+	return strings.EqualFold(recNode, wantNode) || strings.EqualFold(recNode, rawTargetNode)
+}
+
 func (s *Service) LoadItemForExecution(idOrQuery, kind, targetNodeID, callerBotID string) ([]StoredRecord, error) {
-	recs, err := s.store.ListVaultRecords(false)
+	idx, err := s.loadIndex()
 	if err != nil {
 		return nil, err
 	}
 	target := strings.TrimSpace(idOrQuery)
 	targetLower := strings.ToLower(target)
 	targetHost := ExtractHost(target)
-	wantNode := strings.ToLower(strings.TrimSpace(targetNodeID))
-	if wantNode == "local" {
-		wantNode = strings.ToLower(s.originHost())
-	}
-	var exact, hostMatches, fuzzy []StoredRecord
-	for _, r := range recs {
+	wantNode := s.resolveWantNode(targetNodeID)
+
+	eligible := func(r StoredRecord) bool {
 		if callerBotID != "" && !botAllowed(r.AllowedBots, callerBotID) {
-			continue
+			return false
 		}
 		if kind != "" && r.Kind != kind && r.Subkind != kind {
-			continue
+			return false
 		}
-		if r.TargetNodeID != "" && (wantNode == "" || (!strings.EqualFold(r.TargetNodeID, wantNode) && !strings.EqualFold(r.TargetNodeID, targetNodeID))) {
-			continue
-		}
-		if target == "" {
-			fuzzy = append(fuzzy, r)
-			continue
-		}
-		if r.ID == target || strings.EqualFold(r.Title, target) {
-			exact = append(exact, r)
-			continue
-		}
-		if r.Kind == KindSystemKey && len(r.EnvKeys) == 1 && strings.EqualFold(r.EnvKeys[0], target) {
-			exact = append(exact, r)
-			continue
-		}
-		if r.Kind == KindPasskey && r.PasskeyCredentialID != "" && r.PasskeyCredentialID == target {
-			exact = append(exact, r)
-			continue
-		}
-		if targetHost != "" && (r.Kind == KindWebsiteLogin || r.Kind == KindPasskey) {
-			matched := false
-			if r.Kind == KindPasskey && r.PasskeyRPID != "" && HostsMatch(targetHost, r.PasskeyRPID) {
-				matched = true
-			}
-			for _, h := range r.Hosts {
-				if HostsMatch(targetHost, h) {
-					matched = true
-					break
-				}
-			}
-			if matched {
-				hostMatches = append(hostMatches, r)
-			}
-			continue
-		}
-		if r.SSHHost != "" && strings.EqualFold(r.SSHHost, target) {
-			exact = append(exact, r)
-			continue
-		}
-		if matchesQuery(r, targetLower) {
-			fuzzy = append(fuzzy, r)
-		}
+		return matchesNodeBinding(r.TargetNodeID, wantNode, targetNodeID)
 	}
 	pickNodeSpecific := func(cands []StoredRecord) []StoredRecord {
 		if wantNode == "" || len(cands) <= 1 {
@@ -952,13 +1212,144 @@ func (s *Service) LoadItemForExecution(idOrQuery, kind, targetNodeID, callerBotI
 		}
 		return cands
 	}
-	if len(exact) > 0 {
+
+	if target == "" {
+		var fuzzy []StoredRecord
+		indices := idx.records
+		if kind != "" {
+			var subset []int
+			if ks, ok := idx.byKind[kind]; ok {
+				subset = ks
+			} else if sks, ok := idx.bySubkind[kind]; ok {
+				subset = sks
+			}
+			for _, i := range subset {
+				if r := idx.records[i]; eligible(r) {
+					fuzzy = append(fuzzy, r)
+				}
+			}
+			return pickNodeSpecific(fuzzy), nil
+		}
+		for _, r := range indices {
+			if eligible(r) {
+				fuzzy = append(fuzzy, r)
+			}
+		}
+		return pickNodeSpecific(fuzzy), nil
+	}
+
+	// O(1) exact match lookup across indexed fields.
+	var exactIdx []int
+	seenExact := func(i int) bool {
+		for _, x := range exactIdx {
+			if x == i {
+				return true
+			}
+		}
+		return false
+	}
+	addExact := func(i int) {
+		if !seenExact(i) && eligible(idx.records[i]) {
+			exactIdx = append(exactIdx, i)
+		}
+	}
+	if i, ok := idx.byID[target]; ok {
+		addExact(i)
+	}
+	for _, i := range idx.byTitleLower[targetLower] {
+		addExact(i)
+	}
+	for _, i := range idx.bySingleEnvLower[targetLower] {
+		addExact(i)
+	}
+	for _, i := range idx.passkeyByCredID[target] {
+		addExact(i)
+	}
+	for _, i := range idx.bySSHHostLower[targetLower] {
+		r := idx.records[i]
+		if targetHost != "" && (r.Kind == KindWebsiteLogin || r.Kind == KindPasskey) {
+			continue
+		}
+		addExact(i)
+	}
+	if len(exactIdx) > 0 {
+		if len(exactIdx) > 1 {
+			sort.Ints(exactIdx)
+		}
+		exact := make([]StoredRecord, len(exactIdx))
+		for k, i := range exactIdx {
+			exact[k] = idx.records[i]
+		}
 		return pickNodeSpecific(exact), nil
 	}
-	if len(hostMatches) > 0 {
-		return hostMatches, nil
+
+	if targetHost != "" {
+		var hostMatches []StoredRecord
+		for _, i := range idx.hostIndices {
+			r := idx.records[i]
+			if !eligible(r) {
+				continue
+			}
+			matched := r.Kind == KindPasskey && r.PasskeyRPID != "" && HostsMatch(targetHost, r.PasskeyRPID)
+			if !matched {
+				for _, h := range r.Hosts {
+					if HostsMatch(targetHost, h) {
+						matched = true
+						break
+					}
+				}
+			}
+			if matched {
+				hostMatches = append(hostMatches, r)
+			}
+		}
+		if len(hostMatches) > 0 {
+			return hostMatches, nil
+		}
+	}
+
+	var fuzzy []StoredRecord
+	checkFuzzy := func(i int) {
+		r := idx.records[i]
+		if !eligible(r) {
+			return
+		}
+		if targetHost != "" && (r.Kind == KindWebsiteLogin || r.Kind == KindPasskey) {
+			return
+		}
+		if matchesQueryIndexed(idx, i, targetLower) {
+			fuzzy = append(fuzzy, r)
+		}
+	}
+	if kind != "" {
+		if ks, ok := idx.byKind[kind]; ok {
+			for _, i := range ks {
+				checkFuzzy(i)
+			}
+		} else if sks, ok := idx.bySubkind[kind]; ok {
+			for _, i := range sks {
+				checkFuzzy(i)
+			}
+		}
+	} else {
+		for i := range idx.records {
+			checkFuzzy(i)
+		}
 	}
 	return pickNodeSpecific(fuzzy), nil
+}
+func (s *Service) saveSignedRecord(rec *StoredRecord, evictDecrypt bool) error {
+	if err := SignRecordHybrid(rec, s.meshIdentity()); err != nil {
+		return err
+	}
+	if err := s.store.UpsertVaultRecord(*rec); err != nil {
+		return err
+	}
+	if evictDecrypt {
+		s.keyring.EvictDecryptCache(rec.ID)
+	}
+	s.invalidateIndex()
+	return nil
 }
 func (s *Service) DecryptRecord(rec StoredRecord) (SecretPayload, error) {
 	return s.keyring.DecryptPayload(rec)
@@ -967,152 +1358,149 @@ func (s *Service) ResolveEnvRefs(refs []string, targetNodeID, callerBotID string
 	if len(refs) == 0 {
 		return nil, nil, nil, nil
 	}
-	recs, err := s.store.ListVaultRecords(false)
+	idx, err := s.loadIndex()
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	wantNode := strings.ToLower(strings.TrimSpace(targetNodeID))
-	if wantNode == "local" {
-		wantNode = strings.ToLower(s.originHost())
-	}
-	eligible := make([]StoredRecord, 0, len(recs))
-	for _, r := range recs {
+	wantNode := s.resolveWantNode(targetNodeID)
+	isEligibleEnv := func(r *StoredRecord) bool {
 		if r.Kind != KindSystemKey || r.Subkind != SubkindAPIEnv {
-			continue
+			return false
 		}
 		if callerBotID != "" && !botAllowed(r.AllowedBots, callerBotID) {
-			continue
+			return false
 		}
-		if r.TargetNodeID != "" && (wantNode == "" || (!strings.EqualFold(r.TargetNodeID, wantNode) && !strings.EqualFold(r.TargetNodeID, targetNodeID))) {
-			continue
-		}
-		eligible = append(eligible, r)
+		return matchesNodeBinding(r.TargetNodeID, wantNode, targetNodeID)
 	}
-	pickBest := func(cands []StoredRecord) (StoredRecord, bool) {
-		if len(cands) == 0 {
-			return StoredRecord{}, false
-		}
-		best := cands[0]
-		isNodeMatch := func(r StoredRecord) bool {
-			return wantNode != "" && r.TargetNodeID != "" && (strings.EqualFold(r.TargetNodeID, wantNode) || strings.EqualFold(r.TargetNodeID, targetNodeID))
-		}
-		for _, c := range cands[1:] {
-			bm, cm := isNodeMatch(best), isNodeMatch(c)
+	isNodeMatch := func(r *StoredRecord) bool {
+		return wantNode != "" && r.TargetNodeID != "" && (strings.EqualFold(r.TargetNodeID, wantNode) || strings.EqualFold(r.TargetNodeID, targetNodeID))
+	}
+	pickBestIndex := func(indices []int) (int, bool) {
+		best := -1
+		for _, i := range indices {
+			c := &idx.records[i]
+			if !isEligibleEnv(c) {
+				continue
+			}
+			if best < 0 {
+				best = i
+				continue
+			}
+			b := &idx.records[best]
+			bm, cm := isNodeMatch(b), isNodeMatch(c)
 			if cm && !bm {
-				best = c
+				best = i
 				continue
 			}
-			if bm == cm && c.UpdatedAt > best.UpdatedAt {
-				best = c
+			if bm == cm && c.UpdatedAt > b.UpdatedAt {
+				best = i
 			}
 		}
-		return best, true
+		return best, best >= 0
 	}
-	resolved := make(map[string]string)
-	usedByID := make(map[string]StoredRecord)
-	decrypted := make(map[string]SecretPayload)
+	resolved := make(map[string]string, len(refs))
+	used := make([]StoredRecord, 0, len(refs))
 	var missing []string
-	decryptCached := func(rec StoredRecord) (SecretPayload, error) {
-		if sec, ok := decrypted[rec.ID]; ok {
-			return sec, nil
+	addUsed := func(rec *StoredRecord) {
+		for i := range used {
+			if used[i].ID == rec.ID {
+				return
+			}
 		}
-		sec, dErr := s.DecryptRecord(rec)
-		if dErr != nil {
-			return SecretPayload{}, dErr
-		}
-		decrypted[rec.ID] = sec
-		return sec, nil
+		used = append(used, *rec)
 	}
-	for _, rawRef := range refs {
-		ref := strings.TrimSpace(rawRef)
-		if ref == "" {
-			continue
-		}
-		var byID *StoredRecord
-		for i := range eligible {
-			if eligible[i].ID == ref {
-				byID = &eligible[i]
-				break
-			}
-		}
-		if byID != nil {
-			sec, dErr := decryptCached(*byID)
-			if dErr != nil || len(sec.Env) == 0 {
-				missing = append(missing, ref)
-				continue
-			}
-			added := false
+	resolveByID := func(rec *StoredRecord, ref string) {
+		added := false
+		dErr := s.keyring.decryptPayloadView(rec, func(sec SecretPayload) {
 			for k, v := range sec.Env {
 				if k = strings.TrimSpace(k); k != "" && !isDangerousEnvKey(k) {
 					resolved[k] = v
 					added = true
 				}
 			}
-			if added {
-				usedByID[byID.ID] = *byID
-			} else {
-				missing = append(missing, ref)
-			}
+		})
+		if dErr != nil || !added {
+			missing = append(missing, ref)
+			return
+		}
+		addUsed(rec)
+	}
+	for _, rawRef := range refs {
+		ref := strings.TrimSpace(rawRef)
+		if ref == "" {
 			continue
 		}
-		var exactCands, foldCands []StoredRecord
-		for _, r := range eligible {
-			for _, ek := range r.EnvKeys {
-				if ek == ref {
-					exactCands = append(exactCands, r)
-					break
-				}
-				if strings.EqualFold(ek, ref) {
-					foldCands = append(foldCands, r)
-					break
-				}
+		if i, ok := idx.byID[ref]; ok {
+			if rec := &idx.records[i]; isEligibleEnv(rec) {
+				resolveByID(rec, ref)
+				continue
 			}
 		}
-		chosen, ok := pickBest(exactCands)
+		chosenIdx, ok := pickBestIndex(idx.envByKeyExact[ref])
 		if !ok {
-			chosen, ok = pickBest(foldCands)
+			chosenIdx, ok = pickBestIndex(idx.envByKeyLower[strings.ToLower(ref)])
 		}
 		if !ok {
+			// Fallback for records written directly to store bypassing Service.
+			if rec, foundInStore, gErr := s.store.GetVaultRecord(ref, false); gErr == nil && foundInStore {
+				s.invalidateIndex()
+				if reloaded, rErr := s.loadIndex(); rErr == nil {
+					idx = reloaded
+				}
+				if isEligibleEnv(&rec) {
+					resolveByID(&rec, ref)
+					continue
+				}
+			}
 			missing = append(missing, ref)
 			continue
 		}
-		sec, dErr := decryptCached(chosen)
-		if dErr != nil {
-			missing = append(missing, ref)
-			continue
-		}
-		val, found := sec.Env[ref]
-		envKey := ref
-		if !found {
+		chosen := &idx.records[chosenIdx]
+		var envKey, val string
+		found := false
+		dErr := s.keyring.decryptPayloadView(chosen, func(sec SecretPayload) {
+			if v, ok := sec.Env[ref]; ok {
+				envKey, val, found = ref, v, true
+				return
+			}
 			for k, v := range sec.Env {
 				if strings.EqualFold(k, ref) {
 					envKey, val, found = k, v, true
-					break
+					return
 				}
 			}
-		}
-		if !found || isDangerousEnvKey(envKey) {
+		})
+		if dErr != nil || !found || isDangerousEnvKey(envKey) {
 			missing = append(missing, ref)
 			continue
 		}
 		resolved[envKey] = val
-		usedByID[chosen.ID] = chosen
+		addUsed(chosen)
 	}
-	used := make([]StoredRecord, 0, len(usedByID))
-	for _, r := range usedByID {
-		used = append(used, r)
+	if len(used) > 1 {
+		sort.Slice(used, func(i, j int) bool { return used[i].ID < used[j].ID })
 	}
-	sort.Slice(used, func(i, j int) bool { return used[i].ID < used[j].ID })
 	return resolved, used, missing, nil
 }
 func (s *Service) RecordUsage(rec StoredRecord, actorKind, actorID, callerCwd, action string) {
 	nowStr := nowTimestampUTC()
 	_ = s.store.TouchVaultUsage(rec.ID, actorID, nowStr)
 	_ = s.store.AppendVaultAudit(AuditEntry{ItemID: rec.ID, ItemTitle: rec.Title, ActorKind: actorKind, ActorID: actorID, CallerCwd: callerCwd, Action: action, CreatedAt: nowStr})
+	s.indexMu.Lock()
+	if s.usageOverlay == nil {
+		s.usageOverlay = make(map[string]usageOverlayEntry, 4)
+	}
+	ov := s.usageOverlay[rec.ID]
+	ov.lastUsedAt = nowStr
+	ov.lastUsedBy = actorID
+	ov.delta++
+	s.usageOverlay[rec.ID] = ov
+	s.hasUsageOverlay.Store(true)
+	s.indexMu.Unlock()
 }
 
 func (s *Service) AssertPasskey(req PasskeyAssertRequest, callerBotID, actorKind, actorID, callerCwd string, isOwner bool) (PasskeyAssertResponse, error) {
-	recs, err := s.store.ListVaultRecords(false)
+	idx, err := s.loadIndex()
 	if err != nil {
 		return PasskeyAssertResponse{}, err
 	}
@@ -1125,27 +1513,32 @@ func (s *Service) AssertPasskey(req PasskeyAssertRequest, callerBotID, actorKind
 
 	var matched []StoredRecord
 	var deniedByBot bool
-	for _, r := range recs {
+	checkCand := func(r StoredRecord) {
 		if r.Kind != KindPasskey {
-			continue
-		}
-		isMatch := false
-		switch {
-		case wantID != "":
-			isMatch = r.ID == wantID
-		case wantCred != "":
-			isMatch = r.PasskeyCredentialID == wantCred
-		case wantRP != "":
-			isMatch = strings.EqualFold(r.PasskeyRPID, wantRP) || HostsMatch(wantRP, r.PasskeyRPID)
-		}
-		if !isMatch {
-			continue
+			return
 		}
 		if callerBotID != "" && !botAllowed(r.AllowedBots, callerBotID) {
 			deniedByBot = true
-			continue
+			return
 		}
 		matched = append(matched, r)
+	}
+	switch {
+	case wantID != "":
+		if i, ok := idx.byID[wantID]; ok {
+			checkCand(idx.records[i])
+		}
+	case wantCred != "":
+		for _, i := range idx.passkeyByCredID[wantCred] {
+			checkCand(idx.records[i])
+		}
+	case wantRP != "":
+		for _, i := range idx.passkeyIndices {
+			r := idx.records[i]
+			if strings.EqualFold(r.PasskeyRPID, wantRP) || HostsMatch(wantRP, r.PasskeyRPID) {
+				checkCand(r)
+			}
+		}
 	}
 	if len(matched) == 0 {
 		if deniedByBot {
@@ -1181,10 +1574,7 @@ func (s *Service) AssertPasskey(req PasskeyAssertRequest, callerBotID, actorKind
 	chosen.PasskeySignCount = nextCount
 	chosen.UpdatedAt = nowTimestampUTC()
 	chosen.OriginHost = s.originHost()
-	if err := SignRecordHybrid(&chosen, s.meshIdentity()); err != nil {
-		return PasskeyAssertResponse{}, err
-	}
-	if err := s.store.UpsertVaultRecord(chosen); err != nil {
+	if err := s.saveSignedRecord(&chosen, false); err != nil {
 		return PasskeyAssertResponse{}, err
 	}
 	s.RecordUsage(chosen, actorKind, actorID, callerCwd, "passkey_assert")
@@ -1192,7 +1582,7 @@ func (s *Service) AssertPasskey(req PasskeyAssertRequest, callerBotID, actorKind
 }
 
 func (s *Service) GetOTP(req OTPRequest, callerBotID, actorKind, actorID, callerCwd string, isOwner bool) (OTPResult, error) {
-	recs, err := s.store.ListVaultRecords(false)
+	idx, err := s.loadIndex()
 	if err != nil {
 		return OTPResult{}, err
 	}
@@ -1208,14 +1598,34 @@ func (s *Service) GetOTP(req OTPRequest, callerBotID, actorKind, actorID, caller
 
 	var matched []StoredRecord
 	var deniedByBot bool
-	for _, r := range recs {
+	checkOTP := func(r StoredRecord) {
 		if !r.HasTOTP {
-			continue
+			return
 		}
-		isMatch := false
-		if wantID != "" {
-			isMatch = r.ID == wantID || strings.EqualFold(r.Title, wantID)
-		} else if wantHost != "" {
+		if wantUser != "" && !strings.EqualFold(strings.TrimSpace(r.Username), wantUser) {
+			return
+		}
+		if callerBotID != "" && !botAllowed(r.AllowedBots, callerBotID) {
+			deniedByBot = true
+			return
+		}
+		matched = append(matched, r)
+	}
+	if wantID != "" {
+		if i, ok := idx.byID[wantID]; ok {
+			checkOTP(idx.records[i])
+		}
+		if len(matched) == 0 {
+			for _, i := range idx.byTitleLower[strings.ToLower(wantID)] {
+				if idx.records[i].ID != wantID {
+					checkOTP(idx.records[i])
+				}
+			}
+		}
+	} else if wantHost != "" {
+		for _, i := range idx.totpIndices {
+			r := idx.records[i]
+			isMatch := false
 			for _, h := range r.Hosts {
 				if HostsMatch(wantHost, h) {
 					isMatch = true
@@ -1225,25 +1635,18 @@ func (s *Service) GetOTP(req OTPRequest, callerBotID, actorKind, actorID, caller
 			if !isMatch && strings.Contains(strings.ToLower(r.Title), wantHost) {
 				isMatch = true
 			}
+			if isMatch {
+				checkOTP(r)
+			}
 		}
-		if !isMatch {
-			continue
-		}
-		if wantUser != "" && !strings.EqualFold(strings.TrimSpace(r.Username), wantUser) {
-			continue
-		}
-		if callerBotID != "" && !botAllowed(r.AllowedBots, callerBotID) {
-			deniedByBot = true
-			continue
-		}
-		matched = append(matched, r)
 	}
 	if len(matched) == 0 {
 		if deniedByBot {
 			return OTPResult{}, ErrPermissionDenied
 		}
 		if wantID != "" {
-			if rec, ok, gErr := s.store.GetVaultRecord(wantID, false); gErr == nil && ok {
+			if i, ok := idx.byID[wantID]; ok {
+				rec := idx.records[i]
 				if callerBotID != "" && !botAllowed(rec.AllowedBots, callerBotID) {
 					return OTPResult{}, ErrPermissionDenied
 				}
@@ -1292,10 +1695,7 @@ func (s *Service) GetOTP(req OTPRequest, callerBotID, actorKind, actorID, caller
 		chosen.CiphertextB64 = cipherB64
 		chosen.UpdatedAt = nowTimestampUTC()
 		chosen.OriginHost = s.originHost()
-		if err := SignRecordHybrid(&chosen, s.meshIdentity()); err != nil {
-			return OTPResult{}, err
-		}
-		if err := s.store.UpsertVaultRecord(chosen); err != nil {
+		if err := s.saveSignedRecord(&chosen, true); err != nil {
 			return OTPResult{}, err
 		}
 	}
@@ -1311,15 +1711,13 @@ func (s *Service) ListMatchingPasskeys(urlOrDomain, callerBotID string) []Passke
 	if targetHost == "" {
 		return nil
 	}
-	recs, err := s.store.ListVaultRecords(false)
+	idx, err := s.loadIndex()
 	if err != nil {
 		return nil
 	}
 	var out []PasskeySummary
-	for _, r := range recs {
-		if r.Kind != KindPasskey {
-			continue
-		}
+	for _, i := range idx.passkeyIndices {
+		r := idx.records[i]
 		if callerBotID != "" && !botAllowed(r.AllowedBots, callerBotID) {
 			continue
 		}
@@ -1552,10 +1950,11 @@ func (s *Service) Import(req ImportRequest) (ImportResult, error) {
 	default:
 		return ImportResult{}, fmt.Errorf("unsupported import format %q", format)
 	}
-	existingRecs, err := s.store.ListVaultRecords(false)
+	idx, err := s.loadIndex()
 	if err != nil {
 		return ImportResult{}, err
 	}
+	existingRecs := idx.records
 	recordDedupKey := func(r StoredRecord) string {
 		fp := r.SSHFingerprint
 		if r.Kind == KindPasskey {
@@ -1571,10 +1970,20 @@ func (s *Service) Import(req ImportRequest) (ImportResult, error) {
 		return NaturalDedupKey(entry.Kind, entry.Subkind, hosts, entry.Username, envKeys, fp, entry.TargetNodeID, entry.Title)
 	}
 	existingByDedup := make(map[string]StoredRecord, len(existingRecs))
-	existingByID := make(map[string]StoredRecord, len(existingRecs))
+	existingLoginByHostUser := make(map[string]StoredRecord, len(existingRecs))
+	indexLoginHosts := func(r StoredRecord) {
+		if r.Kind != KindWebsiteLogin || len(r.Hosts) == 0 {
+			return
+		}
+		u := strings.ToLower(strings.TrimSpace(r.Username))
+		for _, eh := range r.Hosts {
+			hk := strings.TrimPrefix(strings.ToLower(eh), "www.") + "\x00" + u
+			existingLoginByHostUser[hk] = r
+		}
+	}
 	for _, r := range existingRecs {
 		existingByDedup[recordDedupKey(r)] = r
-		existingByID[r.ID] = r
+		indexLoginHosts(r)
 	}
 	findExistingMatch := func(entry ArchiveEntry, hosts, envKeys []string) (StoredRecord, bool) {
 		dk := entryDedupKey(entry, hosts, envKeys)
@@ -1582,19 +1991,11 @@ func (s *Service) Import(req ImportRequest) (ImportResult, error) {
 			return ex, true
 		}
 		if entry.Kind == KindWebsiteLogin && len(hosts) > 0 {
-			for _, ex := range existingByID {
-				if ex.Kind != KindWebsiteLogin {
-					continue
-				}
-				if !strings.EqualFold(strings.TrimSpace(ex.Username), strings.TrimSpace(entry.Username)) {
-					continue
-				}
-				for _, eh := range ex.Hosts {
-					for _, nh := range hosts {
-						if strings.TrimPrefix(strings.ToLower(eh), "www.") == strings.TrimPrefix(strings.ToLower(nh), "www.") {
-							return ex, true
-						}
-					}
+			u := strings.ToLower(strings.TrimSpace(entry.Username))
+			for _, nh := range hosts {
+				hk := strings.TrimPrefix(strings.ToLower(nh), "www.") + "\x00" + u
+				if ex, ok := existingLoginByHostUser[hk]; ok {
+					return ex, true
 				}
 			}
 		}
@@ -1644,17 +2045,9 @@ func (s *Service) Import(req ImportRequest) (ImportResult, error) {
 		}
 		sub := entry.Username
 		if entry.Kind == KindWebsiteLogin && len(hosts) > 0 {
-			if sub != "" {
-				sub = hosts[0] + " · " + sub
-			} else {
-				sub = hosts[0]
-			}
+			sub = joinNonEmpty(" · ", hosts[0], sub)
 		} else if entry.Kind == KindPasskey && entry.PasskeyRPID != "" {
-			if sub != "" {
-				sub = entry.PasskeyRPID + " · " + sub
-			} else {
-				sub = entry.PasskeyRPID
-			}
+			sub = joinNonEmpty(" · ", entry.PasskeyRPID, sub)
 		} else if len(envKeys) > 0 {
 			sub = strings.Join(envKeys, ", ")
 		} else if entry.SSHFingerprint != "" {
@@ -1691,7 +2084,7 @@ func (s *Service) Import(req ImportRequest) (ImportResult, error) {
 					}
 					if updatedRec, ok, gErr := s.store.GetVaultRecord(saved.ID, false); gErr == nil && ok {
 						existingByDedup[recordDedupKey(updatedRec)] = updatedRec
-						existingByID[updatedRec.ID] = updatedRec
+						indexLoginHosts(updatedRec)
 					}
 					res.Updated++
 					continue
@@ -1718,7 +2111,7 @@ func (s *Service) Import(req ImportRequest) (ImportResult, error) {
 		}
 		if savedRec, ok, gErr := s.store.GetVaultRecord(saved.ID, false); gErr == nil && ok {
 			existingByDedup[recordDedupKey(savedRec)] = savedRec
-			existingByID[savedRec.ID] = savedRec
+			indexLoginHosts(savedRec)
 		}
 		if targetID != "" {
 			res.Updated++
@@ -2220,22 +2613,25 @@ func (s *Service) ApplySyncBundle(bundle SyncBundle) (importedKeys int, mergedIt
 		}
 	}
 	if len(toWrite) > 0 {
+		wroteBatch := false
 		if batcher, ok := s.store.(vaultBatchUpserter); ok {
 			if err := batcher.UpsertVaultRecordsBatch(toWrite); err == nil {
 				mergedItems = len(toWrite)
-			} else {
-				for _, r := range toWrite {
-					if uErr := s.store.UpsertVaultRecord(r); uErr == nil {
-						mergedItems++
-					}
-				}
+				wroteBatch = true
 			}
-		} else {
+		}
+		if !wroteBatch {
 			for _, r := range toWrite {
 				if uErr := s.store.UpsertVaultRecord(r); uErr == nil {
 					mergedItems++
 				}
 			}
+		}
+		if mergedItems > 0 {
+			for _, r := range toWrite {
+				s.keyring.EvictDecryptCache(r.ID)
+			}
+			s.invalidateIndex()
 		}
 	}
 	if sshChanged && s.IsSSHAgentSockEnabled() {
@@ -2259,6 +2655,7 @@ func (s *Service) lookupPeerPQKey(peerIDStr string) *mldsa.PublicKey {
 	}
 	return nil
 }
+
 const maxRecordFutureSkew = 5 * time.Minute
 
 func validateRecordTimestamp(updatedAt string, nowUTC time.Time) bool {
@@ -2353,19 +2750,19 @@ description: Zero-plaintext post-quantum credential vault for system/sudo passwo
 Use Pebble Vault whenever a command, SSH session, deployment, or browser task needs credentials, API tokens, SSH keys, or sudo passwords. Secrets are injected directly into child environments, ephemeral SSH agent sockets, or short-lived 0600 files without exposing plaintext in LLM context.
 ## CLI Commands
 - List available credentials (redacted metadata only):
-  %s vault list
+  %[1]s vault list
 - Run a command with injected API / .env secrets (stdout/stderr automatically redacted):
-  %s vault exec --item <id-or-name> -- <command> [args...]
+  %[1]s vault exec --item <id-or-name> -- <command> [args...]
 - Run an SSH or Git command using a stored SSH key via in-memory SSH agent:
-  %s vault ssh --item <id-or-name> -- <ssh-target-or-command>
+  %[1]s vault ssh --item <id-or-name> -- <ssh-target-or-command>
 - Run a privileged host command with the machine's stored sudo password:
-  %s vault sudo -- <command> [args...]
+  %[1]s vault sudo -- <command> [args...]
 - Check out ephemeral 0600 login/OTP files for browser automation:
-  %s vault checkout --url <https://...>
+  %[1]s vault checkout --url <https://...>
 - If a credential is missing, stale, or not yet stored, request it interactively from the user instead of giving up:
-  %s vault checkout --url <https://...> --force-prompt
-  %s secret request --title <name> --kind <kind>
-`, pebbleBin, pebbleBin, pebbleBin, pebbleBin, pebbleBin, pebbleBin, pebbleBin)
+  %[1]s vault checkout --url <https://...> --force-prompt
+  %[1]s secret request --title <name> --kind <kind>
+`, pebbleBin)
 	if err := os.WriteFile(skillPath, []byte(skillDoc), 0o644); err != nil {
 		return ExternalAgentInstallResult{}, err
 	}

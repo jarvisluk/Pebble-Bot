@@ -15,7 +15,7 @@ const routineRunSelectCols = `
   started_at, finished_at, injected_at, slot_key
 `
 
-func scanRoutineRunRow(scanner interface{ Scan(...any) error }) (RoutineRun, error) {
+func scanRoutineRunRow(scanner rowScanner) (RoutineRun, error) {
 	var r RoutineRun
 	err := scanner.Scan(&r.ID, &r.BotID, &r.RoutineID, &r.RoutineName, &r.Trigger, &r.Status, &r.Delivery, &r.Harness, &r.Model, &r.Output, &r.Error, &r.DurationMs, &r.CostUSD, &r.InputTokens, &r.OutputTokens, &r.StartedAt, &r.FinishedAt, &r.InjectedAt, &r.SlotKey)
 	return r, err
@@ -48,6 +48,7 @@ func (s *Store) RecordRoutineRun(run RoutineRun) (RoutineRun, error) {
 	); err != nil {
 		return run, err
 	}
+	s.routineErrCache.bump()
 	return run, nil
 }
 func (s *Store) ListRoutineRuns(botID, routineID string, limit int) ([]RoutineRun, error) {
@@ -71,16 +72,7 @@ func (s *Store) ListRoutineRuns(botID, routineID string, limit int) ([]RoutineRu
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := []RoutineRun{}
-	for rows.Next() {
-		r, err := scanRoutineRunRow(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return scanAllRows(rows, scanRoutineRunRow, 8)
 }
 func (s *Store) GetRoutineRun(id string) (RoutineRun, bool, error) {
 	if id = strings.TrimSpace(id); id == "" || s == nil || s.reader() == nil {
@@ -127,6 +119,11 @@ func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []s
 	if botID = strings.TrimSpace(botID); botID == "" {
 		return 0
 	}
+	cacheKey := routineErrCacheKey(botID, routineIDs, watchRoutineIDs)
+	cached, cacheVer, hit := s.routineErrCache.get(cacheKey)
+	if hit {
+		return cached
+	}
 	uniqRoutines, seen := make([]string, 0, len(routineIDs)), make(map[string]struct{}, len(routineIDs))
 	for _, id := range routineIDs {
 		if id = strings.TrimSpace(id); id == "" {
@@ -138,6 +135,7 @@ func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []s
 		seen[id], uniqRoutines = struct{}{}, append(uniqRoutines, id)
 	}
 	if len(uniqRoutines) == 0 {
+		s.routineErrCache.put(cacheKey, cacheVer, 0, 128)
 		return 0
 	}
 	failed, placeholders, args := make(map[string]struct{}, len(uniqRoutines)), make([]string, len(uniqRoutines)), make([]any, 0, len(uniqRoutines)+1)
@@ -211,6 +209,7 @@ func (s *Store) CountRoutineErrors(botID string, routineIDs, watchRoutineIDs []s
 			}
 		}
 	}
+	s.routineErrCache.put(cacheKey, cacheVer, len(failed), 128)
 	return len(failed)
 }
 
@@ -303,6 +302,9 @@ func (s *Store) AckRoutineError(botID, routineID, ackedRunID, ackedWatchAt strin
 	`,
 		ack.BotID, ack.RoutineID, ack.AckedRunID, ack.AckedWatchAt, ack.AckedAt, ack.OriginHost,
 	)
+	if err == nil {
+		s.routineErrCache.bump()
+	}
 	return ack, err
 }
 func (s *Store) ClearRoutineErrorAck(botID, routineID string) error {
@@ -415,6 +417,9 @@ func (s *Store) UpsertRoutineWatchState(st RoutineWatchState) error {
 	`,
 		botID, routineID, st.LastHash, st.LastExitCode, checkedAt, triggeredAt,
 	)
+	if err == nil {
+		s.routineErrCache.bump()
+	}
 	return err
 }
 func (s *Store) DeleteRoutineWatchState(botID, routineID string) error {
@@ -425,6 +430,9 @@ func (s *Store) DeleteRoutineWatchState(botID, routineID string) error {
 		DELETE FROM routine_watch_state
 		WHERE bot_id = ? AND routine_id = ?
 	`, strings.TrimSpace(botID), strings.TrimSpace(routineID))
+	if err == nil {
+		s.routineErrCache.bump()
+	}
 	return err
 }
 func (s *Store) ListPendingReceipts(botID string, limit int) ([]RoutineRun, error) {
@@ -446,16 +454,7 @@ func (s *Store) ListPendingReceipts(botID string, limit int) ([]RoutineRun, erro
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := []RoutineRun{}
-	for rows.Next() {
-		r, err := scanRoutineRunRow(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return scanAllRows(rows, scanRoutineRunRow, limit)
 }
 func markReceiptsInjectedTx(tx *sql.Tx, ids []string) error {
 	if len(ids) == 0 {
@@ -487,7 +486,11 @@ func (s *Store) MarkReceiptsInjected(ids []string) error {
 	if err := markReceiptsInjectedTx(tx, ids); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.bumpTaskVersion()
+	return nil
 }
 func dismissPendingReceiptsTx(tx *sql.Tx, botID string) error {
 	if _, err := tx.Exec(
@@ -521,5 +524,9 @@ func (s *Store) DismissPendingReceipts(botID string) error {
 	if err := dismissPendingReceiptsTx(tx, botID); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.bumpTaskVersion()
+	return nil
 }

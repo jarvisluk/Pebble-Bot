@@ -24,7 +24,7 @@ import (
 	"sync"
 )
 
-const keyringFilename, dekInfoPrefix, kemWrapInfoPrefix, grantSignDomain, recordSignDomain, recordSignDomainV2, kemPubBindSignDomain = "vault-keyring.json", "pebble-vault-dek-v1:", "pebble-vault-kem-v1:", "pebble-vault-grant-v1", "pebble-vault-item-v1", "pebble-vault-item-v2", "pebble-vault-kem-pub-v1"
+const keyringFilename, dekInfoPrefix, kemWrapInfoPrefix, grantSignDomain, recordSignDomainV2, kemPubBindSignDomain = "vault-keyring.json", "pebble-vault-dek-v1:", "pebble-vault-kem-v1:", "pebble-vault-grant-v1", "pebble-vault-item-v2", "pebble-vault-kem-pub-v1"
 
 type HybridKEMPublic struct {
 	Suite        string `json:"suite"`
@@ -55,6 +55,17 @@ type HybridEnvelope struct {
 type HybridKEMPrivate struct {
 	x25519 *ecdh.PrivateKey
 	mlkem  *mlkem.DecapsulationKey1024
+	pub    HybridKEMPublic
+	fp     string
+}
+
+func newHybridKEMPrivate(xPriv *ecdh.PrivateKey, pqPriv *mlkem.DecapsulationKey1024) *HybridKEMPrivate {
+	pub := HybridKEMPublic{
+		Suite:        PQCSuiteV1,
+		X25519B64:    base64.StdEncoding.EncodeToString(xPriv.PublicKey().Bytes()),
+		MLKEM1024B64: base64.StdEncoding.EncodeToString(pqPriv.EncapsulationKey().Bytes()),
+	}
+	return &HybridKEMPrivate{x25519: xPriv, mlkem: pqPriv, pub: pub, fp: pub.Fingerprint()}
 }
 
 func GenerateHybridKEM() (*HybridKEMPrivate, error) {
@@ -66,13 +77,41 @@ func GenerateHybridKEM() (*HybridKEMPrivate, error) {
 	if err != nil {
 		return nil, fmt.Errorf("generate ML-KEM-1024 key: %w", err)
 	}
-	return &HybridKEMPrivate{x25519: xPriv, mlkem: pqPriv}, nil
+	return newHybridKEMPrivate(xPriv, pqPriv), nil
 }
 func (k *HybridKEMPrivate) Public() HybridKEMPublic {
 	if k == nil || k.x25519 == nil || k.mlkem == nil {
 		return HybridKEMPublic{}
 	}
-	return HybridKEMPublic{Suite: PQCSuiteV1, X25519B64: base64.StdEncoding.EncodeToString(k.x25519.PublicKey().Bytes()), MLKEM1024B64: base64.StdEncoding.EncodeToString(k.mlkem.EncapsulationKey().Bytes())}
+	return k.pub
+}
+func (k *HybridKEMPrivate) Fingerprint() string {
+	if k == nil || k.x25519 == nil || k.mlkem == nil {
+		return ""
+	}
+	return k.fp
+}
+
+func deriveHybridWrapAEAD(ssECDH, ssPQ, ephPubBytes, ctPQ, salt []byte, fp, contextInfo string) (interface {
+	Seal(dst, nonce, plaintext, additionalData []byte) []byte
+	Open(dst, nonce, ciphertext, additionalData []byte) ([]byte, error)
+}, []byte, error) {
+	ctHash := sha256.Sum256(ctPQ)
+	ikm := make([]byte, 0, len(ssECDH)+len(ssPQ)+len(ephPubBytes)+len(ctHash))
+	ikm = append(ikm, ssECDH...)
+	ikm = append(ikm, ssPQ...)
+	ikm = append(ikm, ephPubBytes...)
+	ikm = append(ikm, ctHash[:]...)
+	info := kemWrapInfoPrefix + fp + ":" + contextInfo
+	wrapKey, err := hkdf.Key(sha512.New, ikm, salt, info, chacha20poly1305.KeySize)
+	if err != nil {
+		return nil, nil, fmt.Errorf("derive hybrid wrap key: %w", err)
+	}
+	aead, err := chacha20poly1305.NewX(wrapKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	return aead, []byte(info), nil
 }
 func EncapsulateHybrid(pub HybridKEMPublic, contextInfo string, plaintext []byte) (*HybridEnvelope, error) {
 	xPubBytes, err := base64.StdEncoding.DecodeString(strings.TrimSpace(pub.X25519B64))
@@ -108,25 +147,14 @@ func EncapsulateHybrid(pub HybridKEMPublic, contextInfo string, plaintext []byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return nil, err
 	}
-	ctHash := sha256.Sum256(ctPQ)
-	ikm := make([]byte, 0, len(ssECDH)+len(ssPQ)+len(ephPriv.PublicKey().Bytes())+len(ctHash))
-	ikm = append(ikm, ssECDH...)
-	ikm = append(ikm, ssPQ...)
-	ikm = append(ikm, ephPriv.PublicKey().Bytes()...)
-	ikm = append(ikm, ctHash[:]...)
 	fp := pub.Fingerprint()
-	info := kemWrapInfoPrefix + fp + ":" + contextInfo
-	wrapKey, err := hkdf.Key(sha512.New, ikm, salt[:], info, chacha20poly1305.KeySize)
-	if err != nil {
-		return nil, fmt.Errorf("derive hybrid wrap key: %w", err)
-	}
-	aead, err := chacha20poly1305.NewX(wrapKey)
+	ephPubBytes := ephPriv.PublicKey().Bytes()
+	aead, aad, err := deriveHybridWrapAEAD(ssECDH, ssPQ, ephPubBytes, ctPQ, salt[:], fp, contextInfo)
 	if err != nil {
 		return nil, err
 	}
-	aad := []byte(info)
 	sealed := aead.Seal(nil, nonce[:], plaintext, aad)
-	return &HybridEnvelope{Suite: PQCSuiteV1, RecipientFP: fp, EphemeralX25519B64: base64.StdEncoding.EncodeToString(ephPriv.PublicKey().Bytes()), MLKEMCipherB64: base64.StdEncoding.EncodeToString(ctPQ), SaltHex: hex.EncodeToString(salt[:]), NonceHex: hex.EncodeToString(nonce[:]), CiphertextB64: base64.StdEncoding.EncodeToString(sealed)}, nil
+	return &HybridEnvelope{Suite: PQCSuiteV1, RecipientFP: fp, EphemeralX25519B64: base64.StdEncoding.EncodeToString(ephPubBytes), MLKEMCipherB64: base64.StdEncoding.EncodeToString(ctPQ), SaltHex: hex.EncodeToString(salt[:]), NonceHex: hex.EncodeToString(nonce[:]), CiphertextB64: base64.StdEncoding.EncodeToString(sealed)}, nil
 }
 func DecapsulateHybrid(priv *HybridKEMPrivate, env *HybridEnvelope, contextInfo string) ([]byte, error) {
 	if priv == nil || priv.x25519 == nil || priv.mlkem == nil {
@@ -135,7 +163,7 @@ func DecapsulateHybrid(priv *HybridKEMPrivate, env *HybridEnvelope, contextInfo 
 	if env == nil || env.Suite != PQCSuiteV1 {
 		return nil, fmt.Errorf("%w: unsupported KEM suite", ErrClusterKeyNeeded)
 	}
-	localFP := priv.Public().Fingerprint()
+	localFP := priv.Fingerprint()
 	if env.RecipientFP != "" && env.RecipientFP != localFP {
 		return nil, ErrClusterKeyNeeded
 	}
@@ -171,22 +199,11 @@ func DecapsulateHybrid(priv *HybridKEMPrivate, env *HybridEnvelope, contextInfo 
 	if err != nil {
 		return nil, fmt.Errorf("decapsulate ML-KEM-1024: %w", err)
 	}
-	ctHash := sha256.Sum256(ctPQ)
-	ikm := make([]byte, 0, len(ssECDH)+len(ssPQ)+len(ephPubBytes)+len(ctHash))
-	ikm = append(ikm, ssECDH...)
-	ikm = append(ikm, ssPQ...)
-	ikm = append(ikm, ephPubBytes...)
-	ikm = append(ikm, ctHash[:]...)
-	info := kemWrapInfoPrefix + localFP + ":" + contextInfo
-	wrapKey, err := hkdf.Key(sha512.New, ikm, salt, info, chacha20poly1305.KeySize)
+	aead, aad, err := deriveHybridWrapAEAD(ssECDH, ssPQ, ephPubBytes, ctPQ, salt, localFP, contextInfo)
 	if err != nil {
 		return nil, err
 	}
-	aead, err := chacha20poly1305.NewX(wrapKey)
-	if err != nil {
-		return nil, err
-	}
-	plain, err := aead.Open(nil, nonce, sealed, []byte(info))
+	plain, err := aead.Open(nil, nonce, sealed, aad)
 	if err != nil {
 		return nil, ErrDecryptFailed
 	}
@@ -201,11 +218,28 @@ type diskKeyringFile struct {
 	X25519SeedB64 string            `json:"x25519SeedB64"`
 	MLKEMSeedB64  string            `json:"mlkemSeedB64"`
 }
+
+const maxDecryptCacheEntries = 512
+
+type decryptCacheKey struct {
+	keyID         string
+	id            string
+	kind          string
+	subkind       string
+	saltHex       string
+	nonceHex      string
+	ciphertextB64 string
+}
+
 type Keyring struct {
 	mu                sync.RWMutex
 	path, activeKeyID string
 	keys              map[string][32]byte
 	kemPriv           *HybridKEMPrivate
+
+	decCacheMu   sync.RWMutex
+	decCache     map[decryptCacheKey]SecretPayload
+	decCacheByID map[string][]decryptCacheKey
 }
 
 func LoadOrCreateKeyring(stateDir string) (*Keyring, error) {
@@ -292,7 +326,7 @@ func parseDiskKeyring(path string, raw []byte) (*Keyring, error) {
 		sort.Strings(ids)
 		active = ids[0]
 	}
-	return &Keyring{path: path, activeKeyID: active, keys: keys, kemPriv: &HybridKEMPrivate{x25519: xPriv, mlkem: pqPriv}}, nil
+	return &Keyring{path: path, activeKeyID: active, keys: keys, kemPriv: newHybridKEMPrivate(xPriv, pqPriv)}, nil
 }
 func (kr *Keyring) persistLocked() error {
 	if kr.path == "" {
@@ -315,12 +349,11 @@ func (kr *Keyring) persistLocked() error {
 	}
 	_, wErr := f.Write(raw)
 	cErr := f.Close()
-	if wErr != nil {
+	if wErr != nil || cErr != nil {
 		_ = os.Remove(tmp)
-		return wErr
-	}
-	if cErr != nil {
-		_ = os.Remove(tmp)
+		if wErr != nil {
+			return wErr
+		}
 		return cErr
 	}
 	_ = os.Chmod(tmp, 0o600)
@@ -350,6 +383,16 @@ func (kr *Keyring) HasKey(keyID string) bool {
 	defer kr.mu.RUnlock()
 	_, ok := kr.keys[strings.TrimSpace(keyID)]
 	return ok
+}
+func (kr *Keyring) KeyCount() int {
+	kr.mu.RLock()
+	defer kr.mu.RUnlock()
+	return len(kr.keys)
+}
+func (kr *Keyring) KEMPublicFingerprint() string {
+	kr.mu.RLock()
+	defer kr.mu.RUnlock()
+	return kr.kemPriv.Fingerprint()
 }
 func (kr *Keyring) KEMPublic() HybridKEMPublic {
 	kr.mu.RLock()
@@ -432,43 +475,128 @@ func (kr *Keyring) EncryptPayload(itemID, kind, subkind string, payload SecretPa
 	sealed := aead.Seal(nil, nonce[:], plain, recordAAD(itemID, kind, subkind, activeID))
 	return activeID, hex.EncodeToString(salt[:]), hex.EncodeToString(nonce[:]), base64.StdEncoding.EncodeToString(sealed), nil
 }
+func cloneSecretPayload(s SecretPayload) SecretPayload {
+	if len(s.Env) > 0 {
+		m := make(map[string]string, len(s.Env))
+		for k, v := range s.Env {
+			m[k] = v
+		}
+		s.Env = m
+	}
+	if len(s.CustomFields) > 0 {
+		m := make(map[string]string, len(s.CustomFields))
+		for k, v := range s.CustomFields {
+			m[k] = v
+		}
+		s.CustomFields = m
+	}
+	if len(s.RecoveryCodes) > 0 {
+		rc := make([]string, len(s.RecoveryCodes))
+		copy(rc, s.RecoveryCodes)
+		s.RecoveryCodes = rc
+	}
+	return s
+}
+
+func (kr *Keyring) EvictDecryptCache(itemID string) {
+	if kr == nil || itemID == "" {
+		return
+	}
+	kr.decCacheMu.Lock()
+	if keys, ok := kr.decCacheByID[itemID]; ok {
+		for _, ck := range keys {
+			delete(kr.decCache, ck)
+		}
+		delete(kr.decCacheByID, itemID)
+	}
+	kr.decCacheMu.Unlock()
+}
+
+func (kr *Keyring) ClearDecryptCache() {
+	if kr == nil {
+		return
+	}
+	kr.decCacheMu.Lock()
+	kr.decCache = nil
+	kr.decCacheByID = nil
+	kr.decCacheMu.Unlock()
+}
+
 func (kr *Keyring) DecryptPayload(rec StoredRecord) (SecretPayload, error) {
+	var out SecretPayload
+	err := kr.decryptPayloadView(&rec, func(sec SecretPayload) {
+		out = cloneSecretPayload(sec)
+	})
+	return out, err
+}
+
+// decryptPayloadView invokes fn with a read-only view of the decrypted payload.
+// Callers MUST NOT mutate maps or slices inside the passed SecretPayload.
+func (kr *Keyring) decryptPayloadView(rec *StoredRecord, fn func(SecretPayload)) error {
 	kr.mu.RLock()
 	rootKey, ok := kr.keys[rec.KeyID]
 	kr.mu.RUnlock()
 	if !ok {
-		return SecretPayload{}, fmt.Errorf("%w: %s", ErrKeyNotFound, rec.KeyID)
+		return fmt.Errorf("%w: %s", ErrKeyNotFound, rec.KeyID)
 	}
+	ck := decryptCacheKey{
+		keyID:         rec.KeyID,
+		id:            rec.ID,
+		kind:          rec.Kind,
+		subkind:       rec.Subkind,
+		saltHex:       rec.SaltHex,
+		nonceHex:      rec.NonceHex,
+		ciphertextB64: rec.CiphertextB64,
+	}
+	kr.decCacheMu.RLock()
+	if cached, hit := kr.decCache[ck]; hit {
+		fn(cached)
+		kr.decCacheMu.RUnlock()
+		return nil
+	}
+	kr.decCacheMu.RUnlock()
+
 	salt, err := hex.DecodeString(strings.TrimSpace(rec.SaltHex))
 	if err != nil || len(salt) != 32 {
-		return SecretPayload{}, ErrDecryptFailed
+		return ErrDecryptFailed
 	}
 	nonce, err := hex.DecodeString(strings.TrimSpace(rec.NonceHex))
 	if err != nil || len(nonce) != chacha20poly1305.NonceSizeX {
-		return SecretPayload{}, ErrDecryptFailed
+		return ErrDecryptFailed
 	}
 	sealed, err := base64.StdEncoding.DecodeString(strings.TrimSpace(rec.CiphertextB64))
 	if err != nil {
-		return SecretPayload{}, ErrDecryptFailed
+		return ErrDecryptFailed
 	}
 	info := dekInfoPrefix + rec.ID + ":" + rec.Kind
 	dek, err := hkdf.Key(sha512.New, rootKey[:], salt, info, chacha20poly1305.KeySize)
 	if err != nil {
-		return SecretPayload{}, ErrDecryptFailed
+		return ErrDecryptFailed
 	}
 	aead, err := chacha20poly1305.NewX(dek)
 	if err != nil {
-		return SecretPayload{}, ErrDecryptFailed
+		return ErrDecryptFailed
 	}
 	plain, err := aead.Open(nil, nonce, sealed, recordAAD(rec.ID, rec.Kind, rec.Subkind, rec.KeyID))
 	if err != nil {
-		return SecretPayload{}, ErrDecryptFailed
+		return ErrDecryptFailed
 	}
 	var out SecretPayload
 	if err := json.Unmarshal(plain, &out); err != nil {
-		return SecretPayload{}, ErrDecryptFailed
+		return ErrDecryptFailed
 	}
-	return out, nil
+	kr.decCacheMu.Lock()
+	if kr.decCache == nil || len(kr.decCache) >= maxDecryptCacheEntries {
+		kr.decCache = make(map[decryptCacheKey]SecretPayload, 64)
+		kr.decCacheByID = make(map[string][]decryptCacheKey, 64)
+	}
+	if _, exists := kr.decCache[ck]; !exists {
+		kr.decCache[ck] = out
+		kr.decCacheByID[rec.ID] = append(kr.decCacheByID[rec.ID], ck)
+	}
+	kr.decCacheMu.Unlock()
+	fn(out)
+	return nil
 }
 
 type SignedKEMPublic struct {
@@ -594,28 +722,16 @@ func writeLenPrefixedSlice(h interface{ Write([]byte) (int, error) }, items []st
 }
 func recordTranscriptV2(r StoredRecord) []byte {
 	ctHash, h := sha512.Sum512([]byte(r.CiphertextB64)), sha512.New()
-	_, _ = h.Write([]byte(r.ID))
-	_, _ = h.Write([]byte{'|'})
-	_, _ = h.Write([]byte(r.Kind))
-	_, _ = h.Write([]byte{'|'})
-	_, _ = h.Write([]byte(r.Subkind))
-	_, _ = h.Write([]byte{'|'})
-	_, _ = h.Write([]byte(r.KeyID))
-	_, _ = h.Write([]byte{'|'})
-	_, _ = h.Write([]byte(r.SaltHex))
-	_, _ = h.Write([]byte{'|'})
-	_, _ = h.Write([]byte(r.NonceHex))
-	_, _ = h.Write([]byte{'|'})
+	for _, s := range []string{r.ID, r.Kind, r.Subkind, r.KeyID, r.SaltHex, r.NonceHex} {
+		_, _ = h.Write([]byte(s))
+		_, _ = h.Write([]byte{'|'})
+	}
 	_, _ = h.Write(ctHash[:])
 	_, _ = h.Write([]byte{'|'})
-	_, _ = h.Write([]byte(r.UpdatedAt))
-	_, _ = h.Write([]byte{'|'})
-	_, _ = h.Write([]byte(r.DeletedAt))
-	_, _ = h.Write([]byte{'|'})
-	_, _ = h.Write([]byte(r.OriginHost))
-	_, _ = h.Write([]byte{'|'})
-	_, _ = h.Write([]byte(r.OriginPeerID))
-	_, _ = h.Write([]byte{'|'})
+	for _, s := range []string{r.UpdatedAt, r.DeletedAt, r.OriginHost, r.OriginPeerID} {
+		_, _ = h.Write([]byte(s))
+		_, _ = h.Write([]byte{'|'})
+	}
 	writeLenPrefixedStr(h, r.Title)
 	writeLenPrefixedStr(h, r.URL)
 	writeLenPrefixedSlice(h, r.Hosts)
@@ -628,9 +744,6 @@ func recordTranscriptV2(r StoredRecord) []byte {
 		_, _ = h.Write([]byte{0})
 	}
 	return h.Sum(nil)
-}
-func recordTranscript(r StoredRecord) []byte {
-	return recordTranscriptV2(r)
 }
 func SignRecordHybrid(r *StoredRecord, id *mesh.Identity) error {
 	if r == nil || id == nil || id.PeerID.IsZero() || id.PQPrivateKey == nil {

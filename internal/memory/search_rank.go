@@ -226,6 +226,12 @@ func (s *Store) findSimilarScoped(ctx context.Context, scope, botID, projectID, 
 	if len(targetGrams) == 0 {
 		return nil, nil
 	}
+	s.vecCacheMu.RLock()
+	snap := s.searchCache
+	s.vecCacheMu.RUnlock()
+	if snap != nil {
+		return snap.findSimilar(scope, botID, projectID, targetGrams, limit), nil
+	}
 	where, args := []string{"doc_type = ?", "status = ?", "scope = ?"}, []any{DocTypeItem, StatusActive, scope}
 	if scope == ScopeBot {
 		where, args = append(where, "bot_id = ?"), append(args, botID)
@@ -279,21 +285,10 @@ func (s *Store) queryCounts(ctx context.Context, opts SearchOpts) (Counts, error
 	if err != nil || snap == nil {
 		return c, err
 	}
-	var excluded map[string]struct{}
-	if len(opts.ExcludedBotIDs) > 0 {
-		excluded = make(map[string]struct{}, len(opts.ExcludedBotIDs))
-		for _, id := range opts.ExcludedBotIDs {
-			excluded[id] = struct{}{}
-		}
-	}
+	excluded := toStringSet(opts.ExcludedBotIDs, false)
 	var allowedProj map[string]struct{}
 	if opts.ProjectACLRestricted {
-		allowedProj = make(map[string]struct{}, len(opts.AllowedProjects))
-		for _, id := range opts.AllowedProjects {
-			if trimmed := strings.TrimSpace(id); trimmed != "" {
-				allowedProj[trimmed] = struct{}{}
-			}
-		}
+		allowedProj = toStringSet(opts.AllowedProjects, true)
 	}
 	for _, b := range snap.buckets {
 		switch opts.Scope {
@@ -506,9 +501,6 @@ func (s *Store) hydrateTextForLexicalMMR(ctx context.Context, pool []*searchCand
 			}
 		}
 	}
-}
-func recencyFactor(it Item, now time.Time) float64 {
-	return recencyFactorFields(it.Pin, it.Kind, it.UpdatedAt, it.CreatedAt, now)
 }
 func recencyFactorFields(pin bool, kind, updatedAt, createdAt string, now time.Time) float64 {
 	if IsRecencyExempt(pin, kind) {

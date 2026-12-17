@@ -65,8 +65,13 @@ type cachedSearchChunk struct {
 type cachedSearchDoc struct {
 	meta                             cachedDocMeta
 	item                             Item
+	defaultSnippet                   string
 	lowerTitle, lowerTags, lowerBody string
 	chunkStart, chunkEnd             int32
+}
+type ngramIndex struct {
+	postings map[string][]int32
+	docLens  []int
 }
 type memUniPosting struct {
 	chunkIdx, docIdx        int32
@@ -78,6 +83,8 @@ type memTriPosting struct {
 }
 type searchCacheSnapshot struct {
 	docs         []cachedSearchDoc
+	ngramOnce    sync.Once
+	ngramIdx     *ngramIndex
 	chunks       []cachedSearchChunk
 	docIdxByID   map[string]int32
 	chunkByID    map[string]string
@@ -252,7 +259,14 @@ func (s *Store) loadSearchCacheFromDB(ctx context.Context) (*searchCacheSnapshot
 			}
 		}
 		idx := int32(len(docs))
-		docIdxByID[it.ID], docs = idx, append(docs, cachedSearchDoc{meta: cachedDocMeta{docID: it.ID, docType: docType, scope: it.Scope, botID: it.BotID, projectID: it.ProjectID, kind: it.Kind, status: it.Status, pin: it.Pin, createdAt: it.CreatedAt, updatedAt: it.UpdatedAt, tags: normTags}, item: it, lowerTitle: strings.ToLower(it.Title), lowerTags: strings.ToLower(strings.Join(it.Tags, " ")), lowerBody: strings.ToLower(it.Text)})
+		docIdxByID[it.ID], docs = idx, append(docs, cachedSearchDoc{
+			meta:           cachedDocMeta{docID: it.ID, docType: docType, scope: it.Scope, botID: it.BotID, projectID: it.ProjectID, kind: it.Kind, status: it.Status, pin: it.Pin, createdAt: it.CreatedAt, updatedAt: it.UpdatedAt, tags: normTags},
+			item:           it,
+			defaultSnippet: buildSnippet(it.Text, "", 240),
+			lowerTitle:     strings.ToLower(it.Title),
+			lowerTags:      strings.ToLower(strings.Join(it.Tags, " ")),
+			lowerBody:      strings.ToLower(it.Text),
+		})
 	}
 	rowsErr := rows.Err()
 	if _ = rows.Close(); rowsErr != nil {
@@ -373,6 +387,155 @@ func (s *Store) loadSearchCacheFromDB(ctx context.Context) (*searchCacheSnapshot
 		_ = stRows.Close()
 	}
 	return &searchCacheSnapshot{docs: docs, chunks: chunks, docIdxByID: docIdxByID, chunkByID: chunkByID, uniPostings: uniPostings, triPostings: triPostings, avgChunkLen: avgLen, totalChunks: len(chunks), accessCounts: accessCounts}, false, nil
+}
+func (snap *searchCacheSnapshot) getNgramIndex() *ngramIndex {
+	snap.ngramOnce.Do(func() {
+		postings := make(map[string][]int32, len(snap.docs)*8)
+		docLens := make([]int, len(snap.docs))
+		for i := range snap.docs {
+			m := &snap.docs[i].meta
+			if m.docType != DocTypeItem || m.status != StatusActive {
+				continue
+			}
+			grams := textNgrams(snap.docs[i].item.Title + " " + snap.docs[i].item.Text)
+			docLens[i] = len(grams)
+			for g := range grams {
+				postings[g] = append(postings[g], int32(i))
+			}
+		}
+		snap.ngramIdx = &ngramIndex{postings: postings, docLens: docLens}
+	})
+	return snap.ngramIdx
+}
+func (snap *searchCacheSnapshot) browseDocs(opts SearchOpts) []Item {
+	matcher := newDocFilterMatcher(opts)
+	out := make([]Item, 0, min(opts.Limit, len(snap.docs)))
+	appendMatching := func(wantPin bool) {
+		for i := range snap.docs {
+			if len(out) >= opts.Limit {
+				return
+			}
+			doc := &snap.docs[i]
+			if doc.meta.pin != wantPin || !matcher.matches(&doc.meta) {
+				continue
+			}
+			it := doc.item
+			it.Snippet = doc.defaultSnippet
+			if opts.Compact {
+				it.Text = ""
+			}
+			out = append(out, it)
+		}
+	}
+	appendMatching(true)
+	if len(out) < opts.Limit {
+		appendMatching(false)
+	}
+	return out
+}
+func matchesSimilarScope(m *cachedDocMeta, scope, botID, projectID string) bool {
+	if m.scope != scope {
+		return false
+	}
+	if scope == ScopeBot && m.botID != botID {
+		return false
+	}
+	if scope == ScopeProject && m.projectID != projectID {
+		return false
+	}
+	return true
+}
+func (snap *searchCacheSnapshot) findSimilar(scope, botID, projectID string, targetGrams map[string]struct{}, limit int) []Item {
+	idx := snap.getNgramIndex()
+	maxDocIdx := len(snap.docs) - 1
+	if len(snap.docs) > 200 {
+		matched := 0
+		maxDocIdx = -1
+		for i := range snap.docs {
+			m := &snap.docs[i].meta
+			if m.docType != DocTypeItem || m.status != StatusActive || !matchesSimilarScope(m, scope, botID, projectID) {
+				continue
+			}
+			maxDocIdx = i
+			matched++
+			if matched >= 200 {
+				break
+			}
+		}
+		if maxDocIdx < 0 {
+			return nil
+		}
+	}
+	type scored struct {
+		item Item
+		sim  float64
+	}
+	var hits []scored
+	tLen := len(targetGrams)
+	evalHit := func(dIdx int32, inter int) {
+		union := tLen + idx.docLens[dIdx] - inter
+		if union <= 0 {
+			return
+		}
+		if sim := float64(inter) / float64(union); sim >= 0.45 {
+			it := snap.docs[dIdx].item
+			it.Score = math.Round(sim*1000) / 1000
+			it.Snippet = buildSnippet(it.Text, "", 200)
+			hits = append(hits, scored{item: it, sim: sim})
+		}
+	}
+	if maxDocIdx < 256 {
+		var counts [256]uint16
+		var touched [256]int32
+		nTouched := 0
+		for g := range targetGrams {
+			for _, dIdx := range idx.postings[g] {
+				if int(dIdx) > maxDocIdx {
+					break
+				}
+				if !matchesSimilarScope(&snap.docs[dIdx].meta, scope, botID, projectID) {
+					continue
+				}
+				if counts[dIdx] == 0 {
+					touched[nTouched] = dIdx
+					nTouched++
+				}
+				counts[dIdx]++
+			}
+		}
+		for i := range nTouched {
+			dIdx := touched[i]
+			evalHit(dIdx, int(counts[dIdx]))
+		}
+	} else {
+		counts := make(map[int32]int, 32)
+		for g := range targetGrams {
+			for _, dIdx := range idx.postings[g] {
+				if int(dIdx) > maxDocIdx {
+					break
+				}
+				if !matchesSimilarScope(&snap.docs[dIdx].meta, scope, botID, projectID) {
+					continue
+				}
+				counts[dIdx]++
+			}
+		}
+		for dIdx, inter := range counts {
+			evalHit(dIdx, inter)
+		}
+	}
+	if len(hits) == 0 {
+		return nil
+	}
+	sort.Slice(hits, func(i, j int) bool { return hits[i].sim > hits[j].sim })
+	if len(hits) > limit {
+		hits = hits[:limit]
+	}
+	out := make([]Item, len(hits))
+	for i, h := range hits {
+		out[i] = h.item
+	}
+	return out
 }
 func (snap *searchCacheSnapshot) bumpAccessCounts(docIDs []string) {
 	if snap == nil || len(docIDs) == 0 {

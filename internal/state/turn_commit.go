@@ -247,5 +247,18 @@ func (s *Store) CommitTurnOutcome(in TurnOutcomeCommit) (TurnOutcomeResult, erro
 		}
 	}
 
+	if in.TurnUpdate != nil || in.ArchiveAfterTurn || len(in.AppendMessages) > 0 {
+		s.activeSessionCache.bump()
+	}
+	if in.Binding != nil {
+		s.bindingCache.bump()
+	}
+	if len(in.InjectedReceiptIDs) > 0 || in.ArchiveAfterTurn {
+		s.bumpTaskVersion()
+	}
+	if NormalizeColdReason(string(in.SetPendingColdReason)) != ColdReasonNone {
+		s.metaCache.bump()
+	}
+
 	return out, nil
 }

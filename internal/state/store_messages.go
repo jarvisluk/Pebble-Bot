@@ -239,6 +239,9 @@ func (s *Store) AppendMessage(msg ChatMessage) (ChatMessage, error) {
 	}
 	s.appendToHistoryIndex(rowID, msg)
 	s.bumpBotMessageAppendVersion(msg.BotID)
+	if summary != "" {
+		s.activeSessionCache.bump()
+	}
 	return msg, nil
 }
 func (s *Store) ReassignMessageSession(msgID, sessionID string, turn int) error {
@@ -274,6 +277,7 @@ func (s *Store) ReassignMessageSession(msgID, sessionID string, turn int) error 
 	}
 	s.invalidateHistoryIndex()
 	s.bumpBotMessageVersion(botID)
+	s.activeSessionCache.bump()
 	return nil
 }
 func (s *Store) UpdateMessageMeta(msgID string, tools []string, durationMs int64, costUSD float64, inTok, outTok int, cacheToks ...int) (ChatMessage, bool, error) {

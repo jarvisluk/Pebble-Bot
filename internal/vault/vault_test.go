@@ -240,4 +240,3 @@ func TestInstallExternalAgentIntegrationIncludesInteractiveFallbackHints(t *test
 	doc := string(raw)
 	tbFailIf(t, !strings.Contains(doc, "--force-prompt") || !strings.Contains(doc, "secret request"), "expected SKILL.md to include --force-prompt and secret request fallback hints, got:\n%s", doc)
 }
-

@@ -27,6 +27,10 @@ func (s *Store) GetBotScopedToken(botID string) (BotScopedTokenRecord, bool, err
 	if botID == "" {
 		return BotScopedTokenRecord{}, false, nil
 	}
+	cached, ver, hit := s.scopedTokenCache.get(botID)
+	if hit {
+		return cached.val, cached.ok, nil
+	}
 	var rec BotScopedTokenRecord
 	err := s.reader().QueryRow(`
 		SELECT bot_id, token, token_hash, created_at, updated_at
@@ -35,11 +39,13 @@ func (s *Store) GetBotScopedToken(botID string) (BotScopedTokenRecord, bool, err
 		LIMIT 1
 	`, botID).Scan(&rec.BotID, &rec.Token, &rec.TokenHash, &rec.CreatedAt, &rec.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
+		s.scopedTokenCache.put(botID, ver, optVal[BotScopedTokenRecord]{}, 128)
 		return BotScopedTokenRecord{}, false, nil
 	}
 	if err != nil {
 		return BotScopedTokenRecord{}, false, err
 	}
+	s.scopedTokenCache.put(botID, ver, optVal[BotScopedTokenRecord]{val: rec, ok: true}, 128)
 	return rec, true, nil
 }
 
@@ -79,6 +85,9 @@ func (s *Store) UpsertBotScopedToken(rec BotScopedTokenRecord) error {
 			token_hash = excluded.token_hash,
 			updated_at = excluded.updated_at
 	`, rec.BotID, rec.Token, rec.TokenHash, rec.CreatedAt, rec.UpdatedAt)
+	if err == nil {
+		s.scopedTokenCache.bump()
+	}
 	return err
 }
 
@@ -91,6 +100,9 @@ func (s *Store) DeleteBotScopedToken(botID string) error {
 		return nil
 	}
 	_, err := s.db.Exec(`DELETE FROM bot_scoped_tokens WHERE bot_id = ?`, botID)
+	if err == nil {
+		s.scopedTokenCache.bump()
+	}
 	return err
 }
 

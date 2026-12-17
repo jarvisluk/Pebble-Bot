@@ -22,11 +22,12 @@ type trackedFile struct {
 	isSymlink       bool
 }
 type diskSyncSnapshot struct {
-	rootPath   string
-	rootExists bool
-	dirs       []trackedDir
-	files      []trackedFile
-	watcher    *kqueueWatcher
+	rootPath      string
+	rootExists    bool
+	userMDTracked bool
+	dirs          []trackedDir
+	files         []trackedFile
+	watcher       *kqueueWatcher
 }
 
 func (d *diskSyncSnapshot) close() {
@@ -393,10 +394,6 @@ func isSymlinkWithinDir(jailDir, absPath string) bool {
 	}
 	return isWithinDir(jailDir, resolved) && resolved != filepath.Clean(jailDir)
 }
-func (s *Store) discoverMemoryFiles() ([]diskFileMeta, error) {
-	files, _, err := s.discoverMemoryFilesWithDirs()
-	return files, err
-}
 func (s *Store) discoverMemoryFilesWithDirs() ([]diskFileMeta, *diskSyncSnapshot, error) {
 	if strings.TrimSpace(s.workspacesDir) == "" {
 		return nil, nil, nil
@@ -434,6 +431,7 @@ func (s *Store) discoverMemoryFilesWithDirs() ([]diskFileMeta, *diskSyncSnapshot
 	dirs = append(dirs, trackedDir{absPath: s.workspacesDir, mtimeNano: rootInfo.ModTime().UnixNano()})
 	var out []diskFileMeta
 	var trackedFiles []trackedFile
+	userMDTracked := true
 	scanMemDir := func(ownerRelSlash, memDir, expectedMemDir, scope, botID, projectID string) {
 		memLInfo, lMemErr := os.Lstat(memDir)
 		if lMemErr != nil || !memLInfo.IsDir() {
@@ -526,6 +524,16 @@ func (s *Store) discoverMemoryFilesWithDirs() ([]diskFileMeta, *diskSyncSnapshot
 		}
 		scanMemDir(name, filepath.Join(wsPath, "memory"), filepath.Join(rootResolved, name, "memory"), scope, botID, "")
 		if name == "_shared" {
+			userPath := filepath.Join(wsPath, "USER.md")
+			if uInfo, uErr := os.Lstat(userPath); uErr == nil {
+				if uInfo.Mode()&os.ModeSymlink != 0 {
+					userMDTracked = false
+				} else if !uInfo.IsDir() {
+					uMtime := uInfo.ModTime().UnixNano()
+					checkRacy(uMtime)
+					trackedFiles = append(trackedFiles, trackedFile{absPath: userPath, mtimeNano: uMtime, size: uInfo.Size()})
+				}
+			}
 			projectsRoot, expectedProjectsRoot := filepath.Join(wsPath, "projects"), filepath.Join(rootResolved, "_shared", "projects")
 			if pRootInfo, pErr := os.Lstat(projectsRoot); pErr == nil && pRootInfo.IsDir() {
 				if pRes, rErr := filepath.EvalSymlinks(projectsRoot); rErr == nil && filepath.Clean(pRes) == expectedProjectsRoot {
@@ -559,7 +567,7 @@ func (s *Store) discoverMemoryFilesWithDirs() ([]diskFileMeta, *diskSyncSnapshot
 	})
 	var snap *diskSyncSnapshot
 	if !racy {
-		snap = &diskSyncSnapshot{rootPath: s.workspacesDir, rootExists: true, dirs: dirs, files: trackedFiles, watcher: newDiskWatcher(dirs, trackedFiles)}
+		snap = &diskSyncSnapshot{rootPath: s.workspacesDir, rootExists: true, userMDTracked: userMDTracked, dirs: dirs, files: trackedFiles, watcher: newDiskWatcher(dirs, trackedFiles)}
 	}
 	return out, snap, nil
 }

@@ -2,38 +2,38 @@ package state
 
 import (
 	"database/sql"
-	"encoding/json"
+	"errors"
 	"sort"
 	"strings"
 	"time"
 )
 
 type SyncMessageRow struct {
-	RowID                  int64   `json:"rowId"`
-	MsgUID                 string  `json:"msgUid"`
-	SessionID              string  `json:"sessionId,omitempty"`
-	BotID                  string  `json:"botId"`
-	Turn                   int     `json:"turn,omitempty"`
-	Role                   string  `json:"role"`
-	Sender                 string  `json:"sender,omitempty"`
-	Recipient              string  `json:"recipient,omitempty"`
-	Text                   string  `json:"text"`
-	MediaJSON              string  `json:"mediaJson,omitempty"`
-	StageJSON              string  `json:"stageJson,omitempty"`
-	CardJSON               string  `json:"cardJson,omitempty"`
-	NextStepsJSON          string  `json:"nextStepsJson,omitempty"`
-	ToolsJSON              string  `json:"toolsJson,omitempty"`
-	DurationMs             int64   `json:"durationMs,omitempty"`
-	CostUSD                float64 `json:"costUsd,omitempty"`
-	InputTokens            int     `json:"inputTokens,omitempty"`
-	OutputTokens           int     `json:"outputTokens,omitempty"`
-	CacheReadTokens        int     `json:"cacheReadTokens,omitempty"`
-	CacheWriteTokens       int     `json:"cacheWriteTokens,omitempty"`
-	ContextTokens          int     `json:"contextTokens,omitempty"`
-	FirstStepContextTokens int     `json:"firstStepContextTokens,omitempty"`
-	CacheHitRate           float64 `json:"cacheHitRate,omitempty"`
-	RotationJSON           string  `json:"rotationJson,omitempty"`
-	ReplyToJSON            string  `json:"replyToJson,omitempty"`
+	RowID                  int64      `json:"rowId"`
+	MsgUID                 string     `json:"msgUid"`
+	SessionID              string     `json:"sessionId,omitempty"`
+	BotID                  string     `json:"botId"`
+	Turn                   int        `json:"turn,omitempty"`
+	Role                   string     `json:"role"`
+	Sender                 string     `json:"sender,omitempty"`
+	Recipient              string     `json:"recipient,omitempty"`
+	Text                   string     `json:"text"`
+	MediaJSON              string     `json:"mediaJson,omitempty"`
+	StageJSON              string     `json:"stageJson,omitempty"`
+	CardJSON               string     `json:"cardJson,omitempty"`
+	NextStepsJSON          string     `json:"nextStepsJson,omitempty"`
+	ToolsJSON              string     `json:"toolsJson,omitempty"`
+	DurationMs             int64      `json:"durationMs,omitempty"`
+	CostUSD                float64    `json:"costUsd,omitempty"`
+	InputTokens            int        `json:"inputTokens,omitempty"`
+	OutputTokens           int        `json:"outputTokens,omitempty"`
+	CacheReadTokens        int        `json:"cacheReadTokens,omitempty"`
+	CacheWriteTokens       int        `json:"cacheWriteTokens,omitempty"`
+	ContextTokens          int        `json:"contextTokens,omitempty"`
+	FirstStepContextTokens int        `json:"firstStepContextTokens,omitempty"`
+	CacheHitRate           float64    `json:"cacheHitRate,omitempty"`
+	RotationJSON           string     `json:"rotationJson,omitempty"`
+	ReplyToJSON            string     `json:"replyToJson,omitempty"`
 	ClientMsgID            string     `json:"clientMsgId,omitempty"`
 	OriginHost             string     `json:"originHost,omitempty"`
 	ColdReason             ColdReason `json:"coldReason,omitempty"`
@@ -93,11 +93,20 @@ func (s *Store) GetMeta(key string) string {
 	if s == nil || s.reader() == nil {
 		return ""
 	}
-	var val string
-	if err := s.reader().QueryRow(`SELECT value FROM meta WHERE key = ?`, key).Scan(&val); err != nil {
-		return ""
+	if val, ver, hit := s.metaCache.get(key); hit {
+		return val
+	} else {
+		var dbVal string
+		err := s.reader().QueryRow(`SELECT value FROM meta WHERE key = ?`, key).Scan(&dbVal)
+		if err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				s.metaCache.put(key, ver, "", 256)
+			}
+			return ""
+		}
+		s.metaCache.put(key, ver, dbVal, 256)
+		return dbVal
 	}
-	return val
 }
 func isClusterManifestMetaKey(key string) bool {
 	return key == "cluster_manifest" || key == "cluster_manifest_v1"
@@ -164,6 +173,7 @@ func (s *Store) SetMetaBatch(pairs map[string]string) error {
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	s.metaCache.bump()
 	if markManifest {
 		s.clusterManifestDirty.Store(true)
 	}
@@ -181,11 +191,33 @@ func (s *Store) setMetaLocked(key, value string) error {
 		INSERT INTO meta(key, value) VALUES (?, ?)
 		ON CONFLICT(key) DO UPDATE SET value = excluded.value
 	`, key, value)
+	if err == nil {
+		s.metaCache.bump()
+	}
 	return err
 }
 func (s *Store) ExportMessagesSince(afterRowID int64, limit int) ([]SyncMessageRow, int64, error) {
 	return s.ExportMessagesSinceExcludingOrigin(afterRowID, limit, "")
 }
+
+const syncMessageSelectCols = `
+	id, msg_uid, session_id, bot_id, turn, role, sender, recipient,
+	text, media_json, stage_json, card_json, next_steps_json, tools_json, duration_ms, cost_usd,
+	input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+	context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, reply_to_json, client_msg_id, origin_host, cold_reason, created_at
+`
+
+func scanSyncMessageRow(scanner rowScanner) (SyncMessageRow, error) {
+	var r SyncMessageRow
+	var coldReason string
+	if err := scanner.Scan(&r.RowID, &r.MsgUID, &r.SessionID, &r.BotID, &r.Turn, &r.Role, &r.Sender, &r.Recipient, &r.Text, &r.MediaJSON, &r.StageJSON, &r.CardJSON, &r.NextStepsJSON, &r.ToolsJSON, &r.DurationMs, &r.CostUSD, &r.InputTokens, &r.OutputTokens, &r.CacheReadTokens, &r.CacheWriteTokens, &r.ContextTokens, &r.FirstStepContextTokens, &r.CacheHitRate, &r.RotationJSON, &r.ReplyToJSON, &r.ClientMsgID, &r.OriginHost, &coldReason, &r.CreatedAt); err != nil {
+		return SyncMessageRow{}, err
+	}
+	r.ColdReason = ColdReason(coldReason)
+	r.CreatedAt = NormalizeTimestampUTC(r.CreatedAt)
+	return r, nil
+}
+
 func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, excludeOriginHost string) ([]SyncMessageRow, int64, error) {
 	if s == nil || s.reader() == nil {
 		return nil, afterRowID, nil
@@ -196,10 +228,7 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 	excludeOrigin := strings.TrimSpace(excludeOriginHost)
 	if excludeOrigin == "" {
 		rows, err := s.reader().Query(`
-			SELECT id, msg_uid, session_id, bot_id, turn, role, sender, recipient,
-			       text, media_json, stage_json, card_json, next_steps_json, tools_json, duration_ms, cost_usd,
-			       input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-			       context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, reply_to_json, client_msg_id, origin_host, cold_reason, created_at
+			SELECT `+syncMessageSelectCols+`
 			FROM messages
 			WHERE id > ?
 			ORDER BY id ASC -- archcheck:allow
@@ -208,22 +237,17 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 		if err != nil {
 			return nil, afterRowID, err
 		}
-		defer rows.Close()
-		var out []SyncMessageRow
+		out, err := scanAllRows(rows, scanSyncMessageRow, 16)
+		if err != nil {
+			return nil, afterRowID, err
+		}
 		next := afterRowID
-		for rows.Next() {
-			var r SyncMessageRow
-			var coldReason string
-			if err := rows.Scan(&r.RowID, &r.MsgUID, &r.SessionID, &r.BotID, &r.Turn, &r.Role, &r.Sender, &r.Recipient, &r.Text, &r.MediaJSON, &r.StageJSON, &r.CardJSON, &r.NextStepsJSON, &r.ToolsJSON, &r.DurationMs, &r.CostUSD, &r.InputTokens, &r.OutputTokens, &r.CacheReadTokens, &r.CacheWriteTokens, &r.ContextTokens, &r.FirstStepContextTokens, &r.CacheHitRate, &r.RotationJSON, &r.ReplyToJSON, &r.ClientMsgID, &r.OriginHost, &coldReason, &r.CreatedAt); err != nil {
-				return nil, afterRowID, err
-			}
-			r.ColdReason = ColdReason(coldReason)
-			if r.CreatedAt = NormalizeTimestampUTC(r.CreatedAt); r.RowID > next {
+		for _, r := range out {
+			if r.RowID > next {
 				next = r.RowID
 			}
-			out = append(out, r)
 		}
-		return out, next, rows.Err()
+		return out, next, nil
 	}
 	tx, err := s.reader().Begin()
 	if err != nil {
@@ -238,10 +262,7 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 		return nil, afterRowID, nil
 	}
 	rows, err := tx.Query(`
-		SELECT id, msg_uid, session_id, bot_id, turn, role, sender, recipient,
-		       text, media_json, stage_json, card_json, next_steps_json, tools_json, duration_ms, cost_usd,
-		       input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-		       context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, reply_to_json, client_msg_id, origin_host, cold_reason, created_at
+		SELECT `+syncMessageSelectCols+`
 		FROM messages
 		WHERE id > ? AND id <= ? AND LOWER(TRIM(origin_host)) != LOWER(?)
 		ORDER BY id ASC -- archcheck:allow
@@ -250,23 +271,15 @@ func (s *Store) ExportMessagesSinceExcludingOrigin(afterRowID int64, limit int, 
 	if err != nil {
 		return nil, afterRowID, err
 	}
-	defer rows.Close()
-	var out []SyncMessageRow
+	out, err := scanAllRows(rows, scanSyncMessageRow, 16)
+	if err != nil {
+		return nil, afterRowID, err
+	}
 	next := afterRowID
-	for rows.Next() {
-		var r SyncMessageRow
-		var coldReason string
-		if err := rows.Scan(&r.RowID, &r.MsgUID, &r.SessionID, &r.BotID, &r.Turn, &r.Role, &r.Sender, &r.Recipient, &r.Text, &r.MediaJSON, &r.StageJSON, &r.CardJSON, &r.NextStepsJSON, &r.ToolsJSON, &r.DurationMs, &r.CostUSD, &r.InputTokens, &r.OutputTokens, &r.CacheReadTokens, &r.CacheWriteTokens, &r.ContextTokens, &r.FirstStepContextTokens, &r.CacheHitRate, &r.RotationJSON, &r.ReplyToJSON, &r.ClientMsgID, &r.OriginHost, &coldReason, &r.CreatedAt); err != nil {
-			return nil, afterRowID, err
-		}
-		r.ColdReason = ColdReason(coldReason)
-		if r.CreatedAt = NormalizeTimestampUTC(r.CreatedAt); r.RowID > next {
+	for _, r := range out {
+		if r.RowID > next {
 			next = r.RowID
 		}
-		out = append(out, r)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, afterRowID, err
 	}
 	if len(out) < limit && maxID > next {
 		next = maxID
@@ -287,42 +300,15 @@ func (r SyncMessageRow) ToChatMessage() ChatMessage {
 		v := r.CacheHitRate
 		msg.CacheHitRate = &v
 	}
-	if r.MediaJSON != "" && r.MediaJSON != "[]" {
-		var media []MessageMedia
-		if json.Unmarshal([]byte(r.MediaJSON), &media) == nil && len(media) > 0 {
-			msg.Media = media
-		}
-	}
-	if r.StageJSON != "" {
-		var stage StageRef
-		if json.Unmarshal([]byte(r.StageJSON), &stage) == nil && stage.Kind != "" {
-			msg.Stage = &stage
-		}
-	}
-	if r.CardJSON != "" {
-		var card ChatCard
-		if json.Unmarshal([]byte(r.CardJSON), &card) == nil && card.ID != "" {
-			msg.Card = &card
-		}
-	}
-	if r.NextStepsJSON != "" {
-		msg.NextSteps = decodeNextStepsJSON(r.NextStepsJSON)
-	}
-	if r.ToolsJSON != "" && r.ToolsJSON != "[]" {
-		var tools []string
-		if json.Unmarshal([]byte(r.ToolsJSON), &tools) == nil && len(tools) > 0 {
-			msg.Tools = tools
-		}
-	}
-	if r.RotationJSON != "" {
-		var rot ContextRotationRecord
-		if json.Unmarshal([]byte(r.RotationJSON), &rot) == nil && (rot.ID != "" || rot.OldSessionID != "" || rot.Reason != "") {
-			msg.Rotation = &rot
-		}
-	}
-	if r.ReplyToJSON != "" {
-		msg.ReplyTo = decodeReplyToJSON(r.ReplyToJSON)
-	}
+	msg.Media = decodeMediaJSON(r.MediaJSON)
+	msg.Stage = decodeStageJSON(r.StageJSON)
+	msg.Card = decodeJSONPtr(r.CardJSON, func(c *ChatCard) bool { return c.ID != "" })
+	msg.NextSteps = decodeNextStepsJSON(r.NextStepsJSON)
+	msg.Tools = decodeJSONSlice[string](r.ToolsJSON)
+	msg.Rotation = decodeJSONPtr(r.RotationJSON, func(rot *ContextRotationRecord) bool {
+		return rot.ID != "" || rot.OldSessionID != "" || rot.Reason != ""
+	})
+	msg.ReplyTo = decodeReplyToJSON(r.ReplyToJSON)
 	return msg
 }
 func (s *Store) ExportMessagesByUIDs(uids []string, excludeOrigin string) ([]SyncMessageRow, error) {
@@ -351,13 +337,7 @@ func (s *Store) ExportMessagesByUIDs(uids []string, excludeOrigin string) ([]Syn
 	for _, u := range clean {
 		args = append(args, u)
 	}
-	query := `
-		SELECT id, msg_uid, session_id, bot_id, turn, role, sender, recipient,
-		       text, media_json, stage_json, card_json, next_steps_json, tools_json, duration_ms, cost_usd,
-		       input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-		       context_tokens, first_step_context_tokens, cache_hit_rate, rotation_json, reply_to_json, client_msg_id, origin_host, cold_reason, created_at
-		FROM messages
-		WHERE msg_uid IN (` + placeholders + `)`
+	query := `SELECT ` + syncMessageSelectCols + ` FROM messages WHERE msg_uid IN (` + placeholders + `)`
 	if excludeOrigin = strings.TrimSpace(excludeOrigin); excludeOrigin != "" {
 		query += ` AND LOWER(TRIM(origin_host)) != LOWER(?)`
 		args = append(args, excludeOrigin)
@@ -367,19 +347,7 @@ func (s *Store) ExportMessagesByUIDs(uids []string, excludeOrigin string) ([]Syn
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := make([]SyncMessageRow, 0, len(clean))
-	for rows.Next() {
-		var r SyncMessageRow
-		var coldReason string
-		if err := rows.Scan(&r.RowID, &r.MsgUID, &r.SessionID, &r.BotID, &r.Turn, &r.Role, &r.Sender, &r.Recipient, &r.Text, &r.MediaJSON, &r.StageJSON, &r.CardJSON, &r.NextStepsJSON, &r.ToolsJSON, &r.DurationMs, &r.CostUSD, &r.InputTokens, &r.OutputTokens, &r.CacheReadTokens, &r.CacheWriteTokens, &r.ContextTokens, &r.FirstStepContextTokens, &r.CacheHitRate, &r.RotationJSON, &r.ReplyToJSON, &r.ClientMsgID, &r.OriginHost, &coldReason, &r.CreatedAt); err != nil {
-			return nil, err
-		}
-		r.ColdReason = ColdReason(coldReason)
-		r.CreatedAt = NormalizeTimestampUTC(r.CreatedAt)
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return scanAllRows(rows, scanSyncMessageRow, len(clean))
 }
 func (s *Store) ImportMessages(rows []SyncMessageRow) (int, error) {
 	res, err := s.ImportMessagesDetailed(rows)
@@ -697,6 +665,9 @@ func (s *Store) ImportRoutineRuns(runs []RoutineRun) (int, error) {
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
+	if inserted > 0 {
+		s.routineErrCache.bump()
+	}
 	return inserted, nil
 }
 func (s *Store) ExportRoutineErrorAcksSince(afterAt string, limit int) ([]RoutineErrorAck, string, error) {
@@ -790,6 +761,9 @@ func (s *Store) ImportRoutineErrorAcks(acks []RoutineErrorAck) (int, error) {
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
+	}
+	if updated > 0 {
+		s.routineErrCache.bump()
 	}
 	return updated, nil
 }

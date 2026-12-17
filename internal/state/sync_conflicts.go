@@ -274,6 +274,7 @@ func (s *Store) UpdatePortableMeta(fn func(st *PortableMetaState) error) (Portab
 	`, portableMetaKey, string(encoded)); err != nil {
 		return out, err
 	}
+	s.metaCache.bump()
 	return out, nil
 }
 func (s *Store) RecordBotTombstone(botID, hostID string, at time.Time) error {
@@ -356,5 +357,8 @@ func (s *Store) ReassignBotData(oldBotID, newBotID string) error {
 	s.invalidateHistoryIndex()
 	s.bumpBotMessageVersion(oldBotID)
 	s.bumpBotMessageVersion(newBotID)
+	s.activeSessionCache.bump()
+	s.bumpTaskVersion()
+	s.routineErrCache.bump()
 	return nil
 }

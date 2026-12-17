@@ -6,6 +6,22 @@ import (
 	"unicode/utf8"
 )
 
+func toStringSet(items []string, trim bool) map[string]struct{} {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		if trim {
+			item = strings.TrimSpace(item)
+			if item == "" {
+				continue
+			}
+		}
+		out[item] = struct{}{}
+	}
+	return out
+}
 func matchesAllTags(itemTags, reqTags []string) bool {
 	if len(reqTags) == 0 {
 		return true
@@ -139,14 +155,26 @@ func hasCJKRunes(runes []rune) bool {
 	return false
 }
 func jaccardSets(a, b map[string]struct{}) float64 {
-	if len(a) == 0 || len(b) == 0 {
+	return jaccardSetsAtLeast(a, b, 0)
+}
+func jaccardSetsAtLeast(a, b map[string]struct{}, minSim float64) float64 {
+	la, lb := len(a), len(b)
+	if la == 0 || lb == 0 {
+		return 0
+	}
+	small, large := a, b
+	if la > lb {
+		small, large = b, a
+		la, lb = lb, la
+	}
+	if minSim > 0 && float64(la) < minSim*float64(lb) {
 		return 0
 	}
 	inter := 0
-	for k := range a {
-		if _, ok := b[k]; ok {
+	for k := range small {
+		if _, ok := large[k]; ok {
 			inter++
 		}
 	}
-	return float64(inter) / float64(len(a)+len(b)-inter)
+	return float64(inter) / float64(la+lb-inter)
 }

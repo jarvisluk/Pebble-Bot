@@ -47,7 +47,7 @@ const cacheWindowProfileSelectCols = `
   confidence, sample_count, last_probed_at, last_observed_at, updated_at
 `
 
-func scanCacheWindowProfile(scanner interface{ Scan(...any) error }) (CacheWindowProfile, error) {
+func scanCacheWindowProfile(scanner rowScanner) (CacheWindowProfile, error) {
 	var p CacheWindowProfile
 	err := scanner.Scan(&p.ProfileKey, &p.Harness, &p.Provider, &p.Model, &p.Status, &p.LowerBoundSec, &p.UpperBoundSec, &p.EstimatedTTLSec, &p.Confidence, &p.SampleCount, &p.LastProbedAt, &p.LastObservedAt, &p.UpdatedAt)
 	return p, err
@@ -83,16 +83,7 @@ func (s *Store) ListCacheWindowProfiles() ([]CacheWindowProfile, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := []CacheWindowProfile{}
-	for rows.Next() {
-		p, err := scanCacheWindowProfile(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, p)
-	}
-	return out, rows.Err()
+	return scanAllRows(rows, scanCacheWindowProfile, 8)
 }
 func (s *Store) UpsertCacheWindowProfile(p CacheWindowProfile) error {
 	if p.ProfileKey = strings.TrimSpace(p.ProfileKey); p.ProfileKey == "" {

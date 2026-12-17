@@ -39,26 +39,13 @@ func (s *Store) ListSessions(opts SessionListOptions) ([]SessionSummary, error) 
 		if err != nil {
 			return nil, err
 		}
-		defer rows.Close()
-		var out []SessionSummary
-		for rows.Next() {
-			rec, err := scanSessionRow(rows)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, toSummary(rec))
-		}
-		zzIf(out == nil, func() { out = []SessionSummary{} })
-		return out, rows.Err()
+		return scanAllRows(rows, func(r rowScanner) (SessionSummary, error) {
+			rec, err := scanSessionRow(r)
+			return toSummary(rec), err
+		}, min(limit, 32))
 	}
-	matchedMsgCond, msgArgs := s.messageTextCondition(query)
-	metaLike := "%" + escapeLike(strings.ToLower(query)) + "%"
-	var qArgs []any
-	qArgs = append(qArgs, args...)
-	qArgs = append(qArgs, metaLike, metaLike, metaLike)
-	qArgs = append(qArgs, msgArgs...)
-	qArgs = append(qArgs, limit)
-	sqlStr := `
+	buildSearchSQL := func(msgCond string) string {
+		return `
 		SELECT DISTINCT ` + prefixCols(sessionSelectCols, "s.") + `
 		FROM sessions s
 		WHERE ` + strings.Join(where, " AND ") + `
@@ -70,54 +57,31 @@ func (s *Store) ListSessions(opts SessionListOptions) ([]SessionSummary, error) 
 		      SELECT 1 FROM messages m
 		      WHERE m.session_id = s.id
 		        AND m.role NOT IN ('internal', 'context_rotation')
-		        AND ` + matchedMsgCond + `
+		        AND ` + msgCond + `
 		    )
 		  )
 		ORDER BY s.last_active_at DESC, s.id DESC
-		LIMIT ?
-	`
-	rows, err := s.reader().Query(sqlStr, qArgs...)
+		LIMIT ?`
+	}
+	matchedMsgCond, msgArgs := s.messageTextCondition(query)
+	metaLike := "%" + escapeLike(strings.ToLower(query)) + "%"
+	qArgs := append(append([]any{}, args...), metaLike, metaLike, metaLike)
+	qArgs = append(qArgs, msgArgs...)
+	qArgs = append(qArgs, limit)
+	rows, err := s.reader().Query(buildSearchSQL(matchedMsgCond), qArgs...)
 	if err != nil && canUseTrigramFTS(query) {
-		matchedMsgCond, qArgs = `LOWER(m.text) LIKE ? ESCAPE '\'`, nil
-		qArgs = append(qArgs, args...)
-		qArgs = append(qArgs, metaLike, metaLike, metaLike, metaLike, limit)
-		sqlStr = `
-			SELECT DISTINCT ` + prefixCols(sessionSelectCols, "s.") + `
-			FROM sessions s
-			WHERE ` + strings.Join(where, " AND ") + `
-			  AND (
-			    LOWER(s.title) LIKE ? ESCAPE '\'
-			    OR LOWER(s.last_error) LIKE ? ESCAPE '\'
-			    OR LOWER(s.handoff_note) LIKE ? ESCAPE '\'
-			    OR EXISTS (
-			      SELECT 1 FROM messages m
-			      WHERE m.session_id = s.id
-			        AND m.role NOT IN ('internal', 'context_rotation')
-			        AND ` + matchedMsgCond + `
-			    )
-			  )
-			ORDER BY s.last_active_at DESC, s.id DESC
-			LIMIT ?
-		`
-		rows, err = s.reader().Query(sqlStr, qArgs...)
+		qArgs = append(append([]any{}, args...), metaLike, metaLike, metaLike, metaLike, limit)
+		rows, err = s.reader().Query(buildSearchSQL(`LOWER(m.text) LIKE ? ESCAPE '\'`), qArgs...)
 	}
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []SessionSummary
-	for rows.Next() {
-		rec, err := scanSessionRow(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, toSummary(rec))
-	}
-	if err := rows.Err(); err != nil {
+	out, err := scanAllRows(rows, func(r rowScanner) (SessionSummary, error) {
+		rec, err := scanSessionRow(r)
+		return toSummary(rec), err
+	}, min(limit, 32))
+	if err != nil {
 		return nil, err
-	}
-	if out == nil {
-		return []SessionSummary{}, nil
 	}
 	for i := range out {
 		snips, _ := s.sessionSnippets(out[i].SessionID, query, 3)

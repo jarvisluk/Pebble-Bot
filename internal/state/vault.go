@@ -171,20 +171,20 @@ func vaultRecordExecArgs(r vault.StoredRecord) []any {
 
 func scanVaultRow(scanner interface{ Scan(dest ...any) error }) (vault.StoredRecord, error) {
 	var (
-		r              vault.StoredRecord
-		hostsRaw       string
-		envKeysRaw     string
-		tagsRaw        string
-		allowedRaw     string
-		transportsRaw  string
-		autoApprove    int
-		hasTOTP        int
-		hasNote        int
-		pkSignCount    int64
-		pkBackupElig   int
-		pkBackupState  int
-		otpCounter     int64
-		hasRecCodes    int
+		r             vault.StoredRecord
+		hostsRaw      string
+		envKeysRaw    string
+		tagsRaw       string
+		allowedRaw    string
+		transportsRaw string
+		autoApprove   int
+		hasTOTP       int
+		hasNote       int
+		pkSignCount   int64
+		pkBackupElig  int
+		pkBackupState int
+		otpCounter    int64
+		hasRecCodes   int
 	)
 	if err := scanner.Scan(
 		&r.ID, &r.Kind, &r.Subkind, &r.Title, &r.Subtitle, &r.URL, &hostsRaw, &r.Username, &envKeysRaw,
