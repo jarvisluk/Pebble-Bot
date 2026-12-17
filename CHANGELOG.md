@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.272] - 2026-12-17
+
+### Features
+- **motion**: unify Pebble Motion System, 3-node Remote Desktop progress, and native Stage collapse (`f6412b23`)
+- **project-sync**: wire BackupPeers failover priority and ShadowWIP untracked capture across hub and node (`58b752e5`)
+- **node**: add fast WIP change detection and workspace sync diagnostics (`d95620db`)
+- **hub**: add cross-device handoff flush, auto-align latest ref, and multi-peer failover (`501b3929`)
+- **project**: support untracked shadow WIP capture and latest branch ref resolution (`15d23299`)
+- **quota**: add per-harness quota querying and Settings Quota tab (`bddcf7c9`)
+- **config**: add cross-machine routine portability and proactive device-pinning rules (`b0492d48`)
+
+### Bug Fixes
+- **apple**: balance iOS grouped form row padding and model field spacing (`0e41687b`)
+- **desktop**: prevent silent 78% mesh hangs and add connect_stage + traceId telemetry (`3fa46bd5`)
+- **apple**: resolve 78% RD first-frame stall, add connect trace logs & diagnostic progress UI (`c2dfcc4c`)
+- **cachewindow,hub,state**: align passive short-idle miss floor and missed cold stats (`f477f0f5`)
+- **android**: remove unsupported idleNodeColor argument from PebbleConnectProgress call (`441c4fd8`)
+- **apple**: remove nested box-in-box styling in grouped settings and forms (`e1def75b`)
+- **project-sync**: resolve findProjectConfig call, normalize BackupPeers on update, and propagate ShadowWIPUntracked to remote nodes (`9d4070aa`)
+- **ci**: build web dist in verify-web-layout, isolate absent favicon test, and annotate intentional test sleeps (`9dec74fd`)
+- **quota**: remove unofficial OAuth polling and harden official CLI quota probes (`f8dd9cf8`)
+- **mesh,hub,scheduler,push**: harden multi-node dedup, sub-bot outbound gates, and prompts (`768f95cb`)
+- **scheduler,mesh**: add standby takeover grace window and in-flight slot claim to prevent multi-node duplicate routine runs (`a79c360c`)
+- **scheduler,hub**: block non-routine sub-bot send_message on HTTP/CLI and suppress duplicate routine delivery (`65b35c3f`)
+- **ci**: register PebbleDiagnosticsLogger in nativecheck shell list and use host GOOS platform in cluster status perf tests (`b1a7597f`)
+- **web**: harden Windows/Web font-metric layout, add CDP layout audit, and update rules (`10571156`)
+
+### Performance
+- **apple**: eliminate 20Hz streaming redraws, protect Markdown caches, and zero-alloc RFC3339 parsing (`b69a9a2f`)
+- **android**: optimize cold-start I/O, SSE coalescing, inline markdown/math, and Compose recompositions (`a5939ad2`)
+- **web**: optimize markdown streaming, virtual list refs, SSE batching, and desktop frames (`1b84bc45`)
+- **api**: add SWR+singleflight caching and parallel trace fanout for client Go APIs (`79e2f21f`)
+- **mesh**: sync pebble-kit enterprise network optimizations (GRO-proof UDP relay frag, Happy Eyeballs, WSS batch-v1, DPI auto-steer) (`2382608f`)
+- **mesh**: sync pebble-kit enterprise network optimizations (GRO-proof UDP relay frag, Happy Eyeballs, WSS batch-v1, DPI auto-steer) (`40d7d38b`)
+- **mesh**: 100x multi-node failover race, health probe, and no-clear hints (`12f82cf6`)
+- **desktop,channel,apple,web**: millisecond permission preflight, non-blocking startup, and desktop v2 fast-path (`59d499b7`)
+
+### Refactoring
+- **prompts**: remove over-defensive negative instructions across tools and system prompts (`370f14f3`)
+
+### Maintenance
+- **sync**: fix post-merge icon, i18n, CSS token, and sleep baseline sync (`f7077bc0`)
+- **ci,icons**: enforce CI static/icon/layout/android gates, sync icons, align StageKind icons, and add arch/i18n guards (`2dc6def2`)
+
 ## [v0.2.258] - 2026-12-17
 
 ### Features
