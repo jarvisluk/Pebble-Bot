@@ -84,7 +84,7 @@ func TestClusterStatusMutationFreshnessAndClientIsolation(t *testing.T) {
 	// 2. Client-specific isClientDevice isolation on the SAME cached snapshot.
 	localDesktop := getStatus(map[string]string{
 		"X-Pebble-Client":    "apple",
-		headerClientPlatform: "macos",
+		headerClientPlatform: testDesktopPlatformForGOOS(),
 	}, "127.0.0.1:50101")
 	remoteDesktop := getStatus(map[string]string{
 		"X-Pebble-Client":    "apple",
@@ -237,7 +237,7 @@ func TestClusterStatusSWRNonBlockingAndConcurrentRace(t *testing.T) {
 				switch id % 3 {
 				case 0:
 					req.Header.Set("X-Pebble-Client", "apple")
-					req.Header.Set(headerClientPlatform, "macos")
+					req.Header.Set(headerClientPlatform, testDesktopPlatformForGOOS())
 				case 1:
 					req.Header.Set("X-Pebble-Client", "ios")
 					req.Header.Set(headerClientPlatform, "ios")
@@ -391,7 +391,7 @@ func BenchmarkClusterStatus(b *testing.B) {
 		r.Host = "127.0.0.1:3789"
 		r.Header.Set("Authorization", "Bearer tok")
 		r.Header.Set("X-Pebble-Client", "apple")
-		r.Header.Set(headerClientPlatform, "macos")
+		r.Header.Set(headerClientPlatform, testDesktopPlatformForGOOS())
 		if clientHost != "" {
 			r.RemoteAddr = "198.51.100.10:50000"
 			r.Header.Set(headerClientHostID, clientHost)
