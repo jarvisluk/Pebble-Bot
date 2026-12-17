@@ -9,13 +9,16 @@ internal data class ParsedHubError(val message: String? = null, val code: String
 internal fun parseHubErrorDetails(bytes: ByteArray): ParsedHubError = runCatching { val obj = HubJson.parseToJsonElement(String(bytes, Charsets.UTF_8)).jsonObject; val msg = obj["error"]?.asDisplayString()?.takeIf { it.isNotBlank() }; val code = obj["code"]?.asDisplayString()?.trim().orEmpty(); val conflicts = obj["conflicts"]?.asStringList()?.filter { it.isNotBlank() }.orEmpty(); val files = obj["files"]?.asStringList()?.filter { it.isNotBlank() }.orEmpty(); val branch = obj["branch"]?.asDisplayString()?.trim()?.takeIf { it.isNotEmpty() }; val ownerClientId = obj["ownerClientId"]?.asDisplayString()?.trim().orEmpty(); val ownerClientName = obj["ownerClientName"]?.asDisplayString()?.trim().orEmpty(); ParsedHubError(message = msg, code = code, conflicts = conflicts, files = files, branch = branch, ownerClientId = ownerClientId, ownerClientName = ownerClientName) }.getOrDefault(ParsedHubError())
 fun errText(error: Throwable, fallback: String): String { if (error is HubException) { if (error.isKey) return L.t(error.message); return error.message.ifEmpty { fallback } }; return when (error) { is SocketTimeoutException -> L.t("netTimeout"); is UnknownHostException, is ConnectException -> L.t("netUnreachable"); is IOException -> { val msg = error.message.orEmpty(); if (msg.contains("timed out", ignoreCase = true)) L.t("netTimeout") else fallback } else -> fallback } }
 fun encodeURIComponent(s: String): String = URLEncoder.encode(s, "UTF-8").replace("+", "%20").replace("%21", "!").replace("%27", "'").replace("%28", "(").replace("%29", ")").replace("%7E", "~")
+private val LINE_BREAK_RE = Regex("[\\r\\n]+")
+private val HTTP_PROTO_RE = Regex("^https?://", RegexOption.IGNORE_CASE)
+private val SAFE_FILENAME_RE = Regex("[^a-zA-Z0-9._-]")
 data class NormalizedAddress(val cleanAddress: String, val token: String, val isTailcat: Boolean, val isTailscale: Boolean, val isMesh: Boolean = false, val isInvite: Boolean = false)
 fun normalizeAddress(raw: String): NormalizedAddress {
-    val trimmed = raw.trim().replace(Regex("[\\r\\n]+"), ""); val lowerRaw = trimmed.lowercase(); if (lowerRaw.startsWith("pebble://join") || lowerRaw.startsWith("bothub://join")) { return NormalizedAddress(cleanAddress = trimmed, token = "", isTailcat = false, isTailscale = false, isMesh = false, isInvite = true) }; var base = trimmed; var token = ""; val hashIdx = trimmed.indexOf('#')
+    val trimmed = raw.trim().replace(LINE_BREAK_RE, ""); val lowerRaw = trimmed.lowercase(); if (lowerRaw.startsWith("pebble://join") || lowerRaw.startsWith("bothub://join")) { return NormalizedAddress(cleanAddress = trimmed, token = "", isTailcat = false, isTailscale = false, isMesh = false, isInvite = true) }; var base = trimmed; var token = ""; val hashIdx = trimmed.indexOf('#')
     if (hashIdx >= 0) { base = trimmed.substring(0, hashIdx); val frag = trimmed.substring(hashIdx + 1); for (part in frag.split('&')) { val eq = part.indexOf('='); val kRaw = if (eq >= 0) part.substring(0, eq) else part; val vRaw = if (eq >= 0) part.substring(eq + 1) else ""; val k = runCatching { URLDecoder.decode(kRaw, "UTF-8") }.getOrDefault(kRaw); if (k == "token") { token = runCatching { URLDecoder.decode(vRaw.replace("+", "%20"), "UTF-8") }.getOrDefault(vRaw).trim(); break } } }
-    val s = base.trim(); val lower = s.lowercase(); if (lower.startsWith("mesh://")) { return NormalizedAddress(cleanAddress = s, token = token, isTailcat = false, isTailscale = false, isMesh = true) }; if (lower.startsWith("tailcat://")) { return NormalizedAddress(cleanAddress = s, token = token, isTailcat = true, isTailscale = false) }; if (lower.startsWith("tailscale://")) { return NormalizedAddress(cleanAddress = s, token = token, isTailcat = false, isTailscale = true) }; if (s.isEmpty()) { return NormalizedAddress(cleanAddress = "", token = token, isTailcat = false, isTailscale = false) }; val hasProto = Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(s); var withProto = if (hasProto) s else "http://$s"; withProto = withProto.trimEnd('/'); return NormalizedAddress(cleanAddress = withProto, token = token, isTailcat = false, isTailscale = false)
+    val s = base.trim(); val lower = s.lowercase(); if (lower.startsWith("mesh://")) { return NormalizedAddress(cleanAddress = s, token = token, isTailcat = false, isTailscale = false, isMesh = true) }; if (lower.startsWith("tailcat://")) { return NormalizedAddress(cleanAddress = s, token = token, isTailcat = true, isTailscale = false) }; if (lower.startsWith("tailscale://")) { return NormalizedAddress(cleanAddress = s, token = token, isTailcat = false, isTailscale = true) }; if (s.isEmpty()) { return NormalizedAddress(cleanAddress = "", token = token, isTailcat = false, isTailscale = false) }; val hasProto = HTTP_PROTO_RE.containsMatchIn(s); var withProto = if (hasProto) s else "http://$s"; withProto = withProto.trimEnd('/'); return NormalizedAddress(cleanAddress = withProto, token = token, isTailcat = false, isTailscale = false)
 }
-fun stripLinkFragment(raw: String): String { val trimmed = raw.trim().replace(Regex("[\\r\\n]+"), ""); val hashIdx = trimmed.indexOf('#'); return (if (hashIdx >= 0) trimmed.substring(0, hashIdx) else trimmed).trim() }
+fun stripLinkFragment(raw: String): String { val trimmed = raw.trim().replace(LINE_BREAK_RE, ""); val hashIdx = trimmed.indexOf('#'); return (if (hashIdx >= 0) trimmed.substring(0, hashIdx) else trimmed).trim() }
 fun maskedPairingLink(baseLink: String): String { val base = stripLinkFragment(baseLink); return if (base.isEmpty()) "" else "$base#token=••••••••" }
 fun buildPairingLink(baseLink: String, token: String): String? { val base = stripLinkFragment(baseLink); val tok = token.trim(); if (base.isEmpty() || tok.isEmpty()) return null; return "$base#token=${encodeURIComponent(tok)}" }
 private fun isValidDnsLabel(label: String): Boolean { if (label.isEmpty() || label.length > 63) return false; if (label.first() == '-' || label.last() == '-') return false; return label.all { ch -> ch in 'a'..'z' || ch in '0'..'9' || ch == '-' } }
@@ -61,7 +64,7 @@ internal fun sanitizeTempFileName(raw: String?, fallback: String = "file"): Stri
     val base = raw.orEmpty().substringAfterLast('/').substringAfterLast('\\').replace('\u0000', '_').trim()
     if (base.isEmpty() || base == "." || base == ".." || base.all { it == '.' }) {
         val fb = fallback
-            .substringAfterLast('/').substringAfterLast('\\').replace('\u0000', '_').replace(Regex("[^a-zA-Z0-9._-]"), "_").trim()
+            .substringAfterLast('/').substringAfterLast('\\').replace('\u0000', '_').replace(SAFE_FILENAME_RE, "_").trim()
         return if (fb.isEmpty() || fb == "." || fb == ".." || fb.all { it == '.' }) "file" else fb
     }
     return base.replace('/', '_').replace('\\', '_')
@@ -329,25 +332,163 @@ class ApiClient(val base: String, val token: String) {
     suspend fun setIntranetPortHidden(port: Int, hidden: Boolean): IntranetHiddenPortsResponse = call("/api/intranet/hidden-ports", method = "POST", body = mapOf("port" to port, "hidden" to hidden)); suspend fun updateIntranetAllowPeerAccess(allowPeerAccess: Boolean): SettingsData = call("/api/settings", method = "PUT", body = mapOf("intranet" to mapOf("allowPeerAccess" to allowPeerAccess)))
     fun intranetConnectWsRequest(target: String, port: Int): Request { val cleanTarget = target.trim().ifEmpty { "local" }; val resolved = resolveRequestTarget("/api/intranet/connect?target=${encodeURIComponent(cleanTarget)}&port=$port", requireSameOrigin = true); val builder = attachClientHeaders(Request.Builder().url(resolved.url)); if (token.isNotEmpty() && resolved.attachAuth) { builder.header("Authorization", "Bearer $token") }; return builder.get().build() }
 }
-internal fun coalesceChunkBatch(batch: List<Pair<String, JsonObject>>): List<Pair<String, JsonObject>> {
-    if (batch.size <= 1) return batch; val out = ArrayList<Pair<String, JsonObject>>(batch.size); val lastTurnIdxByBot = HashMap<String, Int>(); val lastTaskIdxById = HashMap<String, Int>()
-    for ((ev, obj) in batch) {
-        if (ev == "task_chunk") { val taskId = obj.strField("taskId"); val prevIdx = if (taskId.isNotEmpty()) lastTaskIdxById[taskId] else null; if (prevIdx != null) { val prevObj = out[prevIdx].second; val mergedChunk = (prevObj.strField("chunk") + obj.strField("chunk")).takeLast(MAX_LIVE_TEXT_CHARS); val fields = LinkedHashMap<String, JsonElement>(prevObj.size + obj.size); fields.putAll(prevObj); fields.putAll(obj); fields["chunk"] = JsonPrimitive(mergedChunk); out[prevIdx] = ev to JsonObject(fields) } else { if (taskId.isNotEmpty()) lastTaskIdxById[taskId] = out.size; out.add(ev to obj) } } else if (ev == "turn_chunk") {
-            val botId = obj.strField("botId"); val turnId = obj.strField("turnId"); val segSeq = obj.numField("segmentSeq", 0L); val prevIdx = if (botId.isNotEmpty() && turnId.isNotEmpty()) lastTurnIdxByBot[botId] else null; val prevObj = if (prevIdx != null) out[prevIdx].second else null
-            if (prevIdx != null && prevObj != null && prevObj.strField("turnId") == turnId && prevObj.numField("segmentSeq", 0L) == segSeq) {
-                val prevChunk = prevObj.strField("chunk"); val curChunk = obj.strField("chunk"); val mergedChunk = (prevChunk + curChunk).takeLast(MAX_LIVE_TEXT_CHARS); val prevKind = prevObj.strField("interimKind"); val curKind = obj.strField("interimKind"); val mergedKind = curKind.ifEmpty { prevKind }; val prevInterim = prevObj.strField("interimText"); val curInterim = obj.strField("interimText")
-                val mergedInterim = when {
-                    curInterim.isNotEmpty() -> curInterim
-                    prevInterim.isNotEmpty() && mergedKind == "prose" && curChunk.isNotEmpty() -> (prevInterim + curChunk).take(MAX_LIVE_TEXT_CHARS)
-                    else -> prevInterim
-                }
-                val fields = LinkedHashMap<String, JsonElement>(prevObj.size + obj.size); fields.putAll(prevObj)
-                for ((k, v) in obj) { if (k == "sessionId" || k == "interimKind" || k == "interimText" || k == "interimOrder" || k == "chunk") continue; fields[k] = v }
-                val sessionId = obj.strField("sessionId").ifEmpty { prevObj.strField("sessionId") }; if (sessionId.isNotEmpty()) fields["sessionId"] = JsonPrimitive(sessionId); if (mergedChunk.isNotEmpty()) fields["chunk"] = JsonPrimitive(mergedChunk); if (mergedKind.isNotEmpty()) fields["interimKind"] = JsonPrimitive(mergedKind); if (mergedInterim.isNotEmpty()) fields["interimText"] = JsonPrimitive(mergedInterim); val mergedInterimOrder = maxOf(prevObj.numField("interimOrder", 0L), obj.numField("interimOrder", 0L)); if (mergedInterimOrder > 0L) fields["interimOrder"] = JsonPrimitive(mergedInterimOrder); val prevSegs = prevObj["segments"] as? JsonArray; val curSegs = obj["segments"] as? JsonArray; if (prevSegs != null && curSegs != null) { fields["segments"] = JsonArray(prevSegs + curSegs) } else if (curSegs != null) { fields["segments"] = curSegs } else if (prevSegs != null) { fields["segments"] = prevSegs }
-                out[prevIdx] = ev to JsonObject(fields)
-            } else { if (botId.isNotEmpty() && turnId.isNotEmpty()) lastTurnIdxByBot[botId] = out.size; out.add(ev to obj) }
-        } else { out.add(ev to obj) }
+private class TaskChunkAcc(
+    val fields: LinkedHashMap<String, JsonElement>,
+    val chunk: StringBuilder,
+) {
+    fun append(obj: JsonObject) {
+        val curChunk = obj.strField("chunk")
+        if (curChunk.isNotEmpty()) {
+            chunk.append(curChunk)
+            if (chunk.length > MAX_LIVE_TEXT_CHARS) {
+                chunk.delete(0, chunk.length - MAX_LIVE_TEXT_CHARS)
+            }
+        }
+        for ((k, v) in obj) {
+            if (k != "chunk") fields[k] = v
+        }
     }
+    fun build(): JsonObject {
+        fields["chunk"] = JsonPrimitive(chunk.toString())
+        return JsonObject(fields)
+    }
+}
+
+private class TurnChunkAcc(
+    val turnId: String,
+    val segSeq: Long,
+    val fields: LinkedHashMap<String, JsonElement>,
+    val chunk: StringBuilder,
+    var sessionId: String,
+    var interimKind: String,
+    val interimText: StringBuilder,
+    var interimOrder: Long,
+    var segments: ArrayList<JsonElement>?,
+) {
+    fun append(obj: JsonObject) {
+        val curChunk = obj.strField("chunk")
+        if (curChunk.isNotEmpty()) {
+            chunk.append(curChunk)
+            if (chunk.length > MAX_LIVE_TEXT_CHARS) {
+                chunk.delete(0, chunk.length - MAX_LIVE_TEXT_CHARS)
+            }
+        }
+        val curKind = obj.strField("interimKind")
+        if (curKind.isNotEmpty()) interimKind = curKind
+        val curInterim = obj.strField("interimText")
+        when {
+            curInterim.isNotEmpty() -> {
+                interimText.setLength(0)
+                interimText.append(curInterim)
+            }
+            interimText.isNotEmpty() && interimKind == "prose" && curChunk.isNotEmpty() -> {
+                val room = MAX_LIVE_TEXT_CHARS - interimText.length
+                if (room > 0) {
+                    if (curChunk.length <= room) interimText.append(curChunk)
+                    else interimText.append(curChunk, 0, room)
+                }
+            }
+        }
+        val curSessionId = obj.strField("sessionId")
+        if (curSessionId.isNotEmpty()) sessionId = curSessionId
+        val curOrder = obj.numField("interimOrder", 0L)
+        if (curOrder > interimOrder) interimOrder = curOrder
+        for ((k, v) in obj) {
+            if (k == "sessionId" || k == "interimKind" || k == "interimText" || k == "interimOrder" || k == "chunk" || k == "segments") continue
+            fields[k] = v
+        }
+        val curSegs = obj["segments"] as? JsonArray
+        if (curSegs != null) {
+            val acc = segments
+            if (acc == null) {
+                segments = ArrayList(curSegs)
+            } else {
+                acc.addAll(curSegs)
+            }
+        }
+    }
+    fun build(): JsonObject {
+        if (sessionId.isNotEmpty()) fields["sessionId"] = JsonPrimitive(sessionId)
+        if (chunk.isNotEmpty()) fields["chunk"] = JsonPrimitive(chunk.toString())
+        if (interimKind.isNotEmpty()) fields["interimKind"] = JsonPrimitive(interimKind)
+        if (interimText.isNotEmpty()) fields["interimText"] = JsonPrimitive(interimText.toString())
+        if (interimOrder > 0L) fields["interimOrder"] = JsonPrimitive(interimOrder)
+        segments?.let { fields["segments"] = JsonArray(it) }
+        return JsonObject(fields)
+    }
+}
+
+internal fun coalesceChunkBatch(batch: List<Pair<String, JsonObject>>): List<Pair<String, JsonObject>> {
+    if (batch.size <= 1) return batch
+    val out = ArrayList<Pair<String, JsonObject>>(batch.size)
+    val lastTurnIdxByBot = HashMap<String, Int>()
+    val lastTaskIdxById = HashMap<String, Int>()
+    var taskAccs: HashMap<Int, TaskChunkAcc>? = null
+    var turnAccs: HashMap<Int, TurnChunkAcc>? = null
+
+    for ((ev, obj) in batch) {
+        if (ev == "task_chunk") {
+            val taskId = obj.strField("taskId")
+            val prevIdx = if (taskId.isNotEmpty()) lastTaskIdxById[taskId] else null
+            if (prevIdx != null) {
+                val accMap = taskAccs ?: HashMap<Int, TaskChunkAcc>().also { taskAccs = it }
+                val acc = accMap[prevIdx] ?: run {
+                    val prevObj = out[prevIdx].second
+                    val fields = LinkedHashMap<String, JsonElement>(prevObj.size + obj.size)
+                    fields.putAll(prevObj)
+                    val initialChunk = prevObj.strField("chunk")
+                    val sb = StringBuilder(initialChunk.length + 64).append(initialChunk)
+                    TaskChunkAcc(fields, sb).also { accMap[prevIdx] = it }
+                }
+                acc.append(obj)
+            } else {
+                if (taskId.isNotEmpty()) lastTaskIdxById[taskId] = out.size
+                out.add(ev to obj)
+            }
+        } else if (ev == "turn_chunk") {
+            val botId = obj.strField("botId")
+            val turnId = obj.strField("turnId")
+            val segSeq = obj.numField("segmentSeq", 0L)
+            val prevIdx = if (botId.isNotEmpty() && turnId.isNotEmpty()) lastTurnIdxByBot[botId] else null
+            val existingAcc = if (prevIdx != null) turnAccs?.get(prevIdx) else null
+            if (existingAcc != null && existingAcc.turnId == turnId && existingAcc.segSeq == segSeq) {
+                existingAcc.append(obj)
+            } else if (prevIdx != null && existingAcc == null) {
+                val prevObj = out[prevIdx].second
+                if (prevObj.strField("turnId") == turnId && prevObj.numField("segmentSeq", 0L) == segSeq) {
+                    val accMap = turnAccs ?: HashMap<Int, TurnChunkAcc>().also { turnAccs = it }
+                    val fields = LinkedHashMap<String, JsonElement>(prevObj.size + obj.size)
+                    fields.putAll(prevObj)
+                    val prevChunk = prevObj.strField("chunk")
+                    val prevInterim = prevObj.strField("interimText")
+                    val prevSegs = prevObj["segments"] as? JsonArray
+                    val acc = TurnChunkAcc(
+                        turnId = turnId,
+                        segSeq = segSeq,
+                        fields = fields,
+                        chunk = StringBuilder(prevChunk.length + 64).append(prevChunk),
+                        sessionId = prevObj.strField("sessionId"),
+                        interimKind = prevObj.strField("interimKind"),
+                        interimText = StringBuilder(prevInterim.length + 64).append(prevInterim),
+                        interimOrder = prevObj.numField("interimOrder", 0L),
+                        segments = prevSegs?.let { ArrayList(it) },
+                    )
+                    acc.append(obj)
+                    accMap[prevIdx] = acc
+                } else {
+                    if (botId.isNotEmpty() && turnId.isNotEmpty()) lastTurnIdxByBot[botId] = out.size
+                    out.add(ev to obj)
+                }
+            } else {
+                if (botId.isNotEmpty() && turnId.isNotEmpty()) lastTurnIdxByBot[botId] = out.size
+                out.add(ev to obj)
+            }
+        } else {
+            out.add(ev to obj)
+        }
+    }
+    taskAccs?.forEach { (idx, acc) -> out[idx] = out[idx].first to acc.build() }
+    turnAccs?.forEach { (idx, acc) -> out[idx] = out[idx].first to acc.build() }
     return out
 }
 class EventStream {

@@ -41,8 +41,10 @@ fun formatJoinPlatform(os: String, arch: String = ""): String {
 }
 data class ParsedMeshInvite(val peerId: String, val enrollToken: String, val addrs: List<String>, val relay: String, val tailcat: String, val name: String)
 data class MobileLANJoinSession(val pending: LANJoinPending, val nonce: String, val tunnelUrl: String, val matchedLink: String = "", val groupLinks: List<String> = emptyList())
+private val MESH_LINE_BREAK_RE = Regex("[\\r\\n]+")
+private val MESH_SCHEME_PREFIX_RE = Regex("^https?://")
 fun parseMeshInviteUri(raw: String): ParsedMeshInvite? {
-    val clean = raw.trim().replace(Regex("[\\r\\n]+"), ""); val lower = clean.lowercase(); if (!lower.startsWith("pebble://join") && !lower.startsWith("bothub://join")) return null; val uri = runCatching { Uri.parse(clean) }.getOrNull() ?: return null; fun qp(vararg keys: String): String { for (k in keys) { val v = uri.getQueryParameter(k)?.trim().orEmpty(); if (v.isNotEmpty()) return v }; return "" }; val peerId = qp("p", "peer"); val enrollToken = qp("t", "token"); if (peerId.isEmpty()) return null
+    val clean = raw.trim().replace(MESH_LINE_BREAK_RE, ""); val lower = clean.lowercase(); if (!lower.startsWith("pebble://join") && !lower.startsWith("bothub://join")) return null; val uri = runCatching { Uri.parse(clean) }.getOrNull() ?: return null; fun qp(vararg keys: String): String { for (k in keys) { val v = uri.getQueryParameter(k)?.trim().orEmpty(); if (v.isNotEmpty()) return v }; return "" }; val peerId = qp("p", "peer"); val enrollToken = qp("t", "token"); if (peerId.isEmpty()) return null
     val addrs = (uri.getQueryParameters("a") + uri.getQueryParameters("addr")).flatMap { it.split(',') }
         .map { it.trim() }
         .filter { it.isNotEmpty() }
@@ -335,7 +337,7 @@ private suspend fun PebbleStore.saveJoinedBootstrapServer(
         )
         list[existingIdx] = target
     } else {
-        val def = if (norm.isTailcat || norm.isMesh) t("remoteHostDefault") else norm.cleanAddress.replace(Regex("^https?://"), "")
+        val def = if (norm.isTailcat || norm.isMesh) t("remoteHostDefault") else norm.cleanAddress.replace(MESH_SCHEME_PREFIX_RE, "")
         target = ServerProfile(
             id = System.currentTimeMillis().toString(),
             label = lbl.ifEmpty { def },

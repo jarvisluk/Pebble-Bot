@@ -273,16 +273,40 @@ internal fun reduceToolUseEvent(
     val inSegments = p.segmentsField("segments")
     val inPlan = p.planField("plan")
     if (sameTurn) {
-        val nextSteps = when {
+        val nextSteps: List<LiveTurnStep> = when {
             tool.isEmpty() -> prevSteps
-            rawSeq > 0L && prevSteps.any { it.seq == rawSeq } -> {
-                if (order > 0L) {
-                    prevSteps.map { prev -> if (prev.seq == rawSeq && prev.order <= 0L) prev.copy(order = order) else prev }
+            prevSteps.isEmpty() -> listOf(step)
+            step.seq > prevSteps[prevSteps.lastIndex].seq -> ArrayList<LiveTurnStep>(prevSteps.size + 1).apply {
+                addAll(prevSteps)
+                add(step)
+            }
+            else -> {
+                var dupeIdx = -1
+                if (rawSeq > 0L) {
+                    for (i in prevSteps.lastIndex downTo 0) {
+                        val s = prevSteps[i].seq
+                        if (s == rawSeq) { dupeIdx = i; break }
+                        if (s < rawSeq) break
+                    }
+                }
+                if (dupeIdx >= 0) {
+                    val prev = prevSteps[dupeIdx]
+                    if (order > 0L && prev.order <= 0L) {
+                        ArrayList(prevSteps).apply { this[dupeIdx] = prev.copy(order = order) }
+                    } else {
+                        prevSteps
+                    }
                 } else {
-                    prevSteps
+                    var insertAt = prevSteps.size
+                    while (insertAt > 0 && prevSteps[insertAt - 1].seq > step.seq) {
+                        insertAt -= 1
+                    }
+                    ArrayList<LiveTurnStep>(prevSteps.size + 1).apply {
+                        addAll(prevSteps)
+                        add(insertAt, step)
+                    }
                 }
             }
-            else -> (prevSteps + step).sortedBy { it.seq }
         }
         val payloadCount = p.numField("toolCount", 0L).toInt().coerceAtLeast(0)
         val base = existing.copy(
@@ -341,7 +365,7 @@ internal fun reduceTurnChunkEvent(
     val startedAt = p.positiveNumField("startedAt", nowMs)
     return if (existing != null && (existing.turnId == turnId || existing.turnId.isEmpty())) {
         val merged = if (chunk.isNotEmpty()) {
-            (existing.text.orEmpty() + chunk).takeLast(MAX_LIVE_TEXT_CHARS)
+            appendCappedTail(existing.text.orEmpty(), chunk, MAX_LIVE_TEXT_CHARS)
         } else {
             existing.text.orEmpty()
         }
@@ -419,6 +443,36 @@ private data class RawTimelineEntry(
     val segment: LiveTimelineItem.Segment? = null,
     val step: LiveTurnStep? = null,
 )
+
+internal fun appendCappedTail(existing: String, chunk: String, limit: Int = MAX_LIVE_TEXT_CHARS): String {
+    if (chunk.isEmpty()) return if (existing.length <= limit) existing else existing.substring(existing.length - limit)
+    if (chunk.length >= limit) return if (chunk.length == limit) chunk else chunk.substring(chunk.length - limit)
+    val total = existing.length + chunk.length
+    if (total <= limit) return existing + chunk
+    val keepFromExisting = limit - chunk.length
+    val sb = StringBuilder(limit)
+    sb.append(existing, existing.length - keepFromExisting, existing.length)
+    sb.append(chunk)
+    return sb.toString()
+}
+
+private val RAW_TIMELINE_ORDER_CMP = Comparator<RawTimelineEntry> { a, b ->
+    var c = a.sortOrder.compareTo(b.sortOrder)
+    if (c != 0) return@Comparator c
+    c = a.sortCreatedAt.compareTo(b.sortCreatedAt)
+    if (c != 0) return@Comparator c
+    c = a.typeRank.compareTo(b.typeRank)
+    if (c != 0) return@Comparator c
+    a.seq.compareTo(b.seq)
+}
+
+private val RAW_TIMELINE_TIME_CMP = Comparator<RawTimelineEntry> { a, b ->
+    var c = a.sortCreatedAt.compareTo(b.sortCreatedAt)
+    if (c != 0) return@Comparator c
+    c = a.typeRank.compareTo(b.typeRank)
+    if (c != 0) return@Comparator c
+    a.seq.compareTo(b.seq)
+}
 
 internal fun buildLiveTurnTimeline(liveTurn: LiveTurn): List<LiveTimelineItem> {
     val archivedRaw = liveTurn.segments.orEmpty().filter { it.text.isNotBlank() }
@@ -508,11 +562,20 @@ internal fun buildLiveTurnTimeline(liveTurn: LiveTurn): List<LiveTimelineItem> {
 
     if (entries.isEmpty()) return emptyList()
 
-    val sorted = if (useOrder) {
-        entries.sortedWith(compareBy({ it.sortOrder }, { it.sortCreatedAt }, { it.typeRank }, { it.seq }))
-    } else {
-        entries.sortedWith(compareBy({ it.sortCreatedAt }, { it.typeRank }, { it.seq }))
+    if (entries.size > 1) {
+        val cmp = if (useOrder) RAW_TIMELINE_ORDER_CMP else RAW_TIMELINE_TIME_CMP
+        var alreadySorted = true
+        for (i in 1 until entries.size) {
+            if (cmp.compare(entries[i - 1], entries[i]) > 0) {
+                alreadySorted = false
+                break
+            }
+        }
+        if (!alreadySorted) {
+            entries.sortWith(cmp)
+        }
     }
+    val sorted = entries
 
     val out = ArrayList<LiveTimelineItem>(sorted.size)
     val pendingSteps = mutableListOf<LiveTurnStep>()
@@ -573,7 +636,10 @@ internal fun mergeTaskToolEvent(
     val rawSeq = p.numField("seq", 0L)
     val tool = p.strField("tool")
     if (tool.isEmpty() && rawSeq <= 0L) return existing
-    val seq = if (rawSeq > 0L) rawSeq else (existing.maxOfOrNull { it.seq } ?: 0L) + 1L
+    val lastSeq = existing.lastOrNull()?.seq ?: 0L
+    val seq = if (rawSeq > 0L) rawSeq else {
+        if (existing.isEmpty()) 1L else maxOf(lastSeq, existing.maxOf { it.seq }) + 1L
+    }
     val createdAtMs = p.positiveNumField("createdAt", nowMs)
     val createdAt = if (createdAtMs > 0L) Instant.ofEpochMilli(createdAtMs).toString() else null
     val ev = BotTaskEvent(
@@ -584,17 +650,46 @@ internal fun mergeTaskToolEvent(
         payload = p,
         createdAt = createdAt,
     )
-    val out = existing.toMutableList()
-    val dupeIdx = out.indexOfFirst { it.seq == seq }
-    if (dupeIdx >= 0) {
-        if (out[dupeIdx].eventType == "tool_use") return existing
-        val tailSeq = (out.maxOfOrNull { it.seq } ?: 0L) + 1L
-        out.add(ev.copy(seq = tailSeq))
-        return out
+    if (existing.isEmpty()) return listOf(ev)
+    if (seq > lastSeq) {
+        var monotonicTail = true
+        for (i in existing.lastIndex - 1 downTo 0) {
+            if (existing[i].seq >= seq) {
+                monotonicTail = false
+                break
+            }
+            if (existing[i].seq <= lastSeq) break
+        }
+        if (monotonicTail) {
+            return ArrayList<BotTaskEvent>(existing.size + 1).apply {
+                addAll(existing)
+                add(ev)
+            }
+        }
     }
-    val insertAt = out.indexOfFirst { it.seq > seq }.let { if (it >= 0) it else out.size }
-    out.add(insertAt, ev)
-    return out
+    var dupeIdx = -1
+    for (i in existing.lastIndex downTo 0) {
+        if (existing[i].seq == seq) {
+            dupeIdx = i
+            break
+        }
+    }
+    if (dupeIdx >= 0) {
+        if (existing[dupeIdx].eventType == "tool_use") return existing
+        val tailSeq = (existing.maxOfOrNull { it.seq } ?: 0L) + 1L
+        return ArrayList<BotTaskEvent>(existing.size + 1).apply {
+            addAll(existing)
+            add(ev.copy(seq = tailSeq))
+        }
+    }
+    var insertAt = existing.size
+    while (insertAt > 0 && existing[insertAt - 1].seq > seq) {
+        insertAt -= 1
+    }
+    return ArrayList<BotTaskEvent>(existing.size + 1).apply {
+        addAll(existing)
+        add(insertAt, ev)
+    }
 }
 
 internal fun PebbleStore.mergeLiveTurnFromStatus(botId: String, live: LiveTurn?) {

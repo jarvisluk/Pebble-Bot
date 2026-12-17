@@ -395,7 +395,7 @@ private fun formatUpdatedTime(iso: String?): String {
     if (iso.isNullOrBlank()) return ""
     return runCatching {
         val inst = Instant.parse(iso)
-        DateTimeFormatter.ofPattern("HH:mm:ss").withZone(ZoneId.systemDefault()).format(inst)
+        QUOTA_CLOCK_FMT.format(inst.atZone(ZoneId.systemDefault()))
     }.getOrDefault("")
 }
 
@@ -422,7 +422,10 @@ private fun formatResetTime(iso: String?, store: PebbleStore): String {
         } else {
             ""
         }
-        val formatted = DateTimeFormatter.ofPattern("MMM d HH:mm").withZone(ZoneId.systemDefault()).format(inst)
+        val formatted = QUOTA_RESET_FMT.format(inst.atZone(ZoneId.systemDefault()))
         if (rel.isNotEmpty()) "$rel · $formatted" else formatted
     }.getOrDefault("")
 }
+
+private val QUOTA_CLOCK_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
+private val QUOTA_RESET_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d HH:mm")

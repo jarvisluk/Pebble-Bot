@@ -146,7 +146,7 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
                 NotificationHelper.showBotMessageAlert(context = appContext, id = "task-${task.id}", botId = task.botId, title = title, body = rawTaskBody.ifEmpty { fallbackBody }, botName = botName, botAvatar = botObj?.avatar, botColor = botObj?.color, botIndex = botIdx, subtitle = taskLabel.ifEmpty { null })
             }
         }
-        "task_chunk" -> { val taskId = p["taskId"]?.asDisplayString() ?: return; val chunk = p["chunk"]?.asDisplayString().orEmpty(); if (chunk.isNotEmpty()) { taskStreamText[taskId] = ((taskStreamText[taskId] ?: "") + chunk).takeLast(MAX_LIVE_TEXT_CHARS) } }
+        "task_chunk" -> { val taskId = p["taskId"]?.asDisplayString() ?: return; val chunk = p["chunk"]?.asDisplayString().orEmpty(); if (chunk.isNotEmpty()) { taskStreamText[taskId] = appendCappedTail(taskStreamText[taskId].orEmpty(), chunk, MAX_LIVE_TEXT_CHARS) } }
         "turn_chunk" -> { val bid = p["botId"]?.asDisplayString() ?: return; applyTurnChunkEvent(bid, p) }
         "turn_plan" -> { val bid = p["botId"]?.asDisplayString() ?: return; applyTurnPlanEvent(bid, p) }
         "task_tool_use" -> { val taskId = p["taskId"]?.asDisplayString() ?: return; val tool = p["tool"]?.asDisplayString().orEmpty(); taskTools[taskId] = tool; taskToolSeq[taskId] = (taskToolSeq[taskId] ?: 0) + 1; appendTaskToolStep(taskId, p); val botId = cloneActivity.onTaskToolUse(taskId = taskId, botIdHint = p["botId"]?.asDisplayString(), tool = tool); if (botId != null) { syncBotActivityNotification(botId, preferredCloneTaskId = taskId); syncBackgroundService() } }

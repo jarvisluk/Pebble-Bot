@@ -25,11 +25,11 @@ class PebbleStore(context: Context) {
         internal set
     var sortMode by mutableStateOf(BotSortMode.entries.firstOrNull { it.raw == prefs.getString("pebble.sortMode", "recent") } ?: BotSortMode.RECENT)
         internal set
-    var pinnedIds by mutableStateOf(loadStringList("pebble.pinned"))
-        internal set
-    var manualOrder by mutableStateOf(loadStringList("pebble.manualOrder"))
-        internal set
     var botListLayout by mutableStateOf(loadBotListLayout())
+        internal set
+    var pinnedIds by mutableStateOf(botListLayout.pinnedIds)
+        internal set
+    var manualOrder by mutableStateOf(botListLayout.flattenedManualBotIds())
         internal set
     var langRevision by mutableIntStateOf(0)
         internal set
@@ -175,8 +175,21 @@ class PebbleStore(context: Context) {
         get() = ephemeralServer != null
     val activeServer: ServerProfile?
         get() = resolveActiveServer(ephemeralServer, servers, activeServerId)
+    private var cachedApi: ApiClient? = null
+    private var cachedApiUrl: String = ""
+    private var cachedApiToken: String = ""
     val api: ApiClient
-        get() = ApiClient(baseURL, authToken)
+        get() {
+            val url = baseURL
+            val tok = authToken
+            val existing = cachedApi
+            if (existing != null && cachedApiUrl == url && cachedApiToken == tok) return existing
+            return ApiClient(url, tok).also {
+                cachedApi = it
+                cachedApiUrl = url
+                cachedApiToken = tok
+            }
+        }
     val isConnected: Boolean
         get() = connState == ConnState.CONNECTED
     val showContextStatsInChat: Boolean
@@ -224,7 +237,7 @@ class PebbleStore(context: Context) {
         ripples.remove(id)?.forEach { r -> ripplePosts.remove(r.id); rippleEventSeq.remove(r.id) }
     }
     internal fun pushIncoming(botId: String, msg: ChatMessage) {
-        val list = msgs[botId].orEmpty(); if (list.any { it.id == msg.id }) return; val sid = msg.sessionId; val inTs = msg.createdAt.orEmpty(); val tailTs = list.lastOrNull()?.createdAt.orEmpty()
+        val list = msgs[botId].orEmpty(); if (msg.id.isNotEmpty() && liveMessageIds[botId]?.contains(msg.id) == true) return; if (list.isNotEmpty()) { for (i in list.lastIndex downTo 0) { if (list[i].id == msg.id) return } }; val sid = msg.sessionId; val inTs = msg.createdAt.orEmpty(); val tailTs = list.lastOrNull()?.createdAt.orEmpty()
         val next: List<ChatMessage> = if (msg.role == "context_rotation" && !sid.isNullOrEmpty() && (msg.turn ?: 0) == 0) { val insertAt = list.indexOfFirst { it.sessionId == sid && it.role != "context_rotation" }; if (insertAt >= 0) { list.toMutableList().apply { add(insertAt, msg) } } else { list + msg } } else if (inTs.isNotEmpty() && tailTs.isNotEmpty() && inTs < tailTs) { val mutable = list.toMutableList(); var idx = mutable.size; while (idx > 0) { val prevTs = mutable[idx - 1].createdAt.orEmpty(); if (prevTs.isNotEmpty() && prevTs <= inTs) break; idx -= 1 }; mutable.add(idx, msg); mutable } else { list + msg }
         if (msg.id.isNotEmpty() && !isSyntheticLocalMessage(msg)) { liveMessageIds.getOrPut(botId) { HashSet() }.add(msg.id) }
         msgs[botId] = next
@@ -245,7 +258,7 @@ class PebbleStore(context: Context) {
             }
         }
     }
-    internal fun updateIncoming(botId: String, msg: ChatMessage) { markMessageUpdated(msg.id); val list = msgs[botId]?.toMutableList(); if (list != null) { val idx = list.indexOfFirst { it.id == msg.id }; if (idx >= 0) { val merged = mergeMessageUpdate(list[idx], msg); list[idx] = merged; msgs[botId] = list; if (last[botId]?.id == msg.id) { last[botId] = merged } } else if (last[botId]?.id == msg.id) { last[botId] = mergeMessageUpdate(last[botId]!!, msg) } } else if (last[botId]?.id == msg.id) { last[botId] = mergeMessageUpdate(last[botId]!!, msg) }; messageEtags.remove(botId); scheduleBotCachePersist(botId) }
+    internal fun updateIncoming(botId: String, msg: ChatMessage) { markMessageUpdated(msg.id); val existing = msgs[botId]; if (existing != null) { val idx = existing.indexOfLast { it.id == msg.id }; if (idx >= 0) { val merged = mergeMessageUpdate(existing[idx], msg); val next = existing.toMutableList(); next[idx] = merged; msgs[botId] = next; if (last[botId]?.id == msg.id) { last[botId] = merged } } else if (last[botId]?.id == msg.id) { last[botId] = mergeMessageUpdate(last[botId]!!, msg) } } else if (last[botId]?.id == msg.id) { last[botId] = mergeMessageUpdate(last[botId]!!, msg) }; messageEtags.remove(botId); scheduleBotCachePersist(botId) }
     internal fun upsertBot(st: BotStatus) { val list = bots.toMutableList(); val idx = list.indexOfFirst { it.id == st.id }; if (idx >= 0) list[idx] = st else list.add(st); bots = list }
     internal fun startStream(url: String, tok: String) = startStreamImpl(url, tok); internal fun syncBackgroundService() = syncBackgroundServiceImpl(); suspend fun connectProfile(profile: ServerProfile, onPhase: ((PairingPhase) -> Unit)? = null) = connectProfileImpl(profile, onPhase = onPhase); suspend fun cancelPendingConnect() = cancelPendingConnectImpl(); suspend fun resume() = resumeImpl(); suspend fun addAndConnectServer(label: String, address: String, token: String, standbyAddress: String? = null, standbyToken: String? = null, ephemeral: Boolean = false, onPhase: ((PairingPhase) -> Unit)? = null) = addAndConnectServerImpl(label, address, token, standbyAddress, standbyToken, ephemeral, onPhase = onPhase); suspend fun connectEphemeralServer(address: String, token: String = "", label: String = "") = connectEphemeralServerImpl(label, address, token); suspend fun selectServer(id: String) = selectServerImpl(id); suspend fun removeServer(id: String) = removeServerImpl(id); suspend fun reconnect() = reconnectImpl(); suspend fun refreshBots() = refreshBotsImpl(); suspend fun loadMessages(botId: String, force: Boolean = false) = loadMessagesImpl(botId, force); suspend fun loadCollabMessages(botId: String, peerId: String, limit: Int = 200) : List<ChatMessage> = loadCollabMessagesImpl(botId, peerId, limit); suspend fun fetchMediaBytes(path: String) : ByteArray = fetchMediaBytesImpl(path); suspend fun fetchCommands(botId: String, force: Boolean = false) : List<SlashCommandItem> = fetchCommandsImpl(botId, force); suspend fun fetchMentions(botId: String, query: String) : List<MentionCandidate> = fetchMentionsImpl(botId, query)
     suspend fun searchHistory(botId: String, query: String) : List<HistoryHit> = searchHistoryImpl(botId, query); suspend fun uploadAttachment(botId: String, bytes: ByteArray, filename: String, mimeType: String, onProgress: ((Int) -> Unit)? = null): InboundAttachmentResponse = uploadAttachmentImpl(botId, bytes, filename, mimeType, onProgress); suspend fun deleteStagedAttachment(botId: String, attachmentId: String) = deleteStagedAttachmentImpl(botId, attachmentId); suspend fun sendMessage(botId: String, text: String, mediaIds: List<String> = emptyList(), mode: String? = null, replyTo: MessageReplyTo? = null): String? = sendMessageImpl(botId, text, mediaIds, mode, replyTo); suspend fun deleteBotQueueItem(botId: String, itemId: Long) = deleteBotQueueItemImpl(botId, itemId); suspend fun updateBotQueueItem(botId: String, itemId: Long, text: String) = updateBotQueueItemImpl(botId, itemId, text); suspend fun steerBotQueueItem(botId: String, itemId: Long): String? = steerBotQueueItemImpl(botId, itemId); suspend fun resumeBotQueue(botId: String) = resumeBotQueueImpl(botId); suspend fun interruptBot(botId: String) : Boolean = interruptBotImpl(botId); suspend fun resetBot(botId: String) = resetBotImpl(botId); suspend fun botDetail(botId: String) : BotStatus = botDetailImpl(botId); suspend fun createBot(body: Map<String, Any?>) : BotStatus = createBotImpl(body); suspend fun createBot(req: CreateBotRequest) : BotStatus = createBotImpl(req)

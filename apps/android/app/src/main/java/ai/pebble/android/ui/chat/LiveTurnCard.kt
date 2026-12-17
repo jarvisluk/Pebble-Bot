@@ -308,7 +308,7 @@ internal fun LiveTurnCard(
     val visibleTimeline = remember(timeline, expanded) { visibleLiveTimelineItems(timeline, expanded) }
     val steps = liveTurn.steps.orEmpty()
     val toolChips = remember(steps, liveTurn.tools) { aggregateToolChips(steps, liveTurn.tools) }
-    val semanticSummary = formatToolSummary(toolChips, store::t)
+    val semanticSummary = remember(toolChips, store.langRevision) { formatToolSummary(toolChips, store::t) }
     val lastTool = liveTurn.lastTool.orEmpty()
     val activeKind = liveTurn.interimKind.orEmpty()
     val pillLabel = when {
