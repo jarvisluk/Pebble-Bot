@@ -36,6 +36,7 @@ type Store struct {
 	searchCache                *searchCacheSnapshot
 	searchCacheOverflow        bool
 	snapshotCache              map[snapshotCacheKey]snapshotCacheEntry
+	indexCache                 map[indexCacheKey]indexCacheEntry
 	vecCacheGen, sessionVecGen uint64
 	diskCache                  atomic.Pointer[diskSyncSnapshot]
 	bgMu                       sync.Mutex

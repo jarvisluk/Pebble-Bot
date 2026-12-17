@@ -83,6 +83,7 @@ type memTriPosting struct {
 }
 type searchCacheSnapshot struct {
 	docs         []cachedSearchDoc
+	docNgrams    []atomic.Pointer[[]uint64]
 	ngramOnce    sync.Once
 	ngramIdx     *ngramIndex
 	chunks       []cachedSearchChunk
@@ -94,6 +95,19 @@ type searchCacheSnapshot struct {
 	totalChunks  int
 	accessMu     sync.RWMutex
 	accessCounts map[string]int
+}
+
+func (snap *searchCacheSnapshot) getDocNgramHashes(docIdx int32) []uint64 {
+	if snap == nil || docIdx < 0 || int(docIdx) >= len(snap.docNgrams) {
+		return nil
+	}
+	if ptr := snap.docNgrams[docIdx].Load(); ptr != nil {
+		return *ptr
+	}
+	doc := &snap.docs[docIdx]
+	g := textNgramHashes(doc.item.Title + " " + doc.item.Text)
+	snap.docNgrams[docIdx].Store(&g)
+	return g
 }
 
 func packTrigram(r0, r1, r2 rune) uint64 {
@@ -259,8 +273,9 @@ func (s *Store) loadSearchCacheFromDB(ctx context.Context) (*searchCacheSnapshot
 			}
 		}
 		idx := int32(len(docs))
+		recTime, hasRecTime := parseRecencyTime(it.UpdatedAt, it.CreatedAt)
 		docIdxByID[it.ID], docs = idx, append(docs, cachedSearchDoc{
-			meta:           cachedDocMeta{docID: it.ID, docType: docType, scope: it.Scope, botID: it.BotID, projectID: it.ProjectID, kind: it.Kind, status: it.Status, pin: it.Pin, createdAt: it.CreatedAt, updatedAt: it.UpdatedAt, tags: normTags},
+			meta:           cachedDocMeta{docID: it.ID, docType: docType, scope: it.Scope, botID: it.BotID, projectID: it.ProjectID, kind: it.Kind, status: it.Status, pin: it.Pin, createdAt: it.CreatedAt, updatedAt: it.UpdatedAt, recencyTime: recTime, hasRecencyTime: hasRecTime, tags: normTags},
 			item:           it,
 			defaultSnippet: buildSnippet(it.Text, "", 240),
 			lowerTitle:     strings.ToLower(it.Title),
@@ -386,7 +401,7 @@ func (s *Store) loadSearchCacheFromDB(ctx context.Context) (*searchCacheSnapshot
 		}
 		_ = stRows.Close()
 	}
-	return &searchCacheSnapshot{docs: docs, chunks: chunks, docIdxByID: docIdxByID, chunkByID: chunkByID, uniPostings: uniPostings, triPostings: triPostings, avgChunkLen: avgLen, totalChunks: len(chunks), accessCounts: accessCounts}, false, nil
+	return &searchCacheSnapshot{docs: docs, docNgrams: make([]atomic.Pointer[[]uint64], len(docs)), chunks: chunks, docIdxByID: docIdxByID, chunkByID: chunkByID, uniPostings: uniPostings, triPostings: triPostings, avgChunkLen: avgLen, totalChunks: len(chunks), accessCounts: accessCounts}, false, nil
 }
 func (snap *searchCacheSnapshot) getNgramIndex() *ngramIndex {
 	snap.ngramOnce.Do(func() {
@@ -547,6 +562,18 @@ func (snap *searchCacheSnapshot) bumpAccessCounts(docIDs []string) {
 	}
 	snap.accessMu.Unlock()
 }
+func (snap *searchCacheSnapshot) fillAccessCounts(cands map[string]*searchCandidate) {
+	if snap == nil || len(cands) == 0 {
+		return
+	}
+	snap.accessMu.RLock()
+	for id, c := range cands {
+		if cnt, ok := snap.accessCounts[id]; ok {
+			c.accessCount = cnt
+		}
+	}
+	snap.accessMu.RUnlock()
+}
 func (snap *searchCacheSnapshot) getAccessCounts(cands map[string]*searchCandidate) map[string]int {
 	out := make(map[string]int, len(cands))
 	if snap == nil || len(cands) == 0 {
@@ -582,7 +609,7 @@ func (snap *searchCacheSnapshot) hydrateCandidates(cands []*searchCandidate) {
 		}
 	}
 }
-func (snap *searchCacheSnapshot) searchUni(query string, requireAll bool, matcher *docFilterMatcher, limit int, upsert func(docID, docType, kind string, pin bool, createdAt, updatedAt, chunkID string, lexScore float64)) int {
+func (snap *searchCacheSnapshot) searchUni(query string, requireAll bool, matcher *docFilterMatcher, limit int, upsert func(docIdx int32, doc *cachedDocMeta, chunkID string, lexScore float64)) int {
 	rawTokens := extractSearchTokens(query)
 	if len(rawTokens) == 0 || snap.totalChunks == 0 || !requireAll && len(rawTokens) == 1 {
 		return 0
@@ -626,6 +653,24 @@ func (snap *searchCacheSnapshot) searchUni(query string, requireAll bool, matche
 		matched          int
 	}
 	evalGroup := func(subs []string) ([]chunkHit, bool) {
+		if len(subs) == 1 {
+			pl := snap.uniPostings[subs[0]]
+			if len(pl) == 0 {
+				return nil, false
+			}
+			df := float64(len(pl))
+			idf := math.Log((N-df+0.5)/(df+0.5) + 1.0)
+			slab := make([]chunkHit, 0, min(len(pl), 128))
+			for _, p := range pl {
+				if !matcher.matches(&snap.docs[p.docIdx].meta) {
+					continue
+				}
+				tf, dl := 2.0*float64(p.tfTitle)+1.5*float64(p.tfTags)+float64(p.tfText), float64(snap.chunks[p.chunkIdx].tokenLen)
+				sc := idf * (tf * (k1 + 1.0)) / (tf + k1*(1.0-b+b*dl/snap.avgChunkLen))
+				slab = append(slab, chunkHit{chunkIdx: p.chunkIdx, docIdx: p.docIdx, score: sc, matched: 1})
+			}
+			return slab, len(slab) > 0
+		}
 		pls := make([][]memUniPosting, 0, len(subs))
 		for _, term := range subs {
 			pl := snap.uniPostings[term]
@@ -634,19 +679,18 @@ func (snap *searchCacheSnapshot) searchUni(query string, requireAll bool, matche
 			}
 			pls = append(pls, pl)
 		}
-		if len(pls) > 1 {
-			sort.Slice(pls, func(i, j int) bool { return len(pls[i]) < len(pls[j]) })
-		}
-		byChunk, slab := make(map[int32]*chunkHit, min(len(pls[0])*2, 128)), make([]chunkHit, 0, min(len(pls[0])*2, 128))
+		sort.Slice(pls, func(i, j int) bool { return len(pls[i]) < len(pls[j]) })
+		byChunk, slab := make(map[int32]int32, min(len(pls[0])*2, 128)), make([]chunkHit, 0, min(len(pls[0])*2, 128))
 		for listIdx, pl := range pls {
 			df := float64(len(pl))
 			idf := math.Log((N-df+0.5)/(df+0.5) + 1.0)
 			for _, p := range pl {
 				if listIdx > 0 {
-					h, ok := byChunk[p.chunkIdx]
+					idx, ok := byChunk[p.chunkIdx]
 					if !ok {
 						continue
 					}
+					h := &slab[idx]
 					tf, dl := 2.0*float64(p.tfTitle)+1.5*float64(p.tfTags)+float64(p.tfText), float64(snap.chunks[p.chunkIdx].tokenLen)
 					h.score += idf * (tf * (k1 + 1.0)) / (tf + k1*(1.0-b+b*dl/snap.avgChunkLen))
 					h.matched++
@@ -657,15 +701,12 @@ func (snap *searchCacheSnapshot) searchUni(query string, requireAll bool, matche
 				}
 				tf, dl := 2.0*float64(p.tfTitle)+1.5*float64(p.tfTags)+float64(p.tfText), float64(snap.chunks[p.chunkIdx].tokenLen)
 				sc := idf * (tf * (k1 + 1.0)) / (tf + k1*(1.0-b+b*dl/snap.avgChunkLen))
+				byChunk[p.chunkIdx] = int32(len(slab))
 				slab = append(slab, chunkHit{chunkIdx: p.chunkIdx, docIdx: p.docIdx, score: sc, matched: 1})
-				byChunk[p.chunkIdx] = &slab[len(slab)-1]
 			}
 			if len(slab) == 0 {
 				return nil, false
 			}
-		}
-		if len(pls) == 1 {
-			return slab, len(slab) > 0
 		}
 		out := slab[:0]
 		for _, h := range slab {
@@ -676,11 +717,17 @@ func (snap *searchCacheSnapshot) searchUni(query string, requireAll bool, matche
 		return out, len(out) > 0
 	}
 	if requireAll {
-		seen, allSubs := make(map[string]struct{}, len(groups)*2), make([]string, 0, len(groups)*2)
-		for _, g := range groups {
-			for _, s := range g.subs {
-				if _, ok := seen[s]; !ok {
-					seen[s], allSubs = struct{}{}, append(allSubs, s)
+		var allSubs []string
+		if len(groups) == 1 {
+			allSubs = groups[0].subs
+		} else {
+			seen := make(map[string]struct{}, len(groups)*2)
+			allSubs = make([]string, 0, len(groups)*2)
+			for _, g := range groups {
+				for _, s := range g.subs {
+					if _, ok := seen[s]; !ok {
+						seen[s], allSubs = struct{}{}, append(allSubs, s)
+					}
 				}
 			}
 		}
@@ -694,11 +741,11 @@ func (snap *searchCacheSnapshot) searchUni(query string, requireAll bool, matche
 		}
 		for _, h := range qualified {
 			doc, ch := &snap.docs[h.docIdx], &snap.chunks[h.chunkIdx]
-			upsert(doc.meta.docID, doc.meta.docType, doc.meta.kind, doc.meta.pin, doc.meta.createdAt, doc.meta.updatedAt, ch.chunkID, math.Max(0.05, h.score))
+			upsert(h.docIdx, &doc.meta, ch.chunkID, math.Max(0.05, h.score))
 		}
 		return len(qualified)
 	}
-	byChunk := make(map[int32]*chunkHit, 64)
+	byChunk := make(map[int32]int32, 64)
 	var slab []chunkHit
 	for _, g := range groups {
 		ghits, ok := evalGroup(g.subs)
@@ -706,11 +753,11 @@ func (snap *searchCacheSnapshot) searchUni(query string, requireAll bool, matche
 			continue
 		}
 		for _, h := range ghits {
-			if cur, exists := byChunk[h.chunkIdx]; exists {
-				cur.score += h.score
+			if idx, exists := byChunk[h.chunkIdx]; exists {
+				slab[idx].score += h.score
 			} else {
+				byChunk[h.chunkIdx] = int32(len(slab))
 				slab = append(slab, h)
-				byChunk[h.chunkIdx] = &slab[len(slab)-1]
 			}
 		}
 	}
@@ -723,11 +770,11 @@ func (snap *searchCacheSnapshot) searchUni(query string, requireAll bool, matche
 	}
 	for _, h := range slab {
 		doc, ch := &snap.docs[h.docIdx], &snap.chunks[h.chunkIdx]
-		upsert(doc.meta.docID, doc.meta.docType, doc.meta.kind, doc.meta.pin, doc.meta.createdAt, doc.meta.updatedAt, ch.chunkID, math.Max(0.05, h.score))
+		upsert(h.docIdx, &doc.meta, ch.chunkID, math.Max(0.05, h.score))
 	}
 	return len(slab)
 }
-func (snap *searchCacheSnapshot) searchTri(query string, matcher *docFilterMatcher, limit int, upsert func(docID, docType, kind string, pin bool, createdAt, updatedAt, chunkID string, lexScore float64)) int {
+func (snap *searchCacheSnapshot) searchTri(query string, matcher *docFilterMatcher, limit int, upsert func(docIdx int32, doc *cachedDocMeta, chunkID string, lexScore float64)) int {
 	var longTokens []string
 	for _, t := range extractSearchTokens(query) {
 		if utf8.RuneCountInString(t) >= 3 {
@@ -758,22 +805,22 @@ func (snap *searchCacheSnapshot) searchTri(query string, matcher *docFilterMatch
 		matched          int
 		fieldMask        uint8
 	}
-	candsByChunk, candSlab := make(map[int32]*triCand, len(postingLists[0])), make([]triCand, 0, len(postingLists[0]))
+	candsByChunk, candSlab := make(map[int32]int32, len(postingLists[0])), make([]triCand, 0, len(postingLists[0]))
 	for _, p := range postingLists[0] {
 		if !matcher.matches(&snap.docs[p.docIdx].meta) {
 			continue
 		}
+		candsByChunk[p.chunkIdx] = int32(len(candSlab))
 		candSlab = append(candSlab, triCand{chunkIdx: p.chunkIdx, docIdx: p.docIdx, matched: 1, fieldMask: p.fieldMask})
-		candsByChunk[p.chunkIdx] = &candSlab[len(candSlab)-1]
 	}
 	if len(candSlab) == 0 {
 		return 0
 	}
 	for i := 1; i < len(postingLists); i++ {
 		for _, p := range postingLists[i] {
-			if c, ok := candsByChunk[p.chunkIdx]; ok && c.matched == i {
-				c.matched++
-				c.fieldMask |= p.fieldMask
+			if idx, ok := candsByChunk[p.chunkIdx]; ok && candSlab[idx].matched == i {
+				candSlab[idx].matched++
+				candSlab[idx].fieldMask |= p.fieldMask
 			}
 		}
 	}
@@ -818,11 +865,11 @@ func (snap *searchCacheSnapshot) searchTri(query string, matcher *docFilterMatch
 	}
 	for _, h := range hits {
 		doc, ch := &snap.docs[h.docIdx], &snap.chunks[h.chunkIdx]
-		upsert(doc.meta.docID, doc.meta.docType, doc.meta.kind, doc.meta.pin, doc.meta.createdAt, doc.meta.updatedAt, ch.chunkID, h.score)
+		upsert(h.docIdx, &doc.meta, ch.chunkID, h.score)
 	}
 	return len(hits)
 }
-func (snap *searchCacheSnapshot) searchLike(query string, matcher *docFilterMatcher, limit int, upsert func(docID, docType, kind string, pin bool, createdAt, updatedAt, chunkID string, lexScore float64)) {
+func (snap *searchCacheSnapshot) searchLike(query string, matcher *docFilterMatcher, limit int, upsert func(docIdx int32, doc *cachedDocMeta, chunkID string, lexScore float64)) {
 	rawTokens := extractSearchTokens(query)
 	if len(rawTokens) == 0 {
 		return
@@ -851,7 +898,7 @@ func (snap *searchCacheSnapshot) searchLike(query string, matcher *docFilterMatc
 		if !matched {
 			continue
 		}
-		upsert(doc.meta.docID, doc.meta.docType, doc.meta.kind, doc.meta.pin, doc.meta.createdAt, doc.meta.updatedAt, "", score)
+		upsert(int32(i), &doc.meta, "", score)
 		found++
 		if found >= limit {
 			break

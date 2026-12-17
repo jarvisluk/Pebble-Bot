@@ -2,6 +2,7 @@ package channel
 
 import (
 	"bot-hub/internal/hub"
+	"bytes"
 	"cmp"
 	"crypto/rand"
 	"encoding/hex"
@@ -9,31 +10,203 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
+
+const (
+	mediaServeCacheMaxEntries    = 256
+	mediaServeCacheMaxTotalBytes = 16 << 20
+	mediaServeCacheMaxFileBytes  = 256 << 10
+
+	wsFileContentCacheMaxEntries    = 128
+	wsFileContentCacheMaxTotalBytes = 8 << 20
+)
+
+type mediaServeCacheKey struct {
+	mediaID   string
+	thumbSize int
+}
+
+type mediaServeCacheEntry struct {
+	filePath  string
+	mimeType  string
+	mtimeNano int64
+	modTime   time.Time
+	size      int64
+	etag      string
+	data      []byte // non-nil only when size <= mediaServeCacheMaxFileBytes
+}
+
+type mediaServeCache struct {
+	mu         sync.RWMutex
+	entries    map[mediaServeCacheKey]mediaServeCacheEntry
+	totalBytes int64
+}
+
+func (c *mediaServeCache) get(key mediaServeCacheKey) (mediaServeCacheEntry, bool) {
+	c.mu.RLock()
+	e, ok := c.entries[key]
+	c.mu.RUnlock()
+	return e, ok
+}
+
+func (c *mediaServeCache) delete(key mediaServeCacheKey) {
+	c.mu.Lock()
+	if prev, ok := c.entries[key]; ok {
+		c.totalBytes -= int64(len(prev.data))
+		delete(c.entries, key)
+	}
+	c.mu.Unlock()
+}
+
+func (c *mediaServeCache) put(key mediaServeCacheKey, entry mediaServeCacheEntry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[mediaServeCacheKey]mediaServeCacheEntry, 16)
+	}
+	if prev, ok := c.entries[key]; ok {
+		c.totalBytes -= int64(len(prev.data))
+	}
+	dataLen := int64(len(entry.data))
+	if len(c.entries) >= mediaServeCacheMaxEntries || c.totalBytes+dataLen > mediaServeCacheMaxTotalBytes {
+		clear(c.entries)
+		c.totalBytes = 0
+	}
+	c.entries[key] = entry
+	c.totalBytes += dataLen
+}
+
+type wsFileContentCacheKey struct {
+	botID    string
+	relPath  string
+	maxBytes int
+}
+
+type wsFileContentCacheEntry struct {
+	workspaceDir string
+	absPath      string
+	mtimeNano    int64
+	size         int64
+	etag         string
+	jsonBytes    []byte
+}
+
+type wsFileContentCache struct {
+	mu         sync.RWMutex
+	entries    map[wsFileContentCacheKey]wsFileContentCacheEntry
+	totalBytes int64
+}
+
+func (c *wsFileContentCache) get(key wsFileContentCacheKey) (wsFileContentCacheEntry, bool) {
+	c.mu.RLock()
+	e, ok := c.entries[key]
+	c.mu.RUnlock()
+	return e, ok
+}
+
+func (c *wsFileContentCache) delete(key wsFileContentCacheKey) {
+	c.mu.Lock()
+	if prev, ok := c.entries[key]; ok {
+		c.totalBytes -= int64(len(prev.jsonBytes))
+		delete(c.entries, key)
+	}
+	c.mu.Unlock()
+}
+
+func (c *wsFileContentCache) put(key wsFileContentCacheKey, entry wsFileContentCacheEntry) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[wsFileContentCacheKey]wsFileContentCacheEntry, 16)
+	}
+	if prev, ok := c.entries[key]; ok {
+		c.totalBytes -= int64(len(prev.jsonBytes))
+	}
+	dataLen := int64(len(entry.jsonBytes))
+	if len(c.entries) >= wsFileContentCacheMaxEntries || c.totalBytes+dataLen > wsFileContentCacheMaxTotalBytes {
+		clear(c.entries)
+		c.totalBytes = 0
+	}
+	c.entries[key] = entry
+	c.totalBytes += dataLen
+}
+
+func formatFileETag(size, mtimeNano int64) string {
+	var buf [48]byte
+	b := buf[:0]
+	b = append(b, '"')
+	b = strconv.AppendInt(b, size, 16)
+	b = append(b, '-')
+	b = strconv.AppendInt(b, mtimeNano, 16)
+	b = append(b, '"')
+	return string(b)
+}
+
+func ifNoneMatchMatches(headerVal, etag string) bool {
+	if headerVal == "" || etag == "" {
+		return false
+	}
+	if headerVal == etag || headerVal == "*" {
+		return true
+	}
+	for part := range strings.SplitSeq(headerVal, ",") {
+		p := strings.TrimSpace(part)
+		p = strings.TrimPrefix(p, "W/")
+		if p == etag || p == "*" {
+			return true
+		}
+	}
+	return false
+}
+
+func detectRawWorkspaceMIME(filePath string, head []byte) string {
+	ext := strings.ToLower(filepath.Ext(filePath))
+	switch ext {
+	case ".md", ".markdown", ".mdx":
+		return "text/markdown; charset=utf-8"
+	case ".ts", ".tsx", ".jsx", ".go", ".py", ".rs", ".swift", ".kt", ".java", ".sh", ".zsh", ".yaml", ".yml", ".toml", ".json", ".sql", ".css", ".html", ".xml", ".svg", ".txt", ".log", ".csv":
+		if ext == ".svg" {
+			return "image/svg+xml"
+		}
+		if ext == ".json" {
+			return "application/json"
+		}
+		if ext == ".html" {
+			return "text/html; charset=utf-8"
+		}
+		if ext == ".css" {
+			return "text/css; charset=utf-8"
+		}
+		return "text/plain; charset=utf-8"
+	}
+	if mt := mime.TypeByExtension(ext); mt != "" {
+		return mt
+	}
+	if len(head) > 0 {
+		return http.DetectContentType(head)
+	}
+	return "application/octet-stream"
+}
 
 func (s *HTTPServer) validMediaTicket(mediaID, ticket string) bool {
 	if mediaID == "" || ticket == "" || strings.Contains(mediaID, "/") {
 		return false
 	}
 	now := time.Now()
-	s.mediaTicketsMu.Lock()
-	defer s.mediaTicketsMu.Unlock()
-	if s.mediaTickets == nil {
-		return false
-	}
-	for k, v := range s.mediaTickets {
-		if now.After(v.expiresAt) {
-			delete(s.mediaTickets, k)
-		}
-	}
-	if entry, ok := s.mediaTickets[ticket]; !ok || now.After(entry.expiresAt) || entry.mediaID != mediaID {
+	s.mediaTicketsMu.RLock()
+	entry, ok := s.mediaTickets[ticket]
+	s.mediaTicketsMu.RUnlock()
+	if !ok || now.After(entry.expiresAt) || entry.mediaID != mediaID {
 		return false
 	}
 	return true
@@ -88,43 +261,86 @@ func sanitizeASCIIName(name string) string {
 }
 func (s *HTTPServer) handleMedia(w http.ResponseWriter, r *http.Request) {
 	mediaID := r.PathValue("id")
-	var filePath, mimeType string
-	var err error
-	var isThumb bool
-	if rawThumb := strings.TrimSpace(r.URL.Query().Get("thumb")); rawThumb != "" && r.URL.Query().Get("download") != "1" {
-		if thumbSize, perr := strconv.Atoi(rawThumb); perr == nil && thumbSize > 0 {
-			filePath, mimeType, err = s.hub.ResolveMediaThumbnail(mediaID, thumbSize)
+	q := r.URL.Query()
+	download := q.Get("download") == "1"
+	thumbSize := 0
+	isThumb := false
+	if rawThumb := strings.TrimSpace(q.Get("thumb")); rawThumb != "" && !download {
+		if n, perr := strconv.Atoi(rawThumb); perr == nil && n > 0 {
+			thumbSize = n
 			isThumb = true
 		}
 	}
-	if !isThumb {
-		filePath, mimeType, err = s.hub.ResolveMediaFile(mediaID)
+
+	cacheKey := mediaServeCacheKey{mediaID: mediaID, thumbSize: thumbSize}
+	var entry mediaServeCacheEntry
+	cacheHit := false
+	if cached, ok := s.mediaServeCache.get(cacheKey); ok {
+		if info, serr := os.Stat(cached.filePath); serr == nil && !info.IsDir() && info.ModTime().UnixNano() == cached.mtimeNano && info.Size() == cached.size {
+			entry = cached
+			cacheHit = true
+		} else {
+			s.mediaServeCache.delete(cacheKey)
+		}
 	}
-	if err != nil {
-		status := http.StatusNotFound
-		zzSet(strings.Contains(err.Error(), "invalid"), &status, http.StatusBadRequest)
-		writeJSON(w, status, map[string]any{"error": err.Error()})
-		return
+
+	if !cacheHit {
+		var filePath, mimeType string
+		var err error
+		if isThumb {
+			filePath, mimeType, err = s.hub.ResolveMediaThumbnail(mediaID, thumbSize)
+		} else {
+			filePath, mimeType, err = s.hub.ResolveMediaFile(mediaID)
+		}
+		if err != nil {
+			status := http.StatusNotFound
+			zzSet(strings.Contains(err.Error(), "invalid"), &status, http.StatusBadRequest)
+			writeJSON(w, status, map[string]any{"error": err.Error()})
+			return
+		}
+		entry = mediaServeCacheEntry{filePath: filePath, mimeType: mimeType}
+		if info, serr := os.Stat(filePath); serr == nil && !info.IsDir() {
+			entry.mtimeNano = info.ModTime().UnixNano()
+			entry.modTime = info.ModTime()
+			entry.size = info.Size()
+			entry.etag = formatFileETag(entry.size, entry.mtimeNano)
+			if entry.size <= mediaServeCacheMaxFileBytes {
+				if data, rerr := os.ReadFile(filePath); rerr == nil && int64(len(data)) == entry.size {
+					entry.data = data
+				}
+			}
+			s.mediaServeCache.put(cacheKey, entry)
+		}
 	}
-	w.Header().Set("Content-Type", mimeType)
+
+	w.Header().Set("Content-Type", entry.mimeType)
 	if isThumb {
 		w.Header().Set("Cache-Control", "private, max-age=604800")
 	} else {
 		w.Header().Set("Cache-Control", "private, max-age=86400")
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if r.URL.Query().Get("download") == "1" || !isSafeInlineImageMIME(mimeType) {
-		dlName := strings.TrimSpace(r.URL.Query().Get("name"))
-		if dlName == "" {
-			dlName = mediaID
-		} else {
-			dlName = path.Base(dlName)
+	if entry.etag != "" {
+		w.Header().Set("ETag", entry.etag)
+	}
+	dlName := mediaID
+	if download || !isSafeInlineImageMIME(entry.mimeType) {
+		if qName := strings.TrimSpace(q.Get("name")); qName != "" {
+			dlName = path.Base(qName)
 		}
 		asciiName := sanitizeASCIIName(dlName)
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, asciiName, url.PathEscape(dlName)))
 		w.Header().Set("Content-Security-Policy", "sandbox")
 	}
-	http.ServeFile(w, r, filePath)
+	if entry.etag != "" && ifNoneMatchMatches(r.Header.Get("If-None-Match"), entry.etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	if entry.data != nil {
+		http.ServeContent(w, r, dlName, entry.modTime, bytes.NewReader(entry.data))
+		return
+	}
+	http.ServeFile(w, r, entry.filePath)
 }
 func (s *HTTPServer) validWorkspaceFileRawRequest(r *http.Request) bool {
 	if r.Method != http.MethodGet {
@@ -144,17 +360,9 @@ func (s *HTTPServer) validWorkspaceFileRawRequest(r *http.Request) bool {
 		return false
 	}
 	now := time.Now()
-	s.fileTicketsMu.Lock()
-	defer s.fileTicketsMu.Unlock()
-	if s.fileTickets == nil {
-		return false
-	}
-	for k, v := range s.fileTickets {
-		if now.After(v.expiresAt) {
-			delete(s.fileTickets, k)
-		}
-	}
+	s.fileTicketsMu.RLock()
 	entry, ok := s.fileTickets[ticket]
+	s.fileTicketsMu.RUnlock()
 	if !ok || now.After(entry.expiresAt) {
 		return false
 	}
@@ -192,18 +400,75 @@ func (s *HTTPServer) handleBotFileContent(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot workspace files are private"})
 		return
 	}
-	relPath, maxBytes := r.URL.Query().Get("path"), 0
-	if rawMax := r.URL.Query().Get("maxBytes"); rawMax != "" {
+	q := r.URL.Query()
+	relPath, maxBytes := q.Get("path"), 0
+	if rawMax := q.Get("maxBytes"); rawMax != "" {
 		if n, err := strconv.Atoi(rawMax); err == nil && n > 0 {
 			maxBytes = n
 		}
 	}
+
+	cacheKey := wsFileContentCacheKey{botID: botID, relPath: relPath, maxBytes: maxBytes}
+	var currentWS string
+	botExists := false
+	if bot, ok := s.hub.GetBot(botID); ok {
+		currentWS = bot.Workspace
+		botExists = true
+	}
+	if botExists {
+		if cached, ok := s.wsFileContentCache.get(cacheKey); ok {
+			if cached.workspaceDir == currentWS {
+				if info, serr := os.Lstat(cached.absPath); serr == nil && info.Mode().IsRegular() && info.ModTime().UnixNano() == cached.mtimeNano && info.Size() == cached.size {
+					w.Header().Set("ETag", cached.etag)
+					if ifNoneMatchMatches(r.Header.Get("If-None-Match"), cached.etag) {
+						w.WriteHeader(http.StatusNotModified)
+						return
+					}
+					w.Header().Set("Content-Type", "application/json; charset=utf-8")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write(cached.jsonBytes)
+					return
+				}
+			}
+			s.wsFileContentCache.delete(cacheKey)
+		}
+	}
+
 	res, err := s.hub.ReadWorkspaceFile(botID, relPath, maxBytes)
 	if err != nil {
 		writeWorkspaceFileErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+	jsonBytes, merr := json.Marshal(res)
+	if merr != nil {
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
+	jsonBytes = append(jsonBytes, '\n')
+
+	if botExists {
+		if absPath, _, _, rerr := s.hub.ResolveWorkspacePath(botID, relPath); rerr == nil {
+			if info, serr := os.Lstat(absPath); serr == nil && info.Mode().IsRegular() {
+				etag := formatFileETag(info.Size(), info.ModTime().UnixNano())
+				s.wsFileContentCache.put(cacheKey, wsFileContentCacheEntry{
+					workspaceDir: currentWS,
+					absPath:      absPath,
+					mtimeNano:    info.ModTime().UnixNano(),
+					size:         info.Size(),
+					etag:         etag,
+					jsonBytes:    jsonBytes,
+				})
+				w.Header().Set("ETag", etag)
+				if ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+			}
+		}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(jsonBytes)
 }
 func (s *HTTPServer) handleBotFileTicket(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
@@ -261,7 +526,8 @@ func (s *HTTPServer) handleBotFileRaw(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot workspace files are private"})
 		return
 	}
-	relPath := r.URL.Query().Get("path")
+	q := r.URL.Query()
+	relPath := q.Get("path")
 	absPath, cleanRel, _, err := s.hub.ResolveWorkspacePath(botID, relPath)
 	if err != nil {
 		writeWorkspaceFileErr(w, err)
@@ -271,7 +537,13 @@ func (s *HTTPServer) handleBotFileRaw(w http.ResponseWriter, r *http.Request) {
 		writeWorkspaceFileErr(w, hub.ErrWorkspaceIsDir)
 		return
 	}
-	info, err := os.Stat(absPath)
+	f, err := os.Open(absPath)
+	if err != nil {
+		writeWorkspaceFileErr(w, hub.ErrWorkspaceNotFound)
+		return
+	}
+	defer f.Close()
+	info, err := f.Stat()
 	if err != nil {
 		writeWorkspaceFileErr(w, hub.ErrWorkspaceNotFound)
 		return
@@ -280,21 +552,30 @@ func (s *HTTPServer) handleBotFileRaw(w http.ResponseWriter, r *http.Request) {
 		writeWorkspaceFileErr(w, hub.ErrWorkspaceIsDir)
 		return
 	}
-	meta, err := s.hub.ReadWorkspaceFile(botID, cleanRel, 512)
-	mimeType := "application/octet-stream"
-	if err == nil && meta.MimeType != "" {
-		mimeType = meta.MimeType
+	mimeType := detectRawWorkspaceMIME(absPath, nil)
+	if mimeType == "application/octet-stream" && info.Size() > 0 {
+		var head [512]byte
+		if n, _ := f.Read(head[:]); n > 0 {
+			mimeType = detectRawWorkspaceMIME(absPath, head[:n])
+			_, _ = f.Seek(0, io.SeekStart)
+		}
 	}
+	etag := formatFileETag(info.Size(), info.ModTime().UnixNano())
 	w.Header().Set("Content-Type", mimeType)
 	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if r.URL.Query().Get("download") == "1" || !isSafeInlineImageMIME(mimeType) {
-		dlName := path.Base(cleanRel)
+	w.Header().Set("ETag", etag)
+	dlName := path.Base(cleanRel)
+	if q.Get("download") == "1" || !isSafeInlineImageMIME(mimeType) {
 		asciiName := sanitizeASCIIName(dlName)
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, asciiName, url.PathEscape(dlName)))
 		w.Header().Set("Content-Security-Policy", "sandbox")
 	}
-	http.ServeFile(w, r, absPath)
+	if ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	http.ServeContent(w, r, dlName, info.ModTime(), f)
 }
 func (s *HTTPServer) handleBotStageOpen(w http.ResponseWriter, r *http.Request) {
 	botID := r.PathValue("id")
