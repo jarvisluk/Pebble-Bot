@@ -4,11 +4,10 @@ import java.util.Properties
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.provider.Property
+import org.gradle.api.tasks.CacheableTask
 import org.gradle.api.tasks.Input
-import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.TaskAction
-import org.gradle.work.DisableCachingByDefault
 
 plugins {
     alias(libs.plugins.android.application)
@@ -16,28 +15,18 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
-@DisableCachingByDefault(because = "Tiny git metadata asset file")
+@CacheableTask
 abstract class GenerateGitCommitAssetTask : DefaultTask() {
     @get:Input
-    @get:Optional
-    abstract val explicitCommit: Property<String>
-
-    @get:Input
-    abstract val repoRootPath: Property<String>
+    abstract val gitCommit: Property<String>
 
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
 
     @TaskAction
     fun generate() {
-        val fromEnv = explicitCommit.orNull?.trim()?.takeIf { it.isNotEmpty() && it != "unknown" }
-        val commit = (fromEnv ?: runCatching {
-            val proc = ProcessBuilder("git", "-C", repoRootPath.get(), "rev-parse", "--short=8", "HEAD")
-                .redirectErrorStream(true)
-                .start()
-            val out = proc.inputStream.bufferedReader().readText().trim()
-            if (proc.waitFor() == 0) out else ""
-        }.getOrDefault(""))
+        val commit = gitCommit.get()
+            .trim()
             .filter { it.isLetterOrDigit() }
             .take(8)
         val outFile = File(outputDir.get().asFile, "pebble-git-commit.txt")
@@ -102,6 +91,10 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
+            isCrunchPngs = false
+            vcsInfo {
+                include = false
+            }
         }
         release {
             isMinifyEnabled = true
@@ -120,6 +113,10 @@ android {
             isMinifyEnabled = false
             isShrinkResources = false
             isDebuggable = false
+            isCrunchPngs = false
+            vcsInfo {
+                include = false
+            }
             matchingFallbacks += listOf("release")
             signingConfig = if (!releaseKeystorePath.isNullOrBlank()) {
                 signingConfigs.getByName("release")
@@ -165,13 +162,23 @@ composeCompiler {
 }
 
 val repoRootDirPath = rootProject.projectDir.parentFile.parentFile.absolutePath
+val resolvedGitCommit = providers.environmentVariable("PEBBLE_GIT_COMMIT")
+    .map { it.trim() }
+    .filter { it.isNotEmpty() && it != "unknown" }
+    .orElse(
+        providers.exec {
+            commandLine("git", "-C", repoRootDirPath, "rev-parse", "--short=8", "HEAD")
+            isIgnoreExitValue = true
+        }.standardOutput.asText.map { it.trim() }
+    )
+    .map { it.filter { ch -> ch.isLetterOrDigit() }.take(8) }
+    .orElse("")
+
 androidComponents {
     onVariants { variant ->
         val capName = variant.name.replaceFirstChar { it.uppercase() }
         val genTask = tasks.register<GenerateGitCommitAssetTask>("generate${capName}GitCommitAsset") {
-            explicitCommit.set(providers.environmentVariable("PEBBLE_GIT_COMMIT"))
-            repoRootPath.set(repoRootDirPath)
-            outputs.upToDateWhen { false }
+            gitCommit.set(resolvedGitCommit)
         }
         variant.sources.assets?.addGeneratedSourceDirectory(
             genTask,
