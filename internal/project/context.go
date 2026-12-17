@@ -49,6 +49,9 @@ type ProjectContext struct {
 	Ref           string               `json:"ref,omitempty"`
 	CurrentBranch string               `json:"currentBranch,omitempty"`
 	Dirty         bool                 `json:"dirty,omitempty"`
+	SyncRelation  string               `json:"syncRelation,omitempty"`
+	DivergedPeers []string             `json:"divergedPeers,omitempty"`
+	WIPPeers      []string             `json:"wipPeers,omitempty"`
 	Digest        string               `json:"digest"`
 	Instructions  []ContextInstruction `json:"instructions,omitempty"`
 	Skills        []ContextEntry       `json:"skills,omitempty"`
@@ -283,6 +286,13 @@ func CollectProjectContext(ctx context.Context, dir string, opts ContextOptions)
 	res.RootPath, res.Source = src.rootReal, ContextSourceLocal
 	if probe, perr := ProbeRepo(ctx, src.rootReal); perr == nil && probe != nil && probe.IsGit {
 		res.CurrentBranch, res.Dirty = probe.CurrentBranch, probe.Dirty
+		if probe.CurrentBranch != "" {
+			if latest, lerr := ResolveLatestBranchRef(ctx, src.rootReal, probe.CurrentBranch, opts.NodeID, false); lerr == nil && latest != nil && latest.Relation != RefRelationNoRemote {
+				res.SyncRelation = latest.Relation
+				res.DivergedPeers = latest.DivergedPeers
+			}
+			res.WIPPeers = collectRemoteWIPPeers(ctx, src.rootReal, probe.CurrentBranch, opts.NodeID)
+		}
 	}
 	return res, nil
 }
@@ -319,6 +329,24 @@ func (m *MirrorManager) CollectProjectContextFromMirror(ctx context.Context, pro
 	res.Source, res.Ref = ContextSourceMirror, resolvedRef
 	if idx := strings.LastIndex(resolvedRef, "/heads/"); idx >= 0 {
 		res.CurrentBranch = resolvedRef[idx+len("/heads/"):]
+	} else if idx := strings.LastIndex(resolvedRef, "/wip/"); idx >= 0 {
+		res.CurrentBranch = resolvedRef[idx+len("/wip/"):]
+	}
+	if res.CurrentBranch != "" {
+		if st, serr := m.InspectMirror(ctx, projectID); serr == nil && st != nil {
+			for _, comp := range st.Comparisons {
+				if comp.Branch == res.CurrentBranch {
+					if comp.Diverged {
+						res.SyncRelation = RefRelationDiverged
+						res.DivergedPeers = append([]string(nil), comp.DivergedPeers...)
+					}
+					if len(comp.WIPPeers) > 0 {
+						res.WIPPeers = append([]string(nil), comp.WIPPeers...)
+					}
+					break
+				}
+			}
+		}
 	}
 	return res, nil
 }
@@ -897,6 +925,15 @@ func (c *ProjectContext) formatMarkdown(insts []ContextInstruction, skills, rule
 			br += " (dirty)"
 		}
 		meta = append(meta, "branch="+br)
+	}
+	if c.SyncRelation != "" && c.SyncRelation != RefRelationNoRemote {
+		meta = append(meta, "sync="+c.SyncRelation)
+	}
+	if len(c.DivergedPeers) > 0 {
+		meta = append(meta, "diverged_peers="+strings.Join(c.DivergedPeers, ","))
+	}
+	if len(c.WIPPeers) > 0 {
+		meta = append(meta, "wip_peers="+strings.Join(c.WIPPeers, ","))
 	}
 	if c.Source != "" {
 		src := c.Source

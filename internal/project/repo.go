@@ -194,17 +194,22 @@ func EnsureSyncRemote(ctx context.Context, dir, remoteName, remoteURL string) er
 type PushOptions struct {
 	Dir, NodeID, RemoteName, RemoteURL, RefNamespace, BearerToken, CredEnvVar string
 	ShadowWIP                                                                 bool
+	IncludeUntracked                                                          bool
+	MaxWIPFileBytes                                                           int64
+	MaxWIPUntrackedFiles                                                      int
 	ExpectedRoot                                                              string
 }
 type PushResult struct {
-	Pushed     bool     `json:"pushed"`
-	Deferred   bool     `json:"deferred,omitempty"`
-	BusyOp     string   `json:"busyOp,omitempty"`
-	RefsDigest string   `json:"refsDigest,omitempty"`
-	PushedRefs []string `json:"pushedRefs,omitempty"`
-	WIPRef     string   `json:"wipRef,omitempty"`
-	WIPSkipped int      `json:"wipSkippedSensitive,omitempty"`
-	RootCommit string   `json:"rootCommit,omitempty"`
+	Pushed            bool     `json:"pushed"`
+	Deferred          bool     `json:"deferred,omitempty"`
+	BusyOp            string   `json:"busyOp,omitempty"`
+	RefsDigest        string   `json:"refsDigest,omitempty"`
+	PushedRefs        []string `json:"pushedRefs,omitempty"`
+	WIPRef            string   `json:"wipRef,omitempty"`
+	WIPSkipped        int      `json:"wipSkippedSensitive,omitempty"`
+	WIPUntrackedCount int      `json:"wipUntrackedCount,omitempty"`
+	WIPSkippedLarge   int      `json:"wipSkippedLarge,omitempty"`
+	RootCommit        string   `json:"rootCommit,omitempty"`
 }
 
 func PushNodeRefs(ctx context.Context, opts PushOptions) (*PushResult, error) {
@@ -257,12 +262,18 @@ func PushNodeRefs(ctx context.Context, opts PushOptions) (*PushResult, error) {
 		res.RootCommit = lastNonEmptyLine(roots)
 	}
 	if opts.ShadowWIP {
-		wipRef, skipped, created, wipErr := captureShadowWIP(ctx, opts.Dir, opts.NodeID)
+		wipRes, wipErr := captureShadowWIP(ctx, opts.Dir, opts.NodeID, shadowWIPOptions{
+			IncludeUntracked:  opts.IncludeUntracked,
+			MaxFileBytes:      opts.MaxWIPFileBytes,
+			MaxUntrackedFiles: opts.MaxWIPUntrackedFiles,
+		})
 		if wipErr != nil {
 			return nil, wipErr
 		}
-		res.WIPSkipped = skipped
-		zzIf(created, func() { res.WIPRef = wipRef })
+		res.WIPSkipped = wipRes.SkippedSensitive
+		res.WIPUntrackedCount = wipRes.UntrackedCount
+		res.WIPSkippedLarge = wipRes.SkippedLarge
+		zzIf(wipRes.Created, func() { res.WIPRef = wipRes.WIPRef })
 		refspecs = append(refspecs, fmt.Sprintf("+%s/*:%s/%s/wip/*", LocalWIPRefPrefix, ns, opts.NodeID))
 	}
 	authEnv, err := prepareGitAuth(gitAuthConfig{BearerToken: opts.BearerToken, CredEnvVar: opts.CredEnvVar})
@@ -320,41 +331,114 @@ func collectLocalNodePushTargets(ctx context.Context, dir, ns, nodeID string, in
 	}
 	return targets
 }
-func captureShadowWIP(ctx context.Context, dir, nodeID string) (wipRef string, skippedSensitive int, created bool, err error) {
+
+type shadowWIPOptions struct {
+	IncludeUntracked  bool
+	MaxFileBytes      int64
+	MaxUntrackedFiles int
+}
+
+type shadowWIPResult struct {
+	WIPRef           string
+	SkippedSensitive int
+	UntrackedCount   int
+	SkippedLarge     int
+	Created          bool
+}
+
+func captureShadowWIP(ctx context.Context, dir, nodeID string, opts shadowWIPOptions) (shadowWIPResult, error) {
+	var res shadowWIPResult
 	repoRoot, err := runGitReadOnly(ctx, dir, "rev-parse", "--show-toplevel")
 	if err != nil || strings.TrimSpace(repoRoot) == "" {
-		return "", 0, false, newError(ErrCodeNotGitRepo, fmt.Sprintf("%q is not inside a git work tree", dir), ErrNotGitRepo)
+		return res, newError(ErrCodeNotGitRepo, fmt.Sprintf("%q is not inside a git work tree", dir), ErrNotGitRepo)
 	}
 	repoRoot = evalCleanPath(strings.TrimSpace(repoRoot))
 	headSHA, headErr := runGitReadOnly(ctx, repoRoot, "rev-parse", "--verify", "HEAD")
 	if headErr != nil || strings.TrimSpace(headSHA) == "" {
-		return "", 0, false, nil
+		return res, nil
 	}
 	headSHA = strings.TrimSpace(headSHA)
 	branch, bErr := runGitReadOnly(ctx, repoRoot, "symbolic-ref", "--short", "-q", "HEAD")
 	branch = strings.TrimSpace(branch)
 	zzIf(bErr != nil || branch == "" || ValidateRefName(LocalWIPRefPrefix+"/"+branch) != nil, func() { branch = "detached" })
-	wipRef = LocalWIPRefPrefix + "/" + branch
+	res.WIPRef = LocalWIPRefPrefix + "/" + branch
 	pruneStaleAndConflictingWIPRefs(ctx, repoRoot, branch)
 	tmpDir, err := os.MkdirTemp("", "pebble-wip-*")
 	if err != nil {
-		return "", 0, false, err
+		return res, err
 	}
 	defer os.RemoveAll(tmpDir)
 	_ = os.Chmod(tmpDir, 0o700)
 	gitEnv := []string{"GIT_INDEX_FILE=" + filepath.Join(tmpDir, "index"), "GIT_LITERAL_PATHSPECS=1", "GIT_AUTHOR_NAME=Pebble WIP", "GIT_AUTHOR_EMAIL=pebble@local", "GIT_COMMITTER_NAME=Pebble WIP", "GIT_COMMITTER_EMAIL=pebble@local"}
 	if _, err := runGit(ctx, repoRoot, gitEnv, nil, "read-tree", headSHA); err != nil {
-		return "", 0, false, err
+		return res, err
 	}
 	if _, err := runGit(ctx, repoRoot, gitEnv, nil, "add", "-u"); err != nil {
-		return "", 0, false, err
+		return res, err
+	}
+	if opts.IncludeUntracked {
+		maxBytes := opts.MaxFileBytes
+		if maxBytes <= 0 {
+			maxBytes = DefaultMaxWIPFileBytes
+		}
+		maxFiles := opts.MaxUntrackedFiles
+		if maxFiles <= 0 {
+			maxFiles = DefaultMaxWIPUntrackedFiles
+		}
+		untrackedOut, untrackedTrunc, uErr := runGitRaw(ctx, repoRoot, []string{"GIT_OPTIONAL_LOCKS=0"}, 4<<20, "ls-files", "--others", "--exclude-standard", "-z")
+		if uErr != nil {
+			return res, uErr
+		}
+		if untrackedTrunc {
+			if lastNull := bytes.LastIndexByte(untrackedOut, 0); lastNull >= 0 {
+				untrackedOut = untrackedOut[:lastNull]
+			} else {
+				untrackedOut = nil
+			}
+		}
+		var safeUntracked []string
+		for _, raw := range bytes.Split(untrackedOut, []byte{0}) {
+			if len(raw) == 0 {
+				continue
+			}
+			rel := string(raw)
+			if IsSensitiveGitPath(rel) {
+				res.SkippedSensitive++
+				continue
+			}
+			fullPath := filepath.Join(repoRoot, filepath.FromSlash(rel))
+			info, lerr := os.Lstat(fullPath)
+			if lerr != nil || info.Mode()&os.ModeSymlink != 0 || info.IsDir() || !info.Mode().IsRegular() {
+				continue
+			}
+			if info.Size() > maxBytes {
+				res.SkippedLarge++
+				continue
+			}
+			if len(safeUntracked) >= maxFiles {
+				break
+			}
+			safeUntracked = append(safeUntracked, rel)
+		}
+		const addBatchSize = 100
+		for i := 0; i < len(safeUntracked); i += addBatchSize {
+			end := i + addBatchSize
+			if end > len(safeUntracked) {
+				end = len(safeUntracked)
+			}
+			addArgs := append([]string{"add", "--"}, safeUntracked[i:end]...)
+			if _, err := runGit(ctx, repoRoot, gitEnv, nil, addArgs...); err != nil {
+				return res, err
+			}
+		}
+		res.UntrackedCount = len(safeUntracked)
 	}
 	diffOut, truncated, err := runGitRaw(ctx, repoRoot, gitEnv, 4<<20, "diff", "--no-ext-diff", "--no-textconv", "--cached", "--name-only", "-z", headSHA)
 	if err != nil {
-		return "", 0, false, err
+		return res, err
 	}
 	if truncated {
-		return "", 0, false, newError(ErrCodePayloadTooLarge, "shadow wip changed file list exceeded safety cap; refusing snapshot", ErrPayloadTooLarge)
+		return res, newError(ErrCodePayloadTooLarge, "shadow wip changed file list exceeded safety cap; refusing snapshot", ErrPayloadTooLarge)
 	}
 	var blocked []string
 	for _, raw := range bytes.Split(diffOut, []byte{0}) {
@@ -365,33 +449,34 @@ func captureShadowWIP(ctx context.Context, dir, nodeID string) (wipRef string, s
 		zzIf(IsSensitiveGitPath(rel), func() { blocked = append(blocked, rel) })
 	}
 	if len(blocked) > 0 {
-		skippedSensitive = len(blocked)
+		res.SkippedSensitive += len(blocked)
 		resetArgs := append([]string{"reset", "-q", headSHA, "--"}, blocked...)
 		if _, err := runGit(ctx, repoRoot, gitEnv, nil, resetArgs...); err != nil {
-			return "", skippedSensitive, false, err
+			return res, err
 		}
 	}
 	remOut, _, err := runGitRaw(ctx, repoRoot, gitEnv, 1<<20, "diff", "--no-ext-diff", "--no-textconv", "--cached", "--name-only", headSHA)
 	if err != nil {
-		return "", skippedSensitive, false, err
+		return res, err
 	}
 	if len(bytes.TrimSpace(remOut)) == 0 {
-		_, _ = runGit(ctx, repoRoot, nil, nil, "update-ref", "-d", wipRef)
-		return wipRef, skippedSensitive, false, nil
+		_, _ = runGit(ctx, repoRoot, nil, nil, "update-ref", "-d", res.WIPRef)
+		return res, nil
 	}
 	treeSHA, err := runGit(ctx, repoRoot, gitEnv, nil, "write-tree")
 	if err != nil {
-		return "", skippedSensitive, false, err
+		return res, err
 	}
 	commitMsg := fmt.Sprintf("pebble wip snapshot (%s)", nodeID)
 	commitSHA, err := runGit(ctx, repoRoot, gitEnv, nil, "commit-tree", treeSHA, "-p", headSHA, "-m", commitMsg)
 	if err != nil {
-		return "", skippedSensitive, false, err
+		return res, err
 	}
-	if _, err := runGit(ctx, repoRoot, nil, nil, "update-ref", wipRef, commitSHA); err != nil {
-		return "", skippedSensitive, false, err
+	if _, err := runGit(ctx, repoRoot, nil, nil, "update-ref", res.WIPRef, commitSHA); err != nil {
+		return res, err
 	}
-	return wipRef, skippedSensitive, true, nil
+	res.Created = true
+	return res, nil
 }
 func pruneStaleAndConflictingWIPRefs(ctx context.Context, repoRoot, activeBranch string) {
 	activeBranches := listAllCheckedOutWorktreeBranches(ctx, repoRoot)
@@ -778,6 +863,255 @@ func isAncestor(ctx context.Context, dir, ancestor, descendant string) bool {
 	}
 	_, err := runGitReadOnly(ctx, dir, "merge-base", "--is-ancestor", ancestor, descendant)
 	return err == nil
+}
+
+const (
+	RefRelationNoRemote    = "no_remote"
+	RefRelationUpToDate    = "up_to_date"
+	RefRelationFastForward = "fast_forward"
+	RefRelationDiverged    = "diverged"
+)
+
+type LatestRefResolution struct {
+	Branch        string   `json:"branch"`
+	Relation      string   `json:"relation"`
+	BestRef       string   `json:"bestRef,omitempty"`
+	BestSHA       string   `json:"bestSha,omitempty"`
+	SourceNodeID  string   `json:"sourceNodeId,omitempty"`
+	IsWIP         bool     `json:"isWip,omitempty"`
+	LocalSHA      string   `json:"localSha,omitempty"`
+	DivergedPeers []string `json:"divergedPeers,omitempty"`
+}
+
+type peerBranchCandidate struct {
+	ref         string
+	sha         string
+	nodeID      string
+	isWIP       bool
+	committedAt string
+}
+
+func preferPeerCandidate(a, b peerBranchCandidate) bool {
+	if a.isWIP != b.isWIP {
+		return !a.isWIP
+	}
+	if !equalTimestamp(a.committedAt, b.committedAt) {
+		return isAfterTimestamp(a.committedAt, b.committedAt)
+	}
+	return a.nodeID < b.nodeID
+}
+
+func ResolveLatestBranchRef(ctx context.Context, dir, branch, selfNodeID string, includeWIP bool) (*LatestRefResolution, error) {
+	cleanDir := strings.TrimSpace(dir)
+	if cleanDir == "" {
+		return nil, newError(ErrCodeInvalidConfig, "directory path is required", nil)
+	}
+	if _, _, ok := resolveGitDirsFast(cleanDir); !ok {
+		if _, err := runGitReadOnly(ctx, cleanDir, "rev-parse", "--git-dir"); err != nil {
+			return nil, newError(ErrCodeNotGitRepo, fmt.Sprintf("%q is not a git repository", cleanDir), ErrNotGitRepo)
+		}
+	}
+	selfNodeID = strings.TrimSpace(selfNodeID)
+	if selfNodeID != "" {
+		if err := ValidateNodeID(selfNodeID); err != nil {
+			return nil, err
+		}
+	}
+	branch = strings.TrimSpace(branch)
+	if branch != "" {
+		if err := ValidateBranchName(branch); err != nil {
+			return nil, err
+		}
+	} else {
+		if sym, err := runGitReadOnly(ctx, cleanDir, "symbolic-ref", "--short", "-q", "HEAD"); err == nil {
+			branch = strings.TrimSpace(sym)
+		}
+	}
+	var localSHA string
+	if branch != "" {
+		if out, err := runGitReadOnly(ctx, cleanDir, "rev-parse", "--verify", "refs/heads/"+branch+"^{commit}"); err == nil {
+			localSHA = strings.TrimSpace(out)
+		}
+	} else if out, err := runGitReadOnly(ctx, cleanDir, "rev-parse", "--verify", "HEAD^{commit}"); err == nil {
+		localSHA = strings.TrimSpace(out)
+	}
+	res := &LatestRefResolution{
+		Branch:   branch,
+		Relation: RefRelationNoRemote,
+		LocalSHA: localSHA,
+	}
+	if branch == "" {
+		return res, nil
+	}
+	out, err := runGitReadOnly(ctx, cleanDir, "for-each-ref", "--format=%(refname)%1f%(objectname)%1f%(creatordate:iso-strict)", LocalNodeTrackingBase)
+	if err != nil || strings.TrimSpace(out) == "" {
+		return res, nil
+	}
+	prefix := LocalNodeTrackingBase + "/"
+	headTarget := "heads/" + branch
+	wipTarget := "wip/" + branch
+	var cands []peerBranchCandidate
+	for _, line := range strings.Split(out, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		parts := strings.SplitN(line, "\x1f", 3)
+		if len(parts) < 2 {
+			continue
+		}
+		fullRef, sha := strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
+		committedAt := ""
+		if len(parts) > 2 {
+			committedAt = normalizeTimestampUTC(parts[2])
+		}
+		if !strings.HasPrefix(fullRef, prefix) || sha == "" {
+			continue
+		}
+		rest := strings.TrimPrefix(fullRef, prefix)
+		nodeID, sub, ok := strings.Cut(rest, "/")
+		if !ok || nodeID == "" || (selfNodeID != "" && nodeID == selfNodeID) {
+			continue
+		}
+		switch sub {
+		case headTarget:
+			cands = append(cands, peerBranchCandidate{ref: fullRef, sha: sha, nodeID: nodeID, isWIP: false, committedAt: committedAt})
+		case wipTarget:
+			if includeWIP {
+				cands = append(cands, peerBranchCandidate{ref: fullRef, sha: sha, nodeID: nodeID, isWIP: true, committedAt: committedAt})
+			}
+		}
+	}
+	if len(cands) == 0 {
+		return res, nil
+	}
+	bySHA := make(map[string]peerBranchCandidate, len(cands))
+	for _, c := range cands {
+		prev, exists := bySHA[c.sha]
+		if !exists || preferPeerCandidate(c, prev) {
+			bySHA[c.sha] = c
+		}
+	}
+	unique := make([]peerBranchCandidate, 0, len(bySHA))
+	for _, c := range bySHA {
+		unique = append(unique, c)
+	}
+	sort.Slice(unique, func(i, j int) bool { return preferPeerCandidate(unique[i], unique[j]) })
+
+	if localSHA != "" {
+		allAncestorsOfLocal := true
+		for _, c := range unique {
+			if !isAncestor(ctx, cleanDir, c.sha, localSHA) {
+				allAncestorsOfLocal = false
+				break
+			}
+		}
+		if allAncestorsOfLocal {
+			res.Relation = RefRelationUpToDate
+			res.BestSHA = localSHA
+			if match, ok := bySHA[localSHA]; ok {
+				res.BestRef = match.ref
+				res.SourceNodeID = match.nodeID
+				res.IsWIP = match.isWIP
+			} else {
+				res.BestRef = "refs/heads/" + branch
+			}
+			return res, nil
+		}
+	}
+
+	var dominator *peerBranchCandidate
+	for i := range unique {
+		cand := unique[i]
+		if localSHA != "" && (cand.sha == localSHA || !isAncestor(ctx, cleanDir, localSHA, cand.sha)) {
+			continue
+		}
+		dominatesAll := true
+		for j := range unique {
+			if i == j {
+				continue
+			}
+			if !isAncestor(ctx, cleanDir, unique[j].sha, cand.sha) {
+				dominatesAll = false
+				break
+			}
+		}
+		if dominatesAll {
+			dominator = &cand
+			break
+		}
+	}
+	if dominator != nil {
+		res.Relation = RefRelationFastForward
+		res.BestRef = dominator.ref
+		res.BestSHA = dominator.sha
+		res.SourceNodeID = dominator.nodeID
+		res.IsWIP = dominator.isWIP
+		return res, nil
+	}
+
+	res.Relation = RefRelationDiverged
+	peerSet := make(map[string]bool)
+	for _, c := range cands {
+		if localSHA != "" && isAncestor(ctx, cleanDir, c.sha, localSHA) {
+			continue
+		}
+		strictlyBehindOther := false
+		for _, u := range unique {
+			if u.sha != c.sha && isAncestor(ctx, cleanDir, c.sha, u.sha) {
+				strictlyBehindOther = true
+				break
+			}
+		}
+		if !strictlyBehindOther {
+			peerSet[c.nodeID] = true
+		}
+	}
+	if len(peerSet) > 0 {
+		peers := make([]string, 0, len(peerSet))
+		for id := range peerSet {
+			peers = append(peers, id)
+		}
+		sort.Strings(peers)
+		res.DivergedPeers = peers
+	}
+	return res, nil
+}
+
+func collectRemoteWIPPeers(ctx context.Context, dir, branch, selfNodeID string) []string {
+	branch = strings.TrimSpace(branch)
+	if branch == "" {
+		return nil
+	}
+	out, err := runGitReadOnly(ctx, dir, "for-each-ref", "--format=%(refname)", LocalNodeTrackingBase)
+	if err != nil || strings.TrimSpace(out) == "" {
+		return nil
+	}
+	prefix := LocalNodeTrackingBase + "/"
+	wipTarget := "wip/" + branch
+	seen := make(map[string]bool)
+	for _, line := range strings.Split(out, "\n") {
+		ref := strings.TrimSpace(line)
+		if !strings.HasPrefix(ref, prefix) {
+			continue
+		}
+		rest := strings.TrimPrefix(ref, prefix)
+		nodeID, sub, ok := strings.Cut(rest, "/")
+		if !ok || nodeID == "" || (selfNodeID != "" && nodeID == selfNodeID) {
+			continue
+		}
+		if sub == wipTarget {
+			seen[nodeID] = true
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	peers := make([]string, 0, len(seen))
+	for id := range seen {
+		peers = append(peers, id)
+	}
+	sort.Strings(peers)
+	return peers
 }
 
 type CheckoutOptions struct {

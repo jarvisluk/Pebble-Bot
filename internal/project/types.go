@@ -13,6 +13,8 @@ import (
 
 const RelayModeHubMirror, RelayModeExternal, AutoFFOff, AutoFFNonCurrent, AutoFFCleanCurrent, DefaultRefNamespace, DefaultRemoteName, UpstreamRemoteName, UpstreamRefsPrefix, LocalUpstreamTrackingBase, LocalNodeTrackingBase, LocalWIPRefPrefix = "hub_mirror", "external", "off", "non_current", "clean_current", "refs/nodes", "pebble", "upstream", "refs/upstream", "refs/remotes/pebble-upstream", "refs/remotes/pebble", "refs/pebble/wip"
 const DefaultSyncIntervalSec, DefaultUpstreamIntervalSec, DefaultMaxDiffBytes, DefaultMaxHTTPBodyBytes, DefaultLogLimit, MaxLogLimit = 60, 300, 2 << 20, 256 << 20, 20, 200
+const DefaultMaxWIPFileBytes int64 = 2 << 20
+const DefaultMaxWIPUntrackedFiles = 200
 const ErrCodeInvalidProjectID, ErrCodeInvalidNodeID, ErrCodeInvalidRefNamespace, ErrCodeInvalidRef, ErrCodeInvalidRemoteURL, ErrCodeInvalidRemoteName, ErrCodeInvalidCredEnvVar, ErrCodeInvalidConfig, ErrCodeMirrorNotFound, ErrCodeRootCommitMismatch, ErrCodeRefForbidden, ErrCodeWriteForbidden = "invalid_project_id", "invalid_node_id", "invalid_ref_namespace", "invalid_ref", "invalid_remote_url", "invalid_remote_name", "invalid_cred_env_var", "invalid_project_config", "mirror_not_found", "root_commit_mismatch", "ref_forbidden", "write_forbidden"
 const ErrCodeRepoBusy, ErrCodeNotGitRepo, ErrCodeMountConflict, ErrCodeNodeAlreadyMounted, ErrCodePayloadTooLarge, ErrCodeInvalidGitRequest, ErrCodeUpstreamSyncFailed, ErrCodeCheckoutFailed, ErrCodeGitCommandFailed = "repo_busy", "not_git_repo", "project_mount_conflict", "project_node_already_mounted", "payload_too_large", "invalid_git_request", "upstream_sync_failed", "checkout_failed", "git_command_failed"
 
@@ -93,15 +95,19 @@ func (u *UpstreamConfig) EffectiveIntervalSec() int {
 }
 
 type SyncPolicy struct {
-	AutoPush        *bool  `json:"autoPush,omitempty"`
-	AutoFetch       *bool  `json:"autoFetch,omitempty"`
-	IntervalSec     int    `json:"intervalSec,omitempty"`
-	ShadowWIP       bool   `json:"shadowWip,omitempty"`
-	AutoFastForward string `json:"autoFastForward,omitempty"`
+	AutoPush           *bool  `json:"autoPush,omitempty"`
+	AutoFetch          *bool  `json:"autoFetch,omitempty"`
+	IntervalSec        int    `json:"intervalSec,omitempty"`
+	ShadowWIP          bool   `json:"shadowWip,omitempty"`
+	ShadowWIPUntracked *bool  `json:"shadowWipUntracked,omitempty"`
+	AutoFastForward    string `json:"autoFastForward,omitempty"`
 }
 
 func (s SyncPolicy) IsAutoPush() bool  { return s.AutoPush == nil || *s.AutoPush }
 func (s SyncPolicy) IsAutoFetch() bool { return s.AutoFetch == nil || *s.AutoFetch }
+func (s SyncPolicy) IsShadowWIPUntracked() bool {
+	return s.ShadowWIPUntracked == nil || *s.ShadowWIPUntracked
+}
 func (s SyncPolicy) EffectiveIntervalSec() int {
 	if s.IntervalSec <= 0 {
 		return DefaultSyncIntervalSec
@@ -128,11 +134,32 @@ type ProjectConfig struct {
 	DefaultBranch   string          `json:"defaultBranch,omitempty"`
 	RootCommit      string          `json:"rootCommit,omitempty"`
 	CanonicalOrigin string          `json:"canonicalOrigin,omitempty"`
+	BackupPeers     []string        `json:"backupPeers,omitempty"`
 	Relay           RelayConfig     `json:"relay,omitempty"`
 	Upstream        *UpstreamConfig `json:"upstream,omitempty"`
 	Sync            SyncPolicy      `json:"sync,omitempty"`
 	CreatedAt       string          `json:"createdAt,omitempty"`
 	UpdatedAt       string          `json:"updatedAt,omitempty"`
+}
+
+func (p ProjectConfig) NormalizedBackupPeers() []string {
+	if len(p.BackupPeers) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(p.BackupPeers))
+	out := make([]string, 0, len(p.BackupPeers))
+	for _, raw := range p.BackupPeers {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		out = append(out, id)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func (p ProjectConfig) Validate() error {
@@ -147,6 +174,11 @@ func (p ProjectConfig) Validate() error {
 	if p.DefaultBranch != "" {
 		if err := ValidateBranchName(p.DefaultBranch); err != nil {
 			return newError(ErrCodeInvalidConfig, fmt.Sprintf("invalid defaultBranch %q", p.DefaultBranch), err)
+		}
+	}
+	for _, peer := range p.BackupPeers {
+		if err := ValidateNodeID(strings.TrimSpace(peer)); err != nil {
+			return err
 		}
 	}
 	mode := strings.ToLower(strings.TrimSpace(p.Relay.Mode))

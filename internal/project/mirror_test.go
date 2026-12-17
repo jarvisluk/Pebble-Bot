@@ -270,3 +270,35 @@ func TestMirrorInspectCacheHitInvalidationAndCloneIsolation(t *testing.T) {
 	st4 := tbVal(mgr.InspectMirror(ctx, "cached-proj"))(t, "InspectMirror after delete: %v")
 	tbFailIf(t, st4.Exists, "expected Exists=false after DeleteMirror, got %+v", st4)
 }
+
+func TestMirrorStatusSurfacesDivergedPeersAndWIPRefs(t *testing.T) {
+	ctx, mgr := context.Background(), NewMirrorManagerFromStateDir(t.TempDir())
+	mirrorPath, err := mgr.EnsureMirror(ctx, "divwip")
+	tbMust(t, err)
+
+	baseRepo := initTestRepo(t, map[string]string{"AGENTS.md": "# Rules\nSync test.\n"})
+	nodeA := filepath.Join(t.TempDir(), "nodeA")
+	nodeB := filepath.Join(t.TempDir(), "nodeB")
+	testRunGit(t, "", "clone", baseRepo, nodeA)
+	testRunGit(t, "", "clone", baseRepo, nodeB)
+
+	writeAndCommit(t, nodeA, "a.txt", "a\n", "node-a commit")
+	tbMust(t, os.WriteFile(filepath.Join(nodeA, "wip_a.go"), []byte("package wip\n"), 0o644))
+	tbMust(t, tbDrop1(PushNodeRefs(ctx, PushOptions{Dir: nodeA, NodeID: "node-a", RemoteURL: mirrorPath, ShadowWIP: true, IncludeUntracked: true})))
+
+	writeAndCommit(t, nodeB, "b.txt", "b\n", "node-b commit")
+	tbMust(t, tbDrop1(PushNodeRefs(ctx, PushOptions{Dir: nodeB, NodeID: "node-b", RemoteURL: mirrorPath})))
+
+	st := tbVal(mgr.InspectMirror(ctx, "divwip"))(t, "InspectMirror: %v")
+	tbFailIf(t, st.WIPRefCount != 1, "WIPRefCount = %d, want 1", st.WIPRefCount)
+	tbFailIf(t, len(st.DivergedBranches) != 1 || st.DivergedBranches[0] != "main", "DivergedBranches = %v, want [main]", st.DivergedBranches)
+	tbFailIf(t, len(st.Comparisons) != 1, "Comparisons len = %d, want 1", len(st.Comparisons))
+	comp := st.Comparisons[0]
+	tbFailIf(t, !comp.Diverged, "expected main Diverged=true")
+	tbFailIf(t, len(comp.DivergedPeers) != 2 || comp.DivergedPeers[0] != "node-a" || comp.DivergedPeers[1] != "node-b", "DivergedPeers = %v, want [node-a node-b]", comp.DivergedPeers)
+	tbFailIf(t, len(comp.WIPPeers) != 1 || comp.WIPPeers[0] != "node-a", "WIPPeers = %v, want [node-a]", comp.WIPPeers)
+
+	mirrorCtx := tbVal(mgr.CollectProjectContextFromMirror(ctx, "divwip", "", ContextOptions{ProjectID: "divwip", NodeID: "node-a"}))(t, "CollectProjectContextFromMirror: %v")
+	tbFailIf(t, mirrorCtx.SyncRelation != RefRelationDiverged, "mirrorCtx.SyncRelation = %q, want %q", mirrorCtx.SyncRelation, RefRelationDiverged)
+	tbFailIf(t, len(mirrorCtx.DivergedPeers) != 2 || len(mirrorCtx.WIPPeers) != 1 || mirrorCtx.WIPPeers[0] != "node-a", "mirrorCtx = %+v", mirrorCtx)
+}
