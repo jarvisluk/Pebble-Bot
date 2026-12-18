@@ -466,12 +466,7 @@ extension HubStore {
             upsertBotTask(task)
         case let .taskEvent(ev):
             guard !ev.taskId.isEmpty else { break }; var existing = taskEvents[ev.taskId] ?? []
-            if let last = existing.last, ev.seq > last.seq { existing.append(ev) } else if let idx = existing.firstIndex(where: { $0.seq == ev.seq }) { existing[idx] = ev } else {
-                existing.append(ev)
-                if existing.count > 1 {
-                    existing.sort { $0.seq < $1.seq }
-                }
-            }
+            upsertSortedBySeq(&existing, item: ev, seq: { $0.seq }, replaceExisting: true)
             setTaskEvents(ev.taskId, existing)
             if ev.seq > (taskFetchedMaxSeq[ev.taskId] ?? 0) { taskFetchedMaxSeq[ev.taskId] = ev.seq }
         case let .taskCompleted(task):
@@ -505,14 +500,7 @@ extension HubStore {
                let idx = list.firstIndex(where: { $0.id == taskId }) { list[idx].tools = toolsList; tasks[bid] = list }
             if let seqNum = payload.seq, seqNum > 0 {
                 let ev = BotTaskEvent(seq: seqNum, taskId: taskId, botId: bid, eventType: "tool_use", payload: JSONValue.object(["tool": .string(tool)]), createdAt: payload.createdAt); var existing = taskEvents[taskId] ?? []
-                if let last = existing.last, ev.seq > last.seq {
-                    existing.append(ev)
-                    setTaskEvents(taskId, existing)
-                } else if !existing.contains(where: { $0.seq == ev.seq }) {
-                    existing.append(ev)
-                    if existing.count > 1 {
-                        existing.sort { $0.seq < $1.seq }
-                    }
+                if upsertSortedBySeq(&existing, item: ev, seq: { $0.seq }, replaceExisting: false) {
                     setTaskEvents(taskId, existing)
                 }
             } else { taskUnsequencedToolTick[taskId, default: 0] += 1 }
@@ -521,14 +509,7 @@ extension HubStore {
             rippleEventSeq[ripple.id, default: 0] += 1
         case let .ripplePost(post):
             var list = ripplePosts[post.rippleId] ?? []
-            if let last = list.last, post.seq > last.seq {
-                list.append(post)
-                ripplePosts[post.rippleId] = list
-            } else if !list.contains(where: { $0.seq == post.seq }) {
-                list.append(post)
-                if list.count > 1 {
-                    list.sort { $0.seq < $1.seq }
-                }
+            if upsertSortedBySeq(&list, item: post, seq: { $0.seq }, replaceExisting: false) {
                 ripplePosts[post.rippleId] = list
             }
             rippleEventSeq[post.rippleId, default: 0] += 1

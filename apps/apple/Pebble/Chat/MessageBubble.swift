@@ -288,14 +288,157 @@ struct AgentReplyBubble: View {
         }
     }
 }
-private let inlineImageTokenRegex: NSRegularExpression = {
-    let pattern = "\\[(?:Image|\\u56fe\\u7247)\\s*#(\\d+)\\]"
-    return try! NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
-}()
+struct InlineImageTokenMatch: Equatable {
+    let range: Range<String.Index>
+    let number: Int?
+}
+
+func scanInlineImageTokens(in text: String) -> [InlineImageTokenMatch] {
+    guard text.utf8.contains(0x5B) else { return [] }
+    // Matches \[(?:Image|\u56fe\u7247)\s*#(\d+)\] case-insensitively on UTF-8 bytes without NSRegularExpression.
+    func scanBytes(_ buf: UnsafeBufferPointer<UInt8>) -> [(Int, Int, Int?)] {
+        let n = buf.count
+        var out: [(Int, Int, Int?)] = []
+        var i = 0
+        while i < n {
+            if buf[i] != 0x5B { i += 1; continue }
+            var j = i + 1
+            var matchedPrefix = false
+            if j + 5 <= n {
+                let b0 = buf[j] | 0x20
+                let b1 = buf[j + 1] | 0x20
+                let b2 = buf[j + 2] | 0x20
+                let b3 = buf[j + 3] | 0x20
+                let b4 = buf[j + 4] | 0x20
+                if b0 == 0x69 && b1 == 0x6D && b2 == 0x61 && b3 == 0x67 && b4 == 0x65 {
+                    j += 5
+                    matchedPrefix = true
+                }
+            }
+            if !matchedPrefix && j + 6 <= n {
+                // UTF-8 for U+56FE U+7247
+                if buf[j] == 0xE5 && buf[j + 1] == 0x9B && buf[j + 2] == 0xBE &&
+                    buf[j + 3] == 0xE7 && buf[j + 4] == 0x89 && buf[j + 5] == 0x87 {
+                    j += 6
+                    matchedPrefix = true
+                }
+            }
+            if !matchedPrefix { i += 1; continue }
+            // Optional whitespace (\s*)
+            while j < n {
+                let c = buf[j]
+                if c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D || c == 0x0B || c == 0x0C {
+                    j += 1
+                } else if c == 0xC2 && j + 1 < n && buf[j + 1] == 0xA0 {
+                    j += 2
+                } else if c == 0xE3 && j + 2 < n && buf[j + 1] == 0x80 && buf[j + 2] == 0x80 {
+                    j += 3
+                } else {
+                    break
+                }
+            }
+            guard j < n, buf[j] == 0x23 /* # */ else { i += 1; continue }
+            j += 1
+            let digitStart = j
+            var val = 0
+            var overflow = false
+            while j < n {
+                let c = buf[j]
+                if c >= 0x30 && c <= 0x39 {
+                    let d = Int(c - 0x30)
+                    let (mul, o1) = val.multipliedReportingOverflow(by: 10)
+                    let (add, o2) = mul.addingReportingOverflow(d)
+                    if o1 || o2 { overflow = true } else { val = add }
+                    j += 1
+                } else {
+                    break
+                }
+            }
+            guard j > digitStart, j < n, buf[j] == 0x5D /* ] */ else { i += 1; continue }
+            let endOff = j + 1
+            out.append((i, endOff, overflow ? nil : val))
+            i = endOff
+        }
+        return out
+    }
+    let raw: [(Int, Int, Int?)]
+    if let r = text.utf8.withContiguousStorageIfAvailable(scanBytes) {
+        raw = r
+    } else {
+        raw = Array(text.utf8).withUnsafeBufferPointer(scanBytes)
+    }
+    guard !raw.isEmpty else { return [] }
+    let utf8 = text.utf8
+    var result: [InlineImageTokenMatch] = []
+    result.reserveCapacity(raw.count)
+    var prevOff = 0
+    var prevIdx = utf8.startIndex
+    for (sOff, eOff, num) in raw {
+        let sIdx = utf8.index(prevIdx, offsetBy: sOff - prevOff)
+        let eIdx = utf8.index(sIdx, offsetBy: eOff - sOff)
+        result.append(InlineImageTokenMatch(range: sIdx..<eIdx, number: num))
+        prevIdx = eIdx
+        prevOff = eOff
+    }
+    return result
+}
+
+private func collapseConsecutiveASCIISpaces(_ s: String) -> String {
+    let bytes = Array(s.utf8)
+    var hasDouble = false
+    var i = 1
+    while i < bytes.count {
+        if bytes[i] == 0x20 && bytes[i - 1] == 0x20 { hasDouble = true; break }
+        i += 1
+    }
+    guard hasDouble else { return s }
+    var out: [UInt8] = []
+    out.reserveCapacity(bytes.count)
+    var prevSpace = false
+    for b in bytes {
+        if b == 0x20 {
+            if !prevSpace { out.append(b) }
+            prevSpace = true
+        } else {
+            out.append(b)
+            prevSpace = false
+        }
+    }
+    return String(decoding: out, as: UTF8.self)
+}
+
 func insertImageTokensIntoDraft(_ draft: String, startIndex: Int, count: Int) -> String { guard count > 0 else { return draft }; let tokens = (0..<count).map { "[Image #\(startIndex + $0)]" }.joined(separator: " "); let needLead = !draft.isEmpty && !(draft.last?.isWhitespace ?? false); return draft + (needLead ? " " : "") + tokens + " " }
 func insertImageTokenInDraftWithCursor(_ draft: String, atUTF16Offset: Int, index: Int) -> (text: String, nextOffset: Int) { guard index > 0 else { return (draft, atUTF16Offset) }; let ns = draft as NSString; let clamped = max(0, min(atUTF16Offset, ns.length)); let head = ns.substring(to: clamped); let tail = ns.substring(from: clamped); let token = "[Image #\(index)]"; let needLead = !head.isEmpty && !(head.last?.isWhitespace ?? false); let needTrail = tail.isEmpty || !(tail.first?.isWhitespace ?? false); let inserted = (needLead ? " " : "") + token + (needTrail ? " " : ""); let next = head + inserted + tail; let nextOffset = clamped + (inserted as NSString).length; return (next, nextOffset) }
 func insertImageTokenInDraft(_ draft: String, atUTF16Offset: Int, index: Int) -> String { insertImageTokenInDraftWithCursor(draft, atUTF16Offset: atUTF16Offset, index: index).text }
-func removeImageTokenFromDraft(_ draft: String, removedIndex: Int) -> String { guard !draft.isEmpty, removedIndex > 0 else { return draft }; let ns = draft as NSString; let matches = inlineImageTokenRegex.matches(in: draft, range: NSRange(location: 0, length: ns.length)); guard !matches.isEmpty else { return draft }; var out = ""; var cursor = 0; for m in matches { if m.range.location > cursor { out += ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor)) }; let numStr = ns.substring(with: m.range(at: 1)); if let num = Int(numStr) { if num == removedIndex {} else if num > removedIndex { out += "[Image #\(num - 1)]" } else { out += ns.substring(with: m.range) } } else { out += ns.substring(with: m.range) }; cursor = m.range.location + m.range.length }; if cursor < ns.length { out += ns.substring(from: cursor) }; while out.contains("  ") { out = out.replacingOccurrences(of: "  ", with: " ") }; return out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : out }
+func removeImageTokenFromDraft(_ draft: String, removedIndex: Int) -> String {
+    guard !draft.isEmpty, removedIndex > 0 else { return draft }
+    let matches = scanInlineImageTokens(in: draft)
+    guard !matches.isEmpty else { return draft }
+    var out = ""
+    out.reserveCapacity(draft.utf8.count)
+    var cursor = draft.startIndex
+    for m in matches {
+        if m.range.lowerBound > cursor {
+            out.append(contentsOf: draft[cursor..<m.range.lowerBound])
+        }
+        if let num = m.number {
+            if num == removedIndex {
+            } else if num > removedIndex {
+                out.append("[Image #\(num - 1)]")
+            } else {
+                out.append(contentsOf: draft[m.range])
+            }
+        } else {
+            out.append(contentsOf: draft[m.range])
+        }
+        cursor = m.range.upperBound
+    }
+    if cursor < draft.endIndex {
+        out.append(contentsOf: draft[cursor...])
+    }
+    let collapsed = collapseConsecutiveASCIISpaces(out)
+    return collapsed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : collapsed
+}
 struct UserImageThumbStrip: View {
     @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var images: [MessageMedia]; var alignment: HorizontalAlignment = .trailing; var inSidebar: Bool = false; var onPreviewMedia: ((MessageMedia) -> Void)? = nil
     var body: some View {
@@ -334,9 +477,16 @@ struct UserMessageInlineText: View {
         func appendPlain(_ s: String) { guard !s.isEmpty else { return }; var seg = AttributedString(s); seg.foregroundColor = p.text; result += seg }
         func appendLink(_ index: Int) { var seg = AttributedString(hub.t("inlineImageRef", ["n": index])); seg.link = URL(string: "pebble-img://\(index)"); seg.foregroundColor = linkColor; seg.underlineStyle = .single; seg.font = AppFont.font(.body, weight: .medium); result += seg }
         if hasBracket {
-            let ns = text as NSString; let matches = inlineImageTokenRegex.matches(in: text, range: NSRange(location: 0, length: ns.length)); var cursor = 0
-            for m in matches { let numStr = ns.substring(with: m.range(at: 1)); guard let idx = Int(numStr), idx >= 1, idx <= images.count else { continue }; if m.range.location > cursor { appendPlain(ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))) }; appendLink(idx); referenced.insert(idx); cursor = m.range.location + m.range.length }
-            if cursor < ns.length { appendPlain(ns.substring(from: cursor)) }
+            let matches = scanInlineImageTokens(in: text)
+            var cursor = text.startIndex
+            for m in matches {
+                guard let idx = m.number, idx >= 1, idx <= images.count else { continue }
+                if m.range.lowerBound > cursor { appendPlain(String(text[cursor..<m.range.lowerBound])) }
+                appendLink(idx)
+                referenced.insert(idx)
+                cursor = m.range.upperBound
+            }
+            if cursor < text.endIndex { appendPlain(String(text[cursor...])) }
         } else {
             appendPlain(text)
         }

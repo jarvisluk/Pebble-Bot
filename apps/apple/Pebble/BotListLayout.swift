@@ -143,7 +143,7 @@ struct BotListLayoutState: Equatable {
     private static func containsCaseInsensitive(_ haystack: String, lowerNeedle: String, needleBytes: [UInt8], needleIsASCII: Bool) -> Bool {
         guard !haystack.isEmpty else { return false }
         if !needleIsASCII {
-            return haystack.lowercased().contains(lowerNeedle)
+            return haystack.localizedCaseInsensitiveContains(lowerNeedle)
         }
         let m = needleBytes.count
         guard m > 0 else { return true }
@@ -202,12 +202,29 @@ struct BotListLayoutState: Equatable {
             } else {
                 flatOrder = [:]
             }
-            let sorted = matched.sorted { a, b in
-                let ap = pinnedRank[a.id]; let bp = pinnedRank[b.id]; if let ap, let bp { return ap < bp }; if ap != nil { return true }; if bp != nil { return false }
-                switch sortMode {
-                case .recent: let ta = lastTimestamps[a.id] ?? ""; let tb = lastTimestamps[b.id] ?? ""; if ta != tb { return ta > tb }; return a.rawIndex < b.rawIndex
-                case .manual: let ma = flatOrder[a.id]; let mb = flatOrder[b.id]; if let ma, let mb { return ma < mb }; if ma != nil { return true }; if mb != nil { return false }; return a.rawIndex < b.rawIndex
+            // Schwartzian transform: pre-fetch pinnedRank / lastTimestamps / flatOrder once per item (O(N) vs O(N log N) dictionary lookups).
+            let sorted: [ResolvedBotItem]
+            switch sortMode {
+            case .recent:
+                var keyed = matched.map { item in
+                    (item: item, pinned: pinnedRank[item.id] ?? Int.max, ts: lastTimestamps[item.id] ?? "")
                 }
+                keyed.sort { a, b in
+                    if a.pinned != b.pinned { return a.pinned < b.pinned }
+                    if a.ts != b.ts { return a.ts > b.ts }
+                    return a.item.rawIndex < b.item.rawIndex
+                }
+                sorted = keyed.map { $0.item }
+            case .manual:
+                var keyed = matched.map { item in
+                    (item: item, pinned: pinnedRank[item.id] ?? Int.max, manual: flatOrder[item.id] ?? Int.max)
+                }
+                keyed.sort { a, b in
+                    if a.pinned != b.pinned { return a.pinned < b.pinned }
+                    if a.manual != b.manual { return a.manual < b.manual }
+                    return a.item.rawIndex < b.item.rawIndex
+                }
+                sorted = keyed.map { $0.item }
             }
             return ResolvedBotList(searchResults: sorted, isSearching: true)
         }
@@ -228,11 +245,16 @@ struct BotListLayoutState: Equatable {
             }
         }
         if sortMode == .recent {
-            let unpinned = indexed
-                .filter { !pinnedSet.contains($0.id) }
-                .sorted { a, b in
-                    let ta = lastTimestamps[a.id] ?? ""; let tb = lastTimestamps[b.id] ?? ""; if ta != tb { return ta > tb }; return a.rawIndex < b.rawIndex
-                }
+            var keyed: [(item: ResolvedBotItem, ts: String)] = []
+            keyed.reserveCapacity(indexed.count)
+            for item in indexed where !pinnedSet.contains(item.id) {
+                keyed.append((item: item, ts: lastTimestamps[item.id] ?? ""))
+            }
+            keyed.sort { a, b in
+                if a.ts != b.ts { return a.ts > b.ts }
+                return a.item.rawIndex < b.item.rawIndex
+            }
+            let unpinned = keyed.map { $0.item }
             return ResolvedBotList(pinned: pinned, recentUnpinned: unpinned)
         }
         var groupMap: [String: BotGroup] = [:]

@@ -3,11 +3,65 @@ private final class ParsedBlocksBox {
     let blocks: [MarkdownText.Block]; init(_ blocks: [MarkdownText.Block]) { self.blocks = blocks }
 }
 private let parsedCache: NSCache<NSString, ParsedBlocksBox> = { let c = NSCache<NSString, ParsedBlocksBox>(); c.countLimit = 1024; return c }()
-private let rxDetailsOpen = MarkdownText.compileRegex("^<details(\\s+open)?\\s*>", options: [.caseInsensitive])
-private let rxDetailsClose = MarkdownText.compileRegex("</details>", options: [.caseInsensitive])
-private let rxSummary = MarkdownText.compileRegex("<summary>([\\s\\S]*?)</summary>", options: [.caseInsensitive])
-private let rxSummaryOpen = MarkdownText.compileRegex("^<summary>", options: [.caseInsensitive])
-private let rxSummaryClose = MarkdownText.compileRegex("</summary>$", options: [.caseInsensitive])
+private let detailsOpenPrefixBytes: [UInt8] = Array("<details".utf8)
+private let detailsCloseTagBytes: [UInt8] = Array("</details>".utf8)
+private let summaryOpenTagBytes: [UInt8] = Array("<summary>".utf8)
+private let summaryCloseTagBytes: [UInt8] = Array("</summary>".utf8)
+private let openAttrBytes: [UInt8] = Array("open".utf8)
+@inline(__always) private func mdAsciiLower(_ b: UInt8) -> UInt8 { (b >= 0x41 && b <= 0x5A) ? (b &+ 0x20) : b }
+@inline(__always) private func mdIsASCIIWS(_ b: UInt8) -> Bool { b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x0C || b == 0x0B }
+private func mdMatchDetailsOpen(_ s: Substring) -> (endIndex: String.Index, isOpen: Bool)? {
+    let u = s.utf8
+    guard u.count >= detailsOpenPrefixBytes.count + 1 else { return nil }
+    var idx = u.startIndex
+    for target in detailsOpenPrefixBytes {
+        if mdAsciiLower(u[idx]) != target { return nil }
+        idx = u.index(after: idx)
+    }
+    let end = u.endIndex
+    var isOpen = false
+    var wsCount = 0
+    while idx < end && mdIsASCIIWS(u[idx]) { wsCount += 1; idx = u.index(after: idx) }
+    if wsCount > 0 && idx < end && u[idx] != 0x3E /* > */ {
+        var p = idx
+        var matched = true
+        for target in openAttrBytes {
+            if p >= end || mdAsciiLower(u[p]) != target { matched = false; break }
+            p = u.index(after: p)
+        }
+        guard matched else { return nil }
+        isOpen = true
+        idx = p
+        while idx < end && mdIsASCIIWS(u[idx]) { idx = u.index(after: idx) }
+    }
+    guard idx < end && u[idx] == 0x3E /* > */ else { return nil }
+    return (u.index(after: idx), isOpen)
+}
+private func mdFindTagCI(_ s: Substring, tagBytes: [UInt8], from start: String.Index? = nil) -> Range<String.Index>? {
+    let u = s.utf8
+    let m = tagBytes.count
+    let begin = start ?? u.startIndex
+    let end = u.endIndex
+    guard m > 0 else { return nil }
+    let first = tagBytes[0]
+    var idx = begin
+    while idx < end {
+        if mdAsciiLower(u[idx]) == first {
+            var p = u.index(after: idx)
+            var k = 1
+            while k < m && p < end && mdAsciiLower(u[p]) == tagBytes[k] {
+                p = u.index(after: p)
+                k += 1
+            }
+            if k == m { return idx..<p }
+        }
+        idx = u.index(after: idx)
+    }
+    return nil
+}
+private func mdHasDetailsClose(_ s: Substring) -> Bool {
+    mdFindTagCI(s, tagBytes: detailsCloseTagBytes) != nil
+}
 private struct StreamParseEntry { let prefix: String; let prefixUTF8Count: Int; let blocks: [MarkdownText.Block] }
 private final class StreamParseCacheBox: @unchecked Sendable {
     private let lock = NSLock(); private var entries: [StreamParseEntry] = []; private let limit = 16; func matchLongestPrefix(for normalized: String) -> (index: Int, prefix: String, prefixUTF8Count: Int, blocks: [MarkdownText.Block])? { lock.lock(); defer { lock.unlock() }; var bestIdx = -1; var bestLen = -1; let normBytes = normalized.utf8.count; for i in 0..<entries.count { let pBytes = entries[i].prefixUTF8Count; if pBytes > bestLen && normBytes >= pBytes && normalized.hasPrefix(entries[i].prefix) { bestIdx = i; bestLen = pBytes } }; guard bestIdx >= 0 else { return nil }; let hit = entries[bestIdx]; return (bestIdx, hit.prefix, hit.prefixUTF8Count, hit.blocks) }; func promote(index: Int) { lock.lock(); defer { lock.unlock() }; guard index > 0 && index < entries.count else { return }; let item = entries.remove(at: index); entries.insert(item, at: 0) }; func store(prefix: String, blocks: [MarkdownText.Block], replacing matchedPrefix: String?) { lock.lock(); defer { lock.unlock() }; if let matchedPrefix, let idx = entries.firstIndex(where: { $0.prefix == matchedPrefix }) { entries.remove(at: idx) } else if entries.count >= limit { entries.removeLast() }; entries.insert(StreamParseEntry(prefix: prefix, prefixUTF8Count: prefix.utf8.count, blocks: blocks), at: 0) }
@@ -75,7 +129,7 @@ extension MarkdownText {
             } else if inMath {
                 if trimmed.hasSuffix("$$") { inMath = false }
             } else if inDetails {
-                if hasMatch(rxDetailsClose, in: String(trimmed)) { inDetails = false }
+                if mdHasDetailsClose(trimmed) { inDetails = false }
             } else if trimmed.isEmpty {
                 safeSplit = nextPos
             } else {
@@ -85,8 +139,7 @@ extension MarkdownText {
                 } else if trimmed.hasPrefix("$$") {
                     if !(trimmed.count > 4 && trimmed.hasSuffix("$$")) { inMath = true }
                 } else if first == "<" {
-                    let s = String(trimmed)
-                    if firstRange(rxDetailsOpen, in: s) != nil && !hasMatch(rxDetailsClose, in: s) { inDetails = true }
+                    if mdMatchDetailsOpen(trimmed) != nil && !mdHasDetailsClose(trimmed) { inDetails = true }
                 }
             }
             pos = nextPos
@@ -172,17 +225,16 @@ extension MarkdownText {
                     continue
                 }
                 if first == "<" {
-                    let ts = String(t)
-                    if let dm = firstRange(rxDetailsOpen, in: ts) {
+                    if let openMatch = mdMatchDetailsOpen(t) {
                         var endLineIdx: Int? = nil
                         for k in i..<lines.count {
-                            if hasMatch(rxDetailsClose, in: String(lines[k])) { endLineIdx = k; break }
+                            if mdHasDetailsClose(lines[k]) { endLineIdx = k; break }
                         }
                         if let endIdx = endLineIdx {
                             flushPara(); flushList()
-                            let isOpen = ts[dm].lowercased().contains("open")
+                            let isOpen = openMatch.isOpen
                             var collected: [Substring] = []
-                            let afterOpen = ts[dm.upperBound...]
+                            let afterOpen = t[openMatch.endIndex...]
                             if !afterOpen.isEmpty { collected.append(afterOpen) }
                             if endIdx > i {
                                 for k in (i + 1)...endIdx { collected.append(lines[k]) }
@@ -194,13 +246,11 @@ extension MarkdownText {
                             rawBlock = rawBlock.trimmingCharacters(in: .whitespacesAndNewlines)
                             var summary = L.t("mdDetails")
                             var bodyText = rawBlock
-                            if let sm = firstRange(rxSummary, in: rawBlock) {
-                                var inner = String(rawBlock[sm])
-                                if let openR = firstRange(rxSummaryOpen, in: inner) { inner.removeSubrange(openR) }
-                                if let closeR = firstRange(rxSummaryClose, in: inner) { inner.removeSubrange(closeR) }
-                                inner = inner.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if let openSum = mdFindTagCI(rawBlock[...], tagBytes: summaryOpenTagBytes),
+                               let closeSum = mdFindTagCI(rawBlock[...], tagBytes: summaryCloseTagBytes, from: openSum.upperBound) {
+                                let inner = String(rawBlock[openSum.upperBound..<closeSum.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
                                 if !inner.isEmpty { summary = inner }
-                                bodyText.removeSubrange(sm)
+                                bodyText.removeSubrange(openSum.lowerBound..<closeSum.upperBound)
                                 bodyText = bodyText.trimmingCharacters(in: .whitespacesAndNewlines)
                             }
                             let innerBlocks = bodyText.isEmpty ? [] : parse(bodyText, useCache: useCache)
@@ -307,10 +357,23 @@ extension MarkdownText {
         return (level, String(t[idx...]))
     }
     private static func isHorizontalRule(_ t: Substring, firstChar: Character) -> Bool {
+        guard let targetByte = firstChar.asciiValue else { return false }
         var count = 0
-        for ch in t {
-            if ch == firstChar { count += 1 }
-            else if !isHorizontalSpace(ch) { return false }
+        let u = t.utf8
+        var idx = u.startIndex
+        let end = u.endIndex
+        while idx < end {
+            let b = u[idx]
+            if b == targetByte {
+                count += 1
+                idx = u.index(after: idx)
+            } else if b == 0x20 || b == 0x09 {
+                idx = u.index(after: idx)
+            } else if b >= 0x80, isHorizontalSpace(t[idx]) {
+                idx = t.index(after: idx)
+            } else {
+                return false
+            }
         }
         return count >= 3
     }

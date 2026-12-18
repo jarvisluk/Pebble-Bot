@@ -18,12 +18,22 @@ enum WorkspaceLinkResolver {
         }
         return true
     }
+    private static let httpPrefixBytes: [UInt8] = [104, 116, 116, 112, 58, 47, 47]
+    private static let httpsPrefixBytes: [UInt8] = [104, 116, 116, 112, 115, 58, 47, 47]
+    private static let mailtoPrefixBytes: [UInt8] = [109, 97, 105, 108, 116, 111, 58]
+    private static let filePrefixBytes: [UInt8] = [102, 105, 108, 101, 58, 47, 47]
+    private static func fastTrim(_ s: String) -> String {
+        let u = s.utf8
+        guard let first = u.first, let last = u.last else { return s }
+        if first > 0x20 && first < 0x7F && last > 0x20 && last < 0x7F { return s }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
     static func classifyHref(_ rawUrl: String, allowMailto: Bool = true) -> MarkdownHrefKind {
-        let trimmed = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = fastTrim(rawUrl)
         guard !trimmed.isEmpty else { return .unsafe }
-        if hasASCIIPrefixCI(trimmed, [104, 116, 116, 112, 58, 47, 47]) || hasASCIIPrefixCI(trimmed, [104, 116, 116, 112, 115, 58, 47, 47]) { return .external }
-        if allowMailto && hasASCIIPrefixCI(trimmed, [109, 97, 105, 108, 116, 111, 58]) { return .external }
-        if hasASCIIPrefixCI(trimmed, [102, 105, 108, 101, 58, 47, 47]) { return .file }
+        if hasASCIIPrefixCI(trimmed, httpPrefixBytes) || hasASCIIPrefixCI(trimmed, httpsPrefixBytes) { return .external }
+        if allowMailto && hasASCIIPrefixCI(trimmed, mailtoPrefixBytes) { return .external }
+        if hasASCIIPrefixCI(trimmed, filePrefixBytes) { return .file }
         let utf8 = trimmed.utf8
         let first = utf8[utf8.startIndex]
         if first == 0x23 /* # */ { return .unsafe }
@@ -104,12 +114,42 @@ enum WorkspaceLinkResolver {
         let noHash = s.firstIndex(of: "#").map { String(s[..<$0]) } ?? s; return noHash.firstIndex(of: "?").map { String(noHash[..<$0]) } ?? noHash
     }
     private static func safePercentDecode(_ s: String) -> String { s.removingPercentEncoding ?? s }
-    private static func normalizeSlashes(_ p: String) -> String {
-        var s = p.replacingOccurrences(of: "\\", with: "/")
-        while s.contains("//") {
-            s = s.replacingOccurrences(of: "//", with: "/")
+    static func normalizeSlashes(_ p: String) -> String {
+        func needsNorm(_ buf: UnsafeBufferPointer<UInt8>) -> Bool {
+            var prevSlash = false
+            for i in 0..<buf.count {
+                let b = buf[i]
+                if b == 0x5C { return true }
+                if b == 0x2F {
+                    if prevSlash { return true }
+                    prevSlash = true
+                } else {
+                    prevSlash = false
+                }
+            }
+            return false
         }
-        return s
+        let dirty: Bool
+        if let r = p.utf8.withContiguousStorageIfAvailable(needsNorm) {
+            dirty = r
+        } else {
+            dirty = Array(p.utf8).withUnsafeBufferPointer(needsNorm)
+        }
+        guard dirty else { return p }
+        var out: [UInt8] = []
+        out.reserveCapacity(p.utf8.count)
+        var prevSlash = false
+        for raw in p.utf8 {
+            let b = (raw == 0x5C) ? 0x2F : raw
+            if b == 0x2F {
+                if !prevSlash { out.append(b) }
+                prevSlash = true
+            } else {
+                out.append(b)
+                prevSlash = false
+            }
+        }
+        return String(decoding: out, as: UTF8.self)
     }
     private static func extractFileURLPath(_ rawHref: String) -> String {
         var rest = rawHref.trimmingCharacters(in: .whitespacesAndNewlines); if rest.lowercased().hasPrefix("file://") { rest = String(rest.dropFirst(7)) }; if rest.lowercased().hasPrefix("localhost/") { rest = String(rest.dropFirst(9)) }; rest = stripQueryAndHash(rest); rest = safePercentDecode(rest); rest = normalizeSlashes(rest)

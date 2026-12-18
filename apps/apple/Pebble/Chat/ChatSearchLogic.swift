@@ -9,7 +9,85 @@ protocol ChatSearchMessage {
 }
 enum ChatSearchLogic {
     static let limit = 50; static let maxChars = 160; static let debounceMilliseconds = 250; enum Direction { case older; case newer }; enum Sender: Equatable { case you; case bot; case peer(String) }; static func normalizedQuery(_ raw: String) -> String { raw.trimmingCharacters(in: .whitespacesAndNewlines) }; static func loadedIds<M: ChatSearchMessage>(_ messages: [M]) -> Set<String> { var ids = Set<String>(); ids.reserveCapacity(messages.count); for m in messages where !m.id.isEmpty && m.role != "context_rotation" { ids.insert(m.id) }; return ids }; static func step(_ hits: [ChatHistoryHit], loaded: Set<String>, current: Int, direction: Direction) -> Int { let delta = direction == .older ? 1 : -1; var i = current < 0 ? (direction == .older ? -1 : hits.count) : current; while true { i += delta; if i < 0 || i >= hits.count { if current >= 0, current < hits.count, loaded.contains(hits[current].messageId) { return current }; return -1 }; if loaded.contains(hits[i].messageId) { return i } } }; static func position(_ hits: [ChatHistoryHit], loaded: Set<String>, current: Int) -> (index: Int, total: Int) { var total = 0; var index = 0; for (i, h) in hits.enumerated() where loaded.contains(h.messageId) { total += 1; if i == current { index = total } }; return (index, total) }
-    static func highlightSegments(_ text: String, query: String) -> [(text: String, hit: Bool)] { let q = normalizedQuery(query); guard !q.isEmpty, !text.isEmpty else { return [(text, false)] }; var out: [(text: String, hit: Bool)] = []; var cursor = text.startIndex; while cursor < text.endIndex, let r = text.range(of: q, options: [.caseInsensitive], range: cursor..<text.endIndex) { if r.lowerBound > cursor { out.append((String(text[cursor..<r.lowerBound]), false)) }; out.append((String(text[r]), true)); cursor = r.upperBound }; if cursor < text.endIndex { out.append((String(text[cursor...]), false)) }; return out.isEmpty ? [(text, false)] : out }; static func sender(role: String, from: String?, to: String?) -> Sender { switch role { case "user": return .you; case "bot_in": let peer = stripBotPrefix(from ?? ""); return peer.isEmpty ? .bot : .peer(peer); case "bot_out": let peer = stripBotPrefix(to ?? ""); return peer.isEmpty ? .bot : .peer(peer); default: return .bot } }; static func stripBotPrefix(_ raw: String) -> String { raw.hasPrefix("bot:") ? String(raw.dropFirst(4)) : raw }; static func newMessageCount<M: ChatSearchMessage>(baseline: Set<String>?, messages: [M], liveIds: Set<String>? = nil) -> Int { guard let baseline else { return 0 }; var n = 0; for m in messages { if m.id.isEmpty || baseline.contains(m.id) { continue }; if let liveIds, !liveIds.contains(m.id) { continue }; if m.role == "context_rotation" || m.role == "internal" { continue }; n += 1 }; return n }; enum ScrollZone: Equatable { case nearBottom; case middle; case far }
+    static func highlightSegments(_ text: String, query: String) -> [(text: String, hit: Bool)] {
+        let q = normalizedQuery(query)
+        guard !q.isEmpty, !text.isEmpty else { return [(text, false)] }
+        let qBytes = Array(q.utf8)
+        let qIsASCII = qBytes.allSatisfy { $0 < 128 }
+        if qIsASCII {
+            var qLower = qBytes
+            for i in 0..<qLower.count {
+                let b = qLower[i]
+                if b >= 65 && b <= 90 { qLower[i] = b &+ 32 }
+            }
+            let m = qLower.count
+            let first = qLower[0]
+            func findMatches(_ buf: UnsafeBufferPointer<UInt8>) -> [(Int, Int)] {
+                let n = buf.count
+                guard n >= m else { return [] }
+                let limit = n - m
+                var ranges: [(Int, Int)] = []
+                var i = 0
+                while i <= limit {
+                    var b = buf[i]
+                    if b >= 65 && b <= 90 { b &+= 32 }
+                    if b == first {
+                        var k = 1
+                        while k < m {
+                            var hb = buf[i + k]
+                            if hb >= 65 && hb <= 90 { hb &+= 32 }
+                            if hb != qLower[k] { break }
+                            k += 1
+                        }
+                        if k == m {
+                            ranges.append((i, i + m))
+                            i += m
+                            continue
+                        }
+                    }
+                    i += 1
+                }
+                return ranges
+            }
+            let matchOffsets: [(Int, Int)]
+            if let r = text.utf8.withContiguousStorageIfAvailable(findMatches) {
+                matchOffsets = r
+            } else {
+                matchOffsets = Array(text.utf8).withUnsafeBufferPointer(findMatches)
+            }
+            guard !matchOffsets.isEmpty else { return [(text, false)] }
+            let utf8 = text.utf8
+            var out: [(text: String, hit: Bool)] = []
+            out.reserveCapacity(matchOffsets.count * 2 + 1)
+            var prevOff = 0
+            var prevIdx = utf8.startIndex
+            for (sOff, eOff) in matchOffsets {
+                if sOff > prevOff {
+                    let sIdx = utf8.index(prevIdx, offsetBy: sOff - prevOff)
+                    out.append((String(text[prevIdx..<sIdx]), false))
+                    prevIdx = sIdx
+                }
+                let eIdx = utf8.index(prevIdx, offsetBy: eOff - sOff)
+                out.append((String(text[prevIdx..<eIdx]), true))
+                prevIdx = eIdx
+                prevOff = eOff
+            }
+            if prevIdx < utf8.endIndex {
+                out.append((String(text[prevIdx...]), false))
+            }
+            return out
+        }
+        var out: [(text: String, hit: Bool)] = []
+        var cursor = text.startIndex
+        while cursor < text.endIndex, let r = text.range(of: q, options: [.caseInsensitive], range: cursor..<text.endIndex) {
+            if r.lowerBound > cursor { out.append((String(text[cursor..<r.lowerBound]), false)) }
+            out.append((String(text[r]), true))
+            cursor = r.upperBound
+        }
+        if cursor < text.endIndex { out.append((String(text[cursor...]), false)) }
+        return out.isEmpty ? [(text, false)] : out
+    }
+    static func sender(role: String, from: String?, to: String?) -> Sender { switch role { case "user": return .you; case "bot_in": let peer = stripBotPrefix(from ?? ""); return peer.isEmpty ? .bot : .peer(peer); case "bot_out": let peer = stripBotPrefix(to ?? ""); return peer.isEmpty ? .bot : .peer(peer); default: return .bot } }; static func stripBotPrefix(_ raw: String) -> String { raw.hasPrefix("bot:") ? String(raw.dropFirst(4)) : raw }; static func newMessageCount<M: ChatSearchMessage>(baseline: Set<String>?, messages: [M], liveIds: Set<String>? = nil) -> Int { guard let baseline else { return 0 }; var n = 0; for m in messages { if m.id.isEmpty || baseline.contains(m.id) { continue }; if let liveIds, !liveIds.contains(m.id) { continue }; if m.role == "context_rotation" || m.role == "internal" { continue }; n += 1 }; return n }; enum ScrollZone: Equatable { case nearBottom; case middle; case far }
     static let nearBottomThreshold: Double = 120; static func farThreshold(viewport: Double) -> Double { min(360, max(200, viewport * 0.45)) }; static func distanceToBottom(contentSizeHeight: Double, visibleRectMaxY: Double, bottomInset: Double) -> Double { max(0, contentSizeHeight - (visibleRectMaxY - bottomInset)) }; static func bottomScrollTargetY(contentSizeHeight: Double, containerHeight: Double) -> Double { max(0, contentSizeHeight - containerHeight) }; static func scrollZone(distance: Double, viewport: Double) -> ScrollZone { if distance < nearBottomThreshold { return .nearBottom }; if distance > farThreshold(viewport: viewport) { return .far }; return .middle }; static func isPureContentGrowth(prevHeightBucket: Int, nextHeightBucket: Int, prevOffsetBucket: Int, nextOffsetBucket: Int, userScrolling: Bool) -> Bool { let heightGrew = nextHeightBucket > prevHeightBucket; let offsetMovedUp = nextOffsetBucket < prevOffsetBucket; return heightGrew && !userScrolling && !offsetMovedUp }
     static func isPassiveViewportShrink(prevViewportBucket: Int, nextViewportBucket: Int, prevBottomInsetBucket: Int = 0, nextBottomInsetBucket: Int = 0, prevOffsetBucket: Int, nextOffsetBucket: Int, userScrolling: Bool) -> Bool {
         let viewportShrank = (prevViewportBucket > 0 && nextViewportBucket < prevViewportBucket) ||

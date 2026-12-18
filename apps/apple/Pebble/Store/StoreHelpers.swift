@@ -774,8 +774,32 @@ func isTextLongerOrEqual(_ lhs: String, than rhs: String) -> Bool {
 }
 
 func fastSplitLines(_ s: String) -> [Substring] {
-    var out: [Substring] = []
     let utf8 = s.utf8
+    let total = utf8.count
+    var out: [Substring] = []
+    out.reserveCapacity(max(16, total / 48))
+    let usedFast: Bool = utf8.withContiguousStorageIfAvailable { buf -> Bool in
+        guard let base = buf.baseAddress else {
+            out.append(s[...])
+            return true
+        }
+        let startIdx = utf8.startIndex
+        var offset = 0
+        while offset < total {
+            guard let found = memchr(base.advanced(by: offset), 0x0A, total - offset) else {
+                break
+            }
+            let nlOffset = UnsafeRawPointer(found) - UnsafeRawPointer(base)
+            let lineStart = utf8.index(startIdx, offsetBy: offset)
+            let lineEnd = utf8.index(startIdx, offsetBy: nlOffset)
+            out.append(s[lineStart..<lineEnd])
+            offset = nlOffset &+ 1
+        }
+        let tailStart = utf8.index(startIdx, offsetBy: offset)
+        out.append(s[tailStart..<utf8.endIndex])
+        return true
+    } ?? false
+    if usedFast { return out }
     let end = utf8.endIndex
     var lineStart = utf8.startIndex
     var idx = lineStart
@@ -840,12 +864,56 @@ struct ParsedDiffLine: Identifiable, Equatable {
 func parseUnifiedDiffLines(_ patch: String) -> [ParsedDiffLine] {
     guard !patch.isEmpty else { return [] }
     let utf8 = patch.utf8
-    let end = utf8.endIndex
+    let total = utf8.count
     var out: [ParsedDiffLine] = []
-    out.reserveCapacity(max(16, utf8.count / 48))
+    out.reserveCapacity(max(16, total / 48))
+    var lineNo = 0
+    let usedFast: Bool = utf8.withContiguousStorageIfAvailable { buf -> Bool in
+        guard let base = buf.baseAddress else { return false }
+        let startIdx = utf8.startIndex
+        @inline(__always)
+        func emit(_ startOff: Int, _ stopOff: Int) {
+            let len = stopOff &- startOff
+            if len == 0 {
+                out.append(ParsedDiffLine(id: lineNo, text: " ", kind: .context))
+                lineNo &+= 1
+                return
+            }
+            let first = base[startOff]
+            let kind: UnifiedDiffLineKind
+            if first == 0x2B /* + */ {
+                let isHeader = len >= 3 && base[startOff &+ 1] == 0x2B && base[startOff &+ 2] == 0x2B
+                kind = isHeader ? .context : .addition
+            } else if first == 0x2D /* - */ {
+                let isHeader = len >= 3 && base[startOff &+ 1] == 0x2D && base[startOff &+ 2] == 0x2D
+                kind = isHeader ? .context : .deletion
+            } else if first == 0x40 /* @ */ {
+                let isHunk = len >= 2 && base[startOff &+ 1] == 0x40
+                kind = isHunk ? .hunk : .context
+            } else {
+                kind = .context
+            }
+            let sIdx = utf8.index(startIdx, offsetBy: startOff)
+            let eIdx = utf8.index(startIdx, offsetBy: stopOff)
+            out.append(ParsedDiffLine(id: lineNo, text: String(patch[sIdx..<eIdx]), kind: kind))
+            lineNo &+= 1
+        }
+        var offset = 0
+        while offset < total {
+            guard let found = memchr(base.advanced(by: offset), 0x0A, total - offset) else {
+                break
+            }
+            let nlOffset = UnsafeRawPointer(found) - UnsafeRawPointer(base)
+            emit(offset, nlOffset)
+            offset = nlOffset &+ 1
+        }
+        emit(offset, total)
+        return true
+    } ?? false
+    if usedFast { return out }
+    let end = utf8.endIndex
     var lineStart = utf8.startIndex
     var idx = lineStart
-    var lineNo = 0
     @inline(__always)
     func appendLine(_ start: String.Index, _ stop: String.Index) {
         let slice = patch[start..<stop]
@@ -1351,4 +1419,46 @@ func visibleLiveTimelineItems(from items: [LiveTimelineItem], expanded: Bool) ->
         }
     }
     return visible
+}
+/// Maintains an ascending-by-seq array with O(1) in-order append and O(log N) binary-search upsert/insert (no O(N log N) re-sort).
+/// Returns true if the array was mutated.
+@discardableResult
+func upsertSortedBySeq<T, S: Comparable>(_ list: inout [T], item: T, seq: (T) -> S, replaceExisting: Bool) -> Bool {
+    let target = seq(item)
+    if let last = list.last {
+        let lastSeq = seq(last)
+        if target > lastSeq {
+            list.append(item)
+            return true
+        }
+        if target == lastSeq {
+            if replaceExisting {
+                list[list.count - 1] = item
+                return true
+            }
+            return false
+        }
+    } else {
+        list.append(item)
+        return true
+    }
+    var lo = 0
+    var hi = list.count
+    while lo < hi {
+        let mid = lo &+ ((hi &- lo) >> 1)
+        if seq(list[mid]) < target {
+            lo = mid &+ 1
+        } else {
+            hi = mid
+        }
+    }
+    if lo < list.count && seq(list[lo]) == target {
+        if replaceExisting {
+            list[lo] = item
+            return true
+        }
+        return false
+    }
+    list.insert(item, at: lo)
+    return true
 }

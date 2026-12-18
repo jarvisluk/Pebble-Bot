@@ -1,4 +1,4 @@
-import AVFoundation; import CoreMedia; import Foundation; import Observation; import os; import SwiftUI; import VideoToolbox
+import Accelerate; import AVFoundation; import CoreMedia; import Foundation; import Observation; import os; import SwiftUI; import VideoToolbox
 #if os(iOS)
 import UIKit
 #elseif os(macOS)
@@ -2544,6 +2544,38 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
 
 // MARK: - Remote System Audio Streaming (v2 PCM Int16LE)
 
+func deinterleavePCMInt16LEToFloat32(
+    src: UnsafeRawPointer,
+    byteCount: Int,
+    channels: Int,
+    frames: Int,
+    dst: UnsafePointer<UnsafeMutablePointer<Float>>
+) {
+    guard channels > 0, frames > 0, byteCount >= frames * channels * 2 else { return }
+    var scale: Float = 1.0 / 32768.0
+    if Int(bitPattern: src) & 1 == 0 {
+        let samples = src.assumingMemoryBound(to: Int16.self)
+        let stride = vDSP_Stride(channels)
+        let count = vDSP_Length(frames)
+        for ch in 0..<channels {
+            let out = dst[ch]
+            vDSP_vflt16(samples.advanced(by: ch), stride, out, 1, count)
+            vDSP_vsmul(out, 1, &scale, out, 1, count)
+        }
+        return
+    }
+    let frameBytes = channels * 2
+    for ch in 0..<channels {
+        let out = dst[ch]
+        var offset = ch * 2
+        for frame in 0..<frames {
+            let sample = Int16(littleEndian: src.loadUnaligned(fromByteOffset: offset, as: Int16.self))
+            out[frame] = Float(sample) * scale
+            offset &+= frameBytes
+        }
+    }
+}
+
 private final class DesktopPCMAudioPlayer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "ai.pebble.desktop.audio", qos: .userInteractive)
     private let lock = NSLock()
@@ -2610,16 +2642,13 @@ private final class DesktopPCMAudioPlayer: @unchecked Sendable {
             let frames = Int(frameCount)
             pcmPayload.withUnsafeBytes { raw in
                 guard let base = raw.baseAddress else { return }
-                let scale: Float = 1.0 / 32768.0
-                for frame in 0..<frames {
-                    for ch in 0..<chCount {
-                        let byteOffset = (frame * chCount + ch) * 2
-                        let lo = UInt16(base.load(fromByteOffset: byteOffset, as: UInt8.self))
-                        let hi = UInt16(base.load(fromByteOffset: byteOffset + 1, as: UInt8.self))
-                        let sample = Int16(bitPattern: lo | (hi << 8))
-                        floatData[ch][frame] = Float(sample) * scale
-                    }
-                }
+                deinterleavePCMInt16LEToFloat32(
+                    src: base,
+                    byteCount: pcmPayload.count,
+                    channels: chCount,
+                    frames: frames,
+                    dst: floatData
+                )
             }
             if !eng.isRunning {
                 try? eng.start()
