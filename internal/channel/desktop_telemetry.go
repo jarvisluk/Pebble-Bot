@@ -347,7 +347,7 @@ func (t *desktopConnectTrace) emitStage(ctx context.Context, pw *priorityWSWrite
 	if pw == nil {
 		return nil
 	}
-	return pw.writeJSON(ctx, t.stageMsg(stage, opts))
+	return pw.WriteJSON(ctx, t.stageMsg(stage, opts))
 }
 
 func (s *HTTPServer) logDesktopConnectEvent(level, event, traceID string, fields map[string]string) {

@@ -207,7 +207,7 @@ func (s *HTTPServer) handleDesktopStreamWS(w http.ResponseWriter, r *http.Reques
 					_ = writeText(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputOverloaded, Error: V2ErrorMessage(ErrCodeInputOverloaded)})
 				}
 			case "blur":
-				dispatcher.EnqueueBlur()
+				dispatcher.EnqueueBlur(0)
 			case "keyframe":
 				keyframeRequests.Add(1)
 				mu.Lock()
@@ -508,7 +508,7 @@ func (s *HTTPServer) serveRemoteDesktopWS(parentCtx context.Context, conn *webso
 					_ = writeText(V2InputAckMsg{Type: "input_ack", ID: msg.ID, OK: false, Code: ErrCodeInputOverloaded, Error: V2ErrorMessage(ErrCodeInputOverloaded)})
 				}
 			case "blur":
-				dispatcher.EnqueueBlur()
+				dispatcher.EnqueueBlur(0)
 			}
 		}
 	}()
