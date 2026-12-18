@@ -82,6 +82,7 @@ func TestBotAvatarAndColorCreateUpdatePersist(t *testing.T) {
 	tbFailNowIf(t, tbDrop1(h.UpdateBot("beta", BotUpdate{Color: ptr("not-hex")})) == nil, "expected invalid color on UpdateBot to fail")
 	upd := tbVal(h.UpdateBot("beta", BotUpdate{Tag: ptr("DevOps"), Avatar: ptr("pebble-7"), Color: ptr("#10B981")}))(t, "UpdateBot failed: %v")
 	tbFailIf(t, upd.Tag != "DevOps" || upd.Avatar != "pebble-7" || upd.Color != "#10b981", "unexpected updated tag/avatar/color: %+v", upd)
+	tbMust(t, h.FlushConfigPersist())
 	reloaded, _ := tbVal2(config.Load(tmp, cfgPath))(t)
 	var found *config.BotConfig
 	for i := range reloaded.Bots {
@@ -182,6 +183,7 @@ func TestBotAllowedProjectsCRUDTokensAndPreviewSessionPreserved(t *testing.T) {
 	}
 	claimsAfter, ok := h.LookupScopedToken(botTok)
 	tbLazyF(t, !ok || !slices.Equal(claimsAfter.AllowedProjects, []string{"proj-c"}), "expected live bot token claims updated to [proj-c], got %v", func() []any { return []any{claimsAfter.AllowedProjects} })
+	tbMust(t, h.FlushConfigPersist())
 	reloaded, _ := tbVal2(config.Load(tmp, cfgPath))(t)
 	var found *config.BotConfig
 	for i := range reloaded.Bots {

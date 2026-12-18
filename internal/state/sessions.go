@@ -302,6 +302,17 @@ func (s *Store) ClearSessionHarnessRuntimeWithReason(sessionID, harness string, 
 	s.bindingCache.bump()
 	return nil
 }
+func (s *Store) needsActiveSessionModelContextInvalidation(botID string) bool {
+	if cached, _, hit := s.activeSessionCache.get(botID); hit {
+		if !cached.ok {
+			return false
+		}
+		if cached.val.LastContextWindowTokens == 0 && cached.val.LastCacheTouchAt == "" && cached.val.LastCacheTTLSec == 0 {
+			return false
+		}
+	}
+	return true
+}
 func (s *Store) InvalidateActiveSessionModelContext(botID string) error {
 	if s == nil || s.db == nil {
 		return nil
@@ -309,13 +320,58 @@ func (s *Store) InvalidateActiveSessionModelContext(botID string) error {
 	if botID = strings.TrimSpace(botID); botID == "" {
 		return nil
 	}
-	_, err := s.db.Exec(`
+	if !s.needsActiveSessionModelContextInvalidation(botID) {
+		return nil
+	}
+	res, err := s.db.Exec(`
 		UPDATE sessions
 		SET last_context_window_tokens = 0, last_cache_touch_at = '', last_cache_ttl_sec = 0
 		WHERE bot_id = ? AND status = 'active'
 	`, botID)
 	if err == nil {
-		s.activeSessionCache.bump()
+		if n, _ := res.RowsAffected(); n > 0 {
+			s.activeSessionCache.bump()
+		}
+	}
+	return err
+}
+func (s *Store) InvalidateActiveSessionModelContextBatch(botIDs []string) error {
+	if s == nil || s.db == nil || len(botIDs) == 0 {
+		return nil
+	}
+	if len(botIDs) == 1 {
+		return s.InvalidateActiveSessionModelContext(botIDs[0])
+	}
+	args := make([]any, 0, len(botIDs))
+	placeholders := make([]string, 0, len(botIDs))
+	seen := make(map[string]struct{}, len(botIDs))
+	for _, id := range botIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		if !s.needsActiveSessionModelContextInvalidation(id) {
+			continue
+		}
+		args = append(args, id)
+		placeholders = append(placeholders, "?")
+	}
+	if len(args) == 0 {
+		return nil
+	}
+	res, err := s.db.Exec(`
+		UPDATE sessions
+		SET last_context_window_tokens = 0, last_cache_touch_at = '', last_cache_ttl_sec = 0
+		WHERE status = 'active' AND bot_id IN (`+strings.Join(placeholders, ",")+`)
+	`, args...)
+	if err == nil {
+		if n, _ := res.RowsAffected(); n > 0 {
+			s.activeSessionCache.bump()
+		}
 	}
 	return err
 }

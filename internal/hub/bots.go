@@ -1063,54 +1063,9 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 		bot.Model = h.cfg.DefaultModelFor(bot.Harness)
 	}
 	permChanged, modelChanged := bot.EffectivePermissionMode() != prevPermMode, !harnessChanged && !sameConfiguredModelIdentity(bot.Harness, prevModel, bot.Model, bot.Env)
-	if h.cfg.ConfigPath != "" {
-		if err := h.cfgPersist.updateRawFast(
-			h.cfg,
-			func(raw *config.HubConfig) error {
-				for i := range raw.Bots {
-					rb := &raw.Bots[i]
-					if rb.ID != botID {
-						continue
-					}
-					rb.Name, rb.Tag, rb.Description, rb.Harness = bot.Name, bot.Tag, bot.Description, bot.Harness
-					rb.Avatar, rb.Color = bot.Avatar, bot.Color
-					rb.PrivateSessions, rb.DesktopTarget, rb.ProjectTarget, rb.BrowserMode, rb.WorkspaceSandbox = bot.PrivateSessions, bot.DesktopTarget, bot.ProjectTarget, bot.BrowserMode, bot.WorkspaceSandbox
-					if upd.CoordinatorCanApprove != nil {
-						rb.CoordinatorCanApprove = bot.CoordinatorCanApprove
-					}
-					if upd.AllowedProjects != nil {
-						rb.AllowedProjects = config.CloneAllowedProjects(bot.AllowedProjects)
-					}
-					if upd.EnvRefs != nil {
-						rb.EnvRefs = config.CloneEnvRefs(bot.EnvRefs)
-					}
-					if upd.RequiresBins != nil {
-						rb.RequiresBins = config.CloneStringSlice(bot.RequiresBins)
-					}
-					if upd.SetupCommand != nil {
-						rb.SetupCommand = strings.TrimSpace(bot.SetupCommand)
-					}
-					if upd.ClearSessionContext || upd.SessionContext != nil {
-						rb.SessionContext = cloneSessionContextConfig(bot.SessionContext)
-					}
-					if upd.PermissionMode != nil || harnessChanged {
-						if rb.PermissionMode = bot.PermissionMode; upd.PermissionMode != nil || rb.PermissionMode != "" {
-							rb.AutoApprove = nil
-						}
-					}
-					if upd.Model != nil || harnessChanged {
-						if rb.Model = ""; !bot.ModelInherited {
-							rb.Model = bot.Model
-						}
-					}
-					if upd.ModelOptions != nil || harnessChanged {
-						rb.ModelOptions = config.CloneModelOptions(bot.ModelOptions)
-					}
-					return nil
-				}
-				return fmt.Errorf("bot %q is not in %s", botID, h.cfg.ConfigPath)
-			},
-		); err != nil {
+	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
+	if cfgPath != "" {
+		if err := validateConfigFileWritable(cfgPath); err != nil {
 			h.lanesMu.Unlock()
 			return nil, fmt.Errorf("save config: %w", err)
 		}
@@ -1137,6 +1092,62 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 	}
 	snap := h.snapshotLaneLocked(lane)
 	h.lanesMu.Unlock()
+	if cfgPath != "" {
+		botCopy := cloneBotsSlice([]config.BotConfig{bot})[0]
+		updCoord := upd.CoordinatorCanApprove != nil
+		updAllowed := upd.AllowedProjects != nil
+		updEnvRefs := upd.EnvRefs != nil
+		updBins := upd.RequiresBins != nil
+		updSetup := upd.SetupCommand != nil
+		updSC := upd.ClearSessionContext || upd.SessionContext != nil
+		updPerm := upd.PermissionMode != nil
+		updModel := upd.Model != nil
+		updModelOpts := upd.ModelOptions != nil
+		h.cfgPersist.enqueue(cfgPath, projectRoot, "bot:"+botID, func(raw *config.HubConfig) error {
+			for i := range raw.Bots {
+				rb := &raw.Bots[i]
+				if rb.ID != botID {
+					continue
+				}
+				rb.Name, rb.Tag, rb.Description, rb.Harness = botCopy.Name, botCopy.Tag, botCopy.Description, botCopy.Harness
+				rb.Avatar, rb.Color = botCopy.Avatar, botCopy.Color
+				rb.PrivateSessions, rb.DesktopTarget, rb.ProjectTarget, rb.BrowserMode, rb.WorkspaceSandbox = botCopy.PrivateSessions, botCopy.DesktopTarget, botCopy.ProjectTarget, botCopy.BrowserMode, botCopy.WorkspaceSandbox
+				if updCoord {
+					rb.CoordinatorCanApprove = botCopy.CoordinatorCanApprove
+				}
+				if updAllowed {
+					rb.AllowedProjects = config.CloneAllowedProjects(botCopy.AllowedProjects)
+				}
+				if updEnvRefs {
+					rb.EnvRefs = config.CloneEnvRefs(botCopy.EnvRefs)
+				}
+				if updBins {
+					rb.RequiresBins = config.CloneStringSlice(botCopy.RequiresBins)
+				}
+				if updSetup {
+					rb.SetupCommand = strings.TrimSpace(botCopy.SetupCommand)
+				}
+				if updSC {
+					rb.SessionContext = cloneSessionContextConfig(botCopy.SessionContext)
+				}
+				if updPerm || harnessChanged {
+					if rb.PermissionMode = botCopy.PermissionMode; updPerm || rb.PermissionMode != "" {
+						rb.AutoApprove = nil
+					}
+				}
+				if updModel || harnessChanged {
+					if rb.Model = ""; !botCopy.ModelInherited {
+						rb.Model = botCopy.Model
+					}
+				}
+				if updModelOpts || harnessChanged {
+					rb.ModelOptions = config.CloneModelOptions(botCopy.ModelOptions)
+				}
+				return nil
+			}
+			return nil
+		})
+	}
 	h.InvalidateBotStatusCache(botID)
 	h.InvalidateBotCommandsCache(botID)
 	var st BotStatus
@@ -1161,10 +1172,11 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 		h.cancelPreExpiryWarmTimer(lane, "model_changed")
 		lane.sessionGen.Add(1)
 		if h.store != nil {
-			_ = h.store.InvalidateActiveSessionModelContext(botID)
+			h.GoBackground(func() {
+				_ = h.store.InvalidateActiveSessionModelContext(botID)
+			})
 		}
-		h.InvalidateBotStatusCache(botID)
-		st, _ = h.statusOne(botID)
+		st = h.buildBotStatus(snap)
 	} else {
 		if upd.SessionContext != nil || upd.ClearSessionContext {
 			if reason := preExpiryWarmSettingsCancelReason(prevEffectiveSC, snap.effectiveSC, bot.Harness); reason != "" {
@@ -1178,10 +1190,10 @@ func (h *Hub) UpdateBot(botID string, upd BotUpdate) (*BotStatus, error) {
 		h.clearSessionAllow(botID)
 	}
 	h.broadcast(Event{Type: "bot_status", BotID: botID, Payload: st})
-	h.invalidatePortableMetaCache()
 	h.GoBackground(func() {
-		h.SyncPortableMetaSnapshot()
-		h.notifyLocalSyncChange("portable", "")
+		h.syncSingleBotPortableMetaWithNotify(botID, func() {
+			h.notifyLocalSyncChange("portable", "bot:"+botID)
+		})
 	})
 	return &st, nil
 }
@@ -1199,7 +1211,7 @@ func cloneSessionContextConfig(sc *config.SessionContextConfig) *config.SessionC
 	if sc == nil {
 		return nil
 	}
-	if sc.AutoRotate == nil && len(sc.HarnessAutoRotate) == 0 && sc.PreExpiryWarmCompact == nil && sc.RecentMessages == nil && sc.ShowContextStats == nil && sc.MinRotateTokens == 0 && sc.SeedMaxChars == 0 && sc.FallbackTTLSec == 0 && len(sc.HarnessDefaultTTLSec) == 0 && sc.ContextWindowTokens == 0 && sc.AutoCompactThresholdPct == 0 && strings.TrimSpace(sc.UpdatedAt) == "" {
+	if sc.AutoRotate == nil && len(sc.HarnessAutoRotate) == 0 && sc.PreExpiryWarmCompact == nil && sc.RecentMessages == nil && sc.ShowContextStats == nil && sc.MinRotateTokens == 0 && sc.SeedMaxChars == 0 && sc.FallbackTTLSec == 0 && len(sc.HarnessDefaultTTLSec) == 0 && sc.ContextWindowTokens == 0 && sc.AutoCompactThresholdPct == 0 && strings.TrimSpace(sc.CompactionMode) == "" && sc.MinCompactGrowthTokens == 0 && sc.SoftCompactThresholdPct == 0 && sc.IdleCompactGraceSec == 0 && strings.TrimSpace(sc.UpdatedAt) == "" {
 		return nil
 	}
 	cp := *sc

@@ -83,12 +83,13 @@ type PortableApplyOptions struct {
 	SkipBots, ForceRemoteBots, MergeBots, SkipProjects map[string]bool
 }
 type PortableApplyResult struct {
-	Changed           bool               `json:"changed"`
-	Added             []string           `json:"added,omitempty"`
-	Updated           []string           `json:"updated,omitempty"`
-	Deleted           []string           `json:"deleted,omitempty"`
-	SkippedBots       []string           `json:"skippedBots,omitempty"`
-	ProjectCollisions []ProjectCollision `json:"projectCollisions,omitempty"`
+	Changed            bool               `json:"changed"`
+	NeedsWorkspaceGlue bool               `json:"-"`
+	Added              []string           `json:"added,omitempty"`
+	Updated            []string           `json:"updated,omitempty"`
+	Deleted            []string           `json:"deleted,omitempty"`
+	SkippedBots        []string           `json:"skippedBots,omitempty"`
+	ProjectCollisions  []ProjectCollision `json:"projectCollisions,omitempty"`
 }
 type PortableMemoryConfig struct {
 	Enabled                 *bool              `json:"enabled,omitempty"`
@@ -711,6 +712,59 @@ func ExportPortableSettings(cfg *HubConfig, sourceHost string) PortableBundle {
 	}
 	b.ContentHash = ComputePortableContentHash(&b)
 	return b
+}
+
+// ExportPortableBotsSubset exports a lightweight PortableBundle containing only
+// the specified bots (no projects, no global settings, no untouched bots).
+// Receiving peers merge only the included bots and leave all other entities intact.
+func ExportPortableBotsSubset(bots []BotConfig, sourceHost string, opts PortableExportOptions) PortableBundle {
+	now := opts.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	nowStr, host := now.UTC().Format(time.RFC3339), strings.TrimSpace(sourceHost)
+	out := PortableBundle{
+		Version:    1,
+		SourceHost: host,
+		Bots:       make([]PortableBotConfig, 0, len(bots)),
+	}
+	for _, b := range bots {
+		scheds := SanitizePortableSchedules(b.Schedules)
+		meta := opts.BotMeta[b.ID]
+		updatedAt, updatedBy := cmp.Or(strings.TrimSpace(meta.UpdatedAt), nowStr), cmp.Or(strings.TrimSpace(meta.UpdatedBy), host)
+		var delScheds []string
+		if len(meta.DeletedSchedules) > 0 || len(meta.DeletedScheduleAt) > 0 {
+			activeScheds := make(map[string]bool, len(scheds))
+			for _, sc := range scheds {
+				activeScheds[sc.EffectiveID()] = true
+			}
+			delSchedSet := make(map[string]bool, len(meta.DeletedSchedules)+len(meta.DeletedScheduleAt))
+			for _, sid := range meta.DeletedSchedules {
+				if sid = strings.TrimSpace(sid); sid != "" && !activeScheds[sid] {
+					delSchedSet[sid] = true
+				}
+			}
+			for sid := range meta.DeletedScheduleAt {
+				if sid = strings.TrimSpace(sid); sid != "" && !activeScheds[sid] {
+					delSchedSet[sid] = true
+				}
+			}
+			if len(delSchedSet) > 0 {
+				delScheds = make([]string, 0, len(delSchedSet))
+				for sid := range delSchedSet {
+					delScheds = append(delScheds, sid)
+				}
+				sort.Strings(delScheds)
+			}
+		}
+		snap := exportPortableBotSnapshotWithSchedules(b, scheds)
+		snap.ID, snap.Name, snap.Tag, snap.ProjectTarget = b.ID, b.Name, b.Tag, b.ProjectTarget
+		snap.DesktopTarget = portableStrPtr(ExportPortableDesktopTarget(b.DesktopTarget, host))
+		snap.DeletedSchedules, snap.UpdatedAt, snap.UpdatedBy = delScheds, updatedAt, updatedBy
+		out.Bots = append(out.Bots, snap)
+	}
+	out.ContentHash = ComputePortableContentHash(&out)
+	return out
 }
 
 func ExportPortable(cfg *HubConfig, sourceHost string) PortableBundle {
@@ -1437,6 +1491,7 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 				res.Changed = true
 				res.Deleted = append(res.Deleted, id)
 				res.Updated = append(res.Updated, id)
+				res.NeedsWorkspaceGlue = true
 			}
 			continue
 		}
@@ -1550,6 +1605,9 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 			}
 			runtimeChanged := curRawHarness != nextRawHarness || cur.Harness != nextHarness || cur.HarnessInherited != nextHarnessInherited || curRawModel != nextRawModel || cur.Model != nextModel || cur.ModelInherited != nextModelInherited || !maps.Equal(curModelOpts, nextModelOpts) || curDeskTarget != nextDeskTarget
 			if runtimeChanged || cur.Name != nextName || cur.Tag != nextTag || cur.Description != nextDesc || cur.Avatar != nextAvatar || cur.Color != nextColor || cur.PrivateSessions != nextPrivate || cur.WorkspaceSandbox != nextWorkspaceSandbox || cur.ProjectTarget != nextProjTarget || !slices.Equal(curAllowed, nextAllowed) || !slices.Equal(curEnvRefs, nextEnvRefs) || !slices.Equal(curBins, nextBins) || curSetupCmd != nextSetupCmd || !boolPtrEqual(cur.AutoApprove, nextAutoApprove) || curPermMode != nextPermMode || curTimeoutSec != nextTimeoutSec || curBrowserMode != nextBrowserMode || !boolPtrEqual(cur.CoordinatorCanApprove, nextCoordApprove) || !reflect.DeepEqual(curSessionCtx, nextSessionCtx) || !reflect.DeepEqual(cur.Schedules, mergedScheds) {
+				if cur.Harness != nextHarness {
+					res.NeedsWorkspaceGlue = true
+				}
 				cur.Name, cur.Tag, cur.Description, cur.Avatar, cur.Color, cur.PrivateSessions, cur.WorkspaceSandbox, cur.DesktopTarget, cur.ProjectTarget = nextName, nextTag, nextDesc, nextAvatar, nextColor, nextPrivate, nextWorkspaceSandbox, nextDeskTarget, nextProjTarget
 				cur.Harness, cur.HarnessInherited = nextHarness, nextHarnessInherited
 				cur.Model, cur.ModelInherited = nextModel, nextModelInherited
@@ -1616,6 +1674,7 @@ func ApplyPortableWithOptions(cfg *HubConfig, bundle PortableBundle, opts Portab
 		resolvedBots[id] = nb
 		appliedRemoteBots[id] = pb
 		res.Changed = true
+		res.NeedsWorkspaceGlue = true
 		res.Added = append(res.Added, id)
 	}
 	}

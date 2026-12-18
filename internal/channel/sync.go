@@ -519,7 +519,7 @@ func (s *HTTPServer) handleSyncPortablePost(w http.ResponseWriter, r *http.Reque
 	if contentHashSum != 0 {
 		s.hub.RecordAppliedPortablePayloadHash(contentHashSum)
 	}
-	if res.Changed && (len(res.Added) > 0 || len(res.Updated) > 0 || len(res.Deleted) > 0) {
+	if res.Changed && res.NeedsWorkspaceGlue {
 		if err := syncer.RebuildWorkspaceGlue(cfgSnap); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
