@@ -3,6 +3,8 @@ package harness
 import (
 	"bot-hub/internal/config"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,7 +17,12 @@ import (
 	"sync"
 )
 
-const agyAppDataDir = "pebble-acp"
+const (
+	agyAppDataDir          = "pebble-acp"
+	agyUnifiedOAuthToken   = "antigravity-oauth-token-unified"
+	agyUnifiedOAuthSession = "antigravity-oauth-token-unified-session"
+	agyLegacyOAuthToken    = "antigravity-oauth-token"
+)
 
 var isolationMu sync.Mutex
 
@@ -148,6 +155,107 @@ func ensureSymlinkOrCopy(src, dst string) {
 		}
 	}
 }
+func syncAuthFile(src, dst string) {
+	srcInfo, err := os.Stat(src)
+	if err != nil {
+		removeSymlinkIfPresent(dst)
+		return
+	}
+	if dstInfo, lerr := os.Lstat(dst); lerr == nil {
+		if dstInfo.Mode()&os.ModeSymlink != 0 {
+			if cur, rerr := os.Readlink(dst); rerr == nil && cur == src {
+				return
+			}
+			_ = os.Remove(dst)
+		} else if !srcInfo.IsDir() && !dstInfo.IsDir() && srcInfo.ModTime().After(dstInfo.ModTime()) {
+			// CLIs atomically replace symlinked OAuth files with regular files on token refresh.
+			// When the host auth file is newer (e.g. user switched accounts / re-logged in on host),
+			// replace the stale isolated regular file so the new host credentials propagate.
+			_ = os.Remove(dst)
+		} else {
+			return
+		}
+	}
+	if err := os.Symlink(src, dst); err == nil {
+		return
+	}
+	if !srcInfo.IsDir() {
+		if raw, rerr := os.ReadFile(src); rerr == nil {
+			_ = writeFileIfChanged(dst, raw, srcInfo.Mode().Perm())
+		}
+	}
+}
+func findAgyHostAuthDir(hostGemini string) (string, bool) {
+	if hostGemini == "" {
+		return "", false
+	}
+	candidates := []string{filepath.Join(hostGemini, "antigravity-cli"), filepath.Join(hostGemini, "antigravity")}
+	for _, dir := range candidates {
+		if _, err := os.Stat(filepath.Join(dir, agyUnifiedOAuthToken)); err == nil {
+			return dir, true
+		}
+	}
+	for _, dir := range candidates {
+		if _, err := os.Stat(filepath.Join(dir, agyLegacyOAuthToken)); err == nil {
+			return dir, false
+		}
+	}
+	return "", false
+}
+func syncAgyHostAuth(hostGemini, appDir string) {
+	srcDir, isUnified := findAgyHostAuthDir(hostGemini)
+	if srcDir == "" {
+		for _, name := range []string{agyUnifiedOAuthToken, agyUnifiedOAuthSession, agyLegacyOAuthToken} {
+			removeSymlinkIfPresent(filepath.Join(appDir, name))
+		}
+		return
+	}
+	if isUnified {
+		// Remove any stale legacy OAuth token (even if agy previously turned the symlink into a regular file)
+		// so agy acp cannot stay pinned to a logged-out legacy account.
+		_ = os.Remove(filepath.Join(appDir, agyLegacyOAuthToken))
+		syncAuthFile(filepath.Join(srcDir, agyUnifiedOAuthToken), filepath.Join(appDir, agyUnifiedOAuthToken))
+		sessSrc := filepath.Join(srcDir, agyUnifiedOAuthSession)
+		sessDst := filepath.Join(appDir, agyUnifiedOAuthSession)
+		if _, err := os.Stat(sessSrc); err == nil {
+			syncAuthFile(sessSrc, sessDst)
+		} else {
+			_ = os.Remove(sessDst)
+		}
+		return
+	}
+	_ = os.Remove(filepath.Join(appDir, agyUnifiedOAuthToken))
+	_ = os.Remove(filepath.Join(appDir, agyUnifiedOAuthSession))
+	syncAuthFile(filepath.Join(srcDir, agyLegacyOAuthToken), filepath.Join(appDir, agyLegacyOAuthToken))
+}
+func agyHostAuthFingerprint() string {
+	home := hostUserHomeDir()
+	if home == "" {
+		return ""
+	}
+	srcDir, isUnified := findAgyHostAuthDir(filepath.Join(home, ".gemini"))
+	if srcDir == "" {
+		return ""
+	}
+	h := sha256.New()
+	_, _ = io.WriteString(h, srcDir)
+	if isUnified {
+		_, _ = io.WriteString(h, "|unified|")
+		for _, name := range []string{agyUnifiedOAuthToken, agyUnifiedOAuthSession} {
+			if raw, err := os.ReadFile(filepath.Join(srcDir, name)); err == nil {
+				_, _ = io.WriteString(h, name+"=")
+				_, _ = h.Write(raw)
+				_, _ = io.WriteString(h, "\n")
+			}
+		}
+	} else {
+		_, _ = io.WriteString(h, "|legacy|")
+		if raw, err := os.ReadFile(filepath.Join(srcDir, agyLegacyOAuthToken)); err == nil {
+			_, _ = h.Write(raw)
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
+}
 func allocIsolatedDir(kind, configuredStateDir string, opts RunOptions, strict bool) (isolatedDirHandle, error) {
 	if opts.ProbeMode && strings.TrimSpace(opts.Bot.Workspace) != "" {
 		dir := filepath.Join(opts.Bot.Workspace, ".pebble-probe-"+kind)
@@ -201,13 +309,7 @@ func prepareAgyGeminiDir(stateDir string, opts RunOptions) (isolatedDirHandle, e
 	}
 	sameAsHost := hostGemini != "" && filepath.Clean(hostGemini) == filepath.Clean(h.dir)
 	if hostGemini != "" && !sameAsHost {
-		for _, tokRel := range []string{filepath.Join("antigravity-cli", "antigravity-oauth-token"), filepath.Join("antigravity", "antigravity-oauth-token")} {
-			tokSrc := filepath.Join(hostGemini, tokRel)
-			if _, serr := os.Stat(tokSrc); serr == nil {
-				ensureSymlinkOrCopy(tokSrc, filepath.Join(appDir, "antigravity-oauth-token"))
-				break
-			}
-		}
+		syncAgyHostAuth(hostGemini, appDir)
 	}
 	cfgJSONPath, mcpPath := filepath.Join(cfgDir, "config.json"), filepath.Join(cfgDir, "mcp_config.json")
 	if strict {
@@ -413,7 +515,7 @@ func prepareCodexHome(stateDir string, opts RunOptions) (isolatedDirHandle, erro
 	isolationMu.Lock()
 	defer isolationMu.Unlock()
 	if sameAsHost := hostDir != "" && filepath.Clean(hostDir) == filepath.Clean(h.dir); hostDir != "" && !sameAsHost {
-		ensureSymlinkOrCopy(filepath.Join(hostDir, "auth.json"), filepath.Join(h.dir, "auth.json"))
+		syncAuthFile(filepath.Join(hostDir, "auth.json"), filepath.Join(h.dir, "auth.json"))
 		if raw, rerr := os.ReadFile(filepath.Join(hostDir, "config.toml")); rerr == nil {
 			filtered := filterCodexConfigTOML(string(raw), !strict)
 			if err := writeFileIfChanged(filepath.Join(h.dir, "config.toml"), []byte(filtered), 0o600); err != nil {
@@ -830,9 +932,8 @@ func prepareQoderConfigDirForBinary(stateDir, binary string, opts RunOptions) (i
 		}
 	}
 	if sameAsHost := hostDir != "" && filepath.Clean(hostDir) == filepath.Clean(h.dir); hostDir != "" && !sameAsHost {
-		for _, name := range []string{".auth", ".models"} {
-			ensureSymlinkOrCopy(filepath.Join(hostDir, name), filepath.Join(h.dir, name))
-		}
+		syncAuthFile(filepath.Join(hostDir, ".auth"), filepath.Join(h.dir, ".auth"))
+		ensureSymlinkOrCopy(filepath.Join(hostDir, ".models"), filepath.Join(h.dir, ".models"))
 		if strict {
 			for _, name := range []string{"skills", "agents", "AGENTS.md"} {
 				removeSymlinkIfPresent(filepath.Join(h.dir, name))
@@ -889,7 +990,7 @@ func prepareCustomACPConfigDir(kind, stateDir, configDir string, opts RunOptions
 		}
 		low := strings.ToLower(ent.Name())
 		if strings.Contains(low, "auth") || strings.Contains(low, "cred") || strings.Contains(low, "token") {
-			ensureSymlinkOrCopy(filepath.Join(hostDir, ent.Name()), filepath.Join(h.dir, ent.Name()))
+			syncAuthFile(filepath.Join(hostDir, ent.Name()), filepath.Join(h.dir, ent.Name()))
 		}
 	}
 	return h, nil
