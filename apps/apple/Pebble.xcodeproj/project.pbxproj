@@ -18,9 +18,7 @@
 		B0A000000000000000000402 /* PebbleBotNotificationAvatar.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000400 /* PebbleBotNotificationAvatar.swift */; };
 		B0A000000000000000000403 /* PebbleBotNotificationAvatar.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000400 /* PebbleBotNotificationAvatar.swift */; };
 		B0A000000000000000000404 /* PebbleNotificationService.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000405 /* PebbleNotificationService.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
-		B0A000000000000000000501 /* PebbleCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000500 /* PebbleCore.swift */; };
 		B0A000000000000000000502 /* PebbleCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000500 /* PebbleCore.swift */; };
-		B0A000000000000000000503 /* PebbleCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000500 /* PebbleCore.swift */; };
 		B0A000000000000000000504 /* PebbleCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000500 /* PebbleCore.swift */; };
 		B0A000000000000000000408 /* UserNotifications.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000406 /* UserNotifications.framework */; };
 		B0A000000000000000000409 /* Intents.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B0A000000000000000000407 /* Intents.framework */; };
@@ -368,7 +366,6 @@
 			files = (
 				B0A000000000000000000101 /* PebbleActivityAttributes.swift in Sources */,
 				B0A000000000000000000401 /* PebbleBotNotificationAvatar.swift in Sources */,
-				B0A000000000000000000501 /* PebbleCore.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -386,7 +383,6 @@
 			buildActionMask = 2147483647;
 			files = (
 				B0A000000000000000000402 /* PebbleBotNotificationAvatar.swift in Sources */,
-				B0A000000000000000000503 /* PebbleCore.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

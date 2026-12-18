@@ -1,0 +1,658 @@
+// GENERATED FROM pebble-kit/sdk/apple/PebbleDesktopKit/Sources/PebbleDesktopKit/DesktopV2WireCore.swift
+// DO NOT EDIT DIRECTLY — run pebble-kit/scripts/sync-apple-mesh.sh to update.
+
+import Foundation
+
+// MARK: - V2 Wire Constants & Header Parsing
+
+public enum DesktopV2Wire {
+    public static let headerSize: Int = 36
+    public static let version: UInt8 = 0x02
+}
+
+public enum DesktopV2MsgType: UInt8, Equatable, Sendable {
+    case codecConfig = 0x01
+    case videoFrame = 0x02
+    case stillJPEG = 0x03
+}
+
+public enum DesktopV2Codec: UInt8, Equatable, Sendable {
+    case h264 = 0x01
+    case hevc = 0x02
+    case jpeg = 0x03
+
+    public var label: String {
+        switch self {
+        case .h264: return "H.264"
+        case .hevc: return "HEVC"
+        case .jpeg: return "JPEG"
+        }
+    }
+
+    public var displayLabel: String { label }
+
+    public var queryValue: String {
+        switch self {
+        case .h264: return "h264"
+        case .hevc: return "hevc"
+        case .jpeg: return "jpeg"
+        }
+    }
+
+    public var wireName: String { queryValue }
+}
+
+public struct DesktopV2Flags: OptionSet, Equatable, Sendable {
+    public let rawValue: UInt8
+    public init(rawValue: UInt8) { self.rawValue = rawValue }
+
+    public static let key = DesktopV2Flags(rawValue: 0x01)
+    public static let configChanged = DesktopV2Flags(rawValue: 0x02)
+    public static let discontinuity = DesktopV2Flags(rawValue: 0x04)
+    public static let remoteFallback = DesktopV2Flags(rawValue: 0x08)
+    public static let idleHeartbeat = DesktopV2Flags(rawValue: 0x10)
+}
+
+public enum DesktopV2ParseError: Error, Equatable, LocalizedError, Sendable {
+    case truncatedHeader(actual: Int)
+    case unsupportedVersion(UInt8)
+    case unknownMsgType(UInt8)
+    case unknownCodec(UInt8)
+    case codecMismatch(msgType: DesktopV2MsgType, codec: DesktopV2Codec)
+    case invalidDimensions
+    case payloadLengthMismatch(expected: Int, actual: Int)
+    case malformedCodecConfig
+    case malformedAudioPacket
+
+    public var errorDescription: String? {
+        switch self {
+        case .truncatedHeader(let actual):
+            return "Truncated V2 header (\(actual) bytes)"
+        case .unsupportedVersion(let v):
+            return "Unsupported V2 wire version \(v)"
+        case .unknownMsgType(let t):
+            return "Unknown V2 message type \(t)"
+        case .unknownCodec(let c):
+            return "Unknown V2 codec \(c)"
+        case .codecMismatch(let msgType, let codec):
+            return "V2 codec mismatch (msgType=\(msgType.rawValue), codec=\(codec.rawValue))"
+        case .invalidDimensions:
+            return "Invalid V2 frame dimensions"
+        case .payloadLengthMismatch(let expected, let actual):
+            return "V2 payload length mismatch (expected \(expected), got \(actual))"
+        case .malformedCodecConfig:
+            return "Malformed V2 codec config"
+        case .malformedAudioPacket:
+            return "Malformed V2 audio packet"
+        }
+    }
+}
+
+public struct DesktopV2FrameHeader: Equatable, Sendable {
+    public var version: UInt8
+    public var msgType: DesktopV2MsgType
+    public var codec: DesktopV2Codec
+    public var flags: DesktopV2Flags
+    public var streamEpoch: UInt16
+    public var reserved: UInt16
+    public var ptsUs: UInt64
+    public var seq: UInt32
+    public var payloadLength: UInt32
+    public var width: UInt16
+    public var height: UInt16
+    public var logicalW: UInt16
+    public var logicalH: UInt16
+    public var logicalX: Int16
+    public var logicalY: Int16
+
+    public var ver: UInt8 {
+        get { version }
+        set { version = newValue }
+    }
+
+    public var payloadLen: UInt32 {
+        get { payloadLength }
+        set { payloadLength = newValue }
+    }
+
+    public init(
+        version: UInt8 = DesktopV2Wire.version,
+        msgType: DesktopV2MsgType,
+        codec: DesktopV2Codec,
+        flags: DesktopV2Flags,
+        streamEpoch: UInt16,
+        reserved: UInt16 = 0,
+        ptsUs: UInt64,
+        seq: UInt32,
+        payloadLength: UInt32,
+        width: UInt16,
+        height: UInt16,
+        logicalW: UInt16 = 0,
+        logicalH: UInt16 = 0,
+        logicalX: Int16 = 0,
+        logicalY: Int16 = 0
+    ) {
+        self.version = version
+        self.msgType = msgType
+        self.codec = codec
+        self.flags = flags
+        self.streamEpoch = streamEpoch
+        self.reserved = reserved
+        self.ptsUs = ptsUs
+        self.seq = seq
+        self.payloadLength = payloadLength
+        self.width = width
+        self.height = height
+        self.logicalW = logicalW
+        self.logicalH = logicalH
+        self.logicalX = logicalX
+        self.logicalY = logicalY
+    }
+
+    public init(
+        ver: UInt8 = DesktopV2Wire.version,
+        msgType: DesktopV2MsgType,
+        codec: DesktopV2Codec,
+        flags: DesktopV2Flags,
+        streamEpoch: UInt16,
+        reserved: UInt16 = 0,
+        ptsUs: UInt64,
+        seq: UInt32,
+        payloadLen: UInt32,
+        width: UInt16,
+        height: UInt16,
+        logicalW: UInt16 = 0,
+        logicalH: UInt16 = 0,
+        logicalX: Int16 = 0,
+        logicalY: Int16 = 0
+    ) {
+        self.init(
+            version: ver,
+            msgType: msgType,
+            codec: codec,
+            flags: flags,
+            streamEpoch: streamEpoch,
+            reserved: reserved,
+            ptsUs: ptsUs,
+            seq: seq,
+            payloadLength: payloadLen,
+            width: width,
+            height: height,
+            logicalW: logicalW,
+            logicalH: logicalH,
+            logicalX: logicalX,
+            logicalY: logicalY
+        )
+    }
+
+    public static func parse(_ data: Data) throws -> DesktopV2FrameHeader {
+        guard data.count >= DesktopV2Wire.headerSize else {
+            throw DesktopV2ParseError.truncatedHeader(actual: data.count)
+        }
+        return try data.withUnsafeBytes { raw in
+            let version = raw.load(fromByteOffset: 0, as: UInt8.self)
+            guard version == DesktopV2Wire.version else {
+                throw DesktopV2ParseError.unsupportedVersion(version)
+            }
+            let rawMsgType = raw.load(fromByteOffset: 1, as: UInt8.self)
+            guard let msgType = DesktopV2MsgType(rawValue: rawMsgType) else {
+                throw DesktopV2ParseError.unknownMsgType(rawMsgType)
+            }
+            let rawCodec = raw.load(fromByteOffset: 2, as: UInt8.self)
+            guard let codec = DesktopV2Codec(rawValue: rawCodec) else {
+                throw DesktopV2ParseError.unknownCodec(rawCodec)
+            }
+            let flags = DesktopV2Flags(rawValue: raw.load(fromByteOffset: 3, as: UInt8.self))
+            let streamEpoch = raw.loadUnaligned(fromByteOffset: 4, as: UInt16.self).bigEndian
+            let reserved = raw.loadUnaligned(fromByteOffset: 6, as: UInt16.self).bigEndian
+            let ptsUs = raw.loadUnaligned(fromByteOffset: 8, as: UInt64.self).bigEndian
+            let seq = raw.loadUnaligned(fromByteOffset: 16, as: UInt32.self).bigEndian
+            let payloadLength = raw.loadUnaligned(fromByteOffset: 20, as: UInt32.self).bigEndian
+            let width = raw.loadUnaligned(fromByteOffset: 24, as: UInt16.self).bigEndian
+            let height = raw.loadUnaligned(fromByteOffset: 26, as: UInt16.self).bigEndian
+            let logicalW = raw.loadUnaligned(fromByteOffset: 28, as: UInt16.self).bigEndian
+            let logicalH = raw.loadUnaligned(fromByteOffset: 30, as: UInt16.self).bigEndian
+            let logicalX = Int16(bitPattern: raw.loadUnaligned(fromByteOffset: 32, as: UInt16.self).bigEndian)
+            let logicalY = Int16(bitPattern: raw.loadUnaligned(fromByteOffset: 34, as: UInt16.self).bigEndian)
+            return DesktopV2FrameHeader(
+                version: version,
+                msgType: msgType,
+                codec: codec,
+                flags: flags,
+                streamEpoch: streamEpoch,
+                reserved: reserved,
+                ptsUs: ptsUs,
+                seq: seq,
+                payloadLength: payloadLength,
+                width: width,
+                height: height,
+                logicalW: logicalW,
+                logicalH: logicalH,
+                logicalX: logicalX,
+                logicalY: logicalY
+            )
+        }
+    }
+
+    public func encode() -> Data {
+        var out = Data(capacity: DesktopV2Wire.headerSize)
+        out.append(version)
+        out.append(msgType.rawValue)
+        out.append(codec.rawValue)
+        out.append(flags.rawValue)
+        appendUInt16BE(&out, streamEpoch)
+        appendUInt16BE(&out, reserved)
+        appendUInt64BE(&out, ptsUs)
+        appendUInt32BE(&out, seq)
+        appendUInt32BE(&out, payloadLength)
+        appendUInt16BE(&out, width)
+        appendUInt16BE(&out, height)
+        appendUInt16BE(&out, logicalW)
+        appendUInt16BE(&out, logicalH)
+        appendUInt16BE(&out, UInt16(bitPattern: logicalX))
+        appendUInt16BE(&out, UInt16(bitPattern: logicalY))
+        return out
+    }
+}
+
+public struct DesktopV2Packet: Equatable, Sendable {
+    public let header: DesktopV2FrameHeader
+    public let payload: Data
+
+    public init(header: DesktopV2FrameHeader, payload: Data) {
+        self.header = header
+        self.payload = payload
+    }
+
+    public static func parse(_ data: Data) throws -> DesktopV2Packet {
+        let header = try DesktopV2FrameHeader.parse(data)
+        let expected = Int(header.payloadLength)
+        let actual = data.count - DesktopV2Wire.headerSize
+        guard actual >= expected else {
+            throw DesktopV2ParseError.payloadLengthMismatch(expected: expected, actual: actual)
+        }
+        let start = data.index(data.startIndex, offsetBy: DesktopV2Wire.headerSize)
+        let end = data.index(start, offsetBy: expected)
+        let payload = data[start..<end]
+        return DesktopV2Packet(header: header, payload: payload)
+    }
+
+    public func encode() -> Data {
+        var hdr = header
+        hdr.payloadLength = UInt32(payload.count)
+        var out = Data(capacity: DesktopV2Wire.headerSize + payload.count)
+        out.append(hdr.encode())
+        out.append(payload)
+        return out
+    }
+}
+
+public struct DesktopV2ParamSet: Equatable, Sendable {
+    public let nalType: UInt8
+    public let data: Data
+
+    public init(nalType: UInt8, data: Data) {
+        self.nalType = nalType
+        self.data = data
+    }
+}
+
+public struct DesktopV2CodecConfig: Equatable, Sendable {
+    public let codec: DesktopV2Codec
+    public let codecStr: String
+    public let description: Data
+    public let nalLengthSize: Int
+    public let paramSets: [DesktopV2ParamSet]
+
+    public init(
+        codec: DesktopV2Codec = .h264,
+        codecStr: String,
+        description: Data,
+        nalLengthSize: Int = 4,
+        paramSets: [DesktopV2ParamSet]
+    ) {
+        self.codec = codec
+        self.codecStr = codecStr
+        self.description = description
+        self.nalLengthSize = nalLengthSize
+        self.paramSets = paramSets
+    }
+
+    public static func parse(_ payload: Data, codec: DesktopV2Codec = .h264) throws -> DesktopV2CodecConfig {
+        let base = payload.startIndex
+        let end = payload.endIndex
+        var cursor = base
+        guard cursor + 1 <= end else { throw DesktopV2ParseError.malformedCodecConfig }
+        let codecStrLen = Int(payload[cursor])
+        cursor += 1
+        guard cursor + codecStrLen <= end else { throw DesktopV2ParseError.malformedCodecConfig }
+        let codecStrSlice = payload[cursor..<(cursor + codecStrLen)]
+        guard let codecStr = String(bytes: codecStrSlice, encoding: .utf8) else {
+            throw DesktopV2ParseError.malformedCodecConfig
+        }
+        cursor += codecStrLen
+
+        guard cursor + 2 <= end else { throw DesktopV2ParseError.malformedCodecConfig }
+        let descLen = Int((UInt16(payload[cursor]) << 8) | UInt16(payload[cursor + 1]))
+        cursor += 2
+        guard cursor + descLen <= end else { throw DesktopV2ParseError.malformedCodecConfig }
+        let description = Data(payload[cursor..<(cursor + descLen)])
+        cursor += descLen
+
+        guard cursor + 1 <= end else { throw DesktopV2ParseError.malformedCodecConfig }
+        let psCount = Int(payload[cursor])
+        cursor += 1
+        var paramSets: [DesktopV2ParamSet] = []
+        paramSets.reserveCapacity(psCount)
+        for _ in 0..<psCount {
+            guard cursor + 3 <= end else { throw DesktopV2ParseError.malformedCodecConfig }
+            let nalType = payload[cursor]
+            let nalLen = Int((UInt16(payload[cursor + 1]) << 8) | UInt16(payload[cursor + 2]))
+            cursor += 3
+            guard cursor + nalLen <= end else { throw DesktopV2ParseError.malformedCodecConfig }
+            let nalData = Data(payload[cursor..<(cursor + nalLen)])
+            cursor += nalLen
+            paramSets.append(DesktopV2ParamSet(nalType: nalType, data: nalData))
+        }
+        return DesktopV2CodecConfig(
+            codec: codec,
+            codecStr: codecStr,
+            description: description,
+            nalLengthSize: 4,
+            paramSets: paramSets
+        )
+    }
+
+    public func encode() -> Data {
+        let strBytes = Array(codecStr.utf8)
+        var out = Data()
+        out.append(UInt8(min(strBytes.count, 255)))
+        out.append(contentsOf: strBytes.prefix(255))
+        appendUInt16BE(&out, UInt16(description.count))
+        out.append(description)
+        out.append(UInt8(min(paramSets.count, 255)))
+        for ps in paramSets.prefix(255) {
+            out.append(ps.nalType)
+            appendUInt16BE(&out, UInt16(ps.data.count))
+            out.append(ps.data)
+        }
+        return out
+    }
+
+    public static func validateAVCCAccessUnit(_ payload: Data) -> Bool {
+        let len = payload.count
+        guard len >= 5 else { return false }
+        return payload.withUnsafeBytes { raw in
+            var cursor = 0
+            var count = 0
+            while cursor < len {
+                guard cursor + 4 <= len else { return false }
+                let nalLen = Int(raw.loadUnaligned(fromByteOffset: cursor, as: UInt32.self).bigEndian)
+                cursor += 4
+                guard nalLen > 0, cursor + nalLen <= len else { return false }
+                cursor += nalLen
+                count += 1
+            }
+            return count > 0 && cursor == len
+        }
+    }
+}
+
+public enum DesktopV2AudioParseError: Error, Equatable, LocalizedError, Sendable {
+    case truncatedHeader(actual: Int)
+    case unsupportedVersion(UInt8)
+    case unsupportedCodec(UInt8)
+    case invalidChannels(UInt8)
+    case invalidSampleRate(UInt32)
+    case misalignedPCMPayload(bytes: Int)
+
+    public var errorDescription: String? {
+        switch self {
+        case .truncatedHeader(let actual):
+            return "Truncated V2 audio header (\(actual) bytes)"
+        case .unsupportedVersion(let v):
+            return "Unsupported V2 audio wire version \(v)"
+        case .unsupportedCodec(let c):
+            return "Unsupported V2 audio codec \(c)"
+        case .invalidChannels(let ch):
+            return "Invalid V2 audio channels \(ch)"
+        case .invalidSampleRate(let sr):
+            return "Invalid V2 audio sample rate \(sr)"
+        case .misalignedPCMPayload(let bytes):
+            return "Misaligned V2 PCM audio payload (\(bytes) bytes)"
+        }
+    }
+}
+
+/// Canonical 16-byte V2 audio frame header matching Go `desktop/audio_hub.go` (`V2AudioHeaderLen = 16`):
+/// `[ver:1][codec:1][channels:1][reserved:1][sampleRate:4 BE][ptsUs:8 BE][pcm16le...]`
+public struct DesktopV2AudioHeader: Equatable, Sendable {
+    public static let headerSize: Int = 16
+    public static let version: UInt8 = 2
+    public static let codecPCMInt16LE: UInt8 = 1
+
+    public var ver: UInt8
+    public var codec: UInt8
+    public var channels: UInt8
+    public var reserved: UInt8
+    public var sampleRate: UInt32
+    public var ptsUs: UInt64
+
+    public var version: UInt8 {
+        get { ver }
+        set { ver = newValue }
+    }
+
+    public init(
+        ver: UInt8 = DesktopV2AudioHeader.version,
+        codec: UInt8 = DesktopV2AudioHeader.codecPCMInt16LE,
+        channels: UInt8 = 1,
+        reserved: UInt8 = 0,
+        sampleRate: UInt32 = 24_000,
+        ptsUs: UInt64 = 0
+    ) {
+        self.ver = ver
+        self.codec = codec
+        self.channels = channels
+        self.reserved = reserved
+        self.sampleRate = sampleRate
+        self.ptsUs = ptsUs
+    }
+
+    public static func parse(_ data: Data) throws -> (header: DesktopV2AudioHeader, pcmPayload: Data) {
+        guard data.count >= Self.headerSize else {
+            throw DesktopV2AudioParseError.truncatedHeader(actual: data.count)
+        }
+        let header: DesktopV2AudioHeader = try data.withUnsafeBytes { raw in
+            let ver = raw.load(fromByteOffset: 0, as: UInt8.self)
+            guard ver == Self.version else {
+                throw DesktopV2AudioParseError.unsupportedVersion(ver)
+            }
+            let codec = raw.load(fromByteOffset: 1, as: UInt8.self)
+            guard codec == Self.codecPCMInt16LE else {
+                throw DesktopV2AudioParseError.unsupportedCodec(codec)
+            }
+            let channels = raw.load(fromByteOffset: 2, as: UInt8.self)
+            guard channels >= 1 && channels <= 8 else {
+                throw DesktopV2AudioParseError.invalidChannels(channels)
+            }
+            let reserved = raw.load(fromByteOffset: 3, as: UInt8.self)
+            let sampleRate = raw.loadUnaligned(fromByteOffset: 4, as: UInt32.self).bigEndian
+            guard sampleRate >= 8_000 && sampleRate <= 192_000 else {
+                throw DesktopV2AudioParseError.invalidSampleRate(sampleRate)
+            }
+            let ptsUs = raw.loadUnaligned(fromByteOffset: 8, as: UInt64.self).bigEndian
+            return DesktopV2AudioHeader(
+                ver: ver,
+                codec: codec,
+                channels: channels,
+                reserved: reserved,
+                sampleRate: sampleRate,
+                ptsUs: ptsUs
+            )
+        }
+        let start = data.index(data.startIndex, offsetBy: Self.headerSize)
+        let payload = data[start..<data.endIndex]
+        let frameBytes = Int(header.channels) * 2
+        if !payload.isEmpty && (payload.count % frameBytes != 0) {
+            throw DesktopV2AudioParseError.misalignedPCMPayload(bytes: payload.count)
+        }
+        return (header, payload)
+    }
+
+    public func encode(pcmPayload: Data) -> Data {
+        var out = Data(capacity: Self.headerSize + pcmPayload.count)
+        out.append(ver)
+        out.append(codec)
+        out.append(channels)
+        out.append(0)
+        appendUInt32BE(&out, sampleRate)
+        appendUInt64BE(&out, ptsUs)
+        out.append(pcmPayload)
+        return out
+    }
+}
+
+public enum DesktopMacButtonMapper {
+    public static func buttonName(for buttonNumber: Int) -> String {
+        switch buttonNumber {
+        case 0: return "left"
+        case 1: return "right"
+        case 2: return "middle"
+        case 3: return "back"
+        case 4: return "forward"
+        default: return "left"
+        }
+    }
+
+    public static func buttonName(forButtonNumber buttonNumber: Int) -> String {
+        switch buttonNumber {
+        case 0: return "left"
+        case 1: return "right"
+        case 2: return "middle"
+        case 3: return "back"
+        case 4: return "forward"
+        default: return "middle"
+        }
+    }
+}
+
+public struct DesktopDisplayInfo: Identifiable, Codable, Equatable, Sendable {
+    public let id: Int
+    public let name: String
+    public let width: Int
+    public let height: Int
+    public let isPrimary: Bool
+
+    public init(id: Int, name: String, width: Int, height: Int, isPrimary: Bool = false) {
+        self.id = id
+        self.name = name
+        self.width = width
+        self.height = height
+        self.isPrimary = isPrimary
+    }
+}
+
+public enum DesktopCursorShape: String, Codable, Equatable, Sendable {
+    case arrow
+    case iBeam = "ibeam"
+    case pointingHand = "pointer"
+    case crosshair
+    case openHand = "grab"
+    case closedHand = "grabbing"
+    case resizeLeftRight = "ew-resize"
+    case resizeUpDown = "ns-resize"
+    case notAllowed = "not-allowed"
+    case hidden
+}
+
+// MARK: - Shared Ephemeral WebSocket Runtime Helpers
+
+private let pebbleTeardownQueue = DispatchQueue(label: "com.pebble.desktopkit.teardown", qos: .utility)
+
+/// Cancels a `URLSessionWebSocketTask` off the main thread so user-initiated disconnects
+/// never stall on `URLSession` / `NWConnection` locks when the network is slow or congested.
+public func pebbleCancelWebSocketAsync(
+    _ task: URLSessionWebSocketTask?,
+    delegate: PebbleWebSocketTaskDelegate? = nil
+) {
+    guard let task else { return }
+    pebbleTeardownQueue.async {
+        task.cancel(with: .goingAway, reason: nil)
+        _ = delegate
+    }
+}
+
+/// Ephemeral URLSession configured for low-latency WebSocket streaming without cookie/cache overhead.
+public enum PebbleWebSocketSession {
+    public static let shared: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        config.urlCache = nil
+        config.waitsForConnectivity = false
+        config.timeoutIntervalForRequest = 3.0
+        config.timeoutIntervalForResource = 0
+        return URLSession(configuration: config)
+    }()
+
+    /// Dedicated short-timeout ephemeral URLSession for HTTP probes and still-frame polling.
+    public static let probe: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        config.urlCache = nil
+        config.waitsForConnectivity = false
+        config.timeoutIntervalForRequest = 3.0
+        config.timeoutIntervalForResource = 5.0
+        return URLSession(configuration: config)
+    }()
+}
+
+/// Minimal URLSessionWebSocketDelegate bridge that notifies when the WebSocket handshake opens.
+public final class PebbleWebSocketTaskDelegate: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
+    private let onOpen: @Sendable () -> Void
+    private let onClose: (@Sendable (URLSessionWebSocketTask.CloseCode, Data?) -> Void)?
+
+    public init(
+        onOpen: @escaping @Sendable () -> Void,
+        onClose: (@Sendable (URLSessionWebSocketTask.CloseCode, Data?) -> Void)? = nil
+    ) {
+        self.onOpen = onOpen
+        self.onClose = onClose
+    }
+
+    public func urlSession(
+        _ session: URLSession,
+        webSocketTask: URLSessionWebSocketTask,
+        didOpenWithProtocol protocol: String?
+    ) {
+        onOpen()
+    }
+
+    public func urlSession(
+        _ session: URLSession,
+        webSocketTask: URLSessionWebSocketTask,
+        didCloseWith closeCode: URLSessionWebSocketTask.CloseCode,
+        reason: Data?
+    ) {
+        onClose?(closeCode, reason)
+    }
+}
+
+// MARK: - Big-Endian Encoding Helpers
+
+private func appendUInt16BE(_ out: inout Data, _ v: UInt16) {
+    var be = v.bigEndian
+    withUnsafeBytes(of: &be) { out.append(contentsOf: $0) }
+}
+
+private func appendUInt32BE(_ out: inout Data, _ v: UInt32) {
+    var be = v.bigEndian
+    withUnsafeBytes(of: &be) { out.append(contentsOf: $0) }
+}
+
+private func appendUInt64BE(_ out: inout Data, _ v: UInt64) {
+    var be = v.bigEndian
+    withUnsafeBytes(of: &be) { out.append(contentsOf: $0) }
+}

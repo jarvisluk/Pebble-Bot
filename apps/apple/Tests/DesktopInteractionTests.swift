@@ -106,19 +106,19 @@ final class DesktopInteractionTests: XCTestCase {
     }
 
     func testCursorShapeParsing() {
-        XCTAssertEqual(DesktopCursorShape.parse("pointer"), .pointer)
-        XCTAssertEqual(DesktopCursorShape.parse("pointingHand"), .pointer)
-        XCTAssertEqual(DesktopCursorShape.parse("text"), .text)
-        XCTAssertEqual(DesktopCursorShape.parse("i-beam"), .text)
-        XCTAssertEqual(DesktopCursorShape.parse("grab"), .grab)
-        XCTAssertEqual(DesktopCursorShape.parse("grabbing"), .grabbing)
-        XCTAssertEqual(DesktopCursorShape.parse("ew-resize"), .ewResize)
-        XCTAssertEqual(DesktopCursorShape.parse("ns-resize"), .nsResize)
-        XCTAssertEqual(DesktopCursorShape.parse("crosshair"), .crosshair)
-        XCTAssertEqual(DesktopCursorShape.parse("not-allowed"), .notAllowed)
-        XCTAssertEqual(DesktopCursorShape.parse("none"), .none)
-        XCTAssertEqual(DesktopCursorShape.parse("unknown-cursor"), .default)
-        XCTAssertEqual(DesktopCursorShape.parse(nil), .default)
+        XCTAssertEqual(DesktopStageCursorShape.parse("pointer"), .pointer)
+        XCTAssertEqual(DesktopStageCursorShape.parse("pointingHand"), .pointer)
+        XCTAssertEqual(DesktopStageCursorShape.parse("text"), .text)
+        XCTAssertEqual(DesktopStageCursorShape.parse("i-beam"), .text)
+        XCTAssertEqual(DesktopStageCursorShape.parse("grab"), .grab)
+        XCTAssertEqual(DesktopStageCursorShape.parse("grabbing"), .grabbing)
+        XCTAssertEqual(DesktopStageCursorShape.parse("ew-resize"), .ewResize)
+        XCTAssertEqual(DesktopStageCursorShape.parse("ns-resize"), .nsResize)
+        XCTAssertEqual(DesktopStageCursorShape.parse("crosshair"), .crosshair)
+        XCTAssertEqual(DesktopStageCursorShape.parse("not-allowed"), .notAllowed)
+        XCTAssertEqual(DesktopStageCursorShape.parse("none"), .none)
+        XCTAssertEqual(DesktopStageCursorShape.parse("unknown-cursor"), .default)
+        XCTAssertEqual(DesktopStageCursorShape.parse(nil), .default)
     }
 
     func testAudioPCMHeaderRoundTripAndRejection() throws {

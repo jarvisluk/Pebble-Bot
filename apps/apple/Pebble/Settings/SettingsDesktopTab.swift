@@ -131,13 +131,13 @@ struct SettingsDesktopTab: View {
                 else if res.prompted == true { saved = hub.t("deskPermPrompted") }
                 if isLocalTarget {
                     let guideId = id == "all"
-                        ? (deskPerms.first(where: { $0.status != "granted" && $0.status != "unsupported" && PermissionDragGuidePanel.supports($0.id) })?.id ?? "")
+                        ? (deskPerms.first(where: { $0.status != "granted" && $0.status != "unsupported" && PebblePermissionDragGuidePanel.supports($0.id) })?.id ?? "")
                         : id
-                    if !guideId.isEmpty && PermissionDragGuidePanel.supports(guideId) {
+                    if !guideId.isEmpty && PebblePermissionDragGuidePanel.supports(guideId) {
                         PermissionsManager.shared.fallbackHub = hub
                         await PermissionsManager.shared.refresh(silent: true)
                         PermissionsManager.shared.startLiveMonitor()
-                        PermissionDragGuidePanel.shared.show(for: guideId)
+                        PermissionsManager.shared.showDragGuide(for: guideId)
                     }
                 }
                 startFollowUpPolling(for: activeTarget)

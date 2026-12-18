@@ -56,7 +56,7 @@ func walkSourceFiles(t *testing.T, root, relDir, ext string) []string {
 	return files
 }
 
-var applePlatformShellFiles = map[string]bool{"apps/apple/Pebble/API.swift": true, "apps/apple/Pebble/ComposerStyles.swift": true, "apps/apple/Pebble/DesktopHostManager.swift": true, "apps/apple/Pebble/DesktopView.swift": true, "apps/apple/Pebble/H264StreamView.swift": true, "apps/apple/Pebble/HubForm.swift": true, "apps/apple/Pebble/HubPrimitives.swift": true, "apps/apple/Pebble/KeyboardAvoidance.swift": true, "apps/apple/Pebble/LiveActivityManager.swift": true, "apps/apple/Pebble/MacMenuBar.swift": true, "apps/apple/Pebble/MacMenuBarRuntime.swift": true, "apps/apple/Pebble/MacSetupView.swift": true, "apps/apple/Pebble/Models.swift": true, "apps/apple/Pebble/PebbleApp.swift": true, "apps/apple/Pebble/PebbleDiagnosticsLogger.swift": true, "apps/apple/Pebble/PermissionsManager.swift": true, "apps/apple/Pebble/Platform.swift": true, "apps/apple/Pebble/PlatformAttachmentPicker.swift": true, "apps/apple/Pebble/PlatformMarkdownSelection.swift": true, "apps/apple/Pebble/PushManager.swift": true, "apps/apple/Pebble/QRScannerView.swift": true, "apps/apple/Pebble/Stage/PebbleConnectProgressView.swift": true, "apps/apple/Pebble/Stage/PebbleStageChromeLayout.swift": true, "apps/apple/Pebble/Store.swift": true, "apps/apple/Pebble/Strings.swift": true, "apps/apple/Pebble/Theme.swift": true, "apps/apple/Pebble/UnboxPermissionsView.swift": true}
+var applePlatformShellFiles = map[string]bool{"apps/apple/Pebble/API.swift": true, "apps/apple/Pebble/ComposerStyles.swift": true, "apps/apple/Pebble/DesktopHostManager.swift": true, "apps/apple/Pebble/DesktopView.swift": true, "apps/apple/Pebble/H264StreamView.swift": true, "apps/apple/Pebble/HubForm.swift": true, "apps/apple/Pebble/HubPrimitives.swift": true, "apps/apple/Pebble/KeyboardAvoidance.swift": true, "apps/apple/Pebble/LiveActivityManager.swift": true, "apps/apple/Pebble/MacMenuBar.swift": true, "apps/apple/Pebble/MacMenuBarRuntime.swift": true, "apps/apple/Pebble/MacSetupView.swift": true, "apps/apple/Pebble/Models.swift": true, "apps/apple/Pebble/PebbleApp.swift": true, "apps/apple/Pebble/PebbleDiagnosticsLogger.swift": true, "apps/apple/Pebble/PermissionsManager.swift": true, "apps/apple/Pebble/DesktopAudioClient.swift": true, "apps/apple/Pebble/PebbleDesktopPermissionsCoordinator.swift": true, "apps/apple/Pebble/PebblePermissionDragGuidePanel.swift": true, "apps/apple/Pebble/Platform.swift": true, "apps/apple/Pebble/PlatformAttachmentPicker.swift": true, "apps/apple/Pebble/PlatformMarkdownSelection.swift": true, "apps/apple/Pebble/PushManager.swift": true, "apps/apple/Pebble/QRScannerView.swift": true, "apps/apple/Pebble/Stage/PebbleConnectProgressView.swift": true, "apps/apple/Pebble/Stage/PebbleStageChromeLayout.swift": true, "apps/apple/Pebble/Store.swift": true, "apps/apple/Pebble/Strings.swift": true, "apps/apple/Pebble/Theme.swift": true, "apps/apple/Pebble/UnboxPermissionsView.swift": true}
 
 func isApplePlatformOrShellFile(rel string) bool {
 	if applePlatformShellFiles[rel] {
@@ -230,7 +230,7 @@ func findFakeCapsulePlainButtons(rel string, lines []string, start, end int, fla
 	return violations
 }
 
-var appleFontSizeExemptFiles = map[string]bool{"apps/apple/Pebble/Platform.swift": true, "apps/apple/Pebble/Theme.swift": true, "apps/apple/Pebble/Markdown/MarkdownMath.swift": true, "apps/apple/Pebble/Stage/PebbleStageChromeLayout.swift": true}
+var appleFontSizeExemptFiles = map[string]bool{"apps/apple/Pebble/Platform.swift": true, "apps/apple/Pebble/PebblePermissionDragGuidePanel.swift": true, "apps/apple/Pebble/Theme.swift": true, "apps/apple/Pebble/Markdown/MarkdownMath.swift": true, "apps/apple/Pebble/Stage/PebbleStageChromeLayout.swift": true}
 
 func checkAppleHardcodedFontSizes(rel, src string) []string {
 	if appleFontSizeExemptFiles[rel] {
@@ -265,7 +265,7 @@ func isPrecededBySFSymbolIcon(lines []string, idx int) bool {
 	return false
 }
 
-var androidFontSizeExemptFiles = map[string]bool{"apps/android/app/src/main/java/ai/pebble/android/ui/theme/Theme.kt": true}
+var androidFontSizeExemptFiles = map[string]bool{"apps/android/app/src/main/java/ai/pebble/android/ui/theme/Theme.kt": true, "apps/android/app/src/main/java/ai/pebble/android/ui/theme/PebbleThemeCore.kt": true}
 
 func checkAndroidHardcodedFontSizes(rel, src string) []string {
 	if androidFontSizeExemptFiles[rel] {

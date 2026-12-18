@@ -24,7 +24,7 @@ var (
 	reAndroidModalSheet      = regexp.MustCompile(`\bModalBottomSheet\s*\(`)
 	reAndroidTextFieldCall   = regexp.MustCompile(`\b(?:Outlined|Basic)?TextField\s*\(`)
 	reAndroidScaffoldCall    = regexp.MustCompile(`\bScaffold\s*\(`)
-	reAndroidKtToken         = regexp.MustCompile(`^\s*([a-zA-Z0-9_]+)\s*=\s*colorFromHex\s*\(\s*"(#[0-9a-fA-F]{6})"\s*\)`)
+	reAndroidKtToken         = regexp.MustCompile(`^\s*(?:val\s+)?([a-zA-Z0-9_]+)(?:\s*:\s*Color)?\s*=\s*colorFromHex\s*\(\s*"(#[0-9a-fA-F]{6})"\s*\)`)
 	reAndroidKtBotColors     = regexp.MustCompile(`val\s+BotColors\s*=\s*listOf\s*\(([^)]+)\)`)
 	reAndroidKtPebbleHex     = regexp.MustCompile(`const\s+val\s+PEBBLE_COLOR_HEX\s*=\s*"(#[0-9a-fA-F]{6})"`)
 )
@@ -138,6 +138,7 @@ func checkAndroidThemeWCAGContrast(themeSrc string) []string {
 	if endComp := strings.Index(lightPart, "\n    }"); endComp != -1 {
 		lightPart = lightPart[:endComp]
 	}
+	reDarkCoreRef := regexp.MustCompile(`\b(\w+)\s*=\s*PebbleDarkColors\.(\w+)`)
 	parseTokens := func(part string) map[string]string {
 		out := map[string]string{}
 		for _, l := range strings.Split(part, "\n") {
@@ -147,7 +148,18 @@ func checkAndroidThemeWCAGContrast(themeSrc string) []string {
 		}
 		return out
 	}
+	coreDarkHex := map[string]string{}
+	if coreIdx := strings.Index(joined, "object PebbleDarkColors"); coreIdx != -1 {
+		coreDarkHex = parseTokens(joined[coreIdx:])
+	}
 	darkHex := parseTokens(darkPart)
+	for _, l := range strings.Split(darkPart, "\n") {
+		if m := reDarkCoreRef.FindStringSubmatch(l); len(m) == 3 {
+			if hex := coreDarkHex[m[2]]; hex != "" {
+				darkHex[m[1]] = hex
+			}
+		}
+	}
 	lightHex := parseTokens(lightPart)
 	var violations []string
 	pairs := [][3]string{{"onAccent", "accent", "primary button foreground/background"}, {"text", "page", "body text on page"}, {"text", "card", "body text on card"}, {"text", "formCard", "body text on formCard"}, {"text", "s1", "body text on s1"}, {"text2", "page", "secondary text on page"}, {"text2", "card", "secondary text on card"}, {"busyInk", "page", "busy status badge on page"}, {"busyInk", "card", "busy status badge on card"}, {"busyInk", "s1", "busy status badge on s1"}, {"stageText", "stagePill", "stage chrome text on stagePill"}, {"stageText", "stage", "stage chrome text on stage"}, {"danger", "page", "danger ink on page"}}
@@ -357,7 +369,11 @@ func TestAndroidPaletteWCAGContrast(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read Theme.kt: %v", err)
 	}
-	if violations := checkAndroidThemeWCAGContrast(string(raw)); len(violations) > 0 {
+	coreRaw, err := os.ReadFile(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/ui/theme/PebbleThemeCore.kt"))
+	if err != nil {
+		t.Fatalf("read PebbleThemeCore.kt: %v", err)
+	}
+	if violations := checkAndroidThemeWCAGContrast(string(raw) + "\n" + string(coreRaw)); len(violations) > 0 {
 		t.Fatalf("Android Theme WCAG contrast violations:\n%s", strings.Join(violations, "\n"))
 	}
 }

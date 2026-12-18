@@ -405,3 +405,40 @@ func TestPebbleKitDesktopSyncHeaders(t *testing.T) {
 		t.Fatalf("legacy copied mirrors remain in internal/desktop (must reuse github.com/jarvisluk/pebble-kit/desktop via kit_alias.go):\n%s", strings.Join(legacy, "\n"))
 	}
 }
+
+func TestPebbleKitVaultSyncHeaders(t *testing.T) {
+	t.Parallel()
+	root := repoRoot(t)
+	vaultDir := filepath.Join(root, "internal", "vault")
+	aliasPath := filepath.Join(vaultDir, "kit_alias.go")
+
+	raw, err := os.ReadFile(aliasPath)
+	if err != nil {
+		t.Fatalf("internal/vault/kit_alias.go read error: %v", err)
+	}
+	if !strings.Contains(string(raw), `"github.com/jarvisluk/pebble-kit/vault"`) {
+		t.Fatalf("internal/vault/kit_alias.go must import \"github.com/jarvisluk/pebble-kit/vault\"")
+	}
+
+	entries, err := os.ReadDir(vaultDir)
+	if err != nil {
+		t.Fatalf("read internal/vault dir: %v", err)
+	}
+	var legacy []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if name == "kit_alias.go" || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		if filepath.Ext(name) == ".go" {
+			legacy = append(legacy, filepath.ToSlash(filepath.Join("internal/vault", name)))
+		}
+	}
+	if len(legacy) > 0 {
+		sort.Strings(legacy)
+		t.Fatalf("legacy copied mirrors remain in internal/vault (must reuse github.com/jarvisluk/pebble-kit/vault via kit_alias.go):\n%s", strings.Join(legacy, "\n"))
+	}
+}

@@ -32,9 +32,29 @@ func newVaultTestServer(t *testing.T) (*hub.Hub, *HTTPServer, http.Handler, stri
 	t.Cleanup(func() { _ = s.Shutdown(t.Context()) })
 	return h, s, s.srv.Handler, tmp
 }
+func pairVaultTestPeers(t *testing.T, hubs ...*hub.Hub) {
+	t.Helper()
+	for _, h := range hubs {
+		if h.MeshNode() == nil {
+			tbMustf(t, h.StartMesh(), "StartMesh: %v")
+		}
+	}
+	for i, a := range hubs {
+		mnA := a.MeshNode()
+		for j, b := range hubs {
+			if i == j {
+				continue
+			}
+			mnB := b.MeshNode()
+			tbMustf(t, mnA.PinPeerPQPublicKey(mnB.PeerID(), mnB.Identity().PQPublicKey), "PinPeerPQPublicKey: %v")
+		}
+	}
+}
+
 func TestVaultHTTPPrincipalsAutoCheckoutAndPeerSync(t *testing.T) {
 	t.Parallel()
 	h1, _, mux1, _ := newVaultTestServer(t)
+	tbMustf(t, h1.StartMesh(), "StartMesh h1: %v")
 	doReq := func(mux http.Handler, method, path, tok, body string) *httptest.ResponseRecorder {
 		var rdr *bytes.Buffer
 		if body != "" {
@@ -163,6 +183,7 @@ func TestVaultHTTPPrincipalsAutoCheckoutAndPeerSync(t *testing.T) {
 	itemsAfter, _ := svc1.ListItems("", "Vercel", "")
 	tbFailIf(t, len(itemsAfter) != 1, "expected submitted secret saved to vault by default, got %+v", itemsAfter)
 	h2, s2, _, _ := newVaultTestServer(t)
+	pairVaultTestPeers(t, h1, h2)
 	srv1 := httptest.NewServer(mux1)
 	defer srv1.Close()
 	tbFailNowIf(t, !s2.syncPeerVault(t.Context(), srv1.Client(), srv1.URL, "admin-tok", "both"), "expected syncPeerVault to succeed")
@@ -189,6 +210,7 @@ func TestSyncPeerVaultIsolatesMeshCursorsAndGrantsOnPush(t *testing.T) {
 	h1, s1, _, _ := newVaultTestServer(t)
 	h2, _, mux2, _ := newVaultTestServer(t)
 	h3, _, mux3, _ := newVaultTestServer(t)
+	pairVaultTestPeers(t, h1, h2, h3)
 	svc1, err := h1.EnsureVault()
 	tbMust(t, err)
 	created, err := svc1.UpsertItem(vault.UpsertInput{Kind: vault.KindSystemKey, Subkind: vault.SubkindAPIEnv, Title: "SiliconFlow", Env: map[string]string{"SILICONFLOW_API_KEY": "sk-sf-multi-peer-999"}})

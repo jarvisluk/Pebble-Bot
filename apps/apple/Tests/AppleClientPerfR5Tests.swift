@@ -70,7 +70,7 @@ private func legacyDesktopV2PacketParseCopy(_ data: Data) throws -> DesktopV2Pac
     let header = try DesktopV2FrameHeader.parse(data)
     let expectedTotal = UInt64(DesktopV2Wire.headerSize) + UInt64(header.payloadLen)
     guard expectedTotal == UInt64(data.count) else {
-        throw DesktopV2ParseError.lengthMismatch(expected: Int(expectedTotal), actual: data.count)
+        throw DesktopV2ParseError.payloadLengthMismatch(expected: Int(expectedTotal), actual: data.count)
     }
     let payloadStart = data.startIndex + DesktopV2Wire.headerSize
     let payload = Data(data[payloadStart..<data.endIndex])

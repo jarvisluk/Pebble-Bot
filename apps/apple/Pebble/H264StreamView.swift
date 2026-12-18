@@ -430,7 +430,7 @@ final class SampleBufferCanvasNSView: NSView {
     }
     static let systemShortcutKeyCodes: Set<UInt16> = [13, 17, 4, 46, 12, 45, 15]
     var onBlur: (() -> Void)?; var onFocus: (() -> Void)?; var onReadOnlyTap: (() -> Void)?; var onMagnify: ((CGFloat, CGPoint, Bool) -> Void)?; var onRelativeMouseModeChange: ((Bool) -> Void)?; var onPointerHover: ((CGPoint) -> Void)? { didSet { if (oldValue == nil) != (onPointerHover == nil) { syncTrackingArea() } } }; var readOnlyLabel: String?; var captureShortcuts: Bool = true; var captureSystemShortcuts: Bool = false { didSet { if oldValue != captureSystemShortcuts { syncSystemShortcutMonitor() } } }; var suppressStandaloneCommand: Bool = false
-    var remoteCursorShape: DesktopCursorShape = .default {
+    var remoteCursorShape: DesktopStageCursorShape = .default {
         didSet {
             guard oldValue != remoteCursorShape else { return }
             applyRemoteCursor()
@@ -604,7 +604,7 @@ final class SampleBufferCanvasNSView: NSView {
         setRemoteCursorHidden(false)
         Self.nsCursor(for: remoteCursorShape)?.set()
     }
-    private static func nsCursor(for shape: DesktopCursorShape) -> NSCursor? {
+    private static func nsCursor(for shape: DesktopStageCursorShape) -> NSCursor? {
         switch shape {
         case .default, .wait, .progress, .move: return .arrow
         case .pointer: return .pointingHand
@@ -973,7 +973,7 @@ extension SampleBufferCanvasNSView: NSTextInputClient {
     func characterIndex(for point: NSPoint) -> Int { NSNotFound }
 }
 struct H264DisplayView: NSViewRepresentable {
-    let controller: H264StreamController; var owner: DesktopStreamOwner = .stage; var cornerRadius: CGFloat = 0; var isActive: Bool = true; var captureShortcuts: Bool = true; var captureSystemShortcuts: Bool = false; var suppressStandaloneCommand: Bool = false; var remoteCursorShape: DesktopCursorShape = .default; var gestureMode: DesktopGestureMode = .localZoom; var relativeMouseMode: Bool = false; var inputResetSeq: Int = 0; var onRelativeMouseModeChange: ((Bool) -> Void)? = nil; var onPointerHover: ((CGPoint) -> Void)? = nil; var mapPoint: ((CGPoint, CGSize, Bool) -> DesktopMappedPoint?)? = nil; var onInput: (([String: Any]) -> Void)? = nil; var onBlur: (() -> Void)? = nil; var onFocus: (() -> Void)? = nil; var onReadOnlyTap: (() -> Void)? = nil; var onMagnify: ((CGFloat, CGPoint, Bool) -> Void)? = nil; var readOnlyLabel: String? = nil
+    let controller: H264StreamController; var owner: DesktopStreamOwner = .stage; var cornerRadius: CGFloat = 0; var isActive: Bool = true; var captureShortcuts: Bool = true; var captureSystemShortcuts: Bool = false; var suppressStandaloneCommand: Bool = false; var remoteCursorShape: DesktopStageCursorShape = .default; var gestureMode: DesktopGestureMode = .localZoom; var relativeMouseMode: Bool = false; var inputResetSeq: Int = 0; var onRelativeMouseModeChange: ((Bool) -> Void)? = nil; var onPointerHover: ((CGPoint) -> Void)? = nil; var mapPoint: ((CGPoint, CGSize, Bool) -> DesktopMappedPoint?)? = nil; var onInput: (([String: Any]) -> Void)? = nil; var onBlur: (() -> Void)? = nil; var onFocus: (() -> Void)? = nil; var onReadOnlyTap: (() -> Void)? = nil; var onMagnify: ((CGFloat, CGPoint, Bool) -> Void)? = nil; var readOnlyLabel: String? = nil
     final class Coordinator {
         weak var controller: H264StreamController?
         weak var attachedLayer: AVSampleBufferDisplayLayer?
@@ -1997,7 +1997,7 @@ func parseAnnexBNALURanges(_ data: Data) -> [Range<Data.Index>] {
     return out
 }
 struct HubDesktopStageSurface: View {
-    let controller: H264StreamController; var isActive: Bool = true; var readOnly: Bool = false; var captureShortcuts: Bool = false; var captureSystemShortcuts: Bool = false; var suppressStandaloneCommand: Bool = false; var remoteCursorShape: DesktopCursorShape = .default; var gestureMode: DesktopGestureMode = .localZoom; var relativeMouseMode: Bool = false; var inputResetSeq: Int = 0; var onRelativeMouseModeChange: ((Bool) -> Void)? = nil; var onLoupeChange: ((DesktopPrecisionLoupeState?) -> Void)? = nil; let isFramePolling: Bool; let fallbackImage: PlatformImage?; var previewImage: PlatformImage? = nil; var isShowingPreviewOnly: Bool = false; let boxSize: CGSize; var imageSize: CGSize? = nil; @Binding var viewport: DesktopViewportState; var pointerMode: DesktopPointerMode = .directTouch; @Binding var virtualCursor: DesktopVirtualCursorState
+    let controller: H264StreamController; var isActive: Bool = true; var readOnly: Bool = false; var captureShortcuts: Bool = false; var captureSystemShortcuts: Bool = false; var suppressStandaloneCommand: Bool = false; var remoteCursorShape: DesktopStageCursorShape = .default; var gestureMode: DesktopGestureMode = .localZoom; var relativeMouseMode: Bool = false; var inputResetSeq: Int = 0; var onRelativeMouseModeChange: ((Bool) -> Void)? = nil; var onLoupeChange: ((DesktopPrecisionLoupeState?) -> Void)? = nil; let isFramePolling: Bool; let fallbackImage: PlatformImage?; var previewImage: PlatformImage? = nil; var isShowingPreviewOnly: Bool = false; let boxSize: CGSize; var imageSize: CGSize? = nil; @Binding var viewport: DesktopViewportState; var pointerMode: DesktopPointerMode = .directTouch; @Binding var virtualCursor: DesktopVirtualCursorState
     let mapPoint: (CGPoint, CGSize, Bool) -> DesktopMappedPoint?; let mapNormalizedPoint: (Double, Double) -> DesktopMappedPoint?
     let onInput: ([String: Any]) -> Void; var onBlur: (() -> Void)? = nil; var onFocus: (() -> Void)? = nil; var onReadOnlyTap: (() -> Void)? = nil; var readOnlyLabel: String? = nil; var onTapFeedback: ((CGPoint, Bool) -> Void)? = nil
     private var displayedStillImage: PlatformImage? {
@@ -2541,227 +2541,6 @@ private struct DesktopTouchOverlayView: UIViewRepresentable {
     }
 }
 #endif
-
-// MARK: - Remote System Audio Streaming (v2 PCM Int16LE)
-
-func deinterleavePCMInt16LEToFloat32(
-    src: UnsafeRawPointer,
-    byteCount: Int,
-    channels: Int,
-    frames: Int,
-    dst: UnsafePointer<UnsafeMutablePointer<Float>>
-) {
-    guard channels > 0, frames > 0, byteCount >= frames * channels * 2 else { return }
-    var scale: Float = 1.0 / 32768.0
-    if Int(bitPattern: src) & 1 == 0 {
-        let samples = src.assumingMemoryBound(to: Int16.self)
-        let stride = vDSP_Stride(channels)
-        let count = vDSP_Length(frames)
-        for ch in 0..<channels {
-            let out = dst[ch]
-            vDSP_vflt16(samples.advanced(by: ch), stride, out, 1, count)
-            vDSP_vsmul(out, 1, &scale, out, 1, count)
-        }
-        return
-    }
-    let frameBytes = channels * 2
-    for ch in 0..<channels {
-        let out = dst[ch]
-        var offset = ch * 2
-        for frame in 0..<frames {
-            let sample = Int16(littleEndian: src.loadUnaligned(fromByteOffset: offset, as: Int16.self))
-            out[frame] = Float(sample) * scale
-            offset &+= frameBytes
-        }
-    }
-}
-
-private final class DesktopPCMAudioPlayer: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "ai.pebble.desktop.audio", qos: .userInteractive)
-    private let lock = NSLock()
-    private var engine: AVAudioEngine?
-    private var playerNode: AVAudioPlayerNode?
-    private var format: AVAudioFormat?
-    private var activeSampleRate: Double = 0
-    private var activeChannels: AVAudioChannelCount = 0
-    private var scheduledBuffers: Int = 0
-    private let maxQueuedBuffers: Int = 6
-    private var active: Bool = false
-
-    func start() {
-        queue.async { [weak self] in
-            guard let self else { return }
-            self.active = true
-            #if os(iOS)
-            let session = AVAudioSession.sharedInstance()
-            try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
-            try? session.setActive(true)
-            #endif
-        }
-    }
-
-    func stop() {
-        queue.async { [weak self] in
-            guard let self else { return }
-            self.active = false
-            self.playerNode?.stop()
-            self.engine?.stop()
-            self.engine = nil
-            self.playerNode = nil
-            self.format = nil
-            self.activeSampleRate = 0
-            self.activeChannels = 0
-            self.lock.lock()
-            self.scheduledBuffers = 0
-            self.lock.unlock()
-        }
-    }
-
-    func enqueue(header: DesktopV2AudioHeader, pcmPayload: Data) {
-        guard !pcmPayload.isEmpty else { return }
-        let sampleRate = Double(header.sampleRate)
-        let channels = AVAudioChannelCount(max(1, header.channels))
-        queue.async { [weak self] in
-            guard let self, self.active else { return }
-            self.lock.lock()
-            let queued = self.scheduledBuffers
-            self.lock.unlock()
-            if queued >= self.maxQueuedBuffers { return }
-
-            if self.engine == nil || self.activeSampleRate != sampleRate || self.activeChannels != channels {
-                self.reconfigureEngine(sampleRate: sampleRate, channels: channels)
-            }
-            guard let fmt = self.format, let node = self.playerNode, let eng = self.engine else { return }
-            let bytesPerFrame = Int(channels) * 2
-            guard bytesPerFrame > 0 else { return }
-            let frameCount = AVAudioFrameCount(pcmPayload.count / bytesPerFrame)
-            guard frameCount > 0, let buffer = AVAudioPCMBuffer(pcmFormat: fmt, frameCapacity: frameCount) else { return }
-            buffer.frameLength = frameCount
-            guard let floatData = buffer.floatChannelData else { return }
-            let chCount = Int(channels)
-            let frames = Int(frameCount)
-            pcmPayload.withUnsafeBytes { raw in
-                guard let base = raw.baseAddress else { return }
-                deinterleavePCMInt16LEToFloat32(
-                    src: base,
-                    byteCount: pcmPayload.count,
-                    channels: chCount,
-                    frames: frames,
-                    dst: floatData
-                )
-            }
-            if !eng.isRunning {
-                try? eng.start()
-            }
-            if !node.isPlaying {
-                node.play()
-            }
-            self.lock.lock()
-            self.scheduledBuffers += 1
-            self.lock.unlock()
-            node.scheduleBuffer(buffer) { [weak self] in
-                guard let self else { return }
-                self.lock.lock()
-                if self.scheduledBuffers > 0 { self.scheduledBuffers -= 1 }
-                self.lock.unlock()
-            }
-        }
-    }
-
-    private func reconfigureEngine(sampleRate: Double, channels: AVAudioChannelCount) {
-        playerNode?.stop()
-        engine?.stop()
-        let eng = AVAudioEngine()
-        let node = AVAudioPlayerNode()
-        guard let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: channels, interleaved: false) else {
-            return
-        }
-        eng.attach(node)
-        eng.connect(node, to: eng.mainMixerNode, format: fmt)
-        eng.prepare()
-        try? eng.start()
-        node.play()
-        self.engine = eng
-        self.playerNode = node
-        self.format = fmt
-        self.activeSampleRate = sampleRate
-        self.activeChannels = channels
-        self.lock.lock()
-        self.scheduledBuffers = 0
-        self.lock.unlock()
-    }
-}
-
-@MainActor @Observable
-final class DesktopAudioClient {
-    var connected: Bool = false
-    var isRunning: Bool = false
-    var lastError: String = ""
-    @ObservationIgnored private var task: URLSessionWebSocketTask?
-    @ObservationIgnored private var taskDelegate: HubWebSocketTaskDelegate?
-    @ObservationIgnored private var receiveLoop: Task<Void, Never>?
-    @ObservationIgnored private var generation: Int = 0
-    @ObservationIgnored private let player = DesktopPCMAudioPlayer()
-
-    func start(request: URLRequest) {
-        stop()
-        generation += 1
-        let gen = generation
-        isRunning = true
-        lastError = ""
-        player.start()
-        let ws = hubWebSocketSession.webSocketTask(with: request)
-        ws.maximumMessageSize = 4 * 1024 * 1024
-        let del = HubWebSocketTaskDelegate(
-            onOpen: { [weak self] in
-                Task { @MainActor [weak self] in
-                    guard let self, self.generation == gen, self.task === ws else { return }
-                    self.connected = true
-                }
-            }
-        )
-        ws.delegate = del
-        taskDelegate = del
-        task = ws
-        ws.resume()
-        let audioPlayer = player
-        receiveLoop = Task.detached(priority: .userInitiated) { [weak self, ws, audioPlayer] in
-            while !Task.isCancelled {
-                do {
-                    let msg = try await ws.receive()
-                    if Task.isCancelled { break }
-                    if case .data(let data) = msg {
-                        if let parsed = try? DesktopV2AudioHeader.parse(data) {
-                            audioPlayer.enqueue(header: parsed.header, pcmPayload: parsed.pcmPayload)
-                        }
-                    }
-                } catch {
-                    let errMsg = error.localizedDescription
-                    await MainActor.run { [weak self] in
-                        guard let self, self.generation == gen, self.task === ws else { return }
-                        self.lastError = errMsg
-                        self.connected = false
-                        self.isRunning = false
-                        self.player.stop()
-                    }
-                    break
-                }
-            }
-        }
-    }
-
-    func stop() {
-        generation += 1
-        receiveLoop?.cancel()
-        receiveLoop = nil
-        task?.cancel(with: .goingAway, reason: nil)
-        task = nil
-        taskDelegate = nil
-        player.stop()
-        if connected { connected = false }
-        if isRunning { isRunning = false }
-    }
-}
 
 // MARK: - Platform Helpers for Advanced Desktop Interactions
 

@@ -410,7 +410,7 @@ func (h *Hub) AssertVaultPasskey(ctx context.Context, actorKind, botID, callerPr
 		return vault.PasskeyAssertResponse{}, vault.ErrExternalDisabled
 	}
 	actorLabel := formatVaultActorLabel(actorKind, botID, callerProcess, callerCwd)
-	res, err := svc.AssertPasskey(req, strings.TrimSpace(botID), actorKind, actorLabel, callerCwd, isOwner)
+	res, err := svc.AssertPasskeyForCaller(req, strings.TrimSpace(botID), actorKind, actorLabel, callerCwd, isOwner)
 	if err != nil {
 		return vault.PasskeyAssertResponse{}, err
 	}
