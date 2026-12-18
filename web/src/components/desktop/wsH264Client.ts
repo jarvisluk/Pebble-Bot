@@ -1249,7 +1249,7 @@ export function connectDesktopV1VideoWs(opts: DesktopV1VideoWsOpts): DesktopVide
               canvas.width = bmp.width;
               canvas.height = bmp.height;
             }
-            canvas.getContext('2d')?.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+            get2dCtx(canvas)?.drawImage(bmp, 0, 0, canvas.width, canvas.height);
           }
           setResLabel(`${bmp.width}×${bmp.height}`);
           bmp.close();

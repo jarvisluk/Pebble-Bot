@@ -847,11 +847,47 @@ function timelineKindRank(kind: RawTimelineEntry['kind']): number {
   return 2;
 }
 
-export function buildLinearTimeline(liveTurn: LiveTurnState): LinearTimelineItem[] {
-  const raw: RawTimelineEntry[] = [];
-  const archivedIdxBySeq = new Map<number, number>();
+function compareRawTimelineEntries(
+  a: RawTimelineEntry,
+  b: RawTimelineEntry,
+  useOrderSort: boolean,
+  maxOrder: number
+): number {
+  if (useOrderSort) {
+    const ao = a.order > 0 ? a.order : maxOrder + 1;
+    const bo = b.order > 0 ? b.order : maxOrder + 1;
+    if (ao !== bo) return ao - bo;
+  } else {
+    const aAct = a.isActive ? 1 : 0;
+    const bAct = b.isActive ? 1 : 0;
+    if (aAct !== bAct) return aAct - bAct;
+  }
+  if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+  const aRank = timelineKindRank(a.kind);
+  const bRank = timelineKindRank(b.kind);
+  if (aRank !== bRank) return aRank - bRank;
+  return a.seq - b.seq;
+}
 
-  for (let i = 0; i < liveTurn.segments.length; i += 1) {
+function makeUniqueTimelineId(usedIds: Set<string>, base: string): string {
+  if (!usedIds.has(base)) {
+    usedIds.add(base);
+    return base;
+  }
+  let n = 2;
+  while (usedIds.has(`${base}-${n}`)) n += 1;
+  const unique = `${base}-${n}`;
+  usedIds.add(unique);
+  return unique;
+}
+
+export function buildLinearTimeline(liveTurn: LiveTurnState): LinearTimelineItem[] {
+  const segLen = liveTurn.segments.length;
+  const stepLen = liveTurn.steps.length;
+  const raw: RawTimelineEntry[] = [];
+  let archivedIdxBySeq: Map<number, number> | null = null;
+
+  for (let i = 0; i < segLen; i += 1) {
     const seg = liveTurn.segments[i];
     const text = seg.text.trim();
     if (!text) continue;
@@ -865,12 +901,14 @@ export function buildLinearTimeline(liveTurn: LiveTurnState): LinearTimelineItem
       isActive: false,
     });
     if (seg.seq > 0) {
+      if (!archivedIdxBySeq) archivedIdxBySeq = new Map<number, number>();
       archivedIdxBySeq.set(seg.seq, idx);
     }
   }
 
+  const segRawCount = raw.length;
   const activeText = liveTurn.interimText.trim();
-  const fallbackText = !activeText && raw.length === 0 ? liveTurn.text.trim() : '';
+  const fallbackText = !activeText && segRawCount === 0 ? liveTurn.text.trim() : '';
   const tailText = activeText || fallbackText;
   const tailKind: '' | 'prose' | 'thought' = activeText
     ? liveTurn.interimKind || 'prose'
@@ -878,9 +916,11 @@ export function buildLinearTimeline(liveTurn: LiveTurnState): LinearTimelineItem
       ? 'prose'
       : '';
 
+  let pendingTailEntry: RawTimelineEntry | null = null;
   if (tailText && tailKind) {
     const tailOrder = posNum(liveTurn.interimOrder) ?? 0;
-    const existingIdx = liveTurn.segmentSeq > 0 ? archivedIdxBySeq.get(liveTurn.segmentSeq) : undefined;
+    const existingIdx =
+      liveTurn.segmentSeq > 0 && archivedIdxBySeq ? archivedIdxBySeq.get(liveTurn.segmentSeq) : undefined;
     if (existingIdx !== undefined) {
       const prev = raw[existingIdx];
       if (prev.kind !== 'tool' && tailText.length >= prev.text.length) {
@@ -893,25 +933,25 @@ export function buildLinearTimeline(liveTurn: LiveTurnState): LinearTimelineItem
         };
       }
     } else {
-      const lastSeg = raw.length > 0 ? raw[raw.length - 1] : undefined;
+      const lastSeg = segRawCount > 0 ? raw[segRawCount - 1] : undefined;
       const isDuplicateTail = Boolean(
         lastSeg && lastSeg.kind !== 'tool' && lastSeg.kind === tailKind && lastSeg.text === tailText
       );
       if (!isDuplicateTail) {
-        const tailSeq = liveTurn.segmentSeq > 0 ? liveTurn.segmentSeq : raw.length + 1;
-        raw.push({
+        const tailSeq = liveTurn.segmentSeq > 0 ? liveTurn.segmentSeq : segRawCount + 1;
+        pendingTailEntry = {
           kind: tailKind,
           seq: tailSeq,
           order: tailOrder,
           createdAt: liveTurn.startedAt || 0,
           text: tailText,
           isActive: true,
-        });
+        };
       }
     }
   }
 
-  for (let i = 0; i < liveTurn.steps.length; i += 1) {
+  for (let i = 0; i < stepLen; i += 1) {
     const step = liveTurn.steps[i];
     if (!step.tool.trim()) continue;
     raw.push({
@@ -924,11 +964,42 @@ export function buildLinearTimeline(liveTurn: LiveTurnState): LinearTimelineItem
     });
   }
 
-  if (raw.length === 0) return [];
+  if (pendingTailEntry) {
+    raw.push(pendingTailEntry);
+  }
+
+  const rawLen = raw.length;
+  if (rawLen === 0) return [];
+  if (rawLen === 1) {
+    const entry = raw[0];
+    if (entry.kind === 'tool') {
+      return [
+        {
+          id: `tool-${entry.seq}`,
+          kind: 'tool_burst',
+          order: entry.order,
+          createdAt: entry.createdAt,
+          steps: [entry.step],
+        },
+      ];
+    }
+    return [
+      {
+        id: `${entry.kind}-${entry.seq}`,
+        kind: entry.kind,
+        seq: entry.seq,
+        order: entry.order,
+        createdAt: entry.createdAt,
+        text: entry.text,
+        isActive: entry.isActive,
+      },
+    ];
+  }
 
   let maxOrder = 0;
   let allNonActiveOrdered = true;
-  for (const entry of raw) {
+  for (let i = 0; i < rawLen; i += 1) {
+    const entry = raw[i];
     if (entry.order > maxOrder) maxOrder = entry.order;
     if (!entry.isActive && entry.order <= 0) {
       allNonActiveOrdered = false;
@@ -936,45 +1007,66 @@ export function buildLinearTimeline(liveTurn: LiveTurnState): LinearTimelineItem
   }
 
   const useOrderSort = allNonActiveOrdered && maxOrder > 0;
-  raw.sort((a, b) => {
-    if (useOrderSort) {
-      const ao = a.order > 0 ? a.order : maxOrder + 1;
-      const bo = b.order > 0 ? b.order : maxOrder + 1;
-      if (ao !== bo) return ao - bo;
-    } else {
-      const aAct = a.isActive ? 1 : 0;
-      const bAct = b.isActive ? 1 : 0;
-      if (aAct !== bAct) return aAct - bAct;
+  let alreadySorted = true;
+  if (useOrderSort) {
+    let prevAo = raw[0].order > 0 ? raw[0].order : maxOrder + 1;
+    for (let i = 1; i < rawLen; i += 1) {
+      const ao = raw[i].order > 0 ? raw[i].order : maxOrder + 1;
+      if (ao < prevAo) {
+        alreadySorted = false;
+        break;
+      }
+      if (ao === prevAo && compareRawTimelineEntries(raw[i - 1], raw[i], true, maxOrder) > 0) {
+        alreadySorted = false;
+        break;
+      }
+      prevAo = ao;
     }
-    if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
-    const aRank = timelineKindRank(a.kind);
-    const bRank = timelineKindRank(b.kind);
-    if (aRank !== bRank) return aRank - bRank;
-    return a.seq - b.seq;
-  });
+    if (!alreadySorted) {
+      raw.sort((a, b) => {
+        const ao = a.order > 0 ? a.order : maxOrder + 1;
+        const bo = b.order > 0 ? b.order : maxOrder + 1;
+        if (ao !== bo) return ao - bo;
+        if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+        const aRank = a.kind === 'thought' ? 0 : a.kind === 'tool' ? 1 : 2;
+        const bRank = b.kind === 'thought' ? 0 : b.kind === 'tool' ? 1 : 2;
+        if (aRank !== bRank) return aRank - bRank;
+        return a.seq - b.seq;
+      });
+    }
+  } else {
+    for (let i = 1; i < rawLen; i += 1) {
+      if (compareRawTimelineEntries(raw[i - 1], raw[i], false, maxOrder) > 0) {
+        alreadySorted = false;
+        break;
+      }
+    }
+    if (!alreadySorted) {
+      raw.sort((a, b) => {
+        const aAct = a.isActive ? 1 : 0;
+        const bAct = b.isActive ? 1 : 0;
+        if (aAct !== bAct) return aAct - bAct;
+        if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
+        const aRank = a.kind === 'thought' ? 0 : a.kind === 'tool' ? 1 : 2;
+        const bRank = b.kind === 'thought' ? 0 : b.kind === 'tool' ? 1 : 2;
+        if (aRank !== bRank) return aRank - bRank;
+        return a.seq - b.seq;
+      });
+    }
+  }
 
   const out: LinearTimelineItem[] = [];
   const usedIds = new Set<string>();
-  const makeUniqueId = (base: string): string => {
-    if (!usedIds.has(base)) {
-      usedIds.add(base);
-      return base;
-    }
-    let n = 2;
-    while (usedIds.has(`${base}-${n}`)) n += 1;
-    const unique = `${base}-${n}`;
-    usedIds.add(unique);
-    return unique;
-  };
 
-  for (const entry of raw) {
+  for (let i = 0; i < rawLen; i += 1) {
+    const entry = raw[i];
     if (entry.kind === 'tool') {
       const prev = out[out.length - 1];
       if (prev && prev.kind === 'tool_burst') {
         prev.steps.push(entry.step);
       } else {
         out.push({
-          id: makeUniqueId(`tool-${entry.seq}`),
+          id: makeUniqueTimelineId(usedIds, `tool-${entry.seq}`),
           kind: 'tool_burst',
           order: entry.order,
           createdAt: entry.createdAt,
@@ -984,7 +1076,7 @@ export function buildLinearTimeline(liveTurn: LiveTurnState): LinearTimelineItem
       continue;
     }
     out.push({
-      id: makeUniqueId(`${entry.kind}-${entry.seq}`),
+      id: makeUniqueTimelineId(usedIds, `${entry.kind}-${entry.seq}`),
       kind: entry.kind,
       seq: entry.seq,
       order: entry.order,
@@ -1001,7 +1093,20 @@ export function visibleLiveTimelineItems(
   items: LinearTimelineItem[],
   expanded: boolean
 ): LinearTimelineItem[] {
-  if (expanded || items.length === 0) return items;
+  if (expanded || items.length <= 1) return items;
   const lastIdx = items.length - 1;
-  return items.filter((item, idx) => item.kind === 'prose' || idx === lastIdx);
+  let allVisible = true;
+  for (let i = 0; i < lastIdx; i += 1) {
+    if (items[i].kind !== 'prose') {
+      allVisible = false;
+      break;
+    }
+  }
+  if (allVisible) return items;
+  const out: LinearTimelineItem[] = [];
+  for (let i = 0; i < lastIdx; i += 1) {
+    if (items[i].kind === 'prose') out.push(items[i]);
+  }
+  out.push(items[lastIdx]);
+  return out;
 }

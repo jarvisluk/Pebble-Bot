@@ -299,11 +299,65 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
     return { x: 0, y: 0, w: 1440, h: 900 };
   }, [frameRef, hostStatusRef]);
 
+  const cachedCanvasRectRef = useRef<{
+    el: HTMLCanvasElement;
+    rect: DOMRect;
+    vpScale: number;
+    vpX: number;
+    vpY: number;
+    at: number;
+  } | null>(null);
+
+  useEffect(() => {
+    const invalidate = () => {
+      cachedCanvasRectRef.current = null;
+    };
+    window.addEventListener('resize', invalidate, { passive: true });
+    window.addEventListener('scroll', invalidate, { passive: true, capture: true });
+    let ro: ResizeObserver | null = null;
+    const el = canvasRef.current;
+    if (el && typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(invalidate);
+      ro.observe(el);
+    }
+    return () => {
+      window.removeEventListener('resize', invalidate);
+      window.removeEventListener('scroll', invalidate, true);
+      ro?.disconnect();
+      cachedCanvasRectRef.current = null;
+    };
+  }, [canvasRef]);
+
+  const getCanvasRect = useCallback(
+    (el: HTMLCanvasElement): DOMRect => {
+      const now = performance.now();
+      const vp = viewportRef?.current;
+      const vpScale = vp ? vp.scale : 1;
+      const vpX = vp ? vp.offsetX : 0;
+      const vpY = vp ? vp.offsetY : 0;
+      const cached = cachedCanvasRectRef.current;
+      if (
+        cached &&
+        cached.el === el &&
+        cached.vpScale === vpScale &&
+        cached.vpX === vpX &&
+        cached.vpY === vpY &&
+        now - cached.at < 100
+      ) {
+        return cached.rect;
+      }
+      const rect = el.getBoundingClientRect();
+      cachedCanvasRectRef.current = { el, rect, vpScale, vpX, vpY, at: now };
+      return rect;
+    },
+    [viewportRef]
+  );
+
   const mapClientPoint = useCallback(
     (clientX: number, clientY: number, clamp = false): MappedDesktopPoint | null => {
       const el = canvasRef.current;
       if (!el) return null;
-      const r = el.getBoundingClientRect();
+      const r = getCanvasRect(el);
       if (!r.width || !r.height) return null;
       const dm = controlRef.current.displayMetricsRef.current;
       const mw = frameRef.current?.imageWidth || el.width || dm?.pixelWidth || dm?.logicalWidth || 0;
@@ -324,7 +378,7 @@ export function useDesktopInput(opts: UseDesktopInputOpts) {
       const b = resolveLogicalBounds();
       return { nx, ny, x: b.x + nx * b.w, y: b.y + ny * b.h };
     },
-    [canvasRef, frameRef, resolveLogicalBounds]
+    [canvasRef, frameRef, getCanvasRect, resolveLogicalBounds]
   );
 
   const releaseHeldButtons = useCallback(

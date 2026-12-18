@@ -4,6 +4,56 @@ const MAX_RANGES = 400;
 const SKIP_SELECTOR = '.stamp, .foot, .code-h, .agent-reply-tool, .ctx-rot-divider';
 interface HighlightRegistryLike { set(name: string, value: unknown): void; delete(name: string): void; }
 function registry(): HighlightRegistryLike | null { const css = (globalThis as { CSS?: { highlights?: HighlightRegistryLike; } }).CSS; const Ctor = (globalThis as { Highlight?: unknown; }).Highlight; return css?.highlights && typeof Ctor === 'function' ? css.highlights : null; }
+const SHOW_ELEMENT_OR_TEXT = 5; // NodeFilter.SHOW_ELEMENT (1) | NodeFilter.SHOW_TEXT (4)
+const FILTER_ACCEPT = 1;
+const FILTER_REJECT = 2;
+const FILTER_SKIP = 3;
+
+export interface SearchHighlightSpan<TNode = Node> {
+  node: TNode;
+  start: number;
+  end: number;
+}
+
+export function collectSearchHighlightSpans(
+  root: Node,
+  normalizedQuery: string,
+  maxRanges = MAX_RANGES,
+  doc: Pick<Document, 'createTreeWalker'> = document
+): SearchHighlightSpan<Node>[] {
+  const qLen = normalizedQuery.length;
+  if (qLen === 0 || maxRanges <= 0) return [];
+  const matches: Array<{ node: Node; lower: string; firstIdx: number }> = [];
+  const walker = doc.createTreeWalker(root, SHOW_ELEMENT_OR_TEXT, {
+    acceptNode(node: Node): number {
+      if (node.nodeType === 1) {
+        return (node as Element).matches(SKIP_SELECTOR) ? FILTER_REJECT : FILTER_SKIP;
+      }
+      const val = node.nodeValue;
+      return val && val.length >= qLen ? FILTER_ACCEPT : FILTER_SKIP;
+    },
+  });
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const val = node.nodeValue;
+    if (!val || val.length < qLen) continue;
+    const lower = val.toLowerCase();
+    const firstIdx = lower.indexOf(normalizedQuery);
+    if (firstIdx >= 0) {
+      matches.push({ node, lower, firstIdx });
+    }
+  }
+  const spans: SearchHighlightSpan<Node>[] = [];
+  for (let i = matches.length - 1; i >= 0 && spans.length < maxRanges; i -= 1) {
+    const { node, lower, firstIdx } = matches[i];
+    let idx = firstIdx;
+    while (idx >= 0 && spans.length < maxRanges) {
+      spans.push({ node, start: idx, end: idx + qLen });
+      idx = lower.indexOf(normalizedQuery, idx + qLen);
+    }
+  }
+  return spans;
+}
+
 export function useSearchHighlight(
   rootRef: React.RefObject<HTMLElement | null>, query: string, deps: unknown[]
 ): void {
@@ -22,28 +72,14 @@ export function useSearchHighlight(
     let raf = 0;
     const timer = window.setTimeout(() => {
       raf = window.requestAnimationFrame(() => {
-        const nodes: Node[] = [];
-        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-          const val = node.nodeValue;
-          if (val && val.length >= q.length && val.toLowerCase().includes(q)) {
-            nodes.push(node);
-          }
-        }
-        const ranges: Range[] = [];
-        for (let i = nodes.length - 1; i >= 0 && ranges.length < MAX_RANGES; i--) {
-          const node = nodes[i];
-          const parent = node.parentElement;
-          if (!parent || parent.closest(SKIP_SELECTOR)) continue;
-          const text = node.nodeValue!.toLowerCase();
-          let idx = text.indexOf(q);
-          while (idx >= 0 && ranges.length < MAX_RANGES) {
-            const r = document.createRange();
-            r.setStart(node, idx);
-            r.setEnd(node, idx + q.length);
-            ranges.push(r);
-            idx = text.indexOf(q, idx + q.length);
-          }
+        const spans = collectSearchHighlightSpans(root, q, MAX_RANGES);
+        const ranges: Range[] = new Array(spans.length);
+        for (let i = 0; i < spans.length; i += 1) {
+          const s = spans[i];
+          const r = document.createRange();
+          r.setStart(s.node, s.start);
+          r.setEnd(s.node, s.end);
+          ranges[i] = r;
         }
         const Ctor = (globalThis as unknown as { Highlight: new (...r: Range[]) => unknown; }).Highlight;
         reg.set(HIGHLIGHT_NAME, new Ctor(...ranges));
