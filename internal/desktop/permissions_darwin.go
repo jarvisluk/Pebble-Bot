@@ -69,7 +69,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -101,8 +100,6 @@ type macAppBundleInfo struct {
 }
 
 var (
-	reCFBundleIDPlist    = regexp.MustCompile(`(?s)<key>\s*CFBundleIdentifier\s*</key>\s*<string>\s*([A-Za-z0-9._-]+)\s*</string>`)
-	reSafeBundleID       = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 	currentMacBundleOnce sync.Once
 	currentMacBundleInfo macAppBundleInfo
 	macPermProbeCache    struct {
@@ -184,16 +181,78 @@ func sessionPromptCount(id string) int {
 	}
 	return macPermPromptState.counts[id]
 }
+func isSafeBundleIDByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
+}
+
+func isSafeBundleID(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if !isSafeBundleIDByte(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isPlistSpaceByte(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'
+}
+
 func parseBundleIDFromInfoPlist(raw []byte) string {
-	m := reCFBundleIDPlist.FindSubmatch(raw)
-	if len(m) < 2 {
-		return ""
+	pos := 0
+	for {
+		rel := bytes.Index(raw[pos:], []byte("<key>"))
+		if rel < 0 {
+			return ""
+		}
+		i := pos + rel + len("<key>")
+		for i < len(raw) && isPlistSpaceByte(raw[i]) {
+			i++
+		}
+		if !bytes.HasPrefix(raw[i:], []byte("CFBundleIdentifier")) {
+			pos = i
+			continue
+		}
+		i += len("CFBundleIdentifier")
+		for i < len(raw) && isPlistSpaceByte(raw[i]) {
+			i++
+		}
+		if !bytes.HasPrefix(raw[i:], []byte("</key>")) {
+			pos = i
+			continue
+		}
+		i += len("</key>")
+		for i < len(raw) && isPlistSpaceByte(raw[i]) {
+			i++
+		}
+		if !bytes.HasPrefix(raw[i:], []byte("<string>")) {
+			pos = i
+			continue
+		}
+		i += len("<string>")
+		for i < len(raw) && isPlistSpaceByte(raw[i]) {
+			i++
+		}
+		valStart := i
+		for i < len(raw) && isSafeBundleIDByte(raw[i]) {
+			i++
+		}
+		valEnd := i
+		if valEnd == valStart {
+			pos = i
+			continue
+		}
+		for i < len(raw) && isPlistSpaceByte(raw[i]) {
+			i++
+		}
+		if bytes.HasPrefix(raw[i:], []byte("</string>")) {
+			return string(raw[valStart:valEnd])
+		}
+		pos = valEnd
 	}
-	id := strings.TrimSpace(string(m[1]))
-	if !reSafeBundleID.MatchString(id) {
-		return ""
-	}
-	return id
 }
 func isTranslocatedOrReadOnlyVolumePath(p string) bool {
 	if p == "" {
@@ -572,7 +631,7 @@ func resetMacTCCService(ctx context.Context, id string) bool {
 	if bundleID == "" {
 		bundleID = defaultMacAppBundleID
 	}
-	if !reSafeBundleID.MatchString(bundleID) {
+	if !isSafeBundleID(bundleID) {
 		return false
 	}
 	var services []string

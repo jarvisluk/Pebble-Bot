@@ -1,7 +1,6 @@
 package push
 
 import (
-	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -9,9 +8,6 @@ import (
 
 const maxPreviewInputBytes, maxLatexInputRunes, maxLatexDepth, maxLatexOutputBytes = 8192, 2048, 16, 4096
 
-var mdFenceRe, mdMathBlockRe, mdImageRe, mdLinkRe, mdAutoLinkRe, mdBrRe, mdSafeBlockTag, mdSafeInlineTag, mdTableSepRe, mdHeadingRe, mdQuoteRe = regexp.MustCompile("(?s)(?:```|~~~)[^\n]*\n?.*?(?:```|~~~)"), regexp.MustCompile(`(?s)\$\$(.*?)\$\$`), regexp.MustCompile(`!\[([^\]]*)\]\([^)\s]+(?:\s+"[^"]*")?\)`), regexp.MustCompile(`\[([^\]]+)\]\([^)\s]+(?:\s+"[^"]*")?\)`), regexp.MustCompile(`<(https?://[^>\s]+|mailto:[^>\s]+)>`), regexp.MustCompile(`(?i)<br\s*/?>`), regexp.MustCompile(`(?i)</?(?:details|summary)(?:\s+open)?>`), regexp.MustCompile(`(?i)</?(?:sup|sub|kbd|u|s|del|b|strong|i|em|code|mark)>`), regexp.MustCompile(`^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$`), regexp.MustCompile(`^\s{0,3}#{1,6}\s+`), regexp.MustCompile(`^\s*(?:>\s*)+`)
-var mdTaskRe, mdListRe, mdRuleRe, mdFootnoteDefRe, mdFootnoteRefRe, mdInlineCodeRe, mdBoldItalicRe, mdBoldRe, mdStrikeRe, mdItalicStarRe, mdItalicUnderRe, mdInlineMathRe = regexp.MustCompile(`^\s*[-*+]\s+\[[xX ]\]\s+`), regexp.MustCompile(`^\s*(?:[-*+]|\d+[.)])\s+`), regexp.MustCompile(`^\s*(?:[-*_]\s*){3,}$`), regexp.MustCompile(`^\s*\[\^([^\]]+)\]:\s*`), regexp.MustCompile(`\[\^([^\]]+)\]`), regexp.MustCompile("`+([^`]+)`+"), regexp.MustCompile(`\*\*\*([^*\n]+)\*\*\*|___([^_\n]+)___`), regexp.MustCompile(`\*\*([^*\n]+)\*\*|__([^_\n]+)__`), regexp.MustCompile(`~~([^~\n]+)~~`), regexp.MustCompile(`\*([^*\n]+)\*`), regexp.MustCompile(`(^|[^\pL\pN_])_([^_\n]+?)_([^\pL\pN_]|$)`), regexp.MustCompile(`\$([^\s$][^$\n]*?[^\s$]|[^\s$])\$`)
-var mdEscapeRe = regexp.MustCompile("\\\\([\\\\`*_{}\\[\\]()#+\\-.!|>~$])")
 var latexPlainMap = map[string]string{"sum": "∑", "prod": "∏", "int": "∫", "oint": "∮", "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "epsilon": "ε", "varepsilon": "ε", "zeta": "ζ", "eta": "η", "theta": "θ", "vartheta": "ϑ", "iota": "ι", "kappa": "κ", "lambda": "λ", "mu": "μ", "nu": "ν", "xi": "ξ", "pi": "π", "rho": "ρ", "sigma": "σ", "tau": "τ", "upsilon": "υ", "phi": "φ", "varphi": "φ", "chi": "χ", "psi": "ψ", "omega": "ω", "Gamma": "Γ", "Delta": "Δ", "Theta": "Θ", "Lambda": "Λ", "Xi": "Ξ", "Pi": "Π", "Sigma": "Σ", "Phi": "Φ", "Psi": "Ψ", "Omega": "Ω", "leq": "≤", "le": "≤", "geq": "≥", "ge": "≥", "neq": "≠", "ne": "≠", "approx": "≈", "equiv": "≡", "sim": "∼", "simeq": "≃", "propto": "∝", "times": "×", "div": "÷", "cdot": "·", "pm": "±", "mp": "∓", "ast": "∗", "star": "⋆", "infty": "∞", "partial": "∂", "nabla": "∇", "forall": "∀", "exists": "∃", "in": "∈", "notin": "∉", "ni": "∋", "subset": "⊂", "subseteq": "⊆", "supset": "⊃", "supseteq": "⊇", "cup": "∪", "cap": "∩", "emptyset": "∅", "varnothing": "∅", "to": "→", "rightarrow": "→", "leftarrow": "←", "leftrightarrow": "↔", "Rightarrow": "⇒", "Leftarrow": "⇐", "Leftrightarrow": "⇔", "mapsto": "↦", "land": "∧", "lor": "∨", "lnot": "¬", "neg": "¬", "therefore": "∴", "because": "∵", "dots": "…", "ldots": "…", "cdots": "⋯", "vdots": "⋮", "angle": "∠", "degree": "°", "circ": "∘", "prime": "′", "quad": " ", "qquad": " ", ",": " ", ";": " ", ":": " ", "!": ""}
 
 func truncateUTF8Bytes(s string, maxBytes int) string {
@@ -310,6 +306,823 @@ func stripMDListPrefix(s string) string {
 	return s[i:]
 }
 
+func findNextFence(s string, from int) int {
+	n := len(s)
+	for i := from; i+2 < n; i++ {
+		if (s[i] == '`' && s[i+1] == '`' && s[i+2] == '`') ||
+			(s[i] == '~' && s[i+1] == '~' && s[i+2] == '~') {
+			return i
+		}
+	}
+	return -1
+}
+
+// stripMDFences matches (?s)(?:```|~~~)[^\n]*\n?.*?(?:```|~~~) -> " [Code] ".
+func stripMDFences(s string) string {
+	start := findNextFence(s, 0)
+	if start < 0 {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	for start >= 0 {
+		after := start + 3
+		for after < len(s) && s[after] != '\n' {
+			after++
+		}
+		if after < len(s) && s[after] == '\n' {
+			after++
+		}
+		closeIdx := findNextFence(s, after)
+		if closeIdx < 0 {
+			break
+		}
+		if b.Len() == 0 {
+			b.Grow(len(s))
+		}
+		b.WriteString(s[last:start])
+		b.WriteString(" [Code] ")
+		last = closeIdx + 3
+		start = findNextFence(s, last)
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// stripMDMathBlocks matches (?s)\$\$(.*?)\$\$.
+func stripMDMathBlocks(s string) string {
+	idx := strings.Index(s, "$$")
+	if idx < 0 {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	for idx >= 0 {
+		closeRel := strings.Index(s[idx+2:], "$$")
+		if closeRel < 0 {
+			break
+		}
+		closeIdx := idx + 2 + closeRel
+		if b.Len() == 0 {
+			b.Grow(len(s))
+		}
+		b.WriteString(s[last:idx])
+		inner := strings.TrimSpace(s[idx+2 : closeIdx])
+		if inner == "" {
+			b.WriteString(" [Formula] ")
+		} else {
+			b.WriteByte(' ')
+			b.WriteString(latexToPlain(inner))
+			b.WriteByte(' ')
+		}
+		last = closeIdx + 2
+		nextRel := strings.Index(s[last:], "$$")
+		if nextRel < 0 {
+			break
+		}
+		idx = last + nextRel
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// isMDTableSepLine matches ^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$ on a trimmed line.
+func isMDTableSepLine(s string) bool {
+	if s == "" {
+		return false
+	}
+	if s[0] == '|' {
+		s = s[1:]
+	}
+	if len(s) > 0 && s[len(s)-1] == '|' {
+		s = s[:len(s)-1]
+	}
+	cells := 0
+	for {
+		cell, rest, hasPipe := strings.Cut(s, "|")
+		// Trim RE2 spaces around cell.
+		i, j := 0, len(cell)
+		for i < j && isRE2Space(cell[i]) {
+			i++
+		}
+		for j > i && isRE2Space(cell[j-1]) {
+			j--
+		}
+		c := cell[i:j]
+		if len(c) < 3 {
+			return false
+		}
+		if c[0] == ':' {
+			c = c[1:]
+		}
+		if len(c) > 0 && c[len(c)-1] == ':' {
+			c = c[:len(c)-1]
+		}
+		if len(c) < 3 {
+			return false
+		}
+		for k := 0; k < len(c); k++ {
+			if c[k] != '-' {
+				return false
+			}
+		}
+		cells++
+		if !hasPipe {
+			break
+		}
+		s = rest
+	}
+	return cells >= 2
+}
+
+// isMDRuleLine matches ^\s*(?:[-*_]\s*){3,}$ on a trimmed line.
+func isMDRuleLine(s string) bool {
+	count := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '-' || c == '*' || c == '_' {
+			count++
+		} else if !isRE2Space(c) {
+			return false
+		}
+	}
+	return count >= 3
+}
+
+// stripMDFootnoteDefPrefix matches ^\s*\[\^([^\]]+)\]:\s* -> "[$1] ".
+func stripMDFootnoteDefPrefix(s string) string {
+	i, n := 0, len(s)
+	for i < n && isRE2Space(s[i]) {
+		i++
+	}
+	if i+3 >= n || s[i] != '[' || s[i+1] != '^' {
+		return s
+	}
+	rb := strings.IndexByte(s[i+2:], ']')
+	if rb <= 0 {
+		return s
+	}
+	idEnd := i + 2 + rb
+	if idEnd+1 >= n || s[idEnd+1] != ':' {
+		return s
+	}
+	rest := idEnd + 2
+	for rest < n && isRE2Space(s[rest]) {
+		rest++
+	}
+	return "[" + s[i+2:idEnd] + "] " + s[rest:]
+}
+
+func equalASCIIFoldPush(a, lowerB string) bool {
+	if len(a) != len(lowerB) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		c := a[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lowerB[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafeInlineTagName(name string) bool {
+	switch len(name) {
+	case 1:
+		c := name[0] | 0x20
+		return c == 'u' || c == 's' || c == 'b' || c == 'i'
+	case 2:
+		return equalASCIIFoldPush(name, "em")
+	case 3:
+		return equalASCIIFoldPush(name, "sup") || equalASCIIFoldPush(name, "sub") || equalASCIIFoldPush(name, "kbd") || equalASCIIFoldPush(name, "del")
+	case 4:
+		return equalASCIIFoldPush(name, "code") || equalASCIIFoldPush(name, "mark")
+	case 6:
+		return equalASCIIFoldPush(name, "strong")
+	default:
+		return false
+	}
+}
+
+// stripMDHTMLAndAutoLinks handles mdBrRe, mdSafeBlockTag, mdSafeInlineTag, and mdAutoLinkRe in one pass.
+func stripMDHTMLAndAutoLinks(s string) string {
+	pos := strings.IndexByte(s, '<')
+	if pos < 0 {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	n := len(s)
+	for pos >= 0 {
+		gtRel := strings.IndexByte(s[pos+1:], '>')
+		if gtRel < 0 {
+			break
+		}
+		gt := pos + 1 + gtRel
+		inner := s[pos+1 : gt]
+		replaced := false
+		rep := ""
+
+		// 1. (?i)<br\s*/?>
+		if len(inner) >= 2 && (inner[0] == 'b' || inner[0] == 'B') && (inner[1] == 'r' || inner[1] == 'R') {
+			k := 2
+			for k < len(inner) && isRE2Space(inner[k]) {
+				k++
+			}
+			if k == len(inner) || (k == len(inner)-1 && inner[k] == '/') {
+				replaced, rep = true, " "
+			}
+		}
+		// 2. (?i)</?(?:details|summary)(?:\s+open)?> or safe inline tags
+		if !replaced && len(inner) >= 1 {
+			t := inner
+			if t[0] == '/' {
+				t = t[1:]
+			}
+			if isSafeInlineTagName(t) {
+				replaced, rep = true, ""
+			} else if len(t) >= 7 {
+				tagName := t
+				rest := ""
+				for k := 0; k < len(t); k++ {
+					if isRE2Space(t[k]) {
+						tagName = t[:k]
+						rest = t[k:]
+						break
+					}
+				}
+				if equalASCIIFoldPush(tagName, "details") || equalASCIIFoldPush(tagName, "summary") {
+					if rest == "" {
+						replaced, rep = true, " "
+					} else {
+						k := 0
+						for k < len(rest) && isRE2Space(rest[k]) {
+							k++
+						}
+						if equalASCIIFoldPush(rest[k:], "open") {
+							replaced, rep = true, " "
+						}
+					}
+				}
+			}
+		}
+		// 3. <(https?://[^>\s]+|mailto:[^>\s]+)>
+		if !replaced && (strings.HasPrefix(inner, "https://") || strings.HasPrefix(inner, "http://") || strings.HasPrefix(inner, "mailto:")) {
+			hasSpace := false
+			for k := 0; k < len(inner); k++ {
+				if isRE2Space(inner[k]) {
+					hasSpace = true
+					break
+				}
+			}
+			if !hasSpace {
+				prefixLen := 7
+				if strings.HasPrefix(inner, "https://") {
+					prefixLen = 8
+				}
+				if len(inner) > prefixLen {
+					replaced, rep = true, inner
+				}
+			}
+		}
+
+		if replaced {
+			if b.Len() == 0 {
+				b.Grow(n)
+			}
+			b.WriteString(s[last:pos])
+			b.WriteString(rep)
+			last = gt + 1
+			nextRel := strings.IndexByte(s[last:], '<')
+			if nextRel < 0 {
+				break
+			}
+			pos = last + nextRel
+		} else {
+			nextRel := strings.IndexByte(s[pos+1:], '<')
+			if nextRel < 0 {
+				break
+			}
+			pos = pos + 1 + nextRel
+		}
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// matchMDLinkParen matches \([^)\s]+(?:\s+"[^"]*")?\) starting at s[openIdx] == '('.
+// Returns index right after ')' or -1 if no match.
+func matchMDLinkParen(s string, openIdx int) int {
+	n := len(s)
+	if openIdx >= n || s[openIdx] != '(' {
+		return -1
+	}
+	j := openIdx + 1
+	urlStart := j
+	for j < n && s[j] != ')' && !isRE2Space(s[j]) {
+		j++
+	}
+	if j == urlStart || j >= n {
+		return -1
+	}
+	if s[j] == ')' {
+		return j + 1
+	}
+	// Optional (?:\s+"[^"]*")
+	wsStart := j
+	for j < n && isRE2Space(s[j]) {
+		j++
+	}
+	if j == wsStart || j >= n || s[j] != '"' {
+		return -1
+	}
+	j++
+	for j < n && s[j] != '"' {
+		j++
+	}
+	if j >= n || s[j] != '"' {
+		return -1
+	}
+	j++
+	if j >= n || s[j] != ')' {
+		return -1
+	}
+	return j + 1
+}
+
+// stripMDImages matches !\[([^\]]*)\]\([^)\s]+(?:\s+"[^"]*")?\).
+func stripMDImages(s string) string {
+	pos := strings.Index(s, "![")
+	if pos < 0 {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	for pos >= 0 {
+		rbRel := strings.IndexByte(s[pos+2:], ']')
+		if rbRel < 0 {
+			break
+		}
+		rb := pos + 2 + rbRel
+		if end := matchMDLinkParen(s, rb+1); end > 0 {
+			if b.Len() == 0 {
+				b.Grow(len(s))
+			}
+			b.WriteString(s[last:pos])
+			if alt := strings.TrimSpace(s[pos+2 : rb]); alt != "" {
+				b.WriteString("[Image: ")
+				b.WriteString(alt)
+				b.WriteByte(']')
+			} else {
+				b.WriteString("[Image]")
+			}
+			last = end
+			nextRel := strings.Index(s[last:], "![")
+			if nextRel < 0 {
+				break
+			}
+			pos = last + nextRel
+		} else {
+			nextRel := strings.Index(s[pos+2:], "![")
+			if nextRel < 0 {
+				break
+			}
+			pos = pos + 2 + nextRel
+		}
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// stripMDLinks matches \[([^\]]+)\]\([^)\s]+(?:\s+"[^"]*")?\) -> "$1".
+func stripMDLinks(s string) string {
+	pos := strings.IndexByte(s, '[')
+	if pos < 0 {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	for pos >= 0 {
+		rbRel := strings.IndexByte(s[pos+1:], ']')
+		if rbRel < 0 {
+			break
+		}
+		rb := pos + 1 + rbRel
+		if rb > pos+1 {
+			if end := matchMDLinkParen(s, rb+1); end > 0 {
+				if b.Len() == 0 {
+					b.Grow(len(s))
+				}
+				b.WriteString(s[last:pos])
+				b.WriteString(s[pos+1 : rb])
+				last = end
+				nextRel := strings.IndexByte(s[last:], '[')
+				if nextRel < 0 {
+					break
+				}
+				pos = last + nextRel
+				continue
+			}
+		}
+		nextRel := strings.IndexByte(s[pos+1:], '[')
+		if nextRel < 0 {
+			break
+		}
+		pos = pos + 1 + nextRel
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// stripMDFootnoteRefs matches \[\^([^\]]+)\] -> "[$1]".
+func stripMDFootnoteRefs(s string) string {
+	pos := strings.Index(s, "[^")
+	if pos < 0 {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	for pos >= 0 {
+		rbRel := strings.IndexByte(s[pos+2:], ']')
+		if rbRel < 0 {
+			break
+		}
+		if rbRel > 0 {
+			rb := pos + 2 + rbRel
+			if b.Len() == 0 {
+				b.Grow(len(s))
+			}
+			b.WriteString(s[last:pos])
+			b.WriteByte('[')
+			b.WriteString(s[pos+2 : rb])
+			b.WriteByte(']')
+			last = rb + 1
+			nextRel := strings.Index(s[last:], "[^")
+			if nextRel < 0 {
+				break
+			}
+			pos = last + nextRel
+		} else {
+			nextRel := strings.Index(s[pos+2:], "[^")
+			if nextRel < 0 {
+				break
+			}
+			pos = pos + 2 + nextRel
+		}
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// stripMDInlineCode matches `+([^`]+)`+ -> "$1".
+func stripMDInlineCode(s string) string {
+	pos := strings.IndexByte(s, '`')
+	if pos < 0 {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	n := len(s)
+	for pos >= 0 {
+		j := pos
+		for j < n && s[j] == '`' {
+			j++
+		}
+		innerStart := j
+		for j < n && s[j] != '`' {
+			j++
+		}
+		innerEnd := j
+		if innerEnd > innerStart && j < n && s[j] == '`' {
+			for j < n && s[j] == '`' {
+				j++
+			}
+			if b.Len() == 0 {
+				b.Grow(n)
+			}
+			b.WriteString(s[last:pos])
+			b.WriteString(s[innerStart:innerEnd])
+			last = j
+			nextRel := strings.IndexByte(s[last:], '`')
+			if nextRel < 0 {
+				break
+			}
+			pos = last + nextRel
+		} else {
+			break
+		}
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// stripMDDelimSingle matches <ch*count>([^<ch>\n]+)<ch*count> -> "$1".
+func stripMDDelimSingle(s string, ch byte, count int) string {
+	n := len(s)
+	minLen := count*2 + 1
+	if n < minLen {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	for i := 0; i <= n-minLen; {
+		rel := strings.IndexByte(s[i:], ch)
+		if rel < 0 {
+			break
+		}
+		p := i + rel
+		if p+minLen > n {
+			break
+		}
+		ok := true
+		for k := 1; k < count; k++ {
+			if s[p+k] != ch {
+				ok = false
+				break
+			}
+		}
+		if !ok {
+			i = p + 1
+			continue
+		}
+		innerStart := p + count
+		j := innerStart
+		for j < n && s[j] != ch && s[j] != '\n' {
+			j++
+		}
+		if j > innerStart && j+count <= n {
+			closeOK := true
+			for k := 0; k < count; k++ {
+				if s[j+k] != ch {
+					closeOK = false
+					break
+				}
+			}
+			if closeOK {
+				if b.Len() == 0 {
+					b.Grow(n)
+				}
+				b.WriteString(s[last:p])
+				b.WriteString(s[innerStart:j])
+				last = j + count
+				i = last
+				continue
+			}
+		}
+		i = p + 1
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// stripMDDelimStarOrUnder matches (?:<*>{count}([^*\n]+)<*>{count}|<_>{count}([^_\n]+)<_>{count}).
+func stripMDDelimStarOrUnder(s string, count int) string {
+	n := len(s)
+	minLen := count*2 + 1
+	if n < minLen {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	for i := 0; i <= n-minLen; i++ {
+		ch := s[i]
+		if ch != '*' && ch != '_' {
+			continue
+		}
+		ok := true
+		for k := 1; k < count; k++ {
+			if s[i+k] != ch {
+				ok = false
+				break
+			}
+		}
+		if !ok {
+			continue
+		}
+		innerStart := i + count
+		j := innerStart
+		for j < n && s[j] != ch && s[j] != '\n' {
+			j++
+		}
+		if j > innerStart && j+count <= n {
+			closeOK := true
+			for k := 0; k < count; k++ {
+				if s[j+k] != ch {
+					closeOK = false
+					break
+				}
+			}
+			if closeOK {
+				if b.Len() == 0 {
+					b.Grow(n)
+				}
+				b.WriteString(s[last:i])
+				b.WriteString(s[innerStart:j])
+				last = j + count
+				i = last - 1
+			}
+		}
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+func isWordRunePush(r rune) bool {
+	if r < utf8.RuneSelf {
+		return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_'
+	}
+	return unicode.IsLetter(r) || unicode.IsNumber(r)
+}
+
+// stripMDItalicUnder matches (^|[^\pL\pN_])_([^_\n]+?)_([^\pL\pN_]|$) -> "$1$2$3".
+func stripMDItalicUnder(s string) string {
+	n := len(s)
+	if n < 3 {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	for i := 0; i < n; {
+		rel := strings.IndexByte(s[i:], '_')
+		if rel < 0 {
+			break
+		}
+		p := i + rel
+		// Check left boundary: start of string or non-[\pL\pN_].
+		leftOK := p == 0
+		if !leftOK {
+			r, _ := utf8.DecodeLastRuneInString(s[:p])
+			leftOK = !isWordRunePush(r)
+		}
+		if !leftOK {
+			i = p + 1
+			continue
+		}
+		// Find nearest closing '_' before '\n'.
+		j := p + 1
+		for j < n && s[j] != '_' && s[j] != '\n' {
+			j++
+		}
+		if j > p+1 && j < n && s[j] == '_' {
+			rightOK := j+1 == n
+			rightAdvance := 0
+			if !rightOK {
+				r, sz := utf8.DecodeRuneInString(s[j+1:])
+				if !isWordRunePush(r) {
+					rightOK = true
+					rightAdvance = sz
+				}
+			}
+			if rightOK {
+				if b.Len() == 0 {
+					b.Grow(n)
+				}
+				b.WriteString(s[last:p])
+				b.WriteString(s[p+1 : j])
+				last = j + 1
+				// Advance past the consumed right boundary character just like RE2's ([^\pL\pN_]|$).
+				i = j + 1 + rightAdvance
+				continue
+			}
+		}
+		i = p + 1
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// stripMDInlineMath matches \$([^\s$][^$\n]*?[^\s$]|[^\s$])\$.
+func stripMDInlineMath(s string) string {
+	pos := strings.IndexByte(s, '$')
+	if pos < 0 {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	n := len(s)
+	for pos >= 0 {
+		if pos+2 >= n {
+			break
+		}
+		first := s[pos+1]
+		if first == '$' || isRE2Space(first) {
+			nextRel := strings.IndexByte(s[pos+1:], '$')
+			if nextRel < 0 {
+				break
+			}
+			pos = pos + 1 + nextRel
+			continue
+		}
+		j := pos + 2
+		for j < n && s[j] != '$' && s[j] != '\n' {
+			j++
+		}
+		if j < n && s[j] == '$' && !isRE2Space(s[j-1]) {
+			if b.Len() == 0 {
+				b.Grow(n)
+			}
+			b.WriteString(s[last:pos])
+			b.WriteString(latexToPlain(s[pos+1 : j]))
+			last = j + 1
+			nextRel := strings.IndexByte(s[last:], '$')
+			if nextRel < 0 {
+				break
+			}
+			pos = last + nextRel
+		} else {
+			nextRel := strings.IndexByte(s[pos+1:], '$')
+			if nextRel < 0 {
+				break
+			}
+			pos = pos + 1 + nextRel
+		}
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+func isMDEscapableByte(c byte) bool {
+	switch c {
+	case '\\', '`', '*', '_', '{', '}', '[', ']', '(', ')', '#', '+', '-', '.', '!', '|', '>', '~', '$':
+		return true
+	default:
+		return false
+	}
+}
+
+// stripMDEscapes matches \\([\\`*_{}\[\]()#+\-.!|>~$]) -> "$1".
+func stripMDEscapes(s string) string {
+	pos := strings.IndexByte(s, '\\')
+	if pos < 0 {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	n := len(s)
+	for pos >= 0 && pos+1 < n {
+		if isMDEscapableByte(s[pos+1]) {
+			if b.Len() == 0 {
+				b.Grow(n)
+			}
+			b.WriteString(s[last:pos])
+			b.WriteByte(s[pos+1])
+			last = pos + 2
+			nextRel := strings.IndexByte(s[last:], '\\')
+			if nextRel < 0 {
+				break
+			}
+			pos = last + nextRel
+		} else {
+			nextRel := strings.IndexByte(s[pos+1:], '\\')
+			if nextRel < 0 {
+				break
+			}
+			pos = pos + 1 + nextRel
+		}
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
 func stripMarkdownForPreview(s string) string {
 	if s == "" {
 		return ""
@@ -322,16 +1135,10 @@ func stripMarkdownForPreview(s string) string {
 		s = strings.ReplaceAll(s, "\r\n", "\n")
 	}
 	if strings.Contains(s, "```") || strings.Contains(s, "~~~") {
-		s = mdFenceRe.ReplaceAllString(s, " [Code] ")
+		s = stripMDFences(s)
 	}
 	if strings.Contains(s, "$$") {
-		s = mdMathBlockRe.ReplaceAllStringFunc(s, func(m string) string {
-			inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(m, "$$"), "$$"))
-			if inner == "" {
-				return " [Formula] "
-			}
-			return " " + latexToPlain(inner) + " "
-		})
+		s = stripMDMathBlocks(s)
 	}
 	if strings.IndexByte(s, '\n') >= 0 || strings.ContainsAny(s, "#>-*|+[") {
 		var sb strings.Builder
@@ -341,12 +1148,12 @@ func stripMarkdownForPreview(s string) string {
 			line, next, hasNL := strings.Cut(rem, "\n")
 			trimmed := strings.TrimSpace(line)
 			if trimmed != "" {
-				if (strings.IndexByte(trimmed, '|') >= 0 && mdTableSepRe.MatchString(trimmed)) ||
-					((trimmed[0] == '-' || trimmed[0] == '*' || trimmed[0] == '_') && mdRuleRe.MatchString(trimmed)) {
+				if (strings.IndexByte(trimmed, '|') >= 0 && isMDTableSepLine(trimmed)) ||
+					((trimmed[0] == '-' || trimmed[0] == '*' || trimmed[0] == '_') && isMDRuleLine(trimmed)) {
 					goto nextLine
 				}
 				if strings.Contains(line, "[^") {
-					line = mdFootnoteDefRe.ReplaceAllString(line, "[$1] ")
+					line = stripMDFootnoteDefPrefix(line)
 				}
 				line = stripMDQuotePrefix(line)
 				line = stripMDHeadingPrefix(line)
@@ -391,55 +1198,40 @@ func stripMarkdownForPreview(s string) string {
 		s = sb.String()
 	}
 	if strings.IndexByte(s, '<') >= 0 {
-		s = mdBrRe.ReplaceAllString(s, " ")
-		s = mdSafeBlockTag.ReplaceAllString(s, " ")
-		s = mdSafeInlineTag.ReplaceAllString(s, "")
-		if strings.IndexByte(s, '<') >= 0 {
-			s = mdAutoLinkRe.ReplaceAllString(s, "$1")
-		}
+		s = stripMDHTMLAndAutoLinks(s)
 	}
 	if strings.IndexByte(s, '[') >= 0 {
 		if strings.Contains(s, "![") {
-			s = mdImageRe.ReplaceAllStringFunc(s, func(m string) string {
-				if sub := mdImageRe.FindStringSubmatch(m); len(sub) > 1 && strings.TrimSpace(sub[1]) != "" {
-					return "[Image: " + strings.TrimSpace(sub[1]) + "]"
-				}
-				return "[Image]"
-			})
+			s = stripMDImages(s)
 		}
 		if strings.IndexByte(s, '(') >= 0 {
-			s = mdLinkRe.ReplaceAllString(s, "$1")
+			s = stripMDLinks(s)
 		}
 		if strings.Contains(s, "[^") {
-			s = mdFootnoteRefRe.ReplaceAllString(s, "[$1]")
+			s = stripMDFootnoteRefs(s)
 		}
 	}
 	if strings.IndexByte(s, '`') >= 0 {
-		s = mdInlineCodeRe.ReplaceAllString(s, "$1")
+		s = stripMDInlineCode(s)
 	}
 	if strings.Contains(s, "**") || strings.Contains(s, "__") {
-		s = mdBoldItalicRe.ReplaceAllString(s, "$1$2")
-		s = mdBoldRe.ReplaceAllString(s, "$1$2")
+		s = stripMDDelimStarOrUnder(s, 3)
+		s = stripMDDelimStarOrUnder(s, 2)
 	}
 	if strings.Contains(s, "~~") {
-		s = mdStrikeRe.ReplaceAllString(s, "$1")
+		s = stripMDDelimSingle(s, '~', 2)
 	}
 	if strings.Count(s, "*") >= 2 {
-		s = mdItalicStarRe.ReplaceAllString(s, "$1")
+		s = stripMDDelimSingle(s, '*', 1)
 	}
 	if strings.Count(s, "_") >= 2 {
-		s = mdItalicUnderRe.ReplaceAllString(s, "$1$2$3")
+		s = stripMDItalicUnder(s)
 	}
 	if strings.IndexByte(s, '$') >= 0 {
-		s = mdInlineMathRe.ReplaceAllStringFunc(s, func(m string) string {
-			if len(m) <= 2 {
-				return m
-			}
-			return latexToPlain(m[1 : len(m)-1])
-		})
+		s = stripMDInlineMath(s)
 	}
 	if strings.IndexByte(s, '\\') >= 0 {
-		s = mdEscapeRe.ReplaceAllString(s, "$1")
+		s = stripMDEscapes(s)
 	}
 	return s
 }

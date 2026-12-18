@@ -8,10 +8,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type AXAppInfo struct {
@@ -94,7 +94,47 @@ type AXScreenshotResult struct {
 	App      string `json:"app,omitempty"`
 }
 
-var safeAXSessionRe = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
+const axIndentSpaces = "            " // 6 levels * 2 spaces
+
+var axRefTable [257]string
+
+func init() {
+	for i := 1; i < len(axRefTable); i++ {
+		axRefTable[i] = "@e" + strconv.Itoa(i)
+	}
+}
+
+func isSafeAXSessionByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
+}
+
+func sanitizeAXSession(s string) string {
+	firstBad := -1
+	for i := 0; i < len(s); i++ {
+		if !isSafeAXSessionByte(s[i]) {
+			firstBad = i
+			break
+		}
+	}
+	if firstBad < 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	b.WriteString(s[:firstBad])
+	inBad := true
+	b.WriteByte('_')
+	for i := firstBad + 1; i < len(s); i++ {
+		if isSafeAXSessionByte(s[i]) {
+			inBad = false
+			b.WriteByte(s[i])
+		} else if !inBad {
+			inBad = true
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
+}
 
 func resolveAXSession(session string) string {
 	s := strings.TrimSpace(session)
@@ -114,7 +154,7 @@ func axStateDir(override string) string {
 	return filepath.Join(os.TempDir(), "pebble-gui", "sessions")
 }
 func axStatePath(stateDir, session string) string {
-	safe := safeAXSessionRe.ReplaceAllString(resolveAXSession(session), "_")
+	safe := sanitizeAXSession(resolveAXSession(session))
 	safe = cmp.Or(safe, "default")
 	return filepath.Join(axStateDir(stateDir), safe+".json")
 }
@@ -156,11 +196,50 @@ func SaveAXState(stateDir string, st *AXState) error {
 var interactiveNativeAXRoles = map[string]bool{"axbutton": true, "axlink": true, "axtextfield": true, "axtextarea": true, "axsearchfield": true, "axcheckbox": true, "axradiobutton": true, "axpopupbutton": true, "axcombobox": true, "axmenuitem": true, "axmenubutton": true, "axmenubaritem": true, "axtab": true, "axslider": true, "axincrementor": true, "axswitch": true, "axdisclosuretriangle": true, "axrow": true, "axcell": true, "axsegmentedcontrol": true, "button": true, "link": true, "textfield": true, "checkbox": true, "menuitem": true, "tab": true}
 var structuralNativeAXRoles = map[string]bool{"axwindow": true, "axsheet": true, "axdialog": true, "axtoolbar": true, "axtabgroup": true, "axstatictext": true, "axheading": true, "axwebarea": true}
 
-func isInteractiveAXNode(n *AXNode) bool {
+func asciiLowerAX(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'A' && s[i] <= 'Z' {
+			return strings.ToLower(s)
+		}
+	}
+	return s
+}
+
+func isInteractiveAXRoleTrimmed(roleTrim string) bool {
+	if len(roleTrim) == 0 || len(roleTrim) > 32 {
+		return interactiveNativeAXRoles[asciiLowerAX(roleTrim)]
+	}
+	var buf [32]byte
+	for i := 0; i < len(roleTrim); i++ {
+		c := roleTrim[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		buf[i] = c
+	}
+	return interactiveNativeAXRoles[string(buf[:len(roleTrim)])]
+}
+
+func isStructuralAXRoleTrimmed(roleTrim string) bool {
+	if len(roleTrim) == 0 || len(roleTrim) > 32 {
+		return structuralNativeAXRoles[asciiLowerAX(roleTrim)]
+	}
+	var buf [32]byte
+	for i := 0; i < len(roleTrim); i++ {
+		c := roleTrim[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		buf[i] = c
+	}
+	return structuralNativeAXRoles[string(buf[:len(roleTrim)])]
+}
+
+func isInteractiveAXNodeTrimmed(n *AXNode, roleTrim string) bool {
 	if n == nil {
 		return false
 	}
-	if role := strings.ToLower(strings.TrimSpace(n.Role)); interactiveNativeAXRoles[role] {
+	if isInteractiveAXRoleTrimmed(roleTrim) {
 		return true
 	}
 	for _, act := range n.Actions {
@@ -169,6 +248,13 @@ func isInteractiveAXNode(n *AXNode) bool {
 		}
 	}
 	return false
+}
+
+func isInteractiveAXNode(n *AXNode) bool {
+	if n == nil {
+		return false
+	}
+	return isInteractiveAXNodeTrimmed(n, strings.TrimSpace(n.Role))
 }
 func axNodeLabel(n *AXNode) string {
 	if n == nil {
@@ -190,24 +276,38 @@ func shortAXRole(role string) string {
 	return r
 }
 func truncateAXText(s string, maxLen int) string {
-	r := []rune(strings.TrimSpace(s))
-	if len(r) <= maxLen {
-		return string(r)
+	s = strings.TrimSpace(s)
+	if len(s) <= maxLen || utf8.RuneCountInString(s) <= maxLen {
+		return s
 	}
-	return string(r[:maxLen-1]) + "…"
+	if maxLen <= 1 {
+		return "…"
+	}
+	cut := 0
+	for count := 0; count < maxLen-1 && cut < len(s); count++ {
+		_, sz := utf8.DecodeRuneInString(s[cut:])
+		cut += sz
+	}
+	return s[:cut] + "…"
 }
 func FormatAXTree(root *AXNode, app string, pid int, windowID uint32, opts AXSnapshotOptions) (string, map[string]AXRefEntry) {
 	maxNodes := opts.MaxNodes
 	zzSet(maxNodes <= 0, &maxNodes, 250)
-	refs := make(map[string]AXRefEntry)
-	var lines []string
-	header := fmt.Sprintf("App: %s (pid=%d", app, pid)
+	var b strings.Builder
+	b.Grow(len(app) + 64 + min(maxNodes, 64)*48)
+	b.WriteString("App: ")
+	b.WriteString(app)
+	b.WriteString(" (pid=")
+	var scratch [256]byte
+	b.Write(strconv.AppendInt(scratch[:0], int64(pid), 10))
 	if windowID > 0 {
-		header += fmt.Sprintf(", windowId=%d", windowID)
+		b.WriteString(", windowId=")
+		b.Write(strconv.AppendUint(scratch[:0], uint64(windowID), 10))
 	}
-	header += ")"
-	if lines = append(lines, header); root == nil {
-		return strings.Join(lines, "\n"), refs
+	b.WriteByte(')')
+	refs := make(map[string]AXRefEntry, min(maxNodes, 64))
+	if root == nil {
+		return b.String(), refs
 	}
 	refSeq, emitted := 0, 0
 	var walk func(n *AXNode, depth int)
@@ -215,41 +315,66 @@ func FormatAXTree(root *AXNode, app string, pid int, windowID uint32, opts AXSna
 		if n == nil || emitted >= maxNodes {
 			return
 		}
-		roleLower, label, val, interactive := strings.ToLower(strings.TrimSpace(n.Role)), axNodeLabel(n), strings.TrimSpace(n.Value), isInteractiveAXNode(n)
-		structural, nextDepth := !opts.InteractiveOnly && structuralNativeAXRoles[roleLower] && (label != "" || val != ""), depth
+		roleTrim := strings.TrimSpace(n.Role)
+		label, val := axNodeLabel(n), strings.TrimSpace(n.Value)
+		interactive := isInteractiveAXNodeTrimmed(n, roleTrim)
+		structural, nextDepth := !interactive && !opts.InteractiveOnly && (label != "" || val != "") && isStructuralAXRoleTrimmed(roleTrim), depth
 		if interactive {
 			refSeq++
-			ref, pathCopy := fmt.Sprintf("@e%d", refSeq), append([]int(nil), n.Path...)
-			refs[ref] = AXRefEntry{Ref: ref, PID: pid, App: app, WindowID: windowID, Path: pathCopy, Role: n.Role, Name: label, Value: val, X: n.X, Y: n.Y, Width: n.Width, Height: n.Height}
-			indent := ""
-			if !opts.Compact && depth > 0 {
-				d := depth
-				d = min(d, 6)
-				indent = strings.Repeat("  ", d)
+			var ref string
+			if refSeq < len(axRefTable) {
+				ref = axRefTable[refSeq]
+			} else {
+				refBuf := append(scratch[:0], '@', 'e')
+				refBuf = strconv.AppendInt(refBuf, int64(refSeq), 10)
+				ref = string(refBuf)
 			}
-			line := fmt.Sprintf("%s%s [%s]", indent, ref, shortAXRole(n.Role))
+			var pathCopy []int
+			if len(n.Path) > 0 {
+				pathCopy = make([]int, len(n.Path))
+				copy(pathCopy, n.Path)
+			}
+			refs[ref] = AXRefEntry{Ref: ref, PID: pid, App: app, WindowID: windowID, Path: pathCopy, Role: n.Role, Name: label, Value: val, X: n.X, Y: n.Y, Width: n.Width, Height: n.Height}
+			b.WriteByte('\n')
+			if !opts.Compact && depth > 0 {
+				b.WriteString(axIndentSpaces[:min(depth, 6)*2])
+			}
+			b.WriteString(ref)
+			b.WriteString(" [")
+			if strings.HasPrefix(roleTrim, "AX") && len(roleTrim) > 2 {
+				b.WriteString(roleTrim[2:])
+			} else {
+				b.WriteString(roleTrim)
+			}
+			b.WriteByte(']')
 			if label != "" {
-				line += fmt.Sprintf(" %q", truncateAXText(label, 100))
+				b.WriteByte(' ')
+				b.Write(strconv.AppendQuote(scratch[:0], truncateAXText(label, 100)))
 			}
 			if val != "" && val != label {
-				line += fmt.Sprintf(" value=%q", truncateAXText(val, 80))
+				b.WriteString(" value=")
+				b.Write(strconv.AppendQuote(scratch[:0], truncateAXText(val, 80)))
 			}
 			if !n.Enabled {
-				line += " (disabled)"
+				b.WriteString(" (disabled)")
 			}
-			lines = append(lines, line)
 			emitted++
 			nextDepth = depth + 1
 		} else if structural {
-			indent := ""
+			b.WriteByte('\n')
 			if !opts.Compact && depth > 0 {
-				d := depth
-				d = min(d, 6)
-				indent = strings.Repeat("  ", d)
+				b.WriteString(axIndentSpaces[:min(depth, 6)*2])
 			}
 			text := label
 			text = cmp.Or(text, val)
-			lines = append(lines, fmt.Sprintf("%s[%s] %q", indent, shortAXRole(n.Role), truncateAXText(text, 100)))
+			b.WriteByte('[')
+			if strings.HasPrefix(roleTrim, "AX") && len(roleTrim) > 2 {
+				b.WriteString(roleTrim[2:])
+			} else {
+				b.WriteString(roleTrim)
+			}
+			b.WriteString("] ")
+			b.Write(strconv.AppendQuote(scratch[:0], truncateAXText(text, 100)))
 			emitted++
 			nextDepth = depth + 1
 		}
@@ -261,7 +386,7 @@ func FormatAXTree(root *AXNode, app string, pid int, windowID uint32, opts AXSna
 		}
 	}
 	walk(root, 0)
-	return strings.Join(lines, "\n"), refs
+	return b.String(), refs
 }
 func resolveAXRef(stateDir, session, target string) (*AXRefEntry, error) {
 	t := strings.TrimSpace(target)
@@ -289,12 +414,13 @@ func resolveAXRef(stateDir, session, target string) (*AXRefEntry, error) {
 	return &cp, nil
 }
 func parsePointTarget(target string) (float64, float64, bool) {
-	parts := strings.Split(strings.TrimSpace(target), ",")
-	if len(parts) != 2 {
+	s := strings.TrimSpace(target)
+	left, right, ok := strings.Cut(s, ",")
+	if !ok || strings.IndexByte(right, ',') >= 0 {
 		return 0, 0, false
 	}
-	x, err1 := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
-	y, err2 := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64)
+	x, err1 := strconv.ParseFloat(strings.TrimSpace(left), 64)
+	y, err2 := strconv.ParseFloat(strings.TrimSpace(right), 64)
 	if err1 != nil || err2 != nil {
 		return 0, 0, false
 	}

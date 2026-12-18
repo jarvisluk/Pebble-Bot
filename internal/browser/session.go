@@ -8,8 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,7 +51,6 @@ type SessionState struct {
 }
 
 var (
-	safeSessionNameRe      = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
 	launchManagedBrowserFn = launchManagedBrowser
 	discoverRunningCDPFn   = DiscoverRunningCDP
 )
@@ -129,14 +127,36 @@ func sessionStoreDir(stateDir string) string {
 	}
 	return filepath.Join(os.TempDir(), "pebble-browser", "sessions")
 }
-func isSafeSessionName(s string) bool {
+func isSafeSessionByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-'
+}
+
+func sanitizeSessionName(s string) string {
+	firstBad := -1
 	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
-			return false
+		if !isSafeSessionByte(s[i]) {
+			firstBad = i
+			break
 		}
 	}
-	return true
+	if firstBad < 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	b.WriteString(s[:firstBad])
+	b.WriteByte('_')
+	inBad := true
+	for i := firstBad + 1; i < len(s); i++ {
+		if isSafeSessionByte(s[i]) {
+			inBad = false
+			b.WriteByte(s[i])
+		} else if !inBad {
+			inBad = true
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
 }
 
 func sessionFilePath(stateDir, session string) string {
@@ -144,10 +164,8 @@ func sessionFilePath(stateDir, session string) string {
 	var safe string
 	if trimmed == "" {
 		safe = "default"
-	} else if isSafeSessionName(trimmed) {
-		safe = trimmed
 	} else {
-		safe = cmp.Or(safeSessionNameRe.ReplaceAllString(trimmed, "_"), "default")
+		safe = cmp.Or(sanitizeSessionName(trimmed), "default")
 	}
 	return filepath.Join(sessionStoreDir(stateDir), safe+".json")
 }
@@ -253,7 +271,7 @@ func inspectSessionsAt(stateDir string, maxIdle time.Duration, now time.Time, te
 		}
 	}
 
-	sort.Strings(diag.SessionNames)
+	slices.Sort(diag.SessionNames)
 
 	if strings.TrimSpace(tempRoot) != "" {
 		if entries, err := os.ReadDir(tempRoot); err == nil {
@@ -498,7 +516,7 @@ func ListSessions(stateDir string) ([]*SessionState, error) {
 		}
 		return nil, err
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Session < out[j].Session })
+	slices.SortFunc(out, func(a, b *SessionState) int { return cmp.Compare(a.Session, b.Session) })
 	return out, nil
 }
 func CloseSession(ctx context.Context, session string) error {

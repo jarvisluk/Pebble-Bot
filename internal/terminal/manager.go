@@ -11,7 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -269,11 +269,14 @@ func (m *Manager) evictExcessLocked(botID string) []*Session {
 		}
 		s.mu.Unlock()
 	}
-	sort.Slice(cands, func(i, j int) bool {
-		if cands[i].exited != cands[j].exited {
-			return cands[i].exited
+	slices.SortFunc(cands, func(a, b evictCandidate) int {
+		if a.exited != b.exited {
+			if a.exited {
+				return -1
+			}
+			return 1
 		}
-		return cands[i].lastActivity.Before(cands[j].lastActivity)
+		return a.lastActivity.Compare(b.lastActivity)
 	})
 	drop := len(cands) - m.maxPerBot + 1
 	out := make([]*Session, 0, drop)
@@ -299,7 +302,7 @@ func (m *Manager) List(botID string) []SessionInfo {
 		}
 	}
 	m.mu.RUnlock()
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt < out[j].CreatedAt })
+	slices.SortFunc(out, func(a, b SessionInfo) int { return cmp.Compare(a.CreatedAt, b.CreatedAt) })
 	return out
 }
 func (m *Manager) FindReusable(botID, taskID, target string) (*Session, bool) {
@@ -313,10 +316,11 @@ func (m *Manager) FindReusable(botID, taskID, target string) (*Session, bool) {
 		if s.botID != botID || s.taskID != taskID || s.target != target {
 			continue
 		}
-		if !s.IsRunning() {
+		running, at := s.runningAndLastActivity()
+		if !running {
 			continue
 		}
-		if at := s.lastActivityTime(); best == nil || at.After(bestAt) {
+		if best == nil || at.After(bestAt) {
 			best, bestAt = s, at
 		}
 	}
@@ -371,13 +375,22 @@ func (m *Manager) PeekDeltas(botID, taskID string, maxBytes int) (string, map[st
 	if len(candidates) == 0 {
 		return "", nil
 	}
-	sort.Slice(candidates, func(i, j int) bool {
-		return candidates[i].lastActivityTime().Before(candidates[j].lastActivityTime())
+	type deltaCand struct {
+		sess         *Session
+		lastActivity time.Time
+	}
+	cands := make([]deltaCand, len(candidates))
+	for i, s := range candidates {
+		cands[i] = deltaCand{sess: s, lastActivity: s.lastActivityTime()}
+	}
+	slices.SortFunc(cands, func(a, b deltaCand) int {
+		return a.lastActivity.Compare(b.lastActivity)
 	})
-	cursors := make(map[string]int64)
+	cursors := make(map[string]int64, len(cands))
 	var sections []string
 	budget := maxBytes
-	for _, s := range candidates {
+	for _, c := range cands {
+		s := c.sess
 		delta, seq, trunc := s.peekUnreadDelta(defaultContextMaxLines, budget)
 		if delta == "" {
 			if seq > 0 {
@@ -556,13 +569,21 @@ func (s *Session) BotID() string  { return s.botID }
 func (s *Session) TaskID() string { return s.taskID }
 func (s *Session) IsRunning() bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.status == StatusRunning && !s.closed
+	running := s.status == StatusRunning && !s.closed
+	s.mu.Unlock()
+	return running
+}
+func (s *Session) runningAndLastActivity() (bool, time.Time) {
+	s.mu.Lock()
+	running, at := s.status == StatusRunning && !s.closed, s.lastActivityAt
+	s.mu.Unlock()
+	return running, at
 }
 func (s *Session) lastActivityTime() time.Time {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.lastActivityAt
+	at := s.lastActivityAt
+	s.mu.Unlock()
+	return at
 }
 func (s *Session) shouldReap(now time.Time, ttl time.Duration) bool {
 	s.mu.Lock()

@@ -3,9 +3,8 @@ package desktop
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -14,7 +13,19 @@ import (
 const DefaultMaxVirtualSlots = 16
 
 var ErrMaxVirtualSlots = errors.New("maximum virtual screen slots reached")
-var validVirtualSlotRe = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+
+func isValidVirtualSlot(s string) bool {
+	if len(s) == 0 || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
 
 type VirtualSlotSnapshot struct {
 	Slot       string     `json:"slot"`
@@ -27,7 +38,7 @@ type EnginePool struct {
 	cfg         VirtualConfig
 	newBackend  func() virtualBackend
 	defaultEng  *Engine
-	mu          sync.Mutex
+	mu          sync.RWMutex
 	slots       map[string]*Engine
 	maxSlots    int
 	closed      bool
@@ -92,12 +103,20 @@ func (p *EnginePool) ForSlot(slot string) (*Engine, error) {
 	if s == "" {
 		return p.defaultEng, nil
 	}
-	if !validVirtualSlotRe.MatchString(s) {
+	if !isValidVirtualSlot(s) {
 		return nil, fmt.Errorf("invalid virtual screen slot %q (use 1-64 letters, digits, - or _)", s)
 	}
 	if !p.VirtualSupported() {
 		return nil, errors.New("this host does not support dedicated virtual screens")
 	}
+	p.mu.RLock()
+	if !p.closed {
+		if eng, ok := p.slots[s]; ok && eng != nil {
+			p.mu.RUnlock()
+			return eng, nil
+		}
+	}
+	p.mu.RUnlock()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
@@ -156,9 +175,10 @@ func (p *EnginePool) PeekSlot(slot string) *Engine {
 	if s == "" {
 		return p.defaultEng
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.slots[s]
+	p.mu.RLock()
+	eng := p.slots[s]
+	p.mu.RUnlock()
+	return eng
 }
 func (p *EnginePool) SlotEnv(slot string) []string {
 	if p == nil {
@@ -181,17 +201,17 @@ func (p *EnginePool) ListSlots() []VirtualSlotSnapshot {
 	if p == nil {
 		return nil
 	}
-	p.mu.Lock()
+	p.mu.RLock()
 	keys := make([]string, 0, len(p.slots))
 	for k := range p.slots {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	engines := make([]*Engine, len(keys))
 	for i, k := range keys {
 		engines[i] = p.slots[k]
 	}
-	p.mu.Unlock()
+	p.mu.RUnlock()
 	out := make([]VirtualSlotSnapshot, 0, len(keys))
 	for i, k := range keys {
 		vst := engines[i].VirtualStatus()

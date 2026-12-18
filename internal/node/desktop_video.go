@@ -554,11 +554,13 @@ func (a *Agent) serveDesktopVideoTunnel(parentCtx context.Context, req DesktopVi
 }
 
 type nodeFastInputWorker struct {
-	mu           sync.Mutex
-	pendingMove  *desktop.UnifiedInput
-	events       []desktop.UnifiedInput
-	closed       bool
-	notify, done chan struct{}
+	mu             sync.Mutex
+	pendingMove    desktop.UnifiedInput
+	hasPendingMove bool
+	events         [nodeFastInputMaxPendingEvents]desktop.UnifiedInput
+	head, count    int
+	closed         bool
+	notify, done   chan struct{}
 }
 
 func newNodeFastInputWorker(ctx context.Context, sendFn func(context.Context, desktop.UnifiedInput)) *nodeFastInputWorker {
@@ -566,24 +568,39 @@ func newNodeFastInputWorker(ctx context.Context, sendFn func(context.Context, de
 	go w.run(ctx, sendFn)
 	return w
 }
+func (w *nodeFastInputWorker) pushEventLocked(ev desktop.UnifiedInput) {
+	if w.count == nodeFastInputMaxPendingEvents {
+		w.events[w.head] = ev
+		w.head++
+		if w.head == nodeFastInputMaxPendingEvents {
+			w.head = 0
+		}
+		return
+	}
+	tail := w.head + w.count
+	if tail >= nodeFastInputMaxPendingEvents {
+		tail -= nodeFastInputMaxPendingEvents
+	}
+	w.events[tail] = ev
+	w.count++
+}
 func (w *nodeFastInputWorker) enqueue(ev desktop.UnifiedInput) {
-	isMove := strings.EqualFold(strings.TrimSpace(ev.Kind), "move")
+	isMove := ev.Kind == "move" || strings.EqualFold(strings.TrimSpace(ev.Kind), "move")
 	w.mu.Lock()
 	if w.closed {
 		w.mu.Unlock()
 		return
 	}
 	if isMove {
-		cp := ev
-		w.pendingMove = &cp
+		w.pendingMove = ev
+		w.hasPendingMove = true
 	} else {
-		if w.pendingMove != nil {
-			w.events, w.pendingMove = append(w.events, *w.pendingMove), nil
+		if w.hasPendingMove {
+			w.pushEventLocked(w.pendingMove)
+			w.pendingMove = desktop.UnifiedInput{}
+			w.hasPendingMove = false
 		}
-		if len(w.events) >= nodeFastInputMaxPendingEvents {
-			w.events = w.events[1:]
-		}
-		w.events = append(w.events, ev)
+		w.pushEventLocked(ev)
 	}
 	w.mu.Unlock()
 	select {
@@ -594,14 +611,20 @@ func (w *nodeFastInputWorker) enqueue(ev desktop.UnifiedInput) {
 func (w *nodeFastInputWorker) pop() (desktop.UnifiedInput, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if len(w.events) > 0 {
-		ev := w.events[0]
-		w.events = w.events[1:]
+	if w.count > 0 {
+		ev := w.events[w.head]
+		w.events[w.head] = desktop.UnifiedInput{}
+		w.head++
+		if w.head == nodeFastInputMaxPendingEvents {
+			w.head = 0
+		}
+		w.count--
 		return ev, true
 	}
-	if w.pendingMove != nil {
-		ev := *w.pendingMove
-		w.pendingMove = nil
+	if w.hasPendingMove {
+		ev := w.pendingMove
+		w.pendingMove = desktop.UnifiedInput{}
+		w.hasPendingMove = false
 		return ev, true
 	}
 	return desktop.UnifiedInput{}, false

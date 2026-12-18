@@ -87,13 +87,21 @@ func ClassifyHit(prevContextTokens, totalInputTokens, cacheReadTokens, cacheWrit
 	return true, hit, hitRatio
 }
 
+const (
+	prefixFlagHasProbeMiss       uint8 = 1 << 0
+	prefixFlagHasTaggedPassive   uint8 = 1 << 1
+	prefixFlagAtLeastTwoSessions uint8 = 1 << 2
+)
+
 type weightedObs struct {
-	idleSec    int
-	weight     float64
-	prefixMiss float64
-	obsIdx     int32
-	hit        bool
-	isProbe    bool
+	idleSec       int
+	weight        float64
+	prefixMiss    float64
+	prefixMinMiss float64
+	obsIdx        int32
+	prefixFlags   uint8
+	hit           bool
+	isProbe       bool
 }
 
 // twoSessionSet tracks whether at least two distinct non-empty session IDs
@@ -297,7 +305,10 @@ func observationWeight(o Observation, now time.Time) float64 {
 func computeLowerBound(items []weightedObs, obs []Observation) int {
 	var maxHitWeight float64
 	var hasHit bool
-	var cumMiss float64
+	var cumMiss, cumMinMiss float64
+	var flags uint8
+	var missSessions twoSessionSet
+	var earliestPassiveObsAt time.Time
 	for i := range items {
 		it := &items[i]
 		if it.hit {
@@ -309,8 +320,33 @@ func computeLowerBound(items []weightedObs, obs []Observation) int {
 			}
 		} else {
 			cumMiss += it.weight
+			if it.isProbe {
+				flags |= prefixFlagHasProbeMiss
+				cumMinMiss += it.weight
+			} else {
+				o := &obs[it.obsIdx]
+				if o.SessionID != "" {
+					if sid := cleanToken(o.SessionID); sid != "" {
+						flags |= prefixFlagHasTaggedPassive
+						missSessions.add(sid)
+						if missSessions.atLeastTwo() {
+							flags |= prefixFlagAtLeastTwoSessions
+						}
+					}
+				}
+				if !o.ObservedAt.IsZero() {
+					cumMinMiss += it.weight * contradictedMissWeightFactor
+					if earliestPassiveObsAt.IsZero() || o.ObservedAt.Before(earliestPassiveObsAt) {
+						earliestPassiveObsAt = o.ObservedAt
+					}
+				} else {
+					cumMinMiss += it.weight
+				}
+			}
 		}
 		it.prefixMiss = cumMiss
+		it.prefixMinMiss = cumMinMiss
+		it.prefixFlags = flags
 	}
 	if !hasHit || maxHitWeight <= 0 {
 		return 0
@@ -339,38 +375,37 @@ func computeLowerBound(items []weightedObs, obs []Observation) int {
 		if !groupHasHit || hitAtOrAbove < minReq {
 			continue
 		}
-		if hitAtOrAbove*hitAsymmetry >= items[groupEnd].prefixMiss {
+		threshold := hitAtOrAbove * hitAsymmetry
+		ge := &items[groupEnd]
+		if threshold >= ge.prefixMiss {
 			return t
 		}
+		// Single-session passive misses without probe corroboration are ignored (missAtOrBelow = 0).
+		if ge.prefixFlags&(prefixFlagHasProbeMiss|prefixFlagHasTaggedPassive|prefixFlagAtLeastTwoSessions) == prefixFlagHasTaggedPassive {
+			return t
+		}
+		// O(1) pruning: if no passive miss can be contradicted or even full contradiction cannot satisfy threshold.
+		if latestHitAt.IsZero() || earliestPassiveObsAt.IsZero() || !earliestPassiveObsAt.Before(latestHitAt) {
+			continue
+		}
+		if threshold < ge.prefixMinMiss {
+			continue
+		}
 		var missAtOrBelow float64
-		var hasProbeMiss, hasTaggedPassive bool
-		var missSessions twoSessionSet
 		for j := 0; j <= groupEnd; j++ {
 			it := items[j]
 			if it.hit {
 				continue
 			}
 			mw := it.weight
-			if it.isProbe {
-				hasProbeMiss = true
-			} else {
-				o := &obs[it.obsIdx]
-				if o.SessionID != "" {
-					if sid := cleanToken(o.SessionID); sid != "" {
-						hasTaggedPassive = true
-						missSessions.add(sid)
-					}
-				}
-				if !latestHitAt.IsZero() && !o.ObservedAt.IsZero() && o.ObservedAt.Before(latestHitAt) {
+			if !it.isProbe {
+				if obsAt := obs[it.obsIdx].ObservedAt; !obsAt.IsZero() && obsAt.Before(latestHitAt) {
 					mw *= contradictedMissWeightFactor
 				}
 			}
 			missAtOrBelow += mw
 		}
-		if !hasProbeMiss && hasTaggedPassive && !missSessions.atLeastTwo() {
-			missAtOrBelow = 0
-		}
-		if hitAtOrAbove*hitAsymmetry >= missAtOrBelow {
+		if threshold >= missAtOrBelow {
 			return t
 		}
 	}

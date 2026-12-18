@@ -148,9 +148,11 @@ const subQueueDeltaCap = 4
 
 type subQueue struct {
 	mu                                 sync.Mutex
-	pendingConfig, pendingKey          *VideoPacketV2
+	pendingConfig, pendingKey          VideoPacketV2
+	hasPendingConfig, hasPendingKey    bool
 	deltas                             []VideoPacketV2
 	enqueuedAt                         []time.Time
+	deltaHead, deltaCount              int
 	maxDeltas                          int
 	maxFrameAge                        time.Duration
 	needIDR, markDiscontinuity, closed bool
@@ -168,9 +170,13 @@ func newSubQueueWithLimits(maxDeltas int, maxFrameAge time.Duration) *subQueue {
 	if maxDeltas <= 0 {
 		maxDeltas = subQueueDeltaCap
 	}
+	var enqueuedAt []time.Time
+	if maxFrameAge > 0 {
+		enqueuedAt = make([]time.Time, maxDeltas)
+	}
 	return &subQueue{
-		deltas:      make([]VideoPacketV2, 0, maxDeltas),
-		enqueuedAt:  make([]time.Time, 0, maxDeltas),
+		deltas:      make([]VideoPacketV2, maxDeltas),
+		enqueuedAt:  enqueuedAt,
 		maxDeltas:   maxDeltas,
 		maxFrameAge: maxFrameAge,
 		needIDR:     true,
@@ -184,12 +190,17 @@ func (q *subQueue) signalLocked() {
 	}
 }
 func (q *subQueue) clearDeltasLocked() {
-	if len(q.deltas) > 0 {
-		clear(q.deltas)
-		q.deltas = q.deltas[:0]
-	}
-	if len(q.enqueuedAt) > 0 {
-		q.enqueuedAt = q.enqueuedAt[:0]
+	if q.deltaCount > 0 {
+		n := len(q.deltas)
+		for i := 0; i < q.deltaCount; i++ {
+			idx := q.deltaHead + i
+			if idx >= n {
+				idx -= n
+			}
+			q.deltas[idx] = VideoPacketV2{}
+		}
+		q.deltaHead = 0
+		q.deltaCount = 0
 	}
 }
 func (q *subQueue) SeedReplay(cfg, idr VideoPacketV2, liveAhead bool) {
@@ -198,9 +209,8 @@ func (q *subQueue) SeedReplay(cfg, idr VideoPacketV2, liveAhead bool) {
 	if q.closed {
 		return
 	}
-	c, k := cfg, idr
-	q.pendingConfig = &c
-	q.pendingKey = &k
+	q.pendingConfig, q.hasPendingConfig = cfg, true
+	q.pendingKey, q.hasPendingKey = idr, true
 	q.clearDeltasLocked()
 	q.needIDR = liveAhead
 	q.markDiscontinuity = liveAhead
@@ -212,9 +222,8 @@ func (q *subQueue) SeedColdReplay(cfg, idr VideoPacketV2) {
 	if q.closed {
 		return
 	}
-	c, k := cfg, idr
-	q.pendingConfig = &c
-	q.pendingKey = &k
+	q.pendingConfig, q.hasPendingConfig = cfg, true
+	q.pendingKey, q.hasPendingKey = idr, true
 	q.clearDeltasLocked()
 	q.needIDR = true
 	q.markDiscontinuity = false
@@ -226,15 +235,14 @@ func (q *subQueue) PushConfig(cfg VideoPacketV2) {
 	if q.closed {
 		return
 	}
-	if q.pendingKey != nil && q.pendingKey.Epoch != cfg.Epoch {
-		q.pendingKey, q.needIDR = nil, true
+	if q.hasPendingKey && q.pendingKey.Epoch != cfg.Epoch {
+		q.pendingKey, q.hasPendingKey, q.needIDR = VideoPacketV2{}, false, true
 	}
-	if len(q.deltas) > 0 && q.deltas[0].Epoch != cfg.Epoch {
+	if q.deltaCount > 0 && q.deltas[q.deltaHead].Epoch != cfg.Epoch {
 		q.clearDeltasLocked()
 		q.needIDR = true
 	}
-	c := cfg
-	q.pendingConfig = &c
+	q.pendingConfig, q.hasPendingConfig = cfg, true
 	q.signalLocked()
 }
 func (q *subQueue) PushFrame(pkt VideoPacketV2) (needKeyframe bool) {
@@ -249,8 +257,7 @@ func (q *subQueue) PushFrame(pkt VideoPacketV2) (needKeyframe bool) {
 			pkt.Flags |= FlagDiscontinuity
 			q.markDiscontinuity = false
 		}
-		p := pkt
-		q.pendingKey, q.needIDR = &p, false
+		q.pendingKey, q.hasPendingKey, q.needIDR = pkt, true, false
 		q.signalLocked()
 		return false
 	}
@@ -262,13 +269,18 @@ func (q *subQueue) PushFrame(pkt VideoPacketV2) (needKeyframe bool) {
 	var now time.Time
 	if q.maxFrameAge > 0 {
 		now = time.Now()
-		if len(q.enqueuedAt) > 0 && now.Sub(q.enqueuedAt[0]) > q.maxFrameAge {
+		if q.deltaCount > 0 && len(q.enqueuedAt) > 0 && now.Sub(q.enqueuedAt[q.deltaHead]) > q.maxFrameAge {
 			var saved uint64
-			for i := range q.deltas {
-				saved += uint64(len(q.deltas[i].Payload))
+			n := len(q.deltas)
+			for i := 0; i < q.deltaCount; i++ {
+				idx := q.deltaHead + i
+				if idx >= n {
+					idx -= n
+				}
+				saved += uint64(len(q.deltas[idx].Payload))
 			}
 			saved += uint64(len(pkt.Payload))
-			q.orphanDropped.Add(uint64(len(q.deltas) + 1))
+			q.orphanDropped.Add(uint64(q.deltaCount + 1))
 			q.orphanBytesSaved.Add(saved)
 			q.backpressureDrops.Add(1)
 			q.clearDeltasLocked()
@@ -281,19 +293,35 @@ func (q *subQueue) PushFrame(pkt VideoPacketV2) (needKeyframe bool) {
 		capLimit = subQueueDeltaCap
 	}
 	if len(q.deltas) < capLimit {
-		q.deltas = append(q.deltas, pkt)
+		q.deltas = make([]VideoPacketV2, capLimit)
 		if q.maxFrameAge > 0 {
-			q.enqueuedAt = append(q.enqueuedAt, now)
+			q.enqueuedAt = make([]time.Time, capLimit)
 		}
+		q.deltaHead, q.deltaCount = 0, 0
+	}
+	if q.deltaCount < capLimit {
+		tail := q.deltaHead + q.deltaCount
+		if tail >= capLimit {
+			tail -= capLimit
+		}
+		q.deltas[tail] = pkt
+		if q.maxFrameAge > 0 && len(q.enqueuedAt) == capLimit {
+			q.enqueuedAt[tail] = now
+		}
+		q.deltaCount++
 		q.signalLocked()
 		return false
 	}
 	var saved uint64
-	for i := range q.deltas {
-		saved += uint64(len(q.deltas[i].Payload))
+	for i := 0; i < q.deltaCount; i++ {
+		idx := q.deltaHead + i
+		if idx >= capLimit {
+			idx -= capLimit
+		}
+		saved += uint64(len(q.deltas[idx].Payload))
 	}
 	saved += uint64(len(pkt.Payload))
-	q.orphanDropped.Add(uint64(len(q.deltas) + 1))
+	q.orphanDropped.Add(uint64(q.deltaCount + 1))
 	q.orphanBytesSaved.Add(saved)
 	q.backpressureDrops.Add(1)
 	q.clearDeltasLocked()
@@ -303,25 +331,24 @@ func (q *subQueue) PushFrame(pkt VideoPacketV2) (needKeyframe bool) {
 func (q *subQueue) Pop() (VideoPacketV2, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.pendingConfig != nil {
-		pkt := *q.pendingConfig
-		q.pendingConfig = nil
+	if q.hasPendingConfig {
+		pkt := q.pendingConfig
+		q.pendingConfig, q.hasPendingConfig = VideoPacketV2{}, false
 		return pkt, true
 	}
-	if q.pendingKey != nil {
-		pkt := *q.pendingKey
-		q.pendingKey = nil
+	if q.hasPendingKey {
+		pkt := q.pendingKey
+		q.pendingKey, q.hasPendingKey = VideoPacketV2{}, false
 		return pkt, true
 	}
-	if len(q.deltas) > 0 {
-		pkt := q.deltas[0]
-		copy(q.deltas, q.deltas[1:])
-		q.deltas[len(q.deltas)-1] = VideoPacketV2{}
-		q.deltas = q.deltas[:len(q.deltas)-1]
-		if len(q.enqueuedAt) > 0 {
-			copy(q.enqueuedAt, q.enqueuedAt[1:])
-			q.enqueuedAt = q.enqueuedAt[:len(q.enqueuedAt)-1]
+	if q.deltaCount > 0 {
+		pkt := q.deltas[q.deltaHead]
+		q.deltas[q.deltaHead] = VideoPacketV2{}
+		q.deltaHead++
+		if q.deltaHead >= len(q.deltas) {
+			q.deltaHead = 0
 		}
+		q.deltaCount--
 		return pkt, true
 	}
 	return VideoPacketV2{}, false
@@ -329,23 +356,25 @@ func (q *subQueue) Pop() (VideoPacketV2, bool) {
 func (q *subQueue) Close() {
 	q.mu.Lock()
 	q.closed = true
-	q.pendingConfig = nil
-	q.pendingKey = nil
+	q.pendingConfig, q.hasPendingConfig = VideoPacketV2{}, false
+	q.pendingKey, q.hasPendingKey = VideoPacketV2{}, false
 	q.clearDeltasLocked()
 	q.signalLocked()
 	q.mu.Unlock()
 }
 
 type v1SubQueue struct {
-	mu              sync.Mutex
-	pendingKey      *H264Chunk
-	deltas          []H264Chunk
-	needIDR, closed bool
-	notifyCh        chan struct{}
+	mu                    sync.Mutex
+	pendingKey            H264Chunk
+	hasPendingKey         bool
+	deltas                [subQueueDeltaCap]H264Chunk
+	deltaHead, deltaCount int
+	needIDR, closed       bool
+	notifyCh              chan struct{}
 }
 
 func newV1SubQueue() *v1SubQueue {
-	return &v1SubQueue{deltas: make([]H264Chunk, 0, subQueueDeltaCap), needIDR: true, notifyCh: make(chan struct{}, 1)}
+	return &v1SubQueue{needIDR: true, notifyCh: make(chan struct{}, 1)}
 }
 func (q *v1SubQueue) signalLocked() {
 	select {
@@ -353,16 +382,25 @@ func (q *v1SubQueue) signalLocked() {
 	default:
 	}
 }
+func (q *v1SubQueue) clearDeltasLocked() {
+	for i := 0; i < q.deltaCount; i++ {
+		idx := q.deltaHead + i
+		if idx >= subQueueDeltaCap {
+			idx -= subQueueDeltaCap
+		}
+		q.deltas[idx] = H264Chunk{}
+	}
+	q.deltaHead = 0
+	q.deltaCount = 0
+}
 func (q *v1SubQueue) SeedReplay(idr H264Chunk, liveAhead bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed {
 		return
 	}
-	k := idr
-	q.pendingKey = &k
-	clear(q.deltas)
-	q.deltas = q.deltas[:0]
+	q.pendingKey, q.hasPendingKey = idr, true
+	q.clearDeltasLocked()
 	q.needIDR = liveAhead
 	q.signalLocked()
 }
@@ -373,38 +411,44 @@ func (q *v1SubQueue) Push(chunk H264Chunk) (needKeyframe bool) {
 		return false
 	}
 	if chunk.Key {
-		clear(q.deltas)
-		q.deltas = q.deltas[:0]
-		k := chunk
-		q.pendingKey, q.needIDR = &k, false
+		q.clearDeltasLocked()
+		q.pendingKey, q.hasPendingKey, q.needIDR = chunk, true, false
 		q.signalLocked()
 		return false
 	}
 	if q.needIDR {
 		return false
 	}
-	if len(q.deltas) < subQueueDeltaCap {
-		q.deltas = append(q.deltas, chunk)
+	if q.deltaCount < subQueueDeltaCap {
+		tail := q.deltaHead + q.deltaCount
+		if tail >= subQueueDeltaCap {
+			tail -= subQueueDeltaCap
+		}
+		q.deltas[tail] = chunk
+		q.deltaCount++
 		q.signalLocked()
 		return false
 	}
-	clear(q.deltas)
-	q.deltas, q.needIDR = q.deltas[:0], true
+	q.clearDeltasLocked()
+	q.needIDR = true
 	return true
 }
 func (q *v1SubQueue) Pop() (H264Chunk, bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.pendingKey != nil {
-		c := *q.pendingKey
-		q.pendingKey = nil
+	if q.hasPendingKey {
+		c := q.pendingKey
+		q.pendingKey, q.hasPendingKey = H264Chunk{}, false
 		return c, true
 	}
-	if len(q.deltas) > 0 {
-		c := q.deltas[0]
-		copy(q.deltas, q.deltas[1:])
-		q.deltas[len(q.deltas)-1] = H264Chunk{}
-		q.deltas = q.deltas[:len(q.deltas)-1]
+	if q.deltaCount > 0 {
+		c := q.deltas[q.deltaHead]
+		q.deltas[q.deltaHead] = H264Chunk{}
+		q.deltaHead++
+		if q.deltaHead >= subQueueDeltaCap {
+			q.deltaHead = 0
+		}
+		q.deltaCount--
 		return c, true
 	}
 	return H264Chunk{}, false
@@ -412,9 +456,8 @@ func (q *v1SubQueue) Pop() (H264Chunk, bool) {
 func (q *v1SubQueue) Close() {
 	q.mu.Lock()
 	q.closed = true
-	q.pendingKey = nil
-	clear(q.deltas)
-	q.deltas = q.deltas[:0]
+	q.pendingKey, q.hasPendingKey = H264Chunk{}, false
+	q.clearDeltasLocked()
 	q.signalLocked()
 	q.mu.Unlock()
 }

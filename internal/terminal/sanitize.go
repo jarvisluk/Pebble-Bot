@@ -2,13 +2,8 @@ package terminal
 
 import (
 	"bytes"
-	"regexp"
 	"strings"
 	"unicode/utf8"
-)
-
-var (
-	privateKeyRe = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
 )
 
 // stripANSISequences removes OSC, DCS/SOS/PM/APC, CSI, and single-byte ESC
@@ -681,13 +676,101 @@ func redactEnvSecretsFast(s string) string {
 	return b.String()
 }
 
+func matchPrivateKeyBanner(s string, pos int, prefix string) int {
+	if !strings.HasPrefix(s[pos:], prefix) {
+		return -1
+	}
+	i := pos + len(prefix)
+	n := len(s)
+	for i < n {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ' {
+			i++
+			continue
+		}
+		break
+	}
+	const suffix = "PRIVATE KEY-----"
+	// The greedy [A-Z0-9 ]* loop above consumed "PRIVATE KEY" too; backtrack to match suffix.
+	endIdx := i
+	if endIdx < len(suffix) {
+		return -1
+	}
+	// Check if "PRIVATE KEY-----" ends at some position where the "-----" immediately follows i.
+	if strings.HasPrefix(s[i:], "-----") {
+		pkStart := i - len("PRIVATE KEY")
+		if pkStart >= pos+len(prefix) && s[pkStart:i] == "PRIVATE KEY" {
+			return i + 5
+		}
+	}
+	return -1
+}
+
+// redactPrivateKeysFast matches (?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----
+// without invoking regexp.
+func redactPrivateKeysFast(s string) string {
+	pos := strings.Index(s, "-----BEGIN ")
+	if pos < 0 {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	for pos >= 0 {
+		headerEnd := matchPrivateKeyBanner(s, pos, "-----BEGIN ")
+		if headerEnd < 0 {
+			nextRel := strings.Index(s[pos+11:], "-----BEGIN ")
+			if nextRel < 0 {
+				break
+			}
+			pos = pos + 11 + nextRel
+			continue
+		}
+		search := headerEnd
+		footerEnd := -1
+		for {
+			endRel := strings.Index(s[search:], "-----END ")
+			if endRel < 0 {
+				break
+			}
+			endPos := search + endRel
+			if fe := matchPrivateKeyBanner(s, endPos, "-----END "); fe > 0 {
+				footerEnd = fe
+				break
+			}
+			search = endPos + 9
+		}
+		if footerEnd < 0 {
+			break
+		}
+		if b.Len() == 0 {
+			est := len(s) - (footerEnd - pos) + len("[REDACTED PRIVATE KEY]")
+			if est > 0 {
+				b.Grow(est)
+			}
+		}
+		b.WriteString(s[last:pos])
+		b.WriteString("[REDACTED PRIVATE KEY]")
+		last = footerEnd
+		nextRel := strings.Index(s[last:], "-----BEGIN ")
+		if nextRel < 0 {
+			break
+		}
+		pos = last + nextRel
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
 func RedactSecrets(text string) string {
 	if text == "" {
 		return ""
 	}
 	s := text
 	if strings.Contains(s, "-----BEGIN ") {
-		s = privateKeyRe.ReplaceAllString(s, "[REDACTED PRIVATE KEY]")
+		s = redactPrivateKeysFast(s)
 	}
 	s = redactBearerTokensFast(s)
 	s = redactEnvSecretsFast(s)
