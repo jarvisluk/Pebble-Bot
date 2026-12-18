@@ -311,4 +311,31 @@ public enum DesktopAnchoredZoomHelper: Sendable {
         next.applyPan(delta: delta, contentSize: fitRect.size, containerSize: containerSize)
         return next
     }
+
+    /// Auto-pans a zoomed viewport when a screen-space cursor approaches the container edge,
+    /// matching Pebble's `DesktopViewportState.ensuringVisible`.
+    public static func ensuringVisible(
+        state: DesktopViewportState,
+        screenPoint: CGPoint,
+        containerSize: CGSize,
+        remoteAspect: CGFloat,
+        margin: CGFloat? = nil
+    ) -> DesktopViewportState {
+        guard state.isZoomed, containerSize.width > 0, containerSize.height > 0 else { return state }
+        let pad = margin ?? min(48, min(containerSize.width, containerSize.height) * 0.12)
+        var dx: CGFloat = 0
+        var dy: CGFloat = 0
+        if screenPoint.x < pad {
+            dx = pad - screenPoint.x
+        } else if screenPoint.x > containerSize.width - pad {
+            dx = (containerSize.width - pad) - screenPoint.x
+        }
+        if screenPoint.y < pad {
+            dy = pad - screenPoint.y
+        } else if screenPoint.y > containerSize.height - pad {
+            dy = (containerSize.height - pad) - screenPoint.y
+        }
+        guard dx != 0 || dy != 0 else { return state }
+        return panned(state: state, by: CGSize(width: dx, height: dy), containerSize: containerSize, remoteAspect: remoteAspect)
+    }
 }

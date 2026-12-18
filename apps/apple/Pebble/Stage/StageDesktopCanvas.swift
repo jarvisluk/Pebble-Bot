@@ -1395,16 +1395,27 @@ struct StageDesktopCanvas: View {
                 .frame(maxWidth: .infinity)
         }
         .background(
-            DesktopDirectKeyboardBridge(
-                isFocused: $draftFocused,
-                onCommittedText: { committed in
+            PebbleDirectKeyboardBridge(
+                isActive: draftFocused,
+                onCommitText: { committed in
                     sendDirectText(committed)
                 },
-                onBackspace: {
-                    sendKeyWithSticky(key: "Backspace", code: "Backspace")
+                onSpecialKey: { special in
+                    switch special {
+                    case "Backspace":
+                        sendKeyWithSticky(key: "Backspace", code: "Backspace")
+                    case "Enter", "Return":
+                        sendKeyWithSticky(key: "Return", code: "Enter")
+                    case "Tab":
+                        sendKeyWithSticky(key: "Tab", code: "Tab")
+                    default:
+                        sendKeyWithSticky(key: special, code: special)
+                    }
                 },
-                onReturn: {
-                    sendKeyWithSticky(key: "Return", code: "Enter")
+                onKeyboardDismissed: {
+                    if draftFocused {
+                        DispatchQueue.main.async { draftFocused = false }
+                    }
                 }
             )
             .frame(width: 1, height: 1)
