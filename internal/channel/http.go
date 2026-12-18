@@ -580,6 +580,8 @@ func NewHTTPServer(h *hub.Hub, cfg config.HTTPConfig) *HTTPServer {
 	mux.HandleFunc("GET /api/info", s.handleHostInfo)
 	mux.HandleFunc("GET /api/mesh/peers", s.handleMeshPeersList)
 	mux.HandleFunc("GET /api/mesh/status", s.handleMeshStatus)
+	mux.HandleFunc("GET /api/mesh/upgrade-status", s.handleMeshUpgradeStatus)
+	mux.HandleFunc("POST /api/mesh/peer-card", s.handleMeshPeerCard)
 	mux.HandleFunc("POST /api/mesh/sync", s.handleMeshSync)
 	mux.HandleFunc("GET /api/mesh/devices", s.handleMeshDevicesList)
 	mux.HandleFunc("DELETE /api/mesh/devices/{id}", s.handleMeshDeviceDelete)

@@ -649,6 +649,7 @@ func (h *Hub) StartMesh() error {
 	manifest := h.meshManifest
 	h.meshMu.Unlock()
 	stateDir := h.meshStateDir()
+	_, _ = h.RunMeshMigration()
 	var (
 		id  *mesh.Identity
 		err error
