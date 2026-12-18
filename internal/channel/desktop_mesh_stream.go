@@ -2,6 +2,7 @@ package channel
 
 import (
 	"bot-hub/internal/desktop"
+	"github.com/jarvisluk/pebble-kit/desktop/mediaqueue"
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/tunnel"
 	"bufio"
@@ -28,8 +29,134 @@ const (
 	meshVideoStreamMaxJSON         = 64 << 10
 	meshVideoStreamMaxBinary       = 16 << 20
 	meshVideoStreamHandshakeWindow = 4000 * time.Millisecond
-	meshVideoStreamMaxDeltas       = 6
+	meshVideoStreamMaxDeltas       = mediaqueue.DefaultMaxQueuedDeltas
+	meshVideoStreamMaxFrameAge     = mediaqueue.DefaultMaxFrameAge
+	meshVideoStreamPLICooldown     = mediaqueue.DefaultPLICooldown
 )
+
+type meshStreamVideoQueue struct {
+	mu         sync.Mutex
+	ctrlQueue  []peerVideoFrame
+	cfgFrame   *peerVideoFrame
+	stillFrame *peerVideoFrame
+	videoQ     *mediaqueue.MediaVideoSendQueue
+	peerDone   bool
+	peerErr    error
+	notifyCh   chan struct{}
+}
+
+func newMeshStreamVideoQueue(onRequestPLI func(reason string), now func() time.Time) *meshStreamVideoQueue {
+	return &meshStreamVideoQueue{
+		videoQ: mediaqueue.NewMediaVideoSendQueue(mediaqueue.VideoQueueConfig{
+			MaxQueuedDeltas: meshVideoStreamMaxDeltas,
+			MaxFrameAge:     meshVideoStreamMaxFrameAge,
+			PLICooldown:     meshVideoStreamPLICooldown,
+			OnRequestPLI:    onRequestPLI,
+			Now:             now,
+		}),
+		notifyCh: make(chan struct{}, 1),
+	}
+}
+
+func (q *meshStreamVideoQueue) Notify() <-chan struct{} { return q.notifyCh }
+
+func (q *meshStreamVideoQueue) notify() {
+	select {
+	case q.notifyCh <- struct{}{}:
+	default:
+	}
+}
+
+func (q *meshStreamVideoQueue) Enqueue(kind byte, data []byte) {
+	if kind == meshVideoStreamMsgJSON {
+		q.mu.Lock()
+		q.ctrlQueue = append(q.ctrlQueue, peerVideoFrame{typ: websocket.MessageText, data: data})
+		q.mu.Unlock()
+		q.notify()
+		return
+	}
+	f := peerVideoFrame{typ: websocket.MessageBinary, data: data}
+	hdr, perr := DecodeV2FrameHeader(data)
+	if perr != nil {
+		q.mu.Lock()
+		q.ctrlQueue = append(q.ctrlQueue, f)
+		q.mu.Unlock()
+		q.notify()
+		return
+	}
+	switch hdr.MsgType {
+	case V2MsgCodecConfig:
+		cp := f
+		q.mu.Lock()
+		q.cfgFrame = &cp
+		q.mu.Unlock()
+	case V2MsgStillJPEG:
+		cp := f
+		q.mu.Lock()
+		q.stillFrame = &cp
+		q.mu.Unlock()
+	case V2MsgVideoFrame:
+		q.videoQ.Enqueue(mediaqueue.VideoFrame{
+			Data:       data,
+			IsKeyFrame: hdr.Flags&V2FlagKey != 0,
+			Seq:        uint64(hdr.Seq),
+			HostPTSMs:  int64(hdr.PTSUs / 1000),
+		})
+	default:
+		q.mu.Lock()
+		q.ctrlQueue = append(q.ctrlQueue, f)
+		q.mu.Unlock()
+	}
+	q.notify()
+}
+
+func (q *meshStreamVideoQueue) Pop() (peerVideoFrame, bool, bool, error) {
+	q.mu.Lock()
+	if len(q.ctrlQueue) > 0 {
+		f := q.ctrlQueue[0]
+		copy(q.ctrlQueue, q.ctrlQueue[1:])
+		q.ctrlQueue[len(q.ctrlQueue)-1] = peerVideoFrame{}
+		q.ctrlQueue = q.ctrlQueue[:len(q.ctrlQueue)-1]
+		q.mu.Unlock()
+		return f, true, false, nil
+	}
+	if q.cfgFrame != nil {
+		f := *q.cfgFrame
+		q.cfgFrame = nil
+		q.mu.Unlock()
+		return f, true, false, nil
+	}
+	q.mu.Unlock()
+
+	if vf, ok := q.videoQ.TryDequeue(); ok {
+		return peerVideoFrame{typ: websocket.MessageBinary, data: vf.Data}, true, false, nil
+	}
+
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.stillFrame != nil {
+		f := *q.stillFrame
+		q.stillFrame = nil
+		return f, true, false, nil
+	}
+	return peerVideoFrame{}, false, q.peerDone, q.peerErr
+}
+
+func (q *meshStreamVideoQueue) MarkPeerDone(err error) {
+	q.mu.Lock()
+	q.peerDone = true
+	q.peerErr = err
+	q.mu.Unlock()
+	q.notify()
+}
+
+func (q *meshStreamVideoQueue) Stats() mediaqueue.VideoQueueStats {
+	return q.videoQ.Stats()
+}
+
+func (q *meshStreamVideoQueue) Close() {
+	q.videoQ.Close()
+}
 
 type meshStreamDeadliner interface {
 	SetReadDeadline(time.Time) error
@@ -736,23 +863,10 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 	sctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
-	var qMu sync.Mutex
-	var ctrlQueue []peerVideoFrame
-	var cfgFrame, keyFrame, stillFrame *peerVideoFrame
-	deltaQueue := make([]peerVideoFrame, 0, meshVideoStreamMaxDeltas)
-	var needKey, peerDone bool
-	var peerErr error
-	var lastKeyReqAt time.Time
+	var qosMu sync.Mutex
 	var lastQoSFeedbackAt time.Time
 	streamStartAt := time.Now()
 	const minSyntheticQoSFeedbackInterval = 2 * time.Second
-	qNotify := make(chan struct{}, 1)
-	notifyWriter := func() {
-		select {
-		case qNotify <- struct{}{}:
-		default:
-		}
-	}
 	feedbackCh := make(chan []byte, 4)
 	var feedbackWG sync.WaitGroup
 	feedbackWG.Add(1)
@@ -779,116 +893,30 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 		}
 	}
 	allowSyntheticQoS := func(now time.Time) bool {
-		qMu.Lock()
-		defer qMu.Unlock()
+		qosMu.Lock()
+		defer qosMu.Unlock()
 		if !lastQoSFeedbackAt.IsZero() && now.Sub(lastQoSFeedbackAt) < minSyntheticQoSFeedbackInterval {
 			return false
 		}
 		lastQoSFeedbackAt = now
 		return true
 	}
-	requestPeerKeyframe := func(dropped int) {
+	requestPeerKeyframe := func(_ string) {
 		now := time.Now()
-		qMu.Lock()
-		if !lastKeyReqAt.IsZero() && now.Sub(lastKeyReqAt) < 300*time.Millisecond {
-			qMu.Unlock()
-			return
-		}
-		lastKeyReqAt = now
-		qMu.Unlock()
-		sendBackpressure := dropped > 0 && now.Sub(streamStartAt) >= 1500*time.Millisecond && allowSyntheticQoS(now)
+		sendBackpressure := now.Sub(streamStartAt) >= 1500*time.Millisecond && allowSyntheticQoS(now)
 		enqueueFeedbackRaw([]byte(`{"type":"keyframe"}`))
 		if sendBackpressure {
 			enqueueFeedbackJSON(V2VideoClientMsg{Type: "qos_feedback", DecodedFPS: 30, DroppedFrames: 3, QueueDepth: 4})
 		}
 	}
+	streamQ := newMeshStreamVideoQueue(requestPeerKeyframe, nil)
+	defer streamQ.Close()
+
 	enqueuePeerMsg := func(kind byte, data []byte) {
-		if kind == meshVideoStreamMsgJSON {
-			qMu.Lock()
-			ctrlQueue = append(ctrlQueue, peerVideoFrame{typ: websocket.MessageText, data: data})
-			qMu.Unlock()
-			notifyWriter()
-			return
-		}
-		if bridge != nil {
+		if kind != meshVideoStreamMsgJSON && bridge != nil {
 			bridge.framesRecv.Add(1)
 		}
-		f := peerVideoFrame{typ: websocket.MessageBinary, data: data}
-		hdr, perr := DecodeV2FrameHeader(data)
-		if perr != nil {
-			qMu.Lock()
-			ctrlQueue = append(ctrlQueue, f)
-			qMu.Unlock()
-			notifyWriter()
-			return
-		}
-		var droppedCount int
-		qMu.Lock()
-		switch hdr.MsgType {
-		case V2MsgCodecConfig:
-			cp := f
-			clear(deltaQueue)
-			cfgFrame, deltaQueue = &cp, deltaQueue[:0]
-		case V2MsgStillJPEG:
-			cp := f
-			stillFrame = &cp
-		case V2MsgVideoFrame:
-			if hdr.Flags&V2FlagKey != 0 {
-				cp := f
-				clear(deltaQueue)
-				keyFrame, deltaQueue, needKey = &cp, deltaQueue[:0], false
-			} else if !needKey {
-				if len(deltaQueue) < meshVideoStreamMaxDeltas {
-					deltaQueue = append(deltaQueue, f)
-				} else {
-					droppedCount = len(deltaQueue) + 1
-					clear(deltaQueue)
-					deltaQueue, needKey = deltaQueue[:0], true
-				}
-			}
-		default:
-			ctrlQueue = append(ctrlQueue, f)
-		}
-		qMu.Unlock()
-		if droppedCount > 0 {
-			requestPeerKeyframe(droppedCount)
-		}
-		notifyWriter()
-	}
-
-	popNext := func() (peerVideoFrame, bool, bool, error) {
-		qMu.Lock()
-		defer qMu.Unlock()
-		if len(ctrlQueue) > 0 {
-			f := ctrlQueue[0]
-			copy(ctrlQueue, ctrlQueue[1:])
-			ctrlQueue[len(ctrlQueue)-1] = peerVideoFrame{}
-			ctrlQueue = ctrlQueue[:len(ctrlQueue)-1]
-			return f, true, false, nil
-		}
-		if cfgFrame != nil {
-			f := *cfgFrame
-			cfgFrame = nil
-			return f, true, false, nil
-		}
-		if keyFrame != nil {
-			f := *keyFrame
-			keyFrame = nil
-			return f, true, false, nil
-		}
-		if stillFrame != nil {
-			f := *stillFrame
-			stillFrame = nil
-			return f, true, false, nil
-		}
-		if len(deltaQueue) > 0 {
-			f := deltaQueue[0]
-			copy(deltaQueue, deltaQueue[1:])
-			deltaQueue[len(deltaQueue)-1] = peerVideoFrame{}
-			deltaQueue = deltaQueue[:len(deltaQueue)-1]
-			return f, true, false, nil
-		}
-		return peerVideoFrame{}, false, peerDone, peerErr
+		streamQ.Enqueue(kind, data)
 	}
 
 	enqueuePeerMsg(firstKind, firstData)
@@ -904,10 +932,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 		for {
 			mkind, data, rerr := readMeshVideoFrameRaw(reader, nil, 0)
 			if rerr != nil {
-				qMu.Lock()
-				peerDone, peerErr = true, rerr
-				qMu.Unlock()
-				notifyWriter()
+				streamQ.MarkPeerDone(rerr)
 				return
 			}
 			enqueuePeerMsg(mkind, data)
@@ -919,7 +944,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 		var firstFrameProxied bool
 		for {
 			for {
-				f, ok, done, perr := popNext()
+				f, ok, done, perr := streamQ.Pop()
 				if !ok {
 					if done {
 						resCh <- pumpResult{err: perr}
@@ -984,7 +1009,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverStream(parentCtx context.Cont
 			case <-sctx.Done():
 				resCh <- pumpResult{err: sctx.Err()}
 				return
-			case <-qNotify:
+			case <-streamQ.Notify():
 			}
 		}
 	}()

@@ -57,6 +57,7 @@ type ParsedLink struct {
 	Scheme, CleanLink, Token string
 	MeshPeerID               *mesh.PeerID
 	Addr, Relay, TailcatAddr string
+	Endpoints                []mesh.EndpointRecord
 }
 
 func ParseAnyLink(raw string) (*ParsedLink, error) {
@@ -74,11 +75,11 @@ func ParseAnyLink(raw string) (*ParsedLink, error) {
 	switch scheme {
 	case "mesh":
 		cleanTrim := strings.TrimRight(cleanLink, "/")
-		parsed, merr := ParseMeshLinkFull(cleanTrim)
+		parsed, merr := mesh.ParseMeshEndpoints(cleanTrim)
 		if merr != nil {
 			return nil, merr
 		}
-		return &ParsedLink{Scheme: "mesh", CleanLink: cleanTrim, Token: tok, MeshPeerID: parsed.Peer, Addr: parsed.Addr, Relay: parsed.Relay, TailcatAddr: parsed.TailcatAddr}, nil
+		return &ParsedLink{Scheme: "mesh", CleanLink: cleanTrim, Token: tok, MeshPeerID: parsed.Peer, Addr: parsed.PrimaryAddr, Relay: parsed.Relay, TailcatAddr: parsed.TailcatAddr, Endpoints: parsed.Endpoints}, nil
 	case "tailcat":
 		addr, port, terr := ParseLink(cleanLink)
 		if terr != nil {
@@ -111,6 +112,15 @@ func isPrivateNonLoopbackAddr(raw string) bool {
 func ConnectMesh(ctx context.Context, rawLink string, opts MeshTransportOptions) (dial func(context.Context) (net.Conn, error), closeFn func() error, err error) {
 	cleanLink, _ := ExtractTokenFromLink(rawLink)
 	cleanLink = strings.TrimRight(strings.TrimSpace(cleanLink), "/")
+	parsedEp, epErr := mesh.ParseMeshEndpoints(cleanLink)
+	if epErr != nil {
+		return nil, nil, epErr
+	}
+	if len(parsedEp.Endpoints) > 0 {
+		return ConnectMultiProtocol(ctx, rawLink, MultiProtocolOptions{
+			MeshTransportOptions: opts,
+		})
+	}
 	parsed, perr := ParseMeshLinkFull(cleanLink)
 	if perr != nil {
 		return nil, nil, perr
