@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/coder/websocket"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -232,7 +233,7 @@ func unmarshalCDPMessage(data []byte) (cdpMessage, error) {
 				var msg cdpMessage
 				return msg, json.Unmarshal(data, &msg)
 			}
-			out.Method = string(data[valStart:i])
+			out.Method = internCDPEventMethod(data[valStart:i])
 			i++
 		case "result":
 			valStart := i
@@ -280,15 +281,204 @@ func unmarshalCDPMessage(data []byte) (cdpMessage, error) {
 	}
 }
 
+func internCDPEventMethod(b []byte) string {
+	switch string(b) {
+	case "Page.frameNavigated":
+		return "Page.frameNavigated"
+	case "Page.loadEventFired":
+		return "Page.loadEventFired"
+	case "Page.domContentEventFired":
+		return "Page.domContentEventFired"
+	case "Page.lifecycleEvent":
+		return "Page.lifecycleEvent"
+	case "Page.frameStartedLoading":
+		return "Page.frameStartedLoading"
+	case "Page.frameStoppedLoading":
+		return "Page.frameStoppedLoading"
+	case "Network.requestWillBeSent":
+		return "Network.requestWillBeSent"
+	case "Network.responseReceived":
+		return "Network.responseReceived"
+	case "Network.loadingFinished":
+		return "Network.loadingFinished"
+	case "Network.loadingFailed":
+		return "Network.loadingFailed"
+	case "Runtime.consoleAPICalled":
+		return "Runtime.consoleAPICalled"
+	case "Runtime.exceptionThrown":
+		return "Runtime.exceptionThrown"
+	case "Runtime.executionContextCreated":
+		return "Runtime.executionContextCreated"
+	case "Runtime.executionContextDestroyed":
+		return "Runtime.executionContextDestroyed"
+	case "Target.targetCreated":
+		return "Target.targetCreated"
+	case "Target.targetDestroyed":
+		return "Target.targetDestroyed"
+	case "Target.targetInfoChanged":
+		return "Target.targetInfoChanged"
+	case "DOM.documentUpdated":
+		return "DOM.documentUpdated"
+	default:
+		return string(b)
+	}
+}
+
+const cdpHexDigits = "0123456789abcdef"
+
+func appendCDPJSONString(dst []byte, s string) []byte {
+	dst = append(dst, '"')
+	start := 0
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c >= 0x20 && c < 0x80 && c != '"' && c != '\\' && c != '<' && c != '>' && c != '&' {
+			i++
+			continue
+		}
+		if c >= 0x80 {
+			if c == 0xe2 && i+2 < len(s) && s[i+1] == 0x80 && (s[i+2] == 0xa8 || s[i+2] == 0xa9) {
+				if start < i {
+					dst = append(dst, s[start:i]...)
+				}
+				if s[i+2] == 0xa8 {
+					dst = append(dst, `\u2028`...)
+				} else {
+					dst = append(dst, `\u2029`...)
+				}
+				i += 3
+				start = i
+				continue
+			}
+			i++
+			continue
+		}
+		if start < i {
+			dst = append(dst, s[start:i]...)
+		}
+		switch c {
+		case '"', '\\':
+			dst = append(dst, '\\', c)
+		case '\n':
+			dst = append(dst, '\\', 'n')
+		case '\r':
+			dst = append(dst, '\\', 'r')
+		case '\t':
+			dst = append(dst, '\\', 't')
+		default:
+			dst = append(dst, '\\', 'u', '0', '0', cdpHexDigits[c>>4], cdpHexDigits[c&0x0f])
+		}
+		i++
+		start = i
+	}
+	if start < len(s) {
+		dst = append(dst, s[start:]...)
+	}
+	return append(dst, '"')
+}
+
+func appendCDPJSONFloat(dst []byte, f float64) ([]byte, bool) {
+	if math.IsInf(f, 0) || math.IsNaN(f) {
+		return dst, false
+	}
+	abs := math.Abs(f)
+	fmtByte := byte('f')
+	if abs != 0 && (abs < 1e-6 || abs >= 1e21) {
+		fmtByte = 'e'
+	}
+	start := len(dst)
+	dst = strconv.AppendFloat(dst, f, fmtByte, -1, 64)
+	if fmtByte == 'e' {
+		n := len(dst)
+		if n-start >= 4 && dst[n-4] == 'e' && (dst[n-3] == '+' || dst[n-3] == '-') && dst[n-2] == '0' {
+			dst[n-2] = dst[n-1]
+			dst = dst[:n-1]
+		}
+	}
+	return dst, true
+}
+
+func appendCDPMapParams(dst []byte, m map[string]any) ([]byte, bool) {
+	n := len(m)
+	if n == 0 {
+		return append(dst, "{}"...), true
+	}
+	if n > 8 {
+		return dst, false
+	}
+	var keys [8]string
+	idx := 0
+	for k := range m {
+		keys[idx] = k
+		idx++
+	}
+	// Insertion sort on stack to preserve encoding/json lexicographical key order.
+	for i := 1; i < n; i++ {
+		k := keys[i]
+		j := i - 1
+		for j >= 0 && keys[j] > k {
+			keys[j+1] = keys[j]
+			j--
+		}
+		keys[j+1] = k
+	}
+	dst = append(dst, '{')
+	for i := 0; i < n; i++ {
+		if i > 0 {
+			dst = append(dst, ',')
+		}
+		k := keys[i]
+		dst = appendCDPJSONString(dst, k)
+		dst = append(dst, ':')
+		switch v := m[k].(type) {
+		case nil:
+			dst = append(dst, "null"...)
+		case string:
+			dst = appendCDPJSONString(dst, v)
+		case bool:
+			dst = strconv.AppendBool(dst, v)
+		case int:
+			dst = strconv.AppendInt(dst, int64(v), 10)
+		case int64:
+			dst = strconv.AppendInt(dst, v, 10)
+		case float64:
+			var ok bool
+			dst, ok = appendCDPJSONFloat(dst, v)
+			if !ok {
+				return dst, false
+			}
+		default:
+			return dst, false
+		}
+	}
+	return append(dst, '}'), true
+}
+
 func marshalCDPRequest(id int64, method string, params any) ([]byte, error) {
-	if params == nil && isSafeCDPJSONStringASCII(method) {
-		buf := make([]byte, 0, 32+len(method))
-		buf = append(buf, `{"id":`...)
-		buf = strconv.AppendInt(buf, id, 10)
-		buf = append(buf, `,"method":"`...)
-		buf = append(buf, method...)
-		buf = append(buf, `"}`...)
-		return buf, nil
+	if isSafeCDPJSONStringASCII(method) {
+		if params == nil {
+			buf := make([]byte, 0, 32+len(method))
+			buf = append(buf, `{"id":`...)
+			buf = strconv.AppendInt(buf, id, 10)
+			buf = append(buf, `,"method":"`...)
+			buf = append(buf, method...)
+			buf = append(buf, `"}`...)
+			return buf, nil
+		}
+		if m, ok := params.(map[string]any); ok {
+			if m == nil {
+				// encoding/json emits "params":null when a typed nil map is wrapped in any with omitempty.
+				return json.Marshal(cdpRequest{ID: id, Method: method, Params: params})
+			}
+			buf := make([]byte, 0, 64+len(method)+len(m)*24)
+			buf = append(buf, `{"id":`...)
+			buf = strconv.AppendInt(buf, id, 10)
+			buf = append(buf, `,"method":"`...)
+			buf = append(buf, method...)
+			buf = append(buf, `","params":`...)
+			if out, ok := appendCDPMapParams(buf, m); ok {
+				return append(out, '}'), nil
+			}
+		}
 	}
 	return json.Marshal(cdpRequest{ID: id, Method: method, Params: params})
 }

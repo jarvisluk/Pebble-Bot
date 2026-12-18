@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"net/http"
 	"os"
@@ -29,21 +30,372 @@ import (
 type pooledPushJSONEncoder struct {
 	buf bytes.Buffer
 	enc *json.Encoder
+	raw []byte
 }
 
 var pushJSONEncPool = sync.Pool{
 	New: func() any {
-		p := &pooledPushJSONEncoder{}
+		p := &pooledPushJSONEncoder{raw: make([]byte, 0, 512)}
 		p.buf.Grow(512)
 		p.enc = json.NewEncoder(&p.buf)
 		return p
 	},
 }
 
+const pushHexDigits = "0123456789abcdef"
+
+func appendPushJSONString(dst []byte, s string) []byte {
+	dst = append(dst, '"')
+	start := 0
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c >= 0x20 && c < 0x80 && c != '"' && c != '\\' && c != '<' && c != '>' && c != '&' {
+			i++
+			continue
+		}
+		if c >= 0x80 {
+			if c == 0xe2 && i+2 < len(s) && s[i+1] == 0x80 && (s[i+2] == 0xa8 || s[i+2] == 0xa9) {
+				if start < i {
+					dst = append(dst, s[start:i]...)
+				}
+				if s[i+2] == 0xa8 {
+					dst = append(dst, `\u2028`...)
+				} else {
+					dst = append(dst, `\u2029`...)
+				}
+				i += 3
+				start = i
+				continue
+			}
+			i++
+			continue
+		}
+		if start < i {
+			dst = append(dst, s[start:i]...)
+		}
+		switch c {
+		case '"', '\\':
+			dst = append(dst, '\\', c)
+		case '\n':
+			dst = append(dst, '\\', 'n')
+		case '\r':
+			dst = append(dst, '\\', 'r')
+		case '\t':
+			dst = append(dst, '\\', 't')
+		default:
+			dst = append(dst, '\\', 'u', '0', '0', pushHexDigits[c>>4], pushHexDigits[c&0x0f])
+		}
+		i++
+		start = i
+	}
+	if start < len(s) {
+		dst = append(dst, s[start:]...)
+	}
+	return append(dst, '"')
+}
+
+func appendPushJSONFloat(dst []byte, f float64) ([]byte, bool) {
+	if math.IsInf(f, 0) || math.IsNaN(f) {
+		return dst, false
+	}
+	abs := math.Abs(f)
+	fmtByte := byte('f')
+	if abs != 0 && (abs < 1e-6 || abs >= 1e21) {
+		fmtByte = 'e'
+	}
+	start := len(dst)
+	dst = strconv.AppendFloat(dst, f, fmtByte, -1, 64)
+	if fmtByte == 'e' {
+		n := len(dst)
+		if n-start >= 4 && dst[n-4] == 'e' && (dst[n-3] == '+' || dst[n-3] == '-') && dst[n-2] == '0' {
+			dst[n-2] = dst[n-1]
+			dst = dst[:n-1]
+		}
+	}
+	return dst, true
+}
+
+func appendPushStringSlice(dst []byte, ss []string) []byte {
+	dst = append(dst, '[')
+	for i, s := range ss {
+		if i > 0 {
+			dst = append(dst, ',')
+		}
+		dst = appendPushJSONString(dst, s)
+	}
+	return append(dst, ']')
+}
+
+func appendLiveActivityBotItemJSON(dst []byte, b LiveActivityBotItem) ([]byte, bool) {
+	dst = append(dst, `{"botId":`...)
+	dst = appendPushJSONString(dst, b.BotID)
+	dst = append(dst, `,"botName":`...)
+	dst = appendPushJSONString(dst, b.BotName)
+	if b.BotAvatar != "" {
+		dst = append(dst, `,"botAvatar":`...)
+		dst = appendPushJSONString(dst, b.BotAvatar)
+	}
+	if b.BotColor != "" {
+		dst = append(dst, `,"botColor":`...)
+		dst = appendPushJSONString(dst, b.BotColor)
+	}
+	dst = append(dst, `,"phase":`...)
+	dst = appendPushJSONString(dst, b.Phase)
+	dst = append(dst, `,"statusText":`...)
+	dst = appendPushJSONString(dst, b.StatusText)
+	dst = append(dst, `,"startedAt":`...)
+	var ok bool
+	dst, ok = appendPushJSONFloat(dst, b.StartedAt)
+	if !ok {
+		return dst, false
+	}
+	if b.Summary != "" {
+		dst = append(dst, `,"summary":`...)
+		dst = appendPushJSONString(dst, b.Summary)
+	}
+	if len(b.RecentTools) > 0 {
+		dst = append(dst, `,"recentTools":`...)
+		dst = appendPushStringSlice(dst, b.RecentTools)
+	}
+	return append(dst, '}'), true
+}
+
+func appendLiveActivityContentStateJSON(dst []byte, cs *LiveActivityContentState) ([]byte, bool) {
+	dst = append(dst, `{"phase":`...)
+	dst = appendPushJSONString(dst, cs.Phase)
+	dst = append(dst, `,"statusText":`...)
+	dst = appendPushJSONString(dst, cs.StatusText)
+	dst = append(dst, `,"stepCount":`...)
+	dst = strconv.AppendInt(dst, int64(cs.StepCount), 10)
+	dst = append(dst, `,"startedAt":`...)
+	var ok bool
+	dst, ok = appendPushJSONFloat(dst, cs.StartedAt)
+	if !ok {
+		return dst, false
+	}
+	if cs.Summary != "" {
+		dst = append(dst, `,"summary":`...)
+		dst = appendPushJSONString(dst, cs.Summary)
+	}
+	if cs.TakeoverReason != "" {
+		dst = append(dst, `,"takeoverReason":`...)
+		dst = appendPushJSONString(dst, cs.TakeoverReason)
+	}
+	if cs.ActiveTaskCount != 0 {
+		dst = append(dst, `,"activeTaskCount":`...)
+		dst = strconv.AppendInt(dst, int64(cs.ActiveTaskCount), 10)
+	}
+	if cs.QueuedCount != 0 {
+		dst = append(dst, `,"queuedCount":`...)
+		dst = strconv.AppendInt(dst, int64(cs.QueuedCount), 10)
+	}
+	if len(cs.RecentTools) > 0 {
+		dst = append(dst, `,"recentTools":`...)
+		dst = appendPushStringSlice(dst, cs.RecentTools)
+	}
+	if cs.BotID != "" {
+		dst = append(dst, `,"botId":`...)
+		dst = appendPushJSONString(dst, cs.BotID)
+	}
+	if cs.BotName != "" {
+		dst = append(dst, `,"botName":`...)
+		dst = appendPushJSONString(dst, cs.BotName)
+	}
+	if cs.BotAvatar != "" {
+		dst = append(dst, `,"botAvatar":`...)
+		dst = appendPushJSONString(dst, cs.BotAvatar)
+	}
+	if cs.BotColor != "" {
+		dst = append(dst, `,"botColor":`...)
+		dst = appendPushJSONString(dst, cs.BotColor)
+	}
+	if len(cs.Bots) > 0 {
+		dst = append(dst, `,"bots":[`...)
+		for i, item := range cs.Bots {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+			dst, ok = appendLiveActivityBotItemJSON(dst, item)
+			if !ok {
+				return dst, false
+			}
+		}
+		dst = append(dst, ']')
+	}
+	if cs.TotalActiveBots != 0 {
+		dst = append(dst, `,"totalActiveBots":`...)
+		dst = strconv.AppendInt(dst, int64(cs.TotalActiveBots), 10)
+	}
+	return append(dst, '}'), true
+}
+
+func appendAPNSPayloadJSON(dst []byte, p APNSPayload) ([]byte, bool) {
+	dst = append(dst, `{"aps":{`...)
+	apsFirst := true
+	addAPSComma := func() {
+		if !apsFirst {
+			dst = append(dst, ',')
+		}
+		apsFirst = false
+	}
+	aps := p.APS
+	if aps.Alert != nil {
+		addAPSComma()
+		dst = append(dst, `"alert":{`...)
+		aFirst := true
+		if aps.Alert.Title != "" {
+			dst = append(dst, `"title":`...)
+			dst = appendPushJSONString(dst, aps.Alert.Title)
+			aFirst = false
+		}
+		if aps.Alert.Subtitle != "" {
+			if !aFirst {
+				dst = append(dst, ',')
+			}
+			dst = append(dst, `"subtitle":`...)
+			dst = appendPushJSONString(dst, aps.Alert.Subtitle)
+			aFirst = false
+		}
+		if aps.Alert.Body != "" {
+			if !aFirst {
+				dst = append(dst, ',')
+			}
+			dst = append(dst, `"body":`...)
+			dst = appendPushJSONString(dst, aps.Alert.Body)
+		}
+		dst = append(dst, '}')
+	}
+	if aps.Badge != nil {
+		addAPSComma()
+		dst = append(dst, `"badge":`...)
+		dst = strconv.AppendInt(dst, int64(*aps.Badge), 10)
+	}
+	if aps.Sound != "" {
+		addAPSComma()
+		dst = append(dst, `"sound":`...)
+		dst = appendPushJSONString(dst, aps.Sound)
+	}
+	if aps.InterruptionLevel != "" {
+		addAPSComma()
+		dst = append(dst, `"interruption-level":`...)
+		dst = appendPushJSONString(dst, aps.InterruptionLevel)
+	}
+	if aps.MutableContent != 0 {
+		addAPSComma()
+		dst = append(dst, `"mutable-content":`...)
+		dst = strconv.AppendInt(dst, int64(aps.MutableContent), 10)
+	}
+	if aps.ThreadID != "" {
+		addAPSComma()
+		dst = append(dst, `"thread-id":`...)
+		dst = appendPushJSONString(dst, aps.ThreadID)
+	}
+	if aps.Event != "" {
+		addAPSComma()
+		dst = append(dst, `"event":`...)
+		dst = appendPushJSONString(dst, aps.Event)
+	}
+	if aps.AttributesType != "" {
+		addAPSComma()
+		dst = append(dst, `"attributes-type":`...)
+		dst = appendPushJSONString(dst, aps.AttributesType)
+	}
+	if aps.Attributes != nil {
+		addAPSComma()
+		dst = append(dst, `"attributes":{"kind":`...)
+		dst = appendPushJSONString(dst, aps.Attributes.Kind)
+		if aps.Attributes.BotID != "" {
+			dst = append(dst, `,"botId":`...)
+			dst = appendPushJSONString(dst, aps.Attributes.BotID)
+		}
+		if aps.Attributes.BotName != "" {
+			dst = append(dst, `,"botName":`...)
+			dst = appendPushJSONString(dst, aps.Attributes.BotName)
+		}
+		if aps.Attributes.BotAvatar != "" {
+			dst = append(dst, `,"botAvatar":`...)
+			dst = appendPushJSONString(dst, aps.Attributes.BotAvatar)
+		}
+		if aps.Attributes.BotColor != "" {
+			dst = append(dst, `,"botColor":`...)
+			dst = appendPushJSONString(dst, aps.Attributes.BotColor)
+		}
+		if aps.Attributes.Target != "" {
+			dst = append(dst, `,"target":`...)
+			dst = appendPushJSONString(dst, aps.Attributes.Target)
+		}
+		dst = append(dst, '}')
+	}
+	if aps.ContentState != nil {
+		addAPSComma()
+		dst = append(dst, `"content-state":`...)
+		var ok bool
+		dst, ok = appendLiveActivityContentStateJSON(dst, aps.ContentState)
+		if !ok {
+			return dst, false
+		}
+	}
+	if aps.Timestamp != 0 {
+		addAPSComma()
+		dst = append(dst, `"timestamp":`...)
+		dst = strconv.AppendInt(dst, aps.Timestamp, 10)
+	}
+	if aps.DismissalDate != 0 {
+		addAPSComma()
+		dst = append(dst, `"dismissal-date":`...)
+		dst = strconv.AppendInt(dst, aps.DismissalDate, 10)
+	}
+	dst = append(dst, '}')
+	if p.DeepLink != "" {
+		dst = append(dst, `,"deepLink":`...)
+		dst = appendPushJSONString(dst, p.DeepLink)
+	}
+	if p.BotID != "" {
+		dst = append(dst, `,"botId":`...)
+		dst = appendPushJSONString(dst, p.BotID)
+	}
+	if p.BotName != "" {
+		dst = append(dst, `,"botName":`...)
+		dst = appendPushJSONString(dst, p.BotName)
+	}
+	if p.BotAvatar != "" {
+		dst = append(dst, `,"botAvatar":`...)
+		dst = appendPushJSONString(dst, p.BotAvatar)
+	}
+	if p.BotColor != "" {
+		dst = append(dst, `,"botColor":`...)
+		dst = appendPushJSONString(dst, p.BotColor)
+	}
+	if p.Target != "" {
+		dst = append(dst, `,"target":`...)
+		dst = appendPushJSONString(dst, p.Target)
+	}
+	if p.Kind != "" {
+		dst = append(dst, `,"kind":`...)
+		dst = appendPushJSONString(dst, p.Kind)
+	}
+	return append(dst, '}'), true
+}
+
 func encodePushJSONPooled(v any) (*pooledPushJSONEncoder, []byte, error) {
 	p := pushJSONEncPool.Get().(*pooledPushJSONEncoder)
+	switch payload := v.(type) {
+	case APNSPayload:
+		if out, ok := appendAPNSPayloadJSON(p.raw[:0], payload); ok {
+			p.raw = out
+			return p, p.raw, nil
+		}
+	case *APNSPayload:
+		if payload != nil {
+			if out, ok := appendAPNSPayloadJSON(p.raw[:0], *payload); ok {
+				p.raw = out
+				return p, p.raw, nil
+			}
+		}
+	}
 	p.buf.Reset()
 	if err := p.enc.Encode(v); err != nil {
+		releasePushJSONEncoder(p)
 		return nil, nil, err
 	}
 	b := p.buf.Bytes()
@@ -54,8 +406,9 @@ func encodePushJSONPooled(v any) (*pooledPushJSONEncoder, []byte, error) {
 }
 
 func releasePushJSONEncoder(p *pooledPushJSONEncoder) {
-	if p != nil && p.buf.Cap() <= 64<<10 {
+	if p != nil && p.buf.Cap() <= 64<<10 && cap(p.raw) <= 64<<10 {
 		p.buf.Reset()
+		p.raw = p.raw[:0]
 		pushJSONEncPool.Put(p)
 	}
 }
@@ -278,36 +631,62 @@ func signES256JWT(key *ecdsa.PrivateKey, keyID, teamID string, iat int64) (strin
 	if key == nil || key.Curve != elliptic.P256() {
 		return "", errors.New("APNs signing key must use P-256 curve")
 	}
-	type jwtHeader struct {
-		Alg string `json:"alg"`
-		Kid string `json:"kid"`
+	var hdrArr [128]byte
+	hdr := append(hdrArr[:0], `{"alg":"ES256","kid":`...)
+	hdr = appendPushJSONString(hdr, keyID)
+	hdr = append(hdr, '}')
+
+	var clmArr [128]byte
+	clm := append(clmArr[:0], `{"iss":`...)
+	clm = appendPushJSONString(clm, teamID)
+	clm = append(clm, `,"iat":`...)
+	clm = strconv.AppendInt(clm, iat, 10)
+	clm = append(clm, '}')
+
+	hdrEncLen := base64.RawURLEncoding.EncodedLen(len(hdr))
+	clmEncLen := base64.RawURLEncoding.EncodedLen(len(clm))
+	sigEncLen := base64.RawURLEncoding.EncodedLen(64)
+	totalLen := hdrEncLen + 1 + clmEncLen + 1 + sigEncLen
+
+	var tokenArr [384]byte
+	var tokenBuf []byte
+	if totalLen <= len(tokenArr) {
+		tokenBuf = tokenArr[:totalLen]
+	} else {
+		tokenBuf = make([]byte, totalLen)
 	}
-	type jwtClaims struct {
-		Iss string `json:"iss"`
-		Iat int64  `json:"iat"`
-	}
-	headerJSON, _ := json.Marshal(jwtHeader{Alg: "ES256", Kid: keyID})
-	claimsJSON, _ := json.Marshal(jwtClaims{Iss: teamID, Iat: iat})
-	signingInput := base64.RawURLEncoding.EncodeToString(headerJSON) + "." + base64.RawURLEncoding.EncodeToString(claimsJSON)
-	sum := sha256.Sum256([]byte(signingInput))
+	base64.RawURLEncoding.Encode(tokenBuf[:hdrEncLen], hdr)
+	tokenBuf[hdrEncLen] = '.'
+	clmStart := hdrEncLen + 1
+	base64.RawURLEncoding.Encode(tokenBuf[clmStart:clmStart+clmEncLen], clm)
+	signingEnd := clmStart + clmEncLen
+
+	sum := sha256.Sum256(tokenBuf[:signingEnd])
 	r, s, err := ecdsa.Sign(rand.Reader, key, sum[:])
 	if err != nil {
 		return "", err
 	}
-	sig, err := encodeP1363(r, s, 32)
-	if err != nil {
+	var sigArr [64]byte
+	if err := encodeP1363Into(sigArr[:], r, s, 32); err != nil {
 		return "", err
 	}
-	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig), nil
+	tokenBuf[signingEnd] = '.'
+	base64.RawURLEncoding.Encode(tokenBuf[signingEnd+1:], sigArr[:])
+	return string(tokenBuf), nil
+}
+func encodeP1363Into(out []byte, r, s *big.Int, coordLen int) error {
+	if r.BitLen() > coordLen*8 || s.BitLen() > coordLen*8 {
+		return fmt.Errorf("ECDSA signature coordinate exceeds %d bytes", coordLen)
+	}
+	r.FillBytes(out[:coordLen])
+	s.FillBytes(out[coordLen : coordLen*2])
+	return nil
 }
 func encodeP1363(r, s *big.Int, coordLen int) ([]byte, error) {
-	rb, sb := r.Bytes(), s.Bytes()
-	if len(rb) > coordLen || len(sb) > coordLen {
-		return nil, fmt.Errorf("ECDSA signature coordinate exceeds %d bytes", coordLen)
-	}
 	out := make([]byte, coordLen*2)
-	copy(out[coordLen-len(rb):coordLen], rb)
-	copy(out[coordLen*2-len(sb):], sb)
+	if err := encodeP1363Into(out, r, s, coordLen); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 func parseP8PrivateKey(pemBytes []byte) (*ecdsa.PrivateKey, error) {
