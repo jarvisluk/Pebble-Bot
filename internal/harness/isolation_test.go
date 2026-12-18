@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestResolveHarnessStateRoot(t *testing.T) {
@@ -629,4 +630,106 @@ func TestQoderCNConfigDirIsolation(t *testing.T) {
 	tbFailIf(t, hIntl.dir != stateIntl, "qodercli dir = %q, want %q (must not use QODERCN_CONFIG_DIR)", hIntl.dir, stateIntl)
 	intlCred := string(tbVal(os.ReadFile(filepath.Join(hIntl.dir, ".auth", "cred.json")))(t))
 	tbFailIf(t, !strings.Contains(intlCred, `"intl"`), "expected qodercli to link ~/.qoder auth, got %s", intlCred)
+}
+func TestAgyUnifiedOAuthMigrationAndStaleRegularFileSync(t *testing.T) {
+	tmp := t.TempDir()
+	fakeHome := filepath.Join(tmp, "home")
+	hostCLI := filepath.Join(fakeHome, ".gemini", "antigravity-cli")
+	stateDir := filepath.Join(tmp, "state", "agy")
+	ws := filepath.Join(tmp, "ws")
+	tbMust(t, os.MkdirAll(hostCLI, 0o700))
+	tbMust(t, os.MkdirAll(ws, 0o755))
+
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("PEBBLE_AGY_GEMINI_DIR", "")
+	t.Setenv("AGY_GEMINI_DIR", "")
+
+	// Step 1: Host starts with legacy OAuth token; agy refreshes it into a regular file in pebble-acp.
+	legacyHost := filepath.Join(hostCLI, agyLegacyOAuthToken)
+	tbMust(t, os.WriteFile(legacyHost, []byte("legacy-old-account"), 0o600))
+	opts := RunOptions{Bot: config.BotConfig{ID: "slate", Workspace: ws}}
+	h, err := prepareAgyGeminiDir(stateDir, opts)
+	tbMust(t, err)
+	appDir := filepath.Join(h.dir, agyAppDataDir)
+	legacyDst := filepath.Join(appDir, agyLegacyOAuthToken)
+	tbMust(t, os.Remove(legacyDst))
+	tbMust(t, os.WriteFile(legacyDst, []byte("legacy-refreshed-regular-file"), 0o600))
+	fpLegacy := agyHostAuthFingerprint()
+	tbFailIf(t, fpLegacy == "", "expected non-empty legacy host auth fingerprint")
+
+	// Step 2: Host logs out legacy and logs into unified OAuth.
+	tbMust(t, os.Remove(legacyHost))
+	unifiedHost := filepath.Join(hostCLI, agyUnifiedOAuthToken)
+	sessionHost := filepath.Join(hostCLI, agyUnifiedOAuthSession)
+	tbMust(t, os.WriteFile(unifiedHost, []byte("unified-account-a"), 0o600))
+	tbMust(t, os.WriteFile(sessionHost, []byte(""), 0o600))
+
+	fpUnifiedA := agyHostAuthFingerprint()
+	tbFailIf(t, fpUnifiedA == "" || fpUnifiedA == fpLegacy, "expected fingerprint to change on legacy->unified switch: legacy=%s unified=%s", fpLegacy, fpUnifiedA)
+
+	_, err = prepareAgyGeminiDir(stateDir, opts)
+	tbMust(t, err)
+	_, legacyErr := os.Lstat(legacyDst)
+	tbFailIf(t, !os.IsNotExist(legacyErr), "expected stale legacy regular file to be removed after unified migration, got err=%v", legacyErr)
+	unifiedDst := filepath.Join(appDir, agyUnifiedOAuthToken)
+	tbFailIf(t, string(tbVal(os.ReadFile(unifiedDst))(t)) != "unified-account-a", "expected unified token to be synced")
+	_, sessErr := os.Stat(filepath.Join(appDir, agyUnifiedOAuthSession))
+	tbMust(t, sessErr)
+
+	// Step 3: agy atomically turns unifiedDst into a regular file, then host re-logs in later with newer mtime.
+	tbMust(t, os.Remove(unifiedDst))
+	tbMust(t, os.WriteFile(unifiedDst, []byte("unified-account-a-refreshed"), 0o600))
+	older := time.Now().Add(-2 * time.Minute)
+	tbMust(t, os.Chtimes(unifiedDst, older, older))
+	tbMust(t, os.WriteFile(unifiedHost, []byte("unified-account-b"), 0o600))
+	newer := time.Now().Add(-10 * time.Second)
+	tbMust(t, os.Chtimes(unifiedHost, newer, newer))
+
+	fpUnifiedB := agyHostAuthFingerprint()
+	tbFailIf(t, fpUnifiedB == fpUnifiedA, "expected fingerprint to change when host unified token updates")
+
+	_, err = prepareAgyGeminiDir(stateDir, opts)
+	tbMust(t, err)
+	tbFailIf(t, string(tbVal(os.ReadFile(unifiedDst))(t)) != "unified-account-b", "expected newer host token to replace stale regular file")
+
+	// Step 4: If isolated regular file is NEWER than host file (in-place refresh), preserve isolated file.
+	tbMust(t, os.Remove(unifiedDst))
+	tbMust(t, os.WriteFile(unifiedDst, []byte("unified-account-b-refreshed"), 0o600))
+	freshest := time.Now()
+	tbMust(t, os.Chtimes(unifiedDst, freshest, freshest))
+	_, err = prepareAgyGeminiDir(stateDir, opts)
+	tbMust(t, err)
+	tbFailIf(t, string(tbVal(os.ReadFile(unifiedDst))(t)) != "unified-account-b-refreshed", "expected fresher isolated token to be preserved")
+}
+func TestCodexAuthReLoginReplacesStaleRegularFile(t *testing.T) {
+	tmp := t.TempDir()
+	fakeHome := filepath.Join(tmp, "home")
+	hostCodex := filepath.Join(fakeHome, ".codex")
+	stateDir := filepath.Join(tmp, "state", "codex")
+	ws := filepath.Join(tmp, "ws")
+	tbMust(t, os.MkdirAll(hostCodex, 0o700))
+	tbMust(t, os.MkdirAll(ws, 0o755))
+
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("CODEX_HOME", "")
+
+	hostAuth := filepath.Join(hostCodex, "auth.json")
+	tbMust(t, os.WriteFile(hostAuth, []byte(`{"token":"old"}`), 0o600))
+	opts := RunOptions{Bot: config.BotConfig{ID: "cx", Workspace: ws}}
+	h, err := prepareCodexHome(stateDir, opts)
+	tbMust(t, err)
+
+	dstAuth := filepath.Join(h.dir, "auth.json")
+	tbMust(t, os.Remove(dstAuth))
+	tbMust(t, os.WriteFile(dstAuth, []byte(`{"token":"old-refreshed"}`), 0o600))
+	older := time.Now().Add(-2 * time.Minute)
+	tbMust(t, os.Chtimes(dstAuth, older, older))
+
+	tbMust(t, os.WriteFile(hostAuth, []byte(`{"token":"new-account"}`), 0o600))
+	newer := time.Now().Add(-5 * time.Second)
+	tbMust(t, os.Chtimes(hostAuth, newer, newer))
+
+	_, err = prepareCodexHome(stateDir, opts)
+	tbMust(t, err)
+	tbFailIf(t, string(tbVal(os.ReadFile(dstAuth))(t)) != `{"token":"new-account"}`, "expected newer codex host auth.json to replace stale regular file")
 }
