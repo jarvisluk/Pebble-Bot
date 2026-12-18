@@ -47,6 +47,40 @@ type cachedMirrorRefsDigest struct {
 	ok         bool
 }
 
+type mirrorLogCacheKey struct {
+	projectID string
+	commitSHA string
+	limit     int
+}
+
+type mirrorDiffCacheKey struct {
+	projectID string
+	fromSHA   string
+	toSHA     string
+	maxBytes  int
+}
+
+type mirrorContextCacheKey struct {
+	projectID string
+	commitSHA string
+	maxChars  int
+}
+
+type mirrorDefaultRefCacheKey struct {
+	projectID       string
+	preferredNodeID string
+}
+
+type cachedMirrorDefaultRef struct {
+	fingerprint string
+	ref         string
+}
+
+type cachedMirrorAllRoots struct {
+	fingerprint string
+	roots       []string
+}
+
 type MirrorManager struct {
 	mirrorsDir        string
 	mirrorsDirAbs     string
@@ -58,6 +92,12 @@ type MirrorManager struct {
 	inspectInFlight   map[mirrorInspectCacheKey]*mirrorInspectWaiter
 	refsDigestCacheMu sync.RWMutex
 	refsDigestCache   map[mirrorRefsDigestKey]*cachedMirrorRefsDigest
+	readCacheMu       sync.RWMutex
+	logCache          map[mirrorLogCacheKey][]CommitInfo
+	diffCache         map[mirrorDiffCacheKey]*DiffResult
+	allRootsCache     map[string]cachedMirrorAllRoots
+	contextCache      map[mirrorContextCacheKey]*ProjectContext
+	defaultRefCache   map[mirrorDefaultRefCacheKey]cachedMirrorDefaultRef
 }
 
 func NewMirrorManager(mirrorsDir string) *MirrorManager {
@@ -76,6 +116,11 @@ func NewMirrorManager(mirrorsDir string) *MirrorManager {
 		inspectCache:    make(map[mirrorInspectCacheKey]mirrorInspectCacheEntry),
 		inspectInFlight: make(map[mirrorInspectCacheKey]*mirrorInspectWaiter),
 		refsDigestCache: make(map[mirrorRefsDigestKey]*cachedMirrorRefsDigest),
+		logCache:        make(map[mirrorLogCacheKey][]CommitInfo),
+		diffCache:       make(map[mirrorDiffCacheKey]*DiffResult),
+		allRootsCache:   make(map[string]cachedMirrorAllRoots),
+		contextCache:    make(map[mirrorContextCacheKey]*ProjectContext),
+		defaultRefCache: make(map[mirrorDefaultRefCacheKey]cachedMirrorDefaultRef),
 	}
 }
 func (m *MirrorManager) InvalidateInspectCache(projectID string) {
@@ -97,6 +142,30 @@ func (m *MirrorManager) InvalidateInspectCache(projectID string) {
 		}
 	}
 	m.refsDigestCacheMu.Unlock()
+
+	m.readCacheMu.Lock()
+	for k := range m.logCache {
+		if k.projectID == projectID {
+			delete(m.logCache, k)
+		}
+	}
+	for k := range m.diffCache {
+		if k.projectID == projectID {
+			delete(m.diffCache, k)
+		}
+	}
+	delete(m.allRootsCache, projectID)
+	for k := range m.contextCache {
+		if k.projectID == projectID {
+			delete(m.contextCache, k)
+		}
+	}
+	for k := range m.defaultRefCache {
+		if k.projectID == projectID {
+			delete(m.defaultRefCache, k)
+		}
+	}
+	m.readCacheMu.Unlock()
 }
 func NewMirrorManagerFromStateDir(stateDir string) *MirrorManager {
 	return NewMirrorManager(filepath.Join(strings.TrimSpace(stateDir), "mirrors"))
@@ -207,7 +276,9 @@ func (m *MirrorManager) mirrorRefsDigestTracked(projectID, mirrorPath, ns string
 		return cached.digest, cached.ok
 	}
 	var prefixes []string
-	if includeHeads {
+	if ns == "*" {
+		prefixes = []string{"refs"}
+	} else if includeHeads {
 		prefixes = []string{ns, UpstreamRefsPrefix, "refs/heads"}
 	} else {
 		prefixes = []string{ns, UpstreamRefsPrefix}
@@ -381,6 +452,9 @@ func detectUpstreamDefaultBranch(ctx context.Context, mirrorPath string, authEnv
 	return ""
 }
 func mirrorPrefixDigest(ctx context.Context, mirrorPath, prefix string) string {
+	if digest, ok := computeRefsDigestFast(mirrorPath, []string{prefix}); ok {
+		return digest
+	}
 	out, err := runGitReadOnly(ctx, mirrorPath, "for-each-ref", "--format=%(refname) %(objectname)", prefix)
 	if err != nil || strings.TrimSpace(out) == "" {
 		return ""
@@ -389,6 +463,20 @@ func mirrorPrefixDigest(ctx context.Context, mirrorPath, prefix string) string {
 	return hex.EncodeToString(sum[:])
 }
 func listPrefixRefNames(ctx context.Context, mirrorPath, prefix string) []string {
+	if refs, ok := readRefsByPrefixFast(mirrorPath, []string{prefix}); ok {
+		if len(refs) == 0 {
+			return nil
+		}
+		strip := strings.TrimRight(prefix, "/") + "/"
+		names := make([]string, 0, len(refs))
+		for refName := range refs {
+			if strings.HasPrefix(refName, strip) {
+				names = append(names, strings.TrimPrefix(refName, strip))
+			}
+		}
+		sort.Strings(names)
+		return names
+	}
 	out, err := runGitReadOnly(ctx, mirrorPath, "for-each-ref", "--format=%(refname)", prefix)
 	if err != nil || strings.TrimSpace(out) == "" {
 		return nil
@@ -414,6 +502,7 @@ func guessDefaultBranch(branches []string) string {
 	}
 	return ""
 }
+
 type mirrorRootCommitCacheKey struct {
 	mirrorPath string
 	targetSHA  string
@@ -933,6 +1022,7 @@ func computeBranchComparisons(ctx context.Context, mirrorPath string, upstream *
 	}
 	return out
 }
+
 type revListCountCacheKey struct {
 	dir  string
 	shaA string
@@ -1020,6 +1110,20 @@ func (m *MirrorManager) LogRef(ctx context.Context, projectID, ref string, limit
 	}
 	zzIf(limit <= 0, func() { limit = DefaultLogLimit })
 	limit = min(limit, MaxLogLimit)
+
+	resolvedSHA, shaOK := resolveMirrorObjectSHA(mirrorPath, ref)
+	if shaOK {
+		ck := mirrorLogCacheKey{projectID: projectID, commitSHA: resolvedSHA, limit: limit}
+		m.readCacheMu.RLock()
+		cached, hit := m.logCache[ck]
+		m.readCacheMu.RUnlock()
+		if hit {
+			out := make([]CommitInfo, len(cached))
+			copy(out, cached)
+			return out, nil
+		}
+	}
+
 	if _, err := runGitReadOnly(ctx, mirrorPath, "rev-parse", "--verify", ref+"^{commit}"); err != nil {
 		return nil, newError(ErrCodeInvalidRef, fmt.Sprintf("ref %q not found in project %q", ref, projectID), err)
 	}
@@ -1037,6 +1141,20 @@ func (m *MirrorManager) LogRef(ctx context.Context, projectID, ref string, limit
 			continue
 		}
 		commits = append(commits, CommitInfo{SHA: parts[0], ShortSHA: parts[1], Author: parts[2], Email: parts[3], Date: parts[4], Subject: parts[5]})
+	}
+	if shaOK {
+		ck := mirrorLogCacheKey{projectID: projectID, commitSHA: resolvedSHA, limit: limit}
+		cachedCopy := make([]CommitInfo, len(commits))
+		copy(cachedCopy, commits)
+		m.readCacheMu.Lock()
+		if m.logCache == nil {
+			m.logCache = make(map[mirrorLogCacheKey][]CommitInfo)
+		}
+		if len(m.logCache) >= maxMirrorInspectCacheSize {
+			clear(m.logCache)
+		}
+		m.logCache[ck] = cachedCopy
+		m.readCacheMu.Unlock()
 	}
 	return commits, nil
 }
@@ -1072,6 +1190,26 @@ func (m *MirrorManager) DiffRefs(ctx context.Context, projectID, fromRef, toRef 
 		return nil, newError(ErrCodeMirrorNotFound, fmt.Sprintf("mirror for project %q does not exist", projectID), ErrMirrorNotFound)
 	}
 	zzIf(maxBytes <= 0, func() { maxBytes = DefaultMaxDiffBytes })
+	fromSHA, fromOK := resolveMirrorObjectSHA(mirrorPath, fromRef)
+	toSHA, toOK := resolveMirrorObjectSHA(mirrorPath, toRef)
+	if fromOK && toOK {
+		ck := mirrorDiffCacheKey{projectID: projectID, fromSHA: fromSHA, toSHA: toSHA, maxBytes: maxBytes}
+		m.readCacheMu.RLock()
+		cached, hit := m.diffCache[ck]
+		m.readCacheMu.RUnlock()
+		if hit && cached != nil {
+			filesCopy := make([]DiffFile, len(cached.Files))
+			copy(filesCopy, cached.Files)
+			return &DiffResult{
+				ProjectID: projectID,
+				FromRef:   fromRef,
+				ToRef:     toRef,
+				Files:     filesCopy,
+				Patch:     cached.Patch,
+				Truncated: cached.Truncated,
+			}, nil
+		}
+	}
 	var fromErr, toErr error
 	var verifyWG sync.WaitGroup
 	verifyWG.Add(2)
@@ -1091,9 +1229,9 @@ func (m *MirrorManager) DiffRefs(ctx context.Context, projectID, fromRef, toRef 
 		return nil, newError(ErrCodeInvalidRef, fmt.Sprintf("toRef %q not found in project %q", toRef, projectID), toErr)
 	}
 	var (
-		statusOut, numOut string
-		patchRaw          []byte
-		truncated         bool
+		statusOut, numOut           string
+		patchRaw                    []byte
+		truncated                   bool
 		statusErr, numErr, patchErr error
 	)
 	var diffWG sync.WaitGroup
@@ -1142,7 +1280,22 @@ func (m *MirrorManager) DiffRefs(ctx context.Context, projectID, fromRef, toRef 
 		p := parts[2]
 		files = append(files, DiffFile{Path: p, Status: statusByPath[p], Additions: addN, Deletions: delN})
 	}
-	return &DiffResult{ProjectID: projectID, FromRef: fromRef, ToRef: toRef, Files: files, Patch: string(patchRaw), Truncated: truncated}, nil
+	res := &DiffResult{ProjectID: projectID, FromRef: fromRef, ToRef: toRef, Files: files, Patch: string(patchRaw), Truncated: truncated}
+	if fromOK && toOK {
+		ck := mirrorDiffCacheKey{projectID: projectID, fromSHA: fromSHA, toSHA: toSHA, maxBytes: maxBytes}
+		filesCopy := make([]DiffFile, len(files))
+		copy(filesCopy, files)
+		m.readCacheMu.Lock()
+		if m.diffCache == nil {
+			m.diffCache = make(map[mirrorDiffCacheKey]*DiffResult)
+		}
+		if len(m.diffCache) >= maxMirrorInspectCacheSize {
+			clear(m.diffCache)
+		}
+		m.diffCache[ck] = &DiffResult{ProjectID: projectID, Files: filesCopy, Patch: res.Patch, Truncated: truncated}
+		m.readCacheMu.Unlock()
+	}
+	return res, nil
 }
 func (m *MirrorManager) VerifyRootCommit(ctx context.Context, projectID, expectedRootCommit string) error {
 	mirrorPath, err := m.MirrorPath(projectID)
@@ -1159,11 +1312,36 @@ func (m *MirrorManager) VerifyRootCommit(ctx context.Context, projectID, expecte
 	if _, err := os.Stat(filepath.Join(mirrorPath, "HEAD")); os.IsNotExist(err) {
 		return newError(ErrCodeMirrorNotFound, fmt.Sprintf("mirror for project %q does not exist", projectID), ErrMirrorNotFound)
 	}
-	out, err := runGitReadOnly(ctx, mirrorPath, "rev-list", "--max-parents=0", "--all")
-	if err != nil {
-		return err
+	var roots []string
+	fp, fpOK := m.mirrorRefsDigestTracked(projectID, mirrorPath, "*", true)
+	if fpOK && fp != "" {
+		m.readCacheMu.RLock()
+		ent, hit := m.allRootsCache[projectID]
+		m.readCacheMu.RUnlock()
+		if hit && ent.fingerprint == fp {
+			roots = ent.roots
+		}
 	}
-	roots := strings.Fields(out)
+	if roots == nil {
+		out, err := runGitReadOnly(ctx, mirrorPath, "rev-list", "--max-parents=0", "--all")
+		if err != nil {
+			return err
+		}
+		roots = strings.Fields(out)
+		if fpOK && fp != "" {
+			cachedRoots := make([]string, len(roots))
+			copy(cachedRoots, roots)
+			m.readCacheMu.Lock()
+			if m.allRootsCache == nil {
+				m.allRootsCache = make(map[string]cachedMirrorAllRoots)
+			}
+			if len(m.allRootsCache) >= maxMirrorInspectCacheSize {
+				clear(m.allRootsCache)
+			}
+			m.allRootsCache[projectID] = cachedMirrorAllRoots{fingerprint: fp, roots: cachedRoots}
+			m.readCacheMu.Unlock()
+		}
+	}
 	if len(roots) == 0 {
 		return nil
 	}

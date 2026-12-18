@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 const WorkspaceContextDir, WorkspaceContextFile, WorkspaceContextRelPath, WorkspaceContextVersion = ".pebble", "context.json", ".pebble/context.json", 1
@@ -42,54 +43,62 @@ func EnsureWorkspaceContext(bot *BotConfig, cfg *HubConfig) error {
 		}
 		return nil
 	}
-	tmpFile, err := os.CreateTemp(dir, ".context-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmp := tmpFile.Name()
-	cleanup := func() {
-		_ = tmpFile.Close()
-		_ = os.Remove(tmp)
-	}
-	if err := tmpFile.Chmod(0o600); err != nil {
-		cleanup()
-		return err
-	}
-	if _, err := tmpFile.Write(out); err != nil {
-		cleanup()
-		return err
-	}
-	if err := tmpFile.Sync(); err != nil {
-		cleanup()
-		return err
-	}
-	if err := tmpFile.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, target); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return writeFileAtomic0600(dir, ".context-*.tmp", target, out)
 }
+
+type cachedWorkspaceContext struct {
+	mtimeNano int64
+	size      int64
+	ctx       WorkspaceContext
+	ok        bool
+}
+
+var (
+	workspaceContextCacheMu sync.RWMutex
+	workspaceContextCache   = make(map[string]cachedWorkspaceContext, 16)
+)
+
 func ReadWorkspaceContext(dir string) (WorkspaceContext, bool) {
 	if strings.TrimSpace(dir) == "" {
 		return WorkspaceContext{}, false
 	}
-	raw, err := os.ReadFile(filepath.Join(dir, WorkspaceContextDir, WorkspaceContextFile))
+	target := filepath.Join(dir, WorkspaceContextDir, WorkspaceContextFile)
+	info, err := os.Stat(target)
+	if err != nil {
+		return WorkspaceContext{}, false
+	}
+	mtimeNano, size := info.ModTime().UnixNano(), info.Size()
+	workspaceContextCacheMu.RLock()
+	ent, hit := workspaceContextCache[target]
+	workspaceContextCacheMu.RUnlock()
+	if hit && ent.mtimeNano == mtimeNano && ent.size == size {
+		return ent.ctx, ent.ok
+	}
+	raw, err := os.ReadFile(target)
 	if err != nil {
 		return WorkspaceContext{}, false
 	}
 	var ctx WorkspaceContext
 	if err := json.Unmarshal(raw, &ctx); err != nil {
+		storeWorkspaceContextCache(target, mtimeNano, size, WorkspaceContext{}, false)
 		return WorkspaceContext{}, false
 	}
 	ctx.HubURL = strings.TrimRight(strings.TrimSpace(ctx.HubURL), "/")
 	ctx.BotID = strings.TrimSpace(ctx.BotID)
 	ctx.ConfigPath = strings.TrimSpace(ctx.ConfigPath)
 	if ctx.APIToken = strings.TrimSpace(ctx.APIToken); ctx.IsEmpty() {
+		storeWorkspaceContextCache(target, mtimeNano, size, WorkspaceContext{}, false)
 		return WorkspaceContext{}, false
 	}
+	storeWorkspaceContextCache(target, mtimeNano, size, ctx, true)
 	return ctx, true
+}
+
+func storeWorkspaceContextCache(target string, mtimeNano, size int64, ctx WorkspaceContext, ok bool) {
+	workspaceContextCacheMu.Lock()
+	if len(workspaceContextCache) >= 64 {
+		clear(workspaceContextCache)
+	}
+	workspaceContextCache[target] = cachedWorkspaceContext{mtimeNano: mtimeNano, size: size, ctx: ctx, ok: ok}
+	workspaceContextCacheMu.Unlock()
 }

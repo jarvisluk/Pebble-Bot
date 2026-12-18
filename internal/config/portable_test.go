@@ -357,13 +357,13 @@ func TestExportAndApplyPortableSessionContextAndGlobalDefaultsLWW(t *testing.T) 
 
 	// Legacy / older remote bundle must NOT overwrite newer timestamped local values.
 	legacyRemote := PortableBundle{
-		Version:                         1,
-		SessionContext:                  &SessionContextConfig{AutoRotate: boolPtr(false), MinRotateTokens: 10000},
-		DefaultPermissionMode:           PermissionModeAuto,
-		DefaultRunningSendMode:          RunningSendModeSteer,
-		CoordinatorCanApprove:           boolPtr(false),
-		Memory:                          &PortableMemoryConfig{Enabled: boolPtr(false), SnapshotMaxChars: 8000},
-		BackgroundModel:                 &BackgroundModelConfig{Provider: BackgroundModelProviderHarness, Harness: "opencode", Model: "old"},
+		Version:                1,
+		SessionContext:         &SessionContextConfig{AutoRotate: boolPtr(false), MinRotateTokens: 10000},
+		DefaultPermissionMode:  PermissionModeAuto,
+		DefaultRunningSendMode: RunningSendModeSteer,
+		CoordinatorCanApprove:  boolPtr(false),
+		Memory:                 &PortableMemoryConfig{Enabled: boolPtr(false), SnapshotMaxChars: 8000},
+		BackgroundModel:        &BackgroundModelConfig{Provider: BackgroundModelProviderHarness, Harness: "opencode", Model: "old"},
 	}
 	resStale, err := ApplyPortableWithOptions(localCfg, legacyRemote, PortableApplyOptions{})
 	tbMust(t, err)

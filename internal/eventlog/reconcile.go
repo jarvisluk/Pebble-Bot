@@ -130,6 +130,7 @@ func watchContextDeadline(ctx context.Context, rw io.ReadWriteCloser) func() {
 func writeFramedCBOR(w io.Writer, v any) error {
 	return writeFramedCBORWithCompress(w, v, false)
 }
+
 const reconcileMaxPooledBufBytes = 1 << 20
 
 var (
@@ -188,6 +189,7 @@ func writeFramedCBORWithCompress(w io.Writer, v any, allowCompress bool) error {
 func readFramedCBOR(r io.Reader, dst any) error {
 	return readFramedCBORWithCompress(r, dst, false)
 }
+
 var reconcileGzipReaderPool sync.Pool
 
 func readFramedCBORWithCompress(r io.Reader, dst any, allowCompress bool) error {
@@ -291,6 +293,18 @@ func computeFingerprint16(ids [][32]byte) [16]byte {
 	binary.LittleEndian.PutUint64(fp[8:16], hi)
 	return fp
 }
+func (l *Log) queryEventIDsInRange(ctx context.Context, lower, upper []byte) (*sql.Rows, error) {
+	switch {
+	case len(lower) == 0 && len(upper) == 0:
+		return l.db.QueryContext(ctx, `SELECT event_id FROM events ORDER BY event_id ASC`)
+	case len(lower) == 32 && len(upper) == 0:
+		return l.db.QueryContext(ctx, `SELECT event_id FROM events WHERE event_id >= ? ORDER BY event_id ASC`, lower)
+	case len(lower) == 0 && len(upper) == 32:
+		return l.db.QueryContext(ctx, `SELECT event_id FROM events WHERE event_id < ? ORDER BY event_id ASC`, upper)
+	default:
+		return l.db.QueryContext(ctx, `SELECT event_id FROM events WHERE event_id >= ? AND event_id < ? ORDER BY event_id ASC`, lower, upper)
+	}
+}
 func (l *Log) listIDsInRange(ctx context.Context, lower, upper []byte) ([][32]byte, error) {
 	if err := validateRangeBounds(lower, upper); err != nil {
 		return nil, err
@@ -298,20 +312,7 @@ func (l *Log) listIDsInRange(ctx context.Context, lower, upper []byte) ([][32]by
 	if ids, ok := l.idIdx.listInRange(lower, upper); ok {
 		return ids, nil
 	}
-	var (
-		rows *sql.Rows
-		err  error
-	)
-	switch {
-	case len(lower) == 0 && len(upper) == 0:
-		rows, err = l.db.QueryContext(ctx, `SELECT event_id FROM events ORDER BY event_id ASC`)
-	case len(lower) == 32 && len(upper) == 0:
-		rows, err = l.db.QueryContext(ctx, `SELECT event_id FROM events WHERE event_id >= ? ORDER BY event_id ASC`, lower)
-	case len(lower) == 0 && len(upper) == 32:
-		rows, err = l.db.QueryContext(ctx, `SELECT event_id FROM events WHERE event_id < ? ORDER BY event_id ASC`, upper)
-	default:
-		rows, err = l.db.QueryContext(ctx, `SELECT event_id FROM events WHERE event_id >= ? AND event_id < ? ORDER BY event_id ASC`, lower, upper)
-	}
+	rows, err := l.queryEventIDsInRange(ctx, lower, upper)
 	if err != nil {
 		return nil, err
 	}
@@ -341,20 +342,7 @@ func (l *Log) ComputeRangeFingerprint(ctx context.Context, lower, upper []byte) 
 	if cnt, fp, ok := l.idIdx.rangeFingerprint(lower, upper); ok {
 		return RangeFingerprint{LowerKey: cloneBound(lower), UpperKey: cloneBound(upper), Count: cnt, Fingerprint16: fp}, nil
 	}
-	var (
-		rows *sql.Rows
-		err  error
-	)
-	switch {
-	case len(lower) == 0 && len(upper) == 0:
-		rows, err = l.db.QueryContext(ctx, `SELECT event_id FROM events ORDER BY event_id ASC`)
-	case len(lower) == 32 && len(upper) == 0:
-		rows, err = l.db.QueryContext(ctx, `SELECT event_id FROM events WHERE event_id >= ? ORDER BY event_id ASC`, lower)
-	case len(lower) == 0 && len(upper) == 32:
-		rows, err = l.db.QueryContext(ctx, `SELECT event_id FROM events WHERE event_id < ? ORDER BY event_id ASC`, upper)
-	default:
-		rows, err = l.db.QueryContext(ctx, `SELECT event_id FROM events WHERE event_id >= ? AND event_id < ? ORDER BY event_id ASC`, lower, upper)
-	}
+	rows, err := l.queryEventIDsInRange(ctx, lower, upper)
 	if err != nil {
 		return RangeFingerprint{}, err
 	}
@@ -529,6 +517,38 @@ func (s *reconcileSession) processIncoming(ctx context.Context, in reconcileMsg)
 		if err != nil {
 			return reconcileMsg{}, false, err
 		}
+		if idsSortedAsc(idl.IDs) {
+			i, j := 0, 0
+			for i < len(localIDs) && j < len(idl.IDs) {
+				c := bytes.Compare(localIDs[i][:], idl.IDs[j][:])
+				switch {
+				case c < 0:
+					s.enqueueSend(localIDs[i])
+					i++
+				case c > 0:
+					id := idl.IDs[j]
+					if _, alreadyWanted := s.requestedWant[id]; !alreadyWanted {
+						s.requestedWant[id] = struct{}{}
+						out.WantIDs = append(out.WantIDs, id)
+					}
+					j++
+				default:
+					i++
+					j++
+				}
+			}
+			for ; i < len(localIDs); i++ {
+				s.enqueueSend(localIDs[i])
+			}
+			for ; j < len(idl.IDs); j++ {
+				id := idl.IDs[j]
+				if _, alreadyWanted := s.requestedWant[id]; !alreadyWanted {
+					s.requestedWant[id] = struct{}{}
+					out.WantIDs = append(out.WantIDs, id)
+				}
+			}
+			continue
+		}
 		localSet := make(map[[32]byte]struct{}, len(localIDs))
 		for _, id := range localIDs {
 			localSet[id] = struct{}{}
@@ -561,15 +581,27 @@ func (s *reconcileSession) processIncoming(ctx context.Context, in reconcileMsg)
 			s.stats.SkippedRanges++
 			continue
 		}
-		localIDs, err := s.log.listIDsInRange(ctx, r.LowerKey, r.UpperKey)
-		if err != nil {
-			return reconcileMsg{}, false, err
-		}
-		if localCount := uint64(len(localIDs)); r.Count == 0 && localCount > 0 {
+		if r.Count == 0 && localFPRes.Count > 0 {
+			localIDs, err := s.log.listIDsInRange(ctx, r.LowerKey, r.UpperKey)
+			if err != nil {
+				return reconcileMsg{}, false, err
+			}
 			for _, id := range localIDs {
 				s.enqueueSend(id)
 			}
 			continue
+		}
+		if cnt, ids, ranges, ok := s.log.idIdx.splitOrListRange(r.LowerKey, r.UpperKey, s.threshold, s.splitFactor); ok {
+			if cnt <= uint64(s.threshold) {
+				out.IDLists = append(out.IDLists, idListRange{LowerKey: cloneBound(r.LowerKey), UpperKey: cloneBound(r.UpperKey), IDs: ids})
+			} else {
+				out.Ranges = append(out.Ranges, ranges...)
+			}
+			continue
+		}
+		localIDs, err := s.log.listIDsInRange(ctx, r.LowerKey, r.UpperKey)
+		if err != nil {
+			return reconcileMsg{}, false, err
 		}
 		if len(localIDs) <= s.threshold {
 			out.IDLists = append(out.IDLists, idListRange{LowerKey: cloneBound(r.LowerKey), UpperKey: cloneBound(r.UpperKey), IDs: localIDs})
@@ -592,6 +624,14 @@ func (s *reconcileSession) processIncoming(ctx context.Context, in reconcileMsg)
 		return out, true, nil
 	}
 	return out, false, nil
+}
+func idsSortedAsc(ids [][32]byte) bool {
+	for i := 1; i < len(ids); i++ {
+		if bytes.Compare(ids[i-1][:], ids[i][:]) > 0 {
+			return false
+		}
+	}
+	return true
 }
 func (l *Log) Reconcile(ctx context.Context, rw io.ReadWriteCloser, remotePeer [32]byte) (ReconcileStats, error) {
 	if err := l.ensureOpen(); err != nil {

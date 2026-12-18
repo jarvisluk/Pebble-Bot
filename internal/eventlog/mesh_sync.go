@@ -1,10 +1,10 @@
 package eventlog
 
 import (
-	"github.com/jarvisluk/pebble-kit/mesh"
 	"context"
 	"errors"
 	"fmt"
+	"github.com/jarvisluk/pebble-kit/mesh"
 	"io"
 	"os"
 	"path/filepath"

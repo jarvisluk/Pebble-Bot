@@ -52,6 +52,7 @@ func isLikelySSHRewriteError(err error) bool {
 	}
 	return false
 }
+
 type gitExecEnv struct {
 	extraEnv, secrets []string
 	cleanup           func()

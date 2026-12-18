@@ -331,6 +331,9 @@ type subscriber struct {
 }
 type logReadStmts struct {
 	getEvent                *sql.Stmt
+	getEntity               *sql.Stmt
+	listEntitiesAll         *sql.Stmt
+	listEntitiesLive        *sql.Stmt
 	queryStreamAll          *sql.Stmt
 	queryStreamAllLim       *sql.Stmt
 	queryStreamAfterHLC     *sql.Stmt
@@ -347,6 +350,20 @@ type logReadStmts struct {
 	queryAllAfterPeerLim    *sql.Stmt
 }
 
+const (
+	sqlSelectEventsBase = `SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig FROM events`
+	sqlOrderEventsHLC   = ` ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC`
+	sqlSelectEntityCols = `SELECT entity_type, entity_id, hlc_ms, hlc_seq, author_peer, event_id, origin_host, root_commit, deleted, data FROM lww_entities`
+
+	sqlQueryStreamAll       = sqlSelectEventsBase + ` WHERE stream_id = ?` + sqlOrderEventsHLC
+	sqlQueryStreamAfterHLC  = sqlSelectEventsBase + ` WHERE stream_id = ? AND (hlc_ms, hlc_seq) > (?, ?)` + sqlOrderEventsHLC
+	sqlQueryStreamAfterPeer = sqlSelectEventsBase + ` WHERE stream_id = ? AND (hlc_ms, hlc_seq, author_peer) > (?, ?, ?)` + sqlOrderEventsHLC
+	sqlQueryStreamAfterCur  = sqlSelectEventsBase + ` WHERE stream_id = ? AND (hlc_ms, hlc_seq, author_peer, event_id) > (?, ?, ?, ?)` + sqlOrderEventsHLC
+	sqlQueryAllEvents       = sqlSelectEventsBase + sqlOrderEventsHLC
+	sqlQueryAllAfterHLC     = sqlSelectEventsBase + ` WHERE (hlc_ms, hlc_seq) > (?, ?)` + sqlOrderEventsHLC
+	sqlQueryAllAfterPeer    = sqlSelectEventsBase + ` WHERE (hlc_ms, hlc_seq, author_peer) > (?, ?, ?)` + sqlOrderEventsHLC
+)
+
 func (s *logReadStmts) init(rdb *sql.DB) {
 	if rdb == nil {
 		return
@@ -355,26 +372,30 @@ func (s *logReadStmts) init(rdb *sql.DB) {
 		st, _ := rdb.Prepare(q)
 		return st
 	}
-	s.getEvent = prep(`SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig FROM events WHERE event_id = ?`)
-	s.queryStreamAll = prep(`SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig FROM events WHERE stream_id = ? ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC`)
-	s.queryStreamAllLim = prep(`SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig FROM events WHERE stream_id = ? ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC LIMIT ?`)
-	s.queryStreamAfterHLC = prep(`SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig FROM events WHERE stream_id = ? AND (hlc_ms > ? OR (hlc_ms = ? AND hlc_seq > ?)) ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC`)
-	s.queryStreamAfterHLCLim = prep(`SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig FROM events WHERE stream_id = ? AND (hlc_ms > ? OR (hlc_ms = ? AND hlc_seq > ?)) ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC LIMIT ?`)
-	s.queryStreamAfterPeer = prep(`SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig FROM events WHERE stream_id = ? AND (hlc_ms > ? OR (hlc_ms = ? AND hlc_seq > ?) OR (hlc_ms = ? AND hlc_seq = ? AND author_peer > ?)) ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC`)
-	s.queryStreamAfterPeerLim = prep(`SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig FROM events WHERE stream_id = ? AND (hlc_ms > ? OR (hlc_ms = ? AND hlc_seq > ?) OR (hlc_ms = ? AND hlc_seq = ? AND author_peer > ?)) ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC LIMIT ?`)
-	s.queryStreamAfterCur = prep(`SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig FROM events WHERE stream_id = ? AND (hlc_ms > ? OR (hlc_ms = ? AND hlc_seq > ?) OR (hlc_ms = ? AND hlc_seq = ? AND author_peer > ?) OR (hlc_ms = ? AND hlc_seq = ? AND author_peer = ? AND event_id > ?)) ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC`)
-	s.queryStreamAfterCurLim = prep(`SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig FROM events WHERE stream_id = ? AND (hlc_ms > ? OR (hlc_ms = ? AND hlc_seq > ?) OR (hlc_ms = ? AND hlc_seq = ? AND author_peer > ?) OR (hlc_ms = ? AND hlc_seq = ? AND author_peer = ? AND event_id > ?)) ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC LIMIT ?`)
-	s.queryAll = prep(`SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig FROM events ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC`)
-	s.queryAllLim = prep(`SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig FROM events ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC LIMIT ?`)
-	s.queryAllAfterHLC = prep(`SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig FROM events WHERE hlc_ms > ? OR (hlc_ms = ? AND hlc_seq > ?) ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC`)
-	s.queryAllAfterHLCLim = prep(`SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig FROM events WHERE hlc_ms > ? OR (hlc_ms = ? AND hlc_seq > ?) ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC LIMIT ?`)
-	s.queryAllAfterPeer = prep(`SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig FROM events WHERE hlc_ms > ? OR (hlc_ms = ? AND hlc_seq > ?) OR (hlc_ms = ? AND hlc_seq = ? AND author_peer > ?) ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC`)
-	s.queryAllAfterPeerLim = prep(`SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig FROM events WHERE hlc_ms > ? OR (hlc_ms = ? AND hlc_seq > ?) OR (hlc_ms = ? AND hlc_seq = ? AND author_peer > ?) ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC LIMIT ?`)
+	s.getEvent = prep(sqlSelectEventsBase + ` WHERE event_id = ?`)
+	s.getEntity = prep(sqlSelectEntityCols + ` WHERE entity_type = ? AND entity_id = ?`)
+	s.listEntitiesAll = prep(sqlSelectEntityCols + ` WHERE entity_type = ? ORDER BY entity_id ASC`)
+	s.listEntitiesLive = prep(sqlSelectEntityCols + ` WHERE entity_type = ? AND deleted = 0 ORDER BY entity_id ASC`)
+	s.queryStreamAll = prep(sqlQueryStreamAll)
+	s.queryStreamAllLim = prep(sqlQueryStreamAll + ` LIMIT ?`)
+	s.queryStreamAfterHLC = prep(sqlQueryStreamAfterHLC)
+	s.queryStreamAfterHLCLim = prep(sqlQueryStreamAfterHLC + ` LIMIT ?`)
+	s.queryStreamAfterPeer = prep(sqlQueryStreamAfterPeer)
+	s.queryStreamAfterPeerLim = prep(sqlQueryStreamAfterPeer + ` LIMIT ?`)
+	s.queryStreamAfterCur = prep(sqlQueryStreamAfterCur)
+	s.queryStreamAfterCurLim = prep(sqlQueryStreamAfterCur + ` LIMIT ?`)
+	s.queryAll = prep(sqlQueryAllEvents)
+	s.queryAllLim = prep(sqlQueryAllEvents + ` LIMIT ?`)
+	s.queryAllAfterHLC = prep(sqlQueryAllAfterHLC)
+	s.queryAllAfterHLCLim = prep(sqlQueryAllAfterHLC + ` LIMIT ?`)
+	s.queryAllAfterPeer = prep(sqlQueryAllAfterPeer)
+	s.queryAllAfterPeerLim = prep(sqlQueryAllAfterPeer + ` LIMIT ?`)
 }
 
 func (s *logReadStmts) close() {
 	for _, st := range []*sql.Stmt{
 		s.getEvent,
+		s.getEntity, s.listEntitiesAll, s.listEntitiesLive,
 		s.queryStreamAll, s.queryStreamAllLim,
 		s.queryStreamAfterHLC, s.queryStreamAfterHLCLim,
 		s.queryStreamAfterPeer, s.queryStreamAfterPeerLim,
@@ -634,6 +655,7 @@ func (l *Log) notifySubscribers(ev Event) {
 		}
 	}
 }
+
 type LocalEventInput struct {
 	StreamID string
 	Kind     string
@@ -1005,53 +1027,22 @@ func (l *Log) GetEvent(ctx context.Context, id [32]byte) (Event, bool, error) {
 	}
 	return ev, true, nil
 }
-func (l *Log) QueryStream(ctx context.Context, streamID string, afterHLC HLC, limit int) ([]Event, error) {
-	if err := l.ensureOpen(); err != nil {
-		return nil, err
-	}
+func (l *Log) queryEvents(ctx context.Context, stmt, stmtLim *sql.Stmt, fallbackSQL string, limit int, args ...any) ([]Event, error) {
 	var (
 		rows *sql.Rows
 		err  error
 	)
-	if afterHLC.IsZero() {
-		if limit > 0 && l.readStmts.queryStreamAllLim != nil {
-			rows, err = l.readStmts.queryStreamAllLim.QueryContext(ctx, streamID, limit)
-		} else if limit <= 0 && l.readStmts.queryStreamAll != nil {
-			rows, err = l.readStmts.queryStreamAll.QueryContext(ctx, streamID)
+	if limit > 0 {
+		args = append(args, limit)
+		if stmtLim != nil {
+			rows, err = stmtLim.QueryContext(ctx, args...)
 		} else {
-			query := `SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig FROM events WHERE stream_id = ? ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC`
-			if limit > 0 {
-				rows, err = l.reader().QueryContext(ctx, query+` LIMIT ?`, streamID, limit)
-			} else {
-				rows, err = l.reader().QueryContext(ctx, query, streamID)
-			}
+			rows, err = l.reader().QueryContext(ctx, fallbackSQL+` LIMIT ?`, args...)
 		}
-	} else if afterHLC.Peer == [32]byte{} {
-		if limit > 0 && l.readStmts.queryStreamAfterHLCLim != nil {
-			rows, err = l.readStmts.queryStreamAfterHLCLim.QueryContext(ctx, streamID, afterHLC.PhysicalMs, afterHLC.PhysicalMs, afterHLC.Logical, limit)
-		} else if limit <= 0 && l.readStmts.queryStreamAfterHLC != nil {
-			rows, err = l.readStmts.queryStreamAfterHLC.QueryContext(ctx, streamID, afterHLC.PhysicalMs, afterHLC.PhysicalMs, afterHLC.Logical)
-		} else {
-			query := `SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig FROM events WHERE stream_id = ? AND (hlc_ms > ? OR (hlc_ms = ? AND hlc_seq > ?)) ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC`
-			if limit > 0 {
-				rows, err = l.reader().QueryContext(ctx, query+` LIMIT ?`, streamID, afterHLC.PhysicalMs, afterHLC.PhysicalMs, afterHLC.Logical, limit)
-			} else {
-				rows, err = l.reader().QueryContext(ctx, query, streamID, afterHLC.PhysicalMs, afterHLC.PhysicalMs, afterHLC.Logical)
-			}
-		}
+	} else if stmt != nil {
+		rows, err = stmt.QueryContext(ctx, args...)
 	} else {
-		if limit > 0 && l.readStmts.queryStreamAfterPeerLim != nil {
-			rows, err = l.readStmts.queryStreamAfterPeerLim.QueryContext(ctx, streamID, afterHLC.PhysicalMs, afterHLC.PhysicalMs, afterHLC.Logical, afterHLC.PhysicalMs, afterHLC.Logical, afterHLC.Peer[:], limit)
-		} else if limit <= 0 && l.readStmts.queryStreamAfterPeer != nil {
-			rows, err = l.readStmts.queryStreamAfterPeer.QueryContext(ctx, streamID, afterHLC.PhysicalMs, afterHLC.PhysicalMs, afterHLC.Logical, afterHLC.PhysicalMs, afterHLC.Logical, afterHLC.Peer[:])
-		} else {
-			query := `SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig FROM events WHERE stream_id = ? AND (hlc_ms > ? OR (hlc_ms = ? AND hlc_seq > ?) OR (hlc_ms = ? AND hlc_seq = ? AND author_peer > ?)) ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC`
-			if limit > 0 {
-				rows, err = l.reader().QueryContext(ctx, query+` LIMIT ?`, streamID, afterHLC.PhysicalMs, afterHLC.PhysicalMs, afterHLC.Logical, afterHLC.PhysicalMs, afterHLC.Logical, afterHLC.Peer[:], limit)
-			} else {
-				rows, err = l.reader().QueryContext(ctx, query, streamID, afterHLC.PhysicalMs, afterHLC.PhysicalMs, afterHLC.Logical, afterHLC.PhysicalMs, afterHLC.Logical, afterHLC.Peer[:])
-			}
-		}
+		rows, err = l.reader().QueryContext(ctx, fallbackSQL, args...)
 	}
 	if err != nil {
 		return nil, err
@@ -1072,6 +1063,18 @@ func (l *Log) QueryStream(ctx context.Context, streamID string, afterHLC HLC, li
 		out = append(out, ev)
 	}
 	return out, rows.Err()
+}
+func (l *Log) QueryStream(ctx context.Context, streamID string, afterHLC HLC, limit int) ([]Event, error) {
+	if err := l.ensureOpen(); err != nil {
+		return nil, err
+	}
+	if afterHLC.IsZero() {
+		return l.queryEvents(ctx, l.readStmts.queryStreamAll, l.readStmts.queryStreamAllLim, sqlQueryStreamAll, limit, streamID)
+	}
+	if afterHLC.Peer == [32]byte{} {
+		return l.queryEvents(ctx, l.readStmts.queryStreamAfterHLC, l.readStmts.queryStreamAfterHLCLim, sqlQueryStreamAfterHLC, limit, streamID, afterHLC.PhysicalMs, afterHLC.Logical)
+	}
+	return l.queryEvents(ctx, l.readStmts.queryStreamAfterPeer, l.readStmts.queryStreamAfterPeerLim, sqlQueryStreamAfterPeer, limit, streamID, afterHLC.PhysicalMs, afterHLC.Logical, afterHLC.Peer[:])
 }
 func (l *Log) QueryStreamAfterCursor(ctx context.Context, streamID string, after StreamCursor, limit int) ([]Event, error) {
 	if err := l.ensureOpen(); err != nil {
@@ -1080,109 +1083,19 @@ func (l *Log) QueryStreamAfterCursor(ctx context.Context, streamID string, after
 	if after.IsZero() {
 		return l.QueryStream(ctx, streamID, HLC{}, limit)
 	}
-	var (
-		rows *sql.Rows
-		err  error
-	)
-	if limit > 0 && l.readStmts.queryStreamAfterCurLim != nil {
-		rows, err = l.readStmts.queryStreamAfterCurLim.QueryContext(ctx, streamID, after.HLCMs, after.HLCMs, after.HLCSeq, after.HLCMs, after.HLCSeq, after.AuthorPeer[:], after.HLCMs, after.HLCSeq, after.AuthorPeer[:], after.EventID[:], limit)
-	} else if limit <= 0 && l.readStmts.queryStreamAfterCur != nil {
-		rows, err = l.readStmts.queryStreamAfterCur.QueryContext(ctx, streamID, after.HLCMs, after.HLCMs, after.HLCSeq, after.HLCMs, after.HLCSeq, after.AuthorPeer[:], after.HLCMs, after.HLCSeq, after.AuthorPeer[:], after.EventID[:])
-	} else {
-		query := `SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig FROM events WHERE stream_id = ? AND (hlc_ms > ? OR (hlc_ms = ? AND hlc_seq > ?) OR (hlc_ms = ? AND hlc_seq = ? AND author_peer > ?) OR (hlc_ms = ? AND hlc_seq = ? AND author_peer = ? AND event_id > ?)) ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC`
-		if limit > 0 {
-			rows, err = l.reader().QueryContext(ctx, query+` LIMIT ?`, streamID, after.HLCMs, after.HLCMs, after.HLCSeq, after.HLCMs, after.HLCSeq, after.AuthorPeer[:], after.HLCMs, after.HLCSeq, after.AuthorPeer[:], after.EventID[:], limit)
-		} else {
-			rows, err = l.reader().QueryContext(ctx, query, streamID, after.HLCMs, after.HLCMs, after.HLCSeq, after.HLCMs, after.HLCSeq, after.AuthorPeer[:], after.HLCMs, after.HLCSeq, after.AuthorPeer[:], after.EventID[:])
-		}
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	initCap := 16
-	if limit > 0 && limit < 256 {
-		initCap = limit
-	} else if limit >= 256 {
-		initCap = 256
-	}
-	out := make([]Event, 0, initCap)
-	for rows.Next() {
-		ev, err := scanEventRow(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, ev)
-	}
-	return out, rows.Err()
+	return l.queryEvents(ctx, l.readStmts.queryStreamAfterCur, l.readStmts.queryStreamAfterCurLim, sqlQueryStreamAfterCur, limit, streamID, after.HLCMs, after.HLCSeq, after.AuthorPeer[:], after.EventID[:])
 }
 func (l *Log) QueryAll(ctx context.Context, afterHLC HLC, limit int) ([]Event, error) {
 	if err := l.ensureOpen(); err != nil {
 		return nil, err
 	}
-	var (
-		rows *sql.Rows
-		err  error
-	)
 	if afterHLC.IsZero() {
-		if limit > 0 && l.readStmts.queryAllLim != nil {
-			rows, err = l.readStmts.queryAllLim.QueryContext(ctx, limit)
-		} else if limit <= 0 && l.readStmts.queryAll != nil {
-			rows, err = l.readStmts.queryAll.QueryContext(ctx)
-		} else {
-			query := `SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig FROM events ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC`
-			if limit > 0 {
-				rows, err = l.reader().QueryContext(ctx, query+` LIMIT ?`, limit)
-			} else {
-				rows, err = l.reader().QueryContext(ctx, query)
-			}
-		}
-	} else if afterHLC.Peer == [32]byte{} {
-		if limit > 0 && l.readStmts.queryAllAfterHLCLim != nil {
-			rows, err = l.readStmts.queryAllAfterHLCLim.QueryContext(ctx, afterHLC.PhysicalMs, afterHLC.PhysicalMs, afterHLC.Logical, limit)
-		} else if limit <= 0 && l.readStmts.queryAllAfterHLC != nil {
-			rows, err = l.readStmts.queryAllAfterHLC.QueryContext(ctx, afterHLC.PhysicalMs, afterHLC.PhysicalMs, afterHLC.Logical)
-		} else {
-			query := `SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig FROM events WHERE hlc_ms > ? OR (hlc_ms = ? AND hlc_seq > ?) ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC`
-			if limit > 0 {
-				rows, err = l.reader().QueryContext(ctx, query+` LIMIT ?`, afterHLC.PhysicalMs, afterHLC.PhysicalMs, afterHLC.Logical, limit)
-			} else {
-				rows, err = l.reader().QueryContext(ctx, query, afterHLC.PhysicalMs, afterHLC.PhysicalMs, afterHLC.Logical)
-			}
-		}
-	} else {
-		if limit > 0 && l.readStmts.queryAllAfterPeerLim != nil {
-			rows, err = l.readStmts.queryAllAfterPeerLim.QueryContext(ctx, afterHLC.PhysicalMs, afterHLC.PhysicalMs, afterHLC.Logical, afterHLC.PhysicalMs, afterHLC.Logical, afterHLC.Peer[:], limit)
-		} else if limit <= 0 && l.readStmts.queryAllAfterPeer != nil {
-			rows, err = l.readStmts.queryAllAfterPeer.QueryContext(ctx, afterHLC.PhysicalMs, afterHLC.PhysicalMs, afterHLC.Logical, afterHLC.PhysicalMs, afterHLC.Logical, afterHLC.Peer[:])
-		} else {
-			query := `SELECT event_id, stream_id, hlc_ms, hlc_seq, author_peer, kind, payload, sig FROM events WHERE hlc_ms > ? OR (hlc_ms = ? AND hlc_seq > ?) OR (hlc_ms = ? AND hlc_seq = ? AND author_peer > ?) ORDER BY hlc_ms ASC, hlc_seq ASC, author_peer ASC, event_id ASC`
-			if limit > 0 {
-				rows, err = l.reader().QueryContext(ctx, query+` LIMIT ?`, afterHLC.PhysicalMs, afterHLC.PhysicalMs, afterHLC.Logical, afterHLC.PhysicalMs, afterHLC.Logical, afterHLC.Peer[:], limit)
-			} else {
-				rows, err = l.reader().QueryContext(ctx, query, afterHLC.PhysicalMs, afterHLC.PhysicalMs, afterHLC.Logical, afterHLC.PhysicalMs, afterHLC.Logical, afterHLC.Peer[:])
-			}
-		}
+		return l.queryEvents(ctx, l.readStmts.queryAll, l.readStmts.queryAllLim, sqlQueryAllEvents, limit)
 	}
-	if err != nil {
-		return nil, err
+	if afterHLC.Peer == [32]byte{} {
+		return l.queryEvents(ctx, l.readStmts.queryAllAfterHLC, l.readStmts.queryAllAfterHLCLim, sqlQueryAllAfterHLC, limit, afterHLC.PhysicalMs, afterHLC.Logical)
 	}
-	defer rows.Close()
-	initCap := 16
-	if limit > 0 && limit < 256 {
-		initCap = limit
-	} else if limit >= 256 {
-		initCap = 256
-	}
-	out := make([]Event, 0, initCap)
-	for rows.Next() {
-		ev, err := scanEventRow(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, ev)
-	}
-	return out, rows.Err()
+	return l.queryEvents(ctx, l.readStmts.queryAllAfterPeer, l.readStmts.queryAllAfterPeerLim, sqlQueryAllAfterPeer, limit, afterHLC.PhysicalMs, afterHLC.Logical, afterHLC.Peer[:])
 }
 func (l *Log) CountEvents(_ context.Context) (int64, error) {
 	if err := l.ensureOpen(); err != nil {

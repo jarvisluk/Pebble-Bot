@@ -17,49 +17,76 @@ var persistFileMu sync.Mutex
 
 func ContainsEnvRef(s string) bool { return containsEnvRefFast(s) }
 func ExpandEnv(s string) string    { return expandEnv(s) }
+func isEnvRefKeyByte(c byte) bool {
+	return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
 func expandEnv(s string) string {
 	idx := strings.Index(s, "${")
 	if idx < 0 {
 		return s
 	}
 	var b strings.Builder
-	wrote := false
-	last := 0
-	i := idx
-	for i < len(s) {
-		rel := strings.Index(s[i:], "${")
-		if rel < 0 {
-			break
-		}
-		start := i + rel
-		keyStart := start + 2
+	written := 0
+	for idx >= 0 {
+		keyStart := idx + 2
 		j := keyStart
-		for j < len(s) {
-			c := s[j]
-			if (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' {
-				j++
-				continue
-			}
-			break
+		for j < len(s) && isEnvRefKeyByte(s[j]) {
+			j++
 		}
 		if j > keyStart && j < len(s) && s[j] == '}' {
-			if !wrote {
+			if written == 0 {
 				b.Grow(len(s))
-				wrote = true
 			}
-			b.WriteString(s[last:start])
+			b.WriteString(s[written:idx])
 			b.WriteString(os.Getenv(s[keyStart:j]))
-			i = j + 1
-			last = i
+			written = j + 1
+			next := strings.Index(s[written:], "${")
+			if next < 0 {
+				break
+			}
+			idx = written + next
 		} else {
-			i = keyStart
+			next := strings.Index(s[keyStart:], "${")
+			if next < 0 {
+				break
+			}
+			idx = keyStart + next
 		}
 	}
-	if !wrote {
+	if written == 0 {
 		return s
 	}
-	b.WriteString(s[last:])
+	b.WriteString(s[written:])
 	return b.String()
+}
+
+func allEnvRefsSet(s string) bool {
+	idx := strings.Index(s, "${")
+	for idx >= 0 {
+		keyStart := idx + 2
+		j := keyStart
+		for j < len(s) && isEnvRefKeyByte(s[j]) {
+			j++
+		}
+		if j > keyStart && j < len(s) && s[j] == '}' {
+			if _, ok := os.LookupEnv(s[keyStart:j]); !ok {
+				return false
+			}
+			next := strings.Index(s[j+1:], "${")
+			if next < 0 {
+				return true
+			}
+			idx = j + 1 + next
+		} else {
+			next := strings.Index(s[keyStart:], "${")
+			if next < 0 {
+				return true
+			}
+			idx = keyStart + next
+		}
+	}
+	return true
 }
 func loadDotEnv(projectRoot string) {
 	p := filepath.Join(projectRoot, ".env")
@@ -484,7 +511,9 @@ func ReadAPIToken(configPath string) string {
 		return ""
 	}
 	if ContainsEnvRef(tok) {
-		loadDotEnv(filepath.Dir(filepath.Dir(configPath)))
+		if !allEnvRefsSet(tok) {
+			loadDotEnv(filepath.Dir(filepath.Dir(configPath)))
+		}
 		return strings.TrimSpace(expandEnv(tok))
 	}
 	return tok

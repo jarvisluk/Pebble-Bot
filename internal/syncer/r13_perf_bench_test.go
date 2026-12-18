@@ -99,7 +99,6 @@ func BenchmarkR13_OpenSyncedFile_AfterInvalidate(b *testing.B) {
 	}
 }
 
-
 func TestR13_ShouldSyncWalkedFileParity(t *testing.T) {
 	paths := []string{
 		"workspaces/bot-1/notes.md",
