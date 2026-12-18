@@ -227,19 +227,20 @@ func (h *Hub) clearInFlightRun(runID string, ackInRunner bool) {
 	}
 }
 func (h *Hub) executeViaRunnerOrLocal(ctx context.Context, runID, ownerKind, ownerID string, attachMode, detachable bool, harnessKind string, runner harness.Harness, runOpts harness.RunOptions, timeoutSec int, tracker *inFlightProgressTracker) (*harness.TurnResult, bool, error) {
+	redactedOpts, finalizeRedact := harness.WrapRunOptionsWithRedaction(runOpts)
 	if rc := h.RunnerClient(); rc != nil && (attachMode || detachable) {
 		cbs := runnerd.RunCallbacks{
 			OnSeq: func(seq int64) { zzIf(tracker != nil, func() { tracker.onSeq(seq) }) },
 			OnText: func(chunk string) {
 				zzIf(tracker != nil, func() { tracker.onText(chunk) })
-				zzIf(runOpts.OnText != nil, func() { runOpts.OnText(chunk) })
+				zzIf(redactedOpts.OnText != nil, func() { redactedOpts.OnText(chunk) })
 			},
-			OnTextBreak: runOpts.OnTextBreak, OnThought: runOpts.OnThought,
+			OnTextBreak: redactedOpts.OnTextBreak, OnThought: redactedOpts.OnThought,
 			OnToolUse: func(toolName string) {
 				zzIf(tracker != nil, func() { tracker.onTool(toolName) })
-				zzIf(runOpts.OnToolUse != nil, func() { runOpts.OnToolUse(toolName) })
+				zzIf(redactedOpts.OnToolUse != nil, func() { redactedOpts.OnToolUse(toolName) })
 			},
-			OnPlan: runOpts.OnPlan, OnSteerConsumed: runOpts.OnSteerConsumed, OnQuestion: runOpts.OnQuestion, OnPermission: runOpts.OnPermission, SteerCh: runOpts.SteerCh,
+			OnPlan: redactedOpts.OnPlan, OnSteerConsumed: redactedOpts.OnSteerConsumed, OnQuestion: redactedOpts.OnQuestion, OnPermission: redactedOpts.OnPermission, SteerCh: redactedOpts.SteerCh,
 		}
 		if attachMode {
 			h.detachedRunnerRuns.Add(1)
@@ -247,15 +248,17 @@ func (h *Hub) executeViaRunnerOrLocal(ctx context.Context, runID, ownerKind, own
 			res, err := rc.AttachRun(ctx, h.detachCh, runID, 0, cbs)
 			h.detachedRunnerRuns.Add(-1)
 			h.notifyDrainState()
+			res, err = finalizeRedact(res, err)
 			return res, true, err
 		}
-		serOpts := runnerd.SerializableRunOptions{Bot: runOpts.Bot, Prompt: runOpts.Prompt, Attachments: runOpts.Attachments, SessionID: runOpts.SessionID, Ephemeral: runOpts.Ephemeral, NoPool: runOpts.NoPool, ProbeMode: runOpts.ProbeMode, TextOnly: runOpts.TextOnly, SkipWorkspaceWrites: runOpts.SkipWorkspaceWrites, WorkspaceSandbox: runOpts.WorkspaceSandbox, ReadOnlyPaths: runOpts.ReadOnlyPaths, PermissionMode: runOpts.PermissionMode, PlatformInstructionsPath: runOpts.PlatformInstructionsPath, ConfigWorkspace: runOpts.ConfigWorkspace, SystemPromptAppend: runOpts.SystemPromptAppend, MCPCommand: runOpts.MCPCommand, MCPEnv: runOpts.MCPEnv, ExtraEnv: runOpts.ExtraEnv, ContextWindowTokens: runOpts.ContextWindowTokens, AutoCompactThresholdPct: runOpts.AutoCompactThresholdPct, TimeoutSec: timeoutSec, HasQuestion: runOpts.OnQuestion != nil, HasPermission: runOpts.OnPermission != nil, AllowSteer: runOpts.SteerCh != nil}
+		serOpts := runnerd.SerializableRunOptions{Bot: redactedOpts.Bot, Prompt: redactedOpts.Prompt, Attachments: redactedOpts.Attachments, SessionID: redactedOpts.SessionID, Ephemeral: redactedOpts.Ephemeral, NoPool: redactedOpts.NoPool, ProbeMode: redactedOpts.ProbeMode, TextOnly: redactedOpts.TextOnly, SkipWorkspaceWrites: redactedOpts.SkipWorkspaceWrites, WorkspaceSandbox: redactedOpts.WorkspaceSandbox, ReadOnlyPaths: redactedOpts.ReadOnlyPaths, PermissionMode: redactedOpts.PermissionMode, PlatformInstructionsPath: redactedOpts.PlatformInstructionsPath, ConfigWorkspace: redactedOpts.ConfigWorkspace, SystemPromptAppend: redactedOpts.SystemPromptAppend, MCPCommand: redactedOpts.MCPCommand, MCPEnv: redactedOpts.MCPEnv, ExtraEnv: redactedOpts.ExtraEnv, ContextWindowTokens: redactedOpts.ContextWindowTokens, AutoCompactThresholdPct: redactedOpts.AutoCompactThresholdPct, TimeoutSec: timeoutSec, HasQuestion: redactedOpts.OnQuestion != nil, HasPermission: redactedOpts.OnPermission != nil, AllowSteer: redactedOpts.SteerCh != nil}
 		if _, readyErr := rc.EnsureReady(ctx); readyErr == nil {
 			h.detachedRunnerRuns.Add(1)
 			h.notifyDrainState()
 			res, err := rc.StartRun(ctx, h.detachCh, runnerd.StartRunRequest{RunID: runID, OwnerKind: ownerKind, OwnerID: ownerID, HarnessKind: harnessKind, Options: serOpts}, cbs)
 			h.detachedRunnerRuns.Add(-1)
 			h.notifyDrainState()
+			res, err = finalizeRedact(res, err)
 			return res, true, err
 		} else {
 			log.Printf("[runnerd] unavailable (%v); falling back to in-process execution for run=%s", readyErr, runID)
@@ -264,7 +267,7 @@ func (h *Hub) executeViaRunnerOrLocal(ctx context.Context, runID, ownerKind, own
 	if attachMode {
 		return nil, false, runnerd.ErrRunNotFound
 	}
-	wrappedOpts, origOnText, origOnTool := runOpts, runOpts.OnText, runOpts.OnToolUse
+	wrappedOpts, origOnText, origOnTool := redactedOpts, redactedOpts.OnText, redactedOpts.OnToolUse
 	wrappedOpts.OnText = func(chunk string) {
 		zzIf(tracker != nil, func() { tracker.onText(chunk) })
 		zzIf(origOnText != nil, func() { origOnText(chunk) })
@@ -274,6 +277,7 @@ func (h *Hub) executeViaRunnerOrLocal(ctx context.Context, runID, ownerKind, own
 		zzIf(origOnTool != nil, func() { origOnTool(toolName) })
 	}
 	res, err := runner.RunTurn(ctx, wrappedOpts)
+	res, err = finalizeRedact(res, err)
 	return res, false, err
 }
 

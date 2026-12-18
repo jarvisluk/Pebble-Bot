@@ -193,3 +193,14 @@ External coding agents (Claude Code, Codex, Cursor) and internal Pebble Bots inv
   }
   ```
   Returns the signed WebAuthn assertion JSON (`credentialId`, `rpId`, `clientDataJSON`, `authenticatorData`, `signature`) without exposing the underlying passkey private key.
+
+---
+
+## 5. SSH Config Sync (CLI-Only Security Boundary)
+
+Managing managed `Host` blocks in `~/.ssh/config` is intentionally exposed only through the local CLI (`pebble vault ssh-config sync` / standalone `pebble-vault ssh-config sync`) rather than over the Hub HTTP API, so remote API clients cannot mutate local OpenSSH configuration files.
+
+```bash
+pebble vault ssh-config sync              # write managed Host blocks into ~/.ssh/config
+pebble vault ssh-config sync --dry-run    # preview managed block diff without modifying ~/.ssh/config
+```

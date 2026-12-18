@@ -128,6 +128,7 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 	}
 	var scopedTok string
 	var mcpEnv map[string]string
+	var vaultSecrets []string
 	extraEnv := make(map[string]string, len(opts.ExtraEnv)+8)
 	if isTextOnly {
 		mcpCmd = nil
@@ -154,7 +155,7 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 				extraEnv[k] = v
 			}
 		}
-		h.injectVaultEnv(bot, opts.EnvRefs, "", extraEnv)
+		vaultSecrets = h.injectVaultEnv(bot, opts.EnvRefs, "", extraEnv)
 		extraEnv["PEBBLE_URL"], extraEnv["PEBBLE_BOT_ID"], extraEnv["PEBBLE_HOP"] = hubURL, bot.ID, "0"
 		if cfgPath != "" && !isComputerUse {
 			extraEnv["PEBBLE_CONFIG"] = cfgPath
@@ -185,8 +186,8 @@ func (h *Hub) RunIsolated(ctx context.Context, botID, prompt string, opts Isolat
 	var toolMu sync.Mutex
 	var toolOrder []string
 	toolCounts := make(map[string]int)
-	res, err := runner.RunTurn(runCtx, harness.RunOptions{
-		Bot: bot, Prompt: effectivePrompt, SessionID: "", Ephemeral: true, NoPool: true, TextOnly: isTextOnly, SkipWorkspaceWrites: isTextOnly || isComputerUse, WorkspaceSandbox: bot.WorkspaceSandbox, PermissionMode: permMode, PlatformInstructionsPath: platPath, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv,
+	res, err := harness.RunTurnWithRedaction(runCtx, runner, harness.RunOptions{
+		Bot: bot, Prompt: effectivePrompt, SessionID: "", Ephemeral: true, NoPool: true, TextOnly: isTextOnly, SkipWorkspaceWrites: isTextOnly || isComputerUse, WorkspaceSandbox: bot.WorkspaceSandbox, PermissionMode: permMode, PlatformInstructionsPath: platPath, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, RedactSecrets: vaultSecrets,
 		OnToolUse: func(toolName string) {
 			if toolName != "" {
 				toolMu.Lock()

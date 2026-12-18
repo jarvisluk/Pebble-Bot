@@ -183,6 +183,9 @@ def build_coff_syso(machine: int, reloc_type: int, rsrc_data: bytes, reloc_rvas:
 
 
 def main() -> None:
+    import sys
+
+    check_only = "--check" in sys.argv[1:]
     root = Path(os.getcwd())
     desktop_dir = root / "cmd" / "bot-hub-desktop"
     assets_dir = desktop_dir / "assets"
@@ -192,22 +195,46 @@ def main() -> None:
 
     frames = encode_png_frames(src_png)
     ico_path = assets_dir / "app_icon.ico"
-    ico_path.write_bytes(build_ico(frames))
+    ico_bytes = build_ico(frames)
 
     favicon_frames = [(size, png) for size, png in frames if size <= 64]
     favicon_ico_bytes = build_ico(favicon_frames)
     web_favicon_ico = root / "web" / "public" / "favicon.ico"
     site_favicon_ico = root / "site" / "favicon.ico"
-    web_favicon_ico.parent.mkdir(parents=True, exist_ok=True)
-    site_favicon_ico.parent.mkdir(parents=True, exist_ok=True)
-    web_favicon_ico.write_bytes(favicon_ico_bytes)
-    site_favicon_ico.write_bytes(favicon_ico_bytes)
 
     rsrc_data, reloc_rvas = build_rsrc_section(frames)
     amd64_path = desktop_dir / "rsrc_windows_amd64.syso"
     arm64_path = desktop_dir / "rsrc_windows_arm64.syso"
-    amd64_path.write_bytes(build_coff_syso(IMAGE_FILE_MACHINE_AMD64, IMAGE_REL_AMD64_ADDR32NB, rsrc_data, reloc_rvas))
-    arm64_path.write_bytes(build_coff_syso(IMAGE_FILE_MACHINE_ARM64, IMAGE_REL_ARM64_ADDR32NB, rsrc_data, reloc_rvas))
+    amd64_bytes = build_coff_syso(IMAGE_FILE_MACHINE_AMD64, IMAGE_REL_AMD64_ADDR32NB, rsrc_data, reloc_rvas)
+    arm64_bytes = build_coff_syso(IMAGE_FILE_MACHINE_ARM64, IMAGE_REL_ARM64_ADDR32NB, rsrc_data, reloc_rvas)
+
+    targets = [
+        (ico_path, ico_bytes),
+        (web_favicon_ico, favicon_ico_bytes),
+        (site_favicon_ico, favicon_ico_bytes),
+        (amd64_path, amd64_bytes),
+        (arm64_path, arm64_bytes),
+    ]
+
+    if check_only:
+        drifted = [
+            str(path.relative_to(root))
+            for path, expected in targets
+            if not path.is_file() or path.read_bytes() != expected
+        ]
+        if drifted:
+            raise SystemExit(
+                "Windows icon/syso drift detected: "
+                + ", ".join(drifted)
+                + " (run `python3 scripts/generate-win-syso.py` to regenerate)"
+            )
+        print("OK: Windows .ico and .syso assets match app_icon.png")
+        return
+
+    web_favicon_ico.parent.mkdir(parents=True, exist_ok=True)
+    site_favicon_ico.parent.mkdir(parents=True, exist_ok=True)
+    for path, expected in targets:
+        path.write_bytes(expected)
     print(
         f"Generated {ico_path.relative_to(root)} ({ico_path.stat().st_size} bytes), "
         f"{web_favicon_ico.relative_to(root)} ({web_favicon_ico.stat().st_size} bytes), "

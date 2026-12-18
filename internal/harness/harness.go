@@ -219,6 +219,7 @@ type RunOptions struct {
 	PermissionMode, PlatformInstructionsPath, ConfigWorkspace, SystemPromptAppend string
 	MCPCommand                                                                    []string
 	MCPEnv, ExtraEnv                                                              map[string]string
+	RedactSecrets                                                                 []string
 	ContextWindowTokens, AutoCompactThresholdPct                                  int
 	OnText                                                                        func(chunk string)
 	OnTextBreak                                                                   func()

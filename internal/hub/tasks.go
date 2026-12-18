@@ -3456,7 +3456,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			extraEnv[k] = v
 		}
 	}
-	h.injectVaultEnv(bot, req.EnvRefs, task.ID, extraEnv)
+	vaultSecrets := h.injectVaultEnv(bot, req.EnvRefs, task.ID, extraEnv)
 	if task.Kind != state.TaskKindRoutine && strings.TrimSpace(bot.SetupCommand) != "" {
 		if _, bErr := h.EnsureBotRuntimeReady(ctx, bot.ID, "", req.EnvRefs, false); bErr != nil {
 			log.Printf("[pebble] runtime bootstrap warning for task %s (bot %s): %v", task.ID, bot.ID, bErr)
@@ -3679,7 +3679,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 				bot.Harness,
 				runner,
 				harness.RunOptions{
-					Bot: bot, Prompt: effectivePrompt, Attachments: turnAttachments, SessionID: sessionID, Ephemeral: ephemeral, NoPool: true, SkipWorkspaceWrites: skipWorkspaceWrites, WorkspaceSandbox: bot.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: permMode, ConfigWorkspace: origWorkspace, SystemPromptAppend: sysPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, SteerCh: taskSteerCh,
+					Bot: bot, Prompt: effectivePrompt, Attachments: turnAttachments, SessionID: sessionID, Ephemeral: ephemeral, NoPool: true, SkipWorkspaceWrites: skipWorkspaceWrites, WorkspaceSandbox: bot.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: permMode, ConfigWorkspace: origWorkspace, SystemPromptAppend: sysPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, RedactSecrets: vaultSecrets, SteerCh: taskSteerCh,
 					OnText: func(chunk string) {
 						if chunk != "" {
 							markFirstToken()
@@ -3711,7 +3711,7 @@ func (h *Hub) executeBotTaskTurn(ctx context.Context, task *state.BotTask, promp
 			)
 		} else {
 			res, err = localExec.RunTurn(turnCtx, execplane.TurnRequest{
-				TaskID: task.ID, DispatchSeq: dispatchSeq, Bot: bot, Prompt: effectivePrompt, Attachments: turnAttachments, SessionID: sessionID, Ephemeral: ephemeral, NoPool: true, SkipWorkspaceWrites: skipWorkspaceWrites, WorkspaceSandbox: bot.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: permMode, ConfigWorkspace: origWorkspace, SystemPromptAppend: sysPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, SteerCh: taskSteerCh,
+				TaskID: task.ID, DispatchSeq: dispatchSeq, Bot: bot, Prompt: effectivePrompt, Attachments: turnAttachments, SessionID: sessionID, Ephemeral: ephemeral, NoPool: true, SkipWorkspaceWrites: skipWorkspaceWrites, WorkspaceSandbox: bot.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: permMode, ConfigWorkspace: origWorkspace, SystemPromptAppend: sysPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, RedactSecrets: vaultSecrets, SteerCh: taskSteerCh,
 				OnText: func(chunk string) {
 					if progressTracker != nil {
 						progressTracker.onText(chunk)

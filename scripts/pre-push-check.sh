@@ -140,9 +140,15 @@ if has_match '^(apps/apple/|apps/android/|web/|i18n/|scripts/sync_i18n\.py$|inte
   make check-i18n
 fi
 
-if has_match '^(apps/apple/|apps/android/|web/|site/|scripts/.*icon|build/darwin/AppIcon\.icns$|cmd/bot-hub-desktop/assets/|cmd/bot-hub-desktop/rsrc_windows_.*\.syso$|Makefile$|\.github/workflows/ci\.yml$)'; then
-  echo "[pre-push] -> icons static guard"
+if has_match '^(apps/apple/|apps/android/|web/|site/|scripts/.*icon|scripts/generate-win-syso\.py$|build/darwin/AppIcon\.icns$|cmd/bot-hub-desktop/assets/|cmd/bot-hub-desktop/rsrc_windows_.*\.syso$|Makefile$|\.github/workflows/ci\.yml$)'; then
+  echo "[pre-push] -> icons & Windows syso static guard"
   make check-icons
+  pil_py="$(resolve_pil_python || true)"
+  if [[ -n "$pil_py" ]]; then
+    "$pil_py" scripts/generate-win-syso.py --check
+  else
+    echo "[pre-push] -> skipping generate-win-syso.py --check (Pillow/PIL not installed)"
+  fi
 fi
 
 if has_match '^(web/|internal/webcheck/|Makefile$|\.github/workflows/ci\.yml$)'; then

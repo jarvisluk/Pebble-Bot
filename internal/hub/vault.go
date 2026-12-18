@@ -751,11 +751,12 @@ func (h *Hub) ResolveExecutionVaultEnv(bot config.BotConfig, extraRefs []string,
 	}
 	return out, missing
 }
-func (h *Hub) injectVaultEnv(bot config.BotConfig, extraRefs []string, taskID string, dst map[string]string) {
+func (h *Hub) injectVaultEnv(bot config.BotConfig, extraRefs []string, taskID string, dst map[string]string) []string {
 	if h == nil || dst == nil || (len(bot.EnvRefs) == 0 && len(extraRefs) == 0) {
-		return
+		return nil
 	}
 	vaultEnv, _ := h.ResolveExecutionVaultEnv(bot, extraRefs, taskID)
+	var secrets []string
 	for k, v := range vaultEnv {
 		if config.IsBlockedVaultEnvKey(k) {
 			continue
@@ -767,5 +768,9 @@ func (h *Hub) injectVaultEnv(bot config.BotConfig, extraRefs []string, taskID st
 			continue
 		}
 		dst[k] = v
+		if v != "" {
+			secrets = append(secrets, v)
+		}
 	}
+	return secrets
 }

@@ -1806,7 +1806,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			extraEnv[k] = v
 		}
 	}
-	h.injectVaultEnv(bot, nil, "", extraEnv)
+	vaultSecrets := h.injectVaultEnv(bot, nil, "", extraEnv)
 	if strings.TrimSpace(bot.SetupCommand) != "" {
 		if _, bErr := h.EnsureBotRuntimeReady(ctx, bot.ID, "", nil, false); bErr != nil {
 			log.Printf("[pebble] runtime bootstrap warning for bot %s: %v", bot.ID, bErr)
@@ -2656,7 +2656,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		}
 		sysPromptAppend := h.buildMainTurnSystemPromptAppend(bot, platPath, isSlashCmd, isAutoCompact, isPebbleCompact)
 		runOpts := harness.RunOptions{
-			Bot: runBot, Prompt: effectivePrompt, Attachments: turnAttachments, SessionID: effectiveRuntimeSessionID, WorkspaceSandbox: bot.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: bot.EffectivePermissionMode(), PlatformInstructionsPath: platPath, SystemPromptAppend: sysPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, ContextWindowTokens: effCtxWindow, AutoCompactThresholdPct: runAutoCompactThresholdPct, SteerCh: steerCh,
+			Bot: runBot, Prompt: effectivePrompt, Attachments: turnAttachments, SessionID: effectiveRuntimeSessionID, WorkspaceSandbox: bot.WorkspaceSandbox, ReadOnlyPaths: readOnlyPaths, PermissionMode: bot.EffectivePermissionMode(), PlatformInstructionsPath: platPath, SystemPromptAppend: sysPromptAppend, MCPCommand: mcpCmd, MCPEnv: mcpEnv, ExtraEnv: extraEnv, RedactSecrets: vaultSecrets, ContextWindowTokens: effCtxWindow, AutoCompactThresholdPct: runAutoCompactThresholdPct, SteerCh: steerCh,
 			OnText: func(chunk string) {
 				if chunk != "" {
 					markFirstToken()

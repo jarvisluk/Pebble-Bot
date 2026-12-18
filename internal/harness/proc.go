@@ -3,6 +3,7 @@ package harness
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/runtimeenv"
+	"bot-hub/internal/secretstore"
 	"bufio"
 	"bytes"
 	"cmp"
@@ -28,6 +29,8 @@ type lineProc struct {
 	lines                   chan []byte
 	done, stop              chan struct{}
 	stderr                  *tailWriter
+	stderrRedactor          *secretstore.RedactWriter
+	redactSecrets           []string
 	wmu, killMu             sync.Mutex
 	stopped, killed, reaped bool
 	waitErr                 error
@@ -107,12 +110,19 @@ func readBoundedLine(r *bufio.Reader, maxBytes int) ([]byte, error) {
 	}
 }
 func startLineProc(cmd *exec.Cmd) (*lineProc, error) {
-	return startLineProcWithLimit(cmd, maxLineProcBytes)
+	return startLineProcWithLimitAndSecrets(cmd, maxLineProcBytes, nil)
+}
+func startLineProcWithSecrets(cmd *exec.Cmd, secrets []string) (*lineProc, error) {
+	return startLineProcWithLimitAndSecrets(cmd, maxLineProcBytes, secrets)
 }
 func startLineProcWithLimit(cmd *exec.Cmd, maxLineBytes int) (*lineProc, error) {
+	return startLineProcWithLimitAndSecrets(cmd, maxLineBytes, nil)
+}
+func startLineProcWithLimitAndSecrets(cmd *exec.Cmd, maxLineBytes int, secrets []string) (*lineProc, error) {
 	if maxLineBytes <= 0 {
 		maxLineBytes = maxLineProcBytes
 	}
+	normSecrets := NormalizeRedactSecrets(secrets)
 	var (
 		p      *lineProc
 		stdout io.ReadCloser
@@ -127,8 +137,15 @@ func startLineProcWithLimit(cmd *exec.Cmd, maxLineBytes int) (*lineProc, error) 
 			_ = stdin.Close()
 			return nil, err
 		}
-		p = &lineProc{cmd: cur, stdin: stdin, lines: make(chan []byte, 1024), done: make(chan struct{}), stop: make(chan struct{}), stderr: &tailWriter{}}
-		cur.Stderr = p.stderr
+		tw := &tailWriter{}
+		var stderrRedactor *secretstore.RedactWriter
+		if len(normSecrets) > 0 {
+			stderrRedactor = secretstore.NewRedactWriter(tw, normSecrets)
+			cur.Stderr = stderrRedactor
+		} else {
+			cur.Stderr = tw
+		}
+		p = &lineProc{cmd: cur, stdin: stdin, lines: make(chan []byte, 1024), done: make(chan struct{}), stop: make(chan struct{}), stderr: tw, stderrRedactor: stderrRedactor, redactSecrets: normSecrets}
 		configureProcessGroup(cur)
 		if err = cur.Start(); err == nil {
 			break
@@ -161,6 +178,9 @@ func startLineProcWithLimit(cmd *exec.Cmd, maxLineBytes int) (*lineProc, error) 
 				goto finish
 			}
 			if len(bytes.TrimSpace(line)) > 0 {
+				if len(p.redactSecrets) > 0 {
+					line = redactLineBytes(line, p.redactSecrets)
+				}
 				select {
 				case <-p.stop:
 					goto finish
@@ -202,6 +222,9 @@ func startLineProcWithLimit(cmd *exec.Cmd, maxLineBytes int) (*lineProc, error) 
 		p.killMu.Lock()
 		p.reaped, p.waitErr = reaped, waitErr
 		p.killMu.Unlock()
+		if p.stderrRedactor != nil {
+			_ = p.stderrRedactor.Flush()
+		}
 		close(p.lines)
 		close(p.done)
 	}()
