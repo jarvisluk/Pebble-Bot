@@ -30,10 +30,11 @@ public enum DesktopVideoStreamURLBuilder {
         maxHeight: Int = 0,
         isCellular: Bool = false,
         viewOnly: Bool = false,
-        traceId: String? = nil
+        traceId: String? = nil,
+        fps: Int = 0
     ) -> [URLQueryItem] {
         var items: [URLQueryItem] = []
-        items.reserveCapacity(9)
+        items.reserveCapacity(10)
 
         let cleanTarget = target.trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanTarget.isEmpty {
@@ -66,6 +67,10 @@ public enum DesktopVideoStreamURLBuilder {
             items.append(URLQueryItem(name: "maxH", value: String(effectiveHeight)))
         }
 
+        if fps > 0 {
+            items.append(URLQueryItem(name: "fps", value: String(min(120, max(5, fps)))))
+        }
+
         if isCellular {
             items.append(URLQueryItem(name: "net", value: "cellular"))
         }
@@ -94,7 +99,8 @@ public enum DesktopVideoStreamURLBuilder {
         maxHeight: Int = 0,
         networkState: DesktopNetworkPathState,
         viewOnly: Bool = false,
-        traceId: String? = nil
+        traceId: String? = nil,
+        fps: Int = 0
     ) -> [URLQueryItem] {
         buildQueryItems(
             target: target,
@@ -105,7 +111,8 @@ public enum DesktopVideoStreamURLBuilder {
             maxHeight: maxHeight,
             isCellular: networkState.isCellular,
             viewOnly: viewOnly,
-            traceId: traceId
+            traceId: traceId,
+            fps: fps
         )
     }
 
@@ -121,7 +128,8 @@ public enum DesktopVideoStreamURLBuilder {
         maxHeight: Int = 0,
         isCellular: Bool = false,
         viewOnly: Bool = false,
-        traceId: String? = nil
+        traceId: String? = nil,
+        fps: Int = 0
     ) -> URL? {
         let trimmedBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedBase.isEmpty, var comps = URLComponents(string: trimmedBase) else {
@@ -148,7 +156,8 @@ public enum DesktopVideoStreamURLBuilder {
             maxHeight: maxHeight,
             isCellular: isCellular,
             viewOnly: viewOnly,
-            traceId: traceId
+            traceId: traceId,
+            fps: fps
         )
         return comps.url
     }
@@ -166,7 +175,8 @@ public enum DesktopVideoStreamURLBuilder {
         maxHeight: Int = 0,
         isCellular: Bool = false,
         viewOnly: Bool = false,
-        traceId: String? = nil
+        traceId: String? = nil,
+        fps: Int = 0
     ) -> URLRequest? {
         guard let url = buildURL(
             baseURL: baseURL,
@@ -179,7 +189,8 @@ public enum DesktopVideoStreamURLBuilder {
             maxHeight: maxHeight,
             isCellular: isCellular,
             viewOnly: viewOnly,
-            traceId: traceId
+            traceId: traceId,
+            fps: fps
         ) else {
             return nil
         }
@@ -215,11 +226,12 @@ public enum DesktopQoSMessageEncoder {
         return "{\"type\":\"qos_feedback\",\"rttMs\":\(safeRtt),\"decodeMs\":\(safeDecode),\"decodedFps\":\(safeFps),\"droppedFrames\":\(droppedFrames),\"queueDepth\":\(safeQueue)}"
     }
 
-    /// Encodes a canonical V2 `profile` quality/resolution change message.
+    /// Encodes a canonical V2 `profile` quality/resolution/FPS change message.
     public static func encodeProfileChange(
         preset: String,
         maxWidth: Int? = nil,
-        maxHeight: Int? = nil
+        maxHeight: Int? = nil,
+        fps: Int? = nil
     ) -> String {
         let trimmed = preset.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectivePreset = trimmed.isEmpty ? "auto" : trimmed
@@ -231,6 +243,9 @@ public enum DesktopQoSMessageEncoder {
         if let maxHeight, maxHeight > 0 {
             out += ",\"maxHeight\":\(maxHeight)"
         }
+        if let fps, fps > 0 {
+            out += ",\"fps\":\(min(120, max(5, fps)))"
+        }
         out += "}"
         return out
     }
@@ -239,9 +254,10 @@ public enum DesktopQoSMessageEncoder {
     public static func encodeProfileChange(
         preset: DesktopQualityPreset,
         maxWidth: Int? = nil,
-        maxHeight: Int? = nil
+        maxHeight: Int? = nil,
+        fps: Int? = nil
     ) -> String {
-        encodeProfileChange(preset: preset.rawValue, maxWidth: maxWidth, maxHeight: maxHeight)
+        encodeProfileChange(preset: preset.rawValue, maxWidth: maxWidth, maxHeight: maxHeight, fps: fps)
     }
 
     /// Returns the static canonical V2 `keyframe` (PLI) request JSON string.
