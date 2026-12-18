@@ -3,6 +3,7 @@ package hub
 import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/eventlog"
+	"bot-hub/internal/harness"
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"bot-hub/internal/project"
 	"bot-hub/internal/state"
@@ -500,6 +501,8 @@ func (h *Hub) ConfigSnapshotForJoin() *config.HubConfig {
 		PinnedBots:                      append([]string(nil), h.cfg.PinnedBots...),
 		PinnedBotsUpdatedAt:             h.cfg.PinnedBotsUpdatedAt,
 		DefaultHarness:                  h.cfg.DefaultHarness,
+		CustomHarnesses:                 config.CloneCustomHarnesses(h.cfg.CustomHarnesses),
+		CustomHarnessesUpdatedAt:        h.cfg.CustomHarnessesUpdatedAt,
 		DefaultModel:                    h.cfg.DefaultModel,
 		DefaultPermissionMode:           h.cfg.DefaultPermissionMode,
 		DefaultPermissionModeUpdatedAt:  h.cfg.DefaultPermissionModeUpdatedAt,
@@ -531,6 +534,8 @@ func (h *Hub) ExportPortableSettingsBundle(sourceHost string) config.PortableBun
 		PinnedBotsUpdatedAt:             h.cfg.PinnedBotsUpdatedAt,
 		DefaultHarness:                  h.cfg.DefaultHarness,
 		DefaultHarnessUpdatedAt:         h.cfg.DefaultHarnessUpdatedAt,
+		CustomHarnesses:                 config.CloneCustomHarnesses(h.cfg.CustomHarnesses),
+		CustomHarnessesUpdatedAt:        h.cfg.CustomHarnessesUpdatedAt,
 		DefaultModel:                    h.cfg.DefaultModel,
 		DefaultModels:                   maps.Clone(h.cfg.DefaultModels),
 		DefaultModelsUpdatedAt:          h.cfg.DefaultModelsUpdatedAt,
@@ -642,6 +647,8 @@ func (h *Hub) ExportPortableBundle(sourceHost string) config.PortableBundle {
 		PinnedBotsUpdatedAt:             h.cfg.PinnedBotsUpdatedAt,
 		DefaultHarness:                  h.cfg.DefaultHarness,
 		DefaultHarnessUpdatedAt:         h.cfg.DefaultHarnessUpdatedAt,
+		CustomHarnesses:                 config.CloneCustomHarnesses(h.cfg.CustomHarnesses),
+		CustomHarnessesUpdatedAt:        h.cfg.CustomHarnessesUpdatedAt,
 		DefaultModel:                    h.cfg.DefaultModel,
 		DefaultModels:                   maps.Clone(h.cfg.DefaultModels),
 		DefaultModelsUpdatedAt:          h.cfg.DefaultModelsUpdatedAt,
@@ -732,6 +739,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 	}
 	prevPrimary, prevPinned, prevPinnedAt, prevMem, prevMesh := h.cfg.PrimaryBotID, append([]string(nil), h.cfg.PinnedBots...), h.cfg.PinnedBotsUpdatedAt, cloneMemoryConfig(h.cfg.Memory), config.CloneMeshConfig(h.cfg.Mesh)
 	prevDefHarness, prevDefHarnessAt := h.cfg.DefaultHarness, h.cfg.DefaultHarnessUpdatedAt
+	prevCustomHarnesses, prevCustomHarnessesAt := config.CloneCustomHarnesses(h.cfg.CustomHarnesses), h.cfg.CustomHarnessesUpdatedAt
 	prevDefModel, prevDefModels, prevDefModelsAt := h.cfg.DefaultModel, maps.Clone(h.cfg.DefaultModels), h.cfg.DefaultModelsUpdatedAt
 	prevDeskHarness, prevDeskModel, prevDeskWorkerAt := h.cfg.DesktopHarness, h.cfg.DesktopModel, h.cfg.DesktopWorkerUpdatedAt
 	prevBackgroundModel := config.CloneBackgroundModelConfig(h.cfg.BackgroundModel)
@@ -771,6 +779,8 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		h.cfg.PinnedBotsUpdatedAt = prevPinnedAt
 		h.cfg.DefaultHarness = prevDefHarness
 		h.cfg.DefaultHarnessUpdatedAt = prevDefHarnessAt
+		h.cfg.CustomHarnesses = prevCustomHarnesses
+		h.cfg.CustomHarnessesUpdatedAt = prevCustomHarnessesAt
 		h.cfg.DefaultModel = prevDefModel
 		h.cfg.DefaultModels = prevDefModels
 		h.cfg.DefaultModelsUpdatedAt = prevDefModelsAt
@@ -796,6 +806,10 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 	}
 	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
 	defHarnessChanged := prevDefHarness != h.cfg.DefaultHarness || prevDefHarnessAt != h.cfg.DefaultHarnessUpdatedAt
+	customHarnessesChanged := !reflect.DeepEqual(prevCustomHarnesses, h.cfg.CustomHarnesses) || prevCustomHarnessesAt != h.cfg.CustomHarnessesUpdatedAt
+	if customHarnessesChanged {
+		h.syncCustomHarnessesLocked()
+	}
 	defModelsChanged := prevDefModel != h.cfg.DefaultModel || !maps.Equal(prevDefModels, h.cfg.DefaultModels) || prevDefModelsAt != h.cfg.DefaultModelsUpdatedAt
 	deskWorkerChanged := prevDeskHarness != h.cfg.DesktopHarness || prevDeskModel != h.cfg.DesktopModel || prevDeskWorkerAt != h.cfg.DesktopWorkerUpdatedAt
 	sessionCtxChanged := !reflect.DeepEqual(prevSessionCtx, h.cfg.SessionContext)
@@ -1136,7 +1150,10 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 			_ = h.store.InvalidateActiveSessionModelContextBatch(idsCopy)
 		})
 	}
-	if res.Changed && (pinnedChanged || primaryChanged || defHarnessChanged || defModelsChanged || deskWorkerChanged || sessionCtxChanged || defPermChanged || defRunSendChanged || coordApproveChanged || memChanged || bgModelChanged) {
+	if customHarnessesChanged {
+		harness.InvalidateDetectCache()
+	}
+	if res.Changed && (pinnedChanged || primaryChanged || defHarnessChanged || customHarnessesChanged || defModelsChanged || deskWorkerChanged || sessionCtxChanged || defPermChanged || defRunSendChanged || coordApproveChanged || memChanged || bgModelChanged) {
 		h.broadcast(Event{Type: "settings_changed"})
 	}
 	hasSubs := h.hasActiveSubscribers()

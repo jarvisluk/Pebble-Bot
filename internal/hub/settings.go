@@ -2,6 +2,7 @@ package hub
 
 import (
 	"bot-hub/internal/config"
+	"bot-hub/internal/harness"
 	"bot-hub/internal/protocol"
 	"bot-hub/internal/state"
 	"cmp"
@@ -138,6 +139,12 @@ func (h *Hub) DefaultHarness() string {
 		return "opencode"
 	}
 	for _, r := range h.registry.All() {
+		if bd, ok := r.(harness.BinaryDetector); ok && bd.IsCustom() {
+			if installed, _ := bd.DetectBinary(); installed {
+				return r.Kind()
+			}
+			continue
+		}
 		if installed, _ := detectHarnessFunc(r.Kind()); installed {
 			return r.Kind()
 		}
@@ -762,4 +769,65 @@ func (h *Hub) SetPinnedBots(botIDs []string) ([]string, string, error) {
 	h.broadcast(Event{Type: "settings_changed"})
 	h.notifyLocalSettingsSync()
 	return next, updatedAt, nil
+}
+func (h *Hub) syncCustomHarnessesLocked() {
+	if h == nil || h.registry == nil || h.cfg == nil {
+		return
+	}
+	h.registry.SyncCustomHarnesses(h.cfg.CustomHarnesses, harness.ResolveHarnessStateRoot(h.cfg))
+}
+func (h *Hub) CustomHarnesses() []config.CustomHarnessConfig {
+	if h == nil || h.cfg == nil {
+		return []config.CustomHarnessConfig{}
+	}
+	h.lanesMu.RLock()
+	out := config.CloneCustomHarnesses(h.cfg.CustomHarnesses)
+	h.lanesMu.RUnlock()
+	if out == nil {
+		return []config.CustomHarnessConfig{}
+	}
+	return out
+}
+func (h *Hub) SetCustomHarnesses(list []config.CustomHarnessConfig) error {
+	if h == nil || h.cfg == nil {
+		return errors.New("hub unavailable")
+	}
+	norm, err := config.NormalizeCustomHarnesses(list, harness.BuiltinHarnessIDs())
+	if err != nil {
+		return err
+	}
+	h.lanesMu.Lock()
+	if h.isClosed() {
+		h.lanesMu.Unlock()
+		return ErrHubClosed
+	}
+	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
+	if cfgPath != "" {
+		if err := validateConfigFileWritable(cfgPath); err != nil {
+			h.lanesMu.Unlock()
+			return fmt.Errorf("save config: %w", err)
+		}
+	}
+	updatedAt := nextMonotonicEmbedTimestamp(h.cfg.CustomHarnessesUpdatedAt)
+	h.cfg.CustomHarnesses = config.CloneCustomHarnesses(norm)
+	h.cfg.CustomHarnessesUpdatedAt = updatedAt
+	h.syncCustomHarnessesLocked()
+	botIDs := append([]string(nil), h.order...)
+	h.lanesMu.Unlock()
+	if cfgPath != "" {
+		normCopy := config.CloneCustomHarnesses(norm)
+		h.cfgPersist.enqueue(cfgPath, projectRoot, "customHarnesses", func(raw *config.HubConfig) error {
+			raw.CustomHarnesses = config.CloneCustomHarnesses(normCopy)
+			raw.CustomHarnessesUpdatedAt = updatedAt
+			return nil
+		})
+	}
+	harness.InvalidateDetectCache()
+	for _, id := range botIDs {
+		h.InvalidateBotStatusCache(id)
+	}
+	h.InvalidateAppliedPortableHashes()
+	h.broadcast(Event{Type: "settings_changed"})
+	h.notifyLocalSettingsSync()
+	return nil
 }

@@ -125,6 +125,18 @@ func installCommandForTarget(target string) ([]string, error) {
 			return nil, errors.New("npm not found; please install Node.js first")
 		}
 		return []string{npmPath, "install", "-g", "@mariozechner/pi-coding-agent"}, nil
+	case "copilot":
+		npmPath, ok := findBinary("npm")
+		if !ok {
+			return nil, errors.New("npm not found; please install Node.js first")
+		}
+		return []string{npmPath, "install", "-g", "@github/copilot"}, nil
+	case "qwen":
+		npmPath, ok := findBinary("npm")
+		if !ok {
+			return nil, errors.New("npm not found; please install Node.js first")
+		}
+		return []string{npmPath, "install", "-g", "@qwen-code/qwen-code"}, nil
 	default:
 		return nil, fmt.Errorf("auto-install is not supported for %q", target)
 	}
@@ -144,6 +156,12 @@ func loginCommandForTarget(kind string) ([]string, error) {
 	case "qoder":
 		return []string{binPath, "login"}, nil
 	case "grok":
+		return []string{binPath, "login"}, nil
+	case "copilot":
+		return []string{binPath, "login"}, nil
+	case "kimi":
+		return []string{binPath, "login"}, nil
+	case "qwen":
 		return []string{binPath, "login"}, nil
 	default:
 		return nil, fmt.Errorf("%s does not require or support automatic login", kind)

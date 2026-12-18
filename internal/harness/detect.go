@@ -79,7 +79,22 @@ func defaultRunAuthCheck(ctx context.Context, bin string, args ...string) (int, 
 	return 0, string(out), nil
 }
 
-var harnessInstallMeta = map[string]HarnessInstallInfo{"opencode": {Binary: "opencode", Command: "curl -fsSL https://opencode.ai/install | bash", URL: "https://opencode.ai", CanAutoInstall: true, RequiresLogin: false, Category: "recommended", Summary: "No login · Built-in free models"}, "codebuddy": {Binary: "codebuddy", Command: "npm install -g @tencent-ai/codebuddy-code", URL: "https://www.codebuddy.ai", CanAutoInstall: true, RequiresLogin: true, Category: "recommended", Summary: "WeChat QR · Direct in China"}, "qoder": {Binary: "qoderclicn", Binaries: []string{"qoderclicn", "qoder"}, Command: "curl -fsSL https://qoder.com.cn/install | bash", URL: "https://qoder.com", CanAutoInstall: true, RequiresLogin: true, Category: "recommended", Summary: "Direct in China · No Node required"}, "codex": {Binary: "codex", Command: "npm install -g @openai/codex", URL: "https://developers.openai.com/codex/cli", CanAutoInstall: true, RequiresLogin: true, Category: "recommended", Summary: "ChatGPT subscription"}, "claude": {Binary: "claude", Command: "curl -fsSL https://claude.ai/install.sh | bash", URL: "https://docs.anthropic.com/en/docs/claude-code", CanAutoInstall: true, RequiresLogin: true, Category: "recommended", Summary: "Claude subscription"}, "grok": {Binary: "grok", Command: "curl -fsSL https://x.ai/cli/install.sh | bash", URL: "https://x.ai", CanAutoInstall: true, RequiresLogin: true, Category: "recommended", Summary: "SuperGrok / X subscription"}, "trae": {Binary: "traecli", Command: "", URL: "https://www.trae.cn", CanAutoInstall: false, RequiresLogin: false, Category: "advanced", Summary: "ByteDance Trae ACP"}, "pi": {Binary: "pi", Command: "npm install -g @mariozechner/pi-coding-agent", URL: "https://github.com/badlogic/pi-mono", CanAutoInstall: true, RequiresLogin: false, Category: "advanced", Summary: "Lightweight CLI agent"}, "dsh": {Binary: "dsh", Command: "", URL: "https://github.com/deepseek-ai/deepseek-harness", CanAutoInstall: false, RequiresLogin: false, Category: "advanced", Summary: "DeepSeek CLI"}, "agy": {Binary: "agy", Command: "", CanAutoInstall: false, RequiresLogin: false, Category: "advanced", Summary: "Antigravity CLI"}}
+var harnessInstallMeta = map[string]HarnessInstallInfo{
+	"opencode":  {Binary: "opencode", Command: "curl -fsSL https://opencode.ai/install | bash", URL: "https://opencode.ai", CanAutoInstall: true, RequiresLogin: false, Category: "recommended", Summary: "No login · Built-in free models"},
+	"codebuddy": {Binary: "codebuddy", Command: "npm install -g @tencent-ai/codebuddy-code", URL: "https://www.codebuddy.ai", CanAutoInstall: true, RequiresLogin: true, Category: "recommended", Summary: "WeChat QR · Direct in China"},
+	"qoder":     {Binary: "qoderclicn", Binaries: []string{"qoderclicn", "qoder"}, Command: "curl -fsSL https://qoder.com.cn/install | bash", URL: "https://qoder.com", CanAutoInstall: true, RequiresLogin: true, Category: "recommended", Summary: "Direct in China · No Node required"},
+	"codex":     {Binary: "codex", Command: "npm install -g @openai/codex", URL: "https://developers.openai.com/codex/cli", CanAutoInstall: true, RequiresLogin: true, Category: "recommended", Summary: "ChatGPT subscription"},
+	"claude":    {Binary: "claude", Command: "curl -fsSL https://claude.ai/install.sh | bash", URL: "https://docs.anthropic.com/en/docs/claude-code", CanAutoInstall: true, RequiresLogin: true, Category: "recommended", Summary: "Claude subscription"},
+	"grok":      {Binary: "grok", Command: "curl -fsSL https://x.ai/cli/install.sh | bash", URL: "https://x.ai", CanAutoInstall: true, RequiresLogin: true, Category: "recommended", Summary: "SuperGrok / X subscription"},
+	"trae":      {Binary: "traecli", Command: "", URL: "https://www.trae.cn", CanAutoInstall: false, RequiresLogin: false, Category: "advanced", Summary: "ByteDance Trae ACP"},
+	"pi":        {Binary: "pi", Command: "npm install -g @mariozechner/pi-coding-agent", URL: "https://github.com/badlogic/pi-mono", CanAutoInstall: true, RequiresLogin: false, Category: "advanced", Summary: "Lightweight CLI agent"},
+	"dsh":       {Binary: "dsh", Command: "", URL: "https://github.com/deepseek-ai/deepseek-harness", CanAutoInstall: false, RequiresLogin: false, Category: "advanced", Summary: "DeepSeek CLI"},
+	"agy":       {Binary: "agy", Command: "", CanAutoInstall: false, RequiresLogin: false, Category: "advanced", Summary: "Antigravity CLI"},
+	"copilot":   {Binary: "copilot", Command: "npm install -g @github/copilot", URL: "https://docs.github.com/en/copilot/how-tos/use-copilot-agents/use-copilot-cli", CanAutoInstall: true, RequiresLogin: true, Category: "advanced", Summary: "GitHub Copilot subscription"},
+	"kimi":      {Binary: "kimi", Command: "curl -fsSL https://code.kimi.com/install.sh | bash", URL: "https://www.kimi.com/code", CanAutoInstall: false, RequiresLogin: true, Category: "advanced", Summary: "Moonshot Kimi Code ACP"},
+	"qwen":      {Binary: "qwen", Command: "npm install -g @qwen-code/qwen-code", URL: "https://github.com/QwenLM/qwen-code", CanAutoInstall: true, RequiresLogin: true, Category: "advanced", Summary: "Alibaba Qwen Code ACP"},
+	"minimax":   {Binary: "minimax", Binaries: []string{"minimax", "minimax-code"}, Command: "", URL: "https://www.minimaxi.com", CanAutoInstall: false, RequiresLogin: true, Category: "advanced", Summary: "MiniMax Code ACP"},
+}
 
 func HarnessInstallMeta(kind string) HarnessInstallInfo {
 	if info, ok := harnessInstallMeta[kind]; ok {
@@ -111,6 +126,9 @@ func defaultExtraBinDirsCached() ([]string, string) {
 			filepath.Join(home, ".npm-global", "bin"),
 			filepath.Join(home, ".qoder", "bin"),
 			filepath.Join(home, ".grok", "bin"),
+			filepath.Join(home, ".copilot", "bin"),
+			filepath.Join(home, ".kimi", "bin"),
+			filepath.Join(home, ".qwen", "bin"),
 			filepath.Join(home, ".volta", "bin"),
 			filepath.Join(home, ".fnm", "current", "bin"),
 			filepath.Join(home, ".asdf", "shims"),
@@ -216,6 +234,14 @@ func harnessBinEnvKey(kind string) string {
 		return "TRAE_BIN"
 	case "grok":
 		return "GROK_BIN"
+	case "copilot":
+		return "COPILOT_BIN"
+	case "kimi":
+		return "KIMI_BIN"
+	case "qwen":
+		return "QWEN_BIN"
+	case "minimax":
+		return "MINIMAX_BIN"
 	default:
 		return ""
 	}
@@ -309,7 +335,7 @@ func DetectHarness(kind string) (installed bool, binPath string) {
 	return false, ""
 }
 func PreferredInstalledHarness() string {
-	for _, kind := range []string{"opencode", "codebuddy", "qoder", "codex", "claude", "grok", "trae", "pi", "dsh", "agy"} {
+	for _, kind := range []string{"opencode", "codebuddy", "qoder", "codex", "claude", "grok", "trae", "pi", "dsh", "agy", "copilot", "kimi", "qwen", "minimax"} {
 		if ok, _ := DetectHarness(kind); ok {
 			return kind
 		}
@@ -516,6 +542,38 @@ func DetectHarnessAuth(ctx context.Context, kind string) (status string, detail 
 			return "ready", "Signed in"
 		}
 		return "needs_login", "Sign in to xAI / X account"
+	case "copilot":
+		if strings.TrimSpace(os.Getenv("COPILOT_GITHUB_TOKEN")) != "" || strings.TrimSpace(os.Getenv("GITHUB_TOKEN")) != "" || strings.TrimSpace(os.Getenv("GH_TOKEN")) != "" {
+			return "ready", "API Key"
+		}
+		if home != "" && dirHasAuthFile(filepath.Join(home, ".copilot")) {
+			return "ready", "Signed in"
+		}
+		return "needs_login", "Sign in to GitHub Copilot"
+	case "kimi":
+		if strings.TrimSpace(os.Getenv("KIMI_API_KEY")) != "" || strings.TrimSpace(os.Getenv("MOONSHOT_API_KEY")) != "" {
+			return "ready", "API Key"
+		}
+		if home != "" && (dirHasAuthFile(filepath.Join(home, ".kimi")) || nonEmptyFile(filepath.Join(home, ".kimi", "config.toml")) || nonEmptyFile(filepath.Join(home, ".kimi", "config.json"))) {
+			return "ready", "Signed in"
+		}
+		return "needs_login", "Sign in to Kimi account"
+	case "qwen":
+		if strings.TrimSpace(os.Getenv("QWEN_API_KEY")) != "" || strings.TrimSpace(os.Getenv("DASHSCOPE_API_KEY")) != "" || strings.TrimSpace(os.Getenv("OPENAI_API_KEY")) != "" {
+			return "ready", "API Key"
+		}
+		if home != "" && (dirHasAuthFile(filepath.Join(home, ".qwen")) || nonEmptyFile(filepath.Join(home, ".qwen", "oauth_creds.json"))) {
+			return "ready", "Signed in"
+		}
+		return "needs_login", "Sign in to Qwen account"
+	case "minimax":
+		if strings.TrimSpace(os.Getenv("MINIMAX_API_KEY")) != "" {
+			return "ready", "API Key"
+		}
+		if home != "" && dirHasAuthFile(filepath.Join(home, ".minimax")) {
+			return "ready", "Signed in"
+		}
+		return "needs_login", "Sign in to MiniMax account"
 	default:
 		return "ready", ""
 	}

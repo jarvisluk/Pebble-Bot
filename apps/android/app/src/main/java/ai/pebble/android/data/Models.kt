@@ -115,7 +115,31 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
 @Immutable @Serializable data class PermissionCapabilities(val modes: List<String>? = null, val interactiveApproval: Boolean? = null, val supportsAllowAlways: Boolean? = null, val supportsNativeSandbox: Boolean = false)
 @Immutable @Serializable data class HarnessInstallInfo(val command: String? = null, val url: String? = null)
 @Immutable @Serializable data class HarnessPeerRef(val id: String, val name: String, val isSelf: Boolean = false, val online: Boolean = false)
-@Immutable @Serializable data class HarnessInfo(val id: String, val label: String? = null, val defaultModel: String? = null, val installed: Boolean? = null, val binaryPath: String? = null, val authStatus: String? = null, val authDetail: String? = null, val requiresLogin: Boolean? = null, val canAutoInstall: Boolean? = null, val category: String? = null, val summary: String? = null, val supportsCompact: Boolean? = null, val install: HarnessInstallInfo? = null, val permissions: PermissionCapabilities? = null, val permissionCapabilities: PermissionCapabilities? = null, val modelOptions: List<ModelOptionDescriptor>? = null, val meshReadyPeers: List<HarnessPeerRef>? = null, val meshInstalledPeers: List<HarnessPeerRef>? = null) {
+@Immutable @Serializable data class CustomHarnessConfig(
+    val id: String,
+    val label: String = "",
+    val command: String,
+    val args: List<String> = emptyList(),
+    val env: Map<String, String> = emptyMap(),
+    val configDirFlag: String = "",
+    val configDir: String = "",
+    val defaultModels: List<String> = emptyList(),
+    val summary: String = "",
+) {
+    val displayLabel: String get() = label.trim().ifEmpty { id }
+    fun toBodyMap(): Map<String, Any?> = mapOf(
+        "id" to id,
+        "label" to label,
+        "command" to command,
+        "args" to args,
+        "env" to env,
+        "configDirFlag" to configDirFlag,
+        "configDir" to configDir,
+        "defaultModels" to defaultModels,
+        "summary" to summary,
+    )
+}
+@Immutable @Serializable data class HarnessInfo(val id: String, val label: String? = null, val defaultModel: String? = null, val installed: Boolean? = null, val binaryPath: String? = null, val authStatus: String? = null, val authDetail: String? = null, val requiresLogin: Boolean? = null, val canAutoInstall: Boolean? = null, val category: String? = null, val summary: String? = null, val supportsCompact: Boolean? = null, val install: HarnessInstallInfo? = null, val permissions: PermissionCapabilities? = null, val permissionCapabilities: PermissionCapabilities? = null, val modelOptions: List<ModelOptionDescriptor>? = null, val meshReadyPeers: List<HarnessPeerRef>? = null, val meshInstalledPeers: List<HarnessPeerRef>? = null, val custom: Boolean = false) {
     val title: String get() = if (label.isNullOrEmpty()) id else label
     val isAvailableInMesh: Boolean
         get() = installed == true || !meshInstalledPeers.isNullOrEmpty()
@@ -138,7 +162,7 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
 @Serializable data class BackgroundModelConfig(val provider: String = "harness", val harness: String? = null, val model: String? = null, val baseUrl: String? = null, val hasApiKey: Boolean = false, val apiKeyEnvRef: String? = null, val configured: Boolean = false, val effectiveLabel: String? = null, val legacyDreamModel: String? = null)
 @Serializable data class BackgroundModelTestResp(val ok: Boolean = false, val provider: String? = null, val harness: String? = null, val model: String? = null, val reply: String? = null, val latencyMs: Long? = null, val error: String? = null)
 @Serializable data class OnboardingInfo(val completed: Boolean? = null, val needsSetup: Boolean? = null, val meshInitialized: Boolean? = null, val localSetupCompleted: Boolean? = null, val needsLocalSetup: Boolean? = null, val deviceName: String? = null, val priorityTier: String? = null, val meshId: String? = null)
-@Serializable data class SettingsData(val primaryBotId: String? = null, val pinnedBots: List<String>? = null, val pinnedBotsUpdatedAt: String? = null, val onboarding: OnboardingInfo? = null, val desktopHarness: String? = null, val desktopModel: String? = null, val backgroundModel: BackgroundModelConfig? = null, val desktop: DesktopSharingSettings? = null, val intranet: IntranetSharingSettings? = null, val defaultHarness: String? = null, val defaultPermissionMode: String? = null, val defaultRunningSendMode: String? = null, val defaultModel: String? = null, val defaultModels: Map<String, String>? = null, val sharedUserMd: String? = null, val harnesses: List<HarnessInfo>? = null, val memory: MemoryConfig? = null, val sessionContext: SessionContextConfig? = null, val node: NodeSettings? = null, val mesh: MeshStatus? = null)
+@Serializable data class SettingsData(val primaryBotId: String? = null, val pinnedBots: List<String>? = null, val pinnedBotsUpdatedAt: String? = null, val onboarding: OnboardingInfo? = null, val desktopHarness: String? = null, val desktopModel: String? = null, val backgroundModel: BackgroundModelConfig? = null, val desktop: DesktopSharingSettings? = null, val intranet: IntranetSharingSettings? = null, val defaultHarness: String? = null, val defaultPermissionMode: String? = null, val defaultRunningSendMode: String? = null, val defaultModel: String? = null, val defaultModels: Map<String, String>? = null, val sharedUserMd: String? = null, val harnesses: List<HarnessInfo>? = null, val customHarnesses: List<CustomHarnessConfig> = emptyList(), val memory: MemoryConfig? = null, val sessionContext: SessionContextConfig? = null, val node: NodeSettings? = null, val mesh: MeshStatus? = null)
 @Serializable data class CacheWindowProfile(val profileKey: String, val harness: String = "", val provider: String = "", val model: String = "", val status: String = "unknown", val lowerBoundSec: Int = 0, val upperBoundSec: Int = 0, val estimatedTtlSec: Int = 0, val confidence: Double = 0.0, val sampleCount: Int = 0, val lastProbedAt: String? = null, val lastObservedAt: String? = null, val updatedAt: String? = null)
 @Serializable data class CacheProbeJob(val profileKey: String, val harness: String = "", val provider: String = "", val model: String = "", val phase: String = "smoke", val step: Int = 0, val lowerBoundSec: Int = 0, val upperBoundSec: Int = 0, val startedAt: String = "", val message: String? = null, val error: String? = null) {
     val isTerminal: Boolean

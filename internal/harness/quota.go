@@ -259,6 +259,19 @@ func QueryAllHarnessQuotas(ctx context.Context, reg *Registry, forceRefresh bool
 		wg.Add(1)
 		go func(idx int, item Harness) {
 			defer wg.Done()
+			if bd, ok := item.(BinaryDetector); ok && bd.IsCustom() {
+				installed, _ := bd.DetectBinary()
+				results[idx] = HarnessQuota{
+					HarnessID:  item.Kind(),
+					Label:      item.Label(),
+					Installed:  installed,
+					AuthStatus: zzPick(installed, "ready", "unknown"),
+					Status:     "unsupported",
+					ErrorCode:  "quota_unsupported",
+					FetchedAt:  quotaNowFunc().UTC().Format(time.RFC3339),
+				}
+				return
+			}
 			results[idx] = QueryHarnessQuota(ctx, item.Kind(), item.Label(), forceRefresh)
 		}(i, h)
 	}
@@ -372,6 +385,16 @@ func finishQuotaInflight(ctx context.Context, kind, label string, call *quotaInf
 }
 
 func queryHarnessQuotaLive(ctx context.Context, kind, label string) HarnessQuota {
+	if !IsBuiltinHarness(kind) {
+		return HarnessQuota{
+			HarnessID:  kind,
+			Label:      label,
+			AuthStatus: "unknown",
+			Status:     "unsupported",
+			ErrorCode:  "quota_unsupported",
+			FetchedAt:  time.Now().UTC().Format(time.RFC3339),
+		}
+	}
 	installed, binPath := DetectHarness(kind)
 	base := HarnessQuota{
 		HarnessID: kind,
@@ -401,7 +424,7 @@ func queryHarnessQuotaLive(ctx context.Context, kind, label string) HarnessQuota
 		return queryDshQuota(ctx, base)
 	case "pi":
 		return queryPiQuota(ctx, base)
-	case "codebuddy", "qoder", "opencode", "trae":
+	case "codebuddy", "qoder", "opencode", "trae", "copilot", "kimi", "qwen", "minimax":
 		base.Status = "unsupported"
 		base.ErrorCode = "quota_unsupported"
 		return base

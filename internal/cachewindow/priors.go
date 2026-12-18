@@ -56,7 +56,7 @@ func LookupPrior(target Target) PriorSpec {
 		return PriorSpec{TTLSec: DefaultFallbackTTLSec, ReadCostFactor: keepCachedCostFactor, WriteCostFactor: missWriteCostFactor, Write1hCostFactor: 2.0, CacheMode: CacheModeImplicit, TelemetrySupported: true, Known: false}
 	}
 	switch h {
-	case "grok", "codebuddy", "qoder", "trae":
+	case "grok", "codebuddy", "qoder", "trae", "copilot", "kimi", "qwen", "minimax":
 		return PriorSpec{TTLSec: DefaultShortPriorTTLSec, ReadCostFactor: 0.25, WriteCostFactor: 1.00, Write1hCostFactor: 1.00, CacheMode: CacheModeImplicit, TelemetrySupported: false, Known: true}
 	}
 	resolvedProvider := p

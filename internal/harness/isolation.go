@@ -35,6 +35,9 @@ func isFilesystemRootPath(p string) bool {
 	clean := filepath.Clean(p)
 	return filepath.Dir(clean) == clean
 }
+func ResolveHarnessStateRoot(cfg *config.HubConfig) string {
+	return resolveHarnessStateRoot(cfg)
+}
 func resolveHarnessStateRoot(cfg *config.HubConfig) string {
 	if cfg != nil {
 		if sf := strings.TrimSpace(cfg.StateFile); sf != "" {
@@ -826,6 +829,41 @@ func prepareQoderConfigDir(stateDir string, opts RunOptions) (isolatedDirHandle,
 		if err := writeFileIfChanged(filepath.Join(h.dir, "settings.json"), []byte("{}\n"), 0o600); err != nil {
 			h.cleanup()
 			return isolatedDirHandle{}, err
+		}
+	}
+	return h, nil
+}
+func prepareCustomACPConfigDir(kind, stateDir, configDir string, opts RunOptions) (isolatedDirHandle, error) {
+	strict := isStrictHarnessIsolation(opts)
+	h, err := allocIsolatedDir(kind, stateDir, opts, strict)
+	if err != nil {
+		return isolatedDirHandle{}, err
+	}
+	cfgName := strings.TrimSpace(configDir)
+	if cfgName == "" || strict {
+		return h, nil
+	}
+	isolationMu.Lock()
+	defer isolationMu.Unlock()
+	home := hostUserHomeDir()
+	if home == "" {
+		return h, nil
+	}
+	hostDir := filepath.Join(home, cfgName)
+	if filepath.Clean(hostDir) == filepath.Clean(h.dir) {
+		return h, nil
+	}
+	entries, err := os.ReadDir(hostDir)
+	if err != nil {
+		return h, nil
+	}
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		low := strings.ToLower(ent.Name())
+		if strings.Contains(low, "auth") || strings.Contains(low, "cred") || strings.Contains(low, "token") {
+			ensureSymlinkOrCopy(filepath.Join(hostDir, ent.Name()), filepath.Join(h.dir, ent.Name()))
 		}
 	}
 	return h, nil
