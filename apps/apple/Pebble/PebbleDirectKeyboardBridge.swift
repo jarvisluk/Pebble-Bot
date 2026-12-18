@@ -3,7 +3,7 @@
 
 import SwiftUI
 
-#if os(iOS)
+#if os(iOS) // nativecheck:allow
 import UIKit
 
 /// Zero-footprint UIKit direct-input bridge for remote desktop sessions.
