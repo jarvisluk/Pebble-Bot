@@ -73,6 +73,9 @@ interface PopoverCoords {
   maxHeight: number;
 }
 
+const EMPTY_HARNESSES: HarnessInfo[] = [];
+const EMPTY_MODEL_NAMES: Record<string, Record<string, string>> = {};
+
 export const ModelPickerField: React.FC<ModelPickerFieldProps> = ({
   id,
   title,
@@ -80,11 +83,11 @@ export const ModelPickerField: React.FC<ModelPickerFieldProps> = ({
   onChange,
   onChangeHarnessModel,
   harness = '',
-  harnesses = [],
+  harnesses = EMPTY_HARNESSES,
   settings = null,
   defaultHarness = '',
   models,
-  modelNames = {},
+  modelNames = EMPTY_MODEL_NAMES,
   lang,
   placeholder,
   resolvedDefaultModel = '',
@@ -108,7 +111,10 @@ export const ModelPickerField: React.FC<ModelPickerFieldProps> = ({
   const isUnified = Boolean(onChangeHarnessModel);
   const trimmedHarness = harness.trim();
   const trimmedValue = value.trim();
-  const effectiveHarnessesList = harnesses.length > 0 ? harnesses : settings?.harnesses || [];
+  const effectiveHarnessesList = useMemo(
+    () => (harnesses.length > 0 ? harnesses : settings?.harnesses || EMPTY_HARNESSES),
+    [harnesses, settings?.harnesses]
+  );
 
   const pickerHarnesses = useMemo<HarnessInfo[]>(() => {
     if (isUnified) {
@@ -232,14 +238,19 @@ export const ModelPickerField: React.FC<ModelPickerFieldProps> = ({
     };
   }, [open]);
 
-  const handleConfirm = (nextHarness: string, nextModel: string) => {
-    if (onChangeHarnessModel) {
-      onChangeHarnessModel(nextHarness, nextModel);
-    } else {
-      onChange?.(nextModel);
-    }
-    setOpen(false);
-  };
+  const handleConfirm = useCallback(
+    (nextHarness: string, nextModel: string) => {
+      const cleanHarness = nextHarness.trim();
+      const cleanModel = nextModel.trim();
+      if (onChangeHarnessModel) {
+        onChangeHarnessModel(cleanHarness, cleanModel);
+      } else {
+        onChange?.(cleanModel);
+      }
+      setOpen(false);
+    },
+    [onChangeHarnessModel, onChange]
+  );
 
   const canClear = isUnified
     ? allowFollowParent
@@ -364,7 +375,6 @@ export const ModelPickerField: React.FC<ModelPickerFieldProps> = ({
           <div className="cset-layer cset-layer-portal" style={popoverStyle} role="presentation">
             <div className="cset-backdrop" aria-hidden="true" onClick={() => setOpen(false)} />
             <UnifiedModelMenu
-              key={`${initialMenuHarness}-${trimmedValue}`}
               title={title}
               harnesses={pickerHarnesses}
               selectedHarness={initialMenuHarness}

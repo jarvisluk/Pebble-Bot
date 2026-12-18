@@ -5,10 +5,13 @@ import {
   formatModelDisplayName,
   getModelCatalogIndex,
   pickModelVariant,
+  resolveActiveThinkingMatch,
   resolveCatalogForModel,
+  resolveEffectiveHarnessDefaultModel,
   resolveHarnessDefaultModel,
   splitModelRoutePrefix,
   type GroupedModel,
+  type ModelCatalogIndex,
   type ModelCatalogRow,
   type ThinkingLevel,
 } from '../lib/composerModel';
@@ -17,6 +20,8 @@ import { HarnessIcon } from './HarnessIcon';
 
 const INITIAL_VISIBLE_ROWS = 60;
 const VISIBLE_ROWS_STEP = 60;
+const EMPTY_MODEL_NAMES: Record<string, Record<string, string>> = {};
+const EMPTY_CATALOG: readonly string[] = [];
 
 export interface UnifiedModelMenuProps {
   title: string;
@@ -67,26 +72,39 @@ interface ModelOptionRowProps {
   onPick: (harnessId: string, group: GroupedModel) => void;
 }
 
-export const ModelOptionRow = memo<ModelOptionRowProps>(({ harnessId, group, displayName, routePrefix, selected, onPick }) => (
-  <button
-    type="button"
-    role="option"
-    aria-selected={selected}
-    className={`cset-row${selected ? ' sel' : ''}`}
-    title={group.id}
-    onClick={() => onPick(harnessId, group)}
-  >
-    {routePrefix ? (
-      <span className="cset-row-stack">
+export const ModelOptionRow = memo<ModelOptionRowProps>(({ harnessId, group, displayName, routePrefix, selected, onPick }) => {
+  const handleClick = useCallback(() => onPick(harnessId, group), [onPick, harnessId, group]);
+  return (
+    <button
+      type="button"
+      role="option"
+      aria-selected={selected}
+      className={`cset-row${selected ? ' sel' : ''}`}
+      title={group.id}
+      onClick={handleClick}
+    >
+      {routePrefix ? (
+        <span className="cset-row-stack">
+          <span className="cset-row-name">{displayName}</span>
+          <span className="cset-row-route">{routePrefix}</span>
+        </span>
+      ) : (
         <span className="cset-row-name">{displayName}</span>
-        <span className="cset-row-route">{routePrefix}</span>
-      </span>
-    ) : (
-      <span className="cset-row-name">{displayName}</span>
-    )}
-    {renderCheckmark(selected)}
-  </button>
-));
+      )}
+      {renderCheckmark(selected)}
+    </button>
+  );
+});
+
+interface HarnessSearchEntry {
+  filteredCatalogRows: ModelCatalogRow[];
+  hasSearchHit: boolean;
+}
+
+interface HarnessDefaultEntry {
+  raw: string;
+  display: string;
+}
 
 export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
   title,
@@ -95,7 +113,7 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
   selectedModel,
   settings,
   models,
-  modelNames = {},
+  modelNames = EMPTY_MODEL_NAMES,
   lang,
   unifiedHarnessMode = true,
   allowFollowParent = false,
@@ -120,25 +138,31 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
   const searchRef = useRef<HTMLInputElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const didAutoScrollRef = useRef(false);
+  const userTouchedDraftRef = useRef(false);
+  const autoLoadedHarnessesRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
 
+  const cleanSelectedHarness = selectedHarness.trim();
+  const cleanSelectedModel = selectedModel.trim();
+
   const resolvedInitialHarness = useMemo(() => {
-    const cleanHarness = selectedHarness.trim();
-    const cleanModel = selectedModel.trim();
-    if (allowFollowParent && !cleanHarness && !cleanModel) return '';
-    if (cleanHarness) return cleanHarness;
-    const resolved = resolveCatalogForModel(cleanModel, '', harnesses, models, modelNames);
+    if (allowFollowParent && !cleanSelectedHarness && !cleanSelectedModel) return '';
+    if (cleanSelectedHarness) return cleanSelectedHarness;
+    const resolved = resolveCatalogForModel(cleanSelectedModel, '', harnesses, models, modelNames);
     return resolved.matchedHarnessId || harnesses[0]?.id || '';
-  }, [allowFollowParent, selectedHarness, selectedModel, harnesses, models, modelNames]);
+  }, [allowFollowParent, cleanSelectedHarness, cleanSelectedModel, harnesses, models, modelNames]);
 
   const [draftHarness, setDraftHarness] = useState(resolvedInitialHarness);
-  const [draftModel, setDraftModel] = useState(selectedModel.trim());
+  const [draftModel, setDraftModel] = useState(cleanSelectedModel);
   const [query, setQuery] = useState('');
   const [expandedHarnesses, setExpandedHarnesses] = useState<Set<string>>(() =>
     resolvedInitialHarness ? new Set([resolvedInitialHarness]) : new Set()
   );
   const [loadingMap, setLoadingMap] = useState<Record<string, boolean>>({});
   const [visibleLimit, setVisibleLimit] = useState(INITIAL_VISIBLE_ROWS);
+
+  const modelsRef = useRef(models);
+  modelsRef.current = models;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -147,47 +171,155 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
     };
   }, []);
 
+  // Respect late selectedHarness / selectedModel / async catalog updates before user interaction,
+  // while never clobbering user edits once they interact with the draft.
+  useEffect(() => {
+    if (userTouchedDraftRef.current) return;
+    setDraftHarness((prev) => (prev === resolvedInitialHarness ? prev : resolvedInitialHarness));
+    setDraftModel((prev) => (prev === cleanSelectedModel ? prev : cleanSelectedModel));
+    if (resolvedInitialHarness) {
+      setExpandedHarnesses((prev) => {
+        if (prev.has(resolvedInitialHarness)) return prev;
+        const next = new Set(prev);
+        next.add(resolvedInitialHarness);
+        return next;
+      });
+    }
+  }, [resolvedInitialHarness, cleanSelectedModel]);
+
   const triggerLoadModels = useCallback(
     async (harnessId: string, force = false) => {
       if (!harnessId || !onLoadModels) return;
-      if (!force && models[harnessId] && models[harnessId].length > 0) return;
-      setLoadingMap((prev) => ({ ...prev, [harnessId]: true }));
+      const cur = modelsRef.current[harnessId];
+      if (!force && cur && cur.length > 0) return;
+      setLoadingMap((prev) => (prev[harnessId] ? prev : { ...prev, [harnessId]: true }));
       try {
         await onLoadModels(harnessId, force);
       } finally {
         if (mountedRef.current) {
-          setLoadingMap((prev) => ({ ...prev, [harnessId]: false }));
+          setLoadingMap((prev) => (!prev[harnessId] ? prev : { ...prev, [harnessId]: false }));
         }
       }
     },
-    [models, onLoadModels]
+    [onLoadModels]
   );
 
   useEffect(() => {
     const target = resolvedInitialHarness || harnesses[0]?.id || '';
-    if (target && (!models[target] || models[target].length === 0)) {
+    if (!target || autoLoadedHarnessesRef.current.has(target)) return;
+    autoLoadedHarnessesRef.current.add(target);
+    if (!modelsRef.current[target] || modelsRef.current[target].length === 0) {
       void triggerLoadModels(target, false);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
-    if (didAutoScrollRef.current || !draftModel) return;
-    const bodyEl = bodyRef.current;
-    if (!bodyEl) return;
-    const selectedEl = bodyEl.querySelector<HTMLElement>('.cset-row.sel');
-    if (selectedEl) {
-      didAutoScrollRef.current = true;
-      selectedEl.scrollIntoView({ block: 'nearest' });
-    }
-  }, [draftModel, models, expandedHarnesses]);
+  }, [resolvedInitialHarness, harnesses, triggerLoadModels]);
 
   const primaryEntry = harnesses[0] || null;
   const trimmedQuery = query.trim();
   const lowerQuery = trimmedQuery.toLowerCase();
 
+  // Pre-memoize catalog index per harness so JSX loops and scroll/click renders never re-index.
+  const harnessIndices = useMemo(() => {
+    const map = new Map<string, ModelCatalogIndex>();
+    for (let i = 0; i < harnesses.length; i++) {
+      const h = harnesses[i];
+      map.set(h.id, getModelCatalogIndex(models[h.id], modelNames[h.id]));
+    }
+    return map;
+  }, [harnesses, models, modelNames]);
+
+  // Pre-memoize search hit flags & filtered catalog rows per harness on query/catalog changes only.
+  const harnessSearchState = useMemo(() => {
+    const map = new Map<string, HarnessSearchEntry>();
+    for (let i = 0; i < harnesses.length; i++) {
+      const h = harnesses[i];
+      const index = harnessIndices.get(h.id)!;
+      if (!lowerQuery) {
+        map.set(h.id, { filteredCatalogRows: index.rows, hasSearchHit: false });
+      } else {
+        const filtered: ModelCatalogRow[] = [];
+        for (let j = 0; j < index.rows.length; j++) {
+          const row = index.rows[j];
+          if (row.searchHaystack.includes(lowerQuery)) {
+            filtered.push(row);
+          }
+        }
+        map.set(h.id, { filteredCatalogRows: filtered, hasSearchHit: filtered.length > 0 });
+      }
+    }
+    return map;
+  }, [harnesses, harnessIndices, lowerQuery]);
+
+  // Pre-memoize per-harness default model raw ID and compact summary.
+  const harnessDefaults = useMemo(() => {
+    const map = new Map<string, HarnessDefaultEntry>();
+    const cleanFallback = (defaultRowModel ?? '').trim();
+    for (let i = 0; i < harnesses.length; i++) {
+      const h = harnesses[i];
+      const rawCatalog = models[h.id] || EMPTY_CATALOG;
+      const hNames = modelNames[h.id];
+      const raw =
+        defaultRowModel !== undefined && !unifiedHarnessMode
+          ? cleanFallback
+          : resolveHarnessDefaultModel(h.id, settings);
+      const display = raw ? formatCompactModelSummary(raw, rawCatalog, hNames, t) : '';
+      map.set(h.id, { raw, display });
+    }
+    return map;
+  }, [harnesses, models, modelNames, unifiedHarnessMode, defaultRowModel, settings, t]);
+
+  const inAnyCatalog = useMemo(() => {
+    if (!draftModel) return false;
+    for (let i = 0; i < harnesses.length; i++) {
+      const index = harnessIndices.get(harnesses[i].id);
+      if (index && index.byModelId.has(draftModel)) return true;
+    }
+    return false;
+  }, [draftModel, harnesses, harnessIndices]);
+
+  const matchesAnyExactCatalog = useMemo(() => {
+    if (!trimmedQuery) return true;
+    for (let i = 0; i < harnesses.length; i++) {
+      const index = harnessIndices.get(harnesses[i].id);
+      if (index && index.exactLowerNames.has(lowerQuery)) return true;
+    }
+    return false;
+  }, [trimmedQuery, lowerQuery, harnesses, harnessIndices]);
+
+  // Auto-scroll to the selected model row once rendered, including when models load asynchronously
+  // or when the selected model lies beyond INITIAL_VISIBLE_ROWS.
+  const activeHarnessForScroll = draftHarness || primaryEntry?.id || '';
+  const activeCatalogLoaded = Boolean(
+    activeHarnessForScroll && models[activeHarnessForScroll] && models[activeHarnessForScroll].length > 0
+  );
+  const activeHarnessLoading = Boolean(
+    (activeHarnessForScroll && loadingMap[activeHarnessForScroll]) ||
+      (primaryEntry && activeHarnessForScroll === primaryEntry.id && loading)
+  );
+
+  useEffect(() => {
+    if (didAutoScrollRef.current || userTouchedDraftRef.current || !draftModel) return;
+    // If the active harness catalog is still loading and the model isn't in any loaded catalog yet,
+    // wait for the catalog to arrive rather than locking auto-scroll onto the temporary custom row.
+    if (activeHarnessLoading && !inAnyCatalog) return;
+    const bodyEl = bodyRef.current;
+    if (!bodyEl) return;
+    const rafId = requestAnimationFrame(() => {
+      if (!mountedRef.current || didAutoScrollRef.current || userTouchedDraftRef.current) return;
+      const selectedEl = bodyRef.current?.querySelector<HTMLElement>('.cset-row.sel');
+      if (!selectedEl) return;
+      selectedEl.scrollIntoView({ block: 'nearest' });
+      // Lock auto-scroll once the model is in the loaded catalog, or when the catalog is settled.
+      if (inAnyCatalog || (activeCatalogLoaded && !activeHarnessLoading) || !onLoadModels) {
+        didAutoScrollRef.current = true;
+      }
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [draftModel, activeCatalogLoaded, activeHarnessLoading, inAnyCatalog, expandedHarnesses, visibleLimit, onLoadModels]);
+
   const updateDraft = useCallback(
     (nextHarness: string, nextModel: string) => {
+      userTouchedDraftRef.current = true;
+      didAutoScrollRef.current = true;
       setDraftHarness(nextHarness);
       setDraftModel(nextModel);
       onDraftChange?.(nextHarness, nextModel);
@@ -195,18 +327,24 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
     [onDraftChange]
   );
 
-  const toggleHarnessExpand = (harnessId: string) => {
-    const willExpand = !expandedHarnesses.has(harnessId);
-    setExpandedHarnesses((prev) => {
-      const next = new Set(prev);
-      if (next.has(harnessId)) next.delete(harnessId);
-      else next.add(harnessId);
-      return next;
-    });
-    if (willExpand && (!models[harnessId] || models[harnessId].length === 0)) {
-      void triggerLoadModels(harnessId, false);
-    }
-  };
+  const toggleHarnessExpand = useCallback(
+    (harnessId: string) => {
+      setExpandedHarnesses((prev) => {
+        const next = new Set(prev);
+        if (next.has(harnessId)) {
+          next.delete(harnessId);
+        } else {
+          next.add(harnessId);
+          const cur = modelsRef.current[harnessId];
+          if (!cur || cur.length === 0) {
+            void triggerLoadModels(harnessId, false);
+          }
+        }
+        return next;
+      });
+    },
+    [triggerLoadModels]
+  );
 
   const handleBodyScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
     const el = e.currentTarget;
@@ -215,37 +353,24 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
     }
   }, []);
 
-  const activeThinkingMatch = useMemo(() => {
-    const effectiveH = draftHarness || primaryEntry?.id || '';
-    const target =
-      draftModel ||
-      (allowDefault
-        ? (defaultRowModel !== undefined ? defaultRowModel : resolveHarnessDefaultModel(effectiveH, settings)).trim()
-        : '');
-    if (!target) return null;
-    const order = [
-      ...(effectiveH ? [effectiveH] : []),
-      ...harnesses.map((h) => h.id).filter((hid) => hid !== effectiveH),
-    ];
-    for (const hid of order) {
-      const match = getModelCatalogIndex(models[hid], modelNames[hid]).byModelId.get(target);
-      if (match && match.group.hasVariants) return match;
-    }
-    return null;
-  }, [draftHarness, draftModel, primaryEntry, allowDefault, defaultRowModel, settings, harnesses, models, modelNames]);
+  const activeThinkingMatch = useMemo(
+    () =>
+      resolveActiveThinkingMatch({
+        draftHarness,
+        draftModel,
+        harnesses,
+        allowDefault,
+        unifiedHarnessMode,
+        defaultRowModel,
+        settings,
+        models,
+        modelNames,
+      }),
+    [draftHarness, draftModel, harnesses, allowDefault, unifiedHarnessMode, defaultRowModel, settings, models, modelNames]
+  );
 
   const thinkingGroup = activeThinkingMatch?.group || null;
   const activeThinkingVariant = activeThinkingMatch?.variant || null;
-
-  const inAnyCatalog = useMemo(() => {
-    if (!draftModel) return false;
-    return harnesses.some((h) => getModelCatalogIndex(models[h.id], modelNames[h.id]).byModelId.has(draftModel));
-  }, [draftModel, harnesses, models, modelNames]);
-
-  const matchesAnyExactCatalog = useMemo(() => {
-    if (!trimmedQuery) return true;
-    return harnesses.some((h) => getModelCatalogIndex(models[h.id], modelNames[h.id]).exactLowerNames.has(lowerQuery));
-  }, [trimmedQuery, lowerQuery, harnesses, models, modelNames]);
 
   const activeThinkingLevelRef = useRef<ThinkingLevel | '' | undefined>(
     activeThinkingVariant?.level || (preferredThinkingLevel.trim().toLowerCase() as ThinkingLevel | '')
@@ -262,6 +387,31 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
     [updateDraft]
   );
 
+  const handleConfirmClick = useCallback(() => {
+    onConfirm(draftHarness.trim(), draftModel.trim());
+  }, [onConfirm, draftHarness, draftModel]);
+
+  const handleFollowClick = useCallback(() => {
+    updateDraft('', '');
+  }, [updateDraft]);
+
+  const effectiveThinkingHarness = draftHarness || resolvedInitialHarness || primaryEntry?.id || '';
+  const handleThinkingChange = useCallback(
+    (e: React.ChangeEvent<HTMLSelectElement>) => {
+      updateDraft(effectiveThinkingHarness, e.target.value);
+    },
+    [updateDraft, effectiveThinkingHarness]
+  );
+
+  const handleQueryChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
+    setQuery(e.target.value);
+  }, []);
+
+  const handleClearQuery = useCallback(() => {
+    setQuery('');
+    searchRef.current?.focus();
+  }, []);
+
   const showFollowRow =
     allowFollowParent &&
     (!lowerQuery ||
@@ -273,38 +423,52 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
 
   const targetCustomHarness = draftHarness || primaryEntry?.id || '';
   const showCustomModelOption = Boolean(trimmedQuery && !matchesAnyExactCatalog && targetCustomHarness);
+  const defaultLabel = t('defaultModelLabel');
+  const defaultLabelLower = defaultLabel.toLowerCase();
 
   const renderModelList = (h: HarnessInfo, isPrimary: boolean) => {
-    const rawCatalog = models[h.id] || [];
+    const rawCatalog = models[h.id] || EMPTY_CATALOG;
     const hNames = modelNames[h.id];
-    const index = getModelCatalogIndex(rawCatalog, hNames);
+    const index = harnessIndices.get(h.id)!;
+    const searchEntry = harnessSearchState.get(h.id)!;
+
     const shouldIncludeSavedCustom =
       Boolean(draftModel) &&
       (unifiedHarnessMode ? draftHarness === h.id && !index.byModelId.has(draftModel) : isPrimary && !inAnyCatalog);
-    const baseRows: ModelCatalogRow[] = shouldIncludeSavedCustom
-      ? [
-          {
-            group: { id: draftModel, hasVariants: false, variants: [{ level: '', modelId: draftModel }], defaultModelId: draftModel },
-            displayName: formatModelDisplayName(draftModel, hNames),
-            routePrefix: splitModelRoutePrefix(draftModel).prefix,
-            searchHaystack: `${draftModel}\n${formatModelDisplayName(draftModel, hNames)}`.toLowerCase(),
-          },
-          ...index.rows,
-        ]
-      : index.rows;
-    const filteredRows = !lowerQuery ? baseRows : baseRows.filter((r) => r.searchHaystack.includes(lowerQuery));
 
-    const resolvedDefRaw =
-      defaultRowModel !== undefined && !unifiedHarnessMode
-        ? defaultRowModel.trim()
-        : resolveHarnessDefaultModel(h.id, settings);
-    const resolvedDefDisplay = resolvedDefRaw ? formatCompactModelSummary(resolvedDefRaw, rawCatalog, hNames, t) : '';
-    const defaultLabel = t('defaultModelLabel');
+    let filteredRows = searchEntry.filteredCatalogRows;
+    if (shouldIncludeSavedCustom) {
+      const customDisplay = formatModelDisplayName(draftModel, hNames);
+      const customHaystack = `${draftModel}\n${customDisplay}`.toLowerCase();
+      if (!lowerQuery || customHaystack.includes(lowerQuery)) {
+        const customRow: ModelCatalogRow = {
+          group: {
+            id: draftModel,
+            hasVariants: false,
+            variants: [{ level: '', modelId: draftModel }],
+            defaultModelId: draftModel,
+          },
+          displayName: customDisplay,
+          routePrefix: splitModelRoutePrefix(draftModel).prefix,
+          searchHaystack: customHaystack,
+        };
+        filteredRows = [customRow, ...filteredRows];
+      }
+    }
+
+    const baseDefault = harnessDefaults.get(h.id) || { raw: '', display: '' };
+    let resolvedDefRaw = baseDefault.raw;
+    let resolvedDefDisplay = baseDefault.display;
+    if (unifiedHarnessMode && !resolvedDefRaw && defaultRowModel && h.id === draftHarness) {
+      resolvedDefRaw = resolveEffectiveHarnessDefaultModel(h.id, settings, defaultRowModel);
+      resolvedDefDisplay = resolvedDefRaw ? formatCompactModelSummary(resolvedDefRaw, rawCatalog, hNames, t) : '';
+    }
+
     const allowDefaultInThisHarness = allowDefault && (unifiedHarnessMode || isPrimary);
     const showDefaultRow =
       allowDefaultInThisHarness &&
       (!lowerQuery ||
-        defaultLabel.toLowerCase().includes(lowerQuery) ||
+        defaultLabelLower.includes(lowerQuery) ||
         'default'.includes(lowerQuery) ||
         resolvedDefRaw.toLowerCase().includes(lowerQuery) ||
         resolvedDefDisplay.toLowerCase().includes(lowerQuery));
@@ -318,7 +482,13 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
 
     let effectiveLimit = visibleLimit;
     if (selectedGroupId && filteredRows.length > effectiveLimit) {
-      const selIdx = filteredRows.findIndex((r) => r.group.id === selectedGroupId);
+      let selIdx = -1;
+      if (!lowerQuery && !shouldIncludeSavedCustom) {
+        const mappedIdx = index.rowIndexByGroupId.get(selectedGroupId);
+        if (mappedIdx !== undefined) selIdx = mappedIdx;
+      } else {
+        selIdx = filteredRows.findIndex((r) => r.group.id === selectedGroupId);
+      }
       if (selIdx >= effectiveLimit) effectiveLimit = selIdx + 20;
     }
     const visibleRows = filteredRows.length > effectiveLimit ? filteredRows.slice(0, effectiveLimit) : filteredRows;
@@ -401,7 +571,7 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
           title={t('done')}
           aria-busy={saving}
           disabled={saving}
-          onClick={() => onConfirm(draftHarness.trim(), draftModel.trim())}
+          onClick={handleConfirmClick}
         >
           {saving ? (
             <span className="cset-spin" aria-hidden="true" />
@@ -426,11 +596,11 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
                   className="cset-opt-sel"
                   value={activeThinkingVariant.modelId}
                   disabled={saving}
-                  onChange={(e) => updateDraft(draftHarness, e.target.value)}
+                  onChange={handleThinkingChange}
                 >
                   {thinkingGroup.variants.map((v) => (
                     <option key={v.modelId} value={v.modelId}>
-                      {v.level ? t(`thinkingLevel_${v.level}`) : t('defaultModelLabel')}
+                      {v.level ? t(`thinkingLevel_${v.level}`) : defaultLabel}
                     </option>
                   ))}
                 </select>
@@ -447,7 +617,7 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
               role="option"
               aria-selected={isFollowSelected}
               className={`cset-row${isFollowSelected ? ' sel' : ''}`}
-              onClick={() => updateDraft('', '')}
+              onClick={handleFollowClick}
             >
               <span className="cset-row-name">{followParentLabel}</span>
               {followParentSub && <span className="cset-row-sub">{followParentSub}</span>}
@@ -463,7 +633,7 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
                 <HarnessIcon id={primaryEntry.id} />
                 <span className="cset-group-name">{primaryEntry.label || primaryEntry.id}</span>
                 {models[primaryEntry.id] !== undefined && (
-                  <span className="cset-group-count">{getModelCatalogIndex(models[primaryEntry.id], modelNames[primaryEntry.id]).rows.length}</span>
+                  <span className="cset-group-count">{harnessIndices.get(primaryEntry.id)?.rows.length ?? 0}</span>
                 )}
               </div>
               {onLoadModels && (
@@ -487,8 +657,8 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
         ) : harnesses.length > 1 ? (
           <div className="cset-others">
             {harnesses.map((h, idx) => {
-              const hIndex = getModelCatalogIndex(models[h.id], modelNames[h.id]);
-              const hasSearchHit = Boolean(lowerQuery) && hIndex.rows.some((r) => r.searchHaystack.includes(lowerQuery));
+              const hIndex = harnessIndices.get(h.id)!;
+              const hasSearchHit = harnessSearchState.get(h.id)?.hasSearchHit ?? false;
               const isExpanded = expandedHarnesses.has(h.id) || hasSearchHit;
               const knownCount = models[h.id] !== undefined ? hIndex.rows.length : undefined;
               const isSelectedHarness = draftHarness === h.id && (unifiedHarnessMode || Boolean(draftModel));
@@ -542,7 +712,7 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
             })}
           </div>
         ) : (
-          <div className="cset-list">
+          <div className="cset-list" role="listbox" aria-label={title}>
             {allowDefault && (
               <button
                 type="button"
@@ -551,7 +721,7 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
                 className={`cset-row${draftModel === '' ? ' sel' : ''}`}
                 onClick={() => updateDraft(draftHarness, '')}
               >
-                <span className="cset-row-name">{t('defaultModelLabel')}</span>
+                <span className="cset-row-name">{defaultLabel}</span>
                 {renderCheckmark(draftModel === '')}
               </button>
             )}
@@ -600,17 +770,14 @@ export const UnifiedModelMenu: React.FC<UnifiedModelMenuProps> = ({
             aria-label={t('findModelPh')}
             spellCheck={false}
             autoComplete="off"
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={handleQueryChange}
           />
           {query.length > 0 && (
             <button
               type="button"
               className="cset-search-clear"
               aria-label={t('memClearSearch')}
-              onClick={() => {
-                setQuery('');
-                searchRef.current?.focus();
-              }}
+              onClick={handleClearQuery}
             >
               ×
             </button>

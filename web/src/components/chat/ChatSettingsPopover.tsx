@@ -4,16 +4,16 @@ import {
   clampPermissionMode,
   ensureThinkingOptionDescriptors,
   formatThinkingLevelLabel,
-  getModelCatalogIndex,
   harnessSupportsNativeSandbox,
   isThinkingOptionId,
   modelOptionsEqual,
   normalizeModelOptionsMap,
   preserveThinkingOptionForHarness,
+  resolveActiveThinkingMatch,
   resolveActiveThinkingOption,
+  resolveEffectiveHarnessDefaultModel,
   resolveExplicitBotModel,
   resolveHarnessAutoRotate,
-  resolveHarnessDefaultModel,
   resolveHarnessModelOptions,
   resolveHarnessPermissionModes,
 } from '../../lib/composerModel';
@@ -45,13 +45,15 @@ interface ChatSettingsPopoverProps {
   onClose: () => void;
 }
 
+const EMPTY_MODEL_NAMES: Record<string, Record<string, string>> = {};
+
 export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
   open,
   activeBot,
   settings,
   harnesses,
   models,
-  modelNames = {},
+  modelNames = EMPTY_MODEL_NAMES,
   lang,
   anchorRef,
   allowWorkspaceSandbox = true,
@@ -66,15 +68,29 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
   const optIdPrefix = useId();
   const popRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
+  const userTouchedDraftRef = useRef(false);
   const effectiveHarnesses = harnesses ?? settings?.harnesses;
 
-  const [draftHarness, setDraftHarness] = useState('');
-  const [draftModel, setDraftModel] = useState('');
-  const [draftModelOptions, setDraftModelOptions] = useState<Record<string, string>>({});
-  const [draftPermMode, setDraftPermMode] = useState<PermissionMode>('auto');
-  const [draftWorkspaceSandbox, setDraftWorkspaceSandbox] = useState(false);
-  const [draftAutoRotate, setDraftAutoRotate] = useState(false);
+  const installed = useMemo(() => getInstalledHarnesses(settings), [settings]);
+  const origHarness = (activeBot.harness || settings?.defaultHarness || installed[0]?.id || '').trim();
+  const origModel = resolveExplicitBotModel(activeBot);
+
+  const [draftHarness, setDraftHarness] = useState(origHarness);
+  const [draftModel, setDraftModel] = useState(origModel);
+  const [draftModelOptions, setDraftModelOptions] = useState<Record<string, string>>(() =>
+    normalizeModelOptionsMap(activeBot.modelOptions)
+  );
+  const [draftPermMode, setDraftPermMode] = useState<PermissionMode>(() =>
+    clampPermissionMode(activeBot.permissionMode, resolveHarnessPermissionModes(origHarness, effectiveHarnesses))
+  );
+  const [draftWorkspaceSandbox, setDraftWorkspaceSandbox] = useState(() => Boolean(activeBot.workspaceSandbox));
+  const [draftAutoRotate, setDraftAutoRotate] = useState(() =>
+    resolveHarnessAutoRotate(origHarness, settings?.sessionContext)
+  );
   const [saving, setSaving] = useState(false);
+
+  const draftHarnessRef = useRef(draftHarness);
+  draftHarnessRef.current = draftHarness;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -83,13 +99,11 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
     };
   }, []);
 
-  const installed = useMemo(() => getInstalledHarnesses(settings), [settings]);
-  const origHarness = activeBot.harness || settings?.defaultHarness || installed[0]?.id || '';
-  const origModel = resolveExplicitBotModel(activeBot);
-
   useEffect(() => {
     if (!open) return;
+    userTouchedDraftRef.current = false;
     const origModes = resolveHarnessPermissionModes(origHarness, effectiveHarnesses);
+    draftHarnessRef.current = origHarness;
     setDraftHarness(origHarness);
     setDraftModel(origModel);
     setDraftModelOptions(normalizeModelOptionsMap(activeBot.modelOptions));
@@ -99,6 +113,15 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
     setSaving(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, activeBot.id]);
+
+  // Respect late origHarness/origModel updates while open before user interaction,
+  // without clobbering edits once the user interacts.
+  useEffect(() => {
+    if (!open || userTouchedDraftRef.current) return;
+    draftHarnessRef.current = origHarness;
+    setDraftHarness((prev) => (prev === origHarness ? prev : origHarness));
+    setDraftModel((prev) => (prev === origModel ? prev : origModel));
+  }, [open, origHarness, origModel]);
 
   useEffect(() => {
     if (!open) return;
@@ -161,27 +184,52 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
     [effectiveHarnesses, draftHarness]
   );
 
-  const hasSuffixThinkingVariants = useMemo(() => {
-    const effectiveModel = draftModel || resolveHarnessDefaultModel(draftHarness, settings);
-    if (!effectiveModel) return false;
-    const match = getModelCatalogIndex(models[draftHarness], modelNames[draftHarness]).byModelId.get(effectiveModel);
-    return Boolean(match?.group.hasVariants);
-  }, [draftHarness, draftModel, settings, models, modelNames]);
+  const effectiveFallbackDefaultModel = useMemo(
+    () =>
+      resolveEffectiveHarnessDefaultModel(
+        draftHarness,
+        settings,
+        draftHarness === origHarness ? activeBot.model || '' : ''
+      ),
+    [draftHarness, origHarness, activeBot.model, settings]
+  );
+
+  const hasSuffixThinkingVariants = useMemo(
+    () =>
+      Boolean(
+        resolveActiveThinkingMatch({
+          draftHarness,
+          draftModel,
+          harnesses: orderedHarnesses,
+          allowDefault: true,
+          unifiedHarnessMode: true,
+          defaultRowModel: effectiveFallbackDefaultModel,
+          settings,
+          models,
+          modelNames,
+        })
+      ),
+    [draftHarness, draftModel, orderedHarnesses, effectiveFallbackDefaultModel, settings, models, modelNames]
+  );
 
   const handleDraftChange = useCallback(
     (nextHarness: string, nextModel: string) => {
-      setDraftModel(nextModel);
-      if (nextHarness === draftHarness) return;
-      setDraftHarness(nextHarness);
-      const nextModes = resolveHarnessPermissionModes(nextHarness, effectiveHarnesses);
+      userTouchedDraftRef.current = true;
+      const cleanHarness = nextHarness.trim();
+      const cleanModel = nextModel.trim();
+      setDraftModel(cleanModel);
+      if (cleanHarness === draftHarnessRef.current) return;
+      draftHarnessRef.current = cleanHarness;
+      setDraftHarness(cleanHarness);
+      const nextModes = resolveHarnessPermissionModes(cleanHarness, effectiveHarnesses);
       setDraftPermMode((cur) => clampPermissionMode(cur, nextModes));
-      if (!harnessSupportsNativeSandbox(nextHarness, effectiveHarnesses)) {
+      if (!harnessSupportsNativeSandbox(cleanHarness, effectiveHarnesses)) {
         setDraftWorkspaceSandbox(false);
       }
-      setDraftModelOptions((prev) => preserveThinkingOptionForHarness(prev, nextHarness, effectiveHarnesses));
-      setDraftAutoRotate(resolveHarnessAutoRotate(nextHarness, settings?.sessionContext));
+      setDraftModelOptions((prev) => preserveThinkingOptionForHarness(prev, cleanHarness, effectiveHarnesses));
+      setDraftAutoRotate(resolveHarnessAutoRotate(cleanHarness, settings?.sessionContext));
     },
-    [draftHarness, effectiveHarnesses, settings?.sessionContext]
+    [effectiveHarnesses, settings?.sessionContext]
   );
 
   const handleConfirm = async (nextHarness: string, nextModel: string) => {
@@ -382,7 +430,7 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
         }}
       />
       <UnifiedModelMenu
-        key={`${activeBot.id}-${origHarness}-${origModel}`}
+        key={activeBot.id}
         title={t('chatSettings')}
         harnesses={orderedHarnesses}
         selectedHarness={origHarness}
@@ -393,6 +441,7 @@ export const ChatSettingsPopover: React.FC<ChatSettingsPopoverProps> = ({
         lang={lang}
         unifiedHarnessMode
         allowDefault
+        defaultRowModel={effectiveFallbackDefaultModel}
         saving={saving}
         preferredThinkingLevel={resolveActiveThinkingOption(draftModelOptions, draftOptionDescriptors)}
         headerOptions={extraOptions}

@@ -196,31 +196,185 @@ func resolveEffectiveBotModel(_ bot: BotStatus, settings: SettingsData?) -> Stri
         : (bot.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     if !explicit.isEmpty { return explicit }; let inherited = (bot.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines); if !inherited.isEmpty { return inherited }; return resolveHarnessDefaultModel(bot.harness ?? "", settings: settings)
 }
+func resolveEffectiveHarnessDefaultModel(
+    harnessId: String,
+    settings: SettingsData?,
+    fallbackModel: String = ""
+) -> String {
+    let harnessDef = resolveHarnessDefaultModel(harnessId, settings: settings)
+    if !harnessDef.isEmpty { return harnessDef }
+    return fallbackModel.trimmingCharacters(in: .whitespacesAndNewlines)
+}
+func resolveModelPickerSeed(
+    initialHarness: String,
+    currentModel: String,
+    orderedHarnesses: [HarnessInfo],
+    allowFollowParent: Bool,
+    resolveCatalog: (_ rawModel: String, _ harness: String?, _ harnesses: [HarnessInfo]) -> String?
+) -> (harness: String, model: String) {
+    let cleanModel = currentModel.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanInit = initialHarness.trimmingCharacters(in: .whitespacesAndNewlines)
+    let targetHarness: String
+    if allowFollowParent && cleanInit.isEmpty && cleanModel.isEmpty {
+        targetHarness = ""
+    } else if !cleanInit.isEmpty {
+        targetHarness = cleanInit
+    } else {
+        let matched = resolveCatalog(cleanModel, orderedHarnesses.count == 1 ? orderedHarnesses.first?.id : nil, orderedHarnesses)
+        targetHarness = matched ?? (orderedHarnesses.first?.id ?? "")
+    }
+    return (targetHarness, cleanModel)
+}
+func resolveActiveThinkingMatch(
+    draftHarness: String,
+    draftModel: String,
+    orderedHarnesses: [HarnessInfo],
+    allowDefault: Bool,
+    unifiedHarnessMode: Bool,
+    defaultModelRaw: String,
+    settings: SettingsData?,
+    catalogIndexFor: (String) -> ModelCatalogIndex
+) -> (group: GroupedModel, variant: ModelVariant)? {
+    let cleanHarness = draftHarness.trimmingCharacters(in: .whitespacesAndNewlines)
+    let cleanModel = draftModel.trimmingCharacters(in: .whitespacesAndNewlines)
+    let target: String
+    if !cleanModel.isEmpty {
+        target = cleanModel
+    } else if allowDefault {
+        if unifiedHarnessMode && !cleanHarness.isEmpty {
+            let hDef = resolveHarnessDefaultModel(cleanHarness, settings: settings)
+            target = hDef.isEmpty ? defaultModelRaw.trimmingCharacters(in: .whitespacesAndNewlines) : hDef
+        } else {
+            target = defaultModelRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    } else {
+        return nil
+    }
+    guard !target.isEmpty else { return nil }
+    if !cleanHarness.isEmpty {
+        if let match = catalogIndexFor(cleanHarness).match(target), match.group.hasVariants {
+            return match
+        }
+        if unifiedHarnessMode {
+            return nil
+        }
+    }
+    for h in orderedHarnesses where h.id != cleanHarness {
+        if let match = catalogIndexFor(h.id).match(target), match.group.hasVariants {
+            return match
+        }
+    }
+    return nil
+}
 func formatCompactModelName(_ rawModel: String, fallback: String) -> String { var s = rawModel.trimmingCharacters(in: .whitespacesAndNewlines); if s.isEmpty { return fallback }; if let slashIdx = s.lastIndex(of: "/") { let tail = String(s[s.index(after: slashIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines); if !tail.isEmpty { s = tail } }; let stripped = stripTrailingDateSuffix(s); if !stripped.isEmpty { s = stripped }; return s.isEmpty ? fallback : s }
 let thinkingLevelOrder = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]; private let thinkingLevelSet = Set(thinkingLevelOrder); private let thinkingLevelDefaultPreference = ["high", "medium", "low", "xhigh", "max", "minimal", "off"]
 struct ModelVariant: Equatable, Hashable { let level: String; let modelId: String }
 struct GroupedModel: Identifiable, Equatable { let id: String; let hasVariants: Bool; let variants: [ModelVariant]; let defaultModelId: String }
-struct ModelCatalogRow: Identifiable, Equatable { var id: String { group.id }; let group: GroupedModel; let displayName: String; let routePrefix: String; let searchHaystack: String }
+@inline(__always)
+private func fastTrimASCII(_ s: String) -> String {
+    let u = s.utf8
+    guard let first = u.first, let last = u.last else { return s }
+    if first > 0x20 && last > 0x20 { return s }
+    return s.trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+@inline(__always)
+private func fastASCIILowerBytes(_ s: String) -> [UInt8] {
+    var out: [UInt8] = []
+    out.reserveCapacity(s.utf8.count)
+    for b in s.utf8 {
+        out.append((b >= 0x41 && b <= 0x5A) ? (b | 0x20) : b)
+    }
+    return out
+}
+
+@inline(__always)
+private func bytesContain(_ haystack: [UInt8], needle: [UInt8]) -> Bool {
+    let nLen = needle.count
+    if nLen == 0 { return true }
+    let hLen = haystack.count
+    if nLen > hLen { return false }
+    let first = needle[0]
+    let limit = hLen - nLen
+    if nLen == 1 {
+        for i in 0...limit where haystack[i] == first { return true }
+        return false
+    }
+    let lastIdx = nLen - 1
+    let last = needle[lastIdx]
+    var i = 0
+    while i <= limit {
+        if haystack[i] == first && haystack[i + lastIdx] == last {
+            var j = 1
+            while j < lastIdx && haystack[i + j] == needle[j] {
+                j += 1
+            }
+            if j == lastIdx { return true }
+        }
+        i += 1
+    }
+    return false
+}
+
+struct ModelCatalogRow: Identifiable, Equatable {
+    var id: String { group.id }
+    let group: GroupedModel
+    let displayName: String
+    let routePrefix: String
+    let searchHaystack: String
+    let searchHaystackBytes: [UInt8]
+
+    init(group: GroupedModel, displayName: String, routePrefix: String, searchHaystack: String) {
+        self.group = group
+        self.displayName = displayName
+        self.routePrefix = routePrefix
+        self.searchHaystack = searchHaystack
+        self.searchHaystackBytes = fastASCIILowerBytes(searchHaystack)
+    }
+
+    static func == (lhs: ModelCatalogRow, rhs: ModelCatalogRow) -> Bool {
+        lhs.group == rhs.group && lhs.displayName == rhs.displayName && lhs.routePrefix == rhs.routePrefix
+    }
+}
 struct ModelCatalogIndex {
-    static let empty = ModelCatalogIndex(groups: [], rows: [], matchByModelId: [:], groupIdByModelId: [:], exactLowerNames: [])
+    static let empty = ModelCatalogIndex(groups: [], rows: [], matchByModelId: [:], groupIdByModelId: [:], displayNameByGroupId: [:], exactLowerNames: [])
     let groups: [GroupedModel]
     let rows: [ModelCatalogRow]
     let matchByModelId: [String: (group: GroupedModel, variant: ModelVariant)]
     let groupIdByModelId: [String: String]
+    let displayNameByGroupId: [String: String]
     let exactLowerNames: Set<String>
     var isEmpty: Bool { rows.isEmpty }
     func match(_ rawModel: String) -> (group: GroupedModel, variant: ModelVariant)? {
-        let target = rawModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = fastTrimASCII(rawModel)
         guard !target.isEmpty else { return nil }
         return matchByModelId[target]
     }
     func selectedGroupId(for rawModel: String) -> String? {
-        let target = rawModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = fastTrimASCII(rawModel)
         guard !target.isEmpty else { return nil }
         return groupIdByModelId[target]
     }
     func matchesExact(_ lowerQuery: String) -> Bool {
         !lowerQuery.isEmpty && exactLowerNames.contains(lowerQuery)
+    }
+    func filterRows(lowerQuery: String) -> [ModelCatalogRow] {
+        guard !lowerQuery.isEmpty else { return rows }
+        let needle = fastASCIILowerBytes(lowerQuery)
+        var out: [ModelCatalogRow] = []
+        out.reserveCapacity(min(rows.count, 32))
+        for row in rows where bytesContain(row.searchHaystackBytes, needle: needle) {
+            out.append(row)
+        }
+        return out
+    }
+    func hasAnyMatch(lowerQuery: String) -> Bool {
+        guard !lowerQuery.isEmpty else { return !rows.isEmpty }
+        let needle = fastASCIILowerBytes(lowerQuery)
+        for row in rows where bytesContain(row.searchHaystackBytes, needle: needle) {
+            return true
+        }
+        return false
     }
 }
 func buildModelCatalogIndex(_ rawModels: [String], displayNames: [String: String]? = nil, precomputedGroups: [GroupedModel]? = nil) -> ModelCatalogIndex {
@@ -229,15 +383,24 @@ func buildModelCatalogIndex(_ rawModels: [String], displayNames: [String: String
     var rows: [ModelCatalogRow] = []; rows.reserveCapacity(groups.count)
     var matchByModelId: [String: (group: GroupedModel, variant: ModelVariant)] = [:]; matchByModelId.reserveCapacity(groups.count * 2)
     var groupIdByModelId: [String: String] = [:]; groupIdByModelId.reserveCapacity(groups.count * 2)
+    var displayNameByGroupId: [String: String] = [:]; displayNameByGroupId.reserveCapacity(groups.count)
     var exactLowerNames: Set<String> = []; exactLowerNames.reserveCapacity(groups.count * 3)
     for group in groups {
         let displayName = resolveGroupDisplayName(group, displayNames: displayNames)
+        displayNameByGroupId[group.id] = displayName
         let routePrefix = splitModelRoutePrefix(group.id).prefix
-        var parts = [group.id, displayName]
+        var haystack = group.id
+        if !displayName.isEmpty {
+            haystack.append("\n")
+            haystack.append(displayName)
+        }
         exactLowerNames.insert(group.id.lowercased())
         if !displayName.isEmpty { exactLowerNames.insert(displayName.lowercased()) }
         for v in group.variants {
-            if v.modelId != group.id { parts.append(v.modelId) }
+            if v.modelId != group.id {
+                haystack.append("\n")
+                haystack.append(v.modelId)
+            }
             exactLowerNames.insert(v.modelId.lowercased())
             if matchByModelId[v.modelId] == nil { matchByModelId[v.modelId] = (group, v) }
             if groupIdByModelId[v.modelId] == nil { groupIdByModelId[v.modelId] = group.id }
@@ -247,25 +410,122 @@ func buildModelCatalogIndex(_ rawModels: [String], displayNames: [String: String
             matchByModelId[group.id] = (group, def)
         }
         if groupIdByModelId[group.id] == nil { groupIdByModelId[group.id] = group.id }
-        rows.append(ModelCatalogRow(group: group, displayName: displayName, routePrefix: routePrefix, searchHaystack: parts.joined(separator: "\n").lowercased()))
+        rows.append(ModelCatalogRow(group: group, displayName: displayName, routePrefix: routePrefix, searchHaystack: haystack.lowercased()))
     }
-    return ModelCatalogIndex(groups: groups, rows: rows, matchByModelId: matchByModelId, groupIdByModelId: groupIdByModelId, exactLowerNames: exactLowerNames)
+    return ModelCatalogIndex(groups: groups, rows: rows, matchByModelId: matchByModelId, groupIdByModelId: groupIdByModelId, displayNameByGroupId: displayNameByGroupId, exactLowerNames: exactLowerNames)
 }
 func buildModelCatalogRows(_ rawModels: [String], displayNames: [String: String]? = nil, precomputedGroups: [GroupedModel]? = nil) -> [ModelCatalogRow] {
     buildModelCatalogIndex(rawModels, displayNames: displayNames, precomputedGroups: precomputedGroups).rows
 }
-func splitThinkingLevelSuffix(_ rawModel: String) -> (base: String, level: String)? { let s = rawModel.trimmingCharacters(in: .whitespacesAndNewlines); guard !s.isEmpty else { return nil }; let dashIdx = s.lastIndex(of: "-"); let colonIdx = s.lastIndex(of: ":"); let sepIdx: String.Index; switch (dashIdx, colonIdx) { case let (d?, c?): sepIdx = d > c ? d : c; case let (d?, nil): sepIdx = d; case let (nil, c?): sepIdx = c; case (nil, nil): return nil }; let nextIdx = s.index(after: sepIdx); guard sepIdx > s.startIndex, nextIdx < s.endIndex else { return nil }; let base = String(s[..<sepIdx]); guard !base.isEmpty, !base.hasSuffix("/") else { return nil }; let suffix = String(s[nextIdx...]).lowercased(); guard thinkingLevelSet.contains(suffix) else { return nil }; return (base: base, level: suffix) }
+func splitThinkingLevelSuffix(_ rawModel: String) -> (base: String, level: String)? {
+    let s = fastTrimASCII(rawModel)
+    let u = s.utf8
+    let total = u.count
+    guard total >= 5 else { return nil } // min: "a-off" / "a-low" / "a-max"
+    var sepIdx: String.UTF8View.Index? = nil
+    var idx = u.endIndex
+    var suffixLen = 0
+    while idx > u.startIndex && suffixLen <= 8 {
+        idx = u.index(before: idx)
+        let b = u[idx]
+        if b == 0x2D /* '-' */ || b == 0x3A /* ':' */ {
+            sepIdx = idx
+            break
+        }
+        suffixLen += 1
+    }
+    guard let sep = sepIdx, sep > u.startIndex, suffixLen >= 3 && suffixLen <= 7 else { return nil }
+    let prev = u[u.index(before: sep)]
+    if prev == 0x2F /* '/' */ { return nil }
+    let nextIdx = u.index(after: sep)
+    let level: String
+    switch suffixLen {
+    case 3:
+        let b0 = u[nextIdx] | 0x20
+        let i1 = u.index(after: nextIdx); let b1 = u[i1] | 0x20
+        let i2 = u.index(after: i1); let b2 = u[i2] | 0x20
+        if b0 == 0x6F && b1 == 0x66 && b2 == 0x66 { level = "off" }
+        else if b0 == 0x6C && b1 == 0x6F && b2 == 0x77 { level = "low" }
+        else if b0 == 0x6D && b1 == 0x61 && b2 == 0x78 { level = "max" }
+        else { return nil }
+    case 4:
+        let b0 = u[nextIdx] | 0x20
+        let i1 = u.index(after: nextIdx); let b1 = u[i1] | 0x20
+        let i2 = u.index(after: i1); let b2 = u[i2] | 0x20
+        let i3 = u.index(after: i2); let b3 = u[i3] | 0x20
+        if b0 == 0x68 && b1 == 0x69 && b2 == 0x67 && b3 == 0x68 { level = "high" }
+        else { return nil }
+    case 5:
+        let b0 = u[nextIdx] | 0x20
+        let i1 = u.index(after: nextIdx); let b1 = u[i1] | 0x20
+        let i2 = u.index(after: i1); let b2 = u[i2] | 0x20
+        let i3 = u.index(after: i2); let b3 = u[i3] | 0x20
+        let i4 = u.index(after: i3); let b4 = u[i4] | 0x20
+        if b0 == 0x78 && b1 == 0x68 && b2 == 0x69 && b3 == 0x67 && b4 == 0x68 { level = "xhigh" }
+        else { return nil }
+    case 6:
+        let suffix = String(s[nextIdx...]).lowercased()
+        guard suffix == "medium" else { return nil }
+        level = "medium"
+    case 7:
+        let suffix = String(s[nextIdx...]).lowercased()
+        guard suffix == "minimal" else { return nil }
+        level = "minimal"
+    default:
+        return nil
+    }
+    return (base: String(s[..<sep]), level: level)
+}
 func groupModelVariants(_ rawModels: [String]) -> [GroupedModel] {
-    var unique: [String] = []; var seen: Set<String> = []
-    for raw in rawModels { let id = raw.trimmingCharacters(in: .whitespacesAndNewlines); if !id.isEmpty, seen.insert(id).inserted { unique.append(id) } }
-    if unique.isEmpty { return [] }; var suffixedByBase: [String: [String: String]] = [:]; var firstRawByBase: [String: String] = [:]
-    for id in unique { guard let split = splitThinkingLevelSuffix(id) else { continue }; if suffixedByBase[split.base] == nil { suffixedByBase[split.base] = [:]; firstRawByBase[split.base] = id }; if suffixedByBase[split.base]?[split.level] == nil { suffixedByBase[split.base]?[split.level] = id } }
-    var mergedBases: Set<String> = []; for (base, levelMap) in suffixedByBase where levelMap.count >= 2 { mergedBases.insert(base) }; var out: [GroupedModel] = []; var emittedBases: Set<String> = []
+    var unique: [String] = []
+    unique.reserveCapacity(rawModels.count)
+    var seen: Set<String> = []
+    seen.reserveCapacity(rawModels.count)
+    for raw in rawModels {
+        let id = fastTrimASCII(raw)
+        if !id.isEmpty, seen.insert(id).inserted { unique.append(id) }
+    }
+    if unique.isEmpty { return [] }
+    var splitCache: [(base: String, level: String)?] = []
+    splitCache.reserveCapacity(unique.count)
+    var suffixedByBase: [String: [String: String]] = [:]
+    var firstRawByBase: [String: String] = [:]
     for id in unique {
         let split = splitThinkingLevelSuffix(id)
+        splitCache.append(split)
+        guard let split else { continue }
+        if suffixedByBase[split.base] == nil {
+            suffixedByBase[split.base] = [split.level: id]
+            firstRawByBase[split.base] = id
+        } else if suffixedByBase[split.base]?[split.level] == nil {
+            suffixedByBase[split.base]?[split.level] = id
+        }
+    }
+    var mergedBases: Set<String> = []
+    for (base, levelMap) in suffixedByBase where levelMap.count >= 2 { mergedBases.insert(base) }
+    var out: [GroupedModel] = []
+    out.reserveCapacity(unique.count)
+    var emittedBases: Set<String> = []
+    emittedBases.reserveCapacity(mergedBases.count)
+    for i in 0..<unique.count {
+        let id = unique[i]
+        let split = splitCache[i]
         let mergedBase: String?
-        if mergedBases.contains(id) { mergedBase = id } else if let split, mergedBases.contains(split.base) { mergedBase = split.base } else { mergedBase = nil }
-        if let mergedBase { if !emittedBases.insert(mergedBase).inserted { continue }; let levelMap = suffixedByBase[mergedBase] ?? [:]; var variants: [ModelVariant] = []; if seen.contains(mergedBase) { variants.append(ModelVariant(level: "", modelId: mergedBase)) }; for lvl in thinkingLevelOrder { if let modelId = levelMap[lvl] { variants.append(ModelVariant(level: lvl, modelId: modelId)) } }; var defaultId = firstRawByBase[mergedBase] ?? variants.first?.modelId ?? mergedBase; for pref in thinkingLevelDefaultPreference { if let hit = levelMap[pref] { defaultId = hit; break } }; out.append(GroupedModel(id: mergedBase, hasVariants: true, variants: variants, defaultModelId: defaultId)); continue }
+        if mergedBases.contains(id) { mergedBase = id }
+        else if let split, mergedBases.contains(split.base) { mergedBase = split.base }
+        else { mergedBase = nil }
+        if let mergedBase {
+            if !emittedBases.insert(mergedBase).inserted { continue }
+            let levelMap = suffixedByBase[mergedBase] ?? [:]
+            var variants: [ModelVariant] = []
+            variants.reserveCapacity(levelMap.count + 1)
+            if seen.contains(mergedBase) { variants.append(ModelVariant(level: "", modelId: mergedBase)) }
+            for lvl in thinkingLevelOrder { if let modelId = levelMap[lvl] { variants.append(ModelVariant(level: lvl, modelId: modelId)) } }
+            var defaultId = firstRawByBase[mergedBase] ?? variants.first?.modelId ?? mergedBase
+            for pref in thinkingLevelDefaultPreference { if let hit = levelMap[pref] { defaultId = hit; break } }
+            out.append(GroupedModel(id: mergedBase, hasVariants: true, variants: variants, defaultModelId: defaultId))
+            continue
+        }
         out.append(GroupedModel(id: id, hasVariants: false, variants: [ModelVariant(level: "", modelId: id)], defaultModelId: id))
     }
     return out
@@ -279,11 +539,14 @@ func pickModelVariant(_ group: GroupedModel, preferredLevel: String?, query: Str
     return group.defaultModelId
 }
 func splitCompactModelDisplay(_ rawModel: String, catalogModels: [String]?, displayNames: [String: String]? = nil, fallback: String, precomputedGroups: [GroupedModel]? = nil, precomputedIndex: ModelCatalogIndex? = nil) -> (label: String, thinkingLevel: String?) {
-    let trimmed = rawModel.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty else { return (fallback, nil) }
+    let trimmed = fastTrimASCII(rawModel); guard !trimmed.isEmpty else { return (fallback, nil) }
     if let idx = precomputedIndex, !idx.isEmpty {
         if let match = idx.match(trimmed),
            match.group.hasVariants,
-           !match.variant.level.isEmpty { let label = resolveGroupDisplayName(match.group, displayNames: displayNames); return (label.isEmpty ? fallback : label, match.variant.level) }
+           !match.variant.level.isEmpty {
+            let label = idx.displayNameByGroupId[match.group.id] ?? resolveGroupDisplayName(match.group, displayNames: displayNames)
+            return (label.isEmpty ? fallback : label, match.variant.level)
+        }
     } else if let groups = precomputedGroups, !groups.isEmpty {
         if let match = findGroupedModel(groups, rawModel: trimmed),
            match.group.hasVariants,

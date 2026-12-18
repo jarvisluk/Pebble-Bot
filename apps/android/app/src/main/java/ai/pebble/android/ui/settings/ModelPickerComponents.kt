@@ -4,6 +4,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.imePadding; import androidx.compose.foundation.layout.navigationBarsPadding; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.width; import androidx.compose.foundation.lazy.LazyColumn; import androidx.compose.foundation.lazy.itemsIndexed; import androidx.compose.foundation.lazy.rememberLazyListState; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.FilledTonalButton; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton; import androidx.compose.material3.ModalBottomSheet; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.OutlinedTextField; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.ExperimentalComposeUiApi; import androidx.compose.ui.Modifier; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.Shape; import androidx.compose.ui.platform.testTag; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.semantics.testTagsAsResourceId; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.GroupedModel; import ai.pebble.android.data.HarnessInfo; import ai.pebble.android.data.ModelCatalogRow; import ai.pebble.android.data.ModelVariant; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.errText; import ai.pebble.android.data.formatCompactModelSummary; import ai.pebble.android.data.formatModelDisplayName; import ai.pebble.android.data.getModelCatalogIndex; import ai.pebble.android.data.pickModelVariant; import ai.pebble.android.data.resolveCatalogForModel
+import ai.pebble.android.data.ModelCatalogIndex
+import ai.pebble.android.data.asciiLowercase
+import ai.pebble.android.data.resolveActiveThinkingMatch
 import ai.pebble.android.data.resolveHarnessDefaultModel; import ai.pebble.android.data.splitCompactModelDisplay; import ai.pebble.android.data.splitModelRoutePrefix; import ai.pebble.android.ui.theme.HarnessIcon; import ai.pebble.android.ui.theme.LoadingContent; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.ScrollEdgeDivider; import ai.pebble.android.ui.theme.StatusTextBanner; import ai.pebble.android.ui.theme.pebbleFieldColors; import java.util.Locale; import kotlinx.coroutines.launch; fun settingsHarnessList(store: PebbleStore): List<HarnessInfo> { val list = store.settings?.harnesses.orEmpty(); return list.ifEmpty { listOf("opencode", "codebuddy", "qoder", "codex", "claude", "grok", "trae", "pi", "dsh", "agy", "copilot", "kimi", "qwen", "minimax").map { HarnessInfo(id = it, label = it) } } }
 fun installedHarnessList(store: PebbleStore): List<HarnessInfo> = store.settings?.harnesses.orEmpty().filter { it.isAvailableInMesh }; fun harnessLabelForSelection(id: String, store: PebbleStore): String { if (id.isEmpty()) return store.t("notInstalled"); val h = store.settings?.harnesses?.firstOrNull { it.id == id }; val title = h?.title ?: id; return if (h?.isAvailableInMesh == true) title else "$title (${store.t("notInstalled")})" }; fun harnessDisplayLabel(h: HarnessInfo, store: PebbleStore): String = h.title; fun harnessDisplayLabel(rawId: String?, store: PebbleStore): String { val key = rawId?.trim().orEmpty(); if (key.isEmpty()) return ""; return store.settings?.harnesses?.firstOrNull { it.id == key }?.title ?: key }; fun orderedGlobalHarnesses(harnesses: List<HarnessInfo>, defaultHarness: String, models: Map<String, List<String>>): List<HarnessInfo> = buildList { val seen = mutableSetOf<String>(); val anyInstalled = harnesses.any { it.isAvailableInMesh }; fun addUnique(h: HarnessInfo) { if (seen.add(h.id)) add(h) }; harnesses.firstOrNull { it.id == defaultHarness && (!anyInstalled || it.isAvailableInMesh) }?.let(::addUnique); harnesses.filter { !anyInstalled || it.isAvailableInMesh }.forEach(::addUnique); harnesses.filter { !anyInstalled || (it.isAvailableInMesh && !models[it.id].isNullOrEmpty()) }.forEach(::addUnique) }; val MEMORY_KINDS = listOf("fact", "preference", "rule", "decision", "reference", "profile", "procedure", "episode")
 fun localizedMemoryKind(raw: String?, store: PebbleStore): String {
@@ -14,6 +17,264 @@ fun localizedMemoryKind(raw: String?, store: PebbleStore): String {
         else -> k.ifEmpty { "memory" }
     }
 }
+internal data class HarnessCatalogSnapshot(
+    val harnessInfo: HarnessInfo,
+    val cachedModels: List<String>?,
+    val harnessNames: Map<String, String>?,
+    val index: ModelCatalogIndex,
+)
+
+internal data class HarnessDefaultSummary(
+    val trimmedDef: String,
+    val defaultSubDisplay: String,
+)
+
+internal data class HarnessPickerSection(
+    val harnessInfo: HarnessInfo,
+    val isPrimary: Boolean,
+    val isActiveHarness: Boolean,
+    val isExpanded: Boolean,
+    val isLoading: Boolean,
+    val hasBody: Boolean,
+    val countText: String,
+    val defaultSubDisplay: String,
+    val showDefaultRow: Boolean,
+    val showLoadingRow: Boolean,
+    val showEmptyRow: Boolean,
+    val showCustomRow: Boolean,
+    val filteredRows: List<ModelCatalogRow>,
+    val selectedGroupId: String?,
+    val bodyRowCount: Int,
+    val mainOffset: Int,
+    val customIdx: Int,
+    val defaultItemIndex: Int?,
+    val firstModelItemIndex: Int?,
+)
+
+internal fun buildHarnessPickerSections(
+    catalogs: List<HarnessCatalogSnapshot>,
+    defaults: List<HarnessDefaultSummary>,
+    trimmedQuery: String,
+    lowerQuery: String,
+    expandedHarnesses: Set<String>,
+    loadingHarnesses: Set<String>,
+    draftHarness: String,
+    draftModel: String,
+    allowDefault: Boolean,
+    unifiedHarnessMode: Boolean,
+    inAnyCatalog: Boolean,
+    matchesAnyExactCatalog: Boolean,
+    defaultLabel: String,
+    loadingLabel: String,
+    startItemIndex: Int,
+): List<HarnessPickerSection> {
+    if (catalogs.isEmpty()) return emptyList()
+    val out = ArrayList<HarnessPickerSection>(catalogs.size)
+    val singleHarness = catalogs.size == 1
+    var cursor = startItemIndex
+    for (hIndex in 0 until catalogs.size) {
+        val snap = catalogs[hIndex]
+        val harnessInfo = snap.harnessInfo
+        val isPrimary = hIndex == 0
+        val isActiveHarness = harnessInfo.id == draftHarness
+        val index = snap.index
+        val isLoading = harnessInfo.id in loadingHarnesses
+        val defSummary = if (hIndex < defaults.size) defaults[hIndex] else HarnessDefaultSummary("", "")
+        val trimmedDef = defSummary.trimmedDef
+        val defaultSubDisplay = defSummary.defaultSubDisplay
+
+        // Fast path: when there is no search query and the harness is collapsed,
+        // skip allocating custom rows and skip filtering completely.
+        val expandedByUserOrSingle = singleHarness || harnessInfo.id in expandedHarnesses
+        val skipCollapsedWork = lowerQuery.isEmpty() && !expandedByUserOrSingle
+
+        val filteredRows: List<ModelCatalogRow> = if (skipCollapsedWork) {
+            emptyList()
+        } else {
+            val showCustomSaved = if (unifiedHarnessMode) {
+                isActiveHarness && draftModel.isNotEmpty() && index.match(draftModel) == null
+            } else {
+                isPrimary && draftModel.isNotEmpty() && !inAnyCatalog
+            }
+            if (lowerQuery.isEmpty()) {
+                if (showCustomSaved) {
+                    val displayName = formatModelDisplayName(draftModel, snap.harnessNames)
+                    val routePrefix = splitModelRoutePrefix(draftModel).first
+                    val customRow = ModelCatalogRow(
+                        group = GroupedModel(
+                            id = draftModel,
+                            hasVariants = false,
+                            variants = listOf(ModelVariant(level = "", modelId = draftModel)),
+                            defaultModelId = draftModel,
+                        ),
+                        displayName = displayName,
+                        routePrefix = routePrefix,
+                        searchHaystack = asciiLowercase("$draftModel\n$displayName"),
+                    )
+                    ArrayList<ModelCatalogRow>(index.rows.size + 1).apply {
+                        add(customRow)
+                        addAll(index.rows)
+                    }
+                } else {
+                    index.rows
+                }
+            } else {
+                val matchedCatalogRows = index.filterRows(lowerQuery)
+                if (showCustomSaved) {
+                    val displayName = formatModelDisplayName(draftModel, snap.harnessNames)
+                    val haystack = asciiLowercase("$draftModel\n$displayName")
+                    if (haystack.contains(lowerQuery)) {
+                        val routePrefix = splitModelRoutePrefix(draftModel).first
+                        val customRow = ModelCatalogRow(
+                            group = GroupedModel(
+                                id = draftModel,
+                                hasVariants = false,
+                                variants = listOf(ModelVariant(level = "", modelId = draftModel)),
+                                defaultModelId = draftModel,
+                            ),
+                            displayName = displayName,
+                            routePrefix = routePrefix,
+                            searchHaystack = haystack,
+                        )
+                        ArrayList<ModelCatalogRow>(matchedCatalogRows.size + 1).apply {
+                            add(customRow)
+                            addAll(matchedCatalogRows)
+                        }
+                    } else {
+                        matchedCatalogRows
+                    }
+                } else {
+                    matchedCatalogRows
+                }
+            }
+        }
+
+        val autoExpandForSearch = lowerQuery.isNotEmpty() && filteredRows.isNotEmpty()
+        val isExpanded = expandedByUserOrSingle || autoExpandForSearch
+        val showDefaultRow = isExpanded && allowDefault && (unifiedHarnessMode || isPrimary) && (
+            trimmedQuery.isEmpty() ||
+                defaultLabel.contains(trimmedQuery, ignoreCase = true) ||
+                "default".contains(trimmedQuery, ignoreCase = true) ||
+                trimmedDef.contains(trimmedQuery, ignoreCase = true) ||
+                defaultSubDisplay.contains(trimmedQuery, ignoreCase = true)
+            )
+        val isTargetForCustom = if (unifiedHarnessMode) {
+            isActiveHarness || (draftHarness.isEmpty() && isPrimary)
+        } else {
+            isPrimary
+        }
+        val showCustomRow = isExpanded && isTargetForCustom &&
+            trimmedQuery.isNotEmpty() &&
+            !matchesAnyExactCatalog &&
+            draftModel != trimmedQuery
+        val showLoadingRow = isExpanded && isLoading && filteredRows.isEmpty()
+        val showEmptyRow = isExpanded && !showLoadingRow && filteredRows.isEmpty() &&
+            (!showDefaultRow || snap.cachedModels.isNullOrEmpty())
+        val mainOffset = if (showDefaultRow) 1 else 0
+        val mainCount = if (showLoadingRow || showEmptyRow) 1 else filteredRows.size
+        val customIdx = mainOffset + mainCount
+        val bodyRowCount = (if (showDefaultRow) 1 else 0) +
+            (if (showLoadingRow || showEmptyRow) 1 else filteredRows.size) +
+            (if (showCustomRow) 1 else 0)
+        val hasBody = isExpanded && bodyRowCount > 0
+        val countText = when {
+            isLoading && snap.cachedModels == null -> loadingLabel
+            snap.cachedModels != null && trimmedQuery.isNotEmpty() -> "${filteredRows.size}"
+            snap.cachedModels != null -> "${index.rows.size}"
+            else -> ""
+        }
+        val selectedGroupId = if (!isExpanded) {
+            null
+        } else if (unifiedHarnessMode) {
+            if (isActiveHarness) index.selectedGroupId(draftModel) else null
+        } else {
+            if (singleHarness || isActiveHarness) index.selectedGroupId(draftModel) else null
+        }
+
+        if (hIndex > 0) cursor += 1 // spacer
+        cursor += 1 // header
+        var defaultItemIndex: Int? = null
+        var firstModelItemIndex: Int? = null
+        if (isExpanded) {
+            if (showDefaultRow) {
+                defaultItemIndex = cursor
+                cursor += 1
+            }
+            if (showLoadingRow || showEmptyRow) {
+                cursor += 1
+            } else {
+                if (filteredRows.isNotEmpty()) {
+                    firstModelItemIndex = cursor
+                    cursor += filteredRows.size
+                }
+            }
+            if (showCustomRow) {
+                cursor += 1
+            }
+        }
+
+        out.add(
+            HarnessPickerSection(
+                harnessInfo = harnessInfo,
+                isPrimary = isPrimary,
+                isActiveHarness = isActiveHarness,
+                isExpanded = isExpanded,
+                isLoading = isLoading,
+                hasBody = hasBody,
+                countText = countText,
+                defaultSubDisplay = defaultSubDisplay,
+                showDefaultRow = showDefaultRow,
+                showLoadingRow = showLoadingRow,
+                showEmptyRow = showEmptyRow,
+                showCustomRow = showCustomRow,
+                filteredRows = filteredRows,
+                selectedGroupId = selectedGroupId,
+                bodyRowCount = bodyRowCount,
+                mainOffset = mainOffset,
+                customIdx = customIdx,
+                defaultItemIndex = defaultItemIndex,
+                firstModelItemIndex = firstModelItemIndex,
+            ),
+        )
+    }
+    return out
+}
+
+internal fun computeSelectedModelScrollIndex(
+    sections: List<HarnessPickerSection>,
+    allowFollowParent: Boolean,
+    followParentItemIndex: Int?,
+    unifiedHarnessMode: Boolean,
+    draftHarness: String,
+    draftModel: String,
+): Int? {
+    val cleanHarness = draftHarness.trim()
+    val cleanModel = draftModel.trim()
+    if (allowFollowParent && cleanHarness.isEmpty() && cleanModel.isEmpty()) {
+        return followParentItemIndex
+    }
+    for (i in 0 until sections.size) {
+        val sec = sections[i]
+        if (!sec.isExpanded) continue
+        if (cleanModel.isEmpty()) {
+            val defaultSelected = if (unifiedHarnessMode) sec.isActiveHarness else true
+            if (defaultSelected && sec.defaultItemIndex != null) {
+                return sec.defaultItemIndex
+            }
+        } else {
+            val selGroup = sec.selectedGroupId ?: continue
+            val firstIdx = sec.firstModelItemIndex ?: continue
+            val rows = sec.filteredRows
+            for (r in 0 until rows.size) {
+                if (rows[r].group.id == selGroup) {
+                    return firstIdx + r
+                }
+            }
+        }
+    }
+    return null
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 fun ModelPickerSheet(
@@ -86,16 +347,33 @@ fun ModelPickerSheet(
     }
     var draftHarness by remember { mutableStateOf(startHarness) }
     var draftModel by remember { mutableStateOf(initialTrimmed) }
+    var userTouchedDraft by remember { mutableStateOf(false) }
     var expandedHarnesses by remember { mutableStateOf(if (startHarness.isNotEmpty()) setOf(startHarness) else emptySet()) }
     var searchQuery by remember { mutableStateOf("") }
     var loadingHarnesses by remember { mutableStateOf(setOf<String>()) }
     var err by remember { mutableStateOf("") }
     var thinkingMenuOpen by remember { mutableStateOf(false) }
 
+    LaunchedEffect(startHarness, initialTrimmed) {
+        if (!userTouchedDraft) {
+            if (draftHarness != startHarness || draftModel != initialTrimmed) {
+                draftHarness = startHarness
+                draftModel = initialTrimmed
+                if (startHarness.isNotEmpty()) {
+                    expandedHarnesses = setOf(startHarness)
+                }
+            }
+        }
+    }
+
     fun selectDraft(nextHarness: String, nextModel: String) {
-        draftHarness = nextHarness
-        draftModel = nextModel
-        onDraftChange?.invoke(nextHarness, nextModel)
+        userTouchedDraft = true
+        thinkingMenuOpen = false
+        val cleanH = nextHarness.trim()
+        val cleanM = nextModel.trim()
+        draftHarness = cleanH
+        draftModel = cleanM
+        onDraftChange?.invoke(cleanH, cleanM)
     }
 
     fun loadHarnessModels(harnessId: String, force: Boolean = false) {
@@ -121,24 +399,21 @@ fun ModelPickerSheet(
         }
     }
 
-    val effectiveTargetForThinking = remember(draftHarness, draftModel, allowDefault, defaultModelRaw, unifiedHarnessMode, store.settings) {
-        when {
-            draftModel.isNotEmpty() -> draftModel
-            unifiedHarnessMode && draftHarness.isNotEmpty() && allowDefault -> resolveHarnessDefaultModel(draftHarness, store.settings)
-            allowDefault -> defaultModelRaw.trim()
-            else -> ""
-        }
+    val activeThinkingMatch = remember(orderedHarnesses, draftHarness, draftModel, allowDefault, unifiedHarnessMode, defaultModelRaw, store.settings, store.modelsGeneration) {
+        resolveActiveThinkingMatch(
+            draftHarness = draftHarness,
+            draftModel = draftModel,
+            orderedHarnesses = orderedHarnesses,
+            allowDefault = allowDefault,
+            unifiedHarnessMode = unifiedHarnessMode,
+            defaultModelRaw = defaultModelRaw,
+            settings = store.settings,
+            catalogIndexFor = { hId -> getModelCatalogIndex(store.models[hId], store.modelNames[hId]) },
+        )
     }
-    val activeThinkingMatch = remember(orderedHarnesses, draftHarness, effectiveTargetForThinking, store.modelsGeneration) {
-        if (effectiveTargetForThinking.isEmpty()) return@remember null
-        val checkOrder = buildList {
-            if (draftHarness.isNotEmpty()) add(draftHarness)
-            orderedHarnesses.forEach { if (it.id != draftHarness) add(it.id) }
-        }
-        checkOrder.firstNotNullOfOrNull { hId ->
-            getModelCatalogIndex(store.models[hId], store.modelNames[hId])
-                .match(effectiveTargetForThinking)
-                ?.takeIf { it.group.hasVariants }
+    LaunchedEffect(activeThinkingMatch) {
+        if (activeThinkingMatch == null && thinkingMenuOpen) {
+            thinkingMenuOpen = false
         }
     }
     fun thinkingLabel(level: String): String = if (level.isEmpty()) store.t("defaultModelLabel") else store.t("thinkingLevel_$level")
@@ -211,15 +486,111 @@ fun ModelPickerSheet(
                 StatusTextBanner(text = combinedErr, error = true, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
             }
             val trimmedQuery = searchQuery.trim()
-            val lowerQuery = trimmedQuery.lowercase(Locale.ROOT)
-            val inAnyCatalog = remember(orderedHarnesses, draftModel, store.modelsGeneration) {
-                draftModel.isNotEmpty() && orderedHarnesses.any { h ->
-                    getModelCatalogIndex(store.models[h.id], store.modelNames[h.id]).match(draftModel) != null
+            val lowerQuery = remember(trimmedQuery) { asciiLowercase(trimmedQuery) }
+            val cleanDraftModel = draftModel.trim()
+            val cleanDraftHarness = draftHarness.trim()
+            val harnessCatalogs = remember(orderedHarnesses, store.modelsGeneration) {
+                orderedHarnesses.map { harnessInfo ->
+                    val cachedModels = store.models[harnessInfo.id]
+                    val harnessNames = store.modelNames[harnessInfo.id]
+                    HarnessCatalogSnapshot(
+                        harnessInfo = harnessInfo,
+                        cachedModels = cachedModels,
+                        harnessNames = harnessNames,
+                        index = getModelCatalogIndex(cachedModels, harnessNames),
+                    )
                 }
             }
-            val matchesAnyExactCatalog = remember(orderedHarnesses, lowerQuery, store.modelsGeneration) {
-                lowerQuery.isNotEmpty() && orderedHarnesses.any { h ->
-                    getModelCatalogIndex(store.models[h.id], store.modelNames[h.id]).matchesExact(lowerQuery)
+            val harnessDefaults = remember(harnessCatalogs, unifiedHarnessMode, defaultModelRaw, store.settings, store.langRevision) {
+                harnessCatalogs.map { snap ->
+                    val trimmedDef = if (unifiedHarnessMode) {
+                        resolveHarnessDefaultModel(snap.harnessInfo.id, store.settings)
+                    } else {
+                        defaultModelRaw.trim()
+                    }
+                    val defaultSubDisplay = if (trimmedDef.isNotEmpty()) {
+                        formatCompactModelSummary(trimmedDef, snap.cachedModels, snap.harnessNames, t = { store.t(it) })
+                    } else {
+                        ""
+                    }
+                    HarnessDefaultSummary(trimmedDef = trimmedDef, defaultSubDisplay = defaultSubDisplay)
+                }
+            }
+            val inAnyCatalog = remember(harnessCatalogs, cleanDraftModel) {
+                cleanDraftModel.isNotEmpty() && harnessCatalogs.any { it.index.match(cleanDraftModel) != null }
+            }
+            val matchesAnyExactCatalog = remember(harnessCatalogs, lowerQuery) {
+                lowerQuery.isNotEmpty() && harnessCatalogs.any { it.index.matchesExact(lowerQuery) }
+            }
+            val hasHeaderOptions = activeThinkingMatch != null || headerOptions != null
+            val showFollowParentRow = allowFollowParent && followParentLabel.isNotEmpty() && (
+                trimmedQuery.isEmpty() ||
+                    followParentLabel.contains(trimmedQuery, ignoreCase = true) ||
+                    followParentSub.contains(trimmedQuery, ignoreCase = true)
+                )
+            val followParentItemIndex = if (showFollowParentRow) (if (hasHeaderOptions) 1 else 0) else null
+            val sectionsStartItemIndex = (if (hasHeaderOptions) 1 else 0) + (if (showFollowParentRow) 1 else 0)
+            val defaultLabel = store.t("defaultModelLabel")
+            val loadingLabel = store.t("loading")
+            val sections = remember(
+                harnessCatalogs,
+                harnessDefaults,
+                trimmedQuery,
+                lowerQuery,
+                expandedHarnesses,
+                loadingHarnesses,
+                cleanDraftHarness,
+                cleanDraftModel,
+                allowDefault,
+                unifiedHarnessMode,
+                inAnyCatalog,
+                matchesAnyExactCatalog,
+                defaultLabel,
+                loadingLabel,
+                sectionsStartItemIndex,
+            ) {
+                buildHarnessPickerSections(
+                    catalogs = harnessCatalogs,
+                    defaults = harnessDefaults,
+                    trimmedQuery = trimmedQuery,
+                    lowerQuery = lowerQuery,
+                    expandedHarnesses = expandedHarnesses,
+                    loadingHarnesses = loadingHarnesses,
+                    draftHarness = cleanDraftHarness,
+                    draftModel = cleanDraftModel,
+                    allowDefault = allowDefault,
+                    unifiedHarnessMode = unifiedHarnessMode,
+                    inAnyCatalog = inAnyCatalog,
+                    matchesAnyExactCatalog = matchesAnyExactCatalog,
+                    defaultLabel = defaultLabel,
+                    loadingLabel = loadingLabel,
+                    startItemIndex = sectionsStartItemIndex,
+                )
+            }
+            val selectedScrollIndex = remember(
+                sections,
+                allowFollowParent,
+                followParentItemIndex,
+                unifiedHarnessMode,
+                cleanDraftHarness,
+                cleanDraftModel,
+            ) {
+                computeSelectedModelScrollIndex(
+                    sections = sections,
+                    allowFollowParent = allowFollowParent,
+                    followParentItemIndex = followParentItemIndex,
+                    unifiedHarnessMode = unifiedHarnessMode,
+                    draftHarness = cleanDraftHarness,
+                    draftModel = cleanDraftModel,
+                )
+            }
+            var didInitialAutoScroll by remember { mutableStateOf(false) }
+            LaunchedEffect(didInitialAutoScroll, selectedScrollIndex, userTouchedDraft, trimmedQuery) {
+                if (!didInitialAutoScroll && !userTouchedDraft && trimmedQuery.isEmpty() && selectedScrollIndex != null) {
+                    didInitialAutoScroll = true
+                    if (selectedScrollIndex > 0) {
+                        listState.scrollToItem(index = selectedScrollIndex, scrollOffset = -96)
+                    }
                 }
             }
             val preferredLevel = activeThinkingMatch?.variant?.level ?: preferredThinkingLevel.ifEmpty { null }
@@ -231,7 +602,7 @@ fun ModelPickerSheet(
                     .weight(1f, fill = false),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             ) {
-                if (activeThinkingMatch != null || headerOptions != null) {
+                if (hasHeaderOptions) {
                     item(key = "header_options") {
                         Column(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
@@ -263,7 +634,7 @@ fun ModelPickerSheet(
                                                             trailingIcon = if (active) {
                                                                 { Icon(painter = painterResource(PebbleIcons.Check), contentDescription = null, tint = accent, modifier = Modifier.size(16.dp)) }
                                                             } else { null },
-                                                            onClick = { selectDraft(draftHarness, variant.modelId); thinkingMenuOpen = false },
+                                                            onClick = { selectDraft(draftHarness, variant.modelId) },
                                                         )
                                                     }
                                                 }
@@ -280,11 +651,9 @@ fun ModelPickerSheet(
                     }
                 }
 
-                if (allowFollowParent && followParentLabel.isNotEmpty() &&
-                    (trimmedQuery.isEmpty() || followParentLabel.contains(trimmedQuery, ignoreCase = true) || followParentSub.contains(trimmedQuery, ignoreCase = true))
-                ) {
+                if (showFollowParentRow) {
                     item(key = "follow_parent") {
-                        val isFollowingSelected = draftHarness.isEmpty() && draftModel.isEmpty()
+                        val isFollowingSelected = cleanDraftHarness.isEmpty() && cleanDraftModel.isEmpty()
                         Surface(color = p.card, shape = PebbleDimens.cardShape, modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth()
@@ -314,13 +683,13 @@ fun ModelPickerSheet(
                     }
                 }
 
-                if (orderedHarnesses.isEmpty()) {
+                if (sections.isEmpty()) {
                     item(key = "empty_harnesses") {
                         Surface(color = p.card, shape = PebbleDimens.cardShape, modifier = Modifier.fillMaxWidth()) {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 var hasPrev = false
                                 if (allowDefault) {
-                                    val defaultSelected = draftModel.isEmpty()
+                                    val defaultSelected = cleanDraftModel.isEmpty()
                                     Row(
                                         modifier = Modifier.fillMaxWidth()
                                             .clickable { selectDraft(draftHarness, "") }
@@ -328,7 +697,7 @@ fun ModelPickerSheet(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
-                                        Text(text = store.t("defaultModelLabel"), color = p.text, fontSize = PebbleFont.body, fontWeight = if (defaultSelected) FontWeight.SemiBold else FontWeight.Normal, modifier = Modifier.weight(1f))
+                                        Text(text = defaultLabel, color = p.text, fontSize = PebbleFont.body, fontWeight = if (defaultSelected) FontWeight.SemiBold else FontWeight.Normal, modifier = Modifier.weight(1f))
                                         if (defaultSelected) { Icon(painter = painterResource(PebbleIcons.Check), contentDescription = null, tint = accent, modifier = Modifier.size(18.dp)) }
                                     }
                                     hasPrev = true
@@ -351,73 +720,23 @@ fun ModelPickerSheet(
                         }
                     }
                 } else {
-                    orderedHarnesses.forEachIndexed { hIndex, harnessInfo ->
-                        val isPrimary = hIndex == 0
-                        val isActiveHarness = harnessInfo.id == draftHarness
-                        val cachedModels = store.models[harnessInfo.id]
-                        val harnessNames = store.modelNames[harnessInfo.id]
-                        val allModels = cachedModels.orEmpty()
-                        val index = getModelCatalogIndex(allModels, harnessNames)
-                        val showCustomSaved = if (unifiedHarnessMode) {
-                            isActiveHarness && draftModel.isNotEmpty() && index.match(draftModel) == null
-                        } else {
-                            isPrimary && draftModel.isNotEmpty() && !inAnyCatalog
-                        }
-                        val baseRows: List<ModelCatalogRow> = if (showCustomSaved) {
-                            val displayName = formatModelDisplayName(draftModel, harnessNames)
-                            val routePrefix = splitModelRoutePrefix(draftModel).first
-                            val customRow = ModelCatalogRow(
-                                group = GroupedModel(id = draftModel, hasVariants = false, variants = listOf(ModelVariant(level = "", modelId = draftModel)), defaultModelId = draftModel),
-                                displayName = displayName,
-                                routePrefix = routePrefix,
-                                searchHaystack = "$draftModel\n$displayName".lowercase(Locale.ROOT),
-                            )
-                            listOf(customRow) + index.rows
-                        } else {
-                            index.rows
-                        }
-                        val filteredRows = if (lowerQuery.isEmpty()) baseRows else baseRows.filter { lowerQuery in it.searchHaystack }
-                        val autoExpandForSearch = lowerQuery.isNotEmpty() && filteredRows.isNotEmpty()
-                        val isExpanded = harnessInfo.id in expandedHarnesses || orderedHarnesses.size == 1 || autoExpandForSearch
-                        val isLoading = harnessInfo.id in loadingHarnesses
-                        val trimmedDef = if (unifiedHarnessMode) resolveHarnessDefaultModel(harnessInfo.id, store.settings) else defaultModelRaw.trim()
-                        val defaultSubDisplay = if (trimmedDef.isNotEmpty()) {
-                            formatCompactModelSummary(trimmedDef, allModels, harnessNames, t = { store.t(it) })
-                        } else { "" }
-                        val defaultLabel = store.t("defaultModelLabel")
-                        val showDefaultRow = allowDefault && (unifiedHarnessMode || isPrimary) && (
-                            trimmedQuery.isEmpty() ||
-                                defaultLabel.contains(trimmedQuery, ignoreCase = true) ||
-                                "default".contains(trimmedQuery, ignoreCase = true) ||
-                                trimmedDef.contains(trimmedQuery, ignoreCase = true) ||
-                                defaultSubDisplay.contains(trimmedQuery, ignoreCase = true)
-                            )
-                        val isTargetForCustom = if (unifiedHarnessMode) {
-                            isActiveHarness || (draftHarness.isEmpty() && isPrimary)
-                        } else {
-                            isPrimary
-                        }
-                        val showCustomRow = isTargetForCustom &&
-                            trimmedQuery.isNotEmpty() &&
-                            !matchesAnyExactCatalog &&
-                            draftModel != trimmedQuery
-                        val showLoadingRow = isLoading && filteredRows.isEmpty()
-                        val showEmptyRow = !showLoadingRow && filteredRows.isEmpty() && (!showDefaultRow || allModels.isEmpty())
-                        val bodyRowCount = (if (showDefaultRow) 1 else 0) +
-                            (if (showLoadingRow || showEmptyRow) 1 else filteredRows.size) +
-                            (if (showCustomRow) 1 else 0)
-                        val hasBody = isExpanded && bodyRowCount > 0
-                        val countText = when {
-                            isLoading && cachedModels == null -> store.t("loading")
-                            cachedModels != null && trimmedQuery.isNotEmpty() -> "${filteredRows.size}"
-                            cachedModels != null -> "${index.rows.size}"
-                            else -> ""
-                        }
-                        val selectedGroupId = if (unifiedHarnessMode) {
-                            if (isActiveHarness) index.selectedGroupId(draftModel) else null
-                        } else {
-                            if (orderedHarnesses.size == 1 || isActiveHarness) index.selectedGroupId(draftModel) else null
-                        }
+                    sections.forEachIndexed { hIndex, section ->
+                        val harnessInfo = section.harnessInfo
+                        val isActiveHarness = section.isActiveHarness
+                        val isExpanded = section.isExpanded
+                        val isLoading = section.isLoading
+                        val hasBody = section.hasBody
+                        val countText = section.countText
+                        val defaultSubDisplay = section.defaultSubDisplay
+                        val showDefaultRow = section.showDefaultRow
+                        val showLoadingRow = section.showLoadingRow
+                        val showEmptyRow = section.showEmptyRow
+                        val showCustomRow = section.showCustomRow
+                        val filteredRows = section.filteredRows
+                        val selectedGroupId = section.selectedGroupId
+                        val bodyRowCount = section.bodyRowCount
+                        val mainOffset = section.mainOffset
+                        val customIdx = section.customIdx
 
                         if (hIndex > 0) {
                             item(key = "spacer_${harnessInfo.id}") { Spacer(Modifier.height(12.dp)) }
@@ -431,7 +750,7 @@ fun ModelPickerSheet(
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth().then(
-                                        if (orderedHarnesses.size > 1) {
+                                        if (sections.size > 1) {
                                             Modifier.clickable {
                                                 if (harnessInfo.id in expandedHarnesses) {
                                                     expandedHarnesses = expandedHarnesses - harnessInfo.id
@@ -467,7 +786,7 @@ fun ModelPickerSheet(
                                             }
                                         }
                                     }
-                                    if (orderedHarnesses.size > 1) {
+                                    if (sections.size > 1) {
                                         Icon(painter = painterResource(if (isExpanded) PebbleIcons.ExpandLess else PebbleIcons.ExpandMore), contentDescription = null, tint = p.mute, modifier = Modifier.size(18.dp))
                                     }
                                 }
@@ -476,15 +795,12 @@ fun ModelPickerSheet(
 
                         if (isExpanded) {
                             val defaultIdx = 0
-                            val mainOffset = if (showDefaultRow) 1 else 0
-                            val mainCount = if (showLoadingRow || showEmptyRow) 1 else filteredRows.size
-                            val customIdx = mainOffset + mainCount
                             fun shapeForBodyRow(rowIdx: Int): Shape =
                                 if (rowIdx == bodyRowCount - 1) cardBottomShape else cardMiddleShape
 
                             if (showDefaultRow) {
                                 item(key = "def_${harnessInfo.id}") {
-                                    val defaultSelected = if (unifiedHarnessMode) (isActiveHarness && draftModel.isEmpty()) else draftModel.isEmpty()
+                                    val defaultSelected = if (unifiedHarnessMode) (isActiveHarness && cleanDraftModel.isEmpty()) else cleanDraftModel.isEmpty()
                                     Surface(color = p.card, shape = shapeForBodyRow(defaultIdx), modifier = Modifier.fillMaxWidth()) {
                                         Column(modifier = Modifier.fillMaxWidth()) {
                                             HorizontalDivider(thickness = 0.5.dp, color = p.s2)
@@ -525,7 +841,7 @@ fun ModelPickerSheet(
                                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                             ) {
                                                 CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 1.5.dp, color = p.mute)
-                                                Text(text = store.t("loading"), color = p.mute, fontSize = PebbleFont.secondary)
+                                                Text(text = loadingLabel, color = p.mute, fontSize = PebbleFont.secondary)
                                             }
                                         }
                                     }
@@ -672,9 +988,15 @@ fun HarnessModelInputWithMenu(
     }
     val effectiveCatalog = if (cleanHarness.isNotEmpty()) store.models[cleanHarness].orEmpty() else emptyList()
     val names = if (cleanHarness.isNotEmpty()) store.modelNames[cleanHarness] else null
-    val display = splitCompactModelDisplay(cleanModel, effectiveCatalog, cleanModel, names)
-    val harnessTitle = if (cleanHarness.isEmpty()) "" else harnessLabelForSelection(cleanHarness, store)
-    val resolvedDef = if (cleanHarness.isEmpty()) "" else resolveHarnessDefaultModel(cleanHarness, store.settings)
+    val display = remember(cleanModel, effectiveCatalog, names, store.modelsGeneration) {
+        splitCompactModelDisplay(cleanModel, effectiveCatalog, cleanModel, names)
+    }
+    val harnessTitle = remember(cleanHarness, store.settings?.harnesses, store.langRevision) {
+        if (cleanHarness.isEmpty()) "" else harnessLabelForSelection(cleanHarness, store)
+    }
+    val resolvedDef = remember(cleanHarness, store.settings) {
+        if (cleanHarness.isEmpty()) "" else resolveHarnessDefaultModel(cleanHarness, store.settings)
+    }
     val defaultSub = remember(resolvedDef, effectiveCatalog, names, placeholder, store.langRevision) {
         if (resolvedDef.isNotEmpty()) {
             val summary = formatCompactModelSummary(resolvedDef, effectiveCatalog, names, t = { store.t(it) })
@@ -808,10 +1130,36 @@ fun HarnessModelInputWithMenu(
     }
 }
 @Composable fun ModelInputWithMenu(value: String, placeholder: String, harness: String = "", candidates: List<String> = emptyList(), loading: Boolean = false, onLoadCandidates: (() -> Unit)? = null, onRefreshCandidates: (() -> Unit)? = onLoadCandidates, onValueChange: (String) -> Unit, store: PebbleStore, label: String? = null, title: String? = null, resolvedDefaultModel: String = "", defaultRowModel: String? = null, allowDefault: Boolean = true, accentColor: Color? = null) {
-    var pickerOpen by remember { mutableStateOf(false) }; val trimmedHarness = harness.trim(); val trimmedValue = value.trim(); val effectiveCatalog = if (trimmedHarness.isNotEmpty()) { store.models[trimmedHarness] ?: candidates } else { candidates }; val names = if (trimmedHarness.isNotEmpty()) store.modelNames[trimmedHarness] else null; val display = splitCompactModelDisplay(trimmedValue, effectiveCatalog, trimmedValue, names); val trimmedDef = resolvedDefaultModel.trim(); val defaultPlaceholder = if (trimmedDef.isNotEmpty()) { val summary = formatCompactModelSummary(trimmedDef, effectiveCatalog, names, t = { store.t(it) }); if (summary.isNotEmpty()) "${store.t("defaultModelLabel")} · $summary" else placeholder } else { placeholder }; val pickerTitle = title ?: label ?: store.t("statModel"); val pickerHarnesses = remember(trimmedHarness, store.settings?.harnesses) { if (trimmedHarness.isEmpty()) { emptyList() } else { val info = store.settings?.harnesses?.firstOrNull { it.id == trimmedHarness } ?: HarnessInfo(id = trimmedHarness, label = trimmedHarness, installed = true); listOf(info) } }
-    LaunchedEffect(trimmedHarness, store.isConnected, store.modelsGeneration) { if (trimmedHarness.isNotEmpty() && store.isConnected && store.models[trimmedHarness].isNullOrEmpty() && !loading) { if (onLoadCandidates != null) { onLoadCandidates() } else { runCatching { store.loadModels(trimmedHarness) } } } }; ModelSelectorTriggerRow(displayLabel = display.label, thinkingLevel = display.thinkingLevel, placeholderText = defaultPlaceholder, hasValue = trimmedValue.isNotEmpty(), label = label, onOpenPicker = { pickerOpen = true }, onClear = { onValueChange("") }, store = store); if (pickerOpen) { ModelPickerSheet(store = store, title = pickerTitle, harnesses = pickerHarnesses, initialHarness = trimmedHarness, currentModel = value, allowDefault = allowDefault, defaultModelRaw = (defaultRowModel ?: resolvedDefaultModel).trim(), accentColor = accentColor, onDismiss = { pickerOpen = false }, onSelect = { onValueChange(it) }) }
+    var pickerOpen by remember { mutableStateOf(false) }
+    val trimmedHarness = harness.trim()
+    val trimmedValue = value.trim()
+    val effectiveCatalog = if (trimmedHarness.isNotEmpty()) { store.models[trimmedHarness]?.takeIf { it.isNotEmpty() } ?: candidates } else { candidates }
+    val names = if (trimmedHarness.isNotEmpty()) store.modelNames[trimmedHarness] else null
+    val display = remember(trimmedValue, effectiveCatalog, names, store.modelsGeneration) { splitCompactModelDisplay(trimmedValue, effectiveCatalog, trimmedValue, names) }
+    val trimmedDef = resolvedDefaultModel.trim()
+    val defaultPlaceholder = remember(trimmedDef, effectiveCatalog, names, placeholder, store.langRevision, store.modelsGeneration) {
+        if (trimmedDef.isNotEmpty()) {
+            val summary = formatCompactModelSummary(trimmedDef, effectiveCatalog, names, t = { store.t(it) })
+            if (summary.isNotEmpty()) "${store.t("defaultModelLabel")} · $summary" else placeholder
+        } else {
+            placeholder
+        }
+    }
+    val pickerTitle = title ?: label ?: store.t("statModel")
+    val pickerHarnesses = remember(trimmedHarness, store.settings?.harnesses) { if (trimmedHarness.isEmpty()) { emptyList() } else { val info = store.settings?.harnesses?.firstOrNull { it.id == trimmedHarness } ?: HarnessInfo(id = trimmedHarness, label = trimmedHarness, installed = true); listOf(info) } }
+    LaunchedEffect(trimmedHarness, store.isConnected, store.modelsGeneration) { if (trimmedHarness.isNotEmpty() && store.isConnected && store.models[trimmedHarness].isNullOrEmpty() && !loading) { if (onLoadCandidates != null) { onLoadCandidates() } else { runCatching { store.loadModels(trimmedHarness) } } } }
+    ModelSelectorTriggerRow(displayLabel = display.label, thinkingLevel = display.thinkingLevel, placeholderText = defaultPlaceholder, hasValue = trimmedValue.isNotEmpty(), label = label, onOpenPicker = { pickerOpen = true }, onClear = { onValueChange("") }, store = store)
+    if (pickerOpen) { ModelPickerSheet(store = store, title = pickerTitle, harnesses = pickerHarnesses, initialHarness = trimmedHarness, currentModel = trimmedValue, allowDefault = allowDefault, defaultModelRaw = (defaultRowModel ?: resolvedDefaultModel).trim(), accentColor = accentColor, onDismiss = { pickerOpen = false }, onSelect = { onValueChange(it) }) }
 }
 @Composable fun GlobalModelInputWithMenu(value: String, placeholder: String, harnesses: List<HarnessInfo>, defaultHarness: String, harnessLabel: (HarnessInfo) -> String = { it.title }, modelsByHarness: Map<String, List<String>>, loadingHarnesses: Set<String> = emptySet(), onLoadHarness: ((String) -> Unit)? = null, onRefreshHarness: ((String) -> Unit)? = null, onRefreshAll: (() -> Unit)? = null, onValueChange: (String) -> Unit, store: PebbleStore, label: String? = null, title: String? = null, allowDefault: Boolean = true, accentColor: Color? = null) {
-    var pickerOpen by remember { mutableStateOf(false) }; val trimmedValue = value.trim(); val ordered = remember(harnesses, defaultHarness, modelsByHarness, store.modelsGeneration) { orderedGlobalHarnesses(harnesses, defaultHarness, modelsByHarness) }; val resolved = resolveCatalogForModel(rawModel = trimmedValue, harness = null, harnesses = ordered, models = modelsByHarness, modelNames = store.modelNames); val display = splitCompactModelDisplay(trimmedValue, resolved.catalog, trimmedValue, resolved.displayNames); val pickerTitle = title ?: label ?: store.t("statModel"); LaunchedEffect(defaultHarness, trimmedValue, store.isConnected, store.modelsGeneration) { if (!store.isConnected) return@LaunchedEffect; suspend fun loadIfNeeded(id: String) { if (id.isEmpty() || !modelsByHarness[id].isNullOrEmpty() || id in loadingHarnesses) return; if (onLoadHarness != null) { onLoadHarness(id) } else { runCatching { store.loadModels(id) } } }; val primaryId = defaultHarness.ifEmpty { ordered.firstOrNull()?.id.orEmpty() }; loadIfNeeded(primaryId); if (trimmedValue.isNotEmpty()) { ordered.forEach { h -> loadIfNeeded(h.id) } } }
-    ModelSelectorTriggerRow(displayLabel = display.label, thinkingLevel = display.thinkingLevel, placeholderText = placeholder, hasValue = trimmedValue.isNotEmpty(), label = label, onOpenPicker = { pickerOpen = true }, onClear = { onValueChange("") }, store = store); if (pickerOpen) { ModelPickerSheet(store = store, title = pickerTitle, harnesses = ordered, initialHarness = resolved.matchedHarnessId ?: defaultHarness, currentModel = value, allowDefault = allowDefault, defaultModelRaw = "", accentColor = accentColor, onDismiss = { pickerOpen = false }, onSelect = { onValueChange(it) }) }
+    var pickerOpen by remember { mutableStateOf(false) }
+    val trimmedValue = value.trim()
+    val trimmedDefaultHarness = defaultHarness.trim()
+    val ordered = remember(harnesses, trimmedDefaultHarness, modelsByHarness, store.modelsGeneration) { orderedGlobalHarnesses(harnesses, trimmedDefaultHarness, modelsByHarness) }
+    val resolved = remember(trimmedValue, ordered, modelsByHarness, store.modelsGeneration) { resolveCatalogForModel(rawModel = trimmedValue, harness = null, harnesses = ordered, models = modelsByHarness, modelNames = store.modelNames) }
+    val display = remember(trimmedValue, resolved, store.modelsGeneration) { splitCompactModelDisplay(trimmedValue, resolved.catalog, trimmedValue, resolved.displayNames) }
+    val pickerTitle = title ?: label ?: store.t("statModel")
+    LaunchedEffect(trimmedDefaultHarness, trimmedValue, store.isConnected, store.modelsGeneration) { if (!store.isConnected) return@LaunchedEffect; suspend fun loadIfNeeded(id: String) { if (id.isEmpty() || !modelsByHarness[id].isNullOrEmpty() || id in loadingHarnesses) return; if (onLoadHarness != null) { onLoadHarness(id) } else { runCatching { store.loadModels(id) } } }; val primaryId = trimmedDefaultHarness.ifEmpty { ordered.firstOrNull()?.id.orEmpty() }; loadIfNeeded(primaryId); if (trimmedValue.isNotEmpty()) { ordered.forEach { h -> loadIfNeeded(h.id) } } }
+    ModelSelectorTriggerRow(displayLabel = display.label, thinkingLevel = display.thinkingLevel, placeholderText = placeholder, hasValue = trimmedValue.isNotEmpty(), label = label, onOpenPicker = { pickerOpen = true }, onClear = { onValueChange("") }, store = store)
+    if (pickerOpen) { ModelPickerSheet(store = store, title = pickerTitle, harnesses = ordered, initialHarness = resolved.matchedHarnessId ?: trimmedDefaultHarness, currentModel = trimmedValue, allowDefault = allowDefault, defaultModelRaw = "", accentColor = accentColor, onDismiss = { pickerOpen = false }, onSelect = { onValueChange(it) }) }
 }
