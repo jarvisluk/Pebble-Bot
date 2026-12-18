@@ -194,11 +194,13 @@ type portableExportFlight struct {
 
 type portableExportCache struct {
 	latest       atomic.Pointer[portableExportCacheEntry]
+	bgRefreshing atomic.Bool
 	mu           sync.RWMutex
 	gen          uint64
 	entry        *portableExportCacheEntry
 	flight       *portableExportFlight
-	bgRefreshing bool
+	prewarmBusy  bool
+	prewarmAgain bool
 }
 
 func (s *HTTPServer) invalidatePortableExportCache() {
@@ -210,55 +212,108 @@ func (s *HTTPServer) invalidatePortableExportCache() {
 	s.portableCache.entry = nil
 	s.portableCache.latest.Store(nil)
 	s.portableCache.mu.Unlock()
+	s.schedulePortablePrewarm()
+}
+
+// schedulePortablePrewarm triggers a coalesced background rebuild + gzip
+// pre-compression of the portable bundle so GET /api/sync/portable hits a warm
+// atomic snapshot instead of stalling on cold config clone/SQLite/JSON/gzip.
+func (s *HTTPServer) schedulePortablePrewarm() {
+	if s == nil || s.hub == nil || s.hub.Config() == nil {
+		return
+	}
+	ctx := s.serverBaseContext()
+	if ctx.Err() != nil {
+		return
+	}
+	s.portableCache.mu.Lock()
+	if s.portableCache.prewarmBusy {
+		s.portableCache.prewarmAgain = true
+		s.portableCache.mu.Unlock()
+		return
+	}
+	s.portableCache.prewarmBusy = true
+	s.portableCache.prewarmAgain = false
+	s.portableCache.mu.Unlock()
+
+	s.hub.GoBackground(func() {
+		for {
+			if ctx.Err() != nil {
+				s.portableCache.mu.Lock()
+				s.portableCache.prewarmBusy = false
+				s.portableCache.prewarmAgain = false
+				s.portableCache.mu.Unlock()
+				return
+			}
+			s.portableCache.mu.RLock()
+			startGen := s.portableCache.gen
+			s.portableCache.mu.RUnlock()
+			svc := s.syncService()
+			if svc != nil && s.hub != nil && s.hub.Config() != nil {
+				if snap, err := svc.ExportPortableCoalesced(s.hub.ExportPortableBundle); err == nil {
+					ent := newPortableExportCacheEntry(snap, time.Now())
+					_, _, _ = ent.gzipPayload()
+					s.portableCache.mu.Lock()
+					if s.portableCache.gen == startGen {
+						s.portableCache.entry = ent
+						s.portableCache.latest.Store(ent)
+					}
+					s.portableCache.mu.Unlock()
+				}
+			}
+			s.portableCache.mu.Lock()
+			if !s.portableCache.prewarmAgain || ctx.Err() != nil {
+				s.portableCache.prewarmBusy = false
+				s.portableCache.prewarmAgain = false
+				s.portableCache.mu.Unlock()
+				return
+			}
+			s.portableCache.prewarmAgain = false
+			s.portableCache.mu.Unlock()
+		}
+	})
 }
 
 func (s *HTTPServer) refreshPortableExportAsync(startGen uint64) {
+	if !s.portableCache.bgRefreshing.CompareAndSwap(false, true) {
+		return
+	}
 	s.bgWG.Add(1)
 	go func() {
 		defer s.bgWG.Done()
+		defer s.portableCache.bgRefreshing.Store(false)
 		svc := s.syncService()
 		snap, err := svc.ExportPortableCoalesced(s.hub.ExportPortableBundle)
 		now := time.Now()
-		s.portableCache.mu.Lock()
-		s.portableCache.bgRefreshing = false
-		if err == nil && s.portableCache.gen == startGen {
+		if err == nil {
 			ent := newPortableExportCacheEntry(snap, now)
-			s.portableCache.entry = ent
-			s.portableCache.latest.Store(ent)
+			_, _, _ = ent.gzipPayload()
+			s.portableCache.mu.Lock()
+			if s.portableCache.gen == startGen {
+				s.portableCache.entry = ent
+				s.portableCache.latest.Store(ent)
+			}
+			s.portableCache.mu.Unlock()
 		}
-		s.portableCache.mu.Unlock()
 	}()
 }
 
 func (s *HTTPServer) getOrBuildPortableExport() (*portableExportCacheEntry, error) {
 	now := time.Now()
-	if entry := s.portableCache.latest.Load(); entry != nil && now.Before(entry.freshUntil) {
-		return entry, nil
-	}
-
-	s.portableCache.mu.RLock()
-	entry := s.portableCache.entry
-	if entry != nil && now.Before(entry.freshUntil) {
-		s.portableCache.mu.RUnlock()
-		return entry, nil
-	}
-	if entry != nil && now.Before(entry.staleUntil) {
-		needBg := !s.portableCache.bgRefreshing
-		gen := s.portableCache.gen
-		s.portableCache.mu.RUnlock()
-		if needBg {
-			s.portableCache.mu.Lock()
-			if !s.portableCache.bgRefreshing && s.portableCache.gen == gen {
-				s.portableCache.bgRefreshing = true
-				s.portableCache.mu.Unlock()
-				s.refreshPortableExportAsync(gen)
-			} else {
-				s.portableCache.mu.Unlock()
-			}
+	if entry := s.portableCache.latest.Load(); entry != nil {
+		if now.Before(entry.freshUntil) {
+			return entry, nil
 		}
-		return entry, nil
+		if now.Before(entry.staleUntil) {
+			if !s.portableCache.bgRefreshing.Load() {
+				s.portableCache.mu.RLock()
+				gen := s.portableCache.gen
+				s.portableCache.mu.RUnlock()
+				s.refreshPortableExportAsync(gen)
+			}
+			return entry, nil
+		}
 	}
-	s.portableCache.mu.RUnlock()
 
 	s.portableCache.mu.Lock()
 	if s.portableCache.entry != nil {
@@ -269,15 +324,9 @@ func (s *HTTPServer) getOrBuildPortableExport() (*portableExportCacheEntry, erro
 		}
 		if now.Before(s.portableCache.entry.staleUntil) {
 			ent := s.portableCache.entry
-			needBg := !s.portableCache.bgRefreshing
 			gen := s.portableCache.gen
-			if needBg {
-				s.portableCache.bgRefreshing = true
-			}
 			s.portableCache.mu.Unlock()
-			if needBg {
-				s.refreshPortableExportAsync(gen)
-			}
+			s.refreshPortableExportAsync(gen)
 			return ent, nil
 		}
 	}
@@ -640,6 +689,14 @@ const (
 	memoryDiskSyncTimeout          = 30 * time.Second
 )
 
+type manifestHTTPPayload struct {
+	snap      *syncer.ManifestSnapshot
+	rawBytes  []byte
+	rawLenStr string
+	gzBytes   []byte
+	gzLenStr  string
+}
+
 type manifestServerState struct {
 	mu              sync.Mutex
 	prewarmTimer    *time.Timer
@@ -652,12 +709,16 @@ type manifestServerState struct {
 	memSyncBusy     bool
 	memSyncAgain    bool
 	memSyncRuns     atomic.Int64
-	cachedSnap      *syncer.ManifestSnapshot
-	rawBytes        []byte
-	rawLenStr       string
-	gzBytes         []byte
-	gzLenStr        string
-	gzPrewarmed     bool
+	withMedia       atomic.Pointer[manifestHTTPPayload]
+	withoutMedia    atomic.Pointer[manifestHTTPPayload]
+	gzStarted       sync.Map // map[*syncer.ManifestSnapshot]struct{}
+}
+
+func (st *manifestServerState) slot(includeMedia bool) *atomic.Pointer[manifestHTTPPayload] {
+	if includeMedia {
+		return &st.withMedia
+	}
+	return &st.withoutMedia
 }
 
 var manifestServerStates sync.Map // map[*HTTPServer]*manifestServerState
@@ -780,9 +841,7 @@ func (s *HTTPServer) scheduleManifestPrewarm() {
 	st.prewarmAgain = false
 	st.mu.Unlock()
 
-	s.bgWG.Add(1)
-	go func() {
-		defer s.bgWG.Done()
+	s.hub.GoBackground(func() {
 		for {
 			if ctx.Err() != nil {
 				st.mu.Lock()
@@ -821,7 +880,7 @@ func (s *HTTPServer) scheduleManifestPrewarm() {
 			st.prewarmAgain = false
 			st.mu.Unlock()
 		}
-	}()
+	})
 }
 
 // scheduleMemoryDiskSync coalesces memory markdown sync bursts onto a single
@@ -944,30 +1003,23 @@ func (s *HTTPServer) handleSyncManifest(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	st := s.syncManifestCacheState()
+	slot := st.slot(includeMedia)
+	cached := slot.Load()
 	if acceptsGzip(r.Header.Get("Accept-Encoding")) {
-		st.mu.Lock()
 		var gz []byte
 		var gzLenStr string
-		if st.cachedSnap == snap && len(st.gzBytes) > 0 {
-			gz = st.gzBytes
-			gzLenStr = st.gzLenStr
-		}
-		st.mu.Unlock()
-		if len(gz) == 0 {
-			if compressed, ok := snap.GzipJSONBytes(); ok {
-				gz = compressed
-				gzLenStr = strconv.Itoa(len(gz))
-				st.mu.Lock()
-				if st.cachedSnap != snap {
-					st.cachedSnap = snap
-					st.rawBytes = nil
-					st.rawLenStr = ""
-				}
-				st.gzBytes = gz
-				st.gzLenStr = gzLenStr
-				st.gzPrewarmed = true
-				st.mu.Unlock()
+		if cached != nil && cached.snap == snap && len(cached.gzBytes) > 0 {
+			gz = cached.gzBytes
+			gzLenStr = cached.gzLenStr
+		} else if compressed, ok := snap.GzipJSONBytes(); ok {
+			gz = compressed
+			gzLenStr = strconv.Itoa(len(gz))
+			next := &manifestHTTPPayload{snap: snap, gzBytes: gz, gzLenStr: gzLenStr}
+			if cached != nil && cached.snap == snap {
+				next.rawBytes = cached.rawBytes
+				next.rawLenStr = cached.rawLenStr
 			}
+			slot.Store(next)
 		}
 		if len(gz) > 0 {
 			addVaryAcceptEncoding(h)
@@ -979,53 +1031,44 @@ func (s *HTTPServer) handleSyncManifest(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	st.mu.Lock()
 	var raw []byte
 	var rawLenStr string
-	needGzPrewarm := false
-	if st.cachedSnap == snap && len(st.rawBytes) > 0 {
-		raw = st.rawBytes
-		rawLenStr = st.rawLenStr
-		needGzPrewarm = !st.gzPrewarmed
-		if needGzPrewarm {
-			st.gzPrewarmed = true
-		}
-	}
-	st.mu.Unlock()
-	if len(raw) == 0 {
+	if cached != nil && cached.snap == snap && len(cached.rawBytes) > 0 {
+		raw = cached.rawBytes
+		rawLenStr = cached.rawLenStr
+	} else {
 		raw, err = snap.JSONBytes()
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 			return
 		}
 		rawLenStr = strconv.Itoa(len(raw))
-		st.mu.Lock()
-		if st.cachedSnap != snap {
-			st.cachedSnap = snap
-			st.gzBytes = nil
-			st.gzLenStr = ""
-			st.gzPrewarmed = false
+		next := &manifestHTTPPayload{snap: snap, rawBytes: raw, rawLenStr: rawLenStr}
+		if cached != nil && cached.snap == snap {
+			next.gzBytes = cached.gzBytes
+			next.gzLenStr = cached.gzLenStr
 		}
-		st.rawBytes = raw
-		st.rawLenStr = rawLenStr
-		if !st.gzPrewarmed {
-			st.gzPrewarmed = true
-			needGzPrewarm = true
-		}
-		st.mu.Unlock()
-	}
-	if needGzPrewarm {
-		go func(target *syncer.ManifestSnapshot) {
-			if compressed, ok := target.GzipJSONBytes(); ok {
-				lenStr := strconv.Itoa(len(compressed))
-				st.mu.Lock()
-				if st.cachedSnap == target {
-					st.gzBytes = compressed
-					st.gzLenStr = lenStr
-				}
-				st.mu.Unlock()
+		slot.Store(next)
+		if len(next.gzBytes) == 0 {
+			if _, loaded := st.gzStarted.LoadOrStore(snap, struct{}{}); !loaded {
+				go func(target *syncer.ManifestSnapshot, targetSlot *atomic.Pointer[manifestHTTPPayload]) {
+					defer st.gzStarted.Delete(target)
+					if compressed, ok := target.GzipJSONBytes(); ok {
+						lenStr := strconv.Itoa(len(compressed))
+						cur := targetSlot.Load()
+						if cur != nil && cur.snap == target {
+							targetSlot.Store(&manifestHTTPPayload{
+								snap:      target,
+								rawBytes:  cur.rawBytes,
+								rawLenStr: cur.rawLenStr,
+								gzBytes:   compressed,
+								gzLenStr:  lenStr,
+							})
+						}
+					}
+				}(snap, slot)
 			}
-		}(snap)
+		}
 	}
 	h.Set("Content-Type", "application/json")
 	h.Set("Content-Length", rawLenStr)
@@ -1181,8 +1224,26 @@ func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if applied || conflict != "" {
-		svc.InvalidateManifestCache()
-		s.scheduleManifestPrewarmDebounced(defaultManifestPrewarmDebounce)
+		patched := false
+		if conflict == "" && s.hub.Store() != nil {
+			if rec, ok, gErr := s.hub.Store().GetSyncFile(rel); gErr == nil && ok {
+				patchedEntry := syncer.FileEntry{
+					Path:        rec.Path,
+					Size:        rec.Size,
+					ModTimeUnix: rec.MTimeUnix,
+					SHA256:      rec.SHA256,
+					Deleted:     rec.Deleted,
+					VC:          syncer.ParseVectorClock(rec.VCJSON),
+					UpdatedBy:   rec.UpdatedBy,
+					UpdatedAt:   rec.UpdatedAt,
+				}
+				patched = svc.PatchManifestEntry(s.hub.Config().ProjectRoot, patchedEntry)
+			}
+		}
+		if !patched {
+			svc.InvalidateManifestCache()
+			s.scheduleManifestPrewarmDebounced(defaultManifestPrewarmDebounce)
+		}
 		if isSyncedMemoryFile(rel) {
 			s.scheduleMemoryDiskSync(defaultMemoryDiskSyncDebounce)
 		}

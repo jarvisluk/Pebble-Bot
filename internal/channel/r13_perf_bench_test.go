@@ -108,7 +108,7 @@ func BenchmarkR13_SyncPortableGet_IdleSWR(b *testing.B) {
 		if srv.portableCache.entry != nil {
 			srv.portableCache.entry.freshUntil = time.Now().Add(-2 * time.Minute)
 			srv.portableCache.entry.staleUntil = srv.portableCache.entry.freshUntil.Add(portableExportStaleTTL)
-			srv.portableCache.bgRefreshing = true // keep benchmark deterministic without spawning unbounded goroutines
+			srv.portableCache.bgRefreshing.Store(true) // keep benchmark deterministic without spawning unbounded goroutines
 		}
 		srv.portableCache.mu.Unlock()
 
@@ -255,7 +255,7 @@ func TestR13_SyncPortableGet_IdleSWRAndImmediateInvalidation(t *testing.T) {
 	srv.portableCache.mu.Lock()
 	srv.portableCache.entry.freshUntil = time.Now().Add(-2 * time.Minute)
 	srv.portableCache.entry.staleUntil = srv.portableCache.entry.freshUntil.Add(portableExportStaleTTL)
-	srv.portableCache.bgRefreshing = true
+	srv.portableCache.bgRefreshing.Store(true)
 	srv.portableCache.mu.Unlock()
 
 	second, err := srv.getOrBuildPortableExport()

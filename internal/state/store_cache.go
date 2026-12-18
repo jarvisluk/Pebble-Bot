@@ -228,7 +228,7 @@ func clonePortableMetaState(st PortableMetaState) PortableMetaState {
 		Projects:            make(map[string]PortableProjectMeta, len(st.Projects)),
 	}
 	for k, v := range st.Bots {
-		if len(v.Schedules) > 0 {
+		if v.Schedules != nil {
 			v.Schedules = maps.Clone(v.Schedules)
 		}
 		out.Bots[k] = v

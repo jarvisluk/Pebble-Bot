@@ -136,6 +136,9 @@ type HTTPServer struct {
 	liveSyncHeartbeatOverride                           time.Duration
 	liveSyncReapOverride                                time.Duration
 	meshReplayMu                                        sync.Mutex
+	meshReplayLastGen                                   uint64
+	meshReplayInit                                      bool
+	meshReplayWantMedia                                 bool
 	mediaTicketsMu                                      sync.RWMutex
 	mediaTickets                                        map[string]mediaTicket
 	fileTicketsMu                                       sync.RWMutex
@@ -717,6 +720,9 @@ func (s *HTTPServer) Start() error {
 		}()
 		go s.runFleetHeartbeatLoop(s.serverBaseContext())
 		s.ensureAutoSyncLoop()
+		s.scheduleManifestPrewarm()
+		s.schedulePortablePrewarm()
+		s.scheduleClusterStatusPrewarm()
 	}
 	log.Printf("[http] Web UI & API listening on http://%s", s.srv.Addr)
 	err := s.srv.ListenAndServe()

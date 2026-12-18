@@ -380,7 +380,7 @@ func (h *Hub) FlushEventLog(ctx context.Context) error {
 		ctx = context.Background()
 	}
 	h.eventLogMirrorMu.Lock()
-	if !h.eventLogMirrorRunning {
+	if !h.eventLogMirrorRunning || (len(h.eventLogMirrorPending) == 0 && !h.eventLogMirrorInFlight) {
 		h.eventLogMirrorMu.Unlock()
 		return nil
 	}
@@ -476,6 +476,7 @@ func (h *Hub) runEventLogMirrorWorker(done chan struct{}) {
 	)
 	for {
 		h.eventLogMirrorMu.Lock()
+		h.eventLogMirrorInFlight = false
 		for len(h.eventLogMirrorPending) == 0 && !h.eventLogMirrorClosed {
 			h.eventLogMirrorCond.Wait()
 		}
@@ -497,6 +498,7 @@ func (h *Hub) runEventLogMirrorWorker(done chan struct{}) {
 			clear(h.eventLogMirrorPending[rem:])
 			h.eventLogMirrorPending = h.eventLogMirrorPending[:rem]
 		}
+		h.eventLogMirrorInFlight = true
 		h.eventLogMirrorMu.Unlock()
 
 		var curBridge *state.EventLogBridge

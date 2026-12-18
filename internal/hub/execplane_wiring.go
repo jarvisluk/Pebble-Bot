@@ -53,6 +53,9 @@ type hubExecPlaneState struct {
 	localHarnessesCache    []execplane.HarnessCap
 	localHarnessesCacheKey string
 	localHarnessesCachedAt time.Time
+	installedBinsCache     []string
+	installedBinsCacheKey  string
+	installedBinsCachedAt  time.Time
 }
 
 func newHubExecPlaneState() *hubExecPlaneState {
@@ -81,6 +84,7 @@ func (h *Hub) closeExecPlane() {
 	clear(st.meshDeviceCaps)
 	clear(st.taskPlacements)
 	st.taskPlacementOrder, st.localHarnessesCache, st.localHarnessesCacheKey, st.localHarnessesCachedAt = nil, nil, "", time.Time{}
+	st.installedBinsCache, st.installedBinsCacheKey, st.installedBinsCachedAt = nil, "", time.Time{}
 	st.mu.Unlock()
 }
 func (h *Hub) SetLocalHarnessProber(fn func(context.Context) []execplane.HarnessCap) {
@@ -247,13 +251,57 @@ func (h *Hub) probeLocalPeerHarnesses(ctx context.Context) []execplane.HarnessCa
 			out[idx] = execplane.HarnessCap{Kind: runner.Kind(), Label: runner.Label(), Installed: true, AuthStatus: authStatus, AuthDetail: authDetail}
 		}(i, r)
 	}
-	wg.Wait()
-	if probeCtx.Err() == nil {
+	waitDone := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(waitDone)
+	}()
+	select {
+	case <-waitDone:
+		if probeCtx.Err() == nil {
+			st.mu.Lock()
+			st.localHarnessesCache, st.localHarnessesCacheKey, st.localHarnessesCachedAt = append([]execplane.HarnessCap(nil), out...), regKey, time.Now()
+			st.mu.Unlock()
+		}
+		return append([]execplane.HarnessCap(nil), out...)
+	case <-probeCtx.Done():
+		// Respect parent context budget even if an external CLI binary hangs.
+		// Populate the cache in the background once probes finish.
+		go func() {
+			<-waitDone
+			st.mu.Lock()
+			st.localHarnessesCache, st.localHarnessesCacheKey, st.localHarnessesCachedAt = append([]execplane.HarnessCap(nil), out...), regKey, time.Now()
+			st.mu.Unlock()
+		}()
 		st.mu.Lock()
-		st.localHarnessesCache, st.localHarnessesCacheKey, st.localHarnessesCachedAt = append([]execplane.HarnessCap(nil), out...), regKey, time.Now()
+		cached := append([]execplane.HarnessCap(nil), st.localHarnessesCache...)
 		st.mu.Unlock()
+		if len(cached) > 0 {
+			return cached
+		}
+		return nil
 	}
-	return append([]execplane.HarnessCap(nil), out...)
+}
+func (h *Hub) detectInstalledBinsCached(st *hubExecPlaneState) []string {
+	req := h.allDeclaredRequiredBins()
+	if len(req) == 0 {
+		return nil
+	}
+	key := strings.Join(req, "\x00")
+	st.mu.Lock()
+	if st.installedBinsCacheKey == key && !st.installedBinsCachedAt.IsZero() && time.Since(st.installedBinsCachedAt) < localHarnessProbeTTL {
+		cached := append([]string(nil), st.installedBinsCache...)
+		st.mu.Unlock()
+		return cached
+	}
+	st.mu.Unlock()
+	detected := runtimeenv.DetectInstalledBins(req, "")
+	st.mu.Lock()
+	st.installedBinsCache = append([]string(nil), detected...)
+	st.installedBinsCacheKey = key
+	st.installedBinsCachedAt = time.Now()
+	st.mu.Unlock()
+	return detected
 }
 func (h *Hub) inspectLocalPeerCapability(ctx context.Context) execplane.PeerCapability {
 	h.lanesMu.RLock()
@@ -314,7 +362,7 @@ func (h *Hub) inspectLocalPeerCapability(ctx context.Context) execplane.PeerCapa
 	}
 	var installedBins []string
 	if !isClientOnly {
-		installedBins = runtimeenv.DetectInstalledBins(h.allDeclaredRequiredBins(), "")
+		installedBins = h.detectInstalledBinsCached(st)
 	}
 	return execplane.PeerCapability{PeerID: "local", Name: name, IsLocal: true, Online: true, PriorityTier: tier, PriorityWeight: weight, OnBattery: onBattery, ActiveTasks: activeLocal, RTTMs: 0, Harnesses: harnesses, Workspaces: workspaces, HasDesktop: !isClientOnly && (h.localDeskPool != nil || hasDesktopAllow), HasShell: !isClientOnly, HasAgent: !isClientOnly && h.registry != nil, HasEmbedding: !isClientOnly && len(embedModels) > 0, EmbeddingModels: embedModels, EmbeddingWarm: embedWarm, InstalledBins: installedBins}
 }

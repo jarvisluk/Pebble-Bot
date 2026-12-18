@@ -417,6 +417,7 @@ type Hub struct {
 	eventLogMirrorCond                                           *sync.Cond
 	eventLogMirrorPending                                        []eventLogMirrorJob
 	eventLogMirrorRunning                                        bool
+	eventLogMirrorInFlight                                       bool
 	eventLogMirrorClosed                                         bool
 	eventLogMirrorDone                                           chan struct{}
 	durableOwnsLog                                               bool

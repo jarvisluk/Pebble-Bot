@@ -607,13 +607,14 @@ func (h *Hub) getOrReconcilePortableMetaConverted(bots []config.BotConfig, proje
 
 	// Fast-path: if we already hold a verified in-memory base state and every
 	// active bot/schedule/project digest still matches, skip SQLite completely.
+	// Evaluate portableMetaMatchesDigests under RLock so concurrent in-place map
+	// updates in syncSingleBotPortableMetaWithNotify cannot race on Bots/Projects.
 	h.portableMetaMu.RLock()
-	hasBase := h.portableMetaHasBase
-	baseSt := h.portableMetaCached
+	matchesBase := h.portableMetaHasBase && portableMetaMatchesDigests(h.portableMetaCached, botDigests, projDigests)
 	h.portableMetaMu.RUnlock()
 
 	var snap portableMetaConverted
-	if hasBase && portableMetaMatchesDigests(baseSt, botDigests, projDigests) {
+	if matchesBase {
 		h.portableMetaMu.Lock()
 		if h.portableMetaHasBase {
 			h.portableMetaValid = true

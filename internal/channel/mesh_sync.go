@@ -512,6 +512,20 @@ func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID,
 	}
 	s.meshReplayMu.Lock()
 	defer s.meshReplayMu.Unlock()
+	evLog := s.hub.EventLog()
+	ms := s.hub.MeshSync()
+	mediaDir := strings.TrimSpace(s.hub.MediaDir())
+	wantMedia := ms != nil && !peerID.IsZero() && mediaDir != ""
+	var evGen uint64
+	if evLog != nil {
+		evGen = evLog.LocalAppendGen()
+		// Zero-SQLite fast path: when reconciliation received 0 new events and
+		// eventlog.db has had no commits since the last clean replay pass with
+		// the same media mode, all cursors are already caught up.
+		if stats.Received == 0 && s.meshReplayInit && s.meshReplayWantMedia == wantMedia && evGen == s.meshReplayLastGen {
+			return res, nil
+		}
+	}
 	store := s.hub.Store()
 	origMsgCursor, origHasMsgCursor := loadHLCMeta(store, metaKeyEventLogMsgHLC)
 	origTaskCursor, origHasTaskCursor := loadHLCMeta(store, metaKeyEventLogTaskHLC)
@@ -519,14 +533,10 @@ func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID,
 	msgCursor := replayCursorForSync(origMsgCursor, origHasMsgCursor, stats)
 	taskCursor := replayCursorForSync(origTaskCursor, origHasTaskCursor, stats)
 	mediaCursor := replayCursorForSync(origMediaCursor, origHasMediaCursor, stats)
-	evLog := s.hub.EventLog()
 	minCursor := msgCursor
 	if taskCursor.Compare(minCursor) < 0 {
 		minCursor = taskCursor
 	}
-	ms := s.hub.MeshSync()
-	mediaDir := strings.TrimSpace(s.hub.MediaDir())
-	wantMedia := ms != nil && !peerID.IsZero() && mediaDir != ""
 	if wantMedia && mediaCursor.Compare(minCursor) < 0 {
 		minCursor = mediaCursor
 	}
@@ -659,6 +669,11 @@ func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID,
 	}
 	if store != nil && len(metaUpdates) > 0 {
 		_ = store.SetMetaBatch(metaUpdates)
+	}
+	if evLog != nil && mediaRes.Failed == 0 {
+		s.meshReplayLastGen = evGen
+		s.meshReplayInit = true
+		s.meshReplayWantMedia = wantMedia
 	}
 	if res.ReplayedTaskEvents > 0 {
 		s.hub.InvalidateTaskPlacementCache("")

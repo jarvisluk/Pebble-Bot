@@ -19,7 +19,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"cmp"
+	"slices"
 )
 
 type SyncSummary struct {
@@ -69,6 +72,12 @@ type manifestCacheEntry struct {
 	snap       *ManifestSnapshot
 	expiresAt  time.Time
 	staleUntil time.Time
+}
+
+type manifestFastPair struct {
+	projectRoot  string
+	withMedia    manifestCacheEntry
+	withoutMedia manifestCacheEntry
 }
 
 type fileHashCacheEntry struct {
@@ -145,6 +154,7 @@ type Syncer struct {
 	lastAppliedRemotePortableETag map[string]string
 	peerLastPushedPortableHash    map[string]string
 	manifestMu                    sync.RWMutex
+	manifestFast                  atomic.Pointer[manifestFastPair]
 	manifestFlight                map[manifestCacheKey]*manifestFlightCall
 	manifestCache                 map[manifestCacheKey]manifestCacheEntry
 	manifestCacheGen              uint64
@@ -266,12 +276,31 @@ func (s *Syncer) HostID() string {
 // In-memory fileHashCache entries are validated by (size, mtimeUnix) on every
 // lookup, so retaining them avoids redundant SQLite reads and SHA256 re-hashing
 // of unchanged files.
+func (s *Syncer) syncManifestFastLocked(projectRoot string) {
+	if s.manifestCache == nil || projectRoot == "" {
+		s.manifestFast.Store(nil)
+		return
+	}
+	wm := s.manifestCache[manifestCacheKey{projectRoot: projectRoot, includeMedia: true}]
+	wo := s.manifestCache[manifestCacheKey{projectRoot: projectRoot, includeMedia: false}]
+	if wm.snap == nil && wo.snap == nil {
+		s.manifestFast.Store(nil)
+		return
+	}
+	s.manifestFast.Store(&manifestFastPair{
+		projectRoot:  projectRoot,
+		withMedia:    wm,
+		withoutMedia: wo,
+	})
+}
+
 func (s *Syncer) InvalidateManifestCache() {
 	if s == nil {
 		return
 	}
 	s.manifestMu.Lock()
 	s.manifestCache = nil
+	s.manifestFast.Store(nil)
 	s.manifestCacheGen++
 	s.manifestMu.Unlock()
 }
@@ -293,6 +322,80 @@ func (s *Syncer) manifestDirCache() *manifestDirCache {
 	dc = s.dirCache
 	s.manifestMu.Unlock()
 	return dc
+}
+
+// PatchManifestEntry incrementally updates any warm cached ManifestSnapshot for
+// projectRoot with a single known FileEntry write/tombstone (e.g. PUT /api/sync/file)
+// in O(N) memory without wiping the cache or triggering a multi-second recursive
+// filesystem walk. Returns true if at least one cached snapshot was patched.
+func (s *Syncer) PatchManifestEntry(projectRoot string, entry FileEntry) bool {
+	if s == nil || projectRoot == "" || entry.Path == "" {
+		return false
+	}
+	now := time.Now()
+	isMedia := strings.HasPrefix(entry.Path, mediaRelPrefix)
+
+	s.manifestMu.Lock()
+	if s.manifestCache == nil {
+		s.manifestMu.Unlock()
+		return false
+	}
+	freshTTL, staleTTL := s.manifestTTLsLocked()
+	var staleUntil time.Time
+	if staleTTL > 0 {
+		staleUntil = now.Add(freshTTL + staleTTL)
+	}
+	patchedAny := false
+	for _, incMedia := range []bool{true, false} {
+		key := manifestCacheKey{projectRoot: projectRoot, includeMedia: incMedia}
+		ent, ok := s.manifestCache[key]
+		if !ok || ent.snap == nil || ent.snap.Manifest == nil {
+			continue
+		}
+		if !ent.staleUntil.IsZero() && !now.Before(ent.staleUntil) {
+			continue
+		}
+		if isMedia && !incMedia {
+			patchedAny = true
+			continue
+		}
+		src := ent.snap.Manifest
+		idx, found := slices.BinarySearchFunc(src.Files, entry.Path, func(a FileEntry, target string) int {
+			return cmp.Compare(a.Path, target)
+		})
+		var nextFiles []FileEntry
+		if found {
+			nextFiles = make([]FileEntry, len(src.Files))
+			copy(nextFiles, src.Files)
+			nextFiles[idx] = entry
+		} else {
+			nextFiles = make([]FileEntry, len(src.Files)+1)
+			copy(nextFiles[:idx], src.Files[:idx])
+			nextFiles[idx] = entry
+			copy(nextFiles[idx+1:], src.Files[idx:])
+		}
+		nextSnap := NewManifestSnapshot(&Manifest{
+			HostID:      src.HostID,
+			GeneratedAt: now.UTC().Format(time.RFC3339),
+			Files:       nextFiles,
+		})
+		s.manifestCache[key] = manifestCacheEntry{
+			snap:       nextSnap,
+			expiresAt:  now.Add(freshTTL),
+			staleUntil: staleUntil,
+		}
+		patchedAny = true
+	}
+	if patchedAny {
+		s.manifestCacheGen++
+		s.syncManifestFastLocked(projectRoot)
+	}
+	s.manifestMu.Unlock()
+
+	if patchedAny && !entry.Deleted && entry.SHA256 != "" {
+		s.storeFileHash(entry.Path, entry.Size, entry.ModTimeUnix, entry.SHA256)
+	}
+	return patchedAny
 }
 
 func (s *Syncer) manifestTTLsLocked() (freshTTL, staleTTL time.Duration) {
@@ -440,6 +543,7 @@ func (s *Syncer) finishManifestFlight(
 			expiresAt:  doneAt.Add(freshTTL),
 			staleUntil: staleUntil,
 		}
+		s.syncManifestFastLocked(projectRoot)
 		shouldSeed = true
 	}
 	s.manifestMu.Unlock()
@@ -481,7 +585,24 @@ func (s *Syncer) BuildManifestSnapshotCoalesced(projectRoot string, store *state
 	key := manifestCacheKey{projectRoot: projectRoot, includeMedia: includeMedia}
 	now := time.Now()
 
-	// Lock-free-for-readers fast path under RLock.
+	// Lock-free atomic fast path for steady-state warm & SWR hits.
+	if pair := s.manifestFast.Load(); pair != nil && pair.projectRoot == projectRoot {
+		cached := pair.withoutMedia
+		if includeMedia {
+			cached = pair.withMedia
+		}
+		if cached.snap != nil {
+			if now.Before(cached.expiresAt) {
+				return cached.snap, nil
+			}
+			if !cached.staleUntil.IsZero() && now.Before(cached.staleUntil) {
+				s.triggerManifestRefreshAsync(key, projectRoot, store, includeMedia)
+				return cached.snap, nil
+			}
+		}
+	}
+
+	// Fallback RLock path (e.g. secondary projectRoot).
 	s.manifestMu.RLock()
 	if cached, ok := s.manifestCache[key]; ok && cached.snap != nil {
 		if now.Before(cached.expiresAt) {
@@ -525,6 +646,7 @@ func (s *Syncer) BuildManifestSnapshotCoalesced(projectRoot string, store *state
 					expiresAt:  mediaCached.expiresAt,
 					staleUntil: mediaCached.staleUntil,
 				}
+				s.syncManifestFastLocked(projectRoot)
 				s.manifestMu.Unlock()
 				if staleOK {
 					s.triggerManifestRefreshAsync(mediaKey, projectRoot, store, true)

@@ -581,6 +581,60 @@ func (h *Hub) Status(botID string) ([]BotStatus, error) {
 	}
 	return out, nil
 }
+
+// BusyBotSnapshot holds the lightweight in-memory fields of a currently busy
+// bot without querying SQLite for task counts or sessions.
+type BusyBotSnapshot struct {
+	ID            string
+	Name          string
+	Avatar        string
+	Color         string
+	DesktopTarget string
+}
+
+// BusyBotsSnapshot returns currently busy bots directly from memory under
+// lanesMu.RLock without touching SQLite.
+func (h *Hub) BusyBotsSnapshot() []BusyBotSnapshot {
+	if h == nil {
+		return nil
+	}
+	type candidate struct {
+		snap BusyBotSnapshot
+		busy bool
+	}
+	h.lanesMu.RLock()
+	candidates := make([]candidate, 0, len(h.order))
+	for _, id := range h.order {
+		lane := h.lanes[id]
+		if lane == nil {
+			continue
+		}
+		candidates = append(candidates, candidate{
+			snap: BusyBotSnapshot{
+				ID:            lane.bot.ID,
+				Name:          lane.bot.Name,
+				Avatar:        lane.bot.Avatar,
+				Color:         lane.bot.Color,
+				DesktopTarget: lane.bot.DesktopTarget,
+			},
+			busy: lane.busy.Load(),
+		})
+	}
+	h.lanesMu.RUnlock()
+	var out []BusyBotSnapshot
+	for _, c := range candidates {
+		busy := c.busy
+		if !busy {
+			if remote, ok := h.lookupRemoteBotLive(c.snap.ID); ok && remote.Busy {
+				busy = true
+			}
+		}
+		if busy {
+			out = append(out, c.snap)
+		}
+	}
+	return out
+}
 func (h *Hub) GetBotDetail(botID string) (*BotDetail, error) {
 	sts, err := h.Status(botID)
 	if err != nil {

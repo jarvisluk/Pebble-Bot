@@ -975,8 +975,11 @@ func (s *HTTPServer) collectClusterStatusFastState(rt *cluster.FleetRuntime) clu
 	f.configuredPeers = s.configuredPeerHosts()
 	f.nodesList = s.nodes().List()
 
-	// Hash topology (configured peers + nodes + live mesh connections) so any
-	// join/leave/connect/disconnect triggers an immediate store/mesh refresh.
+	// Hash topology (configured peers + node IDs/connectivity + live mesh connections)
+	// so any join/leave/connect/disconnect triggers an immediate store/mesh refresh.
+	// Volatile node telemetry (RTTMs, ActiveTaskCount, OnBattery, etc.) is hashed
+	// into stateHash only so routine ping fluctuations never invalidate slowSnap or
+	// trigger synchronous SQLite/OS re-probes.
 	th := fnvOffset64
 	th.writeInt(len(f.configuredPeers))
 	for _, p := range f.configuredPeers {
@@ -991,16 +994,6 @@ func (s *HTTPServer) collectClusterStatusFastState(rt *cluster.FleetRuntime) clu
 	for _, n := range f.nodesList {
 		th.writeString(n.ID)
 		th.writeBool(n.Connected)
-		th.writeString(n.Name)
-		th.writeString(n.Version)
-		th.writeString(n.PriorityTier)
-		th.writeInt(n.PriorityWeight)
-		th.writeBool(n.OnBattery)
-		th.writeInt(n.ActiveTaskCount)
-		th.writeInt(n.RTTMs)
-		th.writeString(n.MaxPermissionMode)
-		th.writeInt(len(n.Workspaces))
-		th.writeInt(len(n.Permissions))
 	}
 	if s.hub != nil {
 		if mn := s.hub.MeshNode(); mn != nil {
@@ -1020,10 +1013,22 @@ func (s *HTTPServer) collectClusterStatusFastState(rt *cluster.FleetRuntime) clu
 	}
 	f.topoHash = uint64(th)
 
-	// Hash full fast state (topology + role/settings/schedule/peer observations).
+	// Hash full fast state (topology + volatile node telemetry + role/settings/schedule/peer observations).
 	sh := fnvOffset64
 	sh.writeUint64(f.topoHash)
 	sh.writeUint64(rt.StatusCache().Version())
+	for _, n := range f.nodesList {
+		sh.writeString(n.Name)
+		sh.writeString(n.Version)
+		sh.writeString(n.PriorityTier)
+		sh.writeInt(n.PriorityWeight)
+		sh.writeBool(n.OnBattery)
+		sh.writeInt(n.ActiveTaskCount)
+		sh.writeInt(n.RTTMs)
+		sh.writeString(n.MaxPermissionMode)
+		sh.writeInt(len(n.Workspaces))
+		sh.writeInt(len(n.Permissions))
+	}
 	sh.writeString(f.selfHostID)
 	sh.writeString(f.hostDisplay)
 	sh.writeString(string(f.roleState))
@@ -1090,17 +1095,12 @@ func (s *HTTPServer) collectClusterBotsByDevice(selfHostID string) map[string][]
 	if s.hub == nil {
 		return botsByDevice
 	}
-	if bots, err := s.hub.Status(""); err == nil {
-		for _, b := range bots {
-			if !b.Busy {
-				continue
-			}
-			target := strings.TrimSpace(b.DesktopTarget)
-			if target == "" || target == "local" {
-				target = selfHostID
-			}
-			botsByDevice[target] = append(botsByDevice[target], clusterBotBadge{ID: b.ID, Name: b.Name, Avatar: b.Avatar, Color: b.Color})
+	for _, b := range s.hub.BusyBotsSnapshot() {
+		target := strings.TrimSpace(b.DesktopTarget)
+		if target == "" || target == "local" {
+			target = selfHostID
 		}
+		botsByDevice[target] = append(botsByDevice[target], clusterBotBadge{ID: b.ID, Name: b.Name, Avatar: b.Avatar, Color: b.Color})
 	}
 	return botsByDevice
 }
@@ -1146,13 +1146,32 @@ func (s *HTTPServer) collectClusterSlowSnapshot(baseCtx context.Context, selfHos
 	ctx, cancel := context.WithTimeout(baseCtx, clusterStatusSlowTimeout)
 	defer cancel()
 
-	snap := &clusterSlowSnapshot{}
+	var (
+		snapMu        sync.Mutex
+		localCap      execplane.PeerCapability
+		capsByPeerID  map[string]execplane.PeerCapability
+		extraMeshCaps []execplane.PeerCapability
+		localWS       []cluster.PeerWorkspace
+		botsByDevice  map[string][]clusterBotBadge
+		mobiles       []clusterMobileView
+		conflicts     []state.SyncConflict
+		meshSt        hub.MeshStatus
+		lastSync      *syncer.SyncSummary
+		lastSyncAt    string
+		gotCaps       bool
+		gotWS         bool
+		gotBots       bool
+		gotStore      bool
+	)
 	var wg sync.WaitGroup
 
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		snap.localCap, snap.capsByPeerID, snap.extraMeshCaps = s.collectPeerCapsForStatus(ctx)
+		lc, cbp, emc := s.collectPeerCapsForStatus(ctx)
+		snapMu.Lock()
+		localCap, capsByPeerID, extraMeshCaps, gotCaps = lc, cbp, emc, true
+		snapMu.Unlock()
 	}()
 
 	wg.Add(1)
@@ -1165,26 +1184,88 @@ func (s *HTTPServer) collectClusterSlowSnapshot(baseCtx context.Context, selfHos
 		defer wsCancel()
 		ws := s.hub.SnapshotLocalProjectWorkspaces(wsCtx)
 		if wsCtx.Err() != nil && len(ws) == 0 && prev != nil && len(prev.localWorkspaces) > 0 {
-			snap.localWorkspaces = prev.localWorkspaces
-			return
+			ws = prev.localWorkspaces
 		}
-		snap.localWorkspaces = ws
+		snapMu.Lock()
+		localWS, gotWS = ws, true
+		snapMu.Unlock()
 	}()
 
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		snap.botsByDevice = s.collectClusterBotsByDevice(selfHostID)
+		bd := s.collectClusterBotsByDevice(selfHostID)
+		snapMu.Lock()
+		botsByDevice, gotBots = bd, true
+		snapMu.Unlock()
 	}()
 
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		snap.mobiles, snap.conflicts, snap.mesh, snap.lastSync, snap.lastSyncAt = s.collectClusterStoreAndMesh(activeHostID)
+		m, cf, ms, ls, lsa := s.collectClusterStoreAndMesh(activeHostID)
+		snapMu.Lock()
+		mobiles, conflicts, meshSt, lastSync, lastSyncAt, gotStore = m, cf, ms, ls, lsa, true
+		snapMu.Unlock()
 	}()
 
-	wg.Wait()
+	doneCh := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(doneCh)
+	}()
+	select {
+	case <-doneCh:
+	case <-ctx.Done():
+	}
+
+	snap := &clusterSlowSnapshot{}
+	snapMu.Lock()
+	if gotCaps {
+		snap.localCap, snap.capsByPeerID, snap.extraMeshCaps = localCap, capsByPeerID, extraMeshCaps
+	} else if prev != nil {
+		snap.localCap, snap.capsByPeerID, snap.extraMeshCaps = prev.localCap, prev.capsByPeerID, prev.extraMeshCaps
+	}
+	if gotWS {
+		snap.localWorkspaces = localWS
+	} else if prev != nil {
+		snap.localWorkspaces = prev.localWorkspaces
+	}
+	if gotBots {
+		snap.botsByDevice = botsByDevice
+	} else if prev != nil {
+		snap.botsByDevice = prev.botsByDevice
+	}
+	if gotStore {
+		snap.mobiles, snap.conflicts, snap.mesh, snap.lastSync, snap.lastSyncAt = mobiles, conflicts, meshSt, lastSync, lastSyncAt
+	} else if prev != nil {
+		snap.mobiles, snap.conflicts, snap.mesh, snap.lastSync, snap.lastSyncAt = prev.mobiles, prev.conflicts, prev.mesh, prev.lastSync, prev.lastSyncAt
+	}
+	snapMu.Unlock()
 	return snap
+}
+
+// scheduleClusterStatusPrewarm triggers a non-blocking background warm-up of
+// FleetRuntime's StatusCache so the first GET /api/cluster/status hits a warm
+// lock-free snapshot instead of stalling on cold OS/git/harness probes.
+func (s *HTTPServer) scheduleClusterStatusPrewarm() {
+	if s == nil || s.hub == nil {
+		return
+	}
+	baseCtx := s.serverBaseContext()
+	if baseCtx.Err() != nil {
+		return
+	}
+	rt := s.fleetRuntime()
+	cache := rt.StatusCache()
+	fast := s.collectClusterStatusFastState(rt)
+	cache.TriggerAsyncFullRefresh(baseCtx, fast.topoHash, func(prev any) any {
+		var prevSnap *clusterSlowSnapshot
+		if prev != nil {
+			prevSnap, _ = prev.(*clusterSlowSnapshot)
+		}
+		return s.collectClusterSlowSnapshot(baseCtx, fast.selfHostID, fast.activeHostID, prevSnap)
+	})
 }
 
 func (s *HTTPServer) collectClusterStorePart(selfHostID, activeHostID string, prev *clusterSlowSnapshot) *clusterSlowSnapshot {
