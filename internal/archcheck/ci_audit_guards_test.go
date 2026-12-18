@@ -20,9 +20,6 @@ var (
 	// implementations must reuse pebble-kit or these wrappers rather than duplicating APIs.
 	allowedMediaEngineWrapperPaths = map[string]bool{
 		"apps/apple/Pebble/H264StreamView.swift": true,
-		"internal/desktop/audio_darwin.m":        true,
-		"internal/desktop/sck_darwin.m":          true,
-		"internal/desktop/sck_darwin_test.go":    true,
 	}
 )
 
@@ -171,11 +168,6 @@ var preexistingTestSleepAllowlist = map[string]int{
 	"internal/channel/tailcat_test.go":                1,
 	"internal/cli/cmd_health_test.go":                 1,
 	"internal/cli/serve_drain_test.go":                3,
-	"internal/desktop/bothost_test.go":                1,
-	"internal/desktop/desktop_test.go":                2,
-	"internal/desktop/rust_bridge_test.go":            2,
-	"internal/desktop/sck_darwin_test.go":             2,
-	"internal/desktop/stream_hub_test.go":             5,
 	"internal/desktophost/host_test.go":               2,
 	"internal/harness/claude_test.go":                 1,
 	"internal/harness/codex_test.go":                  3,
@@ -379,29 +371,37 @@ func TestFlaky(t *testing.T) {
 func TestPebbleKitDesktopSyncHeaders(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
-	syncedFiles := []string{
-		"internal/desktop/sck_darwin.h",
-		"internal/desktop/sck_darwin.m",
-		"internal/desktop/sck_darwin.go",
-		"internal/desktop/sck_other.go",
-		"internal/desktop/fallback.go",
+	desktopDir := filepath.Join(root, "internal", "desktop")
+	aliasPath := filepath.Join(desktopDir, "kit_alias.go")
+
+	raw, err := os.ReadFile(aliasPath)
+	if err != nil {
+		t.Fatalf("internal/desktop/kit_alias.go read error: %v", err)
 	}
-	var violations []string
-	for _, rel := range syncedFiles {
-		raw, err := os.ReadFile(filepath.Join(root, rel))
-		if err != nil {
-			violations = append(violations, fmt.Sprintf("%s: read error: %v", rel, err))
+	if !strings.Contains(string(raw), `"github.com/jarvisluk/pebble-kit/desktop"`) {
+		t.Fatalf("internal/desktop/kit_alias.go must import \"github.com/jarvisluk/pebble-kit/desktop\"")
+	}
+
+	entries, err := os.ReadDir(desktopDir)
+	if err != nil {
+		t.Fatalf("read internal/desktop dir: %v", err)
+	}
+	var legacy []string
+	for _, entry := range entries {
+		if entry.IsDir() {
 			continue
 		}
-		head := string(raw)
-		if len(head) > 512 {
-			head = head[:512]
+		name := entry.Name()
+		if name == "kit_alias.go" || strings.HasSuffix(name, "_test.go") {
+			continue
 		}
-		if !strings.Contains(head, "GENERATED FROM pebble-kit/desktop/") {
-			violations = append(violations, fmt.Sprintf("%s is missing `// GENERATED FROM pebble-kit/desktop/...` header; edit pebble-kit first and run pebble-kit/scripts/sync-desktop.sh", rel))
+		ext := filepath.Ext(name)
+		if ext == ".go" || ext == ".h" || ext == ".m" {
+			legacy = append(legacy, filepath.ToSlash(filepath.Join("internal/desktop", name)))
 		}
 	}
-	if len(violations) > 0 {
-		t.Fatalf("pebble-kit desktop SSOT sync guard failed:\n%s", strings.Join(violations, "\n"))
+	if len(legacy) > 0 {
+		sort.Strings(legacy)
+		t.Fatalf("legacy copied mirrors remain in internal/desktop (must reuse github.com/jarvisluk/pebble-kit/desktop via kit_alias.go):\n%s", strings.Join(legacy, "\n"))
 	}
 }
