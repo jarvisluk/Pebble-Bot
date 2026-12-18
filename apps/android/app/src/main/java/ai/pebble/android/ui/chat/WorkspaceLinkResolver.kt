@@ -1,5 +1,5 @@
 package ai.pebble.android.ui.chat
-import androidx.compose.runtime.compositionLocalOf; import java.net.URLDecoder
+import androidx.compose.runtime.compositionLocalOf
 enum class MarkdownHrefKind {
     EXTERNAL,
     FILE,
@@ -13,7 +13,12 @@ sealed class ResolvedWorkspaceLink {
 data class MarkdownMessageContext(val role: String? = null, val originHost: String? = null)
 val LocalMarkdownFileLinkHandler = compositionLocalOf<((String) -> Unit)?> { null }; val LocalMarkdownMessageContext = compositionLocalOf { MarkdownMessageContext() }; val LocalMarkdownLoopbackLinkHandler = compositionLocalOf<((String, MarkdownMessageContext) -> Unit)?> { null }
 object WorkspaceLinkResolver {
-    private val percentEncodedRegex = Regex("(?:%[0-9a-fA-F]{2})+")
+    private fun hexNibble(c: Char): Int = when (c) {
+        in '0'..'9' -> c - '0'
+        in 'a'..'f' -> c - 'a' + 10
+        in 'A'..'F' -> c - 'A' + 10
+        else -> -1
+    }
     fun classifyHref(rawUrl: String, allowMailto: Boolean = true): MarkdownHrefKind {
         var start = 0
         var end = rawUrl.length
@@ -151,9 +156,49 @@ object WorkspaceLinkResolver {
         }
         return if (end == s.length) s else s.substring(0, end)
     }
-    private fun safePercentDecode(s: String): String {
-        if (s.indexOf('%') < 0) return s
-        return percentEncodedRegex.replace(s) { m -> runCatching { URLDecoder.decode(m.value, "UTF-8") }.getOrDefault(m.value) }
+    internal fun safePercentDecode(s: String): String {
+        val firstPct = s.indexOf('%')
+        if (firstPct < 0) return s
+        val len = s.length
+        var sb: StringBuilder? = null
+        var copyFrom = 0
+        var i = firstPct
+        while (i < len) {
+            if (s[i] == '%' && i + 2 < len) {
+                val hi0 = hexNibble(s[i + 1])
+                val lo0 = hexNibble(s[i + 2])
+                if (hi0 >= 0 && lo0 >= 0) {
+                    var runEnd = i + 3
+                    var count = 1
+                    while (runEnd + 2 < len && s[runEnd] == '%' && hexNibble(s[runEnd + 1]) >= 0 && hexNibble(s[runEnd + 2]) >= 0) {
+                        runEnd += 3
+                        count += 1
+                    }
+                    val out = sb ?: StringBuilder(len).also { sb = it }
+                    if (i > copyFrom) out.append(s, copyFrom, i)
+                    if (count == 1 && ((hi0 shl 4) or lo0) < 0x80) {
+                        out.append(((hi0 shl 4) or lo0).toChar())
+                    } else {
+                        val bytes = ByteArray(count)
+                        var bi = 0
+                        var p = i
+                        while (bi < count) {
+                            bytes[bi] = ((hexNibble(s[p + 1]) shl 4) or hexNibble(s[p + 2])).toByte()
+                            bi += 1
+                            p += 3
+                        }
+                        out.append(String(bytes, Charsets.UTF_8))
+                    }
+                    i = runEnd
+                    copyFrom = runEnd
+                    continue
+                }
+            }
+            i += 1
+        }
+        val out = sb ?: return s
+        if (copyFrom < len) out.append(s, copyFrom, len)
+        return out.toString()
     }
     private fun normalizeSlashes(p: String): String {
         val len = p.length

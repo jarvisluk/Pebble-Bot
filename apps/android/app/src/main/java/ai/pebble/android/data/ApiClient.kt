@@ -39,15 +39,33 @@ fun encodeURIComponent(s: String): String {
         } else {
             val cp = Character.codePointAt(s, i)
             val charCount = Character.charCount(cp)
-            val bytes = s.substring(i, i + charCount).toByteArray(Charsets.UTF_8)
-            for (raw in bytes) {
-                val b = raw.toInt() and 0xFF
-                sb.append('%').append(HEX_UPPER[b ushr 4]).append(HEX_UPPER[b and 0x0F])
+            when {
+                cp <= 0x7FF -> {
+                    appendPercentByte(sb, 0xC0 or (cp ushr 6))
+                    appendPercentByte(sb, 0x80 or (cp and 0x3F))
+                }
+                cp in 0xD800..0xDFFF -> {
+                    appendPercentByte(sb, 0x3F)
+                }
+                cp <= 0xFFFF -> {
+                    appendPercentByte(sb, 0xE0 or (cp ushr 12))
+                    appendPercentByte(sb, 0x80 or ((cp ushr 6) and 0x3F))
+                    appendPercentByte(sb, 0x80 or (cp and 0x3F))
+                }
+                else -> {
+                    appendPercentByte(sb, 0xF0 or (cp ushr 18))
+                    appendPercentByte(sb, 0x80 or ((cp ushr 12) and 0x3F))
+                    appendPercentByte(sb, 0x80 or ((cp ushr 6) and 0x3F))
+                    appendPercentByte(sb, 0x80 or (cp and 0x3F))
+                }
             }
             i += charCount
         }
     }
     return sb.toString()
+}
+private fun appendPercentByte(sb: StringBuilder, b: Int) {
+    sb.append('%').append(HEX_UPPER[(b ushr 4) and 0x0F]).append(HEX_UPPER[b and 0x0F])
 }
 internal fun bytesToHexLower(bytes: ByteArray): String {
     val chars = CharArray(bytes.size * 2)
@@ -58,16 +76,63 @@ internal fun bytesToHexLower(bytes: ByteArray): String {
     }
     return String(chars)
 }
-private val LINE_BREAK_RE = Regex("[\\r\\n]+")
-private val HTTP_PROTO_RE = Regex("^https?://", RegexOption.IGNORE_CASE)
 private val SAFE_FILENAME_RE = Regex("[^a-zA-Z0-9._-]")
+private fun stripLineBreaks(s: String): String {
+    val trimmed = s.trim()
+    val len = trimmed.length
+    var firstBr = -1
+    for (i in 0 until len) {
+        val c = trimmed[i]
+        if (c == '\r' || c == '\n') { firstBr = i; break }
+    }
+    if (firstBr < 0) return trimmed
+    val sb = StringBuilder(len - 1)
+    if (firstBr > 0) sb.append(trimmed, 0, firstBr)
+    for (i in firstBr + 1 until len) {
+        val c = trimmed[i]
+        if (c != '\r' && c != '\n') sb.append(c)
+    }
+    return sb.toString()
+}
+private fun hasHttpProtocol(s: String): Boolean =
+    (s.length >= 7 && s.regionMatches(0, "http://", 0, 7, ignoreCase = true)) ||
+        (s.length >= 8 && s.regionMatches(0, "https://", 0, 8, ignoreCase = true))
 data class NormalizedAddress(val cleanAddress: String, val token: String, val isTailcat: Boolean, val isTailscale: Boolean, val isMesh: Boolean = false, val isInvite: Boolean = false)
 fun normalizeAddress(raw: String): NormalizedAddress {
-    val trimmed = raw.trim().replace(LINE_BREAK_RE, ""); val lowerRaw = trimmed.lowercase(); if (lowerRaw.startsWith("pebble://join") || lowerRaw.startsWith("bothub://join")) { return NormalizedAddress(cleanAddress = trimmed, token = "", isTailcat = false, isTailscale = false, isMesh = false, isInvite = true) }; var base = trimmed; var token = ""; val hashIdx = trimmed.indexOf('#')
-    if (hashIdx >= 0) { base = trimmed.substring(0, hashIdx); val frag = trimmed.substring(hashIdx + 1); for (part in frag.split('&')) { val eq = part.indexOf('='); val kRaw = if (eq >= 0) part.substring(0, eq) else part; val vRaw = if (eq >= 0) part.substring(eq + 1) else ""; val k = runCatching { URLDecoder.decode(kRaw, "UTF-8") }.getOrDefault(kRaw); if (k == "token") { token = runCatching { URLDecoder.decode(vRaw.replace("+", "%20"), "UTF-8") }.getOrDefault(vRaw).trim(); break } } }
-    val s = base.trim(); val lower = s.lowercase(); if (lower.startsWith("mesh://")) { return NormalizedAddress(cleanAddress = s, token = token, isTailcat = false, isTailscale = false, isMesh = true) }; if (lower.startsWith("tailcat://")) { return NormalizedAddress(cleanAddress = s, token = token, isTailcat = true, isTailscale = false) }; if (lower.startsWith("tailscale://")) { return NormalizedAddress(cleanAddress = s, token = token, isTailcat = false, isTailscale = true) }; if (s.isEmpty()) { return NormalizedAddress(cleanAddress = "", token = token, isTailcat = false, isTailscale = false) }; val hasProto = HTTP_PROTO_RE.containsMatchIn(s); var withProto = if (hasProto) s else "http://$s"; withProto = withProto.trimEnd('/'); return NormalizedAddress(cleanAddress = withProto, token = token, isTailcat = false, isTailscale = false)
+    val trimmed = stripLineBreaks(raw)
+    if ((trimmed.length >= 13 && trimmed.regionMatches(0, "pebble://join", 0, 13, ignoreCase = true)) ||
+        (trimmed.length >= 13 && trimmed.regionMatches(0, "bothub://join", 0, 13, ignoreCase = true))
+    ) {
+        return NormalizedAddress(cleanAddress = trimmed, token = "", isTailcat = false, isTailscale = false, isMesh = false, isInvite = true)
+    }
+    var base = trimmed; var token = ""; val hashIdx = trimmed.indexOf('#')
+    if (hashIdx >= 0) {
+        base = trimmed.substring(0, hashIdx)
+        val n = trimmed.length
+        var partStart = hashIdx + 1
+        while (partStart <= n) {
+            val ampIdx = trimmed.indexOf('&', partStart)
+            val partEnd = if (ampIdx >= 0) ampIdx else n
+            val eqIdx = trimmed.indexOf('=', partStart).let { if (it in partStart until partEnd) it else -1 }
+            val kRaw = if (eqIdx >= 0) trimmed.substring(partStart, eqIdx) else trimmed.substring(partStart, partEnd)
+            val k = if (kRaw == "token" || (kRaw.indexOf('%') < 0 && kRaw.indexOf('+') < 0)) kRaw else runCatching { URLDecoder.decode(kRaw, "UTF-8") }.getOrDefault(kRaw)
+            if (k == "token") {
+                val vRaw = if (eqIdx >= 0) trimmed.substring(eqIdx + 1, partEnd) else ""
+                token = if (vRaw.indexOf('%') < 0 && vRaw.indexOf('+') < 0) vRaw.trim() else runCatching { URLDecoder.decode(vRaw.replace("+", "%20"), "UTF-8") }.getOrDefault(vRaw).trim()
+                break
+            }
+            if (ampIdx < 0) break
+            partStart = ampIdx + 1
+        }
+    }
+    val s = base.trim()
+    if (s.length >= 7 && s.regionMatches(0, "mesh://", 0, 7, ignoreCase = true)) { return NormalizedAddress(cleanAddress = s, token = token, isTailcat = false, isTailscale = false, isMesh = true) }
+    if (s.length >= 10 && s.regionMatches(0, "tailcat://", 0, 10, ignoreCase = true)) { return NormalizedAddress(cleanAddress = s, token = token, isTailcat = true, isTailscale = false) }
+    if (s.length >= 12 && s.regionMatches(0, "tailscale://", 0, 12, ignoreCase = true)) { return NormalizedAddress(cleanAddress = s, token = token, isTailcat = false, isTailscale = true) }
+    if (s.isEmpty()) { return NormalizedAddress(cleanAddress = "", token = token, isTailcat = false, isTailscale = false) }
+    var withProto = if (hasHttpProtocol(s)) s else "http://$s"; withProto = withProto.trimEnd('/'); return NormalizedAddress(cleanAddress = withProto, token = token, isTailcat = false, isTailscale = false)
 }
-fun stripLinkFragment(raw: String): String { val trimmed = raw.trim().replace(LINE_BREAK_RE, ""); val hashIdx = trimmed.indexOf('#'); return (if (hashIdx >= 0) trimmed.substring(0, hashIdx) else trimmed).trim() }
+fun stripLinkFragment(raw: String): String { val trimmed = stripLineBreaks(raw); val hashIdx = trimmed.indexOf('#'); return (if (hashIdx >= 0) trimmed.substring(0, hashIdx) else trimmed).trim() }
 fun maskedPairingLink(baseLink: String): String { val base = stripLinkFragment(baseLink); return if (base.isEmpty()) "" else "$base#token=••••••••" }
 fun buildPairingLink(baseLink: String, token: String): String? { val base = stripLinkFragment(baseLink); val tok = token.trim(); if (base.isEmpty() || tok.isEmpty()) return null; return "$base#token=${encodeURIComponent(tok)}" }
 private fun isValidDnsLabelRange(host: String, start: Int, end: Int): Boolean {

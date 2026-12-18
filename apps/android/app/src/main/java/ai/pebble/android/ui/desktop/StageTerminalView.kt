@@ -201,6 +201,280 @@ private fun decodeJsString(raw: String?): String = runCatching {
     }
 }.getOrDefault("")
 
+internal const val TERMINAL_CLEAR_JSON = "{\"type\":\"clear\"}"
+
+internal fun buildTerminalInputJson(data: String): String = buildString(data.length + 32) {
+    append("{\"type\":\"input\",\"data\":")
+    appendJsonQuoted(this, data)
+    append('}')
+}
+
+internal fun buildTerminalResizeJson(cols: Int, rows: Int): String =
+    "{\"type\":\"resize\",\"cols\":$cols,\"rows\":$rows}"
+
+internal sealed interface TerminalWsMessage {
+    data class Output(val data: String) : TerminalWsMessage
+    data class Exit(val exitCode: Int) : TerminalWsMessage
+}
+
+internal sealed interface TerminalJsBridgeMessage {
+    data class Ready(val cols: Int, val rows: Int) : TerminalJsBridgeMessage
+    data class Input(val data: String) : TerminalJsBridgeMessage
+    data class Resize(val cols: Int, val rows: Int) : TerminalJsBridgeMessage
+    data object PasteRequest : TerminalJsBridgeMessage
+    data class Copy(val data: String) : TerminalJsBridgeMessage
+}
+
+private fun skipJsonWs(s: String, start: Int): Int {
+    var i = start
+    val n = s.length
+    while (i < n) {
+        val c = s[i]
+        if (c != ' ' && c != '\t' && c != '\r' && c != '\n') break
+        i += 1
+    }
+    return i
+}
+
+private fun readJsonStringEnd(s: String, openQuoteIdx: Int): Int {
+    val n = s.length
+    var i = openQuoteIdx + 1
+    while (i < n) {
+        val c = s[i]
+        if (c == '"') return i
+        if (c == '\\') {
+            i += 2
+            continue
+        }
+        i += 1
+    }
+    return -1
+}
+
+private fun decodeJsonStringRange(s: String, openQuoteIdx: Int, closeQuoteIdx: Int): String {
+    var firstSlash = -1
+    var i = openQuoteIdx + 1
+    while (i < closeQuoteIdx) {
+        if (s[i] == '\\') {
+            firstSlash = i
+            break
+        }
+        i += 1
+    }
+    if (firstSlash < 0) return s.substring(openQuoteIdx + 1, closeQuoteIdx)
+    val sb = StringBuilder(closeQuoteIdx - openQuoteIdx - 1)
+    if (firstSlash > openQuoteIdx + 1) sb.append(s, openQuoteIdx + 1, firstSlash)
+    var k = firstSlash
+    while (k < closeQuoteIdx) {
+        val c = s[k]
+        if (c == '\\' && k + 1 < closeQuoteIdx) {
+            when (val esc = s[k + 1]) {
+                '"' -> { sb.append('"'); k += 2 }
+                '\\' -> { sb.append('\\'); k += 2 }
+                '/' -> { sb.append('/'); k += 2 }
+                'b' -> { sb.append('\b'); k += 2 }
+                'f' -> { sb.append('\u000C'); k += 2 }
+                'n' -> { sb.append('\n'); k += 2 }
+                'r' -> { sb.append('\r'); k += 2 }
+                't' -> { sb.append('\t'); k += 2 }
+                'u' -> {
+                    if (k + 5 < closeQuoteIdx) {
+                        var code = 0
+                        var ok = true
+                        for (d in 2..5) {
+                            val ch = s[k + d]
+                            val nib = when (ch) {
+                                in '0'..'9' -> ch - '0'
+                                in 'a'..'f' -> ch - 'a' + 10
+                                in 'A'..'F' -> ch - 'A' + 10
+                                else -> { ok = false; 0 }
+                            }
+                            if (!ok) break
+                            code = (code shl 4) or nib
+                        }
+                        if (ok) {
+                            sb.append(code.toChar())
+                            k += 6
+                        } else {
+                            sb.append(esc)
+                            k += 2
+                        }
+                    } else {
+                        sb.append(esc)
+                        k += 2
+                    }
+                }
+                else -> { sb.append(esc); k += 2 }
+            }
+        } else {
+            sb.append(c)
+            k += 1
+        }
+    }
+    return sb.toString()
+}
+
+private fun skipJsonValue(s: String, start: Int): Int {
+    val n = s.length
+    val i = skipJsonWs(s, start)
+    if (i >= n) return -1
+    return when (s[i]) {
+        '"' -> {
+            val end = readJsonStringEnd(s, i)
+            if (end < 0) -1 else end + 1
+        }
+        '{', '[' -> {
+            var depth = 0
+            var k = i
+            while (k < n) {
+                when (s[k]) {
+                    '"' -> {
+                        val end = readJsonStringEnd(s, k)
+                        if (end < 0) return -1
+                        k = end + 1
+                        continue
+                    }
+                    '{', '[' -> depth += 1
+                    '}', ']' -> {
+                        depth -= 1
+                        if (depth == 0) return k + 1
+                    }
+                }
+                k += 1
+            }
+            -1
+        }
+        else -> {
+            var k = i
+            while (k < n) {
+                val c = s[k]
+                if (c == ',' || c == '}' || c == ']' || c == ' ' || c == '\t' || c == '\r' || c == '\n') break
+                k += 1
+            }
+            if (k == i) -1 else k
+        }
+    }
+}
+
+private fun parseJsonIntOrNull(s: String, start: Int, end: Int): Int? {
+    if (start >= end) return null
+    var i = start
+    var neg = false
+    if (s[i] == '-') {
+        neg = true
+        i += 1
+        if (i >= end) return null
+    }
+    var acc = 0L
+    var digits = 0
+    while (i < end) {
+        val c = s[i]
+        if (c in '0'..'9') {
+            acc = acc * 10L + (c - '0')
+            digits += 1
+            if (digits > 10) return null
+            i += 1
+        } else if (c == '.' || c == 'e' || c == 'E') {
+            return s.substring(start, end).toDoubleOrNull()?.toInt()
+        } else {
+            return null
+        }
+    }
+    val signed = if (neg) -acc else acc
+    return if (signed in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) signed.toInt() else null
+}
+
+private inline fun scanFlatJsonObject(
+    raw: String,
+    onField: (keyStart: Int, keyEnd: Int, valStart: Int, valEnd: Int, isString: Boolean) -> Unit,
+): Boolean {
+    val n = raw.length
+    var i = skipJsonWs(raw, 0)
+    if (i >= n || raw[i] != '{') return false
+    i = skipJsonWs(raw, i + 1)
+    if (i >= n) return false
+    if (raw[i] == '}') return true
+    while (i < n) {
+        if (raw[i] != '"') return false
+        val keyClose = readJsonStringEnd(raw, i)
+        if (keyClose < 0) return false
+        val keyStart = i + 1
+        i = skipJsonWs(raw, keyClose + 1)
+        if (i >= n || raw[i] != ':') return false
+        val valStart = skipJsonWs(raw, i + 1)
+        if (valStart >= n) return false
+        val isStr = raw[valStart] == '"'
+        val valEnd = skipJsonValue(raw, valStart)
+        if (valEnd < 0) return false
+        onField(keyStart, keyClose, valStart, valEnd, isStr)
+        i = skipJsonWs(raw, valEnd)
+        if (i >= n) return false
+        when (raw[i]) {
+            ',' -> i = skipJsonWs(raw, i + 1)
+            '}' -> return true
+            else -> return false
+        }
+    }
+    return false
+}
+
+private fun keyEquals(s: String, start: Int, end: Int, literal: String): Boolean {
+    val len = literal.length
+    return end - start == len && s.regionMatches(start, literal, 0, len)
+}
+
+internal fun parseTerminalWsMessage(text: String): TerminalWsMessage? {
+    var type: String? = null
+    var data: String? = null
+    var exitCode: Int? = null
+    val ok = scanFlatJsonObject(text) { ks, ke, vs, ve, isStr ->
+        when {
+            isStr && keyEquals(text, ks, ke, "type") -> type = decodeJsonStringRange(text, vs, ve - 1)
+            isStr && keyEquals(text, ks, ke, "data") -> data = decodeJsonStringRange(text, vs, ve - 1)
+            !isStr && keyEquals(text, ks, ke, "exitCode") -> exitCode = parseJsonIntOrNull(text, vs, ve)
+        }
+    }
+    if (!ok) return null
+    return when (type) {
+        "output" -> {
+            val d = data
+            if (!d.isNullOrEmpty()) TerminalWsMessage.Output(d) else null
+        }
+        "exit" -> TerminalWsMessage.Exit(exitCode ?: 0)
+        else -> null
+    }
+}
+
+internal fun parseTerminalJsBridgeMessage(raw: String): TerminalJsBridgeMessage? {
+    var type: String? = null
+    var data: String? = null
+    var cols: Int? = null
+    var rows: Int? = null
+    val ok = scanFlatJsonObject(raw) { ks, ke, vs, ve, isStr ->
+        when {
+            isStr && keyEquals(raw, ks, ke, "type") -> type = decodeJsonStringRange(raw, vs, ve - 1)
+            isStr && keyEquals(raw, ks, ke, "data") -> data = decodeJsonStringRange(raw, vs, ve - 1)
+            !isStr && keyEquals(raw, ks, ke, "cols") -> cols = parseJsonIntOrNull(raw, vs, ve)
+            !isStr && keyEquals(raw, ks, ke, "rows") -> rows = parseJsonIntOrNull(raw, vs, ve)
+        }
+    }
+    if (!ok) return null
+    return when (type) {
+        "ready" -> TerminalJsBridgeMessage.Ready(cols = cols ?: 80, rows = rows ?: 24)
+        "input" -> {
+            val d = data
+            if (!d.isNullOrEmpty()) TerminalJsBridgeMessage.Input(d) else null
+        }
+        "resize" -> TerminalJsBridgeMessage.Resize(cols = cols ?: 0, rows = rows ?: 0)
+        "pasteRequest" -> TerminalJsBridgeMessage.PasteRequest
+        "copy" -> {
+            val d = data
+            if (!d.isNullOrEmpty()) TerminalJsBridgeMessage.Copy(d) else null
+        }
+        else -> null
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 internal fun StageTerminalView(
@@ -237,8 +511,8 @@ internal fun StageTerminalView(
     var webViewRef by remember(terminalId) { mutableStateOf<WebView?>(null) }
     var socketRef by remember(terminalId) { mutableStateOf<WebSocket?>(null) }
 
-    fun sendJson(obj: JSONObject) {
-        socketRef?.send(obj.toString())
+    fun sendRawJson(payload: String) {
+        socketRef?.send(payload)
     }
 
     fun flushCoalescedOutputOnMain() {
@@ -292,7 +566,7 @@ internal fun StageTerminalView(
     }
 
     fun sendInput(seq: String) {
-        sendJson(JSONObject().put("type", "input").put("data", seq))
+        sendRawJson(buildTerminalInputJson(seq))
         focusTerminal(showKeyboard = false)
     }
 
@@ -314,7 +588,7 @@ internal fun StageTerminalView(
                 )
             } else {
                 val normalized = text.replace("\r\n", "\r").replace("\n", "\r")
-                sendJson(JSONObject().put("type", "input").put("data", normalized))
+                sendRawJson(buildTerminalInputJson(normalized))
             }
         }
     }
@@ -340,7 +614,7 @@ internal fun StageTerminalView(
     }
 
     fun clearTerminal() {
-        sendJson(JSONObject().put("type", "clear"))
+        sendRawJson(TERMINAL_CLEAR_JSON)
         mainHandler.post {
             webViewRef?.evaluateJavascript("window.__pebbleTerm && window.__pebbleTerm.clear();", null)
         }
@@ -358,29 +632,15 @@ internal fun StageTerminalView(
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     mainHandler.post {
                         connected = true
-                        webSocket.send(
-                            JSONObject()
-                                .put("type", "resize")
-                                .put("cols", lastCols)
-                                .put("rows", lastRows)
-                                .toString(),
-                        )
+                        webSocket.send(buildTerminalResizeJson(lastCols, lastRows))
                     }
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    val obj = runCatching { JSONObject(text) }.getOrNull() ?: return
-                    when (obj.optString("type")) {
-                        "output" -> {
-                            val b64 = obj.optString("data")
-                            if (b64.isNotEmpty()) {
-                                enqueueTerminalOutput(b64)
-                            }
-                        }
-                        "exit" -> {
-                            val code = obj.optInt("exitCode", 0)
-                            mainHandler.post { exitCode = code }
-                        }
+                    when (val msg = parseTerminalWsMessage(text)) {
+                        is TerminalWsMessage.Output -> enqueueTerminalOutput(msg.data)
+                        is TerminalWsMessage.Exit -> mainHandler.post { exitCode = msg.exitCode }
+                        null -> Unit
                     }
                 }
 
@@ -658,12 +918,11 @@ internal fun StageTerminalView(
                             webViewClient = WebViewClient()
                             addJavascriptInterface(
                                 TerminalJsBridge { raw ->
-                                    val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return@TerminalJsBridge
-                                    when (obj.optString("type")) {
-                                        "ready" -> mainHandler.post {
+                                    when (val msg = parseTerminalJsBridgeMessage(raw)) {
+                                        is TerminalJsBridgeMessage.Ready -> mainHandler.post {
                                             webReady = true
-                                            val c = obj.optInt("cols", 80)
-                                            val r = obj.optInt("rows", 24)
+                                            val c = msg.cols
+                                            val r = msg.rows
                                             if (c > 0 && r > 0) {
                                                 lastCols = c
                                                 lastRows = r
@@ -673,46 +932,31 @@ internal fun StageTerminalView(
                                                 flushCoalescedOutputOnMain()
                                             }
                                             if (connected) {
-                                                sendJson(
-                                                    JSONObject()
-                                                        .put("type", "resize")
-                                                        .put("cols", lastCols)
-                                                        .put("rows", lastRows),
-                                                )
+                                                sendRawJson(buildTerminalResizeJson(lastCols, lastRows))
                                             }
                                         }
-                                        "input" -> {
-                                            val data = obj.optString("data")
-                                            if (data.isNotEmpty()) {
-                                                sendJson(JSONObject().put("type", "input").put("data", data))
-                                            }
+                                        is TerminalJsBridgeMessage.Input -> {
+                                            sendRawJson(buildTerminalInputJson(msg.data))
                                         }
-                                        "resize" -> {
-                                            val c = obj.optInt("cols", 0)
-                                            val r = obj.optInt("rows", 0)
+                                        is TerminalJsBridgeMessage.Resize -> {
+                                            val c = msg.cols
+                                            val r = msg.rows
                                             if (c > 0 && r > 0) {
                                                 mainHandler.post {
                                                     lastCols = c
                                                     lastRows = r
                                                 }
-                                                sendJson(
-                                                    JSONObject()
-                                                        .put("type", "resize")
-                                                        .put("cols", c)
-                                                        .put("rows", r),
-                                                )
+                                                sendRawJson(buildTerminalResizeJson(c, r))
                                             }
                                         }
-                                        "pasteRequest" -> pasteFromClipboard()
-                                        "copy" -> {
-                                            val data = obj.optString("data")
-                                            if (data.isNotEmpty()) {
-                                                mainHandler.post {
-                                                    copyToClipboard(context, data)
-                                                    store.showToast(store.t("copied"))
-                                                }
+                                        TerminalJsBridgeMessage.PasteRequest -> pasteFromClipboard()
+                                        is TerminalJsBridgeMessage.Copy -> {
+                                            mainHandler.post {
+                                                copyToClipboard(context, msg.data)
+                                                store.showToast(store.t("copied"))
                                             }
                                         }
+                                        null -> Unit
                                     }
                                 },
                                 "PebbleTerm",

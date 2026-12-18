@@ -1,6 +1,68 @@
 package ai.pebble.android.ui.chat
 import ai.pebble.android.i18n.L; import ai.pebble.android.ui.theme.PebbleFont; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.text.AnnotatedString; import androidx.compose.ui.text.LinkAnnotation; import androidx.compose.ui.text.SpanStyle; import androidx.compose.ui.text.TextLinkStyles; import androidx.compose.ui.text.buildAnnotatedString; import androidx.compose.ui.text.font.FontStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.BaselineShift; import androidx.compose.ui.text.style.TextDecoration; import androidx.compose.ui.text.withLink; import androidx.compose.ui.text.withStyle; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebblePalette
-private val safeInlineTags = setOf("sup", "sub", "u", "s", "del", "b", "strong", "i", "em", "code", "kbd", "mark"); private val safeTagRegex = Regex("<(sup|sub|u|s|del|b|strong|i|em|code|kbd|mark)>([\\s\\S]*?)</\\1>", RegexOption.IGNORE_CASE); private val safeAnchorRegex = Regex("<a\\s+[^>]*href\\s*=\\s*(?:\"([^\">]+)\"|'([^'>]+)')[^>]*>([\\s\\S]*?)</a>", RegexOption.IGNORE_CASE); private val brTagRegex = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE); private val autoLinkRegex = Regex("<(https?://[^>\\s]+|mailto:[^>\\s]+|file://[^>\\s]+)>", RegexOption.IGNORE_CASE); private val footnoteRefRegex = Regex("\\[\\^([^\\]]+)](?!:)")
+private val safeAnchorRegex = Regex("<a\\s+[^>]*href\\s*=\\s*(?:\"([^\">]+)\"|'([^'>]+)')[^>]*>([\\s\\S]*?)</a>", RegexOption.IGNORE_CASE)
+private fun isInlineRegexWs(c: Char): Boolean = c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000B' || c == '\u000C'
+private fun matchSafeInlineTagName(s: String, start: Int, end: Int): String? = when (end - start) {
+    1 -> when {
+        s.regionMatches(start, "b", 0, 1, ignoreCase = true) -> "b"
+        s.regionMatches(start, "i", 0, 1, ignoreCase = true) -> "i"
+        s.regionMatches(start, "s", 0, 1, ignoreCase = true) -> "s"
+        s.regionMatches(start, "u", 0, 1, ignoreCase = true) -> "u"
+        else -> null
+    }
+    2 -> if (s.regionMatches(start, "em", 0, 2, ignoreCase = true)) "em" else null
+    3 -> when {
+        s.regionMatches(start, "sup", 0, 3, ignoreCase = true) -> "sup"
+        s.regionMatches(start, "sub", 0, 3, ignoreCase = true) -> "sub"
+        s.regionMatches(start, "del", 0, 3, ignoreCase = true) -> "del"
+        s.regionMatches(start, "kbd", 0, 3, ignoreCase = true) -> "kbd"
+        else -> null
+    }
+    4 -> when {
+        s.regionMatches(start, "code", 0, 4, ignoreCase = true) -> "code"
+        s.regionMatches(start, "mark", 0, 4, ignoreCase = true) -> "mark"
+        else -> null
+    }
+    6 -> if (s.regionMatches(start, "strong", 0, 6, ignoreCase = true)) "strong" else null
+    else -> null
+}
+private fun findClosingInlineTag(s: String, from: Int, end: Int, tag: String): Int {
+    val tLen = tag.length
+    val closeLen = tLen + 3
+    var pos = from
+    while (pos + closeLen <= end) {
+        val lt = s.indexOf("</", pos)
+        if (lt < 0 || lt + closeLen > end) return -1
+        if (s[lt + 2 + tLen] == '>' && s.regionMatches(lt + 2, tag, 0, tLen, ignoreCase = true)) {
+            return lt
+        }
+        pos = lt + 2
+    }
+    return -1
+}
+private fun matchBrTagEnd(s: String, i: Int, gtIdx: Int): Boolean {
+    var k = i + 3
+    while (k < gtIdx && isInlineRegexWs(s[k])) k += 1
+    if (k < gtIdx && s[k] == '/') k += 1
+    return k == gtIdx
+}
+private fun isAutoLinkRange(s: String, start: Int, end: Int): Boolean {
+    val len = end - start
+    val schemeLen = when {
+        len > 8 && s.regionMatches(start, "https://", 0, 8, ignoreCase = true) -> 8
+        len > 7 && s.regionMatches(start, "http://", 0, 7, ignoreCase = true) -> 7
+        len > 7 && s.regionMatches(start, "mailto:", 0, 7, ignoreCase = true) -> 7
+        len > 7 && s.regionMatches(start, "file://", 0, 7, ignoreCase = true) -> 7
+        else -> return false
+    }
+    var k = start + schemeLen
+    while (k < end) {
+        val c = s[k]
+        if (c == '>' || isInlineRegexWs(c)) return false
+        k += 1
+    }
+    return true
+}
 private fun isBareUrlPrecedingChar(ch: Char): Boolean = when (ch) {
     '(', '[', ':', '：', '，', '。', '、', '；', '！', '？', '（', '「', '『', '【', '《' -> true // i18n:allow-cjk
     else -> false
@@ -269,8 +331,7 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                 val gtIdx = cleaned.indexOf('>', i + 2)
                 if (gtIdx in 0 until end) {
                     if (c1Lower == 'b' && (cleaned[i + 2] == 'r' || cleaned[i + 2] == 'R')) {
-                        val br = brTagRegex.matchAt(cleaned, i)
-                        if (br != null && br.range.last < end) { plainBuf.append('\n'); i += br.value.length; continue }
+                        if (matchBrTagEnd(cleaned, i, gtIdx)) { plainBuf.append('\n'); i = gtIdx + 1; continue }
                     }
                     if (c1Lower == 'a' && cleaned[i + 2].isWhitespace()) {
                         val anc = safeAnchorRegex.matchAt(cleaned, i)
@@ -290,11 +351,11 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                         }
                     }
                     if (c1Lower == 's' || c1Lower == 'u' || c1Lower == 'd' || c1Lower == 'b' || c1Lower == 'i' || c1Lower == 'e' || c1Lower == 'c' || c1Lower == 'k' || c1Lower == 'm') {
-                        val tagM = safeTagRegex.matchAt(cleaned, i)
-                        if (tagM != null && tagM.range.last < end) {
-                            val tag = tagM.groupValues[1].lowercase()
-                            val inner = tagM.groupValues[2]
-                            if (tag in safeInlineTags) {
+                        val tag = matchSafeInlineTagName(cleaned, i + 1, gtIdx)
+                        if (tag != null) {
+                            val closeLt = findClosingInlineTag(cleaned, gtIdx + 1, end, tag)
+                            if (closeLt >= 0) {
+                                val inner = cleaned.substring(gtIdx + 1, closeLt)
                                 flushPlain()
                                 when (tag) {
                                     "code", "kbd" -> withStyle(codeSpan()) { append('\u2009'); append(inner); append('\u2009') }
@@ -306,18 +367,17 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                                     "s", "del" -> appendStyledString(inner, strikeSpan())
                                     "u" -> appendStyledString(inner, UNDERLINE_SPAN)
                                 }
-                                i += tagM.value.length
+                                i = closeLt + tag.length + 3
                                 continue
                             }
                         }
                     }
                     if ((c1Lower == 'h' || c1Lower == 'm' || c1Lower == 'f') && gtIdx - i >= 8) {
-                        val autoM = autoLinkRegex.matchAt(cleaned, i)
-                        if (autoM != null && autoM.range.last < end) {
-                            val urlStr = autoM.groupValues[1]
+                        if (isAutoLinkRange(cleaned, i + 1, gtIdx)) {
+                            val urlStr = cleaned.substring(i + 1, gtIdx)
                             flushPlain()
                             withLink(LinkAnnotation.Url(url = urlStr, styles = linkStyles())) { append(urlStr) }
-                            i += autoM.value.length
+                            i = gtIdx + 1
                             continue
                         }
                     }
@@ -344,11 +404,15 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
             }
         }
         if (ch == '[' && i + 1 < end && cleaned[i + 1] == '^') {
-            val fnM = footnoteRefRegex.matchAt(cleaned, i)
-            if (fnM != null && fnM.range.last < end) {
+            val closeB = cleaned.indexOf(']', i + 2)
+            if (closeB > i + 2 && closeB < end && (closeB + 1 >= cleaned.length || cleaned[closeB + 1] != ':')) {
                 flushPlain()
-                withStyle(SpanStyle(fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, color = p.text2, baselineShift = BaselineShift(0.35f))) { append("[${fnM.groupValues[1]}]") }
-                i += fnM.value.length
+                withStyle(SpanStyle(fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold, color = p.text2, baselineShift = BaselineShift(0.35f))) {
+                    append('[')
+                    append(cleaned, i + 2, closeB)
+                    append(']')
+                }
+                i = closeB + 1
                 continue
             }
         }

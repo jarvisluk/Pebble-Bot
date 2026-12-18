@@ -6,19 +6,10 @@ import androidx.compose.foundation.layout.Arrangement; import androidx.compose.f
 import androidx.compose.ui.draw.clip; import androidx.compose.ui.hapticfeedback.HapticFeedbackType; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalHapticFeedback; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.HubJson; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.ui.desktop.PebbleMotion; import ai.pebble.android.ui.desktop.rememberPebbleReducedMotion; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.copyToClipboard; import kotlinx.coroutines.delay; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.JsonPrimitive; import kotlinx.serialization.json.contentOrNull
 data class ParsedChatError(val source: String?, val code: String?, val summary: String, val raw: String, val hasDetails: Boolean)
 private const val SUMMARY_MAX = 180
-private val enExecPrefixRe = Regex(
-    """^execution failed(?:\s*(\([^)\n]{1,120}\)))?\s*:\s*""",
-    RegexOption.IGNORE_CASE,
-)
-private val zhExecPrefixRe = Regex("""^执行失败(?:\s*([（(][^）)\n]{1,120}[）)]))?[：:]\s*""") // i18n:allow-cjk
-private val harnessPrefixRe = Regex(
-    """^([a-z0-9_.-]+)\s+failed\s+for\s+bot\s+"[^"\n]+"\s*:\s*""",
-    RegexOption.IGNORE_CASE,
-)
-private val trailingHttpRe = Regex(
-    """\s*\((HTTP\s+[1-5]\d{2})(?:,\s*([^)\n]+))?\)\s*$""",
-    RegexOption.IGNORE_CASE,
-)
+private const val CHAT_ERROR_CACHE_MAX = 128
+private val chatErrorCache = object : LinkedHashMap<String, ParsedChatError>(CHAT_ERROR_CACHE_MAX, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ParsedChatError>?): Boolean = size > CHAT_ERROR_CACHE_MAX
+}
 private val inlineHttpRe = Regex(
     """\b(?:HTTP|status(?:\s+code)?)\s*:?\s*([45]\d{2})\b""",
     RegexOption.IGNORE_CASE,
@@ -27,13 +18,168 @@ private val phraseHttpRe = Regex(
     """\b([45]\d{2})\s+(?:Bad Request|Unauthorized|Forbidden|Not Found|Too Many Requests|Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)\b""",
     RegexOption.IGNORE_CASE,
 )
-private val genericFirstLineRe = Regex(
-    """^(?:exit status \d+|process exited with code \d+|command failed|error:?)$""",
-    RegexOption.IGNORE_CASE,
-)
-private val sentenceEndRe = Regex("(?:\\?\\s+|!\\s+|\\.\\s+(?=[A-Z\\u4E00-\\u9FFF])|[。？！])") // i18n:allow-cjk
-private val jsonMessageFallbackRe = Regex(""""message"\s*:\s*"((?:[^"\\]|\\.)+)"""")
 private val JSON_ERROR_KEYS = arrayOf("message", "detail", "error_description")
+private fun isRegexWs(c: Char): Boolean = c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000B' || c == '\u000C'
+private fun isHarnessChar(c: Char): Boolean = c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_' || c == '.' || c == '-'
+private fun matchEnExecPrefix(s: String): Pair<Int, Boolean>? {
+    val n = s.length
+    if (n < 17 || !s.regionMatches(0, "execution failed", 0, 16, ignoreCase = true)) return null
+    var i = 16
+    while (i < n && isRegexWs(s[i])) i += 1
+    var hadCtx = false
+    if (i < n && s[i] == '(') {
+        val open = i
+        var j = open + 1
+        while (j < n && s[j] != ')' && s[j] != '\n') j += 1
+        val innerLen = j - open - 1
+        if (j < n && s[j] == ')' && innerLen in 1..120) {
+            hadCtx = true
+            i = j + 1
+            while (i < n && isRegexWs(s[i])) i += 1
+        } else {
+            return null
+        }
+    }
+    if (i >= n || s[i] != ':') return null
+    i += 1
+    while (i < n && isRegexWs(s[i])) i += 1
+    return i to hadCtx
+}
+private fun matchZhExecPrefix(s: String): Pair<Int, Boolean>? {
+    val n = s.length
+    if (n < 5 || !s.startsWith("执行失败")) return null // i18n:allow-cjk
+    var i = 4
+    while (i < n && isRegexWs(s[i])) i += 1
+    var hadCtx = false
+    if (i < n && (s[i] == '\uFF08' || s[i] == '(')) {
+        val open = i
+        var j = open + 1
+        while (j < n && s[j] != '\uFF09' && s[j] != ')' && s[j] != '\n') j += 1
+        val innerLen = j - open - 1
+        if (j < n && (s[j] == '\uFF09' || s[j] == ')') && innerLen in 1..120) {
+            hadCtx = true
+            i = j + 1
+        } else {
+            return null
+        }
+    }
+    if (i >= n || (s[i] != '\uFF1A' && s[i] != ':')) return null
+    i += 1
+    while (i < n && isRegexWs(s[i])) i += 1
+    return i to hadCtx
+}
+private fun matchHarnessPrefix(s: String): Pair<String, Int>? {
+    val n = s.length
+    var i = 0
+    while (i < n && isHarnessChar(s[i])) i += 1
+    if (i == 0) return null
+    val srcEnd = i
+    val ws1 = i
+    while (i < n && isRegexWs(s[i])) i += 1
+    if (i == ws1 || i + 6 > n || !s.regionMatches(i, "failed", 0, 6, ignoreCase = true)) return null
+    i += 6
+    val ws2 = i
+    while (i < n && isRegexWs(s[i])) i += 1
+    if (i == ws2 || i + 3 > n || !s.regionMatches(i, "for", 0, 3, ignoreCase = true)) return null
+    i += 3
+    val ws3 = i
+    while (i < n && isRegexWs(s[i])) i += 1
+    if (i == ws3 || i + 3 > n || !s.regionMatches(i, "bot", 0, 3, ignoreCase = true)) return null
+    i += 3
+    val ws4 = i
+    while (i < n && isRegexWs(s[i])) i += 1
+    if (i == ws4 || i >= n || s[i] != '"') return null
+    i += 1
+    val quoteStart = i
+    while (i < n && s[i] != '"' && s[i] != '\n') i += 1
+    if (i == quoteStart || i >= n || s[i] != '"') return null
+    i += 1
+    while (i < n && isRegexWs(s[i])) i += 1
+    if (i >= n || s[i] != ':') return null
+    i += 1
+    while (i < n && isRegexWs(s[i])) i += 1
+    return s.substring(0, srcEnd).lowercase() to i
+}
+private data class TrailingHttpMatch(val matchStart: Int, val code: String, val hadSubcode: Boolean)
+private fun matchTrailingHttp(s: String): TrailingHttpMatch? {
+    var end = s.length
+    while (end > 0 && isRegexWs(s[end - 1])) end -= 1
+    if (end < 10 || s[end - 1] != ')') return null
+    val closeIdx = end - 1
+    val openIdx = s.lastIndexOf('(', closeIdx - 1)
+    if (openIdx < 0) return null
+    for (k in openIdx + 1 until closeIdx) {
+        val c = s[k]
+        if (c == '\n' || c == ')') return null
+    }
+    var i = openIdx + 1
+    if (i + 4 >= closeIdx || !s.regionMatches(i, "HTTP", 0, 4, ignoreCase = true)) return null
+    i += 4
+    val wsStart = i
+    while (i < closeIdx && isRegexWs(s[i])) i += 1
+    if (i == wsStart || i + 3 > closeIdx) return null
+    val d0 = s[i]; val d1 = s[i + 1]; val d2 = s[i + 2]
+    if (d0 !in '1'..'5' || d1 !in '0'..'9' || d2 !in '0'..'9') return null
+    val code = "HTTP $d0$d1$d2"
+    i += 3
+    var hadSubcode = false
+    if (i != closeIdx) {
+        if (s[i] != ',') return null
+        i += 1
+        while (i < closeIdx && isRegexWs(s[i])) i += 1
+        if (i >= closeIdx) return null
+        var subEnd = closeIdx
+        while (subEnd > i && s[subEnd - 1].isWhitespace()) subEnd -= 1
+        hadSubcode = subEnd > i
+    }
+    var matchStart = openIdx
+    while (matchStart > 0 && isRegexWs(s[matchStart - 1])) matchStart -= 1
+    return TrailingHttpMatch(matchStart = matchStart, code = code, hadSubcode = hadSubcode)
+}
+private fun isGenericFirstLine(line: String): Boolean {
+    val n = line.length
+    if (n == 5 && line.regionMatches(0, "error", 0, 5, ignoreCase = true)) return true
+    if (n == 6 && line.regionMatches(0, "error:", 0, 6, ignoreCase = true)) return true
+    if (n == 14 && line.regionMatches(0, "command failed", 0, 14, ignoreCase = true)) return true
+    if (n > 12 && line.regionMatches(0, "exit status ", 0, 12, ignoreCase = true)) {
+        for (i in 12 until n) if (line[i] !in '0'..'9') return false
+        return true
+    }
+    if (n > 25 && line.regionMatches(0, "process exited with code ", 0, 25, ignoreCase = true)) {
+        for (i in 25 until n) if (line[i] !in '0'..'9') return false
+        return true
+    }
+    return false
+}
+private fun extractJsonMessageFallbackFast(slice: String): String? {
+    val n = slice.length
+    var pos = 0
+    while (pos < n) {
+        val keyIdx = slice.indexOf("\"message\"", pos)
+        if (keyIdx < 0) return null
+        var i = keyIdx + 9
+        while (i < n && isRegexWs(slice[i])) i += 1
+        if (i < n && slice[i] == ':') {
+            i += 1
+            while (i < n && isRegexWs(slice[i])) i += 1
+            if (i < n && slice[i] == '"') {
+                val valStart = i + 1
+                var j = valStart
+                while (j < n) {
+                    val c = slice[j]
+                    if (c == '\\') { j += 2; continue }
+                    if (c == '"') break
+                    j += 1
+                }
+                if (j > valStart && j < n && slice[j] == '"') {
+                    return slice.substring(valStart, j)
+                }
+            }
+        }
+        pos = keyIdx + 9
+    }
+    return null
+}
 private fun collapseWhitespaceFast(text: String): String {
     val len = text.length
     var start = 0
@@ -101,7 +247,7 @@ private fun extractJsonErrorMessage(text: String): String? {
             if (!v.isNullOrEmpty()) return v
         }
     }
-    val fallback = jsonMessageFallbackRe.find(slice)?.groupValues?.getOrNull(1)
+    val fallback = extractJsonMessageFallbackFast(slice)
     if (!fallback.isNullOrEmpty()) {
         val unescaped = fallback.replace("\\\"", "\"").replace("\\n", " ").trim()
         if (unescaped.length >= 4) return unescaped
@@ -111,10 +257,29 @@ private fun extractJsonErrorMessage(text: String): String? {
 private fun shortenSingleLine(text: String): Pair<String, Boolean> {
     val normalized = collapseWhitespaceFast(text)
     if (normalized.length <= SUMMARY_MAX) { return normalized to false }
-    val windowText = normalized.substring(0, (SUMMARY_MAX + 2).coerceAtMost(normalized.length))
-    for (m in sentenceEndRe.findAll(windowText)) {
-        val punctEnd = m.range.first + m.value.trimEnd().length
-        if (punctEnd in 24..SUMMARY_MAX) { return normalized.substring(0, punctEnd).trim() to true }
+    val wLen = (SUMMARY_MAX + 2).coerceAtMost(normalized.length)
+    var i = 0
+    while (i < wLen) {
+        val ch = normalized[i]
+        var punctEnd = -1
+        if (ch == '\u3002' || ch == '\uFF1F' || ch == '\uFF01') {
+            punctEnd = i + 1
+        } else if ((ch == '?' || ch == '!') && i + 1 < wLen && isRegexWs(normalized[i + 1])) {
+            punctEnd = i + 1
+        } else if (ch == '.' && i + 1 < wLen && isRegexWs(normalized[i + 1])) {
+            var j = i + 1
+            while (j < wLen && isRegexWs(normalized[j])) j += 1
+            if (j < wLen) {
+                val nextCh = normalized[j]
+                if (nextCh in 'A'..'Z' || nextCh in '\u4E00'..'\u9FFF') {
+                    punctEnd = i + 1
+                }
+            }
+        }
+        if (punctEnd in 24..SUMMARY_MAX) {
+            return normalized.substring(0, punctEnd).trim() to true
+        }
+        i += 1
     }
     val semiIdx = normalized.indexOf("; ")
     if (semiIdx in 32..SUMMARY_MAX) { return "${normalized.substring(0, semiIdx).trim()}…" to true }
@@ -123,38 +288,45 @@ private fun shortenSingleLine(text: String): Pair<String, Boolean> {
     return "${normalized.substring(0, SUMMARY_MAX).trim()}…" to true
 }
 fun parseChatError(input: String): ParsedChatError {
+    if (input.length <= 2048) {
+        synchronized(chatErrorCache) { chatErrorCache[input]?.let { return it } }
+        val computed = parseChatErrorUncached(input)
+        synchronized(chatErrorCache) { chatErrorCache[input] = computed }
+        return computed
+    }
+    return parseChatErrorUncached(input)
+}
+internal fun parseChatErrorUncached(input: String): ParsedChatError {
     val raw = input.trim()
     if (raw.isEmpty()) { return ParsedChatError(source = null, code = null, summary = "", raw = "", hasDetails = false) }
     var rest = raw
     var strippedContext = false
-    if (rest.length >= 17 && rest.regionMatches(0, "execution failed", 0, 16, ignoreCase = true)) {
-        val enExec = enExecPrefixRe.find(rest)
-        if (enExec != null) {
-            if (enExec.groupValues.getOrNull(1).orEmpty().isNotEmpty()) { strippedContext = true }
-            rest = rest.substring(enExec.range.last + 1).trim()
-        }
-    } else if (rest.length >= 5 && rest.startsWith("执行失败")) { // i18n:allow-cjk
-        val zhExec = zhExecPrefixRe.find(rest)
+    val enExec = matchEnExecPrefix(rest)
+    if (enExec != null) {
+        if (enExec.second) { strippedContext = true }
+        rest = rest.substring(enExec.first).trim()
+    } else {
+        val zhExec = matchZhExecPrefix(rest)
         if (zhExec != null) {
-            if (zhExec.groupValues.getOrNull(1).orEmpty().isNotEmpty()) { strippedContext = true }
-            rest = rest.substring(zhExec.range.last + 1).trim()
+            if (zhExec.second) { strippedContext = true }
+            rest = rest.substring(zhExec.first).trim()
         }
     }
     var source: String? = null
     if (rest.indexOf('"') >= 0 && rest.indexOf(':') > 0) {
-        val harnessMatch = harnessPrefixRe.find(rest)
+        val harnessMatch = matchHarnessPrefix(rest)
         if (harnessMatch != null) {
-            source = harnessMatch.groupValues[1].lowercase()
-            rest = rest.substring(harnessMatch.range.last + 1).trim()
+            source = harnessMatch.first
+            rest = rest.substring(harnessMatch.second).trim()
         }
     }
     var code: String? = null
     var hadTrailingSubcode = false
-    val trailingHttp = if (rest.endsWith(')') && rest.indexOf('(') >= 0) trailingHttpRe.find(rest) else null
+    val trailingHttp = if (rest.endsWith(')') && rest.indexOf('(') >= 0) matchTrailingHttp(rest) else null
     if (trailingHttp != null) {
-        code = collapseWhitespaceFast(trailingHttp.groupValues[1]).uppercase()
-        if (trailingHttp.groupValues.getOrNull(2).orEmpty().trim().isNotEmpty()) { hadTrailingSubcode = true }
-        val stripped = rest.substring(0, trailingHttp.range.first).trim()
+        code = trailingHttp.code
+        if (trailingHttp.hadSubcode) { hadTrailingSubcode = true }
+        val stripped = rest.substring(0, trailingHttp.matchStart).trim()
         if (stripped.isNotEmpty()) { rest = stripped }
     } else if (hasHttp4xxOr5xxDigits(rest)) {
         val inline = inlineHttpRe.find(rest) ?: phraseHttpRe.find(rest)
@@ -204,7 +376,7 @@ fun parseChatError(input: String): ParsedChatError {
         }
         if (nonEmptyCount > 1 && firstLine != null) {
             transformed = true
-            candidate = if (genericFirstLineRe.matches(firstLine)) {
+            candidate = if (isGenericFirstLine(firstLine)) {
                 firstNonStackLine ?: secondLine ?: firstLine
             } else {
                 firstLine

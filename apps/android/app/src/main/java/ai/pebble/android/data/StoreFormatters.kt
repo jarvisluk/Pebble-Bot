@@ -3,7 +3,7 @@ import ai.pebble.android.i18n.L; import java.time.Duration; import java.time.Ins
 enum class ConnState { IDLE, CONNECTING, CONNECTED, UNAUTHORIZED, ERROR }
 enum class BotSortMode(val raw: String) { RECENT("recent"), MANUAL("manual") }
 fun resolveDefaultModel(g: String, h: String, defaultHarness: String = ""): String { if (g.isEmpty()) return ""; val hh = h.trim(); if (g.contains("/")) { return if (hh.isEmpty() || hh == "opencode" || hh == "pi") g else "" }; val dh = defaultHarness.trim(); if (dh.isNotEmpty() && hh.isNotEmpty() && dh != hh) return ""; return g }
-private fun stripModelDateSuffix(s: String): String {
+internal fun stripModelDateSuffix(s: String): String {
     val n = s.length
     if (n < 9 || s[n - 9] != '-') return s
     for (i in (n - 8) until n) {
@@ -106,8 +106,81 @@ fun splitCompactModelDisplay(rawModel: String?, catalogModels: List<String>?, fa
 fun formatCompactModelSummary(rawModel: String?, catalogModels: List<String>?, displayNames: Map<String, String>? = null, fallback: String = "", t: (String) -> String = { L.t(it) }): String { val split = splitCompactModelDisplay(rawModel, catalogModels, fallback, displayNames); val lvl = split.thinkingLevel; return if (!lvl.isNullOrEmpty()) { "${split.label} · ${t("thinkingLevel_$lvl")}" } else { split.label } }
 data class ResolvedModelCatalog(val catalog: List<String>, val displayNames: Map<String, String>?, val matchedHarnessId: String?)
 fun resolveCatalogForModel(rawModel: String?, harness: String?, harnesses: List<HarnessInfo>, models: Map<String, List<String>>, modelNames: Map<String, Map<String, String>>): ResolvedModelCatalog { val h = harness.orEmpty().trim(); if (h.isNotEmpty()) { return ResolvedModelCatalog(catalog = models[h].orEmpty(), displayNames = modelNames[h], matchedHarnessId = h) }; val trimmed = rawModel.orEmpty().trim(); if (trimmed.isNotEmpty()) { for (info in harnesses) { val cat = models[info.id].orEmpty(); if (cat.isNotEmpty() && getModelCatalogIndex(cat, modelNames[info.id]).match(trimmed) != null) { return ResolvedModelCatalog(catalog = cat, displayNames = modelNames[info.id], matchedHarnessId = info.id) } } }; val first = harnesses.firstOrNull(); return if (first != null) { ResolvedModelCatalog(catalog = models[first.id].orEmpty(), displayNames = modelNames[first.id], matchedHarnessId = first.id) } else { ResolvedModelCatalog(emptyList(), null, null) } }
-private val parenThinkingRegex = Regex("\\s*\\((?:off|minimal|low|medium|high|xhigh|extra|max)\\)\\s*$", RegexOption.IGNORE_CASE); private val sizeTokenRegex = Regex("^\\d+(?:\\.\\d+)?[bkmt]$", RegexOption.IGNORE_CASE); private val versionPrefixTokenRegex = Regex("^[vmrk]\\d+(?:\\.\\d+)*$", RegexOption.IGNORE_CASE); private val shortIntTokenRegex = Regex("^\\d{1,2}$"); private val modelBrandTokens = mapOf("gpt" to "GPT", "oss" to "OSS", "glm" to "GLM", "deepseek" to "DeepSeek", "minimax" to "MiniMax", "chatgpt" to "ChatGPT", "openai" to "OpenAI", "ai" to "AI", "it" to "IT", "vl" to "VL", "o1" to "o1", "o3" to "o3", "o4" to "o4", "xhigh" to "Extra")
-fun stripParenthesizedThinkingLevel(label: String): String { val s = label.trim(); val stripped = s.replace(parenThinkingRegex, "").trim(); return stripped.ifEmpty { s } }
+private val modelBrandTokens = mapOf("gpt" to "GPT", "oss" to "OSS", "glm" to "GLM", "deepseek" to "DeepSeek", "minimax" to "MiniMax", "chatgpt" to "ChatGPT", "openai" to "OpenAI", "ai" to "AI", "it" to "IT", "vl" to "VL", "o1" to "o1", "o3" to "o3", "o4" to "o4", "xhigh" to "Extra")
+private fun isThinkingLevelWord(s: String, start: Int, end: Int): Boolean = when (end - start) {
+    3 -> s.regionMatches(start, "off", 0, 3, ignoreCase = true) ||
+        s.regionMatches(start, "low", 0, 3, ignoreCase = true) ||
+        s.regionMatches(start, "max", 0, 3, ignoreCase = true)
+    4 -> s.regionMatches(start, "high", 0, 4, ignoreCase = true)
+    5 -> s.regionMatches(start, "xhigh", 0, 5, ignoreCase = true) ||
+        s.regionMatches(start, "extra", 0, 5, ignoreCase = true)
+    6 -> s.regionMatches(start, "medium", 0, 6, ignoreCase = true)
+    7 -> s.regionMatches(start, "minimal", 0, 7, ignoreCase = true)
+    else -> false
+}
+fun stripParenthesizedThinkingLevel(label: String): String {
+    val s = label.trim()
+    val len = s.length
+    if (len < 5 || s[len - 1] != ')') return s
+    val openIdx = s.lastIndexOf('(', len - 2)
+    if (openIdx < 0 || !isThinkingLevelWord(s, openIdx + 1, len - 1)) return s
+    var end = openIdx
+    while (end > 0 && s[end - 1].isWhitespace()) end -= 1
+    return if (end > 0) s.substring(0, end) else s
+}
+private fun isSizeToken(tok: String): Boolean {
+    val n = tok.length
+    if (n < 2) return false
+    val last = tok[n - 1]
+    if (last != 'b' && last != 'B' && last != 'k' && last != 'K' && last != 'm' && last != 'M' && last != 't' && last != 'T') return false
+    var i = 0
+    val limit = n - 1
+    if (tok[0] !in '0'..'9') return false
+    while (i < limit && tok[i] in '0'..'9') i += 1
+    if (i == limit) return true
+    if (tok[i] != '.') return false
+    i += 1
+    if (i >= limit) return false
+    while (i < limit) {
+        if (tok[i] !in '0'..'9') return false
+        i += 1
+    }
+    return true
+}
+private fun isVersionPrefixToken(tok: String): Boolean {
+    val n = tok.length
+    if (n < 2) return false
+    val c0 = tok[0]
+    if (c0 != 'v' && c0 != 'V' && c0 != 'm' && c0 != 'M' && c0 != 'r' && c0 != 'R' && c0 != 'k' && c0 != 'K') return false
+    var i = 1
+    if (tok[i] !in '0'..'9') return false
+    while (i < n && tok[i] in '0'..'9') i += 1
+    while (i < n) {
+        if (tok[i] != '.') return false
+        i += 1
+        if (i >= n || tok[i] !in '0'..'9') return false
+        while (i < n && tok[i] in '0'..'9') i += 1
+    }
+    return true
+}
+private fun isShortIntRange(s: String, start: Int, end: Int): Boolean {
+    val len = end - start
+    if (len != 1 && len != 2) return false
+    if (s[start] !in '0'..'9') return false
+    return len == 1 || s[start + 1] in '0'..'9'
+}
+private fun formatModelToken(tok: String, low: String): String {
+    modelBrandTokens[low]?.let { return it }
+    if (isSizeToken(tok)) return tok.uppercase(Locale.ROOT)
+    if (isVersionPrefixToken(tok)) {
+        val c0 = tok[0]
+        return if (c0 in 'a'..'z') c0.uppercaseChar() + tok.substring(1) else tok
+    }
+    for (k in 0 until tok.length) {
+        if (tok[k].isUpperCase()) return tok
+    }
+    return tok.substring(0, 1).uppercase(Locale.ROOT) + tok.substring(1)
+}
 fun splitModelRoutePrefix(rawModel: String?): Pair<String, String> { val s = rawModel.orEmpty().trim(); val slashIdx = s.lastIndexOf('/'); if (slashIdx <= 0 || slashIdx >= s.length - 1) return "" to s; return s.substring(0, slashIdx).trim() to s.substring(slashIdx + 1).trim() }
 private const val HUMANIZE_CACHE_MAX = 256
 private val humanizeModelSlugCache = object : LinkedHashMap<String, String>(HUMANIZE_CACHE_MAX, 0.75f, true) {
@@ -123,12 +196,44 @@ fun humanizeModelSlug(rawModel: String?): String {
 internal fun humanizeModelSlugUncached(rawModel: String?): String {
     val (_, tail) = splitModelRoutePrefix(rawModel); if (tail.isEmpty()) return ""; var core = stripModelDateSuffix(tail).trim(); var ctxSuffix = ""; val atIdx = core.indexOf('@')
     if (atIdx > 0 && atIdx < core.length - 1) { ctxSuffix = core.substring(atIdx + 1).trim(); core = core.substring(0, atIdx).trim() }
-    val rawTokens = core.split('-', '_').filter { it.isNotEmpty() }; if (rawTokens.isEmpty()) return tail
-    fun formatToken(tok: String): String { val low = tok.lowercase(Locale.ROOT); modelBrandTokens[low]?.let { return it }; if (sizeTokenRegex.matches(tok)) return tok.uppercase(Locale.ROOT); if (versionPrefixTokenRegex.matches(tok)) { return tok.substring(0, 1).uppercase(Locale.ROOT) + tok.substring(1) }; if (tok.any { it.isUpperCase() }) return tok; return tok.substring(0, 1).uppercase(Locale.ROOT) + tok.substring(1) }
-    val sb = StringBuilder(); var prevLow = ""
-    var i = 0
-    while (i < rawTokens.size) { var tok = rawTokens[i]; val low = tok.lowercase(Locale.ROOT); if (shortIntTokenRegex.matches(tok) && i + 1 < rawTokens.size && shortIntTokenRegex.matches(rawTokens[i + 1]) && prevLow != "gpt" && prevLow != "glm") { tok = "$tok.${rawTokens[i + 1]}"; i += 1 }; val formatted = formatToken(tok); if (sb.isEmpty()) { sb.append(formatted) } else if ((prevLow == "gpt" && (tok.first().isDigit() || low == "oss")) || (prevLow == "glm" && tok.first().isDigit()) || ((prevLow == "o1" || prevLow == "o3" || prevLow == "o4") && (low == "mini" || low == "pro"))) { sb.append('-').append(formatted) } else { sb.append(' ').append(formatted) }; prevLow = low; i += 1 }
-    if (ctxSuffix.isNotEmpty()) { sb.append(" (").append(ctxSuffix.uppercase(Locale.ROOT)).append(')') }; return sb.toString().ifEmpty { tail }
+    val coreLen = core.length
+    var pos = 0
+    while (pos < coreLen && (core[pos] == '-' || core[pos] == '_')) pos += 1
+    if (pos >= coreLen) return tail
+    val sb = StringBuilder(coreLen + ctxSuffix.length + 4)
+    var prevLow = ""
+    while (pos < coreLen) {
+        val tokStart = pos
+        while (pos < coreLen && core[pos] != '-' && core[pos] != '_') pos += 1
+        val tokEnd = pos
+        while (pos < coreLen && (core[pos] == '-' || core[pos] == '_')) pos += 1
+        var tok = core.substring(tokStart, tokEnd)
+        val low = tok.lowercase(Locale.ROOT)
+        if (isShortIntRange(core, tokStart, tokEnd) && prevLow != "gpt" && prevLow != "glm" && pos < coreLen) {
+            var nextEnd = pos
+            while (nextEnd < coreLen && core[nextEnd] != '-' && core[nextEnd] != '_') nextEnd += 1
+            if (isShortIntRange(core, pos, nextEnd)) {
+                tok = "$tok.${core.substring(pos, nextEnd)}"
+                pos = nextEnd
+                while (pos < coreLen && (core[pos] == '-' || core[pos] == '_')) pos += 1
+            }
+        }
+        val formatted = formatModelToken(tok, if (tok.length == tokEnd - tokStart) low else tok.lowercase(Locale.ROOT))
+        if (sb.isEmpty()) {
+            sb.append(formatted)
+        } else if (
+            (prevLow == "gpt" && (tok[0].isDigit() || low == "oss")) ||
+            (prevLow == "glm" && tok[0].isDigit()) ||
+            ((prevLow == "o1" || prevLow == "o3" || prevLow == "o4") && (low == "mini" || low == "pro"))
+        ) {
+            sb.append('-').append(formatted)
+        } else {
+            sb.append(' ').append(formatted)
+        }
+        prevLow = low
+    }
+    if (ctxSuffix.isNotEmpty()) { sb.append(" (").append(ctxSuffix.uppercase(Locale.ROOT)).append(')') }
+    return sb.toString().ifEmpty { tail }
 }
 fun formatModelDisplayName(rawModel: String?, displayNames: Map<String, String>? = null, stripThinking: Boolean = false): String { val trimmed = rawModel.orEmpty().trim(); if (trimmed.isEmpty()) return ""; val direct = displayNames?.get(trimmed)?.trim(); if (!direct.isNullOrEmpty()) { return if (stripThinking) stripParenthesizedThinkingLevel(direct) else direct }; return humanizeModelSlug(trimmed) }
 fun resolveGroupDisplayName(group: GroupedModel, displayNames: Map<String, String>? = null): String { if (displayNames != null) { val direct = displayNames[group.id]?.trim(); if (!direct.isNullOrEmpty()) { return if (group.hasVariants) stripParenthesizedThinkingLevel(direct) else direct }; if (group.hasVariants) { val defName = displayNames[group.defaultModelId]?.trim(); if (!defName.isNullOrEmpty()) return stripParenthesizedThinkingLevel(defName); for (v in group.variants) { val vn = displayNames[v.modelId]?.trim(); if (!vn.isNullOrEmpty()) return stripParenthesizedThinkingLevel(vn) } } }; return humanizeModelSlug(group.id) }
