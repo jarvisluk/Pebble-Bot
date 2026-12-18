@@ -610,11 +610,11 @@ func readDirUnsorted(absDir string) ([]fs.DirEntry, error) {
 }
 
 func BuildManifest(projectRoot, hostID string, includeMedia bool) (*Manifest, error) {
-	m, _, err := buildManifestWithCacheTracked(projectRoot, hostID, includeMedia, nil, nil, nil, true)
+	m, _, err := buildManifestWithCacheTracked(projectRoot, hostID, includeMedia, nil, nil, nil, defaultManifestDirCache, true)
 	return m, err
 }
 
-func buildManifestWithCacheTracked(projectRoot, hostID string, includeMedia bool, tracked []state.SyncFileRecord, trackedIdx map[string]int, hashLookup func(rel string, size, mtimeUnix int64) (string, bool), sortFiles bool) (*Manifest, *manifestWalkMeta, error) {
+func buildManifestWithCacheTracked(projectRoot, hostID string, includeMedia bool, tracked []state.SyncFileRecord, trackedIdx map[string]int, hashLookup func(rel string, size, mtimeUnix int64) (string, bool), dirCache *manifestDirCache, sortFiles bool) (*Manifest, *manifestWalkMeta, error) {
 	if strings.TrimSpace(projectRoot) == "" {
 		return nil, nil, errors.New("projectRoot is required")
 	}
@@ -649,26 +649,17 @@ func buildManifestWithCacheTracked(projectRoot, hostID string, includeMedia bool
 		subTasks []subWalkTask
 	)
 
-	handleFileEntry := func(dstFiles *[]FileEntry, dstJobs *[]hashJob, dstSkipped *[]string, dstSymDirs *[]string, absDir, relDir, name string, d fs.DirEntry) {
-		if d.Type()&os.ModeSymlink != 0 {
-			rel := relDir + "/" + name
-			*dstSkipped = append(*dstSkipped, rel)
-			*dstSymDirs = append(*dstSymDirs, rel)
-			return
-		}
-		if shouldSkipWalkedFileName(name) {
-			return
-		}
-		rel := relDir + "/" + name
-		if shouldSkipWalkedFileRel(rel, name) {
-			return
-		}
-		p := absDir + string(filepath.Separator) + name
+	safeCutoffNano := time.Now().Add(-dirMTimeCacheSafeAge).UnixNano()
+
+	appendStattedFile := func(dstFiles *[]FileEntry, dstJobs *[]hashJob, dstSkipped *[]string, dstSymDirs *[]string, absDir, rel, p string, d fs.DirEntry, fromCache bool) {
 		isReg, isSym, size, mtimeUnix, err := lstatWalkEntry(p, d)
 		if err != nil || isSym || !isReg || size > MaxSyncFileSize {
 			*dstSkipped = append(*dstSkipped, rel)
 			if isSym {
 				*dstSymDirs = append(*dstSymDirs, rel)
+			}
+			if fromCache && dirCache != nil && (errors.Is(err, os.ErrNotExist) || isSym || !isReg) {
+				dirCache.Evict(absDir)
 			}
 			return
 		}
@@ -691,6 +682,25 @@ func buildManifestWithCacheTracked(projectRoot, hostID string, includeMedia bool
 		if sum == "" {
 			*dstJobs = append(*dstJobs, hashJob{idx: idx, abs: p, size: size})
 		}
+	}
+
+	handleFileEntry := func(dstFiles *[]FileEntry, dstJobs *[]hashJob, dstSkipped *[]string, dstSymDirs *[]string, absDir, relDir, name string, d fs.DirEntry) (rel string, abs string, isSymEntry bool, candidate bool) {
+		if d.Type()&os.ModeSymlink != 0 {
+			rel = relDir + "/" + name
+			*dstSkipped = append(*dstSkipped, rel)
+			*dstSymDirs = append(*dstSymDirs, rel)
+			return rel, "", true, false
+		}
+		if shouldSkipWalkedFileName(name) {
+			return "", "", false, false
+		}
+		rel = relDir + "/" + name
+		if shouldSkipWalkedFileRel(rel, name) {
+			return "", "", false, false
+		}
+		p := absDir + string(filepath.Separator) + name
+		appendStattedFile(dstFiles, dstJobs, dstSkipped, dstSymDirs, absDir, rel, p, d, false)
+		return rel, p, false, true
 	}
 
 	const sepStr = string(filepath.Separator)
@@ -774,9 +784,40 @@ func buildManifestWithCacheTracked(projectRoot, hostID string, includeMedia bool
 
 	var walkSubDir func(part *walkPart, root, absDir, relDir string)
 	walkSubDir = func(part *walkPart, root, absDir, relDir string) {
+		var (
+			dirMTimeNano int64
+			shouldCache  bool
+		)
+		if dirCache != nil {
+			mt, isDir, err := lstatDirMTimeNano(absDir)
+			if err != nil || !isDir {
+				return
+			}
+			dirMTimeNano = mt
+			if cached, ok := dirCache.Lookup(absDir, dirMTimeNano, safeCutoffNano); ok {
+				if len(cached.symlinkRels) > 0 {
+					part.skippedPaths = append(part.skippedPaths, cached.symlinkRels...)
+					part.skippedSymDirs = append(part.skippedSymDirs, cached.symlinkRels...)
+				}
+				for i := range cached.files {
+					fc := &cached.files[i]
+					appendStattedFile(&part.files, &part.jobs, &part.skippedPaths, &part.skippedSymDirs, absDir, fc.rel, fc.abs, nil, true)
+				}
+				for i := range cached.subdirs {
+					sub := &cached.subdirs[i]
+					walkSubDir(part, root, sub.abs, sub.rel)
+				}
+				return
+			}
+			shouldCache = dirMTimeNano != 0 && dirMTimeNano < safeCutoffNano
+		}
 		ents, err := readDirUnsorted(absDir)
 		if err != nil {
 			return
+		}
+		var listing *cachedDirListing
+		if shouldCache {
+			listing = &cachedDirListing{mtimeNano: dirMTimeNano}
 		}
 		for _, ent := range ents {
 			name := ent.Name()
@@ -785,10 +826,24 @@ func buildManifestWithCacheTracked(projectRoot, hostID string, includeMedia bool
 				if shouldSkipSyncDir(root, rel, name) {
 					continue
 				}
-				walkSubDir(part, root, absDir+sepStr+name, rel)
+				subAbs := absDir + sepStr + name
+				if listing != nil {
+					listing.subdirs = append(listing.subdirs, cachedSubdirEntry{name: name, rel: rel, abs: subAbs})
+				}
+				walkSubDir(part, root, subAbs, rel)
 				continue
 			}
-			handleFileEntry(&part.files, &part.jobs, &part.skippedPaths, &part.skippedSymDirs, absDir, relDir, name, ent)
+			rel, abs, isSymEntry, candidate := handleFileEntry(&part.files, &part.jobs, &part.skippedPaths, &part.skippedSymDirs, absDir, relDir, name, ent)
+			if listing != nil {
+				if isSymEntry {
+					listing.symlinkRels = append(listing.symlinkRels, rel)
+				} else if candidate {
+					listing.files = append(listing.files, cachedFileEntry{rel: rel, abs: abs})
+				}
+			}
+		}
+		if listing != nil {
+			dirCache.Store(absDir, listing, safeCutoffNano)
 		}
 	}
 	walkSub := func(t subWalkTask) walkPart {
@@ -917,12 +972,12 @@ func buildManifestWithCacheTracked(projectRoot, hostID string, includeMedia bool
 	return &Manifest{HostID: strings.TrimSpace(hostID), GeneratedAt: time.Now().UTC().Format(time.RFC3339), Files: files}, walkMeta, nil
 }
 func BuildManifestWithStore(projectRoot, hostID string, store *state.Store, includeMedia bool) (*Manifest, error) {
-	return buildManifestWithStoreAndCache(projectRoot, hostID, store, includeMedia, nil)
+	return buildManifestWithStoreAndCache(projectRoot, hostID, store, includeMedia, nil, defaultManifestDirCache)
 }
 
-func buildManifestWithStoreAndCache(projectRoot, hostID string, store *state.Store, includeMedia bool, hashLookup func(rel string, size, mtimeUnix int64) (string, bool)) (*Manifest, error) {
+func buildManifestWithStoreAndCache(projectRoot, hostID string, store *state.Store, includeMedia bool, hashLookup func(rel string, size, mtimeUnix int64) (string, bool), dirCache *manifestDirCache) (*Manifest, error) {
 	if store == nil {
-		m, _, err := buildManifestWithCacheTracked(projectRoot, hostID, includeMedia, nil, nil, hashLookup, true)
+		m, _, err := buildManifestWithCacheTracked(projectRoot, hostID, includeMedia, nil, nil, hashLookup, dirCache, true)
 		return m, err
 	}
 	tracked, err := store.ListSyncFiles()
@@ -933,7 +988,7 @@ func buildManifestWithStoreAndCache(projectRoot, hostID string, store *state.Sto
 	for i := range tracked {
 		trackedIdx[tracked[i].Path] = i
 	}
-	m, walkMeta, err := buildManifestWithCacheTracked(projectRoot, hostID, includeMedia, tracked, trackedIdx, hashLookup, false)
+	m, walkMeta, err := buildManifestWithCacheTracked(projectRoot, hostID, includeMedia, tracked, trackedIdx, hashLookup, dirCache, false)
 	if err != nil {
 		return nil, err
 	}

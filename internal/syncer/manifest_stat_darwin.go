@@ -15,3 +15,14 @@ func lstatWalkEntry(absPath string, _ fs.DirEntry) (isRegular bool, isSymlink bo
 	ft := st.Mode & syscall.S_IFMT
 	return ft == syscall.S_IFREG, ft == syscall.S_IFLNK, st.Size, int64(st.Mtimespec.Sec), nil
 }
+
+func lstatDirMTimeNano(absPath string) (mtimeNano int64, isDir bool, err error) {
+	var st syscall.Stat_t
+	if err = syscall.Lstat(absPath, &st); err != nil {
+		return 0, false, err
+	}
+	if st.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+		return 0, false, nil
+	}
+	return st.Mtimespec.Nano(), true, nil
+}

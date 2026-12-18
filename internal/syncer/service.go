@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -136,17 +138,20 @@ type Syncer struct {
 	mu sync.Mutex
 	peerPushMu,
 	peerPullMu map[string]*sync.Mutex
-	peerGzipOK        map[string]bool
-	peerOversizedSkip map[peerOversizedSkipKey]peerOversizedSkipEntry
-	peerManifestCache map[string]peerManifestCacheEntry
-	peerPortableCache map[string]peerPortableCacheEntry
-	manifestMu        sync.RWMutex
-	manifestFlight    map[manifestCacheKey]*manifestFlightCall
-	manifestCache     map[manifestCacheKey]manifestCacheEntry
-	manifestCacheGen  uint64
-	manifestCacheTTL  time.Duration
-	manifestStaleTTL  time.Duration
-	fileHashMu        sync.RWMutex
+	peerGzipOK                    map[string]bool
+	peerOversizedSkip             map[peerOversizedSkipKey]peerOversizedSkipEntry
+	peerManifestCache             map[string]peerManifestCacheEntry
+	peerPortableCache             map[string]peerPortableCacheEntry
+	lastAppliedRemotePortableETag map[string]string
+	peerLastPushedPortableHash    map[string]string
+	manifestMu                    sync.RWMutex
+	manifestFlight                map[manifestCacheKey]*manifestFlightCall
+	manifestCache                 map[manifestCacheKey]manifestCacheEntry
+	manifestCacheGen              uint64
+	manifestCacheTTL              time.Duration
+	manifestStaleTTL              time.Duration
+	dirCache                      *manifestDirCache
+	fileHashMu                    sync.RWMutex
 	fileHashCache     map[string]fileHashCacheEntry
 	portableFlightMu  sync.Mutex
 	portableFlight    *portableExportFlightCall
@@ -172,7 +177,7 @@ func NewWithStore(cfg *config.HubConfig, store *state.Store) *Syncer {
 	if store != nil {
 		host = store.GetOrCreateHostID(host)
 	}
-	return &Syncer{cfg: cfg, store: store, hostID: host}
+	return &Syncer{cfg: cfg, store: store, hostID: host, dirCache: newManifestDirCache()}
 }
 func (s *Syncer) SetStore(store *state.Store) {
 	s.mu.Lock()
@@ -271,6 +276,25 @@ func (s *Syncer) InvalidateManifestCache() {
 	s.manifestMu.Unlock()
 }
 
+func (s *Syncer) manifestDirCache() *manifestDirCache {
+	if s == nil {
+		return defaultManifestDirCache
+	}
+	s.manifestMu.RLock()
+	dc := s.dirCache
+	s.manifestMu.RUnlock()
+	if dc != nil {
+		return dc
+	}
+	s.manifestMu.Lock()
+	if s.dirCache == nil {
+		s.dirCache = newManifestDirCache()
+	}
+	dc = s.dirCache
+	s.manifestMu.Unlock()
+	return dc
+}
+
 func (s *Syncer) manifestTTLsLocked() (freshTTL, staleTTL time.Duration) {
 	if s.manifestCacheTTL > 0 {
 		return s.manifestCacheTTL, s.manifestStaleTTL
@@ -364,8 +388,8 @@ func (s *Syncer) ExportPortableCoalesced(exportFn func(hostID string) config.Por
 	bundle := exportFn(hostID)
 	raw, err := json.Marshal(bundle)
 	var etag string
-	if ch := strings.TrimSpace(bundle.ContentHash); ch != "" {
-		etag = `W/"` + ch + `"`
+	if sh := stablePortablePushKey(bundle); sh != "" {
+		etag = `W/"` + sh + `"`
 	}
 	call.snap = PortableExportSnapshot{
 		Bundle:    bundle,
@@ -392,7 +416,7 @@ func (s *Syncer) finishManifestFlight(
 	startGen uint64,
 	freshTTL, staleTTL time.Duration,
 ) (*ManifestSnapshot, error) {
-	m, err := buildManifestWithStoreAndCache(projectRoot, hostID, store, includeMedia, s.lookupFileHash)
+	m, err := buildManifestWithStoreAndCache(projectRoot, hostID, store, includeMedia, s.lookupFileHash, s.manifestDirCache())
 	var snap *ManifestSnapshot
 	if err == nil && m != nil {
 		snap = NewManifestSnapshot(m)
@@ -648,6 +672,11 @@ func (s *Syncer) fetchPeerManifest(ctx context.Context, cli *http.Client, base, 
 }
 
 func (s *Syncer) fetchPeerPortable(ctx context.Context, cli *http.Client, base, token string) (config.PortableBundle, bool, error) {
+	bundle, _, notMod, err := s.fetchPeerPortableWithETag(ctx, cli, base, token)
+	return bundle, notMod, err
+}
+
+func (s *Syncer) fetchPeerPortableWithETag(ctx context.Context, cli *http.Client, base, token string) (config.PortableBundle, string, bool, error) {
 	targetURL := base + "/api/sync/portable"
 	s.mu.Lock()
 	cached, hasCached := s.peerPortableCache[base]
@@ -655,7 +684,7 @@ func (s *Syncer) fetchPeerPortable(ctx context.Context, cli *http.Client, base, 
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
-		return config.PortableBundle{}, false, err
+		return config.PortableBundle{}, "", false, err
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -665,41 +694,44 @@ func (s *Syncer) fetchPeerPortable(ctx context.Context, cli *http.Client, base, 
 	}
 	resp, err := cli.Do(req)
 	if err != nil {
-		return config.PortableBundle{}, false, err
+		return config.PortableBundle{}, "", false, err
 	}
 	defer resp.Body.Close()
 	s.recordPeerGzip(base, resp)
 
 	if resp.StatusCode == http.StatusNotModified && hasCached {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		if etag := strings.TrimSpace(resp.Header.Get("ETag")); etag != "" && etag != cached.etag {
+		etag := cached.etag
+		if respETag := strings.TrimSpace(resp.Header.Get("ETag")); respETag != "" && respETag != cached.etag {
+			etag = respETag
 			s.mu.Lock()
 			if s.peerPortableCache == nil {
 				s.peerPortableCache = make(map[string]peerPortableCacheEntry)
 			}
-			cached.etag = etag
+			cached.etag = respETag
 			s.peerPortableCache[base] = cached
 			s.mu.Unlock()
 		}
-		return cached.bundle, true, nil
+		return cached.bundle, etag, true, nil
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxJSONResponseBytes+1))
 	if err != nil {
-		return config.PortableBundle{}, false, err
+		return config.PortableBundle{}, "", false, err
 	}
 	if len(raw) > maxJSONResponseBytes {
-		return config.PortableBundle{}, false, fmt.Errorf("%w (%d bytes)", errJSONResponseTooLarge, maxJSONResponseBytes)
+		return config.PortableBundle{}, "", false, fmt.Errorf("%w (%d bytes)", errJSONResponseTooLarge, maxJSONResponseBytes)
 	}
 	if resp.StatusCode >= 400 {
-		return config.PortableBundle{}, false, fmt.Errorf("http %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return config.PortableBundle{}, "", false, fmt.Errorf("http %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	var bundle config.PortableBundle
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &bundle); err != nil {
-			return config.PortableBundle{}, false, err
+			return config.PortableBundle{}, "", false, err
 		}
 	}
-	if etag := strings.TrimSpace(resp.Header.Get("ETag")); etag != "" {
+	etag := strings.TrimSpace(resp.Header.Get("ETag"))
+	if etag != "" {
 		s.mu.Lock()
 		if s.peerPortableCache == nil || len(s.peerPortableCache) >= peerPortableCacheMaxPeers {
 			s.peerPortableCache = make(map[string]peerPortableCacheEntry)
@@ -707,7 +739,96 @@ func (s *Syncer) fetchPeerPortable(ctx context.Context, cli *http.Client, base, 
 		s.peerPortableCache[base] = peerPortableCacheEntry{etag: etag, bundle: bundle}
 		s.mu.Unlock()
 	}
-	return bundle, false, nil
+	return bundle, etag, false, nil
+}
+
+func (s *Syncer) canSkipApplyRemotePortable(peerKey, etag string) bool {
+	if s == nil || peerKey == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.glueSyncedOnce {
+		return false
+	}
+	if etag == "" {
+		return false
+	}
+	return s.lastAppliedRemotePortableETag[peerKey] == etag
+}
+
+func (s *Syncer) recordAppliedRemotePortableETag(peerKey, etag string) {
+	if s == nil || peerKey == "" || etag == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.lastAppliedRemotePortableETag == nil || len(s.lastAppliedRemotePortableETag) >= peerPortableCacheMaxPeers {
+		s.lastAppliedRemotePortableETag = make(map[string]string)
+	}
+	s.lastAppliedRemotePortableETag[peerKey] = etag
+	s.mu.Unlock()
+}
+
+func computeStablePortableHash(bundle config.PortableBundle) string {
+	// Zero out volatile export-envelope fields (UpdatedAt is stamped with
+	// time.Now() on every ExportPortable call, and bots without a persisted
+	// UpdatedAt inherit that same timestamp, which would otherwise bust ETags
+	// and push-skip caches across every 1-second boundary).
+	envelopeUpdatedAt := bundle.UpdatedAt
+	bundle.UpdatedAt = ""
+	bundle.ContentHash = ""
+	if envelopeUpdatedAt != "" && len(bundle.Bots) > 0 {
+		var copied bool
+		for i := range bundle.Bots {
+			if bundle.Bots[i].UpdatedAt == envelopeUpdatedAt {
+				if !copied {
+					bots := make([]config.PortableBotConfig, len(bundle.Bots))
+					copy(bots, bundle.Bots)
+					bundle.Bots = bots
+					copied = true
+				}
+				bundle.Bots[i].UpdatedAt = ""
+			}
+		}
+	}
+	raw, err := json.Marshal(bundle)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:16])
+}
+
+func stablePortablePushKey(bundle config.PortableBundle) string {
+	if strings.TrimSpace(bundle.ContentHash) == "" {
+		return ""
+	}
+	if h := computeStablePortableHash(bundle); h != "" {
+		return h
+	}
+	return strings.TrimSpace(bundle.ContentHash)
+}
+
+func (s *Syncer) hasPushedPortableHash(peerKey, contentHash string) bool {
+	if s == nil || peerKey == "" || contentHash == "" {
+		return false
+	}
+	s.mu.Lock()
+	ok := s.peerLastPushedPortableHash[peerKey] == contentHash
+	s.mu.Unlock()
+	return ok
+}
+
+func (s *Syncer) recordPushedPortableHash(peerKey, contentHash string) {
+	if s == nil || peerKey == "" || contentHash == "" {
+		return
+	}
+	s.mu.Lock()
+	if s.peerLastPushedPortableHash == nil || len(s.peerLastPushedPortableHash) >= peerPortableCacheMaxPeers {
+		s.peerLastPushedPortableHash = make(map[string]string)
+	}
+	s.peerLastPushedPortableHash[peerKey] = contentHash
+	s.mu.Unlock()
 }
 func (s *Syncer) Status() SyncStatus {
 	sc := s.syncConfig()
@@ -748,6 +869,8 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 	defer pullLock.Unlock()
 	var (
 		bundle         config.PortableBundle
+		portableETag   string
+		portableNotMod bool
 		changed        bool
 		cfgSnap        *config.HubConfig
 		remoteManifest Manifest
@@ -759,7 +882,7 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 		fetchWG.Add(1)
 		go func() {
 			defer fetchWG.Done()
-			bundle, _, portableErr = s.fetchPeerPortable(ctx, cli, base, tok)
+			bundle, portableETag, portableNotMod, portableErr = s.fetchPeerPortableWithETag(ctx, cli, base, tok)
 		}()
 	}
 	fetchWG.Add(1)
@@ -773,10 +896,13 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 		return SyncSummary{}, fmt.Errorf("fetch peer portable config: %w", portableErr)
 	}
 	if !opts.SkipPortable {
-		var err error
-		if changed, _, _, cfgSnap, err = s.applyPortable(bundle); err != nil {
-			s.recordErr(err)
-			return SyncSummary{}, fmt.Errorf("apply portable config: %w", err)
+		if !(portableNotMod && s.canSkipApplyRemotePortable(peerKey, portableETag)) {
+			var err error
+			if changed, _, _, cfgSnap, err = s.applyPortable(bundle); err != nil {
+				s.recordErr(err)
+				return SyncSummary{}, fmt.Errorf("apply portable config: %w", err)
+			}
+			s.recordAppliedRemotePortableETag(peerKey, portableETag)
 		}
 	}
 	if cfgSnap == nil {
@@ -818,87 +944,7 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 			fileErr = err
 			return
 		}
-		verifiedDirs := make(map[string]bool, 16)
-		toApply := make([]FileEntry, 0)
-		forEachManifestCandidate(remoteManifest.Files, localManifest.Files, func(rf FileEntry, lf FileEntry, ok bool) {
-			if rf.UpdatedBy == "" {
-				rf.UpdatedBy = remoteManifest.HostID
-			}
-			if ok {
-				if fileEntryUpToDate(lf, rf) {
-					return
-				}
-			} else if rf.Deleted && store == nil {
-				return
-			}
-			if err := checkLocalFileOversized(s.cfg.ProjectRoot, rf.Path, verifiedDirs); errors.Is(err, ErrLocalFileExceedsMaxSyncSize) {
-				return
-			}
-			toApply = append(toApply, rf)
-		})
-		if len(toApply) == 0 {
-			return
-		}
-		type fetchedFile struct {
-			entry FileEntry
-			data  []byte
-			err   error
-		}
-		fetched := make([]fetchedFile, len(toApply))
-		var downloadJobs []int
-		for i, rf := range toApply {
-			if fetched[i].entry = rf; !rf.Deleted {
-				downloadJobs = append(downloadJobs, i)
-			}
-		}
-		if len(downloadJobs) > 0 {
-			workers := 8
-			if len(downloadJobs) < workers {
-				workers = len(downloadJobs)
-			}
-			jobCh := make(chan int, len(downloadJobs))
-			for _, idx := range downloadJobs {
-				jobCh <- idx
-			}
-			close(jobCh)
-			var dlWG sync.WaitGroup
-			for w := 0; w < workers; w++ {
-				dlWG.Add(1)
-				go func() {
-					defer dlWG.Done()
-					for idx := range jobCh {
-						if ctx.Err() != nil {
-							fetched[idx].err = ctx.Err()
-							continue
-						}
-						data, fErr := fetchPeerFile(ctx, cli, base, tok, fetched[idx].entry.Path)
-						fetched[idx].data = data
-						fetched[idx].err = fErr
-					}
-				}()
-			}
-			dlWG.Wait()
-		}
-		batchItems := make([]RemoteFileApplyItem, 0, len(fetched))
-		for _, item := range fetched {
-			if item.err != nil {
-				fileErr = fmt.Errorf("apply %s: %w", item.entry.Path, item.err)
-				return
-			}
-			batchItems = append(batchItems, RemoteFileApplyItem{
-				Entry: item.entry,
-				Data:  item.data,
-			})
-		}
-		s.fileSyncMu.Lock()
-		synced, conflicts, fileErr = ApplyRemoteFileEntriesBatch(s.cfg.ProjectRoot, hostID, store, batchItems)
-		s.fileSyncMu.Unlock()
-		if fileErr != nil {
-			return
-		}
-		if synced > 0 {
-			s.InvalidateManifestCache()
-		}
+		synced, conflicts, fileErr = s.pullFilesAgainstManifest(ctx, cli, base, tok, hostID, store, remoteManifest, localManifest)
 	}()
 	go func() {
 		defer phaseWG.Done()
@@ -916,6 +962,90 @@ func (s *Syncer) PullFromPeerWithOptions(ctx context.Context, client *http.Clien
 	summary := SyncSummary{Direction: "pull", PeerURL: sanitizePublicPeerURL(base), PortableBots: len(bundle.Bots), ConfigChanged: changed, FilesChecked: len(remoteManifest.Files), FilesSynced: synced, MessagesSynced: msgSynced, SessionsSynced: sessSynced, RoutineRunsSynced: runSynced, RoutineAcksSynced: ackSynced, Conflicts: conflicts, CompletedAt: time.Now().UTC().Format(time.RFC3339)}
 	s.recordSync(summary)
 	return summary, nil
+}
+
+func (s *Syncer) pullFilesAgainstManifest(ctx context.Context, cli *http.Client, base, tok, hostID string, store *state.Store, remoteManifest Manifest, localManifest *Manifest) (int, []string, error) {
+	verifiedDirs := make(map[string]bool, 16)
+	toApply := make([]FileEntry, 0)
+	forEachManifestCandidate(remoteManifest.Files, localManifest.Files, func(rf FileEntry, lf FileEntry, ok bool) {
+		if rf.UpdatedBy == "" {
+			rf.UpdatedBy = remoteManifest.HostID
+		}
+		if ok {
+			if fileEntryUpToDate(lf, rf) {
+				return
+			}
+		} else if rf.Deleted && store == nil {
+			return
+		}
+		if err := checkLocalFileOversized(s.cfg.ProjectRoot, rf.Path, verifiedDirs); errors.Is(err, ErrLocalFileExceedsMaxSyncSize) {
+			return
+		}
+		toApply = append(toApply, rf)
+	})
+	if len(toApply) == 0 {
+		return 0, nil, nil
+	}
+	type fetchedFile struct {
+		entry FileEntry
+		data  []byte
+		err   error
+	}
+	fetched := make([]fetchedFile, len(toApply))
+	var downloadJobs []int
+	for i, rf := range toApply {
+		if fetched[i].entry = rf; !rf.Deleted {
+			downloadJobs = append(downloadJobs, i)
+		}
+	}
+	if len(downloadJobs) > 0 {
+		workers := 8
+		if len(downloadJobs) < workers {
+			workers = len(downloadJobs)
+		}
+		jobCh := make(chan int, len(downloadJobs))
+		for _, idx := range downloadJobs {
+			jobCh <- idx
+		}
+		close(jobCh)
+		var dlWG sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			dlWG.Add(1)
+			go func() {
+				defer dlWG.Done()
+				for idx := range jobCh {
+					if ctx.Err() != nil {
+						fetched[idx].err = ctx.Err()
+						continue
+					}
+					data, fErr := fetchPeerFile(ctx, cli, base, tok, fetched[idx].entry.Path)
+					fetched[idx].data = data
+					fetched[idx].err = fErr
+				}
+			}()
+		}
+		dlWG.Wait()
+	}
+	batchItems := make([]RemoteFileApplyItem, 0, len(fetched))
+	for _, item := range fetched {
+		if item.err != nil {
+			return 0, nil, fmt.Errorf("apply %s: %w", item.entry.Path, item.err)
+		}
+		batchItems = append(batchItems, RemoteFileApplyItem{
+			Entry: item.entry,
+			Data:  item.data,
+		})
+	}
+	s.fileSyncMu.Lock()
+	synced, conflicts, fileErr := ApplyRemoteFileEntriesBatch(s.cfg.ProjectRoot, hostID, store, batchItems)
+	s.fileSyncMu.Unlock()
+	if fileErr != nil {
+		return synced, conflicts, fileErr
+	}
+	if synced > 0 {
+		s.InvalidateManifestCache()
+	}
+	return synced, conflicts, nil
 }
 func forEachManifestCandidate(src, dst []FileEntry, visit func(srcEntry, dstEntry FileEntry, exists bool)) {
 	if fileEntriesSortedByPath(src) && fileEntriesSortedByPath(dst) {
@@ -1059,8 +1189,11 @@ func (s *Syncer) PushToPeer(ctx context.Context, client *http.Client, peerBaseUR
 	if base == "" {
 		return SyncSummary{}, errors.New("peerUrl is required")
 	}
+	peerKey := sanitizeHostTag(base)
 	hostID, store := s.hostAndStore()
 	bundle := s.exportPortable(hostID)
+	portableHash := stablePortablePushKey(bundle)
+	skipPortablePush := portableHash != "" && s.hasPushedPortableHash(peerKey, portableHash)
 	var (
 		applyResp struct {
 			Changed bool `json:"changed"`
@@ -1072,11 +1205,17 @@ func (s *Syncer) PushToPeer(ctx context.Context, client *http.Client, peerBaseUR
 		localErr       error
 	)
 	var prepWG sync.WaitGroup
-	prepWG.Add(3)
-	go func() {
-		defer prepWG.Done()
-		portableErr = s.doPeerJSON(ctx, cli, base, http.MethodPost, base+"/api/sync/portable", tok, bundle, &applyResp)
-	}()
+	if !skipPortablePush {
+		prepWG.Add(1)
+		go func() {
+			defer prepWG.Done()
+			portableErr = s.doPeerJSON(ctx, cli, base, http.MethodPost, base+"/api/sync/portable", tok, bundle, &applyResp)
+			if portableErr == nil && portableHash != "" {
+				s.recordPushedPortableHash(peerKey, portableHash)
+			}
+		}()
+	}
+	prepWG.Add(2)
 	go func() {
 		defer prepWG.Done()
 		remoteManifest, manifestErr = s.fetchPeerManifest(ctx, cli, base, tok)
@@ -1098,21 +1237,6 @@ func (s *Syncer) PushToPeer(ctx context.Context, client *http.Client, peerBaseUR
 		s.recordErr(manifestErr)
 		return SyncSummary{}, fmt.Errorf("fetch peer manifest: %w", manifestErr)
 	}
-	now := time.Now()
-	toPush := make([]FileEntry, 0)
-	forEachManifestCandidate(localManifest.Files, remoteManifest.Files, func(lf, rf FileEntry, ok bool) {
-		if ok {
-			if fileEntryUpToDate(rf, lf) {
-				return
-			}
-		} else if lf.Deleted && store == nil {
-			return
-		}
-		if s.isPeerFileOversizedSkipped(base, lf.Path, lf.SHA256, lf.Deleted, now) {
-			return
-		}
-		toPush = append(toPush, lf)
-	})
 	var (
 		synced     int
 		conflicts  []string
@@ -1126,77 +1250,15 @@ func (s *Syncer) PushToPeer(ctx context.Context, client *http.Client, peerBaseUR
 	phaseWG.Add(2)
 	go func() {
 		defer phaseWG.Done()
-		if len(toPush) == 0 {
-			return
-		}
-		type pushResult struct {
-			pushed   bool
-			conflict string
-			err      error
-		}
-		results := make([]pushResult, len(toPush))
-		workers := 8
-		if len(toPush) < workers {
-			workers = len(toPush)
-		}
-		jobCh := make(chan int, len(toPush))
-		for i := range toPush {
-			jobCh <- i
-		}
-		close(jobCh)
-		var pushWG sync.WaitGroup
-		for w := 0; w < workers; w++ {
-			pushWG.Add(1)
-			go func() {
-				defer pushWG.Done()
-				for i := range jobCh {
-					if ctx.Err() != nil {
-						results[i].err = ctx.Err()
-						continue
-					}
-					lf := toPush[i]
-					var data []byte
-					if !lf.Deleted {
-						var rErr error
-						if data, lf, rErr = readSyncedFileForPush(s.cfg.ProjectRoot, lf); rErr != nil {
-							continue
-						}
-					}
-					conflict, err := pushPeerFileWithGzip(ctx, cli, base, tok, hostID, lf, data, s.peerSupportsGzip(base))
-					if err != nil {
-						if errors.Is(err, ErrPeerFileSkippedOversized) {
-							s.recordPeerFileOversizedSkip(base, lf.Path, lf.SHA256, lf.Deleted, time.Now())
-							continue
-						}
-						results[i].err = fmt.Errorf("push %s: %w", lf.Path, err)
-						continue
-					}
-					results[i].pushed = true
-					results[i].conflict = conflict
-				}
-			}()
-		}
-		pushWG.Wait()
-		for _, r := range results {
-			if r.err != nil {
-				fileErr = r.err
-				return
-			}
-			if r.pushed {
-				synced++
-			}
-			if r.conflict != "" {
-				conflicts = append(conflicts, r.conflict)
-			}
-		}
+		synced, conflicts, fileErr = s.pushFilesAgainstManifest(ctx, cli, base, tok, hostID, store, localManifest, remoteManifest)
 	}()
 	go func() {
 		defer phaseWG.Done()
-		peerKey := sanitizeHostTag(remoteManifest.HostID)
-		if peerKey == "" {
-			peerKey = sanitizeHostTag(base)
+		deltaPeerKey := sanitizeHostTag(remoteManifest.HostID)
+		if deltaPeerKey == "" {
+			deltaPeerKey = peerKey
 		}
-		plock := s.peerPushLock(peerKey)
+		plock := s.peerPushLock(deltaPeerKey)
 		plock.Lock()
 		msgSynced, runSynced, sessSynced, deltaErr = s.pushDelta(ctx, cli, base, tok, remoteManifest.HostID)
 		plock.Unlock()
@@ -1213,6 +1275,346 @@ func (s *Syncer) PushToPeer(ctx context.Context, client *http.Client, peerBaseUR
 	summary := SyncSummary{Direction: "push", PeerURL: sanitizePublicPeerURL(base), PortableBots: len(bundle.Bots), ConfigChanged: applyResp.Changed, FilesChecked: len(localManifest.Files), FilesSynced: synced, MessagesSynced: msgSynced, SessionsSynced: sessSynced, RoutineRunsSynced: runSynced, Conflicts: conflicts, CompletedAt: time.Now().UTC().Format(time.RFC3339)}
 	s.recordSync(summary)
 	return summary, nil
+}
+
+func (s *Syncer) pushFilesAgainstManifest(ctx context.Context, cli *http.Client, base, tok, hostID string, store *state.Store, localManifest *Manifest, remoteManifest Manifest) (int, []string, error) {
+	now := time.Now()
+	toPush := make([]FileEntry, 0)
+	forEachManifestCandidate(localManifest.Files, remoteManifest.Files, func(lf, rf FileEntry, ok bool) {
+		if ok {
+			if fileEntryUpToDate(rf, lf) {
+				return
+			}
+		} else if lf.Deleted && store == nil {
+			return
+		}
+		if s.isPeerFileOversizedSkipped(base, lf.Path, lf.SHA256, lf.Deleted, now) {
+			return
+		}
+		toPush = append(toPush, lf)
+	})
+	if len(toPush) == 0 {
+		return 0, nil, nil
+	}
+	type pushResult struct {
+		pushed   bool
+		conflict string
+		err      error
+	}
+	results := make([]pushResult, len(toPush))
+	workers := 8
+	if len(toPush) < workers {
+		workers = len(toPush)
+	}
+	jobCh := make(chan int, len(toPush))
+	for i := range toPush {
+		jobCh <- i
+	}
+	close(jobCh)
+	var pushWG sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		pushWG.Add(1)
+		go func() {
+			defer pushWG.Done()
+			for i := range jobCh {
+				if ctx.Err() != nil {
+					results[i].err = ctx.Err()
+					continue
+				}
+				lf := toPush[i]
+				var data []byte
+				if !lf.Deleted {
+					var rErr error
+					if data, lf, rErr = readSyncedFileForPush(s.cfg.ProjectRoot, lf); rErr != nil {
+						continue
+					}
+				}
+				conflict, err := pushPeerFileWithGzip(ctx, cli, base, tok, hostID, lf, data, s.peerSupportsGzip(base))
+				if err != nil {
+					if errors.Is(err, ErrPeerFileSkippedOversized) {
+						s.recordPeerFileOversizedSkip(base, lf.Path, lf.SHA256, lf.Deleted, time.Now())
+						continue
+					}
+					results[i].err = fmt.Errorf("push %s: %w", lf.Path, err)
+					continue
+				}
+				results[i].pushed = true
+				results[i].conflict = conflict
+			}
+		}()
+	}
+	pushWG.Wait()
+	var (
+		synced    int
+		conflicts []string
+	)
+	for _, r := range results {
+		if r.err != nil {
+			return synced, conflicts, r.err
+		}
+		if r.pushed {
+			synced++
+		}
+		if r.conflict != "" {
+			conflicts = append(conflicts, r.conflict)
+		}
+	}
+	return synced, conflicts, nil
+}
+
+// SyncWithPeer performs a directional ("pull", "push") or unified bidirectional
+// ("both" / "") sync against a peer. In "both" mode it fetches the remote
+// portable bundle and manifest once and builds the local manifest once (reusing
+// it across pull and push unless pull actually applied files), avoiding the
+// double disk-walk, double manifest fetch, and redundant portable round-trips
+// of sequential PullFromPeer + PushToPeer calls.
+func (s *Syncer) SyncWithPeer(ctx context.Context, client *http.Client, peerBaseURL, peerToken, direction string) ([]SyncSummary, error) {
+	dir := strings.ToLower(strings.TrimSpace(direction))
+	switch dir {
+	case "pull":
+		sum, err := s.PullFromPeer(ctx, client, peerBaseURL, peerToken)
+		if err != nil {
+			return nil, err
+		}
+		return []SyncSummary{sum}, nil
+	case "push":
+		sum, err := s.PushToPeer(ctx, client, peerBaseURL, peerToken)
+		if err != nil {
+			return nil, err
+		}
+		return []SyncSummary{sum}, nil
+	case "", "both":
+		return s.syncBothWithPeer(ctx, client, peerBaseURL, peerToken)
+	default:
+		return nil, fmt.Errorf("unsupported sync direction %q", direction)
+	}
+}
+
+func (s *Syncer) syncBothWithPeer(ctx context.Context, client *http.Client, peerBaseURL, peerToken string) ([]SyncSummary, error) {
+	if s.cfg == nil {
+		return nil, errors.New("syncer config is nil")
+	}
+	base, tok, cli := s.resolvePeer(client, peerBaseURL, peerToken)
+	if base == "" {
+		return nil, errors.New("peerUrl is required")
+	}
+	peerKey := sanitizeHostTag(base)
+	hostID, store := s.hostAndStore()
+
+	// Phase 1: Pull leg (under peerPullLock) with single remote portable fetch,
+	// single remote manifest fetch, and single local manifest build in parallel.
+	pullLock := s.peerPullLock(peerKey)
+	pullLock.Lock()
+
+	var (
+		remoteBundle   config.PortableBundle
+		portableETag   string
+		portableNotMod bool
+		portableErr    error
+		remoteManifest Manifest
+		manifestErr    error
+		localManifest  *Manifest
+		localErr       error
+	)
+	var prepWG sync.WaitGroup
+	prepWG.Add(3)
+	go func() {
+		defer prepWG.Done()
+		remoteBundle, portableETag, portableNotMod, portableErr = s.fetchPeerPortableWithETag(ctx, cli, base, tok)
+	}()
+	go func() {
+		defer prepWG.Done()
+		remoteManifest, manifestErr = s.fetchPeerManifest(ctx, cli, base, tok)
+	}()
+	go func() {
+		defer prepWG.Done()
+		localManifest, localErr = s.buildManifestFreshCoalesced(s.cfg.ProjectRoot, store, true)
+	}()
+	prepWG.Wait()
+
+	if portableErr != nil {
+		pullLock.Unlock()
+		s.recordErr(portableErr)
+		return nil, fmt.Errorf("fetch peer portable config: %w", portableErr)
+	}
+	var (
+		pullConfigChanged bool
+		cfgSnap           *config.HubConfig
+	)
+	if !(portableNotMod && s.canSkipApplyRemotePortable(peerKey, portableETag)) {
+		var err error
+		if pullConfigChanged, _, _, cfgSnap, err = s.applyPortable(remoteBundle); err != nil {
+			pullLock.Unlock()
+			s.recordErr(err)
+			return nil, fmt.Errorf("apply portable config: %w", err)
+		}
+		s.recordAppliedRemotePortableETag(peerKey, portableETag)
+	}
+	if cfgSnap == nil {
+		cfgSnap = s.cfg
+	}
+	s.mu.Lock()
+	needGlue := pullConfigChanged || !s.glueSyncedOnce
+	s.mu.Unlock()
+	if needGlue {
+		if err := RebuildWorkspaceGlue(cfgSnap); err != nil {
+			pullLock.Unlock()
+			s.recordErr(err)
+			return nil, err
+		}
+		s.mu.Lock()
+		s.glueSyncedOnce = true
+		s.mu.Unlock()
+	}
+	if manifestErr != nil {
+		pullLock.Unlock()
+		s.recordErr(manifestErr)
+		return nil, fmt.Errorf("fetch peer manifest: %w", manifestErr)
+	}
+	if localErr != nil {
+		pullLock.Unlock()
+		s.recordErr(localErr)
+		return nil, localErr
+	}
+
+	var (
+		pullSynced     int
+		pullConflicts  []string
+		pullFileErr    error
+		pullMsgSynced  int
+		pullRunSynced  int
+		pullAckSynced  int
+		pullSessSynced int
+		pullDeltaErr   error
+	)
+	var pullWG sync.WaitGroup
+	pullWG.Add(2)
+	go func() {
+		defer pullWG.Done()
+		pullSynced, pullConflicts, pullFileErr = s.pullFilesAgainstManifest(ctx, cli, base, tok, hostID, store, remoteManifest, localManifest)
+	}()
+	go func() {
+		defer pullWG.Done()
+		pullMsgSynced, pullRunSynced, pullAckSynced, pullSessSynced, pullDeltaErr = s.pullDelta(ctx, cli, base, tok, remoteManifest.HostID)
+	}()
+	pullWG.Wait()
+	pullLock.Unlock()
+
+	if pullFileErr != nil {
+		s.recordErr(pullFileErr)
+		return nil, pullFileErr
+	}
+	if pullDeltaErr != nil {
+		s.recordErr(pullDeltaErr)
+		return nil, fmt.Errorf("pull delta: %w", pullDeltaErr)
+	}
+
+	pullSummary := SyncSummary{
+		Direction:         "pull",
+		PeerURL:           sanitizePublicPeerURL(base),
+		PortableBots:      len(remoteBundle.Bots),
+		ConfigChanged:     pullConfigChanged,
+		FilesChecked:      len(remoteManifest.Files),
+		FilesSynced:       pullSynced,
+		MessagesSynced:    pullMsgSynced,
+		SessionsSynced:    pullSessSynced,
+		RoutineRunsSynced: pullRunSynced,
+		RoutineAcksSynced: pullAckSynced,
+		Conflicts:         pullConflicts,
+		CompletedAt:       time.Now().UTC().Format(time.RFC3339),
+	}
+
+	// If pull applied files or RebuildWorkspaceGlue wrote workspace files,
+	// rebuild localManifest once so push sees the updated local state and
+	// vector clocks. Otherwise reuse localManifest directly.
+	if pullSynced > 0 || needGlue {
+		if needGlue && pullSynced == 0 {
+			s.InvalidateManifestCache()
+		}
+		var rebuildErr error
+		localManifest, rebuildErr = s.buildManifestFreshCoalesced(s.cfg.ProjectRoot, store, true)
+		if rebuildErr != nil {
+			s.recordErr(rebuildErr)
+			return []SyncSummary{pullSummary}, rebuildErr
+		}
+	}
+
+	// Phase 2: Push leg reusing remoteManifest and localManifest, skipping
+	// POST /api/sync/portable when local ContentHash is unchanged.
+	localBundle := s.exportPortable(hostID)
+	portableHash := stablePortablePushKey(localBundle)
+	skipPortablePush := portableHash != "" && s.hasPushedPortableHash(peerKey, portableHash)
+
+	var (
+		applyResp struct {
+			Changed bool `json:"changed"`
+		}
+		pushPortableErr error
+		pushSynced      int
+		pushConflicts   []string
+		pushFileErr     error
+		pushMsgSynced   int
+		pushRunSynced   int
+		pushSessSynced  int
+		pushDeltaErr    error
+	)
+	var pushWG sync.WaitGroup
+	if !skipPortablePush {
+		pushWG.Add(1)
+		go func() {
+			defer pushWG.Done()
+			pushPortableErr = s.doPeerJSON(ctx, cli, base, http.MethodPost, base+"/api/sync/portable", tok, localBundle, &applyResp)
+			if pushPortableErr == nil && portableHash != "" {
+				s.recordPushedPortableHash(peerKey, portableHash)
+			}
+		}()
+	}
+	pushWG.Add(2)
+	go func() {
+		defer pushWG.Done()
+		pushSynced, pushConflicts, pushFileErr = s.pushFilesAgainstManifest(ctx, cli, base, tok, hostID, store, localManifest, remoteManifest)
+	}()
+	go func() {
+		defer pushWG.Done()
+		deltaPeerKey := sanitizeHostTag(remoteManifest.HostID)
+		if deltaPeerKey == "" {
+			deltaPeerKey = peerKey
+		}
+		plock := s.peerPushLock(deltaPeerKey)
+		plock.Lock()
+		pushMsgSynced, pushRunSynced, pushSessSynced, pushDeltaErr = s.pushDelta(ctx, cli, base, tok, remoteManifest.HostID)
+		plock.Unlock()
+	}()
+	pushWG.Wait()
+
+	if pushPortableErr != nil {
+		s.recordErr(pushPortableErr)
+		return []SyncSummary{pullSummary}, fmt.Errorf("push portable config: %w", pushPortableErr)
+	}
+	if pushFileErr != nil {
+		s.recordErr(pushFileErr)
+		return []SyncSummary{pullSummary}, pushFileErr
+	}
+	if pushDeltaErr != nil {
+		s.recordErr(pushDeltaErr)
+		return []SyncSummary{pullSummary}, fmt.Errorf("push delta: %w", pushDeltaErr)
+	}
+
+	pushSummary := SyncSummary{
+		Direction:         "push",
+		PeerURL:           sanitizePublicPeerURL(base),
+		PortableBots:      len(localBundle.Bots),
+		ConfigChanged:     applyResp.Changed,
+		FilesChecked:      len(localManifest.Files),
+		FilesSynced:       pushSynced,
+		MessagesSynced:    pushMsgSynced,
+		SessionsSynced:    pushSessSynced,
+		RoutineRunsSynced: pushRunSynced,
+		Conflicts:         pushConflicts,
+		CompletedAt:       time.Now().UTC().Format(time.RFC3339),
+	}
+	s.recordSync(pushSummary)
+	return []SyncSummary{pullSummary, pushSummary}, nil
 }
 func (s *Syncer) pullDelta(ctx context.Context, cli *http.Client, base, tok, peerHost string) (int, int, int, int, error) {
 	hostID, store := s.hostAndStore()
