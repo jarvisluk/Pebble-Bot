@@ -164,6 +164,7 @@ export interface DesktopV2VideoWsOpts {
   target: string;
   codec: 'hevc' | 'h264' | 'jpeg';
   preset?: string;
+  targetFps?: number;
   viewOnly?: boolean;
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
   frameRef: React.MutableRefObject<DesktopFrame | null>;
@@ -211,6 +212,7 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
     target,
     codec,
     preset = 'auto',
+    targetFps = 0,
     viewOnly = false,
     canvasRef,
     frameRef,
@@ -242,8 +244,10 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
     vpW > 0 && vpH > 0
       ? `&maxW=${Math.max(640, Math.min(3840, vpW))}&maxH=${Math.max(360, Math.min(2160, vpH))}`
       : '';
+  const fpsQs =
+    targetFps > 0 ? `&fps=${Math.max(5, Math.min(120, Math.round(targetFps)))}` : '';
   const wsURL = withProtocolQuery(
-    `${proto}//${window.location.host}/api/desktop/v2/video/ws?target=${encodeURIComponent(target)}&codec=${encodeURIComponent(codec)}&preset=${encodeURIComponent(preset)}${maxDimQs}${viewOnlyQs}`
+    `${proto}//${window.location.host}/api/desktop/v2/video/ws?target=${encodeURIComponent(target)}&codec=${encodeURIComponent(codec)}&preset=${encodeURIComponent(preset)}${fpsQs}${maxDimQs}${viewOnlyQs}`
   );
   const ws = new WebSocket(wsURL);
   ws.binaryType = 'arraybuffer';

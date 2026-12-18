@@ -28,7 +28,7 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
     val stageBotKey = resolvedBotId.orEmpty().ifEmpty { "__global__" }
     val currentBot = resolvedBotId?.let { store.botById(it) }
     val stageState = remember(router.botStages, stageBotKey, store.langRevision, canUseFiles) { val raw = router.botStages[stageBotKey] ?: BotStageState(); val filtered = if (canUseFiles) raw else raw.copy(tabs = raw.tabs.filter { it.kind != StageKind.FILES && it.kind != StageKind.FILE }); StageStateOps.ensureNonEmpty(filtered, newTabTitle = store.t("stageNewTab")) }
-    val activeTab = stageState.activeTab; val activeKind = if (standalone) { if (standaloneGridMode) StageKind.DESKTOP_GRID else StageKind.DESKTOP } else { activeTab?.kind ?: StageKind.NEW }; var target by remember(initialTarget) { mutableStateOf(initialTarget.ifEmpty { "local" }) }; var streaming by remember { mutableStateOf(true) }; var preset by remember { mutableStateOf("auto") }; var showText by remember { mutableStateOf(false) }; var draft by remember { mutableStateOf("") }
+    val activeTab = stageState.activeTab; val activeKind = if (standalone) { if (standaloneGridMode) StageKind.DESKTOP_GRID else StageKind.DESKTOP } else { activeTab?.kind ?: StageKind.NEW }; var target by remember(initialTarget) { mutableStateOf(initialTarget.ifEmpty { "local" }) }; var streaming by remember { mutableStateOf(true) }; var preset by remember { mutableStateOf("auto") }; var targetFps by remember { mutableIntStateOf(store.prefs.getInt("desktop_target_fps", 0).let { if (it in setOf(15, 30, 60, 120)) it else 0 }) }; var showText by remember { mutableStateOf(false) }; var draft by remember { mutableStateOf("") }
     var inputMode by remember { val raw = store.prefs.getString("desktop_pointer_mode", "direct"); mutableStateOf(if (raw == "trackpad") DesktopInputMode.TRACKPAD else DesktopInputMode.DIRECT_TOUCH) }
     var audioEnabled by remember { mutableStateOf(false) }
     var autoSyncClipboard by remember { mutableStateOf(store.prefs.getBoolean("desktop_auto_sync_clipboard", true)) }
@@ -261,10 +261,10 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
     val viewportCap = remember(displayMetrics.widthPixels, displayMetrics.heightPixels, preset, isCellularNet) { resolveDesktopViewportCap(displayMetrics.widthPixels, displayMetrics.heightPixels, preset, isCellularNet) }
     val wsUrl = when {
         fsmSnap.tier == DesktopTransportTier.DEGRADED_POLLING -> ""
-        fsmSnap.tier.isV2 -> store.makeDesktopV2VideoWsUrl(target = target, codec = fsmSnap.tier.codecParam, preset = preset, maxWidth = viewportCap.first, maxHeight = viewportCap.second, cellular = isCellularNet).orEmpty()
+        fsmSnap.tier.isV2 -> store.makeDesktopV2VideoWsUrl(target = target, codec = fsmSnap.tier.codecParam, preset = preset, maxWidth = viewportCap.first, maxHeight = viewportCap.second, cellular = isCellularNet, fps = targetFps).orEmpty()
         else -> store.makeDesktopWsUrl(target, preset = preset, codec = fsmSnap.tier.codecParam).orEmpty()
     }
-    val wsStreamKey = "${store.baseURL}|$target|${fsmSnap.tier.wireName}"
+    val wsStreamKey = "${store.baseURL}|$target|${fsmSnap.tier.wireName}|$targetFps"
     val effectiveWarnCode = controlClient.inputWarningCode.ifEmpty { legacyInputErrorCode.ifEmpty { if (legacyInputError.isNotEmpty()) "legacy_input_error" else "" } }
     val effectiveWarnMsg = controlClient.inputWarningMessage.ifEmpty { legacyInputError }
     val effectiveControlHolderName = controlClient.controlHolderName
@@ -464,6 +464,7 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                                     store = store,
                                     target = target,
                                     preset = preset,
+                                    targetFps = targetFps,
                                     sessionState = fsmSnap.state,
                                     activeTier = fsmSnap.tier,
                                     attemptId = fsmSnap.attemptId,
@@ -514,6 +515,11 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
                                     allTargets = targets,
                                     onSelectTarget = { nextTarget -> target = nextTarget },
                                     onSelectPreset = { nextPreset -> preset = nextPreset },
+                                    onSelectFps = { nextFps ->
+                                        val clean = if (nextFps in setOf(15, 30, 60, 120)) nextFps else 0
+                                        targetFps = clean
+                                        store.prefs.edit().putInt("desktop_target_fps", clean).apply()
+                                    },
                                     onOpenAllScreens = { standaloneGridMode = true },
                                     onDraftChange = { draft = it },
                                     onCloseText = { lastKeyboardClosedMs = SystemClock.elapsedRealtime(); showText = false },

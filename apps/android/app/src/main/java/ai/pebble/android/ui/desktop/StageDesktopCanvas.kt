@@ -178,6 +178,7 @@ internal fun StageDesktopCanvas(
     store: PebbleStore,
     target: String,
     preset: String,
+    targetFps: Int = 0,
     sessionState: DesktopSessionState,
     activeTier: DesktopTransportTier,
     attemptId: Long,
@@ -220,6 +221,7 @@ internal fun StageDesktopCanvas(
     allTargets: List<DesktopTarget> = emptyList(),
     onSelectTarget: (String) -> Unit = {},
     onSelectPreset: (String) -> Unit = {},
+    onSelectFps: (Int) -> Unit = {},
     onOpenAllScreens: () -> Unit = {},
     onDraftChange: (String) -> Unit,
     onCloseText: () -> Unit,
@@ -2012,6 +2014,33 @@ internal fun StageDesktopCanvas(
                                             onClick = {
                                                 settingsMenuOpen = false
                                                 onSelectPreset(id)
+                                            },
+                                        )
+                                    }
+                                    HorizontalDivider(color = p.s2)
+                                    val fpsOptions = listOf(
+                                        0 to "${store.t("deskInfoFps")}: ${store.t("deskPresetAuto")}",
+                                        15 to "15 fps",
+                                        30 to "30 fps",
+                                        60 to "60 fps",
+                                        120 to "120 fps",
+                                    )
+                                    fpsOptions.forEach { (fpsVal, lbl) ->
+                                        DropdownMenuItem(
+                                            text = { Text(lbl, color = p.text, fontSize = PebbleFont.body) },
+                                            trailingIcon = {
+                                                if (targetFps == fpsVal) {
+                                                    Icon(
+                                                        painter = painterResource(PebbleIcons.Check),
+                                                        contentDescription = null,
+                                                        tint = p.text,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                }
+                                            },
+                                            onClick = {
+                                                settingsMenuOpen = false
+                                                onSelectFps(fpsVal)
                                             },
                                         )
                                     }

@@ -17,8 +17,8 @@ final class DesktopStageCoordinator {
     @ObservationIgnored private var connectSteps: [PebbleConnectStep] = []
     @ObservationIgnored private var lastConnectStageEvent: DesktopConnectStageEvent? = nil
     @ObservationIgnored private weak var hub: HubStore?
-    @ObservationIgnored private var activeTarget: String = "local"; @ObservationIgnored private var activeViewOnly: Bool = false; @ObservationIgnored private var activePreset: String = "auto"; @ObservationIgnored private var wsReconnectSeq: Int = 0; func bind(hub: HubStore, target: String, viewOnly: Bool = false, preset: String = "auto") { self.hub = hub; self.activeTarget = target.isEmpty ? "local" : target; self.activeViewOnly = viewOnly; let cleanPreset = preset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); self.activePreset = cleanPreset.isEmpty ? "auto" : cleanPreset }; func capabilities(for hub: HubStore, target: String) -> DesktopSessionCapabilities { DesktopSessionCapabilities(supportsV2: hub.supports("desktop.v2"), supportsV2HEVC: hub.supports("desktop.v2_hevc"), supportsV1H264: hub.supports("desktop.ws_h264"), supportsV1HEVC: hub.supports("desktop.ws_hevc"), isLocalTarget: hub.isLocalDesktopTarget(target), clientHWHEVC: platformSupportsHardwareHEVC(), supportsV2RemoteVideo: hub.supports("desktop.v2_remote_video")) }
-    func open(hub: HubStore, target: String, viewOnly: Bool = false, preset: String = "auto") { bind(hub: hub, target: target, viewOnly: viewOnly, preset: preset); lastTargetState = ""; if let cached = hub.desktopStream.cachedFallback(for: activeTarget) { fallbackImage = cached.image; fallbackMeta = cached.meta } else { fallbackImage = nil; fallbackMeta = nil }; frameFps = 0; frameBitrateKbps = 0; let caps = capabilities(for: hub, target: activeTarget); dispatch(.open(capabilities: caps)) }
+    @ObservationIgnored private var activeTarget: String = "local"; @ObservationIgnored private var activeViewOnly: Bool = false; @ObservationIgnored private var activePreset: String = "auto"; @ObservationIgnored private var activeTargetFPS: Int = 0; @ObservationIgnored private var wsReconnectSeq: Int = 0; func bind(hub: HubStore, target: String, viewOnly: Bool = false, preset: String = "auto", fps: Int = 0) { self.hub = hub; self.activeTarget = target.isEmpty ? "local" : target; self.activeViewOnly = viewOnly; let cleanPreset = preset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(); self.activePreset = cleanPreset.isEmpty ? "auto" : cleanPreset; self.activeTargetFPS = (fps == 15 || fps == 30 || fps == 60 || fps == 120) ? fps : 0 }; func capabilities(for hub: HubStore, target: String) -> DesktopSessionCapabilities { DesktopSessionCapabilities(supportsV2: hub.supports("desktop.v2"), supportsV2HEVC: hub.supports("desktop.v2_hevc"), supportsV1H264: hub.supports("desktop.ws_h264"), supportsV1HEVC: hub.supports("desktop.ws_hevc"), isLocalTarget: hub.isLocalDesktopTarget(target), clientHWHEVC: platformSupportsHardwareHEVC(), supportsV2RemoteVideo: hub.supports("desktop.v2_remote_video")) }
+    func open(hub: HubStore, target: String, viewOnly: Bool = false, preset: String = "auto", fps: Int = 0) { bind(hub: hub, target: target, viewOnly: viewOnly, preset: preset, fps: fps); lastTargetState = ""; if let cached = hub.desktopStream.cachedFallback(for: activeTarget) { fallbackImage = cached.image; fallbackMeta = cached.meta } else { fallbackImage = nil; fallbackMeta = nil }; frameFps = 0; frameBitrateKbps = 0; let caps = capabilities(for: hub, target: activeTarget); dispatch(.open(capabilities: caps)) }
     func setQualityPreset(_ preset: String) {
         let clean = preset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let next = clean.isEmpty ? "auto" : clean
@@ -26,7 +26,21 @@ final class DesktopStageCoordinator {
         activePreset = next
         guard let hub else { return }
         if fsm.state == .streaming && hub.desktopStream.controller.isAlive {
-            hub.desktopStream.controller.setPreset(next)
+            hub.desktopStream.controller.setPreset(next, fps: activeTargetFPS)
+            return
+        }
+        wsReconnectSeq += 1
+        if fsm.state == .waitingFirstFrame || fsm.state == .connecting || fsm.state == .reconnecting {
+            manualRetry()
+        }
+    }
+    func setTargetFPS(_ fps: Int) {
+        let next = (fps == 15 || fps == 30 || fps == 60 || fps == 120) ? fps : 0
+        guard activeTargetFPS != next else { return }
+        activeTargetFPS = next
+        guard let hub else { return }
+        if fsm.state == .streaming && hub.desktopStream.controller.isAlive {
+            hub.desktopStream.controller.setTargetFPS(next)
             return
         }
         wsReconnectSeq += 1
@@ -253,7 +267,7 @@ final class DesktopStageCoordinator {
                 self.refreshConnectDiagnostics()
             }
         )
-        if let adopted = hub.desktopStream.acquire(owner: .stage, hub: hub, target: activeTarget, codec: tier.codecQuery, preset: activePreset, isV2: tier.isV2, viewOnly: activeViewOnly, trackFPS: true, reconnectGen: wsReconnectSeq, attemptId: attemptId, preserveDisplayedFrame: preserveLast, traceId: activeTraceId, tier: tier.rawValue, callbacks: callbacks) {
+        if let adopted = hub.desktopStream.acquire(owner: .stage, hub: hub, target: activeTarget, codec: tier.codecQuery, preset: activePreset, fps: activeTargetFPS, isV2: tier.isV2, viewOnly: activeViewOnly, trackFPS: true, reconnectGen: wsReconnectSeq, attemptId: attemptId, preserveDisplayedFrame: preserveLast, traceId: activeTraceId, tier: tier.rawValue, callbacks: callbacks) {
             if !adopted.traceId.isEmpty { activeTraceId = adopted.traceId }
             if adopted.startedAt > 0 { attemptStartedAt = adopted.startedAt }
         }
@@ -281,7 +295,7 @@ struct StageDesktopCanvas: View {
     @Binding var frameFps: Int; @Binding var error: String; var streamCtrl: H264StreamController; @Binding var draftFocused: Bool; var fullscreenMode: DesktopFullscreenMode = .none; var fullscreenSafeInsets: EdgeInsets = EdgeInsets(); var onTogglePageFullscreen: (() -> Void)? = nil; var onToggleDisplayFullscreen: (() -> Void)? = nil; var standalone: Bool = false; var allTargets: [DesktopTarget] = []; var onOpenAllScreens: (() -> Void)? = nil; var onCloseStandalone: (() -> Void)? = nil
     enum StreamMode: Equatable { case wsHEVC; case wsH264; case wsJPEG; case framePolling }
     @State private var coordinator = DesktopStageCoordinator(); @State private var accessibilityBannerDismissed = false; @State private var serverFlaggedSelfControl = false; @State private var showViewOnlyAlert = false; @State private var resolvingTakeover = false; @State private var takeoverExpanded = false; @State private var expandedTakeoverId: String? = nil; @State private var feedbackCount = 0; @State private var viewport = DesktopViewportState(); @State private var virtualCursor = DesktopVirtualCursorState(); @State private var stickyMods = DesktopStickyModifiers(); @State private var tapRipple: DesktopTapRipple? = nil; @State private var rippleClearTask: Task<Void, Never>? = nil; @State private var lastKeyboardClosedAt: Date = .distantPast; @State private var localHintText: String = ""; @State private var localHintTask: Task<Void, Never>? = nil; @State private var clipboardPullTask: Task<Void, Never>? = nil
-    @State private var lastSyncedClipboardText: String = ""; @State private var lastSyncedClipboardImageHash: Int = 0; @State private var lastLocalPasteboardChangeCount: Int = -1; @State private var audioClient = DesktopAudioClient(); @State private var audioEnabled = false; @State private var relativeMouseMode = false; @State private var viewOnly = false; @State private var swapCmdCtrl = false; @State private var swapCmdCtrlUserOverridden = false; @State private var captureSystemShortcuts = false; @State private var showStatsHUD = false; @State private var showShortcutBar = false; @State private var isControlsCollapsed = false; @State private var loupeState: DesktopPrecisionLoupeState? = nil; @State private var isFileDropTargeted = false; @State private var showFileTransferSheet = false; @State private var showFileImporter = false; @State private var remoteFiles: [DesktopRemoteFileItem] = []; @State private var filesLoading = false; @State private var fileTransferError = ""; @State private var fileUploading = false; @State private var downloadingFileName: String? = nil; @State private var capturingScreenshot = false; @AppStorage("pebble.desktop.smartShortcutMap") private var smartShortcutMap = true; @AppStorage("pebble.desktop.autoSyncClipboard") private var autoSyncClipboard = true; @AppStorage("pebble.desktop.gestureMode") private var gestureModeRaw = DesktopGestureMode.localZoom.rawValue; @AppStorage("pebble.desktop.keyRemapMode") private var keyRemapModeRaw = DesktopKeyRemapMode.auto.rawValue; @AppStorage("pebble.desktop.qualityPreset") private var qualityPresetRaw = DesktopQualityPreset.auto.rawValue
+    @State private var lastSyncedClipboardText: String = ""; @State private var lastSyncedClipboardImageHash: Int = 0; @State private var lastLocalPasteboardChangeCount: Int = -1; @State private var audioClient = DesktopAudioClient(); @State private var audioEnabled = false; @State private var relativeMouseMode = false; @State private var viewOnly = false; @State private var swapCmdCtrl = false; @State private var swapCmdCtrlUserOverridden = false; @State private var captureSystemShortcuts = false; @State private var showStatsHUD = false; @State private var showShortcutBar = false; @State private var isControlsCollapsed = false; @State private var loupeState: DesktopPrecisionLoupeState? = nil; @State private var isFileDropTargeted = false; @State private var showFileTransferSheet = false; @State private var showFileImporter = false; @State private var remoteFiles: [DesktopRemoteFileItem] = []; @State private var filesLoading = false; @State private var fileTransferError = ""; @State private var fileUploading = false; @State private var downloadingFileName: String? = nil; @State private var capturingScreenshot = false; @AppStorage("pebble.desktop.smartShortcutMap") private var smartShortcutMap = true; @AppStorage("pebble.desktop.autoSyncClipboard") private var autoSyncClipboard = true; @AppStorage("pebble.desktop.gestureMode") private var gestureModeRaw = DesktopGestureMode.localZoom.rawValue; @AppStorage("pebble.desktop.keyRemapMode") private var keyRemapModeRaw = DesktopKeyRemapMode.auto.rawValue; @AppStorage("pebble.desktop.qualityPreset") private var qualityPresetRaw = DesktopQualityPreset.auto.rawValue; @AppStorage("pebble.desktop.targetFps") private var targetFps: Int = 0
     private var gestureMode: DesktopGestureMode { DesktopGestureMode(rawValue: gestureModeRaw) ?? .localZoom }
     private var keyRemapMode: DesktopKeyRemapMode { DesktopKeyRemapMode(rawValue: keyRemapModeRaw) ?? (smartShortcutMap ? .auto : .raw) }
     private var effectiveKeyRemapMode: DesktopKeyRemapMode { if swapCmdCtrl { return .swapCmdCtrl }; return keyRemapMode == .swapCmdCtrl ? .raw : keyRemapMode }
@@ -431,6 +445,9 @@ struct StageDesktopCanvas: View {
             }.onChange(of: qualityPresetRaw) { _, next in
                 guard isActive, desktopKeepalive else { return }
                 coordinator.setQualityPreset(next)
+            }.onChange(of: targetFps) { _, next in
+                guard isActive, desktopKeepalive else { return }
+                coordinator.setTargetFPS(next)
             }.onChange(of: streaming) { _, shouldStream in
                 guard isActive, desktopKeepalive else { return }
                 if !shouldStream { if coordinator.fsm.state != .blockedPermission && coordinator.fsm.state != .paused { coordinator.pause() } } else { if coordinator.fsm.state == .paused { coordinator.resume() } else if coordinator.fsm.state == .blockedPermission || coordinator.fsm.state == .error || coordinator.fsm.state == .disconnected { coordinator.manualRetry() } }
@@ -469,7 +486,7 @@ struct StageDesktopCanvas: View {
             }
             .task(id: videoTaskKey) {
                 guard isActive, desktopKeepalive else { coordinator.disconnect(clearImage: false); return }
-                if streaming { coordinator.open(hub: hub, target: target, viewOnly: effectiveSelfControl, preset: qualityPresetRaw) } else { coordinator.bind(hub: hub, target: target, viewOnly: effectiveSelfControl, preset: qualityPresetRaw); coordinator.pause() }
+                if streaming { coordinator.open(hub: hub, target: target, viewOnly: effectiveSelfControl, preset: qualityPresetRaw, fps: targetFps) } else { coordinator.bind(hub: hub, target: target, viewOnly: effectiveSelfControl, preset: qualityPresetRaw, fps: targetFps); coordinator.pause() }
                 syncBoundState()
             }
             .task(id: stateTaskKey) {
@@ -1488,6 +1505,13 @@ struct StageDesktopCanvas: View {
             ForEach(DesktopQualityPreset.allCases) { preset in
                 Text(hub.t(preset.i18nKey)).tag(preset.rawValue)
             }
+        }
+        Picker(hub.t("deskInfoFps"), selection: $targetFps) {
+            Text(hub.t("deskPresetAuto")).tag(0)
+            Text("15 fps").tag(15)
+            Text("30 fps").tag(30)
+            Text("60 fps").tag(60)
+            Text("120 fps").tag(120)
         }
         Button {
             refreshVideoStream()

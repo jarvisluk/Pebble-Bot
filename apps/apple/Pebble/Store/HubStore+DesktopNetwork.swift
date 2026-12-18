@@ -160,7 +160,7 @@ extension HubStore {
     func makeDesktopWSRequest(target: String, preset: String? = nil, codec: String = "hevc", viewOnly: Bool = false, traceId: String? = nil) -> URLRequest? {
         guard !baseURL.isEmpty, var comps = URLComponents(string: baseURL) else { return nil }; comps.scheme = (comps.scheme?.lowercased() == "https") ? "wss" : "ws"; comps.path = "/api/desktop/stream/ws"; var q = [URLQueryItem(name: "target", value: target), URLQueryItem(name: "codec", value: codec.isEmpty ? "hevc" : codec)]; if let preset, !preset.isEmpty { q.append(URLQueryItem(name: "preset", value: preset)) }; if viewOnly { q.append(URLQueryItem(name: "viewOnly", value: "1")) }; if let traceId, !traceId.isEmpty { q.append(URLQueryItem(name: "trace_id", value: traceId)) }; comps.queryItems = q; guard let url = comps.url else { return nil }; var req = URLRequest(url: url); APIClient.attachClientHeaders(&req); if !authToken.isEmpty { req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization") }; return req
     }
-    func makeDesktopV2VideoWSRequest(target: String, preset: String? = "auto", codec: String = "hevc", maxWidth: Int = 0, maxHeight: Int = 0, cellular: Bool? = nil, viewOnly: Bool = false, traceId: String? = nil) -> URLRequest? {
+    func makeDesktopV2VideoWSRequest(target: String, preset: String? = "auto", codec: String = "hevc", maxWidth: Int = 0, maxHeight: Int = 0, cellular: Bool? = nil, viewOnly: Bool = false, traceId: String? = nil, fps: Int = 0) -> URLRequest? {
         guard var req = DesktopVideoStreamURLBuilder.buildURLRequest(
             baseURL: baseURL,
             target: target,
@@ -171,7 +171,8 @@ extension HubStore {
             maxHeight: maxHeight,
             isCellular: cellular ?? isCellularNetwork,
             viewOnly: viewOnly,
-            traceId: traceId
+            traceId: traceId,
+            fps: fps
         ) else { return nil }
         APIClient.attachClientHeaders(&req)
         return req

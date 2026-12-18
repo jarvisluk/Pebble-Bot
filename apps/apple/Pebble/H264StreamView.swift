@@ -1158,9 +1158,12 @@ final class H264StreamController {
         attemptStartedAt = 0; activeTransport = ""; lastActiveDecodeTickAt = 0; totalDecodedFrames = 0; decodeStallCount = 0; connectTrace = nil; sentInitialVideoReadyKeyframe = false
         generation += 1; isSoftPaused = false; fastProbeTask?.cancel(); fastProbeTask = nil; stillCoalescer.reset(generation: generation); receiveLoop?.cancel(); receiveLoop = nil; heartbeatLoop?.cancel(); heartbeatLoop = nil; fpsTimer?.cancel(); fpsTimer = nil; task?.cancel(with: .goingAway, reason: nil); task = nil; taskDelegate = nil; callbacks = DesktopStreamCallbacks(); if connected { connected = false }; if wsOpen { wsOpen = false }; if clearDisplayedImage && showingCachedPreview { showingCachedPreview = false }; if fps != 0 { fps = 0 }; if liveBitrateKbps != 0 { liveBitrateKbps = 0 }; rttMs = nil; byteCounter.reset(); hadFirstFrameInCurrentGen = false; epochNeedsFirstFrame = false; hadMetaInCurrentGen = false; reportedFailureInCurrentGen = false; stillFrameCount = 0; activeIsCellular = false; activeRequestedPreset = "auto"; legacyCellularLowApplied = false; if clearDisplayedImage { stillImage = nil }; decoder.stopAndFlush(generation: generation, removeDisplayedImage: clearDisplayedImage)
     }
-    func setPreset(_ preset: String) {
+    private var activeRequestedFPS: Int = 0
+    func setPreset(_ preset: String, fps: Int? = nil) {
         let clean = preset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        activeRequestedPreset = clean.isEmpty ? "auto" : clean; legacyCellularLowApplied = false; guard let ws = task else { return }
+        activeRequestedPreset = clean.isEmpty ? "auto" : clean; legacyCellularLowApplied = false
+        if let fps { activeRequestedFPS = max(0, min(120, fps)) }
+        guard let ws = task else { return }
         let maxW: Int?
         let maxH: Int?
         if activeRequestedPreset == "ultra" {
@@ -1173,8 +1176,12 @@ final class H264StreamController {
             maxW = nil
             maxH = nil
         }
-        let txt = DesktopQoSMessageEncoder.encodeProfileChange(preset: activeRequestedPreset, maxWidth: maxW, maxHeight: maxH)
+        let fpsOpt = activeRequestedFPS > 0 ? activeRequestedFPS : nil
+        let txt = DesktopQoSMessageEncoder.encodeProfileChange(preset: activeRequestedPreset, maxWidth: maxW, maxHeight: maxH, fps: fpsOpt)
         ws.send(.string(txt)) { _ in }
+    }
+    func setTargetFPS(_ fps: Int) {
+        setPreset(activeRequestedPreset, fps: fps)
     }
     func sendPause() {
         guard isV2Mode, let ws = task else { return }; ws.send(.string("{\"type\":\"pause\"}")) { _ in }
@@ -1870,7 +1877,7 @@ final class DesktopStreamHub {
     let controller = H264StreamController(); let controlClient = DesktopControlClient(); var cachedFallbackTarget = ""
     var cachedFallbackImage: PlatformImage?; var cachedFallbackMeta: H264StreamMeta?
     var previewImagesByTarget: [String: PlatformImage] = [:]
-    private struct Lease: Equatable { var target: String; var codec: String; var preset: String; var isV2: Bool; var viewOnly: Bool = false; var trackFPS: Bool; var reconnectGen: Int = 0 }; @ObservationIgnored private var leases: [DesktopStreamOwner: Lease] = [:]; @ObservationIgnored private var activeTarget = ""; @ObservationIgnored private var activeCodec = ""; @ObservationIgnored private var activePreset = ""; @ObservationIgnored private var activeIsV2 = false; @ObservationIgnored private var activeViewOnly = false; @ObservationIgnored private var activeBaseURL = ""; @ObservationIgnored private var activeAuthToken = ""; @ObservationIgnored private var activeReconnectGen = 0
+    private struct Lease: Equatable { var target: String; var codec: String; var preset: String; var fps: Int = 0; var isV2: Bool; var viewOnly: Bool = false; var trackFPS: Bool; var reconnectGen: Int = 0 }; @ObservationIgnored private var leases: [DesktopStreamOwner: Lease] = [:]; @ObservationIgnored private var activeTarget = ""; @ObservationIgnored private var activeCodec = ""; @ObservationIgnored private var activePreset = ""; @ObservationIgnored private var activeFPS = 0; @ObservationIgnored private var activeIsV2 = false; @ObservationIgnored private var activeViewOnly = false; @ObservationIgnored private var activeBaseURL = ""; @ObservationIgnored private var activeAuthToken = ""; @ObservationIgnored private var activeReconnectGen = 0
     @ObservationIgnored private var stopGraceTask: Task<Void, Never>?
     @ObservationIgnored private var prewarmTimeoutTask: Task<Void, Never>?
     @ObservationIgnored private var prewarmActive = false
@@ -1955,7 +1962,7 @@ final class DesktopStreamHub {
         }
         controller.start(request: req, isV2: isV2, attemptId: 0, trackFPS: false, preserveDisplayedFrame: false, initialPreview: preview, traceId: resolvedTraceId, target: target, tier: tier)
     }
-    @discardableResult func acquire(owner: DesktopStreamOwner, hub: HubStore, target: String, codec: String, preset: String, isV2: Bool = false, viewOnly: Bool = false, trackFPS: Bool, reconnectGen: Int = 0, attemptId: Int = 0, preserveDisplayedFrame: Bool = false, traceId: String = "", tier: String = "", callbacks: DesktopStreamCallbacks = DesktopStreamCallbacks()) -> (traceId: String, startedAt: CFAbsoluteTime)? { leaseEpoch &+= 1; stopGraceTask?.cancel(); stopGraceTask = nil; leases[owner] = Lease(target: target, codec: codec, preset: preset, isV2: isV2, viewOnly: viewOnly, trackFPS: trackFPS, reconnectGen: reconnectGen); return reconcile(hub: hub, attemptId: attemptId, preserveDisplayedFrame: preserveDisplayedFrame, traceId: traceId, tier: tier, callbacks: callbacks) }
+    @discardableResult func acquire(owner: DesktopStreamOwner, hub: HubStore, target: String, codec: String, preset: String, fps: Int = 0, isV2: Bool = false, viewOnly: Bool = false, trackFPS: Bool, reconnectGen: Int = 0, attemptId: Int = 0, preserveDisplayedFrame: Bool = false, traceId: String = "", tier: String = "", callbacks: DesktopStreamCallbacks = DesktopStreamCallbacks()) -> (traceId: String, startedAt: CFAbsoluteTime)? { leaseEpoch &+= 1; stopGraceTask?.cancel(); stopGraceTask = nil; leases[owner] = Lease(target: target, codec: codec, preset: preset, fps: fps, isV2: isV2, viewOnly: viewOnly, trackFPS: trackFPS, reconnectGen: reconnectGen); return reconcile(hub: hub, attemptId: attemptId, preserveDisplayedFrame: preserveDisplayedFrame, traceId: traceId, tier: tier, callbacks: callbacks) }
     func release(owner: DesktopStreamOwner, hub: HubStore? = nil, immediate: Bool = false, clearImage: Bool = false) {
         leases.removeValue(forKey: owner)
         if !leases.isEmpty {
@@ -1966,7 +1973,7 @@ final class DesktopStreamHub {
             try? await Task.sleep(nanoseconds: 500_000_000); guard let self, !Task.isCancelled, self.leases.isEmpty else { return }; self.stopVideoOnly(clearImage: clearImage)
         }
     }
-    func stopVideoOnly(clearImage: Bool = false) { saveCurrentPreviewIfAvailable(); stopGraceTask?.cancel(); stopGraceTask = nil; prewarmTimeoutTask?.cancel(); prewarmTimeoutTask = nil; prewarmActive = false; leases.removeAll(); activeTarget = ""; activeCodec = ""; activePreset = ""; activeIsV2 = false; activeViewOnly = false; activeBaseURL = ""; activeAuthToken = ""; activeReconnectGen = 0; controller.stop(clearDisplayedImage: clearImage) }; func stopNow() { stopVideoOnly(clearImage: true); controlClient.disconnect() }
+    func stopVideoOnly(clearImage: Bool = false) { saveCurrentPreviewIfAvailable(); stopGraceTask?.cancel(); stopGraceTask = nil; prewarmTimeoutTask?.cancel(); prewarmTimeoutTask = nil; prewarmActive = false; leases.removeAll(); activeTarget = ""; activeCodec = ""; activePreset = ""; activeFPS = 0; activeIsV2 = false; activeViewOnly = false; activeBaseURL = ""; activeAuthToken = ""; activeReconnectGen = 0; controller.stop(clearDisplayedImage: clearImage) }; func stopNow() { stopVideoOnly(clearImage: true); controlClient.disconnect() }
     func stopNowDeferred() {
         let epoch = leaseEpoch; stopGraceTask?.cancel(); stopGraceTask = nil
         Task { @MainActor [weak self] in
@@ -1987,18 +1994,18 @@ final class DesktopStreamHub {
         guard let win = leases[.stage] ?? leases[.sidebar] else { stopVideoOnly(clearImage: false); return nil }
         if prewarmActive && controller.isAlive && activeTarget == win.target && activeCodec == win.codec && activeIsV2 == win.isV2 && activeViewOnly == win.viewOnly && activeBaseURL == hub.baseURL && activeAuthToken == hub.authToken {
             prewarmActive = false; prewarmTimeoutTask?.cancel(); prewarmTimeoutTask = nil; activeReconnectGen = win.reconnectGen
-            if activePreset != win.preset { activePreset = win.preset; controller.setPreset(win.preset) }
+            if activePreset != win.preset || activeFPS != win.fps { activePreset = win.preset; activeFPS = win.fps; controller.setPreset(win.preset, fps: win.fps) }
             return controller.adopt(attemptId: attemptId, trackFPS: win.trackFPS, callbacks: callbacks)
         }
         let canReuse = controller.isAlive && activeTarget == win.target && activeCodec == win.codec && activeIsV2 == win.isV2 && activeViewOnly == win.viewOnly && activeBaseURL == hub.baseURL && activeAuthToken == hub.authToken && activeReconnectGen == win.reconnectGen
         if canReuse {
-            controller.setTrackFPS(win.trackFPS); if activePreset != win.preset { activePreset = win.preset; controller.setPreset(win.preset) }; return nil
+            controller.setTrackFPS(win.trackFPS); if activePreset != win.preset || activeFPS != win.fps { activePreset = win.preset; activeFPS = win.fps; controller.setPreset(win.preset, fps: win.fps) }; return nil
         }
         prewarmActive = false; prewarmTimeoutTask?.cancel(); prewarmTimeoutTask = nil
         saveCurrentPreviewIfAvailable()
         let resolvedTraceId = traceId.isEmpty ? DesktopSessionTiming.makeTraceId() : traceId
         let req: URLRequest?
-        if win.isV2 { req = hub.makeDesktopV2VideoWSRequest(target: win.target, preset: win.preset, codec: win.codec, viewOnly: win.viewOnly, traceId: resolvedTraceId) } else { let reqPreset = win.preset == "auto" ? nil : win.preset; req = hub.makeDesktopWSRequest(target: win.target, preset: reqPreset, codec: win.codec, viewOnly: win.viewOnly, traceId: resolvedTraceId) }; guard let req else { stopVideoOnly(clearImage: !preserveDisplayedFrame); return nil }; let preview = win.isV2 ? cachedPreviewByTarget[win.target] : nil; activeTarget = win.target; activeCodec = win.codec; activePreset = win.preset; activeIsV2 = win.isV2; activeViewOnly = win.viewOnly; activeBaseURL = hub.baseURL; activeAuthToken = hub.authToken; activeReconnectGen = win.reconnectGen; controller.start(request: req, isV2: win.isV2, attemptId: attemptId, trackFPS: win.trackFPS, preserveDisplayedFrame: preserveDisplayedFrame, initialPreview: preview, traceId: resolvedTraceId, target: win.target, tier: tier, callbacks: callbacks)
+        if win.isV2 { req = hub.makeDesktopV2VideoWSRequest(target: win.target, preset: win.preset, codec: win.codec, viewOnly: win.viewOnly, traceId: resolvedTraceId, fps: win.fps) } else { let reqPreset = win.preset == "auto" ? nil : win.preset; req = hub.makeDesktopWSRequest(target: win.target, preset: reqPreset, codec: win.codec, viewOnly: win.viewOnly, traceId: resolvedTraceId) }; guard let req else { stopVideoOnly(clearImage: !preserveDisplayedFrame); return nil }; let preview = win.isV2 ? cachedPreviewByTarget[win.target] : nil; activeTarget = win.target; activeCodec = win.codec; activePreset = win.preset; activeFPS = win.fps; activeIsV2 = win.isV2; activeViewOnly = win.viewOnly; activeBaseURL = hub.baseURL; activeAuthToken = hub.authToken; activeReconnectGen = win.reconnectGen; controller.start(request: req, isV2: win.isV2, attemptId: attemptId, trackFPS: win.trackFPS, preserveDisplayedFrame: preserveDisplayedFrame, initialPreview: preview, traceId: resolvedTraceId, target: win.target, tier: tier, callbacks: callbacks)
         return nil
     }
 }

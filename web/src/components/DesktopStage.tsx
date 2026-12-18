@@ -178,6 +178,14 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
       return 'auto';
     }
   });
+  const [targetFps, setTargetFps] = useState<number>(() => {
+    try {
+      const raw = Number(window.localStorage.getItem('pebble.desktop.targetFps') || '0');
+      return raw === 15 || raw === 30 || raw === 60 || raw === 120 ? raw : 0;
+    } catch {
+      return 0;
+    }
+  });
   const [fps, setFps] = useState(0);
   const [rtt, setRtt] = useState(0);
   const [resLabel, setResLabel] = useState('—');
@@ -532,6 +540,7 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
     selfHostId,
     viewOnly: isSelfControlTarget,
     qualityPreset,
+    targetFps,
     openRef,
     targetRef,
     selectedWindowIdRef,
@@ -1008,6 +1017,13 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
     setQualityPreset(next);
     try {
       window.localStorage.setItem('pebble.desktop.qualityPreset', next);
+    } catch {}
+  };
+  const handleTargetFpsChange = (next: number) => {
+    const clean = next === 15 || next === 30 || next === 60 || next === 120 ? next : 0;
+    setTargetFps(clean);
+    try {
+      window.localStorage.setItem('pebble.desktop.targetFps', String(clean));
     } catch {}
   };
   const toggleSwapCmdCtrl = () => {
@@ -1956,6 +1972,24 @@ const DesktopStageInner: React.FC<DesktopStageProps> = ({
                 <option value="medium">{t('deskPresetMedium')}</option>
                 <option value="high">{t('deskPresetHigh')}</option>
                 <option value="ultra">{t('deskPresetUltra')}</option>
+              </select>
+            </div>
+
+            <div className="d-more-row">
+              <label className="d-more-lbl" htmlFor="deskFpsSel">
+                {t('deskInfoFps')}
+              </label>
+              <select
+                id="deskFpsSel"
+                className="d-sel"
+                value={String(targetFps)}
+                onChange={(e) => handleTargetFpsChange(Number(e.target.value))}
+              >
+                <option value="0">{t('deskPresetAuto')}</option>
+                <option value="15">15 fps</option>
+                <option value="30">30 fps</option>
+                <option value="60">60 fps</option>
+                <option value="120">120 fps</option>
               </select>
             </div>
 
