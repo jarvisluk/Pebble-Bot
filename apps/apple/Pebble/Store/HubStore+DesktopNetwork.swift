@@ -108,7 +108,7 @@ extension HubStore {
             supportsV1H264: supports("desktop.ws_h264"),
             supportsV1HEVC: supports("desktop.ws_hevc"),
             isLocalTarget: isLocalDesktopTarget(dest),
-            clientHWHEVC: platformSupportsHardwareHEVC,
+            clientHWHEVC: platformSupportsHardwareHEVC(),
             supportsV2RemoteVideo: supports("desktop.v2_remote_video")
         )
         let firstTier = caps.buildTierLadder().first ?? .degradedPolling

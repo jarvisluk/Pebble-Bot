@@ -1609,7 +1609,6 @@ extension Notification.Name {
         ctx.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, _ in cont.resume(returning: ok) }
     }
 }
-var platformSupportsHardwareHEVC: Bool { VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) }
 var platformSupportsAppRelaunch: Bool {
     #if os(macOS)
     return true

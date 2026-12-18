@@ -85,7 +85,7 @@ public enum DesktopVideoStreamURLBuilder {
     }
 
     /// Convenience overload accepting `DesktopQualityPreset` and `DesktopNetworkPathState`.
-    static func buildQueryItems(
+    public static func buildQueryItems(
         target: String,
         token: String? = nil,
         codec: String = "hevc",
@@ -236,7 +236,7 @@ public enum DesktopQoSMessageEncoder {
     }
 
     /// Convenience overload accepting `DesktopQualityPreset`.
-    static func encodeProfileChange(
+    public static func encodeProfileChange(
         preset: DesktopQualityPreset,
         maxWidth: Int? = nil,
         maxHeight: Int? = nil
@@ -445,7 +445,7 @@ public final class DesktopSmoothRenderLagGuard: @unchecked Sendable {
     public var awaitingKeyframe: Bool { stats.awaitingKeyframe }
 }
 
-// MARK: - GOP Continuity Tracker (from pebble-kit DesktopV2Protocol.swift)
+// MARK: - GOP Continuity, Orphan P-Frame Skip & Fast Throttled PLI
 
 public struct DesktopGOPFrameDecision: Equatable, Sendable {
     public let shouldDecode: Bool

@@ -7,6 +7,13 @@ import Foundation
 import Network
 import VideoToolbox
 
+// MARK: - Hardware HEVC Capability
+
+/// Returns whether the current Apple device supports hardware-accelerated HEVC (H.265) decoding.
+public func platformSupportsHardwareHEVC() -> Bool {
+    DesktopStreamPrewarmer.supportsHardwareHEVC
+}
+
 // MARK: - Media Pipeline Prewarmer
 
 /// Idempotent background prewarmer for Apple hardware desktop streaming primitives:

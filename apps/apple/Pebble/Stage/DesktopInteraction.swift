@@ -180,13 +180,13 @@ enum DesktopSingleFingerGesture {
         return readOnly ? .ignore : .mouseDrag
     }
 }
-enum DesktopQualityPreset: String, CaseIterable, Identifiable, Sendable {
+public enum DesktopQualityPreset: String, CaseIterable, Identifiable, Sendable {
     case auto = "auto"
     case low = "low"
     case medium = "medium"
     case high = "high"
     case ultra = "ultra"
-    var id: String { rawValue }
+    public var id: String { rawValue }
     var i18nKey: String {
         switch self {
         case .auto: return "deskPresetAuto"

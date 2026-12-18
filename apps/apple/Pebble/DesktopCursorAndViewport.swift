@@ -1,5 +1,6 @@
 // GENERATED FROM pebble-kit/sdk/apple/PebbleDesktopKit/Sources/PebbleDesktopKit/DesktopCursorAndViewport.swift
 // DO NOT EDIT DIRECTLY — run pebble-kit/scripts/sync-apple-mesh.sh to update.
+
 import Foundation
 import CoreGraphics
 #if os(macOS) // nativecheck:allow
