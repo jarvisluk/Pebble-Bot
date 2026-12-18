@@ -1,6 +1,3 @@
-// GENERATED FROM pebble-kit/sdk/web/pebble-core.js
-// DO NOT EDIT DIRECTLY — run pebble-kit/scripts/sync-theme.sh to update.
-
 export const PEBBLE_LEGACY_SEEDS = { 'pebble-1': 'pebble-v6', 'pebble-2': 'pebble-v1', 'pebble-3': 'pebble-v30', 'pebble-4': 'pebble-v11', 'pebble-5': 'pebble-v21', 'pebble-6': 'pebble-v17', 'pebble-7': 'pebble-v15', }; const LEGACY_ALIASES = { squircle: 'pebble-1', cat: 'pebble-2', bear: 'pebble-3', cloud: 'pebble-4', ghost: 'pebble-5', star: 'pebble-6', sprout: 'pebble-7', }; const CUSTOM_AVATAR = /^pebble:[a-z0-9]{4,24}$/; const TOKEN_CHARS = 'abcdefghijklmnopqrstuvwxyz0123456789';
 export function normalizePebbleAvatar(avatar) { const s = String(avatar || '').trim().toLowerCase(); if (!s || s === 'blob') return ''; const alias = LEGACY_ALIASES[s]; if (alias) return alias; if (s in PEBBLE_LEGACY_SEEDS || CUSTOM_AVATAR.test(s)) return s; return ''; }
 export function resolvePebbleSeed(id, avatar) { const kind = normalizePebbleAvatar(avatar); if (!kind) return id || '?'; return PEBBLE_LEGACY_SEEDS[kind] || kind; }
