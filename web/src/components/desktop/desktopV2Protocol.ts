@@ -1,7 +1,14 @@
 import {
   DESKTOP_ERROR_I18N_KEYS as WIRE_DESKTOP_ERROR_I18N_KEYS,
+  DESKTOP_V2_HEADER_SIZE,
+  DesktopV2Codec,
+  DesktopV2MsgType,
   isTerminalV2Error,
+  parseDesktopV2Packet,
+  parseV2FrameInto,
+  validateAvccAccessUnit,
   type DesktopActiveCodec,
+  type V2FrameHeader,
 } from './desktopV2WireCore.ts';
 
 export {
@@ -60,6 +67,40 @@ const { audio_unavailable: _omittedAudioUnavailable, ...BOTHUB_ERROR_I18N_KEYS }
   WIRE_DESKTOP_ERROR_I18N_KEYS;
 export const DESKTOP_ERROR_I18N_KEYS: Readonly<Record<string, string>> =
   BOTHUB_ERROR_I18N_KEYS;
+
+/**
+ * Zero-allocation strict hot-path parser for 60fps Desktop V2 frames.
+ * Populates `out` in place via `parseV2FrameInto` and enforces the same strict
+ * invariants as `parseDesktopV2Packet` (msgType, codec, StillJPEG/JPEG pairing,
+ * non-zero dimensions, and exact payload length). On malformed packets it
+ * delegates to `parseDesktopV2Packet` to throw the exact `DesktopV2ProtocolError`.
+ */
+export function parseDesktopV2FrameHot(
+  input: ArrayBuffer | Uint8Array,
+  out: V2FrameHeader
+): Uint8Array {
+  const payload = parseV2FrameInto(input, out);
+  const byteLength = input.byteLength;
+  if (
+    payload !== null &&
+    (out.msgType === DesktopV2MsgType.VideoFrame ||
+      out.msgType === DesktopV2MsgType.CodecConfig ||
+      out.msgType === DesktopV2MsgType.StillJPEG) &&
+    (out.codec === DesktopV2Codec.H264 ||
+      out.codec === DesktopV2Codec.HEVC ||
+      out.codec === DesktopV2Codec.JPEG) &&
+    (out.msgType === DesktopV2MsgType.StillJPEG) ===
+      (out.codec === DesktopV2Codec.JPEG) &&
+    out.width > 0 &&
+    out.height > 0 &&
+    byteLength === DESKTOP_V2_HEADER_SIZE + out.payloadLen &&
+    (out.msgType !== DesktopV2MsgType.VideoFrame ||
+      validateAvccAccessUnit(payload))
+  ) {
+    return payload;
+  }
+  return parseDesktopV2Packet(input).payload;
+}
 
 export const WS_CONNECT_TIMEOUT_MS = 2_500;
 export const FIRST_FRAME_WATCHDOG_MS = 3_000;

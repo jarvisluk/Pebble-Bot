@@ -31,7 +31,26 @@ export function blockedTasksForDock(tasks: BotTask[]): BotTask[] {
   return out;
 }
 export interface SubBotHeaderSummary { runningCount: number; blockedCount: number; totalLiveCount: number; }
-export function subBotHeaderSummary(tasks: BotTask[]): SubBotHeaderSummary { let runningCount = 0; let blockedCount = 0; for (const tk of tasks) { if (isSubBotBlocked(tk.status)) { blockedCount += 1; } else if (isSubBotRunning(tk.status)) { runningCount += 1; } } return { runningCount, blockedCount, totalLiveCount: runningCount + blockedCount }; } export function isRippleIdle(ripple: Ripple, tasks: BotTask[]): boolean { if (!isRippleActive(ripple.status)) return false; const linked = tasks.filter((tk) => tk.rippleId === ripple.id); const members = linked.length > 0 ? linked : ripple.members || []; if (members.some((m) => isSubBotLive(m.status))) return false; if (linked.length === 0 && (ripple.activeCount || 0) > 0) return false; return true; } export function tasksForStageLauncher(tasks: BotTask[], limit = 8): BotTask[] {
+export function subBotHeaderSummary(tasks: BotTask[]): SubBotHeaderSummary { let runningCount = 0; let blockedCount = 0; for (const tk of tasks) { if (isSubBotBlocked(tk.status)) { blockedCount += 1; } else if (isSubBotRunning(tk.status)) { runningCount += 1; } } return { runningCount, blockedCount, totalLiveCount: runningCount + blockedCount }; } export function isRippleIdle(ripple: Ripple, tasks: BotTask[]): boolean {
+  if (!isRippleActive(ripple.status)) return false;
+  let hasLinked = false;
+  for (let i = 0; i < tasks.length; i += 1) {
+    const tk = tasks[i];
+    if (tk.rippleId !== ripple.id) continue;
+    hasLinked = true;
+    if (isSubBotLive(tk.status)) return false;
+  }
+  if (!hasLinked) {
+    const members = ripple.members;
+    if (members) {
+      for (let i = 0; i < members.length; i += 1) {
+        if (isSubBotLive(members[i].status)) return false;
+      }
+    }
+    if ((ripple.activeCount || 0) > 0) return false;
+  }
+  return true;
+} export function tasksForStageLauncher(tasks: BotTask[], limit = 8): BotTask[] {
   if (limit <= 0 || tasks.length === 0) return [];
   const out: BotTask[] = [];
   for (let i = 0; i < tasks.length; i += 1) {
@@ -47,7 +66,24 @@ export function subBotHeaderSummary(tasks: BotTask[]): SubBotHeaderSummary { let
     }
   }
   return out;
-} export function taskDisplayTitle(task: BotTask): string { const title = (task.title || task.routineName || '').trim(); if (title) return title; const line = (task.prompt || '').trim().split(/\r?\n/)[0] || task.id; return line.length > 80 ? `${line.slice(0, 77)}…` : line; } export function resolveRemoteDeviceName(deviceId: string | undefined, nodes: NodeInfo[]): string { if (!deviceId || deviceId === 'local') return ''; const found = nodes.find((n) => n.id === deviceId); return found?.name || deviceId; } export interface TaskPlacementDisplay { mode: string; modeLabel: string; isSplit: boolean; agentHostLabel: string; targetDeviceLabel: string; summary: string; reason?: string; } export function isSplitPlacementMode(mode?: string): boolean { return (mode === 'split_git_sync' || mode === 'split_remote_shell' || mode === 'split_remote_tools'); } export function taskRoutingModeKey(mode?: string): string { switch (mode) { case 'local_same_peer': return 'taskRoutingLocalSamePeer'; case 'remote_same_peer': return 'taskRoutingRemoteSamePeer'; case 'split_git_sync': return 'taskRoutingSplitGitSync'; case 'split_remote_shell': return 'taskRoutingSplitRemoteShell'; case 'split_remote_tools': return 'taskRoutingSplitRemoteTools'; default: return ''; } }
+} export function taskDisplayTitle(task: BotTask): string {
+  const title = (task.title || task.routineName || '').trim();
+  if (title) return title;
+  const trimmedPrompt = (task.prompt || '').trim();
+  let line: string;
+  if (!trimmedPrompt) {
+    line = task.id;
+  } else {
+    const nlIdx = trimmedPrompt.indexOf('\n');
+    if (nlIdx === -1) {
+      line = trimmedPrompt;
+    } else {
+      const end = nlIdx > 0 && trimmedPrompt.charCodeAt(nlIdx - 1) === 13 ? nlIdx - 1 : nlIdx;
+      line = end > 0 ? trimmedPrompt.slice(0, end) : task.id;
+    }
+  }
+  return line.length > 80 ? `${line.slice(0, 77)}…` : line;
+} export function resolveRemoteDeviceName(deviceId: string | undefined, nodes: NodeInfo[]): string { if (!deviceId || deviceId === 'local') return ''; const found = nodes.find((n) => n.id === deviceId); return found?.name || deviceId; } export interface TaskPlacementDisplay { mode: string; modeLabel: string; isSplit: boolean; agentHostLabel: string; targetDeviceLabel: string; summary: string; reason?: string; } export function isSplitPlacementMode(mode?: string): boolean { return (mode === 'split_git_sync' || mode === 'split_remote_shell' || mode === 'split_remote_tools'); } export function taskRoutingModeKey(mode?: string): string { switch (mode) { case 'local_same_peer': return 'taskRoutingLocalSamePeer'; case 'remote_same_peer': return 'taskRoutingRemoteSamePeer'; case 'split_git_sync': return 'taskRoutingSplitGitSync'; case 'split_remote_shell': return 'taskRoutingSplitRemoteShell'; case 'split_remote_tools': return 'taskRoutingSplitRemoteTools'; default: return ''; } }
 export function formatTaskPlacement(
   task: Pick<BotTask, 'placement' | 'deviceId'>, nodes: NodeInfo[], t: (k: string, vars?: Record<string, string | number>) => string
 ): TaskPlacementDisplay | null {

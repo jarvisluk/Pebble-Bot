@@ -39,12 +39,43 @@ export function formatFileSize(bytes?: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
+const DATA_URI_BASE64_RE = /^data:[^;]+;base64,/;
+const BASE64_WS_RE = /\s+/g;
+
+type Uint8ArrayWithBase64Ctor = Uint8ArrayConstructor & {
+  fromBase64?: (b64: string) => Uint8Array;
+};
+
+type Uint8ArrayWithToBase64 = Uint8Array & {
+  toBase64?: () => string;
+};
+
+function stripBase64Prefix(b64: string): string {
+  if (b64.length > 5 && b64.charCodeAt(0) === 100 && b64.startsWith('data:')) {
+    return b64.replace(DATA_URI_BASE64_RE, '');
+  }
+  return b64;
+}
+
 export function base64ToUint8Array(b64: string): Uint8Array {
-  const clean = b64.replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+  if (!b64) return new Uint8Array(0);
+  const stripped = stripBase64Prefix(b64);
+  if (!stripped) return new Uint8Array(0);
+  const fromBase64 = (Uint8Array as Uint8ArrayWithBase64Ctor).fromBase64;
+  if (typeof fromBase64 === 'function') {
+    try {
+      return fromBase64(stripped);
+    } catch {
+      // Fall back to regex-cleaned atob / Buffer for non-canonical padding or non-ASCII whitespace
+    }
+  }
+  const clean = stripped.replace(BASE64_WS_RE, '');
+  if (!clean) return new Uint8Array(0);
   if (typeof atob === 'function') {
     const bin = atob(clean);
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) {
+    const len = bin.length;
+    const out = new Uint8Array(len);
+    for (let i = 0; i < len; i += 1) {
       out[i] = bin.charCodeAt(i);
     }
     return out;
@@ -58,13 +89,27 @@ export function base64ToUint8Array(b64: string): Uint8Array {
 }
 
 export function uint8ArrayToBase64(bytes: Uint8Array): string {
+  const len = bytes.length;
+  if (len === 0) return '';
+  const nativeToBase64 = (bytes as Uint8ArrayWithToBase64).toBase64;
+  if (typeof nativeToBase64 === 'function') {
+    return nativeToBase64.call(bytes);
+  }
   if (typeof btoa === 'function') {
-    let bin = '';
     const chunkSize = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunkSize) {
-      bin += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    if (len <= chunkSize) {
+      return btoa(String.fromCharCode.apply(null, bytes as unknown as number[]));
     }
-    return btoa(bin);
+    const parts: string[] = [];
+    for (let i = 0; i < len; i += chunkSize) {
+      parts.push(
+        String.fromCharCode.apply(
+          null,
+          bytes.subarray(i, Math.min(i + chunkSize, len)) as unknown as number[]
+        )
+      );
+    }
+    return btoa(parts.join(''));
   }
   const bufCtor = (globalThis as { Buffer?: { from: (b: Uint8Array) => { toString: (enc: string) => string } } }).Buffer;
   if (bufCtor) {

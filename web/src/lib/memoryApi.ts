@@ -17,9 +17,22 @@ export const MEMORY_KINDS: readonly [MemoryKind, string][] = [
 ] as const;
 export const MEMORY_KIND_LABEL_MAP: Record<string, string> = Object.fromEntries(MEMORY_KINDS);
 export function parseTagsInput(raw: string): string[] {
-  const seen = new Set<string>(); const out: string[] = [];
-  for (const part of raw.split(/[,，]/)) { // i18n:allow-cjk
-    const tag = part.trim(); if (!tag || seen.has(tag)) continue; seen.add(tag); out.push(tag);
+  const len = raw.length;
+  if (len === 0) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  let start = 0;
+  for (let i = 0; i <= len; i += 1) {
+    if (i === len || raw.charCodeAt(i) === 44 || raw.charCodeAt(i) === 0xff0c) {
+      if (i > start) {
+        const tag = raw.slice(start, i).trim();
+        if (tag && !seen.has(tag)) {
+          seen.add(tag);
+          out.push(tag);
+        }
+      }
+      start = i + 1;
+    }
   }
   return out;
 }
@@ -27,7 +40,24 @@ export function formatMemoryStamp(iso?: string): string {
   if (!iso) return ''; return iso.replace('T', ' ').slice(0, 16);
 }
 export function countLines(text: string): number {
-  if (!text) return 0; return text.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n').length;
+  const len = text.length;
+  if (len === 0) return 0;
+  let end = len;
+  if (text.charCodeAt(end - 1) === 10) {
+    end -= 1;
+    if (end > 0 && text.charCodeAt(end - 1) === 13) {
+      end -= 1;
+    }
+  }
+  let count = 1;
+  let pos = 0;
+  while (pos < end) {
+    const nl = text.indexOf('\n', pos);
+    if (nl === -1 || nl >= end) break;
+    count += 1;
+    pos = nl + 1;
+  }
+  return count;
 }
 export interface ListMemoriesParams {
   scope?: 'global' | 'bot' | 'all'; botId?: string; query?: string; kind?: string; tags?: string; status?: MemoryStatusFilter; limit?: number;
