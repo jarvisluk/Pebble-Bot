@@ -2,9 +2,132 @@ import SwiftUI
 enum DesktopPointerMode: String, CaseIterable, Sendable {
     case directTouch = "direct"; case trackpad = "trackpad"; private static let storageKey = "pebble.desktopPointerMode"; static func loadPersisted() -> DesktopPointerMode { guard let raw = UserDefaults.standard.string(forKey: storageKey), let mode = DesktopPointerMode(rawValue: raw) else { return .directTouch }; return mode }; func persist() { UserDefaults.standard.set(rawValue, forKey: Self.storageKey) }; var toggled: DesktopPointerMode { self == .trackpad ? .directTouch : .trackpad }
 }
-struct DesktopViewportState: Equatable, Sendable {
-    static let minScale: CGFloat = 1.0; static let maxScale: CGFloat = 6.0; static let snapThreshold: CGFloat = 1.03; var scale: CGFloat = 1.0; var offset: CGSize = .zero; var isZoomed: Bool { scale > 1.01 }; var zoomPercentText: String { "\(Int((scale * 100).rounded()))%" }; mutating func reset() { scale = Self.minScale; offset = .zero }; static func fittedContentSize(boxSize: CGSize, imageSize: CGSize?) -> CGSize { guard boxSize.width > 0, boxSize.height > 0 else { return .zero }; guard let imageSize, imageSize.width > 0, imageSize.height > 0 else { return boxSize }; let fitScale = min(boxSize.width / imageSize.width, boxSize.height / imageSize.height); return CGSize(width: imageSize.width * fitScale, height: imageSize.height * fitScale) }; func clamped(boxSize: CGSize, imageSize: CGSize? = nil) -> DesktopViewportState { let s = min(max(scale, Self.minScale), Self.maxScale); if s <= 1.001 || boxSize.width <= 0 || boxSize.height <= 0 { return DesktopViewportState(scale: Self.minScale, offset: .zero) }; let fitted = Self.fittedContentSize(boxSize: boxSize, imageSize: imageSize); let maxX = max(0, (fitted.width * s - boxSize.width) / 2.0); let maxY = max(0, (fitted.height * s - boxSize.height) / 2.0); let cx = min(max(offset.width, -maxX), maxX); let cy = min(max(offset.height, -maxY), maxY); return DesktopViewportState(scale: s, offset: CGSize(width: cx, height: cy)) }
-    func applyingZoom(factor: CGFloat, anchor: CGPoint, panDelta: CGSize, boxSize: CGSize, imageSize: CGSize? = nil) -> DesktopViewportState { guard factor.isFinite, factor > 0, boxSize.width > 0, boxSize.height > 0 else { return clamped(boxSize: boxSize, imageSize: imageSize) }; let oldScale = max(Self.minScale, scale); let nextScale = min(max(oldScale * factor, Self.minScale), Self.maxScale); if nextScale <= 1.001 { return DesktopViewportState(scale: Self.minScale, offset: .zero) }; let centerX = boxSize.width / 2.0; let centerY = boxSize.height / 2.0; let contentX = centerX + (anchor.x - centerX - offset.width) / oldScale; let contentY = centerY + (anchor.y - centerY - offset.height) / oldScale; let newAnchorX = anchor.x + panDelta.width; let newAnchorY = anchor.y + panDelta.height; let nextOffX = newAnchorX - centerX - (contentX - centerX) * nextScale; let nextOffY = newAnchorY - centerY - (contentY - centerY) * nextScale; return DesktopViewportState(scale: nextScale, offset: CGSize(width: nextOffX, height: nextOffY)).clamped(boxSize: boxSize, imageSize: imageSize) }
+public struct DesktopViewportState: Equatable, Sendable {
+    public static let minScale: CGFloat = 1.0
+    public static let maxScale: CGFloat = 6.0
+    static let snapThreshold: CGFloat = 1.03
+
+    public var scale: CGFloat = 1.0
+    public var offset: CGSize = .zero
+
+    public init(scale: CGFloat = 1.0, offset: CGSize = .zero) {
+        self.scale = Self.clampScale(scale)
+        self.offset = offset
+    }
+
+    public var isZoomed: Bool { scale > 1.01 }
+    var zoomPercentText: String { "\(Int((scale * 100).rounded()))%" }
+
+    public static func clampScale(_ raw: CGFloat) -> CGFloat {
+        min(max(raw, minScale), maxScale)
+    }
+
+    public static func clampedOffset(_ raw: CGSize, scale: CGFloat, contentSize: CGSize) -> CGSize {
+        guard scale > 1.001, contentSize.width > 0, contentSize.height > 0 else {
+            return .zero
+        }
+        let maxX = max(0, (contentSize.width * scale - contentSize.width) / 2.0)
+        let maxY = max(0, (contentSize.height * scale - contentSize.height) / 2.0)
+        return CGSize(
+            width: min(max(raw.width, -maxX), maxX),
+            height: min(max(raw.height, -maxY), maxY)
+        )
+    }
+
+    public static func aspectFitRect(containerSize: CGSize, aspect: CGFloat) -> CGRect {
+        guard containerSize.width > 0, containerSize.height > 0, aspect > 0 else { return .zero }
+        let containerAspect = containerSize.width / containerSize.height
+        if containerAspect > aspect {
+            let h = containerSize.height
+            let w = h * aspect
+            return CGRect(x: (containerSize.width - w) / 2.0, y: 0, width: w, height: h)
+        } else {
+            let w = containerSize.width
+            let h = w / aspect
+            return CGRect(x: 0, y: (containerSize.height - h) / 2.0, width: w, height: h)
+        }
+    }
+
+    public mutating func reset() {
+        scale = Self.minScale
+        offset = .zero
+    }
+
+    public mutating func applyZoom(
+        newScale rawScale: CGFloat,
+        anchorInContainer anchor: CGPoint,
+        containerSize: CGSize,
+        contentRect: CGRect
+    ) {
+        let clamped = Self.clampScale(rawScale)
+        guard abs(clamped - scale) > 0.0001 else { return }
+        if clamped <= 1.001 {
+            reset()
+            return
+        }
+        let center = CGPoint(x: containerSize.width / 2.0, y: containerSize.height / 2.0)
+        let relX = anchor.x - center.x - offset.width
+        let relY = anchor.y - center.y - offset.height
+        let ratio = clamped / max(scale, 0.001)
+        let nextOffset = CGSize(
+            width: offset.width - relX * (ratio - 1.0),
+            height: offset.height - relY * (ratio - 1.0)
+        )
+        scale = clamped
+        offset = Self.clampedOffset(nextOffset, scale: clamped, contentSize: contentRect.size)
+    }
+
+    public mutating func applyPan(delta: CGSize, contentSize: CGSize) {
+        guard isZoomed else {
+            offset = .zero
+            return
+        }
+        let proposed = CGSize(width: offset.width + delta.width, height: offset.height + delta.height)
+        offset = Self.clampedOffset(proposed, scale: scale, contentSize: contentSize)
+    }
+
+    static func fittedContentSize(boxSize: CGSize, imageSize: CGSize?) -> CGSize {
+        guard boxSize.width > 0, boxSize.height > 0 else { return .zero }
+        guard let imageSize, imageSize.width > 0, imageSize.height > 0 else { return boxSize }
+        return DesktopLetterboxCoordinateMapper.fittedVideoRect(
+            in: boxSize,
+            aspect: imageSize.width / imageSize.height
+        ).size
+    }
+
+    func clamped(boxSize: CGSize, imageSize: CGSize? = nil) -> DesktopViewportState {
+        let s = DesktopAnchoredZoomHelper.clampedScale(scale)
+        if s <= 1.001 || boxSize.width <= 0 || boxSize.height <= 0 {
+            return DesktopViewportState(scale: Self.minScale, offset: .zero)
+        }
+        let fitted = Self.fittedContentSize(boxSize: boxSize, imageSize: imageSize)
+        let maxX = max(0, (fitted.width * s - boxSize.width) / 2.0)
+        let maxY = max(0, (fitted.height * s - boxSize.height) / 2.0)
+        let cx = min(max(offset.width, -maxX), maxX)
+        let cy = min(max(offset.height, -maxY), maxY)
+        return DesktopViewportState(scale: s, offset: CGSize(width: cx, height: cy))
+    }
+
+    func applyingZoom(factor: CGFloat, anchor: CGPoint, panDelta: CGSize, boxSize: CGSize, imageSize: CGSize? = nil) -> DesktopViewportState {
+        guard factor.isFinite, factor > 0, boxSize.width > 0, boxSize.height > 0 else {
+            return clamped(boxSize: boxSize, imageSize: imageSize)
+        }
+        let oldScale = max(Self.minScale, scale)
+        let nextScale = DesktopAnchoredZoomHelper.clampedScale(oldScale * factor)
+        if nextScale <= 1.001 {
+            return DesktopViewportState(scale: Self.minScale, offset: .zero)
+        }
+        let centerX = boxSize.width / 2.0
+        let centerY = boxSize.height / 2.0
+        let contentX = centerX + (anchor.x - centerX - offset.width) / oldScale
+        let contentY = centerY + (anchor.y - centerY - offset.height) / oldScale
+        let newAnchorX = anchor.x + panDelta.width
+        let newAnchorY = anchor.y + panDelta.height
+        let nextOffX = newAnchorX - centerX - (contentX - centerX) * nextScale
+        let nextOffY = newAnchorY - centerY - (contentY - centerY) * nextScale
+        return DesktopViewportState(scale: nextScale, offset: CGSize(width: nextOffX, height: nextOffY))
+            .clamped(boxSize: boxSize, imageSize: imageSize)
+    }
     func applyingPan(delta: CGSize, boxSize: CGSize, imageSize: CGSize? = nil) -> DesktopViewportState { guard isZoomed else { return DesktopViewportState() }; return DesktopViewportState(scale: scale, offset: CGSize(width: offset.width + delta.width, height: offset.height + delta.height)).clamped(boxSize: boxSize, imageSize: imageSize) }; func snappedAfterGesture(boxSize: CGSize, imageSize: CGSize? = nil) -> DesktopViewportState { if scale < Self.snapThreshold { return DesktopViewportState() }; return clamped(boxSize: boxSize, imageSize: imageSize) }; func viewportToContent(_ point: CGPoint, boxSize: CGSize) -> CGPoint { guard isZoomed, boxSize.width > 0, boxSize.height > 0 else { return point }; let cx = boxSize.width / 2.0; let cy = boxSize.height / 2.0; return CGPoint(x: cx + (point.x - cx - offset.width) / scale, y: cy + (point.y - cy - offset.height) / scale) }
     func contentToViewport(_ point: CGPoint, boxSize: CGSize) -> CGPoint { guard isZoomed, boxSize.width > 0, boxSize.height > 0 else { return point }; let cx = boxSize.width / 2.0; let cy = boxSize.height / 2.0; return CGPoint(x: cx + (point.x - cx) * scale + offset.width, y: cy + (point.y - cy) * scale + offset.height) }; func ensuringVisible(screenPoint: CGPoint, boxSize: CGSize, imageSize: CGSize? = nil, margin: CGFloat? = nil) -> DesktopViewportState { guard isZoomed, boxSize.width > 0, boxSize.height > 0 else { return self }; let pad = margin ?? min(48, min(boxSize.width, boxSize.height) * 0.12); var dx: CGFloat = 0; var dy: CGFloat = 0; if screenPoint.x < pad { dx = pad - screenPoint.x } else if screenPoint.x > boxSize.width - pad { dx = (boxSize.width - pad) - screenPoint.x }; if screenPoint.y < pad { dy = pad - screenPoint.y } else if screenPoint.y > boxSize.height - pad { dy = (boxSize.height - pad) - screenPoint.y }; if dx == 0 && dy == 0 { return self }; return applyingPan(delta: CGSize(width: dx, height: dy), boxSize: boxSize, imageSize: imageSize) }
     static func actualSizeScale(boxSize: CGSize, imageSize: CGSize?) -> CGFloat {
@@ -79,7 +202,7 @@ enum DesktopTelemetryFormat {
     static func rttText(_ rttMs: Int?, live: Bool) -> String { guard live, let rttMs, rttMs >= 0 else { return "—" }; return "\(rttMs) ms" }
 }
 struct DesktopVirtualCursorState: Equatable, Sendable {
-    var nx: Double = 0.5; var ny: Double = 0.5; var dragging: Bool = false; mutating func sync(nx: Double, ny: Double) { self.nx = min(max(nx, 0), 1); self.ny = min(max(ny, 0), 1) }; mutating func applyDelta(dx: CGFloat, dy: CGFloat, boxSize: CGSize, imageSize: CGSize? = nil, viewportScale: CGFloat, dt: TimeInterval? = nil) -> (nx: Double, ny: Double) { let fitted = DesktopViewportState.fittedContentSize(boxSize: boxSize, imageSize: imageSize); let next = DesktopTrackpadCursorMath.step(nx: nx, ny: ny, dx: Double(dx), dy: Double(dy), contentWidth: Double(fitted.width), contentHeight: Double(fitted.height), viewportScale: Double(viewportScale), dt: dt); nx = next.nx; ny = next.ny; return (nx, ny) }; func screenPoint(in boxSize: CGSize, imageSize: CGSize, viewport: DesktopViewportState) -> CGPoint? { guard boxSize.width > 0, boxSize.height > 0, imageSize.width > 0, imageSize.height > 0 else { return nil }; let fitScale = min(boxSize.width / imageSize.width, boxSize.height / imageSize.height); let dw = imageSize.width * fitScale; let dh = imageSize.height * fitScale; let contentPt = CGPoint(x: (boxSize.width - dw) / 2.0 + CGFloat(nx) * dw, y: (boxSize.height - dh) / 2.0 + CGFloat(ny) * dh); return viewport.contentToViewport(contentPt, boxSize: boxSize) }
+    var nx: Double = 0.5; var ny: Double = 0.5; var dragging: Bool = false; mutating func sync(nx: Double, ny: Double) { self.nx = min(max(nx, 0), 1); self.ny = min(max(ny, 0), 1) }; mutating func applyDelta(dx: CGFloat, dy: CGFloat, boxSize: CGSize, imageSize: CGSize? = nil, viewportScale: CGFloat, dt: TimeInterval? = nil) -> (nx: Double, ny: Double) { let fitted = DesktopViewportState.fittedContentSize(boxSize: boxSize, imageSize: imageSize); let next = DesktopTrackpadCursorMath.step(nx: nx, ny: ny, dx: Double(dx), dy: Double(dy), contentWidth: Double(fitted.width), contentHeight: Double(fitted.height), viewportScale: Double(viewportScale), dt: dt); nx = next.nx; ny = next.ny; return (nx, ny) }; func screenPoint(in boxSize: CGSize, imageSize: CGSize, viewport: DesktopViewportState) -> CGPoint? { guard boxSize.width > 0, boxSize.height > 0, imageSize.width > 0, imageSize.height > 0 else { return nil }; return DesktopLetterboxCoordinateMapper.normalizedToViewport(normalizedPoint: CGPoint(x: nx, y: ny), containerSize: boxSize, remoteAspect: imageSize.width / imageSize.height, viewport: viewport) }
 }
 struct DesktopStickyModifiers: Equatable, Sendable {
     var ctrl: Bool = false; var alt: Bool = false; var meta: Bool = false; var shift: Bool = false; var hasAny: Bool { ctrl || alt || meta || shift }; mutating func reset() { ctrl = false; alt = false; meta = false; shift = false }; func applied(to event: [String: Any]) -> [String: Any] { var out = event; if ctrl { out["ctrl"] = true }; if alt { out["alt"] = true }; if meta { out["meta"] = true }; if shift { out["shift"] = true }; return out }; static func shortcutKeyFromTypedDelta(oldText: String, newText: String) -> (key: String, code: String)? { guard newText.count == oldText.count + 1, newText.hasPrefix(oldText), let last = newText.last else { return nil }; let lower = String(last).lowercased(); guard lower.count == 1, let scalar = lower.unicodeScalars.first else { return nil }; let v = scalar.value; if v >= 97 && v <= 122 { return (lower, "Key\(lower.uppercased())") }; if v >= 48 && v <= 57 { return (lower, "Digit\(lower)") }; return nil }
