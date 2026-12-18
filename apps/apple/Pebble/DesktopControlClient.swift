@@ -121,7 +121,7 @@ struct DesktopAdaptiveMoveCoalescer {
 @MainActor @Observable
 final class DesktopControlClient {
     static let coalescedMarkerKey = "_pebbleCoalesced"
-    var connected: Bool = false; var canonicalTarget: String = ""; var platform: String = ""; var targetState: String = ""; var targetStateCode: String = ""; var targetStateError: String = ""; var targetStateSeq: Int = 0; var displayMetrics: DesktopDisplayMetrics? = nil; var inputEnabled: Bool = true; var selfControl: Bool = false; var viewOnly: Bool = false; var rttMs: Int? = nil; var permissions = DesktopPermissionsState(); var screenState: ScreenState? = nil; var accessibilityDenied: Bool = false; var screenRecordingDenied: Bool = false; var lastInputErrorCode: String = ""; var lastInputErrorMessage: String = ""; var lastInputErrorOwnerName: String = ""; var lastInputErrorSeq: Int = 0; var inputResetSeq: Int = 0; var lastAckEditable: Bool = false; var lastAckEditableSeq: Int = 0; var lastClipboardText: String = ""; var lastClipboardMime: String = "text/plain"; var lastClipboardImageBase64: String = ""; var lastClipboardSeq: Int = 0; var displays: [DesktopDisplayInfo] = []; var activeDisplayId: String = ""; var remoteCursorShape: DesktopCursorShape = .default; var curtainEnabled: Bool = false; var lockOnDisconnect: Bool = false
+    var connected: Bool = false; var canonicalTarget: String = ""; var platform: String = ""; var targetState: String = ""; var targetStateCode: String = ""; var targetStateError: String = ""; var targetStateSeq: Int = 0; var displayMetrics: DesktopDisplayMetrics? = nil; var inputEnabled: Bool = true; var selfControl: Bool = false; var viewOnly: Bool = false; var rttMs: Int? = nil; var permissions = DesktopPermissionsState(); var screenState: ScreenState? = nil; var accessibilityDenied: Bool = false; var screenRecordingDenied: Bool = false; var lastInputErrorCode: String = ""; var lastInputErrorMessage: String = ""; var lastInputErrorOwnerName: String = ""; var lastInputErrorSeq: Int = 0; var inputResetSeq: Int = 0; var lastAckEditable: Bool = false; var lastAckEditableSeq: Int = 0; var lastClipboardText: String = ""; var lastClipboardMime: String = "text/plain"; var lastClipboardImageBase64: String = ""; var lastClipboardSeq: Int = 0; var displays: [DesktopStageDisplayInfo] = []; var activeDisplayId: String = ""; var remoteCursorShape: DesktopStageCursorShape = .default; var curtainEnabled: Bool = false; var lockOnDisconnect: Bool = false
     @ObservationIgnored private var task: URLSessionWebSocketTask?
     @ObservationIgnored private var taskDelegate: HubWebSocketTaskDelegate?
     @ObservationIgnored private var receiveLoop: Task<Void, Never>?
@@ -515,7 +515,7 @@ final class DesktopControlClient {
             if let screenObj = obj["screen"] as? [String: Any], let decoded: ScreenState = decodeAny(screenObj), screenState != decoded { screenState = decoded }
             applyDisplays(from: obj)
             if let shape = obj["cursorShape"] as? String {
-                let parsedShape = DesktopCursorShape.parse(shape)
+                let parsedShape = DesktopStageCursorShape.parse(shape)
                 if remoteCursorShape != parsedShape { remoteCursorShape = parsedShape }
             }
             let screenObjForCurtain = obj["screen"] as? [String: Any]
@@ -535,7 +535,7 @@ final class DesktopControlClient {
             applyDisplays(from: obj)
         case "cursor_shape":
             let rawShape = (obj["shape"] as? String) ?? (obj["cursor"] as? String)
-            let parsedShape = DesktopCursorShape.parse(rawShape)
+            let parsedShape = DesktopStageCursorShape.parse(rawShape)
             if remoteCursorShape != parsedShape { remoteCursorShape = parsedShape }
         case "curtain", "curtain_state":
             if let enabled = (obj["curtainActive"] as? Bool) ?? (obj["enabled"] as? Bool) ?? (obj["curtain"] as? Bool), curtainEnabled != enabled { curtainEnabled = enabled }
@@ -599,7 +599,7 @@ final class DesktopControlClient {
     }
     private func applyDisplays(from obj: [String: Any]) {
         if let rawList = obj["displays"] {
-            let parsed = DesktopDisplayInfo.parseList(from: rawList)
+            let parsed = DesktopStageDisplayInfo.parseList(from: rawList)
             if (!parsed.isEmpty || (rawList as? [Any])?.isEmpty == true), displays != parsed {
                 displays = parsed
             }

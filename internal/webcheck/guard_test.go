@@ -105,13 +105,23 @@ func wcagContrast(hexA, hexB string) (float64, error) {
 func TestWebTokensWCAGContrast(t *testing.T) {
 	t.Parallel()
 	root := repoRoot(t)
+	coreRaw, err := os.ReadFile(filepath.Join(root, "web/src/styles/tokensCore.css"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	raw, err := os.ReadFile(filepath.Join(root, "web/src/styles/tokens.css"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := string(raw)
-	light := parseTokenBlock(src, ":root {")
-	dark := parseTokenBlock(src, `html[data-theme="dark"] {`)
+	coreSrc, src := string(coreRaw), string(raw)
+	light := parseTokenBlock(coreSrc, ":root {")
+	for k, v := range parseTokenBlock(src, ":root {") {
+		light[k] = v
+	}
+	dark := parseTokenBlock(coreSrc, `html[data-theme="dark"] {`)
+	for k, v := range parseTokenBlock(src, `html[data-theme="dark"] {`) {
+		dark[k] = v
+	}
 	if len(light) == 0 || len(dark) == 0 {
 		t.Fatalf("failed to parse light (%d) or dark (%d) token blocks", len(light), len(dark))
 	}
@@ -210,7 +220,7 @@ func checkCSSHardcodedHexAndPxFont(files map[string]string) []string {
 	sort.Strings(paths)
 	var violations []string
 	for _, p := range paths {
-		if strings.HasSuffix(p, "tokens.css") || strings.HasSuffix(p, "pebble-motion.css") {
+		if strings.HasSuffix(p, "tokens.css") || strings.HasSuffix(p, "tokensCore.css") || strings.HasSuffix(p, "pebble-motion.css") {
 			continue
 		}
 		origLines := strings.Split(files[p], "\n")

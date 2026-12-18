@@ -1,35 +1,20 @@
 package ai.pebble.android.ui.theme
 
-import android.provider.Settings
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MotionScheme
-import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlin.math.roundToInt
 
 const val PEBBLE_COLOR_HEX = "#7aaa98"
@@ -48,22 +33,6 @@ fun botColorHex(id: String, index: Int = -1, custom: String? = null): String {
     val h = pebbleHash(id.ifEmpty { "?" })
     val idx = if (index >= 0) index % BotColors.size else (h % BotColors.size.toUInt()).toInt()
     return BotColors[idx]
-}
-
-private fun parseRgb(hex: String): Triple<Double, Double, Double> {
-    var s = hex.trim().removePrefix("#")
-    if (s.length == 3) s = s.map { "$it$it" }.joinToString("")
-    val v = s.toLongOrNull(16) ?: 0L
-    return Triple(
-        ((v shr 16) and 0xff).toDouble(),
-        ((v shr 8) and 0xff).toDouble(),
-        (v and 0xff).toDouble(),
-    )
-}
-
-fun colorFromHex(hex: String): Color {
-    val (r, g, b) = parseRgb(hex)
-    return Color(red = (r / 255.0).toFloat(), green = (g / 255.0).toFloat(), blue = (b / 255.0).toFloat(), alpha = 1f)
 }
 
 fun mixHex(a: String, b: String, wa: Double): String {
@@ -139,35 +108,35 @@ data class PebblePalette(
         fun of(dark: Boolean): PebblePalette = if (dark) {
             PebblePalette(
                 dark = true,
-                page = colorFromHex("#000000"),
-                card = colorFromHex("#171717"),
-                formCard = colorFromHex("#1c1c1e"),
-                s1 = colorFromHex("#232323"),
-                s2 = colorFromHex("#303030"),
-                s3 = colorFromHex("#404040"),
-                text = colorFromHex("#f3f1ee"),
-                text2 = colorFromHex("#ccc7c1"),
-                mute = colorFromHex("#948e88"),
-                accent = colorFromHex("#f3f1ee"),
-                onAccent = colorFromHex("#171717"),
-                accentSoft = colorFromHex("#2a2a2a"),
-                sel = colorFromHex("#262626"),
-                pink = colorFromHex("#2c1616"),
-                pinkInk = colorFromHex("#ff6961"),
-                lilac = colorFromHex("#24203a"),
-                lilacInk = colorFromHex("#b7aaf5"),
-                sage = colorFromHex("#14261c"),
-                sageInk = colorFromHex("#30d158"),
-                busy = colorFromHex("#ff9f0a"),
-                busyInk = colorFromHex("#ff9f0a"),
-                danger = colorFromHex("#ff453a"),
-                eye = colorFromHex("#1c1917"),
-                stage = colorFromHex("#050505"),
-                stagePill = colorFromHex("#232323"),
-                stageText = colorFromHex("#f3f1ee"),
-                stageMute = colorFromHex("#9b958f"),
-                stageDangerBg = colorFromHex("#2c1616"),
-                stageDangerInk = colorFromHex("#ff6961"),
+                page = PebbleDarkColors.page,
+                card = PebbleDarkColors.card,
+                formCard = PebbleDarkColors.formCard,
+                s1 = PebbleDarkColors.s1,
+                s2 = PebbleDarkColors.s2,
+                s3 = PebbleDarkColors.s3,
+                text = PebbleDarkColors.text,
+                text2 = PebbleDarkColors.text2,
+                mute = PebbleDarkColors.mute,
+                accent = PebbleDarkColors.accent,
+                onAccent = PebbleDarkColors.onAccent,
+                accentSoft = PebbleDarkColors.accentSoft,
+                sel = PebbleDarkColors.sel,
+                pink = PebbleDarkColors.pink,
+                pinkInk = PebbleDarkColors.pinkInk,
+                lilac = PebbleDarkColors.lilac,
+                lilacInk = PebbleDarkColors.lilacInk,
+                sage = PebbleDarkColors.sage,
+                sageInk = PebbleDarkColors.sageInk,
+                busy = PebbleDarkColors.busy,
+                busyInk = PebbleDarkColors.busyInk,
+                danger = PebbleDarkColors.danger,
+                eye = PebbleDarkColors.eye,
+                stage = PebbleDarkColors.stage,
+                stagePill = PebbleDarkColors.stagePill,
+                stageText = PebbleDarkColors.stageText,
+                stageMute = PebbleDarkColors.stageMute,
+                stageDangerBg = PebbleDarkColors.stageDangerBg,
+                stageDangerInk = PebbleDarkColors.stageDangerInk,
                 dustMoteText = colorFromHex("#e2ddd6"),
                 dustMoteSurface = colorFromHex("#6b6966"),
             )
@@ -211,30 +180,19 @@ data class PebblePalette(
 }
 
 val LocalPalette = staticCompositionLocalOf { PebblePalette.of(false) }
-val LocalReduceMotion = staticCompositionLocalOf { false }
-val LocalIsLifecycleStarted = compositionLocalOf { true }
 
 object PebbleDimens {
-    val gap = 8.dp
-    val pad = 12.dp
-    val barHeight = 48.dp
-    val cardRadius = 24.dp
-    val rowRadius = 12.dp
-    val bubbleRadius = 20.dp
+    val gap = PebbleDimensCore.gap
+    val pad = PebbleDimensCore.pad
+    val barHeight = PebbleDimensCore.barHeight
+    val cardRadius = PebbleDimensCore.cardRadius
+    val rowRadius = PebbleDimensCore.rowRadius
+    val bubbleRadius = PebbleDimensCore.bubbleRadius
     val composerRadius = 24.dp
-    val cardShape = RoundedCornerShape(cardRadius)
-    val rowShape = RoundedCornerShape(rowRadius)
-    val bubbleShape = RoundedCornerShape(bubbleRadius)
+    val cardShape = PebbleDimensCore.cardShape
+    val rowShape = PebbleDimensCore.rowShape
+    val bubbleShape = PebbleDimensCore.bubbleShape
     val composerShape = RoundedCornerShape(composerRadius)
-}
-
-object PebbleFont {
-    val caption = 12.sp
-    val secondary = 14.sp
-    val body = 16.sp
-    val cardTitle = 16.sp
-    val title = 20.sp
-    val hero = 22.sp
 }
 
 @Composable
@@ -243,19 +201,7 @@ fun scaledIconDp(base: Dp, maxScale: Float = 1.45f): Dp {
     return base * scale
 }
 
-private val PebbleTypography = Typography(
-    titleLarge = TextStyle(fontSize = PebbleFont.hero, fontWeight = FontWeight.Bold, lineHeight = PebbleFont.hero * 1.27f),
-    titleMedium = TextStyle(fontSize = PebbleFont.cardTitle, fontWeight = FontWeight.SemiBold, lineHeight = PebbleFont.cardTitle * 1.5f),
-    titleSmall = TextStyle(fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium, lineHeight = PebbleFont.secondary * 1.43f),
-    bodyLarge = TextStyle(fontSize = PebbleFont.body, fontWeight = FontWeight.Normal, lineHeight = PebbleFont.body * 1.5f),
-    bodyMedium = TextStyle(fontSize = PebbleFont.secondary, fontWeight = FontWeight.Normal, lineHeight = PebbleFont.secondary * 1.43f),
-    bodySmall = TextStyle(fontSize = PebbleFont.caption, fontWeight = FontWeight.Normal, lineHeight = PebbleFont.caption * 1.35f),
-    labelLarge = TextStyle(fontSize = PebbleFont.secondary, fontWeight = FontWeight.SemiBold, lineHeight = PebbleFont.secondary * 1.43f),
-    labelMedium = TextStyle(fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, lineHeight = PebbleFont.caption * 1.35f),
-    labelSmall = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium, lineHeight = 16.sp),
-)
-
-val MonoFont = FontFamily.Monospace
+private val PebbleTypography = pebbleTypography()
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -263,23 +209,8 @@ fun PebbleTheme(
     dark: Boolean,
     content: @Composable () -> Unit,
 ) {
-    val context = LocalContext.current
-    val reduceMotion = remember(context) {
-        runCatching {
-            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) <= 0f
-        }.getOrDefault(false)
-    }
-    val lifecycleOwner = LocalLifecycleOwner.current
-    var isLifecycleStarted by remember(lifecycleOwner) {
-        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
-    }
-    DisposableEffect(lifecycleOwner) {
-        val obs = LifecycleEventObserver { _, _ ->
-            isLifecycleStarted = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-        }
-        lifecycleOwner.lifecycle.addObserver(obs)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
-    }
+    val reduceMotion = rememberReduceMotion()
+    val isLifecycleStarted = rememberIsLifecycleStarted()
 
     val pal = remember(dark) { PebblePalette.of(dark) }
     val colorScheme = remember(dark, pal) {

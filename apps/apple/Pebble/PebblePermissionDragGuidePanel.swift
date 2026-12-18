@@ -1,16 +1,92 @@
+// GENERATED FROM pebble-kit/sdk/apple/PebbleDesktopKit/Sources/PebbleDesktopKit/PebblePermissionDragGuidePanel.swift
+// DO NOT EDIT DIRECTLY — run pebble-kit/scripts/sync-apple-mesh.sh to update.
+
 import SwiftUI
+
+public struct PebblePermissionDragGuideStatus: Equatable, Sendable {
+    public var isGranted: Bool
+    public var needsRestart: Bool
+    public var displayName: String?
+
+    public init(isGranted: Bool, needsRestart: Bool = false, displayName: String? = nil) {
+        self.isGranted = isGranted
+        self.needsRestart = needsRestart
+        self.displayName = displayName
+    }
+}
+
+public struct PebblePermissionDragGuideStrings: Sendable {
+    public var titleFormat: String
+    public var badge: String
+    public var hint: String
+    public var granted: String
+    public var needsRestart: String
+    public var relaunchButton: String
+    public var resetButton: String
+    public var revealButton: String
+    public var closeLabel: String
+    public var permissionName: @Sendable (String) -> String
+
+    public init(
+        titleFormat: String,
+        badge: String,
+        hint: String,
+        granted: String,
+        needsRestart: String,
+        relaunchButton: String,
+        resetButton: String,
+        revealButton: String,
+        closeLabel: String,
+        permissionName: @escaping @Sendable (String) -> String
+    ) {
+        self.titleFormat = titleFormat
+        self.badge = badge
+        self.hint = hint
+        self.granted = granted
+        self.needsRestart = needsRestart
+        self.relaunchButton = relaunchButton
+        self.resetButton = resetButton
+        self.revealButton = revealButton
+        self.closeLabel = closeLabel
+        self.permissionName = permissionName
+    }
+
+    public static func `default`(appName: String = "Pebble") -> PebblePermissionDragGuideStrings {
+        PebblePermissionDragGuideStrings(
+            titleFormat: "Drag to Grant · {name}",
+            badge: "Drag icon into System Settings",
+            hint: "Drag the \(appName) icon on the left directly into the System Settings list to register this build.",
+            granted: "Permission granted! Closing guide…",
+            needsRestart: "Permission granted. Reload or relaunch \(appName) to apply.",
+            relaunchButton: "Apply & Relaunch",
+            resetButton: "Stuck? Reset Entry",
+            revealButton: "Reveal in Finder",
+            closeLabel: "Close",
+            permissionName: { id in
+                switch id {
+                case "screen_recording": return "Screen Recording"
+                case "accessibility": return "Accessibility"
+                case "input_monitoring": return "Input Monitoring"
+                case "automation": return "Automation (System Events)"
+                case "full_disk_access": return "Full Disk Access"
+                default: return id
+                }
+            }
+        )
+    }
+}
 
 #if os(macOS) // nativecheck:allow
 import AppKit
 import CoreGraphics
 
-private final class FloatingGuidePanel: NSPanel {
+private final class PebbleFloatingGuidePanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 }
 
 @MainActor @Observable
-final class PermissionDragGuideState {
+final class PebblePermissionDragGuideState {
     enum DockSide {
         case rightOfSettings
         case leftOfSettings
@@ -18,12 +94,18 @@ final class PermissionDragGuideState {
     }
     var permissionId: String = ""
     var dockSide: DockSide = .floating
+    var isGranted: Bool = false
+    var needsRestart: Bool = false
+    var displayName: String = ""
+    var strings: PebblePermissionDragGuideStrings = .default()
 }
 
+/// Floating non-activating NSPanel that docks beside macOS System Settings
+/// and lets users drag the running app bundle directly into Privacy & Security lists.
 @MainActor
-final class PermissionDragGuidePanel {
-    static let shared = PermissionDragGuidePanel()
-    static let supportedPermissionIds: Set<String> = ["screen_recording", "accessibility", "full_disk_access"]
+public final class PebblePermissionDragGuidePanel {
+    public static let shared = PebblePermissionDragGuidePanel()
+    public static let supportedPermissionIds: Set<String> = ["screen_recording", "accessibility", "full_disk_access"]
 
     private static let panelWidth: CGFloat = 336
     private static let minPanelHeight: CGFloat = 180
@@ -36,9 +118,9 @@ final class PermissionDragGuidePanel {
         "com.apple.CoreServicesUIAgent"
     ]
 
-    private let state = PermissionDragGuideState()
-    private var panel: FloatingGuidePanel?
-    private var hostingController: NSHostingController<PermissionDragGuideContentView>?
+    private let state = PebblePermissionDragGuideState()
+    private var panel: PebbleFloatingGuidePanel?
+    private var hostingController: NSHostingController<PebblePermissionDragGuideContentView>?
     private var moveObserver: NSObjectProtocol?
     private var workspaceActivateObserver: NSObjectProtocol?
     private var workspaceTerminateObserver: NSObjectProtocol?
@@ -46,6 +128,7 @@ final class PermissionDragGuidePanel {
     private var autoCloseTask: Task<Void, Never>?
     private var pendingResizeTask: Task<Void, Never>?
     private var positionTask: Task<Void, Never>?
+    private var statusProvider: (@MainActor (String) -> PebblePermissionDragGuideStatus?)?
     private var onResetHandler: (() -> Void)?
     private var onApplyRestartHandler: (() -> Void)?
     private var shownAt: Date = .distantPast
@@ -58,40 +141,40 @@ final class PermissionDragGuidePanel {
     private var cachedHeights: [String: CGFloat] = [:]
     private var stationaryTicks = 0
     private var currentPollInterval: TimeInterval = 0.5
-    private(set) var activePermissionId: String = ""
+    public private(set) var activePermissionId: String = ""
 
     private init() {}
 
-    static func supports(_ permissionId: String) -> Bool {
+    public static func supports(_ permissionId: String) -> Bool {
         supportedPermissionIds.contains(permissionId)
     }
 
-    func show(for permissionId: String, onReset: (() -> Void)? = nil, onApplyRestart: (() -> Void)? = nil) {
+    public static func revealRunningAppInFinder() {
+        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+    }
+
+    public func show(
+        for permissionId: String,
+        strings: PebblePermissionDragGuideStrings = .default(),
+        statusProvider: (@MainActor (String) -> PebblePermissionDragGuideStatus?)? = nil,
+        onReset: (() -> Void)? = nil,
+        onApplyRestart: (() -> Void)? = nil
+    ) {
         guard Self.supports(permissionId) else { return }
         activePermissionId = permissionId
         state.permissionId = permissionId
+        state.strings = strings
+        self.statusProvider = statusProvider
+        self.onResetHandler = onReset
+        self.onApplyRestartHandler = onApplyRestart
+        syncStatusFromProvider()
+
         isSessionActive = true
         shownAt = Date()
         sawSystemSettings = !NSRunningApplication.runningApplications(withBundleIdentifier: Self.systemSettingsBundleId).isEmpty
         userMovedPanel = false
         autoCloseTask?.cancel()
         autoCloseTask = nil
-        onResetHandler = onReset ?? {
-            Task { @MainActor in
-                let perms = PermissionsManager.shared
-                if let item = perms.items.first(where: { $0.id == permissionId }) {
-                    await perms.requestItem(item, openSettings: false, reset: true)
-                } else if let hub = perms.fallbackHub, hub.isConnected {
-                    _ = try? await hub.requestDesktopPermission(target: "local", permission: permissionId, openSettings: false, reset: true)
-                    await perms.refresh(silent: true)
-                }
-            }
-        }
-        onApplyRestartHandler = onApplyRestart ?? {
-            Task { @MainActor in
-                await PermissionsManager.shared.applyPermissionsOrRelaunch()
-            }
-        }
 
         let p = ensurePanel()
         installWorkspaceObserversIfNeeded()
@@ -105,6 +188,35 @@ final class PermissionDragGuidePanel {
             schedulePanelSizeUpdate()
         }
         startFollowTimer(interval: 0.5)
+    }
+
+    public func refreshContent() {
+        guard isSessionActive, !activePermissionId.isEmpty else { return }
+        syncStatusFromProvider()
+        if state.isGranted && !state.needsRestart {
+            scheduleAutoCloseIfNeeded()
+        }
+    }
+
+    private func syncStatusFromProvider() {
+        let status = statusProvider?(activePermissionId)
+        state.isGranted = status?.isGranted ?? false
+        state.needsRestart = status?.needsRestart ?? false
+        if let name = status?.displayName, !name.isEmpty {
+            state.displayName = name
+        } else {
+            state.displayName = state.strings.permissionName(activePermissionId)
+        }
+    }
+
+    private func scheduleAutoCloseIfNeeded() {
+        if autoCloseTask == nil {
+            autoCloseTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(1500))
+                guard !Task.isCancelled else { return }
+                self?.dismiss()
+            }
+        }
     }
 
     private func shouldBeVisibleForFrontmostApp() -> Bool {
@@ -171,15 +283,16 @@ final class PermissionDragGuidePanel {
         }
     }
 
-    private func ensurePanel() -> FloatingGuidePanel {
+    private func ensurePanel() -> PebbleFloatingGuidePanel {
         if let existing = panel {
             return existing
         }
-        let content = PermissionDragGuideContentView(
+        let content = PebblePermissionDragGuideContentView(
             state: state,
             onClose: { [weak self] in self?.dismiss() },
             onReset: { [weak self] in self?.onResetHandler?() },
             onApplyRestart: { [weak self] in self?.onApplyRestartHandler?() },
+            onRevealInFinder: { Self.revealRunningAppInFinder() },
             onLayoutNeedsUpdate: { [weak self] in self?.schedulePanelSizeUpdate() }
         )
         let hosting = NSHostingController(rootView: content)
@@ -191,7 +304,7 @@ final class PermissionDragGuidePanel {
         let targetSize = computeTargetSize(hosting: hosting)
         hosting.view.frame = NSRect(origin: .zero, size: targetSize)
 
-        let p = FloatingGuidePanel(
+        let p = PebbleFloatingGuidePanel(
             contentRect: NSRect(origin: .zero, size: targetSize),
             styleMask: [.nonactivatingPanel, .borderless],
             backing: .buffered,
@@ -227,13 +340,10 @@ final class PermissionDragGuidePanel {
     }
 
     private func currentLayoutKey() -> String {
-        let item = PermissionsManager.shared.items.first { $0.id == activePermissionId }
-        let granted = item?.status == .granted
-        let needsRestart = item?.needsRestart == true
-        return "\(activePermissionId)|\(granted)|\(needsRestart)"
+        "\(activePermissionId)|\(state.isGranted)|\(state.needsRestart)"
     }
 
-    private func computeTargetSize(hosting: NSHostingController<PermissionDragGuideContentView>) -> NSSize {
+    private func computeTargetSize(hosting: NSHostingController<PebblePermissionDragGuideContentView>) -> NSSize {
         let key = currentLayoutKey()
         if let cached = cachedHeights[key] {
             return NSSize(width: Self.panelWidth, height: cached)
@@ -256,7 +366,7 @@ final class PermissionDragGuidePanel {
         }
     }
 
-    private func updatePanelFrameNow(panel p: FloatingGuidePanel, reposition: Bool) {
+    private func updatePanelFrameNow(panel p: PebbleFloatingGuidePanel, reposition: Bool) {
         guard !isUpdatingFrame, let hosting = hostingController else { return }
         isUpdatingFrame = true
         defer { isUpdatingFrame = false }
@@ -277,7 +387,7 @@ final class PermissionDragGuidePanel {
         }
     }
 
-    func dismiss() {
+    public func dismiss() {
         isSessionActive = false
         followTimer?.invalidate()
         followTimer = nil
@@ -307,6 +417,7 @@ final class PermissionDragGuidePanel {
             dismiss()
             return
         }
+        syncStatusFromProvider()
         let settingsApps = NSRunningApplication.runningApplications(withBundleIdentifier: Self.systemSettingsBundleId)
         if !settingsApps.isEmpty {
             sawSystemSettings = true
@@ -321,15 +432,8 @@ final class PermissionDragGuidePanel {
             let pids = Set(settingsApps.map { $0.processIdentifier })
             repositionNearSystemSettingsAsync(panel: p, settingsPIDs: pids)
         }
-        if let item = PermissionsManager.shared.items.first(where: { $0.id == activePermissionId }),
-           item.status == .granted, !item.needsRestart {
-            if autoCloseTask == nil {
-                autoCloseTask = Task { @MainActor [weak self] in
-                    try? await Task.sleep(for: .milliseconds(1500))
-                    guard !Task.isCancelled else { return }
-                    self?.dismiss()
-                }
-            }
+        if state.isGranted && !state.needsRestart {
+            scheduleAutoCloseIfNeeded()
         }
     }
 
@@ -364,7 +468,7 @@ final class PermissionDragGuidePanel {
             x: fallbackVisible.maxX - size.width - 28,
             y: fallbackVisible.maxY - size.height - 64
         )
-        var nextSide: PermissionDragGuideState.DockSide = .floating
+        var nextSide: PebblePermissionDragGuideState.DockSide = .floating
 
         if let settingsRect {
             let center = NSPoint(x: settingsRect.midX, y: settingsRect.midY)
@@ -429,7 +533,6 @@ final class PermissionDragGuidePanel {
             let area = w * h
             if area > bestArea {
                 bestArea = area
-                // Convert CG top-left origin to AppKit bottom-left origin.
                 let cocoaY = primaryHeight - y - h
                 bestRect = NSRect(x: x, y: cocoaY, width: w, height: h)
             }
@@ -438,19 +541,19 @@ final class PermissionDragGuidePanel {
     }
 }
 
-private struct DraggableAppBundleIcon: NSViewRepresentable {
+private struct PebbleDraggableAppBundleIcon: NSViewRepresentable {
     let bundleURL: URL
 
-    func makeNSView(context: Context) -> DraggableAppIconNSView {
-        DraggableAppIconNSView(bundleURL: bundleURL)
+    func makeNSView(context: Context) -> PebbleDraggableAppIconNSView {
+        PebbleDraggableAppIconNSView(bundleURL: bundleURL)
     }
 
-    func updateNSView(_ nsView: DraggableAppIconNSView, context: Context) {
+    func updateNSView(_ nsView: PebbleDraggableAppIconNSView, context: Context) {
         nsView.updateBundleURL(bundleURL)
     }
 }
 
-private final class DraggableAppIconNSView: NSView, NSDraggingSource {
+private final class PebbleDraggableAppIconNSView: NSView, NSDraggingSource {
     private(set) var bundleURL: URL
     private let imageView = NSImageView()
     private var cachedIcon: NSImage?
@@ -541,32 +644,23 @@ private final class DraggableAppIconNSView: NSView, NSDraggingSource {
     }
 }
 
-private struct PermissionDragGuideContentView: View {
-    let state: PermissionDragGuideState
+private struct PebblePermissionDragGuideContentView: View {
+    let state: PebblePermissionDragGuideState
     let onClose: () -> Void
     let onReset: () -> Void
     let onApplyRestart: () -> Void
+    let onRevealInFinder: () -> Void
     let onLayoutNeedsUpdate: () -> Void
 
-    private let perms = PermissionsManager.shared
     @State private var pulse = false
 
-    private var permissionId: String { state.permissionId }
-    private var contentLayoutKey: String { "\(permissionId)|\(isGranted)|\(needsRestart)" }
-
-    private var currentItem: UnboxPermissionItem? {
-        perms.items.first { $0.id == permissionId }
+    private var contentLayoutKey: String {
+        "\(state.permissionId)|\(state.isGranted)|\(state.needsRestart)"
     }
 
-    private var permissionDisplayName: String {
-        let key = "deskPermName_\(permissionId)"
-        let localized = L.t(key)
-        if localized != key { return localized }
-        return currentItem?.fallbackTitle ?? permissionId
+    private var titleText: String {
+        state.strings.titleFormat.replacingOccurrences(of: "{name}", with: state.displayName)
     }
-
-    private var isGranted: Bool { currentItem?.status == .granted }
-    private var needsRestart: Bool { currentItem?.needsRestart == true }
 
     private var directionIconName: String {
         switch state.dockSide {
@@ -579,50 +673,50 @@ private struct PermissionDragGuideContentView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Image(systemName: isGranted ? "checkmark.circle.fill" : "hand.draw.fill")
-                    .font(AppFont.font(.body, weight: .semibold))
-                    .foregroundStyle(isGranted ? Color.green : Color.accentColor)
+                Image(systemName: state.isGranted ? "checkmark.circle.fill" : "hand.draw.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(state.isGranted ? Color.green : Color.accentColor)
                     .accessibilityHidden(true)
-                Text(L.t("permDragGuideTitle", ["name": permissionDisplayName]))
-                    .font(AppFont.font(.body, weight: .semibold))
+                Text(titleText)
+                    .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 Button(action: onClose) {
                     Image(systemName: "xmark")
-                        .font(AppFont.font(.caption, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .hubTouchTarget()
+                        .frame(minWidth: 24, minHeight: 24)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(L.t("close"))
-                .help(L.t("close"))
+                .accessibilityLabel(state.strings.closeLabel)
+                .help(state.strings.closeLabel)
             }
 
-            if isGranted && !needsRestart {
+            if state.isGranted && !state.needsRestart {
                 HStack(spacing: 10) {
                     Image(systemName: "checkmark.seal.fill")
-                        .font(AppFont.font(.hero, weight: .regular))
+                        .font(.system(size: 18, weight: .regular))
                         .foregroundStyle(Color.green)
                         .accessibilityHidden(true)
-                    Text(L.t("permDragGuideGranted"))
-                        .font(AppFont.font(.secondary, weight: .medium))
+                    Text(state.strings.granted)
+                        .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
                 .background(.green.opacity(0.10), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            } else if isGranted && needsRestart {
+            } else if state.isGranted && state.needsRestart {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(L.t("permDragGuideNeedsRestart"))
-                        .font(AppFont.font(.secondary))
+                    Text(state.strings.needsRestart)
+                        .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Button(L.t("permDragGuideRelaunchBtn"), action: onApplyRestart)
+                    Button(state.strings.relaunchButton, action: onApplyRestart)
                         .buttonStyle(.borderedProminent)
                         .tint(.accentColor)
-                        .hubProminentForeground(disabled: false)
-                        .controlSize(platformControlSize)
+                        .controlSize(.small)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(12)
@@ -630,7 +724,7 @@ private struct PermissionDragGuideContentView: View {
             } else {
                 HStack(spacing: 14) {
                     ZStack(alignment: .bottomTrailing) {
-                        DraggableAppBundleIcon(bundleURL: Bundle.main.bundleURL)
+                        PebbleDraggableAppBundleIcon(bundleURL: Bundle.main.bundleURL)
                             .frame(width: 64, height: 64)
                             .padding(8)
                             .background(
@@ -643,7 +737,7 @@ private struct PermissionDragGuideContentView: View {
                                     )
                             )
                         Image(systemName: directionIconName)
-                            .font(AppFont.font(.caption, weight: .bold))
+                            .font(.system(size: 11, weight: .bold))
                             .foregroundStyle(.white)
                             .frame(width: 22, height: 22)
                             .background(Color.accentColor, in: Circle())
@@ -654,11 +748,11 @@ private struct PermissionDragGuideContentView: View {
                     .animation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true), value: pulse)
 
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(L.t("permDragGuideBadge"))
-                            .font(AppFont.font(.secondary, weight: .semibold))
+                        Text(state.strings.badge)
+                            .font(.system(size: 12, weight: .semibold))
                             .fixedSize(horizontal: false, vertical: true)
-                        Text(L.t("permDragGuideHint"))
-                            .font(AppFont.font(.caption))
+                        Text(state.strings.hint)
+                            .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -670,16 +764,14 @@ private struct PermissionDragGuideContentView: View {
             Divider()
 
             HStack(spacing: 8) {
-                Button(L.t("permDragGuideResetBtn"), action: onReset)
+                Button(state.strings.resetButton, action: onReset)
                     .buttonStyle(.bordered)
-                    .controlSize(platformControlSize)
+                    .controlSize(.small)
                 Spacer(minLength: 4)
-                Button(L.t("permDragGuideRevealBtn")) {
-                    platformRevealRunningAppInFinder()
-                }
-                .buttonStyle(.borderless)
-                .controlSize(platformControlSize)
-                .foregroundStyle(.secondary)
+                Button(state.strings.revealButton, action: onRevealInFinder)
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(16)
@@ -696,10 +788,18 @@ private struct PermissionDragGuideContentView: View {
 }
 #else
 @MainActor
-final class PermissionDragGuidePanel {
-    static let shared = PermissionDragGuidePanel()
-    static func supports(_ permissionId: String) -> Bool { false }
-    func show(for permissionId: String, onReset: (() -> Void)? = nil, onApplyRestart: (() -> Void)? = nil) {}
-    func dismiss() {}
+public final class PebblePermissionDragGuidePanel {
+    public static let shared = PebblePermissionDragGuidePanel()
+    public static func supports(_ permissionId: String) -> Bool { false }
+    public static func revealRunningAppInFinder() {}
+    public func show(
+        for permissionId: String,
+        strings: PebblePermissionDragGuideStrings = .default(),
+        statusProvider: (@MainActor (String) -> PebblePermissionDragGuideStatus?)? = nil,
+        onReset: (() -> Void)? = nil,
+        onApplyRestart: (() -> Void)? = nil
+    ) {}
+    public func refreshContent() {}
+    public func dismiss() {}
 }
 #endif

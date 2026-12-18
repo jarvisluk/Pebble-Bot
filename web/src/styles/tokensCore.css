@@ -1,0 +1,116 @@
+/* GENERATED FROM pebble-kit/sdk/web/tokens.css
+ * DO NOT EDIT DIRECTLY — run pebble-kit/scripts/sync-theme.sh to update. */
+
+/* Canonical Pebble Web Design Tokens (shared core across bot-hub & pebble-remote-desktop).
+ * 31 shared light CSS custom properties + 14 shared dark CSS custom properties.
+ * Consumer apps import this core and define app-specific extensions on top.
+ */
+
+:root {
+  color-scheme: light;
+
+  /* Surfaces */
+  --page: #ffffff;
+  --card: #f6f6f7;
+  --float: #ffffff;
+  --s1: #ededef;
+  --s2: #e2e2e7;
+  --s3: #d1d1d8;
+
+  /* Ink */
+  --text: #171717;
+  --text-2: #4a4a52;
+  --mute: #63636e;
+
+  /* Accent & selection */
+  --accent: #171717;
+  --accent-text: #ffffff;
+  --accent-soft: #e6e6eb;
+  --sel: #e6e6eb;
+
+  /* Status */
+  --danger: #b91c1c;
+
+  /* Controls */
+  --sw-thumb: #ffffff;
+  --qr-bg: #ffffff;
+
+  /* Stage */
+  --stage: #111110;
+  --stage-pill: #1f1d1b;
+  --stage-text: #f3f1ee;
+  --stage-ok: #22c55e;
+  --stage-danger-bg: #3b1212;
+  --stage-danger-ink: #fecaca;
+
+  /* Typography */
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --fs-xl: 1.25rem;
+  --fs-lg: 1.0625rem;
+  --fs-md: 0.9375rem;
+  --fs-base: 0.875rem;
+  --fs-sm: 0.8125rem;
+  --fs-xs: 0.75rem;
+
+  /* Z-index */
+  --z-toast: 60;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    /* Surfaces */
+    --page: #000000;
+    --card: #171717;
+    --s1: #232323;
+    --s2: #303030;
+
+    /* Ink */
+    --text: #f3f1ee;
+    --text-2: #ccc7c1;
+    --mute: #a39d97;
+
+    /* Accent & selection */
+    --accent: #f3f1ee;
+    --accent-text: #171717;
+    --accent-soft: #2a2a2a;
+    --sel: #262626;
+
+    /* Status */
+    --danger: #ff6961;
+
+    /* Stage */
+    --stage: #050505;
+    --stage-text: #f3f1ee;
+  }
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --page: #000000;
+  --card: #171717;
+  --s1: #232323;
+  --s2: #303030;
+
+  /* Ink */
+  --text: #f3f1ee;
+  --text-2: #ccc7c1;
+  --mute: #a39d97;
+
+  /* Accent & selection */
+  --accent: #f3f1ee;
+  --accent-text: #171717;
+  --accent-soft: #2a2a2a;
+  --sel: #262626;
+
+  /* Status */
+  --danger: #ff6961;
+
+  /* Stage */
+  --stage: #050505;
+  --stage-text: #f3f1ee;
+}

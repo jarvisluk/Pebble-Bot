@@ -826,7 +826,11 @@ func TestAndroidTypographyMatchesMaterial3Scale(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read Theme.kt: %v", err)
 	}
-	src := string(raw)
+	coreRaw, err := os.ReadFile(filepath.Join(root, "apps/android/app/src/main/java/ai/pebble/android/ui/theme/PebbleThemeCore.kt"))
+	if err != nil {
+		t.Fatalf("read PebbleThemeCore.kt: %v", err)
+	}
+	src := string(coreRaw) + "\n" + string(raw)
 	required := []string{"val secondary = 14.sp", "val body = 16.sp", "val cardTitle = 16.sp", "labelLarge = TextStyle(fontSize = PebbleFont.secondary"}
 	for _, needle := range required {
 		if !strings.Contains(src, needle) {

@@ -157,7 +157,7 @@ func checkAppleNoRaw44ptInSharedViews(rel, src string) []string {
 	return violations
 }
 func checkAppleNoRawControlSize(rel, src string) []string {
-	if rel == "apps/apple/Pebble/Platform.swift" {
+	if rel == "apps/apple/Pebble/Platform.swift" || rel == "apps/apple/Pebble/PebblePermissionDragGuidePanel.swift" {
 		return nil
 	}
 	lines := stripCommentsLineByLine(src)
