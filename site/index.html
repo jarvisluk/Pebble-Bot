@@ -58,7 +58,7 @@
       "keywords": "multi-agent orchestrator, Claude Code, Codex, OpenCode, QUIC mesh, Git worktrees, MCP, post-quantum vault, remote desktop, private mesh AI coding",
       "featureList": [
         "Orchestrate 10 coding harnesses (OpenCode, Claude Code, Codex, Pi, DeepSeek, Antigravity, CodeBuddy, Qoder, Trae, Grok)",
-        "Built-in pure-Go userland QUIC private mesh with Ed25519 and post-quantum mTLS 1.3",
+        "Built-in pure-Go multi-protocol private mesh (QUIC/UDP, Tailcat, TCP/TLS 443, WSS, HTTP/2 & L7 fallback) with 5-stage Happy Eyeballs racing and Ed25519 + post-quantum mTLS 1.3",
         "Parallel Git worktree Ripples with live diff review and one-click land or rollback",
         "Post-quantum Pebble Vault (ML-KEM-1024 + XChaCha20-Poly1305) with pebble mcp least-privilege integration",
         "Non-intrusive 4K60 native remote desktop over QUIC Datagrams with HID idle-yield and 2FA pause",
@@ -104,7 +104,7 @@
           "name": "How does Pebble's built-in QUIC mesh compare to Tailscale, VPNs, or SSH?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Pebble embeds a pure-Go userland QUIC private mesh with Ed25519 and post-quantum mTLS 1.3, LAN mDNS auto-discovery, and short-lived QR/SAS pairing. It requires no OS TUN driver, no third-party VPN daemon, and no exposed SSH port 22—remote shells run over authenticated StreamSSH via pebble ssh."
+            "text": "Pebble embeds a pure-Go multi-protocol private mesh with 5-stage Happy Eyeballs racing across LAN/USB direct, WAN QUIC/UDP, Tailcat, TCP/TLS 443 + Yamux, WSS + Yamux, and HTTP/2 & L7 streaming fallback—plus dual-lane bulk/media separation, Ed25519 and post-quantum mTLS 1.3, LAN mDNS auto-discovery, and short-lived QR/SAS pairing. It requires no OS TUN driver, no third-party VPN daemon, and no exposed SSH port 22—remote shells run over authenticated StreamSSH via pebble ssh."
           }
         },
         {
@@ -325,13 +325,13 @@ NAT traversal and QUIC Datagram 4K60 tunnels give bots native desktop control wi
 </div>
 </article>
 <article class="card carousel-card">
-<h3 data-i18n="card.mesh.title">04 · Built-in private QUIC mesh</h3>
+<h3 data-i18n="card.mesh.title">04 · Built-in multi-protocol mesh</h3>
 <p data-i18n="card.mesh.desc">
-Skip heavy third-party Tailscale/VPN stacks and OS TUN drivers. Pebble embeds a pure-Go userland QUIC mesh with Ed25519 + post-quantum mTLS, LAN mDNS discovery, and SAS pairing.
+Skip heavy third-party Tailscale/VPN stacks and OS TUN drivers. Pebble races LAN/USB direct, QUIC/UDP, Tailcat, TCP/TLS 443, WSS, and HTTP/2/L7 fallbacks automatically with Ed25519 + post-quantum mTLS and dual-lane bulk/media separation.
 </p>
 <div class="card-meta-row">
-<span class="chip">Pure-Go QUIC</span>
-<span class="chip">No OS TUN</span>
+<span class="chip">QUIC · WSS · H2/L7</span>
+<span class="chip">5-Stage Failover</span>
 <span class="chip">Ed25519 + PQ mTLS</span>
 </div>
 </article>
@@ -435,9 +435,9 @@ Hybrid Logical Clocks and Negentropy set reconciliation merge offline edits seam
 <div class="section-head-row">
 <div class="section-head">
 <div class="section-kicker" data-i18n="mesh.kicker">Private Mesh &amp; Routing</div>
-<h2 data-i18n="mesh.title">Self-contained private QUIC mesh, zero-proxy execution.</h2>
+<h2 data-i18n="mesh.title">Self-contained multi-protocol mesh, zero-proxy execution.</h2>
 <p data-i18n="mesh.sub">
-No external VPN to maintain—and your local harness sessions stay strictly on the machine where you signed in. Pebble connects peers over its own QUIC tunnel and splits work cleanly across devices.
+No external VPN to maintain—and your local harness sessions stay strictly on the machine where you signed in. Pebble automatically races LAN/USB direct, QUIC/UDP, Tailcat, TCP/TLS 443, WSS, and HTTP/2/L7 fallbacks to keep peers connected across any network.
 </p>
 </div>
 <div class="section-glaze-bars" aria-hidden="true">
@@ -621,7 +621,7 @@ Computer-use workers enforce a 4-tool allowlist, StreamSSH pins allowed workspac
 </details>
 <details class="faq-item">
 <summary class="faq-q" data-i18n="faq.q2">How does Pebble's built-in QUIC mesh compare to Tailscale, VPNs, or SSH?</summary>
-<div class="faq-a"><p data-i18n="faq.a2">Pebble embeds a pure-Go userland QUIC private mesh with Ed25519 and post-quantum mTLS 1.3, LAN mDNS auto-discovery, and short-lived QR/SAS pairing. It requires no OS TUN driver, no third-party VPN daemon, and no exposed SSH port 22—remote shells run over authenticated StreamSSH via pebble ssh.</p></div>
+<div class="faq-a"><p data-i18n="faq.a2">Pebble embeds a pure-Go multi-protocol private mesh with 5-stage Happy Eyeballs racing across LAN/USB direct, WAN QUIC/UDP, Tailcat, TCP/TLS 443 + Yamux, WSS + Yamux, and HTTP/2 &amp; L7 streaming fallback—plus dual-lane bulk/media separation, Ed25519 and post-quantum mTLS 1.3, LAN mDNS auto-discovery, and short-lived QR/SAS pairing. It requires no OS TUN driver, no third-party VPN daemon, and no exposed SSH port 22—remote shells run over authenticated StreamSSH via pebble ssh.</p></div>
 </details>
 <details class="faq-item">
 <summary class="faq-q" data-i18n="faq.q3">Do my Claude Code, Codex, or OpenCode OAuth sessions and API keys ever leave my machine?</summary>

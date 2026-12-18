@@ -58,7 +58,7 @@
       "keywords": "多 Agent 编排, Claude Code, Codex, OpenCode, QUIC 私有内网, Git worktree, MCP, 后量子密钥库, 远程桌面, 私有内网 AI 编程",
       "featureList": [
         "统一编排 10 款编程 Harness（OpenCode、Claude Code、Codex、Pi、DeepSeek、Antigravity、CodeBuddy、Qoder、Trae、Grok）",
-        "内置纯 Go 用户态 QUIC 私有内网，支持 Ed25519 与后量子 mTLS 1.3",
+        "内置纯 Go 多协议私有内网（QUIC/UDP、Tailcat、TCP/TLS 443、WSS、HTTP/2 与 L7 自动回落），支持 5 阶段 Happy Eyeballs 竞速与 Ed25519 + 后量子 mTLS 1.3",
         "基于独立 Git Worktree 的多 Agent 并行 Ripple 协作与一键合入/回滚",
         "后量子加密 Pebble Vault（ML-KEM-1024 + XChaCha20-Poly1305）与 pebble mcp 最小权限接入",
         "基于 QUIC Datagram 的低干扰原生 4K60 远程桌面，支持键鼠让位与 2FA 暂停接管",
@@ -104,7 +104,7 @@
           "name": "Pebble 内置的纯 Go QUIC 内网与 Tailscale、VPN 或 SSH 有何不同？",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Pebble 内置纯 Go 用户态 QUIC 私有内网，采用 Ed25519 与后量子 mTLS 1.3、局域网 mDNS 自动发现和短期 QR/SAS 核验配对。无需系统级 TUN 网卡、无需第三方 VPN 守护进程，也无需暴露 22 端口，远程 Shell 通过双向认证的 StreamSSH（pebble ssh）直连。"
+            "text": "Pebble 内置纯 Go 多协议私有内网，通过 5 阶段 Happy Eyeballs 竞速自动在局域网/USB 直连、WAN QUIC/UDP、Tailcat、TCP/TLS 443 + Yamux、WSS + Yamux 与 HTTP/2 / L7 流式回落间切换，支持双通道数据/媒体分离、Ed25519 与后量子 mTLS 1.3、局域网 mDNS 自动发现和短期 QR/SAS 核验配对。无需系统级 TUN 网卡、无需第三方 VPN 守护进程，也无需暴露 22 端口，远程 Shell 通过双向认证的 StreamSSH（pebble ssh）直连。"
           }
         },
         {
@@ -325,13 +325,13 @@ Bot 配置在多台设备间保持一致，可分布式驻留在最合适的机�
 </div>
 </article>
 <article class="card carousel-card">
-<h3 data-i18n="card.mesh.title">04 · 自建轻量内网，告别臃肿 VPN</h3>
+<h3 data-i18n="card.mesh.title">04 · 内置纯 Go 多协议内网，告别臃肿 VPN</h3>
 <p data-i18n="card.mesh.desc">
-不再依赖臃肿的 Tailscale / Tailnet 或系统级 TUN 网卡。内置纯 Go 用户态 QUIC 私有内网，配以 Ed25519 + 后量子 mTLS、局域网 mDNS 发现与 SAS 核验。
+不再依赖臃肿的 Tailscale / Tailnet 或系统级 TUN 网卡。内置 5 阶段 Happy Eyeballs 竞速与多协议自动回落（局域网/USB 直连、QUIC/UDP、Tailcat、TCP/TLS 443、WSS、HTTP/2 与 L7 流式回落），配以双通道分离与 Ed25519 + 后量子 mTLS。
 </p>
 <div class="card-meta-row">
-<span class="chip">Pure-Go QUIC</span>
-<span class="chip">No OS TUN</span>
+<span class="chip">QUIC · WSS · H2/L7</span>
+<span class="chip">5 阶段自动回落</span>
 <span class="chip">Ed25519 + PQ mTLS</span>
 </div>
 </article>
@@ -435,9 +435,9 @@ Bot 执行过程中可随时软插话微调方向，或把后续指令叠入虚�
 <div class="section-head-row">
 <div class="section-head">
 <div class="section-kicker" data-i18n="mesh.kicker">自建内网与路由</div>
-<h2 data-i18n="mesh.title">内置私有 QUIC 穿透内网，订阅凭据永不离机。</h2>
+<h2 data-i18n="mesh.title">内置多协议穿透内网，订阅凭据永不离机。</h2>
 <p data-i18n="mesh.sub">
-无需维护重型外部组网工具，本地 Harness 登录态也严格留在原设备。Pebble 通过自研 QUIC 隧道直连各节点，按需在 AI 运行设备与目标设备间零代理分工。
+无需维护重型外部组网工具，本地 Harness 登录态也严格留在原设备。Pebble 自动在局域网/USB 直连、QUIC/UDP、Tailcat、TCP/TLS 443、WSS 与 HTTP/2 / L7 回落间竞速切换，按需在 AI 运行设备与目标设备间零代理分工。
 </p>
 </div>
 <div class="section-glaze-bars" aria-hidden="true">
@@ -621,7 +621,7 @@ Bot 执行过程中可随时软插话微调方向，或把后续指令叠入虚�
 </details>
 <details class="faq-item">
 <summary class="faq-q" data-i18n="faq.q2">Pebble 内置的纯 Go QUIC 内网与 Tailscale、VPN 或 SSH 有何不同？</summary>
-<div class="faq-a"><p data-i18n="faq.a2">Pebble 内置纯 Go 用户态 QUIC 私有内网，采用 Ed25519 与后量子 mTLS 1.3、局域网 mDNS 自动发现和短期 QR/SAS 核验配对。无需系统级 TUN 网卡、无需第三方 VPN 守护进程，也无需暴露 22 端口，远程 Shell 通过双向认证的 StreamSSH（pebble ssh）直连。</p></div>
+<div class="faq-a"><p data-i18n="faq.a2">Pebble 内置纯 Go 多协议私有内网，通过 5 阶段 Happy Eyeballs 竞速自动在局域网/USB 直连、WAN QUIC/UDP、Tailcat、TCP/TLS 443 + Yamux、WSS + Yamux 与 HTTP/2 / L7 流式回落间切换，支持双通道数据/媒体分离、Ed25519 与后量子 mTLS 1.3、局域网 mDNS 自动发现和短期 QR/SAS 核验配对。无需系统级 TUN 网卡、无需第三方 VPN 守护进程，也无需暴露 22 端口，远程 Shell 通过双向认证的 StreamSSH（pebble ssh）直连。</p></div>
 </details>
 <details class="faq-item">
 <summary class="faq-q" data-i18n="faq.q3">我的 Claude Code、Codex 或 OpenCode 登录态与 API Key 会离开本机吗？</summary>

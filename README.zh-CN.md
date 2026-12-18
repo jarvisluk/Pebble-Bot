@@ -10,8 +10,8 @@
 
 <p align="center">
   <b>基于私有内网（Private Mesh）的跨设备分布式多 Agent 编排平台，统一编排 OpenCode、Claude Code、Codex 等 10 款 AI 编程 Harness，覆盖 macOS、iOS、Android、Windows 与 Web。</b><br>
-  内置纯 Go QUIC 私有内网、独立 Git Worktree 隔离工作区、作用域化 MCP 工具、后量子 Vault 凭据库与 4K60 远程桌面。<br>
-  <code>支持 10 款 Harness</code> · <code>纯 Go QUIC 内网</code> · <code>macOS · iOS · Android · Windows · Web</code> · <a href="LICENSE"><code>MIT</code></a><br>
+  内置纯 Go 多协议私有内网（QUIC/UDP、Tailcat、TCP/TLS 443、WSS、HTTP/2 与 L7 自动回落）、独立 Git Worktree 隔离工作区、作用域化 MCP 工具、后量子 Vault 凭据库与 4K60 远程桌面。<br>
+  <code>支持 10 款 Harness</code> · <code>纯 Go 多协议内网</code> · <code>macOS · iOS · Android · Windows · Web</code> · <a href="LICENSE"><code>MIT</code></a><br>
   <a href="README.md">English</a> · <b>简体中文</b> · <a href="https://jarvisluk.github.io/Pebble-Bot/zh/">官方网站</a> · <a href="https://github.com/jarvisluk/Pebble-Bot/releases">版本发布</a> · <a href="CHANGELOG.md">更新日志</a>
 </p>
 
@@ -50,8 +50,8 @@
       对话旁一键展开文件、终端、4K60 远程桌面（键鼠闲置让位 + <code>request_takeover</code> 人工接管），并可在独立 Worktree 中并行派发子 Bot、一键 Diff 与合入。
     </td>
     <td width="50%" valign="top">
-      <img src="docs/assets/bots/terracotta.svg" height="20" align="absmiddle" alt=""> <b>4. 内置纯 Go QUIC 私有内网</b> — <code>免 VPN · 免开 22 端口</code><br>
-      Ed25519 + 后量子 mTLS 1.3、局域网 mDNS 自动发现、扫码/SAS 配对、HLC 离线因果同步、零代理跨机执行与免端口 <code>pebble ssh</code>。
+      <img src="docs/assets/bots/terracotta.svg" height="20" align="absmiddle" alt=""> <b>4. 内置纯 Go 多协议私有内网</b> — <code>免 VPN · 免开 22 端口</code><br>
+      5 阶段 Happy Eyeballs 竞速与自动回落（局域网/USB 直连、WAN QUIC/UDP、Tailcat、TCP/TLS 443、WSS、HTTP/2 与 L7 流式回落，<code>LaneBulk</code> / <code>LaneMedia</code> 双通道分离），支持 Ed25519 + 后量子 mTLS 1.3、扫码/SAS 配对、HLC 离线因果同步、零代理跨机执行与免端口 <code>pebble ssh</code>。
     </td>
   </tr>
 </table>
@@ -88,7 +88,7 @@ flowchart LR
       W["Web · CLI（内嵌 React / Go）"]
     end
 
-    subgraph Mesh["内置纯 Go QUIC 私有内网（Ed25519 + 后量子 mTLS）"]
+    subgraph Mesh["内置纯 Go 多协议私有内网（QUIC · TCP/TLS · WSS · H2/L7）"]
       direction TB
       P1["主力 Agent Host\n本机 OAuth 与 10 款 Harness"]
       P2["远端目标节点（Mac / Linux GPU）\nStreamSSH · Git 同步 · 4K60 NVENC"]
@@ -187,7 +187,7 @@ pebble/
 
 - **官方网站**：[中文官网](https://jarvisluk.github.io/Pebble-Bot/zh/) · [English Site](https://jarvisluk.github.io/Pebble-Bot/) · [`llms.txt`](https://jarvisluk.github.io/Pebble-Bot/llms.txt)
 - **核心架构文档**：
-  - [对等能力网络（Peer Capability Mesh）](docs/peer-capability-mesh.md) — 纯 Go QUIC 私有内网、Ed25519 + 后量子 mTLS、`StreamSSH` 与零代理跨机执行
+  - [对等能力网络（Peer Capability Mesh）](docs/peer-capability-mesh.md) — 纯 Go 多协议私有内网（QUIC/UDP、Tailcat、TCP/TLS 443、WSS、HTTP/2 与 L7 自动回落）、Ed25519 + 后量子 mTLS、`StreamSSH` 与零代理跨机执行
   - [远程桌面 v2（Remote Desktop v2）](docs/remote-desktop-v2.md) — 4K60 硬件加速 H.264/HEVC 串流、WebCodecs 与键鼠闲置让位
   - [桌面自动化架构（Computer Use Architecture）](docs/computer-use-architecture.md) — 非侵入式桌面控制、虚拟显示槽位与窗口借用机制
   - [后量子凭据库（Post-Quantum Vault）](docs/vault.md) — 零落库密钥、SSH 密钥、TOTP 与端到端加密集群同步

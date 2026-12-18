@@ -10,8 +10,8 @@
 
 <p align="center">
   <b>Private-mesh, distributed multi-agent orchestrator unifying 14+ AI coding harnesses — including OpenCode, Claude Code, Codex, Copilot, Kimi, Qwen, MiniMax, and Custom ACP — across macOS, iOS, Android, Windows, and Web.</b><br>
-  Built on a pure-Go QUIC mesh with isolated Git worktrees, scoped MCP tools, a post-quantum Vault, and 4K60 remote desktop.<br>
-  <code>14+ Harnesses</code> · <code>Pure-Go QUIC Mesh</code> · <code>macOS · iOS · Android · Windows · Web</code> · <a href="LICENSE"><code>MIT</code></a><br>
+  Built on a pure-Go multi-protocol mesh (QUIC/UDP, Tailcat, TCP/TLS 443, WSS, HTTP/2 &amp; L7 fallback) with isolated Git worktrees, scoped MCP tools, a post-quantum Vault, and 4K60 remote desktop.<br>
+  <code>14+ Harnesses</code> · <code>Multi-Protocol Mesh</code> · <code>macOS · iOS · Android · Windows · Web</code> · <a href="LICENSE"><code>MIT</code></a><br>
   <b>English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="https://jarvisluk.github.io/Pebble-Bot/">Official Site</a> · <a href="https://github.com/jarvisluk/Pebble-Bot/releases">Releases</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
@@ -50,8 +50,8 @@
       Pair any chat with a fullscreen Stage for files, terminal, 4K60 Remote Desktop (with HID idle-yield &amp; <code>request_takeover</code>), and parallel worktree sub-bots with one-click diff &amp; land.
     </td>
     <td width="50%" valign="top">
-      <img src="docs/assets/bots/terracotta.svg" height="20" align="absmiddle" alt=""> <b>4. Built-in Pure-Go QUIC Mesh</b> — <code>No VPN · No Port 22</code><br>
-      Ed25519 + post-quantum mTLS 1.3, LAN mDNS auto-discovery, QR/SAS pairing, offline HLC sync, zero-proxy remote execution, and portless <code>pebble ssh</code>.
+      <img src="docs/assets/bots/terracotta.svg" height="20" align="absmiddle" alt=""> <b>4. Built-in Multi-Protocol Mesh</b> — <code>No VPN · No Port 22</code><br>
+      5-stage Happy Eyeballs racing across LAN/USB direct, WAN QUIC/UDP, Tailcat, TCP/TLS 443, WSS, and HTTP/2/L7 streaming fallback (dual-lane <code>LaneBulk</code> / <code>LaneMedia</code>), with Ed25519 + post-quantum mTLS 1.3, QR/SAS pairing, offline HLC sync, zero-proxy execution, and portless <code>pebble ssh</code>.
     </td>
   </tr>
 </table>
@@ -88,7 +88,7 @@ flowchart LR
       W["Web · CLI (Embedded React / Go)"]
     end
 
-    subgraph Mesh["Pure-Go QUIC Private Mesh (Ed25519 + PQ mTLS)"]
+    subgraph Mesh["Pure-Go Multi-Protocol Mesh (QUIC · TCP/TLS · WSS · H2/L7)"]
       direction TB
       P1["Primary Agent Host\nOAuth & 14+ Harnesses"]
       P2["Target Peer (Mac / Linux GPU)\nStreamSSH · Git Sync · 4K60 NVENC"]
@@ -192,7 +192,7 @@ pebble/
 
 - **Official Website:** [jarvisluk.github.io/Pebble-Bot](https://jarvisluk.github.io/Pebble-Bot/) · [中文官网](https://jarvisluk.github.io/Pebble-Bot/zh/) · [`llms.txt`](https://jarvisluk.github.io/Pebble-Bot/llms.txt)
 - **Architecture Specifications:**
-  - [Peer Capability Mesh](docs/peer-capability-mesh.md) — Pure-Go QUIC private mesh, Ed25519 + post-quantum mTLS, `StreamSSH`, and zero-proxy execution
+  - [Peer Capability Mesh](docs/peer-capability-mesh.md) — Pure-Go multi-protocol mesh (QUIC/UDP, Tailcat, TCP/TLS 443, WSS, HTTP/2 & L7 fallback), Ed25519 + post-quantum mTLS, `StreamSSH`, and zero-proxy execution
   - [Remote Desktop v2](docs/remote-desktop-v2.md) — 4K60 hardware-accelerated H.264/HEVC streaming, WebCodecs, and HID idle-yield
   - [Computer Use Architecture](docs/computer-use-architecture.md) — Non-invasive desktop automation, virtual display slots, and window borrowing
   - [Post-Quantum Vault](docs/vault.md) — Zero-persistence secrets, SSH keys, TOTP, and encrypted cluster-synced credentials
