@@ -485,6 +485,10 @@ func ClassifyError(err error, stderr string) ClassifiedError {
 	if errors.Is(err, context.Canceled) {
 		return ClassifiedError{Kind: ErrorKindCancelled, Message: msg, Retryable: false, Err: err}
 	}
+	var rpcErr *acpRPCError
+	if errors.As(err, &rpcErr) && rpcErr.code == -32800 {
+		return ClassifiedError{Kind: ErrorKindCancelled, Message: msg, Retryable: false, Err: err}
+	}
 	var stackBuf [512]byte
 	var combined []byte
 	totalLen := len(errMsg) + len(stderrTrim)
@@ -530,7 +534,7 @@ func ClassifyError(err error, stderr string) ClassifiedError {
 	if mask&clsTimeout != 0 {
 		return ClassifiedError{Kind: ErrorKindTimeout, Message: msg, Retryable: true, Err: err}
 	}
-	if mask&clsCancelled != 0 {
+	if mask&clsCancelled != 0 || strings.Contains(string(combined), "-32800") {
 		return ClassifiedError{Kind: ErrorKindCancelled, Message: msg, Retryable: false, Err: err}
 	}
 	return ClassifiedError{Kind: ErrorKindRuntime, Message: msg, Retryable: false, Err: err}

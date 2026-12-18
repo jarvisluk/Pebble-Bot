@@ -152,10 +152,7 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 		p.needsInstructions = false
 	}
 	caps := h.MediaCapabilities()
-	inputItems, sandboxPolicy := buildCodexTurnInput(turnPrompt, opts.Attachments, caps), map[string]any{"type": sandboxPolicyType}
-	if roDirs := normalizedReadOnlyPaths(opts.ReadOnlyPaths); len(roDirs) > 0 && (sandboxPolicyType == "workspaceWrite" || sandboxPolicyType == "readOnly") {
-		sandboxPolicy["readableRoots"] = roDirs
-	}
+	inputItems, sandboxPolicy := buildCodexTurnInput(turnPrompt, opts.Attachments, caps), codexTurnSandboxPolicy(sandboxPolicyType, opts.ReadOnlyPaths)
 	turnStartParams := map[string]any{"threadId": p.threadID, "input": inputItems, "cwd": cwd, "approvalPolicy": approvalPolicy, "sandboxPolicy": sandboxPolicy}
 	codexModel, codexEffort, codexFast := resolveCodexModelOptions(bot)
 	if codexModel != "" {
@@ -698,6 +695,18 @@ func buildCodexTurnInput(prompt string, attachments []Attachment, caps MediaCapa
 	}
 	return inputItems
 }
+func codexTurnSandboxPolicy(sandboxPolicyType string, extraDirs []string) map[string]any {
+	sandboxPolicy := map[string]any{"type": sandboxPolicyType}
+	if dirs := normalizedReadOnlyPaths(extraDirs); len(dirs) > 0 {
+		switch sandboxPolicyType {
+		case "workspaceWrite":
+			sandboxPolicy["writableRoots"] = dirs
+		case "readOnly":
+			sandboxPolicy["readOnlyAccess"] = map[string]any{"type": "restricted", "readableRoots": dirs}
+		}
+	}
+	return sandboxPolicy
+}
 func codexExecModeArgs(mode string) []string { return codexExecModeArgsWithSandbox(mode, false) }
 func codexExecModeArgsWithSandbox(mode string, workspaceSandbox bool) []string {
 	switch mode {
@@ -706,10 +715,7 @@ func codexExecModeArgsWithSandbox(mode string, workspaceSandbox bool) []string {
 	case config.PermissionModePlan:
 		return []string{"--sandbox", "read-only"}
 	default:
-		if workspaceSandbox {
-			return []string{"--sandbox", "workspace-write"}
-		}
-		return []string{"--full-auto"}
+		return []string{"--sandbox", "workspace-write"}
 	}
 }
 func (h *CodexHarness) runExecTurn(ctx context.Context, bin string, opts RunOptions, started time.Time) (*TurnResult, error) {

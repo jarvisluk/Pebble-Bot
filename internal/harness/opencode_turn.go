@@ -466,7 +466,7 @@ func (h *OpenCodeHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnRe
 			if opts.OnToolUse != nil {
 				opts.OnToolUse(d.Name)
 			}
-		case "session.tool.output", "session.tool.completed", "session.tool.failed":
+		case "session.tool.output", "session.tool.completed", "session.tool.success", "session.tool.failed":
 			sawTurnActivity = true
 			h.clearPendingInterrupt(sid)
 			timing.onToolEnd(cmp.Or(strings.TrimSpace(d.ID), strings.TrimSpace(d.RequestID)))

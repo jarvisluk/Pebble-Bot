@@ -3,6 +3,7 @@ package harness
 import (
 	"bot-hub/internal/config"
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -13,17 +14,34 @@ import (
 	"time"
 )
 
+type codexModelCatalog struct {
+	ids          []string
+	displayNames map[string]string
+}
+
+var (
+	codexFallbackModels       = []string{"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-5.4", "o3"}
+	codexFallbackDisplayNames = map[string]string{
+		"gpt-6.3-astra": "GPT-6.3 Astra",
+		"gpt-6.2-sol":   "GPT-6.2 Sol",
+		"gpt-6.1-sol":   "GPT-6.1 Sol",
+		"gpt-5.4":       "GPT-5.4",
+		"o3":            "o3",
+	}
+)
+
 type CodexHarness struct {
 	binary, stateDir          string
 	pool                      procPool[*codexAppProc]
 	probeMu                   sync.Mutex
 	appServerSupported        map[string]bool
+	modelsCache               ttlCache[codexModelCatalog]
 	probeTimeout, initTimeout time.Duration
 }
 
 func NewCodexHarness() *CodexHarness { return NewCodexHarnessWithStateDir("") }
 func NewCodexHarnessWithStateDir(stateDir string) *CodexHarness {
-	return &CodexHarness{binary: envOr("CODEX_BIN", "codex"), stateDir: strings.TrimSpace(stateDir), appServerSupported: make(map[string]bool)}
+	return &CodexHarness{binary: envOr("CODEX_BIN", "codex"), stateDir: strings.TrimSpace(stateDir), appServerSupported: make(map[string]bool), modelsCache: ttlCache[codexModelCatalog]{ttl: 5 * time.Minute}}
 }
 func (h *CodexHarness) resolveBinary() (string, bool) {
 	return resolveBinaryFor("CODEX_BIN", "codex", h.binary)
@@ -174,11 +192,98 @@ func (h *CodexHarness) ModelOptionDescriptors() []ModelOptionDescriptor {
 		},
 	}
 }
-func (h *CodexHarness) Models(context.Context) ([]string, error) {
-	return []string{"gpt-5.4", "gpt-5.3-codex", "gpt-5.2-codex", "o3"}, nil
+func (h *CodexHarness) fetchAppServerModels(ctx context.Context) (codexModelCatalog, bool) {
+	bin, ok := h.resolveBinary()
+	if !ok {
+		return codexModelCatalog{}, false
+	}
+	timeout := h.effectiveProbeTimeout()
+	if timeout <= 0 {
+		timeout = 3 * time.Second
+	}
+	mctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	supported, err := h.supportsAppServer(mctx, bin)
+	if err != nil || !supported {
+		return codexModelCatalog{}, false
+	}
+	cmd := exec.Command(bin, "app-server", "--stdio")
+	cmd.Env = augmentedEnv(nil)
+	lp, err := startLineProc(cmd)
+	if err != nil {
+		return codexModelCatalog{}, false
+	}
+	ap := &codexAppProc{lineProc: lp, binary: bin}
+	defer ap.kill()
+	if err := ap.initialize(mctx, timeout); err != nil {
+		return codexModelCatalog{}, false
+	}
+	raw, err := ap.call(mctx, "model/list", map[string]any{}, nil)
+	if err != nil {
+		return codexModelCatalog{}, false
+	}
+	var out struct {
+		Data []struct {
+			ID          string `json:"id"`
+			Model       string `json:"model"`
+			DisplayName string `json:"displayName"`
+			Hidden      bool   `json:"hidden"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(raw, &out) != nil || len(out.Data) == 0 {
+		return codexModelCatalog{}, false
+	}
+	ids := make([]string, 0, len(out.Data))
+	names := make(map[string]string, len(out.Data))
+	seen := make(map[string]struct{}, len(out.Data))
+	for _, m := range out.Data {
+		if m.Hidden {
+			continue
+		}
+		id := strings.TrimSpace(m.Model)
+		if id == "" {
+			id = strings.TrimSpace(m.ID)
+		}
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+		if dn := strings.TrimSpace(m.DisplayName); dn != "" {
+			names[id] = dn
+		}
+	}
+	if len(ids) == 0 {
+		return codexModelCatalog{}, false
+	}
+	return codexModelCatalog{ids: ids, displayNames: names}, true
+}
+func (h *CodexHarness) Models(ctx context.Context) ([]string, error) {
+	if h.modelsCache.ttl <= 0 {
+		h.modelsCache.ttl = 5 * time.Minute
+	}
+	cat := h.modelsCache.get(func() (codexModelCatalog, bool) {
+		return h.fetchAppServerModels(ctx)
+	})
+	if len(cat.ids) > 0 {
+		return append([]string(nil), cat.ids...), nil
+	}
+	return append([]string(nil), codexFallbackModels...), nil
 }
 func (h *CodexHarness) ModelDisplayNames(context.Context) map[string]string {
-	return map[string]string{"gpt-5.4": "GPT-5.4", "gpt-5.3-codex": "GPT-5.3 Codex", "gpt-5.2-codex": "GPT-5.2 Codex", "o3": "o3"}
+	out := make(map[string]string, len(codexFallbackDisplayNames))
+	for k, v := range codexFallbackDisplayNames {
+		out[k] = v
+	}
+	if cat, ok := h.modelsCache.peek(); ok {
+		for k, v := range cat.displayNames {
+			out[k] = v
+		}
+	}
+	return out
 }
 func (h *CodexHarness) Close() { h.pool.close() }
 func (h *CodexHarness) Reload() {
@@ -186,6 +291,7 @@ func (h *CodexHarness) Reload() {
 	h.probeMu.Lock()
 	h.appServerSupported = make(map[string]bool)
 	h.probeMu.Unlock()
+	h.modelsCache.invalidate()
 }
 func (h *CodexHarness) CleanupSession(ctx context.Context, sessionID string) error {
 	if sessionID = strings.TrimSpace(sessionID); sessionID == "" {
@@ -290,7 +396,7 @@ func codexPolicies(mode string) (approvalPolicy, sandboxMode, sandboxPolicyType 
 func codexPoliciesWithSandbox(mode string, workspaceSandbox bool) (approvalPolicy, sandboxMode, sandboxPolicyType string) {
 	switch mode {
 	case config.PermissionModeAsk:
-		return "untrusted", "workspace-write", "workspaceWrite"
+		return "on-request", "workspace-write", "workspaceWrite"
 	case config.PermissionModePlan:
 		return "never", "read-only", "readOnly"
 	default:

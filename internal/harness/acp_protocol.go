@@ -51,14 +51,52 @@ type acpRPCError struct {
 	prefix, method string
 	code           int
 	message        string
+	data           json.RawMessage
+}
+
+func acpRPCErrorDataDetail(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, acpJSONNullBytes) || bytes.Equal(trimmed, []byte("{}")) || bytes.Equal(trimmed, []byte("[]")) {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(trimmed, &s) == nil {
+		return redactACPLogText(strings.TrimSpace(s), 240)
+	}
+	var obj map[string]any
+	if json.Unmarshal(trimmed, &obj) == nil && len(obj) > 0 {
+		for _, key := range []string{"details", "detail", "reason", "message", "error"} {
+			if v, ok := obj[key].(string); ok && strings.TrimSpace(v) != "" {
+				return redactACPLogText(strings.TrimSpace(v), 240)
+			}
+		}
+	}
+	var buf bytes.Buffer
+	if json.Compact(&buf, trimmed) == nil {
+		return redactACPLogText(buf.String(), 240)
+	}
+	return redactACPLogText(string(trimmed), 240)
 }
 
 func (e *acpRPCError) Error() string {
+	detail := acpRPCErrorDataDetail(e.data)
+	if detail != "" && strings.Contains(e.message, detail) {
+		detail = ""
+	}
 	if e.prefix != "" && e.method != "" {
+		if detail != "" {
+			return fmt.Sprintf("%s %s error (%d): %s (%s)", e.prefix, e.method, e.code, e.message, detail)
+		}
 		return fmt.Sprintf("%s %s error (%d): %s", e.prefix, e.method, e.code, e.message)
 	}
 	if e.message != "" {
+		if detail != "" {
+			return fmt.Sprintf("%s (%s)", e.message, detail)
+		}
 		return e.message
+	}
+	if detail != "" {
+		return fmt.Sprintf("acp rpc error (%d): %s", e.code, detail)
 	}
 	return fmt.Sprintf("acp rpc error (%d)", e.code)
 }
@@ -120,8 +158,9 @@ type rpcMessage struct {
 	Error   *rpcError       `json:"error,omitempty"`
 }
 type rpcError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"`
 }
 
 var acpJSONNullBytes = []byte("null")
@@ -198,11 +237,27 @@ func sendACPCancel(p *lineProc, sessionID string) error {
 func sendACPPermissionResult(p *lineProc, rawID json.RawMessage, outcome map[string]any) {
 	sendRPCResult(p, rawID, rpcOutPermissionResult{Outcome: outcome})
 }
+func acpClientCapabilities() map[string]any {
+	return map[string]any{
+		"fs": map[string]any{
+			"readTextFile":  true,
+			"writeTextFile": true,
+		},
+		"elicitation": map[string]any{
+			"form": map[string]any{},
+		},
+		"session": map[string]any{
+			"configOptions": map[string]any{
+				"boolean": true,
+			},
+		},
+	}
+}
 func acpInitializeParams() map[string]any {
-	return map[string]any{"protocolVersion": 2, "info": map[string]any{"name": config.MCPServerName, "title": "Pebble", "version": "1.0.0"}, "capabilities": map[string]any{}, "clientCapabilities": map[string]any{}, "clientInfo": map[string]any{"name": config.MCPServerName, "version": "1.0.0"}}
+	return map[string]any{"protocolVersion": 2, "info": map[string]any{"name": config.MCPServerName, "title": "Pebble", "version": "1.0.0"}, "capabilities": acpClientCapabilities(), "clientCapabilities": acpClientCapabilities(), "clientInfo": map[string]any{"name": config.MCPServerName, "version": "1.0.0"}}
 }
 func acpInitializeParamsV1() map[string]any {
-	return map[string]any{"protocolVersion": 1, "clientCapabilities": map[string]any{}, "clientInfo": map[string]any{"name": config.MCPServerName, "version": "1.0.0"}}
+	return map[string]any{"protocolVersion": 1, "clientCapabilities": acpClientCapabilities(), "clientInfo": map[string]any{"name": config.MCPServerName, "version": "1.0.0"}}
 }
 func isACPProtocolVersionMismatchError(err error) bool {
 	if err == nil {
@@ -231,6 +286,9 @@ type acpAgentCapabilities struct {
 	PromptAudio, EmbeddedContext bool
 	SessionResume                *bool
 	SessionClose                 bool
+	InitCurrentModel             string
+	InitAvailableModels          []string
+	InitAvailableCommands        []SlashCommand
 }
 
 func parseACPCapabilityFlag(raw json.RawMessage) (present bool, enabled bool) {
@@ -279,6 +337,13 @@ func parseACPInitializeResult(raw json.RawMessage) acpAgentCapabilities {
 				Close  json.RawMessage `json:"close"`
 			} `json:"session"`
 		} `json:"capabilities"`
+		Meta *struct {
+			ModelState *struct {
+				CurrentModelID  string            `json:"currentModelId"`
+				AvailableModels []json.RawMessage `json:"availableModels"`
+			} `json:"modelState"`
+			AvailableCommands []acpAvailableCommand `json:"availableCommands"`
+		} `json:"_meta"`
 	}
 	if json.Unmarshal(raw, &res) != nil {
 		return acpAgentCapabilities{ProtocolVersion: 1}
@@ -326,6 +391,38 @@ func parseACPInitializeResult(raw json.RawMessage) acpAgentCapabilities {
 		}
 		if present, enabled := parseACPCapabilityFlag(sc.Close); present {
 			caps.SessionClose = enabled
+		}
+	}
+	if res.Meta != nil {
+		if ms := res.Meta.ModelState; ms != nil {
+			caps.InitCurrentModel = strings.TrimSpace(ms.CurrentModelID)
+			seen := make(map[string]bool, len(ms.AvailableModels))
+			addModel := func(id string) {
+				id = strings.TrimSpace(id)
+				if id == "" || seen[id] {
+					return
+				}
+				seen[id] = true
+				caps.InitAvailableModels = append(caps.InitAvailableModels, id)
+			}
+			for _, item := range ms.AvailableModels {
+				var s string
+				if json.Unmarshal(item, &s) == nil {
+					addModel(s)
+					continue
+				}
+				var m struct {
+					ID      string `json:"id"`
+					ModelID string `json:"modelId"`
+				}
+				if json.Unmarshal(item, &m) == nil {
+					addModel(m.ModelID)
+					addModel(m.ID)
+				}
+			}
+		}
+		if len(res.Meta.AvailableCommands) > 0 {
+			caps.InitAvailableCommands = parseACPCommands(res.Meta.AvailableCommands)
 		}
 	}
 	return caps
@@ -1074,10 +1171,37 @@ func acpCostUSD(c *acpCostPayload) float64 {
 	return c.Amount
 }
 
+// acpConfigValue is an alias for string so callers using either string or acpConfigValue remain compatible.
+type acpConfigValue = string
+
+func unmarshalACPConfigValue(data []byte) (string, error) {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, acpJSONNullBytes) {
+		return "", nil
+	}
+	var s string
+	if json.Unmarshal(trimmed, &s) == nil {
+		return s, nil
+	}
+	var b bool
+	if json.Unmarshal(trimmed, &b) == nil {
+		if b {
+			return "true", nil
+		}
+		return "false", nil
+	}
+	var num json.Number
+	if json.Unmarshal(trimmed, &num) == nil {
+		return num.String(), nil
+	}
+	return "", fmt.Errorf("unsupported acp config value: %s", string(trimmed))
+}
+
 type acpConfigOptionEntry struct {
 	ID           string `json:"id"`
 	Name         string `json:"name"`
 	Category     string `json:"category"`
+	Type         string `json:"type,omitempty"`
 	CurrentValue string `json:"currentValue"`
 	Options      []struct {
 		Value   string `json:"value"`
@@ -1087,6 +1211,29 @@ type acpConfigOptionEntry struct {
 			Name  string `json:"name"`
 		} `json:"options"`
 	} `json:"options"`
+}
+
+func (e *acpConfigOptionEntry) UnmarshalJSON(data []byte) error {
+	type alias acpConfigOptionEntry
+	aux := &struct {
+		CurrentValue json.RawMessage `json:"currentValue"`
+		*alias
+	}{
+		alias: (*alias)(e),
+	}
+	if err := json.Unmarshal(data, aux); err != nil {
+		return err
+	}
+	cv, err := unmarshalACPConfigValue(aux.CurrentValue)
+	if err != nil {
+		return err
+	}
+	e.CurrentValue = cv
+	return nil
+}
+
+func (e acpConfigOptionEntry) CurrentValueString() string {
+	return strings.TrimSpace(e.CurrentValue)
 }
 type acpSessionUpdateMeta struct {
 	Antigravity *struct {
@@ -1102,6 +1249,7 @@ type acpSessionUpdate struct {
 	StopReason        string                 `json:"stopReason"`
 	Error             *rpcError              `json:"error"`
 	Title             string                 `json:"title"`
+	Name              string                 `json:"name"`
 	Kind              string                 `json:"kind"`
 	ToolName          string                 `json:"toolName"`
 	Content           json.RawMessage        `json:"content"`
@@ -1141,6 +1289,9 @@ func parseACPSessionUpdate(msg rpcMessage) (acpSessionUpdateParams, bool) {
 }
 func (u acpSessionUpdate) toolDisplayName() string {
 	if s := compactWhitespaceField(u.Title); s != "" {
+		return s
+	}
+	if s := compactWhitespaceField(u.Name); s != "" {
 		return s
 	}
 	if s := compactWhitespaceField(u.ToolName); s != "" {
@@ -1811,7 +1962,7 @@ func (r acpPromptResult) toUsageForModel(contextUsed, contextSize int, sawTools 
 }
 func isACPBypassMode(modeID string) bool {
 	switch strings.ToLower(strings.TrimSpace(modeID)) {
-	case "bypasspermissions", "bypass", "yolo", "auto":
+	case "bypasspermissions", "bypass", "yolo", "auto", "autopilot", "#autopilot":
 		return true
 	default:
 		return false
@@ -1824,11 +1975,11 @@ func pickACPMode(available map[string]bool, permMode string) string {
 	var candidates []string
 	switch permMode {
 	case config.PermissionModeAuto:
-		candidates = []string{"bypassPermissions", "bypass", "yolo", "auto"}
+		candidates = []string{"bypassPermissions", "bypass", "yolo", "auto", "autopilot", "#autopilot"}
 	case config.PermissionModeAsk:
-		candidates = []string{"default", "ask", "manual"}
+		candidates = []string{"default", "ask", "manual", "agent", "#agent"}
 	case config.PermissionModePlan:
-		candidates = []string{"plan"}
+		candidates = []string{"plan", "#plan"}
 	}
 	for _, c := range candidates {
 		if available[c] {
@@ -2019,7 +2170,7 @@ func resolveACPConfigModel(currentModel, modelVal, thoughtVal string, available 
 func (c *acpClient) applyConfigOptions(opts []acpConfigOptionEntry) {
 	var modelVal, thoughtVal string
 	for _, opt := range opts {
-		id, cat, val := strings.TrimSpace(opt.ID), strings.ToLower(strings.TrimSpace(opt.Category)), strings.TrimSpace(opt.CurrentValue)
+		id, cat, val := strings.TrimSpace(opt.ID), strings.ToLower(strings.TrimSpace(opt.Category)), opt.CurrentValueString()
 		if id == "model" || cat == "model" {
 			if c.modelConfigID == "" && id != "" {
 				c.modelConfigID = id
@@ -2144,7 +2295,7 @@ func (c *acpClient) call(ctx context.Context, method string, params any, onMsg f
 			}
 			if strings.TrimSpace(string(msg.ID)) == wantID {
 				if msg.Error != nil {
-					return nil, &acpRPCError{prefix: c.logPrefix, method: method, code: msg.Error.Code, message: msg.Error.Message}
+					return nil, &acpRPCError{prefix: c.logPrefix, method: method, code: msg.Error.Code, message: msg.Error.Message, data: msg.Error.Data}
 				}
 				return msg.Result, nil
 			}
@@ -2343,10 +2494,20 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 				}
 			}
 		}
+	} else if c.agentCaps.InitCurrentModel != "" || len(c.agentCaps.InitAvailableModels) > 0 {
+		advertisesModels, currentModel = true, c.agentCaps.InitCurrentModel
+		if len(c.agentCaps.InitAvailableModels) > 0 {
+			availModels = make(map[string]bool, len(c.agentCaps.InitAvailableModels))
+			for _, id := range c.agentCaps.InitAvailableModels {
+				if id = strings.TrimSpace(id); id != "" {
+					availModels[id] = true
+				}
+			}
+		}
 	}
 	var modelConfigID, agentConfigID, currentAgent, configModelVal, currentThoughtLevel string
 	for _, opt := range out.ConfigOptions {
-		id, cat, val := strings.TrimSpace(opt.ID), strings.ToLower(strings.TrimSpace(opt.Category)), strings.TrimSpace(opt.CurrentValue)
+		id, cat, val := strings.TrimSpace(opt.ID), strings.ToLower(strings.TrimSpace(opt.Category)), opt.CurrentValueString()
 		if id == "model" || cat == "model" {
 			if modelConfigID == "" && id != "" {
 				modelConfigID = id
@@ -2416,7 +2577,7 @@ func (c *acpClient) openSession(ctx context.Context, workspace string, opts RunO
 		c.appliedAgent = currentAgent
 	}
 	for _, opt := range out.ConfigOptions {
-		if id, val := strings.TrimSpace(opt.ID), strings.TrimSpace(opt.CurrentValue); id != "" && val != "" {
+		if id, val := strings.TrimSpace(opt.ID), opt.CurrentValueString(); id != "" && val != "" {
 			if c.appliedOptions == nil {
 				c.appliedOptions = make(map[string]string)
 			}
@@ -2465,15 +2626,46 @@ func (c *acpClient) setMode(ctx context.Context, modeID string) error {
 	}
 	return nil
 }
+func parseACPBoolConfigValue(val string) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "true", "1", "on", "yes":
+		return true, true
+	case "false", "0", "off", "no":
+		return false, true
+	default:
+		return false, false
+	}
+}
+func (c *acpClient) isBooleanConfigOption(configID string) bool {
+	for _, d := range c.optionDescriptors {
+		if d.ID == configID && d.Kind == ModelOptionKindBoolean {
+			return true
+		}
+	}
+	return false
+}
 func (c *acpClient) setConfigOption(ctx context.Context, configID, value string) error {
 	configID, value = strings.TrimSpace(configID), strings.TrimSpace(value)
 	if configID == "" || value == "" {
 		return nil
 	}
+	params := map[string]any{"sessionId": c.sessionID, "configId": configID, "value": value}
+	appliedVal := value
+	if c.isBooleanConfigOption(configID) {
+		if b, ok := parseACPBoolConfigValue(value); ok {
+			params["type"] = "boolean"
+			params["value"] = b
+			if b {
+				appliedVal = "true"
+			} else {
+				appliedVal = "false"
+			}
+		}
+	}
 	timeout := c.effectiveControlRPCTimeout()
 	cCtx, cCancel := context.WithTimeout(ctx, timeout)
 	defer cCancel()
-	if _, err := c.call(cCtx, "session/set_config_option", map[string]any{"sessionId": c.sessionID, "configId": configID, "value": value}, nil); err != nil {
+	if _, err := c.call(cCtx, "session/set_config_option", params, nil); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 			return formatACPTimeoutError(c.logPrefix, "session/set_config_option", timeout, c.stderrDetail(), err)
 		}
@@ -2482,7 +2674,7 @@ func (c *acpClient) setConfigOption(ctx context.Context, configID, value string)
 	if c.appliedOptions == nil {
 		c.appliedOptions = make(map[string]string)
 	}
-	c.appliedOptions[configID] = value
+	c.appliedOptions[configID] = appliedVal
 	return nil
 }
 func extractACPOptionDescriptors(opts []acpConfigOptionEntry) ([]ModelOptionDescriptor, string) {
@@ -2501,6 +2693,19 @@ func extractACPOptionDescriptors(opts []acpConfigOptionEntry) ([]ModelOptionDesc
 		isThinking := IsThinkingOptionID(id) || IsThinkingOptionID(cat)
 		if isThinking && thoughtID == "" {
 			thoughtID = id
+		}
+		if strings.EqualFold(strings.TrimSpace(opt.Type), "boolean") {
+			label := strings.TrimSpace(opt.Name)
+			if label == "" && isThinking {
+				label = "Thinking level"
+			}
+			out = append(out, ModelOptionDescriptor{
+				ID:           id,
+				Kind:         ModelOptionKindBoolean,
+				Label:        label,
+				DefaultValue: opt.CurrentValueString(),
+			})
+			continue
 		}
 		seen := make(map[string]bool)
 		var choices []OptionChoice
@@ -2565,7 +2770,17 @@ func (c *acpClient) setModelOptionsBestEffort(ctx context.Context, opts map[stri
 		if targetID == "" {
 			continue
 		}
-		if strings.EqualFold(c.appliedOptions[targetID], val) {
+		compareVal := val
+		if c.isBooleanConfigOption(targetID) {
+			if b, ok := parseACPBoolConfigValue(val); ok {
+				if b {
+					compareVal = "true"
+				} else {
+					compareVal = "false"
+				}
+			}
+		}
+		if strings.EqualFold(c.appliedOptions[targetID], compareVal) {
 			continue
 		}
 		if err := c.setConfigOption(ctx, targetID, val); err != nil {
@@ -2741,7 +2956,7 @@ func (c *acpClient) runPromptWithSteer(ctx context.Context, promptBlocks []map[s
 			if msg.Error != nil {
 				stopSettle()
 				if respID == latestID || len(pending) == 0 {
-					return acpPromptResult{}, &acpRPCError{prefix: c.logPrefix, method: "session/prompt", code: msg.Error.Code, message: msg.Error.Message}
+					return acpPromptResult{}, &acpRPCError{prefix: c.logPrefix, method: "session/prompt", code: msg.Error.Code, message: msg.Error.Message, data: msg.Error.Data}
 				}
 				if acc != nil {
 					acc.steerTracker.markPriorPromptCompleted()
@@ -2764,7 +2979,7 @@ func (c *acpClient) runPromptWithSteer(ctx context.Context, promptBlocks []map[s
 	}
 	if isV2 && acc != nil {
 		if acc.v2Err != nil {
-			return acpPromptResult{}, &acpRPCError{prefix: c.logPrefix, method: "session/prompt", code: acc.v2Err.Code, message: acc.v2Err.Message}
+			return acpPromptResult{}, &acpRPCError{prefix: c.logPrefix, method: "session/prompt", code: acc.v2Err.Code, message: acc.v2Err.Message, data: acc.v2Err.Data}
 		}
 		if combined.StopReason == "" {
 			if acc.v2StopReason != "" {

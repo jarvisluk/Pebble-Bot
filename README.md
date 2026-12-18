@@ -9,9 +9,9 @@
 <h1 align="center">Pebble Bot</h1>
 
 <p align="center">
-  <b>Private-mesh, distributed multi-agent orchestrator unifying 10 AI coding harnesses — including OpenCode, Claude Code, and Codex — across macOS, iOS, Android, Windows, and Web.</b><br>
+  <b>Private-mesh, distributed multi-agent orchestrator unifying 14+ AI coding harnesses — including OpenCode, Claude Code, Codex, Copilot, Kimi, Qwen, MiniMax, and Custom ACP — across macOS, iOS, Android, Windows, and Web.</b><br>
   Built on a pure-Go QUIC mesh with isolated Git worktrees, scoped MCP tools, a post-quantum Vault, and 4K60 remote desktop.<br>
-  <code>10 Harnesses</code> · <code>Pure-Go QUIC Mesh</code> · <code>macOS · iOS · Android · Windows · Web</code> · <a href="LICENSE"><code>MIT</code></a><br>
+  <code>14+ Harnesses</code> · <code>Pure-Go QUIC Mesh</code> · <code>macOS · iOS · Android · Windows · Web</code> · <a href="LICENSE"><code>MIT</code></a><br>
   <b>English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="https://jarvisluk.github.io/Pebble-Bot/">Official Site</a> · <a href="https://github.com/jarvisluk/Pebble-Bot/releases">Releases</a> · <a href="CHANGELOG.md">Changelog</a>
 </p>
 
@@ -40,8 +40,8 @@
       Each bot owns an isolated folder, <code>AGENTS.md</code>, persistent session, and Markdown memory, staying synced across Macs, Linux boxes, and phones.
     </td>
     <td width="50%" valign="top">
-      <img src="docs/assets/bots/ochre.svg" height="20" align="absmiddle" alt=""> <b>2. Cross-Harness Collaboration</b> — <code>10 Harnesses Together</code><br>
-      Orchestrate <b>OpenCode, Claude Code, Codex, Pi, DeepSeek, Antigravity, CodeBuddy, Qoder, Trae, and Grok</b> side by side in one workflow—switching or combining harnesses per bot without proxying local credentials.
+      <img src="docs/assets/bots/ochre.svg" height="20" align="absmiddle" alt=""> <b>2. Cross-Harness Collaboration</b> — <code>14 Built-in Harnesses + Custom ACP</code><br>
+      Orchestrate <b>OpenCode, Claude Code, Codex, Pi, DeepSeek, Antigravity, CodeBuddy, Qoder, Trae, Grok, GitHub Copilot, Kimi Code, Qwen Code, MiniMax Code, and Custom ACP</b> side by side in one workflow—switching or combining harnesses per bot without proxying local credentials.
     </td>
   </tr>
   <tr>
@@ -90,7 +90,7 @@ flowchart LR
 
     subgraph Mesh["Pure-Go QUIC Private Mesh (Ed25519 + PQ mTLS)"]
       direction TB
-      P1["Primary Agent Host\nOAuth & 10 Harnesses"]
+      P1["Primary Agent Host\nOAuth & 14+ Harnesses"]
       P2["Target Peer (Mac / Linux GPU)\nStreamSSH · Git Sync · 4K60 NVENC"]
       P1 <-->|"7 Streams + Datagrams"| P2
     end
@@ -120,7 +120,7 @@ make web && make build                     # Build embedded Web UI + bin/pebble
 ## <img src="docs/assets/bots/lavender.svg" height="24" align="absmiddle" alt=""> Reference & Security
 
 <details>
-<summary><b>Supported Harnesses (10):</b> runtime, protocol, and isolation</summary>
+<summary><b>Supported Harnesses (14 built-in + Custom ACP):</b> runtime, protocol, and isolation</summary>
 
 | Harness | Runtime | How Pebble drives it |
 | --- | --- | --- |
@@ -131,9 +131,14 @@ make web && make build                     # Build embedded Web UI + bin/pebble
 | `dsh` | DeepSeek Harness | Independent ACP sessions multiplexed over a single `dsh --profile acp` stdio process. |
 | `agy` | Antigravity CLI | `agy acp` over JSON-RPC stdio with interactive permissions, mid-turn steering, and model switching. |
 | `codebuddy` | CodeBuddy CLI | `codebuddy --acp` over ACP stdio with pooled sessions and scoped MCP servers. |
-| `qoder` | Qoder CLI | `qoderclicn acp` / `qoder acp` over ACP stdio with isolated `--config-dir`. |
+| `qoder` | Qoder CLI | `qodercli --acp` / `qoderclicn --acp` / `qoder --acp` / `qodercn --acp` over ACP stdio with isolated `--config-dir`. |
 | `trae` | Trae CLI | `traecli acp serve` over ACP stdio with pooled sessions and scoped MCP servers. |
 | `grok` | Grok CLI | `grok agent stdio` over ACP stdio with pooled sessions and scoped MCP servers. |
+| `copilot` | GitHub Copilot CLI | `copilot --acp` over ACP stdio with pooled sessions, BYOK providers, and scoped MCP servers. |
+| `kimi` | Kimi Code CLI | `kimi acp` over ACP stdio with pooled sessions and scoped MCP servers. |
+| `qwen` | Qwen Code CLI | `qwen --acp` over ACP stdio with pooled sessions and scoped MCP servers. |
+| `minimax` | MiniMax Code CLI | `mcode acp` / `minimax-code acp` over ACP stdio with pooled sessions and scoped MCP servers. |
+| `custom` | Custom ACP | User-defined ACP stdio binaries registered via `customHarnesses` in `bots.json` with isolated workspaces and scoped MCP. |
 
 Managed runtime state is isolated under `state/harnesses/<kind>/` while reusing host authentication. Strict runs (`ProbeMode`, `TextOnly`, `computer_use`, `Ephemeral`) use disposable directories with zero host plugin leakage.
 

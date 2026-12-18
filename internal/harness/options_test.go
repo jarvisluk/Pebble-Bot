@@ -111,7 +111,7 @@ func TestModelOptionDescriptorsOfBuiltins(t *testing.T) {
 		t.Fatalf("unexpected opencode descriptors: %+v", oc)
 	}
 	pi := ModelOptionDescriptorsOf(NewPiHarness())
-	if len(pi) != 1 || pi[0].ID != ModelOptionIDEffort || len(pi[0].Options) != 6 {
+	if len(pi) != 1 || pi[0].ID != ModelOptionIDEffort || len(pi[0].Options) != 7 {
 		t.Fatalf("unexpected pi descriptors: %+v", pi)
 	}
 }

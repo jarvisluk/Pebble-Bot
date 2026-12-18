@@ -467,3 +467,39 @@ func TestQuotaDiskPersistenceAndStaleWhileRevalidate(t *testing.T) {
 	}
 	t.Fatalf("expected refreshed 50%% quota in cache after background SWR")
 }
+
+func TestAccountRestrictedAgyEligibilityBeforeAuthError(t *testing.T) {
+	InvalidateQuotaCache()
+	origLook := lookPathFunc
+	origExec := quotaExecFunc
+	defer func() {
+		lookPathFunc = origLook
+		quotaExecFunc = origExec
+		InvalidateQuotaCache()
+	}()
+
+	for _, msg := range []string{
+		"Run /logout to sign in with another account.",
+		"PERMISSION_DENIED: account cannot use this service",
+		"Account eligibility check failed",
+	} {
+		if !isAccountRestrictedText(msg) {
+			t.Fatalf("expected isAccountRestrictedText(%q) == true", msg)
+		}
+	}
+
+	lookPathFunc = func(bin string) (string, error) {
+		if bin == "agy" {
+			return "/usr/local/bin/agy", nil
+		}
+		return "", os.ErrNotExist
+	}
+	quotaExecFunc = func(ctx context.Context, bin string, args ...string) (int, []byte, []byte, error) {
+		return 1, nil, []byte("PERMISSION_DENIED: account eligibility error. Run /logout to sign in with another account."), errors.New("exit status 1")
+	}
+
+	q := QueryHarnessQuota(context.Background(), "agy", "Antigravity CLI", true)
+	if q.Status != "error" || q.ErrorCode != "account_restricted" {
+		t.Fatalf("expected account_restricted (not needs_login) for agy eligibility refusal, got %+v", q)
+	}
+}

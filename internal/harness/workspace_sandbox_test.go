@@ -24,7 +24,7 @@ func TestCodexPoliciesWithSandbox(t *testing.T) {
 		name, mode                                string
 		workspaceSandbox                          bool
 		wantApproval, wantSandbox, wantPolicyType string
-	}{{name: "auto default backward-compatible", mode: config.PermissionModeAuto, workspaceSandbox: false, wantApproval: "never", wantSandbox: "danger-full-access", wantPolicyType: "dangerFullAccess"}, {name: "auto workspace sandbox opt-in", mode: config.PermissionModeAuto, workspaceSandbox: true, wantApproval: "on-request", wantSandbox: "workspace-write", wantPolicyType: "workspaceWrite"}, {name: "empty mode defaults to auto with sandbox opt-in", mode: "", workspaceSandbox: true, wantApproval: "on-request", wantSandbox: "workspace-write", wantPolicyType: "workspaceWrite"}, {name: "ask mode unchanged", mode: config.PermissionModeAsk, workspaceSandbox: true, wantApproval: "untrusted", wantSandbox: "workspace-write", wantPolicyType: "workspaceWrite"}, {name: "plan mode unchanged", mode: config.PermissionModePlan, workspaceSandbox: true, wantApproval: "never", wantSandbox: "read-only", wantPolicyType: "readOnly"}}
+	}{{name: "auto default backward-compatible", mode: config.PermissionModeAuto, workspaceSandbox: false, wantApproval: "never", wantSandbox: "danger-full-access", wantPolicyType: "dangerFullAccess"}, {name: "auto workspace sandbox opt-in", mode: config.PermissionModeAuto, workspaceSandbox: true, wantApproval: "on-request", wantSandbox: "workspace-write", wantPolicyType: "workspaceWrite"}, {name: "empty mode defaults to auto with sandbox opt-in", mode: "", workspaceSandbox: true, wantApproval: "on-request", wantSandbox: "workspace-write", wantPolicyType: "workspaceWrite"}, {name: "ask mode uses on-request", mode: config.PermissionModeAsk, workspaceSandbox: true, wantApproval: "on-request", wantSandbox: "workspace-write", wantPolicyType: "workspaceWrite"}, {name: "plan mode unchanged", mode: config.PermissionModePlan, workspaceSandbox: true, wantApproval: "never", wantSandbox: "read-only", wantPolicyType: "readOnly"}}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -39,8 +39,8 @@ func TestCodexPoliciesWithSandbox(t *testing.T) {
 }
 func TestCodexExecModeArgsWithSandbox(t *testing.T) {
 	t.Parallel()
-	if got := codexExecModeArgsWithSandbox(config.PermissionModeAuto, false); !reflect.DeepEqual(got, []string{"--full-auto"}) {
-		t.Fatalf("auto false = %v, want [--full-auto]", got)
+	if got := codexExecModeArgsWithSandbox(config.PermissionModeAuto, false); !reflect.DeepEqual(got, []string{"--sandbox", "workspace-write"}) {
+		t.Fatalf("auto false = %v, want [--sandbox workspace-write]", got)
 	}
 	if got := codexExecModeArgsWithSandbox(config.PermissionModeAuto, true); !reflect.DeepEqual(got, []string{"--sandbox", "workspace-write"}) {
 		t.Fatalf("auto true = %v, want [--sandbox workspace-write]", got)
@@ -51,8 +51,8 @@ func TestCodexExecModeArgsWithSandbox(t *testing.T) {
 	if got := codexExecModeArgsWithSandbox(config.PermissionModePlan, true); !reflect.DeepEqual(got, []string{"--sandbox", "read-only"}) {
 		t.Fatalf("plan true = %v, want [--sandbox read-only]", got)
 	}
-	if got := codexExecModeArgs(config.PermissionModeAuto); !reflect.DeepEqual(got, []string{"--full-auto"}) {
-		t.Fatalf("codexExecModeArgs(auto) = %v, want [--full-auto]", got)
+	if got := codexExecModeArgs(config.PermissionModeAuto); !reflect.DeepEqual(got, []string{"--sandbox", "workspace-write"}) {
+		t.Fatalf("codexExecModeArgs(auto) = %v, want [--sandbox workspace-write]", got)
 	}
 }
 func TestPoolEnvDigestInvalidatesOnWorkspaceSandboxToggle(t *testing.T) {
@@ -110,12 +110,12 @@ func TestApplyClaudeWorkspaceSandboxArgsMerge(t *testing.T) {
 }
 func TestCodexAppServerAndExecWorkspaceSandboxAndPoolEviction(t *testing.T) {
 	t.Parallel()
-	acquireShellSlot(t)
 	dir := t.TempDir()
 	ws := filepath.Join(dir, "ws")
 	tbMust(t, os.MkdirAll(ws, 0o755))
 	t.Run("app-server toggles sandbox policy and evicts pooled proc", func(t *testing.T) {
 		t.Parallel()
+		acquireShellSlot(t)
 		logFile, pidFile, script := filepath.Join(dir, "app-sandbox.log"), filepath.Join(dir, "app-sandbox-pids.log"), filepath.Join(dir, "mock-codex-app-sb")
 		body := `#!/bin/sh
 echo "PID:$$" >> "` + pidFile + `"
@@ -160,8 +160,9 @@ done
 			tbFailIf(t, !strings.Contains(logText, want), "codex app-server log missing %q:\n%s", want, logText)
 		}
 	})
-	t.Run("exec fallback toggles --full-auto vs --sandbox workspace-write", func(t *testing.T) {
+	t.Run("exec fallback uses --sandbox workspace-write", func(t *testing.T) {
 		t.Parallel()
+		acquireShellSlot(t)
 		argsFile, script := filepath.Join(dir, "exec-sb-args.log"), filepath.Join(dir, "mock-codex-exec-sb")
 		body := `#!/bin/sh
 echo "ARGS:$*" >> "` + argsFile + `"
@@ -177,7 +178,7 @@ echo '{"type":"turn.completed"}'
 		raw := tbVal(os.ReadFile(argsFile))(t)
 		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
 		tbFailIf(t, len(lines) != 2, "expected 2 exec runs, got %d:\n%s", len(lines), raw)
-		tbLazyF(t, !strings.Contains(lines[0], "exec --json --full-auto -"), "unsandboxed exec args = %q, want --full-auto", func() []any { return []any{lines[0]} })
+		tbLazyF(t, !strings.Contains(lines[0], "exec --json --sandbox workspace-write -"), "unsandboxed exec args = %q, want --sandbox workspace-write", func() []any { return []any{lines[0]} })
 		tbLazyF(t, !strings.Contains(lines[1], "exec --json --sandbox workspace-write -"), "sandboxed exec args = %q, want --sandbox workspace-write", func() []any { return []any{lines[1]} })
 	})
 }

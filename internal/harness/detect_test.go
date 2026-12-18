@@ -408,3 +408,201 @@ func TestDetectCacheStatsHitsMissesInvalidationsAndConcurrency(t *testing.T) {
 		t.Fatalf("after post-invalidation call DetectCacheStats = %+v, want Misses=2 Hits=%d Invalidations=1", st, wantHits)
 	}
 }
+
+func TestDetectHarnessInstallMetaAndExtraDirs(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	InvalidateDetectCache()
+	t.Cleanup(InvalidateDetectCache)
+
+	mm := HarnessInstallMeta("minimax")
+	tbFailIf(t, mm.Binary != "mcode" || !mm.CanAutoInstall || !mm.RequiresLogin, "unexpected minimax meta: %+v", mm)
+	tbFailIf(t, len(mm.Binaries) != 3 || mm.Binaries[0] != "mcode" || mm.Binaries[1] != "minimax-code" || mm.Binaries[2] != "minimax", "unexpected minimax binaries: %v", mm.Binaries)
+	tbFailIf(t, mm.Command != "curl -fsSL https://filecdn.minimax.chat/public/install.sh | bash", "unexpected minimax command: %q", mm.Command)
+	tbFailIf(t, mm.URL != "https://github.com/MiniMax-AI/minimax-code", "unexpected minimax URL: %q", mm.URL)
+
+	qoder := HarnessInstallMeta("qoder")
+	tbFailIf(t, len(qoder.Binaries) != 4 || qoder.Binaries[0] != "qodercli" || qoder.Binaries[1] != "qoderclicn" || qoder.Binaries[2] != "qoder" || qoder.Binaries[3] != "qodercn", "unexpected qoder binaries: %v", qoder.Binaries)
+
+	kimi := HarnessInstallMeta("kimi")
+	tbFailIf(t, !kimi.CanAutoInstall || kimi.Command != "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash", "unexpected kimi meta: %+v", kimi)
+
+	trae := HarnessInstallMeta("trae")
+	tbFailIf(t, !trae.RequiresLogin, "expected trae RequiresLogin=true")
+
+	dirs, _ := defaultExtraBinDirsCached()
+	wantMiniMax := filepath.Join(fakeHome, ".minimax-code", "bin")
+	wantQoderCN := filepath.Join(fakeHome, ".qoder-cn", "bin")
+	var hasMiniMax, hasQoderCN bool
+	for _, d := range dirs {
+		if d == wantMiniMax {
+			hasMiniMax = true
+		}
+		if d == wantQoderCN {
+			hasQoderCN = true
+		}
+	}
+	tbFailIf(t, !hasMiniMax, "expected %q in defaultExtraBinDirsCached()", wantMiniMax)
+	tbFailIf(t, !hasQoderCN, "expected %q in defaultExtraBinDirsCached()", wantQoderCN)
+}
+
+func TestDetectHarnessAuthExtendedHarnesses(t *testing.T) {
+	origLookPath, origAuthCheck := lookPathFunc, runAuthCheckFunc
+	t.Cleanup(func() { lookPathFunc, runAuthCheckFunc = origLookPath, origAuthCheck })
+	lookPathFunc = func(bin string) (string, error) { return "/usr/local/bin/" + bin, nil }
+
+	t.Run("minimax env and data dirs", func(t *testing.T) {
+		fakeHome := t.TempDir()
+		t.Setenv("HOME", fakeHome)
+		t.Setenv("MINIMAX_API_KEY", "")
+		t.Setenv("MCODE_PROVIDER_API_KEY", "")
+		t.Setenv("MINIMAX_DATA_DIR", "")
+		t.Setenv("MAVIS_DATA_DIR", "")
+
+		if st, _ := DetectHarnessAuth(context.Background(), "minimax"); st != "needs_login" {
+			t.Fatalf("minimax empty = %q, want needs_login", st)
+		}
+
+		mavisDir := filepath.Join(fakeHome, "mavis-data")
+		tbMust(t, os.MkdirAll(mavisDir, 0o755))
+		tbMust(t, os.WriteFile(filepath.Join(mavisDir, "auth.json"), []byte(`{"token":"m"}`), 0o600))
+		t.Setenv("MAVIS_DATA_DIR", mavisDir)
+		if st, _ := DetectHarnessAuth(context.Background(), "minimax"); st != "ready" {
+			t.Fatalf("minimax with MAVIS_DATA_DIR = %q, want ready", st)
+		}
+
+		mmDir := filepath.Join(fakeHome, "mm-data")
+		tbMust(t, os.MkdirAll(mmDir, 0o755))
+		t.Setenv("MINIMAX_DATA_DIR", mmDir)
+		if st, _ := DetectHarnessAuth(context.Background(), "minimax"); st != "needs_login" {
+			t.Fatalf("minimax with empty MINIMAX_DATA_DIR overriding MAVIS_DATA_DIR = %q, want needs_login", st)
+		}
+		tbMust(t, os.WriteFile(filepath.Join(mmDir, "credentials.json"), []byte(`{"token":"x"}`), 0o600))
+		if st, _ := DetectHarnessAuth(context.Background(), "minimax"); st != "ready" {
+			t.Fatalf("minimax with MINIMAX_DATA_DIR auth = %q, want ready", st)
+		}
+
+		t.Setenv("MINIMAX_DATA_DIR", filepath.Join(fakeHome, "missing"))
+		t.Setenv("MCODE_PROVIDER_API_KEY", "sk-mcode-test")
+		if st, det := DetectHarnessAuth(context.Background(), "minimax"); st != "ready" || det != "API Key" {
+			t.Fatalf("minimax with MCODE_PROVIDER_API_KEY = (%q, %q), want (ready, API Key)", st, det)
+		}
+	})
+
+	t.Run("qoder config dirs and status json with fallback", func(t *testing.T) {
+		fakeHome := t.TempDir()
+		t.Setenv("HOME", fakeHome)
+		t.Setenv("QODER_API_KEY", "")
+		t.Setenv("QODER_CONFIG_DIR", "")
+		t.Setenv("QODERCN_CONFIG_DIR", "")
+
+		var calls [][]string
+		runAuthCheckFunc = func(_ context.Context, _ string, args ...string) (int, string, error) {
+			calls = append(calls, append([]string(nil), args...))
+			if len(args) >= 3 && args[0] == "status" && args[1] == "-o" && args[2] == "json" {
+				return 0, `{"logged_in": true, "user": "alice"}`, nil
+			}
+			return 1, "not logged in", errors.New("exit 1")
+		}
+		if st, _ := DetectHarnessAuth(context.Background(), "qoder"); st != "ready" {
+			t.Fatalf("qoder status -o json true = %q, want ready", st)
+		}
+		tbFailIf(t, len(calls) != 1 || calls[0][0] != "status", "expected single status -o json call, got %v", calls)
+
+		calls = nil
+		runAuthCheckFunc = func(_ context.Context, _ string, args ...string) (int, string, error) {
+			calls = append(calls, append([]string(nil), args...))
+			if len(args) >= 1 && args[0] == "status" {
+				return 0, `{"logged_in": false}`, nil
+			}
+			return 0, "logged in", nil
+		}
+		if st, _ := DetectHarnessAuth(context.Background(), "qoder"); st != "needs_login" {
+			t.Fatalf("qoder status -o json false = %q, want needs_login", st)
+		}
+		tbFailIf(t, len(calls) != 1, "expected authoritative logged_in:false without fallback, got %v", calls)
+
+		calls = nil
+		runAuthCheckFunc = func(_ context.Context, _ string, args ...string) (int, string, error) {
+			calls = append(calls, append([]string(nil), args...))
+			if len(args) >= 1 && args[0] == "status" {
+				return 1, "unknown command", errors.New("exit 1")
+			}
+			return 0, "Authenticated as bob", nil
+		}
+		if st, _ := DetectHarnessAuth(context.Background(), "qoder"); st != "ready" {
+			t.Fatalf("qoder fallback to auth status = %q, want ready", st)
+		}
+		tbFailIf(t, len(calls) != 2 || calls[1][0] != "auth", "expected fallback to auth status, got %v", calls)
+
+		runAuthCheckFunc = func(context.Context, string, ...string) (int, string, error) {
+			return 1, "not logged in", errors.New("exit 1")
+		}
+		qoderCN := filepath.Join(fakeHome, ".qoder-cn")
+		tbMust(t, os.MkdirAll(qoderCN, 0o755))
+		tbMust(t, os.WriteFile(filepath.Join(qoderCN, "auth.json"), []byte(`{"token":"cn"}`), 0o600))
+		if st, _ := DetectHarnessAuth(context.Background(), "qoder"); st != "ready" {
+			t.Fatalf("qoder with ~/.qoder-cn auth = %q, want ready", st)
+		}
+
+		customCN := filepath.Join(fakeHome, "custom-qoder-cn")
+		tbMust(t, os.MkdirAll(customCN, 0o755))
+		t.Setenv("QODERCN_CONFIG_DIR", customCN)
+		if st, _ := DetectHarnessAuth(context.Background(), "qoder"); st != "needs_login" {
+			t.Fatalf("qoder with empty QODERCN_CONFIG_DIR = %q, want needs_login", st)
+		}
+		tbMust(t, os.WriteFile(filepath.Join(customCN, "session.json"), []byte(`{"id":"1"}`), 0o600))
+		if st, _ := DetectHarnessAuth(context.Background(), "qoder"); st != "ready" {
+			t.Fatalf("qoder with QODERCN_CONFIG_DIR auth = %q, want ready", st)
+		}
+	})
+
+	t.Run("kimi KIMI_CODE_HOME", func(t *testing.T) {
+		fakeHome := t.TempDir()
+		t.Setenv("HOME", fakeHome)
+		t.Setenv("KIMI_API_KEY", "")
+		t.Setenv("MOONSHOT_API_KEY", "")
+		kimiHome := filepath.Join(fakeHome, "custom-kimi")
+		tbMust(t, os.MkdirAll(kimiHome, 0o755))
+		t.Setenv("KIMI_CODE_HOME", kimiHome)
+		if st, _ := DetectHarnessAuth(context.Background(), "kimi"); st != "needs_login" {
+			t.Fatalf("kimi empty KIMI_CODE_HOME = %q, want needs_login", st)
+		}
+		tbMust(t, os.WriteFile(filepath.Join(kimiHome, "config.toml"), []byte("model = \"kimi-for-coding\"\n"), 0o600))
+		if st, _ := DetectHarnessAuth(context.Background(), "kimi"); st != "ready" {
+			t.Fatalf("kimi with KIMI_CODE_HOME config.toml = %q, want ready", st)
+		}
+	})
+
+	t.Run("copilot BYOK env vars", func(t *testing.T) {
+		for _, envKey := range []string{"COPILOT_PROVIDERS_CONFIG", "COPILOT_PROVIDER_API_KEY", "COPILOT_PROVIDER_TYPE"} {
+			t.Run(envKey, func(t *testing.T) {
+				fakeHome := t.TempDir()
+				t.Setenv("HOME", fakeHome)
+				t.Setenv("COPILOT_GITHUB_TOKEN", "")
+				t.Setenv("GITHUB_TOKEN", "")
+				t.Setenv("GH_TOKEN", "")
+				t.Setenv("COPILOT_PROVIDERS_CONFIG", "")
+				t.Setenv("COPILOT_PROVIDER_API_KEY", "")
+				t.Setenv("COPILOT_PROVIDER_TYPE", "")
+				t.Setenv(envKey, "configured")
+				st, det := DetectHarnessAuth(context.Background(), "copilot")
+				tbFailIf(t, st != "ready" || det != "BYOK", "copilot with %s = (%q, %q), want (ready, BYOK)", envKey, st, det)
+			})
+		}
+	})
+
+	t.Run("trae auth files", func(t *testing.T) {
+		fakeHome := t.TempDir()
+		t.Setenv("HOME", fakeHome)
+		if st, _ := DetectHarnessAuth(context.Background(), "trae"); st != "needs_login" {
+			t.Fatalf("trae empty = %q, want needs_login", st)
+		}
+		traeDir := filepath.Join(fakeHome, ".trae")
+		tbMust(t, os.MkdirAll(traeDir, 0o755))
+		tbMust(t, os.WriteFile(filepath.Join(traeDir, "auth.json"), []byte(`{"token":"t"}`), 0o600))
+		if st, _ := DetectHarnessAuth(context.Background(), "trae"); st != "ready" {
+			t.Fatalf("trae with ~/.trae/auth.json = %q, want ready", st)
+		}
+	})
+}

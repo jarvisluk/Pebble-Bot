@@ -189,7 +189,13 @@ func (h *Hub) WarmModelsCache(ctx context.Context) {
 	var wg sync.WaitGroup
 	for _, r := range h.registry.All() {
 		kind := r.Kind()
-		if installed, _ := detectHarnessFunc(kind); !installed {
+		var installed bool
+		if bd, ok := r.(harness.BinaryDetector); ok && bd.IsCustom() {
+			installed, _ = bd.DetectBinary()
+		} else {
+			installed, _ = detectHarnessFunc(kind)
+		}
+		if !installed {
 			continue
 		}
 		wg.Add(1)

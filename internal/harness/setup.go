@@ -137,6 +137,10 @@ func installCommandForTarget(target string) ([]string, error) {
 			return nil, errors.New("npm not found; please install Node.js first")
 		}
 		return []string{npmPath, "install", "-g", "@qwen-code/qwen-code"}, nil
+	case "kimi":
+		return []string{"bash", "-lc", "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash"}, nil
+	case "minimax":
+		return []string{"bash", "-lc", "curl -fsSL https://filecdn.minimax.chat/public/install.sh | bash"}, nil
 	default:
 		return nil, fmt.Errorf("auto-install is not supported for %q", target)
 	}
@@ -157,11 +161,15 @@ func loginCommandForTarget(kind string) ([]string, error) {
 		return []string{binPath, "login"}, nil
 	case "grok":
 		return []string{binPath, "login"}, nil
+	case "trae":
+		return []string{binPath, "login"}, nil
 	case "copilot":
 		return []string{binPath, "login"}, nil
 	case "kimi":
 		return []string{binPath, "login"}, nil
 	case "qwen":
+		return []string{binPath, "auth"}, nil
+	case "minimax":
 		return []string{binPath, "login"}, nil
 	default:
 		return nil, fmt.Errorf("%s does not require or support automatic login", kind)

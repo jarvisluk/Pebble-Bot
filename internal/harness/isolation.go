@@ -786,12 +786,24 @@ func filterQoderSettingsJSON(raw []byte, includeUserMCP bool) []byte {
 	}
 	return append(b, '\n')
 }
+func isQoderCNBinary(binary string) bool {
+	base := strings.ToLower(strings.TrimSpace(filepath.Base(binary)))
+	base = strings.TrimSuffix(base, ".exe")
+	return base == "qoderclicn" || base == "qodercn"
+}
 func prepareQoderConfigDir(stateDir string, opts RunOptions) (isolatedDirHandle, error) {
+	return prepareQoderConfigDirForBinary(stateDir, "", opts)
+}
+func prepareQoderConfigDirForBinary(stateDir, binary string, opts RunOptions) (isolatedDirHandle, error) {
 	strict := isStrictHarnessIsolation(opts)
-	if !strict {
-		if override := lookupConfigDirOverride([]string{"QODER_CONFIG_DIR"}, opts); override != "" {
-			return isolatedDirHandle{dir: override}, nil
-		}
+	isCN := isQoderCNBinary(binary)
+	overrideKeys := []string{"QODER_CONFIG_DIR"}
+	if isCN {
+		overrideKeys = []string{"QODERCN_CONFIG_DIR", "QODER_CONFIG_DIR"}
+	}
+	explicit := lookupConfigDirOverride(overrideKeys, opts)
+	if !strict && explicit != "" {
+		return isolatedDirHandle{dir: explicit}, nil
 	}
 	h, err := allocIsolatedDir("qoder", stateDir, opts, strict)
 	if err != nil {
@@ -799,9 +811,23 @@ func prepareQoderConfigDir(stateDir string, opts RunOptions) (isolatedDirHandle,
 	}
 	isolationMu.Lock()
 	defer isolationMu.Unlock()
-	hostDir := ""
-	if home := hostUserHomeDir(); home != "" {
-		hostDir = filepath.Join(home, ".qoder")
+	hostDir := explicit
+	if hostDir == "" {
+		if home := hostUserHomeDir(); home != "" {
+			if isCN {
+				cnDir := filepath.Join(home, ".qoder-cn")
+				intlDir := filepath.Join(home, ".qoder")
+				if _, err := os.Stat(cnDir); err == nil {
+					hostDir = cnDir
+				} else if _, err := os.Stat(intlDir); err == nil {
+					hostDir = intlDir
+				} else {
+					hostDir = cnDir
+				}
+			} else {
+				hostDir = filepath.Join(home, ".qoder")
+			}
+		}
 	}
 	if sameAsHost := hostDir != "" && filepath.Clean(hostDir) == filepath.Clean(h.dir); hostDir != "" && !sameAsHost {
 		for _, name := range []string{".auth", ".models"} {

@@ -161,7 +161,7 @@ func (h *DshHarness) Kind() string        { return "dsh" }
 func (h *DshHarness) Label() string       { return "DeepSeek Harness" }
 func (h *DshHarness) SupportsSteer() bool { return true }
 func (h *DshHarness) PermissionCapabilities() PermissionCapabilities {
-	return acpPermissionCapabilities()
+	return PermissionCapabilities{Modes: []string{config.PermissionModeAuto, config.PermissionModeAsk}, InteractiveApproval: true, SupportsAllowAlways: true}
 }
 func (h *DshHarness) ModelOptionDescriptors() []ModelOptionDescriptor {
 	h.mu.Lock()
@@ -185,10 +185,10 @@ func (h *DshHarness) Models(context.Context) ([]string, error) {
 	if len(h.models) > 0 {
 		return append([]string(nil), h.models...), nil
 	}
-	return []string{"deepseek-account/deepseek-flash", "deepseek-account/deepseek-v4-pro", "deepseek-official/deepseek-v4-flash"}, nil
+	return []string{"deepseek-account/deepseek-flash", "deepseek-account/deepseek-v4-pro", "deepseek-official/deepseek-flash", "deepseek-official/deepseek-v4-flash"}, nil
 }
 func (h *DshHarness) ModelDisplayNames(context.Context) map[string]string {
-	return map[string]string{"deepseek-account/deepseek-flash": "DeepSeek Flash", "deepseek-account/deepseek-v4-pro": "DeepSeek V4 Pro", "deepseek-official/deepseek-v4-flash": "DeepSeek V4 Flash"}
+	return map[string]string{"deepseek-account/deepseek-flash": "DeepSeek Flash", "deepseek-account/deepseek-v4-pro": "DeepSeek V4 Pro", "deepseek-official/deepseek-flash": "DeepSeek Flash", "deepseek-official/deepseek-v4-flash": "DeepSeek V4 Flash"}
 }
 func (h *DshHarness) effectiveCancelWait() time.Duration {
 	if h.cancelWait > 0 {
@@ -718,11 +718,7 @@ func (h *DshHarness) openSession(ctx context.Context, c *dshConn, opts RunOption
 			s.appliedOptions[id] = val
 		}
 	}
-	entries := make([]acpConfigOptionEntry, len(res.ConfigOptions))
-	for i, o := range res.ConfigOptions {
-		entries[i] = acpConfigOptionEntry{ID: o.ID, Name: o.Name, Category: o.Category, CurrentValue: o.CurrentValue, Options: o.Options}
-	}
-	descs, thoughtID := extractACPOptionDescriptors(entries)
+	descs, thoughtID := extractACPOptionDescriptors(acpConfigOptionsToEntries(res.ConfigOptions))
 	c.mu.Lock()
 	if existing := c.open[sid]; existing != nil {
 		s = existing
@@ -751,6 +747,52 @@ func (h *DshHarness) openSession(ctx context.Context, c *dshConn, opts RunOption
 		h.commands.set(opts.Bot.ID, earlyCmds)
 	}
 	return sid, s, nil
+}
+func acpConfigOptionsToEntries(opts []acpConfigOption) []acpConfigOptionEntry {
+	entries := make([]acpConfigOptionEntry, len(opts))
+	for i, o := range opts {
+		entries[i] = acpConfigOptionEntry{ID: o.ID, Name: o.Name, Category: o.Category, CurrentValue: o.CurrentValue, Options: o.Options}
+	}
+	return entries
+}
+func (h *DshHarness) applyConfigOptionEntries(s *dshSession, entries []acpConfigOptionEntry, replaceDescriptors bool) {
+	if len(entries) == 0 {
+		return
+	}
+	s.mu.Lock()
+	if replaceDescriptors || s.appliedOptions == nil {
+		s.appliedOptions = make(map[string]string, len(entries))
+	}
+	for _, opt := range entries {
+		id := strings.TrimSpace(opt.ID)
+		cat := strings.ToLower(strings.TrimSpace(opt.Category))
+		val := strings.TrimSpace(opt.CurrentValue)
+		if (id == "mode" || cat == "mode") && val != "" {
+			s.appliedMode = val
+			s.bypassSession = isACPBypassMode(val)
+		}
+		if (id == "model" || cat == "model") && val != "" {
+			s.model = decodeDshModelValue(val)
+		}
+		if id != "" && val != "" {
+			s.appliedOptions[id] = val
+		}
+	}
+	s.mu.Unlock()
+	descs, thoughtID := extractACPOptionDescriptors(entries)
+	h.mu.Lock()
+	if len(descs) > 0 {
+		h.optionDescriptors = descs
+		if thoughtID != "" || replaceDescriptors {
+			h.thoughtConfigID = thoughtID
+		}
+	} else if thoughtID != "" {
+		h.thoughtConfigID = thoughtID
+	} else if replaceDescriptors {
+		h.optionDescriptors = nil
+		h.thoughtConfigID = ""
+	}
+	h.mu.Unlock()
 }
 func decodeDshModelValue(val string) string {
 	if val = strings.TrimSpace(val); val == "" {
@@ -843,7 +885,7 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 	s.mu.Unlock()
 	if targetMode := pickACPMode(availModes, mode); mode != config.PermissionModeAuto {
 		if targetMode == "" {
-			if isACPBypassMode(curAppliedMode) {
+			if mode == config.PermissionModePlan || isACPBypassMode(curAppliedMode) {
 				return partial, fmt.Errorf("dsh does not support permission mode %q", mode)
 			}
 		} else if targetMode != curAppliedMode {
@@ -870,8 +912,15 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 	if bot.Model != "" && !sameDshModelID(curModel, bot.Model) {
 		provider, id := splitModel(bot.Model)
 		value, _ := json.Marshal([]string{provider, id})
-		if _, err := c.request(ctx, "session/set_config_option", map[string]any{"sessionId": sid, "configId": "model", "value": string(value)}); err != nil {
+		rawCfg, err := c.request(ctx, "session/set_config_option", map[string]any{"sessionId": sid, "configId": "model", "value": string(value)})
+		if err != nil {
 			return partial, fmt.Errorf("dsh model %q: %w", bot.Model, err)
+		}
+		var cfgRes struct {
+			ConfigOptions []acpConfigOption `json:"configOptions"`
+		}
+		if err := json.Unmarshal(rawCfg, &cfgRes); err == nil && len(cfgRes.ConfigOptions) > 0 {
+			h.applyConfigOptionEntries(s, acpConfigOptionsToEntries(cfgRes.ConfigOptions), true)
 		}
 		s.mu.Lock()
 		s.model = bot.Model
@@ -988,20 +1037,7 @@ func (h *DshHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult,
 			s.mu.Unlock()
 		},
 		onConfigOptions: func(cfgOpts []acpConfigOptionEntry) {
-			s.mu.Lock()
-			for _, opt := range cfgOpts {
-				id := strings.TrimSpace(opt.ID)
-				cat := strings.ToLower(strings.TrimSpace(opt.Category))
-				val := strings.TrimSpace(opt.CurrentValue)
-				if (id == "mode" || cat == "mode") && val != "" {
-					s.appliedMode = val
-					s.bypassSession = isACPBypassMode(val)
-				}
-				if (id == "model" || cat == "model") && val != "" {
-					s.model = decodeDshModelValue(val)
-				}
-			}
-			s.mu.Unlock()
+			h.applyConfigOptionEntries(s, cfgOpts, false)
 		},
 	}
 	var combined acpPromptResult

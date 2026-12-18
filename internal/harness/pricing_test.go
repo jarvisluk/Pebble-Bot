@@ -21,6 +21,7 @@ func TestLookupModelPricingNormalizationAndPrefixes(t *testing.T) {
 	}{
 		// Exact matches across providers
 		{raw: "claude-fable-5.2", wantOK: true, wantIn: 8, wantOut: 40, wantRead: 0.20},
+		{raw: "fable", wantOK: true, wantIn: 8, wantOut: 40, wantRead: 0.20},
 		{raw: "claude-mythos-5.1", wantOK: true, wantIn: 10, wantOut: 50, wantRead: 0.25},
 		{raw: "opus", wantOK: true, wantIn: 4, wantOut: 20, wantRead: 0.20},
 		{raw: "sonnet", wantOK: true, wantIn: 2, wantOut: 10, wantRead: 0.10},
@@ -28,15 +29,24 @@ func TestLookupModelPricingNormalizationAndPrefixes(t *testing.T) {
 		{raw: "gpt-6.3-astra", wantOK: true, wantIn: 8, wantOut: 40, wantRead: 0.40},
 		{raw: "gpt-5.4-pro", wantOK: true, wantIn: 30, wantOut: 180, wantRead: 0},
 		{raw: "gemini-4-carbon", wantOK: true, wantIn: 4, wantOut: 20, wantRead: 0.20},
+		{raw: "gemini-pro-orchestrator-neon", wantOK: true, wantIn: 3, wantOut: 15, wantRead: 0.15},
+		{raw: "gemini-pro-orchestrator", wantOK: true, wantIn: 4, wantOut: 20, wantRead: 0.20},
 		{raw: "deepseek-v4-pro", wantOK: true, wantIn: 1.32, wantOut: 3.96, wantRead: 0.044},
 		{raw: "grok-4.7", wantOK: true, wantIn: 2, wantOut: 6, wantRead: 0.50},
 		{raw: "grok-4.20", wantOK: true, wantIn: 1.25, wantOut: 2.50, wantRead: 0.20},
 		{raw: "qwen3.8-max", wantOK: true, wantIn: 2, wantOut: 6, wantRead: 0.25},
+		{raw: "qwen3.5-plus", wantOK: true, wantIn: 0.40, wantOut: 1.60, wantRead: 0},
+		{raw: "qwen3-coder-flash", wantOK: true, wantIn: 0.15, wantOut: 0.47, wantRead: 0.016},
+		{raw: "qwen3.6-flash", wantOK: true, wantIn: 0.15, wantOut: 0.47, wantRead: 0.016},
 		{raw: "hunyuan-turbos", wantOK: true, wantIn: 0.11, wantOut: 0.28, wantRead: 0},
 		{raw: "hunyuan-t1", wantOK: true, wantIn: 0.14, wantOut: 0.56, wantRead: 0},
+		{raw: "minimax-m2.5", wantOK: true, wantIn: 0.30, wantOut: 1.20, wantRead: 0.06},
+		{raw: "minimax-m2.5-highspeed", wantOK: true, wantIn: 0.30, wantOut: 1.20, wantRead: 0.06},
+		{raw: "minimax-m2.7", wantOK: true, wantIn: 0.30, wantOut: 1.20, wantRead: 0.06},
 		{raw: "glm-5.3", wantOK: true, wantIn: 1.40, wantOut: 4.40, wantRead: 0},
 		{raw: "glm-5.3-flash", wantOK: true, wantIn: 0.15, wantOut: 0.50, wantRead: 0},
 		{raw: "kimi-k2.7-code", wantOK: true, wantIn: 0.95, wantOut: 4.00, wantRead: 0},
+		{raw: "kimi-for-coding", wantOK: true, wantIn: 0.95, wantOut: 4.00, wantRead: 0},
 
 		// Provider prefixes, federated paths, case, whitespace
 		{raw: "  Anthropic/Claude-Opus-5.5  ", wantOK: true, wantIn: 4, wantOut: 20, wantRead: 0.20},
@@ -220,5 +230,18 @@ func TestEnsureUsageCostPreservesCLIReportedCost(t *testing.T) {
 	unknown := Usage{InputTokens: 50_000, OutputTokens: 5_000}
 	if EnsureUsageCost("nonexistent-model-v9", &unknown) || unknown.CostUSD != 0 {
 		t.Fatalf("expected unknown model to leave CostUSD=0, got %+v", unknown)
+	}
+}
+
+func TestPricingMiniMaxCacheWriteRates(t *testing.T) {
+	t.Parallel()
+	for _, model := range []string{"minimax-m2.5", "minimax-m2.5-highspeed", "minimax-m2.7"} {
+		p, ok := LookupModelPricing(model)
+		if !ok {
+			t.Fatalf("LookupModelPricing(%q) not found", model)
+		}
+		if !almostEqualCost(p.CacheWritePerMTok, 0.375) {
+			t.Fatalf("LookupModelPricing(%q).CacheWritePerMTok = %v, want 0.375", model, p.CacheWritePerMTok)
+		}
 	}
 }

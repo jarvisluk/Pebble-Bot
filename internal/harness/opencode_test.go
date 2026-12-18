@@ -1488,3 +1488,148 @@ func TestOpenCodeEmptyFormFallbackAndCancelledPerm(t *testing.T) {
 	tbFailIf(t, !strings.Contains(formReplyBody, `"v2.0"`), "expected fallback form answer in reply, got: %s", formReplyBody)
 }
 
+func TestOpenCodeToolSuccessEventAndSSETypes(t *testing.T) {
+	t.Parallel()
+	hasSuccess, hasFailed := false, false
+	for _, et := range ocEventTypes {
+		if et == "session.tool.success" {
+			hasSuccess = true
+		}
+		if et == "session.tool.failed" {
+			hasFailed = true
+		}
+	}
+	tbFailIf(t, !hasSuccess, "ocEventTypes missing session.tool.success: %v", ocEventTypes)
+	tbFailIf(t, !hasFailed, "ocEventTypes missing session.tool.failed: %v", ocEventTypes)
+
+	var gotTypes []string
+	var mu sync.Mutex
+	prompted := make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/info":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/event":
+			mu.Lock()
+			gotTypes = append([]string(nil), r.URL.Query()["types"]...)
+			mu.Unlock()
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher, _ := w.(http.Flusher)
+			_, _ = w.Write([]byte("data: {\"type\":\"server.connected\",\"data\":{}}\n\n"))
+			if flusher != nil {
+				flusher.Flush()
+			}
+			select {
+			case <-prompted:
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = w.Write([]byte("data: {\"type\":\"session.tool.input.started\",\"data\":{\"sessionID\":\"ses-tool-ok\",\"executionID\":\"exec-1\",\"id\":\"call-1\",\"name\":\"bash\"}}\n\n"))
+			_, _ = w.Write([]byte("data: {\"type\":\"session.tool.success\",\"data\":{\"sessionID\":\"ses-tool-ok\",\"executionID\":\"exec-1\",\"id\":\"call-1\"}}\n\n"))
+			_, _ = w.Write([]byte("data: {\"type\":\"session.text.ended\",\"data\":{\"sessionID\":\"ses-tool-ok\",\"executionID\":\"exec-1\",\"text\":\"tool done\"}}\n\n"))
+			_, _ = w.Write([]byte("data: {\"type\":\"session.execution.succeeded\",\"data\":{\"sessionID\":\"ses-tool-ok\",\"executionID\":\"exec-1\"}}\n\n"))
+			if flusher != nil {
+				flusher.Flush()
+			}
+			<-r.Context().Done()
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session":
+			_, _ = w.Write([]byte(`{"data":{"id":"ses-tool-ok"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/session/ses-tool-ok/prompt":
+			_, _ = w.Write([]byte(`{"data":{"executionID":"exec-1"}}`))
+			select {
+			case prompted <- struct{}{}:
+			default:
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	h := NewOpenCodeHarness(srv.URL)
+	defer h.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	res, err := h.RunTurn(ctx, RunOptions{Bot: config.BotConfig{ID: "oc-tool", Workspace: t.TempDir()}, Prompt: "run tool"})
+	tbFailIf(t, err != nil, "RunTurn failed: %v", err)
+	tbFailIf(t, res.Text != "tool done" || len(res.Tools) != 1 || res.Tools[0] != "bash", "unexpected result: %+v", res)
+	mu.Lock()
+	typesJoined := strings.Join(gotTypes, ",")
+	mu.Unlock()
+	tbFailIf(t, !strings.Contains(typesJoined, "session.tool.success"), "SSE types query missing session.tool.success: %q", typesJoined)
+	tbFailIf(t, !strings.Contains(typesJoined, "session.tool.failed"), "SSE types query missing session.tool.failed: %q", typesJoined)
+}
+
+func TestOpenCodeListCommandsExcludesShareUnshare(t *testing.T) {
+	t.Parallel()
+	h := NewOpenCodeHarness("")
+	cmds, err := h.ListCommands(context.Background(), config.BotConfig{ID: "oc-cmd", Workspace: t.TempDir()})
+	tbFailIf(t, err != nil, "ListCommands failed: %v", err)
+	for _, c := range cmds {
+		tbFailIf(t, c.Name == "share" || c.Name == "unshare", "retired builtin %q must not be present in OpenCode commands", c.Name)
+	}
+	assertHasCommand(t, cmds, "compact")
+	assertHasCommand(t, cmds, "models")
+}
+
+func TestOpenCodeModelsEmptyRetryAndNoCachePoisoning(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	calls := 0
+	returnModelsAfter := 2 // 1st call empty, 2nd call (retry) returns models
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/info":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/api/event":
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher, _ := w.(http.Flusher)
+			_, _ = w.Write([]byte("data: {\"type\":\"server.connected\",\"data\":{}}\n\n"))
+			if flusher != nil {
+				flusher.Flush()
+			}
+			<-r.Context().Done()
+		case "/api/model":
+			mu.Lock()
+			calls++
+			c := calls
+			threshold := returnModelsAfter
+			mu.Unlock()
+			if c < threshold {
+				_, _ = w.Write([]byte(`{"data":[]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-5","providerID":"openai","contextWindow":200000}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	// Case 1: Empty on first call, populated on single retry within Models().
+	h1 := NewOpenCodeHarness(srv.URL)
+	h1.modelRetryDelay = time.Millisecond
+	defer h1.Close()
+	models1, err := h1.Models(context.Background())
+	tbFailIf(t, err != nil, "Models() retry failed: %v", err)
+	tbFailIf(t, len(models1) != 1 || models1[0] != "openai/gpt-5", "expected retried model list, got %v", models1)
+
+	// Case 2: Empty on both initial attempts must NOT poison cache; subsequent call succeeds once ready.
+	mu.Lock()
+	calls = 0
+	returnModelsAfter = 3
+	mu.Unlock()
+	h2 := NewOpenCodeHarness(srv.URL)
+	h2.modelRetryDelay = time.Millisecond
+	defer h2.Close()
+	emptyModels, err := h2.Models(context.Background())
+	tbFailIf(t, err != nil, "first Models() call errored: %v", err)
+	tbFailIf(t, len(emptyModels) != 0, "expected empty models before plugins load, got %v", emptyModels)
+	_, poisoned := h2.modelsCache.peek()
+	tbFailIf(t, poisoned, "empty model list must not poison modelsCache")
+	readyModels, err := h2.Models(context.Background())
+	tbFailIf(t, err != nil, "second Models() call errored: %v", err)
+	tbFailIf(t, len(readyModels) != 1 || readyModels[0] != "openai/gpt-5", "expected models on subsequent call, got %v", readyModels)
+}
+
+

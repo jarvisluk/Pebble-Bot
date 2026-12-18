@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -208,7 +209,7 @@ func (h *CodexHarness) startAppServerProc(ctx context.Context, bin string, opts 
 	if len(roDirs) > 0 {
 		readOnlySet = make(map[string]struct{}, len(roDirs))
 		for _, dir := range roDirs {
-			readOnlySet[dir], args = struct{}{}, append(args, "--add-dir", dir)
+			readOnlySet[dir] = struct{}{}
 		}
 	}
 	mcpArgs, mcpEnvKeys := codexMCPConfigArgs(opts)
@@ -287,7 +288,7 @@ func (p *codexAppProc) openThread(ctx context.Context, opts RunOptions, ephemera
 	var res json.RawMessage
 	var err error
 	if !ephemeral && opts.SessionID != "" {
-		params := map[string]any{"threadId": opts.SessionID, "cwd": cwd, "approvalPolicy": approvalPolicy, "sandbox": sandboxMode}
+		params := map[string]any{"threadId": opts.SessionID, "cwd": cwd, "approvalPolicy": approvalPolicy, "sandbox": sandboxMode, "excludeTurns": true}
 		if model != "" {
 			params["model"] = model
 		}
@@ -642,12 +643,246 @@ func (p *codexAppProc) handleServerRequest(msg rpcMessage) {
 			outAnswers[q.ID] = map[string]any{"answers": vals}
 		}
 		reply(map[string]any{"answers": outAnswers})
+	case "mcpServer/elicitation/request":
+		p.handleMCPElicitationRequest(rawID, msg.Params, reply)
 	default:
 		if p.alive() {
 			_ = p.send(map[string]any{"jsonrpc": "2.0", "id": rawID, "error": map[string]any{"code": -32601, "message": "method not supported"}})
 		}
 	}
 }
+func (p *codexAppProc) handleMCPElicitationRequest(rawID json.RawMessage, rawParams json.RawMessage, reply func(any)) {
+	var params struct {
+		ServerName      string          `json:"serverName"`
+		Mode            string          `json:"mode"`
+		Message         string          `json:"message"`
+		URL             string          `json:"url"`
+		ElicitationID   string          `json:"elicitationId"`
+		RequestedSchema json.RawMessage `json:"requestedSchema"`
+	}
+	_ = json.Unmarshal(rawParams, &params)
+	qKey := "elicit:" + strings.TrimSpace(string(rawID))
+	p.turnMu.Lock()
+	hasTurn, turnCtx, onQuestion := p.hasTurn, p.turnCtx, p.turnOpts.OnQuestion
+	if !hasTurn || onQuestion == nil {
+		p.turnMu.Unlock()
+		reply(map[string]any{"action": "decline", "content": nil})
+		return
+	}
+	if turnCtx == nil {
+		turnCtx = context.Background()
+	}
+	qCtx, qCancel := context.WithCancel(turnCtx)
+	qEntry := &activePermEntry{cancel: qCancel}
+	if p.activePerms == nil {
+		p.activePerms = make(map[string]*activePermEntry)
+	}
+	if prev, exists := p.activePerms[qKey]; exists {
+		prev.cancel()
+	}
+	p.activePerms[qKey] = qEntry
+	p.turnMu.Unlock()
+	defer func() {
+		qCancel()
+		p.turnMu.Lock()
+		if p.activePerms[qKey] == qEntry {
+			delete(p.activePerms, qKey)
+		}
+		p.turnMu.Unlock()
+	}()
+
+	title := strings.TrimSpace(params.ServerName)
+	if title == "" {
+		title = "MCP Elicitation"
+	}
+	mode := strings.TrimSpace(params.Mode)
+	if mode == "url" {
+		desc := strings.TrimSpace(params.Message)
+		if u := strings.TrimSpace(params.URL); u != "" {
+			if desc != "" {
+				desc += "\n" + u
+			} else {
+				desc = u
+			}
+		}
+		fields := []QuestionField{{
+			Key:         "action",
+			Title:       title,
+			Description: desc,
+			Type:        "single",
+			Required:    true,
+			Options: []QuestionOption{
+				{Value: "accept", Label: "Accept"},
+				{Value: "decline", Label: "Decline"},
+			},
+		}}
+		resp, err := onQuestion(qCtx, QuestionRequest{ID: strings.TrimSpace(string(rawID)), Title: title, Fields: fields})
+		if err != nil {
+			reply(map[string]any{"action": "decline", "content": nil})
+			return
+		}
+		if resp.Cancelled {
+			reply(map[string]any{"action": "cancel", "content": nil})
+			return
+		}
+		choice := strings.ToLower(strings.TrimSpace(fmt.Sprint(resp.Answers["action"])))
+		if choice == "accept" {
+			reply(map[string]any{"action": "accept", "content": nil})
+			return
+		}
+		reply(map[string]any{"action": "decline", "content": nil})
+		return
+	}
+
+	var schema struct {
+		Properties map[string]struct {
+			Type        string   `json:"type"`
+			Title       string   `json:"title"`
+			Description string   `json:"description"`
+			Default     any      `json:"default"`
+			Enum        []string `json:"enum"`
+			EnumNames   []string `json:"enumNames"`
+			OneOf       []struct {
+				Const string `json:"const"`
+				Title string `json:"title"`
+			} `json:"oneOf"`
+			Items *struct {
+				Enum  []string `json:"enum"`
+				AnyOf []struct {
+					Const string `json:"const"`
+					Title string `json:"title"`
+				} `json:"anyOf"`
+			} `json:"items"`
+		} `json:"properties"`
+		Required []string `json:"required"`
+	}
+	_ = json.Unmarshal(params.RequestedSchema, &schema)
+	reqSet := make(map[string]bool, len(schema.Required))
+	for _, r := range schema.Required {
+		reqSet[r] = true
+	}
+	keys := make([]string, 0, len(schema.Properties))
+	for k := range schema.Properties {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	fields := make([]QuestionField, 0, len(keys))
+	propTypes := make(map[string]string, len(keys))
+	for _, k := range keys {
+		prop := schema.Properties[k]
+		propTypes[k] = strings.ToLower(strings.TrimSpace(prop.Type))
+		fTitle := strings.TrimSpace(prop.Title)
+		if fTitle == "" {
+			fTitle = k
+		}
+		fDesc := strings.TrimSpace(prop.Description)
+		fType := "text"
+		var opts []QuestionOption
+		switch propTypes[k] {
+		case "boolean":
+			fType = "single"
+			opts = []QuestionOption{{Value: "true", Label: "Yes"}, {Value: "false", Label: "No"}}
+		case "array":
+			fType = "multi"
+			if prop.Items != nil {
+				for _, opt := range prop.Items.AnyOf {
+					lbl := strings.TrimSpace(opt.Title)
+					if lbl == "" {
+						lbl = opt.Const
+					}
+					opts = append(opts, QuestionOption{Value: opt.Const, Label: lbl})
+				}
+				if len(opts) == 0 {
+					for _, val := range prop.Items.Enum {
+						opts = append(opts, QuestionOption{Value: val, Label: val})
+					}
+				}
+			}
+		default:
+			if len(prop.OneOf) > 0 {
+				fType = "single"
+				for _, opt := range prop.OneOf {
+					lbl := strings.TrimSpace(opt.Title)
+					if lbl == "" {
+						lbl = opt.Const
+					}
+					opts = append(opts, QuestionOption{Value: opt.Const, Label: lbl})
+				}
+			} else if len(prop.Enum) > 0 {
+				fType = "single"
+				for i, val := range prop.Enum {
+					lbl := val
+					if i < len(prop.EnumNames) && strings.TrimSpace(prop.EnumNames[i]) != "" {
+						lbl = prop.EnumNames[i]
+					}
+					opts = append(opts, QuestionOption{Value: val, Label: lbl})
+				}
+			}
+		}
+		fields = append(fields, QuestionField{
+			Key:         k,
+			Title:       fTitle,
+			Description: fDesc,
+			Type:        fType,
+			Required:    reqSet[k],
+			Default:     prop.Default,
+			Options:     opts,
+			Custom:      len(opts) == 0,
+		})
+	}
+	if len(fields) == 0 {
+		fTitle := strings.TrimSpace(params.Message)
+		if fTitle == "" {
+			fTitle = "Additional information needed"
+		}
+		fields = []QuestionField{{Key: "response", Title: fTitle, Type: "text", Required: true, Custom: true}}
+	}
+	resp, err := onQuestion(qCtx, QuestionRequest{ID: strings.TrimSpace(string(rawID)), Title: title, Fields: fields})
+	if err != nil {
+		reply(map[string]any{"action": "decline", "content": nil})
+		return
+	}
+	if resp.Cancelled {
+		reply(map[string]any{"action": "cancel", "content": nil})
+		return
+	}
+	content := make(map[string]any, len(resp.Answers))
+	for k, v := range resp.Answers {
+		content[k] = coerceElicitationAnswer(propTypes[k], v)
+	}
+	reply(map[string]any{"action": "accept", "content": content})
+}
+
+func coerceElicitationAnswer(schemaType string, v any) any {
+	switch schemaType {
+	case "boolean":
+		switch x := v.(type) {
+		case bool:
+			return x
+		case string:
+			if b, err := strconv.ParseBool(strings.TrimSpace(x)); err == nil {
+				return b
+			}
+		}
+	case "integer":
+		if s, ok := v.(string); ok {
+			if n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64); err == nil {
+				return n
+			}
+		}
+	case "number":
+		if s, ok := v.(string); ok {
+			if f, err := strconv.ParseFloat(strings.TrimSpace(s), 64); err == nil {
+				return f
+			}
+		}
+	case "array":
+		return toStringList(v)
+	}
+	return v
+}
+
 func codexApprovalDecision(decision string) string {
 	switch decision {
 	case "allow_once":

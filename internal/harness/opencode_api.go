@@ -46,32 +46,58 @@ func (h *OpenCodeHarness) Models(ctx context.Context) ([]string, error) {
 			zzIf(serverActive, func() { fetchErr = err })
 			return nil, false
 		}
-		var out struct {
-			Data []struct {
-				ID            string `json:"id"`
-				ProviderID    string `json:"providerID"`
-				ContextWindow int    `json:"contextWindow"`
-				Limit         *struct {
-					Context int `json:"context"`
-				} `json:"limit"`
-			} `json:"data"`
+		fetchAPIModels := func() ([]string, error) {
+			var out struct {
+				Data []struct {
+					ID            string `json:"id"`
+					ProviderID    string `json:"providerID"`
+					ContextWindow int    `json:"contextWindow"`
+					Limit         *struct {
+						Context int `json:"context"`
+					} `json:"limit"`
+				} `json:"data"`
+			}
+			if _, err := h.apiClient(srv.baseURL, srv.password).do(ctx, http.MethodGet, "/api/model", nil, &out); err != nil {
+				return nil, err
+			}
+			list := make([]string, 0, len(out.Data))
+			for _, m := range out.Data {
+				fullID := m.ProviderID + "/" + m.ID
+				list = append(list, fullID)
+				cw := m.ContextWindow
+				zzIf(cw == 0 && m.Limit != nil, func() { cw = m.Limit.Context })
+				if cw > 0 {
+					h.modelWindows.Store(fullID, cw)
+					zzIf(m.ID != "", func() { h.modelWindows.Store(m.ID, cw) })
+				}
+			}
+			return list, nil
 		}
-		if _, err := h.apiClient(srv.baseURL, srv.password).do(ctx, http.MethodGet, "/api/model", nil, &out); err != nil {
+		list, err := fetchAPIModels()
+		if err != nil {
 			zzIf(serverActive, func() { fetchErr = err })
 			return nil, false
 		}
-		list := make([]string, 0, len(out.Data))
-		for _, m := range out.Data {
-			fullID := m.ProviderID + "/" + m.ID
-			list = append(list, fullID)
-			cw := m.ContextWindow
-			zzIf(cw == 0 && m.Limit != nil, func() { cw = m.Limit.Context })
-			if cw > 0 {
-				h.modelWindows.Store(fullID, cw)
-				zzIf(m.ID != "", func() { h.modelWindows.Store(m.ID, cw) })
+		if len(list) == 0 {
+			delay := h.modelRetryDelay
+			if delay <= 0 {
+				delay = 150 * time.Millisecond
+			}
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, false
+			case <-timer.C:
+			}
+			if retryList, retryErr := fetchAPIModels(); retryErr == nil && len(retryList) > 0 {
+				list = retryList
 			}
 		}
-		return list, len(list) > 0
+		if len(list) == 0 {
+			return nil, false
+		}
+		return list, true
 	})
 	if len(ids) == 0 && fetchErr != nil {
 		return nil, fetchErr
@@ -107,7 +133,7 @@ func decodeOpenCodeDataList[T any](raw json.RawMessage) ([]T, bool) {
 	return nil, false
 }
 func (h *OpenCodeHarness) ListCommands(ctx context.Context, bot config.BotConfig) ([]SlashCommand, error) {
-	builtins := []SlashCommand{{Name: "compact", Description: "Compact current session context", Source: "harness"}, {Name: "init", Description: "Initialize project AGENTS.md", Source: "harness"}, {Name: "review", Description: "Review current code changes", Source: "harness"}, {Name: "undo", Description: "Undo last turn changes", Source: "harness"}, {Name: "redo", Description: "Redo undone changes", Source: "harness"}, {Name: "new", Description: "Start a new session", Source: "harness"}, {Name: "share", Description: "Share current session", Source: "harness"}, {Name: "unshare", Description: "Unshare current session", Source: "harness"}, {Name: "models", Description: "View or switch model", Source: "harness"}, {Name: "agents", Description: "View or switch agent", Source: "harness"}, {Name: "mcp", Description: "Show MCP server status", Source: "harness"}, {Name: "sessions", Description: "List previous sessions", Source: "harness"}, {Name: "export", Description: "Export current session", Source: "harness"}, {Name: "help", Description: "Show available commands", Source: "harness"}}
+	builtins := []SlashCommand{{Name: "compact", Description: "Compact current session context", Source: "harness"}, {Name: "init", Description: "Initialize project AGENTS.md", Source: "harness"}, {Name: "review", Description: "Review current code changes", Source: "harness"}, {Name: "undo", Description: "Undo last turn changes", Source: "harness"}, {Name: "redo", Description: "Redo undone changes", Source: "harness"}, {Name: "new", Description: "Start a new session", Source: "harness"}, {Name: "models", Description: "View or switch model", Source: "harness"}, {Name: "agents", Description: "View or switch agent", Source: "harness"}, {Name: "mcp", Description: "Show MCP server status", Source: "harness"}, {Name: "sessions", Description: "List previous sessions", Source: "harness"}, {Name: "export", Description: "Export current session", Source: "harness"}, {Name: "help", Description: "Show available commands", Source: "harness"}}
 	h.mu.Lock()
 	ready := h.server != nil || h.external != ""
 	h.mu.Unlock()

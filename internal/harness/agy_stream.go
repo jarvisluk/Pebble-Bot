@@ -13,7 +13,7 @@ import (
 
 func (h *AgyHarness) drop(botID string, p *agyProc) { h.pool.drop(botID, p) }
 func (h *AgyHarness) proc(bin string, opts RunOptions) (*agyProc, func(), poolAcquireInfo, error) {
-	bot, mode := opts.Bot, EffectivePermissionMode(opts)
+	bot, mode, effort := opts.Bot, EffectivePermissionMode(opts), agyStreamEffortArg(opts.Bot.ModelOptions)
 	envFP := computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP)
 	return h.pool.acquireObserved(bot.ID, func(p *agyProc) (bool, string, string) {
 		if p.binary != bin {
@@ -24,6 +24,9 @@ func (h *AgyHarness) proc(bin string, opts RunOptions) (*agyProc, func(), poolAc
 		}
 		if p.model != bot.Model {
 			return false, "model_changed", ""
+		}
+		if p.effort != effort {
+			return false, "effort_changed", ""
 		}
 		if opts.SessionID == "" || p.sessionID != opts.SessionID {
 			return false, "session_changed", ""
@@ -39,6 +42,15 @@ func (h *AgyHarness) proc(bin string, opts RunOptions) (*agyProc, func(), poolAc
 		func() (*agyProc, error) { return h.startProc(bin, opts, false) },
 	)
 }
+func agyStreamEffortArg(modelOptions map[string]string) string {
+	val := strings.ToLower(strings.TrimSpace(modelOptionValue(modelOptions, ModelOptionIDEffort, ModelOptionIDThoughtLevel)))
+	switch val {
+	case "none", "low", "medium", "high", "xhigh", "max":
+		return val
+	default:
+		return ""
+	}
+}
 func agyStreamModeArgs(mode string) ([]string, error) {
 	if norm, err := config.NormalizePermissionMode(mode); err == nil && norm != "" {
 		mode = norm
@@ -52,7 +64,7 @@ func agyStreamModeArgs(mode string) ([]string, error) {
 }
 func (h *AgyHarness) startProc(bin string, opts RunOptions, ephemeral bool) (*agyProc, error) {
 	zzIf(opts.isTextOnly(), func() { opts.MCPCommand, opts.MCPEnv = nil, nil })
-	bot, mode := opts.Bot, EffectivePermissionMode(opts)
+	bot, mode, effort := opts.Bot, EffectivePermissionMode(opts), agyStreamEffortArg(opts.Bot.ModelOptions)
 	modeArgs, err := agyStreamModeArgs(mode)
 	if err != nil {
 		return nil, err
@@ -62,6 +74,7 @@ func (h *AgyHarness) startProc(bin string, opts RunOptions, ephemeral bool) (*ag
 	}
 	args := []string{"--input-format", "stream-json", "--output-format", "stream-json"}
 	zzIf(bot.Model != "", func() { args = append(args, "--model", bot.Model) })
+	zzIf(effort != "", func() { args = append(args, "--effort", effort) })
 	zzIf(!ephemeral && opts.SessionID != "", func() { args = append(args, "--conversation", opts.SessionID) })
 	args = append(args, modeArgs...)
 	cmd := exec.Command(bin, args...)
@@ -71,7 +84,7 @@ func (h *AgyHarness) startProc(bin string, opts RunOptions, ephemeral bool) (*ag
 	if err != nil {
 		return nil, err
 	}
-	return &agyProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: bot.Model, sessionID: opts.SessionID, permissionMode: mode, envFP: computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP)}, nil
+	return &agyProc{lineProc: lp, binary: bin, workspace: bot.Workspace, model: bot.Model, effort: effort, sessionID: opts.SessionID, permissionMode: mode, envFP: computePoolEnvFingerprint(opts, poolDigestBase|poolDigestIncludeMCP)}, nil
 }
 func (h *AgyHarness) runStreamTurn(ctx context.Context, bin string, opts RunOptions, started time.Time) (*TurnResult, error) {
 	bot := opts.Bot

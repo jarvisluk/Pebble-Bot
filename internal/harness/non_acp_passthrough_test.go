@@ -185,9 +185,9 @@ done
 		t.Fatalf("expected 3 codex PIDs after CleanupSession, got %d: %v", len(pids), pids)
 	}
 	argsRaw, _ := os.ReadFile(argsLog)
-	tbFailIf(t, !strings.Contains(string(argsRaw), "--add-dir "+ro1) || !strings.Contains(string(argsRaw), "--add-dir "+ro2), "expected --add-dir flags in args log:\n%s", argsRaw)
+	tbFailIf(t, strings.Contains(string(argsRaw), "--add-dir"), "unexpected --add-dir flag in codex app-server args log:\n%s", argsRaw)
 	rpcRaw, _ := os.ReadFile(rpcLog)
-	for _, want := range []string{`"agent":"coder"`, `"readableRoots":[`, `"method":"thread/archive"`} {
+	for _, want := range []string{`"agent":"coder"`, `"writableRoots":[`, ro1, ro2, `"method":"thread/archive"`} {
 		tbFailIf(t, !strings.Contains(string(rpcRaw), want), "rpc log missing %q:\n%s", want, rpcRaw)
 	}
 }
@@ -253,6 +253,8 @@ while IFS= read -r line; do
   esac
 done
 `
+	tbMust(t, os.MkdirAll(filepath.Join(dir, ".pi", "agents"), 0o755))
+	tbMust(t, os.WriteFile(filepath.Join(dir, ".pi", "agents", "planner.md"), []byte("---\nname: planner\n---\nPlan carefully before editing.\n"), 0o644))
 	tbMust(t, os.WriteFile(script, []byte(body), 0o755))
 	h := NewPiHarnessWithStateDir(filepath.Join(dir, "state"))
 	h.binary = script
@@ -285,7 +287,8 @@ done
 		t.Fatalf("expected 3 pi PIDs after CleanupSession, got %d: %v", len(pids), pids)
 	}
 	argsRaw, _ := os.ReadFile(argsLog)
-	tbFailIf(t, !strings.Contains(string(argsRaw), "--agent planner"), "expected --agent planner in pi args:\n%s", argsRaw)
+	tbFailIf(t, strings.Contains(string(argsRaw), "--agent"), "unexpected --agent flag in pi args:\n%s", argsRaw)
+	tbFailIf(t, !strings.Contains(string(argsRaw), "--append-system-prompt"), "expected --append-system-prompt for pi agent profile in args:\n%s", argsRaw)
 }
 func TestOpenCodeNonACPPassthrough(t *testing.T) {
 	t.Parallel()

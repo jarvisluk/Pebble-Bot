@@ -1188,3 +1188,359 @@ done
 		t.Fatalf("ClassifyError kind = %q, want %q", got, ErrorKindTimeout)
 	}
 }
+
+func TestACPBooleanConfigOptionsAndSetPayload(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+
+	rawOpts := []byte(`[
+		{"id":"thinking","name":"Extended Thinking","type":"boolean","currentValue":false},
+		{"id":"effort","name":"Effort","category":"thought_level","currentValue":"medium","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]},
+		{"id":"model","category":"model","currentValue":"deepseek-v4-pro","options":[{"value":"deepseek-v4-pro","name":"DeepSeek V4 Pro"}]}
+	]`)
+	var parsed []acpConfigOptionEntry
+	if err := json.Unmarshal(rawOpts, &parsed); err != nil {
+		t.Fatalf("unmarshal configOptions: %v", err)
+	}
+	if got := parsed[0].CurrentValueString(); got != "false" {
+		t.Fatalf("boolean currentValue = %q, want %q", got, "false")
+	}
+	if got := parsed[1].CurrentValueString(); got != "medium" {
+		t.Fatalf("string currentValue = %q, want %q", got, "medium")
+	}
+
+	descs, thoughtID := extractACPOptionDescriptors(parsed)
+	if thoughtID != "thinking" {
+		t.Fatalf("thoughtID = %q, want %q", thoughtID, "thinking")
+	}
+	if len(descs) != 2 {
+		t.Fatalf("len(descs) = %d, want 2 (%+v)", len(descs), descs)
+	}
+	if descs[0].ID != "thinking" || descs[0].Kind != ModelOptionKindBoolean || descs[0].DefaultValue != "false" {
+		t.Fatalf("unexpected boolean descriptor: %+v", descs[0])
+	}
+	if descs[1].ID != "effort" || descs[1].Kind != ModelOptionKindSelect || len(descs[1].Options) != 3 {
+		t.Fatalf("unexpected select descriptor: %+v", descs[1])
+	}
+
+	dir := t.TempDir()
+	rpcLog := filepath.Join(dir, "rpc.log")
+	script := filepath.Join(dir, "mock-acp-bool-cfg")
+	body := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"s-bool","configOptions":[{"id":"thinking","name":"Extended Thinking","type":"boolean","currentValue":false},{"id":"effort","name":"Effort","category":"thought_level","currentValue":"medium","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}}\n' "$id"
+      ;;
+    *'"method":"session/set_config_option"'*)
+      printf '%s\n' "$line" >> "` + rpcLog + `"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h := NewACPHarness(ACPOptions{Kind: "codebuddy", Label: "CodeBuddy", Binaries: []string{script}, EnvPrefix: "CB_BOOL_TEST"})
+	defer h.Close()
+
+	res, err := h.RunTurn(context.Background(), RunOptions{
+		Bot: config.BotConfig{
+			ID:        "b-bool",
+			Workspace: dir,
+			ModelOptions: map[string]string{
+				"thinking": "true",
+				"effort":   "high",
+			},
+		},
+		Prompt: "hello",
+	})
+	if err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if res.Text != "ok" {
+		t.Fatalf("Text = %q, want %q", res.Text, "ok")
+	}
+
+	rawLog, err := os.ReadFile(rpcLog)
+	if err != nil {
+		t.Fatalf("read rpcLog: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(rawLog)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 set_config_option calls, got %d:\n%s", len(lines), string(rawLog))
+	}
+	var sawBool, sawSelect bool
+	for _, ln := range lines {
+		var req struct {
+			Params map[string]any `json:"params"`
+		}
+		if err := json.Unmarshal([]byte(ln), &req); err != nil {
+			t.Fatalf("unmarshal rpc line %q: %v", ln, err)
+		}
+		switch req.Params["configId"] {
+		case "thinking":
+			sawBool = true
+			if req.Params["type"] != "boolean" {
+				t.Fatalf("boolean config option missing type=boolean: %#v", req.Params)
+			}
+			val, ok := req.Params["value"].(bool)
+			if !ok || !val {
+				t.Fatalf("boolean config option value = %#v (%T), want bool true", req.Params["value"], req.Params["value"])
+			}
+		case "effort":
+			sawSelect = true
+			if _, hasType := req.Params["type"]; hasType {
+				t.Fatalf("select config option must not send type field: %#v", req.Params)
+			}
+			if val, ok := req.Params["value"].(string); !ok || val != "high" {
+				t.Fatalf("select config option value = %#v (%T), want string high", req.Params["value"], req.Params["value"])
+			}
+		}
+	}
+	if !sawBool || !sawSelect {
+		t.Fatalf("missing expected set_config_option calls: sawBool=%v sawSelect=%v", sawBool, sawSelect)
+	}
+}
+
+func TestACPInitializeClientCapabilities(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		params map[string]any
+	}{
+		{"v2", acpInitializeParams()},
+		{"v1", acpInitializeParamsV1()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			caps, ok := tc.params["clientCapabilities"].(map[string]any)
+			if !ok {
+				t.Fatalf("missing clientCapabilities map in %s params: %#v", tc.name, tc.params)
+			}
+			fsCaps, _ := caps["fs"].(map[string]any)
+			if fsCaps["readTextFile"] != true || fsCaps["writeTextFile"] != true {
+				t.Fatalf("unexpected fs capabilities: %#v", fsCaps)
+			}
+			elicit, _ := caps["elicitation"].(map[string]any)
+			if _, ok := elicit["form"].(map[string]any); !ok {
+				t.Fatalf("missing elicitation.form capability: %#v", elicit)
+			}
+			sess, _ := caps["session"].(map[string]any)
+			cfgOpts, _ := sess["configOptions"].(map[string]any)
+			if cfgOpts["boolean"] != true {
+				t.Fatalf("missing session.configOptions.boolean capability: %#v", sess)
+			}
+		})
+	}
+}
+
+func TestPickACPCopilotModes(t *testing.T) {
+	t.Parallel()
+	for _, m := range []string{"autopilot", "#autopilot", "AUTOPILOT", "#AutoPilot"} {
+		if !isACPBypassMode(m) {
+			t.Fatalf("isACPBypassMode(%q) = false, want true", m)
+		}
+	}
+	for _, m := range []string{"agent", "#agent", "#plan", "plan"} {
+		if isACPBypassMode(m) {
+			t.Fatalf("isACPBypassMode(%q) = true, want false", m)
+		}
+	}
+	hashModes := map[string]bool{"#autopilot": true, "#agent": true, "#plan": true}
+	if got := pickACPMode(hashModes, config.PermissionModeAuto); got != "#autopilot" {
+		t.Fatalf("pickACPMode(Auto) = %q, want #autopilot", got)
+	}
+	if got := pickACPMode(hashModes, config.PermissionModeAsk); got != "#agent" {
+		t.Fatalf("pickACPMode(Ask) = %q, want #agent", got)
+	}
+	if got := pickACPMode(hashModes, config.PermissionModePlan); got != "#plan" {
+		t.Fatalf("pickACPMode(Plan) = %q, want #plan", got)
+	}
+	plainModes := map[string]bool{"autopilot": true, "agent": true, "plan": true}
+	if got := pickACPMode(plainModes, config.PermissionModeAuto); got != "autopilot" {
+		t.Fatalf("pickACPMode(Auto) = %q, want autopilot", got)
+	}
+	if got := pickACPMode(plainModes, config.PermissionModeAsk); got != "agent" {
+		t.Fatalf("pickACPMode(Ask) = %q, want agent", got)
+	}
+}
+
+func TestACPToolDisplayNameFieldFallback(t *testing.T) {
+	t.Parallel()
+	var u acpSessionUpdate
+	if err := json.Unmarshal([]byte(`{"sessionUpdate":"tool_call","toolCallId":"tc-1","name":"read_file","kind":"read"}`), &u); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if got := u.toolDisplayName(); got != "read_file" {
+		t.Fatalf("toolDisplayName() = %q, want read_file", got)
+	}
+	u.Title = "Read main.go"
+	if got := u.toolDisplayName(); got != "Read main.go" {
+		t.Fatalf("toolDisplayName() with Title = %q, want Read main.go", got)
+	}
+	u.Title, u.Name, u.ToolName = "", "", "legacy_tool"
+	if got := u.toolDisplayName(); got != "legacy_tool" {
+		t.Fatalf("toolDisplayName() with ToolName = %q, want legacy_tool", got)
+	}
+}
+
+func TestACPRPCErrorDataDetails(t *testing.T) {
+	t.Parallel()
+	var msg rpcMessage
+	raw := []byte(`{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Invalid params","data":{"details":"config option requires boolean value"}}}`)
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if msg.Error == nil || len(msg.Error.Data) == 0 {
+		t.Fatalf("expected error.data to be decoded, got %+v", msg.Error)
+	}
+	rpcErr := &acpRPCError{prefix: "acp", method: "session/set_config_option", code: msg.Error.Code, message: msg.Error.Message, data: msg.Error.Data}
+	if got := rpcErr.Error(); !strings.Contains(got, "Invalid params") || !strings.Contains(got, "config option requires boolean value") {
+		t.Fatalf("acpRPCError.Error() = %q, want details included", got)
+	}
+	compactErr := &acpRPCError{prefix: "acp", method: "session/prompt", code: -32000, message: "Upstream failure", data: json.RawMessage(`{"status":503,"retryAfter":2}`)}
+	if got := compactErr.Error(); !strings.Contains(got, `"status":503`) {
+		t.Fatalf("acpRPCError.Error() = %q, want compact data snippet", got)
+	}
+}
+
+func TestACPInitializeMetaFallback(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+
+	initRaw := json.RawMessage(`{
+		"protocolVersion": 1,
+		"_meta": {
+			"modelState": {
+				"currentModelId": "grok-4.7",
+				"availableModels": [
+					{"modelId": "grok-4.7"},
+					"grok-4.6"
+				]
+			},
+			"availableCommands": [
+				{"name": "compact", "description": "Compact context"}
+			]
+		}
+	}`)
+	caps := parseACPInitializeResult(initRaw)
+	if caps.InitCurrentModel != "grok-4.7" {
+		t.Fatalf("InitCurrentModel = %q, want grok-4.7", caps.InitCurrentModel)
+	}
+	if len(caps.InitAvailableModels) != 2 || caps.InitAvailableModels[0] != "grok-4.7" || caps.InitAvailableModels[1] != "grok-4.6" {
+		t.Fatalf("InitAvailableModels = %#v, want [grok-4.7 grok-4.6]", caps.InitAvailableModels)
+	}
+	if len(caps.InitAvailableCommands) != 1 || caps.InitAvailableCommands[0].Name != "compact" {
+		t.Fatalf("InitAvailableCommands = %#v, want [compact]", caps.InitAvailableCommands)
+	}
+
+	dir := t.TempDir()
+	rpcLog := filepath.Join(dir, "rpc.log")
+	script := filepath.Join(dir, "mock-acp-meta-init")
+	body := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"_meta":{"modelState":{"currentModelId":"grok-4.7","availableModels":["grok-4.7","grok-4.6"]},"availableCommands":[{"name":"meta-cmd","description":"From initialize._meta"}]}}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"s-meta"}}\n' "$id"
+      ;;
+    *'"method":"session/set_model"'*)
+      printf '%s\n' "$line" >> "` + rpcLog + `"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+      ;;
+    *'"method":"session/prompt"'*)
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"meta-ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h := NewACPHarness(ACPOptions{Kind: "grok", Label: "Grok", Binaries: []string{script}, EnvPrefix: "GROK_META_TEST"})
+	defer h.Close()
+
+	res, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:    config.BotConfig{ID: "b-meta", Workspace: dir, Model: "grok-4.6"},
+		Prompt: "hi",
+	})
+	if err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if res.Text != "meta-ok" {
+		t.Fatalf("Text = %q, want meta-ok", res.Text)
+	}
+	rawLog, err := os.ReadFile(rpcLog)
+	if err != nil {
+		t.Fatalf("read rpcLog: %v", err)
+	}
+	if !strings.Contains(string(rawLog), `"modelId":"grok-4.6"`) {
+		t.Fatalf("expected session/set_model for grok-4.6 using initialize._meta.modelState, got:\n%s", string(rawLog))
+	}
+	cmds, err := h.ListCommands(context.Background(), config.BotConfig{ID: "b-meta", Workspace: dir})
+	if err != nil {
+		t.Fatalf("ListCommands: %v", err)
+	}
+	foundMetaCmd := false
+	for _, c := range cmds {
+		if c.Name == "meta-cmd" {
+			foundMetaCmd = true
+			break
+		}
+	}
+	if !foundMetaCmd {
+		t.Fatalf("expected meta-cmd from initialize._meta.availableCommands in %+v", cmds)
+	}
+}
+
+func TestACPPerHarnessConfigs(t *testing.T) {
+	t.Parallel()
+	qoder := NewQoderHarness()
+	if strings.Join(qoder.opts.Args, " ") != "--acp" {
+		t.Fatalf("qoder args = %v, want [--acp]", qoder.opts.Args)
+	}
+	if strings.Join(qoder.opts.Binaries, ",") != "qodercli,qoderclicn,qoder,qodercn" {
+		t.Fatalf("qoder binaries = %v, want [qodercli qoderclicn qoder qodercn]", qoder.opts.Binaries)
+	}
+
+	minimax := NewMinimaxHarness()
+	if strings.Join(minimax.opts.Binaries, ",") != "mcode,minimax-code,minimax" {
+		t.Fatalf("minimax binaries = %v, want [mcode minimax-code minimax]", minimax.opts.Binaries)
+	}
+	if strings.Join(minimax.opts.DefaultModels, ",") != "MiniMax-M2.7,MiniMax-M2.5,MiniMax-M2.5-highspeed" {
+		t.Fatalf("minimax models = %v", minimax.opts.DefaultModels)
+	}
+
+	kimi := NewKimiHarness()
+	if strings.Join(kimi.opts.DefaultModels, ",") != "kimi-k2.7-code,kimi-for-coding" {
+		t.Fatalf("kimi models = %v", kimi.opts.DefaultModels)
+	}
+
+	grok := NewGrokHarness()
+	if strings.Join(grok.opts.DefaultModels, ",") != "grok-4.7,grok-4.6,grok-4.5" {
+		t.Fatalf("grok models = %v", grok.opts.DefaultModels)
+	}
+
+	codebuddy := NewCodeBuddyHarness()
+	if strings.Join(codebuddy.opts.DefaultModels, ",") != "deepseek-v4-pro,deepseek-v4-flash,hunyuan-turbos" {
+		t.Fatalf("codebuddy models = %v", codebuddy.opts.DefaultModels)
+	}
+
+	copilot := NewCopilotHarness()
+	if strings.Join(copilot.opts.DefaultModels, ",") != "claude-sonnet-4.5,gpt-6.3-astra,gpt-6-sol,gemini-2.5-pro" {
+		t.Fatalf("copilot models = %v", copilot.opts.DefaultModels)
+	}
+}

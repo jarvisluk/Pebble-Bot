@@ -1320,3 +1320,62 @@ done
 	tbFailIf(t, strings.Count(raw, "PID=") != 2, "expected exactly 2 ACP spawns (reuse on MCPEnv-only change, restart on ExtraEnv token rotation), got:\n%s", raw)
 	tbFailIf(t, !strings.Contains(raw, `"PEBBLE_RIPPLE_ID"`) || !strings.Contains(raw, `"mcp-tok-2"`), "expected in-place session/resume to carry updated MCPEnv:\n%s", raw)
 }
+
+func TestAgyUsageBuiltinAndStreamEffortFlag(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "ws")
+	tbMust(t, os.MkdirAll(ws, 0o755))
+
+	// 1. Verify "usage" builtin command is present.
+	h := NewAgyHarness()
+	cmds := tbVal(h.ListCommands(context.Background(), config.BotConfig{ID: "agy-cmd", Workspace: ws}))(t)
+	var foundUsage bool
+	for _, c := range cmds {
+		if c.Name == "usage" && c.Source == "harness" && c.Description == "Show session context usage and account quota" {
+			foundUsage = true
+		}
+	}
+	tbFailIf(t, !foundUsage, "expected usage builtin in AgyHarness.ListCommands, got: %+v", cmds)
+
+	// 2. Verify legacy stream-json fallback forwards --effort for valid effort/thought_level values and ignores invalid ones.
+	argsLog := filepath.Join(tmp, "stream-args.log")
+	fakeStream := filepath.Join(tmp, "agy-stream-effort")
+	script := `#!/bin/sh
+printf 'ARGS:%s\n' "$*" >> "` + argsLog + `"
+while IFS= read -r line; do
+  echo '{"event":"result","result":{"conversation_id":"conv-effort-1","status":"SUCCESS","response":"effort-ok"}}'
+done
+`
+	tbMust(t, os.WriteFile(fakeStream, []byte(script), 0o755))
+	hs := NewAgyHarness()
+	hs.binary, hs.acpSupported = fakeStream, map[string]bool{fakeStream: false}
+	defer hs.Close()
+
+	res1 := tbVal(hs.RunTurn(context.Background(), RunOptions{
+		Bot:    config.BotConfig{ID: "agy-eff", Workspace: ws, ModelOptions: map[string]string{ModelOptionIDEffort: "xhigh"}},
+		Prompt: "t1",
+	}))(t, "turn 1 failed: %v")
+	tbFailIf(t, res1.Text != "effort-ok", "unexpected res1: %+v", res1)
+
+	res2 := tbVal(hs.RunTurn(context.Background(), RunOptions{
+		Bot:       config.BotConfig{ID: "agy-eff", Workspace: ws, ModelOptions: map[string]string{ModelOptionIDThoughtLevel: "max"}},
+		SessionID: res1.SessionID,
+		Prompt:    "t2",
+	}))(t, "turn 2 failed: %v")
+	tbFailIf(t, res2.PoolReused, "expected stream-json pool restart when effort changed from xhigh to max")
+
+	_ = tbVal(hs.RunTurn(context.Background(), RunOptions{
+		Bot:       config.BotConfig{ID: "agy-eff", Workspace: ws, ModelOptions: map[string]string{ModelOptionIDEffort: "bogus"}},
+		Ephemeral: true,
+		Prompt:    "t3",
+	}))(t, "turn 3 failed: %v")
+
+	lines := strings.Split(strings.TrimSpace(string(tbVal(os.ReadFile(argsLog))(t))), "\n")
+	tbFailIf(t, len(lines) != 3, "expected 3 stream-json invocations, got %d:\n%v", len(lines), lines)
+	tbFailIf(t, !strings.Contains(lines[0], "--effort xhigh"), "run 1 missing --effort xhigh: %s", lines[0])
+	tbFailIf(t, !strings.Contains(lines[1], "--effort max"), "run 2 missing --effort max: %s", lines[1])
+	tbFailIf(t, strings.Contains(lines[2], "--effort"), "run 3 with invalid effort must omit --effort: %s", lines[2])
+}
+

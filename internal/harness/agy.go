@@ -31,10 +31,10 @@ type AgyHarness struct {
 }
 type agyProc struct {
 	*lineProc
-	binary, workspace, model, sessionID, permissionMode string
-	envFP                                               poolEnvFingerprint
-	prevInput, prevOutput, prevCacheRead, prevCacheWrite int
-	hasUsageBaseline                                    bool
+	binary, workspace, model, effort, sessionID, permissionMode string
+	envFP                                                       poolEnvFingerprint
+	prevInput, prevOutput, prevCacheRead, prevCacheWrite        int
+	hasUsageBaseline                                            bool
 }
 type agyEvent struct {
 	Event          string `json:"event"`
@@ -165,7 +165,7 @@ func (h *AgyHarness) HasRuntimeSession(bot config.BotConfig, sessionID string) b
 	return false
 }
 func (h *AgyHarness) ListCommands(_ context.Context, bot config.BotConfig) ([]SlashCommand, error) {
-	builtins := []SlashCommand{{Name: "compact", Description: "Compact current session context", Source: "harness"}, {Name: "plan", Description: "Switch to plan mode", Source: "harness"}, {Name: "clear", Description: "Clear session context", Source: "harness"}, {Name: "goal", Description: "Start long-running goal execution", Source: "harness"}, {Name: "schedule", Description: "Create scheduled task or timer", Source: "harness"}, {Name: "browser", Description: "Run browser interaction task", Source: "harness"}, {Name: "grill-me", Description: "Align on plan via Q&A interview", Source: "harness"}, {Name: "teamwork", Description: "Start multi-agent collaboration", Source: "harness"}, {Name: "learn", Description: "Save lessons to configuration", Source: "harness"}, {Name: "boost", Description: "Enable deep thinking and verification", Source: "harness"}, {Name: "plugin", Description: "Manage or create plugins", Source: "harness"}, {Name: "automation", Description: "Configure background automation", Source: "harness"}, {Name: "help", Description: "Show available commands", Source: "harness"}}
+	builtins := []SlashCommand{{Name: "compact", Description: "Compact current session context", Source: "harness"}, {Name: "plan", Description: "Switch to plan mode", Source: "harness"}, {Name: "clear", Description: "Clear session context", Source: "harness"}, {Name: "goal", Description: "Start long-running goal execution", Source: "harness"}, {Name: "schedule", Description: "Create scheduled task or timer", Source: "harness"}, {Name: "browser", Description: "Run browser interaction task", Source: "harness"}, {Name: "grill-me", Description: "Align on plan via Q&A interview", Source: "harness"}, {Name: "teamwork", Description: "Start multi-agent collaboration", Source: "harness"}, {Name: "learn", Description: "Save lessons to configuration", Source: "harness"}, {Name: "boost", Description: "Enable deep thinking and verification", Source: "harness"}, {Name: "plugin", Description: "Manage or create plugins", Source: "harness"}, {Name: "automation", Description: "Configure background automation", Source: "harness"}, {Name: "usage", Description: "Show session context usage and account quota", Source: "harness"}, {Name: "help", Description: "Show available commands", Source: "harness"}}
 	cached := h.commands.get(bot.ID)
 	var local []SlashCommand
 	if bot.Workspace != "" {

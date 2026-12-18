@@ -214,3 +214,29 @@ func TestStartLoginHeadlessDoesNotOpenBrowser(t *testing.T) {
 	}
 	t.Fatal("expected LoginURL to be captured in headless mode")
 }
+
+func TestInstallAndLoginCommandsForTargets(t *testing.T) {
+	origLookPath := lookPathFunc
+	t.Cleanup(func() { lookPathFunc = origLookPath })
+	lookPathFunc = func(bin string) (string, error) { return "/usr/local/bin/" + bin, nil }
+
+	kimiInstall, err := installCommandForTarget("kimi")
+	tbMustf(t, err, "installCommandForTarget(kimi): %v")
+	tbFailIf(t, len(kimiInstall) != 3 || kimiInstall[2] != "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash", "unexpected kimi install cmd: %v", kimiInstall)
+
+	mmInstall, err := installCommandForTarget("minimax")
+	tbMustf(t, err, "installCommandForTarget(minimax): %v")
+	tbFailIf(t, len(mmInstall) != 3 || mmInstall[2] != "curl -fsSL https://filecdn.minimax.chat/public/install.sh | bash", "unexpected minimax install cmd: %v", mmInstall)
+
+	qwenLogin, err := loginCommandForTarget("qwen")
+	tbMustf(t, err, "loginCommandForTarget(qwen): %v")
+	tbFailIf(t, len(qwenLogin) != 2 || qwenLogin[0] != "/usr/local/bin/qwen" || qwenLogin[1] != "auth", "unexpected qwen login cmd: %v", qwenLogin)
+
+	mmLogin, err := loginCommandForTarget("minimax")
+	tbMustf(t, err, "loginCommandForTarget(minimax): %v")
+	tbFailIf(t, len(mmLogin) != 2 || mmLogin[0] != "/usr/local/bin/mcode" || mmLogin[1] != "login", "unexpected minimax login cmd: %v", mmLogin)
+
+	traeLogin, err := loginCommandForTarget("trae")
+	tbMustf(t, err, "loginCommandForTarget(trae): %v")
+	tbFailIf(t, len(traeLogin) != 2 || traeLogin[0] != "/usr/local/bin/traecli" || traeLogin[1] != "login", "unexpected trae login cmd: %v", traeLogin)
+}

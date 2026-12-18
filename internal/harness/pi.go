@@ -39,19 +39,94 @@ type piProc struct {
 	allowedTools                                                              map[string]bool
 }
 
+func stripMarkdownFrontmatter(raw string) string {
+	s := strings.ReplaceAll(raw, "\r\n", "\n")
+	if !strings.HasPrefix(s, "---\n") {
+		return strings.TrimSpace(s)
+	}
+	rest := s[4:]
+	if idx := strings.Index(rest, "\n---"); idx >= 0 {
+		after := rest[idx+4:]
+		if after == "" || strings.HasPrefix(after, "\n") {
+			return strings.TrimSpace(after)
+		}
+	}
+	return strings.TrimSpace(s)
+}
+
+func loadPiAgentPrompt(bot config.BotConfig, agentName string) string {
+	agentName = strings.TrimSpace(agentName)
+	if agentName == "" {
+		return ""
+	}
+	var dirs []string
+	if bot.Workspace != "" {
+		dirs = append(dirs, filepath.Join(bot.Workspace, ".pi", "agents"))
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		dirs = append(dirs, filepath.Join(home, ".pi", "agent", "agents"))
+	}
+	safeDirect := !strings.ContainsAny(agentName, `/\`) && agentName != "." && agentName != ".."
+	for _, dir := range dirs {
+		if safeDirect {
+			if raw, err := os.ReadFile(filepath.Join(dir, agentName+".md")); err == nil {
+				if body := stripMarkdownFrontmatter(string(raw)); body != "" {
+					return body
+				}
+			}
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, ent := range entries {
+			if ent.IsDir() || strings.HasPrefix(ent.Name(), ".") || strings.ToLower(filepath.Ext(ent.Name())) != ".md" {
+				continue
+			}
+			raw, err := os.ReadFile(filepath.Join(dir, ent.Name()))
+			if err != nil {
+				continue
+			}
+			content := string(raw)
+			parsedName, _ := parseFrontmatter(content)
+			if strings.EqualFold(strings.TrimSpace(parsedName), agentName) {
+				if body := stripMarkdownFrontmatter(content); body != "" {
+					return body
+				}
+			}
+		}
+	}
+	return ""
+}
+
 func effectivePiAppendSystemPrompt(opts RunOptions) string {
 	if opts.isTextOnly() {
 		return ""
 	}
-	if appendPrompt := strings.TrimSpace(opts.SystemPromptAppend); appendPrompt != "" {
-		return appendPrompt
-	}
-	if opts.PlatformInstructionsPath != "" {
+	base := strings.TrimSpace(opts.SystemPromptAppend)
+	baseIsPath := false
+	if base == "" && opts.PlatformInstructionsPath != "" {
 		if info, err := os.Stat(opts.PlatformInstructionsPath); err == nil && !info.IsDir() {
-			return opts.PlatformInstructionsPath
+			base = opts.PlatformInstructionsPath
+			baseIsPath = true
 		}
 	}
-	return ""
+	agentPrompt := loadPiAgentPrompt(opts.Bot, opts.Bot.Agent)
+	if agentPrompt == "" {
+		return base
+	}
+	if base == "" {
+		return agentPrompt
+	}
+	if baseIsPath {
+		if raw, err := os.ReadFile(base); err == nil {
+			if text := strings.TrimSpace(string(raw)); text != "" {
+				return text + "\n\n" + agentPrompt
+			}
+		}
+		return agentPrompt
+	}
+	return base + "\n\n" + agentPrompt
 }
 type piPlanItem struct {
 	Content    string `json:"content"`
@@ -166,6 +241,7 @@ func (h *PiHarness) ModelOptionDescriptors() []ModelOptionDescriptor {
 				{Value: "medium", Label: "Medium"},
 				{Value: "high", Label: "High"},
 				{Value: "xhigh", Label: "Extra High"},
+				{Value: "max", Label: "Max"},
 			},
 		},
 	}
@@ -759,9 +835,6 @@ func (h *PiHarness) startProc(bin string, opts RunOptions, sessionID string, eph
 		args = append(args, "--thinking", thinkingLevel)
 	}
 	reqAgent := strings.TrimSpace(bot.Agent)
-	if !textOnly && reqAgent != "" {
-		args = append(args, "--agent", reqAgent)
-	}
 	appendPrompt := effectivePiAppendSystemPrompt(opts)
 	if appendPrompt != "" {
 		args = append(args, "--append-system-prompt", appendPrompt)

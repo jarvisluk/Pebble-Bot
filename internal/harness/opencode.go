@@ -31,6 +31,7 @@ type OpenCodeHarness struct {
 	binary, external, dbPath                        string
 	httpClient                                      *http.Client
 	modelsCache                                     ttlCache[[]string]
+	modelRetryDelay                                 time.Duration
 	killGrace, interruptWait                        time.Duration
 	startMu, mu                                     sync.Mutex
 	server                                          *ocServer
@@ -108,7 +109,7 @@ type ocEvent struct {
 	Data json.RawMessage `json:"data"`
 }
 
-var ocEventTypes = []string{"session.text.delta", "session.text.ended", "session.reasoning.delta", "session.tool.input.started", "session.step.ended", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled", "todo.updated", "session.todo.updated"}
+var ocEventTypes = []string{"session.text.delta", "session.text.ended", "session.reasoning.delta", "session.tool.input.started", "session.tool.success", "session.tool.failed", "session.step.ended", "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted", "permission.asked", "permission.replied", "form.created", "form.replied", "form.cancelled", "todo.updated", "session.todo.updated"}
 
 func NewOpenCodeHarness(externalURL string) *OpenCodeHarness {
 	return NewOpenCodeHarnessWithDB(externalURL, "")

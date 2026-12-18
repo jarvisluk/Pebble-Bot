@@ -60,29 +60,29 @@ func (p *acpProc) kill() {
 	})
 }
 func NewCodeBuddyHarness() *ACPHarness {
-	return NewACPHarness(ACPOptions{Kind: "codebuddy", Label: "CodeBuddy CLI", Binaries: []string{"codebuddy"}, Args: []string{"--acp"}, EnvPrefix: "CODEBUDDY", ConfigDir: ".codebuddy", DefaultModels: []string{"deepseek-v3", "deepseek-r1", "hunyuan-turbos"}})
+	return NewACPHarness(ACPOptions{Kind: "codebuddy", Label: "CodeBuddy CLI", Binaries: []string{"codebuddy"}, Args: []string{"--acp"}, EnvPrefix: "CODEBUDDY", ConfigDir: ".codebuddy", DefaultModels: []string{"deepseek-v4-pro", "deepseek-v4-flash", "hunyuan-turbos"}})
 }
 func NewQoderHarness() *ACPHarness { return NewQoderHarnessWithStateDir("") }
 func NewQoderHarnessWithStateDir(stateDir string) *ACPHarness {
-	return NewACPHarness(ACPOptions{Kind: "qoder", Label: "Qoder CLI", Binaries: []string{"qoderclicn", "qoder"}, Args: []string{"acp"}, EnvPrefix: "QODER", ConfigDir: ".qoder", StateDir: strings.TrimSpace(stateDir), ConfigDirFlag: "--config-dir", DefaultModels: []string{"auto", "qwen3-coder-plus"}})
+	return NewACPHarness(ACPOptions{Kind: "qoder", Label: "Qoder CLI", Binaries: []string{"qodercli", "qoderclicn", "qoder", "qodercn"}, Args: []string{"--acp"}, EnvPrefix: "QODER", ConfigDir: ".qoder", StateDir: strings.TrimSpace(stateDir), ConfigDirFlag: "--config-dir", DefaultModels: []string{"auto", "qwen3-coder-plus"}})
 }
 func NewTraeHarness() *ACPHarness {
 	return NewACPHarness(ACPOptions{Kind: "trae", Label: "Trae CLI", Binaries: []string{"traecli"}, Args: []string{"acp", "serve"}, EnvPrefix: "TRAE", ConfigDir: ".trae", DefaultModels: []string{"auto"}})
 }
 func NewGrokHarness() *ACPHarness {
-	return NewACPHarness(ACPOptions{Kind: "grok", Label: "Grok CLI", Binaries: []string{"grok"}, Args: []string{"agent", "stdio"}, EnvPrefix: "GROK", ConfigDir: ".grok", DefaultModels: []string{"grok-4", "grok-code-fast-1"}})
+	return NewACPHarness(ACPOptions{Kind: "grok", Label: "Grok CLI", Binaries: []string{"grok"}, Args: []string{"agent", "stdio"}, EnvPrefix: "GROK", ConfigDir: ".grok", DefaultModels: []string{"grok-4.7", "grok-4.6", "grok-4.5"}})
 }
 func NewCopilotHarness() *ACPHarness {
-	return NewACPHarness(ACPOptions{Kind: "copilot", Label: "GitHub Copilot CLI", Binaries: []string{"copilot"}, Args: []string{"--acp"}, EnvPrefix: "COPILOT", ConfigDir: ".copilot", DefaultModels: []string{"claude-sonnet-4.5", "gpt-5.4", "gemini-2.5-pro"}})
+	return NewACPHarness(ACPOptions{Kind: "copilot", Label: "GitHub Copilot CLI", Binaries: []string{"copilot"}, Args: []string{"--acp"}, EnvPrefix: "COPILOT", ConfigDir: ".copilot", DefaultModels: []string{"claude-sonnet-4.5", "gpt-6.3-astra", "gpt-6-sol", "gemini-2.5-pro"}})
 }
 func NewKimiHarness() *ACPHarness {
-	return NewACPHarness(ACPOptions{Kind: "kimi", Label: "Kimi Code CLI", Binaries: []string{"kimi"}, Args: []string{"acp"}, EnvPrefix: "KIMI", ConfigDir: ".kimi", DefaultModels: []string{"kimi-for-coding", "kimi-k2.5"}})
+	return NewACPHarness(ACPOptions{Kind: "kimi", Label: "Kimi Code CLI", Binaries: []string{"kimi"}, Args: []string{"acp"}, EnvPrefix: "KIMI", ConfigDir: ".kimi", DefaultModels: []string{"kimi-k2.7-code", "kimi-for-coding"}})
 }
 func NewQwenHarness() *ACPHarness {
 	return NewACPHarness(ACPOptions{Kind: "qwen", Label: "Qwen Code", Binaries: []string{"qwen"}, Args: []string{"--acp"}, EnvPrefix: "QWEN", ConfigDir: ".qwen", DefaultModels: []string{"qwen3-coder-plus", "qwen3-coder-flash"}})
 }
 func NewMinimaxHarness() *ACPHarness {
-	return NewACPHarness(ACPOptions{Kind: "minimax", Label: "MiniMax Code", Binaries: []string{"minimax", "minimax-code"}, Args: []string{"acp"}, EnvPrefix: "MINIMAX", ConfigDir: ".minimax", DefaultModels: []string{"MiniMax-M2.5", "MiniMax-M2.5-highspeed"}})
+	return NewACPHarness(ACPOptions{Kind: "minimax", Label: "MiniMax Code", Binaries: []string{"mcode", "minimax-code", "minimax"}, Args: []string{"acp"}, EnvPrefix: "MINIMAX", ConfigDir: ".minimax", DefaultModels: []string{"MiniMax-M2.7", "MiniMax-M2.5", "MiniMax-M2.5-highspeed"}})
 }
 func NewCustomACPHarness(cfg config.CustomHarnessConfig, stateDir string) *ACPHarness {
 	return NewACPHarness(ACPOptions{
@@ -288,7 +288,7 @@ func (h *ACPHarness) startProc(ctx context.Context, opts RunOptions) (*acpProc, 
 	args := append([]string(nil), h.opts.Args...)
 	if flag := strings.TrimSpace(h.opts.ConfigDirFlag); flag != "" {
 		if h.opts.Kind == "qoder" {
-			if iso, err = prepareQoderConfigDir(h.opts.StateDir, opts); err != nil {
+			if iso, err = prepareQoderConfigDirForBinary(h.opts.StateDir, bin, opts); err != nil {
 				return nil, err
 			}
 		} else {
@@ -330,6 +330,9 @@ func (h *ACPHarness) startProc(ctx context.Context, opts RunOptions) (*acpProc, 
 	if err != nil {
 		ap.kill()
 		return nil, err
+	}
+	if len(h.commands.get(bot.ID)) == 0 && len(ap.agentCaps.InitAvailableCommands) > 0 {
+		h.commands.set(bot.ID, ap.agentCaps.InitAvailableCommands)
 	}
 	ap.onOptionDescriptors = h.setOptionDescriptors
 	h.setOptionDescriptors(ap.optionDescriptors)

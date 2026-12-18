@@ -887,4 +887,168 @@ done
 	}
 }
 
+func TestDshModelSwitchRefreshesConfigOptionsAndAppliesEffort(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	tmp := t.TempDir()
+	rpcLog := filepath.Join(tmp, "rpc.log")
+	fakeDsh := filepath.Join(tmp, "dsh")
+	script := `#!/bin/sh
+turn=0
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"ses-opt-1","configOptions":[{"id":"model","category":"model","currentValue":"[\\"deepseek-account\\",\\"deepseek-flash\\"]","options":[{"value":"[\\"deepseek-account\\",\\"deepseek-flash\\"]","name":"DeepSeek Flash"},{"value":"[\\"deepseek-account\\",\\"deepseek-v4-pro\\"]","name":"DeepSeek V4 Pro"}]}]}}\n' "$id"
+      ;;
+    *'"method":"session/set_config_option"'*)
+      printf 'SET:%s\n' "$line" >> "` + rpcLog + `"
+      case "$line" in
+        *'"configId":"model"'*)
+          printf '{"jsonrpc":"2.0","id":%s,"result":{"configOptions":[{"id":"model","category":"model","currentValue":"[\\"deepseek-account\\",\\"deepseek-v4-pro\\"]"},{"id":"reasoning_effort","name":"Reasoning Effort","category":"thought_level","currentValue":"medium","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}}\n' "$id"
+          ;;
+        *)
+          printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+          ;;
+      esac
+      ;;
+    *'"method":"session/prompt"'*)
+      turn=$((turn + 1))
+      if [ "$turn" -eq 2 ]; then
+        printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-opt-1","update":{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","category":"model","currentValue":"[\\"deepseek-account\\",\\"deepseek-v4-pro\\"]"},{"id":"reasoning_effort","name":"Reasoning Effort","category":"thought_level","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"medium","name":"Medium"},{"value":"high","name":"High"}]}]}}}\n'
+      fi
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-opt-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}\n'
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id"
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakeDsh, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h := &DshHarness{binary: fakeDsh}
+	defer h.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Turn 1: initial model has no reasoning_effort option.
+	res1, err := h.RunTurn(ctx, RunOptions{
+		Bot:    config.BotConfig{ID: "dsh-opt", Workspace: tmp, Model: "deepseek-account/deepseek-flash"},
+		Prompt: "t1",
+	})
+	if err != nil {
+		t.Fatalf("turn 1 failed: %v", err)
+	}
+	if len(h.ModelOptionDescriptors()) != 0 {
+		t.Fatalf("expected no optionDescriptors for flash model, got %+v", h.ModelOptionDescriptors())
+	}
+
+	// Turn 2: mid-session switch to v4-pro with effort=high; response advertises reasoning_effort -> must refresh and apply high.
+	if _, err := h.RunTurn(ctx, RunOptions{
+		Bot: config.BotConfig{
+			ID:           "dsh-opt",
+			Workspace:    tmp,
+			Model:        "deepseek-account/deepseek-v4-pro",
+			ModelOptions: map[string]string{ModelOptionIDEffort: "high"},
+		},
+		SessionID: res1.SessionID,
+		Prompt:    "t2",
+	}); err != nil {
+		t.Fatalf("turn 2 failed: %v", err)
+	}
+	descs := h.ModelOptionDescriptors()
+	if len(descs) != 1 || descs[0].ID != "reasoning_effort" {
+		t.Fatalf("expected refreshed reasoning_effort descriptor after model switch, got %+v", descs)
+	}
+
+	// Turn 3: Turn 2 emitted config_option_update resetting reasoning_effort to "low"; requesting "high" again must re-send set_config_option.
+	if _, err := h.RunTurn(ctx, RunOptions{
+		Bot: config.BotConfig{
+			ID:           "dsh-opt",
+			Workspace:    tmp,
+			Model:        "deepseek-account/deepseek-v4-pro",
+			ModelOptions: map[string]string{ModelOptionIDEffort: "high"},
+		},
+		SessionID: res1.SessionID,
+		Prompt:    "t3",
+	}); err != nil {
+		t.Fatalf("turn 3 failed: %v", err)
+	}
+
+	raw, err := os.ReadFile(rpcLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logStr := string(raw)
+	if strings.Count(logStr, `"configId":"model"`) != 1 {
+		t.Fatalf("expected 1 model set_config_option call, got:\n%s", logStr)
+	}
+	if strings.Count(logStr, `"configId":"reasoning_effort"`) != 2 || strings.Count(logStr, `"value":"high"`) != 2 {
+		t.Fatalf("expected 2 reasoning_effort=high calls (after model switch and after config_option_update), got:\n%s", logStr)
+	}
+}
+
+func TestDshPermissionCapabilitiesAndFallbackModels(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	h := NewDshHarness()
+	caps := h.PermissionCapabilities()
+	if caps.SupportsMode(config.PermissionModePlan) {
+		t.Fatalf("expected DshHarness.PermissionCapabilities() to omit plan mode, got %+v", caps)
+	}
+	if !caps.SupportsMode(config.PermissionModeAuto) || !caps.SupportsMode(config.PermissionModeAsk) {
+		t.Fatalf("expected DshHarness.PermissionCapabilities() to support auto and ask, got %+v", caps)
+	}
+	models, err := h.Models(context.Background())
+	if err != nil {
+		t.Fatalf("Models failed: %v", err)
+	}
+	foundOfficialFlash := false
+	for _, m := range models {
+		if m == "deepseek-official/deepseek-flash" {
+			foundOfficialFlash = true
+		}
+	}
+	if !foundOfficialFlash {
+		t.Fatalf("expected deepseek-official/deepseek-flash in fallback models, got %v", models)
+	}
+	if names := h.ModelDisplayNames(context.Background()); names["deepseek-official/deepseek-flash"] == "" {
+		t.Fatalf("expected display name for deepseek-official/deepseek-flash, got %v", names)
+	}
+
+	tmp := t.TempDir()
+	fakeDsh := filepath.Join(tmp, "dsh-no-modes")
+	script := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id"
+      ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"ses-plan-1"}}\n' "$id"
+      ;;
+  esac
+done
+`
+	if err := os.WriteFile(fakeDsh, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hPlan := &DshHarness{binary: fakeDsh}
+	defer hPlan.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err = hPlan.RunTurn(ctx, RunOptions{
+		Bot:    config.BotConfig{ID: "dsh-plan", Workspace: tmp, PermissionMode: config.PermissionModePlan},
+		Prompt: "plan please",
+	})
+	if err == nil || !strings.Contains(err.Error(), "does not support permission mode") {
+		t.Fatalf("expected clear unsupported plan mode error when dsh advertises no modes, got err=%v", err)
+	}
+}
+
+
 

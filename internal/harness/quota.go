@@ -468,6 +468,9 @@ func isAccountRestrictedText(s string) bool {
 		strings.Contains(low, "terms of service") ||
 		strings.Contains(low, "account suspended") ||
 		strings.Contains(low, "not eligible") ||
+		strings.Contains(low, "eligibility") ||
+		strings.Contains(low, "permission_denied") ||
+		strings.Contains(low, "run /logout to sign in with another account") ||
 		strings.Contains(low, "appeal")
 }
 

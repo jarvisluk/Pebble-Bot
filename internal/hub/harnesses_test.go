@@ -124,9 +124,9 @@ func TestModelsQueriesHarnessDirectly(t *testing.T) {
 	ocModels := tbVal(h.Models(ctx, "opencode"))(t)
 	tbFailIf(t, len(ocModels) != 2 || ocModels[0] != "anthropic/claude-sonnet-4-5", "unexpected opencode models: %#v", ocModels)
 	codexModels := tbVal(h.Models(ctx, "codex"))(t)
-	tbFailIf(t, len(codexModels) == 0 || codexModels[0] != "gpt-5.4", "unexpected codex models: %#v", codexModels)
+	tbFailIf(t, len(codexModels) == 0, "unexpected empty codex models: %#v", codexModels)
 	claudeModels := tbVal(h.Models(ctx, "claude"))(t)
-	tbFailIf(t, len(claudeModels) != 3 || claudeModels[0] != "sonnet", "unexpected claude models: %#v", claudeModels)
+	tbFailIf(t, len(claudeModels) != 4 || claudeModels[0] != "sonnet", "unexpected claude models: %#v", claudeModels)
 }
 func TestDefaultModelIsolationAndSetDefaultHarnessPropagation(t *testing.T) {
 	t.Parallel()
@@ -147,4 +147,66 @@ func TestDefaultModelIsolationAndSetDefaultHarnessPropagation(t *testing.T) {
 	tbFailIf(t, !ok || inhBot.Harness != "agy" || inhBot.Model != "gemini-4-neon-medium", "expected inherited bot to follow defaultHarness=agy, got %+v", inhBot)
 	expBot, ok := h.GetBot("exp")
 	tbFailIf(t, !ok || expBot.Harness != "opencode" || expBot.Model != "anthropic/claude-sonnet-4-5", "expected explicit bot unchanged, got %+v", expBot)
+}
+
+type customDetectHarness struct {
+	kind           string
+	installed      bool
+	binPath        string
+	modelsCalled   bool
+	detectCalled   bool
+}
+
+func (c *customDetectHarness) Kind() string  { return c.kind }
+func (c *customDetectHarness) Label() string { return c.kind }
+func (c *customDetectHarness) Models(context.Context) ([]string, error) {
+	c.modelsCalled = true
+	return []string{"custom-model"}, nil
+}
+func (c *customDetectHarness) Close() {}
+func (c *customDetectHarness) RunTurn(_ context.Context, opts harness.RunOptions) (*harness.TurnResult, error) {
+	return &harness.TurnResult{BotID: opts.Bot.ID, SessionID: "s1", Text: "ok"}, nil
+}
+func (c *customDetectHarness) IsCustom() bool { return true }
+func (c *customDetectHarness) DetectBinary() (bool, string) {
+	c.detectCalled = true
+	return c.installed, c.binPath
+}
+
+func TestWarmModelsCacheUsesBinaryDetectorForCustomHarness(t *testing.T) {
+	origDetect := detectHarnessFunc
+	t.Cleanup(func() { detectHarnessFunc = origDetect })
+
+	var builtinDetected []string
+	detectHarnessFunc = func(kind string) (bool, string) {
+		builtinDetected = append(builtinDetected, kind)
+		return kind == "opencode", "/usr/bin/" + kind
+	}
+
+	tmp := t.TempDir()
+	store, err := state.NewStore(filepath.Join(tmp, "sessions.json"))
+	tbMust(t, err)
+	defer store.Close()
+
+	installedCustom := &customDetectHarness{kind: "custom-ready", installed: true, binPath: "/usr/local/bin/custom-acp"}
+	missingCustom := &customDetectHarness{kind: "custom-missing", installed: false}
+
+	reg := harness.NewRegistry()
+	reg.Register(&modelCatalogHarness{kind: "opencode", models: []string{"m1"}})
+	reg.Register(installedCustom)
+	reg.Register(missingCustom)
+
+	h := New(&config.HubConfig{
+		SharedDir: filepath.Join(tmp, "_shared"),
+		StateFile: filepath.Join(tmp, "sessions.json"),
+	}, store, nil, reg)
+	defer h.Close()
+
+	h.WarmModelsCache(context.Background())
+
+	tbFailIf(t, !installedCustom.detectCalled || !installedCustom.modelsCalled, "expected installed custom harness to be detected via BinaryDetector and warmed")
+	tbFailIf(t, !missingCustom.detectCalled || missingCustom.modelsCalled, "expected missing custom harness to be detected via BinaryDetector and skipped")
+	for _, k := range builtinDetected {
+		tbFailIf(t, k == "custom-ready" || k == "custom-missing", "expected detectHarnessFunc not to be called for custom harness %q", k)
+	}
 }

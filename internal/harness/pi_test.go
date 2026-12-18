@@ -915,3 +915,103 @@ done
 	tbFailIf(t, strings.Contains(string(raw), `"reject:`), "cancelled permission must not send reject: response, got:\n%s", raw)
 }
 
+func TestPiAgentPromptInjectionNoAgentFlagAndMaxThinkingDescriptor(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+
+	// 1. Verify "max" thinking level is advertised in ModelOptionDescriptors.
+	descs := NewPiHarness().ModelOptionDescriptors()
+	var foundMax bool
+	for _, d := range descs {
+		if d.ID != ModelOptionIDEffort {
+			continue
+		}
+		for _, opt := range d.Options {
+			if opt.Value == "max" && opt.Label == "Max" {
+				foundMax = true
+			}
+		}
+	}
+	tbFailIf(t, !foundMax, "expected {Value: max, Label: Max} in PiHarness.ModelOptionDescriptors(), got: %+v", descs)
+
+	// 2. Verify bot.Agent never passes --agent and injects .pi/agents/<name>.md body via --append-system-prompt.
+	dir := t.TempDir()
+	agentsDir := filepath.Join(dir, ".pi", "agents")
+	tbMust(t, os.MkdirAll(agentsDir, 0o755))
+	tbMust(t, os.WriteFile(filepath.Join(agentsDir, "reviewer.md"), []byte("---\nname: reviewer\ndescription: Security reviewer\n---\nAlways review security boundaries first.\n"), 0o644))
+	platPath := filepath.Join(dir, "PEBBLE.md")
+	tbMust(t, os.WriteFile(platPath, []byte("# Platform Guide\nUse ripple_post."), 0o644))
+
+	argsLog := filepath.Join(dir, "args.log")
+	fakePi := filepath.Join(dir, "fake-pi-agent.sh")
+	script := `#!/bin/sh
+{
+  printf 'RUN:'
+  for a in "$@"; do
+    printf '[%s] ' "$a"
+  done
+  printf '\n'
+} >> "` + argsLog + `"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"type":"get_state"'*)
+      printf '{"type":"response","id":"%s","command":"get_state","success":true,"data":{"sessionId":"pi-agent-1"}}\n' "$id"
+      ;;
+    *'"type":"get_commands"'*)
+      printf '{"type":"response","id":"%s","command":"get_commands","success":true,"data":{"commands":[]}}\n' "$id"
+      ;;
+    *'"type":"prompt"'*)
+      printf '{"type":"response","id":"%s","command":"prompt","success":true}\n' "$id"
+      printf '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"agent-ok"}]}}\n'
+      printf '{"type":"agent_settled"}\n'
+      ;;
+  esac
+done
+`
+	tbMust(t, os.WriteFile(fakePi, []byte(script), 0o755))
+	h := &PiHarness{binary: fakePi}
+	defer h.Close()
+
+	// Run 1: Agent file exists, no platform instructions.
+	res1, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:       config.BotConfig{ID: "pi-ag-1", Workspace: dir, Agent: "reviewer"},
+		Prompt:    "check",
+		Ephemeral: true,
+	})
+	tbFailIf(t, err != nil || res1.Text != "agent-ok", "run 1 failed: res=%+v err=%v", res1, err)
+
+	// Run 2: Agent file + PlatformInstructionsPath combined into --append-system-prompt.
+	res2, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:                      config.BotConfig{ID: "pi-ag-2", Workspace: dir, Agent: "reviewer"},
+		Prompt:                   "check 2",
+		Ephemeral:                true,
+		PlatformInstructionsPath: platPath,
+	})
+	tbFailIf(t, err != nil || res2.Text != "agent-ok", "run 2 failed: res=%+v err=%v", res2, err)
+
+	// Run 3: Missing agent file -> still succeeds without passing --agent.
+	res3, err := h.RunTurn(context.Background(), RunOptions{
+		Bot:       config.BotConfig{ID: "pi-ag-3", Workspace: dir, Agent: "nonexistent-agent"},
+		Prompt:    "check 3",
+		Ephemeral: true,
+	})
+	tbFailIf(t, err != nil || res3.Text != "agent-ok", "run 3 failed: res=%+v err=%v", res3, err)
+
+	rawArgs := string(tbVal(os.ReadFile(argsLog))(t))
+	tbFailIf(t, strings.Contains(rawArgs, "[--agent]"), "pi must never receive --agent CLI flag, got:\n%s", rawArgs)
+	parts := strings.Split(rawArgs, "RUN:")
+	var runs []string
+	for _, p := range parts {
+		if s := strings.TrimSpace(p); s != "" {
+			runs = append(runs, s)
+		}
+	}
+	tbFailIf(t, len(runs) != 3, "expected 3 runs, got %d:\n%s", len(runs), rawArgs)
+	tbFailIf(t, !strings.Contains(runs[0], "[--append-system-prompt] [Always review security boundaries first.]"), "run 1 missing agent prompt body:\n%s", runs[0])
+	tbFailIf(t, strings.Contains(runs[0], "description: Security reviewer"), "run 1 should strip frontmatter:\n%s", runs[0])
+	tbFailIf(t, !strings.Contains(runs[1], "[--append-system-prompt]") || !strings.Contains(runs[1], "Use ripple_post.") || !strings.Contains(runs[1], "Always review security boundaries first."), "run 2 missing combined platform + agent prompt:\n%s", runs[1])
+	tbFailIf(t, strings.Contains(runs[2], "[--append-system-prompt]"), "run 3 with missing agent should omit --append-system-prompt:\n%s", runs[2])
+}
+
+

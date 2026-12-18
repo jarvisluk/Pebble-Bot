@@ -36,7 +36,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5,"cac
 	tbFailIf(t, len(tools) != 1 || tools[0] != "shell", "tools = %v, want [shell]", tools)
 	tbFailIf(t, res.Usage.InputTokens != 10 || res.Usage.OutputTokens != 5 || res.Usage.CacheReadTokens != 2, "usage = %+v", res.Usage)
 	rawArgs, _ := os.ReadFile(argsLog)
-	tbFailIf(t, !strings.Contains(string(rawArgs), "exec resume th-prev --json --full-auto --model gpt-5.4 -"), "unexpected args: %q", string(rawArgs))
+	tbFailIf(t, !strings.Contains(string(rawArgs), "exec resume th-prev --json --sandbox workspace-write --model gpt-5.4 -"), "unexpected args: %q", string(rawArgs))
 }
 func TestCodexEphemeralAndBotEnv(t *testing.T) {
 	t.Parallel()
@@ -197,10 +197,10 @@ done
 	tbFailIf(t, intErr == nil || !strings.Contains(intErr.Error(), "interrupted"), "expected interrupted error, got %v", intErr)
 	logRaw, _ := os.ReadFile(logFile)
 	sLog := string(logRaw)
-	for _, want := range []string{"INITIALIZED", `CMD_DECISION:{"id":"srv-cmd","jsonrpc":"2.0","result":{"decision":"accept"}}`, `"scope":"session"`, `"answers":{"q1":{"answers":["prod"]}}`, `FC_DECISION:{"id":"srv-fc","jsonrpc":"2.0","result":{"decision":"decline"}}`, `"approvalPolicy":"untrusted"`, `"sandboxPolicy":{"type":"workspaceWrite"}`, `"approvalPolicy":"never"`, `"sandboxPolicy":{"type":"readOnly"}`, `"method":"turn/interrupt"`} {
+	for _, want := range []string{"INITIALIZED", `CMD_DECISION:{"id":"srv-cmd","jsonrpc":"2.0","result":{"decision":"accept"}}`, `"scope":"session"`, `"answers":{"q1":{"answers":["prod"]}}`, `FC_DECISION:{"id":"srv-fc","jsonrpc":"2.0","result":{"decision":"decline"}}`, `"approvalPolicy":"on-request"`, `"sandboxPolicy":{"type":"workspaceWrite"}`, `"approvalPolicy":"never"`, `"sandboxPolicy":{"type":"readOnly"}`, `"excludeTurns":true`, `"method":"turn/interrupt"`} {
 		tbFailIf(t, !strings.Contains(sLog, want), "app-server log missing %q:\n%s", want, sLog)
 	}
-	tbFailIf(t, strings.Contains(sLog, `"approvalPolicy":"on-request"`), "unexpected legacy on-request approvalPolicy in log:\n%s", sLog)
+	tbFailIf(t, strings.Contains(sLog, `"approvalPolicy":"untrusted"`), "unexpected retired untrusted approvalPolicy in log:\n%s", sLog)
 }
 func TestCodexCompactPassthroughAndWindow(t *testing.T) {
 	t.Parallel()
@@ -385,12 +385,13 @@ echo '{"type":"turn.completed"}'
 	}
 	raw, _ := os.ReadFile(argsLog)
 	s := string(raw)
-	for _, want := range []string{"exec --json --full-auto -", "exec --json --sandbox workspace-write -", "exec --json --sandbox read-only -"} {
+	for _, want := range []string{"exec --json --sandbox workspace-write -", "exec --json --sandbox read-only -"} {
 		tbFailIf(t, !strings.Contains(s, want), "exec fallback args missing %q:\n%s", want, s)
 	}
+	tbFailIf(t, strings.Contains(s, "--full-auto"), "unexpected removed --full-auto flag:\n%s", s)
 	tbFailIf(t, strings.Contains(s, "--approve-for-me"), "unexpected legacy --approve-for-me flag:\n%s", s)
-	if count := strings.Count(s, "exec --json --sandbox workspace-write -"); count != 2 {
-		t.Fatalf("expected legacy edit and ask to both emit workspace-write (count=2), got %d:\n%s", count, s)
+	if count := strings.Count(s, "exec --json --sandbox workspace-write -"); count != 3 {
+		t.Fatalf("expected auto, legacy edit, and ask to all emit workspace-write (count=3), got %d:\n%s", count, s)
 	}
 }
 func TestCodexAppServerFailClosedWithoutActiveTurn(t *testing.T) {
@@ -510,9 +511,9 @@ sleep 30
 }
 func TestCodexTransientErrorRecoveryAndInterruptedUsageBaseline(t *testing.T) {
 	t.Parallel()
-	acquireShellSlot(t)
 	t.Run("app-server recovers after transient error and updates usage baseline on interrupted turn", func(t *testing.T) {
 		t.Parallel()
+		acquireShellSlot(t)
 		dir := t.TempDir()
 		script := filepath.Join(dir, "mock-codex-p1-10")
 		body := `#!/bin/sh
@@ -693,9 +694,9 @@ done
 }
 func TestCodexSystemPromptAppendAndPlatformInstructions(t *testing.T) {
 	t.Parallel()
-	acquireShellSlot(t)
 	t.Run("app-server injects SystemPromptAppend on Turn 1 only and honors PlatformInstructionsPath fallback", func(t *testing.T) {
 		t.Parallel()
+		acquireShellSlot(t)
 		dir := t.TempDir()
 		platPath := filepath.Join(dir, "PEBBLE.md")
 		tbMust(t, os.WriteFile(platPath, []byte("# Main Platform Guide\n"), 0o644))
@@ -764,3 +765,233 @@ echo '{"type":"turn.completed"}'
 		tbLazyF(t, strings.Contains(sections[2], "[Pebble Platform Instructions]"), "exec resumed turn 2 duplicated instructions:\n%s", func() []any { return []any{sections[2]} })
 	})
 }
+
+func TestCodexAppServerNoAddDirAndSandboxPolicyRoots(t *testing.T) {
+	t.Parallel()
+	acquireShellSlot(t)
+	dir := t.TempDir()
+	ws, ro1, ro2 := filepath.Join(dir, "ws"), filepath.Join(dir, "ro1"), filepath.Join(dir, "ro2")
+	for _, d := range []string{ws, ro1, ro2} {
+		tbMust(t, os.MkdirAll(d, 0o755))
+	}
+	argsLog, rpcLog, script := filepath.Join(dir, "args.log"), filepath.Join(dir, "rpc.log"), filepath.Join(dir, "mock-codex-roots")
+	body := `#!/bin/sh
+if [ "$1" = "app-server" ] && [ "$2" = "--help" ]; then
+  echo "Usage: codex app-server --stdio"
+  exit 0
+fi
+for arg in "$@"; do
+  if [ "$arg" = "--add-dir" ]; then
+    echo "error: unexpected argument '--add-dir' found" >&2
+    exit 2
+  fi
+done
+echo "$*" >> "` + argsLog + `"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "` + rpcLog + `"
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"id":%s,"result":{"serverInfo":{"name":"codex","version":"0.162.0"}}}\n' "$id"
+      ;;
+    *'"method":"thread/start"'*|*'"method":"thread/resume"'*)
+      printf '{"id":%s,"result":{"thread":{"id":"th-roots-1"}}}\n' "$id"
+      ;;
+    *'"method":"turn/start"'*)
+      printf '{"id":%s,"result":{"turn":{"id":"t1","status":"inProgress"}}}\n' "$id"
+      printf '{"method":"item/agentMessage/delta","params":{"threadId":"th-roots-1","delta":"ok"}}\n'
+      printf '{"method":"turn/completed","params":{"threadId":"th-roots-1","turn":{"id":"t1","status":"completed"}}}\n'
+      ;;
+  esac
+done
+`
+	tbMust(t, os.WriteFile(script, []byte(body), 0o755))
+	h := NewCodexHarness()
+	h.binary, h.appServerSupported = script, map[string]bool{script: true}
+	defer h.Close()
+
+	// Ask mode -> workspaceWrite with writableRoots
+	res1 := tbVal(h.RunTurn(context.Background(), RunOptions{
+		Bot:           config.BotConfig{ID: "cx-r", Workspace: ws, PermissionMode: config.PermissionModeAsk},
+		ReadOnlyPaths: []string{ro1, ro2},
+		Prompt:        "turn ask",
+	}))(t, "ask turn error: %v")
+	// Plan mode -> readOnly with readOnlyAccess.readableRoots + thread/resume excludeTurns:true
+	tbMustf(t, tbDrop1(h.RunTurn(context.Background(), RunOptions{
+		Bot:           config.BotConfig{ID: "cx-r", Workspace: ws, PermissionMode: config.PermissionModePlan},
+		SessionID:     res1.SessionID,
+		ReadOnlyPaths: []string{ro1},
+		Prompt:        "turn plan",
+	})), "plan turn error: %v")
+
+	argsRaw, _ := os.ReadFile(argsLog)
+	tbFailIf(t, strings.Contains(string(argsRaw), "--add-dir"), "app-server argv must not pass --add-dir:\n%s", argsRaw)
+
+	rpcRaw, _ := os.ReadFile(rpcLog)
+	rpcStr := string(rpcRaw)
+	tbFailIf(t, !strings.Contains(rpcStr, `"writableRoots":[`), "workspaceWrite turn/start missing writableRoots:\n%s", rpcStr)
+	tbFailIf(t, !strings.Contains(rpcStr, `"readOnlyAccess":{"readableRoots":[`), "readOnly turn/start missing readOnlyAccess.readableRoots:\n%s", rpcStr)
+	tbFailIf(t, !strings.Contains(rpcStr, `"excludeTurns":true`), "thread/resume missing excludeTurns:true:\n%s", rpcStr)
+}
+
+func TestCodexModelsAndDisplayNames(t *testing.T) {
+	t.Parallel()
+
+	t.Run("static fallback when app-server unavailable", func(t *testing.T) {
+		t.Parallel()
+		acquireShellSlot(t)
+		script := filepath.Join(t.TempDir(), "codex-no-appserver")
+		tbMust(t, os.WriteFile(script, []byte("#!/bin/sh\nexit 1\n"), 0o755))
+		h := NewCodexHarness()
+		h.binary, h.appServerSupported = script, map[string]bool{script: false}
+		models, err := h.Models(context.Background())
+		tbFailIf(t, err != nil, "Models() error: %v", err)
+		want := []string{"gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-5.4", "o3"}
+		tbFailIf(t, len(models) != len(want), "Models() = %v, want %v", models, want)
+		for i, w := range want {
+			tbFailIf(t, models[i] != w, "Models()[%d] = %q, want %q", i, models[i], w)
+		}
+		names := h.ModelDisplayNames(context.Background())
+		tbFailIf(t, names["gpt-6.3-astra"] != "GPT-6.3 Astra", "displayName = %q", names["gpt-6.3-astra"])
+		tbFailIf(t, names["gpt-6.2-sol"] != "GPT-6.2 Sol", "displayName = %q", names["gpt-6.2-sol"])
+		tbFailIf(t, names["gpt-6.1-sol"] != "GPT-6.1 Sol", "displayName = %q", names["gpt-6.1-sol"])
+	})
+
+	t.Run("dynamic model/list RPC with TTL cache", func(t *testing.T) {
+		t.Parallel()
+		acquireShellSlot(t)
+		dir := t.TempDir()
+		callLog, script := filepath.Join(dir, "calls.log"), filepath.Join(dir, "mock-codex-models")
+		body := `#!/bin/sh
+if [ "$1" = "app-server" ] && [ "$2" = "--help" ]; then
+  echo "Usage: codex app-server --stdio"
+  exit 0
+fi
+echo "SPAWN" >> "` + callLog + `"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"id":%s,"result":{"serverInfo":{"name":"codex","version":"0.162.0"}}}\n' "$id"
+      ;;
+    *'"method":"model/list"'*)
+      printf '{"id":%s,"result":{"data":[{"id":"gpt-6.3-astra","model":"gpt-6.3-astra","displayName":"GPT-6.3 Astra","hidden":false},{"id":"secret-hidden","model":"secret-hidden","displayName":"Hidden","hidden":true},{"id":"gpt-6.2-sol","model":"gpt-6.2-sol","displayName":"GPT-6.2 Sol","hidden":false}]}}\n' "$id"
+      ;;
+  esac
+done
+`
+		tbMust(t, os.WriteFile(script, []byte(body), 0o755))
+		h := NewCodexHarness()
+		h.binary, h.appServerSupported = script, map[string]bool{script: true}
+		m1, err := h.Models(context.Background())
+		tbFailIf(t, err != nil, "first Models() error: %v", err)
+		tbFailIf(t, len(m1) != 2 || m1[0] != "gpt-6.3-astra" || m1[1] != "gpt-6.2-sol", "unexpected models: %v", m1)
+		m2, err := h.Models(context.Background())
+		tbFailIf(t, err != nil, "second Models() error: %v", err)
+		tbFailIf(t, len(m2) != 2 || m2[0] != "gpt-6.3-astra", "unexpected cached models: %v", m2)
+		rawCalls, _ := os.ReadFile(callLog)
+		lines := strings.Split(strings.TrimSpace(string(rawCalls)), "\n")
+		tbFailIf(t, len(lines) != 1, "expected 1 spawn due to TTL cache, got %d", len(lines))
+		names := h.ModelDisplayNames(context.Background())
+		tbFailIf(t, names["gpt-6.3-astra"] != "GPT-6.3 Astra", "missing displayName: %+v", names)
+	})
+
+	t.Run("RPC failure falls back without poisoning cache", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		script := filepath.Join(dir, "mock-codex-models-fail")
+		body := `#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"method":"initialize"'*)
+      printf '{"id":%s,"result":{"serverInfo":{"name":"codex","version":"0.162.0"}}}\n' "$id"
+      ;;
+    *'"method":"model/list"'*)
+      printf '{"id":%s,"error":{"code":-32601,"message":"not supported"}}\n' "$id"
+      ;;
+  esac
+done
+`
+		tbMust(t, os.WriteFile(script, []byte(body), 0o755))
+		h := NewCodexHarness()
+		h.binary, h.appServerSupported = script, map[string]bool{script: true}
+		models, err := h.Models(context.Background())
+		tbFailIf(t, err != nil, "Models() should fall back without error, got %v", err)
+		tbFailIf(t, len(models) != len(codexFallbackModels) || models[0] != "gpt-6.3-astra", "unexpected fallback models: %v", models)
+		_, cached := h.modelsCache.peek()
+		tbFailIf(t, cached, "failed model/list must not poison modelsCache")
+	})
+}
+
+func TestCodexAppServerMCPElicitationRequest(t *testing.T) {
+	t.Parallel()
+
+	t.Run("declines cleanly when non-interactive or no active turn", func(t *testing.T) {
+		t.Parallel()
+		var out nopWriteCloser
+		p := &codexAppProc{lineProc: &lineProc{stdin: &out, done: make(chan struct{})}}
+		p.handleServerRequest(rpcMessage{
+			ID:     json.RawMessage(`"elicit-1"`),
+			Method: "mcpServer/elicitation/request",
+			Params: json.RawMessage(`{"serverName":"github","threadId":"th-1","mode":"form","message":"Enter token","requestedSchema":{"type":"object","properties":{"token":{"type":"string"}},"required":["token"]}}`),
+		})
+		got := out.String()
+		tbFailIf(t, !strings.Contains(got, `"action":"decline"`) || !strings.Contains(got, `"content":null`), "expected decline with null content, got: %s", got)
+	})
+
+	t.Run("routes form elicitation to OnQuestion with type coercion", func(t *testing.T) {
+		t.Parallel()
+		var out nopWriteCloser
+		p := &codexAppProc{lineProc: &lineProc{stdin: &out, done: make(chan struct{})}}
+		var captured QuestionRequest
+		p.setTurn(context.Background(), RunOptions{
+			Bot: config.BotConfig{ID: "cx-elicit"},
+			OnQuestion: func(_ context.Context, req QuestionRequest) (QuestionResponse, error) {
+				captured = req
+				return QuestionResponse{Answers: map[string]any{"confirm": "true", "count": "3", "name": "pebble"}}, nil
+			},
+		})
+		defer p.clearTurn()
+		p.handleServerRequest(rpcMessage{
+			ID:     json.RawMessage(`"elicit-form"`),
+			Method: "mcpServer/elicitation/request",
+			Params: json.RawMessage(`{"serverName":"deploy-mcp","threadId":"th-1","mode":"form","message":"Confirm deploy","requestedSchema":{"type":"object","properties":{"confirm":{"type":"boolean","title":"Confirm"},"count":{"type":"integer","title":"Replicas"},"name":{"type":"string","title":"Service"}},"required":["name"]}}`),
+		})
+		tbFailIf(t, captured.Title != "deploy-mcp" || len(captured.Fields) != 3, "unexpected QuestionRequest: %+v", captured)
+		var resp struct {
+			ID     string `json:"id"`
+			Result struct {
+				Action  string         `json:"action"`
+				Content map[string]any `json:"content"`
+			} `json:"result"`
+		}
+		tbFailIf(t, json.Unmarshal([]byte(strings.TrimSpace(out.String())), &resp) != nil, "invalid JSON reply: %s", out.String())
+		tbFailIf(t, resp.Result.Action != "accept", "action = %q, want accept", resp.Result.Action)
+		tbFailIf(t, resp.Result.Content["confirm"] != true, "confirm = %#v, want true", resp.Result.Content["confirm"])
+		tbFailIf(t, resp.Result.Content["count"] != float64(3), "count = %#v, want 3", resp.Result.Content["count"])
+		tbFailIf(t, resp.Result.Content["name"] != "pebble", "name = %#v, want pebble", resp.Result.Content["name"])
+	})
+
+	t.Run("routes url elicitation to OnQuestion", func(t *testing.T) {
+		t.Parallel()
+		var out nopWriteCloser
+		p := &codexAppProc{lineProc: &lineProc{stdin: &out, done: make(chan struct{})}}
+		p.setTurn(context.Background(), RunOptions{
+			Bot: config.BotConfig{ID: "cx-elicit-url"},
+			OnQuestion: func(_ context.Context, req QuestionRequest) (QuestionResponse, error) {
+				tbFailIf(t, len(req.Fields) != 1 || !strings.Contains(req.Fields[0].Description, "https://auth.example.com"), "unexpected url field: %+v", req.Fields)
+				return QuestionResponse{Answers: map[string]any{"action": "accept"}}, nil
+			},
+		})
+		defer p.clearTurn()
+		p.handleServerRequest(rpcMessage{
+			ID:     json.RawMessage(`"elicit-url"`),
+			Method: "mcpServer/elicitation/request",
+			Params: json.RawMessage(`{"serverName":"oauth-mcp","threadId":"th-1","mode":"url","elicitationId":"e1","message":"Sign in","url":"https://auth.example.com/login"}`),
+		})
+		got := out.String()
+		tbFailIf(t, !strings.Contains(got, `"action":"accept"`) || !strings.Contains(got, `"content":null`), "expected url accept with null content, got: %s", got)
+	})
+}
+

@@ -518,3 +518,25 @@ done
 	tbFailIf(t, !strings.Contains(string(inRaw), "transient interruption"), "expected transient interruption guidance in stdin log:\n%s", inRaw)
 }
 
+func TestClaudeModelsAndDisplayNames(t *testing.T) {
+	t.Parallel()
+	h := NewClaudeHarness()
+	models, err := h.Models(context.Background())
+	tbFailIf(t, err != nil, "Models() error: %v", err)
+	wantModels := []string{"sonnet", "opus", "haiku", "fable"}
+	tbFailIf(t, len(models) != len(wantModels), "Models() = %v, want %v", models, wantModels)
+	for i, w := range wantModels {
+		tbFailIf(t, models[i] != w, "Models()[%d] = %q, want %q", i, models[i], w)
+	}
+	names := h.ModelDisplayNames(context.Background())
+	for id, want := range map[string]string{
+		"sonnet": "Claude Sonnet",
+		"opus":   "Claude Opus",
+		"haiku":  "Claude Haiku",
+		"fable":  "Claude Fable",
+	} {
+		tbFailIf(t, names[id] != want, "ModelDisplayNames[%q] = %q, want %q", id, names[id], want)
+	}
+}
+
+

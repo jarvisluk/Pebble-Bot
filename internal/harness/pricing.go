@@ -29,10 +29,11 @@ type pricingEntry struct {
 }
 
 // modelPricingTable holds 2026-12 official API rates (USD per 1M tokens)
-// covering all major models across Pebble Bot's 10 harnesses.
+// covering all major models across Pebble Bot's built-in harnesses.
 var modelPricingTable = map[string]ModelPricing{
 	// Anthropic
 	"claude-fable-5.2":  {InputPerMTok: 8, OutputPerMTok: 40, CacheReadPerMTok: 0.20, CacheWritePerMTok: 10},
+	"fable":             {InputPerMTok: 8, OutputPerMTok: 40, CacheReadPerMTok: 0.20, CacheWritePerMTok: 10},
 	"claude-mythos-5.2": {InputPerMTok: 8, OutputPerMTok: 40, CacheReadPerMTok: 0.20, CacheWritePerMTok: 10},
 	"claude-fable-5.1":  {InputPerMTok: 10, OutputPerMTok: 50, CacheReadPerMTok: 0.25, CacheWritePerMTok: 12.50},
 	"claude-mythos-5.1": {InputPerMTok: 10, OutputPerMTok: 50, CacheReadPerMTok: 0.25, CacheWritePerMTok: 12.50},
@@ -81,10 +82,12 @@ var modelPricingTable = map[string]ModelPricing{
 	"o3-mini":       {InputPerMTok: 1.10, OutputPerMTok: 4.40},
 
 	// Google Gemini
-	"gemini-4-carbon":       {InputPerMTok: 4, OutputPerMTok: 20, CacheReadPerMTok: 0.20},
-	"gemini-4-argon":        {InputPerMTok: 4, OutputPerMTok: 20, CacheReadPerMTok: 0.20},
-	"gemini-4-neon":         {InputPerMTok: 3, OutputPerMTok: 15, CacheReadPerMTok: 0.15},
-	"gemini-4-hydrogen":     {InputPerMTok: 1.50, OutputPerMTok: 7.50, CacheReadPerMTok: 0.075},
+	"gemini-4-carbon":              {InputPerMTok: 4, OutputPerMTok: 20, CacheReadPerMTok: 0.20},
+	"gemini-4-argon":               {InputPerMTok: 4, OutputPerMTok: 20, CacheReadPerMTok: 0.20},
+	"gemini-4-neon":                {InputPerMTok: 3, OutputPerMTok: 15, CacheReadPerMTok: 0.15},
+	"gemini-pro-orchestrator-neon": {InputPerMTok: 3, OutputPerMTok: 15, CacheReadPerMTok: 0.15},
+	"gemini-pro-orchestrator":      {InputPerMTok: 4, OutputPerMTok: 20, CacheReadPerMTok: 0.20},
+	"gemini-4-hydrogen":            {InputPerMTok: 1.50, OutputPerMTok: 7.50, CacheReadPerMTok: 0.075},
 	"gemini-3.8-flash":      {InputPerMTok: 0.75, OutputPerMTok: 3.75, CacheReadPerMTok: 0.075},
 	"gemini-3.7-flash":      {InputPerMTok: 0.75, OutputPerMTok: 3.75, CacheReadPerMTok: 0.075},
 	"gemini-3.6-flash":      {InputPerMTok: 0.75, OutputPerMTok: 3.75, CacheReadPerMTok: 0.075},
@@ -142,22 +145,34 @@ var modelPricingTable = map[string]ModelPricing{
 		InputPerMTok: 0.40, OutputPerMTok: 1.60,
 		LongContextThreshold: 256_000, LongInputPerMTok: 1.20, LongOutputPerMTok: 4.80,
 	},
+	"qwen3.5-plus": {
+		InputPerMTok: 0.40, OutputPerMTok: 1.60,
+		LongContextThreshold: 256_000, LongInputPerMTok: 1.20, LongOutputPerMTok: 4.80,
+	},
 	"qwen3-coder-plus": {
 		InputPerMTok: 0.40, OutputPerMTok: 1.60,
 		LongContextThreshold: 256_000, LongInputPerMTok: 1.20, LongOutputPerMTok: 4.80,
 	},
-	"qwen3.8-flash": {InputPerMTok: 0.15, OutputPerMTok: 0.47, CacheReadPerMTok: 0.016},
-	"qwen-plus":     {InputPerMTok: 0.40, OutputPerMTok: 1.20},
-	"qwen-turbo":    {InputPerMTok: 0.05, OutputPerMTok: 0.20},
+	"qwen3-coder-flash": {InputPerMTok: 0.15, OutputPerMTok: 0.47, CacheReadPerMTok: 0.016},
+	"qwen3.8-flash":     {InputPerMTok: 0.15, OutputPerMTok: 0.47, CacheReadPerMTok: 0.016},
+	"qwen3.6-flash":     {InputPerMTok: 0.15, OutputPerMTok: 0.47, CacheReadPerMTok: 0.016},
+	"qwen-plus":         {InputPerMTok: 0.40, OutputPerMTok: 1.20},
+	"qwen-turbo":        {InputPerMTok: 0.05, OutputPerMTok: 0.20},
 
 	// Tencent Hunyuan
 	"hunyuan-turbos": {InputPerMTok: 0.11, OutputPerMTok: 0.28},
 	"hunyuan-t1":     {InputPerMTok: 0.14, OutputPerMTok: 0.56},
 
-	// Other OpenCode / Pi models
-	"glm-5.3":       {InputPerMTok: 1.40, OutputPerMTok: 4.40},
-	"glm-5.3-flash": {InputPerMTok: 0.15, OutputPerMTok: 0.50},
-	"kimi-k2.7-code": {InputPerMTok: 0.95, OutputPerMTok: 4.00},
+	// MiniMax
+	"minimax-m2.7":           {InputPerMTok: 0.30, OutputPerMTok: 1.20, CacheReadPerMTok: 0.06, CacheWritePerMTok: 0.375},
+	"minimax-m2.5-highspeed": {InputPerMTok: 0.30, OutputPerMTok: 1.20, CacheReadPerMTok: 0.06, CacheWritePerMTok: 0.375},
+	"minimax-m2.5":           {InputPerMTok: 0.30, OutputPerMTok: 1.20, CacheReadPerMTok: 0.06, CacheWritePerMTok: 0.375},
+
+	// Other OpenCode / Pi / Kimi models
+	"glm-5.3":         {InputPerMTok: 1.40, OutputPerMTok: 4.40},
+	"glm-5.3-flash":   {InputPerMTok: 0.15, OutputPerMTok: 0.50},
+	"kimi-k2.7-code":  {InputPerMTok: 0.95, OutputPerMTok: 4.00},
+	"kimi-for-coding": {InputPerMTok: 0.95, OutputPerMTok: 4.00},
 }
 
 // sortedPricingPrefixes stores canonical model keys sorted by length descending

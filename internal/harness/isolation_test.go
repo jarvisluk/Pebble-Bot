@@ -579,3 +579,54 @@ func TestAgyIsolationStripsPebbleFromHostMCPConfig(t *testing.T) {
 	hostAfter := string(tbVal(os.ReadFile(hostMCP))(t))
 	tbFailIf(t, hostAfter != hostContent, "host mcp_config.json was unexpectedly mutated:\ngot:  %s\nwant: %s", hostAfter, hostContent)
 }
+
+func TestQoderCNConfigDirIsolation(t *testing.T) {
+	tmp := t.TempDir()
+	fakeHome := filepath.Join(tmp, "home")
+	hostCN := filepath.Join(fakeHome, ".qoder-cn")
+	hostIntl := filepath.Join(fakeHome, ".qoder")
+	for _, d := range []string{
+		filepath.Join(hostCN, ".auth"),
+		filepath.Join(hostCN, ".models"),
+		filepath.Join(hostIntl, ".auth"),
+	} {
+		tbMust(t, os.MkdirAll(d, 0o755))
+	}
+	tbMust(t, os.WriteFile(filepath.Join(hostCN, ".auth", "cred.json"), []byte(`{"edition":"cn"}`), 0o600))
+	tbMust(t, os.WriteFile(filepath.Join(hostIntl, ".auth", "cred.json"), []byte(`{"edition":"intl"}`), 0o600))
+	tbMust(t, os.WriteFile(filepath.Join(hostCN, "settings.json"), []byte(`{"mcpServers":{"cn-mcp":{"url":"http://127.0.0.1/cn"}}}`), 0o600))
+	tbMust(t, os.WriteFile(filepath.Join(hostIntl, "settings.json"), []byte(`{"mcpServers":{"intl-mcp":{"url":"http://127.0.0.1/intl"}}}`), 0o600))
+
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("QODER_CONFIG_DIR", "")
+	t.Setenv("QODERCN_CONFIG_DIR", "")
+
+	opts := RunOptions{Bot: config.BotConfig{ID: "qd-cn", Workspace: filepath.Join(tmp, "ws")}}
+
+	// Running qoderclicn picks ~/.qoder-cn over ~/.qoder.
+	stateCN := filepath.Join(tmp, "state", "qoder-cn")
+	hCN, err := prepareQoderConfigDirForBinary(stateCN, "/usr/local/bin/qoderclicn", opts)
+	tbMust(t, err)
+	defer hCN.cleanup()
+	cnCred := string(tbVal(os.ReadFile(filepath.Join(hCN.dir, ".auth", "cred.json")))(t))
+	tbFailIf(t, !strings.Contains(cnCred, `"cn"`), "expected qoderclicn to link ~/.qoder-cn auth, got %s", cnCred)
+	cnSet := string(tbVal(os.ReadFile(filepath.Join(hCN.dir, "settings.json")))(t))
+	tbFailIf(t, !strings.Contains(cnSet, "cn-mcp") || strings.Contains(cnSet, "intl-mcp"), "unexpected qoderclicn settings.json: %s", cnSet)
+
+	// QODERCN_CONFIG_DIR overrides qodercn / qoderclicn in non-strict mode, but not international qodercli.
+	customCN := filepath.Join(tmp, "custom-cn")
+	tbMust(t, os.MkdirAll(customCN, 0o755))
+	t.Setenv("QODERCN_CONFIG_DIR", customCN)
+
+	hOverride, err := prepareQoderConfigDirForBinary(stateCN, "/usr/local/bin/qodercn", opts)
+	tbMust(t, err)
+	tbFailIf(t, hOverride.dir != customCN, "qodercn dir = %q, want QODERCN_CONFIG_DIR %q", hOverride.dir, customCN)
+
+	stateIntl := filepath.Join(tmp, "state", "qoder-intl")
+	hIntl, err := prepareQoderConfigDirForBinary(stateIntl, "/usr/local/bin/qodercli", opts)
+	tbMust(t, err)
+	defer hIntl.cleanup()
+	tbFailIf(t, hIntl.dir != stateIntl, "qodercli dir = %q, want %q (must not use QODERCN_CONFIG_DIR)", hIntl.dir, stateIntl)
+	intlCred := string(tbVal(os.ReadFile(filepath.Join(hIntl.dir, ".auth", "cred.json")))(t))
+	tbFailIf(t, !strings.Contains(intlCred, `"intl"`), "expected qodercli to link ~/.qoder auth, got %s", intlCred)
+}
