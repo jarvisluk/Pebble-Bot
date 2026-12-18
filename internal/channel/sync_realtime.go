@@ -18,16 +18,16 @@ import (
 const (
 	defaultFastPeerSyncDebounce     = 6 * time.Millisecond
 	defaultPortableTrailingCooldown = 2 * time.Millisecond
-	fastPeerSyncTimeout             = 10 * time.Second
+	fastPeerSyncTimeout             = 20 * time.Second
 	fastPeerSyncFlushTimeout        = 1500 * time.Millisecond
 	fastPeerSyncPostFlushTimeout    = 300 * time.Millisecond
-	fastPeerSyncMeshTimeout         = 4 * time.Second
+	fastPeerSyncMeshTimeout         = 8 * time.Second
 	fastPeerSyncMaxTrailingPasses   = 3
 	fastPeerSyncMaxConcurrency      = 8
 	fastPeerSyncBaseCooldown        = 2 * time.Second
 	fastPeerSyncMaxCooldown         = 20 * time.Second
 	fastPeerSyncFailureThreshold    = 4
-	inlineSyncedMsgLimit            = 20
+	inlineSyncedMsgLimit            = 100
 )
 
 type fastPeerSyncTask struct {
@@ -523,6 +523,9 @@ func (s *HTTPServer) deliverFastPeerSyncTask(pctx context.Context, _ string, tas
 
 			for pass := 0; pass <= fastPeerSyncMaxTrailingPasses; pass++ {
 				if pctx.Err() != nil {
+					if pass > 0 {
+						s.scheduleFastPeerSync("messages", "")
+					}
 					break
 				}
 				genBefore := evLog.LocalAppendGen()
@@ -530,6 +533,9 @@ func (s *HTTPServer) deliverFastPeerSyncTask(pctx context.Context, _ string, tas
 				_, err := s.syncPeerViaMesh(meshCtx, peer.ID, peerMeshID)
 				meshCancel()
 				if err != nil {
+					if pass > 0 {
+						s.scheduleFastPeerSync("messages", "")
+					}
 					break
 				}
 				meshSynced = true

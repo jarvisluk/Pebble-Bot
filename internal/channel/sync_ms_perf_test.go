@@ -448,3 +448,123 @@ func TestSyncManifestPrewarmAndConcurrentInvalidation(t *testing.T) {
 		t.Fatal("expected new ETag after PUT invalidation")
 	}
 }
+
+func TestBroadcastSyncedMessagesEmitsIndividualSSEForWANBurst(t *testing.T) {
+	t.Parallel()
+
+	raw := `{
+  "primaryBotId": "alpha",
+  "bots": [{"id": "alpha", "name": "Alpha", "workspace": "./workspaces/alpha", "harness": "opencode"}],
+  "sync": {"autoSync": true}
+}`
+	h, srv, _ := setupRealtimeSyncNode(t, "node-wan-burst-sse", raw)
+	tbMust(t, h.StartMesh())
+	evLog := h.EventLog()
+	if evLog == nil {
+		t.Fatal("expected eventlog to be initialized")
+	}
+
+	// Pre-insert 20 messages in SQLite (simulating an earlier partial HTTP delta).
+	baseTS := time.Now().UTC().Add(-time.Minute)
+	for i := 0; i < 20; i++ {
+		_, err := h.Store().AppendMessage(state.ChatMessage{
+			ID:         fmt.Sprintf("wan-burst-msg-%03d", i),
+			BotID:      "alpha",
+			Role:       "assistant",
+			Text:       fmt.Sprintf("pre-existing-%02d", i),
+			OriginHost: "peer-wan",
+			CreatedAt:  baseTS.Add(time.Duration(i) * time.Millisecond).Format(time.RFC3339Nano),
+		})
+		tbMust(t, err)
+	}
+
+	// Build 40 eventlog events (20 pre-existing + 20 new), matching a 30+10 WAN burst.
+	batch40 := make([]eventlog.Event, 0, 40)
+	for i := 0; i < 40; i++ {
+		payload, err := json.Marshal(state.ChatMessage{
+			ID:         fmt.Sprintf("wan-burst-msg-%03d", i),
+			BotID:      "alpha",
+			Role:       "assistant",
+			Text:       fmt.Sprintf("burst-seq-%02d", i),
+			OriginHost: "peer-wan",
+			CreatedAt:  baseTS.Add(time.Duration(i) * time.Millisecond).Format(time.RFC3339Nano),
+		})
+		tbMust(t, err)
+		ev, err := evLog.AppendLocal(context.Background(), "messages:alpha", state.EventKindMsgAppended, payload)
+		tbMust(t, err)
+		batch40 = append(batch40, ev)
+	}
+
+	subID, evCh := h.Subscribe()
+	defer h.Unsubscribe(subID)
+
+	var remotePeer mesh.PeerID
+	remotePeer[0] = 0x77
+	res, err := srv.replayMeshEventLog(context.Background(), remotePeer, eventlog.ReconcileStats{
+		Received:       len(batch40),
+		ReceivedEvents: batch40,
+		Passive:        true,
+	})
+	tbMust(t, err)
+	if res.ReplayedMessages != 20 {
+		t.Fatalf("expected 20 newly imported messages, got %d", res.ReplayedMessages)
+	}
+
+	seenIDs := make(map[string]bool, 20)
+	deadline := time.After(3 * time.Second)
+	for len(seenIDs) < 20 {
+		select {
+		case ev := <-evCh:
+			if ev.Type == "sync_merged" {
+				t.Fatalf("expected individual message SSE events for 40-row/20-new WAN burst, got sync_merged: %+v", ev.Payload)
+			}
+			if ev.Type == "message" {
+				if msg, ok := ev.Payload.(state.ChatMessage); ok {
+					seenIDs[msg.ID] = true
+				}
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for 20 individual message SSE events; got %d", len(seenIDs))
+		}
+	}
+
+	// Bulk historical import (>128 rows) must still collapse into sync_merged.
+	bulk := make([]eventlog.Event, 0, 135)
+	for i := 0; i < 135; i++ {
+		payload, err := json.Marshal(state.ChatMessage{
+			ID:         fmt.Sprintf("wan-bulk-msg-%03d", i),
+			BotID:      "alpha",
+			Role:       "assistant",
+			Text:       fmt.Sprintf("bulk-%03d", i),
+			OriginHost: "peer-wan",
+			CreatedAt:  baseTS.Add(time.Duration(1000+i) * time.Millisecond).Format(time.RFC3339Nano),
+		})
+		tbMust(t, err)
+		ev, err := evLog.AppendLocal(context.Background(), "messages:alpha", state.EventKindMsgAppended, payload)
+		tbMust(t, err)
+		bulk = append(bulk, ev)
+	}
+
+	bulkRes, err := srv.replayMeshEventLog(context.Background(), remotePeer, eventlog.ReconcileStats{
+		Received:       len(bulk),
+		ReceivedEvents: bulk,
+		Passive:        true,
+	})
+	tbMust(t, err)
+	if bulkRes.ReplayedMessages != 135 {
+		t.Fatalf("expected 135 bulk imported messages, got %d", bulkRes.ReplayedMessages)
+	}
+
+	gotMerged := false
+	deadline2 := time.After(3 * time.Second)
+	for !gotMerged {
+		select {
+		case ev := <-evCh:
+			if ev.Type == "sync_merged" {
+				gotMerged = true
+			}
+		case <-deadline2:
+			t.Fatal("timed out waiting for sync_merged on 135-message bulk import")
+		}
+	}
+}

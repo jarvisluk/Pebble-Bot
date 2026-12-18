@@ -406,7 +406,8 @@ func (s *Store) ImportMessagesDetailed(rows []SyncMessageRow) (ImportMessagesRes
 		return out, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	trackDetailed := len(rows) <= 32
+	const maxDetailedImportRows = 128
+	trackDetailed := len(rows) <= maxDetailedImportRows
 	existingUIDs := make(map[string]struct{})
 	if trackDetailed {
 		validUIDs := make([]any, 0, len(rows))
