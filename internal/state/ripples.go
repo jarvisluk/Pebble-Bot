@@ -115,13 +115,20 @@ func (s *Store) CreateRipple(r Ripple) (Ripple, error) {
 	zzIf(strings.TrimSpace(r.CreatedAt) == "", func() { r.CreatedAt = now })
 	zzIf(strings.TrimSpace(r.UpdatedAt) == "", func() { r.UpdatedAt = now })
 	r.TotalCostUSD = roundCost(r.TotalCostUSD)
-	_, err := s.db.Exec(
-		`
+	var err error
+	if s.stmtCreateRipple != nil {
+		_, err = s.stmtCreateRipple.Exec(
+			r.ID, r.BotID, r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID, r.RepoRoot, r.TargetBranch, r.TargetWorktreePath, r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.CreatedAt, r.UpdatedAt, r.FinishedAt,
+		)
+	} else {
+		_, err = s.db.Exec(
+			`
 		INSERT INTO ripples(`+rippleSelectCols+`)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`,
-		r.ID, r.BotID, r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID, r.RepoRoot, r.TargetBranch, r.TargetWorktreePath, r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.CreatedAt, r.UpdatedAt, r.FinishedAt,
-	)
+			r.ID, r.BotID, r.Title, r.Goal, r.Status, r.Workdir, r.DeviceID, r.ProjectID, r.WorkspaceID, r.RepoRoot, r.TargetBranch, r.TargetWorktreePath, r.SetupCmd, r.CoordinatorReadSeq, r.MaxTurns, r.TotalTurns, r.TotalCostUSD, r.StallTimeoutSec, r.CreatedAt, r.UpdatedAt, r.FinishedAt,
+		)
+	}
 	if err == nil {
 		s.rippleByIDCache.bump()
 	}

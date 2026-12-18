@@ -403,14 +403,22 @@ func (s *Store) MarkDeliveriesDead(targetKind, targetID string) (int64, error) {
 		return 0, nil
 	}
 	now := formatFixedUTC(time.Now())
-	res, err := s.db.Exec(
-		`
+	var (
+		res sql.Result
+		err error
+	)
+	if s.stmtMarkDeliveriesDead != nil {
+		res, err = s.stmtMarkDeliveriesDead.Exec(now, targetKind, targetID)
+	} else {
+		res, err = s.db.Exec(
+			`
 		UPDATE agent_deliveries
 		SET status = 'dead', updated_at = ?
 		WHERE target_kind = ? AND target_id = ? AND status IN ('pending', 'in_flight')
 	`,
-		now, targetKind, targetID,
-	)
+			now, targetKind, targetID,
+		)
+	}
 	if err != nil {
 		return 0, err
 	}

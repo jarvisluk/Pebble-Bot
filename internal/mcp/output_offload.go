@@ -3,10 +3,13 @@ package mcp
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -16,6 +19,19 @@ const (
 	offloadPreviewHeadBytes      = 1800
 	offloadPreviewTailBytes      = 1200
 )
+
+var offloadDirCache sync.Map // map[string]struct{}
+
+func ensureOffloadDir(outDir string) error {
+	if _, ok := offloadDirCache.Load(outDir); ok {
+		return nil
+	}
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return err
+	}
+	offloadDirCache.Store(outDir, struct{}{})
+	return nil
+}
 
 func isHeavyOutputTool(toolName string) bool {
 	switch toolName {
@@ -34,6 +50,36 @@ func isHeavyOutputTool(toolName string) bool {
 	}
 }
 
+func formatOffloadFileName(safeTool string, now time.Time, randHex string) string {
+	var buf [128]byte
+	b := append(buf[:0], safeTool...)
+	b = append(b, '_')
+	b = now.UTC().AppendFormat(b, "20060102T150405Z")
+	b = append(b, '_')
+	b = append(b, randHex...)
+	b = append(b, ".txt"...)
+	return string(b)
+}
+
+func buildOffloadPreview(head string, truncated int, finalPath, tail string) string {
+	const (
+		midPrefix = "\n\n... [truncated "
+		midInfix  = " bytes; full output saved to "
+		midSuffix = "] ...\n\n"
+	)
+	var b strings.Builder
+	b.Grow(len(head) + len(midPrefix) + 12 + len(midInfix) + len(finalPath) + len(midSuffix) + len(tail))
+	b.WriteString(head)
+	b.WriteString(midPrefix)
+	var numBuf [20]byte
+	b.Write(strconv.AppendInt(numBuf[:0], int64(truncated), 10))
+	b.WriteString(midInfix)
+	b.WriteString(finalPath)
+	b.WriteString(midSuffix)
+	b.WriteString(tail)
+	return b.String()
+}
+
 func maybeOffloadToolOutput(toolName, output, workspaceDir string, thresholdBytes int) string {
 	if !isHeavyOutputTool(toolName) {
 		return output
@@ -50,16 +96,26 @@ func maybeOffloadToolOutput(toolName, output, workspaceDir string, thresholdByte
 	}
 
 	outDir := filepath.Join(ws, ".pebble", "tool-outputs")
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
+	if err := ensureOffloadDir(outDir); err != nil {
 		return output
 	}
 
 	safeTool := sanitizeOffloadToolName(toolName)
-	fileName := fmt.Sprintf("%s_%s_%s.txt", safeTool, time.Now().UTC().Format("20060102T150405Z"), shortOffloadRand())
+	fileName := formatOffloadFileName(safeTool, time.Now(), shortOffloadRand())
 	finalPath := filepath.Join(outDir, fileName)
 
-	if err := writeFileAtomic(outDir, finalPath, []byte(output)); err != nil {
-		return output
+	if err := writeFileAtomicString(outDir, finalPath, output); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			offloadDirCache.Delete(outDir)
+			if mkErr := ensureOffloadDir(outDir); mkErr != nil {
+				return output
+			}
+			if err = writeFileAtomicString(outDir, finalPath, output); err != nil {
+				return output
+			}
+		} else {
+			return output
+		}
 	}
 
 	headCap := offloadPreviewHeadBytes
@@ -75,7 +131,7 @@ func maybeOffloadToolOutput(toolName, output, workspaceDir string, thresholdByte
 		return output
 	}
 
-	return fmt.Sprintf("%s\n\n... [truncated %d bytes; full output saved to %s] ...\n\n%s", head, truncated, finalPath, tail)
+	return buildOffloadPreview(head, truncated, finalPath, tail)
 }
 
 func sanitizeOffloadToolName(name string) string {
@@ -111,10 +167,12 @@ func shortOffloadRand() string {
 	if _, err := rand.Read(buf[:]); err != nil {
 		return fmt.Sprintf("%08x", time.Now().UnixNano()&0xffffffff)
 	}
-	return hex.EncodeToString(buf[:])
+	var out [8]byte
+	hex.Encode(out[:], buf[:])
+	return string(out[:])
 }
 
-func writeFileAtomic(dir, finalPath string, data []byte) error {
+func writeFileAtomicString(dir, finalPath, data string) error {
 	tmpFile, err := os.CreateTemp(dir, ".offload-*.tmp")
 	if err != nil {
 		return err
@@ -124,7 +182,7 @@ func writeFileAtomic(dir, finalPath string, data []byte) error {
 		_ = tmpFile.Close()
 		_ = os.Remove(tmpPath)
 	}
-	if _, err := tmpFile.Write(data); err != nil {
+	if _, err := tmpFile.WriteString(data); err != nil {
 		cleanup()
 		return err
 	}

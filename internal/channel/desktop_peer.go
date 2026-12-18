@@ -1128,6 +1128,99 @@ func (s *HTTPServer) callPeerDesktopJSON(ctx context.Context, hostID, method, en
 	}
 	return nil
 }
+
+// callPeerDesktopFrameRaw fetches a peer desktop frame as raw image/jpeg via
+// ?raw=1, avoiding Base64 encoding on the peer, 33% wire overhead, JSON
+// unmarshaling, and Base64 decoding on the local host. Falls back transparently
+// if an older peer returns application/json.
+func (s *HTTPServer) callPeerDesktopFrameRaw(ctx context.Context, hostID, slot, winID string, maxDim, quality int) (*cachedDesktopFrame, error) {
+	peer, ok := s.findPeerHost(hostID)
+	if !ok {
+		return nil, fmt.Errorf("peer host %q not configured", hostID)
+	}
+	cli, base, tok, cleanup, err := s.dialPeerHTTP(ctx, peer, 8*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+	var qb strings.Builder
+	qb.Grow(64)
+	qb.WriteString(base)
+	qb.WriteString("/api/peer/desktop/frame?raw=1")
+	if slot != "" {
+		qb.WriteString("&slot=")
+		qb.WriteString(url.QueryEscape(slot))
+	}
+	if winID != "" {
+		qb.WriteString("&windowId=")
+		qb.WriteString(url.QueryEscape(winID))
+	}
+	if maxDim > 0 {
+		qb.WriteString("&maxDim=")
+		qb.WriteString(strconv.Itoa(maxDim))
+	}
+	if quality > 0 {
+		qb.WriteString("&quality=")
+		qb.WriteString(strconv.Itoa(quality))
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, qb.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set(protocol.HeaderProtocol, currentProtocolHeaderVal)
+	req.Header.Set(protocol.HeaderVersion, protocol.AppVersion)
+	req.Header.Set("Accept", "image/jpeg")
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	buf := peerJSONBodyBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	if resp.ContentLength > 0 && resp.ContentLength <= 8<<20 {
+		buf.Grow(int(resp.ContentLength))
+	}
+	_, rerr := io.Copy(buf, io.LimitReader(resp.Body, 8<<20))
+	raw := buf.Bytes()
+	defer func() {
+		if buf.Cap() <= maxPooledPeerJSONBufCap {
+			buf.Reset()
+			peerJSONBodyBufPool.Put(buf)
+		}
+	}()
+	if rerr != nil {
+		return nil, rerr
+	}
+	if resp.StatusCode >= 400 {
+		var errPayload struct {
+			Error string `json:"error"`
+			Code  string `json:"code"`
+		}
+		_ = json.Unmarshal(raw, &errPayload)
+		return nil, &peerHTTPError{Status: resp.StatusCode, Code: errPayload.Code, Msg: strings.TrimSpace(errPayload.Error)}
+	}
+	now := time.Now().UnixNano()
+	if containsASCIIFold(resp.Header.Get("Content-Type"), "image/jpeg") {
+		jpegCopy := make([]byte, len(raw))
+		copy(jpegCopy, raw)
+		frame := newCachedDesktopFrameFromRawJPEG(jpegCopy, now)
+		if w, err := strconv.Atoi(resp.Header.Get("X-Frame-Width")); err == nil && w > 0 {
+			frame.result.ImageWidth = w
+		}
+		if h, err := strconv.Atoi(resp.Header.Get("X-Frame-Height")); err == nil && h > 0 {
+			frame.result.ImageHeight = h
+		}
+		return frame, nil
+	}
+	var fr desktop.FrameResult
+	if err := json.Unmarshal(raw, &fr); err != nil {
+		return nil, err
+	}
+	return newCachedDesktopFrameFromResult(fr, now), nil
+}
 func (s *HTTPServer) fetchPeerGridThumb(ctx context.Context, hostID, slot string, maxDim, quality int, ifNoneMatchHash string) (jpegBytes []byte, hash string, stateStr string, unchanged bool, err error) {
 	q := url.Values{}
 	zzIf(slot != "", func() { q.Set("slot", slot) })

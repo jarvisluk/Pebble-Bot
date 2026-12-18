@@ -62,17 +62,18 @@ func (s *Store) UpsertInFlightRun(r InFlightRun) error {
 	r.Status = cmp.Or(r.Status, InFlightStatusRunning)
 	zzIf(strings.TrimSpace(r.AttachmentsJSON) == "", func() { r.AttachmentsJSON = "[]" })
 	zzIf(strings.TrimSpace(r.MetaJSON) == "", func() { r.MetaJSON = "{}" })
-	toolsJSON := "[]"
-	if len(r.Tools) > 0 {
-		if b, err := json.Marshal(r.Tools); err == nil {
-			toolsJSON = string(b)
-		}
-	}
+	toolsJSON := encodeStringSliceJSONFast(r.Tools)
 	now := formatFixedUTC(time.Now())
 	zzIf(strings.TrimSpace(r.CreatedAt) == "", func() { r.CreatedAt = now })
 	r.UpdatedAt = now
 	r.PartialText = truncateUTF8Tail(r.PartialText, maxInFlightPartialTextBytes)
 	detached := zzPick(r.RunnerDetached, 1, 0)
+	if s.stmtUpsertInFlightRun != nil {
+		_, err := s.stmtUpsertInFlightRun.Exec(
+			r.RunID, r.OwnerKind, r.OwnerID, r.BotID, r.SessionID, r.RuntimeSessionID, r.Harness, r.Model, r.TurnNum, r.DispatchSeq, r.UserMsgID, r.Prompt, r.DisplayText, r.Source, r.FromBotID, r.Hop, r.AttachmentsJSON, r.StageJSON, r.MetaJSON, detached, r.LastSeq, r.PartialText, toolsJSON, r.RecoveryCount, r.Status, r.Error, r.CreatedAt, r.UpdatedAt,
+		)
+		return err
+	}
 	_, err := s.db.Exec(
 		`
 		INSERT INTO inflight_runs (
@@ -114,6 +115,37 @@ func (s *Store) UpsertInFlightRun(r InFlightRun) error {
 	)
 	return err
 }
+func encodeStringSliceJSONFast(ss []string) string {
+	if len(ss) == 0 {
+		return "[]"
+	}
+	total := 2 + (len(ss)-1) + 2*len(ss)
+	for _, s := range ss {
+		total += len(s)
+		for i := 0; i < len(s); i++ {
+			c := s[i]
+			if c < 0x20 || c >= 0x7f || c == '"' || c == '\\' || c == '<' || c == '>' || c == '&' {
+				if b, err := json.Marshal(ss); err == nil {
+					return string(b)
+				}
+				return "[]"
+			}
+		}
+	}
+	var b strings.Builder
+	b.Grow(total)
+	b.WriteByte('[')
+	for i, s := range ss {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteByte('"')
+		b.WriteString(s)
+		b.WriteByte('"')
+	}
+	b.WriteByte(']')
+	return b.String()
+}
 func (s *Store) UpdateInFlightRunProgress(runID string, lastSeq int64, runtimeSessionID, partialText string, tools []string) error {
 	if s == nil || s.db == nil {
 		return nil
@@ -121,12 +153,7 @@ func (s *Store) UpdateInFlightRunProgress(runID string, lastSeq int64, runtimeSe
 	if runID = strings.TrimSpace(runID); runID == "" {
 		return nil
 	}
-	toolsJSON := "[]"
-	if len(tools) > 0 {
-		if b, err := json.Marshal(tools); err == nil {
-			toolsJSON = string(b)
-		}
-	}
+	toolsJSON := encodeStringSliceJSONFast(tools)
 	partialText = truncateUTF8Tail(partialText, maxInFlightPartialTextBytes)
 	now := formatFixedUTC(time.Now())
 	rtSID := strings.TrimSpace(runtimeSessionID)
@@ -156,8 +183,12 @@ func (s *Store) IncrementInFlightRunRecovery(runID string) (int, error) {
 		return 0, nil
 	}
 	now := formatFixedUTC(time.Now())
-	if _, err := s.db.Exec(
-		`
+	var err error
+	if s.stmtIncrementInFlightRunRecovery != nil {
+		_, err = s.stmtIncrementInFlightRunRecovery.Exec(now, runID)
+	} else {
+		_, err = s.db.Exec(
+			`
 		UPDATE inflight_runs
 		SET recovery_count = recovery_count + 1,
 		    runner_detached = 0,
@@ -165,12 +196,19 @@ func (s *Store) IncrementInFlightRunRecovery(runID string) (int, error) {
 		    updated_at = ?
 		WHERE run_id = ?
 	`,
-		now, runID,
-	); err != nil {
+			now, runID,
+		)
+	}
+	if err != nil {
 		return 0, err
 	}
 	var count int
-	if err := s.db.QueryRow(`SELECT recovery_count FROM inflight_runs WHERE run_id = ?`, runID).Scan(&count); err != nil {
+	if s.stmtGetInFlightRunRecoveryCount != nil {
+		err = s.stmtGetInFlightRunRecoveryCount.QueryRow(runID).Scan(&count)
+	} else {
+		err = s.db.QueryRow(`SELECT recovery_count FROM inflight_runs WHERE run_id = ?`, runID).Scan(&count)
+	}
+	if err != nil {
 		return 0, err
 	}
 	return count, nil
@@ -182,12 +220,20 @@ func (s *Store) DeleteInFlightRun(runID string) error {
 	if runID = strings.TrimSpace(runID); runID == "" {
 		return nil
 	}
+	if s.stmtDeleteInFlightRun != nil {
+		_, err := s.stmtDeleteInFlightRun.Exec(runID)
+		return err
+	}
 	_, err := s.db.Exec(`DELETE FROM inflight_runs WHERE run_id = ?`, runID)
 	return err
 }
 func (s *Store) DeleteInFlightRunsByOwner(ownerKind, ownerID string) error {
 	if s == nil || s.db == nil {
 		return nil
+	}
+	if s.stmtDeleteInFlightRunsByOwner != nil {
+		_, err := s.stmtDeleteInFlightRunsByOwner.Exec(ownerKind, ownerID)
+		return err
 	}
 	_, err := s.db.Exec(`DELETE FROM inflight_runs WHERE owner_kind = ? AND owner_id = ?`, ownerKind, ownerID)
 	return err

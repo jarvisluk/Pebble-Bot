@@ -20,7 +20,7 @@ import (
 
 const (
 	desktopFrameCacheFreshTTL = 80 * time.Millisecond
-	desktopFrameCacheStaleTTL = 400 * time.Millisecond
+	desktopFrameCacheStaleTTL = 1200 * time.Millisecond
 	desktopFrameCacheMaxSize  = 64
 )
 
@@ -29,6 +29,7 @@ type desktopFrameCacheKey struct {
 	windowID string
 	maxDim   int
 	quality  int
+	rawOnly  bool
 }
 
 type cachedDesktopFrame struct {
@@ -37,10 +38,12 @@ type cachedDesktopFrame struct {
 
 	rawOnce sync.Once
 	rawJPEG []byte
+	rawETag string
 	rawErr  error
 
 	jsonOnce  sync.Once
 	jsonBytes []byte
+	jsonETag  string
 	jsonErr   error
 
 	refreshing atomic.Bool
@@ -58,16 +61,21 @@ func newCachedDesktopFrameFromRawJPEG(raw []byte, capturedAt int64) *cachedDeskt
 		capturedAt: capturedAt,
 		rawJPEG:    raw,
 	}
+	if capturedAt > 0 {
+		f.rawETag = formatFrameETag("dfr-", capturedAt, len(raw))
+	}
 	f.rawOnce.Do(func() {})
 	return f
 }
 
 func (f *cachedDesktopFrame) rawBytes() ([]byte, error) {
 	f.rawOnce.Do(func() {
-		if len(f.rawJPEG) > 0 || f.result.JPEGBase64 == "" {
-			return
+		if len(f.rawJPEG) == 0 && f.result.JPEGBase64 != "" {
+			f.rawJPEG, f.rawErr = base64.StdEncoding.DecodeString(f.result.JPEGBase64)
 		}
-		f.rawJPEG, f.rawErr = base64.StdEncoding.DecodeString(f.result.JPEGBase64)
+		if f.rawErr == nil && f.capturedAt > 0 && f.rawETag == "" {
+			f.rawETag = formatFrameETag("dfr-", f.capturedAt, len(f.rawJPEG))
+		}
 	})
 	return f.rawJPEG, f.rawErr
 }
@@ -159,6 +167,9 @@ func marshalFrameResultJSON(res desktop.FrameResult, rawJPEG []byte) ([]byte, er
 func (f *cachedDesktopFrame) jsonPayload() ([]byte, error) {
 	f.jsonOnce.Do(func() {
 		f.jsonBytes, f.jsonErr = marshalFrameResultJSON(f.result, f.rawJPEG)
+		if f.jsonErr == nil && f.capturedAt > 0 && f.jsonETag == "" {
+			f.jsonETag = formatFrameETag("dfj-", f.capturedAt, len(f.jsonBytes))
+		}
 	})
 	return f.jsonBytes, f.jsonErr
 }
@@ -208,6 +219,13 @@ func (c *desktopFrameCache) put(key desktopFrameCacheKey, entry *cachedDesktopFr
 		delete(c.entries, oldestKey)
 	}
 	c.entries[key] = entry
+}
+
+func (c *desktopFrameCache) hasUsable(key desktopFrameCacheKey, now int64) bool {
+	c.mu.RLock()
+	entry := c.entries[key]
+	c.mu.RUnlock()
+	return entry != nil && time.Duration(now-entry.capturedAt) <= desktopFrameCacheStaleTTL
 }
 
 func (c *desktopFrameCache) getOrFetch(
@@ -326,7 +344,10 @@ func writeDesktopFrameResponse(w http.ResponseWriter, r *http.Request, frame *ca
 		}
 		h := w.Header()
 		if frame.capturedAt > 0 {
-			etag := formatFrameETag("dfr-", frame.capturedAt, len(raw))
+			etag := frame.rawETag
+			if etag == "" {
+				etag = formatFrameETag("dfr-", frame.capturedAt, len(raw))
+			}
 			h.Set("ETag", etag)
 			if r != nil && etagMatches(r.Header.Get("If-None-Match"), etag) {
 				h.Set("Cache-Control", "no-store")
@@ -354,7 +375,10 @@ func writeDesktopFrameResponse(w http.ResponseWriter, r *http.Request, frame *ca
 	}
 	h := w.Header()
 	if frame.capturedAt > 0 {
-		etag := formatFrameETag("dfj-", frame.capturedAt, len(payload))
+		etag := frame.jsonETag
+		if etag == "" {
+			etag = formatFrameETag("dfj-", frame.capturedAt, len(payload))
+		}
 		h.Set("ETag", etag)
 		if r != nil && etagMatches(r.Header.Get("If-None-Match"), etag) {
 			h.Set("Cache-Control", "no-store")
@@ -418,18 +442,32 @@ func (s *HTTPServer) handleDesktopFrame(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if spec.IsPeerHost(selfHostID) {
-		frame, err := s.frameCache().getOrFetch(ctx, cacheKey, func(fctx context.Context) (*cachedDesktopFrame, error) {
-			q := url.Values{}
-			zzIf(spec.VirtualSlot != "", func() { q.Set("slot", spec.VirtualSlot) })
-			zzIf(winID != "", func() { q.Set("windowId", winID) })
-			zzIf(maxDim > 0, func() { q.Set("maxDim", strconv.Itoa(maxDim)) })
-			zzIf(quality > 0, func() { q.Set("quality", strconv.Itoa(quality)) })
-			var fr desktop.FrameResult
-			if err := s.callPeerDesktopJSON(fctx, spec.HostID, http.MethodGet, "/api/peer/desktop/frame?"+q.Encode(), nil, &fr); err != nil {
-				return nil, err
-			}
-			return newCachedDesktopFrameFromResult(fr, time.Now().UnixNano()), nil
-		})
+		fc := s.frameCache()
+		useRawPeer := wantsRawJPEG(r) && !fc.hasUsable(cacheKey, time.Now().UnixNano())
+		var (
+			frame *cachedDesktopFrame
+			err   error
+		)
+		if useRawPeer {
+			rawKey := cacheKey
+			rawKey.rawOnly = true
+			frame, err = fc.getOrFetch(ctx, rawKey, func(fctx context.Context) (*cachedDesktopFrame, error) {
+				return s.callPeerDesktopFrameRaw(fctx, spec.HostID, spec.VirtualSlot, winID, maxDim, quality)
+			})
+		} else {
+			frame, err = fc.getOrFetch(ctx, cacheKey, func(fctx context.Context) (*cachedDesktopFrame, error) {
+				q := url.Values{}
+				zzIf(spec.VirtualSlot != "", func() { q.Set("slot", spec.VirtualSlot) })
+				zzIf(winID != "", func() { q.Set("windowId", winID) })
+				zzIf(maxDim > 0, func() { q.Set("maxDim", strconv.Itoa(maxDim)) })
+				zzIf(quality > 0, func() { q.Set("quality", strconv.Itoa(quality)) })
+				var fr desktop.FrameResult
+				if err := s.callPeerDesktopJSON(fctx, spec.HostID, http.MethodGet, "/api/peer/desktop/frame?"+q.Encode(), nil, &fr); err != nil {
+					return nil, err
+				}
+				return newCachedDesktopFrameFromResult(fr, time.Now().UnixNano()), nil
+			})
+		}
 		if err != nil {
 			status, payload := http.StatusBadRequest, map[string]any{"error": err.Error()}
 			var pe *peerHTTPError

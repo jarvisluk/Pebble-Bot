@@ -240,6 +240,13 @@ type Store struct {
 	stmtInvalidateActiveSessionModelCtx           *sql.Stmt
 	stmtMarkRecentRotationRecalled                *sql.Stmt
 	stmtListPushDevices                           *sql.Stmt
+	stmtUpsertInFlightRun                         *sql.Stmt
+	stmtDeleteInFlightRun                         *sql.Stmt
+	stmtDeleteInFlightRunsByOwner                 *sql.Stmt
+	stmtIncrementInFlightRunRecovery              *sql.Stmt
+	stmtGetInFlightRunRecoveryCount               *sql.Stmt
+	stmtCreateRipple                              *sql.Stmt
+	stmtMarkDeliveriesDead                        *sql.Stmt
 	stageCardMu                                   sync.RWMutex
 	stageCardCache                                map[stageCardCacheKey]stageCardCacheEntry
 	interactiveMsgMu                              sync.RWMutex
@@ -809,6 +816,59 @@ func NewStore(filePath string) (*Store, error) {
 		)
 	`)
 	s.stmtListPushDevices, _ = s.reader().Prepare(`SELECT ` + pushDeviceSelectCols + ` FROM push_devices ORDER BY updated_at DESC`)
+	s.stmtUpsertInFlightRun, _ = db.Prepare(`
+		INSERT INTO inflight_runs (
+			run_id, owner_kind, owner_id, bot_id, session_id, runtime_session_id,
+			harness, model, turn_num, dispatch_seq, user_msg_id, prompt, display_text,
+			source, from_bot_id, hop, attachments_json, stage_json, meta_json,
+			runner_detached, last_seq, partial_text, tools_json, recovery_count,
+			status, error, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(run_id) DO UPDATE SET
+			owner_kind = excluded.owner_kind,
+			owner_id = excluded.owner_id,
+			bot_id = excluded.bot_id,
+			session_id = excluded.session_id,
+			runtime_session_id = excluded.runtime_session_id,
+			harness = excluded.harness,
+			model = excluded.model,
+			turn_num = excluded.turn_num,
+			dispatch_seq = excluded.dispatch_seq,
+			user_msg_id = excluded.user_msg_id,
+			prompt = excluded.prompt,
+			display_text = excluded.display_text,
+			source = excluded.source,
+			from_bot_id = excluded.from_bot_id,
+			hop = excluded.hop,
+			attachments_json = excluded.attachments_json,
+			stage_json = excluded.stage_json,
+			meta_json = excluded.meta_json,
+			runner_detached = excluded.runner_detached,
+			last_seq = excluded.last_seq,
+			partial_text = excluded.partial_text,
+			tools_json = excluded.tools_json,
+			recovery_count = excluded.recovery_count,
+			status = excluded.status,
+			error = excluded.error,
+			updated_at = excluded.updated_at
+	`)
+	s.stmtDeleteInFlightRun, _ = db.Prepare(`DELETE FROM inflight_runs WHERE run_id = ?`)
+	s.stmtDeleteInFlightRunsByOwner, _ = db.Prepare(`DELETE FROM inflight_runs WHERE owner_kind = ? AND owner_id = ?`)
+	s.stmtIncrementInFlightRunRecovery, _ = db.Prepare(`
+		UPDATE inflight_runs
+		SET recovery_count = recovery_count + 1,
+		    runner_detached = 0,
+		    last_seq = 0,
+		    updated_at = ?
+		WHERE run_id = ?
+	`)
+	s.stmtGetInFlightRunRecoveryCount, _ = db.Prepare(`SELECT recovery_count FROM inflight_runs WHERE run_id = ?`)
+	s.stmtCreateRipple, _ = db.Prepare(`INSERT INTO ripples(` + rippleSelectCols + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	s.stmtMarkDeliveriesDead, _ = db.Prepare(`
+		UPDATE agent_deliveries
+		SET status = 'dead', updated_at = ?
+		WHERE target_kind = ? AND target_id = ? AND status IN ('pending', 'in_flight')
+	`)
 	return s, nil
 }
 func (s *Store) reader() *sql.DB {
@@ -932,6 +992,13 @@ func (s *Store) Close() error {
 		s.stmtInvalidateActiveSessionModelCtx,
 		s.stmtMarkRecentRotationRecalled,
 		s.stmtListPushDevices,
+		s.stmtUpsertInFlightRun,
+		s.stmtDeleteInFlightRun,
+		s.stmtDeleteInFlightRunsByOwner,
+		s.stmtIncrementInFlightRunRecovery,
+		s.stmtGetInFlightRunRecoveryCount,
+		s.stmtCreateRipple,
+		s.stmtMarkDeliveriesDead,
 	} {
 		if stmt != nil {
 			_ = stmt.Close()

@@ -367,39 +367,64 @@ func (m *Manager) PeekDeltas(botID, taskID string, maxBytes int) (string, map[st
 	}
 	zzSet(maxBytes <= 0, &maxBytes, defaultContextMaxBytes)
 	m.mu.RLock()
-	var candidates []*Session
+	var (
+		single     *Session
+		candidates []*Session
+	)
 	for _, s := range m.sessions {
-		if s.botID == botID && s.taskID == taskID {
-			candidates = append(candidates, s)
+		if s.botID != botID || s.taskID != taskID || !s.unread.Load() {
+			continue
+		}
+		if single == nil && candidates == nil {
+			single = s
+		} else {
+			if candidates == nil {
+				candidates = []*Session{single, s}
+				single = nil
+			} else {
+				candidates = append(candidates, s)
+			}
 		}
 	}
 	m.mu.RUnlock()
-	if len(candidates) == 0 {
+	if single == nil && len(candidates) == 0 {
 		return "", nil
 	}
-	type deltaCand struct {
-		sess         *Session
-		lastActivity time.Time
+	if len(candidates) > 1 {
+		type deltaCand struct {
+			sess         *Session
+			lastActivity time.Time
+		}
+		cands := make([]deltaCand, len(candidates))
+		for i, s := range candidates {
+			cands[i] = deltaCand{sess: s, lastActivity: s.lastActivityTime()}
+		}
+		slices.SortFunc(cands, func(a, b deltaCand) int {
+			return a.lastActivity.Compare(b.lastActivity)
+		})
+		for i, c := range cands {
+			candidates[i] = c.sess
+		}
 	}
-	cands := make([]deltaCand, len(candidates))
-	for i, s := range candidates {
-		cands[i] = deltaCand{sess: s, lastActivity: s.lastActivityTime()}
-	}
-	slices.SortFunc(cands, func(a, b deltaCand) int {
-		return a.lastActivity.Compare(b.lastActivity)
-	})
-	cursors := make(map[string]int64, len(cands))
-	var out strings.Builder
-	sectionCount := 0
-	budget := maxBytes
-	for _, c := range cands {
-		s := c.sess
+	var (
+		cursors      map[string]int64
+		out          strings.Builder
+		sectionCount int
+		budget       = maxBytes
+	)
+	processSession := func(s *Session) {
 		delta, seq, trunc := s.peekUnreadDelta(defaultContextMaxLines, budget)
 		if delta == "" {
 			if seq > 0 {
+				if cursors == nil {
+					cursors = make(map[string]int64, 1)
+				}
 				cursors[s.id] = seq
 			}
-			continue
+			return
+		}
+		if cursors == nil {
+			cursors = make(map[string]int64, max(1, len(candidates)))
 		}
 		cursors[s.id] = seq
 		info := s.Info()
@@ -427,6 +452,13 @@ func (m *Manager) PeekDeltas(botID, taskID string, maxBytes int) (string, map[st
 		sectionCount++
 		budget -= len(delta)
 		budget = max(budget, 512)
+	}
+	if single != nil {
+		processSession(single)
+	} else {
+		for _, s := range candidates {
+			processSession(s)
+		}
 	}
 	if sectionCount == 0 {
 		return "", cursors
@@ -576,6 +608,7 @@ type Session struct {
 	closed                                            bool
 	replay, transcript                                byteRing
 	transcriptBase, transcriptEnd, lastSyncedSeq      int64
+	unread                                            atomic.Bool
 	subs                                              map[uint64]chan []byte
 	subCount                                          atomic.Int32
 	nextSubID                                         uint64
@@ -845,6 +878,9 @@ func (s *Session) peekUnreadDelta(maxLines, maxBytes int) (string, int64, bool) 
 func (s *Session) commitSyncedSeq(seq int64) {
 	s.mu.Lock()
 	zzSet(seq > s.lastSyncedSeq, &s.lastSyncedSeq, seq)
+	if s.lastSyncedSeq >= s.transcriptEnd {
+		s.unread.Store(false)
+	}
 	s.mu.Unlock()
 }
 func (s *Session) ConsumeHandback(selection string, maxLines, maxBytes int) (string, int, bool) {
@@ -855,6 +891,7 @@ func (s *Session) ConsumeHandback(selection string, maxLines, maxBytes int) (str
 		trimmed, trunc := TailLinesAndBytes(cleaned, maxLines, maxBytes)
 		s.mu.Lock()
 		s.lastSyncedSeq = s.transcriptEnd
+		s.unread.Store(false)
 		s.mu.Unlock()
 		return trimmed, countLines(trimmed), trunc
 	}
@@ -901,6 +938,9 @@ func (s *Session) appendOutput(data []byte) {
 	s.transcriptEnd += int64(len(data))
 	if excess > 0 {
 		s.transcriptBase += int64(excess)
+	}
+	if s.transcriptEnd > s.lastSyncedSeq {
+		s.unread.Store(true)
 	}
 	if len(s.subs) > 0 {
 		if chunk == nil {

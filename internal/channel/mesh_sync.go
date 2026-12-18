@@ -26,7 +26,16 @@ const (
 	metaKeyEventLogMsgHLC   = "eventlog_replay_msg_hlc"
 	metaKeyEventLogTaskHLC  = "eventlog_replay_task_hlc"
 	metaKeyEventLogMediaHLC = "eventlog_replay_media_hlc"
+
+	meshSyncFailCooldown     = 15 * time.Second
+	meshSyncFailCacheMaxSize = 256
+	meshSyncProbeTimeout     = 3 * time.Second
 )
+
+type meshSyncFailure struct {
+	errMsg string
+	at     time.Time
+}
 
 type peerMeshEndpoint struct {
 	PeerID mesh.PeerID
@@ -64,29 +73,51 @@ func formatHLCMeta(h eventlog.HLC) string {
 	if h.IsZero() {
 		return ""
 	}
-	return strconv.FormatInt(h.PhysicalMs, 10) + ":" + strconv.FormatUint(uint64(h.Logical), 10) + ":" + hex.EncodeToString(h.Peer[:])
+	var buf [128]byte
+	b := strconv.AppendInt(buf[:0], h.PhysicalMs, 10)
+	b = append(b, ':')
+	b = strconv.AppendUint(b, uint64(h.Logical), 10)
+	b = append(b, ':')
+	pos := len(b)
+	b = b[:pos+64]
+	hex.Encode(b[pos:], h.Peer[:])
+	return string(b)
 }
 func parseHLCMeta(raw string) (eventlog.HLC, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return eventlog.HLC{}, false
 	}
-	parts := strings.Split(s, ":")
-	if len(parts) < 2 || len(parts) > 3 {
+	c1 := strings.IndexByte(s, ':')
+	if c1 <= 0 {
 		return eventlog.HLC{}, false
 	}
-	ms, err := strconv.ParseInt(parts[0], 10, 64)
+	rest := s[c1+1:]
+	c2 := strings.IndexByte(rest, ':')
+	var seqStr, peerHex string
+	if c2 < 0 {
+		seqStr = rest
+	} else {
+		seqStr = rest[:c2]
+		peerHex = rest[c2+1:]
+		if strings.IndexByte(peerHex, ':') >= 0 {
+			return eventlog.HLC{}, false
+		}
+	}
+	ms, err := strconv.ParseInt(s[:c1], 10, 64)
 	if err != nil {
 		return eventlog.HLC{}, false
 	}
-	seq64, err := strconv.ParseUint(parts[1], 10, 32)
+	seq64, err := strconv.ParseUint(seqStr, 10, 32)
 	if err != nil {
 		return eventlog.HLC{}, false
 	}
 	var peer [32]byte
-	if len(parts) == 3 && len(parts[2]) == 64 {
-		if b, derr := hex.DecodeString(parts[2]); derr == nil && len(b) == 32 {
-			copy(peer[:], b)
+	if len(peerHex) == 64 {
+		var hexBuf [64]byte
+		copy(hexBuf[:], peerHex)
+		if n, derr := hex.Decode(peer[:], hexBuf[:]); derr != nil || n != 32 {
+			peer = [32]byte{}
 		}
 	}
 	return eventlog.HLC{PhysicalMs: ms, Logical: uint32(seq64), Peer: peer}, true
@@ -216,6 +247,7 @@ func (s *HTTPServer) recordDiscoveredPeerMesh(p config.SyncPeerConfig, rawPeerID
 		s.peerMeshEndpoints = make(map[string]peerMeshEndpoint)
 	}
 	s.peerMeshEndpoints[key] = peerMeshEndpoint{PeerID: pid, Addrs: addrs, TailcatAddr: tailcatAddr, Link: strings.TrimSpace(meshLink), UpdatedAt: time.Now().UTC()}
+	delete(s.meshSyncFailCache, pid)
 	pm := make(map[mesh.PeerID]struct{}, len(s.peerMeshEndpoints))
 	for _, ep := range s.peerMeshEndpoints {
 		if !ep.PeerID.IsZero() {
@@ -302,8 +334,101 @@ func (s *HTTPServer) resolvePeerMeshID(ctx context.Context, p config.SyncPeerCon
 	}
 	return mesh.ZeroPeerID, false
 }
+func (s *HTTPServer) recordMeshSyncFailure(peerID mesh.PeerID, errMsg string, now time.Time) {
+	if s == nil || peerID.IsZero() {
+		return
+	}
+	s.peerMeshMu.Lock()
+	if s.meshSyncFailCache == nil {
+		s.meshSyncFailCache = make(map[mesh.PeerID]meshSyncFailure)
+	} else if len(s.meshSyncFailCache) >= meshSyncFailCacheMaxSize {
+		for k, v := range s.meshSyncFailCache {
+			if now.Sub(v.at) >= meshSyncFailCooldown {
+				delete(s.meshSyncFailCache, k)
+			}
+		}
+		if len(s.meshSyncFailCache) >= meshSyncFailCacheMaxSize {
+			clear(s.meshSyncFailCache)
+		}
+	}
+	s.meshSyncFailCache[peerID] = meshSyncFailure{errMsg: errMsg, at: now}
+	s.peerMeshMu.Unlock()
+}
+func (s *HTTPServer) clearMeshSyncFailure(peerID mesh.PeerID) {
+	if s == nil || peerID.IsZero() {
+		return
+	}
+	s.peerMeshMu.Lock()
+	delete(s.meshSyncFailCache, peerID)
+	s.peerMeshMu.Unlock()
+}
+func (s *HTTPServer) cachedUnreachableMeshSync(peerID mesh.PeerID, hostID string, connected map[mesh.PeerID]struct{}, now time.Time) (MeshSyncPeerResult, bool) {
+	if s == nil || peerID.IsZero() {
+		return MeshSyncPeerResult{}, false
+	}
+	if _, isConn := connected[peerID]; isConn {
+		s.clearMeshSyncFailure(peerID)
+		return MeshSyncPeerResult{}, false
+	}
+	s.peerMeshMu.Lock()
+	f, ok := s.meshSyncFailCache[peerID]
+	if ok && now.Sub(f.at) >= meshSyncFailCooldown {
+		delete(s.meshSyncFailCache, peerID)
+		ok = false
+	}
+	s.peerMeshMu.Unlock()
+	if !ok {
+		return MeshSyncPeerResult{}, false
+	}
+	return MeshSyncPeerResult{
+		PeerID: peerID.String(),
+		HostID: strings.TrimSpace(hostID),
+		Error:  f.errMsg,
+	}, true
+}
+func (s *HTTPServer) resolvePeerMeshIDFast(p config.SyncPeerConfig) (mesh.PeerID, bool) {
+	if s == nil {
+		return mesh.ZeroPeerID, false
+	}
+	cleanURL, _ := tunnel.ExtractTokenFromLink(strings.TrimSpace(p.URL))
+	if cleanURL = strings.TrimRight(strings.TrimSpace(cleanURL), "/"); strings.HasPrefix(strings.ToLower(cleanURL), "mesh://") {
+		if parsed, err := tunnel.ParseMeshLinkFull(cleanURL); err == nil && parsed.Peer != nil && !parsed.Peer.IsZero() {
+			if s.hub != nil {
+				if mn := s.hub.MeshNode(); mn != nil {
+					if allAddrs := parsed.AllAddrs(); len(allAddrs) > 0 {
+						mn.AddPeerHint(*parsed.Peer, allAddrs...)
+					}
+					if parsed.TailcatAddr != "" {
+						mn.AddPeerUnderlay(*parsed.Peer, tunnel.TailcatUnderlayKind, parsed.TailcatAddr)
+					}
+				}
+			}
+			return *parsed.Peer, true
+		}
+	}
+	if key := strings.ToLower(strings.TrimSpace(p.ID)); key != "" {
+		s.peerMeshMu.Lock()
+		ep, ok := s.peerMeshEndpoints[key]
+		s.peerMeshMu.Unlock()
+		if ok && !ep.PeerID.IsZero() {
+			if s.hub != nil {
+				if mn := s.hub.MeshNode(); mn != nil {
+					if len(ep.Addrs) > 0 {
+						mn.AddPeer(ep.PeerID, ep.Addrs...)
+					}
+					if ep.TailcatAddr != "" {
+						mn.AddPeerUnderlay(ep.PeerID, tunnel.TailcatUnderlayKind, ep.TailcatAddr)
+					}
+				}
+			}
+			return ep.PeerID, true
+		}
+	}
+	return mesh.ZeroPeerID, false
+}
 func (s *HTTPServer) syncPeerViaMesh(ctx context.Context, hostID string, peerID mesh.PeerID) (MeshSyncPeerResult, error) {
-	res := MeshSyncPeerResult{PeerID: peerID.String(), HostID: strings.TrimSpace(hostID)}
+	trimmedHost := strings.TrimSpace(hostID)
+	res := MeshSyncPeerResult{PeerID: peerID.String(), HostID: trimmedHost}
 	if s == nil || s.hub == nil {
 		return res, errors.New("hub unavailable")
 	}
@@ -317,41 +442,56 @@ func (s *HTTPServer) syncPeerViaMesh(ctx context.Context, hostID string, peerID 
 	if peerID.IsZero() {
 		return res, mesh.ErrInvalidPeerID
 	}
-	s.peerMeshMu.Lock()
-	if s.activeMeshSync == nil {
-		s.activeMeshSync = make(map[mesh.PeerID]int)
+	out, err, _ := s.meshSyncSF.Do(ctx, peerID, func() (MeshSyncPeerResult, error) {
+		r := MeshSyncPeerResult{PeerID: peerID.String(), HostID: trimmedHost}
+		s.peerMeshMu.Lock()
+		if s.activeMeshSync == nil {
+			s.activeMeshSync = make(map[mesh.PeerID]int)
+		}
+		s.activeMeshSync[peerID]++
+		s.peerMeshMu.Unlock()
+		stats, serr := ms.SyncEventLog(ctx, peerID)
+		s.peerMeshMu.Lock()
+		if n := s.activeMeshSync[peerID]; n <= 1 {
+			delete(s.activeMeshSync, peerID)
+		} else {
+			s.activeMeshSync[peerID] = n - 1
+		}
+		s.peerMeshMu.Unlock()
+		if serr != nil {
+			r.Error = serr.Error()
+			s.recordMeshSyncFailure(peerID, serr.Error(), time.Now())
+			s.recordMeshSyncSnapshot([]MeshSyncPeerResult{r}, serr.Error())
+			return r, serr
+		}
+		s.clearMeshSyncFailure(peerID)
+		r.EventsSent = stats.Sent
+		r.EventsReceived = stats.Received
+		r.SkippedRanges = stats.SkippedRanges
+		r.Rounds = stats.Rounds
+		replayed, rerr := s.replayMeshEventLog(ctx, peerID, stats)
+		if rerr != nil {
+			r.Error = rerr.Error()
+			s.recordMeshSyncSnapshot([]MeshSyncPeerResult{r}, rerr.Error())
+			return r, rerr
+		}
+		r.ReplayedMessages = replayed.ReplayedMessages
+		r.ReplayedTaskEvents = replayed.ReplayedTaskEvents
+		r.MediaBlobsMaterialized = replayed.MediaBlobsMaterialized
+		r.MediaBlobsFetched = replayed.MediaBlobsFetched
+		s.recordMeshSyncSnapshot([]MeshSyncPeerResult{r}, "")
+		return r, nil
+	})
+	if out.PeerID == "" {
+		out.PeerID = peerID.String()
 	}
-	s.activeMeshSync[peerID]++
-	s.peerMeshMu.Unlock()
-	stats, err := ms.SyncEventLog(ctx, peerID)
-	s.peerMeshMu.Lock()
-	if n := s.activeMeshSync[peerID]; n <= 1 {
-		delete(s.activeMeshSync, peerID)
-	} else {
-		s.activeMeshSync[peerID] = n - 1
+	if out.HostID == "" {
+		out.HostID = trimmedHost
 	}
-	s.peerMeshMu.Unlock()
-	if err != nil {
-		res.Error = err.Error()
-		s.recordMeshSyncSnapshot([]MeshSyncPeerResult{res}, err.Error())
-		return res, err
+	if err != nil && out.Error == "" {
+		out.Error = err.Error()
 	}
-	res.EventsSent = stats.Sent
-	res.EventsReceived = stats.Received
-	res.SkippedRanges = stats.SkippedRanges
-	res.Rounds = stats.Rounds
-	replayed, err := s.replayMeshEventLog(ctx, peerID, stats)
-	if err != nil {
-		res.Error = err.Error()
-		s.recordMeshSyncSnapshot([]MeshSyncPeerResult{res}, err.Error())
-		return res, err
-	}
-	res.ReplayedMessages = replayed.ReplayedMessages
-	res.ReplayedTaskEvents = replayed.ReplayedTaskEvents
-	res.MediaBlobsMaterialized = replayed.MediaBlobsMaterialized
-	res.MediaBlobsFetched = replayed.MediaBlobsFetched
-	s.recordMeshSyncSnapshot([]MeshSyncPeerResult{res}, "")
-	return res, nil
+	return out, err
 }
 func (s *HTTPServer) replayMeshEventLog(ctx context.Context, peerID mesh.PeerID, stats eventlog.ReconcileStats) (MeshSyncPeerResult, error) {
 	var res MeshSyncPeerResult
@@ -693,10 +833,11 @@ func (s *HTTPServer) handleMeshSync(w http.ResponseWriter, r *http.Request) {
 			wg    sync.WaitGroup
 		)
 		for i, pid := range ordered {
+			hostID := connectedTargets[pid]
 			wg.Add(1)
-			go func(idx int, peerID mesh.PeerID, hostID string) {
+			go func(idx int, peerID mesh.PeerID, hID string) {
 				defer wg.Done()
-				res, err := s.syncPeerViaMesh(ctx, hostID, peerID)
+				res, err := s.syncPeerViaMesh(ctx, hID, peerID)
 				if err != nil {
 					errMu.Lock()
 					if firstErr == "" {
@@ -705,7 +846,7 @@ func (s *HTTPServer) handleMeshSync(w http.ResponseWriter, r *http.Request) {
 					errMu.Unlock()
 				}
 				results[idx] = res
-			}(i, pid, connectedTargets[pid])
+			}(i, pid, hostID)
 		}
 		wg.Wait()
 		if len(offlineResults) > 0 {

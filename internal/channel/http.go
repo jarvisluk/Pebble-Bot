@@ -176,6 +176,8 @@ type HTTPServer struct {
 	peerMeshUpgradeAt                                   map[mesh.PeerID]time.Time
 	peerMeshUpgrading                                   map[mesh.PeerID]chan struct{}
 	activeMeshSync                                      map[mesh.PeerID]int
+	meshSyncSF                                          singleflightGroup[mesh.PeerID, MeshSyncPeerResult]
+	meshSyncFailCache                                   map[mesh.PeerID]meshSyncFailure
 	lastMeshSync                                        *MeshSyncSnapshot
 	meshOnboard                                         meshOnboardingState
 	intranetOnce                                        sync.Once
