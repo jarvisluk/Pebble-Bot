@@ -2454,6 +2454,7 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
     private weak var targetScrollView: NSScrollView?
     private var resizeObserver: NSObjectProtocol?
     private var docFrameObserver: NSObjectProtocol?
+    private var liveScrollObserver: NSObjectProtocol?
     private var mouseUpMonitor: Any?
     private var isDragging = false
     private var lastWidth: CGFloat = 0
@@ -2461,8 +2462,9 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
     private var smoothedVelocity: CGFloat = 0
     private var lastAppliedLagX: CGFloat = 0
     private var lastAppliedStretchX: CGFloat = 0
-    private var anchoredDistanceFromBottom: CGFloat?
+    private var scrollAnchorActive = false
     private var lastAnchoredDocHeight: CGFloat = 0
+    private var scrollAnchorReleaseToken: UInt64 = 0
     private var isRestoringScrollAnchor = false
 
     private var springDisplayLink: CADisplayLink?
@@ -2769,22 +2771,13 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
     }
 
     private func captureScrollAnchorIfNeeded() {
-        guard anchoredDistanceFromBottom == nil,
+        scrollAnchorReleaseToken &+= 1
+        guard !scrollAnchorActive,
               let scroll = targetScrollView,
               let doc = scroll.documentView else { return }
-        let clipView = scroll.contentView
-        let insets = clipView.contentInsets
-        let clipH = clipView.bounds.height
         let docH = doc.frame.height
-        guard clipH > 0, docH > 0 else { return }
-        if doc.isFlipped {
-            let minY = -insets.top
-            let maxY = max(minY, docH - clipH + insets.bottom)
-            anchoredDistanceFromBottom = maxY - clipView.bounds.origin.y
-        } else {
-            let minY = -insets.bottom
-            anchoredDistanceFromBottom = clipView.bounds.origin.y - minY
-        }
+        guard docH > 0 else { return }
+        scrollAnchorActive = true
         lastAnchoredDocHeight = docH
         doc.postsFrameChangedNotifications = true
         if let obs = docFrameObserver {
@@ -2797,43 +2790,50 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
         ) { [weak self] _ in
             self?.restoreScrollAnchorIfNeeded()
         }
+        if let obs = liveScrollObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        liveScrollObserver = NotificationCenter.default.addObserver(
+            forName: NSScrollView.willStartLiveScrollNotification,
+            object: scroll,
+            queue: .main
+        ) { [weak self] _ in
+            self?.clearScrollAnchor()
+        }
     }
 
     private func restoreScrollAnchorIfNeeded() {
         guard !isRestoringScrollAnchor,
-              let dist = anchoredDistanceFromBottom,
+              scrollAnchorActive,
               let scroll = targetScrollView,
               let doc = scroll.documentView else { return }
         let docH = doc.frame.height
-        guard abs(docH - lastAnchoredDocHeight) > 0.5 else { return }
-        let clipView = scroll.contentView
-        let clipH = clipView.bounds.height
-        guard clipH > 0, docH > 0 else { return }
-        let insets = clipView.contentInsets
-        let targetY: CGFloat
-        if doc.isFlipped {
-            let minY = -insets.top
-            let maxY = max(minY, docH - clipH + insets.bottom)
-            targetY = max(minY, min(maxY, maxY - dist))
-        } else {
-            let minY = -insets.bottom
-            let maxY = max(minY, docH - clipH + insets.top)
-            targetY = max(minY, min(maxY, minY + dist))
-        }
+        let deltaH = docH - lastAnchoredDocHeight
+        guard docH > 0, abs(deltaH) > 0.5 else { return }
         lastAnchoredDocHeight = docH
-        guard abs(clipView.bounds.origin.y - targetY) > 0.5 else { return }
+        guard doc.isFlipped else { return }
+        let clipView = scroll.contentView
+        var proposed = clipView.bounds
+        proposed.origin.y += deltaH
+        let constrained = clipView.constrainBoundsRect(proposed)
+        guard abs(constrained.origin.y - clipView.bounds.origin.y) > 0.5 else { return }
         isRestoringScrollAnchor = true
         defer { isRestoringScrollAnchor = false }
-        clipView.scroll(to: NSPoint(x: clipView.bounds.origin.x, y: targetY))
+        clipView.scroll(to: constrained.origin)
         scroll.reflectScrolledClipView(clipView)
     }
 
     private func clearScrollAnchor() {
+        scrollAnchorReleaseToken &+= 1
         if let obs = docFrameObserver {
             NotificationCenter.default.removeObserver(obs)
             docFrameObserver = nil
         }
-        anchoredDistanceFromBottom = nil
+        if let obs = liveScrollObserver {
+            NotificationCenter.default.removeObserver(obs)
+            liveScrollObserver = nil
+        }
+        scrollAnchorActive = false
         lastAnchoredDocHeight = 0
     }
 
@@ -2877,15 +2877,21 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
         CATransaction.commit()
     }
 
-    private func flushDeferredTextViews(in root: NSView) {
+    @discardableResult
+    private func flushDeferredTextViews(in root: NSView) -> Bool {
+        var flushed = false
         var stack: [NSView] = [root]
         while let v = stack.popLast() {
             if let tv = v as? HubSelectableNSTextView {
-                tv.flushDeferredLayoutIfNeeded()
+                if tv.deferredLayoutPending {
+                    tv.flushDeferredLayoutIfNeeded()
+                    flushed = true
+                }
             } else {
                 for child in v.subviews { stack.append(child) }
             }
         }
+        return flushed
     }
 
     private func settleMotionState() {
@@ -2918,14 +2924,21 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
         }
 
         if wasLive, let sv = splitView {
+            var anyFlushed = false
             for sub in sv.arrangedSubviews {
-                flushDeferredTextViews(in: sub)
-                sub.needsLayout = true
+                if flushDeferredTextViews(in: sub) {
+                    sub.needsLayout = true
+                    anyFlushed = true
+                }
             }
-            sv.needsLayout = true
+            if anyFlushed {
+                sv.needsLayout = true
+            }
             restoreScrollAnchorIfNeeded()
-            DispatchQueue.main.async { [weak self] in
-                guard let self, !self.isDragging, !self.isSpringRunning else { return }
+            scrollAnchorReleaseToken &+= 1
+            let token = scrollAnchorReleaseToken
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) { [weak self] in
+                guard let self, self.scrollAnchorReleaseToken == token, !self.isDragging, !self.isSpringRunning else { return }
                 self.restoreScrollAnchorIfNeeded()
                 self.clearScrollAnchor()
                 self.targetScrollView = nil
