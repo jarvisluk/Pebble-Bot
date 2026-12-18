@@ -356,7 +356,10 @@ func readFrame(r io.Reader) (Frame, error) {
 		return Frame{}, err
 	}
 	var f Frame
-	err := json.Unmarshal(buf, &f)
+	var err error
+	if !decodeFastStreamFrame(buf, &f) {
+		f, err = decodeFrameJSONFallback(buf)
+	}
 	if pooled != nil {
 		frameReadBufPool.Put(pooled)
 	}
@@ -364,4 +367,265 @@ func readFrame(r io.Reader) (Frame, error) {
 		return Frame{}, err
 	}
 	return f, nil
+}
+
+//go:noinline
+func decodeFrameJSONFallback(buf []byte) (Frame, error) {
+	var f Frame
+	if err := json.Unmarshal(buf, &f); err != nil {
+		return Frame{}, err
+	}
+	return f, nil
+}
+
+// decodeFastStreamFrame decodes high-frequency stream frames (text, thought,
+// tool_use, text_break, steer_consumed) without encoding/json reflection.
+// Any unknown key, \uXXXX escape, or non-fast frame returns false so readFrame
+// falls back to json.Unmarshal transparently.
+func decodeFastStreamFrame(buf []byte, f *Frame) bool {
+	n := len(buf)
+	i := 0
+	for i < n && (buf[i] == ' ' || buf[i] == '\t' || buf[i] == '\r' || buf[i] == '\n') {
+		i++
+	}
+	if i >= n || buf[i] != '{' {
+		return false
+	}
+	i++
+	first := true
+	for {
+		for i < n && (buf[i] == ' ' || buf[i] == '\t' || buf[i] == '\r' || buf[i] == '\n') {
+			i++
+		}
+		if i >= n {
+			return false
+		}
+		if buf[i] == '}' {
+			i++
+			break
+		}
+		if !first {
+			if buf[i] != ',' {
+				return false
+			}
+			i++
+			for i < n && (buf[i] == ' ' || buf[i] == '\t' || buf[i] == '\r' || buf[i] == '\n') {
+				i++
+			}
+			if i >= n {
+				return false
+			}
+		}
+		first = false
+		if buf[i] != '"' {
+			return false
+		}
+		i++
+		keyStart := i
+		for i < n && buf[i] != '"' {
+			if buf[i] == '\\' || buf[i] < 0x20 {
+				return false
+			}
+			i++
+		}
+		if i >= n {
+			return false
+		}
+		key := buf[keyStart:i]
+		i++ // skip closing '"'
+		for i < n && (buf[i] == ' ' || buf[i] == '\t' || buf[i] == '\r' || buf[i] == '\n') {
+			i++
+		}
+		if i >= n || buf[i] != ':' {
+			return false
+		}
+		i++
+		for i < n && (buf[i] == ' ' || buf[i] == '\t' || buf[i] == '\r' || buf[i] == '\n') {
+			i++
+		}
+		if i >= n {
+			return false
+		}
+		switch string(key) {
+		case "kind":
+			if buf[i] != '"' {
+				return false
+			}
+			i++
+			vStart := i
+			for i < n && buf[i] != '"' {
+				if buf[i] == '\\' || buf[i] < 0x20 {
+					return false
+				}
+				i++
+			}
+			if i >= n {
+				return false
+			}
+			switch string(buf[vStart:i]) {
+			case FrameText:
+				f.Kind = FrameText
+			case FrameThought:
+				f.Kind = FrameThought
+			case FrameToolUse:
+				f.Kind = FrameToolUse
+			case FrameTextBreak:
+				f.Kind = FrameTextBreak
+			case FrameSteerConsumed:
+				f.Kind = FrameSteerConsumed
+			default:
+				return false
+			}
+			i++ // skip closing '"'
+		case "runId":
+			val, next, ok := parseFastJSONString(buf, i)
+			if !ok {
+				return false
+			}
+			f.RunID = val
+			i = next
+		case "text":
+			val, next, ok := parseFastJSONString(buf, i)
+			if !ok {
+				return false
+			}
+			f.Text = val
+			i = next
+		case "toolName":
+			val, next, ok := parseFastJSONString(buf, i)
+			if !ok {
+				return false
+			}
+			f.ToolName = val
+			i = next
+		case "seq":
+			val, next, ok := parseFastJSONInt64(buf, i)
+			if !ok {
+				return false
+			}
+			f.Seq = val
+			i = next
+		default:
+			return false
+		}
+	}
+	for i < n && (buf[i] == ' ' || buf[i] == '\t' || buf[i] == '\r' || buf[i] == '\n') {
+		i++
+	}
+	if i != n {
+		return false
+	}
+	switch f.Kind {
+	case FrameText, FrameThought, FrameToolUse, FrameTextBreak, FrameSteerConsumed:
+		return true
+	default:
+		return false
+	}
+}
+
+func parseFastJSONString(buf []byte, i int) (string, int, bool) {
+	n := len(buf)
+	if i >= n || buf[i] != '"' {
+		return "", i, false
+	}
+	i++
+	start := i
+	hasEscape := false
+	for i < n {
+		c := buf[i]
+		if c == '"' {
+			if !hasEscape {
+				return string(buf[start:i]), i + 1, true
+			}
+			break
+		}
+		if c == '\\' {
+			hasEscape = true
+			if i+1 >= n {
+				return "", i, false
+			}
+			if buf[i+1] == 'u' {
+				return "", i, false
+			}
+			i += 2
+			continue
+		}
+		if c < 0x20 {
+			return "", i, false
+		}
+		i++
+	}
+	if i >= n || buf[i] != '"' {
+		return "", i, false
+	}
+	end := i
+	var stackBuf [256]byte
+	var out []byte
+	if end-start <= len(stackBuf) {
+		out = stackBuf[:0]
+	} else {
+		out = make([]byte, 0, end-start)
+	}
+	for j := start; j < end; {
+		c := buf[j]
+		if c != '\\' {
+			out = append(out, c)
+			j++
+			continue
+		}
+		j++
+		if j >= end {
+			return "", i, false
+		}
+		switch buf[j] {
+		case '"', '\\', '/':
+			out = append(out, buf[j])
+		case 'b':
+			out = append(out, '\b')
+		case 'f':
+			out = append(out, '\f')
+		case 'n':
+			out = append(out, '\n')
+		case 'r':
+			out = append(out, '\r')
+		case 't':
+			out = append(out, '\t')
+		default:
+			return "", i, false
+		}
+		j++
+	}
+	return string(out), end + 1, true
+}
+
+func parseFastJSONInt64(buf []byte, i int) (int64, int, bool) {
+	n := len(buf)
+	if i >= n {
+		return 0, i, false
+	}
+	neg := false
+	if buf[i] == '-' {
+		neg = true
+		i++
+	}
+	start := i
+	var v uint64
+	for i < n && buf[i] >= '0' && buf[i] <= '9' {
+		d := uint64(buf[i] - '0')
+		if v > (1<<63-1-d)/10 {
+			return 0, i, false
+		}
+		v = v*10 + d
+		i++
+	}
+	if i == start {
+		return 0, i, false
+	}
+	if i < n && (buf[i] == '.' || buf[i] == 'e' || buf[i] == 'E') {
+		return 0, i, false
+	}
+	if neg {
+		return -int64(v), i, true
+	}
+	return int64(v), i, true
 }

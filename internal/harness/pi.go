@@ -1213,6 +1213,25 @@ func (h *PiHarness) RunTurn(ctx context.Context, opts RunOptions) (*TurnResult, 
 				timing.applyTo(ctx, partial)
 				return partial, fmt.Errorf("pi failed for bot %q: %s", bot.ID, p.exitDetail())
 			}
+			if isThought, delta, fastOK := decodePiStreamDelta(line); fastOK {
+				if delta != "" {
+					timing.markFirstEvent()
+					steerTracker.onAgentActivity("", opts.OnSteerConsumed)
+					if !isThought {
+						if streamedText = true; needTextBreak {
+							if needTextBreak = false; opts.OnTextBreak != nil {
+								opts.OnTextBreak()
+							}
+						}
+						if opts.OnText != nil {
+							opts.OnText(delta)
+						}
+					} else if opts.OnThought != nil {
+						opts.OnThought(delta)
+					}
+				}
+				continue
+			}
 			var evt piEvent
 			if json.Unmarshal(line, &evt) != nil {
 				continue

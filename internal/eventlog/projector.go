@@ -23,17 +23,188 @@ type EntityPayload struct {
 	Data       []byte `cbor:"5,keyasint,omitempty" json:"data,omitempty"`
 }
 
-func EncodeEntityPayload(p EntityPayload) ([]byte, error) {
-	p.EntityID = strings.TrimSpace(p.EntityID)
-	p.OriginHost = strings.TrimSpace(p.OriginHost)
-	p.RootCommit = strings.ToLower(strings.TrimSpace(p.RootCommit))
-	return cborEncMode.Marshal(p)
+func toLowerTrimmedFast(s string) string {
+	s = strings.TrimSpace(s)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') || c >= 0x80 {
+			return strings.ToLower(s)
+		}
+	}
+	return s
 }
+
+func EncodeEntityPayload(p EntityPayload) ([]byte, error) {
+	entityID := strings.TrimSpace(p.EntityID)
+	originHost := strings.TrimSpace(p.OriginHost)
+	rootCommit := toLowerTrimmedFast(p.RootCommit)
+	var count byte
+	size := 1
+	if entityID != "" {
+		count++
+		size += 1 + 5 + len(entityID)
+	}
+	if originHost != "" {
+		count++
+		size += 1 + 5 + len(originHost)
+	}
+	if rootCommit != "" {
+		count++
+		size += 1 + 5 + len(rootCommit)
+	}
+	if p.Deleted {
+		count++
+		size += 2
+	}
+	if len(p.Data) > 0 {
+		count++
+		size += 1 + 5 + len(p.Data)
+	}
+	buf := make([]byte, 0, size)
+	buf = append(buf, 0xa0|count)
+	if entityID != "" {
+		buf = append(buf, 1)
+		buf = appendCBORHead(buf, 0x60, uint64(len(entityID)))
+		buf = append(buf, entityID...)
+	}
+	if originHost != "" {
+		buf = append(buf, 2)
+		buf = appendCBORHead(buf, 0x60, uint64(len(originHost)))
+		buf = append(buf, originHost...)
+	}
+	if rootCommit != "" {
+		buf = append(buf, 3)
+		buf = appendCBORHead(buf, 0x60, uint64(len(rootCommit)))
+		buf = append(buf, rootCommit...)
+	}
+	if p.Deleted {
+		buf = append(buf, 4, 0xf5)
+	}
+	if len(p.Data) > 0 {
+		buf = append(buf, 5)
+		buf = appendCBORHead(buf, 0x40, uint64(len(p.Data)))
+		buf = append(buf, p.Data...)
+	}
+	return buf, nil
+}
+
+func readCBORHeadFast(buf []byte, pos int) (major byte, val uint64, next int, ok bool) {
+	if pos >= len(buf) {
+		return 0, 0, pos, false
+	}
+	b := buf[pos]
+	major = b & 0xe0
+	ai := b & 0x1f
+	pos++
+	switch {
+	case ai < 24:
+		return major, uint64(ai), pos, true
+	case ai == 24:
+		if pos+1 > len(buf) {
+			return 0, 0, pos, false
+		}
+		return major, uint64(buf[pos]), pos + 1, true
+	case ai == 25:
+		if pos+2 > len(buf) {
+			return 0, 0, pos, false
+		}
+		return major, uint64(buf[pos])<<8 | uint64(buf[pos+1]), pos + 2, true
+	case ai == 26:
+		if pos+4 > len(buf) {
+			return 0, 0, pos, false
+		}
+		return major, uint64(buf[pos])<<24 | uint64(buf[pos+1])<<16 | uint64(buf[pos+2])<<8 | uint64(buf[pos+3]), pos + 4, true
+	case ai == 27:
+		if pos+8 > len(buf) {
+			return 0, 0, pos, false
+		}
+		v := uint64(buf[pos])<<56 | uint64(buf[pos+1])<<48 | uint64(buf[pos+2])<<40 | uint64(buf[pos+3])<<32 |
+			uint64(buf[pos+4])<<24 | uint64(buf[pos+5])<<16 | uint64(buf[pos+6])<<8 | uint64(buf[pos+7])
+		return major, v, pos + 8, true
+	default:
+		return 0, 0, pos, false
+	}
+}
+
+func decodeFastEntityPayloadCBOR(raw []byte, p *EntityPayload) bool {
+	if len(raw) == 0 || raw[0] < 0xa0 || raw[0] > 0xb7 {
+		return false
+	}
+	count := int(raw[0] & 0x1f)
+	pos := 1
+	for i := 0; i < count; i++ {
+		if pos >= len(raw) {
+			return false
+		}
+		key := raw[pos]
+		pos++
+		switch key {
+		case 1, 2, 3:
+			major, slen, next, ok := readCBORHeadFast(raw, pos)
+			if !ok || major != 0x60 || slen > uint64(len(raw)-next) {
+				return false
+			}
+			end := next + int(slen)
+			s := string(raw[next:end])
+			switch key {
+			case 1:
+				p.EntityID = strings.TrimSpace(s)
+			case 2:
+				p.OriginHost = strings.TrimSpace(s)
+			case 3:
+				p.RootCommit = toLowerTrimmedFast(s)
+			}
+			pos = end
+		case 4:
+			if pos >= len(raw) {
+				return false
+			}
+			switch raw[pos] {
+			case 0xf4:
+				p.Deleted = false
+			case 0xf5:
+				p.Deleted = true
+			default:
+				return false
+			}
+			pos++
+		case 5:
+			major, blen, next, ok := readCBORHeadFast(raw, pos)
+			if !ok || major != 0x40 || blen > uint64(len(raw)-next) {
+				return false
+			}
+			end := next + int(blen)
+			if blen > 0 {
+				cp := make([]byte, int(blen))
+				copy(cp, raw[next:end])
+				p.Data = cp
+			}
+			pos = end
+		default:
+			return false
+		}
+	}
+	return pos == len(raw)
+}
+
 func DecodeEntityPayload(raw []byte) (EntityPayload, error) {
 	if len(raw) == 0 {
 		return EntityPayload{}, nil
 	}
-	if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 && trimmed[0] == '{' {
+	// Fast CBOR path: canonical CBOR maps start with 0xa0..0xb7 (never '{' = 0x7b or ASCII whitespace).
+	if raw[0] >= 0xa0 && raw[0] <= 0xb7 {
+		var p EntityPayload
+		if decodeFastEntityPayloadCBOR(raw, &p) {
+			return p, nil
+		}
+	}
+	// Check for legacy JSON object payload.
+	firstNonWS := 0
+	for firstNonWS < len(raw) && (raw[firstNonWS] == ' ' || raw[firstNonWS] == '\t' || raw[firstNonWS] == '\r' || raw[firstNonWS] == '\n') {
+		firstNonWS++
+	}
+	if firstNonWS < len(raw) && raw[firstNonWS] == '{' {
+		trimmed := bytes.TrimSpace(raw[firstNonWS:])
 		var j struct {
 			EntityID   string          `json:"entityId"`
 			ID         string          `json:"id"`
@@ -56,7 +227,7 @@ func DecodeEntityPayload(raw []byte) (EntityPayload, error) {
 					data = append([]byte(nil), j.Data...)
 				}
 			}
-			return EntityPayload{EntityID: strings.TrimSpace(entityID), OriginHost: strings.TrimSpace(j.OriginHost), RootCommit: strings.ToLower(strings.TrimSpace(j.RootCommit)), Deleted: j.Deleted, Data: data}, nil
+			return EntityPayload{EntityID: strings.TrimSpace(entityID), OriginHost: strings.TrimSpace(j.OriginHost), RootCommit: toLowerTrimmedFast(j.RootCommit), Deleted: j.Deleted, Data: data}, nil
 		}
 	}
 	var p EntityPayload
@@ -65,7 +236,7 @@ func DecodeEntityPayload(raw []byte) (EntityPayload, error) {
 	}
 	p.EntityID = strings.TrimSpace(p.EntityID)
 	p.OriginHost = strings.TrimSpace(p.OriginHost)
-	p.RootCommit = strings.ToLower(strings.TrimSpace(p.RootCommit))
+	p.RootCommit = toLowerTrimmedFast(p.RootCommit)
 	return p, nil
 }
 func firstNonEmpty(vals ...string) string {

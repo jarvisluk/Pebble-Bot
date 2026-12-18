@@ -1169,6 +1169,9 @@ func extractACPChunkText(raw json.RawMessage) string {
 	trimmed := raw[i:]
 	switch trimmed[0] {
 	case '{':
+		if txt, ok := decodeFastACPContentObject(trimmed); ok {
+			return txt
+		}
 		var single struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
@@ -1335,6 +1338,36 @@ func (a *acpTurnAccumulator) handleNotification(msg rpcMessage) {
 		return
 	}
 	a.applyUpdate(params.Update)
+}
+func (a *acpTurnAccumulator) applyFastChunk(kind string, isThought bool, messageID, chunk string) {
+	a.eventCount++
+	a.lastEventAt = time.Now()
+	if kind != "" {
+		a.lastUpdateKind = kind
+	}
+	if mid := strings.TrimSpace(messageID); mid != "" {
+		a.lastMsgID = mid
+	}
+	if chunk == "" {
+		return
+	}
+	a.timing.markFirstEvent()
+	a.steerTracker.onAgentActivity(messageID, a.opts.OnSteerConsumed)
+	if !isThought {
+		if a.textTracker.appendChunk(messageID, chunk) && a.opts.OnTextBreak != nil {
+			a.opts.OnTextBreak()
+		}
+		if a.opts.OnText != nil {
+			a.opts.OnText(chunk)
+		}
+		return
+	}
+	if a.textTracker.hasCurrentText() && (messageID == "" || a.textTracker.curID == "" || messageID != a.textTracker.curID) {
+		a.textTracker.markBoundary()
+	}
+	if a.opts.OnThought != nil {
+		a.opts.OnThought(chunk)
+	}
 }
 func (a *acpTurnAccumulator) applyUpdate(u acpSessionUpdate) {
 	a.eventCount++
@@ -2501,6 +2534,13 @@ func (c *acpClient) runPromptWithSteer(ctx context.Context, promptBlocks []map[s
 			if !ok {
 				c.cancelAllPerms()
 				return acpPromptResult{}, fmt.Errorf("%s process exited: %s", c.logPrefix, c.exitDetail())
+			}
+			if acc != nil {
+				if kind, isThought, msgID, chunk, fastOK := decodeACPStreamDelta(line); fastOK {
+					acc.applyFastChunk(kind, isThought, msgID, chunk)
+					refreshSettle()
+					continue
+				}
 			}
 			var msg rpcMessage
 			if json.Unmarshal(line, &msg) != nil {

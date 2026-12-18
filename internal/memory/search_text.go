@@ -65,41 +65,174 @@ func matchesAllTags(itemTags, reqTags []string) bool {
 	}
 	return true
 }
+func isSearchTokenByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+		c == '_' || c == '-' || c == '.' || c == ':'
+}
+
+func isSearchTokenRune(r rune) bool {
+	if r < utf8.RuneSelf {
+		return isSearchTokenByte(byte(r))
+	}
+	return unicode.IsLetter(r) || unicode.IsNumber(r)
+}
+
+func trimSearchToken(f string) string {
+	start := 0
+	for start < len(f) {
+		if c := f[start]; c < utf8.RuneSelf {
+			if isSearchTokenByte(c) {
+				break
+			}
+			start++
+			continue
+		}
+		r, sz := utf8.DecodeRuneInString(f[start:])
+		if isSearchTokenRune(r) {
+			break
+		}
+		start += sz
+	}
+	end := len(f)
+	for end > start {
+		if c := f[end-1]; c < utf8.RuneSelf {
+			if isSearchTokenByte(c) {
+				break
+			}
+			end--
+			continue
+		}
+		r, sz := utf8.DecodeLastRuneInString(f[start:end])
+		if isSearchTokenRune(r) {
+			break
+		}
+		end -= sz
+	}
+	return f[start:end]
+}
+
+// forEachSearchToken iterates cleaned whitespace-delimited search tokens in raw
+// without allocating a strings.Fields slice. Stops early if fn returns false.
+func forEachSearchToken(raw string, fn func(tok string) bool) {
+	n := len(raw)
+	i := 0
+	for i < n {
+		// Skip whitespace
+		for i < n {
+			c := raw[i]
+			if c < utf8.RuneSelf {
+				if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' {
+					i++
+					continue
+				}
+				break
+			}
+			r, sz := utf8.DecodeRuneInString(raw[i:])
+			if unicode.IsSpace(r) {
+				i += sz
+				continue
+			}
+			break
+		}
+		if i >= n {
+			break
+		}
+		start := i
+		for i < n {
+			c := raw[i]
+			if c < utf8.RuneSelf {
+				if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' {
+					break
+				}
+				i++
+				continue
+			}
+			r, sz := utf8.DecodeRuneInString(raw[i:])
+			if unicode.IsSpace(r) {
+				break
+			}
+			i += sz
+		}
+		if clean := trimSearchToken(raw[start:i]); clean != "" {
+			if !fn(clean) {
+				return
+			}
+		}
+	}
+}
+
 func extractSearchTokens(raw string) []string {
 	var tokens []string
-	for _, f := range strings.Fields(strings.TrimSpace(raw)) {
-		clean := strings.TrimFunc(f, func(r rune) bool {
-			return !unicode.IsLetter(r) && !unicode.IsNumber(r) && r != '_' && r != '-' && r != '.' && r != ':'
-		})
-		zzIf(clean != "", func() { tokens = append(tokens, clean) })
-	}
+	forEachSearchToken(raw, func(tok string) bool {
+		tokens = append(tokens, tok)
+		return true
+	})
 	return tokens
 }
+
+func writeFTSQuotedToken(b *strings.Builder, t string) {
+	b.WriteByte('"')
+	if strings.IndexByte(t, '"') < 0 {
+		b.WriteString(t)
+	} else {
+		for j := 0; j < len(t); j++ {
+			if t[j] == '"' {
+				b.WriteString(`""`)
+			} else {
+				b.WriteByte(t[j])
+			}
+		}
+	}
+	b.WriteByte('"')
+}
+
 func buildFTSMatchQuery(raw, op string) string {
-	tokens := extractSearchTokens(raw)
-	if len(tokens) == 0 {
-		return ""
-	}
-	parts := make([]string, len(tokens))
-	for i, t := range tokens {
-		parts[i] = `"` + strings.ReplaceAll(t, `"`, `""`) + `"`
-	}
-	return strings.Join(parts, " "+op+" ")
+	var b strings.Builder
+	count := 0
+	forEachSearchToken(raw, func(t string) bool {
+		if count == 0 {
+			b.Grow(len(raw) + 16)
+		} else {
+			b.WriteByte(' ')
+			b.WriteString(op)
+			b.WriteByte(' ')
+		}
+		writeFTSQuotedToken(&b, t)
+		count++
+		return true
+	})
+	return b.String()
 }
+
 func buildTrigramMatchQuery(raw string) string {
-	var parts []string
-	for _, t := range extractSearchTokens(raw) {
-		zzIf(utf8.RuneCountInString(t) >= 3, func() { parts = append(parts, `"`+strings.ReplaceAll(t, `"`, `""`)+`"`) })
-	}
-	return strings.Join(parts, " AND ")
-}
-func hasShortToken(raw string) bool {
-	for _, t := range extractSearchTokens(raw) {
+	var b strings.Builder
+	count := 0
+	forEachSearchToken(raw, func(t string) bool {
 		if utf8.RuneCountInString(t) < 3 {
 			return true
 		}
-	}
-	return false
+		if count == 0 {
+			b.Grow(len(raw) + 16)
+		} else {
+			b.WriteString(" AND ")
+		}
+		writeFTSQuotedToken(&b, t)
+		count++
+		return true
+	})
+	return b.String()
+}
+
+func hasShortToken(raw string) bool {
+	short := false
+	forEachSearchToken(raw, func(t string) bool {
+		if len(t) < 3 || utf8.RuneCountInString(t) < 3 {
+			short = true
+			return false
+		}
+		return true
+	})
+	return short
 }
 func queryNeedsTrigram(raw string) bool {
 	for _, r := range raw {

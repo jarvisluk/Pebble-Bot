@@ -92,11 +92,13 @@ func (w *meshTurnFrameWriter) WriteFrame(f meshTurnFrame) error {
 	buf.Reset()
 	var hdr [4]byte
 	buf.Write(hdr[:])
-	if err := meshTurnCBOREnc.NewEncoder(buf).Encode(&f); err != nil {
-		if buf.Cap() <= maxPooledMeshBufBytes {
-			meshTurnEncBufPool.Put(buf)
+	if !appendFastMeshTurnFrame(buf, &f) {
+		if err := encodeMeshTurnFrameFallback(buf, f); err != nil {
+			if buf.Cap() <= maxPooledMeshBufBytes {
+				meshTurnEncBufPool.Put(buf)
+			}
+			return fmt.Errorf("marshal mesh turn frame: %w", err)
 		}
-		return fmt.Errorf("marshal mesh turn frame: %w", err)
 	}
 	payloadLen := buf.Len() - 4
 	if payloadLen > maxMeshTurnFrameBytes {
@@ -192,7 +194,10 @@ func readMeshTurnFrame(r io.Reader) (meshTurnFrame, error) {
 		return meshTurnFrame{}, err
 	}
 	var f meshTurnFrame
-	err := meshTurnCBORDec.Unmarshal(buf, &f)
+	var err error
+	if !decodeFastMeshTurnFrame(buf, &f) {
+		f, err = decodeMeshTurnFrameFallback(buf)
+	}
 	if pooled != nil {
 		meshTurnReadBufPool.Put(pooled)
 	}
@@ -200,6 +205,204 @@ func readMeshTurnFrame(r io.Reader) (meshTurnFrame, error) {
 		return meshTurnFrame{}, fmt.Errorf("decode mesh turn frame: %w", err)
 	}
 	return f, nil
+}
+
+//go:noinline
+func encodeMeshTurnFrameFallback(buf *bytes.Buffer, f meshTurnFrame) error {
+	return meshTurnCBOREnc.NewEncoder(buf).Encode(&f)
+}
+
+//go:noinline
+func decodeMeshTurnFrameFallback(buf []byte) (meshTurnFrame, error) {
+	var f meshTurnFrame
+	if err := meshTurnCBORDec.Unmarshal(buf, &f); err != nil {
+		return meshTurnFrame{}, err
+	}
+	return f, nil
+}
+
+func appendMeshCBORHead(dst *bytes.Buffer, major byte, n uint64) {
+	hi := major << 5
+	switch {
+	case n < 24:
+		dst.WriteByte(hi | byte(n))
+	case n <= 0xff:
+		dst.WriteByte(hi | 24)
+		dst.WriteByte(byte(n))
+	case n <= 0xffff:
+		var b [3]byte
+		b[0] = hi | 25
+		binary.BigEndian.PutUint16(b[1:], uint16(n))
+		dst.Write(b[:])
+	case n <= 0xffffffff:
+		var b [5]byte
+		b[0] = hi | 26
+		binary.BigEndian.PutUint32(b[1:], uint32(n))
+		dst.Write(b[:])
+	default:
+		var b [9]byte
+		b[0] = hi | 27
+		binary.BigEndian.PutUint64(b[1:], n)
+		dst.Write(b[:])
+	}
+}
+
+func appendFastMeshTurnFrame(dst *bytes.Buffer, f *meshTurnFrame) bool {
+	if f.Start != nil || f.ApprovalReq != nil || f.ApprovalResp != nil ||
+		f.QuestionReq != nil || f.QuestionResp != nil || f.Result != nil {
+		return false
+	}
+	count := byte(1) // Kind (key 1) is always encoded (no omitempty)
+	if f.ReqID != "" {
+		count++
+	}
+	if f.TaskID != "" {
+		count++
+	}
+	if f.DispatchSeq != 0 {
+		count++
+	}
+	if f.Text != "" {
+		count++
+	}
+	dst.WriteByte(0xa0 | count)
+	dst.WriteByte(1)
+	appendMeshCBORHead(dst, 3, uint64(len(f.Kind)))
+	dst.WriteString(f.Kind)
+	if f.ReqID != "" {
+		dst.WriteByte(2)
+		appendMeshCBORHead(dst, 3, uint64(len(f.ReqID)))
+		dst.WriteString(f.ReqID)
+	}
+	if f.TaskID != "" {
+		dst.WriteByte(3)
+		appendMeshCBORHead(dst, 3, uint64(len(f.TaskID)))
+		dst.WriteString(f.TaskID)
+	}
+	if f.DispatchSeq != 0 {
+		dst.WriteByte(4)
+		if f.DispatchSeq >= 0 {
+			appendMeshCBORHead(dst, 0, uint64(f.DispatchSeq))
+		} else {
+			appendMeshCBORHead(dst, 1, uint64(-1-f.DispatchSeq))
+		}
+	}
+	if f.Text != "" {
+		dst.WriteByte(6)
+		appendMeshCBORHead(dst, 3, uint64(len(f.Text)))
+		dst.WriteString(f.Text)
+	}
+	return true
+}
+
+func readMeshCBORHead(buf []byte, pos int) (major byte, val uint64, next int, ok bool) {
+	if pos >= len(buf) {
+		return 0, 0, pos, false
+	}
+	b := buf[pos]
+	major = b >> 5
+	ai := b & 0x1f
+	pos++
+	switch {
+	case ai < 24:
+		return major, uint64(ai), pos, true
+	case ai == 24:
+		if pos+1 > len(buf) {
+			return 0, 0, pos, false
+		}
+		return major, uint64(buf[pos]), pos + 1, true
+	case ai == 25:
+		if pos+2 > len(buf) {
+			return 0, 0, pos, false
+		}
+		return major, uint64(binary.BigEndian.Uint16(buf[pos:])), pos + 2, true
+	case ai == 26:
+		if pos+4 > len(buf) {
+			return 0, 0, pos, false
+		}
+		return major, uint64(binary.BigEndian.Uint32(buf[pos:])), pos + 4, true
+	case ai == 27:
+		if pos+8 > len(buf) {
+			return 0, 0, pos, false
+		}
+		return major, binary.BigEndian.Uint64(buf[pos:]), pos + 8, true
+	default:
+		return 0, 0, pos, false
+	}
+}
+
+func decodeFastMeshTurnFrame(buf []byte, f *meshTurnFrame) bool {
+	if len(buf) == 0 || buf[0] < 0xa0 || buf[0] > 0xb7 {
+		return false
+	}
+	count := int(buf[0] & 0x1f)
+	pos := 1
+	for i := 0; i < count; i++ {
+		if pos >= len(buf) {
+			return false
+		}
+		key := buf[pos]
+		pos++
+		switch key {
+		case 1, 2, 3, 6:
+			major, slen, next, ok := readMeshCBORHead(buf, pos)
+			if !ok || major != 3 || slen > uint64(len(buf)-next) {
+				return false
+			}
+			end := next + int(slen)
+			s := buf[next:end]
+			switch key {
+			case 1:
+				switch string(s) {
+				case meshTurnFrameChunk:
+					f.Kind = meshTurnFrameChunk
+				case meshTurnFrameToolUse:
+					f.Kind = meshTurnFrameToolUse
+				case meshTurnFrameCancel:
+					f.Kind = meshTurnFrameCancel
+				case meshTurnFrameStatus:
+					f.Kind = meshTurnFrameStatus
+				case meshTurnFrameCheckpoint:
+					f.Kind = meshTurnFrameCheckpoint
+				case meshTurnFrameError:
+					f.Kind = meshTurnFrameError
+				default:
+					f.Kind = string(s)
+				}
+			case 2:
+				f.ReqID = string(s)
+			case 3:
+				f.TaskID = string(s)
+			case 6:
+				f.Text = string(s)
+			}
+			pos = end
+		case 4:
+			major, v, next, ok := readMeshCBORHead(buf, pos)
+			if !ok {
+				return false
+			}
+			const maxInt64U = uint64(1<<63 - 1)
+			switch major {
+			case 0:
+				if v > maxInt64U {
+					return false
+				}
+				f.DispatchSeq = int64(v)
+			case 1:
+				if v > maxInt64U {
+					return false
+				}
+				f.DispatchSeq = -1 - int64(v)
+			default:
+				return false
+			}
+			pos = next
+		default:
+			return false
+		}
+	}
+	return pos == len(buf)
 }
 
 type MeshTurnAuthPolicy struct {

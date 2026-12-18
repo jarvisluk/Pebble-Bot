@@ -222,34 +222,46 @@ func (h *CodexHarness) runAppServerTurn(ctx context.Context, bin string, opts Ru
 				}
 			}
 		case "item/agentMessage/delta":
-			var d struct {
-				ThreadID string `json:"threadId"`
-				ItemID   string `json:"itemId"`
-				Delta    string `json:"delta"`
+			threadID, itemID, delta, ok := decodeCodexDeltaParams(msg.Params)
+			if !ok {
+				var d struct {
+					ThreadID string `json:"threadId"`
+					ItemID   string `json:"itemId"`
+					Delta    string `json:"delta"`
+				}
+				if json.Unmarshal(msg.Params, &d) == nil {
+					threadID, itemID, delta, ok = d.ThreadID, d.ItemID, d.Delta, true
+				}
 			}
-			if json.Unmarshal(msg.Params, &d) == nil && d.Delta != "" && (d.ThreadID == "" || d.ThreadID == p.threadID) {
+			if ok && delta != "" && (threadID == "" || threadID == p.threadID) {
 				timing.markFirstEvent()
-				if id := strings.TrimSpace(d.ItemID); id != "" {
+				if id := strings.TrimSpace(itemID); id != "" {
 					lastItemID = id
 				}
-				steerTracker.onAgentActivity(d.ItemID, opts.OnSteerConsumed)
-				if textTracker.appendChunk(d.ItemID, d.Delta) && opts.OnTextBreak != nil {
+				steerTracker.onAgentActivity(itemID, opts.OnSteerConsumed)
+				if textTracker.appendChunk(itemID, delta) && opts.OnTextBreak != nil {
 					opts.OnTextBreak()
 				}
 				if opts.OnText != nil {
-					opts.OnText(d.Delta)
+					opts.OnText(delta)
 				}
 			}
 		case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
-			var d struct {
-				ThreadID string `json:"threadId"`
-				Delta    string `json:"delta"`
+			threadID, _, delta, ok := decodeCodexDeltaParams(msg.Params)
+			if !ok {
+				var d struct {
+					ThreadID string `json:"threadId"`
+					Delta    string `json:"delta"`
+				}
+				if json.Unmarshal(msg.Params, &d) == nil {
+					threadID, delta, ok = d.ThreadID, d.Delta, true
+				}
 			}
-			if json.Unmarshal(msg.Params, &d) == nil && d.Delta != "" && (d.ThreadID == "" || d.ThreadID == p.threadID) {
+			if ok && delta != "" && (threadID == "" || threadID == p.threadID) {
 				timing.markFirstEvent()
 				steerTracker.onAgentActivity("", opts.OnSteerConsumed)
 				if opts.OnThought != nil {
-					opts.OnThought(d.Delta)
+					opts.OnThought(delta)
 				}
 			}
 		case "turn/plan/updated":

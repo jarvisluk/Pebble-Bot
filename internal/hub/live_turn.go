@@ -79,12 +79,34 @@ func (l *LiveTurnStatus) filterNextStepLiveChunkLocked(chunk string) string {
 		l.fenceHoldBuf.WriteString(chunk)
 		return ""
 	}
-	// Fast path: 99%+ of streamed chunks contain no backticks and have no pending fence buffer.
-	if l.fenceHoldBuf.Len() == 0 && strings.IndexByte(chunk, '`') < 0 {
-		l.liveLineNonEmpty = chunk[len(chunk)-1] != '\n'
-		return chunk
+	// Fast path: 99%+ of streamed chunks either have no backticks or no backtick at a line start.
+	if l.fenceHoldBuf.Len() == 0 {
+		hasLineStartTick := false
+		if strings.IndexByte(chunk, '`') >= 0 {
+			if !l.liveLineNonEmpty && chunk[0] == '`' {
+				hasLineStartTick = true
+			} else {
+				for idx := 0; idx < len(chunk)-1; {
+					nl := strings.IndexByte(chunk[idx:], '\n')
+					if nl < 0 {
+						break
+					}
+					next := idx + nl + 1
+					if next < len(chunk) && chunk[next] == '`' {
+						hasLineStartTick = true
+						break
+					}
+					idx = next
+				}
+			}
+		}
+		if !hasLineStartTick {
+			l.liveLineNonEmpty = chunk[len(chunk)-1] != '\n'
+			return chunk
+		}
 	}
 	var out strings.Builder
+	out.Grow(len(chunk))
 	for i := 0; i < len(chunk); {
 		if l.inNextStepFence {
 			l.fenceHoldBuf.WriteString(chunk[i:])
@@ -382,9 +404,86 @@ func (l *LiveTurnStatus) archiveCurrentInterimLocked(nowMs int64) {
 		l.pendingSegments = append(l.pendingSegments, seg)
 	}
 }
+func isCleanThoughtSummary(raw string) bool {
+	if len(raw) == 0 || len(raw) > liveInterimMaxBytes {
+		return false
+	}
+	// Reject leading/trailing ASCII or non-ASCII whitespace.
+	first, last := raw[0], raw[len(raw)-1]
+	if first <= ' ' || first >= 0x80 || last <= ' ' || last >= 0x80 {
+		return false
+	}
+	blankCount := 0
+	lineStart := true
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c == '\r' || c == '\t' || c >= 0x80 {
+			return false
+		}
+		if c == '\n' {
+			if i > 0 && raw[i-1] == ' ' {
+				return false
+			}
+			if lineStart {
+				blankCount++
+				if blankCount > 1 {
+					return false
+				}
+			} else {
+				blankCount = 0
+			}
+			lineStart = true
+			continue
+		}
+		if lineStart {
+			if c == ' ' || c == '#' || c == '>' || c == '-' || c == '*' {
+				return false
+			}
+			lineStart = false
+		}
+		if (c == '*' && i+1 < len(raw) && raw[i+1] == '*') ||
+			(c == '_' && i+1 < len(raw) && raw[i+1] == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func writeThoughtLineStripped(b *strings.Builder, s string) {
+	if !strings.Contains(s, "**") && !strings.Contains(s, "__") {
+		b.WriteString(s)
+		return
+	}
+	for i := 0; i < len(s); {
+		if i+1 < len(s) && ((s[i] == '*' && s[i+1] == '*') || (s[i] == '_' && s[i+1] == '_')) {
+			i += 2
+			continue
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+}
+
+func isStrippedThoughtLineEmpty(s string) bool {
+	for i := 0; i < len(s); {
+		if i+1 < len(s) && ((s[i] == '*' && s[i+1] == '*') || (s[i] == '_' && s[i+1] == '_')) {
+			i += 2
+			continue
+		}
+		if s[i] != ' ' && s[i] != '\t' && s[i] != '\r' && s[i] != '\v' && s[i] != '\f' {
+			return false
+		}
+		i++
+	}
+	return true
+}
+
 func extractThoughtSummary(raw string) string {
 	if raw == "" {
 		return ""
+	}
+	if isCleanThoughtSummary(raw) {
+		return raw
 	}
 	var b strings.Builder
 	b.Grow(min(len(raw), liveInterimMaxBytes+64))
@@ -418,13 +517,24 @@ func extractThoughtSummary(raw string) string {
 		}
 		s := strings.TrimSpace(line)
 		s = strings.TrimLeft(s, "#>-*• ")
-		if strings.Contains(s, "**") {
-			s = strings.ReplaceAll(s, "**", "")
+		hasMarkers := strings.Contains(s, "**") || strings.Contains(s, "__")
+		if hasMarkers {
+			// Trim leading/trailing markers and whitespace without allocating via ReplaceAll.
+			for len(s) > 0 {
+				if strings.HasPrefix(s, "**") || strings.HasPrefix(s, "__") {
+					s = strings.TrimSpace(s[2:])
+					continue
+				}
+				if strings.HasSuffix(s, "**") || strings.HasSuffix(s, "__") {
+					s = strings.TrimSpace(s[:len(s)-2])
+					continue
+				}
+				break
+			}
+		} else {
+			s = strings.TrimSpace(s)
 		}
-		if strings.Contains(s, "__") {
-			s = strings.ReplaceAll(s, "__", "")
-		}
-		if s = strings.TrimSpace(s); s != "" {
+		if s != "" && (!hasMarkers || !isStrippedThoughtLineEmpty(s)) {
 			if hasAny {
 				if needParaBreak {
 					b.WriteString("\n\n")
@@ -433,7 +543,7 @@ func extractThoughtSummary(raw string) string {
 					b.WriteByte('\n')
 				}
 			}
-			b.WriteString(s)
+			writeThoughtLineStripped(&b, s)
 			hasAny = true
 			paraHasLine = true
 		}

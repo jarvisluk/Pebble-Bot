@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -359,6 +360,18 @@ type completedStepLoader interface {
 	LoadCompletedStep(ctx context.Context, taskID string, stepSeq uint64) (StepResult, bool, error)
 }
 
+func formatStepIdemKey(taskID string, stepSeq uint64) string {
+	var buf [64]byte
+	b := buf[:0]
+	if len(taskID)+1+20 > len(buf) {
+		b = make([]byte, 0, len(taskID)+1+20)
+	}
+	b = append(b, taskID...)
+	b = append(b, ':')
+	b = strconv.AppendUint(b, stepSeq, 10)
+	return string(b)
+}
+
 func (e *Engine) RunStep(ctx context.Context, taskID string, stepSeq uint64, kind string, fn StepFunc) (StepResult, error) {
 	if taskID = strings.TrimSpace(taskID); taskID == "" {
 		return StepResult{}, fmt.Errorf("task id is required")
@@ -412,7 +425,7 @@ func (e *Engine) RunStep(ctx context.Context, taskID string, stepSeq uint64, kin
 			}
 		}
 	}
-	idemKey := fmt.Sprintf("%s:%d", taskID, stepSeq)
+	idemKey := formatStepIdemKey(taskID, stepSeq)
 	if err := e.store.AppendStep(ctx, StepRecord{TaskID: taskID, StepSeq: stepSeq, EventKind: EventStepStarted, StepKind: kind, Status: StepStatusStarted, LeaseEpoch: lease.Epoch, OwnerPeer: lease.OwnerPeer, IdempotencyKey: idemKey, CreatedAt: e.now()}); err != nil {
 		return StepResult{}, err
 	}

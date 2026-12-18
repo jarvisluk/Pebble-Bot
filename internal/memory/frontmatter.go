@@ -19,7 +19,10 @@ type Frontmatter struct {
 }
 
 func ParseMarkdownItem(raw string) (Frontmatter, string, bool) {
-	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
+	normalized := raw
+	if strings.IndexByte(raw, '\r') >= 0 {
+		normalized = strings.ReplaceAll(raw, "\r\n", "\n")
+	}
 	if !strings.HasPrefix(normalized, "---\n") {
 		return Frontmatter{}, strings.TrimSpace(normalized), false
 	}
@@ -35,117 +38,146 @@ func ParseMarkdownItem(raw string) (Frontmatter, string, bool) {
 	fm, body := parseFrontmatterBlock(fmBlock), strings.TrimSpace(rest[bodyStart:])
 	return fm, body, true
 }
+
+func lowerTrimmedASCIIKey(s string) string {
+	s = strings.TrimSpace(s)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') || c >= 0x80 {
+			return strings.ToLower(s)
+		}
+	}
+	return s
+}
+
 func parseFrontmatterBlock(block string) Frontmatter {
 	var fm Frontmatter
 	fm.Confidence = DefaultConfidence
-	lines, activeListKey := strings.Split(block, "\n"), ""
-	for _, rawLine := range lines {
-		trimmed := strings.TrimSpace(rawLine)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
+	activeListKey := ""
+	rest := block
+	for {
+		var rawLine string
+		nl := strings.IndexByte(rest, '\n')
+		if nl < 0 {
+			rawLine = rest
+		} else {
+			rawLine = rest[:nl]
 		}
-		if strings.HasPrefix(rawLine, " ") || strings.HasPrefix(rawLine, "\t") {
-			if strings.HasPrefix(trimmed, "-") {
-				if val := parseYAMLScalar(strings.TrimSpace(strings.TrimPrefix(trimmed, "-"))); val != "" {
-					switch activeListKey {
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed != "" && trimmed[0] != '#' {
+			if rawLine[0] == ' ' || rawLine[0] == '\t' {
+				if trimmed[0] == '-' {
+					if val := parseYAMLScalar(strings.TrimSpace(trimmed[1:])); val != "" {
+						switch activeListKey {
+						case "tags":
+							fm.Tags = append(fm.Tags, val)
+						case "evidence_bots", "evidencebots":
+							fm.EvidenceBots = append(fm.EvidenceBots, val)
+						case "evidence_sessions", "evidencesessions":
+							fm.EvidenceSessions = append(fm.EvidenceSessions, val)
+						case "evidence_dates", "evidencedates":
+							fm.EvidenceDates = append(fm.EvidenceDates, val)
+						}
+					}
+				}
+			} else {
+				activeListKey = ""
+				if colonIdx := strings.IndexByte(rawLine, ':'); colonIdx > 0 {
+					key, rawVal := lowerTrimmedASCIIKey(rawLine[:colonIdx]), strings.TrimSpace(rawLine[colonIdx+1:])
+					switch key {
+					case "id":
+						fm.ID = parseYAMLScalar(rawVal)
+					case "scope":
+						fm.Scope = parseYAMLScalar(rawVal)
+					case "bot_id", "botid":
+						fm.BotID = parseYAMLScalar(rawVal)
+					case "project_id", "projectid":
+						fm.ProjectID = parseYAMLScalar(rawVal)
+					case "kind":
+						fm.Kind = parseYAMLScalar(rawVal)
+					case "title":
+						fm.Title = parseYAMLScalar(rawVal)
+					case "status":
+						fm.Status = parseYAMLScalar(rawVal)
+					case "confidence":
+						if f, err := strconv.ParseFloat(parseYAMLScalar(rawVal), 64); err == nil {
+							fm.Confidence = f
+						}
+					case "pin", "pinned":
+						fm.Pin = strings.EqualFold(parseYAMLScalar(rawVal), "true")
+					case "explicit":
+						fm.Explicit = strings.EqualFold(parseYAMLScalar(rawVal), "true")
 					case "tags":
-						fm.Tags = append(fm.Tags, val)
+						if rawVal == "" {
+							activeListKey = "tags"
+						} else {
+							fm.Tags = append(fm.Tags, parseYAMLList(rawVal)...)
+						}
+					case "evidence_count", "evidencecount":
+						if n, err := strconv.Atoi(parseYAMLScalar(rawVal)); err == nil && n > 0 {
+							fm.EvidenceCount = n
+						}
 					case "evidence_bots", "evidencebots":
-						fm.EvidenceBots = append(fm.EvidenceBots, val)
+						if rawVal == "" {
+							activeListKey = key
+						} else {
+							fm.EvidenceBots = append(fm.EvidenceBots, parseYAMLList(rawVal)...)
+						}
 					case "evidence_sessions", "evidencesessions":
-						fm.EvidenceSessions = append(fm.EvidenceSessions, val)
+						if rawVal == "" {
+							activeListKey = key
+						} else {
+							fm.EvidenceSessions = append(fm.EvidenceSessions, parseYAMLList(rawVal)...)
+						}
 					case "evidence_dates", "evidencedates":
-						fm.EvidenceDates = append(fm.EvidenceDates, val)
+						if rawVal == "" {
+							activeListKey = key
+						} else {
+							fm.EvidenceDates = append(fm.EvidenceDates, parseYAMLList(rawVal)...)
+						}
+					case "last_confirmed_at", "lastconfirmedat":
+						fm.LastConfirmedAt = parseYAMLScalar(rawVal)
+					case "created_at", "created":
+						fm.CreatedAt = parseYAMLScalar(rawVal)
+					case "updated_at", "updated":
+						fm.UpdatedAt = parseYAMLScalar(rawVal)
+					case "valid_from", "validfrom":
+						fm.ValidFrom = parseYAMLScalar(rawVal)
+					case "valid_until", "validuntil":
+						fm.ValidUntil = parseYAMLScalar(rawVal)
+					case "superseded_by", "supersededby":
+						fm.SupersededBy = parseYAMLScalar(rawVal)
+					case "source_session", "sourcesession":
+						fm.SourceSession = parseYAMLScalar(rawVal)
+					case "source_author", "sourceauthor", "origin":
+						fm.SourceAuthor = parseYAMLScalar(rawVal)
+					case "why":
+						fm.Why = parseYAMLScalar(rawVal)
+					default:
+						if rawVal == "" {
+							activeListKey = key
+						}
 					}
 				}
 			}
-			continue
 		}
-		activeListKey = ""
-		colonIdx := strings.IndexByte(rawLine, ':')
-		if colonIdx <= 0 {
-			continue
+		if nl < 0 {
+			break
 		}
-		key, rawVal := strings.ToLower(strings.TrimSpace(rawLine[:colonIdx])), strings.TrimSpace(rawLine[colonIdx+1:])
-		switch key {
-		case "id":
-			fm.ID = parseYAMLScalar(rawVal)
-		case "scope":
-			fm.Scope = parseYAMLScalar(rawVal)
-		case "bot_id", "botid":
-			fm.BotID = parseYAMLScalar(rawVal)
-		case "project_id", "projectid":
-			fm.ProjectID = parseYAMLScalar(rawVal)
-		case "kind":
-			fm.Kind = parseYAMLScalar(rawVal)
-		case "title":
-			fm.Title = parseYAMLScalar(rawVal)
-		case "status":
-			fm.Status = parseYAMLScalar(rawVal)
-		case "confidence":
-			if f, err := strconv.ParseFloat(parseYAMLScalar(rawVal), 64); err == nil {
-				fm.Confidence = f
-			}
-		case "pin", "pinned":
-			fm.Pin = strings.EqualFold(parseYAMLScalar(rawVal), "true")
-		case "explicit":
-			fm.Explicit = strings.EqualFold(parseYAMLScalar(rawVal), "true")
-		case "tags":
-			if rawVal == "" {
-				activeListKey = "tags"
-			} else {
-				fm.Tags = append(fm.Tags, parseYAMLList(rawVal)...)
-			}
-		case "evidence_count", "evidencecount":
-			if n, err := strconv.Atoi(parseYAMLScalar(rawVal)); err == nil && n > 0 {
-				fm.EvidenceCount = n
-			}
-		case "evidence_bots", "evidencebots":
-			if rawVal == "" {
-				activeListKey = key
-			} else {
-				fm.EvidenceBots = append(fm.EvidenceBots, parseYAMLList(rawVal)...)
-			}
-		case "evidence_sessions", "evidencesessions":
-			if rawVal == "" {
-				activeListKey = key
-			} else {
-				fm.EvidenceSessions = append(fm.EvidenceSessions, parseYAMLList(rawVal)...)
-			}
-		case "evidence_dates", "evidencedates":
-			if rawVal == "" {
-				activeListKey = key
-			} else {
-				fm.EvidenceDates = append(fm.EvidenceDates, parseYAMLList(rawVal)...)
-			}
-		case "last_confirmed_at", "lastconfirmedat":
-			fm.LastConfirmedAt = parseYAMLScalar(rawVal)
-		case "created_at", "created":
-			fm.CreatedAt = parseYAMLScalar(rawVal)
-		case "updated_at", "updated":
-			fm.UpdatedAt = parseYAMLScalar(rawVal)
-		case "valid_from", "validfrom":
-			fm.ValidFrom = parseYAMLScalar(rawVal)
-		case "valid_until", "validuntil":
-			fm.ValidUntil = parseYAMLScalar(rawVal)
-		case "superseded_by", "supersededby":
-			fm.SupersededBy = parseYAMLScalar(rawVal)
-		case "source_session", "sourcesession":
-			fm.SourceSession = parseYAMLScalar(rawVal)
-		case "source_author", "sourceauthor", "origin":
-			fm.SourceAuthor = parseYAMLScalar(rawVal)
-		case "why":
-			fm.Why = parseYAMLScalar(rawVal)
-		default:
-			if rawVal == "" {
-				activeListKey = key
-			}
-		}
+		rest = rest[nl+1:]
 	}
-	fm.Tags = NormalizeTags(fm.Tags)
-	fm.EvidenceBots = dedupeTrimmed(fm.EvidenceBots, DreamMaxEvidenceEntries)
-	fm.EvidenceSessions = dedupeTrimmed(fm.EvidenceSessions, DreamMaxEvidenceEntries)
-	fm.EvidenceDates = dedupeTrimmed(fm.EvidenceDates, DreamMaxEvidenceEntries)
+	if len(fm.Tags) > 0 {
+		fm.Tags = NormalizeTags(fm.Tags)
+	}
+	if len(fm.EvidenceBots) > 0 {
+		fm.EvidenceBots = dedupeTrimmed(fm.EvidenceBots, DreamMaxEvidenceEntries)
+	}
+	if len(fm.EvidenceSessions) > 0 {
+		fm.EvidenceSessions = dedupeTrimmed(fm.EvidenceSessions, DreamMaxEvidenceEntries)
+	}
+	if len(fm.EvidenceDates) > 0 {
+		fm.EvidenceDates = dedupeTrimmed(fm.EvidenceDates, DreamMaxEvidenceEntries)
+	}
 	return fm
 }
 func RenderMarkdownItem(fm Frontmatter, body string) string {

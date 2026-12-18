@@ -273,13 +273,90 @@ func cloneRawJSON(raw json.RawMessage) json.RawMessage {
 	return cp
 }
 func formatTimeUTC(t time.Time) string {
-	zzIf(t.IsZero(), func() { t = time.Now().UTC() })
-	return t.UTC().Format(FixedWidthUTCFormat)
+	if t.IsZero() {
+		t = time.Now().UTC()
+	} else {
+		t = t.UTC()
+	}
+	year, month, day := t.Date()
+	if year < 0 || year > 9999 {
+		return t.Format(FixedWidthUTCFormat)
+	}
+	hour, min, sec := t.Clock()
+	nsec := t.Nanosecond()
+	var buf [30]byte
+	buf[0] = byte('0' + year/1000)
+	buf[1] = byte('0' + (year/100)%10)
+	buf[2] = byte('0' + (year/10)%10)
+	buf[3] = byte('0' + year%10)
+	buf[4] = '-'
+	buf[5] = byte('0' + month/10)
+	buf[6] = byte('0' + month%10)
+	buf[7] = '-'
+	buf[8] = byte('0' + day/10)
+	buf[9] = byte('0' + day%10)
+	buf[10] = 'T'
+	buf[11] = byte('0' + hour/10)
+	buf[12] = byte('0' + hour%10)
+	buf[13] = ':'
+	buf[14] = byte('0' + min/10)
+	buf[15] = byte('0' + min%10)
+	buf[16] = ':'
+	buf[17] = byte('0' + sec/10)
+	buf[18] = byte('0' + sec%10)
+	buf[19] = '.'
+	for i := 28; i >= 20; i-- {
+		buf[i] = byte('0' + nsec%10)
+		nsec /= 10
+	}
+	buf[29] = 'Z'
+	return string(buf[:])
 }
+
+func parse2Digits(s string, i int) (int, bool) {
+	a, b := s[i]-'0', s[i+1]-'0'
+	if a > 9 || b > 9 {
+		return 0, false
+	}
+	return int(a)*10 + int(b), true
+}
+
 func parseTimeUTC(raw string) time.Time {
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return time.Time{}
+	}
+	// Fast path for FixedWidthUTCFormat: "2006-01-02T15:04:05.000000000Z" (30 bytes).
+	if len(s) == 30 && s[4] == '-' && s[7] == '-' && s[10] == 'T' &&
+		s[13] == ':' && s[16] == ':' && s[19] == '.' && s[29] == 'Z' {
+		yHi, ok1 := parse2Digits(s, 0)
+		yLo, ok2 := parse2Digits(s, 2)
+		mo, ok3 := parse2Digits(s, 5)
+		day, ok4 := parse2Digits(s, 8)
+		hr, ok5 := parse2Digits(s, 11)
+		mi, ok6 := parse2Digits(s, 14)
+		sc, ok7 := parse2Digits(s, 17)
+		if ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 &&
+			mo >= 1 && mo <= 12 && day >= 1 && day <= 31 && hr <= 23 && mi <= 59 && sc <= 59 {
+			nsec := 0
+			okN := true
+			for i := 20; i < 29; i++ {
+				d := s[i] - '0'
+				if d > 9 {
+					okN = false
+					break
+				}
+				nsec = nsec*10 + int(d)
+			}
+			if okN {
+				year := yHi*100 + yLo
+				t := time.Date(year, time.Month(mo), day, hr, mi, sc, nsec, time.UTC)
+				// Reject out-of-range calendar dates (e.g. Feb 30) that time.Date normalizes.
+				if t.Year() == year && int(t.Month()) == mo && t.Day() == day {
+					return t
+				}
+			}
+		}
 	}
 	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
 		return t.UTC()
