@@ -341,11 +341,19 @@ func (s *Store) InvalidateActiveSessionModelContext(botID string) error {
 	if !s.needsActiveSessionModelContextInvalidation(botID) {
 		return nil
 	}
-	res, err := s.db.Exec(`
+	var (
+		res sql.Result
+		err error
+	)
+	if s.stmtInvalidateActiveSessionModelCtx != nil {
+		res, err = s.stmtInvalidateActiveSessionModelCtx.Exec(botID)
+	} else {
+		res, err = s.db.Exec(`
 		UPDATE sessions
 		SET last_context_window_tokens = 0, last_cache_touch_at = '', last_cache_ttl_sec = 0
 		WHERE bot_id = ? AND status = 'active'
 	`, botID)
+	}
 	if err == nil {
 		if n, _ := res.RowsAffected(); n > 0 {
 			s.activeSessionCache.bump()
@@ -479,7 +487,13 @@ func (s *Store) ArchivedCount(botID string) int {
 		return ent.val
 	}
 	var n int
-	if err := s.reader().QueryRow(`SELECT COUNT(*) FROM sessions WHERE bot_id = ? AND status != 'active'`, botID).Scan(&n); err != nil {
+	var row *sql.Row
+	if s.stmtCountArchivedSessions != nil {
+		row = s.stmtCountArchivedSessions.QueryRow(botID)
+	} else {
+		row = s.reader().QueryRow(`SELECT COUNT(*) FROM sessions WHERE bot_id = ? AND status != 'active'`, botID)
+	}
+	if err := row.Scan(&n); err != nil {
 		return 0
 	}
 	if s.activeSessionCache.ver.Load()+1 == ver {

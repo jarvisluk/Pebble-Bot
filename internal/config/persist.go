@@ -3,6 +3,7 @@ package config
 import (
 	"bot-hub/internal/project"
 	"bufio"
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -546,7 +547,7 @@ func SaveLocal(cfg *HubConfig) (string, error) {
 				zzSet(b.TimeoutInherited, &b.TimeoutSec, 0)
 				onDisk.Bots = append(onDisk.Bots, b)
 			}
-			return writeConfigLocked(cfg, target, onDisk)
+			return writeConfigLockedWithPrev(cfg, target, onDisk, true, raw)
 		}
 	}
 	toSave := *cfg
@@ -619,20 +620,28 @@ func updateRawWithSync(cfg *HubConfig, fn func(raw *HubConfig) error, doSync boo
 	if strings.HasSuffix(target, "bots.example.json") {
 		target = filepath.Join(cfg.ProjectRoot, "config", "bots.json")
 	}
-	_, err = writeConfigLockedWithSync(cfg, target, onDisk, doSync)
+	_, err = writeConfigLockedWithPrev(cfg, target, onDisk, doSync, raw)
 	return err
 }
 
 func writeConfigLocked(cfg *HubConfig, target string, toSave HubConfig) (string, error) {
-	return writeConfigLockedWithSync(cfg, target, toSave, true)
+	return writeConfigLockedWithPrev(cfg, target, toSave, true, nil)
 }
 
 func writeConfigLockedWithSync(cfg *HubConfig, target string, toSave HubConfig, doSync bool) (string, error) {
+	return writeConfigLockedWithPrev(cfg, target, toSave, doSync, nil)
+}
+
+func writeConfigLockedWithPrev(cfg *HubConfig, target string, toSave HubConfig, doSync bool, prevRaw []byte) (string, error) {
 	raw, err := json.MarshalIndent(toSave, "", "  ")
 	if err != nil {
 		return "", err
 	}
 	raw = append(raw, '\n')
+	// Skip temp file creation, write, fsync, and rename when on-disk bytes are identical.
+	if len(prevRaw) > 0 && target == cfg.ConfigPath && bytes.Equal(prevRaw, raw) {
+		return target, nil
+	}
 	dir := filepath.Dir(target)
 	if target != cfg.ConfigPath {
 		if err := os.MkdirAll(dir, 0o755); err != nil {

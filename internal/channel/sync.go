@@ -104,8 +104,9 @@ const (
 )
 
 var (
-	portableUnchangedJSON      = []byte("{\"ok\":true,\"changed\":false}\n")
-	portablePostBufPool        = sync.Pool{
+	portableUnchangedJSON       = []byte("{\"ok\":true,\"changed\":false}\n")
+	portableUnchangedContentLen = strconv.Itoa(len(portableUnchangedJSON))
+	portablePostBufPool         = sync.Pool{
 		New: func() any { return bytes.NewBuffer(make([]byte, 0, 8192)) },
 	}
 	syncPortableBodyTimeout    = 15 * time.Second
@@ -339,6 +340,38 @@ func portableContentHashSum(contentHash string) uint64 {
 	return h
 }
 
+// scanJSONStringEnd advances past a JSON string starting right after the opening '"',
+// returning the index of the closing '"' (or -1 if unterminated) and whether any escape was seen.
+func scanJSONStringEnd(raw []byte, start int) (int, bool) {
+	escaped := false
+	i := start
+	for i < len(raw) {
+		q := bytes.IndexByte(raw[i:], '"')
+		if q < 0 {
+			return -1, escaped
+		}
+		end := i + q
+		// Count consecutive backslashes immediately before raw[end].
+		bs := 0
+		for j := end - 1; j >= i && raw[j] == '\\'; j-- {
+			bs++
+		}
+		if bs > 0 {
+			escaped = true
+			if bs&1 == 1 {
+				// Quote is escaped; keep scanning after it.
+				i = end + 1
+				continue
+			}
+		}
+		if !escaped && bytes.IndexByte(raw[start:end], '\\') >= 0 {
+			escaped = true
+		}
+		return end, escaped
+	}
+	return -1, escaped
+}
+
 // extractTopLevelJSONStringField extracts a top-level string field from a JSON
 // object without unmarshaling the full document.
 func extractTopLevelJSONStringField(raw []byte, targetKey string) (string, bool) {
@@ -368,26 +401,13 @@ func extractTopLevelJSONStringField(raw []byte, targetKey string) (string, bool)
 		if depth != 1 || c != '"' {
 			return "", false
 		}
-		// Parse top-level key string.
+		// Parse top-level key string using memchr-accelerated scan.
 		keyStart := i + 1
-		i++
-		keyEscaped := false
-		for i < n {
-			if raw[i] == '\\' {
-				keyEscaped = true
-				i += 2
-				continue
-			}
-			if raw[i] == '"' {
-				break
-			}
-			i++
-		}
-		if i >= n {
+		keyEnd, keyEscaped := scanJSONStringEnd(raw, keyStart)
+		if keyEnd < 0 {
 			return "", false
 		}
-		keyEnd := i
-		i++ // closing '"'
+		i = keyEnd + 1 // past closing '"'
 		keyMatch := !keyEscaped && keyEnd-keyStart == len(targetKey) && string(raw[keyStart:keyEnd]) == targetKey
 
 		for i < n && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == '\n' || raw[i] == '\r') {
@@ -406,24 +426,11 @@ func extractTopLevelJSONStringField(raw []byte, targetKey string) (string, bool)
 		vc := raw[i]
 		if vc == '"' {
 			valStart := i + 1
-			i++
-			valEscaped := false
-			for i < n {
-				if raw[i] == '\\' {
-					valEscaped = true
-					i += 2
-					continue
-				}
-				if raw[i] == '"' {
-					break
-				}
-				i++
-			}
-			if i >= n {
+			valEnd, valEscaped := scanJSONStringEnd(raw, valStart)
+			if valEnd < 0 {
 				return "", false
 			}
-			valEnd := i
-			i++ // closing '"'
+			i = valEnd + 1 // past closing '"'
 			if keyMatch {
 				if !valEscaped {
 					return string(raw[valStart:valEnd]), true
@@ -446,18 +453,11 @@ func extractTopLevelJSONStringField(raw []byte, targetKey string) (string, bool)
 			for i < n && subDepth > 0 {
 				switch raw[i] {
 				case '"':
-					i++
-					for i < n {
-						if raw[i] == '\\' {
-							i += 2
-							continue
-						}
-						if raw[i] == '"' {
-							i++
-							break
-						}
-						i++
+					end, _ := scanJSONStringEnd(raw, i+1)
+					if end < 0 {
+						return "", false
 					}
+					i = end + 1
 				case '{', '[':
 					subDepth++
 					i++
@@ -553,7 +553,7 @@ func (s *HTTPServer) handleSyncPortablePost(w http.ResponseWriter, r *http.Reque
 	if s.hub.IsUnchangedPortablePayloadHash(payloadHash) {
 		h := w.Header()
 		h.Set("Content-Type", "application/json; charset=utf-8")
-		h.Set("Content-Length", strconv.Itoa(len(portableUnchangedJSON)))
+		h.Set("Content-Length", portableUnchangedContentLen)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(portableUnchangedJSON)
 		return
@@ -566,7 +566,7 @@ func (s *HTTPServer) handleSyncPortablePost(w http.ResponseWriter, r *http.Reque
 				s.hub.RecordAppliedPortablePayloadHash(payloadHash)
 				h := w.Header()
 				h.Set("Content-Type", "application/json; charset=utf-8")
-				h.Set("Content-Length", strconv.Itoa(len(portableUnchangedJSON)))
+				h.Set("Content-Length", portableUnchangedContentLen)
 				w.WriteHeader(http.StatusOK)
 				_, _ = w.Write(portableUnchangedJSON)
 				return
@@ -585,7 +585,7 @@ func (s *HTTPServer) handleSyncPortablePost(w http.ResponseWriter, r *http.Reque
 				s.hub.RecordAppliedPortablePayloadHash(payloadHash)
 				h := w.Header()
 				h.Set("Content-Type", "application/json; charset=utf-8")
-				h.Set("Content-Length", strconv.Itoa(len(portableUnchangedJSON)))
+				h.Set("Content-Length", portableUnchangedContentLen)
 				w.WriteHeader(http.StatusOK)
 				_, _ = w.Write(portableUnchangedJSON)
 				return
@@ -613,7 +613,7 @@ func (s *HTTPServer) handleSyncPortablePost(w http.ResponseWriter, r *http.Reque
 	if !res.Changed && len(res.Added) == 0 && len(res.Updated) == 0 && len(res.Deleted) == 0 && len(res.SkippedBots) == 0 && len(res.ProjectCollisions) == 0 {
 		h := w.Header()
 		h.Set("Content-Type", "application/json; charset=utf-8")
-		h.Set("Content-Length", strconv.Itoa(len(portableUnchangedJSON)))
+		h.Set("Content-Length", portableUnchangedContentLen)
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(portableUnchangedJSON)
 		return

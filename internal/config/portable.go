@@ -1100,17 +1100,37 @@ func sanitizeScheduleDeviceIDs(in []string) []string {
 	if len(in) == 0 {
 		return nil
 	}
-	seen, out := make(map[string]bool, len(in)), make([]string, 0, len(in))
-	for _, raw := range in {
-		id := strings.TrimSpace(raw)
-		if id == "" {
-			continue
+	out := make([]string, 0, len(in))
+	if len(in) <= 8 {
+		for _, raw := range in {
+			id := strings.TrimSpace(raw)
+			if id == "" {
+				continue
+			}
+			dup := false
+			for _, prev := range out {
+				if strings.EqualFold(prev, id) {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				out = append(out, id)
+			}
 		}
-		key := strings.ToLower(id)
-		if seen[key] {
-			continue
+	} else {
+		seen := make(map[string]struct{}, len(in))
+		for _, raw := range in {
+			id := strings.TrimSpace(raw)
+			if id == "" {
+				continue
+			}
+			key := strings.ToLower(id)
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key], out = struct{}{}, append(out, id)
 		}
-		seen[key], out = true, append(out, id)
 	}
 	if len(out) == 0 {
 		return nil
@@ -1121,13 +1141,27 @@ func SanitizePinnedBots(in []string) []string {
 	if len(in) == 0 {
 		return nil
 	}
-	seen, out := make(map[string]bool, len(in)), make([]string, 0, len(in))
-	for _, raw := range in {
-		id := strings.TrimSpace(raw)
-		if id == "" || seen[id] {
-			continue
+	out := make([]string, 0, len(in))
+	if len(in) <= 8 {
+		for _, raw := range in {
+			id := strings.TrimSpace(raw)
+			if id == "" || slices.Contains(out, id) {
+				continue
+			}
+			out = append(out, id)
 		}
-		seen[id], out = true, append(out, id)
+	} else {
+		seen := make(map[string]struct{}, len(in))
+		for _, raw := range in {
+			id := strings.TrimSpace(raw)
+			if id == "" {
+				continue
+			}
+			if _, dup := seen[id]; dup {
+				continue
+			}
+			seen[id], out = struct{}{}, append(out, id)
+		}
 	}
 	if len(out) == 0 {
 		return nil
@@ -1135,19 +1169,41 @@ func SanitizePinnedBots(in []string) []string {
 	return out
 }
 func FilterPinnedBots(in []string, activeBots []BotConfig) []string {
+	if len(in) == 0 || len(activeBots) == 0 {
+		return nil
+	}
+	if len(in) <= 8 && len(activeBots) <= 16 {
+		var out []string
+		for _, raw := range in {
+			id := strings.TrimSpace(raw)
+			if id == "" || slices.Contains(out, id) {
+				continue
+			}
+			for i := range activeBots {
+				if strings.TrimSpace(activeBots[i].ID) == id {
+					if out == nil {
+						out = make([]string, 0, len(in))
+					}
+					out = append(out, id)
+					break
+				}
+			}
+		}
+		return out
+	}
 	sanitized := SanitizePinnedBots(in)
 	if len(sanitized) == 0 {
 		return nil
 	}
-	active := make(map[string]bool, len(activeBots))
-	for _, b := range activeBots {
-		if id := strings.TrimSpace(b.ID); id != "" {
-			active[id] = true
+	active := make(map[string]struct{}, len(activeBots))
+	for i := range activeBots {
+		if id := strings.TrimSpace(activeBots[i].ID); id != "" {
+			active[id] = struct{}{}
 		}
 	}
 	out := make([]string, 0, len(sanitized))
 	for _, id := range sanitized {
-		if active[id] {
+		if _, ok := active[id]; ok {
 			out = append(out, id)
 		}
 	}

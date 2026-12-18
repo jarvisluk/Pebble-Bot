@@ -470,7 +470,12 @@ func (s *Store) UpdateMessageRotation(msgUID string, rec ContextRotationRecord) 
 	if err != nil {
 		return ChatMessage{}, false, err
 	}
-	res, err := s.db.Exec(`UPDATE messages SET rotation_json = ? WHERE msg_uid = ?`, string(b), msgUID)
+	var res sql.Result
+	if s.stmtUpdateMessageRotation != nil {
+		res, err = s.stmtUpdateMessageRotation.Exec(string(b), msgUID)
+	} else {
+		res, err = s.db.Exec(`UPDATE messages SET rotation_json = ? WHERE msg_uid = ?`, string(b), msgUID)
+	}
 	if err != nil {
 		return ChatMessage{}, false, err
 	}
@@ -1063,13 +1068,20 @@ func (s *Store) RecentContextMessagesBefore(botID string, limit int, beforeMsgUI
 	var beforeRowID int64
 	var beforeCreatedAt string
 	if beforeMsgUID != "" {
-		_ = s.reader().QueryRow(`SELECT id, created_at FROM messages WHERE msg_uid = ? LIMIT 1`, beforeMsgUID).Scan(&beforeRowID, &beforeCreatedAt)
+		if s.stmtGetMsgRowIDAndCreatedAt != nil {
+			_ = s.stmtGetMsgRowIDAndCreatedAt.QueryRow(beforeMsgUID).Scan(&beforeRowID, &beforeCreatedAt)
+		} else {
+			_ = s.reader().QueryRow(`SELECT id, created_at FROM messages WHERE msg_uid = ? LIMIT 1`, beforeMsgUID).Scan(&beforeRowID, &beforeCreatedAt)
+		}
 	}
 	var rows *sql.Rows
 	var err error
 	if beforeRowID > 0 {
-		rows, err = s.reader().Query(
-			`
+		if s.stmtRecentContextMessagesBefore != nil {
+			rows, err = s.stmtRecentContextMessagesBefore.Query(botID, beforeCreatedAt, beforeCreatedAt, beforeRowID, limit)
+		} else {
+			rows, err = s.reader().Query(
+				`
 			SELECT `+messageSelectCols+`
 			FROM messages
 			WHERE bot_id = ?
@@ -1081,11 +1093,15 @@ func (s *Store) RecentContextMessagesBefore(botID string, limit int, beforeMsgUI
 			ORDER BY created_at DESC, id DESC
 			LIMIT ?
 		`,
-			botID, beforeCreatedAt, beforeCreatedAt, beforeRowID, limit,
-		)
+				botID, beforeCreatedAt, beforeCreatedAt, beforeRowID, limit,
+			)
+		}
 	} else {
-		rows, err = s.reader().Query(
-			`
+		if s.stmtRecentContextMessages != nil {
+			rows, err = s.stmtRecentContextMessages.Query(botID, limit)
+		} else {
+			rows, err = s.reader().Query(
+				`
 			SELECT `+messageSelectCols+`
 			FROM messages
 			WHERE bot_id = ?
@@ -1096,8 +1112,9 @@ func (s *Store) RecentContextMessagesBefore(botID string, limit int, beforeMsgUI
 			ORDER BY created_at DESC, id DESC
 			LIMIT ?
 		`,
-			botID, limit,
-		)
+				botID, limit,
+			)
+		}
 	}
 	if err != nil {
 		return nil, err

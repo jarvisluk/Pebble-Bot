@@ -1858,6 +1858,16 @@ func (w *wsConn) writeFrame(ctx context.Context, frameType string, payload any) 
 	}
 	return w.writeFrameImmediate(ctx, frameType, payload)
 }
+func (w *wsConn) writeBytes(ctx context.Context, b []byte) error {
+	if w.readyCh != nil {
+		select {
+		case <-w.readyCh:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return w.writeBytesImmediate(ctx, b)
+}
 func (w *wsConn) readFrame(ctx context.Context) (WSFrame, error) {
 	_, data, err := w.conn.Read(ctx)
 	if err != nil {
@@ -2530,13 +2540,34 @@ func (r *Registry) BroadcastProjectSyncNotify(ctx context.Context, payload Proje
 		zzIf(matched, func() { targets = append(targets, target{nodeID: id, wsc: e.ws}) })
 	}
 	r.mu.Unlock()
-	sent := 0
-	for _, t := range targets {
-		if err := t.wsc.writeFrame(ctx, FrameProjectSyncNotify, payload); err == nil {
-			sent++
-		}
+	if len(targets) == 0 {
+		return 0
 	}
-	return sent
+	encoded, err := marshalWSFrame(FrameProjectSyncNotify, payload)
+	if err != nil {
+		return 0
+	}
+	if len(targets) == 1 {
+		if err := targets[0].wsc.writeBytes(ctx, encoded); err == nil {
+			return 1
+		}
+		return 0
+	}
+	var (
+		wg   sync.WaitGroup
+		sent atomic.Int32
+	)
+	wg.Add(len(targets))
+	for _, t := range targets {
+		go func(wsc *wsConn) {
+			defer wg.Done()
+			if err := wsc.writeBytes(ctx, encoded); err == nil {
+				sent.Add(1)
+			}
+		}(t.wsc)
+	}
+	wg.Wait()
+	return int(sent.Load())
 }
 func (r *Registry) StartAgentTask(ctx context.Context, nodeID string, req AgentStartRequest, cb AgentTaskCallbacks) error {
 	taskID := strings.TrimSpace(req.TaskID)

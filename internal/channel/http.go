@@ -79,6 +79,9 @@ type HTTPServer struct {
 	frameCachePtr                                       atomic.Pointer[desktopFrameCache]
 	gitHandlerOnce                                      sync.Once
 	gitHandler                                          *project.SmartHTTPHandler
+	ensuredProjectMirrors                               sync.Map // projectID -> struct{}
+	localGitProxyMu                                     sync.Mutex
+	localGitProxies                                     map[localGitProxyKey]*cachedLocalGitProxy
 	fleetOnce                                           sync.Once
 	fleetRt                                             *cluster.FleetRuntime
 	fleetObsMu                                          sync.Mutex
@@ -831,6 +834,7 @@ func (s *HTTPServer) Shutdown(ctx context.Context) error {
 	s.stopLANDiscoveryAdvertiser()
 	s.closeDesktopMeshBridge()
 	s.closeIntranet()
+	s.closeLocalGitProxies()
 	s.closeAllSSE(true)
 	s.cancelBaseContext()
 	var wg sync.WaitGroup
@@ -1011,17 +1015,67 @@ func isStreamingAPIPath(r *http.Request) bool {
 	if r == nil {
 		return true
 	}
-	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") || containsASCIIFold(r.Header.Get("Accept"), "text/event-stream") {
-		return true
-	}
 	p := r.URL.Path
 	if !strings.HasPrefix(p, "/api/") {
 		return true
 	}
-	for _, sub := range streamingAPIPathSubs {
-		if strings.Contains(p, sub) {
-			return true
+	if vals := r.Header["Upgrade"]; len(vals) > 0 && strings.EqualFold(vals[0], "websocket") {
+		return true
+	}
+	if vals := r.Header["Accept"]; len(vals) > 0 && containsASCIIFold(vals[0], "text/event-stream") {
+		return true
+	}
+	// Every entry in streamingAPIPathSubs begins with '/', so scan segment boundaries
+	// starting at the '/' after "/api" instead of running 12 full strings.Contains scans.
+	for i := 4; i < len(p); {
+		rel := strings.IndexByte(p[i:], '/')
+		if rel < 0 {
+			break
 		}
+		i += rel
+		rem := p[i:]
+		if len(rem) < 3 {
+			break
+		}
+		switch rem[1] {
+		case 'a':
+			if strings.HasPrefix(rem, "/audio") {
+				return true
+			}
+		case 'd':
+			if strings.HasPrefix(rem, "/desktop/v2") || strings.HasPrefix(rem, "/desktop/control") || strings.HasPrefix(rem, "/desktop/screen") || strings.HasPrefix(rem, "/debug/speedtest") {
+				return true
+			}
+		case 'e':
+			if strings.HasPrefix(rem, "/events") {
+				return true
+			}
+		case 'p':
+			if strings.HasPrefix(rem, "/pty") {
+				return true
+			}
+		case 's':
+			if strings.HasPrefix(rem, "/stream") {
+				return true
+			}
+		case 't':
+			if strings.HasPrefix(rem, "/terminal") {
+				return true
+			}
+		case 'u':
+			if strings.HasPrefix(rem, "/update/self-bundle") {
+				return true
+			}
+		case 'v':
+			if strings.HasPrefix(rem, "/video") {
+				return true
+			}
+		case 'w':
+			if strings.HasPrefix(rem, "/ws") {
+				return true
+			}
+		}
+		i++
 	}
 	return false
 }

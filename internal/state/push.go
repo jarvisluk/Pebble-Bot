@@ -68,21 +68,24 @@ func (s *Store) UpsertPushDevice(d PushDevice) error {
 	} else if scanErr != nil {
 		return scanErr
 	}
-	tokens := make(map[string]string)
-	if ok && len(existing.ActivityTokens) > 0 {
-		for k, v := range existing.ActivityTokens {
-			tokens[k] = v
+	var tokens map[string]string
+	if capHint := len(existing.ActivityTokens) + len(d.ActivityTokens); capHint > 0 {
+		tokens = make(map[string]string, capHint)
+		if ok && len(existing.ActivityTokens) > 0 {
+			for k, v := range existing.ActivityTokens {
+				tokens[k] = v
+			}
 		}
-	}
-	for k, v := range d.ActivityTokens {
-		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
-		if k == "" {
-			continue
-		}
-		if v == "" {
-			delete(tokens, k)
-		} else {
-			tokens[k] = v
+		for k, v := range d.ActivityTokens {
+			k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+			if k == "" {
+				continue
+			}
+			if v == "" {
+				delete(tokens, k)
+			} else {
+				tokens[k] = v
+			}
 		}
 	}
 	pushToken := strings.TrimSpace(d.PushToken)
@@ -90,13 +93,17 @@ func (s *Store) UpsertPushDevice(d PushDevice) error {
 	startToken := strings.TrimSpace(d.LiveActivityStartToken)
 	zzIf(startToken == "" && ok, func() { startToken = existing.LiveActivityStartToken })
 	zzIf(bundleID == "" && ok, func() { bundleID = existing.BundleID })
-	tokensJSON, err := json.Marshal(tokens)
-	if err != nil {
-		return err
+	tokensJSONStr := "{}"
+	if len(tokens) > 0 {
+		tokensJSON, err := json.Marshal(tokens)
+		if err != nil {
+			return err
+		}
+		tokensJSONStr = string(tokensJSON)
 	}
 	enabledInt := zzPick(d.Enabled, 1, 0)
 	if _, err := tx.Exec(pushDeviceUpsertSQL,
-		id, platform, env, bundleID, pushToken, startToken, string(tokensJSON), enabledInt, now,
+		id, platform, env, bundleID, pushToken, startToken, tokensJSONStr, enabledInt, now,
 	); err != nil {
 		return err
 	}
@@ -112,7 +119,15 @@ func (s *Store) loadPushDevicesSnapshot() (pushDevicesSnapshot, error) {
 	if snap, ver, hit := s.pushListCache.get(struct{}{}); hit {
 		return snap, nil
 	} else {
-		rows, err := s.reader().Query(`SELECT ` + pushDeviceSelectCols + ` FROM push_devices ORDER BY updated_at DESC`)
+		var (
+			rows *sql.Rows
+			err  error
+		)
+		if s.stmtListPushDevices != nil {
+			rows, err = s.stmtListPushDevices.Query()
+		} else {
+			rows, err = s.reader().Query(`SELECT ` + pushDeviceSelectCols + ` FROM push_devices ORDER BY updated_at DESC`)
+		}
 		if err != nil {
 			return pushDevicesSnapshot{}, err
 		}

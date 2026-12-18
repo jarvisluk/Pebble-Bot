@@ -32,12 +32,18 @@ func (s *Store) GetBotScopedToken(botID string) (BotScopedTokenRecord, bool, err
 		return cached.val, cached.ok, nil
 	}
 	var rec BotScopedTokenRecord
-	err := s.reader().QueryRow(`
+	var row *sql.Row
+	if s.stmtGetBotScopedToken != nil {
+		row = s.stmtGetBotScopedToken.QueryRow(botID)
+	} else {
+		row = s.reader().QueryRow(`
 		SELECT bot_id, token, token_hash, created_at, updated_at
 		FROM bot_scoped_tokens
 		WHERE bot_id = ?
 		LIMIT 1
-	`, botID).Scan(&rec.BotID, &rec.Token, &rec.TokenHash, &rec.CreatedAt, &rec.UpdatedAt)
+	`, botID)
+	}
+	err := row.Scan(&rec.BotID, &rec.Token, &rec.TokenHash, &rec.CreatedAt, &rec.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		s.scopedTokenCache.put(botID, ver, optVal[BotScopedTokenRecord]{}, 128)
 		return BotScopedTokenRecord{}, false, nil
@@ -77,7 +83,11 @@ func (s *Store) UpsertBotScopedToken(rec BotScopedTokenRecord) error {
 	} else {
 		rec.UpdatedAt = NormalizeTimestampUTC(rec.UpdatedAt)
 	}
-	_, err := s.db.Exec(`
+	var err error
+	if s.stmtUpsertBotScopedToken != nil {
+		_, err = s.stmtUpsertBotScopedToken.Exec(rec.BotID, rec.Token, rec.TokenHash, rec.CreatedAt, rec.UpdatedAt)
+	} else {
+		_, err = s.db.Exec(`
 		INSERT INTO bot_scoped_tokens(bot_id, token, token_hash, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(bot_id) DO UPDATE SET
@@ -85,6 +95,7 @@ func (s *Store) UpsertBotScopedToken(rec BotScopedTokenRecord) error {
 			token_hash = excluded.token_hash,
 			updated_at = excluded.updated_at
 	`, rec.BotID, rec.Token, rec.TokenHash, rec.CreatedAt, rec.UpdatedAt)
+	}
 	if err == nil {
 		s.scopedTokenCache.bump()
 	}
@@ -99,7 +110,12 @@ func (s *Store) DeleteBotScopedToken(botID string) error {
 	if botID == "" {
 		return nil
 	}
-	_, err := s.db.Exec(`DELETE FROM bot_scoped_tokens WHERE bot_id = ?`, botID)
+	var err error
+	if s.stmtDeleteBotScopedToken != nil {
+		_, err = s.stmtDeleteBotScopedToken.Exec(botID)
+	} else {
+		_, err = s.db.Exec(`DELETE FROM bot_scoped_tokens WHERE bot_id = ?`, botID)
+	}
 	if err == nil {
 		s.scopedTokenCache.bump()
 	}

@@ -217,6 +217,25 @@ type Store struct {
 	stmtGetBotLatestStage                         *sql.Stmt
 	stmtUpsertBotLatestStage                      *sql.Stmt
 	stmtDeleteBotLatestStage                      *sql.Stmt
+	stmtUpsertAttachment                          *sql.Stmt
+	stmtGetAttachmentBySHA256                     *sql.Stmt
+	stmtListBotAttachments                        *sql.Stmt
+	stmtListBotSessionAttachments                 *sql.Stmt
+	stmtUpdateAttachmentBlobHash                  *sql.Stmt
+	stmtDeleteAttachment                          *sql.Stmt
+	stmtCountStorageMediaRefs                     *sql.Stmt
+	stmtCountBlobHashRefs                         *sql.Stmt
+	stmtGetBotScopedToken                         *sql.Stmt
+	stmtUpsertBotScopedToken                      *sql.Stmt
+	stmtDeleteBotScopedToken                      *sql.Stmt
+	stmtGetMsgRowIDAndCreatedAt                   *sql.Stmt
+	stmtRecentContextMessages                     *sql.Stmt
+	stmtRecentContextMessagesBefore               *sql.Stmt
+	stmtUpdateMessageRotation                     *sql.Stmt
+	stmtCountArchivedSessions                     *sql.Stmt
+	stmtInvalidateActiveSessionModelCtx           *sql.Stmt
+	stmtMarkRecentRotationRecalled                *sql.Stmt
+	stmtListPushDevices                           *sql.Stmt
 	stageCardMu                                   sync.RWMutex
 	stageCardCache                                map[stageCardCacheKey]stageCardCacheEntry
 	interactiveMsgMu                              sync.RWMutex
@@ -668,6 +687,124 @@ func NewStore(filePath string) (*Store, error) {
 		ON CONFLICT(bot_id) DO UPDATE SET stage_json = excluded.stage_json, updated_at = excluded.updated_at
 	`)
 	s.stmtDeleteBotLatestStage, _ = db.Prepare(`DELETE FROM bot_stage_latest WHERE bot_id = ?`)
+	s.stmtUpsertAttachment, _ = db.Prepare(`
+		INSERT INTO attachments (
+			id, bot_id, session_id, message_uid, blob_hash, sha256,
+			filename, kind, mime_type, size, status, origin_host, origin_peer,
+			metadata_json, created_at, updated_at, expires_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			session_id = CASE WHEN excluded.session_id != '' THEN excluded.session_id ELSE attachments.session_id END,
+			message_uid = CASE WHEN excluded.message_uid != '' THEN excluded.message_uid ELSE attachments.message_uid END,
+			blob_hash = CASE WHEN excluded.blob_hash != '' THEN excluded.blob_hash ELSE attachments.blob_hash END,
+			sha256 = CASE WHEN excluded.sha256 != '' THEN excluded.sha256 ELSE attachments.sha256 END,
+			filename = excluded.filename,
+			kind = excluded.kind,
+			mime_type = excluded.mime_type,
+			size = excluded.size,
+			status = excluded.status,
+			origin_host = CASE WHEN excluded.origin_host != '' THEN excluded.origin_host ELSE attachments.origin_host END,
+			origin_peer = CASE WHEN excluded.origin_peer != '' THEN excluded.origin_peer ELSE attachments.origin_peer END,
+			metadata_json = excluded.metadata_json,
+			updated_at = excluded.updated_at,
+			expires_at = excluded.expires_at
+	`)
+	s.stmtGetAttachmentBySHA256, _ = s.reader().Prepare(`
+		SELECT ` + attachmentSelectCols + `
+		FROM attachments
+		WHERE sha256 = ? AND status != ?
+		ORDER BY created_at DESC
+		LIMIT 1
+	`)
+	s.stmtListBotSessionAttachments, _ = s.reader().Prepare(`
+		SELECT ` + attachmentSelectCols + `
+		FROM attachments
+		WHERE bot_id = ? AND session_id = ? AND status = ?
+		ORDER BY created_at DESC
+		LIMIT ?
+	`)
+	s.stmtListBotAttachments, _ = s.reader().Prepare(`
+		SELECT ` + attachmentSelectCols + `
+		FROM attachments
+		WHERE bot_id = ? AND status = ?
+		ORDER BY created_at DESC
+		LIMIT ?
+	`)
+	s.stmtUpdateAttachmentBlobHash, _ = db.Prepare(`
+		UPDATE attachments
+		SET blob_hash = ?,
+			origin_peer = CASE WHEN ? != '' THEN ? ELSE origin_peer END,
+			updated_at = ?
+		WHERE id = ?
+	`)
+	s.stmtDeleteAttachment, _ = db.Prepare(`DELETE FROM attachments WHERE id = ?`)
+	s.stmtCountStorageMediaRefs, _ = s.reader().Prepare(`
+		SELECT COUNT(*)
+		FROM attachments
+		WHERE status != ? AND (id = ? OR metadata_json LIKE ?)
+	`)
+	s.stmtCountBlobHashRefs, _ = s.reader().Prepare(`
+		SELECT COUNT(*)
+		FROM attachments
+		WHERE status != ? AND blob_hash = ?
+	`)
+	s.stmtGetBotScopedToken, _ = s.reader().Prepare(`
+		SELECT bot_id, token, token_hash, created_at, updated_at
+		FROM bot_scoped_tokens
+		WHERE bot_id = ?
+		LIMIT 1
+	`)
+	s.stmtUpsertBotScopedToken, _ = db.Prepare(`
+		INSERT INTO bot_scoped_tokens(bot_id, token, token_hash, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(bot_id) DO UPDATE SET
+			token      = excluded.token,
+			token_hash = excluded.token_hash,
+			updated_at = excluded.updated_at
+	`)
+	s.stmtDeleteBotScopedToken, _ = db.Prepare(`DELETE FROM bot_scoped_tokens WHERE bot_id = ?`)
+	s.stmtGetMsgRowIDAndCreatedAt, _ = s.reader().Prepare(`SELECT id, created_at FROM messages WHERE msg_uid = ? LIMIT 1`)
+	s.stmtRecentContextMessagesBefore, _ = s.reader().Prepare(`
+		SELECT ` + messageSelectCols + `
+		FROM messages
+		WHERE bot_id = ?
+		  AND role != 'internal'
+		  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
+		  AND sender NOT LIKE 'routine:%'
+		  AND TRIM(text) != ''
+		  AND (created_at < ? OR (created_at = ? AND id < ?))
+		ORDER BY created_at DESC, id DESC
+		LIMIT ?
+	`)
+	s.stmtRecentContextMessages, _ = s.reader().Prepare(`
+		SELECT ` + messageSelectCols + `
+		FROM messages
+		WHERE bot_id = ?
+		  AND role != 'internal'
+		  AND role IN ('user', 'assistant', 'agent_reply', 'bot_in', 'bot_out')
+		  AND sender NOT LIKE 'routine:%'
+		  AND TRIM(text) != ''
+		ORDER BY created_at DESC, id DESC
+		LIMIT ?
+	`)
+	s.stmtUpdateMessageRotation, _ = db.Prepare(`UPDATE messages SET rotation_json = ? WHERE msg_uid = ?`)
+	s.stmtCountArchivedSessions, _ = s.reader().Prepare(`SELECT COUNT(*) FROM sessions WHERE bot_id = ? AND status != 'active'`)
+	s.stmtInvalidateActiveSessionModelCtx, _ = db.Prepare(`
+		UPDATE sessions
+		SET last_context_window_tokens = 0, last_cache_touch_at = '', last_cache_ttl_sec = 0
+		WHERE bot_id = ? AND status = 'active'
+	`)
+	s.stmtMarkRecentRotationRecalled, _ = db.Prepare(`
+		UPDATE context_rotations
+		SET recalled_after = 1
+		WHERE id = (
+			SELECT id FROM context_rotations
+			WHERE bot_id = ? AND new_session_id = ? AND recalled_after = 0
+			ORDER BY created_at DESC
+			LIMIT 1
+		)
+	`)
+	s.stmtListPushDevices, _ = s.reader().Prepare(`SELECT ` + pushDeviceSelectCols + ` FROM push_devices ORDER BY updated_at DESC`)
 	return s, nil
 }
 func (s *Store) reader() *sql.DB {
@@ -772,6 +909,25 @@ func (s *Store) Close() error {
 		s.stmtGetBotLatestStage,
 		s.stmtUpsertBotLatestStage,
 		s.stmtDeleteBotLatestStage,
+		s.stmtUpsertAttachment,
+		s.stmtGetAttachmentBySHA256,
+		s.stmtListBotAttachments,
+		s.stmtListBotSessionAttachments,
+		s.stmtUpdateAttachmentBlobHash,
+		s.stmtDeleteAttachment,
+		s.stmtCountStorageMediaRefs,
+		s.stmtCountBlobHashRefs,
+		s.stmtGetBotScopedToken,
+		s.stmtUpsertBotScopedToken,
+		s.stmtDeleteBotScopedToken,
+		s.stmtGetMsgRowIDAndCreatedAt,
+		s.stmtRecentContextMessages,
+		s.stmtRecentContextMessagesBefore,
+		s.stmtUpdateMessageRotation,
+		s.stmtCountArchivedSessions,
+		s.stmtInvalidateActiveSessionModelCtx,
+		s.stmtMarkRecentRotationRecalled,
+		s.stmtListPushDevices,
 	} {
 		if stmt != nil {
 			_ = stmt.Close()

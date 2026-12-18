@@ -505,7 +505,11 @@ func (s *HTTPServer) gitSmartHTTPHandler() *project.SmartHTTPHandler {
 				switch p.Kind {
 				case principalAdmin:
 					if service == "git-receive-pack" && s.hub != nil {
-						_ = s.hub.EnsureKnownProjectMirror(r.Context(), projectID)
+						if _, ensured := s.ensuredProjectMirrors.Load(projectID); !ensured || mirrors == nil || !mirrors.MirrorExists(projectID) {
+							if err := s.hub.EnsureKnownProjectMirror(r.Context(), projectID); err == nil {
+								s.ensuredProjectMirrors.Store(projectID, struct{}{})
+							}
+						}
 					}
 					return project.SmartHTTPAuth{AuthorizedNodeID: "", RefNamespace: refNS, AllowWrite: true}, nil
 				case principalDevice:
@@ -541,6 +545,36 @@ func (s *HTTPServer) handleGitSmartHTTP(w http.ResponseWriter, r *http.Request) 
 	}
 	s.gitSmartHTTPHandler().ServeHTTP(w, r)
 }
+type gitProxyBufPool struct {
+	pool sync.Pool
+}
+
+func (p *gitProxyBufPool) Get() []byte {
+	if v := p.pool.Get(); v != nil {
+		return *v.(*[]byte)
+	}
+	return make([]byte, 64*1024)
+}
+
+func (p *gitProxyBufPool) Put(b []byte) {
+	if cap(b) >= 32*1024 && cap(b) <= 128*1024 {
+		b = b[:cap(b)]
+		p.pool.Put(&b)
+	}
+}
+
+var sharedGitProxyBufPool = &gitProxyBufPool{}
+
+type localGitProxyKey struct {
+	base      string
+	transport http.RoundTripper
+}
+
+type cachedLocalGitProxy struct {
+	addr string
+	srv  *http.Server
+}
+
 func needsLocalGitProxy(peerURL, base string) bool {
 	trimmed := strings.TrimSpace(peerURL)
 	return strings.HasPrefix(trimmed, "tailcat://") ||
@@ -548,10 +582,24 @@ func needsLocalGitProxy(peerURL, base string) bool {
 		strings.EqualFold(base, "http://tailcat.local") ||
 		strings.EqualFold(base, "http://mesh.local")
 }
+
 func startLocalGitProxy(peerURL, base string, transport http.RoundTripper) (string, func(), error) {
 	if !needsLocalGitProxy(peerURL, base) {
 		return base, func() {}, nil
 	}
+	addr, srv, err := spawnLocalGitProxyServer(base, transport)
+	if err != nil {
+		return "", nil, err
+	}
+	cleanup := func() {
+		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = srv.Shutdown(sctx)
+		cancel()
+	}
+	return addr, cleanup, nil
+}
+
+func spawnLocalGitProxyServer(base string, transport http.RoundTripper) (string, *http.Server, error) {
 	upstream, uerr := url.Parse(base)
 	if uerr != nil {
 		return "", nil, uerr
@@ -563,6 +611,7 @@ func startLocalGitProxy(peerURL, base string, transport http.RoundTripper) (stri
 	rp := &httputil.ReverseProxy{
 		Transport:     transport,
 		FlushInterval: -1,
+		BufferPool:    sharedGitProxyBufPool,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme = upstream.Scheme
 			pr.Out.URL.Host = upstream.Host
@@ -577,12 +626,55 @@ func startLocalGitProxy(peerURL, base string, transport http.RoundTripper) (stri
 	}
 	srv := &http.Server{Handler: rp, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
-	cleanup := func() {
-		sctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = srv.Shutdown(sctx)
-		cancel()
+	return "http://" + ln.Addr().String(), srv, nil
+}
+
+func (s *HTTPServer) getOrStartLocalGitProxy(peerURL, base string, transport http.RoundTripper) (string, func(), error) {
+	if !needsLocalGitProxy(peerURL, base) {
+		return base, func() {}, nil
 	}
-	return "http://" + ln.Addr().String(), cleanup, nil
+	if s == nil {
+		return startLocalGitProxy(peerURL, base, transport)
+	}
+	key := localGitProxyKey{base: base, transport: transport}
+	s.localGitProxyMu.Lock()
+	if ent, ok := s.localGitProxies[key]; ok {
+		s.localGitProxyMu.Unlock()
+		return ent.addr, func() {}, nil
+	}
+	s.localGitProxyMu.Unlock()
+
+	addr, srv, err := spawnLocalGitProxyServer(base, transport)
+	if err != nil {
+		return "", nil, err
+	}
+	s.localGitProxyMu.Lock()
+	if s.localGitProxies == nil {
+		s.localGitProxies = make(map[localGitProxyKey]*cachedLocalGitProxy, 4)
+	}
+	if ent, ok := s.localGitProxies[key]; ok {
+		s.localGitProxyMu.Unlock()
+		_ = srv.Close()
+		return ent.addr, func() {}, nil
+	}
+	s.localGitProxies[key] = &cachedLocalGitProxy{addr: addr, srv: srv}
+	s.localGitProxyMu.Unlock()
+	return addr, func() {}, nil
+}
+
+func (s *HTTPServer) closeLocalGitProxies() {
+	if s == nil {
+		return
+	}
+	s.localGitProxyMu.Lock()
+	proxies := s.localGitProxies
+	s.localGitProxies = nil
+	s.localGitProxyMu.Unlock()
+	for _, ent := range proxies {
+		if ent != nil && ent.srv != nil {
+			_ = ent.srv.Close()
+		}
+	}
 }
 func (s *HTTPServer) pushProjectMirrorToPeers(ctx context.Context, projectID, refNamespace, sourceNodeID string) {
 	if s.hub == nil {
@@ -618,7 +710,7 @@ func (s *HTTPServer) pushPeerProjectMirror(ctx context.Context, peer config.Sync
 		return err
 	}
 	defer cleanup()
-	gitBase, proxyCleanup, err := startLocalGitProxy(peer.URL, base, cli.Transport)
+	gitBase, proxyCleanup, err := s.getOrStartLocalGitProxy(peer.URL, base, cli.Transport)
 	if err != nil {
 		return err
 	}
@@ -669,7 +761,7 @@ func (s *HTTPServer) syncPeerProjectMirrorsWithClient(ctx context.Context, peer 
 	if !needSync {
 		return 0, nil
 	}
-	gitBase, proxyCleanup, err := startLocalGitProxy(peer.URL, base, cli.Transport)
+	gitBase, proxyCleanup, err := s.getOrStartLocalGitProxy(peer.URL, base, cli.Transport)
 	if err != nil {
 		return 0, err
 	}
