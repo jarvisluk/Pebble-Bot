@@ -259,7 +259,7 @@ struct NextStepCard: Codable, Hashable {
 struct ChatMessage: Codable, Identifiable, Hashable {
     var id: String; var botId: String?; var sessionId: String?; var turn: Int?; var role: String; var from: String?; var to: String?; var text: String?; var media: [MessageMedia]?; var stage: StageRef?
     var card: ChatCard? = nil; var replyTo: MessageReplyTo? = nil; var nextSteps: NextStepCard? = nil
-    var createdAt: String?; var tools: [String]?; var durationMs: Double?; var costUsd: Double?
+    var createdAt: String?; var tools: [String]?; var durationMs: Double?; var generationDurationMs: Double? = nil; var costUsd: Double?
     var outputTokens: Int? = nil
     var contextTokens: Int?; var cacheReadTokens: Int?; var cacheWriteTokens: Int?; var cacheHitRate: Double?; var coldReason: String? = nil; var rotation: ContextRotationRecord?
     var steered: Bool? = nil; var botReadAt: String? = nil; var originHost: String? = nil; var body: String { text ?? "" }

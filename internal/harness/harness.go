@@ -146,6 +146,54 @@ type TurnResult struct {
 	PoolEvictDetail string        `json:"poolEvictDetail,omitempty"`
 	Timing          *TurnTiming   `json:"timing,omitempty"`
 }
+
+const minNetGenerationDurationMs int64 = 50
+
+// NetGenerationDurationMs computes the net model generation duration in
+// milliseconds by subtracting non-generation overhead (process spawn/handshake/
+// session-open wait, tool execution, and user approval/question pause wait)
+// from totalMs. Returns 0 when net generation time cannot be reliably isolated
+// (totalMs <= 0, overlapping parallel tool timings exceeding totalMs, or a tiny
+// remainder < 50ms after overhead subtraction) so callers fall back cleanly to
+// total durationMs without negative values or TPS spikes.
+func NetGenerationDurationMs(totalMs int64, timing *TurnTiming) int64 {
+	if totalMs <= 0 {
+		return 0
+	}
+	if timing == nil {
+		return totalMs
+	}
+	spawnMs := max(int64(0), timing.AcquireSpawnMs)
+	handshakeMs := max(int64(0), timing.HandshakeMs)
+	sessionOpenMs := max(int64(0), timing.SessionOpenMs)
+	toolMs := max(int64(0), timing.ToolMs)
+	pauseMs := max(int64(0), timing.PauseWaitMs)
+
+	// AcquireSpawnMs already encompasses HandshakeMs (and cold SessionOpenMs in
+	// ACP/Codex), so take max to avoid double-counting startup overhead.
+	startupMs := max(spawnMs, handshakeMs+sessionOpenMs)
+	overheadMs := startupMs + toolMs + pauseMs
+	if overheadMs == 0 {
+		return totalMs
+	}
+	genMs := totalMs - overheadMs
+	if genMs < minNetGenerationDurationMs && toolMs > 0 && pauseMs > 0 {
+		// Approval/question pauses often occur while a tool call is open, so
+		// PauseWaitMs can overlap with ToolMs.
+		genMs = totalMs - startupMs - max(toolMs, pauseMs)
+	}
+	if genMs < minNetGenerationDurationMs {
+		return 0
+	}
+	return genMs
+}
+
+func (r *TurnResult) GenerationDurationMs() int64 {
+	if r == nil {
+		return 0
+	}
+	return NetGenerationDurationMs(r.DurationMs, r.Timing)
+}
 type QuestionOption struct {
 	Value       string `json:"value"`
 	Label       string `json:"label"`

@@ -117,7 +117,7 @@ struct MessageBubble: View {
                 }.padding(.trailing, 4).frame(maxWidth: .infinity, alignment: .trailing)
             }
         case "assistant":
-            let clock = formatClockTime(msg.createdAt); let toolCalls = countToolCalls(msg.tools); let dur = formatDurationMs(msg.durationMs); let tps = formatTokenSpeed(outputTokens: msg.outputTokens, durationMs: msg.durationMs)
+            let clock = formatClockTime(msg.createdAt); let toolCalls = countToolCalls(msg.tools); let dur = formatDurationMs(msg.durationMs); let tps = formatTokenSpeed(outputTokens: msg.outputTokens, durationMs: msg.durationMs, generationDurationMs: msg.generationDurationMs)
             let contextMeta = hub.showContextStatsInChat(for: botId)
                 ? formatAssistantContextFooter(msg: msg, hub: hub)
                 : nil
@@ -214,7 +214,7 @@ struct AgentReplyBubble: View {
         return (label, parts.joined(separator: " · "))
     }
     private var footerMeta: [String] {
-        let clock = formatClockTime(msg.createdAt); let tps = formatTokenSpeed(outputTokens: msg.outputTokens, durationMs: msg.durationMs)
+        let clock = formatClockTime(msg.createdAt); let tps = formatTokenSpeed(outputTokens: msg.outputTokens, durationMs: msg.durationMs, generationDurationMs: msg.generationDurationMs)
         let contextMeta = hub.showContextStatsInChat(for: botId)
             ? formatAssistantContextFooter(msg: msg, hub: hub)
             : nil

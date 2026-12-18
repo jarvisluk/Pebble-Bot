@@ -245,7 +245,7 @@ export function areMessagesEquivalent(a: ChatMessage, b: ChatMessage): boolean {
   if (
     a.id !== b.id || a.role !== b.role || a.text !== b.text || a.from !== b.from || a.to !== b.to ||
     a.sessionId !== b.sessionId || a.turn !== b.turn || a.createdAt !== b.createdAt ||
-    a.durationMs !== b.durationMs || a.costUsd !== b.costUsd || a.outputTokens !== b.outputTokens ||
+    a.durationMs !== b.durationMs || a.generationDurationMs !== b.generationDurationMs || a.costUsd !== b.costUsd || a.outputTokens !== b.outputTokens ||
     a.cacheReadTokens !== b.cacheReadTokens || a.cacheWriteTokens !== b.cacheWriteTokens ||
     a.contextTokens !== b.contextTokens || a.cacheHitRate !== b.cacheHitRate ||
     a.coldReason !== b.coldReason || a.botReadAt !== b.botReadAt || a.steered !== b.steered

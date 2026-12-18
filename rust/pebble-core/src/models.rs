@@ -85,6 +85,8 @@ pub struct ChatMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation_duration_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<u32>,
@@ -182,6 +184,9 @@ impl ChatMessage {
         }
         if patch.duration_ms.is_some() {
             self.duration_ms = patch.duration_ms;
+        }
+        if patch.generation_duration_ms.is_some() {
+            self.generation_duration_ms = patch.generation_duration_ms;
         }
         if patch.cost_usd.is_some() {
             self.cost_usd = patch.cost_usd;

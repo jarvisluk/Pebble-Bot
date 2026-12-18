@@ -3132,7 +3132,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		if isPebbleCompact {
 			res.Tools = tools
 			if strings.TrimSpace(res.Text) != "" {
-				h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: sess.TurnCount, From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, ColdReason: state.ColdReasonAutoCompacted})
+				h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: sess.TurnCount, From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: res.GenerationDurationMs(), CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, ColdReason: state.ColdReasonAutoCompacted})
 			}
 			if usedRunnerd {
 				h.ackRunnerRun(runID)
@@ -3171,7 +3171,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					commitIn.DeleteInFlightRunID = runID
 				}
 				if strings.TrimSpace(res.Text) != "" {
-					commitIn.AppendMessages = append(commitIn.AppendMessages, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: sess.TurnCount, Role: "internal", From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, ColdReason: state.ColdReasonAutoCompacted})
+					commitIn.AppendMessages = append(commitIn.AppendMessages, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: sess.TurnCount, Role: "internal", From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: res.GenerationDurationMs(), CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, ColdReason: state.ColdReasonAutoCompacted})
 				}
 				if bot.Harness != "" {
 					boundRuntimeID := strings.TrimSpace(res.SessionID)
@@ -3212,7 +3212,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 					h.ackRunnerRun(runID)
 				}
 			} else if strings.TrimSpace(res.Text) != "" {
-				h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: sess.TurnCount, From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, ColdReason: state.ColdReasonAutoCompacted})
+				h.appendInternalMessage(state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: sess.TurnCount, From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: res.GenerationDurationMs(), CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, ColdReason: state.ColdReasonAutoCompacted})
 			}
 			var compactWarmHit *bool
 			if compactTelemetry := firstCacheRead > 0 || firstCacheWrite > 0 || (firstTotal > 0 && harnessSupportsCacheTelemetry(bot.Harness)); firstExact && compactTelemetry && firstTotal > 0 {
@@ -3380,6 +3380,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 		}
 		res.Tools = tools
+		genDurMs := res.GenerationDurationMs()
 		var (
 			updateTurnMetaID string
 			updateTurnMeta   *state.MessageTurnMeta
@@ -3387,7 +3388,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 		)
 		if opts.FromBotID != "" {
 			if strings.TrimSpace(res.Text) != "" {
-				appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "bot_out", From: "bot:" + bot.ID, To: "bot:" + opts.FromBotID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: localHost})
+				appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "bot_out", From: "bot:" + bot.ID, To: "bot:" + opts.FromBotID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: localHost})
 			}
 		} else {
 			sentCount, steeredByUser := lane.turnSentCount.Load(), lane.turnSteeredByUser.Load()
@@ -3406,11 +3407,12 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 			}
 			if sentCount > 0 && (sentForReply > 0 || !userVisibleTurn || trimmedText == "" || isNoReplyMarker(trimmedText)) {
 				updateTurnMetaID = lastMsgID
-				updateTurnMeta = &state.MessageTurnMeta{Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, Stage: opts.Stage, ColdReason: coldReason}
+				updateTurnMeta = &state.MessageTurnMeta{Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, Stage: opts.Stage, ColdReason: coldReason}
 			}
 			newInternalAuditMsg := func() state.ChatMessage {
 				msg := state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "internal", From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs}
 				if updateTurnMeta == nil {
+					msg.GenerationDurationMs = genDurMs
 					msg.CostUSD = res.Usage.CostUSD
 					msg.InputTokens = res.Usage.InputTokens
 					msg.OutputTokens = res.Usage.OutputTokens
@@ -3437,7 +3439,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 								}
 							}
 							if !dupOfOutbound {
-								appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "internal", From: "bot:" + bot.ID, Text: res.Text, Tools: agentReplyTools, DurationMs: agentReplyDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: localHost})
+								appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "internal", From: "bot:" + bot.ID, Text: res.Text, Tools: agentReplyTools, DurationMs: agentReplyDurMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: localHost})
 							}
 						}
 					} else {
@@ -3445,7 +3447,7 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 							appendMsgs = append(appendMsgs, newInternalAuditMsg())
 							if (len(agentReplyTools) > 0 || processTrace != "") && !isSlashCmd {
 								appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "internal", From: "bot:" + bot.ID, Text: processTrace, Tools: agentReplyTools, DurationMs: agentReplyDurMs, OriginHost: localHost})
-								appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "system", From: "system", Text: "No response returned.", Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: localHost})
+								appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "system", From: "system", Text: "No response returned.", Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: localHost})
 							}
 						} else {
 							var nextSteps *state.NextStepCard
@@ -3461,18 +3463,18 @@ func (h *Hub) executeTurn(ctx context.Context, lane *botLane, bot config.BotConf
 							if len(agentReplyTools) > 0 || processTrace != "" {
 								appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "internal", From: "bot:" + bot.ID, Text: processTrace, Tools: agentReplyTools, DurationMs: agentReplyDurMs, OriginHost: localHost})
 							}
-							appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "assistant", From: "bot:" + bot.ID, Text: finalText, NextSteps: nextSteps, Stage: opts.Stage, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: localHost})
+							appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "assistant", From: "bot:" + bot.ID, Text: finalText, NextSteps: nextSteps, Stage: opts.Stage, Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: localHost})
 						}
 					}
 				} else {
 					if quietMarker {
 						appendMsgs = append(appendMsgs, newInternalAuditMsg())
 					} else {
-						appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "internal", From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason})
+						appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "internal", From: "bot:" + bot.ID, Text: res.Text, Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason})
 					}
 				}
 			} else if sentForReply == 0 && userVisibleTurn && !isSlashCmd {
-				appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "system", From: "system", Text: "No response returned.", Tools: tools, DurationMs: res.DurationMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: localHost})
+				appendMsgs = append(appendMsgs, state.ChatMessage{BotID: bot.ID, SessionID: sess.ID, Turn: turnNum, Role: "system", From: "system", Text: "No response returned.", Tools: tools, DurationMs: res.DurationMs, GenerationDurationMs: genDurMs, CostUSD: res.Usage.CostUSD, InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens, CacheReadTokens: res.Usage.CacheReadTokens, CacheWriteTokens: res.Usage.CacheWriteTokens, ContextTokens: actualContextTokens, FirstStepContextTokens: firstStepContextTokens, CacheHitRate: cacheHitRate, ColdReason: coldReason, OriginHost: localHost})
 			}
 		}
 		if res.DurationMs > 0 {

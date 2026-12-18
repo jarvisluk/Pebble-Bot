@@ -361,7 +361,7 @@ func TestEventLogBridgeSyncUpgradesTurnMetaTelemetry(t *testing.T) {
 	res1, err := bridgeB.ReplayMessages(ctx, "assistant", eventlog.HLC{}, 0)
 	tbFailIf(t, err != nil || res1.Imported != 1, "first ReplayMessages: res=%+v err=%v", res1, err)
 	hitRate := 0.9235
-	updated, ok, err := storeA.UpdateMessageTurnMeta(saved.ID, MessageTurnMeta{Tools: []string{"read_file", "send_message"}, DurationMs: 3450, CostUSD: 0.0125, InputTokens: 4200, OutputTokens: 610, CacheReadTokens: 95000, CacheWriteTokens: 800, ContextTokens: 99200, FirstStepContextTokens: 96000, CacheHitRate: &hitRate})
+	updated, ok, err := storeA.UpdateMessageTurnMeta(saved.ID, MessageTurnMeta{Tools: []string{"read_file", "send_message"}, DurationMs: 3450, GenerationDurationMs: 1450, CostUSD: 0.0125, InputTokens: 4200, OutputTokens: 610, CacheReadTokens: 95000, CacheWriteTokens: 800, ContextTokens: 99200, FirstStepContextTokens: 96000, CacheHitRate: &hitRate})
 	tbFailIf(t, err != nil || !ok, "UpdateMessageTurnMeta: ok=%v err=%v", ok, err)
 	tbMustf(t, tbDrop1(bridgeA.RecordMessage(ctx, updated)), "RecordMessage updated: %v")
 	reconcile()
@@ -372,7 +372,7 @@ func TestEventLogBridgeSyncUpgradesTurnMetaTelemetry(t *testing.T) {
 	msgsB, err := storeB.ListMessages("assistant", 10)
 	tbFailIf(t, err != nil || len(msgsB) != 1, "ListMessages B: len=%d err=%v", len(msgsB), err)
 	got := msgsB[0]
-	tbFailIf(t, got.CacheReadTokens != 95000 || got.ContextTokens != 99200 || got.FirstStepContextTokens != 96000 || got.DurationMs != 3450, "upgraded telemetry missing on B: %+v", got)
+	tbFailIf(t, got.CacheReadTokens != 95000 || got.ContextTokens != 99200 || got.FirstStepContextTokens != 96000 || got.DurationMs != 3450 || got.GenerationDurationMs != 1450, "upgraded telemetry missing on B: %+v", got)
 	tbFailIf(t, got.CacheHitRate == nil || math.Abs(*got.CacheHitRate-hitRate) > 1e-6, "expected upgraded CacheHitRate=%.4f on B, got %v", hitRate, got.CacheHitRate)
 	if len(got.Tools) != 2 {
 		t.Fatalf("expected upgraded Tools on B, got %+v", got.Tools)

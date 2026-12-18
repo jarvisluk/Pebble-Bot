@@ -318,6 +318,12 @@ struct AppleClientPerfR14Tests {
             for (tok, ms) in tokenPairs {
                 expect(baselineFormatTokenSpeed(outputTokens: tok, durationMs: ms) == formatTokenSpeed(outputTokens: tok, durationMs: ms), "formatTokenSpeed(\(tok),\(ms)) mismatch")
             }
+            expect(formatTokenSpeed(outputTokens: 250, durationMs: 10_000, generationDurationMs: 2_500) == "100", "formatTokenSpeed prefers generationDurationMs >= 100")
+            expect(formatTokenSpeed(outputTokens: 250, durationMs: 10_000, generationDurationMs: 5_000) == "50.0", "formatTokenSpeed prefers generationDurationMs < 100")
+            expect(formatTokenSpeed(outputTokens: 250, durationMs: 10_000, generationDurationMs: nil) == "25.0", "formatTokenSpeed falls back to durationMs when generationDurationMs is nil")
+            expect(formatTokenSpeed(outputTokens: 250, durationMs: 10_000, generationDurationMs: 0) == "25.0", "formatTokenSpeed falls back to durationMs when generationDurationMs is 0")
+            expect(formatTokenSpeed(outputTokens: 250, durationMs: 10_000, generationDurationMs: -100) == "25.0", "formatTokenSpeed falls back to durationMs when generationDurationMs is negative")
+            expect(formatTokenSpeed(outputTokens: 1, durationMs: 1_000, generationDurationMs: 20_000) == "", "formatTokenSpeed hides < 0.1 tok/s with generationDurationMs")
             for c in costs {
                 expect(baselineFormatCostUSD4(c) == formatCostUSD4(c), "formatCostUSD4(\(c)) mismatch: '\(baselineFormatCostUSD4(c))' vs '\(formatCostUSD4(c))'")
             }

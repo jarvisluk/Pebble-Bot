@@ -413,3 +413,125 @@ func TestOpenCodeTurnTimingAndIsolatedPoolEvictionPropagation(t *testing.T) {
 		t.Fatalf("expected TurnResult.Timing with PoolReused=false, got %+v", evictRes.Timing)
 	}
 }
+
+func TestNetGenerationDurationMs(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		totalMs int64
+		timing  *TurnTiming
+		want    int64
+	}{
+		{
+			name:    "zero total returns 0",
+			totalMs: 0,
+			timing:  &TurnTiming{ToolMs: 100},
+			want:    0,
+		},
+		{
+			name:    "negative total returns 0",
+			totalMs: -500,
+			timing:  &TurnTiming{},
+			want:    0,
+		},
+		{
+			name:    "nil timing returns total",
+			totalMs: 4200,
+			timing:  nil,
+			want:    4200,
+		},
+		{
+			name:    "zero overhead returns total",
+			totalMs: 30,
+			timing:  &TurnTiming{PoolReused: true},
+			want:    30,
+		},
+		{
+			name:    "subtracts tool pause and warm session open",
+			totalMs: 12000,
+			timing: &TurnTiming{
+				PoolReused:    true,
+				SessionOpenMs: 200,
+				ToolMs:        7000,
+				PauseWaitMs:   1800,
+			},
+			want: 3000,
+		},
+		{
+			name:    "cold spawn does not double count handshake and session open",
+			totalMs: 10000,
+			timing: &TurnTiming{
+				AcquireSpawnMs: 1200,
+				HandshakeMs:    400,
+				SessionOpenMs:  500,
+				ToolMs:         5000,
+			},
+			want: 3800,
+		},
+		{
+			name:    "handshake plus session open exceeds spawn uses larger",
+			totalMs: 10000,
+			timing: &TurnTiming{
+				AcquireSpawnMs: 600,
+				HandshakeMs:    400,
+				SessionOpenMs:  500,
+				ToolMs:         4000,
+			},
+			want: 5100,
+		},
+		{
+			name:    "pause overlapping inside tool call uses max(tool, pause)",
+			totalMs: 68000,
+			timing: &TurnTiming{
+				ToolMs:      62000,
+				PauseWaitMs: 60000,
+			},
+			want: 6000,
+		},
+		{
+			name:    "parallel tools summing past total clamps safely to 0",
+			totalMs: 10000,
+			timing: &TurnTiming{
+				ToolMs: 14000,
+			},
+			want: 0,
+		},
+		{
+			name:    "tiny jitter sliver under 50ms clamps safely to 0",
+			totalMs: 10000,
+			timing: &TurnTiming{
+				ToolMs: 9970,
+			},
+			want: 0,
+		},
+		{
+			name:    "negative timing fields are sanitized",
+			totalMs: 5000,
+			timing: &TurnTiming{
+				AcquireSpawnMs: -100,
+				HandshakeMs:    -50,
+				SessionOpenMs:  -20,
+				ToolMs:         2000,
+				PauseWaitMs:    -10,
+			},
+			want: 3000,
+		},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := NetGenerationDurationMs(tc.totalMs, tc.timing); got != tc.want {
+				t.Fatalf("NetGenerationDurationMs(%d, %+v) = %d, want %d", tc.totalMs, tc.timing, got, tc.want)
+			}
+		})
+	}
+	var nilRes *TurnResult
+	if got := nilRes.GenerationDurationMs(); got != 0 {
+		t.Fatalf("nil TurnResult.GenerationDurationMs() = %d, want 0", got)
+	}
+	res := &TurnResult{DurationMs: 8000, Timing: &TurnTiming{ToolMs: 5000, PauseWaitMs: 1000}}
+	if got := res.GenerationDurationMs(); got != 2000 {
+		t.Fatalf("TurnResult.GenerationDurationMs() = %d, want 2000", got)
+	}
+}

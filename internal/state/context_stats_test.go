@@ -14,14 +14,14 @@ func TestContextRotationsStatsAndMessageFields(t *testing.T) {
 	sess, err := store.EnsureActiveSession("coder", "claude", "claude-sonnet-4-5")
 	tbMust(t, err)
 	zeroRate := 0.0
-	m0, err := store.AppendMessage(ChatMessage{BotID: "coder", SessionID: sess.ID, Turn: 1, Role: "assistant", From: "bot:coder", Text: "cold turn", ContextTokens: 12000, CacheHitRate: &zeroRate})
+	m0, err := store.AppendMessage(ChatMessage{BotID: "coder", SessionID: sess.ID, Turn: 1, Role: "assistant", From: "bot:coder", Text: "cold turn", DurationMs: 12000, GenerationDurationMs: 3200, ContextTokens: 12000, CacheHitRate: &zeroRate})
 	tbMust(t, err)
 	mNil, err := store.AppendMessage(ChatMessage{BotID: "coder", SessionID: sess.ID, Turn: 2, Role: "assistant", From: "bot:coder", Text: "unknown telemetry turn", ContextTokens: 15000})
 	tbMust(t, err)
 	hitRate := 0.875
-	uMsg, ok, err := store.UpdateMessageTurnMeta(mNil.ID, MessageTurnMeta{Tools: []string{"Read"}, DurationMs: 450, CostUSD: 0.02, InputTokens: 2000, OutputTokens: 120, CacheReadTokens: 14000, CacheWriteTokens: 1000, ContextTokens: 16500, CacheHitRate: &hitRate})
+	uMsg, ok, err := store.UpdateMessageTurnMeta(mNil.ID, MessageTurnMeta{Tools: []string{"Read"}, DurationMs: 4500, GenerationDurationMs: 1250, CostUSD: 0.02, InputTokens: 2000, OutputTokens: 120, CacheReadTokens: 14000, CacheWriteTokens: 1000, ContextTokens: 16500, CacheHitRate: &hitRate})
 	tbFailIf(t, err != nil || !ok, "UpdateMessageTurnMeta: ok=%v err=%v", ok, err)
-	tbFailIf(t, uMsg.ContextTokens != 16500 || uMsg.CacheHitRate == nil || *uMsg.CacheHitRate != 0.875, "unexpected updated turn meta: %+v", uMsg)
+	tbFailIf(t, uMsg.ContextTokens != 16500 || uMsg.GenerationDurationMs != 1250 || uMsg.CacheHitRate == nil || *uMsg.CacheHitRate != 0.875, "unexpected updated turn meta: %+v", uMsg)
 	rot1 := ContextRotationRecord{ID: NewContextRotationID(), BotID: "coder", OldSessionID: sess.ID, NewSessionID: "ses_new_1", Harness: "claude", Provider: "anthropic", Model: "claude-sonnet-4-5", Reason: "cache_expired", IdleSec: 420, EffectiveTTLSec: 300, HitProb: 0.12, PrevContextTokens: 50000, SeedMessages: 8, SeedChars: 6000, MemorySnapshotChars: 3000, EstSeedTokens: 13000, CreatedAt: time.Now().UTC().Add(-2 * time.Minute).Format(time.RFC3339Nano)}
 	divider, err := store.AppendMessage(ChatMessage{BotID: "coder", SessionID: "ses_new_1", Turn: 0, Role: "context_rotation", From: "system", Text: "rotation marker needle", Rotation: &rot1})
 	tbMust(t, err)
@@ -42,7 +42,7 @@ func TestContextRotationsStatsAndMessageFields(t *testing.T) {
 	for _, m := range msgs {
 		if m.ID == m0.ID {
 			foundM0 = true
-			tbFailIf(t, m.CacheHitRate == nil || *m.CacheHitRate != 0.0 || m.ContextTokens != 12000, "expected m0 cacheHitRate=0.0 contextTokens=12000, got %+v", m)
+			tbFailIf(t, m.CacheHitRate == nil || *m.CacheHitRate != 0.0 || m.ContextTokens != 12000 || m.GenerationDurationMs != 3200, "expected m0 cacheHitRate=0.0 contextTokens=12000 generationDurationMs=3200, got %+v", m)
 		}
 		if m.ID == divider.ID {
 			foundDivider = true

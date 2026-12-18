@@ -149,6 +149,7 @@ type ChatMessage struct {
 	Turn                   int                    `json:"turn,omitempty"`
 	Tools                  []string               `json:"tools,omitempty"`
 	DurationMs             int64                  `json:"durationMs,omitempty"`
+	GenerationDurationMs   int64                  `json:"generationDurationMs,omitempty"`
 	CostUSD                float64                `json:"costUsd,omitempty"`
 	InputTokens            int                    `json:"inputTokens,omitempty"`
 	OutputTokens           int                    `json:"outputTokens,omitempty"`
