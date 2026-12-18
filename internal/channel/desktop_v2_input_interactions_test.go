@@ -203,7 +203,7 @@ func TestV2InputEventExtendedFieldsAndConversion(t *testing.T) {
 	if err := json.Unmarshal([]byte(scrollRaw), &scrollEv); err != nil {
 		t.Fatalf("unmarshal scroll: %v", err)
 	}
-	su := scrollEv.ToUnifiedInput(metrics)
+	su := v2InputEventToUnified(scrollEv, metrics)
 	if su.DeltaX != 2 || su.DeltaY != -4 || su.ScrollUnit != "line" || len(su.Modifiers) != 1 || su.Modifiers[0] != "ctrl" {
 		t.Fatalf("unexpected unified scroll: %+v", su)
 	}

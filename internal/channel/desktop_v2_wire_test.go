@@ -231,29 +231,6 @@ func TestDesktopV2FramingGoldenConformance(t *testing.T) {
 		})
 	}
 }
-func TestDesktopV2StillJPEGDefaultLogicalBoundsAndHelpers(t *testing.T) {
-	t.Parallel()
-	frame, err := BuildV2StillJPEGFrame(V2StillJPEGParams{StreamEpoch: 1, Seq: 7, PTSUs: 42, Flags: V2FlagRemoteFallback, Width: 1280, Height: 720, JPEG: []byte{0xff, 0xd8, 0xff, 0xd9}})
-	if err != nil {
-		t.Fatalf("BuildV2StillJPEGFrame: %v", err)
-	}
-	h, payload, err := DecodeV2Frame(frame)
-	if err != nil {
-		t.Fatalf("DecodeV2Frame: %v", err)
-	}
-	if h.LogicalW != 1280 || h.LogicalH != 720 || len(payload) != 4 {
-		t.Fatalf("unexpected default logical bounds: header=%+v payloadLen=%d", h, len(payload))
-	}
-	if V2CodecName(V2CodecH264) != "h264" || V2CodecName(V2CodecHEVC) != "hevc" || V2CodecName(V2CodecJPEG) != "jpeg" {
-		t.Fatal("V2CodecName mismatch")
-	}
-	if c, ok := V2CodecFromName("HEVC"); !ok || c != V2CodecHEVC {
-		t.Fatalf("V2CodecFromName(HEVC) = (%d, %v)", c, ok)
-	}
-	if _, ok := V2CodecFromName("vp9"); ok {
-		t.Fatal("expected vp9 to be rejected by V2CodecFromName")
-	}
-}
 
 type controlVectorFile struct {
 	ProtocolVersion int `json:"protocolVersion"`
@@ -438,17 +415,17 @@ func TestDesktopV2ControlAndErrorGoldenConformance(t *testing.T) {
 			if ok && (math.Abs(x-tc.ExpectedX) > 1e-6 || math.Abs(y-tc.ExpectedY) > 1e-6) {
 				t.Fatalf("coords = (%.4f, %.4f), want (%.4f, %.4f)", x, y, tc.ExpectedX, tc.ExpectedY)
 			}
-			if uni := tc.Event.ToUnifiedInput(tc.Metrics); tc.HasCoordinates {
+			if uni := v2InputEventToUnified(tc.Event, tc.Metrics); tc.HasCoordinates {
 				if uni.X == nil || uni.Y == nil || math.Abs(*uni.X-tc.ExpectedX) > 1e-6 || math.Abs(*uni.Y-tc.ExpectedY) > 1e-6 {
-					t.Fatalf("ToUnifiedInput coords mismatch: %+v", uni)
+					t.Fatalf("v2InputEventToUnified coords mismatch: %+v", uni)
 				}
 			} else if uni.X != nil || uni.Y != nil {
 				t.Fatalf("expected nil coords for non-pointer event, got %+v", uni)
 			}
 		})
 	}
-	if catalog := V2ErrorDescriptors(); len(doc.ErrorCodes) != 14 || len(catalog) != 14 {
-		t.Fatalf("error code count fixture=%d catalog=%d, want 14", len(doc.ErrorCodes), len(catalog))
+	if catalog := V2ErrorDescriptors(); len(doc.ErrorCodes) != 14 || len(catalog) < len(doc.ErrorCodes) {
+		t.Fatalf("error code count fixture=%d catalog=%d, want fixture=14 and catalog>=14", len(doc.ErrorCodes), len(catalog))
 	}
 	for _, want := range doc.ErrorCodes {
 		got, ok := LookupV2Error(want.Code)

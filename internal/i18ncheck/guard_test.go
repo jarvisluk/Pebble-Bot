@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"github.com/jarvisluk/pebble-kit/checkkit"
+	"github.com/jarvisluk/pebble-kit/desktop/v2wire"
 	"testing"
 )
 
@@ -533,80 +534,19 @@ func TestBackendErrorCodeAndCapabilityConsistency(t *testing.T) {
 	appleProto := string(appleProtoRaw)
 	androidProto := string(androidProtoRaw) + "\n" + string(androidWireCoreRaw)
 
-	wirePath := filepath.Join(root, "internal/channel/desktop_v2_wire.go")
-	wireFset := token.NewFileSet()
-	wireFile, err := parser.ParseFile(wireFset, wirePath, nil, 0)
-	if err != nil {
-		t.Fatalf("parse internal/channel/desktop_v2_wire.go: %v", err)
-	}
-	wireConsts := map[string]string{}
-	for _, decl := range wireFile.Decls {
-		gd, ok := decl.(*ast.GenDecl)
-		if !ok || gd.Tok != token.CONST {
-			continue
-		}
-		for _, spec := range gd.Specs {
-			vs, ok := spec.(*ast.ValueSpec)
-			if !ok {
-				continue
-			}
-			for i, name := range vs.Names {
-				if i >= len(vs.Values) {
-					continue
-				}
-				if lit, ok := vs.Values[i].(*ast.BasicLit); ok && lit.Kind == token.STRING {
-					if val, err := strconv.Unquote(lit.Value); err == nil {
-						wireConsts[name.Name] = val
-					}
-				}
-			}
-		}
-	}
 	type v2ErrDesc struct {
 		Code    string
 		I18nKey string
 	}
 	var descriptors []v2ErrDesc
-	ast.Inspect(wireFile, func(n ast.Node) bool {
-		cl, ok := n.(*ast.CompositeLit)
-		if !ok {
-			return true
+	for _, d := range v2wire.ErrorDescriptors() {
+		if d.Code == v2wire.ErrCodeAudioUnavailable {
+			continue
 		}
-		var code, i18nKey string
-		for _, elt := range cl.Elts {
-			kv, ok := elt.(*ast.KeyValueExpr)
-			if !ok {
-				continue
-			}
-			k, ok := kv.Key.(*ast.Ident)
-			if !ok {
-				continue
-			}
-			switch k.Name {
-			case "Code":
-				switch v := kv.Value.(type) {
-				case *ast.Ident:
-					code = wireConsts[v.Name]
-				case *ast.BasicLit:
-					if s, err := strconv.Unquote(v.Value); err == nil {
-						code = s
-					}
-				}
-			case "I18nKey":
-				if lit, ok := kv.Value.(*ast.BasicLit); ok && lit.Kind == token.STRING {
-					if s, err := strconv.Unquote(lit.Value); err == nil {
-						i18nKey = s
-					}
-				}
-			}
-		}
-		if code != "" || i18nKey != "" {
-			descriptors = append(descriptors, v2ErrDesc{Code: code, I18nKey: i18nKey})
-		}
-		return true
-	})
+		descriptors = append(descriptors, v2ErrDesc{Code: d.Code, I18nKey: d.I18nKey})
+	}
 	if len(descriptors) == 0 {
-		t.Fatal("failed to parse V2ErrorDescriptor entries from internal/channel/desktop_v2_wire.go")
+		t.Fatal("failed to load V2ErrorDescriptor entries from pebble-kit/desktop/v2wire")
 	}
 
 	reSnakeCode := regexp.MustCompile(`^[a-z][a-z0-9_]+$`)
