@@ -2,7 +2,7 @@ package ai.pebble.android.ui.chat
 import android.graphics.BitmapFactory; import android.net.Uri; import androidx.compose.animation.AnimatedVisibility; import androidx.compose.animation.expandVertically; import androidx.compose.animation.fadeIn; import androidx.compose.animation.fadeOut; import androidx.compose.animation.shrinkVertically; import androidx.compose.foundation.Canvas; import androidx.compose.foundation.ExperimentalFoundationApi; import androidx.compose.foundation.Image; import androidx.compose.foundation.background; import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.content.ReceiveContentListener; import androidx.compose.foundation.content.consume; import androidx.compose.foundation.content.contentReceiver; import androidx.compose.foundation.horizontalScroll; import androidx.compose.foundation.interaction.MutableInteractionSource; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.BoxScope; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.heightIn; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.widthIn; import androidx.compose.foundation.lazy.LazyColumn; import androidx.compose.foundation.lazy.itemsIndexed; import androidx.compose.foundation.rememberScrollState; import androidx.compose.foundation.shape.CircleShape; import androidx.compose.foundation.shape.RoundedCornerShape; import androidx.compose.foundation.text.BasicTextField; import androidx.compose.foundation.text.input.InputTransformation; import androidx.compose.foundation.text.input.TextFieldLineLimits; import androidx.compose.foundation.text.input.TextFieldState; import androidx.compose.foundation.text.input.maxLengthTrim
-import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.FilledIconButton; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton
+import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.FilledIconButton; import androidx.compose.material3.FilledTonalButton; import androidx.compose.material3.HorizontalDivider; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults; import androidx.compose.material3.Surface; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.derivedStateOf; import androidx.compose.runtime.produceState; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.rememberUpdatedState; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.layout.onSizeChanged; import androidx.compose.ui.draw.clip; import androidx.compose.ui.draw.shadow; import androidx.compose.ui.focus.FocusRequester; import androidx.compose.ui.focus.focusRequester; import androidx.compose.ui.geometry.Offset; import androidx.compose.ui.geometry.Size; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.graphics.ImageBitmap; import androidx.compose.ui.graphics.SolidColor; import androidx.compose.ui.graphics.StrokeCap; import androidx.compose.ui.graphics.asImageBitmap; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.withContext; import androidx.compose.ui.graphics.drawscope.Stroke; import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale; import androidx.compose.ui.layout.SubcomposeLayout; import androidx.compose.ui.layout.onSizeChanged; import androidx.compose.ui.unit.Constraints; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.platform.LocalHapticFeedback; import androidx.compose.ui.platform.LocalSoftwareKeyboardController; import androidx.compose.ui.platform.testTag; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.semantics.contentDescription; import androidx.compose.ui.semantics.semantics; import androidx.compose.ui.text.TextStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.BotStatus; import ai.pebble.android.data.ContextFillLevel; import ai.pebble.android.data.MentionCandidate; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.PendingAttachment; import ai.pebble.android.data.SlashCommandItem; import ai.pebble.android.data.computeContextFillState; import ai.pebble.android.data.resolveEffectiveBotModel; import ai.pebble.android.data.splitCompactModelDisplay; import ai.pebble.android.ui.theme.BotAccent; import ai.pebble.android.ui.theme.HarnessIcon; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.scaledIconDp
 import androidx.compose.ui.input.key.Key; import androidx.compose.ui.input.key.KeyEventType; import androidx.compose.ui.input.key.isCtrlPressed; import androidx.compose.ui.input.key.isMetaPressed; import androidx.compose.ui.input.key.isShiftPressed; import androidx.compose.ui.input.key.key; import androidx.compose.ui.input.key.onPreviewKeyEvent; import androidx.compose.ui.input.key.type; import androidx.compose.ui.input.pointer.PointerEventPass; import androidx.compose.ui.input.pointer.pointerInput; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import ai.pebble.android.data.QueuedItem; import ai.pebble.android.ui.theme.TagPill; import ai.pebble.android.ui.theme.bottomFadeScrim
@@ -236,7 +236,7 @@ onRemoveAttachment(att.id) },
                             }
                         }
                         Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End)) {
-                            if (showContextRing) { ComposerContextRing(store = store, botId = botId, bot = bot) }
+                            if (showContextRing) { ComposerContextRing(store = store, botId = botId, bot = bot, onError = onError) }
                             val activeThinkingLabel = compactDisplay.thinkingLevel?.let { store.t("thinkingLevel_$it") } ?: bot?.modelOptions?.let { opts -> listOf("effort", "thought_level", "reasoning_effort", "thinking_level", "thinking").firstNotNullOfOrNull { k -> opts[k]?.trim()?.takeIf { it.isNotEmpty() } } }?.let { v -> val low = v.lowercase(); if (low in setOf("off", "minimal", "low", "medium", "high", "xhigh", "max")) store.t("thinkingLevel_$low") else v }
                             TextButton(onClick = { chatSettingsOpen = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp), colors = ButtonDefaults.textButtonColors(contentColor = p.text), modifier = Modifier .weight(1f, fill = false) .heightIn(min = 40.dp) .semantics { contentDescription = store.t("chatSettings") } .testTag("chat.composer.modelTrigger")) {
                                 SubcomposeLayout { constraints ->
@@ -344,12 +344,61 @@ onRemoveAttachment(att.id) },
     }
     }
 }
-@Composable internal fun ComposerContextRing(store: PebbleStore, botId: String, bot: BotStatus?) {
-    val p = LocalPalette.current; val fill = remember(bot?.session, bot?.sessionContext, store.settings) { computeContextFillState(session = bot?.session, fallbackWindowTokens = store.effectiveContextWindowTokensFor(botId, bot?.sessionContext)) } ?: return; val thermal = if (store.showContextStatsInChatFor(botId, bot?.sessionContext)) { rememberContextThermal(session = bot?.session, fallbackTtlSec = store.effectiveFallbackTtlSecFor(botId, bot?.sessionContext)) } else { null }; var menuOpen by remember(botId) { mutableStateOf(false) }
+@Composable internal fun ComposerContextRing(store: PebbleStore, botId: String, bot: BotStatus?, onError: (String) -> Unit = {}) {
+    val p = LocalPalette.current; val scope = rememberCoroutineScope(); val fill = remember(bot?.session, bot?.sessionContext, store.settings) { computeContextFillState(session = bot?.session, fallbackWindowTokens = store.effectiveContextWindowTokensFor(botId, bot?.sessionContext)) } ?: return; val thermal = if (store.showContextStatsInChatFor(botId, bot?.sessionContext)) { rememberContextThermal(session = bot?.session, fallbackTtlSec = store.effectiveFallbackTtlSecFor(botId, bot?.sessionContext)) } else { null }; var menuOpen by remember(botId) { mutableStateOf(false) }
     val ringColor = when (fill.level) { ContextFillLevel.HIGH -> p.danger; ContextFillLevel.WARN -> p.busy; ContextFillLevel.NORMAL -> p.text2 }
     val ratio = if (fill.usedTokens > 0) fill.fillRatio.coerceAtLeast(0.04f) else 0f; val desc = "${store.t("ctxUsageLabel")} ${formatContextFillText(fill)}"
+    val isCompacting = bot?.compacting == true
+    val compactEnabled = fill.usedTokens > 0 && bot?.isBusy != true && !isCompacting
     Box {
         IconButton(onClick = { menuOpen = true }, modifier = Modifier .semantics { contentDescription = desc } .testTag("chat.composer.contextRing")) { Canvas(modifier = Modifier.size(18.dp)) { val stroke = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round); val radius = (size.minDimension - stroke.width) / 2f; val arcSize = radius * 2f; val topLeft = Offset((size.width - arcSize) / 2f, (size.height - arcSize) / 2f); val arcDimensions = Size(arcSize, arcSize); drawArc(color = p.s2, startAngle = -90f, sweepAngle = 360f, useCenter = false, topLeft = topLeft, size = arcDimensions, style = stroke); if (ratio > 0f) { drawArc(color = ringColor, startAngle = -90f, sweepAngle = 360f * ratio, useCenter = false, topLeft = topLeft, size = arcDimensions, style = stroke) } } }
-        if (menuOpen) { DropdownMenu(expanded = true, onDismissRequest = { menuOpen = false }, containerColor = p.card) { ContextUsageDetailBlock(store = store, fill = fill, thermal = thermal, modifier = Modifier .widthIn(min = 220.dp, max = 260.dp) .padding(horizontal = 14.dp, vertical = 10.dp)) } }
+        if (menuOpen) {
+            DropdownMenu(expanded = true, onDismissRequest = { menuOpen = false }, containerColor = p.card) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(min = 220.dp, max = 260.dp)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    ContextUsageDetailBlock(store = store, fill = fill, thermal = thermal)
+                    HorizontalDivider(color = p.s2)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FilledTonalButton(
+                            onClick = {
+                                menuOpen = false
+                                scope.launch {
+                                    runCatching { store.sendMessage(botId, "/compact") }
+                                        .onFailure { onError(it.message ?: store.t("sendFailed")) }
+                                }
+                            },
+                            enabled = compactEnabled,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = p.s1,
+                                contentColor = p.text,
+                                disabledContainerColor = p.s1.copy(alpha = 0.6f),
+                                disabledContentColor = p.mute,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("chat.composer.contextRing.compactNow"),
+                        ) {
+                            Text(
+                                text = store.t(if (isCompacting) "ctxCompactingStatus" else "ctxCompactNow"),
+                                fontSize = PebbleFont.secondary,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text(
+                            text = store.t("ctxCompactNowHint"),
+                            color = p.mute,
+                            fontSize = PebbleFont.caption,
+                        )
+                    }
+                }
+            }
+        }
     }
 }

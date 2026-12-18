@@ -85,10 +85,34 @@ const ChatComposerControllerInner: React.FC<ChatComposerControllerProps> = ({ dr
     },
     [activeBot, draft, hasUploading, onBeforeSend, onCancelReply, onInterrupt, onRestoreReply, onSendMessage, optimisticClear, readyAttachments, readyMediaIds, replyTo, scopeId, sending, setAcDismissed, setAttachments, setDraft, stopMode]
   );
+  const handleCompactNow = useCallback(async () => {
+    if (!scopeId || !activeBot || sending || running || activeBot.busy || activeBot.compacting) return;
+    const sendScopeId = scopeId;
+    onBeforeSend?.();
+    setSendingByScope((prev) => ({ ...prev, [sendScopeId]: (prev[sendScopeId] ?? 0) + 1 }));
+    try {
+      await onSendMessage('/compact');
+    } catch {
+      // Handled by onSendMessage
+    } finally {
+      if (mountedRef.current) {
+        setSendingByScope((prev) => {
+          const nextCount = (prev[sendScopeId] ?? 1) - 1;
+          if (nextCount <= 0) {
+            if (!(sendScopeId in prev)) return prev;
+            const next = { ...prev };
+            delete next[sendScopeId];
+            return next;
+          }
+          return { ...prev, [sendScopeId]: nextCount };
+        });
+      }
+    }
+  }, [activeBot, onBeforeSend, onSendMessage, running, scopeId, sending]);
   return (
     <ChatComposer
       topDock={topDock} replyTo={replyTo} onCancelReply={onCancelReply} running={running} supportsSteer={supportsSteer} queueHeld={queueHeld} queuedCount={queuedCount} queuedItems={queuedItems} defaultRunningSendMode={defaultRunningSendMode} onResumeQueue={onResumeQueue} onSteerQueueItem={onSteerQueueItem} onEditQueueItem={onEditQueueItem} onDeleteQueueItem={onDeleteQueueItem} composerWrapRef={composerWrapRef} fileInputRef={fileInputRef} inputRef={inputRef} acRef={acRef} inDesktopSidebar={inDesktopSidebar} activeBot={activeBot} settings={settings} harnesses={harnesses} models={models} modelNames={modelNames} lang={lang} draft={draft} dragging={dragging} showContextStats={showContextStats} fallbackCacheTtlSec={fallbackCacheTtlSec} contextWindowTokens={contextWindowTokens} attachments={attachments} canSend={canSend} stopMode={stopMode} availableModes={availableModes} currentMode={currentMode} modeBusy={modeBusy} acContext={acContext} acOpen={acOpen} acIndex={acIndex} acListLen={acListLen} canChangeMode={canChangeMode} filteredCommands={filteredCommands} mentionItems={mentionItems}
-      placeholder={placeholder} openSettingsTrigger={openSettingsTrigger} allowWorkspaceSandbox={allowWorkspaceSandbox} onSetDraft={setDraft} onSetCursorPos={setCursorPos} onSetDragging={onSetDragging} onSetAcDismissed={setAcDismissed} onSetAcIndex={setAcIndex} onUploadFiles={handleUploadFiles} onRemoveAttachment={removeAttachment} onRetryAttachment={retryAttachment} onSend={handleSend} onSwitchMode={onSwitchMode} onLoadModels={onLoadModels} onUpdateBotRuntime={onUpdateBotRuntime} onApplySlashCommand={applySlashCommand} onApplyMention={applyMention}
+      placeholder={placeholder} openSettingsTrigger={openSettingsTrigger} allowWorkspaceSandbox={allowWorkspaceSandbox} onSetDraft={setDraft} onSetCursorPos={setCursorPos} onSetDragging={onSetDragging} onSetAcDismissed={setAcDismissed} onSetAcIndex={setAcIndex} onUploadFiles={handleUploadFiles} onRemoveAttachment={removeAttachment} onRetryAttachment={retryAttachment} onSend={handleSend} onCompactNow={handleCompactNow} compactBusy={sending} onSwitchMode={onSwitchMode} onLoadModels={onLoadModels} onUpdateBotRuntime={onUpdateBotRuntime} onApplySlashCommand={applySlashCommand} onApplyMention={applyMention}
     />
   );
 };

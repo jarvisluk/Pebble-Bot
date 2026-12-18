@@ -14,7 +14,7 @@ struct ContextRingButton: View {
             }.frame(width: ringSide, height: ringSide).hubTouchTarget()
         }.composerInlineIconButton(onCard: inSidebar).fixedSize().help(title).accessibilityLabel(hub.t("ctxUsageLabel")).accessibilityValue(title).accessibilityHint(hub.t("ctxCurrentContext")).accessibilityIdentifier("chat.composer.contextRing")
         .popover(isPresented: $showPopover, arrowEdge: .bottom) {
-            ContextFillPopoverContent(fill: fill, session: session, botId: botId, title: title, showStats: showStats).environment(\.palette, p)
+            ContextFillPopoverContent(fill: fill, session: session, botId: botId, title: title, showStats: showStats, showPopover: $showPopover).environment(\.palette, p)
             .environment(\.colorScheme, p.dark ? .dark : .light).presentationCompactAdaptation(.popover)
         }
         .task(id: thermalRefreshKey) {
@@ -25,12 +25,30 @@ struct ContextRingButton: View {
     }
 }
 private struct ContextFillPopoverContent: View {
-    @Environment(\.palette) private var p; var fill: ContextFillState; var session: SessionRecord?; var botId: String; var title: String; var showStats: Bool
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; var fill: ContextFillState; var session: SessionRecord?; var botId: String; var title: String; var showStats: Bool; @Binding var showPopover: Bool
     var body: some View {
+        let bot = hub.bot(for: botId)
+        let isCompacting = bot?.isCompacting == true
+        let isBusy = bot?.isBusy == true
+        let compactDisabled = fill.usedTokens <= 0 || isBusy || isCompacting
         VStack(alignment: .leading, spacing: 10) {
             Text(title).font(AppFont.font(.secondary, weight: .medium)).foregroundStyle(p.text).monospacedDigit().fixedSize(horizontal: false, vertical: true)
             ContextFillBarView(state: fill, height: 6)
             if showStats { ContextThermalStatusRow(session: session, botId: botId) }
+            Divider()
+            Button {
+                showPopover = false
+                let targetBotId = botId
+                Task { _ = try? await hub.sendMessage(targetBotId, "/compact") }
+            } label: {
+                Label(hub.t(isCompacting ? "ctxCompactingStatus" : "ctxCompactNow"), systemImage: "arrow.down.right.and.arrow.up.left")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(platformControlSize)
+            .disabled(compactDisabled)
+            .help(hub.t("ctxCompactNowHint"))
+            .accessibilityIdentifier("chat.composer.contextRing.compactNow")
         }.padding(14).frame(minWidth: 240, idealWidth: 280, maxWidth: 320, alignment: .leading)
     }
 }

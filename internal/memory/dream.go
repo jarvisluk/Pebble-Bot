@@ -30,10 +30,21 @@ type DreamOp struct {
 	ValidUntil string   `json:"validUntil,omitempty"`
 	Reason     string   `json:"reason,omitempty"`
 }
+type DreamCompactionBlock struct {
+	ID        string
+	SessionID string
+	Tier      int
+	Topic     string
+	Summary   string
+	KeyFiles  []string
+	OpenTasks []string
+	CreatedAt string
+}
 type DreamPromptInput struct {
 	Scope, BotID                               string
 	ExistingItems, CandidateItems              []Item
 	DailyLogs, SessionExcerpts, DismissedHints []string
+	CompactionBlocks                           []DreamCompactionBlock
 	MaxIndexLines                              int
 }
 type DreamApplyResult struct {
@@ -53,11 +64,12 @@ type DreamApplyResult struct {
 	Warnings   []string `json:"warnings,omitempty"`
 }
 type DreamCursor struct {
-	LastRunAt        string `json:"lastRunAt,omitempty"`
-	LastMessageRowID int64  `json:"lastMessageRowId,omitempty"`
-	LastSessionID    string `json:"lastSessionId,omitempty"`
-	LastDailyDate    string `json:"lastDailyDate,omitempty"`
-	RunCount         int    `json:"runCount,omitempty"`
+	LastRunAt             string `json:"lastRunAt,omitempty"`
+	LastMessageRowID      int64  `json:"lastMessageRowId,omitempty"`
+	LastSessionID         string `json:"lastSessionId,omitempty"`
+	LastDailyDate         string `json:"lastDailyDate,omitempty"`
+	LastCompactionBlockAt string `json:"lastCompactionBlockAt,omitempty"`
+	RunCount              int    `json:"runCount,omitempty"`
 }
 
 func dreamCursorKey(scope, botID string) string {
@@ -97,7 +109,7 @@ func BuildDreamPrompt(input DreamPromptInput) string {
 	zzIf(maxLines <= 0, func() { maxLines = zzPick(scope == ScopeGlobal, GlobalIndexMaxLines, BotIndexMaxLines) })
 	var b strings.Builder
 	b.WriteString("You are Pebble's Dream memory consolidation engine.\n")
-	b.WriteString("Consolidate recent daily working logs and session excerpts into clean, durable memory operations.\n")
+	b.WriteString("Consolidate recent daily working logs, session excerpts, and compaction blocks into clean, durable memory operations.\n")
 	b.WriteString("Return ONLY a valid JSON object matching this exact schema (no markdown prose outside JSON):\n")
 	b.WriteString(`{"summary":"short audit summary","operations":[{"action":"ADD|UPDATE|SUPERSEDE|ARCHIVE|NOOP","id":"existing-id-if-updating","scope":"bot|global","kind":"profile|preference|rule|fact|decision|procedure|reference|episode","title":"concise title","text":"durable memory statement","why":"source or rationale","tags":["tag"],"confidence":0.8,"explicit":false,"reason":"why this op"}]}` + "\n\n")
 	b.WriteString("Rules:\n")
@@ -143,6 +155,64 @@ func BuildDreamPrompt(input DreamPromptInput) string {
 		for _, ex := range input.SessionExcerpts {
 			zzIf(strings.TrimSpace(ex) != "", func() { b.WriteString(strings.TrimSpace(ex) + "\n\n") })
 		}
+	}
+	if len(input.CompactionBlocks) > 0 {
+		b.WriteString("## Compaction Blocks (Session Milestones)\n")
+		b.WriteString("Distill durable decisions, architecture facts, preferences, and resolved open questions from these session milestones into long-term memory items.\n")
+		for _, blk := range input.CompactionBlocks {
+			topic := truncateRunes(strings.Join(strings.Fields(blk.Topic), " "), 160)
+			summary := truncateRunes(strings.Join(strings.Fields(blk.Summary), " "), 600)
+			if topic == "" && summary == "" && len(blk.KeyFiles) == 0 && len(blk.OpenTasks) == 0 {
+				continue
+			}
+			tier := blk.Tier
+			if tier <= 0 {
+				tier = 1
+			}
+			var meta []string
+			meta = append(meta, fmt.Sprintf("T%d", tier))
+			if id := strings.TrimSpace(blk.ID); id != "" {
+				meta = append(meta, id)
+			}
+			if sid := strings.TrimSpace(blk.SessionID); sid != "" {
+				meta = append(meta, "session="+sid)
+			}
+			b.WriteString("- ")
+			if ts := strings.TrimSpace(blk.CreatedAt); ts != "" {
+				b.WriteString("[" + ts + "] ")
+			}
+			b.WriteString("(" + strings.Join(meta, " ") + ")")
+			if topic != "" {
+				b.WriteString(" " + topic)
+			}
+			b.WriteByte('\n')
+			if summary != "" {
+				b.WriteString("  Summary: " + summary + "\n")
+			}
+			if len(blk.KeyFiles) > 0 {
+				var files []string
+				for _, f := range blk.KeyFiles {
+					if trimmed := strings.TrimSpace(f); trimmed != "" {
+						files = append(files, trimmed)
+					}
+				}
+				if len(files) > 0 {
+					b.WriteString("  Key files: " + truncateRunes(strings.Join(files, ", "), 300) + "\n")
+				}
+			}
+			if len(blk.OpenTasks) > 0 {
+				var tasks []string
+				for _, task := range blk.OpenTasks {
+					if trimmed := strings.TrimSpace(task); trimmed != "" {
+						tasks = append(tasks, trimmed)
+					}
+				}
+				if len(tasks) > 0 {
+					b.WriteString("  Open tasks: " + truncateRunes(strings.Join(tasks, "; "), 300) + "\n")
+				}
+			}
+		}
+		b.WriteByte('\n')
 	}
 	return b.String()
 }

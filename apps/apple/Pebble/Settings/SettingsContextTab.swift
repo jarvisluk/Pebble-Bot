@@ -2,7 +2,7 @@ import SwiftUI
 struct SettingsContextTab: View {
     @Environment(HubStore.self) var hub; @Environment(Router.self) private var router; @Environment(\.palette) var p; @Environment(\.dynamicTypeSize) var dynamicTypeSize; @Binding var error: String; @Binding var saved: String
     @Binding var confirm: ConfirmItem?
-    @State private var scAutoRotate = false; @State private var scPreExpiryWarmCompact = true; @State private var scShowContextStats = false; @State private var scRecentMessages = "16"; @State private var scMinRotateTokens = "24000"; @State private var scSeedMaxChars = "28000"; @State private var scFallbackTtlSec = "300"; @State private var scContextWindowTokens = ""; @State private var scAutoCompactThresholdPct = "\(defaultAutoCompactThresholdPct)"; @State private var scTouched = false; @State private var clearingOverrides = false; @State var probeHarness = ""; @State var probeProvider = ""; @State var probeModel = ""; @State var evalDays = 30; @State var busy = ""; @State private var saveFeedbackSeq = 0; var harnesses: [HarnessInfo] { settingsHarnessList(from: hub) }; var installedHarnesses: [HarnessInfo] { installedHarnessList(from: hub) }
+    @State private var scAutoRotate = false; @State private var scPreExpiryWarmCompact = true; @State private var scShowContextStats = false; @State private var scRecentMessages = "16"; @State private var scMinRotateTokens = "24000"; @State private var scSeedMaxChars = "28000"; @State private var scFallbackTtlSec = "300"; @State private var scContextWindowTokens = ""; @State private var scAutoCompactThresholdPct = "\(defaultAutoCompactThresholdPct)"; @State private var scTouched = false; @State private var showAdvanced = false; @State private var clearingOverrides = false; @State var probeHarness = ""; @State var probeProvider = ""; @State var probeModel = ""; @State var evalDays = 30; @State var busy = ""; @State private var saveFeedbackSeq = 0; var harnesses: [HarnessInfo] { settingsHarnessList(from: hub) }; var installedHarnesses: [HarnessInfo] { installedHarnessList(from: hub) }
     private var harnessAutoRotateOverrides: [(id: String, label: String, enabled: Bool)] {
         guard let map = hub.settings?.sessionContext?.harnessAutoRotate, !map.isEmpty else { return [] }
         let labels = Dictionary(uniqueKeysWithValues: (hub.settings?.harnesses ?? []).map { ($0.id, $0.label ?? $0.id) })
@@ -54,10 +54,6 @@ struct SettingsContextTab: View {
             VStack(alignment: .leading, spacing: 5) {
                 HubInlineField(label: hub.t("ctxAutoCompactThresholdLabel")) { TextField(hub.t("ctxAutoCompactThresholdLabel"), text: scBinding($scAutoCompactThresholdPct), prompt: Text(hub.t("ctxAutoCompactThresholdPh"))).monoInput().numberPadKeyboard() }; Text(hub.t("ctxAutoCompactThresholdHint", ["tokens": formatCompactTokens(previewAutoCompactTriggerTokens)])).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
             }
-            VStack(alignment: .leading, spacing: 5) {
-                Toggle(hub.t("sessionContextPreExpiryWarmCompact"), isOn: scBinding($scPreExpiryWarmCompact)).tint(p.sageInk)
-                Text(preExpiryWarmHarnessesText.isEmpty ? hub.t("sessionContextPreExpiryWarmCompactDesc") : hub.t("sessionContextPreExpiryWarmCompactDescWithHarnesses", ["harnesses": preExpiryWarmHarnessesText])).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
-            }
         } header: { Text(hub.t("ctxWindowSectionTitle")) } footer: { Text(hub.t("ctxWindowSectionDesc")) }
     }
     private var sessionContextSection: some View {
@@ -88,13 +84,18 @@ struct SettingsContextTab: View {
                 }
             }
             Toggle(hub.t("sessionContextShowStats"), isOn: scBinding($scShowContextStats)).tint(p.sageInk)
-            HubInlineField(label: hub.t("sessionContextRecentMessages")) { TextField(hub.t("sessionContextRecentMessages"), text: scBinding($scRecentMessages), prompt: Text(hub.t("sessionContextRecentMessagesPh"))).monoInput().numberPadKeyboard() }
-            VStack(alignment: .leading, spacing: 5) {
-                HubInlineField(label: hub.t("sessionContextMinRotateTokens")) { TextField(hub.t("sessionContextMinRotateTokens"), text: scBinding($scMinRotateTokens), prompt: Text(hub.t("sessionContextMinRotateTokensPh"))).monoInput().numberPadKeyboard() }
-                Text(hub.t("sessionContextMinRotateTokensHint")).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
+            DisclosureGroup(hub.t("ctxAdvancedSettings"), isExpanded: $showAdvanced) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(hub.t("ctxAdvancedSettingsDesc")).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
+                    HubInlineField(label: hub.t("sessionContextRecentMessages")) { TextField(hub.t("sessionContextRecentMessages"), text: scBinding($scRecentMessages), prompt: Text(hub.t("sessionContextRecentMessagesPh"))).monoInput().numberPadKeyboard() }
+                    VStack(alignment: .leading, spacing: 5) {
+                        HubInlineField(label: hub.t("sessionContextMinRotateTokens")) { TextField(hub.t("sessionContextMinRotateTokens"), text: scBinding($scMinRotateTokens), prompt: Text(hub.t("sessionContextMinRotateTokensPh"))).monoInput().numberPadKeyboard() }
+                        Text(hub.t("sessionContextMinRotateTokensHint")).font(AppFont.font(.caption)).foregroundStyle(p.mute).fixedSize(horizontal: false, vertical: true)
+                    }
+                    HubInlineField(label: hub.t("sessionSeedMaxChars")) { TextField(hub.t("sessionSeedMaxChars"), text: scBinding($scSeedMaxChars), prompt: Text("28000")).monoInput().numberPadKeyboard() }
+                    HubInlineField(label: hub.t("sessionContextFallbackTtl")) { TextField(hub.t("sessionContextFallbackTtl"), text: scBinding($scFallbackTtlSec), prompt: Text(hub.t("sessionContextFallbackTtlPh"))).monoInput().numberPadKeyboard() }
+                }.padding(.top, 8)
             }
-            HubInlineField(label: hub.t("sessionSeedMaxChars")) { TextField(hub.t("sessionSeedMaxChars"), text: scBinding($scSeedMaxChars), prompt: Text("28000")).monoInput().numberPadKeyboard() }
-            HubInlineField(label: hub.t("sessionContextFallbackTtl")) { TextField(hub.t("sessionContextFallbackTtl"), text: scBinding($scFallbackTtlSec), prompt: Text(hub.t("sessionContextFallbackTtlPh"))).monoInput().numberPadKeyboard() }
         } header: { Text(hub.t("sessionContextTitle")) } footer: { Text(hub.t("sessionContextDesc")) }
     }
     private func scBinding<T: Equatable>(_ binding: Binding<T>) -> Binding<T> {

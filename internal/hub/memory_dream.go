@@ -77,9 +77,13 @@ func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, bgConfig
 	cur := h.memory.GetDreamCursor(memory.ScopeBot, bot.ID)
 	excerpts, maxRowID, lastSessID, sessionIDs, msgCount := h.collectDreamMessages(bot.ID, cur.LastMessageRowID)
 	dailyLogs, latestDaily := h.collectRecentDailyLogs(bot.ID, cur.LastDailyDate)
-	if !force && msgCount < minNew {
-		res.Skipped, res.Reason = true, fmt.Sprintf("only %d new messages (min %d)", msgCount, minNew)
+	compactionBlocks, latestCompactionAt, blockSessionIDs := h.collectDreamCompactionBlocks(bot.ID, cur.LastCompactionBlockAt)
+	if !force && msgCount < minNew && len(compactionBlocks) == 0 {
+		res.Skipped, res.Reason = true, fmt.Sprintf("only %d new messages (min %d) and no new compaction blocks", msgCount, minNew)
 		return res
+	}
+	if len(blockSessionIDs) > 0 {
+		sessionIDs = append(sessionIDs, blockSessionIDs...)
 	}
 	var existingItems []memory.Item
 	if list, err := h.memory.Search(ctx, memory.SearchOpts{Scope: memory.ScopeBot, BotID: bot.ID, Status: memory.StatusActive, Limit: 100}); err == nil && list != nil {
@@ -95,7 +99,7 @@ func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, bgConfig
 		}
 	}
 	dismissed := h.collectDismissedHints(bot.ID)
-	prompt := memory.BuildDreamPrompt(memory.DreamPromptInput{Scope: memory.ScopeBot, BotID: bot.ID, ExistingItems: existingItems, CandidateItems: candidateItems, DailyLogs: dailyLogs, SessionExcerpts: excerpts, DismissedHints: dismissed, MaxIndexLines: memory.BotIndexMaxLines})
+	prompt := memory.BuildDreamPrompt(memory.DreamPromptInput{Scope: memory.ScopeBot, BotID: bot.ID, ExistingItems: existingItems, CandidateItems: candidateItems, DailyLogs: dailyLogs, SessionExcerpts: excerpts, CompactionBlocks: compactionBlocks, DismissedHints: dismissed, MaxIndexLines: memory.BotIndexMaxLines})
 	var outputText string
 	if bgConfigured {
 		bgRes, err := h.RunBackgroundTask(ctx, BackgroundRunOptions{Kind: BgTaskMemoryDream, BotID: bot.ID, Prompt: prompt, TimeoutSec: 180})
@@ -129,6 +133,7 @@ func (h *Hub) runDreamForBot(ctx context.Context, bot config.BotConfig, bgConfig
 	zzIf(maxRowID > nextCur.LastMessageRowID, func() { nextCur.LastMessageRowID = maxRowID })
 	zzIf(lastSessID != "", func() { nextCur.LastSessionID = lastSessID })
 	zzIf(latestDaily != "", func() { nextCur.LastDailyDate = latestDaily })
+	zzIf(latestCompactionAt != "" && latestCompactionAt > nextCur.LastCompactionBlockAt, func() { nextCur.LastCompactionBlockAt = latestCompactionAt })
 	nextCur.RunCount++
 	_ = h.memory.SetDreamCursor(memory.ScopeBot, bot.ID, nextCur)
 	res.Summary, res.DiaryPath, res.IndexPath, res.IndexLines, res.Applied = plan.Summary, applied.DiaryPath, applied.IndexPath, applied.IndexLines, applied
@@ -185,6 +190,65 @@ func (h *Hub) collectDreamMessages(botID string, sinceRowID int64) (excerpts []s
 	}
 	zzIf(len(lines) > 0, func() { excerpts = append(excerpts, strings.Join(lines, "\n")) })
 	return excerpts, maxRowID, lastSessionID, sessionIDs, count
+}
+
+const (
+	dreamMaxCompactionBlocks    = 20
+	dreamCompactionTopicRunes   = 160
+	dreamCompactionSummaryRunes = 600
+	dreamCompactionMaxKeyFiles  = 8
+	dreamCompactionMaxOpenTasks = 6
+)
+
+func (h *Hub) collectDreamCompactionBlocks(botID, sinceUTC string) (blocks []memory.DreamCompactionBlock, latestCreatedAt string, sessionIDs []string) {
+	if h.store == nil {
+		return nil, sinceUTC, nil
+	}
+	rawBlocks, err := h.store.ListCompactionBlocksSince(botID, sinceUTC, dreamMaxCompactionBlocks)
+	if err != nil || len(rawBlocks) == 0 {
+		return nil, sinceUTC, nil
+	}
+	latestCreatedAt = sinceUTC
+	seenSessions := make(map[string]bool)
+	blocks = make([]memory.DreamCompactionBlock, 0, len(rawBlocks))
+	for _, blk := range rawBlocks {
+		if blk.CreatedAt > latestCreatedAt {
+			latestCreatedAt = blk.CreatedAt
+		}
+		if sid := strings.TrimSpace(blk.SessionID); sid != "" && !seenSessions[sid] {
+			seenSessions[sid] = true
+			sessionIDs = append(sessionIDs, sid)
+		}
+		var keyFiles []string
+		for _, f := range blk.KeyFiles {
+			if len(keyFiles) >= dreamCompactionMaxKeyFiles {
+				break
+			}
+			if trimmed := strings.TrimSpace(f); trimmed != "" {
+				keyFiles = append(keyFiles, truncateRunes(trimmed, 120))
+			}
+		}
+		var openTasks []string
+		for _, t := range blk.OpenTasks {
+			if len(openTasks) >= dreamCompactionMaxOpenTasks {
+				break
+			}
+			if trimmed := strings.TrimSpace(t); trimmed != "" {
+				openTasks = append(openTasks, truncateRunes(trimmed, 160))
+			}
+		}
+		blocks = append(blocks, memory.DreamCompactionBlock{
+			ID:        strings.TrimSpace(blk.ID),
+			SessionID: strings.TrimSpace(blk.SessionID),
+			Tier:      blk.Tier,
+			Topic:     truncateRunes(strings.TrimSpace(blk.Topic), dreamCompactionTopicRunes),
+			Summary:   truncateRunes(strings.TrimSpace(blk.Summary), dreamCompactionSummaryRunes),
+			KeyFiles:  keyFiles,
+			OpenTasks: openTasks,
+			CreatedAt: blk.CreatedAt,
+		})
+	}
+	return blocks, latestCreatedAt, sessionIDs
 }
 func readDailyLogWithinMemoryJail(botMemRoot, dailyDir, name string) ([]byte, error) {
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
