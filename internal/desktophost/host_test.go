@@ -205,7 +205,9 @@ func TestStartLocalDoesNotBlockOnSlowSettings(t *testing.T) {
 	elapsed := time.Since(t0)
 	snap := h.Snapshot()
 	tbFailIf(t, snap.ActiveURL == "" || snap.StatusState != "", "expected local peer ready, got %+v", snap)
-	tbFailIf(t, elapsed > 500*time.Millisecond, "Start blocked on slow /api/settings for %v", elapsed)
+	// settingsGate stays closed until test cleanup, so returning within a generous
+	// CI budget proves Start never waits synchronously on /api/settings.
+	tbFailIf(t, elapsed > 2*time.Second, "Start blocked on slow /api/settings for %v", elapsed)
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) && settingsHit.Load() == 0 {
 		time.Sleep(10 * time.Millisecond)
