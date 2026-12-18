@@ -9,7 +9,7 @@ private const val DESKTOP_LOG_TAG = "PebbleDesktop"; private const val CELLULAR_
 class DesktopStreamHub {
     private data class Lease(val streamKey: String, val url: String, val token: String, val preset: String, val isV2: Boolean, val attemptId: Long, val trackFps: Boolean, val reconnectGen: Int = 0)
     private val mainHandler = Handler(Looper.getMainLooper()); private val stateLock = Any(); private val leases = HashMap<DesktopStreamOwner, Lease>(); private var sidebarView: H264NativeSurfaceView? = null; private var stageView: H264NativeSurfaceView? = null; private var ws: WebSocket? = null; @Volatile private var connGen: Long = 0L; private var activeAttemptId: Long = 0L; private var activeKey: String = ""; private var activeToken: String = ""; private var activePreset: String = "auto"; private var activeIsV2: Boolean = false; private var activeTrackFps: Boolean = true; private var activeReconnectGen: Int = 0; private var connected: Boolean = false; private var wsOpened: Boolean = false; private var hadFirstFrame: Boolean = false; private var attemptStartedAtMs: Long = 0L; private var currentStreamEpoch: Int = -1; private var activeCodecLabel: String = ""; private var activeTransport: String = ""; private var lastActiveDecodeTickMs: Long = 0L; private var lastDecodeStallLogMs: Long = 0L; private var totalDecodedFrames: Long = 0L; private var decodeStallCount: Int = 0; private var lastActivityMs: Long = 0L; private var lastMeta: DesktopStreamMeta? = null; private var lastV2ConfigHeader: DesktopV2FrameHeader? = null
-    private var lastV2Config: DesktopV2CodecConfig? = null; private var lastKeyPayload: ByteArray? = null; private var lastKeyByteString: ByteString? = null; private var lastKeyIsHevc: Boolean = false; private var lastKeyIsV2: Boolean = false; private var lastKeyHeader: DesktopV2FrameHeader? = null; private var lastVps: ByteArray? = null; private var lastSps: ByteArray? = null; private var lastPps: ByteArray? = null; private var activeAttemptFailedLatch: AtomicBoolean = AtomicBoolean(false); private val frameCounter = AtomicInteger(0); private val bytesCounter = AtomicLong(0L); private val droppedFramesCounter = AtomicInteger(0); private val queueDepthGauge = AtomicInteger(0); private val qosStatsLock = Any(); private var lastRttMs: Double = 0.0; private var decodeMsSum: Double = 0.0; private var decodeMsCount: Int = 0; private var activeIsCellular: Boolean = false; private var legacyCellularLowApplied: Boolean = false; private var statsLogTick: Int = 0; private var lastViewportSentW: Int = 0; private var lastViewportSentH: Int = 0; private var connectTimeoutRunnable: Runnable? = null; private var firstFrameWatchdogRunnable: Runnable? = null; private var pingRunnable: Runnable? = null; var cachedFallbackTarget: String = ""
+    private var lastV2Config: DesktopV2CodecConfig? = null; private var lastV2ConfigRawPayload: ByteString? = null; private var lastV2ConfigCodec: Int = -1; private var lastV2ConfigW: Int = -1; private var lastV2ConfigH: Int = -1; private var lastNotifiedCodecLabel: String = ""; private var lastFrameMainNotifyMs: Long = 0L; private var needsFrameMainNotify: Boolean = true; private var lastKeyPayload: ByteArray? = null; private var lastKeyByteString: ByteString? = null; private var lastKeyIsHevc: Boolean = false; private var lastKeyIsV2: Boolean = false; private var lastKeyHeader: DesktopV2FrameHeader? = null; private var lastVps: ByteArray? = null; private var lastSps: ByteArray? = null; private var lastPps: ByteArray? = null; private var activeAttemptFailedLatch: AtomicBoolean = AtomicBoolean(false); private val frameCounter = AtomicInteger(0); private val bytesCounter = AtomicLong(0L); private val droppedFramesCounter = AtomicInteger(0); private val queueDepthGauge = AtomicInteger(0); private val qosStatsLock = Any(); private var lastRttMs: Double = 0.0; private var decodeMsSum: Double = 0.0; private var decodeMsCount: Int = 0; private var activeIsCellular: Boolean = false; private var legacyCellularLowApplied: Boolean = false; private var statsLogTick: Int = 0; private var lastViewportSentW: Int = 0; private var lastViewportSentH: Int = 0; private var connectTimeoutRunnable: Runnable? = null; private var firstFrameWatchdogRunnable: Runnable? = null; private var pingRunnable: Runnable? = null; var cachedFallbackTarget: String = ""
         private set
     var cachedFallbackBitmap: ImageBitmap? = null
         private set
@@ -42,7 +42,7 @@ class DesktopStreamHub {
         synchronized(stateLock) { ws }?.send("""{"type":"keyframe"}""")
     }
     fun captureBitmap(): Bitmap? = activeView()?.captureBitmap()
-    fun stopNow(clearFrames: Boolean = true) { cancelWatchdogs(); mainHandler.removeCallbacks(stopGraceRunnable); mainHandler.removeCallbacks(fpsRunnable); bytesCounter.set(0L); leases.clear(); val prevWs: WebSocket?; val sView: H264NativeSurfaceView?; val bView: H264NativeSurfaceView?; var closeDurationMs = -1L; var closeCodec = ""; var closeTransport = ""; var closeFrames = 0L; var closeStalls = 0; synchronized(stateLock) { if (attemptStartedAtMs > 0L && (ws != null || hadFirstFrame)) { closeDurationMs = (SystemClock.elapsedRealtime() - attemptStartedAtMs).coerceAtLeast(0L); closeCodec = activeCodecLabel; closeTransport = activeTransport; closeFrames = totalDecodedFrames; closeStalls = decodeStallCount }; attemptStartedAtMs = 0L; activeTransport = ""; lastActiveDecodeTickMs = 0L; totalDecodedFrames = 0L; decodeStallCount = 0; connGen += 1L; prevWs = ws; ws = null; activeAttemptId = 0L; activeKey = ""; activeToken = ""; activePreset = "auto"; activeIsV2 = false; activeIsCellular = false; legacyCellularLowApplied = false; statsLogTick = 0; activeReconnectGen = 0; connected = false; wsOpened = false; hadFirstFrame = false; currentStreamEpoch = -1; activeCodecLabel = ""; lastActivityMs = 0L; lastMeta = null; lastV2ConfigHeader = null; lastV2Config = null; lastKeyPayload = null; lastKeyByteString = null; lastKeyIsHevc = false; lastKeyIsV2 = false; lastKeyHeader = null; lastVps = null; lastSps = null; lastPps = null; activeAttemptFailedLatch = AtomicBoolean(true); sView = stageView; bView = sidebarView }; if (closeDurationMs >= 0L) { ai.pebble.android.data.ClientDiagnosticsLogger.log("info", "perf", "desktop_session_close closed (${closeDurationMs}ms)", mapOf("durationMs" to closeDurationMs.toString(), "reason" to "closed", "codec" to closeCodec, "transport" to closeTransport, "framesDecoded" to closeFrames.toString(), "stallCount" to closeStalls.toString())) }; frameCounter.set(0); if (prevWs != null) { SharedHttp.wsClient.dispatcher.executorService.execute { prevWs.cancel() } }; sView?.resetDecoder(clearStillFrame = clearFrames); bView?.resetDecoder(clearStillFrame = clearFrames) }; private fun cancelWatchdogs() { connectTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }; connectTimeoutRunnable = null; firstFrameWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }; firstFrameWatchdogRunnable = null; pingRunnable?.let { mainHandler.removeCallbacks(it) }; pingRunnable = null }
+    fun stopNow(clearFrames: Boolean = true) { cancelWatchdogs(); mainHandler.removeCallbacks(stopGraceRunnable); mainHandler.removeCallbacks(fpsRunnable); bytesCounter.set(0L); leases.clear(); val prevWs: WebSocket?; val sView: H264NativeSurfaceView?; val bView: H264NativeSurfaceView?; var closeDurationMs = -1L; var closeCodec = ""; var closeTransport = ""; var closeFrames = 0L; var closeStalls = 0; synchronized(stateLock) { if (attemptStartedAtMs > 0L && (ws != null || hadFirstFrame)) { closeDurationMs = (SystemClock.elapsedRealtime() - attemptStartedAtMs).coerceAtLeast(0L); closeCodec = activeCodecLabel; closeTransport = activeTransport; closeFrames = totalDecodedFrames; closeStalls = decodeStallCount }; attemptStartedAtMs = 0L; activeTransport = ""; lastActiveDecodeTickMs = 0L; totalDecodedFrames = 0L; decodeStallCount = 0; connGen += 1L; prevWs = ws; ws = null; activeAttemptId = 0L; activeKey = ""; activeToken = ""; activePreset = "auto"; activeIsV2 = false; activeIsCellular = false; legacyCellularLowApplied = false; statsLogTick = 0; activeReconnectGen = 0; connected = false; wsOpened = false; hadFirstFrame = false; currentStreamEpoch = -1; activeCodecLabel = ""; lastNotifiedCodecLabel = ""; lastFrameMainNotifyMs = 0L; needsFrameMainNotify = true; lastActivityMs = 0L; lastMeta = null; lastV2ConfigHeader = null; lastV2Config = null; lastV2ConfigRawPayload = null; lastV2ConfigCodec = -1; lastV2ConfigW = -1; lastV2ConfigH = -1; lastKeyPayload = null; lastKeyByteString = null; lastKeyIsHevc = false; lastKeyIsV2 = false; lastKeyHeader = null; lastVps = null; lastSps = null; lastPps = null; activeAttemptFailedLatch = AtomicBoolean(true); sView = stageView; bView = sidebarView }; if (closeDurationMs >= 0L) { ai.pebble.android.data.ClientDiagnosticsLogger.log("info", "perf", "desktop_session_close closed (${closeDurationMs}ms)", mapOf("durationMs" to closeDurationMs.toString(), "reason" to "closed", "codec" to closeCodec, "transport" to closeTransport, "framesDecoded" to closeFrames.toString(), "stallCount" to closeStalls.toString())) }; frameCounter.set(0); if (prevWs != null) { SharedHttp.wsClient.dispatcher.executorService.execute { prevWs.cancel() } }; sView?.resetDecoder(clearStillFrame = clearFrames); bView?.resetDecoder(clearStillFrame = clearFrames) }; private fun cancelWatchdogs() { connectTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }; connectTimeoutRunnable = null; firstFrameWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }; firstFrameWatchdogRunnable = null; pingRunnable?.let { mainHandler.removeCallbacks(it) }; pingRunnable = null }
     private data class ReplaySnapshot(val attemptId: Long, val meta: DesktopStreamMeta?, val connected: Boolean, val isV2: Boolean, val v2ConfigHeader: DesktopV2FrameHeader?, val v2Config: DesktopV2CodecConfig?, val keyData: ByteArray?, val keyByteString: ByteString?, val keyHeader: DesktopV2FrameHeader?, val isHevc: Boolean, val vps: ByteArray?, val sps: ByteArray?, val pps: ByteArray?, val socket: WebSocket?)
     private fun replayStateTo(view: H264NativeSurfaceView) {
         val snap = synchronized(stateLock) { ReplaySnapshot(attemptId = activeAttemptId, meta = lastMeta, connected = connected, isV2 = lastKeyIsV2, v2ConfigHeader = lastV2ConfigHeader, v2Config = lastV2Config, keyData = lastKeyPayload, keyByteString = lastKeyByteString, keyHeader = lastKeyHeader, isHevc = lastKeyIsHevc, vps = lastVps, sps = lastSps, pps = lastPps, socket = ws) }
@@ -74,37 +74,66 @@ class DesktopStreamHub {
         val prevWs: WebSocket?
         val sView: H264NativeSurfaceView?
         val bView: H264NativeSurfaceView?
-        val isCellular = lease.url.contains("net=cellular"); synchronized(stateLock) { attemptStartedAtMs = SystemClock.elapsedRealtime(); myGen = ++connGen; prevWs = ws; ws = null; activeAttemptId = myAttemptId; activeKey = lease.streamKey; activeToken = lease.token; activePreset = lease.preset; activeIsV2 = lease.isV2; activeIsCellular = isCellular; legacyCellularLowApplied = false; statsLogTick = 0; activeTrackFps = lease.trackFps; activeReconnectGen = lease.reconnectGen; connected = false; wsOpened = false; hadFirstFrame = false; currentStreamEpoch = -1; activeCodecLabel = ""; lastActivityMs = SystemClock.elapsedRealtime(); lastViewportSentW = 0; lastViewportSentH = 0; lastMeta = null; lastV2ConfigHeader = null; lastV2Config = null; lastKeyPayload = null; lastKeyByteString = null; lastKeyIsHevc = false; lastKeyIsV2 = lease.isV2; lastKeyHeader = null; lastVps = null; lastSps = null; lastPps = null; activeAttemptFailedLatch = attemptFailedLatch; sView = stageView; bView = sidebarView }; synchronized(qosStatsLock) { lastRttMs = 0.0; decodeMsSum = 0.0; decodeMsCount = 0 }; frameCounter.set(0); droppedFramesCounter.set(0); queueDepthGauge.set(0); if (prevWs != null) { SharedHttp.wsClient.dispatcher.executorService.execute { prevWs.cancel() } }; sView?.beginAttempt(myAttemptId); bView?.beginAttempt(myAttemptId); val reqBuilder = ApiClient.attachClientHeaders(Request.Builder().url(lease.url)); if (lease.token.isNotBlank()) { reqBuilder.addHeader("Authorization", "Bearer ${lease.token}") }; if (lease.trackFps || lease.isV2) { mainHandler.postDelayed(fpsRunnable, 1000L) }; val attemptEnded = AtomicBoolean(false)
+        val isCellular = lease.url.contains("net=cellular"); synchronized(stateLock) { attemptStartedAtMs = SystemClock.elapsedRealtime(); myGen = ++connGen; prevWs = ws; ws = null; activeAttemptId = myAttemptId; activeKey = lease.streamKey; activeToken = lease.token; activePreset = lease.preset; activeIsV2 = lease.isV2; activeIsCellular = isCellular; legacyCellularLowApplied = false; statsLogTick = 0; activeTrackFps = lease.trackFps; activeReconnectGen = lease.reconnectGen; connected = false; wsOpened = false; hadFirstFrame = false; currentStreamEpoch = -1; activeCodecLabel = ""; lastNotifiedCodecLabel = ""; lastFrameMainNotifyMs = 0L; needsFrameMainNotify = true; lastActivityMs = SystemClock.elapsedRealtime(); lastViewportSentW = 0; lastViewportSentH = 0; lastMeta = null; lastV2ConfigHeader = null; lastV2Config = null; lastV2ConfigRawPayload = null; lastV2ConfigCodec = -1; lastV2ConfigW = -1; lastV2ConfigH = -1; lastKeyPayload = null; lastKeyByteString = null; lastKeyIsHevc = false; lastKeyIsV2 = lease.isV2; lastKeyHeader = null; lastVps = null; lastSps = null; lastPps = null; activeAttemptFailedLatch = attemptFailedLatch; sView = stageView; bView = sidebarView }; synchronized(qosStatsLock) { lastRttMs = 0.0; decodeMsSum = 0.0; decodeMsCount = 0 }; frameCounter.set(0); droppedFramesCounter.set(0); queueDepthGauge.set(0); if (prevWs != null) { SharedHttp.wsClient.dispatcher.executorService.execute { prevWs.cancel() } }; sView?.beginAttempt(myAttemptId); bView?.beginAttempt(myAttemptId); val reqBuilder = ApiClient.attachClientHeaders(Request.Builder().url(lease.url)); if (lease.token.isNotBlank()) { reqBuilder.addHeader("Authorization", "Bearer ${lease.token}") }; if (lease.trackFps || lease.isV2) { mainHandler.postDelayed(fpsRunnable, 1000L) }; val attemptEnded = AtomicBoolean(false)
         val socket = SharedHttp.wsClient.newWebSocket(reqBuilder.build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) { if (connGen != myGen) return; synchronized(stateLock) { if (connGen != myGen) return; wsOpened = true; lastActivityMs = SystemClock.elapsedRealtime() }; mainHandler.post { if (connGen != myGen) return@post; connectTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }; connectTimeoutRunnable = null; activeView()?.deliverWsOpen(myAttemptId); armFirstFrameWatchdog(myGen, myAttemptId, webSocket, attemptFailedLatch, isCellular); if (lease.isV2) { webSocket.send(buildControlPingJson(System.currentTimeMillis())); startV2PingLoop(myGen, myAttemptId, webSocket, attemptFailedLatch) } } }
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (connGen != myGen) return; synchronized(stateLock) { if (connGen != myGen) return; lastActivityMs = SystemClock.elapsedRealtime() }
-                when (val hot = tryParseHotVideoTextMessage(text)) {
-                    is HotVideoTextMessage.Pong -> {
-                        if (hot.ts > 0L) {
-                            val rtt = (System.currentTimeMillis() - hot.ts).coerceIn(0L, 60_000L).toDouble()
+                when (DesktopV2WireCore.parseMessageTypeFast(text)?.lowercase()) {
+                    "pong" -> {
+                        DesktopV2WireCore.parsePongTsFast(text)?.let { ts ->
+                            val rtt = (System.currentTimeMillis() - ts).coerceIn(0L, 60_000L).toDouble()
                             synchronized(qosStatsLock) { lastRttMs = rtt }
+                            return
                         }
-                        return
                     }
-                    is HotVideoTextMessage.VideoQos -> {
-                        val updated = synchronized(stateLock) {
-                            if (connGen != myGen) return
-                            val prev = lastMeta
-                            if (prev != null) {
-                                prev.copy(
-                                    preset = hot.preset.ifEmpty { prev.preset },
-                                    bitrateKbps = if (hot.bitrateKbps > 0) hot.bitrateKbps else prev.bitrateKbps,
-                                ).also { lastMeta = it }
-                            } else {
-                                null
+                    "video_qos" -> {
+                        DesktopV2WireCore.parseVideoTelemetryFast(text)?.let { tel ->
+                            val presetName = tel.preset.orEmpty()
+                            val bitrate = tel.bitrateKbps ?: 0
+                            val fps = tel.fps ?: 0
+                            val updated = synchronized(stateLock) {
+                                if (connGen != myGen) return
+                                val prev = lastMeta
+                                if (prev != null) {
+                                    prev.copy(
+                                        preset = presetName.ifEmpty { prev.preset },
+                                        bitrateKbps = if (bitrate > 0) bitrate else prev.bitrateKbps,
+                                    ).also { lastMeta = it }
+                                } else {
+                                    null
+                                }
                             }
+                            if (fps > 0) { activeView()?.updateStreamFpsSerialized(myAttemptId, fps) }
+                            if (updated != null) { mainHandler.post { if (connGen != myGen) return@post; activeView()?.deliverMeta(updated) } }
+                            return
                         }
-                        if (hot.fps > 0) { activeView()?.updateStreamFpsSerialized(myAttemptId, hot.fps) }
-                        if (updated != null) { mainHandler.post { if (connGen != myGen) return@post; activeView()?.deliverMeta(updated) } }
-                        return
                     }
-                    null -> Unit
+                    "target_state" -> {
+                        DesktopV2WireCore.parseTargetStateFast(text)?.let { ts ->
+                            ai.pebble.android.data.ClientDiagnosticsLogger.log(if (ts.state == "live") "info" else "warn", "desktop", "video target_state", mapOf("state" to ts.state, "code" to ts.code, "error" to ts.error))
+                            when {
+                                ts.state == "permission_denied" || ts.code == DesktopV2Protocol.ERR_SCREEN_RECORDING_DENIED -> {
+                                    webSocket.cancel()
+                                    emitAttemptError(myGen, myAttemptId, attemptFailedLatch, DesktopV2Protocol.ERR_SCREEN_RECORDING_DENIED, ts.error)
+                                }
+                                ts.state == "offline" || ts.code == DesktopV2Protocol.ERR_TARGET_OFFLINE -> {
+                                    webSocket.cancel()
+                                    emitAttemptError(myGen, myAttemptId, attemptFailedLatch, DesktopV2Protocol.ERR_TARGET_OFFLINE, ts.error)
+                                }
+                            }
+                            return
+                        }
+                    }
+                    "error" -> {
+                        DesktopV2WireCore.parseErrorEventFast(text)?.let { ev ->
+                            val msg = ev.error.ifEmpty { "stream error" }
+                            ai.pebble.android.data.ClientDiagnosticsLogger.log("error", "desktop", "video server error", mapOf("code" to ev.code, "error" to msg))
+                            webSocket.cancel()
+                            emitAttemptError(myGen, myAttemptId, attemptFailedLatch, ev.code, msg)
+                            return
+                        }
+                    }
                 }
                 runCatching {
                     val obj = JSONObject(text)
@@ -128,7 +157,7 @@ class DesktopStreamHub {
         })
         val stillCurrent = synchronized(stateLock) { if (connGen == myGen && !attemptEnded.get()) { ws = socket; true } else { connGen == myGen } }; if (!stillCurrent) { socket.cancel(); return }; val connectTimeout = Runnable { val shouldFail = synchronized(stateLock) { connGen == myGen && !wsOpened }; if (shouldFail) { socket.cancel(); emitAttemptError(myGen, myAttemptId, attemptFailedLatch, DesktopV2Protocol.ERR_STREAM_TIMEOUT, "connect timeout") } }; connectTimeoutRunnable = connectTimeout; val connectTimeoutMs = if (isCellular) CELLULAR_CONNECT_TIMEOUT_MS else DesktopV2Protocol.WS_CONNECT_TIMEOUT_MS; mainHandler.postDelayed(connectTimeout, connectTimeoutMs)
     }
-    private fun armFirstFrameWatchdog(myGen: Long, myAttemptId: Long, socket: WebSocket, attemptFailedLatch: AtomicBoolean, isCellular: Boolean = false) { firstFrameWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }; val task = Runnable { if (connGen != myGen) return@Runnable; socket.cancel(); emitAttemptError(myGen, myAttemptId, attemptFailedLatch, DesktopV2Protocol.ERR_STREAM_TIMEOUT, "first frame timeout") }; firstFrameWatchdogRunnable = task; val watchdogMs = if (isCellular) CELLULAR_FIRST_FRAME_WATCHDOG_MS else DesktopV2Protocol.FIRST_FRAME_WATCHDOG_MS; mainHandler.postDelayed(task, watchdogMs) }
+    private fun armFirstFrameWatchdog(myGen: Long, myAttemptId: Long, socket: WebSocket, attemptFailedLatch: AtomicBoolean, isCellular: Boolean = false) { synchronized(stateLock) { if (connGen == myGen) needsFrameMainNotify = true }; firstFrameWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }; val task = Runnable { if (connGen != myGen) return@Runnable; socket.cancel(); emitAttemptError(myGen, myAttemptId, attemptFailedLatch, DesktopV2Protocol.ERR_STREAM_TIMEOUT, "first frame timeout") }; firstFrameWatchdogRunnable = task; val watchdogMs = if (isCellular) CELLULAR_FIRST_FRAME_WATCHDOG_MS else DesktopV2Protocol.FIRST_FRAME_WATCHDOG_MS; mainHandler.postDelayed(task, watchdogMs) }
     private fun startV2PingLoop(myGen: Long, myAttemptId: Long, socket: WebSocket, attemptFailedLatch: AtomicBoolean) {
         pingRunnable?.let { mainHandler.removeCallbacks(it) }
         val pingIntervalMs = minOf(DesktopV2Protocol.PING_INTERVAL_MS, 2_000L)
@@ -165,12 +194,69 @@ class DesktopStreamHub {
             activeViewLocked()
         }
         when (header.msgType) {
-            DesktopV2Protocol.MSG_TYPE_CODEC_CONFIG -> { val cfg = DesktopV2Protocol.parseCodecConfig(buf, offset = DesktopV2Protocol.HEADER_SIZE, length = header.payloadLen.toInt()); if (cfg == null) { webSocket.cancel(); emitAttemptError(myGen, myAttemptId, attemptFailedLatch, DesktopV2Protocol.ERR_DECODER_FAILED, "invalid v2 codec config"); return }; synchronized(stateLock) { if (connGen != myGen) return; lastV2ConfigHeader = header; lastV2Config = cfg; lastKeyIsHevc = header.isHevc; lastKeyIsV2 = true }; view?.enqueueV2CodecConfig(myAttemptId, header, cfg) }; DesktopV2Protocol.MSG_TYPE_VIDEO_FRAME -> { if (header.isKey) { synchronized(stateLock) { if (connGen != myGen) return; lastKeyByteString = raw; lastKeyPayload = null; lastKeyHeader = header; lastKeyIsHevc = header.isHevc; lastKeyIsV2 = true } }; view?.enqueueV2VideoFrame(attemptId = myAttemptId, header = header, raw = raw, payloadOffset = DesktopV2Protocol.HEADER_SIZE, payloadLen = header.payloadLen.toInt(), trackFrame = true) }; DesktopV2Protocol.MSG_TYPE_STILL_JPEG -> { view?.enqueueV2StillJpeg(attemptId = myAttemptId, header = header, raw = raw.toByteArray(), payloadOffset = DesktopV2Protocol.HEADER_SIZE, payloadLen = header.payloadLen.toInt()) }
+            DesktopV2Protocol.MSG_TYPE_CODEC_CONFIG -> {
+                val payloadLen = header.payloadLen.toInt()
+                val isDupConfig = synchronized(stateLock) {
+                    connGen == myGen &&
+                        header.codec == lastV2ConfigCodec &&
+                        header.width == lastV2ConfigW &&
+                        header.height == lastV2ConfigH &&
+                        DesktopV2WireCore.matchesRawCodecConfig(buf, payloadLen, lastV2ConfigRawPayload?.asByteBuffer())
+                }
+                if (isDupConfig) return
+                val cfg = DesktopV2Protocol.parseCodecConfig(buf, offset = DesktopV2Protocol.HEADER_SIZE, length = payloadLen)
+                if (cfg == null) { webSocket.cancel(); emitAttemptError(myGen, myAttemptId, attemptFailedLatch, DesktopV2Protocol.ERR_DECODER_FAILED, "invalid v2 codec config"); return }
+                val rawPayloadSlice = raw.substring(DesktopV2Protocol.HEADER_SIZE, DesktopV2Protocol.HEADER_SIZE + payloadLen)
+                synchronized(stateLock) {
+                    if (connGen != myGen) return
+                    lastV2ConfigHeader = header; lastV2Config = cfg; lastKeyIsHevc = header.isHevc; lastKeyIsV2 = true
+                    lastV2ConfigCodec = header.codec; lastV2ConfigW = header.width; lastV2ConfigH = header.height; lastV2ConfigRawPayload = rawPayloadSlice
+                }
+                view?.enqueueV2CodecConfig(myAttemptId, header, cfg)
+            }
+            DesktopV2Protocol.MSG_TYPE_VIDEO_FRAME -> { if (header.isKey) { synchronized(stateLock) { if (connGen != myGen) return; lastKeyByteString = raw; lastKeyPayload = null; lastKeyHeader = header; lastKeyIsHevc = header.isHevc; lastKeyIsV2 = true } }; view?.enqueueV2VideoFrame(attemptId = myAttemptId, header = header, raw = raw, payloadOffset = DesktopV2Protocol.HEADER_SIZE, payloadLen = header.payloadLen.toInt(), trackFrame = true) }
+            DesktopV2Protocol.MSG_TYPE_STILL_JPEG -> { view?.enqueueV2StillJpeg(attemptId = myAttemptId, header = header, raw = raw.toByteArray(), payloadOffset = DesktopV2Protocol.HEADER_SIZE, payloadLen = header.payloadLen.toInt()) }
         }
     }
     private fun handleV1BinaryMessage(myGen: Long, myAttemptId: Long, raw: ByteArray) { if (raw.size < 2) return; val kind = raw[0].toInt() and 0xFF; if (kind != 0x02 && kind != 0x03 && kind != 0x04 && kind != 0x05) return; val isKey = kind == 0x02 || kind == 0x04; val isHevc = kind == 0x04 || kind == 0x05; if (isKey) { cacheV1KeyPacket(myGen, raw.copyOfRange(1, raw.size), isHevc) }; val view = synchronized(stateLock) { if (connGen != myGen) return; activeCodecLabel = if (isHevc) "HEVC" else "H.264"; activeViewLocked() }; view?.enqueueV1Packet(myAttemptId, raw, isKey = isKey, isHevc = isHevc, trackFrame = true, offset = 1, length = raw.size - 1) }
-    internal fun notifyFrameRendered(attemptId: Long, isIdleHeartbeat: Boolean, codecLabel: String) { val snap = synchronized(stateLock) { if (activeAttemptId != attemptId) return; if (!isIdleHeartbeat && activeTrackFps) { frameCounter.incrementAndGet() }; val wasConnected = connected; val nowMs = SystemClock.elapsedRealtime(); val firstMs = if (!wasConnected && attemptStartedAtMs > 0L) (nowMs - attemptStartedAtMs).coerceAtLeast(0L) else -1L; val isV2Now = activeIsV2; connected = true; hadFirstFrame = true; lastActiveDecodeTickMs = nowMs; if (codecLabel.isNotEmpty()) activeCodecLabel = codecLabel; if (firstMs >= 0L) { val hwDecode = !activeCodecLabel.equals("JPEG", ignoreCase = true); ai.pebble.android.data.ClientDiagnosticsLogger.log(if (firstMs >= 1500L) "warn" else "info", "perf", "video_first_frame (${firstMs}ms)", mapOf("firstFrameMs" to firstMs.toString(), "codec" to activeCodecLabel, "hwDecode" to hwDecode.toString(), "transport" to activeTransport, "v2" to isV2Now.toString())) }; Triple(activeViewLocked(), !wasConnected, activeCodecLabel) }; mainHandler.post { val isCurrent = synchronized(stateLock) { activeAttemptId == attemptId }; if (!isCurrent) return@post; firstFrameWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }; firstFrameWatchdogRunnable = null; val view = snap.first ?: activeView(); if (snap.second) { view?.deliverStatus(true, frameCounter.get(), 0) }; view?.deliverFrameRendered(attemptId, isIdleHeartbeat, snap.third) } }
-    internal fun notifyDecoderError(attemptId: Long, message: String) { val snap = synchronized(stateLock) { if (activeAttemptId != attemptId) return; val preFirst = !hadFirstFrame; val latch = activeAttemptFailedLatch; val sock = if (preFirst) ws else null; Triple(preFirst, latch, sock) }; if (snap.first) { if (!snap.second.compareAndSet(false, true)) return; snap.third?.cancel(); mainHandler.post { val isCurrent = synchronized(stateLock) { activeAttemptId == attemptId }; if (!isCurrent) return@post; cancelWatchdogs(); val view = activeView(); view?.deliverStatus(false, 0, 0); view?.deliverStreamError(attemptId, DesktopV2Protocol.ERR_DECODER_FAILED, message, true) } } else { requestKeyframe(); mainHandler.post { val isCurrent = synchronized(stateLock) { activeAttemptId == attemptId }; if (!isCurrent) return@post; activeView()?.deliverDecodeError(attemptId, message) } } }; private fun emitAttemptError(myGen: Long, myAttemptId: Long, attemptFailedLatch: AtomicBoolean, code: String, msg: String) { if (!attemptFailedLatch.compareAndSet(false, true)) return; Log.w(DESKTOP_LOG_TAG, "stream_error attempt=$myAttemptId code=$code msg=$msg"); val preFirstFrame = synchronized(stateLock) { if (connGen != myGen) return; val pre = !hadFirstFrame; connected = false; pre }; mainHandler.post { if (connGen != myGen) return@post; cancelWatchdogs(); val view = activeView(); view?.deliverStatus(false, 0, 0); view?.deliverStreamError(myAttemptId, code, msg, preFirstFrame) } }
+    internal fun notifyFrameRendered(attemptId: Long, isIdleHeartbeat: Boolean, codecLabel: String) {
+        var shouldPostToMain = false
+        val snap = synchronized(stateLock) {
+            if (activeAttemptId != attemptId) return
+            if (!isIdleHeartbeat && activeTrackFps) { frameCounter.incrementAndGet() }
+            val wasConnected = connected
+            val nowMs = SystemClock.elapsedRealtime()
+            val firstMs = if (!wasConnected && attemptStartedAtMs > 0L) (nowMs - attemptStartedAtMs).coerceAtLeast(0L) else -1L
+            val isV2Now = activeIsV2
+            connected = true
+            hadFirstFrame = true
+            lastActiveDecodeTickMs = nowMs
+            if (codecLabel.isNotEmpty()) activeCodecLabel = codecLabel
+            val codecChanged = activeCodecLabel != lastNotifiedCodecLabel
+            if (firstMs >= 0L) {
+                val hwDecode = !activeCodecLabel.equals("JPEG", ignoreCase = true)
+                ai.pebble.android.data.ClientDiagnosticsLogger.log(if (firstMs >= 1500L) "warn" else "info", "perf", "video_first_frame (${firstMs}ms)", mapOf("firstFrameMs" to firstMs.toString(), "codec" to activeCodecLabel, "hwDecode" to hwDecode.toString(), "transport" to activeTransport, "v2" to isV2Now.toString()))
+            }
+            if (!wasConnected || codecChanged || needsFrameMainNotify || (nowMs - lastFrameMainNotifyMs) >= 5_000L) {
+                shouldPostToMain = true
+                needsFrameMainNotify = false
+                lastNotifiedCodecLabel = activeCodecLabel
+                lastFrameMainNotifyMs = nowMs
+            }
+            Triple(activeViewLocked(), !wasConnected, activeCodecLabel)
+        }
+        if (!shouldPostToMain) return
+        mainHandler.post {
+            val isCurrent = synchronized(stateLock) { activeAttemptId == attemptId }
+            if (!isCurrent) return@post
+            firstFrameWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+            firstFrameWatchdogRunnable = null
+            val view = snap.first ?: activeView()
+            if (snap.second) { view?.deliverStatus(true, frameCounter.get(), 0) }
+            view?.deliverFrameRendered(attemptId, isIdleHeartbeat, snap.third)
+        }
+    }
+    internal fun notifyDecoderError(attemptId: Long, message: String) { val snap = synchronized(stateLock) { if (activeAttemptId != attemptId) return; needsFrameMainNotify = true; val preFirst = !hadFirstFrame; val latch = activeAttemptFailedLatch; val sock = if (preFirst) ws else null; Triple(preFirst, latch, sock) }; if (snap.first) { if (!snap.second.compareAndSet(false, true)) return; snap.third?.cancel(); mainHandler.post { val isCurrent = synchronized(stateLock) { activeAttemptId == attemptId }; if (!isCurrent) return@post; cancelWatchdogs(); val view = activeView(); view?.deliverStatus(false, 0, 0); view?.deliverStreamError(attemptId, DesktopV2Protocol.ERR_DECODER_FAILED, message, true) } } else { requestKeyframe(); mainHandler.post { val isCurrent = synchronized(stateLock) { activeAttemptId == attemptId }; if (!isCurrent) return@post; activeView()?.deliverDecodeError(attemptId, message) } } }; private fun emitAttemptError(myGen: Long, myAttemptId: Long, attemptFailedLatch: AtomicBoolean, code: String, msg: String) { if (!attemptFailedLatch.compareAndSet(false, true)) return; Log.w(DESKTOP_LOG_TAG, "stream_error attempt=$myAttemptId code=$code msg=$msg"); val preFirstFrame = synchronized(stateLock) { if (connGen != myGen) return; val pre = !hadFirstFrame; connected = false; pre }; mainHandler.post { if (connGen != myGen) return@post; cancelWatchdogs(); val view = activeView(); view?.deliverStatus(false, 0, 0); view?.deliverStreamError(myAttemptId, code, msg, preFirstFrame) } }
     private fun cacheV1KeyPacket(myGen: Long, payload: ByteArray, isHevc: Boolean) { val ps = extractV1ParameterSets(payload, isHevc); synchronized(stateLock) { if (connGen != myGen) return; lastKeyPayload = payload; lastKeyIsHevc = isHevc; lastKeyIsV2 = false; if (ps.vps != null) lastVps = ps.vps; if (ps.sps != null) lastSps = ps.sps; if (ps.pps != null) lastPps = ps.pps } }
 }
 class H264StreamController {
@@ -180,14 +266,123 @@ class H264StreamController {
     val internalCtrl = remember { controller ?: H264StreamController() }; val resolvedHub = remember(streamHub) { streamHub ?: DesktopStreamHub() }; val ownHub = streamHub == null; internalCtrl.streamHub = resolvedHub; DisposableEffect(resolvedHub, owner) { onDispose { resolvedHub.releaseLease(owner, immediate = ownHub, clearFrames = ownHub); if (ownHub) { resolvedHub.stopNow(clearFrames = true) } } }; AndroidView(modifier = modifier, factory = { ctx -> H264NativeSurfaceView(ctx, resolvedHub, owner).also { view -> view.onWsOpen = onWsOpen; view.onFrameRendered = onFrameRendered; view.onMeta = onMeta; view.onStatus = onStatus; view.onStreamError = onStreamError; view.onDecodeError = onDecodeError; view.updateConfig(streamKey, url, token, preset, isV2, attemptId, active, trackFps, reconnectGen) } }, update = { view -> view.onWsOpen = onWsOpen; view.onFrameRendered = onFrameRendered; view.onMeta = onMeta; view.onStatus = onStatus; view.onStreamError = onStreamError; view.onDecodeError = onDecodeError; view.updateConfig(streamKey, url, token, preset, isV2, attemptId, active, trackFps, reconnectGen) })
 }
 internal class H264NativeSurfaceView(context: Context, private val hub: DesktopStreamHub, private val owner: DesktopStreamOwner) : FrameLayout(context), TextureView.SurfaceTextureListener {
-    private data class QueuedFrame(val attemptId: Long, val data: ByteArray? = null, val byteString: ByteString? = null, val offset: Int, val length: Int, val isKey: Boolean, val isHevc: Boolean, val isLengthPrefixed: Boolean, val isIdleHeartbeat: Boolean, val ptsUs: Long, val trackFrame: Boolean)
-    var onWsOpen: ((Long) -> Unit)? = null; var onFrameRendered: ((Long, Boolean, String) -> Unit)? = null; var onMeta: ((DesktopStreamMeta) -> Unit)? = null; var onStatus: ((Boolean, Int, Int) -> Unit)? = null; var onStreamError: ((Long, String, String, Boolean) -> Unit)? = null; var onDecodeError: ((Long, String) -> Unit)? = null; private val textureView = TextureView(context); private val jpegImageView = ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER; visibility = View.GONE }; private val mainHandler = Handler(Looper.getMainLooper()); private val threadLock = Any(); private var decodeThread: HandlerThread? = null; private var decodeHandler: Handler? = null; private var surface: Surface? = null; private var codec: MediaCodec? = null; private var codecAttemptId: Long = -1L; private var activeAttemptId: Long = 0L; private val availableInputIndices = ArrayDeque<Int>(); private val pendingFrames = ArrayDeque<QueuedFrame>(); private val idlePtsSet = HashSet<Long>(); private val queuedInputTimeNs = LinkedHashMap<Long, Long>()
     private data class PendingStillJpeg(val attemptId: Long, val header: DesktopV2FrameHeader, val raw: ByteArray, val payloadOffset: Int, val payloadLen: Int)
-    private val stillJpegLock = Any(); private var latestStillJpeg: PendingStillJpeg? = null; private var stillJpegScheduled: Boolean = false; private var pendingV2ConfigHeader: DesktopV2FrameHeader? = null; private var pendingV2Config: DesktopV2CodecConfig? = null; private var pendingKeyFrame: QueuedFrame? = null; private var vps: ByteArray? = null; private var sps: ByteArray? = null; private var pps: ByteArray? = null; private var csd0Override: ByteArray? = null; private var csd1Override: ByteArray? = null; private var configuredCodec: String = ""; private var configuredCsd0: ByteArray? = null; private var configuredCsd1: ByteArray? = null; private var configuredW = 0; private var configuredH = 0; private var configuredMaxInputSize = 0; private var needKeyframe = true; private var decodeVideoW = 0; private var decodeVideoH = 0; private var showingStillJpeg = false; private var streamFps = 60; private var syntheticPtsUs = 0L; private var uiVideoW = 0; private var uiVideoH = 0; private var streamKey: String = ""; private var url: String = ""; private var token: String = ""; private var preset: String = "auto"; private var isV2: Boolean = false; private var attemptId: Long = 0L; private var active: Boolean = false; private var trackFps: Boolean = true; private var reconnectGen: Int = 0; private var lastReportedConnected: Boolean? = null; private var lastReportedFps: Int = -1; private var lastReportedBitrateKbps: Int = -1; private val transformMatrix = Matrix()
-    init { textureView.surfaceTextureListener = this; addView(textureView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)); addView(jpegImageView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)); ensureDecodeHandler(); hub.attachView(owner, this) }
-    private fun ensureDecodeHandler(): Handler = synchronized(threadLock) { val existing = decodeHandler; val thread = decodeThread; if (existing != null && thread != null && thread.isAlive) { return@synchronized existing }; val nextThread = HandlerThread("pebble-video-decode").apply { start() }; val nextHandler = Handler(nextThread.looper); decodeThread = nextThread; decodeHandler = nextHandler; nextHandler }; private fun postDecode(block: () -> Unit) { val h = ensureDecodeHandler(); h.post(block) }; fun deliverWsOpen(openAttemptId: Long) { onWsOpen?.invoke(openAttemptId) }; fun deliverFrameRendered(frameAttemptId: Long, isIdleHeartbeat: Boolean, activeCodec: String) { onFrameRendered?.invoke(frameAttemptId, isIdleHeartbeat, activeCodec) }
-    fun deliverStatus(connected: Boolean, fps: Int, bitrateKbps: Int = 0) { if (lastReportedConnected == connected && lastReportedFps == fps && lastReportedBitrateKbps == bitrateKbps) return; lastReportedConnected = connected; lastReportedFps = fps; lastReportedBitrateKbps = bitrateKbps; onStatus?.invoke(connected, fps, bitrateKbps) }; fun deliverMeta(meta: DesktopStreamMeta) { uiVideoW = meta.imageWidth.toInt(); uiVideoH = meta.imageHeight.toInt(); updateTextureTransform(); onMeta?.invoke(meta) }; fun deliverStreamError(errAttemptId: Long, code: String, msg: String, preFirstFrame: Boolean) { onStreamError?.invoke(errAttemptId, code, msg, preFirstFrame) }; fun deliverDecodeError(errAttemptId: Long, msg: String) { onDecodeError?.invoke(errAttemptId, msg) }; fun beginAttempt(nextAttemptId: Long) { postDecode { activeAttemptId = nextAttemptId; resetDecoderOnDecodeThread() } }
-    fun markNeedKeyframe() { postDecode { needKeyframe = true; pendingFrames.clear() } }
+    var onWsOpen: ((Long) -> Unit)? = null
+    var onFrameRendered: ((Long, Boolean, String) -> Unit)? = null
+    var onMeta: ((DesktopStreamMeta) -> Unit)? = null
+    var onStatus: ((Boolean, Int, Int) -> Unit)? = null
+    var onStreamError: ((Long, String, String, Boolean) -> Unit)? = null
+    var onDecodeError: ((Long, String) -> Unit)? = null
+
+    private val textureView = TextureView(context)
+    private val jpegImageView = ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER; visibility = View.GONE }
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val stillJpegLock = Any()
+    private var latestStillJpeg: PendingStillJpeg? = null
+    private var stillJpegScheduled: Boolean = false
+    @Volatile private var activeAttemptId: Long = 0L
+    private var vps: ByteArray? = null
+    private var sps: ByteArray? = null
+    private var pps: ByteArray? = null
+    private var showingStillJpeg: Boolean = false
+    private var uiVideoW: Int = 0
+    private var uiVideoH: Int = 0
+    private var streamKey: String = ""
+    private var url: String = ""
+    private var token: String = ""
+    private var preset: String = "auto"
+    private var isV2: Boolean = false
+    private var attemptId: Long = 0L
+    private var active: Boolean = false
+    private var trackFps: Boolean = true
+    private var reconnectGen: Int = 0
+    private var lastReportedConnected: Boolean? = null
+    private var lastReportedFps: Int = -1
+    private var lastReportedBitrateKbps: Int = -1
+    private val transformMatrix = Matrix()
+
+    private val decoder = PebbleAsyncVideoDecoder(
+        listener = object : PebbleAsyncVideoDecoder.Listener {
+            override fun onFrameRendered(
+                sessionId: Long,
+                width: Int,
+                height: Int,
+                codecLabel: String,
+                isIdleHeartbeat: Boolean,
+            ) {
+                if (showingStillJpeg) {
+                    showingStillJpeg = false
+                    mainHandler.post {
+                        jpegImageView.visibility = View.GONE
+                        jpegImageView.setImageDrawable(null)
+                    }
+                }
+                hub.notifyFrameRendered(sessionId, isIdleHeartbeat = isIdleHeartbeat, codecLabel = codecLabel)
+            }
+
+            override fun onVideoSizeChanged(width: Int, height: Int) {
+                mainHandler.post {
+                    if (uiVideoW != width || uiVideoH != height) {
+                        uiVideoW = width
+                        uiVideoH = height
+                        updateTextureTransform()
+                    }
+                }
+            }
+
+            override fun onDecodeError(sessionId: Long, message: String) {
+                hub.notifyDecoderError(sessionId, message)
+            }
+
+            override fun onRequestKeyframe() {
+                hub.requestKeyframe()
+            }
+
+            override fun onDecodeLatencySample(decodeMs: Double) {
+                hub.recordDecodeSample(decodeMs)
+            }
+
+            override fun onFramesDropped(count: Int) {
+                hub.recordDroppedFrames(count)
+            }
+
+            override fun onQueueDepthChanged(depth: Int) {
+                hub.updateQueueDepth(depth)
+            }
+        },
+        threadName = "pebble-video-decode",
+        logTag = DESKTOP_LOG_TAG,
+        maxPendingFrames = MAX_PENDING_DECODE_FRAMES,
+    )
+
+    init {
+        textureView.surfaceTextureListener = this
+        addView(textureView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        addView(jpegImageView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        decoder.ensureDecodeHandler()
+        hub.attachView(owner, this)
+    }
+
+    fun deliverWsOpen(openAttemptId: Long) { onWsOpen?.invoke(openAttemptId) }
+    fun deliverFrameRendered(frameAttemptId: Long, isIdleHeartbeat: Boolean, activeCodec: String) { onFrameRendered?.invoke(frameAttemptId, isIdleHeartbeat, activeCodec) }
+    fun deliverStatus(connected: Boolean, fps: Int, bitrateKbps: Int = 0) { if (lastReportedConnected == connected && lastReportedFps == fps && lastReportedBitrateKbps == bitrateKbps) return; lastReportedConnected = connected; lastReportedFps = fps; lastReportedBitrateKbps = bitrateKbps; onStatus?.invoke(connected, fps, bitrateKbps) }
+    fun deliverMeta(meta: DesktopStreamMeta) { uiVideoW = meta.imageWidth.toInt(); uiVideoH = meta.imageHeight.toInt(); updateTextureTransform(); onMeta?.invoke(meta) }
+    fun deliverStreamError(errAttemptId: Long, code: String, msg: String, preFirstFrame: Boolean) { onStreamError?.invoke(errAttemptId, code, msg, preFirstFrame) }
+    fun deliverDecodeError(errAttemptId: Long, msg: String) { onDecodeError?.invoke(errAttemptId, msg) }
+
+    fun beginAttempt(nextAttemptId: Long) {
+        activeAttemptId = nextAttemptId
+        synchronized(stillJpegLock) { latestStillJpeg = null }
+        decoder.beginSession(nextAttemptId)
+        decoder.postOnDecodeThread {
+            vps = null; sps = null; pps = null
+        }
+    }
+
+    fun markNeedKeyframe() {
+        decoder.markNeedKeyframe()
+    }
+
     fun captureBitmap(): Bitmap? = runCatching {
         if (showingStillJpeg) {
             (jpegImageView.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap?.copy(Bitmap.Config.ARGB_8888, false)
@@ -196,66 +391,250 @@ internal class H264NativeSurfaceView(context: Context, private val hub: DesktopS
         } else {
             null
         }
-    }.getOrNull(); fun applyMetaSerialized(metaAttemptId: Long, meta: DesktopStreamMeta, fps: Int) { postDecode { if (metaAttemptId != activeAttemptId) return@postDecode; streamFps = if (fps > 0) fps else 60; decodeVideoW = meta.imageWidth.toInt(); decodeVideoH = meta.imageHeight.toInt(); if (configuredW > 0 && configuredH > 0 && (configuredW != decodeVideoW || configuredH != decodeVideoH)) { needKeyframe = true }; mainHandler.post { deliverMeta(meta) } } }; fun updateStreamFpsSerialized(fpsAttemptId: Long, fps: Int) { postDecode { if (fpsAttemptId != activeAttemptId) return@postDecode; if (fps > 0) streamFps = fps } }; fun seedV1ParameterSets(seedAttemptId: Long, initVps: ByteArray?, initSps: ByteArray?, initPps: ByteArray?) { postDecode { if (seedAttemptId != activeAttemptId) return@postDecode; if (initVps != null) vps = initVps; if (initSps != null) sps = initSps; if (initPps != null) pps = initPps } }
-    fun enqueueV2CodecConfig(cfgAttemptId: Long, header: DesktopV2FrameHeader, config: DesktopV2CodecConfig) { postDecode { if (cfgAttemptId != activeAttemptId) return@postDecode; val isHevc = header.isHevc; val csd = DesktopV2Protocol.buildMediaCodecCsd(config, isHevc = isHevc); if (csd == null) { hub.notifyDecoderError(cfgAttemptId, "missing parameter sets in CodecConfig"); return@postDecode }; decodeVideoW = if (header.width > 0) header.width else 1280; decodeVideoH = if (header.height > 0) header.height else 720; csd0Override = csd.first; csd1Override = csd.second; vps = config.vps; sps = config.sps; pps = config.pps; pendingV2ConfigHeader = header; pendingV2Config = config; header.toStreamMeta()?.let { meta -> mainHandler.post { deliverMeta(meta) } }; val targetCodec = if (isHevc) "hevc" else "h264"; if (codec != null && (configuredCodec != targetCodec || configuredW != decodeVideoW || configuredH != decodeVideoH || !csd.first.contentEquals(configuredCsd0) || !nullableBytesEqual(csd.second, configuredCsd1))) { releaseCodecOnlyOnDecodeThread(); needKeyframe = true } } }
-    fun enqueueV2VideoFrame(attemptId: Long, header: DesktopV2FrameHeader, raw: ByteString, payloadOffset: Int, payloadLen: Int, trackFrame: Boolean) { postDecode { if (attemptId != activeAttemptId) return@postDecode; if (header.width > 0 && header.height > 0) { decodeVideoW = header.width; decodeVideoH = header.height }; val frame = QueuedFrame(attemptId = attemptId, byteString = raw, offset = payloadOffset, length = payloadLen, isKey = header.isKey, isHevc = header.isHevc, isLengthPrefixed = true, isIdleHeartbeat = header.isIdleHeartbeat, ptsUs = if (header.ptsUs > 0L) header.ptsUs else nextSyntheticPtsUs(), trackFrame = trackFrame); if (frame.isKey) { pendingKeyFrame = frame }; handleVideoFrameOnDecodeThread(frame) } }
-    fun enqueueV2VideoFrame(attemptId: Long, header: DesktopV2FrameHeader, raw: ByteArray, payloadOffset: Int, payloadLen: Int, trackFrame: Boolean) { postDecode { if (attemptId != activeAttemptId) return@postDecode; if (header.width > 0 && header.height > 0) { decodeVideoW = header.width; decodeVideoH = header.height }; val frame = QueuedFrame(attemptId = attemptId, data = raw, offset = payloadOffset, length = payloadLen, isKey = header.isKey, isHevc = header.isHevc, isLengthPrefixed = true, isIdleHeartbeat = header.isIdleHeartbeat, ptsUs = if (header.ptsUs > 0L) header.ptsUs else nextSyntheticPtsUs(), trackFrame = trackFrame); if (frame.isKey) { pendingKeyFrame = frame }; handleVideoFrameOnDecodeThread(frame) } }; fun enqueueV2StillJpeg(attemptId: Long, header: DesktopV2FrameHeader, raw: ByteArray, payloadOffset: Int, payloadLen: Int) { val shouldSchedule: Boolean; synchronized(stillJpegLock) { if (latestStillJpeg != null) { hub.recordDroppedFrames(1) }; latestStillJpeg = PendingStillJpeg(attemptId, header, raw, payloadOffset, payloadLen); shouldSchedule = !stillJpegScheduled; if (shouldSchedule) stillJpegScheduled = true }; if (shouldSchedule) { postDecode { drainStillJpegOnDecodeThread() } } }
+    }.getOrNull()
+
+    fun applyMetaSerialized(metaAttemptId: Long, meta: DesktopStreamMeta, fps: Int) {
+        decoder.setStreamFps(metaAttemptId, if (fps > 0) fps else 60)
+        decoder.updateVideoDimensions(metaAttemptId, meta.imageWidth.toInt(), meta.imageHeight.toInt(), requireKeyframeOnChange = true)
+        decoder.postOnDecodeThread {
+            if (metaAttemptId != activeAttemptId) return@postOnDecodeThread
+            mainHandler.post { deliverMeta(meta) }
+        }
+    }
+
+    fun updateStreamFpsSerialized(fpsAttemptId: Long, fps: Int) {
+        if (fps > 0) decoder.setStreamFps(fpsAttemptId, fps)
+    }
+
+    fun seedV1ParameterSets(seedAttemptId: Long, initVps: ByteArray?, initSps: ByteArray?, initPps: ByteArray?) {
+        decoder.postOnDecodeThread {
+            if (seedAttemptId != activeAttemptId) return@postOnDecodeThread
+            if (initVps != null) vps = initVps
+            if (initSps != null) sps = initSps
+            if (initPps != null) pps = initPps
+        }
+    }
+
+    fun enqueueV2CodecConfig(cfgAttemptId: Long, header: DesktopV2FrameHeader, config: DesktopV2CodecConfig) {
+        val csd = DesktopV2Protocol.buildMediaCodecCsd(config, isHevc = header.isHevc)
+        if (csd == null) {
+            hub.notifyDecoderError(cfgAttemptId, "missing parameter sets in CodecConfig")
+            return
+        }
+        decoder.updateCodecConfig(
+            sessionId = cfgAttemptId,
+            isHevc = header.isHevc,
+            width = if (header.width > 0) header.width else 1280,
+            height = if (header.height > 0) header.height else 720,
+            newCsd0 = csd.first,
+            newCsd1 = csd.second,
+            configureImmediately = false,
+        )
+        header.toStreamMeta()?.let { meta ->
+            mainHandler.post { deliverMeta(meta) }
+        }
+    }
+
+    fun enqueueV2VideoFrame(attemptId: Long, header: DesktopV2FrameHeader, raw: ByteString, payloadOffset: Int, payloadLen: Int, trackFrame: Boolean) {
+        decoder.enqueueFrame(
+            sessionId = attemptId,
+            raw = null,
+            buffer = raw.asByteBuffer(),
+            offset = payloadOffset,
+            length = payloadLen,
+            width = header.width,
+            height = header.height,
+            isKey = header.isKey,
+            isHevc = header.isHevc,
+            isLengthPrefixed = true,
+            isIdleHeartbeat = header.isIdleHeartbeat,
+            isDiscontinuity = header.isDiscontinuity,
+            ptsUs = header.ptsUs,
+            trackFrame = trackFrame,
+        )
+    }
+
+    fun enqueueV2VideoFrame(attemptId: Long, header: DesktopV2FrameHeader, raw: ByteArray, payloadOffset: Int, payloadLen: Int, trackFrame: Boolean) {
+        decoder.enqueueFrame(
+            sessionId = attemptId,
+            raw = raw,
+            buffer = null,
+            offset = payloadOffset,
+            length = payloadLen,
+            width = header.width,
+            height = header.height,
+            isKey = header.isKey,
+            isHevc = header.isHevc,
+            isLengthPrefixed = true,
+            isIdleHeartbeat = header.isIdleHeartbeat,
+            isDiscontinuity = header.isDiscontinuity,
+            ptsUs = header.ptsUs,
+            trackFrame = trackFrame,
+        )
+    }
+
+    fun enqueueV2StillJpeg(attemptId: Long, header: DesktopV2FrameHeader, raw: ByteArray, payloadOffset: Int, payloadLen: Int) {
+        val shouldSchedule: Boolean
+        synchronized(stillJpegLock) {
+            if (latestStillJpeg != null) { hub.recordDroppedFrames(1) }
+            latestStillJpeg = PendingStillJpeg(attemptId, header, raw, payloadOffset, payloadLen)
+            shouldSchedule = !stillJpegScheduled
+            if (shouldSchedule) stillJpegScheduled = true
+        }
+        if (shouldSchedule) {
+            decoder.postOnDecodeThread { drainStillJpegOnDecodeThread() }
+        }
+    }
+
     private fun drainStillJpegOnDecodeThread() {
         while (true) {
-            val item = synchronized(stillJpegLock) { val next = latestStillJpeg; latestStillJpeg = null; if (next == null) { stillJpegScheduled = false }; next } ?: return; if (item.attemptId != activeAttemptId) continue; val t0 = SystemClock.elapsedRealtimeNanos(); val bmp: Bitmap? = runCatching { BitmapFactory.decodeByteArray(item.raw, item.payloadOffset, item.payloadLen) }.getOrNull(); val decodeMs = (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0; if (bmp == null) { hub.notifyDecoderError(item.attemptId, "failed to decode StillJPEG frame"); continue }; hub.recordDecodeSample(decodeMs); val header = item.header; decodeVideoW = if (header.width > 0) header.width else bmp.width; decodeVideoH = if (header.height > 0) header.height else bmp.height; val meta = header.toStreamMeta() ?: DesktopStreamMeta(imageWidth = bmp.width.toDouble(), imageHeight = bmp.height.toDouble(), logicalX = header.logicalX.toDouble(), logicalY = header.logicalY.toDouble(), logicalWidth = (if (header.logicalW > 0) header.logicalW else bmp.width).toDouble(), logicalHeight = (if (header.logicalH > 0) header.logicalH else bmp.height).toDouble()); showingStillJpeg = true
-            mainHandler.post { jpegImageView.setImageBitmap(bmp); if (jpegImageView.visibility != View.VISIBLE) { jpegImageView.visibility = View.VISIBLE }; deliverMeta(meta) }
+            val item = synchronized(stillJpegLock) {
+                val next = latestStillJpeg
+                latestStillJpeg = null
+                if (next == null) { stillJpegScheduled = false }
+                next
+            } ?: return
+            if (item.attemptId != activeAttemptId) continue
+            val t0 = SystemClock.elapsedRealtimeNanos()
+            val bmp: Bitmap? = runCatching { BitmapFactory.decodeByteArray(item.raw, item.payloadOffset, item.payloadLen) }.getOrNull()
+            val decodeMs = (SystemClock.elapsedRealtimeNanos() - t0) / 1_000_000.0
+            if (bmp == null) { hub.notifyDecoderError(item.attemptId, "failed to decode StillJPEG frame"); continue }
+            hub.recordDecodeSample(decodeMs)
+            val header = item.header
+            val w = if (header.width > 0) header.width else bmp.width
+            val h = if (header.height > 0) header.height else bmp.height
+            val meta = header.toStreamMeta() ?: DesktopStreamMeta(
+                imageWidth = bmp.width.toDouble(),
+                imageHeight = bmp.height.toDouble(),
+                logicalX = header.logicalX.toDouble(),
+                logicalY = header.logicalY.toDouble(),
+                logicalWidth = (if (header.logicalW > 0) header.logicalW else bmp.width).toDouble(),
+                logicalHeight = (if (header.logicalH > 0) header.logicalH else bmp.height).toDouble(),
+            )
+            showingStillJpeg = true
+            mainHandler.post {
+                jpegImageView.setImageBitmap(bmp)
+                if (jpegImageView.visibility != View.VISIBLE) { jpegImageView.visibility = View.VISIBLE }
+                deliverMeta(meta)
+            }
             hub.notifyFrameRendered(item.attemptId, header.isIdleHeartbeat, "JPEG")
         }
     }
-    fun enqueueV1Packet(attemptId: Long, data: ByteArray, isKey: Boolean, isHevc: Boolean, trackFrame: Boolean, offset: Int = 0, length: Int = data.size - offset) { postDecode { if (attemptId != activeAttemptId) return@postDecode; if (trackFrame && needKeyframe && !isKey) return@postDecode; val ps = extractV1ParameterSets(data, isHevc, offset = offset, length = length); if (ps.naluCount == 0) return@postDecode; if (ps.vps != null) vps = ps.vps; if (ps.sps != null) sps = ps.sps; if (ps.pps != null) pps = ps.pps; csd0Override = null; csd1Override = null; val frame = QueuedFrame(attemptId = attemptId, data = data, offset = offset, length = length, isKey = isKey, isHevc = isHevc, isLengthPrefixed = false, isIdleHeartbeat = false, ptsUs = nextSyntheticPtsUs(), trackFrame = trackFrame); if (isKey) { pendingKeyFrame = frame }; handleVideoFrameOnDecodeThread(frame) } }
-    fun updateConfig(nextKey: String, nextUrl: String, nextToken: String, nextPreset: String, nextIsV2: Boolean, nextAttemptId: Long, nextActive: Boolean, nextTrackFps: Boolean = true, nextReconnectGen: Int = 0) { streamKey = nextKey; url = nextUrl; token = nextToken; preset = nextPreset.ifBlank { "auto" }; isV2 = nextIsV2; attemptId = nextAttemptId; active = nextActive; trackFps = nextTrackFps; reconnectGen = nextReconnectGen; hub.updateLease(owner = owner, streamKey = streamKey, url = url, token = token, preset = preset, isV2 = isV2, attemptId = attemptId, active = active, trackFps = trackFps, reconnectGen = reconnectGen) }; fun resetDecoder(clearStillFrame: Boolean = false) { postDecode { resetDecoderOnDecodeThread(); if (clearStillFrame) showingStillJpeg = false }; if (clearStillFrame) { mainHandler.post { jpegImageView.setImageDrawable(null); jpegImageView.visibility = View.GONE } } }
-    private fun nextSyntheticPtsUs(): Long { syntheticPtsUs += 1_000_000L / maxOf(1, streamFps); return syntheticPtsUs }; private fun releaseCodecOnlyOnDecodeThread() { runCatching { codec?.stop() }; runCatching { codec?.release() }; codec = null; codecAttemptId = -1L; availableInputIndices.clear(); pendingFrames.clear(); idlePtsSet.clear(); queuedInputTimeNs.clear(); hub.updateQueueDepth(0); synchronized(stillJpegLock) { latestStillJpeg = null }; configuredCodec = ""; configuredCsd0 = null; configuredCsd1 = null; configuredW = 0; configuredH = 0; configuredMaxInputSize = 0 }; private fun resetDecoderOnDecodeThread() { releaseCodecOnlyOnDecodeThread(); vps = null; sps = null; pps = null; csd0Override = null; csd1Override = null; pendingV2ConfigHeader = null; pendingV2Config = null; pendingKeyFrame = null; needKeyframe = true }; private fun resolveCsdOnDecodeThread(isHevc: Boolean): Pair<ByteArray, ByteArray?>? { val c0 = csd0Override; if (c0 != null) return c0 to csd1Override; val curSps = sps ?: return null; val curPps = pps ?: return null; val sc = byteArrayOf(0, 0, 0, 1); return if (isHevc) { val curVps = vps ?: return null; (sc + curVps + sc + curSps + sc + curPps) to null } else { (sc + curSps) to (sc + curPps) } }
-    private fun handleVideoFrameOnDecodeThread(frame: QueuedFrame) {
-        if (frame.attemptId != activeAttemptId) return; if (frame.trackFrame && needKeyframe && !frame.isKey) return; val surf = surface ?: return; val w = if (decodeVideoW > 0) decodeVideoW else 1280; val h = if (decodeVideoH > 0) decodeVideoH else 720; val targetCodec = if (frame.isHevc) "hevc" else "h264"; val csd = resolveCsdOnDecodeThread(frame.isHevc); val needsReconfigure = frame.isKey && csd != null && (codec == null || codecAttemptId != frame.attemptId || configuredCodec != targetCodec || configuredW != w || configuredH != h || frame.length > configuredMaxInputSize || !csd.first.contentEquals(configuredCsd0) || !nullableBytesEqual(csd.second, configuredCsd1)); if (needsReconfigure && codec != null) { releaseCodecOnlyOnDecodeThread() }; if (codec == null) { val initCsd = csd ?: return; if (!configureAsyncCodecOnDecodeThread(frame.attemptId, frame.isHevc, w, h, frame.length, initCsd, surf)) { return } }; if (frame.isKey) { val dropped = pendingFrames.size; if (dropped > 0) hub.recordDroppedFrames(dropped); pendingFrames.clear() } else if (pendingFrames.size >= MAX_PENDING_DECODE_FRAMES) { hub.recordDroppedFrames(pendingFrames.size + 1); pendingFrames.clear(); hub.updateQueueDepth(0); needKeyframe = true; hub.requestKeyframe(); return }; pendingFrames.addLast(frame); hub.updateQueueDepth(pendingFrames.size); drainPendingInputsOnDecodeThread()
-    }
-    private fun configureAsyncCodecOnDecodeThread(cfgAttemptId: Long, isHevc: Boolean, w: Int, h: Int, packetSize: Int, csd: Pair<ByteArray, ByteArray?>, surf: Surface): Boolean {
-        val handler = ensureDecodeHandler(); var createdCodec: MediaCodec? = null
-        return try {
-            val mime = if (isHevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC; val format = MediaFormat.createVideoFormat(mime, w, h); val maxInputSize = computeH264MaxInputSize(w, h, packetSize); format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxInputSize); format.setByteBuffer("csd-0", ByteBuffer.wrap(csd.first))
-            csd.second?.let { csd1 -> format.setByteBuffer("csd-1", ByteBuffer.wrap(csd1)) }
-            format.setInteger(MediaFormat.KEY_PRIORITY, 0); if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) { format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1) }; val hwName = selectPreferredHardwareDecoderName(mime)
-            val mc = if (hwName != null) {
-                runCatching { MediaCodec.createByCodecName(hwName) }
-                    .getOrElse { MediaCodec.createDecoderByType(mime) }
-            } else { MediaCodec.createDecoderByType(mime) }
-            createdCodec = mc; val codecLabel = if (isHevc) "HEVC" else "H.264"
-            mc.setCallback(
-                object : MediaCodec.Callback() {
-                    override fun onInputBufferAvailable(mcRef: MediaCodec, index: Int) { if (mcRef !== codec || cfgAttemptId != activeAttemptId) return; availableInputIndices.addLast(index); drainPendingInputsOnDecodeThread() }
-                    override fun onOutputBufferAvailable(mcRef: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
-                        if (mcRef !== codec || cfgAttemptId != activeAttemptId) { runCatching { mcRef.releaseOutputBuffer(index, false) }; return }; val isIdle = idlePtsSet.remove(info.presentationTimeUs); queuedInputTimeNs.remove(info.presentationTimeUs)?.let { enqNs -> hub.recordDecodeSample((SystemClock.elapsedRealtimeNanos() - enqNs) / 1_000_000.0) }
-                        runCatching { mcRef.releaseOutputBuffer(index, true) }
-                            .onFailure { err -> releaseCodecOnlyOnDecodeThread(); needKeyframe = true; hub.notifyDecoderError(cfgAttemptId, err.message ?: "releaseOutputBuffer failed"); return }
-                        if (showingStillJpeg) { showingStillJpeg = false; mainHandler.post { jpegImageView.visibility = View.GONE; jpegImageView.setImageDrawable(null) } }; hub.notifyFrameRendered(cfgAttemptId, isIdleHeartbeat = isIdle, codecLabel = codecLabel)
+
+    fun enqueueV1Packet(attemptId: Long, data: ByteArray, isKey: Boolean, isHevc: Boolean, trackFrame: Boolean, offset: Int = 0, length: Int = data.size - offset) {
+        decoder.postOnDecodeThread {
+            if (attemptId != activeAttemptId) return@postOnDecodeThread
+            val ps = extractV1ParameterSets(data, isHevc, offset = offset, length = length)
+            if (ps.naluCount == 0) return@postOnDecodeThread
+            var csdUpdated = false
+            if (ps.vps != null) { vps = ps.vps; csdUpdated = true }
+            if (ps.sps != null) { sps = ps.sps; csdUpdated = true }
+            if (ps.pps != null) { pps = ps.pps; csdUpdated = true }
+            if (csdUpdated || isKey) {
+                val curSps = sps
+                val curPps = pps
+                val sc = byteArrayOf(0, 0, 0, 1)
+                if (curSps != null && curPps != null) {
+                    val pair = if (isHevc) {
+                        val curVps = vps
+                        if (curVps != null) (sc + curVps + sc + curSps + sc + curPps) to null else null
+                    } else {
+                        (sc + curSps) to (sc + curPps)
                     }
-                    override fun onError(mcRef: MediaCodec, e: MediaCodec.CodecException) { if (mcRef !== codec || cfgAttemptId != activeAttemptId) return; releaseCodecOnlyOnDecodeThread(); needKeyframe = true; hub.notifyDecoderError(cfgAttemptId, e.diagnosticInfo.ifBlank { e.message ?: "MediaCodec error" }) }
-                    override fun onOutputFormatChanged(mcRef: MediaCodec, outFormat: MediaFormat) { if (mcRef !== codec || cfgAttemptId != activeAttemptId) return; val outW = runCatching { if (outFormat.containsKey("crop-right") && outFormat.containsKey("crop-left")) { outFormat.getInteger("crop-right") - outFormat.getInteger("crop-left") + 1 } else { outFormat.getInteger(MediaFormat.KEY_WIDTH) } }.getOrDefault(0); val outH = runCatching { if (outFormat.containsKey("crop-bottom") && outFormat.containsKey("crop-top")) { outFormat.getInteger("crop-bottom") - outFormat.getInteger("crop-top") + 1 } else { outFormat.getInteger(MediaFormat.KEY_HEIGHT) } }.getOrDefault(0); if (outW > 0 && outH > 0) { decodeVideoW = outW; decodeVideoH = outH; mainHandler.post { uiVideoW = outW; uiVideoH = outH; updateTextureTransform() } } }
-                },
-                handler,
+                    if (pair != null) {
+                        decoder.updateCodecConfig(
+                            sessionId = attemptId,
+                            isHevc = isHevc,
+                            width = if (uiVideoW > 0) uiVideoW else 1280,
+                            height = if (uiVideoH > 0) uiVideoH else 720,
+                            newCsd0 = pair.first,
+                            newCsd1 = pair.second,
+                            configureImmediately = false,
+                        )
+                    }
+                }
+            }
+            decoder.enqueueFrame(
+                sessionId = attemptId,
+                raw = data,
+                buffer = null,
+                offset = offset,
+                length = length,
+                isKey = isKey,
+                isHevc = isHevc,
+                isLengthPrefixed = false,
+                isIdleHeartbeat = false,
+                isDiscontinuity = false,
+                ptsUs = 0L,
+                trackFrame = trackFrame,
             )
-            val targetFps = maxOf(60, streamFps); format.setInteger(MediaFormat.KEY_FRAME_RATE, targetFps); val vendorLowLatencyKeys = arrayOf("vendor.qti-ext-dec-low-latency.enable", "vendor.qti-ext-dec-picture-order.enable", "vendor.low-latency.enable", "vdec-lowlatency"); var vendorLowLatencyUsed = false; try { format.setInteger(MediaFormat.KEY_OPERATING_RATE, targetFps); for (k in vendorLowLatencyKeys) { format.setInteger(k, 1) }; mc.configure(format, surf, null, 0); vendorLowLatencyUsed = true } catch (_: Exception) { for (k in vendorLowLatencyKeys) { format.removeKey(k) }; try { mc.configure(format, surf, null, 0) } catch (_: Exception) { format.removeKey(MediaFormat.KEY_OPERATING_RATE); mc.configure(format, surf, null, 0) } }; Log.i(DESKTOP_LOG_TAG, "decoder configured name=${mc.name} codec=$codecLabel ${w}x${h} fps=$targetFps vendorLowLatency=$vendorLowLatencyUsed"); mc.start(); codec = mc; codecAttemptId = cfgAttemptId; createdCodec = null; configuredCodec = if (isHevc) "hevc" else "h264"; configuredCsd0 = csd.first.copyOf(); configuredCsd1 = csd.second?.copyOf(); configuredW = w; configuredH = h; configuredMaxInputSize = maxInputSize
-            true
-        } catch (e: Exception) { runCatching { createdCodec?.release() }; releaseCodecOnlyOnDecodeThread(); needKeyframe = true; hub.notifyDecoderError(cfgAttemptId, e.message ?: "codec configure failed"); false }
-    }
-    private fun drainPendingInputsOnDecodeThread() {
-        val mc = codec ?: return
-        while (availableInputIndices.isNotEmpty() && pendingFrames.isNotEmpty()) {
-            val inIdx = availableInputIndices.removeFirst(); val frame = pendingFrames.removeFirst(); if (frame.attemptId != activeAttemptId) { availableInputIndices.addFirst(inIdx); continue }
-            try {
-                val buf = mc.getInputBuffer(inIdx); if (buf == null || frame.length > buf.capacity()) { releaseCodecOnlyOnDecodeThread(); needKeyframe = true; hub.notifyDecoderError(frame.attemptId, "MediaCodec input buffer too small"); return }; buf.clear(); val bs = frame.byteString; val written = if (frame.isLengthPrefixed) { if (bs != null) { DesktopV2Protocol.writeLengthPrefixedAsAnnexB(bs.asByteBuffer(), frame.offset, frame.length, buf) } else { DesktopV2Protocol.writeLengthPrefixedAsAnnexB(frame.data!!, frame.offset, frame.length, buf) } } else { buf.put(frame.data!!, frame.offset, frame.length); frame.length }; if (written <= 0) { releaseCodecOnlyOnDecodeThread(); needKeyframe = true; hub.notifyDecoderError(frame.attemptId, "invalid AVCC/HVCC frame payload"); return }; if (frame.isIdleHeartbeat) { if (idlePtsSet.size > 32) idlePtsSet.clear(); idlePtsSet.add(frame.ptsUs) }; if (queuedInputTimeNs.size > 32) { val iter = queuedInputTimeNs.entries.iterator(); if (iter.hasNext()) { iter.next(); iter.remove() } }
-                queuedInputTimeNs[frame.ptsUs] = SystemClock.elapsedRealtimeNanos()
-                val flags = if (frame.isKey) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0; mc.queueInputBuffer(inIdx, 0, written, frame.ptsUs, flags); hub.updateQueueDepth(pendingFrames.size); if (frame.isKey) { needKeyframe = false }
-            } catch (e: Exception) { releaseCodecOnlyOnDecodeThread(); needKeyframe = true; hub.notifyDecoderError(frame.attemptId, e.message ?: "queueInputBuffer failed"); return }
         }
     }
-    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) { val newSurface = Surface(st); updateTextureTransform(width, height); postDecode { surface?.release(); surface = newSurface; val replay = pendingKeyFrame; if (replay != null && replay.attemptId == activeAttemptId) { handleVideoFrameOnDecodeThread(replay) } }; hub.attachView(owner, this); hub.updateLease(owner = owner, streamKey = streamKey, url = url, token = token, preset = preset, isV2 = isV2, attemptId = attemptId, active = active, trackFps = trackFps, reconnectGen = reconnectGen) }; override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) { updateTextureTransform(width, height); hub.updateViewportSize(width, height) }; override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean { hub.detachView(owner, this); val h = synchronized(threadLock) { decodeHandler }; if (h != null) { h.removeCallbacksAndMessages(null); val posted = runCatching { h.post { releaseCodecOnlyOnDecodeThread(); surface?.release(); surface = null; runCatching { st.release() } } }.getOrDefault(false); if (posted) { return false } }; return true }; override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
-    override fun onAttachedToWindow() { super.onAttachedToWindow(); ensureDecodeHandler(); if (textureView.isAvailable) { val st = textureView.surfaceTexture; if (st != null) { val restoredSurface = Surface(st); updateTextureTransform(textureView.width, textureView.height); postDecode { if (surface == null) { surface = restoredSurface; val replay = pendingKeyFrame; if (replay != null && replay.attemptId == activeAttemptId) { handleVideoFrameOnDecodeThread(replay) } } else { restoredSurface.release() } } } }; hub.attachView(owner, this) }; override fun onDetachedFromWindow() { hub.detachView(owner, this); val threadToQuit: HandlerThread?; val handlerToStop: Handler?; synchronized(threadLock) { threadToQuit = decodeThread; handlerToStop = decodeHandler; decodeThread = null; decodeHandler = null }; if (handlerToStop != null && threadToQuit != null && threadToQuit.isAlive) { handlerToStop.removeCallbacksAndMessages(null); val posted = runCatching { handlerToStop.post { resetDecoderOnDecodeThread(); surface?.release(); surface = null; runCatching { threadToQuit.quitSafely() } } }.getOrDefault(false); if (!posted) { runCatching { threadToQuit.quitSafely() } } }; super.onDetachedFromWindow() }
-    private fun updateTextureTransform(viewW: Int = textureView.width, viewH: Int = textureView.height) { if (viewW <= 0 || viewH <= 0 || uiVideoW <= 0 || uiVideoH <= 0) return; val scale = minOf(viewW.toFloat() / uiVideoW.toFloat(), viewH.toFloat() / uiVideoH.toFloat()); val sx = (uiVideoW * scale) / viewW.toFloat(); val sy = (uiVideoH * scale) / viewH.toFloat(); transformMatrix.reset(); transformMatrix.setScale(sx, sy, viewW / 2f, viewH / 2f); textureView.setTransform(transformMatrix) }
+
+    fun updateConfig(nextKey: String, nextUrl: String, nextToken: String, nextPreset: String, nextIsV2: Boolean, nextAttemptId: Long, nextActive: Boolean, nextTrackFps: Boolean = true, nextReconnectGen: Int = 0) {
+        streamKey = nextKey; url = nextUrl; token = nextToken; preset = nextPreset.ifBlank { "auto" }; isV2 = nextIsV2; attemptId = nextAttemptId; active = nextActive; trackFps = nextTrackFps; reconnectGen = nextReconnectGen
+        hub.updateLease(owner = owner, streamKey = streamKey, url = url, token = token, preset = preset, isV2 = isV2, attemptId = attemptId, active = active, trackFps = trackFps, reconnectGen = reconnectGen)
+    }
+
+    fun resetDecoder(clearStillFrame: Boolean = false) {
+        synchronized(stillJpegLock) { latestStillJpeg = null }
+        decoder.reset()
+        decoder.postOnDecodeThreadIfAlive {
+            vps = null; sps = null; pps = null
+            if (clearStillFrame) showingStillJpeg = false
+        }
+        if (clearStillFrame) {
+            mainHandler.post {
+                jpegImageView.setImageDrawable(null)
+                jpegImageView.visibility = View.GONE
+            }
+        }
+    }
+
+    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+        val newSurface = Surface(st)
+        updateTextureTransform(width, height)
+        decoder.attachSurface(newSurface)
+        hub.attachView(owner, this)
+        hub.updateLease(owner = owner, streamKey = streamKey, url = url, token = token, preset = preset, isV2 = isV2, attemptId = attemptId, active = active, trackFps = trackFps, reconnectGen = reconnectGen)
+    }
+
+    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+        updateTextureTransform(width, height)
+        hub.updateViewportSize(width, height)
+    }
+
+    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+        hub.detachView(owner, this)
+        return decoder.detachSurface(st)
+    }
+
+    override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        decoder.ensureDecodeHandler()
+        if (textureView.isAvailable) {
+            val st = textureView.surfaceTexture
+            if (st != null) {
+                updateTextureTransform(textureView.width, textureView.height)
+                decoder.attachSurface(Surface(st), onlyIfMissing = true)
+            }
+        }
+        hub.attachView(owner, this)
+    }
+
+    override fun onDetachedFromWindow() {
+        hub.detachView(owner, this)
+        decoder.shutdown()
+        super.onDetachedFromWindow()
+    }
+
+    private fun updateTextureTransform(viewW: Int = textureView.width, viewH: Int = textureView.height) {
+        if (PebbleAsyncVideoDecoder.computeAspectFitMatrix(viewW, viewH, uiVideoW, uiVideoH, transformMatrix)) {
+            textureView.setTransform(transformMatrix)
+        }
+    }
 }
 private fun nullableBytesEqual(a: ByteArray?, b: ByteArray?): Boolean =
     when {
@@ -279,7 +658,8 @@ internal fun resolveDesktopViewportCap(widthPixels: Int, heightPixels: Int, pres
         minOf(rawMax, 2560) to minOf(rawMin, 1600)
     }
 }
-internal fun computeH264MaxInputSize(width: Int, height: Int, packetSize: Int): Int { val safeW = maxOf(width, 1).toLong(); val safeH = maxOf(height, 1).toLong(); val pixelEstimate = safeW * safeH; val packetEstimate = maxOf(packetSize, 0).toLong() * 2L; val floorBytes = 1024L * 1024L; val capBytes = 16L * 1024L * 1024L; val requested = maxOf(pixelEstimate, packetEstimate, floorBytes); return minOf(maxOf(requested, packetSize.toLong()), capBytes).toInt() }
+internal fun computeH264MaxInputSize(width: Int, height: Int, packetSize: Int): Int =
+    PebbleMediaCodecTuning.computeMaxInputSize(width, height, packetSize)
 internal data class V1ParamSets(val vps: ByteArray?, val sps: ByteArray?, val pps: ByteArray?, val naluCount: Int)
 
 internal fun buildDesktopQosFeedbackJson(
@@ -389,82 +769,19 @@ internal sealed interface HotVideoTextMessage {
 }
 
 internal fun tryParseHotVideoTextMessage(text: String): HotVideoTextMessage? {
-    val len = text.length
-    if (len < 15 || text.indexOf('\\') >= 0) return null
-    var i = 0
-    while (i < len && text[i] <= ' ') i++
-    if (i >= len || text[i] != '{') return null
-    i++
-    var msgKind = 0 // 1 = pong, 2 = video_qos
-    var tsVal = 0L
-    var fpsVal = 0
-    var presetStr = ""
-    var bitrateVal = 0
-    while (i < len) {
-        while (i < len && (text[i] <= ' ' || text[i] == ',')) i++
-        if (i >= len) return null
-        if (text[i] == '}') {
-            return when (msgKind) {
-                1 -> HotVideoTextMessage.Pong(ts = tsVal)
-                2 -> HotVideoTextMessage.VideoQos(fps = fpsVal, preset = presetStr, bitrateKbps = bitrateVal)
-                else -> null
-            }
+    return when (DesktopV2WireCore.parseMessageTypeFast(text)?.lowercase()) {
+        "pong" -> {
+            val ts = DesktopV2WireCore.parsePongTsFast(text) ?: return null
+            HotVideoTextMessage.Pong(ts = ts)
         }
-        if (text[i] != '"') return null
-        val keyStart = i + 1
-        val keyEnd = text.indexOf('"', keyStart)
-        if (keyEnd < 0) return null
-        i = keyEnd + 1
-        while (i < len && text[i] <= ' ') i++
-        if (i >= len || text[i] != ':') return null
-        i++
-        while (i < len && text[i] <= ' ') i++
-        if (i >= len) return null
-        val keyLen = keyEnd - keyStart
-        val vCh = text[i]
-        if (vCh == '"') {
-            val valStart = i + 1
-            val valEnd = text.indexOf('"', valStart)
-            if (valEnd < 0) return null
-            val valLen = valEnd - valStart
-            i = valEnd + 1
-            when {
-                keyLen == 4 && text.regionMatches(keyStart, "type", 0, 4) -> {
-                    msgKind = when {
-                        valLen == 4 && text.regionMatches(valStart, "pong", 0, 4, ignoreCase = true) -> 1
-                        valLen == 9 && text.regionMatches(valStart, "video_qos", 0, 9, ignoreCase = true) -> 2
-                        else -> return null
-                    }
-                }
-                keyLen == 6 && text.regionMatches(keyStart, "preset", 0, 6) -> {
-                    presetStr = text.substring(valStart, valEnd)
-                }
-            }
-        } else if (vCh == '-' || vCh in '0'..'9') {
-            val neg = vCh == '-'
-            if (neg) i++
-            if (i >= len || text[i] !in '0'..'9') return null
-            var acc = 0L
-            while (i < len && text[i] in '0'..'9') {
-                acc = acc * 10L + (text[i] - '0')
-                i++
-            }
-            if (i < len && (text[i] == '.' || text[i] == 'e' || text[i] == 'E')) return null
-            val num = if (neg) -acc else acc
-            when {
-                keyLen == 2 && text.regionMatches(keyStart, "ts", 0, 2) -> tsVal = num
-                keyLen == 3 && text.regionMatches(keyStart, "fps", 0, 3) -> fpsVal = num.toInt()
-                keyLen == 11 && text.regionMatches(keyStart, "bitrateKbps", 0, 11) -> bitrateVal = num.toInt()
-            }
-        } else if (vCh == 'n' && text.regionMatches(i, "null", 0, 4)) {
-            i += 4
-        } else if (vCh == 't' && text.regionMatches(i, "true", 0, 4)) {
-            i += 4
-        } else if (vCh == 'f' && text.regionMatches(i, "false", 0, 5)) {
-            i += 5
-        } else {
-            return null
+        "video_qos" -> {
+            val tel = DesktopV2WireCore.parseVideoTelemetryFast(text) ?: return null
+            HotVideoTextMessage.VideoQos(
+                fps = tel.fps ?: 0,
+                preset = tel.preset.orEmpty(),
+                bitrateKbps = tel.bitrateKbps ?: 0,
+            )
         }
+        else -> null
     }
-    return null
 }

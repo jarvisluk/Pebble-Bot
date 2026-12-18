@@ -3,9 +3,11 @@
 
 package ai.pebble.android.ui.desktop
 
+import android.media.MediaCodec
 import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
+import android.view.Surface
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 
@@ -15,6 +17,17 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object PebbleMediaCodecTuning {
     private val hardwareDecoderCache = ConcurrentHashMap<String, String>()
+
+    /**
+     * Vendor low-latency MediaFormat keys tried in Stage 1 of [configureLowLatencyDecoder].
+     * Unsupported keys are cleanly stripped in Stage 2 fallback.
+     */
+    val VENDOR_LOW_LATENCY_KEYS: Array<String> = arrayOf(
+        "vendor.qti-ext-dec-low-latency.enable",
+        "vendor.qti-ext-dec-picture-order.enable",
+        "vendor.low-latency.enable",
+        "vdec-lowlatency",
+    )
 
     val supportsHardwareHevc: Boolean by lazy {
         runCatching {
@@ -55,20 +68,38 @@ object PebbleMediaCodecTuning {
     }
 
     /**
+     * Creates a preferred hardware [MediaCodec] decoder for [mime], falling back to
+     * [MediaCodec.createDecoderByType] if codec creation by name fails.
+     */
+    fun createPreferredDecoder(mime: String): MediaCodec {
+        val hwName = selectHardwareDecoderName(mime)
+        return if (hwName != null) {
+            runCatching { MediaCodec.createByCodecName(hwName) }
+                .getOrElse { MediaCodec.createDecoderByType(mime) }
+        } else {
+            MediaCodec.createDecoderByType(mime)
+        }
+    }
+
+    /**
      * Computes a safe MediaFormat.KEY_MAX_INPUT_SIZE covering high-bitrate IDR keyframes
      * without triggering decoder reconfiguration stalls.
      */
     fun computeMaxInputSize(width: Int, height: Int, packetSize: Int = 0): Int {
-        val safeW = maxOf(width, 16)
-        val safeH = maxOf(height, 16)
-        val pixels = safeW.toLong() * safeH.toLong()
-        val baseline = (pixels * 3L / 4L).coerceIn(512L * 1024L, 8L * 1024L * 1024L).toInt()
-        return maxOf(baseline, packetSize + (64 * 1024))
+        val safeW = maxOf(width, 16).toLong()
+        val safeH = maxOf(height, 16).toLong()
+        val pixelEstimate = safeW * safeH
+        val packetEstimate = maxOf(packetSize, 0).toLong() * 2L
+        val floorBytes = 1024L * 1024L
+        val capBytes = 16L * 1024L * 1024L
+        val requested = maxOf(pixelEstimate, packetEstimate, floorBytes)
+        return minOf(maxOf(requested, packetSize.toLong() + 64L * 1024L), capBytes).toInt()
     }
 
     /**
-     * Applies full real-time low-latency MediaFormat tuning (KEY_LOW_LATENCY, KEY_OPERATING_RATE,
-     * KEY_PRIORITY=0, KEY_MAX_INPUT_SIZE, and CSD buffers) identically across Pebble and Pebble Desktop.
+     * Applies base real-time low-latency MediaFormat tuning (KEY_LOW_LATENCY, KEY_PRIORITY=0,
+     * KEY_MAX_INPUT_SIZE, and CSD buffers) identically across Pebble and Pebble Desktop.
+     * Pair with [configureLowLatencyDecoder] for 3-stage vendor low-latency + KEY_OPERATING_RATE fallback.
      */
     fun createLowLatencyVideoFormat(
         mime: String,
@@ -91,8 +122,83 @@ object PebbleMediaCodecTuning {
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 setInteger(MediaFormat.KEY_PRIORITY, 0)
-                setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE.toInt())
             }
+        }
+    }
+
+    /**
+     * Configures [codec] for real-time low-latency decoding with a 3-stage fallback:
+     * 1. Vendor low-latency keys (`vendor.qti-ext-dec-low-latency.enable`, etc.) + `KEY_OPERATING_RATE`.
+     * 2. Standard `KEY_OPERATING_RATE` (vendor keys removed).
+     * 3. Baseline low-latency format (`KEY_OPERATING_RATE` removed).
+     *
+     * Returns `true` if Stage 1 vendor low-latency keys were accepted by the decoder.
+     */
+    fun configureLowLatencyDecoder(
+        codec: MediaCodec,
+        format: MediaFormat,
+        surface: Surface,
+        targetFps: Int = 60,
+    ): Boolean {
+        val safeFps = maxOf(60, targetFps)
+        format.setInteger(MediaFormat.KEY_FRAME_RATE, safeFps)
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                format.setInteger(MediaFormat.KEY_OPERATING_RATE, safeFps)
+            }
+            for (k in VENDOR_LOW_LATENCY_KEYS) {
+                format.setInteger(k, 1)
+            }
+            codec.configure(format, surface, null, 0)
+            true
+        } catch (_: Exception) {
+            removeFormatKeys(format, VENDOR_LOW_LATENCY_KEYS)
+            try {
+                codec.configure(format, surface, null, 0)
+                false
+            } catch (_: Exception) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    removeFormatKey(format, MediaFormat.KEY_OPERATING_RATE)
+                }
+                codec.configure(format, surface, null, 0)
+                false
+            }
+        }
+    }
+
+    /**
+     * Extracts exact visible output dimensions from a MediaCodec output format,
+     * honoring crop-rect (`crop-left`/`crop-right`/`crop-top`/`crop-bottom`) when present.
+     */
+    fun extractOutputDimensions(outFormat: MediaFormat): Pair<Int, Int> {
+        val outW = runCatching {
+            if (outFormat.containsKey("crop-right") && outFormat.containsKey("crop-left")) {
+                outFormat.getInteger("crop-right") - outFormat.getInteger("crop-left") + 1
+            } else {
+                outFormat.getInteger(MediaFormat.KEY_WIDTH)
+            }
+        }.getOrDefault(0)
+        val outH = runCatching {
+            if (outFormat.containsKey("crop-bottom") && outFormat.containsKey("crop-top")) {
+                outFormat.getInteger("crop-bottom") - outFormat.getInteger("crop-top") + 1
+            } else {
+                outFormat.getInteger(MediaFormat.KEY_HEIGHT)
+            }
+        }.getOrDefault(0)
+        return outW to outH
+    }
+
+    private fun removeFormatKeys(format: MediaFormat, keys: Array<String>) {
+        for (k in keys) {
+            removeFormatKey(format, k)
+        }
+    }
+
+    private fun removeFormatKey(format: MediaFormat, key: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            format.removeKey(key)
+        } else {
+            runCatching { format.setString(key, null) }
         }
     }
 }

@@ -829,6 +829,348 @@ object DesktopV2WireCore {
         return length
     }
 
+    data class VideoTelemetryFast(
+        val codec: String?,
+        val fps: Int?,
+        val bitrateKbps: Int?,
+        val preset: String? = null,
+    )
+
+    data class MetaTelemetryFast(
+        val width: Int?,
+        val height: Int?,
+        val fps: Int?,
+        val bitrateKbps: Int?,
+    )
+
+    data class TargetStateFast(
+        val state: String,
+        val code: String,
+        val error: String,
+    )
+
+    data class ErrorEventFast(
+        val code: String,
+        val error: String,
+        val permissionRequired: Boolean,
+    )
+
+    data class AudioFormatFast(
+        val sampleRate: Int,
+        val channels: Int,
+    )
+
+    /**
+     * Zero-copy raw byte check for periodic identical MSG_CODEC_CONFIG packets on
+     * read-only [ByteBuffer] views (e.g. `okio.ByteString.asByteBuffer()`), allowing
+     * callers to skip [parseCodecConfig] and CSD rebuilds.
+     */
+    fun matchesRawCodecConfig(
+        frame: ByteBuffer,
+        payloadLen: Int,
+        lastPayload: ByteBuffer?,
+        headerSize: Int = HEADER_SIZE,
+    ): Boolean {
+        if (lastPayload == null || payloadLen <= 0 || lastPayload.remaining() != payloadLen) {
+            return false
+        }
+        val frameBase = frame.position() + headerSize
+        if (frameBase < 0 || frameBase + payloadLen > frame.limit()) {
+            return false
+        }
+        val lastBase = lastPayload.position()
+        var i = 0
+        while (i + 8 <= payloadLen) {
+            if (frame.getLong(frameBase + i) != lastPayload.getLong(lastBase + i)) return false
+            i += 8
+        }
+        while (i < payloadLen) {
+            if (frame.get(frameBase + i) != lastPayload.get(lastBase + i)) return false
+            i++
+        }
+        return true
+    }
+
+    /**
+     * Zero-copy raw byte check comparing a [ByteBuffer] frame's codec-config payload
+     * against a previously captured [ByteArray] payload.
+     */
+    fun matchesRawCodecConfig(
+        frame: ByteBuffer,
+        payloadLen: Int,
+        lastPayload: ByteArray?,
+        headerSize: Int = HEADER_SIZE,
+    ): Boolean {
+        if (lastPayload == null || payloadLen <= 0 || lastPayload.size != payloadLen) {
+            return false
+        }
+        val frameBase = frame.position() + headerSize
+        if (frameBase < 0 || frameBase + payloadLen > frame.limit()) {
+            return false
+        }
+        for (i in 0 until payloadLen) {
+            if (frame.get(frameBase + i) != lastPayload[i]) return false
+        }
+        return true
+    }
+
+    /**
+     * Zero-allocation raw byte check comparing a [ByteArray] frame's codec-config payload
+     * against a previously captured [ByteArray] payload.
+     */
+    fun matchesRawCodecConfig(
+        frame: ByteArray,
+        payloadLen: Int,
+        lastPayload: ByteArray?,
+        headerSize: Int = HEADER_SIZE,
+    ): Boolean {
+        if (lastPayload == null || payloadLen <= 0 || lastPayload.size != payloadLen) {
+            return false
+        }
+        if (headerSize < 0 || headerSize + payloadLen > frame.size) {
+            return false
+        }
+        for (i in 0 until payloadLen) {
+            if (frame[headerSize + i] != lastPayload[i]) return false
+        }
+        return true
+    }
+
+    private fun parseIntFieldFast(raw: String, key: String): Int? {
+        val idx = raw.indexOf(key)
+        if (idx < 0) return null
+        var pos = idx + key.length
+        val n = raw.length
+        while (pos < n && (raw[pos] == ' ' || raw[pos] == '\t' || raw[pos] == ':')) pos++
+        if (pos >= n || raw[pos] !in '0'..'9') return null
+        var value = 0
+        while (pos < n && raw[pos] in '0'..'9') {
+            value = value * 10 + (raw[pos] - '0')
+            pos++
+        }
+        return value
+    }
+
+    private fun parseAsciiStringFieldFast(raw: String, key: String): String? {
+        val idx = raw.indexOf(key)
+        if (idx < 0) return null
+        var pos = idx + key.length
+        val n = raw.length
+        while (pos < n && (raw[pos] == ' ' || raw[pos] == '\t' || raw[pos] == ':')) pos++
+        if (pos >= n || raw[pos] != '"') return null
+        val start = pos + 1
+        val end = raw.indexOf('"', start)
+        if (end < 0) return null
+        for (i in start until end) {
+            if (raw[i] == '\\') return null
+        }
+        return raw.substring(start, end)
+    }
+
+    private fun parseBooleanFieldFast(raw: String, key: String): Boolean? {
+        val idx = raw.indexOf(key)
+        if (idx < 0) return null
+        var pos = idx + key.length
+        val n = raw.length
+        while (pos < n && (raw[pos] == ' ' || raw[pos] == '\t' || raw[pos] == ':')) pos++
+        if (pos + 4 <= n && raw.regionMatches(pos, "true", 0, 4)) return true
+        if (pos + 5 <= n && raw.regionMatches(pos, "false", 0, 5)) return false
+        return null
+    }
+
+    /**
+     * Single-pass fast extractor for the `"type"` field of incoming V2 WebSocket JSON
+     * control/video text messages, allowing callers to dispatch directly without running
+     * 5-6 redundant full-string `.contains(...)` scans per message.
+     */
+    fun parseMessageTypeFast(raw: String): String? =
+        parseAsciiStringFieldFast(raw, "\"type\"")
+
+    /**
+     * Zero-DOM fast parser for periodic `{"type":"pong","ts":1734500000000}` messages on
+     * the control/video WebSocket, avoiding JSON DOM/tree allocation.
+     * Returns `null` if the message is not a simple pong or cannot be parsed cleanly.
+     */
+    fun parsePongTsFast(raw: String): Long? {
+        if (!raw.contains("\"pong\"")) return null
+        val typeIdx = raw.indexOf("\"type\"")
+        if (typeIdx < 0) return null
+        var i = typeIdx + 6
+        val n = raw.length
+        while (i < n && (raw[i] == ' ' || raw[i] == '\t' || raw[i] == ':')) i++
+        if (i + 6 > n || !raw.regionMatches(i, "\"pong\"", 0, 6)) return null
+        val tsIdx = raw.indexOf("\"ts\"")
+        if (tsIdx < 0) return null
+        var j = tsIdx + 4
+        while (j < n && (raw[j] == ' ' || raw[j] == '\t' || raw[j] == ':')) j++
+        if (j >= n || raw[j] !in '0'..'9') return null
+        var ts = 0L
+        while (j < n) {
+            val c = raw[j]
+            if (c !in '0'..'9') break
+            ts = ts * 10L + (c - '0')
+            j++
+        }
+        return if (ts > 0L) ts else null
+    }
+
+    /**
+     * Zero-DOM fast parser for periodic `video_qos` and `video_ready` text messages on the
+     * video/control WebSocket, avoiding JSON DOM/tree allocation.
+     */
+    fun parseVideoTelemetryFast(raw: String): VideoTelemetryFast? {
+        if (!raw.contains("\"video_qos\"") && !raw.contains("\"video_ready\"")) return null
+        val type = parseAsciiStringFieldFast(raw, "\"type\"") ?: return null
+        if (!type.equals("video_qos", ignoreCase = true) && !type.equals("video_ready", ignoreCase = true)) {
+            return null
+        }
+        val codec = parseAsciiStringFieldFast(raw, "\"codec\"")?.uppercase()?.ifBlank { null }
+        val fps = parseIntFieldFast(raw, "\"fps\"")
+        val bitrate = parseIntFieldFast(raw, "\"bitrateKbps\"")
+        val preset = parseAsciiStringFieldFast(raw, "\"preset\"")?.ifBlank { null }
+        return VideoTelemetryFast(codec = codec, fps = fps, bitrateKbps = bitrate, preset = preset)
+    }
+
+    /**
+     * Zero-DOM fast parser for periodic `meta` and `display_metrics` text messages on the
+     * video/control WebSocket, avoiding JSON DOM/tree allocation.
+     */
+    fun parseMetaTelemetryFast(raw: String): MetaTelemetryFast? {
+        if (!raw.contains("\"meta\"") && !raw.contains("\"display_metrics\"")) return null
+        val type = parseAsciiStringFieldFast(raw, "\"type\"") ?: return null
+        if (!type.equals("meta", ignoreCase = true) && !type.equals("display_metrics", ignoreCase = true)) {
+            return null
+        }
+        val width = parseIntFieldFast(raw, "\"imageWidth\"") ?: parseIntFieldFast(raw, "\"pixelWidth\"")
+        val height = parseIntFieldFast(raw, "\"imageHeight\"") ?: parseIntFieldFast(raw, "\"pixelHeight\"")
+        val fps = parseIntFieldFast(raw, "\"fps\"")
+        val bitrate = parseIntFieldFast(raw, "\"bitrateKbps\"")
+        return MetaTelemetryFast(width = width, height = height, fps = fps, bitrateKbps = bitrate)
+    }
+
+    /**
+     * Zero-DOM fast parser for `target_state` WebSocket messages, avoiding
+     * JSON DOM/tree allocation on common ASCII payloads.
+     */
+    fun parseTargetStateFast(raw: String): TargetStateFast? {
+        if (!raw.contains("\"target_state\"")) return null
+        val type = parseAsciiStringFieldFast(raw, "\"type\"") ?: return null
+        if (!type.equals("target_state", ignoreCase = true)) return null
+        val state = parseAsciiStringFieldFast(raw, "\"state\"")?.lowercase().orEmpty()
+        val code = parseAsciiStringFieldFast(raw, "\"code\"")?.lowercase().orEmpty()
+        val error = if (raw.contains("\"error\":")) {
+            parseAsciiStringFieldFast(raw, "\"error\":") ?: return null
+        } else {
+            ""
+        }
+        return TargetStateFast(state = state, code = code, error = error)
+    }
+
+    /**
+     * Zero-DOM fast parser for `error` WebSocket messages, avoiding
+     * JSON DOM/tree allocation on common ASCII payloads.
+     */
+    fun parseErrorEventFast(raw: String): ErrorEventFast? {
+        if (!raw.contains("\"error\"")) return null
+        val type = parseAsciiStringFieldFast(raw, "\"type\"") ?: return null
+        if (!type.equals("error", ignoreCase = true)) return null
+        val code = parseAsciiStringFieldFast(raw, "\"code\"")?.lowercase().orEmpty()
+        val error = if (raw.contains("\"error\":")) {
+            parseAsciiStringFieldFast(raw, "\"error\":") ?: return null
+        } else {
+            ""
+        }
+        val permReq = parseBooleanFieldFast(raw, "\"permissionRequired\"") == true
+        return ErrorEventFast(code = code, error = error, permissionRequired = permReq)
+    }
+
+    /**
+     * Zero-DOM fast parser for audio WebSocket format messages (`sampleRate`/`sample_rate`, `channels`).
+     */
+    fun parseAudioFormatFast(raw: String): AudioFormatFast? {
+        val rate = parseIntFieldFast(raw, "\"sampleRate\"") ?: parseIntFieldFast(raw, "\"sample_rate\"") ?: return null
+        if (rate <= 0) return null
+        val channels = parseIntFieldFast(raw, "\"channels\"") ?: 2
+        return AudioFormatFast(sampleRate = rate, channels = channels)
+    }
+
+    /**
+     * Fast JSON encoder for simple ASCII key taps / hotkeys, bypassing
+     * serializer reflection overhead. Returns `null` if [key] requires JSON escaping.
+     */
+    fun encodeKeyTapFast(
+        key: String,
+        shift: Boolean = false,
+        ctrl: Boolean = false,
+        alt: Boolean = false,
+        meta: Boolean = false,
+    ): String? {
+        if (key.isEmpty()) return null
+        for (i in key.indices) {
+            val c = key[i]
+            if (c < ' ' || c == '"' || c == '\\' || c > '~') return null
+        }
+        if (!shift && !ctrl && !alt && !meta) {
+            return """{"type":"key_tap","key":"$key"}"""
+        }
+        val sb = StringBuilder(64 + key.length)
+        sb.append("""{"type":"hotkey","key":"""").append(key).append("""","modifiers":[""")
+        var first = true
+        if (shift) { sb.append("\"shift\""); first = false }
+        if (ctrl) { if (!first) sb.append(','); sb.append("\"ctrl\""); first = false }
+        if (alt) { if (!first) sb.append(','); sb.append("\"alt\""); first = false }
+        if (meta) { if (!first) sb.append(','); sb.append("\"meta\"") }
+        sb.append(']')
+        if (shift) sb.append(""","shift":true""")
+        if (ctrl) sb.append(""","ctrl":true""")
+        if (alt) sb.append(""","alt":true""")
+        if (meta) sb.append(""","meta":true""")
+        sb.append('}')
+        return sb.toString()
+    }
+
+    /**
+     * Fast JSON encoder for `{"type":"text_input","text":"..."}` avoiding
+     * serializer reflection overhead.
+     */
+    fun encodeTextInputFast(text: String): String {
+        var needsEscape = false
+        for (i in text.indices) {
+            val c = text[i]
+            if (c < ' ' || c == '"' || c == '\\') {
+                needsEscape = true
+                break
+            }
+        }
+        if (!needsEscape) {
+            return """{"type":"text_input","text":"$text"}"""
+        }
+        val sb = StringBuilder(text.length + 32)
+        sb.append("""{"type":"text_input","text":"""")
+        for (i in text.indices) {
+            when (val c = text[i]) {
+                '"' -> sb.append("\\\"")
+                '\\' -> sb.append("\\\\")
+                '\b' -> sb.append("\\b")
+                '\u000C' -> sb.append("\\f")
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\t' -> sb.append("\\t")
+                else -> if (c < ' ') {
+                    sb.append("\\u00")
+                    val hi = (c.code ushr 4) and 0xF
+                    val lo = c.code and 0xF
+                    sb.append(if (hi < 10) ('0' + hi) else ('a' + (hi - 10)))
+                    sb.append(if (lo < 10) ('0' + lo) else ('a' + (lo - 10)))
+                } else {
+                    sb.append(c)
+                }
+            }
+        }
+        sb.append("\"}")
+        return sb.toString()
+    }
+
     private fun putAnnexBStartCode(dst: ByteBuffer, bigEndian: Boolean) {
         if (bigEndian) {
             dst.putInt(0x00000001)
