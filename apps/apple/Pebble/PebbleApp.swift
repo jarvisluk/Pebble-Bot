@@ -1228,7 +1228,7 @@ private struct LANJoinApprovalSheetView: View {
     var body: some View {
         let isInvite = request.source == "invite"
         let isPull = request.direction == "pull"
-        let targetMesh = (request.targetMeshName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetMesh = request.targetMeshName.trimmingCharacters(in: .whitespacesAndNewlines)
         let roleLabel = hub.t(request.role == "client_only" ? "meshRoleClientOnly" : "meshRolePeer")
         let sourceLabel = hub.t(isInvite ? "lanApproveSourceInvite" : "lanApproveSourceLan")
         let platformLabel = formatJoinPlatform(os: request.os, arch: request.arch)

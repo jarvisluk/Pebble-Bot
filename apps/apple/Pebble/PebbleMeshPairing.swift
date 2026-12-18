@@ -1,0 +1,1030 @@
+// GENERATED FROM pebble-kit/sdk/apple/PebbleDesktopKit/Sources/PebbleDesktopKit/PebbleMeshPairing.swift
+// DO NOT EDIT DIRECTLY — run pebble-kit/scripts/sync-apple-mesh.sh to update.
+
+import Foundation
+
+// MARK: - Mesh Pairing Date & Formatting Helpers
+
+/// Concurrency-safe ISO-8601 date parser for Pebble Mesh pairing timestamps.
+public enum PebbleMeshDateParser {
+    private static let fractionalFormat = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let standardFormat = Date.ISO8601FormatStyle(includingFractionalSeconds: false)
+
+    public static func parse(_ raw: String) -> Date? {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return nil }
+        if let d = try? fractionalFormat.parse(s) {
+            return d
+        }
+        return try? standardFormat.parse(s)
+    }
+
+    public static func parse(_ raw: String?) -> Date? {
+        guard let raw else { return nil }
+        return parse(raw)
+    }
+}
+
+/// Shared formatting and network-address helpers for Pebble Mesh pairing UX.
+public enum PebblePairingHelpers {
+    /// Formats a 6-character SAS verification code as `"XXX XXX"` (e.g., `"123456"` -> `"123 456"`).
+    public static func formatSASCode(_ raw: String) -> String {
+        let compact = raw.filter { !$0.isWhitespace }
+        if compact.count == 6 {
+            let idx = compact.index(compact.startIndex, offsetBy: 3)
+            return "\(compact[..<idx]) \(compact[idx...])"
+        }
+        return raw
+    }
+
+    /// Returns a clean human-readable OS badge label (e.g., `"macOS"`, `"iOS"`, `"iPadOS"`, `"Linux"`).
+    public static func osBadgeLabel(for os: String) -> String {
+        let trimmed = os.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowered = trimmed.lowercased()
+        if lowered.contains("mac") || lowered.contains("darwin") {
+            return "macOS"
+        }
+        if lowered.contains("linux") {
+            return "Linux"
+        }
+        if lowered.contains("win") {
+            return "Windows"
+        }
+        if lowered.contains("ipad") {
+            return "iPadOS"
+        }
+        if lowered.contains("ios") || lowered.contains("iphone") {
+            return "iOS"
+        }
+        if lowered.contains("android") {
+            return "Android"
+        }
+        return trimmed
+    }
+
+    /// Formats a peer's OS and architecture for pairing approval cards (e.g., `"macOS · arm64"`).
+    public static func formatJoinPlatform(os: String?, arch: String?) -> String {
+        let osLabel = osBadgeLabel(for: os ?? "")
+        let cleanArch = (arch ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !osLabel.isEmpty && !cleanArch.isEmpty {
+            return "\(osLabel) · \(cleanArch)"
+        }
+        return !osLabel.isEmpty ? osLabel : cleanArch
+    }
+
+    /// Returns the SF Symbol name representing a peer's operating system.
+    public static func platformSymbolName(for os: String) -> String {
+        let lowered = os.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lowered.contains("ipad") {
+            return "ipad"
+        }
+        if lowered.contains("ios") || lowered.contains("iphone") {
+            return "iphone"
+        }
+        if lowered.contains("mac") || lowered.contains("darwin") {
+            return "desktopcomputer"
+        }
+        if lowered.contains("linux") {
+            return "server.rack"
+        }
+        if lowered.contains("android") {
+            return "candybarphone"
+        }
+        if lowered.contains("win") {
+            return "pc"
+        }
+        return "laptopcomputer"
+    }
+
+    /// Reports whether `addr` (`host:port` or `host`) points to an RFC1918 private LAN or loopback IPv4 address.
+    public static func isPrivateLANHostPort(_ addr: String) -> Bool {
+        let s = addr.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("[") {
+            return false // bracketed IPv6 literal
+        }
+        let host = s.split(separator: ":").first.map(String.init) ?? s
+        if host.hasPrefix("192.168.") || host.hasPrefix("10.") || host.hasPrefix("127.") {
+            return true
+        }
+        if host.hasPrefix("172.") {
+            let parts = host.split(separator: ".")
+            if parts.count == 4, let b1 = Int(parts[1]), (16...31).contains(b1) {
+                return true
+            }
+        }
+        return false
+    }
+}
+
+// MARK: - Pairing Direction
+
+/// Automatic pairing direction resolved from both sides' Mesh identity and peer counts.
+/// Matches `pebble-kit` `ResolvePairingDirection`.
+public enum PebblePairingDirection: String, Codable, Hashable, Sendable {
+    case sameMesh = "same_mesh"
+    case joinTarget = "join_target"
+    case pullTarget = "pull_target"
+    case choose = "choose"
+
+    public static func resolve(
+        localMeshID: String,
+        localMeshSize: Int,
+        targetMeshID: String,
+        targetMeshSize: Int
+    ) -> PebblePairingDirection {
+        let lm = localMeshID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tm = targetMeshID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !lm.isEmpty && !tm.isEmpty && lm.caseInsensitiveCompare(tm) == .orderedSame {
+            return .sameMesh
+        }
+        let lSize = max(1, localMeshSize)
+        let tSize = max(1, targetMeshSize)
+        if lSize <= 1 {
+            return .joinTarget
+        }
+        if tSize <= 1 {
+            return .pullTarget
+        }
+        return .choose
+    }
+}
+
+// MARK: - Pairing & Mesh Invite URI Parsers / Builders
+
+/// Parsed `pebble://pair?...`, `pebble-remote://pair?...`, or `pebble-mesh://pair?...` QR pairing URI.
+public struct PebbleParsedPairingURI: Hashable, Sendable {
+    public var rawURI: String
+    public var hostUrl: String
+    public var token: String
+    public var peerId: String
+    public var hostname: String
+    public var inviteId: String
+    public var meshId: String
+    public var meshSize: Int
+
+    public init(
+        rawURI: String,
+        hostUrl: String,
+        token: String = "",
+        peerId: String = "",
+        hostname: String = "",
+        inviteId: String = "",
+        meshId: String = "",
+        meshSize: Int = 1
+    ) {
+        self.rawURI = rawURI
+        self.hostUrl = hostUrl
+        self.token = token
+        self.peerId = peerId
+        self.hostname = hostname
+        self.inviteId = inviteId
+        self.meshId = meshId
+        self.meshSize = max(1, meshSize)
+    }
+
+    public static func parse(_ raw: String) -> PebbleParsedPairingURI? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "pebble" || scheme == "pebble-remote" || scheme == "pebble-mesh" else {
+            return nil
+        }
+
+        let hostAction = components.host?.lowercased() ?? ""
+        let pathAction = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        guard hostAction == "pair" || pathAction == "pair" else {
+            return nil
+        }
+
+        var params: [String: String] = [:]
+        for item in components.queryItems ?? [] {
+            if let value = item.value {
+                params[item.name.lowercased()] = value
+            }
+        }
+
+        guard let rawHost = params["host"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawHost.isEmpty else {
+            return nil
+        }
+
+        let token = params["token"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let inviteId = params["invite"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !token.isEmpty || !inviteId.isEmpty else {
+            return nil
+        }
+
+        let peerId = params["peer"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let hostname = params["name"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let meshId = (params["mesh"] ?? params["m"])?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawSize = (params["size"] ?? params["s"])?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let meshSize = max(1, Int(rawSize) ?? 1)
+
+        return PebbleParsedPairingURI(
+            rawURI: trimmed,
+            hostUrl: rawHost,
+            token: token,
+            peerId: peerId,
+            hostname: hostname,
+            inviteId: inviteId,
+            meshId: meshId,
+            meshSize: meshSize
+        )
+    }
+
+    public static func isValid(_ raw: String) -> Bool {
+        parse(raw) != nil
+    }
+
+    /// Builds a canonical `pebble://pair?...` (or custom scheme) URI string.
+    public static func build(
+        scheme: String = "pebble",
+        hostUrl: String,
+        token: String = "",
+        inviteId: String = "",
+        peerId: String = "",
+        hostname: String = "",
+        meshId: String = "",
+        meshSize: Int = 1
+    ) -> String? {
+        let cleanHost = hostUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanInvite = inviteId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanHost.isEmpty, (!cleanToken.isEmpty || !cleanInvite.isEmpty) else {
+            return nil
+        }
+
+        var comps = URLComponents()
+        comps.scheme = scheme
+        comps.host = "pair"
+
+        var items: [URLQueryItem] = [URLQueryItem(name: "host", value: cleanHost)]
+        if !cleanToken.isEmpty {
+            items.append(URLQueryItem(name: "token", value: cleanToken))
+        }
+        if !cleanInvite.isEmpty {
+            items.append(URLQueryItem(name: "invite", value: cleanInvite))
+        }
+        let cleanPeer = peerId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanPeer.isEmpty {
+            items.append(URLQueryItem(name: "peer", value: cleanPeer))
+        }
+        let cleanName = hostname.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanName.isEmpty {
+            items.append(URLQueryItem(name: "name", value: cleanName))
+        }
+        let cleanMesh = meshId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanMesh.isEmpty {
+            items.append(URLQueryItem(name: "mesh", value: cleanMesh))
+        }
+        if meshSize > 1 {
+            items.append(URLQueryItem(name: "size", value: String(meshSize)))
+        }
+        comps.queryItems = items
+        return comps.string
+    }
+}
+
+/// Parsed `pebble://join?...`, `bothub://join?...`, or `pebble-mesh://join?...` Mesh invite URI.
+public struct PebbleParsedMeshInviteURI: Hashable, Sendable {
+    public var peerId: String
+    public var enrollToken: String
+    public var addrs: [String]
+    public var relay: String
+    public var tailcat: String
+    public var name: String
+    public var meshId: String
+    public var meshSize: Int
+
+    public init(
+        peerId: String,
+        enrollToken: String = "",
+        addrs: [String] = [],
+        relay: String = "",
+        tailcat: String = "",
+        name: String = "",
+        meshId: String = "",
+        meshSize: Int = 1
+    ) {
+        self.peerId = peerId
+        self.enrollToken = enrollToken
+        self.addrs = addrs
+        self.relay = relay
+        self.tailcat = tailcat
+        self.name = name
+        self.meshId = meshId
+        self.meshSize = max(1, meshSize)
+    }
+
+    public static func parse(_ raw: String) -> PebbleParsedMeshInviteURI? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        guard (lower.hasPrefix("pebble://join") || lower.hasPrefix("bothub://join") || lower.hasPrefix("pebble-mesh://join")),
+              let comps = URLComponents(string: trimmed) else {
+            return nil
+        }
+        let items = comps.queryItems ?? []
+        func q(_ name: String) -> String {
+            items.first(where: { $0.name == name })?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        }
+        let peerId = q("p")
+        guard !peerId.isEmpty else { return nil }
+        let addrs = q("a")
+            .split(separator: ",")
+            .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let parsedSize = Int(q("s")).flatMap { $0 > 0 ? $0 : nil } ?? 1
+        return PebbleParsedMeshInviteURI(
+            peerId: peerId,
+            enrollToken: q("t"),
+            addrs: addrs,
+            relay: q("r"),
+            tailcat: q("tc"),
+            name: q("n"),
+            meshId: q("m"),
+            meshSize: parsedSize
+        )
+    }
+
+    public static func isValid(_ raw: String) -> Bool {
+        parse(raw) != nil
+    }
+
+    /// Builds a canonical `pebble://join?...` URI string.
+    public static func build(
+        scheme: String = "pebble",
+        peerId: String,
+        enrollToken: String = "",
+        addrs: [String] = [],
+        relay: String = "",
+        tailcat: String = "",
+        name: String = "",
+        meshId: String = "",
+        meshSize: Int = 1
+    ) -> String? {
+        let cleanPeer = peerId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanPeer.isEmpty else { return nil }
+
+        var comps = URLComponents()
+        comps.scheme = scheme
+        comps.host = "join"
+
+        var items: [URLQueryItem] = [URLQueryItem(name: "p", value: cleanPeer)]
+        let cleanToken = enrollToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanToken.isEmpty {
+            items.append(URLQueryItem(name: "t", value: cleanToken))
+        }
+        let cleanAddrs = addrs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        if !cleanAddrs.isEmpty {
+            items.append(URLQueryItem(name: "a", value: cleanAddrs.joined(separator: ",")))
+        }
+        let cleanRelay = relay.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanRelay.isEmpty {
+            items.append(URLQueryItem(name: "r", value: cleanRelay))
+        }
+        let cleanTailcat = tailcat.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanTailcat.isEmpty {
+            items.append(URLQueryItem(name: "tc", value: cleanTailcat))
+        }
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanName.isEmpty {
+            items.append(URLQueryItem(name: "n", value: cleanName))
+        }
+        let cleanMesh = meshId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanMesh.isEmpty {
+            items.append(URLQueryItem(name: "m", value: cleanMesh))
+        }
+        if meshSize > 1 {
+            items.append(URLQueryItem(name: "s", value: String(meshSize)))
+        }
+        comps.queryItems = items
+        return comps.string
+    }
+
+    /// Derives available transport channels (`"lan"`, `"tailcat"`, `"relay"`) from this invite.
+    public var effectiveChannels: [String] {
+        var out: [String] = []
+        if !addrs.isEmpty { out.append("lan") }
+        if !tailcat.isEmpty { out.append("tailcat") }
+        if !relay.isEmpty { out.append("relay") }
+        return out
+    }
+
+    /// Builds ordered `mesh://` and optional `tailcat://` candidate links for connection racing.
+    /// On cellular-only networks, private RFC1918 IPv4 LAN addresses are omitted when WAN/indirect paths exist.
+    public func raceCandidateLinks(cellularOnly: Bool) -> [String] {
+        var out: [String] = []
+        let cleanAddrs = addrs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let publicAddrs = cleanAddrs.filter { !PebblePairingHelpers.isPrivateLANHostPort($0) }
+        let lanAddrs = cleanAddrs.filter { PebblePairingHelpers.isPrivateLANHostPort($0) }
+        let hasIndirect = !relay.isEmpty || !tailcat.isEmpty
+        let orderedAddrs: [String]
+        if cellularOnly && (!publicAddrs.isEmpty || hasIndirect) {
+            orderedAddrs = publicAddrs
+        } else {
+            orderedAddrs = lanAddrs + publicAddrs
+        }
+
+        var queryParts: [String] = []
+        if orderedAddrs.count > 1 {
+            let extras = orderedAddrs.dropFirst().joined(separator: ",")
+            let encExtras = extras.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? extras
+            queryParts.append("a=\(encExtras)")
+        }
+        if !relay.isEmpty {
+            let encRelay = relay.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? relay
+            queryParts.append("relay=\(encRelay)")
+        }
+        if !tailcat.isEmpty {
+            let encTailcat = tailcat.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? tailcat
+            queryParts.append("tailcat=\(encTailcat)")
+        }
+        let suffix = queryParts.isEmpty ? "" : "?\(queryParts.joined(separator: "&"))"
+        if let primary = orderedAddrs.first {
+            out.append("mesh://\(peerId)@\(primary)\(suffix)")
+        } else if hasIndirect {
+            out.append("mesh://\(peerId)\(suffix)")
+        }
+        if !tailcat.isEmpty {
+            let lowerTC = tailcat.lowercased()
+            let tcLink = lowerTC.hasPrefix("tailcat://") ? tailcat : "tailcat://connect/\(tailcat)?port=3789"
+            if !out.contains(tcLink) {
+                out.append(tcLink)
+            }
+        }
+        return out
+    }
+}
+
+// MARK: - Shared Mesh Pairing DTOs
+
+/// Unified Mesh pairing invite record returned by `/api/mesh/invites` across Pebble hosts.
+public struct PebbleMeshInvite: Codable, Identifiable, Hashable, Sendable {
+    public var id: String
+    public var uri: String
+    public var hostUrl: String
+    public var peerId: String
+    public var hostname: String
+    public var meshId: String
+    public var meshSize: Int
+    public var meshLink: String?
+    public var tailcatLink: String?
+    public var channels: [String]?
+    public var qrUrl: String
+    public var createdAt: String
+    public var expiresAt: String
+    public var ttlSeconds: Int
+    public var maxUses: Int
+    public var usedCount: Int
+
+    public init(
+        id: String = "",
+        uri: String = "",
+        hostUrl: String = "",
+        peerId: String = "",
+        hostname: String = "",
+        meshId: String = "",
+        meshSize: Int = 1,
+        meshLink: String? = nil,
+        tailcatLink: String? = nil,
+        channels: [String]? = nil,
+        qrUrl: String = "",
+        createdAt: String = "",
+        expiresAt: String = "",
+        ttlSeconds: Int = 300,
+        maxUses: Int = 1,
+        usedCount: Int = 0
+    ) {
+        self.id = id
+        self.uri = uri
+        self.hostUrl = hostUrl
+        self.peerId = peerId
+        self.hostname = hostname
+        self.meshId = meshId
+        self.meshSize = max(1, meshSize)
+        self.meshLink = meshLink
+        self.tailcatLink = tailcatLink
+        self.channels = channels
+        self.qrUrl = qrUrl
+        self.createdAt = createdAt
+        self.expiresAt = expiresAt
+        self.ttlSeconds = ttlSeconds
+        self.maxUses = maxUses
+        self.usedCount = usedCount
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        uri = try c.decodeIfPresent(String.self, forKey: .uri) ?? ""
+        hostUrl = try c.decodeIfPresent(String.self, forKey: .hostUrl) ?? ""
+        peerId = try c.decodeIfPresent(String.self, forKey: .peerId) ?? ""
+        hostname = try c.decodeIfPresent(String.self, forKey: .hostname) ?? ""
+        meshId = try c.decodeIfPresent(String.self, forKey: .meshId) ?? ""
+        meshSize = max(1, try c.decodeIfPresent(Int.self, forKey: .meshSize) ?? 1)
+        meshLink = try c.decodeIfPresent(String.self, forKey: .meshLink)
+        tailcatLink = try c.decodeIfPresent(String.self, forKey: .tailcatLink)
+        channels = try c.decodeIfPresent([String].self, forKey: .channels)
+        qrUrl = try c.decodeIfPresent(String.self, forKey: .qrUrl) ?? ""
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+        expiresAt = try c.decodeIfPresent(String.self, forKey: .expiresAt) ?? ""
+        ttlSeconds = try c.decodeIfPresent(Int.self, forKey: .ttlSeconds) ?? 300
+        maxUses = try c.decodeIfPresent(Int.self, forKey: .maxUses) ?? 1
+        usedCount = try c.decodeIfPresent(Int.self, forKey: .usedCount) ?? 0
+    }
+
+    public var expiresDate: Date? {
+        PebbleMeshDateParser.parse(expiresAt)
+    }
+
+    public var remainingUses: Int {
+        max(0, maxUses - usedCount)
+    }
+
+    public var effectiveChannels: [String] {
+        if let channels, !channels.isEmpty {
+            return channels
+        }
+        var out: [String] = []
+        if uri.contains("a=") { out.append("lan") }
+        if uri.contains("tc=") { out.append("tailcat") }
+        if uri.contains("r=") { out.append("relay") }
+        return out
+    }
+
+    public func remainingSeconds(at now: Date = Date()) -> Int {
+        guard let exp = expiresDate else {
+            return max(0, ttlSeconds)
+        }
+        return max(0, Int(ceil(exp.timeIntervalSince(now))))
+    }
+
+    public func isExpired(at now: Date = Date()) -> Bool {
+        guard let exp = expiresDate else { return false }
+        return now >= exp
+    }
+}
+
+/// Real-time notification payload emitted when a Mesh invite is consumed by a joining device.
+public struct PebbleMeshInviteUsedEvent: Codable, Hashable, Sendable {
+    public var inviteId: String
+    public var deviceName: String
+    public var os: String?
+    public var role: String?
+    public var usedCount: Int
+    public var maxUses: Int
+    public var remainingUses: Int
+    public var exhausted: Bool
+    public var joinedAt: String?
+
+    public init(
+        inviteId: String,
+        deviceName: String,
+        os: String? = nil,
+        role: String? = nil,
+        usedCount: Int = 1,
+        maxUses: Int = 1,
+        remainingUses: Int = 0,
+        exhausted: Bool = true,
+        joinedAt: String? = nil
+    ) {
+        self.inviteId = inviteId
+        self.deviceName = deviceName
+        self.os = os
+        self.role = role
+        self.usedCount = usedCount
+        self.maxUses = maxUses
+        self.remainingUses = remainingUses
+        self.exhausted = exhausted
+        self.joinedAt = joinedAt
+    }
+}
+
+/// Unified pending host/LAN join approval request model.
+/// Decodes both `requestId`/`deviceName` (Pebble Remote Desktop) and `id`/`name` (Pebble Hub) payloads.
+public struct PebbleMeshJoinRequest: Codable, Identifiable, Hashable, Sendable {
+    public var id: String
+    public var peerId: String
+    public var deviceName: String
+    public var os: String
+    public var arch: String
+    public var role: String
+    public var priorityTier: String?
+    public var remoteAddr: String
+    public var source: String?
+    public var direction: String
+    public var targetMeshId: String
+    public var targetMeshName: String
+    public var sasCode: String
+    public var status: String
+    public var createdAt: String
+    public var expiresAt: String
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case requestId
+        case peerId
+        case deviceName
+        case name
+        case os
+        case arch
+        case role
+        case priorityTier
+        case remoteAddr
+        case source
+        case direction
+        case targetMeshId
+        case targetMeshName
+        case sasCode
+        case status
+        case createdAt
+        case expiresAt
+    }
+
+    public init(
+        id: String = UUID().uuidString,
+        peerId: String = "",
+        deviceName: String = "New Device",
+        os: String = "",
+        arch: String = "",
+        role: String = "",
+        priorityTier: String? = nil,
+        remoteAddr: String = "",
+        source: String? = nil,
+        direction: String = "join",
+        targetMeshId: String = "",
+        targetMeshName: String = "",
+        sasCode: String = "",
+        status: String = "pending",
+        createdAt: String = "",
+        expiresAt: String = ""
+    ) {
+        self.id = id
+        self.peerId = peerId
+        self.deviceName = deviceName
+        self.os = os
+        self.arch = arch
+        self.role = role
+        self.priorityTier = priorityTier
+        self.remoteAddr = remoteAddr
+        self.source = source
+        self.direction = direction
+        self.targetMeshId = targetMeshId
+        self.targetMeshName = targetMeshName
+        self.sasCode = sasCode
+        self.status = status
+        self.createdAt = createdAt
+        self.expiresAt = expiresAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let reqId = try c.decodeIfPresent(String.self, forKey: .requestId)
+        let plainId = try c.decodeIfPresent(String.self, forKey: .id)
+        let resolvedId = [reqId, plainId].compactMap { $0 }.first { !$0.isEmpty }
+        id = resolvedId ?? UUID().uuidString
+
+        peerId = try c.decodeIfPresent(String.self, forKey: .peerId) ?? ""
+        let devName = try c.decodeIfPresent(String.self, forKey: .deviceName)
+        let plainName = try c.decodeIfPresent(String.self, forKey: .name)
+        deviceName = [devName, plainName].compactMap { $0 }.first { !$0.isEmpty } ?? "New Device"
+
+        os = try c.decodeIfPresent(String.self, forKey: .os) ?? ""
+        arch = try c.decodeIfPresent(String.self, forKey: .arch) ?? ""
+        role = try c.decodeIfPresent(String.self, forKey: .role) ?? ""
+        priorityTier = try c.decodeIfPresent(String.self, forKey: .priorityTier)
+        remoteAddr = try c.decodeIfPresent(String.self, forKey: .remoteAddr) ?? ""
+        source = try c.decodeIfPresent(String.self, forKey: .source)
+        direction = try c.decodeIfPresent(String.self, forKey: .direction) ?? "join"
+        targetMeshId = try c.decodeIfPresent(String.self, forKey: .targetMeshId) ?? ""
+        targetMeshName = try c.decodeIfPresent(String.self, forKey: .targetMeshName) ?? ""
+        sasCode = try c.decodeIfPresent(String.self, forKey: .sasCode) ?? ""
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? "pending"
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+        expiresAt = try c.decodeIfPresent(String.self, forKey: .expiresAt) ?? ""
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .requestId)
+        try c.encode(peerId, forKey: .peerId)
+        try c.encode(deviceName, forKey: .deviceName)
+        try c.encode(os, forKey: .os)
+        try c.encode(arch, forKey: .arch)
+        try c.encode(role, forKey: .role)
+        try c.encodeIfPresent(priorityTier, forKey: .priorityTier)
+        try c.encode(remoteAddr, forKey: .remoteAddr)
+        try c.encodeIfPresent(source, forKey: .source)
+        try c.encode(direction, forKey: .direction)
+        try c.encode(targetMeshId, forKey: .targetMeshId)
+        try c.encode(targetMeshName, forKey: .targetMeshName)
+        try c.encode(sasCode, forKey: .sasCode)
+        try c.encode(status, forKey: .status)
+        try c.encode(createdAt, forKey: .createdAt)
+        try c.encode(expiresAt, forKey: .expiresAt)
+    }
+
+    public var formattedSASCode: String {
+        PebblePairingHelpers.formatSASCode(sasCode)
+    }
+
+    public var displayPlatform: String {
+        PebblePairingHelpers.formatJoinPlatform(os: os, arch: arch)
+    }
+}
+
+/// Client-side pending join state returned while awaiting host approval & SAS verification.
+public struct PebbleMeshJoinPending: Codable, Identifiable, Hashable, Sendable {
+    public var id: String
+    public var status: String
+    public var sasCode: String
+    public var expiresAt: String?
+    public var inviterPeerId: String?
+    public var inviterName: String?
+    public var meshId: String?
+    public var targetLink: String?
+
+    public init(
+        id: String,
+        status: String = "pending",
+        sasCode: String = "",
+        expiresAt: String? = nil,
+        inviterPeerId: String? = nil,
+        inviterName: String? = nil,
+        meshId: String? = nil,
+        targetLink: String? = nil
+    ) {
+        self.id = id
+        self.status = status
+        self.sasCode = sasCode
+        self.expiresAt = expiresAt
+        self.inviterPeerId = inviterPeerId
+        self.inviterName = inviterName
+        self.meshId = meshId
+        self.targetLink = targetLink
+    }
+
+    public var formattedSASCode: String {
+        PebblePairingHelpers.formatSASCode(sasCode)
+    }
+
+    public var expiresDate: Date? {
+        PebbleMeshDateParser.parse(expiresAt)
+    }
+
+    public func isExpired(at now: Date = Date()) -> Bool {
+        guard let exp = expiresDate else { return false }
+        return now >= exp
+    }
+}
+
+/// Unified Mesh peer model shared across Pebble Remote Desktop and Pebble Hub.
+public struct PebbleMeshPeer: Codable, Identifiable, Hashable, Sendable {
+    public var id: String
+    public var peerId: String
+    public var hostId: String?
+    public var deviceName: String
+    public var os: String
+    public var arch: String
+    public var priorityTier: String?
+    public var online: Bool?
+    public var isSelf: Bool?
+    public var hostUrl: String?
+    public var link: String?
+    public var desktopTarget: String?
+    public var source: String?
+    public var allowPeerView: Bool?
+    public var allowPeerControl: Bool?
+    public var joinedAt: String
+    public var lastSeenAt: String
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case peerId
+        case hostId
+        case deviceName
+        case name
+        case os
+        case arch
+        case priorityTier
+        case online
+        case isSelf
+        case hostUrl
+        case link
+        case desktopTarget
+        case source
+        case allowPeerView
+        case allowPeerControl
+        case joinedAt
+        case lastSeenAt
+    }
+
+    public init(
+        id: String = "",
+        peerId: String = "",
+        hostId: String? = nil,
+        deviceName: String = "",
+        os: String = "",
+        arch: String = "",
+        priorityTier: String? = nil,
+        online: Bool? = nil,
+        isSelf: Bool? = nil,
+        hostUrl: String? = nil,
+        link: String? = nil,
+        desktopTarget: String? = nil,
+        source: String? = nil,
+        allowPeerView: Bool? = nil,
+        allowPeerControl: Bool? = nil,
+        joinedAt: String = "",
+        lastSeenAt: String = ""
+    ) {
+        self.id = id
+        self.peerId = peerId
+        self.hostId = hostId
+        self.deviceName = deviceName
+        self.os = os
+        self.arch = arch
+        self.priorityTier = priorityTier
+        self.online = online
+        self.isSelf = isSelf
+        self.hostUrl = hostUrl
+        self.link = link
+        self.desktopTarget = desktopTarget
+        self.source = source
+        self.allowPeerView = allowPeerView
+        self.allowPeerControl = allowPeerControl
+        self.joinedAt = joinedAt
+        self.lastSeenAt = lastSeenAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedId = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        let decodedPeerId = try c.decodeIfPresent(String.self, forKey: .peerId) ?? ""
+        let decodedHostId = try c.decodeIfPresent(String.self, forKey: .hostId)
+        if !decodedId.isEmpty {
+            id = decodedId
+        } else if !decodedPeerId.isEmpty {
+            id = decodedPeerId
+        } else if let decodedHostId, !decodedHostId.isEmpty {
+            id = decodedHostId
+        } else {
+            id = UUID().uuidString
+        }
+        peerId = decodedPeerId
+        hostId = decodedHostId
+
+        let devName = try c.decodeIfPresent(String.self, forKey: .deviceName)
+        let plainName = try c.decodeIfPresent(String.self, forKey: .name)
+        deviceName = [devName, plainName].compactMap { $0 }.first { !$0.isEmpty } ?? "Unknown Device"
+
+        os = try c.decodeIfPresent(String.self, forKey: .os) ?? ""
+        arch = try c.decodeIfPresent(String.self, forKey: .arch) ?? ""
+        priorityTier = try c.decodeIfPresent(String.self, forKey: .priorityTier)
+        online = try c.decodeIfPresent(Bool.self, forKey: .online)
+        isSelf = try c.decodeIfPresent(Bool.self, forKey: .isSelf)
+        hostUrl = try c.decodeIfPresent(String.self, forKey: .hostUrl)
+        link = try c.decodeIfPresent(String.self, forKey: .link)
+        desktopTarget = try c.decodeIfPresent(String.self, forKey: .desktopTarget)
+        source = try c.decodeIfPresent(String.self, forKey: .source)
+        allowPeerView = try c.decodeIfPresent(Bool.self, forKey: .allowPeerView)
+        allowPeerControl = try c.decodeIfPresent(Bool.self, forKey: .allowPeerControl)
+        joinedAt = try c.decodeIfPresent(String.self, forKey: .joinedAt) ?? ""
+        lastSeenAt = try c.decodeIfPresent(String.self, forKey: .lastSeenAt) ?? ""
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(peerId, forKey: .peerId)
+        try c.encodeIfPresent(hostId, forKey: .hostId)
+        try c.encode(deviceName, forKey: .deviceName)
+        try c.encode(os, forKey: .os)
+        try c.encode(arch, forKey: .arch)
+        try c.encodeIfPresent(priorityTier, forKey: .priorityTier)
+        try c.encodeIfPresent(online, forKey: .online)
+        try c.encodeIfPresent(isSelf, forKey: .isSelf)
+        try c.encodeIfPresent(hostUrl, forKey: .hostUrl)
+        try c.encodeIfPresent(link, forKey: .link)
+        try c.encodeIfPresent(desktopTarget, forKey: .desktopTarget)
+        try c.encodeIfPresent(source, forKey: .source)
+        try c.encodeIfPresent(allowPeerView, forKey: .allowPeerView)
+        try c.encodeIfPresent(allowPeerControl, forKey: .allowPeerControl)
+        try c.encode(joinedAt, forKey: .joinedAt)
+        try c.encode(lastSeenAt, forKey: .lastSeenAt)
+    }
+
+    public var cleanDisplayName: String {
+        let raw = deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = raw.isEmpty ? (peerId.isEmpty ? id : peerId) : raw
+        let cleaned = PebbleHostNameCleaner.clean(base)
+        return cleaned.isEmpty ? base : cleaned
+    }
+
+    public var isMobileOS: Bool {
+        let lowered = os.lowercased()
+        return lowered.contains("ios")
+            || lowered.contains("iphone")
+            || lowered.contains("ipad")
+            || lowered.contains("android")
+    }
+
+    /// True when this peer represents a computer host on Pebble Mesh (excluding client-only mobile devices).
+    public var isComputerHost: Bool {
+        guard !isMobileOS else { return false }
+        let hasHostURL = !(hostUrl?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let hasDesktopTarget = !(desktopTarget?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        let hasLink = !(link?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        return source == "pebble-mesh" || hasHostURL || hasDesktopTarget || hasLink
+    }
+
+    public var displayPlatform: String {
+        switch (os.isEmpty, arch.isEmpty) {
+        case (false, false): return "\(os)/\(arch)"
+        case (false, true): return os
+        case (true, false): return arch
+        case (true, true): return "peer"
+        }
+    }
+
+    public var osBadgeLabel: String {
+        PebblePairingHelpers.osBadgeLabel(for: os)
+    }
+
+    public var iconName: String {
+        PebblePairingHelpers.platformSymbolName(for: os)
+    }
+}
+
+/// Unified Mesh join bootstrap payload returned after pairing approval.
+public struct PebbleMeshJoinBootstrap: Codable, Hashable, Sendable {
+    public var meshId: String
+    public var remoteHostId: String?
+    public var inviterPeerId: String
+    public var inviterName: String
+    public var hostUrl: String
+    public var meshLink: String
+    public var fallbackLinks: [String]
+    public var sessionToken: String
+    public var token: String?
+    public var role: String
+    public var direction: String
+    public var peers: [PebbleMeshPeer]
+
+    public init(
+        meshId: String = "",
+        remoteHostId: String? = nil,
+        inviterPeerId: String = "",
+        inviterName: String = "",
+        hostUrl: String = "",
+        meshLink: String = "",
+        fallbackLinks: [String] = [],
+        sessionToken: String = "",
+        token: String? = nil,
+        role: String = "member",
+        direction: String = "join",
+        peers: [PebbleMeshPeer] = []
+    ) {
+        self.meshId = meshId
+        self.remoteHostId = remoteHostId
+        self.inviterPeerId = inviterPeerId
+        self.inviterName = inviterName
+        self.hostUrl = hostUrl
+        self.meshLink = meshLink
+        self.fallbackLinks = fallbackLinks
+        self.sessionToken = sessionToken
+        self.token = token
+        self.role = role
+        self.direction = direction
+        self.peers = peers
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        meshId = try c.decodeIfPresent(String.self, forKey: .meshId) ?? ""
+        remoteHostId = try c.decodeIfPresent(String.self, forKey: .remoteHostId)
+        inviterPeerId = try c.decodeIfPresent(String.self, forKey: .inviterPeerId) ?? ""
+        inviterName = try c.decodeIfPresent(String.self, forKey: .inviterName) ?? ""
+        hostUrl = try c.decodeIfPresent(String.self, forKey: .hostUrl) ?? ""
+        meshLink = try c.decodeIfPresent(String.self, forKey: .meshLink) ?? ""
+        fallbackLinks = try c.decodeIfPresent([String].self, forKey: .fallbackLinks) ?? []
+        sessionToken = try c.decodeIfPresent(String.self, forKey: .sessionToken) ?? ""
+        token = try c.decodeIfPresent(String.self, forKey: .token)
+        role = try c.decodeIfPresent(String.self, forKey: .role) ?? "member"
+        direction = try c.decodeIfPresent(String.self, forKey: .direction) ?? "join"
+        peers = try c.decodeIfPresent([PebbleMeshPeer].self, forKey: .peers) ?? []
+    }
+
+    /// Preferred auth token, checking `sessionToken` first and falling back to `token`.
+    public var effectiveToken: String {
+        if !sessionToken.isEmpty { return sessionToken }
+        return token ?? ""
+    }
+
+    /// Preferred primary address, checking `meshLink` first and falling back to `hostUrl`.
+    public var effectivePrimaryAddress: String {
+        if !meshLink.isEmpty { return meshLink }
+        return hostUrl
+    }
+}

@@ -1,7 +1,35 @@
 #if os(macOS)
-import AppKit; import Foundation; import Observation; struct LocalSiblingMeshInfo: Codable, Equatable { var appName: String; var nodeName: String; var identityPath: String? = nil; var peerIdShort: String? = nil; var running: Bool? = nil }; struct DesktopHostSnapshot: Codable, Equatable { var mode: String = ""; var dataDir: String = ""; var activeUrl: String = ""; var activeToken: String = ""; var status: String = ""; var statusState: String = ""; var statusError: String = ""; var hostId: String? = nil; var deviceName: String? = nil; var priorityTier: String? = nil; var legacyRemoteLink: String? = nil; var pendingLanJoin: LANJoinPending? = nil; var localSiblingMesh: LocalSiblingMeshInfo? = nil; var daemonProtocol: Int? = nil }; private struct DaemonHandshake: Codable { var url: String; var token: String; var dataDir: String; var protocolVersion: Int?; var capabilities: [String]?; var version: String? }; @MainActor @Observable
+import AppKit; import Foundation; import Observation; struct LocalSiblingMeshInfo: Codable, Equatable { var appName: String; var nodeName: String; var identityPath: String? = nil; var peerIdShort: String? = nil; var running: Bool? = nil }; struct DesktopHostSnapshot: Codable, Equatable { var mode: String = ""; var dataDir: String = ""; var activeUrl: String = ""; var activeToken: String = ""; var status: String = ""; var statusState: String = ""; var statusError: String = ""; var hostId: String? = nil; var deviceName: String? = nil; var priorityTier: String? = nil; var legacyRemoteLink: String? = nil; var pendingLanJoin: LANJoinPending? = nil; var localSiblingMesh: LocalSiblingMeshInfo? = nil; var daemonProtocol: Int? = nil }; private struct DaemonHandshake: Codable { var url: String; var token: String; var dataDir: String; var protocolVersion: Int?; var capabilities: [String]?; var version: String? }
+struct DaemonLANDiscoveredPeer: Identifiable, Codable, Equatable, Hashable {
+    var id: String { peerId }
+    var peerId: String
+    var meshId: String? = nil
+    var hostId: String? = nil
+    var name: String
+    var priorityTier: String? = nil
+    var meshPort: Int
+    var httpPort: Int? = nil
+    var version: String? = nil
+    var addrs: [String]
+    var meshLink: String
+    var displayName: String {
+        let base = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleanDiscoveredHostName(base.isEmpty ? peerId : base)
+    }
+}
+struct DaemonLANMeshGroup: Identifiable, Codable, Equatable, Hashable {
+    var id: String { meshId }
+    var meshId: String
+    var primaryPeer: DaemonLANDiscoveredPeer
+    var peers: [DaemonLANDiscoveredPeer]
+}
+private struct LANDiscoveryResponse: Codable {
+    var peers: [DaemonLANDiscoveredPeer]?
+    var groups: [DaemonLANMeshGroup]?
+}
+@MainActor @Observable
 final class DesktopHostManager {
-    static let shared = DesktopHostManager(); var snapshot = DesktopHostSnapshot(); var lanGroups: [LANMeshGroup] = []; var lanScanning = false; var ready = false; var hasReceivedStatus = false; var lastConfiguredMode: String = ""; var daemonError = ""; var daemonProtocol: Int = 0; private static var hasCustomDataDirEnv: Bool { let env = ProcessInfo.processInfo.environment; return !(env["PEBBLE_DATA_DIR"] ?? "").isEmpty || !(env["BOT_HUB_DATA_DIR"] ?? "").isEmpty }; var daemonOutdated: Bool { let p = snapshot.daemonProtocol ?? daemonProtocol; return ready && p > 0 && p < ClientProtocol.current }
+    static let shared = DesktopHostManager(); var snapshot = DesktopHostSnapshot(); var lanGroups: [DaemonLANMeshGroup] = []; var lanScanning = false; var ready = false; var hasReceivedStatus = false; var lastConfiguredMode: String = ""; var daemonError = ""; var daemonProtocol: Int = 0; private static var hasCustomDataDirEnv: Bool { let env = ProcessInfo.processInfo.environment; return !(env["PEBBLE_DATA_DIR"] ?? "").isEmpty || !(env["BOT_HUB_DATA_DIR"] ?? "").isEmpty }; var daemonOutdated: Bool { let p = snapshot.daemonProtocol ?? daemonProtocol; return ready && p > 0 && p < ClientProtocol.current }
     @ObservationIgnored private var process: Process?
     @ObservationIgnored private var stdinPipe: Pipe?
     @ObservationIgnored private var stderrHandle: FileHandle?

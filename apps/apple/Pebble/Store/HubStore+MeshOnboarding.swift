@@ -2,6 +2,7 @@ import Foundation; import CryptoKit; import Network
 #if os(iOS)
 import UIKit
 #endif
+
 private final class CellularPathState: @unchecked Sendable {
     static let shared = CellularPathState()
     private let lock = NSLock()
@@ -23,102 +24,116 @@ private final class CellularPathState: @unchecked Sendable {
         return v
     }
 }
-private func isPrivateLANHostPort(_ addr: String) -> Bool {
-    let s = addr.trimmingCharacters(in: .whitespacesAndNewlines)
-    if s.hasPrefix("[") { return false } // public/global IPv6
-    let host = s.split(separator: ":").first.map(String.init) ?? s
-    if host.hasPrefix("192.168.") || host.hasPrefix("10.") || host.hasPrefix("127.") { return true }
-    if host.hasPrefix("172.") {
-        let parts = host.split(separator: ".")
-        if parts.count == 4, let b1 = Int(parts[1]), (16...31).contains(b1) { return true }
+
+// MARK: - Canonical PebbleMeshPairing & LANDiscoveryBrowser Compatibility Aliases
+
+typealias MeshInviteRecord = PebbleMeshInvite
+typealias MeshInviteUsedEvent = PebbleMeshInviteUsedEvent
+typealias LANJoinRequestView = PebbleMeshJoinRequest
+typealias LANJoinPending = PebbleMeshJoinPending
+typealias MeshBootstrapPeer = PebbleMeshPeer
+typealias MeshJoinBootstrap = PebbleMeshJoinBootstrap
+typealias PairingDirection = PebblePairingDirection
+typealias MeshInviteParsed = PebbleParsedMeshInviteURI
+
+extension PebbleMeshInvite {
+    var expiresAtDate: Date? { expiresDate }
+}
+
+extension PebbleMeshJoinRequest {
+    var name: String { deviceName }
+}
+
+extension PebbleParsedMeshInviteURI {
+    var candidateMeshLinks: [String] {
+        raceCandidateLinks(cellularOnly: CellularPathState.shared.isCellularOnly)
     }
-    return false
 }
-struct MeshInviteRecord: Identifiable, Codable, Equatable {
-    var id: String; var uri: String; var meshId: String? = nil; var meshSize: Int? = nil; var meshLink: String? = nil; var tailcatLink: String? = nil; var channels: [String]? = nil; var qrUrl: String; var createdAt: String? = nil; var expiresAt: String? = nil; var maxUses: Int? = nil; var usedCount: Int? = nil; var effectiveChannels: [String] { if let channels, !channels.isEmpty { return channels }; var out: [String] = []; if uri.contains("a=") { out.append("lan") }; if uri.contains("tc=") { out.append("tailcat") }; if uri.contains("r=") { out.append("relay") }; return out }; var remainingUses: Int { max(0, (maxUses ?? 1) - (usedCount ?? 0)) }; var expiresAtDate: Date? { parseISO(expiresAt) }
+
+extension LANDiscoveryBrowser {
+    var groups: [LANMeshGroup] { groupedByMesh }
 }
-struct MeshInviteUsedEvent: Codable, Equatable, Sendable { var inviteId: String; var deviceName: String; var os: String? = nil; var role: String? = nil; var usedCount: Int; var maxUses: Int; var remainingUses: Int; var exhausted: Bool; var joinedAt: String? = nil }; struct LANJoinRequestView: Identifiable, Codable, Equatable { var id: String; var peerId: String; var name: String; var os: String? = nil; var arch: String? = nil; var role: String; var priorityTier: String? = nil; var sasCode: String; var status: String; var source: String? = nil; var direction: String? = nil; var targetMeshId: String? = nil; var targetMeshName: String? = nil; var createdAt: String? = nil; var expiresAt: String? = nil }; struct LANJoinPending: Codable, Equatable { var id: String; var status: String; var sasCode: String; var expiresAt: String? = nil; var inviterPeerId: String? = nil; var inviterName: String? = nil; var meshId: String? = nil; var targetLink: String? = nil }; struct MeshBootstrapPeer: Codable, Equatable { var hostId: String? = nil; var peerId: String? = nil; var name: String; var priorityTier: String? = nil; var link: String? = nil; var online: Bool? = nil }; struct MeshJoinBootstrap: Codable, Equatable { var meshId: String? = nil; var remoteHostId: String? = nil; var inviterPeerId: String? = nil; var inviterName: String? = nil; var meshLink: String; var fallbackLinks: [String]? = nil; var token: String? = nil; var role: String? = nil; var peers: [MeshBootstrapPeer]? = nil }
-func formatSASCode(_ raw: String) -> String {
-    let digits = raw.filter { !$0.isWhitespace }
-    if digits.count == 6 {
-        let idx = digits.index(digits.startIndex, offsetBy: 3)
-        return "\(digits[..<idx]) \(digits[idx...])"
+
+extension LANDiscoveredPeer {
+    var meshLink: String {
+        let pid = (peerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pid.isEmpty, !h.isEmpty, port > 0 else { return urlString }
+        let formattedHost = (h.contains(":") && !h.hasPrefix("[")) ? "[\(h)]" : h
+        return "mesh://\(pid)@\(formattedHost):\(port)"
     }
-    return raw
-}
-func formatJoinPlatform(os: String?, arch: String?) -> String {
-    let rawOS = (os ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    let osLabel: String
-    switch rawOS.lowercased() {
-    case "ios": osLabel = "iOS"
-    case "darwin", "macos": osLabel = "macOS"
-    case "android": osLabel = "Android"
-    case "windows": osLabel = "Windows"
-    case "linux": osLabel = "Linux"
-    default: osLabel = rawOS
+
+    var multiAddrMeshLink: String {
+        let pid = (peerId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let h = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pid.isEmpty, !h.isEmpty, port > 0 else { return meshLink }
+        let primaryHost = (h.contains(":") && !h.hasPrefix("[")) ? "[\(h)]" : h
+        var addrs: [String] = ["\(primaryHost):\(port)"]
+        for alt in alternateURLs {
+            guard let comps = URLComponents(string: alt), let ah = comps.host, !ah.isEmpty else { continue }
+            let ap = comps.port ?? port
+            let fmtHost = (ah.contains(":") && !ah.hasPrefix("[")) ? "[\(ah)]" : ah
+            let entry = "\(fmtHost):\(ap)"
+            if !addrs.contains(entry) { addrs.append(entry) }
+        }
+        if addrs.count == 1 { return "mesh://\(pid)@\(addrs[0])" }
+        let extras = addrs.dropFirst().joined(separator: ",")
+        let enc = extras.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? extras
+        return "mesh://\(pid)@\(addrs[0])?a=\(enc)"
     }
-    let cleanArch = (arch ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    if !osLabel.isEmpty && !cleanArch.isEmpty { return "\(osLabel) · \(cleanArch)" }
-    return !osLabel.isEmpty ? osLabel : cleanArch
 }
-enum PairingDirection: Equatable, Sendable {
-    case sameMesh
-    case joinTarget
-    case pullTarget
-    case choose
-}
-func resolvePairingDirection(localMeshID: String, localMeshSize: Int, targetMeshID: String, targetMeshSize: Int) -> PairingDirection {
-    let localID = localMeshID.trimmingCharacters(in: .whitespacesAndNewlines)
-    let targetID = targetMeshID.trimmingCharacters(in: .whitespacesAndNewlines)
-    if !localID.isEmpty && localID == targetID { return .sameMesh }
-    if localMeshSize <= 1 { return .joinTarget }
-    if targetMeshSize <= 1 { return .pullTarget }
-    return .choose
-}
-struct MeshInviteParsed {
-    var peerId: String; var enrollToken: String; var addrs: [String]; var relay: String; var tailcat: String; var name: String; var meshId: String; var meshSize: Int = 1
-    func raceCandidateLinks(cellularOnly: Bool = CellularPathState.shared.isCellularOnly) -> [String] {
+
+extension LANMeshGroup {
+    var primaryPeer: LANDiscoveredPeer {
+        peers.first ?? LANDiscoveredPeer(id: id, name: title, host: "", port: 0, serviceType: "_pebble._tcp", urlString: "")
+    }
+
+    func candidateMeshLinks() -> [String] {
         var out: [String] = []
-        let cleanAddrs = addrs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        let publicAddrs = cleanAddrs.filter { !isPrivateLANHostPort($0) }
-        let lanAddrs = cleanAddrs.filter { isPrivateLANHostPort($0) }
-        let hasIndirect = !relay.isEmpty || !tailcat.isEmpty
-        let orderedAddrs: [String]
-        if cellularOnly && (!publicAddrs.isEmpty || hasIndirect) {
-            // On cellular-only networks, private LAN IPv4s are silent blackholes; prioritize public IPv6s/WAN addrs.
-            orderedAddrs = publicAddrs
-        } else {
-            // Race both LAN IPv4 and public IPv6 together in one multi-addr mesh:// URI.
-            orderedAddrs = lanAddrs + publicAddrs
-        }
-        var queryParts: [String] = []
-        if orderedAddrs.count > 1 {
-            let extras = orderedAddrs.dropFirst().joined(separator: ",")
-            let encExtras = extras.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? extras
-            queryParts.append("a=\(encExtras)")
-        }
-        if !relay.isEmpty {
-            queryParts.append("relay=\(relay.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? relay)")
-        }
-        if !tailcat.isEmpty {
-            queryParts.append("tailcat=\(tailcat.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? tailcat)")
-        }
-        let suffix = queryParts.isEmpty ? "" : "?\(queryParts.joined(separator: "&"))"
-        if let primary = orderedAddrs.first {
-            out.append("mesh://\(peerId)@\(primary)\(suffix)")
-        } else if hasIndirect {
-            out.append("mesh://\(peerId)\(suffix)")
-        }
-        if !tailcat.isEmpty {
-            let lowerTC = tailcat.lowercased()
-            let tcLink = lowerTC.hasPrefix("tailcat://") ? tailcat : "tailcat://connect/\(tailcat)?port=3789"
-            if !out.contains(tcLink) { out.append(tcLink) }
+        var seen = Set<String>()
+        for p in peers {
+            let link = p.multiAddrMeshLink.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !link.isEmpty && seen.insert(link).inserted { out.append(link) }
         }
         return out
     }
-    var candidateMeshLinks: [String] { raceCandidateLinks() }
 }
-func parseMeshInviteURI(_ raw: String) -> MeshInviteParsed? { let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines); let lower = trimmed.lowercased(); guard lower.hasPrefix("pebble://join") || lower.hasPrefix("bothub://join"), let comps = URLComponents(string: trimmed) else { return nil }; let items = comps.queryItems ?? []; func q(_ name: String) -> String { items.first(where: { $0.name == name })?.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }; let peerId = q("p"); guard !peerId.isEmpty else { return nil }; let addrs = q("a").split(separator: ",").map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }; let parsedSize = Int(q("s")).flatMap { $0 > 0 ? $0 : nil } ?? 1; return MeshInviteParsed(peerId: peerId, enrollToken: q("t"), addrs: addrs, relay: q("r"), tailcat: q("tc"), name: q("n"), meshId: q("m"), meshSize: parsedSize) }; func mobileClientPeerId() -> String { let key = "pebble.client.ed25519.pub"; if let existing = UserDefaults.standard.string(forKey: key), existing.count == 64 { return existing }; let priv = Curve25519.Signing.PrivateKey(); let hex = priv.publicKey.rawRepresentation.map { String(format: "%02x", $0) }.joined(); UserDefaults.standard.set(hex, forKey: key); return hex }
+
+func cleanDiscoveredHostName(_ raw: String) -> String {
+    let cleaned = PebbleHostNameCleaner.clean(raw)
+    return cleaned.isEmpty ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned
+}
+
+func formatSASCode(_ raw: String) -> String {
+    PebblePairingHelpers.formatSASCode(raw)
+}
+
+func formatJoinPlatform(os: String?, arch: String?) -> String {
+    PebblePairingHelpers.formatJoinPlatform(os: os, arch: arch)
+}
+
+func resolvePairingDirection(localMeshID: String, localMeshSize: Int, targetMeshID: String, targetMeshSize: Int) -> PairingDirection {
+    PebblePairingDirection.resolve(
+        localMeshID: localMeshID,
+        localMeshSize: localMeshSize,
+        targetMeshID: targetMeshID,
+        targetMeshSize: targetMeshSize
+    )
+}
+
+func parseMeshInviteURI(_ raw: String) -> MeshInviteParsed? {
+    PebbleParsedMeshInviteURI.parse(raw)
+}
+
+func mobileClientPeerId() -> String {
+    let key = "pebble.client.ed25519.pub"
+    if let existing = UserDefaults.standard.string(forKey: key), existing.count == 64 { return existing }
+    let priv = Curve25519.Signing.PrivateKey()
+    let hex = priv.publicKey.rawRepresentation.map { String(format: "%02x", $0) }.joined()
+    UserDefaults.standard.set(hex, forKey: key)
+    return hex
+}
+
 func mobileClientDeviceName() -> String {
     #if os(iOS)
     return UIDevice.current.name
@@ -126,7 +141,13 @@ func mobileClientDeviceName() -> String {
     return Host.current().localizedName ?? ProcessInfo.processInfo.hostName
     #endif
 }
-func randomHexNonce(_ byteCount: Int = 16) -> String { var bytes = [UInt8](repeating: 0, count: byteCount); _ = SecRandomCopyBytes(kSecRandomDefault, byteCount, &bytes); return bytes.map { String(format: "%02x", $0) }.joined() }
+
+func randomHexNonce(_ byteCount: Int = 16) -> String {
+    var bytes = [UInt8](repeating: 0, count: byteCount)
+    _ = SecRandomCopyBytes(kSecRandomDefault, byteCount, &bytes)
+    return bytes.map { String(format: "%02x", $0) }.joined()
+}
+
 extension HubStore {
     func listMeshInvites() async -> [MeshInviteRecord] { struct ListResp: Codable { var invites: [MeshInviteRecord]? }; let resp: ListResp? = try? await api.call("/api/mesh/invites"); return resp?.invites ?? [] }; func createMeshInvite(ttlSeconds: Int = 120, maxUses: Int = 1, pullEnroll: Bool = false) async throws -> MeshInviteRecord { var body: [String: Any] = ["ttlSeconds": ttlSeconds, "maxUses": maxUses]; if pullEnroll { body["pullEnroll"] = true }; return try await api.call("/api/mesh/invites", method: "POST", body: body) }; func currentMeshPairingContext() -> (meshId: String, meshSize: Int, meshName: String) { guard connState == .connected, activeServer != nil else { return ("", 0, "") }; let mid = (settings?.onboarding?.meshId ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let peerItems = clusterStatus?.peers ?? []; let nonClientPeers = peerItems.filter { $0.isClientDevice != true }.count; let hostNodeCount = max(nonClientPeers, (clusterStatus?.hosts.count ?? 0) + (clusterStatus?.nodes.count ?? 0)); let clientCount = max(peerItems.filter { $0.isClientDevice == true }.count, clusterStatus?.mobileClients.count ?? 0); let connectedMeshCount = (meshStatus?.connectedPeers.count ?? 0) + 1; let size = max(1, max(hostNodeCount + clientCount, connectedMeshCount)); let nameCandidates = [settings?.onboarding?.deviceName, settings?.node?.name, clusterStatus?.hosts.first(where: { $0.isSelf })?.name, activeServer?.label]; let name = nameCandidates.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first(where: { !$0.isEmpty }) ?? "Pebble"; return (mid, size, name) }; func ensureActiveMeshInvite(requireTailcat: Bool) async throws -> MeshInviteRecord { let now = Date(); let existing = await listMeshInvites(); if let reusable = existing.first(where: { inv in guard inv.remainingUses > 0 else { return false }; if let exp = inv.expiresAtDate, exp.timeIntervalSince(now) < 30 { return false }; if requireTailcat && !inv.effectiveChannels.contains("tailcat") { return false }; return true }) { return reusable }; return try await createMeshInvite() }; func fetchMeshInviteQRData(_ invite: MeshInviteRecord) async -> Data? { try? await api.raw(invite.qrUrl) }
     func ownerAuthErrorText(_ error: Error, fallback: String) -> String {
@@ -147,7 +168,7 @@ extension HubStore {
             let _: OkResp = try await api.call("/api/mesh/join-requests/\(req.id)/approve", method: "POST", body: [:])
             lanJoinRequests.removeAll { $0.id == req.id }
             if req.direction == "pull" {
-                let targetMesh = (req.targetMeshName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let targetMesh = req.targetMeshName.trimmingCharacters(in: .whitespacesAndNewlines)
                 showToast(t("lanApprovePullDone", ["mesh": targetMesh.isEmpty ? "Pebble" : targetMesh]))
             } else {
                 showToast(t("lanApproveDone", ["name": req.name]))
@@ -210,10 +231,17 @@ extension HubStore {
         }
         guard var bs = resolvedBootstrap else { throw HubError(message: t("connFailed")) }
         let usedTailcatFallback = usedCand.lowercased().hasPrefix("tailcat://"); let primaryAddr: String
-        if usedTailcatFallback { primaryAddr = usedCand; if !bs.meshLink.isEmpty { var fb = bs.fallbackLinks ?? []; if !fb.contains(bs.meshLink) { fb.insert(bs.meshLink, at: 0) }; bs.fallbackLinks = fb } } else { primaryAddr = bs.meshLink.isEmpty ? usedCand : bs.meshLink }
-        let tok = bs.token ?? ""
+        if usedTailcatFallback {
+            primaryAddr = usedCand
+            if !bs.meshLink.isEmpty && !bs.fallbackLinks.contains(bs.meshLink) {
+                bs.fallbackLinks.insert(bs.meshLink, at: 0)
+            }
+        } else {
+            primaryAddr = bs.meshLink.isEmpty ? usedCand : bs.meshLink
+        }
+        let tok = bs.effectiveToken
         let hostLabel = label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? (bs.inviterName?.isEmpty == false ? bs.inviterName! : (parsed.name.isEmpty ? "Pebble" : parsed.name))
+            ? (!bs.inviterName.isEmpty ? bs.inviterName : (parsed.name.isEmpty ? "Pebble" : parsed.name))
             : label
         try await saveJoinedBootstrapServer(label: hostLabel, primaryAddress: primaryAddr, token: tok, bootstrap: bs, reusedTunnel: (url: tun.url, matchedLink: usedCand), inlineBootstrap: resolvedAppBootstrap)
     }
@@ -222,7 +250,8 @@ extension HubStore {
         guard !candidates.isEmpty else { throw HubError(message: t("connFailed")) }
         let invite = try await createMeshInvite(ttlSeconds: 120, maxUses: 1, pullEnroll: true)
         let ctx = currentMeshPairingContext()
-        let resolvedMeshId = (invite.meshId ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? ctx.meshId : (invite.meshId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanInviteMeshId = invite.meshId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedMeshId = cleanInviteMeshId.isEmpty ? ctx.meshId : cleanInviteMeshId
         let resolvedMeshName = ctx.meshName.isEmpty ? "Pebble" : ctx.meshName
         #if os(iOS)
         let osName = "ios"
@@ -353,7 +382,7 @@ extension HubStore {
         return (pending, nonce, tun.url, matchedLink, links)
     }
     func requestMobileLANJoin(peer: LANDiscoveredPeer) async throws -> (pending: LANJoinPending, nonce: String, tunnelUrl: String) {
-        let grp = LANMeshGroup(meshId: peer.meshId ?? "peer:\(peer.peerId)", primaryPeer: peer, peers: [peer])
+        let grp = LANMeshGroup(id: peer.meshId ?? "peer:\(peer.peerId ?? peer.id)", title: peer.displayName, peers: [peer])
         let res = try await requestMobileLANJoin(group: grp)
         return (res.pending, res.nonce, res.tunnelUrl)
     }
@@ -366,14 +395,14 @@ extension HubStore {
         if resp.status == "approved", let bs = resp.bootstrap {
             let primaryAddr = bs.meshLink.isEmpty ? (pending.targetLink ?? matchedLink) : bs.meshLink
             let rawHostLabel = label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? (bs.inviterName?.isEmpty == false ? bs.inviterName! : (pending.inviterName ?? "Pebble"))
+                ? (!bs.inviterName.isEmpty ? bs.inviterName : (pending.inviterName ?? "Pebble"))
                 : label
             let hostLabel = cleanDiscoveredHostName(rawHostLabel)
             let reuseMatch = matchedLink.isEmpty ? (pending.targetLink ?? primaryAddr) : matchedLink
             try await saveJoinedBootstrapServer(
                 label: hostLabel,
                 primaryAddress: primaryAddr,
-                token: bs.token ?? "",
+                token: bs.effectiveToken,
                 bootstrap: bs,
                 extraFallbackLinks: extraFallbackLinks,
                 reusedTunnel: (url: tunnelUrl, matchedLink: reuseMatch)
@@ -389,8 +418,8 @@ extension HubStore {
             if !clean.isEmpty && seenLinks.insert(clean).inserted { allLinks.append(clean) }
         }
         addLink(primaryAddress)
-        for fb in bootstrap.fallbackLinks ?? [] { addLink(fb) }
-        for peer in bootstrap.peers ?? [] { addLink(peer.link) }
+        for fb in bootstrap.fallbackLinks { addLink(fb) }
+        for peer in bootstrap.peers { addLink(peer.link) }
         for extra in extraFallbackLinks { addLink(extra) }
 
         let fallbacks = allLinks.filter { $0 != primaryAddress }.map {

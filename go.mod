@@ -6,7 +6,7 @@ require (
 	github.com/coder/websocket v1.8.15
 	github.com/creack/pty v1.1.24
 	github.com/fxamacker/cbor/v2 v2.9.3
-	github.com/jarvisluk/pebble-kit v0.0.0-20261218012040-0087a5c39355
+	github.com/jarvisluk/pebble-kit v0.0.0-20261218031916-8b6185ffcd71
 	github.com/pkg/sftp v1.13.11
 	github.com/quic-go/quic-go v0.66.0
 	github.com/robfig/cron/v3 v3.0.1
