@@ -593,3 +593,56 @@ func TestBotDefaultTimeoutAndInheritedPersistence(t *testing.T) {
 	tbFailIf(t, saved.Bots[0].TimeoutSec != 0, "inherited timeout must not be persisted to bots.json, got %d", saved.Bots[0].TimeoutSec)
 	tbFailIf(t, saved.Bots[1].TimeoutSec != 600, "explicit timeout must be persisted to bots.json, got %d", saved.Bots[1].TimeoutSec)
 }
+
+func TestEnsureOpenCodeMCPConfigPreservesScopedTokenOnEmptyReload(t *testing.T) {
+	root := t.TempDir()
+	ws := filepath.Join(root, "workspaces", "ops")
+	tbMust(t, os.MkdirAll(ws, 0o755))
+	cfg := &HubConfig{ProjectRoot: root, HTTP: HTTPConfig{Host: "127.0.0.1", Port: 3789, APIToken: "master-secret"}}
+	bot := &BotConfig{ID: "ops", Workspace: ws}
+	ocPath := filepath.Join(ws, "opencode.json")
+
+	// Write a valid scoped token first.
+	tok1 := ScopedTokenPrefix + "stable_tok_1"
+	tbMust(t, EnsureOpenCodeMCPConfig(bot, cfg, tok1))
+	beforeInfo, err := os.Stat(ocPath)
+	tbMust(t, err)
+	beforeRaw, err := os.ReadFile(ocPath)
+	tbMust(t, err)
+	tbFailIf(t, !strings.Contains(string(beforeRaw), tok1), "expected scoped token written:\n%s", beforeRaw)
+
+	// Calling with empty scopedToken (as config.Load does) must preserve the valid pbl_s_* token without rewriting.
+	tbMust(t, EnsureOpenCodeMCPConfig(bot, cfg, ""))
+	afterInfo, err := os.Stat(ocPath)
+	tbMust(t, err)
+	afterRaw, err := os.ReadFile(ocPath)
+	tbMust(t, err)
+	tbFailIf(t, string(afterRaw) != string(beforeRaw), "EnsureOpenCodeMCPConfig with empty token mutated opencode.json:\nbefore:\n%s\nafter:\n%s", beforeRaw, afterRaw)
+	tbFailIf(t, !os.SameFile(beforeInfo, afterInfo), "EnsureOpenCodeMCPConfig rewrote opencode.json unnecessarily when scoped token was already valid")
+
+	// Pre-existing PEBBLE_API_TOKEN_FILE must also be preserved on empty reload, while non-scoped master tokens are stripped.
+	rawWithFileAndMaster := `{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "pebble": {
+        "type": "local",
+        "command": ["pebble", "mcp"],
+        "environment": {
+          "PEBBLE_API_TOKEN": "master-secret",
+          "PEBBLE_API_TOKEN_FILE": "/tmp/bot.token"
+        }
+      }
+    }
+  },
+  "instructions": ["_shared/PEBBLE.md"]
+}
+`
+	tbMust(t, os.WriteFile(ocPath, []byte(rawWithFileAndMaster), 0o600))
+	tbMust(t, EnsureOpenCodeMCPConfig(bot, cfg, ""))
+	cleanedRaw, err := os.ReadFile(ocPath)
+	tbMust(t, err)
+	tbFailIf(t, strings.Contains(string(cleanedRaw), "master-secret"), "EnsureOpenCodeMCPConfig must still strip non-scoped master token:\n%s", cleanedRaw)
+	tbFailIf(t, !strings.Contains(string(cleanedRaw), `"/tmp/bot.token"`), "EnsureOpenCodeMCPConfig must preserve PEBBLE_API_TOKEN_FILE:\n%s", cleanedRaw)
+}
+
