@@ -2742,12 +2742,11 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
         let clampedVel = max(-1400, min(1400, velocity))
         let lagX = max(-5.5, min(5.5, (clampedVel / 160) * 0.20))
         let stretch = max(-0.010, min(0.012, (clampedVel / 18000) * 0.14))
-        let cx = clipView.bounds.midX
-        let cy = clipView.bounds.midY
+        let cx = clipView.bounds.width * 0.5
         var t = CATransform3DIdentity
-        t = CATransform3DTranslate(t, cx + lagX, cy, 0)
-        t = CATransform3DScale(t, 1 + stretch, 1 - stretch * 0.38, 1)
-        t = CATransform3DTranslate(t, -cx, -cy, 0)
+        t = CATransform3DTranslate(t, cx + lagX, 0, 0)
+        t = CATransform3DScale(t, 1 + stretch, 1, 1)
+        t = CATransform3DTranslate(t, -cx, 0, 0)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         layer.removeAnimation(forKey: "pebbleSplitInertiaSettle")
@@ -2902,7 +2901,7 @@ private struct HubSplitThreadMotionModifier: ViewModifier {
             let stretch = max(-0.010, min(0.012, (clampedVel / 18000) * 0.14))
             content
                 .offset(x: lagX)
-                .scaleEffect(x: 1 + stretch, y: 1 - stretch * 0.38, anchor: .center)
+                .scaleEffect(x: 1 + stretch, y: 1, anchor: .center)
         } else {
             content
         }
