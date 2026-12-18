@@ -1177,10 +1177,19 @@ func TestDesktopControlLeaseEnforcedInHTTPAndV2ControlWS(t *testing.T) {
 		time.Sleep(45 * time.Millisecond)
 		msg := fmt.Sprintf(`{"type":"input","id":%d,"event":{"kind":"key","key":"a"}}`, 20+i)
 		tbMustf(t, ownerConn.Write(ctx, websocket.MessageText, []byte(msg)), "owner write #%d: %v", i)
-		_, rawAck, err := ownerConn.Read(ctx)
-		tbFailIf(t, err != nil, "owner read ack #%d: %v", i, err)
-		var ack V2InputAckMsg
-		tbFailIf(t, json.Unmarshal(rawAck, &ack) != nil || !ack.OK || ack.ID != uint64(20+i), "owner ack #%d failed: %s", i, string(rawAck))
+		for {
+			_, rawAck, err := ownerConn.Read(ctx)
+			tbFailIf(t, err != nil, "owner read ack #%d: %v", i, err)
+			var env struct {
+				Type string `json:"type"`
+			}
+			if json.Unmarshal(rawAck, &env) == nil && env.Type != "input_ack" {
+				continue
+			}
+			var ack V2InputAckMsg
+			tbFailIf(t, json.Unmarshal(rawAck, &ack) != nil || !ack.OK || ack.ID != uint64(20+i), "owner ack #%d failed: %s", i, string(rawAck))
+			break
+		}
 	}
 	if st := srv.desktopCoord().ScreenState("local"); st.Owner != desktop.OwnerHumanManual || st.OwnerClientID != "client-a" {
 		t.Fatalf("expected client-a lease still active after WS input heartbeats, got %+v", st)
