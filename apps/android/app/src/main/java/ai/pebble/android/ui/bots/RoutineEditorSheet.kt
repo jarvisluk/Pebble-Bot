@@ -17,9 +17,26 @@ internal fun detectRoutineMode(routine: RoutineItem?): RoutineMode {
         else -> RoutineMode.INTERVAL
     }
 }
+internal fun isValidRoutineDailyAt(s: String): Boolean =
+    s.length == 5 &&
+        s[0] in '0'..'9' &&
+        s[1] in '0'..'9' &&
+        s[2] == ':' &&
+        s[3] in '0'..'9' &&
+        s[4] in '0'..'9'
+internal fun parseRoutineAsciiDigits(s: String): Int? {
+    if (s.isEmpty() || s.length > 9) return null
+    var acc = 0
+    for (i in 0 until s.length) {
+        val c = s[i]
+        if (c !in '0'..'9') return null
+        acc = acc * 10 + (c.code - '0'.code)
+    }
+    return acc
+}
 internal fun validateAndBuildRoutineBody(input: RoutineEditorInput): RoutineSaveValidation {
-    val n = input.name.trim(); val pr = input.prompt.trim(); if (n.isEmpty()) return RoutineSaveValidation.Invalid("rtNameRequired"); if (pr.isEmpty()) return RoutineSaveValidation.Invalid("rtPromptRequired"); val everyMinutes = if (input.mode == RoutineMode.INTERVAL) (input.every.trim().toIntOrNull() ?: 0) else 0; val dailyAt = if (input.mode == RoutineMode.DAILY) input.daily.trim() else ""; val cronExpr = if (input.mode == RoutineMode.CRON) input.cron.trim() else ""; val runAtValue = if (input.mode == RoutineMode.ONCE) input.runAt.trim() else ""; val supportsTimezone = input.mode == RoutineMode.DAILY || input.mode == RoutineMode.CRON || input.mode == RoutineMode.ONCE; val timezoneValue = if (supportsTimezone) input.timezone.trim() else ""; val supportsWatch = input.mode != RoutineMode.WEBHOOK; val watchCommandValue = if (supportsWatch) input.watchCommand.trim() else ""; if (input.mode == RoutineMode.INTERVAL && everyMinutes <= 0) { return RoutineSaveValidation.Invalid("rtEveryPositive") }; if (input.mode == RoutineMode.DAILY && !Regex("^\\d{2}:\\d{2}$").matches(dailyAt)) { return RoutineSaveValidation.Invalid("rtTimeFormatErr") }; if (input.mode == RoutineMode.CRON && cronExpr.isEmpty()) { return RoutineSaveValidation.Invalid("rtCronRequired") }; if (input.mode == RoutineMode.ONCE && runAtValue.isEmpty()) { return RoutineSaveValidation.Invalid("rtRunAtRequired") }; var watchTimeoutValue = 0
-    if (watchCommandValue.isNotEmpty()) { val rawTimeout = input.watchTimeoutSec.trim(); if (rawTimeout.isNotEmpty()) { val parsed = if (Regex("^\\d+$").matches(rawTimeout)) rawTimeout.toIntOrNull() else null; if (parsed == null || parsed < 1 || parsed > 300) { return RoutineSaveValidation.Invalid("rtWatchTimeoutRange") }; watchTimeoutValue = parsed } }
+    val n = input.name.trim(); val pr = input.prompt.trim(); if (n.isEmpty()) return RoutineSaveValidation.Invalid("rtNameRequired"); if (pr.isEmpty()) return RoutineSaveValidation.Invalid("rtPromptRequired"); val everyMinutes = if (input.mode == RoutineMode.INTERVAL) (input.every.trim().toIntOrNull() ?: 0) else 0; val dailyAt = if (input.mode == RoutineMode.DAILY) input.daily.trim() else ""; val cronExpr = if (input.mode == RoutineMode.CRON) input.cron.trim() else ""; val runAtValue = if (input.mode == RoutineMode.ONCE) input.runAt.trim() else ""; val supportsTimezone = input.mode == RoutineMode.DAILY || input.mode == RoutineMode.CRON || input.mode == RoutineMode.ONCE; val timezoneValue = if (supportsTimezone) input.timezone.trim() else ""; val supportsWatch = input.mode != RoutineMode.WEBHOOK; val watchCommandValue = if (supportsWatch) input.watchCommand.trim() else ""; if (input.mode == RoutineMode.INTERVAL && everyMinutes <= 0) { return RoutineSaveValidation.Invalid("rtEveryPositive") }; if (input.mode == RoutineMode.DAILY && !isValidRoutineDailyAt(dailyAt)) { return RoutineSaveValidation.Invalid("rtTimeFormatErr") }; if (input.mode == RoutineMode.CRON && cronExpr.isEmpty()) { return RoutineSaveValidation.Invalid("rtCronRequired") }; if (input.mode == RoutineMode.ONCE && runAtValue.isEmpty()) { return RoutineSaveValidation.Invalid("rtRunAtRequired") }; var watchTimeoutValue = 0
+    if (watchCommandValue.isNotEmpty()) { val rawTimeout = input.watchTimeoutSec.trim(); if (rawTimeout.isNotEmpty()) { val parsed = parseRoutineAsciiDigits(rawTimeout); if (parsed == null || parsed < 1 || parsed > 300) { return RoutineSaveValidation.Invalid("rtWatchTimeoutRange") }; watchTimeoutValue = parsed } }
     val normalizedFailover = if (input.failoverPolicy.trim().lowercase() == "primary_only") "primary_only" else "auto"
     val body = mutableMapOf<String, Any?>("name" to n, "everyMinutes" to everyMinutes, "dailyAt" to dailyAt, "cron" to cronExpr, "runAt" to runAtValue, "timezone" to timezoneValue, "webhookTrigger" to (input.mode == RoutineMode.WEBHOOK || input.webhookTrigger), "webhookUrl" to input.webhookUrl.trim(), "watchCommand" to watchCommandValue, "watchTimeoutSec" to watchTimeoutValue, "prompt" to pr, "harness" to input.harness.trim(), "model" to input.model.trim(), "mainDelivery" to input.delivery, "permissionMode" to input.permMode, "onError" to input.onError, "targetDevice" to input.targetDevice.trim(), "failoverPolicy" to normalizedFailover, "envRefs" to normalizeVaultEnvRefs(input.envRefs), "requiresBins" to parseRequiredBinsCSV(input.requiresBinsText), "setupCommand" to input.setupCommand.trim(), "workloadKey" to input.workloadKey.trim(), "enabled" to input.enabled); val sec = input.secret.trim(); if (input.clearSecret) { body["clearWebhookSecret"] = true } else if (sec.isNotEmpty()) { body["webhookSecret"] = sec }; return RoutineSaveValidation.Valid(body)
 }

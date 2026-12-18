@@ -6,6 +6,7 @@ import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -17,28 +18,54 @@ import java.net.NetworkInterface
 import java.util.ArrayDeque
 import java.util.concurrent.Executors
 
-private val PEER_ID_TAIL_COMPOUND = Regex("-[0-9a-fA-F]{4}-[0-9a-fA-F]{6,16}$")
-private val PEER_ID_TAIL_SINGLE = Regex("-[0-9a-fA-F]{8,16}$")
-private val BONJOUR_COLLISION_SUFFIX = Regex("\\s+\\(\\d+\\)$")
+private fun isLanHexChar(c: Char): Boolean = (c in '0'..'9') || (c in 'a'..'f') || (c in 'A'..'F')
+private fun isLanRegexWs(c: Char): Boolean = c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000B' || c == '\u000C'
 
 internal fun cleanDiscoveredHostName(raw: String): String {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return ""
-    var s = trimmed
-    val lower = s.lowercase()
-    s = when {
-        lower.endsWith(".local.") -> s.dropLast(7)
-        lower.endsWith(".local") -> s.dropLast(6)
-        else -> s
+    var end = trimmed.length
+    if (end >= 7 && trimmed.regionMatches(end - 7, ".local.", 0, 7, ignoreCase = true)) {
+        end -= 7
+    } else if (end >= 6 && trimmed.regionMatches(end - 6, ".local", 0, 6, ignoreCase = true)) {
+        end -= 6
     }
-    s = s.replace(BONJOUR_COLLISION_SUFFIX, "")
-    s = when {
-        PEER_ID_TAIL_COMPOUND.containsMatchIn(s) -> s.replace(PEER_ID_TAIL_COMPOUND, "")
-        PEER_ID_TAIL_SINGLE.containsMatchIn(s) -> s.replace(PEER_ID_TAIL_SINGLE, "")
-        else -> s
+    if (end >= 4 && trimmed[end - 1] == ')') {
+        var dStart = end - 1
+        while (dStart > 0 && trimmed[dStart - 1] in '0'..'9') dStart -= 1
+        if (dStart < end - 1 && dStart > 0 && trimmed[dStart - 1] == '(') {
+            var wsStart = dStart - 1
+            while (wsStart > 0 && isLanRegexWs(trimmed[wsStart - 1])) wsStart -= 1
+            if (wsStart < dStart - 1) {
+                end = wsStart
+            }
+        }
     }
-    s = s.trimEnd('-', '_', ' ').trimStart()
-    return s.ifEmpty { trimmed }
+    var h1Start = end
+    while (h1Start > 0 && isLanHexChar(trimmed[h1Start - 1])) h1Start -= 1
+    val h1Len = end - h1Start
+    if (h1Len in 6..16 && h1Start > 0 && trimmed[h1Start - 1] == '-') {
+        var matchedCompound = false
+        if (h1Start >= 6 && trimmed[h1Start - 6] == '-') {
+            matchedCompound = isLanHexChar(trimmed[h1Start - 5]) &&
+                isLanHexChar(trimmed[h1Start - 4]) &&
+                isLanHexChar(trimmed[h1Start - 3]) &&
+                isLanHexChar(trimmed[h1Start - 2])
+        }
+        if (matchedCompound) {
+            end = h1Start - 6
+        } else if (h1Len >= 8) {
+            end = h1Start - 1
+        }
+    }
+    while (end > 0) {
+        val c = trimmed[end - 1]
+        if (c == '-' || c == '_' || c == ' ') end -= 1 else break
+    }
+    var start = 0
+    while (start < end && trimmed[start].isWhitespace()) start += 1
+    if (start >= end) return trimmed
+    return if (start == 0 && end == trimmed.length) trimmed else trimmed.substring(start, end)
 }
 
 internal fun isValidFullPeerId(raw: String): Boolean {
@@ -184,6 +211,7 @@ internal fun resolvedDiscoveredHostName(txt: Map<String, String>, fallback: Stri
     return cleanDiscoveredHostName(fallback)
 }
 
+@Immutable
 @Serializable
 data class LANDiscoveredPeer(
     val peerId: String,
@@ -210,6 +238,7 @@ data class LANDiscoveredPeer(
         }
 }
 
+@Immutable
 data class LANMeshGroup(
     val meshId: String,
     val primaryPeer: LANDiscoveredPeer,
@@ -490,12 +519,11 @@ class LanDiscoveryBrowser(private val context: Context) {
 }
 
 private fun isPrivateLanIPv4(ip: String): Boolean {
-    val parts = ip.split('.').mapNotNull { it.toIntOrNull() }
-    if (parts.size != 4) return false
-    if (parts[0] == 10) return true
-    if (parts[0] == 172 && parts[1] in 16..31) return true
-    if (parts[0] == 192 && parts[1] == 168) return true
-    return false
+    val packed = parseIpv4Packed(ip)
+    if (packed < 0L) return false
+    val b0 = ((packed ushr 24) and 0xFFL).toInt()
+    val b1 = ((packed ushr 16) and 0xFFL).toInt()
+    return b0 == 10 || (b0 == 172 && b1 in 16..31) || (b0 == 192 && b1 == 168)
 }
 
 private fun localInterfaceIPAddresses(): Set<String> {

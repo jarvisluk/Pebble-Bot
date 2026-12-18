@@ -59,7 +59,7 @@ fun MessageBubble(store: PebbleStore, msg: ChatMessage, soft: Color, onPreviewMe
         }
         "assistant" -> {
             val showCtxStats = store.showContextStatsInChatFor(botId)
-            val meta = remember(msg.createdAt, msg.tools, msg.durationMs, msg.outputTokens, msg.costUsd, showCtxStats, store.langRevision) { val clock = formatClockTime(msg.createdAt); val toolCalls = countToolCalls(msg.tools); val dur = formatDurationMs(msg.durationMs); val tps = formatTokenSpeed(msg.outputTokens, msg.durationMs); buildList { if (clock.isNotEmpty()) add(clock); if (toolCalls > 0) add(store.t("msgToolCalls", mapOf("count" to toolCalls))); if (dur.isNotEmpty()) add(store.t("msgDuration", mapOf("dur" to dur))); if (tps.isNotEmpty()) add(store.t("msgTps", mapOf("tps" to tps))); if (showCtxStats) { addAll(formatReplyContextMeta(store, msg)) }; val cost = msg.costUsd ?: 0.0; if (cost > 0.0) add(String.format(Locale.US, "$%.4f", cost)) } }
+            val meta = remember(msg.createdAt, msg.tools, msg.durationMs, msg.outputTokens, msg.costUsd, showCtxStats, store.langRevision) { val clock = formatClockTime(msg.createdAt); val toolCalls = countToolCalls(msg.tools); val dur = formatDurationMs(msg.durationMs); val tps = formatTokenSpeed(msg.outputTokens, msg.durationMs); buildList { if (clock.isNotEmpty()) add(clock); if (toolCalls > 0) add(store.t("msgToolCalls", mapOf("count" to toolCalls))); if (dur.isNotEmpty()) add(store.t("msgDuration", mapOf("dur" to dur))); if (tps.isNotEmpty()) add(store.t("msgTps", mapOf("tps" to tps))); if (showCtxStats) { addAll(formatReplyContextMeta(store, msg)) }; val cost = msg.costUsd ?: 0.0; if (cost > 0.0) add(ai.pebble.android.data.formatCostUsd(cost)) } }
             Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             ChatBubbleRow(alignEnd = false, maxWidthFraction = maxWidthFraction, maxBubbleWidth = maxBubbleWidth) {
                 Box {
@@ -176,8 +176,11 @@ internal fun formatAgentReplyPillMeta(t: (String, Map<String, Any>) -> String, m
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) { Icon(painter = painterResource(if (expanded) PebbleIcons.ExpandMore else PebbleIcons.ChevronRight), contentDescription = store.t(if (expanded) "agentReplyCollapse" else "agentReplyExpand"), tint = p.mute, modifier = Modifier.size(scaledIconDp(14.dp))); Text(text = semanticSummary.ifEmpty { store.t("agentReplyLabel") }, color = p.text2, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false)); if (pillMeta.isNotEmpty()) { Text(text = "\u00b7 $pillMeta", color = p.mute, fontSize = PebbleFont.caption, maxLines = 1, softWrap = false) } }
             AnimatedVisibility(visible = expanded) {
-                val clock = formatClockTime(msg.createdAt); val tps = formatTokenSpeed(msg.outputTokens, msg.durationMs)
-                val footerMeta = buildList { if (clock.isNotEmpty()) add(clock); if (tps.isNotEmpty()) add(store.t("msgTps", mapOf("tps" to tps))); if (store.showContextStatsInChatFor(botId)) { addAll(formatReplyContextMeta(store, msg)) }; val cost = msg.costUsd ?: 0.0; if (cost > 0.0) add(String.format(Locale.US, "$%.4f", cost)) }
+                val showCtxStats = store.showContextStatsInChatFor(botId)
+                val footerMeta = remember(msg.createdAt, msg.outputTokens, msg.durationMs, msg.contextTokens, msg.cacheHitRate, msg.coldReason, msg.costUsd, showCtxStats, store.langRevision) {
+                    val clock = formatClockTime(msg.createdAt); val tps = formatTokenSpeed(msg.outputTokens, msg.durationMs)
+                    buildList { if (clock.isNotEmpty()) add(clock); if (tps.isNotEmpty()) add(store.t("msgTps", mapOf("tps" to tps))); if (showCtxStats) { addAll(formatReplyContextMeta(store, msg)) }; val cost = msg.costUsd ?: 0.0; if (cost > 0.0) add(ai.pebble.android.data.formatCostUsd(cost)) }
+                }
                 Row(modifier = Modifier .fillMaxWidth() .height(IntrinsicSize.Min) .padding(start = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Box(modifier = Modifier .width(2.dp) .fillMaxHeight() .background(p.s2))
                     Column(modifier = Modifier .weight(1f) .padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { if (msgTools.isNotEmpty()) { Column(verticalArrangement = Arrangement.spacedBy(3.dp)) { msgTools.forEach { toolName -> Text(text = toolName, color = p.text2, fontSize = PebbleFont.caption, fontFamily = MonoFont, maxLines = 1, overflow = TextOverflow.Ellipsis) } } }; if (msg.body.isNotEmpty()) { androidx.compose.runtime.CompositionLocalProvider(LocalMarkdownMessageContext provides MarkdownMessageContext(role = msg.role, originHost = msg.originHost)) { MarkdownText(text = msg.body) } }; MediaGrid(store = store, media = msg.media.orEmpty(), onPreviewMedia = onPreviewMedia); if (footerMeta.isNotEmpty()) { Text(text = footerMeta.joinToString(" \u00b7 "), color = p.mute, fontSize = PebbleFont.caption) } }
@@ -208,19 +211,87 @@ internal fun localizedColdReason(t: (String, Map<String, Any>) -> String, raw: S
 }
 internal fun formatReplyContextMeta(store: PebbleStore, msg: ChatMessage): List<String> = formatReplyContextMeta(store::t, msg)
 internal fun formatReplyContextMeta(t: (String, Map<String, Any>) -> String, msg: ChatMessage): List<String> = buildList { val ctxTokens = msg.contextTokens ?: 0; if (ctxTokens > 0) { add(t("msgCtxTokens", mapOf("tokens" to formatCompactTokens(ctxTokens)))) }; val hitRate = msg.cacheHitRate; if (hitRate != null) { if (hitRate > 0.0) { add(t("msgCacheHit", mapOf("pct" to formatPercent(hitRate)))) } else { val coldLabel = t("msgCacheCold", emptyMap()); val reasonLabel = localizedColdReason(t, msg.coldReason); add(if (reasonLabel.isNotEmpty()) "$coldLabel \u00b7 $reasonLabel" else coldLabel) } } }
-private val inlineImageTokenRegex = Regex("""\[(?:Image|\u56fe\u7247)\s*#(\d+)]""", RegexOption.IGNORE_CASE)
-private val multiSpaceTabRegex = Regex("[ \t]{2,}"); internal fun insertImageTokensIntoDraft(draft: String, startIndex: Int, count: Int): String = insertImageTokensAtCursor(draft, draft.length, draft.length, startIndex, count).first
+private fun matchInlineImageTokenAt(s: String, start: Int): Long {
+    val n = s.length
+    if (start >= n || s[start] != '[') return -1L
+    var p = when {
+        start + 6 < n && s.regionMatches(start + 1, "image", 0, 5, ignoreCase = true) -> start + 6
+        start + 3 < n && s[start + 1] == '\u56fe' && s[start + 2] == '\u7247' -> start + 3
+        else -> return -1L
+    }
+    while (p < n && (s[p] == ' ' || s[p] == '\t' || s[p] == '\n' || s[p] == '\r' || s[p] == '\u000B' || s[p] == '\u000C')) p += 1
+    if (p >= n || s[p] != '#') return -1L
+    p += 1
+    val dStart = p
+    var num = 0L
+    while (p < n) {
+        val c = s[p]
+        if (c !in '0'..'9') break
+        num = num * 10L + (c.code - '0'.code)
+        if (num > Int.MAX_VALUE.toLong()) return -1L
+        p += 1
+    }
+    if (p == dStart || p >= n || s[p] != ']') return -1L
+    return ((p + 1).toLong() shl 32) or (num and 0xFFFFFFFFL)
+}
+internal fun insertImageTokensIntoDraft(draft: String, startIndex: Int, count: Int): String = insertImageTokensAtCursor(draft, draft.length, draft.length, startIndex, count).first
 internal fun insertImageTokensAtCursor(draft: String, selectionStart: Int, selectionEnd: Int, startIndex: Int, count: Int): Pair<String, Int> { if (count <= 0) return draft to selectionEnd.coerceIn(0, draft.length); val s = selectionStart.coerceIn(0, draft.length); val e = selectionEnd.coerceIn(s, draft.length); val before = draft.substring(0, s); val after = draft.substring(e); val tokens = (0 until count).joinToString(" ") { "[Image #${startIndex + it}]" }; val lead = if (before.isNotEmpty() && !before.last().isWhitespace()) " " else ""; val trail = if (after.isEmpty() || !after.first().isWhitespace()) " " else ""; val inserted = "$lead$tokens$trail"; val next = before + inserted + after; val nextCursor = before.length + inserted.length; return next to nextCursor }
 internal fun removeImageTokenFromDraft(draft: String, removedIndex: Int): String {
     if (draft.isEmpty() || removedIndex <= 0) return draft
-    var out = inlineImageTokenRegex.replace(draft) { mr -> val num = mr.groupValues[1].toIntOrNull() ?: return@replace mr.value
-        when {
-            num == removedIndex -> ""
-            num > removedIndex -> "[Image #${num - 1}]"
-            else -> mr.value
+    val n = draft.length
+    val sb = StringBuilder(n)
+    var i = 0
+    var spaceTabRun = 0
+    var singleSpaceTabChar = ' '
+    fun flushSpaceTabRun() {
+        if (spaceTabRun == 1) {
+            sb.append(singleSpaceTabChar)
+        } else if (spaceTabRun >= 2) {
+            sb.append(' ')
+        }
+        spaceTabRun = 0
+    }
+    fun appendChar(c: Char) {
+        if (c == ' ' || c == '\t') {
+            if (spaceTabRun == 0) singleSpaceTabChar = c
+            spaceTabRun += 1
+        } else {
+            flushSpaceTabRun()
+            sb.append(c)
         }
     }
-    out = out.replace(multiSpaceTabRegex, " "); return if (out.isBlank()) "" else out
+    while (i < n) {
+        val c = draft[i]
+        if (c == '[') {
+            val packed = matchInlineImageTokenAt(draft, i)
+            if (packed >= 0L) {
+                val tokEnd = (packed ushr 32).toInt()
+                val num = (packed and 0xFFFFFFFFL).toInt()
+                when {
+                    num == removedIndex -> {}
+                    num > removedIndex -> {
+                        flushSpaceTabRun()
+                        sb.append("[Image #").append(num - 1).append(']')
+                    }
+                    else -> {
+                        flushSpaceTabRun()
+                        sb.append(draft, i, tokEnd)
+                    }
+                }
+                i = tokEnd
+                continue
+            }
+        }
+        appendChar(c)
+        i += 1
+    }
+    flushSpaceTabRun()
+    if (sb.isEmpty()) return ""
+    var allBlank = true
+    for (k in 0 until sb.length) {
+        if (!sb[k].isWhitespace()) { allBlank = false; break }
+    }
+    return if (allBlank) "" else sb.toString()
 }
 @Composable internal fun UserImageThumbStrip(store: PebbleStore, images: List<MessageMedia>, alignEnd: Boolean, onPreviewMedia: (MessageMedia) -> Unit) {
     if (images.isEmpty()) return; val p = LocalPalette.current
@@ -237,15 +308,33 @@ internal fun removeImageTokenFromDraft(draft: String, removedIndex: Int): String
     val annotated = remember(text, images, linkColor, store.resolvedLang, store.langRevision) {
         buildAnnotatedString {
             val referenced = mutableSetOf<Int>(); var cursor = 0
-            for (mr in inlineImageTokenRegex.findAll(text)) { val idx = mr.groupValues[1].toIntOrNull() ?: continue; if (idx !in 1..images.size) continue; if (mr.range.first > cursor) { append(text.substring(cursor, mr.range.first)) }; val targetImg = images[idx - 1]; val label = store.t("inlineImageRef", mapOf("n" to idx)); withLink(LinkAnnotation.Clickable(tag = "img_$idx", styles = linkStyles, linkInteractionListener = { onPreviewMedia(targetImg) })) { append(label) }; referenced.add(idx); cursor = mr.range.last + 1 }
-            if (cursor < text.length) { append(text.substring(cursor)) }; val unreferenced = (1..images.size).filter { it !in referenced }
+            var scan = text.indexOf('[')
+            while (scan >= 0) {
+                val packed = matchInlineImageTokenAt(text, scan)
+                if (packed >= 0L) {
+                    val tokEnd = (packed ushr 32).toInt()
+                    val idx = (packed and 0xFFFFFFFFL).toInt()
+                    if (idx in 1..images.size) {
+                        if (scan > cursor) { append(text, cursor, scan) }
+                        val targetImg = images[idx - 1]
+                        val label = store.t("inlineImageRef", mapOf("n" to idx))
+                        withLink(LinkAnnotation.Clickable(tag = "img_$idx", styles = linkStyles, linkInteractionListener = { onPreviewMedia(targetImg) })) { append(label) }
+                        referenced.add(idx)
+                        cursor = tokEnd
+                    }
+                    scan = text.indexOf('[', tokEnd)
+                } else {
+                    scan = text.indexOf('[', scan + 1)
+                }
+            }
+            if (cursor < text.length) { append(text, cursor, text.length) }; val unreferenced = (1..images.size).filter { it !in referenced }
             if (unreferenced.isNotEmpty() && text.isNotBlank()) { if (!text.endsWith(" ") && !text.endsWith("\n")) { append(" ") }; unreferenced.forEachIndexed { pos, idx -> if (pos > 0) append(" "); val targetImg = images[idx - 1]; val label = store.t("inlineImageRef", mapOf("n" to idx)); withLink(LinkAnnotation.Clickable(tag = "img_$idx", styles = linkStyles, linkInteractionListener = { onPreviewMedia(targetImg) })) { append(label) } } }
         }
     }
     Text(text = annotated, color = p.text, fontSize = PebbleFont.body, lineHeight = PebbleFont.body * 1.45f)
 }
 @Composable internal fun MediaGrid(store: PebbleStore, media: List<MessageMedia>, onPreviewMedia: (MessageMedia) -> Unit, hideImages: Boolean = false) {
-    if (media.isEmpty()) return; val images = if (hideImages) emptyList() else media.filter { it.isImage }; val files = media.filterNot { it.isImage }
+    if (media.isEmpty()) return; val images = remember(media, hideImages) { if (hideImages) emptyList() else media.filter { it.isImage } }; val files = remember(media) { media.filterNot { it.isImage } }
     if (images.isNotEmpty()) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             images.chunked(2).forEach { row ->
@@ -274,14 +363,7 @@ private val authMediaCache = android.util.LruCache<String, ImageBitmap>(48)
 }
 @Composable private fun FileAttachmentRow(store: PebbleStore, file: MessageMedia) {
     val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); var loading by remember { mutableStateOf(false) }; var errMsg by remember { mutableStateOf("") }; val displayName = file.name?.trim()?.takeIf { it.isNotEmpty() } ?: file.id
-    val sizeLabel = remember(file.size) {
-        val bytes = file.size ?: 0L
-        when {
-            bytes <= 0L -> ""; bytes < 1024L -> "$bytes B"
-            bytes < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
-            else -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
-        }
-    }
+    val sizeLabel = remember(file.size) { ai.pebble.android.data.formatByteSize(file.size ?: 0L, includeGb = false) }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.s1)

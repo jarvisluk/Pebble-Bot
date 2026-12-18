@@ -20,7 +20,49 @@ enum class TableAlign {
     @Immutable data class Para(val text: String) : MarkdownBlock
 }
 object MarkdownParser {
-    private val detailsOpenRegex = Regex("^<details(\\s+open)?\\s*>", RegexOption.IGNORE_CASE); private val detailsCloseRegex = Regex("</details>", RegexOption.IGNORE_CASE); private val summaryRegex = Regex("<summary>([\\s\\S]*?)</summary>", RegexOption.IGNORE_CASE); private val unsafeBlockHtmlRegex = Regex("<(script|style|iframe|object|embed)\\b[^>]*>[\\s\\S]*?</\\1>|<\\/?(?:script|style|iframe|object|embed)\\b[^>]*>", RegexOption.IGNORE_CASE); private const val PARSE_CACHE_MAX = 256; private val parseCache = object : LinkedHashMap<String, List<MarkdownBlock>>(PARSE_CACHE_MAX, 0.75f, true) { override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MarkdownBlock>>?): Boolean = size > PARSE_CACHE_MAX }
+    private val unsafeBlockHtmlRegex = Regex("<(script|style|iframe|object|embed)\\b[^>]*>[\\s\\S]*?</\\1>|<\\/?(?:script|style|iframe|object|embed)\\b[^>]*>", RegexOption.IGNORE_CASE); private const val PARSE_CACHE_MAX = 256; private val parseCache = object : LinkedHashMap<String, List<MarkdownBlock>>(PARSE_CACHE_MAX, 0.75f, true) { override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MarkdownBlock>>?): Boolean = size > PARSE_CACHE_MAX }
+    private fun isMdRegexWs(c: Char): Boolean = c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000B' || c == '\u000C'
+    internal fun matchDetailsOpenEnd(s: String, start: Int, end: Int): Int {
+        if (end - start < 9 || !s.regionMatches(start, "<details", 0, 8, ignoreCase = true)) return -1
+        var p = start + 8
+        val ws1Start = p
+        while (p < end && isMdRegexWs(s[p])) p += 1
+        if (p > ws1Start && p + 4 <= end && s.regionMatches(p, "open", 0, 4, ignoreCase = true)) {
+            p += 4
+            while (p < end && isMdRegexWs(s[p])) p += 1
+        }
+        return if (p < end && s[p] == '>') p + 1 else -1
+    }
+    internal fun hasDetailsOpenAttr(s: String, start: Int, openEnd: Int): Boolean {
+        for (k in start + 8 until openEnd - 1) {
+            val c = s[k]
+            if (c == 'o' || c == 'O') return true
+        }
+        return false
+    }
+    internal fun indexOfTagIgnoreCase(s: String, needle: String, start: Int, end: Int): Int {
+        val nLen = needle.length
+        if (end - start < nLen) return -1
+        val limit = end - nLen
+        val c0 = needle[0]
+        var i = start
+        while (i <= limit) {
+            if (s[i] == c0 && s.regionMatches(i, needle, 0, nLen, ignoreCase = true)) return i
+            i += 1
+        }
+        return -1
+    }
+    internal fun lastIndexOfTagIgnoreCase(s: String, needle: String, start: Int, end: Int): Int {
+        val nLen = needle.length
+        if (end - start < nLen) return -1
+        val c0 = needle[0]
+        var i = end - nLen
+        while (i >= start) {
+            if (s[i] == c0 && s.regionMatches(i, needle, 0, nLen, ignoreCase = true)) return i
+            i -= 1
+        }
+        return -1
+    }
     private data class StreamParseEntry(val prefix: String, val blocks: List<MarkdownBlock>, val lastChar: Char)
     private const val STREAM_CACHE_MAX = 16; private val streamCache = ArrayList<StreamParseEntry>(STREAM_CACHE_MAX)
     private fun isWordChar(ch: Char): Boolean = (ch in 'a'..'z') || (ch in 'A'..'Z') || (ch in '0'..'9') || ch == '_'
@@ -67,7 +109,7 @@ object MarkdownParser {
             } else if (mathCloseDelim != null) {
                 if (endsWithRange(cleaned, s, e, mathCloseDelim)) { mathCloseDelim = null }
             } else if (inDetails) {
-                if (s < e && hasCharInRange(cleaned, s, e, '<') && detailsCloseRegex.containsMatchIn(cleaned.substring(s, e))) { inDetails = false }
+                if (s < e && indexOfTagIgnoreCase(cleaned, "</details>", s, e) >= 0) { inDetails = false }
             } else if (s == e) {
                 safeSplit = nextPos
             } else {
@@ -79,8 +121,7 @@ object MarkdownParser {
                     val closeDelim = if (c0 == '$') "$$" else "\\]"
                     if (!(e - s > 4 && endsWithRange(cleaned, s, e, closeDelim))) { mathCloseDelim = closeDelim }
                 } else if (c0 == '<') {
-                    val trimmed = cleaned.substring(s, e)
-                    if (detailsOpenRegex.find(trimmed) != null && !detailsCloseRegex.containsMatchIn(trimmed)) { inDetails = true }
+                    if (matchDetailsOpenEnd(cleaned, s, e) >= 0 && indexOfTagIgnoreCase(cleaned, "</details>", s, e) < 0) { inDetails = true }
                 }
             }
             pos = nextPos
@@ -209,16 +250,15 @@ object MarkdownParser {
                 continue
             }
             if (c0 == '<') {
-                val t = cleaned.substring(ts, te)
-                val dm = detailsOpenRegex.find(t)
-                if (dm != null) {
+                val openEnd = matchDetailsOpenEnd(cleaned, ts, te)
+                if (openEnd >= 0) {
                     var closeLineEnd = -1
                     var closeNextPos = -1
                     var scan = pos
                     while (scan < n) {
                         val se = nextLineEnd(scan)
                         val sNext = if (se < n) se + 1 else n
-                        if (cleaned.substring(scan, se).contains("</details>", ignoreCase = true)) {
+                        if (indexOfTagIgnoreCase(cleaned, "</details>", scan, se) >= 0) {
                             closeLineEnd = se
                             closeNextPos = sNext
                             break
@@ -227,8 +267,8 @@ object MarkdownParser {
                     }
                     if (closeLineEnd >= 0) {
                         flushPara(); flushList()
-                        val isOpen = dm.value.contains("open", ignoreCase = true)
-                        val afterOpen = t.substring(dm.range.last + 1)
+                        val isOpen = hasDetailsOpenAttr(cleaned, ts, openEnd)
+                        val afterOpen = if (openEnd < te) cleaned.substring(openEnd, te) else ""
                         var rawBlock = if (closeLineEnd == lineEnd) {
                             afterOpen
                         } else if (afterOpen.isNotEmpty()) {
@@ -236,16 +276,19 @@ object MarkdownParser {
                         } else {
                             cleaned.substring(nextPos, closeLineEnd)
                         }
-                        val closeMatches = detailsCloseRegex.findAll(rawBlock).toList()
-                        if (closeMatches.isNotEmpty()) { rawBlock = rawBlock.substring(0, closeMatches.last().range.first) }
+                        val lastClose = lastIndexOfTagIgnoreCase(rawBlock, "</details>", 0, rawBlock.length)
+                        if (lastClose >= 0) { rawBlock = rawBlock.substring(0, lastClose) }
                         rawBlock = rawBlock.trim()
                         var summary = L.t("mdDetails")
                         var bodyText = rawBlock
-                        val sm = summaryRegex.find(rawBlock)
-                        if (sm != null) {
-                            val inner = sm.groupValues[1].trim()
-                            if (inner.isNotEmpty()) summary = inner
-                            bodyText = (rawBlock.substring(0, sm.range.first) + rawBlock.substring(sm.range.last + 1)).trim()
+                        val sumOpen = indexOfTagIgnoreCase(rawBlock, "<summary>", 0, rawBlock.length)
+                        if (sumOpen >= 0) {
+                            val sumClose = indexOfTagIgnoreCase(rawBlock, "</summary>", sumOpen + 9, rawBlock.length)
+                            if (sumClose >= 0) {
+                                val inner = rawBlock.substring(sumOpen + 9, sumClose).trim()
+                                if (inner.isNotEmpty()) summary = inner
+                                bodyText = (rawBlock.substring(0, sumOpen) + rawBlock.substring(sumClose + 10)).trim()
+                            }
                         }
                         val innerBlocks = if (bodyText.isEmpty()) emptyList() else parse(bodyText, useCache = useCache)
                         out.add(MarkdownBlock.Details(summary, isOpen, innerBlocks))

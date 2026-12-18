@@ -194,7 +194,7 @@ internal fun RoutinesBlock(store: PebbleStore, botId: String, onCreate: () -> Un
                     "webhook" -> store.t("rtTriggerWebhook")
                     else -> store.t("rtTriggerSchedule")
                 }
-                val stamp = formatStamp(run.startedAt ?: run.finishedAt); val dur = formatDurationMs(run.durationMs); val cost = run.costUsd?.takeIf { it > 0 }?.let { String.format(Locale.US, "$%.4f", it) }; val meta = listOfNotNull(trigText, harnessDisplayLabel(run.harness, store).takeIf { it.isNotEmpty() }, run.model?.takeIf { it.isNotEmpty() }, dur.ifEmpty { null }, cost, stamp.ifEmpty { null }).joinToString(" · "); val outText = run.output?.trim().orEmpty(); val errTextStr = run.error?.trim().orEmpty(); val canOpenTask = onSelectTask != null && run.id.startsWith("tsk_")
+                val stamp = formatStamp(run.startedAt ?: run.finishedAt); val dur = formatDurationMs(run.durationMs); val cost = run.costUsd?.takeIf { it > 0 }?.let { ai.pebble.android.data.formatCostUsd(it) }; val meta = listOfNotNull(trigText, harnessDisplayLabel(run.harness, store).takeIf { it.isNotEmpty() }, run.model?.takeIf { it.isNotEmpty() }, dur.ifEmpty { null }, cost, stamp.ifEmpty { null }).joinToString(" · "); val outText = run.output?.trim().orEmpty(); val errTextStr = run.error?.trim().orEmpty(); val canOpenTask = onSelectTask != null && run.id.startsWith("tsk_")
                 SectionCard {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Unit;
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { Unit;

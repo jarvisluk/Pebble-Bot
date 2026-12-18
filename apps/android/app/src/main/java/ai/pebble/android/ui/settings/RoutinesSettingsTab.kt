@@ -8,8 +8,8 @@ import androidx.compose.ui.draw.clip; import androidx.compose.ui.platform.LocalC
 internal enum class RoutineStatusFilter { ALL, ENABLED, ERROR, DISABLED }
 private data class RoutineEditTarget(val botId: String, val routine: RoutineItem?, val allowBotSelection: Boolean)
 private data class RoutineHistoryTarget(val botId: String, val routine: RoutineItem)
-internal data class BotRoutineEntry(val botId: String, val botName: String, val routine: RoutineItem)
-internal data class BotRoutineGroup(val botId: String, val botName: String, val botIndex: Int, val avatar: String?, val color: String?, val items: List<RoutineItem>)
+@androidx.compose.runtime.Immutable internal data class BotRoutineEntry(val botId: String, val botName: String, val routine: RoutineItem)
+@androidx.compose.runtime.Immutable internal data class BotRoutineGroup(val botId: String, val botName: String, val botIndex: Int, val avatar: String?, val color: String?, val items: List<RoutineItem>)
 internal fun isRoutineFailing(rt: RoutineItem): Boolean = rt.enabled != false && rt.isErrorActive
 internal fun collectRoutineEntries(bots: List<BotStatus>, routines: Map<String, List<RoutineItem>>): List<BotRoutineEntry> = buildList {
     val seenBots = HashSet<String>(bots.size * 2)
@@ -211,20 +211,26 @@ fun RoutinesSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (Stri
             SectionCard {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Unit;
                     group.items.forEachIndexed { idx, rt -> if (idx > 0) CardDivider()
-                        val running = rt.running == true; val trig = formatRoutineTrigger(rt, store::t); val hasWatch = !rt.watchCommand?.trim().isNullOrEmpty(); val watchExit = rt.watchState?.lastExitCode ?: 0; val nextStamp = if (rt.enabled == true) formatShortTime(rt.nextRunAt) else ""; val lastRunStamp = formatShortTime(rt.lastRun?.finishedAt ?: rt.lastRun?.startedAt)
-                        val timeSummary = when {
-                            nextStamp.isNotEmpty() -> store.t("rtNextAt", mapOf("time" to nextStamp))
-                            lastRunStamp.isNotEmpty() -> store.t("rtLastRun", mapOf("time" to lastRunStamp))
-                            else -> ""
+                        val running = rt.running == true; val hasWatch = !rt.watchCommand?.trim().isNullOrEmpty(); val watchExit = rt.watchState?.lastExitCode ?: 0
+                        val meta = remember(rt, store.clusterStatus, store.langRevision) {
+                            val trig = formatRoutineTrigger(rt, store::t)
+                            val nextStamp = if (rt.enabled == true) formatShortTime(rt.nextRunAt) else ""
+                            val lastRunStamp = formatShortTime(rt.lastRun?.finishedAt ?: rt.lastRun?.startedAt)
+                            val timeSummary = when {
+                                nextStamp.isNotEmpty() -> store.t("rtNextAt", mapOf("time" to nextStamp))
+                                lastRunStamp.isNotEmpty() -> store.t("rtLastRun", mapOf("time" to lastRunStamp))
+                                else -> ""
+                            }
+                            val targetDeviceLabel = formatRoutineTargetDeviceLabel(rt.targetDevice, store)
+                            val workloadLabel = when {
+                                rt.activeWorkload?.state == "active" -> store.t("rtWorkloadActiveOn", mapOf("host" to rt.activeWorkload.displayHost))
+                                !rt.workloadKey.isNullOrBlank() -> "#${rt.workloadKey.trim()}"
+                                else -> null
+                            }
+                            val envLabel = rt.envRefs?.takeIf { it.isNotEmpty() }?.let { store.t("envRefsCount", mapOf("n" to it.size)) }
+                            listOfNotNull(trig.ifEmpty { null }, workloadLabel, targetDeviceLabel, envLabel, timeSummary.ifEmpty { null }).joinToString(" · ")
                         }
-                        val targetDeviceLabel = formatRoutineTargetDeviceLabel(rt.targetDevice, store)
-                        val workloadLabel = when {
-                            rt.activeWorkload?.state == "active" -> store.t("rtWorkloadActiveOn", mapOf("host" to rt.activeWorkload.displayHost))
-                            !rt.workloadKey.isNullOrBlank() -> "#${rt.workloadKey.trim()}"
-                            else -> null
-                        }
-                        val envLabel = rt.envRefs?.takeIf { it.isNotEmpty() }?.let { store.t("envRefsCount", mapOf("n" to it.size)) }
-                        val meta = listOfNotNull(trig.ifEmpty { null }, workloadLabel, targetDeviceLabel, envLabel, timeSummary.ifEmpty { null }).joinToString(" · "); val lastErr = rt.lastRun?.error?.trim().orEmpty(); val watchErr = if (hasWatch && watchExit != 0) store.t("rtWatchFailed", mapOf("code" to watchExit)) else ""; val errLine = lastErr.ifEmpty { watchErr }; val isActiveErr = !running && rt.isErrorActive; val isAckedErr = !running && rt.isErrorAcked; val latestTaskId = rt.latestTaskId
+                        val lastErr = rt.lastRun?.error?.trim().orEmpty(); val watchErr = if (hasWatch && watchExit != 0) store.t("rtWatchFailed", mapOf("code" to watchExit)) else ""; val errLine = lastErr.ifEmpty { watchErr }; val isActiveErr = !running && rt.isErrorActive; val isAckedErr = !running && rt.isErrorAcked; val latestTaskId = rt.latestTaskId
                         val statusDisplay = when {
                             running -> Triple(store.t("rtStatusRunning"), p.sageInk, true); isActiveErr -> Triple(store.t("rtStatusError"), p.danger, true); isAckedErr -> Triple(store.t("rtErrorAcked"), p.mute, false); rt.enabled != true -> Triple(store.t("rtDisabled"), p.mute, false); rt.lastRun?.status == "ok" -> Triple(store.t("rtStatusOk"), p.sageInk, true)
                             rt.lastRun?.status == "silent" -> Triple(store.t("rtStatusSilent"), p.mute, false)

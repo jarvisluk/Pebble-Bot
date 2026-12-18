@@ -1,7 +1,31 @@
 package ai.pebble.android.ui.chat
 import ai.pebble.android.i18n.L; import ai.pebble.android.ui.theme.PebbleFont; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.text.AnnotatedString; import androidx.compose.ui.text.LinkAnnotation; import androidx.compose.ui.text.SpanStyle; import androidx.compose.ui.text.TextLinkStyles; import androidx.compose.ui.text.buildAnnotatedString; import androidx.compose.ui.text.font.FontStyle; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.BaselineShift; import androidx.compose.ui.text.style.TextDecoration; import androidx.compose.ui.text.withLink; import androidx.compose.ui.text.withStyle; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebblePalette
-private val safeAnchorRegex = Regex("<a\\s+[^>]*href\\s*=\\s*(?:\"([^\">]+)\"|'([^'>]+)')[^>]*>([\\s\\S]*?)</a>", RegexOption.IGNORE_CASE)
 private fun isInlineRegexWs(c: Char): Boolean = c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000B' || c == '\u000C'
+internal fun extractSafeAnchorHref(s: String, start: Int, gtIdx: Int): String? {
+    var p = start + 2
+    if (p >= gtIdx || !isInlineRegexWs(s[p])) return null
+    while (p < gtIdx && isInlineRegexWs(s[p])) p += 1
+    while (p + 4 < gtIdx) {
+        if (s.regionMatches(p, "href", 0, 4, ignoreCase = true)) {
+            var q = p + 4
+            while (q < gtIdx && isInlineRegexWs(s[q])) q += 1
+            if (q < gtIdx && s[q] == '=') {
+                q += 1
+                while (q < gtIdx && isInlineRegexWs(s[q])) q += 1
+                if (q < gtIdx && (s[q] == '"' || s[q] == '\'')) {
+                    val quote = s[q]
+                    val valStart = q + 1
+                    val valEnd = s.indexOf(quote, valStart)
+                    if (valEnd in (valStart + 1) until gtIdx) {
+                        return s.substring(valStart, valEnd).trim()
+                    }
+                }
+            }
+        }
+        p += 1
+    }
+    return null
+}
 private fun matchSafeInlineTagName(s: String, start: Int, end: Int): String? = when (end - start) {
     1 -> when {
         s.regionMatches(start, "b", 0, 1, ignoreCase = true) -> "b"
@@ -26,7 +50,7 @@ private fun matchSafeInlineTagName(s: String, start: Int, end: Int): String? = w
     6 -> if (s.regionMatches(start, "strong", 0, 6, ignoreCase = true)) "strong" else null
     else -> null
 }
-private fun findClosingInlineTag(s: String, from: Int, end: Int, tag: String): Int {
+internal fun findClosingInlineTag(s: String, from: Int, end: Int, tag: String): Int {
     val tLen = tag.length
     val closeLen = tLen + 3
     var pos = from
@@ -333,21 +357,22 @@ private fun AnnotatedString.Builder.appendInlineMarkdown(
                     if (c1Lower == 'b' && (cleaned[i + 2] == 'r' || cleaned[i + 2] == 'R')) {
                         if (matchBrTagEnd(cleaned, i, gtIdx)) { plainBuf.append('\n'); i = gtIdx + 1; continue }
                     }
-                    if (c1Lower == 'a' && cleaned[i + 2].isWhitespace()) {
-                        val anc = safeAnchorRegex.matchAt(cleaned, i)
-                        if (anc != null && anc.range.last < end) {
-                            val href = (anc.groupValues[1].ifEmpty { anc.groupValues[2] }).trim()
-                            val inner = anc.groupValues[3]
-                            flushPlain()
-                            if (isSafeUrl(href)) {
-                                withLink(LinkAnnotation.Url(url = href, styles = mediumLinkStyles())) {
-                                    appendInlineMarkdown(inner, 0, inner.length, p, p.accent, depth + 1)
+                    if (c1Lower == 'a' && isInlineRegexWs(cleaned[i + 2])) {
+                        val href = extractSafeAnchorHref(cleaned, i, gtIdx)
+                        if (href != null) {
+                            val closeLt = findClosingInlineTag(cleaned, gtIdx + 1, end, "a")
+                            if (closeLt >= 0) {
+                                flushPlain()
+                                if (isSafeUrl(href)) {
+                                    withLink(LinkAnnotation.Url(url = href, styles = mediumLinkStyles())) {
+                                        appendInlineMarkdown(cleaned, gtIdx + 1, closeLt, p, p.accent, depth + 1)
+                                    }
+                                } else {
+                                    appendInlineMarkdown(cleaned, gtIdx + 1, closeLt, p, baseColor, depth + 1)
                                 }
-                            } else {
-                                appendInlineMarkdown(inner, 0, inner.length, p, baseColor, depth + 1)
+                                i = closeLt + 4
+                                continue
                             }
-                            i += anc.value.length
-                            continue
                         }
                     }
                     if (c1Lower == 's' || c1Lower == 'u' || c1Lower == 'd' || c1Lower == 'b' || c1Lower == 'i' || c1Lower == 'e' || c1Lower == 'c' || c1Lower == 'k' || c1Lower == 'm') {

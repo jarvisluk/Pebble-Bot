@@ -309,8 +309,33 @@ internal fun parseIsoInstantFast(s: String): Instant? {
     return Instant.ofEpochSecond(epochSec, nano.toLong())
 }
 fun parseIsoInstant(s: String?): Instant? { if (s.isNullOrBlank()) return null; synchronized(isoInstantCache) { isoInstantCache[s]?.let { return it } }; val parsed = parseIsoInstantFast(s) ?: runCatching { Instant.parse(s) }.getOrNull() ?: return null; synchronized(isoInstantCache) { isoInstantCache[s] = parsed }; return parsed }
-private val hhmmEnFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US); private val hhmmZhFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.CHINA); private val previewCodeRegex = Regex("```[\\s\\S]*?```"); private val previewLinkRegex = Regex("\\[([^\\]]+)\\]\\((?:<[^>\\n]+>|[^)\\s]+(?:\\s+\"[^\"]*\")?)\\)"); private val previewMdRegex = Regex("[#>*`_\\[\\]]"); private val previewWsRegex = Regex("\\s+")
-private fun formatHhMm(instant: Instant, zone: ZoneId = ZoneId.systemDefault()): String { val zdt = instant.atZone(zone); val fmt = if (L.lang == "en") hhmmEnFormatter else hhmmZhFormatter; return fmt.format(zdt) }
+private fun formatHhMm(instant: Instant, zone: ZoneId = ZoneId.systemDefault()): String {
+    val zdt = instant.atZone(zone)
+    val h = zdt.hour
+    val m = zdt.minute
+    if (L.lang == "en") {
+        val am = h < 12
+        val h12 = when {
+            h == 0 -> 12
+            h > 12 -> h - 12
+            else -> h
+        }
+        return buildString(8) {
+            append(h12)
+            append(':')
+            if (m < 10) append('0')
+            append(m)
+            append(if (am) " AM" else " PM")
+        }
+    }
+    return buildString(5) {
+        if (h < 10) append('0')
+        append(h)
+        append(':')
+        if (m < 10) append('0')
+        append(m)
+    }
+}
 private data class CachedDayClock(val sampleWallMs: Long, val zone: ZoneId, val today: LocalDate, val epochDay: Long)
 @Volatile private var cachedDayClock: CachedDayClock? = null
 private fun currentDayClock(): CachedDayClock {
@@ -438,6 +463,132 @@ private fun formatTenths(value: Double, suffix: String = "", trimPointZero: Bool
         if (suffix.isNotEmpty()) append(suffix)
     }
 }
+fun formatCostUsd(cost: Double): String {
+    if (!cost.isFinite() || kotlin.math.abs(cost) >= 1e14) {
+        return String.format(Locale.US, "$%.4f", cost)
+    }
+    val neg = cost < 0.0
+    val absVal = if (neg) -cost else cost
+    val scaled = kotlin.math.floor(absVal * 10_000.0 + 0.5).toLong()
+    val whole = scaled / 10_000L
+    val frac = (scaled % 10_000L).toInt()
+    return buildString(12) {
+        append('$')
+        if (neg && scaled != 0L) append('-')
+        append(whole)
+        append('.')
+        append(((frac / 1000) % 10 + '0'.code).toChar())
+        append(((frac / 100) % 10 + '0'.code).toChar())
+        append(((frac / 10) % 10 + '0'.code).toChar())
+        append((frac % 10 + '0'.code).toChar())
+    }
+}
+fun formatByteSize(bytes: Long, includeGb: Boolean = false): String = when {
+    bytes <= 0L -> ""
+    bytes < 1024L -> "$bytes B"
+    bytes < 1024L * 1024L -> formatTenths(bytes / 1024.0, suffix = " KB")
+    !includeGb || bytes < 1024L * 1024L * 1024L -> formatTenths(bytes / (1024.0 * 1024.0), suffix = " MB")
+    else -> formatTenths(bytes / (1024.0 * 1024.0 * 1024.0), suffix = " GB")
+}
+private fun isPreviewRegexWs(c: Char): Boolean = c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000B' || c == '\u000C'
+private fun matchPreviewLinkCloseParen(s: String, start: Int, n: Int): Int {
+    if (start >= n) return -1
+    if (s[start] == '<') {
+        var q = start + 1
+        while (q < n && s[q] != '>' && s[q] != '\n') q += 1
+        return if (q > start + 1 && q + 1 < n && s[q] == '>' && s[q + 1] == ')') q + 1 else -1
+    }
+    if (s[start] == ')' || isPreviewRegexWs(s[start])) return -1
+    var q = start
+    while (q < n && s[q] != ')' && !isPreviewRegexWs(s[q])) q += 1
+    if (q < n && s[q] == ')') return q
+    if (q < n && isPreviewRegexWs(s[q])) {
+        while (q < n && isPreviewRegexWs(s[q])) q += 1
+        if (q < n && s[q] == '"') {
+            q += 1
+            while (q < n && s[q] != '"') q += 1
+            if (q + 1 < n && s[q] == '"' && s[q + 1] == ')') return q + 1
+        }
+    }
+    return -1
+}
+internal fun plainPreviewFast(s: String, codeTag: String): String {
+    val n = s.length
+    if (n == 0) return ""
+    val hasCode = s.contains("```")
+    val hasLink = s.contains("](")
+    if (!hasCode && !hasLink) return stripMdAndCollapseWhitespace(s)
+    val sb = StringBuilder(n.coerceAtMost(256))
+    var pendingSpace = false
+    fun appendStrippedRange(src: String, start: Int, end: Int) {
+        var j = start
+        while (j < end) {
+            val c = src[j]
+            if (c == '#' || c == '>' || c == '*' || c == '`' || c == '_' || c == '[' || c == ']') {
+                j += 1
+                continue
+            }
+            if (c.isWhitespace()) {
+                if (sb.isNotEmpty()) pendingSpace = true
+            } else {
+                if (pendingSpace) {
+                    sb.append(' ')
+                    pendingSpace = false
+                }
+                sb.append(c)
+            }
+            j += 1
+        }
+    }
+    var i = 0
+    while (i < n) {
+        val c = s[i]
+        if (hasCode && c == '`' && i + 2 < n && s[i + 1] == '`' && s[i + 2] == '`') {
+            val close = s.indexOf("```", i + 3)
+            if (close >= 0) {
+                appendStrippedRange(codeTag, 0, codeTag.length)
+                i = close + 3
+                continue
+            }
+        }
+        if (hasLink && c == '[') {
+            val closeB = s.indexOf(']', i + 1)
+            if (closeB > i + 1 && closeB + 2 < n && s[closeB + 1] == '(') {
+                val closeP = matchPreviewLinkCloseParen(s, closeB + 2, n)
+                if (closeP >= 0) {
+                    var hasFenceInside = false
+                    if (hasCode) {
+                        val f = s.indexOf("```", i + 1)
+                        if (f >= 0 && f + 2 < closeB) hasFenceInside = true
+                    }
+                    if (!hasFenceInside) {
+                        appendStrippedRange(s, i + 1, closeB)
+                        i = closeP + 1
+                        continue
+                    }
+                }
+            }
+        }
+        if (c == '#' || c == '>' || c == '*' || c == '`' || c == '_' || c == '[' || c == ']') {
+            i += 1
+            continue
+        }
+        if (c.isWhitespace()) {
+            if (sb.isNotEmpty()) pendingSpace = true
+        } else {
+            if (pendingSpace) {
+                sb.append(' ')
+                pendingSpace = false
+            }
+            sb.append(c)
+        }
+        i += 1
+    }
+    if (sb.isEmpty()) return ""
+    val first = sb[0]
+    val last = sb[sb.length - 1]
+    return if (first.isWhitespace() || last.isWhitespace()) sb.toString().trim() else sb.toString()
+}
 fun plainPreview(s: String): String {
     if (s.isEmpty()) return ""
     val hasCode = s.contains("```")
@@ -445,9 +596,7 @@ fun plainPreview(s: String): String {
     if (!hasCode && !hasLink) return stripMdAndCollapseWhitespace(s)
     val cacheKey = if (s.length <= 4096) "${L.lang}|$s" else null
     if (cacheKey != null) { synchronized(plainPreviewCache) { plainPreviewCache[cacheKey]?.let { return it } } }
-    var out = if (hasCode) s.replace(previewCodeRegex, L.t("codeTag")) else s
-    if (hasLink) out = out.replace(previewLinkRegex, "$1")
-    val trimmed = stripMdAndCollapseWhitespace(out)
+    val trimmed = plainPreviewFast(s, L.t("codeTag"))
     if (cacheKey != null) { synchronized(plainPreviewCache) { plainPreviewCache[cacheKey] = trimmed } }
     return trimmed
 }
@@ -483,7 +632,7 @@ fun ContextRotationRecord.effectiveNewContextTokens(): Int = if (actualFirstTurn
 fun ContextRotationRecord.effectiveSavedTokens(): Int { if (actualFirstTurnContextTokens <= 0) return 0; if (savedTokens != 0) return savedTokens; return if (prevContextTokens > 0) prevContextTokens - actualFirstTurnContextTokens else 0 }
 const val DEFAULT_CONTEXT_WINDOW_TOKENS = 400_000; const val MIN_CONTEXT_WINDOW_TOKENS = 16_000; const val MAX_CONTEXT_WINDOW_TOKENS = 4_000_000; const val DEFAULT_AUTO_COMPACT_THRESHOLD_PCT = 75; const val MIN_AUTO_COMPACT_THRESHOLD_PCT = 50; const val MAX_AUTO_COMPACT_THRESHOLD_PCT = 95
 enum class ContextFillLevel { NORMAL, WARN, HIGH }
-data class ContextFillState(val usedTokens: Int, val windowTokens: Int, val pct: Int, val fillRatio: Float, val level: ContextFillLevel)
+@androidx.compose.runtime.Immutable data class ContextFillState(val usedTokens: Int, val windowTokens: Int, val pct: Int, val fillRatio: Float, val level: ContextFillLevel)
 fun computeContextFillState(session: SessionRecord?, fallbackWindowTokens: Int = DEFAULT_CONTEXT_WINDOW_TOKENS): ContextFillState? {
     val used = session?.lastContextTokens ?: 0; if (used <= 0) return null; val window = session?.contextWindowTokens?.takeIf { it > 0 } ?: fallbackWindowTokens.takeIf { it > 0 } ?: DEFAULT_CONTEXT_WINDOW_TOKENS; val pct = ((used.toDouble() / window.toDouble()) * 100.0).roundToInt(); val fillRatio = (used.toFloat() / window.toFloat()).coerceIn(0f, 1f)
     val level = when {
@@ -493,7 +642,7 @@ fun computeContextFillState(session: SessionRecord?, fallbackWindowTokens: Int =
     }
     return ContextFillState(usedTokens = used, windowTokens = window, pct = pct, fillRatio = fillRatio, level = level)
 }
-data class ContextThermalInfo(val contextTokens: Int, val isHot: Boolean, val idleSec: Long, val ttlSec: Int)
+@androidx.compose.runtime.Immutable data class ContextThermalInfo(val contextTokens: Int, val isHot: Boolean, val idleSec: Long, val ttlSec: Int)
 fun computeContextThermal(session: SessionRecord?, fallbackTtlSec: Int = 300, now: Instant = Instant.now()): ContextThermalInfo? { val ctxTokens = session?.lastContextTokens ?: 0; if (ctxTokens <= 0) return null; val ttl = (session?.effectiveTtlSec?.takeIf { it > 0 } ?: fallbackTtlSec).coerceAtLeast(1); val touchAt = parseIsoInstant(session?.lastCacheTouchAt); val idleSec = if (touchAt != null) { Duration.between(touchAt, now).seconds.coerceAtLeast(0L) } else { Long.MAX_VALUE }; val isHot = touchAt != null && idleSec < ttl.toLong(); return ContextThermalInfo(contextTokens = ctxTokens, isHot = isHot, idleSec = idleSec, ttlSec = ttl) }
 fun localizedRotationReason(t: (String) -> String, reason: String): String {
     val clean = reason.trim().lowercase(Locale.US)

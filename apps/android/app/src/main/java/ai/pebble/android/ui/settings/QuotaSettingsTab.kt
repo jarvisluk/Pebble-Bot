@@ -176,7 +176,7 @@ fun QuotaSettingsTab(
         machines.forEach { m ->
             val ts = byNode[m.peerId]?.fetchedAt
             if (!ts.isNullOrBlank()) {
-                val inst = runCatching { Instant.parse(ts) }.getOrNull()
+                val inst = ai.pebble.android.data.parseIsoInstant(ts)
                 if (inst != null && (bestInst == null || inst.isAfter(bestInst))) {
                     bestInst = inst
                     bestRaw = ts

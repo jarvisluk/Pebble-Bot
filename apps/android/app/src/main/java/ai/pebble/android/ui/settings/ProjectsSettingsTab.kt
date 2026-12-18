@@ -3,7 +3,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.Spacer; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.height; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.foundation.layout.width; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.FilledTonalButton; import androidx.compose.material3.Icon; import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.graphics.Color; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextAlign; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import ai.pebble.android.data.NodeInfo; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.ProjectMount; import ai.pebble.android.data.ProjectStatus; import ai.pebble.android.data.ProjectSyncResult; import ai.pebble.android.data.ProjectView; import ai.pebble.android.data.SyncProjectRequest; import ai.pebble.android.data.formatStamp; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.LoadingContent; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebblePalette; import ai.pebble.android.ui.theme.SectionCard
 import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.StatusIndicator; import ai.pebble.android.ui.theme.TagPill; import kotlinx.coroutines.CancellationException; import kotlinx.coroutines.async; import kotlinx.coroutines.coroutineScope; import kotlinx.coroutines.launch; import java.util.Locale
-data class ProjectRefOption(val fullRef: String, val label: String, val shortSha: String)
+@androidx.compose.runtime.Immutable data class ProjectRefOption(val fullRef: String, val label: String, val shortSha: String)
 enum class ProjectCreateMode {
     LOCAL,
     REMOTE,
@@ -95,7 +95,15 @@ fun ProjectsSettingsTab(store: PebbleStore, onError: (String) -> Unit, onSaved: 
     }
 }
 @Composable private fun ProjectListRow(store: PebbleStore, view: ProjectView, mirror: ProjectStatus?, busy: Boolean, onOpenDetail: () -> Unit, onSyncNow: () -> Unit) {
-    val p = LocalPalette.current; val cfg = view.config; val status = resolveProjectSummaryStatus(view, mirror, busy); val (_, statusFg) = projectStatusColors(status, p); val hasDirty = view.mounts.any { it.dirty }; val lastSyncIso = latestProjectSyncIso(view, mirror); val lastSyncText = if (lastSyncIso.isNotBlank()) { val stamp = formatStamp(lastSyncIso).ifBlank { lastSyncIso }; store.t("projectLastSynced", mapOf("time" to stamp)) } else { store.t("projectNeverSynced") }; val mountsText = store.t("projectMountsCount", mapOf("n" to view.mounts.size))
+    val p = LocalPalette.current; val cfg = view.config
+    val status = remember(view, mirror, busy) { resolveProjectSummaryStatus(view, mirror, busy) }
+    val (_, statusFg) = projectStatusColors(status, p)
+    val hasDirty = remember(view.mounts) { view.mounts.any { it.dirty } }
+    val lastSyncText = remember(view, mirror, store.langRevision) {
+        val lastSyncIso = latestProjectSyncIso(view, mirror)
+        if (lastSyncIso.isNotBlank()) { val stamp = formatStamp(lastSyncIso).ifBlank { lastSyncIso }; store.t("projectLastSynced", mapOf("time" to stamp)) } else { store.t("projectNeverSynced") }
+    }
+    val mountsText = store.t("projectMountsCount", mapOf("n" to view.mounts.size))
     Column(
         modifier = Modifier.fillMaxWidth()
             .clickable(onClick = onOpenDetail)

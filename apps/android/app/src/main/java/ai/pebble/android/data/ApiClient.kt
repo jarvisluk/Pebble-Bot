@@ -78,8 +78,8 @@ internal fun bytesToHexLower(bytes: ByteArray): String {
     }
     return String(chars)
 }
-private val SAFE_FILENAME_RE = Regex("[^a-zA-Z0-9._-]")
-private fun stripLineBreaks(s: String): String {
+private fun stripLineBreaks(s: String): String = stripLineBreaksFast(s)
+internal fun stripLineBreaksFast(s: String): String {
     val trimmed = s.trim()
     val len = trimmed.length
     var firstBr = -1
@@ -159,7 +159,7 @@ private fun hasAllowedDomainSuffix(host: String, suffixWithLeadingDot: String): 
     }
     return isValidDnsLabelRange(host, labelStart, prefixEnd)
 }
-private fun parseIpv4Packed(host: String): Long {
+internal fun parseIpv4Packed(host: String): Long {
     val n = host.length
     if (n < 7 || n > 15) return -1L
     var packed = 0L
@@ -195,12 +195,80 @@ private fun isAllowedCleartextIpv4(b0: Int, b1: Int): Boolean =
         (b0 == 192 && b1 == 168) ||
         (b0 == 169 && b1 == 254) ||
         (b0 == 100 && b1 in 64..127)
-private fun parseIpv6Bytes(raw: String): ByteArray? {
-    if (!raw.contains(':')) return null; val doubleColonIdx = raw.indexOf("::"); if (doubleColonIdx >= 0 && raw.indexOf("::", doubleColonIdx + 2) >= 0) return null
-    fun parseGroups(segment: String): List<Int>? { if (segment.isEmpty()) return emptyList(); val parts = segment.split(':'); val groups = ArrayList<Int>(parts.size + 1); for (i in parts.indices) { val part = parts[i]; if (part.contains('.')) { if (i != parts.lastIndex) return null; val v4 = parseIpv4Packed(part); if (v4 < 0L) return null; val b0 = ((v4 ushr 24) and 0xFFL).toInt(); val b1 = ((v4 ushr 16) and 0xFFL).toInt(); val b2 = ((v4 ushr 8) and 0xFFL).toInt(); val b3 = (v4 and 0xFFL).toInt(); groups.add((b0 shl 8) or b1); groups.add((b2 shl 8) or b3) } else { if (part.isEmpty() || part.length > 4) return null; val value = part.toIntOrNull(16) ?: return null; if (value !in 0..0xFFFF) return null; groups.add(value) } }; return groups }
-    val fullGroups: List<Int> = if (doubleColonIdx >= 0) { val left = parseGroups(raw.substring(0, doubleColonIdx)) ?: return null; val right = parseGroups(raw.substring(doubleColonIdx + 2)) ?: return null; val missing = 8 - (left.size + right.size); if (missing <= 0) return null; ArrayList<Int>(8).apply { addAll(left); repeat(missing) { add(0) }; addAll(right) } } else { val all = parseGroups(raw) ?: return null; if (all.size != 8) return null; all }
+internal fun parseIpv6Bytes(raw: String): ByteArray? {
+    val n = raw.length
+    if (n < 2) return null
+    val firstColon = raw.indexOf(':')
+    if (firstColon < 0) return null
+    val doubleColonIdx = raw.indexOf("::", firstColon)
+    if (doubleColonIdx >= 0 && raw.indexOf("::", doubleColonIdx + 2) >= 0) return null
+    val groups = IntArray(8)
+    fun parseSegment(start: Int, end: Int, dst: IntArray, dstOffset: Int, maxGroups: Int): Int {
+        if (start >= end) return 0
+        var count = 0
+        var p = start
+        while (true) {
+            val nextColon = raw.indexOf(':', p)
+            val segEnd = if (nextColon < 0 || nextColon >= end) end else nextColon
+            if (segEnd == p) return -1
+            var hasDot = false
+            for (k in p until segEnd) {
+                if (raw[k] == '.') { hasDot = true; break }
+            }
+            if (hasDot) {
+                if (segEnd != end || count + 2 > maxGroups) return -1
+                val v4 = parseIpv4Packed(raw.substring(p, segEnd))
+                if (v4 < 0L) return -1
+                val b0 = ((v4 ushr 24) and 0xFFL).toInt()
+                val b1 = ((v4 ushr 16) and 0xFFL).toInt()
+                val b2 = ((v4 ushr 8) and 0xFFL).toInt()
+                val b3 = (v4 and 0xFFL).toInt()
+                dst[dstOffset + count] = (b0 shl 8) or b1
+                dst[dstOffset + count + 1] = (b2 shl 8) or b3
+                count += 2
+            } else {
+                val len = segEnd - p
+                if (len > 4 || count >= maxGroups) return -1
+                var value = 0
+                for (k in p until segEnd) {
+                    val c = raw[k]
+                    val digit = when (c) {
+                        in '0'..'9' -> c.code - '0'.code
+                        in 'a'..'f' -> c.code - 'a'.code + 10
+                        in 'A'..'F' -> c.code - 'A'.code + 10
+                        else -> return -1
+                    }
+                    value = (value shl 4) or digit
+                }
+                dst[dstOffset + count] = value
+                count += 1
+            }
+            if (segEnd == end) break
+            p = segEnd + 1
+            if (p == end) return -1
+        }
+        return count
+    }
+    if (doubleColonIdx >= 0) {
+        val leftCount = parseSegment(0, doubleColonIdx, groups, 0, 8)
+        if (leftCount < 0) return null
+        val rightTmp = IntArray(8)
+        val rightCount = parseSegment(doubleColonIdx + 2, n, rightTmp, 0, 8 - leftCount)
+        if (rightCount < 0) return null
+        val missing = 8 - (leftCount + rightCount)
+        if (missing <= 0) return null
+        val rightStart = leftCount + missing
+        for (i in 0 until rightCount) groups[rightStart + i] = rightTmp[i]
+    } else {
+        val total = parseSegment(0, n, groups, 0, 8)
+        if (total != 8) return null
+    }
     val out = ByteArray(16)
-    for (i in 0..7) { val g = fullGroups[i]; out[i * 2] = ((g ushr 8) and 0xFF).toByte(); out[i * 2 + 1] = (g and 0xFF).toByte() }
+    for (i in 0..7) {
+        val g = groups[i]
+        out[i * 2] = ((g ushr 8) and 0xFF).toByte()
+        out[i * 2 + 1] = (g and 0xFF).toByte()
+    }
     return out
 }
 private const val CLEARTEXT_HOST_CACHE_MAX = 256
@@ -235,11 +303,28 @@ object SharedHttp {
     private val sharedPool = ConnectionPool(16, 60, TimeUnit.SECONDS)
     private fun baseBuilder(): OkHttpClient.Builder = OkHttpClient.Builder().dispatcher(sharedDispatcher).connectionPool(sharedPool).addInterceptor(CleartextHostPolicyInterceptor).addNetworkInterceptor(CleartextHostPolicyInterceptor); val apiClient: OkHttpClient = baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).writeTimeout(45, TimeUnit.SECONDS).build(); val uploadClient: OkHttpClient = apiClient.newBuilder().writeTimeout(60, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build(); val fastClient: OkHttpClient = apiClient.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS).writeTimeout(4, TimeUnit.SECONDS).build(); val lanProbeClient: OkHttpClient = apiClient.newBuilder().connectTimeout(1200, TimeUnit.MILLISECONDS).readTimeout(2500, TimeUnit.MILLISECONDS).writeTimeout(2500, TimeUnit.MILLISECONDS).retryOnConnectionFailure(false).build(); val longApiClient: OkHttpClient = apiClient.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).build(); val framePollClient: OkHttpClient = apiClient.newBuilder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).writeTimeout(10, TimeUnit.SECONDS).build(); val sseClient: OkHttpClient = baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(45, TimeUnit.SECONDS).writeTimeout(15, TimeUnit.SECONDS).build(); val wsClient: OkHttpClient = baseBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(0, TimeUnit.MILLISECONDS).pingInterval(15, TimeUnit.SECONDS).build()
 }
+private fun sanitizeFallbackToken(s: String): String {
+    val tail = s.substringAfterLast('/').substringAfterLast('\\')
+    if (tail.isEmpty()) return ""
+    var dirty = false
+    for (i in 0 until tail.length) {
+        val c = tail[i]
+        if (!((c in 'a'..'z') || (c in 'A'..'Z') || (c in '0'..'9') || c == '.' || c == '_' || c == '-')) {
+            dirty = true; break
+        }
+    }
+    if (!dirty) return tail.trim()
+    val sb = StringBuilder(tail.length)
+    for (i in 0 until tail.length) {
+        val c = tail[i]
+        sb.append(if ((c in 'a'..'z') || (c in 'A'..'Z') || (c in '0'..'9') || c == '.' || c == '_' || c == '-') c else '_')
+    }
+    return sb.toString().trim()
+}
 internal fun sanitizeTempFileName(raw: String?, fallback: String = "file"): String {
     val base = raw.orEmpty().substringAfterLast('/').substringAfterLast('\\').replace('\u0000', '_').trim()
     if (base.isEmpty() || base == "." || base == ".." || base.all { it == '.' }) {
-        val fb = fallback
-            .substringAfterLast('/').substringAfterLast('\\').replace('\u0000', '_').replace(SAFE_FILENAME_RE, "_").trim()
+        val fb = sanitizeFallbackToken(fallback)
         return if (fb.isEmpty() || fb == "." || fb == ".." || fb.all { it == '.' }) "file" else fb
     }
     return base.replace('/', '_').replace('\\', '_')

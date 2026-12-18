@@ -121,7 +121,7 @@ fun ConnectScreen(store: PebbleStore, isGate: Boolean, startScan: Boolean = fals
         }
         connect(s, next.token, initialPhase = PairingPhase.SCAN_CAPTURED)
     }
-    fun submit() { err = ""; if (address.trim().isEmpty()) { err = store.t("enterAddrOrScan"); return }; connect(address, token) }; fun pastePairingLink() { err = ""; val raw = readClipboardText(context).trim().replace(Regex("[\\r\\n]+"), ""); if (raw.isEmpty()) { infoHint = store.t("clipboardEmpty"); return }; infoHint = ""; address = raw }; ConfirmAlertDialog(item = confirm, onDismiss = { confirm = null })
+    fun submit() { err = ""; if (address.trim().isEmpty()) { err = store.t("enterAddrOrScan"); return }; connect(address, token) }; fun pastePairingLink() { err = ""; val raw = ai.pebble.android.data.stripLineBreaksFast(readClipboardText(context)); if (raw.isEmpty()) { infoHint = store.t("clipboardEmpty"); return }; infoHint = ""; address = raw }; ConfirmAlertDialog(item = confirm, onDismiss = { confirm = null })
     pendingChoice?.let { choice ->
         val targetName = choice.parsed.name.ifEmpty { "Pebble" }
         AlertDialog(

@@ -191,11 +191,7 @@ internal suspend fun downloadRemoteDesktopFile(
 
 private fun formatFileBytes(bytes: Long): String {
     if (bytes < 1024L) return "$bytes B"
-    val kb = bytes / 1024.0
-    if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
-    val mb = kb / 1024.0
-    if (mb < 1024.0) return String.format(Locale.US, "%.1f MB", mb)
-    return String.format(Locale.US, "%.1f GB", mb / 1024.0)
+    return ai.pebble.android.data.formatByteSize(bytes, includeGb = true)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

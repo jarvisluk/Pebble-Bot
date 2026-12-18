@@ -147,4 +147,4 @@ private fun updateErrorText(store: PebbleStore, st: UpdateStatus?): String = whe
     "invalid_local_artifact" -> store.t("updateErrInvalidLocal")
     else -> st?.error?.takeIf { it.isNotBlank() } ?: store.t("updateErrGeneric")
 }
-private fun formatCheckedAt(iso: String?): String { if (iso.isNullOrBlank()) return ""; return runCatching { val date = Date.from(Instant.parse(iso)); DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(date) }.getOrDefault(iso) }
+private fun formatCheckedAt(iso: String?): String { if (iso.isNullOrBlank()) return ""; val inst = ai.pebble.android.data.parseIsoInstant(iso) ?: return iso; return runCatching { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date.from(inst)) }.getOrDefault(iso) }

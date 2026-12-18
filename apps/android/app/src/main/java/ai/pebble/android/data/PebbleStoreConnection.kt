@@ -133,11 +133,15 @@ private data class RacedEndpointWinner(
 )
 private fun appendDirectTimeout(meshLink: String, ms: Int): String =
     if (meshLink.contains('?')) "$meshLink&directTimeoutMs=$ms" else "$meshLink?directTimeoutMs=$ms"
-private val CONN_SCHEME_PREFIX_RE = Regex("^https?://")
+internal fun stripHttpSchemePrefix(s: String): String = when {
+    s.startsWith("https://") -> s.substring(8)
+    s.startsWith("http://") -> s.substring(7)
+    else -> s
+}
 internal fun buildEphemeralProfile(label: String, address: String, token: String, fallbackLabel: String): ServerProfile {
     val norm = normalizeAddress(address); if (norm.cleanAddress.isEmpty()) throw HubException(L.t("enterValidAddr")); val tok = token.ifEmpty { norm.token }.trim(); val lbl = label.trim()
     val def = if (norm.isTailcat || norm.isMesh) { fallbackLabel } else {
-        norm.cleanAddress.replace(CONN_SCHEME_PREFIX_RE, "")
+        stripHttpSchemePrefix(norm.cleanAddress)
     }
     return ServerProfile(id = EPHEMERAL_SERVER_ID, label = lbl.ifEmpty { def }, address = norm.cleanAddress, token = tok)
 }
@@ -665,7 +669,7 @@ internal suspend fun PebbleStore.addAndConnectServerImpl(label: String, address:
     val sbAddr = fallbacks.firstOrNull()?.address; val sbTok = fallbacks.firstOrNull()?.token; val list = servers.toMutableList(); val existingIdx = list.indexOfFirst { it.address == norm.cleanAddress }; val target: ServerProfile
     if (existingIdx >= 0) { val cur = list[existingIdx]; target = cur.copy(label = lbl.ifEmpty { cur.label }, token = tok.ifEmpty { cur.token }, standbyAddress = if (!sbAddr.isNullOrEmpty()) sbAddr else cur.standbyAddress, standbyToken = if (!sbTok.isNullOrEmpty()) sbTok else cur.standbyToken, fallbackHosts = if (fallbacks.isNotEmpty()) fallbacks else cur.fallbackHosts); list[existingIdx] = target } else {
         val def = if (norm.isTailcat || norm.isMesh) { L.t("remoteHostDefault") } else {
-            norm.cleanAddress.replace(CONN_SCHEME_PREFIX_RE, "")
+            stripHttpSchemePrefix(norm.cleanAddress)
         }
         target = ServerProfile(id = System.currentTimeMillis().toString(), label = lbl.ifEmpty { def }, address = norm.cleanAddress, token = tok, standbyAddress = if (!sbAddr.isNullOrEmpty()) sbAddr else null, standbyToken = sbTok, fallbackHosts = if (fallbacks.isEmpty()) null else fallbacks); list.add(0, target)
     }

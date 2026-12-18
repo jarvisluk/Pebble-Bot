@@ -716,7 +716,7 @@ fun BotInfoSheet(
                         CardDivider()
                         DetailRow(store.t("statTurns"), "${active?.session?.turnCount ?: 0}")
                         CardDivider()
-                        DetailRow(store.t("statCost"), String.format(Locale.US, "$%.4f", active?.session?.totalCostUsd ?: 0.0))
+                        DetailRow(store.t("statCost"), ai.pebble.android.data.formatCostUsd(active?.session?.totalCostUsd ?: 0.0))
                         val infoFill = computeContextFillState(
                             session = active?.session,
                             fallbackWindowTokens = store.effectiveContextWindowTokensFor(botId, active?.sessionContext),

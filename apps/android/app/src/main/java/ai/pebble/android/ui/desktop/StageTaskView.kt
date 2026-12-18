@@ -376,7 +376,7 @@ private fun StageTaskInspectorSheet(store: PebbleStore, task: BotTask, avatarSee
                 (diff?.worktreePath?.takeIf { it.isNotBlank() } ?: task.worktreePath?.takeIf { it.isNotBlank() })?.let { InspectorDetailRow(store.t("taskWorktreePath"), it, mono = true) }
                 task.workdir?.takeIf { it.isNotEmpty() }?.let { InspectorDetailRow(store.t("taskWorkdirLabel"), it, mono = true) }
                 task.delivery?.takeIf { it.isNotEmpty() }?.let { InspectorDetailRow(store.t("taskDeliveryLabel"), it) }
-                if ((task.costUsd ?: 0.0) > 0.0) { InspectorDetailRow(store.t("statCost"), String.format(Locale.US, "$%.4f", task.costUsd)) }
+                if ((task.costUsd ?: 0.0) > 0.0) { InspectorDetailRow(store.t("statCost"), ai.pebble.android.data.formatCostUsd(task.costUsd!!)) }
                 if ((task.inputTokens ?: 0) > 0 || (task.outputTokens ?: 0) > 0) { InspectorDetailRow("Tokens", "${task.inputTokens ?: 0} / ${task.outputTokens ?: 0}") }
             }
             Spacer(Modifier.height(16.dp))
