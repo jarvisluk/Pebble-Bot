@@ -1,5 +1,111 @@
 import type { ActiveDesktopTarget, AttachProjectRequest, BotStatus, BotTask, BotTaskEvent, BotUpdate, CacheProbeJob, CacheWindowsResponse, ChatMessage, CheckoutProjectRequest, ClusterJoinPreviewRequest, ClusterJoinPreviewResponse, ClusterJoinRequest, ClusterJoinResponse, ContextStatsSummary, CreateBotRequest, CreateProjectRequest, DesktopTarget, IntranetCreateSessionResponse, IntranetForwardView, IntranetServicesResponse, MentionCandidate, MeshStatus, MessageMedia, NodeInfo, PendingApproval, PendingQuestion, PendingSecretRequest, PriorityTier, ProjectCheckoutResult, ProjectDiffResult, ProjectLogResponse, ProjectStatus, ProjectSummary, ProjectSyncResponse, Ripple, RipplePost, RoutineItem, ServerInfo, SettingsData, SlashCommandItem, SpawnTaskRequest, SyncProjectRequest, TakeoverRequest, TaskDiffResult, TaskLandResult, TaskRollbackResult, TerminalSession, TerminalTarget, HandbackTerminalResponse, UpdateProjectRequest, UpdateStatus, WorkspaceFileContent, WorkspaceListResult } from '../types'; export const CLIENT_PROTOCOL = 2; const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/; const HTTPS_PREFIX_RE = /^https:\/\//i; const UNLANDED_ERR_RE = /unlanded|force=true/i; const DEFAULT_GET_HEADERS: Readonly<Record<string, string>> = Object.freeze({ 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web' }); const DEFAULT_JSON_HEADERS: Readonly<Record<string, string>> = Object.freeze({ 'X-Pebble-Protocol': String(CLIENT_PROTOCOL), 'X-Pebble-Client': 'web', 'Content-Type': 'application/json' });
-export function safeHttpsUrl(raw?: string | null): string { const s = (raw ?? '').trim(); if (!s || CONTROL_CHARS_RE.test(s) || !HTTPS_PREFIX_RE.test(s)) return ''; try { const u = new URL(s); if (u.protocol !== 'https:' || !u.hostname || u.username || u.password) { return ''; } return u.toString(); } catch { return ''; } } export function withProtocolQuery(rawUrl: string, protocol: number = CLIENT_PROTOCOL): string { const hashIdx = rawUrl.indexOf('#'); const base = hashIdx >= 0 ? rawUrl.slice(0, hashIdx) : rawUrl; const hash = hashIdx >= 0 ? rawUrl.slice(hashIdx) : ''; const queryIdx = base.indexOf('?'); if (queryIdx < 0) { return `${base}?proto=${protocol}${hash}`; } const pathPart = base.slice(0, queryIdx); const params = new URLSearchParams(base.slice(queryIdx + 1)); params.set('proto', String(protocol)); return `${pathPart}?${params.toString()}${hash}`; } export interface APIErrorDetails { conflicts?: string[]; files?: string[]; branch?: string; payload?: unknown; }
+const SAFE_HTTPS_URL_CACHE_MAX = 256;
+const safeHttpsUrlCache = new Map<string, string>();
+
+function hasHttpsPrefixAndNoControlChars(s: string): boolean {
+  const len = s.length;
+  if (len < 9) return false;
+  if (
+    (s.charCodeAt(0) | 32) !== 104 || // h
+    (s.charCodeAt(1) | 32) !== 116 || // t
+    (s.charCodeAt(2) | 32) !== 116 || // t
+    (s.charCodeAt(3) | 32) !== 112 || // p
+    (s.charCodeAt(4) | 32) !== 115 || // s
+    s.charCodeAt(5) !== 58 || // :
+    s.charCodeAt(6) !== 47 || // /
+    s.charCodeAt(7) !== 47 // /
+  ) {
+    return false;
+  }
+  for (let i = 8; i < len; i += 1) {
+    const c = s.charCodeAt(i);
+    if (c <= 0x1f || c === 0x7f) return false;
+  }
+  return true;
+}
+
+export function safeHttpsUrl(raw?: string | null): string {
+  if (!raw) return '';
+  const s = raw.charCodeAt(0) <= 32 || raw.charCodeAt(raw.length - 1) <= 32 ? raw.trim() : raw;
+  if (!s) return '';
+  const cacheable = s.length <= 1024;
+  if (cacheable) {
+    const cached = safeHttpsUrlCache.get(s);
+    if (cached !== undefined) return cached;
+  }
+  let out = '';
+  if (hasHttpsPrefixAndNoControlChars(s)) {
+    try {
+      const u = new URL(s);
+      if (u.protocol === 'https:' && u.hostname && !u.username && !u.password) {
+        out = u.toString();
+      }
+    } catch {
+      out = '';
+    }
+  }
+  if (cacheable) {
+    if (safeHttpsUrlCache.size >= SAFE_HTTPS_URL_CACHE_MAX) {
+      safeHttpsUrlCache.clear();
+    }
+    safeHttpsUrlCache.set(s, out);
+  }
+  return out;
+}
+
+function isSimpleCanonicalQueryWithoutProto(q: string): boolean {
+  const len = q.length;
+  if (len === 0) return false;
+  let pos = 0;
+  while (pos < len) {
+    let amp = q.indexOf('&', pos);
+    if (amp < 0) amp = len;
+    if (amp === pos) return false; // empty segment like && or leading/trailing &
+    let eq = -1;
+    for (let i = pos; i < amp; i += 1) {
+      const c = q.charCodeAt(i);
+      if (c === 61 && eq < 0) {
+        eq = i;
+        continue;
+      }
+      // Safe canonical URLSearchParams characters (excluding % and + which could normalize)
+      const ok =
+        (c >= 97 && c <= 122) || // a-z
+        (c >= 65 && c <= 90) || // A-Z
+        (c >= 48 && c <= 57) || // 0-9
+        c === 45 || // -
+        c === 95 || // _
+        c === 46 || // .
+        c === 42; // *
+      if (!ok) return false;
+    }
+    if (eq < 0) return false; // bare key without '=' gets '=' appended by URLSearchParams
+    if (eq - pos === 5 && q.startsWith('proto', pos)) return false;
+    pos = amp + 1;
+  }
+  return true;
+}
+
+export function withProtocolQuery(rawUrl: string, protocol: number = CLIENT_PROTOCOL): string {
+  const hashIdx = rawUrl.indexOf('#');
+  const base = hashIdx >= 0 ? rawUrl.slice(0, hashIdx) : rawUrl;
+  const hash = hashIdx >= 0 ? rawUrl.slice(hashIdx) : '';
+  const queryIdx = base.indexOf('?');
+  if (queryIdx < 0) {
+    return `${base}?proto=${protocol}${hash}`;
+  }
+  const pathPart = base.slice(0, queryIdx);
+  const queryPart = base.slice(queryIdx + 1);
+  if (queryPart.length === 0) {
+    return `${pathPart}?proto=${protocol}${hash}`;
+  }
+  if (isSimpleCanonicalQueryWithoutProto(queryPart)) {
+    return `${base}&proto=${protocol}${hash}`;
+  }
+  const params = new URLSearchParams(queryPart);
+  params.set('proto', String(protocol));
+  return `${pathPart}?${params.toString()}${hash}`;
+} export interface APIErrorDetails { conflicts?: string[]; files?: string[]; branch?: string; payload?: unknown; }
 export class APIError extends Error {
   status: number; code?: string; requiredCapability?: string; minProtocol?: number; conflicts?: string[]; files?: string[]; branch?: string; payload?: unknown; constructor(message: string, status: number, code?: string, requiredCapability?: string, minProtocol?: number, details?: APIErrorDetails) { super(message); this.name = 'APIError'; this.status = status; this.code = code; this.requiredCapability = requiredCapability; this.minProtocol = minProtocol; this.conflicts = details?.conflicts; this.files = details?.files; this.branch = details?.branch; this.payload = details?.payload; }
 }

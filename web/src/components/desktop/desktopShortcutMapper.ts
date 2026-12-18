@@ -38,7 +38,10 @@ export function detectClientPlatform(
 }
 
 export function isRemoteMacPlatform(remotePlatform: string): boolean {
-  const normalized = (remotePlatform || '').trim().toLowerCase();
+  if (!remotePlatform) return false;
+  if (remotePlatform === 'darwin' || remotePlatform === 'macos' || remotePlatform === 'mac') return true;
+  if (remotePlatform === 'linux' || remotePlatform === 'windows') return false;
+  const normalized = remotePlatform.trim().toLowerCase();
   return normalized === 'darwin' || normalized === 'macos' || normalized === 'mac';
 }
 
@@ -68,12 +71,23 @@ export function shouldCaptureSystemShortcut(
 ): boolean {
   if (captureShortcuts) return true;
   const key = ev.key || '';
-  if (SYSTEM_PASSTHROUGH_FUNCTION_KEYS.has(key)) return false;
-  const primary = clientIsMac ? Boolean(ev.meta) && !ev.ctrl && !ev.alt : Boolean(ev.ctrl) && !ev.meta && !ev.alt;
-  if (primary && SYSTEM_PASSTHROUGH_PRIMARY_KEYS.has(key.toLowerCase())) {
-    return false;
+  const hasCtrl = Boolean(ev.ctrl);
+  const hasAlt = Boolean(ev.alt);
+  const hasMeta = Boolean(ev.meta);
+  if (!hasCtrl && !hasAlt && !hasMeta) {
+    return key.length < 2 || key.charCodeAt(0) !== 70 || !SYSTEM_PASSTHROUGH_FUNCTION_KEYS.has(key);
   }
-  if (ev.alt && !ev.ctrl && !ev.meta && key === 'Tab') {
+  if (key.length >= 2 && key.charCodeAt(0) === 70 && SYSTEM_PASSTHROUGH_FUNCTION_KEYS.has(key)) return false;
+  const primary = clientIsMac ? hasMeta && !hasCtrl && !hasAlt : hasCtrl && !hasMeta && !hasAlt;
+  if (primary) {
+    const lk = key.length === 1
+      ? (key.charCodeAt(0) >= 65 && key.charCodeAt(0) <= 90 ? String.fromCharCode(key.charCodeAt(0) + 32) : key)
+      : key.toLowerCase();
+    if (SYSTEM_PASSTHROUGH_PRIMARY_KEYS.has(lk)) {
+      return false;
+    }
+  }
+  if (hasAlt && !hasCtrl && !hasMeta && key === 'Tab') {
     return false;
   }
   return true;
@@ -92,6 +106,12 @@ export function translateDesktopShortcutEvent(
   const ctrl = !!ev.ctrl;
   const alt = !!ev.alt;
   const meta = !!ev.meta;
+
+  if (!ctrl && !alt && !meta) {
+    if (mode !== 'swap_cmd_ctrl' || (key !== 'Meta' && key !== 'Control')) {
+      return ev;
+    }
+  }
 
   if (mode === 'swap_cmd_ctrl') {
     if (key === 'Meta') {
@@ -128,11 +148,14 @@ export function translateDesktopShortcutEvent(
     return ev;
   }
 
-  const trimmed = (remotePlatform || '').trim();
-  if (!trimmed) return ev;
   if (!key || key === 'Meta' || key === 'Control' || key === 'Alt' || key === 'Shift') {
     return ev;
   }
+  if (!remotePlatform) return ev;
+  const trimmed = remotePlatform.charCodeAt(0) <= 32 || remotePlatform.charCodeAt(remotePlatform.length - 1) <= 32
+    ? remotePlatform.trim()
+    : remotePlatform;
+  if (!trimmed) return ev;
   const remoteIsMac = isRemoteMacPlatform(trimmed);
   if (clientIsMac && !remoteIsMac) {
     if (meta && !ctrl && !alt) {
@@ -166,7 +189,10 @@ export function translateDesktopShortcutEvent(
       if (WORD_NAV_KEYS.has(key)) {
         return { ...ev, kind: atomicKind, alt: true, ctrl: false };
       }
-      if (MAC_SHORTCUT_KEYS_FROM_NON_MAC.has(key.toLowerCase())) {
+      const lk = key.length === 1
+        ? (key.charCodeAt(0) >= 65 && key.charCodeAt(0) <= 90 ? String.fromCharCode(key.charCodeAt(0) + 32) : key)
+        : key.toLowerCase();
+      if (MAC_SHORTCUT_KEYS_FROM_NON_MAC.has(lk)) {
         return { ...ev, kind: atomicKind, meta: true, ctrl: false };
       }
     }

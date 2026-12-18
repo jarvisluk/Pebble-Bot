@@ -15,6 +15,16 @@ export interface SearchHighlightSpan<TNode = Node> {
   end: number;
 }
 
+const lowerTextCache = new WeakMap<Node, { raw: string; lower: string }>();
+
+function getLowerText(node: Node, raw: string): string {
+  const cached = lowerTextCache.get(node);
+  if (cached && cached.raw === raw) return cached.lower;
+  const lower = raw.toLowerCase();
+  lowerTextCache.set(node, { raw, lower });
+  return lower;
+}
+
 export function collectSearchHighlightSpans(
   root: Node,
   normalizedQuery: string,
@@ -36,7 +46,7 @@ export function collectSearchHighlightSpans(
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const val = node.nodeValue;
     if (!val || val.length < qLen) continue;
-    const lower = val.toLowerCase();
+    const lower = getLowerText(node, val);
     const firstIdx = lower.indexOf(normalizedQuery);
     if (firstIdx >= 0) {
       matches.push({ node, lower, firstIdx });
