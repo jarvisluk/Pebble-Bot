@@ -145,7 +145,7 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
         }
         "message_updated" -> { val bid = p["botId"]?.asDisplayString() ?: return; val m = runCatching { HubJson.decodeFromJsonElement<ChatMessage>(p) }.getOrNull() ?: return; updateIncoming(bid, m) }
         "bot_status" -> {
-            val st = runCatching { HubJson.decodeFromJsonElement<BotStatus>(p) }.getOrNull() ?: return; val wasBusy = botById(st.id)?.isBusy == true; upsertBot(st)
+            val st = runCatching { HubJson.decodeFromJsonElement<BotStatus>(p) }.getOrNull() ?: return; val wasBusy = botById(st.id)?.isBusy == true; upsertBot(st); wakeups[wakeupKey("bot", st.id)] = st.pendingWakeups.filter { it.status.isBlank() || it.status == "pending" }
             if (st.isBusy && !st.compacting) { activeBusyBots.add(st.id); cloneActivity.setMainBusy(st.id, true); if (st.liveTurn != null) { mergeLiveTurnFromStatus(st.id, st.liveTurn) } else if (liveTurns[st.id]?.turnId?.isNotEmpty() == true) { clearLiveTurn(st.id) }; if (!wasBusy) botSteps[st.id] = 0; syncBotActivityNotification(st.id) } else if (!st.isBusy) { if (tools.containsKey(st.id)) tools.remove(st.id); liveTurns[st.id]?.turnId?.takeIf { it.isNotEmpty() }?.let { expandedReplyKeys.remove(it) }; expandedReplyKeys.remove("live_${st.id}"); clearLiveTurn(st.id); activeBusyBots.remove(st.id); cloneActivity.setMainBusy(st.id, false); val steps = botSteps.remove(st.id) ?: 0; syncBotActivityNotification(st.id, completedSteps = steps) } else { if (tools.containsKey(st.id)) tools.remove(st.id); liveTurns[st.id]?.turnId?.takeIf { it.isNotEmpty() }?.let { expandedReplyKeys.remove(it) }; expandedReplyKeys.remove("live_${st.id}"); clearLiveTurn(st.id); activeBusyBots.add(st.id); cloneActivity.setMainBusy(st.id, true); syncBotActivityNotification(st.id) }
             syncBackgroundService()
         }
@@ -220,6 +220,10 @@ private fun PebbleStore.handleEvent(type: String, p: JsonObject, url: String, to
         "mesh_join_request" -> { val req = runCatching { HubJson.decodeFromJsonElement<LANJoinRequestView>(p) }.getOrNull() ?: return; if (req.id.isNotEmpty()) { lanJoinRequests = lanJoinRequests.filterNot { it.id == req.id } + req } }
         "mesh_join_request_resolved" -> { val id = p["id"]?.asDisplayString().orEmpty(); if (id.isNotEmpty()) { lanJoinRequests = lanJoinRequests.filterNot { it.id == id } } }
         "mesh_invite_used" -> { val ev = runCatching { HubJson.decodeFromJsonElement<MeshInviteUsedEvent>(p) }.getOrNull() ?: return; if (ev.inviteId.isNotEmpty()) { lastMeshInviteUsed = ev; val displayName = ev.deviceName.trim().ifEmpty { "Device" }; showToast(L.t("meshInviteJoinedToast", mapOf("name" to displayName))) } }
+        "wakeup_updated" -> {
+            val ev = runCatching { HubJson.decodeFromJsonElement<WakeupUpdatedEvent>(p) }.getOrNull() ?: return
+            applyWakeupsUpdate(ev.targetKind, ev.targetId, ev.wakeups)
+        }
         "resync_required" -> { requestResyncSnapshot(url, tok, seq) }
     }
 }

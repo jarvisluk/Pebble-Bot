@@ -391,6 +391,8 @@ type Hub struct {
 	probeOptsOverride                                            func() cachewindow.ProbeOptions
 	cacheExploreMu                                               sync.Mutex
 	cacheExploreCounts                                           map[string]int
+	wakeupsMu                                                    sync.Mutex
+	wakeupTimers                                                 map[string]hubTimer
 	nowFunc                                                      atomic.Pointer[func() time.Time]
 	afterFunc                                                    atomic.Pointer[func(d time.Duration, cb func()) hubTimer]
 	idleCompactGraceOverride                                     atomic.Int64
@@ -585,6 +587,7 @@ func NewWithOptions(cfg *config.HubConfig, store *state.Store, messages *state.M
 	}
 	h.startRippleWatchdog()
 	h.startPendingDeliveryRecovery()
+	h.startWakeupRecovery()
 	h.startWorktreeGC()
 	h.startAttachmentGCLoop()
 	if store != nil {
@@ -710,6 +713,7 @@ func (h *Hub) Close() {
 		taskBaseCancel()
 	}
 	h.cancelAllCacheProbes()
+	h.stopAllWakeupTimers()
 	h.cleanupTaskWakeCoalescer()
 	h.lanesMu.RLock()
 	lanes, botIDs := make([]*botLane, 0, len(h.order)), make([]string, 0, len(h.order))

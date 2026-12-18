@@ -15,7 +15,7 @@ extension HubStore {
         if changed { scheduleBotSnapshotPersist() }
     }
     func refreshBots() async throws {
-        guard !baseURL.isEmpty else { return }; let seq = connSeq; let d: BotsResp = try await callAPI("/api/bots"); guard seq == connSeq else { return }; if serverInfo != d.server { serverInfo = d.server }; let list = d.bots ?? []; if bots != list { bots = list }; applyBotPreviews(from: list); syncLiveTurns(from: list); scheduleBotSnapshotPersist()
+        guard !baseURL.isEmpty else { return }; let seq = connSeq; let d: BotsResp = try await callAPI("/api/bots"); guard seq == connSeq else { return }; if serverInfo != d.server { serverInfo = d.server }; let list = d.bots ?? []; if bots != list { bots = list }; for b in list { if let pw = b.pendingWakeups { wakeupsByTarget[wakeupKey(targetKind: "bot", targetId: b.id)] = pw } }; applyBotPreviews(from: list); syncLiveTurns(from: list); scheduleBotSnapshotPersist()
         Task { [weak self] in
             guard let self, self.connSeq == seq else { return }; _ = try? await self.loadSettings()
         }
@@ -548,5 +548,56 @@ extension HubStore {
     func insertIntoChat(_ text: String, botId: String? = nil) { let nextSeq = (pendingChatInsert?.seq ?? 0) + 1; pendingChatInsert = PendingChatInsert(seq: nextSeq, text: text, botId: botId) }
     func consumePendingChatInsert(seq: Int) {
         if pendingChatInsert?.seq == seq { pendingChatInsert = nil }
+    }
+    func wakeupKey(targetKind: String, targetId: String) -> String { "\(targetKind):\(targetId)" }
+    func pendingWakeups(targetKind: String, targetId: String) -> [DeferredWakeup] {
+        let key = wakeupKey(targetKind: targetKind, targetId: targetId)
+        let raw: [DeferredWakeup]
+        if let list = wakeupsByTarget[key] {
+            raw = list
+        } else if targetKind == "bot" {
+            raw = bot(for: targetId)?.pendingWakeups ?? []
+        } else {
+            raw = []
+        }
+        return raw.filter(\.isActivePending)
+    }
+    func applyWakeupsUpdate(targetKind: String, targetId: String, wakeups: [DeferredWakeup]) {
+        let key = wakeupKey(targetKind: targetKind, targetId: targetId)
+        wakeupsByTarget[key] = wakeups
+        if targetKind == "bot", let idx = botIndex(for: targetId) {
+            if bots[idx].pendingWakeups != wakeups {
+                bots[idx].pendingWakeups = wakeups
+            }
+        }
+    }
+    @discardableResult func fetchWakeups(targetKind: String, targetId: String) async throws -> [DeferredWakeup] {
+        let seq = connSeq
+        let list = try await performAPI { try await $0.listWakeups(targetKind: targetKind, targetId: targetId, status: "pending") }
+        guard seq == connSeq else { return list }
+        applyWakeupsUpdate(targetKind: targetKind, targetId: targetId, wakeups: list)
+        return list
+    }
+    @discardableResult func createWakeup(targetKind: String, targetId: String, waitTargets: [WakeupWaitTarget]? = nil, waitMode: String? = nil, fireAt: String? = nil, timeoutAt: String? = nil, prompt: String, passSummary: Bool? = nil) async throws -> DeferredWakeup {
+        let created = try await performAPI { try await $0.createWakeup(targetKind: targetKind, targetId: targetId, waitTargets: waitTargets, waitMode: waitMode, fireAt: fireAt, timeoutAt: timeoutAt, prompt: prompt, passSummary: passSummary) }
+        var cur = pendingWakeups(targetKind: targetKind, targetId: targetId)
+        cur.removeAll { $0.id == created.id }
+        if created.isActivePending { cur.append(created) }
+        applyWakeupsUpdate(targetKind: targetKind, targetId: targetId, wakeups: cur)
+        return created
+    }
+    @discardableResult func fireWakeupNow(id: String, targetKind: String, targetId: String) async throws -> DeferredWakeup {
+        let updated = try await performAPI { try await $0.fireWakeupNow(id: id) }
+        var cur = pendingWakeups(targetKind: targetKind, targetId: targetId)
+        cur.removeAll { $0.id == id }
+        if updated.isActivePending { cur.append(updated) }
+        applyWakeupsUpdate(targetKind: targetKind, targetId: targetId, wakeups: cur)
+        return updated
+    }
+    func cancelWakeup(id: String, targetKind: String, targetId: String) async throws {
+        try await performAPI { try await $0.cancelWakeup(id: id) }
+        var cur = pendingWakeups(targetKind: targetKind, targetId: targetId)
+        cur.removeAll { $0.id == id }
+        applyWakeupsUpdate(targetKind: targetKind, targetId: targetId, wakeups: cur)
     }
 }

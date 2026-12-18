@@ -161,7 +161,13 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
                     }
                     if (task?.status == "paused_quota") { item(key = "subbot_paused_quota") { Column(modifier = Modifier .fillMaxWidth() .clip(RoundedCornerShape(14.dp)) .background(p.pink) .padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { Text(text = task.error?.takeIf { it.isNotEmpty() } ?: store.t("subBotQuotaPausedHint"), color = p.pinkInk, fontSize = PebbleFont.secondary, fontWeight = FontWeight.Medium); Button(onClick = { openSettingsTrigger += 1 }, colors = ButtonDefaults.buttonColors(containerColor = subPal.accent, contentColor = subPal.onAccent), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) { Text(store.t("subBotSwitchModelBtn"), fontSize = PebbleFont.caption, fontWeight = FontWeight.SemiBold) } } } } else { val errStr = task?.error.orEmpty(); if (errStr.isNotEmpty() && streamItems.none { it is SubBotStreamItem.ErrorItem && it.text == errStr }) { item(key = "subbot_task_error") { StatusTextBanner(errStr) } } }
                     if (task != null) {
+                        val taskWakeups = store.pendingWakeupsFor("task", task.id)
                         item(key = "subbot_queued_tray") {
+                        LaunchedEffect(task.id, store.isConnected) {
+                            if (store.isConnected && task.id.isNotBlank()) {
+                                runCatching { store.loadWakeups("task", task.id) }
+                            }
+                        }
                         QueuedTray(
                             store = store,
                             items = task.queuedItems.orEmpty(),
@@ -172,6 +178,9 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
                             pal = subPal,
                             inSidebar = inWideStage,
                             subBotStyle = true,
+                            wakeups = taskWakeups,
+                            onFireWakeupNow = { id -> store.fireWakeupNow(id, "task", task.id) },
+                            onCancelWakeup = { id -> store.cancelWakeup(id, "task", task.id) },
                             onResume = { val updated = store.resumeTaskQueue(task.id); fallbackTask = updated; refreshEventsIncremental() },
                             onSteerItem = { itemId -> val updated = store.steerTaskQueueItem(task.id, itemId); fallbackTask = updated; refreshEventsIncremental() },
                             onEditItem = { itemId, text -> val updated = store.updateTaskQueueItem(task.id, itemId, text); fallbackTask = updated },
@@ -226,6 +235,8 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
                         onCustomUpdateRuntime = { patch -> val updated = store.updateTask(taskId, patch); fallbackTask = updated },
                         onPasteUris = { uris -> enqueueAttachmentUris(scope = scope, context = context, store = store, botId = resolvedBotId, uris = uris, forceImage = false, pendingAttachments = pendingAttachments, textFieldState = textFieldState) },
                         showContextRing = false,
+                        wakeupTargetKind = "task",
+                        wakeupTargetId = task.id,
                     )
                 }
             }
@@ -273,6 +284,8 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
                     onPasteUris = { uris -> enqueueAttachmentUris(scope = scope, context = context, store = store, botId = resolvedBotId, uris = uris, forceImage = false, pendingAttachments = pendingAttachments, textFieldState = textFieldState) },
                     showContextRing = false,
                     onHeightPxChanged = { h -> if (h > 0 && h != composerHeightPx) { composerHeightPx = h } },
+                    wakeupTargetKind = "task",
+                    wakeupTargetId = task.id,
                 )
             }
             ChatDropOverlay(visible = dragTargeted, hint = store.t("dropFilesHint"), accent = parentPal.accent)

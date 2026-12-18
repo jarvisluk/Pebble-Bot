@@ -18,24 +18,27 @@ final class QueuedRevealController {
     func reset() { for task in itemTasks.values { task.cancel() }; itemTasks.removeAll(); summaryTask?.cancel(); summaryTask = nil; if !revealedIds.isEmpty { revealedIds.removeAll() }; if summaryRevealed { summaryRevealed = false } }
 }
 struct QueuedTrayView: View {
-    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var items: [QueuedItem]; var queuedCount: Int; var queueHeld: Bool; var running: Bool; var supportsSteer: Bool; var accent: Color; var accentText: Color; var soft: Color? = nil; var inSidebar: Bool = false; var subBotStyle: Bool = false
-    var onResume: (() async throws -> Void)?; var onSteerItem: ((Int64) async throws -> Void)?; var onEditItem: ((Int64, String) async throws -> Void)?; var onDeleteItem: ((Int64) async throws -> Void)?
-    @Binding var errText: String; @State private var expanded = false; @State private var editingId: Int64? = nil; @State private var editDraft = ""; @State private var busyId: Int64? = nil; @State private var resuming = false; @State private var reveal = QueuedRevealController(); private let maxCollapsed = 3
+    @Environment(HubStore.self) private var hub; @Environment(\.palette) private var p; @Environment(\.hubCompact) private var compact; var items: [QueuedItem]; var queuedCount: Int; var queueHeld: Bool; var running: Bool; var supportsSteer: Bool; var accent: Color; var accentText: Color; var soft: Color? = nil; var inSidebar: Bool = false; var subBotStyle: Bool = false; var wakeups: [DeferredWakeup] = []
+    var onResume: (() async throws -> Void)?; var onSteerItem: ((Int64) async throws -> Void)?; var onEditItem: ((Int64, String) async throws -> Void)?; var onDeleteItem: ((Int64) async throws -> Void)?; var onFireWakeup: ((String) async throws -> Void)? = nil; var onCancelWakeup: ((String) async throws -> Void)? = nil
+    @Binding var errText: String; @State private var expanded = false; @State private var editingId: Int64? = nil; @State private var editDraft = ""; @State private var busyId: Int64? = nil; @State private var busyWakeupId: String? = nil; @State private var resuming = false; @State private var reveal = QueuedRevealController(); private let maxCollapsed = 3
     private func sourceLabel(for item: QueuedItem) -> String { switch item.resolvedKind { case "task": return hub.t("queueKindTask"); case "bot": let rawFrom = (item.fromBotId ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let src = (item.source ?? "").trimmingCharacters(in: .whitespacesAndNewlines); let botRef: String; if !rawFrom.isEmpty { botRef = rawFrom } else if src.hasPrefix("bot:") { botRef = String(src.dropFirst(4)) } else if src.hasPrefix("bot_reply:") { botRef = String(src.dropFirst(10)) } else { botRef = "" }; return botRef.isEmpty ? hub.t("queueKindBotGeneric") : hub.t("queueKindBot", ["bot": botRef]); case "routine": return hub.t("queueKindRoutine"); case "ripple": return hub.t("queueKindRipple"); case "system": return hub.t("queueKindSystem"); default: return hub.t("subBotYou") } }
     var body: some View {
         let rawCount = items.isEmpty ? queuedCount : items.count
-        if rawCount > 0 || queueHeld {
-            let shownItems = queueHeld ? items : items.filter { reveal.revealedIds.contains($0.id) }; let showSummaryOnly = items.isEmpty && (queueHeld || (queuedCount > 0 && reveal.summaryRevealed)); let hasVisible = queueHeld || !shownItems.isEmpty || showSummaryOnly; let itemIds = items.map(\.id)
+        if rawCount > 0 || queueHeld || !wakeups.isEmpty {
+            let shownItems = queueHeld ? items : items.filter { reveal.revealedIds.contains($0.id) }; let showSummaryOnly = items.isEmpty && (queueHeld || (queuedCount > 0 && reveal.summaryRevealed)); let hasVisible = queueHeld || !shownItems.isEmpty || showSummaryOnly || !wakeups.isEmpty; let itemIds = items.map(\.id)
             Group {
                 if hasVisible {
                     let count = shownItems.isEmpty ? queuedCount : shownItems.count
                     VStack(alignment: .leading, spacing: 6) {
-                        if shownItems.isEmpty || queueHeld || shownItems.count > maxCollapsed { heldOrSummaryBar(shownItems: shownItems, count: count) }
+                        if (rawCount > 0 || queueHeld) && (shownItems.isEmpty || queueHeld || shownItems.count > maxCollapsed) { heldOrSummaryBar(shownItems: shownItems, count: count) }
                         if !shownItems.isEmpty {
                             let visible = expanded ? shownItems : Array(shownItems.prefix(maxCollapsed))
                             ForEach(visible) { item in
                                 if subBotStyle { subBotRowView(item) } else { chatBubbleRowView(item) }
                             }
+                        }
+                        ForEach(wakeups) { wakeup in
+                            wakeupBubbleRowView(wakeup)
                         }
                     }.padding(.top, 4).accessibilityIdentifier("chat.composer.queueTray")
                 } else {
@@ -148,6 +151,120 @@ struct QueuedTrayView: View {
             }
         }
     }
+    @ViewBuilder private func wakeupBubbleRowView(_ wakeup: DeferredWakeup) -> some View {
+        let isBusy = busyWakeupId == wakeup.id
+        let needsTicker = !(wakeup.fireAt ?? "").isEmpty || !(wakeup.timeoutAt ?? "").isEmpty
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                if needsTicker {
+                    TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                        wakeupStatusLabel(wakeup, now: ctx.date)
+                    }
+                } else {
+                    wakeupStatusLabel(wakeup, now: Date())
+                }
+                Spacer(minLength: 4)
+                HStack(spacing: 0) {
+                    if let onFireWakeup {
+                        Button {
+                            runWakeupAction(wakeup.id) { try await onFireWakeup(wakeup.id) }
+                        } label: {
+                            Image(systemName: "play.fill")
+                                .font(AppFont.font(.caption, weight: .semibold))
+                                .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(p.text2)
+                        .disabled(isBusy)
+                        .help(hub.t("wakeupFireNow"))
+                        .accessibilityLabel(hub.t("wakeupFireNow"))
+                    }
+                    if let onCancelWakeup {
+                        Button {
+                            runWakeupAction(wakeup.id) { try await onCancelWakeup(wakeup.id) }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(AppFont.font(.caption, weight: .semibold))
+                                .frame(minWidth: platformMinHitTarget, minHeight: platformMinHitTarget)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(p.text2)
+                        .disabled(isBusy)
+                        .help(hub.t("wakeupCancel"))
+                        .accessibilityLabel(hub.t("wakeupCancel"))
+                    }
+                }
+            }
+            Text(wakeup.prompt)
+                .font(AppFont.font(.body))
+                .foregroundStyle(p.text)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(p.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(p.s3, style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+        )
+    }
+    @ViewBuilder private func wakeupStatusLabel(_ wakeup: DeferredWakeup, now: Date) -> some View {
+        let iconName = (wakeup.waitTargets?.isEmpty == false) ? "hourglass" : "clock"
+        HStack(spacing: 6) {
+            Image(systemName: iconName)
+                .font(AppFont.font(.caption, weight: .semibold))
+                .foregroundStyle(p.mute)
+                .accessibilityHidden(true)
+            Text(wakeupStatusText(wakeup, now: now))
+                .font(AppFont.font(.caption, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(p.text2)
+                .lineLimit(2)
+        }
+    }
+    private func wakeupStatusText(_ wakeup: DeferredWakeup, now: Date) -> String {
+        if wakeup.status == "ready" {
+            return hub.t("wakeupReadyQueued")
+        }
+        if let targets = wakeup.waitTargets, !targets.isEmpty {
+            let base: String
+            if targets.count == 1 {
+                let t = targets[0]
+                let label = (t.label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let fallback = t.kind == "bot" ? (hub.bot(for: t.id)?.displayName ?? t.id) : t.id
+                base = hub.t("wakeupWaitSingle", ["name": label.isEmpty ? fallback : label])
+            } else {
+                let doneCount = targets.filter { $0.done == true }.count
+                let key = (wakeup.waitMode == "any") ? "wakeupWaitMultiAny" : "wakeupWaitMultiAll"
+                base = hub.t(key, ["n": targets.count, "done": doneCount])
+            }
+            if let timeoutStr = wakeup.timeoutAt, !timeoutStr.isEmpty, let ms = parseFlexibleEpochMsString(timeoutStr) {
+                let remSec = max(0, Int((Double(ms) / 1000.0 - now.timeIntervalSince1970).rounded(.up)))
+                let remMin = max(1, Int((Double(remSec) / 60.0).rounded(.up)))
+                if remSec > 0 {
+                    return "\(base) · \(hub.t("wakeupTimeoutShort", ["m": remMin]))"
+                }
+            }
+            return base
+        }
+        if let fireStr = wakeup.fireAt, !fireStr.isEmpty, let ms = parseFlexibleEpochMsString(fireStr) {
+            let remSec = max(0, Int((Double(ms) / 1000.0 - now.timeIntervalSince1970).rounded(.up)))
+            return hub.t("wakeupTimerRemaining", ["time": formatWakeupCountdown(remSec)])
+        }
+        return hub.t("wakeupReadyQueued")
+    }
+    private func formatWakeupCountdown(_ seconds: Int) -> String {
+        let s = max(0, seconds)
+        let h = s / 3600
+        let m = (s % 3600) / 60
+        let sec = s % 60
+        if h > 0 { return String(format: "%dh %02dm", h, m) }
+        return String(format: "%02d:%02d", m, sec)
+    }
     private func commitEdit(_ itemId: Int64) { let trimmed = editDraft.trimmingCharacters(in: .whitespacesAndNewlines); guard !trimmed.isEmpty, let onEditItem, busyId != itemId else { return }; busyId = itemId; Task { do { try await onEditItem(itemId, trimmed); editingId = nil; editDraft = "" } catch { errText = error.localizedDescription }; busyId = nil } }
     private func runAction(_ itemId: Int64, _ action: @escaping () async throws -> Void) { guard busyId != itemId else { return }; busyId = itemId; Task { do { try await action() } catch { errText = error.localizedDescription }; busyId = nil } }
+    private func runWakeupAction(_ wakeupId: String, _ action: @escaping () async throws -> Void) { guard busyWakeupId != wakeupId else { return }; busyWakeupId = wakeupId; Task { do { try await action() } catch { errText = error.localizedDescription }; busyWakeupId = nil } }
 }

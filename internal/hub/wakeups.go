@@ -1,0 +1,878 @@
+package hub
+
+import (
+	"bot-hub/internal/state"
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+	"time"
+)
+
+var ErrWakeupNotFound = state.ErrWakeupNotFound
+
+type ScheduleWakeupRequest struct {
+	TargetKind      string                   `json:"targetKind"`
+	TargetID        string                   `json:"targetId"`
+	WaitTargets     []state.WakeupWaitTarget `json:"waitTargets,omitempty"`
+	WaitMode        string                   `json:"waitMode,omitempty"`
+	DelaySec        int                      `json:"delaySec,omitempty"`
+	FireAt          string                   `json:"fireAt,omitempty"`
+	TimeoutSec      int                      `json:"timeoutSec,omitempty"`
+	TimeoutAt       string                   `json:"timeoutAt,omitempty"`
+	Prompt          string                   `json:"prompt"`
+	PassSummary     *bool                    `json:"passSummary,omitempty"`
+	Hop             int                      `json:"hop,omitempty"`
+	CreatedByBotID  string                   `json:"createdByBotId,omitempty"`
+	CreatedByTaskID string                   `json:"createdByTaskId,omitempty"`
+}
+
+type ScheduleWakeupResult struct {
+	Wakeup           state.DeferredWakeup `json:"wakeup"`
+	FiredImmediately bool                 `json:"firedImmediately"`
+}
+
+func (h *Hub) ScheduleWakeup(ctx context.Context, callerBotID string, req ScheduleWakeupRequest) (ScheduleWakeupResult, error) {
+	if h.isClosed() {
+		return ScheduleWakeupResult{}, ErrHubClosed
+	}
+	if h.store == nil {
+		return ScheduleWakeupResult{}, errors.New("state store unavailable")
+	}
+	callerBotID = strings.TrimSpace(callerBotID)
+	createdByBotID := cmp.Or(strings.TrimSpace(req.CreatedByBotID), callerBotID)
+	createdByTaskID := strings.TrimSpace(req.CreatedByTaskID)
+	if ctx != nil {
+		if createdByTaskID == "" {
+			createdByTaskID = callerTaskIDFromContext(ctx)
+		}
+		if createdByBotID == "" {
+			createdByBotID = callerBotIDFromContext(ctx)
+		}
+	}
+
+	prompt := strings.TrimSpace(req.Prompt)
+	if prompt == "" {
+		return ScheduleWakeupResult{}, errors.New("prompt is required")
+	}
+
+	targetKind := strings.ToLower(strings.TrimSpace(req.TargetKind))
+	targetID := strings.TrimSpace(req.TargetID)
+	if targetKind == "" {
+		if targetID != "" && strings.HasPrefix(targetID, "tsk_") {
+			targetKind = state.WakeupTargetTask
+		} else {
+			targetKind = state.WakeupTargetBot
+		}
+	}
+	if targetKind == state.WakeupTargetBot && targetID == "" {
+		targetID = createdByBotID
+	}
+	if targetKind != state.WakeupTargetBot && targetKind != state.WakeupTargetTask {
+		return ScheduleWakeupResult{}, fmt.Errorf("invalid targetKind %q (expected 'bot' or 'task')", targetKind)
+	}
+	if targetID == "" {
+		return ScheduleWakeupResult{}, errors.New("targetId is required")
+	}
+
+	// Validate target existence and privacy.
+	switch targetKind {
+	case state.WakeupTargetBot:
+		if _, ok := h.GetBot(targetID); !ok {
+			return ScheduleWakeupResult{}, fmt.Errorf("bot %q not found: %w", targetID, ErrBotNotFound)
+		}
+		if h.isPrivateFor(targetID, callerBotID) {
+			return ScheduleWakeupResult{}, fmt.Errorf("%w: bot %q is private", ErrForbidden, targetID)
+		}
+	case state.WakeupTargetTask:
+		task, ok, err := h.store.GetBotTask(targetID)
+		if err != nil {
+			return ScheduleWakeupResult{}, err
+		}
+		if !ok {
+			return ScheduleWakeupResult{}, fmt.Errorf("task %q not found: %w", targetID, state.ErrTaskNotFound)
+		}
+		if task.Status == state.TaskStatusCancelled {
+			return ScheduleWakeupResult{}, errors.New("cannot schedule wakeup for cancelled task")
+		}
+		if h.isPrivateFor(task.BotID, callerBotID) {
+			return ScheduleWakeupResult{}, fmt.Errorf("%w: task %q belongs to a private bot", ErrForbidden, targetID)
+		}
+	}
+
+	// Enforce hop limit.
+	hop := h.effectiveCallerHop(createdByBotID, createdByTaskID, req.Hop)
+	if hop >= MaxBotHopDepth {
+		return ScheduleWakeupResult{}, fmt.Errorf("wakeup hop depth limit (%d) exceeded", MaxBotHopDepth)
+	}
+
+	waitMode := strings.ToLower(strings.TrimSpace(req.WaitMode))
+	if waitMode == "" {
+		waitMode = state.WakeupWaitModeAll
+	}
+	if waitMode != state.WakeupWaitModeAll && waitMode != state.WakeupWaitModeAny {
+		return ScheduleWakeupResult{}, fmt.Errorf("invalid waitMode %q (expected 'all' or 'any')", waitMode)
+	}
+
+	now := h.now().UTC()
+	var fireAtStr, timeoutAtStr string
+	var fireAtTime time.Time
+	var hasFireAt bool
+
+	if rawFire := strings.TrimSpace(req.FireAt); rawFire != "" {
+		t, err := parseWakeupTime(rawFire)
+		if err != nil {
+			return ScheduleWakeupResult{}, fmt.Errorf("invalid fireAt: %w", err)
+		}
+		fireAtTime = t.UTC()
+		fireAtStr = fireAtTime.Format(time.RFC3339Nano)
+		hasFireAt = true
+	} else if req.DelaySec > 0 {
+		fireAtTime = now.Add(time.Duration(req.DelaySec) * time.Second)
+		fireAtStr = fireAtTime.Format(time.RFC3339Nano)
+		hasFireAt = true
+	}
+
+	if rawTimeout := strings.TrimSpace(req.TimeoutAt); rawTimeout != "" {
+		t, err := parseWakeupTime(rawTimeout)
+		if err != nil {
+			return ScheduleWakeupResult{}, fmt.Errorf("invalid timeoutAt: %w", err)
+		}
+		timeoutAtStr = t.UTC().Format(time.RFC3339Nano)
+	} else if req.TimeoutSec > 0 {
+		timeoutAtStr = now.Add(time.Duration(req.TimeoutSec) * time.Second).Format(time.RFC3339Nano)
+	}
+
+	if len(req.WaitTargets) == 0 && !hasFireAt {
+		return ScheduleWakeupResult{}, errors.New("at least one of waitTargets, delaySec, or fireAt is required")
+	}
+
+	// Normalize & check-on-register for waitTargets.
+	resolvedTargets := make([]state.WakeupWaitTarget, 0, len(req.WaitTargets))
+	for _, rawWT := range req.WaitTargets {
+		wt, err := h.resolveAndCheckWaitTarget(callerBotID, rawWT)
+		if err != nil {
+			return ScheduleWakeupResult{}, err
+		}
+		resolvedTargets = append(resolvedTargets, wt)
+	}
+
+	// Cycle detection (DFS over pending wakeups).
+	if len(resolvedTargets) > 0 {
+		pending, err := h.store.ListDeferredWakeups(state.WakeupListFilter{
+			Status: state.WakeupStatusPending,
+			Limit:  500,
+		})
+		if err != nil {
+			return ScheduleWakeupResult{}, err
+		}
+		if detectWakeupCycle(pending, wakeupNodeKey(targetKind, targetID), resolvedTargets) {
+			return ScheduleWakeupResult{}, errors.New("dependency cycle detected in deferred wakeups")
+		}
+	}
+
+	passSummary := true
+	if req.PassSummary != nil {
+		passSummary = *req.PassSummary
+	}
+
+	nowStr := now.Format(time.RFC3339Nano)
+	w, err := h.store.CreateDeferredWakeup(state.DeferredWakeup{
+		TargetKind:      targetKind,
+		TargetID:        targetID,
+		WaitTargets:     resolvedTargets,
+		WaitMode:        waitMode,
+		FireAt:          fireAtStr,
+		TimeoutAt:       timeoutAtStr,
+		Prompt:          prompt,
+		PassSummary:     passSummary,
+		Status:          state.WakeupStatusPending,
+		Hop:             hop,
+		CreatedByBotID:  createdByBotID,
+		CreatedByTaskID: createdByTaskID,
+		CreatedAt:       nowStr,
+		UpdatedAt:       nowStr,
+	})
+	if err != nil {
+		return ScheduleWakeupResult{}, err
+	}
+
+	// Check-on-register immediate satisfaction.
+	if len(w.WaitTargets) > 0 && waitTargetsSatisfied(w.WaitTargets, w.WaitMode) {
+		fired, ok, fErr := h.fireWakeup(w.ID, state.WakeupStatusFired, "satisfied_on_register")
+		if fErr != nil {
+			return ScheduleWakeupResult{}, fErr
+		}
+		if ok {
+			return ScheduleWakeupResult{Wakeup: fired, FiredImmediately: true}, nil
+		}
+		return ScheduleWakeupResult{Wakeup: w, FiredImmediately: true}, nil
+	}
+	if len(w.WaitTargets) == 0 && hasFireAt && !fireAtTime.After(now) {
+		fired, ok, fErr := h.fireWakeup(w.ID, state.WakeupStatusFired, "timer")
+		if fErr != nil {
+			return ScheduleWakeupResult{}, fErr
+		}
+		if ok {
+			return ScheduleWakeupResult{Wakeup: fired, FiredImmediately: true}, nil
+		}
+		return ScheduleWakeupResult{Wakeup: w, FiredImmediately: true}, nil
+	}
+
+	h.armWakeupTimer(w)
+	h.broadcastWakeupsUpdated(w.TargetKind, w.TargetID)
+	return ScheduleWakeupResult{Wakeup: w, FiredImmediately: false}, nil
+}
+
+func (h *Hub) ListWakeups(callerBotID string, filter state.WakeupListFilter) ([]state.DeferredWakeup, error) {
+	if h.store == nil {
+		return []state.DeferredWakeup{}, nil
+	}
+	callerBotID = strings.TrimSpace(callerBotID)
+	if filter.TargetKind == state.WakeupTargetBot && filter.TargetID != "" {
+		if h.isPrivateFor(filter.TargetID, callerBotID) {
+			return nil, fmt.Errorf("%w: bot %q is private", ErrForbidden, filter.TargetID)
+		}
+	}
+	if filter.TargetKind == state.WakeupTargetTask && filter.TargetID != "" {
+		if task, ok, err := h.store.GetBotTask(filter.TargetID); err == nil && ok {
+			if h.isPrivateFor(task.BotID, callerBotID) {
+				return nil, fmt.Errorf("%w: task %q belongs to a private bot", ErrForbidden, filter.TargetID)
+			}
+		}
+	}
+	list, err := h.store.ListDeferredWakeups(filter)
+	if err != nil {
+		return nil, err
+	}
+	if callerBotID == "" {
+		return list, nil
+	}
+	out := make([]state.DeferredWakeup, 0, len(list))
+	for _, w := range list {
+		ownerBot := h.wakeupOwnerBotID(w.TargetKind, w.TargetID)
+		if ownerBot != "" && h.isPrivateFor(ownerBot, callerBotID) {
+			continue
+		}
+		out = append(out, w)
+	}
+	return out, nil
+}
+
+func (h *Hub) FireWakeupNow(_ context.Context, callerBotID, id string) (state.DeferredWakeup, error) {
+	if h.isClosed() {
+		return state.DeferredWakeup{}, ErrHubClosed
+	}
+	if h.store == nil {
+		return state.DeferredWakeup{}, errors.New("state store unavailable")
+	}
+	id = strings.TrimSpace(id)
+	cur, ok, err := h.store.GetDeferredWakeup(id)
+	if err != nil {
+		return state.DeferredWakeup{}, err
+	}
+	if !ok {
+		return state.DeferredWakeup{}, ErrWakeupNotFound
+	}
+	if ownerBot := h.wakeupOwnerBotID(cur.TargetKind, cur.TargetID); ownerBot != "" && h.isPrivateFor(ownerBot, strings.TrimSpace(callerBotID)) {
+		return state.DeferredWakeup{}, fmt.Errorf("%w: wakeup %q belongs to a private bot", ErrForbidden, id)
+	}
+	if cur.Status != state.WakeupStatusPending {
+		return cur, nil
+	}
+	fired, _, err := h.fireWakeup(id, state.WakeupStatusFired, "manual")
+	if err != nil {
+		return state.DeferredWakeup{}, err
+	}
+	return fired, nil
+}
+
+func (h *Hub) CancelWakeup(callerBotID, id string) (state.DeferredWakeup, error) {
+	if h.store == nil {
+		return state.DeferredWakeup{}, errors.New("state store unavailable")
+	}
+	id = strings.TrimSpace(id)
+	cur, ok, err := h.store.GetDeferredWakeup(id)
+	if err != nil {
+		return state.DeferredWakeup{}, err
+	}
+	if !ok {
+		return state.DeferredWakeup{}, ErrWakeupNotFound
+	}
+	if ownerBot := h.wakeupOwnerBotID(cur.TargetKind, cur.TargetID); ownerBot != "" && h.isPrivateFor(ownerBot, strings.TrimSpace(callerBotID)) {
+		return state.DeferredWakeup{}, fmt.Errorf("%w: wakeup %q belongs to a private bot", ErrForbidden, id)
+	}
+	h.stopWakeupTimer(id)
+	updated, transitioned, err := h.store.CancelDeferredWakeup(id)
+	if err != nil {
+		return state.DeferredWakeup{}, err
+	}
+	if transitioned {
+		h.broadcastWakeupsUpdated(updated.TargetKind, updated.TargetID)
+	}
+	return updated, nil
+}
+
+func (h *Hub) resolveAndCheckWaitTarget(callerBotID string, raw state.WakeupWaitTarget) (state.WakeupWaitTarget, error) {
+	wt := state.WakeupWaitTarget{
+		Kind:    strings.ToLower(strings.TrimSpace(raw.Kind)),
+		ID:      strings.TrimSpace(raw.ID),
+		Label:   strings.TrimSpace(raw.Label),
+		BotID:   strings.TrimSpace(raw.BotID),
+		MinTurn: raw.MinTurn,
+	}
+	if wt.ID == "" {
+		return state.WakeupWaitTarget{}, errors.New("waitTarget id is required")
+	}
+	switch wt.Kind {
+	case state.WakeupWaitKindBot:
+		bot, ok := h.GetBot(wt.ID)
+		if !ok {
+			return state.WakeupWaitTarget{}, fmt.Errorf("waitTarget bot %q not found: %w", wt.ID, ErrBotNotFound)
+		}
+		if h.isPrivateFor(wt.ID, callerBotID) {
+			return state.WakeupWaitTarget{}, fmt.Errorf("%w: waitTarget bot %q is private", ErrForbidden, wt.ID)
+		}
+		wt.BotID = wt.ID
+		if wt.Label == "" {
+			wt.Label = cmp.Or(bot.Name, bot.ID)
+		}
+		if !h.isBotLaneBusy(wt.ID) {
+			if wt.MinTurn <= 0 {
+				wt.Done = true
+			} else if rec, ok := h.store.Get(wt.ID); ok && rec.TurnCount >= wt.MinTurn {
+				wt.Done = true
+			}
+		}
+	case state.WakeupWaitKindSession:
+		sess, ok := h.store.GetSessionByID(wt.ID)
+		if !ok {
+			return state.WakeupWaitTarget{}, fmt.Errorf("waitTarget session %q not found: %w", wt.ID, state.ErrSessionNotFound)
+		}
+		if h.isPrivateFor(sess.BotID, callerBotID) {
+			return state.WakeupWaitTarget{}, fmt.Errorf("%w: waitTarget session %q belongs to a private bot", ErrForbidden, wt.ID)
+		}
+		wt.BotID = sess.BotID
+		if wt.Label == "" {
+			if bot, ok := h.GetBot(sess.BotID); ok {
+				wt.Label = cmp.Or(sess.Title, bot.Name, sess.BotID)
+			} else {
+				wt.Label = cmp.Or(sess.Title, sess.ID)
+			}
+		}
+		if sess.Status != "active" {
+			wt.Done = true
+		} else if !h.isBotLaneBusy(sess.BotID) && (wt.MinTurn <= 0 || sess.TurnCount >= wt.MinTurn) {
+			wt.Done = true
+		}
+	case state.WakeupWaitKindTask:
+		task, ok, err := h.store.GetBotTask(wt.ID)
+		if err != nil {
+			return state.WakeupWaitTarget{}, err
+		}
+		if !ok {
+			return state.WakeupWaitTarget{}, fmt.Errorf("waitTarget task %q not found: %w", wt.ID, state.ErrTaskNotFound)
+		}
+		if h.isPrivateFor(task.BotID, callerBotID) {
+			return state.WakeupWaitTarget{}, fmt.Errorf("%w: waitTarget task %q belongs to a private bot", ErrForbidden, wt.ID)
+		}
+		wt.BotID = task.BotID
+		if wt.Label == "" {
+			wt.Label = cmp.Or(task.Title, task.Alias, task.ID)
+		}
+		if state.IsTaskTerminalStatus(task.Status) {
+			wt.Done = true
+		}
+	default:
+		return state.WakeupWaitTarget{}, fmt.Errorf("invalid waitTarget kind %q (expected 'bot', 'session', or 'task')", wt.Kind)
+	}
+	return wt, nil
+}
+
+func wakeupNodeKey(kind, id string) string {
+	return strings.ToLower(strings.TrimSpace(kind)) + ":" + strings.TrimSpace(id)
+}
+
+func waitTargetGraphKeys(wt state.WakeupWaitTarget) []string {
+	switch wt.Kind {
+	case state.WakeupWaitKindSession:
+		keys := []string{wakeupNodeKey(state.WakeupWaitKindSession, wt.ID)}
+		if wt.BotID != "" {
+			keys = append(keys, wakeupNodeKey(state.WakeupTargetBot, wt.BotID))
+		}
+		return keys
+	case state.WakeupWaitKindBot:
+		return []string{wakeupNodeKey(state.WakeupTargetBot, wt.ID)}
+	case state.WakeupWaitKindTask:
+		return []string{wakeupNodeKey(state.WakeupTargetTask, wt.ID)}
+	default:
+		return []string{wakeupNodeKey(wt.Kind, wt.ID)}
+	}
+}
+
+func detectWakeupCycle(pending []state.DeferredWakeup, newTargetNode string, newWaitTargets []state.WakeupWaitTarget) bool {
+	adj := make(map[string][]string, len(pending)+1)
+	for _, w := range pending {
+		if w.Status != state.WakeupStatusPending || len(w.WaitTargets) == 0 {
+			continue
+		}
+		src := wakeupNodeKey(w.TargetKind, w.TargetID)
+		for _, wt := range w.WaitTargets {
+			adj[src] = append(adj[src], waitTargetGraphKeys(wt)...)
+		}
+	}
+	for _, wt := range newWaitTargets {
+		for _, dst := range waitTargetGraphKeys(wt) {
+			if dst == newTargetNode {
+				return true
+			}
+			// DFS from dst to see if we can reach newTargetNode.
+			visited := map[string]bool{dst: true}
+			stack := []string{dst}
+			for len(stack) > 0 {
+				cur := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				for _, next := range adj[cur] {
+					if next == newTargetNode {
+						return true
+					}
+					if !visited[next] {
+						visited[next] = true
+						stack = append(stack, next)
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+func waitTargetsSatisfied(targets []state.WakeupWaitTarget, mode string) bool {
+	if len(targets) == 0 {
+		return false
+	}
+	if mode == state.WakeupWaitModeAny {
+		for _, wt := range targets {
+			if wt.Done {
+				return true
+			}
+		}
+		return false
+	}
+	for _, wt := range targets {
+		if !wt.Done {
+			return false
+		}
+	}
+	return true
+}
+
+func parseWakeupTime(raw string) (time.Time, error) {
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t, nil
+	}
+	return time.Parse(time.RFC3339, raw)
+}
+
+func (h *Hub) armWakeupTimer(w state.DeferredWakeup) {
+	if h == nil || h.isClosed() || w.Status != state.WakeupStatusPending {
+		return
+	}
+	var deadline time.Time
+	var fireStatus, fireReason string
+
+	if w.TimeoutAt != "" {
+		if t, err := parseWakeupTime(w.TimeoutAt); err == nil {
+			deadline = t
+			fireStatus = state.WakeupStatusExpired
+			fireReason = "timeout"
+		}
+	}
+	if w.FireAt != "" {
+		if t, err := parseWakeupTime(w.FireAt); err == nil {
+			if deadline.IsZero() || t.Before(deadline) {
+				deadline = t
+				fireStatus = state.WakeupStatusFired
+				fireReason = "timer"
+			}
+		}
+	}
+	if deadline.IsZero() {
+		return
+	}
+
+	delay := deadline.Sub(h.now().UTC())
+	if delay < 0 {
+		delay = 0
+	}
+
+	id := w.ID
+	h.wakeupsMu.Lock()
+	if h.wakeupTimers == nil {
+		h.wakeupTimers = make(map[string]hubTimer)
+	}
+	if old, ok := h.wakeupTimers[id]; ok && old != nil {
+		old.Stop()
+	}
+	h.wakeupTimers[id] = h.startTimer(delay, func() {
+		h.GoBackground(func() {
+			if h.isClosed() || h.IsDraining() {
+				return
+			}
+			_, _, _ = h.fireWakeup(id, fireStatus, fireReason)
+		})
+	})
+	h.wakeupsMu.Unlock()
+}
+
+func (h *Hub) stopWakeupTimer(id string) {
+	if h == nil {
+		return
+	}
+	h.wakeupsMu.Lock()
+	if t, ok := h.wakeupTimers[id]; ok && t != nil {
+		t.Stop()
+		delete(h.wakeupTimers, id)
+	}
+	h.wakeupsMu.Unlock()
+}
+
+func (h *Hub) stopAllWakeupTimers() {
+	if h == nil {
+		return
+	}
+	h.wakeupsMu.Lock()
+	for id, t := range h.wakeupTimers {
+		if t != nil {
+			t.Stop()
+		}
+		delete(h.wakeupTimers, id)
+	}
+	h.wakeupsMu.Unlock()
+}
+
+func (h *Hub) onBotTurnFinished(botID, sessionID string, _ error) {
+	if h == nil || h.store == nil || h.isClosed() || h.IsDraining() {
+		return
+	}
+	botID = strings.TrimSpace(botID)
+	sessionID = strings.TrimSpace(sessionID)
+	if botID == "" {
+		return
+	}
+	var turnCount int
+	if sessionID != "" {
+		if rec, ok := h.store.GetSessionByID(sessionID); ok {
+			turnCount = rec.TurnCount
+		}
+	} else if rec, ok := h.store.Get(botID); ok {
+		sessionID = rec.ID
+		turnCount = rec.TurnCount
+	}
+
+	pending, err := h.store.ListDeferredWakeups(state.WakeupListFilter{
+		Status: state.WakeupStatusPending,
+		Limit:  500,
+	})
+	if err != nil || len(pending) == 0 {
+		return
+	}
+
+	for _, w := range pending {
+		if len(w.WaitTargets) == 0 {
+			continue
+		}
+		changed := false
+		for i := range w.WaitTargets {
+			wt := &w.WaitTargets[i]
+			if wt.Done {
+				continue
+			}
+			matched := false
+			switch wt.Kind {
+			case state.WakeupWaitKindBot:
+				matched = wt.ID == botID
+			case state.WakeupWaitKindSession:
+				matched = (sessionID != "" && wt.ID == sessionID) || (wt.BotID != "" && wt.BotID == botID)
+			}
+			if matched && (wt.MinTurn <= 0 || turnCount >= wt.MinTurn) {
+				wt.Done = true
+				changed = true
+			}
+		}
+		if !changed {
+			continue
+		}
+		if err := h.store.UpdateDeferredWakeup(w); err != nil {
+			continue
+		}
+		if waitTargetsSatisfied(w.WaitTargets, w.WaitMode) {
+			wid := w.ID
+			h.GoBackground(func() {
+				_, _, _ = h.fireWakeup(wid, state.WakeupStatusFired, "dependency_satisfied")
+			})
+		} else {
+			h.broadcastWakeupsUpdated(w.TargetKind, w.TargetID)
+		}
+	}
+}
+
+func (h *Hub) onTaskSettled(task state.BotTask) {
+	if h == nil || h.store == nil || h.isClosed() || h.IsDraining() {
+		return
+	}
+	if !state.IsTaskTerminalStatus(task.Status) || strings.TrimSpace(task.ID) == "" {
+		return
+	}
+	pending, err := h.store.ListDeferredWakeups(state.WakeupListFilter{
+		Status: state.WakeupStatusPending,
+		Limit:  500,
+	})
+	if err != nil || len(pending) == 0 {
+		return
+	}
+	for _, w := range pending {
+		if len(w.WaitTargets) == 0 {
+			continue
+		}
+		changed := false
+		for i := range w.WaitTargets {
+			wt := &w.WaitTargets[i]
+			if wt.Done {
+				continue
+			}
+			if wt.Kind == state.WakeupWaitKindTask && wt.ID == task.ID {
+				wt.Done = true
+				changed = true
+			}
+		}
+		if !changed {
+			continue
+		}
+		if err := h.store.UpdateDeferredWakeup(w); err != nil {
+			continue
+		}
+		if waitTargetsSatisfied(w.WaitTargets, w.WaitMode) {
+			wid := w.ID
+			h.GoBackground(func() {
+				_, _, _ = h.fireWakeup(wid, state.WakeupStatusFired, "dependency_satisfied")
+			})
+		} else {
+			h.broadcastWakeupsUpdated(w.TargetKind, w.TargetID)
+		}
+	}
+}
+
+func (h *Hub) startWakeupRecovery() {
+	if h == nil || h.store == nil {
+		return
+	}
+	h.GoBackground(func() { h.recoverPendingWakeups() })
+}
+
+func (h *Hub) recoverPendingWakeups() {
+	if h == nil || h.store == nil || h.isClosed() || h.IsDraining() {
+		return
+	}
+	pending, err := h.store.ListDeferredWakeups(state.WakeupListFilter{
+		Status: state.WakeupStatusPending,
+		Limit:  500,
+	})
+	if err != nil || len(pending) == 0 {
+		return
+	}
+	now := h.now().UTC()
+	for _, w := range pending {
+		if h.isClosed() || h.IsDraining() || (h.bgCtx != nil && h.bgCtx.Err() != nil) {
+			return
+		}
+		if len(w.WaitTargets) > 0 {
+			changed := false
+			for i := range w.WaitTargets {
+				wt := &w.WaitTargets[i]
+				if wt.Done {
+					continue
+				}
+				switch wt.Kind {
+				case state.WakeupWaitKindTask:
+					if task, ok, gErr := h.store.GetBotTask(wt.ID); gErr == nil && ok && state.IsTaskTerminalStatus(task.Status) {
+						wt.Done = true
+						changed = true
+					}
+				case state.WakeupWaitKindBot:
+					if !h.isBotLaneBusy(wt.ID) {
+						if wt.MinTurn <= 0 {
+							wt.Done = true
+							changed = true
+						} else if rec, ok := h.store.Get(wt.ID); ok && rec.TurnCount >= wt.MinTurn {
+							wt.Done = true
+							changed = true
+						}
+					}
+				case state.WakeupWaitKindSession:
+					if sess, ok := h.store.GetSessionByID(wt.ID); ok {
+						if sess.Status != "active" || (!h.isBotLaneBusy(sess.BotID) && (wt.MinTurn <= 0 || sess.TurnCount >= wt.MinTurn)) {
+							wt.Done = true
+							changed = true
+						}
+					}
+				}
+			}
+			if changed {
+				_ = h.store.UpdateDeferredWakeup(w)
+			}
+			if waitTargetsSatisfied(w.WaitTargets, w.WaitMode) {
+				_, _, _ = h.fireWakeup(w.ID, state.WakeupStatusFired, "recovery_dependency_satisfied")
+				continue
+			}
+		}
+		if w.TimeoutAt != "" {
+			if t, err := parseWakeupTime(w.TimeoutAt); err == nil && !t.After(now) {
+				_, _, _ = h.fireWakeup(w.ID, state.WakeupStatusExpired, "timeout")
+				continue
+			}
+		}
+		if w.FireAt != "" {
+			if t, err := parseWakeupTime(w.FireAt); err == nil && !t.After(now) {
+				_, _, _ = h.fireWakeup(w.ID, state.WakeupStatusFired, "timer")
+				continue
+			}
+		}
+		h.armWakeupTimer(w)
+	}
+}
+
+func (h *Hub) fireWakeup(id, status, triggerReason string) (state.DeferredWakeup, bool, error) {
+	if h == nil || h.store == nil {
+		return state.DeferredWakeup{}, false, errors.New("state store unavailable")
+	}
+	h.stopWakeupTimer(id)
+	w, won, err := h.store.MarkWakeupFired(id, status, triggerReason)
+	if err != nil {
+		return state.DeferredWakeup{}, false, err
+	}
+	if !won {
+		return w, false, nil
+	}
+	h.broadcastWakeupsUpdated(w.TargetKind, w.TargetID)
+
+	if h.isClosed() || h.IsDraining() {
+		return w, true, nil
+	}
+
+	fullPrompt := h.buildWakeupDeliveryPrompt(w)
+	switch w.TargetKind {
+	case state.WakeupTargetBot:
+		if _, _, _, sendErr := h.HandleInputAsyncWithReceipt(w.TargetID, fullPrompt, SendOptions{
+			Source: "system:wakeup",
+			Hop:    w.Hop + 1,
+		}); sendErr != nil {
+			log.Printf("[wakeups] failed to deliver bot wakeup id=%s bot=%s: %v", w.ID, w.TargetID, sendErr)
+		}
+	case state.WakeupTargetTask:
+		ctx := h.bgCtx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		if _, _, sendErr := h.SendToTaskWithReceipt(ctx, w.TargetID, fullPrompt, TaskSendOptions{
+			Source: "system:wakeup",
+			Mode:   DeliveryModeQueue,
+		}); sendErr != nil {
+			log.Printf("[wakeups] failed to deliver task wakeup id=%s task=%s: %v", w.ID, w.TargetID, sendErr)
+		} else {
+			_, _ = h.wakeTaskForDeliveries(ctx, w.TargetID)
+		}
+	}
+	return w, true, nil
+}
+
+func (h *Hub) buildWakeupDeliveryPrompt(w state.DeferredWakeup) string {
+	var b strings.Builder
+	reason := cmp.Or(strings.TrimSpace(w.TriggerReason), "triggered")
+	fmt.Fprintf(&b, "[Deferred wakeup (id=%s, reason=%s)]\n%s", w.ID, reason, strings.TrimSpace(w.Prompt))
+	if w.PassSummary && len(w.WaitTargets) > 0 && h.store != nil {
+		var sections []string
+		for _, wt := range w.WaitTargets {
+			label := cmp.Or(wt.Label, wt.ID)
+			switch wt.Kind {
+			case state.WakeupWaitKindTask:
+				if task, ok, err := h.store.GetBotTask(wt.ID); err == nil && ok {
+					body := cmp.Or(strings.TrimSpace(task.Output), strings.TrimSpace(task.Error))
+					if body != "" {
+						sections = append(sections, fmt.Sprintf("- Task %s (%s, status=%s):\n%s", label, task.ID, task.Status, boundWakeOutput(body, task.ID)))
+					} else {
+						sections = append(sections, fmt.Sprintf("- Task %s (%s, status=%s)", label, task.ID, task.Status))
+					}
+				}
+			case state.WakeupWaitKindBot, state.WakeupWaitKindSession:
+				botID := cmp.Or(wt.BotID, wt.ID)
+				if msgs, err := h.Messages(botID, 10); err == nil {
+					var latest string
+					for i := len(msgs) - 1; i >= 0; i-- {
+						if msgs[i].Role == "assistant" && strings.TrimSpace(msgs[i].Text) != "" {
+							latest = msgs[i].Text
+							break
+						}
+					}
+					if latest != "" {
+						sections = append(sections, fmt.Sprintf("- Bot %s (%s):\n%s", label, wt.ID, boundWakeOutput(latest, wt.ID)))
+					} else {
+						sections = append(sections, fmt.Sprintf("- Bot %s (%s, done=%v)", label, wt.ID, wt.Done))
+					}
+				}
+			}
+		}
+		if len(sections) > 0 {
+			b.WriteString("\n\nUpstream summaries (use `recall_session` or `task_read` for full details):\n")
+			b.WriteString(strings.Join(sections, "\n"))
+		}
+	}
+	return b.String()
+}
+
+func (h *Hub) wakeupOwnerBotID(targetKind, targetID string) string {
+	if targetKind == state.WakeupTargetBot {
+		return targetID
+	}
+	if targetKind == state.WakeupTargetTask && h.store != nil {
+		if task, ok, err := h.store.GetBotTask(targetID); err == nil && ok {
+			return task.BotID
+		}
+	}
+	return ""
+}
+
+func (h *Hub) broadcastWakeupsUpdated(targetKind, targetID string) {
+	if h == nil || h.store == nil {
+		return
+	}
+	pending, err := h.store.ListDeferredWakeups(state.WakeupListFilter{
+		TargetKind: targetKind,
+		TargetID:   targetID,
+		Status:     state.WakeupStatusPending,
+		Limit:      100,
+	})
+	if err != nil {
+		return
+	}
+	ownerBotID := h.wakeupOwnerBotID(targetKind, targetID)
+	h.broadcast(Event{
+		Type:  "wakeup_updated",
+		BotID: ownerBotID,
+		Payload: map[string]any{
+			"targetKind": targetKind,
+			"targetId":   targetID,
+			"wakeups":    pending,
+		},
+	})
+	if targetKind == state.WakeupTargetBot && ownerBotID != "" {
+		h.lanesMu.RLock()
+		lane := h.lanes[ownerBotID]
+		h.lanesMu.RUnlock()
+		if lane != nil {
+			h.emitStatus(lane)
+		}
+	}
+}

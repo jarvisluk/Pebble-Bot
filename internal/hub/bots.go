@@ -48,6 +48,7 @@ type BotStatus struct {
 	Queued                int64                        `json:"queued"`
 	QueueHeld             bool                         `json:"queueHeld,omitempty"`
 	QueuedItems           []state.QueuedItem           `json:"queuedItems,omitempty"`
+	PendingWakeups        []state.DeferredWakeup       `json:"pendingWakeups,omitempty"`
 	Session               *state.SessionRecord         `json:"session,omitempty"`
 	LatestStage           *state.StageRef              `json:"latestStage,omitempty"`
 	LastMessage           *state.ChatMessage           `json:"lastMessage,omitempty"`
@@ -528,9 +529,15 @@ func (h *Hub) buildBotStatusWithActiveCount(snap botLaneSnapshot, activeTaskCoun
 			sessPtr = &recCopy
 		}
 	}
+	var pendingWakeups []state.DeferredWakeup
+	if h.store != nil {
+		if list, err := h.store.ListDeferredWakeups(state.WakeupListFilter{TargetKind: state.WakeupTargetBot, TargetID: snap.bot.ID, Status: state.WakeupStatusPending, Limit: 50}); err == nil && len(list) > 0 {
+			pendingWakeups = list
+		}
+	}
 	// snap.bot.AllowedProjects, EnvRefs, RequiresBins, SessionContext, CoordinatorCanApprove
 	// are already owned deep clones produced by snapshotLaneLocked.
-	st := BotStatus{ID: snap.bot.ID, Name: snap.bot.Name, Tag: snap.bot.Tag, Description: snap.bot.Description, Avatar: snap.bot.Avatar, Color: snap.bot.Color, Workspace: snap.bot.Workspace, Harness: snap.bot.Harness, Model: snap.bot.Model, ModelOptions: config.CloneModelOptions(snap.bot.ModelOptions), IsPrimary: snap.isPrimary, ModelInherited: snap.bot.ModelInherited, PrivateSessions: snap.bot.PrivateSessions, DesktopTarget: snap.bot.DesktopTarget, ProjectTarget: snap.bot.ProjectTarget, BrowserMode: snap.bot.BrowserMode, PermissionMode: snap.bot.EffectivePermissionMode(), WorkspaceSandbox: snap.bot.WorkspaceSandbox, CoordinatorCanApprove: snap.bot.CoordinatorCanApprove, AllowedProjects: snap.bot.AllowedProjects, EnvRefs: snap.bot.EnvRefs, RequiresBins: snap.bot.RequiresBins, SetupCommand: strings.TrimSpace(snap.bot.SetupCommand), SessionContext: snap.bot.SessionContext, ArchivedSessions: archivedCount, Busy: snap.busy, ActiveTaskCount: activeTaskCount, Compacting: snap.compacting, SupportsSteer: snap.supportsSteer, Queued: snap.queued, QueueHeld: snap.queueHeld, QueuedItems: snap.queuedItems, LiveTurn: snap.live, Session: sessPtr, LatestStage: h.getBotLatestStage(snap.bot.ID), LastMessage: lastMsgPtr, RoutineErrorCount: routineErrorCount}
+	st := BotStatus{ID: snap.bot.ID, Name: snap.bot.Name, Tag: snap.bot.Tag, Description: snap.bot.Description, Avatar: snap.bot.Avatar, Color: snap.bot.Color, Workspace: snap.bot.Workspace, Harness: snap.bot.Harness, Model: snap.bot.Model, ModelOptions: config.CloneModelOptions(snap.bot.ModelOptions), IsPrimary: snap.isPrimary, ModelInherited: snap.bot.ModelInherited, PrivateSessions: snap.bot.PrivateSessions, DesktopTarget: snap.bot.DesktopTarget, ProjectTarget: snap.bot.ProjectTarget, BrowserMode: snap.bot.BrowserMode, PermissionMode: snap.bot.EffectivePermissionMode(), WorkspaceSandbox: snap.bot.WorkspaceSandbox, CoordinatorCanApprove: snap.bot.CoordinatorCanApprove, AllowedProjects: snap.bot.AllowedProjects, EnvRefs: snap.bot.EnvRefs, RequiresBins: snap.bot.RequiresBins, SetupCommand: strings.TrimSpace(snap.bot.SetupCommand), SessionContext: snap.bot.SessionContext, ArchivedSessions: archivedCount, Busy: snap.busy, ActiveTaskCount: activeTaskCount, Compacting: snap.compacting, SupportsSteer: snap.supportsSteer, Queued: snap.queued, QueueHeld: snap.queueHeld, QueuedItems: snap.queuedItems, PendingWakeups: pendingWakeups, LiveTurn: snap.live, Session: sessPtr, LatestStage: h.getBotLatestStage(snap.bot.ID), LastMessage: lastMsgPtr, RoutineErrorCount: routineErrorCount}
 	if !st.Busy && !st.Compacting && st.LiveTurn == nil && st.Queued == 0 && !st.QueueHeld {
 		if remote, ok := h.lookupRemoteBotLive(snap.bot.ID); ok {
 			st.Busy = remote.Busy

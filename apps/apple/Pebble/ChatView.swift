@@ -125,8 +125,9 @@ struct ChatView: View {
                 guard hub.isConnected, !Task.isCancelled else { return }
                 async let tasksFetch: [BotTask]? = try? await hub.fetchBotTasks(botId)
                 async let ripplesFetch: [Ripple]? = try? await hub.fetchBotRipples(botId)
+                async let wakeupsFetch: [DeferredWakeup]? = try? await hub.fetchWakeups(targetKind: "bot", targetId: botId)
                 async let cmdsFetch: [SlashCommandItem]? = try? await hub.fetchCommands(botId)
-                _ = await (tasksFetch, ripplesFetch)
+                _ = await (tasksFetch, ripplesFetch, wakeupsFetch)
                 if let list = await cmdsFetch, !Task.isCancelled, commands != list { commands = list }
             }.hubDropAttachments(isTargeted: $chatDropTargeted) { urls in let seq = (pendingDrop?.seq ?? 0) + 1; pendingDrop = (seq, urls) }
             .overlay {
@@ -325,7 +326,7 @@ struct ChatView: View {
         }
     }
     @ViewBuilder private func thread(_ pal: (accent: Color, text: Color, soft: Color)) -> some View {
-        let snapshot = timelineSnapshot; let allEntries = snapshot.entries; let composerFade: Color? = (inDesktopSidebar && !compact) ? nil : p.page; let hasQueued = (bot?.queued ?? 0) > 0 || !(bot?.queuedItems?.isEmpty ?? true) || bot?.queueHeld == true
+        let snapshot = timelineSnapshot; let allEntries = snapshot.entries; let composerFade: Color? = (inDesktopSidebar && !compact) ? nil : p.page; let hasQueued = (bot?.queued ?? 0) > 0 || !(bot?.queuedItems?.isEmpty ?? true) || bot?.queueHeld == true || !hub.pendingWakeups(targetKind: "bot", targetId: botId).isEmpty
         if allEntries.isEmpty && bot?.isBusy != true && bot?.isCompacting != true && !hasQueued && botQuestions.isEmpty && botSecrets.isEmpty && sendErr.isEmpty {
             GeometryReader { geo in
                 let viewportWidth = geo.size.width
@@ -391,7 +392,7 @@ struct ChatView: View {
                     }
                 }
                 botPendingCardsView(pal: pal)
-                QueuedTrayView(items: bot?.queuedItems ?? [], queuedCount: bot?.queued ?? 0, queueHeld: bot?.queueHeld == true, running: bot?.isBusy == true || bot?.isCompacting == true, supportsSteer: bot?.supportsSteer == true, accent: pal.accent, accentText: pal.text, soft: pal.soft, inSidebar: inDesktopSidebar, onResume: { try await hub.resumeBotQueue(botId) }, onSteerItem: { itemId in _ = try await hub.steerBotQueueItem(botId, itemId: itemId) }, onEditItem: { itemId, text in try await hub.updateBotQueueItem(botId, itemId: itemId, text: text) }, onDeleteItem: { itemId in try await hub.deleteBotQueueItem(botId, itemId: itemId) }, errText: $sendErr)
+                QueuedTrayView(items: bot?.queuedItems ?? [], queuedCount: bot?.queued ?? 0, queueHeld: bot?.queueHeld == true, running: bot?.isBusy == true || bot?.isCompacting == true, supportsSteer: bot?.supportsSteer == true, accent: pal.accent, accentText: pal.text, soft: pal.soft, inSidebar: inDesktopSidebar, wakeups: hub.pendingWakeups(targetKind: "bot", targetId: botId), onResume: { try await hub.resumeBotQueue(botId) }, onSteerItem: { itemId in _ = try await hub.steerBotQueueItem(botId, itemId: itemId) }, onEditItem: { itemId, text in try await hub.updateBotQueueItem(botId, itemId: itemId, text: text) }, onDeleteItem: { itemId in try await hub.deleteBotQueueItem(botId, itemId: itemId) }, onFireWakeup: { id in _ = try await hub.fireWakeupNow(id: id, targetKind: "bot", targetId: botId) }, onCancelWakeup: { id in try await hub.cancelWakeup(id: id, targetKind: "bot", targetId: botId) }, errText: $sendErr)
                 if !sendErr.isEmpty { StatusText(text: sendErr) }
                 if showSyncIndicator {
                     HStack(spacing: 6) {

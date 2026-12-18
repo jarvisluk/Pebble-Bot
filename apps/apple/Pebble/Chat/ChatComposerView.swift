@@ -5,18 +5,18 @@ struct ChatComposerView: View {
     var botId: String; var name: String; var isBusy: Bool; var inDesktopSidebar: Bool; var pal: (accent: Color, text: Color, soft: Color); var commands: [SlashCommandItem]; var pendingDrop: (seq: Int, urls: [URL])?
     @Binding var sendErr: String
     @Binding var replyTo: MessageReplyTo?
-    var runtimeOverride: ChatRuntimeOverride? = nil; var draftKeyOverride: String? = nil; var placeholderOverride: String? = nil; var openSettingsTrigger: Int = 0; var supportsSteerOverride: Bool? = nil; var queuedCountOverride: Int? = nil; var queueHeldOverride: Bool? = nil; var queuedItemsOverride: [QueuedItem]? = nil; var onCustomSend: ((String, [String], String?) async throws -> Void)? = nil; var onCustomStop: (() async throws -> Void)? = nil; var onCustomResumeQueue: (() async throws -> Void)? = nil; var onCustomSteerQueueItem: ((Int64) async throws -> Void)? = nil; var onCustomEditQueueItem: ((Int64, String) async throws -> Void)? = nil; var onCustomDeleteQueueItem: ((Int64) async throws -> Void)? = nil; var onCustomUpdateRuntime: (([String: Any]) async throws -> Void)? = nil; var onWillSend: (() -> Void)? = nil; @State private var input = ""; @State private var hydratedDraftKey = ""; @State private var sending = false
+    var runtimeOverride: ChatRuntimeOverride? = nil; var draftKeyOverride: String? = nil; var placeholderOverride: String? = nil; var openSettingsTrigger: Int = 0; var supportsSteerOverride: Bool? = nil; var queuedCountOverride: Int? = nil; var queueHeldOverride: Bool? = nil; var queuedItemsOverride: [QueuedItem]? = nil; var wakeupTargetKind: String = "bot"; var wakeupTargetId: String? = nil; var onCustomSend: ((String, [String], String?) async throws -> Void)? = nil; var onCustomStop: (() async throws -> Void)? = nil; var onCustomResumeQueue: (() async throws -> Void)? = nil; var onCustomSteerQueueItem: ((Int64) async throws -> Void)? = nil; var onCustomEditQueueItem: ((Int64, String) async throws -> Void)? = nil; var onCustomDeleteQueueItem: ((Int64) async throws -> Void)? = nil; var onCustomUpdateRuntime: (([String: Any]) async throws -> Void)? = nil; var onWillSend: (() -> Void)? = nil; @State private var input = ""; @State private var hydratedDraftKey = ""; @State private var sending = false
     @State private var mentions: [MentionCandidate] = []
     @State private var mentionTask: Task<Void, Never>?
-    @State private var acDismissed = false; @State private var pendingAttachments: [PendingAttachment] = []; @State private var loadTasks: [String: Task<Void, Never>] = [:]; @State private var uploadTasks: [String: Task<Void, Never>] = [:]; @State private var showChatSettings = false; @State private var composerDropTargeted = false; @State private var focusRequestSeq = 0; @State private var pendingCursorOffset: Int? = nil; @State private var sendFeedbackSeq = 0; @State private var stopFeedbackSeq = 0; @State private var stopGuardActive = false
+    @State private var acDismissed = false; @State private var pendingAttachments: [PendingAttachment] = []; @State private var loadTasks: [String: Task<Void, Never>] = [:]; @State private var uploadTasks: [String: Task<Void, Never>] = [:]; @State private var showChatSettings = false; @State private var showWakeupSheet = false; @State private var composerDropTargeted = false; @State private var focusRequestSeq = 0; @State private var pendingCursorOffset: Int? = nil; @State private var sendFeedbackSeq = 0; @State private var stopFeedbackSeq = 0; @State private var stopGuardActive = false
     @State private var stopGuardTask: Task<Void, Never>?
     @State private var draftSyncTask: Task<Void, Never>?
     @State private var commandModifierHeld = false
     init(
-        botId: String, name: String, isBusy: Bool, inDesktopSidebar: Bool, pal: (accent: Color, text: Color, soft: Color), commands: [SlashCommandItem], pendingDrop: (seq: Int, urls: [URL])?, sendErr: Binding<String>, replyTo: Binding<MessageReplyTo?> = .constant(nil), runtimeOverride: ChatRuntimeOverride? = nil, draftKeyOverride: String? = nil, placeholderOverride: String? = nil, openSettingsTrigger: Int = 0, supportsSteerOverride: Bool? = nil, queuedCountOverride: Int? = nil, queueHeldOverride: Bool? = nil, queuedItemsOverride: [QueuedItem]? = nil, onCustomSend: ((String, [String], String?) async throws -> Void)? = nil, onCustomStop: (() async throws -> Void)? = nil, onCustomResumeQueue: (() async throws -> Void)? = nil, onCustomSteerQueueItem: ((Int64) async throws -> Void)? = nil, onCustomEditQueueItem: ((Int64, String) async throws -> Void)? = nil, onCustomDeleteQueueItem: ((Int64) async throws -> Void)? = nil,
+        botId: String, name: String, isBusy: Bool, inDesktopSidebar: Bool, pal: (accent: Color, text: Color, soft: Color), commands: [SlashCommandItem], pendingDrop: (seq: Int, urls: [URL])?, sendErr: Binding<String>, replyTo: Binding<MessageReplyTo?> = .constant(nil), runtimeOverride: ChatRuntimeOverride? = nil, draftKeyOverride: String? = nil, placeholderOverride: String? = nil, openSettingsTrigger: Int = 0, supportsSteerOverride: Bool? = nil, queuedCountOverride: Int? = nil, queueHeldOverride: Bool? = nil, queuedItemsOverride: [QueuedItem]? = nil, wakeupTargetKind: String = "bot", wakeupTargetId: String? = nil, onCustomSend: ((String, [String], String?) async throws -> Void)? = nil, onCustomStop: (() async throws -> Void)? = nil, onCustomResumeQueue: (() async throws -> Void)? = nil, onCustomSteerQueueItem: ((Int64) async throws -> Void)? = nil, onCustomEditQueueItem: ((Int64, String) async throws -> Void)? = nil, onCustomDeleteQueueItem: ((Int64) async throws -> Void)? = nil,
         onCustomUpdateRuntime: (([String: Any]) async throws -> Void)? = nil, onWillSend: (() -> Void)? = nil
     ) {
-        self.botId = botId; self.name = name; self.isBusy = isBusy; self.inDesktopSidebar = inDesktopSidebar; self.pal = pal; self.commands = commands; self.pendingDrop = pendingDrop; self._sendErr = sendErr; self._replyTo = replyTo; self.runtimeOverride = runtimeOverride; self.draftKeyOverride = draftKeyOverride; self.placeholderOverride = placeholderOverride; self.openSettingsTrigger = openSettingsTrigger; self.supportsSteerOverride = supportsSteerOverride; self.queuedCountOverride = queuedCountOverride; self.queueHeldOverride = queueHeldOverride; self.queuedItemsOverride = queuedItemsOverride; self.onCustomSend = onCustomSend; self.onCustomStop = onCustomStop; self.onCustomResumeQueue = onCustomResumeQueue; self.onCustomSteerQueueItem = onCustomSteerQueueItem; self.onCustomEditQueueItem = onCustomEditQueueItem; self.onCustomDeleteQueueItem = onCustomDeleteQueueItem; self.onCustomUpdateRuntime = onCustomUpdateRuntime
+        self.botId = botId; self.name = name; self.isBusy = isBusy; self.inDesktopSidebar = inDesktopSidebar; self.pal = pal; self.commands = commands; self.pendingDrop = pendingDrop; self._sendErr = sendErr; self._replyTo = replyTo; self.runtimeOverride = runtimeOverride; self.draftKeyOverride = draftKeyOverride; self.placeholderOverride = placeholderOverride; self.openSettingsTrigger = openSettingsTrigger; self.supportsSteerOverride = supportsSteerOverride; self.queuedCountOverride = queuedCountOverride; self.queueHeldOverride = queueHeldOverride; self.queuedItemsOverride = queuedItemsOverride; self.wakeupTargetKind = wakeupTargetKind; self.wakeupTargetId = wakeupTargetId; self.onCustomSend = onCustomSend; self.onCustomStop = onCustomStop; self.onCustomResumeQueue = onCustomResumeQueue; self.onCustomSteerQueueItem = onCustomSteerQueueItem; self.onCustomEditQueueItem = onCustomEditQueueItem; self.onCustomDeleteQueueItem = onCustomDeleteQueueItem; self.onCustomUpdateRuntime = onCustomUpdateRuntime
         self.onWillSend = onWillSend
     }
     private var resolvedDraftKey: String {
@@ -304,6 +304,7 @@ struct ChatComposerView: View {
                     photoLibraryLabel: hub.t("photoLibrary"),
                     chooseFileLabel: hub.t("chooseFile"),
                     pasteClipboardLabel: hub.t("pasteClipboard"),
+                    wakeupLabel: hub.t("wakeupMenuLabel"),
                     onPickPhotos: { anchor in
                         if !sendErr.isEmpty { sendErr = "" }
                         hubPresentPhotoPicker(from: anchor, maxSelectionCount: 5, onStarted: { placeholders in beginPickedPhotoPlaceholders(placeholders) }, onItemReady: { localId, photo, preview in completeLoadedAttachment(localId: localId, data: photo.data, filename: photo.filename, mimeType: photo.mimeType, preview: preview) }, onItemFailed: { localId, msg in failLoadedAttachment(localId: localId, message: msg) }, onError: { msg in sendErr = msg })
@@ -312,8 +313,27 @@ struct ChatComposerView: View {
                         if !sendErr.isEmpty { sendErr = "" }
                         hubPresentFilePicker(from: anchor, allowsMultipleSelection: true) { urls in importFileURLs(urls) } onError: { msg in sendErr = msg }
                     },
-                    onPasteClipboard: { pasteFromClipboard() }
+                    onPasteClipboard: { pasteFromClipboard() },
+                    onScheduleWakeup: { showWakeupSheet = true }
                 )
+                .sheet(isPresented: $showWakeupSheet) {
+                    WakeupSheetView(
+                        targetKind: wakeupTargetKind,
+                        targetId: wakeupTargetId ?? botId,
+                        currentBotId: botId,
+                        initialPrompt: input.trimmingCharacters(in: .whitespacesAndNewlines),
+                        onScheduled: {
+                            if !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                input = ""
+                                hub.setChatDraft("", for: resolvedDraftKey)
+                            }
+                        }
+                    )
+                    .environment(\.palette, p)
+                    .environment(\.colorScheme, p.dark ? .dark : .light)
+                    .environment(\.hubCompact, compact)
+                    .hubSheetFrame(width: 500, height: 560)
+                }
                 Spacer(minLength: 6)
                 if let fill = ringFillState { ContextRingButton(fill: fill, session: currentBot?.session, botId: botId, inSidebar: inDesktopSidebar) }
                 let modelDisplay = compactModelDisplay

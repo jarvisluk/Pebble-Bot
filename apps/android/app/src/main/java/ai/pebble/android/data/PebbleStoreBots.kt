@@ -63,6 +63,72 @@ internal suspend fun PebbleStore.deleteBotQueueItemImpl(botId: String, itemId: L
 internal suspend fun PebbleStore.updateBotQueueItemImpl(botId: String, itemId: Long, text: String) { api.rawText("/api/bots/${encodeURIComponent(botId)}/queue/$itemId", method = "PATCH", body = mapOf("text" to text)) }
 internal suspend fun PebbleStore.steerBotQueueItemImpl(botId: String, itemId: Long): String? = api.call<TextResp>("/api/bots/${encodeURIComponent(botId)}/queue/$itemId/steer", method = "POST").appliedMode
 internal suspend fun PebbleStore.resumeBotQueueImpl(botId: String) { api.rawText("/api/bots/${encodeURIComponent(botId)}/queue/resume", method = "POST") }
+internal suspend fun PebbleStore.loadWakeupsImpl(targetKind: String, targetId: String, status: String = "pending"): List<DeferredWakeup> {
+    val list = api.listWakeups(targetKind = targetKind, targetId = targetId, status = status)
+    applyWakeupsUpdate(targetKind, targetId, list)
+    return list
+}
+internal suspend fun PebbleStore.createWakeupImpl(
+    targetKind: String,
+    targetId: String,
+    waitTargets: List<WakeupWaitTarget> = emptyList(),
+    waitMode: String = "all",
+    fireAt: String? = null,
+    timeoutAt: String? = null,
+    prompt: String,
+    passSummary: Boolean = true,
+): DeferredWakeup {
+    val body = buildMap<String, Any?> {
+        put("targetKind", targetKind)
+        put("targetId", targetId)
+        put("prompt", prompt)
+        put("passSummary", passSummary)
+        if (waitTargets.isNotEmpty()) {
+            put("waitTargets", waitTargets.map { t ->
+                buildMap<String, Any?> {
+                    put("kind", t.kind)
+                    put("id", t.id)
+                    if (t.label.isNotBlank()) put("label", t.label)
+                    if (t.botId.isNotBlank()) put("botId", t.botId)
+                }
+            })
+            put("waitMode", waitMode.ifBlank { "all" })
+        }
+        if (!fireAt.isNullOrBlank()) put("fireAt", fireAt)
+        if (!timeoutAt.isNullOrBlank()) put("timeoutAt", timeoutAt)
+    }
+    val created = api.createWakeup(body)
+    val cur = pendingWakeupsFor(targetKind, targetId)
+    if (cur.none { it.id == created.id }) {
+        applyWakeupsUpdate(targetKind, targetId, cur + created)
+    }
+    return created
+}
+internal suspend fun PebbleStore.fireWakeupNowImpl(id: String, targetKind: String? = null, targetId: String? = null): DeferredWakeup {
+    val updated = api.fireWakeupNow(id)
+    val kind = targetKind?.takeIf { it.isNotBlank() } ?: updated.targetKind
+    val tid = targetId?.takeIf { it.isNotBlank() } ?: updated.targetId
+    if (kind.isNotBlank() && tid.isNotBlank()) {
+        applyWakeupsUpdate(kind, tid, pendingWakeupsFor(kind, tid).filterNot { it.id == id })
+    }
+    return updated
+}
+internal suspend fun PebbleStore.cancelWakeupImpl(id: String, targetKind: String? = null, targetId: String? = null) {
+    api.cancelWakeup(id)
+    if (!targetKind.isNullOrBlank() && !targetId.isNullOrBlank()) {
+        applyWakeupsUpdate(targetKind, targetId, pendingWakeupsFor(targetKind, targetId).filterNot { it.id == id })
+    } else {
+        for (k in wakeups.keys.toList()) {
+            val cur = wakeups[k] ?: continue
+            if (cur.any { it.id == id }) {
+                val parts = k.split(":", limit = 2)
+                if (parts.size == 2) {
+                    applyWakeupsUpdate(parts[0], parts[1], cur.filterNot { it.id == id })
+                }
+            }
+        }
+    }
+}
 internal suspend fun PebbleStore.interruptBotImpl(botId: String): Boolean = api.call<InterruptResp>("/api/bots/${encodeURIComponent(botId)}/interrupt", method = "POST").interrupted == true
 internal suspend fun PebbleStore.resetBotImpl(botId: String) { api.rawText("/api/bots/${encodeURIComponent(botId)}/reset", method = "POST"); refreshBots() }
 internal suspend fun PebbleStore.botDetailImpl(botId: String): BotStatus = api.call("/api/bots/${encodeURIComponent(botId)}")

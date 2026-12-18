@@ -679,6 +679,26 @@ CREATE TABLE IF NOT EXISTS bot_host_affinity (
   source      TEXT NOT NULL DEFAULT '',
   updated_at  TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS deferred_wakeups (
+  id                 TEXT PRIMARY KEY,
+  target_kind        TEXT NOT NULL,
+  target_id          TEXT NOT NULL,
+  wait_targets_json  TEXT NOT NULL DEFAULT '[]',
+  wait_mode          TEXT NOT NULL DEFAULT 'all',
+  fire_at            TEXT NOT NULL DEFAULT '',
+  timeout_at         TEXT NOT NULL DEFAULT '',
+  prompt             TEXT NOT NULL DEFAULT '',
+  pass_summary       INTEGER NOT NULL DEFAULT 1,
+  status             TEXT NOT NULL DEFAULT 'pending',
+  trigger_reason     TEXT NOT NULL DEFAULT '',
+  hop                INTEGER NOT NULL DEFAULT 0,
+  created_by_bot_id  TEXT NOT NULL DEFAULT '',
+  created_by_task_id TEXT NOT NULL DEFAULT '',
+  created_at         TEXT NOT NULL,
+  updated_at         TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_deferred_wakeups_target_status ON deferred_wakeups(target_kind, target_id, status, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_deferred_wakeups_status_fire ON deferred_wakeups(status, fire_at ASC);
 `
 
 func (s *Store) DB() *sql.DB {

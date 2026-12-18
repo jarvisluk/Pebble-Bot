@@ -452,6 +452,7 @@ func (h *Hub) runLane(lane *botLane) {
 		lane.cancelMu.Unlock()
 		cancel(nil)
 		lane.busy.Store(false)
+		h.onBotTurnFinished(bot.ID, job.queuedSessionID, err)
 		if isSynthCompact {
 			lane.compacting.Store(false)
 		}

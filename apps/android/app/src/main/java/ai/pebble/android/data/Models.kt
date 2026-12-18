@@ -30,7 +30,39 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
         }
     val isUserItem: Boolean get() = resolvedKind == "user"; val isEditable: Boolean get() = editable ?: isUserItem
 }
-@Immutable @Serializable data class BotStatus(val id: String, val name: String? = null, val tag: String? = null, val description: String? = null, val avatar: String? = null, val color: String? = null, val workspace: String? = null, val harness: String? = null, val model: String? = null, val modelOptions: Map<String, String>? = null, val isPrimary: Boolean = false, val modelInherited: Boolean? = null, val privateSessions: Boolean? = null, val desktopTarget: String? = null, val projectTarget: String? = null, val browserMode: String? = null, val permissionMode: String? = null, val workspaceSandbox: Boolean = false, val archivedSessions: Int? = null, val busy: Boolean? = null, val activeTaskCount: Int? = null, val compacting: Boolean = false, val supportsSteer: Boolean = false, val queued: Int? = null, val queueHeld: Boolean = false, val queuedItems: List<QueuedItem>? = null, val allowedProjects: List<String>? = null, val envRefs: List<String>? = null, val requiresBins: List<String>? = null, val setupCommand: String? = null, val session: SessionRecord? = null, val sessionContext: SessionContextConfig? = null, val instructions: String? = null, val latestStage: StageRef? = null, val lastMessage: ChatMessage? = null, val liveTurn: LiveTurn? = null, val routineErrorCount: Int = 0) {
+@Immutable @Serializable data class WakeupWaitTarget(
+    val kind: String = "",
+    val id: String = "",
+    val label: String = "",
+    val botId: String = "",
+    val done: Boolean = false,
+)
+@Immutable @Serializable data class DeferredWakeup(
+    val id: String = "",
+    val targetKind: String = "",
+    val targetId: String = "",
+    val waitTargets: List<WakeupWaitTarget> = emptyList(),
+    val waitMode: String = "all",
+    val fireAt: String = "",
+    val timeoutAt: String = "",
+    val prompt: String = "",
+    val passSummary: Boolean = true,
+    val status: String = "pending",
+    val triggerReason: String = "",
+    val createdByBotId: String = "",
+    val createdByTaskId: String = "",
+    val createdAt: String = "",
+    val updatedAt: String = "",
+)
+@Serializable data class WakeupsListResp(val wakeups: List<DeferredWakeup> = emptyList())
+@Serializable data class WakeupEnvelopeResp(val wakeup: DeferredWakeup)
+@Serializable data class WakeupDeleteResp(val ok: Boolean = false, val id: String = "")
+@Serializable data class WakeupUpdatedEvent(
+    val targetKind: String = "",
+    val targetId: String = "",
+    val wakeups: List<DeferredWakeup> = emptyList(),
+)
+@Immutable @Serializable data class BotStatus(val id: String, val name: String? = null, val tag: String? = null, val description: String? = null, val avatar: String? = null, val color: String? = null, val workspace: String? = null, val harness: String? = null, val model: String? = null, val modelOptions: Map<String, String>? = null, val isPrimary: Boolean = false, val modelInherited: Boolean? = null, val privateSessions: Boolean? = null, val desktopTarget: String? = null, val projectTarget: String? = null, val browserMode: String? = null, val permissionMode: String? = null, val workspaceSandbox: Boolean = false, val archivedSessions: Int? = null, val busy: Boolean? = null, val activeTaskCount: Int? = null, val compacting: Boolean = false, val supportsSteer: Boolean = false, val queued: Int? = null, val queueHeld: Boolean = false, val queuedItems: List<QueuedItem>? = null, val pendingWakeups: List<DeferredWakeup> = emptyList(), val allowedProjects: List<String>? = null, val envRefs: List<String>? = null, val requiresBins: List<String>? = null, val setupCommand: String? = null, val session: SessionRecord? = null, val sessionContext: SessionContextConfig? = null, val instructions: String? = null, val latestStage: StageRef? = null, val lastMessage: ChatMessage? = null, val liveTurn: LiveTurn? = null, val routineErrorCount: Int = 0) {
     val displayName: String get() = if (name.isNullOrEmpty()) id else name; val trimmedTag: String get() = tag?.trim().orEmpty(); val isBusy: Boolean get() = busy == true
 }
 @Serializable data class CreateBotRequest(val id: String, val name: String, val harness: String, val tag: String? = null, val description: String? = null, val avatar: String? = null, val color: String? = null, val model: String? = null, val instructions: String? = null, val permissionMode: String? = null, val workspaceSandbox: Boolean? = null, val privateSessions: Boolean? = null, val desktopTarget: String? = null, val browserMode: String? = null, val allowedProjects: List<String>? = null, val envRefs: List<String>? = null, val requiresBins: List<String>? = null, val setupCommand: String? = null) {

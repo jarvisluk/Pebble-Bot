@@ -623,6 +623,19 @@ func isMCPRoute(method, reqPath string) bool {
 	if p == "/api/sessions" || p == "/api/history" {
 		return method == http.MethodGet
 	}
+	if p == "/api/wakeups" {
+		return method == http.MethodGet || method == http.MethodPost
+	}
+	if strings.HasPrefix(p, "/api/wakeups/") {
+		parts := strings.Split(strings.TrimPrefix(p, "/api/wakeups/"), "/")
+		if len(parts) == 1 && isSingleSegment(parts[0]) {
+			return method == http.MethodDelete
+		}
+		if len(parts) == 2 && isSingleSegment(parts[0]) && parts[1] == "fire" {
+			return method == http.MethodPost
+		}
+		return false
+	}
 	if strings.HasPrefix(p, "/api/sessions/") {
 		seg := strings.TrimPrefix(p, "/api/sessions/")
 		return method == http.MethodGet && isSingleSegment(seg)

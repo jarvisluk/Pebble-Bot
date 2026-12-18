@@ -50,11 +50,14 @@ type SessionSummary struct {
 	SessionID               string          `json:"sessionId"`
 	RuntimeSessionID        string          `json:"runtimeSessionId,omitempty"`
 	BotID                   string          `json:"botId"`
+	BotName                 string          `json:"botName,omitempty"`
+	Busy                    bool            `json:"busy"`
 	Harness                 string          `json:"harness,omitempty"`
 	Provider                string          `json:"provider,omitempty"`
 	Model                   string          `json:"model,omitempty"`
 	Status                  string          `json:"status"`
 	Title                   string          `json:"title,omitempty"`
+	LastMessagePreview      string          `json:"lastMessagePreview,omitempty"`
 	LastError               string          `json:"lastError,omitempty"`
 	HandoffNote             string          `json:"handoffNote,omitempty"`
 	TurnCount               int             `json:"turnCount"`
@@ -76,6 +79,7 @@ type SessionListOptions struct {
 	Query          string
 	Limit          int
 	IncludeActive  bool
+	ActiveOnly     bool
 }
 type RecallOptions struct {
 	SessionID, BotID    string

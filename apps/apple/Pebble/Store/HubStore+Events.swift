@@ -38,8 +38,9 @@ extension HubStore {
             let cache = chatCache; Task { await cache.deleteBot(scope: scope, botId: id) }; scheduleBotSnapshotPersist()
         }
         if let removedTasks = tasks.removeValue(forKey: id) {
-            for t in removedTasks { pendingTaskChunks.removeValue(forKey: t.id); clearTaskLiveChannel(t.id); taskUnsequencedToolTick.removeValue(forKey: t.id); taskFetchedMaxSeq.removeValue(forKey: t.id) }
+            for t in removedTasks { pendingTaskChunks.removeValue(forKey: t.id); clearTaskLiveChannel(t.id); taskUnsequencedToolTick.removeValue(forKey: t.id); taskFetchedMaxSeq.removeValue(forKey: t.id); wakeupsByTarget.removeValue(forKey: wakeupKey(targetKind: "task", targetId: t.id)) }
         }
+        wakeupsByTarget.removeValue(forKey: wakeupKey(targetKind: "bot", targetId: id))
         if let removedRipples = ripples.removeValue(forKey: id) {
             for r in removedRipples { ripplePosts.removeValue(forKey: r.id); rippleEventSeq.removeValue(forKey: r.id) }
         }
@@ -342,6 +343,7 @@ extension HubStore {
         case let .messageUpdated(bid, m): updateIncoming(bid, m)
         case let .botStatus(st):
             flushPendingTurnChunks(for: st.id); upsertBot(st)
+            if let pw = st.pendingWakeups { wakeupsByTarget[wakeupKey(targetKind: "bot", targetId: st.id)] = pw }
             if !st.isBusy || st.isCompacting {
                 setBotTool(st.id, nil)
                 if let finished = removeLiveTurn(st.id) { expandedLiveTurnIds.remove(liveTurnExpandKey(botId: st.id, turnId: finished.turnId)) }
@@ -539,6 +541,8 @@ extension HubStore {
             Task { [weak self] in
                 guard let self, self.connSeq == seq else { return }; await self.resyncSnapshot()
             }
+        case let .wakeupUpdated(targetKind, targetId, wakeups):
+            applyWakeupsUpdate(targetKind: targetKind, targetId: targetId, wakeups: wakeups)
         case .ignored: break
         }
     }

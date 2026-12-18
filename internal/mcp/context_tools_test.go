@@ -177,7 +177,7 @@ func TestMCPContextToolsEndToEnd(t *testing.T) {
 				sawInlineExpand = true
 			}
 		case req.method == http.MethodGet && req.path == "/api/sessions":
-			if strings.Contains(req.query, "botId=ops") && strings.Contains(req.query, "callerBotId=ops") && strings.Contains(req.query, "limit=15") {
+			if !strings.Contains(req.query, "botId=") && strings.Contains(req.query, "callerBotId=ops") && strings.Contains(req.query, "limit=15") {
 				sawListSessions = true
 			}
 		}

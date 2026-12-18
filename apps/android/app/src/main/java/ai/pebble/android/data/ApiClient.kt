@@ -609,6 +609,20 @@ class ApiClient(val base: String, val token: String) {
     suspend fun createIntranetSession(target: String, port: Int, path: String = "/", url: String? = null): IntranetCreateSessionResponse { val body = buildMap<String, Any?> { put("target", target.trim().ifEmpty { "local" }); put("port", port); if (path.isNotBlank()) put("path", path); if (!url.isNullOrBlank()) put("url", url) }; return call("/api/intranet/sessions", method = "POST", body = body) }
     suspend fun setIntranetPortHidden(port: Int, hidden: Boolean): IntranetHiddenPortsResponse = call("/api/intranet/hidden-ports", method = "POST", body = mapOf("port" to port, "hidden" to hidden)); suspend fun updateIntranetAllowPeerAccess(allowPeerAccess: Boolean): SettingsData = call("/api/settings", method = "PUT", body = mapOf("intranet" to mapOf("allowPeerAccess" to allowPeerAccess)))
     fun intranetConnectWsRequest(target: String, port: Int): Request { val cleanTarget = target.trim().ifEmpty { "local" }; val resolved = resolveRequestTarget("/api/intranet/connect?target=${encodeURIComponent(cleanTarget)}&port=$port", requireSameOrigin = true); val builder = attachClientHeaders(Request.Builder().url(resolved.url)); if (token.isNotEmpty() && resolved.attachAuth) { builder.header("Authorization", "Bearer $token") }; return builder.get().build() }
+    suspend fun listWakeups(targetKind: String? = null, targetId: String? = null, status: String? = "pending"): List<DeferredWakeup> {
+        val params = mutableListOf<String>()
+        if (!targetKind.isNullOrBlank()) params.add("targetKind=${encodeURIComponent(targetKind)}")
+        if (!targetId.isNullOrBlank()) params.add("targetId=${encodeURIComponent(targetId)}")
+        if (!status.isNullOrBlank()) params.add("status=${encodeURIComponent(status)}")
+        val qs = if (params.isEmpty()) "" else "?" + params.joinToString("&")
+        return call<WakeupsListResp>("/api/wakeups$qs").wakeups
+    }
+    suspend fun createWakeup(body: Map<String, Any?>): DeferredWakeup =
+        call<WakeupEnvelopeResp>("/api/wakeups", method = "POST", body = body).wakeup
+    suspend fun fireWakeupNow(id: String): DeferredWakeup =
+        call<WakeupEnvelopeResp>("/api/wakeups/${encodeURIComponent(id)}/fire", method = "POST", body = emptyMap()).wakeup
+    suspend fun cancelWakeup(id: String): WakeupDeleteResp =
+        call<WakeupDeleteResp>("/api/wakeups/${encodeURIComponent(id)}", method = "DELETE")
 }
 private class TaskChunkAcc(
     val fields: LinkedHashMap<String, JsonElement>,
