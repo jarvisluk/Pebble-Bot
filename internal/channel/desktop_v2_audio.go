@@ -4,15 +4,14 @@ import (
 	"bot-hub/internal/desktop"
 	"bot-hub/internal/protocol"
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
+	desktopv2 "github.com/jarvisluk/pebble-kit/desktop/v2"
 )
 
 const (
@@ -110,38 +109,6 @@ func (s *HTTPServer) serveLocalDesktopV2AudioWS(parentCtx context.Context, conn 
 	if slot != "" {
 		target = "virtual:" + slot
 	}
-	var framesSent, bytesSent, underruns atomic.Uint64
-	var firstFrameLogged bool
-	var lastFrameAt time.Time
-	underrunLimiter := newDiagRateLimiter(desktopAudioPerfMinInterval)
-	status := "ok"
-	errStr := ""
-	defer func() {
-		s.logDesktopAudioPerf("close", target, status, time.Since(sessionStart).Milliseconds(), framesSent.Load(), bytesSent.Load(), underruns.Load(), errStr)
-	}()
-
-	ctx, cancel := context.WithCancel(parentCtx)
-	defer cancel()
-
-	var writeMu sync.Mutex
-	writeJSONMsg := func(v any) error {
-		b, err := json.Marshal(v)
-		if err != nil {
-			return err
-		}
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		wctx, wcancel := context.WithTimeout(ctx, v2AudioWriteTimeout)
-		defer wcancel()
-		return conn.Write(wctx, websocket.MessageText, b)
-	}
-	writeBinaryMsg := func(payload []byte) error {
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		wctx, wcancel := context.WithTimeout(ctx, v2AudioWriteTimeout)
-		defer wcancel()
-		return conn.Write(wctx, websocket.MessageBinary, payload)
-	}
 
 	var ah *desktop.AudioHub
 	var eng *desktop.Engine
@@ -151,72 +118,40 @@ func (s *HTTPServer) serveLocalDesktopV2AudioWS(parentCtx context.Context, conn 
 		var err error
 		eng, err = s.localDeskPool().ForSlot(slot)
 		if err != nil {
-			status = "unavailable"
-			errStr = err.Error()
-			s.logDesktopAudioPerf("start", target, status, time.Since(sessionStart).Milliseconds(), 0, 0, 0, errStr)
-			_ = writeJSONMsg(NewV2ErrorMsg(ErrCodeAudioUnavailable, err.Error()))
+			s.logDesktopAudioPerf("start", target, "unavailable", time.Since(sessionStart).Milliseconds(), 0, 0, 0, err.Error())
+			_ = writeV2WSJSONDirect(parentCtx, conn, NewV2ErrorMsg(ErrCodeAudioUnavailable, err.Error()))
 			_ = conn.Close(websocket.StatusUnsupportedData, ErrCodeAudioUnavailable)
 			return
 		}
 		ah = eng.AudioHub()
 	}
 	if eng != nil || (s.v2LocalHooks != nil && s.v2LocalHooks.permissions != nil) {
-		pctx, pcancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		pctx, pcancel := context.WithTimeout(parentCtx, 500*time.Millisecond)
 		perms := s.localPermissionsV2(pctx, eng, slot)
 		pcancel()
 		if strings.EqualFold(perms.ScreenRecording, "denied") {
-			_ = writeJSONMsg(NewV2ErrorMsg(ErrCodeScreenRecordingDenied, V2ErrorMessage(ErrCodeScreenRecordingDenied)))
+			_ = writeV2WSJSONDirect(parentCtx, conn, NewV2ErrorMsg(ErrCodeScreenRecordingDenied, V2ErrorMessage(ErrCodeScreenRecordingDenied)))
 			_ = conn.Close(websocket.StatusGoingAway, ErrCodeScreenRecordingDenied)
 			return
 		}
 	}
 
-	// Read loop handles ping/pong and client disconnect.
-	go func() {
-		defer cancel()
-		for {
-			_, data, rerr := conn.Read(ctx)
-			if rerr != nil {
-				return
+	h := desktopv2.NewHandler(desktopv2.Options{
+		Engine:       eng,
+		AudioHub:     ah,
+		WriteTimeout: v2AudioWriteTimeout,
+		OnTelemetry: func(level, _, _ string, fields map[string]string) {
+			status := fields["status"]
+			startMs, _ := strconv.ParseInt(fields["audioStartMs"], 10, 64)
+			underruns, _ := strconv.ParseUint(fields["underruns"], 10, 64)
+			phase := "close"
+			if status == "started" || status == "unavailable" {
+				phase = "start"
 			}
-			var msg V2PingMsg
-			if json.Unmarshal(data, &msg) == nil && strings.EqualFold(strings.TrimSpace(msg.Type), "ping") {
-				_ = writeJSONMsg(V2PongMsg{Type: "pong", TS: msg.TS})
-			}
-		}
-	}()
-
-	err := ah.Subscribe(ctx, func(frame []byte) error {
-		now := time.Now()
-		if !firstFrameLogged {
-			firstFrameLogged = true
-			s.logDesktopAudioPerf("start", target, "ok", now.Sub(sessionStart).Milliseconds(), 1, uint64(len(frame)), 0, "")
-		} else if !lastFrameAt.IsZero() {
-			if gapMs := now.Sub(lastFrameAt).Milliseconds(); gapMs >= desktopAudioUnderrunThresholdMs {
-				u := underruns.Add(1)
-				if underrunLimiter.Allow(now) {
-					s.logDesktopAudioPerf("underrun", target, "warn", gapMs, framesSent.Load(), bytesSent.Load(), u, "")
-				}
-			}
-		}
-		lastFrameAt = now
-		framesSent.Add(1)
-		bytesSent.Add(uint64(len(frame)))
-		return writeBinaryMsg(frame)
+			s.logDesktopAudioPerf(phase, target, status, startMs, 0, 0, underruns, "")
+		},
 	})
-	if err != nil && ctx.Err() == nil {
-		code := ErrCodeAudioUnavailable
-		if desktop.IsScreenRecordingDeniedError(err) {
-			code = ErrCodeScreenRecordingDenied
-		}
-		status = "error"
-		errStr = err.Error()
-		if !firstFrameLogged {
-			s.logDesktopAudioPerf("start", target, status, time.Since(sessionStart).Milliseconds(), 0, 0, 0, errStr)
-		}
-		_ = writeJSONMsg(NewV2ErrorMsg(code, err.Error()))
-		_ = conn.Close(websocket.StatusGoingAway, code)
-	}
+	h.ServeAudioConn(parentCtx, conn)
 }
 
 func (s *HTTPServer) servePeerDesktopV2AudioWS(ctx context.Context, conn *websocket.Conn, spec desktop.TargetSpec) {
