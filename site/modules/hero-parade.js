@@ -264,9 +264,23 @@ function fireHeroConfettiBurst({ reduced = false } = {}) {
   if (isCompact && reduced) return;
 
   const rect = host.getBoundingClientRect();
-  const maxSafeHalfW = Math.max(100, Math.min(rect.width / 2, window.innerWidth / 2) - (isCompact ? 20 : 32));
+  const maxSafeHalfW = Math.max(100, Math.min(rect.width / 2, window.innerWidth / 2) - (isCompact ? 24 : 32));
   const halfW = Math.min(Math.max(isCompact ? 140 : 220, rect.width / 2), maxSafeHalfW);
   const halfH = Math.max(isCompact ? 120 : 160, Math.min(rect.height / 2, window.innerHeight * 0.44));
+
+  const constellation = document.querySelector('.pebble-constellation');
+  let mobileOriginY = null;
+  let mobileParadeTopRel = -29;
+  if (isCompact && constellation) {
+    const pRect = constellation.getBoundingClientRect();
+    if (pRect.height > 0) {
+      mobileOriginY = Math.round(pRect.top - rect.top + pRect.height / 2);
+      mobileParadeTopRel = Math.round(pRect.top - rect.top - mobileOriginY);
+      host.style.setProperty('--hc-origin-y', `${mobileOriginY}px`);
+    }
+  } else {
+    host.style.removeProperty('--hc-origin-y');
+  }
 
   const settledSpecs = [
     { rx: -0.72, ry: -0.96, rot: -34, kind: 'wave', color: '#d9774b' },
@@ -287,14 +301,35 @@ function fireHeroConfettiBurst({ reduced = false } = {}) {
     { rx: 0.34, ry: 0.98, rot: -68, kind: 'strip', color: '#7aaa98' },
   ];
 
-  const activeSettled = isCompact
-    ? settledSpecs.filter((_, idx) => idx % 2 === 0)
-    : settledSpecs;
+  const mobileSettledSpecs = [
+    { rx: -0.92, dyAbove: 22, rot: -26, kind: 'wave', color: '#d9774b' },
+    { rx: -0.54, dyAbove: 34, rot: -16, kind: 'long', color: '#c49a3c' },
+    { rx: -0.18, dyAbove: 22, rot: -14, kind: 'arc', color: '#7aaa98' },
+    { rx: 0.22, dyAbove: 32, rot: 14, kind: 'arc', color: '#c49a3c' },
+    { rx: 0.58, dyAbove: 22, rot: 22, kind: 'tag', color: '#9a7bc0' },
+    { rx: 0.92, dyAbove: 32, rot: 18, kind: 'wave', color: '#7aaa98' },
+  ];
+
+  const KIND_SIZES = { wave: [56, 22], curl: [40, 24], arc: [38, 18], long: [30, 6], strip: [20, 8], tag: [14, 10] };
+  const activeSettled = isCompact ? mobileSettledSpecs : settledSpecs;
+  const mobileBandHalfW = Math.min(maxSafeHalfW - 14, 140);
 
   activeSettled.forEach((s, idx) => {
     const node = makeConfettiNode(s.kind, s.color);
-    const tx = Math.max(-maxSafeHalfW, Math.min(maxSafeHalfW, Math.round(s.rx * halfW * (isCompact ? 0.86 : 0.9))));
-    const ty = Math.round(s.ry * halfH * (isCompact ? 0.82 : 0.88));
+    let tx;
+    let ty;
+    if (isCompact) {
+      const [kw, kh] = KIND_SIZES[s.kind] || [20, 10];
+      node.style.marginLeft = `${-Math.round(kw / 2)}px`;
+      node.style.marginTop = `${-Math.round(kh / 2)}px`;
+      tx = Math.max(-mobileBandHalfW, Math.min(mobileBandHalfW, Math.round(s.rx * mobileBandHalfW)));
+      const rawTy = mobileParadeTopRel - s.dyAbove;
+      const minTy = mobileOriginY != null ? -(mobileOriginY - 18) : rawTy;
+      ty = Math.max(minTy, rawTy);
+    } else {
+      tx = Math.max(-maxSafeHalfW, Math.min(maxSafeHalfW, Math.round(s.rx * halfW * 0.9)));
+      ty = Math.round(s.ry * halfH * 0.88);
+    }
     node.style.setProperty('--tx', `${tx}px`);
     node.style.setProperty('--ty', `${ty}px`);
     node.style.setProperty('--tr', `${s.rot}deg`);
@@ -347,14 +382,14 @@ function fireHeroConfettiBurst({ reduced = false } = {}) {
 
   if (reduced || typeof Element.prototype.animate !== 'function') return;
   const kinds = ['wave', 'curl', 'arc', 'long', 'strip', 'tag'];
-  const burstCount = isCompact ? 18 : 22;
+  const burstCount = isCompact ? 12 : 22;
   for (let i = 0; i < burstCount; i++) {
     const angle = (Math.PI * 2 * i) / burstCount + ((i % 3) - 1) * 0.12;
-    const dist = isCompact ? 76 + (i % 4) * 28 : 220 + (i % 5) * 76;
+    const dist = isCompact ? 62 + (i % 3) * 20 : 220 + (i % 5) * 76;
     const rawBx = Math.round(Math.cos(angle) * dist * (isCompact ? 1.15 : 1.38));
     const bx = Math.max(-maxSafeHalfW, Math.min(maxSafeHalfW, rawBx));
-    const by = Math.round(Math.sin(angle) * dist * 0.88 - (isCompact ? 18 : 30));
-    const fallY = by + (isCompact ? 56 : 84) + (i % 4) * (isCompact ? 16 : 26);
+    const by = Math.round(Math.sin(angle) * dist * (isCompact ? 0.56 : 0.88) - (isCompact ? 22 : 30));
+    const fallY = by + (isCompact ? 34 : 84) + (i % 4) * (isCompact ? 10 : 26);
     const spin = (i % 2 === 0 ? 1 : -1) * (280 + (i % 4) * 100);
     const node = makeConfettiNode(kinds[i % kinds.length], CONFETTI_COLORS[i % CONFETTI_COLORS.length]);
     host.append(node);

@@ -128,12 +128,12 @@ pre { font-family: var(--font-mono); } .wrap { width: 100%; max-width: 1120px; m
 
   /* Constrain Confetti & Hide Peeking Decorative Bots */
   .hero-confetti {
-    inset: -24px 0 -16px;
+    inset: 0 0 -16px;
     overflow: hidden;
   }
 
   .hero-confetti .hc-piece {
-    top: 42%;
+    top: var(--hc-origin-y, 80px);
   }
 
   .hero-confetti .hc-piece svg {
@@ -159,7 +159,7 @@ pre { font-family: var(--font-mono); } .wrap { width: 100%; max-width: 1120px; m
   }
 
   .hero-stage {
-    padding: 8px 0 10px;
+    padding: 54px 0 10px;
     margin: auto 0;
   }
 
