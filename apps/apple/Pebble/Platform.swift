@@ -2185,7 +2185,16 @@ struct DesktopBackspaceTextField: View {
 final class HubStageSidebarMotionState {
     var velocity: CGFloat = 0
     var isDragging: Bool = false
-    static let idle = HubStageSidebarMotionState()
+    let isEnabled: Bool
+    init(isEnabled: Bool = false) { self.isEnabled = isEnabled }
+    static let idle = HubStageSidebarMotionState(isEnabled: false)
+    static func liveForPlatform() -> HubStageSidebarMotionState {
+        #if os(macOS)
+        return HubStageSidebarMotionState(isEnabled: true)
+        #else
+        return HubStageSidebarMotionState(isEnabled: false)
+        #endif
+    }
 }
 
 private struct HubStageSidebarMotionStateKey: EnvironmentKey {
@@ -2420,5 +2429,350 @@ struct HubStageSplitContainer<Sidebar: View, Detail: View>: View {
         #endif
     }
 }
+
+#if os(macOS)
+private final class MacNativeElasticSplitCoordinatorView: NSView {
+    var minWidth: CGFloat = 300
+    var maxWidth: CGFloat = 440
+    var hardMinWidth: CGFloat = 200
+    var hardMaxWidth: CGFloat = 496
+    var collapseThreshold: CGFloat = 215
+    var velocitySign: CGFloat = 1
+    var motionState: HubStageSidebarMotionState = .idle
+    var onRequestCollapse: (() -> Void)?
+    var isCollapsed: Bool = false {
+        didSet {
+            if oldValue && !isCollapsed {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+                    self?.ensureWidthWithinBoundsAfterExpand()
+                }
+            }
+        }
+    }
+
+    private weak var splitView: NSSplitView?
+    private var resizeObserver: NSObjectProtocol?
+    private var mouseUpMonitor: Any?
+    private var isDragging = false
+    private var lastWidth: CGFloat = 0
+    private var lastTime: TimeInterval = 0
+    private var smoothedVelocity: CGFloat = 0
+
+    private var springTimer: Timer?
+    private var isApplyingSpring = false
+    private var springStartTime: TimeInterval = 0
+    private var springTarget: CGFloat = 0
+    private var springA: CGFloat = 0
+    private var springB: CGFloat = 0
+    private let springResponse: Double = 0.30
+    private let springDamping: Double = 0.80
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            attachToSplitViewIfNeeded()
+        } else {
+            detach()
+        }
+    }
+
+    deinit {
+        detach()
+    }
+
+    private func detach() {
+        cancelSpring(resetMotion: false)
+        if let obs = resizeObserver {
+            NotificationCenter.default.removeObserver(obs)
+            resizeObserver = nil
+        }
+        if let mon = mouseUpMonitor {
+            NSEvent.removeMonitor(mon)
+            mouseUpMonitor = nil
+        }
+        splitView = nil
+        isDragging = false
+    }
+
+    private func attachToSplitViewIfNeeded() {
+        var cur: NSView? = superview
+        var found: NSSplitView?
+        while let v = cur {
+            if let sv = v as? NSSplitView, sv.isVertical, sv.arrangedSubviews.count >= 2 {
+                found = sv
+                break
+            }
+            cur = v.superview
+        }
+        guard let sv = found else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                guard let self, self.window != nil, self.splitView == nil else { return }
+                self.attachToSplitViewIfNeeded()
+            }
+            return
+        }
+        guard splitView !== sv else { return }
+        detach()
+        splitView = sv
+        if let first = sv.arrangedSubviews.first {
+            lastWidth = first.frame.width
+        }
+        resizeObserver = NotificationCenter.default.addObserver(
+            forName: NSSplitView.didResizeSubviewsNotification,
+            object: sv,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleSplitDidResize()
+        }
+        mouseUpMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseUp]) { [weak self] event in
+            self?.handleMouseUp()
+            return event
+        }
+    }
+
+    private func currentSidebarWidth() -> CGFloat? {
+        guard let sv = splitView, let first = sv.arrangedSubviews.first else { return nil }
+        if sv.isSubviewCollapsed(first) { return 0 }
+        return first.frame.width
+    }
+
+    private func handleSplitDidResize() {
+        guard !isApplyingSpring, let sv = splitView, let win = sv.window, !win.inLiveResize else { return }
+        guard let width = currentSidebarWidth() else { return }
+
+        let mouseDown = (NSEvent.pressedMouseButtons & 1) != 0
+        if !mouseDown {
+            lastWidth = width
+            return
+        }
+
+        let now = CACurrentMediaTime()
+        if !isDragging {
+            guard abs(width - lastWidth) >= 0.5 else { return }
+            cancelSpring(resetMotion: false)
+            isDragging = true
+            smoothedVelocity = 0
+            lastWidth = width
+            lastTime = now
+            motionState.isDragging = true
+            return
+        }
+
+        let dt = max(0.004, now - lastTime)
+        let instVel = (width - lastWidth) / CGFloat(dt)
+        smoothedVelocity = smoothedVelocity * 0.65 + instVel * 0.35
+        lastWidth = width
+        lastTime = now
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            motionState.velocity = smoothedVelocity * velocitySign
+        }
+    }
+
+    private func handleMouseUp() {
+        guard isDragging else { return }
+        isDragging = false
+        let width = currentSidebarWidth() ?? lastWidth
+        let vel = smoothedVelocity
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
+        let fastFlickLeft = vel < -950 && width < minWidth + 25
+        if width <= collapseThreshold || fastFlickLeft {
+            settleMotionState()
+            onRequestCollapse?()
+            return
+        }
+
+        if width < minWidth {
+            if reduceMotion {
+                snapDivider(to: minWidth)
+                settleMotionState()
+            } else {
+                startSpring(from: width, to: minWidth, initialVelocity: vel * 0.35)
+            }
+        } else if width > maxWidth {
+            if reduceMotion {
+                snapDivider(to: maxWidth)
+                settleMotionState()
+            } else {
+                startSpring(from: width, to: maxWidth, initialVelocity: vel * 0.35)
+            }
+        } else {
+            settleMotionState()
+        }
+    }
+
+    private func ensureWidthWithinBoundsAfterExpand() {
+        guard !isDragging, springTimer == nil, let width = currentSidebarWidth(), width > 1 else { return }
+        if width < minWidth {
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                snapDivider(to: minWidth)
+            } else {
+                startSpring(from: width, to: minWidth, initialVelocity: 0)
+            }
+        } else if width > maxWidth {
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                snapDivider(to: maxWidth)
+            } else {
+                startSpring(from: width, to: maxWidth, initialVelocity: 0)
+            }
+        }
+    }
+
+    private func snapDivider(to target: CGFloat) {
+        guard let sv = splitView else { return }
+        isApplyingSpring = true
+        sv.setPosition(target, ofDividerAt: 0)
+        isApplyingSpring = false
+        lastWidth = target
+    }
+
+    private func startSpring(from startWidth: CGFloat, to targetWidth: CGFloat, initialVelocity: CGFloat) {
+        cancelSpring(resetMotion: false)
+        let omega0 = (2.0 * Double.pi) / springResponse
+        let zeta = springDamping
+        let omegaD = omega0 * sqrt(max(0.0001, 1.0 - zeta * zeta))
+        let x0 = Double(startWidth - targetWidth)
+        let v0 = max(-600.0, min(600.0, Double(initialVelocity)))
+
+        springStartTime = CACurrentMediaTime()
+        springTarget = targetWidth
+        springA = CGFloat(x0)
+        springB = CGFloat((v0 + zeta * omega0 * x0) / omegaD)
+        motionState.isDragging = true
+
+        let timer = Timer(timeInterval: 1.0 / 120.0, repeats: true) { [weak self] _ in
+            self?.stepSpring()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        springTimer = timer
+    }
+
+    private func stepSpring() {
+        guard let sv = splitView else {
+            cancelSpring(resetMotion: true)
+            return
+        }
+        if (NSEvent.pressedMouseButtons & 1) != 0 {
+            cancelSpring(resetMotion: false)
+            return
+        }
+
+        let t = CACurrentMediaTime() - springStartTime
+        let omega0 = (2.0 * Double.pi) / springResponse
+        let zeta = springDamping
+        let omegaD = omega0 * sqrt(max(0.0001, 1.0 - zeta * zeta))
+        let decay = exp(-zeta * omega0 * t)
+        let cosT = cos(omegaD * t)
+        let sinT = sin(omegaD * t)
+        let a = Double(springA)
+        let b = Double(springB)
+
+        let disp = decay * (a * cosT + b * sinT)
+        let vel = decay * ((omegaD * b - zeta * omega0 * a) * cosT - (omegaD * a + zeta * omega0 * b) * sinT)
+
+        if (abs(disp) < 0.35 && abs(vel) < 2.0) || t > 1.2 {
+            snapDivider(to: springTarget)
+            cancelSpring(resetMotion: true)
+            return
+        }
+
+        let nextPos = max(hardMinWidth, min(hardMaxWidth, springTarget + CGFloat(disp)))
+        isApplyingSpring = true
+        sv.setPosition(nextPos, ofDividerAt: 0)
+        isApplyingSpring = false
+        lastWidth = nextPos
+        motionState.velocity = CGFloat(vel) * velocitySign
+    }
+
+    private func cancelSpring(resetMotion: Bool) {
+        springTimer?.invalidate()
+        springTimer = nil
+        if resetMotion {
+            settleMotionState()
+        }
+    }
+
+    private func settleMotionState() {
+        smoothedVelocity = 0
+        withAnimation(.spring(response: 0.22, dampingFraction: 0.92)) {
+            motionState.velocity = 0
+            motionState.isDragging = false
+        }
+    }
+}
+
+private struct MacNativeElasticSplitBridge: NSViewRepresentable {
+    var minWidth: CGFloat
+    var maxWidth: CGFloat
+    var hardMinWidth: CGFloat
+    var hardMaxWidth: CGFloat
+    var collapseThreshold: CGFloat
+    @Binding var columnVisibility: NavigationSplitViewVisibility
+    var motionState: HubStageSidebarMotionState
+    var velocitySign: CGFloat
+
+    func makeNSView(context: Context) -> MacNativeElasticSplitCoordinatorView {
+        let v = MacNativeElasticSplitCoordinatorView()
+        configure(v)
+        return v
+    }
+
+    func updateNSView(_ nsView: MacNativeElasticSplitCoordinatorView, context: Context) {
+        configure(nsView)
+    }
+
+    private func configure(_ v: MacNativeElasticSplitCoordinatorView) {
+        v.minWidth = minWidth
+        v.maxWidth = maxWidth
+        v.hardMinWidth = hardMinWidth
+        v.hardMaxWidth = hardMaxWidth
+        v.collapseThreshold = collapseThreshold
+        v.motionState = motionState
+        v.velocitySign = velocitySign
+        v.isCollapsed = (columnVisibility == .detailOnly)
+        v.onRequestCollapse = { [self] in
+            withAnimation(.spring(response: 0.30, dampingFraction: 0.80)) {
+                columnVisibility = .detailOnly
+            }
+        }
+    }
+}
+#endif
+
+extension View {
+    @ViewBuilder
+    func hubNativeElasticSplitColumn(
+        min minWidth: CGFloat,
+        ideal idealWidth: CGFloat,
+        max maxWidth: CGFloat,
+        collapseThreshold: CGFloat,
+        columnVisibility: Binding<NavigationSplitViewVisibility>,
+        motionState: HubStageSidebarMotionState,
+        velocitySign: CGFloat
+    ) -> some View {
+        #if os(macOS)
+        let hardMin = max(160, collapseThreshold - 18)
+        let hardMax = maxWidth + 56
+        self
+            .navigationSplitViewColumnWidth(min: hardMin, ideal: idealWidth, max: hardMax)
+            .background(
+                MacNativeElasticSplitBridge(
+                    minWidth: minWidth,
+                    maxWidth: maxWidth,
+                    hardMinWidth: hardMin,
+                    hardMaxWidth: hardMax,
+                    collapseThreshold: collapseThreshold,
+                    columnVisibility: columnVisibility,
+                    motionState: motionState,
+                    velocitySign: velocitySign
+                )
+                .allowsHitTesting(false)
+            )
+        #else
+        self.navigationSplitViewColumnWidth(min: minWidth, ideal: idealWidth, max: maxWidth)
+        #endif
+    }
+}
+
 
 

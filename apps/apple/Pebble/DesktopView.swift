@@ -7,7 +7,7 @@ struct DesktopView: View {
     var initialTarget: String; var initialBotId: String? = nil; var standalone: Bool = false; var initialGridMode: Bool = false; var onClose: (() -> Void)? = nil; @State private var target: String; @State private var chatBotId: String; @State private var standaloneGridMode: Bool; @State private var columnVisibility: NavigationSplitViewVisibility = .all; @State private var savedColumnVisibility: NavigationSplitViewVisibility = .all; @State private var showChatSheet = false; @State private var streaming = true
     @State private var streamMode: StageDesktopCanvas.StreamMode = .wsHEVC; @State private var sessionState: DesktopSessionState = .disconnected; @State private var captureShortcuts = true
     @State private var fallbackImage: PlatformImage?
-    @State private var frameFps = 0; @State private var error = ""; @State private var showText = false; @State private var draft = ""; @State private var pointerMode = DesktopPointerMode.loadPersisted(); @State private var showHiddenFiles = false; @State private var filesRefreshSeq = 0; @State private var viewerClientId = "apple-stage-\(UUID().uuidString.prefix(8))"; @State private var fsState = DesktopFullscreenState(); @State private var windowFsCtrl = PlatformWindowFullscreenController(); @State private var draftFocused = false; @State private var stageSafeSize: CGSize = .zero; @State private var stageSafeInsets: EdgeInsets = EdgeInsets(); @State private var detailPaneWidth: CGFloat = 0; @State private var switchingTerminalTabId: String? = nil; @State private var isClosing = false; private var streamCtrl: H264StreamController { hub.desktopStream.controller }
+    @State private var frameFps = 0; @State private var error = ""; @State private var showText = false; @State private var draft = ""; @State private var pointerMode = DesktopPointerMode.loadPersisted(); @State private var showHiddenFiles = false; @State private var filesRefreshSeq = 0; @State private var viewerClientId = "apple-stage-\(UUID().uuidString.prefix(8))"; @State private var fsState = DesktopFullscreenState(); @State private var windowFsCtrl = PlatformWindowFullscreenController(); @State private var draftFocused = false; @State private var stageSafeSize: CGSize = .zero; @State private var stageSafeInsets: EdgeInsets = EdgeInsets(); @State private var detailPaneWidth: CGFloat = 0; @State private var switchingTerminalTabId: String? = nil; @State private var isClosing = false; @State private var stageSplitMotion = HubStageSidebarMotionState.liveForPlatform(); private var streamCtrl: H264StreamController { hub.desktopStream.controller }
     init(initialTarget: String, initialBotId: String? = nil, standalone: Bool = false, initialGridMode: Bool = false, onClose: (() -> Void)? = nil) { self.initialTarget = initialTarget; self.initialBotId = initialBotId; self.standalone = standalone; self.initialGridMode = initialGridMode; self.onClose = onClose; _target = State(initialValue: initialTarget.isEmpty ? "local" : initialTarget); _chatBotId = State(initialValue: initialBotId ?? ""); _standaloneGridMode = State(initialValue: initialGridMode) }
     private var isPhoneLandscape: Bool {
         #if os(iOS)
@@ -152,11 +152,13 @@ struct DesktopView: View {
                     } else {
                         NavigationSplitView(columnVisibility: $columnVisibility) {
                             sidebarChatView(closable: false)
+                                .environment(\.hubStageSidebarMotion, stageSplitMotion)
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                                 .safeAreaInset(edge: .top, spacing: 0) {
                                     if !desktopFullscreen && showInlineToolbarTabs { Rectangle().fill(p.s2).frame(height: 1) }
                                 }
-                                .navigationSplitViewColumnWidth(min: 300, ideal: 340, max: 440).navigationTitle("").inlineNavTitle().hubRemoveSidebarToggle()
+                                .hubNativeElasticSplitColumn(min: 300, ideal: 340, max: 440, collapseThreshold: 215, columnVisibility: $columnVisibility, motionState: stageSplitMotion, velocitySign: 1)
+                                .navigationTitle("").inlineNavTitle().hubRemoveSidebarToggle()
                                 .toolbar { sidebarStageToolbar }
                         } detail: {
                             NavigationStack {

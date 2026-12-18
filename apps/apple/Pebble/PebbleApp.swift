@@ -753,7 +753,7 @@ private final class PendingInterruptDarwinObserver {
 struct RootView: View {
     @Environment(HubStore.self) private var hub; @Environment(Router.self) private var router
     @Environment(\.horizontalSizeClass) private var hsc
-    @Environment(\.scenePhase) private var phase; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubDesktopKeepalive) private var desktopKeepalive; @Environment(\.hubDesktopBackgroundPaused) private var desktopBackgroundPaused; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @State private var resumingFromBackground = false; @State private var resumeTracker = ForegroundResumeTracker(); @State private var columnVisibility: NavigationSplitViewVisibility = .all; @State private var columnVisibilityBeforeSettings: NavigationSplitViewVisibility? = nil; @State private var showDelayedConnecting = false; private var showGate: Bool { shouldShowConnectionGate(managedMode: hub.managedMode, hasActiveServer: hub.activeServer != nil, connState: hub.connState) }
+    @Environment(\.scenePhase) private var phase; @Environment(\.hubWindowVisible) private var windowVisible; @Environment(\.hubDesktopKeepalive) private var desktopKeepalive; @Environment(\.hubDesktopBackgroundPaused) private var desktopBackgroundPaused; @Environment(\.accessibilityReduceMotion) private var reduceMotion; @State private var resumingFromBackground = false; @State private var resumeTracker = ForegroundResumeTracker(); @State private var columnVisibility: NavigationSplitViewVisibility = .all; @State private var columnVisibilityBeforeSettings: NavigationSplitViewVisibility? = nil; @State private var showDelayedConnecting = false; @State private var mainSplitMotion = HubStageSidebarMotionState.liveForPlatform(); private var showGate: Bool { shouldShowConnectionGate(managedMode: hub.managedMode, hasActiveServer: hub.activeServer != nil, connState: hub.connState) }
     var body: some View {
         let dark = PlatformAppearance.shared.resolvedDark(themePref: hub.themePref); let palette = Palette.resolved(dark: dark)
         let resolvedScheme: ColorScheme = dark ? .dark : .light
@@ -946,7 +946,7 @@ struct RootView: View {
                                 .animation(sidebarMotion, value: router.inSettings)
                             }
                             .frame(minHeight: 0)
-                            .navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 400)
+                            .hubNativeElasticSplitColumn(min: 260, ideal: 300, max: 400, collapseThreshold: 190, columnVisibility: $columnVisibility, motionState: mainSplitMotion, velocitySign: -1)
                     } detail: {
                         let detailBody = Group {
                             if let id = selectedBotId { ChatView(botId: id) } else {
@@ -982,6 +982,7 @@ struct RootView: View {
                                 NavigationStack {
                                     detailBody
                                         .environment(\.hubWindowVisible, workspaceVisible)
+                                        .environment(\.hubStageSidebarMotion, mainSplitMotion)
                                 }
                                 .id("chat")
                             }

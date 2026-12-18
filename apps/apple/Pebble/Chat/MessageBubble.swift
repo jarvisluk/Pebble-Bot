@@ -62,16 +62,17 @@ private struct ChatBubbleSurface<Content: View>: View {
     var alignment: HorizontalAlignment; var inSidebar: Bool; var fill: Color; var cornerRadius: CGFloat; var hPad: CGFloat; var vPad: CGFloat
     @ViewBuilder var content: () -> Content
     @State private var animatedHeight: CGFloat? = nil
+    @State private var lastMeasuredWidth: CGFloat = 0
 
     private var bubbleLagX: CGFloat {
-        guard inSidebar, !reduceMotion else { return 0 }
+        guard sidebarMotion.isEnabled, !reduceMotion else { return 0 }
         let clampedVel = max(-1400, min(1400, sidebarMotion.velocity))
         let dirSign: CGFloat = alignment == .trailing ? -1 : 0.55
         return max(-5.5, min(5.5, (clampedVel / 160) * 0.20 * dirSign))
     }
 
     private var bubbleStretch: CGFloat {
-        guard inSidebar, !reduceMotion else { return 0 }
+        guard sidebarMotion.isEnabled, !reduceMotion else { return 0 }
         let clampedVel = max(-1400, min(1400, sidebarMotion.velocity))
         return max(-0.010, min(0.012, (clampedVel / 18000) * 0.14))
     }
@@ -81,18 +82,24 @@ private struct ChatBubbleSurface<Content: View>: View {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).fill(fill)
             content().padding(.horizontal, hPad).padding(.vertical, vPad)
         }
-        if inSidebar && !reduceMotion && platformStageWideUsesElasticSplit {
+        if sidebarMotion.isEnabled && !reduceMotion {
             layout
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { nextH in
-                    guard nextH > 0 else { return }
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { nextSize in
+                    guard nextSize.height > 0 else { return }
+                    let widthChanged = lastMeasuredWidth > 0 && abs(nextSize.width - lastMeasuredWidth) >= 1.5
+                    lastMeasuredWidth = nextSize.width
                     if let cur = animatedHeight {
-                        if abs(nextH - cur) >= 2 {
-                            withAnimation(.spring(response: 0.18, dampingFraction: 0.94)) {
-                                animatedHeight = nextH
+                        if abs(nextSize.height - cur) >= 1.5 {
+                            if sidebarMotion.isDragging || widthChanged {
+                                withAnimation(.spring(response: 0.18, dampingFraction: 0.94)) {
+                                    animatedHeight = nextSize.height
+                                }
+                            } else {
+                                animatedHeight = nextSize.height
                             }
                         }
                     } else {
-                        animatedHeight = nextH
+                        animatedHeight = nextSize.height
                     }
                 }
                 .frame(height: animatedHeight, alignment: .top)
