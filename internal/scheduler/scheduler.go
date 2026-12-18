@@ -430,18 +430,26 @@ func (s *Scheduler) computeNext(botID string, spec config.ScheduleConfig, now ti
 const maxScheduleSleepStep, defaultProbeInterval = 30 * time.Second, 15 * time.Second
 
 func sleepUntilScheduled(ctx context.Context, target time.Time, nowFn func() time.Time) (time.Time, bool) {
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	for {
 		now := nowFn()
 		wait := target.Sub(now)
 		if wait <= 0 {
 			return now, true
 		}
-		step := wait
-		step = min(step, maxScheduleSleepStep)
-		timer := time.NewTimer(step)
+		step := min(wait, maxScheduleSleepStep)
+		if timer == nil {
+			timer = time.NewTimer(step)
+		} else {
+			timer.Reset(step)
+		}
 		select {
 		case <-ctx.Done():
-			timer.Stop()
 			return time.Time{}, false
 		case <-timer.C:
 			if cur := nowFn(); !cur.Before(target) {
@@ -1067,24 +1075,57 @@ func (s *Scheduler) probeHigherPeersOnce(ctx context.Context) (anyAlive bool, mi
 	if s.hub != nil {
 		meshNode = s.hub.MeshNode()
 	}
+	probeOne := func(peerURL string) bool {
+		pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		switch {
+		case peerProbe != nil && peerURL != "__primary__":
+			return peerProbe(pctx, peerURL)
+		case primaryProbe != nil:
+			return primaryProbe(pctx)
+		case peerURL != "__primary__":
+			return probeHealthzWithMesh(pctx, peerURL, tsDial, meshNode)
+		default:
+			return false
+		}
+	}
+	if len(targets) == 1 {
+		target := targets[0]
+		alive := probeOne(target)
+		if ctx != nil && ctx.Err() != nil {
+			return true, 0, true
+		}
+		now := s.currentTime()
+		s.probeMu.Lock()
+		if s.firstUnreachableAt == nil {
+			s.firstUnreachableAt = make(map[string]time.Time)
+		}
+		for k := range s.firstUnreachableAt {
+			if k != target {
+				delete(s.firstUnreachableAt, k)
+			}
+		}
+		if alive {
+			delete(s.firstUnreachableAt, target)
+			s.probeMu.Unlock()
+			return true, 0, true
+		}
+		t0, ok := s.firstUnreachableAt[target]
+		if !ok || t0.IsZero() || now.Before(t0) {
+			t0 = now
+			s.firstUnreachableAt[target] = t0
+		}
+		minUnreachable = now.Sub(t0)
+		s.probeMu.Unlock()
+		return false, minUnreachable, true
+	}
 	results := make([]bool, len(targets))
 	var wg sync.WaitGroup
 	for i, target := range targets {
 		wg.Add(1)
 		go func(idx int, peerURL string) {
 			defer wg.Done()
-			pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
-			switch {
-			case peerProbe != nil && peerURL != "__primary__":
-				results[idx] = peerProbe(pctx, peerURL)
-			case primaryProbe != nil:
-				results[idx] = primaryProbe(pctx)
-			case peerURL != "__primary__":
-				results[idx] = probeHealthzWithMesh(pctx, peerURL, tsDial, meshNode)
-			default:
-				results[idx] = false
-			}
+			results[idx] = probeOne(peerURL)
 		}(i, target)
 	}
 	wg.Wait()

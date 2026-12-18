@@ -441,6 +441,8 @@ type Hub struct {
 	meshTrustSnap                                                atomic.Pointer[meshTrustSnapshot]
 	meshNode                                                     *mesh.Node
 	meshSync                                                     *eventlog.MeshSync
+	meshPushSyncMu                                               sync.Mutex
+	meshPushSyncCursor                                           eventlog.HLC
 	meshSSH                                                      *mesh.SSHServer
 	meshTurnSrv                                                  *execplane.MeshTurnServer
 	meshEmbedSrv                                                 *execplane.MeshEmbedServer

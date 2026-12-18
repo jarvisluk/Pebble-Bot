@@ -1,9 +1,10 @@
 package memory
 
 import (
+	"cmp"
 	"context"
 	"math"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -680,7 +681,7 @@ func (snap *searchCacheSnapshot) findSimilar(scope, botID, projectID string, tar
 	if len(hits) == 0 {
 		return nil
 	}
-	sort.Slice(hits, func(i, j int) bool { return hits[i].sim > hits[j].sim })
+	slices.SortFunc(hits, func(a, b scored) int { return cmp.Compare(b.sim, a.sim) })
 	if len(hits) > limit {
 		hits = hits[:limit]
 	}
@@ -817,7 +818,7 @@ func (snap *searchCacheSnapshot) searchUni(query string, requireAll bool, matche
 			}
 			pls = append(pls, pl)
 		}
-		sort.Slice(pls, func(i, j int) bool { return len(pls[i]) < len(pls[j]) })
+		slices.SortFunc(pls, func(a, b []memUniPosting) int { return cmp.Compare(len(a), len(b)) })
 		byChunk, slab := make(map[int32]int32, min(len(pls[0])*2, 128)), make([]chunkHit, 0, min(len(pls[0])*2, 128))
 		for listIdx, pl := range pls {
 			df := float64(len(pl))
@@ -874,7 +875,7 @@ func (snap *searchCacheSnapshot) searchUni(query string, requireAll bool, matche
 			return 0
 		}
 		if len(qualified) > limit {
-			sort.Slice(qualified, func(i, j int) bool { return qualified[i].score > qualified[j].score })
+			slices.SortFunc(qualified, func(a, b chunkHit) int { return cmp.Compare(b.score, a.score) })
 			qualified = qualified[:limit]
 		}
 		for _, h := range qualified {
@@ -903,7 +904,7 @@ func (snap *searchCacheSnapshot) searchUni(query string, requireAll bool, matche
 		return 0
 	}
 	if len(slab) > limit {
-		sort.Slice(slab, func(i, j int) bool { return slab[i].score > slab[j].score })
+		slices.SortFunc(slab, func(a, b chunkHit) int { return cmp.Compare(b.score, a.score) })
 		slab = slab[:limit]
 	}
 	for _, h := range slab {
@@ -937,49 +938,18 @@ func (snap *searchCacheSnapshot) searchTri(query string, matcher *docFilterMatch
 		}
 		postingLists = append(postingLists, pl)
 	}
-	sort.Slice(postingLists, func(i, j int) bool { return len(postingLists[i]) < len(postingLists[j]) })
-	type triCand struct {
-		chunkIdx, docIdx int32
-		matched          int
-		fieldMask        uint8
-	}
-	candsByChunk, candSlab := make(map[int32]int32, len(postingLists[0])), make([]triCand, 0, len(postingLists[0]))
-	for _, p := range postingLists[0] {
-		if !matcher.matches(&snap.docs[p.docIdx].meta) {
-			continue
-		}
-		candsByChunk[p.chunkIdx] = int32(len(candSlab))
-		candSlab = append(candSlab, triCand{chunkIdx: p.chunkIdx, docIdx: p.docIdx, matched: 1, fieldMask: p.fieldMask})
-	}
-	if len(candSlab) == 0 {
-		return 0
-	}
-	for i := 1; i < len(postingLists); i++ {
-		for _, p := range postingLists[i] {
-			if idx, ok := candsByChunk[p.chunkIdx]; ok && candSlab[idx].matched == i {
-				candSlab[idx].matched++
-				candSlab[idx].fieldMask |= p.fieldMask
-			}
-		}
-	}
-	need := len(postingLists)
 	type scoredHit struct {
 		chunkIdx, docIdx int32
 		score            float64
 	}
-	hits := make([]scoredHit, 0, min(len(candSlab), limit))
-	for _, c := range candSlab {
-		if c.matched < need {
-			continue
-		}
-		doc, ch, allMatch, score := &snap.docs[c.docIdx], &snap.chunks[c.chunkIdx], true, 0.0
+	evalTriCand := func(chunkIdx, docIdx int32, fieldMask uint8) (scoredHit, bool) {
+		doc, ch, score := &snap.docs[docIdx], &snap.chunks[chunkIdx], 0.0
 		for _, tok := range longTokens {
-			inTitle := (c.fieldMask&1) != 0 && strings.Contains(doc.lowerTitle, tok)
-			inTags := (c.fieldMask&2) != 0 && strings.Contains(doc.lowerTags, tok)
-			inText := (c.fieldMask&4) != 0 && strings.Contains(ch.lowerText, tok)
+			inTitle := (fieldMask&1) != 0 && strings.Contains(doc.lowerTitle, tok)
+			inTags := (fieldMask&2) != 0 && strings.Contains(doc.lowerTags, tok)
+			inText := (fieldMask&4) != 0 && strings.Contains(ch.lowerText, tok)
 			if !inTitle && !inTags && !inText {
-				allMatch = false
-				break
+				return scoredHit{}, false
 			}
 			if inTitle {
 				score += 2.0
@@ -991,16 +961,62 @@ func (snap *searchCacheSnapshot) searchTri(query string, matcher *docFilterMatch
 				score += 1.0
 			}
 		}
-		if !allMatch {
-			continue
+		return scoredHit{chunkIdx: chunkIdx, docIdx: docIdx, score: math.Max(0.05, score) * 0.92}, true
+	}
+	var hits []scoredHit
+	if len(postingLists) == 1 {
+		pl := postingLists[0]
+		hits = make([]scoredHit, 0, min(len(pl), limit))
+		for _, p := range pl {
+			if !matcher.matches(&snap.docs[p.docIdx].meta) {
+				continue
+			}
+			if hit, ok := evalTriCand(p.chunkIdx, p.docIdx, p.fieldMask); ok {
+				hits = append(hits, hit)
+			}
 		}
-		hits = append(hits, scoredHit{chunkIdx: c.chunkIdx, docIdx: c.docIdx, score: math.Max(0.05, score) * 0.92})
+	} else {
+		slices.SortFunc(postingLists, func(a, b []memTriPosting) int { return cmp.Compare(len(a), len(b)) })
+		type triCand struct {
+			chunkIdx, docIdx int32
+			matched          int
+			fieldMask        uint8
+		}
+		candsByChunk, candSlab := make(map[int32]int32, len(postingLists[0])), make([]triCand, 0, len(postingLists[0]))
+		for _, p := range postingLists[0] {
+			if !matcher.matches(&snap.docs[p.docIdx].meta) {
+				continue
+			}
+			candsByChunk[p.chunkIdx] = int32(len(candSlab))
+			candSlab = append(candSlab, triCand{chunkIdx: p.chunkIdx, docIdx: p.docIdx, matched: 1, fieldMask: p.fieldMask})
+		}
+		if len(candSlab) == 0 {
+			return 0
+		}
+		for i := 1; i < len(postingLists); i++ {
+			for _, p := range postingLists[i] {
+				if idx, ok := candsByChunk[p.chunkIdx]; ok && candSlab[idx].matched == i {
+					candSlab[idx].matched++
+					candSlab[idx].fieldMask |= p.fieldMask
+				}
+			}
+		}
+		need := len(postingLists)
+		hits = make([]scoredHit, 0, min(len(candSlab), limit))
+		for _, c := range candSlab {
+			if c.matched < need {
+				continue
+			}
+			if hit, ok := evalTriCand(c.chunkIdx, c.docIdx, c.fieldMask); ok {
+				hits = append(hits, hit)
+			}
+		}
 	}
 	if len(hits) == 0 {
 		return 0
 	}
 	if len(hits) > limit {
-		sort.Slice(hits, func(i, j int) bool { return hits[i].score > hits[j].score })
+		slices.SortFunc(hits, func(a, b scoredHit) int { return cmp.Compare(b.score, a.score) })
 		hits = hits[:limit]
 	}
 	for _, h := range hits {

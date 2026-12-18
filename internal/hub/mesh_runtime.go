@@ -753,9 +753,16 @@ func (h *Hub) StartMesh() error {
 		eventlog.WithGitPackAuthorizer(h.authorizeMeshGitPack),
 		eventlog.WithEventSyncHook(func(peer mesh.PeerID, stats eventlog.ReconcileStats) {
 			if stats.Received > 0 {
-				_ = h.MeshDeviceScheduleSnapshot()
-				h.ReconcileMeshEmbeddingPolicy()
-				h.SyncMeshPushDevices(context.Background())
+				needSched, needEmbed, needPush := classifyMeshEventSyncStreams(stats)
+				if needSched {
+					_ = h.MeshDeviceScheduleSnapshot()
+				}
+				if needEmbed {
+					h.ReconcileMeshEmbeddingPolicy()
+				}
+				if needPush {
+					h.SyncMeshPushDevices(context.Background())
+				}
 				h.notifyMeshEventSync(peer, stats)
 			}
 		}),

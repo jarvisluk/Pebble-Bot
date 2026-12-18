@@ -45,15 +45,23 @@ func WithEventSyncHook(fn func(peer mesh.PeerID, stats ReconcileStats)) MeshSync
 	return func(m *MeshSync) { m.onEventSync = fn }
 }
 
+type eventSyncFlight struct {
+	done  chan struct{}
+	stats ReconcileStats
+	err   error
+}
+
 type MeshSync struct {
-	node        *mesh.Node
-	log         *Log
-	mu          sync.RWMutex
-	gitAuth     GitPackAuthorizer
-	peerAuth    func(mesh.PeerID) bool
-	onErr       func(kind mesh.StreamKind, peer mesh.PeerID, err error)
-	onEventSync func(peer mesh.PeerID, stats ReconcileStats)
-	closed      bool
+	node          *mesh.Node
+	log           *Log
+	mu            sync.RWMutex
+	gitAuth       GitPackAuthorizer
+	peerAuth      func(mesh.PeerID) bool
+	onErr         func(kind mesh.StreamKind, peer mesh.PeerID, err error)
+	onEventSync   func(peer mesh.PeerID, stats ReconcileStats)
+	closed        bool
+	syncFlightsMu sync.Mutex
+	syncFlights   map[mesh.PeerID]*eventSyncFlight
 }
 
 func NewMeshSync(node *mesh.Node, log *Log, opts ...MeshSyncOption) (*MeshSync, error) {
@@ -338,6 +346,41 @@ func (m *MeshSync) SyncEventLog(ctx context.Context, peer mesh.PeerID) (Reconcil
 	if m.log == nil {
 		return ReconcileStats{}, ErrLogClosed
 	}
+	for attempt := 0; attempt < 2; attempt++ {
+		m.syncFlightsMu.Lock()
+		if f, ok := m.syncFlights[peer]; ok {
+			m.syncFlightsMu.Unlock()
+			select {
+			case <-ctx.Done():
+				return ReconcileStats{}, ctx.Err()
+			case <-f.done:
+			}
+			if f.err != nil && (errors.Is(f.err, context.Canceled) || errors.Is(f.err, context.DeadlineExceeded)) && ctx.Err() == nil {
+				continue
+			}
+			return f.stats, f.err
+		}
+		if m.syncFlights == nil {
+			m.syncFlights = make(map[mesh.PeerID]*eventSyncFlight, 4)
+		}
+		f := &eventSyncFlight{done: make(chan struct{})}
+		m.syncFlights[peer] = f
+		m.syncFlightsMu.Unlock()
+
+		stats, err := m.syncEventLogOnce(ctx, peer)
+		f.stats, f.err = stats, err
+		m.syncFlightsMu.Lock()
+		if m.syncFlights[peer] == f {
+			delete(m.syncFlights, peer)
+		}
+		m.syncFlightsMu.Unlock()
+		close(f.done)
+		return stats, err
+	}
+	return m.syncEventLogOnce(ctx, peer)
+}
+
+func (m *MeshSync) syncEventLogOnce(ctx context.Context, peer mesh.PeerID) (ReconcileStats, error) {
 	stream, err := m.node.OpenStream(ctx, peer, mesh.StreamEventSync)
 	if err != nil {
 		return ReconcileStats{}, fmt.Errorf("open event sync stream: %w", err)

@@ -224,16 +224,70 @@ func (p ProjectConfig) Validate() error {
 	return ValidateAutoFastForward(p.Sync.AutoFastForward)
 }
 
-var projectIDRe, nodeIDRe, remoteNameRe, credEnvVarRe, hexSHARe, scpURLRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`), regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`), regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`), regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,127}$`), regexp.MustCompile(`^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$`), regexp.MustCompile(`^([a-zA-Z0-9._-]+)@([a-zA-Z0-9._-]+):(.+)$`)
+var scpURLRe = regexp.MustCompile(`^([a-zA-Z0-9._-]+)@([a-zA-Z0-9._-]+):(.+)$`)
+
+func isValidIdent64(s string) bool {
+	if len(s) == 0 || len(s) > 64 {
+		return false
+	}
+	c0 := s[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || (c0 >= '0' && c0 <= '9')) {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidCredEnvVar(s string) bool {
+	if len(s) == 0 || len(s) > 128 {
+		return false
+	}
+	c0 := s[0]
+	if !((c0 >= 'A' && c0 <= 'Z') || c0 == '_') {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidHexSHA40or64(s string) bool {
+	if len(s) != 40 && len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func hasFoldSuffixASCII(s, lowerSuffix string) bool {
+	if len(s) < len(lowerSuffix) {
+		return false
+	}
+	return strings.EqualFold(s[len(s)-len(lowerSuffix):], lowerSuffix)
+}
 
 func ValidateProjectID(id string) error {
 	if id == "" || id != strings.TrimSpace(id) {
 		return newError(ErrCodeInvalidProjectID, fmt.Sprintf("invalid project id %q", id), nil)
 	}
-	if !projectIDRe.MatchString(id) {
+	if !isValidIdent64(id) {
 		return newError(ErrCodeInvalidProjectID, fmt.Sprintf("invalid project id %q (use letters, digits, ., -, _ starting with alphanumeric, max 64 chars)", id), nil)
 	}
-	if strings.Contains(id, "..") || strings.HasSuffix(id, ".") || strings.HasSuffix(strings.ToLower(id), ".git") || strings.HasSuffix(strings.ToLower(id), ".lock") {
+	if strings.Contains(id, "..") || id[len(id)-1] == '.' || hasFoldSuffixASCII(id, ".git") || hasFoldSuffixASCII(id, ".lock") {
 		return newError(ErrCodeInvalidProjectID, fmt.Sprintf("invalid project id %q", id), nil)
 	}
 	return nil
@@ -263,13 +317,13 @@ func ValidateNodeID(id string) error {
 	if id == "" || id != strings.TrimSpace(id) {
 		return newError(ErrCodeInvalidNodeID, fmt.Sprintf("invalid node id %q", id), nil)
 	}
-	if !nodeIDRe.MatchString(id) || strings.Contains(id, "..") || strings.HasSuffix(id, ".") || strings.HasSuffix(strings.ToLower(id), ".lock") {
+	if !isValidIdent64(id) || strings.Contains(id, "..") || id[len(id)-1] == '.' || hasFoldSuffixASCII(id, ".lock") {
 		return newError(ErrCodeInvalidNodeID, fmt.Sprintf("invalid node id %q", id), nil)
 	}
 	return nil
 }
 func ValidateRemoteName(name string) error {
-	if name == "" || name != strings.TrimSpace(name) || !remoteNameRe.MatchString(name) || strings.Contains(name, "..") {
+	if name == "" || name != strings.TrimSpace(name) || !isValidIdent64(name) || strings.Contains(name, "..") {
 		return newError(ErrCodeInvalidRemoteName, fmt.Sprintf("invalid remote name %q", name), nil)
 	}
 	if strings.EqualFold(name, "origin") {
@@ -281,7 +335,7 @@ func ValidateCredEnvVar(name string) error {
 	if name == "" {
 		return nil
 	}
-	if name != strings.TrimSpace(name) || !credEnvVarRe.MatchString(name) {
+	if name != strings.TrimSpace(name) || !isValidCredEnvVar(name) {
 		return newError(ErrCodeInvalidCredEnvVar, fmt.Sprintf("invalid credential env var name %q (expected uppercase identifier like GITHUB_TOKEN)", name), nil)
 	}
 	return nil
@@ -295,7 +349,7 @@ func ValidateAutoFastForward(mode string) error {
 	}
 }
 func ValidateRootCommit(sha string) error {
-	if !hexSHARe.MatchString(strings.TrimSpace(sha)) {
+	if !isValidHexSHA40or64(strings.TrimSpace(sha)) {
 		return newError(ErrCodeInvalidConfig, fmt.Sprintf("invalid git commit sha %q", sha), nil)
 	}
 	return nil
@@ -317,10 +371,22 @@ func ValidateRefName(ref string) error {
 			return newError(ErrCodeInvalidRef, fmt.Sprintf("invalid git ref %q", ref), nil)
 		}
 	}
-	for _, seg := range strings.Split(ref, "/") {
-		if seg == "" || strings.HasPrefix(seg, ".") || strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, ".lock") {
+	rest := ref
+	for {
+		slash := strings.IndexByte(rest, '/')
+		var seg string
+		if slash < 0 {
+			seg = rest
+		} else {
+			seg = rest[:slash]
+		}
+		if seg == "" || seg[0] == '.' || seg[len(seg)-1] == '.' || strings.HasSuffix(seg, ".lock") {
 			return newError(ErrCodeInvalidRef, fmt.Sprintf("invalid git ref %q", ref), nil)
 		}
+		if slash < 0 {
+			break
+		}
+		rest = rest[slash+1:]
 	}
 	return nil
 }

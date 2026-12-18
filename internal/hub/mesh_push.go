@@ -122,6 +122,32 @@ func (h *Hub) publishMeshPushDeviceDelete(deviceID string) {
 		h.notifyLocalSyncChange("eventlog", "")
 	}
 }
+// classifyMeshEventSyncStreams inspects ReceivedEvents in O(k) to determine
+// which control-plane mesh streams actually received updates, avoiding full-stream
+// SQLite scans and redundant upserts on ordinary chat/task event syncs.
+func classifyMeshEventSyncStreams(stats eventlog.ReconcileStats) (needSchedule, needEmbed, needPush bool) {
+	if stats.Received <= 0 {
+		return false, false, false
+	}
+	if len(stats.ReceivedEvents) == 0 {
+		return true, true, true
+	}
+	for i := range stats.ReceivedEvents {
+		switch stats.ReceivedEvents[i].StreamID {
+		case meshDeviceScheduleStreamID:
+			needSchedule = true
+		case meshMemoryEmbedStreamID:
+			needEmbed = true
+		case meshPushDevicesStreamID:
+			needPush = true
+		}
+		if needSchedule && needEmbed && needPush {
+			return true, true, true
+		}
+	}
+	return needSchedule, needEmbed, needPush
+}
+
 func (h *Hub) SyncMeshPushDevices(ctx context.Context) {
 	if h == nil || h.store == nil {
 		return
@@ -131,14 +157,20 @@ func (h *Hub) SyncMeshPushDevices(ctx context.Context) {
 		return
 	}
 	zzIf(ctx == nil, func() { ctx = context.Background() })
+	h.meshPushSyncMu.Lock()
+	defer h.meshPushSyncMu.Unlock()
 	qCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	events, err := evLog.QueryStream(qCtx, meshPushDevicesStreamID, eventlog.HLC{}, 0)
+	events, err := evLog.QueryStream(qCtx, meshPushDevicesStreamID, h.meshPushSyncCursor, 0)
 	if err != nil || len(events) == 0 {
 		return
 	}
 	selfHost := h.selfCanonicalScheduleID()
+	maxHLC := h.meshPushSyncCursor
 	for _, ev := range events {
+		if ev.HLC.Compare(maxHLC) > 0 {
+			maxHLC = ev.HLC
+		}
 		var rec meshPushDeviceEvent
 		if json.Unmarshal(ev.Payload, &rec) != nil {
 			continue
@@ -154,5 +186,8 @@ func (h *Hub) SyncMeshPushDevices(ctx context.Context) {
 		case meshPushDeviceDeletedKind:
 			zzIf(strings.TrimSpace(rec.DeviceID) != "", func() { _ = h.store.DeletePushDevice(rec.DeviceID) })
 		}
+	}
+	if !maxHLC.IsZero() && maxHLC.Compare(h.meshPushSyncCursor) > 0 {
+		h.meshPushSyncCursor = maxHLC
 	}
 }

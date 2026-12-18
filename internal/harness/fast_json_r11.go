@@ -3,6 +3,8 @@ package harness
 import (
 	"bytes"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
 var (
@@ -40,9 +42,33 @@ func scanJSONKey(buf []byte, i int) ([]byte, int, bool) {
 	return buf[start:i], i + 1, true
 }
 
+func parseFastHex4(b []byte) (rune, bool) {
+	if len(b) < 4 {
+		return 0, false
+	}
+	var r rune
+	for k := 0; k < 4; k++ {
+		c := b[k]
+		var v rune
+		switch {
+		case c >= '0' && c <= '9':
+			v = rune(c - '0')
+		case c >= 'a' && c <= 'f':
+			v = rune(c-'a') + 10
+		case c >= 'A' && c <= 'F':
+			v = rune(c-'A') + 10
+		default:
+			return 0, false
+		}
+		r = (r << 4) | v
+	}
+	return r, true
+}
+
 // scanJSONStringRaw scans a JSON string without allocating when it has no escapes.
-// Returns hasEscape=true when the caller needs unescaping. Bails out (ok=false)
-// on \uXXXX escapes or malformed JSON so callers fall back to encoding/json.
+// Returns hasEscape=true when the caller needs unescaping. Supports \uXXXX
+// escapes (including UTF-16 surrogate pairs) directly so streaming chunks with
+// HTML-escaped <, >, & or Unicode escapes stay on the fast path.
 func scanJSONStringRaw(buf []byte, i int) (raw []byte, next int, hasEscape bool, ok bool) {
 	n := len(buf)
 	if i >= n || buf[i] != '"' {
@@ -57,8 +83,18 @@ func scanJSONStringRaw(buf []byte, i int) (raw []byte, next int, hasEscape bool,
 		}
 		if c == '\\' {
 			hasEscape = true
-			if i+1 >= n || buf[i+1] == 'u' {
+			if i+1 >= n {
 				return nil, i, false, false
+			}
+			if buf[i+1] == 'u' {
+				if i+6 > n {
+					return nil, i, false, false
+				}
+				if _, hexOK := parseFastHex4(buf[i+2 : i+6]); !hexOK {
+					return nil, i, false, false
+				}
+				i += 6
+				continue
 			}
 			i += 2
 			continue
@@ -100,20 +136,45 @@ func decodeFastJSONString(buf []byte, i int) (string, int, bool) {
 		switch raw[j] {
 		case '"', '\\', '/':
 			out = append(out, raw[j])
+			j++
 		case 'b':
 			out = append(out, '\b')
+			j++
 		case 'f':
 			out = append(out, '\f')
+			j++
 		case 'n':
 			out = append(out, '\n')
+			j++
 		case 'r':
 			out = append(out, '\r')
+			j++
 		case 't':
 			out = append(out, '\t')
+			j++
+		case 'u':
+			r1, hexOK := parseFastHex4(raw[j+1:])
+			if !hexOK {
+				return "", i, false
+			}
+			j += 5
+			if utf16.IsSurrogate(r1) {
+				if j+6 <= len(raw) && raw[j] == '\\' && raw[j+1] == 'u' {
+					if r2, hexOK2 := parseFastHex4(raw[j+2:]); hexOK2 {
+						if dec := utf16.DecodeRune(r1, r2); dec != utf8.RuneError {
+							out = utf8.AppendRune(out, dec)
+							j += 6
+							continue
+						}
+					}
+				}
+				out = utf8.AppendRune(out, utf8.RuneError)
+				continue
+			}
+			out = utf8.AppendRune(out, r1)
 		default:
 			return "", i, false
 		}
-		j++
 	}
 	return string(out), next, true
 }

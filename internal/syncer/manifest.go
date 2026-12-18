@@ -289,6 +289,7 @@ var (
 	legacyPlatformInstructionsLower = strings.ToLower(config.LegacyPlatformInstructionsFilename)
 	setupSkillAgentsSuffix          = "/.agents/skills/" + strings.ToLower(config.PebbleSetupSkillName) + "/skill.md"
 	setupSkillClaudeSuffix          = "/.claude/skills/" + strings.ToLower(config.PebbleSetupSkillName) + "/skill.md"
+	mediaRelPrefix                  = config.DefaultMediaRelDir + "/"
 )
 
 func isDisallowedSyncSegment(seg string) bool {
@@ -369,9 +370,8 @@ func ShouldSyncPath(relPath string) bool {
 	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.Contains(clean, "/../") {
 		return false
 	}
-	mediaPrefix := config.DefaultMediaRelDir + "/"
 	isWorkspace := strings.HasPrefix(clean, "workspaces/")
-	if isMedia := strings.HasPrefix(clean, mediaPrefix); !isWorkspace && !isMedia {
+	if isMedia := strings.HasPrefix(clean, mediaRelPrefix); !isWorkspace && !isMedia {
 		return false
 	}
 	if clean == "workspaces" || clean == config.DefaultMediaRelDir {
@@ -409,24 +409,43 @@ func ShouldSyncPath(relPath string) bool {
 		strings.EqualFold(base, "claude.md") {
 		return false
 	}
-	if hasFoldSuffix(clean, "/.agents/mcp_config.json") ||
-		containsFold(clean, "/.agents/mcp_config.json/") ||
-		hasFoldSuffix(clean, "/.pi/mcp.json") ||
-		containsFold(clean, "/.pi/mcp.json/") {
-		return false
+	if strings.Index(clean, "/.") >= 0 {
+		if hasFoldSuffix(clean, "/.agents/mcp_config.json") ||
+			containsFold(clean, "/.agents/mcp_config.json/") ||
+			hasFoldSuffix(clean, "/.pi/mcp.json") ||
+			containsFold(clean, "/.pi/mcp.json/") {
+			return false
+		}
+		if hasFoldSuffix(clean, setupSkillAgentsSuffix) || hasFoldSuffix(clean, setupSkillClaudeSuffix) {
+			return false
+		}
 	}
-	if hasFoldSuffix(clean, setupSkillAgentsSuffix) || hasFoldSuffix(clean, setupSkillClaudeSuffix) {
-		return false
-	}
-	if containsFold(base, ".conflict-") {
-		return false
-	}
-	if hasFoldSuffix(base, ".db") ||
-		hasFoldSuffix(base, ".db-wal") ||
-		hasFoldSuffix(base, ".db-shm") ||
-		hasFoldSuffix(base, ".pyc") ||
-		hasFoldSuffix(base, ".pyo") {
-		return false
+	if strings.IndexByte(base, '.') >= 0 {
+		if containsFold(base, ".conflict-") {
+			return false
+		}
+		switch base[len(base)-1] {
+		case 'b', 'B':
+			if hasFoldSuffix(base, ".db") {
+				return false
+			}
+		case 'l', 'L':
+			if hasFoldSuffix(base, ".db-wal") {
+				return false
+			}
+		case 'm', 'M':
+			if hasFoldSuffix(base, ".db-shm") {
+				return false
+			}
+		case 'c', 'C':
+			if hasFoldSuffix(base, ".pyc") {
+				return false
+			}
+		case 'o', 'O':
+			if hasFoldSuffix(base, ".pyo") {
+				return false
+			}
+		}
 	}
 	return true
 }
