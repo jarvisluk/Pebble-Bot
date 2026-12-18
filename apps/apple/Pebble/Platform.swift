@@ -2453,12 +2453,16 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
     private weak var splitView: NSSplitView?
     private weak var targetScrollView: NSScrollView?
     private var resizeObserver: NSObjectProtocol?
+    private var docFrameObserver: NSObjectProtocol?
     private var mouseUpMonitor: Any?
     private var isDragging = false
     private var lastWidth: CGFloat = 0
     private var lastTime: TimeInterval = 0
     private var smoothedVelocity: CGFloat = 0
-    private var lastAppliedVelocity: CGFloat = 0
+    private var lastAppliedLagX: CGFloat = 0
+    private var lastAppliedStretchX: CGFloat = 0
+    private var anchoredDistanceFromBottom: CGFloat?
+    private var isRestoringScrollAnchor = false
 
     private var springDisplayLink: CADisplayLink?
     private var isSpringRunning = false
@@ -2467,8 +2471,8 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
     private var springTarget: CGFloat = 0
     private var springA: CGFloat = 0
     private var springB: CGFloat = 0
-    private let springResponse: Double = 0.30
-    private let springDamping: Double = 0.80
+    private let springResponse: Double = 0.34
+    private let springDamping: Double = 0.72
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -2485,6 +2489,7 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
 
     private func detach() {
         cancelSpring(resetMotion: false)
+        clearScrollAnchor()
         if let obs = resizeObserver {
             NotificationCenter.default.removeObserver(obs)
             resizeObserver = nil
@@ -2555,11 +2560,13 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
             cancelSpring(resetMotion: false)
             isDragging = true
             smoothedVelocity = 0
-            lastAppliedVelocity = 0
+            lastAppliedLagX = 0
+            lastAppliedStretchX = 0
             lastWidth = width
             lastTime = now
             MacTextKitMeasurer.liveSplitResizeActive = true
             resolveTargetScrollView()
+            captureScrollAnchorIfNeeded()
             return
         }
 
@@ -2568,8 +2575,9 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
         smoothedVelocity = smoothedVelocity * 0.65 + instVel * 0.35
         lastWidth = width
         lastTime = now
+        restoreScrollAnchorIfNeeded()
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            applyGPUThreadInertia(velocity: smoothedVelocity * velocitySign)
+            applyGPUThreadInertia(velocity: smoothedVelocity * velocitySign, currentWidth: width)
         }
     }
 
@@ -2645,6 +2653,7 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
         springB = CGFloat((v0 + zeta * omega0 * x0) / omegaD)
         MacTextKitMeasurer.liveSplitResizeActive = true
         resolveTargetScrollView()
+        captureScrollAnchorIfNeeded()
         isSpringRunning = true
 
         let link = displayLink(target: self, selector: #selector(handleSpringDisplayLink(_:)))
@@ -2692,9 +2701,10 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
             sv.setPosition(nextPos, ofDividerAt: 0)
             isApplyingSpring = false
             lastWidth = nextPos
+            restoreScrollAnchorIfNeeded()
         }
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            applyGPUThreadInertia(velocity: CGFloat(vel) * velocitySign)
+            applyGPUThreadInertia(velocity: CGFloat(vel) * velocitySign, currentWidth: nextPos)
         }
     }
 
@@ -2732,20 +2742,88 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
         return best
     }
 
-    private func applyGPUThreadInertia(velocity: CGFloat) {
-        guard abs(velocity - lastAppliedVelocity) >= 4 else { return }
-        lastAppliedVelocity = velocity
+    private func captureScrollAnchorIfNeeded() {
+        guard anchoredDistanceFromBottom == nil,
+              let scroll = targetScrollView,
+              let doc = scroll.documentView else { return }
+        let clipBounds = scroll.contentView.bounds
+        let dist: CGFloat = doc.isFlipped
+            ? max(0, doc.frame.height - clipBounds.maxY)
+            : max(0, clipBounds.minY)
+        anchoredDistanceFromBottom = dist
+        doc.postsFrameChangedNotifications = true
+        if let obs = docFrameObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        docFrameObserver = NotificationCenter.default.addObserver(
+            forName: NSView.frameDidChangeNotification,
+            object: doc,
+            queue: .main
+        ) { [weak self] _ in
+            self?.restoreScrollAnchorIfNeeded()
+        }
+    }
+
+    private func restoreScrollAnchorIfNeeded() {
+        guard !isRestoringScrollAnchor,
+              let dist = anchoredDistanceFromBottom,
+              let scroll = targetScrollView,
+              let doc = scroll.documentView else { return }
+        let clipView = scroll.contentView
+        let clipH = clipView.bounds.height
+        let docH = doc.frame.height
+        guard clipH > 0, docH > 0 else { return }
+        let maxY = max(0, docH - clipH)
+        let targetY: CGFloat = doc.isFlipped
+            ? max(0, min(maxY, docH - clipH - dist))
+            : max(0, min(maxY, dist))
+        guard abs(clipView.bounds.origin.y - targetY) > 0.5 else { return }
+        isRestoringScrollAnchor = true
+        defer { isRestoringScrollAnchor = false }
+        clipView.scroll(to: NSPoint(x: clipView.bounds.origin.x, y: targetY))
+        scroll.reflectScrolledClipView(clipView)
+    }
+
+    private func clearScrollAnchor() {
+        if let obs = docFrameObserver {
+            NotificationCenter.default.removeObserver(obs)
+            docFrameObserver = nil
+        }
+        anchoredDistanceFromBottom = nil
+    }
+
+    private func applyGPUThreadInertia(velocity: CGFloat, currentWidth: CGFloat) {
         guard let scroll = targetScrollView else { return }
         let clipView = scroll.contentView
         clipView.wantsLayer = true
         guard let layer = clipView.layer else { return }
+
+        let overPull: CGFloat = if currentWidth > maxWidth {
+            currentWidth - maxWidth
+        } else if currentWidth < minWidth {
+            currentWidth - minWidth
+        } else {
+            0
+        }
+        let rubberPull: CGFloat = overPull == 0 ? 0 : (overPull > 0 ? 1 : -1) * ((abs(overPull) * 60.0) / (60.0 + abs(overPull)))
+
         let clampedVel = max(-1400, min(1400, velocity))
-        let lagX = max(-5.5, min(5.5, (clampedVel / 160) * 0.20))
-        let stretch = max(-0.010, min(0.012, (clampedVel / 18000) * 0.14))
+        let velLagX = max(-11.0, min(11.0, (clampedVel / 100.0) * 0.78))
+        let pullLagX = rubberPull * 0.30 * velocitySign
+        let lagX = max(-16.0, min(16.0, velLagX + pullLagX))
+
+        let velStretch = max(-0.022, min(0.026, (clampedVel / 1400.0) * 0.022))
+        let pullStretch = max(-0.020, min(0.024, (rubberPull / 60.0) * 0.022 * velocitySign))
+        let stretchX = max(-0.032, min(0.038, velStretch + pullStretch))
+
+        guard abs(lagX - lastAppliedLagX) >= 0.08 || abs(stretchX - lastAppliedStretchX) >= 0.0004 else { return }
+        lastAppliedLagX = lagX
+        lastAppliedStretchX = stretchX
+
         let cx = clipView.bounds.width * 0.5
         var t = CATransform3DIdentity
         t = CATransform3DTranslate(t, cx + lagX, 0, 0)
-        t = CATransform3DScale(t, 1 + stretch, 1, 1)
+        t = CATransform3DScale(t, 1 + stretchX, 1, 1)
         t = CATransform3DTranslate(t, -cx, 0, 0)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -2767,7 +2845,8 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
 
     private func settleMotionState() {
         smoothedVelocity = 0
-        lastAppliedVelocity = 0
+        lastAppliedLagX = 0
+        lastAppliedStretchX = 0
         let wasLive = MacTextKitMeasurer.liveSplitResizeActive
         MacTextKitMeasurer.liveSplitResizeActive = false
 
@@ -2784,15 +2863,14 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
                     anim.fromValue = NSValue(caTransform3D: current)
                     anim.toValue = NSValue(caTransform3D: CATransform3DIdentity)
                     anim.mass = 1.0
-                    anim.stiffness = 280.0
-                    anim.damping = 24.0
+                    anim.stiffness = 240.0
+                    anim.damping = 17.0
                     anim.duration = anim.settlingDuration
                     layer.sublayerTransform = CATransform3DIdentity
                     layer.add(anim, forKey: "pebbleSplitInertiaSettle")
                 }
             }
         }
-        targetScrollView = nil
 
         if wasLive, let sv = splitView {
             for sub in sv.arrangedSubviews {
@@ -2800,6 +2878,16 @@ private final class MacNativeElasticSplitCoordinatorView: NSView {
                 sub.needsLayout = true
             }
             sv.needsLayout = true
+            restoreScrollAnchorIfNeeded()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.isDragging, !self.isSpringRunning else { return }
+                self.restoreScrollAnchorIfNeeded()
+                self.clearScrollAnchor()
+                self.targetScrollView = nil
+            }
+        } else {
+            clearScrollAnchor()
+            targetScrollView = nil
         }
     }
 }
