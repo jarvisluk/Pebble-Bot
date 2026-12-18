@@ -195,7 +195,7 @@ func (s *HTTPServer) scheduleFastPeerSync(kind, msgID string) {
 	}
 	if kind == "files" {
 		s.syncService().InvalidateManifestCache()
-		s.scheduleManifestPrewarm()
+		s.scheduleManifestPrewarmDebounced(defaultManifestPrewarmDebounce)
 	} else if kind == "portable" || kind == "settings" {
 		s.invalidatePortableExportCache()
 	}

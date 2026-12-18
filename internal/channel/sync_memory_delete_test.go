@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestIsSyncedMemoryFile(t *testing.T) {
@@ -96,11 +97,19 @@ func TestHandleSyncFilePutDeletedPrunesMemoryIndex(t *testing.T) {
 		t.Fatalf("handleSyncFilePut status = %d, body = %s", rec.Code, rec.Body.String())
 	}
 
-	// File on disk must be removed and memory_docs index must be pruned immediately.
+	// File on disk must be removed immediately and memory_docs index must be
+	// pruned by the debounced async memory disk sync worker.
 	if _, statErr := os.Stat(absPath); !os.IsNotExist(statErr) {
 		t.Fatalf("expected file %s to be deleted, statErr=%v", absPath, statErr)
 	}
-	if _, err := h.MemoryGet(ctx, "", memory.GetOpts{ID: saved.Item.ID}); err == nil {
-		t.Fatalf("expected MemoryGet(%s) to fail after synced delete, but item still exists in index", saved.Item.ID)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, err := h.MemoryGet(ctx, "", memory.GetOpts{ID: saved.Item.ID}); err != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected MemoryGet(%s) to fail after synced delete, but item still exists in index", saved.Item.ID)
+		}
+		time.Sleep(15 * time.Millisecond)
 	}
 }

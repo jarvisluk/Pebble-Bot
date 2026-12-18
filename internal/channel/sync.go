@@ -634,16 +634,30 @@ func manifestETag(m *syncer.Manifest) string {
 	return syncer.ComputeManifestETag(m)
 }
 
+const (
+	defaultManifestPrewarmDebounce = 250 * time.Millisecond
+	defaultMemoryDiskSyncDebounce  = 200 * time.Millisecond
+	memoryDiskSyncTimeout          = 30 * time.Second
+)
+
 type manifestServerState struct {
-	mu           sync.Mutex
-	prewarmBusy  bool
-	prewarmAgain bool
-	cachedSnap   *syncer.ManifestSnapshot
-	rawBytes     []byte
-	rawLenStr    string
-	gzBytes      []byte
-	gzLenStr     string
-	gzPrewarmed  bool
+	mu              sync.Mutex
+	prewarmTimer    *time.Timer
+	prewarmDeadline time.Time
+	prewarmBusy     bool
+	prewarmAgain    bool
+	prewarmRuns     atomic.Int64
+	memSyncTimer    *time.Timer
+	memSyncDeadline time.Time
+	memSyncBusy     bool
+	memSyncAgain    bool
+	memSyncRuns     atomic.Int64
+	cachedSnap      *syncer.ManifestSnapshot
+	rawBytes        []byte
+	rawLenStr       string
+	gzBytes         []byte
+	gzLenStr        string
+	gzPrewarmed     bool
 }
 
 var manifestServerStates sync.Map // map[*HTTPServer]*manifestServerState
@@ -657,9 +671,87 @@ func (s *HTTPServer) syncManifestCacheState() *manifestServerState {
 	return actual.(*manifestServerState)
 }
 
-// scheduleManifestPrewarm triggers a coalesced background rebuild + gzip
-// pre-compression of the sync manifest so GET /api/sync/manifest hits a warm
-// in-memory snapshot instead of stalling on cold disk/SQLite walks under load.
+func (s *HTTPServer) stopManifestPrewarmAndMemorySync() {
+	if s == nil {
+		return
+	}
+	v, ok := manifestServerStates.Load(s)
+	if !ok {
+		return
+	}
+	st := v.(*manifestServerState)
+	st.mu.Lock()
+	if st.prewarmTimer != nil {
+		st.prewarmTimer.Stop()
+		st.prewarmTimer = nil
+	}
+	st.prewarmDeadline = time.Time{}
+	st.prewarmAgain = false
+	if st.memSyncTimer != nil {
+		st.memSyncTimer.Stop()
+		st.memSyncTimer = nil
+	}
+	st.memSyncDeadline = time.Time{}
+	st.memSyncAgain = false
+	st.mu.Unlock()
+}
+
+// scheduleManifestPrewarmDebounced coalesces rapid file-sync bursts into a
+// single background manifest rebuild + gzip prewarm after delay elapses with
+// no further invalidations, using a single reusable timer under st.mu.
+func (s *HTTPServer) scheduleManifestPrewarmDebounced(delay time.Duration) {
+	if s == nil || s.hub == nil {
+		return
+	}
+	cfg := s.hub.Config()
+	if cfg == nil || strings.TrimSpace(cfg.ProjectRoot) == "" {
+		return
+	}
+	ctx := s.serverBaseContext()
+	if ctx.Err() != nil {
+		return
+	}
+	if delay <= 0 {
+		s.scheduleManifestPrewarm()
+		return
+	}
+	deadline := time.Now().Add(delay)
+	st := s.syncManifestCacheState()
+	st.mu.Lock()
+	st.prewarmDeadline = deadline
+	if st.prewarmTimer != nil {
+		if st.prewarmTimer.Stop() {
+			st.prewarmTimer.Reset(delay)
+			st.mu.Unlock()
+			return
+		}
+	}
+	st.prewarmTimer = time.AfterFunc(delay, func() {
+		st.mu.Lock()
+		if ctx.Err() != nil {
+			st.prewarmTimer = nil
+			st.prewarmDeadline = time.Time{}
+			st.mu.Unlock()
+			return
+		}
+		if rem := time.Until(st.prewarmDeadline); rem > 0 {
+			if st.prewarmTimer != nil {
+				st.prewarmTimer.Reset(rem)
+			}
+			st.mu.Unlock()
+			return
+		}
+		st.prewarmTimer = nil
+		st.prewarmDeadline = time.Time{}
+		st.mu.Unlock()
+		s.scheduleManifestPrewarm()
+	})
+	st.mu.Unlock()
+}
+
+// scheduleManifestPrewarm triggers an immediate coalesced background rebuild +
+// gzip pre-compression of the sync manifest so GET /api/sync/manifest hits a
+// warm in-memory snapshot instead of stalling on cold disk/SQLite walks under load.
 func (s *HTTPServer) scheduleManifestPrewarm() {
 	if s == nil || s.hub == nil {
 		return
@@ -674,6 +766,11 @@ func (s *HTTPServer) scheduleManifestPrewarm() {
 	}
 	st := s.syncManifestCacheState()
 	st.mu.Lock()
+	if st.prewarmTimer != nil {
+		st.prewarmTimer.Stop()
+		st.prewarmTimer = nil
+	}
+	st.prewarmDeadline = time.Time{}
 	if st.prewarmBusy {
 		st.prewarmAgain = true
 		st.mu.Unlock()
@@ -697,8 +794,21 @@ func (s *HTTPServer) scheduleManifestPrewarm() {
 			svc := s.syncService()
 			curCfg := s.hub.Config()
 			if svc != nil && curCfg != nil && strings.TrimSpace(curCfg.ProjectRoot) != "" {
+				st.prewarmRuns.Add(1)
 				if snap, err := svc.BuildManifestSnapshotCoalesced(curCfg.ProjectRoot, s.hub.Store(), true); err == nil && snap != nil {
-					_, _ = snap.GzipJSONBytes()
+					if gz, ok := snap.GzipJSONBytes(); ok && len(gz) > 0 {
+						lenStr := strconv.Itoa(len(gz))
+						st.mu.Lock()
+						if st.cachedSnap != snap {
+							st.cachedSnap = snap
+							st.rawBytes = nil
+							st.rawLenStr = ""
+						}
+						st.gzBytes = gz
+						st.gzLenStr = lenStr
+						st.gzPrewarmed = true
+						st.mu.Unlock()
+					}
 				}
 			}
 			st.mu.Lock()
@@ -709,6 +819,102 @@ func (s *HTTPServer) scheduleManifestPrewarm() {
 				return
 			}
 			st.prewarmAgain = false
+			st.mu.Unlock()
+		}
+	}()
+}
+
+// scheduleMemoryDiskSync coalesces memory markdown sync bursts onto a single
+// debounced background worker so PUT /api/sync/file never blocks the HTTP sync
+// stream or re-scans memory directories once per file.
+func (s *HTTPServer) scheduleMemoryDiskSync(delay time.Duration) {
+	if s == nil || s.hub == nil {
+		return
+	}
+	ctx := s.serverBaseContext()
+	if ctx.Err() != nil {
+		return
+	}
+	if delay <= 0 {
+		s.triggerMemoryDiskSync()
+		return
+	}
+	deadline := time.Now().Add(delay)
+	st := s.syncManifestCacheState()
+	st.mu.Lock()
+	st.memSyncDeadline = deadline
+	if st.memSyncTimer != nil {
+		if st.memSyncTimer.Stop() {
+			st.memSyncTimer.Reset(delay)
+			st.mu.Unlock()
+			return
+		}
+	}
+	st.memSyncTimer = time.AfterFunc(delay, func() {
+		st.mu.Lock()
+		if ctx.Err() != nil {
+			st.memSyncTimer = nil
+			st.memSyncDeadline = time.Time{}
+			st.mu.Unlock()
+			return
+		}
+		if rem := time.Until(st.memSyncDeadline); rem > 0 {
+			if st.memSyncTimer != nil {
+				st.memSyncTimer.Reset(rem)
+			}
+			st.mu.Unlock()
+			return
+		}
+		st.memSyncTimer = nil
+		st.memSyncDeadline = time.Time{}
+		st.mu.Unlock()
+		s.triggerMemoryDiskSync()
+	})
+	st.mu.Unlock()
+}
+
+func (s *HTTPServer) triggerMemoryDiskSync() {
+	if s == nil || s.hub == nil {
+		return
+	}
+	ctx := s.serverBaseContext()
+	if ctx.Err() != nil {
+		return
+	}
+	st := s.syncManifestCacheState()
+	st.mu.Lock()
+	if st.memSyncBusy {
+		st.memSyncAgain = true
+		st.mu.Unlock()
+		return
+	}
+	st.memSyncBusy = true
+	st.memSyncAgain = false
+	st.mu.Unlock()
+
+	s.bgWG.Add(1)
+	go func() {
+		defer s.bgWG.Done()
+		for {
+			if ctx.Err() != nil {
+				st.mu.Lock()
+				st.memSyncBusy = false
+				st.memSyncAgain = false
+				st.mu.Unlock()
+				return
+			}
+			st.memSyncRuns.Add(1)
+			syncCtx, cancel := context.WithTimeout(ctx, memoryDiskSyncTimeout)
+			_ = s.hub.SyncMemoryFromDisk(syncCtx)
+			cancel()
+			st.mu.Lock()
+			if !st.memSyncAgain || ctx.Err() != nil {
+				st.memSyncBusy = false
+				st.memSyncAgain = false
+				st.mu.Unlock()
+				return
+			}
+			st.memSyncAgain = false
 			st.mu.Unlock()
 		}
 	}()
@@ -976,9 +1182,9 @@ func (s *HTTPServer) handleSyncFilePut(w http.ResponseWriter, r *http.Request) {
 	}
 	if applied || conflict != "" {
 		svc.InvalidateManifestCache()
-		s.scheduleManifestPrewarm()
+		s.scheduleManifestPrewarmDebounced(defaultManifestPrewarmDebounce)
 		if isSyncedMemoryFile(rel) {
-			_ = s.hub.SyncMemoryFromDisk(r.Context())
+			s.scheduleMemoryDiskSync(defaultMemoryDiskSyncDebounce)
 		}
 	}
 	writeJSON(w, http.StatusOK, syncFilePutResponse{OK: true, Path: rel, ConflictPath: conflict})

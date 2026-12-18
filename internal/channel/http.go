@@ -845,6 +845,7 @@ func (s *HTTPServer) Shutdown(ctx context.Context) error {
 	s.closeLocalGitProxies()
 	s.closeAllSSE(true)
 	s.cancelBaseContext()
+	s.stopManifestPrewarmAndMemorySync()
 	var wg sync.WaitGroup
 	var mainErr error
 	wg.Add(4)
