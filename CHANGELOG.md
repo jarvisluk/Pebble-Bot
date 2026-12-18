@@ -7,6 +7,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.2.303] - 2026-12-18
+
+### Features
+- **harness**: add copilot/kimi/qwen/minimax ACP harnesses and custom ACP support (`6d232e36`)
+- **context**: Phase 3 UI slimming, clickable context ring /compact, and sleep-time compaction distillation (`f496a57f`)
+- **context**: unify cold-boundary compaction, compact_context MCP tool, output offloading, and mesh sync (`7051dab3`)
+- **sync**: sync global defaults, desktop worker, compaction settings, and desktop target across mesh (`feb4acc4`)
+
+### Bug Fixes
+- **ci**: stabilize desktop frame cache TTL, intranet peer rejection read, and web audio perf check (`d7cfb25a`)
+- **ci**: prevent runnerd detach prompt cancellation and syncer SyncConfig data race (`11ab9ac1`)
+
+### Performance
+- **web**: round-13 hot-path optimizations across markdown, timeline, video, search, and UI helpers (`ae2f6010`)
+- **android**: Round-13 zero-regex hot-path scanners, zero-Formatter helpers, and Compose stability (`1cfd5fb9`)
+- **apple**: Round-13 zero-regex, UTF-8 streaming, and SwiftUI hot-path optimizations (`06024ac2`)
+- **state,channel,config,pebbleapi**: eliminate cluster/sync cache busting, serve vault deltas from snapshot, prepare sync SQLite statements (`e8c09862`)
+- **r13**: optimize syncer manifest/hash hot paths, hub portable lock contention, memory tokenizer, and ACP RPC marshaling (`7a75150b`)
+- **r13**: zero-reflection WS/CDP codecs, tail-windowed terminal reads, and desktop hot-path alloc/lock optimizations (`a33a93ce`)
+- **android**: outline non-ASCII encodeURIComponent cold path and stabilize PairingFastPathTest (`1c8cc878`)
+- **web**: round-12 hot-path optimizations across audio/video, theme, cache, tasks, bot search, sync, and SSE (`94cbed42`)
+- **android**: Round-12 zero-JSONObject terminal codec, zero-regex error/markdown/slug/URI scanners, and Compose stability (`250574db`)
+- **apple**: Round-12 zero-regex, O(1) streaming & SwiftUI hot-path optimizations (`2b7bb3bc`)
+- **r12**: optimize state prepared queries, channel middleware, pebbleapi query paths, and config validation (`01d50261`)
+- **r12**: optimize hub, harness, eventlog, memory, syncer, scheduler, durable, execplane, and runnerd hot paths (`b3a17ee2`)
+- **r12**: eliminate regexes, O(N^2) loops, and hot-path allocs across desktop, terminal, node, push, cachewindow, and browser (`9ce80860`)
+- **web**: Round-11 hot-path optimizations across desktop stream/HID, markdown, liveTurn, search highlight, and SSE chunking (`f8c0ba81`)
+- **android**: Round-11 hot-path optimizations (Models, Annex-B NAL scan, Markdown, Store merges, Search, StageTaskView) (`dae7d529`)
+- **apple**: Round-11 hot-path optimizations (vDSP PCM, memchr diff/lines, zero-regex parsers, math/error caches, Schwartzian bot sort) (`35aabfbe`)
+- **state,channel,pebbleapi**: round-11 index, cache, prepared stmt, and zero-alloc query optimizations (`b2797bdd`)
+- **r11**: eliminate lock contention and hot-path allocations across 9 internal packages (`75411c0a`)
+- **r11**: zero-reflection codecs and hot-path streaming optimizations across hub runtime (`0a345e92`)
+- **sync**: accelerate mesh config & bot model/thinking sync with async persist, single-bot delta push, and workspace-glue skip (`6ce2c8fe`)
+- **web**: round-10 zero-copy desktop audio/HID, O(N) multi-backtick markdown, and UI hot-path caching (`85d7c8b8`)
+- **android**: round-10 hot-path optimizations across desktop, markdown, error parsing, and disk cache (`9bb8a794`)
+- **apple**: Round-10 SIMD scanners, zero-copy cache keys, and hot-path caches (`c8113f81`)
+- **desktop,desktophost,terminal,browser**: R10 hot-path zero-copy PBV1, zero-regex redaction, AX/target/loopback optimizations (`4cbd5aa0`)
+- **r10**: cache vault/cachewindow/deliveries reads, O(log N) obs pruning, zero-alloc estimator & runtimeenv hot paths (`bdd1756c`)
+- **channel,pebbleapi,protocol,push**: round-10 zero-alloc hot paths, pooling, and wire reuse (`5b934492`)
+
+### Refactoring
+- **diaglog,cli,ui**: replace legacy hub log tags with peer/pebble across mesh (`d9f44dee`)
+- **android**: adopt pebble-kit DesktopV2WireCore and bump pebble-kit pin (Wave 4) (`4893427d`)
+- **mesh**: collapse mesh profiles onto pebble-kit ProfileStore and sync diaglog (`c8669b46`)
+
+### Maintenance
+- bump version to 0.2.301 (303) (`8501eeaf`)
+- **dedup**: Wave 5 adopt pebble-kit Apple mesh/pairing and Web V2 wire core (`86c25f63`)
+- bump version after mesh log tag cleanup (`138c9f90`)
+- bump version to 0.2.298 (`c50962be`)
+- bump version to 0.2.297 (299) (`ac1fc9c9`)
+- bump version to 0.2.296 (`59285cd0`)
+
 ## [v0.2.294] - 2026-12-17
 
 ### Bug Fixes
