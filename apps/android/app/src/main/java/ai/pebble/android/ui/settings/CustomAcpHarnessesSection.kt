@@ -55,10 +55,27 @@ import ai.pebble.android.ui.theme.TagPill
 import ai.pebble.android.ui.theme.pebbleFieldColors
 import kotlinx.coroutines.launch
 
-private val WHITESPACE_RE = Regex("\\s+")
+private fun isAcpRegexWs(c: Char): Boolean = c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000B' || c == '\u000C'
 
-internal fun parseCustomAcpArgs(raw: String): List<String> =
-    raw.trim().split(WHITESPACE_RE).filter { it.isNotEmpty() }
+internal fun parseCustomAcpArgs(raw: String): List<String> {
+    val n = raw.length
+    var s = 0
+    var e = n
+    while (s < e && raw[s].isWhitespace()) s += 1
+    while (e > s && raw[e - 1].isWhitespace()) e -= 1
+    if (s >= e) return emptyList()
+    val out = ArrayList<String>(4)
+    var i = s
+    while (i < e) {
+        while (i < e && isAcpRegexWs(raw[i])) i += 1
+        val tokStart = i
+        while (i < e && !isAcpRegexWs(raw[i])) i += 1
+        if (i > tokStart) {
+            out.add(if (tokStart == 0 && i == n) raw else raw.substring(tokStart, i))
+        }
+    }
+    return out
+}
 
 internal fun parseCustomAcpEnv(raw: String): Map<String, String> = buildMap {
     raw.lineSequence().forEach { line ->

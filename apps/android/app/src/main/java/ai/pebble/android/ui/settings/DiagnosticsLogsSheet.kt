@@ -1,26 +1,65 @@
 package ai.pebble.android.ui.settings
 import ai.pebble.android.data.ClientDiagnosticsLogger; import ai.pebble.android.data.DiagLogEntry; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.clearDebugLogs; import ai.pebble.android.data.fetchDebugLogs; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.TagPill; import ai.pebble.android.ui.theme.copyToClipboard; import androidx.compose.foundation.horizontalScroll; import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxHeight; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.lazy.LazyColumn; import androidx.compose.foundation.lazy.items; import androidx.compose.foundation.rememberScrollState; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.ExperimentalMaterial3Api; import androidx.compose.material3.FilterChip; import androidx.compose.material3.ModalBottomSheet; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.unit.dp; import kotlinx.coroutines.launch; import java.text.SimpleDateFormat; import java.util.Date; import java.util.Locale
-private val DIAG_TIME_FORMATTER = object : ThreadLocal<SimpleDateFormat>() {
-    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("HH:mm:ss.SSS", Locale.US)
+import androidx.compose.material3.Text; import androidx.compose.material3.TextButton; import androidx.compose.material3.rememberModalBottomSheetState; import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.unit.dp; import kotlinx.coroutines.launch; import java.util.TimeZone
+internal fun formatDiagTime(ts: Long): String {
+    val offsetMs = TimeZone.getDefault().getOffset(ts).toLong()
+    val dayMs = Math.floorMod(ts + offsetMs, 86_400_000L).toInt()
+    val h = dayMs / 3_600_000
+    val rem1 = dayMs - h * 3_600_000
+    val m = rem1 / 60_000
+    val rem2 = rem1 - m * 60_000
+    val s = rem2 / 1_000
+    val ms = rem2 - s * 1_000
+    val chars = CharArray(12)
+    chars[0] = ((h / 10) + '0'.code).toChar()
+    chars[1] = ((h % 10) + '0'.code).toChar()
+    chars[2] = ':'
+    chars[3] = ((m / 10) + '0'.code).toChar()
+    chars[4] = ((m % 10) + '0'.code).toChar()
+    chars[5] = ':'
+    chars[6] = ((s / 10) + '0'.code).toChar()
+    chars[7] = ((s % 10) + '0'.code).toChar()
+    chars[8] = '.'
+    chars[9] = ((ms / 100) + '0'.code).toChar()
+    chars[10] = (((ms / 10) % 10) + '0'.code).toChar()
+    chars[11] = ((ms % 10) + '0'.code).toChar()
+    return String(chars)
 }
-private fun formatDiagTime(ts: Long): String = DIAG_TIME_FORMATTER.get()!!.format(Date(ts))
+internal fun filterLocalDiagEntries(
+    all: List<DiagLogEntry>,
+    sourceFilter: String,
+    levelFilter: String,
+    searchQuery: String,
+    limit: Int = 250,
+): List<DiagLogEntry> {
+    if (limit <= 0 || all.isEmpty()) return emptyList()
+    val q = searchQuery.trim()
+    val anySource = sourceFilter == "all"
+    val anyLevel = levelFilter == "all"
+    val rev = ArrayList<DiagLogEntry>(minOf(all.size, limit))
+    for (i in all.size - 1 downTo 0) {
+        val e = all[i]
+        if ((anySource || e.source.equals(sourceFilter, ignoreCase = true)) &&
+            (anyLevel || e.level.equals(levelFilter, ignoreCase = true)) &&
+            (q.isEmpty() ||
+                e.message.contains(q, ignoreCase = true) ||
+                e.category.contains(q, ignoreCase = true) ||
+                e.source.contains(q, ignoreCase = true) ||
+                e.fields?.values?.any { it.contains(q, ignoreCase = true) } == true)
+        ) {
+            rev.add(e)
+            if (rev.size >= limit) break
+        }
+    }
+    rev.reverse()
+    return rev
+}
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class) @Composable
 fun DiagnosticsLogsSheet(store: PebbleStore, onDismiss: () -> Unit) {
     val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); var entries by remember { mutableStateOf<List<DiagLogEntry>>(emptyList()) }; var loading by remember { mutableStateOf(false) }; var uploading by remember { mutableStateOf(false) }; var sourceFilter by remember { mutableStateOf("all") }; var levelFilter by remember { mutableStateOf("all") }; var searchQuery by remember { mutableStateOf("") }; var notice by remember { mutableStateOf("") }; var errorMsg by remember { mutableStateOf("") }
-    fun filterLocalEntries(): List<DiagLogEntry> {
-        val q = searchQuery.trim()
-        return ClientDiagnosticsLogger.localEntries().filter { e ->
-            (sourceFilter == "all" || e.source.equals(sourceFilter, ignoreCase = true)) &&
-                (levelFilter == "all" || e.level.equals(levelFilter, ignoreCase = true)) &&
-                (q.isEmpty() ||
-                    e.message.contains(q, ignoreCase = true) ||
-                    e.category.contains(q, ignoreCase = true) ||
-                    e.source.contains(q, ignoreCase = true) ||
-                    e.fields?.values?.any { it.contains(q, ignoreCase = true) } == true)
-        }.takeLast(250)
-    }
+    fun filterLocalEntries(): List<DiagLogEntry> =
+        filterLocalDiagEntries(ClientDiagnosticsLogger.localEntries(), sourceFilter, levelFilter, searchQuery, limit = 250)
     val canSyncDebugLogs = store.isConnected && store.supports("debug.logs")
     suspend fun loadLogs() {
         loading = true

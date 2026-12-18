@@ -1052,8 +1052,7 @@ object DesktopTelemetryFormat {
         if (!live) return "—"
         val clamped = maxOf(0, kbps)
         if (clamped >= 1000) {
-            val mbps = clamped / 1000.0
-            return String.format(java.util.Locale.US, "%.1f Mbps", mbps)
+            return ai.pebble.android.data.formatTenths(clamped / 1000.0, suffix = " Mbps")
         }
         return "$clamped kbps"
     }
@@ -1070,6 +1069,7 @@ internal fun DesktopVirtualCursorOverlay(pos: Offset, dragging: Boolean, modifie
     val fill = p.stageText
     val stroke = p.stage
     val accent = p.accent
+    val arrow = remember { Path() }
     Canvas(modifier = modifier.fillMaxSize()) {
         if (dragging) {
             drawCircle(color = accent.copy(alpha = 0.34f), radius = 16.dp.toPx(), center = pos)
@@ -1077,16 +1077,15 @@ internal fun DesktopVirtualCursorOverlay(pos: Offset, dragging: Boolean, modifie
         val tipX = pos.x
         val tipY = pos.y
         val s = 1.dp.toPx()
-        val arrow = Path().apply {
-            moveTo(tipX, tipY)
-            lineTo(tipX, tipY + 18f * s)
-            lineTo(tipX + 4.8f * s, tipY + 14f * s)
-            lineTo(tipX + 8.6f * s, tipY + 21f * s)
-            lineTo(tipX + 11.4f * s, tipY + 19.4f * s)
-            lineTo(tipX + 7.6f * s, tipY + 12.6f * s)
-            lineTo(tipX + 13.5f * s, tipY + 12.6f * s)
-            close()
-        }
+        arrow.rewind()
+        arrow.moveTo(tipX, tipY)
+        arrow.lineTo(tipX, tipY + 18f * s)
+        arrow.lineTo(tipX + 4.8f * s, tipY + 14f * s)
+        arrow.lineTo(tipX + 8.6f * s, tipY + 21f * s)
+        arrow.lineTo(tipX + 11.4f * s, tipY + 19.4f * s)
+        arrow.lineTo(tipX + 7.6f * s, tipY + 12.6f * s)
+        arrow.lineTo(tipX + 13.5f * s, tipY + 12.6f * s)
+        arrow.close()
         drawPath(
             path = arrow,
             color = stroke.copy(alpha = 0.92f),
@@ -1198,7 +1197,7 @@ internal fun DesktopTouchShortcutBar(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                items(fnKeys) { fn ->
+                items(fnKeys, key = { it }, contentType = { "fn_key" }) { fn ->
                     DesktopActionChip(label = fn, contentDesc = fn) {
                         onSendKey(fn, fn)
                     }

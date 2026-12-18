@@ -10,17 +10,114 @@ private const val CHAT_ERROR_CACHE_MAX = 128
 private val chatErrorCache = object : LinkedHashMap<String, ParsedChatError>(CHAT_ERROR_CACHE_MAX, 0.75f, true) {
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ParsedChatError>?): Boolean = size > CHAT_ERROR_CACHE_MAX
 }
-private val inlineHttpRe = Regex(
-    """\b(?:HTTP|status(?:\s+code)?)\s*:?\s*([45]\d{2})\b""",
-    RegexOption.IGNORE_CASE,
-)
-private val phraseHttpRe = Regex(
-    """\b([45]\d{2})\s+(?:Bad Request|Unauthorized|Forbidden|Not Found|Too Many Requests|Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)\b""",
-    RegexOption.IGNORE_CASE,
+private val HTTP_PHRASE_SUFFIXES = arrayOf(
+    "Bad Request",
+    "Unauthorized",
+    "Forbidden",
+    "Not Found",
+    "Too Many Requests",
+    "Internal Server Error",
+    "Bad Gateway",
+    "Service Unavailable",
+    "Gateway Timeout",
 )
 private val JSON_ERROR_KEYS = arrayOf("message", "detail", "error_description")
 private fun isRegexWs(c: Char): Boolean = c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000B' || c == '\u000C'
+private fun isRegexWordChar(c: Char): Boolean = c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_'
 private fun isHarnessChar(c: Char): Boolean = c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_' || c == '.' || c == '-'
+internal fun findInlineHttpCodeFast(s: String): String? {
+    val n = s.length
+    var i = 0
+    while (i + 7 <= n) {
+        val c = s[i]
+        val isH = c == 'h' || c == 'H'
+        val isS = c == 's' || c == 'S'
+        if ((isH || isS) && (i == 0 || !isRegexWordChar(s[i - 1]))) {
+            var p = -1
+            if (isH && s.regionMatches(i, "HTTP", 0, 4, ignoreCase = true)) {
+                p = i + 4
+            } else if (isS && i + 9 <= n && s.regionMatches(i, "status", 0, 6, ignoreCase = true)) {
+                p = i + 6
+                val wsStart = p
+                while (p < n && isRegexWs(s[p])) p += 1
+                if (p > wsStart && p + 4 <= n && s.regionMatches(p, "code", 0, 4, ignoreCase = true)) {
+                    p += 4
+                } else {
+                    p = wsStart
+                }
+            }
+            if (p > 0) {
+                while (p < n && isRegexWs(s[p])) p += 1
+                if (p < n && s[p] == ':') {
+                    p += 1
+                    while (p < n && isRegexWs(s[p])) p += 1
+                }
+                if (p + 3 <= n) {
+                    val d0 = s[p]
+                    if ((d0 == '4' || d0 == '5') && s[p + 1] in '0'..'9' && s[p + 2] in '0'..'9') {
+                        val end = p + 3
+                        if (end == n || !isRegexWordChar(s[end])) {
+                            return s.substring(p, end)
+                        }
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    return null
+}
+internal fun findPhraseHttpCodeFast(s: String): String? {
+    val n = s.length
+    var i = 0
+    while (i + 13 <= n) {
+        val d0 = s[i]
+        if ((d0 == '4' || d0 == '5') && s[i + 1] in '0'..'9' && s[i + 2] in '0'..'9' &&
+            (i == 0 || !isRegexWordChar(s[i - 1]))
+        ) {
+            var p = i + 3
+            val wsStart = p
+            while (p < n && isRegexWs(s[p])) p += 1
+            if (p > wsStart && p < n) {
+                for (phrase in HTTP_PHRASE_SUFFIXES) {
+                    val pLen = phrase.length
+                    if (p + pLen <= n && s.regionMatches(p, phrase, 0, pLen, ignoreCase = true)) {
+                        val end = p + pLen
+                        if (end == n || !isRegexWordChar(s[end])) {
+                            return s.substring(i, i + 3)
+                        }
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    return null
+}
+private fun unescapeJsonFallbackFast(s: String): String {
+    if (s.indexOf('\\') < 0) return s.trim()
+    val n = s.length
+    val sb = StringBuilder(n)
+    var i = 0
+    while (i < n) {
+        val c = s[i]
+        if (c == '\\' && i + 1 < n) {
+            val next = s[i + 1]
+            if (next == '"') {
+                sb.append('"')
+                i += 2
+                continue
+            } else if (next == 'n') {
+                sb.append(' ')
+                i += 2
+                continue
+            }
+        }
+        sb.append(c)
+        i += 1
+    }
+    return sb.toString().trim()
+}
 private fun matchEnExecPrefix(s: String): Pair<Int, Boolean>? {
     val n = s.length
     if (n < 17 || !s.regionMatches(0, "execution failed", 0, 16, ignoreCase = true)) return null
@@ -249,7 +346,7 @@ private fun extractJsonErrorMessage(text: String): String? {
     }
     val fallback = extractJsonMessageFallbackFast(slice)
     if (!fallback.isNullOrEmpty()) {
-        val unescaped = fallback.replace("\\\"", "\"").replace("\\n", " ").trim()
+        val unescaped = unescapeJsonFallbackFast(fallback)
         if (unescaped.length >= 4) return unescaped
     }
     return null
@@ -329,8 +426,8 @@ internal fun parseChatErrorUncached(input: String): ParsedChatError {
         val stripped = rest.substring(0, trailingHttp.matchStart).trim()
         if (stripped.isNotEmpty()) { rest = stripped }
     } else if (hasHttp4xxOr5xxDigits(rest)) {
-        val inline = inlineHttpRe.find(rest) ?: phraseHttpRe.find(rest)
-        if (inline != null) { code = "HTTP ${inline.groupValues[1]}" }
+        val inline = findInlineHttpCodeFast(rest) ?: findPhraseHttpCodeFast(rest)
+        if (inline != null) { code = "HTTP $inline" }
     }
     var candidate = rest
     var transformed = false

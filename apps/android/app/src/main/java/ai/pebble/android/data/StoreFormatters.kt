@@ -739,7 +739,7 @@ private fun stripMdAndCollapseWhitespace(s: String): String {
     val last = sb[sb.length - 1]
     return if (first.isWhitespace() || last.isWhitespace()) sb.toString().trim() else sb.toString()
 }
-private fun formatTenths(value: Double, suffix: String = "", trimPointZero: Boolean = false): String {
+internal fun formatTenths(value: Double, suffix: String = "", trimPointZero: Boolean = false): String {
     val tenths = if (value >= 0.0) kotlin.math.floor(value * 10.0 + 0.5).toLong() else -kotlin.math.floor(-value * 10.0 + 0.5).toLong()
     val whole = tenths / 10L
     val frac = kotlin.math.abs(tenths % 10L)
@@ -748,6 +748,23 @@ private fun formatTenths(value: Double, suffix: String = "", trimPointZero: Bool
         if (tenths < 0L && whole == 0L) append('-')
         append(whole).append('.').append(frac)
         if (suffix.isNotEmpty()) append(suffix)
+    }
+}
+internal fun formatFixed2(value: Double): String {
+    if (!value.isFinite() || kotlin.math.abs(value) >= 1e15) {
+        return String.format(Locale.US, "%.2f", value)
+    }
+    val neg = value < 0.0
+    val absVal = if (neg) -value else value
+    val scaled = kotlin.math.floor(absVal * 100.0 + 0.5).toLong()
+    val whole = scaled / 100L
+    val frac = (scaled % 100L).toInt()
+    return buildString(12) {
+        if (neg && scaled != 0L) append('-')
+        append(whole)
+        append('.')
+        append(((frac / 10) % 10 + '0'.code).toChar())
+        append((frac % 10 + '0'.code).toChar())
     }
 }
 fun formatCostUsd(cost: Double): String {

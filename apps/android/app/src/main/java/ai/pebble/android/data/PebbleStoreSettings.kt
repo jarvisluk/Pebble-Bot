@@ -17,17 +17,144 @@ internal suspend fun PebbleStore.loadCacheWindowsImpl(): CacheWindowsResponse { 
 internal suspend fun PebbleStore.saveSharedUserMdImpl(content: String) { settings = api.call("/api/settings", method = "PUT", body = mapOf("sharedUserMd" to content)) }; internal suspend fun PebbleStore.loadPeerHarnessesImpl(peerId: String? = null, fresh: Boolean = false): PeerHarnessesResponse { val parts = buildList { if (!peerId.isNullOrBlank()) add("peerId=${encodeURIComponent(peerId)}"); if (fresh) add("fresh=1") }; val q = if (parts.isEmpty()) "" else "?" + parts.joinToString("&"); return api.call("/api/harnesses$q") }; internal suspend fun PebbleStore.startHarnessInstallImpl(harness: String, peerId: String? = null): SetupTaskStatus { val q = if (!peerId.isNullOrBlank()) "?peerId=${encodeURIComponent(peerId)}" else ""; return api.call("/api/harnesses/${encodeURIComponent(harness)}/install$q", method = "POST", body = emptyMap()) }; internal suspend fun PebbleStore.getHarnessInstallStatusImpl(harness: String, peerId: String? = null): SetupTaskStatus { val q = if (!peerId.isNullOrBlank()) "?peerId=${encodeURIComponent(peerId)}" else ""; return api.call("/api/harnesses/${encodeURIComponent(harness)}/install$q") }
 internal suspend fun PebbleStore.startHarnessInstallAllImpl(harness: String): BatchHarnessInstallStatus = api.call("/api/harnesses/${encodeURIComponent(harness)}/install-all", method = "POST", body = emptyMap()); internal suspend fun PebbleStore.getHarnessInstallAllStatusImpl(harness: String): BatchHarnessInstallStatus = api.call("/api/harnesses/${encodeURIComponent(harness)}/install-all"); internal suspend fun PebbleStore.startHarnessLoginImpl(harness: String, peerId: String? = null): SetupTaskStatus { val q = if (!peerId.isNullOrBlank()) "?peerId=${encodeURIComponent(peerId)}" else ""; return api.call("/api/harnesses/${encodeURIComponent(harness)}/login$q", method = "POST", body = emptyMap()) }; internal suspend fun PebbleStore.getHarnessLoginStatusImpl(harness: String, peerId: String? = null): SetupTaskStatus { val q = if (!peerId.isNullOrBlank()) "?peerId=${encodeURIComponent(peerId)}" else ""; return api.call("/api/harnesses/${encodeURIComponent(harness)}/login$q") }; internal suspend fun PebbleStore.setDesktopWorkerImpl(harness: String, model: String) { settings = api.call("/api/settings", method = "PUT", body = mapOf("desktopHarness" to harness.trim(), "desktopModel" to model.trim())) }; internal suspend fun PebbleStore.testBackgroundModelImpl(body: Map<String, Any?>): BackgroundModelTestResp = api.call("/api/settings/background-model/test", method = "POST", body = body)
 internal suspend fun PebbleStore.updateDesktopSharingImpl(allowPeerView: Boolean? = null, allowPeerControl: Boolean? = null): SettingsData { val updated = api.updateDesktopSharing(allowPeerView, allowPeerControl); settings = updated; updated.mesh?.let { meshStatus = it }; runCatching { refreshDesktopTargets() }; return updated }; internal suspend fun PebbleStore.updateLocalNodePriorityImpl(priorityTier: String, priorityWeight: Int? = null): SettingsData { val updated = api.updateLocalNodePriority(priorityTier, priorityWeight); settings = updated; updated.mesh?.let { meshStatus = it }; runCatching { fetchClusterStatus() }; return updated }; internal suspend fun PebbleStore.refreshNodesImpl() { if (baseURL.isEmpty()) return; nodes = api.call<NodesResp>("/api/nodes").nodes.orEmpty() }; internal suspend fun PebbleStore.updateNodePriorityImpl(nodeId: String, priorityTier: String, priorityWeight: Int? = null): NodeInfo? { if (baseURL.isEmpty()) return null; val updated = api.patchNodePriority(nodeId, priorityTier, priorityWeight); val list = nodes.toMutableList(); val idx = list.indexOfFirst { it.id == nodeId || it.id == updated.id }; if (idx >= 0) { list[idx] = updated; nodes = list } else if (nodeId.equals("local", ignoreCase = true) || nodeId == effectiveSelfHostId) { runCatching { loadSettings() } }; runCatching { fetchClusterStatus() }; return if (idx >= 0) updated else null }
-internal fun isSemVerNewerImpl(candidate: String, current: String): Boolean {
-    fun parse(raw: String): Triple<IntArray, List<String>, Boolean>? { var s = raw.trim(); if (s.startsWith("v", ignoreCase = true)) s = s.substring(1); if (s.isEmpty()) return null; val plusIdx = s.indexOf('+'); if (plusIdx >= 0) s = s.substring(0, plusIdx); val dashIdx = s.indexOf('-'); val core: String; val pre: List<String>; if (dashIdx >= 0) { core = s.substring(0, dashIdx); val p = s.substring(dashIdx + 1); if (p.isEmpty()) return null; pre = p.split('.'); if (pre.any { it.isEmpty() }) return null } else { core = s; pre = emptyList() }; val nums = core.split('.'); if (nums.size != 3) return null; val maj = nums[0].toIntOrNull() ?: return null; val min = nums[1].toIntOrNull() ?: return null; val pat = nums[2].toIntOrNull() ?: return null; if (maj < 0 || min < 0 || pat < 0) return null; return Triple(intArrayOf(maj, min, pat), pre, true) }; val a = parse(candidate) ?: return false; val b = parse(current) ?: return false; for (i in 0..2) { if (a.first[i] != b.first[i]) return a.first[i] > b.first[i] }; val ap = a.second; val bp = b.second; if (ap.isEmpty() && bp.isEmpty()) return false; if (ap.isEmpty() != bp.isEmpty()) return ap.isEmpty(); val limit = minOf(ap.size, bp.size)
-    for (i in 0 until limit) {
-        val ai = ap[i]; val bi = bp[i]; if (ai == bi) continue; val an = ai.toIntOrNull(); val bn = bi.toIntOrNull()
-        return when {
-            an != null && bn != null -> an > bn; an != null -> false
-            bn != null -> true
-            else -> ai > bi
+private fun parseSemVerIntRange(s: String, start: Int, end: Int, allowNegative: Boolean): Long {
+    if (start >= end) return Long.MIN_VALUE
+    var i = start
+    var neg = false
+    val c0 = s[i]
+    if (c0 == '-') {
+        if (!allowNegative) return Long.MIN_VALUE
+        neg = true
+        i += 1
+    } else if (c0 == '+') {
+        i += 1
+    }
+    if (i >= end) return Long.MIN_VALUE
+    var acc = 0L
+    val limit = if (neg) 2147483648L else 2147483647L
+    while (i < end) {
+        val d = s[i] - '0'
+        if (d !in 0..9) return Long.MIN_VALUE
+        acc = acc * 10L + d
+        if (acc > limit) return Long.MIN_VALUE
+        i += 1
+    }
+    return if (neg) -acc else acc
+}
+private fun validateSemVerPreRange(s: String, start: Int, end: Int): Boolean {
+    if (start >= end) return false
+    var segStart = start
+    var i = start
+    while (i <= end) {
+        if (i == end || s[i] == '.') {
+            if (i == segStart) return false
+            segStart = i + 1
+        }
+        i += 1
+    }
+    return true
+}
+private fun parseSemVerCoreAndPre(raw: String, out: IntArray): Boolean {
+    var s = 0
+    var e = raw.length
+    while (s < e && raw[s].isWhitespace()) s += 1
+    while (e > s && raw[e - 1].isWhitespace()) e -= 1
+    if (s < e && (raw[s] == 'v' || raw[s] == 'V')) s += 1
+    if (s >= e) return false
+    for (k in s until e) {
+        if (raw[k] == '+') {
+            e = k
+            break
         }
     }
-    return ap.size > bp.size
+    var dashIdx = -1
+    for (k in s until e) {
+        if (raw[k] == '-') {
+            dashIdx = k
+            break
+        }
+    }
+    val coreEnd = if (dashIdx >= 0) dashIdx else e
+    val preStart: Int
+    val preEnd: Int
+    if (dashIdx >= 0) {
+        preStart = dashIdx + 1
+        preEnd = e
+        if (!validateSemVerPreRange(raw, preStart, preEnd)) return false
+    } else {
+        preStart = -1
+        preEnd = -1
+    }
+    var d1 = -1
+    var d2 = -1
+    for (k in s until coreEnd) {
+        if (raw[k] == '.') {
+            if (d1 < 0) d1 = k
+            else if (d2 < 0) d2 = k
+            else return false
+        }
+    }
+    if (d1 < 0 || d2 < 0) return false
+    val maj = parseSemVerIntRange(raw, s, d1, allowNegative = false)
+    val min = parseSemVerIntRange(raw, d1 + 1, d2, allowNegative = false)
+    val pat = parseSemVerIntRange(raw, d2 + 1, coreEnd, allowNegative = false)
+    if (maj < 0L || min < 0L || pat < 0L) return false
+    out[0] = maj.toInt()
+    out[1] = min.toInt()
+    out[2] = pat.toInt()
+    out[3] = preStart
+    out[4] = preEnd
+    return true
+}
+private fun compareLexRange(a: String, aStart: Int, aEnd: Int, b: String, bStart: Int, bEnd: Int): Int {
+    val aLen = aEnd - aStart
+    val bLen = bEnd - bStart
+    val n = minOf(aLen, bLen)
+    for (k in 0 until n) {
+        val diff = a[aStart + k].code - b[bStart + k].code
+        if (diff != 0) return diff
+    }
+    return aLen - bLen
+}
+internal fun isSemVerNewerImpl(candidate: String, current: String): Boolean {
+    val aParts = IntArray(5)
+    if (!parseSemVerCoreAndPre(candidate, aParts)) return false
+    val bParts = IntArray(5)
+    if (!parseSemVerCoreAndPre(current, bParts)) return false
+    for (i in 0..2) {
+        if (aParts[i] != bParts[i]) return aParts[i] > bParts[i]
+    }
+    var ap = aParts[3]
+    val aEnd = aParts[4]
+    var bp = bParts[3]
+    val bEnd = bParts[4]
+    val aHasPre = ap >= 0
+    val bHasPre = bp >= 0
+    if (!aHasPre && !bHasPre) return false
+    if (aHasPre != bHasPre) return !aHasPre
+    while (ap < aEnd && bp < bEnd) {
+        var aSegEnd = ap
+        while (aSegEnd < aEnd && candidate[aSegEnd] != '.') aSegEnd += 1
+        var bSegEnd = bp
+        while (bSegEnd < bEnd && current[bSegEnd] != '.') bSegEnd += 1
+        val aLen = aSegEnd - ap
+        val bLen = bSegEnd - bp
+        if (aLen != bLen || !candidate.regionMatches(ap, current, bp, aLen)) {
+            val an = parseSemVerIntRange(candidate, ap, aSegEnd, allowNegative = true)
+            val bn = parseSemVerIntRange(current, bp, bSegEnd, allowNegative = true)
+            val aIsNum = an != Long.MIN_VALUE
+            val bIsNum = bn != Long.MIN_VALUE
+            return when {
+                aIsNum && bIsNum -> an > bn
+                aIsNum -> false
+                bIsNum -> true
+                else -> compareLexRange(candidate, ap, aSegEnd, current, bp, bSegEnd) > 0
+            }
+        }
+        ap = if (aSegEnd < aEnd) aSegEnd + 1 else aEnd
+        bp = if (bSegEnd < bEnd) bSegEnd + 1 else bEnd
+    }
+    return ap < aEnd && bp >= bEnd
 }
 internal suspend fun PebbleStore.refreshUpdateStatusImpl() { if (baseURL.isEmpty() || !supports("update.check")) return; try { updateStatus = api.call<UpdateStatus>("/api/update") } catch (err: HubException) { if (err.isUnsupportedCapability) markUnsupported("update.check") } catch (_: Throwable) {} }; internal suspend fun PebbleStore.checkForUpdatesImpl() { if (baseURL.isEmpty()) return; updateChecking = true; try { updateStatus = api.call<UpdateStatus>("/api/update/check", method = "POST", body = emptyMap<String, Any?>()) } catch (err: HubException) { if (err.isUnsupportedCapability) markUnsupported("update.check") } catch (_: Throwable) {} finally { updateChecking = false } }; internal suspend fun PebbleStore.saveUpdateConfigImpl(autoCheck: Boolean? = null, autoFollowPeers: Boolean? = null, interval: String? = null, channel: String? = null) { if (baseURL.isEmpty()) return; val body = mutableMapOf<String, Any?>(); if (autoCheck != null) body["autoCheck"] = autoCheck; if (autoFollowPeers != null) body["autoFollowPeers"] = autoFollowPeers; if (interval != null) body["interval"] = interval; if (channel != null) body["channel"] = channel; if (body.isEmpty()) return; try { updateStatus = api.call<UpdateStatus>("/api/update/config", method = "PATCH", body = body) } catch (err: HubException) { if (err.isUnsupportedCapability) markUnsupported("update.check") } catch (_: Throwable) {} }
 internal suspend fun PebbleStore.applyUpdateImpl(fromPeer: String? = null) { if (baseURL.isEmpty()) return; val body = mutableMapOf<String, Any?>(); if (!fromPeer.isNullOrBlank()) body["fromPeer"] = fromPeer; try { updateStatus = api.call<UpdateStatus>("/api/update/apply", method = "POST", body = body) } catch (err: HubException) { if (err.code != "self_update_unsupported" && err.isUnsupportedCapability) { markUnsupported("update.apply"); return }; val cur = updateStatus; if (cur != null) { updateStatus = cur.copy(state = "error", error = err.message, errorCode = err.code.ifBlank { "apply_failed" }) } } catch (_: Throwable) {} }; internal suspend fun PebbleStore.cancelUpdateImpl() { if (baseURL.isEmpty()) return; try { updateStatus = api.call<UpdateStatus>("/api/update/cancel", method = "POST", body = emptyMap<String, Any?>()) } catch (_: Throwable) {} }

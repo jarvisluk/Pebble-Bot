@@ -7,7 +7,7 @@ import androidx.compose.runtime.Composable; import androidx.compose.runtime.Laun
 import ai.pebble.android.data.PebbleStore; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.LoadingContent; import ai.pebble.android.ui.theme.LocalPalette; import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.TagPill; import ai.pebble.android.ui.theme.pebbleFieldColors; import java.util.Locale; import kotlin.math.roundToInt; internal fun resolveEmbeddingMode(emb: MemoryEmbeddingConfig?): String { if (emb?.enabled != true) return "off"; return if (emb.provider?.trim()?.lowercase() == "local") "local" else "custom" }
 internal fun formatLocalEmbedModelSpecs(model: LocalEmbedModelInfo): String {
     val sizePart = when {
-        model.sizeBytes >= 1024L * 1024L * 1024L -> String.format(Locale.US, "~%.1f GB", model.sizeBytes / (1024.0 * 1024.0 * 1024.0))
+        model.sizeBytes >= 1024L * 1024L * 1024L -> "~${ai.pebble.android.data.formatTenths(model.sizeBytes / (1024.0 * 1024.0 * 1024.0), suffix = " GB")}"
         model.sizeBytes > 0L -> "~${(model.sizeBytes.toDouble() / (1024.0 * 1024.0)).roundToInt().coerceAtLeast(1)} MB"
         else -> ""
     }
@@ -22,8 +22,8 @@ internal fun formatLocalEmbedModelSpecs(model: LocalEmbedModelInfo): String {
 internal fun formatLocalEmbedProgress(done: Long, total: Long): String {
     if (total <= 0L) return ""; val safeDone = done.coerceAtLeast(0L); val pct = ((safeDone.toDouble() / total.toDouble()).coerceIn(0.0, 1.0) * 100.0).roundToInt()
     return when {
-        total >= 1024L * 1024L -> { val mb = 1024.0 * 1024.0; String.format(Locale.US, "%.1f / %.1f MB (%d%%)", safeDone / mb, total / mb, pct) }
-        total >= 1024L -> String.format(Locale.US, "%d / %d KB (%d%%)", safeDone / 1024L, total / 1024L, pct)
+        total >= 1024L * 1024L -> { val mb = 1024.0 * 1024.0; "${ai.pebble.android.data.formatTenths(safeDone / mb)} / ${ai.pebble.android.data.formatTenths(total / mb)} MB ($pct%)" }
+        total >= 1024L -> "${safeDone / 1024L} / ${total / 1024L} KB ($pct%)"
         else -> "$safeDone / $total B ($pct%)"
     }
 }
