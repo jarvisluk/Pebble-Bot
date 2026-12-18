@@ -1309,27 +1309,16 @@ func (s *HTTPServer) handleSyncDeltaPost(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	store := s.hub.Store()
-	sessIns, err := store.ImportSessions(delta.Sessions)
+	deltaRes, err := store.ImportSyncDelta(delta)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	msgRes, err := store.ImportMessagesDetailed(delta.Messages)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
+	sessIns := deltaRes.SessionsSynced
+	msgRes := deltaRes.Messages
 	msgIns := msgRes.Affected
-	runIns, err := store.ImportRoutineRuns(delta.RoutineRuns)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
-	ackIns, err := store.ImportRoutineErrorAcks(delta.RoutineErrorAcks)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
-		return
-	}
+	runIns := deltaRes.RoutineRunsInserted
+	ackIns := deltaRes.RoutineAcksSynced
 	if msgIns > 0 || runIns > 0 || sessIns > 0 || ackIns > 0 {
 		s.hub.InvalidateBotStatusCache("")
 	}

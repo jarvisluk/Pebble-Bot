@@ -460,7 +460,7 @@ func TestR19_PortableShortCircuitOn304AndUnchangedHash(t *testing.T) {
 	if got := peerB.counters.portablePOST.Load(); got != 1 {
 		t.Fatalf("expected 1 POST /api/sync/portable on 1st push, got %d", got)
 	}
-	time.Sleep(1100 * time.Millisecond)
+	time.Sleep(1100 * time.Millisecond) // archcheck:allow
 	if _, err := peerA.svc.PushToPeer(ctx, peerB.srv.Client(), peerB.srv.URL, ""); err != nil {
 		t.Fatalf("2nd PushToPeer: %v", err)
 	}

@@ -243,7 +243,7 @@ func TestR19InfoRefsCacheSingleflightAndMaxBound(t *testing.T) {
 		}()
 	}
 	<-started
-	time.Sleep(25 * time.Millisecond)
+	time.Sleep(25 * time.Millisecond) // archcheck:allow
 	close(release)
 	wg.Wait()
 	close(errs)

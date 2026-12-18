@@ -110,6 +110,6 @@ func TestHandleSyncFilePutDeletedPrunesMemoryIndex(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("expected MemoryGet(%s) to fail after synced delete, but item still exists in index", saved.Item.ID)
 		}
-		time.Sleep(15 * time.Millisecond)
+		time.Sleep(15 * time.Millisecond) // archcheck:allow
 	}
 }

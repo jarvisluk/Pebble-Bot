@@ -451,7 +451,7 @@ func TestR19_SyncFilesCache_CoherencyAndNoOpFiltering(t *testing.T) {
 			}
 		}(w)
 	}
-	time.Sleep(100 * time.Millisecond)
+	time.Sleep(100 * time.Millisecond) // archcheck:allow
 	stop.Store(true)
 	wg.Wait()
 }
@@ -476,7 +476,7 @@ func TestR19_E2E_WAL_LatencyComparison(t *testing.T) {
 					_, _ = st.Get(botID)
 					_, _, _ = st.ExportMessagesSince(0, 50)
 					_, _ = st.ListSyncFiles()
-					time.Sleep(500 * time.Microsecond)
+					time.Sleep(500 * time.Microsecond) // archcheck:allow
 				}
 			}(r)
 		}
@@ -488,7 +488,7 @@ func TestR19_E2E_WAL_LatencyComparison(t *testing.T) {
 			for !stop.Load() {
 				tick++
 				_ = st.SetMeta("r19_bg_heartbeat", fmt.Sprintf("%d", tick))
-				time.Sleep(1 * time.Millisecond)
+				time.Sleep(1 * time.Millisecond) // archcheck:allow
 			}
 		}()
 		return func() {

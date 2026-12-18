@@ -201,10 +201,10 @@ func TestR19E2EPutSyncFileBurstLatencyAndPrewarmCoalescing(t *testing.T) {
 		if st.prewarmRuns.Load()-prewarmBefore >= 1 && st.memSyncRuns.Load()-memSyncBefore >= 1 {
 			break
 		}
-		time.Sleep(25 * time.Millisecond)
+		time.Sleep(25 * time.Millisecond) // archcheck:allow
 	}
 	// Give a small extra grace period to confirm no duplicate prewarms fire.
-	time.Sleep(150 * time.Millisecond)
+	time.Sleep(150 * time.Millisecond) // archcheck:allow
 
 	prewarmDelta := st.prewarmRuns.Load() - prewarmBefore
 	memSyncDelta := st.memSyncRuns.Load() - memSyncBefore

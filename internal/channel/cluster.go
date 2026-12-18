@@ -2533,29 +2533,20 @@ func (s *HTTPServer) syncConfiguredPeers(ctx context.Context, direction string) 
 			peerWG.Add(1)
 			go func() {
 				defer peerWG.Done()
-				if direction == "pull" || direction == "both" {
-					if sum, serr := svc.PullFromPeer(pctx, cli, base, tok); serr == nil {
-						localMu.Lock()
-						peerOK = true
+				if sums, serr := svc.SyncWithPeer(pctx, cli, base, tok, direction); serr == nil && len(sums) > 0 {
+					localMu.Lock()
+					peerOK = true
+					for _, sum := range sums {
 						localSums = append(localSums, sum)
 						localMsgs += sum.MessagesSynced
-						localBcastMsgs += sum.MessagesSynced
-						localRoutines += sum.RoutineRunsSynced + sum.RoutineAcksSynced
+						if sum.Direction == "pull" {
+							localBcastMsgs += sum.MessagesSynced
+							localRoutines += sum.RoutineRunsSynced + sum.RoutineAcksSynced
+						}
 						localFiles += sum.FilesSynced
 						localConflicts += len(sum.Conflicts)
-						localMu.Unlock()
 					}
-				}
-				if direction == "push" || direction == "both" {
-					if sum, serr := svc.PushToPeer(pctx, cli, base, tok); serr == nil {
-						localMu.Lock()
-						peerOK = true
-						localSums = append(localSums, sum)
-						localMsgs += sum.MessagesSynced
-						localFiles += sum.FilesSynced
-						localConflicts += len(sum.Conflicts)
-						localMu.Unlock()
-					}
+					localMu.Unlock()
 				}
 			}()
 			peerWG.Add(1)
