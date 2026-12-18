@@ -63,22 +63,25 @@ export interface DesktopWorkerEnvCheck {
   hasTransferControl: boolean;
 }
 
+const HEX_UPPER: readonly string[] = Array.from({ length: 256 }, (_, b) =>
+  b.toString(16).padStart(2, '0').toUpperCase()
+);
+
 export function extractAvcCodecFromAnnexB(data: Uint8Array): string | null {
   const n = data.length;
-  for (let i = 0; i + 4 < n; i++) {
-    let scLen = 0;
-    if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 1) {
-      scLen = 3;
-    } else if (i + 5 < n && data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 0 && data[i + 3] === 1) {
-      scLen = 4;
+  let pos = 2;
+  while (pos + 4 < n) {
+    const oneIdx = data.indexOf(1, pos);
+    if (oneIdx === -1 || oneIdx + 4 >= n) return null;
+    if (data[oneIdx - 1] === 0 && data[oneIdx - 2] === 0) {
+      const start = oneIdx + 1;
+      if ((data[start] & 0x1f) === 7) {
+        return `avc1.${HEX_UPPER[data[start + 1]]}${HEX_UPPER[data[start + 2]]}${HEX_UPPER[data[start + 3]]}`;
+      }
+      pos = start + 3;
+    } else {
+      pos = oneIdx + 1;
     }
-    if (!scLen) continue;
-    const start = i + scLen;
-    if (start + 3 < n && (data[start] & 0x1f) === 7) {
-      const hex = (b: number) => b.toString(16).padStart(2, '0').toUpperCase();
-      return `avc1.${hex(data[start + 1])}${hex(data[start + 2])}${hex(data[start + 3])}`;
-    }
-    i = start;
   }
   return null;
 }

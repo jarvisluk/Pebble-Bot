@@ -342,14 +342,24 @@ const StageTerminalPaneInner: React.FC<StageTerminalPaneProps> = ({
     });
     ro.observe(host);
 
-    let lastThemeKey = JSON.stringify(term.options.theme ?? null);
+    let lastTheme = term.options.theme;
+    let themeRaf = 0;
     const mo = new MutationObserver(() => {
-      const nextTheme = readTerminalTheme();
-      const nextKey = JSON.stringify(nextTheme);
-      if (nextKey !== lastThemeKey) {
-        lastThemeKey = nextKey;
-        term.options.theme = nextTheme;
-      }
+      if (themeRaf) return;
+      themeRaf = window.requestAnimationFrame(() => {
+        themeRaf = 0;
+        const nextTheme = readTerminalTheme();
+        if (
+          !lastTheme ||
+          nextTheme.background !== lastTheme.background ||
+          nextTheme.foreground !== lastTheme.foreground ||
+          nextTheme.cursor !== lastTheme.cursor ||
+          nextTheme.selectionBackground !== lastTheme.selectionBackground
+        ) {
+          lastTheme = nextTheme;
+          term.options.theme = nextTheme;
+        }
+      });
     });
     mo.observe(document.documentElement, {
       attributes: true,
@@ -360,6 +370,10 @@ const StageTerminalPaneInner: React.FC<StageTerminalPaneProps> = ({
       if (resizeRaf) {
         window.cancelAnimationFrame(resizeRaf);
         resizeRaf = 0;
+      }
+      if (themeRaf) {
+        window.cancelAnimationFrame(themeRaf);
+        themeRaf = 0;
       }
       if (pasteFallbackTimerRef.current !== null) {
         window.clearTimeout(pasteFallbackTimerRef.current);

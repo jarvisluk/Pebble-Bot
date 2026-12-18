@@ -6,24 +6,61 @@ export function isHarnessAvailableInMesh(h: HarnessInfo | undefined): boolean {
 }
 
 export function installedHarnesses(settings: SettingsData | null | undefined): HarnessInfo[] {
-  return (settings?.harnesses || []).filter((h) => isHarnessAvailableInMesh(h));
+  const harnesses = settings?.harnesses;
+  if (!harnesses || harnesses.length === 0) return [];
+  const out: HarnessInfo[] = [];
+  for (let i = 0; i < harnesses.length; i += 1) {
+    const h = harnesses[i];
+    if (isHarnessAvailableInMesh(h)) out.push(h);
+  }
+  return out;
 }
 
 export function harnessDisplayLabel(id: string | null | undefined, settings: SettingsData | null | undefined): string {
   const key = (id || '').trim();
   if (!key) return '';
-  return (
-    settings?.harnesses?.find((h) => h.id === key)?.label ||
-    settings?.customHarnesses?.find((c) => c.id === key)?.label ||
-    key
-  );
+  const harnesses = settings?.harnesses;
+  if (harnesses) {
+    for (let i = 0; i < harnesses.length; i += 1) {
+      if (harnesses[i].id === key) {
+        if (harnesses[i].label) return harnesses[i].label;
+        break;
+      }
+    }
+  }
+  const custom = settings?.customHarnesses;
+  if (custom) {
+    for (let i = 0; i < custom.length; i += 1) {
+      if (custom[i].id === key) {
+        const lbl = custom[i].label;
+        if (lbl) return lbl;
+        break;
+      }
+    }
+  }
+  return key;
 }
 
 export function harnessSelectionLabel(id: string, settings: SettingsData | null | undefined, notInstalledText: string): string {
   if (!id) return notInstalledText;
-  const h = settings?.harnesses?.find((item) => item.id === id);
-  const label = h?.label || settings?.customHarnesses?.find((c) => c.id === id)?.label || id;
-  return isHarnessAvailableInMesh(h) ? label : `${label} (${notInstalledText})`;
+  let h: HarnessInfo | undefined;
+  const harnesses = settings?.harnesses;
+  if (harnesses) {
+    for (let i = 0; i < harnesses.length; i += 1) {
+      if (harnesses[i].id === id) { h = harnesses[i]; break; }
+    }
+  }
+  let label = h?.label || '';
+  if (!label) {
+    const custom = settings?.customHarnesses;
+    if (custom) {
+      for (let i = 0; i < custom.length; i += 1) {
+        if (custom[i].id === id) { label = custom[i].label || ''; break; }
+      }
+    }
+  }
+  const resolved = label || id;
+  return isHarnessAvailableInMesh(h) ? resolved : `${resolved} (${notInstalledText})`;
 }
 
 export function parseCustomAcpArgs(raw: string): string[] {
