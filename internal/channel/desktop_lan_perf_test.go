@@ -174,8 +174,8 @@ func TestStillJPEGV2LoopToleratesStartupTransientError(t *testing.T) {
 			"peer/v2-jpeg-fallback",
 			desktop.TransportLAN,
 			V2FlagRemoteFallback,
-			func(v any) error { return pw.writeJSON(ctx, v) },
-			func(sctx context.Context, p []byte) (time.Duration, error) { return pw.writeBinary(sctx, p) },
+			func(v any) error { return pw.WriteJSON(ctx, v) },
+			func(sctx context.Context, p []byte) (time.Duration, error) { return pw.WriteBinary(sctx, p) },
 			func(fctx context.Context, maxDim, quality int, ifNoneMatch string) (v2RemoteFrame, error) {
 				n := calls.Add(1)
 				if n == 1 {

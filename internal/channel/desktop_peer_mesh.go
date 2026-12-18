@@ -776,6 +776,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 		trace = newDesktopConnectTrace("", target, transportClass)
 	}
 	pw := newPriorityWSWriter(conn, s.v2VideoWriteDeadline())
+	defer pw.Close()
 	_ = trace.emitStage(parentCtx, pw, V2ConnectStageMeshResolving, connectStageOpts{Detail: "resolving mesh peer route"})
 	bridge, mn, _, remotePeer, ok := s.resolvePeerDesktopMeshTarget(parentCtx, spec.HostID)
 	if !ok {
@@ -829,8 +830,8 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 		var pe *peerHTTPError
 		if errors.As(startErr, &pe) && (pe.Status == http.StatusForbidden || pe.Code == ErrCodePeerViewDisabled) {
 			code := cmp.Or(pe.Code, ErrCodePeerViewDisabled)
-			_ = pw.writeJSON(parentCtx, V2TargetStateMsg{Type: "target_state", Target: target, State: "permission_denied", Code: code, Error: v2ErrorDetail(code, startErr)})
-			_ = pw.writeJSON(parentCtx, NewV2ErrorMsg(code, pe.Msg))
+			_ = pw.WriteJSON(parentCtx, V2TargetStateMsg{Type: "target_state", Target: target, State: "permission_denied", Code: code, Error: v2ErrorDetail(code, startErr)})
+			_ = pw.WriteJSON(parentCtx, NewV2ErrorMsg(code, pe.Msg))
 			_ = trace.emitStage(parentCtx, pw, V2ConnectStageFatalError, connectStageOpts{
 				Detail:    v2ErrorDetail(code, startErr),
 				Route:     route,
@@ -936,7 +937,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 	_, presetCfg := desktop.ResolveVideoPreset(preset)
 	initBitrate := startResp.BitrateKbps
 	zzSet(initBitrate <= 0, &initBitrate, presetCfg.BitrateKbps)
-	if err := pw.writeJSON(ctx, V2VideoReadyMsg{Type: "video_ready", StreamEpoch: 1, Codec: codec, Preset: preset, FPS: presetCfg.FPS, BitrateKbps: initBitrate, Backend: "mesh/quic-datagram", TransportClass: string(transportClass)}); err != nil {
+	if err := pw.WriteJSON(ctx, V2VideoReadyMsg{Type: "video_ready", StreamEpoch: 1, Codec: codec, Preset: preset, FPS: presetCfg.FPS, BitrateKbps: initBitrate, Backend: "mesh/quic-datagram", TransportClass: string(transportClass)}); err != nil {
 		return true
 	}
 	_ = trace.emitStage(ctx, pw, V2ConnectStageFirstFrameProxied, connectStageOpts{
@@ -944,7 +945,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 		Route:    route,
 		PeerAddr: peerAddr,
 	})
-	if _, werr := pw.writeBinary(ctx, firstFrame.Payload); werr != nil {
+	if _, werr := pw.WriteBinary(ctx, firstFrame.Payload); werr != nil {
 		return true
 	}
 	s.logDesktopConnectEvent("info", "desktop_first_frame_proxied", trace.traceID, map[string]string{
@@ -989,7 +990,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 					_, qcfg := desktop.ResolveVideoPreset(qosResp.Preset)
 					kbps := qosResp.BitrateKbps
 					zzSet(kbps <= 0, &kbps, qcfg.BitrateKbps)
-					_ = pw.writeJSON(ctx, V2VideoQoSMsg{Type: "video_qos", StreamEpoch: 1, Preset: qosResp.Preset, FPS: qcfg.FPS, BitrateKbps: kbps})
+					_ = pw.WriteJSON(ctx, V2VideoQoSMsg{Type: "video_qos", StreamEpoch: 1, Preset: qosResp.Preset, FPS: qcfg.FPS, BitrateKbps: kbps})
 				}
 			}
 		}
@@ -1007,7 +1008,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 			}
 			switch strings.ToLower(strings.TrimSpace(msg.Type)) {
 			case "ping":
-				_ = pw.writeJSON(ctx, V2PongMsg{Type: "pong", TS: msg.TS})
+				_ = pw.WriteJSON(ctx, V2PongMsg{Type: "pong", TS: msg.TS})
 			case "keyframe":
 				kctx, kcancel := context.WithTimeout(ctx, time.Second)
 				_ = mn.SendVideoPLI(kctx, remotePeer, displaySlot, 0)
@@ -1028,7 +1029,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 					_, ucfg := desktop.ResolveVideoPreset(updResp.Preset)
 					kbps := updResp.BitrateKbps
 					zzSet(kbps <= 0, &kbps, ucfg.BitrateKbps)
-					_ = pw.writeJSON(ctx, V2VideoQoSMsg{Type: "video_qos", StreamEpoch: 1, Preset: updResp.Preset, FPS: ucfg.FPS, BitrateKbps: kbps})
+					_ = pw.WriteJSON(ctx, V2VideoQoSMsg{Type: "video_qos", StreamEpoch: 1, Preset: updResp.Preset, FPS: ucfg.FPS, BitrateKbps: kbps})
 				}
 			case "qos_feedback":
 				select {
@@ -1056,7 +1057,7 @@ func (s *HTTPServer) tryServePeerDesktopV2VideoOverMesh(parentCtx context.Contex
 			if paused.Load() || len(fr.Payload) == 0 {
 				continue
 			}
-			if _, werr := pw.writeBinary(ctx, fr.Payload); werr != nil {
+			if _, werr := pw.WriteBinary(ctx, fr.Payload); werr != nil {
 				return true
 			}
 		}
@@ -1209,7 +1210,7 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, c
 						peerCtrlMu.Lock()
 						peerCtrlConn = nil
 						peerCtrlMu.Unlock()
-						hidRouter.OnPeerCtrlReadError(dispatcher.EnqueueBlur)
+						hidRouter.OnPeerCtrlReadError(func() { dispatcher.EnqueueBlur(0) })
 					}
 					return
 				}
@@ -1234,7 +1235,7 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, c
 			_ = writeJSONMsg(V2PongMsg{Type: "pong", TS: msg.TS})
 		case "blur":
 			hidRouter.ClearHeldButtons()
-			dispatcher.EnqueueBlur()
+			dispatcher.EnqueueBlur(0)
 			if hidRouter.PeerCtrlAvailable() {
 				if ferr := forwardToPeerCtrl(data); ferr != nil {
 					hidRouter.tripPeerCtrlDown("peer_ctrl_blur_write_error")
@@ -1255,7 +1256,7 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, c
 				continue
 			}
 			ev := v2EventToUnified(*msg.Event, metrics)
-			handledByPeer, enqueued := hidRouter.RouteInput(data, ev, dispatcher.clearPendingMove, func(u desktop.UnifiedInput) bool {
+			handledByPeer, enqueued := hidRouter.RouteInput(data, ev, dispatcher.ClearPendingMove, func(u desktop.UnifiedInput) bool {
 				return dispatcher.Enqueue(msg.ID, u)
 			})
 			if !handledByPeer && !enqueued {
@@ -1263,7 +1264,7 @@ func (s *HTTPServer) tryServePeerDesktopV2ControlOverMesh(ctx context.Context, c
 			}
 		case "release_all":
 			hidRouter.ClearHeldButtons()
-			dispatcher.EnqueueBlur()
+			dispatcher.EnqueueBlur(0)
 			if hidRouter.PeerCtrlAvailable() {
 				if ferr := forwardToPeerCtrl(data); ferr != nil {
 					hidRouter.tripPeerCtrlDown("peer_ctrl_release_all_write_error")

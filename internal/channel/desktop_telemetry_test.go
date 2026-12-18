@@ -222,8 +222,8 @@ func TestDesktopTelemetryEventsAndQoS(t *testing.T) {
 		defer scancel()
 		pw := newPriorityWSWriter(conn, 2*time.Second)
 		srv.serveStillJPEGV2Loop(sctx, scancel, conn, "local", "medium", 1280, 720, "local/v2-jpeg", desktop.TransportLAN, 0,
-			func(v any) error { return pw.writeJSON(sctx, v) },
-			func(bctx context.Context, p []byte) (time.Duration, error) { return pw.writeBinary(bctx, p) },
+			func(v any) error { return pw.WriteJSON(sctx, v) },
+			func(bctx context.Context, p []byte) (time.Duration, error) { return pw.WriteBinary(bctx, p) },
 			func(_ context.Context, _, _ int, _ string) (v2RemoteFrame, error) {
 				return v2RemoteFrame{JPEG: sampleJPEG, Hash: "h1", State: "live", ImageWidth: 16, ImageHeight: 16, LogicalWidth: 16, LogicalHeight: 16}, nil
 			},

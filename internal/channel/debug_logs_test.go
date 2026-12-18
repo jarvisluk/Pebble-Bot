@@ -110,7 +110,7 @@ func TestStillJPEGV2ToleratesTransientErrorsBeforeOffline(t *testing.T) {
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
 		pw := newPriorityWSWriter(conn, 2*time.Second)
-		srv.serveStillJPEGV2Loop(ctx, cancel, conn, "node:mbp", "medium", 1280, 720, "node/v2-jpeg", desktop.TransportLAN, V2FlagRemoteFallback, func(v any) error { return pw.writeJSON(ctx, v) }, func(sctx context.Context, p []byte) (time.Duration, error) { return pw.writeBinary(sctx, p) }, func(_ context.Context, _, _ int, _ string) (v2RemoteFrame, error) {
+		srv.serveStillJPEGV2Loop(ctx, cancel, conn, "node:mbp", "medium", 1280, 720, "node/v2-jpeg", desktop.TransportLAN, V2FlagRemoteFallback, func(v any) error { return pw.WriteJSON(ctx, v) }, func(sctx context.Context, p []byte) (time.Duration, error) { return pw.WriteBinary(sctx, p) }, func(_ context.Context, _, _ int, _ string) (v2RemoteFrame, error) {
 			n := callCount.Add(1)
 			switch n {
 			case 1:
