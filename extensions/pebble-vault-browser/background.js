@@ -1,15 +1,55 @@
 import {
   DEFAULT_CONFIG,
+  PENDING_CAPTURE_TTL_MS,
   buildHttpRequestSpec,
   buildNativeMessage,
   detectBrowserSource,
+  isSecureAutofillUrl,
   matchVaultItemsForUrl,
   normalizeDomain,
   normalizeHubUrl,
 } from "./lib/vault-core.js";
 
 const SETTINGS_KEY = "pebbleVaultSettings";
-const pendingCaptures = new Map(); // tabId -> { url, domain, title, username, password, capturedAt }
+const pendingCaptures = new Map(); // tabId -> { url, domain, title, username, password, capturedAt, expiresAt, timerId }
+
+function wipeAndDeletePendingCapture(tabId) {
+  const entry = pendingCaptures.get(tabId);
+  if (!entry) return;
+  if (entry.timerId) {
+    clearTimeout(entry.timerId);
+  }
+  entry.password = "";
+  entry.username = "";
+  pendingCaptures.delete(tabId);
+}
+
+function getFreshPendingCapture(tabId, now = Date.now()) {
+  const entry = pendingCaptures.get(tabId);
+  if (!entry) return null;
+  if (now >= entry.expiresAt) {
+    wipeAndDeletePendingCapture(tabId);
+    void setPendingBadge(tabId, false);
+    return null;
+  }
+  return entry;
+}
+
+function storePendingCapture(tabId, record) {
+  wipeAndDeletePendingCapture(tabId);
+  const now = Date.now();
+  const expiresAt = now + PENDING_CAPTURE_TTL_MS;
+  const timerId = setTimeout(() => {
+    wipeAndDeletePendingCapture(tabId);
+    void setPendingBadge(tabId, false);
+  }, PENDING_CAPTURE_TTL_MS);
+  pendingCaptures.set(tabId, {
+    ...record,
+    capturedAt: now,
+    expiresAt,
+    timerId,
+  });
+}
 
 async function loadSettings() {
   try {
@@ -133,7 +173,17 @@ async function setPendingBadge(tabId, active) {
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  pendingCaptures.delete(tabId);
+  wipeAndDeletePendingCapture(tabId);
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  if (changeInfo.url) {
+    const existing = pendingCaptures.get(tabId);
+    if (existing && normalizeDomain(changeInfo.url) !== existing.domain) {
+      wipeAndDeletePendingCapture(tabId);
+      void setPendingBadge(tabId, false);
+    }
+  }
 });
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -169,13 +219,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const items = unwrapItems(data);
         const matches = matchVaultItemsForUrl(items, pageUrl);
         const pending =
-          typeof tabId === "number" ? pendingCaptures.get(tabId) || null : null;
+          typeof tabId === "number" ? getFreshPendingCapture(tabId) : null;
         return {
           ok: true,
           via,
           domain,
           matches,
-          pending: pending && pending.domain === domain ? pending : null,
+          pending:
+            pending && pending.domain === domain
+              ? {
+                  url: pending.url,
+                  domain: pending.domain,
+                  title: pending.title,
+                  username: pending.username,
+                  password: pending.password,
+                  capturedAt: pending.capturedAt,
+                }
+              : null,
         };
       }
 
@@ -253,7 +313,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           payload
         );
         if (typeof message.tabId === "number") {
-          pendingCaptures.delete(message.tabId);
+          wipeAndDeletePendingCapture(message.tabId);
           await setPendingBadge(message.tabId, false);
         }
         return { ok: true, via, item: data?.item ?? data };
@@ -263,18 +323,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const tabId = sender?.tab?.id;
         if (typeof tabId !== "number") return { ok: false };
         const url = String(message.url || sender?.tab?.url || "");
+        if (!isSecureAutofillUrl(url)) return { ok: false };
         const domain = normalizeDomain(url);
         const username = String(message.username || "").trim();
         const password = String(message.password || "");
         if (!domain || !password) return { ok: false };
 
-        pendingCaptures.set(tabId, {
+        storePendingCapture(tabId, {
           url,
           domain,
           title: String(message.title || domain).trim(),
           username,
           password,
-          capturedAt: Date.now(),
         });
         await setPendingBadge(tabId, true);
         return { ok: true };
@@ -282,7 +342,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       case "VAULT_DISMISS_PENDING": {
         if (typeof message.tabId === "number") {
-          pendingCaptures.delete(message.tabId);
+          wipeAndDeletePendingCapture(message.tabId);
           await setPendingBadge(message.tabId, false);
         }
         return { ok: true };

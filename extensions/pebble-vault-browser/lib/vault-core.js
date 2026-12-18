@@ -6,28 +6,134 @@ export const DEFAULT_CONFIG = Object.freeze({
 });
 
 export const NATIVE_PROTOCOL_VERSION = "pebble-vault-nm-v1";
+export const PENDING_CAPTURE_TTL_MS = 2 * 60 * 1000;
 
-const MULTI_PART_TLDS = new Set([
+// Common multi-part public suffixes & shared hosting suffixes (PSL subset)
+// that MUST NOT act as registrable parent domains for credential matching.
+const PUBLIC_SUFFIXES = new Set([
   "co.uk",
   "org.uk",
   "ac.uk",
+  "gov.uk",
+  "me.uk",
+  "net.uk",
   "com.cn",
   "net.cn",
   "org.cn",
   "gov.cn",
+  "edu.cn",
+  "ac.cn",
   "com.au",
   "net.au",
+  "org.au",
+  "edu.au",
+  "gov.au",
   "co.jp",
   "ne.jp",
   "or.jp",
+  "ac.jp",
+  "go.jp",
+  "ed.jp",
   "com.hk",
+  "org.hk",
+  "gov.hk",
+  "edu.hk",
   "com.tw",
+  "org.tw",
+  "gov.tw",
+  "edu.tw",
   "com.sg",
+  "org.sg",
+  "gov.sg",
   "com.br",
+  "org.br",
+  "gov.br",
   "co.kr",
+  "or.kr",
+  "go.kr",
+  "ac.kr",
   "co.nz",
+  "org.nz",
+  "govt.nz",
   "co.in",
+  "org.in",
+  "gov.in",
+  "ac.in",
+  "co.za",
+  "com.mx",
+  "com.ar",
+  "com.tr",
+  "com.ua",
+  "com.pl",
+  "com.vn",
+  "co.id",
+  "com.my",
+  "com.ph",
+  "co.th",
+  // Shared public hosting platforms (PSL private section)
+  "github.io",
+  "gitlab.io",
+  "pages.dev",
+  "workers.dev",
+  "vercel.app",
+  "netlify.app",
+  "herokuapp.com",
+  "appspot.com",
+  "cloudfront.net",
+  "azurewebsites.net",
+  "firebaseapp.com",
+  "web.app",
+  "fly.dev",
+  "onrender.com",
+  "railway.app",
+  "s3.amazonaws.com",
 ]);
+
+/**
+ * Returns true if the normalized hostname is a loopback address.
+ */
+export function isLoopbackHost(hostname) {
+  const h = normalizeDomain(hostname);
+  return h === "localhost" || h === "127.0.0.1" || h === "[::1]" || h === "::1";
+}
+
+/**
+ * Returns true when the page URL is eligible for credential autofill or capture:
+ * requires https://, or http:// strictly on loopback hosts.
+ */
+export function isSecureAutofillUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return false;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    const proto = parsed.protocol.toLowerCase();
+    if (proto === "https:") return Boolean(parsed.hostname);
+    if (proto === "http:") return isLoopbackHost(parsed.hostname);
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Returns true when a normalized host is itself a bare TLD or known public suffix.
+ */
+export function isPublicSuffix(hostname) {
+  const host = normalizeDomain(hostname);
+  if (!host) return true;
+  if (
+    host === "localhost" ||
+    /^\d{1,3}(\.\d{1,3}){3}$/.test(host) ||
+    host.startsWith("[")
+  ) {
+    return false;
+  }
+  const parts = host.split(".").filter(Boolean);
+  if (parts.length <= 1) return true;
+  if (PUBLIC_SUFFIXES.has(host)) return true;
+  return false;
+}
 
 /**
  * Normalize a URL or host string to a lowercase bare hostname without leading "www.".
@@ -56,13 +162,17 @@ export function normalizeDomain(input) {
     return host;
   }
   if (host.startsWith("www.") && host.length > 4) {
-    host = host.slice(4);
+    const stripped = host.slice(4);
+    if (!PUBLIC_SUFFIXES.has(stripped) && stripped.includes(".")) {
+      host = stripped;
+    }
   }
   return host;
 }
 
 /**
  * Extract an approximate eTLD+1 registrable domain from a normalized hostname.
+ * Returns "" if the hostname is itself a public suffix (e.g., "co.uk", "github.io").
  */
 export function extractRegistrableDomain(hostname) {
   const host = normalizeDomain(hostname);
@@ -74,13 +184,23 @@ export function extractRegistrableDomain(hostname) {
   ) {
     return host;
   }
+  if (isPublicSuffix(host)) return "";
   const parts = host.split(".").filter(Boolean);
-  if (parts.length <= 2) return host;
-  const lastTwo = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
-  if (MULTI_PART_TLDS.has(lastTwo) && parts.length >= 3) {
-    return `${parts[parts.length - 3]}.${lastTwo}`;
+  if (parts.length <= 1) return "";
+  if (parts.length >= 4) {
+    const lastThree = parts.slice(-3).join(".");
+    if (PUBLIC_SUFFIXES.has(lastThree)) {
+      return `${parts[parts.length - 4]}.${lastThree}`;
+    }
   }
-  return lastTwo;
+  if (parts.length >= 3) {
+    const lastTwo = parts.slice(-2).join(".");
+    if (PUBLIC_SUFFIXES.has(lastTwo)) {
+      return `${parts[parts.length - 3]}.${lastTwo}`;
+    }
+  }
+  if (parts.length === 2) return host;
+  return `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
 }
 
 /**
@@ -122,12 +242,14 @@ export function scoreVaultItemMatch(item, targetHost) {
   for (const cand of candidates) {
     if (cand === cleanTarget) {
       best = Math.max(best, 100);
-    } else if (cleanTarget.endsWith(`.${cand}`)) {
+      continue;
+    }
+    // Strictly one-directional parent -> subdomain match on the same registrable domain.
+    // Never match a public suffix (e.g., co.uk / github.io), never reverse-match
+    // a subdomain credential onto a parent domain, and never cross-match sibling subdomains.
+    const candReg = extractRegistrableDomain(cand);
+    if (candReg && targetReg && candReg === targetReg && cleanTarget.endsWith(`.${cand}`)) {
       best = Math.max(best, 80);
-    } else if (cand.endsWith(`.${cleanTarget}`)) {
-      best = Math.max(best, 70);
-    } else if (targetReg && extractRegistrableDomain(cand) === targetReg) {
-      best = Math.max(best, 50);
     }
   }
   return best;
@@ -135,9 +257,11 @@ export function scoreVaultItemMatch(item, targetHost) {
 
 /**
  * Filter and rank matching website_login and passkey summaries for a page URL.
+ * Rejects insecure cleartext http:// URLs (except loopback) and non-HTTP(S) schemes.
  */
 export function matchVaultItemsForUrl(items, pageUrl) {
   if (!Array.isArray(items)) return [];
+  if (!isSecureAutofillUrl(pageUrl)) return [];
   const targetHost = normalizeDomain(pageUrl);
   if (!targetHost) return [];
 

@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(LocalAuthentication)
+import LocalAuthentication
+#endif
 
 #if canImport(AuthenticationServices)
 import AuthenticationServices
@@ -147,6 +150,8 @@ public enum AutoFillProviderError: LocalizedError, Sendable {
     case invalidHubBaseURL(String)
     case credentialNotFound
     case invalidAssertionEncoding
+    case invalidOrigin(String)
+    case userAuthenticationFailed(String)
     case httpFailure(statusCode: Int, message: String)
 
     public var errorDescription: String? {
@@ -157,6 +162,10 @@ public enum AutoFillProviderError: LocalizedError, Sendable {
             return "Matching credential was not found in Pebble Vault."
         case .invalidAssertionEncoding:
             return "Passkey assertion payload contained invalid base64url fields."
+        case .invalidOrigin(let detail):
+            return "Passkey request origin failed validation: \(detail)"
+        case .userAuthenticationFailed(let detail):
+            return "Device owner authentication failed: \(detail)"
         case .httpFailure(let statusCode, let message):
             return "Pebble Hub returned HTTP \(statusCode): \(message)"
         }
@@ -287,18 +296,20 @@ public actor AutoFillProviderCore {
     }
 
     /// Requests a WebAuthn passkey assertion from Pebble Hub (`POST /api/vault/passkey/assert`).
-    /// Sends the pre-computed `clientDataHash` (base64url) rather than `challenge` to avoid double-hashing.
+    /// Validates that `origin` is a well-formed HTTPS origin matching `rpId` (exact or subdomain)
+    /// and sends the pre-computed `clientDataHash` (base64url) rather than `challenge`.
     public func assertPasskey(
         itemId: String? = nil,
         rpId: String,
         origin: String,
         clientDataHash: Data
     ) async throws -> ASPasskeyAssertionCredential {
+        let validatedOrigin = try Self.validatePasskeyOrigin(origin, rpId: rpId)
         let clientDataHashB64 = Self.encodeBase64URL(clientDataHash)
         let req = AutoFillPasskeyAssertRequest(
             itemId: itemId,
             rpId: rpId,
-            origin: origin,
+            origin: validatedOrigin,
             challenge: nil,
             clientDataHash: clientDataHashB64
         )
@@ -349,6 +360,34 @@ public actor AutoFillProviderCore {
         return data
     }
 
+    /// Validates that a WebAuthn passkey origin uses HTTPS, carries no userinfo/path/query/fragment,
+    /// and has a host equal to `rpId` or a strict subdomain of `rpId`.
+    public nonisolated static func validatePasskeyOrigin(_ rawOrigin: String, rpId: String) throws -> String {
+        let cleanRP = rpId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        guard !cleanRP.isEmpty, cleanRP.contains(".") else {
+            throw AutoFillProviderError.invalidOrigin("invalid relying party identifier")
+        }
+        let trimmed = rawOrigin.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let comps = URLComponents(string: trimmed),
+              comps.scheme?.lowercased() == "https",
+              comps.user == nil,
+              comps.password == nil,
+              (comps.path.isEmpty || comps.path == "/"),
+              comps.query == nil,
+              comps.fragment == nil,
+              let rawHost = comps.host?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".")),
+              !rawHost.isEmpty else {
+            throw AutoFillProviderError.invalidOrigin("origin must be a bare https:// origin")
+        }
+        guard rawHost == cleanRP || rawHost.hasSuffix(".\(cleanRP)") else {
+            throw AutoFillProviderError.invalidOrigin("origin host \(rawHost) does not match rpId \(cleanRP)")
+        }
+        if let port = comps.port {
+            return "https://\(rawHost):\(port)"
+        }
+        return "https://\(rawHost)"
+    }
+
     public nonisolated static func encodeBase64URL(_ data: Data) -> String {
         var encoded = data.base64EncodedData()
         var outCount = encoded.count
@@ -385,10 +424,60 @@ public actor AutoFillProviderCore {
 }
 
 /// Reusable base `ASCredentialProviderViewController` implementation delegating
-/// AutoFill password and passkey assertion requests to `AutoFillProviderCore`.
+/// AutoFill password and passkey assertion requests to `AutoFillProviderCore`
+/// behind mandatory `LAContext` device-owner authentication and origin validation.
 @available(iOS 17.0, macOS 14.0, *)
 open class PebbleCredentialProviderViewController: ASCredentialProviderViewController {
     open var providerCore: AutoFillProviderCore?
+
+    /// Injectable owner-presence authenticator (defaults to `LAContext.evaluatePolicy(.deviceOwnerAuthentication)`).
+    open var authenticateOwner: @Sendable (String) async throws -> Void = { reason in
+        #if canImport(LocalAuthentication)
+        let context = LAContext()
+        var authError: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
+            throw AutoFillProviderError.userAuthenticationFailed(
+                authError?.localizedDescription ?? "Device owner authentication is unavailable"
+            )
+        }
+        do {
+            let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+            guard ok else {
+                throw AutoFillProviderError.userAuthenticationFailed("Authentication was not granted")
+            }
+        } catch let err as AutoFillProviderError {
+            throw err
+        } catch {
+            throw AutoFillProviderError.userAuthenticationFailed(error.localizedDescription)
+        }
+        #else
+        throw AutoFillProviderError.userAuthenticationFailed("LocalAuthentication unavailable")
+        #endif
+    }
+
+    /// Resolves the verified HTTPS origin for a passkey assertion request.
+    /// Subclasses hosting system UI should supply the verified request origin from the
+    /// credential service identifier; returns nil when no valid HTTPS origin can be verified.
+    open func resolveVerifiedPasskeyOrigin(
+        for request: ASPasskeyCredentialRequest,
+        rpId: String
+    ) -> String? {
+        if let serviceID = (request.credentialIdentity as? ASCredentialIdentity)?.serviceIdentifier {
+            let raw = serviceID.identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+            if serviceID.type == .URL,
+               let url = URL(string: raw),
+               let scheme = url.scheme?.lowercased(),
+               scheme == "https",
+               let host = url.host?.lowercased(),
+               !host.isEmpty {
+                let candidate = url.port != nil ? "https://\(host):\(url.port!)" : "https://\(host)"
+                if let valid = try? AutoFillProviderCore.validatePasskeyOrigin(candidate, rpId: rpId) {
+                    return valid
+                }
+            }
+        }
+        return nil
+    }
 
     open override func provideCredentialWithoutUserInteraction(
         for credentialRequest: any ASCredentialRequest
@@ -406,6 +495,7 @@ open class PebbleCredentialProviderViewController: ASCredentialProviderViewContr
                           let itemId = pwIdentity.recordIdentifier, !itemId.isEmpty else {
                         throw AutoFillProviderError.credentialNotFound
                     }
+                    try await authenticateOwner("Authenticate to autofill password from Pebble Vault")
                     let credential = try await core.resolvePasswordCredential(itemId: itemId)
                     extensionContext.completeRequest(withSelectedCredential: credential)
 
@@ -415,10 +505,21 @@ open class PebbleCredentialProviderViewController: ASCredentialProviderViewContr
                         throw AutoFillProviderError.credentialNotFound
                     }
                     let rpId = pkIdentity.relyingPartyIdentifier
+                    guard let verifiedOrigin = resolveVerifiedPasskeyOrigin(for: passkeyReq, rpId: rpId) else {
+                        // Require interactive user confirmation when the OS request does not expose a verified origin.
+                        extensionContext.cancelRequest(
+                            withError: NSError(
+                                domain: ASExtensionErrorDomain,
+                                code: ASExtensionError.userInteractionRequired.rawValue
+                            )
+                        )
+                        return
+                    }
+                    try await authenticateOwner("Authenticate to sign in with passkey for \(rpId)")
                     let assertion = try await core.assertPasskey(
                         itemId: pkIdentity.recordIdentifier,
                         rpId: rpId,
-                        origin: "https://\(rpId)",
+                        origin: verifiedOrigin,
                         clientDataHash: passkeyReq.clientDataHash
                     )
                     await extensionContext.completeAssertionRequest(using: assertion)

@@ -7,11 +7,14 @@ import { fileURLToPath } from "node:url";
 import {
   DEFAULT_CONFIG,
   NATIVE_PROTOCOL_VERSION,
+  PENDING_CAPTURE_TTL_MS,
   buildHttpRequestSpec,
   buildNativeMessage,
   classifyFormFields,
   detectBrowserSource,
   extractRegistrableDomain,
+  isPublicSuffix,
+  isSecureAutofillUrl,
   matchVaultItemsForUrl,
   normalizeDomain,
   scoreVaultItemMatch,
@@ -81,10 +84,35 @@ test("matchVaultItemsForUrl filters and ranks logins and passkeys", () => {
   ];
 
   const matched = matchVaultItemsForUrl(items, "https://github.com/session");
+  // Subdomain credential (gist.github.com) must NOT reverse-match parent target github.com.
   assert.deepEqual(
     matched.map((i) => i.id),
-    ["2", "1", "3"]
+    ["2", "1"]
   );
+  // Parent credential (github.com) DOES match subdomain target (accounts.github.com).
+  const subMatched = matchVaultItemsForUrl(items, "https://accounts.github.com/login");
+  assert.deepEqual(
+    subMatched.map((i) => i.id),
+    ["2", "1"]
+  );
+  // Cleartext http:// on non-loopback host must NOT match any credentials.
+  assert.deepEqual(matchVaultItemsForUrl(items, "http://github.com/session"), []);
+  // Public hosting suffixes (github.io, co.uk) must NOT cross-match tenants.
+  assert.equal(isPublicSuffix("github.io"), true);
+  assert.equal(isPublicSuffix("co.uk"), true);
+  assert.equal(extractRegistrableDomain("github.io"), "");
+  assert.equal(extractRegistrableDomain("victim.github.io"), "victim.github.io");
+  const pagesItems = [
+    { id: "p1", kind: "website_login", title: "Victim", url: "https://victim.github.io", hosts: ["victim.github.io"] },
+  ];
+  assert.deepEqual(matchVaultItemsForUrl(pagesItems, "https://attacker.github.io/login"), []);
+  // Secure URL check: https allowed, loopback http allowed, non-loopback http rejected.
+  assert.equal(isSecureAutofillUrl("https://github.com/login"), true);
+  assert.equal(isSecureAutofillUrl("http://localhost:3000/login"), true);
+  assert.equal(isSecureAutofillUrl("http://127.0.0.1:8080/login"), true);
+  assert.equal(isSecureAutofillUrl("http://github.com/login"), false);
+  assert.equal(isSecureAutofillUrl("javascript:alert(1)"), false);
+  assert.ok(PENDING_CAPTURE_TTL_MS > 0 && PENDING_CAPTURE_TTL_MS <= 5 * 60 * 1000);
   assert.equal(scoreVaultItemMatch(items[3], "github.com"), 0);
 });
 
