@@ -719,7 +719,7 @@ object DesktopHardwareKeyMapper {
     fun shouldSwapCmdCtrl(remapMode: DesktopKeyRemapMode, remotePlatform: String): Boolean = when (remapMode) {
         DesktopKeyRemapMode.RAW -> false
         DesktopKeyRemapMode.SWAP_CMD_CTRL -> true
-        DesktopKeyRemapMode.AUTO -> remotePlatform.lowercase().contains("darwin")
+        DesktopKeyRemapMode.AUTO -> ai.pebble.android.data.containsIgnoreCaseAsciiFast(remotePlatform, "darwin")
     }
 
     fun remapForSwapCmdCtrl(
@@ -1188,7 +1188,7 @@ internal fun DesktopTouchShortcutBar(
     modifier: Modifier = Modifier,
 ) {
     val p = LocalPalette.current
-    val isRemoteMac = remotePlatform.lowercase().contains("darwin")
+    val isRemoteMac = ai.pebble.android.data.containsIgnoreCaseAsciiFast(remotePlatform, "darwin")
     var showFnRow by remember { mutableStateOf(false) }
     var quickMenuOpen by remember { mutableStateOf(false) }
     val shortcuts = remember(isRemoteMac, keyRemapMode) { DesktopQuickShortcut.defaults(isRemoteMac, keyRemapMode) }

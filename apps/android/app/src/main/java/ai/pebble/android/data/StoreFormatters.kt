@@ -1,5 +1,5 @@
 package ai.pebble.android.data
-import ai.pebble.android.i18n.L; import java.time.Duration; import java.time.Instant; import java.time.LocalDate; import java.time.ZoneId; import java.time.format.DateTimeFormatter; import java.util.Locale; import kotlin.math.roundToInt
+import ai.pebble.android.i18n.L; import androidx.compose.runtime.Immutable; import java.time.Duration; import java.time.Instant; import java.time.LocalDate; import java.time.ZoneId; import java.time.format.DateTimeFormatter; import java.util.Locale; import kotlin.math.roundToInt
 enum class ConnState { IDLE, CONNECTING, CONNECTED, UNAUTHORIZED, ERROR }
 enum class BotSortMode(val raw: String) { RECENT("recent"), MANUAL("manual") }
 fun resolveDefaultModel(g: String, h: String, defaultHarness: String = ""): String { if (g.isEmpty()) return ""; val hh = h.trim(); if (g.contains("/")) { return if (hh.isEmpty() || hh == "opencode" || hh == "pi") g else "" }; val dh = defaultHarness.trim(); if (dh.isNotEmpty() && hh.isNotEmpty() && dh != hh) return ""; return g }
@@ -54,12 +54,12 @@ fun resolveActiveThinkingMatch(
 }
 fun formatCompactModelName(rawModel: String, fallback: String): String { val trimmed = fastTrim(rawModel); if (trimmed.isEmpty()) return fallback; val slashIdx = trimmed.lastIndexOf('/'); val withoutProvider = if (slashIdx >= 0) { fastTrim(trimmed.substring(slashIdx + 1)).ifEmpty { trimmed } } else { trimmed }; val stripped = fastTrim(stripModelDateSuffix(withoutProvider)); return stripped.ifEmpty { fallback } }
 val THINKING_LEVEL_ORDER = listOf("off", "minimal", "low", "medium", "high", "xhigh", "max"); private val THINKING_LEVEL_DEFAULT_PREFERENCE = listOf("high", "medium", "low", "xhigh", "max", "minimal", "off")
-data class ModelVariant(val level: String, val modelId: String)
-data class GroupedModel(val id: String, val hasVariants: Boolean, val variants: List<ModelVariant>, val defaultModelId: String)
-data class MatchedModelVariant(val group: GroupedModel, val variant: ModelVariant)
-data class CompactModelDisplay(val label: String, val thinkingLevel: String?)
-data class ModelCatalogRow(val group: GroupedModel, val displayName: String, val routePrefix: String, val searchHaystack: String)
-class ModelCatalogIndex(
+@Immutable data class ModelVariant(val level: String, val modelId: String)
+@Immutable data class GroupedModel(val id: String, val hasVariants: Boolean, val variants: List<ModelVariant>, val defaultModelId: String)
+@Immutable data class MatchedModelVariant(val group: GroupedModel, val variant: ModelVariant)
+@Immutable data class CompactModelDisplay(val label: String, val thinkingLevel: String?)
+@Immutable data class ModelCatalogRow(val group: GroupedModel, val displayName: String, val routePrefix: String, val searchHaystack: String)
+@Immutable class ModelCatalogIndex(
     val groups: List<GroupedModel>,
     val rows: List<ModelCatalogRow>,
     val byModelId: Map<String, MatchedModelVariant>,

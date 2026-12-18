@@ -160,7 +160,7 @@ fun DesktopScreen(store: PebbleStore, router: PebbleRouter, initialTarget: Strin
     val screenshotFailedText = stringResource(R.string.desk_screenshot_failed)
     fun sendKeyEvent(keyName: String, codeName: String, modifiers: DesktopStickyModifiers) { Unit;
         if (!DesktopInputPolicy.allowsOutgoingInput(viewOnly)) return
-        val remoteIsMac = controlClient.remotePlatform.lowercase().contains("darwin"); val primaryMod = if (remoteIsMac) { modifiers.meta && !modifiers.ctrl && !modifiers.alt } else { modifiers.ctrl && !modifiers.meta && !modifiers.alt }; val lowerKey = keyName.lowercase(); val isPaste = primaryMod && !modifiers.shift && (codeName == "KeyV" || lowerKey == "v"); val isCopyOrCut = primaryMod && !modifiers.shift &&
+        val remoteIsMac = ai.pebble.android.data.containsIgnoreCaseAsciiFast(controlClient.remotePlatform, "darwin"); val primaryMod = if (remoteIsMac) { modifiers.meta && !modifiers.ctrl && !modifiers.alt } else { modifiers.ctrl && !modifiers.meta && !modifiers.alt }; val lowerKey = keyName.lowercase(); val isPaste = primaryMod && !modifiers.shift && (codeName == "KeyV" || lowerKey == "v"); val isCopyOrCut = primaryMod && !modifiers.shift &&
             (codeName == "KeyC" || codeName == "KeyX" || lowerKey == "c" || lowerKey == "x")
         if (isPaste && controlClient.connected) {
             val ctx = clipboardView.context

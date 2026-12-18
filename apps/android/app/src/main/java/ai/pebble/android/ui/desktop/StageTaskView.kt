@@ -53,7 +53,7 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
             else { val rest = txt.drop(1); if (rest.any { it.isWhitespace() }) null else rest }
         }
     }
-    val filteredCommands = remember(slashQuery, commands) { val q = slashQuery?.lowercase() ?: return@remember emptyList(); if (q.isEmpty()) commands else commands.filter { it.name.lowercase().contains(q) || it.description.orEmpty().lowercase().contains(q) } }
+    val filteredCommands = remember(slashQuery, commands) { ai.pebble.android.ui.chat.filterSlashCommands(commands, slashQuery) }
     val activeMentionRange by remember(textFieldState) {
         derivedStateOf {
             val txt = textFieldState.text.toString()

@@ -179,5 +179,40 @@ internal fun containsIgnoreCaseAsciiFast(haystack: String?, needleLower: String)
         }
         return ResolvedBotList(pinned = pinned, manualItems = manualItems)
     }
-    private fun materializeEntries(allBotIds: List<String>): BotListLayoutState { val validBotSet = allBotIds.toSet(); val validGroupIds = groups.map { it.id }.toSet(); val groupedBotSet = groups.flatMap { it.botIds }.toSet(); val next = mutableListOf<BotManualEntry>(); val seen = HashSet<BotManualEntry>(); for (e in entries) { if (e.isGroup) { if (e.id in validGroupIds && seen.add(e)) next.add(e) } else { if (e.id in validBotSet && e.id !in groupedBotSet && seen.add(e)) next.add(e) } }; for (g in groups) { val e = BotManualEntry.group(g.id); if (seen.add(e)) next.add(e) }; for (bid in allBotIds) { val e = BotManualEntry.bot(bid); if (bid !in groupedBotSet && seen.add(e)) next.add(e) }; return copy(entries = next) }
+    internal fun materializeEntries(allBotIds: List<String>): BotListLayoutState {
+        val validBotSet = HashSet<String>(allBotIds.size * 2)
+        for (i in allBotIds.indices) validBotSet.add(allBotIds[i])
+        val validGroupIds = HashSet<String>(groups.size * 2)
+        var groupedCount = 0
+        for (i in groups.indices) {
+            val g = groups[i]
+            validGroupIds.add(g.id)
+            groupedCount += g.botIds.size
+        }
+        val groupedBotSet = HashSet<String>(groupedCount * 2)
+        for (i in groups.indices) {
+            val ids = groups[i].botIds
+            for (j in ids.indices) groupedBotSet.add(ids[j])
+        }
+        val next = ArrayList<BotManualEntry>(allBotIds.size + groups.size)
+        val seenGroups = HashSet<String>(groups.size * 2)
+        val seenBots = HashSet<String>(allBotIds.size * 2)
+        for (i in entries.indices) {
+            val e = entries[i]
+            if (e.isGroup) {
+                if (e.id in validGroupIds && seenGroups.add(e.id)) next.add(e)
+            } else {
+                if (e.id in validBotSet && e.id !in groupedBotSet && seenBots.add(e.id)) next.add(e)
+            }
+        }
+        for (i in groups.indices) {
+            val gid = groups[i].id
+            if (seenGroups.add(gid)) next.add(BotManualEntry.group(gid))
+        }
+        for (i in allBotIds.indices) {
+            val bid = allBotIds[i]
+            if (bid !in groupedBotSet && seenBots.add(bid)) next.add(BotManualEntry.bot(bid))
+        }
+        return copy(entries = next)
+    }
 }

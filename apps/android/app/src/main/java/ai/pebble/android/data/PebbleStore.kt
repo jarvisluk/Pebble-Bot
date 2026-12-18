@@ -1,5 +1,5 @@
 package ai.pebble.android.data
-import android.content.Context; import android.util.Log; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableIntStateOf; import androidx.compose.runtime.mutableStateMapOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.setValue; import ai.pebble.android.i18n.L; import ai.pebble.android.notify.BotActivityService; import ai.pebble.android.notify.NotificationHelper; import kotlinx.coroutines.CoroutineExceptionHandler; import kotlinx.coroutines.CoroutineScope; import kotlinx.coroutines.Deferred; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.Job; import kotlinx.coroutines.SupervisorJob; import kotlinx.coroutines.launch; import kotlinx.coroutines.withTimeoutOrNull; import kotlinx.serialization.encodeToString; import java.io.File; import java.util.concurrent.ConcurrentHashMap
+import android.content.Context; import android.util.Log; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableIntStateOf; import androidx.compose.runtime.mutableStateMapOf; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.setValue; import ai.pebble.android.i18n.L; import ai.pebble.android.notify.BotActivityService; import ai.pebble.android.notify.NotificationHelper; import kotlinx.coroutines.CoroutineExceptionHandler; import kotlinx.coroutines.CoroutineScope; import kotlinx.coroutines.Deferred; import kotlinx.coroutines.Dispatchers; import kotlinx.coroutines.Job; import kotlinx.coroutines.SupervisorJob; import kotlinx.coroutines.delay; import kotlinx.coroutines.launch; import kotlinx.coroutines.withContext; import kotlinx.coroutines.withTimeoutOrNull; import kotlinx.serialization.encodeToString; import java.io.File; import java.util.concurrent.ConcurrentHashMap
 internal class BotLookupIndex {
     @Volatile private var cachedBots: List<BotStatus> = emptyList()
     @Volatile private var cachedIndex: Map<String, Int> = emptyMap()
@@ -259,7 +259,33 @@ class PebbleStore(context: Context) {
     fun reorderManualBot(draggedId: String, targetBotId: String) { val next = botListLayout.reorderManualBot(draggedId, targetBotId, bots.map { it.id }); if (next != botListLayout) updateBotListLayout(next) }
     fun reorderManualGroup(draggedGroupId: String, targetEntry: BotManualEntry) { val next = botListLayout.reorderManualGroup(draggedGroupId, targetEntry, bots.map { it.id }); if (next != botListLayout) updateBotListLayout(next) }
     private fun loadBotListLayout(): BotListLayoutState { val pinned = loadStringList("pebble.pinned"); val groupsRaw = prefs.getString("pebble.botGroups", null); val groups = if (groupsRaw != null) { runCatching { HubJson.decodeFromString<List<BotGroup>>(groupsRaw) }.getOrDefault(emptyList()) } else { emptyList() }; val entriesRaw = prefs.getString("pebble.manualEntries", null); val entries = if (entriesRaw != null) { runCatching { HubJson.decodeFromString<List<BotManualEntry>>(entriesRaw) }.getOrDefault(emptyList()) } else { loadStringList("pebble.manualOrder").map { BotManualEntry.bot(it) } }; return BotListLayoutState(pinnedIds = pinned, groups = groups, entries = entries) }
-    internal fun applyLocalBotListLayout(next: BotListLayoutState, persist: Boolean = !isEphemeralSession) { botListLayout = next; pinnedIds = next.pinnedIds; manualOrder = next.flattenedManualBotIds(); if (persist) { prefs.edit().putString("pebble.pinned", HubJson.encodeToString(next.pinnedIds)).putString("pebble.botGroups", HubJson.encodeToString(next.groups)).putString("pebble.manualEntries", HubJson.encodeToString(next.entries)).putString("pebble.manualOrder", HubJson.encodeToString(manualOrder)).apply() } }
+    private var botListLayoutPersistJob: Job? = null
+    internal fun applyLocalBotListLayout(next: BotListLayoutState, persist: Boolean = !isEphemeralSession) {
+        botListLayout = next
+        pinnedIds = next.pinnedIds
+        val flattened = next.flattenedManualBotIds()
+        manualOrder = flattened
+        if (persist) {
+            botListLayoutPersistJob?.cancel()
+            botListLayoutPersistJob = scope.launch {
+                delay(150L)
+                val encoded = withContext(Dispatchers.Default) {
+                    arrayOf(
+                        HubJson.encodeToString(next.pinnedIds),
+                        HubJson.encodeToString(next.groups),
+                        HubJson.encodeToString(next.entries),
+                        HubJson.encodeToString(flattened),
+                    )
+                }
+                prefs.edit()
+                    .putString("pebble.pinned", encoded[0])
+                    .putString("pebble.botGroups", encoded[1])
+                    .putString("pebble.manualEntries", encoded[2])
+                    .putString("pebble.manualOrder", encoded[3])
+                    .apply()
+            }
+        }
+    }
     private fun updateBotListLayout(next: BotListLayoutState) { val pinnedChanged = next.pinnedIds != botListLayout.pinnedIds; applyLocalBotListLayout(next); if (pinnedChanged) { syncPinnedBotsToServer(next.pinnedIds) } }
     private fun loadStringList(key: String): List<String> { val raw = prefs.getString(key, null) ?: return emptyList(); return runCatching { HubJson.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList()) }
     private fun saveStringList(key: String, list: List<String>) { prefs.edit().putString(key, HubJson.encodeToString(list)).apply() }

@@ -9,7 +9,75 @@ enum class ProjectCreateMode {
     REMOTE,
     EMPTY,
 }
-internal fun slugifyProjectId(raw: String): String { var lower = raw.trim().lowercase(Locale.ROOT); if (lower.endsWith(".git")) { lower = lower.removeSuffix(".git") }; val sb = StringBuilder(); var prevDash = false; for (ch in lower) { val isAlnum = (ch in 'a'..'z') || (ch in '0'..'9'); if (isAlnum) { sb.append(ch); prevDash = false } else if (sb.isNotEmpty() && !prevDash) { sb.append('-'); prevDash = true } }; var slug = sb.toString().trim('-', '_', '.'); if (slug.length > 64) { slug = slug.take(64).trimEnd('-', '_', '.') }; return slug }; internal fun resolveProjectSummaryStatus(view: ProjectView, mirror: ProjectStatus?, busy: Boolean): String { if (busy) return "busy"; if (view.mounts.any { it.lastError.isNotBlank() }) return "error"; val comps = mirror?.comparisons.orEmpty(); if (comps.any { it.diverged || it.nodes.any { n -> n.status == "diverged" } }) return "diverged"; if (comps.any { c -> c.nodes.any { it.status == "ahead" } }) return "ahead"; if (comps.any { c -> c.nodes.any { it.status == "behind" } }) return "behind"; if (view.mounts.isNotEmpty() && view.mounts.none { it.online }) return "offline"; return "synced" }
+internal fun slugifyProjectId(raw: String): String {
+    var start = 0
+    var end = raw.length
+    while (start < end && raw[start].isWhitespace()) start += 1
+    while (end > start && raw[end - 1].isWhitespace()) end -= 1
+    if (end - start >= 4 && raw.regionMatches(end - 4, ".git", 0, 4, ignoreCase = true)) {
+        end -= 4
+    }
+    if (start >= end) return ""
+    val sb = StringBuilder(minOf(end - start, 64))
+    var prevDash = false
+    for (i in start until end) {
+        val rawCh = raw[i]
+        val ch = if (rawCh in 'A'..'Z') (rawCh.code + 32).toChar() else rawCh
+        val isAlnum = (ch in 'a'..'z') || (ch in '0'..'9')
+        if (isAlnum) {
+            sb.append(ch)
+            prevDash = false
+            if (sb.length >= 64) break
+        } else if (sb.isNotEmpty() && !prevDash) {
+            if (sb.length >= 64) break
+            sb.append('-')
+            prevDash = true
+        }
+    }
+    var trimEnd = sb.length
+    while (trimEnd > 0) {
+        val c = sb[trimEnd - 1]
+        if (c == '-' || c == '_' || c == '.') trimEnd -= 1 else break
+    }
+    if (trimEnd == 0) return ""
+    var trimStart = 0
+    while (trimStart < trimEnd) {
+        val c = sb[trimStart]
+        if (c == '-' || c == '_' || c == '.') trimStart += 1 else break
+    }
+    return if (trimStart == 0 && trimEnd == sb.length) sb.toString() else sb.substring(trimStart, trimEnd)
+}
+internal fun resolveProjectSummaryStatus(view: ProjectView, mirror: ProjectStatus?, busy: Boolean): String {
+    if (busy) return "busy"
+    val mounts = view.mounts
+    var anyOnline = false
+    for (i in mounts.indices) {
+        val m = mounts[i]
+        if (m.lastError.isNotBlank()) return "error"
+        if (m.online) anyOnline = true
+    }
+    val comps = mirror?.comparisons
+    if (!comps.isNullOrEmpty()) {
+        var hasAhead = false
+        var hasBehind = false
+        for (i in comps.indices) {
+            val c = comps[i]
+            if (c.diverged) return "diverged"
+            val nodes = c.nodes
+            for (j in nodes.indices) {
+                when (nodes[j].status) {
+                    "diverged" -> return "diverged"
+                    "ahead" -> hasAhead = true
+                    "behind" -> hasBehind = true
+                }
+            }
+        }
+        if (hasAhead) return "ahead"
+        if (hasBehind) return "behind"
+    }
+    if (mounts.isNotEmpty() && !anyOnline) return "offline"
+    return "synced"
+}
 internal fun projectStatusColors(status: String, p: PebblePalette): Pair<Color, Color> = when (status) {
     "synced" -> p.sage to p.sageInk; "ahead", "behind" -> p.lilac to p.lilacInk; "diverged", "error" -> p.pink to p.pinkInk; "busy", "deferred" -> p.s1 to p.busyInk
     "offline" -> p.s2 to p.text2
@@ -21,7 +89,19 @@ internal fun formatDeltaLabel(ahead: Int, behind: Int, t: (String, Map<String, A
     else -> ""
 }
 internal fun collectProjectRefs(mirror: ProjectStatus?): List<ProjectRefOption> { if (mirror == null) return emptyList(); val out = ArrayList<ProjectRefOption>(); val seen = HashSet<String>(); fun addRef(fullRef: String, label: String, shortSha: String) { if (fullRef.isBlank() || !seen.add(fullRef)) return; out.add(ProjectRefOption(fullRef = fullRef, label = label, shortSha = shortSha)) }; mirror.upstream?.branches?.forEach { ref -> addRef(ref.fullRef, "upstream/${ref.name}", ref.displayShortSha) }; mirror.nodes.forEach { node -> node.branches.forEach { ref -> addRef(ref.fullRef, "${node.nodeId}/${ref.name}", ref.displayShortSha) }; node.wipRefs.forEach { ref -> addRef(ref.fullRef, "${node.nodeId}/wip/${ref.name}", ref.displayShortSha) } }; mirror.upstream?.tags?.forEach { ref -> addRef(ref.fullRef, "upstream/tag/${ref.name}", ref.displayShortSha) }; mirror.nodes.forEach { node -> node.tags.forEach { ref -> addRef(ref.fullRef, "${node.nodeId}/tag/${ref.name}", ref.displayShortSha) } }; return out }; internal fun resolveNodeDisplayName(nodeId: String, mounts: List<ProjectMount>, nodes: List<NodeInfo>, localHostLabel: String): String { if (nodeId == "local") return localHostLabel; mounts.firstOrNull { it.nodeId == nodeId }?.nodeName?.takeIf { it.isNotBlank() }?.let { return it }; nodes.firstOrNull { it.id == nodeId }?.name?.takeIf { it.isNotBlank() }?.let { return it }; return nodeId }
-internal fun latestProjectSyncIso(view: ProjectView, mirror: ProjectStatus?): String { val candidates = buildList { mirror?.updatedAt?.takeIf { it.isNotBlank() }?.let { add(it) }; mirror?.upstream?.updatedAt?.takeIf { it.isNotBlank() }?.let { add(it) }; view.mounts.forEach { m -> if (m.lastSyncAt.isNotBlank()) add(m.lastSyncAt) } }; return candidates.maxOrNull().orEmpty() }
+internal fun latestProjectSyncIso(view: ProjectView, mirror: ProjectStatus?): String {
+    var best = ""
+    val mUpdated = mirror?.updatedAt
+    if (!mUpdated.isNullOrBlank() && mUpdated > best) best = mUpdated
+    val uUpdated = mirror?.upstream?.updatedAt
+    if (!uUpdated.isNullOrBlank() && uUpdated > best) best = uUpdated
+    val mounts = view.mounts
+    for (i in mounts.indices) {
+        val ts = mounts[i].lastSyncAt
+        if (ts.isNotBlank() && ts > best) best = ts
+    }
+    return best
+}
 internal fun formatSyncFeedback(result: ProjectSyncResult, upstreamOnly: Boolean, t: (String, Map<String, Any>) -> String): Pair<String, Boolean> {
     val failedCount = result.nodes.count { !it.ok && it.error.isNotBlank() }; if (failedCount > 0) { return t("projectSyncPartialToast", mapOf("failed" to failedCount)) to true }
     val deferredOp = result.nodes.firstNotNullOfOrNull { n ->

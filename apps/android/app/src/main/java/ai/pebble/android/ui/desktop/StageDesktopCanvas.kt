@@ -769,7 +769,7 @@ internal fun StageDesktopCanvas(
                         if (!currentCaptureShortcuts && DesktopHardwareKeyMapper.isShortcutChord(rawMods)) {
                             return@onPreviewKeyEvent false
                         }
-                        val isRemoteMac = currentRemotePlatform.lowercase().contains("darwin")
+                        val isRemoteMac = ai.pebble.android.data.containsIgnoreCaseAsciiFast(currentRemotePlatform, "darwin")
                         val (k, c, evMods) = DesktopHardwareKeyMapper.remapKeyAndModifiers(
                             key = mapped.first,
                             code = mapped.second,

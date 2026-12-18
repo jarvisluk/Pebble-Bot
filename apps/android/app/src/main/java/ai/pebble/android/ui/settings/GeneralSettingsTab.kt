@@ -3,7 +3,7 @@ import android.Manifest; import android.content.Intent; import android.net.Uri; 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement; import androidx.compose.foundation.layout.Box; import androidx.compose.foundation.layout.Column; import androidx.compose.foundation.layout.ExperimentalLayoutApi; import androidx.compose.foundation.layout.FlowRow; import androidx.compose.foundation.layout.PaddingValues; import androidx.compose.foundation.layout.Row; import androidx.compose.foundation.layout.fillMaxWidth; import androidx.compose.foundation.layout.padding; import androidx.compose.foundation.layout.size; import androidx.compose.material3.Button; import androidx.compose.material3.ButtonDefaults; import androidx.compose.material3.CircularProgressIndicator; import androidx.compose.material3.DropdownMenu; import androidx.compose.material3.DropdownMenuItem; import androidx.compose.material3.Icon; import androidx.compose.material3.OutlinedButton; import androidx.compose.material3.SegmentedButton; import androidx.compose.material3.SegmentedButtonDefaults; import androidx.compose.material3.SingleChoiceSegmentedButtonRow; import androidx.compose.material3.Text; import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable; import androidx.compose.runtime.LaunchedEffect; import androidx.compose.runtime.getValue; import androidx.compose.runtime.mutableStateOf; import androidx.compose.runtime.remember; import androidx.compose.runtime.rememberCoroutineScope; import androidx.compose.runtime.setValue; import androidx.compose.ui.Alignment; import androidx.compose.ui.Modifier; import androidx.compose.ui.draw.clip; import androidx.compose.ui.platform.LocalContext; import androidx.compose.ui.res.painterResource; import androidx.compose.ui.text.font.FontWeight; import androidx.compose.ui.text.style.TextOverflow; import androidx.compose.ui.unit.dp; import androidx.lifecycle.Lifecycle; import androidx.lifecycle.LifecycleEventObserver; import androidx.lifecycle.compose.LocalLifecycleOwner; import ai.pebble.android.BuildConfig; import ai.pebble.android.data.ClientDiagnosticsLogger; import ai.pebble.android.data.PebbleStore; import ai.pebble.android.data.UpdateStatus; import ai.pebble.android.notify.NotificationHelper; import ai.pebble.android.ui.theme.CardDivider; import ai.pebble.android.ui.theme.LocalPalette
-import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionFooter; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.TagPill; import kotlinx.coroutines.launch; import java.text.DateFormat; import java.time.Instant; import java.util.Date
+import ai.pebble.android.ui.theme.MonoFont; import ai.pebble.android.ui.theme.PebbleDimens; import ai.pebble.android.ui.theme.PebbleFont; import ai.pebble.android.ui.theme.PebbleIcons; import ai.pebble.android.ui.theme.PebbleSwitch; import ai.pebble.android.ui.theme.SectionCard; import ai.pebble.android.ui.theme.SectionFooter; import ai.pebble.android.ui.theme.SectionHeader; import ai.pebble.android.ui.theme.TagPill; import kotlinx.coroutines.launch; import java.time.Instant; import java.time.ZoneId; import java.time.format.DateTimeFormatter; import java.time.format.FormatStyle; import java.util.Locale
 @Composable fun GeneralSettingsTab(store: PebbleStore) {
     val p = LocalPalette.current; val context = LocalContext.current; val scope = rememberCoroutineScope(); var notifGranted by remember { mutableStateOf(NotificationHelper.hasNotificationPermission(context)) }; val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> notifGranted = granted || NotificationHelper.hasNotificationPermission(context) }; val lifecycleOwner = LocalLifecycleOwner.current; androidx.compose.runtime.DisposableEffect(lifecycleOwner) { val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_RESUME) { notifGranted = NotificationHelper.hasNotificationPermission(context) } }; lifecycleOwner.lifecycle.addObserver(observer); onDispose { lifecycleOwner.lifecycle.removeObserver(observer) } }; SectionHeader(store.t("appearance"))
     SectionCard {
@@ -147,4 +147,19 @@ private fun updateErrorText(store: PebbleStore, st: UpdateStatus?): String = whe
     "invalid_local_artifact" -> store.t("updateErrInvalidLocal")
     else -> st?.error?.takeIf { it.isNotBlank() } ?: store.t("updateErrGeneric")
 }
-private fun formatCheckedAt(iso: String?): String { if (iso.isNullOrBlank()) return ""; val inst = ai.pebble.android.data.parseIsoInstant(iso) ?: return iso; return runCatching { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date.from(inst)) }.getOrDefault(iso) }
+@Volatile private var checkedAtFmtLocale: Locale? = null
+@Volatile private var checkedAtFmtCache: DateTimeFormatter? = null
+private fun checkedAtFormatter(): DateTimeFormatter {
+    val locale = Locale.getDefault()
+    val cached = checkedAtFmtCache
+    if (cached != null && locale == checkedAtFmtLocale) return cached
+    val created = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.SHORT, FormatStyle.SHORT).withLocale(locale)
+    checkedAtFmtLocale = locale
+    checkedAtFmtCache = created
+    return created
+}
+internal fun formatCheckedAt(iso: String?): String {
+    if (iso.isNullOrBlank()) return ""
+    val inst = ai.pebble.android.data.parseIsoInstant(iso) ?: return iso
+    return runCatching { checkedAtFormatter().format(inst.atZone(ZoneId.systemDefault())) }.getOrDefault(iso)
+}

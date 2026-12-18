@@ -1,5 +1,6 @@
 package ai.pebble.android.data
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -10,11 +11,13 @@ import java.time.Instant
 internal const val MAX_LIVE_TEXT_CHARS = 65_536
 internal const val MAX_LIVE_SEGMENTS = 40
 
+@Immutable
 internal sealed interface LiveTimelineItem {
     val id: String
     val order: Long
     val createdAt: Long
 
+    @Immutable
     data class Segment(
         override val id: String,
         val seq: Long,
@@ -25,6 +28,7 @@ internal sealed interface LiveTimelineItem {
         val isActive: Boolean = false,
     ) : LiveTimelineItem
 
+    @Immutable
     data class ToolBurst(
         override val id: String,
         val steps: List<LiveTurnStep>,
@@ -744,14 +748,24 @@ internal fun visibleLiveTimelineItems(
 ): List<LiveTimelineItem> {
     if (expanded || items.isEmpty()) return items
     val lastIdx = items.lastIndex
-    return buildList(items.size) {
-        items.forEachIndexed { idx, item ->
-            val isProse = item is LiveTimelineItem.Segment && item.kind != "thought"
-            if (isProse || idx == lastIdx) {
-                add(item)
-            }
+    var allVisible = true
+    for (idx in 0 until lastIdx) {
+        val item = items[idx]
+        if (item !is LiveTimelineItem.Segment || item.kind == "thought") {
+            allVisible = false
+            break
         }
     }
+    if (allVisible) return items
+    val out = ArrayList<LiveTimelineItem>(items.size)
+    for (idx in 0..lastIdx) {
+        val item = items[idx]
+        val isProse = item is LiveTimelineItem.Segment && item.kind != "thought"
+        if (isProse || idx == lastIdx) {
+            out.add(item)
+        }
+    }
+    return out
 }
 
 internal fun mergeTaskToolEvent(
@@ -841,31 +855,51 @@ internal fun reconcileLiveTurnsFromBots(
     tools: MutableMap<String, String>,
     list: List<BotStatus>,
 ) {
-    val validIds = list.mapTo(HashSet(list.size)) { it.id }
-    liveTurns.keys.toList().filter { it !in validIds }.forEach {
-        liveTurns.remove(it)
-        tools.remove(it)
+    if (liveTurns.isNotEmpty()) {
+        val validIds = HashSet<String>(list.size * 2)
+        for (i in list.indices) validIds.add(list[i].id)
+        var stale: ArrayList<String>? = null
+        for (k in liveTurns.keys) {
+            if (k !in validIds) {
+                if (stale == null) stale = ArrayList(4)
+                stale.add(k)
+            }
+        }
+        if (stale != null) {
+            for (i in stale.indices) {
+                val id = stale[i]
+                liveTurns.remove(id)
+                tools.remove(id)
+            }
+        }
     }
-    for (st in list) {
+    for (i in list.indices) {
+        val st = list[i]
+        val id = st.id
         if (st.isBusy && !st.compacting && st.liveTurn != null) {
-            val prevTurnId = liveTurns[st.id]?.turnId.orEmpty()
-            val merged = mergeLiveTurnStatus(liveTurns[st.id], st.liveTurn)
+            val existing = liveTurns[id]
+            val prevTurnId = existing?.turnId.orEmpty()
+            val merged = mergeLiveTurnStatus(existing, st.liveTurn)
             if (merged == null) {
-                liveTurns.remove(st.id)
+                if (existing != null) liveTurns.remove(id)
             } else {
-                liveTurns[st.id] = merged
+                if (existing != merged) {
+                    liveTurns[id] = merged
+                }
                 val switchedTurn = prevTurnId.isNotEmpty() && merged.turnId.isNotEmpty() && prevTurnId != merged.turnId
                 val lt = merged.lastTool?.takeIf { it.isNotEmpty() }
                 if (lt != null) {
-                    if (switchedTurn || tools[st.id].isNullOrEmpty()) tools[st.id] = lt
-                } else if (switchedTurn) {
-                    tools.remove(st.id)
+                    if (switchedTurn || tools[id].isNullOrEmpty()) {
+                        if (tools[id] != lt) tools[id] = lt
+                    }
+                } else if (switchedTurn && tools.containsKey(id)) {
+                    tools.remove(id)
                 }
             }
         } else {
-            liveTurns.remove(st.id)
-            if (!st.isBusy || st.compacting) {
-                tools.remove(st.id)
+            if (liveTurns.containsKey(id)) liveTurns.remove(id)
+            if ((!st.isBusy || st.compacting) && tools.containsKey(id)) {
+                tools.remove(id)
             }
         }
     }

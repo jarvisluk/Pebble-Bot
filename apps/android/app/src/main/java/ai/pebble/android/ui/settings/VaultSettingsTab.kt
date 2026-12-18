@@ -43,8 +43,88 @@ private enum class VaultEditorCategory(val raw: String, val labelKey: String) {
     API_ENV("api_env", "vaultKindApiEnv"),
     OS_PASSWORD("os_password", "vaultKindOsPassword"),
 }
-internal fun parseVaultRecoveryCodes(text: String): List<String> = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-internal fun parseVaultEnvText(text: String): Map<String, String> { val out = LinkedHashMap<String, String>(); for (rawLine in text.lineSequence()) { var line = rawLine.trim(); if (line.isEmpty() || line.startsWith("#")) continue; if (line.startsWith("export ")) { line = line.removePrefix("export ").trim() }; val eq = line.indexOf('='); if (eq <= 0) continue; val key = line.substring(0, eq).trim(); var value = line.substring(eq + 1).trim(); if (value.length >= 2 && ((value.startsWith("\"") && value.endsWith("\"")) || (value.startsWith("'") && value.endsWith("'")))) { value = value.substring(1, value.length - 1) }; if (key.isNotEmpty()) { out[key] = value } }; return out }; internal fun formatVaultEnvText(env: Map<String, String>?): String { if (env.isNullOrEmpty()) return ""; return env.keys.sorted().joinToString("\n") { k -> "$k=${env[k].orEmpty()}" } }
+internal fun parseVaultRecoveryCodes(text: String): List<String> {
+    val n = text.length
+    if (n == 0) return emptyList()
+    val out = ArrayList<String>()
+    var i = 0
+    while (i < n) {
+        var lineEnd = text.indexOf('\n', i)
+        if (lineEnd < 0) lineEnd = n
+        var s = i
+        var e = if (lineEnd > i && text[lineEnd - 1] == '\r') lineEnd - 1 else lineEnd
+        while (s < e && text[s].isWhitespace()) s += 1
+        while (e > s && text[e - 1].isWhitespace()) e -= 1
+        if (s < e) out.add(text.substring(s, e))
+        i = lineEnd + 1
+    }
+    return out
+}
+internal fun parseVaultEnvText(text: String): Map<String, String> {
+    val n = text.length
+    if (n == 0) return emptyMap()
+    val out = LinkedHashMap<String, String>()
+    var i = 0
+    while (i < n) {
+        var lineEnd = text.indexOf('\n', i)
+        if (lineEnd < 0) lineEnd = n
+        var s = i
+        var e = if (lineEnd > i && text[lineEnd - 1] == '\r') lineEnd - 1 else lineEnd
+        while (s < e && text[s].isWhitespace()) s += 1
+        while (e > s && text[e - 1].isWhitespace()) e -= 1
+        if (s < e && text[s] != '#') {
+            if (e - s >= 7 && text.regionMatches(s, "export ", 0, 7)) {
+                s += 7
+                while (s < e && text[s].isWhitespace()) s += 1
+            }
+            var eq = -1
+            for (k in s until e) {
+                if (text[k] == '=') {
+                    eq = k
+                    break
+                }
+            }
+            if (eq > s) {
+                var keyEnd = eq
+                while (keyEnd > s && text[keyEnd - 1].isWhitespace()) keyEnd -= 1
+                if (keyEnd > s) {
+                    var valStart = eq + 1
+                    var valEnd = e
+                    while (valStart < valEnd && text[valStart].isWhitespace()) valStart += 1
+                    while (valEnd > valStart && text[valEnd - 1].isWhitespace()) valEnd -= 1
+                    if (valEnd - valStart >= 2) {
+                        val first = text[valStart]
+                        val last = text[valEnd - 1]
+                        if ((first == '"' && last == '"') || (first == '\'' && last == '\'')) {
+                            valStart += 1
+                            valEnd -= 1
+                        }
+                    }
+                    out[text.substring(s, keyEnd)] = if (valStart < valEnd) text.substring(valStart, valEnd) else ""
+                }
+            }
+        }
+        i = lineEnd + 1
+    }
+    return out
+}
+internal fun formatVaultEnvText(env: Map<String, String>?): String {
+    if (env.isNullOrEmpty()) return ""
+    val keys = ArrayList(env.keys)
+    keys.sort()
+    var est = 0
+    for (i in keys.indices) {
+        val k = keys[i]
+        est += k.length + (env[k]?.length ?: 0) + 2
+    }
+    val sb = StringBuilder(est)
+    for (i in keys.indices) {
+        if (i > 0) sb.append('\n')
+        val k = keys[i]
+        sb.append(k).append('=').append(env[k].orEmpty())
+    }
+    return sb.toString()
+}
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class) @Composable
 fun VaultSettingsTab(store: PebbleStore, router: PebbleRouter, onError: (String) -> Unit, onSaved: (String) -> Unit, onConfirm: (ConfirmItem) -> Unit) {
     val p = LocalPalette.current; val reducedMotion = rememberPebbleReducedMotion(); val context = LocalContext.current; val scope = rememberCoroutineScope(); var filter by remember { mutableStateOf(VaultFilter.ALL) }; var query by remember { mutableStateOf("") }; val revealedMap = remember { mutableStateMapOf<String, VaultRevealedItem>() }; var revealingId by remember { mutableStateOf<String?>(null) }; var installingAgent by remember { mutableStateOf(false) }; var agentInstallInfo by remember { mutableStateOf<VaultInstallAgentResult?>(null) }; var showEditor by remember { mutableStateOf(false) }; var editingItem by remember { mutableStateOf<VaultItemSummary?>(null) }; var initialEditorCategory by remember { mutableStateOf(VaultEditorCategory.WEBSITE_LOGIN) }; var showImportSheet by remember { mutableStateOf(false) }; var showExportSheet by remember { mutableStateOf(false) }; var pendingExportContent by remember { mutableStateOf<String?>(null) }; val saveExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri: Uri? -> val content = pendingExportContent; pendingExportContent = null; if (uri == null || content == null) return@rememberLauncherForActivityResult; scope.launch { runCatching { withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(content) } } }.onSuccess { onError(""); onSaved(store.t("vaultExportedToast")) }.onFailure { err -> onError(err.message ?: store.t("vaultExportTitle")) } } }
