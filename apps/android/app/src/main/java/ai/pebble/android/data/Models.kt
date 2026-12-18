@@ -725,15 +725,21 @@ fun parseLoopbackHttpLink(rawHref: String): ParsedLoopbackLink? {
     return ParsedLoopbackLink(port = port, path = normalizedPath, url = trimmed)
 }
 
+@Immutable @Serializable data class QuotaHistoryPoint(
+    val ts: String = "",
+    val remainingPercent: Double = 0.0,
+)
 @Immutable @Serializable data class QuotaBucket(
     val id: String = "",
     val label: String = "",
     val window: String? = null,
+    val windowMinutes: Int? = null,
     val usedPercent: Double? = null,
     val remainingPercent: Double? = null,
     val resetAt: String? = null,
     val disabled: Boolean = false,
     val note: String? = null,
+    val history: List<QuotaHistoryPoint>? = null,
 )
 @Immutable @Serializable data class QuotaGroup(
     val id: String? = null,
@@ -760,6 +766,7 @@ fun parseLoopbackHttpLink(rawHref: String): ParsedLoopbackLink? {
     val error: String? = null,
     val source: String? = null,
     val plan: String? = null,
+    val account: String? = null,
     val groups: List<QuotaGroup>? = null,
     val credits: QuotaCreditBalance? = null,
     val fetchedAt: String? = null,

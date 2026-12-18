@@ -3,6 +3,7 @@ package harness
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -20,16 +21,24 @@ import (
 	"time"
 )
 
+// QuotaHistoryPoint records a timestamped remaining-percent observation within a cycle.
+type QuotaHistoryPoint struct {
+	Timestamp        string  `json:"ts"`
+	RemainingPercent float64 `json:"remainingPercent"`
+}
+
 // QuotaBucket represents a single rate-limit or usage window (e.g. 5-hour or weekly).
 type QuotaBucket struct {
-	ID               string   `json:"id"`
-	Label            string   `json:"label"`
-	Window           string   `json:"window,omitempty"`
-	UsedPercent      *float64 `json:"usedPercent,omitempty"`
-	RemainingPercent *float64 `json:"remainingPercent,omitempty"`
-	ResetAt          string   `json:"resetAt,omitempty"`
-	Disabled         bool     `json:"disabled,omitempty"`
-	Note             string   `json:"note,omitempty"`
+	ID               string              `json:"id"`
+	Label            string              `json:"label"`
+	Window           string              `json:"window,omitempty"`
+	WindowMinutes    int                 `json:"windowMinutes,omitempty"`
+	UsedPercent      *float64            `json:"usedPercent,omitempty"`
+	RemainingPercent *float64            `json:"remainingPercent,omitempty"`
+	ResetAt          string              `json:"resetAt,omitempty"`
+	Disabled         bool                `json:"disabled,omitempty"`
+	Note             string              `json:"note,omitempty"`
+	History          []QuotaHistoryPoint `json:"history,omitempty"`
 }
 
 // QuotaGroup groups related quota buckets (e.g. Gemini Models vs Claude and GPT models).
@@ -62,6 +71,7 @@ type HarnessQuota struct {
 	Error      string              `json:"error,omitempty"`
 	Source     string              `json:"source,omitempty"`
 	Plan       string              `json:"plan,omitempty"`
+	Account    string              `json:"account,omitempty"`
 	Groups     []QuotaGroup        `json:"groups,omitempty"`
 	Credits    *QuotaCreditBalance `json:"credits,omitempty"`
 	FetchedAt  string              `json:"fetchedAt,omitempty"`
@@ -92,11 +102,15 @@ type quotaInflightCall struct {
 }
 
 var (
-	quotaCacheMu           sync.Mutex
-	quotaCache             = make(map[string]quotaCacheEntry)
-	quotaDiskLoaded        bool
-	quotaCacheDiskPathFunc = defaultQuotaCacheDiskPath
-	quotaInflight          = make(map[string]*quotaInflightCall)
+	quotaCacheMu             sync.Mutex
+	quotaCache               = make(map[string]quotaCacheEntry)
+	quotaDiskLoaded          bool
+	quotaCacheDiskPathFunc   = defaultQuotaCacheDiskPath
+	quotaHistoryMu           sync.Mutex
+	quotaHistory             = make(map[string]quotaHistorySeries)
+	quotaHistoryLoaded       bool
+	quotaHistoryDiskPathFunc = defaultQuotaHistoryDiskPath
+	quotaInflight            = make(map[string]*quotaInflightCall)
 	claudePassiveMu        sync.RWMutex
 	claudePassiveQuota     *HarnessQuota
 	quotaExecFunc          = defaultQuotaExec
@@ -128,6 +142,239 @@ func defaultQuotaCacheDiskPath() string {
 		return ""
 	}
 	return filepath.Join(home, ".pebble", "quota-cache.json")
+}
+
+type quotaHistorySeries struct {
+	ResetAt       string              `json:"resetAt,omitempty"`
+	WindowMinutes int                 `json:"windowMinutes,omitempty"`
+	Points        []QuotaHistoryPoint `json:"points,omitempty"`
+}
+
+type quotaHistoryDiskFile struct {
+	Version int                           `json:"version"`
+	Series  map[string]quotaHistorySeries `json:"series"`
+}
+
+func defaultQuotaHistoryDiskPath() string {
+	if flag.Lookup("test.v") != nil {
+		return ""
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return ""
+	}
+	return filepath.Join(home, ".pebble", "quota-history.json")
+}
+
+func ensureQuotaHistoryLoadedLocked() {
+	if quotaHistoryLoaded {
+		return
+	}
+	quotaHistoryLoaded = true
+	path := strings.TrimSpace(quotaHistoryDiskPathFunc())
+	if path == "" {
+		return
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) == 0 {
+		return
+	}
+	var disk quotaHistoryDiskFile
+	if json.Unmarshal(raw, &disk) != nil || len(disk.Series) == 0 {
+		return
+	}
+	for k, s := range disk.Series {
+		quotaHistory[k] = s
+	}
+}
+
+func writeQuotaHistoryDiskFile(path string, file quotaHistoryDiskFile) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return
+	}
+	data, err := json.Marshal(file)
+	if err != nil {
+		return
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, path)
+}
+
+func inferQuotaWindowMinutes(window, label string) int {
+	w := strings.ToLower(strings.TrimSpace(window))
+	l := strings.ToLower(strings.TrimSpace(label))
+	switch w {
+	case "5h", "5_hour", "five_hour":
+		return 300
+	case "weekly", "7d", "seven_day", "week":
+		return 10080
+	case "monthly", "30d", "month":
+		return 43200
+	case "daily", "24h", "1d", "day":
+		return 1440
+	}
+	if len(w) >= 2 {
+		unit := w[len(w)-1]
+		if n, err := strconv.Atoi(w[:len(w)-1]); err == nil && n > 0 {
+			switch unit {
+			case 'm':
+				return n
+			case 'h':
+				return n * 60
+			case 'd':
+				return n * 1440
+			}
+		}
+	}
+	switch {
+	case strings.Contains(l, "5-hour") || strings.Contains(l, "five hour") || strings.Contains(l, "5 hour"):
+		return 300
+	case strings.Contains(l, "weekly") || strings.Contains(l, "7-day") || strings.Contains(l, "7 day"):
+		return 10080
+	case strings.Contains(l, "monthly") || strings.Contains(l, "30-day"):
+		return 43200
+	case strings.Contains(l, "daily") || strings.Contains(l, "24-hour"):
+		return 1440
+	}
+	return 0
+}
+
+func resetAtRolledOver(prev, next string) bool {
+	prev = strings.TrimSpace(prev)
+	next = strings.TrimSpace(next)
+	if prev == "" || next == "" || prev == next {
+		return false
+	}
+	t1, err1 := time.Parse(time.RFC3339, prev)
+	t2, err2 := time.Parse(time.RFC3339, next)
+	if err1 != nil || err2 != nil {
+		return prev != next
+	}
+	diff := t2.Sub(t1)
+	if diff < 0 {
+		diff = -diff
+	}
+	return diff > 5*time.Minute
+}
+
+func recordAndAttachQuotaHistory(q *HarnessQuota, now time.Time) {
+	if q == nil || q.Status != "ok" || len(q.Groups) == 0 {
+		return
+	}
+	nowUTC := now.UTC()
+	nowISO := nowUTC.Format(time.RFC3339)
+
+	quotaHistoryMu.Lock()
+	ensureQuotaHistoryLoadedLocked()
+	changed := false
+
+	for gi := range q.Groups {
+		g := &q.Groups[gi]
+		gKey := strings.TrimSpace(g.ID)
+		if gKey == "" {
+			gKey = strings.TrimSpace(g.Name)
+		}
+		for bi := range g.Buckets {
+			b := &g.Buckets[bi]
+			if b.WindowMinutes <= 0 {
+				b.WindowMinutes = inferQuotaWindowMinutes(b.Window, b.Label)
+			}
+			if b.Disabled || b.RemainingPercent == nil {
+				continue
+			}
+			rem := math.Round(*b.RemainingPercent*10) / 10
+			bKey := q.HarnessID + "|" + gKey + "|" + cmpOr(strings.TrimSpace(b.ID), strings.TrimSpace(b.Label))
+			series := quotaHistory[bKey]
+			if resetAtRolledOver(series.ResetAt, b.ResetAt) {
+				series = quotaHistorySeries{}
+				changed = true
+			}
+			if b.ResetAt != "" && series.ResetAt != b.ResetAt {
+				series.ResetAt = b.ResetAt
+				changed = true
+			}
+			if b.WindowMinutes > 0 && series.WindowMinutes != b.WindowMinutes {
+				series.WindowMinutes = b.WindowMinutes
+				changed = true
+			}
+
+			// Prune points older than the current cycle window when resetAt and windowMinutes are known.
+			if b.ResetAt != "" && b.WindowMinutes > 0 {
+				if resetTime, err := time.Parse(time.RFC3339, b.ResetAt); err == nil {
+					cycleStart := resetTime.Add(-time.Duration(b.WindowMinutes) * time.Minute)
+					if len(series.Points) > 0 {
+						filtered := series.Points[:0]
+						for _, pt := range series.Points {
+							if ptTime, perr := time.Parse(time.RFC3339, pt.Timestamp); perr == nil && !ptTime.Before(cycleStart.Add(-5*time.Minute)) {
+								filtered = append(filtered, pt)
+							}
+						}
+						if len(filtered) != len(series.Points) {
+							series.Points = filtered
+							changed = true
+						}
+					}
+				}
+			}
+
+			shouldAppend := len(series.Points) == 0
+			if !shouldAppend {
+				last := series.Points[len(series.Points)-1]
+				if math.Abs(last.RemainingPercent-rem) >= 0.2 {
+					shouldAppend = true
+				} else if lastTime, err := time.Parse(time.RFC3339, last.Timestamp); err == nil && nowUTC.Sub(lastTime) >= 10*time.Minute {
+					shouldAppend = true
+				}
+			}
+			if shouldAppend {
+				series.Points = append(series.Points, QuotaHistoryPoint{
+					Timestamp:        nowISO,
+					RemainingPercent: rem,
+				})
+				// Cap series length while preserving first and most recent points.
+				const maxHistoryPoints = 96
+				if len(series.Points) > maxHistoryPoints {
+					trimmed := make([]QuotaHistoryPoint, 0, maxHistoryPoints)
+					trimmed = append(trimmed, series.Points[0])
+					trimmed = append(trimmed, series.Points[len(series.Points)-(maxHistoryPoints-1):]...)
+					series.Points = trimmed
+				}
+				changed = true
+			}
+			quotaHistory[bKey] = series
+			if len(series.Points) > 0 {
+				cp := make([]QuotaHistoryPoint, len(series.Points))
+				copy(cp, series.Points)
+				b.History = cp
+			}
+		}
+	}
+
+	var diskFile quotaHistoryDiskFile
+	var diskPath string
+	if changed {
+		diskPath = quotaHistoryDiskPathFunc()
+		diskFile = quotaHistoryDiskFile{
+			Version: 1,
+			Series:  make(map[string]quotaHistorySeries, len(quotaHistory)),
+		}
+		for k, s := range quotaHistory {
+			diskFile.Series[k] = s
+		}
+	}
+	quotaHistoryMu.Unlock()
+
+	if changed && diskPath != "" {
+		writeQuotaHistoryDiskFile(diskPath, diskFile)
+	}
 }
 
 func ensureQuotaDiskLoadedLocked() {
@@ -211,6 +458,10 @@ func InvalidateQuotaCache() {
 	clear(quotaCache)
 	quotaDiskLoaded = false
 	quotaCacheMu.Unlock()
+	quotaHistoryMu.Lock()
+	clear(quotaHistory)
+	quotaHistoryLoaded = false
+	quotaHistoryMu.Unlock()
 	claudePassiveMu.Lock()
 	claudePassiveQuota = nil
 	claudePassiveMu.Unlock()
@@ -349,9 +600,11 @@ func finishQuotaInflight(ctx context.Context, kind, label string, call *quotaInf
 	probeCtx, cancel := context.WithTimeout(ctx, quotaProbeTimeout)
 	defer cancel()
 	q := queryHarnessQuotaLive(probeCtx, kind, label)
+	now := quotaNowFunc()
 	if q.FetchedAt == "" {
-		q.FetchedAt = quotaNowFunc().UTC().Format(time.RFC3339)
+		q.FetchedAt = now.UTC().Format(time.RFC3339)
 	}
+	recordAndAttachQuotaHistory(&q, now)
 	ttl := quotaCacheTTL
 	circuitBroken := false
 	if q.Status == "error" {
@@ -498,6 +751,8 @@ type agyUsageResponse struct {
 	Command struct {
 		Name string `json:"name"`
 		Data struct {
+			Account     string `json:"account"`
+			Email       string `json:"email"`
 			Description string `json:"description"`
 			Groups      []struct {
 				Name        string `json:"name"`
@@ -641,8 +896,39 @@ func queryAgyQuota(ctx context.Context, binPath string, base HarnessQuota) Harne
 	}
 	base.Status = "ok"
 	base.AuthStatus = "ready"
+	if acct := cmpOr(strings.TrimSpace(parsed.Command.Data.Account), strings.TrimSpace(parsed.Command.Data.Email)); acct != "" {
+		base.Account = acct
+	} else if acct := detectAgyAccountLabel(); acct != "" {
+		base.Account = acct
+	}
 	base.Groups = groups
 	return base
+}
+
+func detectAgyAccountLabel() string {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return ""
+	}
+	for _, rel := range []string{
+		filepath.Join(".gemini", "google_accounts.json"),
+		filepath.Join(".agy", "google_accounts.json"),
+	} {
+		raw, err := os.ReadFile(filepath.Join(home, rel))
+		if err != nil || len(raw) == 0 {
+			continue
+		}
+		var doc struct {
+			Active string `json:"active"`
+			Email  string `json:"email"`
+		}
+		if json.Unmarshal(raw, &doc) == nil {
+			if v := cmpOr(strings.TrimSpace(doc.Active), strings.TrimSpace(doc.Email)); v != "" {
+				return v
+			}
+		}
+	}
+	return ""
 }
 
 // --- OpenAI Codex CLI (codex app-server account/rateLimits/read) ---
@@ -668,6 +954,7 @@ type codexRateLimitEntry struct {
 
 type codexRateLimitsResult struct {
 	OrdinaryUsageAllowed bool                           `json:"ordinaryUsageAllowed"`
+	Account              string                         `json:"account,omitempty"`
 	RateLimits           *codexRateLimitEntry           `json:"rateLimits"`
 	RateLimitsByLimitID  map[string]codexRateLimitEntry `json:"rateLimitsByLimitId"`
 }
@@ -702,7 +989,8 @@ func defaultQueryCodexRateLimits(ctx context.Context, binPath string) (*codexRat
 	reqs := []map[string]any{
 		{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{"clientInfo": map[string]any{"name": "pebble", "version": "1.0"}}},
 		{"jsonrpc": "2.0", "method": "initialized", "params": map[string]any{}},
-		{"jsonrpc": "2.0", "id": 2, "method": "account/rateLimits/read", "params": map[string]any{}},
+		{"jsonrpc": "2.0", "id": 2, "method": "account/read", "params": map[string]any{}},
+		{"jsonrpc": "2.0", "id": 3, "method": "account/rateLimits/read", "params": map[string]any{}},
 	}
 	for _, r := range reqs {
 		b, _ := json.Marshal(r)
@@ -721,6 +1009,7 @@ func defaultQueryCodexRateLimits(ctx context.Context, binPath string) (*codexRat
 	}
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
+	var accountLabel string
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || !strings.HasPrefix(line, "{") {
@@ -731,7 +1020,21 @@ func defaultQueryCodexRateLimits(ctx context.Context, binPath string) (*codexRat
 			continue
 		}
 		idStr := strings.TrimSpace(string(msg.ID))
-		if idStr != "2" {
+		if idStr == "2" && msg.Error == nil && len(msg.Result) > 0 {
+			var acctResp struct {
+				Account *struct {
+					Email    string `json:"email"`
+					Name     string `json:"name"`
+					Username string `json:"username"`
+					Type     string `json:"type"`
+				} `json:"account"`
+			}
+			if json.Unmarshal(msg.Result, &acctResp) == nil && acctResp.Account != nil {
+				accountLabel = cmpOr(strings.TrimSpace(acctResp.Account.Email), cmpOr(strings.TrimSpace(acctResp.Account.Username), strings.TrimSpace(acctResp.Account.Name)))
+			}
+			continue
+		}
+		if idStr != "3" {
 			continue
 		}
 		if msg.Error != nil {
@@ -740,6 +1043,9 @@ func defaultQueryCodexRateLimits(ctx context.Context, binPath string) (*codexRat
 		var res codexRateLimitsResult
 		if err := json.Unmarshal(msg.Result, &res); err != nil {
 			return nil, err
+		}
+		if accountLabel != "" {
+			res.Account = accountLabel
 		}
 		return &res, nil
 	}
@@ -750,6 +1056,48 @@ func defaultQueryCodexRateLimits(ctx context.Context, binPath string) (*codexRat
 		return nil, errors.New(msg)
 	}
 	return nil, errors.New("codex app-server closed without rateLimits response")
+}
+
+func detectCodexAccountFromAuthFile() string {
+	cfgDir := codexConfigDir()
+	if cfgDir == "" {
+		return ""
+	}
+	raw, err := os.ReadFile(filepath.Join(cfgDir, "auth.json"))
+	if err != nil || len(raw) == 0 {
+		return ""
+	}
+	var doc struct {
+		Email  string `json:"email"`
+		Tokens *struct {
+			IDToken string `json:"id_token"`
+		} `json:"tokens"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return ""
+	}
+	if email := strings.TrimSpace(doc.Email); email != "" {
+		return email
+	}
+	if doc.Tokens == nil || strings.TrimSpace(doc.Tokens.IDToken) == "" {
+		return ""
+	}
+	parts := strings.Split(strings.TrimSpace(doc.Tokens.IDToken), ".")
+	if len(parts) < 2 {
+		return ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return ""
+	}
+	var claims struct {
+		Email string `json:"email"`
+		Name  string `json:"name"`
+	}
+	if json.Unmarshal(payload, &claims) != nil {
+		return ""
+	}
+	return cmpOr(strings.TrimSpace(claims.Email), strings.TrimSpace(claims.Name))
 }
 
 func formatCodexWindow(mins int) (windowKey, label string) {
@@ -785,6 +1133,7 @@ func codexWindowToBucket(idPrefix string, w *codexRateLimitWindow) QuotaBucket {
 		ID:               idPrefix + "-" + winKey,
 		Label:            label,
 		Window:           winKey,
+		WindowMinutes:    w.WindowDurationMins,
 		UsedPercent:      ptrFloat(used),
 		RemainingPercent: ptrFloat(rem),
 		ResetAt:          resetAt,
@@ -899,6 +1248,11 @@ func queryCodexQuota(ctx context.Context, binPath string, base HarnessQuota) Har
 	}
 	base.Status = "ok"
 	base.AuthStatus = "ready"
+	if acct := strings.TrimSpace(res.Account); acct != "" {
+		base.Account = acct
+	} else if acct := detectCodexAccountFromAuthFile(); acct != "" {
+		base.Account = acct
+	}
 	base.Groups = groups
 	return base
 }
@@ -1137,6 +1491,7 @@ func queryGrokQuota(ctx context.Context, base HarnessQuota) HarnessQuota {
 					}
 					base.Status = "ok"
 					base.AuthStatus = "ready"
+					base.Account = "team:" + teamID
 					return base
 				}
 			}
