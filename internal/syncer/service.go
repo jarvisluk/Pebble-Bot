@@ -146,6 +146,7 @@ type Syncer struct {
 	manifestCacheGen  uint64
 	manifestCacheTTL  time.Duration
 	manifestStaleTTL  time.Duration
+	fileHashMu        sync.RWMutex
 	fileHashCache     map[string]fileHashCacheEntry
 	portableFlightMu  sync.Mutex
 	portableFlight    *portableExportFlightCall
@@ -277,10 +278,11 @@ func (s *Syncer) manifestTTLsLocked() (freshTTL, staleTTL time.Duration) {
 	return defaultManifestCacheTTL, defaultManifestStaleTTL
 }
 
-func (s *Syncer) seedFileHashCacheLocked(m *Manifest) {
+func (s *Syncer) seedFileHashCache(m *Manifest) {
 	if m == nil || len(m.Files) == 0 {
 		return
 	}
+	s.fileHashMu.Lock()
 	if s.fileHashCache == nil || len(s.fileHashCache)+len(m.Files) > fileHashCacheMaxEntries {
 		capHint := len(m.Files)
 		if capHint > fileHashCacheMaxEntries {
@@ -302,12 +304,13 @@ func (s *Syncer) seedFileHashCacheLocked(m *Manifest) {
 			sha256:    f.SHA256,
 		}
 	}
+	s.fileHashMu.Unlock()
 }
 
 func (s *Syncer) lookupFileHash(rel string, size, mtimeUnix int64) (string, bool) {
-	s.manifestMu.RLock()
+	s.fileHashMu.RLock()
 	ent, ok := s.fileHashCache[rel]
-	s.manifestMu.RUnlock()
+	s.fileHashMu.RUnlock()
 	if ok && ent.size == size && ent.mtimeUnix == mtimeUnix && ent.sha256 != "" {
 		return ent.sha256, true
 	}
@@ -318,7 +321,7 @@ func (s *Syncer) storeFileHash(rel string, size, mtimeUnix int64, sha string) {
 	if rel == "" || sha == "" {
 		return
 	}
-	s.manifestMu.Lock()
+	s.fileHashMu.Lock()
 	if s.fileHashCache == nil || len(s.fileHashCache) >= fileHashCacheMaxEntries {
 		s.fileHashCache = make(map[string]fileHashCacheEntry, 256)
 	}
@@ -327,7 +330,7 @@ func (s *Syncer) storeFileHash(rel string, size, mtimeUnix int64, sha string) {
 		mtimeUnix: mtimeUnix,
 		sha256:    sha,
 	}
-	s.manifestMu.Unlock()
+	s.fileHashMu.Unlock()
 }
 
 // OpenSyncedFile opens a syncable file for streaming, checking Syncer's
@@ -389,13 +392,14 @@ func (s *Syncer) finishManifestFlight(
 	startGen uint64,
 	freshTTL, staleTTL time.Duration,
 ) (*ManifestSnapshot, error) {
-	m, err := BuildManifestWithStore(projectRoot, hostID, store, includeMedia)
+	m, err := buildManifestWithStoreAndCache(projectRoot, hostID, store, includeMedia, s.lookupFileHash)
 	var snap *ManifestSnapshot
 	if err == nil && m != nil {
 		snap = NewManifestSnapshot(m)
 	}
 	call.snap, call.err = snap, err
 
+	shouldSeed := false
 	s.manifestMu.Lock()
 	delete(s.manifestFlight, key)
 	if err == nil && snap != nil && s.manifestCacheGen == startGen {
@@ -412,10 +416,13 @@ func (s *Syncer) finishManifestFlight(
 			expiresAt:  doneAt.Add(freshTTL),
 			staleUntil: staleUntil,
 		}
-		s.seedFileHashCacheLocked(snap.Manifest)
+		shouldSeed = true
 	}
 	s.manifestMu.Unlock()
 	close(call.done)
+	if shouldSeed {
+		s.seedFileHashCache(snap.Manifest)
+	}
 	return snap, err
 }
 

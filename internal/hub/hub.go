@@ -457,7 +457,12 @@ type Hub struct {
 	cfgPersist                                                   *configPersistFlusher
 	portableMetaMu                                               sync.RWMutex
 	portableMetaCached                                           state.PortableMetaState
+	portableBotMetaCached                                        map[string]config.PortableBotMeta
+	portableProjMetaCached                                       map[string]config.PortableProjectMeta
 	portableMetaValid                                            bool
+	portableMetaHasBase                                          bool
+	portableReconcileMu                                          sync.Mutex
+	portableReconcileFlight                                      *portableMetaReconcileFlight
 	portableEntitiesDirty                                        atomic.Bool
 	settingsBatchMu                                              sync.Mutex
 	settingsBatchDepth                                           int

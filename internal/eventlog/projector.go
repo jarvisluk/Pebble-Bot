@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -211,6 +212,9 @@ func DecodeEntityPayload(raw []byte) (EntityPayload, error) {
 	}
 	if firstNonWS < len(raw) && raw[firstNonWS] == '{' {
 		trimmed := bytes.TrimSpace(raw[firstNonWS:])
+		if p, ok := decodeFastEntityPayloadJSON(trimmed, raw); ok {
+			return p, nil
+		}
 		var j struct {
 			EntityID   string          `json:"entityId"`
 			ID         string          `json:"id"`
@@ -252,6 +256,294 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// decodeFastEntityPayloadJSON decodes standard JSON entity payloads without
+// reflection. Returns false on any escape sequence or complex/malformed syntax
+// so DecodeEntityPayload falls back to encoding/json with exact parity.
+func decodeFastEntityPayloadJSON(trimmed, rawFull []byte) (EntityPayload, bool) {
+	n := len(trimmed)
+	if n < 2 || trimmed[0] != '{' || trimmed[n-1] != '}' {
+		return EntityPayload{}, false
+	}
+	i := 1
+	end := n - 1
+	skipWS := func() {
+		for i < end && (trimmed[i] == ' ' || trimmed[i] == '\t' || trimmed[i] == '\r' || trimmed[i] == '\n') {
+			i++
+		}
+	}
+	readSimpleString := func() ([]byte, bool) {
+		if i >= end || trimmed[i] != '"' {
+			return nil, false
+		}
+		i++
+		start := i
+		for i < end {
+			c := trimmed[i]
+			if c == '"' {
+				s := trimmed[start:i]
+				i++
+				return s, true
+			}
+			if c == '\\' || c < 0x20 {
+				return nil, false
+			}
+			i++
+		}
+		return nil, false
+	}
+	skipValue := func() (int, int, bool) {
+		valStart := i
+		if i >= end {
+			return 0, 0, false
+		}
+		c := trimmed[i]
+		switch c {
+		case '"':
+			i++
+			for i < end {
+				ch := trimmed[i]
+				if ch == '\\' {
+					i += 2
+					continue
+				}
+				if ch == '"' {
+					i++
+					return valStart, i, true
+				}
+				if ch < 0x20 {
+					return 0, 0, false
+				}
+				i++
+			}
+			return 0, 0, false
+		case '{', '[':
+			depth := 1
+			i++
+			for i < end && depth > 0 {
+				ch := trimmed[i]
+				switch ch {
+				case '"':
+					i++
+					for i < end {
+						sc := trimmed[i]
+						if sc == '\\' {
+							i += 2
+							continue
+						}
+						if sc == '"' {
+							i++
+							break
+						}
+						if sc < 0x20 {
+							return 0, 0, false
+						}
+						i++
+					}
+				case '{', '[':
+					depth++
+					i++
+				case '}', ']':
+					depth--
+					i++
+				default:
+					i++
+				}
+			}
+			if depth != 0 {
+				return 0, 0, false
+			}
+			return valStart, i, true
+		default:
+			for i < end && trimmed[i] != ',' && trimmed[i] != '}' && trimmed[i] != ' ' && trimmed[i] != '\t' && trimmed[i] != '\r' && trimmed[i] != '\n' {
+				i++
+			}
+			if i == valStart {
+				return 0, 0, false
+			}
+			return valStart, i, true
+		}
+	}
+
+	var (
+		entityID, id, msgUID, projectID, taskID, botID string
+		originHost, rootCommit                         string
+		deleted                                        bool
+		dataRaw                                        []byte
+		dataIsString                                   bool
+	)
+	skipWS()
+	if i < end {
+		for {
+			skipWS()
+			keyBytes, ok := readSimpleString()
+			if !ok {
+				return EntityPayload{}, false
+			}
+			skipWS()
+			if i >= end || trimmed[i] != ':' {
+				return EntityPayload{}, false
+			}
+			i++
+			skipWS()
+			if i >= end {
+				return EntityPayload{}, false
+			}
+			switch string(keyBytes) {
+			case "entityId":
+				if trimmed[i] == 'n' && i+4 <= end && string(trimmed[i:i+4]) == "null" {
+					i += 4
+				} else {
+					v, ok := readSimpleString()
+					if !ok {
+						return EntityPayload{}, false
+					}
+					entityID = string(v)
+				}
+			case "id":
+				if trimmed[i] == 'n' && i+4 <= end && string(trimmed[i:i+4]) == "null" {
+					i += 4
+				} else {
+					v, ok := readSimpleString()
+					if !ok {
+						return EntityPayload{}, false
+					}
+					id = string(v)
+				}
+			case "msgUid":
+				if trimmed[i] == 'n' && i+4 <= end && string(trimmed[i:i+4]) == "null" {
+					i += 4
+				} else {
+					v, ok := readSimpleString()
+					if !ok {
+						return EntityPayload{}, false
+					}
+					msgUID = string(v)
+				}
+			case "projectId":
+				if trimmed[i] == 'n' && i+4 <= end && string(trimmed[i:i+4]) == "null" {
+					i += 4
+				} else {
+					v, ok := readSimpleString()
+					if !ok {
+						return EntityPayload{}, false
+					}
+					projectID = string(v)
+				}
+			case "taskId":
+				if trimmed[i] == 'n' && i+4 <= end && string(trimmed[i:i+4]) == "null" {
+					i += 4
+				} else {
+					v, ok := readSimpleString()
+					if !ok {
+						return EntityPayload{}, false
+					}
+					taskID = string(v)
+				}
+			case "botId":
+				if trimmed[i] == 'n' && i+4 <= end && string(trimmed[i:i+4]) == "null" {
+					i += 4
+				} else {
+					v, ok := readSimpleString()
+					if !ok {
+						return EntityPayload{}, false
+					}
+					botID = string(v)
+				}
+			case "originHost":
+				if trimmed[i] == 'n' && i+4 <= end && string(trimmed[i:i+4]) == "null" {
+					i += 4
+				} else {
+					v, ok := readSimpleString()
+					if !ok {
+						return EntityPayload{}, false
+					}
+					originHost = string(v)
+				}
+			case "rootCommit":
+				if trimmed[i] == 'n' && i+4 <= end && string(trimmed[i:i+4]) == "null" {
+					i += 4
+				} else {
+					v, ok := readSimpleString()
+					if !ok {
+						return EntityPayload{}, false
+					}
+					rootCommit = string(v)
+				}
+			case "deleted":
+				if i+4 <= end && string(trimmed[i:i+4]) == "true" {
+					deleted = true
+					i += 4
+				} else if i+5 <= end && string(trimmed[i:i+5]) == "false" {
+					deleted = false
+					i += 5
+				} else if i+4 <= end && string(trimmed[i:i+4]) == "null" {
+					deleted = false
+					i += 4
+				} else {
+					return EntityPayload{}, false
+				}
+			case "data":
+				if trimmed[i] == '"' {
+					v, ok := readSimpleString()
+					if !ok {
+						return EntityPayload{}, false
+					}
+					dataRaw = v
+					dataIsString = true
+				} else {
+					vs, ve, ok := skipValue()
+					if !ok {
+						return EntityPayload{}, false
+					}
+					dataRaw = trimmed[vs:ve]
+					dataIsString = false
+				}
+			default:
+				if _, _, ok := skipValue(); !ok {
+					return EntityPayload{}, false
+				}
+			}
+			skipWS()
+			if i == end {
+				break
+			}
+			if trimmed[i] != ',' {
+				return EntityPayload{}, false
+			}
+			i++
+		}
+	}
+
+	resolvedID := firstNonEmpty(entityID, id, msgUID, projectID, taskID, botID)
+	data := rawFull
+	if dataIsString {
+		if len(dataRaw) == 0 {
+			data = []byte{}
+		} else {
+			dec := make([]byte, base64.StdEncoding.DecodedLen(len(dataRaw)))
+			dn, err := base64.StdEncoding.Decode(dec, dataRaw)
+			if err != nil {
+				return EntityPayload{}, false
+			}
+			data = dec[:dn]
+		}
+	} else if len(dataRaw) > 0 && string(dataRaw) != "null" {
+		if dataRaw[0] == '{' || dataRaw[0] == '[' {
+			if !json.Valid(dataRaw) {
+				return EntityPayload{}, false
+			}
+		}
+		data = append([]byte(nil), dataRaw...)
+	}
+	return EntityPayload{
+		EntityID:   strings.TrimSpace(resolvedID),
+		OriginHost: strings.TrimSpace(originHost),
+		RootCommit: toLowerTrimmedFast(rootCommit),
+		Deleted:    deleted,
+		Data:       data,
+	}, true
 }
 
 type EntityState struct {

@@ -48,6 +48,15 @@ type Store struct {
 	clock                      func() time.Time
 	recordAccessMu             sync.Mutex
 	recordAccessStmts          [17]*sql.Stmt
+	syncFlightMu               sync.Mutex
+	syncFlight                 *diskSyncFlight
+	nextSyncFlight             *diskSyncFlight
+}
+
+type diskSyncFlight struct {
+	done  chan struct{}
+	stats SyncStats
+	err   error
 }
 
 func buildStoreEmbedClient(mgr *LocalLlamaManager, router MeshEmbedRouter, sem EmbeddingConfig) *EmbeddingClient {

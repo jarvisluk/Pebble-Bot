@@ -401,14 +401,19 @@ func reconcilePortableMetaInStore(store *state.Store, bots []config.BotConfig, p
 	if store == nil {
 		return state.PortableMetaState{}
 	}
+	botDigests, projDigests := precomputePortableReconcileDigests(bots, projects)
+	return reconcilePortableMetaInStoreWithDigests(store, botDigests, projDigests, hostID, now)
+}
+
+func reconcilePortableMetaInStoreWithDigests(store *state.Store, botDigests []precomputedBotDigest, projDigests []precomputedProjectDigest, hostID string, now time.Time) state.PortableMetaState {
+	if store == nil {
+		return state.PortableMetaState{}
+	}
 	if now.IsZero() {
 		now = time.Now()
 	}
 	nowStr := now.UTC().Format(state.FixedWidthUTCFormat)
 	hostID = strings.TrimSpace(hostID)
-	// Precompute canonical JSON + SHA256 digests outside store.UpdatePortableMeta
-	// so CPU-bound hashing does not hold store.portableMetaMu or SQLite locks.
-	botDigests, projDigests := precomputePortableReconcileDigests(bots, projects)
 	st, err := store.UpdatePortableMeta(func(meta *state.PortableMetaState) error {
 		activeBots := make(map[string]bool, len(botDigests))
 		for _, bd := range botDigests {
@@ -469,26 +474,182 @@ func reconcilePortableMetaInStore(store *state.Store, bots []config.BotConfig, p
 	}
 	return st
 }
-func (h *Hub) getOrReconcilePortableMeta(bots []config.BotConfig, projects []project.ProjectConfig, hostID string, now time.Time) state.PortableMetaState {
+
+type portableMetaConverted struct {
+	state               state.PortableMetaState
+	botMeta             map[string]config.PortableBotMeta
+	projMeta            map[string]config.PortableProjectMeta
+	primaryBotUpdatedAt string
+}
+
+type portableMetaReconcileFlight struct {
+	done chan struct{}
+	snap portableMetaConverted
+}
+
+// portableMetaMatchesDigests reports whether st already matches the exact set
+// of active bots, schedules, and projects in (botDigests, projDigests) with no
+// additions, digest changes, or deletions. When true, reconciliation can skip
+// SQLite UpdatePortableMeta (and its full-state JSON marshal) completely.
+func portableMetaMatchesDigests(st state.PortableMetaState, botDigests []precomputedBotDigest, projDigests []precomputedProjectDigest) bool {
+	activeBotCount := 0
+	for _, prev := range st.Bots {
+		if !prev.Deleted {
+			activeBotCount++
+		}
+	}
+	if activeBotCount != len(botDigests) {
+		return false
+	}
+	for _, bd := range botDigests {
+		prev, existed := st.Bots[bd.id]
+		if !existed || prev.Deleted || prev.Digest != bd.digest {
+			return false
+		}
+		activeSchedCount := 0
+		for _, prevS := range prev.Schedules {
+			if !prevS.Deleted {
+				activeSchedCount++
+			}
+		}
+		if activeSchedCount != len(bd.schedules) {
+			return false
+		}
+		for _, sd := range bd.schedules {
+			prevS, sExisted := prev.Schedules[sd.id]
+			if !sExisted || prevS.Deleted || prevS.Digest != sd.digest {
+				return false
+			}
+		}
+	}
+	activeProjCount := 0
+	for _, prev := range st.Projects {
+		if !prev.Deleted {
+			activeProjCount++
+		}
+	}
+	if activeProjCount != len(projDigests) {
+		return false
+	}
+	for _, pd := range projDigests {
+		prev, existed := st.Projects[pd.id]
+		if !existed || prev.Deleted || prev.Digest != pd.digest {
+			return false
+		}
+	}
+	return true
+}
+
+func (h *Hub) setPortableMetaCacheLocked(st state.PortableMetaState) portableMetaConverted {
+	botMeta := stateMetaToConfigMeta(st)
+	projMeta := stateProjectMetaToConfigMeta(st)
+	h.portableMetaCached = st
+	h.portableBotMetaCached = botMeta
+	h.portableProjMetaCached = projMeta
+	h.portableMetaValid = true
+	h.portableMetaHasBase = true
+	h.portableEntitiesDirty.Store(false)
+	return portableMetaConverted{
+		state:               st,
+		botMeta:             botMeta,
+		projMeta:            projMeta,
+		primaryBotUpdatedAt: strings.TrimSpace(st.PrimaryBotUpdatedAt),
+	}
+}
+
+func (h *Hub) getOrReconcilePortableMetaConverted(bots []config.BotConfig, projects []project.ProjectConfig, hostID string, now time.Time) portableMetaConverted {
 	if h == nil || h.store == nil {
-		return state.PortableMetaState{}
+		return portableMetaConverted{}
 	}
 	if !h.portableEntitiesDirty.Load() {
 		h.portableMetaMu.RLock()
 		if h.portableMetaValid {
-			st := h.portableMetaCached
+			snap := portableMetaConverted{
+				state:               h.portableMetaCached,
+				botMeta:             h.portableBotMetaCached,
+				projMeta:            h.portableProjMetaCached,
+				primaryBotUpdatedAt: strings.TrimSpace(h.portableMetaCached.PrimaryBotUpdatedAt),
+			}
 			h.portableMetaMu.RUnlock()
-			return st
+			return snap
 		}
 		h.portableMetaMu.RUnlock()
 	}
-	st := reconcilePortableMetaInStore(h.store, bots, projects, hostID, now)
-	h.portableMetaMu.Lock()
-	h.portableMetaCached = st
-	h.portableMetaValid = true
-	h.portableEntitiesDirty.Store(false)
-	h.portableMetaMu.Unlock()
-	return st
+
+	h.portableReconcileMu.Lock()
+	if inFlight := h.portableReconcileFlight; inFlight != nil {
+		h.portableReconcileMu.Unlock()
+		<-inFlight.done
+		return inFlight.snap
+	}
+	// Re-check warm cache after acquiring reconcile mutex.
+	if !h.portableEntitiesDirty.Load() {
+		h.portableMetaMu.RLock()
+		if h.portableMetaValid {
+			snap := portableMetaConverted{
+				state:               h.portableMetaCached,
+				botMeta:             h.portableBotMetaCached,
+				projMeta:            h.portableProjMetaCached,
+				primaryBotUpdatedAt: strings.TrimSpace(h.portableMetaCached.PrimaryBotUpdatedAt),
+			}
+			h.portableMetaMu.RUnlock()
+			h.portableReconcileMu.Unlock()
+			return snap
+		}
+		h.portableMetaMu.RUnlock()
+	}
+	call := &portableMetaReconcileFlight{done: make(chan struct{})}
+	h.portableReconcileFlight = call
+	h.portableReconcileMu.Unlock()
+
+	botDigests, projDigests := precomputePortableReconcileDigests(bots, projects)
+
+	// Fast-path: if we already hold a verified in-memory base state and every
+	// active bot/schedule/project digest still matches, skip SQLite completely.
+	h.portableMetaMu.RLock()
+	hasBase := h.portableMetaHasBase
+	baseSt := h.portableMetaCached
+	h.portableMetaMu.RUnlock()
+
+	var snap portableMetaConverted
+	if hasBase && portableMetaMatchesDigests(baseSt, botDigests, projDigests) {
+		h.portableMetaMu.Lock()
+		if h.portableMetaHasBase {
+			h.portableMetaValid = true
+			h.portableEntitiesDirty.Store(false)
+			snap = portableMetaConverted{
+				state:               h.portableMetaCached,
+				botMeta:             h.portableBotMetaCached,
+				projMeta:            h.portableProjMetaCached,
+				primaryBotUpdatedAt: strings.TrimSpace(h.portableMetaCached.PrimaryBotUpdatedAt),
+			}
+			h.portableMetaMu.Unlock()
+		} else {
+			h.portableMetaMu.Unlock()
+			st := reconcilePortableMetaInStoreWithDigests(h.store, botDigests, projDigests, hostID, now)
+			h.portableMetaMu.Lock()
+			snap = h.setPortableMetaCacheLocked(st)
+			h.portableMetaMu.Unlock()
+		}
+	} else {
+		st := reconcilePortableMetaInStoreWithDigests(h.store, botDigests, projDigests, hostID, now)
+		h.portableMetaMu.Lock()
+		snap = h.setPortableMetaCacheLocked(st)
+		h.portableMetaMu.Unlock()
+	}
+
+	call.snap = snap
+	h.portableReconcileMu.Lock()
+	if h.portableReconcileFlight == call {
+		h.portableReconcileFlight = nil
+	}
+	h.portableReconcileMu.Unlock()
+	close(call.done)
+	return snap
+}
+
+func (h *Hub) getOrReconcilePortableMeta(bots []config.BotConfig, projects []project.ProjectConfig, hostID string, now time.Time) state.PortableMetaState {
+	return h.getOrReconcilePortableMetaConverted(bots, projects, hostID, now).state
 }
 func (h *Hub) invalidatePortableMetaCache() {
 	if h == nil {
@@ -496,6 +657,9 @@ func (h *Hub) invalidatePortableMetaCache() {
 	}
 	h.portableMetaMu.Lock()
 	h.portableMetaValid = false
+	h.portableMetaHasBase = false
+	h.portableBotMetaCached = nil
+	h.portableProjMetaCached = nil
 	h.portableEntitiesDirty.Store(true)
 	h.portableMetaMu.Unlock()
 	h.InvalidateAppliedPortableHashes()
@@ -516,9 +680,7 @@ func (h *Hub) SyncPortableMetaSnapshot() {
 	h.lanesMu.RUnlock()
 	st := reconcilePortableMetaInStore(h.store, bots, projects, h.HostID(), time.Now())
 	h.portableMetaMu.Lock()
-	h.portableMetaCached = st
-	h.portableMetaValid = true
-	h.portableEntitiesDirty.Store(false)
+	h.setPortableMetaCacheLocked(st)
 	h.portableMetaMu.Unlock()
 	h.InvalidateAppliedPortableHashes()
 	h.recordPortableEntitiesToEventLog(bots, projects)
@@ -611,8 +773,7 @@ func (h *Hub) syncSingleBotPortableMetaWithNotify(botID string, onCacheReady fun
 	// Update in-memory portableMeta cache first so fast peer push starts immediately.
 	h.portableMetaMu.Lock()
 	applyToMeta(&h.portableMetaCached)
-	h.portableMetaValid = true
-	h.portableEntitiesDirty.Store(false)
+	h.setPortableMetaCacheLocked(h.portableMetaCached)
 	h.portableMetaMu.Unlock()
 	h.InvalidateAppliedPortableHashes()
 
@@ -626,9 +787,7 @@ func (h *Hub) syncSingleBotPortableMetaWithNotify(botID string, onCacheReady fun
 	})
 	if err == nil {
 		h.portableMetaMu.Lock()
-		h.portableMetaCached = st
-		h.portableMetaValid = true
-		h.portableEntitiesDirty.Store(false)
+		h.setPortableMetaCacheLocked(st)
 		h.portableMetaMu.Unlock()
 	}
 	h.recordPortableEntitiesToEventLog([]config.BotConfig{bot}, nil)
@@ -954,10 +1113,10 @@ func (h *Hub) ExportPortableBundle(sourceHost string) config.PortableBundle {
 		primaryBotUpdatedAt string
 	)
 	if h.store != nil {
-		st := h.getOrReconcilePortableMeta(cfgSnap.Bots, cfgSnap.Projects, host, time.Now())
-		botMeta = stateMetaToConfigMeta(st)
-		projectMeta = stateProjectMetaToConfigMeta(st)
-		primaryBotUpdatedAt = strings.TrimSpace(st.PrimaryBotUpdatedAt)
+		conv := h.getOrReconcilePortableMetaConverted(cfgSnap.Bots, cfgSnap.Projects, host, time.Now())
+		botMeta = conv.botMeta
+		projectMeta = conv.projMeta
+		primaryBotUpdatedAt = conv.primaryBotUpdatedAt
 	}
 	return config.ExportPortableWithOptions(cfgSnap, host, config.PortableExportOptions{BotMeta: botMeta, ProjectMeta: projectMeta, PrimaryBotUpdatedAt: primaryBotUpdatedAt})
 }
@@ -1013,8 +1172,8 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		return res, nil, ErrHubClosed
 	}
 	if !settingsOnlyFast && h.store != nil {
-		localState := h.getOrReconcilePortableMeta(h.cfg.Bots, h.cfg.Projects, selfHost, now)
-		if localMeta := stateMetaToConfigMeta(localState); opts.LocalBotMeta == nil {
+		conv := h.getOrReconcilePortableMetaConverted(h.cfg.Bots, h.cfg.Projects, selfHost, now)
+		if localMeta := conv.botMeta; opts.LocalBotMeta == nil {
 			opts.LocalBotMeta = localMeta
 		} else {
 			mergedMeta := make(map[string]config.PortableBotMeta, len(localMeta)+len(opts.LocalBotMeta))
@@ -1026,7 +1185,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 			}
 			opts.LocalBotMeta = mergedMeta
 		}
-		if localProjMeta := stateProjectMetaToConfigMeta(localState); opts.LocalProjectMeta == nil {
+		if localProjMeta := conv.projMeta; opts.LocalProjectMeta == nil {
 			opts.LocalProjectMeta = localProjMeta
 		} else {
 			mergedProjMeta := make(map[string]config.PortableProjectMeta, len(localProjMeta)+len(opts.LocalProjectMeta))
@@ -1039,7 +1198,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 			opts.LocalProjectMeta = mergedProjMeta
 		}
 		if opts.LocalPrimaryBotUpdatedAt == "" {
-			opts.LocalPrimaryBotUpdatedAt = strings.TrimSpace(localState.PrimaryBotUpdatedAt)
+			opts.LocalPrimaryBotUpdatedAt = conv.primaryBotUpdatedAt
 		}
 	}
 	prevPrimary, prevPinned, prevPinnedAt, prevMem, prevMesh := h.cfg.PrimaryBotID, append([]string(nil), h.cfg.PinnedBots...), h.cfg.PinnedBotsUpdatedAt, cloneMemoryConfig(h.cfg.Memory), config.CloneMeshConfig(h.cfg.Mesh)
@@ -1457,9 +1616,7 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 			return nil
 		}); merr == nil {
 			h.portableMetaMu.Lock()
-			h.portableMetaCached = updatedMeta
-			h.portableMetaValid = true
-			h.portableEntitiesDirty.Store(false)
+			h.setPortableMetaCacheLocked(updatedMeta)
 			h.portableMetaMu.Unlock()
 		}
 	}
