@@ -26,7 +26,7 @@ Bot-scoped token (`pbl_s_...`) boundaries:
 
 ## 2. Core MCP Tools & CLI Discovery Map
 
-- **Core MCP (`pebble`, schemas via `tools/list`)**: `send_message`, `message_bot`, `recall_memory`, `read_memory`, `save_memory`, `search_history`, `recall_session`, `compact_context`, `expand_compact`, `list_sessions`, `list_attachments`, `materialize_attachment`, `open_stage`, `send_card`, `desktop_task`, `request_takeover`, `request_secret`, `list_vault_items` (+ `ripple_post`/`ripple_read` in Ripples; full list via `PEBBLE_MCP_TOOLSET=full`).
+- **Core MCP (`pebble`, schemas via `tools/list`)**: `send_message`, `message_bot`, `recall_memory`, `read_memory`, `save_memory`, `search_history`, `recall_session`, `compact_context`, `expand_compact`, `list_sessions`, `list_attachments`, `materialize_attachment`, `open_stage`, `send_card`, `desktop_task`, `request_takeover`, `request_secret`, `list_vault_items`, `wakeup_schedule`, `wakeup_list`, `wakeup_cancel` (+ `ripple_post`/`ripple_read` in Ripples; full list via `PEBBLE_MCP_TOOLSET=full`).
 - **CLI Groups (`pebble <group> --help`)**: `pebble bot`, `pebble stage`, `pebble terminal`, `pebble card`, `pebble secret`, `pebble vault`, `pebble settings`, `pebble session`, `pebble cache`, `pebble routine`, `pebble workload`, `pebble task`, `pebble ripple`, `pebble worktree`, `pebble memory`, `pebble node`, `pebble project`, `pebble browser`, `pebble gui`, `pebble desktop`, `pebble health`, `pebble update`, `pebble mesh`, `pebble ssh`.
 
 ## 3. Configuration & Model-Switch Guardrails

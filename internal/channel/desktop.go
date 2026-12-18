@@ -244,8 +244,10 @@ func (s *HTTPServer) handleDesktopTargets(w http.ResponseWriter, r *http.Request
 		localPower = localSt.PowerState
 	}
 	localPriority := 10
-	if s.hub != nil && s.hub.Config() != nil && s.hub.Config().Sync != nil {
-		localPriority = s.hub.Config().Sync.EffectivePriority()
+	if s.hub != nil {
+		if sc := s.hub.SyncConfigSnapshot(); sc != nil {
+			localPriority = sc.EffectivePriority()
+		}
 	}
 	localVirtualList := make([]map[string]any, 0)
 	if localVirtualSupported {
