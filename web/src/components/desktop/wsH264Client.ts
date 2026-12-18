@@ -14,10 +14,8 @@ import {
   codecByteToName,
   createV2FrameHeader,
   isLocalDesktopTarget,
-  parseDesktopV2CodecConfig,
   parseDesktopV2FrameHot,
   type DesktopActiveCodec,
-  type DesktopV2CodecConfig,
   type LocalTargetContext,
   type V2FrameHeader,
 } from './desktopV2Protocol';
@@ -28,6 +26,13 @@ import {
   type DesktopFrameMetricsPayload,
   type DesktopWorkerToMainMessage,
 } from './desktopVideoWorkerProtocol';
+import {
+  DesktopWorkerPacketScratch,
+  V2WebCodecsDecoder,
+  encodeQoSFeedback,
+  parseVideoErrorFast,
+} from './desktopVideoClientCore';
+import { encodePingControl, parsePongTsFast } from './desktopVideoWorkerCore';
 
 export { extractAvcCodecFromAnnexB };
 
@@ -247,12 +252,12 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
   let failureLatched = false;
   let opened = false;
   let hadFrame = false;
-  let needKeyframe = true;
   let activeEpoch = 0;
   let epochHasFrame = false;
-  let lastCodecConfig: { header: V2FrameHeader; cfg: DesktopV2CodecConfig } | null = null;
+  let lastRawCodecConfig: { header: V2FrameHeader; payload: Uint8Array } | null = null;
   const reusableV2Header: V2FrameHeader = createV2FrameHeader();
-  let activeDecoder: VideoDecoder | null = null;
+  const packetScratch = new DesktopWorkerPacketScratch();
+  let v2Decoder: V2WebCodecsDecoder | null = null;
   let configuring = false;
   let configGen = 0;
   let pendingFrames: PendingBufferedFrame[] = [];
@@ -271,10 +276,6 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
   let activePresetLabel = preset || 'auto';
   let lastActiveDecodeAt = 0;
   let lastDecodeStallLogAt = 0;
-  const submittedAtByTs = new Map<
-    number,
-    { t0: number; idle: boolean; epoch: number; codec: DesktopActiveCodec }
-  >();
   let jpegBusy = false;
   let pendingJpeg: { buf: Uint8Array<ArrayBuffer>; header: V2FrameHeader } | null = null;
   let lastResLabel = '';
@@ -325,15 +326,16 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
     }
   };
   const closeDecoder = () => {
-    const dec = activeDecoder;
-    activeDecoder = null;
-    if (decoderRef.current === dec) {
+    const dec = v2Decoder;
+    v2Decoder = null;
+    if (dec) {
+      const underlying = dec.getDecoder();
+      if (decoderRef.current === underlying) {
+        decoderRef.current = null;
+      }
+      dec.close();
+    } else {
       decoderRef.current = null;
-    }
-    if (dec && dec.state !== 'closed') {
-      try {
-        dec.close();
-      } catch {}
     }
   };
   const dispose = () => {
@@ -344,7 +346,6 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
     pendingFrames = [];
     pendingJpeg = null;
     preInitPackets = [];
-    submittedAtByTs.clear();
     if (workerHost && workerSessionId > 0) {
       workerHost.stopSession(workerSessionId);
       workerSessionId = 0;
@@ -379,20 +380,20 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
       }
     }, FIRST_FRAME_WATCHDOG_MS);
   };
-  const sendJson = (obj: Record<string, unknown>) => {
+  const sendRaw = (payload: string) => {
     if (disposed || ws.readyState !== WebSocket.OPEN) return;
     try {
-      ws.send(JSON.stringify(obj));
+      ws.send(payload);
     } catch {}
   };
   let lastKeyframeRequestAt = 0;
   const requestKeyframe = () => {
-    needKeyframe = true;
     lastKeyframeRequestAt = performance.now();
+    v2Decoder?.markNeedKeyframe();
     if (decodePath === 'worker' && workerHost && workerSessionId > 0) {
       workerHost.post({ type: 'mark_need_keyframe', sessionId: workerSessionId });
     }
-    sendJson({ type: 'keyframe' });
+    sendRaw('{"type":"keyframe"}');
   };
   const requestKeyframeThrottled = () => {
     const now = performance.now();
@@ -447,11 +448,10 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
     }
     const action = onDecoderFailed(attemptId, errMsg);
     if (action === 'request_keyframe' && !disposed && !failureLatched) {
-      needKeyframe = true;
       if (decodePath === 'worker' && workerHost && workerSessionId > 0) {
         workerHost.post({ type: 'reconfigure_v2', sessionId: workerSessionId });
-      } else if (lastCodecConfig) {
-        void configureFromCodecConfig(lastCodecConfig.header, lastCodecConfig.cfg);
+      } else if (lastRawCodecConfig) {
+        void configureFromCodecConfig(lastRawCodecConfig.header, lastRawCodecConfig.payload);
       }
       requestKeyframe();
     } else if (!disposed && !failureLatched) {
@@ -460,116 +460,22 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
     }
   };
 
-  const submitFrameToDecoder = (header: V2FrameHeader, payload: Uint8Array) => {
-    if (disposed || failureLatched) return;
-    const dec = activeDecoder;
-    if (!dec || dec.state !== 'configured') return;
-    const isKey = (header.flags & DesktopV2Flag.Key) !== 0;
-    const isIdle = (header.flags & DesktopV2Flag.IdleHeartbeat) !== 0;
-    if (needKeyframe && !isKey) {
-      requestKeyframeThrottled();
-      return;
-    }
-    if (!isKey && dec.decodeQueueSize > 3) {
-      droppedFramesWindow += 1;
-      requestKeyframe();
-      return;
-    }
-    needKeyframe = false;
-    if (isKey) lastKeyframeRequestAt = 0;
-    const ts = header.ptsUs;
-    lastFrameCodec = codecByteToName(header.codec) || lastFrameCodec;
-    if (submittedAtByTs.size > 32) {
-      const oldest = submittedAtByTs.keys().next().value;
-      if (oldest !== undefined) submittedAtByTs.delete(oldest);
-    }
-    submittedAtByTs.set(ts, {
-      t0: performance.now(),
-      idle: isIdle,
-      epoch: header.streamEpoch,
-      codec: lastFrameCodec,
-    });
-    try {
-      dec.decode(
-        new EncodedVideoChunk({
-          type: isKey ? 'key' : 'delta',
-          timestamp: ts,
-          data: payload,
-        })
-      );
-    } catch (err) {
-      submittedAtByTs.delete(ts);
-      handleDecodeFailure(err instanceof Error ? err.message : 'decode threw');
-    }
-  };
-
-  const configureFromCodecConfig = async (header: V2FrameHeader, cfg: DesktopV2CodecConfig) => {
-    if (disposed || failureLatched) return;
-    if (typeof VideoDecoder === 'undefined') {
-      latchAndCall(() => onDecoderFailed(attemptId, 'WebCodecs VideoDecoder unavailable'));
-      return;
-    }
-    const myGen = ++configGen;
-    configuring = true;
-    closeDecoder();
-    const baseCfg: VideoDecoderConfig = {
-      codec: cfg.codecStr,
-      optimizeForLatency: true,
-      ...(header.width > 0 ? { codedWidth: header.width } : {}),
-      ...(header.height > 0 ? { codedHeight: header.height } : {}),
-      ...(cfg.avcCOrHvcC ? { description: new Uint8Array(cfg.avcCOrHvcC) } : {}),
-    };
-    let chosenCfg: VideoDecoderConfig | null = null;
-    const cachedAccel = cachedDecoderAccelByCodec.get(cfg.codecStr);
-    if (cachedAccel) {
-      chosenCfg = { ...baseCfg, hardwareAcceleration: cachedAccel };
-    } else {
-      try {
-        const hw = await VideoDecoder.isConfigSupported({
-          ...baseCfg,
-          hardwareAcceleration: 'prefer-hardware',
-        });
-        if (hw?.supported) {
-          chosenCfg = { ...baseCfg, hardwareAcceleration: 'prefer-hardware' };
-          cachedDecoderAccelByCodec.set(cfg.codecStr, 'prefer-hardware');
-        }
-      } catch {}
-      if (!chosenCfg && !disposed && myGen === configGen) {
-        try {
-          const sw = await VideoDecoder.isConfigSupported({
-            ...baseCfg,
-            hardwareAcceleration: 'no-preference',
-          });
-          if (sw?.supported) {
-            chosenCfg = { ...baseCfg, hardwareAcceleration: 'no-preference' };
-            cachedDecoderAccelByCodec.set(cfg.codecStr, 'no-preference');
-          }
-        } catch {}
-      }
-    }
-    if (disposed || failureLatched || myGen !== configGen) return;
-    if (!chosenCfg) {
-      configuring = false;
-      pendingFrames = [];
-      handleDecodeFailure(`Unsupported VideoDecoder config: ${cfg.codecStr}`);
-      return;
-    }
-    const dec = new VideoDecoder({
-      output: (vf) => {
-        if (disposed || activeDecoder !== dec) {
+  const ensureV2Decoder = (): V2WebCodecsDecoder => {
+    if (v2Decoder) return v2Decoder;
+    v2Decoder = new V2WebCodecsDecoder({
+      onFrame: (vf, meta) => {
+        if (disposed || failureLatched) {
           vf.close();
           return;
         }
-        const meta = submittedAtByTs.get(vf.timestamp);
-        if (meta) {
-          submittedAtByTs.delete(vf.timestamp);
-          decodeMsSum += Math.max(0, performance.now() - meta.t0);
+        if (meta.decodeMs >= 0) {
+          decodeMsSum += meta.decodeMs;
           decodeMsCount += 1;
         }
         const canvas = canvasRef.current;
         if (canvas) {
-          const dw = vf.displayWidth || header.width;
-          const dh = vf.displayHeight || header.height;
+          const dw = vf.displayWidth || lastRawCodecConfig?.header.width || 0;
+          const dh = vf.displayHeight || lastRawCodecConfig?.header.height || 0;
           if (dw > 0 && dh > 0 && (canvas.width !== dw || canvas.height !== dh)) {
             canvas.width = dw;
             canvas.height = dh;
@@ -578,44 +484,51 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
           ctx?.drawImage(vf, 0, 0, canvas.width, canvas.height);
         }
         vf.close();
-        if (!meta?.idle) {
+        if (!meta.isIdle) {
           activeFrameCount += 1;
         }
         hadFrame = true;
         epochHasFrame = true;
         clearTimer(firstFrameTimer);
         firstFrameTimer = null;
-        reportFirstFramePerf(meta?.codec || lastFrameCodec);
-        onFrameRendered(attemptId, meta?.codec || lastFrameCodec, meta?.epoch || activeEpoch);
+        const renderedCodec = meta.codec || lastFrameCodec;
+        reportFirstFramePerf(renderedCodec);
+        onFrameRendered(attemptId, renderedCodec, meta.streamEpoch || activeEpoch);
       },
-      error: (err) => {
-        if (disposed || activeDecoder !== dec) return;
-        cachedDecoderAccelByCodec.delete(cfg.codecStr);
-        handleDecodeFailure(err instanceof Error ? err.message : 'VideoDecoder error');
+      onError: (reason) => {
+        handleDecodeFailure(reason);
+      },
+      onKeyframeNeeded: () => {
+        droppedFramesWindow += 1;
+        requestKeyframe();
       },
     });
-    try {
-      dec.configure(chosenCfg);
-    } catch (err) {
-      cachedDecoderAccelByCodec.delete(cfg.codecStr);
-      try {
-        if (dec.state !== 'closed') dec.close();
-      } catch {}
-      configuring = false;
-      pendingFrames = [];
-      handleDecodeFailure(err instanceof Error ? err.message : 'VideoDecoder configure failed');
+    return v2Decoder;
+  };
+
+  const configureFromCodecConfig = async (header: V2FrameHeader, payload: Uint8Array) => {
+    if (disposed || failureLatched) return;
+    if (typeof VideoDecoder === 'undefined') {
+      latchAndCall(() => onDecoderFailed(attemptId, 'WebCodecs VideoDecoder unavailable'));
       return;
     }
-    activeDecoder = dec;
-    decoderRef.current = dec;
+    const myGen = ++configGen;
+    configuring = true;
+    const dec = ensureV2Decoder();
+    const ok = await dec.configure(header, payload);
+    if (disposed || failureLatched || myGen !== configGen || v2Decoder !== dec) return;
     configuring = false;
-    needKeyframe = true;
+    if (!ok) {
+      pendingFrames = [];
+      return;
+    }
+    decoderRef.current = dec.getDecoder();
     const queued = pendingFrames;
     pendingFrames = [];
     for (const item of queued) {
-      if (disposed || failureLatched || activeDecoder !== dec) break;
+      if (disposed || failureLatched || v2Decoder !== dec) break;
       if (item.header.streamEpoch === activeEpoch) {
-        submitFrameToDecoder(item.header, item.payload);
+        dec.decode(item.header, item.payload);
       }
     }
   };
@@ -683,27 +596,23 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
     const header = reusableV2Header;
     updateFrameMetrics(header);
     if (header.msgType === DesktopV2MsgType.CodecConfig) {
-      let cfg: DesktopV2CodecConfig;
-      try {
-        cfg = parseDesktopV2CodecConfig(payload);
-      } catch (err) {
-        latchAndCall(() =>
-          onError(attemptId, 'decoder_failed', err instanceof Error ? err.message : 'invalid CodecConfig', true)
-        );
-        return;
-      }
-      const headerSnapshot: V2FrameHeader = { ...header };
-      if (headerSnapshot.streamEpoch > activeEpoch) {
-        activeEpoch = headerSnapshot.streamEpoch;
+      if (header.streamEpoch > activeEpoch) {
+        activeEpoch = header.streamEpoch;
         epochHasFrame = false;
         armFirstFrameWatchdog();
       } else {
-        activeEpoch = headerSnapshot.streamEpoch;
+        activeEpoch = header.streamEpoch;
       }
-      lastFrameCodec = codecByteToName(headerSnapshot.codec) || lastFrameCodec;
-      lastCodecConfig = { header: headerSnapshot, cfg };
+      lastFrameCodec = codecByteToName(header.codec) || lastFrameCodec;
+      // Zero-alloc synchronous fast path when periodic CodecConfig matches active decoder.
+      if (!configuring && v2Decoder?.matchesActiveConfig(header, payload)) {
+        return;
+      }
+      const headerSnapshot: V2FrameHeader = { ...header };
+      const payloadCopy = payload.slice();
+      lastRawCodecConfig = { header: headerSnapshot, payload: payloadCopy };
       pendingFrames = [];
-      void configureFromCodecConfig(headerSnapshot, cfg);
+      void configureFromCodecConfig(headerSnapshot, payloadCopy);
       return;
     }
     if (header.msgType === DesktopV2MsgType.VideoFrame) {
@@ -721,11 +630,15 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
         }
         return;
       }
-      if (!activeDecoder || activeDecoder.state !== 'configured') {
-        requestKeyframe();
+      if (!v2Decoder || !v2Decoder.isConfigured()) {
+        requestKeyframeThrottled();
         return;
       }
-      submitFrameToDecoder(header, payload);
+      if ((header.flags & DesktopV2Flag.Key) !== 0) {
+        lastKeyframeRequestAt = 0;
+      }
+      lastFrameCodec = codecByteToName(header.codec) || lastFrameCodec;
+      v2Decoder.decode(header, payload);
       return;
     }
     if (header.msgType === DesktopV2MsgType.StillJPEG) {
@@ -770,8 +683,7 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
         break;
       case 'request_keyframe':
         if (msg.dropped) droppedFramesWindow += 1;
-        needKeyframe = true;
-        sendJson({ type: 'keyframe' });
+        sendRaw('{"type":"keyframe"}');
         break;
       case 'decoder_failed':
         handleDecodeFailure(msg.error);
@@ -820,7 +732,7 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
       preInitPackets = [];
       for (const buf of queued) {
         if (disposed || failureLatched || decodePath !== 'worker') break;
-        host.post({ type: 'v2_packet', sessionId: workerSessionId, buf }, [buf]);
+        packetScratch.postV2Packet(host, workerSessionId, buf);
       }
     });
   }
@@ -843,7 +755,7 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
     connectTimer = null;
     onOpen(attemptId);
     armFirstFrameWatchdog();
-    sendJson({ type: 'ping', ts: Date.now() });
+    sendRaw(encodePingControl(Date.now()));
     pingTimer = window.setInterval(() => {
       if (disposed || failureLatched || ws.readyState !== WebSocket.OPEN) return;
       const now = Date.now();
@@ -851,7 +763,7 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
         latchAndCall(() => onPongTimeout(attemptId));
         return;
       }
-      sendJson({ type: 'ping', ts: now });
+      sendRaw(encodePingControl(now));
     }, Math.min(PING_INTERVAL_MS, 2000));
     statsTimer = window.setInterval(() => {
       if (disposed || failureLatched || document.hidden) return;
@@ -864,7 +776,7 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
       const avgDecodeMs = decodeMsCount > 0 ? Math.round((decodeMsSum / decodeMsCount) * 10) / 10 : 0;
       decodeMsSum = 0;
       decodeMsCount = 0;
-      const qDepth = decodePath === 'worker' ? workerQueueDepth : (activeDecoder?.decodeQueueSize ?? 0);
+      const qDepth = decodePath === 'worker' ? workerQueueDepth : (v2Decoder?.getQueueSize() ?? 0);
       const nowPerf = performance.now();
       if (decodedFps > 0) {
         lastActiveDecodeAt = nowPerf;
@@ -885,14 +797,7 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
       setFps((prev) => (prev === decodedFps ? prev : decodedFps));
       setLiveBitrateKbps?.(measuredBitrateKbps);
       if (hadFrame && ws.readyState === WebSocket.OPEN) {
-        sendJson({
-          type: 'qos_feedback',
-          rttMs: lastRttMs,
-          decodeMs: avgDecodeMs,
-          decodedFps,
-          droppedFrames: dropped,
-          queueDepth: qDepth,
-        });
+        sendRaw(encodeQoSFeedback(lastRttMs, avgDecodeMs, decodedFps, dropped, qDepth));
       }
     }, 1000);
   };
@@ -901,6 +806,26 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
     if (disposed || failureLatched) return;
     lastPongAt = Date.now();
     if (typeof ev.data === 'string') {
+      const pongTs = parsePongTsFast(ev.data);
+      if (pongTs !== null) {
+        if (pongTs > 0) {
+          lastRttMs = Math.max(0, Date.now() - pongTs);
+          setRtt(lastRttMs);
+        }
+        return;
+      }
+      if (!ev.data.includes('"code"') && !ev.data.includes('"retryable"')) {
+        const fastErr = parseVideoErrorFast(ev.data);
+        if (fastErr !== null) {
+          diagLogger.log('error', 'desktop', 'video server error', {
+            target,
+            code: '',
+            error: fastErr,
+          });
+          latchAndCall(() => onError(attemptId, 'stream_timeout', fastErr, true));
+          return;
+        }
+      }
       try {
         const msg = JSON.parse(ev.data) as {
           type?: string;
@@ -977,7 +902,7 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
     bytesInWindow += ev.data.byteLength;
     if (document.hidden) return;
     if (decodePath === 'worker' && workerHost && workerSessionId > 0) {
-      workerHost.post({ type: 'v2_packet', sessionId: workerSessionId, buf: ev.data }, [ev.data]);
+      packetScratch.postV2Packet(workerHost, workerSessionId, ev.data);
       return;
     }
     if (decodePath === 'probing') {
@@ -1000,8 +925,8 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
     ws,
     close: dispose,
     requestKeyframe,
-    sendPause: () => sendJson({ type: 'pause' }),
-    sendResume: () => sendJson({ type: 'resume' }),
+    sendPause: () => sendRaw('{"type":"pause"}'),
+    sendResume: () => sendRaw('{"type":"resume"}'),
   };
 }
 
@@ -1084,6 +1009,7 @@ export function connectDesktopV1VideoWs(opts: DesktopV1VideoWsOpts): DesktopVide
   let workerSessionId = 0;
   let preInitMeta: { width: number; height: number; fps: number; codec: 'hevc' | 'h264' } | null = null;
   let preInitPackets: ArrayBuffer[] = [];
+  const v1PacketScratch = new DesktopWorkerPacketScratch();
 
   let connectTimer: number | null = null;
   let firstFrameTimer: number | null = null;
@@ -1148,8 +1074,8 @@ export function connectDesktopV1VideoWs(opts: DesktopV1VideoWsOpts): DesktopVide
     }
     if (!disposed && ws.readyState === WebSocket.OPEN) {
       try {
-        ws.send(JSON.stringify({ type: 'keyframe' }));
-        if (congested) ws.send(JSON.stringify({ type: 'congestion' }));
+        ws.send('{"type":"keyframe"}');
+        if (congested) ws.send('{"type":"congestion"}');
       } catch {}
     }
   };
@@ -1390,7 +1316,7 @@ export function connectDesktopV1VideoWs(opts: DesktopV1VideoWsOpts): DesktopVide
       preInitPackets = [];
       for (const buf of queued) {
         if (disposed || failureLatched || decodePath !== 'worker') break;
-        host.post({ type: 'v1_packet', sessionId: workerSessionId, buf }, [buf]);
+        v1PacketScratch.postV1Packet(host, workerSessionId, buf);
       }
     });
   }
@@ -1521,7 +1447,7 @@ export function connectDesktopV1VideoWs(opts: DesktopV1VideoWsOpts): DesktopVide
     if (!(ev.data instanceof ArrayBuffer) || document.hidden) return;
     bytesInWindow += ev.data.byteLength;
     if (decodePath === 'worker' && workerHost && workerSessionId > 0) {
-      workerHost.post({ type: 'v1_packet', sessionId: workerSessionId, buf: ev.data }, [ev.data]);
+      v1PacketScratch.postV1Packet(workerHost, workerSessionId, ev.data);
       return;
     }
     if (decodePath === 'probing') {

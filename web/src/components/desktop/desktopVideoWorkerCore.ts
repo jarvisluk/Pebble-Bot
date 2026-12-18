@@ -201,6 +201,173 @@ export function encodeTextControl(id: number, type: string, text: string): strin
   return `{"id":${id},"type":${escapeJsonStringFast(type)},"text":${escapeJsonStringFast(text)}}`;
 }
 
+/**
+ * Fast-path JSON encoder for WebSocket heartbeat `ping` control/video messages.
+ */
+export function encodePingControl(ts: number): string {
+  return `{"type":"ping","ts":${ts}}`;
+}
+
+/**
+ * Shape of a wrapped Desktop V2 control input event (`{"type":"input","id":...,"event":{...}}`).
+ */
+export interface WrappedDesktopInputEventLike {
+  kind: string;
+  nx?: number;
+  ny?: number;
+  x?: number;
+  y?: number;
+  button?: string;
+  clickCount?: number;
+  dx?: number;
+  dy?: number;
+  relative?: boolean;
+  gesture?: string;
+  scale?: number;
+  pressure?: number;
+  tiltX?: number;
+  tiltY?: number;
+  pointerType?: string;
+  key?: string;
+  code?: string;
+  shift?: boolean;
+  ctrl?: boolean;
+  alt?: boolean;
+  meta?: boolean;
+  repeat?: boolean;
+  text?: string;
+  windowId?: string;
+  app?: string;
+}
+
+function encodeJsonNumberFast(n: number): string {
+  return Number.isFinite(n) ? `${n}` : 'null';
+}
+
+/**
+ * Zero-allocation fast-path JSON encoder for wrapped `mouse_move` input events
+ * (`{"type":"input","id":...,"event":{"kind":"move","nx":...,"ny":...}}`).
+ */
+export function encodeWrappedMouseMoveControl(
+  id: number,
+  nx: number,
+  ny: number,
+  pointerType?: string
+): string {
+  if (pointerType !== undefined) {
+    return `{"type":"input","id":${id},"event":{"kind":"move","nx":${encodeJsonNumberFast(nx)},"ny":${encodeJsonNumberFast(ny)},"pointerType":${escapeJsonStringFast(pointerType)}}}`;
+  }
+  return `{"type":"input","id":${id},"event":{"kind":"move","nx":${encodeJsonNumberFast(nx)},"ny":${encodeJsonNumberFast(ny)}}}`;
+}
+
+/**
+ * Zero-allocation fast-path JSON encoder for wrapped relative pointer move input events
+ * (`{"type":"input","id":...,"event":{"kind":"move","relative":true,"dx":...,"dy":...}}`).
+ */
+export function encodeWrappedRelativeMoveControl(
+  id: number,
+  dx: number,
+  dy: number,
+  pointerType?: string
+): string {
+  if (pointerType !== undefined) {
+    return `{"type":"input","id":${id},"event":{"kind":"move","dx":${encodeJsonNumberFast(dx)},"dy":${encodeJsonNumberFast(dy)},"relative":true,"pointerType":${escapeJsonStringFast(pointerType)}}}`;
+  }
+  return `{"type":"input","id":${id},"event":{"kind":"move","dx":${encodeJsonNumberFast(dx)},"dy":${encodeJsonNumberFast(dy)},"relative":true}}`;
+}
+
+/**
+ * Zero-allocation fast-path JSON encoder for wrapped `wheel` input events
+ * (`{"type":"input","id":...,"event":{"kind":"wheel",...}}`).
+ */
+export function encodeWrappedMouseWheelControl(
+  id: number,
+  dx: number,
+  dy: number,
+  nx?: number,
+  ny?: number
+): string {
+  if (nx !== undefined && ny !== undefined) {
+    return `{"type":"input","id":${id},"event":{"kind":"wheel","nx":${encodeJsonNumberFast(nx)},"ny":${encodeJsonNumberFast(ny)},"dx":${encodeJsonNumberFast(dx)},"dy":${encodeJsonNumberFast(dy)}}}`;
+  }
+  return `{"type":"input","id":${id},"event":{"kind":"wheel","dx":${encodeJsonNumberFast(dx)},"dy":${encodeJsonNumberFast(dy)}}}`;
+}
+
+/**
+ * Zero-allocation fast-path JSON encoder for wrapped pointer button input events
+ * (`down`, `up`, `click`, `double_click`, `right_click`).
+ */
+export function encodeWrappedMouseButtonControl(
+  id: number,
+  kind: 'down' | 'up' | 'click' | 'double_click' | 'right_click',
+  nx: number,
+  ny: number,
+  button?: string
+): string {
+  if (button !== undefined) {
+    return `{"type":"input","id":${id},"event":{"kind":"${kind}","nx":${encodeJsonNumberFast(nx)},"ny":${encodeJsonNumberFast(ny)},"button":${escapeJsonStringFast(button)}}}`;
+  }
+  return `{"type":"input","id":${id},"event":{"kind":"${kind}","nx":${encodeJsonNumberFast(nx)},"ny":${encodeJsonNumberFast(ny)}}}`;
+}
+
+/**
+ * Zero-allocation fast-path JSON encoder for wrapped keyboard input events
+ * (`keydown`, `keyup`, `key`).
+ */
+export function encodeWrappedKeyControl(
+  id: number,
+  kind: 'keydown' | 'keyup' | 'key',
+  key: string,
+  code: string,
+  shift = false,
+  ctrl = false,
+  alt = false,
+  meta = false,
+  repeat = false
+): string {
+  let out = `{"type":"input","id":${id},"event":{"kind":"${kind}","key":${escapeJsonStringFast(key)},"code":${escapeJsonStringFast(code)},"shift":${shift},"ctrl":${ctrl},"alt":${alt},"meta":${meta}`;
+  if (repeat) out += ',"repeat":true';
+  return out + '}}';
+}
+
+/**
+ * Fast-path JSON encoder for any wrapped Desktop V2 control input envelope
+ * (`{"type":"input","id":...,"event":{...}}`), avoiding `JSON.stringify` reflection
+ * and intermediate envelope object allocation on 60-120Hz mouse/wheel/key hot paths.
+ */
+export function encodeWrappedInputEventControl(
+  id: number,
+  event: WrappedDesktopInputEventLike
+): string {
+  let out = `{"type":"input","id":${id},"event":{"kind":${escapeJsonStringFast(event.kind)}`;
+  if (event.nx !== undefined) out += `,"nx":${encodeJsonNumberFast(event.nx)}`;
+  if (event.ny !== undefined) out += `,"ny":${encodeJsonNumberFast(event.ny)}`;
+  if (event.x !== undefined) out += `,"x":${encodeJsonNumberFast(event.x)}`;
+  if (event.y !== undefined) out += `,"y":${encodeJsonNumberFast(event.y)}`;
+  if (event.button !== undefined) out += `,"button":${escapeJsonStringFast(event.button)}`;
+  if (event.clickCount !== undefined) out += `,"clickCount":${encodeJsonNumberFast(event.clickCount)}`;
+  if (event.dx !== undefined) out += `,"dx":${encodeJsonNumberFast(event.dx)}`;
+  if (event.dy !== undefined) out += `,"dy":${encodeJsonNumberFast(event.dy)}`;
+  if (event.relative !== undefined) out += `,"relative":${event.relative}`;
+  if (event.gesture !== undefined) out += `,"gesture":${escapeJsonStringFast(event.gesture)}`;
+  if (event.scale !== undefined) out += `,"scale":${encodeJsonNumberFast(event.scale)}`;
+  if (event.pressure !== undefined) out += `,"pressure":${encodeJsonNumberFast(event.pressure)}`;
+  if (event.tiltX !== undefined) out += `,"tiltX":${encodeJsonNumberFast(event.tiltX)}`;
+  if (event.tiltY !== undefined) out += `,"tiltY":${encodeJsonNumberFast(event.tiltY)}`;
+  if (event.pointerType !== undefined) out += `,"pointerType":${escapeJsonStringFast(event.pointerType)}`;
+  if (event.key !== undefined) out += `,"key":${escapeJsonStringFast(event.key)}`;
+  if (event.code !== undefined) out += `,"code":${escapeJsonStringFast(event.code)}`;
+  if (event.shift !== undefined) out += `,"shift":${event.shift}`;
+  if (event.ctrl !== undefined) out += `,"ctrl":${event.ctrl}`;
+  if (event.alt !== undefined) out += `,"alt":${event.alt}`;
+  if (event.meta !== undefined) out += `,"meta":${event.meta}`;
+  if (event.repeat !== undefined) out += `,"repeat":${event.repeat}`;
+  if (event.text !== undefined) out += `,"text":${escapeJsonStringFast(event.text)}`;
+  if (event.windowId !== undefined) out += `,"windowId":${escapeJsonStringFast(event.windowId)}`;
+  if (event.app !== undefined) out += `,"app":${escapeJsonStringFast(event.app)}`;
+  return out + '}}';
+}
+
 function parseJsonUintFieldFast(raw: string, needle: string): number | undefined {
   const idx = raw.indexOf(needle);
   if (idx < 0) return undefined;
@@ -226,6 +393,19 @@ function parseJsonUintFieldFast(raw: string, needle: string): number | undefined
     pos++;
   }
   return val;
+}
+
+/**
+ * Zero-allocation fast-path parser for `{"type":"pong","ts":...}` heartbeat frames,
+ * returning the numeric timestamp (or 0 if no numeric `ts`) or null for non-pong payloads.
+ */
+export function parsePongTsFast(raw: string): number | null {
+  if (!raw.includes('"pong"')) return null;
+  if (raw.indexOf('"type":"pong"') === -1 && raw.indexOf('"type": "pong"') === -1) {
+    return null;
+  }
+  const ts = parseJsonUintFieldFast(raw, '"ts":');
+  return ts !== undefined ? ts : 0;
 }
 
 /**
@@ -430,8 +610,10 @@ export interface DesktopWorkerScope {
 }
 
 export interface DesktopVideoWorkerHandlerOptions {
-  /** Minimum interval between automatic keyframe requests (ms). Default: 1500. */
+  /** Minimum interval between automatic keyframe requests (ms). Default: 150. */
   keyframeRequestThrottleMs?: number;
+  /** Maximum bounded backoff interval (ms) after 3+ consecutive PLIs fail to yield an IDR within 500ms. Default: 1500. */
+  keyframeRequestMaxBackoffMs?: number;
   /** Maximum VideoDecoder decodeQueueSize before dropping delta frames for IDR catch-up. Default: 3. */
   maxDecodeQueueDepth?: number;
   /** Sliding time window (ms) for computing decodedFps. Default: 1000. */
@@ -489,7 +671,11 @@ export function createDesktopVideoWorkerHandler(
   scope: DesktopWorkerScope,
   options?: DesktopVideoWorkerHandlerOptions
 ): DesktopVideoWorkerController {
-  const keyframeThrottleMs = options?.keyframeRequestThrottleMs ?? 1500;
+  const keyframeThrottleMs = options?.keyframeRequestThrottleMs ?? 150;
+  const keyframeMaxBackoffMs = Math.max(
+    keyframeThrottleMs,
+    options?.keyframeRequestMaxBackoffMs ?? 1500
+  );
   const maxDecodeQueueDepth = options?.maxDecodeQueueDepth ?? 3;
   const statsWindowMs = Math.max(100, options?.statsWindowMs ?? 1000);
   const nowFn = options?.now ?? (() => performance.now());
@@ -502,6 +688,8 @@ export function createDesktopVideoWorkerHandler(
   let activeEpoch = 0;
   let needKeyframe = true;
   let lastKeyframeRequestAt = 0;
+  let consecutivePLIsWithoutIDR = 0;
+  let firstPLIAt = 0;
   let configuring = false;
   let configGen = 0;
   let activeDecoder: VideoDecoder | null = null;
@@ -641,6 +829,8 @@ export function createDesktopVideoWorkerHandler(
     activeEpoch = 0;
     needKeyframe = true;
     lastKeyframeRequestAt = 0;
+    consecutivePLIsWithoutIDR = 0;
+    firstPLIAt = 0;
     lastCodecConfig = null;
     pendingFrames = [];
     jpegBusy = false;
@@ -721,15 +911,42 @@ export function createDesktopVideoWorkerHandler(
     post({ type: 'frame_metrics', sessionId, metrics });
   }
 
+  function resetPLIBackoff(): void {
+    lastKeyframeRequestAt = 0;
+    consecutivePLIsWithoutIDR = 0;
+    firstPLIAt = 0;
+  }
+
+  function recordPLISent(now: number): void {
+    if (consecutivePLIsWithoutIDR === 0) {
+      firstPLIAt = now;
+    }
+    consecutivePLIsWithoutIDR += 1;
+    lastKeyframeRequestAt = now;
+  }
+
+  function computeEffectivePLIThrottle(now: number): number {
+    if (
+      consecutivePLIsWithoutIDR >= 3 &&
+      firstPLIAt > 0 &&
+      now - firstPLIAt >= 500
+    ) {
+      const shift = Math.min(4, consecutivePLIsWithoutIDR - 2);
+      return Math.min(keyframeMaxBackoffMs, keyframeThrottleMs * (1 << shift));
+    }
+    return keyframeThrottleMs;
+  }
+
   function requestKeyframeThrottled(
     sessionId: number,
     extra?: { dropped?: boolean; congested?: boolean }
   ): void {
     const now = nowFn();
-    if (lastKeyframeRequestAt > 0 && now - lastKeyframeRequestAt < keyframeThrottleMs) {
+    const effectiveThrottle = computeEffectivePLIThrottle(now);
+    if (lastKeyframeRequestAt > 0 && now - lastKeyframeRequestAt < effectiveThrottle) {
       return;
     }
-    lastKeyframeRequestAt = now;
+    recordPLISent(now);
     post({
       type: 'request_keyframe',
       sessionId,
@@ -761,7 +978,7 @@ export function createDesktopVideoWorkerHandler(
     if (!isKey && dec.decodeQueueSize > maxDecodeQueueDepth) {
       droppedFrames += 1;
       needKeyframe = true;
-      lastKeyframeRequestAt = nowFn();
+      recordPLISent(nowFn());
       post({
         type: 'request_keyframe',
         sessionId,
@@ -773,7 +990,7 @@ export function createDesktopVideoWorkerHandler(
     }
 
     needKeyframe = false;
-    if (isKey) lastKeyframeRequestAt = 0;
+    if (isKey) resetPLIBackoff();
     const ts = header.ptsUs;
     lastFrameCodec = codecByteToName(header.codec) || lastFrameCodec;
     const subSlot = recordSubmittedFrame(
@@ -1267,7 +1484,7 @@ export function createDesktopVideoWorkerHandler(
     if (!isKey && dec.decodeQueueSize > maxDecodeQueueDepth) {
       droppedFrames += 1;
       needKeyframe = true;
-      lastKeyframeRequestAt = nowFn();
+      recordPLISent(nowFn());
       post({
         type: 'request_keyframe',
         sessionId,
@@ -1278,7 +1495,7 @@ export function createDesktopVideoWorkerHandler(
       return;
     }
     needKeyframe = false;
-    if (isKey) lastKeyframeRequestAt = 0;
+    if (isKey) resetPLIBackoff();
     v1TsCounter += Math.round(1_000_000 / Math.max(1, v1StreamFps));
     try {
       dec.decode(

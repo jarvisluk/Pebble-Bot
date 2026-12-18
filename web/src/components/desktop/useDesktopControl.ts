@@ -8,9 +8,6 @@ import {
   RECONNECT_BACKOFF_MS,
   STREAMING_RESET_BACKOFF_MS,
   WS_CONNECT_TIMEOUT_MS,
-  buildRefreshStreamControlMsg,
-  buildReleaseAllControlMsg,
-  buildTypeTextControlMsg,
   computeReconnectDelayMs,
   mapRemoteCursorShapeToCss,
   type DesktopClipboardPayload,
@@ -20,6 +17,14 @@ import {
   type DesktopPermissionsState,
   type DesktopV2InputEvent,
 } from './desktopV2Protocol';
+import {
+  encodePingControl,
+  encodeSimpleControl,
+  encodeTextControl,
+  encodeWrappedInputEventControl,
+  parseInputAckIdFast,
+  parsePongTsFast,
+} from './desktopVideoWorkerCore';
 
 export interface DesktopControlInputError {
   code: string;
@@ -211,7 +216,7 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     if (ws.bufferedAmount > 65536) return;
     try {
-      ws.send(JSON.stringify({ type: 'input', id: 0, event: ev }));
+      ws.send(encodeWrappedInputEventControl(0, ev));
     } catch {}
   }, []);
 
@@ -261,7 +266,7 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
       }
       pendingInputSentAtRef.current.set(id, { sentAt: performance.now(), kind: event.kind });
       try {
-        ws.send(JSON.stringify({ type: 'input', id, event }));
+        ws.send(encodeWrappedInputEventControl(id, event));
         return true;
       } catch {
         pendingInputSentAtRef.current.delete(id);
@@ -276,7 +281,7 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
     if (!ws || ws.readyState !== WebSocket.OPEN || !text) return false;
     const id = nextInputIdRef.current++;
     try {
-      ws.send(JSON.stringify(buildTypeTextControlMsg(id, text)));
+      ws.send(encodeTextControl(id, 'type_text', text));
       return true;
     } catch {
       return false;
@@ -289,7 +294,7 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
     const id = nextInputIdRef.current++;
     try {
-      ws.send(JSON.stringify(buildReleaseAllControlMsg(id)));
+      ws.send(encodeSimpleControl(id, 'release_all'));
       return true;
     } catch {
       return false;
@@ -301,7 +306,7 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
     const id = nextInputIdRef.current++;
     try {
-      ws.send(JSON.stringify(buildRefreshStreamControlMsg(id)));
+      ws.send(encodeSimpleControl(id, 'refresh_stream'));
       return true;
     } catch {
       return false;
@@ -313,7 +318,7 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
     try {
-      ws.send(JSON.stringify({ type: 'blur' }));
+      ws.send('{"type":"blur"}');
       return true;
     } catch {
       return false;
@@ -325,7 +330,7 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
     const id = nextInputIdRef.current++;
     try {
-      ws.send(JSON.stringify({ type: 'clipboard_get', id }));
+      ws.send(encodeSimpleControl(id, 'clipboard_get'));
       return true;
     } catch {
       return false;
@@ -336,17 +341,22 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
     const id = nextInputIdRef.current++;
-    const body =
-      typeof payload === 'string'
-        ? { type: 'clipboard_set', id, text: payload }
-        : {
-            type: 'clipboard_set',
-            id,
-            ...(payload.text !== undefined ? { text: payload.text } : {}),
-            ...(payload.mime ? { mime: payload.mime } : {}),
-            ...(payload.imageBase64 ? { imageBase64: payload.imageBase64 } : {}),
-            ...(payload.auto !== undefined ? { auto: payload.auto } : {}),
-          };
+    if (typeof payload === 'string') {
+      try {
+        ws.send(encodeTextControl(id, 'clipboard_set', payload));
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    const body = {
+      type: 'clipboard_set',
+      id,
+      ...(payload.text !== undefined ? { text: payload.text } : {}),
+      ...(payload.mime ? { mime: payload.mime } : {}),
+      ...(payload.imageBase64 ? { imageBase64: payload.imageBase64 } : {}),
+      ...(payload.auto !== undefined ? { auto: payload.auto } : {}),
+    };
     try {
       ws.send(JSON.stringify(body));
       return true;
@@ -415,7 +425,7 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
     if (!ws || ws.readyState !== WebSocket.OPEN) return false;
     const id = nextInputIdRef.current++;
     try {
-      ws.send(JSON.stringify({ type: 'wake_unlock', id }));
+      ws.send(encodeSimpleControl(id, 'wake_unlock'));
       return true;
     } catch {
       return false;
@@ -656,7 +666,7 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
             backoffIndex = 0;
           }
           try {
-            ws.send(JSON.stringify({ type: 'ping', ts: now }));
+            ws.send(encodePingControl(now));
           } catch {
             handleDisconnect();
           }
@@ -665,10 +675,52 @@ export function useDesktopControl(opts: UseDesktopControlOpts): DesktopControlHa
 
       ws.onmessage = (ev) => {
         if (disposed || wsRef.current !== ws || typeof ev.data !== 'string') return;
+        const raw = ev.data;
         lastPongAt = Date.now();
+        // Zero-JSON.parse fast path for high-frequency ok=true input_ack frames
+        const fastAckId = parseInputAckIdFast(raw);
+        if (
+          fastAckId !== undefined &&
+          !raw.includes('"ok":false') &&
+          !raw.includes('"editable"') &&
+          !raw.includes('"error"') &&
+          !raw.includes('"code"')
+        ) {
+          if (fastAckId > 0) {
+            const sent = pendingInputSentAtRef.current.get(fastAckId);
+            if (sent) {
+              pendingInputSentAtRef.current.delete(fastAckId);
+              const now = performance.now();
+              const rttMs = Math.max(0, Math.round(now - sent.sentAt));
+              if (rttMs >= 120 && now - lastInputRttLogAtRef.current >= 2000) {
+                lastInputRttLogAtRef.current = now;
+                diagLogger.log('warn', 'perf', `desktop_input_rtt ${sent.kind} (${rttMs}ms)`, {
+                  target,
+                  kind: sent.kind,
+                  rttMs: String(rttMs),
+                  ok: 'true',
+                });
+              }
+            }
+          }
+          if (raw.includes('"ok":true')) {
+            setInputError((prev) => (prev ? null : prev));
+            setAccessibilityDenied((prev) => (prev ? false : prev));
+          }
+          return;
+        }
+        // Zero-JSON.parse fast path for heartbeat pong frames
+        const fastPongTs = parsePongTsFast(raw);
+        if (fastPongTs !== null) {
+          if (fastPongTs > 0) {
+            const rtt = Math.max(0, Date.now() - fastPongTs);
+            setControlRttMs((prev) => (prev === rtt ? prev : rtt));
+          }
+          return;
+        }
         let msg: ControlServerMsg;
         try {
-          msg = JSON.parse(ev.data) as ControlServerMsg;
+          msg = JSON.parse(raw) as ControlServerMsg;
         } catch {
           return;
         }
