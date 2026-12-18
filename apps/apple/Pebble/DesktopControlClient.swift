@@ -686,10 +686,11 @@ enum DesktopFileTransferClient {
         if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw HubError(message: HTTPURLResponse.localizedString(forStatusCode: http.statusCode))
         }
-        if let env = try? JSONDecoder().decode(FileListEnvelope.self, from: data) {
+        let decoder = JSONDecoder()
+        if let env = try? decoder.decode(FileListEnvelope.self, from: data) {
             return env.files ?? env.items ?? []
         }
-        if let direct = try? JSONDecoder().decode([DesktopRemoteFileItem].self, from: data) {
+        if let direct = try? decoder.decode([DesktopRemoteFileItem].self, from: data) {
             return direct
         }
         return []

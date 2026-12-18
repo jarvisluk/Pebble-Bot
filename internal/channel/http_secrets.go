@@ -8,15 +8,9 @@ import (
 	"strings"
 )
 
-func (s *HTTPServer) handleSecretsList(w http.ResponseWriter, r *http.Request) {
+func (s *HTTPServer) listSecretsForPrincipal(botID string, p authPrincipal) []hub.PendingSecretRequest {
 	if s.hub == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"items": []hub.PendingSecretRequest{}})
-		return
-	}
-	botID, p := strings.TrimSpace(r.URL.Query().Get("botId")), authPrincipalFromRequest(r)
-	if p.Kind == principalScoped && botID != "" && s.hub.IsPrivateFor(botID, p.BotID) {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot secret requests are private"})
-		return
+		return []hub.PendingSecretRequest{}
 	}
 	items := s.hub.ListSecrets(botID)
 	if p.Kind == principalScoped && len(items) > 0 {
@@ -27,7 +21,19 @@ func (s *HTTPServer) handleSecretsList(w http.ResponseWriter, r *http.Request) {
 		items = filtered
 	}
 	zzIf(items == nil, func() { items = []hub.PendingSecretRequest{} })
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	return items
+}
+func (s *HTTPServer) handleSecretsList(w http.ResponseWriter, r *http.Request) {
+	if s.hub == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"items": []hub.PendingSecretRequest{}})
+		return
+	}
+	botID, p := strings.TrimSpace(queryParamFast(r.URL.RawQuery, "botId")), authPrincipalFromRequest(r)
+	if p.Kind == principalScoped && botID != "" && s.hub.IsPrivateFor(botID, p.BotID) {
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "bot secret requests are private"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": s.listSecretsForPrincipal(botID, p)})
 }
 func (s *HTTPServer) handleBotSecretRequest(w http.ResponseWriter, r *http.Request) {
 	if s.hub == nil {

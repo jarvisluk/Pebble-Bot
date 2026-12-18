@@ -13,7 +13,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 )
@@ -50,7 +49,51 @@ type OutboundAttachment struct {
 
 const maxOutboundImageBytes, maxOutboundFileBytes = 20 << 20, 50 << 20
 
-var validMediaIDRe, safeFileExtRe = regexp.MustCompile(`^med_[0-9]+_[a-f0-9]+(\.[a-z0-9]{1,12})?$`), regexp.MustCompile(`^\.[a-z0-9]{1,12}$`)
+// isSafeFileExt matches `^\.[a-z0-9]{1,12}$`.
+func isSafeFileExt(ext string) bool {
+	if len(ext) < 2 || len(ext) > 13 || ext[0] != '.' {
+		return false
+	}
+	for i := 1; i < len(ext); i++ {
+		c := ext[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	return true
+}
+
+// isValidMediaID matches `^med_[0-9]+_[a-f0-9]+(\.[a-z0-9]{1,12})?$`.
+func isValidMediaID(id string) bool {
+	if len(id) < 7 || !strings.HasPrefix(id, "med_") {
+		return false
+	}
+	i := 4
+	dStart := i
+	for i < len(id) && id[i] >= '0' && id[i] <= '9' {
+		i++
+	}
+	if i == dStart || i >= len(id) || id[i] != '_' {
+		return false
+	}
+	i++
+	hStart := i
+	for i < len(id) {
+		c := id[i]
+		if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') {
+			i++
+			continue
+		}
+		break
+	}
+	if i == hStart {
+		return false
+	}
+	if i == len(id) {
+		return true
+	}
+	return isSafeFileExt(id[i:])
+}
 
 func imageExtForMIME(mimeType string) (string, bool) {
 	switch mimeType {
@@ -188,7 +231,7 @@ func (h *Hub) SaveOutboundAttachment(botWorkspace string, att OutboundAttachment
 		zzIf(name == "" || name == "." || name == string(filepath.Separator), func() { name = "image" + ext })
 	} else {
 		rawExt := strings.ToLower(filepath.Ext(name))
-		zzIf(safeFileExtRe.MatchString(rawExt), func() { ext = rawExt })
+		zzIf(isSafeFileExt(rawExt), func() { ext = rawExt })
 		zzIf(ext != "", func() { mimeType = mime.TypeByExtension(ext) })
 		zzIf(mimeType == "", func() { mimeType = http.DetectContentType(raw) })
 		mimeType = cmp.Or(mimeType, "application/octet-stream")
@@ -208,7 +251,7 @@ func (h *Hub) SaveOutboundAttachment(botWorkspace string, att OutboundAttachment
 }
 func (h *Hub) ResolveMediaFile(mediaID string) (string, string, error) {
 	id := strings.TrimSpace(mediaID)
-	if !validMediaIDRe.MatchString(id) || strings.Contains(id, "..") || strings.ContainsAny(id, "/\\") {
+	if !isValidMediaID(id) {
 		return "", "", fmt.Errorf("invalid media id")
 	}
 	p := filepath.Join(h.mediaDir, id)
@@ -216,7 +259,7 @@ func (h *Hub) ResolveMediaFile(mediaID string) (string, string, error) {
 	if err != nil || info.IsDir() {
 		if h.store != nil {
 			if rec, ok, gerr := h.store.GetAttachment(id); gerr == nil && ok {
-				if altID := rec.StorageMediaID(); altID != "" && altID != id && validMediaIDRe.MatchString(altID) {
+				if altID := rec.StorageMediaID(); altID != "" && altID != id && isValidMediaID(altID) {
 					altPath := filepath.Join(h.mediaDir, altID)
 					if altInfo, aerr := os.Stat(altPath); aerr == nil && !altInfo.IsDir() {
 						p, info, err = altPath, altInfo, nil

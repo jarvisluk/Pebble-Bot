@@ -147,7 +147,9 @@ func TestPeerDesktopV2VideoOverQUICStream4KThroughputAndDatagramFallback(t *test
 			return err
 		}
 		tbIf(onReady != nil, func() { onReady(ctrl) })
-		for i := 0; i < totalFrames; i++ {
+		// Keep producing frames until the consumer cancels so lossy StreamHub
+		// drops under -race backpressure never starve the reader into a 20s timeout.
+		for i := 0; sctx.Err() == nil; i++ {
 			var chunk desktop.H264Chunk
 			if i%30 == 0 {
 				chunk = makeTestH264IDRChunk(byte(i+1), idrBytes)
@@ -157,9 +159,12 @@ func TestPeerDesktopV2VideoOverQUICStream4KThroughputAndDatagramFallback(t *test
 			if err := onChunk(chunk); err != nil {
 				return err
 			}
-			time.Sleep(3 * time.Millisecond)
+			select {
+			case <-sctx.Done():
+				return sctx.Err()
+			case <-time.After(3 * time.Millisecond):
+			}
 		}
-		<-sctx.Done()
 		return sctx.Err()
 	})
 	defer fakeHub.Close()

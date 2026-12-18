@@ -239,7 +239,8 @@ func (s *HTTPServer) handleMediaTicket(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ticket": ticket, "expiresIn": 60})
 }
 func isSafeInlineImageMIME(mimeType string) bool {
-	base := strings.TrimSpace(strings.Split(mimeType, ";")[0])
+	head, _, _ := strings.Cut(mimeType, ";")
+	base := strings.TrimSpace(head)
 	switch base {
 	case "image/png", "image/jpeg", "image/gif", "image/webp":
 		return true

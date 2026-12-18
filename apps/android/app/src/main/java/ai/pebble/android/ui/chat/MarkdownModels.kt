@@ -20,7 +20,7 @@ enum class TableAlign {
     @Immutable data class Para(val text: String) : MarkdownBlock
 }
 object MarkdownParser {
-    private val unsafeBlockHtmlRegex = Regex("<(script|style|iframe|object|embed)\\b[^>]*>[\\s\\S]*?</\\1>|<\\/?(?:script|style|iframe|object|embed)\\b[^>]*>", RegexOption.IGNORE_CASE); private const val PARSE_CACHE_MAX = 256; private val parseCache = object : LinkedHashMap<String, List<MarkdownBlock>>(PARSE_CACHE_MAX, 0.75f, true) { override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MarkdownBlock>>?): Boolean = size > PARSE_CACHE_MAX }
+    private const val PARSE_CACHE_MAX = 256; private val parseCache = object : LinkedHashMap<String, List<MarkdownBlock>>(PARSE_CACHE_MAX, 0.75f, true) { override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MarkdownBlock>>?): Boolean = size > PARSE_CACHE_MAX }
     private fun isMdRegexWs(c: Char): Boolean = c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u000B' || c == '\u000C'
     internal fun matchDetailsOpenEnd(s: String, start: Int, end: Int): Int {
         if (end - start < 9 || !s.regionMatches(start, "<details", 0, 8, ignoreCase = true)) return -1
@@ -66,35 +66,68 @@ object MarkdownParser {
     private data class StreamParseEntry(val prefix: String, val blocks: List<MarkdownBlock>, val lastChar: Char)
     private const val STREAM_CACHE_MAX = 16; private val streamCache = ArrayList<StreamParseEntry>(STREAM_CACHE_MAX)
     private fun isWordChar(ch: Char): Boolean = (ch in 'a'..'z') || (ch in 'A'..'Z') || (ch in '0'..'9') || ch == '_'
-    private fun hasUnsafeHtmlTag(src: String): Boolean {
+    private fun matchUnsafeTagLen(src: String, p: Int, n: Int): Int {
+        if (p + 5 > n) return 0
+        val c0 = src[p]
+        val tagLen = when (if (c0 in 'A'..'Z') (c0.code + 32).toChar() else c0) {
+            's' -> when {
+                p + 6 <= n && src.regionMatches(p, "script", 0, 6, ignoreCase = true) -> 6
+                src.regionMatches(p, "style", 0, 5, ignoreCase = true) -> 5
+                else -> 0
+            }
+            'i' -> if (p + 6 <= n && src.regionMatches(p, "iframe", 0, 6, ignoreCase = true)) 6 else 0
+            'o' -> if (p + 6 <= n && src.regionMatches(p, "object", 0, 6, ignoreCase = true)) 6 else 0
+            'e' -> if (src.regionMatches(p, "embed", 0, 5, ignoreCase = true)) 5 else 0
+            else -> 0
+        }
+        if (tagLen == 0) return 0
+        val after = p + tagLen
+        return if (after >= n || !isWordChar(src[after])) tagLen else 0
+    }
+    fun sanitizeHtml(src: String): String {
         val n = src.length
         var i = src.indexOf('<')
-        while (i >= 0) {
+        if (i < 0) return src
+        var sb: StringBuilder? = null
+        var lastCopied = 0
+        while (i >= 0 && i < n) {
             var p = i + 1
-            if (p < n && src[p] == '/') p += 1
-            if (p + 5 <= n) {
-                val c0 = src[p]
-                val tagLen = when (if (c0 in 'A'..'Z') (c0.code + 32).toChar() else c0) {
-                    's' -> when {
-                        src.regionMatches(p, "script", 0, 6, ignoreCase = true) -> 6
-                        src.regionMatches(p, "style", 0, 5, ignoreCase = true) -> 5
-                        else -> 0
+            val isClosing = p < n && src[p] == '/'
+            if (isClosing) p += 1
+            val tagLen = matchUnsafeTagLen(src, p, n)
+            if (tagLen > 0) {
+                val gt = src.indexOf('>', p + tagLen)
+                if (gt >= 0) {
+                    var stripEnd = gt + 1
+                    if (!isClosing) {
+                        var search = gt + 1
+                        while (search < n) {
+                            val closeLt = src.indexOf("</", search)
+                            if (closeLt < 0) break
+                            val closeNameStart = closeLt + 2
+                            val closeGt = closeNameStart + tagLen
+                            if (closeGt < n && src[closeGt] == '>' &&
+                                src.regionMatches(closeNameStart, src, p, tagLen, ignoreCase = true)
+                            ) {
+                                stripEnd = closeGt + 1
+                                break
+                            }
+                            search = closeLt + 2
+                        }
                     }
-                    'i' -> if (src.regionMatches(p, "iframe", 0, 6, ignoreCase = true)) 6 else 0
-                    'o' -> if (src.regionMatches(p, "object", 0, 6, ignoreCase = true)) 6 else 0
-                    'e' -> if (src.regionMatches(p, "embed", 0, 5, ignoreCase = true)) 5 else 0
-                    else -> 0
-                }
-                if (tagLen > 0) {
-                    val after = p + tagLen
-                    if (after >= n || !isWordChar(src[after])) return true
+                    val out = sb ?: StringBuilder(n).also { sb = it }
+                    if (i > lastCopied) out.append(src, lastCopied, i)
+                    lastCopied = stripEnd
+                    i = if (stripEnd < n) src.indexOf('<', stripEnd) else -1
+                    continue
                 }
             }
             i = src.indexOf('<', i + 1)
         }
-        return false
+        val out = sb ?: return src
+        if (lastCopied < n) out.append(src, lastCopied, n)
+        return out.toString()
     }
-    fun sanitizeHtml(src: String): String = if (!hasUnsafeHtmlTag(src)) src else unsafeBlockHtmlRegex.replace(src, "")
     fun parse(src: String, useCache: Boolean = true): List<MarkdownBlock> { if (useCache) { synchronized(parseCache) { parseCache[src]?.let { return it } } }; val normalized = if (src.contains("\r\n")) src.replace("\r\n", "\n") else src; val cleaned = sanitizeHtml(normalized); if (!useCache) { return parseStreaming(cleaned) }; val parsed = parseUncached(cleaned, useCache = true); synchronized(parseCache) { parseCache[src] = parsed }; return parsed }
     private fun findSafeStreamingSplitOffset(cleaned: String, startOffset: Int): Int {
         val n = cleaned.length; var pos = startOffset; var safeSplit = startOffset; var fenceChar = '\u0000'; var fenceLen = 0; var mathCloseDelim: String? = null; var inDetails = false
@@ -473,6 +506,7 @@ object MarkdownParser {
         cells.add(cur.toString().trim())
         return cells
     }
+    internal fun parseTableAlignments(line: String): List<TableAlign>? = parseTableAlignmentsRange(line, 0, line.length)
     private fun parseTableAlignmentsRange(line: String, rangeStart: Int, rangeEnd: Int): List<TableAlign>? {
         var hasPipe = false
         var hasDash = false
@@ -485,20 +519,43 @@ object MarkdownParser {
             }
         }
         if (!hasPipe || !hasDash) return null
-        val cells = splitTableCellsRange(line, rangeStart, rangeEnd)
-        if (cells.isEmpty()) return null
-        val aligns = ArrayList<TableAlign>(cells.size)
-        for (c in cells) {
-            if (!isTableAlignCell(c)) return null
-            aligns.add(
-                when {
-                    c[0] == ':' && c[c.length - 1] == ':' -> TableAlign.CENTER
-                    c[c.length - 1] == ':' -> TableAlign.RIGHT
-                    else -> TableAlign.LEFT
-                },
-            )
+        var start = rangeStart
+        while (start < rangeEnd && line[start] <= ' ') start++
+        var end = rangeEnd
+        while (end > start && line[end - 1] <= ' ') end--
+        if (start < end && line[start] == '|') start++
+        if (end > start && line[end - 1] == '|') end--
+        val aligns = ArrayList<TableAlign>(4)
+        var segStart = start
+        var i = start
+        while (i <= end) {
+            if (i == end || line[i] == '|') {
+                var cs = segStart
+                var ce = i
+                while (cs < ce && line[cs] <= ' ') cs++
+                while (ce > cs && line[ce - 1] <= ' ') ce--
+                val cLen = ce - cs
+                if (cLen < 3) return null
+                val leftColon = line[cs] == ':'
+                val rightColon = line[ce - 1] == ':'
+                val dStart = if (leftColon) cs + 1 else cs
+                val dEnd = if (rightColon) ce - 1 else ce
+                if (dEnd - dStart < 3) return null
+                for (k in dStart until dEnd) {
+                    if (line[k] != '-') return null
+                }
+                aligns.add(
+                    when {
+                        leftColon && rightColon -> TableAlign.CENTER
+                        rightColon -> TableAlign.RIGHT
+                        else -> TableAlign.LEFT
+                    },
+                )
+                segStart = i + 1
+            }
+            i++
         }
-        return aligns
+        return if (aligns.isEmpty()) null else aligns
     }
     private fun parseListLineRange(line: String, start: Int, end: Int): MarkdownListItem? {
         var indentSpaces = 0; var idx = start

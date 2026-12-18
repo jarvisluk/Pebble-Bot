@@ -3,11 +3,12 @@ import {
   DesktopV2Flag,
   DesktopV2MsgType,
   codecByteToName,
+  createV2FrameHeader,
   parseDesktopV2CodecConfig,
-  parseDesktopV2Packet,
+  parseDesktopV2FrameHot,
   type DesktopActiveCodec,
   type DesktopV2CodecConfig,
-  type DesktopV2Header,
+  type V2FrameHeader,
 } from './desktopV2Protocol.ts';
 import {
   extractAvcCodecFromAnnexB,
@@ -36,10 +37,11 @@ let configuring = false;
 let configGen = 0;
 let activeDecoder: VideoDecoder | null = null;
 let lastFrameCodec: DesktopActiveCodec = 'h264';
-let lastCodecConfig: { header: DesktopV2Header; cfg: DesktopV2CodecConfig } | null = null;
-let pendingFrames: Array<{ header: DesktopV2Header; payload: Uint8Array }> = [];
+let lastCodecConfig: { header: V2FrameHeader; cfg: DesktopV2CodecConfig } | null = null;
+let pendingFrames: Array<{ header: V2FrameHeader; payload: Uint8Array }> = [];
 let jpegBusy = false;
-let pendingJpeg: { buf: Uint8Array<ArrayBuffer>; header: DesktopV2Header } | null = null;
+let pendingJpeg: { buf: Uint8Array<ArrayBuffer>; header: V2FrameHeader } | null = null;
+const reusableV2Header: V2FrameHeader = createV2FrameHeader();
 let hasLastMetrics = false;
 let lastMetricsW = 0;
 let lastMetricsH = 0;
@@ -121,7 +123,7 @@ function drawFrameToCanvas(source: VideoFrame | ImageBitmap, fallbackW = 0, fall
   return { w, h };
 }
 
-function emitMetricsIfChanged(sessionId: number, h: DesktopV2Header): void {
+function emitMetricsIfChanged(sessionId: number, h: V2FrameHeader): void {
   if (
     hasLastMetrics &&
     h.width === lastMetricsW &&
@@ -163,7 +165,7 @@ function requestKeyframeThrottled(
   post({ type: 'request_keyframe', sessionId, ...extra });
 }
 
-function submitV2FrameToDecoder(sessionId: number, header: DesktopV2Header, payload: Uint8Array): void {
+function submitV2FrameToDecoder(sessionId: number, header: V2FrameHeader, payload: Uint8Array): void {
   if (sessionId !== activeSessionId) return;
   const dec = activeDecoder;
   if (!dec || dec.state !== 'configured') return;
@@ -214,7 +216,7 @@ function submitV2FrameToDecoder(sessionId: number, header: DesktopV2Header, payl
 
 async function configureV2Decoder(
   sessionId: number,
-  header: DesktopV2Header,
+  header: V2FrameHeader,
   cfg: DesktopV2CodecConfig
 ): Promise<void> {
   if (sessionId !== activeSessionId) return;
@@ -378,9 +380,9 @@ function pumpStillJpeg(sessionId: number): void {
 
 function handleV2Packet(sessionId: number, buf: ArrayBuffer): void {
   if (sessionId !== activeSessionId) return;
-  let pkt: ReturnType<typeof parseDesktopV2Packet>;
+  let payload: Uint8Array;
   try {
-    pkt = parseDesktopV2Packet(buf);
+    payload = parseDesktopV2FrameHot(buf, reusableV2Header);
   } catch (err) {
     post({
       type: 'protocol_error',
@@ -389,7 +391,7 @@ function handleV2Packet(sessionId: number, buf: ArrayBuffer): void {
     });
     return;
   }
-  const { header, payload } = pkt;
+  const header = reusableV2Header;
   emitMetricsIfChanged(sessionId, header);
 
   if (header.msgType === DesktopV2MsgType.CodecConfig) {
@@ -404,16 +406,17 @@ function handleV2Packet(sessionId: number, buf: ArrayBuffer): void {
       });
       return;
     }
-    if (header.streamEpoch > activeEpoch) {
-      activeEpoch = header.streamEpoch;
+    const headerSnapshot: V2FrameHeader = { ...header };
+    if (headerSnapshot.streamEpoch > activeEpoch) {
+      activeEpoch = headerSnapshot.streamEpoch;
       post({ type: 'epoch_changed', sessionId, streamEpoch: activeEpoch });
     } else {
-      activeEpoch = header.streamEpoch;
+      activeEpoch = headerSnapshot.streamEpoch;
     }
-    lastFrameCodec = codecByteToName(header.codec) || lastFrameCodec;
-    lastCodecConfig = { header, cfg };
+    lastFrameCodec = codecByteToName(headerSnapshot.codec) || lastFrameCodec;
+    lastCodecConfig = { header: headerSnapshot, cfg };
     pendingFrames = [];
-    void configureV2Decoder(sessionId, header, cfg);
+    void configureV2Decoder(sessionId, headerSnapshot, cfg);
     return;
   }
 
@@ -424,10 +427,11 @@ function handleV2Packet(sessionId: number, buf: ArrayBuffer): void {
     if (configuring) {
       const isKey = (header.flags & DesktopV2Flag.Key) !== 0;
       const copy = payload.slice();
+      const headerSnapshot: V2FrameHeader = { ...header };
       if (isKey) {
-        pendingFrames = [{ header, payload: copy }];
+        pendingFrames = [{ header: headerSnapshot, payload: copy }];
       } else if (pendingFrames.length > 0 && pendingFrames.length < 16) {
-        pendingFrames.push({ header, payload: copy });
+        pendingFrames.push({ header: headerSnapshot, payload: copy });
       }
       return;
     }
@@ -441,11 +445,12 @@ function handleV2Packet(sessionId: number, buf: ArrayBuffer): void {
   }
 
   if (header.msgType === DesktopV2MsgType.StillJPEG) {
-    if (header.streamEpoch > activeEpoch) {
-      activeEpoch = header.streamEpoch;
+    const headerSnapshot: V2FrameHeader = { ...header };
+    if (headerSnapshot.streamEpoch > activeEpoch) {
+      activeEpoch = headerSnapshot.streamEpoch;
     }
     lastFrameCodec = 'jpeg';
-    pendingJpeg = { buf: new Uint8Array(buf, DESKTOP_V2_HEADER_SIZE), header };
+    pendingJpeg = { buf: new Uint8Array(buf, DESKTOP_V2_HEADER_SIZE), header: headerSnapshot };
     pumpStillJpeg(sessionId);
   }
 }

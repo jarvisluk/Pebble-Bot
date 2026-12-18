@@ -11,6 +11,7 @@ import (
 	"github.com/coder/websocket"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -107,6 +108,9 @@ func (w *nodePriorityWSWriter) writeJSON(ctx context.Context, v any) error {
 	if err != nil {
 		return err
 	}
+	return w.writeRawText(ctx, b)
+}
+func (w *nodePriorityWSWriter) writeRawText(ctx context.Context, b []byte) error {
 	w.ctrlMu.Lock()
 	if w.ctrlPending.Add(1) == 1 {
 		w.ctrlDone = make(chan struct{})
@@ -125,6 +129,262 @@ func (w *nodePriorityWSWriter) writeJSON(ctx context.Context, v any) error {
 	wctx, wcancel := context.WithTimeout(ctx, w.writeTimeout)
 	defer wcancel()
 	return w.conn.Write(wctx, websocket.MessageText, b)
+}
+
+type videoClientMsg struct {
+	Type          string  `json:"type"`
+	TS            int64   `json:"ts,omitempty"`
+	Preset        string  `json:"preset,omitempty"`
+	MaxWidth      int     `json:"maxWidth,omitempty"`
+	MaxHeight     int     `json:"maxHeight,omitempty"`
+	RTTMs         float64 `json:"rttMs,omitempty"`
+	DecodeMs      float64 `json:"decodeMs,omitempty"`
+	DecodedFPS    float64 `json:"decodedFps,omitempty"`
+	DroppedFrames int     `json:"droppedFrames,omitempty"`
+	QueueDepth    int     `json:"queueDepth,omitempty"`
+}
+
+func marshalVideoPongMsg(ts int64) []byte {
+	buf := make([]byte, 0, 40)
+	buf = append(buf, `{"ts":`...)
+	buf = strconv.AppendInt(buf, ts, 10)
+	buf = append(buf, `,"type":"pong"}`...)
+	return buf
+}
+
+func marshalVideoQoSMsg(epoch uint16, preset string, fps, kbps int) []byte {
+	buf := make([]byte, 0, 96+len(preset))
+	buf = append(buf, `{"bitrateKbps":`...)
+	buf = strconv.AppendInt(buf, int64(kbps), 10)
+	buf = append(buf, `,"fps":`...)
+	buf = strconv.AppendInt(buf, int64(fps), 10)
+	buf = append(buf, `,"preset":`...)
+	buf = appendWSJSONString(buf, preset)
+	buf = append(buf, `,"streamEpoch":`...)
+	buf = strconv.AppendUint(buf, uint64(epoch), 10)
+	buf = append(buf, `,"type":"video_qos"}`...)
+	return buf
+}
+
+func parseVideoClientMsg(data []byte) (videoClientMsg, error) {
+	i := skipWSJSONSpace(data, 0)
+	if i >= len(data) || data[i] != '{' {
+		var msg videoClientMsg
+		return msg, json.Unmarshal(data, &msg)
+	}
+	i = skipWSJSONSpace(data, i+1)
+	var out videoClientMsg
+	if i < len(data) && data[i] == '}' {
+		if skipWSJSONSpace(data, i+1) == len(data) {
+			return out, nil
+		}
+		var msg videoClientMsg
+		return msg, json.Unmarshal(data, &msg)
+	}
+	for {
+		if i >= len(data) || data[i] != '"' {
+			var msg videoClientMsg
+			return msg, json.Unmarshal(data, &msg)
+		}
+		keyStart := i + 1
+		i = keyStart
+		for i < len(data) && data[i] != '"' {
+			if data[i] == '\\' || data[i] < 0x20 {
+				var msg videoClientMsg
+				return msg, json.Unmarshal(data, &msg)
+			}
+			i++
+		}
+		if i >= len(data) {
+			var msg videoClientMsg
+			return msg, json.Unmarshal(data, &msg)
+		}
+		key := data[keyStart:i]
+		i = skipWSJSONSpace(data, i+1)
+		if i >= len(data) || data[i] != ':' {
+			var msg videoClientMsg
+			return msg, json.Unmarshal(data, &msg)
+		}
+		i = skipWSJSONSpace(data, i+1)
+		if i >= len(data) {
+			var msg videoClientMsg
+			return msg, json.Unmarshal(data, &msg)
+		}
+		readSimpleStr := func() ([]byte, bool) {
+			if data[i] != '"' {
+				return nil, false
+			}
+			start := i + 1
+			j := start
+			for j < len(data) && data[j] != '"' {
+				if data[j] == '\\' || data[j] < 0x20 {
+					return nil, false
+				}
+				j++
+			}
+			if j >= len(data) {
+				return nil, false
+			}
+			i = j + 1
+			return data[start:j], true
+		}
+		switch string(key) {
+		case "type":
+			b, ok := readSimpleStr()
+			if !ok {
+				var msg videoClientMsg
+				return msg, json.Unmarshal(data, &msg)
+			}
+			switch string(b) {
+			case "ping":
+				out.Type = "ping"
+			case "keyframe":
+				out.Type = "keyframe"
+			case "pause":
+				out.Type = "pause"
+			case "resume":
+				out.Type = "resume"
+			case "profile":
+				out.Type = "profile"
+			case "qos_feedback":
+				out.Type = "qos_feedback"
+			default:
+				out.Type = string(b)
+			}
+		case "preset":
+			b, ok := readSimpleStr()
+			if !ok {
+				var msg videoClientMsg
+				return msg, json.Unmarshal(data, &msg)
+			}
+			out.Preset = string(b)
+		case "ts":
+			end, ok := scanWSJSONValue(data, i)
+			if !ok {
+				var msg videoClientMsg
+				return msg, json.Unmarshal(data, &msg)
+			}
+			v, err := strconv.ParseInt(string(data[i:end]), 10, 64)
+			if err != nil {
+				var msg videoClientMsg
+				return msg, json.Unmarshal(data, &msg)
+			}
+			out.TS = v
+			i = end
+		case "maxWidth":
+			end, ok := scanWSJSONValue(data, i)
+			if !ok {
+				var msg videoClientMsg
+				return msg, json.Unmarshal(data, &msg)
+			}
+			v, err := strconv.Atoi(string(data[i:end]))
+			if err != nil {
+				var msg videoClientMsg
+				return msg, json.Unmarshal(data, &msg)
+			}
+			out.MaxWidth = v
+			i = end
+		case "maxHeight":
+			end, ok := scanWSJSONValue(data, i)
+			if !ok {
+				var msg videoClientMsg
+				return msg, json.Unmarshal(data, &msg)
+			}
+			v, err := strconv.Atoi(string(data[i:end]))
+			if err != nil {
+				var msg videoClientMsg
+				return msg, json.Unmarshal(data, &msg)
+			}
+			out.MaxHeight = v
+			i = end
+		case "droppedFrames":
+			end, ok := scanWSJSONValue(data, i)
+			if !ok {
+				var msg videoClientMsg
+				return msg, json.Unmarshal(data, &msg)
+			}
+			v, err := strconv.Atoi(string(data[i:end]))
+			if err != nil {
+				var msg videoClientMsg
+				return msg, json.Unmarshal(data, &msg)
+			}
+			out.DroppedFrames = v
+			i = end
+		case "queueDepth":
+			end, ok := scanWSJSONValue(data, i)
+			if !ok {
+				var msg videoClientMsg
+				return msg, json.Unmarshal(data, &msg)
+			}
+			v, err := strconv.Atoi(string(data[i:end]))
+			if err != nil {
+				var msg videoClientMsg
+				return msg, json.Unmarshal(data, &msg)
+			}
+			out.QueueDepth = v
+			i = end
+		case "rttMs":
+			end, ok := scanWSJSONValue(data, i)
+			if !ok {
+				var msg videoClientMsg
+				return msg, json.Unmarshal(data, &msg)
+			}
+			v, err := strconv.ParseFloat(string(data[i:end]), 64)
+			if err != nil {
+				var msg videoClientMsg
+				return msg, json.Unmarshal(data, &msg)
+			}
+			out.RTTMs = v
+			i = end
+		case "decodeMs":
+			end, ok := scanWSJSONValue(data, i)
+			if !ok {
+				var msg videoClientMsg
+				return msg, json.Unmarshal(data, &msg)
+			}
+			v, err := strconv.ParseFloat(string(data[i:end]), 64)
+			if err != nil {
+				var msg videoClientMsg
+				return msg, json.Unmarshal(data, &msg)
+			}
+			out.DecodeMs = v
+			i = end
+		case "decodedFps":
+			end, ok := scanWSJSONValue(data, i)
+			if !ok {
+				var msg videoClientMsg
+				return msg, json.Unmarshal(data, &msg)
+			}
+			v, err := strconv.ParseFloat(string(data[i:end]), 64)
+			if err != nil {
+				var msg videoClientMsg
+				return msg, json.Unmarshal(data, &msg)
+			}
+			out.DecodedFPS = v
+			i = end
+		default:
+			end, ok := scanWSJSONValue(data, i)
+			if !ok {
+				var msg videoClientMsg
+				return msg, json.Unmarshal(data, &msg)
+			}
+			i = end
+		}
+		i = skipWSJSONSpace(data, i)
+		if i >= len(data) {
+			var msg videoClientMsg
+			return msg, json.Unmarshal(data, &msg)
+		}
+		if data[i] == ',' {
+			i = skipWSJSONSpace(data, i+1)
+			continue
+		}
+		if data[i] == '}' && skipWSJSONSpace(data, i+1) == len(data) {
+			return out, nil
+		}
+		var msg videoClientMsg
+		return msg, json.Unmarshal(data, &msg)
+	}
 }
 func (w *nodePriorityWSWriter) writeBinary(ctx context.Context, payload []byte) (time.Duration, error) {
 	for w.ctrlPending.Load() > 0 {
@@ -295,19 +555,7 @@ func (a *Agent) serveDesktopVideoTunnel(parentCtx context.Context, req DesktopVi
 			_, cfg := desktop.ResolveVideoPreset(preset)
 			fps = cfg.FPS
 		}
-		_ = writeJSONMsg(map[string]any{"type": "video_qos", "streamEpoch": epoch, "preset": preset, "fps": fps, "bitrateKbps": kbps})
-	}
-	type videoClientMsg struct {
-		Type          string  `json:"type"`
-		TS            int64   `json:"ts,omitempty"`
-		Preset        string  `json:"preset,omitempty"`
-		MaxWidth      int     `json:"maxWidth,omitempty"`
-		MaxHeight     int     `json:"maxHeight,omitempty"`
-		RTTMs         float64 `json:"rttMs,omitempty"`
-		DecodeMs      float64 `json:"decodeMs,omitempty"`
-		DecodedFPS    float64 `json:"decodedFps,omitempty"`
-		DroppedFrames int     `json:"droppedFrames,omitempty"`
-		QueueDepth    int     `json:"queueDepth,omitempty"`
+		_ = pw.writeRawText(ctx, marshalVideoQoSMsg(epoch, preset, fps, kbps))
 	}
 	go func() {
 		defer cancel()
@@ -316,13 +564,13 @@ func (a *Agent) serveDesktopVideoTunnel(parentCtx context.Context, req DesktopVi
 			if rerr != nil {
 				return
 			}
-			var msg videoClientMsg
-			if json.Unmarshal(data, &msg) != nil {
+			msg, perr := parseVideoClientMsg(data)
+			if perr != nil {
 				continue
 			}
 			switch strings.ToLower(strings.TrimSpace(msg.Type)) {
 			case "ping":
-				_ = writeJSONMsg(map[string]any{"type": "pong", "ts": msg.TS})
+				_ = pw.writeRawText(ctx, marshalVideoPongMsg(msg.TS))
 			case "keyframe":
 				mu.Lock()
 				ctrl := streamCtrl

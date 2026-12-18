@@ -198,12 +198,34 @@ internal sealed interface MathSeg {
     data class TextSeg(val s: String) : MathSeg
     data class FracSeg(val num: String, val den: String) : MathSeg
 }
+internal fun splitMathDisplayLines(expr: String): List<String> {
+    val n = expr.length
+    if (n == 0) return emptyList()
+    val out = ArrayList<String>(2)
+    var segStart = 0
+    var i = 0
+    while (i <= n) {
+        val isLineBreak = i == n || expr[i] == '\n' || (expr[i] == '\\' && i + 1 < n && expr[i + 1] == '\\')
+        if (isLineBreak) {
+            var s = segStart
+            var e = i
+            while (s < e && expr[s].isWhitespace()) s += 1
+            while (e > s && expr[e - 1].isWhitespace()) e -= 1
+            if (s < e) {
+                out.add(if (s == 0 && e == n) expr else expr.substring(s, e))
+            }
+            val step = if (i < n && expr[i] == '\\') 2 else 1
+            segStart = i + step
+            i += step
+        } else {
+            i += 1
+        }
+    }
+    return out
+}
 @Composable internal fun MathBlockView(expr: String, color: Color) {
     val p = LocalPalette.current
-    val lines = remember(expr) {
-        expr.replace("\\\\", "\n").split('\n').map { it.trim() }
-            .filter { it.isNotEmpty() }
-    }
+    val lines = remember(expr) { splitMathDisplayLines(expr) }
     Box(modifier = Modifier .fillMaxWidth() .clip(RoundedCornerShape(12.dp)) .background(p.s1) .horizontalScroll(rememberScrollState()) .padding(horizontal = 14.dp, vertical = 10.dp), contentAlignment = Alignment.Center) { Unit;
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) { lines.forEach { line -> val segs = remember(line) { splitTopLevelFracs(line) }; Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) { segs.forEach { seg -> when (seg) { is MathSeg.TextSeg -> { val rendered = remember(seg.s, color) { renderMathAnnotated(seg.s, color, PebbleFont.body.value, displayMode = true) }; Text(text = rendered) }; is MathSeg.FracSeg -> { val numRendered = remember(seg.num, color) { renderMathAnnotated(seg.num, color, PebbleFont.secondary.value) }; val denRendered = remember(seg.den, color) { renderMathAnnotated(seg.den, color, PebbleFont.secondary.value) }; Column(modifier = Modifier.width(IntrinsicSize.Max), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) { Text(text = numRendered, modifier = Modifier.padding(horizontal = 4.dp)); Box(modifier = Modifier .fillMaxWidth() .height(1.dp) .background(color.copy(alpha = 0.75f))); Text(text = denRendered, modifier = Modifier.padding(horizontal = 4.dp)) } } } } } } }
     }

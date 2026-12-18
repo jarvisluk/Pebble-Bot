@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 )
@@ -115,15 +116,20 @@ func TestClientDoJSON401RefreshAndHelpers(t *testing.T) {
 func TestClientBotsMemoryOpsSessionsTasksMethods(t *testing.T) {
 	t.Setenv("PEBBLE_MCP_ROLE", "")
 	t.Setenv("PEBBLE_COORDINATOR_CAN_APPROVE", "")
+	var lastMu sync.Mutex
 	var lastMethod, lastPath string
 	var lastBody map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var reqBody map[string]any
+		if r.Body != nil {
+			var m map[string]any
+			tbIf(json.NewDecoder(r.Body).Decode(&m) == nil, func() { reqBody = m })
+		}
+		lastMu.Lock()
 		lastMethod = r.Method
 		lastPath = r.URL.RequestURI()
-		if lastBody = nil; r.Body != nil {
-			var m map[string]any
-			tbIf(json.NewDecoder(r.Body).Decode(&m) == nil, func() { lastBody = m })
-		}
+		lastBody = reqBody
+		lastMu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/bots/ops":
@@ -135,7 +141,7 @@ func TestClientBotsMemoryOpsSessionsTasksMethods(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/tasks/tsk_1/events":
 			_, _ = w.Write([]byte(`{"events":[{"seq":1,"text":"hi"}]}`))
 		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/nodes/"):
-			action, _ := lastBody["action"].(string)
+			action, _ := reqBody["action"].(string)
 			switch action {
 			case "exec":
 				_, _ = w.Write([]byte(`{"ok":true,"nodeId":"mac","exitCode":0,"output":"hello"}`))

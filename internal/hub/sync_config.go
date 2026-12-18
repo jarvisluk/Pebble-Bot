@@ -19,14 +19,24 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 )
 
-var joinBotIDRe = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+func isValidJoinBotID(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
 
 func (h *Hub) isClosed() bool {
 	if h == nil {
@@ -1489,7 +1499,7 @@ func (h *Hub) RenameLocalBotForJoin(oldID, newID string) error {
 	if oldID == "" || newID == "" || oldID == newID {
 		return errors.New("distinct oldId and newId are required")
 	}
-	if !joinBotIDRe.MatchString(newID) {
+	if !isValidJoinBotID(newID) {
 		return fmt.Errorf("invalid bot id %q", newID)
 	}
 	h.lanesMu.Lock()

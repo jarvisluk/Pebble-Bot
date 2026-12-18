@@ -1,7 +1,37 @@
-import type { StageKind, StageRef, StageTab } from '../types'; import { parseLoopbackHttpLink } from './workspaceLinks.ts'; export interface BotStageState { tabs: StageTab[]; activeTabId: string; unreadLatestStageId?: string; } export const EMPTY_BOT_STAGE_STATE: BotStageState = { tabs: [], activeTabId: '' }; type TranslateFn = (key: string, vars?: Record<string, string | number>) => string; let newTabCounter = 0; export function basenameOf(rawPath?: string): string { const clean = (rawPath || '').replace(/\/+$/, ''); if (!clean) return ''; const idx = clean.lastIndexOf('/'); return idx >= 0 ? clean.slice(idx + 1) : clean; } export function normalizeStageKind(kind: StageKind, path?: string): StageKind { if (kind === 'files' && (path || '').trim() !== '') { return 'file'; } return kind; } export function createNewTab(t: TranslateFn, idSuffix?: string): StageTab { const suffix = idSuffix || `${Date.now()}_${++newTabCounter}`; return { id: `new:${suffix}`, kind: 'new', title: t('stageNewTab'), closable: true }; }
+import type { StageKind, StageRef, StageTab } from '../types'; import { parseLoopbackHttpLink } from './workspaceLinks.ts'; export interface BotStageState { tabs: StageTab[]; activeTabId: string; unreadLatestStageId?: string; } export const EMPTY_BOT_STAGE_STATE: BotStageState = { tabs: [], activeTabId: '' }; type TranslateFn = (key: string, vars?: Record<string, string | number>) => string; let newTabCounter = 0; export function basenameOf(rawPath?: string): string {
+  if (!rawPath) return '';
+  let end = rawPath.length;
+  while (end > 0 && rawPath.charCodeAt(end - 1) === 47) end -= 1;
+  if (end === 0) return '';
+  const idx = rawPath.lastIndexOf('/', end - 1);
+  return idx >= 0 ? rawPath.slice(idx + 1, end) : end === rawPath.length ? rawPath : rawPath.slice(0, end);
+} export function normalizeStageKind(kind: StageKind, path?: string): StageKind { if (kind === 'files' && (path || '').trim() !== '') { return 'file'; } return kind; } export function createNewTab(t: TranslateFn, idSuffix?: string): StageTab { const suffix = idSuffix || `${Date.now()}_${++newTabCounter}`; return { id: `new:${suffix}`, kind: 'new', title: t('stageNewTab'), closable: true }; }
 export function createFilesTab(t: TranslateFn, dirPath?: string): StageTab { const clean = (dirPath || '').trim().replace(/^\/+|\/+$/g, ''); const base = clean ? basenameOf(clean) : ''; return { id: 'files', kind: 'files', title: base || t('stageFilesTab'), subtitle: clean || undefined, path: clean || undefined, closable: true }; } export function createFileTab(path: string, title?: string): StageTab { const clean = path.trim(); const base = basenameOf(clean) || clean; return { id: `file:${clean}`, kind: 'file', title: (title || '').trim() || base, subtitle: clean, path: clean, closable: true }; } export function createDesktopGridTab(t: TranslateFn): StageTab { return { id: 'desktop_grid', kind: 'desktop_grid', title: t('stageAllScreens'), closable: true }; }
 export function createDesktopTab(t: TranslateFn, target = 'local', label?: string): StageTab { const resolved = (target || '').trim() || 'local'; return { id: resolved === 'local' ? 'desktop' : `desktop:${resolved}`, kind: 'desktop', title: (label || '').trim() || t('stageDesktopTab'), subtitle: resolved !== 'local' ? resolved : undefined, target: resolved, closable: true }; }
-export function createTaskTab(task: { id: string; title?: string; routineName?: string; prompt?: string; botId?: string; deviceId?: string; kind?: string; }, t?: TranslateFn): StageTab { const rawTitle = (task.title || task.routineName || '').trim(); const firstLine = (task.prompt || '').trim().split(/\r?\n/)[0] || ''; const fallbackLine = firstLine.length > 64 ? `${firstLine.slice(0, 61)}…` : firstLine; const title = rawTitle || fallbackLine || (t ? t('stageTaskTab') : task.id); const subParts = [task.kind, task.deviceId && task.deviceId !== 'local' ? task.deviceId : ''].filter(Boolean); return { id: `task:${task.id}`, kind: 'task', title, subtitle: subParts.length > 0 ? subParts.join(' · ') : undefined, botId: task.botId, taskId: task.id, closable: true }; }
+export function createTaskTab(task: { id: string; title?: string; routineName?: string; prompt?: string; botId?: string; deviceId?: string; kind?: string; }, t?: TranslateFn): StageTab {
+  const rawTitle = (task.title || task.routineName || '').trim();
+  let title = rawTitle;
+  if (!title) {
+    const trimmedPrompt = (task.prompt || '').trim();
+    let firstLine = '';
+    if (trimmedPrompt) {
+      const nlIdx = trimmedPrompt.indexOf('\n');
+      if (nlIdx === -1) {
+        firstLine = trimmedPrompt;
+      } else {
+        const end = nlIdx > 0 && trimmedPrompt.charCodeAt(nlIdx - 1) === 13 ? nlIdx - 1 : nlIdx;
+        firstLine = trimmedPrompt.slice(0, end);
+      }
+    }
+    const fallbackLine = firstLine.length > 64 ? `${firstLine.slice(0, 61)}…` : firstLine;
+    title = fallbackLine || (t ? t('stageTaskTab') : task.id);
+  }
+  const remoteDevice = task.deviceId && task.deviceId !== 'local' ? task.deviceId : '';
+  const subtitle = task.kind
+    ? (remoteDevice ? `${task.kind} · ${remoteDevice}` : task.kind)
+    : (remoteDevice || undefined);
+  return { id: `task:${task.id}`, kind: 'task', title, subtitle, botId: task.botId, taskId: task.id, closable: true };
+}
 export function createRippleTab(ripple: { id: string; title?: string; goal?: string; botId?: string; status?: string; }, t?: TranslateFn): StageTab { const title = (ripple.title || '').trim() || (t ? t('stageRippleTab') : ripple.id); return { id: `ripple:${ripple.id}`, kind: 'ripple', title, subtitle: (ripple.goal || '').trim() || ripple.status || undefined, botId: ripple.botId, rippleId: ripple.id, closable: true }; } export function createTerminalTab(term: { id: string; title?: string; botId?: string; target?: string; targetName?: string; taskId?: string; }, t: TranslateFn): StageTab { const title = (term.title || '').trim() || t('stageTerminalTab'); return { id: `terminal:${term.id}`, kind: 'terminal', title, subtitle: term.target && term.target !== 'local' ? (term.targetName || term.target) : undefined, botId: term.botId, target: term.target || 'local', taskId: term.taskId, terminalId: term.id, closable: true }; }
 export function normalizeBrowserPath(rawPath?: string): string { const clean = (rawPath || '').trim(); if (!clean) return '/'; return clean.startsWith('/') ? clean : `/${clean}`; } export function parseBrowserTabPortAndPath(tab: Pick<StageTab, 'url' | 'path' | 'id'>): { port: number; path: string; } { const parsed = tab.url ? parseLoopbackHttpLink(tab.url) : null; if (parsed) { return { port: parsed.port, path: tab.path ? normalizeBrowserPath(tab.path) : parsed.path }; } const tailPortMatch = /:(\d{1,5})$/.exec(tab.id || ''); const fallbackPort = tailPortMatch ? Number(tailPortMatch[1]) : 0; return { port: Number.isInteger(fallbackPort) && fallbackPort >= 1 && fallbackPort <= 65535 ? fallbackPort : 0, path: normalizeBrowserPath(tab.path) }; }
 export function createBrowserTab(opts: { target?: string; port: number; deviceName?: string; title?: string; path?: string; botId?: string; }, t?: TranslateFn): StageTab { const resolvedTarget = (opts.target || '').trim() || 'local'; const cleanPath = normalizeBrowserPath(opts.path); const scheme = `${'http'}://`; const url = `${scheme}localhost:${opts.port}${cleanPath}`; const explicitTitle = (opts.title || '').trim(); const deviceLabel = (opts.deviceName || '').trim(); const title = explicitTitle || (deviceLabel ? `${deviceLabel} :${opts.port}` : t ? `${t('stageBrowserTab')} :${opts.port}` : `:${opts.port}`); const subtitle = deviceLabel ? `${deviceLabel} · :${opts.port}` : resolvedTarget !== 'local' ? `${resolvedTarget} · :${opts.port}` : `:${opts.port}`; return { id: `browser:${resolvedTarget}:${opts.port}`, kind: 'browser', title, subtitle, botId: opts.botId, target: resolvedTarget, url, path: cleanPath, closable: true }; }

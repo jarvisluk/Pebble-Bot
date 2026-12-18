@@ -2,9 +2,17 @@ package eventlog
 
 import (
 	"bytes"
-	"sort"
+	"encoding/binary"
+	"slices"
 	"sync"
 )
+
+func xorFingerprint16(fp *[16]byte, id [32]byte) {
+	lo := binary.LittleEndian.Uint64(fp[0:8]) ^ binary.LittleEndian.Uint64(id[0:8])
+	hi := binary.LittleEndian.Uint64(fp[8:16]) ^ binary.LittleEndian.Uint64(id[8:16])
+	binary.LittleEndian.PutUint64(fp[0:8], lo)
+	binary.LittleEndian.PutUint64(fp[8:16], hi)
+}
 
 type idIndex struct {
 	mu          sync.RWMutex
@@ -61,9 +69,7 @@ func (idx *idIndex) add(id [32]byte) {
 	idx.ids = append(idx.ids, [32]byte{})
 	copy(idx.ids[i+1:], idx.ids[i:])
 	idx.ids[i] = id
-	for j := 0; j < 16; j++ {
-		idx.fullFP[j] ^= id[j]
-	}
+	xorFingerprint16(&idx.fullFP, id)
 }
 func (idx *idIndex) addBatch(ids [][32]byte) {
 	if len(ids) == 0 {
@@ -98,8 +104,8 @@ func (idx *idIndex) addBatch(ids [][32]byte) {
 	if len(toAdd) == 0 {
 		return
 	}
-	sort.Slice(toAdd, func(i, j int) bool {
-		return bytes.Compare(toAdd[i][:], toAdd[j][:]) < 0
+	slices.SortFunc(toAdd, func(a, b [32]byte) int {
+		return bytes.Compare(a[:], b[:])
 	})
 	dedup := toAdd[:0]
 	for _, id := range toAdd {

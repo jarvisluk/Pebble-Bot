@@ -496,10 +496,10 @@ private fun formatCredits(c: QuotaCreditBalance, store: PebbleStore): String {
     if (c.unlimited) return store.t("quotaUnlimited")
     val cur = if (!c.currency.isNullOrBlank()) "${c.currency} " else ""
     if (c.used != null && c.limit != null) {
-        return String.format(Locale.US, "%s%.2f / %.2f", cur, c.used, c.limit)
+        return "$cur${ai.pebble.android.data.formatFixed2(c.used)} / ${ai.pebble.android.data.formatFixed2(c.limit)}"
     }
     if (c.balance != null) {
-        return String.format(Locale.US, "%s%.2f", cur, c.balance)
+        return "$cur${ai.pebble.android.data.formatFixed2(c.balance)}"
     }
     return c.displayValue?.ifBlank { "—" } ?: "—"
 }

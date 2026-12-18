@@ -256,11 +256,86 @@ func (a *Agent) taskBaseContext() context.Context {
 	}
 	return a.taskBaseCtx
 }
+func extractTopLevelJSONStringField(data []byte, field string) (val []byte, found bool, ok bool) {
+	i := skipWSJSONSpace(data, 0)
+	if i >= len(data) || data[i] != '{' {
+		return nil, false, false
+	}
+	i = skipWSJSONSpace(data, i+1)
+	if i < len(data) && data[i] == '}' {
+		return nil, false, true
+	}
+	for {
+		if i >= len(data) || data[i] != '"' {
+			return nil, false, false
+		}
+		keyStart := i + 1
+		i = keyStart
+		for i < len(data) && data[i] != '"' {
+			if data[i] == '\\' || data[i] < 0x20 {
+				return nil, false, false
+			}
+			i++
+		}
+		if i >= len(data) {
+			return nil, false, false
+		}
+		key := data[keyStart:i]
+		i = skipWSJSONSpace(data, i+1)
+		if i >= len(data) || data[i] != ':' {
+			return nil, false, false
+		}
+		i = skipWSJSONSpace(data, i+1)
+		if i >= len(data) {
+			return nil, false, false
+		}
+		if string(key) == field {
+			if data[i] != '"' {
+				return nil, true, false
+			}
+			valStart := i + 1
+			j := valStart
+			for j < len(data) && data[j] != '"' {
+				if data[j] == '\\' || data[j] < 0x20 {
+					return nil, true, false
+				}
+				j++
+			}
+			if j >= len(data) {
+				return nil, false, false
+			}
+			return data[valStart:j], true, true
+		}
+		end, scanned := scanWSJSONValue(data, i)
+		if !scanned {
+			return nil, false, false
+		}
+		i = skipWSJSONSpace(data, end)
+		if i >= len(data) {
+			return nil, false, false
+		}
+		if data[i] == ',' {
+			i = skipWSJSONSpace(data, i+1)
+			continue
+		}
+		if data[i] == '}' {
+			return nil, false, true
+		}
+		return nil, false, false
+	}
+}
+
 func isCriticalOutboundFrame(f WSFrame) bool {
 	switch f.Type {
 	case FrameAgentApprovalReq, FrameAgentQuestionReq:
 		return true
 	case FrameAgentEvent:
+		if val, found, ok := extractTopLevelJSONStringField(f.Payload, "type"); ok {
+			if !found {
+				return false
+			}
+			return string(val) == AgentEventDone || string(val) == AgentEventError
+		}
 		var meta struct {
 			Type string `json:"type"`
 		}

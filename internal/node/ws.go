@@ -11,7 +11,9 @@ import (
 	"errors"
 	"fmt"
 	"github.com/coder/websocket"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -253,7 +255,372 @@ type wsWireFrame struct {
 	Payload any    `json:"payload,omitempty"`
 }
 
+const wsHexDigits = "0123456789abcdef"
+
+func appendWSJSONString(dst []byte, s string) []byte {
+	dst = append(dst, '"')
+	start := 0
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c >= 0x20 && c < 0x80 && c != '"' && c != '\\' && c != '<' && c != '>' && c != '&' {
+			i++
+			continue
+		}
+		if c >= 0x80 {
+			// Check for U+2028 (E2 80 A8) and U+2029 (E2 80 A9) which encoding/json escapes.
+			if c == 0xe2 && i+2 < len(s) && s[i+1] == 0x80 && (s[i+2] == 0xa8 || s[i+2] == 0xa9) {
+				if start < i {
+					dst = append(dst, s[start:i]...)
+				}
+				if s[i+2] == 0xa8 {
+					dst = append(dst, `\u2028`...)
+				} else {
+					dst = append(dst, `\u2029`...)
+				}
+				i += 3
+				start = i
+				continue
+			}
+			i++
+			continue
+		}
+		if start < i {
+			dst = append(dst, s[start:i]...)
+		}
+		switch c {
+		case '"', '\\':
+			dst = append(dst, '\\', c)
+		case '\n':
+			dst = append(dst, '\\', 'n')
+		case '\r':
+			dst = append(dst, '\\', 'r')
+		case '\t':
+			dst = append(dst, '\\', 't')
+		default:
+			dst = append(dst, '\\', 'u', '0', '0', wsHexDigits[c>>4], wsHexDigits[c&0x0f])
+		}
+		i++
+		start = i
+	}
+	if start < len(s) {
+		dst = append(dst, s[start:]...)
+	}
+	return append(dst, '"')
+}
+
+func appendWSJSONFloat(dst []byte, f float64) ([]byte, bool) {
+	if math.IsInf(f, 0) || math.IsNaN(f) {
+		return dst, false
+	}
+	abs := math.Abs(f)
+	fmtByte := byte('f')
+	if abs != 0 && (abs < 1e-6 || abs >= 1e21) {
+		fmtByte = 'e'
+	}
+	start := len(dst)
+	dst = strconv.AppendFloat(dst, f, fmtByte, -1, 64)
+	if fmtByte == 'e' {
+		n := len(dst)
+		if n-start >= 4 && dst[n-4] == 'e' && (dst[n-3] == '+' || dst[n-3] == '-') && dst[n-2] == '0' {
+			dst[n-2] = dst[n-1]
+			dst = dst[:n-1]
+		}
+	}
+	return dst, true
+}
+
+func appendWSPingPayloadJSON(dst []byte, p WSPingPayload) ([]byte, bool) {
+	if len(p.Harnesses) > 0 || len(p.EmbeddingModels) > 0 {
+		return dst, false
+	}
+	dst = append(dst, '{')
+	first := true
+	addComma := func() {
+		if !first {
+			dst = append(dst, ',')
+		}
+		first = false
+	}
+	if p.Timestamp != 0 {
+		addComma()
+		dst = append(dst, `"ts":`...)
+		dst = strconv.AppendInt(dst, p.Timestamp, 10)
+	}
+	if p.PriorityTier != "" {
+		addComma()
+		dst = append(dst, `"priorityTier":`...)
+		dst = appendWSJSONString(dst, p.PriorityTier)
+	}
+	if p.PriorityWeight != 0 {
+		addComma()
+		dst = append(dst, `"priorityWeight":`...)
+		dst = strconv.AppendInt(dst, int64(p.PriorityWeight), 10)
+	}
+	if p.ActiveTaskCount != nil {
+		addComma()
+		dst = append(dst, `"activeTaskCount":`...)
+		dst = strconv.AppendInt(dst, int64(*p.ActiveTaskCount), 10)
+	}
+	if p.OnBattery != nil {
+		addComma()
+		dst = append(dst, `"onBattery":`...)
+		dst = strconv.AppendBool(dst, *p.OnBattery)
+	}
+	if p.HarnessesProbed != nil {
+		addComma()
+		dst = append(dst, `"harnessesProbed":`...)
+		dst = strconv.AppendBool(dst, *p.HarnessesProbed)
+	}
+	if p.EmbeddingWarm != nil {
+		addComma()
+		dst = append(dst, `"embeddingWarm":`...)
+		dst = strconv.AppendBool(dst, *p.EmbeddingWarm)
+	}
+	return append(dst, '}'), true
+}
+
+func appendAgentEventJSON(dst []byte, e AgentEvent) ([]byte, bool) {
+	if e.Usage != nil {
+		return dst, false
+	}
+	dst = append(dst, `{"taskId":`...)
+	dst = appendWSJSONString(dst, e.TaskID)
+	if e.DispatchSeq != 0 {
+		dst = append(dst, `,"dispatchSeq":`...)
+		dst = strconv.AppendInt(dst, e.DispatchSeq, 10)
+	}
+	dst = append(dst, `,"type":`...)
+	dst = appendWSJSONString(dst, e.Type)
+	if e.Chunk != "" {
+		dst = append(dst, `,"chunk":`...)
+		dst = appendWSJSONString(dst, e.Chunk)
+	}
+	if e.ToolName != "" {
+		dst = append(dst, `,"toolName":`...)
+		dst = appendWSJSONString(dst, e.ToolName)
+	}
+	if e.Status != "" {
+		dst = append(dst, `,"status":`...)
+		dst = appendWSJSONString(dst, e.Status)
+	}
+	if e.Text != "" {
+		dst = append(dst, `,"text":`...)
+		dst = appendWSJSONString(dst, e.Text)
+	}
+	if e.SessionID != "" {
+		dst = append(dst, `,"sessionId":`...)
+		dst = appendWSJSONString(dst, e.SessionID)
+	}
+	if len(e.Tools) > 0 {
+		dst = append(dst, `,"tools":[`...)
+		for i, t := range e.Tools {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+			dst = appendWSJSONString(dst, t)
+		}
+		dst = append(dst, ']')
+	}
+	if e.DurationMs != 0 {
+		dst = append(dst, `,"durationMs":`...)
+		dst = strconv.AppendInt(dst, e.DurationMs, 10)
+	}
+	if e.CheckpointRef != "" {
+		dst = append(dst, `,"checkpointRef":`...)
+		dst = appendWSJSONString(dst, e.CheckpointRef)
+	}
+	if e.Error != "" {
+		dst = append(dst, `,"error":`...)
+		dst = appendWSJSONString(dst, e.Error)
+	}
+	return append(dst, '}'), true
+}
+
+func appendDesktopFastInputFrameJSON(dst []byte, f DesktopFastInputFrame) ([]byte, bool) {
+	dst = append(dst, '{')
+	if f.Slot != "" {
+		dst = append(dst, `"slot":`...)
+		dst = appendWSJSONString(dst, f.Slot)
+		dst = append(dst, ',')
+	}
+	dst = append(dst, `"event":{"kind":`...)
+	ev := f.Event
+	dst = appendWSJSONString(dst, ev.Kind)
+	appendFloatPtr := func(key string, p *float64) bool {
+		if p == nil {
+			return true
+		}
+		dst = append(dst, key...)
+		var ok bool
+		dst, ok = appendWSJSONFloat(dst, *p)
+		return ok
+	}
+	if !appendFloatPtr(`,"x":`, ev.X) || !appendFloatPtr(`,"y":`, ev.Y) ||
+		!appendFloatPtr(`,"nx":`, ev.NX) || !appendFloatPtr(`,"ny":`, ev.NY) ||
+		!appendFloatPtr(`,"fromX":`, ev.FromX) || !appendFloatPtr(`,"fromY":`, ev.FromY) ||
+		!appendFloatPtr(`,"fromNX":`, ev.FromNX) || !appendFloatPtr(`,"fromNY":`, ev.FromNY) ||
+		!appendFloatPtr(`,"toX":`, ev.ToX) || !appendFloatPtr(`,"toY":`, ev.ToY) ||
+		!appendFloatPtr(`,"toNX":`, ev.ToNX) || !appendFloatPtr(`,"toNY":`, ev.ToNY) {
+		return dst, false
+	}
+	if ev.Button != "" {
+		dst = append(dst, `,"button":`...)
+		dst = appendWSJSONString(dst, ev.Button)
+	}
+	if ev.Buttons != 0 {
+		dst = append(dst, `,"buttons":`...)
+		dst = strconv.AppendUint(dst, uint64(ev.Buttons), 10)
+	}
+	if ev.ButtonsSet {
+		dst = append(dst, `,"buttonsSet":true`...)
+	}
+	if ev.ClickCount != 0 {
+		dst = append(dst, `,"clickCount":`...)
+		dst = strconv.AppendInt(dst, int64(ev.ClickCount), 10)
+	}
+	appendFloatVal := func(key string, v float64) bool {
+		if v == 0 {
+			return true
+		}
+		dst = append(dst, key...)
+		var ok bool
+		dst, ok = appendWSJSONFloat(dst, v)
+		return ok
+	}
+	if !appendFloatVal(`,"dx":`, ev.DX) || !appendFloatVal(`,"dy":`, ev.DY) ||
+		!appendFloatVal(`,"deltaX":`, ev.DeltaX) || !appendFloatVal(`,"deltaY":`, ev.DeltaY) {
+		return dst, false
+	}
+	if ev.ScrollUnit != "" {
+		dst = append(dst, `,"scrollUnit":`...)
+		dst = appendWSJSONString(dst, ev.ScrollUnit)
+	}
+	if ev.Relative {
+		dst = append(dst, `,"relative":true`...)
+	}
+	if ev.Gesture != "" {
+		dst = append(dst, `,"gesture":`...)
+		dst = appendWSJSONString(dst, ev.Gesture)
+	}
+	if !appendFloatVal(`,"scale":`, ev.Scale) || !appendFloatVal(`,"rotation":`, ev.Rotation) ||
+		!appendFloatVal(`,"pressure":`, ev.Pressure) || !appendFloatVal(`,"tiltX":`, ev.TiltX) ||
+		!appendFloatVal(`,"tiltY":`, ev.TiltY) {
+		return dst, false
+	}
+	if ev.PointerType != "" {
+		dst = append(dst, `,"pointerType":`...)
+		dst = appendWSJSONString(dst, ev.PointerType)
+	}
+	if ev.Key != "" {
+		dst = append(dst, `,"key":`...)
+		dst = appendWSJSONString(dst, ev.Key)
+	}
+	if ev.Code != "" {
+		dst = append(dst, `,"code":`...)
+		dst = appendWSJSONString(dst, ev.Code)
+	}
+	if len(ev.Modifiers) > 0 {
+		dst = append(dst, `,"modifiers":[`...)
+		for i, m := range ev.Modifiers {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+			dst = appendWSJSONString(dst, m)
+		}
+		dst = append(dst, ']')
+	}
+	if ev.Shift {
+		dst = append(dst, `,"shift":true`...)
+	}
+	if ev.Ctrl {
+		dst = append(dst, `,"ctrl":true`...)
+	}
+	if ev.Alt {
+		dst = append(dst, `,"alt":true`...)
+	}
+	if ev.Meta {
+		dst = append(dst, `,"meta":true`...)
+	}
+	if ev.Text != "" {
+		dst = append(dst, `,"text":`...)
+		dst = appendWSJSONString(dst, ev.Text)
+	}
+	if ev.WindowID != "" {
+		dst = append(dst, `,"windowId":`...)
+		dst = appendWSJSONString(dst, ev.WindowID)
+	}
+	if ev.App != "" {
+		dst = append(dst, `,"app":`...)
+		dst = appendWSJSONString(dst, ev.App)
+	}
+	return append(dst, "}}"...), true
+}
+
 func marshalWSFrame(frameType string, payload any) ([]byte, error) {
+	if isSafeWSJSONStringASCII(frameType) {
+		switch p := payload.(type) {
+		case nil:
+			buf := make([]byte, 0, 11+len(frameType))
+			buf = append(buf, `{"type":"`...)
+			buf = append(buf, frameType...)
+			buf = append(buf, `"}`...)
+			return buf, nil
+		case WSPingPayload:
+			buf := make([]byte, 0, 64+len(frameType))
+			buf = append(buf, `{"type":"`...)
+			buf = append(buf, frameType...)
+			buf = append(buf, `","payload":`...)
+			if out, ok := appendWSPingPayloadJSON(buf, p); ok {
+				return append(out, '}'), nil
+			}
+		case *WSPingPayload:
+			if p != nil {
+				buf := make([]byte, 0, 64+len(frameType))
+				buf = append(buf, `{"type":"`...)
+				buf = append(buf, frameType...)
+				buf = append(buf, `","payload":`...)
+				if out, ok := appendWSPingPayloadJSON(buf, *p); ok {
+					return append(out, '}'), nil
+				}
+			}
+		case AgentEvent:
+			buf := make([]byte, 0, 96+len(frameType)+len(p.TaskID)+len(p.Chunk)+len(p.Text))
+			buf = append(buf, `{"type":"`...)
+			buf = append(buf, frameType...)
+			buf = append(buf, `","payload":`...)
+			if out, ok := appendAgentEventJSON(buf, p); ok {
+				return append(out, '}'), nil
+			}
+		case *AgentEvent:
+			if p != nil {
+				buf := make([]byte, 0, 96+len(frameType)+len(p.TaskID)+len(p.Chunk)+len(p.Text))
+				buf = append(buf, `{"type":"`...)
+				buf = append(buf, frameType...)
+				buf = append(buf, `","payload":`...)
+				if out, ok := appendAgentEventJSON(buf, *p); ok {
+					return append(out, '}'), nil
+				}
+			}
+		case DesktopFastInputFrame:
+			buf := make([]byte, 0, 128+len(frameType)+len(p.Slot)+len(p.Event.Text))
+			buf = append(buf, `{"type":"`...)
+			buf = append(buf, frameType...)
+			buf = append(buf, `","payload":`...)
+			if out, ok := appendDesktopFastInputFrameJSON(buf, p); ok {
+				return append(out, '}'), nil
+			}
+		case *DesktopFastInputFrame:
+			if p != nil {
+				buf := make([]byte, 0, 128+len(frameType)+len(p.Slot)+len(p.Event.Text))
+				buf = append(buf, `{"type":"`...)
+				buf = append(buf, frameType...)
+				buf = append(buf, `","payload":`...)
+				if out, ok := appendDesktopFastInputFrameJSON(buf, *p); ok {
+					return append(out, '}'), nil
+				}
+			}
+		}
+	}
 	return json.Marshal(wsWireFrame{Type: frameType, Payload: payload})
 }
 func encodeWSFrame(frameType string, payload any) (WSFrame, error) {
@@ -835,8 +1202,9 @@ func (r *Registry) ServeWSWithAuth(ctx context.Context, rawConn *websocket.Conn,
 				r.DeliverFromNode(nodeID, res)
 			}
 		case FrameAgentEvent:
-			var evt AgentEvent
-			zzIf(json.Unmarshal(frame.Payload, &evt) == nil, func() { r.handleAgentEvent(nodeID, evt) })
+			if evt, err := unmarshalAgentEvent(frame.Payload); err == nil {
+				r.handleAgentEvent(nodeID, evt)
+			}
 		case FrameAgentApprovalReq:
 			var req AgentApprovalRequest
 			if json.Unmarshal(frame.Payload, &req) == nil {
@@ -1397,7 +1765,219 @@ func (r *Registry) pruneIdleAgentTasksLocked() {
 		delete(r.agentTasks, idle[i].id)
 	}
 }
+func unmarshalAgentEvent(data []byte) (AgentEvent, error) {
+	i := skipWSJSONSpace(data, 0)
+	if i >= len(data) || data[i] != '{' {
+		var evt AgentEvent
+		return evt, json.Unmarshal(data, &evt)
+	}
+	i = skipWSJSONSpace(data, i+1)
+	var out AgentEvent
+	if i < len(data) && data[i] == '}' {
+		if skipWSJSONSpace(data, i+1) == len(data) {
+			return out, nil
+		}
+		var evt AgentEvent
+		return evt, json.Unmarshal(data, &evt)
+	}
+	for {
+		if i >= len(data) || data[i] != '"' {
+			var evt AgentEvent
+			return evt, json.Unmarshal(data, &evt)
+		}
+		keyStart := i + 1
+		i = keyStart
+		for i < len(data) && data[i] != '"' {
+			if data[i] == '\\' || data[i] < 0x20 {
+				var evt AgentEvent
+				return evt, json.Unmarshal(data, &evt)
+			}
+			i++
+		}
+		if i >= len(data) {
+			var evt AgentEvent
+			return evt, json.Unmarshal(data, &evt)
+		}
+		key := data[keyStart:i]
+		i = skipWSJSONSpace(data, i+1)
+		if i >= len(data) || data[i] != ':' {
+			var evt AgentEvent
+			return evt, json.Unmarshal(data, &evt)
+		}
+		i = skipWSJSONSpace(data, i+1)
+		if i >= len(data) {
+			var evt AgentEvent
+			return evt, json.Unmarshal(data, &evt)
+		}
+		readSimpleStr := func() ([]byte, bool) {
+			if data[i] != '"' {
+				return nil, false
+			}
+			start := i + 1
+			j := start
+			for j < len(data) && data[j] != '"' {
+				if data[j] == '\\' || data[j] < 0x20 {
+					return nil, false
+				}
+				j++
+			}
+			if j >= len(data) {
+				return nil, false
+			}
+			i = j + 1
+			return data[start:j], true
+		}
+		switch string(key) {
+		case "taskId":
+			b, ok := readSimpleStr()
+			if !ok {
+				var evt AgentEvent
+				return evt, json.Unmarshal(data, &evt)
+			}
+			out.TaskID = string(b)
+		case "type":
+			b, ok := readSimpleStr()
+			if !ok {
+				var evt AgentEvent
+				return evt, json.Unmarshal(data, &evt)
+			}
+			switch string(b) {
+			case AgentEventChunk:
+				out.Type = AgentEventChunk
+			case AgentEventToolUse:
+				out.Type = AgentEventToolUse
+			case AgentEventStatus:
+				out.Type = AgentEventStatus
+			case AgentEventDone:
+				out.Type = AgentEventDone
+			case AgentEventError:
+				out.Type = AgentEventError
+			default:
+				out.Type = string(b)
+			}
+		case "chunk":
+			b, ok := readSimpleStr()
+			if !ok {
+				var evt AgentEvent
+				return evt, json.Unmarshal(data, &evt)
+			}
+			out.Chunk = string(b)
+		case "toolName":
+			b, ok := readSimpleStr()
+			if !ok {
+				var evt AgentEvent
+				return evt, json.Unmarshal(data, &evt)
+			}
+			out.ToolName = string(b)
+		case "status":
+			b, ok := readSimpleStr()
+			if !ok {
+				var evt AgentEvent
+				return evt, json.Unmarshal(data, &evt)
+			}
+			out.Status = string(b)
+		case "text":
+			b, ok := readSimpleStr()
+			if !ok {
+				var evt AgentEvent
+				return evt, json.Unmarshal(data, &evt)
+			}
+			out.Text = string(b)
+		case "sessionId":
+			b, ok := readSimpleStr()
+			if !ok {
+				var evt AgentEvent
+				return evt, json.Unmarshal(data, &evt)
+			}
+			out.SessionID = string(b)
+		case "checkpointRef":
+			b, ok := readSimpleStr()
+			if !ok {
+				var evt AgentEvent
+				return evt, json.Unmarshal(data, &evt)
+			}
+			out.CheckpointRef = string(b)
+		case "error":
+			b, ok := readSimpleStr()
+			if !ok {
+				var evt AgentEvent
+				return evt, json.Unmarshal(data, &evt)
+			}
+			out.Error = string(b)
+		case "dispatchSeq":
+			end, ok := scanWSJSONValue(data, i)
+			if !ok {
+				var evt AgentEvent
+				return evt, json.Unmarshal(data, &evt)
+			}
+			v, err := strconv.ParseInt(string(data[i:end]), 10, 64)
+			if err != nil {
+				var evt AgentEvent
+				return evt, json.Unmarshal(data, &evt)
+			}
+			out.DispatchSeq = v
+			i = end
+		case "durationMs":
+			end, ok := scanWSJSONValue(data, i)
+			if !ok {
+				var evt AgentEvent
+				return evt, json.Unmarshal(data, &evt)
+			}
+			v, err := strconv.ParseInt(string(data[i:end]), 10, 64)
+			if err != nil {
+				var evt AgentEvent
+				return evt, json.Unmarshal(data, &evt)
+			}
+			out.DurationMs = v
+			i = end
+		case "tools", "usage":
+			var evt AgentEvent
+			return evt, json.Unmarshal(data, &evt)
+		default:
+			end, ok := scanWSJSONValue(data, i)
+			if !ok {
+				var evt AgentEvent
+				return evt, json.Unmarshal(data, &evt)
+			}
+			i = end
+		}
+		i = skipWSJSONSpace(data, i)
+		if i >= len(data) {
+			var evt AgentEvent
+			return evt, json.Unmarshal(data, &evt)
+		}
+		if data[i] == ',' {
+			i = skipWSJSONSpace(data, i+1)
+			continue
+		}
+		if data[i] == '}' && skipWSJSONSpace(data, i+1) == len(data) {
+			return out, nil
+		}
+		var evt AgentEvent
+		return evt, json.Unmarshal(data, &evt)
+	}
+}
+
 func (r *Registry) handleAgentEvent(nodeID string, evt AgentEvent) {
+	isTerminal := evt.Type == AgentEventDone || evt.Type == AgentEventError
+	if !isTerminal {
+		r.mu.RLock()
+		task := r.agentTasks[evt.TaskID]
+		if task == nil || task.nodeID != nodeID {
+			r.mu.RUnlock()
+			return
+		}
+		if task.dispatchSeq > 0 && evt.DispatchSeq > 0 && evt.DispatchSeq != task.dispatchSeq {
+			r.mu.RUnlock()
+			return
+		}
+		onEvent := task.cb.OnEvent
+		r.mu.RUnlock()
+		if onEvent != nil {
+			onEvent(evt)
+		}
+		return
+	}
 	r.mu.Lock()
 	task := r.agentTasks[evt.TaskID]
 	if task == nil || task.nodeID != nodeID {
@@ -1408,23 +1988,25 @@ func (r *Registry) handleAgentEvent(nodeID string, evt AgentEvent) {
 		r.mu.Unlock()
 		return
 	}
-	if isTerminal := evt.Type == AgentEventDone || evt.Type == AgentEventError; isTerminal {
-		if e, ok := r.nodes[nodeID]; ok {
-			delete(e.activeTasks, evt.TaskID)
-		}
-		r.clearPendingPromptFramesLocked(nodeID, evt.TaskID)
-		task.running = false
-		zzIf(task.cancel != nil, func() { task.cancel() })
-		if evt.Type == AgentEventError {
-			delete(r.agentTasks, evt.TaskID)
-		} else {
-			task.doneAt = time.Now()
-			r.pruneIdleAgentTasksLocked()
-		}
+	if e, ok := r.nodes[nodeID]; ok {
+		delete(e.activeTasks, evt.TaskID)
+	}
+	r.clearPendingPromptFramesLocked(nodeID, evt.TaskID)
+	task.running = false
+	if task.cancel != nil {
+		task.cancel()
+	}
+	if evt.Type == AgentEventError {
+		delete(r.agentTasks, evt.TaskID)
+	} else {
+		task.doneAt = time.Now()
+		r.pruneIdleAgentTasksLocked()
 	}
 	onEvent := task.cb.OnEvent
 	r.mu.Unlock()
-	zzIf(onEvent != nil, func() { onEvent(evt) })
+	if onEvent != nil {
+		onEvent(evt)
+	}
 }
 func (r *Registry) sendOrQueuePromptResponse(nodeID, taskID, frameType string, payload any) {
 	frame, err := encodeWSFrame(frameType, payload)

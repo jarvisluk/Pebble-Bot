@@ -392,7 +392,7 @@ func (p *codexAppProc) openThread(ctx context.Context, opts RunOptions, ephemera
 }
 func (p *codexAppProc) call(ctx context.Context, method string, params any, onNotify func(rpcMessage)) (json.RawMessage, error) {
 	id := p.nextID.Add(1)
-	req := map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}
+	req := codexOutRequest{ID: id, JSONRPC: "2.0", Method: method, Params: params}
 	if err := p.send(req); err != nil {
 		return nil, err
 	}
@@ -434,7 +434,7 @@ func (p *codexAppProc) sendInterrupt(turnID string) error {
 	if !p.alive() || p.threadID == "" || turnID == "" {
 		return errors.New("codex interrupt unavailable")
 	}
-	return p.send(map[string]any{"jsonrpc": "2.0", "id": p.nextID.Add(1), "method": "turn/interrupt", "params": map[string]any{"threadId": p.threadID, "turnId": turnID}})
+	return p.send(codexOutRequest{ID: p.nextID.Add(1), JSONRPC: "2.0", Method: "turn/interrupt", Params: codexInterruptParams{ThreadID: p.threadID, TurnID: turnID}})
 }
 func (p *codexAppProc) drainBrieflyOnInterrupt(onNotify func(rpcMessage), isDone func() bool) {
 	timer := time.NewTimer(500 * time.Millisecond)
@@ -463,7 +463,7 @@ func (p *codexAppProc) handleServerRequest(msg rpcMessage) {
 	rawID := append(json.RawMessage(nil), msg.ID...)
 	reply := func(result any) {
 		if p.alive() {
-			_ = p.send(map[string]any{"jsonrpc": "2.0", "id": rawID, "result": result})
+			_ = p.send(codexOutResult{ID: rawID, JSONRPC: "2.0", Result: result})
 		}
 	}
 	resolvePerm := func(req PermissionRequest) PermissionResponse {

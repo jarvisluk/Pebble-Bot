@@ -113,7 +113,7 @@ struct MacSetupView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 8) {
                         TextField(hub.t("meshJoinInvitePh"), text: $inviteLink).textFieldStyle(HubMacTextFieldStyle()).monoInput()
-                        Button(hub.t("pasteLinkBtn")) { let clip = readClipboardString().trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "[\\r\\n]+", with: "", options: .regularExpression); if !clip.isEmpty { inviteLink = clip } }
+                        Button(hub.t("pasteLinkBtn")) { let clip = fastStripNewlines(fastTrimWhitespace(readClipboardString())); if !clip.isEmpty { inviteLink = clip } }
                         .buttonStyle(.bordered).controlSize(platformControlSize)
                     }
                     Text(hub.t("meshJoinInviteHint")).font(AppFont.font(.caption)).foregroundStyle(p.text2); let canJoin = host.ready && !inviteLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

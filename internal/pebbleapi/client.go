@@ -62,6 +62,11 @@ func NewClient(opts Options) *Client {
 func NewClientFromWorkspace(explicit Options, cwd string) *Client {
 	return newClientResolved(ResolveOptions(explicit, cwd), explicit.CoordinatorCanApprove != nil)
 }
+var (
+	sharedCRUDTransport = newBaseTransport(defaultCRUDHeaderTimeout)
+	sharedLongTransport = newBaseTransport(0)
+)
+
 func newBaseTransport(responseHeaderTimeout time.Duration) *http.Transport {
 	return &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: defaultDialTimeout, KeepAlive: defaultDialKeepAlive}).DialContext, ForceAttemptHTTP2: true, MaxIdleConns: 100, MaxIdleConnsPerHost: 32, IdleConnTimeout: defaultIdleConnTimeout, TLSHandshakeTimeout: defaultTLSHandshakeTimeout, ExpectContinueTimeout: defaultExpectContinue, ResponseHeaderTimeout: responseHeaderTimeout}
 }
@@ -89,7 +94,7 @@ func newClientResolved(resolved Options, explicitCoordApprove bool) *Client {
 			}
 		}
 	}
-	cli := &Client{hubURL: resolved.HubURL, selfBotID: resolved.BotID, configPath: resolved.ConfigPath, tokenFile: tokenFile, httpClient: &http.Client{Timeout: defaultCRUDHTTPTimeout, Transport: newBaseTransport(defaultCRUDHeaderTimeout)}, longHTTPClient: &http.Client{Timeout: 0, Transport: newBaseTransport(0)}, policy: Policy{Role: resolved.Role, CoordinatorCanApprove: canApprove, SelfBotID: resolved.BotID, ScopedToken: strings.HasPrefix(strings.TrimSpace(initToken), ScopedTokenPrefix) || strings.TrimSpace(resolved.TaskID) != ""}, explicitCoordApprove: explicitCoordApprove, hop: hop, taskID: resolved.TaskID, taskKind: resolved.TaskKind, projectID: resolved.ProjectID, deviceID: resolved.DeviceID, rippleID: resolved.RippleID, rippleAlias: resolved.RippleAlias}
+	cli := &Client{hubURL: resolved.HubURL, selfBotID: resolved.BotID, configPath: resolved.ConfigPath, tokenFile: tokenFile, httpClient: &http.Client{Timeout: defaultCRUDHTTPTimeout, Transport: sharedCRUDTransport}, longHTTPClient: &http.Client{Timeout: 0, Transport: sharedLongTransport}, policy: Policy{Role: resolved.Role, CoordinatorCanApprove: canApprove, SelfBotID: resolved.BotID, ScopedToken: strings.HasPrefix(strings.TrimSpace(initToken), ScopedTokenPrefix) || strings.TrimSpace(resolved.TaskID) != ""}, explicitCoordApprove: explicitCoordApprove, hop: hop, taskID: resolved.TaskID, taskKind: resolved.TaskKind, projectID: resolved.ProjectID, deviceID: resolved.DeviceID, rippleID: resolved.RippleID, rippleAlias: resolved.RippleAlias}
 	if initToken != "" {
 		authHdr := "Bearer " + initToken
 		cli.cachedAuth.Store(&cachedAuthEntry{token: initToken, authHeader: authHdr, authHeaderSlice: []string{authHdr}, fileMtimeNano: initMtime, fileSize: initSize})

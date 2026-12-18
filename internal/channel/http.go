@@ -1575,7 +1575,7 @@ func queryBool(r *http.Request, name string) bool {
 	if r == nil || r.URL == nil {
 		return false
 	}
-	v := strings.TrimSpace(r.URL.Query().Get(name))
+	v := strings.TrimSpace(queryParamFast(r.URL.RawQuery, name))
 	return v == "1" || strings.EqualFold(v, "true")
 }
 

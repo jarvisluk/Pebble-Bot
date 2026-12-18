@@ -449,6 +449,8 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 	}
 
 	if !directOnly && (len(underlayPeers) > 0 || len(others) > 0) {
+		meshConnect := meshConnectFn
+		tunnelConnect := tunnelConnectFn
 		go func() {
 			if len(directPeers) > 0 {
 				timer := time.NewTimer(stagger)
@@ -468,7 +470,7 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 				peer := mp
 				go func() {
 					uctx, ucancel := context.WithTimeout(raceCtx, underlayTimeout)
-					dial, closeFn, err := meshConnectFn(uctx, peer.underlayURL)
+					dial, closeFn, err := meshConnect(uctx, peer.underlayURL)
 					ucancel()
 					if err != nil {
 						resCh <- raceDialOutcome{err: err}
@@ -517,7 +519,7 @@ func dialTunnelRace(ctx context.Context, meshPeers []*raceMeshPeer, others []rac
 						return
 					}
 					uctx, ucancel := context.WithTimeout(raceCtx, underlayTimeout)
-					dial, closeFn, err := tunnelConnectFn(uctx, target.link)
+					dial, closeFn, err := tunnelConnect(uctx, target.link)
 					ucancel()
 					if err != nil {
 						resCh <- raceDialOutcome{err: err}

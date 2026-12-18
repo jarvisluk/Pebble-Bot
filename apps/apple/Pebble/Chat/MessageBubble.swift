@@ -159,7 +159,7 @@ struct MessageBubble: View {
             let contextMeta = hub.showContextStatsInChat(for: botId)
                 ? formatAssistantContextFooter(msg: msg, hub: hub)
                 : nil
-            let meta = [clock.isEmpty ? nil : clock, toolCalls > 0 ? hub.t("msgToolCalls", ["count": "\(toolCalls)"]) : nil, dur.isEmpty ? nil : hub.t("msgDuration", ["dur": dur]), tps.isEmpty ? nil : hub.t("msgTps", ["tps": tps]), contextMeta, (msg.costUsd ?? 0) > 0 ? String(format: "$%.4f", msg.costUsd!) : nil].compactMap { $0 }; let actions = makeActionCallbacks()
+            let meta = [clock.isEmpty ? nil : clock, toolCalls > 0 ? hub.t("msgToolCalls", ["count": "\(toolCalls)"]) : nil, dur.isEmpty ? nil : hub.t("msgDuration", ["dur": dur]), tps.isEmpty ? nil : hub.t("msgTps", ["tps": tps]), contextMeta, (msg.costUsd ?? 0) > 0 ? formatCostUSD4(msg.costUsd!) : nil].compactMap { $0 }; let actions = makeActionCallbacks()
             VStack(alignment: .leading, spacing: 6) {
                 ChatBubbleSurface(alignment: .leading, inSidebar: inSidebar, fill: p.card, cornerRadius: radius, hPad: hPad, vPad: vPad) {
                     VStack(alignment: .leading, spacing: 6) {

@@ -75,7 +75,7 @@ enum DesktopQualityPreset: String, CaseIterable, Identifiable, Sendable {
     }
 }
 enum DesktopTelemetryFormat {
-    static func fpsText(_ fps: Int, live: Bool) -> String { guard live else { return "—" }; return "\(max(0, fps)) fps" }; static func bitrateText(kbps: Int, live: Bool) -> String { guard live else { return "—" }; let clamped = max(0, kbps); if clamped >= 1000 { let mbps = Double(clamped) / 1000.0; return String(format: "%.1f Mbps", mbps) }; return "\(clamped) kbps" }
+    static func fpsText(_ fps: Int, live: Bool) -> String { guard live else { return "—" }; return "\(max(0, fps)) fps" }; static func bitrateText(kbps: Int, live: Bool) -> String { guard live else { return "—" }; let clamped = max(0, kbps); if clamped >= 1000 { let mbps = Double(clamped) / 1000.0; return "\(formatFixed1(mbps)) Mbps" }; return "\(clamped) kbps" }
     static func rttText(_ rttMs: Int?, live: Bool) -> String { guard live, let rttMs, rttMs >= 0 else { return "—" }; return "\(rttMs) ms" }
 }
 struct DesktopVirtualCursorState: Equatable, Sendable {

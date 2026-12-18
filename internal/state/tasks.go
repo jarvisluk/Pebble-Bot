@@ -204,14 +204,22 @@ func (s *Store) CreateBotTask(t BotTask) (BotTask, error) {
 		t.CreatedAt = NormalizeTimestampUTC(t.CreatedAt)
 	}
 	t.CostUSD = roundCost(t.CostUSD)
-	_, err := s.db.Exec(
-		`
-		INSERT INTO bot_tasks(`+botTaskSelectCols+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`,
-		t.ID, t.BotID, t.Kind, t.Title, t.Prompt, t.Status, t.DeviceID, t.Harness, t.Model, t.PermissionMode, t.Workdir, t.WorkspaceID, t.ProjectID, t.Isolation, t.WorktreeBranch, t.WorktreePath, t.CheckpointRef, t.BaseRef, t.RippleID, t.Alias, t.Role, t.GroupName, t.LastReadSeq, t.ForkedFrom, t.DispatchSeq, t.Delivery, t.ReplyToBotID, t.ReplyDelivery, encodeStringSliceJSON(t.DependsOn), t.ParentTaskID, t.RoutineID, t.RoutineName, t.Trigger, t.SlotKey, t.RuntimeSessionID, t.Output, t.Error, encodeStringSliceJSON(t.Tools), t.DurationMs, t.CostUSD, t.InputTokens, t.OutputTokens, t.LastContextTokens, t.LastContextWindowTokens, t.CreatedAt,
-		t.StartedAt, t.FinishedAt, t.InjectedAt,
-	)
+	var err error
+	if s.stmtCreateBotTask != nil {
+		_, err = s.stmtCreateBotTask.Exec(
+			t.ID, t.BotID, t.Kind, t.Title, t.Prompt, t.Status, t.DeviceID, t.Harness, t.Model, t.PermissionMode, t.Workdir, t.WorkspaceID, t.ProjectID, t.Isolation, t.WorktreeBranch, t.WorktreePath, t.CheckpointRef, t.BaseRef, t.RippleID, t.Alias, t.Role, t.GroupName, t.LastReadSeq, t.ForkedFrom, t.DispatchSeq, t.Delivery, t.ReplyToBotID, t.ReplyDelivery, encodeStringSliceJSON(t.DependsOn), t.ParentTaskID, t.RoutineID, t.RoutineName, t.Trigger, t.SlotKey, t.RuntimeSessionID, t.Output, t.Error, encodeStringSliceJSON(t.Tools), t.DurationMs, t.CostUSD, t.InputTokens, t.OutputTokens, t.LastContextTokens, t.LastContextWindowTokens, t.CreatedAt,
+			t.StartedAt, t.FinishedAt, t.InjectedAt,
+		)
+	} else {
+		_, err = s.db.Exec(
+			`
+			INSERT INTO bot_tasks(`+botTaskSelectCols+`)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`,
+			t.ID, t.BotID, t.Kind, t.Title, t.Prompt, t.Status, t.DeviceID, t.Harness, t.Model, t.PermissionMode, t.Workdir, t.WorkspaceID, t.ProjectID, t.Isolation, t.WorktreeBranch, t.WorktreePath, t.CheckpointRef, t.BaseRef, t.RippleID, t.Alias, t.Role, t.GroupName, t.LastReadSeq, t.ForkedFrom, t.DispatchSeq, t.Delivery, t.ReplyToBotID, t.ReplyDelivery, encodeStringSliceJSON(t.DependsOn), t.ParentTaskID, t.RoutineID, t.RoutineName, t.Trigger, t.SlotKey, t.RuntimeSessionID, t.Output, t.Error, encodeStringSliceJSON(t.Tools), t.DurationMs, t.CostUSD, t.InputTokens, t.OutputTokens, t.LastContextTokens, t.LastContextWindowTokens, t.CreatedAt,
+			t.StartedAt, t.FinishedAt, t.InjectedAt,
+		)
+	}
 	zzIf(err == nil, func() { s.bumpTaskVersion() })
 	return t, err
 }
@@ -227,7 +235,12 @@ func (s *Store) GetBotTask(taskID string) (BotTask, bool, error) {
 		}
 		return cloneBotTask(cached.val), true, nil
 	}
-	row := s.reader().QueryRow(`SELECT `+botTaskSelectCols+` FROM bot_tasks WHERE id = ?`, id)
+	var row *sql.Row
+	if s.stmtGetBotTask != nil {
+		row = s.stmtGetBotTask.QueryRow(id)
+	} else {
+		row = s.reader().QueryRow(`SELECT `+botTaskSelectCols+` FROM bot_tasks WHERE id = ?`, id)
+	}
 	t, err := scanBotTaskRow(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		s.taskByIDCache.put(id, ver, optVal[BotTask]{}, 256)
@@ -244,15 +257,26 @@ func (s *Store) UpdateBotTask(t BotTask) error {
 		return errors.New("state store unavailable")
 	}
 	t.CostUSD = roundCost(t.CostUSD)
-	args := append(botTaskUpdateArgs(t), t.ID)
-	res, err := s.db.Exec(
-		`
-		UPDATE bot_tasks
-		SET `+botTaskUpdateSetSQL+`
-		WHERE id = ?
-	`,
-		args...,
+	toolsJSON := encodeStringSliceJSON(t.Tools)
+	var (
+		res sql.Result
+		err error
 	)
+	if s.stmtUpdateBotTask != nil {
+		res, err = s.stmtUpdateBotTask.Exec(
+			t.Title, t.Prompt, t.Status, t.DeviceID, t.Harness, t.Model, t.PermissionMode, t.Workdir, t.WorkspaceID, t.ProjectID, t.Isolation, t.WorktreeBranch, t.WorktreePath, t.CheckpointRef, t.BaseRef, t.RippleID, t.Alias, t.Role, t.GroupName, t.LastReadSeq, t.ForkedFrom, t.Delivery, t.ReplyToBotID, t.ReplyDelivery, t.RuntimeSessionID, t.Output, t.Error, toolsJSON, t.DurationMs, t.CostUSD, t.InputTokens, t.OutputTokens, t.LastContextTokens, t.LastContextWindowTokens, t.StartedAt, t.FinishedAt, t.InjectedAt, t.ID,
+		)
+	} else {
+		args := append(botTaskUpdateArgs(t), t.ID)
+		res, err = s.db.Exec(
+			`
+			UPDATE bot_tasks
+			SET `+botTaskUpdateSetSQL+`
+			WHERE id = ?
+		`,
+			args...,
+		)
+	}
 	if err != nil {
 		return err
 	}
@@ -266,14 +290,22 @@ func (s *Store) UpdateBotTaskWorktree(taskID, worktreePath, worktreeBranch, base
 	if s == nil || s.db == nil {
 		return errors.New("state store unavailable")
 	}
-	res, err := s.db.Exec(
-		`
-		UPDATE bot_tasks
-		SET worktree_path = ?, worktree_branch = ?, base_ref = ?, checkpoint_ref = ?
-		WHERE id = ?
-	`,
-		worktreePath, worktreeBranch, baseRef, checkpointRef, strings.TrimSpace(taskID),
+	var (
+		res sql.Result
+		err error
 	)
+	if s.stmtUpdateBotTaskWorktree != nil {
+		res, err = s.stmtUpdateBotTaskWorktree.Exec(worktreePath, worktreeBranch, baseRef, checkpointRef, strings.TrimSpace(taskID))
+	} else {
+		res, err = s.db.Exec(
+			`
+			UPDATE bot_tasks
+			SET worktree_path = ?, worktree_branch = ?, base_ref = ?, checkpoint_ref = ?
+			WHERE id = ?
+		`,
+			worktreePath, worktreeBranch, baseRef, checkpointRef, strings.TrimSpace(taskID),
+		)
+	}
 	if err != nil {
 		return err
 	}
@@ -287,14 +319,22 @@ func (s *Store) UpdateBotTaskCheckpoint(taskID, checkpointRef string) error {
 	if s == nil || s.db == nil {
 		return errors.New("state store unavailable")
 	}
-	res, err := s.db.Exec(
-		`
-		UPDATE bot_tasks
-		SET checkpoint_ref = ?
-		WHERE id = ?
-	`,
-		checkpointRef, strings.TrimSpace(taskID),
+	var (
+		res sql.Result
+		err error
 	)
+	if s.stmtUpdateBotTaskCheckpoint != nil {
+		res, err = s.stmtUpdateBotTaskCheckpoint.Exec(checkpointRef, strings.TrimSpace(taskID))
+	} else {
+		res, err = s.db.Exec(
+			`
+			UPDATE bot_tasks
+			SET checkpoint_ref = ?
+			WHERE id = ?
+		`,
+			checkpointRef, strings.TrimSpace(taskID),
+		)
+	}
 	if err != nil {
 		return err
 	}
@@ -444,15 +484,26 @@ func (s *Store) UpdateBotTaskFenced(t BotTask, expectedDispatchSeq int64) (bool,
 		return false, errors.New("state store unavailable")
 	}
 	t.CostUSD = roundCost(t.CostUSD)
-	args := append(botTaskUpdateArgs(t), t.ID, expectedDispatchSeq)
-	res, err := s.db.Exec(
-		`
-		UPDATE bot_tasks
-		SET `+botTaskUpdateSetSQL+`
-		WHERE id = ? AND dispatch_seq = ?
-	`,
-		args...,
+	toolsJSON := encodeStringSliceJSON(t.Tools)
+	var (
+		res sql.Result
+		err error
 	)
+	if s.stmtUpdateBotTaskFenced != nil {
+		res, err = s.stmtUpdateBotTaskFenced.Exec(
+			t.Title, t.Prompt, t.Status, t.DeviceID, t.Harness, t.Model, t.PermissionMode, t.Workdir, t.WorkspaceID, t.ProjectID, t.Isolation, t.WorktreeBranch, t.WorktreePath, t.CheckpointRef, t.BaseRef, t.RippleID, t.Alias, t.Role, t.GroupName, t.LastReadSeq, t.ForkedFrom, t.Delivery, t.ReplyToBotID, t.ReplyDelivery, t.RuntimeSessionID, t.Output, t.Error, toolsJSON, t.DurationMs, t.CostUSD, t.InputTokens, t.OutputTokens, t.LastContextTokens, t.LastContextWindowTokens, t.StartedAt, t.FinishedAt, t.InjectedAt, t.ID, expectedDispatchSeq,
+		)
+	} else {
+		args := append(botTaskUpdateArgs(t), t.ID, expectedDispatchSeq)
+		res, err = s.db.Exec(
+			`
+			UPDATE bot_tasks
+			SET `+botTaskUpdateSetSQL+`
+			WHERE id = ? AND dispatch_seq = ?
+		`,
+			args...,
+		)
+	}
 	if err != nil {
 		return false, err
 	}

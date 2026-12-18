@@ -431,7 +431,7 @@ struct CustomAcpFormSheet: View {
             .split(whereSeparator: { $0.isWhitespace })
             .map(String.init)
         var parsedEnv: [String: String] = [:]
-        for rawLine in envText.components(separatedBy: .newlines) {
+        for rawLine in fastSplitLines(envText) {
             let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !line.isEmpty, !line.hasPrefix("#"), let eqIdx = line.firstIndex(of: "=") else { continue }
             let key = String(line[..<eqIdx]).trimmingCharacters(in: .whitespacesAndNewlines)

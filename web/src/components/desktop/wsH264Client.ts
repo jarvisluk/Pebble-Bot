@@ -12,13 +12,14 @@ import {
   PONG_TIMEOUT_MS,
   WS_CONNECT_TIMEOUT_MS,
   codecByteToName,
+  createV2FrameHeader,
   isLocalDesktopTarget,
   parseDesktopV2CodecConfig,
-  parseDesktopV2Packet,
+  parseDesktopV2FrameHot,
   type DesktopActiveCodec,
   type DesktopV2CodecConfig,
-  type DesktopV2Header,
   type LocalTargetContext,
+  type V2FrameHeader,
 } from './desktopV2Protocol';
 import {
   DesktopCanvasWorkerRegistry,
@@ -194,7 +195,7 @@ export interface DesktopV2VideoWsOpts {
 }
 
 interface PendingBufferedFrame {
-  header: DesktopV2Header;
+  header: V2FrameHeader;
   payload: Uint8Array;
 }
 
@@ -249,7 +250,8 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
   let needKeyframe = true;
   let activeEpoch = 0;
   let epochHasFrame = false;
-  let lastCodecConfig: { header: DesktopV2Header; cfg: DesktopV2CodecConfig } | null = null;
+  let lastCodecConfig: { header: V2FrameHeader; cfg: DesktopV2CodecConfig } | null = null;
+  const reusableV2Header: V2FrameHeader = createV2FrameHeader();
   let activeDecoder: VideoDecoder | null = null;
   let configuring = false;
   let configGen = 0;
@@ -274,7 +276,7 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
     { t0: number; idle: boolean; epoch: number; codec: DesktopActiveCodec }
   >();
   let jpegBusy = false;
-  let pendingJpeg: { buf: Uint8Array<ArrayBuffer>; header: DesktopV2Header } | null = null;
+  let pendingJpeg: { buf: Uint8Array<ArrayBuffer>; header: V2FrameHeader } | null = null;
   let lastResLabel = '';
 
   const canvasEl = canvasRef.current;
@@ -458,7 +460,7 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
     }
   };
 
-  const submitFrameToDecoder = (header: DesktopV2Header, payload: Uint8Array) => {
+  const submitFrameToDecoder = (header: V2FrameHeader, payload: Uint8Array) => {
     if (disposed || failureLatched) return;
     const dec = activeDecoder;
     if (!dec || dec.state !== 'configured') return;
@@ -501,7 +503,7 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
     }
   };
 
-  const configureFromCodecConfig = async (header: DesktopV2Header, cfg: DesktopV2CodecConfig) => {
+  const configureFromCodecConfig = async (header: V2FrameHeader, cfg: DesktopV2CodecConfig) => {
     if (disposed || failureLatched) return;
     if (typeof VideoDecoder === 'undefined') {
       latchAndCall(() => onDecoderFailed(attemptId, 'WebCodecs VideoDecoder unavailable'));
@@ -669,16 +671,16 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
 
   const handleMainThreadV2Packet = (buf: ArrayBuffer) => {
     if (disposed || failureLatched) return;
-    let pkt: ReturnType<typeof parseDesktopV2Packet>;
+    let payload: Uint8Array;
     try {
-      pkt = parseDesktopV2Packet(buf);
+      payload = parseDesktopV2FrameHot(buf, reusableV2Header);
     } catch (err) {
       latchAndCall(() =>
         onError(attemptId, 'decoder_failed', err instanceof Error ? err.message : 'invalid v2 frame', true)
       );
       return;
     }
-    const { header, payload } = pkt;
+    const header = reusableV2Header;
     updateFrameMetrics(header);
     if (header.msgType === DesktopV2MsgType.CodecConfig) {
       let cfg: DesktopV2CodecConfig;
@@ -690,17 +692,18 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
         );
         return;
       }
-      if (header.streamEpoch > activeEpoch) {
-        activeEpoch = header.streamEpoch;
+      const headerSnapshot: V2FrameHeader = { ...header };
+      if (headerSnapshot.streamEpoch > activeEpoch) {
+        activeEpoch = headerSnapshot.streamEpoch;
         epochHasFrame = false;
         armFirstFrameWatchdog();
       } else {
-        activeEpoch = header.streamEpoch;
+        activeEpoch = headerSnapshot.streamEpoch;
       }
-      lastFrameCodec = codecByteToName(header.codec) || lastFrameCodec;
-      lastCodecConfig = { header, cfg };
+      lastFrameCodec = codecByteToName(headerSnapshot.codec) || lastFrameCodec;
+      lastCodecConfig = { header: headerSnapshot, cfg };
       pendingFrames = [];
-      void configureFromCodecConfig(header, cfg);
+      void configureFromCodecConfig(headerSnapshot, cfg);
       return;
     }
     if (header.msgType === DesktopV2MsgType.VideoFrame) {
@@ -710,10 +713,11 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
       if (configuring) {
         const isKey = (header.flags & DesktopV2Flag.Key) !== 0;
         const copy = payload.slice();
+        const headerSnapshot: V2FrameHeader = { ...header };
         if (isKey) {
-          pendingFrames = [{ header, payload: copy }];
+          pendingFrames = [{ header: headerSnapshot, payload: copy }];
         } else if (pendingFrames.length > 0 && pendingFrames.length < 16) {
-          pendingFrames.push({ header, payload: copy });
+          pendingFrames.push({ header: headerSnapshot, payload: copy });
         }
         return;
       }
@@ -725,11 +729,12 @@ export function connectDesktopV2VideoWs(opts: DesktopV2VideoWsOpts): DesktopVide
       return;
     }
     if (header.msgType === DesktopV2MsgType.StillJPEG) {
-      if (header.streamEpoch > activeEpoch) {
-        activeEpoch = header.streamEpoch;
+      const headerSnapshot: V2FrameHeader = { ...header };
+      if (headerSnapshot.streamEpoch > activeEpoch) {
+        activeEpoch = headerSnapshot.streamEpoch;
       }
       lastFrameCodec = 'jpeg';
-      pendingJpeg = { buf: new Uint8Array(buf, DESKTOP_V2_HEADER_SIZE), header };
+      pendingJpeg = { buf: new Uint8Array(buf, DESKTOP_V2_HEADER_SIZE), header: headerSnapshot };
       pumpStillJpeg();
     }
   };

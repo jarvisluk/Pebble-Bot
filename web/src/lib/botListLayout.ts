@@ -221,6 +221,40 @@ export function resolveBotList<T extends BotLike>(
   const emittedGroups = new Set<string>();
   const emittedBots = new Set<string>();
   const manualItems: Array<ResolvedManualItem<T>> = [];
-  for (const e of state.entries) { if (e.type === 'group') { const g = groupMap.get(e.id); if (!g || emittedGroups.has(g.id)) continue; emittedGroups.add(g.id); const members = g.botIds .filter((bid) => !pinnedSet.has(bid) && !emittedBots.has(bid)) .map((bid) => { const b = byId.get(bid); if (b) emittedBots.add(bid); return b; }) .filter((b): b is T => Boolean(b)); manualItems.push({ kind: 'group', group: g, members }); } else { if (pinnedSet.has(e.id) || groupedSet.has(e.id) || emittedBots.has(e.id)) continue; const b = byId.get(e.id); if (b) { emittedBots.add(e.id); manualItems.push({ kind: 'bot', bot: b }); } } } for (const g of state.groups) { if (emittedGroups.has(g.id)) continue; emittedGroups.add(g.id); const members = g.botIds .filter((bid) => !pinnedSet.has(bid) && !emittedBots.has(bid)) .map((bid) => { const b = byId.get(bid); if (b) emittedBots.add(bid); return b; }) .filter((b): b is T => Boolean(b)); manualItems.push({ kind: 'group', group: g, members }); }
+  const collectGroupMembers = (botIds: readonly string[]): T[] => {
+    const members: T[] = [];
+    for (let i = 0; i < botIds.length; i += 1) {
+      const bid = botIds[i];
+      if (pinnedSet.has(bid) || emittedBots.has(bid)) continue;
+      const b = byId.get(bid);
+      if (b) {
+        emittedBots.add(bid);
+        members.push(b);
+      }
+    }
+    return members;
+  };
+  for (let i = 0; i < state.entries.length; i += 1) {
+    const e = state.entries[i];
+    if (e.type === 'group') {
+      const g = groupMap.get(e.id);
+      if (!g || emittedGroups.has(g.id)) continue;
+      emittedGroups.add(g.id);
+      manualItems.push({ kind: 'group', group: g, members: collectGroupMembers(g.botIds) });
+    } else {
+      if (pinnedSet.has(e.id) || groupedSet.has(e.id) || emittedBots.has(e.id)) continue;
+      const b = byId.get(e.id);
+      if (b) {
+        emittedBots.add(e.id);
+        manualItems.push({ kind: 'bot', bot: b });
+      }
+    }
+  }
+  for (let i = 0; i < state.groups.length; i += 1) {
+    const g = state.groups[i];
+    if (emittedGroups.has(g.id)) continue;
+    emittedGroups.add(g.id);
+    manualItems.push({ kind: 'group', group: g, members: collectGroupMembers(g.botIds) });
+  }
   for (const b of bots) { if (!pinnedSet.has(b.id) && !emittedBots.has(b.id)) { emittedBots.add(b.id); manualItems.push({ kind: 'bot', bot: b }); } } return { pinned, recentUnpinned: [], manualItems, searchResults: [], isSearching: false, showPinnedDivider: pinned.length > 0 && manualItems.length > 0, isEmpty: pinned.length === 0 && manualItems.length === 0 };
 }

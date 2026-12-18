@@ -1601,11 +1601,104 @@ func (a *acpTurnAccumulator) diagnosticSummary(now time.Time) string {
 	tail = strings.Join(strings.Fields(tail), " ")
 	return fmt.Sprintf("events=%d lastUpdate=%s lastEventAge=%s openTools=[%s] tools=%d textBytes=%d textTail=%q", a.eventCount, lastKind, ageStr, a.openToolSummary(), len(a.tools), len(txt), tail)
 }
+func hasASCIISuffixFoldACP(s string, end int, suffixLower string) bool {
+	n := len(suffixLower)
+	if end < n {
+		return false
+	}
+	start := end - n
+	for i := 0; i < n; i++ {
+		c := s[start+i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != suffixLower[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func hasACPSecretKeyBefore(s string, sepIdx int) bool {
+	end := sepIdx
+	for end > 0 {
+		c := s[end-1]
+		if c != ' ' && c != '\t' && c != '\n' && c != '\r' && c != '\f' {
+			break
+		}
+		end--
+	}
+	if end < 3 {
+		return false
+	}
+	c := s[end-1]
+	if c >= 'A' && c <= 'Z' {
+		c += 'a' - 'A'
+	}
+	switch c {
+	case 'y':
+		return hasASCIISuffixFoldACP(s, end, "key")
+	case 'n':
+		return hasASCIISuffixFoldACP(s, end, "token") || hasASCIISuffixFoldACP(s, end, "authorization")
+	case 't':
+		return hasASCIISuffixFoldACP(s, end, "secret")
+	case 'd':
+		return hasASCIISuffixFoldACP(s, end, "password")
+	default:
+		return false
+	}
+}
+
+func hasACPSecretHint(s string) bool {
+	// Check for case-insensitive "bearer" followed by whitespace.
+	for off := 0; off+7 <= len(s); {
+		relB := strings.IndexByte(s[off:len(s)-6], 'b')
+		relU := strings.IndexByte(s[off:len(s)-6], 'B')
+		rel := relB
+		if rel < 0 || (relU >= 0 && relU < rel) {
+			rel = relU
+		}
+		if rel < 0 {
+			break
+		}
+		i := off + rel
+		if (s[i+1]|0x20) == 'e' &&
+			(s[i+2]|0x20) == 'a' &&
+			(s[i+3]|0x20) == 'r' &&
+			(s[i+4]|0x20) == 'e' &&
+			(s[i+5]|0x20) == 'r' {
+			ws := s[i+6]
+			if ws == ' ' || ws == '\t' || ws == '\n' || ws == '\r' || ws == '\f' {
+				return true
+			}
+		}
+		off = i + 1
+	}
+	// Check for ':' or '=' preceded by a secret key word.
+	for _, sep := range []byte{':', '='} {
+		for off := 0; off < len(s); {
+			rel := strings.IndexByte(s[off:], sep)
+			if rel < 0 {
+				break
+			}
+			pos := off + rel
+			if hasACPSecretKeyBefore(s, pos) {
+				return true
+			}
+			off = pos + 1
+		}
+	}
+	return false
+}
+
 func redactACPLogText(s string, maxBytes int) string {
 	if s = strings.TrimSpace(s); s == "" {
 		return ""
 	}
-	if s = acpSecretRedactRE.ReplaceAllString(s, "[REDACTED]"); maxBytes > 0 && len(s) > maxBytes {
+	if hasACPSecretHint(s) {
+		s = acpSecretRedactRE.ReplaceAllString(s, "[REDACTED]")
+	}
+	if maxBytes > 0 && len(s) > maxBytes {
 		s = "..." + s[len(s)-maxBytes:]
 	}
 	return s

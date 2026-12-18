@@ -20,9 +20,74 @@ internal fun classifyToolName(raw: String): ToolSummaryCategory {
     return cat
 }
 internal fun classifyToolNameUncached(raw: String): ToolSummaryCategory {
-    var s = raw.trim().lowercase(Locale.ROOT); val mulIdx = s.lastIndexOf('\u00d7'); if (mulIdx >= 0) { s = s.substring(0, mulIdx).trim() }; val dunderIdx = s.lastIndexOf("__"); if (dunderIdx >= 0) { s = s.substring(dunderIdx + 2) }; val sepIdx = maxOf(s.lastIndexOf('/'), s.lastIndexOf(':'), s.lastIndexOf('.')); if (sepIdx >= 0) { s = s.substring(sepIdx + 1) }; s = s.replace('-', '_').replace(' ', '_'); if (s.isEmpty()) return ToolSummaryCategory.OTHER
+    val n = raw.length
+    var start = 0
+    var end = n
+    while (start < end && raw[start].isWhitespace()) start += 1
+    while (end > start && raw[end - 1].isWhitespace()) end -= 1
+    if (start >= end) return ToolSummaryCategory.OTHER
+    for (i in end - 1 downTo start) {
+        if (raw[i] == '\u00d7') {
+            end = i
+            while (end > start && raw[end - 1].isWhitespace()) end -= 1
+            break
+        }
+    }
+    if (start >= end) return ToolSummaryCategory.OTHER
+    for (i in end - 2 downTo start) {
+        if (raw[i] == '_' && raw[i + 1] == '_') {
+            start = i + 2
+            break
+        }
+    }
+    for (i in end - 1 downTo start) {
+        val c = raw[i]
+        if (c == '/' || c == ':' || c == '.') {
+            start = i + 1
+            break
+        }
+    }
+    if (start >= end) return ToolSummaryCategory.OTHER
+    var needsTransform = false
+    for (i in start until end) {
+        val c = raw[i]
+        if (c in 'A'..'Z' || c == '-' || c == ' ' || c.code > 127) {
+            needsTransform = true
+            break
+        }
+    }
+    val s = if (!needsTransform) {
+        if (start == 0 && end == n) raw else raw.substring(start, end)
+    } else {
+        val len = end - start
+        val chars = CharArray(len)
+        var nonAscii = false
+        for (i in 0 until len) {
+            val c = raw[start + i]
+            if (c.code > 127) {
+                nonAscii = true
+                break
+            }
+            chars[i] = when {
+                c in 'A'..'Z' -> (c.code + 32).toChar()
+                c == '-' || c == ' ' -> '_'
+                else -> c
+            }
+        }
+        if (nonAscii) {
+            raw.substring(start, end).lowercase(Locale.ROOT).replace('-', '_').replace(' ', '_')
+        } else {
+            String(chars)
+        }
+    }
     return when {
-        s in SUMMARY_READ_TOOLS -> ToolSummaryCategory.READ; s in SUMMARY_EDIT_TOOLS -> ToolSummaryCategory.EDIT; s in SUMMARY_RUN_TOOLS -> ToolSummaryCategory.RUN; s in SUMMARY_SEARCH_TOOLS -> ToolSummaryCategory.SEARCH; s.contains("read") || s.contains("view_file") || s.contains("list_dir") -> ToolSummaryCategory.READ; s.contains("edit") || s.contains("write") || s.contains("patch") -> ToolSummaryCategory.EDIT; s.contains("bash") || s.contains("shell") || s.contains("exec") || s.contains("command") -> ToolSummaryCategory.RUN
+        s in SUMMARY_READ_TOOLS -> ToolSummaryCategory.READ
+        s in SUMMARY_EDIT_TOOLS -> ToolSummaryCategory.EDIT
+        s in SUMMARY_RUN_TOOLS -> ToolSummaryCategory.RUN
+        s in SUMMARY_SEARCH_TOOLS -> ToolSummaryCategory.SEARCH
+        s.contains("read") || s.contains("view_file") || s.contains("list_dir") -> ToolSummaryCategory.READ
+        s.contains("edit") || s.contains("write") || s.contains("patch") -> ToolSummaryCategory.EDIT
+        s.contains("bash") || s.contains("shell") || s.contains("exec") || s.contains("command") -> ToolSummaryCategory.RUN
         s.contains("grep") || s.contains("search") || s.contains("glob") || s.contains("find") -> ToolSummaryCategory.SEARCH
         else -> ToolSummaryCategory.OTHER
     }
