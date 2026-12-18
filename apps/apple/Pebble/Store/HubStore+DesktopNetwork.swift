@@ -1,14 +1,4 @@
-import Foundation; import Network
-private final class DesktopNetworkPathMonitor: @unchecked Sendable {
-    static let shared = DesktopNetworkPathMonitor(); private let monitor = NWPathMonitor(); private let queue = DispatchQueue(label: "ai.pebble.desktop.netpath", qos: .utility); private let lock = NSLock(); private var cellular = false
-    private init() {
-        monitor.pathUpdateHandler = { [weak self] path in
-            guard let self else { return }; let isCell = path.usesInterfaceType(.cellular) || (path.isExpensive && !path.usesInterfaceType(.wifi) && !path.usesInterfaceType(.wiredEthernet)); self.lock.lock(); self.cellular = isCell; self.lock.unlock()
-        }
-        monitor.start(queue: queue)
-    }
-    var isCellular: Bool { lock.lock(); let v = cellular; lock.unlock(); return v }
-}
+import Foundation
 @MainActor private enum DesktopPreviewPrefetchRegistry {
     private static var inflight: Set<String> = []
     static func tryBegin(_ target: String) -> Bool {
@@ -172,7 +162,20 @@ extension HubStore {
         guard !baseURL.isEmpty, var comps = URLComponents(string: baseURL) else { return nil }; comps.scheme = (comps.scheme?.lowercased() == "https") ? "wss" : "ws"; comps.path = "/api/desktop/stream/ws"; var q = [URLQueryItem(name: "target", value: target), URLQueryItem(name: "codec", value: codec.isEmpty ? "hevc" : codec)]; if let preset, !preset.isEmpty { q.append(URLQueryItem(name: "preset", value: preset)) }; if viewOnly { q.append(URLQueryItem(name: "viewOnly", value: "1")) }; if let traceId, !traceId.isEmpty { q.append(URLQueryItem(name: "trace_id", value: traceId)) }; comps.queryItems = q; guard let url = comps.url else { return nil }; var req = URLRequest(url: url); APIClient.attachClientHeaders(&req); if !authToken.isEmpty { req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization") }; return req
     }
     func makeDesktopV2VideoWSRequest(target: String, preset: String? = "auto", codec: String = "hevc", maxWidth: Int = 0, maxHeight: Int = 0, cellular: Bool? = nil, viewOnly: Bool = false, traceId: String? = nil) -> URLRequest? {
-        guard !baseURL.isEmpty, var comps = URLComponents(string: baseURL) else { return nil }; comps.scheme = (comps.scheme?.lowercased() == "https") ? "wss" : "ws"; comps.path = "/api/desktop/v2/video/ws"; let isCell = cellular ?? isCellularNetwork; var q = [URLQueryItem(name: "target", value: target), URLQueryItem(name: "codec", value: codec.isEmpty ? "auto" : codec)]; let cleanPreset = (preset ?? "auto").trimmingCharacters(in: .whitespacesAndNewlines); if !cleanPreset.isEmpty { q.append(URLQueryItem(name: "preset", value: cleanPreset)) }; let isUltra = cleanPreset.lowercased() == "ultra"; let effW = maxWidth > 0 ? maxWidth : (isUltra ? 3840 : (isCell ? 1920 : 0)); let effH = maxHeight > 0 ? maxHeight : (isUltra ? 2160 : (isCell ? 1080 : 0)); if effW > 0 { q.append(URLQueryItem(name: "maxW", value: String(effW))) }; if effH > 0 { q.append(URLQueryItem(name: "maxH", value: String(effH))) }; if isCell { q.append(URLQueryItem(name: "net", value: "cellular")) }; if viewOnly { q.append(URLQueryItem(name: "viewOnly", value: "1")) }; if let traceId, !traceId.isEmpty { q.append(URLQueryItem(name: "trace_id", value: traceId)) }; comps.queryItems = q; guard let url = comps.url else { return nil }; var req = URLRequest(url: url); APIClient.attachClientHeaders(&req); if !authToken.isEmpty { req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization") }; return req
+        guard var req = DesktopVideoStreamURLBuilder.buildURLRequest(
+            baseURL: baseURL,
+            target: target,
+            bearerToken: authToken.isEmpty ? nil : authToken,
+            codec: codec,
+            preset: preset,
+            maxWidth: maxWidth,
+            maxHeight: maxHeight,
+            isCellular: cellular ?? isCellularNetwork,
+            viewOnly: viewOnly,
+            traceId: traceId
+        ) else { return nil }
+        APIClient.attachClientHeaders(&req)
+        return req
     }
     func makeDesktopV2ControlWSRequest(target: String) -> URLRequest? {
         guard !baseURL.isEmpty, var comps = URLComponents(string: baseURL) else { return nil }; comps.scheme = (comps.scheme?.lowercased() == "https") ? "wss" : "ws"; comps.path = "/api/desktop/v2/control/ws"; var q = [URLQueryItem(name: "target", value: target)]; if isCellularNetwork { q.append(URLQueryItem(name: "net", value: "cellular")) }; comps.queryItems = q; guard let url = comps.url else { return nil }; var req = URLRequest(url: url); APIClient.attachClientHeaders(&req); if !authToken.isEmpty { req.setValue("Bearer \(authToken)", forHTTPHeaderField: "Authorization") }; return req

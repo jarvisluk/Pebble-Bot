@@ -991,19 +991,8 @@ struct H264DisplayView: NSViewRepresentable {
 @MainActor @Observable
 final class H264StreamController {
     var meta: H264StreamMeta?; var stillImage: PlatformImage?; var fps: Int = 0; var liveBitrateKbps: Int = 0; var rttMs: Int? = nil; var connected: Bool = false; var wsOpen: Bool = false; var isV2Mode: Bool = false; var showingCachedPreview: Bool = false; var error: String = ""; var screenRecordingDenied: Bool = false; var lastErrorCode: String = ""; var preFirstFrameFailureSeq: Int = 0; var currentEpoch: UInt16 = 0; @ObservationIgnored private let decoder = H264DecoderWorker()
-    private static let mediaPipelinePrewarmToken: Void = {
-        DispatchQueue.global(qos: .utility).async {
-            _ = hubWebSocketSession
-            _ = platformSupportsHardwareHEVC
-            #if os(macOS)
-            VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_HEVC)
-            VTRegisterSupplementalVideoDecoderIfAvailable(kCMVideoCodecType_H264)
-            #endif
-            _ = AVSampleBufferDisplayLayer()
-        }
-    }()
     static func prewarmMediaPipeline() {
-        _ = mediaPipelinePrewarmToken
+        DesktopStreamPrewarmer.prewarm()
     }
     @ObservationIgnored private var task: URLSessionWebSocketTask?
     @ObservationIgnored private var taskDelegate: HubWebSocketTaskDelegate?
@@ -1090,10 +1079,14 @@ final class H264StreamController {
                     }
                 }
                 if self.isV2Mode, self.hadFirstFrameInCurrentGen, let ws = self.task {
-                    let payload: [String: Any] = ["type": "qos_feedback", "rttMs": self.lastRTTMs, "decodeMs": 0.0, "decodedFps": nextFps, "droppedFrames": stats.dropped, "queueDepth": stats.queueDepth]
-                    if let data = try? JSONSerialization.data(withJSONObject: payload), let txt = String(data: data, encoding: .utf8) {
-                        ws.send(.string(txt)) { _ in }
-                    }
+                    let txt = DesktopQoSMessageEncoder.encodeQoSFeedback(
+                        rttMs: Int(self.lastRTTMs.rounded()),
+                        decodeMs: 0.0,
+                        decodedFps: nextFps,
+                        droppedFrames: UInt64(max(0, stats.dropped)),
+                        queueDepth: stats.queueDepth
+                    )
+                    ws.send(.string(txt)) { _ in }
                 }
             }
         }
@@ -1168,17 +1161,20 @@ final class H264StreamController {
     func setPreset(_ preset: String) {
         let clean = preset.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         activeRequestedPreset = clean.isEmpty ? "auto" : clean; legacyCellularLowApplied = false; guard let ws = task else { return }
-        var payload: [String: Any] = ["type": "profile", "preset": activeRequestedPreset]
+        let maxW: Int?
+        let maxH: Int?
         if activeRequestedPreset == "ultra" {
-            payload["maxWidth"] = 3840
-            payload["maxHeight"] = 2160
+            maxW = DesktopVideoStreamURLBuilder.ultraMaxWidth
+            maxH = DesktopVideoStreamURLBuilder.ultraMaxHeight
         } else if activeIsCellular {
-            payload["maxWidth"] = 1920
-            payload["maxHeight"] = 1080
+            maxW = DesktopVideoStreamURLBuilder.cellularMaxWidth
+            maxH = DesktopVideoStreamURLBuilder.cellularMaxHeight
+        } else {
+            maxW = nil
+            maxH = nil
         }
-        if let data = try? JSONSerialization.data(withJSONObject: payload), let txt = String(data: data, encoding: .utf8) {
-            ws.send(.string(txt)) { _ in }
-        }
+        let txt = DesktopQoSMessageEncoder.encodeProfileChange(preset: activeRequestedPreset, maxWidth: maxW, maxHeight: maxH)
+        ws.send(.string(txt)) { _ in }
     }
     func sendPause() {
         guard isV2Mode, let ws = task else { return }; ws.send(.string("{\"type\":\"pause\"}")) { _ in }
@@ -1237,7 +1233,7 @@ final class H264StreamController {
             trace?.recordKeyframeRequested(reason: reason, sendError: "no_socket")
             return
         }
-        ws.send(.string("{\"type\":\"keyframe\"}")) { [weak self] err in
+        ws.send(.string(DesktopQoSMessageEncoder.encodeKeyframeRequest())) { [weak self] err in
             let errMsg = err?.localizedDescription ?? ""
             trace?.recordKeyframeRequested(reason: reason, sendError: errMsg)
             if !errMsg.isEmpty {
@@ -1510,10 +1506,9 @@ final class H264StreamController {
                     requestKeyframe(reason: "video_ready")
                 }
                 if activeIsCellular, activeRequestedPreset == "auto", !legacyCellularLowApplied, transportLower != "cellular", presetLower == "ultra", let ws = task {
-                    legacyCellularLowApplied = true; let profilePayload: [String: Any] = ["type": "profile", "preset": "auto", "maxWidth": 2560, "maxHeight": 1440]
-                    if let pdata = try? JSONSerialization.data(withJSONObject: profilePayload), let ptxt = String(data: pdata, encoding: .utf8) {
-                        ws.send(.string(ptxt)) { _ in }
-                    }
+                    legacyCellularLowApplied = true
+                    let ptxt = DesktopQoSMessageEncoder.encodeProfileChange(preset: "auto", maxWidth: 2560, maxHeight: 1440)
+                    ws.send(.string(ptxt)) { _ in }
                 }
             case "video_qos": var next = meta ?? H264StreamMeta(); if let preset = obj["preset"] as? String, !preset.isEmpty { next.preset = preset }; if let fpsVal = (obj["fps"] as? NSNumber)?.intValue, fpsVal > 0 { next.fps = fpsVal; decoder.updateFPSScale(Int32(fpsVal)) }; if let kbps = (obj["bitrateKbps"] as? NSNumber)?.intValue { next.bitrateKbps = kbps }; if meta != next { meta = next }
             case "target_state": let state = (obj["state"] as? String) ?? ""; let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; ClientDiagnosticsLogger.shared.log(state == "live" ? "info" : "warn", category: "desktop", "video target_state", fields: ["attemptId": "\(aid)", "state": state, "code": code, "error": msg]); if state == "permission_denied" || code == "screen_recording_denied" { screenRecordingDenied = true; lastErrorCode = "screen_recording_denied"; decoder.stopAndFlush(generation: gen, removeDisplayedImage: true) }; callbacks.onTargetState?(aid, state, code, msg); case "error": let code = (obj["code"] as? String) ?? ""; let msg = (obj["error"] as? String) ?? ""; let retryable = (obj["retryable"] as? Bool) ?? (code != "screen_recording_denied"); if code == "screen_recording_denied" && !screenRecordingDenied { screenRecordingDenied = true; decoder.stopAndFlush(generation: gen, removeDisplayedImage: true) }; if !code.isEmpty { lastErrorCode = code }; if error != msg { error = msg }; if connected { connected = false }; recordPreFrameFailure(code: code); callbacks.onServerError?(aid, code, msg, retryable); case "pong": aliveTracker.touch(); if let ts = (obj["ts"] as? NSNumber)?.int64Value, ts > 0 { let nowMs = Int64(Date().timeIntervalSince1970 * 1000); let diff = max(0, min(60_000, nowMs - ts)); lastRTTMs = Double(diff); rttMs = Int(diff) }; default: break
