@@ -1,0 +1,17 @@
+//go:build linux
+
+package syncer
+
+import (
+	"io/fs"
+	"syscall"
+)
+
+func lstatWalkEntry(absPath string, _ fs.DirEntry) (isRegular bool, isSymlink bool, size int64, mtimeUnix int64, err error) {
+	var st syscall.Stat_t
+	if err = syscall.Lstat(absPath, &st); err != nil {
+		return false, false, 0, 0, err
+	}
+	ft := st.Mode & syscall.S_IFMT
+	return ft == syscall.S_IFREG, ft == syscall.S_IFLNK, st.Size, int64(st.Mtim.Sec), nil
+}

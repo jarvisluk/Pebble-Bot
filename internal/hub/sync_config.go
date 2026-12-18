@@ -54,12 +54,7 @@ func cloneBotsSlice(bots []config.BotConfig) []config.BotConfig {
 			cp.Schedules = make([]config.ScheduleConfig, len(b.Schedules))
 			copy(cp.Schedules, b.Schedules)
 		}
-		if b.Env != nil {
-			cp.Env = make(map[string]string, len(b.Env))
-			for k, v := range b.Env {
-				cp.Env[k] = v
-			}
-		}
+		cp.Env = maps.Clone(b.Env)
 		if b.CoordinatorCanApprove != nil {
 			v := *b.CoordinatorCanApprove
 			cp.CoordinatorCanApprove = &v
@@ -108,11 +103,14 @@ func stateMetaToConfigMeta(st state.PortableMetaState) map[string]config.Portabl
 	for botID, bm := range st.Bots {
 		cm := config.PortableBotMeta{UpdatedAt: bm.UpdatedAt, UpdatedBy: bm.UpdatedBy, Deleted: bm.Deleted}
 		if len(bm.Schedules) > 0 {
-			delAt := make(map[string]string)
+			var delAt map[string]string
 			var delIDs []string
 			for sid, sm := range bm.Schedules {
 				if sm.Deleted {
 					delIDs = append(delIDs, sid)
+					if delAt == nil {
+						delAt = make(map[string]string, 2)
+					}
 					if sm.DeletedAt != "" {
 						delAt[sid] = sm.DeletedAt
 					} else if sm.UpdatedAt != "" {
@@ -121,7 +119,7 @@ func stateMetaToConfigMeta(st state.PortableMetaState) map[string]config.Portabl
 				}
 			}
 			if len(delIDs) > 0 {
-				sort.Strings(delIDs)
+				slices.Sort(delIDs)
 				cm.DeletedSchedules, cm.DeletedScheduleAt = delIDs, delAt
 			}
 		}
@@ -690,6 +688,32 @@ func (h *Hub) ApplyPortableBundle(bundle config.PortableBundle) (changed bool, a
 	res, snap, err := h.ApplyPortableBundleWithOptions(bundle, config.PortableApplyOptions{})
 	return res.Changed, res.Added, res.Updated, snap, err
 }
+// ensurePortableMetaWarmOutsideLock reconciles portableMeta in SQLite before
+// acquiring h.lanesMu.Lock(), preventing slow SQLite transactions from blocking
+// concurrent h.lanesMu.RLock() readers (GET /api/sync/portable, cluster status).
+func (h *Hub) ensurePortableMetaWarmOutsideLock(hostID string, now time.Time) {
+	if h == nil || h.store == nil {
+		return
+	}
+	if !h.portableEntitiesDirty.Load() {
+		h.portableMetaMu.RLock()
+		valid := h.portableMetaValid
+		h.portableMetaMu.RUnlock()
+		if valid {
+			return
+		}
+	}
+	h.lanesMu.RLock()
+	if h.cfg == nil || h.isClosed() {
+		h.lanesMu.RUnlock()
+		return
+	}
+	bots := cloneBotsSlice(h.cfg.Bots)
+	projects := config.CloneProjects(h.cfg.Projects)
+	h.lanesMu.RUnlock()
+	_ = h.getOrReconcilePortableMeta(bots, projects, hostID, now)
+}
+
 func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts config.PortableApplyOptions) (res config.PortableApplyResult, cfgSnap *config.HubConfig, err error) {
 	if h == nil || h.cfg == nil {
 		return res, nil, errors.New("hub unavailable")
@@ -701,6 +725,10 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		opts.LocalHost = selfHost
 	}
 	opts.SkipDiskPersist = true
+
+	if !settingsOnlyFast && h.store != nil {
+		h.ensurePortableMetaWarmOutsideLock(selfHost, now)
+	}
 
 	h.lanesMu.Lock()
 	if h.isClosed() {
@@ -803,6 +831,15 @@ func (h *Hub) ApplyPortableBundleWithOptions(bundle config.PortableBundle, opts 
 		h.cfg.Mesh = prevMesh
 		h.lanesMu.Unlock()
 		return config.PortableApplyResult{}, nil, err
+	}
+	if !res.Changed {
+		if settingsOnlyFast {
+			cfgSnap = &config.HubConfig{ProjectRoot: h.cfg.ProjectRoot, SharedDir: h.cfg.SharedDir, PrimaryBotID: h.cfg.PrimaryBotID}
+		} else {
+			cfgSnap = &config.HubConfig{ProjectRoot: h.cfg.ProjectRoot, SharedDir: h.cfg.SharedDir, Projects: config.CloneProjects(h.cfg.Projects), Bots: cloneBotsSlice(h.cfg.Bots), PrimaryBotID: h.cfg.PrimaryBotID}
+		}
+		h.lanesMu.Unlock()
+		return res, cfgSnap, nil
 	}
 	cfgPath, projectRoot := h.cfg.ConfigPath, h.cfg.ProjectRoot
 	defHarnessChanged := prevDefHarness != h.cfg.DefaultHarness || prevDefHarnessAt != h.cfg.DefaultHarnessUpdatedAt

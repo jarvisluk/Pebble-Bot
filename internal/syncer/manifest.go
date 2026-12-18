@@ -4,17 +4,19 @@ import (
 	"bot-hub/internal/config"
 	"bot-hub/internal/state"
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +28,7 @@ const (
 	MaxSyncFileSize         = 50 * 1024 * 1024
 	smallSyncFileReadCutoff = 1 << 20 // 1 MiB: single-read small files; stream larger files
 	syncCopyBufSize         = 128 * 1024
+	syncSmallHashBufSize    = 32 * 1024
 )
 
 // ErrLocalFileExceedsMaxSyncSize indicates that the target path already exists
@@ -33,12 +36,25 @@ const (
 // instead of overwritten or hashed during sync.
 var ErrLocalFileExceedsMaxSyncSize = errors.New("local file exceeds max sync size")
 
-var syncCopyBufPool = sync.Pool{
-	New: func() any {
-		b := make([]byte, syncCopyBufSize)
-		return &b
-	},
-}
+var (
+	syncCopyBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, syncCopyBufSize)
+			return &b
+		},
+	}
+	syncSmallHashBufPool = sync.Pool{
+		New: func() any {
+			b := make([]byte, syncSmallHashBufSize)
+			return &b
+		},
+	}
+	syncSHA256Pool = sync.Pool{
+		New: func() any {
+			return sha256.New()
+		},
+	}
+)
 
 type FileEntry struct {
 	Path        string      `json:"path"`
@@ -459,7 +475,79 @@ func shouldSkipSyncDir(root, rel, name string) bool {
 			return true
 		}
 	}
+	// Prune rare directories masquerading as disallowed MCP config paths.
+	if (len(name) == 15 && strings.EqualFold(name, "mcp_config.json") && hasFoldSuffix(rel, "/.agents/mcp_config.json")) ||
+		(len(name) == 8 && strings.EqualFold(name, "mcp.json") && hasFoldSuffix(rel, "/.pi/mcp.json")) {
+		return true
+	}
 	return false
+}
+
+// shouldSyncWalkedFile validates a leaf filename discovered by walkSyncDir,
+// where ancestor directories have already passed shouldSkipSyncDir and rel is
+// guaranteed to be a clean slash-separated path under "workspaces/" or media.
+func shouldSyncWalkedFile(rel, base string) bool {
+	if isDisallowedSyncSegment(base) {
+		return false
+	}
+	switch len(base) {
+	case 8:
+		if strings.EqualFold(base, "mcp.json") && hasFoldSuffix(rel, "/.pi/mcp.json") {
+			return false
+		}
+		if strings.EqualFold(base, "skill.md") && (hasFoldSuffix(rel, setupSkillAgentsSuffix) || hasFoldSuffix(rel, setupSkillClaudeSuffix)) {
+			return false
+		}
+	case 9:
+		if strings.EqualFold(base, "claude.md") {
+			return false
+		}
+	case 13:
+		if strings.EqualFold(base, "opencode.json") {
+			return false
+		}
+	case 15:
+		if strings.EqualFold(base, "mcp_config.json") && hasFoldSuffix(rel, "/.agents/mcp_config.json") {
+			return false
+		}
+	}
+	if len(base) == len(platformInstructionsLower) && strings.EqualFold(base, platformInstructionsLower) {
+		return false
+	}
+	if len(base) == len(legacyPlatformInstructionsLower) && strings.EqualFold(base, legacyPlatformInstructionsLower) {
+		return false
+	}
+	if len(base) >= 10 && containsFold(base, ".conflict-") {
+		return false
+	}
+	if dot := strings.LastIndexByte(base, '.'); dot >= 0 {
+		ext := base[dot:]
+		switch len(ext) {
+		case 3:
+			if strings.EqualFold(ext, ".db") {
+				return false
+			}
+		case 4:
+			if strings.EqualFold(ext, ".pyc") || strings.EqualFold(ext, ".pyo") {
+				return false
+			}
+		case 7:
+			if strings.EqualFold(ext, ".db-wal") || strings.EqualFold(ext, ".db-shm") {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func readDirUnsorted(absDir string) ([]fs.DirEntry, error) {
+	f, err := os.Open(absDir)
+	if err != nil {
+		return nil, err
+	}
+	ents, err := f.ReadDir(-1)
+	_ = f.Close()
+	return ents, err
 }
 
 func BuildManifest(projectRoot, hostID string, includeMedia bool) (*Manifest, error) {
@@ -476,13 +564,14 @@ func buildManifestWithCacheTracked(projectRoot, hostID string, includeMedia bool
 		roots = append(roots, config.DefaultMediaRelDir)
 	}
 	type hashJob struct {
-		idx int
-		abs string
+		idx  int
+		abs  string
+		size int64
 	}
 	type subWalkTask struct {
-		root    string
-		absRoot string
-		absSub  string
+		root   string
+		absSub string
+		relSub string
 	}
 	type walkPart struct {
 		files          []FileEntry
@@ -496,39 +585,56 @@ func buildManifestWithCacheTracked(projectRoot, hostID string, includeMedia bool
 		walkedRoots: make(map[string]bool, len(roots)),
 	}
 	var (
-		files     []FileEntry
-		jobs      []hashJob
-		subTasks  []subWalkTask
+		files    []FileEntry
+		jobs     []hashJob
+		subTasks []subWalkTask
 	)
 
-	handleFileEntry := func(dstFiles *[]FileEntry, dstJobs *[]hashJob, dstSkipped *[]string, dstSymDirs *[]string, p, rel string, d fs.DirEntry) {
+	handleFileEntry := func(dstFiles *[]FileEntry, dstJobs *[]hashJob, dstSkipped *[]string, dstSymDirs *[]string, p, rel, name string, d fs.DirEntry) {
 		if d.Type()&os.ModeSymlink != 0 {
 			*dstSkipped = append(*dstSkipped, rel)
 			*dstSymDirs = append(*dstSymDirs, rel)
 			return
 		}
-		if !ShouldSyncPath(rel) {
+		if !shouldSyncWalkedFile(rel, name) {
 			return
 		}
-		fi, err := d.Info()
-		if err != nil || !fi.Mode().IsRegular() || fi.Size() > MaxSyncFileSize {
+		isReg, isSym, size, mtimeUnix, err := lstatWalkEntry(p, d)
+		if err != nil || isSym || !isReg || size > MaxSyncFileSize {
 			*dstSkipped = append(*dstSkipped, rel)
+			if isSym {
+				*dstSymDirs = append(*dstSymDirs, rel)
+			}
 			return
 		}
-		mtimeUnix := fi.ModTime().Unix()
 		var sum string
 		if trackedIdx != nil {
 			if tidx, ok := trackedIdx[rel]; ok {
 				rec := &tracked[tidx]
-				if !rec.Deleted && rec.SHA256 != "" && fi.Size() == rec.Size && mtimeUnix == rec.MTimeUnix {
+				if !rec.Deleted && rec.SHA256 != "" && size == rec.Size && mtimeUnix == rec.MTimeUnix {
 					sum = rec.SHA256
 				}
 			}
 		}
 		idx := len(*dstFiles)
-		*dstFiles = append(*dstFiles, FileEntry{Path: rel, Size: fi.Size(), ModTimeUnix: mtimeUnix, SHA256: sum})
+		*dstFiles = append(*dstFiles, FileEntry{Path: rel, Size: size, ModTimeUnix: mtimeUnix, SHA256: sum})
 		if sum == "" {
-			*dstJobs = append(*dstJobs, hashJob{idx: idx, abs: p})
+			*dstJobs = append(*dstJobs, hashJob{idx: idx, abs: p, size: size})
+		}
+	}
+
+	const sepStr = string(filepath.Separator)
+	recordSkipped := func(sp, sd []string) {
+		if len(sp) > 0 {
+			if walkMeta.skippedPaths == nil {
+				walkMeta.skippedPaths = make(map[string]struct{}, 8)
+			}
+			for _, s := range sp {
+				walkMeta.skippedPaths[s] = struct{}{}
+			}
+		}
+		if len(sd) > 0 {
+			walkMeta.skippedSymDirs = append(walkMeta.skippedSymDirs, sd...)
 		}
 	}
 
@@ -541,53 +647,86 @@ func buildManifestWithCacheTracked(projectRoot, hostID string, includeMedia bool
 		if err != nil || !info.IsDir() {
 			continue
 		}
-		topEntries, err := os.ReadDir(absRoot)
+		topEntries, err := readDirUnsorted(absRoot)
 		if err != nil {
 			continue
 		}
 		walkMeta.walkedRoots[r] = true
 		for _, ent := range topEntries {
-			p := filepath.Join(absRoot, ent.Name())
-			rel := r + "/" + ent.Name()
+			name := ent.Name()
+			p := absRoot + sepStr + name
+			rel := r + "/" + name
 			if ent.IsDir() {
-				if shouldSkipSyncDir(r, rel, ent.Name()) {
+				if shouldSkipSyncDir(r, rel, name) {
 					continue
 				}
-				subTasks = append(subTasks, subWalkTask{root: r, absRoot: absRoot, absSub: p})
+				subTasks = append(subTasks, subWalkTask{root: r, absSub: p, relSub: rel})
 				continue
 			}
 			var sp, sd []string
-			handleFileEntry(&files, &jobs, &sp, &sd, p, rel, ent)
-			if len(sp) > 0 {
-				if walkMeta.skippedPaths == nil {
-					walkMeta.skippedPaths = make(map[string]struct{}, 8)
-				}
-				for _, s := range sp {
-					walkMeta.skippedPaths[s] = struct{}{}
-				}
-			}
-			if len(sd) > 0 {
-				walkMeta.skippedSymDirs = append(walkMeta.skippedSymDirs, sd...)
-			}
+			handleFileEntry(&files, &jobs, &sp, &sd, p, rel, name, ent)
+			recordSkipped(sp, sd)
 		}
 	}
 
+	workers := runtime.GOMAXPROCS(0)
+	if workers < 2 {
+		workers = 2
+	}
+	if workers > 8 {
+		workers = 8
+	}
+	// If top-level fanout is narrower than available workers (e.g., 1-2 bots),
+	// expand one level deeper so multi-core Lstat walks stay saturated.
+	if len(subTasks) > 0 && len(subTasks) < workers {
+		expanded := make([]subWalkTask, 0, len(subTasks)*4)
+		for _, t := range subTasks {
+			ents, err := readDirUnsorted(t.absSub)
+			if err != nil {
+				continue
+			}
+			for _, ent := range ents {
+				name := ent.Name()
+				p := t.absSub + sepStr + name
+				rel := t.relSub + "/" + name
+				if ent.IsDir() {
+					if shouldSkipSyncDir(t.root, rel, name) {
+						continue
+					}
+					expanded = append(expanded, subWalkTask{root: t.root, absSub: p, relSub: rel})
+					continue
+				}
+				var sp, sd []string
+				handleFileEntry(&files, &jobs, &sp, &sd, p, rel, name, ent)
+				recordSkipped(sp, sd)
+			}
+		}
+		subTasks = expanded
+	}
+
+	var walkSubDir func(part *walkPart, root, absDir, relDir string)
+	walkSubDir = func(part *walkPart, root, absDir, relDir string) {
+		ents, err := readDirUnsorted(absDir)
+		if err != nil {
+			return
+		}
+		for _, ent := range ents {
+			name := ent.Name()
+			p := absDir + sepStr + name
+			rel := relDir + "/" + name
+			if ent.IsDir() {
+				if shouldSkipSyncDir(root, rel, name) {
+					continue
+				}
+				walkSubDir(part, root, p, rel)
+				continue
+			}
+			handleFileEntry(&part.files, &part.jobs, &part.skippedPaths, &part.skippedSymDirs, p, rel, name, ent)
+		}
+	}
 	walkSub := func(t subWalkTask) walkPart {
 		var part walkPart
-		part.err = filepath.WalkDir(t.absSub, func(p string, d fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return nil
-			}
-			rel := buildRelSlash(t.root, t.absRoot, p)
-			if d.IsDir() {
-				if shouldSkipSyncDir(t.root, rel, d.Name()) {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			handleFileEntry(&part.files, &part.jobs, &part.skippedPaths, &part.skippedSymDirs, p, rel, d)
-			return nil
-		})
+		walkSubDir(&part, t.root, t.absSub, t.relSub)
 		return part
 	}
 
@@ -599,28 +738,14 @@ func buildManifestWithCacheTracked(projectRoot, hostID string, includeMedia bool
 		base := len(files)
 		files = append(files, part.files...)
 		for _, j := range part.jobs {
-			jobs = append(jobs, hashJob{idx: base + j.idx, abs: j.abs})
+			jobs = append(jobs, hashJob{idx: base + j.idx, abs: j.abs, size: j.size})
 		}
-		if len(part.skippedPaths) > 0 {
-			if walkMeta.skippedPaths == nil {
-				walkMeta.skippedPaths = make(map[string]struct{}, len(part.skippedPaths))
-			}
-			for _, s := range part.skippedPaths {
-				walkMeta.skippedPaths[s] = struct{}{}
-			}
-		}
-		walkMeta.skippedSymDirs = append(walkMeta.skippedSymDirs, part.skippedSymDirs...)
+		recordSkipped(part.skippedPaths, part.skippedSymDirs)
 	} else if len(subTasks) > 1 {
 		parts := make([]walkPart, len(subTasks))
-		workers := runtime.GOMAXPROCS(0)
-		if workers < 2 {
-			workers = 2
-		}
-		if workers > 8 {
-			workers = 8
-		}
-		if workers > len(subTasks) {
-			workers = len(subTasks)
+		wCount := workers
+		if wCount > len(subTasks) {
+			wCount = len(subTasks)
 		}
 		taskCh := make(chan int, len(subTasks))
 		for i := range subTasks {
@@ -628,7 +753,7 @@ func buildManifestWithCacheTracked(projectRoot, hostID string, includeMedia bool
 		}
 		close(taskCh)
 		var wg sync.WaitGroup
-		for w := 0; w < workers; w++ {
+		for w := 0; w < wCount; w++ {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
@@ -661,34 +786,18 @@ func buildManifestWithCacheTracked(projectRoot, hostID string, includeMedia bool
 			base := len(files)
 			files = append(files, parts[i].files...)
 			for _, j := range parts[i].jobs {
-				jobs = append(jobs, hashJob{idx: base + j.idx, abs: j.abs})
+				jobs = append(jobs, hashJob{idx: base + j.idx, abs: j.abs, size: j.size})
 			}
-			if len(parts[i].skippedPaths) > 0 {
-				if walkMeta.skippedPaths == nil {
-					walkMeta.skippedPaths = make(map[string]struct{}, len(parts[i].skippedPaths))
-				}
-				for _, s := range parts[i].skippedPaths {
-					walkMeta.skippedPaths[s] = struct{}{}
-				}
-			}
-			if len(parts[i].skippedSymDirs) > 0 {
-				walkMeta.skippedSymDirs = append(walkMeta.skippedSymDirs, parts[i].skippedSymDirs...)
-			}
+			recordSkipped(parts[i].skippedPaths, parts[i].skippedSymDirs)
 		}
 	}
 
 	if len(jobs) > 0 {
 		failed := make([]bool, len(files))
 		if len(jobs) >= 4 {
-			workers := runtime.GOMAXPROCS(0)
-			if workers < 2 {
-				workers = 2
-			}
-			if workers > 8 {
-				workers = 8
-			}
-			if workers > len(jobs) {
-				workers = len(jobs)
+			wCount := workers
+			if wCount > len(jobs) {
+				wCount = len(jobs)
 			}
 			jobCh := make(chan hashJob, len(jobs))
 			for _, j := range jobs {
@@ -696,12 +805,12 @@ func buildManifestWithCacheTracked(projectRoot, hostID string, includeMedia bool
 			}
 			close(jobCh)
 			var wg sync.WaitGroup
-			for w := 0; w < workers; w++ {
+			for w := 0; w < wCount; w++ {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
 					for j := range jobCh {
-						sum, err := fileSHA256(j.abs)
+						sum, err := fileSHA256Sized(j.abs, j.size)
 						if err != nil {
 							failed[j.idx] = true
 							continue
@@ -713,7 +822,7 @@ func buildManifestWithCacheTracked(projectRoot, hostID string, includeMedia bool
 			wg.Wait()
 		} else {
 			for _, j := range jobs {
-				sum, err := fileSHA256(j.abs)
+				sum, err := fileSHA256Sized(j.abs, j.size)
 				if err != nil {
 					failed[j.idx] = true
 					continue
@@ -736,7 +845,7 @@ func buildManifestWithCacheTracked(projectRoot, hostID string, includeMedia bool
 		files = files[:n]
 	}
 	if sortFiles {
-		sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+		slices.SortFunc(files, func(a, b FileEntry) int { return cmp.Compare(a.Path, b.Path) })
 	}
 	return &Manifest{HostID: strings.TrimSpace(hostID), GeneratedAt: time.Now().UTC().Format(time.RFC3339), Files: files}, walkMeta, nil
 }
@@ -840,7 +949,7 @@ func BuildManifestWithStore(projectRoot, hostID string, store *state.Store, incl
 	if len(toUpsert) > 0 {
 		_ = store.UpsertSyncFilesBatch(toUpsert)
 	}
-	sort.Slice(m.Files, func(i, j int) bool { return m.Files[i].Path < m.Files[j].Path })
+	slices.SortFunc(m.Files, func(a, b FileEntry) int { return cmp.Compare(a.Path, b.Path) })
 	return m, nil
 }
 func ApplyRemoteFileEntry(
@@ -1479,23 +1588,74 @@ func RebuildWorkspaceGlue(cfg *config.HubConfig) error {
 	}
 	return nil
 }
+func encodeSHA256Hex(sum [sha256.Size]byte) string {
+	var out [sha256.Size * 2]byte
+	hex.Encode(out[:], sum[:])
+	return string(out[:])
+}
+
 func hashReader(r io.Reader) (string, error) {
-	h := sha256.New()
+	h := syncSHA256Pool.Get().(hash.Hash)
+	h.Reset()
 	bufPtr := syncCopyBufPool.Get().(*[]byte)
 	_, err := io.CopyBuffer(h, r, *bufPtr)
 	syncCopyBufPool.Put(bufPtr)
 	if err != nil {
+		syncSHA256Pool.Put(h)
 		return "", err
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	syncSHA256Pool.Put(h)
+	return encodeSHA256Hex(sum), nil
 }
 
 func fileSHA256(absPath string) (string, error) {
+	return fileSHA256Sized(absPath, -1)
+}
+
+func fileSHA256Sized(absPath string, sizeHint int64) (string, error) {
 	f, err := os.Open(absPath)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
+	if sizeHint >= 0 && sizeHint <= syncSmallHashBufSize {
+		bufPtr := syncSmallHashBufPool.Get().(*[]byte)
+		buf := *bufPtr
+		total := 0
+		for {
+			n, rErr := f.Read(buf[total:])
+			total += n
+			if rErr == io.EOF {
+				sum := sha256.Sum256(buf[:total])
+				syncSmallHashBufPool.Put(bufPtr)
+				return encodeSHA256Hex(sum), nil
+			}
+			if rErr != nil {
+				syncSmallHashBufPool.Put(bufPtr)
+				return "", rErr
+			}
+			if total == len(buf) {
+				// File grew beyond small buffer; stream remainder into pooled hash.Hash.
+				h := syncSHA256Pool.Get().(hash.Hash)
+				h.Reset()
+				_, _ = h.Write(buf[:total])
+				syncSmallHashBufPool.Put(bufPtr)
+				copyBufPtr := syncCopyBufPool.Get().(*[]byte)
+				_, cErr := io.CopyBuffer(h, f, *copyBufPtr)
+				syncCopyBufPool.Put(copyBufPtr)
+				if cErr != nil {
+					syncSHA256Pool.Put(h)
+					return "", cErr
+				}
+				var sum [sha256.Size]byte
+				h.Sum(sum[:0])
+				syncSHA256Pool.Put(h)
+				return encodeSHA256Hex(sum), nil
+			}
+		}
+	}
 	return hashReader(f)
 }
 

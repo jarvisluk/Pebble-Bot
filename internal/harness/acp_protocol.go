@@ -2,6 +2,7 @@ package harness
 
 import (
 	"bot-hub/internal/config"
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/base64"
@@ -123,23 +124,67 @@ type rpcError struct {
 	Message string `json:"message"`
 }
 
+var acpJSONNullBytes = []byte("null")
+
+type rpcOutRequest struct {
+	JSONRPC string `json:"jsonrpc"`
+	ID      any    `json:"id"`
+	Method  string `json:"method"`
+	Params  any    `json:"params"`
+}
+
+type rpcOutResult struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  any             `json:"result"`
+}
+
+type rpcOutErrorBody struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type rpcOutError struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Error   rpcOutErrorBody `json:"error"`
+}
+
+type rpcOutCancelParams struct {
+	SessionID string `json:"sessionId"`
+}
+
+type rpcOutCancel struct {
+	JSONRPC string             `json:"jsonrpc"`
+	Method  string             `json:"method"`
+	Params  rpcOutCancelParams `json:"params"`
+}
+
+type rpcOutPermissionResult struct {
+	Outcome map[string]any `json:"outcome"`
+}
+
+func buildACPRPCRequest(id any, method string, params any) rpcOutRequest {
+	return rpcOutRequest{JSONRPC: "2.0", ID: id, Method: method, Params: params}
+}
+
 func (m rpcMessage) isRequest() bool {
-	return m.Method != "" && len(m.ID) > 0 && strings.TrimSpace(string(m.ID)) != "null"
+	return m.Method != "" && len(m.ID) > 0 && !bytes.Equal(bytes.TrimSpace(m.ID), acpJSONNullBytes)
 }
 func sendRPCRequest(p *lineProc, id any, method string, params any) error {
-	return p.send(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+	return p.send(buildACPRPCRequest(id, method, params))
 }
 func sendRPCResult(p *lineProc, rawID json.RawMessage, result any) {
 	if !p.alive() {
 		return
 	}
-	_ = p.send(map[string]any{"jsonrpc": "2.0", "id": rawID, "result": result})
+	_ = p.send(rpcOutResult{JSONRPC: "2.0", ID: rawID, Result: result})
 }
 func sendRPCError(p *lineProc, rawID json.RawMessage, code int, message string) {
 	if !p.alive() {
 		return
 	}
-	_ = p.send(map[string]any{"jsonrpc": "2.0", "id": rawID, "error": map[string]any{"code": code, "message": message}})
+	_ = p.send(rpcOutError{JSONRPC: "2.0", ID: rawID, Error: rpcOutErrorBody{Code: code, Message: message}})
 }
 func sendRPCMethodNotSupported(p *lineProc, rawID json.RawMessage) {
 	sendRPCError(p, rawID, -32601, "method not supported")
@@ -148,10 +193,10 @@ func sendACPCancel(p *lineProc, sessionID string) error {
 	if sessionID == "" || !p.alive() {
 		return errors.New("acp cancel unavailable")
 	}
-	return p.send(map[string]any{"jsonrpc": "2.0", "method": "session/cancel", "params": map[string]any{"sessionId": sessionID}})
+	return p.send(rpcOutCancel{JSONRPC: "2.0", Method: "session/cancel", Params: rpcOutCancelParams{SessionID: sessionID}})
 }
 func sendACPPermissionResult(p *lineProc, rawID json.RawMessage, outcome map[string]any) {
-	sendRPCResult(p, rawID, map[string]any{"outcome": outcome})
+	sendRPCResult(p, rawID, rpcOutPermissionResult{Outcome: outcome})
 }
 func acpInitializeParams() map[string]any {
 	return map[string]any{"protocolVersion": 2, "info": map[string]any{"name": config.MCPServerName, "title": "Pebble", "version": "1.0.0"}, "capabilities": map[string]any{}, "clientCapabilities": map[string]any{}, "clientInfo": map[string]any{"name": config.MCPServerName, "version": "1.0.0"}}

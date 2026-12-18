@@ -255,16 +255,17 @@ func (s *Syncer) HostID() string {
 	return s.hostID
 }
 
-// InvalidateManifestCache drops any short-lived cached manifest snapshots and
-// in-memory file hash entries so subsequent /api/sync/manifest and
-// /api/sync/file calls immediately reflect local sync writes.
+// InvalidateManifestCache drops any short-lived cached manifest snapshots so
+// subsequent /api/sync/manifest calls immediately reflect local sync writes.
+// In-memory fileHashCache entries are validated by (size, mtimeUnix) on every
+// lookup, so retaining them avoids redundant SQLite reads and SHA256 re-hashing
+// of unchanged files.
 func (s *Syncer) InvalidateManifestCache() {
 	if s == nil {
 		return
 	}
 	s.manifestMu.Lock()
 	s.manifestCache = nil
-	s.fileHashCache = nil
 	s.manifestCacheGen++
 	s.manifestMu.Unlock()
 }
@@ -657,8 +658,15 @@ func (s *Syncer) fetchPeerManifest(ctx context.Context, cli *http.Client, base, 
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return Manifest{}, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxJSONResponseBytes+1))
+	if err != nil {
+		return Manifest{}, err
+	}
+	if len(raw) > maxJSONResponseBytes {
+		return Manifest{}, fmt.Errorf("%w (%d bytes)", errJSONResponseTooLarge, maxJSONResponseBytes)
+	}
 	var m Manifest
-	if err := json.NewDecoder(resp.Body).Decode(&m); err != nil {
+	if err := json.Unmarshal(raw, &m); err != nil {
 		return Manifest{}, err
 	}
 	if etag := strings.TrimSpace(resp.Header.Get("ETag")); etag != "" {

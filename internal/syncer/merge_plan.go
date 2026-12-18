@@ -327,13 +327,13 @@ func BuildJoinMergePlan(localCfg *config.HubConfig, remoteBundle config.Portable
 	for id := range remoteProjects {
 		zzIf(!handledRemote[id], func() { remainingRemoteIDs = append(remainingRemoteIDs, id) })
 	}
-	sort.Strings(remainingRemoteIDs)
+	slices.Sort(remainingRemoteIDs)
 	for _, rid := range remainingRemoteIDs {
 		rp := remoteProjects[rid]
 		rRoot, matchedLocal := strings.ToLower(strings.TrimSpace(rp.RootCommit)), ""
 		if rRoot != "" {
 			cands := localByRoot[rRoot]
-			sort.Slice(cands, func(i, j int) bool { return cands[i].ID < cands[j].ID })
+			slices.SortFunc(cands, func(a, b project.ProjectConfig) int { return cmp.Compare(a.ID, b.ID) })
 			for _, lp := range cands {
 				if !handledLocal[lp.ID] {
 					matchedLocal = lp.ID
@@ -354,17 +354,17 @@ func BuildJoinMergePlan(localCfg *config.HubConfig, remoteBundle config.Portable
 	for id := range localProjects {
 		zzIf(!handledLocal[id], func() { remainingLocalIDs = append(remainingLocalIDs, id) })
 	}
-	sort.Strings(remainingLocalIDs)
+	slices.Sort(remainingLocalIDs)
 	for _, lid := range remainingLocalIDs {
 		lp := localProjects[lid]
 		plan.Projects = append(plan.Projects, ProjectMergeItem{ProjectID: lp.ID, LocalProjectID: lp.ID, Classification: ProjectPlanKeepLocalOnly, LocalName: lp.Name, LocalRootCommit: lp.RootCommit})
 		plan.Summary.ProjectsKeepLocalOnly++
 	}
-	sort.Slice(plan.Projects, func(i, j int) bool {
-		if plan.Projects[i].ProjectID != plan.Projects[j].ProjectID {
-			return plan.Projects[i].ProjectID < plan.Projects[j].ProjectID
+	slices.SortFunc(plan.Projects, func(a, b ProjectMergeItem) int {
+		if c := cmp.Compare(a.ProjectID, b.ProjectID); c != 0 {
+			return c
 		}
-		return plan.Projects[i].LocalProjectID < plan.Projects[j].LocalProjectID
+		return cmp.Compare(a.LocalProjectID, b.LocalProjectID)
 	})
 	plan.Summary.RequiresResolution = plan.Summary.BotsCollision > 0 || plan.Summary.ProjectsIDCollisionDiffRepo > 0 || plan.Summary.ProjectsSameRepoDiffID > 0
 	return plan

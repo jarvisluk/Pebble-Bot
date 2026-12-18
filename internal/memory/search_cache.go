@@ -170,8 +170,13 @@ func tokenizeUnicode61(s string) []string {
 		}
 	}
 	if isASCII {
-		var out []string
-		var lowerBuf []byte
+		capHint := len(s)/5 + 1
+		if capHint > 4096 {
+			capHint = 4096
+		}
+		out := make([]string, 0, capHint)
+		var stackLower [64]byte
+		lowerBuf := stackLower[:0]
 		start := -1
 		hasUpper := false
 		for i := 0; i < len(s); i++ {
@@ -226,6 +231,16 @@ func tokenizeUnicode61(s string) []string {
 		out = append(out, string(buf))
 	}
 	return out
+}
+
+func toLowerFastASCII(s string) string {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if (c >= 'A' && c <= 'Z') || c >= utf8.RuneSelf {
+			return strings.ToLower(s)
+		}
+	}
+	return s
 }
 
 func appendLowerASCII(dst []byte, s string) []byte {
@@ -390,10 +405,13 @@ func (s *Store) loadSearchCacheFromDB(ctx context.Context) (*searchCacheSnapshot
 			_ = rows.Close()
 			return nil, false, scanErr
 		}
-		normTags := make([]string, 0, len(it.Tags))
-		for _, t := range it.Tags {
-			if nt := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(t), "#")); nt != "" {
-				normTags = append(normTags, nt)
+		var normTags []string
+		if len(it.Tags) > 0 {
+			normTags = make([]string, 0, len(it.Tags))
+			for _, t := range it.Tags {
+				if nt := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(t), "#")); nt != "" {
+					normTags = append(normTags, nt)
+				}
 			}
 		}
 		idx := int32(len(docs))
@@ -402,9 +420,9 @@ func (s *Store) loadSearchCacheFromDB(ctx context.Context) (*searchCacheSnapshot
 			meta:           cachedDocMeta{docID: it.ID, docType: docType, scope: it.Scope, botID: it.BotID, projectID: it.ProjectID, kind: it.Kind, status: it.Status, pin: it.Pin, createdAt: it.CreatedAt, updatedAt: it.UpdatedAt, recencyTime: recTime, hasRecencyTime: hasRecTime, tags: normTags},
 			item:           it,
 			defaultSnippet: buildSnippet(it.Text, "", 240),
-			lowerTitle:     strings.ToLower(it.Title),
-			lowerTags:      strings.ToLower(strings.Join(it.Tags, " ")),
-			lowerBody:      strings.ToLower(it.Text),
+			lowerTitle:     toLowerFastASCII(it.Title),
+			lowerTags:      toLowerFastASCII(strings.Join(it.Tags, " ")),
+			lowerBody:      toLowerFastASCII(it.Text),
 		})
 	}
 	rowsErr := rows.Err()
@@ -468,7 +486,7 @@ func (s *Store) loadSearchCacheFromDB(ctx context.Context) (*searchCacheSnapshot
 			if doc.item.Why != "" && rc.chunkIndex == 0 {
 				ftsText += "\n" + doc.item.Why
 			}
-			lowerFTSText := strings.ToLower(ftsText)
+			lowerFTSText := toLowerFastASCII(ftsText)
 			textToks, cIdx := tokenizeUnicode61(lowerFTSText), int32(len(chunks))
 			tokLen := int32(len(titleToks) + len(tagsToks) + len(textToks))
 			totalTokens += int64(tokLen)
