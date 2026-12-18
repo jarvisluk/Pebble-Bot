@@ -240,4 +240,28 @@ func TestInstallExternalAgentIntegrationIncludesInteractiveFallbackHints(t *test
 	doc := string(raw)
 	tbFailIf(t, !strings.Contains(doc, "--force-prompt") || !strings.Contains(doc, "secret request"), "expected SKILL.md to include --force-prompt and secret request fallback hints, got:\n%s", doc)
 }
+func TestInstallExternalAgentIntegrationStableBinaryPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	svc, err := NewService(ServiceOptions{StateDir: t.TempDir(), Store: newMemVaultBackend()})
+	tbFailIf(t, err != nil, "new service: %v", err)
+	defer svc.Close()
+
+	// Empty pebbleBin and unstable go-build / Cellar / .test paths must resolve to a stable command.
+	resEmpty, err := svc.InstallExternalAgentIntegration(home, "", "http://127.0.0.1:8787")
+	tbFailIf(t, err != nil, "install empty bin: %v", err)
+	rawEmpty, err := os.ReadFile(resEmpty.SkillPath)
+	tbFailIf(t, err != nil, "read SKILL.md: %v", err)
+	tbFailIf(t, strings.Contains(string(rawEmpty), "go-build") || strings.Contains(string(rawEmpty), ".test") || strings.Contains(string(rawEmpty), "/Cellar/"), "SKILL.md must not embed unstable binary path:\n%s", string(rawEmpty))
+
+	resGoBuild, err := svc.InstallExternalAgentIntegration(home, "/tmp/go-build12345/b001/exe/pebble", "http://127.0.0.1:8787")
+	tbFailIf(t, err != nil, "install go-build bin: %v", err)
+	resCellar, err := svc.InstallExternalAgentIntegration(home, "/opt/homebrew/Cellar/pebble/0.4.1/bin/pebble", "http://127.0.0.1:8787")
+	tbFailIf(t, err != nil, "install Cellar bin: %v", err)
+	tbFailIf(t, resEmpty.MCPCommand != resGoBuild.MCPCommand || resEmpty.MCPCommand != resCellar.MCPCommand, "unstable paths must converge to identical MCPCommand: empty=%q goBuild=%q cellar=%q", resEmpty.MCPCommand, resGoBuild.MCPCommand, resCellar.MCPCommand)
+	rawAfter, err := os.ReadFile(resCellar.SkillPath)
+	tbFailIf(t, err != nil, "read SKILL.md after re-install: %v", err)
+	tbFailIf(t, string(rawAfter) != string(rawEmpty), "SKILL.md must stay byte-identical across upgrades")
+}
+
 

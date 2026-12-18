@@ -590,11 +590,12 @@ func TestMCPLiveCoordinatorApproveToggleWithoutRestart(t *testing.T) {
 	t.Setenv("PEBBLE_COORDINATOR_CAN_APPROVE", "")
 	t.Setenv("PEBBLE_MCP_ROLE", "")
 	var canApprove atomic.Bool
-	var approveCalls atomic.Int32
+	var botHits, approveCalls atomic.Int32
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/bots/coord-bot":
+			botHits.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": "coord-bot", "coordinatorCanApprove": canApprove.Load()})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/approvals/apr_dyn/reply":
 			approveCalls.Add(1)
@@ -610,23 +611,62 @@ func TestMCPLiveCoordinatorApproveToggleWithoutRestart(t *testing.T) {
 		tbMustf(t, srv.ServeStdio(context.Background(), strings.NewReader(line+"\n"), &out), "ServeStdio failed: %v")
 		return strings.TrimSpace(out.String())
 	}
+	// tools/list must stay immutable for the session lifetime and make zero live HTTP RPCs.
 	listOff := runRPC(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`)
-	tbFailIf(t, strings.Contains(listOff, `"task_approve"`), "expected task_approve hidden when Hub coordinatorCanApprove=false:\n%s", listOff)
+	tbFailIf(t, strings.Contains(listOff, `"task_approve"`), "expected task_approve hidden when frozen coordinatorCanApprove=false:\n%s", listOff)
+	tbFailIf(t, botHits.Load() != 0, "tools/list must not call live /api/bots RPC, got %d hits", botHits.Load())
 	if callOff := runRPC(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"task_approve","arguments":{"approvalId":"apr_dyn","decision":"allow_once"}}}`); !strings.Contains(callOff, `"isError":true`) || approveCalls.Load() != 0 {
 		t.Fatalf("expected task_approve blocked when Hub coordinatorCanApprove=false, got %s (calls=%d)", callOff, approveCalls.Load())
 	}
 	canApprove.Store(true)
+	hitsBeforeList := botHits.Load()
 	listOn := runRPC(`{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}`)
-	tbFailIf(t, !strings.Contains(listOn, `"task_approve"`), "expected task_approve exposed after Hub enables coordinatorCanApprove:\n%s", listOn)
+	tbFailIf(t, botHits.Load() != hitsBeforeList, "tools/list must not call live /api/bots RPC after Hub toggle, hits=%d->%d", hitsBeforeList, botHits.Load())
+	tbFailIf(t, strings.Contains(listOn, `"task_approve"`), "tools/list must remain immutable mid-session to preserve KV cache:\n%s", listOn)
 	if callOn := runRPC(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"task_approve","arguments":{"approvalId":"apr_dyn","decision":"allow_once"}}}`); strings.Contains(callOn, `"isError":true`) || approveCalls.Load() != 1 {
 		t.Fatalf("expected task_approve to succeed after Hub enables coordinatorCanApprove, got %s (calls=%d)", callOn, approveCalls.Load())
 	}
 	canApprove.Store(false)
+	hitsBeforeList2 := botHits.Load()
 	listOffAgain := runRPC(`{"jsonrpc":"2.0","id":5,"method":"tools/list","params":{}}`)
-	tbFailIf(t, strings.Contains(listOffAgain, `"task_approve"`), "expected task_approve hidden again after Hub disables coordinatorCanApprove:\n%s", listOffAgain)
+	tbFailIf(t, botHits.Load() != hitsBeforeList2, "tools/list must not call live /api/bots RPC on second Hub toggle")
+	tbFailIf(t, strings.Contains(listOffAgain, `"task_approve"`), "expected task_approve still hidden in immutable tools/list:\n%s", listOffAgain)
 	if callOffAgain := runRPC(`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"task_approve","arguments":{"approvalId":"apr_dyn","decision":"allow_once"}}}`); !strings.Contains(callOffAgain, `"isError":true`) || approveCalls.Load() != 1 {
 		t.Fatalf("expected task_approve blocked again after Hub disables coordinatorCanApprove, got %s (calls=%d)", callOffAgain, approveCalls.Load())
 	}
+}
+func TestMCPToolsListImmutableAcrossEnvMutation(t *testing.T) {
+	t.Setenv("PEBBLE_MCP_TOOLSET", "full")
+	t.Setenv("PEBBLE_COORDINATOR_CAN_APPROVE", "1")
+	t.Setenv("PEBBLE_RIPPLE_ID", "")
+	srvFull := NewServer("http://127.0.0.1:1", "coord-bot")
+	ctx := context.Background()
+	first := srvFull.visibleToolsJSON(ctx)
+	tbFailIf(t, !strings.Contains(string(first), `"task_approve"`), "expected task_approve frozen at startup when PEBBLE_COORDINATOR_CAN_APPROVE=1")
+	// Mutating env mid-session must not change the frozen tool schema.
+	t.Setenv("PEBBLE_COORDINATOR_CAN_APPROVE", "")
+	t.Setenv("PEBBLE_MCP_TOOLSET", "core")
+	t.Setenv("PEBBLE_RIPPLE_ID", "rip_late")
+	second := srvFull.visibleToolsJSON(ctx)
+	tbFailIf(t, !bytes.Equal(first, second), "visibleToolsJSON mutated after mid-session env change")
+	var foundApprove bool
+	for _, def := range srvFull.visibleTools(ctx) {
+		if def["name"] == "task_approve" {
+			foundApprove = true
+			break
+		}
+	}
+	tbFailIf(t, !foundApprove, "visibleTools must match frozen visibleToolsJSON with task_approve")
+
+	// Core toolset with PEBBLE_RIPPLE_ID frozen at startup stays stable even if env is cleared later.
+	t.Setenv("PEBBLE_MCP_TOOLSET", "core")
+	t.Setenv("PEBBLE_RIPPLE_ID", "rip_123")
+	srvRipple := NewServer("http://127.0.0.1:1", "worker-bot")
+	r1 := srvRipple.visibleToolsJSON(ctx)
+	tbFailIf(t, !strings.Contains(string(r1), `"ripple_post"`) || !strings.Contains(string(r1), `"ripple_read"`), "expected ripple tools frozen in core ripple session")
+	t.Setenv("PEBBLE_RIPPLE_ID", "")
+	r2 := srvRipple.visibleToolsJSON(ctx)
+	tbFailIf(t, !bytes.Equal(r1, r2), "visibleToolsJSON mutated after PEBBLE_RIPPLE_ID cleared mid-session")
 }
 func TestServeStdioContextCancelWhileIdleAndDuringToolCall(t *testing.T) {
 	t.Run("idle_blocking_reader", func(t *testing.T) {

@@ -244,3 +244,63 @@ func TestRequestSecretComputerUseCoercesDeliveryToFile(t *testing.T) {
 	tbFailIf(t, !strings.Contains(string(raw), `"saved"`), "unexpected response: %s", string(raw))
 	tbFailIf(t, gotBody["delivery"] != "file", "expected coerced delivery=file in payload, got %#v", gotBody)
 }
+
+func TestClientTokenFileCachingAnd401Rotation(t *testing.T) {
+	dir := t.TempDir()
+	tokPath := filepath.Join(dir, "bot.token")
+	tbMust(t, os.WriteFile(tokPath, []byte("pbl_s_tok_v1\n"), 0o600))
+
+	var activeToken atomic.Value
+	activeToken.Store("pbl_s_tok_v1")
+	var hits atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		want := "Bearer " + activeToken.Load().(string)
+		if r.Header.Get("Authorization") != want {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer api.Close()
+
+	t.Setenv("PEBBLE_API_TOKEN", "")
+	t.Setenv("BOT_HUB_API_TOKEN", "")
+	t.Setenv("PEBBLE_API_TOKEN_FILE", tokPath)
+
+	c := NewClient(Options{HubURL: api.URL, BotID: "ops"})
+	tbFailIf(t, !c.Policy().ScopedToken, "expected ScopedToken=true when PEBBLE_API_TOKEN_FILE holds pbl_s_* token")
+	tbMustf(t, tbDrop1(c.DoJSON(context.Background(), http.MethodGet, "/api/status", nil)), "initial request failed: %v")
+
+	// Rotate token on disk with a different size & mtime; next call picks it up via mtime/size check.
+	activeToken.Store("pbl_s_tok_v2_rotated")
+	tbMust(t, os.WriteFile(tokPath, []byte("pbl_s_tok_v2_rotated\n"), 0o600))
+	future := time.Now().Add(2 * time.Second)
+	tbMust(t, os.Chtimes(tokPath, future, future))
+	tbMustf(t, tbDrop1(c.DoJSON(context.Background(), http.MethodGet, "/api/status", nil)), "post-rotation request failed: %v")
+
+	// Simulate same-mtime/same-size rotation so mtime/size cache hits first -> 401 -> force-reload retry succeeds.
+	infoBefore, err := os.Stat(tokPath)
+	tbMust(t, err)
+	activeToken.Store("pbl_s_tok_v3_samelen")
+	tbMust(t, os.WriteFile(tokPath, []byte("pbl_s_tok_v3_samelen\n"), 0o600))
+	tbMust(t, os.Chtimes(tokPath, infoBefore.ModTime(), infoBefore.ModTime()))
+	hitsBefore := hits.Load()
+	tbMustf(t, tbDrop1(c.DoJSON(context.Background(), http.MethodGet, "/api/status", nil)), "401 force-reload retry failed: %v")
+	tbFailIf(t, hits.Load()-hitsBefore != 2, "expected 2 HTTP attempts (401 + retry), got %d", hits.Load()-hitsBefore)
+
+	// Workspace opencode.json PEBBLE_API_TOKEN_FILE discovery respects computer_use & task isolation.
+	t.Setenv("PEBBLE_API_TOKEN_FILE", "")
+	ws := t.TempDir()
+	ocDoc := `{"mcp":{"servers":{"pebble":{"type":"local","command":["pebble","mcp","--hub-url","` + api.URL + `","--bot-id","ops"],"environment":{"PEBBLE_API_TOKEN_FILE":"` + tokPath + `"}}}}}`
+	tbMust(t, os.WriteFile(filepath.Join(ws, "opencode.json"), []byte(ocDoc), 0o600))
+	wsOpts := ResolveOptions(Options{}, ws)
+	tbFailIf(t, wsOpts.TokenFile != tokPath, "expected workspace TokenFile=%q, got %q", tokPath, wsOpts.TokenFile)
+	cuOpts := ResolveOptions(Options{Role: RoleComputerUse}, ws)
+	tbFailIf(t, cuOpts.TokenFile != "", "computer_use must not inherit workspace TokenFile, got %q", cuOpts.TokenFile)
+	taskOpts := ResolveOptions(Options{TaskID: "tsk_1"}, ws)
+	tbFailIf(t, taskOpts.TokenFile != "", "task worker must not inherit workspace TokenFile, got %q", taskOpts.TokenFile)
+}
+

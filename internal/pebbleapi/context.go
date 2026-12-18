@@ -12,14 +12,14 @@ import (
 )
 
 type Options struct {
-	HubURL, BotID, ConfigPath, Token, Role                       string
+	HubURL, BotID, ConfigPath, Token, TokenFile, Role            string
 	CoordinatorCanApprove                                        *bool
 	Hop                                                          *int
 	TaskID, TaskKind, ProjectID, DeviceID, RippleID, RippleAlias string
 }
 
 func ResolveOptions(explicit Options, cwd string) Options {
-	out := Options{HubURL: strings.TrimRight(strings.TrimSpace(explicit.HubURL), "/"), BotID: strings.TrimSpace(explicit.BotID), ConfigPath: strings.TrimSpace(explicit.ConfigPath), Token: strings.TrimSpace(explicit.Token), Role: strings.TrimSpace(explicit.Role), CoordinatorCanApprove: explicit.CoordinatorCanApprove, Hop: explicit.Hop, TaskID: strings.TrimSpace(explicit.TaskID), TaskKind: strings.TrimSpace(explicit.TaskKind), ProjectID: strings.TrimSpace(explicit.ProjectID), DeviceID: strings.TrimSpace(explicit.DeviceID), RippleID: strings.TrimSpace(explicit.RippleID), RippleAlias: strings.TrimSpace(explicit.RippleAlias)}
+	out := Options{HubURL: strings.TrimRight(strings.TrimSpace(explicit.HubURL), "/"), BotID: strings.TrimSpace(explicit.BotID), ConfigPath: strings.TrimSpace(explicit.ConfigPath), Token: strings.TrimSpace(explicit.Token), TokenFile: strings.TrimSpace(explicit.TokenFile), Role: strings.TrimSpace(explicit.Role), CoordinatorCanApprove: explicit.CoordinatorCanApprove, Hop: explicit.Hop, TaskID: strings.TrimSpace(explicit.TaskID), TaskKind: strings.TrimSpace(explicit.TaskKind), ProjectID: strings.TrimSpace(explicit.ProjectID), DeviceID: strings.TrimSpace(explicit.DeviceID), RippleID: strings.TrimSpace(explicit.RippleID), RippleAlias: strings.TrimSpace(explicit.RippleAlias)}
 	if out.HubURL == "" {
 		out.HubURL = strings.TrimRight(config.LookupEnv("PEBBLE_URL", "BOT_HUB_URL"), "/")
 	}
@@ -29,8 +29,11 @@ func ResolveOptions(explicit Options, cwd string) Options {
 	if out.ConfigPath == "" {
 		out.ConfigPath = config.LookupEnv("PEBBLE_CONFIG", "BOT_HUB_CONFIG")
 	}
-	if out.Token == "" {
+	if out.Token == "" && out.TokenFile == "" {
 		out.Token = config.LookupEnv("PEBBLE_API_TOKEN", "BOT_HUB_API_TOKEN")
+	}
+	if out.Token == "" && out.TokenFile == "" {
+		out.TokenFile = config.LookupEnv("PEBBLE_API_TOKEN_FILE", "BOT_HUB_API_TOKEN_FILE")
 	}
 	if out.Role == "" {
 		out.Role = config.LookupEnv("PEBBLE_MCP_ROLE", "BOT_HUB_MCP_ROLE")
@@ -61,12 +64,12 @@ func ResolveOptions(explicit Options, cwd string) Options {
 	if out.RippleAlias == "" {
 		out.RippleAlias = config.LookupEnv("PEBBLE_RIPPLE_ALIAS", "")
 	}
-	if (out.HubURL == "" || out.BotID == "" || out.ConfigPath == "" || out.Token == "") && strings.TrimSpace(cwd) != "" {
+	if (out.HubURL == "" || out.BotID == "" || out.ConfigPath == "" || (out.Token == "" && out.TokenFile == "")) && strings.TrimSpace(cwd) != "" {
 		ws := DiscoverWorkspaceContext(cwd)
 		if strings.EqualFold(out.Role, RoleComputerUse) {
-			ws.Token, ws.ConfigPath = "", ""
+			ws.Token, ws.TokenFile, ws.ConfigPath = "", "", ""
 		} else if out.TaskID != "" {
-			ws.Token = ""
+			ws.Token, ws.TokenFile = "", ""
 		}
 		mergeMissingConn(&out, ws)
 	}
@@ -126,12 +129,21 @@ func mergeMissingConn(dst *Options, src Options) {
 	if dst.Token == "" && src.Token != "" {
 		dst.Token = strings.TrimSpace(src.Token)
 	}
+	if dst.Token == "" && dst.TokenFile == "" && src.TokenFile != "" {
+		dst.TokenFile = strings.TrimSpace(src.TokenFile)
+	}
 }
 func lookupTokenEnvMap(m map[string]string) string {
 	if tok := strings.TrimSpace(m["PEBBLE_API_TOKEN"]); tok != "" {
 		return tok
 	}
 	return strings.TrimSpace(m["BOT_HUB_API_TOKEN"])
+}
+func lookupTokenFileEnvMap(m map[string]string) string {
+	if p := strings.TrimSpace(m["PEBBLE_API_TOKEN_FILE"]); p != "" {
+		return p
+	}
+	return strings.TrimSpace(m["BOT_HUB_API_TOKEN_FILE"])
 }
 func readLegacyMCPConfigs(cwd string) (Options, bool) {
 	var out Options
@@ -150,6 +162,9 @@ func readLegacyMCPConfigs(cwd string) (Options, bool) {
 					parseMCPArgs(srv.Command, &out)
 					if out.Token == "" {
 						out.Token = lookupTokenEnvMap(srv.Environment)
+					}
+					if out.Token == "" && out.TokenFile == "" {
+						out.TokenFile = lookupTokenFileEnvMap(srv.Environment)
 					}
 					return out, true
 				}
@@ -174,6 +189,9 @@ func readLegacyMCPConfigs(cwd string) (Options, bool) {
 					parseMCPArgs(append([]string{srv.Command}, srv.Args...), &out)
 					if out.Token == "" {
 						out.Token = lookupTokenEnvMap(srv.Env)
+					}
+					if out.Token == "" && out.TokenFile == "" {
+						out.TokenFile = lookupTokenFileEnvMap(srv.Env)
 					}
 					return out, true
 				}

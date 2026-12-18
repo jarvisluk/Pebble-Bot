@@ -125,9 +125,28 @@ func EnsureOpenCodeMCPConfig(bot *BotConfig, cfg *HubConfig, scopedToken string)
 	servers, _ := mcpMap["servers"].(map[string]any)
 	zzSet(servers == nil, &servers, map[string]any{})
 	delete(servers, LegacyMCPServerName)
+	var prevEnv map[string]any
+	if prevServer, ok := servers[MCPServerName].(map[string]any); ok {
+		prevEnv, _ = prevServer["environment"].(map[string]any)
+	}
 	server := map[string]any{"type": "local", "command": MCPCommand(cfg, bot.ID)}
 	if tok := strings.TrimSpace(scopedToken); strings.HasPrefix(tok, ScopedTokenPrefix) {
 		server["environment"] = map[string]string{"PEBBLE_API_TOKEN": tok}
+	} else if tok == "" && len(prevEnv) > 0 {
+		preserved := map[string]string{}
+		if prevTok, ok := prevEnv["PEBBLE_API_TOKEN"].(string); ok {
+			if pt := strings.TrimSpace(prevTok); strings.HasPrefix(pt, ScopedTokenPrefix) {
+				preserved["PEBBLE_API_TOKEN"] = pt
+			}
+		}
+		if prevFile, ok := prevEnv["PEBBLE_API_TOKEN_FILE"].(string); ok {
+			if pf := strings.TrimSpace(prevFile); pf != "" {
+				preserved["PEBBLE_API_TOKEN_FILE"] = pf
+			}
+		}
+		if len(preserved) > 0 {
+			server["environment"] = preserved
+		}
 	}
 	servers[MCPServerName] = server
 	mcpMap["servers"] = servers

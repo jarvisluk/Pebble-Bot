@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"bot-hub/internal/config"
 	"github.com/jarvisluk/pebble-kit/mesh"
 	"crypto/mldsa"
 	"crypto/rand"
@@ -8,6 +9,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -2650,13 +2652,7 @@ func (s *Service) InstallExternalAgentIntegration(homeDir, pebbleBin, hubURL str
 		}
 		homeDir = h
 	}
-	if strings.TrimSpace(pebbleBin) == "" {
-		if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
-			pebbleBin = exe
-		} else {
-			pebbleBin = "pebble"
-		}
-	}
+	pebbleBin = resolveStableExternalPebbleBin(pebbleBin)
 	tok := strings.TrimSpace(s.store.GetVaultMeta(metaExternalAgentToken))
 	homeTokDir := filepath.Join(homeDir, ".pebble")
 	homeTokPath := filepath.Join(homeTokDir, "agent-vault.token")
@@ -2692,10 +2688,49 @@ Use Pebble Vault whenever a command, SSH session, deployment, or browser task ne
   %s vault checkout --url <https://...> --force-prompt
   %s secret request --title <name> --kind <kind>
 `, pebbleBin, pebbleBin, pebbleBin, pebbleBin, pebbleBin, pebbleBin, pebbleBin)
-	if err := os.WriteFile(skillPath, []byte(skillDoc), 0o644); err != nil {
-		return ExternalAgentInstallResult{}, err
+	if cur, err := os.ReadFile(skillPath); err != nil || string(cur) != skillDoc {
+		if err := os.WriteFile(skillPath, []byte(skillDoc), 0o644); err != nil {
+			return ExternalAgentInstallResult{}, err
+		}
 	}
 	return ExternalAgentInstallResult{SkillPath: skillPath, TokenPath: homeTokPath, MCPCommand: mcpCmd, MCPConfigJSON: mcpSnippet}, nil
+}
+
+func isUnstablePebbleBinPath(p string) bool {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return true
+	}
+	slash := filepath.ToSlash(p)
+	lower := strings.ToLower(slash)
+	if strings.Contains(lower, "go-build") || strings.Contains(lower, "/cellar/") || strings.Contains(lower, "/staging/") || strings.Contains(lower, "/var/folders/") || strings.HasPrefix(lower, "/tmp/") || strings.HasPrefix(lower, "/private/tmp/") {
+		return true
+	}
+	if tmpDir := strings.TrimSpace(os.TempDir()); tmpDir != "" {
+		cleanTmp := filepath.ToSlash(filepath.Clean(tmpDir))
+		if cleanTmp != "/" && strings.HasPrefix(slash, cleanTmp+"/") {
+			return true
+		}
+	}
+	base := strings.ToLower(filepath.Base(p))
+	return strings.HasSuffix(base, ".test") || strings.HasSuffix(base, ".tmp") || strings.HasSuffix(base, ".new") || strings.HasSuffix(base, ".old") || strings.HasSuffix(base, ".bak")
+}
+
+func resolveStableExternalPebbleBin(explicit string) string {
+	if b := strings.TrimSpace(explicit); b != "" && !isUnstablePebbleBinPath(b) {
+		return b
+	}
+	if _, err := exec.LookPath("pebble"); err == nil {
+		return "pebble"
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		if cand := strings.TrimSpace(config.ResolvePebbleBinary(cwd)); cand != "" && !isUnstablePebbleBinPath(cand) {
+			if info, serr := os.Stat(cand); serr == nil && !info.IsDir() {
+				return cand
+			}
+		}
+	}
+	return "pebble"
 }
 func normalizeStringList(in []string) []string {
 	seen := make(map[string]bool, len(in))
