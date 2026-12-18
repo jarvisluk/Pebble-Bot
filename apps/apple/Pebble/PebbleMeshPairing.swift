@@ -413,7 +413,7 @@ public struct PebbleParsedMeshInviteURI: Hashable, Sendable {
 
     /// Builds ordered `mesh://` and optional `tailcat://` candidate links for connection racing.
     /// On cellular-only networks, private RFC1918 IPv4 LAN addresses are omitted when WAN/indirect paths exist.
-    public func raceCandidateLinks(cellularOnly: Bool) -> [String] {
+    public func raceCandidateLinks(cellularOnly: Bool, defaultTailcatPort: Int = 3789) -> [String] {
         var out: [String] = []
         let cleanAddrs = addrs.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         let publicAddrs = cleanAddrs.filter { !PebblePairingHelpers.isPrivateLANHostPort($0) }
@@ -448,7 +448,7 @@ public struct PebbleParsedMeshInviteURI: Hashable, Sendable {
         }
         if !tailcat.isEmpty {
             let lowerTC = tailcat.lowercased()
-            let tcLink = lowerTC.hasPrefix("tailcat://") ? tailcat : "tailcat://connect/\(tailcat)?port=3789"
+            let tcLink = lowerTC.hasPrefix("tailcat://") ? tailcat : "tailcat://connect/\(tailcat)?port=\(defaultTailcatPort)"
             if !out.contains(tcLink) {
                 out.append(tcLink)
             }

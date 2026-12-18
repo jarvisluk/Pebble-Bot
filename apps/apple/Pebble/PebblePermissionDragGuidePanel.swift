@@ -98,6 +98,7 @@ final class PebblePermissionDragGuideState {
     var needsRestart: Bool = false
     var displayName: String = ""
     var strings: PebblePermissionDragGuideStrings = .default()
+    var targetBundleURL: URL = Bundle.main.bundleURL
 }
 
 /// Floating non-activating NSPanel that docks beside macOS System Settings
@@ -150,12 +151,17 @@ public final class PebblePermissionDragGuidePanel {
     }
 
     public static func revealRunningAppInFinder() {
-        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+        revealAppInFinder(bundleURL: nil)
+    }
+
+    public static func revealAppInFinder(bundleURL: URL? = nil) {
+        NSWorkspace.shared.activateFileViewerSelecting([bundleURL ?? Bundle.main.bundleURL])
     }
 
     public func show(
         for permissionId: String,
         strings: PebblePermissionDragGuideStrings = .default(),
+        targetBundleURL: URL? = nil,
         statusProvider: (@MainActor (String) -> PebblePermissionDragGuideStatus?)? = nil,
         onReset: (() -> Void)? = nil,
         onApplyRestart: (() -> Void)? = nil
@@ -164,6 +170,7 @@ public final class PebblePermissionDragGuidePanel {
         activePermissionId = permissionId
         state.permissionId = permissionId
         state.strings = strings
+        state.targetBundleURL = targetBundleURL ?? Bundle.main.bundleURL
         self.statusProvider = statusProvider
         self.onResetHandler = onReset
         self.onApplyRestartHandler = onApplyRestart
@@ -292,7 +299,7 @@ public final class PebblePermissionDragGuidePanel {
             onClose: { [weak self] in self?.dismiss() },
             onReset: { [weak self] in self?.onResetHandler?() },
             onApplyRestart: { [weak self] in self?.onApplyRestartHandler?() },
-            onRevealInFinder: { Self.revealRunningAppInFinder() },
+            onRevealInFinder: { [weak self] in Self.revealAppInFinder(bundleURL: self?.state.targetBundleURL) },
             onLayoutNeedsUpdate: { [weak self] in self?.schedulePanelSizeUpdate() }
         )
         let hosting = NSHostingController(rootView: content)
@@ -724,7 +731,7 @@ private struct PebblePermissionDragGuideContentView: View {
             } else {
                 HStack(spacing: 14) {
                     ZStack(alignment: .bottomTrailing) {
-                        PebbleDraggableAppBundleIcon(bundleURL: Bundle.main.bundleURL)
+                        PebbleDraggableAppBundleIcon(bundleURL: state.targetBundleURL)
                             .frame(width: 64, height: 64)
                             .padding(8)
                             .background(
@@ -792,9 +799,11 @@ public final class PebblePermissionDragGuidePanel {
     public static let shared = PebblePermissionDragGuidePanel()
     public static func supports(_ permissionId: String) -> Bool { false }
     public static func revealRunningAppInFinder() {}
+    public static func revealAppInFinder(bundleURL: URL? = nil) {}
     public func show(
         for permissionId: String,
         strings: PebblePermissionDragGuideStrings = .default(),
+        targetBundleURL: URL? = nil,
         statusProvider: (@MainActor (String) -> PebblePermissionDragGuideStatus?)? = nil,
         onReset: (() -> Void)? = nil,
         onApplyRestart: (() -> Void)? = nil

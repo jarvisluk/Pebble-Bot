@@ -55,6 +55,7 @@ public final class PebbleDesktopPermissionsCoordinator {
     public var guidedActiveItemId: String = ""
     public var grantSuccessSeq: Int = 0
     public var attemptCounts: [String: Int] = [:]
+    public private(set) var targetBundlePath: String = ""
 
     @ObservationIgnored private let signProfileKey: String
     @ObservationIgnored private let signChangedKey: String
@@ -194,8 +195,16 @@ public final class PebbleDesktopPermissionsCoordinator {
         attemptCounts[item.id, default: 0] >= 1
     }
 
+    public var resolvedTargetBundleURL: URL {
+        let trimmed = targetBundlePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty, FileManager.default.fileExists(atPath: trimmed) {
+            return URL(fileURLWithPath: trimmed)
+        }
+        return Bundle.main.bundleURL
+    }
+
     public func revealRunningAppInFinder() {
-        PebblePermissionDragGuidePanel.revealRunningAppInFinder()
+        PebblePermissionDragGuidePanel.revealAppInFinder(bundleURL: resolvedTargetBundleURL)
     }
 
     public func startLiveMonitor() {
@@ -290,6 +299,7 @@ public final class PebbleDesktopPermissionsCoordinator {
         }
 
         let localTarget = isLocalTargetFn()
+        targetBundlePath = (hostResp?.bundlePath ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         var detectedDivergenceOrRestart = hostResp?.needsRestart == true
         let mainBundleAXTrusted: Bool
         let mainBundleSRTrusted: Bool
@@ -473,6 +483,10 @@ public final class PebbleDesktopPermissionsCoordinator {
             return
         }
         #if os(macOS)
+        let currentBundlePath = localBundleTrustOverride?().bundlePath ?? Bundle.main.bundleURL.path
+        guard Self.isSameAppBundle(hostBundlePath: targetBundlePath, currentBundlePath: currentBundlePath) else {
+            return
+        }
         let appURL = Bundle.main.bundleURL
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -511,6 +525,7 @@ public final class PebbleDesktopPermissionsCoordinator {
             PebblePermissionDragGuidePanel.shared.show(
                 for: itemId,
                 strings: dragGuideStrings,
+                targetBundleURL: resolvedTargetBundleURL,
                 statusProvider: { [weak self] id in
                     guard let self, let item = self.items.first(where: { $0.id == id }) else { return nil }
                     return PebblePermissionDragGuideStatus(
