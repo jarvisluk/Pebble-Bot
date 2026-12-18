@@ -246,7 +246,7 @@ func (m *SessionManager) OpenOrReuse(target, deviceName string, remotePort int, 
 				return
 			}
 		}
-		if c, cerr := r.Cookie(sessionCookieName); cerr != nil || subtle.ConstantTimeCompare([]byte(c.Value), tokenBytes) != 1 {
+		if !hasValidSessionCookie(r, sessionCookieName, tokenBytes) {
 			http.Error(w, "unauthorized intranet preview session", http.StatusForbidden)
 			return
 		}
@@ -306,6 +306,44 @@ func normalizeBrowserPath(raw string) string {
 	}
 	zzSet(!strings.HasPrefix(p, "/"), &p, "/"+p)
 	return p
+}
+func hasValidSessionCookie(r *http.Request, name string, tokenBytes []byte) bool {
+	if r == nil || len(tokenBytes) == 0 {
+		return false
+	}
+	lines := r.Header["Cookie"]
+	if len(lines) == 0 {
+		return false
+	}
+	for _, line := range lines {
+		for rem := line; len(rem) > 0; {
+			var part string
+			if idx := strings.IndexByte(rem, ';'); idx >= 0 {
+				part, rem = rem[:idx], rem[idx+1:]
+			} else {
+				part, rem = rem, ""
+			}
+			part = strings.TrimSpace(part)
+			if len(part) <= len(name) {
+				continue
+			}
+			eq := strings.IndexByte(part, '=')
+			if eq < 0 {
+				continue
+			}
+			k := strings.TrimSpace(part[:eq])
+			if k != name {
+				continue
+			}
+			val := strings.TrimSpace(part[eq+1:])
+			if len(val) >= 2 && val[0] == '"' && val[len(val)-1] == '"' {
+				val = val[1 : len(val)-1]
+			}
+			// Match net/http's Request.Cookie semantics: returns the first matching cookie.
+			return len(val) == len(tokenBytes) && subtle.ConstantTimeCompare([]byte(val), tokenBytes) == 1
+		}
+	}
+	return false
 }
 func stripInternalCookies(r *http.Request) {
 	rawCookies := r.Header.Values("Cookie")

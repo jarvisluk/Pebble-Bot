@@ -22,8 +22,23 @@ var ErrSizeExceeded, ErrChecksumMismatch, ErrFileOp, ErrBlockedAddress, ErrInsec
 var tunnelFakeIPv4Prefix, singBoxFakeIPv6Prefix, mihomoFakeIPv6Prefix, disallowedPrefixes = netip.MustParsePrefix("198.18.0.0/15"), netip.MustParsePrefix("fdfe:dcba:9876::/48"), netip.MustParsePrefix("fc00::/18"), []netip.Prefix{netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"), tunnelFakeIPv4Prefix, netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("240.0.0.0/4"), netip.MustParsePrefix("64:ff9b::/96"), netip.MustParsePrefix("64:ff9b:1::/48"), netip.MustParsePrefix("100::/64"), netip.MustParsePrefix("2001:db8::/32")}
 
 func isBlockedHostname(host string) bool {
-	lower := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	return lower == "" || lower == "localhost" || strings.HasSuffix(lower, ".localhost") || strings.HasSuffix(lower, ".local") || strings.HasSuffix(lower, ".internal")
+	h := strings.TrimSuffix(strings.TrimSpace(host), ".")
+	if h == "" {
+		return true
+	}
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	if len(h) >= len(".localhost") && strings.EqualFold(h[len(h)-len(".localhost"):], ".localhost") {
+		return true
+	}
+	if len(h) >= len(".local") && strings.EqualFold(h[len(h)-len(".local"):], ".local") {
+		return true
+	}
+	if len(h) >= len(".internal") && strings.EqualFold(h[len(h)-len(".internal"):], ".internal") {
+		return true
+	}
+	return false
 }
 func isResolvedTunnelFakeIP(ip net.IP, hasFakeIPv4 bool) bool {
 	addr, ok := netip.AddrFromSlice(ip)
@@ -38,11 +53,7 @@ func isResolvedTunnelFakeIP(ip net.IP, hasFakeIPv4 bool) bool {
 	}
 	return hasFakeIPv4 && mihomoFakeIPv6Prefix.Contains(addr)
 }
-func ValidatePublicIP(ip net.IP) error {
-	addr, ok := netip.AddrFromSlice(ip)
-	if !ok {
-		return fmt.Errorf("%w: invalid IP %q", ErrBlockedAddress, ip.String())
-	}
+func validatePublicAddr(addr netip.Addr) error {
 	if addr = addr.Unmap(); !addr.IsValid() || addr.IsUnspecified() || addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsInterfaceLocalMulticast() || !addr.IsGlobalUnicast() {
 		return fmt.Errorf("%w: %s", ErrBlockedAddress, addr.String())
 	}
@@ -52,6 +63,13 @@ func ValidatePublicIP(ip net.IP) error {
 		}
 	}
 	return nil
+}
+func ValidatePublicIP(ip net.IP) error {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return fmt.Errorf("%w: invalid IP %q", ErrBlockedAddress, ip.String())
+	}
+	return validatePublicAddr(addr)
 }
 func validateParsedURL(u *url.URL, allowPrivate bool) error {
 	if u == nil {
@@ -73,8 +91,8 @@ func validateParsedURL(u *url.URL, allowPrivate bool) error {
 	if isBlockedHostname(host) {
 		return fmt.Errorf("%w: host %q is not allowed", ErrBlockedAddress, host)
 	}
-	if ip := net.ParseIP(host); ip != nil {
-		if err := ValidatePublicIP(ip); err != nil {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if err := validatePublicAddr(addr); err != nil {
 			return err
 		}
 	}
@@ -113,11 +131,11 @@ func safeDialContextWithLookup(baseDial func(ctx context.Context, network, addr 
 		if host == "" || strings.Contains(host, "%") {
 			return nil, fmt.Errorf("%w: invalid host %q", ErrBlockedAddress, host)
 		}
-		if ip := net.ParseIP(host); ip != nil {
-			if err := ValidatePublicIP(ip); err != nil {
+		if addr, err := netip.ParseAddr(host); err == nil {
+			if err := validatePublicAddr(addr); err != nil {
 				return nil, err
 			}
-			return baseDial(ctx, network, net.JoinHostPort(ip.String(), port))
+			return baseDial(ctx, network, net.JoinHostPort(addr.String(), port))
 		}
 		if isBlockedHostname(host) {
 			return nil, fmt.Errorf("%w: host %q is not allowed", ErrBlockedAddress, host)
@@ -475,7 +493,9 @@ func DownloadToFile(ctx context.Context, opts DownloadOptions) (DownloadResult, 
 	if err := tmpFile.Close(); err != nil {
 		return DownloadResult{StatusCode: resp.StatusCode}, &FileOpError{Op: "close", Err: err}
 	}
-	actualSHA := hex.EncodeToString(hasher.Sum(nil))
+	var sum [sha256.Size]byte
+	hasher.Sum(sum[:0])
+	actualSHA := hex.EncodeToString(sum[:])
 	res := DownloadResult{SHA256: actualSHA, BytesWritten: written, StatusCode: resp.StatusCode}
 	if opts.ExpectedSHA256 != "" {
 		if err := VerifySHA256(actualSHA, opts.ExpectedSHA256); err != nil {

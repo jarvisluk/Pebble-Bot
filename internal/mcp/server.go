@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 const ToolsetCore, ToolsetFull, defaultMaxRPCFrameBytes, defaultMaxConcurrentRPC = "core", "full", 8 * 1024 * 1024, 32
@@ -222,7 +223,31 @@ func (s *Server) ServeStdio(ctx context.Context, r io.Reader, w io.Writer) error
 	writeResp := func(resp rpcResponse) error {
 		buf := mcpRespBufPool.Get().(*bytes.Buffer)
 		buf.Reset()
-		err := json.NewEncoder(buf).Encode(resp)
+		var err error
+		if resp.Error == nil {
+			if rawRes, ok := resp.Result.(json.RawMessage); ok && len(rawRes) > 0 {
+				buf.Grow(len(rawRes) + len(resp.ID) + 40)
+				buf.WriteString(`{"jsonrpc":"2.0"`)
+				if id := bytes.TrimSpace(resp.ID); len(id) > 0 {
+					buf.WriteString(`,"id":`)
+					buf.Write(id)
+				}
+				buf.WriteString(`,"result":`)
+				buf.Write(rawRes)
+				buf.WriteString("}\n")
+			} else if _, ok := resp.Result.(mcpEmptyObject); ok {
+				buf.WriteString(`{"jsonrpc":"2.0"`)
+				if id := bytes.TrimSpace(resp.ID); len(id) > 0 {
+					buf.WriteString(`,"id":`)
+					buf.Write(id)
+				}
+				buf.WriteString(",\"result\":{}}\n")
+			} else {
+				err = json.NewEncoder(buf).Encode(resp)
+			}
+		} else {
+			err = json.NewEncoder(buf).Encode(resp)
+		}
 		if err == nil {
 			writeMu.Lock()
 			_, err = w.Write(buf.Bytes())
@@ -1087,20 +1112,19 @@ func isCoordinatorOnlyTool(name string) bool {
 	}
 }
 func isComputerUseTool(name string) bool {
-	for _, allowed := range ComputerUseToolNames() {
-		if name == allowed {
-			return true
-		}
+	switch name {
+	case "node_exec", "node_file", "request_takeover", "request_secret", "send_card":
+		return true
+	default:
+		return false
 	}
-	return false
 }
 var (
-	toolDefsOnce        sync.Once
-	cachedToolDefs      []map[string]any
-	cachedToolMap       map[string]map[string]any
-	cachedToolJSONMap   map[string][]byte
-	visibleToolsJSONMu  sync.RWMutex
-	visibleToolsJSONMap = make(map[uint8]json.RawMessage)
+	toolDefsOnce          sync.Once
+	cachedToolDefs        []map[string]any
+	cachedToolMap         map[string]map[string]any
+	cachedToolJSONMap     map[string][]byte
+	visibleToolsJSONTable [128]atomic.Pointer[json.RawMessage]
 )
 
 func cachedToolDefinitionsByName() map[string]map[string]any {
@@ -1148,12 +1172,9 @@ func (s *Server) visibleToolsJSON(ctx context.Context) json.RawMessage {
 			key |= 1 << 6
 		}
 	}
-	visibleToolsJSONMu.RLock()
-	if raw, ok := visibleToolsJSONMap[key]; ok {
-		visibleToolsJSONMu.RUnlock()
-		return raw
+	if p := visibleToolsJSONTable[key].Load(); p != nil {
+		return *p
 	}
-	visibleToolsJSONMu.RUnlock()
 
 	var names []string
 	switch {
@@ -1212,10 +1233,7 @@ func (s *Server) visibleToolsJSON(ctx context.Context) json.RawMessage {
 	}
 	buf.WriteString(`]}`)
 	out := json.RawMessage(buf.Bytes())
-
-	visibleToolsJSONMu.Lock()
-	visibleToolsJSONMap[key] = out
-	visibleToolsJSONMu.Unlock()
+	visibleToolsJSONTable[key].Store(&out)
 	return out
 }
 

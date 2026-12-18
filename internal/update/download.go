@@ -19,30 +19,76 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
 const maxSumsBytes, maxDownloadBytes = 1 << 20, 512 << 20
 
+var (
+	updateTarGzBufReaderPool = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 256*1024) }}
+	updateTarGzGzipPool      sync.Pool
+)
+
 func ParseSHA256Sums(raw string) map[string]string {
-	out, sc := make(map[string]string), bufio.NewScanner(strings.NewReader(raw))
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
+	est := strings.Count(raw, "\n") + 1
+	if est > 64 {
+		est = 64
+	}
+	out := make(map[string]string, est)
+	for rem := raw; len(rem) > 0; {
+		var line string
+		if nl := strings.IndexByte(rem, '\n'); nl >= 0 {
+			line, rem = rem[:nl], rem[nl+1:]
+		} else {
+			line, rem = rem, ""
+		}
+		line = strings.TrimSpace(line)
+		if line == "" || line[0] == '#' {
 			continue
 		}
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
+		sep := 0
+		for sep < len(line) && line[sep] != ' ' && line[sep] != '\t' {
+			sep++
+		}
+		if sep != 64 || sep >= len(line) {
 			continue
 		}
-		digest := strings.ToLower(strings.TrimSpace(fields[0]))
-		if len(digest) != 64 || !isHexString(digest) {
+		digest := line[:sep]
+		hasUpper := false
+		validHex := true
+		for i := 0; i < 64; i++ {
+			c := digest[i]
+			if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') {
+				continue
+			}
+			if c >= 'A' && c <= 'F' {
+				hasUpper = true
+				continue
+			}
+			validHex = false
+			break
+		}
+		if !validHex {
 			continue
 		}
-		name := strings.TrimSpace(fields[1])
+		if hasUpper {
+			digest = strings.ToLower(digest)
+		}
+		rest := strings.TrimLeft(line[sep:], " \t")
+		if rest == "" {
+			continue
+		}
+		nameEnd := 0
+		for nameEnd < len(rest) && rest[nameEnd] != ' ' && rest[nameEnd] != '\t' {
+			nameEnd++
+		}
+		name := rest[:nameEnd]
 		name = strings.TrimPrefix(name, "*")
 		name = strings.TrimPrefix(name, "./")
-		name = filepath.Base(name)
+		if slash := strings.LastIndexAny(name, "/\\"); slash >= 0 {
+			name = filepath.Base(name)
+		}
 		zzIf(name != "" && name != "." && name != "/", func() { out[name] = digest })
 	}
 	return out
@@ -301,12 +347,29 @@ func (c *Checker) streamTarGzBinaryToDir(ctx context.Context, client *http.Clien
 		maxBytes:   maxBytes,
 		onProgress: fetchutil.PercentProgress(5, onProgress),
 	}
-	br := bufio.NewReaderSize(pcr, 256*1024)
-	gz, err := gzip.NewReader(br)
+	br := updateTarGzBufReaderPool.Get().(*bufio.Reader)
+	br.Reset(pcr)
+	defer func() {
+		br.Reset(nil)
+		updateTarGzBufReaderPool.Put(br)
+	}()
+	var gz *gzip.Reader
+	if pooled := updateTarGzGzipPool.Get(); pooled != nil {
+		gz = pooled.(*gzip.Reader)
+		err = gz.Reset(br)
+	} else {
+		gz, err = gzip.NewReader(br)
+	}
 	if err != nil {
+		if gz != nil {
+			updateTarGzGzipPool.Put(gz)
+		}
 		return "", "", resp.StatusCode, &CheckError{Code: ErrCodeVerifyFailed, Message: fmt.Sprintf("invalid gzip archive: %v", err), Err: err}
 	}
-	defer gz.Close()
+	defer func() {
+		_ = gz.Close()
+		updateTarGzGzipPool.Put(gz)
+	}()
 
 	tr := tar.NewReader(io.LimitReader(gz, 2<<30))
 	stagedPath := filepath.Join(destDir, ".pebble-update-"+randomHexToken(6))

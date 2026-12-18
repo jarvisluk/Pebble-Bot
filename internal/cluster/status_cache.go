@@ -25,19 +25,18 @@ type RenderedStatusCache struct {
 	SlowTopoHash  uint64
 	BasePayload   any
 
-	mu              sync.RWMutex
-	encodedByClient map[string][]byte
+	mu          sync.Mutex
+	encodedSnap atomic.Pointer[map[string][]byte]
 }
 
 // NewRenderedStatusCache creates a new immutable rendered snapshot container.
 func NewRenderedStatusCache(stateHash uint64, slowUpdatedAt time.Time, slowStoreGen, slowTopoHash uint64, basePayload any) *RenderedStatusCache {
 	return &RenderedStatusCache{
-		StateHash:       stateHash,
-		SlowUpdatedAt:   slowUpdatedAt,
-		SlowStoreGen:    slowStoreGen,
-		SlowTopoHash:    slowTopoHash,
-		BasePayload:     basePayload,
-		encodedByClient: make(map[string][]byte, 4),
+		StateHash:     stateHash,
+		SlowUpdatedAt: slowUpdatedAt,
+		SlowStoreGen:  slowStoreGen,
+		SlowTopoHash:  slowTopoHash,
+		BasePayload:   basePayload,
 	}
 }
 
@@ -46,9 +45,11 @@ func (r *RenderedStatusCache) GetEncoded(clientKey string) ([]byte, bool) {
 	if r == nil {
 		return nil, false
 	}
-	r.mu.RLock()
-	raw, ok := r.encodedByClient[clientKey]
-	r.mu.RUnlock()
+	m := r.encodedSnap.Load()
+	if m == nil {
+		return nil, false
+	}
+	raw, ok := (*m)[clientKey]
 	return raw, ok
 }
 
@@ -58,11 +59,17 @@ func (r *RenderedStatusCache) PutEncoded(clientKey string, raw []byte, maxEntrie
 		return
 	}
 	r.mu.Lock()
-	if r.encodedByClient == nil {
-		r.encodedByClient = make(map[string][]byte, 4)
+	var curMap map[string][]byte
+	if cur := r.encodedSnap.Load(); cur != nil {
+		curMap = *cur
 	}
-	if _, exists := r.encodedByClient[clientKey]; exists || len(r.encodedByClient) < maxEntries {
-		r.encodedByClient[clientKey] = raw
+	if _, exists := curMap[clientKey]; exists || len(curMap) < maxEntries {
+		next := make(map[string][]byte, len(curMap)+1)
+		for k, v := range curMap {
+			next[k] = v
+		}
+		next[clientKey] = raw
+		r.encodedSnap.Store(&next)
 	}
 	r.mu.Unlock()
 }
@@ -72,10 +79,10 @@ func (r *RenderedStatusCache) EncodedCount() int {
 	if r == nil {
 		return 0
 	}
-	r.mu.RLock()
-	n := len(r.encodedByClient)
-	r.mu.RUnlock()
-	return n
+	if m := r.encodedSnap.Load(); m != nil {
+		return len(*m)
+	}
+	return 0
 }
 
 type slowStatusSnap struct {

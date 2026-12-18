@@ -133,8 +133,9 @@ type Service struct {
 	signedKEMCached SignedKEMPublic
 	signedKEMValid  bool
 
-	cacheMu          sync.RWMutex
+	cacheMu          sync.Mutex
 	recCache         *vaultRecordCache
+	recCacheSnap     atomic.Pointer[vaultRecordCache]
 	extEnabledLoaded atomic.Bool
 	extEnabledVal    atomic.Bool
 	sshSockLoaded    atomic.Bool
@@ -235,6 +236,7 @@ func (s *Service) invalidateRecordCache() {
 	}
 	s.cacheMu.Lock()
 	s.recCache = nil
+	s.recCacheSnap.Store(nil)
 	s.cacheMu.Unlock()
 }
 
@@ -243,10 +245,7 @@ func (s *Service) loadRecordCache() (*vaultRecordCache, error) {
 	var curVer uint64
 	if versioned {
 		curVer = vs.VaultRecordsVersion()
-		s.cacheMu.RLock()
-		c := s.recCache
-		s.cacheMu.RUnlock()
-		if c != nil && c.version == curVer {
+		if c := s.recCacheSnap.Load(); c != nil && c.version == curVer {
 			return c, nil
 		}
 	}
@@ -329,6 +328,7 @@ func (s *Service) loadRecordCache() (*vaultRecordCache, error) {
 		s.cacheMu.Lock()
 		if s.recCache == nil || s.recCache.version < curVer {
 			s.recCache = built
+			s.recCacheSnap.Store(built)
 		}
 		s.cacheMu.Unlock()
 	}

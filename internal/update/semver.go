@@ -28,13 +28,18 @@ func ParseVersion(raw string) (Version, bool) {
 			return Version{}, false
 		}
 	}
-	parts := strings.Split(core, ".")
-	if len(parts) != 3 {
+	dot1 := strings.IndexByte(core, '.')
+	if dot1 <= 0 {
 		return Version{}, false
 	}
-	maj, ok1 := parseNonNegInt(parts[0])
-	min, ok2 := parseNonNegInt(parts[1])
-	pat, ok3 := parseNonNegInt(parts[2])
+	rest := core[dot1+1:]
+	dot2 := strings.IndexByte(rest, '.')
+	if dot2 <= 0 || strings.IndexByte(rest[dot2+1:], '.') >= 0 {
+		return Version{}, false
+	}
+	maj, ok1 := parseNonNegInt(core[:dot1])
+	min, ok2 := parseNonNegInt(rest[:dot2])
+	pat, ok3 := parseNonNegInt(rest[dot2+1:])
 	if !ok1 || !ok2 || !ok3 {
 		return Version{}, false
 	}
@@ -47,9 +52,7 @@ func ParseVersion(raw string) (Version, bool) {
 			}
 		}
 	}
-	norm := strconv.Itoa(maj) + "." + strconv.Itoa(min) + "." + strconv.Itoa(pat)
-	zzIf(preStr != "", func() { norm += "-" + preStr })
-	return Version{Major: maj, Minor: min, Patch: pat, Prerelease: pre, Normalized: norm}, true
+	return Version{Major: maj, Minor: min, Patch: pat, Prerelease: pre, Normalized: s}, true
 }
 func parseNonNegInt(s string) (int, bool) {
 	if s == "" || len(s) > 1 && s[0] == '0' {

@@ -36,6 +36,11 @@ type AdaptiveTransportOptions struct {
 	OnDirectUpgrade        func()
 }
 
+type adaptiveDirectState struct {
+	dial func(context.Context) (net.Conn, error)
+	link string
+}
+
 type AdaptiveTransport struct {
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -53,6 +58,8 @@ type AdaptiveTransport struct {
 	h2cState        atomic.Int32
 	directUpgraded  atomic.Bool
 	directRawHeader atomic.Pointer[string]
+	closedFlag      atomic.Bool
+	directState     atomic.Pointer[adaptiveDirectState]
 
 	mu            sync.Mutex
 	closed        bool
@@ -204,21 +211,16 @@ func sanitizeDirectMeshLink(raw string) string {
 }
 
 func (t *AdaptiveTransport) dial(ctx context.Context) (net.Conn, error) {
-	t.mu.Lock()
-	if t.closed {
-		t.mu.Unlock()
+	if t.closedFlag.Load() {
 		return nil, net.ErrClosed
 	}
-	directDial := t.directDial
-	directLink := t.directLink
-	t.mu.Unlock()
-	if directDial != nil {
+	if st := t.directState.Load(); st != nil && st.dial != nil {
 		dctx := ctx
 		var cancel context.CancelFunc
 		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
 			dctx, cancel = context.WithTimeout(ctx, defaultDirectStreamDialCap)
 		}
-		conn, err := directDial(dctx)
+		conn, err := st.dial(dctx)
 		if cancel != nil {
 			cancel()
 		}
@@ -228,7 +230,7 @@ func (t *AdaptiveTransport) dial(ctx context.Context) (net.Conn, error) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		t.demoteDirect(directLink)
+		t.demoteDirect(st.link)
 	}
 	return t.baseDial(ctx)
 }
@@ -241,6 +243,7 @@ func (t *AdaptiveTransport) demoteDirect(failedLink string) {
 		t.directDial = nil
 		t.directClose = nil
 		t.directLink = ""
+		t.directState.Store(nil)
 		t.directUpgraded.Store(false)
 		t.directRawHeader.Store(nil)
 		if failedLink != "" {
@@ -316,6 +319,7 @@ func (t *AdaptiveTransport) maybeUpgradeDirectMesh(rawHeader string) {
 		t.directDial = dialFn
 		t.directClose = closeFn
 		t.directLink = directLink
+		t.directState.Store(&adaptiveDirectState{dial: dialFn, link: directLink})
 		t.directUpgraded.Store(true)
 		hdr := rawHeader
 		t.directRawHeader.Store(&hdr)
@@ -409,10 +413,12 @@ func (t *AdaptiveTransport) Close() error {
 	t.cancel()
 	t.mu.Lock()
 	t.closed = true
+	t.closedFlag.Store(true)
 	closeFn := t.directClose
 	t.directDial = nil
 	t.directClose = nil
 	t.directLink = ""
+	t.directState.Store(nil)
 	t.directUpgraded.Store(false)
 	t.directRawHeader.Store(nil)
 	t.mu.Unlock()

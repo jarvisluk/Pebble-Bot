@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -30,7 +31,7 @@ type MeshTransport struct {
 	streamKind mesh.StreamKind
 	mu         sync.Mutex
 	listener   *meshListener
-	closed     bool
+	closed     atomic.Bool
 }
 
 func NewMeshTransport(opts MeshTransportOptions) (*MeshTransport, error) {
@@ -69,7 +70,7 @@ func FormatMeshLinkWithOptions(peer mesh.PeerID, addr string, opts mesh.PeerLink
 func (t *MeshTransport) Listen() (net.Listener, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.closed {
+	if t.closed.Load() {
 		return nil, net.ErrClosed
 	}
 	if t.listener != nil {
@@ -81,10 +82,7 @@ func (t *MeshTransport) Listen() (net.Listener, error) {
 	return ln, nil
 }
 func (t *MeshTransport) Dial(ctx context.Context, target string) (net.Conn, error) {
-	t.mu.Lock()
-	closed := t.closed
-	t.mu.Unlock()
-	if closed {
+	if t.closed.Load() {
 		return nil, net.ErrClosed
 	}
 	peer, err := t.node.DialTarget(ctx, target)
@@ -94,10 +92,7 @@ func (t *MeshTransport) Dial(ctx context.Context, target string) (net.Conn, erro
 	return t.DialPeer(ctx, peer)
 }
 func (t *MeshTransport) DialPeer(ctx context.Context, peer mesh.PeerID) (net.Conn, error) {
-	t.mu.Lock()
-	closed := t.closed
-	t.mu.Unlock()
-	if closed {
+	if t.closed.Load() {
 		return nil, net.ErrClosed
 	}
 	stream, err := t.node.OpenStream(ctx, peer, t.streamKind)
@@ -116,11 +111,11 @@ func (t *MeshTransport) DialFunc(target string) func(context.Context) (net.Conn,
 }
 func (t *MeshTransport) Close() error {
 	t.mu.Lock()
-	if t.closed {
+	if t.closed.Load() {
 		t.mu.Unlock()
 		return nil
 	}
-	t.closed = true
+	t.closed.Store(true)
 	ln := t.listener
 	t.listener = nil
 	t.mu.Unlock()

@@ -34,14 +34,25 @@ type HybridKEMPublic struct {
 }
 
 func (p HybridKEMPublic) Fingerprint() string {
-	h := sha256.New()
-	_, _ = h.Write([]byte(p.Suite))
-	_, _ = h.Write([]byte{':'})
-	_, _ = h.Write([]byte(p.X25519B64))
-	_, _ = h.Write([]byte{':'})
-	_, _ = h.Write([]byte(p.MLKEM1024B64))
-	sum := h.Sum(nil)
-	return hex.EncodeToString(sum[:16])
+	bufPtr := vaultScratchPool.Get().(*[]byte)
+	buf := (*bufPtr)[:0]
+	need := len(p.Suite) + 1 + len(p.X25519B64) + 1 + len(p.MLKEM1024B64)
+	if cap(buf) < need {
+		buf = make([]byte, 0, need)
+	}
+	buf = append(buf, p.Suite...)
+	buf = append(buf, ':')
+	buf = append(buf, p.X25519B64...)
+	buf = append(buf, ':')
+	buf = append(buf, p.MLKEM1024B64...)
+	sum := sha256.Sum256(buf)
+	if cap(buf) <= 64*1024 {
+		*bufPtr = buf[:0]
+		vaultScratchPool.Put(bufPtr)
+	}
+	var hexBuf [32]byte
+	hex.Encode(hexBuf[:], sum[:16])
+	return string(hexBuf[:])
 }
 
 type HybridEnvelope struct {

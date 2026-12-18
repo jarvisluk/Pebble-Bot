@@ -17,7 +17,11 @@ import (
 
 const ActionDial, ActionDiscover, ErrCodeIntranetDisabled, ErrCodePortBlocked, ErrCodePortUnreachable, ErrCodePortInUse, ErrCodeInvalidPort, ErrCodePeerRevoked, ErrCodePeerUntrusted, ErrCodePeerOffline, streamHandshakeTimeout, localDialTimeout = "dial", "discover", "peer_intranet_disabled", "intranet_port_blocked", "intranet_port_unreachable", "port_in_use", "invalid_port", "device_revoked", "peer_untrusted", "peer_offline", 5 * time.Second, 2500 * time.Millisecond
 
-var handshakeReaderPool = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 4096) }}
+var (
+	handshakeReaderPool = sync.Pool{New: func() any { return bufio.NewReaderSize(nil, 4096) }}
+	discoverReqLine     = []byte("{\"action\":\"discover\"}\n")
+	streamRespOKLine    = []byte("{\"ok\":true}\n")
+)
 
 type IntranetError struct {
 	Code, Message string
@@ -155,11 +159,23 @@ func (s *MeshServer) HandleStream(ctx context.Context, peer mesh.PeerID, stream 
 	}
 	br := handshakeReaderPool.Get().(*bufio.Reader)
 	br.Reset(io.LimitReader(stream, 4096))
-	defer func() {
-		br.Reset(nil)
-		handshakeReaderPool.Put(br)
-	}()
-	line, err := br.ReadBytes('\n')
+	brReturned := false
+	releaseBR := func() {
+		if !brReturned {
+			brReturned = true
+			br.Reset(nil)
+			handshakeReaderPool.Put(br)
+		}
+	}
+	defer releaseBR()
+	line, err := br.ReadSlice('\n')
+	if errors.Is(err, bufio.ErrBufferFull) {
+		var rest []byte
+		rest, err = br.ReadBytes('\n')
+		if err == nil {
+			line = append(append([]byte(nil), line...), rest...)
+		}
+	}
 	if err != nil {
 		return
 	}
@@ -223,17 +239,23 @@ func (s *MeshServer) HandleStream(ctx context.Context, peer mesh.PeerID, stream 
 		if buffered := br.Buffered(); buffered > 0 {
 			rest := make([]byte, buffered)
 			if n, _ := br.Read(rest); n > 0 {
+				releaseBR()
 				if _, werr := upstream.Write(rest[:n]); werr != nil {
 					return
 				}
 			}
 		}
+		releaseBR()
 		SpliceConns(stream, upstream)
 	default:
 		_ = writeStreamResp(stream, StreamResponse{OK: false, Code: "invalid_action", Error: "unsupported action"})
 	}
 }
 func writeStreamResp(w io.Writer, resp StreamResponse) error {
+	if resp.OK && resp.Code == "" && resp.Error == "" && len(resp.Services) == 0 {
+		_, err := w.Write(streamRespOKLine)
+		return err
+	}
 	b, err := json.Marshal(resp)
 	if err != nil {
 		return err
@@ -251,11 +273,12 @@ func DiscoverPeerServices(ctx context.Context, node *mesh.Node, peer mesh.PeerID
 		return nil, err
 	}
 	defer func() { _ = st.Close() }()
-	reqBytes, _ := json.Marshal(StreamRequest{Action: ActionDiscover})
-	reqBytes = append(reqBytes, '\n')
-	_, writeErr := st.Write(reqBytes)
-	br := bufio.NewReaderSize(io.LimitReader(st, 256*1024), 4096)
+	_, writeErr := st.Write(discoverReqLine)
+	br := handshakeReaderPool.Get().(*bufio.Reader)
+	br.Reset(io.LimitReader(st, 256*1024))
 	line, readErr := br.ReadBytes('\n')
+	br.Reset(nil)
+	handshakeReaderPool.Put(br)
 	if readErr != nil {
 		if writeErr != nil {
 			return nil, writeErr
@@ -290,12 +313,20 @@ func DialPeerPort(ctx context.Context, node *mesh.Node, peer mesh.PeerID, port i
 	if err != nil {
 		return nil, err
 	}
-	reqBytes, _ := json.Marshal(StreamRequest{Action: ActionDial, Port: port})
-	reqBytes = append(reqBytes, '\n')
+	var reqBuf [48]byte
+	reqBytes := append(reqBuf[:0], `{"action":"dial","port":`...)
+	reqBytes = strconv.AppendInt(reqBytes, int64(port), 10)
+	reqBytes = append(reqBytes, "}\n"...)
 	_, writeErr := st.Write(reqBytes)
-	br := bufio.NewReaderSize(st, 4096)
+	br := handshakeReaderPool.Get().(*bufio.Reader)
+	br.Reset(st)
+	releaseBR := func() {
+		br.Reset(nil)
+		handshakeReaderPool.Put(br)
+	}
 	line, readErr := br.ReadBytes('\n')
 	if readErr != nil {
+		releaseBR()
 		_ = st.Close()
 		if writeErr != nil {
 			return nil, writeErr
@@ -304,6 +335,7 @@ func DialPeerPort(ctx context.Context, node *mesh.Node, peer mesh.PeerID, port i
 	}
 	var resp StreamResponse
 	if err := json.Unmarshal(line, &resp); err != nil {
+		releaseBR()
 		_ = st.Close()
 		if writeErr != nil {
 			return nil, writeErr
@@ -311,12 +343,14 @@ func DialPeerPort(ctx context.Context, node *mesh.Node, peer mesh.PeerID, port i
 		return nil, err
 	}
 	if !resp.OK {
+		releaseBR()
 		_ = st.Close()
 		code := resp.Code
 		code = cmp.Or(code, ErrCodePortUnreachable)
 		return nil, &IntranetError{Code: code, Message: resp.Error}
 	}
 	if writeErr != nil {
+		releaseBR()
 		_ = st.Close()
 		return nil, writeErr
 	}
@@ -327,6 +361,7 @@ func DialPeerPort(ctx context.Context, node *mesh.Node, peer mesh.PeerID, port i
 			reader = io.MultiReader(bytesReader(prefix[:n]), st)
 		}
 	}
+	releaseBR()
 	return &streamNetConn{reader: reader, rwc: st, peer: peer, port: port}, nil
 }
 

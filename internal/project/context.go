@@ -95,11 +95,51 @@ func newFSContextSource(dir string) (*fsContextSource, error) {
 	return &fsContextSource{rootReal: evalCleanPath(cleaned)}, nil
 }
 func isSafeContextRelPath(rel string) (string, bool) {
-	p := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(rel), "\\", "/"), "./")
-	if p = path.Clean(p); p == "" || p == "." || p == ".." || strings.HasPrefix(p, "/") || strings.HasPrefix(p, "../") {
+	p := strings.TrimSpace(rel)
+	if p == "" {
 		return "", false
 	}
-	for _, seg := range strings.Split(p, "/") {
+	if strings.IndexByte(p, '\\') >= 0 {
+		p = strings.ReplaceAll(p, "\\", "/")
+	}
+	p = strings.TrimPrefix(p, "./")
+	if p == "" || p[0] == '/' {
+		return "", false
+	}
+	needsClean := p[len(p)-1] == '/'
+	for start := 0; start < len(p); {
+		end := strings.IndexByte(p[start:], '/')
+		var seg string
+		if end < 0 {
+			seg = p[start:]
+			start = len(p)
+		} else {
+			seg = p[start : start+end]
+			start += end + 1
+		}
+		if seg == ".." {
+			return "", false
+		}
+		if seg == "" || seg == "." {
+			needsClean = true
+		}
+	}
+	if !needsClean {
+		return p, true
+	}
+	if p = path.Clean(p); p == "" || p == "." || p == ".." || p[0] == '/' || strings.HasPrefix(p, "../") {
+		return "", false
+	}
+	for start := 0; start < len(p); {
+		end := strings.IndexByte(p[start:], '/')
+		var seg string
+		if end < 0 {
+			seg = p[start:]
+			start = len(p)
+		} else {
+			seg = p[start : start+end]
+			start += end + 1
+		}
 		if seg == ".." || seg == "" {
 			return "", false
 		}

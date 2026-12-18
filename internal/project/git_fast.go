@@ -510,18 +510,18 @@ type fastDirtyColdWaiter struct {
 }
 
 var (
-	fastDirtyCacheMu         sync.Mutex
+	fastDirtyCacheMu         sync.RWMutex
 	fastDirtyCache           = make(map[string]fastDirtyCacheEntry)
 	fastDirtyRefreshInFlight = make(map[string]bool)
 	fastDirtyColdInFlight    = make(map[string]*fastDirtyColdWaiter)
 )
 
 func readHeadBranchFast(gitDir string) (branch string, headRaw string) {
-	raw, err := os.ReadFile(filepath.Join(gitDir, "HEAD"))
+	headRaw, err := readSmallFileTrimmed(filepath.Join(gitDir, "HEAD"))
 	if err != nil {
 		return "", ""
 	}
-	if headRaw = strings.TrimSpace(string(raw)); strings.HasPrefix(headRaw, "ref:") {
+	if strings.HasPrefix(headRaw, "ref:") {
 		ref := strings.TrimSpace(strings.TrimPrefix(headRaw, "ref:"))
 		if strings.HasPrefix(ref, "refs/heads/") {
 			return strings.TrimPrefix(ref, "refs/heads/"), headRaw
@@ -568,6 +568,16 @@ func FastProbeBranchAndDirty(ctx context.Context, dir string) (branch string, di
 	branch, headRaw := readHeadBranchFast(gitDir)
 	indexMTime, indexSize := statGitIndexFast(gitDir)
 	cacheKey, now := filepath.Clean(cleanDir), time.Now()
+	fastDirtyCacheMu.RLock()
+	if ent, hit := fastDirtyCache[cacheKey]; hit {
+		age := now.Sub(ent.checkedAt)
+		if age < fastDirtyCacheFreshTTL && ent.headRaw == headRaw && ent.indexMTime == indexMTime && ent.indexSize == indexSize {
+			dirty = ent.dirty
+			fastDirtyCacheMu.RUnlock()
+			return branch, dirty, true
+		}
+	}
+	fastDirtyCacheMu.RUnlock()
 	fastDirtyCacheMu.Lock()
 	if ent, hit := fastDirtyCache[cacheKey]; hit {
 		age := now.Sub(ent.checkedAt)
@@ -712,8 +722,7 @@ func readRemoteURLFromCommonDir(commonDir, remoteName string) (url string, found
 			continue
 		}
 		if line[0] == '[' {
-			low := strings.ToLower(line)
-			if strings.HasPrefix(low, "[include") {
+			if len(line) >= 8 && strings.EqualFold(line[:8], "[include") {
 				return "", false, false
 			}
 			inSection = line == targetHeader
@@ -741,8 +750,7 @@ func resolveRefValueFast(commonDir, refName string) (sha string, symTarget strin
 	if refName == "" {
 		return "", "", false
 	}
-	if raw, err := os.ReadFile(filepath.Join(commonDir, filepath.FromSlash(refName))); err == nil {
-		val := strings.TrimSpace(string(raw))
+	if val, err := readSmallFileTrimmed(filepath.Join(commonDir, filepath.FromSlash(refName))); err == nil {
 		if strings.HasPrefix(val, "ref:") {
 			return "", strings.TrimSpace(strings.TrimPrefix(val, "ref:")), true
 		}
@@ -755,19 +763,25 @@ func resolveRefValueFast(commonDir, refName string) (sha string, symTarget strin
 		return "", "", false
 	}
 	defer func() { _ = f.Close() }()
+	bufPtr := packedRefsBufPool.Get().(*[]byte)
 	sc := bufio.NewScanner(f)
-	buf := make([]byte, 0, 16*1024)
-	sc.Buffer(buf, 1024*1024)
+	sc.Buffer((*bufPtr)[:0], 1024*1024)
 	for sc.Scan() {
-		line := sc.Text()
-		if line == "" || line[0] == '#' || line[0] == '^' {
+		line := sc.Bytes()
+		if len(line) == 0 || line[0] == '#' || line[0] == '^' {
 			continue
 		}
-		oid, name, hasSpace := strings.Cut(line, " ")
-		if hasSpace && name == refName && oid != "" {
+		sp := bytes.IndexByte(line, ' ')
+		if sp <= 0 || sp+1 >= len(line) {
+			continue
+		}
+		if len(line)-(sp+1) == len(refName) && string(line[sp+1:]) == refName {
+			oid := string(line[:sp])
+			packedRefsBufPool.Put(bufPtr)
 			return oid, "", true
 		}
 	}
+	packedRefsBufPool.Put(bufPtr)
 	return "", "", false
 }
 

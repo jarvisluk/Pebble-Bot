@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -48,12 +49,8 @@ func ViaTunnel(r *http.Request) bool {
 	if !ok {
 		return false
 	}
-	switch strings.ToLower(strings.TrimSpace(meta.Scheme)) {
-	case "mesh", "tailcat", "tailscale":
-		return true
-	default:
-		return false
-	}
+	s := strings.TrimSpace(meta.Scheme)
+	return strings.EqualFold(s, "mesh") || strings.EqualFold(s, "tailcat") || strings.EqualFold(s, "tailscale")
 }
 
 type ParsedLink struct {
@@ -108,8 +105,8 @@ func isPrivateNonLoopbackAddr(raw string) bool {
 	if err != nil {
 		return false
 	}
-	ip := net.ParseIP(strings.Trim(h, "[]"))
-	return ip != nil && ip.IsPrivate() && !ip.IsLoopback()
+	addr, err := netip.ParseAddr(strings.Trim(h, "[]"))
+	return err == nil && addr.IsPrivate() && !addr.IsLoopback()
 }
 func ConnectMesh(ctx context.Context, rawLink string, opts MeshTransportOptions) (dial func(context.Context) (net.Conn, error), closeFn func() error, err error) {
 	cleanLink, _ := ExtractTokenFromLink(rawLink)

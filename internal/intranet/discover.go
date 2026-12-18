@@ -32,8 +32,17 @@ func IsNoisePortOrProcess(port int, proc string) bool {
 	if defaultBlockedSystemPorts[port] {
 		return true
 	}
-	clean := strings.ToLower(strings.TrimSpace(proc))
-	if clean != "" && ignoredProcessNames[clean] {
+	clean := strings.TrimSpace(proc)
+	if clean == "" {
+		return false
+	}
+	for i := 0; i < len(clean); i++ {
+		if clean[i] >= 'A' && clean[i] <= 'Z' {
+			clean = strings.ToLower(clean)
+			break
+		}
+	}
+	if ignoredProcessNames[clean] {
 		return true
 	}
 	return (port == 5000 || port == 7000) && (clean == "controlcenter" || clean == "airplayxpchelper")

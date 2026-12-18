@@ -91,6 +91,7 @@ func CleanArchivePath(rawName string) (string, bool) {
 	if norm[0] == '/' || filepath.IsAbs(trimmed) || (len(norm) >= 2 && norm[1] == ':') {
 		return "", false
 	}
+	needsClean := norm[len(norm)-1] == '/'
 	for start := 0; start < len(norm); {
 		end := strings.IndexByte(norm[start:], '/')
 		var seg string
@@ -104,6 +105,12 @@ func CleanArchivePath(rawName string) (string, bool) {
 		if seg == ".." {
 			return "", false
 		}
+		if seg == "" || seg == "." {
+			needsClean = true
+		}
+	}
+	if !needsClean {
+		return norm, true
 	}
 	cleaned := path.Clean(norm)
 	if cleaned == "" || cleaned[0] == '/' || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
@@ -162,6 +169,7 @@ var tarGzBufReaderPool = sync.Pool{
 		return bufio.NewReaderSize(nil, 256*1024)
 	},
 }
+var tarGzGzipReaderPool sync.Pool
 
 func walkTarGz(archivePath string, opts ExtractOptions, fn func(hdr *tar.Header, r io.Reader, cleaned string) (stop bool, err error)) error {
 	f, err := os.Open(archivePath)
@@ -175,11 +183,23 @@ func walkTarGz(archivePath string, opts ExtractOptions, fn func(hdr *tar.Header,
 		br.Reset(nil)
 		tarGzBufReaderPool.Put(br)
 	}()
-	gz, err := gzip.NewReader(br)
+	var gz *gzip.Reader
+	if pooled := tarGzGzipReaderPool.Get(); pooled != nil {
+		gz = pooled.(*gzip.Reader)
+		err = gz.Reset(br)
+	} else {
+		gz, err = gzip.NewReader(br)
+	}
 	if err != nil {
+		if gz != nil {
+			tarGzGzipReaderPool.Put(gz)
+		}
 		return fmt.Errorf("invalid gzip archive: %w", err)
 	}
-	defer gz.Close()
+	defer func() {
+		_ = gz.Close()
+		tarGzGzipReaderPool.Put(gz)
+	}()
 	maxDecomp := opts.effectiveMaxDecompressedBytes()
 	lim := &limitedStreamReader{r: gz, remaining: maxDecomp, limit: maxDecomp}
 	tr, maxScanned, scanned := tar.NewReader(lim), opts.effectiveMaxScannedEntries(), 0

@@ -317,6 +317,34 @@ func nextZToken(rem []byte) (tok, next []byte, ok bool) {
 	return rem, nil, true
 }
 
+func internDiffStatus(b []byte) string {
+	if len(b) == 0 {
+		return ""
+	}
+	switch b[0] {
+	case 'M':
+		return "M"
+	case 'A':
+		return "A"
+	case 'D':
+		return "D"
+	case 'R':
+		return "R"
+	case 'C':
+		return "C"
+	case 'T':
+		return "T"
+	case 'U':
+		return "U"
+	case 'X':
+		return "X"
+	case 'B':
+		return "B"
+	default:
+		return string(b[:1])
+	}
+}
+
 func ParseRawNumstatZ(data []byte) ([]DiffFile, []string) {
 	if len(data) == 0 {
 		return []DiffFile{}, nil
@@ -325,16 +353,10 @@ func ParseRawNumstatZ(data []byte) ([]DiffFile, []string) {
 	if est < 4 {
 		est = 4
 	}
-	statusByPath := make(map[string]string, est)
-	rawOrder := make([]string, 0, est)
+	files := make([]DiffFile, 0, est)
+	idxByPath := make(map[string]int, est)
 	var gitlinks []string
 	var gitlinkSeen map[string]bool
-	type numEntry struct {
-		adds, dels int
-		binary     bool
-	}
-	numByPath := make(map[string]numEntry, est)
-	numOrder := make([]string, 0, est)
 
 	for rem := data; len(rem) > 0; {
 		tok, next, ok := nextZToken(rem)
@@ -375,16 +397,23 @@ func ParseRawNumstatZ(data []byte) ([]DiffFile, []string) {
 				s = s[j:]
 			}
 			if fc >= 5 {
-				p := string(pathTok)
 				stBytes := f[4]
 				if len(stBytes) > 1 {
 					stBytes = stBytes[:1]
 				}
-				if _, exists := statusByPath[p]; !exists {
-					rawOrder = append(rawOrder, p)
+				st := internDiffStatus(stBytes)
+				idx, exists := idxByPath[string(pathTok)]
+				var p string
+				if !exists {
+					p = string(pathTok)
+					idx = len(files)
+					idxByPath[p] = idx
+					files = append(files, DiffFile{Path: p, Status: st})
+				} else {
+					p = files[idx].Path
+					files[idx].Status = st
 				}
-				statusByPath[p] = string(stBytes)
-				if bytes.Equal(f[0], []byte("160000")) || bytes.Equal(f[1], []byte("160000")) {
+				if (len(f[0]) == 6 && string(f[0]) == "160000") || (len(f[1]) == 6 && string(f[1]) == "160000") {
 					if gitlinkSeen == nil {
 						gitlinkSeen = make(map[string]bool, 2)
 					}
@@ -410,32 +439,21 @@ func ParseRawNumstatZ(data []byte) ([]DiffFile, []string) {
 			continue
 		}
 		addBytes, delBytes := tok[:t1], rest[:t2]
-		p := string(pathBytes)
 		isBin := len(addBytes) == 1 && addBytes[0] == '-' && len(delBytes) == 1 && delBytes[0] == '-'
 		adds, dels := 0, 0
 		if !isBin {
 			adds = parseASCIIIntBytes(addBytes)
 			dels = parseASCIIIntBytes(delBytes)
 		}
-		if _, exists := numByPath[p]; !exists {
-			numOrder = append(numOrder, p)
+		if idx, exists := idxByPath[string(pathBytes)]; exists {
+			files[idx].Additions = adds
+			files[idx].Deletions = dels
+			files[idx].Binary = isBin
+		} else {
+			p := string(pathBytes)
+			idxByPath[p] = len(files)
+			files = append(files, DiffFile{Path: p, Additions: adds, Deletions: dels, Binary: isBin})
 		}
-		numByPath[p] = numEntry{adds: adds, dels: dels, binary: isBin}
-	}
-	order := rawOrder
-	if len(order) == 0 {
-		order = numOrder
-	} else if len(numOrder) > 0 {
-		for _, p := range numOrder {
-			if _, ok := statusByPath[p]; !ok {
-				order = append(order, p)
-			}
-		}
-	}
-	files := make([]DiffFile, 0, len(order))
-	for _, p := range order {
-		ne := numByPath[p]
-		files = append(files, DiffFile{Path: p, Status: statusByPath[p], Additions: ne.adds, Deletions: ne.dels, Binary: ne.binary})
 	}
 	return files, gitlinks
 }

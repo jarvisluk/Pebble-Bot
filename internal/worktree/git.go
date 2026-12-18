@@ -70,8 +70,30 @@ func (l *Locker) Lock(paths ...string) func() {
 		})
 	}
 }
+func hasSuffixFoldLock(s string) bool {
+	return len(s) >= 5 && strings.EqualFold(s[len(s)-5:], ".lock")
+}
+
 func SanitizeSegment(id string) string {
+	if len(id) > 0 && id[0] != '.' && id[0] != '-' && id[len(id)-1] != '.' && !hasSuffixFoldLock(id) {
+		clean := true
+		for i := 0; i < len(id); i++ {
+			c := id[i]
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') {
+				clean = false
+				break
+			}
+			if c == '.' && i+1 < len(id) && id[i+1] == '.' {
+				clean = false
+				break
+			}
+		}
+		if clean {
+			return id
+		}
+	}
 	var b strings.Builder
+	b.Grow(len(id))
 	for _, r := range id {
 		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
 			b.WriteRune(r)
@@ -83,12 +105,12 @@ func SanitizeSegment(id string) string {
 	for strings.Contains(s, "..") {
 		s = strings.ReplaceAll(s, "..", "_")
 	}
-	for strings.HasSuffix(strings.ToLower(s), ".lock") {
+	for hasSuffixFoldLock(s) {
 		s = s[:len(s)-5]
 	}
 	s = strings.Trim(s, ".")
 	s = strings.TrimLeft(s, "-")
-	for strings.HasSuffix(strings.ToLower(s), ".lock") {
+	for hasSuffixFoldLock(s) {
 		s = strings.TrimRight(s[:len(s)-5], ".")
 	}
 	return cmp.Or(s, "task")
@@ -582,15 +604,19 @@ func SnapshotWorkingTreeRef(ctx context.Context, repoRoot, refName, parentSHA, c
 }
 func BuildReadableSlug(raw string, maxLen int) string {
 	zzIf(maxLen <= 0, func() { maxLen = 32 })
-	lower := strings.ToLower(strings.TrimSpace(raw))
-	if idx := strings.IndexByte(lower, '\n'); idx >= 0 {
-		lower = lower[:idx]
+	line := strings.TrimSpace(raw)
+	if idx := strings.IndexByte(line, '\n'); idx >= 0 {
+		line = line[:idx]
 	}
 	var b strings.Builder
+	b.Grow(min(len(line), maxLen))
 	prevDash := false
-	for _, r := range lower {
+	for _, r := range line {
+		if r >= 'A' && r <= 'Z' {
+			r += 'a' - 'A'
+		}
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
-			b.WriteRune(r)
+			b.WriteByte(byte(r))
 			prevDash = false
 		} else if !prevDash && b.Len() > 0 {
 			b.WriteByte('-')
