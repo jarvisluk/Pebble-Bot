@@ -383,13 +383,13 @@ test('desktopVideoWorker sends throttled PLI keyframe requests when waiting for 
     fakeScope.onmessage({ data: { type: 'v2_packet', sessionId: 7, buf: makeDelta(2) } });
     assert.equal(countPli(), 1);
 
-    // Second delta 500ms later is throttled
-    fakeNow += 500;
+    // Second delta 50ms later is throttled (default PLI throttle is 150ms)
+    fakeNow += 50;
     fakeScope.onmessage({ data: { type: 'v2_packet', sessionId: 7, buf: makeDelta(3) } });
     assert.equal(countPli(), 1);
 
-    // Third delta >= 1500ms later triggers another PLI
-    fakeNow += 1100;
+    // Third delta >= 150ms later triggers another PLI
+    fakeNow += 200;
     fakeScope.onmessage({ data: { type: 'v2_packet', sessionId: 7, buf: makeDelta(4) } });
     assert.equal(countPli(), 2);
   } finally {
