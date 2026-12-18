@@ -1,5 +1,5 @@
 package ai.pebble.android.data
-import kotlinx.serialization.SerialName; import kotlinx.serialization.Serializable; import kotlinx.serialization.json.Json; import kotlinx.serialization.json.JsonArray; import kotlinx.serialization.json.JsonElement; import kotlinx.serialization.json.JsonNull; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.JsonPrimitive; import kotlinx.serialization.json.booleanOrNull; import kotlinx.serialization.json.contentOrNull; import kotlinx.serialization.json.doubleOrNull; import kotlinx.serialization.json.intOrNull; const val CLIENT_PROTOCOL = 2
+import androidx.compose.runtime.Immutable; import kotlinx.serialization.SerialName; import kotlinx.serialization.Serializable; import kotlinx.serialization.json.Json; import kotlinx.serialization.json.JsonArray; import kotlinx.serialization.json.JsonElement; import kotlinx.serialization.json.JsonNull; import kotlinx.serialization.json.JsonObject; import kotlinx.serialization.json.JsonPrimitive; import kotlinx.serialization.json.booleanOrNull; import kotlinx.serialization.json.contentOrNull; import kotlinx.serialization.json.doubleOrNull; import kotlinx.serialization.json.intOrNull; const val CLIENT_PROTOCOL = 2
 val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true; explicitNulls = false }
 @Serializable data class ServerInfo(val protocolVersion: Int = 1, val minClientProtocol: Int? = null, val minNodeProtocol: Int? = null, val minPeerVersion: String? = null, val minNodeVersion: String? = null, val minClientVersion: String? = null, val version: String? = null, val commit: String? = null, val hostId: String? = null, val clientSameHost: Boolean? = null, val capabilities: List<String>? = null)
 @Serializable data class ModelOptionChoice(val value: String, val label: String? = null)
@@ -10,12 +10,12 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
 @Serializable data class HarnessCacheEval(val harness: String = "", val firstTurnCount: Int = 0, val avgFirstTurnTokens: Int = 0, val p90FirstTurnTokens: Int = 0, val estBasePromptTokens: Int = 0, val avgFirstTurnDurationMs: Int = 0, val warmTurnCount: Int = 0, val avgCacheHitRate: Double = 0.0, val passiveEvalCount: Int = 0, val passiveHitRate: Double = 0.0, val totalCacheReadTokens: Long = 0, val totalCacheWriteTokens: Long = 0, val startupHealth: String = "no_data", val cacheHealth: String = "no_data", val overallHealth: String = "no_data")
 @Serializable data class ContextRotationDiagnostic(val code: String = "", val severity: String = "info", val count: Int = 0, val rate: Double = 0.0, val tokens: Int = 0)
 @Serializable data class ContextStatsSummary(val days: Int = 30, val botId: String = "", val totalCacheHitRate: Double = 0.0, val cacheHitCount: Int = 0, val cacheEvalCount: Int = 0, val rotationCount: Int = 0, val completedRotationCount: Int = 0, val avgFirstTurnContextTokens: Int = 0, val totalSavedTokens: Int = 0, val platformPromptChars: Int = 0, val platformPromptEstTokens: Int = 0, val harnessEvaluations: List<HarnessCacheEval> = emptyList(), val effectiveSavingsRatio: Double = 0.0, val missedColdTurns: Int = 0, val missedColdTokens: Int = 0, val prematureRotationCount: Int = 0, val warmActionCount: Int = 0, val warmTooLateCount: Int = 0, val warmHitRate: Double = 0.0, val postRotationRecallCount: Int = 0, val postRotationRecallRate: Double = 0.0, val negativeSavingsCount: Int = 0, val diagnostics: List<ContextRotationDiagnostic> = emptyList(), val recentRotations: List<ContextRotationRecord> = emptyList())
-@Serializable data class MessageReplyTo(val messageId: String, val role: String? = null, val senderName: String? = null, val excerpt: String? = null, val quote: String? = null) {
+@Immutable @Serializable data class MessageReplyTo(val messageId: String, val role: String? = null, val senderName: String? = null, val excerpt: String? = null, val quote: String? = null) {
     val displayExcerpt: String
         get() = quote?.trim().takeIf { !it.isNullOrEmpty() } ?: excerpt?.trim().orEmpty()
     fun toBodyMap(): Map<String, Any?> = buildMap { put("messageId", messageId); role?.takeIf { it.isNotBlank() }?.let { put("role", it) }; senderName?.takeIf { it.isNotBlank() }?.let { put("senderName", it) }; excerpt?.takeIf { it.isNotBlank() }?.let { put("excerpt", it) }; quote?.takeIf { it.isNotBlank() }?.let { put("quote", it) } }
 }
-@Serializable data class QueuedItem(val id: Long, val text: String = "", val preview: String? = null, val kind: String? = null, val editable: Boolean? = null, val mode: String = "queue", val priority: Int = 20, val source: String? = null, val fromBotId: String? = null, val createdAt: String? = null, val mediaCount: Int = 0, val replyTo: MessageReplyTo? = null) {
+@Immutable @Serializable data class QueuedItem(val id: Long, val text: String = "", val preview: String? = null, val kind: String? = null, val editable: Boolean? = null, val mode: String = "queue", val priority: Int = 20, val source: String? = null, val fromBotId: String? = null, val createdAt: String? = null, val mediaCount: Int = 0, val replyTo: MessageReplyTo? = null) {
     val resolvedKind: String
         get() {
             val explicit = kind?.trim()?.lowercase().orEmpty(); if (explicit.isNotEmpty()) return explicit; if (!fromBotId.isNullOrBlank()) return "bot"; val src = source?.trim()?.lowercase().orEmpty()
@@ -30,7 +30,7 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
         }
     val isUserItem: Boolean get() = resolvedKind == "user"; val isEditable: Boolean get() = editable ?: isUserItem
 }
-@Serializable data class BotStatus(val id: String, val name: String? = null, val tag: String? = null, val description: String? = null, val avatar: String? = null, val color: String? = null, val workspace: String? = null, val harness: String? = null, val model: String? = null, val modelOptions: Map<String, String>? = null, val isPrimary: Boolean = false, val modelInherited: Boolean? = null, val privateSessions: Boolean? = null, val desktopTarget: String? = null, val projectTarget: String? = null, val browserMode: String? = null, val permissionMode: String? = null, val workspaceSandbox: Boolean = false, val archivedSessions: Int? = null, val busy: Boolean? = null, val activeTaskCount: Int? = null, val compacting: Boolean = false, val supportsSteer: Boolean = false, val queued: Int? = null, val queueHeld: Boolean = false, val queuedItems: List<QueuedItem>? = null, val allowedProjects: List<String>? = null, val envRefs: List<String>? = null, val requiresBins: List<String>? = null, val setupCommand: String? = null, val session: SessionRecord? = null, val sessionContext: SessionContextConfig? = null, val instructions: String? = null, val latestStage: StageRef? = null, val lastMessage: ChatMessage? = null, val liveTurn: LiveTurn? = null, val routineErrorCount: Int = 0) {
+@Immutable @Serializable data class BotStatus(val id: String, val name: String? = null, val tag: String? = null, val description: String? = null, val avatar: String? = null, val color: String? = null, val workspace: String? = null, val harness: String? = null, val model: String? = null, val modelOptions: Map<String, String>? = null, val isPrimary: Boolean = false, val modelInherited: Boolean? = null, val privateSessions: Boolean? = null, val desktopTarget: String? = null, val projectTarget: String? = null, val browserMode: String? = null, val permissionMode: String? = null, val workspaceSandbox: Boolean = false, val archivedSessions: Int? = null, val busy: Boolean? = null, val activeTaskCount: Int? = null, val compacting: Boolean = false, val supportsSteer: Boolean = false, val queued: Int? = null, val queueHeld: Boolean = false, val queuedItems: List<QueuedItem>? = null, val allowedProjects: List<String>? = null, val envRefs: List<String>? = null, val requiresBins: List<String>? = null, val setupCommand: String? = null, val session: SessionRecord? = null, val sessionContext: SessionContextConfig? = null, val instructions: String? = null, val latestStage: StageRef? = null, val lastMessage: ChatMessage? = null, val liveTurn: LiveTurn? = null, val routineErrorCount: Int = 0) {
     val displayName: String get() = if (name.isNullOrEmpty()) id else name; val trimmedTag: String get() = tag?.trim().orEmpty(); val isBusy: Boolean get() = busy == true
 }
 @Serializable data class CreateBotRequest(val id: String, val name: String, val harness: String, val tag: String? = null, val description: String? = null, val avatar: String? = null, val color: String? = null, val model: String? = null, val instructions: String? = null, val permissionMode: String? = null, val workspaceSandbox: Boolean? = null, val privateSessions: Boolean? = null, val desktopTarget: String? = null, val browserMode: String? = null, val allowedProjects: List<String>? = null, val envRefs: List<String>? = null, val requiresBins: List<String>? = null, val setupCommand: String? = null) {
@@ -56,11 +56,11 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
 @Serializable data class BotUpdate(val name: String? = null, val tag: String? = null, val description: String? = null, val avatar: String? = null, val color: String? = null, val harness: String? = null, val model: String? = null, val instructions: String? = null, val privateSessions: Boolean? = null, val desktopTarget: String? = null, val browserMode: String? = null, val permissionMode: String? = null, val workspaceSandbox: Boolean? = null, val allowedProjects: List<String>? = null, val envRefs: List<String>? = null, val requiresBins: List<String>? = null, val setupCommand: String? = null, val clearSessionContext: Boolean? = null) {
     fun toBodyMap(): Map<String, Any?> = buildMap { name?.let { put("name", it.trim()) }; description?.let { put("description", it.trim()) }; avatar?.let { put("avatar", it) }; color?.let { put("color", it) }; harness?.let { put("harness", it) }; model?.let { put("model", it.trim()) }; instructions?.let { put("instructions", it) }; privateSessions?.let { put("privateSessions", it) }; desktopTarget?.let { put("desktopTarget", it) }; browserMode?.let { put("browserMode", it) }; permissionMode?.let { put("permissionMode", it) }; workspaceSandbox?.let { put("workspaceSandbox", it) }; if (allowedProjects != null) { put("allowedProjects", allowedProjects.map { it.trim() }.filter { it.isNotEmpty() }.distinct()) }; if (envRefs != null) { put("envRefs", envRefs.map { it.trim() }.filter { it.isNotEmpty() }.distinct()) }; if (requiresBins != null) { put("requiresBins", requiresBins.map { it.trim() }.filter { it.isNotEmpty() }.distinct()) }; setupCommand?.let { put("setupCommand", it.trim()) }; clearSessionContext?.let { put("clearSessionContext", it) } }
 }
-@Serializable data class LiveTurnStep(val seq: Long = 0L, val kind: String = "tool", val tool: String = "", val createdAt: Long = 0L, val order: Long = 0L)
-@Serializable data class LiveTurnSegment(val seq: Long = 0L, val kind: String = "prose", val text: String = "", val createdAt: Long = 0L, val order: Long = 0L)
-@Serializable data class LiveTurnPlan(val done: Int = 0, val total: Int = 0, val current: String? = null)
-@Serializable data class LiveTurn(val turnId: String = "", val sessionId: String? = null, val turn: Int? = null, val startedAt: Long = 0L, val steps: List<LiveTurnStep>? = null, val tools: List<String>? = null, val toolCount: Int = 0, val lastTool: String? = null, val text: String? = null, val segmentSeq: Long = 0L, val interimKind: String? = null, val interimText: String? = null, val segments: List<LiveTurnSegment>? = null, val plan: LiveTurnPlan? = null, val interimOrder: Long = 0L)
-@Serializable data class MessageMedia(val id: String, val kind: String? = null, val url: String, val mimeType: String? = null, val name: String? = null, val alt: String? = null, val size: Long? = null) {
+@Immutable @Serializable data class LiveTurnStep(val seq: Long = 0L, val kind: String = "tool", val tool: String = "", val createdAt: Long = 0L, val order: Long = 0L)
+@Immutable @Serializable data class LiveTurnSegment(val seq: Long = 0L, val kind: String = "prose", val text: String = "", val createdAt: Long = 0L, val order: Long = 0L)
+@Immutable @Serializable data class LiveTurnPlan(val done: Int = 0, val total: Int = 0, val current: String? = null)
+@Immutable @Serializable data class LiveTurn(val turnId: String = "", val sessionId: String? = null, val turn: Int? = null, val startedAt: Long = 0L, val steps: List<LiveTurnStep>? = null, val tools: List<String>? = null, val toolCount: Int = 0, val lastTool: String? = null, val text: String? = null, val segmentSeq: Long = 0L, val interimKind: String? = null, val interimText: String? = null, val segments: List<LiveTurnSegment>? = null, val plan: LiveTurnPlan? = null, val interimOrder: Long = 0L)
+@Immutable @Serializable data class MessageMedia(val id: String, val kind: String? = null, val url: String, val mimeType: String? = null, val name: String? = null, val alt: String? = null, val size: Long? = null) {
     val isImage: Boolean
         get() = when {
             kind == "image" -> true
@@ -69,18 +69,18 @@ val HubJson = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValu
         }
     fun thumbUrl(size: Int = 480): String { if (!url.startsWith("/api/media/")) return url; val sep = if (url.contains("?")) "&" else "?"; return "$url${sep}thumb=$size" }
 }
-@Serializable data class ChatCardField(val label: String, val value: String, val mono: Boolean? = null)
-@Serializable data class ChatCardOption(val id: String, val label: String, val description: String? = null, val badge: String? = null)
-@Serializable data class ChatCardChoice(val value: String, val labelKey: String? = null, val label: String? = null)
-@Serializable data class ChatCardSetting(val key: String, val target: String? = null, val control: String? = null, val labelKey: String? = null, val label: String? = null, val harnessKey: String? = null, val harness: String? = null, val allowEmpty: Boolean? = null, val min: Int? = null, val max: Int? = null, val unit: String? = null, val choices: List<ChatCardChoice>? = null, val value: JsonElement? = null, val applied: JsonElement? = null) {
+@Immutable @Serializable data class ChatCardField(val label: String, val value: String, val mono: Boolean? = null)
+@Immutable @Serializable data class ChatCardOption(val id: String, val label: String, val description: String? = null, val badge: String? = null)
+@Immutable @Serializable data class ChatCardChoice(val value: String, val labelKey: String? = null, val label: String? = null)
+@Immutable @Serializable data class ChatCardSetting(val key: String, val target: String? = null, val control: String? = null, val labelKey: String? = null, val label: String? = null, val harnessKey: String? = null, val harness: String? = null, val allowEmpty: Boolean? = null, val min: Int? = null, val max: Int? = null, val unit: String? = null, val choices: List<ChatCardChoice>? = null, val value: JsonElement? = null, val applied: JsonElement? = null) {
     val slotKey: String
         get() { val t = target?.trim().orEmpty(); val k = key.trim(); return if (t.isEmpty()) k else "$t::$k" }
 }
-@Serializable data class ChatCardAction(val id: String, val label: String, val style: String? = null, val kind: String? = null)
-@Serializable data class ChatCard(val id: String, val kind: String? = null, val badge: String? = null, val title: String, val description: String? = null, val fields: List<ChatCardField>? = null, val settings: List<ChatCardSetting>? = null, val options: List<ChatCardOption>? = null, val selectedOption: String? = null, val actions: List<ChatCardAction>? = null, val status: String, val resolvedActionId: String? = null, val resolvedLabel: String? = null, val resultSummary: String? = null, val errorText: String? = null, val resolvedAt: String? = null, val wakeOnResolve: Boolean? = null, val continuePrompt: String? = null, val taskId: String? = null, val taskAlias: String? = null, val taskTitle: String? = null, val rippleId: String? = null)
-@Serializable data class NextStepOption(val id: String = "", val label: String = "", val description: String = "", val prompt: String = "", val style: String = "")
-@Serializable data class NextStepCard(val title: String = "", val options: List<NextStepOption> = emptyList(), val selectedOptionId: String = "", val selectedLabel: String = "", val selectedAt: String = "")
-@Serializable data class ChatMessage(val id: String, val botId: String? = null, val sessionId: String? = null, val turn: Int? = null, val role: String, val from: String? = null, val to: String? = null, val text: String? = null, val media: List<MessageMedia>? = null, val stage: StageRef? = null, val card: ChatCard? = null, val nextSteps: NextStepCard? = null, val replyTo: MessageReplyTo? = null, val createdAt: String? = null, val tools: List<String>? = null, val durationMs: Double? = null, val costUsd: Double? = null, val outputTokens: Int? = null, val contextTokens: Int? = null, val cacheReadTokens: Int? = null, val cacheWriteTokens: Int? = null, val cacheHitRate: Double? = null, val coldReason: String? = null, val rotation: ContextRotationRecord? = null, val steered: Boolean? = null, val botReadAt: String? = null, val originHost: String? = null) { val body: String get() = text ?: "" }
+@Immutable @Serializable data class ChatCardAction(val id: String, val label: String, val style: String? = null, val kind: String? = null)
+@Immutable @Serializable data class ChatCard(val id: String, val kind: String? = null, val badge: String? = null, val title: String, val description: String? = null, val fields: List<ChatCardField>? = null, val settings: List<ChatCardSetting>? = null, val options: List<ChatCardOption>? = null, val selectedOption: String? = null, val actions: List<ChatCardAction>? = null, val status: String, val resolvedActionId: String? = null, val resolvedLabel: String? = null, val resultSummary: String? = null, val errorText: String? = null, val resolvedAt: String? = null, val wakeOnResolve: Boolean? = null, val continuePrompt: String? = null, val taskId: String? = null, val taskAlias: String? = null, val taskTitle: String? = null, val rippleId: String? = null)
+@Immutable @Serializable data class NextStepOption(val id: String = "", val label: String = "", val description: String = "", val prompt: String = "", val style: String = "")
+@Immutable @Serializable data class NextStepCard(val title: String = "", val options: List<NextStepOption> = emptyList(), val selectedOptionId: String = "", val selectedLabel: String = "", val selectedAt: String = "")
+@Immutable @Serializable data class ChatMessage(val id: String, val botId: String? = null, val sessionId: String? = null, val turn: Int? = null, val role: String, val from: String? = null, val to: String? = null, val text: String? = null, val media: List<MessageMedia>? = null, val stage: StageRef? = null, val card: ChatCard? = null, val nextSteps: NextStepCard? = null, val replyTo: MessageReplyTo? = null, val createdAt: String? = null, val tools: List<String>? = null, val durationMs: Double? = null, val costUsd: Double? = null, val outputTokens: Int? = null, val contextTokens: Int? = null, val cacheReadTokens: Int? = null, val cacheWriteTokens: Int? = null, val cacheHitRate: Double? = null, val coldReason: String? = null, val rotation: ContextRotationRecord? = null, val steered: Boolean? = null, val botReadAt: String? = null, val originHost: String? = null) { val body: String get() = text ?: "" }
 @Serializable data class MemoryItem(val id: String, val path: String? = null, val scope: String? = null, val botId: String? = null, val kind: String? = null, val title: String? = null, val text: String? = null, val snippet: String? = null, val why: String? = null, val tags: List<String>? = null, val status: String? = null, val pin: Boolean? = null, val confidence: Double? = null, val validFrom: String? = null, val validUntil: String? = null, val supersededBy: String? = null, val sourceSession: String? = null, val sourceAuthor: String? = null, val origin: String? = null, val score: Double? = null, val createdAt: String? = null, val updatedAt: String? = null)
 @Serializable data class MemoryMagpieStatus(val installed: Boolean? = null, val hasLegacyItems: Boolean? = null, val legacyCount: Int? = null, val injectedHarnesses: List<String>? = null)
 @Serializable data class MemoryCounts(val active: Int = 0, val candidate: Int = 0, val superseded: Int = 0, val archived: Int = 0)
@@ -483,7 +483,26 @@ data class PendingChatInsert(val seq: Int, val text: String, val botId: String? 
 @Serializable data class SyncProjectRequest(val nodeIds: List<String> = emptyList(), val direction: String = "both", val fetchUpstream: Boolean? = null, val autoFastForward: String = "") {
     fun toBodyMap(): Map<String, Any?> = buildMap { if (nodeIds.isNotEmpty()) put("nodeIds", nodeIds); put("direction", direction.trim().ifEmpty { "both" }); fetchUpstream?.let { put("fetchUpstream", it) }; if (autoFastForward.trim().isNotEmpty()) put("autoFastForward", autoFastForward.trim()) }
 }
-fun JsonElement?.asDisplayString(): String? { val p = this as? JsonPrimitive ?: return null; if (p is JsonNull) return null; p.booleanOrNull?.let { return if (it) "true" else "false" }; p.intOrNull?.let { return it.toString() }; p.doubleOrNull?.let { d -> return if (d % 1.0 == 0.0) d.toLong().toString() else d.toString() }; return p.contentOrNull }
+fun JsonElement?.asDisplayString(): String? {
+    val p = this as? JsonPrimitive ?: return null
+    if (p is JsonNull) return null
+    if (p.isString) return p.content
+    val c = p.content
+    if (c == "true" || c == "false") return c
+    var hasFloatChar = false
+    for (i in 0 until c.length) {
+        val ch = c[i]
+        if (ch == '.' || ch == 'e' || ch == 'E') {
+            hasFloatChar = true
+            break
+        }
+    }
+    if (!hasFloatChar && c.isNotEmpty()) {
+        p.intOrNull?.let { return c }
+    }
+    p.doubleOrNull?.let { d -> return if (d % 1.0 == 0.0) d.toLong().toString() else d.toString() }
+    return p.contentOrNull
+}
 fun JsonElement?.asBoolValue(): Boolean? = (this as? JsonPrimitive)?.booleanOrNull
 fun JsonElement?.asStringList(): List<String>? { val arr = this as? JsonArray ?: return null; return arr.mapNotNull { it.asDisplayString() } }
 fun anyToJsonElement(value: Any?): JsonElement = when (value) {
@@ -522,13 +541,131 @@ data class VaultExportRequest(val format: String, val mode: String? = null, val 
 data class ParsedLoopbackLink(val port: Int, val path: String, val url: String)
 data class PendingIntranetDevicePick(val botId: String, val port: Int, val path: String, val services: List<IntranetServiceItem>)
 fun parseLoopbackHttpLink(rawHref: String): ParsedLoopbackLink? {
-    val trimmed = rawHref.trim(); if (trimmed.isEmpty()) return null; val httpPrefix = "http" + "://"; if (!trimmed.lowercase().startsWith(httpPrefix)) return null; val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return null; val rawHost = uri.host?.trim()?.lowercase().orEmpty(); val cleanHost = rawHost.removeSurrounding("[", "]")
-    val isLoopback = cleanHost == "localhost" ||
-        cleanHost == "127.0.0.1" ||
-        cleanHost == "::1" ||
-        cleanHost == "0.0.0.0"
-    if (!isLoopback) return null; val port = if (uri.port > 0) uri.port else 80; if (port !in 1..65535) return null; val rawPath = uri.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
-    val normalizedPath = buildString { if (!rawPath.startsWith("/")) append("/"); append(rawPath); uri.rawQuery?.takeIf { it.isNotEmpty() }?.let { append("?").append(it) }; uri.rawFragment?.takeIf { it.isNotEmpty() }?.let { append("#").append(it) } }
+    val trimmed = rawHref.trim()
+    val len = trimmed.length
+    if (len <= 7 || !trimmed.regionMatches(0, "http://", 0, 7, ignoreCase = true)) return null
+    var authEnd = 7
+    var hasAt = false
+    while (authEnd < len) {
+        val ch = trimmed[authEnd]
+        if (ch == '/' || ch == '?' || ch == '#') break
+        if (ch == '@') hasAt = true
+        authEnd += 1
+    }
+    if (authEnd == 7) return null
+    if (hasAt) {
+        val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return null
+        val rawHost = uri.host?.trim()?.lowercase().orEmpty()
+        val cleanHost = rawHost.removeSurrounding("[", "]")
+        val isLoopback = cleanHost == "localhost" || cleanHost == "127.0.0.1" || cleanHost == "::1" || cleanHost == "0.0.0.0"
+        if (!isLoopback) return null
+        val port = if (uri.port > 0) uri.port else 80
+        if (port !in 1..65535) return null
+        val rawPath = uri.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
+        val normalizedPath = buildString {
+            if (!rawPath.startsWith("/")) append("/")
+            append(rawPath)
+            uri.rawQuery?.takeIf { it.isNotEmpty() }?.let { append("?").append(it) }
+            uri.rawFragment?.takeIf { it.isNotEmpty() }?.let { append("#").append(it) }
+        }
+        return ParsedLoopbackLink(port = port, path = normalizedPath, url = trimmed)
+    }
+    val port: Int
+    if (trimmed[7] == '[') {
+        val closeBracket = trimmed.indexOf(']', 8)
+        if (closeBracket < 0 || closeBracket >= authEnd) return null
+        if (closeBracket - 8 != 3 || trimmed[8] != ':' || trimmed[9] != ':' || trimmed[10] != '1') return null
+        val portStart = closeBracket + 1
+        if (portStart == authEnd) {
+            port = 80
+        } else {
+            if (trimmed[portStart] != ':') return null
+            if (portStart + 1 == authEnd) {
+                port = 80
+            } else {
+                var p = 0
+                for (i in (portStart + 1) until authEnd) {
+                    val d = trimmed[i] - '0'
+                    if (d !in 0..9) return null
+                    p = p * 10 + d
+                    if (p > 65535) return null
+                }
+                if (p < 1) return null
+                port = p
+            }
+        }
+    } else {
+        var colonIdx = -1
+        for (i in 7 until authEnd) {
+            if (trimmed[i] == ':') {
+                colonIdx = i
+                break
+            }
+        }
+        val hostEnd = if (colonIdx >= 0) colonIdx else authEnd
+        val hostLen = hostEnd - 7
+        val isLoopback = when (hostLen) {
+            9 -> trimmed.regionMatches(7, "localhost", 0, 9, ignoreCase = true) ||
+                trimmed.regionMatches(7, "127.0.0.1", 0, 9, ignoreCase = false)
+            7 -> trimmed.regionMatches(7, "0.0.0.0", 0, 7, ignoreCase = false)
+            else -> false
+        }
+        if (!isLoopback) return null
+        if (colonIdx < 0 || colonIdx + 1 == authEnd) {
+            port = 80
+        } else {
+            var p = 0
+            for (i in (colonIdx + 1) until authEnd) {
+                val d = trimmed[i] - '0'
+                if (d !in 0..9) return null
+                p = p * 10 + d
+                if (p > 65535) return null
+            }
+            if (p < 1) return null
+            port = p
+        }
+    }
+    var qIdx = -1
+    var fIdx = -1
+    for (i in authEnd until len) {
+        val ch = trimmed[i]
+        if (ch <= ' ' || ch == '"' || ch == '<' || ch == '>' || ch == '\\' || ch == '^' || ch == '`' || ch == '{' || ch == '|' || ch == '}') {
+            return null
+        }
+        if (ch == '?' && qIdx < 0 && fIdx < 0) qIdx = i
+        else if (ch == '#' && fIdx < 0) fIdx = i
+    }
+    val pathEnd = when {
+        qIdx >= 0 -> qIdx
+        fIdx >= 0 -> fIdx
+        else -> len
+    }
+    val qEnd = if (fIdx >= 0) fIdx else len
+    val hasQuery = qIdx >= 0 && qIdx + 1 < qEnd
+    val hasFrag = fIdx >= 0 && fIdx + 1 < len
+    val hasPath = pathEnd > authEnd
+    val normalizedPath = if (!hasPath && !hasQuery && !hasFrag) {
+        "/"
+    } else if (hasPath && trimmed[authEnd] == '/' && (qIdx < 0 || hasQuery) && (fIdx < 0 || hasFrag)) {
+        trimmed.substring(authEnd)
+    } else {
+        buildString(len - authEnd + 1) {
+            if (!hasPath) {
+                append('/')
+            } else {
+                if (trimmed[authEnd] != '/') append('/')
+                append(trimmed, authEnd, pathEnd)
+            }
+            if (hasQuery) {
+                append('?')
+                append(trimmed, qIdx + 1, qEnd)
+            }
+            if (hasFrag) {
+                append('#')
+                append(trimmed, fIdx + 1, len)
+            }
+        }
+    }
     return ParsedLoopbackLink(port = port, path = normalizedPath, url = trimmed)
 }
 

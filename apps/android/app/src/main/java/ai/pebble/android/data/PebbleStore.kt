@@ -333,13 +333,17 @@ class PebbleStore(context: Context) {
         val existing = msgs[botId]
         var changed = false
         if (existing != null) {
-            val idx = existing.indexOfLast { it.id == msg.id }
+            val cached = msgIdCache[botId]
+            val idx = if (cached != null && cached.first === existing && !cached.second.contains(msg.id)) {
+                -1
+            } else {
+                existing.indexOfLast { it.id == msg.id }
+            }
             if (idx >= 0) {
                 val merged = mergeMessageUpdate(existing[idx], msg)
                 if (merged != existing[idx]) {
                     val next = ArrayList<ChatMessage>(existing.size).apply { addAll(existing) }
                     next[idx] = merged
-                    val cached = msgIdCache[botId]
                     if (cached != null && cached.first === existing) {
                         msgIdCache[botId] = next to cached.second
                     }

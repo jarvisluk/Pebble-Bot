@@ -15,12 +15,12 @@ class DesktopStreamHub {
         private set
     var cachedFallbackMeta: DesktopStreamMeta? = null
         private set
-    private val stopGraceRunnable = Runnable { if (leases.isEmpty()) { stopNow(clearFrames = false) } }; internal fun recordDecodeSample(decodeMs: Double) { if (decodeMs < 0.0 || decodeMs > 10_000.0) return; synchronized(qosStatsLock) { decodeMsSum += decodeMs; decodeMsCount += 1 } }; internal fun recordDroppedFrames(count: Int = 1) { if (count > 0) droppedFramesCounter.addAndGet(count) }; internal fun updateQueueDepth(depth: Int) { queueDepthGauge.set(depth.coerceAtLeast(0)) }; internal fun updateViewportSize(width: Int, height: Int) { if (width <= 0 || height <= 0) return; val sock: WebSocket?; val presetToSend: String; val capW: Int; val capH: Int; synchronized(stateLock) { val cleanPreset = activePreset.trim().lowercase(); if (!activeIsV2 || !wsOpened || (cleanPreset != "auto" && cleanPreset != "ultra")) return; val (clampedW, clampedH) = if (cleanPreset == "ultra") { resolveDesktopViewportCap(width, height, cleanPreset, activeIsCellular) } else { minOf(width, 2560) to if (activeIsCellular) minOf(height, 1440) else minOf(height, 1600) }; val dw = kotlin.math.abs(clampedW - lastViewportSentW); val dh = kotlin.math.abs(clampedH - lastViewportSentH); if (lastViewportSentW > 0 && dw < 120 && dh < 120) return; lastViewportSentW = clampedW; lastViewportSentH = clampedH; capW = clampedW; capH = clampedH; presetToSend = activePreset; sock = ws }; sock?.send(JSONObject() .put("type", "profile") .put("preset", presetToSend) .put("maxWidth", capW) .put("maxHeight", capH) .toString()) }
+    private val stopGraceRunnable = Runnable { if (leases.isEmpty()) { stopNow(clearFrames = false) } }; internal fun recordDecodeSample(decodeMs: Double) { if (decodeMs < 0.0 || decodeMs > 10_000.0) return; synchronized(qosStatsLock) { decodeMsSum += decodeMs; decodeMsCount += 1 } }; internal fun recordDroppedFrames(count: Int = 1) { if (count > 0) droppedFramesCounter.addAndGet(count) }; internal fun updateQueueDepth(depth: Int) { queueDepthGauge.set(depth.coerceAtLeast(0)) }; internal fun updateViewportSize(width: Int, height: Int) { if (width <= 0 || height <= 0) return; val sock: WebSocket?; val presetToSend: String; val capW: Int; val capH: Int; synchronized(stateLock) { val cleanPreset = activePreset.trim().lowercase(); if (!activeIsV2 || !wsOpened || (cleanPreset != "auto" && cleanPreset != "ultra")) return; val (clampedW, clampedH) = if (cleanPreset == "ultra") { resolveDesktopViewportCap(width, height, cleanPreset, activeIsCellular) } else { minOf(width, 2560) to if (activeIsCellular) minOf(height, 1440) else minOf(height, 1600) }; val dw = kotlin.math.abs(clampedW - lastViewportSentW); val dh = kotlin.math.abs(clampedH - lastViewportSentH); if (lastViewportSentW > 0 && dw < 120 && dh < 120) return; lastViewportSentW = clampedW; lastViewportSentH = clampedH; capW = clampedW; capH = clampedH; presetToSend = activePreset; sock = ws }; sock?.send(buildDesktopProfileJson(presetToSend, capW, capH)) }
     private val fpsRunnable = object : Runnable {
         override fun run() {
             val fps = frameCounter.getAndSet(0); val bytes = bytesCounter.getAndSet(0L); val liveBitrateKbps = ((bytes * 8L + 500L) / 1000L).toInt(); val dropped = droppedFramesCounter.getAndSet(0); val qDepth = queueDepthGauge.get(); val rtt: Double; val avgDecodeMs: Double; synchronized(qosStatsLock) { rtt = lastRttMs; avgDecodeMs = if (decodeMsCount > 0) { kotlin.math.round((decodeMsSum / decodeMsCount) * 10.0) / 10.0 } else { 0.0 }; decodeMsSum = 0.0; decodeMsCount = 0 }; var feedbackSock: WebSocket? = null; var shouldTrack = false; var viewToDeliver: H264NativeSurfaceView? = null; var isConn = false; var logStats = false; var logPreset = ""; var logBitrate = 0; var logCodec = ""; var stallToLogMs = -1L; var stallCodec = ""; var stallTransport = ""; val nowMs = SystemClock.elapsedRealtime(); synchronized(stateLock) { if (ws != null) { shouldTrack = activeTrackFps || activeIsV2; viewToDeliver = activeViewLocked(); isConn = connected; if (fps > 0) { totalDecodedFrames += fps.toLong(); lastActiveDecodeTickMs = nowMs } else if (hadFirstFrame && lastActiveDecodeTickMs > 0L && (dropped > 0 || qDepth > 0 || avgDecodeMs >= 250.0)) { val stallMs = (nowMs - lastActiveDecodeTickMs).coerceAtLeast(avgDecodeMs.toLong()); if (stallMs >= 250L) { decodeStallCount += 1; if (nowMs - lastDecodeStallLogMs >= 5_000L) { lastDecodeStallLogMs = nowMs; stallToLogMs = stallMs; stallCodec = activeCodecLabel; stallTransport = activeTransport } } }; if (activeIsV2 && hadFirstFrame) { feedbackSock = ws; statsLogTick += 1; if (statsLogTick >= 5) { statsLogTick = 0; logStats = true; logPreset = lastMeta?.preset.orEmpty(); logBitrate = lastMeta?.bitrateKbps ?: 0; logCodec = activeCodecLabel } } } }
             if (stallToLogMs >= 250L) { ai.pebble.android.data.ClientDiagnosticsLogger.log("warn", "perf", "desktop_decode_stall (${stallToLogMs}ms)", mapOf("stallMs" to stallToLogMs.toString(), "droppedFrames" to dropped.toString(), "queueDepth" to qDepth.toString(), "codec" to stallCodec, "transport" to stallTransport)) }
-            if (logStats) { Log.i(DESKTOP_LOG_TAG, "stats fps=$fps rtt=${rtt.toInt()}ms decode=${avgDecodeMs}ms dropped=$dropped q=$qDepth codec=$logCodec preset=$logPreset bitrate=${logBitrate}kbps") }; feedbackSock?.send(JSONObject().put("type", "qos_feedback").put("rttMs", rtt).put("decodeMs", avgDecodeMs).put("decodedFps", fps).put("droppedFrames", dropped) .put("queueDepth", qDepth).toString()); if (shouldTrack) { if (activeTrackFps) { viewToDeliver?.deliverStatus(isConn, fps, liveBitrateKbps) }; mainHandler.postDelayed(this, 1000L) }
+            if (logStats) { Log.i(DESKTOP_LOG_TAG, "stats fps=$fps rtt=${rtt.toInt()}ms decode=${avgDecodeMs}ms dropped=$dropped q=$qDepth codec=$logCodec preset=$logPreset bitrate=${logBitrate}kbps") }; feedbackSock?.send(buildDesktopQosFeedbackJson(rtt, avgDecodeMs, fps, dropped, qDepth)); if (shouldTrack) { if (activeTrackFps) { viewToDeliver?.deliverStatus(isConn, fps, liveBitrateKbps) }; mainHandler.postDelayed(this, 1000L) }
         }
     }
     private fun activeViewLocked(): H264NativeSurfaceView? = stageView ?: sidebarView; private fun activeView(): H264NativeSurfaceView? = synchronized(stateLock) { activeViewLocked() }
@@ -28,7 +28,7 @@ class DesktopStreamHub {
     fun currentMetaFor(streamKey: String): DesktopStreamMeta? = synchronized(stateLock) { if (activeKey == streamKey) lastMeta else null }
     fun cacheFallbackFrame(target: String, bitmap: ImageBitmap, meta: DesktopStreamMeta?) { cachedFallbackTarget = target; cachedFallbackBitmap = bitmap; if (meta != null) cachedFallbackMeta = meta }; fun cachedFallback(target: String): Pair<ImageBitmap, DesktopStreamMeta?>? { val bmp = cachedFallbackBitmap ?: return null; if (cachedFallbackTarget != target) return null; return bmp to cachedFallbackMeta }; fun clearFallbackCache() { cachedFallbackTarget = ""; cachedFallbackBitmap = null; cachedFallbackMeta = null }; internal fun attachView(owner: DesktopStreamOwner, view: H264NativeSurfaceView) { val shouldReplay = synchronized(stateLock) { val prev = activeViewLocked(); when (owner) { DesktopStreamOwner.STAGE -> stageView = view; DesktopStreamOwner.SIDEBAR -> sidebarView = view }; val next = activeViewLocked(); next != null && next === view && (next !== prev || connected) }; if (shouldReplay) { replayStateTo(view) } }
     internal fun detachView(owner: DesktopStreamOwner, view: H264NativeSurfaceView) { val nextToReplay = synchronized(stateLock) { val prev = activeViewLocked(); when (owner) { DesktopStreamOwner.STAGE -> if (stageView === view) stageView = null; DesktopStreamOwner.SIDEBAR -> if (sidebarView === view) sidebarView = null }; val next = activeViewLocked(); if (next != null && next !== prev && connected) next else null }; if (nextToReplay != null) { replayStateTo(nextToReplay) } }; internal fun updateLease(owner: DesktopStreamOwner, streamKey: String, url: String, token: String, preset: String, isV2: Boolean, attemptId: Long, active: Boolean, trackFps: Boolean, reconnectGen: Int = 0) { if (!active || url.isBlank() || streamKey.isBlank()) { releaseLease(owner, immediate = !active, clearFrames = false); return }; mainHandler.removeCallbacks(stopGraceRunnable); leases[owner] = Lease(streamKey = streamKey, url = url, token = token, preset = preset.ifBlank { "auto" }, isV2 = isV2, attemptId = attemptId, trackFps = trackFps, reconnectGen = reconnectGen); reconcile() }; internal fun releaseLease(owner: DesktopStreamOwner, immediate: Boolean = false, clearFrames: Boolean = false) { leases.remove(owner); if (leases.isNotEmpty()) { reconcile(); return }; if (immediate) { stopNow(clearFrames = clearFrames); return }; mainHandler.removeCallbacks(stopGraceRunnable); mainHandler.postDelayed(stopGraceRunnable, 500L) }
-    fun sendInput(eventJson: String) { val cur = synchronized(stateLock) { ws } ?: return; val payload = JSONObject().put("type", "input").put("event", JSONObject(eventJson)).toString(); cur.send(payload) }
+    fun sendInput(eventJson: String) { val cur = synchronized(stateLock) { ws } ?: return; cur.send(buildDesktopInputEnvelopeJson(eventJson)) }
     fun sendPause() {
         val cur = synchronized(stateLock) { if (activeIsV2) ws else null } ?: return
         cur.send("""{"type":"pause"}""")
@@ -66,7 +66,7 @@ class DesktopStreamHub {
             if (reusable) { if (activeTrackFps != win.trackFps) { activeTrackFps = win.trackFps; if (activeTrackFps) restartFps = true else stopFps = true }; if (activePreset != win.preset) { activePreset = win.preset; legacyCellularLowApplied = false; if (wsOpened) { sendPresetSocket = ws } }; if (connected) { replayView = activeViewLocked() } }
             reusable
         }
-        if (canReuse) { if (stopFps) { mainHandler.removeCallbacks(fpsRunnable) } else if (restartFps) { mainHandler.removeCallbacks(fpsRunnable); frameCounter.set(0); bytesCounter.set(0L); mainHandler.postDelayed(fpsRunnable, 1000L) }; sendPresetSocket?.let { sock -> val msg = JSONObject().put("type", "profile").put("preset", win.preset); val isUltra = win.preset.trim().lowercase() == "ultra"; if (isUltra) { msg.put("maxWidth", 3840).put("maxHeight", 2160); synchronized(stateLock) { lastViewportSentW = 3840; lastViewportSentH = 2160 } }; sock.send(msg.toString()) }; replayView?.let { replayStateTo(it) }; return }; connectFresh(win)
+        if (canReuse) { if (stopFps) { mainHandler.removeCallbacks(fpsRunnable) } else if (restartFps) { mainHandler.removeCallbacks(fpsRunnable); frameCounter.set(0); bytesCounter.set(0L); mainHandler.postDelayed(fpsRunnable, 1000L) }; sendPresetSocket?.let { sock -> val isUltra = win.preset.trim().lowercase() == "ultra"; if (isUltra) { synchronized(stateLock) { lastViewportSentW = 3840; lastViewportSentH = 2160 } }; sock.send(buildDesktopProfileJson(win.preset, if (isUltra) 3840 else null, if (isUltra) 2160 else null)) }; replayView?.let { replayStateTo(it) }; return }; connectFresh(win)
     }
     private fun connectFresh(lease: Lease) {
         cancelWatchdogs(); mainHandler.removeCallbacks(fpsRunnable); bytesCounter.set(0L); val myGen: Long; val myAttemptId = lease.attemptId; val attemptFailedLatch = AtomicBoolean(false)
@@ -154,7 +154,7 @@ internal class H264NativeSurfaceView(context: Context, private val hub: DesktopS
     private data class QueuedFrame(val attemptId: Long, val data: ByteArray, val offset: Int, val length: Int, val isKey: Boolean, val isHevc: Boolean, val isLengthPrefixed: Boolean, val isIdleHeartbeat: Boolean, val ptsUs: Long, val trackFrame: Boolean)
     var onWsOpen: ((Long) -> Unit)? = null; var onFrameRendered: ((Long, Boolean, String) -> Unit)? = null; var onMeta: ((DesktopStreamMeta) -> Unit)? = null; var onStatus: ((Boolean, Int, Int) -> Unit)? = null; var onStreamError: ((Long, String, String, Boolean) -> Unit)? = null; var onDecodeError: ((Long, String) -> Unit)? = null; private val textureView = TextureView(context); private val jpegImageView = ImageView(context).apply { scaleType = ImageView.ScaleType.FIT_CENTER; visibility = View.GONE }; private val mainHandler = Handler(Looper.getMainLooper()); private val threadLock = Any(); private var decodeThread: HandlerThread? = null; private var decodeHandler: Handler? = null; private var surface: Surface? = null; private var codec: MediaCodec? = null; private var codecAttemptId: Long = -1L; private var activeAttemptId: Long = 0L; private val availableInputIndices = ArrayDeque<Int>(); private val pendingFrames = ArrayDeque<QueuedFrame>(); private val idlePtsSet = HashSet<Long>(); private val queuedInputTimeNs = LinkedHashMap<Long, Long>()
     private data class PendingStillJpeg(val attemptId: Long, val header: DesktopV2FrameHeader, val raw: ByteArray, val payloadOffset: Int, val payloadLen: Int)
-    private val stillJpegLock = Any(); private var latestStillJpeg: PendingStillJpeg? = null; private var stillJpegScheduled: Boolean = false; private var pendingV2ConfigHeader: DesktopV2FrameHeader? = null; private var pendingV2Config: DesktopV2CodecConfig? = null; private var pendingKeyFrame: QueuedFrame? = null; private var vps: ByteArray? = null; private var sps: ByteArray? = null; private var pps: ByteArray? = null; private var csd0Override: ByteArray? = null; private var csd1Override: ByteArray? = null; private var configuredCodec: String = ""; private var configuredCsd0: ByteArray? = null; private var configuredCsd1: ByteArray? = null; private var configuredW = 0; private var configuredH = 0; private var configuredMaxInputSize = 0; private var needKeyframe = true; private var decodeVideoW = 0; private var decodeVideoH = 0; private var showingStillJpeg = false; private var streamFps = 60; private var syntheticPtsUs = 0L; private var uiVideoW = 0; private var uiVideoH = 0; private var streamKey: String = ""; private var url: String = ""; private var token: String = ""; private var preset: String = "auto"; private var isV2: Boolean = false; private var attemptId: Long = 0L; private var active: Boolean = false; private var trackFps: Boolean = true; private var reconnectGen: Int = 0; private var lastReportedConnected: Boolean? = null; private var lastReportedFps: Int = -1; private var lastReportedBitrateKbps: Int = -1
+    private val stillJpegLock = Any(); private var latestStillJpeg: PendingStillJpeg? = null; private var stillJpegScheduled: Boolean = false; private var pendingV2ConfigHeader: DesktopV2FrameHeader? = null; private var pendingV2Config: DesktopV2CodecConfig? = null; private var pendingKeyFrame: QueuedFrame? = null; private var vps: ByteArray? = null; private var sps: ByteArray? = null; private var pps: ByteArray? = null; private var csd0Override: ByteArray? = null; private var csd1Override: ByteArray? = null; private var configuredCodec: String = ""; private var configuredCsd0: ByteArray? = null; private var configuredCsd1: ByteArray? = null; private var configuredW = 0; private var configuredH = 0; private var configuredMaxInputSize = 0; private var needKeyframe = true; private var decodeVideoW = 0; private var decodeVideoH = 0; private var showingStillJpeg = false; private var streamFps = 60; private var syntheticPtsUs = 0L; private var uiVideoW = 0; private var uiVideoH = 0; private var streamKey: String = ""; private var url: String = ""; private var token: String = ""; private var preset: String = "auto"; private var isV2: Boolean = false; private var attemptId: Long = 0L; private var active: Boolean = false; private var trackFps: Boolean = true; private var reconnectGen: Int = 0; private var lastReportedConnected: Boolean? = null; private var lastReportedFps: Int = -1; private var lastReportedBitrateKbps: Int = -1; private val transformMatrix = Matrix()
     init { textureView.surfaceTextureListener = this; addView(textureView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)); addView(jpegImageView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)); ensureDecodeHandler(); hub.attachView(owner, this) }
     private fun ensureDecodeHandler(): Handler = synchronized(threadLock) { val existing = decodeHandler; val thread = decodeThread; if (existing != null && thread != null && thread.isAlive) { return@synchronized existing }; val nextThread = HandlerThread("pebble-video-decode").apply { start() }; val nextHandler = Handler(nextThread.looper); decodeThread = nextThread; decodeHandler = nextHandler; nextHandler }; private fun postDecode(block: () -> Unit) { val h = ensureDecodeHandler(); h.post(block) }; fun deliverWsOpen(openAttemptId: Long) { onWsOpen?.invoke(openAttemptId) }; fun deliverFrameRendered(frameAttemptId: Long, isIdleHeartbeat: Boolean, activeCodec: String) { onFrameRendered?.invoke(frameAttemptId, isIdleHeartbeat, activeCodec) }
     fun deliverStatus(connected: Boolean, fps: Int, bitrateKbps: Int = 0) { if (lastReportedConnected == connected && lastReportedFps == fps && lastReportedBitrateKbps == bitrateKbps) return; lastReportedConnected = connected; lastReportedFps = fps; lastReportedBitrateKbps = bitrateKbps; onStatus?.invoke(connected, fps, bitrateKbps) }; fun deliverMeta(meta: DesktopStreamMeta) { uiVideoW = meta.imageWidth.toInt(); uiVideoH = meta.imageHeight.toInt(); updateTextureTransform(); onMeta?.invoke(meta) }; fun deliverStreamError(errAttemptId: Long, code: String, msg: String, preFirstFrame: Boolean) { onStreamError?.invoke(errAttemptId, code, msg, preFirstFrame) }; fun deliverDecodeError(errAttemptId: Long, msg: String) { onDecodeError?.invoke(errAttemptId, msg) }; fun beginAttempt(nextAttemptId: Long) { postDecode { activeAttemptId = nextAttemptId; resetDecoderOnDecodeThread() } }
@@ -225,7 +225,7 @@ internal class H264NativeSurfaceView(context: Context, private val hub: DesktopS
     }
     override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) { val newSurface = Surface(st); updateTextureTransform(width, height); postDecode { surface?.release(); surface = newSurface; val replay = pendingKeyFrame; if (replay != null && replay.attemptId == activeAttemptId) { handleVideoFrameOnDecodeThread(replay) } }; hub.attachView(owner, this); hub.updateLease(owner = owner, streamKey = streamKey, url = url, token = token, preset = preset, isV2 = isV2, attemptId = attemptId, active = active, trackFps = trackFps, reconnectGen = reconnectGen) }; override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) { updateTextureTransform(width, height); hub.updateViewportSize(width, height) }; override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean { hub.detachView(owner, this); val h = synchronized(threadLock) { decodeHandler }; if (h != null) { h.removeCallbacksAndMessages(null); val posted = runCatching { h.post { releaseCodecOnlyOnDecodeThread(); surface?.release(); surface = null; runCatching { st.release() } } }.getOrDefault(false); if (posted) { return false } }; return true }; override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
     override fun onAttachedToWindow() { super.onAttachedToWindow(); ensureDecodeHandler(); if (textureView.isAvailable) { val st = textureView.surfaceTexture; if (st != null) { val restoredSurface = Surface(st); updateTextureTransform(textureView.width, textureView.height); postDecode { if (surface == null) { surface = restoredSurface; val replay = pendingKeyFrame; if (replay != null && replay.attemptId == activeAttemptId) { handleVideoFrameOnDecodeThread(replay) } } else { restoredSurface.release() } } } }; hub.attachView(owner, this) }; override fun onDetachedFromWindow() { hub.detachView(owner, this); val threadToQuit: HandlerThread?; val handlerToStop: Handler?; synchronized(threadLock) { threadToQuit = decodeThread; handlerToStop = decodeHandler; decodeThread = null; decodeHandler = null }; if (handlerToStop != null && threadToQuit != null && threadToQuit.isAlive) { handlerToStop.removeCallbacksAndMessages(null); val posted = runCatching { handlerToStop.post { resetDecoderOnDecodeThread(); surface?.release(); surface = null; runCatching { threadToQuit.quitSafely() } } }.getOrDefault(false); if (!posted) { runCatching { threadToQuit.quitSafely() } } }; super.onDetachedFromWindow() }
-    private fun updateTextureTransform(viewW: Int = textureView.width, viewH: Int = textureView.height) { if (viewW <= 0 || viewH <= 0 || uiVideoW <= 0 || uiVideoH <= 0) return; val scale = minOf(viewW.toFloat() / uiVideoW.toFloat(), viewH.toFloat() / uiVideoH.toFloat()); val sx = (uiVideoW * scale) / viewW.toFloat(); val sy = (uiVideoH * scale) / viewH.toFloat(); val m = Matrix(); m.setScale(sx, sy, viewW / 2f, viewH / 2f); textureView.setTransform(m) }
+    private fun updateTextureTransform(viewW: Int = textureView.width, viewH: Int = textureView.height) { if (viewW <= 0 || viewH <= 0 || uiVideoW <= 0 || uiVideoH <= 0) return; val scale = minOf(viewW.toFloat() / uiVideoW.toFloat(), viewH.toFloat() / uiVideoH.toFloat()); val sx = (uiVideoW * scale) / viewW.toFloat(); val sy = (uiVideoH * scale) / viewH.toFloat(); transformMatrix.reset(); transformMatrix.setScale(sx, sy, viewW / 2f, viewH / 2f); textureView.setTransform(transformMatrix) }
 }
 private fun nullableBytesEqual(a: ByteArray?, b: ByteArray?): Boolean =
     when {
@@ -252,16 +252,68 @@ internal fun resolveDesktopViewportCap(widthPixels: Int, heightPixels: Int, pres
 internal fun computeH264MaxInputSize(width: Int, height: Int, packetSize: Int): Int { val safeW = maxOf(width, 1).toLong(); val safeH = maxOf(height, 1).toLong(); val pixelEstimate = safeW * safeH; val packetEstimate = maxOf(packetSize, 0).toLong() * 2L; val floorBytes = 1024L * 1024L; val capBytes = 16L * 1024L * 1024L; val requested = maxOf(pixelEstimate, packetEstimate, floorBytes); return minOf(maxOf(requested, packetSize.toLong()), capBytes).toInt() }
 internal data class V1ParamSets(val vps: ByteArray?, val sps: ByteArray?, val pps: ByteArray?, val naluCount: Int)
 
+internal fun buildDesktopQosFeedbackJson(
+    rttMs: Double,
+    decodeMs: Double,
+    decodedFps: Int,
+    droppedFrames: Int,
+    queueDepth: Int,
+): String = buildString(112) {
+    append("{\"type\":\"qos_feedback\",\"rttMs\":")
+    append(if (rttMs.isFinite()) rttMs else 0.0)
+    append(",\"decodeMs\":")
+    append(if (decodeMs.isFinite()) decodeMs else 0.0)
+    append(",\"decodedFps\":")
+    append(decodedFps)
+    append(",\"droppedFrames\":")
+    append(droppedFrames)
+    append(",\"queueDepth\":")
+    append(queueDepth)
+    append('}')
+}
+
+internal fun buildDesktopProfileJson(
+    preset: String,
+    maxWidth: Int? = null,
+    maxHeight: Int? = null,
+): String = buildString(72) {
+    append("{\"type\":\"profile\",\"preset\":\"")
+    for (i in 0 until preset.length) {
+        when (val ch = preset[i]) {
+            '"' -> append("\\\"")
+            '\\' -> append("\\\\")
+            else -> if (ch >= ' ') append(ch)
+        }
+    }
+    append('"')
+    if (maxWidth != null) {
+        append(",\"maxWidth\":")
+        append(maxWidth)
+    }
+    if (maxHeight != null) {
+        append(",\"maxHeight\":")
+        append(maxHeight)
+    }
+    append('}')
+}
+
+internal fun buildDesktopInputEnvelopeJson(eventJson: String): String = buildString(eventJson.length + 28) {
+    append("{\"type\":\"input\",\"event\":")
+    append(eventJson)
+    append('}')
+}
+
 internal fun extractV1ParameterSets(data: ByteArray, isHevc: Boolean, offset: Int = 0, length: Int = data.size - offset): V1ParamSets {
     var vps: ByteArray? = null
     var sps: ByteArray? = null
     var pps: ByteArray? = null
     var naluCount = 0
+    val base = maxOf(0, offset)
     val end = minOf(data.size, offset + maxOf(0, length))
-    var i = maxOf(0, offset)
+    var i = base
     var start = -1
     fun recordRange(s: Int, e: Int) {
-        if (s !in offset until e) return
+        if (s !in base until e) return
         naluCount += 1
         val b0 = data[s].toInt()
         if (isHevc) {
@@ -277,21 +329,25 @@ internal fun extractV1ParameterSets(data: ByteArray, isHevc: Boolean, offset: In
             }
         }
     }
-    while (i < end) {
-        if (data[i] == 0.toByte() && i + 2 < end && data[i + 1] == 0.toByte()) {
-            val scLen = when {
-                data[i + 2] == 1.toByte() -> 3
-                i + 3 < end && data[i + 2] == 0.toByte() && data[i + 3] == 1.toByte() -> 4
-                else -> 0
-            }
-            if (scLen > 0) {
-                recordRange(start, i)
-                i += scLen
+    // Boyer-Moore-Horspool 3-byte stride scan anchored on 0x01 of Annex-B 00 00 01 / 00 00 00 01 start codes.
+    var p = i + 2
+    while (p < end) {
+        val b = data[p].toInt()
+        if (b == 1) {
+            if (data[p - 1].toInt() == 0 && data[p - 2].toInt() == 0) {
+                val scStart = if (p - 3 >= i && data[p - 3].toInt() == 0) p - 3 else p - 2
+                recordRange(start, scStart)
+                i = p + 1
                 start = i
+                p = i + 2
                 continue
             }
+            p += 3
+        } else if (b == 0) {
+            p += 1
+        } else {
+            p += 3
         }
-        i += 1
     }
     recordRange(start, end)
     return V1ParamSets(vps = vps, sps = sps, pps = pps, naluCount = naluCount)

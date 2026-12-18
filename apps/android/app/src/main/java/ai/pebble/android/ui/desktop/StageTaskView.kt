@@ -109,9 +109,20 @@ internal fun StageTaskView(store: PebbleStore, botId: String, taskId: String, in
                     val renderSubBotLive: @Composable () -> Unit = { val liveSteps = remember(events, task?.tools, liveToolSeq) { buildLiveTaskSteps(events, task?.tools) }; val activeLastTool = liveTool.ifEmpty { liveSteps.lastOrNull()?.tool.orEmpty() }; LiveTurnCard(store = store, liveTurn = LiveTurn(turnId = "task_$taskId", startedAt = liveStartedAt, steps = liveSteps, toolCount = liveSteps.size, lastTool = activeLastTool.ifEmpty { null }, text = liveStream.ifEmpty { null }), inSidebar = false, expandKey = "task_live_$taskId", botId = avatarSeed, avatarColor = parentColorHex, subBot = true) }
                     val bottomPad = if (floatComposer) { with(density) { composerHeightPx.toDp() }.coerceAtLeast(112.dp) + 8.dp } else { 20.dp }
                     LazyColumn(state = listState, modifier = Modifier .widthIn(max = 760.dp) .fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = bottomPad), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    if (landConflicts.isNotEmpty()) { item(key = "land_conflicts") { WorktreeLandConflictBanner(store = store, errorText = diffErr, conflicts = landConflicts, branch = landConflictBranch ?: diff?.branch ?: task?.effectiveWorktreeBranch) } } else if (diffErr.isNotEmpty()) { item(key = "diff_err") { StatusTextBanner(diffErr) } }
-                    if (landMsg.isNotEmpty()) { item(key = "land_msg") { StatusTextBanner(text = landMsg, error = false) } }
-                    items(count = streamItems.size, key = { idx -> streamItems[idx].id }, contentType = { idx -> streamItems[idx]::class.simpleName }) { idx -> val item = streamItems[idx]
+                    if (landConflicts.isNotEmpty()) { item(key = "land_conflicts", contentType = "land_conflicts") { WorktreeLandConflictBanner(store = store, errorText = diffErr, conflicts = landConflicts, branch = landConflictBranch ?: diff?.branch ?: task?.effectiveWorktreeBranch) } } else if (diffErr.isNotEmpty()) { item(key = "diff_err", contentType = "status_banner") { StatusTextBanner(diffErr) } }
+                    if (landMsg.isNotEmpty()) { item(key = "land_msg", contentType = "status_banner") { StatusTextBanner(text = landMsg, error = false) } }
+                    items(
+                        count = streamItems.size,
+                        key = { idx -> streamItems[idx].id },
+                        contentType = { idx ->
+                            when (streamItems[idx]) {
+                                is SubBotStreamItem.UserMsg -> "user"
+                                is SubBotStreamItem.StepsGroup -> "steps"
+                                is SubBotStreamItem.AssistantMsg -> "assistant"
+                                is SubBotStreamItem.ErrorItem -> "error"
+                            }
+                        },
+                    ) { idx -> val item = streamItems[idx]
                         Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                             if (running && idx == subBotLiveIdx) { renderSubBotLive() }; val stamp = stampsByIndex.getOrNull(idx)
                             if (stamp != null) { Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { TagPill(text = stamp, bg = stampBg, fg = p.mute) } }
@@ -412,7 +423,11 @@ private fun parseEventMedia(payload: JsonElement?): List<MessageMedia> { val arr
     val p = LocalPalette.current
     when (item) {
         is SubBotStreamItem.UserMsg -> {
-            val userImages = item.media.filter { it.isImage }; val userFiles = item.media.filterNot { it.isImage }; val hasText = item.text.trim().isNotEmpty(); val showBox = hasText || userFiles.isNotEmpty(); val who = store.t(if (item.delegated) "subBotRoleDelegated" else "subBotYou"); val ts = formatShortTime(item.createdAt)
+            val (userImages, userFiles) = remember(item.media) {
+                if (item.media.isEmpty()) emptyList<MessageMedia>() to emptyList<MessageMedia>()
+                else item.media.partition { it.isImage }
+            }
+            val hasText = item.text.trim().isNotEmpty(); val showBox = hasText || userFiles.isNotEmpty(); val who = store.t(if (item.delegated) "subBotRoleDelegated" else "subBotYou"); val ts = formatShortTime(item.createdAt)
             Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (userImages.isNotEmpty()) { UserImageThumbStrip(store = store, images = userImages, alignEnd = false, onPreviewMedia = onPreviewMedia) }
                 if (showBox) {
@@ -439,7 +454,10 @@ private fun parseEventMedia(payload: JsonElement?): List<MessageMedia> { val arr
             }
         }
         is SubBotStreamItem.StepsGroup -> {
-            val uniqTools = item.tools.distinct(); val summary = if (uniqTools.isNotEmpty()) { store.t("subBotToolsSummary", mapOf("n" to item.tools.size, "preview" to uniqTools.take(3).joinToString(", "))) } else { store.t("subBotStepsSummary", mapOf("n" to item.entries.size)) }
+            val uniqToolsPreview = remember(item.tools) {
+                if (item.tools.isEmpty()) "" else item.tools.distinct().take(3).joinToString(", ")
+            }
+            val summary = if (uniqToolsPreview.isNotEmpty()) { store.t("subBotToolsSummary", mapOf("n" to item.tools.size, "preview" to uniqToolsPreview)) } else { store.t("subBotStepsSummary", mapOf("n" to item.entries.size)) }
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = onToggleSteps, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)) { Icon(painter = painterResource(if (isStepExpanded) PebbleIcons.ExpandMore else PebbleIcons.ChevronRight), contentDescription = null, tint = p.mute, modifier = Modifier.size(14.dp)); Spacer(Modifier.size(4.dp)); Text(text = summary, color = p.mute, fontSize = PebbleFont.caption, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 if (isStepExpanded) { Row(modifier = Modifier .fillMaxWidth() .height(IntrinsicSize.Min) .padding(start = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) { Box(modifier = Modifier .width(2.dp) .fillMaxHeight() .background(p.s2)); Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) { item.entries.forEach { entry -> Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { Text(text = entry.text, color = p.text2, fontSize = PebbleFont.caption, modifier = Modifier.weight(1f)); val ts = formatClockTime(entry.createdAt); if (ts.isNotEmpty()) { Text(text = ts, color = p.mute, fontFamily = MonoFont, fontSize = PebbleFont.caption) } } } } } }

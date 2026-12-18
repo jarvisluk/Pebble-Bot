@@ -143,11 +143,69 @@ internal suspend fun PebbleStore.fetchBotTasksImpl(botId: String, kind: String? 
     val params = mutableListOf("limit=$limit"); if (!kind.isNullOrBlank()) params.add("kind=${encodeURIComponent(kind)}"); if (!status.isNullOrBlank()) params.add("status=${encodeURIComponent(status)}"); return api.call<TasksResp>("/api/bots/${encodeURIComponent(botId)}/tasks?${params.joinToString("&")}").tasks.orEmpty()
 }
 internal suspend fun PebbleStore.spawnBotTaskImpl(botId: String, title: String? = null, prompt: String, kind: String = "worker", deviceId: String = "local", harness: String? = null, model: String? = null, permissionMode: String? = null, workdir: String? = null, delivery: String = "receipt"): BotTask { val body = mutableMapOf<String, Any?>("prompt" to prompt, "kind" to kind.ifBlank { "worker" }, "deviceId" to deviceId.ifBlank { "local" }, "delivery" to delivery.ifBlank { "receipt" }); title?.trim()?.takeIf { it.isNotEmpty() }?.let { body["title"] = it }; harness?.trim()?.takeIf { it.isNotEmpty() }?.let { body["harness"] = it }; model?.trim()?.takeIf { it.isNotEmpty() }?.let { body["model"] = it }; permissionMode?.trim()?.takeIf { it.isNotEmpty() }?.let { body["permissionMode"] = it }; workdir?.trim()?.takeIf { it.isNotEmpty() }?.let { body["workdir"] = it }; val created = api.call<BotTask>("/api/bots/${encodeURIComponent(botId)}/tasks", method = "POST", body = body); upsertBotTask(created); return created }
+internal fun mergeTaskEventsBySeq(existing: List<BotTaskEvent>, incoming: List<BotTaskEvent>): List<BotTaskEvent> {
+    if (incoming.isEmpty()) return existing
+    if (existing.isEmpty()) {
+        var monotonic = true
+        for (i in 1 until incoming.size) {
+            if (incoming[i].seq <= incoming[i - 1].seq) { monotonic = false; break }
+        }
+        if (monotonic) return incoming
+    } else {
+        var prevSeq = existing[existing.lastIndex].seq
+        var monotonicTail = true
+        for (i in 0 until incoming.size) {
+            val s = incoming[i].seq
+            if (s <= prevSeq) { monotonicTail = false; break }
+            prevSeq = s
+        }
+        if (monotonicTail) {
+            return ArrayList<BotTaskEvent>(existing.size + incoming.size).apply {
+                addAll(existing)
+                addAll(incoming)
+            }
+        }
+    }
+    val bySeq = LinkedHashMap<Long, BotTaskEvent>(existing.size + incoming.size)
+    for (ev in existing) { bySeq[ev.seq] = ev }
+    for (ev in incoming) { bySeq[ev.seq] = ev }
+    return bySeq.values.sortedBy { it.seq }
+}
+internal fun mergeRipplePostsBySeq(existing: List<RipplePost>, incoming: List<RipplePost>): List<RipplePost> {
+    if (incoming.isEmpty()) return existing
+    if (existing.isEmpty()) {
+        var monotonic = true
+        for (i in 1 until incoming.size) {
+            if (incoming[i].seq <= incoming[i - 1].seq) { monotonic = false; break }
+        }
+        if (monotonic) return incoming
+    } else {
+        var prevSeq = existing[existing.lastIndex].seq
+        var monotonicTail = true
+        for (i in 0 until incoming.size) {
+            val s = incoming[i].seq
+            if (s <= prevSeq) { monotonicTail = false; break }
+            prevSeq = s
+        }
+        if (monotonicTail) {
+            return ArrayList<RipplePost>(existing.size + incoming.size).apply {
+                addAll(existing)
+                addAll(incoming)
+            }
+        }
+    }
+    val merged = ArrayList<RipplePost>(existing.size + incoming.size).apply { addAll(existing) }
+    val seen = HashSet<Long>(maxOf(16, (existing.size + incoming.size) * 2))
+    for (p in existing) { seen.add(p.seq) }
+    for (p in incoming) { if (seen.add(p.seq)) merged.add(p) }
+    merged.sortBy { it.seq }
+    return merged
+}
 internal suspend fun PebbleStore.fetchTaskEventsImpl(taskId: String, afterSeq: Long = 0L, limit: Int = 200): List<BotTaskEvent> {
     val qs = buildString { append("?limit=").append(limit); if (afterSeq > 0L) append("&afterSeq=").append(afterSeq); append("&excludeChunks=1") }
     val incoming = api.call<TaskEventsResp>("/api/tasks/${encodeURIComponent(taskId)}/events$qs").events.orEmpty(); val maxIncomingSeq = incoming.maxOfOrNull { it.seq } ?: 0L
     if (afterSeq <= 0L) { val trailingSse = taskEvents[taskId].orEmpty().filter { ev -> ev.eventType == "tool_use" && ev.seq > maxIncomingSeq }; val merged = if (trailingSse.isEmpty()) { incoming } else { (incoming + trailingSse).sortedBy { it.seq } }; taskEvents[taskId] = merged; if (maxIncomingSeq > 0L) taskFetchedSeq[taskId] = maxIncomingSeq; return merged }
-    if (incoming.isNotEmpty()) { val bySeq = LinkedHashMap<Long, BotTaskEvent>(); for (ev in taskEvents[taskId].orEmpty()) { bySeq[ev.seq] = ev }; for (ev in incoming) { bySeq[ev.seq] = ev }; val merged = bySeq.values.sortedBy { it.seq }; taskEvents[taskId] = merged; if (maxIncomingSeq > (taskFetchedSeq[taskId] ?: 0L)) { taskFetchedSeq[taskId] = maxIncomingSeq } }
+    if (incoming.isNotEmpty()) { taskEvents[taskId] = mergeTaskEventsBySeq(taskEvents[taskId].orEmpty(), incoming); if (maxIncomingSeq > (taskFetchedSeq[taskId] ?: 0L)) { taskFetchedSeq[taskId] = maxIncomingSeq } }
     return taskEvents[taskId].orEmpty()
 }
 internal suspend fun PebbleStore.sendToTaskImpl(taskId: String, message: String, mediaIds: List<String> = emptyList(), mode: String? = null): BotTask { val body = mutableMapOf<String, Any?>("message" to message); if (mediaIds.isNotEmpty()) { body["mediaIds"] = mediaIds }; if (!mode.isNullOrBlank()) { body["mode"] = mode }; val updated = api.call<BotTask>("/api/tasks/${encodeURIComponent(taskId)}/send", method = "POST", body = body); upsertBotTask(updated); return updated }
@@ -176,8 +234,8 @@ internal suspend fun PebbleStore.fetchBotRipplesImpl(botId: String, status: Stri
 internal suspend fun PebbleStore.fetchRippleImpl(rippleId: String): Ripple { val r = api.call<Ripple>("/api/ripples/${encodeURIComponent(rippleId)}"); upsertRipple(r); return r }
 internal suspend fun PebbleStore.updateRippleImpl(rippleId: String, title: String? = null, status: String? = null, cleanupWorktrees: Boolean? = null): Ripple { val body = mutableMapOf<String, Any?>(); if (title != null) body["title"] = title; if (status != null) body["status"] = status; if (cleanupWorktrees != null) body["cleanupWorktrees"] = cleanupWorktrees; val updated = api.call<Ripple>("/api/ripples/${encodeURIComponent(rippleId)}", method = "PATCH", body = body); upsertRipple(updated); return updated }
 internal suspend fun PebbleStore.addRippleMembersImpl(rippleId: String, body: Map<String, Any?>): List<BotTask> { val members = api.call<RippleMembersResp>("/api/ripples/${encodeURIComponent(rippleId)}/members", method = "POST", body = body).members.orEmpty(); members.forEach { upsertBotTask(it) }; return members }
-internal suspend fun PebbleStore.fetchRipplePostsImpl(rippleId: String, afterSeq: Long = 0L, limit: Int = 300): List<RipplePost> { val qs = buildString { append("?limit=").append(limit); if (afterSeq > 0L) append("&afterSeq=").append(afterSeq) }; val incoming = api.call<RipplePostsResp>("/api/ripples/${encodeURIComponent(rippleId)}/posts$qs").posts.orEmpty(); if (afterSeq <= 0L) { ripplePosts[rippleId] = incoming; return incoming }; if (incoming.isNotEmpty()) { val existing = ripplePosts[rippleId].orEmpty().toMutableList(); val seen = existing.map { it.seq }.toHashSet(); for (p in incoming) { if (seen.add(p.seq)) existing.add(p) }; existing.sortBy { it.seq }; ripplePosts[rippleId] = existing }; return ripplePosts[rippleId].orEmpty() }
-internal suspend fun PebbleStore.postRippleBoardImpl(rippleId: String, body: String, authorKind: String = "user", authorAlias: String = "user"): RipplePost { val post = api.call<RipplePost>("/api/ripples/${encodeURIComponent(rippleId)}/posts", method = "POST", body = mapOf("authorKind" to authorKind, "authorAlias" to authorAlias, "body" to body)); val existing = ripplePosts[rippleId].orEmpty().toMutableList(); if (existing.none { it.seq == post.seq }) { existing.add(post); existing.sortBy { it.seq }; ripplePosts[rippleId] = existing }; return post }
+internal suspend fun PebbleStore.fetchRipplePostsImpl(rippleId: String, afterSeq: Long = 0L, limit: Int = 300): List<RipplePost> { val qs = buildString { append("?limit=").append(limit); if (afterSeq > 0L) append("&afterSeq=").append(afterSeq) }; val incoming = api.call<RipplePostsResp>("/api/ripples/${encodeURIComponent(rippleId)}/posts$qs").posts.orEmpty(); if (afterSeq <= 0L) { ripplePosts[rippleId] = incoming; return incoming }; if (incoming.isNotEmpty()) { ripplePosts[rippleId] = mergeRipplePostsBySeq(ripplePosts[rippleId].orEmpty(), incoming) }; return ripplePosts[rippleId].orEmpty() }
+internal suspend fun PebbleStore.postRippleBoardImpl(rippleId: String, body: String, authorKind: String = "user", authorAlias: String = "user"): RipplePost { val post = api.call<RipplePost>("/api/ripples/${encodeURIComponent(rippleId)}/posts", method = "POST", body = mapOf("authorKind" to authorKind, "authorAlias" to authorAlias, "body" to body)); val existing = ripplePosts[rippleId].orEmpty(); val merged = mergeRipplePostsBySeq(existing, listOf(post)); if (merged !== existing) { ripplePosts[rippleId] = merged }; return post }
 internal suspend fun PebbleStore.switchRippleMemberModelImpl(rippleId: String, alias: String, harness: String? = null, model: String? = null, reason: String? = null): BotTask { val body = mutableMapOf<String, Any?>(); harness?.trim()?.takeIf { it.isNotEmpty() }?.let { body["harness"] = it }; model?.trim()?.takeIf { it.isNotEmpty() }?.let { body["model"] = it }; reason?.trim()?.takeIf { it.isNotEmpty() }?.let { body["reason"] = it }; val updated = api.call<BotTask>("/api/ripples/${encodeURIComponent(rippleId)}/members/${encodeURIComponent(alias)}/model", method = "POST", body = body); upsertBotTask(updated); return updated }
 internal suspend fun PebbleStore.landRippleMemberImpl(rippleId: String, alias: String, removeWorktree: Boolean = false): TaskLandResult { return api.call("/api/ripples/${encodeURIComponent(rippleId)}/members/${encodeURIComponent(alias)}/land", method = "POST", body = mapOf("removeWorktree" to removeWorktree)) }
 internal suspend fun PebbleStore.retireRippleMemberImpl(rippleId: String, alias: String, force: Boolean = false): BotTask { val updated = api.call<BotTask>("/api/ripples/${encodeURIComponent(rippleId)}/members/${encodeURIComponent(alias)}/retire", method = "POST", body = mapOf("force" to force)); upsertBotTask(updated); return updated }

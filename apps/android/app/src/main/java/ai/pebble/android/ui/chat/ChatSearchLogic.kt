@@ -5,7 +5,61 @@ internal data class ChatSearchPosition(val index: Int, val total: Int) {
     val label: String get() = "$index/$total"
 }
 internal fun timelineIndexByMessageId(entries: List<TimelineEntry>): Map<String, Int> { val out = HashMap<String, Int>(entries.size * 2); entries.forEachIndexed { i, entry -> when (entry) { is TimelineEntry.Message -> if (entry.msg.id.isNotEmpty()) out[entry.msg.id] = i; is TimelineEntry.Collab -> entry.items.forEach { m -> if (m.id.isNotEmpty()) out[m.id] = i } } }; return out }; internal fun annotateHits(hits: List<HistoryHit>, indexById: Map<String, Int>): List<ChatSearchHit> = hits.map { ChatSearchHit(it, indexById[it.messageId]) }; internal fun stepHit(hits: List<ChatSearchHit>, current: Int, older: Boolean): Int { val step = if (older) 1 else -1; var i = if (current < 0) (if (older) -1 else hits.size) else current; while (true) { i += step; if (i < 0 || i >= hits.size) { return if (current >= 0 && hits.getOrNull(current)?.loaded == true) current else -1 }; if (hits[i].loaded) return i } }
-internal fun hitPosition(hits: List<ChatSearchHit>, current: Int): ChatSearchPosition { var total = 0; var index = 0; hits.forEachIndexed { i, h -> if (!h.loaded) return@forEachIndexed; total += 1; if (i == current) index = total }; return ChatSearchPosition(index, total) }; internal fun highlightRanges(text: String, query: String): List<IntRange> { val q = query.trim(); if (q.isEmpty() || text.isEmpty()) return emptyList(); val out = mutableListOf<IntRange>(); var pos = 0; while (pos <= text.length - q.length) { val idx = text.indexOf(q, startIndex = pos, ignoreCase = true); if (idx < 0) break; out.add(idx until idx + q.length); pos = idx + q.length }; return out }
+internal fun hitPosition(hits: List<ChatSearchHit>, current: Int): ChatSearchPosition { var total = 0; var index = 0; hits.forEachIndexed { i, h -> if (!h.loaded) return@forEachIndexed; total += 1; if (i == current) index = total }; return ChatSearchPosition(index, total) }
+internal fun highlightRanges(text: String, query: String): List<IntRange> {
+    val q = query.trim()
+    val qLen = q.length
+    val tLen = text.length
+    if (qLen == 0 || tLen < qLen) return emptyList()
+    var isAscii = true
+    for (i in 0 until qLen) {
+        if (q[i].code >= 128) {
+            isAscii = false
+            break
+        }
+    }
+    if (!isAscii) {
+        val out = ArrayList<IntRange>(4)
+        var pos = 0
+        val limit = tLen - qLen
+        while (pos <= limit) {
+            val idx = text.indexOf(q, startIndex = pos, ignoreCase = true)
+            if (idx < 0) break
+            out.add(idx until idx + qLen)
+            pos = idx + qLen
+        }
+        return out
+    }
+    val lower = CharArray(qLen) { idx ->
+        val c = q[idx]
+        if (c in 'A'..'Z') (c.code + 32).toChar() else c
+    }
+    val firstLower = lower[0]
+    val firstUpper = if (firstLower in 'a'..'z') (firstLower.code - 32).toChar() else firstLower
+    val limit = tLen - qLen
+    var out: ArrayList<IntRange>? = null
+    var pos = 0
+    while (pos <= limit) {
+        val tc = text[pos]
+        if (tc == firstLower || tc == firstUpper) {
+            var k = 1
+            while (k < qLen) {
+                var c = text[pos + k]
+                if (c in 'A'..'Z') c = (c.code + 32).toChar()
+                if (c != lower[k]) break
+                k += 1
+            }
+            if (k == qLen) {
+                val list = out ?: ArrayList<IntRange>(4).also { out = it }
+                list.add(pos until pos + qLen)
+                pos += qLen
+                continue
+            }
+        }
+        pos += 1
+    }
+    return out ?: emptyList()
+}
 internal fun searchHitPeerId(hit: HistoryHit): String? {
     val raw = when (hit.role) {
         "bot_in" -> hit.from

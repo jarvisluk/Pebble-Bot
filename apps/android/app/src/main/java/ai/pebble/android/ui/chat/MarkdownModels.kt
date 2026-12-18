@@ -20,10 +20,39 @@ enum class TableAlign {
     @Immutable data class Para(val text: String) : MarkdownBlock
 }
 object MarkdownParser {
-    private val hrTagRegex = Regex("^<hr\\s*/?>$", RegexOption.IGNORE_CASE); private val detailsOpenRegex = Regex("^<details(\\s+open)?\\s*>", RegexOption.IGNORE_CASE); private val detailsCloseRegex = Regex("</details>", RegexOption.IGNORE_CASE); private val summaryRegex = Regex("<summary>([\\s\\S]*?)</summary>", RegexOption.IGNORE_CASE); private val unsafeBlockHtmlRegex = Regex("<(script|style|iframe|object|embed)\\b[^>]*>[\\s\\S]*?</\\1>|<\\/?(?:script|style|iframe|object|embed)\\b[^>]*>", RegexOption.IGNORE_CASE); private const val PARSE_CACHE_MAX = 256; private val parseCache = object : LinkedHashMap<String, List<MarkdownBlock>>(PARSE_CACHE_MAX, 0.75f, true) { override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MarkdownBlock>>?): Boolean = size > PARSE_CACHE_MAX }
+    private val detailsOpenRegex = Regex("^<details(\\s+open)?\\s*>", RegexOption.IGNORE_CASE); private val detailsCloseRegex = Regex("</details>", RegexOption.IGNORE_CASE); private val summaryRegex = Regex("<summary>([\\s\\S]*?)</summary>", RegexOption.IGNORE_CASE); private val unsafeBlockHtmlRegex = Regex("<(script|style|iframe|object|embed)\\b[^>]*>[\\s\\S]*?</\\1>|<\\/?(?:script|style|iframe|object|embed)\\b[^>]*>", RegexOption.IGNORE_CASE); private const val PARSE_CACHE_MAX = 256; private val parseCache = object : LinkedHashMap<String, List<MarkdownBlock>>(PARSE_CACHE_MAX, 0.75f, true) { override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MarkdownBlock>>?): Boolean = size > PARSE_CACHE_MAX }
     private data class StreamParseEntry(val prefix: String, val blocks: List<MarkdownBlock>, val lastChar: Char)
     private const val STREAM_CACHE_MAX = 16; private val streamCache = ArrayList<StreamParseEntry>(STREAM_CACHE_MAX)
-    fun sanitizeHtml(src: String): String = if (!src.contains('<')) src else unsafeBlockHtmlRegex.replace(src, "")
+    private fun isWordChar(ch: Char): Boolean = (ch in 'a'..'z') || (ch in 'A'..'Z') || (ch in '0'..'9') || ch == '_'
+    private fun hasUnsafeHtmlTag(src: String): Boolean {
+        val n = src.length
+        var i = src.indexOf('<')
+        while (i >= 0) {
+            var p = i + 1
+            if (p < n && src[p] == '/') p += 1
+            if (p + 5 <= n) {
+                val c0 = src[p]
+                val tagLen = when (if (c0 in 'A'..'Z') (c0.code + 32).toChar() else c0) {
+                    's' -> when {
+                        src.regionMatches(p, "script", 0, 6, ignoreCase = true) -> 6
+                        src.regionMatches(p, "style", 0, 5, ignoreCase = true) -> 5
+                        else -> 0
+                    }
+                    'i' -> if (src.regionMatches(p, "iframe", 0, 6, ignoreCase = true)) 6 else 0
+                    'o' -> if (src.regionMatches(p, "object", 0, 6, ignoreCase = true)) 6 else 0
+                    'e' -> if (src.regionMatches(p, "embed", 0, 5, ignoreCase = true)) 5 else 0
+                    else -> 0
+                }
+                if (tagLen > 0) {
+                    val after = p + tagLen
+                    if (after >= n || !isWordChar(src[after])) return true
+                }
+            }
+            i = src.indexOf('<', i + 1)
+        }
+        return false
+    }
+    fun sanitizeHtml(src: String): String = if (!hasUnsafeHtmlTag(src)) src else unsafeBlockHtmlRegex.replace(src, "")
     fun parse(src: String, useCache: Boolean = true): List<MarkdownBlock> { if (useCache) { synchronized(parseCache) { parseCache[src]?.let { return it } } }; val normalized = if (src.contains("\r\n")) src.replace("\r\n", "\n") else src; val cleaned = sanitizeHtml(normalized); if (!useCache) { return parseStreaming(cleaned) }; val parsed = parseUncached(cleaned, useCache = true); synchronized(parseCache) { parseCache[src] = parsed }; return parsed }
     private fun findSafeStreamingSplitOffset(cleaned: String, startOffset: Int): Int {
         val n = cleaned.length; var pos = startOffset; var safeSplit = startOffset; var fenceChar = '\u0000'; var fenceLen = 0; var mathCloseDelim: String? = null; var inDetails = false
@@ -117,8 +146,7 @@ object MarkdownParser {
             }
             val c0 = cleaned[ts]
             if (c0 == '`' || c0 == '~') {
-                val t = cleaned.substring(ts, te)
-                val fence = matchFenceStart(t)
+                val fence = matchFenceStartRange(cleaned, ts, te)
                 if (fence != null) {
                     flushPara(); flushList()
                     val bodyStart = nextPos
@@ -227,21 +255,20 @@ object MarkdownParser {
                 }
             }
             if (c0 == '#') {
-                val heading = parseHeadingLine(cleaned.substring(ts, te))
+                val heading = parseHeadingRange(cleaned, ts, te)
                 if (heading != null) { flushPara(); flushList(); out.add(heading); pos = nextPos; continue }
             }
             if (c0 == '-' || c0 == '*' || c0 == '_' || c0 == '<') {
-                if (isRuleLine(cleaned.substring(ts, te), c0)) { flushPara(); flushList(); out.add(MarkdownBlock.Rule); pos = nextPos; continue }
+                if (isRuleRange(cleaned, ts, te, c0)) { flushPara(); flushList(); out.add(MarkdownBlock.Rule); pos = nextPos; continue }
             }
             var hasPipeInLine = false
             for (k in ts until te) { if (cleaned[k] == '|') { hasPipeInLine = true; break } }
             if (hasPipeInLine && nextPos < n) {
                 val alignEnd = nextLineEnd(nextPos)
                 val alignNext = if (alignEnd < n) alignEnd + 1 else n
-                val alignLine = cleaned.substring(nextPos, alignEnd)
-                val aligns = parseTableAlignments(alignLine)
+                val aligns = parseTableAlignmentsRange(cleaned, nextPos, alignEnd)
                 if (aligns != null) {
-                    val headers = splitTableCells(cleaned.substring(pos, lineEnd))
+                    val headers = splitTableCellsRange(cleaned, pos, lineEnd)
                     if (headers.isNotEmpty()) {
                         flushPara(); flushList()
                         val rows = ArrayList<List<String>>(4)
@@ -255,9 +282,8 @@ object MarkdownParser {
                             var rPipe = false
                             for (k in rts until rte) { if (cleaned[k] == '|') { rPipe = true; break } }
                             if (!rPipe) break
-                            val rLine = cleaned.substring(cur, re)
-                            if (parseTableAlignments(rLine) != null) break
-                            rows.add(splitTableCells(rLine))
+                            if (parseTableAlignmentsRange(cleaned, cur, re) != null) break
+                            rows.add(splitTableCellsRange(cleaned, cur, re))
                             cur = rNext
                         }
                         out.add(MarkdownBlock.Table(headers, aligns, rows))
@@ -293,15 +319,15 @@ object MarkdownParser {
                 continue
             }
             if (c0 == '-' || c0 == '*' || c0 == '+' || (c0 in '0'..'9')) {
-                val listItem = parseListLine(cleaned.substring(pos, lineEnd))
+                val listItem = parseListLineRange(cleaned, pos, lineEnd)
                 if (listItem != null) { flushPara(); list.add(listItem); pos = nextPos; continue }
             }
             if (c0 == '[') {
-                val fn = parseFootnoteDef(cleaned.substring(ts, te))
+                val fn = parseFootnoteDefRange(cleaned, ts, te)
                 if (fn != null) { flushPara(); flushList(); out.add(MarkdownBlock.Footnote(fn.first, fn.second)); pos = nextPos; continue }
             }
             if (c0 == '!') {
-                val img = parseStandaloneImage(cleaned.substring(ts, te))
+                val img = parseStandaloneImageRange(cleaned, ts, te)
                 if (img != null) { flushPara(); flushList(); out.add(MarkdownBlock.ImageBlock(img.first, img.second)); pos = nextPos; continue }
             }
             flushList()
@@ -311,26 +337,33 @@ object MarkdownParser {
         }
         flushPara(); flushList(); return out
     }
-    private fun parseHeadingLine(t: String): MarkdownBlock.Heading? {
-        var hashes = 0
-        val n = t.length
-        while (hashes < n && hashes < 7 && t[hashes] == '#') hashes++
-        if (hashes !in 1..6 || hashes >= n || !t[hashes].isWhitespace()) return null
-        var pos = hashes
-        while (pos < n && t[pos].isWhitespace()) pos++
-        return MarkdownBlock.Heading(hashes, t.substring(pos))
+    private fun parseHeadingRange(s: String, start: Int, end: Int): MarkdownBlock.Heading? {
+        var p = start
+        val maxHashEnd = minOf(end, start + 7)
+        while (p < maxHashEnd && s[p] == '#') p++
+        val hashes = p - start
+        if (hashes !in 1..6 || p >= end || !s[p].isWhitespace()) return null
+        while (p < end && s[p].isWhitespace()) p++
+        return MarkdownBlock.Heading(hashes, s.substring(p, end))
     }
-    private fun isRuleLine(t: String, c0: Char): Boolean {
+    private fun isRuleRange(s: String, start: Int, end: Int, c0: Char): Boolean {
         if (c0 == '-' || c0 == '*' || c0 == '_') {
-            if (t.length < 3) return false
+            if (end - start < 3) return false
             var count = 0
-            for (k in 0 until t.length) {
-                val ch = t[k]
+            for (k in start until end) {
+                val ch = s[k]
                 if (ch == c0) count++ else if (!ch.isWhitespace()) return false
             }
             return count >= 3
         }
-        if (c0 == '<') return hrTagRegex.matches(t)
+        if (c0 == '<') {
+            if (end - start < 4 || s[end - 1] != '>') return false
+            if (!s.regionMatches(start, "<hr", 0, 3, ignoreCase = true)) return false
+            var p = start + 3
+            while (p < end - 1 && s[p].isWhitespace()) p++
+            if (p < end - 1 && s[p] == '/') p++
+            return p == end - 1
+        }
         return false
     }
     private fun isTableAlignCell(c: String): Boolean {
@@ -342,12 +375,24 @@ object MarkdownParser {
         for (k in start until end) { if (c[k] != '-') return false }
         return true
     }
-    private fun matchFenceStart(t: String): Triple<Char, Int, String>? { val first = t.firstOrNull() ?: return null; if (first != '`' && first != '~') return null; var len = 0; for (c in t) { if (c == first) len += 1 else break }; if (len < 3) return null; return Triple(first, len, t.substring(len).trim()) }
-    private fun splitTableCells(line: String): List<String> {
-        val len = line.length
-        var start = 0
-        while (start < len && line[start] <= ' ') start++
-        var end = len
+    private fun matchFenceStartRange(s: String, start: Int, end: Int): Triple<Char, Int, String>? {
+        if (start >= end) return null
+        val first = s[start]
+        if (first != '`' && first != '~') return null
+        var p = start
+        while (p < end && s[p] == first) p += 1
+        val len = p - start
+        if (len < 3) return null
+        var ls = p
+        var le = end
+        while (ls < le && s[ls] <= ' ') ls++
+        while (le > ls && s[le - 1] <= ' ') le--
+        return Triple(first, len, if (ls < le) s.substring(ls, le) else "")
+    }
+    private fun splitTableCellsRange(line: String, rangeStart: Int, rangeEnd: Int): List<String> {
+        var start = rangeStart
+        while (start < rangeEnd && line[start] <= ' ') start++
+        var end = rangeEnd
         while (end > start && line[end - 1] <= ' ') end--
         if (start < end && line[start] == '|') start++
         if (end > start && line[end - 1] == '|' && !(end - 2 >= start && line[end - 2] == '\\')) end--
@@ -385,12 +430,11 @@ object MarkdownParser {
         cells.add(cur.toString().trim())
         return cells
     }
-    private fun parseTableAlignments(line: String): List<TableAlign>? {
+    private fun parseTableAlignmentsRange(line: String, rangeStart: Int, rangeEnd: Int): List<TableAlign>? {
         var hasPipe = false
         var hasDash = false
-        for (k in 0 until line.length) {
-            val ch = line[k]
-            when (ch) {
+        for (k in rangeStart until rangeEnd) {
+            when (line[k]) {
                 '|' -> hasPipe = true
                 '-' -> hasDash = true
                 ':', ' ', '\t', '\r' -> {}
@@ -398,7 +442,9 @@ object MarkdownParser {
             }
         }
         if (!hasPipe || !hasDash) return null
-        val t = line.trim(); val cells = splitTableCells(t); if (cells.isEmpty()) return null; val aligns = ArrayList<TableAlign>(cells.size)
+        val cells = splitTableCellsRange(line, rangeStart, rangeEnd)
+        if (cells.isEmpty()) return null
+        val aligns = ArrayList<TableAlign>(cells.size)
         for (c in cells) {
             if (!isTableAlignCell(c)) return null
             aligns.add(
@@ -406,14 +452,14 @@ object MarkdownParser {
                     c[0] == ':' && c[c.length - 1] == ':' -> TableAlign.CENTER
                     c[c.length - 1] == ':' -> TableAlign.RIGHT
                     else -> TableAlign.LEFT
-                }
+                },
             )
         }
         return aligns
     }
-    private fun parseListLine(line: String): MarkdownListItem? {
-        val n = line.length; var indentSpaces = 0; var idx = 0
-        while (idx < n) {
+    private fun parseListLineRange(line: String, start: Int, end: Int): MarkdownListItem? {
+        var indentSpaces = 0; var idx = start
+        while (idx < end) {
             when (line[idx]) {
                 ' ' -> indentSpaces += 1
                 '\t' -> indentSpaces += 2
@@ -421,46 +467,66 @@ object MarkdownParser {
             }
             idx += 1
         }
-        if (idx >= n) return null
+        if (idx >= end) return null
         val c0 = line[idx]
         val indent = (indentSpaces / 2).coerceAtMost(4)
         val marker: String
         var bodyStart: Int
         if (c0 == '-' || c0 == '*' || c0 == '+') {
-            if (idx + 1 >= n || !line[idx + 1].isWhitespace()) return null
+            if (idx + 1 >= end || !line[idx + 1].isWhitespace()) return null
             marker = "•"
             bodyStart = idx + 1
-            while (bodyStart < n && line[bodyStart].isWhitespace()) bodyStart++
+            while (bodyStart < end && line[bodyStart].isWhitespace()) bodyStart++
         } else if (c0 in '0'..'9') {
             var p = idx + 1
-            while (p < n && line[p] in '0'..'9') p++
-            if (p + 1 >= n || (line[p] != '.' && line[p] != ')') || !line[p + 1].isWhitespace()) return null
+            while (p < end && line[p] in '0'..'9') p++
+            if (p + 1 >= end || (line[p] != '.' && line[p] != ')') || !line[p + 1].isWhitespace()) return null
             marker = "${line.substring(idx, p)}."
             bodyStart = p + 1
-            while (bodyStart < n && line[bodyStart].isWhitespace()) bodyStart++
+            while (bodyStart < end && line[bodyStart].isWhitespace()) bodyStart++
         } else {
             return null
         }
         var task = false; var checked = false
-        if (bodyStart + 3 < n && line[bodyStart] == '[' && line[bodyStart + 2] == ']' && line[bodyStart + 3].isWhitespace()) {
+        if (bodyStart + 3 < end && line[bodyStart] == '[' && line[bodyStart + 2] == ']' && line[bodyStart + 3].isWhitespace()) {
             val mark = line[bodyStart + 1]
             if (mark == 'x' || mark == 'X' || mark == ' ') {
                 task = true
                 checked = mark == 'x' || mark == 'X'
                 bodyStart += 3
-                while (bodyStart < n && line[bodyStart].isWhitespace()) bodyStart++
+                while (bodyStart < end && line[bodyStart].isWhitespace()) bodyStart++
             }
         }
-        return MarkdownListItem(marker, task, checked, indent, line.substring(bodyStart))
+        return MarkdownListItem(marker, task, checked, indent, line.substring(bodyStart, end))
     }
-    private fun parseFootnoteDef(t: String): Pair<String, String>? {
-        val n = t.length
-        if (n < 4 || t[0] != '[' || t[1] != '^') return null
-        val closeIdx = t.indexOf(']', 2)
-        if (closeIdx <= 2 || closeIdx + 1 >= n || t[closeIdx + 1] != ':') return null
+    private fun parseFootnoteDefRange(s: String, start: Int, end: Int): Pair<String, String>? {
+        if (end - start < 4 || s[start] != '[' || s[start + 1] != '^') return null
+        var closeIdx = -1
+        for (k in (start + 2) until end) {
+            if (s[k] == ']') { closeIdx = k; break }
+        }
+        if (closeIdx <= start + 2 || closeIdx + 1 >= end || s[closeIdx + 1] != ':') return null
         var pos = closeIdx + 2
-        while (pos < n && t[pos].isWhitespace()) pos++
-        return t.substring(2, closeIdx) to t.substring(pos)
+        while (pos < end && s[pos].isWhitespace()) pos++
+        return s.substring(start + 2, closeIdx) to s.substring(pos, end)
     }
-    private fun parseStandaloneImage(t: String): Pair<String, String>? { if (!t.startsWith("![") || !t.endsWith(")")) return null; val closeB = t.indexOf(']'); if (closeB < 2 || closeB + 1 >= t.length || t[closeB + 1] != '(') return null; val alt = t.substring(2, closeB).trim(); val rawTarget = t.substring(closeB + 2, t.length - 1).trim(); if (rawTarget.isEmpty()) return null; var wsIdx = 0; while (wsIdx < rawTarget.length && !rawTarget[wsIdx].isWhitespace()) wsIdx++; val url = if (wsIdx == rawTarget.length) rawTarget else rawTarget.substring(0, wsIdx); if (url.isEmpty()) return null; return alt to url }
+    private fun parseStandaloneImageRange(s: String, start: Int, end: Int): Pair<String, String>? {
+        if (end - start < 5 || s[start] != '!' || s[start + 1] != '[' || s[end - 1] != ')') return null
+        var closeB = -1
+        for (k in (start + 2) until end) {
+            if (s[k] == ']') { closeB = k; break }
+        }
+        if (closeB < start + 2 || closeB + 1 >= end || s[closeB + 1] != '(') return null
+        var altS = start + 2; var altE = closeB
+        while (altS < altE && s[altS] <= ' ') altS++
+        while (altE > altS && s[altE - 1] <= ' ') altE--
+        var urlS = closeB + 2; var urlE = end - 1
+        while (urlS < urlE && s[urlS] <= ' ') urlS++
+        while (urlE > urlS && s[urlE - 1] <= ' ') urlE--
+        if (urlS >= urlE) return null
+        var wsIdx = urlS
+        while (wsIdx < urlE && !s[wsIdx].isWhitespace()) wsIdx++
+        if (wsIdx == urlS) return null
+        return s.substring(altS, altE) to s.substring(urlS, wsIdx)
+    }
 }
